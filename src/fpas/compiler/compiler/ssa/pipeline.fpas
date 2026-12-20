@@ -1,0 +1,230 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Pipeline;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ArrayInit as ArrayInit;
+uses Compiler.Ssa.Passes.BoundsCheckElimination as Bounds;
+uses Compiler.Ssa.Passes.Closures as Closures;
+uses Compiler.Ssa.Passes.CommonSubexpressions as Cse;
+uses Compiler.Ssa.Passes.ConstantPropagation as Propagation;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Passes.Enumerations as Enumerations;
+uses Compiler.Ssa.Passes.Inline as SsaInline;
+uses Compiler.Ssa.Passes.Mem2Reg as Mem2Reg;
+uses Compiler.Ssa.Passes.Membership as Membership;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Passes.Specialize as Specialize;
+uses Compiler.Ssa.Passes.Sroa as Sroa;
+uses Compiler.Ssa.Passes.StrengthReduction as Reduction;
+uses Compiler.Ssa.Passes.TailCalls as TailCalls;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Output of module-level SSA optimization (closure inlining, leaf promotion, and specialization).
+public type ModuleResult = record
+  public Graphs: array of Ssa.Graph := [];
+  public HasGraph: array of boolean := [];
+  public OriginalRoutine: array of uint64 := [];
+  public Inlineable: array of boolean := [];
+  public CallCounts: array of int64 := [];
+  public SpecCount: int64 := 0;
+end record;
+
+// Run the early SSA optimizations for the Graph of routine Index in Prog before interprocedural
+// analysis.
+public function RunEarly(Prog: Program.Module; Graph: Ssa.Graph; Index: uint64): Ssa.Graph;
+begin
+  var Out: Ssa.Graph := TailCalls.Optimize(Graph, Index);
+  Out := Enumerations.Optimize(Prog, Out);
+  Out := Propagation.Optimize(Out);
+  Out := Simplify.Optimize(Out);
+  var CseChanged: boolean := false;
+  Out := Cse.OptimizeTracked(Out, var CseChanged);
+  if CseChanged then
+    Out := Simplify.Optimize(Out);
+  end if;
+
+  Out := Membership.Optimize(Prog, Out);
+  Out := Dce.Optimize(Out);
+  return Out;
+end function;
+
+// Run module-level closure devirtualization/splicing, bottom-up leaf promotion, and specialization.
+public function RunModule(
+  EntryId: uint64;
+  InitialGraphs: array of Ssa.Graph;
+  HasGraph: array of boolean;
+  InitialInlineable: array of boolean;
+  InitialCallCounts: array of int64
+): ModuleResult;
+begin
+  const FnCount: int64 := InitialGraphs.Length();
+  var GraphsVec: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
+  var InlineVec: ArrayList.Buffer of boolean := ArrayList.Empty();
+  ArrayList.Reserve(var GraphsVec, FnCount);
+  ArrayList.Reserve(var InlineVec, FnCount);
+  for I: int64 := 0 to FnCount - 1 do
+    ArrayList.Append(var GraphsVec, InitialGraphs[I]);
+    ArrayList.Append(var InlineVec, InitialInlineable[I]);
+  end for;
+
+  // Phase 1: devirtualize zero-capture closures and splice small capturing closures.
+  var AnyClosure: boolean := false;
+  for I: int64 := 0 to FnCount - 1 do
+    if HasGraph[I] and not InitialGraphs[I].Debugging then
+      var DidClosure: boolean := false;
+      var Next: Ssa.Graph := Closures.Optimize(
+        cast I as uint64, InitialGraphs[I], InitialGraphs, HasGraph, var DidClosure
+      );
+      if DidClosure then
+        Next := Simplify.Optimize(Next);
+        Next := Dce.Optimize(Next);
+        ArrayList.Set(var GraphsVec, I, Next);
+        if (cast I as uint64 <> EntryId) and SsaInline.CanInline(Next) then
+          ArrayList.Set(var InlineVec, I, true);
+        end if;
+
+        AnyClosure := true;
+      end if;
+    end if;
+  end for;
+
+  var Graphs: array of Ssa.Graph := if AnyClosure then
+    ArrayList.Finish(GraphsVec)
+  else
+    InitialGraphs
+  end if;
+  var Inlineable: array of boolean := if AnyClosure then
+    ArrayList.Finish(InlineVec)
+  else
+    InitialInlineable
+  end if;
+  var CallCounts: array of int64 := InitialCallCounts;
+  if AnyClosure then
+    const CountsBuf: Mem.Address := Scratch.NewU64(FnCount);
+    for I: int64 := 0 to FnCount - 1 do
+      if HasGraph[I] and not Graphs[I].Debugging then
+        for Body: Ssa.Block in Graphs[I].Blocks do
+          for Step: Ssa.Instruction in Body.Operations do
+            if Step.Kind = Op.Call then
+              const Target: int64 := cast Step.Aux0 as int64;
+              if (Target >= 0) and (Target < FnCount) then
+                Scratch.SetU64(
+                  CountsBuf,
+                  Target,
+                  Scratch.GetU64(CountsBuf, Target) + cast 1 as uint64
+                );
+              end if;
+            end if;
+          end for;
+        end for;
+      end if;
+    end for;
+
+    CallCounts := array.Generate(
+      FnCount,
+      function(I: int64): int64 begin
+        return cast Scratch.GetU64(CountsBuf, I) as int64;
+      end function
+    );
+    Scratch.Free(CountsBuf);
+  end if;
+
+  // Phase 2: promote tiny wrapper routines whose only calls are already inlineable leaves.
+  for Round: int64 := 0 to 1 do
+    var Promoted: boolean := false;
+    for I: int64 := 0 to FnCount - 1 do
+      if HasGraph[I] and not Inlineable[I] and (cast I as uint64 <> EntryId)
+        and not Graphs[I].Debugging and (Graphs[I].Blocks.Length() <= 8)
+      then
+        var InlinedLeaf: boolean := false;
+        var Next: Ssa.Graph := SsaInline.Optimize(
+          cast I as uint64, EntryId, Graphs[I], Graphs, Inlineable, CallCounts, var InlinedLeaf
+        );
+        if InlinedLeaf then
+          Next := Simplify.Optimize(Next);
+          Next := Dce.Optimize(Next);
+          ArrayList.Set(var GraphsVec, I, Next);
+          if SsaInline.CanInline(Next) then
+            ArrayList.Set(var InlineVec, I, true);
+            Promoted := true;
+          end if;
+        end if;
+      end if;
+    end for;
+
+    if Promoted then
+      Graphs := ArrayList.Finish(GraphsVec);
+      Inlineable := ArrayList.Finish(InlineVec);
+    else
+      break;
+    end if;
+  end for;
+
+  // Phase 3: specialize higher-order routines called with known zero-capture closures.
+  const Spec: Specialize.Module := Specialize.Optimize(EntryId, Graphs, HasGraph, CallCounts);
+  return ModuleResult(
+    Graphs := Spec.Graphs,
+    HasGraph := Spec.HasGraph,
+    OriginalRoutine := Spec.OriginalRoutine,
+    Inlineable := Inlineable,
+    CallCounts := Spec.CallCounts,
+    SpecCount := Spec.SpecCount
+  );
+end function;
+
+// Optimize Graph after specialization. Inlined selects cleanup. AllowProven enables
+// checked array rewrites. Direct allows serial reference initialization. Return the final graph.
+public function RunLate(
+  Graph: Ssa.Graph;
+  Inlined: boolean;
+  AllowProven: boolean;
+  Direct: boolean
+): Ssa.Graph;
+begin
+  var MemChanged: boolean := false;
+  var Out: Ssa.Graph := Mem2Reg.Optimize(Graph, var MemChanged);
+  if Inlined or MemChanged then
+    Out := Simplify.Optimize(Out);
+  end if;
+
+  var SroaChanged: boolean := false;
+  Out := Sroa.Optimize(Out, var SroaChanged);
+  var ArrChanged: boolean := false;
+  if AllowProven then
+    Out := ArrayInit.Optimize(Out, var ArrChanged, Direct);
+  end if;
+
+  if Inlined or MemChanged or SroaChanged or ArrChanged then
+    if SroaChanged or ArrChanged then
+      Out := Simplify.Optimize(Out);
+    end if;
+    var PropChanged: boolean := false;
+    Out := Propagation.OptimizeTracked(Out, var PropChanged);
+    if PropChanged then
+      Out := Simplify.Optimize(Out);
+    end if;
+    var CseChanged: boolean := false;
+    Out := Cse.OptimizeTracked(Out, var CseChanged);
+    if CseChanged then
+      Out := Simplify.Optimize(Out);
+    end if;
+
+    Out := Dce.Optimize(Out);
+  end if;
+
+  Out := Reduction.Optimize(Out);
+  if AllowProven then
+    Out := Bounds.Optimize(Out);
+  end if;
+
+  return Out;
+end function;
+
+end unit;
+

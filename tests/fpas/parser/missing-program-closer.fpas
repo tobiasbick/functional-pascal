@@ -1,0 +1,5 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program P;
+begin
+end;

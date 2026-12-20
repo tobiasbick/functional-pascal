@@ -1,0 +1,87 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program BorrowPrefixes;
+
+uses Std.Process as Process;
+
+var Shared: int64 := 3;
+var Other: int64 := 5;
+
+procedure Invoke(var Value: int64; ReadValue: function(): int64);
+begin
+  Value := ReadValue();
+end procedure;
+
+procedure ReadDuringBorrow(Conflict: boolean);
+begin
+  const ReadValue: function(): int64 := if Conflict then
+    function(): int64 begin
+      return Shared;
+    end function
+  else
+    function(): int64 begin
+      return Other;
+    end function
+  end if;
+  Invoke(var Shared, ReadValue);
+  if Shared <> 5 then
+    panic('Wrong result after indirect call');
+  end if;
+end procedure;
+
+procedure WriteBoth(var Row: array of int64; var Cell: int64);
+begin
+  Row[0] := 1;
+  Cell := 2;
+end procedure;
+
+procedure WriteBothReverse(var Cell: int64; var Row: array of int64);
+begin
+  WriteBoth(var Row, var Cell);
+end procedure;
+
+function Edit(OuterIndex: int64; InnerIndex: int64; InnerFirst: boolean): array of array of int64;
+begin
+  var Grid: array of array of int64 := [[0], [0]];
+  if InnerFirst then
+    WriteBothReverse(var Grid[InnerIndex][0], var Grid[OuterIndex]);
+  else
+    WriteBoth(var Grid[OuterIndex], var Grid[InnerIndex][0]);
+  end if;
+
+  return Grid;
+end function;
+
+procedure EditDictionary(
+  var Rows: dict of string to array of int64;
+  FirstKey: string;
+  SecondKey: string
+);
+begin
+  WriteBoth(var Rows[FirstKey + '-row'], var Rows[SecondKey + '-row'][0]);
+end procedure;
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  var Rows: dict of string to array of int64 := ['left-row': [0], 'right-row': [0]];
+  if Arguments.Length() = 0 then
+    ReadDuringBorrow(false);
+    if (Edit(0, 1, false) <> [[1], [2]]) or (Edit(0, 1, true) <> [[1], [2]]) then
+      panic('Disjoint borrow paths changed the wrong cell');
+    end if;
+
+    EditDictionary(var Rows, 'left', 'right');
+    if (Rows['left-row'] <> [1]) or (Rows['right-row'] <> [2]) then
+      panic('Dictionary reborrows changed the wrong cell');
+    end if;
+  elsif Arguments[0] = 'indirect' then
+    ReadDuringBorrow(true);
+  elsif Arguments[0] = 'missing-key' then
+    EditDictionary(var Rows, 'left', 'absent');
+  else
+    discard Edit(0, 0, Arguments[0] = 'inner-first');
+  end if;
+end;
+
+end program;
+

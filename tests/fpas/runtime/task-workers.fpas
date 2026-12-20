@@ -1,0 +1,101 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+program TaskWorkers;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+
+type Fault = error
+  MissingOutcome;
+end error;
+
+type Work = record
+  // Scope that owns the worker tasks.
+  public Within: Tasks.Scope;
+  // Mailbox used to return the worker text.
+  public Box: Mailboxes.Mailbox of string;
+end record;
+
+function Copy(Text: string): result of (string, Fault);
+begin
+  return Ok(Text + '!');
+end function;
+
+function Copies(Text: string): result of (string, Fault);
+begin
+  const Values: array of string := try Tasks.MapBounded([Text, Text], 2, Copy);
+  return Ok(Values[0] + Values[1]);
+end function;
+
+function Post(Text: string; Shared: Work): function(): result of (int64, Fault);
+  function Execute(): result of (int64, Fault);
+  begin
+    const Child: Tasks.Handle of (string, Fault) := Tasks.Start(
+      Shared.Within, function(): result of (string, Fault) begin
+        return Copies(Text);
+      end function
+    );
+    case Tasks.Join(Child) of
+      when Some(const Outcome: result of (string, Fault)):
+        if Mailboxes.Send(Shared.Box, try Outcome) = Mailboxes.Admission.Accepted then
+          return Ok(1);
+        end if;
+      when None:
+        null;
+    end case;
+
+    return Error(Fault.MissingOutcome);
+  end function;
+
+begin
+  return Execute;
+end function;
+
+function Receive(Shared: Work): string;
+begin
+  case Mailboxes.Receive(Shared.Box, 5000) of
+    when Mailboxes.Delivery.Received(const Value: string):
+      return Value;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      null;
+  end case;
+
+  panic('Expected a task outcome in the mailbox');
+end function;
+
+function Run(Within: Tasks.Scope; Box: Mailboxes.Mailbox of string): result of (int64, Fault);
+begin
+  const Shared: Work := Work(Within := Within, Box := Box);
+  for Round: int64 := 1 to 12 do
+    const First: Tasks.Handle of (int64, Fault) := Tasks.Start(Within, Post('left', Shared));
+    const Second: Tasks.Handle of (int64, Fault) := Tasks.Start(Within, Post('right', Shared));
+    const One: string := Receive(Shared);
+    const Two: string := Receive(Shared);
+    const LeftFirst: boolean := (One = 'left!left!') and (Two = 'right!right!');
+    const RightFirst: boolean := (One = 'right!right!') and (Two = 'left!left!');
+    if not (LeftFirst or RightFirst) then
+      panic('Concurrent sends should deliver both managed values');
+    end if;
+
+    if (Tasks.Join(First) <> Some(Ok(1))) or (Tasks.Join(Second) <> Some(Ok(1))) then
+      return Error(Fault.MissingOutcome);
+    end if;
+  end for;
+
+  return Ok(24);
+end function;
+
+begin
+  const Box: Mailboxes.Mailbox of string := Mailboxes.Open(1);
+  if Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+      return Run(WithinScope, Box);
+    end function, 4
+  ) <> Ok(24)
+  then
+    panic('Task scope did not publish every outcome');
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,363 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#artifact-cache)
+
+unit Compiler.Workspace.Cache.Gc;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Workspace.Cache.Entries as Entries;
+uses Compiler.Workspace.Cache.Inventory as Inventory;
+uses Compiler.Workspace.Cache.Policy as Policy;
+
+// Summary of one cache clear or garbage-collection pass.
+public type ClearResult = record
+  // Number of primary artifacts removed (or planned in dry-run mode).
+  public RemovedEntries: int64 := 0;
+  // Number of temporary directories removed (or planned in dry-run mode).
+  public RemovedTemps: int64 := 0;
+  // Total bytes reclaimed (or planned in dry-run mode).
+  public FreedBytes: int64 := 0;
+  // Number of matching entries that could not be removed because they were busy or locked.
+  public SkippedCount: int64 := 0;
+  // Remaining primary entries after the operation.
+  public RemainingEntries: int64 := 0;
+  // Remaining managed bytes after the operation.
+  public RemainingBytes: int64 := 0;
+end record;
+
+const LockFile: string := '.gc.lock';
+const SweepIntervalSeconds: int64 := 300;
+const TouchIntervalSeconds: int64 := 3600;
+
+// Refresh the modification timestamp of Location on a cache hit when older than one hour.
+public procedure TouchOnHit(Location: string);
+begin
+  const Now: int64 := Policy.WallClockSeconds();
+  if Now <= 0 then
+    return;
+  end if;
+
+  case Fs.Stat(Location) of
+    when Ok(const Info: Fs.EntryInfo):
+      const Modified: int64 := Inventory.ModifiedEpoch(Info);
+      if (Modified <= 0) or (Now - Modified >= TouchIntervalSeconds) then
+        discard Fs.SetTime(
+          Location,
+          Fs.TimeField.Modified,
+          Fs.FileTime(Seconds := Now, Nanoseconds := 0),
+          false
+        );
+      end if;
+    when Error(_):
+      null;
+  end case;
+end procedure;
+
+function RemoveBuild(Item: Inventory.EntryRecord): result of (boolean, Fs.IoError);
+begin
+  // Keep the lock file and hold its handle until the receipt is removed.
+  using const Held: Native.FileLock := try File.TryLock(Item.Path + '.lock');
+  case Fs.Stat(Item.Path) of
+    when Ok(const Info: Fs.EntryInfo) if (Info.Kind = Fs.EntryKind.RegularFile) and (Info.Size =
+      cast Item.Bytes as uint64)
+      and (Info.ModifiedAt = Item.ModifiedAt) and (Info.Identity = Item.Identity):
+      return File.Delete(Item.Path);
+    when Error(Fs.IoError.NotFound):
+      return Ok(true);
+    when Ok(_), Error(_):
+      return Ok(false);
+  end case;
+end function;
+
+function TryRemoveEntry(Item: Inventory.EntryRecord; DryRun: boolean): boolean;
+begin
+  if (Item.Kind = Policy.ArtifactKind.Temp) and not Item.Orphan then
+    return false;
+  end if;
+
+  if DryRun then
+    return true;
+  end if;
+  const Outcome: result of (boolean, Native.IoError) := if Item.Kind =
+    Policy.ArtifactKind.Build
+  then
+    RemoveBuild(Item)
+  elsif Item.Kind = Policy.ArtifactKind.Temp then
+    Directory.DeleteTree(Item.Path)
+  else
+    File.Delete(Item.Path)
+  end if;
+  case Outcome of
+    when Ok(const Removed: boolean):
+      return Removed;
+    when Error(Fs.IoError.NotFound):
+      return true;
+    when Error(_):
+      return false;
+  end case;
+end function;
+
+function OldestFirst(Left: Inventory.EntryRecord; Right: Inventory.EntryRecord): boolean;
+begin
+  if Left.ModifiedSeconds <> Right.ModifiedSeconds then
+    return Left.ModifiedSeconds < Right.ModifiedSeconds;
+  end if;
+
+  return Left.Name < Right.Name;
+end function;
+
+procedure RecordRemoval(var Summary: ClearResult; Item: Inventory.EntryRecord);
+begin
+  Summary.FreedBytes := Summary.FreedBytes + Item.Bytes;
+  if Inventory.IsPrimary(Item.Kind) then
+    Summary.RemovedEntries := Summary.RemovedEntries + 1;
+  elsif Item.Kind = Policy.ArtifactKind.Temp then
+    Summary.RemovedTemps := Summary.RemovedTemps + 1;
+  end if;
+end procedure;
+
+const TargetPeekLimit: int64 := 1048576;
+
+function ReadBuildTarget(Path: string; Size: int64): option of string;
+begin
+  if Size > TargetPeekLimit then
+    return None;
+  end if;
+
+  case Fs.ReadBytes(Path) of
+    when Ok(const Data: array of uint8):
+      case Entries.Decode(Data) of
+        when Ok(const Saved: Entries.Entry) if Saved.Target <> '':
+          return Some(Saved.Target);
+        when Ok(_), Error(_):
+          return None;
+      end case;
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+function IsDeadBuildTarget(Item: Inventory.EntryRecord): boolean;
+begin
+  if Item.Kind <> Policy.ArtifactKind.Build then
+    return false;
+  end if;
+
+  case ReadBuildTarget(Item.Path, Item.Bytes) of
+    when Some(const TargetPath: string):
+      return Fs.Stat(TargetPath) is Error(Fs.IoError.NotFound);
+    when None:
+      return false;
+  end case;
+end function;
+
+function SweepScanned(
+  Report: Inventory.DirectoryReport;
+  DryRun: boolean;
+  ProtectName: string
+): ClearResult;
+begin
+  var Summary: ClearResult := ClearResult();
+  if not Report.Exists then
+    return Summary;
+  end if;
+
+  const Config: Policy.Settings := Policy.Current();
+  const MaxAge: int64 := Config.MaxAgeSeconds;
+  const Budget: int64 := Config.BudgetBytes;
+  const LowWater: int64 := Config.LowWaterBytes;
+
+  var Survivors: array of Inventory.EntryRecord := [];
+  var LiveBytes: int64 := 0;
+
+  for Item: Inventory.EntryRecord in Report.Entries do
+    if Item.Kind = Policy.ArtifactKind.Temp then
+      if Item.Orphan then
+        if TryRemoveEntry(Item, DryRun) then
+          RecordRemoval(var Summary, Item);
+        else
+          Summary.SkippedCount := Summary.SkippedCount + 1;
+          LiveBytes := LiveBytes + Item.Bytes;
+        end if;
+      else
+        LiveBytes := LiveBytes + Item.Bytes;
+      end if;
+    elsif Inventory.IsPrimary(Item.Kind) then
+      const Protected: boolean := (ProtectName <> '') and (Item.Name = ProtectName);
+      const Expired: boolean := (not Protected) and (((MaxAge > 0) and (Item.AgeSeconds > MaxAge))
+        or IsDeadBuildTarget(
+        Item
+      ));
+      if Expired then
+        if TryRemoveEntry(Item, DryRun) then
+          RecordRemoval(var Summary, Item);
+        else
+          Summary.SkippedCount := Summary.SkippedCount + 1;
+          Survivors := Survivors + [Item];
+          LiveBytes := LiveBytes + Item.Bytes;
+        end if;
+      else
+        Survivors := Survivors + [Item];
+        LiveBytes := LiveBytes + Item.Bytes;
+      end if;
+    end if;
+  end for;
+
+  var Kept: array of Inventory.EntryRecord := [];
+  if (Budget > 0) and (LiveBytes > Budget) then
+    const Ordered: array of Inventory.EntryRecord := Arrays.SortBy(Survivors, OldestFirst);
+    for Item: Inventory.EntryRecord in Ordered do
+      const Protected: boolean := (ProtectName <> '') and (Item.Name = ProtectName);
+      if (LiveBytes > LowWater) and (not Protected) then
+        if TryRemoveEntry(Item, DryRun) then
+          RecordRemoval(var Summary, Item);
+          LiveBytes := LiveBytes - Item.Bytes;
+        else
+          Summary.SkippedCount := Summary.SkippedCount + 1;
+          Kept := Kept + [Item];
+        end if;
+      else
+        Kept := Kept + [Item];
+      end if;
+    end for;
+  else
+    Kept := Survivors;
+  end if;
+
+  Summary.RemainingEntries := Kept.Length();
+  Summary.RemainingBytes := LiveBytes;
+  return Summary;
+end function;
+
+procedure WriteStamp(DirPath: string; Now: int64);
+begin
+  const Path: string := Paths.Join(DirPath, Inventory.StampFile, Paths.NativeStyle());
+  discard File.WriteBytes(Path, []);
+  if Now > 0 then
+    discard Fs.SetTime(
+      Path,
+      Fs.TimeField.Modified,
+      Fs.FileTime(Seconds := Now, Nanoseconds := 0),
+      false
+    );
+  end if;
+end procedure;
+
+function RunLockedSweep(
+  DirPath: string;
+  Now: int64;
+  ProtectName: string
+): result of (ClearResult, Fs.IoError);
+begin
+  const LockPath: string := Paths.Join(DirPath, LockFile, Paths.NativeStyle());
+  using const Held: Native.FileLock := try File.TryLock(LockPath);
+  discard Held;
+  const Summary: ClearResult := SweepScanned(
+    Inventory.InspectDirectory(DirPath, Now),
+    false,
+    ProtectName
+  );
+  WriteStamp(DirPath, Now);
+  return Ok(Summary);
+end function;
+
+// Run an opportunistic, throttled, non-blocking garbage-collection sweep on DirPath,
+// never evicting ProtectName (the record just written).
+public procedure MaybeSweep(DirPath: string; ProtectName: string);
+begin
+  const Config: Policy.Settings := Policy.Current();
+  if (not Config.GcEnabled) or (Config.MaxMb = 0) then
+    return;
+  end if;
+  const Now: int64 := Policy.WallClockSeconds();
+  const StampPath: string := Paths.Join(DirPath, Inventory.StampFile, Paths.NativeStyle());
+  if Now > 0 then
+    case Fs.Stat(StampPath) of
+      when Ok(const Info: Fs.EntryInfo):
+        const Last: int64 := Inventory.ModifiedEpoch(Info);
+        if (Last > 0) and (Now - Last < SweepIntervalSeconds) then
+          return;
+        end if;
+      when Error(_):
+        null;
+    end case;
+  end if;
+
+  discard RunLockedSweep(DirPath, Now, ProtectName);
+end procedure;
+
+// Apply policy-based expiration and size eviction immediately on DirPath without throttling.
+public function SweepDirectory(DirPath: string; Now: int64; DryRun: boolean): ClearResult;
+begin
+  if DryRun then
+    return SweepScanned(Inventory.InspectDirectory(DirPath, Now), true, '');
+  end if;
+
+  case RunLockedSweep(DirPath, Now, '') of
+    when Ok(const Summary: ClearResult):
+      return Summary;
+    when Error(_):
+      const Scanned: Inventory.DirectoryReport := Inventory.InspectDirectory(DirPath, Now);
+      return ClearResult(
+        SkippedCount := Scanned.EntryCount + Scanned.TempCount,
+        RemainingEntries := Scanned.EntryCount, RemainingBytes := Scanned.TotalBytes
+      );
+  end case;
+end function;
+
+// Clear matching FPAS cache artifacts in DirPath. When ExpiredOnly is true, run policy eviction instead.
+public function ClearDirectory(
+  DirPath: string;
+  KindFilter: string;
+  ExpiredOnly: boolean;
+  DryRun: boolean;
+  Now: int64
+): ClearResult;
+begin
+  if ExpiredOnly then
+    return SweepDirectory(DirPath, Now, DryRun);
+  end if;
+  const Report: Inventory.DirectoryReport := Inventory.InspectDirectory(DirPath, Now);
+  var Summary: ClearResult := ClearResult();
+  if not Report.Exists then
+    return Summary;
+  end if;
+
+  for Item: Inventory.EntryRecord in Report.Entries do
+    if Item.Kind = Policy.ArtifactKind.Lock then
+      if KindFilter = 'lock' then
+        Summary.SkippedCount := Summary.SkippedCount + 1;
+      end if;
+
+      continue;
+    end if;
+    const Matches: boolean := (KindFilter = 'all') or (Policy.KindName(Item.Kind) = KindFilter);
+    if Matches and TryRemoveEntry(Item, DryRun) then
+      RecordRemoval(var Summary, Item);
+    else
+      if Matches then
+        Summary.SkippedCount := Summary.SkippedCount + 1;
+      end if;
+
+      if Inventory.IsPrimary(Item.Kind) then
+        Summary.RemainingEntries := Summary.RemainingEntries + 1;
+      end if;
+
+      Summary.RemainingBytes := Summary.RemainingBytes + Item.Bytes;
+    end if;
+  end for;
+
+  if (not DryRun) and (KindFilter = 'all') then
+    const Style: Paths.Style := Paths.NativeStyle();
+    discard File.Delete(Paths.Join(DirPath, Inventory.StampFile, Style));
+  end if;
+
+  return Summary;
+end function;
+
+end unit;
+

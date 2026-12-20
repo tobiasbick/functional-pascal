@@ -1,0 +1,143 @@
+// [Documentation](../../../../README.md#selection)
+
+unit Gallery.Pages.Selection.Update;
+
+uses Std.Console as Console;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.Pages.Selection.State as Local;
+
+type State = Local.State;
+
+type Message = Local.Message;
+
+type Picker = Local.Picker;
+
+// Return true while the active list in S owns keyboard input.
+public function IsEditing(S: State): boolean;
+begin
+  return S.Active <> Picker.Closed;
+end function;
+
+// Return the command for Input on Focus in S. The host activates links and changes focus.
+public function InputFor(S: State; Focus: string; Input: Console.Event): option of Message;
+begin
+  if IsEditing(S) then
+    return Some(Message.Input(Input));
+  end if;
+
+  if Focus = 'frequency' then
+    case Input of
+      when Console.Event.KeyPressed(const Key: Console.Key, const Held: Console.Modifiers):
+        if Held.Alt or Held.Ctrl then
+          return None;
+        end if;
+
+        if Key in [Console.Key.Up, Console.Key.Down, Console.Key.Home, Console.Key.EndKey] then
+          return Some(Message.Frequency(Views.Move(S.Frequency, Local.Intervals.Length(), 1, Key)));
+        elsif Key = Console.Key.Enter then
+          return Some(Message.Frequency((S.Frequency + 1) mod Local.Intervals.Length()));
+        end if;
+      when Console.Event.TextEntered(const Ch: string, const Held: Console.Modifiers):
+        if (Ch = ' ') and not Held.Ctrl and not Held.Alt then
+          return Some(Message.Frequency((S.Frequency + 1) mod Local.Intervals.Length()));
+        end if;
+      when Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _), Console.Event.Resized(_), Console.Event.InputClosed:
+        null;
+    end case;
+  end if;
+
+  return None;
+end function;
+
+function Pick(S: State; Index: int64): State;
+begin
+  const Rows: array of int64 := Local.Matches(S);
+  if (Index < 0) or (Index >= Rows.Length()) or (S.Active = Picker.Closed) then
+    return S;
+  end if;
+
+  const Source: int64 := Rows[Index];
+  var N: State := S;
+  if S.Active = Picker.Teams then
+    N.Pending[Source] := not S.Pending[Source];
+    N.Cursor := Index;
+  else
+    N.Language := Source;
+    N.Active := Picker.Closed;
+  end if;
+
+  return N;
+end function;
+
+function Search(S: State; Event: Console.Event): State;
+begin
+  var N: State := S;
+  case Event of
+    when Console.Event.KeyPressed(Console.Key.Escape, _):
+      N.Active := Picker.Closed;
+    when Console.Event.KeyPressed(Console.Key.Enter, _):
+      if S.Active = Picker.Teams then
+        N.Selected := S.Pending;
+      else
+        return Pick(S, S.Cursor);
+      end if;
+
+      N.Active := Picker.Closed;
+    when Console.Event.KeyPressed(const Key: Console.Key, const Held: Console.Modifiers):
+      if (Key in [Console.Key.Up, Console.Key.Down, Console.Key.Home, Console.Key.EndKey])
+        and not Held.Ctrl and not Held.Shift and not Held.Alt
+      then
+        N.Cursor := Views.Move(S.Cursor, Local.Matches(S).Length(), 1, Key);
+        return N;
+      end if;
+
+      N.Search := Editor.Apply(S.Search, Event);
+    when Console.Event.TextEntered(const Ch: string, const Held: Console.Modifiers):
+      if (Ch = ' ') and not Held.Ctrl and not Held.Alt and (S.Active = Picker.Teams) then
+        return Pick(S, S.Cursor);
+      else
+        N.Search := Editor.Apply(S.Search, Event);
+      end if;
+    when Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _), Console.Event.Resized(_), Console.Event.InputClosed:
+      null;
+  end case;
+
+  if N.Search.Text <> S.Search.Text then
+    N.Cursor := 0;
+  end if;
+
+  return N;
+end function;
+
+// Apply Input to S and return the updated preferences and list state.
+public function Update(S: State; Input: Message): State;
+begin
+  var N: State := S;
+  N.Active := Picker.Closed;
+  case Input of
+    when Message.Toggle:
+      N.Mail := not S.Mail;
+    when Message.Frequency(const Index: int64):
+      N.Frequency := Index;
+    when Message.Open(const List: Picker):
+      N.Active := List;
+      N.Search := Editor.State();
+      N.Pending := S.Selected;
+      N.Cursor := if List = Picker.Language then
+        S.Language
+      else
+        0
+      end if;
+    when Message.Pick(const Index: int64):
+      return Pick(S, Index);
+    when Message.Input(const Event: Console.Event):
+      return Search(S, Event);
+  end case;
+
+  return N;
+end function;
+
+end unit;
+

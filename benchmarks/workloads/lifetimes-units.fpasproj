@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "bench-lifetimes-units",
+  "kind": "units",
+  "root": "../..",
+  "namespaces": ["Benchmarks.Workloads.Lifetimes"],
+  "exports": [
+    "Benchmarks.Workloads.Lifetimes.Constructors",
+    "Benchmarks.Workloads.Lifetimes.Cycles",
+    "Benchmarks.Workloads.Lifetimes.Graphs",
+    "Benchmarks.Workloads.Lifetimes.Headless",
+    "Benchmarks.Workloads.Lifetimes.Promotions",
+    "Benchmarks.Workloads.Lifetimes.Recursive",
+    "Benchmarks.Workloads.Lifetimes.Snapshots",
+    "Benchmarks.Workloads.Lifetimes.Traffic"
+  ]
+}

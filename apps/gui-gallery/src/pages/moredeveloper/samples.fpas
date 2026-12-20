@@ -1,0 +1,283 @@
+// [Documentation](../../../README.md#more-developer-tools)
+
+unit Pages.MoreDeveloper.Samples;
+
+uses Std.Ui.Gui.Developer as D;
+
+// Titles in the native gallery order.
+public const Titles: array of string := [
+  'Test explorer',
+  'Stack trace',
+  'Blame',
+  'Coverage',
+  'Regex tester',
+  'HTTP request bar',
+  'API explorer',
+  'Feature flags',
+  'Uptime',
+  'Time histogram'
+];
+
+// Hints in the native gallery order.
+public const Hints: array of string := [
+  'Suites fold; hover a row to run it; filter by status or name.',
+  'Library frames fold; a frame with source opens; copy the trace.',
+  'Hover the gutter to mark a commit''s lines; click it to open the commit.',
+  'Folders sum up their files; click a column to sort.',
+  'Matches and groups are marked as you type.',
+  'The parameters table and the URL stay in step.',
+  'Click an endpoint for its parameters.',
+  'A switch per environment; click a share to change it.',
+  'One bar per day; hover for the day.',
+  'Drag to select a range; click to clear it.'
+];
+
+// Ids in the native gallery order.
+public const Ids: array of string := [
+  'tests',
+  'trace',
+  'blame',
+  'cov',
+  'rx',
+  'req',
+  'api',
+  'flags',
+  'status',
+  'logs'
+];
+
+// Cases in the native gallery order.
+public const Cases: array of D.TestCase := [
+  D.TestCase(Name := 'layout', Depth := 0),
+  D.TestCase(Name := 'row distributes extra space', Depth := 1, Status := 2, Duration := 0.004),
+  D.TestCase(Name := 'wraps to the next line', Depth := 1, Status := 2, Duration := 0.006),
+  D.TestCase(
+    Name := 'mirrors under right to left',
+    Depth := 1,
+    Status := 3,
+    Duration := 0.012,
+    Message := 'expected x = 412, got 388 (padding not mirrored)'
+  ),
+  D.TestCase(Name := 'text', Depth := 0),
+  D.TestCase(Name := 'shapes Persian', Depth := 1, Status := 2, Duration := 0.210),
+  D.TestCase(Name := 'ellipsis keeps whole characters', Depth := 1, Status := 2, Duration := 0.003),
+  D.TestCase(Name := 'bidi brackets', Depth := 1, Status := 4, Duration := -1.0),
+  D.TestCase(Name := 'renderer', Depth := 0),
+  D.TestCase(Name := 'software', Depth := 1),
+  D.TestCase(Name := 'rounded corners', Depth := 2, Status := 2, Duration := 0.031),
+  D.TestCase(Name := 'soft shadows', Depth := 2, Status := 1, Duration := -1.0),
+  D.TestCase(Name := 'OpenGL', Depth := 1),
+  D.TestCase(Name := 'atlas growth', Depth := 2, Status := 0, Duration := -1.0),
+  D.TestCase(Name := 'slow gradient path', Depth := 2, Status := 2, Duration := 1.42)
+];
+
+// Frames in the native gallery order.
+public const Frames: array of D.StackFrame := [
+  D.StackFrame(
+    Name := 'total',
+    Path := 'src/cart.js',
+    Line := 3,
+    Column := 29,
+    LibraryCode := false,
+    Source := [
+      'function total(cart) {',
+      '  let sum = 0;',
+      '  for (const item of cart.items) {',
+      '    sum += item.price * item.qty;',
+      '  }',
+      '  return sum;'
+    ]
+  ),
+  D.StackFrame(
+    Name := 'checkout',
+    Path := 'src/checkout.js',
+    Line := 3,
+    Column := 18,
+    LibraryCode := false,
+    Source := [
+      'export function checkout(user) {',
+      '  const cart = carts.get(user.id);',
+      '  const amount = total(cart);',
+      '  return charge(user, amount);'
+    ]
+  ),
+  D.StackFrame(
+    Name := 'handle',
+    Path := 'node_modules/express/lib/router/layer.js',
+    Line := 95,
+    Column := 5,
+    LibraryCode := true
+  ),
+  D.StackFrame(
+    Name := 'next',
+    Path := 'node_modules/express/lib/router/route.js',
+    Line := 149,
+    Column := 13,
+    LibraryCode := true
+  ),
+  D.StackFrame(
+    Name := 'dispatch',
+    Path := 'node_modules/express/lib/router/index.js',
+    Line := 284,
+    Column := 15,
+    LibraryCode := true
+  ),
+  D.StackFrame(
+    Name := 'onRequest',
+    Path := 'src/server.js',
+    Line := 41,
+    Column := 9,
+    LibraryCode := false
+  )
+];
+
+// Lines in the native gallery order.
+public const Lines: array of string := [
+  '#include "cui_internal.h"',
+  '',
+  '/* the width a component asks for */',
+  'static float measure(cui_node *n) {',
+  '    float w = n->pad[1] + n->pad[3];',
+  '    for (int c = n->first; c >= 0; c = next(c))',
+  '        w += width_of(c) + n->gap;',
+  '    return w - n->gap;',
+  '}',
+  '',
+  'void cui__layout(cui_ctx *ui) {',
+  '    for (int i = 0; i < ui->node_count; i++)',
+  '        measure(&ui->nodes[i]);',
+  '    place(ui, 0);  /* the root */',
+  '}'
+];
+
+// Owners in the native gallery order.
+public const Owners: array of int32 := [
+  0,
+  0,
+  1,
+  1,
+  2,
+  2,
+  2,
+  1,
+  1,
+  0,
+  3,
+  3,
+  4,
+  3,
+  3
+];
+
+// Revisions in the native gallery order.
+public const Revisions: array of D.Revision := [
+  D.Revision(
+    Hash := 'a1b2c3d4e5',
+    Author := 'Maya Okafor',
+    Summary := 'First layout pass',
+    Time := 1730000000
+  ),
+  D.Revision(
+    Hash := 'b2c3d4e5f6',
+    Author := 'Jonas Berg',
+    Summary := 'Measure: count padding once',
+    Time := 1760000000
+  ),
+  D.Revision(
+    Hash := 'c3d4e5f6a7',
+    Author := 'Priya Nair',
+    Summary := 'Gaps between children',
+    Time := 1790000000
+  ),
+  D.Revision(
+    Hash := 'd4e5f6a7b8',
+    Author := 'Omid Saadat',
+    Summary := 'Layout entry point',
+    Time := 1793000000
+  ),
+  D.Revision(
+    Hash := 'e5f6a7b8c9',
+    Author := 'Aiko Tanaka',
+    Summary := 'Measure every node',
+    Time := 1794100000
+  )
+];
+
+// Files in the native gallery order.
+public const Files: array of D.FileStats := [
+  D.FileStats(
+    Path := 'src/core/layout.c',
+    Lines := 1840,
+    LinesHit := 1702,
+    Branches := 620,
+    BranchesHit := 541,
+    Routines := 88,
+    RoutinesHit := 86
+  ),
+  D.FileStats(
+    Path := 'src/core/state.c',
+    Lines := 420,
+    LinesHit := 401,
+    Branches := 96,
+    BranchesHit := 90,
+    Routines := 31,
+    RoutinesHit := 31
+  ),
+  D.FileStats(
+    Path := 'src/core/draw.c',
+    Lines := 960,
+    LinesHit := 610,
+    Branches := 300,
+    BranchesHit := 160,
+    Routines := 54,
+    RoutinesHit := 40
+  ),
+  D.FileStats(
+    Path := 'src/text/shape.c',
+    Lines := 2210,
+    LinesHit := 1490,
+    Branches := 802,
+    BranchesHit := 411,
+    Routines := 120,
+    RoutinesHit := 88
+  ),
+  D.FileStats(
+    Path := 'src/text/atlas.c',
+    Lines := 640,
+    LinesHit := 598,
+    Branches := 140,
+    BranchesHit := 131,
+    Routines := 30,
+    RoutinesHit := 30
+  ),
+  D.FileStats(
+    Path := 'src/render/gl.c',
+    Lines := 1300,
+    LinesHit := 410,
+    Branches := 260,
+    BranchesHit := 60,
+    Routines := 70,
+    RoutinesHit := 22
+  ),
+  D.FileStats(
+    Path := 'src/render/software.c',
+    Lines := 2400,
+    LinesHit := 2210,
+    Branches := 900,
+    BranchesHit := 799,
+    Routines := 140,
+    RoutinesHit := 136
+  ),
+  D.FileStats(
+    Path := 'src/main.c',
+    Lines := 120,
+    LinesHit := 120,
+    Branches := 10,
+    BranchesHit := 10,
+    Routines := 4,
+    RoutinesHit := 4
+  )
+];
+
+end unit;
+

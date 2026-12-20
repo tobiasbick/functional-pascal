@@ -1,0 +1,207 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem-mutations)
+
+unit Native.Runtime.Host.Filesystem.Mutations.PosixPermissions;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function SetOwner(File: int32; User: uint32; Group: uint32): int32 external LibC name 'fchown';
+
+@Rt.Routine
+function GetAttribute(
+  File: int32;
+  Name: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64
+): int64 external LibC name 'fgetxattr';
+
+@Rt.Routine
+function SetAttribute(
+  File: int32;
+  Name: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Flags: int32
+): int32 external LibC name 'fsetxattr';
+
+@Rt.Routine
+function DropAttribute(File: int32; Name: Mem.Address): int32 external LibC name 'fremovexattr';
+
+@Rt.Routine
+procedure MissingAcl(Destination: int32; Name: Mem.Address; Reply: Mem.Address; Code: uint64);
+begin
+  if Code = cast 61 as uint64 then // ENODATA.
+    if DropAttribute(Destination, Name) <> cast 0 as int32 then
+      const RemoveError: uint64 := Faults.Last();
+      if RemoveError <> cast 61 as uint64 and RemoveError <> cast 95 as uint64 then
+        Faults.Native(Reply, RemoveError);
+      end if;
+    end if;
+  elsif Code <> cast 95 as uint64 then // ENOTSUP.
+    Faults.Native(Reply, Code);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure CopyAcl(Destination: int32; Source: int32; Name: Mem.Address; Reply: Mem.Address);
+begin
+  const Need: int64 := GetAttribute(Source, Name, Mem.NullAddress, cast 0 as uint64);
+  if Need < 0 then
+    MissingAcl(Destination, Name, Reply, Faults.Last());
+    return;
+  end if;
+  const Data: Mem.Address := Mem.Allocate(
+    if Need = 0 then
+      cast 1 as uint64
+    else
+      cast Need as uint64
+    end if
+  );
+  if Data = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  const Size: int64 := GetAttribute(Source, Name, Data, cast Need as uint64);
+  if Size < 0 then
+    Faults.Native(Reply, Faults.Last());
+  elsif Size <> Need then
+    Faults.Local(Reply, cast 11 as uint64);
+  elsif SetAttribute(
+    Destination,
+    Name,
+    Data,
+    cast Size as uint64,
+    cast 0 as int32
+  ) <> cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Mem.Free(Data);
+end procedure;
+
+// Copy permissions and ACLs from Source to Destination. Original is the source stat snapshot.
+// Owner also preserves the owning user and group. Report failures in Reply.
+@Rt.Routine
+public procedure Copy(
+  Destination: int32;
+  Source: int32;
+  Original: Mem.Address;
+  Reply: Mem.Address;
+  Owner: boolean
+);
+begin
+  if Owner then
+    const Current: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+    if LinuxStat.File(Destination, Current) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+      return;
+    end if;
+    const User: uint64 := LinuxStat.User(Original);
+    const Group: uint64 := LinuxStat.Group(Original);
+    if (User <> LinuxStat.User(Current) or Group <> LinuxStat.Group(Current))
+      and SetOwner(Destination, cast User as uint32, cast Group as uint32) <> cast 0 as int32
+    then
+      Faults.Native(Reply, Faults.Last());
+      return;
+    end if;
+  end if;
+  const Mode: uint32 := cast (LinuxStat.Mode(Original) and cast 511 as uint64) as uint32;
+  if Os.Chmod(Destination, Mode) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+
+  CopyAcl(Destination, Source, Mem.Text('system.posix_acl_access'), Reply);
+  if not Faults.Failed(Reply) and LinuxStat.Kind(Original) = cast 16384 as uint64 then
+    CopyAcl(Destination, Source, Mem.Text('system.posix_acl_default'), Reply);
+  end if;
+end procedure;
+
+@Rt.Routine
+function OpenAccess(Span: Mem.Address; Reply: Mem.Address): int32;
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return cast -1 as int32;
+  end if;
+  const Descriptor: int32 := Os.Open(Name, cast 657664 as int32, cast 0 as uint32);
+  if Descriptor < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Mem.Free(Name);
+  return Descriptor;
+end function;
+
+@Rt.Routine
+procedure CompareAndCopy(
+  Source: int32;
+  Destination: int32;
+  Original: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const Current: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if LinuxStat.File(
+    Source,
+    Original
+  ) <> cast 0 as int32 or LinuxStat.File(Destination, Current) <> cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+  const Kind: uint64 := LinuxStat.Kind(Original);
+  if (Kind <> cast 16384 as uint64 and Kind <> cast 32768 as uint64) or LinuxStat.Kind(
+    Current
+  ) <> Kind
+  then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+
+  Copy(Destination, Source, Original, Reply, false);
+end procedure;
+
+// Copy access permissions between the entries named by Source and Destination spans.
+// The final entries must have the same kind. Report failures in Reply.
+@Rt.Routine
+public procedure CopyAccess(Source: Mem.Address; Destination: Mem.Address; Reply: Mem.Address);
+begin
+  const Original: Mem.Address := Mem.Allocate(LinuxStat.BufferSize());
+  if Original = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const From: int32 := OpenAccess(Source, Reply);
+  if From >= cast 0 as int32 then
+    const Target: int32 := OpenAccess(Destination, Reply);
+    if Target >= cast 0 as int32 then
+      CompareAndCopy(From, Target, Original, Reply);
+      if Os.Close(Target) <> cast 0 as int32 and not Faults.Failed(Reply) then
+        Faults.Native(Reply, Faults.Last());
+      end if;
+    end if;
+
+    if Os.Close(From) <> cast 0 as int32 and not Faults.Failed(Reply) then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+  end if;
+
+  Mem.Free(Original);
+end procedure;
+
+end unit;
+

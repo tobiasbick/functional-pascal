@@ -1,0 +1,386 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.CreativePage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Creative as D;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Pages.Creative.State as Demo;
+uses Tests.Reference.Creative.Native as N;
+uses Tests.Reference.Developer.Rows as B;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: string) external Cui name 'cui_secondary';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Style: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Style.Store(0, Value);
+  discard Raw.Box(Ui, Style.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  Secondary(Ui, Hint);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Tags(Ui: Raw.Context; var S: Demo.State);
+begin
+  const States: array of D.Status := [
+    D.Status.Pending,
+    D.Status.InProgress,
+    D.Status.Submitted,
+    D.Status.InReview,
+    D.Status.Success,
+    D.Status.Failed,
+    D.Status.Expired
+  ];
+  using const O: C.Block of N.TagStyle := C.Allocate(1);
+  O.Store(0, N.TagStyle());
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 8.0, Wrap := true));
+  for J: int64 := 0 to 6 do
+    discard N.Tag(Ui, Text(Ui, Demo.Tags[J]), States[J], O.Address());
+  end for;
+
+  Raw.EndBox(Ui);
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 6.0,
+      Wrap := true,
+      Align := Layout.Alignment.Center
+    )
+  );
+  var Any: boolean := false;
+  O.Store(0, N.TagStyle(Size := 1, Removable := true));
+  for J: int64 := 0 to 6 do
+    if not S.Gone[J] then
+      Any := true;
+      S.Gone[J] := N.Tag(Ui, Text(Ui, Demo.Tags[J]), States[J], O.Address());
+    end if;
+  end for;
+
+  if not Any then
+    using const Style: C.Block of Native.ButtonOptions := C.Allocate(1);
+    Style.Store(
+      0,
+      Native.ButtonOptions(Size := Nav.Size.Small, Variant := Nav.ButtonVariant.Ghost)
+    );
+    if Raw.Button(Ui, Text(Ui, 'Bring them back'), Some(C.Erase(Style.Address()))) then
+      S.Gone := array.CreateFilled(7, false);
+    end if;
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Sliders(Ui: Raw.Context; var S: Demo.State);
+begin
+  using const V: C.Block of float32 := C.Allocate(1);
+  using const G: C.Block of N.GradientStyle := C.Allocate(1);
+  V.Store(0, S.Hue);
+  G.Store(0, N.GradientStyle(Swatch := true));
+  discard N.Gradient(Ui, Text(Ui, 'Hue'), V.Address(), 0.0, 360.0, G.Address());
+  S.Hue := V.Load(0);
+  V.Store(0, S.Kelvin);
+  G.Store(
+    0,
+    N.GradientStyle(
+      Kind := D.Track.Temperature,
+      Step := 100.0,
+      Icon := Some(Text(Ui, Icons.Target)),
+      Hint := Some(Text(Ui, 'Pick from image')),
+      Active := S.Picking
+    )
+  );
+  if N.Gradient(Ui, Text(Ui, 'White balance'), V.Address(), 2500.0, 10000.0, G.Address()) >= 2 then
+    S.Picking := not S.Picking;
+  end if;
+
+  S.Kelvin := V.Load(0);
+  V.Store(0, S.Opacity);
+  G.Store(
+    0,
+    N.GradientStyle(
+      Kind := D.Track.Opacity,
+      Color := Raw.Color(Red := 43, Green := 184, Blue := 166, Alpha := 255)
+    )
+  );
+  discard N.Gradient(Ui, Text(Ui, 'Opacity'), V.Address(), 0.0, 1.0, G.Address());
+  S.Opacity := V.Load(0);
+  using const Count: C.Block of int32 := C.Allocate(1);
+  using const Steps: C.Block of N.StepsStyle := C.Allocate(1);
+  Count.Store(0, S.Variations);
+  Steps.Store(
+    0, N.StepsStyle(
+      Icon := Some(Text(Ui, Icons.RefreshCw)),
+      Hint := Some(Text(Ui, 'Generate')),
+      Caption := if S.Generated > 0 then
+        Some(Text(Ui, Demo.Made(S)))
+      else
+        None
+      end if
+    )
+  );
+  if N.Steps(Ui, Text(Ui, 'Variations'), Count.Address(), 1, 4, Steps.Address()) >= 2 then
+    S.Generated := S.Generated + 1;
+  end if;
+
+  S.Variations := Count.Load(0);
+end procedure;
+
+procedure Palette(Ui: Raw.Context; var P: D.Palette);
+begin
+  using const Colors: C.Block of Raw.Color := C.Allocate(5);
+  using const Locked: C.Block of boolean := C.Allocate(5);
+  using const Seed: C.Block of uint32 := C.Allocate(1);
+  using const O: C.Block of N.StripStyle := C.Allocate(1);
+  for K: int64 := 0 to 4 do
+    Colors.Store(
+      K,
+      Raw.Color(
+        Red := P.Colors[K].Red,
+        Green := P.Colors[K].Green,
+        Blue := P.Colors[K].Blue,
+        Alpha := 255
+      )
+    );
+    Locked.Store(K, P.Locked[K]);
+  end for;
+
+  Seed.Store(0, P.Seed);
+  O.Store(
+    0,
+    N.StripStyle(Seed := Seed.Address(), Caption := Some(Text(Ui, 'Click a swatch to lock it')))
+  );
+  discard N.Strip(
+    Ui,
+    Text(Ui, 'Color palette'),
+    Colors.Address(),
+    Locked.Address(),
+    5,
+    O.Address()
+  );
+  P.Seed := Seed.Load(0);
+  for K: int64 := 0 to 4 do
+    P.Locked[K] := Locked.Load(K);
+    P.Colors[K].Red := Colors.Load(K).Red;
+    P.Colors[K].Green := Colors.Load(K).Green;
+    P.Colors[K].Blue := Colors.Load(K).Blue;
+  end for;
+end procedure;
+
+procedure Output(Ui: Raw.Context; var S: Demo.State; Grid: Raw.BoxOptions);
+begin
+  using const Index: C.Block of int32 := C.Allocate(1);
+  using const A: C.Block of N.AspectStyle := C.Allocate(1);
+  Index.Store(0, S.Aspect);
+  A.Store(0, N.AspectStyle(Custom := true));
+  discard N.Aspect(Ui, Text(Ui, 'Aspect ratio'), Index.Address(), A.Address());
+  S.Aspect := Index.Load(0);
+  Box(Ui, Grid);
+  using const O: C.Block of N.OptionsStyle := C.Allocate(1);
+  O.Store(0, N.OptionsStyle(Hint := Some(Text(Ui, 'Cut out')), Caption := Some(Text(Ui, 'erase'))));
+  Index.Store(0, S.Background);
+  discard N.Options(
+    Ui,
+    Text(Ui, 'Background'),
+    B.Texts(Ui, Demo.Backgrounds),
+    2,
+    Index.Address(),
+    Text(Ui, Icons.Scissors),
+    O.Address()
+  );
+  S.Background := Index.Load(0);
+  O.Store(
+    0,
+    N.OptionsStyle(Hint := Some(Text(Ui, 'Download')), Caption := Some(Text(Ui, Demo.Size(S))))
+  );
+  Index.Store(0, S.FileType);
+  if N.Options(
+    Ui,
+    Text(Ui, 'Save as'),
+    B.Texts(Ui, Demo.Formats),
+    3,
+    Index.Address(),
+    Text(Ui, Icons.Download),
+    O.Address()
+  ) >= 2
+  then
+    S.Saved := Index.Load(0);
+  end if;
+
+  S.FileType := Index.Load(0);
+  Raw.EndBox(Ui);
+  using const Value: C.Block of uint32 := C.Allocate(1);
+  using const Locked: C.Block of boolean := C.Allocate(1);
+  using const Field: C.Block of N.SeedStyle := C.Allocate(1);
+  Field.Store(
+    0, N.SeedStyle(
+      Caption := Some(
+        Text(
+          Ui, if S.Fixed then
+            'Same image every run'
+          else
+            'Random each run'
+          end if
+        )
+      )
+    )
+  );
+  Value.Store(0, S.Seed);
+  Locked.Store(0, S.Fixed);
+  discard N.Seed(Ui, Text(Ui, 'Seed'), Value.Address(), Locked.Address(), Field.Address());
+  S.Seed := Value.Load(0);
+  S.Fixed := Locked.Load(0);
+end procedure;
+
+// Render page_creative directly with CUI, retaining edits in S.
+public procedure Draw(Ui: Raw.Context; var S: Demo.State);
+begin
+  const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+  const Column: Raw.BoxOptions := Raw.BoxOptions(Width := Fill, Gap := 12.0);
+  const Grid: Raw.BoxOptions := Raw.BoxOptions(
+    Flow := Layout.Flow.Grid,
+    Columns := 2,
+    MinColumnWidth := 260.0,
+    Width := Fill,
+    Gap := 12.0
+  );
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Creative controls'), 2);
+  Raw.EndBox(Ui);
+  Section(
+    Ui,
+    'Status tag',
+    'An icon, a label and a tinted fill for each state. Click a small tag to remove it.'
+  );
+  Tags(Ui, var S);
+  Section(
+    Ui,
+    'Ratio slider',
+    'Two named parts with a bar between them. Drag it or use the arrow keys (Shift for steps of ten).'
+  );
+  Box(Ui, Column);
+  using const V: C.Block of float32 := C.Allocate(1);
+  using const O: C.Block of N.RatioStyle := C.Allocate(1);
+  V.Store(0, S.Coffee);
+  O.Store(0, N.RatioStyle(Tone := F.Tone.Warning));
+  discard N.Ratio(Ui, Text(Ui, 'COFFEE'), Text(Ui, 'MILK'), V.Address(), O.Address());
+  S.Coffee := V.Load(0);
+  V.Store(0, S.Train);
+  O.Store(0, N.RatioStyle(Tone := F.Tone.Info));
+  discard N.Ratio(Ui, Text(Ui, 'TRAIN'), Text(Ui, 'TEST'), V.Address(), O.Address());
+  S.Train := V.Load(0);
+  Raw.EndBox(Ui);
+  Section(
+    Ui,
+    'Gradient and step sliders',
+    'The track is the value: a hue, a white balance, an opacity. Step sliders snap to a few stops.'
+  );
+  Box(Ui, Grid);
+  Sliders(Ui, var S);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Palette strip', 'Click a swatch to lock it, then shuffle the rest.');
+  Palette(Ui, var S.Swatches);
+  Section(
+    Ui,
+    'Aspect ratio, options and seed',
+    'Each ratio drawn as its own shape, a choice with the action it feeds, and a seed that rolls.'
+  );
+  Box(Ui, Column);
+  Output(Ui, var S, Grid);
+  Raw.EndBox(Ui);
+end procedure;
+
+// Replay one interaction in the 1080-point layout.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action = '' then
+    return;
+  end if;
+
+  if Tick = 4 then
+    case Action of
+      when 'remove':
+        FramesUi.Content(Ui, 318.0, 242.0);
+      when 'ratio':
+        FramesUi.Content(Ui, 563.0, 380.0);
+      when 'hue':
+        FramesUi.Content(Ui, 527.0, 630.0);
+      when 'pick':
+        FramesUi.Content(Ui, 1012.0, 630.0);
+      when 'generate':
+        FramesUi.Content(Ui, 1012.0, 725.0);
+      when 'lock':
+        FramesUi.Content(Ui, 350.0, 910.0);
+      when 'shuffle':
+        FramesUi.Content(Ui, 1012.0, 910.0);
+      when 'aspect':
+        FramesUi.Content(Ui, 658.0, 1100.0);
+      when 'format':
+        FramesUi.Content(Ui, 832.0, 1214.0);
+      when 'save':
+        FramesUi.Content(Ui, 1012.0, 1214.0);
+      when 'fixed':
+        FramesUi.Content(Ui, 1012.0, 1310.0);
+      when 'roll':
+        FramesUi.Content(Ui, 978.0, 1310.0);
+      else
+        panic(Action);
+    end case;
+  elsif (Tick = 7) and (Action = 'ratio') then
+    FramesUi.Content(Ui, 765.0, 380.0);
+  elsif Tick in [6, 8] then
+    Mouse(Ui, 0, Tick = 6);
+  end if;
+end procedure;
+
+// Check that Action changed the committed model S.
+public procedure Verify(Action: string; S: Demo.State);
+begin
+  const Passed: boolean := case Action of
+    when 'remove': S.Gone[0];
+    when 'ratio': S.Coffee > 0.5;
+    when 'hue': S.Hue > 200.0;
+    when 'pick': S.Picking;
+    when 'generate': S.Generated = 1;
+    when 'lock': S.Swatches.Locked[0];
+    when 'shuffle': S.Swatches.Seed <> 7;
+    when 'aspect': S.Aspect = 3;
+    when 'format': S.FileType = 1;
+    when 'save': S.Saved = 0;
+    when 'fixed': S.Fixed;
+    when 'roll': S.Seed <> 1234567890;
+    else true;
+  end case;
+  if not Passed then
+    panic('Missing creative edit: ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

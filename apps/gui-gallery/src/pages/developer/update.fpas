@@ -1,0 +1,50 @@
+// [Documentation](../../../README.md#developer-tools)
+
+unit Pages.Developer.Update;
+
+uses Std.Ui.Gui.Developer as D;
+
+uses Pages.Developer.State as Local;
+
+// Apply Value from section I to S and return the new choices.
+function Apply(S: Local.State; I: int64; Value: D.Event): Local.State;
+begin
+  var Next: Local.State := S;
+  case Value of
+    when D.Event.TestAction(_, _, _), D.Event.FrameClicked(_), D.Event.RevisionClicked(_), D.Event.FileOpened(_), D.Event.DayHovered(_, _):
+      return S;
+    when D.Event.Inspect(const T: D.Timeline):
+      Next.Trace := T;
+      if T.Selected < 0 then
+        Next.Trace.Selected := 8;
+      end if;
+    when D.Event.SelectRow(const Index: int32, _):
+      Next.Selected[I] := Index;
+    when D.Event.OpenProblem(_):
+      return S;
+    when D.Event.Pairs(const P: array of D.Pair):
+      Next.Headers := P;
+    when D.Event.Rules(const R: array of D.Rule):
+      Next.Rules := R;
+    when D.Event.Scheduled(const Cron: string, _, _):
+      Next.Cron := Cron;
+    when D.Event.Keys(const Mods: int32, _, _):
+      Next.Mods := Mods;
+    when D.Event.Matched(_, _, _, _, _, _), D.Event.Requested(_, _, _), D.Event.EndpointChanged(_, _), D.Event.FlagChanged(_, _, _, _), D.Event.RangeChanged(_, _):
+      return S;
+  end case;
+
+  return Next;
+end function;
+
+// Dispatch Input to its control in Current.
+public function Update(Current: Local.State; Input: Local.Message): Local.State;
+begin
+  case Input of
+    when Local.Message.Tools(const Index: int64, const Value: D.Event):
+      return Apply(Current, Index, Value);
+  end case;
+end function;
+
+end unit;
+

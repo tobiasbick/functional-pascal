@@ -1,0 +1,95 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Literals;
+
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Return the type of the literal `Node`. A numeric literal takes the type `Expected` when it fits.
+public function Literal(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  Expected: int64
+): int64;
+begin
+  if Node.Modifier = 'interpolation' then
+    return Builtins.Scalar(var State, 'string');
+  end if;
+
+  if Node.Name in ['true', 'false'] then
+    return Builtins.Scalar(var State, 'boolean');
+  end if;
+
+  if Node.Name = 'None' then
+    if Types.Read(State.TypeTable, Expected).Tag = Types.Kind.OptionValue then
+      return Expected;
+    end if;
+
+    return Model.Intern(
+      var State,
+      Types.TypeInfo(Tag := Types.Kind.OptionValue, Parts := [Types.Pending])
+    );
+  end if;
+
+  if Node.EndByte <= Node.StartByte then
+    return Types.Pending;
+  end if;
+  const Bytes: array of uint8 := UnitData.Source.Document.Text;
+  if Bytes[Node.StartByte] in [cast 39 as uint8, cast 35 as uint8] then
+    if Types.Read(State.TypeTable, Expected).Tag = Types.Kind.CharValue then
+      const Source: Directives.Document := UnitData.Source.Document;
+      const Scanned: Lexeme.TextScan := Lexeme.ScanText(
+        Source.Tokens,
+        Source.Path,
+        Node.StartByte,
+        true
+      );
+      case Utf8.DecodeAt(Scanned.Bytes, 0) of
+        when Ok(const Scalar: Utf8.Scalar) if Scalar.NextOffset = Scanned.Bytes.Length():
+          return Expected;
+        when Ok(_), Error(_):
+          Model.Problem(
+            var UnitData, Model.NameRange(Node), Codes.CharLiteral,
+            'A char literal must contain exactly one Unicode scalar'
+          );
+      end case;
+
+      return Expected;
+    end if;
+
+    return Builtins.Scalar(var State, 'string');
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Expected);
+  var Fractional: boolean := false;
+  for At: int64 := Node.StartByte to Node.EndByte - 1 do
+    if Bytes[At] = 46 then
+      Fractional := true;
+      break;
+    end if;
+  end for;
+
+  if Fractional then
+    if Shape.Tag = Types.Kind.FractionValue then
+      return Expected;
+    end if;
+
+    return Builtins.Scalar(var State, 'float64');
+  end if;
+
+  if Shape.Tag in [Types.Kind.IntegerValue, Types.Kind.SubrangeValue, Types.Kind.FractionValue] then
+    return Expected;
+  end if;
+
+  return Builtins.Scalar(var State, 'int64');
+end function;
+
+end unit;
+

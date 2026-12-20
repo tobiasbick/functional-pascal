@@ -1,0 +1,116 @@
+// [Documentation](../../../../docs/pascal/std/net/sockets.md#tests)
+
+unit Tests.Fpas.Std.Net.Sockets;
+
+uses Std.Net.Sockets as Tcp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function ReadExactly(Stream: Tcp.TcpStream; Count: uint64): array of uint8;
+begin
+  var Data: array of uint8 := [];
+  while cast Data.Length() as uint64 < Count do
+    const Chunk: array of uint8 := Tcp.Read(
+      Stream,
+      Count - cast Data.Length() as uint64,
+      2000
+    ).Unwrap();
+    if Chunk.Length() = 0 then
+      panic('Unexpected EOF');
+    end if;
+
+    Data := Data + Chunk;
+  end while;
+
+  return Data;
+end function;
+
+@Test.Theory
+@Test.InlineData('127.0.0.1')
+@Test.InlineData('::1')
+procedure ConnectTransferAndHalfClose(Address: string);
+begin
+  using const Server: Tcp.TcpListener := Tcp.ListenTcp(
+    Tcp.Endpoint(Address := Address, Port := 0)
+  ).Unwrap();
+  const Port: uint16 := Tcp.LocalPort(Server).Unwrap();
+  Assert.IsTrue(Port > 0);
+  Assert.IsTrue(Tcp.Accept(Server, 0) is Error(Tcp.SocketError.Timeout));
+  using const Client: Tcp.TcpStream := Tcp.ConnectTcp(
+    Tcp.Endpoint(Address := Address, Port := Port),
+    2000
+  ).Unwrap();
+  using const Peer: Tcp.TcpStream := Tcp.Accept(Server, 2000).Unwrap();
+  Assert.IsTrue(Tcp.Read(Peer, 8, 0) is Error(Tcp.SocketError.Timeout));
+  Assert.IsTrue(Tcp.Read(Peer, 8, 30) is Error(Tcp.SocketError.Timeout));
+
+  Assert.Equal(cast 0 as uint64, Tcp.Write(Client, [], 0).Unwrap());
+  Assert.Equal(cast 3 as uint64, Tcp.Write(Client, [0, 255, 7], 2000).Unwrap());
+  Assert.IsTrue(Tcp.ShutdownWrite(Client).Unwrap());
+  Assert.IsTrue(Tcp.ShutdownWrite(Client).Unwrap());
+  Assert.IsTrue(Tcp.Write(Client, [1], 0) is Error(Tcp.SocketError.ConnectionClosed));
+  Assert.Equal([cast 0 as uint8, 255, 7], ReadExactly(Peer, 3));
+  Assert.Equal(0, Tcp.Read(Peer, 8, 2000).Unwrap().Length());
+
+  Assert.Equal(cast 1 as uint64, Tcp.Write(Peer, [42], 2000).Unwrap());
+  Assert.Equal([cast 42 as uint8], ReadExactly(Client, 1));
+  Assert.IsTrue(Tcp.Read(Peer, 65537, 0) is Error(Tcp.SocketError.Limit));
+end procedure;
+
+@Test.Fact
+procedure ReportsInvalidAndOccupiedAddresses();
+begin
+  Assert.IsTrue(
+    Tcp.ListenTcp(
+      Tcp.Endpoint(Address := 'localhost', Port := 0)
+    ) is Error(Tcp.SocketError.InvalidAddress)
+  );
+  Assert.IsTrue(
+    Tcp.ListenTcp(
+      Tcp.Endpoint(Address := '127.0.0.1'#0'other', Port := 0)
+    ) is Error(Tcp.SocketError.InvalidAddress)
+  );
+  Assert.IsTrue(
+    Tcp.ConnectTcp(
+      Tcp.Endpoint(Address := '127.0.0.1', Port := 0),
+      0
+    ) is Error(Tcp.SocketError.InvalidAddress)
+  );
+  using const Server: Tcp.TcpListener := Tcp.ListenTcp(
+    Tcp.Endpoint(Address := '127.0.0.1', Port := 0)
+  ).Unwrap();
+  const Bound: Tcp.Endpoint := Tcp.Endpoint(
+    Address := '127.0.0.1',
+    Port := Tcp.LocalPort(Server).Unwrap()
+  );
+  // Winsock can report AccessDenied for a port held with SO_EXCLUSIVEADDRUSE.
+  case Tcp.ListenTcp(Bound) of
+    when Error(const Cause: Tcp.SocketError):
+      Assert.IsTrue(Cause in [Tcp.SocketError.AddressInUse, Tcp.SocketError.AccessDenied]);
+    when Ok(_):
+      Assert.Fail('A second listener obtained the same endpoint');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure ReportsTheAcceptedPrefix();
+begin
+  using const Server: Tcp.TcpListener := Tcp.ListenTcp(
+    Tcp.Endpoint(Address := '127.0.0.1', Port := 0)
+  ).Unwrap();
+  const At: Tcp.Endpoint := Tcp.Endpoint(
+    Address := '127.0.0.1',
+    Port := Tcp.LocalPort(Server).Unwrap()
+  );
+  using const Client: Tcp.TcpStream := Tcp.ConnectTcp(At, 2000).Unwrap();
+  using const Peer: Tcp.TcpStream := Tcp.Accept(Server, 2000).Unwrap();
+  const Data: array of uint8 := array.CreateFilled(65537, cast 255 as uint8);
+  const Sent: uint64 := Tcp.Write(Client, Data, 2000).Unwrap();
+  Assert.IsTrue((Sent > 0) and (Sent <= 65536));
+  Assert.IsTrue(Tcp.ShutdownWrite(Client).Unwrap());
+  Assert.Equal(array.CreateFilled(cast Sent as int64, cast 255 as uint8), ReadExactly(Peer, Sent));
+  Assert.Equal(0, Tcp.Read(Peer, 8, 2000).Unwrap().Length());
+end procedure;
+
+end unit;
+

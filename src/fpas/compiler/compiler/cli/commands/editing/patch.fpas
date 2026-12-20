@@ -1,0 +1,295 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/editing.md#source)
+
+unit Compiler.Cli.Commands.Editing.Patch;
+
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Editing.Content as Content;
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Text as Text;
+
+type Interval = record
+  // Zero-based first line.
+  public First: int64;
+  // Number of affected lines.
+  public Count: int64;
+end record;
+
+function Span(Word: string; Prefix: string): result of (Interval, string);
+begin
+  if not S.StartsWith(Word, Prefix) then
+    return Error('Expected a signed hunk range.');
+  end if;
+  const Pair: array of string := S.Split(S.Slice(Word, 1, Word.Length() - 1), ',');
+  const Start: int64 := Options.Coordinate(Pair[0]);
+  const Count: int64 := if Pair.Length() = 1 then
+    1
+  else
+    Options.Coordinate(Pair[1])
+  end if;
+  if (Pair.Length() > 2) or (Start < 0) or (Count < 0) or ((Count <> 0) and (Start = 0)) then
+    return Error('Invalid hunk range: ' + Word);
+  end if;
+
+  return Ok(
+    Interval(
+      First := if Count = 0 then
+        Start
+      else
+        Start - 1
+      end if, Count := Count
+    )
+  );
+end function;
+
+const Missing: string := #92' No newline at end of file';
+
+function Counts(Old: int64; New: int64): string;
+begin
+  return 'old=' + Diag.FormatDecimal(Old) + ', new=' + Diag.FormatDecimal(New);
+end function;
+
+// Count the complete body before indexing the source. A removed "-- " line and
+// an added "++ " line can also look like the next pair of file headers.
+function CheckCounts(
+  File: Content.Source;
+  Rows: array of string;
+  Header: int64;
+  Old: Interval;
+  New: Interval
+): result of (boolean, string);
+begin
+  var Taken: int64 := 0;
+  var Written: int64 := 0;
+  var At: int64 := Header + 1;
+  while (At < Rows.Length()) and (Rows[At] <> '') do
+    const Row: string := Rows[At];
+    if S.StartsWith(Row, '--- ') and (At + 1 < Rows.Length()) and S.StartsWith(
+      Rows[At + 1],
+      '+++ '
+    )
+    then
+      if (Taken >= Old.Count) or (Written >= New.Count) or (Old.First >= File.Starts.Length() - 1 -
+        Taken)
+      then
+        break;
+      end if;
+      const Start: int64 := File.Starts[Old.First + Taken];
+      if Row <> '-' + Text.Decode(File.Data, Start, Text.LinePast(File.Data, Start)) then
+        break;
+      end if;
+    end if;
+
+    case Row[0] of
+      when ' ':
+        Taken := Taken + 1;
+        Written := Written + 1;
+      when '-':
+        Taken := Taken + 1;
+      when '+':
+        Written := Written + 1;
+      else
+        break;
+    end case;
+
+    At := At + 1;
+    if (At < Rows.Length()) and (Rows[At] = Missing) then
+      At := At + 1;
+    end if;
+  end while;
+
+  if (Taken <> Old.Count) or (Written <> New.Count) then
+    return Error(
+      File.Path + ' ' + Rows[Header] + ' line count mismatch, expected ' + Counts(
+        Old.Count,
+        New.Count
+      ) + ', found ' + Counts(Taken, Written) + '.'
+    );
+  end if;
+
+  return Ok(true);
+end function;
+
+function Hunk(
+  File: Content.Source;
+  Rows: array of string;
+  var At: int64;
+  var Delta: int64
+): result of (Edits.Edit, string);
+begin
+  const Header: array of string := S.Split(Rows[At], ' ');
+  if (Header.Length() < 4) or (Header[0] <> '@@') or (Header[3] <> '@@') then
+    return Error('Expected a unified diff hunk header.');
+  end if;
+  const Old: Interval := try Span(Header[1], '-');
+  const New: Interval := try Span(Header[2], '+');
+  discard try CheckCounts(File, Rows, At, Old, New);
+  if (Old.First >= File.Starts.Length() - Old.Count) or (Old.First + Delta <> New.First)
+    or ((Old.Count = 0) and (New.Count = 0))
+  then
+    return Error('Hunk positions do not match ' + File.Path);
+  end if;
+
+  At := At + 1;
+  if (Old.Count = 0) and (Old.First = File.Starts.Length() - 1) and (File.Data.Length() > 0)
+    and (File.Data[
+    File.Data.Length() - 1
+  ] <> 10) and (File.Data[File.Data.Length() - 1] <> 13)
+  then
+    return Error('Include the unterminated last line in the hunk.');
+  end if;
+  var Taken: int64 := 0;
+  var Written: int64 := 0;
+  var Body: Builder.Buffer := Builder.Empty();
+  while (Taken < Old.Count) or (Written < New.Count) do
+    if (At >= Rows.Length()) or (Rows[At] = '') then
+      return Error('Incomplete patch for ' + File.Path);
+    end if;
+    const Row: string := Rows[At];
+    const Marker: char := Row[0];
+    if not (cast Marker as string in [' ', '+', '-']) then
+      return Error('Use space, + or - before a patch line.');
+    end if;
+    const Part: string := S.Slice(Row, 1, Row.Length() - 1);
+    At := At + 1;
+    const Terminated: boolean := (At = Rows.Length()) or (Rows[At] <> Missing);
+    if not Terminated then
+      At := At + 1;
+    end if;
+
+    if Marker <> '+' then
+      const Index: int64 := Old.First + Taken;
+      const Start: int64 := File.Starts[Index];
+      const Limit: int64 := File.Starts[Index + 1];
+      const Past: int64 := Text.LinePast(File.Data, Start);
+      if (Part <> Text.Decode(File.Data, Start, Past)) or (Terminated <> (Past < Limit)) then
+        return Error('Patch context does not match ' + File.Path);
+      end if;
+
+      if Marker = ' ' then
+        Builder.Append(var Body, Text.Decode(File.Data, Start, Limit));
+      end if;
+
+      Taken := Taken + 1;
+    else
+      Builder.Append(var Body, Part);
+      if Terminated then
+        Builder.Append(var Body, File.Ending);
+      end if;
+    end if;
+
+    if Marker <> '-' then
+      Written := Written + 1;
+      if not Terminated and ((Written <> New.Count) or (Old.First +
+        Old.Count <> File.Starts.Length() - 1))
+      then
+        return Error('Invalid newline marker.');
+      end if;
+    end if;
+  end while;
+
+  Delta := Delta + Written - Taken;
+  return Ok(Content.Change(File, Old.First, Taken, Builder.Finish(Body)));
+end function;
+
+function Label(Row: string): string;
+begin
+  const Name: string := S.Slice(Row, 4, Row.Length() - 4);
+  return S.Split(Name, #9)[0];
+end function;
+
+function Target(Old: string; New: string): result of (string, string);
+begin
+  var Path: string := Old;
+  if S.StartsWith(Old, 'a/') and S.StartsWith(New, 'b/') and (S.Slice(
+    Old,
+    2,
+    Old.Length() - 2
+  ) = S.Slice(New, 2, New.Length() - 2))
+  then
+    Path := S.Slice(Old, 2, Old.Length() - 2);
+  elsif Old <> New then
+    return Error('Patch paths must identify the same existing file.');
+  end if;
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Parts: array of string := S.Split(S.Replace(Path, #92, '/'), '/');
+  if (Path = '') or Paths.IsAbsolute(
+    Path,
+    Style
+  ) or ('' in Parts) or ('..' in Parts) or (':' in Path)
+  then
+    return Error('Use patch paths relative to the current directory.');
+  end if;
+
+  return Ok(S.Join(Parts, '/'));
+end function;
+
+// Validate every file and hunk in a unified Diff before returning byte edits.
+public function Parse(Diff: string): result of (array of Edits.FilePlan, string);
+begin
+  const Rows: array of string := S.Split(S.Replace(Diff, #13#10, #10), #10);
+  var Plans: array of Edits.FilePlan := [];
+  var Seen: dict of string to boolean := [:];
+  var At: int64 := 0;
+  while At < Rows.Length() do
+    if (At = Rows.Length() - 1) and (Rows[At] = '') then
+      break;
+    end if;
+
+    if S.StartsWith(Rows[At], 'diff --git ') then
+      At := At + 1;
+      if (At < Rows.Length()) and S.StartsWith(Rows[At], 'index ') then
+        At := At + 1;
+      end if;
+    end if;
+
+    if (At + 1 >= Rows.Length()) or not S.StartsWith(Rows[At], '--- ') or not S.StartsWith(
+      Rows[At + 1],
+      '+++ '
+    )
+    then
+      return Error('Expected --- and +++ file headers.');
+    end if;
+    const Path: string := try Target(Label(Rows[At]), Label(Rows[At + 1]));
+    const File: Content.Source := try Content.Read(Path);
+    const Key: string := Identity.Key(File.Path);
+    if Key in Seen then
+      return Error('Repeated patch target: ' + Path);
+    end if;
+
+    Seen[Key] := true;
+    At := At + 2;
+    var Changes: array of Edits.Edit := [];
+    var Delta: int64 := 0;
+    var Last: int64 := 0;
+    while (At < Rows.Length()) and S.StartsWith(Rows[At], '@@ ') do
+      const Item: Edits.Edit := try Hunk(File, Rows, var At, var Delta);
+      if Item.StartByte < Last then
+        return Error('Overlapping or unordered patch hunks.');
+      end if;
+
+      Last := Item.EndByte;
+      Changes := Changes + [Item];
+    end while;
+
+    if Changes.Length() = 0 then
+      return Error('Expected at least one patch hunk.');
+    end if;
+    const Plan: Edits.FilePlan := try Edits.Prepare(File.Path, File.Data, Changes);
+    Plans := Plans + [Plan];
+  end while;
+
+  if Plans.Length() = 0 then
+    return Error('Expected a unified diff on stdin.');
+  end if;
+
+  return Ok(Plans);
+end function;
+
+end unit;
+

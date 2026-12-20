@@ -1,0 +1,47 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.SemanticPages;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Syntax.Parser as Parser;
+
+@Test.Fact
+procedure ExpressionPagesPreserveSnapshotsAcrossWritesAndFlushes();
+begin
+  var Code: string := 'program Many; begin ';
+  for I: int64 := 1 to 256 do
+    Code := Code + 'discard 1; ';
+  end for;
+  const Source: Directives.Document := Directives.Prepare(
+    'many.fpas', (Code + 'end; end program;').ToUtf8Bytes()
+  );
+  var UnitData: Model.UnitSemantics := Model.UnitSemantics(
+    UnitId := 0, Source := Parser.ParseFile(Source), Project := 'many'
+  );
+  const Original: Model.Expression := Model.Expression(TypeId := 7, Alias := 'Original');
+  const Updated: Model.Expression := Model.Expression(TypeId := 9, Alias := 'Updated');
+  Model.SetExpression(var UnitData, 31, Original);
+  const Saved: Model.UnitSemantics := UnitData;
+  Model.SetExpression(var UnitData, 31, Updated);
+  Assert.Equal(Updated, Model.ExpressionAt(UnitData, 31));
+  Assert.Equal(Original, Model.ExpressionAt(Saved, 31));
+  Model.SetExpression(var UnitData, 32, Original);
+  Model.SetExpression(var UnitData, 511, Updated);
+  Model.SetExpression(var UnitData, 30, Original);
+  Assert.Equal(Updated, Model.ExpressionAt(UnitData, 31));
+  Assert.Equal(Model.Expression(), Model.ExpressionAt(UnitData, 33));
+  Model.FlushBuffers(var UnitData);
+  Model.FlushBuffers(var UnitData);
+  Assert.Equal(Original, UnitData.Expressions[0][30]);
+  Assert.Equal(Updated, UnitData.Expressions[0][31]);
+  Assert.Equal(Original, UnitData.Expressions[1][0]);
+  Assert.Equal(Updated, UnitData.Expressions[15][31]);
+  Assert.Equal(Model.Expression(), Model.ExpressionAt(Saved, 32));
+end procedure;
+
+end unit;
+

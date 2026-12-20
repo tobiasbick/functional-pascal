@@ -1,0 +1,173 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.Driver;
+
+uses Std.Console as Console;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Headless as Head;
+
+uses Gallery.App.Keys as Keys;
+uses Gallery.App.State as G;
+uses Gallery.App.Update as App;
+uses Gallery.App.View as View;
+
+// Gallery session with the same model, message and host types as the executable.
+public type Session = Head.Session of (G.State, G.Msg, boolean);
+
+const Plain: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+
+// Return the last committed gallery state of S.
+public function Model(S: Session): G.State;
+begin
+  return Head.Snapshot(S).Model;
+end function;
+
+// Return the focused control ID in S or an empty string if no control has focus.
+public function Focus(S: Session): string;
+begin
+  return case Head.Snapshot(S).FocusId of
+    when Some(const Id: string): Id;
+    when None: '';
+  end case;
+end function;
+
+// Check that a visible line of S contains Value. Include the frame on failure.
+public procedure Expect(S: Session; Value: string);
+requires Value <> '';
+begin
+  const Picture: Frames.Frame of G.Msg := Head.Snapshot(S).Picture;
+  var Lines: array of string := [];
+  for Row: int64 := 0 to Picture.Area.Rows - 1 do
+    const Line: string := Frames.Line(Picture, Row).Unwrap();
+    if Strings.IndexOf(Line, Value) <> None then
+      return;
+    end if;
+
+    Lines := Lines + [Line];
+  end for;
+
+  panic('Missing "' + Value + '" in frame'#10 + Strings.Join(Lines, #10));
+end procedure;
+
+// Process one Event in S through the gallery key handler and the host.
+public procedure Send(var S: Session; Event: Console.Event);
+begin
+  Assert.Equal(Mvu.Admission.Accepted, Head.Send(var S, Event));
+  const Result: Head.StepResult := Head.Step(var S).Unwrap();
+  Assert.IsTrue(Result in [Head.StepResult.Rendered, Head.StepResult.Unchanged]);
+end procedure;
+
+// Press the unmodified key Code in S.
+public procedure Press(var S: Session; Code: Console.Key);
+begin
+  Send(var S, Console.Event.KeyPressed(Code, Plain));
+end procedure;
+
+// Press Shift with Code in S.
+public procedure Shift(var S: Session; Code: Console.Key);
+begin
+  Send(
+    var S, Console.Event.KeyPressed(
+      Code, Plain with
+        Shift := true;
+      end with
+    )
+  );
+end procedure;
+
+// Type Value in S one Unicode scalar at a time.
+public procedure Text(var S: Session; Value: string);
+begin
+  for Position: int64 := 0 to Value.Length() - 1 do
+    Send(var S, Console.Event.TextEntered(cast Value[Position] as string, Plain));
+  end for;
+end procedure;
+
+// Press Ctrl with the character Value in S.
+public procedure Ctrl(var S: Session; Value: string);
+requires Value.Length() = 1;
+begin
+  Send(
+    var S, Console.Event.TextEntered(
+      Value, Plain with
+        Ctrl := true;
+      end with
+    )
+  );
+end procedure;
+
+// Resize S to Columns and keep the standard test height.
+public procedure Resize(var S: Session; Columns: int64);
+requires Columns > 0;
+begin
+  Send(var S, Console.Event.Resized(Console.Dimensions(Columns := Columns, Rows := 25)));
+end procedure;
+
+// Switch S between the wide and compact test viewports.
+public procedure SwitchWidth(var S: Session);
+requires S.Viewport.Columns in [80, 56];
+begin
+  const Columns: int64 := if S.Viewport.Columns = 80 then
+    56
+  else
+    80
+  end if;
+  Resize(var S, Columns);
+end procedure;
+
+// Click the zero-based Column and Row of S, including mouse release.
+public procedure At(var S: Session; Column: int64; Row: int64);
+begin
+  const Cell: Console.Cell := Console.Cell(Column := Column, Row := Row);
+  Send(var S, Console.Event.MouseDown(Console.Button.Left, Cell, Plain));
+  Send(var S, Console.Event.MouseUp(Console.Button.Left, Cell, Plain));
+end procedure;
+
+// Click the center of the visible target Id in S. Disabled targets receive the same input.
+public procedure Click(var S: Session; Id: string);
+requires Id <> '';
+begin
+  for Control: Frames.Control of G.Msg in Frames.Controls(Head.Snapshot(S).Picture) do
+    if Control.Id = Id then
+      const Area: Frames.Bounds := Control.Area;
+      At(var S, Area.Column + Area.Columns div 2, Area.Row + Area.Rows div 2);
+      return;
+    end if;
+  end for;
+
+  panic('Missing target "' + Id + '" on ' + Model(S).Page);
+end procedure;
+
+// Start the gallery at Columns by 25 cells and open Page through its navigation control.
+public function Start(Columns: int64; Page: string): Session;
+requires Columns > 0;
+requires Page <> '';
+begin
+  const Options: Head.Options of (G.State, boolean) := Head.Options(CloseOnQ := true);
+  var S: Session := Head.Start(
+    G.State(), App.Update, View.Screen,
+    Console.Dimensions(Columns := Columns, Rows := 25), Options
+  ).Unwrap();
+  S.OnKey := Some(Head.KeyHandler(MapKey := Keys.KeyInput));
+  if Columns < G.Wide then
+    const Initial: string := Model(S).Page;
+    Click(var S, Initial);
+  end if;
+
+  Click(var S, Page);
+  Assert.Equal(Page, Model(S).Page);
+  Assert.Equal('', Model(S).Overlay);
+  return S;
+end function;
+
+// Close S and stop accepting input or background replies.
+public procedure Close(var S: Session);
+begin
+  Head.Close(var S);
+end procedure;
+
+end unit;
+

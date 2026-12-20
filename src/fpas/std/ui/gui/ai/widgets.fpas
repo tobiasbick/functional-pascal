@@ -1,0 +1,333 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/ai.md)
+
+unit Std.Ui.Gui.Ai.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Ai as A;
+uses Std.Ui.Gui.Ai.Composer as Composer;
+uses Std.Ui.Gui.Ai.Native as N;
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Charts as Charts;
+uses Std.Ui.Gui.Charts.Visualization.Native as V;
+uses Std.Ui.Gui.Charts.Visualization.Series as S;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Motion.Native as Clock;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+uses Std.Ui.Gui.Views as Views;
+
+procedure Invalid of M(var F: W.FrameState of M);
+begin
+  F.Failure := Some('Invalid conversation data.');
+end procedure;
+
+function Source of M(var F: W.FrameState of M; D: A.Source): option of N.Source;
+begin
+  const Url: option of cpointer of C.Char := W.Text(var F, D.Url);
+  if Url is None then
+    return None;
+  end if;
+
+  return Some(
+    N.Source(
+      Url := Url.Unwrap(),
+      Title := Text.OptionalText(var F, D.Title),
+      Snippet := Text.OptionalText(var F, D.Snippet)
+    )
+  );
+end function;
+
+// Render Scene under Scope in F. Use B for drafts and Draw for disclosure children.
+public procedure Paint of M(
+  var F: W.FrameState of M;
+  var B: Editors.Table;
+  Scope: string;
+  Scene: A.Scene of (M, Views.View of M);
+  Draw: procedure(
+    var State: W.FrameState of M;
+    var Table: Editors.Table;
+    Path: string;
+    Node: Views.View of M
+  )
+);
+  procedure Send(var State: W.FrameState of M; E: A.Event; Note: Nav.Notice);
+  begin
+    if not State.Live and (Scene.Changed is Some(_)) then
+      const Change: function(Value: A.Event): M := Scene.Changed.Unwrap();
+      Buttons.Activate(var State, Change(E), Note);
+    end if;
+  end procedure;
+
+  procedure Select(var State: W.FrameState of M; Index: int32);
+  begin
+    if Index >= 0 then
+      Send(var State, A.Event.Select(cast Index as int64), Nav.Notice());
+    end if;
+  end procedure;
+
+begin
+  const Id: option of cpointer of C.Char := W.IdText(var F, Scene.Id);
+  if Id is None then
+    return;
+  end if;
+  const Key: cpointer of C.Char := Id.Unwrap();
+  if (Scene.Children.Length() > 0) and not (Scene.Content is A.Item.Reasoning(_, _, _)) then
+    Invalid(var F);
+    return;
+  end if;
+
+  case Scene.Content of
+    when A.Item.Reasoning(const Busy: boolean, const Seconds: float32, const Title: string):
+      if not S.Nonnegative(Seconds) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const O: C.Block of N.Reason := C.Allocate(1);
+      O.Store(
+        0,
+        N.Reason(Thinking := Busy, Seconds := Seconds, Title := Text.OptionalText(var F, Title))
+      );
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      if N.BeginReason(F.Ui, Key, O.Address()) then
+        for Child: Views.View of M in Scene.Children do
+          Draw(var F, var B, Scope, Child);
+        end for;
+
+        N.EndReason(F.Ui);
+      end if;
+    when A.Item.ToolCall(const Call: A.Tool):
+      if not S.Nonnegative(Call.Seconds) then
+        Invalid(var F);
+        return;
+      end if;
+      const Name: option of cpointer of C.Char := W.Text(var F, Call.Name);
+      using const O: C.Block of N.Tool := C.Allocate(1);
+      O.Store(
+        0,
+        N.Tool(
+          Status := Call.State,
+          Icon := Text.OptionalText(var F, Call.Icon),
+          Detail := Text.OptionalText(var F, Call.Detail),
+          Input := Text.OptionalText(var F, Call.Input),
+          Output := Text.OptionalText(var F, Call.Output),
+          Seconds := Call.Seconds
+        )
+      );
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      N.Call(F.Ui, Key, Name.Unwrap(), O.Address());
+    when A.Item.AgentPlan(const Title: string, const Steps: array of A.Step):
+      const Count: int64 := Steps.Length();
+      if (Count < 1) or (Count > 2147483647) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Items: C.Block of N.Step := C.Allocate(Count);
+      for J: int64 := 0 to Count - 1 do
+        const Name: option of cpointer of C.Char := W.Text(var F, Steps[J].Title);
+        if Name is None then
+          return;
+        end if;
+
+        Items.Store(
+          J,
+          N.Step(
+            Title := Name.Unwrap(),
+            Detail := Text.OptionalText(var F, Steps[J].Detail),
+            Status := Steps[J].State
+          )
+        );
+      end for;
+
+      using const O: C.Block of N.Plan := C.Allocate(1);
+      O.Store(0, N.Plan(Title := Text.OptionalText(var F, Title)));
+      if F.Failure is Some(_) then
+        return;
+      end if;
+      const Hit: int32 := N.Steps(F.Ui, Key, Items.Address(), cast Count as int32, O.Address());
+      Select(var F, Hit);
+    when A.Item.AgentStatus(const Title: string, const State: A.Status, const Seconds: float32, const Icon: string):
+      if not S.Nonnegative(Seconds) then
+        Invalid(var F);
+        return;
+      end if;
+      const Label: option of cpointer of C.Char := W.Text(var F, Title);
+      using const O: C.Block of N.Agent := C.Allocate(1);
+      O.Store(
+        0,
+        N.Agent(Status := State, Seconds := Seconds, Icon := Text.OptionalText(var F, Icon))
+      );
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      N.State(F.Ui, Label.Unwrap(), O.Address());
+      if State = A.Status.Running then
+        const Dt: float32 := Clock.Delta(F.Ui);
+        Send(var F, A.Event.Tick(Dt), Nav.Notice());
+      end if;
+    when A.Item.Citation(const Number: int32, const Doc: A.Source):
+      if Number < 1 then
+        Invalid(var F);
+        return;
+      end if;
+      const Ref: option of N.Source := Source(var F, Doc);
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      using const O: C.Block of N.Source := C.Allocate(1);
+      O.Store(0, Ref.Unwrap());
+      Raw.PushId(F.Ui, Key);
+      const Click: boolean := N.Citation(F.Ui, Number, O.Address());
+      Raw.PopId(F.Ui);
+      if Click then
+        Select(var F, Number);
+      end if;
+    when A.Item.SourceList(const Docs: array of A.Source):
+      const Count: int64 := Docs.Length();
+      if (Count < 1) or (Count > 2147483647) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Items: C.Block of N.Source := C.Allocate(Count);
+      for J: int64 := 0 to Count - 1 do
+        const Ref: option of N.Source := Source(var F, Docs[J]);
+        if F.Failure is Some(_) then
+          return;
+        end if;
+
+        Items.Store(J, Ref.Unwrap());
+      end for;
+      const Hit: int32 := N.Sources(F.Ui, Key, Items.Address(), cast Count as int32);
+      Select(var F, Hit);
+    when A.Item.ContextMeter(const Used: float32, const Limit: float32, const Parts: array of Charts.Mark, const Units: string):
+      const Count: int64 := Parts.Length();
+      if not S.Nonnegative(
+        Used
+      ) or not S.Finite(Limit) or (Limit <= 0.0) or (Count > 2147483647)
+      then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Values: C.Block of V.Mark := C.Allocate(Count + 1);
+      if not S.Marks(var F, Parts, Values.Address()) then
+        return;
+      end if;
+
+      using const O: C.Block of N.Context := C.Allocate(1);
+      O.Store(
+        0, N.Context(
+          Parts := if Count > 0 then
+            Some(Values.Address())
+          else
+            None
+          end if, Count := cast Count as int32, Units := Text.OptionalText(var F, Units)
+        )
+      );
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      N.Meter(F.Ui, Key, Used, Limit, O.Address());
+    when A.Item.ResponseActions(const Options: A.Actions):
+      if (Options.Vote < -1) or (Options.Vote > 1) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Vote: C.Block of int32 := C.Allocate(1);
+      Vote.Store(0, Options.Vote);
+      using const O: C.Block of N.Actions := C.Allocate(1);
+      O.Store(
+        0,
+        N.Actions(
+          CopyText := Text.OptionalText(var F, Options.CopyText),
+          Vote := Some(Vote.Address()),
+          NoRegenerate := Options.NoRegenerate,
+          NoShare := Options.NoShare
+        )
+      );
+      if F.Failure is Some(_) then
+        return;
+      end if;
+      const Bits: int32 := N.Response(F.Ui, Key, O.Address());
+      if Bits <> 0 then
+        Send(
+          var F,
+          A.Event.React(
+            A.Response(
+              Vote := Vote.Load(0),
+              Copied := (Bits and 1) <> 0,
+              Regenerate := (Bits and 2) <> 0,
+              Up := (Bits and 4) <> 0,
+              Down := (Bits and 8) <> 0,
+              Share := (Bits and 16) <> 0
+            )
+          ),
+          Nav.Notice()
+        );
+      end if;
+    when A.Item.PromptSuggestions(const Prompts: array of A.Suggestion, const Columns: int32):
+      const Count: int64 := Prompts.Length();
+      if (Count < 1) or (Count > 2147483647) or (Columns < 0) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Items: C.Block of N.Suggestion := C.Allocate(Count);
+      for J: int64 := 0 to Count - 1 do
+        const Title: option of cpointer of C.Char := W.Text(var F, Prompts[J].Title);
+        if Title is None then
+          return;
+        end if;
+
+        Items.Store(
+          J,
+          N.Suggestion(
+            Title := Title.Unwrap(),
+            Icon := Text.OptionalText(var F, Prompts[J].Icon),
+            Detail := Text.OptionalText(var F, Prompts[J].Detail)
+          )
+        );
+      end for;
+
+      using const O: C.Block of N.Suggestions := C.Allocate(1);
+      O.Store(0, N.Suggestions(Columns := Columns));
+      if F.Failure is Some(_) then
+        return;
+      end if;
+      const Hit: int32 := N.Prompts(F.Ui, Key, Items.Address(), cast Count as int32, O.Address());
+      Select(var F, Hit);
+    when A.Item.ChatComposer(const Options: A.Composer):
+      const Value: option of A.Edit := Composer.Draw(var F, var B, Scope, Scene.Id, Key, Options);
+      if F.Observe and (F.Failure is None) then
+        W.Focus(var F, Scope, Scene.Id);
+      end if;
+
+      if Value is Some(_) then
+        const E: A.Edit := Value.Unwrap();
+        Send(
+          var F, A.Event.Compose(E), if E.Attach then
+            Options.AttachNotice
+          else
+            Nav.Notice()
+          end if
+        );
+      end if;
+  end case;
+end procedure;
+
+end unit;
+

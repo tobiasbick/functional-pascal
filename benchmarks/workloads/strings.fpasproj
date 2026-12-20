@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-strings",
+  "kind": "program",
+  "entry": "strings.fpas",
+  "output": "../../build/benchmarks/bench-strings"
+}

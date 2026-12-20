@@ -1,0 +1,213 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#artifact-cache)
+
+unit Compiler.Workspace.Cache.Inventory;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Workspace.Cache.Policy as Policy;
+
+// Metadata for one FPAS-managed cache entry.
+public type EntryRecord = record
+  // Immediate filename or directory name in the cache folder.
+  public Name: string := '';
+  // Parent cache directory containing this entry.
+  public Directory: string := '';
+  // Full path of this entry.
+  public Path: string := '';
+  // Classified cache artifact kind.
+  public Kind: Policy.ArtifactKind := Policy.ArtifactKind.Other;
+  // Entry size in bytes.
+  public Bytes: int64 := 0;
+  // Last modification time as Unix epoch seconds.
+  public ModifiedSeconds: int64 := 0;
+  // Full modification timestamp and identity used to recheck a build receipt under its lock.
+  public ModifiedAt: option of Fs.FileTime := None;
+  public Identity: option of Fs.FileIdentity := None;
+  // Elapsed seconds since ModifiedSeconds relative to the scan time.
+  public AgeSeconds: int64 := 0;
+  // Whether a lock file has no companion artifact, or a temp directory is stale.
+  public Orphan: boolean := false;
+end record;
+
+// Snapshot of one inspected cache directory.
+public type DirectoryReport = record
+  // Normalized path of the inspected cache directory.
+  public Directory: string := '';
+  // Whether the directory exists on disk.
+  public Exists: boolean := false;
+  // Timestamp of the last automatic GC sweep, or zero when none was recorded.
+  public LastGcSeconds: int64 := 0;
+  // All FPAS-managed entries in this directory.
+  public Entries: array of EntryRecord := [];
+  // Total bytes across all managed entries.
+  public TotalBytes: int64 := 0;
+  // Number of primary cached records.
+  public EntryCount: int64 := 0;
+  // Number of orphaned lock files.
+  public OrphanLockCount: int64 := 0;
+  // Number of temporary staging directories.
+  public TempCount: int64 := 0;
+  // Number of unrecognized non-FPAS entries left untouched.
+  public UntouchedCount: int64 := 0;
+end record;
+
+// Name of the file whose modification time records the last sweep.
+public const StampFile: string := '.gc-stamp';
+
+const StaleTempAgeSeconds: int64 := 3600;
+
+// Report whether Kind is a primary cached record rather than a lock, temp, or control file.
+public function IsPrimary(Kind: Policy.ArtifactKind): boolean;
+begin
+  return Kind in [
+    Policy.ArtifactKind.Build,
+    Policy.ArtifactKind.Run,
+    Policy.ArtifactKind.Tests,
+    Policy.ArtifactKind.Debug,
+    Policy.ArtifactKind.Profile,
+    Policy.ArtifactKind.Check,
+    Policy.ArtifactKind.Index,
+    Policy.ArtifactKind.UnitCheck
+  ];
+end function;
+
+// Return the modification time of Info as Unix epoch seconds, or zero when unknown.
+public function ModifiedEpoch(Info: Fs.EntryInfo): int64;
+begin
+  case Info.ModifiedAt of
+    when Some(const Stamp: Fs.FileTime):
+      return Stamp.Seconds;
+    when None:
+      return 0;
+  end case;
+end function;
+
+function SumTreeBytes(Path: string): result of (int64, Fs.IoError);
+begin
+  using const Cursor: Native.DirectoryCursor := try Directory.OpenTree(Path);
+  var Total: int64 := 0;
+  while true do
+    case try Directory.Next(Cursor) of
+      when Some(const Item: Directory.Entry) if Item.Kind = Fs.EntryKind.RegularFile:
+        case Fs.Stat(Item.Path) of
+          when Ok(const Info: Fs.EntryInfo):
+            Total := Total + cast Info.Size as int64;
+          when Error(_):
+            null;
+        end case;
+      when Some(_):
+        null;
+      when None:
+        break;
+    end case;
+  end while;
+
+  return Ok(Total);
+end function;
+
+function DirectoryTreeBytes(Path: string): int64;
+begin
+  case SumTreeBytes(Path) of
+    when Ok(const Total: int64):
+      return Total;
+    when Error(_):
+      return 0;
+  end case;
+end function;
+
+function LockOwnerName(LockName: string): string;
+begin
+  if LockName.Length() <= 5 then
+    return '';
+  end if;
+  var Out: string := '';
+  for Index: int64 := 0 to LockName.Length() - 6 do
+    Out := Out + cast LockName[Index] as string;
+  end for;
+
+  return Out;
+end function;
+
+// Inspect all FPAS-managed entries in Directory relative to Now (Unix epoch seconds).
+public function InspectDirectory(DirPath: string; Now: int64): DirectoryReport;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  var Report: DirectoryReport := DirectoryReport(Directory := DirPath);
+  case Fs.Stat(DirPath) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.Directory:
+      Report.Exists := true;
+    when Ok(_), Error(_):
+      return Report;
+  end case;
+
+  var Names: array of string := [];
+  case Directory.List(DirPath) of
+    when Ok(const Found: array of string):
+      Names := Found;
+    when Error(_):
+      return Report;
+  end case;
+
+  var Present: dict of string to boolean := [:];
+  for Name: string in Names do
+    Present[Name] := true;
+  end for;
+
+  for Name: string in Names do
+    const Full: string := Paths.Join(DirPath, Name, Style);
+    case Fs.Stat(Full) of
+      when Ok(const Info: Fs.EntryInfo):
+        const Kind: Policy.ArtifactKind := Policy.Classify(Name, Info.Kind);
+        if Kind = Policy.ArtifactKind.Control then
+          if Name = StampFile then
+            Report.LastGcSeconds := ModifiedEpoch(Info);
+          end if;
+        elsif Kind = Policy.ArtifactKind.Other then
+          Report.UntouchedCount := Report.UntouchedCount + 1;
+        else
+          const Modified: int64 := ModifiedEpoch(Info);
+          const Age: int64 := if (Now > 0) and (Modified > 0) and (Now > Modified) then
+            Now - Modified
+          else
+            0
+          end if;
+          const Size: int64 := if Kind = Policy.ArtifactKind.Temp then
+            DirectoryTreeBytes(Full)
+          else
+            cast Info.Size as int64
+          end if;
+          const IsOrphan: boolean := if Kind = Policy.ArtifactKind.Lock then
+            not (LockOwnerName(Name) in Present)
+          elsif Kind = Policy.ArtifactKind.Temp then
+            Age >= StaleTempAgeSeconds
+          else
+            false
+          end if;
+          const Row: EntryRecord := EntryRecord(
+            Name := Name, Directory := DirPath, Path := Full, Kind := Kind, Bytes := Size,
+            ModifiedSeconds := Modified, ModifiedAt := Info.ModifiedAt, Identity := Info.Identity,
+            AgeSeconds := Age, Orphan := IsOrphan
+          );
+          Report.Entries := Report.Entries + [Row];
+          Report.TotalBytes := Report.TotalBytes + Size;
+          if IsPrimary(Kind) then
+            Report.EntryCount := Report.EntryCount + 1;
+          elsif (Kind = Policy.ArtifactKind.Lock) and IsOrphan then
+            Report.OrphanLockCount := Report.OrphanLockCount + 1;
+          elsif Kind = Policy.ArtifactKind.Temp then
+            Report.TempCount := Report.TempCount + 1;
+          end if;
+        end if;
+      when Error(_):
+        null;
+    end case;
+  end for;
+
+  return Report;
+end function;
+
+end unit;
+

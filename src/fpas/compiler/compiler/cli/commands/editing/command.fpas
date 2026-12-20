@@ -1,0 +1,232 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/editing.md#source)
+
+unit Compiler.Cli.Commands.Editing.Command;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Commands.Editing.Content as Content;
+uses Compiler.Cli.Commands.Editing.Create as Create;
+uses Compiler.Cli.Commands.Editing.Patch as Patch;
+uses Compiler.Cli.Commands.Editing.Plans as Plans;
+uses Compiler.Cli.Format.Diff as Diff;
+uses Compiler.Cli.Format.Input as Input;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.Publish as Publish;
+uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Source.Files.Fingerprints as Hash;
+
+function Display(Path: string): string;
+begin
+  case Paths.Absolute('.') of
+    when Ok(const Root: string):
+      case Paths.RelativeTo(Root, Path, Paths.NativeStyle()) of
+        when Some(const Name: string):
+          return Name;
+        when None:
+          null;
+      end case;
+    when Error(_):
+      null;
+  end case;
+
+  return Path;
+end function;
+
+function Usage(Call: Cli.Invocation): string;
+begin
+  const File: boolean := Call.Arguments.Length() > 0;
+  const Literal: boolean := Call.IsSupplied('--replace');
+  const Range: boolean := Call.IsSupplied('--lines');
+  const Stdin: boolean := Call.IsSupplied('--stdin');
+  const Value: boolean := Call.IsSupplied('--with');
+  if Call.IsSupplied(
+    '--expected-hash'
+  ) and (Call.IsSupplied('--plan') or Call.IsSupplied('--patch'))
+  then
+    return '--expected-hash requires a direct file edit.';
+  end if;
+
+  if Call.IsSupplied('--plan') then
+    if File or Literal or Range or Stdin or Value or Call.IsSupplied('--patch') then
+      return 'Use --plan FILE without other edit inputs.';
+    end if;
+  elsif Call.IsSupplied('--patch') then
+    if File or Literal or Range or Value or not Stdin then
+      return 'Use fpas edit --patch --stdin. Supply target paths in the patch.';
+    end if;
+  elsif not File or (Literal = Range) or (Stdin = Value) then
+    return 'Supply FILE, one of --replace or --lines, and one of --with or --stdin.';
+  end if;
+
+  return '';
+end function;
+
+// Read the UTF-8 replacement from --with or the stdin stream of Call.
+public function Replacement(Call: Cli.Invocation): result of (string, string);
+begin
+  if Call.IsSupplied('--with') then
+    return Ok(Options.TextOption(Call, '--with'));
+  end if;
+
+  case Input.Read() of
+    when Error(_):
+      return Error('Cannot read stdin.');
+    when Ok(const Bytes: array of uint8):
+      case Utf8.Decode(Bytes) of
+        when Ok(const Value: string) if not (#0 in Value):
+          return Ok(Value);
+        when Ok(_), Error(_):
+          return Error('Expected UTF-8 text on stdin.');
+      end case;
+  end case;
+end function;
+
+function Prepare(Call: Cli.Invocation): result of (array of Edits.FilePlan, string);
+begin
+  if Call.IsSupplied('--plan') then
+    return Plans.Load(Options.TextOption(Call, '--plan'));
+  end if;
+  const Value: string := try Replacement(Call);
+  if Call.IsSupplied('--patch') then
+    return Patch.Parse(Value);
+  end if;
+  const File: Content.Source := try Content.Read(Call.Arguments[0]);
+  if Call.IsSupplied('--expected-hash') and (Hash.Bytes(
+    File.Data
+  ) <> Options.TextOption(Call, '--expected-hash'))
+  then
+    return Error('The file changed. Read it again before editing.');
+  end if;
+  const Item: Edits.Edit := try (if Call.IsSupplied('--replace') then
+    Content.Exact(File, Options.TextOption(Call, '--replace'), Value)
+  else
+    Content.Lines(File, Options.TextOption(Call, '--lines'), Value)
+  end if);
+  const Plan: Edits.FilePlan := try Edits.Prepare(File.Path, File.Data, [Item]);
+  return Ok([Plan]);
+end function;
+
+procedure Fail(Message: string; JsonMode: boolean);
+begin
+  if JsonMode then
+    Console.WriteLn(
+      Reports.Header('failed') + ',"message":' + Json.Quote(
+        Message
+      ) + Reports.ProblemField(
+        Message,
+        1
+      ) + '}'
+    );
+  else
+    Console.WriteErrorLn(Reports.StyledError('fpas: ' + Message));
+  end if;
+
+  Process.SetExitCode(1);
+end procedure;
+
+procedure Apply(Changes: array of Edits.FilePlan; JsonMode: boolean);
+begin
+  var Targets: dict of string to Edits.FilePlan := [:];
+  var Original: dict of string to array of uint8 := [:];
+  for Item: Edits.FilePlan in Changes do
+    Original[Item.Path] := Item.Original;
+    if Item.Original <> Item.Corrected then
+      Targets[Item.Path] := Item;
+    end if;
+  end for;
+  const Published: Publish.Outcome := Publish.Apply(Targets, Original);
+  var Message: string := Published.Message;
+  for Entry: Publish.FileOutcome in Published.Files do
+    if Entry.StagingDirectory <> '' then
+      Message := Message + ' Retained staging directory: ' + Entry.StagingDirectory;
+    end if;
+  end for;
+
+  if not (Published.Status in ['applied', 'no_change']) then
+    Fail(Message, JsonMode);
+    return;
+  end if;
+  var Files: array of string := [];
+  for Plan: Edits.FilePlan in Changes do
+    Files := Files + [Json.Quote(Plan.Path)];
+    if not JsonMode then
+      const OutColor: boolean := Reports.OutputColorEnabled();
+      const StatusText: string := if Plan.Path in Targets then
+        Reports.Paint(OutColor, '32', 'Updated ')
+      else
+        Reports.Paint(OutColor, '90', 'Unchanged ')
+      end if;
+      Console.WriteLn(StatusText + Reports.Paint(OutColor, '36', Plan.Path));
+    end if;
+  end for;
+
+  if JsonMode then
+    Console.WriteLn(
+      '{"version":1,"positionEncoding":"utf-8","diagnostics":[],"command":"edit","status":' +
+      Json.Quote(
+        Published.Status
+      ) + ',"files":[' + Strings.Join(Files, ',') + '],"message":' + Json.Quote(Message) + '}'
+    );
+  elsif Message <> '' then
+    Console.WriteErrorLn(Message);
+  end if;
+end procedure;
+
+// Execute the requested file creation or edit in Call. JsonMode selects structured reports.
+public procedure Execute(Call: Cli.Invocation; JsonMode: boolean);
+begin
+  const Preview: boolean := Call.IsSupplied('--dry-run');
+  if JsonMode then
+    Diag.OnError := Reports.ReportFailure;
+  else
+    Diag.OnError := Reports.ReportTextFailure;
+  end if;
+
+  if Call.CommandName <> 'edit' then
+    case Create.Run(Call, Preview, JsonMode) of
+      when Ok(_):
+        null;
+      when Error(const Failure: string):
+        Fail(Failure, JsonMode);
+    end case;
+
+    return;
+  end if;
+
+  if not Options.Budget(Call, Preview, JsonMode) then
+    return;
+  end if;
+  const Problem: string := Usage(Call);
+  if Problem <> '' then
+    Options.UsageError(Call.CommandPath, Problem, JsonMode);
+    return;
+  end if;
+
+  case Prepare(Call) of
+    when Error(const Message: string):
+      Fail(Message, JsonMode);
+    when Ok(const Changes: array of Edits.FilePlan):
+      if not Preview then
+        Apply(Changes, JsonMode);
+      elsif JsonMode then
+        const Report: string := Plans.Preview(Changes);
+        Options.Charge(Report + #10, true);
+        Console.WriteLn(Report);
+      else
+        for Item: Edits.FilePlan in Changes do
+          Diff.Write(Display(Item.Path), Item.Original, Item.Corrected);
+        end for;
+      end if;
+  end case;
+end procedure;
+
+end unit;
+

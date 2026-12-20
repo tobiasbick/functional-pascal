@@ -1,0 +1,381 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.Toolchain;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Analysis.CheckCache as UnitCache;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Output.RuntimeArchive as RuntimeArchive;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Target as Target;
+uses Compiler.Workspace.Store as Workspace;
+
+// Return the runtime subcommands and their CLI help.
+public function RuntimeCommands(): array of Cli.Command;
+begin
+  return [
+    Cli.Command(
+      Name := 'runtime',
+      Description := 'Manage the target runtime archive.',
+      Examples := ['fpas runtime build --force']
+    ),
+    Cli.Command(
+      Name := 'build',
+      Parent := ['runtime'],
+      Description := 'Prepare the runtime archive for this target.',
+      Options := [
+        Cli.OptionSpec(
+          Name := '--dry-run', Description := 'Show the selected runtime archive without building.'
+        ),
+        Cli.OptionSpec(
+          Name := '--force',
+          Description := 'Recompile the selected runtime from source.'
+        )
+      ],
+      Examples := ['fpas runtime build --force', 'fpas runtime build --runtime-root ./runtime']
+    )
+  ];
+end function;
+
+// Effective SDK source and runtime cache paths for one compiler invocation.
+public type SdkSources = record
+  // Root directory containing std.workspace.
+  public StandardRoot: string;
+  // Option or environment variable that selected the standard-library root. Empty for the SDK default.
+  public StandardRootSetting: string;
+  // Root directory containing the native runtime sources.
+  public RuntimeRoot: string;
+  // Option or environment variable that selected the runtime root. Empty for the SDK default.
+  public RuntimeRootSetting: string;
+  // Entry program of the native runtime.
+  public RuntimeSource: string;
+  // Archive selected for application and test builds.
+  public ArchivePath: string;
+  // Directory for reusable runtime units and machine code.
+  public RuntimeCacheDirectory: string;
+end record;
+
+type RootSelection = record
+  public Path: string;
+  public Setting: string := '';
+end record;
+
+function OverrideRoot(Value: string; Setting: string): result of (RootSelection, string);
+begin
+  if Value = '' then
+    return Error(Setting + ' requires a directory.');
+  end if;
+
+  return case Paths.Absolute(Value) of
+    when Ok(const Full: string): Ok(
+      RootSelection(
+        Path := Paths.Normalize(Full, Paths.NativeStyle()), Setting := Setting
+      )
+    );
+    when Error(_): Error('Cannot resolve ' + Setting + ' ' + Value);
+  end case;
+end function;
+
+function SelectDirectory(
+  Exe: string;
+  Call: Cli.Invocation;
+  Name: string;
+  Directory: string;
+  EnvironmentName: string
+): result of (RootSelection, string);
+begin
+  if Call.IsSupplied(Name) then
+    return OverrideRoot(Options.TextOption(Call, Name), Name);
+  end if;
+
+  if EnvironmentName <> '' then
+    case Process.Environment(EnvironmentName) of
+      when Ok(const Value: string) if Value <> '':
+        return OverrideRoot(Value, EnvironmentName);
+      when Ok(_), Error(Fs.IoError.NotFound):
+        null;
+      when Error(_):
+        return Error('Cannot read ' + EnvironmentName + ' as UTF-8 text.');
+    end case;
+  end if;
+
+  const Style: Paths.Style := Paths.NativeStyle();
+  return Ok(RootSelection(Path := Paths.Join(Paths.Parent(Exe, Style), Directory, Style)));
+end function;
+
+// Select the absolute directory for option Name from Call or Directory beside Exe.
+// Return the directory on success or a diagnostic for an invalid override.
+public function SelectRoot(
+  Exe: string;
+  Call: Cli.Invocation;
+  Name: string;
+  Directory: string
+): result of (string, string);
+begin
+  const Selected: RootSelection := try SelectDirectory(Exe, Call, Name, Directory, '');
+  return Ok(Selected.Path);
+end function;
+
+function RegularFile(Path: string): boolean;
+begin
+  return case Fs.StatTarget(Path) of
+    when Ok(const Entry: Fs.EntryInfo): Entry.Kind = Fs.EntryKind.RegularFile;
+    when Error(_): false;
+  end case;
+end function;
+
+// Resolve SDK source directories for Exe from Call, the environment, or the installed paths.
+// Resolve the runtime cache from Call. Validate overridden source roots for commands other than env.
+public function Resolve(Exe: string; Call: Cli.Invocation): result of (SdkSources, string);
+begin
+  const Standard: RootSelection := try SelectDirectory(
+    Exe,
+    Call,
+    '--std-root',
+    'std',
+    'FPAS_STD_ROOT'
+  );
+  const Runtime: RootSelection := try SelectDirectory(
+    Exe,
+    Call,
+    '--runtime-root',
+    'runtime',
+    'FPAS_RUNTIME_ROOT'
+  );
+  const RuntimeCache: string := try SelectRoot(Exe, Call, '--runtime-cache-dir', 'cache/runtime');
+  const Style: Paths.Style := Paths.NativeStyle();
+  const RuntimeSource: string := Paths.Join(Runtime.Path, 'runtime.fpas', Style);
+  if Call.CommandName <> 'env' then
+    if (Standard.Setting <> '') and not RegularFile(
+      Paths.Join(Standard.Path, 'std.workspace', Style)
+    )
+    then
+      return Error(Standard.Setting + ' must contain a std.workspace file: ' + Standard.Path);
+    end if;
+
+    if (Runtime.Setting <> '') and not RegularFile(RuntimeSource) then
+      return Error(Runtime.Setting + ' must contain a runtime.fpas file: ' + Runtime.Path);
+    end if;
+  end if;
+
+  const Folder: string := if Runtime.Setting <> '' then
+    Paths.Join(
+      RuntimeCache,
+      Fingerprints.Bytes((Json.Quote(Runtime.Path) + Json.Quote(Standard.Path)).ToUtf8Bytes()),
+      Style
+    )
+  else
+    Runtime.Path
+  end if;
+  return Ok(
+    SdkSources(
+      StandardRoot := Standard.Path,
+      StandardRootSetting := Standard.Setting,
+      RuntimeRoot := Runtime.Path,
+      RuntimeRootSetting := Runtime.Setting,
+      RuntimeSource := RuntimeSource,
+      ArchivePath := Paths.Join(Folder, RuntimeArchive.Name(), Style),
+      RuntimeCacheDirectory := RuntimeCache
+    )
+  );
+end function;
+
+// Configure native analysis with the SDK sources and runtime cache in Sources.
+public procedure UseSources(Sources: SdkSources);
+begin
+  Analysis.UseSources(Sources.StandardRoot, Sources.RuntimeSource);
+  const Directory: string := Sources.RuntimeCacheDirectory;
+
+  Analysis.CheckBuildSources := function(
+    var Graph: Workspace.Snapshot
+  ): Model.WorkspaceSemantics begin
+    if Graph.RuntimeSource = '' then
+      return UnitCache.CheckProject(var Graph);
+    end if;
+
+    return UnitCache.CheckRuntime(var Graph, Directory);
+  end function;
+end procedure;
+
+// Select the archive for native commands. Return true after handling an explicit rebuild or a failure.
+public function PrepareRuntime(
+  Sources: SdkSources;
+  Call: Cli.Invocation;
+  Exe: string;
+  JsonMode: boolean
+): boolean;
+begin
+  const Explicit: boolean := Call.CommandPath = 'fpas runtime build';
+  if not (Call.CommandName in ['build', 'run', 'test', 'debug', 'profile']) then
+    return false;
+  end if;
+  const Custom: boolean := Sources.RuntimeRootSetting <> '';
+  const Path: string := Sources.ArchivePath;
+  const Force: boolean := Explicit and (Call.GetValues('--force') = [Cli.Value.Flag(true)]);
+  if Explicit and Call.IsSupplied('--dry-run') then
+    if JsonMode then
+      Console.WriteLn(
+        CliDiagnostics.JsonHeader +
+        ',"command":"runtime build","status":"preview","runtimeArchive":' + Json.Quote(
+          Path
+        ) + ',"diagnostics":[]}'
+      );
+    else
+      Console.WriteLn('Runtime archive ' + Path);
+    end if;
+
+    return true;
+  end if;
+
+  case RuntimeArchive.Prepare(Path, Custom, Force or (Explicit and not RegularFile(Path)), Exe) of
+    when Error(const Message: string):
+      Diagnostics.FailOutput(
+        Path,
+        Message,
+        'Run fpas runtime build --force with the selected runtime sources.'
+      );
+      return true;
+    when Ok(const Built: boolean):
+      if Explicit and JsonMode then
+        const Status: string := if Built then
+          'built'
+        else
+          'reused'
+        end if;
+        Console.WriteLn(
+          CliDiagnostics.JsonHeader + ',"status":' + Json.Quote(Status) +
+          ',"runtimeArchive":' + Json.Quote(Path) + ',"diagnostics":[]}'
+        );
+      elsif Explicit then
+        const Color: boolean := CliDiagnostics.OutputColorEnabled();
+        const Label: string := if Built then
+          CliDiagnostics.Paint(Color, '32', 'Built')
+        else
+          CliDiagnostics.Paint(Color, '36', 'Reused')
+        end if;
+        Console.WriteLn(Label + ' ' + CliDiagnostics.Paint(Color, '36', Path));
+      end if;
+  end case;
+
+  return Explicit;
+end function;
+
+function Issue(Path: string; Message: string): Diagnostics.Diagnostic;
+begin
+  return Diagnostics.Diagnostic(
+    Code := Codes.Input, Phase := 'toolchain',
+    Source := Diagnostics.Location(FilePath := Path), Message := Message
+  );
+end function;
+
+function InspectFile(Path: string; Message: string): array of Diagnostics.Diagnostic;
+begin
+  return if RegularFile(Path) then
+    []
+  else
+    [Issue(Path, Message)]
+  end if;
+end function;
+
+function ReportSetting(Setting: string): string;
+begin
+  return if Setting = '' then
+    'installed SDK'
+  else
+    Setting
+  end if;
+end function;
+
+// Report the compiler at Exe and the effective source and cache paths in Sources.
+// Select JSON output with JsonMode and report missing SDK files as diagnostics.
+public procedure Inspect(Exe: string; Sources: SdkSources; JsonMode: boolean);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const CompilerPath: string := if Exe = '' then
+    ''
+  else
+    Paths.Normalize(Exe, Style)
+  end if;
+  const Problems: array of Diagnostics.Diagnostic := if Exe = '' then
+    [Issue('', 'Cannot locate the running compiler.')]
+  else
+    InspectFile(
+      Paths.Join(Sources.StandardRoot, 'std.workspace', Style),
+      'Cannot locate std.workspace in the selected standard-library root.'
+    ) + InspectFile(Sources.RuntimeSource, 'Cannot locate the runtime source entry.')
+  end if;
+
+  if JsonMode then
+    const TargetName: string := Target.HostTarget();
+    Console.WriteLn(
+      CliDiagnostics.JsonHeader + ',"compiler":' + Json.Quote(CompilerPath) +
+      ',"target":' + Json.Quote(TargetName) + ',"standardLibrary":' + Json.Quote(
+        Sources.StandardRoot
+      ) +
+      ',"standardLibrarySetting":' + Json.Quote(ReportSetting(Sources.StandardRootSetting)) +
+      ',"runtimeRoot":' + Json.Quote(
+        Sources.RuntimeRoot
+      ) + ',"runtimeRootSetting":' + Json.Quote(ReportSetting(Sources.RuntimeRootSetting)) +
+      ',"runtimeSource":' + Json.Quote(Sources.RuntimeSource) +
+      ',"runtimeArchive":' + Json.Quote(Sources.ArchivePath) +
+      ',"runtimeCacheDirectory":' + Json.Quote(Sources.RuntimeCacheDirectory) +
+      ',"diagnostics":' + CliDiagnostics.JsonDiagnostics(Problems) + '}'
+    );
+  else
+    const Color: boolean := CliDiagnostics.OutputColorEnabled();
+    Console.WriteLn(CliDiagnostics.Paint(Color, '36', '  Compiler          ') + CompilerPath);
+    Console.WriteLn(
+      CliDiagnostics.Paint(Color, '36', '  Standard library  ') + Sources.StandardRoot
+    );
+    Console.WriteLn(
+      CliDiagnostics.Paint(
+        Color,
+        '90',
+        '    Selected by     ' + ReportSetting(Sources.StandardRootSetting)
+      )
+    );
+    Console.WriteLn(
+      CliDiagnostics.Paint(Color, '36', '  Runtime root      ') + Sources.RuntimeRoot
+    );
+    Console.WriteLn(
+      CliDiagnostics.Paint(
+        Color,
+        '90',
+        '    Selected by     ' + ReportSetting(Sources.RuntimeRootSetting)
+      )
+    );
+    Console.WriteLn(
+      CliDiagnostics.Paint(Color, '36', '  Runtime source    ') + Sources.RuntimeSource
+    );
+    Console.WriteLn(
+      CliDiagnostics.Paint(Color, '36', '  Runtime archive   ') + Sources.ArchivePath
+    );
+    Console.WriteLn(
+      CliDiagnostics.Paint(Color, '36', '  Runtime cache     ') + Sources.RuntimeCacheDirectory
+    );
+    Console.WriteLn(
+      CliDiagnostics.Paint(Color, '36', '  Target            ') + Target.HostTarget()
+    );
+    for Problem: Diagnostics.Diagnostic in Problems do
+      Console.WriteErrorLn(CliDiagnostics.TextDiagnostic(Problem));
+    end for;
+  end if;
+
+  if Problems.Length() > 0 then
+    Process.SetExitCode(1);
+  end if;
+end procedure;
+
+end unit;
+

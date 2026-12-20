@@ -1,0 +1,284 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#program-model)
+
+unit Compiler.Backend.Types;
+
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+
+// Primitive type IDs.
+public const TypeVoid: uint64 := 0;
+public const TypeBoolean: uint64 := 1;
+public const TypeInt8: uint64 := 2;
+public const TypeInt16: uint64 := 3;
+public const TypeInt32: uint64 := 4;
+public const TypeInt64: uint64 := 5;
+public const TypeInt128: uint64 := 6;
+public const TypeUInt8: uint64 := 7;
+public const TypeUInt16: uint64 := 8;
+public const TypeUInt32: uint64 := 9;
+public const TypeUInt64: uint64 := 10;
+public const TypeUInt128: uint64 := 11;
+public const TypeFloat16: uint64 := 12;
+public const TypeFloat32: uint64 := 13;
+public const TypeFloat64: uint64 := 14;
+public const TypeFloat128: uint64 := 15;
+public const TypeDecimal: uint64 := 16;
+public const StringType: uint64 := 17;
+public const AddressType: uint64 := 18;
+public const CharType: uint64 := Op.TypeChar;
+
+// Descriptor kinds.
+public const KindArray: uint64 := 1;
+public const KindDictionary: uint64 := 2;
+public const KindRecord: uint64 := 3;
+public const KindEnum: uint64 := 4;
+public const KindOption: uint64 := 5;
+public const KindResult: uint64 := 6;
+public const KindDistinct: uint64 := 7;
+public const KindSubrange: uint64 := 8;
+public const KindHostResource: uint64 := 9;
+public const KindCallable: uint64 := 10;
+public const KindOpaque: uint64 := 11;
+public const KindCPointer: uint64 := 12;
+
+// Register roles.
+public const RoleValue: uint64 := 0;
+public const RoleOwner: uint64 := 1;
+public const RolePlace: uint64 := 2;
+public const RoleBorrow: uint64 := 3;
+
+// Return the in-memory descriptor of non-primitive type Id.
+public function Desc(Prog: Program.Module; Id: uint64): Program.TypeDesc;
+begin
+  return Prog.Types[cast (Id - Program.FirstDescriptor) as int64];
+end function;
+
+// Return the descriptor kind of Id, or zero for a primitive or unknown ID.
+public function Kind(Prog: Program.Module; Id: uint64): uint64;
+begin
+  return Program.TypeKind(Prog, Id);
+end function;
+
+// Return the primitive storage of a distinct or subrange type, or Id for other layouts.
+public function Storage(Prog: Program.Module; Id: uint64): uint64;
+begin
+  return Program.TypeStorage(Prog, Id);
+end function;
+
+// Return the inclusive lower bound bits of a subrange.
+public function SubrangeLow(Prog: Program.Module; Id: uint64): uint64;
+begin
+  return Desc(Prog, Id).Low;
+end function;
+
+// Return the inclusive upper bound bits of a subrange.
+public function SubrangeHigh(Prog: Program.Module; Id: uint64): uint64;
+begin
+  return Desc(Prog, Id).High;
+end function;
+
+// Report whether Id is a number stored in a managed cell.
+public function Boxed(Id: uint64): boolean;
+begin
+  return Program.IsBoxed(Id);
+end function;
+
+// Report whether storage type Id uses the runtime arithmetic and comparison routines.
+public function RuntimeNumber(Id: uint64): boolean;
+begin
+  return Boxed(Id) or (Id in [TypeFloat16, TypeFloat32]);
+end function;
+
+// Report whether Id is a signed integer up to 64 bits.
+public function SignedInteger(Id: uint64): boolean;
+begin
+  return Op.IsSignedInt(Id);
+end function;
+
+// Report whether Id is an integer up to 64 bits.
+public function Integer(Id: uint64): boolean;
+begin
+  return Op.IsMachineInt(Id);
+end function;
+
+// Report whether a value of type Id holds a managed reference.
+public function Managed(Prog: Program.Module; Id: uint64): boolean;
+begin
+  return Program.IsManaged(Prog, Id);
+end function;
+
+// Report whether Id has object storage.
+public function Reference(Prog: Program.Module; Id: uint64): boolean;
+begin
+  const Found: uint64 := Kind(Prog, Id);
+  return (Storage(Prog, Id) = StringType) or ((Found >= KindArray) and (Found <= KindResult))
+    or (Found = KindCallable) or (Found = KindHostResource);
+end function;
+
+// Return the number of tags of a sum layout, or zero for another type.
+public function VariantCount(Prog: Program.Module; Id: uint64): uint64;
+begin
+  const Found: uint64 := Kind(Prog, Id);
+  if Found = KindEnum then
+    return cast Desc(Prog, Id).Variants.Length() as uint64;
+  end if;
+
+  if (Found = KindOption) or (Found = KindResult) then
+    return cast 2 as uint64;
+  end if;
+
+  return cast 0 as uint64;
+end function;
+
+// Return the fixed field count of an aggregate layout or its variant Tag.
+public function FieldCount(Prog: Program.Module; Id: uint64; Tag: uint64): uint64;
+begin
+  const Found: uint64 := Kind(Prog, Id);
+  if Found = KindRecord then
+    return cast Desc(Prog, Id).FieldTypes.Length() as uint64;
+  end if;
+
+  if Found = KindEnum then
+    return cast Desc(Prog, Id).Variants[cast Tag as int64].FieldTypes.Length() as uint64;
+  end if;
+
+  if Found = KindOption then
+    return Tag;
+  end if;
+
+  if Found = KindResult then
+    return cast 1 as uint64;
+  end if;
+
+  return cast 0 as uint64;
+end function;
+
+// Return the type of payload slot Index in Id and Tag.
+public function SlotType(Prog: Program.Module; Id: uint64; Tag: uint64; Index: uint64): uint64;
+begin
+  const Found: uint64 := Kind(Prog, Id);
+  if (Found = KindArray) or (Found = KindOption) then
+    return Desc(Prog, Id).First;
+  end if;
+
+  if Found = KindDictionary then
+    return if (Index mod cast 2 as uint64) = cast 0 as uint64 then
+      Desc(Prog, Id).First
+    else
+      Desc(Prog, Id).Second
+    end if;
+  end if;
+
+  if Found = KindRecord then
+    return Desc(Prog, Id).FieldTypes[cast Index as int64];
+  end if;
+
+  if Found = KindEnum then
+    return Desc(Prog, Id).Variants[cast Tag as int64].FieldTypes[cast Index as int64];
+  end if;
+
+  if Found = KindResult then
+    return if Tag = cast 0 as uint64 then
+      Desc(Prog, Id).First
+    else
+      Desc(Prog, Id).Second
+    end if;
+  end if;
+
+  return TypeVoid;
+end function;
+
+// Return the release function plus one of a record, or zero.
+public function ReleaseIndex(Prog: Program.Module; Id: uint64): uint64;
+begin
+  if Kind(Prog, Id) <> KindRecord then
+    return cast 0 as uint64;
+  end if;
+
+  const Release: uint64 := Desc(Prog, Id).Second;
+  return if Release = Program.Absent then
+    cast 0 as uint64
+  else
+    Release + cast 1 as uint64
+  end if;
+end function;
+
+// Report whether Id is an option whose payload is a C pointer.
+public function COptionPointer(Prog: Program.Module; Id: uint64): boolean;
+begin
+  return (Kind(Prog, Id) = KindOption) and (Kind(Prog, Desc(Prog, Id).First) = KindCPointer);
+end function;
+
+// Report whether Id is an option whose payload is a UTF-8 string.
+public function COptionString(Prog: Program.Module; Id: uint64): boolean;
+begin
+  return (Kind(Prog, Id) = KindOption) and (Desc(Prog, Id).First = StringType);
+end function;
+
+// Report whether Id is the distinct wide-string C boundary type.
+public function CWString(Prog: Program.Module; Id: uint64): boolean;
+begin
+  return (Kind(Prog, Id) = KindDistinct) and (Desc(Prog, Id).First = StringType);
+end function;
+
+// Report whether Id is an option whose payload is the distinct wide-string C boundary type.
+public function COptionWString(Prog: Program.Module; Id: uint64): boolean;
+begin
+  return (Kind(Prog, Id) = KindOption) and CWString(Prog, Desc(Prog, Id).First);
+end function;
+
+// Report whether Id is the raw 32-bit IEEE 754 C float boundary type.
+public function CRawFloat32(Prog: Program.Module; Id: uint64): boolean;
+begin
+  return (Kind(Prog, Id) = KindDistinct) and (Desc(Prog, Id).First = TypeUInt32)
+    and (Prog.Strings[
+    cast Desc(Prog, Id).Name as int64
+  ] = 'Std.Interop.C.Float32Bits'.ToUtf8Bytes());
+end function;
+
+// Report whether Id is the raw 64-bit IEEE 754 C double boundary type.
+public function CRawFloat64(Prog: Program.Module; Id: uint64): boolean;
+begin
+  return (Kind(Prog, Id) = KindDistinct) and (Desc(Prog, Id).First = TypeUInt64)
+    and (Prog.Strings[
+    cast Desc(Prog, Id).Name as int64
+  ] = 'Std.Interop.C.Float64Bits'.ToUtf8Bytes());
+end function;
+
+// Return the result type of the callable descriptor Id.
+public function ResultType(Prog: Program.Module; Id: uint64): uint64;
+begin
+  return Desc(Prog, Id).First;
+end function;
+
+// Return the parameter count of the callable descriptor Id.
+public function ParameterCount(Prog: Program.Module; Id: uint64): uint64;
+begin
+  return cast Desc(Prog, Id).FieldTypes.Length() as uint64;
+end function;
+
+// Return the type of parameter Index of the callable descriptor Id.
+public function ParameterType(Prog: Program.Module; Id: uint64; Index: uint64): uint64;
+begin
+  return Desc(Prog, Id).FieldTypes[cast Index as int64];
+end function;
+
+// Return the passing mode of parameter Index of the callable descriptor Id.
+public function ParameterMode(Prog: Program.Module; Id: uint64; Index: uint64): uint64;
+begin
+  return Desc(Prog, Id).ParamModes[cast Index as int64];
+end function;
+
+// Return the native array element width for storage type Id.
+public function ElementWidth(Id: uint64): uint64;
+begin
+  return case Id of
+    when TypeInt8, TypeUInt8, TypeBoolean: cast 1 as uint64;
+    when TypeInt16, TypeUInt16, TypeFloat16: cast 2 as uint64;
+    when TypeInt32, TypeUInt32, Op.TypeChar, TypeFloat32: cast 4 as uint64;
+    else cast 8 as uint64;
+  end case;
+end function;
+
+end unit;
+

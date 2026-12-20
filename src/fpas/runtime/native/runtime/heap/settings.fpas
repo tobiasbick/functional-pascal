@@ -1,0 +1,115 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#heap-settings)
+
+unit Native.Runtime.Heap.Settings;
+
+uses Native.Runtime.Environment as Environment;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Fail(Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+// Return whether the Length bytes at Text from Start match the ASCII Suffix.
+@Rt.Routine
+function SuffixIs(Text: Mem.Address; Start: uint64; Length: uint64; Suffix: Mem.Address): boolean;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while Start + Index < Length do
+    const Expected: uint8 := Mem.LoadU8(Suffix, Index);
+    if (Expected = cast 0 as uint8) or (Mem.LoadU8(Text, Start + Index) <> Expected) then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Mem.LoadU8(Suffix, Index) = cast 0 as uint8;
+end function;
+
+// Parse a positive decimal value with an optional KiB, MiB, GiB, or TiB suffix from setting Key.
+// Return zero when Key is unset or empty. Fail with Message for any other invalid value.
+@Rt.Routine
+function ReadNumber(Key: Mem.Address; Units: boolean; Message: Mem.Address): uint64;
+begin
+  const Text: Mem.Address := Mem.Stack(32);
+  const Length: uint64 := Environment.ReadAscii(Key, Text, cast 32 as uint64);
+  if Length = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+
+  if Length = cast 32 as uint64 then
+    Fail(Message);
+  end if;
+  const Limit: uint64 := cast 18446744073709551615 as uint64;
+  var Value: uint64 := cast 0 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Length do
+    const Digit: uint8 := Mem.LoadU8(Text, Index);
+    if (Digit < cast 48 as uint8) or (Digit > cast 57 as uint8) then
+      break;
+    end if;
+    const Next: uint64 := cast (Digit - cast 48 as uint8) as uint64;
+    if Value > (Limit - Next) div cast 10 as uint64 then
+      Fail(Message);
+    end if;
+
+    Value := Value * cast 10 as uint64 + Next;
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if (Index = cast 0 as uint64) or (Value = cast 0 as uint64) then
+    Fail(Message);
+  end if;
+
+  if Index = Length then
+    return Value;
+  end if;
+
+  if not Units then
+    Fail(Message);
+  end if;
+  var Shift: uint64 := cast 0 as uint64;
+  if SuffixIs(Text, Index, Length, Mem.Text('KiB')) then
+    Shift := cast 10 as uint64;
+  elsif SuffixIs(Text, Index, Length, Mem.Text('MiB')) then
+    Shift := cast 20 as uint64;
+  elsif SuffixIs(Text, Index, Length, Mem.Text('GiB')) then
+    Shift := cast 30 as uint64;
+  elsif SuffixIs(Text, Index, Length, Mem.Text('TiB')) then
+    Shift := cast 40 as uint64;
+  else
+    Fail(Message);
+  end if;
+
+  if Value > Limit shr Shift then
+    Fail(Message);
+  end if;
+
+  return Value shl Shift;
+end function;
+
+// Read the managed byte limit in Heap. Zero means no configured limit.
+@Rt.Routine
+public procedure Configure(Heap: Mem.Address);
+begin
+  const Limit: uint64 := ReadNumber(
+    Mem.Text('FPAS_NATIVE_ARC_LIMIT'), true,
+    Mem.Text(
+      'FPAS_NATIVE_ARC_LIMIT must be a positive byte count with an optional KiB, MiB, GiB, or TiB suffix'
+    )
+  );
+  Mem.StoreU64(Heap, Layout.HeapLimit, Limit);
+  Mem.StoreU64(Heap, Layout.HeapThreshold, Layout.ArcBatchBytes);
+end procedure;
+
+end unit;
+

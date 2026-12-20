@@ -1,0 +1,82 @@
+// [Documentation](../../../docs/pascal/program-structure/native-heap.md#weak-references)
+
+program WeakArc;
+
+uses Std.Console as Console;
+uses Std.Memory as Memory;
+
+// Return a fresh three-element array that starts at Seed.
+function Make(Seed: int64): array of int64;
+begin
+  return [Seed, Seed + 1, Seed + 2];
+end function;
+
+// Return a weak reference whose target has no strong reference after the return.
+function Forget(Seed: int64): Memory.Weak of array of int64;
+begin
+  return Memory.Weaken(Make(Seed));
+end function;
+
+// Report whether Reference still reaches a target that starts at Seed.
+function Reaches(Reference: Memory.Weak of array of int64; Seed: int64): boolean;
+begin
+  return case Memory.Target(Reference) of
+    when Some(const Found: array of int64): Found[0] = Seed;
+    when None: false;
+  end case;
+end function;
+
+// A successful promotion holds the old version while the source changes.
+procedure CheckPromotion();
+begin
+  var Current: array of int64 := Make(7);
+  const Cell: Memory.Weak of array of int64 := Memory.Weaken(Current);
+  case Memory.Target(Cell) of
+    when Some(const Before: array of int64):
+      Current[0] := 42;
+      if (Current[0] <> 42) or not Reaches(Cell, 7) or (Before[0] <> 7) then
+        panic('A write changed a promoted weak target');
+      end if;
+    when None:
+      panic('Could not promote a live array');
+  end case;
+end procedure;
+
+begin
+  CheckPromotion();
+  const Held: array of int64 := Make(1);
+  const Strong: Memory.Weak of array of int64 := Memory.Weaken(Held);
+  const Lost: Memory.Weak of array of int64 := Forget(2);
+  const Copy: Memory.Weak of array of int64 := Lost;
+  const Scalar: Memory.Weak of int64 := Memory.Weaken(42);
+
+  // Reading a weak reference settles all earlier drops without extra allocation traffic.
+  if Reaches(Lost, 2) or Reaches(Copy, 2) then
+    panic('Weak reference kept its target alive');
+  end if;
+
+  // Reading either copy of an empty cell must not allocate another result array.
+  for Index: int64 := 1 to 4096 do
+    if Reaches(Copy, 2) or Reaches(Lost, 2) then
+      panic('An expired weak target became reachable again');
+    end if;
+  end for;
+
+  if not Reaches(Strong, 1) or (Held[2] <> 3) then
+    panic('Weak reference lost a reachable target');
+  end if;
+
+  case Memory.Target(Scalar) of
+    when Some(const Value: int64):
+      if Value <> 42 then
+        panic('Weak scalar changed');
+      end if;
+    when None:
+      panic('Weak scalar was cleared');
+  end case;
+
+  Console.WriteLn('weak-ok');
+end;
+
+end program;
+

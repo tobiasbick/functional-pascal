@@ -1,0 +1,188 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#rule-engine)
+
+unit Compiler.Analysis.Lint.Layout;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Analysis.Lint.Model as Lint;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Query as Query;
+
+type DirectoryItem = record
+  public Path: string;
+  public Site: Query.Span;
+end record;
+
+type Directory = record
+  public Path: string;
+  public Entries: Maps.Table of (string, DirectoryItem);
+end record;
+
+function PhysicalLines(Bytes: array of uint8): int64;
+begin
+  var Count: int64 := 0;
+  var Previous: uint8 := cast 0 as uint8;
+  for Byte: uint8 in Bytes do
+    if (Byte = 13) or ((Byte = 10) and (Previous <> 13)) then
+      Count := Count + 1;
+    end if;
+
+    Previous := Byte;
+  end for;
+
+  if (Bytes.Length() > 0) and (Previous <> 10) and (Previous <> 13) then
+    Count := Count + 1;
+  end if;
+
+  return Count;
+end function;
+
+procedure NoteDirectories(
+  var Directories: Maps.Table of (string, Directory);
+  Root: string;
+  RootKey: string;
+  Source: Lint.Source
+);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  var Child: string := Paths.Absolute(Source.Header.FilePath).Unwrap();
+  const Distance: string := Lint.Relative(Root, Child);
+  const Outside: boolean := (Distance = '..') or ((Distance.Length() > 2)
+    and (Distance[0] = '.') and (Distance[1] = '.') and (Distance[2] = '/'));
+  while true do
+    const Parent: string := Paths.Parent(Child, Style);
+    if Parent = Child then
+      return;
+    end if;
+    const DirectoryKey: string := Identity.Key(Parent);
+    const ChildKey: string := Identity.Key(Child);
+    var Folder: Directory := case Maps.TryGet(Directories, DirectoryKey) of
+      when Some(const Found: Directory): Found;
+      when None: Directory(Path := Parent, Entries := Maps.Empty(Maps.HashText));
+    end case;
+    if not Maps.Contains(Folder.Entries, ChildKey) then
+      Maps.Set(var Folder.Entries, ChildKey, DirectoryItem(Path := Child, Site := Source.Header));
+      Maps.Set(var Directories, DirectoryKey, Folder);
+    end if;
+
+    if Outside or (DirectoryKey = RootKey) then
+      return;
+    end if;
+
+    Child := Parent;
+  end while;
+end procedure;
+
+// Find physical layout, nesting and unused alias issues in owned sources.
+public function Find(
+  ContextRoot: string;
+  Sources: dict of string to Lint.Source;
+  Limits: Lint.Limits
+): array of Lint.Finding;
+begin
+  var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
+  var Directories: Maps.Table of (string, Directory) := Maps.Empty(Maps.HashText);
+  const Root: string := Paths.Absolute(
+    if ContextRoot = '' then
+      '.'
+    else
+      ContextRoot
+    end if
+  ).Unwrap();
+  const RootKey: string := Identity.Key(Root);
+  for Path: string in Sources do
+    Inputs.OnPulse();
+    const Source: Lint.Source := Sources[Path];
+    const Key: string := Lint.Relative(ContextRoot, Path);
+    NoteDirectories(var Directories, Root, RootKey, Source);
+    if not Source.TestOnly then
+      const Count: int64 := PhysicalLines(Source.Header.Bytes);
+      if Count > Limits.Lines then
+        ArrayList.Append(
+          var Findings, Lint.Finding(
+            Rule := 'long-file', Key := Key, Project := Source.Project,
+            Site := Source.Header, Message := 'Source has ' + Diagnostics.FormatDecimal(Count) +
+              ' physical lines. The limit is ' + Diagnostics.FormatDecimal(Limits.Lines) + '.'
+          )
+        );
+      end if;
+    end if;
+
+    for Alias: string in Source.Aliases do
+      if not (Alias in Source.Used) then
+        ArrayList.Append(
+          var Findings, Lint.Finding(
+            Rule := 'unused-import', Key := Key + '::' + Alias, Project := Source.Project,
+            Site := Source.Aliases[Alias], Message := 'The uses alias ' + Alias + ' is unused.'
+          )
+        );
+      end if;
+    end for;
+    var Ordinal: int64 := 0;
+    for Control: Lint.ControlSite in Source.Controls do
+      if Control.Depth - 1 <> Limits.Nesting then
+        continue;
+      end if;
+
+      Ordinal := Ordinal + 1;
+      ArrayList.Append(
+        var Findings, Lint.Finding(
+          Rule := 'deep-nesting',
+          Warning := true,
+          Key := Key + '::' + Diagnostics.FormatDecimal(Ordinal),
+          Project := Source.Project,
+          Site := Control.Site,
+          Message := 'Control flow reaches depth ' + Diagnostics.FormatDecimal(Control.Depth) +
+            '. The limit is ' + Diagnostics.FormatDecimal(Limits.Nesting) + '.'
+        )
+      );
+    end for;
+  end for;
+
+  for Row: Maps.Entry of (string, Directory) in Maps.Entries(Directories) do
+    const Folder: Directory := Row.Value;
+    const Count: int64 := Maps.Length(Folder.Entries);
+    if Count > Limits.DirectoryEntries then
+      const Ordered: array of Maps.Entry of (string, DirectoryItem) := Arrays.SortBy(
+        Maps.Entries(Folder.Entries),
+        function(
+          Left: Maps.Entry of (string, DirectoryItem);
+          Right: Maps.Entry of (string, DirectoryItem)
+        ): boolean begin
+          return Left.Key < Right.Key;
+        end function
+      );
+      const Notes: array of Lint.Note := array.Generate(
+        Count, function(Index: int64): Lint.Note begin
+          const Item: DirectoryItem := Ordered[Index].Value;
+          return Lint.Note(
+            Site := Item.Site,
+            Message := 'Source entry ' + Paths.Name(Item.Path, Paths.NativeStyle()) + '.'
+          );
+        end function
+      );
+      const Primary: Query.Span := Notes[0].Site;
+      const Relative: string := Lint.Relative(Root, Folder.Path);
+      ArrayList.Append(
+        var Findings, Lint.Finding(
+          Rule := 'wide-directory', Key := Relative,
+          Project := Sources[Primary.FilePath].Project, Site := Primary, Related := Notes,
+          Message := 'Directory ' + Relative + ' contains ' + Diagnostics.FormatDecimal(Count) +
+            ' source entries. The limit is ' + Diagnostics.FormatDecimal(
+            Limits.DirectoryEntries
+          ) + '.'
+        )
+      );
+    end if;
+  end for;
+
+  return ArrayList.Finish(Findings);
+end function;
+
+end unit;
+

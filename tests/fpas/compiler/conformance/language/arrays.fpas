@@ -1,0 +1,264 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.Arrays;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData(
+  'const Items: array of int64 := [1, 2]; discard Items[''wrong''];',
+  'Index has a different type'
+)
+@Test.InlineData(
+  'const Items: array of int64 := [1, 2]; discard Items[0..true];',
+  'Index has a different type'
+)
+@Test.InlineData('discard true[0];', 'A bit value cannot be indexed')
+@Test.InlineData(
+  'var Text: string := ''hello''; Text[0] := ''a'';',
+  'Only arrays and dictionaries can be indexed in assignments'
+)
+procedure RejectsInvalidSelectionInCheckAndBuild(Body: string; Message: string);
+begin
+  Harness.RejectSource(
+    'program Fixture; begin ' + Body + ' end; end program;',
+    [Message]
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownArrayFactoryUnknown();
+begin
+  Harness.RejectStatements('discard array.Unknown(1, 2);', ['Unknown array factory Unknown']);
+end procedure;
+
+@Test.Fact
+procedure RejectsArrayFactoryValueNeedsAnExpectedCallableType();
+begin
+  Harness.RejectStatements(
+    'discard array.CreateFilled;',
+    ['Array factory value needs an expected callable type']
+  );
+end procedure;
+
+@Test.Fact
+procedure BindsMixedArrayFactoryArguments();
+begin
+  Harness.RunSource(
+    'program Fixture; begin if array.CreateFilled(Value := 3, 2) <> [3, 3] then ' +
+    'panic(''wrong array''); end if; end; end program;',
+    0, '', []
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateArgumentValue();
+begin
+  Harness.RejectStatements(
+    'discard array.CreateFilled(Value := 1, Value := 2);',
+    ['Duplicate argument Value']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownParameterQuantity();
+begin
+  Harness.RejectStatements(
+    'discard array.CreateFilled(Quantity := 1, Value := 2);',
+    ['Unknown parameter Quantity']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsTooFewArguments();
+begin
+  Harness.RejectStatements('discard array.CreateFilled(1);', ['Too few arguments']);
+end procedure;
+
+@Test.Fact
+procedure RejectsTooManyArguments();
+begin
+  Harness.RejectStatements('discard array.CreateFilled(1, 2, 3);', ['Too many arguments']);
+end procedure;
+
+@Test.Fact
+procedure RejectsExpectedAnArgument();
+begin
+  Harness.RejectStatements('discard array.CreateFilled(1, 2,);', ['Expected an argument']);
+end procedure;
+
+@Test.Fact
+procedure RejectsCountMustBeAnInt64();
+begin
+  Harness.RejectStatements('discard array.CreateFilled(true, 2);', ['Count must be an int64']);
+end procedure;
+
+@Test.Fact
+procedure RejectsItemMustBeAFunctionWithOneInt64Value();
+begin
+  Harness.RejectStatements(
+    'discard array.Generate(1, P);',
+    ['FP3016: Item must be a function with one int64 value parameter']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsArrayFactoryElementTypeDoesNotMatchItsResult();
+begin
+  Harness.RejectStatements(
+    'const Bad: function(N: int64; V: int64): array of string := array.CreateFilled;',
+    ['Array factory element type does not match its result']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownParameterWrong();
+begin
+  Harness.RejectStatements(
+    'discard string.FromCodePoint(Wrong := 65);',
+    ['Unknown parameter Wrong']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsFunctionResultsMustBeUsed();
+begin
+  Harness.RejectStatements('string.FromCodePoint(65);', ['Function results must be used']);
+end procedure;
+
+@Test.Fact
+procedure RejectsACountedForNeedsAnIntegerOrSubrangeCounter();
+begin
+  Harness.RejectStatements(
+    'for I: string := ''a'' to ''b'' do null; end for;',
+    ['FP3037: A counted for needs an integer or subrange counter']
+  );
+end procedure;
+
+@Test.Fact
+procedure NegativeFilledArrayCount();
+begin
+  Harness.RunSource(
+    'program NegativeCount; function Square(Index: int64): int64; begin return Index * Index; end function; begin discard array.CreateFilled(-1, 0); end; end program;',
+    1,
+    '',
+    ['FP5101']
+  );
+end procedure;
+
+@Test.Fact
+procedure NegativeGeneratedArrayCount();
+begin
+  Harness.RunSource(
+    'program NegativeCount; function Square(Index: int64): int64; begin return Index * Index; end function; begin discard array.Generate(-1, Square); end; end program;',
+    1,
+    '',
+    ['FP5101']
+  );
+end procedure;
+
+@Test.Fact
+procedure GenerateParallelRunsInIndexOrderAndCancelsSiblings();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Harness.Fixture('runtime/generate-parallel.fpas'), 'program.exe');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'program.exe',
+    [],
+    ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_AUDIT': '1'],
+    [],
+    0,
+    ''
+  );
+  Harness.Run(Work.Directory, 'program.exe', ['negative'], 1, '', ['FP5101']);
+  Harness.Run(Work.Directory, 'program.exe', ['panic'], 1, '', ['FP5103: Chunk failure']);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('var Shared: int64 := 3;', 'return Shared;', 'mutable global')
+@Test.InlineData(
+  'uses Std.Console as Console;',
+  'Console.WriteLn(''unexpected''); return Index;',
+  'host I/O'
+)
+@Test.InlineData(
+  'uses Std.Io.Fs as Fs;',
+  'discard Fs.ReadBytes(''unused''); return Index;',
+  'host I/O'
+)
+@Test.InlineData(
+  'uses Std.Crypto.Random as Random;',
+  'discard Random.RandomBytes(8); return Index;',
+  'host I/O'
+)
+procedure GenerateParallelRejectsEffects(Declarations: string; Body: string; Reason: string);
+begin
+  Harness.RejectSource(
+    'program Invalid;' + Declarations +
+    ' function Read(Index: int64): int64; begin ' + Body + ' end function;' +
+    ' function Item(Index: int64): int64; begin return Read(Index); end function;' +
+    ' begin discard array.GenerateParallel(0, Item); end; end program;', [Reason]
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'function Item(Index: string): int64; begin return 0; end function;',
+  '0, Item',
+  'one int64'
+)
+@Test.InlineData(
+  'function Item(Index: int64): int64; begin return Index; end function;',
+  'true, Item',
+  'Count must be an int64'
+)
+procedure GenerateParallelChecksSignature(Declaration: string; Args: string; Reason: string);
+begin
+  Harness.RejectSource(
+    'program Invalid; ' + Declaration + ' begin discard array.GenerateParallel(' + Args +
+    '); end; end program;', [Reason]
+  );
+end procedure;
+
+@Test.Fact
+procedure GenerateParallelAllowsWorkerMath();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Harness.Fixture('runtime/parallel-math.fpas'), 'program.exe');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  // A callback returns a managed array before the worker writes the shared output slot.
+  discard Harness.RunWithEnv(
+    Work.Directory, 'program.exe', [],
+    ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_AUDIT': '1'], [], 0, ''
+  );
+  Harness.Run(Work.Directory, 'program.exe', ['domain'], 1, '', ['FP5206']);
+end procedure;
+
+@Test.Fact
+procedure GenerateParallelRejectsOwnedElements();
+begin
+  Harness.RejectSource(
+    'program Invalid;' +
+    ' type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record;' +
+    ' function Open(Index: int64): Handle; begin return Handle(); end function;' +
+    ' begin using const Handles: array of Handle := array.GenerateParallel(1, Open); end; end program;',
+    ['non-owning']
+  );
+end procedure;
+
+@Test.Fact
+procedure FixedArraySliceHasDynamicLength();
+begin
+  Harness.RunSource(
+    'program Demo; begin const A: array of int64 length 3 := [10, 20, 30]; ' +
+    'const Part: array of int64 := A[1..2]; if Part <> [20, 30] then panic(''slice''); end if; end; end program;',
+    0, '', []
+  );
+end procedure;
+
+end unit;
+

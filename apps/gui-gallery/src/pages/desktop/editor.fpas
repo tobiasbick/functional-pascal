@@ -1,0 +1,184 @@
+// [Documentation](../../../docs/app-chrome.md)
+
+unit Pages.Desktop.Editor;
+
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Icons as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Desktop.State as S;
+
+type Node = Gui.View of S.Message;
+
+// Bind the editor or panel strip Content to the page update with a stable Id.
+public function Strip(Id: string; Content: D.Item): Node;
+begin
+  return Node.Desktop(
+    D.Scene(
+      Id := Id, Content := Content, Changed := function(Value: D.Event): S.Message begin
+        return S.Message.Edit(Value);
+      end function
+    )
+  );
+end function;
+
+function Menus(M: S.Model): Node;
+  function Entry(Key: string; Caption: string; Hint: string): D.Action;
+  begin
+    return D.Action(Key := Key, Label := Caption, Shortcut := Hint);
+  end function;
+
+  function Preference(Key: string; Caption: string): D.Action;
+  begin
+    return D.Action(Key := Key, Label := Caption, Toggle := Some(S.Active(M.Checked, Key)));
+  end function;
+
+begin
+  return Strip(
+    'desktop-menu', D.Item.Menus(
+      [
+        D.Menu(
+          Title := 'File', Items := [
+            Entry('new', 'New file', 'Ctrl N'),
+            Entry('open', 'Open…', 'Ctrl O'),
+            D.Action(),
+            Entry('save', 'Save', 'Ctrl S'),
+            Entry('save-as', 'Save as…', 'Ctrl Shift S'),
+            D.Action(),
+            Entry('close', 'Close window', 'Ctrl Shift W')
+          ]
+        ),
+        D.Menu(
+          Title := 'Edit', Items := [
+            Entry('undo', 'Undo', 'Ctrl Z'),
+            D.Action(Key := 'redo', Label := 'Redo', Shortcut := 'Ctrl Shift Z', Disabled := true),
+            D.Action(),
+            Entry(
+              'cut',
+              'Cut',
+              'Ctrl X'
+            ),
+            Entry('copy', 'Copy', 'Ctrl C'),
+            Entry('paste', 'Paste', 'Ctrl V'),
+            D.Action(),
+            Entry('find', 'Find…', 'Ctrl F')
+          ]
+        ),
+        D.Menu(
+          Title := 'View', Items := [
+            Preference('sidebar', 'Sidebar'),
+            Preference('minimap', 'Minimap'),
+            Preference('wrap', 'Word wrap'),
+            D.Action(),
+            Entry(
+              'zoom-in',
+              'Zoom in',
+              'Ctrl ='
+            ),
+            Entry('zoom-out', 'Zoom out', 'Ctrl −')
+          ]
+        ),
+        D.Menu(
+          Title := 'Go',
+          Items := [
+            Entry('go-file', 'Go to file…', 'Ctrl P'),
+            Entry('go-line', 'Go to line…', 'Ctrl G')
+          ]
+        ),
+        D.Menu(
+          Title := 'Help',
+          Items := [
+            Entry('keys', 'Keyboard shortcuts', 'Ctrl K'),
+            Entry('notes', 'Release notes', '')
+          ]
+        )
+      ]
+    )
+  );
+end function;
+
+function Tools(M: S.Model): Node;
+  function Toggle(Key: string; Icon: string; Hint: string; Keys: string): D.Action;
+  begin
+    return D.Action(
+      Key := Key,
+      Icon := Icon,
+      Hint := Hint,
+      Shortcut := Keys,
+      Toggle := Some(S.Active(M.Checked, Key))
+    );
+  end function;
+
+begin
+  return Strip(
+    'desktop-tools', D.Item.Tools(
+      [
+        D.Action(Key := 'new', Icon := I.Plus, Hint := 'New file', Shortcut := 'Ctrl N'),
+        D.Action(Key := 'open', Icon := I.FolderOpen, Hint := 'Open', Shortcut := 'Ctrl O'),
+        D.Action(Key := 'save', Icon := I.Save, Hint := 'Save', Shortcut := 'Ctrl S'), D.Action(),
+        D.Action(Key := 'undo', Icon := I.Undo, Hint := 'Undo', Shortcut := 'Ctrl Z'),
+        D.Action(Key := 'redo', Icon := I.Redo, Hint := 'Redo', Disabled := true), D.Action(),
+        Toggle('bold', I.Bold, 'Bold', 'Ctrl B'), Toggle('italic', I.Italic, 'Italic', 'Ctrl I'),
+        Toggle('underline', I.Underline, 'Underline', 'Ctrl U'), D.Action(),
+        Toggle('list', #57606, 'Bulleted list', ''),
+        D.Action(Key := 'link', Icon := I.Link, Hint := 'Insert link', Shortcut := 'Ctrl K'),
+        D.Action(Key := 'image', Icon := I.Image, Hint := 'Insert image'), D.Action(Spacer := true),
+        D.Action(Key := 'preview', Icon := I.Play, Label := 'Preview'),
+        D.Action(Key := 'share', Icon := I.Share, Label := 'Share')
+      ]
+    )
+  );
+end function;
+
+function Status(M: S.Model): Node;
+begin
+  const Spaces: array of string := ['2', '4', '8'];
+  const Encodings: array of string := ['UTF-8', 'UTF-16'];
+  const Languages: array of string := ['Markdown', 'C', 'Plain text'];
+  return Strip(
+    'desktop-status', D.Item.Status(
+      [
+        D.Action(Key := 'branch', Label := 'main', Icon := #57570, Hint := 'Switch branch'),
+        D.Action(Label := 'Saved', Icon := I.Check), D.Action(Spacer := true),
+        D.Action(Key := 'line', Label := 'Ln 48, Col 17', Hint := 'Go to line'),
+        D.Action(Key := 'spaces', Label := 'Spaces: ' + Spaces[M.Spaces]),
+        D.Action(Key := 'encoding', Label := Encodings[M.Encoding]),
+        D.Action(Key := 'language', Label := Languages[M.Language]),
+        D.Action(Key := 'notifications', Icon := #57433, Hint := 'Notifications')
+      ], 0.62, 'Indexing 62%'
+    )
+  );
+end function;
+
+// Draw the editor example with the documents and preferences from M.
+public function View(M: S.Model): Node;
+begin
+  const Lines: array of string := [
+    '41    static tile *cache_lookup(tile_cache *c, uint32_t key) {',
+    '42        uint32_t slot = key & (c->capacity - 1);',
+    '43        while (c->tiles[slot].key != key) {',
+    '44            if (!c->tiles[slot].used) return NULL;',
+    '45            slot = (slot + 1) & (c->capacity - 1);',
+    '46        }',
+    '47        return &c->tiles[slot];',
+    '48    }'
+  ];
+  var Rows: array of Node := [];
+  for Line: string in Lines do
+    Rows := Rows + [
+      Node.StyledText(Line, Nav.TextStyle(Typeface := Nav.Font.Mono, Points := 13.0))
+    ];
+  end for;
+
+  return Node.Container(
+    L.BoxOptions(Width := L.Extent.Fill, Background := L.Color.Theme(L.ColorRole.Surface)), [
+      Menus(M), Tools(M), Strip('desktop-docs', D.Item.Documents(M.Tabs, M.Selected)),
+      Node.Container(L.BoxOptions(Padding := 16.0, Gap := 4.0), Rows), Status(M)
+    ]
+  );
+end function;
+
+end unit;
+

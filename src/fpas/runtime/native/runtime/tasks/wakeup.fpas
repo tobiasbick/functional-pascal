@@ -1,0 +1,179 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#independent-task-scopes)
+
+unit Native.Runtime.Tasks.Wakeup;
+
+uses Native.Runtime.Host.Platform as Platform;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Offset 0 holds the Sync gate, 8 the monotonic ticket, 16 an optional wake callback, 24 the event-waiter claim.
+@Rt.Routine
+function State(): Mem.Address;
+begin
+  return Mem.StaticStorage(32);
+end function;
+
+// Initialize the process wakeup channel before starting independent or evented waits.
+@Rt.Routine
+public function Open(): boolean;
+begin
+  const Cell: Mem.Address := State();
+  if Mem.LoadAddress(Cell, cast 0 as uint64) = Mem.NullAddress then
+    Mem.StoreAddress(Cell, cast 0 as uint64, Sync.Open(cast 1 as uint64));
+  end if;
+
+  return Mem.LoadAddress(Cell, cast 0 as uint64) <> Mem.NullAddress;
+end function;
+
+// Register or clear an external event-loop signal callback invoked on Notify.
+@Rt.Routine
+public procedure SetSignal(Callback: Mem.Address);
+begin
+  Mem.StoreAddress(State(), cast 16 as uint64, Callback);
+end procedure;
+
+// Claim the sole OS event-loop waiter role. Return false if another thread already holds it.
+@Rt.Routine
+public function TryClaimEventWait(): boolean;
+begin
+  const Cell: Mem.Address := State();
+  const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
+  if Gate = Mem.NullAddress then
+    if Mem.LoadU64(Cell, cast 24 as uint64) <> cast 0 as uint64 then
+      return false;
+    end if;
+
+    Mem.StoreU64(Cell, cast 24 as uint64, cast 1 as uint64);
+    return true;
+  end if;
+
+  Sync.Lock(Gate);
+  const Claimed: boolean := Mem.LoadU64(Cell, cast 24 as uint64) = cast 0 as uint64;
+  if Claimed then
+    Mem.StoreU64(Cell, cast 24 as uint64, cast 1 as uint64);
+  end if;
+
+  Sync.Unlock(Gate);
+  return Claimed;
+end function;
+
+// Release the OS event-loop waiter role claimed by TryClaimEventWait.
+@Rt.Routine
+public procedure ReleaseEventWait();
+begin
+  const Cell: Mem.Address := State();
+  const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
+  if Gate = Mem.NullAddress then
+    Mem.StoreU64(Cell, cast 24 as uint64, cast 0 as uint64);
+    return;
+  end if;
+
+  Sync.Lock(Gate);
+  Mem.StoreU64(Cell, cast 24 as uint64, cast 0 as uint64);
+  Sync.Unlock(Gate);
+end procedure;
+
+// Release the channel after all task and I/O threads have stopped.
+@Rt.Routine
+public procedure Close();
+begin
+  const Cell: Mem.Address := State();
+  Mem.StoreAddress(Cell, cast 16 as uint64, Mem.NullAddress);
+  Mem.StoreU64(Cell, cast 24 as uint64, cast 0 as uint64);
+  const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
+  if Gate <> Mem.NullAddress then
+    Mem.StoreAddress(Cell, cast 0 as uint64, Mem.NullAddress);
+    Sync.Close(Gate, cast 1 as uint64);
+  end if;
+end procedure;
+
+// Take a ticket before checking whether work can progress.
+@Rt.Routine
+public function Snapshot(): uint64;
+begin
+  const Cell: Mem.Address := State();
+  const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
+  if Gate = Mem.NullAddress then
+    return Mem.LoadU64(Cell, cast 8 as uint64);
+  end if;
+
+  Sync.Lock(Gate);
+  const Ticket: uint64 := Mem.LoadU64(Cell, cast 8 as uint64);
+  Sync.Unlock(Gate);
+  return Ticket;
+end function;
+
+// Wake waiting dispatchers after publishing a state change.
+@Rt.Routine
+public procedure Notify();
+begin
+  const Cell: Mem.Address := State();
+  const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
+  var Waiting: boolean := false;
+  if Gate <> Mem.NullAddress then
+    Sync.Lock(Gate);
+    Waiting := Mem.LoadU64(Cell, cast 24 as uint64) <> cast 0 as uint64;
+    Mem.StoreU64(Cell, cast 8 as uint64, Mem.LoadU64(Cell, cast 8 as uint64) + cast 1 as uint64);
+    Sync.Notify(Gate, cast 0 as uint64);
+    Sync.Unlock(Gate);
+  else
+    Mem.StoreU64(Cell, cast 8 as uint64, Mem.LoadU64(Cell, cast 8 as uint64) + cast 1 as uint64);
+  end if;
+  const Callback: Mem.Address := Mem.LoadAddress(Cell, cast 16 as uint64);
+  // A future waiter checks its ticket before sleeping. Do not queue stale wake packets.
+  if Waiting and (Callback <> Mem.NullAddress) then
+    discard Mem.Invoke(Callback, Mem.NullAddress, cast 0 as uint64);
+  end if;
+end procedure;
+
+// Wait outside the runtime gate until Notify changes Ticket or monotonic Deadline (ms, 0 = none) expires.
+@Rt.Routine
+public procedure WaitUntil(Ticket: uint64; Deadline: uint64);
+begin
+  const Cell: Mem.Address := State();
+  const Gate: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
+  if Gate = Mem.NullAddress then
+    return;
+  end if;
+
+  if Deadline = cast 0 as uint64 then
+    Sync.Lock(Gate);
+    if Mem.LoadU64(Cell, cast 8 as uint64) = Ticket then
+      Sync.Wait(Gate, cast 0 as uint64);
+    end if;
+
+    Sync.Unlock(Gate);
+    return;
+  end if;
+  const ClockValue: Mem.Address := Mem.Stack(8);
+  if not Platform.Clock(ClockValue, false) then
+    return;
+  end if;
+  const Now: uint64 := Mem.LoadU64(ClockValue, cast 0 as uint64);
+  if Now >= Deadline then
+    return;
+  end if;
+  const Remaining: uint64 := Deadline - Now;
+  const Slice: uint64 := if Remaining > cast $7fffffff as uint64 then
+    cast $7fffffff as uint64
+  else
+    Remaining
+  end if;
+  Sync.Lock(Gate);
+  if Mem.LoadU64(Cell, cast 8 as uint64) = Ticket then
+    Sync.WaitFor(Gate, cast 0 as uint64, Slice);
+  end if;
+
+  Sync.Unlock(Gate);
+end procedure;
+
+// Wait outside the runtime gate until Notify changes Ticket.
+@Rt.Routine
+public procedure Wait(Ticket: uint64);
+begin
+  WaitUntil(Ticket, cast 0 as uint64);
+end procedure;
+
+end unit;
+

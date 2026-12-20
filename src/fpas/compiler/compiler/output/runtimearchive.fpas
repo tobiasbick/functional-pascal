@@ -1,0 +1,183 @@
+// [Documentation](../../../../../docs/pascal/program-structure/runtime-archive.md)
+
+unit Compiler.Output.RuntimeArchive;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as FileNative;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Output.Native as Native;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Source.Target as Target;
+uses Compiler.Source.Wire.Stream as Stream;
+uses Compiler.Workspace.Cache as Cache;
+
+// File name of the SDK archive for the native target.
+public function Name(): string;
+begin
+  return Target.HostTarget() + '.fpar';
+end function;
+
+function Publish(Path: string; Data: array of uint8): result of (boolean, Fs.IoError);
+begin
+  discard try Dir.CreateAll(Paths.Parent(Path, Paths.NativeStyle()));
+  return Cache.Publish(Path, Data);
+end function;
+
+function Stamp(Digest: array of uint8; Exe: string; Snapshot: Inputs.Snapshot): array of uint8;
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Frame(var Out, Digest);
+  Stream.Frame(var Out, Fingerprints.FileDigest(Exe).Unwrap());
+  Stream.Number(var Out, Snapshot.Files.Length());
+  for Path: string in Snapshot.Files do
+    Stream.Text(var Out, Path);
+    Stream.Frame(var Out, Fingerprints.ContentDigest(Snapshot.Files[Path]));
+  end for;
+
+  Stream.Number(var Out, Snapshot.Missing.Length());
+  for Path: string in Snapshot.Missing do
+    Stream.Text(var Out, Path);
+  end for;
+
+  return Stream.Finish(Out);
+end function;
+
+function Fresh(Path: string; Digest: array of uint8; Exe: string): boolean;
+begin
+  case File.ReadBytes(Path + '.inputs') of
+    when Error(_):
+      return false;
+    when Ok(const RecordData: array of uint8):
+      var Inp: Stream.Reader := Stream.Reader(Data := RecordData);
+      if Stream.ReadFrame(var Inp) <> Digest then
+        return false;
+      end if;
+
+      if Fingerprints.FileDigest(Exe) <> Ok(Stream.ReadFrame(var Inp)) then
+        return false;
+      end if;
+      const Count: int64 := Stream.Count(var Inp);
+      for I: int64 := 1 to Count do
+        const Source: string := Stream.ReadText(var Inp);
+        if not Fingerprints.MatchesDigest(Source, Stream.ReadFrame(var Inp)) then
+          return false;
+        end if;
+      end for;
+      const Missing: int64 := Stream.Count(var Inp);
+      for I: int64 := 1 to Missing do
+        if Fs.Stat(Stream.ReadText(var Inp)) is Ok(_) then
+          return false;
+        end if;
+      end for;
+
+      return Stream.Done(Inp);
+  end case;
+end function;
+
+function SelectArchive(Data: array of uint8; Digest: array of uint8): result of (boolean, string);
+begin
+  Archive.Selected := try Archive.Decode(Data);
+  Analysis.ArchiveId := Fingerprints.Text(Digest);
+  return Ok(true);
+end function;
+
+function Load(Path: string; Custom: boolean; Exe: string): result of (boolean, string);
+begin
+  case File.ReadBytes(Path) of
+    when Ok(const Data: array of uint8):
+      const Digest: array of uint8 := Fingerprints.ContentDigest(Data);
+      if Custom and not Fresh(Path, Digest, Exe) then
+        return Ok(false);
+      end if;
+
+      return SelectArchive(Data, Digest);
+    when Error(_):
+      if Custom then
+        return Ok(false);
+      end if;
+
+      return Error('Missing runtime archive ' + Path + '. Run fpas runtime build --force.');
+  end case;
+end function;
+
+function Rebuild(
+  Path: string;
+  Custom: boolean;
+  Force: boolean;
+  Exe: string
+): result of (boolean, string);
+begin
+  if not Force and (try Load(Path, Custom, Exe)) then
+    return Ok(false);
+  end if;
+
+  Inputs.BeginBuildCapture();
+  const Built: result of (array of uint8, string) := Native.BuildArchive();
+  const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
+  const Data: array of uint8 := try Built;
+  if not Snapshot.Consistent or not Inputs.MatchesAll(Snapshot.Files) then
+    return Error('Runtime inputs changed during archive compilation.');
+  end if;
+
+  for Missing: string in Snapshot.Missing do
+    if Fs.Stat(Missing) is Ok(_) then
+      return Error('Runtime inputs changed during archive compilation.');
+    end if;
+  end for;
+
+  const Digest: array of uint8 := Fingerprints.ContentDigest(Data);
+  discard try SelectArchive(Data, Digest);
+  if Custom and (Publish(Path + '.inputs', Stamp(Digest, Exe, Snapshot)) is Error(_)) then
+    return Error('Cannot publish runtime archive input record ' + Path);
+  end if;
+
+  if Publish(Path, Data) is Error(_) then
+    return Error('Cannot publish runtime archive ' + Path);
+  end if;
+
+  return Ok(true);
+end function;
+
+function BuildWithLock(
+  Path: string;
+  Custom: boolean;
+  Force: boolean;
+  Exe: string
+): result of (result of (boolean, string), Fs.IoError);
+begin
+  using const Lock: FileNative.FileLock := try File.LockWithin(Path + '.lock', 120000);
+  return Ok(Rebuild(Path, Custom, Force, Exe));
+end function;
+
+// Load Path for the selected target. Custom archives track source inputs and the compiler Exe.
+// Force rebuilds from source. Return whether this call built the archive, or a diagnostic.
+public function Prepare(
+  Path: string;
+  Custom: boolean;
+  Force: boolean;
+  Exe: string
+): result of (boolean, string);
+requires Path <> '';
+begin
+  if not Force and (try Load(Path, Custom, Exe)) then
+    return Ok(false);
+  end if;
+
+  if Dir.CreateAll(Paths.Parent(Path, Paths.NativeStyle())) is Error(_) then
+    return Error('Cannot create the runtime archive directory.');
+  end if;
+
+  return case BuildWithLock(Path, Custom, Force, Exe) of
+    when Ok(const Built: result of (boolean, string)): Built;
+    when Error(_): Error('Cannot lock runtime archive ' + Path);
+  end case;
+end function;
+
+end unit;
+

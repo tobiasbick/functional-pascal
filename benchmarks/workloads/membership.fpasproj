@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-membership",
+  "kind": "program",
+  "entry": "membership.fpas",
+  "output": "../../build/benchmarks/bench-membership"
+}

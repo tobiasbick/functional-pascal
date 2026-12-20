@@ -1,0 +1,188 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/api-lookup.md#standard-library-lookup)
+
+unit Compiler.Cli.Docs.Command;
+
+uses Std.Process.CommandLine as Cli;
+uses Std.Process.Native as Native;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Cli.Docs.Catalog as Catalog;
+uses Compiler.Cli.Docs.Diagnostics as Explanations;
+uses Compiler.Cli.Docs.Guides as Guides;
+uses Compiler.Cli.Docs.Lookup as Lookup;
+uses Compiler.Cli.Docs.Output as Output;
+uses Compiler.Cli.Docs.Requests as Requests;
+uses Compiler.Cli.Docs.Search as Search;
+uses Compiler.Cli.Docs.Sections as Sections;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.Toolchain as Toolchain;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Workspace.Store as Workspace;
+
+procedure PrepareDiagnostics(Name: string; AsJson: boolean; Continuing: boolean);
+begin
+  Diagnostics.BeginCompilation(1);
+  if AsJson then
+    Diagnostics.OnError := procedure(
+      Problems: array of Diagnostics.Diagnostic;
+      Limited: boolean
+    ) begin
+      const Reason: Diagnostics.Diagnostic := Problems[0];
+      Native.FailWithReport(
+        Output.JsonReport(
+          Name, Output.Outcome(
+            Status := if Continuing then
+              'stale_cursor'
+            else
+              'unavailable'
+            end if,
+            Problems := Problems,
+            Message := if Continuing then
+              Paging.StaleMessage
+            else
+              CliDiagnostics.TextHeader(
+                Reason.Source, 'error', Reason.Code, Reason.Message
+              )
+            end if
+          )
+        )
+      );
+    end procedure;
+  else
+    Diagnostics.OnError := CliDiagnostics.ReportTextFailure;
+  end if;
+end procedure;
+
+function OpenSdk(Name: string; AsJson: boolean; Continuing: boolean): option of Workspace.Snapshot;
+begin
+  PrepareDiagnostics(Name, AsJson, Continuing);
+  const Snapshot: Workspace.Snapshot := Analysis.OpenSdk();
+  if Snapshot.StandardRoots.Length() > 0 then
+    return Some(Snapshot);
+  end if;
+
+  if Continuing then
+    Paging.PrintError('stale_cursor', Paging.StaleMessage, 1);
+  else
+    Output.Print(
+      Name, Output.Outcome(
+        Status := 'unavailable', Message := 'Cannot locate the installed standard library at ' +
+          Analysis.StandardLibraryRoot() + '. Run fpas env to verify the SDK.'
+      ), AsJson
+    );
+  end if;
+
+  return None;
+end function;
+
+procedure Find(Call: Cli.Invocation; Exe: string; AsJson: boolean);
+begin
+  const Name: string := Strings.Trim(Options.TextOption(Call, '--search'));
+  const Scope: string := Requests.Scope(Call);
+  var Root: string := '';
+  if (Scope = '') or (Scope = 'guides') then
+    case Toolchain.SelectRoot(Exe, Call, '--doc-root', 'docs') of
+      when Ok(const Path: string):
+        Root := Path;
+      when Error(const Message: string):
+        Options.UsageError(Call.CommandPath, Message, AsJson);
+        return;
+    end case;
+  end if;
+  const StdRoot: string := if Scope = 'guides' then
+    ''
+  else
+    Analysis.StandardLibraryRoot()
+  end if;
+  var Page: Paging.Page := Paging.Page();
+  case Paging.Prepare(
+    ['fpas doc --search', Strings.LowerAscii(Name), Scope, StdRoot, Root],
+    Options.IntegerOption(Call, '--limit'), Options.CursorOption(Call)
+  ) of
+    when Some(const Request: Paging.Page):
+      Page := Request;
+    when None:
+      Paging.PrintError('invalid_cursor', Paging.InvalidMessage, 2);
+      return;
+  end case;
+
+  var Passages: array of Sections.Match := [];
+  if Root <> '' then
+    case Guides.Find(Root, Name) of
+      when Some(const Found: array of Sections.Match):
+        Passages := Found;
+      when None:
+        if (Scope = 'guides') or Call.IsSupplied('--doc-root') then
+          if Page.ExpectedSnapshot <> '' then
+            Paging.PrintError('stale_cursor', Paging.StaleMessage, 1);
+          else
+            Output.Print(
+              Name, Output.Outcome(
+                Status := 'unavailable',
+                Message := 'Cannot read SDK guides at ' + Root + '.',
+                Hint := 'Install the SDK docs directory or select it with --doc-root DIR.'
+              ), AsJson
+            );
+          end if;
+
+          return;
+        end if;
+    end case;
+  end if;
+
+  var Items: array of Catalog.Entry := [];
+  if Scope <> 'guides' then
+    case OpenSdk(Name, AsJson, Page.ExpectedSnapshot <> '') of
+      when Some(const Snapshot: Workspace.Snapshot):
+        Items := Lookup.Searchable(Snapshot, Scope);
+      when None:
+        return;
+    end case;
+  end if;
+
+  Output.PrintSearch(Name, Search.Find(Name, Items, Passages), Page, AsJson);
+end procedure;
+
+// Validate Call and resolve guides relative to Exe. AsJson selects structured output.
+// Return false only for requests that need standard-library sources.
+public function TryStandalone(Call: Cli.Invocation; Exe: string; AsJson: boolean): boolean;
+begin
+  const Problem: string := Requests.Problem(Call, AsJson);
+  if Problem <> '' then
+    Options.UsageError(Call.CommandPath, Problem, AsJson);
+    return true;
+  end if;
+
+  if Call.IsSupplied('--search') then
+    if Requests.Scope(Call) = 'guides' then
+      Find(Call, Exe, AsJson);
+      return true;
+    end if;
+
+    return false;
+  end if;
+
+  return Guides.TryShow(Call, Exe, AsJson) or Explanations.TryShow(Call.Arguments[0], AsJson);
+end function;
+
+// Resolve a validated Call against the SDK next to Exe. AsJson selects structured output.
+public procedure Show(Call: Cli.Invocation; Exe: string; AsJson: boolean);
+begin
+  if Call.IsSupplied('--search') then
+    Find(Call, Exe, AsJson);
+    return;
+  end if;
+  const Name: string := Call.Arguments[0];
+  case OpenSdk(Name, AsJson, false) of
+    when Some(const Snapshot: Workspace.Snapshot):
+      Output.Print(Name, Lookup.Find(Name, Snapshot), AsJson);
+    when None:
+      null;
+  end case;
+end procedure;
+
+end unit;
+

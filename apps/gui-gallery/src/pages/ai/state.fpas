@@ -1,0 +1,121 @@
+// [Documentation](../../../README.md#ai)
+
+unit Pages.Ai.State;
+
+uses Std.Ui.Gui.Ai as A;
+uses Std.Ui.Gui.Charts as Charts;
+uses Std.Ui.Gui.Icons as I;
+
+// Sample question.
+public const Question: string := 'Why do immediate mode toolkits feel so fast? Cite a few sources.';
+// Example explanation in the disclosure.
+public const Summary: string := 'The question is about perceived speed. Two parts: how little work a frame does, and how quickly input shows up on screen.';
+// Example search description.
+public const Research: string := 'Look for sources on retained versus immediate mode, text rendering cost and motion.';
+// Display-only tool input.
+public const Request: string := '{"query": "immediate mode gui performance", "limit": 5}';
+// Display-only tool output.
+public const ResultText: string := '{"results": [{"title": "Immediate mode GUIs", "url": "https://fieldnotes.dev/immediate-mode"}], "took_ms": 1380}';
+// Static answer for the typewriter.
+public const Answer: string := 'They do very little work per frame: the interface is rebuilt from your data, laid out once and drawn in a handful of batches, so there is no tree of objects to keep in sync. Text is the expensive part, which is why glyphs are cached in an atlas, and motion feels quick when it is driven by springs instead of fixed curves.';
+// Short text for the Copy button.
+public const CopyText: string := 'They do very little work per frame.';
+// Example model choices.
+public const Models: array of A.Model := [
+  A.Model(
+    Name := 'Atlas',
+    Detail := 'Longer answers, reads files and code',
+    Badge := 'New',
+    Icon := I.Layers
+  ),
+  A.Model(Name := 'Atlas Fast', Detail := 'Short answers in about a second', Icon := I.Zap),
+  A.Model(Name := 'Atlas Mini', Detail := 'Runs on your own machine', Icon := I.Box)
+];
+// Example source cards.
+public const Sources: array of A.Source := [
+  A.Source(
+    Title := 'Immediate mode GUIs and why they keep coming back',
+    Url := 'https://fieldnotes.dev/immediate-mode',
+    Snippet := 'A look at retained and immediate mode toolkits and the trade offs between them.'
+  ),
+  A.Source(
+    Title := 'Notes on subpixel text positioning',
+    Url := 'https://glyphlab.io/notes/subpixel',
+    Snippet := 'Shaping, hinting and subpixel positioning explained with examples.'
+  ),
+  A.Source(
+    Title := 'Spring physics for interface motion',
+    Url := 'https://motionbook.dev/springs',
+    Snippet := 'Why spring physics feel more natural than cubic beziers for interface motion.'
+  )
+];
+// Context usage by category.
+public const Parts: array of Charts.Mark := [
+  Charts.Mark(Label := 'System', Value := 3200.0),
+  Charts.Mark(Label := 'Files', Value := 41800.0),
+  Charts.Mark(Label := 'Messages', Value := 68400.0)
+];
+// Suggested opening phrases.
+public const Prompts: array of A.Suggestion := [
+  A.Suggestion(Icon := I.Code, Title := 'Explain this code', Detail := 'Walk through what it does'),
+  A.Suggestion(
+    Icon := I.ChartBar,
+    Title := 'Analyze a dataset',
+    Detail := 'Find trends and outliers'
+  ),
+  A.Suggestion(Icon := I.Pencil, Title := 'Draft an email', Detail := 'Clear and friendly'),
+  A.Suggestion(Icon := I.Bug, Title := 'Debug an error', Detail := 'Paste the stack trace')
+];
+
+// Conversation values retained between frames.
+public type State = record
+  // Unsent follow-up.
+  public Draft: string := '';
+  // Current model index.
+  public Selected: int64 := 0;
+  // Current response vote.
+  public Vote: int32 := 0;
+  // Simulated response in progress.
+  public Busy: boolean := false;
+  // Seconds in the current simulation.
+  public Elapsed: float32 := 0.0;
+  // Attachment names, without file access.
+  public Files: array of string := ['quarterly-report.pdf', 'metrics.csv'];
+end record;
+
+// Return plan steps for the Busy state.
+public function Steps(Busy: boolean): array of A.Step;
+begin
+  return [
+    A.Step(Title := 'Search for sources', Detail := '3 results', State := A.Status.Done),
+    A.Step(
+      Title := 'Read the attached report', Detail := if Busy then
+        'Page 12 of 40'
+      else
+        '40 pages'
+      end if, State := if Busy then
+        A.Status.Running
+      else
+        A.Status.Done
+      end if
+    ),
+    A.Step(
+      Title := 'Compare the numbers with last quarter', State := if Busy then
+        A.Status.Pending
+      else
+        A.Status.Done
+      end if
+    ),
+    A.Step(
+      Title := 'Draft the summary', State := if Busy then
+        A.Status.Pending
+      else
+        A.Status.Running
+      end if
+    ),
+    A.Step(Title := 'Check the citations')
+  ];
+end function;
+
+end unit;
+

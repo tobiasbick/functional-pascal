@@ -1,0 +1,183 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-debugger.md)
+
+unit Native.Runtime.Debugger.Conditions;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Debugger.Commands as Commands;
+uses Native.Runtime.Debugger.Stack as Stack;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function SkipSpace(Source: Mem.Address; First: uint64): uint64;
+begin
+  var At: uint64 := First;
+  while Commands.Space(Mem.LoadU8(Source, At)) do
+    At := At + cast 1 as uint64;
+  end while;
+
+  return At;
+end function;
+
+@Rt.Routine
+function Digit(Byte: uint8): boolean;
+begin
+  return (Byte >= cast 48 as uint8) and (Byte <= cast 57 as uint8);
+end function;
+
+@Rt.Routine
+function NameLength(Source: Mem.Address): uint64;
+begin
+  var Size: uint64 := cast 0 as uint64;
+  while true do
+    const Byte: uint8 := Mem.LoadU8(Source, Size);
+    if not ((Byte = cast 95 as uint8) or (((Byte or cast 32 as uint8) >= cast 97 as uint8)
+      and ((Byte or cast 32 as uint8) <= cast 122 as uint8))
+      or ((Size <> cast 0 as uint64) and Digit(Byte)))
+    then
+      return Size;
+    end if;
+
+    Size := Size + cast 1 as uint64;
+  end while;
+end function;
+
+@Rt.Routine
+function Compare(
+  Frame: Mem.Address;
+  Binding: Mem.Address;
+  Op: uint8;
+  Paired: boolean;
+  Right: uint64;
+  Negative: boolean
+): boolean;
+begin
+  if Binding = Mem.NullAddress then
+    return false;
+  end if;
+  const TypeId: uint64 := Objects.ReadU32(Binding, Layout.DebugBindingType);
+  const Signed: boolean := (TypeId >= Layout.TypeInt8) and (TypeId < Layout.TypeInt128);
+  if not Signed and not ((TypeId >= Layout.TypeUInt8) and (TypeId < Layout.TypeUInt128)) then
+    return false;
+  end if;
+  const Bits: uint64 := Stack.ValueBits(Frame, Binding);
+  const LeftNegative: boolean := Signed and (Bits >= cast 9223372036854775808 as uint64);
+  const Left: uint64 := if LeftNegative then
+    cast 18446744073709551615 as uint64 - Bits + cast 1 as uint64
+  else
+    Bits
+  end if;
+  const RightNegative: boolean := Negative and (Right <> cast 0 as uint64);
+  const Equal: boolean := (LeftNegative = RightNegative) and (Left = Right);
+  const Less: boolean := if LeftNegative <> RightNegative then
+    LeftNegative
+  elsif LeftNegative then
+    Left > Right
+  else
+    Left < Right
+  end if;
+  if Op = cast 61 as uint8 then
+    return Equal;
+  elsif Op = cast 60 as uint8 then
+    return Less or (Paired and Equal);
+  elsif Op = cast 62 as uint8 then
+    return (not Less) and (Paired or not Equal);
+  end if;
+
+  return not Equal;
+end function;
+
+// Evaluate a read-only condition. Return -1 for invalid syntax, 0 for false, 1 for true.
+// With no frame, validate the syntax without reading a binding.
+@Rt.Routine
+public function Evaluate(Expression: Mem.Address; Frame: Mem.Address): int64;
+begin
+  var Name: Mem.Address := Expression;
+  var Length: uint64 := NameLength(Name);
+  const Negated: boolean := (Length = cast 3 as uint64)
+    and Text.StartsWith(Name, Mem.Text('not'))
+    and Commands.Space(Mem.LoadU8(Name, Length));
+  if Negated then
+    Name := Addressing.At(Name, SkipSpace(Name, Length));
+    Length := NameLength(Name);
+  end if;
+
+  if Length = cast 0 as uint64 then
+    return cast -1 as int64;
+  end if;
+  const Binding: Mem.Address := if Frame = Mem.NullAddress then
+    Mem.NullAddress
+  else
+    Stack.FindBinding(Frame, Name, Length)
+  end if;
+  var At: uint64 := SkipSpace(Name, Length);
+  var Op: uint8 := Mem.LoadU8(Name, At);
+  if Op = cast 0 as uint8 then
+    if (Binding <> Mem.NullAddress)
+      and (Objects.ReadU32(Binding, Layout.DebugBindingType) = cast 1 as uint64)
+      and ((Stack.ValueBits(Frame, Binding) <> cast 0 as uint64) <> Negated)
+    then
+      return cast 1 as int64;
+    end if;
+
+    return cast 0 as int64;
+  end if;
+
+  if Negated or ((Op <> cast 60 as uint8) and (Op <> cast 61 as uint8) and (Op <>
+    cast 62 as uint8))
+  then
+    return cast -1 as int64;
+  end if;
+
+  At := At + cast 1 as uint64;
+  const Following: uint8 := Mem.LoadU8(Name, At);
+  const Paired: boolean := (Op <> cast 61 as uint8) and (Following = cast 61 as uint8);
+  if (Op = cast 60 as uint8) and (Following = cast 62 as uint8) then
+    Op := cast 33 as uint8;
+  end if;
+
+  if Paired or (Op = cast 33 as uint8) then
+    At := At + cast 1 as uint64;
+  end if;
+
+  At := SkipSpace(Name, At);
+  const Negative: boolean := Mem.LoadU8(Name, At) = cast 45 as uint8;
+  if Negative then
+    At := At + cast 1 as uint64;
+  end if;
+  var Byte: uint8 := Mem.LoadU8(Name, At);
+  if not Digit(Byte) then
+    return cast -1 as int64;
+  end if;
+  var Number: uint64 := cast 0 as uint64;
+  while Digit(Byte) do
+    const Value: uint64 := cast Byte as uint64 - cast 48 as uint64;
+    if (Number > cast 1844674407370955161 as uint64)
+      or ((Number = cast 1844674407370955161 as uint64) and (Value > cast 5 as uint64))
+    then
+      return cast -1 as int64;
+    end if;
+
+    Number := Number * cast 10 as uint64 + Value;
+    At := At + cast 1 as uint64;
+    Byte := Mem.LoadU8(Name, At);
+  end while;
+
+  if (Mem.LoadU8(Name, SkipSpace(Name, At)) <> cast 0 as uint8)
+    or (Negative and (Number > cast 9223372036854775808 as uint64))
+  then
+    return cast -1 as int64;
+  end if;
+
+  return if Compare(Frame, Binding, Op, Paired, Number, Negative) then
+    cast 1 as int64
+  else
+    cast 0 as int64
+  end if;
+end function;
+
+end unit;
+

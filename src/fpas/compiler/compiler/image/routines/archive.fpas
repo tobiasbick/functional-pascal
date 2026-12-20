@@ -1,0 +1,112 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.Routines.Archive;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Io.Fs.Path as PathOps;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.DebugBindings as Debug;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.SsaLower as SsaLower;
+uses Compiler.Ssa.Program as Program;
+
+function TracePath(Path: string; StandardRoot: string): string;
+begin
+  if StandardRoot <> '' then
+    case PathOps.RelativeTo(StandardRoot, Path, PathOps.NativeStyle()) of
+      when Some(const Tail: string):
+        if (Tail <> '..') and ((Tail.Length() < 3) or (Tail[
+          0
+        ] <> '.') or (Tail[1] <> '.') or (Tail[2] <> '/'))
+        then
+          return '<sdk>/std/' + Tail;
+        end if;
+      when None:
+        null;
+    end case;
+  end if;
+
+  if Debug.Enabled then
+    case PathOps.Absolute(Path) of
+      when Ok(const Absolute: string):
+        return PathOps.Normalize(Absolute, PathOps.NativeStyle());
+      when Error(_):
+        null;
+    end case;
+  end if;
+
+  return Path;
+end function;
+
+// Return the callable type index for function Slot.
+public function FunctionSignature(Slot: int64): int64;
+begin
+  return ImageRoutines.FunctionAt(Slot).Signature;
+end function;
+
+// Build in-memory Program.Routine entries in slot order. When WithLocations is true, normalize
+// and intern source trace paths relative to StandardRoot.
+public function BuildRoutines(
+  StandardRoot: string;
+  WithLocations: boolean
+): array of Program.Routine;
+begin
+  var Paths: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+  var Out: ArrayList.Buffer of Program.Routine := ArrayList.Empty();
+  ArrayList.Reserve(var Out, ImageRoutines.FunctionCount);
+  for Slot: int64 := 0 to ImageRoutines.FunctionCount - 1 do
+    const Fn: ImageRoutines.CompiledFunction := ImageRoutines.FunctionAt(Slot);
+    var Traces: ArrayList.Buffer of Program.TracePoint := ArrayList.Empty();
+    if WithLocations and (Fn.Traces.Length() > 0) then
+      ArrayList.Reserve(var Traces, Fn.Traces.Length());
+      for Raw: SsaLower.RawTrace in Fn.Traces do
+        var PathId: int64 := 0;
+        case Maps.TryGet(Paths, Raw.Path) of
+          when Some(const Existing: int64):
+            PathId := Existing;
+          when None:
+            PathId := ImageConstants.AddString(
+              TracePath(Raw.Path, StandardRoot).ToUtf8Bytes()
+            );
+            Maps.Set(var Paths, Raw.Path, PathId);
+        end case;
+
+        ArrayList.Append(
+          var Traces,
+          Program.TracePoint(
+            Pc := Raw.Pc,
+            Path := cast PathId as uint64,
+            Line := Raw.Line
+          )
+        );
+      end for;
+    end if;
+
+    const Bindings: array of Program.DebugBinding := if WithLocations and Debug.Enabled then
+      Fn.Bindings
+    else
+      []
+    end if;
+    ArrayList.Append(
+      var Out,
+      Program.Routine(
+        Name := cast Fn.NameIndex as uint64,
+        Signature := cast Fn.Signature as uint64,
+        Captures := cast Fn.CaptureCount as uint64,
+        Runtime := Fn.Runtime or (Fn.Entry <> 0),
+        RuntimeDefault := Fn.RuntimeDefault,
+        Entry := cast Fn.Entry as uint64,
+        Graph := Fn.Graph,
+        Traces := ArrayList.Finish(Traces),
+        Bindings := Bindings
+      )
+    );
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+end unit;
+

@@ -1,0 +1,207 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#syntax)
+
+unit Compiler.Syntax.Patterns;
+
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Cursor as Cursor;
+uses Compiler.Syntax.Links as Links;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Types as Types;
+
+function HasInfix(Input: Cursor.State): boolean;
+begin
+  var Token: Tokens.Token := Cursor.Current(Input);
+  var Depth: int64 := 0;
+  while Token.Tag <> Tokens.Kind.Eof do
+    if Depth = 0 then
+      if Token.Word in [',', ')', ';', ':'] then
+        return false;
+      end if;
+
+      if (Token.At <> Cursor.First(Input)) and (Token.Word in [
+        '+', '-', '*', '/', 'div', 'mod', 'shl', 'shr',
+        '=', '<>', '<', '>', '<=', '>=', 'and', 'or', 'xor', 'in', 'is', 'with'
+      ])
+      then
+        return true;
+      end if;
+    end if;
+
+    if Token.Word in ['(', '['] then
+      Depth := Depth + 1;
+    elsif Token.Word in [')', ']'] then
+      Depth := Depth - 1;
+    end if;
+
+    Token := Tokens.Read(Input.Document, Token.Past);
+  end while;
+
+  return false;
+end function;
+
+function Payload(
+  var Input: Cursor.State;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Term: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  // A distinct type conversion can contain a constant expression.
+  if not HasInfix(Input) then
+    return Read(var Input, Expr, Term, Body);
+  end if;
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.ValuePattern);
+  const Child: int64 := Expr(var Input, Body);
+  Links.Attach(Input.Edges, Id, Child);
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+function Field(
+  var Input: Cursor.State;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Term: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  if Cursor.PeekWord(Input) <> ':=' then
+    return Payload(var Input, Expr, Term, Body);
+  end if;
+  const FieldName: Tokens.Token := Cursor.Name(var Input, false);
+  const Id: int64 := Links.Open(Input.Edges, Nodes.Kind.FieldPattern, FieldName.At);
+  Cursor.LabelNode(var Input, Id, FieldName, FieldName.Word);
+  Cursor.Expect(var Input, ':=');
+  const ValueNode: int64 := Payload(var Input, Expr, Term, Body);
+  Links.Attach(Input.Edges, Id, ValueNode);
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+// Parse a pattern. Expr reads parenthesized constant expressions, Term reads fixed array
+// lengths in type annotations, and Body parses closures.
+public function Read(
+  var Input: Cursor.State;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Term: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  const Head: string := Input.Word;
+  const Category: Nodes.Kind := case Head of
+    when 'const': Nodes.Kind.BindPattern;
+    when '_': Nodes.Kind.IgnorePattern;
+    when '(': Nodes.Kind.ValuePattern;
+    when '-', 'true', 'false': Nodes.Kind.LiteralPattern;
+    else if Input.Tag in [Tokens.Kind.Text, Tokens.Kind.Number] then
+      Nodes.Kind.LiteralPattern
+    else
+      Nodes.Kind.NamePattern
+    end if;
+  end case;
+  const Id: int64 := Links.BeginNode(Input.Edges, Category);
+  if Category = Nodes.Kind.BindPattern then
+    Cursor.Advance(var Input);
+    const Ident: Tokens.Token := Cursor.Name(var Input, false);
+    Cursor.LabelNode(var Input, Id, Ident, Ident.Word);
+    Cursor.Expect(var Input, ':');
+    const Annotation: int64 := Types.Read(var Input, true, Term, Body);
+    Links.Attach(Input.Edges, Id, Annotation);
+  elsif Category = Nodes.Kind.ValuePattern then
+    Cursor.Advance(var Input);
+    const Inner: int64 := Expr(var Input, Body);
+    Links.Attach(Input.Edges, Id, Inner);
+    Cursor.Expect(var Input, ')');
+  elsif Category = Nodes.Kind.LiteralPattern then
+    Cursor.Advance(var Input);
+    if Head = '-' then
+      if Input.Tag = Tokens.Kind.Number then
+        Cursor.Advance(var Input);
+      else
+        Cursor.Problem(var Input, 'Expected numeric literal.');
+      end if;
+    end if;
+  elsif Category = Nodes.Kind.IgnorePattern then
+    Cursor.Advance(var Input);
+  else
+    const Qualified: Cursor.QualifiedName := Cursor.Qualified(var Input, false);
+    Cursor.LabelNode(var Input, Id, Qualified.First, Qualified.Spelling);
+    if Cursor.Accept(var Input, '(') then
+      repeat
+        const Child: int64 := Field(var Input, Expr, Term, Body);
+        Links.Attach(Input.Edges, Id, Child);
+      until not Cursor.Accept(var Input, ',');
+
+      Cursor.Expect(var Input, ')');
+    end if;
+  end if;
+
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+// Check the order of case arms at the current token. Previous starts empty and tracks the last
+// arm marker. Return true for a when or else arm so parsing can recover after a misplaced arm.
+public function NextArm(var Input: Cursor.State; var Previous: string): boolean;
+begin
+  const Word: string := Input.Word;
+  const IsArm: boolean := Word in ['when', 'else'];
+  if (Previous = '') and (Word <> 'when') then
+    Cursor.Problem(var Input, 'Expected a when arm after of.');
+  elsif (Previous = 'else') and IsArm then
+    Cursor.Problem(var Input, 'The else arm must be the last case arm.');
+  end if;
+
+  Previous := Word;
+  return IsArm;
+end function;
+
+// Read a case arm's labels and append pattern or range nodes to Parent. Expr, Term, and Body
+// follow Read.
+public procedure Labels(
+  var Input: Cursor.State;
+  Parent: int64;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Term: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+);
+begin
+  repeat
+    var Left: int64 := Read(var Input, Expr, Term, Body);
+    if Cursor.Accept(var Input, '..') then
+      const Range: int64 := Links.Wrap(Input.Edges, Nodes.Kind.RangePattern, Left);
+      const Right: int64 := Read(var Input, Expr, Term, Body);
+      Links.Attach(Input.Edges, Range, Right);
+      Links.Close(Input.Edges, Range);
+      Left := Range;
+    end if;
+
+    Links.Attach(Input.Edges, Parent, Left);
+  until not Cursor.Accept(var Input, ',');
+end procedure;
+
+end unit;
+

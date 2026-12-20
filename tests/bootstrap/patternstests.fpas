@@ -1,0 +1,168 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.PatternsTests;
+
+uses Std.Io.Fs as Fs;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RejectsLocalThatShadowsGenericType();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
+      'type Box of T = record Value: T; end record;'#10 +
+      'begin'#10'  const Box: int64 := 1;'#10 +
+      '  case Box of when 1: null; else panic(''Wrong value''); end case;'#10 +
+      'end;'#10'end program;'#10
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'binding Box conflicts with a visible type');
+end procedure;
+
+@Test.Theory
+@Test.InlineData('tests/fpas/compiler/cases.fpas')
+@Test.InlineData('tests/fpas/compiler/option_cases.fpas')
+@Test.InlineData('tests/fpas/compiler/result_cases.fpas')
+@Test.InlineData('tests/fpas/compiler/payload_cases.fpas')
+@Test.InlineData('tests/bootstrap/patterns.fpas')
+procedure MatchesExistingAndExtendedCases(Fixture: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(Work.Directory, Harness.Join(Harness.Repository(), Fixture), 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  '',
+  'case Some(1) of when Some(const X): null; when None: null; end case;',
+  'Expected '':'''
+)
+@Test.InlineData(
+  '',
+  'case Some(Some(1)) of when Some(Some(const X: string)): null; when Some(None), None: null; end case;',
+  'Pattern binding type must match the matched value type'
+)
+@Test.InlineData(
+  '', 'case 1 of when const X: uint64 if X > 0: null; else null; end case;',
+  'Pattern binding type must match the matched value type'
+)
+@Test.InlineData(
+  '', 'case Some(false) of when Some(true), None: null; end case;',
+  'Option case must cover Some and None'
+)
+@Test.InlineData(
+  '', 'case Some(Some(0)) of when Some(Some(_)), None: null; end case;',
+  'Option case must cover Some and None'
+)
+@Test.InlineData(
+  '', 'case Some(0) of when Some(const X: int64) if X = 0: null; when None: null; end case;',
+  'Option case must cover Some and None'
+)
+@Test.InlineData(
+  'type Choice of T = enum Pair(First: T; Second: T); Empty; end enum;',
+  'case Choice.Pair(true, true) of when Choice.Pair(true, true), Choice.Pair(false, false), Choice.Empty: null; end case;',
+  'Enum case must cover every variant and all payload combinations'
+)
+@Test.InlineData(
+  'type Issue of T where T: Printable = error Bad(Value: T); Missing; end error;',
+  'case Issue.Bad(true) of when Issue.Bad(true), Issue.Missing: null; end case;',
+  'Enum case must cover every variant and all payload combinations'
+)
+@Test.InlineData(
+  '', 'case Fs.ReadBytes(''unused'') of when Ok(_): null; end case;',
+  'Result case must cover Ok and Error'
+)
+@Test.InlineData(
+  '', 'case Some(0) of when Some(_), None: null; else null; end case;',
+  'Option case cannot have else'
+)
+@Test.InlineData(
+  '', 'discard case true of when false: 0; end case;',
+  'Boolean case must cover true and false'
+)
+@Test.InlineData('', 'discard case true of when true: 0 when false: 1; end case;', 'Expected '';''')
+@Test.InlineData(
+  '',
+  'case true of when true: when false: null; end case;',
+  'A case arm needs a statement'
+)
+@Test.InlineData(
+  'type Span = int64 range -2..3;',
+  'const X: Span := 1; case X of when -2..0, 2..3: null; end case;',
+  'Subrange case must cover every value in the range'
+)
+@Test.InlineData('', 'case 1 of when 1: null; end case;', 'An integer or string case requires else')
+@Test.InlineData('', 'case 1 of when 3..1: null; else null; end case;', 'Inverted case range')
+@Test.InlineData(
+  '', 'case 2 of when 1..3: null; when (1 + 1): null; else null; end case;',
+  'Case label is already covered'
+)
+@Test.InlineData(
+  '', 'case 2 of when 0..2, 3..5: null; when 1..4: null; else null; end case;',
+  'Case label is already covered'
+)
+@Test.InlineData(
+  '',
+  'const X: uint128 := $10000000000000000; case X of when $10000000000000000..$10000000000000002, $10000000000000003..$10000000000000005: null; when $10000000000000001..$10000000000000004: null; else null; end case;',
+  'Case label is already covered'
+)
+@Test.InlineData(
+  'type Order = enum High = 9; Start = 1; Middle = 3; end enum;',
+  'case Order.Start of when Order.Start..Order.Middle: null; end case;',
+  'Enum case must cover every variant'
+)
+@Test.InlineData(
+  '',
+  'case ''c'' of when ''a''..''c'', ''c''..''e'': null; when ''b''..''d'': null; else null; end case;',
+  'Case label is already covered'
+)
+@Test.InlineData(
+  '', 'case Some(false) of when Some(true), Some(false): null; when Some(_), None: null; end case;',
+  'Case label is already covered'
+)
+@Test.InlineData(
+  '',
+  'case Fs.ReadBytes(''unused'') of when Ok(const Payload: array of uint8), Error(_): discard Payload; end case;',
+  'Result alternatives must bind the same payload name and type'
+)
+@Test.InlineData(
+  '', 'case 2 of when const Value: int64: discard Value; else null; end case;',
+  'A case binding needs a guard'
+)
+@Test.InlineData(
+  '', 'var X: int64 := 1; case 1 of when X: null; else null; end case;',
+  'Expected a compile-time pattern constant'
+)
+@Test.InlineData(
+  'function GetNumber(): int64; begin return 1; end function;',
+  'const X: int64 := GetNumber(); case 1 of when X: null; else null; end case;',
+  'Expected a compile-time pattern constant'
+)
+@Test.InlineData(
+  '', 'if Some(1) is Some(const X: int64) then null; end if;',
+  'Pattern bindings are not allowed in is expressions'
+)
+@Test.InlineData(
+  'type Tracked = record release procedure Close(Self: Tracked); begin null; end procedure; end record;',
+  'discard Some(Tracked()) is Some(const X: Tracked);',
+  'An owned payload can only be ignored with _'
+)
+procedure RejectsInvalidPatterns(Declarations: string; Body: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10'uses Std.Io.Fs as Fs;'#10 + Declarations + #10'begin'#10 +
+    Body + #10'end;'#10'end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+  Assert.IsError(Fs.Stat(Harness.Join(Work.Directory, 'program.exe')));
+end procedure;
+
+end unit;
+

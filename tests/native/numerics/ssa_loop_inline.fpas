@@ -1,0 +1,86 @@
+// [Documentation](../../../docs/pascal/program-structure/native-inlining.md#tests)
+
+program LoopInlineCalls;
+
+uses Std.Console as Console;
+
+type Reading = record
+  // Remainder after complete groups of five.
+  public Offset: int64;
+end record;
+
+var Visits: int64 := 0;
+
+// The sequence number exposes a dropped, duplicated or reordered call.
+function Visit(Value: int64): int64;
+begin
+  var Offset: int64 := Value;
+  while Offset >= 5 do
+    Offset := Offset - 5;
+  end while;
+
+  Visits := Visits + 1;
+  return 10 * Visits + Offset;
+end function;
+
+function Pair(Value: int64): int64;
+begin
+  const First: int64 := Visit(Value);
+  const Second: int64 := Visit(Value + 1);
+  return 100 * First + Second;
+end function;
+
+function ReadOffset(Value: int64): Reading;
+begin
+  var Offset: int64 := Value;
+  while Offset >= 5 do
+    Offset := Offset - 5;
+  end while;
+
+  return Reading(Offset := Offset);
+end function;
+
+// The same helper also runs in a global initializer.
+const Offsets: array of Reading := array.Generate(8, ReadOffset);
+
+function SetItem(Items: array of int64; Index: int64): array of int64;
+begin
+  var Copy: array of int64 := Items;
+  Copy[Index] := 42;
+  return Copy;
+end function;
+
+begin
+  const Items: array of int64 := array.CreateFilled(8, 7);
+  const Initial: Reading := ReadOffset(6);
+  if (Pair(0) <> 1021) or (Initial.Offset <> 1) then
+    panic('Wrong result before the loop');
+  end if;
+
+  for I: int64 := 1 to 8 do
+    const Current: Reading := ReadOffset(I);
+    if Offsets[I - 1].Offset <> (I - 1) mod 5 then
+      panic('Wrong result in the global table');
+    end if;
+
+    const First: int64 := 10 * (2 * I + 1) + I mod 5;
+    const Second: int64 := 10 * (2 * I + 2) + (I + 1) mod 5;
+    if (Pair(I) <> 100 * First + Second) or (Current.Offset <> I mod 5) then
+      panic('Wrong order or value in the loop');
+    end if;
+
+    const Changed: array of int64 := SetItem(Items, I - 1);
+    if (Changed[I - 1] <> 42) or (Items[I - 1] <> 7) then
+      panic('A copy changed the original array');
+    end if;
+  end for;
+
+  if (Visits <> 18) or (Initial.Offset <> 1) then
+    panic('Wrong count or live record after the loop');
+  end if;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

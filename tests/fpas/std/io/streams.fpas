@@ -1,0 +1,91 @@
+// [Documentation](../../../../docs/pascal/std/io/streams.md)
+
+program StdinTest;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+uses Std.Process.Child as Children;
+uses Std.Process.Native as ProcessNative;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure ReadInput();
+begin
+  using const Input: Native.Reader := Streams.OpenStdin().Unwrap();
+  Check(File.Seek(Input, 0) is Error(Fs.IoError.WrongType), 'stdin has no seek position');
+  var Lines: Streams.Lines := Streams.NewLines(4096).Unwrap();
+  Check(
+    Streams.ReadLine(Input, var Lines, 20).Unwrap() = Some('Grüße'),
+    'Decode the first stdin line'
+  );
+  Console.Write('r');
+  Check(Streams.ReadLine(Input, var Lines, 20).Unwrap() = Some(''), 'Read the blank stdin line');
+  Check(
+    Streams.ReadLine(Input, var Lines, 20).Unwrap() = Some('last'),
+    'Read the final line before pipe EOF'
+  );
+  Check(Streams.ReadLine(Input, var Lines, 20).Unwrap() = None, 'Read EOF from stdin');
+end procedure;
+
+procedure DriveChild(ProgramPath: string);
+begin
+  using const Tasks: ProcessNative.Handle := Children.StartWithOptions(
+    ProgramPath, ['child'],
+    Children.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+  const First: array of uint8 := ('Grüße'#13#10).ToUtf8Bytes();
+  Check(
+    Children.WriteStdin(Tasks, First, 10000).Unwrap() = cast First.Length() as uint64,
+    'Send a single short stdin block'
+  );
+  case Children.WaitNext(Tasks, 10000).Unwrap() of
+    when Some(Children.Event.Stdout(const Bytes: array of uint8)):
+      Check(Bytes = [114], 'A short read delivers the line while stdin is still open');
+    when Some(_):
+      panic('Unexpected child event before reading the first line');
+    when None:
+      panic('The stdin reader did not consume the first line');
+  end case;
+  const Rest: array of uint8 := (#10'last').ToUtf8Bytes();
+  Check(
+    Children.WriteStdin(Tasks, Rest, 10000).Unwrap() = cast Rest.Length() as uint64,
+    'Write the remaining stdin bytes'
+  );
+  Check(Children.CloseStdin(Tasks).Unwrap(), 'Close the stdin pipe');
+  for Attempt: int64 := 1 to 4 do
+    case Children.WaitNext(Tasks, 10000).Unwrap() of
+      when Some(Children.Event.Exited(const Status: Children.ExitStatus)):
+        Check(Status = Children.ExitStatus.Exited(0), 'The child read all stdin and EOF');
+        return;
+      when Some(Children.Event.OutputClosed):
+        null;
+      when Some(_):
+        panic('Unexpected child event after stdin EOF');
+      when None:
+        panic('The stdin reader did not exit after EOF');
+    end case;
+  end for;
+
+  panic('Missing stdin reader exit');
+end procedure;
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if (Arguments.Length() = 1) and (Arguments[0] = 'child') then
+    ReadInput();
+  else
+    DriveChild(Process.ExecutablePath());
+  end if;
+end;
+
+end program;
+

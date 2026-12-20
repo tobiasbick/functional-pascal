@@ -1,0 +1,488 @@
+// [Documentation](../../../../docs/pascal/std/text/format.md)
+
+unit Std.Text.Format;
+
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format.Integers as Integers;
+uses Std.Text.Format.Real as Real;
+uses Std.Text.Format.Scale as Scale;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// The base used to write an integer magnitude.
+public type Radix = enum
+  // Write base-two digits.
+  Binary;
+  // Write base-eight digits.
+  Octal;
+  // Write base-ten digits.
+  Decimal;
+  // Write base-sixteen digits.
+  Hexadecimal;
+end enum;
+
+// The number of digits after the decimal point. The range covers the exact
+// fractional expansion of every supported number type.
+public type Precision = int64 range 0..20000;
+
+// The notation and precision used to write a real number.
+public type RealStyle = enum
+  // Write enough digits to read back the same value.
+  RoundTrip;
+  // Write Places digits after the decimal point.
+  Fixed(Places: Precision);
+  // Write one digit before the decimal point and Places after it.
+  Scientific(Places: Precision);
+end enum;
+
+function BaseValue(Base: Radix): uint64;
+begin
+  return case Base of
+    when Radix.Binary: 2;
+    when Radix.Octal: 8;
+    when Radix.Decimal: 10;
+    when Radix.Hexadecimal: 16;
+  end case;
+end function;
+
+// Format int8 Value in Base. Return the digits with a leading minus for negative values.
+public function Int8(Value: int8; Base: Radix): string;
+ensures (Output: string): Output <> '';
+begin
+  return Integers.Signed64(cast Value as int64, BaseValue(Base));
+end function;
+
+// Format int16 Value in Base. Return the digits with a leading minus for negative values.
+public function Int16(Value: int16; Base: Radix): string;
+ensures (Output: string): Output <> '';
+begin
+  return Integers.Signed64(cast Value as int64, BaseValue(Base));
+end function;
+
+// Format int32 Value in Base. Return the digits with a leading minus for negative values.
+public function Int32(Value: int32; Base: Radix): string;
+ensures (Output: string): Output <> '';
+begin
+  return Integers.Signed64(cast Value as int64, BaseValue(Base));
+end function;
+
+// Format int64 Value in Base. Return the digits with a leading minus for negative values.
+public function Int64(Value: int64; Base: Radix): string;
+ensures (Output: string): Output <> '';
+begin
+  return Integers.Signed64(Value, BaseValue(Base));
+end function;
+
+// Format int128 Value in Base. Return the digits with a leading minus for negative values.
+public function Int128(Value: int128; Base: Radix): string;
+ensures (Output: string): Output <> '';
+begin
+  return Integers.Signed128(Value, BaseValue(Base));
+end function;
+
+// Format uint8 Value in Base. Return the digits with a leading minus for negative values.
+public function UInt8(Value: uint8; Base: Radix): string;
+ensures (Output: string): Output <> '';
+begin
+  return Integers.Unsigned64(cast Value as uint64, BaseValue(Base));
+end function;
+
+// Format uint16 Value in Base. Return the digits with a leading minus for negative values.
+public function UInt16(Value: uint16; Base: Radix): string;
+ensures (Output: string): Output <> '';
+begin
+  return Integers.Unsigned64(cast Value as uint64, BaseValue(Base));
+end function;
+
+// Format uint32 Value in Base. Return the digits with a leading minus for negative values.
+public function UInt32(Value: uint32; Base: Radix): string;
+ensures (Output: string): Output <> '';
+begin
+  return Integers.Unsigned64(cast Value as uint64, BaseValue(Base));
+end function;
+
+// Format uint64 Value in Base. Return the digits with a leading minus for negative values.
+public function UInt64(Value: uint64; Base: Radix): string;
+ensures (Output: string): Output <> '';
+begin
+  return Integers.Unsigned64(Value, BaseValue(Base));
+end function;
+
+// Format uint128 Value in Base. Return the digits with a leading minus for negative values.
+public function UInt128(Value: uint128; Base: Radix): string;
+ensures (Output: string): Output <> '';
+begin
+  return Integers.Unsigned128(Value, BaseValue(Base));
+end function;
+
+function Render(Value: Real.Number; Style: RealStyle; RoundTripDigits: int64): string;
+begin
+  case Style of
+    when RealStyle.RoundTrip:
+      return Real.RoundTrip(Value, RoundTripDigits);
+    when RealStyle.Fixed(const Places: Precision):
+      return Real.Fixed(Value, Places);
+    when RealStyle.Scientific(const Places: Precision):
+      return Real.Scientific(Value, Places);
+  end case;
+end function;
+
+function RenderBinary(
+  Value: float128;
+  PrecisionBits: int64;
+  MinimumExponent: int64;
+  Digits: int64;
+  Style: RealStyle
+): string;
+begin
+  const Parts: Scale.BinaryNumber := Scale.Binary(Value, PrecisionBits, MinimumExponent);
+  if Style is RealStyle.RoundTrip then
+    return Scale.BinaryRoundTrip(Parts, Digits);
+  end if;
+
+  return Render(Scale.BinaryExact(Parts), Style, Digits);
+end function;
+
+// Format float16 Value with Style. Return locale-independent decimal text.
+public function Float16(Value: float16; Style: RealStyle): string;
+ensures (Output: string): Output <> '';
+begin
+  return RenderBinary(cast Value as float128, 11, -14, 5, Style);
+end function;
+
+// Format float32 Value with Style. Return locale-independent decimal text.
+public function Float32(Value: float32; Style: RealStyle): string;
+ensures (Output: string): Output <> '';
+begin
+  return RenderBinary(cast Value as float128, 24, -126, 9, Style);
+end function;
+
+// Format float64 Value with Style. Return locale-independent decimal text.
+public function Float64(Value: float64; Style: RealStyle): string;
+ensures (Output: string): Output <> '';
+begin
+  return RenderBinary(cast Value as float128, 53, -1022, 17, Style);
+end function;
+
+// Format float128 Value with Style. Return locale-independent decimal text.
+public function Float128(Value: float128; Style: RealStyle): string;
+ensures (Output: string): Output <> '';
+begin
+  return RenderBinary(Value, 113, -16382, 36, Style);
+end function;
+
+// Format decimal Value with Style. Return locale-independent decimal text.
+public function Decimal(Value: decimal; Style: RealStyle): string;
+ensures (Output: string): Output <> '';
+begin
+  return Render(Scale.Decimal(Value), Style, 34);
+end function;
+
+// A typed argument. Primitive and complex values in an Argument array literal select their matching case.
+public type Argument = enum
+  // Insert Value as text.
+  StringValue(Value: string);
+  // Insert the Unicode character Value.
+  Character(Value: char);
+  // Write Value as `true` or `false`.
+  BooleanValue(Value: boolean);
+  // Signed8 through Signed128 format Value in the selected radix at its original width.
+  Signed8(Value: int8);
+  Signed16(Value: int16);
+  Signed32(Value: int32);
+  Signed64(Value: int64);
+  Signed128(Value: int128);
+  // Unsigned8 through Unsigned128 preserve the full unsigned range of Value.
+  Unsigned8(Value: uint8);
+  Unsigned16(Value: uint16);
+  Unsigned32(Value: uint32);
+  Unsigned64(Value: uint64);
+  Unsigned128(Value: uint128);
+  // Binary16 through Binary128 select the real formatter for the precision of Value.
+  Binary16(Value: float16);
+  Binary32(Value: float32);
+  Binary64(Value: float64);
+  Binary128(Value: float128);
+  // Format the decimal Value without converting it to a binary float.
+  DecimalValue(Value: decimal);
+  // Format RealPart and ImaginaryPart with the same style and append `i`.
+  ComplexValue(RealPart: float64; ImaginaryPart: float64);
+end enum;
+
+// An invalid format pattern or argument.
+public type FormatError = error
+  // Message explains the failure at the UTF-8 byte Offset from the start of the pattern.
+  Invalid(Offset: int64; Message: string);
+end error;
+
+function Number(Bytes: array of uint8; var At: int64; Limit: int64): result of (int64, FormatError);
+begin
+  const Start: int64 := At;
+  var Value: int64 := 0;
+  while (At < Bytes.Length()) and (Bytes[At] >= 48) and (Bytes[At] <= 57) do
+    const Digit: int64 := cast Bytes[At] as int64 - 48;
+    if (Value > Limit div 10) or ((Value = Limit div 10) and (Digit > Limit mod 10)) then
+      return Error(FormatError.Invalid(Start, 'Number exceeds ' + Int64(Limit, Radix.Decimal)));
+    end if;
+
+    Value := Value * 10 + Digit;
+    At := At + 1;
+  end while;
+
+  if At = Start then
+    return Error(FormatError.Invalid(Start, 'Expected decimal digits'));
+  end if;
+
+  return Ok(Value);
+end function;
+
+function PadDigits(Digits: string; Width: int64; Upper: boolean): string;
+begin
+  const Value: string := if Upper then
+    Strings.UpperAscii(Digits)
+  else
+    Digits
+  end if;
+  const Negative: boolean := Strings.StartsWith(Value, '-');
+  const Count: int64 := Value.Length() - (if Negative then
+    1
+  else
+    0
+  end if);
+  if Width <= Count then
+    return Value;
+  end if;
+  const Zeros: string := Real.Zeros(Width - Count);
+  if Negative then
+    return '-' + Zeros + Strings.Slice(Value, 1, Count);
+  end if;
+
+  return Zeros + Value;
+end function;
+
+function Display(
+  Item: Argument;
+  Code: string;
+  Places: int64;
+  Offset: int64
+): result of (string, FormatError);
+begin
+  const Lower: string := Strings.LowerAscii(Code);
+  const Base: Radix := case Lower of
+    when 'x': Radix.Hexadecimal;
+    when 'b': Radix.Binary;
+    when 'o': Radix.Octal;
+    else Radix.Decimal;
+  end case;
+  const Style: RealStyle := case Lower of
+    when 'f': RealStyle.Fixed(cast Places as Precision);
+    when 'e': RealStyle.Scientific(cast Places as Precision);
+    else RealStyle.RoundTrip;
+  end case;
+  const Mismatch: FormatError := FormatError.Invalid(
+    Offset,
+    'Unsupported format for argument: ' + Code
+  );
+  var Digits: string := '';
+  var IsReal: boolean := false;
+  case Item of
+    when Argument.StringValue(const S: string):
+      if Code <> '' then
+        return Error(Mismatch);
+      end if;
+
+      return Ok(S);
+    when Argument.Character(const C: char):
+      if Code <> '' then
+        return Error(Mismatch);
+      end if;
+
+      return Ok(cast C as string);
+    when Argument.BooleanValue(const Flag: boolean):
+      if Code <> '' then
+        return Error(Mismatch);
+      end if;
+
+      return Ok(
+        if Flag then
+          'true'
+        else
+          'false'
+        end if
+      );
+    when Argument.Signed8(const V: int8):
+      Digits := Int8(V, Base);
+    when Argument.Signed16(const V: int16):
+      Digits := Int16(V, Base);
+    when Argument.Signed32(const V: int32):
+      Digits := Int32(V, Base);
+    when Argument.Signed64(const V: int64):
+      Digits := Int64(V, Base);
+    when Argument.Signed128(const V: int128):
+      Digits := Int128(V, Base);
+    when Argument.Unsigned8(const V: uint8):
+      Digits := UInt8(V, Base);
+    when Argument.Unsigned16(const V: uint16):
+      Digits := UInt16(V, Base);
+    when Argument.Unsigned32(const V: uint32):
+      Digits := UInt32(V, Base);
+    when Argument.Unsigned64(const V: uint64):
+      Digits := UInt64(V, Base);
+    when Argument.Unsigned128(const V: uint128):
+      Digits := UInt128(V, Base);
+    when Argument.Binary16(const V: float16):
+      IsReal := true;
+      Digits := Float16(V, Style);
+    when Argument.Binary32(const V: float32):
+      IsReal := true;
+      Digits := Float32(V, Style);
+    when Argument.Binary64(const V: float64):
+      IsReal := true;
+      Digits := Float64(V, Style);
+    when Argument.Binary128(const V: float128):
+      IsReal := true;
+      Digits := Float128(V, Style);
+    when Argument.ComplexValue(const A: float64, const B: float64):
+      IsReal := true;
+      const Imaginary: string := Float64(B, Style);
+      Digits := Float64(A, Style);
+      if not Strings.StartsWith(Imaginary, '-') then
+        Digits := Digits + '+';
+      end if;
+
+      Digits := Digits + Imaginary + 'i';
+    when Argument.DecimalValue(const V: decimal):
+      IsReal := true;
+      Digits := Decimal(V, Style);
+  end case;
+
+  if IsReal then
+    if not (Lower in ['', 'f', 'e']) then
+      return Error(Mismatch);
+    end if;
+
+    return Ok(
+      if Code = 'E' then
+        Strings.Replace(Digits, 'e', 'E')
+      else
+        Digits
+      end if
+    );
+  end if;
+
+  if not (Lower in ['', 'd', 'x', 'b', 'o']) then
+    return Error(Mismatch);
+  end if;
+
+  return Ok(PadDigits(Digits, Places, Code = 'X'));
+end function;
+
+function Field(
+  Bytes: array of uint8;
+  var At: int64;
+  Args: array of Argument
+): result of (string, FormatError);
+begin
+  const Start: int64 := At;
+  const Index: int64 := try Number(Bytes, var At, 9223372036854775807);
+  if Index >= Args.Length() then
+    return Error(FormatError.Invalid(Start, 'Missing argument ' + Int64(Index, Radix.Decimal)));
+  end if;
+  var Width: int64 := 0;
+  var Left: boolean := false;
+  if (At < Bytes.Length()) and (Bytes[At] = 44) then
+    At := At + 1;
+    Left := (At < Bytes.Length()) and (Bytes[At] = 45);
+    if Left then
+      At := At + 1;
+    end if;
+
+    Width := try Number(Bytes, var At, 20000);
+  end if;
+  var Code: string := '';
+  var Places: int64 := 0;
+  const Offset: int64 := At;
+  if (At < Bytes.Length()) and (Bytes[At] = 58) then
+    At := At + 1;
+    if (At >= Bytes.Length()) or (Bytes[At] >= 128) or (Bytes[At] = 125) then
+      return Error(FormatError.Invalid(At, 'Expected a format code'));
+    end if;
+
+    Code := string.FromCodePoint(cast Bytes[At] as int64);
+    At := At + 1;
+    if (At < Bytes.Length()) and (Bytes[At] <> 125) then
+      Places := try Number(Bytes, var At, 20000);
+    elsif Code in ['F', 'f', 'E', 'e'] then
+      Places := 2;
+    end if;
+  end if;
+
+  if (At >= Bytes.Length()) or (Bytes[At] <> 125) then
+    return Error(FormatError.Invalid(At, 'Expected closing brace'));
+  end if;
+
+  At := At + 1;
+  const Value: string := try Display(Args[Index], Code, Places, Offset);
+  if Width <= Value.Length() then
+    return Ok(Value);
+  end if;
+  const Spaces: string := Strings.Replace(Real.Zeros(Width - Value.Length()), '0', ' ');
+  return Ok(
+    if Left then
+      Value + Spaces
+    else
+      Spaces + Value
+    end if
+  );
+end function;
+
+// Format Pattern with indexed Args or return the first error and its byte offset.
+public function TryText(Pattern: string; Args: array of Argument): result of (string, FormatError);
+begin
+  const Bytes: array of uint8 := Pattern.ToUtf8Bytes();
+  var Output: Builder.Buffer := Builder.Empty();
+  var At: int64 := 0;
+  while At < Bytes.Length() do
+    const Start: int64 := At;
+    while (At < Bytes.Length()) and (Bytes[At] <> 123) and (Bytes[At] <> 125) do
+      At := At + 1;
+    end while;
+
+    if At > Start then
+      Builder.Append(var Output, Utf8.DecodeSlice(Bytes, Start, At - Start).Unwrap());
+    end if;
+
+    if At = Bytes.Length() then
+      break;
+    end if;
+    const Brace: uint8 := Bytes[At];
+    At := At + 1;
+    if (At < Bytes.Length()) and (Bytes[At] = Brace) then
+      Builder.Append(var Output, string.FromCodePoint(cast Brace as int64));
+      At := At + 1;
+    elsif Brace = 123 then
+      const Part: string := try Field(Bytes, var At, Args);
+      Builder.Append(var Output, Part);
+    else
+      return Error(
+        FormatError.Invalid(At - 1, 'Unexpected closing brace, use }} for a literal brace')
+      );
+    end if;
+  end while;
+
+  return Ok(Builder.Finish(Output));
+end function;
+
+// Format Pattern with indexed Args. Panic on malformed patterns or incompatible arguments.
+public function Text(Pattern: string; Args: array of Argument): string;
+begin
+  case TryText(Pattern, Args) of
+    when Ok(const Value: string):
+      return Value;
+    when Error(FormatError.Invalid(const Offset: int64, const Message: string)):
+      panic('Format error at byte ' + Int64(Offset, Radix.Decimal) + ': ' + Message);
+  end case;
+end function;
+
+end unit;
+

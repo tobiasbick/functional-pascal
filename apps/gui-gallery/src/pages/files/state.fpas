@@ -1,0 +1,251 @@
+// [Documentation](../../../README.md#files)
+
+unit Pages.Files.State;
+
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Files as D;
+uses Std.Ui.Gui.Icons as I;
+
+// Initial project. Moves affect only this list.
+public const Project: D.Tree := D.Tree(
+  Guides := true, Draggable := true, Rows := [
+    D.Node(
+      Name := 'src',
+      Kind := 'Folder',
+      Folder := true,
+      Expanded := true,
+      Child := 1,
+      Sibling := 7
+    ),
+    D.Node(Name := 'core.c', Kind := 'C source', Size := '24 KB', Parent := 0, Sibling := 2),
+    D.Node(Name := 'layout.c', Kind := 'C source', Size := '31 KB', Parent := 0, Sibling := 3),
+    D.Node(Name := 'widgets.c', Kind := 'C source', Size := '54 KB', Parent := 0, Sibling := 4),
+    D.Node(Name := 'render', Kind := 'Folder', Folder := true, Parent := 0, Child := 5),
+    D.Node(Name := 'software.c', Kind := 'C source', Size := '34 KB', Parent := 4, Sibling := 6),
+    D.Node(Name := 'opengl.c', Kind := 'C source', Size := '21 KB', Parent := 4),
+    D.Node(
+      Name := 'docs',
+      Kind := 'Folder',
+      Folder := true,
+      Expanded := true,
+      Child := 8,
+      Sibling := 10
+    ),
+    D.Node(Name := 'guide.md', Kind := 'Markdown', Size := '18 KB', Parent := 7, Sibling := 9),
+    D.Node(Name := 'components.md', Kind := 'Markdown', Size := '77 KB', Parent := 7),
+    D.Node(Name := 'assets', Kind := 'Folder', Folder := true, Child := 11, Sibling := 12),
+    D.Node(Name := 'logo.png', Kind := 'PNG image', Size := '12 KB', Parent := 10),
+    D.Node(Name := 'README.md', Kind := 'Markdown', Size := '6 KB', Sibling := 13),
+    D.Node(Name := 'LICENSE', Kind := 'Text', Size := '1 KB')
+  ]
+);
+
+// Folder, dialogs, project and command transcript.
+public type State = record
+  // Local folder.
+  public Browser: D.Browser := D.Browser();
+  // Accepted path.
+  public Chosen: string := '';
+  // Active dialog ID.
+  public Dialog: string := '';
+  // Project structure.
+  public Tree: D.Tree := Project;
+  // Last tree action.
+  public Status: string := 'Drag files and folders to move them. Hold over a closed folder to open it.';
+  // ANSI transcript.
+  public Output: string := 'Type ' #27 '[1mhelp' #27 '[0m for the commands.' #10;
+end record;
+
+// Page actions.
+public type Action = enum
+  // Show the dialog named Id.
+  Show(Id: string);
+  // Restore the sample project.
+  Reset;
+  // Accept a control event.
+  Edit(Value: D.Event);
+  // Resolve the ls command using a snapshot supplied by the host.
+  Listed(Items: option of array of string);
+end enum;
+
+// Format N for file details.
+public function Num(N: int64): string;
+begin
+  return Format.Int64(N, Format.Radix.Decimal);
+end function;
+
+// Attach the context menu for each row in T.
+public function Menus(T: D.Tree): D.Tree;
+begin
+  var Next: D.Tree := T;
+  for J: int64 := 0 to T.Rows.Length() - 1 do
+    const R: D.Node := T.Rows[J];
+    var First: D.Command := D.Command(Caption := 'Open', Icon := #57529);
+    if R.Folder then
+      First := if R.Expanded then
+        D.Command(Caption := 'Collapse', Icon := I.Folder)
+      else
+        D.Command(Caption := 'Expand', Icon := I.FolderOpen)
+      end if;
+    end if;
+
+    Next.Rows[J].Menu := [
+      First,
+      D.Command(Caption := 'Copy name', Icon := I.Copy, Copy := R.Name),
+      D.Command(Caption := 'Info', Icon := #57593),
+      D.Command(
+        Caption := 'Move to top level',
+        Icon := #57418,
+        Divider := true,
+        Disabled := R.Parent < 0
+      )
+    ];
+  end for;
+
+  return Next;
+end function;
+
+// Move a subtree at Index to the end of Parent, or to the root for −1.
+public function Move(T: D.Tree; Index: int64; Parent: int64): D.Tree;
+begin
+  if (Index < 0) or (Index >= T.Rows.Length()) or (Parent < -1) or (Parent >= T.Rows.Length()) then
+    return T;
+  end if;
+
+  if (Parent >= 0) and not T.Rows[Parent].Folder then
+    return T;
+  end if;
+
+  var J: int64 := Parent;
+  while J >= 0 do
+    if J = Index then
+      return T;
+    end if;
+
+    J := T.Rows[J].Parent;
+  end while;
+  var Next: D.Tree := T;
+  const R: D.Node := T.Rows[Index];
+  if Index = T.Root then
+    Next.Root := R.Sibling;
+  elsif (R.Parent >= 0) and (T.Rows[R.Parent].Child = Index) then
+    Next.Rows[R.Parent].Child := R.Sibling;
+  else
+    for K: int64 := 0 to T.Rows.Length() - 1 do
+      if T.Rows[K].Sibling = Index then
+        Next.Rows[K].Sibling := R.Sibling;
+      end if;
+    end for;
+  end if;
+
+  Next.Rows[Index].Sibling := -1;
+  Next.Rows[Index].Parent := Parent;
+  J := Next.Root;
+  if Parent >= 0 then
+    Next.Rows[Parent].Expanded := true;
+    J := Next.Rows[Parent].Child;
+    if J < 0 then
+      Next.Rows[Parent].Child := Index;
+    end if;
+  elsif J < 0 then
+    Next.Root := Index;
+  end if;
+
+  if J >= 0 then
+    while Next.Rows[J].Sibling >= 0 do
+      J := Next.Rows[J].Sibling;
+    end while;
+
+    Next.Rows[J].Sibling := Index;
+  end if;
+
+  return Next;
+end function;
+
+function Listing(Items: option of array of string): string;
+begin
+  var Text: string := '';
+  case Items of
+    when None:
+      return #27 '[31mls: cannot read this folder' #27 '[0m' #10;
+    when Some(const Names: array of string):
+      var Count: int64 := 0;
+      for Name: string in Names do
+        if Strings.EndsWith(Name, '/') then
+          Text := Text + #27 '[1;34m' + Name + #27 '[0m' #10;
+        else
+          Text := Text + Name + #10;
+        end if;
+
+        Count := Count + 1;
+        if Count = 256 then
+          break;
+        end if;
+      end for;
+  end case;
+
+  return Text;
+end function;
+
+// Interpret Line with the gallery commands and a host-provided directory snapshot. Never launch a process.
+public function Reply(Items: option of array of string; Line: string): string;
+begin
+  var Text: string := '';
+  case Line of
+    when 'help':
+      return '  ' #27 '[36mls' #27 '[0m      the folder above' #10 '  ' #27 '[36mcolors' #27 '[0m  the 16 colors' #10 '  ' #27 '[36mbuild' #27 '[0m   a progress bar' #10 '  ' #27 '[36mecho' #27 '[0m    prints its words' #10 '  ' #27 '[36mclear' #27 '[0m   empties the screen' #10;
+    when 'ls':
+      return Listing(Items);
+    when 'colors':
+      for J: int64 := 0 to 15 do
+        Text := Text + #27 '[' + Num(
+          if J < 8 then
+            30 + J
+          else
+            82 + J
+          end if
+        ) + 'm██' #27 '[0m' + (if J in [7, 15] then
+          #10
+        else
+          ' '
+        end if);
+      end for;
+    when 'build':
+      for K: int64 := 0 to 20 do
+        Text := Text + #13 #27 '[32m';
+        for J: int64 := 0 to 19 do
+          Text := Text + (if J < K then
+            '█'
+          else
+            '░'
+          end if);
+        end for;
+
+        Text := Text + #27 '[0m ' + (if K < 2 then
+          '  '
+        elsif K < 20 then
+          ' '
+        else
+          ''
+        end if) + Num(K * 5) + '%';
+      end for;
+
+      Text := Text + #10 #27 '[32mdone' #27 '[0m' #10;
+    when 'echo':
+      return #10;
+    when '', 'clear':
+      return '';
+    else
+      if Strings.StartsWith(Line, 'echo ') then
+        return Strings.Slice(Line, 5, Line.Length() - 5) + #10;
+      end if;
+
+      return #27 '[31m' + Line + ': command not found' #27 '[0m' #10;
+  end case;
+
+  return Text;
+end function;
+
+end unit;
+

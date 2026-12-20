@@ -1,0 +1,270 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/ai.md)
+
+unit Std.Ui.Gui.Ai.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Ai as A;
+uses Std.Ui.Gui.Charts.Visualization.Native as V;
+uses Std.Ui.Gui.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI Reason data.
+@C.Layout
+public type Reason = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Thinking field.
+  public Thinking: boolean := false;
+  // Seconds field.
+  public Seconds: float32 := 0.0;
+  // Title field.
+  public Title: option of cpointer of C.Char := None;
+end record;
+
+// CUI Tool data.
+@C.Layout
+public type Tool = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Status field.
+  public Status: A.Status := A.Status.Pending;
+  // Icon field.
+  public Icon: option of cpointer of C.Char := None;
+  // Detail field.
+  public Detail: option of cpointer of C.Char := None;
+  // Input field.
+  public Input: option of cpointer of C.Char := None;
+  // Output field.
+  public Output: option of cpointer of C.Char := None;
+  // Seconds field.
+  public Seconds: float32 := 0.0;
+end record;
+
+// CUI Step data.
+@C.Layout
+public type Step = record
+  // Title field.
+  public Title: cpointer of C.Char;
+  // Detail field.
+  public Detail: option of cpointer of C.Char := None;
+  // Status field.
+  public Status: A.Status := A.Status.Pending;
+end record;
+
+// CUI Plan data.
+@C.Layout
+public type Plan = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Title field.
+  public Title: option of cpointer of C.Char := None;
+end record;
+
+// CUI Agent data.
+@C.Layout
+public type Agent = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Status field.
+  public Status: A.Status := A.Status.Pending;
+  // Seconds field.
+  public Seconds: float32 := 0.0;
+  // Icon field.
+  public Icon: option of cpointer of C.Char := None;
+end record;
+
+// CUI Source data.
+@C.Layout
+public type Source = record
+  // Title field.
+  public Title: option of cpointer of C.Char := None;
+  // Url field.
+  public Url: cpointer of C.Char;
+  // Snippet field.
+  public Snippet: option of cpointer of C.Char := None;
+end record;
+
+// CUI Context data.
+@C.Layout
+public type Context = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Parts field.
+  public Parts: option of cpointer of V.Mark := None;
+  // Count field.
+  public Count: int32 := 0;
+  // Units field.
+  public Units: option of cpointer of C.Char := None;
+end record;
+
+// CUI Actions data.
+@C.Layout
+public type Actions = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // CopyText field.
+  public CopyText: option of cpointer of C.Char := None;
+  // Vote field.
+  public Vote: option of cpointer of int32 := None;
+  // NoRegenerate field.
+  public NoRegenerate: boolean := false;
+  // NoShare field.
+  public NoShare: boolean := false;
+end record;
+
+// CUI Suggestion data.
+@C.Layout
+public type Suggestion = record
+  // Icon field.
+  public Icon: option of cpointer of C.Char := None;
+  // Title field.
+  public Title: cpointer of C.Char;
+  // Detail field.
+  public Detail: option of cpointer of C.Char := None;
+end record;
+
+// CUI Suggestions data.
+@C.Layout
+public type Suggestions = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Columns field.
+  public Columns: int32 := 0;
+end record;
+
+// CUI Model data.
+@C.Layout
+public type Model = record
+  // Name field.
+  public Name: cpointer of C.Char;
+  // Detail field.
+  public Detail: option of cpointer of C.Char := None;
+  // Badge field.
+  public Badge: option of cpointer of C.Char := None;
+  // Icon field.
+  public Icon: option of cpointer of C.Char := None;
+end record;
+
+// CUI Composer data.
+@C.Layout
+public type Composer = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Placeholder field.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Busy field.
+  public Busy: boolean := false;
+  // Attachments field.
+  public Attachments: option of cpointer of cpointer of C.Char := None;
+  // AttachmentCount field.
+  public AttachmentCount: int32 := 0;
+  // Removed field.
+  public Removed: option of cpointer of int32 := None;
+  // Models field.
+  public Models: option of cpointer of Model := None;
+  // ModelCount field.
+  public ModelCount: int32 := 0;
+  // Selected field.
+  public Selected: option of cpointer of int32 := None;
+  // MaxLines field.
+  public MaxLines: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Mic field.
+  public Mic: boolean := false;
+  // Recording field.
+  public Recording: boolean := false;
+  // Levels field.
+  public Levels: option of cpointer of float32 := None;
+  // LevelCount field.
+  public LevelCount: int32 := 0;
+  // Seconds field.
+  public Seconds: float32 := 0.0;
+end record;
+
+// Call cui_reasoning_begin with Ui, Key, Options and return the native result.
+public function BeginReason(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Options: cpointer of Reason
+): boolean external Cui name 'cui_reasoning_begin';
+
+// Call cui_reasoning_end with Ui.
+public procedure EndReason(Ui: Raw.Context) external Cui name 'cui_reasoning_end';
+
+// Call cui_tool_call_ex with Ui, Key, Name, Options.
+public procedure Call(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Name: cpointer of C.Char;
+  Options: cpointer of Tool
+) external Cui name 'cui_tool_call_ex';
+
+// Call cui_agent_plan_ex with Ui, Key, Items, Count, Options and return the native result.
+public function Steps(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Items: cpointer of Step;
+  Count: int32;
+  Options: cpointer of Plan
+): int32 external Cui name 'cui_agent_plan_ex';
+
+// Call cui_agent_status_ex with Ui, Title, Options.
+public procedure State(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  Options: cpointer of Agent
+) external Cui name 'cui_agent_status_ex';
+
+// Call cui_source_list with Ui, Key, Items, Count and return the native result.
+public function Sources(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Items: cpointer of Source;
+  Count: int32
+): int32 external Cui name 'cui_source_list';
+
+// Call cui_citation with Ui, Number, Item and return the native result.
+public function Citation(
+  Ui: Raw.Context;
+  Number: int32;
+  Item: cpointer of Source
+): boolean external Cui name 'cui_citation';
+
+// Call cui_context_meter_ex with Ui, Key, Used, Limit, Options.
+public procedure Meter(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Used: float32;
+  Limit: float32;
+  Options: cpointer of Context
+) external Cui name 'cui_context_meter_ex';
+
+// Call cui_response_actions_ex with Ui, Key, Options and return the native result.
+public function Response(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Options: cpointer of Actions
+): int32 external Cui name 'cui_response_actions_ex';
+
+// Call cui_prompt_suggestions_ex with Ui, Key, Items, Count, Options and return the native result.
+public function Prompts(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Items: cpointer of Suggestion;
+  Count: int32;
+  Options: cpointer of Suggestions
+): int32 external Cui name 'cui_prompt_suggestions_ex';
+
+// Call cui_chat_composer_ex with Ui, Key, Buffer, Capacity, Options and return the native result.
+public function Compose(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Buffer: cpointer of C.Char;
+  Capacity: C.Size;
+  Options: cpointer of Composer
+): int32 external Cui name 'cui_chat_composer_ex';
+
+end unit;
+

@@ -1,0 +1,35 @@
+// [Documentation](../../../../docs/pascal/std/crypto/random.md)
+
+unit Std.Crypto.Random;
+
+uses Std.Crypto.Native as Native;
+uses Std.Io.Fs as Fs;
+
+// Failure to obtain a complete byte array from the operating system.
+public type RandomError = error
+  InvalidCount = 'The random byte count must be nonnegative';
+  Limit = 'The random byte count exceeds available storage';
+  Unavailable = 'The operating system could not supply secure random bytes';
+end error;
+
+// Return Count secure random bytes from the operating system.
+public function RandomBytes(Count: int64): result of (array of uint8, RandomError);
+begin
+  if Count < 0 then
+    return Error(RandomError.InvalidCount);
+  end if;
+
+  case Native.RandomBytes(cast Count as uint64) of
+    when Ok(const Data: array of uint8):
+      return Ok(Data);
+    when Error(const Cause: Fs.IoError):
+      if Cause = Fs.IoError.Limit then
+        return Error(RandomError.Limit);
+      end if;
+
+      return Error(RandomError.Unavailable);
+  end case;
+end function;
+
+end unit;
+

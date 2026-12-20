@@ -1,0 +1,216 @@
+// [Documentation](../../../../docs/pascal/std/text/json/schema.md#tests)
+
+unit Tests.Fpas.Std.Text.SchemaBuilder;
+
+uses Std.Bytes as Bytes;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Lines as JsonLines;
+uses Std.Text.Json.Schema as Schema;
+uses Std.Text.Json.Schema.Builder as SB;
+uses Std.Text.Json.Writer as Writer;
+
+@Test.Fact
+procedure BuildsSchemasDistinguishingAbsentPropertiesFromExplicitNull();
+begin
+  // Required property 'note' allows explicit null, while optional 'tag' may be absent or string (not null).
+  const Doc: Schema.SchemaDocument := SB.Build(
+    SB.WithAnnotation(
+      SB.WithAdditionalProperties(
+        SB.WithRequired(
+          SB.WithProperties(
+            SB.WithDraft2020_12(SB.Object()),
+            [
+              SB.Property(Name := 'id', Schema := SB.WithMinimum(SB.Integer(), Writer.Integer(1))),
+              SB.Property(Name := 'note', Schema := SB.Nullable(SB.String())),
+              SB.Property(Name := 'tag', Schema := SB.WithMinLength(SB.String(), 1))
+            ]
+          ),
+          ['id', 'note']
+        ),
+        SB.Bool(false)
+      ),
+      'x-owner',
+      Writer.Null()
+    )
+  ).Unwrap();
+
+  const Serialized: string := Schema.Serialize(Doc);
+  Assert.IsTrue(Json.Parse(Serialized.ToUtf8Bytes()) is Ok(_));
+  Assert.Equal(Some(Schema.Draft2020_12Uri()), Doc.SchemaUri);
+
+  const Compiled: Schema.CompiledSchema := Schema.Compile(Doc, Schema.DefaultOptions()).Unwrap();
+
+  // Explicit null on nullable required field 'note' with absent optional 'tag' -> valid.
+  Assert.IsTrue(
+    Schema.ValidateBytes(Compiled, '{"id":1,"note":null}'.ToUtf8Bytes()).Unwrap().Valid
+  );
+  // Absent required field 'note' -> invalid.
+  Assert.IsFalse(
+    Schema.ValidateBytes(Compiled, '{"id":1}'.ToUtf8Bytes()).Unwrap().Valid
+  );
+  // Explicit null on non-nullable optional field 'tag' -> invalid.
+  Assert.IsFalse(
+    Schema.ValidateBytes(Compiled, '{"id":1,"note":"ok","tag":null}'.ToUtf8Bytes()).Unwrap().Valid
+  );
+  // Absent optional field 'tag' with string 'note' -> valid.
+  Assert.IsTrue(
+    Schema.ValidateBytes(Compiled, '{"id":2,"note":"ok"}'.ToUtf8Bytes()).Unwrap().Valid
+  );
+end procedure;
+
+@Test.Fact
+procedure BuildsDefsRefsAlternativesConstantsAndExactDecimalConstraints();
+begin
+  const ItemDef: SB.Node := SB.WithAdditionalProperties(
+    SB.WithRequired(
+      SB.WithProperties(
+        SB.Object(),
+        [
+          SB.Property(Name := 'sku', Schema := SB.WithPattern(SB.String(), '^[A-Z]{2}-[0-9]+$')),
+          SB.Property(
+            Name := 'price',
+            Schema := SB.WithMultipleOf(
+              SB.WithMinimum(SB.Number(), Writer.Decimal(0.01)),
+              Writer.Decimal(0.01)
+            )
+          )
+        ]
+      ),
+      ['sku', 'price']
+    ),
+    SB.Bool(false)
+  );
+
+  const Root: SB.Node := SB.WithDef(
+    SB.WithProperties(
+      SB.WithRequired(SB.WithTitle(SB.Object(), 'Order'), ['status', 'items']),
+      [
+        SB.Property(
+          Name := 'status',
+          Schema := SB.Enum([Writer.String('open'), Writer.String('paid'), Writer.Null()])
+        ),
+        SB.Property(
+          Name := 'items',
+          Schema := SB.WithMinItems(SB.WithItems(SB.Array(), SB.Ref('#/$defs/item')), 1)
+        ),
+        SB.Property(
+          Name := 'kind',
+          Schema := SB.OneOf(
+            [SB.Const(Writer.String('retail')), SB.Const(Writer.String('wholesale'))]
+          )
+        )
+      ]
+    ),
+    'item',
+    ItemDef
+  );
+
+  const Compiled: Schema.CompiledSchema := Schema.Compile(
+    SB.Build(Root).Unwrap(),
+    Schema.DefaultOptions()
+  ).Unwrap();
+
+  Assert.IsTrue(
+    Schema.ValidateBytes(
+      Compiled,
+      '{"status":"paid","items":[{"sku":"AB-42","price":12.34}],"kind":"retail"}'.ToUtf8Bytes()
+    ).Unwrap().Valid
+  );
+  Assert.IsTrue(
+    Schema.ValidateBytes(
+      Compiled,
+      '{"status":null,"items":[{"sku":"XY-1","price":0.05}]}'.ToUtf8Bytes()
+    ).Unwrap().Valid
+  );
+  Assert.IsFalse(
+    Schema.ValidateBytes(
+      Compiled,
+      '{"status":"paid","items":[{"sku":"AB-42","price":12.345}]}'.ToUtf8Bytes()
+    ).Unwrap().Valid
+  );
+  Assert.IsFalse(
+    Schema.ValidateBytes(
+      Compiled,
+      '{"status":"paid","items":[]}'.ToUtf8Bytes()
+    ).Unwrap().Valid
+  );
+end procedure;
+
+@Test.Fact
+procedure ValidatesAssembledJsonValuesAfterIncrementalStreamFraming();
+begin
+  // Simulate a streamed JSON Lines response assembled in small chunks, then validated by schema.
+  const EventSchema: Schema.CompiledSchema := Schema.Compile(
+    SB.Build(
+      SB.WithAdditionalProperties(
+        SB.WithRequired(
+          SB.WithProperties(
+            SB.Object(),
+            [
+              SB.Property(Name := 'seq', Schema := SB.WithMinimum(SB.Integer(), Writer.Integer(1))),
+              SB.Property(Name := 'delta', Schema := SB.String())
+            ]
+          ),
+          ['seq', 'delta']
+        ),
+        SB.Bool(false)
+      )
+    ).Unwrap(),
+    Schema.DefaultOptions()
+  ).Unwrap();
+
+  const StreamWire: array of uint8 := ('{"seq":1,"delta":"hel"}'#10'{"seq":2,"delta":"lo"}'#10'{"seq":0,"delta":"bad"}'#10).ToUtf8Bytes();
+
+  var Reader: JsonLines.Reader := JsonLines.Reader();
+  var ValidCount: int64 := 0;
+  var InvalidCount: int64 := 0;
+  var Pos: int64 := 0;
+  while Pos < StreamWire.Length() do
+    const Step: int64 := if StreamWire.Length() - Pos < 7 then
+      StreamWire.Length() - Pos
+    else
+      7
+    end if;
+    var ChunkBuf: Bytes.Buffer := Bytes.Empty();
+    for I: int64 := 0 to Step - 1 do
+      Bytes.Append(var ChunkBuf, StreamWire[Pos + I]);
+    end for;
+
+    const Chunk: array of uint8 := Bytes.Finish(ChunkBuf);
+    var Cursor: int64 := 0;
+    while Cursor < Chunk.Length() do
+      case JsonLines.Feed(var Reader, Chunk, var Cursor).Unwrap() of
+        when Some(const Doc: Json.JsonDocument):
+          const Rep: Schema.ValidationReport := Schema.Validate(EventSchema, Doc);
+          if Rep.Valid then
+            ValidCount := ValidCount + 1;
+          else
+            InvalidCount := InvalidCount + 1;
+          end if;
+        when None:
+          null;
+      end case;
+    end while;
+
+    Pos := Pos + Step;
+  end while;
+
+  case JsonLines.Finish(var Reader).Unwrap() of
+    when Some(const Doc: Json.JsonDocument):
+      if Schema.Validate(EventSchema, Doc).Valid then
+        ValidCount := ValidCount + 1;
+      else
+        InvalidCount := InvalidCount + 1;
+      end if;
+    when None:
+      null;
+  end case;
+
+  Assert.Equal(2, ValidCount);
+  Assert.Equal(1, InvalidCount);
+end procedure;
+
+end unit;
+

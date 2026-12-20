@@ -1,0 +1,165 @@
+// [Documentation](../../../docs/pascal/std/text/format.md#verification)
+
+unit Tests.Native.Numerics.NumberFormat;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure IntegerFormatsCoverEveryWidthAndRadix();
+begin
+  const Decimal: Format.Radix := Format.Radix.Decimal;
+  const Hex: Format.Radix := Format.Radix.Hexadecimal;
+  const Binary: Format.Radix := Format.Radix.Binary;
+  const Octal: Format.Radix := Format.Radix.Octal;
+
+  Assert.Equal('-128', Format.Int8(-128, Decimal));
+  Assert.Equal('-32768', Format.Int16(-32768, Decimal));
+  Assert.Equal('-2147483648', Format.Int32(-2147483648, Decimal));
+  Assert.Equal('-9223372036854775808', Format.Int64(-9223372036854775808, Decimal));
+  Assert.Equal(
+    '-170141183460469231731687303715884105728',
+    Format.Int128(-170141183460469231731687303715884105728, Decimal)
+  );
+  Assert.Equal('255', Format.UInt8(255, Decimal));
+  Assert.Equal('65535', Format.UInt16(65535, Decimal));
+  Assert.Equal('4294967295', Format.UInt32(4294967295, Decimal));
+  Assert.Equal('18446744073709551615', Format.UInt64(18446744073709551615, Decimal));
+  Assert.Equal(
+    '340282366920938463463374607431768211455',
+    Format.UInt128(340282366920938463463374607431768211455, Decimal)
+  );
+  Assert.Equal('10004', Format.UInt64(10004, Decimal));
+  Assert.Equal('0', Format.UInt32(0, Hex));
+  Assert.Equal('101010', Format.UInt8(42, Binary));
+  Assert.Equal('-52', Format.Int16(-42, Octal));
+  Assert.Equal('-2a', Format.Int32(-42, Hex));
+  Assert.Equal(
+    '-80000000000000000000000000000000',
+    Format.Int128(-170141183460469231731687303715884105728, Hex)
+  );
+  Assert.Equal(
+    '3777777777777777777777777777777777777777777',
+    Format.UInt128(340282366920938463463374607431768211455, Octal)
+  );
+end procedure;
+
+@Test.Fact
+procedure RealFormatsPreservePrecisionSignAndTies();
+begin
+  const RoundTrip: Format.RealStyle := Format.RealStyle.RoundTrip;
+  const TwoPlaces: Format.RealStyle := Format.RealStyle.Fixed(2);
+  const Sci: Format.RealStyle := Format.RealStyle.Scientific(2);
+
+  Assert.Equal('0.1', Format.Float16(0.1, RoundTrip));
+  Assert.Equal('1.0000001', Format.Float32(1.00000011920928955078125, RoundTrip));
+  Assert.Equal('0.1', Format.Float64(0.1, RoundTrip));
+  Assert.Equal(
+    '1.0000000000000000000000000000000002',
+    Format.Float128(1.0000000000000000000000000000000002, RoundTrip)
+  );
+  Assert.Equal(
+    '9.999999999999999999999999999999999e+6144',
+    Format.Decimal(9.999999999999999999999999999999999e6144, RoundTrip)
+  );
+  Assert.Equal('1.0e-6176', Format.Decimal(1.0e-6176, RoundTrip));
+  Assert.Equal(
+    '6.0e-4966',
+    Format.Float128(6.47517511943802511092443895822764655e-4966, RoundTrip)
+  );
+  Assert.Equal('-0.0', Format.Float16(-0.0, RoundTrip));
+  Assert.Equal('-0.0', Format.Float32(-0.0, RoundTrip));
+  Assert.Equal('-0.0', Format.Float64(-0.0, RoundTrip));
+  Assert.Equal('-0.0', Format.Float128(-0.0, RoundTrip));
+  Assert.Equal('-0.0', Format.Decimal(-0.0, RoundTrip));
+
+  Assert.Equal('1.12', Format.Float64(1.125, TwoPlaces));
+  Assert.Equal('-1.38', Format.Float32(-1.375, TwoPlaces));
+  Assert.Equal('-0.00', Format.Decimal(-0.005, TwoPlaces));
+  Assert.Equal('0.02', Format.Decimal(0.015, TwoPlaces));
+  Assert.Equal('1.12e+0', Format.Float16(1.125, Sci));
+  Assert.Equal('1.00e+1', Format.Decimal(9.995, Sci));
+  Assert.Equal('1.23e-6', Format.Float128(0.000001234, Sci));
+  Assert.Equal(
+    '0.1000000000000000055511151231257827021181583404541015625',
+    Format.Float64(0.1, Format.RealStyle.Fixed(55))
+  );
+end procedure;
+
+function Check(Kind: string; Original: string; Rendered: string): string;
+begin
+  return 'if cast (' + Original + ') as ' + Kind + ' <> cast (' + Rendered + ') as ' + Kind +
+    ' then panic(''' + Kind + ' round trip''); end if;'#10;
+end function;
+
+@Test.Fact
+procedure RoundTripTextCompilesToTheOriginalNumbers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Style: Format.RealStyle := Format.RealStyle.RoundTrip;
+  var Source: Builder.Buffer := Builder.Empty();
+
+  Builder.Append(var Source, 'program RoundTripNumbers;'#10'begin'#10);
+  Builder.Append(var Source, Check('float16', '65504.0', Format.Float16(65504.0, Style)));
+  Builder.Append(
+    var Source,
+    Check(
+      'float16',
+      '0.000000059604644775390625',
+      Format.Float16(0.000000059604644775390625, Style)
+    )
+  );
+  Builder.Append(
+    var Source,
+    Check('float32', '1.401298464324817e-45', Format.Float32(1.401298464324817e-45, Style))
+  );
+  Builder.Append(
+    var Source,
+    Check('float32', '3.4028234663852886e38', Format.Float32(3.4028234663852886e38, Style))
+  );
+  Builder.Append(
+    var Source,
+    Check('float64', '1.7976931348623157e308', Format.Float64(1.7976931348623157e308, Style))
+  );
+  Builder.Append(
+    var Source,
+    Check('float64', '-4.9406564584124654e-324', Format.Float64(-4.9406564584124654e-324, Style))
+  );
+  Builder.Append(
+    var Source, Check('float64', '0.000244140625', Format.Float64(0.000244140625, Style))
+  );
+  Builder.Append(
+    var Source,
+    Check(
+      'float128', '6.47517511943802511092443895822764655e-4966',
+      Format.Float128(6.47517511943802511092443895822764655e-4966, Style)
+    )
+  );
+  Builder.Append(
+    var Source,
+    Check(
+      'float128', '1.18973149535723176508575932662800702e4932',
+      Format.Float128(1.18973149535723176508575932662800702e4932, Style)
+    )
+  );
+  Builder.Append(
+    var Source,
+    Check(
+      'decimal', '-9.999999999999999999999999999999999e6144',
+      Format.Decimal(-9.999999999999999999999999999999999e6144, Style)
+    )
+  );
+  Builder.Append(var Source, Check('decimal', '1.0e-6176', Format.Decimal(1.0e-6176, Style)));
+  Builder.Append(var Source, 'end; end program;');
+
+  Harness.Write(Work.Directory, 'roundtrip.fpas', Builder.Finish(Source));
+  Harness.Compile(Work.Directory, 'roundtrip.fpas', 'roundtrip.exe');
+  Harness.Run(Work.Directory, 'roundtrip.exe', [], 0, '', []);
+end procedure;
+
+end unit;
+

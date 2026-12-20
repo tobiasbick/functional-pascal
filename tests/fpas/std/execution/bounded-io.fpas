@@ -1,0 +1,115 @@
+// [Documentation](../../../../docs/pascal/std/execution/tasks.md#bounded-batches)
+
+program BoundedIo;
+
+uses Std.Console as Console;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Time as Time;
+
+type OutputFile = record
+  // File path used by a worker.
+  public Path: string;
+  // Text the worker writes to the file.
+  public Data: string;
+end record;
+
+// Atomically acquire a new destination. A second writer cannot truncate its contents.
+function Create(Item: OutputFile): result of (uint64, Fs.IoError);
+begin
+  using const Writer: File.Writer := try File.OpenWrite(
+    Item.Path, File.WriteMode.CreateNew, File.LinkPolicy.Reject
+  );
+  return File.WriteAll(Writer, Item.Data.ToUtf8Bytes());
+end function;
+
+function BatchFiles(Root: string): boolean;
+begin
+  const Paths: array of string := [Root + '/first', Root + '/second', Root + '/third'];
+  const Data: array of string := ['abc', '', 'xy'];
+  const Files: array of OutputFile := array.GenerateParallel(
+    Paths.Length(), function(Index: int64): OutputFile begin
+      return OutputFile(Path := Paths[Index], Data := Data[Index]);
+    end function
+  );
+  const Counts: array of uint64 := Tasks.MapBounded(Files, 2, Create).Unwrap();
+  const ReadBack: array of string := Tasks.MapBounded(Paths, 3, File.ReadText).Unwrap();
+  if (Counts <> [3, 0, 2]) or (ReadBack <> Data) then
+    return false;
+  end if;
+  const Empty: array of string := [];
+  if Tasks.MapBounded(Empty, 1, File.ReadText).Unwrap().Length() <> 0 then
+    return false;
+  end if;
+
+  // With one admission, the error must prevent the next output from being opened.
+  const Queued: string := Root + '/queued';
+  const Work: array of OutputFile := [
+    OutputFile(Path := Paths[0], Data := 'overwrite'),
+    OutputFile(Path := Queued, Data := 'unexpected')
+  ];
+  return (Tasks.MapBounded(Work, 1, Create) is Error(Fs.IoError.AlreadyExists))
+    and (File.ReadText(
+    Paths[0]
+  ).Unwrap() = 'abc') and (Fs.Stat(Queued) is Error(Fs.IoError.NotFound))
+    and (Tasks.MapBounded([Queued], 2, File.ReadText) is Error(Fs.IoError.NotFound));
+end function;
+
+// Both children must be alive before either can finish. Each writes only its own marker.
+procedure Respond(Own: string; Peer: string);
+begin
+  discard File.WriteText(Own, 'ready').Unwrap();
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  while not Fs.Stat(Peer).IsOk() do
+    if Time.MonotonicMilliseconds().Unwrap() - Start > 8000 then
+      panic('Peer missing');
+    end if;
+  end while;
+
+  Console.Write(Own);
+end procedure;
+
+function Launch(Args: array of string): result of (Child.RunOutput, Fs.IoError);
+begin
+  return Child.Run(Process.ExecutablePath(), Args, Child.RunLimits(TimeoutMs := 12000));
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() = 2 then
+    Respond(Args[0], Args[1]);
+    return;
+  end if;
+
+  if 'invalid-limit' in Args then
+    discard Tasks.MapBounded(['unused'], 0, File.ReadText);
+    return;
+  end if;
+
+  using const Work: Temp.Entry := Temp.CreateDirectory('', 'bounded-io-').Unwrap();
+  const Root: string := Temp.Path(Work).Unwrap();
+  if not BatchFiles(Root) then
+    panic('File batch');
+  end if;
+
+  if 'files' in Args then
+    return;
+  end if;
+  const A: string := Root + '/child-a';
+  const B: string := Root + '/child-b';
+  const Commands: array of array of string := [[A, B], [B, A]];
+  const Replies: array of Child.RunOutput := Tasks.MapBounded(Commands, 2, Launch).Unwrap();
+  if (Replies.Length() <> 2) or (Replies[0].Status <> Child.ExitStatus.Exited(0))
+    or (Replies[1].Status <> Child.ExitStatus.Exited(0)) or (Replies[0].Stdout <> A.ToUtf8Bytes())
+    or (Replies[1].Stdout <> B.ToUtf8Bytes())
+  then
+    panic('Child batch');
+  end if;
+end;
+
+end program;
+

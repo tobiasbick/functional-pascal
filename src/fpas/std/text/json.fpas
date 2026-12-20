@@ -1,0 +1,293 @@
+// [Documentation](../../../../docs/pascal/std/text/json.md)
+
+unit Std.Text.Json;
+
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as NumberFormat;
+uses Std.Text.Json.Model as Model;
+uses Std.Text.Json.Reader as Reader;
+uses Std.Text.Json.Tokens as Tokens;
+uses Std.Text.Parse as ScalarParse;
+uses Std.Text.Utf8 as Utf8;
+
+// A JSON scalar, array of node indices, or object with parallel keys and indices.
+public type JsonValue = Model.JsonValue;
+
+// A JSON value and its zero-based byte position.
+public type JsonNode = Model.JsonNode;
+
+// A JSON document and its node lookup method.
+public type JsonDocument = Model.JsonDocument;
+
+// Invalid JSON syntax, with a byte position and message.
+public type ParseError = Model.ParseError;
+
+// Parse a complete UTF-8 JSON document from Bytes.
+public function Parse(Bytes: array of uint8): result of (JsonDocument, ParseError);
+begin
+  return Reader.Parse(Bytes);
+end function;
+
+// Return the source number spelling only when it is a complete JSON number.
+function NumberText(Value: JsonValue): option of string;
+begin
+  case Value of
+    when JsonValue.NumberValue(const Text: string):
+      var Cursor: Tokens.Cursor := Tokens.Cursor(Source := Text.ToUtf8Bytes());
+      case Tokens.ScanNumber(var Cursor) of
+        when Ok(_) if Cursor.Position = Cursor.Source.Length():
+          return Some(Text);
+        when Ok(_), Error(_):
+          return None;
+      end case;
+    when JsonValue.NullValue, JsonValue.BoolValue(_), JsonValue.StringValue(_), JsonValue.ArrayValue(_), JsonValue.ObjectValue(_, _):
+      return None;
+  end case;
+end function;
+
+// Convert a JSON number to int64. Return None for invalid input or range.
+public function TryToInt64(Value: JsonValue): option of int64;
+begin
+  const Text: string := try NumberText(Value);
+  case ScalarParse.Int64(Text, NumberFormat.Radix.Decimal) of
+    when Ok(const Number: int64):
+      return Some(Number);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Convert a JSON number to uint64. Return None for invalid input or range.
+public function TryToUInt64(Value: JsonValue): option of uint64;
+begin
+  const Text: string := try NumberText(Value);
+  case ScalarParse.UInt64(Text, NumberFormat.Radix.Decimal) of
+    when Ok(const Number: uint64):
+      return Some(Number);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Convert a JSON number to int128. Return None for invalid input or range.
+public function TryToInt128(Value: JsonValue): option of int128;
+begin
+  const Text: string := try NumberText(Value);
+  case ScalarParse.Int128(Text, NumberFormat.Radix.Decimal) of
+    when Ok(const Number: int128):
+      return Some(Number);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Convert a JSON number to uint128. Return None for invalid input or range.
+public function TryToUInt128(Value: JsonValue): option of uint128;
+begin
+  const Text: string := try NumberText(Value);
+  case ScalarParse.UInt128(Text, NumberFormat.Radix.Decimal) of
+    when Ok(const Number: uint128):
+      return Some(Number);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Convert a JSON number to float16. Return None for invalid input or range.
+public function TryToFloat16(Value: JsonValue): option of float16;
+begin
+  const Text: string := try NumberText(Value);
+  case ScalarParse.Float16(Text) of
+    when Ok(const Number: float16):
+      return Some(Number);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Convert a JSON number to float32. Return None for invalid input or range.
+public function TryToFloat32(Value: JsonValue): option of float32;
+begin
+  const Text: string := try NumberText(Value);
+  case ScalarParse.Float32(Text) of
+    when Ok(const Number: float32):
+      return Some(Number);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Convert a JSON number to float64. Return None for invalid input or range.
+public function TryToFloat64(Value: JsonValue): option of float64;
+begin
+  const Text: string := try NumberText(Value);
+  case ScalarParse.Float64(Text) of
+    when Ok(const Number: float64):
+      return Some(Number);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Convert a JSON number to float128. Return None for invalid input or range.
+public function TryToFloat128(Value: JsonValue): option of float128;
+begin
+  const Text: string := try NumberText(Value);
+  case ScalarParse.Float128(Text) of
+    when Ok(const Number: float128):
+      return Some(Number);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Convert a JSON number to decimal. Return None for invalid input or range.
+public function TryToDecimal(Value: JsonValue): option of decimal;
+begin
+  const Text: string := try NumberText(Value);
+  case ScalarParse.Decimal(Text) of
+    when Ok(const Number: decimal):
+      return Some(Number);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Quote Content as a JSON string literal, including the surrounding double quotes.
+public function Quote(Content: string): string;
+begin
+  const Bytes: array of uint8 := Content.ToUtf8Bytes();
+  // UTF-8 continuation bytes cannot be JSON delimiters. Copy each unchanged run once.
+  const Hex: string := '0123456789abcdef';
+  var Output: Builder.Buffer := Builder.Empty();
+  var Start: int64 := 0;
+  for At: int64 := 0 to Bytes.Length() - 1 do
+    const Code: int64 := cast Bytes[At] as int64;
+    if (Code >= 32) and (Code <> 34) and (Code <> 92) then
+      continue;
+    end if;
+
+    if At > Start then
+      Builder.Append(var Output, Utf8.DecodeSlice(Bytes, Start, At - Start).Unwrap());
+    end if;
+
+    if Code < 32 then
+      Builder.Append(
+        var Output,
+        '\u00' + cast Hex[Code div 16] as string + cast Hex[Code mod 16] as string
+      );
+    else
+      Builder.Append(var Output, '\' + string.FromCodePoint(Code));
+    end if;
+
+    Start := At + 1;
+  end for;
+
+  if Start = 0 then
+    return '"' + Content + '"';
+  end if;
+
+  if Start < Bytes.Length() then
+    Builder.Append(var Output, Utf8.DecodeSlice(Bytes, Start, Bytes.Length() - Start).Unwrap());
+  end if;
+
+  return '"' + Builder.Finish(Output) + '"';
+end function;
+
+// Look up Name at object node Index. Return None for a missing field or invalid node.
+public function Field(Doc: JsonDocument; Index: int64; Name: string): option of int64;
+begin
+  if (Index < 0) or (Index >= Doc.NodeCount()) then
+    return None;
+  end if;
+
+  case Doc.GetNode(Index).Value of
+    when JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      for At: int64 := 0 to Keys.Length() - 1 do
+        if Keys[At] = Name then
+          return Some(Values[At]);
+        end if;
+      end for;
+    when JsonValue.NullValue, JsonValue.BoolValue(_), JsonValue.NumberValue(_), JsonValue.StringValue(_), JsonValue.ArrayValue(_):
+      null;
+  end case;
+
+  return None;
+end function;
+
+// Look up a zero-based array Element at node Index. Return None outside the array.
+public function Item(Doc: JsonDocument; Index: int64; Element: int64): option of int64;
+begin
+  if (Index < 0) or (Index >= Doc.NodeCount()) or (Element < 0) then
+    return None;
+  end if;
+
+  case Doc.GetNode(Index).Value of
+    when JsonValue.ArrayValue(const Items: array of int64) if Element < Items.Length():
+      return Some(Items[Element]);
+    when JsonValue.ArrayValue(_), JsonValue.NullValue, JsonValue.BoolValue(_), JsonValue.NumberValue(_), JsonValue.StringValue(_), JsonValue.ObjectValue(_, _):
+      return None;
+  end case;
+end function;
+
+procedure WriteNode(Doc: JsonDocument; Index: int64; var Output: Builder.Buffer);
+begin
+  case Doc.GetNode(Index).Value of
+    when JsonValue.NullValue:
+      Builder.Append(var Output, 'null');
+    when JsonValue.BoolValue(const Flag: boolean):
+      Builder.Append(
+        var Output, if Flag then
+          'true'
+        else
+          'false'
+        end if
+      );
+    when JsonValue.NumberValue(const Text: string):
+      Builder.Append(var Output, Text);
+    when JsonValue.StringValue(const Text: string):
+      Builder.Append(var Output, Quote(Text));
+    when JsonValue.ArrayValue(const Items: array of int64):
+      Builder.Append(var Output, '[');
+      for At: int64 := 0 to Items.Length() - 1 do
+        if At > 0 then
+          Builder.Append(var Output, ',');
+        end if;
+
+        WriteNode(Doc, Items[At], var Output);
+      end for;
+
+      Builder.Append(var Output, ']');
+    when JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      Builder.Append(var Output, '{');
+      for At: int64 := 0 to Keys.Length() - 1 do
+        if At > 0 then
+          Builder.Append(var Output, ',');
+        end if;
+
+        Builder.Append(var Output, Quote(Keys[At]) + ':');
+        WriteNode(Doc, Values[At], var Output);
+      end for;
+
+      Builder.Append(var Output, '}');
+  end case;
+end procedure;
+
+// Serialize the node at Index as compact JSON. Preserve number spellings and object order.
+public function SerializeAt(Doc: JsonDocument; Index: int64): string;
+requires (Index >= 0) and (Index < Doc.NodeCount());
+ensures (Output: string): Output <> '';
+begin
+  var Output: Builder.Buffer := Builder.Empty();
+  WriteNode(Doc, Index, var Output);
+  return Builder.Finish(Output);
+end function;
+
+// Serialize the root of Doc as compact JSON.
+public function Serialize(Doc: JsonDocument): string;
+begin
+  return SerializeAt(Doc, Doc.Root);
+end function;
+
+end unit;
+

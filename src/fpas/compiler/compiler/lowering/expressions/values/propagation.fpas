@@ -1,0 +1,118 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Values.Propagation;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Values.Contracts as Contracts;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// Compile `try` on Operand of type Described, honoring Borrowed ownership. On success expose
+// the payload. On failure return None or an Error of the enclosing routine's return type.
+public procedure EmitTry(Operand: int64; Described: int64; Borrowed: boolean);
+begin
+  if Val.InParallel then
+    Origin.Fail('try is not allowed directly in a parallel initializer');
+  end if;
+
+  if Contracts.InContract then
+    Origin.Fail('try is not allowed in a contract clause');
+  end if;
+  const Kind: int64 := ImageTypes.TypePart(Described, 0);
+  const Returned: int64 := ImageRoutines.CurrentResult;
+  const ReturnKind: int64 := ImageTypes.TypePart(Returned, 0);
+  const OwnedContainer: boolean := ImageTypes.TypeOwns(Described);
+  if OwnedContainer and Borrowed then
+    Origin.Fail('Cannot move a scoped or borrowed resource');
+  end if;
+
+  if Kind = ImageWire.KindOption then
+    if ReturnKind <> ImageWire.KindOption then
+      Origin.Fail('try on an option requires a routine returning an option');
+    end if;
+    const ValueType: int64 := ImageTypes.TypePart(Described, 1);
+    const Tag: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+    discard ImageRoutines.Emit(ImageWire.OpGetTag, Tag, Operand, 0, 0);
+    const Zero: int64 := Compound.IntegerRegister(0, ImageWire.Int64Type);
+    const Branch: int64 := ImageRoutines.Emit(
+      ImageWire.OpBranch,
+      Compound.CompareRegisters(Tag, Zero, 0),
+      0,
+      0,
+      0
+    );
+    ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+    if OwnedContainer then
+      discard ImageRoutines.Emit(ImageWire.OpDropOwner, Operand, 0, 0, 0);
+    end if;
+    const OutNone: int64 := ImageRoutines.AddValueOrOwner(Returned);
+    discard ImageRoutines.Emit(ImageWire.OpMakeVariant, OutNone, 0, 0, 0);
+    Payload.EmitReturnValue(OutNone, Returned);
+    ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+    const Register: int64 := ImageRoutines.AddValueOrOwner(ValueType);
+    if ImageTypes.TypeOwns(ValueType) then
+      discard ImageRoutines.Emit(ImageWire.OpTakeField, Register, Operand, 0, 0);
+      discard ImageRoutines.Emit(ImageWire.OpDropOwner, Operand, 0, 0, 0);
+    else
+      discard ImageRoutines.Emit(ImageWire.OpGetField, Register, Operand, 0, 0);
+    end if;
+
+    Val.SetResult(Register, ValueType);
+    return;
+  end if;
+
+  if Kind = ImageWire.KindResult then
+    const ErrType: int64 := ImageTypes.TypePart(Described, 2);
+    if (ReturnKind <> ImageWire.KindResult) or (ImageTypes.TypePart(Returned, 2) <> ErrType) then
+      Origin.Fail('try on a result requires a routine returning a result with the same error type');
+    end if;
+    const ValueType: int64 := ImageTypes.TypePart(Described, 1);
+    const Tag: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+    discard ImageRoutines.Emit(ImageWire.OpGetTag, Tag, Operand, 0, 0);
+    const Zero: int64 := Compound.IntegerRegister(0, ImageWire.Int64Type);
+    const Branch: int64 := ImageRoutines.Emit(
+      ImageWire.OpBranch,
+      Compound.CompareRegisters(Tag, Zero, 0),
+      0,
+      0,
+      0
+    );
+    ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+    const ErrValue: int64 := ImageRoutines.AddValueOrOwner(ErrType);
+    if ImageTypes.TypeOwns(ErrType) then
+      discard ImageRoutines.Emit(ImageWire.OpTakeField, ErrValue, Operand, 0, 0);
+    else
+      discard ImageRoutines.Emit(ImageWire.OpGetField, ErrValue, Operand, 0, 0);
+    end if;
+
+    if OwnedContainer then
+      discard ImageRoutines.Emit(ImageWire.OpDropOwner, Operand, 0, 0, 0);
+    end if;
+    const OutErr: int64 := ImageRoutines.AddValueOrOwner(Returned);
+    discard ImageRoutines.Emit(ImageWire.OpMakeVariant, OutErr, 1, ErrValue, 1);
+    Payload.EmitReturnValue(OutErr, Returned);
+    ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+    const Register: int64 := ImageRoutines.AddValueOrOwner(ValueType);
+    if ImageTypes.TypeOwns(ValueType) then
+      discard ImageRoutines.Emit(ImageWire.OpTakeField, Register, Operand, 0, 0);
+    else
+      discard ImageRoutines.Emit(ImageWire.OpGetField, Register, Operand, 0, 0);
+    end if;
+
+    if OwnedContainer then
+      discard ImageRoutines.Emit(ImageWire.OpDropOwner, Operand, 0, 0, 0);
+    end if;
+
+    Val.SetResult(Register, ValueType);
+    return;
+  end if;
+
+  Origin.Fail('try needs an option or result');
+end procedure;
+
+end unit;
+

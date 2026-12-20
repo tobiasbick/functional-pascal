@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "compiler-run",
+  "kind": "units",
+  "namespaces": ["Compiler.Cli.Run"],
+  "exports": [
+    "Compiler.Cli.Run.DebugOptions",
+    "Compiler.Cli.Run.Debugger",
+    "Compiler.Cli.Run.Launch",
+    "Compiler.Cli.Run.ProfileOptions",
+    "Compiler.Cli.Run.Profiler"
+  ],
+  "references": [
+    "compiler-analysis.fpasproj",
+    "compiler-cli.fpasproj",
+    "compiler-output.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-workspace.fpasproj"
+  ]
+}

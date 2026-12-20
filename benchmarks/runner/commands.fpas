@@ -1,0 +1,195 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#runner-source)
+
+unit Benchmarks.Runner.Commands;
+
+uses Std.Io.Fs as Fs;
+uses Std.Process.Child as Child;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+uses Benchmarks.Runner.Cpu as Cpu;
+uses Benchmarks.Runner.Model as Model;
+uses Benchmarks.Runner.Profile as Profile;
+
+const MaxCapturedBytes: uint64 := 16777216;
+
+// One complete child process invocation.
+public type CommandResult = record
+  // Elapsed nanoseconds including child startup and shutdown.
+  public ElapsedNs: uint64 := 0;
+  // User and kernel CPU nanoseconds charged to the child.
+  public CpuNs: uint64 := 0;
+  // Decoded standard output.
+  public Stdout: string := '';
+end record;
+
+function DecodeText(Bytes: array of uint8): string;
+begin
+  return case Utf8.Decode(Bytes) of
+    when Ok(const Text: string): Text;
+    when Error(_): '<non-utf8 output>';
+  end case;
+end function;
+
+function RequireIo of T(
+  Outcome: result of (T, Fs.IoError);
+  Message: string
+): result of (T, Model.BenchError);
+begin
+  case Outcome of
+    when Ok(const Value: T):
+      return Ok(Value);
+    when Error(_):
+      return Error(Model.BenchError.Failed(Message));
+  end case;
+end function;
+
+// Run ProgramPath with Arguments, WorkingDirectory and Environment. Apply TimeoutMs and
+// return timing and output, or identify the failed command with Label.
+public function RunCommand(
+  ProgramPath: string;
+  Arguments: array of string;
+  WorkingDirectory: string;
+  Environment: dict of string to string;
+  TimeoutMs: uint64;
+  Label: string
+): result of (CommandResult, Model.BenchError);
+requires (ProgramPath <> '') and (TimeoutMs > 0);
+begin
+  const CpuStart: uint64 := try Cpu.Read();
+  const Started: uint64 := try RequireIo(
+    Time.MonotonicNanoseconds(),
+    'Cannot read monotonic clock for ' + Label
+  );
+  var Outcome: Child.RunOutput := Child.RunOutput(
+    Status := Child.ExitStatus.Exited(0),
+    Stdout := [],
+    Stderr := []
+  );
+
+  case Child.RunWithOptions(
+    ProgramPath,
+    Arguments,
+    Child.StartOptions(
+      WorkingDirectory := WorkingDirectory,
+      Environment := Environment,
+      UnsetEnvironment := ['FPAS_PROFILE_OUTPUT']
+    ),
+    Child.RunLimits(TimeoutMs := TimeoutMs, MaxOutputBytes := MaxCapturedBytes)
+  ) of
+    when Ok(const Captured: Child.RunOutput):
+      Outcome := Captured;
+    when Error(Fs.IoError.Timeout):
+      return Error(Model.BenchError.Failed(Label + ' timed out'));
+    when Error(Fs.IoError.Limit):
+      return Error(Model.BenchError.Failed(Label + ' exceeded captured output limit'));
+    when Error(_):
+      return Error(Model.BenchError.Failed('Cannot start ' + Label + ' (' + ProgramPath + ')'));
+  end case;
+
+  const Finished: uint64 := try RequireIo(
+    Time.MonotonicNanoseconds(),
+    'Cannot read monotonic clock after ' + Label
+  );
+  const CpuEnd: uint64 := try Cpu.Read();
+  if CpuEnd < CpuStart then
+    return Error(Model.BenchError.Failed('Child CPU time went backwards for ' + Label));
+  end if;
+  const Output: string := DecodeText(Outcome.Stdout);
+  const Diagnostic: string := DecodeText(Outcome.Stderr);
+  if Outcome.Status <> Child.ExitStatus.Exited(0) then
+    return Error(Model.BenchError.Failed(Label + ' failed:' + #10 + Output + Diagnostic));
+  end if;
+
+  const Elapsed: uint64 := if Finished >= Started then
+    Finished - Started
+  else
+    0
+  end if;
+  return Ok(CommandResult(ElapsedNs := Elapsed, CpuNs := CpuEnd - CpuStart, Stdout := Output));
+end function;
+
+// Return the nonzero executable length at ExecutablePath or a file error.
+public function ReadExecutableSize(ExecutablePath: string): result of (uint64, Model.BenchError);
+requires ExecutablePath <> '';
+ensures (Size: result of (uint64, Model.BenchError)): not (Size is Ok(0));
+begin
+  const Info: Fs.EntryInfo := try RequireIo(
+    Fs.Stat(ExecutablePath),
+    'Cannot stat built executable ' + ExecutablePath
+  );
+  if Info.Size = 0 then
+    return Error(Model.BenchError.Failed('Empty executable at ' + ExecutablePath));
+  end if;
+
+  return Ok(Info.Size);
+end function;
+
+// Read and validate the profile from ProfilePath. Return its counters or a diagnostic.
+public function ReadProfileFile(
+  ProfilePath: string
+): result of (Model.ProfileStats, Model.BenchError);
+requires ProfilePath <> '';
+begin
+  const Bytes: array of uint8 := try RequireIo(
+    Fs.ReadBytes(ProfilePath),
+    'Cannot read profile report ' + ProfilePath
+  );
+  if Bytes.Length() = 0 then
+    return Error(Model.BenchError.Failed('Empty profile report ' + ProfilePath));
+  end if;
+
+  return Profile.ParseProfile(Bytes);
+end function;
+
+function ExtractChecksum(Output: string; Label: string): result of (string, Model.BenchError);
+begin
+  const Prefix: string := 'checksum=';
+  const Bytes: array of uint8 := Output.ToUtf8Bytes();
+  const PrefixBytes: array of uint8 := Prefix.ToUtf8Bytes();
+  if Bytes.Length() < PrefixBytes.Length() then
+    return Error(Model.BenchError.Failed(Label + ' did not emit a checksum line'));
+  end if;
+
+  for Index: int64 := 0 to PrefixBytes.Length() - 1 do
+    if Bytes[Index] <> PrefixBytes[Index] then
+      return Error(Model.BenchError.Failed(Label + ' emitted unexpected output: ' + Output));
+    end if;
+  end for;
+
+  var Stop: int64 := PrefixBytes.Length();
+  while (Stop < Bytes.Length()) and (Bytes[Stop] <> 10) and (Bytes[Stop] <> 13) do
+    Stop := Stop + 1;
+  end while;
+
+  if Stop <= PrefixBytes.Length() then
+    return Error(Model.BenchError.Failed(Label + ' emitted an empty checksum'));
+  end if;
+
+  var Digits: string := '';
+  for Index: int64 := PrefixBytes.Length() to Stop - 1 do
+    Digits := Digits + string.FromCodePoint(cast Bytes[Index] as int64);
+  end for;
+
+  return Ok(Digits);
+end function;
+
+// Check Output against Expected for Label. Return the checksum shared by both compilers.
+public function VerifyChecksum(
+  Expected: string;
+  Output: string;
+  Label: string
+): result of (string, Model.BenchError);
+begin
+  const Actual: string := try ExtractChecksum(Output, Label);
+  if (Expected <> '') and (Expected <> Actual) then
+    return Error(
+      Model.BenchError.Failed(Label + ' checksum changed from ' + Expected + ' to ' + Actual)
+    );
+  end if;
+
+  return Ok(Actual);
+end function;
+
+end unit;
+

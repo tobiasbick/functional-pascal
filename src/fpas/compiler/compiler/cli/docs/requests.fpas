@@ -1,0 +1,116 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/api-lookup.md#sdk-guides)
+
+unit Compiler.Cli.Docs.Requests;
+
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Scanner as Scan;
+
+// Return the doc command with the common PageLimit and PageCursor options.
+public function Spec(PageLimit: Cli.OptionSpec; PageCursor: Cli.OptionSpec): Cli.Command;
+begin
+  return Cli.Command(
+    Name := 'doc',
+    Description := 'Read offline guides, look up public APIs, or explain a diagnostic.',
+    Arguments := [
+      Cli.ArgumentSpec(
+        Name := 'NAME', Required := false,
+        Description := 'Guide, unit, declaration, type member, or diagnostic code such as ' +
+          Codes.NativeValue + '.'
+      )
+    ],
+    Options := [
+      Cli.OptionSpec(Name := '--topics', Description := 'List the offline guides.'),
+      Cli.OptionSpec(
+        Name := '--section', Kind := Cli.OptionKind.Text, ValueName := 'TITLE',
+        Description := 'Read one guide section by its heading.'
+      ),
+      Cli.OptionSpec(
+        Name := '--search', Kind := Cli.OptionKind.Text, ValueName := 'TEXT',
+        Description := 'Search guides and public API names, signatures, and comments.'
+      ),
+      Cli.OptionSpec(
+        Name := '--scope', Kind := Cli.OptionKind.Text, ValueName := 'SCOPE',
+        Description := 'Limit --search to guides or a namespace such as Std.Ui.Gui.'
+      ), PageLimit, PageCursor
+    ],
+    Examples := [
+      'fpas doc --topics',
+      'fpas doc language',
+      'fpas doc --search Button --scope Std.Ui.Gui',
+      'fpas doc projects --section Namespaces',
+      'fpas doc Std.Ui.Gui.Views.View.Button',
+      'fpas doc --search "test project" --scope guides',
+      'fpas doc terminal-testing',
+      'fpas doc --doc-root ./docs language',
+      'fpas doc Std',
+      'fpas doc Std.Console',
+      'fpas doc ReadText',
+      'fpas doc --search read --json --limit 10',
+      'fpas doc ' + Codes.NativeValue,
+      'fpas doc --json Std.Io.Fs.File.ReadText'
+    ]
+  );
+end function;
+
+// Return the selected search scope from Call. An empty scope searches both guides and APIs.
+public function Scope(Call: Cli.Invocation): string;
+begin
+  if Call.IsSupplied('--scope') then
+    return Strings.Trim(Options.TextOption(Call, '--scope'));
+  end if;
+
+  return '';
+end function;
+
+// Return an option conflict or invalid argument in Call. An empty string accepts the request.
+public function Problem(Call: Cli.Invocation; AsJson: boolean): string;
+begin
+  const HasName: boolean := Call.Arguments.Length() > 0;
+  if Call.IsSupplied('--topics') and (HasName or Call.IsSupplied('--search')) then
+    return 'Use --topics without NAME or --search.';
+  end if;
+
+  if Call.IsSupplied('--section') and (not HasName or (Strings.Trim(
+    Options.TextOption(Call, '--section')
+  ) = ''))
+  then
+    return 'Use --section TITLE with a guide name and a nonempty heading.';
+  end if;
+
+  if Call.IsSupplied('--search') then
+    if HasName or (Strings.Trim(Options.TextOption(Call, '--search')) = '') then
+      return 'Use --search TEXT with nonempty text and no NAME.';
+    elsif not Paging.ValidLimit(Options.IntegerOption(Call, '--limit')) then
+      return Paging.LimitMessage;
+    elsif Call.IsSupplied('--cursor') and not AsJson then
+      return '--cursor requires --json.';
+    end if;
+
+    const Selected: string := Scope(Call);
+    if Call.IsSupplied('--scope') and (Selected <> 'guides') then
+      if (Selected <> 'Std') and not Strings.StartsWith(Selected, 'Std.') then
+        return 'Use --scope guides, Std, or a qualified SDK name such as Std.Ui.Gui.';
+      end if;
+
+      for Part: string in Strings.Split(Selected, '.') do
+        if not Scan.IsIdentifier(Part) then
+          return 'Expected a qualified SDK name such as Std.Ui.Gui.';
+        end if;
+      end for;
+    end if;
+  elsif Call.IsSupplied('--scope') or Call.IsSupplied('--limit') or Call.IsSupplied('--cursor') then
+    return '--scope, --limit and --cursor require --search.';
+  elsif not HasName and not Call.IsSupplied('--topics') then
+    return 'Missing argument NAME or --search TEXT. Use fpas doc --topics to list guides.';
+  end if;
+
+  return '';
+end function;
+
+end unit;
+

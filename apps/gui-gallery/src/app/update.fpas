@@ -1,0 +1,250 @@
+// [Documentation](../../README.md#gallery-navigation)
+
+unit App.Update;
+
+uses Std.Ui.Gui.Ai as AI;
+uses Std.Ui.Gui.Developer as Dv;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Instruments as Ins;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Mvu as Mvu;
+
+uses App.State as AppState;
+uses Pages.Actions.State as ActionsState;
+uses Pages.Actions.Update as ActionsUpdate;
+uses Pages.Ai.Update as AiUpdate;
+uses Pages.Audio.State as AudioState;
+uses Pages.Audio.Update as AudioUpdate;
+uses Pages.Buttons.State as ButtonsState;
+uses Pages.Buttons.Update as ButtonsUpdate;
+uses Pages.Canvas.State as CanvasState;
+uses Pages.Canvas.Update as CanvasUpdate;
+uses Pages.Capture.State as CaptureState;
+uses Pages.Capture.Update as CaptureUpdate;
+uses Pages.Charts.State as ChartsState;
+uses Pages.Charts.Update as ChartsUpdate;
+uses Pages.Code.State as CodeState;
+uses Pages.Code.Update as CodeUpdate;
+uses Pages.Creative.State as CreativeState;
+uses Pages.Creative.Update as CreativeUpdate;
+uses Pages.DataGrid.State as DataGridState;
+uses Pages.DataGrid.Update as DataGridUpdate;
+uses Pages.Desktop.State as Desk;
+uses Pages.Desktop.Update as DeskUpdate;
+uses Pages.Developer.State as DeveloperState;
+uses Pages.Developer.Update as DeveloperUpdate;
+uses Pages.Disclosure.State as DisclosureState;
+uses Pages.Disclosure.Update as DisclosureUpdate;
+uses Pages.Display.State as DisplayState;
+uses Pages.Display.Update as DisplayUpdate;
+uses Pages.Editing.State as EditState;
+uses Pages.Editing.Update as EditUpdate;
+uses Pages.Feedback.State as FeedbackState;
+uses Pages.Feedback.Update as FeedbackUpdate;
+uses Pages.Files.State as FilesState;
+uses Pages.Files.Update as FilesUpdate;
+uses Pages.Inputs.State as InputsState;
+uses Pages.Inputs.Update as InputsUpdate;
+uses Pages.Instruments.Update as InstrumentsUpdate;
+uses Pages.MoreCharts.State as MoreChartsState;
+uses Pages.MoreCharts.Update as MoreChartsUpdate;
+uses Pages.MoreDeveloper.Update as MoreDeveloperUpdate;
+uses Pages.Motion.State as MotionState;
+uses Pages.Motion.Update as MotionUpdate;
+uses Pages.Navigation.State as NavigationState;
+uses Pages.Navigation.Update as NavigationUpdate;
+uses Pages.Pickers.State as PickersState;
+uses Pages.Pickers.Update as PickersUpdate;
+uses Pages.Planning.State as PlanningState;
+uses Pages.Planning.Update as PlanningUpdate;
+uses Pages.Reader.State as ReaderState;
+uses Pages.Reader.Update as ReaderUpdate;
+uses Pages.Selection.State as SelectionState;
+uses Pages.Selection.Update as SelectionUpdate;
+uses Pages.SmartInputs.State as SmartInputsState;
+uses Pages.SmartInputs.Update as SmartInputsUpdate;
+uses Pages.Social.State as SocialState;
+uses Pages.Social.Update as SocialUpdate;
+uses Pages.Typography.Update as TypographyUpdate;
+uses Pages.Voice.State as VoiceState;
+uses Pages.Voice.Update as VoiceUpdate;
+uses Shared.Catalog as Pages;
+
+// Apply a message at Now (monotonic milliseconds) and return the model and host requests.
+public function UpdateAt(
+  Model: AppState.State;
+  Input: AppState.Message;
+  Now: uint64
+): AppState.Transition;
+begin
+  var Next: AppState.State := Model;
+  case Input of
+    when AppState.Message.Buttons(const Change: ButtonsState.Message):
+      Next.Buttons := ButtonsUpdate.Update(Model.Buttons, Change);
+      if Change = ButtonsState.Message.ConfirmDelete then
+        Next.Overlay := AppState.Overlay.Confirm;
+      end if;
+    when AppState.Message.Navigation(const Change: NavigationState.Message):
+      Next.Navigation := NavigationUpdate.Update(Model.Navigation, Change);
+    when AppState.Message.Feedback(const Change: FeedbackState.Message):
+      Next.Feedback := FeedbackUpdate.Update(Model.Feedback, Change);
+    when AppState.Message.Charts(const Change: ChartsState.Message):
+      Next.Charts := ChartsUpdate.Update(Model.Charts, Change);
+    when AppState.Message.Actions(const Change: ActionsState.Message):
+      Next.Actions := ActionsUpdate.Update(Model.Actions, Change);
+      if Change is ActionsState.Message.SetMode(_) then
+        Next.Theme := Pages.SelectTheme(cast Next.Actions.ThemeMode as int64, Model.Theme);
+      elsif Change = ActionsState.Message.ToggleTheme then
+        Next.Theme := Pages.Toggle(Model.Theme);
+        Next.Actions.ThemeMode := Pages.ThemeIndex(Next.Theme);
+      end if;
+    when AppState.Message.Smart(const Change: SmartInputsState.Message):
+      Next.Smart := SmartInputsUpdate.Update(Model.Smart, Change);
+    when AppState.Message.Capture(const Change: CaptureState.Message):
+      Next.Capture := CaptureUpdate.Update(Model.Capture, Change);
+    when AppState.Message.Code(const Change: CodeState.Message):
+      Next.Code := CodeUpdate.Update(Model.Code, Change);
+    when AppState.Message.Reader(const Change: ReaderState.Message):
+      Next.Reader := ReaderUpdate.Update(Model.Reader, Change);
+    when AppState.Message.Edit(const Change: InputsState.Message):
+      Next.Fields := InputsUpdate.Update(Model.Fields, Change);
+    when AppState.Message.Choose(const Change: SelectionState.Message):
+      Next.Choices := SelectionUpdate.Update(Model.Choices, Change);
+    when AppState.Message.DataChanged(const Change: DisplayState.Message):
+      Next.Data := DisplayUpdate.Update(Model.Data, Change);
+    when AppState.Message.Desktop(const Change: Desk.Message):
+      Next.Desktop := DeskUpdate.Update(Model.Desktop, Change);
+    when AppState.Message.Voice(const Change: VoiceState.Action):
+      if (Model.Page = 29) or not (Change is VoiceState.Action.Tick) then
+        Next.Voice := VoiceUpdate.Update(Model.Voice, Change);
+      end if;
+    when AppState.Message.Files(const Change: FilesState.Action):
+      Next.Files := FilesUpdate.Update(Model.Files, Change);
+    when AppState.Message.Mixer(const Change: AudioState.Action):
+      Next.Mixer := AudioUpdate.Update(Model.Mixer, Change);
+    when AppState.Message.Motion(const Change: MotionState.Action):
+      Next.Motion := MotionUpdate.Update(Model.Motion, Change);
+    when AppState.Message.Conversation(const Change: AI.Event):
+      Next.Conversation := AiUpdate.Update(Model.Conversation, Change);
+    when AppState.Message.Coffee(const Change: Ins.Event):
+      Next.Cups := InstrumentsUpdate.Update(Model.Cups, Change);
+    when AppState.Message.GridChanged(const Change: DataGridState.Message):
+      Next.Grid := DataGridUpdate.Update(Model.Grid, Change);
+    when AppState.Message.Disclosure(const Change: DisclosureState.Message):
+      Next.Disclosure := DisclosureUpdate.Update(Model.Disclosure, Change);
+    when AppState.Message.Picker(const Change: PickersState.Message):
+      Next.Pickers := PickersUpdate.Update(Model.Pickers, Change);
+    when AppState.Message.Social(const Change: SocialState.Message):
+      Next.Social := SocialUpdate.Update(Model.Social, Change);
+    when AppState.Message.Planning(const Change: PlanningState.Message):
+      Next.Planning := PlanningUpdate.Update(Model.Planning, Change);
+    when AppState.Message.Canvas(const Change: CanvasState.Message):
+      Next.Drawing := CanvasUpdate.Update(Model.Drawing, Change);
+    when AppState.Message.Creative(const Change: CreativeState.Message):
+      Next.StudioState := CreativeUpdate.Update(Model.StudioState, Change);
+    when AppState.Message.Developer(const Change: DeveloperState.Message):
+      Next.Tools := DeveloperUpdate.Update(Model.Tools, Change);
+    when AppState.Message.InspectTools(const Change: Dv.Event):
+      Next.More := MoreDeveloperUpdate.Update(Model.More, Change);
+    when AppState.Message.ChartsChanged(const Change: MoreChartsState.Message):
+      Next.Figures := MoreChartsUpdate.Update(Model.Figures, Change);
+    when AppState.Message.Editing(const Change: EditState.Message):
+      Next.Editing := EditUpdate.Update(
+        Model.Editing,
+        Change,
+        Now
+      );
+    when AppState.Message.SelectSwatch(const Value: Nav.Accent):
+      Next.Typography := TypographyUpdate.Update(Value);
+    when AppState.Message.Preview:
+      null;
+    when AppState.Message.SelectPage(const Index: int64):
+      if (Index >= 0) and (Index < Pages.Items.Length()) then
+        if (Model.Page = 30) and (Index <> Model.Page) then
+          Next.Desktop.Pending := None;
+        end if;
+
+        Next.Page := Index;
+        if Index = 33 then
+          Next.Editing := EditState.Ready(Model.Editing);
+        else
+          Next.Editing.Playing := false;
+        end if;
+
+        if Index = 15 then
+          Next.Grid := DataGridState.Ready(Model.Grid);
+        elsif Index = 19 then
+          Next.Figures := MoreChartsState.Ready(Model.Figures);
+        end if;
+
+        if (Index = 9) and (Next.Actions.ThemeMode < 0) then
+          Next.Actions.ThemeMode := Pages.ThemeIndex(Model.Theme);
+        end if;
+
+        Next.Drawer := false;
+        const Top: Mvu.HostAction := Mvu.HostAction.Scroll(Mvu.ScrollRequest.To('main', 0.0));
+        const Request: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(Top);
+        return AppState.Transition(Model := Next, Commands := [Mvu.Command.Host(Request)]);
+      end if;
+    when AppState.Message.OpenDrawer:
+      Next.Drawer := true;
+    when AppState.Message.CloseDrawer:
+      Next.Drawer := false;
+    when AppState.Message.ViewportChanged(const Size: Events.Viewport):
+      Next.Drawer := Model.Drawer and (Size.Width < AppState.SidebarThreshold);
+      Next.Desktop.Width := if Size.Width < AppState.SidebarThreshold then
+        Size.Width - 2.0 * AppState.CompactInset
+      else
+        Size.Width - AppState.SidebarWidth - 1.0 - 2.0 * AppState.DockedInset
+      end if;
+    when AppState.Message.SelectTheme(const Index: int64):
+      Next.Theme := Pages.SelectTheme(Index, Model.Theme);
+      if (Index = 0) or (Index = 1) then
+        Next.Actions.ThemeMode := Pages.ThemeIndex(Next.Theme);
+      end if;
+    when AppState.Message.ToggleTheme:
+      Next.Theme := Pages.Toggle(Model.Theme);
+      Next.Actions.ThemeMode := Pages.ThemeIndex(Next.Theme);
+    when AppState.Message.SelectAccent(const Value: Nav.Accent):
+      Next.Accent := Value;
+    when AppState.Message.TogglePalette:
+      Next.Palette := not Model.Palette;
+    when AppState.Message.ClosePalette:
+      Next.Palette := false;
+    when AppState.Message.ChooseCommand(const Index: int64):
+      Next.Palette := false;
+      case Index of
+        when 0, 1, 2, 6:
+          return UpdateAt(Next, AppState.Message.SelectPage(Index), Now);
+        when 3:
+          return UpdateAt(Next, AppState.Message.SelectPage(8), Now);
+        when 4:
+          return UpdateAt(Next, AppState.Message.ToggleTheme, Now);
+        when 5:
+          Next.Accent := Pages.NextAccent(Model.Accent);
+        when 7:
+          Next.Overlay := AppState.Overlay.Profile;
+        when 8:
+          Next.Overlay := AppState.Overlay.Notifications;
+        else
+          null;
+      end case;
+    when AppState.Message.ShowOverlay(const Value: AppState.Overlay):
+      Next.Overlay := Value;
+    when AppState.Message.CloseOverlay:
+      Next.Overlay := AppState.Overlay.Closed;
+    when AppState.Message.ConfirmDelete:
+      Next.Overlay := AppState.Overlay.Confirm;
+  end case;
+
+  return AppState.Transition(Model := Next);
+end function;
+
+// Apply an untimed message or replay it at time zero.
+public function Update(Model: AppState.State; Input: AppState.Message): AppState.Transition;
+begin
+  return UpdateAt(Model, Input, 0);
+end function;
+
+end unit;
+

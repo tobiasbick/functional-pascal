@@ -1,0 +1,132 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+program ArrayFactories;
+
+type SmallCount = int64 range 0..8;
+
+var Order: array of int64 := [];
+
+function Mark(Number: int64): int64;
+begin
+  Order := Order + [Number];
+  return Number;
+end function;
+
+function Uncalled(Index: int64): int64;
+begin
+  panic('empty generator called its callback');
+end function;
+
+function DoubleAt(Index: int64): int64;
+begin
+  return Index * 2;
+end function;
+
+function DocumentedAt(Index: int64): uint64;
+begin
+  Order := Order + [Index];
+  return cast Index as uint64;
+end function;
+
+function SupplyItem(): function(Index: int64): uint64;
+begin
+  discard Mark(9);
+  return DocumentedAt;
+end function;
+
+function RepeatValue of T(Quantity: int64; Item: T): array of T;
+begin
+  return array.CreateFilled(Quantity, Item);
+end function;
+
+function RepeatWithCallback of T(Quantity: int64; Item: T): array of T;
+begin
+  return array.Generate(
+    Quantity, function(Index: int64): T begin
+      return Item;
+    end function
+  );
+end function;
+
+function Identity of T(Item: T): T;
+begin
+  return Item;
+end function;
+
+begin
+  const Empty: array of int64 := array.CreateFilled(0, 42);
+  const Single: array of string := array.CreateFilled(1, 'ok');
+  const Repeated: array of int64 := array.CreateFilled(7, -1);
+  const FixedCount: SmallCount := 3;
+  const Bytes: array of uint8 := array.CreateFilled(16, 0);
+  const Options: array of option of string := array.CreateFilled(FixedCount, None);
+  const EmptyLists: array of array of int64 := array.CreateFilled(2, []);
+  const EmptyDicts: array of dict of string to int64 := array.CreateFilled(2, [:]);
+  const Fill: function(N: int64; Item: int64): array of int64 := array.CreateFilled;
+  const GenerateValues: function(
+    N: int64;
+    Callback: function(I: int64): int64
+  ): array of int64 := array.Generate;
+
+  if (Empty.Length() <> 0) or (Single <> ['ok']) or (Repeated <> [-1, -1, -1, -1, -1, -1, -1])
+    or (Fill(2, 8) <> [8, 8]) or (GenerateValues(3, DoubleAt) <> [0, 2, 4])
+  then
+    panic('array factory lengths or callable values');
+  end if;
+
+  if (Bytes.Length() <> 16) or (Bytes[15] <> 0) or (Options.Length() <> 3)
+    or not (Options[2] is None) or (EmptyLists[0].Length() <> 0) or (EmptyDicts[1].Length() <> 0)
+  then
+    panic('array factory contextual typing');
+  end if;
+
+  if (array.CreateFilled(Count := Mark(2), Value := Mark(8)) <> [8, 8])
+    or (array.CreateFilled(Value := Mark(7), Count := Mark(3)) <> [7, 7, 7])
+    or (Order <> [2, 8, 7, 3])
+  then
+    panic('Filled argument order');
+  end if;
+
+  Order := [];
+  if (array.Generate(Item := SupplyItem(), Count := Mark(4)) <> [0, 1, 2, 3])
+    or (Order <> [9, 4, 0, 1, 2, 3])
+  then
+    panic('Generate evaluation order');
+  end if;
+  const Squares: array of int64 := array.Generate(
+    5, function(Index: int64): int64 begin
+      return Index * Index;
+    end function
+  );
+  const GeneratedOptions: array of option of int64 := array.Generate(3, Some);
+  const FromGeneric: array of int64 := array.Generate(3, Identity);
+  if (array.Generate(0, Uncalled).Length() <> 0) or (Squares <> [0, 1, 4, 9, 16])
+    or not (GeneratedOptions[2] is Some(2)) or (FromGeneric <> [0, 1, 2])
+    or (RepeatValue(2, 'x') <> ['x', 'x']) or (RepeatWithCallback(3, 2) <> [2, 2, 2])
+  then
+    panic('Generate results and inference');
+  end if;
+
+  const CapturedCount: int64 := 3;
+  const Build: function(): array of int64 := function(): array of int64 begin
+    return array.CreateFilled(CapturedCount, 4) + array.Generate(CapturedCount, DoubleAt);
+  end function;
+  parallel
+    const Filled: array of int64 := array.CreateFilled(4, 3);
+    const Generated: array of int64 := array.Generate(
+      4, function(Index: int64): int64 begin
+        return Index + 1;
+      end function
+    );
+    const Immediate: array of int64 := array.Generate(3, DoubleAt);
+  end parallel;
+
+  if (Build() <> [4, 4, 4, 0, 2, 4]) or (Filled <> [3, 3, 3, 3])
+    or (Generated <> [1, 2, 3, 4]) or (Immediate <> [0, 2, 4])
+  then
+    panic('closure capture or parallel factories');
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,46 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.Machine.Integer;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.PcTable as PcTable;
+uses Runtime.Memory as Mem;
+
+// Sign- or zero-extend RAX from the width of the integer type Id.
+public procedure Normalize(State: Mem.Address; Id: uint64);
+begin
+  if Id = Types.TypeInt8 then
+    Code.EmitBytes(State, [$48, $0f, $be, $c0]);
+  elsif Id = Types.TypeInt16 then
+    Code.EmitBytes(State, [$48, $0f, $bf, $c0]);
+  elsif Id = Types.TypeInt32 then
+    Code.EmitBytes(State, [$48, $63, $c0]);
+  elsif Id = Types.TypeUInt8 then
+    Code.EmitBytes(State, [$0f, $b6, $c0]);
+  elsif Id = Types.TypeUInt16 then
+    Code.EmitBytes(State, [$0f, $b7, $c0]);
+  elsif Id = Types.TypeUInt32 then
+    Code.EmitBytes(State, [$89, $c0]);
+  end if;
+end procedure;
+
+// Return the file offset of the integer trap for Routine.
+public function Trap(State: Mem.Address; Routine: uint64; Divisor: boolean): uint64;
+begin
+  if Routines.Runtime(Code.Program(), Routine) then
+    return Code.Get(State, Code.RawFailure);
+  end if;
+
+  return Code.Get(
+    State, if Divisor then
+      Code.IntegerZeroDivisor
+    else
+      Code.Overflow
+    end if
+  );
+end function;
+
+end unit;
+

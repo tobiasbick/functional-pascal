@@ -1,0 +1,258 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.InstrumentPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Instruments as I;
+uses Std.Ui.Gui.Layout as Layout;
+
+uses Pages.Instruments.State as Demo;
+uses Pages.Instruments.Update as InstrumentsUpdate;
+uses Tests.Reference.Developer.Rows as B;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Instruments.Native as N;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+// Persistent state for the direct CUI scene.
+public type State = record
+  // Editable cup times.
+  public Cups: I.Timeline := Demo.Initial;
+end record;
+
+procedure Secondary(Ui: Raw.Context; Label: string) external Cui name 'cui_secondary';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Style: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Style.Store(0, Value);
+  discard Raw.Box(Ui, Style.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  Secondary(Ui, Hint);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Reading(Ui: Raw.Context; Label: string; Value: string; Style: N.Reading);
+begin
+  using const O: C.Block of N.Reading := C.Allocate(1);
+  O.Store(0, Style);
+  N.Readout(Ui, Text(Ui, Label), Text(Ui, Value), O.Address());
+end procedure;
+
+procedure Track(Ui: Raw.Context; var Cups: I.Timeline);
+begin
+  using const Times: C.Block of float64 := C.Allocate(8);
+  using const Count: C.Block of int32 := C.Allocate(1);
+  using const Selected: C.Block of int32 := C.Allocate(1);
+  using const Options: C.Block of N.TrackOptions := C.Allocate(1);
+  for J: int64 := 0 to Cups.Times.Length() - 1 do
+    Times.Store(J, Cups.Times[J]);
+  end for;
+
+  Count.Store(0, cast Cups.Times.Length() as int32);
+  Selected.Store(0, Cups.Selected);
+  Options.Store(
+    0,
+    N.TrackOptions(Selected := Selected.Address(), Step := 0.25, Hours := 1, LabelStep := 6.0)
+  );
+  discard N.Track(
+    Ui,
+    Text(Ui, 'cups'),
+    Times.Address(),
+    Count.Address(),
+    8,
+    6.0,
+    30.0,
+    Options.Address()
+  );
+  Cups.Selected := Selected.Load(0);
+  Cups.Times := [];
+  for J: int64 := 0 to (cast Count.Load(0) as int64) - 1 do
+    Cups.Times := Cups.Times + [Times.Load(J)];
+  end for;
+end procedure;
+
+// Render the pinned gallery's page_instruments with raw CUI calls.
+public procedure Draw(Ui: Raw.Context; var S: State);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Instruments'), 2);
+  Raw.EndBox(Ui);
+  const R: Demo.Report := Demo.Measure(S.Cups);
+  const Bed: string := Demo.Number(R.Bed);
+  const Peak: string := Demo.Number(R.Peak);
+  const At: string := Demo.Clock(R.At);
+  const Count: int64 := S.Cups.Times.Length();
+  const Over: boolean := R.Bed > 50.0;
+  Section(
+    Ui,
+    'Readouts',
+    'A label, a value with its unit, and a line of context, in the monospaced font.'
+  );
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 40.0,
+      Wrap := true,
+      Align := Layout.Alignment.EndAt
+    )
+  );
+  Reading(
+    Ui, 'AT BED', Bed, N.Reading(
+      Size := 2, Accent := Over, Suffix := Some(Text(Ui, 'MG')), Detail := Some(
+        Text(
+          Ui, if Over then
+            'OVER THE 50 MG LINE'
+          else
+            'UNDER THE 50 MG LINE'
+          end if
+        )
+      )
+    )
+  );
+  Reading(
+    Ui,
+    'PEAK',
+    Peak,
+    N.Reading(Suffix := Some(Text(Ui, 'MG')), Detail := Some(Text(Ui, At)))
+  );
+  Reading(
+    Ui, 'CUPS', if Count in [1, 2, 3, 4] then
+      Demo.Number(cast Count as float64)
+    else
+      '5+'
+    end if, N.Reading(Size := 1, Detail := Some(Text(Ui, '95 MG EACH')))
+  );
+  Raw.EndBox(Ui);
+  Section(
+    Ui,
+    'Dot-matrix chart and event track',
+    'Drag a cup along the axis, click the chart to add one, double-click a cup to remove it.'
+  );
+  Box(Ui, Raw.BoxOptions(Width := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0)));
+  const Series: cpointer of N.Series := B.Space(Ui, 8);
+  for J: int64 := 0 to Count - 1 do
+    const Points: cpointer of float32 := B.Space(Ui, 97);
+    for K: int64 := 0 to 96 do
+      C.Store(C.Offset(Points, K), R.Layers[J].Values[K]);
+    end for;
+
+    C.Store(
+      C.Offset(Series, J),
+      N.Series(Values := Points, Accent := J = cast S.Cups.Selected as int64)
+    );
+  end for;
+  const Notes: cpointer of N.Note := B.Space(Ui, 3);
+  C.Store(Notes, N.Note(Kind := 1, Y := 50.0, Label := Some(Text(Ui, '50'))));
+  C.Store(
+    C.Offset(Notes, 1),
+    N.Note(
+      X := 23.0,
+      Label := Some(Text(Ui, 'BED 23:00')),
+      Detail := Some(Text(Ui, Bed + ' MG STILL IN YOU'))
+    )
+  );
+  C.Store(
+    C.Offset(Notes, 2),
+    N.Note(X := R.At, Label := Some(Text(Ui, 'PEAK ' + Peak + ' MG')), Detail := Some(Text(Ui, At)))
+  );
+  using const O: C.Block of N.ChartOptions := C.Allocate(1);
+  O.Store(
+    0, N.ChartOptions(
+      First := 6.0,
+      Last := 30.0,
+      Height := 240.0,
+      Hours := 1,
+      High := 260.0,
+      Suffix := Some(Text(Ui, 'MG')),
+      NoAxis := true,
+      Notes := Some(Notes),
+      Count := if Count > 0 then
+        3
+      else
+        1
+      end if
+    )
+  );
+  const Hit: N.Hit := N.Chart(
+    Ui,
+    Text(Ui, 'caffeine'),
+    Series,
+    cast Count as int32,
+    97,
+    O.Address()
+  );
+  if Hit.Clicked then
+    S.Cups := InstrumentsUpdate.Update(S.Cups, I.Event.Activated(Hit.Hovered, Hit.X, Hit.Value));
+  end if;
+
+  Track(Ui, var S.Cups);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Dot-matrix display', 'Text in a 5 by 7 dot font; a long line can scroll.');
+  using const D: C.Block of N.Display := C.Allocate(1);
+  D.Store(0, N.Display(Pitch := 3.0, Accent := Over));
+  N.Matrix(
+    Ui, Text(
+      Ui, if Over then
+        'OVER THE LINE AT BEDTIME'
+      else
+        'UNDER THE LINE AT BEDTIME'
+      end if
+    ), D.Address()
+  );
+end procedure;
+
+// Replay Action in both scenes.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action = '' then
+    return;
+  end if;
+
+  if Tick = 4 then
+    if Action = 'add' then
+      FramesUi.Content(Ui, 700.0, 420.0);
+    else
+      FramesUi.Content(Ui, 341.0, 618.0);
+    end if;
+  elsif (Tick = 7) and (Action = 'drag') then
+    FramesUi.Content(Ui, 600.0, 618.0);
+  elsif Tick in [6, 8] then
+    Mouse(Ui, 0, Tick = 6);
+  elsif (Action = 'remove') and (Tick in [9, 10]) then
+    Mouse(Ui, 0, Tick = 9);
+  end if;
+end procedure;
+
+// Verify that Action reached the application model.
+public procedure Verify(Action: string; Cups: I.Timeline);
+begin
+  if ((Action = 'add') and (Cups.Times.Length() <> 4))
+    or ((Action = 'remove') and (Cups.Times.Length() <> 2))
+    or ((Action = 'drag') and (Cups.Times[0] = 8.0))
+  then
+    panic('Missing instrument edit: ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

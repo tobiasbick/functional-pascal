@@ -1,0 +1,62 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchRegex;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Text.Regex as Regex;
+
+function Misses(Rounds: int64): int64;
+begin
+  const Pattern: Regex.Pattern := Regex.Compile('(a+)+b').Unwrap();
+  var Text: string := 'a';
+  for I: int64 := 1 to 10 do
+    Text := Text + Text;
+  end for;
+
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    if Regex.IsMatch(Pattern, Text) then
+      panic('Unexpected match without a final b');
+    end if;
+
+    Sum := Sum + Text.Length();
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Rounds: int64 := if '--quick' in Process.Arguments() then
+    2
+  else
+    96
+  end if;
+  if 'regex-miss' in Process.Arguments() then
+    Console.WriteLn($"checksum={Misses(Rounds)}");
+    return;
+  end if;
+
+  const Pattern: Regex.Pattern := Regex.Compile('([a-z]+)-([0-9]+)').Unwrap();
+  var Input: string := 'β alpha-123 ! skip- beta-4567 ';
+  for I: int64 := 1 to 5 do
+    Input := Input + Input;
+  end for;
+
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    const Hits: array of Regex.Match := Regex.FindAll(Pattern, Input, 128);
+    if Hits.Length() <> 64 then
+      panic('Unexpected match count');
+    end if;
+
+    for Hit: Regex.Match in Hits do
+      Sum := Sum + Hit.Whole.Start + Hit.Groups[2].Unwrap().Count;
+    end for;
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

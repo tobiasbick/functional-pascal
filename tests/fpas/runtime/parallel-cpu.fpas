@@ -1,0 +1,33 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+program ParallelCpu;
+
+function Values(Seed: int64): array of int64;
+begin
+  var Items: array of int64 := [];
+  for Index: int64 := 0 to 31 do
+    Items := Items + [Seed + Index];
+  end for;
+
+  return Items;
+end function;
+
+begin
+  parallel cpu 100%
+    const Combined: int64 := Left[31] + Right[31];
+    const Left: array of int64 := Values(1);
+    const Right: array of int64 := Values(2);
+  end parallel;
+
+  parallel cpu 1%
+    const Serial: array of int64 := Values(Combined);
+    const Check: int64 := Serial[31] + Left[0] + Right[0];
+  end parallel;
+
+  if Check <> 99 then
+    panic('CPU graph returned incorrect results');
+  end if;
+end;
+
+end program;
+

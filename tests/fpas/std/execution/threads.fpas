@@ -1,0 +1,158 @@
+// [Documentation](../../../../docs/pascal/std/execution/threads.md#verification)
+
+program ThreadsContract;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+type Fault = error
+  Failed;
+end error;
+
+type Action = enum
+  Receive;
+  Close;
+  Cancel;
+end enum;
+
+// Keep a packet in the ring while the sender waits to publish its next snapshot.
+procedure CheckWaiting(Within: Threads.Scope; Finish: Action);
+begin
+  const Box: Mailboxes.Mailbox of array of int64 := Mailboxes.Open(1);
+  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Sender: Threads.Handle of (Mailboxes.Admission, Fault) := Threads.Start(
+    Within, function(): result of (Mailboxes.Admission, Fault) begin
+      var Packet: array of int64 := [1];
+      discard Mailboxes.Send(Box, Packet);
+      Packet[0] := 2;
+      discard Mailboxes.Send(Started, true);
+      return Ok(Mailboxes.Send(Box, Packet));
+    end function, Threads.Options()
+  );
+  if Mailboxes.Receive(Started, 2000) <> Mailboxes.Delivery.Received(true) then
+    panic('sender did not start');
+  end if;
+
+  case Finish of
+    when Action.Receive:
+      if (Mailboxes.Receive(Box, 2000) <> Mailboxes.Delivery.Received([1]))
+        or (Threads.Join(Sender) <> Some(Ok(Mailboxes.Admission.Accepted)))
+        or (Mailboxes.Receive(Box, 2000) <> Mailboxes.Delivery.Received([2]))
+      then
+        panic('lost a waiting send');
+      end if;
+    when Action.Close:
+      Mailboxes.Close(Box);
+      if (Threads.Join(Sender) <> Some(Ok(Mailboxes.Admission.Closed)))
+        or (Mailboxes.Receive(Box, 0) <> Mailboxes.Delivery.Received([1]))
+      then
+        panic('close did not wake the sender');
+      end if;
+    when Action.Cancel:
+      Threads.Cancel(Sender);
+      if (Threads.Join(Sender) <> None)
+        or (Mailboxes.Receive(Box, 0) <> Mailboxes.Delivery.Received([1]))
+        or not (Mailboxes.Receive(Box, 0) is Mailboxes.Delivery.TimedOut)
+      then
+        panic('cancelled packet was delivered');
+      end if;
+  end case;
+end procedure;
+
+// Exercise immediate delivery on a worker, including ring wraparound and closed replies.
+procedure CheckRing();
+begin
+  const Box: Mailboxes.Mailbox of array of int64 := Mailboxes.Open(2);
+  var Data: array of int64 := [1, 2];
+  if not (Mailboxes.Receive(Box, 0) is Mailboxes.Delivery.TimedOut)
+    or (Mailboxes.Offer(Box, Data) <> Mailboxes.Admission.Accepted)
+  then
+    panic('expected empty ring');
+  end if;
+
+  Data[0] := 3;
+  if (Mailboxes.Send(Box, Data) <> Mailboxes.Admission.Accepted)
+    or (Mailboxes.Offer(Box, Data) <> Mailboxes.Admission.Full)
+    or (Mailboxes.Receive(Box, 0) <> Mailboxes.Delivery.Received([1, 2]))
+  then
+    panic('mailbox snapshot changed');
+  end if;
+
+  Data[1] := 4;
+  if Mailboxes.Offer(Box, Data) <> Mailboxes.Admission.Accepted then
+    panic('freed slot unavailable');
+  end if;
+
+  Mailboxes.Close(Box);
+  if (Mailboxes.Send(Box, Data) <> Mailboxes.Admission.Closed)
+    or (Mailboxes.Offer(Box, Data) <> Mailboxes.Admission.Closed)
+    or (Mailboxes.Receive(Box, 1000) <> Mailboxes.Delivery.Received([3, 2]))
+    or (Mailboxes.Receive(Box, 0) <> Mailboxes.Delivery.Received([3, 4]))
+    or not (Mailboxes.Receive(Box, 0) is Mailboxes.Delivery.Closed)
+  then
+    panic('closed ring lost a packet');
+  end if;
+end procedure;
+
+function Exercise(Within: Threads.Scope): result of (int64, Fault);
+begin
+  CheckWaiting(Within, Action.Receive);
+  CheckWaiting(Within, Action.Close);
+  CheckWaiting(Within, Action.Cancel);
+
+  const Worker: Threads.Handle of (int64, Fault) := Threads.Start(
+    Within,
+    function(): result of (int64, Fault) begin
+      CheckRing();
+      return Ok(42);
+    end function,
+    Threads.Options(Name := 'compute')
+  );
+  Console.Write('name=' + Threads.Name(Worker) + ';');
+  const Value: int64 := case Threads.Join(Worker) of
+    when Some(Ok(const Answer: int64)): Answer;
+    when Some(Error(_)): -1;
+    when None: -1;
+  end case;
+  Console.Write('join=' + Format.Int64(Value, Format.Radix.Decimal) + ';');
+
+  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Sleeper: Threads.Handle of (boolean, Fault) := Threads.Start(
+    Within,
+    function(): result of (boolean, Fault) begin
+      discard Mailboxes.Send(Started, true);
+      discard Timers.Sleep(Time.FromMilliseconds(5000));
+      return Ok(true);
+    end function,
+    Threads.Options(Name := 'sleeper')
+  );
+  discard Mailboxes.Receive(Started, 2000);
+  Threads.Cancel(Sleeper);
+  Console.Write(
+    'cancel=' + (if Threads.Join(Sleeper) = None then
+      'none'
+    else
+      'some'
+    end if) + ';'
+  );
+  Console.Write(
+    'poll=' + (if Threads.Poll(Sleeper) is Threads.Status.Cancelled then
+      'cancelled'
+    else
+      'other'
+    end if) + ';'
+  );
+  return Ok(0);
+end function;
+
+begin
+  discard Threads.Run(Exercise, 2);
+  Console.Write('done');
+end;
+
+end program;
+

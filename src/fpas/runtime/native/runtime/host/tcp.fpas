@@ -1,0 +1,314 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-tcp.md#host-operations)
+
+unit Native.Runtime.Host.Tcp;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Events as Events;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Network.Abi as Abi;
+uses Native.Runtime.Host.Network.Addresses as Addresses;
+uses Native.Runtime.Host.Network.Sockets as Os;
+uses Native.Runtime.Host.Network.Wait as Wait;
+uses Native.Runtime.Host.Tcp.Platform as Tcp;
+uses Native.Runtime.Host.Waiting as Time;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the descriptor in State. Decode the transferred marker before narrowing on POSIX.
+@Rt.Routine
+public function DescriptorOf(State: Mem.Address): Abi.Descriptor;
+begin
+  const Value: uint64 := Mem.LoadU64(State, cast 0 as uint64);
+  if Value = cast $ffffffffffffffff as uint64 then
+    return Abi.Invalid();
+  end if;
+
+  return cast Value as Abi.Descriptor;
+end function;
+
+@Rt.Routine
+function Own(File: Abi.Descriptor; Reply: Mem.Address): Mem.Address;
+begin
+  const State: Mem.Address := Wait.CreateState(File);
+  if State = Mem.NullAddress then
+    Os.Close(File);
+    Faults.Local(Reply, cast 2 as uint64);
+    return State;
+  end if;
+
+  return State;
+end function;
+
+@Rt.Routine
+function Connect(
+  File: Abi.Descriptor;
+  Name: Mem.Address;
+  Size: uint32;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  const Event: Mem.Address := Mem.Stack(32);
+  Wait.Prepare(Event, Abi.Connected(), Mem.NullAddress);
+  if not Wait.Arm(File, Event, Reply) then
+    return false;
+  end if;
+  const Status: int32 := Tcp.Connect(File, Name, Size);
+  var Success: boolean := Status = cast 0 as int32;
+  if not Success then
+    const Code: uint64 := Os.Last();
+    if Os.Pending(Code) or Os.Interrupted(Code) then
+      Success := Wait.Await(
+        File,
+        Event,
+        Started,
+        Timeout,
+        Reply
+      ) and Tcp.ConnectStatus(File, Reply);
+    else
+      Os.Fault(Reply, Code);
+    end if;
+  end if;
+
+  Wait.Disarm(File, Event);
+  return Success;
+end function;
+
+// Open a listener if Listening, or connect to Request's endpoint within its timeout from Started.
+// Return the owned descriptor or report the failure in Reply and return an invalid descriptor.
+@Rt.Routine
+public function Open(
+  Request: Mem.Address;
+  Listening: boolean;
+  Started: uint64;
+  Reply: Mem.Address
+): Abi.Descriptor;
+begin
+  if not Os.Start(Reply, Events.Teardown()) then
+    return Abi.Invalid();
+  end if;
+  const Port: uint64 := Mem.LoadU64(Request, Layout.HostReqValue);
+  if not Listening and Port = cast 0 as uint64 then
+    Faults.Local(Reply, cast 9 as uint64);
+    return Abi.Invalid();
+  end if;
+  const Name: Mem.Address := Mem.Stack(32);
+  const Size: uint32 := Addresses.Parse(
+    Addressing.At(Request, Layout.HostReqText),
+    Port,
+    Name,
+    Reply
+  );
+  if Size = cast 0 as uint32 then
+    return Abi.Invalid();
+  end if;
+  const File: Abi.Descriptor := Os.Open(Name, cast 1 as int32, cast 6 as int32, Reply);
+  if File = Abi.Invalid() then
+    return Abi.Invalid();
+  end if;
+  const Success: boolean := if Listening then
+    Tcp.Listen(File, Name, Size, Reply)
+  else
+    Connect(File, Name, Size, Started, Mem.LoadU64(Request, Layout.HostReqTimeout), Reply)
+  end if;
+  if not Success then
+    Os.Close(File);
+    return Abi.Invalid();
+  end if;
+
+  return File;
+end function;
+
+@Rt.Routine
+function Accept(File: Abi.Descriptor; Timeout: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  const Started: uint64 := Time.Start(Timeout, Reply);
+  if Faults.Failed(Reply) then
+    return Mem.NullAddress;
+  end if;
+  const Event: Mem.Address := Mem.Stack(32);
+  const Status: Mem.Address := Mem.Stack(8);
+  Wait.Prepare(Event, Abi.Incoming(), Mem.NullAddress);
+  var Peer: Abi.Descriptor := Abi.Invalid();
+  while not Time.Stopping(Reply) do
+    Peer := Tcp.Accept(File, Status);
+    if Peer <> Abi.Invalid() or not Wait.Retry(
+      File, Event, Started, Timeout, Mem.LoadU64(Status, cast 0 as uint64), Reply
+    )
+    then
+      break;
+    end if;
+  end while;
+
+  Wait.Disarm(File, Event);
+  return if Peer = Abi.Invalid() then
+    Mem.NullAddress
+  else
+    Own(Peer, Reply)
+  end if;
+end function;
+
+// Read into Data if Reading, or write from it. Transfer up to Count bytes on File.
+// Share readiness through Shared when present. Keep the original Timeout from Started.
+// Return the byte count, or zero with a failure in Reply.
+@Rt.Routine
+public function TransferUntil(
+  Shared: Mem.Address;
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Started: uint64;
+  Timeout: uint64;
+  Reading: boolean;
+  Reply: Mem.Address
+): uint64;
+begin
+  const Event: Mem.Address := Mem.Stack(32);
+  const Interest: uint64 := if Reading then
+    Abi.Readable()
+  else
+    Abi.Writable()
+  end if;
+  Wait.Prepare(Event, Interest, Shared);
+  var Done: int64 := -1;
+  while not Time.Stopping(Reply) do
+    Done := Tcp.Transfer(File, Data, Count, Reading);
+    if Done >= 0 or not Wait.Retry(File, Event, Started, Timeout, Os.Last(), Reply) then
+      break;
+    end if;
+  end while;
+
+  Wait.Disarm(File, Event);
+  return if Done < 0 then
+    cast 0 as uint64
+  else
+    cast Done as uint64
+  end if;
+end function;
+
+@Rt.Routine
+function Transfer(
+  Shared: Mem.Address;
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Timeout: uint64;
+  Reading: boolean;
+  Reply: Mem.Address
+): uint64;
+begin
+  const Started: uint64 := Time.Start(Timeout, Reply);
+  if Faults.Failed(Reply) then
+    return cast 0 as uint64;
+  end if;
+
+  return TransferUntil(Shared, File, Data, Count, Started, Timeout, Reading, Reply);
+end function;
+
+@Rt.Routine
+procedure Read(
+  Shared: Mem.Address;
+  File: Abi.Descriptor;
+  Count: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Buffer: Mem.Address
+);
+begin
+  if Count = cast 0 as uint64 or Count > Layout.HostByteChunk then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Data: Mem.Address := Mem.Allocate(Count);
+  if Data = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Received: uint64 := Transfer(Shared, File, Data, Count, Timeout, true, Reply);
+  if Faults.Failed(Reply) then
+    Mem.Free(Data);
+    return;
+  end if;
+
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Data);
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Received);
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Data);
+end procedure;
+
+// Execute Request on the dispatcher. The calling task owns Reply and Buffer.
+// Unused occupies the worker cancellation slot in the common host signature.
+@Rt.Routine
+public procedure Run(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Unused: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  if Operation = Layout.HostOpTcpListen or Operation = Layout.HostOpTcpConnect then
+    const Started: uint64 := Time.Start(Mem.LoadU64(Request, Layout.HostReqTimeout), Reply);
+    if not Faults.Failed(Reply) then
+      const File: Abi.Descriptor := Open(
+        Request,
+        Operation = Layout.HostOpTcpListen,
+        Started,
+        Reply
+      );
+      if File <> Abi.Invalid() then
+        Mem.StoreAddress(Reply, Layout.HostReplyPayload, Own(File, Reply));
+      end if;
+    end if;
+
+    return;
+  end if;
+
+  const State: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  const File: Abi.Descriptor := DescriptorOf(State);
+  const Timeout: uint64 := Mem.LoadU64(Request, Layout.HostReqTimeout);
+  if Operation = Layout.HostOpTcpReleaseListener or Operation = Layout.HostOpTcpReleaseStream then
+    if File <> Abi.Invalid() then
+      Os.Close(File);
+    end if;
+
+    Mem.Free(State);
+  elsif File = Abi.Invalid() then
+    Faults.Local(Reply, cast 7 as uint64);
+  elsif Operation = Layout.HostOpTcpAccept then
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Accept(File, Timeout, Reply));
+  elsif Operation = Layout.HostOpTcpRead then
+    Read(State, File, Mem.LoadU64(Request, Layout.HostReqCount), Timeout, Reply, Buffer);
+  elsif Operation = Layout.HostOpTcpWrite then
+    if Mem.LoadU64(State, cast 8 as uint64) <> cast 0 as uint64 then
+      Faults.Local(Reply, cast 7 as uint64);
+      return;
+    end if;
+    const Count: uint64 := Mem.LoadU64(Request, Layout.HostReqBody + Layout.HostSpanLength);
+    if Count <> cast 0 as uint64 then
+      const Data: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqBody);
+      Mem.StoreU64(
+        Reply,
+        Layout.HostReplyPayload,
+        Transfer(State, File, Data, Count, Timeout, false, Reply)
+      );
+    end if;
+  elsif Operation = Layout.HostOpTcpShutdown then
+    if Mem.LoadU64(
+      State,
+      cast 8 as uint64
+    ) <> cast 0 as uint64 or Tcp.ShutdownWrite(File, Reply)
+    then
+      Mem.StoreU64(State, cast 8 as uint64, cast 1 as uint64);
+      Mem.StoreU8(Reply, Layout.HostReplyPayload, cast 1 as uint8);
+    end if;
+  elsif Operation = Layout.HostOpTcpPort then
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Os.BoundPort(File, Reply));
+  else
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);
+  end if;
+end procedure;
+
+end unit;
+

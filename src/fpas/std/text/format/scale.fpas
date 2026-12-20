@@ -1,0 +1,282 @@
+// [Documentation](../../../../../docs/pascal/std/text/format.md#real-numbers)
+
+unit Std.Text.Format.Scale;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format.Integers as Integers;
+uses Std.Text.Format.Real as Real;
+
+library Math
+  windows 'ucrtbase.dll';
+  linux 'libm.so.6';
+end library;
+
+#if target.os = 'windows'
+function CopySign(Value: float64; Sign: float64): float64 external Math name '_copysign';
+#else
+function CopySign(Value: float64; Sign: float64): float64 external Math name 'copysign';
+#endif
+// Inspect the sign of a value already known to be zero.
+function Zero(Value: float64): Real.Number;
+begin
+  return Real.Number(Digits := '0', Scale := 0, Negative := CopySign(1.0, Value) < 0.0);
+end function;
+
+const LimbBase: uint64 := 1000000000;
+
+function Limbs(Value: uint128): array of uint64;
+begin
+  var Rest: uint128 := Value;
+  var Parts: array of uint64 := [];
+  const Base: uint128 := cast LimbBase as uint128;
+  repeat
+    Parts := Parts + [cast (Rest mod Base) as uint64];
+    Rest := Rest div Base;
+  until Rest = 0;
+
+  return Parts;
+end function;
+
+// Multiply coefficients in little-endian base 10^9. Write each output limb once.
+function Multiply(Left: array of uint64; Right: array of uint64): array of uint64;
+begin
+  const LeftLast: int64 := Left.Length() - 1;
+  const RightLast: int64 := Right.Length() - 1;
+  var Output: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  ArrayList.Reserve(var Output, Left.Length() + Right.Length());
+  var Carry: uint64 := 0;
+  for Position: int64 := 0 to LeftLast + RightLast do
+    const First: int64 := if Position > RightLast then
+      Position - RightLast
+    else
+      0
+    end if;
+    const Last: int64 := if Position < LeftLast then
+      Position
+    else
+      LeftLast
+    end if;
+    var Sum: uint64 := Carry;
+    Carry := 0;
+    for Index: int64 := First to Last do
+      Sum := Sum + Left[Index] * Right[Position - Index];
+      // One product is below 10^18. Transfer carry before the next addition can overflow.
+      if Sum >= 10000000000000000000 then
+        Carry := Carry + Sum div LimbBase;
+        Sum := Sum mod LimbBase;
+      end if;
+    end for;
+
+    ArrayList.Append(var Output, Sum mod LimbBase);
+    Carry := Carry + Sum div LimbBase;
+  end for;
+
+  if Carry <> 0 then
+    ArrayList.Append(var Output, Carry);
+  end if;
+
+  return ArrayList.Finish(Output);
+end function;
+
+// Form the exact decimal coefficient of Significand times 2^Exponent.
+function BinaryDigits(Significand: uint128; Exponent: int64): string;
+begin
+  if Exponent = 0 then
+    return Integers.Unsigned128(Significand, 10);
+  end if;
+
+  // A negative binary exponent uses 5^n times 10^-n.
+  var Factor: array of uint64 := if Exponent < 0 then
+    [5]
+  else
+    [2]
+  end if;
+  var Values: array of uint64 := Limbs(Significand);
+  var Pending: int64 := if Exponent < 0 then
+    -Exponent
+  else
+    Exponent
+  end if;
+  while Pending > 0 do
+    if Pending mod 2 = 1 then
+      Values := Multiply(Values, Factor);
+    end if;
+
+    Pending := Pending div 2;
+    if Pending > 0 then
+      Factor := Multiply(Factor, Factor);
+    end if;
+  end while;
+
+  var Text: Builder.Buffer := Builder.Empty();
+  const Last: int64 := Values.Length() - 1;
+  Builder.Append(var Text, Integers.Unsigned64(Values[Last], 10));
+  for Index: int64 := Last - 1 downto 0 do
+    const Digits: string := Integers.Unsigned64(Values[Index], 10);
+    Builder.Append(var Text, Real.Zeros(9 - Digits.Length()) + Digits);
+  end for;
+
+  return Builder.Finish(Text);
+end function;
+
+// The unsigned significand at the source format's precision and its binary scale.
+public type BinaryNumber = record
+  // The integer significand before decimal conversion.
+  public Significand: uint128;
+  // The power of two that scales the significand.
+  public Exponent: int64;
+  // True if the source value has a negative sign, including negative zero.
+  public Negative: boolean;
+  // True if the nearest smaller magnitude is half as far away as the next larger one.
+  public NarrowLower: boolean;
+end record;
+
+// Recover the exact significand of Value at Precision and MinimumExponent.
+// Every smaller binary format can widen to float128 without rounding.
+public function Binary(Value: float128; Precision: int64; MinimumExponent: int64): BinaryNumber;
+begin
+  if Value = 0.0 then
+    return BinaryNumber(
+      Significand := 0, Exponent := 0, Negative := Zero(cast Value as float64).Negative,
+      NarrowLower := false
+    );
+  end if;
+
+  const Negative: boolean := Value < 0.0;
+  var Magnitude: float128 := if Negative then
+    -Value
+  else
+    Value
+  end if;
+  const Block: float128 := 18446744073709551616.0;
+  const Small: float128 := 1.0 / Block;
+  var Exponent: int64 := 0;
+  while Magnitude >= Block do
+    Magnitude := Magnitude / Block;
+    Exponent := Exponent + 64;
+  end while;
+
+  while Magnitude < Small do
+    Magnitude := Magnitude * Block;
+    Exponent := Exponent - 64;
+  end while;
+
+  while Magnitude >= 2.0 do
+    Magnitude := Magnitude / 2.0;
+    Exponent := Exponent + 1;
+  end while;
+
+  while Magnitude < 1.0 do
+    Magnitude := Magnitude * 2.0;
+    Exponent := Exponent - 1;
+  end while;
+
+  // The spacing stays constant below the minimum normal exponent.
+  const Normal: int64 := if Exponent < MinimumExponent then
+    MinimumExponent
+  else
+    Exponent
+  end if;
+  const Drop: uint128 := cast (113 - Precision + Normal - Exponent) as uint128;
+  const Wide: uint128 := cast (Magnitude * 5192296858534827628530496329220096.0) as uint128;
+  return BinaryNumber(
+    Significand := Wide shr Drop,
+    Exponent := Normal - Precision + 1,
+    Negative := Negative,
+    NarrowLower := Exponent > MinimumExponent and Magnitude = 1.0
+  );
+end function;
+
+function Exact(Significand: uint128; Exponent: int64; Negative: boolean): Real.Number;
+begin
+  if Significand = 0 then
+    return Real.Number(Digits := '0', Scale := 0, Negative := Negative);
+  end if;
+
+  var Magnitude: uint128 := Significand;
+  var Scale: int64 := Exponent;
+  while (Magnitude and 1) = 0 do
+    Magnitude := Magnitude shr 1;
+    Scale := Scale + 1;
+  end while;
+
+  return Real.Number(
+    Digits := BinaryDigits(Magnitude, Scale),
+    Scale := if Scale < 0 then
+      Scale
+    else
+      0
+    end if,
+    Negative := Negative
+  );
+end function;
+
+// Return the exact decimal representation of Value.
+public function BinaryExact(Value: BinaryNumber): Real.Number;
+begin
+  return Exact(Value.Significand, Value.Exponent, Value.Negative);
+end function;
+
+// Return the shortest round-trip decimal rendering at the given digit budget.
+public function BinaryRoundTrip(Value: BinaryNumber; Digits: int64): string;
+begin
+  const Number: Real.Number := BinaryExact(Value);
+  if Value.Significand = 0 then
+    return Real.RoundTrip(Number, Digits);
+  end if;
+
+  const Twice: uint128 := Value.Significand shl 1;
+  const Upper: Real.Number := Exact(Twice + 1, Value.Exponent - 1, false);
+  const Lower: Real.Number := if Value.NarrowLower then
+    Exact((Twice shl 1) - 1, Value.Exponent - 2, false)
+  else
+    Exact(Twice - 1, Value.Exponent - 1, false)
+  end if;
+  return Real.Shortest(Number, Lower, Upper, (Value.Significand and 1) = 0, Digits);
+end function;
+
+// Return the exact coefficient and scale of decimal Value using decimal arithmetic.
+public function Decimal(Value: decimal): Real.Number;
+begin
+  if Value = 0.0 then
+    return Zero(cast Value as float64);
+  end if;
+
+  const Negative: boolean := Value < 0.0;
+  var Magnitude: decimal := if Negative then
+    -Value
+  else
+    Value
+  end if;
+  var Scale: int64 := 0;
+  while Magnitude >= 1.0e32 do
+    Magnitude := Magnitude / 1.0e32;
+    Scale := Scale + 32;
+  end while;
+
+  while Magnitude < 1.0e-32 do
+    Magnitude := Magnitude * 1.0e32;
+    Scale := Scale - 32;
+  end while;
+
+  while Magnitude >= 10.0 do
+    Magnitude := Magnitude / 10.0;
+    Scale := Scale + 1;
+  end while;
+
+  while Magnitude < 1.0 do
+    Magnitude := Magnitude * 10.0;
+    Scale := Scale - 1;
+  end while;
+
+  const Coefficient: uint128 := cast (Magnitude * 1.0e33) as uint128;
+  return Real.Number(
+    Digits := Integers.Unsigned128(Coefficient, 10),
+    Scale := Scale - 33,
+    Negative := Negative
+  );
+end function;
+
+end unit;
+

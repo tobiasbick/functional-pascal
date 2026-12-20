@@ -1,0 +1,130 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Target;
+
+uses Std.Process as Process;
+uses Std.Text.Utf8 as Utf8;
+
+// Canonical CPU name of the native compiler target.
+public const Architecture: string := 'x86_64';
+
+// C library candidate tag for Windows.
+public const OsWindows: int64 := 1;
+// C library candidate tag for Linux.
+public const OsLinux: int64 := 2;
+// C library candidate tag for macOS.
+public const OsMacos: int64 := 3;
+
+// Maximum stack allocation byte count accepted by Runtime.Memory.Stack.
+public const RuntimeStackLimit: int64 := 16384;
+
+// C library candidate tag for the native target.
+#if target.os = 'windows'
+public const LibraryOs: uint64 := cast OsWindows as uint64;
+#elsif target.os = 'linux'
+public const LibraryOs: uint64 := cast OsLinux as uint64;
+#else
+public const LibraryOs: uint64 := cast 0 as uint64;
+#endif
+// Match an SDK math import by library, target file, symbol, and C ABI.
+// Types lists the value parameter types followed by the return type.
+public function WorkerMathImport(
+  LibraryName: array of uint8;
+  FileName: array of uint8;
+  Symbol: array of uint8;
+  Types: array of string
+): boolean;
+begin
+  const Windows: boolean := LibraryOs = cast OsWindows as uint64;
+  const ExpectedFile: string := if Windows then
+    'ucrtbase.dll'
+  else
+    'libm.so.6'
+  end if;
+  if FileName <> ExpectedFile.ToUtf8Bytes() then
+    return false;
+  end if;
+  const CopySignName: string := if Windows then
+    '_copysign'
+  else
+    'copysign'
+  end if;
+  if LibraryName = 'Std.Text.Format.Scale.Math'.ToUtf8Bytes() then
+    return (Symbol = CopySignName.ToUtf8Bytes()) and (Types = ['float64', 'float64', 'float64']);
+  end if;
+
+  if LibraryName <> 'Std.Math.PlatformMath'.ToUtf8Bytes() then
+    return false;
+  end if;
+
+  case Utf8.Decode(Symbol) of
+    when Ok(const Name: string):
+      if Name = 'ilogb' then
+        return Types = ['float64', 'int32'];
+      end if;
+
+      if Name = (if Windows then
+        '_scalb'
+      else
+        'ldexp'
+      end if)
+      then
+        return Types = ['float64', 'int32', 'float64'];
+      end if;
+
+      if Name = 'fma' then
+        return Types = ['float64', 'float64', 'float64', 'float64'];
+      end if;
+
+      if (Name = CopySignName) or (Name in [
+        'atan2',
+        'fmod',
+        'hypot',
+        'nextafter',
+        'pow',
+        'remainder'
+      ])
+      then
+        return Types = ['float64', 'float64', 'float64'];
+      end if;
+
+      return (Types = ['float64', 'float64']) and (Name in [
+        'acos', 'acosh', 'asin', 'asinh', 'atan', 'atanh', 'cbrt', 'ceil', 'cos', 'cosh',
+        'erf', 'erfc', 'exp', 'exp2', 'expm1', 'floor', 'log', 'log10', 'log1p', 'log2',
+        'round', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'tgamma', 'trunc'
+      ]);
+    when Error(_):
+      return false;
+  end case;
+end function;
+
+// Return the operating system of the native compiler target.
+public function OperatingSystem(): string;
+begin
+  return Process.Platform();
+end function;
+
+// Return the executable filename suffix for the running operating system.
+public function ExecutableSuffix(): string;
+begin
+  return if OperatingSystem() = 'windows' then
+    '.exe'
+  else
+    ''
+  end if;
+end function;
+
+// Append the host executable filename suffix to Base.
+public function ExecutableName(Base: string): string;
+begin
+  return Base + ExecutableSuffix();
+end function;
+
+// Return the target of this native FPAS compiler.
+public function HostTarget(): string;
+begin
+  return OperatingSystem() + '-' + Architecture;
+end function;
+
+end unit;
+

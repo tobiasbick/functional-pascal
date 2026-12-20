@@ -1,0 +1,39 @@
+// [Documentation](../../README.md#process)
+
+program Greet;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const App: Cli.Application := Cli.Application(
+    Root := Cli.Command(
+      Name := 'greet',
+      Arguments := [Cli.ArgumentSpec(Name := 'NAME')],
+      Examples := ['greet Ada']
+    )
+  );
+
+  case Cli.Parse(App, Process.Arguments()) of
+    when Ok(Cli.Outcome.Parsed(const Call: Cli.Invocation)):
+      Console.WriteLn('Hello, ' + Call.Arguments[0]);
+    when Ok(Cli.Outcome.Help(const Help: string)):
+      Console.Write(Help);
+    when Ok(Cli.Outcome.Version(const Version: string)):
+      Console.WriteLn(Version);
+    when Error(Cli.ParseError.Invalid(const Path: string, const Message: string)):
+      Console.WriteErrorLn(Message + '. See ' + Path + ' --help.');
+      Process.SetExitCode(2);
+  end case;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

@@ -1,0 +1,40 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.Lexical;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('program App.while;', 'while')
+@Test.InlineData('program App; uses Std.while as Math;', 'while')
+@Test.InlineData('program App; uses Std.Math as while;', 'while')
+procedure RejectsReservedNamesInHeadings(Heading: string; Keyword: string);
+begin
+  Harness.RejectSource(
+    Heading + #10'begin null; end; end program;',
+    ['Reserved keyword cannot be used as an identifier: ' + Keyword]
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnexpectedCharacter();
+begin
+  Harness.RejectStatements('discard !;', ['Unexpected character']);
+end procedure;
+
+@Test.Fact
+procedure RejectsResultAsIdentifier();
+begin
+  Harness.RejectStatements('const result: int64 := 1;', ['Reserved keyword']);
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelAsIdentifier();
+begin
+  Harness.RejectStatements('const parallel: int64 := 1;', ['Reserved keyword']);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,79 @@
+// [Documentation](../../docs/behavior.md#run-strict-diagnostics)
+
+unit Tests.Diagnostics.Alert;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Ui.Gui.Feedback as Feedback;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Views;
+
+type View = Views.View of boolean;
+
+type Shot = Gui.Snapshot of boolean;
+
+function Forward(Value: boolean): boolean;
+begin
+  return Value;
+end function;
+
+function Draw(var D: Gui.Driver; Tree: View; Events: array of Gui.Input): Shot;
+begin
+  const Next: Shot := Gui.Step(var D, Tree, Events, 0.016);
+  Assert.Equal(None, Next.Failure);
+  return Next;
+end function;
+
+function Check(var D: Gui.Driver; Remove: boolean): boolean;
+begin
+  const Content: View := View.Alert('notice', 'Mapped', Feedback.AlertStyle(), Some(true));
+  const Tree: View := Mapping.MapView(Content, Forward, 'panel');
+  discard Draw(var D, Tree, []);
+  discard Draw(var D, Tree, [Gui.Input.Focus('panel/notice', 0)]);
+  const Close: Shot := Draw(
+    var D,
+    Tree,
+    [Gui.Input.Keyboard(2, true, 0), Gui.Input.Keyboard(2, false, 0)]
+  );
+  Assert.Equal([true], Close.Messages);
+  if Remove then
+    discard Draw(var D, View.Empty, []);
+    const Again: Shot := Draw(var D, Tree, []);
+    Assert.IsTrue(Gui.Find(Again, 'panel/notice') is Ok(_));
+    Assert.Empty(Again.Messages);
+  else
+    for I: int64 := 1 to 3 do
+      const Hidden: Shot := Draw(var D, Tree, []);
+      Assert.Empty(Hidden.Controls);
+      Assert.Empty(Hidden.Messages);
+    end for;
+  end if;
+
+  return true;
+end function;
+
+function Retain(var D: Gui.Driver): boolean;
+begin
+  return Check(var D, false);
+end function;
+
+function Reinsert(var D: Gui.Driver): boolean;
+begin
+  return Check(var D, true);
+end function;
+
+@Test.Fact
+procedure MappedAlertDismissesOnlyOnce();
+begin
+  Assert.IsTrue(Gui.Run(480.0, 320.0, Retain));
+end procedure;
+
+@Test.Fact
+procedure ReinsertedAlertAppears();
+begin
+  Assert.IsTrue(Gui.Run(480.0, 320.0, Reinsert));
+end procedure;
+
+end unit;
+

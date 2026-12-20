@@ -1,0 +1,114 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Scanner.LineIndex;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+
+var Indexed: dict of string to array of int64 := [:];
+var ActivePath: string := '';
+var Starts: array of int64 := [];
+var ActiveLine: int64 := 0;
+var FirstByte: int64 := 0;
+var PastByte: int64 := 0;
+
+// Clear the line index before analyzing a new set of source files.
+public procedure Reset();
+begin
+  Indexed := [:];
+  ActivePath := '';
+  Starts := [];
+  ActiveLine := 0;
+end procedure;
+
+procedure SelectSource(Path: string; Text: array of uint8);
+begin
+  if Path in Indexed then
+    Starts := Indexed[Path];
+  else
+    var Lines: ArrayList.Buffer of int64 := ArrayList.Empty();
+    ArrayList.Append(var Lines, 0);
+    var PreviousCr: boolean := false;
+    for Offset: int64 := 0 to Text.Length() - 1 do
+      const Byte: uint8 := Text[Offset];
+      if (Byte = 13) or ((Byte = 10) and not PreviousCr) then
+        ArrayList.Append(var Lines, Offset + 1);
+      end if;
+
+      PreviousCr := Byte = 13;
+    end for;
+    const Built: array of int64 := ArrayList.Finish(Lines);
+    Indexed[Path] := Built;
+    Starts := Built;
+  end if;
+
+  ActivePath := Path;
+  ActiveLine := 0;
+end procedure;
+
+// Return the one-based line at At in Text from Path. Return zero for generated code.
+public function LineAt(Path: string; Text: array of uint8; At: int64): int64;
+begin
+  if (Path = '') or (Text.Length() = 0) or (At < 0) then
+    return 0;
+  end if;
+
+  if Path <> ActivePath then
+    SelectSource(Path, Text);
+  end if;
+
+  if (ActiveLine > 0) and (At >= FirstByte) and (At < PastByte) then
+    return ActiveLine;
+  end if;
+
+  var First: int64 := 0;
+  var Past: int64 := Starts.Length();
+  while First < Past do
+    const Middle: int64 := First + (Past - First) div 2;
+    if Starts[Middle] <= At then
+      First := Middle + 1;
+    else
+      Past := Middle;
+    end if;
+  end while;
+
+  ActiveLine := First;
+  FirstByte := Starts[First - 1];
+  PastByte := if First < Starts.Length() then
+    Starts[First]
+  else
+    Text.Length() + 1
+  end if;
+  return First;
+end function;
+
+// Return the source location at At with a one-based line and UTF-8 byte column.
+public function PositionAt(Path: string; Text: array of uint8; At: int64): Diagnostics.Location;
+begin
+  if Path = '' then
+    return Diagnostics.Locate(Path, Text, At);
+  end if;
+
+  if (At <= 0) or (Text.Length() = 0) then
+    return Diagnostics.Location(FilePath := Path, Line := 1, Column := 1);
+  end if;
+
+  const Offset: int64 := if At > Text.Length() then
+    Text.Length()
+  else
+    At
+  end if;
+  const Line: int64 := LineAt(Path, Text, Offset);
+  const AfterCrLf: boolean := (Offset > FirstByte) and (FirstByte > 0)
+    and (Text[FirstByte] = 10) and (Text[FirstByte - 1] = 13);
+  const Column: int64 := Offset - FirstByte + (if AfterCrLf then
+    0
+  else
+    1
+  end if);
+  return Diagnostics.Location(FilePath := Path, Line := Line, Column := Column);
+end function;
+
+end unit;
+

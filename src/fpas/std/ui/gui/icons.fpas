@@ -1,0 +1,264 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/navigation.md)
+
+unit Std.Ui.Gui.Icons;
+
+// Move an object.
+public const Move: string := #57633;
+
+// Undo the last action.
+public const Undo: string := #58017;
+
+// Repeat the last action.
+public const Redo: string := #58016;
+
+// Show or hide content.
+public const Eye: string := #57530;
+
+// Mask visible input.
+public const EyeOff: string := #57531;
+
+// Dismiss a panel or remove an item.
+public const Close: string := #57778;
+
+// Go to the next item or month.
+public const ChevronRight: string := #57455;
+
+// Mark a result.
+public const Bookmark: string := #57440;
+
+// Expand a result.
+public const Maximize: string := #57619;
+
+// Pick a point.
+public const Target: string := #57728;
+
+// Generate another result.
+public const RefreshCw: string := #57669;
+
+// Shuffle action.
+public const Shuffle: string := #57694;
+
+// Attachment marker.
+public const Paperclip: string := #57645;
+
+// Completed task marker.
+public const CircleCheck: string := #57894;
+
+// Glyph for layout dashboard.
+public const LayoutDashboard: string := #57793;
+
+// Glyph for zap.
+public const Zap: string := #57780;
+
+// Glyph for type.
+public const TypeIcon: string := #57752;
+
+// Glyph for sliders horizontal.
+public const SlidersHorizontal: string := #58010;
+
+// Glyph for compass.
+public const Compass: string := #57499;
+
+// Account tab.
+public const User: string := #57759;
+
+// Password tab.
+public const Lock: string := #57611;
+
+// Billing tab.
+public const CreditCard: string := #57514;
+
+// Local computer.
+public const Monitor: string := #57629;
+
+// Remote server.
+public const Server: string := #57683;
+
+// Glyph for layers.
+public const Layers: string := #58665;
+
+// Glyph for bell.
+public const Bell: string := #57433;
+
+// Glyph for database.
+public const Database: string := #57517;
+
+// Glyph for chart line.
+public const ChartLine: string := #58021;
+
+// Glyph for command.
+public const Command: string := #57498;
+
+// Glyph for square pen.
+public const SquarePen: string := #57714;
+
+// Glyph for calendar.
+public const Calendar: string := #57443;
+
+// Glyph for upload.
+public const Upload: string := #57758;
+
+// Glyph for file text.
+public const FileText: string := #57548;
+
+// Glyph for grid 3x3.
+public const Grid3X3: string := #57577;
+
+// Glyph for code.
+public const Code: string := #57491;
+
+// Glyph for message square.
+public const MessageSquare: string := #57623;
+
+// Glyph for list checks.
+public const ListChecks: string := #57808;
+
+// Glyph for chart pie.
+public const ChartPie: string := #57451;
+
+// Glyph for activity.
+public const Activity: string := #57400;
+
+// Glyph for audio lines.
+public const AudioLines: string := #58714;
+
+// Glyph for folder.
+public const Folder: string := #57559;
+
+// Glyph for square terminal.
+public const SquareTerminal: string := #57866;
+
+// Glyph for bug.
+public const Bug: string := #57868;
+
+// Glyph for palette.
+public const Palette: string := #57821;
+
+// Glyph for mic.
+public const Mic: string := #57624;
+
+// Glyph for menu.
+public const Menu: string := #57621;
+
+// Glyph for sun.
+public const Sun: string := #57720;
+
+// Glyph for moon.
+public const Moon: string := #57630;
+
+// Glyph for plus.
+public const Plus: string := #57661;
+
+// Glyph for user plus.
+public const UserPlus: string := #57762;
+
+// Glyph for settings.
+public const Settings: string := #57684;
+
+// Glyph for arrow right.
+public const ArrowRight: string := #57417;
+
+// Download arrow.
+public const Download: string := #57522;
+// Copy documents.
+public const Copy: string := #57502;
+// Share nodes.
+public const Share: string := #57686;
+// Heart outline.
+public const Heart: string := #57586;
+// Trash can.
+public const Trash: string := #57742;
+// Check mark.
+public const Check: string := #57452;
+// Bold text.
+public const Bold: string := #57437;
+// Italic text.
+public const Italic: string := #57595;
+// Underlined text.
+public const Underline: string := #57754;
+// List rows.
+public const List: string := #57606;
+// History clock.
+public const History: string := #57845;
+// Edit pencil.
+public const Pencil: string := #57849;
+// More actions.
+public const Ellipsis: string := #57526;
+// Archive box.
+public const Archive: string := #57409;
+
+// At sign for an email address.
+public const AtSign: string := #57422;
+
+// PanelLeft glyph in the CUI icon font.
+public const PanelLeft: string := #57642;
+// Mail glyph in the CUI icon font.
+public const Mail: string := #57615;
+// Filter glyph in the CUI icon font.
+public const Filter: string := #57564;
+// AlignLeft glyph in the CUI icon font.
+public const AlignLeft: string := #57733;
+// Link glyph in the CUI icon font.
+public const Link: string := #57602;
+// Scissors glyph in the CUI icon font.
+public const Scissors: string := #57678;
+// Clipboard glyph in the CUI icon font.
+public const Clipboard: string := #57477;
+
+// Launch glyph.
+public const Rocket: string := #57990;
+// Warning inside a circle.
+public const CircleAlert: string := #57463;
+// Open folder glyph.
+public const FolderOpen: string := #57927;
+
+// Image file glyph.
+public const Image: string := #57590;
+
+// Save glyph in the CUI icon font.
+public const Save: string := #57677;
+// Send glyph in the CUI icon font.
+public const Send: string := #57682;
+// Clock glyph in the CUI icon font.
+public const Clock: string := #57479;
+// ThumbsUp glyph in the CUI icon font.
+public const ThumbsUp: string := #57738;
+// Smile glyph in the CUI icon font.
+public const Smile: string := #57700;
+// LogOut glyph in the CUI icon font.
+public const LogOut: string := #57614;
+// Circle glyph in the CUI icon font.
+public const Circle: string := #57462;
+
+// RotateCcw glyph.
+public const RotateCcw: string := #57672;
+// House glyph.
+public const House: string := #57589;
+// Search glyph.
+public const Search: string := #57681;
+// Inbox glyph.
+public const Inbox: string := #57591;
+// Play glyph.
+public const Play: string := #57660;
+// Wifi glyph.
+public const Wifi: string := #57774;
+// Music glyph.
+public const Music: string := #57634;
+// Radio glyph.
+public const Radio: string := #57666;
+
+// Network search glyph.
+public const Globe: string := #57576;
+// Model package glyph.
+public const Box: string := #57441;
+// Dataset glyph.
+public const ChartBar: string := #58018;
+
+// Tour button glyph.
+public const Sparkles: string := #58386;
+
+// Package glyph in the CUI icon font.
+public const Package: string := #57641;
+
+end unit;
+

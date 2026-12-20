@@ -1,0 +1,180 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-tls.md#duplex-transfers)
+
+unit Native.Runtime.Host.Tls.Wire;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Network.Abi as Abi;
+uses Native.Runtime.Host.Tcp as Tcp;
+uses Native.Runtime.Host.Waiting as Time;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Check cancellation and the original deadline, allowing an immediate attempt for zero.
+@Rt.Routine
+public function Healthy(Started: uint64; Timeout: uint64; Reply: Mem.Address): boolean;
+begin
+  if Time.Stopping(Reply) then
+    return false;
+  end if;
+
+  if Timeout <> cast 0 as uint64 and Time.TimeLeft(Started, Timeout, Reply) = cast 0 as uint64 then
+    Faults.Local(Reply, Layout.TlsTimeout);
+    return false;
+  end if;
+
+  return true;
+end function;
+
+// The dispatcher serializes provider calls. Only transport waits suspend the owner.
+// Bytes 16..20 track closing, EOF, output, a writer needing input, and input handoff.
+// Byte 21 reserves the next write for control data. Byte 22 counts active calls.
+@Rt.Routine
+public function WaitFree(
+  Stream: Mem.Address;
+  Offset: uint64;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  while Mem.LoadU8(Stream, Offset) <> cast 0 as uint8 do
+    if Mem.LoadU8(Stream, cast 16 as uint64) <> cast 0 as uint8 or Time.Interrupted() then
+      Faults.Local(Reply, Layout.TlsClosed);
+      return false;
+    end if;
+
+    if Time.TimeLeft(Started, Timeout, Reply) = cast 0 as uint64 then
+      Faults.Local(Reply, Layout.TlsTimeout);
+      return false;
+    end if;
+
+    Execution.ParkUntil(Time.Deadline(Started, Timeout));
+  end while;
+
+  if Mem.LoadU8(Stream, cast 16 as uint64) <> cast 0 as uint8 then
+    Faults.Local(Reply, Layout.TlsClosed);
+    return false;
+  end if;
+
+  return true;
+end function;
+
+// Hold output across partial writes, including post-handshake responses from a reader.
+@Rt.Routine
+public function BeginOutput(
+  Stream: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  if Mem.LoadU8(Stream, cast 18 as uint64) <> cast 0 as uint8 then
+    Mem.StoreU8(Stream, cast 18 as uint64, cast 2 as uint8);
+  end if;
+
+  if not WaitFree(Stream, cast 18 as uint64, Started, Timeout, Reply) then
+    return false;
+  end if;
+
+  Mem.StoreU8(Stream, cast 18 as uint64, cast 1 as uint8);
+  return true;
+end function;
+
+// Release the wire after the last byte of a record or a terminal failure.
+@Rt.Routine
+public procedure EndOutput(Stream: Mem.Address);
+begin
+  const Waiting: boolean := Mem.LoadU8(Stream, cast 18 as uint64) = cast 2 as uint8;
+  Mem.StoreU8(Stream, cast 18 as uint64, cast 0 as uint8);
+  if Waiting then
+    Execution.Advance();
+  end if;
+end procedure;
+
+// Allow application writes after a reader finishes its control exchange.
+@Rt.Routine
+public procedure EndControl(Stream: Mem.Address);
+begin
+  Mem.StoreU8(Stream, cast 21 as uint64, cast 0 as uint8);
+  Execution.Advance();
+end procedure;
+
+// Transfer ciphertext on File within the original timeout. The handshake has no shared slot.
+@Rt.Routine
+public function Transfer(
+  Stream: Mem.Address;
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Reading: boolean;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  if not Healthy(Started, Timeout, Reply) then
+    return cast 0 as uint64;
+  end if;
+  const Done: uint64 := Tcp.TransferUntil(
+    Stream,
+    File,
+    Data,
+    Count,
+    Started,
+    Timeout,
+    Reading,
+    Reply
+  );
+  if Faults.Failed(Reply) then
+    const Tag: uint64 := case Objects.ReadU32(Reply, cast 4 as uint64) of
+      when 2: Layout.TlsLimit;
+      when 3: Layout.TlsTimeout;
+      when 7: Layout.TlsClosed;
+      else Layout.TlsTransport;
+    end case;
+    Faults.WithCode(Reply, Tag, Mem.LoadU64(Reply, Layout.HostReplyCode));
+  elsif Done = cast 0 as uint64 then
+    Faults.Local(Reply, Layout.TlsTruncated);
+  end if;
+
+  return Done;
+end function;
+
+// Send all Count bytes of ciphertext without changing the deadline.
+@Rt.Routine
+public function Send(
+  Stream: Mem.Address;
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    Offset := Offset + Transfer(
+      Stream,
+      File,
+      Addressing.At(Data, Offset),
+      Count - Offset,
+      false,
+      Started,
+      Timeout,
+      Reply
+    );
+    if Faults.Failed(Reply) then
+      return false;
+    end if;
+  end while;
+
+  return true;
+end function;
+
+end unit;
+

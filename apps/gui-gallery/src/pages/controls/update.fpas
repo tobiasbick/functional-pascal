@@ -1,0 +1,41 @@
+// [Documentation](../../../README.md#controls)
+
+unit Pages.Controls.Update;
+
+uses Std.Ui.Mvu as Mvu;
+
+uses Pages.Controls.State as Local;
+
+// Committed settings and optional desktop commands.
+public type Transition = Mvu.Transition of (Local.State, Local.Msg, boolean);
+
+// Apply Message to Model and return the committed controls.
+public function Update(Model: Local.State; Message: Local.Msg): Transition;
+begin
+  var Next: Local.State := Model;
+  case Message of
+    when Local.Msg.Rename(const Value: string):
+      Next.Name := Value;
+    when Local.Msg.Search(const Value: string):
+      Next.Search := Value;
+    when Local.Msg.Edit(const Value: string):
+      Next.Notes := Value;
+    when Local.Msg.Email(const Value: boolean):
+      Next.Mail := Value;
+    when Local.Msg.Synchronize(const Value: boolean):
+      Next.Sync := Value;
+    when Local.Msg.Level(const Value: float64):
+      Next.Volume := Value;
+    when Local.Msg.Resize(const Value: float32):
+      Next.Ratio := Value;
+    when Local.Msg.SelectTab(const Value: int64):
+      Next.Tab := Value;
+    when Local.Msg.Review(const Open: boolean):
+      Next.Dialog := Open;
+  end case;
+
+  return Transition(Model := Next);
+end function;
+
+end unit;
+

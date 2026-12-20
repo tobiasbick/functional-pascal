@@ -1,0 +1,122 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Targets.Context;
+
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Format as Format;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+var Checked: Model.WorkspaceSemantics := Model.Empty();
+var ActiveUnit: int64 := -1;
+var ActiveTree: Syntax.Pool := Syntax.Pool();
+var ActiveExpressions: array of array of Model.Expression := [];
+var ActiveExpressionsFlushed: boolean := false;
+
+// Return the image key of Source in World. Distinguish units that share a source name.
+public function UnitKey(World: Model.WorkspaceSemantics; Source: Model.UnitSemantics): string;
+begin
+  const Name: string := Source.Source.Heading.Name;
+  if (Name in World.Names) and (World.Names[Name].Length() > 1) then
+    return '$' + Format.Int64(Source.UnitId, Format.Radix.Decimal) + '.' + Name;
+  end if;
+
+  return Name;
+end function;
+
+// Take the only workspace reference so completed units can be released.
+public procedure Take(var World: Model.WorkspaceSemantics);
+begin
+  Checked := World;
+  World := Model.Empty();
+end procedure;
+
+// Release the target and its active syntax tree.
+public procedure Reset();
+begin
+  Checked := Model.Empty();
+  ActiveUnit := -1;
+  ActiveTree := Syntax.Pool();
+  ActiveExpressions := [];
+  ActiveExpressionsFlushed := false;
+end procedure;
+
+// Return the checked workspace of the active native target.
+public function Workspace(): Model.WorkspaceSemantics;
+begin
+  return Checked;
+end function;
+
+// Replace a completed unit with the information still needed by its importers.
+public procedure Retire(Source: Model.UnitSemantics);
+begin
+  Checked.Units[Source.UnitId] := Source;
+end procedure;
+
+// Select checked unit Id as the active syntax tree and source origin.
+public procedure UseUnit(Id: int64);
+begin
+  const World: Model.WorkspaceSemantics := Workspace();
+  const UnitData: Model.UnitSemantics := World.Units[Id];
+  ActiveUnit := Id;
+  ActiveTree := UnitData.Source.Tree;
+  ActiveExpressions := UnitData.Expressions;
+  ActiveExpressionsFlushed := UnitData.ActivePage.Index < 0;
+  Origin.Use(UnitData.Source.Document);
+end procedure;
+
+// Return the active checked unit ID, or -1 if no unit is selected.
+public function UnitId(): int64;
+begin
+  return ActiveUnit;
+end function;
+
+// Return the syntax tree of the active checked unit.
+public function Tree(): Syntax.Pool;
+begin
+  return ActiveTree;
+end function;
+
+// Return the checked expression metadata for syntax node Id in the active unit.
+public function Expression(Id: int64): Model.Expression;
+begin
+  if not ActiveExpressionsFlushed then
+    return Model.ExpressionAt(Workspace().Units[ActiveUnit], Id);
+  end if;
+
+  if Id < 0 then
+    return Model.EmptyExpression;
+  end if;
+  const Page: int64 := Id shr 5;
+  const Slot: int64 := Id and 31;
+  if Page < ActiveExpressions.Length() then
+    const Entries: array of Model.Expression := ActiveExpressions[Page];
+    if Slot < Entries.Length() then
+      return Entries[Slot];
+    end if;
+  end if;
+
+  return Model.EmptyExpression;
+end function;
+
+// Return the checked declaration symbol ID for syntax node Id in the active unit, or -1.
+public function Declaration(Id: int64): int64;
+begin
+  return Model.DeclarationAt(Workspace().Units[ActiveUnit], Id);
+end function;
+
+// Return the checked writable place that designator node Id in the active unit names.
+public function Place(Id: int64): Model.Place;
+begin
+  case Maps.TryGet(Workspace().Units[ActiveUnit].Places, Id) of
+    when Some(const Target: Model.Place):
+      return Target;
+    when None:
+      Origin.FailAt(Syntax.Read(ActiveTree, Id).StartByte, 'The designator has no checked place');
+  end case;
+end function;
+
+end unit;
+

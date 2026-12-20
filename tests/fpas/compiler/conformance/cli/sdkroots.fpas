@@ -1,0 +1,193 @@
+// [Documentation](../../../../../docs/pascal/program-structure/cli.md#inspecting-the-installed-toolchain)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.SdkRoots;
+
+uses Std.Io.Fs.Directory as Directories;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Settings: array of string := ['FPAS_STD_ROOT', 'FPAS_RUNTIME_ROOT'];
+
+function Invoke(
+  Directory: string;
+  Arguments: array of string;
+  Environment: dict of string to string;
+  Status: int64
+): string;
+begin
+  var Unset: array of string := [];
+  for Setting: string in Settings do
+    if not (Setting in Environment) then
+      Unset := Unset + [Setting];
+    end if;
+  end for;
+
+  const Run: Harness.Execution := Harness.CompilerWithEnv(
+    Directory, Arguments + ['--json', '--progress', 'off'], Environment, Unset, Status
+  );
+  Assert.Equal('', Run.Diagnostic);
+  discard Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  return Run.Output;
+end function;
+
+procedure WriteStd(Directory: string);
+begin
+  const Root: string := Harness.Join(Directory, 'local std');
+  discard Directories.Create(Root).Unwrap();
+  Harness.Write(Root, 'std.workspace', '{"version":1,"projects":["core.fpasproj"]}');
+  Harness.Write(
+    Root, 'core.fpasproj',
+    '{"version":1,"kind":"units","name":"local-std","standard":true,"namespaces":["Std.Probe"],"exports":["Std.Probe"]}'
+  );
+  Harness.Write(
+    Root, 'probe.fpas',
+    'unit Std.Probe; public function Value(): int64; begin return 73; end function; end unit;'
+  );
+end procedure;
+
+@Test.Fact
+procedure EnvironmentRootsResolveFromTheWorkingDirectoryAndFlagsWin();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteStd(Work.Directory);
+  const RuntimeDir: string := Harness.Join(Work.Directory, 'local runtime');
+  discard Directories.Create(RuntimeDir).Unwrap();
+  Harness.Write(RuntimeDir, 'runtime.fpas', 'program LocalRuntime; begin null; end; end program;');
+  const Env: dict of string to string := [
+    'FPAS_STD_ROOT': './local std',
+    'FPAS_RUNTIME_ROOT': './local runtime'
+  ];
+
+  const Picked: string := Invoke(Work.Directory, ['env'], Env, 0);
+  Harness.ExpectText(
+    Picked, [
+      '"standardLibrary":' + Harness.JsonPath(Work.Directory, 'local std'),
+      '"standardLibrarySetting":"FPAS_STD_ROOT"',
+      '"runtimeRoot":' + Harness.JsonPath(Work.Directory, 'local runtime'),
+      '"runtimeRootSetting":"FPAS_RUNTIME_ROOT"',
+      '"runtimeSource":' + Harness.JsonPath(Work.Directory, 'local runtime/runtime.fpas')
+    ]
+  );
+
+  const StdFlag: string := Invoke(Work.Directory, ['--std-root', 'local std', 'env'], Env, 0);
+  Harness.ExpectText(
+    StdFlag,
+    ['"standardLibrarySetting":"--std-root"', '"runtimeRootSetting":"FPAS_RUNTIME_ROOT"']
+  );
+  const RuntimeFlag: string := Invoke(
+    Work.Directory,
+    ['env', '--runtime-root', 'local runtime'],
+    Env,
+    0
+  );
+  Harness.ExpectText(
+    RuntimeFlag,
+    ['"standardLibrarySetting":"FPAS_STD_ROOT"', '"runtimeRootSetting":"--runtime-root"']
+  );
+end procedure;
+
+@Test.Fact
+procedure UnsetOrEmptyEnvironmentUsesTheInstalledSdk();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Default: string := Invoke(Work.Directory, ['env'], [:], 0);
+  const Empty: string := Invoke(
+    Work.Directory,
+    ['env'],
+    ['FPAS_STD_ROOT': '', 'FPAS_RUNTIME_ROOT': ''],
+    0
+  );
+  Assert.Equal(Default, Empty);
+  Harness.ExpectText(
+    Default,
+    ['"standardLibrarySetting":"installed SDK"', '"runtimeRootSetting":"installed SDK"']
+  );
+end procedure;
+
+@Test.Fact
+procedure InvalidEnvironmentRootsNameTheirSettingAndRequiredFile();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteStd(Work.Directory);
+  Harness.Write(Work.Directory, 'main.fpas', 'program Main; begin null; end; end program;');
+
+  const BadStd: string := Invoke(
+    Work.Directory,
+    ['check', 'main.fpas'],
+    ['FPAS_STD_ROOT': 'missing std'],
+    2
+  );
+  Harness.ExpectText(
+    BadStd,
+    ['"code":"FP0001"', 'FPAS_STD_ROOT must contain a std.workspace file']
+  );
+  const BadRuntime: string := Invoke(
+    Work.Directory,
+    ['check', 'main.fpas'],
+    ['FPAS_RUNTIME_ROOT': 'missing runtime'],
+    2
+  );
+  Harness.ExpectText(
+    BadRuntime,
+    ['"code":"FP0001"', 'FPAS_RUNTIME_ROOT must contain a runtime.fpas file']
+  );
+  const Inspect: string := Invoke(
+    Work.Directory,
+    ['env'],
+    ['FPAS_RUNTIME_ROOT': 'missing runtime'],
+    1
+  );
+  Harness.ExpectText(
+    Inspect, [
+      '"runtimeRootSetting":"FPAS_RUNTIME_ROOT"', '"code":"FP1001"', '"phase":"toolchain"',
+      '"file":' + Harness.JsonPath(Work.Directory, 'missing runtime/runtime.fpas')
+    ]
+  );
+
+  const Replaced: string := Invoke(
+    Work.Directory,
+    ['check', '--std-root', 'local std', 'main.fpas'],
+    ['FPAS_STD_ROOT': 'missing std'],
+    0
+  );
+  Assert.ContainsText('"diagnostics":[]', Replaced);
+end procedure;
+
+@Test.Fact
+procedure CheckBuildTestAndDocReadTheSelectedStandardLibrary();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteStd(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program Main; uses Std.Probe as Probe; begin if Probe.Value() <> 73 then panic(''wrong SDK''); end if; end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"sdk-root","entries":["main.fpas"]}'
+  );
+  const Env: dict of string to string := ['FPAS_STD_ROOT': 'local std'];
+
+  const Checked: string := Invoke(Work.Directory, ['check', 'main.fpas'], Env, 0);
+  Assert.ContainsText('"diagnostics":[]', Checked);
+  const Built: string := Invoke(Work.Directory, ['build', 'main.fpas', 'app.exe'], Env, 0);
+  Assert.ContainsText('"diagnostics":[]', Built);
+  Harness.Run(Work.Directory, 'app.exe', [], 0, '', []);
+  const Tested: string := Invoke(Work.Directory, ['test', 'suite.fpasproj'], Env, 0);
+  Assert.ContainsText('"passed":1,"failed":0', Tested);
+  const Restored: string := Invoke(
+    Work.Directory,
+    ['test', '--no-build', 'suite.fpasproj'],
+    Env,
+    0
+  );
+  Assert.ContainsText('"passed":1,"failed":0', Restored);
+  const Docs: string := Invoke(Work.Directory, ['doc', 'Std.Probe.Value'], Env, 0);
+  Assert.ContainsText('"name":"Std.Probe.Value"', Docs);
+end procedure;
+
+end unit;
+

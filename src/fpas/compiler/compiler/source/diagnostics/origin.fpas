@@ -1,0 +1,146 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Diagnostics.Origin;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Scanner.LineIndex as Lines;
+
+// A source coordinate for emitted metadata and internal failures.
+public type SourceLocation = Diagnostics.Location;
+
+var ActiveDocument: Directives.Document := Directives.Document(
+  Path := 'input.fpas',
+  Text := [],
+  Tokens := []
+);
+
+// Byte offset of the active syntax node or token for default diagnostics.
+public var CurrentPosition: int64 := 0;
+// Byte offset of the most recently lowered token or node end for line attribution.
+public var PreviousPast: int64 := 0;
+
+var CachedLinePosition: int64 := -1;
+var CachedLineNumber: int64 := 0;
+
+// Set the active source document for subsequent diagnostics and line lookups.
+public procedure Use(Doc: Directives.Document);
+begin
+  ActiveDocument := Doc;
+  CurrentPosition := 0;
+  PreviousPast := 0;
+  CachedLinePosition := -1;
+end procedure;
+
+// Return the active source document.
+public function Document(): Directives.Document;
+begin
+  return ActiveDocument;
+end function;
+
+// Return the active source file path.
+public function Path(): string;
+begin
+  return ActiveDocument.Path;
+end function;
+
+// Set the active position to byte offset Position.
+public procedure At(Position: int64);
+begin
+  CurrentPosition := Position;
+  PreviousPast := Position;
+end procedure;
+
+// Convert byte offset Position in the active source to a one-based location.
+public function PositionAt(Position: int64): Diagnostics.Location;
+begin
+  return Lines.PositionAt(ActiveDocument.Path, ActiveDocument.Text, Position);
+end function;
+
+// Return the formatted source-location prefix for byte offset Position.
+public function Location(Position: int64): string;
+begin
+  return Diagnostics.FormatLocation(PositionAt(Position));
+end function;
+
+// Return the one-based line at byte offset Position in the active source, or zero for generated code.
+public function LineAt(Position: int64): int64;
+begin
+  if Position = CachedLinePosition then
+    return CachedLineNumber;
+  end if;
+  const Line: int64 := Lines.LineAt(ActiveDocument.Path, ActiveDocument.Text, Position);
+  CachedLinePosition := Position;
+  CachedLineNumber := Line;
+  return Line;
+end function;
+
+// Clear the cached line index before compiling a new program or suite.
+public procedure ClearLines();
+begin
+  CachedLinePosition := -1;
+  Lines.Reset();
+end procedure;
+
+function IdentifierPast(Text: array of uint8; Offset: int64): int64;
+begin
+  var Past: int64 := Offset;
+  if (Offset >= 0) and (Offset < Text.Length())
+    and Lexeme.IsNameStart(cast Text[Offset] as int64)
+  then
+    while (Past < Text.Length())
+      and (Lexeme.IsNameStart(
+      cast Text[Past] as int64
+    ) or Lexeme.IsDigit(cast Text[Past] as int64)) do
+      Past := Past + 1;
+    end while;
+  end if;
+
+  return Past;
+end function;
+
+procedure Stop(Issue: Diagnostics.Diagnostic);
+begin
+  panic(Diagnostics.Report(
+    Issue with
+      Message := 'Internal compiler error: ' + Issue.Message;
+      Code := Codes.InternalError;
+      Phase := 'lower';
+      Help := 'The semantic check accepted this code. Report the source as a compiler defect.';
+    end with
+  ));
+end procedure;
+
+// Stop compilation because a later phase cannot compile code that the semantic check accepted.
+// Source and Message describe the broken rule.
+public procedure Reject(Source: Diagnostics.Location; Message: string);
+begin
+  Stop(Diagnostics.Diagnostic(Source := Source, Message := Message));
+end procedure;
+
+// Stop compilation as Reject does at byte offset Position of the active document.
+public procedure FailAt(Position: int64; Message: string);
+begin
+  Stop(
+    Diagnostics.AtRange(
+      ActiveDocument.Path,
+      ActiveDocument.Text,
+      Position,
+      IdentifierPast(ActiveDocument.Text, Position),
+      Message,
+      Codes.InternalError,
+      'lower'
+    )
+  );
+end procedure;
+
+// Stop compilation as FailAt does at CurrentPosition with Message.
+public procedure Fail(Message: string);
+begin
+  FailAt(CurrentPosition, Message);
+end procedure;
+
+end unit;
+

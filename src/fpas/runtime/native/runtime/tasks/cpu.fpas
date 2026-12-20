@@ -1,0 +1,309 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Cpu;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Heap.Local as Local;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.State as State;
+uses Native.Runtime.Tasks.Context.Platform as Platform;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os <> 'windows'
+uses Native.Runtime.Overflow.Platform as Overflow;
+#endif
+@Rt.Routine
+function Slot(Pool: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(Pool, Layout.CpuPoolWorkers + Index * Layout.CpuWorkerSize);
+end function;
+
+@Rt.Routine
+procedure Slice(Worker: Mem.Address; Task: Mem.Address; EntryPoint: Mem.Address);
+begin
+  if Mem.LoadAddress(Task, Layout.TaskContext) = Mem.NullAddress then
+    const Stack: Mem.Address := Platform.Create(EntryPoint);
+    if Stack = Mem.NullAddress then
+      return;
+    end if;
+
+    Mem.StoreAddress(Task, Layout.TaskContext, Stack);
+  end if;
+
+  Threads.Enter(Worker);
+  Execution.ResumeWorker(Worker, Task);
+  Threads.Leave(Worker);
+end procedure;
+
+@Rt.Routine
+procedure Work(Worker: Mem.Address);
+begin
+  const Pool: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerPool);
+  const Lock: Mem.Address := Mem.LoadAddress(Pool, Layout.CpuPoolLock);
+#if target.os <> 'windows'
+  const SignalStack: Mem.Address := Overflow.OpenWorker();
+  const Bound: boolean := (SignalStack <> Mem.NullAddress) and Threads.Bind(Worker);
+#else
+  const Bound: boolean := Threads.Bind(Worker);
+#endif
+  const Dispatch: Mem.Address := if Bound then
+    Platform.Host()
+  else
+    Mem.NullAddress
+  end if;
+  Sync.Lock(Lock);
+  Mem.StoreAddress(Worker, Layout.CpuWorkerDispatch, Dispatch);
+  Mem.StoreU64(Worker, Layout.CpuWorkerReady, cast 1 as uint64);
+  Sync.Notify(Lock, cast 1 as uint64);
+  if Dispatch = Mem.NullAddress then
+    Sync.Unlock(Lock);
+    Platform.CloseThread(Dispatch);
+#if target.os <> 'windows'
+    Overflow.CloseWorker(SignalStack);
+#endif
+    return;
+  end if;
+
+  while Mem.LoadU64(Pool, Layout.CpuPoolClosing) = cast 0 as uint64 do
+    if Mem.LoadU64(Worker, Layout.CpuWorkerReady) = cast 2 as uint64 then
+      const Task: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerTask);
+      Sync.Unlock(Lock);
+      Slice(Worker, Task, Mem.LoadAddress(Pool, Layout.CpuPoolEntry));
+      Sync.Lock(Lock);
+      Mem.StoreU64(Worker, Layout.CpuWorkerReady, cast 1 as uint64);
+      const Pending: uint64 := Mem.LoadU64(Pool, Layout.CpuPoolPending) - cast 1 as uint64;
+      Mem.StoreU64(Pool, Layout.CpuPoolPending, Pending);
+      if Pending = cast 0 as uint64 then
+        Sync.Notify(Lock, cast 1 as uint64);
+      end if;
+    else
+      Sync.Wait(Lock, cast 0 as uint64);
+    end if;
+  end while;
+
+  Sync.Unlock(Lock);
+  Platform.CloseThread(Dispatch);
+#if target.os <> 'windows'
+  Overflow.CloseWorker(SignalStack);
+#endif
+end procedure;
+
+@Rt.Routine
+#if target.os = 'windows'
+function Callback(Worker: Mem.Address): uint32;
+begin
+  Work(Worker);
+  return cast 0 as uint32;
+end function;
+#else
+function Callback(Worker: Mem.Address): Mem.Address;
+begin
+  Work(Worker);
+  return Mem.NullAddress;
+end function;
+#endif
+@Rt.Routine
+function Start(Pool: Mem.Address; Index: uint64): boolean;
+begin
+  const Worker: Mem.Address := Slot(Pool, Index);
+  const Handle: Mem.Address := Addressing.At(Worker, Layout.CpuWorkerHandle);
+  Mem.StoreAddress(Worker, Layout.CpuWorkerGate, Mem.LoadAddress(Pool, Layout.CpuPoolGate));
+  Mem.StoreAddress(Worker, Layout.CpuWorkerPool, Pool);
+  if not Sync.Start(Handle, Mem.Callback(Callback), Worker) then
+    return false;
+  end if;
+
+  const Lock: Mem.Address := Mem.LoadAddress(Pool, Layout.CpuPoolLock);
+  Sync.Lock(Lock);
+  while Mem.LoadU64(Worker, Layout.CpuWorkerReady) = cast 0 as uint64 do
+    Sync.Wait(Lock, cast 1 as uint64);
+  end while;
+  const Ready: boolean := Mem.LoadAddress(Worker, Layout.CpuWorkerDispatch) <> Mem.NullAddress;
+  Sync.Unlock(Lock);
+  if not Ready then
+    Sync.Join(Handle);
+    return false;
+  end if;
+
+  Mem.StoreU64(Pool, Layout.CpuPoolStarted, Index + cast 1 as uint64);
+  return true;
+end function;
+
+// Return the number of threads started by Pool.
+@Rt.Routine
+public function Started(Pool: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Pool, Layout.CpuPoolStarted);
+end function;
+
+// Return the number of threads Pool can use, including threads not yet started.
+@Rt.Routine
+public function Width(Pool: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Pool, Layout.CpuPoolWidth);
+end function;
+
+// Join the CPU workers before releasing the group's synchronization state.
+@Rt.Routine
+public procedure Close(Pool: Mem.Address);
+begin
+  const Lock: Mem.Address := Mem.LoadAddress(Pool, Layout.CpuPoolLock);
+  Sync.Lock(Lock);
+  Mem.StoreU64(Pool, Layout.CpuPoolClosing, cast 1 as uint64);
+  Sync.Notify(Lock, cast 0 as uint64);
+  Sync.Unlock(Lock);
+
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Started(Pool) do
+    Sync.Join(Addressing.At(Slot(Pool, Index), Layout.CpuWorkerHandle));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Local.ReleaseAll(State.Heap());
+  Sync.Close(Lock, cast 2 as uint64);
+  const Gate: Mem.Address := Mem.LoadAddress(Pool, Layout.CpuPoolGate);
+  if Mem.LoadU8(Pool, Layout.CpuPoolBorrowed) <> cast 0 as uint8 then
+    Threads.Budget(Gate, Mem.LoadU64(Pool, Layout.CpuPoolBudget), false);
+  else
+    Threads.Close(Gate);
+  end if;
+
+  Mem.Free(Pool);
+end procedure;
+
+// Reserve CPU worker slots and start the first thread. Return NullAddress on failure.
+@Rt.Routine
+public function Open(Maximum: uint64; EntryPoint: Mem.Address): Mem.Address;
+begin
+  const Shared: Mem.Address := Threads.IndependentGate();
+  const Gate: Mem.Address := if Shared = Mem.NullAddress then
+    Threads.Open(false, false)
+  else
+    Shared
+  end if;
+  if Gate = Mem.NullAddress then
+    return Gate;
+  end if;
+  const Bytes: uint64 := Layout.CpuPoolWorkers + Maximum * Layout.CpuWorkerSize;
+  const Pool: Mem.Address := Mem.Allocate(Bytes);
+  if Pool = Mem.NullAddress then
+    if Shared = Mem.NullAddress then
+      Threads.Close(Gate);
+    end if;
+
+    return Pool;
+  end if;
+  const Lock: Mem.Address := Sync.Open(cast 2 as uint64);
+  if Lock = Mem.NullAddress then
+    Mem.Free(Pool);
+    if Shared = Mem.NullAddress then
+      Threads.Close(Gate);
+    end if;
+
+    return Lock;
+  end if;
+
+  Mem.Zero(Pool, Bytes);
+  Mem.StoreAddress(Pool, Layout.CpuPoolGate, Gate);
+  Mem.StoreAddress(Pool, Layout.CpuPoolLock, Lock);
+  Mem.StoreAddress(Pool, Layout.CpuPoolEntry, EntryPoint);
+  Mem.StoreU64(Pool, Layout.CpuPoolWidth, Maximum);
+  if Shared <> Mem.NullAddress then
+    Threads.Budget(Shared, Maximum, true);
+    Mem.StoreU64(Pool, Layout.CpuPoolBudget, Maximum);
+    Mem.StoreU8(Pool, Layout.CpuPoolBorrowed, cast 1 as uint8);
+  end if;
+
+  if not Start(Pool, cast 0 as uint64) then
+    Close(Pool);
+    return Mem.NullAddress;
+  end if;
+
+  return Pool;
+end function;
+
+// Assign Task to a free thread for the next slice. A task with a stack stays on its thread.
+@Rt.Routine
+public function Offer(Pool: Mem.Address; Task: Mem.Address): boolean;
+begin
+  const Lane: uint64 := Objects.ReadU32(Task, Layout.TaskLane);
+  var Index: uint64 := cast 0 as uint64;
+  if Lane <> cast 0 as uint64 then
+    Index := Lane - cast 1 as uint64;
+    if Mem.LoadAddress(Slot(Pool, Index), Layout.CpuWorkerTask) <> Mem.NullAddress then
+      return false;
+    end if;
+  else
+    while (Index < Started(Pool))
+      and (Mem.LoadAddress(Slot(Pool, Index), Layout.CpuWorkerTask) <> Mem.NullAddress) do
+      Index := Index + cast 1 as uint64;
+    end while;
+
+    if Index = Started(Pool) then
+      if Index = Width(Pool) then
+        return false;
+      end if;
+
+      if not Start(Pool, Index) then
+        Mem.StoreU64(Pool, Layout.CpuPoolWidth, Index);
+        return false;
+      end if;
+    end if;
+
+    Objects.WriteU32(Task, Layout.TaskLane, Index + cast 1 as uint64);
+  end if;
+
+  Mem.StoreAddress(Slot(Pool, Index), Layout.CpuWorkerTask, Task);
+  return true;
+end function;
+
+// Run one slice of each assigned task and wait for all workers to reach their dispatchers.
+@Rt.Routine
+public procedure Run(Pool: Mem.Address; Count: uint64);
+begin
+  const Caller: Mem.Address := Threads.Current();
+  const Depth: uint64 := Threads.Suspend(Caller);
+  if Caller <> Mem.NullAddress then
+    Threads.Leave(Caller);
+  end if;
+  const Lock: Mem.Address := Mem.LoadAddress(Pool, Layout.CpuPoolLock);
+  Sync.Lock(Lock);
+  Mem.StoreU64(Pool, Layout.CpuPoolPending, Count);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Started(Pool) do
+    const Worker: Mem.Address := Slot(Pool, Index);
+    if Mem.LoadAddress(Worker, Layout.CpuWorkerTask) <> Mem.NullAddress then
+      Mem.StoreU64(Worker, Layout.CpuWorkerReady, cast 2 as uint64);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Sync.Notify(Lock, cast 0 as uint64);
+  while Mem.LoadU64(Pool, Layout.CpuPoolPending) <> cast 0 as uint64 do
+    Sync.Wait(Lock, cast 1 as uint64);
+  end while;
+
+  Sync.Unlock(Lock);
+  if Caller <> Mem.NullAddress then
+    Threads.Enter(Caller);
+    Threads.Restore(Caller, Depth);
+  end if;
+end procedure;
+
+// Remove the task last run by the thread at Index. Return NullAddress when it was idle.
+@Rt.Routine
+public function Take(Pool: Mem.Address; Index: uint64): Mem.Address;
+begin
+  const Worker: Mem.Address := Slot(Pool, Index);
+  const Task: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerTask);
+  Mem.StoreAddress(Worker, Layout.CpuWorkerTask, Mem.NullAddress);
+  return Task;
+end function;
+
+end unit;
+

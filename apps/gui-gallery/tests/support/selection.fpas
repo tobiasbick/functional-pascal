@@ -1,0 +1,103 @@
+// [Documentation](../../docs/behavior.md)
+
+unit Tests.Support.Selection;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses App.State as Model;
+uses App.Update as Update;
+uses App.View as Scene;
+uses Pages.Pickers.State as Pickers;
+uses Tests.Support.Evidence as Log;
+uses Tests.Support.Host as Host;
+
+type Journey = result of (array of Host.Presentation, Gui.Problem);
+
+type Batch = record
+  public Frame: int64;
+  public Events: array of Model.Message;
+end record;
+
+function RemoveFirst(var Driver: Gui.Driver): Journey;
+begin
+  var State: Model.State := Update.Update(Model.State(), Model.Message.SelectPage(11)).Model;
+  const Found: result of (Gui.Control, Gui.Problem) := Gui.WaitFor(
+    var Driver,
+    Scene.Describe(State),
+    'langs',
+    5,
+    0.2
+  );
+  case Found of
+    when Error(const Issue: Gui.Problem):
+      return Error(Issue);
+    when Ok(const Target: Gui.Control):
+      // The clear icon has no public ID. Measure from the field's leading edge at scale one.
+      const Pointer: Gui.Input := Gui.Input.MoveTo(
+        Target.Area.X + 39.0,
+        Target.Area.Y + Target.Area.Height / 2.0
+      );
+      var Trace: array of Host.Presentation := [];
+      const Sequence: array of array of Gui.Input := [
+        [Pointer],
+        [Gui.Input.Button(0, true)],
+        [Gui.Input.Button(0, false)],
+        []
+      ];
+      for Events: array of Gui.Input in Sequence do
+        const Current: Host.Presentation := Host.Present(var Driver, State, Events);
+        Trace := Trace + [Current];
+        State := Current.After;
+      end for;
+
+      return Ok(Trace);
+  end case;
+end function;
+
+// Exercise the selection invariant in a fresh headless context.
+public procedure RemoveOneLanguage();
+begin
+  Log.Scenario('RemoveOneLanguage');
+  const Evidence: Journey := Gui.Run(1080.0, 900.0, RemoveFirst);
+  case Evidence of
+    when Error(Gui.Problem.Invalid(const Reason: string)):
+      Assert.Fail(Reason);
+    when Ok(const Trace: array of Host.Presentation):
+      const Initial: array of boolean := [true, false, true, false, false, true, false, false];
+      const Changed: array of boolean := [false, false, true, false, false, true, false, false];
+      for Index: int64 := 0 to 3 do
+        const Current: Host.Presentation := Trace[Index];
+        const Expected: array of Model.Message := if Index = 2 then
+          [Model.Message.Picker(Pickers.Message.SetLanguages(Changed))]
+        else
+          []
+        end if;
+        Assert.Equal(
+          Batch(Frame := Trace[0].Shot.Number + Index, Events := Expected),
+          Batch(Frame := Current.Shot.Number, Events := Current.Shot.Messages)
+        );
+        const Field: Gui.Control := Gui.Find(Current.Shot, 'langs').Unwrap();
+        Assert.Equal(
+          if Index = 3 then
+            Changed
+          else
+            Initial
+          end if, Field.Selection
+        );
+        Assert.Equal(
+          if Index >= 2 then
+            Changed
+          else
+            Initial
+          end if, Current.After.Pickers.Languages
+        );
+        Assert.Equal(11, Current.After.Page);
+        Assert.Equal(Model.State().Pickers.Range, Current.After.Pickers.Range);
+        Log.Checked('selection messages, field and model');
+      end for;
+  end case;
+end procedure;
+
+end unit;
+

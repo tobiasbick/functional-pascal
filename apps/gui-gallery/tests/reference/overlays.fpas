@@ -1,0 +1,254 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.Overlays;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Inputs.Native as Fields;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Selection.Native as Choices;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Row(Ui: Raw.Context; Gap: float32);
+begin
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := Gap, Wrap := true));
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string; Gap: float32);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Raw.CardOptions(Gap := Gap));
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure Button(Ui: Raw.Context; Caption: string; Value: Native.ButtonOptions);
+begin
+  using const Data: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Button(Ui, Text(Ui, Caption), Some(C.Erase(Data.Address())));
+end procedure;
+
+@C.Layout
+type ItemOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Glyph field.
+  public Glyph: option of cpointer of C.Char := None;
+  // Native Subtitle field.
+  public Subtitle: option of cpointer of C.Char := None;
+  // Native Trailing field.
+  public Trailing: option of cpointer of C.Char := None;
+  // Native Selected field.
+  public Selected: boolean := false;
+  // Native Avatar field.
+  public Avatar: option of cpointer of C.Char := None;
+end record;
+
+procedure DrawIcon(
+  Ui: Raw.Context;
+  Glyph: cpointer of C.Char;
+  Points: float32;
+  Color: Raw.Color
+) external Cui name 'cui_icon';
+
+function ListRow(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  Options: cpointer of ItemOptions
+): boolean external Cui name 'cui_list_item_ex';
+
+procedure Tool(Ui: Raw.Context; Glyph: string; Hint: string; Shortcut: string);
+begin
+  using const Style: C.Block of Native.ButtonOptions := C.Allocate(1);
+  var Options: Native.ButtonOptions := Native.ButtonOptions(Tooltip := Some(Text(Ui, Hint)));
+  if Shortcut <> '' then
+    Options.Shortcut := Some(Text(Ui, Shortcut));
+  end if;
+
+  Style.Store(0, Options);
+  discard Native.IconButton(Ui, Text(Ui, Glyph), Style.Address());
+end procedure;
+
+// Submit the resting page_overlays scene with direct CUI calls.
+public procedure Draw(Ui: Raw.Context);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Overlays'), 2);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Dialogs and sheets', 'Esc or a click outside closes them. Focus stays inside.', 0.0);
+  Row(Ui, 8.0);
+  Button(Ui, 'Edit profile', Native.ButtonOptions(Icon := Some(Text(Ui, #57849))));
+  Button(Ui, 'Open sheet', Native.ButtonOptions(Icon := Some(Text(Ui, #57642))));
+  Button(
+    Ui,
+    'Delete project',
+    Native.ButtonOptions(Icon := Some(Text(Ui, #57742)), Variant := Nav.ButtonVariant.Danger)
+  );
+  Button(
+    Ui, 'Command palette', Native.ButtonOptions(
+      Icon := Some(Text(Ui, #57498)), Variant := Nav.ButtonVariant.Outline,
+      Tooltip := Some(Text(Ui, 'Search everything')), Shortcut := Some(Text(Ui, 'Ctrl K'))
+    )
+  );
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+  Section(Ui, 'Popover and context menu', '', 16.0);
+  Row(Ui, 8.0);
+  Button(Ui, 'Filters', Native.ButtonOptions(Icon := Some(Text(Ui, #57564))));
+  Raw.EndBox(Ui);
+  using const Area: C.Block of Raw.CardOptions := C.Allocate(1);
+  Area.Store(
+    0,
+    Raw.CardOptions(
+      Id := Some(Text(Ui, 'ctx-area')),
+      Muted := true,
+      Padding := 28.0,
+      Align := Layout.Alignment.Center,
+      Hoverable := true
+    )
+  );
+  discard Raw.Card(Ui, Some(Area.Address()));
+  DrawIcon(Ui, Text(Ui, #57526), 18.0, Raw.Color(Red := 7, Green := 197, Blue := 29));
+  using const Line: C.Block of Native.TextOptions := C.Allocate(1);
+  Line.Store(
+    0,
+    Native.TextOptions(Color := Raw.Color(Red := 6, Green := 197, Blue := 29), Align := 1)
+  );
+  Native.Text(Ui, Text(Ui, 'Right click this area'), Line.Address());
+  Raw.EndCard(Ui);
+  Raw.EndCard(Ui);
+  Section(Ui, 'Toasts', 'They stack, expand on hover and pause while you read.', 0.0);
+  Row(Ui, 8.0);
+  for Caption: string in [
+    'Save profile',
+    'Upload a 30 MB file',
+    'Archive a message',
+    'Check for updates'
+  ] do
+    Button(Ui, Caption, Native.ButtonOptions());
+  end for;
+
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+  Section(Ui, 'Tooltips', '', 0.0);
+  Row(Ui, 4.0);
+  Tool(Ui, #57437, 'Bold', 'Ctrl B');
+  Tool(Ui, #57595, 'Italic', 'Ctrl I');
+  Tool(Ui, #57754, 'Underline', 'Ctrl U');
+  Raw.Separator(Ui);
+  Tool(Ui, #57733, 'Align left', '');
+  Tool(Ui, #57606, 'Bulleted list', '');
+  Tool(Ui, #57602, 'Insert link', '');
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+// Show the initial draggable profile dialog.
+public procedure Profile(Ui: Raw.Context);
+begin
+  using const Options: C.Block of Native.DialogOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.DialogOptions(
+      Description := Some(Text(Ui, 'Changes are visible to your team.')),
+      Draggable := true,
+      Resizable := true
+    )
+  );
+  var Open: boolean := true;
+  if Raw.Dialog(Ui, Text(Ui, 'Edit profile'), var Open, Some(C.Erase(Options.Address()))) then
+    using const Name: C.Block of C.Char := C.TextBlock('Maya Okafor');
+    using const Email: C.Block of C.Char := C.TextBlock('maya@example.com');
+    using const F: C.Block of Fields.FieldOptions := C.Allocate(1);
+    F.Store(0, Fields.FieldOptions(Label := Some(Text(Ui, 'Name'))));
+    discard Raw.Input(
+      Ui,
+      Text(Ui, 'dlg-name'),
+      Name.Address(),
+      C.ToSize(Name.Elements),
+      Some(C.Erase(F.Address()))
+    );
+    F.Store(
+      0,
+      Fields.FieldOptions(Label := Some(Text(Ui, 'Email')), Icon := Some(Text(Ui, #57615)))
+    );
+    discard Raw.Input(
+      Ui,
+      Text(Ui, 'dlg-email'),
+      Email.Address(),
+      C.ToSize(Email.Elements),
+      Some(C.Erase(F.Address()))
+    );
+    var Enabled: boolean := true;
+    discard Raw.Switch(Ui, Text(Ui, 'Public profile'), var Enabled, None);
+    Native.BeginFooter(Ui);
+    Button(Ui, 'Cancel', Native.ButtonOptions());
+    Button(Ui, 'Save changes', Native.ButtonOptions(Variant := Nav.ButtonVariant.Primary));
+    Native.EndFooter(Ui);
+    Raw.EndDialog(Ui);
+  end if;
+end procedure;
+
+procedure Toggle(Ui: Raw.Context; Title: string; Hint: string; Enabled: boolean);
+begin
+  using const Check: C.Block of Choices.CheckOptions := C.Allocate(1);
+  Check.Store(0, Choices.CheckOptions(Description := Some(Text(Ui, Hint))));
+  var Value: boolean := Enabled;
+  discard Raw.Switch(Ui, Text(Ui, Title), var Value, Some(C.Erase(Check.Address())));
+end procedure;
+
+procedure Activity(Ui: Raw.Context; Title: string; Avatar: string; Time: string);
+begin
+  using const Data: C.Block of ItemOptions := C.Allocate(1);
+  Data.Store(0, ItemOptions(Avatar := Some(Text(Ui, Avatar)), Subtitle := Some(Text(Ui, Time))));
+  discard ListRow(Ui, Text(Ui, Title), Data.Address());
+end procedure;
+
+// Draw the initial notification sheet.
+public procedure Notifications(Ui: Raw.Context);
+begin
+  using const Data: C.Block of Native.SheetOptions := C.Allocate(1);
+  Data.Store(
+    0,
+    Native.SheetOptions(Description := Some(Text(Ui, 'Choose what we tell you about.')))
+  );
+  var Open: boolean := true;
+  if Native.Sheet(Ui, Text(Ui, 'Notifications'), var Open, Data.Address()) then
+    Toggle(Ui, 'Comments', 'When someone replies to you.', true);
+    Toggle(Ui, 'Mentions', 'When someone mentions you.', true);
+    Toggle(Ui, 'Weekly digest', 'A summary every Monday.', false);
+    Raw.Separator(Ui);
+    Raw.Label(Ui, Text(Ui, 'Recent'));
+    Activity(Ui, 'Jonas commented on Release 1.0', 'Jonas Berg', '2 minutes ago');
+    Activity(Ui, 'Priya invited you to Engines', 'Priya Nair', '1 hour ago');
+    Native.EndSheet(Ui);
+  end if;
+end procedure;
+
+end unit;
+

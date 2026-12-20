@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "compiler-semantic",
+  "kind": "units",
+  "namespaces": ["Compiler.Semantic"],
+  "exports": [
+    "Compiler.Semantic.Driver",
+    "Compiler.Semantic.Driver.Cache",
+    "Compiler.Semantic.Driver.Sources",
+    "Compiler.Semantic.Expressions.Patterns.Values",
+    "Compiler.Semantic.Interop",
+    "Compiler.Semantic.Model",
+    "Compiler.Semantic.Types",
+    "Compiler.Semantic.Types.Constants",
+    "Compiler.Semantic.Types.Generics",
+    "Compiler.Semantic.Types.Spelling"
+  ],
+  "references": [
+    "compiler-numerics.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-syntax.fpasproj",
+    "compiler-workspace.fpasproj"
+  ]
+}

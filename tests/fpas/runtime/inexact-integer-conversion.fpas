@@ -1,0 +1,11 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program InexactConversion;
+
+begin
+  var Value: float64 := 1.5;
+  discard cast Value as int8;
+end;
+
+end program;
+

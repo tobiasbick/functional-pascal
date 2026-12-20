@@ -1,0 +1,33 @@
+// [Documentation](../../../docs/pascal/program-structure/native-process.md#stack-overflow)
+
+program StackOverflow;
+
+uses Std.Process as Process;
+
+// Recurse until `Value` reaches `Limit`. A negative limit never stops.
+function Depth(Value: int64; Limit: int64): int64;
+begin
+  if Value = Limit then
+    return Value;
+  end if;
+
+  return Depth(Value + 1, Limit) + 1;
+end function;
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if (Arguments.Length() > 0) and (Arguments[0] = 'task') then
+    parallel
+      const Result: int64 := Depth(0, -1);
+    end parallel;
+
+    if Result = 0 then
+      Process.SetExitCode(2);
+    end if;
+  elsif Depth(0, -1) = 0 then
+    Process.SetExitCode(2);
+  end if;
+end;
+
+end program;
+

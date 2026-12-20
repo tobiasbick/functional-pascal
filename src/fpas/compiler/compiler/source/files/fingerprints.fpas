@@ -1,0 +1,231 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Files.Fingerprints;
+
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+uses Std.Time as Time;
+
+uses Compiler.Source.Files.Listings as Listings;
+
+// Number of lowercase hexadecimal characters in an encoded content fingerprint.
+public const TextWidth: int64 := 80;
+
+const HexDigits: array of string := [
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+];
+
+type CachedFile = record
+  public Size: uint64;
+  public Identity: option of Fs.FileIdentity;
+  public ModifiedAt: option of Fs.FileTime;
+  public ChangedAt: option of Fs.FileTime;
+  public Digest: array of uint8;
+end record;
+
+var FileCache: Maps.Table of (string, CachedFile) := Maps.Empty(Maps.HashText);
+var StartUnix: int64 := -1;
+
+function ProcessStartUnix(): int64;
+begin
+  if StartUnix < 0 then
+    case Time.UnixSeconds() of
+      when Ok(const Now: uint64):
+        StartUnix := cast Now as int64;
+      when Error(_):
+        StartUnix := 0;
+    end case;
+  end if;
+
+  return StartUnix;
+end function;
+
+function IsStable(Info: Fs.EntryInfo): boolean;
+begin
+  const Cutoff: int64 := ProcessStartUnix() - 1;
+  if (Cutoff <= 0) or (Info.Identity = None) then
+    return false;
+  end if;
+
+  case Info.ModifiedAt of
+    when Some(const Modified: Fs.FileTime):
+      if Modified.Seconds >= Cutoff then
+        return false;
+      end if;
+    when None:
+      return false;
+  end case;
+
+  case Info.ChangedAt of
+    when Some(const Changed: Fs.FileTime):
+      return Changed.Seconds < Cutoff;
+    when None:
+      return true;
+  end case;
+end function;
+
+function SameMetadata(Cached: CachedFile; Info: Fs.EntryInfo): boolean;
+begin
+  return (Cached.Size = Info.Size) and (Cached.Identity = Info.Identity)
+    and (Cached.ModifiedAt = Info.ModifiedAt) and (Cached.ChangedAt = Info.ChangedAt);
+end function;
+
+function RecordedSize(Saved: array of uint8): uint64;
+begin
+  var Value: uint64 := cast 0 as uint64;
+  for Index: int64 := 0 to 7 do
+    Value := Value or (cast Saved[Index] as uint64 shl cast (Index * 8) as uint64);
+  end for;
+
+  return Value;
+end function;
+
+// Return the eight-byte length and SHA-256 of Content.
+public function ContentDigest(Content: array of uint8): array of uint8;
+begin
+  case Native.DigestBytes(Content) of
+    when Ok(const Digest: array of uint8):
+      return Digest;
+    when Error(_):
+      panic('Input exceeds the content digest limit.');
+  end case;
+end function;
+
+function DigestForStat(Path: string; Info: Fs.EntryInfo): result of (array of uint8, Fs.IoError);
+begin
+  case Maps.TryGet(FileCache, Path) of
+    when Some(const Cached: CachedFile) if SameMetadata(Cached, Info):
+      return Ok(Cached.Digest);
+    when Some(_), None:
+      null;
+  end case;
+
+  const Digest: array of uint8 := try Native.Digest(Path);
+  if IsStable(Info) then
+    Maps.Set(
+      var FileCache,
+      Path,
+      CachedFile(
+        Size := Info.Size,
+        Identity := Info.Identity,
+        ModifiedAt := Info.ModifiedAt,
+        ChangedAt := Info.ChangedAt,
+        Digest := Digest
+      )
+    );
+  end if;
+
+  return Ok(Digest);
+end function;
+
+// Return the eight-byte length and SHA-256 of the regular file at Path, reusing a metadata-verified
+// digest from this invocation when the file's timestamps predate process start.
+public function FileDigest(Path: string): result of (array of uint8, Fs.IoError);
+begin
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+      return DigestForStat(Path, Info);
+    when Ok(_), Error(_):
+      return Native.Digest(Path);
+  end case;
+end function;
+
+// Encode a length and SHA-256 digest as lowercase hexadecimal.
+public function Text(Digest: array of uint8): string;
+begin
+  var Output: Builder.Buffer := Builder.Empty();
+  for Byte: uint8 in Digest do
+    const Value: int64 := cast Byte as int64;
+    Builder.Append(var Output, HexDigits[Value shr 4] + HexDigits[Value and 15]);
+  end for;
+
+  return Builder.Finish(Output);
+end function;
+
+// Return the hexadecimal content fingerprint of Content.
+public function Bytes(Content: array of uint8): string;
+begin
+  return Text(ContentDigest(Content));
+end function;
+
+// Report whether the file or source listing at Path still has the content digest Saved.
+public function MatchesDigest(Path: string; Saved: array of uint8): boolean;
+begin
+  if not Listings.IsListing(Path) then
+    case Fs.Stat(Path) of
+      when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+        if (Saved.Length() = 40) and (Info.Size <> RecordedSize(Saved)) then
+          return false;
+        end if;
+
+        return DigestForStat(Path, Info) = Ok(Saved);
+      when Ok(_), Error(_):
+        return Native.Digest(Path) = Ok(Saved);
+    end case;
+  end if;
+
+  case Listings.Read(Path) of
+    when Some(const Data: array of uint8):
+      return ContentDigest(Data) = Saved;
+    when None:
+      return false;
+  end case;
+end function;
+
+// Verify that every path in Digests still has its recorded content on disk.
+public function MatchesDigests(Digests: dict of string to array of uint8): boolean;
+begin
+  for Path: string in Digests do
+    if not MatchesDigest(Path, Digests[Path]) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function SelectedDigests(
+  Files: dict of string to array of uint8;
+  Skip: array of string
+): dict of string to array of uint8;
+begin
+  var Digests: dict of string to array of uint8 := [:];
+  for Path: string in Files do
+    if not (Path in Skip) then
+      Digests[Path] := ContentDigest(Files[Path]);
+    end if;
+  end for;
+
+  return Digests;
+end function;
+
+// Replace every raw file entry in Files with its compact content digest.
+public function DigestMap(
+  Files: dict of string to array of uint8
+): dict of string to array of uint8;
+begin
+  return SelectedDigests(Files, []);
+end function;
+
+// Fingerprint captured paths and their Digests in order.
+public function DigestId(Digests: dict of string to array of uint8): string;
+begin
+  var Stamps: Builder.Buffer := Builder.Empty();
+  for Path: string in Digests do
+    Builder.Append(var Stamps, Json.Quote(Path) + ':' + Text(Digests[Path]) + ',');
+  end for;
+
+  return Bytes(Builder.Finish(Stamps).ToUtf8Bytes());
+end function;
+
+// Fingerprint the captured Files in their existing order, excluding the paths in Skip.
+public function SnapshotId(Files: dict of string to array of uint8; Skip: array of string): string;
+begin
+  return DigestId(SelectedDigests(Files, Skip));
+end function;
+
+end unit;
+

@@ -1,0 +1,239 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Statements.Values;
+
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+
+uses Compiler.Semantic.Expressions as Expressions;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Places as Places;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Spelling as Spelling;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function Following(UnitData: Model.UnitSemantics; Node: Nodes.Node): Nodes.Span;
+begin
+  const Next: Tokens.Token := Tokens.Read(UnitData.Source.Document, Node.EndByte);
+  return Nodes.Span(StartByte := Next.At, EndByte := Next.Past);
+end function;
+
+// Add the recoverable type of Node to Entry and its existing parse error in UnitData.
+// Only offer the insertion when Actual has a spelling in State at this site.
+procedure MissingType(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol;
+  Node: Nodes.Node;
+  Actual: int64
+);
+begin
+  if Actual = Types.Pending then
+    return;
+  end if;
+  const Name: string := Spelling.Render(State, Actual, UnitData.UnitId);
+  if Name = '' then
+    return;
+  end if;
+
+  const Next: Tokens.Token := Tokens.Read(UnitData.Source.Document, Node.NamePast);
+  const Colon: boolean := Next.Word = ':';
+  const Position: int64 := if Colon then
+    Next.Past
+  else
+    Node.NamePast
+  end if;
+  for I: int64 := 0 to UnitData.Problems.Length() - 1 do
+    var Issue: Diagnostics.Diagnostic := UnitData.Problems[I];
+    if (Issue.StartByte = Position) and (Issue.Code = Codes.Syntax) then
+      const Source: array of uint8 := UnitData.Source.Document.Text;
+      const Insert: string := (if Colon then
+        ' '
+      else
+        ': '
+      end if) + Name;
+      Issue.Help := Text.Decode(
+        Source,
+        Node.StartByte,
+        Position
+      ) + Insert + Text.Decode(Source, Position, Node.EndByte);
+      Issue.Expected := Some(
+        Diagnostics.Expectation(Kind := 'binding-type', Expected := [Name], Found := ':=')
+      );
+      Issue.Fix := Some(
+        Diagnostics.LocalFix(
+          Title := 'Insert the binding type',
+          ExpectedText := '',
+          NewText := Insert
+        )
+      );
+      UnitData.Problems[I] := Issue;
+      Model.SaveSymbol(
+        var State, Entry with
+          TypeId := Actual;
+        end with
+      );
+      return;
+    end if;
+  end for;
+end procedure;
+
+// Check Actual against the type of Entry for the local binding Node in UnitData.
+// Use State to spell both types and Message to describe a mismatch.
+public procedure LocalType(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol;
+  Node: Nodes.Node;
+  Actual: int64;
+  Message: string
+);
+begin
+  if Node.FirstChild = Node.LastChild then
+    MissingType(var State, var UnitData, Entry, Node, Actual);
+    return;
+  end if;
+
+  if Types.Compatible(State.TypeTable, Entry.TypeId, Actual) then
+    return;
+  end if;
+  const Expr: Nodes.Node := Model.NodeAt(UnitData, Node.LastChild);
+  const Range: Nodes.Span := Nodes.Span(StartByte := Expr.StartByte, EndByte := Expr.EndByte);
+  Model.Problem(var UnitData, Range, Codes.TypeMismatch, Message);
+  const Written: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+  const Wanted: string := if (Written.Tag = Nodes.Kind.NamedType) and (Written.FirstChild < 0) then
+    Written.Name
+  else
+    Spelling.Display(State, Entry.TypeId, UnitData.UnitId)
+  end if;
+  const Found: string := Spelling.Display(State, Actual, UnitData.UnitId);
+  if (Wanted <> '') and (Found <> '') then
+    const Index: int64 := UnitData.Problems.Length() - 1;
+    UnitData.Problems[Index].Message := Message + ', expected ' + Wanted + ', found ' + Found + '.';
+    UnitData.Problems[Index].Expected := Some(
+      Diagnostics.Expectation(Kind := 'type', Expected := [Wanted], Found := Found)
+    );
+    if (Wanted = 'int64') and (Found = 'string') and (Expr.Tag = Nodes.Kind.Literal)
+      and (Expr.EndByte - Expr.StartByte >= 3) and (Expr.EndByte - Expr.StartByte <= 21)
+    then
+      const Digits: string := Text.Decode(
+        UnitData.Source.Document.Text,
+        Expr.StartByte + 1,
+        Expr.EndByte - 1
+      );
+      case Parse.Int64(Digits, Format.Radix.Decimal) of
+        when Ok(const Number: int64) if Diagnostics.FormatDecimal(Number) = Digits:
+          UnitData.Problems[
+            Index
+          ].Help := 'Integer literals do not use quotes. If you mean a number, write ' + Digits +
+            '.';
+        when Ok(_), Error(_):
+          null;
+      end case;
+    end if;
+  end if;
+end procedure;
+
+// Report when the expression at ExpressionNode is incompatible with Expected.
+public procedure Demand(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Expected: int64;
+  Actual: int64;
+  ExpressionNode: int64;
+  Message: string
+);
+begin
+  if Types.Compatible(State.TypeTable, Expected, Actual) then
+    return;
+  end if;
+  const Range: Nodes.Span := Following(UnitData, Model.NodeAt(UnitData, ExpressionNode));
+  Model.Problem(var UnitData, Range, Codes.TypeMismatch, Message);
+end procedure;
+
+// Check Node's assignment target and value. Body checks routines inside either expression.
+public procedure CheckAssignment(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Frame: Scopes.Frame;
+  Node: Nodes.Node;
+  Body: Scopes.CodeReader
+);
+begin
+  const Before: int64 := UnitData.Problems.Length();
+  const Target: Model.Expression := Expressions.Read(
+    var State, var UnitData, Frame, Node.FirstChild, Types.Pending, Body
+  );
+  if UnitData.Problems.Length() = Before then
+    case Places.Check(State, var UnitData, Node.FirstChild, Places.Usage.Assignment) of
+      when Some(const Place: Model.Place):
+        if Model.SymbolAt(State, Place.Root).Kind = Model.SymbolKind.GlobalVar then
+          UnitData.HostEffects := UnitData.HostEffects + [
+            Model.EffectUse(
+              Owner := Frame.Owner, Site := Model.NameRange(Node),
+              Restriction := 'write to a mutable global'
+            )
+          ];
+        end if;
+      when None:
+        null;
+    end case;
+  end if;
+  const Actual: Model.Expression := Expressions.Read(
+    var State, var UnitData, Frame, Node.LastChild, Target.TypeId, Body
+  );
+  Demand(
+    State, var UnitData, Target.TypeId, Actual.TypeId, Node.LastChild,
+    'Assigned value has a different type'
+  );
+end procedure;
+
+// Check Node's return value against Frame's result type. Body checks nested routines.
+public procedure CheckReturn(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Frame: Scopes.Frame;
+  Node: Nodes.Node;
+  Body: Scopes.CodeReader
+);
+begin
+  if Node.FirstChild < 0 then
+    if (Frame.Returned <> Types.Pending)
+      and (Types.Read(State.TypeTable, Frame.Returned).Tag <> Types.Kind.VoidValue)
+    then
+      Model.TokenProblem(
+        Codes.ReturnValue,
+        var UnitData,
+        Node.StartByte,
+        'Return requires a value'
+      );
+    end if;
+
+    return;
+  end if;
+
+  if Types.Read(State.TypeTable, Frame.Returned).Tag = Types.Kind.VoidValue then
+    Model.TokenProblem(
+      Codes.ReturnValue,
+      var UnitData,
+      Node.StartByte,
+      'A procedure cannot return a value'
+    );
+    return;
+  end if;
+  const Actual: Model.Expression := Expressions.Read(
+    var State, var UnitData, Frame, Node.FirstChild, Frame.Returned, Body
+  );
+  Demand(
+    State, var UnitData, Frame.Returned, Actual.TypeId, Node.FirstChild,
+    'Return value has a different type'
+  );
+end procedure;
+
+end unit;
+

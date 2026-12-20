@@ -1,0 +1,123 @@
+// [Documentation](../../../docs/pascal/program-structure/native-ownership.md#recursive-constructors)
+
+program RecursiveReuse;
+
+uses Std.Console as Console;
+uses Std.Memory as Memory;
+uses Std.Process as Process;
+
+type Tree = enum
+  // Payload that changes at each level.
+  Leaf(Value: int64);
+  // Children that can share the same node.
+  Fork(Left: Tree; Right: Tree);
+end enum;
+
+type Chain = enum
+  // The terminal payload lets the test count all completed traversals.
+  Last(Value: int64);
+  // One reference field.
+  Link(Tail: Chain);
+  // One scalar and one reference field.
+  Marked(Mark: int64; Tail: Chain);
+end enum;
+
+// Each recursive return needs a different payload size from its empty token.
+function Resize(Input: Chain): Chain;
+begin
+  case Input of
+    when Chain.Last(const N: int64):
+      return Chain.Last(N + 1);
+    when Chain.Link(const Tail: Chain):
+      return Chain.Marked(7, Resize(Tail));
+    when Chain.Marked(_, const Tail: Chain):
+      return Chain.Link(Resize(Tail));
+  end case;
+end function;
+
+procedure DifferentSizes();
+begin
+  var Current: Chain := Chain.Link(Chain.Marked(7, Chain.Last(0)));
+  for Round: int64 := 1 to 17 do
+    Current := Resize(Current);
+  end for;
+
+  if not (Current is Chain.Marked(7, Chain.Link(Chain.Last(17)))) then
+    panic('lost a field when changing node size');
+  end if;
+end procedure;
+
+function Grow(Depth: int64; Last: int64): Tree;
+begin
+  if Depth = 0 then
+    return Tree.Leaf(Last);
+  end if;
+
+  return Tree.Fork(Grow(Depth - 1, 1), Grow(Depth - 1, Last));
+end function;
+
+function Increment(Input: Tree): Tree;
+begin
+  case Input of
+    when Tree.Leaf(const N: int64):
+      return Tree.Leaf(N + 1);
+    when Tree.Fork(const Left: Tree, const Right: Tree):
+      return Tree.Fork(Increment(Left), Increment(Right));
+  end case;
+end function;
+
+function Sum(Input: Tree): int64;
+begin
+  case Input of
+    when Tree.Leaf(const N: int64):
+      return N;
+    when Tree.Fork(const Left: Tree, const Right: Tree):
+      return Sum(Left) + Sum(Right);
+  end case;
+end function;
+
+procedure Shared();
+begin
+  const Part: Tree := Grow(2, 1);
+  const Original: Tree := Tree.Fork(Part, Part);
+  const One: Tree := Increment(Original);
+  const Two: Tree := Increment(Tree.Fork(Part, Part));
+  if (Sum(Part) <> 4) or (Sum(Original) <> 8) or (Sum(One) <> 16) or (Sum(Two) <> 16) then
+    panic('shared subtree changed');
+  end if;
+end procedure;
+
+procedure Observed();
+begin
+  var Root: Tree := Grow(3, 1);
+  const Watch: Memory.Weak of Tree := Memory.Weaken(Root);
+  Root := Increment(Root);
+  if (Memory.Target(Watch) is Some(_)) or (Sum(Root) <> 16) then
+    panic('weak reference saw the replacement');
+  end if;
+end procedure;
+
+begin
+  if 'fail' in Process.Arguments() then
+    const Bad: Tree := Grow(3, 9223372036854775807);
+    discard Sum(Increment(Bad));
+    panic('expected overflow');
+  end if;
+
+  Shared();
+  Observed();
+  DifferentSizes();
+  var Current: Tree := Grow(4, 1);
+  for Round: int64 := 1 to 16 do
+    Current := Increment(Current);
+  end for;
+
+  if Sum(Current) <> 16 * 17 then
+    panic('lost recursive result');
+  end if;
+
+  Console.WriteLn('recursive-ok');
+end;
+
+end program;
+

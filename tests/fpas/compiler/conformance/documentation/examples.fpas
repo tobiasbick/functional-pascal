@@ -1,0 +1,472 @@
+// [Documentation](../../../../../docs/pascal/program-structure/documentation-examples.md)
+
+unit Tests.Fpas.Compiler.Conformance.Documentation.Examples;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Math.Integer as Int;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+uses Tests.Fpas.Compiler.Conformance.Documentation.Contexts as Contexts;
+uses Tests.Fpas.Compiler.Conformance.Documentation.Execution as Execution;
+uses Tests.Fpas.Compiler.Conformance.Documentation.Fences as Fences;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+type Example = record
+  public FileName: string;
+  public UnitName: string;
+  public Source: string;
+  public FenceLine: int64;
+  public LeadingLines: int64;
+  public IsUnit: boolean;
+  public RunTests: boolean;
+  public ExpectedOutput: option of string;
+end record;
+
+function Location(Page: string; Line: int64): string;
+begin
+  return Page + ':' + Diagnostics.FormatDecimal(Line) + ': ';
+end function;
+
+function BeginsWith(Value: string; Prefix: string): boolean;
+begin
+  const Data: array of uint8 := Value.ToUtf8Bytes();
+  const Count: int64 := Prefix.ToUtf8Bytes().Length();
+  return (Data.Length() >= Count) and (Text.Decode(Data, 0, Count) = Prefix);
+end function;
+
+function IsPascal(LabelText: string): boolean;
+begin
+  return (LabelText = 'pascal') or BeginsWith(LabelText, 'pascal ')
+    or BeginsWith(LabelText, 'pascal'#9);
+end function;
+
+function Prepare(Page: string; Block: Fences.Block; Output: option of string): Example;
+begin
+  const LabelText: string := Block.LabelText;
+  const Here: string := Location(Page, Block.Line);
+  var Prepared: Contexts.Example := Contexts.Example(Source := Block.Source);
+  if BeginsWith(LabelText, 'pascal fragment=') then
+    const LabelBytes: array of uint8 := LabelText.ToUtf8Bytes();
+    const Name: string := Text.Decode(LabelBytes, 16, LabelBytes.Length());
+    case Contexts.Prepare(Name, Block.Source) of
+      when Some(const Wrapped: Contexts.Example):
+        Prepared := Wrapped;
+      when None:
+        Assert.Fail(Here + 'Unknown fragment context ' + Name);
+    end case;
+  elsif not (LabelText in ['pascal', 'pascal run', 'pascal test']) then
+    Assert.Fail(Here + 'Unknown Pascal fence instructions ' + LabelText);
+  end if;
+
+  const Heading: Pool.Header := Parser.ParseHeader(
+    Directives.Read(Page, Prepared.Source.ToUtf8Bytes()), false
+  );
+  if (Heading.Kind = Nodes.FileKind.InvalidFile) or (Heading.Problems.Length() <> 0) then
+    Assert.Fail(Here + 'Expected a complete program, a unit, or a named fragment');
+  end if;
+  const IsUnit: boolean := Heading.Kind = Nodes.FileKind.UnitFile;
+  if (LabelText = 'pascal test') and not IsUnit then
+    Assert.Fail(Here + 'Test examples must declare a unit');
+  end if;
+
+  if IsUnit and (Output <> None) then
+    Assert.Fail(Here + 'Output checks require a program');
+  end if;
+
+  const FileName: string := if IsUnit then
+    Strings.Replace(Strings.LowerAscii(Heading.Name), '.', '/') + '.fpas'
+  else
+    'example-' + Diagnostics.FormatDecimal(Block.Line) + '.fpas'
+  end if;
+  return Example(
+    FileName := FileName,
+    UnitName := Heading.Name,
+    Source := Prepared.Source,
+    FenceLine := Block.Line,
+    LeadingLines := Prepared.LeadingLines,
+    IsUnit := IsUnit,
+    RunTests := LabelText = 'pascal test',
+    ExpectedOutput := Output
+  );
+end function;
+
+function Examples(Page: string; Blocks: array of Fences.Block): array of Example;
+begin
+  var Items: ArrayList.Buffer of Example := ArrayList.Empty();
+  var Pending: option of Fences.Block := None;
+  for Block: Fences.Block in Blocks do
+    if IsPascal(Block.LabelText) then
+      case Pending of
+        when Some(const Run: Fences.Block):
+          Assert.Fail(Location(Page, Run.Line) + 'Expected a text stdout fence');
+        when None:
+          null;
+      end case;
+
+      if Block.LabelText = 'pascal run' then
+        Pending := Some(Block);
+      else
+        ArrayList.Append(var Items, Prepare(Page, Block, None));
+      end if;
+    elsif Block.LabelText = 'text stdout' then
+      case Pending of
+        when Some(const Run: Fences.Block):
+          ArrayList.Append(var Items, Prepare(Page, Run, Some(Block.Source)));
+        when None:
+          Assert.Fail(Location(Page, Block.Line) + 'Stdout fence requires a pascal run example');
+      end case;
+
+      Pending := None;
+    end if;
+  end for;
+
+  case Pending of
+    when Some(const Run: Fences.Block):
+      Assert.Fail(Location(Page, Run.Line) + 'Expected a text stdout fence');
+    when None:
+      null;
+  end case;
+
+  return ArrayList.Finish(Items);
+end function;
+
+function Report(
+  Page: string;
+  Directory: string;
+  Items: array of Example;
+  FallbackLine: int64;
+  Step: string;
+  Captured: Child.RunOutput
+): string;
+begin
+  const Output: string := Utf8.Decode(Captured.Stdout + Captured.Stderr).Unwrap();
+  const Data: array of uint8 := Output.ToUtf8Bytes();
+  const Rules: Paths.Style := Paths.NativeStyle();
+  var At: int64 := 0;
+  while At < Data.Length() do
+    const Past: int64 := Text.LinePast(Data, At);
+    const Row: string := Text.Decode(Data, At, Past);
+    for Item: Example in Items do
+      const Path: string := Paths.Normalize(Harness.Join(Directory, Item.FileName), Rules) + ':';
+      if BeginsWith(Row, Path) then
+        const First: int64 := At + Path.ToUtf8Bytes().Length();
+        var EndAt: int64 := First;
+        while (EndAt < Past) and (Data[EndAt] >= 48) and (Data[EndAt] <= 57) do
+          EndAt := EndAt + 1;
+        end while;
+
+        const Number: string := Text.Decode(Data, First, EndAt);
+        case Json.TryToInt64(Json.JsonValue.NumberValue(Number)) of
+          when Some(const Line: int64):
+            const Offset: int64 := Line - Item.LeadingLines;
+            const Mapped: int64 := if Offset > 0 then
+              Item.FenceLine + Offset
+            else
+              Item.FenceLine
+            end if;
+            return Location(Page, Mapped) + Step + #10 + Output;
+          when None:
+            null;
+        end case;
+      end if;
+    end for;
+
+    At := Past + 1;
+  end while;
+
+  return Location(Page, FallbackLine) + Step + #10 + Output;
+end function;
+
+procedure CheckResult(
+  Page: string;
+  Directory: string;
+  Items: array of Example;
+  Line: int64;
+  Step: string;
+  Captured: Child.RunOutput;
+  var Issues: ArrayList.Buffer of string
+);
+begin
+  if Captured.Status <> Child.ExitStatus.Exited(0) then
+    ArrayList.Append(var Issues, Report(Page, Directory, Items, Line, Step, Captured));
+  end if;
+end procedure;
+
+procedure CheckProgram(
+  Page: string;
+  Directory: string;
+  Items: array of Example;
+  Item: Example;
+  var Issues: ArrayList.Buffer of string
+);
+begin
+  const Image: string := 'example-' + Diagnostics.FormatDecimal(Item.FenceLine) + '.exe';
+  const Here: string := Location(Page, Item.FenceLine);
+  const Built: Child.RunOutput := Execution.Compiler(
+    Here, Directory, ['build', '--progress=off', Item.FileName, Image]
+  );
+  if Built.Status <> Child.ExitStatus.Exited(0) then
+    ArrayList.Append(
+      var Issues,
+      Report(Page, Directory, Items, Item.FenceLine, 'Build failed', Built)
+    );
+    return;
+  end if;
+
+  case Item.ExpectedOutput of
+    when Some(const Expected: string):
+      const Run: Child.RunOutput := Execution.Capture(
+        Here,
+        Directory,
+        Harness.Join(Directory, Image),
+        [],
+        15000
+      );
+      if (Run.Status <> Child.ExitStatus.Exited(0)) or (Run.Stdout <> Expected.ToUtf8Bytes())
+        or (Run.Stderr.Length() <> 0)
+      then
+        ArrayList.Append(
+          var Issues, Report(
+            Page, Directory, Items, Item.FenceLine,
+            'Expected exit 0, empty stderr, and stdout:'#10 + Expected + 'Actual output:', Run
+          )
+        );
+      end if;
+    when None:
+      null;
+  end case;
+end procedure;
+
+procedure CheckPage(Page: string; Bytes: array of uint8; var Issues: ArrayList.Buffer of string);
+begin
+  var Blocks: array of Fences.Block := [];
+  case Fences.Read(Bytes) of
+    when Error(Fences.FenceError.Unclosed(const Line: int64)):
+      ArrayList.Append(var Issues, Location(Page, Line) + 'Unclosed Markdown fence');
+      return;
+    when Ok(const ReadBlocks: array of Fences.Block):
+      Blocks := ReadBlocks;
+  end case;
+  const Items: array of Example := Examples(Page, Blocks);
+  if Items.Length() = 0 then
+    return;
+  end if;
+
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  var Units: array of string := [];
+  var Exports: array of string := [];
+  var Namespaces: array of string := [];
+  var RunTests: boolean := false;
+  var UnitLine: int64 := 0;
+  for Item: Example in Items do
+    if Item.IsUnit then
+      if Item.FileName in Units then
+        Assert.Fail(Location(Page, Item.FenceLine) + 'Duplicate unit example ' + Item.FileName);
+      end if;
+
+      Units := Units + [Item.FileName];
+      Exports := Exports + [Json.Quote(Item.UnitName)];
+      const Namespace: string := Json.Quote(Strings.Split(Item.UnitName, '.')[0]);
+      if not (Namespace in Namespaces) then
+        Namespaces := Namespaces + [Namespace];
+      end if;
+
+      RunTests := RunTests or Item.RunTests;
+      UnitLine := Item.FenceLine;
+      const Parent: string := Paths.Parent(
+        Harness.Join(Work.Directory, Item.FileName), Paths.NativeStyle()
+      );
+      discard Dir.CreateAll(Parent).Unwrap();
+    end if;
+
+    Harness.Write(Work.Directory, Item.FileName, Item.Source);
+  end for;
+
+  for Item: Example in Items do
+    const Formatted: Child.RunOutput := Execution.Compiler(
+      Location(Page, Item.FenceLine),
+      Work.Directory,
+      ['fmt', '--check', '--progress=off', Item.FileName]
+    );
+    CheckResult(
+      Page,
+      Work.Directory,
+      Items,
+      Item.FenceLine,
+      'Format check failed',
+      Formatted,
+      var Issues
+    );
+    if not Item.IsUnit then
+      CheckProgram(Page, Work.Directory, Items, Item, var Issues);
+    end if;
+  end for;
+
+  if Units.Length() > 0 then
+    const Kind: string := if RunTests then
+      'tests'
+    else
+      'units'
+    end if;
+    const ExportField: string := if RunTests then
+      ''
+    else
+      ',"exports":[' + Strings.Join(Exports, ',') + ']'
+    end if;
+    Harness.Write(
+      Work.Directory, 'examples.fpasproj',
+      '{"version":1,"name":"doc-examples","kind":"' + Kind + '","namespaces":[' + Strings.Join(
+        Namespaces,
+        ','
+      ) +
+      ']' + ExportField + '}'
+    );
+    const Command: string := if RunTests then
+      'test'
+    else
+      'check'
+    end if;
+    const Checked: Child.RunOutput := Execution.Compiler(
+      Location(Page, UnitLine), Work.Directory, [Command, '--progress=off', 'examples.fpasproj']
+    );
+    CheckResult(
+      Page,
+      Work.Directory,
+      Items,
+      UnitLine,
+      'Unit ' + Command + ' failed',
+      Checked,
+      var Issues
+    );
+  end if;
+end procedure;
+
+procedure CheckPages(Pages: array of string);
+begin
+  var Issues: ArrayList.Buffer of string := ArrayList.Empty();
+  for Page: string in Pages do
+    CheckPage(Page, File.ReadBytes(Harness.Join(Harness.Repository(), Page)).Unwrap(), var Issues);
+  end for;
+
+  if ArrayList.Length(Issues) > 0 then
+    var Reported: Builder.Buffer := Builder.Empty();
+    for Issue: string in ArrayList.Finish(Issues) do
+      Builder.Append(var Reported, Issue + #10);
+    end for;
+
+    Assert.Fail(Builder.Finish(Reported));
+  end if;
+end procedure;
+
+@Test.Theory('Documentation examples build and use canonical formatting')
+@Test.TimeLimit(120000)
+function DocumentationExamplesBuildAndUseCanonicalFormatting(): array of Test.TestCase;
+begin
+  const Root: string := 'docs/pascal';
+  using const Listing: Dir.Cursor := Dir.OpenTree(
+    Harness.Join(Harness.Repository(), Root)
+  ).Unwrap();
+  var Sections: ArrayList.Buffer of string := ArrayList.Empty();
+  ArrayList.Append(var Sections, Root);
+  while true do
+    case Dir.Next(Listing).Unwrap() of
+      when None:
+        break;
+      when Some(const Entry: Dir.Entry):
+        if Entry.Kind = Fs.EntryKind.Directory then
+          const Part: string := Paths.Normalize(Entry.RelativePath, Paths.NativeStyle());
+          ArrayList.Append(var Sections, Root + '/' + Part);
+        end if;
+    end case;
+  end while;
+
+  var Cases: ArrayList.Buffer of Test.TestCase := ArrayList.Empty();
+  for Section: string in Arrays.Sort(ArrayList.Finish(Sections)) do
+    using const Files: Dir.Cursor := Dir.Open(Harness.Join(Harness.Repository(), Section)).Unwrap();
+    var PathsFound: ArrayList.Buffer of string := ArrayList.Empty();
+    while true do
+      case Dir.NextMatching(Files, '*.md').Unwrap() of
+        when None:
+          break;
+        when Some(const Page: Dir.Entry):
+          if Page.Kind = Fs.EntryKind.RegularFile then
+            ArrayList.Append(var PathsFound, Section + '/' + Page.Name);
+          end if;
+      end case;
+    end while;
+    const Pages: array of string := Arrays.Sort(ArrayList.Finish(PathsFound));
+    var Start: int64 := 0;
+    while Start < Pages.Length() do
+      const Batch: array of string := Arrays.Slice(
+        Pages,
+        Start,
+        Int.Min(48, Pages.Length() - Start)
+      );
+      const Label: string := if Batch.Length() = Pages.Length() then
+        Section
+      else
+        Batch[0]
+      end if;
+      ArrayList.Append(
+        var Cases, Test.MakeCase(
+          Label, procedure() begin
+            CheckPages(Batch);
+          end procedure
+        )
+      );
+      Start := Start + Batch.Length();
+    end while;
+  end for;
+
+  return ArrayList.Finish(Cases);
+end function;
+
+@Test.Fact
+procedure DocumentationFencesRespectDelimiterLengthIndentationAndLineEndings();
+begin
+  const Markdown: string := '~~~~markdown'#13#10'```pascal'#13#10'ignored'#13#10'```'#13#10
+    '~~~~'#13#10'  ```pascal fragment=body  '#13#10'  null;'#13#10#13#10'  ````';
+  const Blocks: array of Fences.Block := Fences.Read(Markdown.ToUtf8Bytes()).Unwrap();
+  Assert.Equal(2, Blocks.Length());
+  Assert.Equal(6, Blocks[1].Line);
+  Assert.Equal('pascal fragment=body', Blocks[1].LabelText);
+  Assert.Equal('null;'#10#10, Blocks[1].Source);
+  Assert.IsTrue(
+    Fences.Read('```pascal'#10'null;'.ToUtf8Bytes()) is Error(Fences.FenceError.Unclosed(1))
+  );
+end procedure;
+
+@Test.Fact
+procedure DocumentationReportsFailuresAtThePage();
+begin
+  const Markdown: string := '# Example'#10#10'```pascal run'#10'program Example;'#10#10
+    'uses Std.Console as Console;'#10#10'begin'#10'  Console.WriteLn( ''actual'' );'#10'end;'#10#10
+    'end program;'#10#10'```'#10#10'```text stdout'#10'expected'#10'```'#10#10
+    '```pascal fragment=body'#10'  const Value: int64 := ''invalid'';'#10'```'#10;
+  var Issues: ArrayList.Buffer of string := ArrayList.Empty();
+  CheckPage('example.md', Markdown.ToUtf8Bytes(), var Issues);
+  Assert.Equal(3, ArrayList.Length(Issues));
+  Assert.ContainsText('example.md:9: Format check failed', ArrayList.Get(Issues, 0));
+  Assert.ContainsText('example.md:3: Expected exit 0', ArrayList.Get(Issues, 1));
+  Assert.ContainsText('example.md:21: Build failed', ArrayList.Get(Issues, 2));
+end procedure;
+
+end unit;
+

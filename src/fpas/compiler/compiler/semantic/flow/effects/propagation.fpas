@@ -1,0 +1,434 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects.Propagation;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Flow.Effects as Effects;
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Flow.Effects.Implied as Calls;
+uses Compiler.Semantic.Flow.Effects.Initialization as Initialization;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Syntax.Nodes as Nodes;
+
+procedure AddFlag(var Set: Graphs.FlagSet; Id: int64);
+begin
+  if not Maps.Contains(Set, Id) then
+    Maps.Set(var Set, Id, true);
+  end if;
+end procedure;
+
+procedure AddEdge(var Edges: Graphs.EdgeMap; FromId: int64; ToId: int64);
+begin
+  const Previous: array of int64 := case Maps.TryGet(Edges, FromId) of
+    when Some(const Found: array of int64): Found;
+    when None: [];
+  end case;
+  if not (ToId in Previous) then
+    Maps.Set(var Edges, FromId, Previous + [ToId]);
+  end if;
+end procedure;
+
+// Type IDs preserve argument labels, even on nested callables. Hash only the outer
+// component shapes and let Types.Same compare the complete signature.
+function SignatureHash(Store: Types.Table; Id: int64): uint64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(Store, Id);
+  var Hash: uint64 := Maps.HashInt64(Shape.Parts.Length());
+  for Part: int64 in Shape.Parts do
+    const Component: Types.TypeInfo := Types.Read(Store, Part);
+    Hash := (Hash shl 5) xor Maps.HashInt64(
+      Component.Declaration
+    ) xor Maps.HashText(Component.Name);
+  end for;
+
+  return Hash;
+end function;
+
+// Group ordinary and instantiated targets by callable type, independent of parameter labels.
+function CallTargets(State: Model.WorkspaceSemantics; Instances: Graphs.EdgeMap): Graphs.EdgeMap;
+begin
+  const Store: Types.Table := State.TypeTable;
+  var Targets: Graphs.EdgeMap := Maps.EmptyWithEquality(
+    function(Key: int64): uint64 begin
+      return SignatureHash(Store, Key);
+    end function,
+    function(Left: int64; Right: int64): boolean begin
+      return Types.Same(Store, Left, Right);
+    end function
+  );
+  for Group: Maps.Entry of (int64, array of int64) in Maps.Entries(Instances) do
+    for TargetId: int64 in Group.Value do
+      AddEdge(var Targets, Group.Key, TargetId);
+    end for;
+  end for;
+
+  for Item: Model.UnitSemantics in State.Units do
+    for Id: int64 in Item.Closures do
+      AddEdge(var Targets, Model.SymbolAt(State, Id).TypeId, Id);
+    end for;
+
+    for Page: array of Model.RefRecord in Item.References do
+      for Use: Model.RefRecord in Page do
+        if Use.IsCall then
+          continue;
+        end if;
+        const Target: Model.Symbol := Model.SymbolAt(State, Use.TargetSymbol);
+        if Effects.IsRoutine(Target) then
+          AddEdge(var Targets, Target.TypeId, Target.Id);
+        end if;
+      end for;
+    end for;
+  end for;
+
+  return Targets;
+end function;
+
+type CallableOrigin = enum
+  Unknown;
+  Known;
+  PureIntrinsic;
+end enum;
+
+function OriginOf(
+  State: Model.WorkspaceSemantics;
+  UnitId: int64;
+  NodeId: int64;
+  Seen: array of int64
+): CallableOrigin;
+begin
+  if NodeId < 0 then
+    return CallableOrigin.Unknown;
+  end if;
+  const Item: Model.UnitSemantics := State.Units[UnitId];
+  const At: Nodes.Node := Model.NodeAt(Item, NodeId);
+  if At.Tag = Nodes.Kind.Closure then
+    return CallableOrigin.Known;
+  end if;
+
+  if At.Tag in [Nodes.Kind.Group, Nodes.Kind.NamedArg] then
+    return OriginOf(State, UnitId, At.FirstChild, Seen);
+  end if;
+
+  if not (At.Tag in [Nodes.Kind.Name, Nodes.Kind.Member]) then
+    return CallableOrigin.Unknown;
+  end if;
+  const Info: Model.Expression := Model.ExpressionAt(Item, NodeId);
+  if (Info.BuiltinUnit = 'value') and (Info.BuiltinName = 'FromCodePoint') then
+    return CallableOrigin.PureIntrinsic;
+  end if;
+
+  if (Info.BuiltinUnit = '') and (Info.BuiltinName in ['Some', 'Ok', 'Error']) then
+    return CallableOrigin.PureIntrinsic;
+  end if;
+
+  if (Info.SymbolId < 0) or (Info.SymbolId in Seen) then
+    return CallableOrigin.Unknown;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+  if Effects.IsRoutine(Entry) then
+    return CallableOrigin.Known;
+  end if;
+
+  if Entry.IsMutable or (Entry.NodeId < 0) or not (Entry.Kind in [
+    Model.SymbolKind.Constant,
+    Model.SymbolKind.LocalBinding
+  ])
+  then
+    return CallableOrigin.Unknown;
+  end if;
+  const Defined: Nodes.Node := Model.NodeAt(State.Units[Entry.OwnerUnit], Entry.NodeId);
+  return OriginOf(State, Entry.OwnerUnit, Defined.LastChild, Seen + [Entry.Id]);
+end function;
+
+procedure CheckContract(var UnitData: Model.UnitSemantics; Position: int64);
+begin
+  const Document: Directives.Document := UnitData.Source.Document;
+  const Site: Diagnostics.Location := Diagnostics.Locate(Document.Path, Document.Text, Position);
+  const Message: string := 'Host I/O is not allowed in a contract clause';
+  for Issue: Diagnostics.Diagnostic in UnitData.Problems do
+    if (Issue.Source.Line = Site.Line) and (Issue.Source.Column = Site.Column) and (Issue.Message =
+      Message)
+    then
+      return;
+    end if;
+  end for;
+
+  UnitData.Problems := UnitData.Problems + [
+    Diagnostics.Diagnostic(Source := Site, Code := Codes.ContractIo, Message := Message)
+  ];
+end procedure;
+
+procedure RejectContract(var State: Model.WorkspaceSemantics; UnitId: int64; Position: int64);
+begin
+  var Item: Model.UnitSemantics := State.Units[UnitId];
+  CheckContract(var Item, Position);
+  State.Units[UnitId] := Item;
+end procedure;
+
+function HasProblems(State: Model.WorkspaceSemantics): boolean;
+begin
+  for Item: Model.UnitSemantics in State.Units do
+    if Item.Problems.Length() > 0 then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Compute transitive host effects and validate contract calls against the completed workspace.
+public procedure Finish(var State: Model.WorkspaceSemantics);
+begin
+  const Implied: Calls.Findings := if HasProblems(State) then
+    Calls.Findings()
+  else
+    Calls.Collect(var State)
+  end if;
+  const Targets: Graphs.EdgeMap := CallTargets(State, Implied.Targets);
+  var Callers: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  var Direct: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var CpuHost: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var Writes: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var Restrictions: Graphs.LabelMap := Maps.Empty(Maps.HashInt64);
+  var Mutable: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var UnknownOrigin: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var MissingTarget: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var Dependencies: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  for Item: Model.UnitSemantics in State.Units do
+    Inputs.OnPulse();
+    for Use: Model.EffectUse in Item.HostEffects do
+      if Use.Owner < 0 then
+        continue;
+      end if;
+
+      if Use.Restriction = 'write to a mutable global' then
+        AddFlag(var Writes, Use.Owner);
+        Maps.Set(var Restrictions, Use.Owner, Use.Restriction);
+        continue;
+      end if;
+
+      AddFlag(var Direct, Use.Owner);
+      if Use.Restriction = 'worker math' then
+        continue;
+      end if;
+
+      AddFlag(var CpuHost, Use.Owner);
+      if (Use.Restriction <> '') and not Maps.Contains(Restrictions, Use.Owner) then
+        AddFlag(var Writes, Use.Owner);
+        Maps.Set(var Restrictions, Use.Owner, Use.Restriction);
+      end if;
+    end for;
+
+    for Group: array of int64 in Item.ParallelGroups do
+      for Binding: int64 in Group do
+        const Owner: int64 := Model.SymbolAt(State, Binding).EnclosingSymbol;
+        if Owner >= 0 then
+          AddEdge(var Dependencies, Owner, Binding);
+          AddEdge(var Callers, Binding, Owner);
+        end if;
+      end for;
+    end for;
+
+    for Page: array of Model.RefRecord in Item.References do
+      for Use: Model.RefRecord in Page do
+        if Use.EnclosingSymbol < 0 then
+          continue;
+        end if;
+        const Target: Model.Symbol := Model.SymbolAt(State, Use.TargetSymbol);
+        const DirectCall: boolean := Use.IsCall and Effects.IsRoutine(Target);
+        if DirectCall or Initialization.IsGlobal(Target) then
+          AddEdge(var Dependencies, Use.EnclosingSymbol, Target.Id);
+        end if;
+
+        if Target.Kind = Model.SymbolKind.GlobalVar then
+          AddFlag(var Mutable, Use.EnclosingSymbol);
+        end if;
+
+        if DirectCall then
+          AddEdge(var Callers, Target.Id, Use.EnclosingSymbol);
+        end if;
+      end for;
+    end for;
+
+    for Use: Model.IndirectCall in Item.IndirectCalls do
+      if Use.Owner < 0 then
+        continue;
+      end if;
+      const Origin: CallableOrigin := OriginOf(State, Item.UnitId, Use.CalleeNode, []);
+      if Origin = CallableOrigin.PureIntrinsic then
+        continue;
+      end if;
+
+      if Use.CpuOnly then
+        const Actual: int64 := Graphs.ItemTarget(State, Item.UnitId, Use.CalleeNode);
+        if Actual >= 0 then
+          AddEdge(var Callers, Actual, Use.Owner);
+          AddEdge(var Dependencies, Use.Owner, Actual);
+          continue;
+        end if;
+      end if;
+
+      if Origin = CallableOrigin.Unknown then
+        AddFlag(var UnknownOrigin, Use.Owner);
+      end if;
+
+      case Maps.TryGet(Targets, Use.Signature) of
+        when Some(const Matches: array of int64):
+          for TargetId: int64 in Matches do
+            AddEdge(var Callers, TargetId, Use.Owner);
+            AddEdge(var Dependencies, Use.Owner, TargetId);
+          end for;
+        when None:
+          // Each instance of a generic routine reports its own missing target.
+          if not Types.Generic(State.TypeTable, Use.Signature) then
+            AddFlag(var MissingTarget, Use.Owner);
+            AddFlag(var UnknownOrigin, Use.Owner);
+          end if;
+      end case;
+    end for;
+  end for;
+
+  for Slot: int64 := 0 to ArrayList.Length(Implied.Links) - 1 do
+    const Found: Calls.Link := ArrayList.Get(Implied.Links, Slot);
+    AddEdge(var Callers, Found.Callee, Found.Caller);
+    AddEdge(var Dependencies, Found.Caller, Found.Callee);
+  end for;
+
+  for Slot: int64 := 0 to ArrayList.Length(Implied.Dispatches) - 1 do
+    const Use: Calls.Dispatch := ArrayList.Get(Implied.Dispatches, Slot);
+    case Maps.TryGet(Targets, Use.Signature) of
+      when Some(const Matches: array of int64):
+        for TargetId: int64 in Matches do
+          AddEdge(var Callers, TargetId, Use.Caller);
+          AddEdge(var Dependencies, Use.Caller, TargetId);
+        end for;
+      when None:
+        AddFlag(var MissingTarget, Use.Caller);
+        AddFlag(var UnknownOrigin, Use.Caller);
+    end case;
+  end for;
+  const CpuRestricted: Graphs.FlagSet := Graphs.Propagate(CpuHost, Callers);
+  const Host: Maps.Table of (int64, boolean) := Graphs.Propagate(Direct, Callers);
+  const Restricted: Maps.Table of (int64, boolean) := Graphs.Propagate(Writes, Callers);
+  const MutableReads: Maps.Table of (int64, boolean) := Graphs.Propagate(Mutable, Callers);
+  const Unresolved: Maps.Table of (int64, boolean) := Graphs.Propagate(UnknownOrigin, Callers);
+  const Unprovable: Maps.Table of (int64, boolean) := Graphs.Propagate(MissingTarget, Callers);
+  for Id: int64 := 0 to State.SymbolCount - 1 do
+    const PerformsIo: boolean := Maps.Contains(Host, Id);
+    const ReadsGlobal: boolean := Maps.Contains(MutableReads, Id);
+    if not (PerformsIo or ReadsGlobal) then
+      continue;
+    end if;
+    var Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    Entry.MayPerformIo := PerformsIo;
+    Entry.MayReadMutableGlobal := ReadsGlobal;
+    Model.SaveSymbol(var State, Entry);
+  end for;
+
+  for Slot: int64 := 0 to ArrayList.Length(Implied.Contracts) - 1 do
+    const Found: Calls.ContractLink := ArrayList.Get(Implied.Contracts, Slot);
+    if Maps.Contains(Host, Found.Callee) then
+      RejectContract(var State, Found.UnitId, Found.ContractAt);
+    end if;
+  end for;
+
+  for Slot: int64 := 0 to ArrayList.Length(Implied.Dispatches) - 1 do
+    const Use: Calls.Dispatch := ArrayList.Get(Implied.Dispatches, Slot);
+    if Use.ContractAt < 0 then
+      continue;
+    end if;
+
+    case Maps.TryGet(Targets, Use.Signature) of
+      when Some(const Matches: array of int64):
+        for TargetId: int64 in Matches do
+          if Maps.Contains(Host, TargetId) then
+            RejectContract(var State, Use.UnitId, Use.ContractAt);
+            break;
+          end if;
+        end for;
+      when None:
+        null;
+    end case;
+  end for;
+
+  for Slot: int64 := 0 to State.Units.Length() - 1 do
+    var Item: Model.UnitSemantics := State.Units[Slot];
+    const ContractCalls: array of Model.EffectUse := Item.ContractCalls;
+    for Use: Model.EffectUse in ContractCalls do
+      if Maps.Contains(Host, Use.Owner) then
+        CheckContract(var Item, Use.Site.StartByte);
+      end if;
+    end for;
+    const IndirectCalls: array of Model.IndirectCall := Item.IndirectCalls;
+    for Use: Model.IndirectCall in IndirectCalls do
+      if Use.CpuOnly then
+        const Actual: int64 := Graphs.ItemTarget(State, Item.UnitId, Use.CalleeNode);
+        var Reason: string := '';
+        if Actual < 0 then
+          if OriginOf(State, Slot, Use.CalleeNode, []) <> CallableOrigin.PureIntrinsic then
+            Reason := 'unresolved indirect call';
+          end if;
+        elsif Maps.Contains(Unresolved, Actual) then
+          Reason := 'unresolved indirect call';
+        elsif Maps.Contains(MutableReads, Actual) then
+          Reason := 'mutable global';
+        elsif Maps.Contains(
+          CpuRestricted,
+          Actual
+        ) or (Model.SymbolAt(State, Actual).Kind = Model.SymbolKind.CImport)
+        then
+          Reason := 'host I/O or native C call';
+        end if;
+
+        if Reason <> '' then
+          const Site: Nodes.Span := Model.NameRange(Model.NodeAt(Item, Use.CalleeNode));
+          Model.Problem(
+            var Item,
+            Site,
+            Codes.ParallelEffect,
+            'array.GenerateParallel Item has a forbidden effect: ' + Reason
+          );
+        end if;
+      end if;
+
+      if Use.ContractAt < 0 then
+        continue;
+      end if;
+
+      case Maps.TryGet(Targets, Use.Signature) of
+        when Some(const Matches: array of int64):
+          for TargetId: int64 in Matches do
+            if Maps.Contains(Host, TargetId) then
+              CheckContract(var Item, Use.ContractAt);
+              break;
+            end if;
+          end for;
+        when None:
+          null;
+      end case;
+    end for;
+
+    Graphs.Check(
+      var State,
+      var Item,
+      Restricted,
+      MutableReads,
+      Unresolved,
+      Dependencies,
+      Restrictions
+    );
+    State.Units[Slot] := Item;
+  end for;
+
+  Initialization.Check(var State, Dependencies, Unprovable);
+end procedure;
+
+end unit;
+

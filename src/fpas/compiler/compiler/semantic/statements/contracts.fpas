@@ -1,0 +1,62 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Statements.Contracts;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Signatures as Signatures;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Declare the result name of the contract clause Node at node Id in Scope. Do nothing for a clause
+// without a result name.
+public procedure DeclareResult(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  var Scope: Scopes.Frame;
+  Id: int64;
+  Node: Nodes.Node
+);
+begin
+  if Node.Name = '' then
+    return;
+  end if;
+  const Where: Nodes.Span := Model.NameRange(Node);
+  const TypeNode: int64 := Signatures.DirectType(UnitData, Node);
+  const View: Scopes.Frame := Scope;
+  const Written: int64 := Signatures.ResolveType(var State, var UnitData, View, TypeNode);
+  if Scope.Returned = Builtins.Scalar(var State, 'void') then
+    Model.Problem(
+      var UnitData,
+      Where,
+      Codes.ContractResult,
+      'Procedures cannot name a return value in ensures'
+    );
+  elsif (Written <> Types.Pending) and (Written <> Scope.Returned) then
+    Model.Problem(
+      var UnitData,
+      Where,
+      Codes.TypeMismatch,
+      'ensures result binding has a different type'
+    );
+  end if;
+
+  Scopes.CheckDistinct(State, var UnitData, View, Node.Name, Where);
+  const Binding: int64 := Scopes.Declare(
+    var State,
+    var UnitData,
+    Id,
+    Scope.Owner,
+    Model.SymbolKind.LocalBinding,
+    false
+  );
+  var Entry: Model.Symbol := Model.SymbolAt(State, Binding);
+  Entry.TypeId := Scope.Returned;
+  Model.SaveSymbol(var State, Entry);
+  Scope.Names[Node.Name] := Binding;
+end procedure;
+
+end unit;
+

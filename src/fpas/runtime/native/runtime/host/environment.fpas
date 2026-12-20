@@ -1,0 +1,238 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Environment;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Text as Text;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Process.Platform as ProcessPlatform;
+#endif
+@Rt.Routine
+procedure Fault(Reply: Mem.Address; ErrorTag: uint64; Code: uint64);
+begin
+  Mem.StoreU64(
+    Reply,
+    cast 0 as uint64,
+    Layout.HostStatusIoError or (ErrorTag shl cast 32 as uint64)
+  );
+  Mem.StoreU64(Reply, Layout.HostReplyCode, Code);
+end procedure;
+
+@Rt.Routine
+procedure Value(Reply: Mem.Address; Data: Mem.Address; Length: uint64);
+begin
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Data);
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Length);
+end procedure;
+
+@Rt.Routine
+function ValidName(Name: Mem.Address; Size: uint64): boolean;
+begin
+  if Size = cast 0 as uint64 or Size >= cast 65536 as uint64 then
+    return false;
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Size do
+    const Byte: uint8 := Mem.LoadU8(Name, Index);
+    if Byte = cast 0 as uint8 or Byte = cast 61 as uint8 then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function Translate(
+  Page: uint32;
+  Flags: uint32;
+  Source: Mem.Address;
+  Size: int32;
+  Target: Mem.Address;
+  Capacity: int32
+): int32 external Kernel32 name 'MultiByteToWideChar';
+
+@Rt.Routine
+function GetEnvironmentWide(
+  Name: Mem.Address;
+  Target: Mem.Address;
+  Capacity: uint32
+): uint32 external Kernel32 name 'GetEnvironmentVariableW';
+
+@Rt.Routine
+procedure SetLastError(Code: uint32) external Kernel32 name 'SetLastError';
+
+@Rt.Routine
+function LastError(): uint32 external Kernel32 name 'GetLastError';
+
+@Rt.Routine
+procedure EmptyOrError(Reply: Mem.Address; Code: uint64);
+begin
+  if Code = cast 0 as uint64 then
+    Value(Reply, Mem.NullAddress, cast 0 as uint64);
+  else
+    Fault(
+      Reply, if Code = cast 203 as uint64 then
+        cast 0 as uint64
+      else
+        cast 4 as uint64
+      end if, Code
+    );
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure Query(Reply: Mem.Address; Name: Mem.Address);
+begin
+  SetLastError(cast 0 as uint32);
+  var Needed: uint32 := GetEnvironmentWide(Name, Mem.NullAddress, cast 0 as uint32);
+  if Needed = cast 0 as uint32 then
+    EmptyOrError(Reply, cast LastError() as uint64);
+    return;
+  end if;
+
+  var Attempt: uint64 := cast 0 as uint64;
+  while Attempt < cast 3 as uint64 and Needed <= cast 65536 as uint32 do
+    const Wide: Mem.Address := Mem.Allocate(cast Needed as uint64 * cast 2 as uint64);
+    if Wide = Mem.NullAddress then
+      Fault(Reply, cast 2 as uint64, cast 0 as uint64);
+      return;
+    end if;
+
+    SetLastError(cast 0 as uint32);
+    const Written: uint32 := GetEnvironmentWide(Name, Wide, Needed);
+    if Written = cast 0 as uint32 then
+      const Code: uint32 := LastError();
+      Mem.Free(Wide);
+      EmptyOrError(Reply, cast Code as uint64);
+      return;
+    end if;
+
+    if Written < Needed then
+      const Bytes: Mem.Address := ProcessPlatform.ToUtf8(Wide);
+      Mem.Free(Wide);
+      if Bytes = Mem.NullAddress then
+        Fault(Reply, cast 10 as uint64, cast 0 as uint64);
+      else
+        Value(Reply, Bytes, Text.TextLength(Bytes));
+      end if;
+
+      return;
+    end if;
+
+    Needed := Written;
+    Mem.Free(Wide);
+    Attempt := Attempt + cast 1 as uint64;
+  end while;
+
+  Fault(Reply, cast 2 as uint64, cast 0 as uint64);
+end procedure;
+
+@Rt.Routine
+procedure Lookup(Reply: Mem.Address; Name: Mem.Address);
+begin
+  const Size: int32 := Translate(
+    cast 65001 as uint32,
+    cast 8 as uint32,
+    Name,
+    cast -1 as int32,
+    Mem.NullAddress,
+    cast 0 as int32
+  );
+  if Size <= cast 0 as int32 then
+    Fault(Reply, cast 10 as uint64, cast 0 as uint64);
+    return;
+  end if;
+  const Wide: Mem.Address := Mem.Allocate(cast Size as uint64 * cast 2 as uint64);
+  if Wide = Mem.NullAddress then
+    Fault(Reply, cast 2 as uint64, cast 0 as uint64);
+    return;
+  end if;
+
+  if Translate(
+    cast 65001 as uint32,
+    cast 8 as uint32,
+    Name,
+    cast -1 as int32,
+    Wide,
+    Size
+  ) = Size
+  then
+    Query(Reply, Wide);
+  else
+    Fault(Reply, cast 10 as uint64, cast 0 as uint64);
+  end if;
+
+  Mem.Free(Wide);
+end procedure;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function GetEnv(Name: Mem.Address): Mem.Address external LibC name 'getenv';
+
+@Rt.Routine
+function LimitedLength(Source: Mem.Address; MaxSize: uint64): uint64 external LibC name 'strnlen';
+
+@Rt.Routine
+procedure Lookup(Reply: Mem.Address; Name: Mem.Address);
+begin
+  const Found: Mem.Address := GetEnv(Name);
+  if Found = Mem.NullAddress then
+    Fault(Reply, cast 0 as uint64, cast 0 as uint64);
+    return;
+  end if;
+  const Length: uint64 := LimitedLength(Found, cast 65537 as uint64);
+  if Length > cast 65536 as uint64 then
+    Fault(Reply, cast 2 as uint64, cast 0 as uint64);
+    return;
+  end if;
+
+  if not Utf8.Valid(Found, Length) then
+    Fault(Reply, cast 10 as uint64, cast 0 as uint64);
+    return;
+  end if;
+
+  if Length = cast 0 as uint64 then
+    Value(Reply, Mem.NullAddress, cast 0 as uint64);
+    return;
+  end if;
+  const Copy: Mem.Address := Mem.Allocate(Length);
+  if Copy = Mem.NullAddress then
+    Fault(Reply, cast 2 as uint64, cast 0 as uint64);
+    return;
+  end if;
+
+  Mem.Copy(Copy, Found, Length);
+  Value(Reply, Copy, Length);
+end procedure;
+#endif
+// Read a prepared environment request. On success the reply owns the returned UTF-8 bytes.
+@Rt.Routine
+public procedure Read(Call: Mem.Address);
+begin
+  const Name: Mem.Address := Mem.LoadAddress(Call, Layout.HostReqText);
+  const Size: uint64 := Mem.LoadU64(Call, Layout.HostReqText + Layout.HostSpanLength);
+  const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
+  if ValidName(Name, Size) then
+    Lookup(Reply, Name);
+  else
+    Fault(Reply, cast 10 as uint64, cast 0 as uint64);
+  end if;
+end procedure;
+
+end unit;
+

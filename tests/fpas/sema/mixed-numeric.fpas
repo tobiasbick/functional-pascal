@@ -1,0 +1,12 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program MixedNumeric;
+
+begin
+  const SignedValue: int8 := -1;
+  const UnsignedValue: uint8 := 1;
+  discard SignedValue + UnsignedValue;
+end;
+
+end program;
+

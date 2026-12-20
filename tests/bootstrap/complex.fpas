@@ -1,0 +1,85 @@
+// [Documentation](../../docs/pascal/std/math/complex.md)
+
+unit Tests.Bootstrap.Complex;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ComplexNumbers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Fixture('compiler/complex_numbers.fpas');
+  Bootstrap.Compile(Work.Directory, Source, 0, '');
+  Harness.Compile(Work.Directory, Source, 'native.exe');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure ChecksAndSpecializesComplexOperators();
+begin
+  Bootstrap.RunBoth(
+    'program Demo; uses Std.Math.Complex as C;'#10
+    'function Twice of T(X: T; Z: C.Value): C.Value;'#10
+    'begin return -Z - Z; end function;'#10
+    'begin if Twice(0, C.Create(2.0, 3.0)) <> C.Create(-4.0, -6.0) then'#10
+    '  panic(''Wrong result''); end if; end; end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure UnrelatedRecordsHaveNoArithmetic();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'bad.fpas',
+    'program Bad; type Value = record public Real: float64; public Imaginary: float64; end record; begin const Z: Value := Value(Real := 0.0, Imaginary := 1.0); discard Z + Z; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'Arithmetic');
+  Harness.Reject(Work.Directory, 'bad.fpas', ['Arithmetic requires numeric operands']);
+end procedure;
+
+@Test.Fact
+procedure DivisionByZeroRejectsTheDenominator();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'zero.fpas',
+    'program Demo; uses Std.Math.Complex as C; begin discard C.Create(1.0, 0.0) / C.Create(0.0, 0.0); end; end program;'
+  );
+  Harness.Compile(Work.Directory, 'zero.fpas', 'zero.exe');
+  Harness.Run(
+    Work.Directory,
+    'zero.exe',
+    [],
+    1,
+    '',
+    ['FP5104', 'Precondition failed', 'Std.Math.Complex.Divide']
+  );
+end procedure;
+
+@Test.Fact
+procedure RealOperandsNeedExplicitConversion();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'mixed.fpas',
+    'program Demo; uses Std.Math.Complex as C; begin discard C.Create(1.0, 0.0) + 2.0; end; end program;'
+  );
+  Bootstrap.Compile(
+    Work.Directory,
+    'mixed.fpas',
+    1,
+    'Numeric literal needs a concrete numeric type'
+  );
+  Harness.Reject(Work.Directory, 'mixed.fpas', ['Arithmetic requires operands of one type']);
+end procedure;
+
+end unit;
+

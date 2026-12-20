@@ -1,0 +1,134 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.DiagnosticParity;
+
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.Json as ReportFormat;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Rows(Report: Json.JsonDocument): array of int64;
+begin
+  const Slot: int64 := Fields.Field(Report, Report.Root, 'diagnostics');
+  case Report.GetNode(Slot).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      return Items;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected compiler diagnostics.');
+  end case;
+end function;
+
+function AtNumber(Report: Json.JsonDocument; Row: int64; Name: string): int64;
+begin
+  const Slot: int64 := Fields.Field(Report, Row, Name);
+  if Slot < 0 then
+    return -1;
+  end if;
+
+  case Json.TryToInt64(Report.GetNode(Slot).Value) of
+    when Some(const Number: int64):
+      return Number;
+    when None:
+      return -1;
+  end case;
+end function;
+
+function FirstChild(Report: Json.JsonDocument; Row: int64; Name: string): int64;
+begin
+  const Slot: int64 := Fields.Field(Report, Row, Name);
+  if Slot < 0 then
+    return -1;
+  end if;
+
+  case Report.GetNode(Slot).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      return if Items.Length() = 0 then
+        -1
+      else
+        Items[0]
+      end if;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return -1;
+  end case;
+end function;
+
+function FieldText(Report: Json.JsonDocument; Row: int64; Name: string): string;
+begin
+  if Row < 0 then
+    return '';
+  end if;
+  const Slot: int64 := Fields.Field(Report, Row, Name);
+  return if Slot < 0 then
+    ''
+  else
+    Fields.Render(Report, Slot)
+  end if;
+end function;
+
+procedure CompareMetadata(
+  Report: Json.JsonDocument;
+  LegacyRow: int64;
+  Issue: Diagnostics.Diagnostic
+);
+begin
+  const Actual: Json.JsonDocument := Json.Parse(
+    ReportFormat.JsonDiagnostic(Issue).ToUtf8Bytes()
+  ).Unwrap();
+  for Name: string in ['help', 'expectation', 'argument'] do
+    Assert.Equal(FieldText(Report, LegacyRow, Name), FieldText(Actual, Actual.Root, Name));
+  end for;
+  const WantedFix: int64 := FirstChild(Report, LegacyRow, 'fixes');
+  const FoundFix: int64 := FirstChild(Actual, Actual.Root, 'fixes');
+  if (WantedFix >= 0) or (FoundFix >= 0) then
+    Assert.IsTrue((WantedFix >= 0) and (FoundFix >= 0));
+    Assert.Equal(FieldText(Report, WantedFix, 'title'), FieldText(Actual, FoundFix, 'title'));
+    const WantedEdit: int64 := FirstChild(Report, WantedFix, 'edits');
+    const FoundEdit: int64 := FirstChild(Actual, FoundFix, 'edits');
+    for Name: string in ['startByte', 'endByte', 'expectedText', 'newText'] do
+      Assert.Equal(FieldText(Report, WantedEdit, Name), FieldText(Actual, FoundEdit, Name));
+    end for;
+  end if;
+  const WantedNote: int64 := FirstChild(Report, LegacyRow, 'related');
+  const FoundNote: int64 := FirstChild(Actual, Actual.Root, 'related');
+  for Name: string in ['line', 'column', 'message'] do
+    Assert.Equal(FieldText(Report, WantedNote, Name), FieldText(Actual, FoundNote, Name));
+  end for;
+end procedure;
+
+// Compare diagnostic codes, ranges and metadata with the CLI report.
+public procedure Compare(
+  World: Model.WorkspaceSemantics;
+  Legacy: Harness.Execution;
+  Description: string
+);
+begin
+  const Report: Json.JsonDocument := Json.Parse(Legacy.Output.ToUtf8Bytes()).Unwrap();
+  const Known: array of int64 := Rows(Report);
+  Assert.IsTrue(Known.Length() > 0);
+  const First: int64 := Known[0];
+  const ExpectedCode: string := Fields.Render(Report, Fields.Field(Report, First, 'code'));
+  const ExpectedLine: int64 := AtNumber(Report, First, 'line');
+  const ExpectedColumn: int64 := AtNumber(Report, First, 'column');
+  const Start: int64 := AtNumber(Report, First, 'startByte');
+  const Past: int64 := AtNumber(Report, First, 'endByte');
+  for Item: Model.UnitSemantics in World.Units do
+    for Issue: Diagnostics.Diagnostic in Item.Problems do
+      if (Json.Quote(Issue.Code) = ExpectedCode) and (Issue.Source.Line = ExpectedLine)
+        and (Issue.Source.Column = ExpectedColumn) and (Issue.StartByte = Start)
+        and (Issue.EndByte = Past) and (Description in Issue.Message)
+      then
+        CompareMetadata(Report, First, Issue);
+        return;
+      end if;
+    end for;
+  end for;
+
+  panic('No matching semantic diagnostic for ' + Description + '.');
+end procedure;
+
+end unit;
+

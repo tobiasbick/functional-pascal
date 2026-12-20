@@ -1,0 +1,58 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/formatting.md#command-line)
+
+unit Compiler.Cli.Format.Diff;
+
+uses Std.Console as Console;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.PlanFormat as PlanFormat;
+
+// Return a unified diff of the source bytes Before and After for Path.
+// Include up to three lines of unchanged context at each end.
+public function Render(Path: string; Before: array of uint8; After: array of uint8): string;
+begin
+  return PlanFormat.RenderDiff(Path, Before, After);
+end function;
+
+function StylePatch(Patch: string): string;
+begin
+  const Color: boolean := CliDiagnostics.OutputColorEnabled();
+  if not Color then
+    return Patch;
+  end if;
+  const Items: array of string := Strings.Split(Patch, #10);
+  var Out: Builder.Buffer := Builder.Empty();
+  for Index: int64 := 0 to Items.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Out, #10);
+    end if;
+    const Row: string := Items[Index];
+    if Strings.StartsWith(Row, '--- ') or Strings.StartsWith(Row, '+++ ') then
+      Builder.Append(var Out, CliDiagnostics.Paint(true, '1', Row));
+    elsif Strings.StartsWith(Row, '@@ ') then
+      Builder.Append(var Out, CliDiagnostics.Paint(true, '36', Row));
+    elsif Strings.StartsWith(Row, '-') then
+      Builder.Append(var Out, CliDiagnostics.Paint(true, '31', Row));
+    elsif Strings.StartsWith(Row, '+') then
+      Builder.Append(var Out, CliDiagnostics.Paint(true, '32', Row));
+    else
+      Builder.Append(var Out, Row);
+    end if;
+  end for;
+
+  return Builder.Finish(Out);
+end function;
+
+// Write the unified diff of Before and After for Path to standard output.
+public procedure Write(Path: string; Before: array of uint8; After: array of uint8);
+begin
+  const Patch: string := Render(Path, Before, After);
+  Options.Charge(Patch, false);
+  Console.Write(StylePatch(Patch));
+end procedure;
+
+end unit;
+

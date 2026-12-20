@@ -1,0 +1,515 @@
+// [Documentation](../../../../docs/pascal/std/time/zones.md)
+
+unit Std.Time.Zones;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Path;
+uses Std.Math.Integer as Integer;
+uses Std.Process as Process;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+uses Std.Time.Arithmetic as Math;
+uses Std.Time.Calendar as Calendar;
+uses Std.Time.Iso as Iso;
+uses Std.Time.Zones.Posix as Posix;
+uses Std.Time.Zones.Rules as Rules;
+uses Std.Time.Zones.Tzif as Tzif;
+uses Std.Time.Zones.Windows as Windows;
+
+// Reasons for failing to load a zone, convert a civil time, or read a timestamp.
+public type ZoneError = error
+  // Name must be an IANA-style name or a supported system TZ setting.
+  InvalidName = 'Expected an IANA time zone name';
+  // The selected database has no file for Name.
+  UnknownZone(Name: string) = 'Time zone does not exist in the selected database';
+  // Select a directory with Unix-scale TZif files.
+  MissingDatabase = 'Set TZDIR to an IANA TZif database directory';
+  // A file or environment read failed.
+  Io(Cause: Fs.IoError) = 'Could not read time zone configuration';
+  // The time zone file is malformed or unsupported.
+  InvalidData = 'Expected valid Unix-scale TZif time zone data';
+  // UTC offset must be less than 24 hours in magnitude.
+  InvalidOffset = 'Expected a UTC offset between -23:59:59 and +23:59:59';
+  // Local time lies in a skipped range during a zone transition.
+  NonexistentLocalTime = 'Local time is skipped by a time zone transition';
+  // Local time has multiple mappings. Earlier and Later are the extreme instants.
+  AmbiguousLocalTime(
+    Earlier: Time.Instant;
+    Later: Time.Instant
+  ) = 'Local time occurs more than once in this time zone';
+  // The instant or civil date exceeds the supported range.
+  OutOfRange = 'Time zone conversion is outside the supported range';
+  // Text fails RFC 3339 syntax or contains an unsupported leap second.
+  InvalidTimestamp = 'Expected an RFC 3339 timestamp with an explicit UTC offset';
+  // RFC 3339 cannot represent offsets with seconds.
+  OffsetHasSeconds = 'RFC 3339 requires a UTC offset in whole minutes';
+end error;
+
+// An exact offset in seconds east of UTC.
+public type UtcOffset = record
+  // Signed local offset from UTC in whole seconds.
+  public Seconds: int64;
+end record;
+
+// A named set of time zone rules. Load it once and reuse it for conversions.
+public type TimeZone = record
+  // Identifier reported for a local reading.
+  public Name: string;
+  // The loaded offsets and transitions, or an empty table for the Windows system zone.
+  public Data: Rules.Table;
+  // Query the Windows system rules for each conversion.
+  public SystemLocal: boolean := false;
+end record;
+
+// Representation of one instant in a time zone.
+public type ZonedDateTime = record
+  // Absolute instant.
+  public Moment: Time.Instant;
+  // The civil time in ZoneId.
+  public Civil: Calendar.LocalDateTime;
+  // Identifier of the zone used for conversion.
+  public ZoneId: string;
+  // Offset in effect at Moment.
+  public Offset: UtcOffset;
+  // Abbreviation in the zone data for this interval.
+  public Abbreviation: string;
+  // Whether daylight saving time applies at Moment.
+  public Daylight: boolean;
+end record;
+
+// RFC 3339 instant with its original offset, when the local offset is known.
+public type OffsetDateTime = record
+  // Absolute instant.
+  public Moment: Time.Instant;
+  // None represents the RFC 3339 spelling -00:00.
+  public Offset: option of UtcOffset;
+end record;
+
+// Create a UTC offset from Seconds east of UTC.
+public function MakeOffset(Seconds: int64): result of (UtcOffset, ZoneError);
+begin
+  if (Seconds <= -86400) or (Seconds >= 86400) then
+    return Error(ZoneError.InvalidOffset);
+  end if;
+
+  return Ok(UtcOffset(Seconds := Seconds));
+end function;
+
+// Return the signed number of seconds east of UTC in Value.
+public function OffsetSeconds(Value: UtcOffset): int64;
+begin
+  return Value.Seconds;
+end function;
+
+// Read the identifier of Value.
+public function Id(Value: TimeZone): string;
+begin
+  return Value.Name;
+end function;
+
+// Create a fixed zone with Name and Offset. Its abbreviation is Name.
+public function Fixed(Name: string; Offset: UtcOffset): TimeZone;
+requires Name <> '';
+begin
+  const Kind: Rules.ZoneType := Rules.ZoneType(
+    Offset := Offset.Seconds,
+    Abbreviation := Name,
+    Daylight := false
+  );
+  return TimeZone(Name := Name, Data := Rules.Table(Types := [Kind], Changes := [], Tail := None));
+end function;
+
+// Return the UTC zone.
+public function Utc(): TimeZone;
+begin
+  return Fixed('UTC', UtcOffset(Seconds := 0));
+end function;
+
+function ValidName(Name: string): boolean;
+begin
+  if (Name = '') or (Name.Length() > 255) then
+    return false;
+  end if;
+  var Component: boolean := false;
+  for Index: int64 := 0 to Name.Length() - 1 do
+    const Symbol: char := Name[Index];
+    if Symbol = '/' then
+      if not Component then
+        return false;
+      end if;
+
+      Component := false;
+    elsif ((Symbol >= 'a') and (Symbol <= 'z')) or ((Symbol >= 'A') and (Symbol <= 'Z'))
+      or ((Symbol >= '0') and (Symbol <= '9')) or (Symbol = '_') or (Symbol = '+') or (Symbol = '-')
+    then
+      Component := true;
+    else
+      return false;
+    end if;
+  end for;
+
+  return Component;
+end function;
+
+// Load Unix-scale TZif Bytes for Name. No file or host zone is read.
+public function FromTzif(Name: string; Bytes: array of uint8): result of (TimeZone, ZoneError);
+begin
+  if Name = '' then
+    return Error(ZoneError.InvalidName);
+  end if;
+
+  case Tzif.Decode(Bytes) of
+    when Ok(const Data: Rules.Table):
+      return Ok(TimeZone(Name := Name, Data := Data));
+    when Error(_):
+      return Error(ZoneError.InvalidData);
+  end case;
+end function;
+
+function ReadZoneFile(Source: string): result of (array of uint8, Fs.IoError);
+begin
+  using const Input: File.Reader := try File.OpenReadWithLinks(Source, File.LinkPolicy.Follow);
+  var Data: array of uint8 := [];
+  while true do
+    const Chunk: array of uint8 := try File.ReadChunk(Input, 65536);
+    if Chunk.Length() = 0 then
+      return Ok(Data);
+    end if;
+
+    if Data.Length() + Chunk.Length() > cast Tzif.MaxBytes as int64 then
+      return Error(Fs.IoError.Limit);
+    end if;
+
+    Data := Data + Chunk;
+  end while;
+end function;
+
+function ReadZone(Name: string; Source: string): result of (TimeZone, ZoneError);
+begin
+  case ReadZoneFile(Source) of
+    when Ok(const Bytes: array of uint8):
+      return FromTzif(Name, Bytes);
+    when Error(Fs.IoError.NotFound):
+      return Error(ZoneError.UnknownZone(Name));
+    when Error(Fs.IoError.Limit):
+      return Error(ZoneError.InvalidData);
+    when Error(const Failure: Fs.IoError):
+      return Error(ZoneError.Io(Failure));
+  end case;
+end function;
+
+// Load an IANA Name from a Directory containing TZif files with IANA-relative paths.
+public function OpenFrom(Directory: string; Name: string): result of (TimeZone, ZoneError);
+begin
+  if not ValidName(Name) then
+    return Error(ZoneError.InvalidName);
+  end if;
+
+  return ReadZone(Name, Path.Join(Directory, Name, Path.NativeStyle()));
+end function;
+
+// Load an IANA Name using TZDIR, or the Linux system database when TZDIR is unset.
+public function Open(Name: string): result of (TimeZone, ZoneError);
+begin
+  if not ValidName(Name) then
+    return Error(ZoneError.InvalidName);
+  end if;
+
+  if (Name = 'UTC') or (Name = 'Etc/UTC') then
+    return Ok(Fixed(Name, UtcOffset(Seconds := 0)));
+  end if;
+
+  case Process.Environment('TZDIR') of
+    when Ok(const Directory: string):
+      if Directory <> '' then
+        return OpenFrom(Directory, Name);
+      end if;
+    when Error(Fs.IoError.NotFound):
+      null;
+    when Error(const Failure: Fs.IoError):
+      return Error(ZoneError.Io(Failure));
+  end case;
+#if target.os = 'linux'
+  return OpenFrom('/usr/share/zoneinfo', Name);
+#else
+  return Error(ZoneError.MissingDatabase);
+#endif
+end function;
+
+function Configured(Value: string): result of (TimeZone, ZoneError);
+begin
+  if Value = '' then
+    return Ok(Utc());
+  end if;
+  const Name: string := if Value[0] = ':' then
+    Strings.Slice(Value, 1, Value.Length() - 1)
+  else
+    Value
+  end if;
+  if Name = '' then
+    return Error(ZoneError.InvalidName);
+  end if;
+
+  if Path.IsAbsolute(Name, Path.NativeStyle()) then
+    return ReadZone('Local', Name);
+  end if;
+
+  case Posix.Parse(Name) of
+    when Ok(const Spec: Rules.Recurrence):
+      return Ok(
+        TimeZone(
+          Name := Name,
+          Data := Rules.Table(Types := [Spec.StandardType], Changes := [], Tail := Some(Spec))
+        )
+      );
+    when Error(_):
+      return Open(Name);
+  end case;
+end function;
+
+// Read the configured local zone. TZ takes precedence over the host default.
+public function System(): result of (TimeZone, ZoneError);
+begin
+  case Process.Environment('TZ') of
+    when Ok(const Value: string):
+      return Configured(Value);
+    when Error(Fs.IoError.NotFound):
+      null;
+    when Error(const Failure: Fs.IoError):
+      return Error(ZoneError.Io(Failure));
+  end case;
+#if target.os = 'linux'
+  return ReadZone('Local', '/etc/localtime');
+#else
+  const Data: Rules.Table := Rules.Table(Types := [], Changes := [], Tail := None);
+  return Ok(TimeZone(Name := 'Local', Data := Data, SystemLocal := true));
+#endif
+end function;
+
+function Shift(Moment: Time.Instant; Seconds: int64): result of (Time.Instant, ZoneError);
+begin
+  case Integer.CheckedAdd(Moment.Seconds, Seconds) of
+    when Some(const Value: int64):
+      return Ok(Time.Instant(Seconds := Value, Fraction := Moment.Fraction));
+    when None:
+      return Error(ZoneError.OutOfRange);
+  end case;
+end function;
+
+function ToCivil(
+  Moment: Time.Instant;
+  Offset: UtcOffset
+): result of (Calendar.LocalDateTime, ZoneError);
+begin
+  const Shifted: Time.Instant := try Shift(Moment, Offset.Seconds);
+  case Calendar.FromUtc(Shifted) of
+    when Ok(const Value: Calendar.LocalDateTime):
+      return Ok(Value);
+    when Error(_):
+      return Error(ZoneError.OutOfRange);
+  end case;
+end function;
+
+function WindowsState(Seconds: int64): result of (Windows.ZoneState, ZoneError);
+begin
+  case Windows.Read(Seconds) of
+    when Ok(const State: Windows.ZoneState):
+      return Ok(State);
+    when Error(Fs.IoError.Limit):
+      return Error(ZoneError.OutOfRange);
+    when Error(const Failure: Fs.IoError):
+      return Error(ZoneError.Io(Failure));
+  end case;
+end function;
+
+function KindAt(Zone: TimeZone; Seconds: int64): result of (Rules.ZoneType, ZoneError);
+begin
+  if Zone.SystemLocal then
+    const State: Windows.ZoneState := try WindowsState(Seconds);
+    return Ok(State.Active);
+  end if;
+
+  return Ok(Rules.AtSecond(Zone.Data, Seconds));
+end function;
+
+function Reading(
+  Zone: TimeZone;
+  Moment: Time.Instant;
+  Civil: Calendar.LocalDateTime;
+  Kind: Rules.ZoneType
+): ZonedDateTime;
+begin
+  return ZonedDateTime(
+    Moment := Moment, Civil := Civil, ZoneId := Zone.Name,
+    Offset := UtcOffset(Seconds := Kind.Offset),
+    Abbreviation := Kind.Abbreviation, Daylight := Kind.Daylight
+  );
+end function;
+
+// Read Moment as a date and time in Zone.
+public function At(Zone: TimeZone; Moment: Time.Instant): result of (ZonedDateTime, ZoneError);
+begin
+  const Kind: Rules.ZoneType := try KindAt(Zone, Moment.Seconds);
+  const Offset: UtcOffset := UtcOffset(Seconds := Kind.Offset);
+  const Civil: Calendar.LocalDateTime := try ToCivil(Moment, Offset);
+  return Ok(Reading(Zone, Moment, Civil, Kind));
+end function;
+
+function CandidateOffsets(Zone: TimeZone; Seconds: int64): result of (array of int64, ZoneError);
+begin
+  if not Zone.SystemLocal then
+    return Ok(Rules.Offsets(Zone.Data));
+  end if;
+
+  case Windows.Offsets(Seconds) of
+    when Ok(const Found: array of int64):
+      return Ok(Found);
+    when Error(Fs.IoError.Limit):
+      return Error(ZoneError.OutOfRange);
+    when Error(const Failure: Fs.IoError):
+      return Error(ZoneError.Io(Failure));
+  end case;
+end function;
+
+// Resolve a unique civil time in Zone. Return a distinct error for gaps and overlaps.
+public function Resolve(
+  Zone: TimeZone;
+  Civil: Calendar.LocalDateTime
+): result of (ZonedDateTime, ZoneError);
+begin
+  if (Civil.Clock.Nanos < 0) or (Civil.Clock.Nanos >= Math.SecondsPerDay *
+    Math.NanosecondsPerSecond)
+    or (Calendar.FromDayNumber(Civil.Day.DayIndex) is Error(_))
+  then
+    return Error(ZoneError.OutOfRange);
+  end if;
+
+  const Naive: Time.Instant := Calendar.ToUtc(Civil);
+  const Offsets: array of int64 := try CandidateOffsets(Zone, Naive.Seconds);
+  var Match: option of ZonedDateTime := None;
+  var First: Time.Instant := Naive;
+  var Last: Time.Instant := Naive;
+  for Offset: int64 in Offsets do
+    const Candidate: Time.Instant := try Shift(Naive, -Offset);
+    case KindAt(Zone, Candidate.Seconds) of
+      when Ok(const Kind: Rules.ZoneType):
+        // The inverse shift recovers Civil exactly when the selected offset matches.
+        if Kind.Offset = Offset then
+          if Match is None then
+            Match := Some(Reading(Zone, Candidate, Civil, Kind));
+            First := Candidate;
+            Last := Candidate;
+          elsif Candidate.Seconds < First.Seconds then
+            First := Candidate;
+          elsif Candidate.Seconds > Last.Seconds then
+            Last := Candidate;
+          end if;
+        end if;
+      when Error(ZoneError.OutOfRange):
+        null;
+      when Error(const Failure: ZoneError):
+        return Error(Failure);
+    end case;
+  end for;
+
+  if Match is None then
+    return Error(ZoneError.NonexistentLocalTime);
+  elsif First.Seconds = Last.Seconds then
+    return Ok(Match.Unwrap());
+  end if;
+
+  return Error(ZoneError.AmbiguousLocalTime(First, Last));
+end function;
+
+function TimestampParts(
+  Text: string;
+  Stop: int64;
+  Offset: option of UtcOffset
+): result of (OffsetDateTime, ZoneError);
+begin
+  const LocalText: string := Strings.Slice(Text, 0, 10) + 'T' + Strings.Slice(Text, 11, Stop - 11);
+  case Calendar.ParseLocal(LocalText) of
+    when Ok(const Civil: Calendar.LocalDateTime):
+      const Seconds: int64 := case Offset of
+        when Some(const Value: UtcOffset): Value.Seconds;
+        when None: 0;
+      end case;
+      const Moment: Time.Instant := try Shift(Calendar.ToUtc(Civil), -Seconds);
+      return Ok(OffsetDateTime(Moment := Moment, Offset := Offset));
+    when Error(_):
+      return Error(ZoneError.InvalidTimestamp);
+  end case;
+end function;
+
+// Parse an RFC 3339 timestamp with Z or a numeric hh:mm offset and up to nine fractional digits.
+public function ParseRfc3339(Text: string): result of (OffsetDateTime, ZoneError);
+begin
+  const Length: int64 := Text.Length();
+  if (Length < 20) or (Length > 35) or ((Text[10] <> 'T') and (Text[10] <> 't')) then
+    return Error(ZoneError.InvalidTimestamp);
+  end if;
+
+  if (Text[Length - 1] = 'Z') or (Text[Length - 1] = 'z') then
+    return TimestampParts(Text, Length - 1, Some(UtcOffset(Seconds := 0)));
+  end if;
+  const Start: int64 := Length - 6;
+  const Sign: char := Text[Start];
+  if ((Sign <> '+') and (Sign <> '-')) or (Text[Start + 3] <> ':') then
+    return Error(ZoneError.InvalidTimestamp);
+  end if;
+  const Hour: int64 := Iso.Digits(Text, Start + 1, 2);
+  const Minute: int64 := Iso.Digits(Text, Start + 4, 2);
+  if (Hour < 0) or (Hour > 23) or (Minute < 0) or (Minute > 59) then
+    return Error(ZoneError.InvalidTimestamp);
+  end if;
+  const Seconds: int64 := Hour * 3600 + Minute * 60;
+  if (Sign = '-') and (Seconds = 0) then
+    return TimestampParts(Text, Start, None);
+  end if;
+  const Offset: UtcOffset := UtcOffset(
+    Seconds := if Sign = '-' then
+      -Seconds
+    else
+      Seconds
+    end if
+  );
+  return TimestampParts(Text, Start, Some(Offset));
+end function;
+
+// Format Value as an RFC 3339 timestamp, preserving its offset or the unknown-offset marker.
+public function FormatRfc3339(Value: OffsetDateTime): result of (string, ZoneError);
+begin
+  case Value.Offset of
+    when None:
+      const Civil: Calendar.LocalDateTime := try ToCivil(Value.Moment, UtcOffset(Seconds := 0));
+      return Ok(Calendar.FormatLocal(Civil) + '-00:00');
+    when Some(const Offset: UtcOffset):
+      if Offset.Seconds mod 60 <> 0 then
+        return Error(ZoneError.OffsetHasSeconds);
+      end if;
+      const Civil: Calendar.LocalDateTime := try ToCivil(Value.Moment, Offset);
+      if Offset.Seconds = 0 then
+        return Ok(Calendar.FormatLocal(Civil) + 'Z');
+      end if;
+      const Sign: string := if Offset.Seconds < 0 then
+        '-'
+      else
+        '+'
+      end if;
+      const Seconds: int64 := if Offset.Seconds < 0 then
+        -Offset.Seconds
+      else
+        Offset.Seconds
+      end if;
+      return Ok(
+        Calendar.FormatLocal(Civil) + Sign + Iso.Pad(Seconds div 3600, 2) + ':' + Iso.Pad(
+          (Seconds div 60) mod 60,
+          2
+        )
+      );
+  end case;
+end function;
+
+end unit;
+

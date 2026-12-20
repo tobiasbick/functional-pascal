@@ -1,0 +1,69 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program ArrayLoopBounds;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+function Sum(Items: array of int64): int64;
+begin
+  var I: int64 := 0;
+  var Total: int64 := 0;
+  while I < Items.Length() do
+    const Item: int64 := Items[I];
+    Total := Total + Item;
+    I := I + 1;
+  end while;
+
+  return Total;
+end function;
+
+function SumFrom(Items: array of int64; Start: int64): int64;
+begin
+  var I: int64 := Start;
+  var Total: int64 := 0;
+  while I < Items.Length() do
+    const Item: int64 := Items[I];
+    Total := Total + Item;
+    I := I + 1;
+  end while;
+
+  return Total;
+end function;
+
+function SumPrefix(Items: array of int64; Limit: int64): int64;
+begin
+  var I: int64 := 0;
+  var Total: int64 := 0;
+  while I < Limit do
+    const Item: int64 := Items[I];
+    Total := Total + Item;
+    I := I + 1;
+  end while;
+
+  return Total;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Items: array of int64 := [3, 7, -2];
+  const Empty: array of int64 := [];
+  if 'negative' in Args then
+    discard SumFrom([7], -1);
+  elsif 'limit' in Args then
+    discard SumPrefix([7], 2);
+  elsif 'overflow' in Args then
+    discard Sum([9223372036854775807, 1]);
+  end if;
+
+  if (Sum(Empty) <> 0) or (Sum([7]) <> 7) or (Sum(Items) <> 8)
+    or (SumFrom(Items, 1) <> 5) or (SumPrefix(Items, 2) <> 10)
+  then
+    panic('Incorrect array loop result');
+  end if;
+
+  Console.WriteLn('0 7 8 5 10');
+end;
+
+end program;
+

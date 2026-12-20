@@ -1,0 +1,273 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-terminal-sessions)
+
+unit Native.Runtime.Host.Terminal.Posix;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Platform as Clock;
+uses Native.Runtime.Host.Terminal.Control as Control;
+uses Native.Runtime.Host.Terminal.Events as Event;
+uses Native.Runtime.Host.Terminal.Input as Input;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Termination as Termination;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function IsTty(File: int32): int32 external LibC name 'isatty';
+
+@Rt.Routine
+function Foreground(File: int32): int32 external LibC name 'tcgetpgrp';
+
+@Rt.Routine
+function ProcessGroup(): int32 external LibC name 'getpgrp';
+
+@Rt.Routine
+function GetMode(File: int32; Mode: Mem.Address): int32 external LibC name 'tcgetattr';
+
+@Rt.Routine
+function SetMode(
+  File: int32;
+  Action: int32;
+  Mode: Mem.Address
+): int32 external LibC name 'tcsetattr';
+
+@Rt.Routine
+function Ioctl(File: int32; Request: uint64; Value: Mem.Address): int32 external LibC name 'ioctl';
+
+@Rt.Routine
+function Poll(
+  Descriptors: Mem.Address;
+  Count: uint64;
+  Millis: int32
+): int32 external LibC name 'poll';
+
+@Rt.Routine
+function ReadBytes(File: int32; Data: Mem.Address; Count: uint64): int64 external LibC name 'read';
+
+// Keep saved termios at 0, the decoder at 64, and the 256-byte read block at 144.
+// The cursor and length are at 400 and 408, terminal size at 416, and EOF at 424.
+@Rt.Routine
+function Viewport(Scratch: Mem.Address): uint64;
+begin
+  if Ioctl(cast 1 as int32, cast $5413 as uint64, Scratch) <> cast 0 as int32 then
+    return cast 0 as uint64;
+  end if;
+  const Rows: uint64 := Event.Word(Scratch, cast 0 as uint64);
+  const Columns: uint64 := Event.Word(Scratch, cast 2 as uint64);
+  if Rows = cast 0 as uint64 or Columns = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+
+  return Columns or (Rows shl cast 16 as uint64);
+end function;
+
+// Read the size of the terminal in cells.
+@Rt.Routine
+public function Size(Session: Mem.Address; Reply: Mem.Address): uint64;
+begin
+  const Value: uint64 := Viewport(Addressing.At(Reply, Layout.HostReplySize));
+  if Value = cast 0 as uint64 then
+    Faults.Local(Reply, cast 4 as uint64);
+  end if;
+
+  return Value;
+end function;
+
+// Leave the alternate screen and restore the original mode. Consume Session even on failure.
+@Rt.Routine
+public procedure Close(Session: Mem.Address; Reply: Mem.Address);
+begin
+  Termination.Forget();
+  const Screen: boolean := Event.Screen(false, Reply);
+  const Mode: boolean := SetMode(cast 0 as int32, cast 0 as int32, Session) = cast 0 as int32;
+  Mem.Free(Session);
+  if not Screen or not Mode then
+    Faults.Local(Reply, cast 4 as uint64);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure RawMode(Saved: Mem.Address; Mode: Mem.Address);
+begin
+  Mem.Copy(Mode, Saved, cast 60 as uint64);
+  // Disable input editing, signals, line translations, parity, and input flow control.
+  Objects.WriteU32(
+    Mode,
+    cast 0 as uint64,
+    Objects.ReadU32(Mode, cast 0 as uint64) and cast $fffffa05 as uint64
+  );
+  Objects.WriteU32(
+    Mode,
+    cast 8 as uint64,
+    (Objects.ReadU32(Mode, cast 8 as uint64) and cast $fffffecf as uint64) or cast $30 as uint64
+  );
+  Objects.WriteU32(
+    Mode,
+    cast 12 as uint64,
+    Objects.ReadU32(Mode, cast 12 as uint64) and cast $ffff7fb4 as uint64
+  );
+  Mem.StoreU8(Mode, cast 22 as uint64, cast 0 as uint8); // VTIME.
+  Mem.StoreU8(Mode, cast 23 as uint64, cast 1 as uint8); // VMIN.
+end procedure;
+
+// Enter an interactive session connected to the active terminal.
+@Rt.Routine
+public function Open(Reply: Mem.Address): Mem.Address;
+begin
+  const InputReady: boolean := IsTty(cast 0 as int32) <> cast 0 as int32;
+  const OutputReady: boolean := IsTty(cast 1 as int32) <> cast 0 as int32;
+  if not Control.Attachments(Reply, InputReady, OutputReady) then
+    return Mem.NullAddress;
+  end if;
+  const Group: int32 := Foreground(cast 0 as int32);
+  if Group > cast 0 as int32 and Group <> ProcessGroup() then
+    Faults.Local(Reply, cast 1 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Session: Mem.Address := Mem.Allocate(cast 432 as uint64);
+  if Session = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Session;
+  end if;
+
+  Mem.Zero(Session, cast 432 as uint64);
+  const Initial: uint64 := Size(Session, Reply);
+  if GetMode(cast 0 as int32, Session) <> cast 0 as int32 or Initial = cast 0 as uint64 then
+    Faults.Local(Reply, cast 4 as uint64);
+    Mem.Free(Session);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU64(Session, cast 416 as uint64, Initial);
+  const Mode: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  RawMode(Session, Mode);
+  if SetMode(cast 0 as int32, cast 0 as int32, Mode) <> cast 0 as int32 then
+    Faults.Local(Reply, cast 4 as uint64);
+    Mem.Free(Session);
+    return Mem.NullAddress;
+  end if;
+
+  // A repeated termination signal restores these modes without the session.
+  Termination.Remember(Session, cast 60 as uint64, cast 1 as uint8);
+  if not Event.Screen(true, Reply) then
+    Close(Session, Reply);
+    Faults.Local(Reply, cast 4 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  return Session;
+end function;
+
+@Rt.Routine
+function Pending(Session: Mem.Address; Now: uint64; Scratch: Mem.Address): uint64;
+begin
+  const Decoder: Mem.Address := Addressing.At(Session, cast 64 as uint64);
+  const Eof: boolean := Mem.LoadU8(Session, cast 424 as uint64) <> cast 0 as uint8;
+  var Ready: uint64 := Input.Take(Decoder, Now, Eof, Scratch);
+  var Offset: uint64 := Mem.LoadU64(Session, cast 400 as uint64);
+  const Count: uint64 := Mem.LoadU64(Session, cast 408 as uint64);
+  while Ready = cast 0 as uint64 and Offset < Count do
+    Ready := Input.Feed(Decoder, Mem.LoadU8(Session, cast 144 as uint64 + Offset), Now, Scratch);
+    Offset := Offset + cast 1 as uint64;
+  end while;
+
+  Mem.StoreU64(Session, cast 400 as uint64, Offset);
+  return if Ready = cast 0 as uint64 and Eof then
+    Layout.ConsoleEventEof
+  else
+    Ready
+  end if;
+end function;
+
+@Rt.Routine
+procedure PollInput(Session: Mem.Address; Delay: int32; Reply: Mem.Address; Scratch: Mem.Address);
+begin
+  Mem.StoreU64(Scratch, cast 0 as uint64, cast $100000000 as uint64); // pollfd for stdin and POLLIN.
+  const Ready: int32 := Poll(Scratch, cast 1 as uint64, Delay);
+  if Ready <= cast 0 as int32 then
+    if Ready < cast 0 as int32 and Faults.Last() <> cast 4 as uint64 then
+      Faults.Local(Reply, cast 4 as uint64);
+    end if;
+
+    return;
+  end if;
+  const Flags: uint64 := Event.Word(Scratch, cast 6 as uint64);
+  const Hangup: boolean := (Flags and cast 16 as uint64) <> cast 0 as uint64;
+  if (Flags and cast 40 as uint64) <> cast 0 as uint64 and not Hangup then
+    Faults.Local(Reply, cast 4 as uint64);
+    return;
+  end if;
+  const Count: int64 := ReadBytes(
+    cast 0 as int32,
+    Addressing.At(Session, cast 144 as uint64),
+    cast 256 as uint64
+  );
+  if Count >= cast 0 as int64 then
+    Mem.StoreU64(Session, cast 400 as uint64, cast 0 as uint64);
+    Mem.StoreU64(Session, cast 408 as uint64, cast Count as uint64);
+    if Count = cast 0 as int64 then
+      Mem.StoreU8(Session, cast 424 as uint64, cast 1 as uint8);
+    end if;
+
+    return;
+  end if;
+  const Code: uint64 := Faults.Last();
+  if Code = cast 5 as uint64 and Hangup then
+    Mem.StoreU8(Session, cast 424 as uint64, cast 1 as uint8);
+  elsif Code <> cast 4 as uint64 and Code <> cast 11 as uint64 then
+    Faults.Local(Reply, cast 4 as uint64);
+  end if;
+end procedure;
+
+// Wait for queued input, a resize, or the timeout. A zero timeout polls once.
+@Rt.Routine
+public function Read(Session: Mem.Address; Timeout: uint64; Reply: Mem.Address): uint64;
+begin
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if not Clock.Clock(Scratch, false) then
+    Faults.Local(Reply, cast 4 as uint64);
+    return cast 0 as uint64;
+  end if;
+  var Now: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64);
+  const Deadline: uint64 := Event.Deadline(Now, Timeout);
+  var Polled: boolean := false;
+  while not Faults.Failed(Reply) do
+    const CurrentSize: uint64 := Viewport(Scratch);
+    if CurrentSize <> cast 0 as uint64 and CurrentSize <> Mem.LoadU64(
+      Session,
+      cast 416 as uint64
+    )
+    then
+      Mem.StoreU64(Session, cast 416 as uint64, CurrentSize);
+      return Event.Character(Layout.ConsoleEventResize, cast 0 as uint64, CurrentSize);
+    end if;
+    const Ready: uint64 := Pending(Session, Now, Scratch);
+    if Ready <> cast 0 as uint64 or (Polled and Now >= Deadline) then
+      return Ready;
+    end if;
+
+    PollInput(
+      Session,
+      cast Input.Delay(Addressing.At(Session, cast 64 as uint64), Now, Deadline) as int32,
+      Reply,
+      Scratch
+    );
+    Polled := true;
+    if not Clock.Clock(Scratch, false) then
+      Faults.Local(Reply, cast 4 as uint64);
+    end if;
+
+    Now := Mem.LoadU64(Scratch, cast 0 as uint64);
+  end while;
+
+  return cast 0 as uint64;
+end function;
+
+end unit;
+

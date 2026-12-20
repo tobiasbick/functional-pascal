@@ -1,0 +1,28 @@
+// [Documentation](../../../../docs/pascal/std/crypto/random.md#tests)
+
+unit Tests.Fpas.Std.Crypto.Random;
+
+uses Std.Crypto.Random as Random;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Theory
+@Test.InlineData(0)
+@Test.InlineData(1)
+@Test.InlineData(256)
+@Test.InlineData(257)
+@Test.InlineData(65537)
+procedure ReturnsTheRequestedByteCount(Count: int64);
+begin
+  Assert.Equal(Count, Random.RandomBytes(Count).Unwrap().Length());
+end procedure;
+
+@Test.Fact
+procedure RejectsNegativeAndUnrepresentableCounts();
+begin
+  Assert.IsTrue(Random.RandomBytes(-1) is Error(Random.RandomError.InvalidCount));
+  Assert.IsTrue(Random.RandomBytes(9223372036854775807) is Error(Random.RandomError.Limit));
+end procedure;
+
+end unit;
+

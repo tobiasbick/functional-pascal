@@ -1,0 +1,355 @@
+// [Documentation](../../../README.md#social-and-media)
+
+unit Pages.Social.View;
+
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Social as S;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Social.Image as Image;
+uses Pages.Social.Samples as D;
+uses Pages.Social.State as Model;
+
+type Msg = Model.Message;
+
+type View = Gui.View of Msg;
+
+type Item = S.Item of (Msg, View);
+
+const Row: L.BoxOptions := L.BoxOptions(
+  Flow := L.Flow.Row,
+  Gap := 24.0,
+  Align := L.Alignment.Start,
+  Width := L.Extent.Fill
+);
+const Column: L.BoxOptions := L.BoxOptions(Width := L.Extent.Grow(1.0), Gap := 10.0);
+
+function Section(Title: string; Hint: string): View;
+begin
+  return View.Container(
+    L.BoxOptions(Gap := 4.0, PadTop := 18.0),
+    [
+      View.Heading(Title, 4),
+      View.StyledText(Hint, Nav.TextStyle(Color := L.Color.Theme(L.ColorRole.TextSecondary)))
+    ]
+  );
+end function;
+
+function Chat(): View;
+begin
+  return View.CardSurface(
+    L.CardOptions(Padding := 16.0), [
+      View.Social(Item.ChatDivider('Today')),
+      View.Social(
+        Item.ChatMessage(S.Bubble(Body := D.Chat[0], Author := D.People[1], Time := '9:41'))
+      ),
+      View.Social(
+        Item.ChatMessage(
+          S.Bubble(Body := D.Chat[1], Author := D.People[1], Grouped := true, Last := true)
+        )
+      ),
+      View.Social(Item.ChatMessage(S.Bubble(Body := D.Chat[2], Mine := true))),
+      View.Social(
+        Item.ChatMessage(
+          S.Bubble(
+            Body := D.Chat[3],
+            Mine := true,
+            Grouped := true,
+            Last := true,
+            Status := 'Read',
+            Time := '9:43'
+          )
+        )
+      ),
+      View.Social(Item.TypingIndicator('Jonas'))
+    ], None
+  );
+end function;
+
+function Post(State: Model.State; I: int64; Id: string): View;
+begin
+  return View.Social(
+    Item.Comment(
+      S.Post(
+        Id := Id,
+        Body := D.Bodies[I],
+        Author := D.Authors[I],
+        Time := D.Times[I],
+        Badge := if I = 0 then
+          'Author'
+        else
+          ''
+        end if,
+        Depth := if I = 0 then
+          0
+        else
+          1
+        end if,
+        Edited := I = 2,
+        Value := State.Posts[I]
+      ), function(V: S.Reaction): Msg begin
+        return Msg.React(I, V);
+      end function
+    )
+  );
+end function;
+
+function Here(State: Model.State): View;
+begin
+  return View.Container(
+    L.BoxOptions(Flow := L.Flow.Row, Gap := 24.0, Align := L.Alignment.Center), [
+      View.Social(
+        Item.Presence(
+          'here', [
+            S.Person(Name := D.People[0], Color := L.Color.Rgba(124, 92, 255, 255), Idle := false),
+            S.Person(Name := D.People[1], Color := L.Color.Rgba(34, 197, 139, 255), Idle := false),
+            S.Person(Name := D.People[2], Color := L.Color.Rgba(245, 158, 11, 255), Idle := false),
+            S.Person(Name := D.People[3], Color := L.Color.Rgba(56, 189, 248, 255), Idle := true),
+            S.Person(Name := D.People[4], Color := L.Color.Rgba(236, 72, 153, 255), Idle := false),
+            S.Person(Name := D.People[5], Color := L.Color.Rgba(16, 185, 129, 255), Idle := false),
+            S.Person(Name := D.People[6], Color := L.Color.Rgba(168, 85, 247, 255), Idle := false)
+          ], 5, 30.0
+        )
+      ),
+      View.Social(
+        Item.Counter(
+          'rev',
+          State.Revenue,
+          S.NumberStyle(Prefix := '$', Points := 34.0, GroupThousands := true)
+        )
+      ),
+      View.StyledButton(
+        'sale',
+        'Add a sale',
+        Nav.ButtonStyle(Size := Nav.Size.Small, Icon := Icons.Plus),
+        Msg.Sale
+      )
+    ]
+  );
+end function;
+
+function Ticker(): View;
+begin
+  return View.Social(
+    Item.Ticker(
+      'tick', [
+        S.Figure(Label := D.Metrics[0], Value := D.Values[0], Delta := 6.9, LowerIsBetter := false),
+        S.Figure(Label := D.Metrics[1], Value := D.Values[1], Delta := 3.1, LowerIsBetter := false),
+        S.Figure(Label := D.Metrics[2], Value := D.Values[2], Delta := -0.6, LowerIsBetter := true),
+        S.Figure(Label := D.Metrics[3], Value := D.Values[3], Delta := -8.4, LowerIsBetter := true),
+        S.Figure(
+          Label := D.Metrics[4],
+          Value := D.Values[4],
+          Delta := 12.0,
+          LowerIsBetter := false
+        ),
+        S.Figure(Label := D.Metrics[5], Value := D.Values[5], Delta := 0.0, LowerIsBetter := false)
+      ], 0.0, 0.0
+    )
+  );
+end function;
+
+function Panel(I: int64; City: boolean): View;
+begin
+  const Colors: array of L.Color := [
+    L.Color.Rgba(31, 42, 55, 255),
+    L.Color.Rgba(15, 61, 62, 255),
+    L.Color.Rgba(58, 46, 34, 255),
+    L.Color.Rgba(43, 47, 58, 255),
+    L.Color.Rgba(200, 85, 61, 255),
+    L.Color.Rgba(45, 48, 71, 255),
+    L.Color.Rgba(91, 142, 125, 255),
+    L.Color.Rgba(183, 121, 31, 255),
+    L.Color.Rgba(31, 58, 95, 255)
+  ];
+  const Box: L.BoxOptions := L.BoxOptions(
+    Width := L.Extent.Fill,
+    Height := L.Extent.Fill,
+    Justify := L.Justification.EndAt
+  );
+  const White: L.Color := L.Color.Rgba(255, 255, 255, 255);
+  if City then
+    return View.Container(
+      Box with
+        Background := Colors[4 + I];
+        Padding := 20.0;
+        Gap := 4.0;
+        Radius := 25.0;
+      end with, [
+        View.StyledText(
+          D.Cities[I],
+          Nav.TextStyle(Typeface := Nav.Font.Display, Points := 22.0, Color := White)
+        ),
+        View.StyledText(
+          'Swipe right to save',
+          Nav.TextStyle(
+            Typeface := Nav.Font.Medium,
+            Points := 13.0,
+            Color := L.Color.Rgba(255, 255, 255, 240)
+          )
+        )
+      ]
+    );
+  end if;
+
+  return View.Container(
+    Box with
+      Background := Colors[I];
+      Padding := 28.0;
+      Gap := 8.0;
+      Radius := 16.0;
+    end with, [
+      View.StyledText(
+        D.Titles[I],
+        Nav.TextStyle(Typeface := Nav.Font.Display, Points := 24.0, Color := White)
+      ),
+      View.StyledText(D.Descriptions[I], Nav.TextStyle(Color := L.Color.Rgba(255, 255, 255, 192)))
+    ]
+  );
+end function;
+
+// Show the CUI conversation and media examples using State.
+public function Describe(State: Model.State): View;
+begin
+  const Day: S.Image := S.Image(Id := 'color', Width := 640, Height := 400, Load := Image.Day);
+  const Gray: S.Image := S.Image(Id := 'gray', Width := 640, Height := 400, Load := Image.Gray);
+  const Height: L.Extent := L.Extent.Fixed(260.0);
+  const Deck: S.Deck := S.Deck(
+    Id := 'deck',
+    Width := L.Extent.Fixed(260.0),
+    Height := 200.0,
+    Left := Nav.Notice(Title := 'Skipped'),
+    Right := Nav.Notice(Title := 'Saved')
+  );
+  const K: int64 := State.Deck;
+  return View.Group(
+    [
+      View.Container(
+        Row,
+        [
+          View.Container(
+            Column,
+            [Section('Chat', 'Grouped bubbles, read receipts and a typing indicator.'), Chat()]
+          ),
+          View.Container(
+            Column,
+            [
+              Section('Comments', 'Threads with replies, likes and badges.'),
+              View.CardSurface(
+                L.CardOptions(Gap := 4.0, Padding := 14.0),
+                [Post(State, 0, 'c1'), Post(State, 1, 'c2'), Post(State, 2, 'c3')],
+                None
+              )
+            ]
+          )
+        ]
+      ),
+      Section('Presence', 'Who is here now. Hover to spread them out.'),
+      Here(State),
+      Section('Ticker', 'A continuous strip of figures. It pauses under the pointer.'),
+      Ticker(),
+      Section('Carousel', 'Drag, flick, scroll sideways or use the arrows and dots.'),
+      View.Social(
+        Item.Carousel(
+          S.Tour(Id := 'tour', Index := State.Slide, Height := 200.0, Advance := 6.0),
+          [Panel(0, false), Panel(1, false), Panel(2, false), Panel(3, false)],
+          function(V: int32): Msg begin
+            return Msg.Show(V);
+          end function
+        )
+      ),
+      View.Container(
+        Row with
+          Wrap := true;
+        end with, [
+          View.Container(
+            Column with
+              Width := L.Extent.Grow(3.0);
+              MinWidth := 280.0;
+            end with, [
+              Section(
+                'Image viewer',
+                'Wheel to zoom around the pointer, drag to pan, double-click for 100%.'
+              ),
+              View.Social(
+                Item.ImageViewer(
+                  S.Viewer(Id := 'viewer', Picture := Day, Height := Height, Value := State.Camera),
+                  function(V: S.Camera): Msg begin
+                    return Msg.Zoom(V);
+                  end function
+                )
+              )
+            ]
+          ),
+          View.Container(
+            Column with
+              Width := L.Extent.Grow(2.0);
+              MinWidth := 240.0;
+            end with, [
+              Section('Cropper', 'Drag the corners; the square keeps its shape.'),
+              View.Social(
+                Item.Cropper(
+                  S.Crop(
+                    Id := 'cropper',
+                    Picture := Day,
+                    Height := Height,
+                    Value := State.Crop,
+                    Aspect := 1.0
+                  ),
+                  function(V: S.Region): Msg begin
+                    return Msg.Cut(V);
+                  end function
+                )
+              )
+            ]
+          )
+        ]
+      ),
+      View.Container(
+        Row, [
+          View.Container(
+            Column, [
+              Section('Before and after', 'Drag the divider.'),
+              View.Social(
+                Item.ImageCompare(
+                  S.Comparison(
+                    Id := 'cmp',
+                    Before := Gray,
+                    After := Day,
+                    Height := 230.0,
+                    Aspect := 1.6,
+                    Position := State.Split
+                  ),
+                  function(V: float32): Msg begin
+                    return Msg.Divide(V);
+                  end function
+                )
+              )
+            ]
+          ),
+          View.Container(
+            Column with
+              Align := L.Alignment.Center;
+            end with, [
+              Section('Card stack', 'Flick the top card away, left or right.'),
+              View.Social(
+                Item.CardStack(
+                  Deck,
+                  [Panel(K, true), Panel((K + 1) mod 5, true), Panel((K + 2) mod 5, true)],
+                  function(V: int32): Msg begin
+                    return Msg.Flick(V);
+                  end function
+                )
+              )
+            ]
+          )
+        ]
+      )
+    ]
+  );
+end function;
+
+end unit;
+

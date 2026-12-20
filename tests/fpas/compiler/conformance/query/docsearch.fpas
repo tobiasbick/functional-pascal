@@ -1,0 +1,209 @@
+// [Documentation](../../../../../docs/pascal/program-structure/api-lookup.md#search-the-sdk)
+
+unit Tests.Fpas.Compiler.Conformance.Query.DocSearch;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure WriteSdk(Directory: string);
+begin
+  Harness.Write(Directory, 'std.workspace', '{"version":1,"projects":["core.fpasproj"]}');
+  Harness.Write(
+    Directory, 'core.fpasproj',
+    '{"version":1,"kind":"units","name":"sdk","standard":true,"namespaces":["Std.Search","Std.Hidden"],"exports":["Std.Search"]}'
+  );
+  Harness.Write(
+    Directory, 'search.fpas',
+    'unit Std.Search;'#10 +
+    'public type Payload = record public Count: int64; end record;'#10 +
+    '// Original lookup.'#10 +
+    'public function ReadText(): int64; begin return 1; end function;'#10 +
+    'public function ReadTextFile(): int64; begin return 2; end function;'#10 +
+    'public function Decode(Value: Payload): int64; begin return Value.Count; end function;'#10 +
+    '// Seek a quartz example.'#10 +
+    'public function Open(): int64; begin return 3; end function;'#10 +
+    'function PrivatePayload(): int64; begin return 4; end function;'#10 +
+    'end unit;'
+  );
+  Harness.Write(
+    Directory, 'hidden.fpas',
+    'unit Std.Hidden; public function HiddenPayload(): int64; begin return 1; end function; end unit;'
+  );
+end procedure;
+
+function Search(Directory: string; Term: string; Extra: array of string; Status: int64): string;
+begin
+  const Run: Harness.Execution := Harness.Compiler(
+    Directory,
+    ['doc', '--std-root', '.', '--scope', 'Std', '--json', '--search', Term] + Extra,
+    Status
+  );
+  Assert.Equal('', Run.Diagnostic);
+  discard Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  return Run.Output;
+end function;
+
+@Test.Fact
+procedure SearchRanksNamesAndMatchesSignaturesAndComments();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteSdk(Work.Directory);
+
+  const Names: string := Search(Work.Directory, ' READTEXT ', [], 0);
+  Harness.ExpectText(Names, ['"name":"Std.Search.ReadText"', '"name":"Std.Search.ReadTextFile"']);
+  Assert.ContainsText(Harness.JsonPath(Work.Directory, 'search.fpas'), Names);
+  const Approximate: string := Search(Work.Directory, 'ReadTxt', [], 0);
+  Assert.ContainsText('"name":"Std.Search.ReadText"', Approximate);
+
+  const Types: string := Search(Work.Directory, 'payload', [], 0);
+  Harness.ExpectText(Types, ['"name":"Std.Search.Payload"', '"name":"Std.Search.Decode"']);
+  Assert.DoesNotContainText('PrivatePayload', Types);
+  Assert.DoesNotContainText('HiddenPayload', Types);
+  const Notes: string := Search(Work.Directory, 'QUARTZ', [], 0);
+  Harness.ExpectText(
+    Notes,
+    ['"name":"Std.Search.Open"', 'Seek a quartz example.', '"totalCount":1']
+  );
+end procedure;
+
+@Test.Fact
+procedure SearchUsesPagedResultsAndRejectsChangedSnapshots();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteSdk(Work.Directory);
+
+  const First: string := Search(Work.Directory, 'readtext', ['--limit', '1'], 0);
+  Harness.ExpectText(
+    First, ['"name":"Std.Search.ReadText"', '"totalCount":2', '"truncated":true']
+  );
+  Assert.DoesNotContainText('"name":"Std.Search.ReadTextFile"', First);
+  const Cursor: string := Harness.TextBetween(First, '"nextCursor":"', '"');
+  const Second: string := Search(Work.Directory, 'READTEXT', ['--cursor', Cursor], 0);
+  Harness.ExpectText(
+    Second,
+    ['"name":"Std.Search.ReadTextFile"', '"totalCount":2', '"truncated":false', '"nextCursor":null']
+  );
+  const ChangedTerm: string := Search(Work.Directory, 'payload', ['--cursor', Cursor], 2);
+  Assert.ContainsText('"status":"invalid_cursor"', ChangedTerm);
+
+  Harness.Write(
+    Work.Directory, 'search.fpas',
+    'unit Std.Search;'#10 +
+    '// Updated lookup.'#10 +
+    'public function ReadText(): int64; begin return 1; end function;'#10 +
+    'public function ReadTextFile(): int64; begin return 2; end function;'#10 +
+    'end unit;'
+  );
+  const ChangedSource: string := Search(Work.Directory, 'readtext', ['--cursor', Cursor], 1);
+  Assert.ContainsText('"status":"stale_cursor"', ChangedSource);
+end procedure;
+
+@Test.Fact
+procedure SearchWritesUsefulEmptyResultsAndValidatesOptions();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteSdk(Work.Directory);
+  const Empty: string := Search(Work.Directory, 'NO_SUCH_TEXT_731', [], 0);
+  Harness.ExpectText(
+    Empty,
+    ['"status":"ok"', '"declarations":[]', '"totalCount":0', '"nextCursor":null']
+  );
+
+  const TextRun: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['doc', '--scope', 'Std', '--search', 'readtext', '--limit', '1', '--std-root', '.'],
+    0
+  );
+  Assert.Equal('', TextRun.Diagnostic);
+  Harness.ExpectText(TextRun.Output, ['Std.Search.ReadText', 'Showing 1 of 2 results']);
+
+  const Conflict: string := Search(Work.Directory, 'readtext', ['Std.Search'], 2);
+  Assert.ContainsText('Use --search TEXT with nonempty text and no NAME.', Conflict);
+  const Blank: string := Search(Work.Directory, ' ', [], 2);
+  Assert.ContainsText('Use --search TEXT with nonempty text', Blank);
+  const InvalidLimit: string := Search(Work.Directory, 'readtext', ['--limit', '0'], 2);
+  Assert.ContainsText('--limit must be between 1 and 1000.', InvalidLimit);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('FP1201', 'lists annotated units')
+@Test.InlineData('FP3000', 'unit')
+@Test.InlineData('FP3040', 'ReadCount()')
+@Test.InlineData('FP3001', 'var Response: Response')
+@Test.InlineData('FP3003', 'Coutn')
+@Test.InlineData('FP3004', 'int46')
+@Test.InlineData('FP3005', 'Console.WriteLnn')
+@Test.InlineData('FP3002', 'Std.Consol')
+@Test.InlineData('FP3100', 'const Count: int64')
+@Test.InlineData('FP3102', 'Combine(1)')
+@Test.InlineData('FP3103', 'Combine(1, 2, 3)')
+@Test.InlineData('FP3104', 'Combine(1, Left := 2)')
+@Test.InlineData('FP5101', 'cast Value as int64')
+@Test.InlineData('FP5103', 'Error(NotFound)')
+@Test.InlineData('FP5104', 'requires a nonempty name')
+@Test.InlineData('FP5106', 'Assert.Equal(2, 3)')
+@Test.InlineData('FP5203', 'does not export')
+@Test.InlineData('FP5206', 'Math.Sqrt(Value)')
+procedure DiagnosticHelpExplainsCauseAndShowsAnExample(Code: string; Example: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Run: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', Code, '--std-root', 'missing-sdk'], 0
+  );
+  Assert.Equal('', Run.Diagnostic);
+  Harness.ExpectText(Run.Output, ['# ' + Code, '## Example', Example, '## How to fix it']);
+end procedure;
+
+@Test.Fact
+procedure DiagnosticHelpReturnsMarkdownInJsonAndReportsUnknownCodes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Run: Harness.Execution := Harness.Compiler(Work.Directory, ['doc', 'fp5206', '--json'], 0);
+  Assert.Equal('', Run.Diagnostic);
+  discard Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  Harness.ExpectText(
+    Run.Output,
+    ['"status":"ok"', '"query":"FP5206"', '"document":{"format":"markdown"', 'Math.Sqrt(Value)']
+  );
+  const Unknown: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['doc', 'FP9999', '--json'],
+    1
+  );
+  Assert.Equal('', Unknown.Diagnostic);
+  Harness.ExpectText(
+    Unknown.Output, ['"status":"not_found"', 'Unknown diagnostic code FP9999.', '"code":"FP0002"']
+  );
+end procedure;
+
+@Test.Fact
+procedure HandbookCodesHaveOfflineHelp();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Page: string := File.ReadText(
+    Harness.Join(Harness.Repository(), 'docs/pascal/program-structure/diagnostics.md')
+  ).Unwrap();
+  var Seen: dict of string to boolean := [:];
+  for Line: string in Strings.Split(Page, #10) do
+    if Strings.StartsWith(Line, '| `FP') then
+      const Code: string := Strings.Slice(Line, 3, 6);
+      Assert.IsTrue(not (Code in Seen));
+      Seen[Code] := true;
+      const Run: Harness.Execution := Harness.Compiler(
+        Work.Directory, ['doc', Code, '--std-root', 'missing-sdk'], 0
+      );
+      Harness.ExpectText(Run.Output, ['# ' + Code, '## Example', '## How to fix it']);
+    end if;
+  end for;
+
+  Assert.IsTrue('FP5103' in Seen);
+  Assert.IsTrue('FP5104' in Seen);
+end procedure;
+
+end unit;
+

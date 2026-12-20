@@ -1,0 +1,294 @@
+// [Documentation](../../../docs/pascal/std/console.md)
+
+unit Std.Console;
+
+uses Std.Console.Native as Native;
+uses Std.Io.Fs as Fs;
+uses Std.Text.Format as Format;
+
+// Owned interactive console session. Bind it with `using const`.
+public type Terminal = Native.Handle;
+
+// I/O failures reported by terminal operations.
+public type IoError = Fs.IoError;
+
+// Visible terminal dimensions measured in cells.
+public type Dimensions = record
+  // Number of visible columns.
+  public Columns: int64;
+  // Number of visible rows.
+  public Rows: int64;
+end record;
+
+// A cell position relative to the top left of the visible terminal.
+public type Cell = record
+  // Zero-based column.
+  public Column: int64;
+  // Zero-based row.
+  public Row: int64;
+end record;
+
+// Modifier keys held when an event occurred.
+public type Modifiers = record
+  // The Shift key is held.
+  public Shift: boolean;
+  // The Alt key is held.
+  public Alt: boolean;
+  // The Control key is held.
+  public Ctrl: boolean;
+end record;
+
+// A nonprinting key reported by the terminal.
+public type Key = enum
+  // Escape key.
+  Escape;
+  // Enter or Return key.
+  Enter;
+  // Tab key.
+  Tab;
+  // Backspace key.
+  Backspace;
+  // Insert key.
+  Insert;
+  // Delete key.
+  Delete;
+  // Home key.
+  Home;
+  // End key.
+  EndKey;
+  // Page Up key.
+  PageUp;
+  // Page Down key.
+  PageDown;
+  // Left arrow key.
+  Left;
+  // Right arrow key.
+  Right;
+  // Up arrow key.
+  Up;
+  // Down arrow key.
+  Down;
+  // F1 key.
+  F1;
+  // F2 key.
+  F2;
+  // F3 key.
+  F3;
+  // F4 key.
+  F4;
+  // F5 key.
+  F5;
+  // F6 key.
+  F6;
+  // F7 key.
+  F7;
+  // F8 key.
+  F8;
+  // F9 key.
+  F9;
+  // F10 key.
+  F10;
+  // F11 key.
+  F11;
+  // F12 key.
+  F12;
+end enum;
+
+// A pointer button reported by the terminal.
+public type Button = enum
+  // Primary left button.
+  Left;
+  // Middle button.
+  Middle;
+  // Secondary right button.
+  Right;
+end enum;
+
+// Input, window size, or end of input from an interactive terminal.
+public type Event = enum
+  // Press of a nonprinting key.
+  KeyPressed(Code: Key; Held: Modifiers);
+  // One Unicode scalar or a control chord with its modifiers.
+  TextEntered(InputText: string; Held: Modifiers);
+  // Press of a pointer button at a cell.
+  MouseDown(Button: Button; At: Cell; Held: Modifiers);
+  // Release of a pointer button at a cell.
+  MouseUp(Button: Button; At: Cell; Held: Modifiers);
+  // Pointer motion to a cell.
+  MouseMoved(At: Cell; Held: Modifiers);
+  // Vertical wheel movement at a cell. A positive Delta scrolls up and 120 is one notch.
+  MouseWheel(Delta: int64; At: Cell; Held: Modifiers);
+  // New visible terminal dimensions.
+  Resized(Size: Dimensions);
+  // Input closed.
+  InputClosed;
+end enum;
+
+// Write `Text` to standard output without a trailing newline.
+public procedure Write of T(Text: T);
+where T: Printable;
+begin
+  Native.Write(Text);
+end procedure;
+
+// Write `Text` followed by a newline to standard output.
+public procedure WriteLn of T(Text: T);
+where T: Printable;
+begin
+  Native.WriteLn(Text);
+end procedure;
+
+// Write `Text` to standard error without a trailing newline.
+public procedure WriteError of T(Text: T);
+where T: Printable;
+begin
+  Native.WriteError(Text);
+end procedure;
+
+// Write `Text` followed by a newline to standard error.
+public procedure WriteErrorLn of T(Text: T);
+where T: Printable;
+begin
+  Native.WriteErrorLn(Text);
+end procedure;
+
+// Enter an interactive terminal session on standard input and output.
+// Return an owned session or an I/O error identifying any missing terminal attachments.
+// Release restores the terminal.
+public function OpenTerminal(): result of (Terminal, IoError);
+begin
+  return Native.Open();
+end function;
+
+function DecodeSize(Packed: uint64): Dimensions;
+begin
+  return Dimensions(
+    Columns := cast (Packed mod 65536) as int64,
+    Rows := cast (Packed div 65536) as int64
+  );
+end function;
+
+// Return the visible size of `Session` or an I/O error.
+public function Size(Session: Terminal): result of (Dimensions, IoError);
+begin
+  const Packed: uint64 := try Native.Size(Session);
+  return Ok(DecodeSize(Packed));
+end function;
+
+const Keys: array of Key := [
+  Key.Escape, Key.Enter, Key.Tab, Key.Backspace, Key.Insert, Key.Delete, Key.Home, Key.EndKey,
+  Key.PageUp, Key.PageDown, Key.Left, Key.Right, Key.Up, Key.Down, Key.F1, Key.F2, Key.F3, Key.F4,
+  Key.F5, Key.F6, Key.F7, Key.F8, Key.F9, Key.F10, Key.F11, Key.F12
+];
+
+function DecodeEvent(Packed: uint64): option of Event;
+begin
+  const Kind: uint64 := Packed mod 256;
+  const Flags: uint64 := Packed div 256 mod 256;
+  const Held: Modifiers := Modifiers(
+    Shift := Flags mod 2 <> 0,
+    Alt := Flags div 2 mod 2 <> 0,
+    Ctrl := Flags div 4 mod 2 <> 0
+  );
+  const Column: int64 := cast (Packed div 65536 mod 65536) as int64;
+  const Row: int64 := cast (Packed div 4294967296 mod 65536) as int64;
+  const At: Cell := Cell(Column := Column, Row := Row);
+  const Detail: int64 := cast (Packed div 281474976710656) as int64;
+  const Code: int64 := Column + Row * 65536;
+
+  case Kind of
+    when 1:
+      return Some(Event.KeyPressed(Keys[Code - 1], Held));
+    when 2:
+      return Some(Event.TextEntered(InputText := string.FromCodePoint(Code), Held := Held));
+    when 3, 4:
+      const Pressed: Button := case Detail of
+        when 1: Button.Left;
+        when 2: Button.Middle;
+        else Button.Right;
+      end case;
+      return Some(
+        if Kind = 3 then
+          Event.MouseDown(Pressed, At, Held)
+        else
+          Event.MouseUp(Pressed, At, Held)
+        end if
+      );
+    when 5:
+      return Some(Event.MouseMoved(At, Held));
+    when 6:
+      const Delta: int64 := if Detail >= 32768 then
+        Detail - 65536
+      else
+        Detail
+      end if;
+      return Some(Event.MouseWheel(Delta, At, Held));
+    when 7:
+      return Some(Event.Resized(Dimensions(Columns := Column, Rows := Row)));
+    when 8:
+      return Some(Event.InputClosed);
+    else
+      return None;
+  end case;
+end function;
+
+// Wait up to `TimeoutMs` for one event on `Session`. Zero polls for a ready event.
+// Return `None` on timeout, an event on success, or an I/O error.
+public function ReadEvent(
+  Session: Terminal;
+  TimeoutMs: uint64
+): result of (option of Event, IoError);
+begin
+  const Packed: uint64 := try Native.Read(Session, TimeoutMs);
+  return Ok(DecodeEvent(Packed));
+end function;
+
+function Position(Area: Dimensions; Column: int64; Row: int64): result of (boolean, IoError);
+begin
+  if (Column < 0) or (Row < 0) or (Column >= Area.Columns) or (Row >= Area.Rows) then
+    return Error(IoError.Limit);
+  end if;
+
+  Write(
+    #27'[' + Format.Int64(Row + 1, Format.Radix.Decimal) + ';' +
+    Format.Int64(Column + 1, Format.Radix.Decimal) + 'H'
+  );
+  return Ok(true);
+end function;
+
+// Move the cursor to a zero-based cell in Session. Return Limit outside the visible area.
+public function MoveTo(Session: Terminal; Column: int64; Row: int64): result of (boolean, IoError);
+begin
+  return Position(try Size(Session), Column, Row);
+end function;
+
+// A borrowed view for a rendering task. Only the owner can read input or restore the terminal.
+public type TerminalOutput = record
+  Token: uint64;
+
+  // Return the current dimensions of the owner's terminal, or WrongType after release.
+  public function Size(Self: TerminalOutput): result of (Dimensions, IoError);
+  begin
+    return Ok(DecodeSize(try Native.SharedSize(Self.Token)));
+  end function;
+
+  // Move to the zero-based Column and Row. Return Limit for a cell outside the viewport.
+  public function MoveTo(
+    Self: TerminalOutput;
+    Column: int64;
+    Row: int64
+  ): result of (boolean, IoError);
+  begin
+    return Position(try Self.Size(), Column, Row);
+  end function;
+end record;
+
+// Borrow Session for output while its owner waits for input. Join the renderer before release.
+public function ShareOutput(Session: Terminal): result of (TerminalOutput, IoError);
+ensures (View: result of (TerminalOutput, IoError)): not View.IsOk() or View.Unwrap().Token <> 0;
+begin
+  return Ok(TerminalOutput(Token := try Native.Share(Session)));
+end function;
+
+end unit;
+

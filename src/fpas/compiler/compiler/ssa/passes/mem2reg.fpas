@@ -1,0 +1,195 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.Mem2Reg;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+
+// Return slots in Graph that can be accessed outside ordinary loads and stores.
+// ProtectEntries also excludes incoming values when promoting slots to SSA.
+public function ExposedSlots(Graph: Ssa.Graph; ProtectEntries: boolean): array of boolean;
+begin
+  const SlotCount: int64 := Graph.Slots.Length();
+  if SlotCount = 0 then
+    return [];
+  end if;
+
+  // Find slots whose address is taken or used by owner/graph/entry instructions.
+  var Escaped: array of boolean := array.CreateFilled(SlotCount, false);
+  for S: int64 := 0 to SlotCount - 1 do
+    if Graph.Slots[S].Role <> Op.RoleValue then
+      Escaped[S] := true;
+    end if;
+  end for;
+
+  for EntrySlot: int64 in Graph.EntrySlots do
+    if ProtectEntries and (EntrySlot >= 0) then
+      Escaped[EntrySlot] := true;
+    end if;
+  end for;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind in [Op.LocalPlace, Op.CleanupPush, Op.DropOwner] then
+        Escaped[cast Step.Aux0 as int64] := true;
+      elsif (Step.Kind = Op.MoveOwned) or (Step.Kind = Op.AppendOwned) then
+        Escaped[cast Step.Aux0 as int64] := true;
+        Escaped[cast Step.Aux1 as int64] := true;
+      elsif Step.Kind = Op.MakeOwnedObject then
+        const First: int64 := cast (Step.Bits and cast $ffffffff as uint64) as int64;
+        const Count: int64 := cast (Step.Bits shr cast 32 as uint64) as int64;
+        for I: int64 := 0 to Count - 1 do
+          Escaped[First + I] := true;
+        end for;
+      elsif Step.Kind = Op.RunGraph then
+        // Conservatively keep all slots when RunGraph is present.
+        return array.CreateFilled(SlotCount, true);
+      end if;
+    end for;
+  end for;
+
+  return Escaped;
+end function;
+
+// Promote non-escaping value slots (accessed only by SlotLoad/SlotStore/SlotClear within one block
+// or without LocalPlace/owner escapes) to direct SSA values and strip redundant CheckRoot flags.
+public function Optimize(Graph: Ssa.Graph; var Changed: boolean): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  Changed := false;
+  const SlotCount: int64 := Graph.Slots.Length();
+  if Graph.Debugging or (SlotCount = 0) then
+    return Graph;
+  end if;
+
+  const Escaped: array of boolean := ExposedSlots(Graph, true);
+  // Check if any non-escaped slot has SlotLoad/SlotStore/SlotClear.
+  var HasCandidate: boolean := false;
+  for S: int64 := 0 to SlotCount - 1 do
+    if not Escaped[S] then
+      HasCandidate := true;
+      break;
+    end if;
+  end for;
+
+  if not HasCandidate then
+    return Graph;
+  end if;
+
+  // Track single-block slots that are always defined before read (safe even inside outer loops).
+  var WriteBlock: array of int64 := array.CreateFilled(SlotCount, -1);
+  var MultiBlock: array of boolean := array.CreateFilled(SlotCount, false);
+  var LoadBeforeDef: array of boolean := array.CreateFilled(SlotCount, false);
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    var SeenDef: array of boolean := array.CreateFilled(SlotCount, false);
+    for Step: Ssa.Instruction in Graph.Blocks[B].Operations do
+      if Step.Kind in [Op.SlotLoad, Op.SlotStore, Op.SlotClear] then
+        const S: int64 := cast Step.Aux0 as int64;
+        if not Escaped[S] then
+          if WriteBlock[S] < 0 then
+            WriteBlock[S] := B;
+          elsif WriteBlock[S] <> B then
+            MultiBlock[S] := true;
+          end if;
+
+          if (Step.Kind = Op.SlotLoad) and not SeenDef[S] then
+            LoadBeforeDef[S] := true;
+          elsif (Step.Kind = Op.SlotStore) or (Step.Kind = Op.SlotClear) then
+            SeenDef[S] := true;
+          end if;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  var Output: Ssa.Graph := Graph;
+  for S: int64 := 0 to SlotCount - 1 do
+    if not Escaped[S] and Output.Slots[S].Addressed then
+      Output.Slots[S].Addressed := false;
+      Changed := true;
+    end if;
+  end for;
+
+  for B: int64 := 0 to Output.Blocks.Length() - 1 do
+    const Body: Ssa.Block := Output.Blocks[B];
+    var Current: array of int64 := array.CreateFilled(SlotCount, -1);
+    var NewOps: array of Ssa.Instruction := [];
+    var BlockChanged: boolean := false;
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.SlotStore) and not Escaped[cast Step.Aux0 as int64] then
+        const S: int64 := cast Step.Aux0 as int64;
+        if not MultiBlock[S] and not LoadBeforeDef[S] then
+          Current[S] := Step.Inputs[0];
+          BlockChanged := true;
+          continue;
+        end if;
+        var Clean: Ssa.Instruction := Step;
+        if Clean.Aux1 <> cast 0 as uint64 then
+          Clean.Aux1 := cast 0 as uint64;
+          BlockChanged := true;
+        end if;
+
+        NewOps := NewOps + [Clean];
+      elsif (Step.Kind = Op.SlotClear) and not Escaped[cast Step.Aux0 as int64] then
+        const S: int64 := cast Step.Aux0 as int64;
+        if not MultiBlock[S] and not LoadBeforeDef[S] then
+          Current[S] := -2;
+          BlockChanged := true;
+          continue;
+        end if;
+        var Clean: Ssa.Instruction := Step;
+        if Clean.Aux1 <> cast 0 as uint64 then
+          Clean.Aux1 := cast 0 as uint64;
+          BlockChanged := true;
+        end if;
+
+        NewOps := NewOps + [Clean];
+      elsif (Step.Kind = Op.SlotLoad) and not Escaped[cast Step.Aux0 as int64] then
+        const S: int64 := cast Step.Aux0 as int64;
+        if not MultiBlock[S] and not LoadBeforeDef[S] and (Current[S] >= 0) then
+          NewOps := NewOps + [
+            Ssa.Instruction(
+              Kind := Op.CopyValue,
+              Destination := Step.Destination,
+              Inputs := [Current[S]],
+              Pc := Step.Pc
+            )
+          ];
+          BlockChanged := true;
+          continue;
+        elsif not MultiBlock[S] and not LoadBeforeDef[S] and (Current[S] = -2) then
+          NewOps := NewOps + [
+            Ssa.Instruction(
+              Kind := Op.ConstBits,
+              Destination := Step.Destination,
+              Bits := 0,
+              HasBits := true,
+              Pc := Step.Pc
+            )
+          ];
+          BlockChanged := true;
+          continue;
+        end if;
+        var Clean: Ssa.Instruction := Step;
+        if Clean.Aux1 <> cast 0 as uint64 then
+          Clean.Aux1 := cast 0 as uint64;
+          BlockChanged := true;
+        end if;
+
+        NewOps := NewOps + [Clean];
+      else
+        NewOps := NewOps + [Step];
+      end if;
+    end for;
+
+    if BlockChanged then
+      Output.Blocks[B].Operations := NewOps;
+      Changed := true;
+    end if;
+  end for;
+
+  return Output;
+end function;
+
+end unit;
+

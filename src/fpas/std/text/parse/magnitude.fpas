@@ -1,0 +1,163 @@
+// [Documentation](../../../../../docs/pascal/std/text/parse.md#source)
+
+unit Std.Text.Parse.Magnitude;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+// Limbs use base 2^32. Each small multiplication fits in uint64.
+const Mask: uint64 := $FFFFFFFF;
+
+function Normalize(var Output: ArrayList.Buffer of uint64): array of uint64;
+begin
+  while (ArrayList.Length(Output) > 0) and (ArrayList.Get(
+    Output,
+    ArrayList.Length(Output) - 1
+  ) = 0) do
+    discard ArrayList.Pop(var Output);
+  end while;
+
+  return ArrayList.Finish(Output);
+end function;
+
+// Return Limbs times Factor plus CarryIn, as little-endian 32-bit limbs.
+public function Multiply(Limbs: array of uint64; Factor: uint64; CarryIn: uint64): array of uint64;
+begin
+  var Output: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  ArrayList.Reserve(var Output, Limbs.Length() + 1);
+  var Carry: uint64 := CarryIn;
+  for Limb: uint64 in Limbs do
+    const Value: uint64 := Limb * Factor + Carry;
+    ArrayList.Append(var Output, Value and Mask);
+    Carry := Value shr 32;
+  end for;
+
+  if Carry <> 0 then
+    ArrayList.Append(var Output, Carry);
+  end if;
+
+  return ArrayList.Finish(Output);
+end function;
+
+// Convert validated ASCII decimal Digits to limbs, nine digits at a time.
+public function Decimal(Digits: array of uint8): array of uint64;
+begin
+  var Output: array of uint64 := [];
+  var Value: uint64 := 0;
+  var Factor: uint64 := 1;
+  for Digit: uint8 in Digits do
+    Value := Value * 10 + cast (Digit - 48) as uint64;
+    Factor := Factor * 10;
+    if Factor = 1000000000 then
+      Output := Multiply(Output, Factor, Value);
+      Value := 0;
+      Factor := 1;
+    end if;
+  end for;
+
+  return Multiply(Output, Factor, Value);
+end function;
+
+// Multiply Limbs by five to the power Count, in groups of 13 factors.
+public function PowersOfFive(Limbs: array of uint64; Count: int64): array of uint64;
+begin
+  var Output: array of uint64 := Limbs;
+  for Index: int64 := 1 to Count div 13 do
+    Output := Multiply(Output, 1220703125, 0);
+  end for;
+  var Last: uint64 := 1;
+  for Index: int64 := 1 to Count mod 13 do
+    Last := Last * 5;
+  end for;
+
+  return Multiply(Output, Last, 0);
+end function;
+
+// Return the bit length of the normalized magnitude.
+public function Length(Limbs: array of uint64): int64;
+begin
+  if Limbs.Length() = 0 then
+    return 0;
+  end if;
+  var Value: uint64 := Limbs[Limbs.Length() - 1];
+  var Count: int64 := (Limbs.Length() - 1) * 32;
+  while Value <> 0 do
+    Count := Count + 1;
+    Value := Value shr 1;
+  end while;
+
+  return Count;
+end function;
+
+// Compare normalized magnitudes, returning -1, 0, or 1.
+public function Compare(Left: array of uint64; Right: array of uint64): int64;
+begin
+  if Left.Length() <> Right.Length() then
+    return if Left.Length() < Right.Length() then
+      -1
+    else
+      1
+    end if;
+  end if;
+
+  for Index: int64 := Left.Length() - 1 downto 0 do
+    if Left[Index] <> Right[Index] then
+      return if Left[Index] < Right[Index] then
+        -1
+      else
+        1
+      end if;
+    end if;
+  end for;
+
+  return 0;
+end function;
+
+// Shift Limbs left by nonnegative Bits.
+public function Shift(Limbs: array of uint64; Bits: int64): array of uint64;
+begin
+  if (Bits = 0) or (Limbs.Length() = 0) then
+    return Limbs;
+  end if;
+  const Scale: uint64 := (cast 1 as uint64) shl cast (Bits mod 32) as uint64;
+  const Words: int64 := Bits div 32;
+  var Output: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  ArrayList.Reserve(var Output, Words + Limbs.Length() + 1);
+  for Index: int64 := 1 to Words do
+    ArrayList.Append(var Output, cast 0 as uint64);
+  end for;
+  var Carry: uint64 := 0;
+  for Limb: uint64 in Limbs do
+    const Value: uint64 := Limb * Scale + Carry;
+    ArrayList.Append(var Output, Value and Mask);
+    Carry := Value shr 32;
+  end for;
+
+  if Carry <> 0 then
+    ArrayList.Append(var Output, Carry);
+  end if;
+
+  return ArrayList.Finish(Output);
+end function;
+
+// Return Left minus Right. Left must be at least Right.
+public function Subtract(Left: array of uint64; Right: array of uint64): array of uint64;
+begin
+  var Output: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  ArrayList.Reserve(var Output, Left.Length());
+  var Borrow: uint64 := 0;
+  for Index: int64 := 0 to Left.Length() - 1 do
+    const Other: uint64 := if Index < Right.Length() then
+      Right[Index]
+    else
+      0
+    end if;
+    const Above: uint64 := Left[Index] + $100000000 - Other - Borrow;
+    ArrayList.Append(var Output, Above and Mask);
+    Borrow := 1 - (Above shr 32);
+  end for;
+
+  return Normalize(var Output);
+end function;
+
+end unit;
+

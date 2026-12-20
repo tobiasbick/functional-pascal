@@ -1,0 +1,110 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Local;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Digest as Digest;
+uses Native.Runtime.Host.Environment as Environment;
+uses Native.Runtime.Host.Platform as Platform;
+uses Native.Runtime.MonotonicClock as Monotonic;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Fill the clock reply in Call from the guest arguments.
+@Rt.Routine
+public procedure fpn_local_clock(Heap: Mem.Address; Call: Mem.Address; Values: Mem.Address);
+begin
+  const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
+  const Value: Mem.Address := Addressing.At(Reply, Layout.HostReplyPayload);
+  const Operation: uint64 := cast Mem.LoadU8(Call, cast 0 as uint64) as uint64;
+  var Read: boolean := false;
+  if Operation = Layout.HostOpProcessClockNs then
+    const Scratch: Mem.Address := Mem.Stack(16);
+    Monotonic.Prepare(Scratch);
+    Read := Monotonic.Read(Scratch, Value);
+  else
+    Read := Platform.Clock(Value, Operation = Layout.HostOpProcessWallClock);
+  end if;
+
+  if not Read then
+    // The clock import reports the Other I/O error when the OS clock fails.
+    Mem.StoreU64(
+      Reply,
+      cast 0 as uint64,
+      Layout.HostStatusIoError or (cast 4 as uint64 shl cast 32 as uint64)
+    );
+    Mem.StoreU64(Reply, Layout.HostReplyCode, cast 0 as uint64);
+  end if;
+end procedure;
+
+// Fill the terminal reply in Call from the guest arguments.
+@Rt.Routine
+public procedure fpn_local_terminal(Heap: Mem.Address; Call: Mem.Address; Values: Mem.Address);
+begin
+  const Value: Mem.Address := Addressing.At(Call, Layout.HostCallReply + Layout.HostReplyPayload);
+  Mem.StoreU64(Value, cast 0 as uint64, Platform.Terminal(Value));
+end procedure;
+
+// Fill the env reply in Call from the guest arguments.
+@Rt.Routine
+public procedure fpn_local_env(Heap: Mem.Address; Call: Mem.Address; Values: Mem.Address);
+begin
+  Environment.Read(Call);
+end procedure;
+
+// Fill the error_code reply in Call from the guest arguments.
+@Rt.Routine
+public procedure fpn_local_error_code(Heap: Mem.Address; Call: Mem.Address; Values: Mem.Address);
+begin
+  const ErrorValue: Mem.Address := Objects.Get(Heap, Mem.LoadU64(Values, cast 0 as uint64));
+  const Code: uint64 := Mem.LoadU64(
+    ErrorValue,
+    Layout.ObjectNativeCode
+  ) and cast 4294967295 as uint64;
+  Mem.StoreU64(Call, Layout.HostCallReply + Layout.HostReplyPayload, Code);
+end procedure;
+
+// Fill the digest reply in Call from the guest arguments.
+@Rt.Routine
+public procedure fpn_local_digest(Heap: Mem.Address; Call: Mem.Address; Values: Mem.Address);
+begin
+  const ArrayValue: Mem.Address := Objects.Get(Heap, Mem.LoadU64(Values, cast 0 as uint64));
+  if Objects.Kind(ArrayValue) <> Layout.KindArray then
+    Objects.Fail(cast 9 as uint64);
+  end if;
+  const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
+  const Span: Mem.Address := Addressing.At(Reply, Layout.HostReplyPayload);
+  const DigestBytes: Mem.Address := Addressing.At(Span, cast 16 as uint64);
+  const Count: uint64 := Mem.LoadU64(ArrayValue, Layout.ObjectLength);
+  var Size: uint64 := cast 0 as uint64;
+  if cast Mem.LoadU8(Call, cast 0 as uint64) as uint64 = Layout.HostOpDigestStep then
+    const Previous: Mem.Address := Objects.Get(Heap, Mem.LoadU64(Values, cast 8 as uint64));
+    Size := Digest.ContinueDigest(
+      Objects.Fields(ArrayValue),
+      Count,
+      Objects.Fields(Previous),
+      Mem.LoadU64(Previous, Layout.ObjectLength),
+      Mem.LoadU64(Values, cast 16 as uint64) <> cast 0 as uint64,
+      DigestBytes
+    );
+  elsif Digest.GuestBytes(Objects.Fields(ArrayValue), Count, DigestBytes) then
+    Size := cast 40 as uint64;
+  end if;
+
+  if Size <> cast 0 as uint64 then
+    Mem.StoreAddress(Span, cast 0 as uint64, DigestBytes);
+    Mem.StoreU64(Span, Layout.HostSpanLength, Size);
+  else
+    Mem.StoreU64(
+      Reply,
+      cast 0 as uint64,
+      Layout.HostStatusIoError or (cast 2 as uint64 shl cast 32 as uint64)
+    );
+    Mem.StoreU64(Reply, Layout.HostReplyCode, cast 0 as uint64);
+  end if;
+end procedure;
+
+end unit;
+

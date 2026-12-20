@@ -1,0 +1,298 @@
+// [Documentation](../../../../../docs/pascal/std/ai/openai.md#requests)
+
+unit Std.Ai.OpenAi.Requests;
+
+uses Std.Ai.OpenAi.Model as Model;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema as Schema;
+uses Std.Text.Json.Writer as Writer;
+
+// Prepared chat body and the optional validator for its final answer.
+public type Prepared = record
+  // UTF-8 bytes for the HTTP request.
+  public Body: array of uint8;
+  // Compiled once before sending a schema request.
+  public Validator: option of Schema.CompiledSchema := None;
+end record;
+
+function Field(Name: string; Item: Writer.Value): Writer.Field;
+begin
+  return Writer.Field(Name := Name, Item := Item);
+end function;
+
+function Text(Name: string; Value: string): Writer.Field;
+begin
+  return Field(Name, Writer.String(Value));
+end function;
+
+function Checked(
+  Result: result of (Writer.Value, Writer.WriteError)
+): result of (Writer.Value, Model.ApiError);
+begin
+  case Result of
+    when Ok(const Item: Writer.Value):
+      return Ok(Item);
+    when Error(_):
+      return Error(Model.ApiError.InvalidSchema);
+  end case;
+end function;
+
+function ValidName(Name: string): boolean;
+begin
+  if (Name = '') or (Name.Length() > 64) then
+    return false;
+  end if;
+
+  for C: char in Name do
+    if not (((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z'))
+      or ((C >= '0') and (C <= '9')) or (C = '_') or (C = '-'))
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function CallValue(Call: Model.ToolCall): result of (Writer.Value, Model.ApiError);
+begin
+  if (Call.Id = '') or not ValidName(Call.Name) then
+    return Error(Model.ApiError.InvalidRequest);
+  end if;
+
+  const Info: Writer.Value := Writer.Object(
+    [
+      Text('name', Call.Name), Text('arguments', Call.Arguments)
+    ]
+  ).Unwrap();
+  return Ok(
+    Writer.Object(
+      [
+        Text('id', Call.Id), Text('type', 'function'), Field('function', Info)
+      ]
+    ).Unwrap()
+  );
+end function;
+
+function MessageValue(Turn: Model.Message): result of (Writer.Value, Model.ApiError);
+begin
+  var Fields: array of Writer.Field := [];
+  case Turn of
+    when Model.Message.System(const Content: string):
+      Fields := [Text('role', 'system'), Text('content', Content)];
+    when Model.Message.User(const Content: string):
+      Fields := [Text('role', 'user'), Text('content', Content)];
+    when Model.Message.Assistant(const Content: string, const Calls: array of Model.ToolCall):
+      Fields := [Text('role', 'assistant')];
+      if (Content = '') and (Calls.Length() > 0) then
+        Fields := Fields + [Field('content', Writer.Null())];
+      else
+        Fields := Fields + [Text('content', Content)];
+      end if;
+
+      if Calls.Length() > 0 then
+        var Items: array of Writer.Value := [];
+        for Call: Model.ToolCall in Calls do
+          Items := Items + [try CallValue(Call)];
+        end for;
+
+        Fields := Fields + [Field('tool_calls', Writer.Array(Items).Unwrap())];
+      end if;
+    when Model.Message.Tool(const CallId: string, const Content: string):
+      if CallId = '' then
+        return Error(Model.ApiError.InvalidRequest);
+      end if;
+
+      Fields := [Text('role', 'tool'), Text('tool_call_id', CallId), Text('content', Content)];
+  end case;
+
+  return Ok(Writer.Object(Fields).Unwrap());
+end function;
+
+function FunctionValue(Details: Writer.Value): result of (Writer.Value, Model.ApiError);
+begin
+  return Checked(Writer.Object([Text('type', 'function'), Field('function', Details)]));
+end function;
+
+function Tools(Input: Model.ChatRequest): result of (array of Writer.Field, Model.ApiError);
+begin
+  if Input.Tools.Length() = 0 then
+    if Input.Choice <> Model.ToolChoice.Auto then
+      return Error(Model.ApiError.InvalidRequest);
+    end if;
+
+    return Ok([]);
+  end if;
+
+  var Items: array of Writer.Value := [];
+  var Names: dict of string to boolean := [:];
+  for Tool: Model.Tool in Input.Tools do
+    if not ValidName(Tool.Name) or (Tool.Name in Names) then
+      return Error(Model.ApiError.InvalidRequest);
+    end if;
+
+    Names[Tool.Name] := true;
+
+    const Doc: Json.JsonDocument := Tool.Parameters.Document;
+    if not (Doc.GetNode(Doc.Root).Value is Json.JsonValue.ObjectValue(_, _)) then
+      return Error(Model.ApiError.InvalidSchema);
+    end if;
+    const Info: Writer.Value := try Checked(
+      Writer.Object(
+        [
+          Text('name', Tool.Name), Text('description', Tool.Description),
+          Field('parameters', Writer.Document(Doc)), Field('strict', Writer.Boolean(Tool.Strict))
+        ]
+      )
+    );
+    Items := Items + [try FunctionValue(Info)];
+  end for;
+
+  var Choice: Writer.Value := Writer.String('auto');
+  case Input.Choice of
+    when Model.ToolChoice.Auto:
+      null;
+    when Model.ToolChoice.Disabled:
+      Choice := Writer.String('none');
+    when Model.ToolChoice.Required:
+      Choice := Writer.String('required');
+    when Model.ToolChoice.Named(const Name: string):
+      if not (Name in Names) then
+        return Error(Model.ApiError.InvalidRequest);
+      end if;
+
+      Choice := try FunctionValue(Writer.Object([Text('name', Name)]).Unwrap());
+  end case;
+
+  return Ok([Field('tools', try Checked(Writer.Array(Items))), Field('tool_choice', Choice)]);
+end function;
+
+function FormatFields(
+  Format: Model.ResponseFormat;
+  var Validator: option of Schema.CompiledSchema
+): result of (array of Writer.Field, Model.ApiError);
+begin
+  case Format of
+    when Model.ResponseFormat.Text:
+      return Ok([]);
+    when Model.ResponseFormat.JsonObject:
+      return Ok([Field('response_format', Writer.Object([Text('type', 'json_object')]).Unwrap())]);
+    when Model.ResponseFormat.JsonSchema(const Name: string, const Definition: Schema.SchemaDocument):
+      if not ValidName(Name) then
+        return Error(Model.ApiError.InvalidRequest);
+      end if;
+      const Doc: Json.JsonDocument := Definition.Document;
+      if not (Doc.GetNode(Doc.Root).Value is Json.JsonValue.ObjectValue(_, _)) then
+        return Error(Model.ApiError.InvalidSchema);
+      end if;
+
+      case Schema.Compile(Definition, Schema.DefaultOptions()) of
+        when Ok(const Compiled: Schema.CompiledSchema):
+          Validator := Some(Compiled);
+        when Error(_):
+          return Error(Model.ApiError.InvalidSchema);
+      end case;
+
+      const Info: Writer.Value := try Checked(
+        Writer.Object(
+          [
+            Text('name', Name),
+            Field('strict', Writer.Boolean(true)),
+            Field('schema', Writer.Document(Doc))
+          ]
+        )
+      );
+      const Value: Writer.Value := try Checked(
+        Writer.Object(
+          [
+            Text('type', 'json_schema'), Field('json_schema', Info)
+          ]
+        )
+      );
+      return Ok([Field('response_format', Value)]);
+  end case;
+end function;
+
+// Encode Input, set the stream flag to Streaming and prepare any local output check.
+public function Chat(
+  Input: Model.ChatRequest;
+  Streaming: boolean
+): result of (Prepared, Model.ApiError);
+ensures (Answer: result of (Prepared, Model.ApiError)): not Answer.IsOk()
+  or (Answer.Unwrap().Body.Length() > 0);
+begin
+  if (Input.Model = '') or (Input.Messages.Length() = 0) then
+    return Error(Model.ApiError.InvalidRequest);
+  end if;
+
+  var Turns: array of Writer.Value := [];
+  for Turn: Model.Message in Input.Messages do
+    Turns := Turns + [try MessageValue(Turn)];
+  end for;
+  var Fields: array of Writer.Field := [
+    Text('model', Input.Model),
+    Field('messages', Writer.Array(Turns).Unwrap()),
+    Field('stream', Writer.Boolean(Streaming))
+  ];
+  case Input.Temperature of
+    when Some(const Value: float64):
+      if not ((Value >= 0.0) and (Value <= 2.0)) then
+        return Error(Model.ApiError.InvalidRequest);
+      end if;
+
+      Fields := Fields + [Field('temperature', Writer.Real(cast Value as float128))];
+    when None:
+      null;
+  end case;
+
+  case Input.MaxTokens of
+    when Some(const Limit: uint64):
+      if Limit = 0 then
+        return Error(Model.ApiError.InvalidRequest);
+      end if;
+
+      Fields := Fields + [Field('max_tokens', Writer.Unsigned(cast Limit as uint128))];
+    when None:
+      null;
+  end case;
+
+  var Validator: option of Schema.CompiledSchema := None;
+  Fields := Fields + try Tools(Input);
+  Fields := Fields + try FormatFields(Input.Format, var Validator);
+  const Value: Writer.Value := try Checked(Writer.Object(Fields));
+  return Ok(Prepared(Body := Writer.Finish(Value).ToUtf8Bytes(), Validator := Validator));
+end function;
+
+// Encode the requested ModelId and ordered text Inputs for floating-point embeddings.
+public function Embeddings(
+  ModelId: string;
+  Inputs: array of string
+): result of (array of uint8, Model.ApiError);
+ensures (Answer: result of (array of uint8, Model.ApiError)): not Answer.IsOk()
+  or (Answer.Unwrap().Length() > 0);
+begin
+  if (ModelId = '') or (Inputs.Length() = 0) then
+    return Error(Model.ApiError.InvalidRequest);
+  end if;
+
+  var Values: array of Writer.Value := [];
+  for Item: string in Inputs do
+    if Item = '' then
+      return Error(Model.ApiError.InvalidRequest);
+    end if;
+
+    Values := Values + [Writer.String(Item)];
+  end for;
+
+  const Body: Writer.Value := Writer.Object(
+    [
+      Text('model', ModelId),
+      Field('input', Writer.Array(Values).Unwrap()),
+      Text('encoding_format', 'float')
+    ]
+  ).Unwrap();
+  return Ok(Writer.Finish(Body).ToUtf8Bytes());
+end function;
+
+end unit;
+

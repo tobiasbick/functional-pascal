@@ -1,0 +1,120 @@
+// [Documentation](../../../../docs/pascal/std/math/complex.md)
+
+unit Tests.Fpas.Std.Math.Complex;
+
+uses Std.Math as Math;
+uses Std.Math.Complex as C;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+
+procedure Near(Expected: C.Value; Actual: C.Value);
+begin
+  Assert.CloseTo(Expected.Real, Actual.Real, 1.0e-13);
+  Assert.CloseTo(Expected.Imaginary, Actual.Imaginary, 1.0e-13);
+end procedure;
+
+@Test.Fact('Complex operators match Cartesian arithmetic and respect precedence')
+procedure Arithmetic();
+begin
+  const Zero: C.Value := C.Divide(C.Create(0.0, -0.0), C.Create(1.0, -1.0));
+  Assert.IsFalse(Math.SignBit(Zero.Real));
+  Assert.IsTrue(Math.SignBit(Zero.Imaginary));
+
+  const Z: C.Value := C.Create(3.0, 4.0);
+  const W: C.Value := C.Create(1.0, -2.0);
+  Assert.Equal(C.Create(4.0, 2.0), Z + W);
+  Assert.Equal(C.Create(2.0, 6.0), Z - W);
+  Assert.Equal(C.Create(-3.0, -4.0), -Z);
+  Assert.Equal(C.Create(11.0, -2.0), Z * W);
+  Assert.Equal(C.Create(-1.0, 2.0), Z / W);
+  Assert.Equal(C.Create(14.0, 2.0), Z + Z * W);
+  Assert.Equal(C.Create(3.0, -4.0), C.Conjugate(Z));
+  Assert.Equal(C.Scale(Z, 2.0), Z + Z);
+  Assert.IsTrue(Z <> W);
+  Near(C.Create(1.0, 0.0), W * C.Reciprocal(W));
+end procedure;
+
+@Test.Fact('Magnitude, phase, polar coordinates and the square root branch')
+procedure Coordinates();
+begin
+  const Z: C.Value := C.Create(-3.0, 4.0);
+  Assert.Equal(5.0, C.Magnitude(Z));
+  Assert.Equal(25.0, C.MagnitudeSquared(Z));
+  Near(Z, C.FromPolar(C.Magnitude(Z), C.Phase(Z)));
+  Near(C.Create(1.0, 2.0), C.Sqrt(Z));
+  Assert.Equal(C.Create(0.0, 2.0), C.Sqrt(C.Create(-4.0, 0.0)));
+  Assert.Equal(C.Create(0.0, -2.0), C.Sqrt(C.Create(-4.0, -0.0)));
+  Assert.Equal(C.Create(0.0, 0.0), C.Sqrt(C.Create(0.0, 0.0)));
+  Assert.CloseTo(-Math.Pi, C.Phase(C.Create(-1.0, -0.0)), 1.0e-14);
+end procedure;
+
+@Test.Fact('Avoid intermediate overflow and underflow in division, square root and log')
+procedure Extremes();
+begin
+  const Mixed: C.Value := C.Create(1.0e300, 1.0e-300);
+  Assert.Equal(Mixed, Mixed / C.Create(1.0, 0.0));
+  Assert.Equal(C.Create(1.0e-300, -1.0e300), Mixed / C.Create(0.0, 1.0));
+  for Size: float64 in [Math.MaxFinite, 1.0e-300, Math.MinPositive] do
+    const Z: C.Value := C.Create(Size, Size);
+    Near(C.Create(1.0, 0.0), Z / Z);
+    Near(C.Create(0.0, 1.0), Z / C.Conjugate(Z));
+    Assert.CloseTo(Math.Log(Size) + Math.Ln2 / 2.0, C.Log(Z).Real, 1.0e-12);
+    Assert.CloseTo(Math.Sqrt((Math.Sqrt2 + 1.0) / 2.0), C.Sqrt(Z).Real / Math.Sqrt(Size), 1.0e-14);
+  end for;
+end procedure;
+
+@Test.Fact('Division retains small components across widely separated exponents')
+procedure UnequalScales();
+begin
+  const Large: float64 := Math.ScaleByPowerOfTwo(1.0, 1000);
+  const Small: float64 := Math.ScaleByPowerOfTwo(1.0, -300);
+  const Denominator: C.Value := C.Create(
+    Math.ScaleByPowerOfTwo(1.0, 700), Math.ScaleByPowerOfTwo(1.0, -600)
+  );
+  const X: float64 := Math.ScaleByPowerOfTwo(1.0, 300);
+  const Y: float64 := Math.ScaleByPowerOfTwo(1.0, -1000);
+
+  Assert.Equal(C.Create(X, -Y), C.Create(Large, 0.0) / Denominator);
+  Assert.Equal(C.Create(Y, X), C.Create(0.0, Large) / Denominator);
+  Assert.Equal(C.Create(X, 0.0), C.Create(Large, Small) / Denominator);
+  Assert.Equal(C.Create(X, Y), C.Create(Large, Small * 2.0) / Denominator);
+end procedure;
+
+@Test.Fact('Euler identity, logarithms and complex powers')
+procedure Powers();
+begin
+  const Zero: C.Value := C.Create(0.0, 0.0);
+  const One: C.Value := C.Create(1.0, 0.0);
+  const I: C.Value := C.Create(0.0, 1.0);
+  Near(-One, C.Exp(C.Scale(I, Math.Pi)));
+  Near(I, C.Pow(C.Create(-1.0, 0.0), C.Create(0.5, 0.0)));
+  Near(C.Create(Math.Exp(-Math.Pi / 2.0), 0.0), C.Pow(I, I));
+  Near(I, C.Exp(C.Log(I)));
+  Assert.Equal(One, C.Pow(Zero, Zero));
+  Assert.Equal(Zero, C.Pow(Zero, One));
+end procedure;
+
+@Test.Fact('Trigonometric functions on and off the real axis')
+procedure Trigonometry();
+begin
+  const Z: C.Value := C.Create(0.25, 1.5);
+  Near(C.Create(1.0, 0.0), C.Sin(Z) * C.Sin(Z) + C.Cos(Z) * C.Cos(Z));
+  Near(C.Sin(Z) / C.Cos(Z), C.Tan(Z));
+  Near(C.Create(0.0, -1.0), C.Tan(C.Create(0.0, -1000.0)));
+  Near(C.Create(0.0, Math.Sinh(1.0)), C.Sin(C.Create(0.0, 1.0)));
+end procedure;
+
+@Test.Fact('Format both components and align the whole value')
+procedure Formatting();
+begin
+  const Z: C.Value := C.Create(1.25, -2.5);
+  Assert.Equal('1.25-2.5i', $"{Z}");
+  Assert.Equal('1.25+2.50i', $"{C.Conjugate(Z):F2}");
+  Assert.Equal('  1.25-2.50i', Format.Text('{0,12:F2}', [Z]));
+  Assert.Equal('0.0-0.0i', $"{C.Create(0.0, -0.0):F1}");
+  Assert.IsError(Format.TryText('{0:X}', [Z]));
+end procedure;
+
+end unit;
+

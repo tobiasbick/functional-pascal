@@ -1,0 +1,199 @@
+// [Documentation](../../../../../docs/pascal/std/net/uri.md#source)
+
+unit Std.Net.Uri.Syntax;
+
+uses Std.Text.Strings as Strings;
+
+// Test whether Byte is an ASCII digit.
+public function Digit(Byte: uint8): boolean;
+begin
+  return (Byte >= 48) and (Byte <= 57);
+end function;
+
+// Test whether Byte is an ASCII letter.
+public function Letter(Byte: uint8): boolean;
+begin
+  return ((Byte >= 65) and (Byte <= 90)) or ((Byte >= 97) and (Byte <= 122));
+end function;
+
+// Return the integer value of an ASCII hex digit, or -1.
+public function Hex(Byte: uint8): int64;
+begin
+  if Digit(Byte) then
+    return cast Byte as int64 - 48;
+  elsif (Byte >= 65) and (Byte <= 70) then
+    return cast Byte as int64 - 55;
+  elsif (Byte >= 97) and (Byte <= 102) then
+    return cast Byte as int64 - 87;
+  end if;
+
+  return -1;
+end function;
+
+// Test whether Byte belongs to the URI unreserved set.
+public function Unreserved(Byte: uint8): boolean;
+begin
+  return Letter(Byte) or Digit(Byte) or (Byte in [cast 45 as uint8, 46, 95, 126]);
+end function;
+
+function SubDelimiter(Byte: uint8): boolean;
+begin
+  return Byte in [cast 33 as uint8, 36, 38, 39, 40, 41, 42, 43, 44, 59, 61];
+end function;
+
+// Validate one URI component. Extras supplies the allowed delimiters beyond unreserved and
+// sub-delimiter characters. Every percent sign must start a percent-encoded byte.
+public function Component(Text: string; Extras: array of uint8): boolean;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  var Index: int64 := 0;
+  while Index < Bytes.Length() do
+    const Byte: uint8 := Bytes[Index];
+    if Byte = 37 then
+      if (Bytes.Length() - Index < 3) or (Hex(
+        Bytes[Index + 1]
+      ) < 0) or (Hex(Bytes[Index + 2]) < 0)
+      then
+        return false;
+      end if;
+
+      Index := Index + 3;
+    elsif Unreserved(Byte) or SubDelimiter(Byte) or (Byte in Extras) then
+      Index := Index + 1;
+    else
+      return false;
+    end if;
+  end while;
+
+  return true;
+end function;
+
+// Validate the scheme before the first colon.
+public function Scheme(Text: string): boolean;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if (Bytes.Length() = 0) or not Letter(Bytes[0]) then
+    return false;
+  end if;
+
+  for Index: int64 := 1 to Bytes.Length() - 1 do
+    const Byte: uint8 := Bytes[Index];
+    if not (Letter(Byte) or Digit(Byte) or (Byte in [cast 43 as uint8, 45, 46])) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Check whether Text contains four canonical decimal IPv4 octets.
+public function Ipv4(Text: string): boolean;
+begin
+  const Parts: array of string := Strings.Split(Text, '.');
+  if Parts.Length() <> 4 then
+    return false;
+  end if;
+
+  for Part: string in Parts do
+    const Bytes: array of uint8 := Part.ToUtf8Bytes();
+    if (Bytes.Length() = 0) or (Bytes.Length() > 3) or ((Bytes.Length() > 1) and (Bytes[
+      0
+    ] = 48))
+    then
+      return false;
+    end if;
+    var Octet: int64 := 0;
+    for Byte: uint8 in Bytes do
+      if not Digit(Byte) then
+        return false;
+      end if;
+
+      Octet := Octet * 10 + cast Byte as int64 - 48;
+    end for;
+
+    if Octet > 255 then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Groups(Text: string; AllowIpv4: boolean): int64;
+begin
+  if Text = '' then
+    return 0;
+  end if;
+  const Parts: array of string := Strings.Split(Text, ':');
+  var Count: int64 := 0;
+  for Index: int64 := 0 to Parts.Length() - 1 do
+    const Part: string := Parts[Index];
+    if AllowIpv4 and (Index = Parts.Length() - 1) and Ipv4(Part) then
+      Count := Count + 2;
+    else
+      const Bytes: array of uint8 := Part.ToUtf8Bytes();
+      if (Bytes.Length() = 0) or (Bytes.Length() > 4) then
+        return -1;
+      end if;
+
+      for Byte: uint8 in Bytes do
+        if Hex(Byte) < 0 then
+          return -1;
+        end if;
+      end for;
+
+      Count := Count + 1;
+    end if;
+  end for;
+
+  return Count;
+end function;
+
+function IpvFuture(Text: string): boolean;
+begin
+  var Pair: Strings.SplitResult := Strings.SplitResult(Before := '', After := '');
+  case Strings.SplitOnce(Text, '.') of
+    when Some(const Parts: Strings.SplitResult):
+      Pair := Parts;
+    when None:
+      return false;
+  end case;
+  const Version: array of uint8 := Pair.Before.ToUtf8Bytes();
+  if (Version.Length() < 2) or (Pair.After = '') then
+    return false;
+  end if;
+
+  for Index: int64 := 1 to Version.Length() - 1 do
+    if Hex(Version[Index]) < 0 then
+      return false;
+    end if;
+  end for;
+
+  for Byte: uint8 in Pair.After.ToUtf8Bytes() do
+    if not (Unreserved(Byte) or SubDelimiter(Byte) or (Byte = 58)) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Validate IPv6 or IPvFuture inside the URI host brackets.
+public function IpLiteral(Text: string): boolean;
+begin
+  if Strings.StartsWith(Text, 'v') or Strings.StartsWith(Text, 'V') then
+    return IpvFuture(Text);
+  end if;
+
+  case Strings.SplitOnce(Text, '::') of
+    when Some(const Parts: Strings.SplitResult):
+      const Left: int64 := Groups(Parts.Before, false);
+      const Right: int64 := Groups(Parts.After, true);
+      return (Left >= 0) and (Right >= 0) and (Left + Right < 8);
+    when None:
+      return Groups(Text, true) = 8;
+  end case;
+end function;
+
+end unit;
+

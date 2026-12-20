@@ -1,0 +1,144 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-layout.md#c-layout)
+
+unit Native.Runtime.Foreign.Pins;
+
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function State(): Mem.Address;
+begin
+  return Mem.StaticStorage(16);
+end function;
+
+// Return the first live pin. ARC reads this list under the exclusive gate.
+@Rt.Routine
+public function First(): Mem.Address;
+begin
+  return Mem.LoadAddress(State(), Layout.CPinNext);
+end function;
+
+// Return the live pin after Pin.
+@Rt.Routine
+public function After(Pin: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Pin, Layout.CPinNext);
+end function;
+
+// Retire any remaining foreign handles after all callbacks have stopped at process exit.
+@Rt.Routine
+public procedure Close();
+begin
+  var Pin: Mem.Address := First();
+  Mem.StoreAddress(State(), Layout.CPinNext, Mem.NullAddress);
+  while Pin <> Mem.NullAddress do
+    const Next: Mem.Address := After(Pin);
+    Mem.Free(Pin);
+    Pin := Next;
+  end while;
+end procedure;
+
+// Return the managed value held by Pin, or zero when it holds a scalar.
+@Rt.Routine
+public function Root(Pin: Mem.Address): uint64;
+begin
+  return if Mem.LoadU8(Pin, Layout.CPinTraced) <> cast 0 as uint8 then
+    Mem.LoadU64(Pin, Layout.CPinValue)
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+@Rt.Routine
+procedure InvalidHandle();
+begin
+  Objects.Fail(cast 52 as uint64);
+end procedure;
+
+@Rt.Routine
+function fpn_c_pin(Item: uint64; ItemType: uint64; IsTraced: boolean): Mem.Address;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Table: Mem.Address := State();
+  const Previous: uint64 := Mem.LoadU64(Table, Layout.CPinToken);
+  if Previous = cast $ffffffffffffffff as uint64 then
+    Threads.Resume(Worker);
+    Objects.Fail(cast 53 as uint64);
+  end if;
+  const Pin: Mem.Address := Mem.Allocate(Layout.CPinSize);
+  if Pin = Mem.NullAddress then
+    Threads.Resume(Worker);
+    Objects.Fail(cast 53 as uint64);
+  end if;
+
+  const Handle: uint64 := Previous + cast 1 as uint64;
+  Mem.StoreAddress(Pin, Layout.CPinNext, First());
+  Mem.StoreU64(Pin, Layout.CPinToken, Handle);
+  Mem.StoreU64(Pin, Layout.CPinType, ItemType);
+  Mem.StoreU64(Pin, Layout.CPinValue, Item);
+  Mem.StoreU8(
+    Pin, Layout.CPinTraced, if IsTraced then
+      cast 1 as uint8
+    else
+      cast 0 as uint8
+    end if
+  );
+  Mem.StoreU64(Table, Layout.CPinToken, Handle);
+  Mem.StoreAddress(Table, Layout.CPinNext, Pin);
+  Threads.Resume(Worker);
+  return Mem.AddressFromBits(Handle);
+end function;
+
+@Rt.Routine
+function fpn_c_recall(Handle: Mem.Address; ItemType: uint64): uint64;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Tag: uint64 := Mem.AddressBits(Handle);
+  var Pin: Mem.Address := First();
+  while Pin <> Mem.NullAddress do
+    if Mem.LoadU64(Pin, Layout.CPinToken) = Tag then
+      if Mem.LoadU64(Pin, Layout.CPinType) = ItemType then
+        const Item: uint64 := Mem.LoadU64(Pin, Layout.CPinValue);
+        Threads.Resume(Worker);
+        return Item;
+      end if;
+
+      break;
+    end if;
+
+    Pin := After(Pin);
+  end while;
+
+  Threads.Resume(Worker);
+  InvalidHandle();
+  return cast 0 as uint64;
+end function;
+
+@Rt.Routine
+procedure fpn_c_unpin(Handle: Mem.Address);
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Tag: uint64 := Mem.AddressBits(Handle);
+  var Previous: Mem.Address := State();
+  var Pin: Mem.Address := First();
+  while Pin <> Mem.NullAddress do
+    if Mem.LoadU64(Pin, Layout.CPinToken) = Tag then
+      Mem.StoreAddress(Previous, Layout.CPinNext, After(Pin));
+      Mem.Free(Pin);
+      Threads.Resume(Worker);
+      return;
+    end if;
+
+    Previous := Pin;
+    Pin := After(Pin);
+  end while;
+
+  Threads.Resume(Worker);
+  InvalidHandle();
+end procedure;
+
+end unit;
+

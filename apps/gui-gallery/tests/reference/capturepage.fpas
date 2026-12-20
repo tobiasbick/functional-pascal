@@ -1,0 +1,143 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.CapturePage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+
+uses Tests.Reference.Capture.Native as Native;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Nav;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Options);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Nav.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+const Row: Raw.BoxOptions := Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Wrap := true);
+const Stretch: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+
+function Px(Value: float32): Raw.Extent;
+begin
+  return Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := Value);
+end function;
+
+// The native gallery keeps the current texture and a 256-byte path buffer.
+@C.Layout
+public type State = record
+  // Uploaded texture in this window.
+  public Avatar: uint64 := 0;
+  // Storage supplied by the reference window.
+  public Last: cpointer of C.Char;
+  // Bytes used in Last, excluding the terminator.
+  public Length: int64 := 0;
+end record;
+
+procedure Muted(Ui: Raw.Context; Value: cpointer of C.Char) external Cui name 'cui_muted';
+
+procedure Targets(Ui: Raw.Context; var S: State);
+begin
+  Section(Ui, 'Dropzone', 'Drop files from your desktop, or click to browse.');
+  using const Opt: C.Block of Native.DropOptions := C.Allocate(1);
+  Opt.Store(
+    0,
+    Native.DropOptions(
+      Description := Some(Text(Ui, 'PNG, JPG or PDF, up to 25 MB')),
+      Accept := Some(Text(Ui, 'png;jpg;jpeg;pdf'))
+    )
+  );
+  if Native.Dropzone(Ui, Text(Ui, 'files'), Opt.Address()) > 0 then
+    const Path: cpointer of C.Char := Raw.DroppedPath(Ui, 0).Unwrap();
+    S.Length := C.CopyText(Path).ToUtf8Bytes().Length();
+    if S.Length > 255 then
+      S.Length := 255;
+    end if;
+
+    for I: int64 := 0 to S.Length - 1 do
+      C.Store(C.Offset(S.Last, I), C.Load(C.Offset(Path, I)));
+    end for;
+
+    using const Empty: C.Block of C.Char := C.TextBlock('');
+    C.Store(C.Offset(S.Last, S.Length), Empty.Load(0));
+  end if;
+
+  Box(Ui, Row);
+  Box(Ui, Raw.BoxOptions(Width := Stretch));
+  Opt.Store(
+    0,
+    Native.DropOptions(
+      Compact := true,
+      Title := Some(Text(Ui, 'Attach a file')),
+      Description := Some(Text(Ui, 'Any type'))
+    )
+  );
+  discard Native.Dropzone(Ui, Text(Ui, 'compact'), Opt.Address());
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Width := Stretch));
+  Opt.Store(
+    0,
+    Native.DropOptions(
+      Compact := true,
+      Title := Some(Text(Ui, 'Add images')),
+      Description := Some(Text(Ui, 'PNG or JPG')),
+      Icon := Some(Text(Ui, Icons.Image)),
+      Accept := Some(Text(Ui, 'png;jpg;jpeg'))
+    )
+  );
+  discard Native.Dropzone(Ui, Text(Ui, 'images'), Opt.Address());
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  if S.Length > 0 then
+    Muted(Ui, S.Last);
+  end if;
+end procedure;
+
+// Render the native Capture page in Ui with persistent state S.
+public procedure Draw(Ui: Raw.Context; var S: State);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Nav.Heading(Ui, Text(Ui, 'Capture'), 2);
+  Raw.EndBox(Ui);
+  Targets(Ui, var S);
+  Section(Ui, 'Avatar upload', 'Drop an image on the avatar.');
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 20.0, Align := Layout.Alignment.Center));
+  discard Native.Avatar(Ui, Text(Ui, 'avatar'), Text(Ui, 'Maya Okafor'), var S.Avatar, 88.0);
+  Box(Ui, Raw.BoxOptions(Gap := 4.0));
+  Raw.Label(Ui, Text(Ui, 'Profile photo'));
+  Secondary(Ui, Text(Ui, 'At least 256 by 256 pixels.'));
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+
+  Section(Ui, 'Signature', 'Draw with the mouse or a pen. Faster strokes are thinner, like ink.');
+  Box(Ui, Raw.BoxOptions(Width := Px(520.0)));
+  using const Pad: C.Block of Native.PadOptions := C.Allocate(1);
+  Pad.Store(0, Native.PadOptions(Height := 180.0));
+  discard Native.Pad(Ui, Text(Ui, 'signature'), Pad.Address());
+  Raw.EndBox(Ui);
+end procedure;
+
+end unit;
+

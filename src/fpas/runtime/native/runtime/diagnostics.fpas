@@ -1,0 +1,285 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#runtime-diagnostics)
+
+unit Native.Runtime.Diagnostics;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Assertions as Assertions;
+uses Native.Runtime.Assertions.Values as Values;
+uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Output as Output;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function CopyPart(Destination: Mem.Address; Source: Mem.Address; Limit: uint64): uint64;
+begin
+  if Source = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+  var Count: uint64 := cast 0 as uint64;
+  while (Count < Limit) and (Mem.LoadU8(Source, Count) <> cast 0 as uint8) do
+    Count := Count + cast 1 as uint64;
+  end while;
+
+  Mem.Copy(Destination, Source, Count);
+  return Count;
+end function;
+
+// Store Prefix and Message in Failure's fixed text field, including the terminating NUL.
+// Accept NullAddress for either part.
+@Rt.Routine
+public procedure SetText(Failure: Mem.Address; Prefix: Mem.Address; Message: Mem.Address);
+begin
+  const Destination: Mem.Address := Addressing.At(Failure, Layout.FailureText);
+  const Limit: uint64 := Layout.FailureTextSize - cast 1 as uint64;
+  const First: uint64 := CopyPart(Destination, Prefix, Limit);
+  const Second: uint64 := CopyPart(Addressing.At(Destination, First), Message, Limit - First);
+  Mem.StoreU8(Destination, First + Second, cast 0 as uint8);
+end procedure;
+
+@Rt.Routine
+function Write(
+  Data: Mem.Address;
+  Count: uint64;
+  ErrorStream: boolean;
+  Scratch: Mem.Address
+): boolean;
+begin
+  return Output.WriteBinary(Data, Count, ErrorStream, Scratch) = Count;
+end function;
+
+@Rt.Routine
+function WriteUnwrap(
+  Heap: Mem.Address;
+  Failure: Mem.Address;
+  Table: Mem.Address;
+  Scratch: Mem.Address
+): boolean;
+begin
+  const Prefix: Mem.Address := Mem.Text('Unwrap of an error result');
+  if not Write(Prefix, Text.TextLength(Prefix), true, Scratch) then
+    return false;
+  end if;
+
+  const Context: Mem.Address := Values.NewContext(Heap, Table);
+  const Preview: Mem.Address := Values.NewPreview(Mem.Text(#10'    '));
+  var Accepted: boolean := true;
+  if (Context <> Mem.NullAddress) and (Preview <> Mem.NullAddress)
+    and not Text.Failed(Values.Buffer(Preview))
+  then
+    Values.Value(
+      Context, Preview, Objects.ReadU32(Failure, Layout.FailureAssertionType),
+      Mem.LoadU64(Failure, cast 0 as uint64), cast 0 as uint64
+    );
+    const Rendered: Mem.Address := Values.Buffer(Preview);
+    if not Text.Failed(Rendered) then
+      Accepted := Write(Mem.Text(': '), cast 2 as uint64, true, Scratch)
+        and Write(Text.Data(Rendered), Text.Length(Rendered), true, Scratch);
+    end if;
+  end if;
+
+  Values.DisposePreview(Preview);
+  Mem.Free(Context);
+  return Accepted;
+end function;
+
+@Rt.Routine
+function WriteLines(Source: Mem.Address; Count: uint64; Scratch: Mem.Address): boolean;
+begin
+  var Start: uint64 := cast 0 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    if Mem.LoadU8(Source, Index) = cast 10 as uint8 then
+      var Past: uint64 := Index;
+      if (Past > Start) and (Mem.LoadU8(Source, Past - cast 1 as uint64) = cast 13 as uint8) then
+        Past := Past - cast 1 as uint64;
+      end if;
+
+      if not Write(Addressing.At(Source, Start), Past - Start, true, Scratch)
+        or not Write(Mem.Text(#10'    '), cast 5 as uint64, true, Scratch)
+      then
+        return false;
+      end if;
+
+      Start := Index + cast 1 as uint64;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Write(Addressing.At(Source, Start), Count - Start, true, Scratch);
+end function;
+
+@Rt.Routine
+function WriteMessage(
+  Heap: Mem.Address;
+  Failure: Mem.Address;
+  ErrorStream: boolean;
+  Scratch: Mem.Address
+): boolean;
+begin
+  const Value: uint64 := Mem.LoadU64(Failure, cast 0 as uint64);
+  if Value = cast 0 as uint64 then
+    const Data: Mem.Address := Addressing.At(Failure, Layout.FailureText);
+    return Write(Data, Text.TextLength(Data), ErrorStream, Scratch);
+  end if;
+  const Table: Mem.Address := Mem.LoadAddress(
+    Failure,
+    Layout.FailureAssertionLayouts
+  );
+  if (Table <> Mem.NullAddress) and (Objects.ReadU32(Failure, Layout.FailureCode) =
+    Messages.PanicNumber())
+  then
+    return WriteUnwrap(Heap, Failure, Table, Scratch);
+  end if;
+  const Message: uint64 := if Table <> Mem.NullAddress then
+    Objects.ReadField(Objects.Get(Heap, Value), cast 0 as uint64)
+  else
+    Value
+  end if;
+  const Literal: Mem.Address := Objects.Get(Heap, Message);
+  const Code: uint64 := Objects.ReadU32(Failure, Layout.FailureCode);
+  if (Code = Messages.AssertionFailureNumber()) or (Code = Messages.PanicNumber()) then
+    return WriteLines(Objects.Fields(Literal), Mem.LoadU64(Literal, Layout.ObjectLength), Scratch);
+  end if;
+
+  return Write(
+    Objects.Fields(Literal),
+    Mem.LoadU64(Literal, Layout.ObjectLength),
+    ErrorStream,
+    Scratch
+  );
+end function;
+
+@Rt.Routine
+procedure AppendLocation(Out: Mem.Address; Path: Mem.Address; Line: uint64);
+begin
+  Text.Append(Out, Path);
+  Text.AppendByte(Out, cast 58 as uint8);
+  Text.AppendDecimal(Out, Line);
+end procedure;
+
+@Rt.Routine
+procedure AppendTrace(Out: Mem.Address; Failure: Mem.Address; Compact: boolean; Assertion: boolean);
+begin
+  const Count: uint64 := Mem.LoadU64(Failure, Layout.FailureTraceCount);
+  if Count = cast 0 as uint64 or (Compact and Assertion) then
+    return;
+  end if;
+
+  if not Compact then
+    Text.Append(Out, Mem.Text('FPAS stack trace:'#10));
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Frame: Mem.Address := Addressing.At(
+      Failure,
+      Layout.FailureTrace + Index * Layout.TraceFrameSize
+    );
+    const Path: Mem.Address := Mem.LoadAddress(Frame, Layout.TraceFramePath);
+    const Line: uint64 := Objects.ReadU32(Frame, Layout.TraceFrameLine);
+    if Compact then
+      if (Path <> Mem.NullAddress) and (Line <> cast 0 as uint64) then
+        Text.Append(Out, Mem.Text('  At        '));
+        AppendLocation(Out, Path, Line);
+        Text.AppendByte(Out, cast 10 as uint8);
+        return;
+      end if;
+    else
+      Text.Append(Out, Mem.Text('  at '));
+      Text.Append(Out, Mem.LoadAddress(Frame, Layout.TraceFrameRoutine));
+      if Path <> Mem.NullAddress then
+        Text.Append(Out, Mem.Text(' ('));
+        AppendLocation(Out, Path, Line);
+        Text.AppendByte(Out, cast 41 as uint8);
+      end if;
+
+      Text.AppendByte(Out, cast 10 as uint8);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if not Compact and Mem.LoadU8(Failure, Layout.FailureTraceTruncated) <> cast 0 as uint8 then
+    Text.Append(Out, Mem.Text('  ... more FPAS frames'#10));
+  end if;
+end procedure;
+
+// Write Failure with the requested diagnostic Mode. Mark secondary failures as Related.
+// Scratch supplies one writable word for OS results. Return process status 1 or 2 on stream failure.
+@Rt.Routine
+public function Report(
+  Heap: Mem.Address;
+  Failure: Mem.Address;
+  Related: boolean;
+  Mode: uint64;
+  Scratch: Mem.Address
+): uint64;
+begin
+  const Code: uint64 := Objects.ReadU32(Failure, Layout.FailureCode);
+  const ErrorStream: boolean := Related or (Code <> cast 5105 as uint64);
+  const Reported: boolean := not Related and ((Code = cast 5105 as uint64) or (Code =
+    cast 5107 as uint64));
+  const Assertion: boolean := Code = Messages.AssertionFailureNumber();
+  const Framed: boolean := Assertion and not Related and (Mode <> cast 0 as uint64);
+  const Out: Mem.Address := Text.New();
+  if Out = Mem.NullAddress then
+    return cast 2 as uint64;
+  end if;
+
+  var Accepted: boolean := true;
+  if not Framed then
+    if not Reported then
+      Text.Append(
+        Out, if Related then
+          Mem.Text('Related: ')
+        else
+          Mem.Text('fpas-native: ')
+        end if
+      );
+      if Code <> cast 0 as uint64 then
+        Text.Append(Out, Mem.Text('FP'));
+        Text.AppendDecimal(Out, Code);
+        Text.Append(Out, Mem.Text(': '));
+      end if;
+
+      Accepted := not Text.Failed(Out) and Write(
+        Text.Data(Out),
+        Text.Length(Out),
+        ErrorStream,
+        Scratch
+      );
+    end if;
+
+    Accepted := Accepted and WriteMessage(Heap, Failure, ErrorStream, Scratch)
+      and Write(Mem.Text(#10), cast 1 as uint64, ErrorStream, Scratch);
+  end if;
+
+  if Accepted and Assertion then
+    Accepted := Assertions.Report(Heap, Failure, Framed);
+  end if;
+
+  if Accepted then
+    Text.Clear(Out);
+    AppendTrace(Out, Failure, Mode = cast 1 as uint64, Assertion);
+    Accepted := not Text.Failed(Out) and Write(
+      Text.Data(Out),
+      Text.Length(Out),
+      ErrorStream,
+      Scratch
+    );
+  end if;
+
+  Text.Dispose(Out);
+  return if Accepted then
+    cast 1 as uint64
+  else
+    cast 2 as uint64
+  end if;
+end function;
+
+end unit;
+

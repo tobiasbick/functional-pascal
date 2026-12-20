@@ -1,0 +1,194 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Captures;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.DiagnosticCodes as Codes;
+
+type Capture = record
+  public Callable: int64;
+  public Requirement: Model.CapturedBinding;
+end record;
+
+type Environment = record
+  public Seen: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  public Bindings: ArrayList.Buffer of Model.CapturedBinding := ArrayList.Empty();
+end record;
+
+type Plans = record
+  public Environments: Maps.Table of (int64, Environment) := Maps.Empty(Maps.HashInt64);
+  public Callers: Maps.Table of (int64, Maps.Table of (int64, boolean)) := Maps.Empty(
+    Maps.HashInt64
+  );
+  public Pending: ArrayList.Buffer of Capture := ArrayList.Empty();
+end record;
+
+function IsCallable(Entry: Model.Symbol): boolean;
+begin
+  return Entry.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.Method];
+end function;
+
+function EnclosingCallable(State: Model.WorkspaceSemantics; Start: int64): int64;
+begin
+  var Id: int64 := Start;
+  while Id >= 0 do
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    if IsCallable(Entry) then
+      return Id;
+    end if;
+
+    Id := Entry.EnclosingSymbol;
+  end while;
+
+  return -1;
+end function;
+
+procedure AddCaller(var Work: Plans; Callee: int64; Caller: int64);
+begin
+  if (Caller < 0) or (Caller = Callee) then
+    return;
+  end if;
+  var Callers: Maps.Table of (int64, boolean) := case Maps.TryGet(Work.Callers, Callee) of
+    when Some(const Existing: Maps.Table of (int64, boolean)): Existing;
+    when None: Maps.Empty(Maps.HashInt64);
+  end case;
+  if Maps.Contains(Callers, Caller) then
+    return;
+  end if;
+
+  Maps.Set(var Callers, Caller, true);
+  Maps.Set(var Work.Callers, Callee, Callers);
+end procedure;
+
+function CaptureNeeded(
+  State: Model.WorkspaceSemantics;
+  Callable: int64;
+  Binding: Model.Symbol
+): boolean;
+begin
+  if Callable < 0 then
+    return false;
+  end if;
+
+  return EnclosingCallable(State, Binding.EnclosingSymbol) <> Callable;
+end function;
+
+procedure AddCapture(var Work: Plans; Callable: int64; Requirement: Model.CapturedBinding);
+begin
+  var Current: Environment := case Maps.TryGet(Work.Environments, Callable) of
+    when Some(const Found: Environment): Found;
+    when None: Environment();
+  end case;
+  if Maps.Contains(Current.Seen, Requirement.Binding) then
+    return;
+  end if;
+
+  Maps.Set(var Current.Seen, Requirement.Binding, true);
+  ArrayList.Append(var Current.Bindings, Requirement);
+  Maps.Set(var Work.Environments, Callable, Current);
+  ArrayList.Append(var Work.Pending, Capture(Callable := Callable, Requirement := Requirement));
+end procedure;
+
+procedure Observe(
+  State: Model.WorkspaceSemantics;
+  var Source: Model.UnitSemantics;
+  var Work: Plans;
+  Use: Model.RefRecord
+);
+begin
+  const Binding: Model.Symbol := Model.SymbolAt(State, Use.TargetSymbol);
+  if Binding.OwnerUnit <> Source.UnitId then
+    return;
+  end if;
+  const IsBinding: boolean := Binding.Kind in [
+    Model.SymbolKind.LocalBinding,
+    Model.SymbolKind.Parameter
+  ];
+  if not IsBinding and not IsCallable(Binding) then
+    return;
+  end if;
+  const Owner: int64 := EnclosingCallable(State, Use.EnclosingSymbol);
+  if Owner < 0 then
+    return;
+  end if;
+
+  if not IsBinding then
+    if EnclosingCallable(State, Binding.EnclosingSymbol) >= 0 then
+      AddCaller(var Work, Binding.Id, Owner);
+    end if;
+
+    return;
+  end if;
+
+  if not CaptureNeeded(State, Owner, Binding) then
+    return;
+  end if;
+
+  AddCapture(var Work, Owner, Model.CapturedBinding(Binding := Binding.Id, Site := Use.UseSpan));
+  if Binding.IsBorrowed and (Binding.Kind = Model.SymbolKind.Parameter) then
+    Model.Problem(
+      var Source,
+      Use.UseSpan,
+      Codes.ClosureCapture,
+      'Closures cannot capture var parameters'
+    );
+  elsif Binding.IsMutable then
+    Model.Problem(
+      var Source,
+      Use.UseSpan,
+      Codes.ClosureCapture,
+      'Closures can only capture immutable value bindings'
+    );
+  end if;
+end procedure;
+
+// Record captured bindings for each callable in Source. Apply capture rules at the use site.
+// The capture IDs refer to the checked binding types and ownership flags in State.
+public procedure Resolve(var State: Model.WorkspaceSemantics; var Source: Model.UnitSemantics);
+begin
+  var Work: Plans := Plans();
+  for Id: int64 in Source.Symbols do
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    if IsCallable(Entry) then
+      AddCaller(var Work, Id, EnclosingCallable(State, Entry.EnclosingSymbol));
+    end if;
+  end for;
+
+  for Page: array of Model.RefRecord in Source.References do
+    for Use: Model.RefRecord in Page do
+      Observe(State, var Source, var Work, Use);
+    end for;
+  end for;
+
+  var Index: int64 := 0;
+  while Index < ArrayList.Length(Work.Pending) do
+    const Item: Capture := ArrayList.Get(Work.Pending, Index);
+    Index := Index + 1;
+    case Maps.TryGet(Work.Callers, Item.Callable) of
+      when Some(const Callers: Maps.Table of (int64, boolean)):
+        const Binding: Model.Symbol := Model.SymbolAt(State, Item.Requirement.Binding);
+        for Edge: Maps.Entry of (int64, boolean) in Maps.Entries(Callers) do
+          if CaptureNeeded(State, Edge.Key, Binding) then
+            AddCapture(var Work, Edge.Key, Item.Requirement);
+          end if;
+        end for;
+      when None:
+        null;
+    end case;
+  end while;
+
+  for Item: Maps.Entry of (int64, Environment) in Maps.Entries(Work.Environments) do
+    const Entry: Model.Symbol := Model.SymbolAt(State, Item.Key);
+    Model.SaveSymbol(
+      var State, Entry with
+        Captures := ArrayList.Finish(Item.Value.Bindings);
+      end with
+    );
+  end for;
+end procedure;
+
+end unit;
+

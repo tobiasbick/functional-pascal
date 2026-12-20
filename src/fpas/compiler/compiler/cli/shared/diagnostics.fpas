@@ -1,0 +1,758 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.Diagnostics;
+
+uses Std.Console as Console;
+uses Std.Process.CommandLine as Cli;
+uses Std.Process.Native as Native;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Output.Incremental as Incremental;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as SourceDiagnostics;
+uses Compiler.Source.Diagnostics.Json as DiagnosticJson;
+
+// Optional JSON fields contributed by the diagnostic correction command.
+public var FixReport: string := '';
+
+// Start an object with the CLI report version and source coordinate encoding.
+public const JsonHeader: string := '{"version":1,"positionEncoding":"utf-8"';
+
+// Command selected by dispatch for shared diagnostic reports.
+public var SelectedCommand: string := 'fpas';
+
+// Common fields for commands that publish compiler diagnostics.
+public function Header(Status: string): string;
+begin
+  return JsonHeader + ',"command":' + Json.Quote(
+    SelectedCommand
+  ) + ',"status":' + Json.Quote(Status);
+end function;
+
+// Find the requested output mode in an invalid invocation. DefaultJson comes from the environment.
+public function ErrorMode(Words: array of string; DefaultJson: boolean): boolean;
+begin
+  var Selected: boolean := DefaultJson;
+  for Word: string in Words do
+    case Word of
+      when '--json', '--json=true':
+        Selected := true;
+      when '--json=false':
+        Selected := false;
+      when '--':
+        break;
+      else
+        null;
+    end case;
+  end for;
+
+  return Selected;
+end function;
+
+// Return Content encoded as a quoted JSON string.
+public function JsonString(Content: string): string;
+begin
+  return DiagnosticJson.JsonString(Content);
+end function;
+
+// Serialize Items as a JSON array of strings.
+public function JsonArray(Items: array of string): string;
+begin
+  return DiagnosticJson.JsonArray(Items);
+end function;
+
+// Serialize Problems as a JSON diagnostics array.
+public function JsonDiagnostics(Problems: array of SourceDiagnostics.Diagnostic): string;
+begin
+  return DiagnosticJson.JsonDiagnostics(Problems, OutputPaths.Absolute);
+end function;
+
+// Serialize a command-level problem with no source location as a diagnostics field.
+// Status 2 means invalid usage. Other statuses indicate an execution failure.
+public function ProblemField(Message: string; Status: uint8): string;
+begin
+  const Issue: SourceDiagnostics.Diagnostic := if Status = 2 then
+    SourceDiagnostics.Diagnostic(Code := Codes.Usage, Phase := 'usage', Message := Message)
+  else
+    SourceDiagnostics.Diagnostic(Code := Codes.Command, Phase := 'command', Message := Message)
+  end if;
+  return ',"diagnostics":' + JsonDiagnostics([Issue]);
+end function;
+
+// Write a command failure in the common diagnostic envelope.
+public procedure CommandError(Message: string; Status: uint8);
+begin
+  Console.WriteLn(Header('failed') + ProblemField(Message, Status) + '}');
+end procedure;
+
+function Envelope(Problems: array of SourceDiagnostics.Diagnostic; LimitReached: boolean): string;
+begin
+  var Text: string := Header(
+    if Problems.Length() = 0 then
+      'ok'
+    else
+      'failed'
+    end if
+  ) + ',"diagnostics":' + JsonDiagnostics(
+    Problems
+  );
+  if LimitReached then
+    Text := Text + ',"limitReached":true';
+  end if;
+
+  if FixReport <> '' then
+    Text := Text + ',"fixes":' + FixReport;
+  end if;
+
+  return Text + '}';
+end function;
+
+function TextLocation(Place: SourceDiagnostics.Location; IncludePath: boolean): string;
+begin
+  const Path: string := if IncludePath and (Place.FilePath <> '') then
+    Progress.Display(OutputPaths.Absolute(Place.FilePath)) + ':'
+  else
+    ''
+  end if;
+  if Place.Line <= 0 then
+    return if Path = '' then
+      ''
+    else
+      Path + ' '
+    end if;
+  end if;
+  const Line: string := SourceDiagnostics.FormatDecimal(Place.Line);
+  const Column: string := if Place.Column > 0 then
+    ':' + SourceDiagnostics.FormatDecimal(Place.Column)
+  else
+    ''
+  end if;
+  return Path + Line + Column + ': ';
+end function;
+
+// Check stderr independently of compiler progress and stdout redirection.
+public function ColorEnabled(): boolean;
+begin
+  return ((Native.TerminalInfo().Unwrap() div 4) mod 2) <> 0;
+end function;
+
+// Check stdout independently of stderr and stdout redirection.
+public function OutputColorEnabled(): boolean;
+begin
+  return ((Native.TerminalInfo().Unwrap() div 8) mod 2) <> 0;
+end function;
+
+// Style one terminal fragment. Keep redirected output and JSON free of escape sequences.
+public function Paint(Color: boolean; Style: string; Text: string): string;
+begin
+  return if Color then
+    #27'[' + Style + 'm' + Text + #27'[0m'
+  else
+    Text
+  end if;
+end function;
+
+// Format a plain stderr error message consistently with terminal styling when enabled.
+public function StyledError(Message: string): string;
+begin
+  const Color: boolean := ColorEnabled();
+  return if Color then
+    Paint(true, '1;31', 'error') + ': ' + Message
+  else
+    Message
+  end if;
+end function;
+
+// Colorize generated command help text when stdout supports ANSI styling.
+public function StyledHelp(HelpText: string): string;
+begin
+  if not OutputColorEnabled() then
+    return HelpText;
+  end if;
+  const Lines: array of string := Strings.Split(HelpText, #10);
+  var Out: Builder.Buffer := Builder.Empty();
+  var Section: string := '';
+  for Index: int64 := 0 to Lines.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Out, #10);
+    end if;
+    const Line: string := Lines[Index];
+    if Strings.StartsWith(Line, 'Usage: ') then
+      Section := 'usage';
+      Builder.Append(
+        var Out,
+        Paint(true, '1;36', 'Usage:') + ' ' + Paint(
+          true,
+          '33',
+          Strings.Slice(Line, 7, Line.Length() - 7)
+        )
+      );
+    elsif (Section = 'usage') and Strings.StartsWith(Line, '       ') then
+      Builder.Append(
+        var Out,
+        '       ' + Paint(true, '33', Strings.Slice(Line, 7, Line.Length() - 7))
+      );
+    elsif Line in ['Commands:', 'Arguments:', 'Options:', 'Examples:', 'AI agents:'] then
+      Section := Line;
+      Builder.Append(var Out, Paint(true, '1;36', Line));
+    elsif Strings.StartsWith(Line, 'See ') and Strings.EndsWith(Line, ' for global options.') then
+      Section := '';
+      Builder.Append(var Out, Paint(true, '90', Line));
+    elsif (Section = 'Examples:') and Strings.StartsWith(Line, '  ') then
+      Builder.Append(var Out, '  ' + Paint(true, '32', Strings.Slice(Line, 2, Line.Length() - 2)));
+    elsif (Section in ['Commands:', 'Arguments:', 'Options:']) and Strings.StartsWith(Line, '  ')
+      and (Line.Length() > 2) and (Line[2] <> ' ')
+    then
+      const Body: string := Strings.Slice(Line, 2, Line.Length() - 2);
+      var Gap: int64 := -1;
+      for At: int64 := 0 to Body.Length() - 2 do
+        if (Body[At] = ' ') and (Body[At + 1] = ' ') then
+          Gap := At;
+          break;
+        end if;
+      end for;
+
+      if Gap > 0 then
+        Builder.Append(
+          var Out,
+          '  ' + Paint(true, '32', Strings.Slice(Body, 0, Gap)) +
+          Strings.Slice(Body, Gap, Body.Length() - Gap)
+        );
+      else
+        Builder.Append(var Out, '  ' + Paint(true, '32', Body));
+      end if;
+    elsif Line = '' then
+      Section := '';
+      Builder.Append(var Out, '');
+    else
+      Builder.Append(var Out, Line);
+    end if;
+  end for;
+
+  return Builder.Finish(Out);
+end function;
+
+// Quote a human-readable value. Keep literal backslashes distinct from line breaks.
+public function Quoted(Value: string): string;
+begin
+  const Escaped: string := Strings.Replace(Strings.Replace(Value, '\', '\\'), '"', '\"');
+  return '"' + Progress.Lines(Escaped, '    ') + '"';
+end function;
+
+// Render the location, category, optional code, and message on a diagnostic's first line.
+public function TextHeader(
+  Place: SourceDiagnostics.Location;
+  Category: string;
+  Code: string;
+  Message: string
+): string;
+begin
+  const LabelText: string := if Code = '' then
+    Category
+  else
+    Category + ' ' + Code
+  end if;
+  return TextLocation(Place, true) + LabelText + ': ' + Message;
+end function;
+
+// Keep file:line:column prefixes for tools that read redirected output.
+public function TerminalHeader(
+  Place: SourceDiagnostics.Location;
+  Category: string;
+  Code: string;
+  Message: string
+): string;
+begin
+  const Content: string := Progress.Lines(Message, '    ');
+  if not ColorEnabled() or (Place.Line <= 0) then
+    return TextHeader(Place, Category, Code, Content);
+  end if;
+  const LabelText: string := if Code = '' then
+    ''
+  else
+    Paint(true, '90', '[' + Code + ']')
+  end if;
+  const Site: string := TextLocation(Place, true);
+  return Paint(
+    true, if Category = 'warning' then
+      '1;33'
+    else
+      '1;31'
+    end if, Category
+  ) +
+    LabelText + ' ' + Content + #10'  --> ' + Paint(
+    true,
+    '36',
+    Strings.Slice(Site, 0, Site.Length() - 2)
+  );
+end function;
+
+// Put a rendered source line beside its one-based line number.
+public function TextSourceLine(Line: int64; Content: string): string;
+begin
+  return '  ' + SourceDiagnostics.FormatDecimal(Line) + ' | ' + Content;
+end function;
+
+function ExcerptByte(Value: int64): string;
+begin
+  if (Value >= 32) and (Value <= 126) then
+    return string.FromCodePoint(Value);
+  end if;
+
+  if Value = 9 then
+    return '    ';
+  end if;
+  const Hex: string := '0123456789abcdef';
+  return '\x' + cast Hex[Value div 16] as string + cast Hex[Value mod 16] as string;
+end function;
+
+function Snippet(Issue: SourceDiagnostics.Diagnostic; Color: boolean; Style: string): string;
+begin
+  const Line: string := SourceDiagnostics.FormatDecimal(Issue.Source.Line);
+  const Prefix: string := if Issue.StartByte - Issue.ExcerptStart < Issue.Source.Column - 1 then
+    '...'
+  else
+    ''
+  end if;
+  var Visible: string := Prefix;
+  var Marker: int64 := Prefix.Length();
+  var Width: int64 := 0;
+  for Index: int64 := 0 to Issue.Excerpt.Length() - 1 do
+    const Rendered: string := ExcerptByte(cast Issue.Excerpt[Index] as int64);
+    const Offset: int64 := Issue.ExcerptStart + Index;
+    if Offset < Issue.StartByte then
+      Marker := Marker + Rendered.Length();
+    elsif Offset < Issue.EndByte then
+      Width := Width + Rendered.Length();
+    end if;
+
+    if Color and (Offset = Issue.StartByte) and (Issue.EndByte > Issue.StartByte) then
+      Visible := Visible + #27'[' + Style + 'm';
+    end if;
+
+    Visible := Visible + Rendered;
+    if Color and (Offset + 1 = Issue.EndByte) then
+      Visible := Visible + #27'[0m';
+    end if;
+  end for;
+
+  var Margin: string := '';
+  for Index: int64 := 1 to Line.Length() do
+    Margin := Margin + ' ';
+  end for;
+  var Pad: string := '';
+  for Index: int64 := 1 to Marker do
+    Pad := Pad + ' ';
+  end for;
+  var Underline: string := '^';
+  for Index: int64 := 2 to Width do
+    Underline := Underline + '~';
+  end for;
+
+  if Color then
+    Visible := Visible + #27'[0m';
+  end if;
+
+  return #10'  ' + Paint(Color, '90', Line + ' | ') + Visible +
+    #10'  ' + Margin + Paint(Color, '90', ' | ') + Pad + Paint(Color, Style, Underline);
+end function;
+
+function RenderDiagnostic(
+  Issue: SourceDiagnostics.Diagnostic;
+  Severity: string;
+  CompactNotes: boolean
+): string;
+begin
+  const Color: boolean := ColorEnabled();
+  var Message: string := Issue.Message;
+  var Details: string := '';
+  case Issue.Expected of
+    when Some(const Shape: SourceDiagnostics.Expectation) if Shape.Kind = 'type':
+      const Wanted: string := Strings.Join(Shape.Expected, ' or ');
+      const Suffix: string := ', expected ' + Wanted + ', found ' + Shape.Found + '.';
+      if Strings.EndsWith(Message, Suffix) then
+        Message := Strings.Slice(Message, 0, Message.Length() - Suffix.Length()) + '.';
+      end if;
+
+      Details := #10'expected: ' + Paint(Color, '32', Wanted) +
+        #10'found:    ' + Paint(Color, '31', Shape.Found);
+    when Some(_), None:
+      null;
+  end case;
+  var Report: string := TerminalHeader(Issue.Source, Severity, Issue.Code, Message);
+  if Issue.StartByte >= 0 then
+    Report := Report + Snippet(
+      Issue, Color, if Severity = 'warning' then
+        '33'
+      else
+        '31'
+      end if
+    );
+  end if;
+
+  Report := Report + Details;
+  case Issue.Call of
+    when Some(const Info: SourceDiagnostics.CallInfo):
+      Report := Report + #10'signature: ' + Info.Signature;
+      if Info.Provided.Length() > 0 then
+        Report := Report + #10'provided:  ' + Strings.Join(Info.Provided, ', ');
+      end if;
+
+      if Info.Missing.Length() > 0 then
+        Report := Report + #10'missing:   ' + Paint(Color, '31', Strings.Join(Info.Missing, ', '));
+      end if;
+    when None:
+      null;
+  end case;
+
+  for Note: SourceDiagnostics.RelatedLocation in Issue.Related do
+    const SameFile: boolean := CompactNotes and (Note.Source.FilePath = Issue.Source.FilePath);
+    Report := Report + #10'note: ' + TextLocation(Note.Source, not SameFile) + Note.Message;
+  end for;
+
+  if Issue.Help <> '' then
+    Report := Report + #10 + Paint(Color, '36', 'help: ') + Issue.Help;
+  end if;
+
+  case Issue.Fix of
+    when Some(const Edit: SourceDiagnostics.LocalFix):
+      Report := Report + #10 + Paint(Color, '32', 'fix:  ' + Edit.Title);
+      if (Edit.NewText <> '') and (Edit.NewText.Length() <= 80) then
+        Report := Report + '  ' + Paint(Color, '32', Quoted(Edit.NewText));
+      end if;
+    when None:
+      null;
+  end case;
+
+  if (Issue.StartByte >= 0) and Strings.StartsWith(Issue.Code, 'FP') then
+    Report := Report + #10 + Paint(Color, '36', 'docs: ') + 'fpas doc ' + Issue.Code;
+  end if;
+
+  return Report;
+end function;
+
+// Render a compiler diagnostic with its notes and available source excerpt.
+public function TextDiagnostic(Issue: SourceDiagnostics.Diagnostic): string;
+begin
+  return RenderDiagnostic(Issue, 'error', false);
+end function;
+
+// Render a lint finding at Severity with compact same-file note locations.
+public function TextLintFinding(Issue: SourceDiagnostics.Diagnostic; Severity: string): string;
+begin
+  return RenderDiagnostic(Issue, Severity, true);
+end function;
+
+// Write an empty JSON diagnostic report with the configured fix metadata.
+public procedure Success();
+begin
+  Console.WriteLn(Envelope([], false));
+end procedure;
+
+// Write a successful build report for the executable Targets.
+public procedure BuildSuccess(Targets: array of Incremental.TargetResult);
+begin
+  var Output: Builder.Buffer := Builder.Empty();
+  Builder.Append(
+    var Output,
+    Header('ok') + ',"diagnostics":[],"targets":['
+  );
+  for Index: int64 := 0 to Targets.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Output, ',');
+    end if;
+    const Target: Incremental.TargetResult := Targets[Index];
+    const Status: string := if Target.Built then
+      'built'
+    else
+      'reused'
+    end if;
+    Builder.Append(
+      var Output,
+      '{"path":' + Json.Quote(
+        OutputPaths.Absolute(Target.Path)
+      ) + ',"status":' + Json.Quote(Status) + '}'
+    );
+  end for;
+
+  Builder.Append(var Output, ']}');
+  Console.WriteLn(Builder.Finish(Output));
+end procedure;
+
+// Emit Problems as JSON and fail the current command. LimitReached indicates that the diagnostic
+// limit ended analysis.
+public procedure ReportFailure(
+  Problems: array of SourceDiagnostics.Diagnostic;
+  LimitReached: boolean
+);
+begin
+  Native.FailWithReport(Envelope(Problems, LimitReached));
+end procedure;
+
+// Write Problems as text diagnostics. LimitReached adds an explanation that the diagnostic limit
+// ended analysis.
+public procedure ReportTextFailure(
+  Problems: array of SourceDiagnostics.Diagnostic;
+  LimitReached: boolean
+);
+begin
+  var Text: string := '';
+  for Index: int64 := 0 to Problems.Length() - 1 do
+    if Index > 0 then
+      Text := Text + #10;
+    end if;
+
+    Text := Text + TextDiagnostic(Problems[Index]);
+  end for;
+
+  if LimitReached then
+    Text := Text + #10'note: Stopped at the diagnostic limit.';
+  end if;
+
+  Native.FailWithError(Text);
+end procedure;
+
+function OptionList(Specs: array of Cli.OptionSpec): string;
+begin
+  var Items: array of string := [];
+  for Spec: Cli.OptionSpec in Specs do
+    const Kind: string := case Spec.Kind of
+      when Cli.OptionKind.Flag: 'flag';
+      when Cli.OptionKind.Text: 'text';
+      when Cli.OptionKind.Integer: 'integer';
+    end case;
+    var Entry: string := '{"name":' + Json.Quote(Spec.Name) + ',"kind":' + Json.Quote(Kind) +
+      ',"choices":' + JsonArray(Spec.Choices);
+    if (Spec.Kind <> Cli.OptionKind.Flag) and (Spec.ValueName <> '') then
+      Entry := Entry + ',"valueName":' + Json.Quote(Spec.ValueName);
+    end if;
+
+    if Spec.Required then
+      Entry := Entry + ',"required":true';
+    end if;
+
+    if Spec.Repeatable then
+      Entry := Entry + ',"repeatable":true';
+    end if;
+
+    case Spec.DefaultValue of
+      when Some(const DefaultText: string):
+        Entry := Entry + ',"default":' + Json.Quote(DefaultText);
+      when None:
+        null;
+    end case;
+
+    if Spec.Description <> '' then
+      Entry := Entry + ',"description":' + Json.Quote(Spec.Description);
+    end if;
+
+    Items := Items + [Entry + '}'];
+  end for;
+
+  return '[' + Strings.Join(Items, ',') + ']';
+end function;
+
+function ArgumentList(Specs: array of Cli.ArgumentSpec): string;
+begin
+  var Items: array of string := [];
+  for Spec: Cli.ArgumentSpec in Specs do
+    var Entry: string := '{"name":' + Json.Quote(Spec.Name) + ',"required":' +
+      (if Spec.Required then
+      'true'
+    else
+      'false'
+    end if);
+    if Spec.Repeatable then
+      Entry := Entry + ',"repeatable":true';
+    end if;
+
+    if Spec.Description <> '' then
+      Entry := Entry + ',"description":' + Json.Quote(Spec.Description);
+    end if;
+
+    Items := Items + [Entry + '}'];
+  end for;
+
+  return '[' + Strings.Join(Items, ',') + ']';
+end function;
+
+function FindSubcommand(
+  App: Cli.Application;
+  Parents: array of string;
+  Word: string
+): option of Cli.Command;
+begin
+  for Child: Cli.Command in App.Subcommands do
+    if (Child.Name = Word) and (Child.Parent = Parents) then
+      return Some(Child);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function FindGlobalOption(App: Cli.Application; Name: string): option of Cli.OptionSpec;
+begin
+  for Switch: Cli.OptionSpec in App.GlobalOptions do
+    if (Switch.Name = Name) or (Name in Switch.Aliases) then
+      return Some(Switch);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function ResolveHelpTarget(App: Cli.Application; Words: array of string): array of string;
+begin
+  var Parents: array of string := [];
+  var Index: int64 := 0;
+  while Index < Words.Length() do
+    const Word: string := Words[Index];
+    Index := Index + 1;
+    if (Word = '--') or (Word = '--help') or (Word = '-h') then
+      break;
+    end if;
+
+    if (Word.Length() > 1) and (Word[0] = '-') then
+      const EqualAt: option of int64 := Strings.IndexOf(Word, '=');
+      if EqualAt is None then
+        case FindGlobalOption(App, Word) of
+          when Some(const Switch: Cli.OptionSpec):
+            if Switch.Kind <> Cli.OptionKind.Flag then
+              Index := Index + 1;
+            end if;
+          when None:
+            null;
+        end case;
+      end if;
+
+      continue;
+    end if;
+
+    case FindSubcommand(App, Parents, Word) of
+      when Some(const Child: Cli.Command):
+        Parents := Parents + [Child.Name];
+      when None:
+        break;
+    end case;
+  end while;
+
+  return Parents;
+end function;
+
+function CommandEntryJson(Spec: Cli.Command): string;
+begin
+  return '{"path":' + JsonArray(Spec.Parent + [Spec.Name]) +
+    ',"description":' + Json.Quote(Spec.Description) +
+    ',"arguments":' + ArgumentList(Spec.Arguments) +
+    ',"options":' + OptionList(Spec.Options) +
+    ',"examples":' + JsonArray(Spec.Examples) + '}';
+end function;
+
+// Emit compact generated help for the selected command in Words.
+// Root help includes globalOptions and top-level command summaries; subcommand help includes only
+// the selected command (and direct child summaries for parent commands).
+public procedure HelpJson(App: Cli.Application; Words: array of string; HelpText: string);
+begin
+  const Path: array of string := ResolveHelpTarget(App, Words);
+  if Path.Length() = 0 then
+    var Top: array of string := [];
+    for Spec: Cli.Command in App.Subcommands do
+      if Spec.Parent.Length() = 0 then
+        Top := Top + [
+          '{"path":' + JsonArray([Spec.Name]) + ',"description":' + Json.Quote(
+            Spec.Description
+          ) + '}'
+        ];
+      end if;
+    end for;
+
+    Console.WriteLn(
+      JsonHeader + ',"command":"help","status":"ok","diagnostics":[],"commandPath":[]' +
+      ',"description":' + Json.Quote(App.Root.Description) + ',"help":' + Json.Quote(HelpText) +
+      ',"globalOptions":' + OptionList(App.GlobalOptions) +
+      ',"commands":[' + Strings.Join(Top, ',') + ']}'
+    );
+    return;
+  end if;
+
+  var Selected: Cli.Command := App.Root;
+  var Found: boolean := false;
+  for Spec: Cli.Command in App.Subcommands do
+    if (Spec.Parent + [Spec.Name]) = Path then
+      Selected := Spec;
+      Found := true;
+      break;
+    end if;
+  end for;
+
+  if not Found then
+    Console.WriteLn(
+      JsonHeader + ',"command":"help","status":"ok","diagnostics":[],"commandPath":' +
+      JsonArray(Path) + ',"help":' + Json.Quote(HelpText) + '}'
+    );
+    return;
+  end if;
+
+  var Children: array of string := [];
+  for Spec: Cli.Command in App.Subcommands do
+    if Spec.Parent = Path then
+      Children := Children + [
+        '{"name":' + Json.Quote(Spec.Name) + ',"path":' + JsonArray(
+          Spec.Parent + [Spec.Name]
+        ) + ',"description":' + Json.Quote(Spec.Description) + '}'
+      ];
+    end if;
+  end for;
+
+  var Body: string := JsonHeader + ',"command":"help","status":"ok","diagnostics":[]' +
+    ',"commandPath":' + JsonArray(Path) + ',"description":' + Json.Quote(Selected.Description) +
+    ',"help":' + Json.Quote(HelpText);
+  if Children.Length() > 0 then
+    Body := Body + ',"subcommands":[' + Strings.Join(Children, ',') + ']';
+  else
+    Body := Body + ',"arguments":' + ArgumentList(Selected.Arguments);
+  end if;
+
+  Body := Body + ',"options":' + OptionList(Selected.Options) +
+    ',"examples":' + JsonArray(Selected.Examples) + '}';
+  Console.WriteLn(Body);
+end procedure;
+
+// Emit the full machine-readable CLI command and option catalog as JSON.
+public procedure SchemaJson(App: Cli.Application);
+begin
+  var Commands: array of string := [];
+  for Spec: Cli.Command in App.Subcommands do
+    Commands := Commands + [CommandEntryJson(Spec)];
+  end for;
+
+  Console.WriteLn(
+    JsonHeader + ',"command":"schema","status":"ok","diagnostics":[]' +
+    ',"globalOptions":' + OptionList(App.GlobalOptions) +
+    ',"commands":[' + Strings.Join(Commands, ',') + ']}'
+  );
+end procedure;
+
+// Print the full CLI command tree as aligned text.
+public procedure SchemaText(App: Cli.Application);
+begin
+  const Color: boolean := OutputColorEnabled();
+  Console.WriteLn(Paint(Color, '1;36', 'Commands:'));
+  for Spec: Cli.Command in App.Subcommands do
+    const Label: string := App.Root.Name + ' ' + Strings.Join(Spec.Parent + [Spec.Name], ' ');
+    var Pad: string := '';
+    for Count: int64 := Label.Length() + 1 to 30 do
+      Pad := Pad + ' ';
+    end for;
+
+    Console.WriteLn('  ' + Paint(Color, '32', Label) + Pad + Spec.Description);
+  end for;
+end procedure;
+
+end unit;
+

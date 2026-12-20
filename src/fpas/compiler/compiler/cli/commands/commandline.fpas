@@ -1,0 +1,488 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.CommandLine;
+
+uses Std.Process.CommandLine as Cli;
+
+uses Compiler.Cli.Commands.Browse.Spec as Browse;
+uses Compiler.Cli.Commands.Editing.Spec as Editing;
+uses Compiler.Cli.Commands.InitProject as InitProject;
+uses Compiler.Cli.Commands.SourceCommands as SourceCommands;
+uses Compiler.Cli.Docs.Requests as Requests;
+uses Compiler.Cli.Format.Command as FormatCommand;
+uses Compiler.Cli.Run.DebugOptions as DebugOptions;
+uses Compiler.Cli.Run.ProfileOptions as ProfileOptions;
+uses Compiler.Cli.Shared.Toolchain as Toolchain;
+
+// Build the top-level CLI command specification for `fpas`.
+public function Build(): Cli.Application;
+ensures (App: Cli.Application): App.Root.Name = 'fpas';
+begin
+  const Input: Cli.ArgumentSpec := Cli.ArgumentSpec(
+    Name := 'INPUT',
+    Description := 'Path to a program, .fpasproj project or .workspace file.'
+  );
+  const DiagnosticLimit: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--max-diagnostics', Description := 'Report up to N diagnostics. Accepts 1 to 50.',
+    Kind := Cli.OptionKind.Integer, ValueName := 'N', DefaultValue := Some('8')
+  );
+  const ProjectSelector: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--project', Kind := Cli.OptionKind.Text, ValueName := 'NAME',
+    Description := 'Select one workspace member by its exact manifest name.'
+  );
+  const BuildCmd: Cli.Command := Cli.Command(
+    Name := 'build', Description := 'Build a program, project or workspace.',
+    Options := [
+      DiagnosticLimit,
+      ProjectSelector,
+      Cli.OptionSpec(Name := '--exe', Description := 'Write a standalone executable.'),
+      Cli.OptionSpec(
+        Name := '--target', Kind := Cli.OptionKind.Text, ValueName := 'TARGET',
+        Description := 'Select the native target triple supported by this SDK.'
+      )
+    ],
+    Arguments := [
+      Input, Cli.ArgumentSpec(
+        Name := 'OUTPUT', Required := false,
+        Description := 'Output file or directory. Required when building a source file.'
+      )
+    ],
+    Examples := [
+      'fpas build hello.fpas ./hello',
+      'fpas build app.fpasproj',
+      'fpas build --json fpas.workspace build',
+      'fpas build --exe hello.fpas hello.exe',
+      'fpas build --target linux-x86_64 hello.fpas hello'
+    ]
+  );
+  const RunProgram: Cli.Command := Cli.Command(
+    Name := 'run', Description := 'Build and run a native program.',
+    Arguments := [
+      Cli.ArgumentSpec(Name := 'INPUT', Description := 'Path to a program source or project.'),
+      Cli.ArgumentSpec(
+        Name := 'ARGUMENT', Required := false, Repeatable := true,
+        Description := 'Passed to the program. Use -- before program arguments.'
+      )
+    ],
+    Options := [
+      DiagnosticLimit,
+      Cli.OptionSpec(
+        Name := '--timeout-ms',
+        Kind := Cli.OptionKind.Integer,
+        ValueName := 'MS',
+        DefaultValue := Some('0'),
+        Description := 'Stop the program after MS milliseconds. Zero disables the limit.'
+      ),
+      Cli.OptionSpec(
+        Name := '--stdin',
+        Kind := Cli.OptionKind.Text,
+        Choices := ['inherit', 'null'],
+        DefaultValue := Some('inherit'),
+        Description := 'Inherit stdin or supply EOF.'
+      )
+    ],
+    Examples := ['fpas run hello.fpas', 'fpas run app.fpasproj -- input.txt --verbose']
+  );
+  const CheckCmd: Cli.Command := Cli.Command(
+    Name := 'check', Description := 'Check sources, projects or workspaces.',
+    Options := [
+      DiagnosticLimit,
+      ProjectSelector,
+      Cli.OptionSpec(
+        Name := '--stdin',
+        Description := 'Read source text from standard input.'
+      ),
+      Cli.OptionSpec(
+        Name := '--file',
+        Kind := Cli.OptionKind.Text,
+        ValueName := 'PATH',
+        Description := 'Logical source path for --stdin (used for imports, project membership, and diagnostics).'
+      ),
+      Cli.OptionSpec(
+        Name := '--index',
+        Description := 'Request project indexing. The current check uses an in-memory index. Requires the default diagnostic limit and a positive cache budget.'
+      ),
+      Cli.OptionSpec(
+        Name := '--fix',
+        Description := 'Apply one batch of safe source edits, then check again.'
+      ),
+      Cli.OptionSpec(
+        Name := '--dry-run',
+        Description := 'Show the edits proposed by --fix without writing files.'
+      )
+    ],
+    Arguments := [
+      Cli.ArgumentSpec(
+        Name := 'INPUT',
+        Required := false,
+        Description := 'Path to a program, .fpasproj project or .workspace file. Optional with --stdin.'
+      )
+    ],
+    Examples := [
+      'fpas check hello.fpas',
+      'fpas check --stdin --json',
+      'fpas check --stdin --file main.fpas --json',
+      'fpas check app.fpasproj --stdin --file main.fpas --json',
+      'fpas check --json fpas.workspace',
+      'fpas check --index fpas.workspace',
+      'fpas check --fix --dry-run --json app.fpasproj',
+      'fpas check --fix app.fpasproj'
+    ]
+  );
+  const PageLimit: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--limit', Kind := Cli.OptionKind.Integer, ValueName := 'N',
+    DefaultValue := Some('100'), Description := 'Maximum results per page (1 to 1000).'
+  );
+  const PageCursor: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--cursor', Kind := Cli.OptionKind.Text, ValueName := 'TOKEN',
+    Description := 'Resume using nextCursor from the same command and selectors.'
+  );
+  const Lint: Cli.Command := Cli.Command(
+    Name := 'lint', Description := 'Check source structure and dependencies.',
+    Arguments := [
+      Cli.ArgumentSpec(
+        Name := 'INPUT',
+        Description := 'Path to a .fpasproj project or .workspace file.'
+      )
+    ],
+    Options := [
+      PageLimit,
+      Cli.OptionSpec(
+        Name := '--syntax-only',
+        Description := 'Run layout, nesting, uses-alias and namespace checks without compiler workers.'
+      ),
+      Cli.OptionSpec(
+        Name := '--held-in-mind',
+        Kind := Cli.OptionKind.Integer,
+        ValueName := 'N',
+        DefaultValue := Some('7'),
+        Description := 'Maximum local cycle size, unit interface width or exports used by one source.'
+      ),
+      Cli.OptionSpec(
+        Name := '--max-directory-entries',
+        Kind := Cli.OptionKind.Integer,
+        ValueName := 'N',
+        DefaultValue := Some('15'),
+        Description := 'Maximum immediate entries in a directory containing FPAS sources.'
+      ),
+      Cli.OptionSpec(
+        Name := '--max-lines',
+        Kind := Cli.OptionKind.Integer,
+        ValueName := 'N',
+        DefaultValue := Some('2000'),
+        Description := 'Maximum physical lines in a production source file.'
+      ),
+      Cli.OptionSpec(
+        Name := '--max-nesting',
+        Kind := Cli.OptionKind.Integer,
+        ValueName := 'N',
+        DefaultValue := Some('4'),
+        Description := 'Maximum control-flow depth in a routine or program body.'
+      ),
+      Cli.OptionSpec(
+        Name := '--baseline',
+        Kind := Cli.OptionKind.Text,
+        ValueName := 'FILE',
+        DefaultValue := Some(''),
+        Description := 'Suppress known errors recorded in FILE.'
+      ),
+      Cli.OptionSpec(
+        Name := '--dry-run', Description := 'Validate the proposed baseline without writing.'
+      ),
+      Cli.OptionSpec(
+        Name := '--write-baseline',
+        Kind := Cli.OptionKind.Text,
+        ValueName := 'FILE',
+        DefaultValue := Some(''),
+        Description := 'Record current errors in FILE.'
+      )
+    ],
+    Examples := [
+      'fpas lint fpas.workspace --json',
+      'fpas lint --syntax-only fpas.workspace --json',
+      'fpas lint app.fpasproj --max-lines 500 --write-baseline lint-baseline.json',
+      'fpas lint app.fpasproj --max-lines 500 --baseline lint-baseline.json'
+    ]
+  );
+  const TestCmd: Cli.Command := Cli.Command(
+    Name := 'test', Description := 'Run the tests in a project or workspace.',
+    Arguments := [
+      Cli.ArgumentSpec(
+        Name := 'INPUT',
+        Description := 'Path to a .fpasproj of kind tests or a .workspace.'
+      )
+    ],
+    Options := [
+      ProjectSelector,
+      Cli.OptionSpec(
+        Name := '--affected',
+        Description := 'Select tests by import chain. Use --changed or --plan.'
+      ),
+      Cli.OptionSpec(
+        Name := '--changed',
+        Kind := Cli.OptionKind.Text,
+        ValueName := 'PATH',
+        Repeatable := true,
+        Description := 'Changed file for --affected.'
+      ),
+      Cli.OptionSpec(
+        Name := '--plan',
+        Kind := Cli.OptionKind.Text,
+        ValueName := 'FILE',
+        Description := 'Edit or refactor preview for --affected. Run tests on disk.'
+      ),
+      Cli.OptionSpec(
+        Name := '--list',
+        Description := 'List selected tests. Use --json for a paged catalog.'
+      ),
+      Cli.OptionSpec(
+        Name := '--verbose',
+        Description := 'Include FPAS stack traces for failing tests.'
+      ),
+      Cli.OptionSpec(
+        Name := '--no-build',
+        Description := 'Reuse saved test builds if their inputs match. Run fpas test INPUT to refresh them.'
+      ),
+      Cli.OptionSpec(
+        Name := '--fail-fast',
+        Description := 'Stop starting tests after the first failure.'
+      ),
+      Cli.OptionSpec(
+        Name := '--rerun-failed',
+        Description := 'Select failures from the last run of this input.'
+      ),
+      Cli.OptionSpec(Name := '--debug', Description := 'Debug exactly one selected test case.'),
+      Cli.OptionSpec(
+        Name := '--filter',
+        Kind := Cli.OptionKind.Text,
+        ValueName := 'TEXT',
+        DefaultValue := Some(''),
+        Description := 'Select test names containing this text (ASCII case-insensitive).'
+      ),
+      PageLimit, PageCursor,
+      Cli.OptionSpec(
+        Name := '--jobs',
+        Kind := Cli.OptionKind.Text,
+        ValueName := 'N|auto',
+        DefaultValue := Some('auto'),
+        Description := 'Run up to N test cases at once (1..256), or select workers automatically.'
+      ),
+      Cli.OptionSpec(
+        Name := '--timeout-ms',
+        Kind := Cli.OptionKind.Integer,
+        ValueName := 'MS',
+        DefaultValue := Some('30000'),
+        Description := 'Time limit per case in milliseconds. Defaults to 600000 for workspaces.'
+      )
+    ] + DebugOptions.Switches(),
+    Examples := [
+      'fpas test --affected --changed math.fpas --list suite.workspace',
+      'fpas test --affected --plan edits.json suite.fpasproj',
+      'fpas test --fail-fast fpas.workspace',
+      'fpas test --rerun-failed --json fpas.workspace',
+      'fpas test --debug --filter AddsNumbers suite.fpasproj',
+      'fpas test --filter numeric tests/fpas/compiler/unit/compiler-tests.fpasproj',
+      'fpas test --list --json --limit 50 tests/fpas/compiler/unit/compiler-tests.fpasproj',
+      'fpas test --no-build --jobs 4 --json tests/fpas/compiler/unit/compiler-tests.fpasproj'
+    ]
+  );
+  const DebugProgram: Cli.Command := Cli.Command(
+    Name := 'debug',
+    Description := 'Stop at source lines and inspect program state.',
+    Arguments := [
+      Cli.ArgumentSpec(Name := 'INPUT', Description := 'Path to a program source or project.'),
+      Cli.ArgumentSpec(
+        Name := 'ARGUMENT', Required := false, Repeatable := true,
+        Description := 'Passed to the program. Use -- before a value that starts with a hyphen.'
+      )
+    ],
+    Options := [
+      Cli.OptionSpec(
+        Name := '--timeout-ms',
+        Kind := Cli.OptionKind.Integer,
+        ValueName := 'MS',
+        DefaultValue := Some('120000'),
+        Description := 'Session limit in milliseconds. Use 0 to disable.'
+      )
+    ] + DebugOptions.Switches(),
+    Examples := [
+      'fpas debug hello.fpas --command stack --command locals --command continue',
+      'fpas debug app.fpasproj --command "break main.fpas:12" --command continue --command locals',
+      'fpas debug app.fpasproj --commands - -- input.txt'
+    ]
+  );
+  const Environment: Cli.Command := Cli.Command(
+    Name := 'env', Description := 'Show the native compiler and effective SDK source paths.',
+    Examples := ['fpas env', 'fpas env --json']
+  );
+  const SchemaCmd: Cli.Command := Cli.Command(
+    Name := 'schema', Description := 'Emit the full CLI command and option catalog.',
+    Examples := ['fpas schema --json', 'fpas schema']
+  );
+  const CacheCmd: Cli.Command := Cli.Command(
+    Name := 'cache', Description := 'Inspect or clear local FPAS build caches.',
+    Examples := [
+      'fpas cache show', 'fpas cache show --recursive --json',
+      'fpas cache clear --dry-run', 'fpas cache clear --expired fpas.workspace'
+    ]
+  );
+  const CacheInput: Cli.ArgumentSpec := Cli.ArgumentSpec(
+    Name := 'INPUT', Required := false,
+    Description := 'Directory, .fpas source, .fpasproj project, or .workspace file. Defaults to the current directory.'
+  );
+  const CacheKind: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--kind', Kind := Cli.OptionKind.Text, ValueName := 'KIND',
+    Choices := [
+      'all',
+      'build',
+      'run',
+      'tests',
+      'debug',
+      'profile',
+      'check',
+      'index',
+      'unit',
+      'lock',
+      'temp'
+    ],
+    DefaultValue := Some('all'), Description := 'Filter by artifact kind. Defaults to all.'
+  );
+  const CacheRecursive: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--recursive',
+    Description := 'Inspect or clear every local .build cache below the target directory.'
+  );
+  const CacheShow: Cli.Command := Cli.Command(
+    Name := 'show', Parent := ['cache'],
+    Description := 'Show cache size, active policy, counts by kind, and cached entries.',
+    Arguments := [CacheInput],
+    Options := [
+      CacheRecursive, CacheKind,
+      Cli.OptionSpec(
+        Name := '--sort', Kind := Cli.OptionKind.Text, ValueName := 'FIELD',
+        Choices := ['size', 'age', 'name'], DefaultValue := Some('size'),
+        Description := 'Sort entries by size, age, or name. Defaults to size.'
+      ),
+      PageLimit, PageCursor
+    ],
+    Examples := [
+      'fpas cache show',
+      'fpas cache show fpas.workspace',
+      'fpas cache show --recursive --sort size --limit 25',
+      'fpas cache show --json --kind build app.fpasproj'
+    ]
+  );
+  const CacheClear: Cli.Command := Cli.Command(
+    Name := 'clear', Parent := ['cache'],
+    Description := 'Remove cached FPAS artifacts safely without deleting unrelated files.',
+    Arguments := [CacheInput],
+    Options := [
+      CacheRecursive, CacheKind,
+      Cli.OptionSpec(
+        Name := '--expired',
+        Description := 'Run immediate policy eviction (TTL, size budget, and orphan locks) instead of clearing all entries.'
+      ),
+      Cli.OptionSpec(
+        Name := '--dry-run',
+        Description := 'Preview what would be removed without deleting any files.'
+      )
+    ],
+    Examples := [
+      'fpas cache clear',
+      'fpas cache clear --dry-run --recursive .',
+      'fpas cache clear --expired fpas.workspace',
+      'fpas cache clear --kind build --json app.fpasproj'
+    ]
+  );
+  const Root: Cli.Command := Cli.Command(
+    Name := 'fpas', Description := 'Compile and inspect FPAS programs.'#10#10
+      'FPAS is a functional-first Pascal language with selected Ada conventions.'#10
+      'Do not assume compatibility with Delphi or Free Pascal.'#10#10
+      'AI agents:'#10
+      '  Start with fpas doc language before writing FPAS code.'#10
+      '  Use fpas doc --topics to find offline guides.'#10
+      '  Use fpas doc NAME to inspect APIs or explain diagnostics.',
+    Examples := [
+      'fpas build hello.fpas ./hello', 'fpas check --help', 'fpas cache show',
+      'fpas --runtime-cache-dir .build/runtime env --json'
+    ]
+  );
+  return Cli.Application(
+    Version := 'fpas native',
+    Root := Root,
+    ShowGlobalOptionsInSubcommandHelp := false,
+    GlobalOptions := [
+      Cli.OptionSpec(Name := '--json', Description := 'Write structured results to stdout.'),
+      Cli.OptionSpec(
+        Name := '--progress', Kind := Cli.OptionKind.Text, ValueName := 'MODE',
+        Choices := ['auto', 'text', 'jsonl', 'off'], DefaultValue := Some('auto'),
+        Description := 'Progress on stderr: auto, text, jsonl, off.'
+      ),
+      Cli.OptionSpec(
+        Name := '--std-root', Kind := Cli.OptionKind.Text, ValueName := 'DIR',
+        Description := 'Select the standard-library root. Overrides FPAS_STD_ROOT and the installed SDK.'
+      ),
+      Cli.OptionSpec(
+        Name := '--doc-root', Kind := Cli.OptionKind.Text, ValueName := 'DIR',
+        Description := 'Use DIR instead of the docs directory beside fpas.'
+      ),
+      Cli.OptionSpec(
+        Name := '--runtime-root', Kind := Cli.OptionKind.Text, ValueName := 'DIR',
+        Description := 'Select the runtime source root. Overrides FPAS_RUNTIME_ROOT and the installed SDK.'
+      ),
+      Cli.OptionSpec(
+        Name := '--runtime-cache-dir', Kind := Cli.OptionKind.Text, ValueName := 'DIR',
+        Description := 'Select the shared runtime cache. Defaults to cache/runtime beside fpas.'
+      ),
+      Cli.OptionSpec(
+        Name := '--cache-max-mb', Kind := Cli.OptionKind.Integer, ValueName := 'MB',
+        Description := 'Maximum size of each local cache in MiB (0 disables cache). Overrides FPAS_CACHE_MAX_MB (default 512).'
+      ),
+      Cli.OptionSpec(
+        Name := '--cache-max-age-days', Kind := Cli.OptionKind.Integer, ValueName := 'DAYS',
+        Description := 'Maximum unused age of cache entries in days (0 disables expiry). Overrides FPAS_CACHE_MAX_AGE_DAYS (default 14).'
+      ),
+      Cli.OptionSpec(
+        Name := '--cache-gc', Kind := Cli.OptionKind.Text, ValueName := 'MODE',
+        Choices := ['on', 'off'],
+        Description := 'Automatic cache garbage collection: on or off. Overrides FPAS_CACHE_GC (default on).'
+      ),
+      Cli.OptionSpec(
+        Name := '--cache-dir', Kind := Cli.OptionKind.Text, ValueName := 'DIR',
+        Description := 'Override the local cache directory. Overrides FPAS_CACHE_DIR and manifest cacheDir.'
+      )
+    ],
+    Subcommands := [
+      BuildCmd,
+      RunProgram,
+      CheckCmd,
+      Lint,
+      TestCmd,
+      DebugProgram,
+      ProfileOptions.ProgramCommand(false),
+      ProfileOptions.ProgramCommand(true),
+      Cli.Command(
+        Name := 'profile-compare',
+        Description := 'Compare two saved JSON profiles without running the target.',
+        Arguments := [
+          Cli.ArgumentSpec(Name := 'BEFORE', Description := 'Baseline JSON profile.'),
+          Cli.ArgumentSpec(Name := 'AFTER', Description := 'New JSON profile.')
+        ]
+      ),
+      Environment,
+      SchemaCmd,
+      FormatCommand.Spec(),
+      Requests.Spec(PageLimit, PageCursor)
+    ] + InitProject.Commands() + Toolchain.RuntimeCommands() + Editing.Commands() + Browse.Commands(
+      PageLimit,
+      PageCursor
+    ) +
+      SourceCommands.Commands(PageLimit, PageCursor) + [
+      CacheCmd,
+      CacheShow,
+      CacheClear
+    ]
+  );
+end function;
+
+end unit;
+

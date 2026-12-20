@@ -1,0 +1,258 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/subscriptions.md)
+
+unit Std.Ui.Gui.Host.EventState;
+
+uses Std.Bytes as Bytes;
+uses Std.Interop.C as C;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Cui as Raw;
+
+library Cui 'cui';
+
+type Armed of TMsg = record
+  Source: Events.Timer of TMsg;
+  Started: uint64;
+end record;
+
+// Window state used to emit messages of type TMsg. Initialize Focused from the native window.
+public type State of TMsg = record
+  // Focus state at the previous sample.
+  public Focused: boolean;
+  // Previous viewport, or None if the size was unavailable.
+  public Viewport: option of Events.Viewport := None;
+  // Timers and their interval start times in subscription order.
+  public Timers: array of Armed of TMsg := [];
+end record;
+
+// Native inputs sampled once after a successful frame wait.
+public type Input = record
+  // Whether the window currently has focus.
+  public Focused: boolean;
+  // Current viewport, or None if the size is unavailable.
+  public Viewport: option of Events.Viewport := None;
+  // File paths dropped on the window during this frame.
+  public Paths: array of string := [];
+  // Whether the user requested that the window close.
+  public Closing: boolean := false;
+end record;
+
+// Invalid timer configuration.
+public type TimerError = error
+  // The timer has an empty Id or a zero interval.
+  Invalid(Id: string) = 'A window timer must have a nonempty ID and a positive interval';
+  // More than one timer uses Id.
+  Duplicate(Id: string) = 'Window timer IDs must be unique';
+end error;
+
+function SameSchedule of TMsg(
+  Current: array of Armed of TMsg;
+  Timers: array of Events.Timer of TMsg
+): boolean;
+begin
+  if Timers.Length() <> Current.Length() then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Timers.Length() - 1 do
+    const Previous: Events.Timer of TMsg := Current[Index].Source;
+    if (Timers[Index].Id <> Previous.Id) or (Timers[Index].IntervalMs <> Previous.IntervalMs) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Retain the start time of timers with the same ID and interval. Start new timers at Now.
+public function Arm of TMsg(
+  var Active: State of TMsg;
+  Timers: array of Events.Timer of TMsg;
+  Now: uint64
+): result of (boolean, TimerError);
+begin
+  if SameSchedule(Active.Timers, Timers) then
+    // The tick message can change even when no timer needs to restart.
+    for Index: int64 := 0 to Timers.Length() - 1 do
+      Active.Timers[Index].Source := Timers[Index];
+    end for;
+
+    return Ok(true);
+  end if;
+
+  // An index refers to the previous schedule. Mark each selected ID with -1.
+  var Ids: dict of string to int64 := [:];
+  for Index: int64 := 0 to Active.Timers.Length() - 1 do
+    Ids[Active.Timers[Index].Source.Id] := Index;
+  end for;
+
+  var Next: array of Armed of TMsg := [];
+  for Item: Events.Timer of TMsg in Timers do
+    if (Item.Id = '') or (Item.IntervalMs = 0) then
+      return Error(TimerError.Invalid(Item.Id));
+    end if;
+
+    var Started: uint64 := Now;
+    if Item.Id in Ids then
+      const Index: int64 := Ids[Item.Id];
+      if Index < 0 then
+        return Error(TimerError.Duplicate(Item.Id));
+      end if;
+      const Previous: Armed of TMsg := Active.Timers[Index];
+      if Previous.Source.IntervalMs = Item.IntervalMs then
+        Started := Previous.Started;
+      end if;
+    end if;
+
+    Ids[Item.Id] := -1;
+    Next := Next + [Armed(Source := Item, Started := Started)];
+  end for;
+
+  Active.Timers := Next;
+  return Ok(true);
+end function;
+
+function Elapsed(Now: uint64; Started: uint64): uint64;
+begin
+  return if Now >= Started then
+    Now - Started
+  else
+    0
+  end if;
+end function;
+
+// Return the time until the earliest due timer, or None when no timers are active.
+public function WaitMs of TMsg(Active: State of TMsg; Now: uint64): option of uint64;
+begin
+  var Wait: option of uint64 := None;
+  for Item: Armed of TMsg in Active.Timers do
+    const Passed: uint64 := Elapsed(Now, Item.Started);
+    if Passed >= Item.Source.IntervalMs then
+      return Some(0);
+    end if;
+
+    const Remaining: uint64 := Item.Source.IntervalMs - Passed;
+    case Wait of
+      when Some(const Previous: uint64):
+        if Remaining < Previous then
+          Wait := Some(Remaining);
+        end if;
+      when None:
+        Wait := Some(Remaining);
+    end case;
+  end for;
+
+  return Wait;
+end function;
+
+// Translate a single frame of native inputs and one tick per due timer into messages.
+public function Collect of TMsg(
+  var Active: State of TMsg;
+  Selected: Events.Subscriptions of TMsg;
+  Signals: Input;
+  Now: uint64
+): array of TMsg;
+begin
+  var Messages: array of TMsg := [];
+  if Signals.Closing then
+    case Selected.CloseRequested of
+      when Some(const Message: TMsg):
+        Messages := [Message];
+      when None:
+        null;
+    end case;
+  end if;
+
+  if Signals.Focused <> Active.Focused then
+    Active.Focused := Signals.Focused;
+    case Selected.FocusChanged of
+      when Some(const Change: function(Focused: boolean): TMsg):
+        Messages := Messages + [Change(Signals.Focused)];
+      when None:
+        null;
+    end case;
+  end if;
+
+  if Signals.Viewport <> Active.Viewport then
+    Active.Viewport := Signals.Viewport;
+    case Selected.ViewportChanged of
+      when Some(const Change: function(Size: Events.Viewport): TMsg):
+        if Signals.Viewport is Some(_) then
+          Messages := Messages + [Change(Signals.Viewport.Unwrap())];
+        end if;
+      when None:
+        null;
+    end case;
+  end if;
+
+  if Signals.Paths.Length() > 0 then
+    case Selected.FilesDropped of
+      when Some(const Drop: function(Paths: array of string): TMsg):
+        Messages := Messages + [Drop(Signals.Paths)];
+      when None:
+        null;
+    end case;
+  end if;
+
+  for Index: int64 := 0 to Active.Timers.Length() - 1 do
+    const Item: Armed of TMsg := Active.Timers[Index];
+    if Elapsed(Now, Item.Started) >= Item.Source.IntervalMs then
+      Messages := Messages + [Item.Source.Tick];
+      Active.Timers[Index] := Item with
+        Started := Now;
+      end with;
+    end if;
+  end for;
+
+  return Messages;
+end function;
+
+function CopyPath(Path: cpointer of C.Char): option of string;
+begin
+  var Cursor: cpointer of uint8 := C.Assume(C.Erase(Path));
+  var Data: Bytes.Buffer := Bytes.Empty();
+  while true do
+    const Byte: uint8 := C.Load(Cursor);
+    if Byte = 0 then
+      break;
+    end if;
+
+    Bytes.Append(var Data, Byte);
+    Cursor := C.Offset(Cursor, 1);
+  end while;
+
+  return case Utf8.Decode(Bytes.Finish(Data)) of
+    when Ok(const Text: string): Some(Text);
+    when Error(_): None;
+  end case;
+end function;
+
+// Copy the valid UTF-8 paths in Ui before CUI clears them at the end of the frame.
+public function ReadDrop(Ui: Raw.Context): array of string;
+begin
+  return ReadPaths(Ui, Raw.DroppedCount(Ui));
+end function;
+
+// Copy Count UTF-8 paths from Ui, including files already claimed by a target.
+public function ReadPaths(Ui: Raw.Context; Count: int32): array of string;
+begin
+  var Paths: array of string := [];
+  for Index: int64 := 0 to (cast Count as int64) - 1 do
+    case Raw.DroppedPath(Ui, cast Index as int32) of
+      when Some(const Path: cpointer of C.Char):
+        case CopyPath(Path) of
+          when Some(const Text: string):
+            Paths := Paths + [Text];
+          when None:
+            null;
+        end case;
+      when None:
+        null;
+    end case;
+  end for;
+
+  return Paths;
+end function;
+
+end unit;
+

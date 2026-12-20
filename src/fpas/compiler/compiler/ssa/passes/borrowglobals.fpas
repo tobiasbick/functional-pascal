@@ -1,0 +1,225 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.BorrowGlobals;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Global roots that callers can hold when a routine starts.
+public type Summary = record
+  // Dense root number for each global, or -1 if no place refers to it.
+  public Roots: array of int64 := [];
+  // Number of distinct roots.
+  public Count: int64 := 0;
+  // Number of routine rows before the indirect-call row.
+  public Routines: int64 := 0;
+  // Owned incoming bit matrix. Finish releases it.
+  public Rows: Mem.Address := Mem.NullAddress;
+end record;
+
+type Link = record
+  // Caller row.
+  public Source: int64;
+  // Callee row.
+  public Target: int64;
+end record;
+
+procedure UnknownEntry(Rows: Mem.Address; Words: int64; Target: uint64; Count: int64);
+begin
+  if Target < cast Count as uint64 then
+    for W: int64 := 0 to Words - 1 do
+      Scratch.SetU64(Rows, cast Target as int64 * Words + W, not cast 0 as uint64);
+    end for;
+  end if;
+end procedure;
+
+// Number the global places of Graphs in Prog. Pass the result to Finish once.
+public function Prepare(Prog: Program.Module; Graphs: array of Ssa.Graph): Summary;
+begin
+  const N: int64 := Graphs.Length();
+  const Globals: int64 := Prog.Globals.Length();
+  const Map: Mem.Address := Scratch.NewIdx(Globals);
+  var Count: int64 := 0;
+  for Graph: Ssa.Graph in Graphs do
+    if Graph.Debugging or Graph.Runtime then
+      Scratch.Free(Map);
+      return Summary();
+    end if;
+
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if ((Step.Kind in [Op.Call, Op.MakeClosure]) and (Step.Aux0 >= cast N as uint64))
+          or ((Step.Kind = Op.MakeOwnedObject) and (Step.Aux0 = Op.MakeClosure)
+          and (Step.Aux1 >= cast N as uint64))
+        then
+          Scratch.Free(Map);
+          return Summary();
+        end if;
+
+        if Step.Kind = Op.GlobalPlace then
+          if Step.Aux0 >= cast Globals as uint64 then
+            Scratch.Free(Map);
+            return Summary();
+          end if;
+          const G: int64 := cast Step.Aux0 as int64;
+          if Scratch.GetIdx(Map, G) < 0 then
+            Scratch.SetIdx(Map, G, Count);
+            Count := Count + 1;
+          end if;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  const Roots: array of int64 := Scratch.IdxToArray(Map, Globals);
+  Scratch.Free(Map);
+  if Count = 0 then
+    return Summary(Roots := Roots);
+  end if;
+
+  return Summary(
+    Roots := Roots, Count := Count, Routines := N,
+    Rows := Scratch.NewU64((N + 1) * ((Count + 63) div 64))
+  );
+end function;
+
+// Merge the active global roots from Roots at word Offset into the row
+// of the call Step in Data. Indirect calls share one row.
+public procedure RecordCall(
+  Data: Summary;
+  Step: Ssa.Instruction;
+  Roots: Mem.Address;
+  Offset: int64
+);
+begin
+  const Target: int64 := if Step.Kind = Op.Call then
+    cast Step.Aux0 as int64
+  else
+    Data.Routines
+  end if;
+  const Words: int64 := (Data.Count + 63) div 64;
+  Scratch.BitOr(Data.Rows, Target * Words, Roots, Offset, Words);
+end procedure;
+
+function Restore(Graph: Ssa.Graph; Data: Summary; I: int64): Ssa.Graph;
+begin
+  const Words: int64 := (Data.Count + 63) div 64;
+  const Base: int64 := I * Words;
+  var Active: boolean := false;
+  for W: int64 := 0 to Words - 1 do
+    if Scratch.GetU64(Data.Rows, Base + W) <> cast 0 as uint64 then
+      Active := true;
+      break;
+    end if;
+  end for;
+
+  if not Active then
+    return Graph;
+  end if;
+
+  var Result: Ssa.Graph := Graph;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    var Ops: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    var Changed: boolean := false;
+    for J: int64 := 0 to Ops.Length() - 1 do
+      if (Ops[J].Kind in [Op.GlobalGet, Op.GlobalSet]) and (Ops[J].Aux1 <> cast 0 as uint64) then
+        const Root: int64 := Data.Roots[cast Ops[J].Aux0 as int64];
+        if (Root >= 0) and Scratch.BitTest(Data.Rows, Base, Root) then
+          Ops[J].Aux1 := cast 0 as uint64;
+          Changed := true;
+        end if;
+      end if;
+    end for;
+
+    if Changed then
+      Result.Blocks[B].Operations := Ops;
+    end if;
+  end for;
+
+  return Result;
+end function;
+
+// Propagate incoming roots across Graphs and implicit entry points in Prog.
+// Return graphs with caller conflicts checked and release the matrix in Data.
+public function Finish(
+  Prog: Program.Module;
+  Graphs: array of Ssa.Graph;
+  Data: Summary
+): array of Ssa.Graph;
+begin
+  if Data.Count = 0 then
+    return Graphs;
+  end if;
+  const N: int64 := Graphs.Length();
+  // Row N connects indirect calls to every closure target.
+  const Words: int64 := (Data.Count + 63) div 64;
+  const Rows: Mem.Address := Data.Rows;
+  var Edges: ArrayList.Buffer of Link := ArrayList.Empty();
+  for I: int64 := 0 to N - 1 do
+    for Body: Ssa.Block in Graphs[I].Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        case Step.Kind of
+          when Op.Call:
+            ArrayList.Append(var Edges, Link(Source := I, Target := cast Step.Aux0 as int64));
+          when Op.CallValue, Op.RunBatch, Op.TaskCall, Op.GenerateParallel:
+            ArrayList.Append(var Edges, Link(Source := I, Target := N));
+          when Op.MakeClosure:
+            ArrayList.Append(var Edges, Link(Source := N, Target := cast Step.Aux0 as int64));
+          when Op.MakeOwnedObject:
+            if Step.Aux0 = Op.MakeClosure then
+              ArrayList.Append(var Edges, Link(Source := N, Target := cast Step.Aux1 as int64));
+            end if;
+          when Op.CCallback, Op.RuntimeCallback:
+            UnknownEntry(Rows, Words, Step.Aux0, N);
+          else
+            continue;
+        end case;
+      end for;
+    end for;
+  end for;
+
+  for Item: Program.TypeDesc in Prog.Types do
+    if Item.Kind = Program.KindRecord then
+      UnknownEntry(Rows, Words, Item.Second, N);
+    end if;
+  end for;
+
+  for Task: Program.Graph in Prog.Graphs do
+    for Node: Program.GraphNode in Task.Nodes do
+      UnknownEntry(Rows, Words, Node.Target, N);
+    end for;
+  end for;
+
+  const Links: array of Link := ArrayList.Finish(Edges);
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for Edge: Link in Links do
+      for W: int64 := 0 to Words - 1 do
+        const Offset: int64 := Edge.Target * Words + W;
+        const Old: uint64 := Scratch.GetU64(Rows, Offset);
+        const Next: uint64 := Old or Scratch.GetU64(Rows, Edge.Source * Words + W);
+        if Old <> Next then
+          Scratch.SetU64(Rows, Offset, Next);
+          Changed := true;
+        end if;
+      end for;
+    end for;
+  end while;
+
+  const Result: array of Ssa.Graph := array.Generate(
+    N, function(I: int64): Ssa.Graph begin
+      return Restore(Graphs[I], Data, I);
+    end function
+  );
+  Scratch.Free(Rows);
+  return Result;
+end function;
+
+end unit;
+

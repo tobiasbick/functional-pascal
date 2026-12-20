@@ -1,0 +1,238 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-io-workers)
+
+program TaskIo;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Fs.Watch as Watch;
+uses Std.Io.Pipes as Pipes;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Time as Time;
+
+type Failure = error
+  ChildFailed;
+  Stopped;
+  MarkerMissing;
+end error;
+
+// The child publishes its request and waits for a reply from another admitted effect.
+procedure RunChild();
+begin
+  discard Fs.WriteBytes('request', []).Unwrap();
+  for Attempt: int64 := 1 to 200000 do
+    if Fs.Stat('reply').IsOk() then
+      return;
+    end if;
+  end for;
+
+  panic('Timed out waiting for parent reply');
+end procedure;
+
+// The child waits for a reply from another admitted effect.
+function WaitForReply(Directory: string): result of (int64, Failure);
+begin
+  const Completed: Child.RunOutput := Child.RunWithOptions(
+    Process.ExecutablePath(), ['--child'],
+    Child.StartOptions(WorkingDirectory := Directory), Child.RunLimits(TimeoutMs := 10000)
+  ).Unwrap();
+  if Completed.Status <> Child.ExitStatus.Exited(0) then
+    return Error(Failure.ChildFailed);
+  end if;
+
+  return Ok(11);
+end function;
+
+function BlockOnWatch(Directory: string): result of (int64, Failure);
+begin
+  using const Scratch: Native.Temporary := Temp.CreateDirectory(
+    Directory,
+    '.cancel-temp-'
+  ).Unwrap();
+  using const Lock: Native.FileLock := File.TryLock(Directory + '/cancel.lock').Unwrap();
+  using const Changes: Native.WatchHandle := Watch.Open(Directory + '/watched').Unwrap();
+  discard File.WriteText(Directory + '/cancel-path', Temp.Path(Scratch).Unwrap()).Unwrap();
+  discard Fs.WriteBytes(Directory + '/ready', [17, 33]).Unwrap();
+  discard Watch.Wait(Changes, 15000).Unwrap();
+  panic('The cancelled watch resumed');
+end function;
+
+function StopAfterReady(Directory: string): result of (int64, Failure);
+begin
+  const Name: string := Directory + '/ready';
+  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + cast 5000 as uint64;
+  while not Fs.Stat(Name).IsOk() do
+    if Time.MonotonicMilliseconds().Unwrap() >= Deadline then
+      return Error(Failure.MarkerMissing);
+    end if;
+  end while;
+  // Keep the dispatcher admitting work while the sibling enters its wait.
+  const WaitUntil: uint64 := Time.MonotonicMilliseconds().Unwrap() + cast 100 as uint64;
+  while Time.MonotonicMilliseconds().Unwrap() < WaitUntil do
+    discard Fs.Stat(Name).Unwrap();
+  end while;
+
+  return Error(Failure.Stopped);
+end function;
+
+function ReadMarker(Directory: string): result of (int64, Failure);
+begin
+  using const Reader: Native.Reader := File.OpenRead(Directory + '/ready').Unwrap();
+  return Ok(File.ReadChunk(Reader, 16).Unwrap().Length());
+end function;
+
+procedure CheckCancellation(Directory: string);
+begin
+  discard Dir.Create(Directory + '/watched').Unwrap();
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  const Cancelled: function(
+    Environment: string
+  ): result of (array of int64, Failure) := function(
+    BatchInput: string
+  ): result of (array of int64, Failure) begin
+    return Tasks.MapBounded(
+      [BlockOnWatch, StopAfterReady],
+      2,
+      function(
+        TaskBody: function(Input: string): result of (int64, Failure)
+      ): result of (int64, Failure) begin
+        return TaskBody(BatchInput);
+      end function
+    );
+  end function;
+  if Cancelled(Directory) <> Error(Failure.Stopped) then
+    panic('The cancellation group returned the wrong error');
+  end if;
+
+  if Time.MonotonicMilliseconds().Unwrap() - Started >= cast 10000 as uint64 then
+    panic('The cancelled watch blocked the dispatcher');
+  end if;
+
+  const CancelledPath: string := File.ReadText(Directory + '/cancel-path').Unwrap();
+  if Fs.Exists(CancelledPath).Unwrap() then
+    panic('Cancellation did not remove the temporary directory');
+  end if;
+
+  using const Reopened: Native.FileLock := File.TryLock(Directory + '/cancel.lock').Unwrap();
+  const Read: function(Environment: string): result of (int64, Failure) := ReadMarker;
+  const Reads: function(
+    Environment: string
+  ): result of (array of int64, Failure) := function(
+    BatchInput: string
+  ): result of (array of int64, Failure) begin
+    return Tasks.MapBounded(
+      [Read, Read, Read, Read, Read, Read],
+      6,
+      function(
+        TaskBody: function(Input: string): result of (int64, Failure)
+      ): result of (int64, Failure) begin
+        return TaskBody(BatchInput);
+      end function
+    );
+  end function;
+  if Reads(Directory).Unwrap() <> [2, 2, 2, 2, 2, 2] then
+    panic('The worker slots failed after cancellation');
+  end if;
+end procedure;
+
+function ListenAddress(Directory: string): string;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  return if Style = Paths.Style.Posix then
+    Directory + '/pipe'
+  else
+    Paths.Name(Directory, Style)
+  end if;
+end function;
+
+function BlockOnAccept(Directory: string): result of (int64, Failure);
+begin
+  using const Listener: Pipes.Listener := Pipes.ListenMany(ListenAddress(Directory)).Unwrap();
+  discard Fs.WriteBytes(Directory + '/ready', []).Unwrap();
+  using const Peer: Pipes.Handle := Pipes.Accept(Listener, 15000).Unwrap();
+  panic('The cancelled accept resumed');
+end function;
+
+procedure CheckAcceptCancellation();
+begin
+  using const Scratch: Native.Temporary := Temp.CreateDirectory('', 'effects-accept-').Unwrap();
+  const Work: string := Temp.Path(Scratch).Unwrap();
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  const Group: function(
+    Environment: string
+  ): result of (array of int64, Failure) := function(
+    BatchInput: string
+  ): result of (array of int64, Failure) begin
+    return Tasks.MapBounded(
+      [BlockOnAccept, StopAfterReady],
+      2,
+      function(
+        TaskBody: function(Input: string): result of (int64, Failure)
+      ): result of (int64, Failure) begin
+        return TaskBody(BatchInput);
+      end function
+    );
+  end function;
+  if Group(Work) <> Error(Failure.Stopped) then
+    panic('The cancelled accept changed the group outcome');
+  end if;
+
+  if Time.MonotonicMilliseconds().Unwrap() - Started >= cast 10000 as uint64 then
+    panic('The cancelled accept waited for its own timeout');
+  end if;
+
+  using const Reopened: Pipes.Listener := Pipes.ListenMany(ListenAddress(Work)).Unwrap();
+end procedure;
+
+// Reply after the child has published its request.
+function SendReply(Directory: string): result of (int64, Failure);
+begin
+  for Attempt: int64 := 1 to 200000 do
+    if Fs.Stat(Directory + '/request').IsOk() then
+      discard Fs.WriteBytes(Directory + '/reply', []).Unwrap();
+      return Ok(22);
+    end if;
+  end for;
+
+  return Error(Failure.ChildFailed);
+end function;
+
+begin
+  if '--child' in Process.Arguments() then
+    RunChild();
+    return;
+  end if;
+
+  using const Work: Native.Temporary := Temp.CreateDirectory('.', '.effects-io-').Unwrap();
+  const DirectoryName: string := Temp.Path(Work).Unwrap();
+  const Group: function(
+    Environment: string
+  ): result of (array of int64, Failure) := function(
+    BatchInput: string
+  ): result of (array of int64, Failure) begin
+    return Tasks.MapBounded(
+      [WaitForReply, SendReply],
+      2,
+      function(
+        TaskBody: function(Input: string): result of (int64, Failure)
+      ): result of (int64, Failure) begin
+        return TaskBody(BatchInput);
+      end function
+    );
+  end function;
+
+  if Group(DirectoryName) <> Ok([11, 22]) then
+    panic('Concurrent host calls did not complete in input order');
+  end if;
+
+  CheckCancellation(DirectoryName);
+  CheckAcceptCancellation();
+end;
+
+end program;
+

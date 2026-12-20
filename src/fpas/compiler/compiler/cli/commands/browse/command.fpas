@@ -1,0 +1,312 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/browsing.md#source)
+
+unit Compiler.Cli.Commands.Browse.Command;
+
+uses Std.Io.Fs as Fs;
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as S;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Commands.Browse.Dependencies as Dependencies;
+uses Compiler.Cli.Commands.Browse.Inventory as Inventory;
+uses Compiler.Cli.Commands.Browse.Report as Report;
+uses Compiler.Cli.Commands.Browse.Search as Search;
+uses Compiler.Cli.Commands.Browse.Structure as Structure;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Source.Files.Fingerprints as Hash;
+uses Compiler.Source.Scanner.LineIndex as Lines;
+uses Compiler.Source.Text as Text;
+
+function Optional(Call: Cli.Invocation; Key: string): string;
+begin
+  return if Call.IsSupplied(Key) then
+    Options.TextOption(Call, Key)
+  else
+    ''
+  end if;
+end function;
+
+function ReadFile(Call: Cli.Invocation; Context: int64; var Out: Report.Output): string;
+begin
+  const Path: string := Call.Arguments[0];
+  var Selection: Structure.Range := Structure.Range();
+  if Call.IsSupplied('--lines') then
+    if Call.IsSupplied('--around') or Call.IsSupplied('--symbol') then
+      return 'Select only one of --lines, --around and --symbol.';
+    end if;
+    const Pair: array of string := S.Split(Options.TextOption(Call, '--lines'), ':');
+    if Pair.Length() <> 2 then
+      return 'Use --lines FIRST:LAST.';
+    end if;
+
+    Selection := Structure.Range(
+      First := Options.Coordinate(Pair[0]),
+      Last := Options.Coordinate(Pair[1])
+    );
+    if (Selection.First < 1) or (Selection.Last < Selection.First) then
+      return 'Use a positive inclusive range such as --lines 2:10.';
+    end if;
+  elsif Call.IsSupplied('--around') then
+    const Center: int64 := Options.IntegerOption(Call, '--around');
+    if Call.IsSupplied('--symbol') or (Center < 1) or (Center > 9223372036854775807 - Context) then
+      return 'Use --around with a positive line number and no --symbol.';
+    end if;
+
+    Selection := Structure.Range(First := Center - Context, Last := Center + Context);
+  end if;
+
+  case Fs.ReadBytes(Path) of
+    when Error(_):
+      Report.Issue(var Out, Path, 1, 1, 'io', 'Cannot read file.');
+    when Ok(const Bytes: array of uint8):
+      if Utf8.Decode(Bytes) is Error(_) then
+        Report.Issue(var Out, Path, 1, 1, 'encoding', 'Expected UTF-8.');
+        return '';
+      end if;
+
+      const Fingerprint: string := Hash.Bytes(Bytes);
+      Out.Digest := Fingerprint;
+      Report.Track(var Out, Path, Fingerprint);
+      if (Call.CommandName = 'outline') or Call.IsSupplied('--symbol') then
+        const Matches: array of Structure.Range := Structure.Inspect(
+          Path,
+          Bytes,
+          Optional(Call, '--symbol'),
+          var Out
+        );
+        if Call.CommandName = 'outline' then
+          return '';
+        end if;
+
+        if Matches.Length() <> 1 then
+          Report.Issue(
+            var Out, Path, 1, 1, 'symbol', if Matches.Length() = 0 then
+              'Declaration not found.'
+            else
+              'Ambiguous name. Use a qualified symbol.'
+            end if
+          );
+          return '';
+        end if;
+
+        Selection := Matches[0];
+      end if;
+      var At: int64 := 0;
+      var Line: int64 := 1;
+      while (At < Bytes.Length()) and (Line <= Selection.Last) do
+        const Past: int64 := Text.LinePast(Bytes, At);
+        if (Line >= Selection.First) and not Report.Wanted(Out) then
+          Out.Total := Out.Total + 1;
+        elsif Line >= Selection.First then
+          const Row: string := Text.Decode(Bytes, At, Past);
+          const N: string := Diag.FormatDecimal(Line);
+          Report.Add(var Out, N + ' | ' + Row, '{"line":' + N + ',"text":' + Json.Quote(Row) + '}');
+        end if;
+
+        At := Past + 1;
+        if (At < Bytes.Length()) and (Bytes[Past] = 13) and (Bytes[At] = 10) then
+          At := At + 1;
+        end if;
+
+        Line := Line + 1;
+      end while;
+
+      if (Call.IsSupplied(
+        '--lines'
+      ) and (Selection.First >= Line)) or (Call.IsSupplied('--around') and (Options.IntegerOption(
+        Call,
+        '--around'
+      ) >= Line))
+      then
+        Report.Issue(var Out, Path, 1, 1, 'range', 'Line is outside the file.');
+      end if;
+  end case;
+
+  return '';
+end function;
+
+function TreeRow(Path: string; Previous: array of string): string;
+begin
+  const Parts: array of string := S.Split(Path, '/');
+  var Row: string := '';
+  var Indent: string := '';
+  var Shared: boolean := true;
+  for I: int64 := 0 to Parts.Length() - 1 do
+    Shared := Shared and (I < Previous.Length()) and (Previous[I] = Parts[I]);
+    if I = Parts.Length() - 1 then
+      return Row + Indent + Parts[I];
+    end if;
+
+    if not Shared then
+      Row := Row + Indent + Parts[I] + '/' + #10;
+    end if;
+
+    Indent := Indent + '  ';
+  end for;
+
+  return Row;
+end function;
+
+function Browse(
+  Call: Cli.Invocation;
+  Context: int64;
+  var Out: Report.Output
+): result of (boolean, string);
+begin
+  const Listing: boolean := Call.CommandName = 'files';
+  const HasRoot: boolean := if Listing then
+    Call.Arguments.Length() > 0
+  else
+    Call.IsSupplied('--path')
+  end if;
+  if HasRoot and Call.IsSupplied('--project') then
+    return Error('Choose a path or --project FILE.');
+  end if;
+  const Root: string := if not HasRoot then
+    '.'
+  elsif Listing then
+    Call.Arguments[0]
+  else
+    Options.TextOption(Call, '--path')
+  end if;
+  const Filter: Inventory.Filter := Inventory.Filter(
+    Root := Root,
+    Project := Optional(Call, '--project'),
+    Glob := Optional(Call, '--glob'),
+    Tests := Call.IsSupplied('--tests')
+  );
+  var Query: option of Search.Request := None;
+  if not Listing then
+    Query := Some(
+      try Search.Prepare(
+        Call.Arguments[0],
+        Call.IsSupplied('--regex'),
+        Optional(Call, '--kind'),
+        Context
+      )
+    );
+  end if;
+  const Files: array of string := try Inventory.Collect(Filter);
+  var Previous: array of string := [];
+  for Path: string in Files do
+    if Listing then
+      Report.Track(var Out, Path, '');
+      if Call.IsSupplied('--tree') and Report.Wanted(Out) then
+        Report.Add(var Out, TreeRow(Path, Previous), Json.Quote(Path));
+        Previous := S.Split(Path, '/');
+      else
+        Report.Add(var Out, Path, Json.Quote(Path));
+      end if;
+    elsif (Query.Unwrap().Kind = '') or S.EndsWith(Path, '.fpas') then
+      case Fs.ReadBytes(Path) of
+        when Error(_):
+          Report.Issue(var Out, Path, 1, 1, 'io', 'Cannot read file.');
+        when Ok(const Bytes: array of uint8):
+          if Search.Candidate(
+            Bytes,
+            Query.Unwrap()
+          ) and not (cast 0 as uint8 in Bytes) and (Utf8.Decode(Bytes) is Ok(_))
+          then
+            Lines.Reset();
+            const Before: int64 := Out.Total;
+            Search.Find(Path, Bytes, Query.Unwrap(), var Out);
+            if Before <> Out.Total then
+              Report.Track(var Out, Path, Hash.Bytes(Bytes));
+            end if;
+          end if;
+      end case;
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Run a browsing Call. JsonMode selects structured output and errors.
+public procedure Execute(Call: Cli.Invocation; JsonMode: boolean);
+begin
+  if not Options.Budget(Call, true, JsonMode) then
+    return;
+  end if;
+  const Limit: int64 := Options.IntegerOption(Call, '--limit');
+  const Context: int64 := if Call.IsSupplied('--context') then
+    Options.IntegerOption(Call, '--context')
+  elsif Call.IsSupplied('--around') then
+    5
+  else
+    0
+  end if;
+  var Problem: string := '';
+  if not Paging.ValidLimit(Limit) then
+    Problem := Paging.LimitMessage;
+  elsif (Context < 0) or (Context > 100) or ((Call.CommandName = 'read') and Call.IsSupplied(
+    '--context'
+  ) and not Call.IsSupplied('--around'))
+  then
+    Problem := 'Use --context 0 to 100 with search or read --around.';
+  elsif '' in Call.Arguments then
+    Problem := 'Provide nonempty arguments.';
+  end if;
+  var Selectors: array of string := [
+    Call.CommandPath,
+    Diag.FormatDecimal(Context)
+  ] + Call.Arguments;
+  for Key: string in ['--file', '--path', '--project', '--glob', '--kind', '--lines', '--symbol'] do
+    const Value: string := Optional(Call, Key);
+    if Call.IsSupplied(Key) and (Value = '') then
+      Problem := Key + ' requires a nonempty value.';
+    end if;
+
+    Selectors := Selectors + [Key, Value];
+  end for;
+
+  for Flag: string in ['--tree', '--tests', '--regex', '--around'] do
+    if Call.IsSupplied(Flag) then
+      Selectors := Selectors + [Flag];
+    end if;
+  end for;
+
+  if Call.IsSupplied('--around') then
+    Selectors := Selectors + [Diag.FormatDecimal(Options.IntegerOption(Call, '--around'))];
+  end if;
+
+  if Problem = '' then
+    if JsonMode then
+      Diag.OnError := Reports.ReportFailure;
+    else
+      Diag.OnError := Reports.ReportTextFailure;
+    end if;
+
+    case Paging.Prepare(Selectors, Limit, Options.CursorOption(Call)) of
+      when None:
+        Problem := Paging.InvalidMessage;
+      when Some(const Page: Paging.Page):
+        var Out: Report.Output := Report.Output(Page := Page, Structured := JsonMode);
+        if Call.CommandName = 'dependencies' then
+          Dependencies.Show(Call.Arguments[0], Options.TextOption(Call, '--file'), var Out);
+        elsif Call.CommandName in ['read', 'outline'] then
+          Problem := ReadFile(Call, Context, var Out);
+        else
+          case Browse(Call, Context, var Out) of
+            when Ok(_):
+              null;
+            when Error(const Failure: string):
+              Problem := Failure;
+          end case;
+        end if;
+
+        if Problem = '' then
+          Report.Finish(Out);
+          return;
+        end if;
+    end case;
+  end if;
+
+  Options.UsageError(Call.CommandPath, Problem, JsonMode);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,19 @@
+#!/bin/sh
+# [Documentation](docs/pascal/program-structure/bootstrap.md)
+set -eu
+cd "$(dirname "$0")"
+cmake -P cmake/verify.cmake -- "$@"
+case "$1" in
+    --help) exit 0 ;;
+esac
+if [ "${2:-}" = "--help" ]; then exit 0; fi
+echo "Checking fpas.workspace with fpas check"
+bin/fpas check fpas.workspace
+if [ "$1" = "full" ]; then
+    platform=linux
+    if [ "${WSL_DISTRO_NAME+x}" = x ]; then platform=wsl; fi
+    export FPAS_TEST_BOOTSTRAP="$PWD/.bootstrap/verify/$platform/runtime/Release/fpas-bootstrap"
+    export FPAS_TEST_FOREIGN_FIXTURE="$PWD/.bootstrap/verify/$platform/runtime/Release/libfpas-native-fixture.so"
+    echo "Running fpas test on fpas.workspace"
+    exec bin/fpas test --jobs 4 --timeout-ms 600000 fpas.workspace
+fi

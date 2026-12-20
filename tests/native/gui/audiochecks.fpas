@@ -1,0 +1,206 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/audio.md)
+
+unit Gui.AudioChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Audio as A;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Move(
+  Ui: Raw.Context;
+  Horizontal: float32;
+  Vertical: float32
+) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Code: int32;
+  Down: boolean;
+  Mods: int32
+) external Cui name 'cui_input_key';
+
+function Event(E: A.Event): int64;
+begin
+  return case E of
+    when A.Event.Adjust(const V: float32): if V = 1.0 then
+        1
+      elsif V = 0.0 then
+        2
+      else
+        -1
+      end if;
+    when A.Event.Seek(const Progress: float32): if Progress = 1.0 then
+        20
+      else
+        21
+      end if;
+    when A.Event.Player(_), A.Event.Mute(_), A.Event.EndCall: 22;
+    when A.Event.Sample(const Cleared: boolean): if Cleared then
+        3
+      else
+        4
+      end if;
+    when A.Event.Navigate(const Index: int64, const Skipped: boolean): if Skipped then
+        5
+      else
+        Index + 10
+      end if;
+  end case;
+end function;
+
+function Node(Content: A.Item): View;
+begin
+  return View.Audio(A.Scene(Id := 'sample', Content := Content, Changed := Some(Event)));
+end function;
+
+procedure Exercise(Item: View; Live: boolean; Meter: boolean; Expected: array of int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Root: View := Mapping.MapView(Item, Lift, 'audio');
+  var Events: array of int64 := [];
+  for Tick: int64 := 1 to 10 do
+    if Meter then
+      Move(Ui, 165.0, 3.0);
+      if Tick in [4, 5, 8, 9] then
+        Mouse(Ui, 0, Tick in [4, 8]);
+      end if;
+    elsif Tick in [4, 5, 8, 9] then
+      Key(
+        Ui, if Tick < 6 then
+          12
+        else
+          11
+        end if, Tick in [4, 8], 0
+      );
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    Events := Events + Render.Paint(
+      Ui, Root, var Buffers, Tick, if Tick = 2 then
+        Some('audio/sample')
+      else
+        None
+      end if, Live, None, []
+    ).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Events);
+end procedure;
+
+// Test focus, limits, disabled input, clip resets and live redraws.
+public procedure Run();
+begin
+  const R: A.Control := A.Control(Minimum := 0.0, Maximum := 1.0, Value := 0.5);
+  const Off: A.Control := R with
+    Disabled := true;
+  end with;
+  const Knob: View := Node(A.Item.Knob(A.Dial(Range := R)));
+  const Fader: View := Node(A.Item.Fader(A.Track(Range := R, Horizontal := true)));
+  Exercise(Knob, false, false, [2, 3]);
+  Exercise(Fader, false, false, [2, 3]);
+  Exercise(Knob, true, false, []);
+  Exercise(Fader, true, false, []);
+  Exercise(Node(A.Item.Knob(A.Dial(Range := Off))), false, false, []);
+  Exercise(Node(A.Item.Fader(A.Track(Range := Off))), false, false, []);
+  const Meter: View := Node(A.Item.LevelMeter(A.Meter(Horizontal := true, Levels := [1.5])));
+  Exercise(Meter, false, true, [5, 5, 5, 5, 4, 5, 5, 5, 4, 5]);
+  Exercise(Meter, true, true, []);
+  const Strip: View := Node(
+    A.Item.VoiceWave(A.Wave(Data := A.Signal(Levels := [0.2, -1.0, 0.9]), Progress := Some(0.3)))
+  );
+  Exercise(Strip, false, false, [21, 22]);
+  Exercise(Strip, true, false, []);
+  Reject(Node(A.Item.VoiceWave(A.Wave(Data := A.Signal(Levels := [1.1])))));
+  Reject(Node(A.Item.VoiceWave(A.Wave(Data := A.Signal(), Progress := Some(-0.2)))));
+  Reject(
+    Node(
+      A.Item.VoiceSession(
+        A.Session(State := A.VoiceState.Idle, Data := A.Signal(Owners := [A.Speaker.You]))
+      )
+    )
+  );
+  Reject(
+    Node(
+      A.Item.VoiceNote(A.Note(Levels := [], Duration := 1.0, Player := A.Playback(Position := 2.0)))
+    )
+  );
+  Reject(Node(A.Item.Knob(A.Dial(Range := R, LogScale := true))));
+  Reject(Node(A.Item.Knob(A.Dial(Range := R, Size := -1.0))));
+  Reject(Node(A.Item.Fader(A.Track(Range := R, Ticks := array.CreateFilled(33, 1.0)))));
+  Reject(Node(A.Item.Fader(A.Track(Range := R, Levels := [-1.0]))));
+  Reject(Node(A.Item.LevelMeter(A.Meter(Levels := []))));
+  Reject(Node(A.Item.LevelMeter(A.Meter(Levels := array.CreateFilled(9, 0.0)))));
+  const TourSteps: array of A.Step := [
+    A.Step(Target := 'missing', Title := 'Adjust', Description := 'Drag the knob.')
+  ];
+  Reject(Node(A.Item.Tour(A.Guide(Steps := TourSteps, Index := 3))));
+  Reject(Node(A.Item.Tour(A.Guide(Steps := TourSteps, Index := 0))));
+end procedure;
+
+end unit;
+

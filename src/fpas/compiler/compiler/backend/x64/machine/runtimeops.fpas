@@ -1,0 +1,493 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.X64.Machine.RuntimeOps;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Comparisons as Comparisons;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Globals as Globals;
+uses Compiler.Backend.X64.Machine.CMemory as CMemory;
+uses Compiler.Backend.X64.Machine.Counts as Counts;
+uses Compiler.Backend.X64.Machine.Objects as Objects;
+uses Compiler.Backend.X64.Raw as Raw;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Backend.X64.Tasks as Tasks;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+const PlaceSlot: uint64 := 1;
+const PlaceKey: uint64 := 2;
+const ResourceMode: uint64 := 2;
+
+procedure CheckRootSlot(F: Frame.Layout; SlotId: uint64);
+begin
+  Frame.SlotAddress(F, Encoding.Arg0, SlotId);
+  Encoding.CallImport(F.State, Imports.FpnCheckRoot);
+end procedure;
+
+function EmitGlobal(F: Frame.Layout; Step: Machine.Instruction): boolean;
+begin
+  const Loading: boolean := Step.Kind = Op.GlobalGet;
+  const Slot: uint64 := Code.Slot(F.State, Code.GlobalSlots, Step.Aux0);
+  if Slot = Code.Missing then
+    return false;
+  end if;
+
+  Globals.PrepareAccess(F.State, Step.Aux0, Slot, Step.Aux1 = cast 1 as uint64);
+
+  if Loading then
+    Globals.LoadSlot(F.State, Slot);
+    Frame.SaveValue(F, Step.Destination);
+  else
+    if Counts.CountedGlobal(F.State, Step.Aux0) then
+      Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+      Counts.Retain(F.State, F.Atomic);
+      Globals.LoadSlot(F.State, Slot);
+      Counts.Drop(F);
+    end if;
+
+    Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+    Globals.StoreSlot(F.State, Slot);
+  end if;
+
+  return true;
+end function;
+
+function EmitRawMemory(F: Frame.Layout; Step: Machine.Instruction): boolean;
+begin
+  const Prog: Program.Module := Code.Program();
+  const DefaultRt: boolean := Routines.RuntimeDefault(Prog, F.MetadataRoutine);
+  case Step.Kind of
+    when Op.LoadU8:
+      Frame.LoadValue(F, Encoding.Rcx, Step.Inputs[0]);
+      Frame.LoadValue(F, Encoding.Rdx, Step.Inputs[1]);
+      Code.EmitBytes(F.State, [$48, $0f, $b6, $04, $11]);
+      Frame.SaveValue(F, Step.Destination);
+    when Op.LoadU64, Op.LoadAddress:
+      Frame.LoadValue(F, Encoding.Rcx, Step.Inputs[0]);
+      Frame.LoadValue(F, Encoding.Rdx, Step.Inputs[1]);
+      Code.EmitBytes(F.State, [$48, $8b, $04, $11]);
+      Frame.SaveValue(F, Step.Destination);
+    when Op.StoreU8, Op.StoreU64, Op.StoreAddress:
+      Frame.LoadValue(F, Encoding.Rcx, Step.Inputs[0]);
+      Frame.LoadValue(F, Encoding.Rdx, Step.Inputs[1]);
+      Frame.LoadValue(F, Encoding.Rax, Step.Inputs[2]);
+      if Step.Kind = Op.StoreU8 then
+        Code.EmitBytes(F.State, [$88, $04, $11]);
+      else
+        Code.EmitBytes(F.State, [$48, $89, $04, $11]);
+      end if;
+    when Op.CopyMemory:
+      if DefaultRt then
+        const Binding: uint64 := Raw.PlatformBindingFor(F.State, Op.CopyMemory, cast 0 as uint64);
+        Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+        Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+        Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[2]);
+        Code.EmitBytes(F.State, [$ff, $15]);
+        Code.Relative(F.State, Code.TargetPlatformSymbol, Binding);
+      else
+#if target.os = 'windows'
+        Code.EmitBytes(F.State, [$57, $56]);
+#endif
+        Frame.LoadValue(F, Encoding.Rdi, Step.Inputs[0]);
+        Frame.LoadValue(F, Encoding.Rsi, Step.Inputs[1]);
+        Frame.LoadValue(F, Encoding.Rcx, Step.Inputs[2]);
+        Code.EmitBytes(F.State, [$f3, $a4]);
+#if target.os = 'windows'
+        Code.EmitBytes(F.State, [$5e, $5f]);
+#endif
+      end if;
+    when Op.ZeroMemory:
+#if target.os = 'windows'
+      Code.Emit(F.State, cast $57 as uint64);
+#endif
+      Frame.LoadValue(F, Encoding.Rdi, Step.Inputs[0]);
+      Frame.LoadValue(F, Encoding.Rcx, Step.Inputs[1]);
+      Code.EmitBytes(F.State, [$31, $c0, $f3, $aa]);
+#if target.os = 'windows'
+      Code.Emit(F.State, cast $5f as uint64);
+#endif
+    when Op.Alloc:
+      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+      Code.Emit(F.State, cast $e8 as uint64);
+      Code.Relative(
+        F.State, Code.TargetImport, if DefaultRt then
+          Imports.FpnRawAllocateDefault
+        else
+          Imports.FpnRawAllocate
+        end if
+      );
+      Frame.SaveValue(F, Step.Destination);
+    when Op.Free:
+      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+      Code.Emit(F.State, cast $e8 as uint64);
+      Code.Relative(
+        F.State, Code.TargetImport, if DefaultRt then
+          Imports.FpnRawFreeDefault
+        else
+          Imports.FpnRawFree
+        end if
+      );
+    when Op.StaticText:
+      Code.EmitBytes(F.State, [$48, $8d, $05]);
+      Code.Relative(F.State, Code.TargetString, Step.Aux0);
+      Frame.SaveValue(F, Step.Destination);
+    when Op.RuntimeCallback, Op.CCallback:
+      Encoding.Address(
+        F.State,
+        Encoding.Rax,
+        Code.TargetCallback,
+        Stubs.SelectedRoutine(F.State, Step.Aux0)
+      );
+      Frame.SaveValue(F, Step.Destination);
+    when Op.RuntimeStack:
+      Encoding.FrameOp(
+        F.State,
+        cast $8d as uint64,
+        Encoding.Rax,
+        F.WindowBase - cast Step.Aux0 as int64
+      );
+      Frame.SaveValue(F, Step.Destination);
+    when Op.InvokeNative:
+      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[1]);
+      Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[2]);
+      Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+      Code.EmitBytes(F.State, [$ff, $d0]);
+      Frame.SaveValue(F, Step.Destination);
+    when Op.RuntimeService:
+      if not DefaultRt then
+        return false;
+      end if;
+      const Service: uint64 := Imports.Service(Step.Aux0);
+      if Service = Imports.FpnRuntimeService then
+        Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+        Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+        Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[2]);
+        Frame.LoadValue(F, Encoding.Arg3, Step.Inputs[3]);
+      else
+        Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[1]);
+        Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[2]);
+        Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[3]);
+      end if;
+
+      Encoding.CallImport(F.State, Service);
+      Frame.SaveValue(F, Step.Destination);
+    when Op.RuntimeImage:
+      if not DefaultRt then
+        return false;
+      end if;
+      const Kind: uint64 := Step.Aux0;
+      const Size: uint64 := Step.Aux1;
+      if Kind = cast 0 as uint64 then
+        const Offset: uint64 := Code.Get(F.State, Code.RuntimeBytes);
+        if (Size = cast 0 as uint64) or (Size > cast 16777216 as uint64 - Offset) then
+          return false;
+        end if;
+
+        Code.Put(
+          F.State,
+          Code.RuntimeBytes,
+          (Offset + Size + cast 7 as uint64) and not cast 7 as uint64
+        );
+        Encoding.Address(F.State, Encoding.Rax, Code.TargetRuntimeData, Offset);
+      elsif Kind = cast 1 as uint64 then
+        Encoding.Address(
+          F.State,
+          Encoding.Rax,
+          Code.TargetData,
+          Code.Get(F.State, Code.OverrideFlags)
+        );
+      elsif Kind = cast 2 as uint64 then
+#if target.os = 'windows'
+        Encoding.Zero(F.State, Encoding.Rax);
+#else
+        const Binding: uint64 := Raw.PlatformBindingFor(F.State, Op.RuntimeImage, Kind);
+        Code.EmitBytes(F.State, [$48, $8b, $05]);
+        Code.Relative(F.State, Code.TargetPlatformSymbol, Binding);
+        Code.EmitBytes(F.State, [$48, $8b, $00]);
+#endif
+      elsif Kind = cast 3 as uint64 then
+#if target.os = 'windows'
+        Code.EmitBytes(F.State, [$65, $48, $8b, $04, $25, $20, 0, 0, 0]);
+#else
+        return false;
+#endif
+      elsif Kind = cast 4 as uint64 then
+        Encoding.Address(F.State, Encoding.Rax, Code.TargetExecutionCells, cast 0 as uint64);
+      elsif Kind = cast 5 as uint64 then
+        Code.EmitBytes(F.State, [$48, $89, $e8]);
+      else
+        return false;
+      end if;
+
+      Frame.SaveValue(F, Step.Destination);
+    else
+      return false;
+  end case;
+
+  return true;
+end function;
+
+function TaskWorkers(State: Mem.Address; Debugging: boolean): uint64;
+begin
+  if Debugging or (Code.Get(State, Code.ApplicationEntries) <> cast 0 as uint64) then
+    return cast 0 as uint64;
+  end if;
+
+  if Code.Get(State, Code.ApplicationForeignCalls) = cast 0 as uint64 then
+    return Layout.TaskCpuFlag;
+  end if;
+
+  return if Code.Get(State, Code.IndependentScopes) <> cast 0 as uint64 then
+    Layout.TaskIndependentCpuFlag
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+// Emit slot, place, borrow, owner, global, task, and raw memory operations from selected machine operations.
+public function Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
+begin
+  const Prog: Program.Module := Code.Program();
+  case Step.Kind of
+    when Op.SlotLoad:
+      if Step.Aux1 <> cast 0 as uint64 then
+        CheckRootSlot(F, Step.Aux0);
+      end if;
+
+      Frame.LoadSlot(F, Encoding.Rax, Step.Aux0);
+      Frame.SaveValue(F, Step.Destination);
+    when Op.SlotStore:
+      if Step.Aux1 <> cast 0 as uint64 then
+        CheckRootSlot(F, Step.Aux0);
+      end if;
+
+      Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+      Frame.SaveSlot(F, Step.Aux0);
+    when Op.SlotClear:
+      if Step.Aux1 <> cast 0 as uint64 then
+        CheckRootSlot(F, Step.Aux0);
+      end if;
+
+      Encoding.Zero(F.State, Encoding.Rax);
+      Frame.SaveSlot(F, Step.Aux0);
+    when Op.LocalPlace:
+      Frame.SlotAddress(F, Encoding.Arg0, Step.Aux0);
+      Objects.Place(F, Step, 0, false);
+    when Op.GlobalPlace:
+      if not Globals.Address(F.State, Step.Aux0) then
+        return false;
+      end if;
+
+      Objects.Place(F, Step, 0, false);
+    when Op.FieldPlace, Op.IndexPlace:
+      const Field: boolean := Step.Kind = Op.FieldPlace;
+      const Base: uint64 := Graph.RegisterTypes[Step.Inputs[0]];
+      const Dictionary: boolean := not Field and (Types.Kind(Prog, Base) = Types.KindDictionary);
+      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+      if Field then
+        Encoding.Immediate(F.State, Encoding.Arg1, Step.Aux0);
+      else
+        if Dictionary
+          and (Comparisons.Classify(F.State, Types.Desc(Prog, Base).First) =
+          Comparisons.Invalid)
+        then
+          return false;
+        end if;
+
+        Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+      end if;
+
+      Objects.Place(
+        F, Step, if Dictionary then
+          PlaceKey
+        else
+          PlaceSlot
+        end if, Dictionary and Types.Managed(Prog, Graph.RegisterTypes[Step.Inputs[1]])
+      );
+    when Op.Borrow:
+      if Step.Aux0 = ResourceMode then
+        Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+      else
+        Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+        if (F.Objects.Length() <> 0) and (F.Objects[Step.Destination] >= 0) then
+          Encoding.FrameOp(
+            F.State,
+            cast $8d as uint64,
+            Encoding.Arg1,
+            Frame.FrameOffset(F, F.Objects[Step.Destination])
+          );
+        else
+          Encoding.Zero(F.State, Encoding.Arg1);
+        end if;
+
+        Encoding.CallImport(F.State, Imports.FpnBorrowBegin);
+      end if;
+
+      Frame.SaveValue(F, Step.Destination);
+    when Op.LoadBorrow:
+      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+      Encoding.CallImport(F.State, Imports.FpnBorrowLoad);
+      Frame.SaveValue(F, Step.Destination);
+    when Op.EndBorrow:
+      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+      Encoding.CallImport(F.State, Imports.FpnBorrowEnd);
+      Encoding.Zero(F.State, Encoding.Rax);
+      Frame.SaveValue(F, Step.Inputs[0]);
+    when Op.MoveOwned:
+      if Graph.Slots[cast Step.Aux1 as int64].Addressed then
+        CheckRootSlot(F, Step.Aux1);
+      end if;
+
+      if Graph.Slots[cast Step.Aux0 as int64].Addressed then
+        CheckRootSlot(F, Step.Aux0);
+      end if;
+
+      Frame.LoadSlot(F, Encoding.Rax, Step.Aux1);
+      Frame.SaveSlot(F, Step.Aux0);
+      Encoding.Zero(F.State, Encoding.Rax);
+      Frame.SaveSlot(F, Step.Aux1);
+    when Op.CleanupPush, Op.DropOwner:
+      if Graph.Slots[cast Step.Aux0 as int64].Addressed then
+        CheckRootSlot(F, Step.Aux0);
+      end if;
+
+      Frame.SlotAddress(F, Encoding.Arg0, Step.Aux0);
+      Encoding.CallImport(
+        F.State, if Step.Kind = Op.CleanupPush then
+          Imports.FpnPush
+        else
+          Imports.FpnDrop
+        end if
+      );
+    when Op.CleanupPop:
+      Encoding.Immediate(F.State, Encoding.Arg0, Step.Aux0);
+      Encoding.CallImport(F.State, Imports.FpnPop);
+    when Op.AppendOwned:
+      if Graph.Slots[cast Step.Aux0 as int64].Addressed then
+        CheckRootSlot(F, Step.Aux0);
+      end if;
+
+      if Graph.Slots[cast Step.Aux1 as int64].Addressed then
+        CheckRootSlot(F, Step.Aux1);
+      end if;
+
+      Frame.SlotAddress(F, Encoding.Arg0, Step.Aux0);
+      Frame.SlotAddress(F, Encoding.Arg1, Step.Aux1);
+      Encoding.CallImport(F.State, Imports.FpnAppendOwned);
+      Frame.SaveValue(F, Step.Destination);
+    when Op.GlobalGet, Op.GlobalSet:
+      return EmitGlobal(F, Step);
+    when Op.TaskCall:
+      if Step.Aux0 > cast 13 as uint64 then
+        return false;
+      end if;
+      const Mode: uint64 := if Step.Aux0 = cast 0 as uint64 then
+        TaskWorkers(F.State, Graph.Debugging)
+      elsif (Step.Aux0 = cast 13 as uint64)
+        and (Code.Get(F.State, Code.ApplicationEntries) <> cast 0 as uint64)
+      then
+        cast 14 as uint64
+      else
+        Step.Aux0
+      end if;
+      Encoding.Immediate(F.State, Encoding.Arg0, Mode);
+      Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[0]);
+      Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[1]);
+      Encoding.CallImport(F.State, Imports.FpnTaskCall);
+      Frame.SaveValue(F, Step.Destination);
+    when Op.RunGraph:
+      if Step.Aux2 > cast 100 as uint64 then
+        return false;
+      end if;
+
+      const Offset: uint64 := Code.Slot(F.State, Code.GraphOffsets, Step.Aux0);
+      if Offset = Code.Missing then
+        return false;
+      end if;
+      const GraphEntry: Program.Graph := Prog.Graphs[cast Step.Aux0 as int64];
+      const Captures: uint64 := cast GraphEntry.CaptureTypes.Length() as uint64;
+      const Nodes: uint64 := cast GraphEntry.Nodes.Length() as uint64;
+      var I: uint64 := cast 0 as uint64;
+      while I < Captures do
+        if Graph.Slots[cast (Step.Aux1 + I) as int64].Addressed then
+          CheckRootSlot(F, Step.Aux1 + I);
+        end if;
+
+        I := I + cast 1 as uint64;
+      end while;
+
+      I := cast 0 as uint64;
+      while I < Nodes do
+        if Graph.Slots[cast (Step.Bits + I) as int64].Addressed then
+          CheckRootSlot(F, Step.Bits + I);
+        end if;
+
+        I := I + cast 1 as uint64;
+      end while;
+
+      Encoding.Address(F.State, Encoding.Arg0, Code.TargetData, Offset);
+      if Captures = cast 0 as uint64 then
+        Encoding.FrameOp(F.State, cast $8d as uint64, Encoding.Arg1, F.Base);
+      else
+        Frame.SlotAddress(F, Encoding.Arg1, Step.Aux1);
+      end if;
+
+      if Nodes = cast 0 as uint64 then
+        Encoding.FrameOp(F.State, cast $8d as uint64, Encoding.Arg2, F.Base);
+      else
+        Frame.SlotAddress(F, Encoding.Arg2, Step.Bits);
+      end if;
+
+      const WorkerFlag: uint64 := if Tasks.CpuSafe(Prog, Step.Aux0) then
+        TaskWorkers(F.State, Graph.Debugging)
+      else
+        cast 0 as uint64
+      end if;
+      Encoding.Immediate(F.State, Encoding.Arg3, Step.Aux2 or WorkerFlag);
+      Encoding.CallImport(F.State, Imports.FpnRunGraph);
+    when Op.RunBatch, Op.GenerateParallel:
+      const Outcome: uint64 := Graph.RegisterTypes[Step.Destination];
+      const Values: uint64 := if Step.Kind = Op.GenerateParallel then
+        Outcome
+      else
+        Types.Desc(Prog, Outcome).First
+      end if;
+      const Element: uint64 := Types.Storage(Prog, Types.Desc(Prog, Values).First);
+      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+      Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+      var Mode: uint64 := if Types.Managed(Prog, Element) then
+        cast 1 as uint64
+      else
+        cast 0 as uint64
+      end if;
+      if Step.Kind = Op.GenerateParallel then
+        Mode := Mode or Layout.TaskGenerateFlag;
+      end if;
+
+      if Element <= Op.TypeChar then
+        Mode := Mode or (Element shl cast 16 as uint64);
+      end if;
+
+      Mode := Mode or TaskWorkers(F.State, Graph.Debugging);
+      Encoding.Immediate(F.State, Encoding.Arg2, Mode);
+      Encoding.CallImport(F.State, Imports.FpnRunBatch);
+      Frame.SaveValue(F, Step.Destination);
+    when Op.CLoad, Op.CStore, Op.COffset, Op.CAllocate, Op.CFree, Op.CLastError, Op.CTextRead, Op.CTextSlice, Op.CTextWrite, Op.CFloatBits, Op.CPin, Op.CRecall, Op.CUnpin, Op.CLibraryHandle:
+      return CMemory.Emit(F, Graph, Step);
+    else
+      return EmitRawMemory(F, Step);
+  end case;
+
+  return true;
+end function;
+
+end unit;
+

@@ -1,0 +1,339 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem-mutations)
+
+unit Native.Runtime.Host.Filesystem.Mutations.PosixEntries;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function RemoveEmpty(Name: Mem.Address): int32 external LibC name 'rmdir';
+
+@Rt.Routine
+function EffectiveUser(): uint32 external LibC name 'geteuid';
+
+@Rt.Routine
+function OpenStream(File: int32): Mem.Address external LibC name 'fdopendir';
+
+@Rt.Routine
+function StreamFile(Stream: Mem.Address): int32 external LibC name 'dirfd';
+
+@Rt.Routine
+function ReadStream(Stream: Mem.Address): Mem.Address external LibC name 'readdir';
+
+@Rt.Routine
+procedure RewindStream(Stream: Mem.Address) external LibC name 'rewinddir';
+
+@Rt.Routine
+function CloseStream(Stream: Mem.Address): int32 external LibC name 'closedir';
+
+@Rt.Routine
+procedure Rename(From: Mem.Address; Target: Mem.Address; Mode: uint64; Reply: Mem.Address);
+begin
+  const Cwd: int32 := cast -100 as int32; // AT_FDCWD.
+  if Mode = cast 1 as uint64 then
+    if Os.RenameAt(Cwd, From, Cwd, Target) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+
+    return;
+  end if;
+
+  if Os.RenameExclusive(Cwd, From, Cwd, Target) then
+    return;
+  end if;
+  const Code: uint64 := Faults.Last();
+  if Mode = cast 0 as uint64 and Os.UnsupportedRename(Code) then
+    // Both names survive if unlink fails after the link publishes the destination.
+    if Os.LinkAt(
+      Cwd,
+      From,
+      Cwd,
+      Target,
+      cast 0 as int32
+    ) <> cast 0 as int32 or Os.Unlink(From) <> cast 0 as int32
+    then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+  else
+    Faults.Native(Reply, Code);
+  end if;
+end procedure;
+
+@Rt.Routine
+function CheckEntry(
+  Name: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address;
+  Directory: boolean
+): boolean;
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if LinuxStat.Link(Name, Info) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  elsif not LinuxStat.Matches(Info, Expected) then
+    Faults.Local(Reply, cast 0 as uint64);
+  elsif (LinuxStat.Kind(Info) = cast 16384 as uint64) <> Directory then
+    Faults.Local(Reply, cast 7 as uint64);
+  end if;
+
+  return not Faults.Failed(Reply);
+end function;
+
+// Move Source to Destination. Mode selects a file, file replacement, or a directory.
+// Expected optionally pins the source identity. Report failures in Reply.
+@Rt.Routine
+public procedure Move(
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address;
+  Mode: uint64
+);
+begin
+  const From: Mem.Address := Paths.Copy(Source, Reply);
+  if From = Mem.NullAddress then
+    return;
+  end if;
+  const Target: Mem.Address := Paths.Copy(Destination, Reply);
+  if Target <> Mem.NullAddress then
+    discard Paths.Trim(From, Mem.LoadU64(Source, Layout.HostSpanLength));
+    if CheckEntry(From, Expected, Reply, Mode = cast 2 as uint64) then
+      Rename(From, Target, Mode, Reply);
+    end if;
+
+    Mem.Free(Target);
+  end if;
+
+  Mem.Free(From);
+end procedure;
+
+// Unlink the final file or link at Path. Expected optionally pins its identity.
+// Report failures in Reply.
+@Rt.Routine
+public procedure DeleteFile(Path: Mem.Address; Expected: Mem.Address; Reply: Mem.Address);
+begin
+  const Name: Mem.Address := Paths.Copy(Path, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+
+  discard Paths.Trim(Name, Mem.LoadU64(Path, Layout.HostSpanLength));
+  if CheckEntry(Name, Expected, Reply, false) and Os.Unlink(Name) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Mem.Free(Name);
+end procedure;
+
+@Rt.Routine
+function DotEntry(Name: Mem.Address): boolean;
+begin
+  if Mem.LoadU8(Name, cast 0 as uint64) <> cast 46 as uint8 then
+    return false;
+  end if;
+  const Next: uint8 := Mem.LoadU8(Name, cast 1 as uint64);
+  return Next = cast 0 as uint8 or (Next = cast 46 as uint8 and Mem.LoadU8(
+    Name,
+    cast 2 as uint64
+  ) = cast 0 as uint8);
+end function;
+
+@Rt.Routine
+procedure VerifyOpened(File: int32; Info: Mem.Address; Reply: Mem.Address);
+begin
+  const Volume: uint64 := LinuxStat.Device(Info);
+  const Identity: uint64 := LinuxStat.Inode(Info);
+  if LinuxStat.File(File, Info) <> cast 0 as int32 or LinuxStat.Device(Info) <> Volume
+    or LinuxStat.Inode(Info) <> Identity
+  then
+    Faults.Local(Reply, cast 0 as uint64);
+    return;
+  end if;
+  const Mode: uint64 := LinuxStat.Mode(Info);
+  if (Mode and cast 128 as uint64) = cast 0 as uint64 and LinuxStat.User(
+    Info
+  ) = cast EffectiveUser() as uint64
+    and Os.Chmod(
+    File,
+    cast ((Mode and cast 4095 as uint64) or cast 128 as uint64) as uint32
+  ) <> cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure DeleteTree(
+  Parent: int32;
+  Name: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Depth: uint64;
+  Owned: boolean
+);
+begin
+  if Depth >= cast 256 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  if Workers.Requested(Cancel) then
+    Faults.Local(Reply, cast 4 as uint64);
+    return;
+  end if;
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const NoFollow: int32 := cast 256 as int32; // AT_SYMLINK_NOFOLLOW.
+  if LinuxStat.At(Parent, Name, Info, NoFollow) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+
+  if not LinuxStat.Matches(Info, Expected) then
+    Faults.Local(Reply, cast 0 as uint64);
+    return;
+  end if;
+  const TypeBits: uint64 := LinuxStat.Kind(Info);
+  if TypeBits <> cast 16384 as uint64 then
+    if Depth = cast 0 as uint64 and TypeBits <> cast 40960 as uint64 then
+      Faults.Local(Reply, cast 7 as uint64);
+    elsif Os.UnlinkAt(Parent, Name, cast 0 as int32) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+
+    return;
+  end if;
+
+  // Open the directory without following a final link. Descendants use its descriptor.
+  const File: int32 := Os.OpenAt(Parent, Name, cast 720896 as int32, cast 0 as uint32);
+  if File < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+
+  if Owned then
+    VerifyOpened(File, Info, Reply);
+  end if;
+
+  if Faults.Failed(Reply) then
+    discard Os.Close(File);
+    return;
+  end if;
+  const Stream: Mem.Address := OpenStream(File);
+  if Stream = Mem.NullAddress then
+    Faults.Native(Reply, Faults.Last());
+    discard Os.Close(File);
+    return;
+  end if;
+  const ChildParent: int32 := StreamFile(Stream);
+  if ChildParent < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  while not Faults.Failed(Reply) do
+    var Removed: boolean := false;
+    while not Faults.Failed(Reply) do
+      Faults.Clear();
+      const Entry: Mem.Address := ReadStream(Stream);
+      if Entry = Mem.NullAddress then
+        const Code: uint64 := Faults.Last();
+        if Code <> cast 0 as uint64 then
+          Faults.Native(Reply, Code);
+        end if;
+
+        break;
+      end if;
+      const Leaf: Mem.Address := Addressing.At(Entry, cast 19 as uint64);
+      if not DotEntry(Leaf) then
+        DeleteTree(
+          ChildParent,
+          Leaf,
+          Mem.NullAddress,
+          Reply,
+          Cancel,
+          Depth + cast 1 as uint64,
+          Owned
+        );
+        Removed := true;
+      end if;
+    end while;
+
+    if not Removed then
+      break;
+    end if;
+
+    RewindStream(Stream);
+  end while;
+
+  if CloseStream(Stream) <> cast 0 as int32 and not Faults.Failed(Reply) then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  if Faults.Failed(Reply) then
+    return;
+  end if;
+
+  if Expected <> Mem.NullAddress and (LinuxStat.At(Parent, Name, Info, NoFollow) <> cast 0 as int32
+    or not LinuxStat.Matches(Info, Expected))
+  then
+    Faults.Local(Reply, cast 0 as uint64);
+  elsif Os.UnlinkAt(Parent, Name, cast 512 as int32) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if; // AT_REMOVEDIR.
+end procedure;
+
+// Remove the directory at Path. Recursive permits descendants and never follows final links.
+// Expected identifies an owned tree. Check Cancel before descending. Report failures in Reply.
+@Rt.Routine
+public procedure DeleteDirectory(
+  Path: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Recursive: boolean
+);
+begin
+  const Name: Mem.Address := Paths.Copy(Path, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+
+  discard Paths.Trim(Name, Mem.LoadU64(Path, Layout.HostSpanLength));
+  const Leaf: Mem.Address := Addressing.At(Name, Os.Leaf(Name));
+  if Mem.LoadU8(Leaf, cast 0 as uint64) = cast 0 as uint8 or DotEntry(Leaf) then
+    Faults.Local(Reply, cast 9 as uint64);
+  elsif Recursive then
+    DeleteTree(
+      cast -100 as int32,
+      Name,
+      Expected,
+      Reply,
+      Cancel,
+      cast 0 as uint64,
+      Expected <> Mem.NullAddress
+    );
+  elsif RemoveEmpty(Name) <> cast 0 as int32 then
+    const Code: uint64 := Faults.Last();
+    if Code = cast 17 as uint64 then
+      Faults.Local(Reply, cast 6 as uint64);
+    else
+      Faults.Native(Reply, Code);
+    end if;
+  end if;
+
+  Mem.Free(Name);
+end procedure;
+
+end unit;
+

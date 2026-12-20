@@ -1,0 +1,128 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/api-lookup.md#search-the-sdk)
+
+unit Compiler.Cli.Docs.Search;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Docs.Catalog as Catalog;
+uses Compiler.Cli.Docs.Sections as Sections;
+uses Compiler.Source.Diagnostics.Suggestions as Suggestions;
+
+// One result from the combined guide and declaration search.
+public type Match = enum
+  // A public SDK item, including type members.
+  Api(Item: Catalog.Entry);
+  // A matching heading or line in an installed guide.
+  Guide(Item: Sections.Match);
+end enum;
+
+type Hit = record
+  public Value: Match;
+  public Rank: int64;
+  public Key: string;
+end record;
+
+function ApiHit(Item: Catalog.Entry; Rank: int64): Hit;
+begin
+  return Hit(Value := Match.Api(Item), Rank := Rank, Key := Item.QualifiedName);
+end function;
+
+function NameRank(Name: string; Qualified: string; Query: string): int64;
+begin
+  if (Name = Query) or (Qualified = Query) then
+    return 0;
+  elsif Strings.StartsWith(Name, Query) or Strings.StartsWith(Qualified, Query) then
+    return 1;
+  elsif (Query in Name) or (Query in Qualified) then
+    return 2;
+  end if;
+
+  return -1;
+end function;
+
+// Rank public Declarations and guide Passages for Query. Preserve the original spelling.
+public function Find(
+  Query: string;
+  Declarations: array of Catalog.Entry;
+  Passages: array of Sections.Match
+): array of Match;
+requires Query <> '';
+begin
+  const Needle: string := Strings.LowerAscii(Query);
+  const QualifiedQuery: boolean := '.' in Needle;
+  var Nearby: List.Buffer of string := List.Empty();
+  var Hits: List.Buffer of Hit := List.Empty();
+  var Other: List.Buffer of Catalog.Entry := List.Empty();
+  for Item: Catalog.Entry in Declarations do
+    const Name: string := Strings.LowerAscii(Item.Name);
+    const Qualified: string := Strings.LowerAscii(Item.QualifiedName);
+    const Rank: int64 := NameRank(Name, Qualified, Needle);
+    if Rank >= 0 then
+      List.Append(var Hits, ApiHit(Item, Rank));
+    else
+      List.Append(
+        var Nearby, if QualifiedQuery then
+          Qualified
+        else
+          Name
+        end if
+      );
+      List.Append(var Other, Item);
+    end if;
+  end for;
+
+  for Passage: Sections.Match in Passages do
+    List.Append(
+      var Hits, Hit(
+        Value := Match.Guide(Passage),
+        Rank := if Passage.Excerpt = '' then
+          1
+        else
+          4
+        end if,
+        Key := Passage.Topic + '.' + Passage.Heading
+      )
+    );
+  end for;
+
+  const Similar: array of string := Suggestions.Closest(Needle, List.Finish(Nearby));
+  for Item: Catalog.Entry in List.Finish(Other) do
+    const Name: string := if QualifiedQuery then
+      Item.QualifiedName
+    else
+      Item.Name
+    end if;
+    if Strings.LowerAscii(Name) in Similar then
+      List.Append(var Hits, ApiHit(Item, 3));
+    elsif Needle in Strings.LowerAscii(
+      if Item.Kind = 'type' then
+        Catalog.FirstLine(Item.Signature)
+      else
+        Item.Signature
+      end if
+    )
+    then
+      List.Append(var Hits, ApiHit(Item, 4));
+    elsif Needle in Strings.LowerAscii(Item.Comment) then
+      List.Append(var Hits, ApiHit(Item, 5));
+    end if;
+  end for;
+
+  const Ordered: array of Hit := Arrays.SortBy(
+    List.Finish(Hits),
+    function(Left: Hit; Right: Hit): boolean begin
+      return (Left.Rank < Right.Rank) or ((Left.Rank = Right.Rank)
+        and (Left.Key < Right.Key));
+    end function
+  );
+  return Arrays.Map(
+    Ordered, function(Item: Hit): Match begin
+      return Item.Value;
+    end function
+  );
+end function;
+
+end unit;
+

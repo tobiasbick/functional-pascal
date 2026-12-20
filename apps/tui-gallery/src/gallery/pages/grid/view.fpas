@@ -1,0 +1,56 @@
+// [Documentation](../../../../README.md#gallery-navigation)
+
+unit Gallery.Pages.Grid.View;
+
+uses Std.Console as Console;
+uses Std.Math.Integer as Int;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+
+type View = Views.View of G.Msg;
+
+function Grid(Width: int64; Plain: Tui.Style): View;
+begin
+  const TileWidth: int64 := 24;
+  const Gap: int64 := 2;
+  const Titles: array of string := ['Navigation', 'Content', 'Inspector'];
+  const Count: int64 := Int.Clamp((Width + Gap) div (TileWidth + Gap), 1, Titles.Length());
+  var Lines: array of View := [View.Text('Responsive grid', Plain)];
+  for Row: int64 := 0 to (Titles.Length() - 1) div Count do
+    const First: int64 := Row * Count;
+    var Tiles: array of View := [];
+    for Index: int64 := First to Int.Min(First + Count, Titles.Length()) - 1 do
+      Tiles := Tiles + [
+        View.Box(
+          View.Text(Titles[Index], Plain),
+          Views.BoxOptions(Columns := Some(TileWidth), Padding := Views.Insets(Left := 1))
+        )
+      ];
+    end for;
+
+    Lines := Lines + [View.Row(Tiles, Views.Flow(Gap := Gap))];
+  end for;
+
+  return View.Column(Lines, Views.Flow());
+end function;
+
+// Draw the grid fixture at Size.
+public function GridScreen(Size: Console.Dimensions): View;
+begin
+  const Plain: Tui.Style := Tui.Style();
+  const Hint: string := 'Press q to quit.';
+  const Space: View := View.Box(View.Text('', Plain), Views.BoxOptions(Grow := 1));
+  const Footer: View := View.Box(
+    View.Text(Hint, Plain),
+    Views.BoxOptions(Padding := Views.Insets(Left := Int.Max(0, Size.Columns - Hint.Length())))
+  );
+  return View.Column(
+    [Grid(Size.Columns, Plain), Space, Footer],
+    Views.Flow()
+  );
+end function;
+
+end unit;
+

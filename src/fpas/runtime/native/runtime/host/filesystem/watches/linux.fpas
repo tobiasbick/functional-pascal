@@ -1,0 +1,421 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-directory-watches)
+
+unit Native.Runtime.Host.Filesystem.Watches.Linux;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Handles.CursorPlatform as Cursor;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Filesystem.Watches.Events as Events;
+uses Native.Runtime.Host.Filesystem.Watches.LinuxLabels as WatchLabels;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function NewQueue(Flags: int32): int32 external LibC name 'inotify_init1';
+
+@Rt.Routine
+function AddWatch(
+  Queue: int32;
+  Name: Mem.Address;
+  Mask: uint32
+): int32 external LibC name 'inotify_add_watch';
+
+@Rt.Routine
+function Poll(
+  File: Mem.Address;
+  Count: uint64;
+  Milliseconds: int32
+): int32 external LibC name 'poll';
+
+@Rt.Routine
+function Read(File: int32; Buffer: Mem.Address; Count: uint64): int64 external LibC name 'read';
+
+@Rt.Routine
+function Queue(State: Mem.Address): int32;
+begin
+  return cast (Mem.AddressBits(
+    Mem.LoadAddress(State, cast 0 as uint64)
+  ) - cast 1 as uint64) as int32;
+end function;
+
+@Rt.Routine
+function Join(Parent: Mem.Address; Leaf: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Prefix: uint64 := Text.TextLength(Parent);
+  const Count: uint64 := Text.TextLength(Leaf);
+  if Prefix >= cast 18446744073709551614 as uint64 or Count >= cast 18446744073709551614 as uint64 -
+    Prefix
+  then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Separator: boolean := Prefix <> cast 0 as uint64 and Mem.LoadU8(
+    Parent,
+    Prefix - cast 1 as uint64
+  ) <> cast 47 as uint8;
+  const Start: uint64 := if Separator then
+    Prefix + cast 1 as uint64
+  else
+    Prefix
+  end if;
+  const Name: Mem.Address := Mem.Allocate(Start + Count + cast 1 as uint64);
+  if Name = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Name;
+  end if;
+
+  if Prefix <> cast 0 as uint64 then
+    Mem.Copy(Name, Parent, Prefix);
+  end if;
+
+  if Separator then
+    Mem.StoreU8(Name, Prefix, cast 47 as uint8);
+  end if;
+
+  Mem.Copy(Addressing.At(Name, Start), Leaf, Count + cast 1 as uint64);
+  return Name;
+end function;
+
+@Rt.Routine
+procedure Register(
+  State: Mem.Address;
+  Name: Mem.Address;
+  Relative: Mem.Address;
+  Reply: Mem.Address;
+  Depth: uint64
+);
+begin
+  if Mem.LoadU64(State, cast 32 as uint64) = cast 4096 as uint64 or Depth >= cast 256 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Identifier: int32 := AddWatch(Queue(State), Name, cast $03000fce as uint32);
+  if Identifier < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+
+  WatchLabels.Save(State, cast Identifier as uint64, Relative, Reply);
+  if Faults.Failed(Reply) or Mem.LoadU64(State, cast 16 as uint64) = cast 0 as uint64 then
+    return;
+  end if;
+
+  const Directory: Mem.Address := Cursor.Open(Name, Text.TextLength(Name), Mem.NullAddress, Reply);
+  if Directory = Mem.NullAddress then
+    return;
+  end if;
+
+  while not Faults.Failed(Reply) do
+    const Leaf: Mem.Address := Cursor.NextNative(Directory, Reply, Mem.NullAddress, false);
+    if Leaf = Mem.NullAddress then
+      break;
+    end if;
+
+    if Mem.LoadU64(Reply, Layout.HostReplyPayload) = cast 1 as uint64 then
+      const Child: Mem.Address := Join(Name, Leaf, Reply);
+      const LabelName: Mem.Address := if Faults.Failed(Reply) then
+        Mem.NullAddress
+      else
+        Join(Relative, Leaf, Reply)
+      end if;
+      if not Faults.Failed(Reply) then
+        Register(State, Child, LabelName, Reply, Depth + cast 1 as uint64);
+        if Faults.Failed(Reply) and (Mem.LoadU64(
+          Reply,
+          cast 0 as uint64
+        ) shr cast 32 as uint64) = cast 0 as uint64
+        then
+          Faults.Reset(Reply);
+        end if;
+      end if;
+
+      Mem.Free(Child);
+      Mem.Free(LabelName);
+    end if;
+
+    Mem.Free(Leaf);
+  end while;
+
+  Cursor.Close(Directory, Reply);
+end procedure;
+
+@Rt.Routine
+procedure ClearQueue(State: Mem.Address; Reply: Mem.Address);
+begin
+  if Mem.LoadAddress(
+    State,
+    cast 0 as uint64
+  ) <> Mem.NullAddress and Os.Close(Queue(State)) <> cast 0 as int32 and not Faults.Failed(Reply)
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+  const Labels: Mem.Address := Mem.LoadAddress(State, cast 48 as uint64);
+  var Count: uint64 := Mem.LoadU64(State, cast 32 as uint64);
+  while Count <> cast 0 as uint64 do
+    Count := Count - cast 1 as uint64;
+    Mem.Free(Mem.LoadAddress(Labels, Count * cast 16 as uint64 + cast 8 as uint64));
+  end while;
+
+  Mem.Free(Labels);
+end procedure;
+
+@Rt.Routine
+procedure Reset(State: Mem.Address; Reply: Mem.Address);
+begin
+  const Replacement: Mem.Address := Mem.Allocate(cast 64 as uint64);
+  if Replacement = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const File: int32 := NewQueue(cast 526336 as int32); // IN_CLOEXEC | IN_NONBLOCK.
+  if File < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    Mem.Free(Replacement);
+    return;
+  end if;
+
+  Mem.Zero(Replacement, cast 56 as uint64);
+  Mem.StoreAddress(Replacement, cast 0 as uint64, Os.FileAddress(File));
+  const Name: Mem.Address := Mem.LoadAddress(State, cast 8 as uint64);
+  Mem.StoreAddress(Replacement, cast 8 as uint64, Name);
+  Mem.StoreU64(Replacement, cast 16 as uint64, Mem.LoadU64(State, cast 16 as uint64));
+  const Empty: Mem.Address := Addressing.At(Replacement, cast 56 as uint64);
+  Mem.StoreU8(Empty, cast 0 as uint64, cast 0 as uint8);
+  Register(Replacement, Name, Empty, Reply, cast 0 as uint64);
+  if Faults.Failed(Reply) then
+    ClearQueue(Replacement, Reply);
+  else
+    ClearQueue(State, Reply);
+    Faults.Reset(Reply); // Replacement is ready even if the old queue failed to close.
+    Mem.Copy(State, Replacement, cast 56 as uint64);
+  end if;
+
+  Mem.Free(Replacement);
+end procedure;
+
+// Open an owned inotify watch for Path and optionally register descendants. Report failures in Reply.
+@Rt.Routine
+public function Open(Path: Mem.Address; Reply: Mem.Address; Recursive: boolean): Mem.Address;
+begin
+  const Name: Mem.Address := Paths.Copy(Path, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+
+  discard Paths.Trim(Name, Mem.LoadU64(Path, Layout.HostSpanLength));
+  const State: Mem.Address := Mem.Allocate(cast 56 as uint64);
+  if State = Mem.NullAddress then
+    Mem.Free(Name);
+    Faults.Local(Reply, cast 2 as uint64);
+    return State;
+  end if;
+
+  Mem.Zero(State, cast 56 as uint64);
+  Mem.StoreAddress(State, cast 8 as uint64, Name);
+  if Recursive then
+    Mem.StoreU64(State, cast 16 as uint64, cast 1 as uint64);
+  end if;
+
+  Reset(State, Reply);
+  if not Faults.Failed(Reply) then
+    return State;
+  end if;
+
+  Mem.Free(State);
+  Mem.Free(Name);
+  return Mem.NullAddress;
+end function;
+
+// Check if State can wait for another event.
+@Rt.Routine
+public procedure Prepare(State: Mem.Address; Reply: Mem.Address);
+begin
+  if Mem.LoadU64(State, cast 24 as uint64) <> cast 0 as uint64 then
+    Faults.Local(Reply, cast 0 as uint64);
+  end if;
+end procedure;
+
+@Rt.Routine
+function Tag(Mask: uint64): uint8;
+begin
+  if (Mask and cast 64 as uint64) <> cast 0 as uint64 then
+    return cast 102 as uint8;
+  end if;
+
+  if (Mask and cast 128 as uint64) <> cast 0 as uint64 then
+    return cast 116 as uint8;
+  end if;
+
+  if (Mask and cast 256 as uint64) <> cast 0 as uint64 then
+    return cast 97 as uint8;
+  end if;
+
+  if (Mask and cast 512 as uint64) <> cast 0 as uint64 then
+    return cast 100 as uint8;
+  end if;
+
+  return cast 109 as uint8;
+end function;
+
+@Rt.Routine
+procedure Decode(
+  State: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Names: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const Recursive: boolean := Mem.LoadU64(State, cast 16 as uint64) <> cast 0 as uint64;
+  var Rebuild: boolean := false;
+  var Rescan: boolean := false;
+  var At: uint64 := cast 0 as uint64;
+  while At < Count and not Faults.Failed(Reply) do
+    if Count - At < cast 16 as uint64 then
+      Faults.Local(Reply, cast 4 as uint64);
+      return;
+    end if;
+    const Event: Mem.Address := Addressing.At(Data, At);
+    const Mask: uint64 := Objects.ReadU32(Event, cast 4 as uint64);
+    const Length: uint64 := Objects.ReadU32(Event, cast 12 as uint64);
+    At := At + cast 16 as uint64;
+    if Length > Count - At then
+      Faults.Local(Reply, cast 4 as uint64);
+      return;
+    end if;
+    const Leaf: Mem.Address := Addressing.At(Data, At);
+    At := At + Length;
+    const Relative: Mem.Address := WatchLabels.Find(
+      State,
+      Objects.ReadU32(Event, cast 0 as uint64)
+    );
+    if (Mask and cast $4000 as uint64) <> cast 0 as uint64 or Relative = Mem.NullAddress then
+      Rescan := true;
+      Rebuild := Rebuild or Recursive;
+    elsif (Mask and cast $8c00 as uint64) <> cast 0 as uint64 then
+      if Mem.LoadU8(Relative, cast 0 as uint64) = cast 0 as uint8 then
+        Mem.StoreU64(State, cast 24 as uint64, cast 1 as uint64);
+      end if;
+
+      Rescan := true;
+      Rebuild := Rebuild or Recursive;
+    elsif Length = cast 0 as uint64 or Mem.LoadU8(Leaf, cast 0 as uint64) = cast 0 as uint8
+      or not Text.HasNul(Leaf, Length)
+    then
+      Rescan := true;
+    else
+      const Path: Mem.Address := Join(Relative, Leaf, Reply);
+      if Path = Mem.NullAddress then
+        return;
+      end if;
+
+      if Utf8.Valid(Path, Text.TextLength(Path)) then
+        Events.Append(Names, Tag(Mask), Path, Reply);
+      else
+        Rescan := true;
+      end if;
+
+      Mem.Free(Path);
+      if Recursive and (Mask and cast $40000000 as uint64) <> cast 0 as uint64 and (Mask
+        and cast $3c0 as uint64) <> cast 0 as uint64
+      then
+        Rebuild := true;
+        Rescan := true;
+      end if;
+    end if;
+  end while;
+
+  if not Faults.Failed(Reply) and Rebuild and Mem.LoadU64(
+    State,
+    cast 24 as uint64
+  ) = cast 0 as uint64
+  then
+    Reset(State, Reply);
+    if Faults.Failed(Reply) and (Mem.LoadU64(
+      Reply,
+      cast 0 as uint64
+    ) shr cast 32 as uint64) = cast 0 as uint64
+    then
+      Mem.StoreU64(State, cast 24 as uint64, cast 1 as uint64);
+      Faults.Reset(Reply);
+    end if;
+  end if;
+
+  if not Faults.Failed(Reply) and Rescan then
+    Events.Append(Names, cast 114 as uint8, Mem.Text('.'), Reply);
+  end if;
+end procedure;
+
+// Poll State for at most Milliseconds. Append a batch to Names, or leave it empty on timeout.
+@Rt.Routine
+public procedure Step(
+  State: Mem.Address;
+  Milliseconds: uint32;
+  Names: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const File: int32 := Queue(State);
+  Mem.StoreU64(Scratch, cast 0 as uint64, cast File as uint64 or cast $100000000 as uint64); // pollfd and POLLIN.
+  const Ready: int32 := Poll(Scratch, cast 1 as uint64, cast Milliseconds as int32);
+  if Ready <= cast 0 as int32 then
+    if Ready < cast 0 as int32 then
+      const Code: uint64 := Faults.Last();
+      if Code <> cast 4 as uint64 then
+        Faults.Native(Reply, Code);
+      end if;
+    end if;
+
+    return;
+  end if;
+
+  if (Mem.LoadU64(
+    Scratch,
+    cast 0 as uint64
+  ) and cast $1000000000000 as uint64) = cast 0 as uint64
+  then
+    Faults.Local(Reply, cast 4 as uint64);
+    return;
+  end if;
+  const Data: Mem.Address := Mem.Allocate(cast 4096 as uint64);
+  if Data = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Count: int64 := Read(File, Data, cast 4096 as uint64);
+  if Count > 0 then
+    Decode(State, Data, cast Count as uint64, Names, Reply);
+  elsif Count = 0 then
+    Faults.Local(Reply, cast 4 as uint64);
+  else
+    const Code: uint64 := Faults.Last();
+    if Code <> cast 4 as uint64 and Code <> cast 11 as uint64 then
+      Faults.Native(Reply, Code);
+    end if;
+  end if;
+
+  Mem.Free(Data);
+end procedure;
+
+// Release the owned watch state and its queue. Report a close failure in Reply.
+@Rt.Routine
+public procedure Close(State: Mem.Address; Reply: Mem.Address);
+begin
+  ClearQueue(State, Reply);
+  Mem.Free(Mem.LoadAddress(State, cast 8 as uint64));
+  Mem.Free(State);
+end procedure;
+
+end unit;
+

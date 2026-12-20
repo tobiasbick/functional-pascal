@@ -1,0 +1,126 @@
+// [Documentation](../../../README.md#navigation-page)
+
+unit Pages.Navigation.View;
+
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Navigation.State as Local;
+
+type View = Gui.View of Local.Message;
+
+function Section(Title: string; Description: string): View;
+begin
+  var Items: array of View := [View.Heading(Title, 4)];
+  if Description <> '' then
+    Items := Items + [
+      View.StyledText(
+        Description,
+        Nav.TextStyle(Color := Layout.Color.Theme(Layout.ColorRole.TextSecondary))
+      )
+    ];
+  end if;
+
+  return View.Container(Layout.BoxOptions(Gap := 4.0, PadTop := 18.0), Items);
+end function;
+
+function Tabs(State: Local.State): View;
+begin
+  const Titles: array of string := ['Overview', 'Analytics', 'Reports', 'Settings'];
+  const Content: View := View.Container(
+    Layout.BoxOptions(Gap := 6.0, PadY := 4.0), [
+      View.Text(Titles[State.Tab]),
+      View.StyledText(
+        'Tabs switch between views of the same thing. Content changes in place.',
+        Nav.TextStyle(Color := Layout.Color.Theme(Layout.ColorRole.TextSecondary))
+      )
+    ]
+  );
+  const Pills: array of Nav.Segment := [
+    Nav.Segment(Caption := 'Account', Icon := Icons.User),
+    Nav.Segment(Caption := 'Password', Icon := Icons.Lock),
+    Nav.Segment(Caption := 'Billing', Icon := Icons.CreditCard)
+  ];
+  return View.CardSurface(
+    Layout.CardOptions(Gap := 16.0), [
+      View.Tabs(
+        'tabs', Titles, State.Tab, function(Value: int64): Local.Message begin
+          return Local.Message.ChooseTab(Value);
+        end function, Content
+      ),
+      View.PillTabs(
+        'tabs2', Pills, State.Pill, function(Value: int64): Local.Message begin
+          return Local.Message.ChoosePill(Value);
+        end function
+      )
+    ], None
+  );
+end function;
+
+function Pages(State: Local.State): View;
+begin
+  return View.CardSurface(
+    Layout.CardOptions(Gap := 18.0), [
+      View.Breadcrumb(
+        ['Home', 'Projects', 'CUI', 'Settings'], true, function(Value: int64): Local.Message begin
+          return Local.Message.Preview;
+        end function
+      ),
+      View.Pagination(
+        'pages', State.PageIndex, 12, function(Value: int64): Local.Message begin
+          return Local.Message.ChoosePage(Value);
+        end function
+      )
+    ], None
+  );
+end function;
+
+function Steps(State: Local.State): View;
+begin
+  const Last: boolean := State.Step = 3;
+  const Forward: Nav.ButtonStyle := Nav.ButtonStyle(
+    Variant := Nav.ButtonVariant.Primary,
+    IconRight := Icons.ArrowRight, Feedback := if Last then
+      Nav.Notice(Title := 'All set', Success := true)
+    else
+      Nav.Notice()
+    end if
+  );
+  const Actions: View := View.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 8.0, Wrap := true), [
+      View.StyledButton(
+        'step-back',
+        'Back',
+        Nav.ButtonStyle(Disabled := State.Step = 0),
+        Local.Message.BackStep
+      ),
+      View.StyledButton(
+        'step_next', if Last then
+          'Finish'
+        else
+          'Next'
+        end if, Forward, Local.Message.NextStep
+      )
+    ]
+  );
+  return View.CardSurface(
+    Layout.CardOptions(Gap := 18.0), [
+      View.Stepper(['Account', 'Workspace', 'Invite team', 'Done'], State.Step), Actions
+    ], None
+  );
+end function;
+
+// Build the three navigation examples from the committed gallery state.
+public function Sections(State: Local.State): array of View;
+begin
+  return [
+    Section('Tabs', 'The indicator slides to the active tab.'), Tabs(State),
+    Section('Breadcrumb and pagination', ''), Pages(State),
+    Section('Stepper', ''), Steps(State)
+  ];
+end function;
+
+end unit;
+

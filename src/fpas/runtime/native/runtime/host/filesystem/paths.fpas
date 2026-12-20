@@ -1,0 +1,474 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Paths;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Text as Text;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Process.Platform as ProcessPlatform;
+#else
+uses Native.Runtime.Host.Filesystem.Linux.CurrentPath as CurrentPath;
+#endif
+@Rt.Routine
+function Output(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  const Length: uint64 := Text.TextLength(Name);
+  if not Utf8.Valid(Name, Length) then
+    Mem.Free(Name);
+    Faults.Local(Reply, cast 10 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Length);
+  return Name;
+end function;
+
+@Rt.Routine
+function Valid(Data: Mem.Address; Length: uint64): boolean;
+begin
+  return Length <> cast 0 as uint64 and Data <> Mem.NullAddress
+    and not Text.HasNul(Data, Length);
+end function;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function Translate(
+  Page: uint32;
+  Flags: uint32;
+  Input: Mem.Address;
+  Size: int32;
+  Out: Mem.Address;
+  Capacity: int32
+): int32 external Kernel32 name 'MultiByteToWideChar';
+
+@Rt.Routine
+function Utf8Size(
+  Page: uint32;
+  Flags: uint32;
+  Source: Mem.Address;
+  Count: int32;
+  Target: Mem.Address;
+  Capacity: int32;
+  DefaultByte: Mem.Address;
+  UsedDefault: Mem.Address
+): int32 external Kernel32 name 'WideCharToMultiByte';
+
+@Rt.Routine
+function LengthWide(Name: Mem.Address): int32 external Kernel32 name 'lstrlenW';
+
+@Rt.Routine
+function FullPath(
+  Name: Mem.Address;
+  Capacity: uint32;
+  Target: Mem.Address;
+  Leaf: Mem.Address
+): uint32 external Kernel32 name 'GetFullPathNameW';
+
+@Rt.Routine
+function FinalPath(
+  File: Mem.Address;
+  Target: Mem.Address;
+  Capacity: uint32;
+  Flags: uint32
+): uint32 external Kernel32 name 'GetFinalPathNameByHandleW';
+
+@Rt.Routine
+function CreateFile(
+  Name: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Security: Mem.Address;
+  Mode: uint32;
+  Flags: uint32;
+  Template: Mem.Address
+): Mem.Address external Kernel32 name 'CreateFileW';
+
+@Rt.Routine
+function FileType(File: Mem.Address): uint32 external Kernel32 name 'GetFileType';
+
+@Rt.Routine
+function CloseHandle(File: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+// Read one UTF-16 code unit from Name at a code unit index.
+@Rt.Routine
+public function ReadUnit(Name: Mem.Address; Index: uint64): uint64;
+begin
+  const Offset: uint64 := Index * cast 2 as uint64;
+  return cast Mem.LoadU8(Name, Offset) as uint64 or (cast Mem.LoadU8(
+    Name,
+    Offset + cast 1 as uint64
+  ) as uint64 shl cast 8 as uint64);
+end function;
+
+// Write a UTF-16 code unit to Name at a code unit index.
+@Rt.Routine
+public procedure WriteUnit(Name: Mem.Address; Index: uint64; Value: uint64);
+begin
+  const Offset: uint64 := Index * cast 2 as uint64;
+  Mem.StoreU8(Name, Offset, cast (Value and cast 255 as uint64) as uint8);
+  Mem.StoreU8(Name, Offset + cast 1 as uint64, cast (Value shr cast 8 as uint64) as uint8);
+end procedure;
+
+// Return the length of a NUL-terminated native path in UTF-16 code units.
+@Rt.Routine
+public function WideLength(Name: Mem.Address): uint64;
+begin
+  return cast LengthWide(Name) as uint64;
+end function;
+
+// Test a UTF-16 code unit for a native path separator.
+@Rt.Routine
+public function Separator(Code: uint64): boolean;
+begin
+  return Code = cast 47 as uint64 or Code = cast 92 as uint64;
+end function;
+
+// Remove trailing separators from Name, preserve roots, and return the new length.
+@Rt.Routine
+public function Trim(Name: Mem.Address; Count: uint64): uint64;
+begin
+  var EndIndex: uint64 := Count;
+  while EndIndex > cast 1 as uint64 and Separator(ReadUnit(Name, EndIndex - cast 1 as uint64))
+    and ReadUnit(Name, EndIndex - cast 2 as uint64) <> cast 58 as uint64 do
+    EndIndex := EndIndex - cast 1 as uint64;
+  end while;
+
+  WriteUnit(Name, EndIndex, cast 0 as uint64);
+  return EndIndex;
+end function;
+
+// Return owned UTF-8 bytes for the NUL-terminated UTF-16 Name. Report failures in Reply.
+@Rt.Routine
+public function Encode(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Bytes: Mem.Address := ProcessPlatform.ToUtf8(Name);
+  if Bytes = Mem.NullAddress then
+    const Count: int32 := Utf8Size(
+      cast 65001 as uint32,
+      cast 128 as uint32,
+      Name,
+      cast -1 as int32,
+      Mem.NullAddress,
+      cast 0 as int32,
+      Mem.NullAddress,
+      Mem.NullAddress
+    );
+    Faults.Local(
+      Reply, if Count = cast 0 as int32 then
+        cast 10 as uint64
+      else
+        cast 2 as uint64
+      end if
+    );
+  end if;
+
+  return Bytes;
+end function;
+
+// Open a native path for metadata access. Follow selects whether to follow the final link.
+// Return the owned handle or a null address. Report failures in Reply.
+@Rt.Routine
+public function OpenMetadata(
+  Name: Mem.Address;
+  Reply: Mem.Address;
+  Follow: boolean;
+  Access: uint32
+): Mem.Address;
+begin
+  // FILE_FLAG_BACKUP_SEMANTICS and optionally FILE_FLAG_OPEN_REPARSE_POINT.
+  const Flags: uint32 := if Follow then
+    cast 33554432 as uint32
+  else
+    cast 35651584 as uint32
+  end if;
+  const File: Mem.Address := CreateFile(
+    Name,
+    Access,
+    cast 7 as uint32,
+    Mem.NullAddress,
+    cast 3 as uint32,
+    Flags,
+    Mem.NullAddress
+  );
+  if Mem.AddressBits(File) = cast 18446744073709551615 as uint64 then
+    Faults.Native(Reply, Faults.Last());
+    return Mem.NullAddress;
+  end if;
+
+  return File;
+end function;
+
+// Consume a metadata handle. Keep an existing error in Reply if close also fails.
+@Rt.Routine
+public procedure CloseMetadata(File: Mem.Address; Reply: Mem.Address);
+begin
+  if CloseHandle(File) = cast 0 as int32 and Mem.LoadU8(
+    Reply,
+    cast 0 as uint64
+  ) = cast 0 as uint8
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+
+// Copy a UTF-8 path span to owned NUL-terminated UTF-16. Report failures in Reply.
+@Rt.Routine
+public function Copy(Span: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  const Length: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  if Length > cast 2147483647 as uint64 or not Valid(Data, Length) then
+    Faults.Native(Reply, cast 123 as uint64); // ERROR_INVALID_NAME.
+    return Mem.NullAddress;
+  end if;
+  const Count: int32 := Translate(
+    cast 65001 as uint32,
+    cast 8 as uint32,
+    Data,
+    cast Length as int32,
+    Mem.NullAddress,
+    cast 0 as int32
+  );
+  if Count <= cast 0 as int32 then
+    Faults.Native(Reply, cast 123 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Name: Mem.Address := Mem.Allocate(
+    (cast Count as uint64 + cast 1 as uint64) * cast 2 as uint64
+  );
+  if Name = Mem.NullAddress then
+    Faults.Native(Reply, cast 8 as uint64); // ERROR_NOT_ENOUGH_MEMORY.
+    return Name;
+  end if;
+
+  if Translate(
+    cast 65001 as uint32,
+    cast 8 as uint32,
+    Data,
+    cast Length as int32,
+    Name,
+    Count
+  ) <> Count
+  then
+    Mem.Free(Name);
+    Faults.Native(Reply, cast 123 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU8(Name, cast Count as uint64 * cast 2 as uint64, cast 0 as uint8);
+  Mem.StoreU8(Name, cast Count as uint64 * cast 2 as uint64 + cast 1 as uint64, cast 0 as uint8);
+  return Name;
+end function;
+
+// Resolve a UTF-16 Name to an owned absolute path. Report failures in Reply.
+@Rt.Routine
+public function Absolute(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Capacity: uint32 := FullPath(Name, cast 0 as uint32, Mem.NullAddress, Mem.NullAddress);
+  if Capacity = cast 0 as uint32 then
+    Faults.Native(Reply, Faults.Last());
+    return Mem.NullAddress;
+  end if;
+  const Resolved: Mem.Address := Mem.Allocate(cast Capacity as uint64 * cast 2 as uint64);
+  if Resolved = Mem.NullAddress then
+    Faults.Native(Reply, cast 8 as uint64);
+    return Resolved;
+  end if;
+
+  const Used: uint32 := FullPath(Name, Capacity, Resolved, Mem.NullAddress);
+  if Used <> cast 0 as uint32 and Used < Capacity then
+    return Resolved;
+  end if;
+  const Code: uint64 := if Used = cast 0 as uint32 then
+    Faults.Last()
+  else
+    cast 123 as uint64
+  end if;
+  Mem.Free(Resolved);
+  Faults.Native(Reply, Code);
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+function FinalName(File: Mem.Address; Volume: uint32; Reply: Mem.Address): Mem.Address;
+begin
+  var Capacity: uint32 := FinalPath(File, Mem.NullAddress, cast 0 as uint32, Volume);
+  while Capacity <> cast 0 as uint32 do
+    const Name: Mem.Address := Mem.Allocate(cast Capacity as uint64 * cast 2 as uint64);
+    if Name = Mem.NullAddress then
+      Faults.Native(Reply, cast 8 as uint64);
+      return Name;
+    end if;
+    const Used: uint32 := FinalPath(File, Name, Capacity, Volume);
+    if Used <> cast 0 as uint32 and Used < Capacity then
+      return Name;
+    end if;
+    const Code: uint64 := if Used = cast 0 as uint32 then
+      Faults.Last()
+    else
+      cast 8 as uint64
+    end if;
+    Mem.Free(Name);
+    if Used = cast 0 as uint32 or Used = cast 4294967295 as uint32 then
+      Faults.Native(Reply, Code);
+      return Mem.NullAddress;
+    end if;
+
+    Capacity := if Used = Capacity then
+      Used + cast 1 as uint32
+    else
+      Used
+    end if;
+  end while;
+
+  Faults.Native(Reply, Faults.Last());
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+function Canonical(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const File: Mem.Address := OpenMetadata(Name, Reply, true, cast 128 as uint32); // FILE_READ_ATTRIBUTES.
+  if File = Mem.NullAddress then
+    return File;
+  end if;
+  var Resolved: Mem.Address := Mem.NullAddress;
+  if FileType(File) = cast 1 as uint32 then
+    // Try the drive spelling, then the volume GUID if the volume has no drive spelling.
+    Resolved := FinalName(File, cast 0 as uint32, Reply);
+    if Resolved = Mem.NullAddress and Mem.LoadU64(
+      Reply,
+      Layout.HostReplyCode
+    ) = cast 3 as uint64
+    then
+      Mem.StoreU64(Reply, cast 0 as uint64, cast 0 as uint64);
+      Mem.StoreU64(Reply, Layout.HostReplyCode, cast 0 as uint64);
+      Resolved := FinalName(File, cast 1 as uint32, Reply);
+    end if;
+  else
+    Faults.Native(Reply, cast 267 as uint64); // ERROR_DIRECTORY.
+  end if;
+
+  CloseMetadata(File, Reply);
+  if Mem.LoadU8(Reply, cast 0 as uint64) = cast 0 as uint8 then
+    return Resolved;
+  end if;
+
+  Mem.Free(Resolved);
+  return Mem.NullAddress;
+end function;
+
+// Resolve Span to owned UTF-8 bytes and store their length in Reply.
+// Follow selects physical resolution instead of absolute spelling.
+@Rt.Routine
+public function Resolve(Span: Mem.Address; Reply: Mem.Address; Follow: boolean): Mem.Address;
+begin
+  const Name: Mem.Address := Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  const Resolved: Mem.Address := if Follow then
+    Canonical(Name, Reply)
+  else
+    Absolute(Name, Reply)
+  end if;
+  Mem.Free(Name);
+  if Resolved = Mem.NullAddress then
+    return Resolved;
+  end if;
+  const Bytes: Mem.Address := Encode(Resolved, Reply);
+  Mem.Free(Resolved);
+  return Output(Bytes, Reply);
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+// glibc's unversioned realpath relocation can select the ABI that requires an output buffer.
+function Canonicalize(Name: Mem.Address): Mem.Address external LibC name 'canonicalize_file_name';
+
+// Remove trailing separators from Name, preserve the root, and return the new byte length.
+@Rt.Routine
+public function Trim(Name: Mem.Address; Count: uint64): uint64;
+begin
+  var EndIndex: uint64 := Count;
+  while EndIndex > cast 1 as uint64 and Mem.LoadU8(
+    Name,
+    EndIndex - cast 1 as uint64
+  ) = cast 47 as uint8 do
+    EndIndex := EndIndex - cast 1 as uint64;
+  end while;
+
+  Mem.StoreU8(Name, EndIndex, cast 0 as uint8);
+  return EndIndex;
+end function;
+
+// Copy a Linux path span to owned NUL-terminated bytes. Report failures in Reply.
+@Rt.Routine
+public function Copy(Span: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  const Length: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  if Length = cast 18446744073709551615 as uint64 then
+    Faults.Native(Reply, cast 36 as uint64); // ENAMETOOLONG.
+    return Mem.NullAddress;
+  end if;
+
+  if not Valid(Data, Length) then
+    Faults.Native(Reply, cast 22 as uint64); // EINVAL.
+    return Mem.NullAddress;
+  end if;
+  const Name: Mem.Address := Mem.Allocate(Length + cast 1 as uint64);
+  if Name = Mem.NullAddress then
+    Faults.Native(Reply, cast 12 as uint64); // ENOMEM.
+    return Name;
+  end if;
+
+  Mem.Copy(Name, Data, Length);
+  Mem.StoreU8(Name, Length, cast 0 as uint8);
+  return Name;
+end function;
+
+// Resolve Span to owned UTF-8 bytes and store their length in Reply.
+// Follow selects physical resolution instead of absolute spelling.
+@Rt.Routine
+public function Resolve(Span: Mem.Address; Reply: Mem.Address; Follow: boolean): Mem.Address;
+begin
+  const Name: Mem.Address := Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  var Resolved: Mem.Address := Name;
+  if Follow then
+    Resolved := Canonicalize(Name);
+    if Resolved = Mem.NullAddress then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+  elsif Mem.LoadU8(Name, cast 0 as uint64) <> cast 47 as uint8 then
+    Resolved := CurrentPath.JoinCurrent(Name, Mem.LoadU64(Span, Layout.HostSpanLength), Reply);
+  end if;
+
+  if Resolved <> Name then
+    Mem.Free(Name);
+  end if;
+
+  return Output(Resolved, Reply);
+end function;
+#endif
+
+end unit;
+

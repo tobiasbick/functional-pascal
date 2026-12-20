@@ -1,0 +1,73 @@
+// [Documentation](../../docs/pascal/std/collections/iterators.md#tests)
+
+unit Tests.Bootstrap.CollectionIteration;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsCollectionLoopsAndSequencesWithBothCompilers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/bootstrap/collection_iteration.fpas'
+  );
+  Bootstrap.Compile(Work.Directory, Source, 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  discard Harness.Compiler(Work.Directory, ['build', Source, 'native.exe'], 0);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+  discard Harness.RunWithEnv(
+    Work.Directory, 'native.exe', [], ['FPAS_NATIVE_ARC_STRESS': '1'], [], 0, ''
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'uses Std.Collections.ArrayList as List;'#10,
+  '',
+  'const Items: List.Buffer of int64 := List.Empty();'#10
+  'for Item: string in Items do null; end for;',
+  'The loop variable has a different type',
+  'Iteration item type mismatch'
+)
+@Test.InlineData(
+  'uses Std.Collections.Iterators as Iterators;'#10,
+  'type Custom = record'#10
+  '  public function Iterate(Self: Custom): Iterators.Cursor of int64;'#10
+  '  begin return Iterators.FromArray([1]); end function;'#10
+  'end record;'#10,
+  'const Items: Custom := Custom();'#10
+  'for Item: int64 in Items do null; end for;',
+  'or Iterable value',
+  'or Iterable value'
+)
+procedure RejectsInvalidCollectionLoops(
+  Imports: string;
+  Declarations: string;
+  Body: string;
+  NativeMessage: string;
+  BootstrapMessage: string
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'program InvalidLoop;'#10 + Imports + Declarations + 'begin'#10 +
+    Body + #10'end;'#10'end program;'#10;
+  Harness.Write(Work.Directory, 'fixture.fpas', Source);
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'fixture.fpas'],
+    1
+  );
+  Harness.ExpectText(Checked.Diagnostic, [NativeMessage]);
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['build', 'fixture.fpas', 'native.exe'], 1
+  );
+  Harness.ExpectText(Built.Diagnostic, [NativeMessage]);
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, BootstrapMessage);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,431 @@
+// [Documentation](../../../../docs/pascal/std/net/websocket.md#tests)
+
+unit Tests.Fpas.Std.Net.WebSocket;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Encoding.Base64 as Base64;
+uses Std.Execution.Mailboxes as Box;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Net.Http as Http;
+uses Std.Net.Sockets as Net;
+uses Std.Net.WebSocket as Ws;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Std.Net.Http.Receiver as Callback;
+
+function Invalid(Scope: Tasks.Scope): result of (boolean, Ws.Failure);
+begin
+  Assert.IsTrue(
+    Ws.Open(Scope, 'ws://localhost/', Ws.Options(Capacity := 0)) is Error(Ws.Failure.Invalid)
+  );
+  Assert.IsTrue(Ws.Open(Scope, 'ws://localhost/#x', Ws.Options()) is Error(_));
+  Assert.IsTrue(Ws.Open(Scope, 'ws://localhost/', Ws.Options(Protocols := ['x', 'x'])) is Error(_));
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure RejectsInvalidConfiguration();
+begin
+  Assert.IsTrue(Tasks.Run(Invalid, 2).Unwrap());
+end procedure;
+
+function ViaProxy(Scope: Tasks.Scope; Secure: boolean): result of (boolean, Net.SocketError);
+begin
+  using const Listener: Net.TcpListener := try Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  const Port: uint16 := try Net.LocalPort(Listener);
+  const Proxy: Http.ProxyConfig := Http.ProxyConfig(
+    Url := 'http://127.0.0.1:' + Format.UInt64(cast Port as uint64, Format.Radix.Decimal),
+    Authorization := Some('Test synthetic')
+  );
+  const Url: string := if Secure then
+    'wss://example.test/a'
+  else
+    'ws://example.test/a'
+  end if;
+  const Worker: Tasks.Handle of (Ws.Client, Ws.Failure) := Tasks.Start(
+    Scope, function(): result of (Ws.Client, Ws.Failure) begin
+      return Ws.Open(Scope, Url, Ws.Options(Proxy := Some(Proxy), OpenTimeoutMs := 3000));
+    end function
+  );
+  using const Peer: Net.TcpStream := try Net.Accept(Listener, 4000);
+  var Head: string := '';
+  while not Strings.EndsWith(Head, #13#10#13#10) do
+    const Data: array of uint8 := try Net.Read(Peer, 4096, 3000);
+    Assert.IsTrue(Data.Length() > 0);
+    Head := Head + Utf8.Decode(Data).Unwrap();
+  end while;
+
+  Assert.ContainsText('Proxy-Authorization: Test synthetic'#13#10, Head);
+  if Secure then
+    Assert.StartsWith('CONNECT example.test:443 HTTP/1.1'#13#10, Head);
+    Assert.DoesNotContainText('Sec-WebSocket-Key', Head);
+  else
+    Assert.StartsWith('GET http://example.test/a HTTP/1.1'#13#10, Head);
+  end if;
+
+  discard try Net.Write(
+    Peer,
+    'HTTP/1.1 407 Proxy Authentication Required'#13#10#13#10.ToUtf8Bytes(),
+    3000
+  );
+  const Answer: result of (Ws.Client, Ws.Failure) := Tasks.Join(Worker).Unwrap();
+  if Secure then
+    Assert.IsTrue(Answer is Error(Ws.Failure.Transport(Http.HttpError.ProxyAuth)));
+  else
+    Assert.IsTrue(Answer is Error(Ws.Failure.Handshake));
+  end if;
+
+  return Ok(true);
+end function;
+
+@Test.Theory
+@Test.InlineData(false)
+@Test.InlineData(true)
+procedure RoutesUpgradeThroughProxy(Secure: boolean);
+begin
+  Assert.IsTrue(
+    Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+        return ViaProxy(Scope, Secure);
+      end function, 3
+    ).Unwrap()
+  );
+end procedure;
+
+#if target.os = 'linux'
+// The peer computes the accept value independently with the OpenSSL command.
+function AcceptKey(Key: string): string;
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'ws-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  discard File.WriteText(Path, Key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').Unwrap();
+  const Digest: Child.RunOutput := Child.Run(
+    'openssl',
+    ['dgst', '-sha1', '-binary', Path],
+    Child.RunLimits(TimeoutMs := 3000)
+  ).Unwrap();
+  Assert.Equal(20, Digest.Stdout.Length());
+  return Utf8.Decode(
+    Base64.Encode(Digest.Stdout, Base64.Alphabet.Standard, Base64.Padding.Required).Unwrap()
+  ).Unwrap();
+end function;
+
+function Client(
+  Scope: Tasks.Scope;
+  Port: uint16;
+  Mode: string;
+  Blocked: Box.Mailbox of boolean
+): result of (boolean, Ws.Failure);
+begin
+  const Url: string := 'ws://127.0.0.1:' + Format.UInt64(
+    cast Port as uint64,
+    Format.Radix.Decimal
+  ) + '/chat?q=1';
+  const Config: Ws.Options := Ws.Options(
+    Protocols := ['chat'], FrameBytes := if Mode = 'split' then
+      2
+    else
+      65536
+    end if,
+    MessageBytes := if Mode = 'aggregate' then
+      3
+    else
+      65536
+    end if,
+    CloseTimeoutMs := 100, Capacity := 4
+  );
+  const Opened: result of (Ws.Client, Ws.Failure) := Ws.Open(Scope, Url, Config);
+  if Mode in ['accept', 'protocol', 'extension', 'status'] then
+    Assert.IsTrue(Opened is Error(Ws.Failure.Handshake));
+    return Ok(true);
+  end if;
+  const Link: Ws.Client := try Opened;
+  Assert.Equal('chat', Link.Protocol);
+  if Mode = 'idle' then
+    Assert.Equal(None, try Ws.Receive(Link, 150));
+    Assert.IsTrue(Callback.Exercise(Scope, 'signed').Unwrap());
+    discard try Ws.Send(Link, Ws.Message.Text('ok'));
+    Assert.Equal(Some(Ws.Message.Close(None, '')), try Ws.Receive(Link, 3000));
+  elsif Mode = 'pressure' then
+    const Chunk: array of uint8 := array.CreateFilled(65536, cast 65 as uint8);
+    var Retries: int64 := 0;
+    for Attempt: int64 := 1 to 2000 do
+      if Ws.Send(Link, Ws.Message.Binary(Chunk)) is Error(Ws.Failure.Full) then
+        Retries := Retries + 1;
+        if Retries = 20 then
+          break;
+        end if;
+
+        discard Timers.Sleep(Time.FromMilliseconds(5)).Unwrap();
+      else
+        Retries := 0;
+      end if;
+    end for;
+
+    Assert.Equal(20, Retries);
+    discard Box.Send(Blocked, true);
+    Assert.Equal(Some(Ws.Message.Text('ok')), try Ws.Receive(Link, 3000));
+    Ws.Cancel(Link);
+    Assert.IsTrue(Ws.Receive(Link, 100) is Error(Ws.Failure.Closed));
+  elsif Mode = 'split' then
+    discard try Ws.Send(Link, Ws.Message.Binary([1, 2, 3, 4, 5]));
+    Assert.Equal(Some(Ws.Message.Close(None, '')), try Ws.Receive(Link, 3000));
+  elsif Mode = 'cross' then
+    discard try Ws.Send(Link, Ws.Message.Close(Some(1000), ''));
+    Assert.IsTrue(Ws.Send(Link, Ws.Message.Text('late')) is Error(Ws.Failure.Closed));
+    Assert.Equal(Some(Ws.Message.Close(Some(1001), '')), try Ws.Receive(Link, 3000));
+  elsif Mode = 'large' then
+    const Data: array of uint8 := array.CreateFilled(65536, cast 42 as uint8);
+    Assert.Equal(Some(Ws.Message.Binary(Data)), try Ws.Receive(Link, 3000));
+    Assert.IsTrue(
+      Ws.Send(Link, Ws.Message.Binary(Data + [cast 0 as uint8])) is Error(Ws.Failure.Invalid)
+    );
+    discard try Ws.Send(Link, Ws.Message.Binary(Data));
+    Assert.Equal(Some(Ws.Message.Close(None, '')), try Ws.Receive(Link, 3000));
+  elsif Mode = 'cancel' then
+    Ws.Cancel(Link);
+    Assert.IsTrue(Ws.Receive(Link, 100) is Error(Ws.Failure.Closed));
+  elsif Mode = 'timeout' then
+    discard try Ws.Send(Link, Ws.Message.Close(Some(1000), ''));
+    Assert.IsTrue(Ws.Receive(Link, 3000) is Error(Ws.Failure.CloseTimeout));
+  elsif Mode = 'stall' then
+    const Data: array of uint8 := array.CreateFilled(65536, cast 1 as uint8);
+    var Full: boolean := false;
+    for I: int64 := 1 to 200 do
+      if Ws.Send(Link, Ws.Message.Binary(Data)) is Error(Ws.Failure.Full) then
+        Full := true;
+        break;
+      end if;
+    end for;
+
+    Assert.IsTrue(Full);
+    Ws.Cancel(Link);
+  elsif Mode = 'chat' then
+    Assert.Equal(Some(Ws.Message.Ping([cast 42 as uint8])), try Ws.Receive(Link, 3000));
+    Assert.Equal(Some(Ws.Message.Text('€')), try Ws.Receive(Link, 3000));
+    Assert.Equal(Some(Ws.Message.Binary([])), try Ws.Receive(Link, 3000));
+    Assert.IsTrue(Ws.Send(Link, Ws.Message.Close(Some(1005), '')) is Error(Ws.Failure.Invalid));
+    discard try Ws.Send(Link, Ws.Message.Text('ok'));
+    Assert.Equal(Some(Ws.Message.Close(Some(1000), '')), try Ws.Receive(Link, 3000));
+  elsif Mode = 'eof' then
+    Assert.IsTrue(Ws.Receive(Link, 3000) is Error(Ws.Failure.Transport(_)));
+  else
+    const Code: int64 := if Mode in ['size', 'aggregate'] then
+      1009
+    elsif Mode = 'utf8' then
+      1007
+    else
+      1002
+    end if;
+    Assert.Equal(Error(Ws.Failure.Protocol(Code)), Ws.Receive(Link, 3000));
+  end if;
+
+  return Ok(true);
+end function;
+
+procedure Write(Peer: Net.TcpStream; Bytes: array of uint8);
+begin
+  var Offset: int64 := 0;
+  while Offset < Bytes.Length() do
+    Offset := Offset + cast Net.Write(
+      Peer,
+      Arrays.Slice(Bytes, Offset, Bytes.Length() - Offset),
+      3000
+    ).Unwrap() as int64;
+  end while;
+end procedure;
+
+function Read(Peer: Net.TcpStream; Count: int64): array of uint8;
+begin
+  var Data: array of uint8 := [];
+  while Data.Length() < Count do
+    const Chunk: array of uint8 := Net.Read(
+      Peer,
+      cast (Count - Data.Length()) as uint64,
+      3000
+    ).Unwrap();
+    Assert.IsTrue(Chunk.Length() > 0);
+    Data := Data + Chunk;
+  end while;
+
+  return Data;
+end function;
+
+procedure CheckFrame(Peer: Net.TcpStream; Op: uint8; Expected: array of uint8);
+begin
+  const Data: array of uint8 := Read(Peer, 6 + Expected.Length());
+  Assert.Equal(Op, Data[0]);
+  Assert.Equal(128 + Expected.Length(), cast Data[1] as int64);
+  for I: int64 := 0 to Expected.Length() - 1 do
+    Assert.Equal(Expected[I], Data[I + 6] xor Data[2 + I mod 4]);
+  end for;
+end procedure;
+
+function Script(
+  Scope: Tasks.Scope;
+  Mode: string;
+  Frame: array of uint8
+): result of (boolean, Net.SocketError);
+begin
+  using const Listener: Net.TcpListener := try Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  const Port: uint16 := try Net.LocalPort(Listener);
+  const Blocked: Box.Mailbox of boolean := Box.Open(1);
+  const Worker: Tasks.Handle of (boolean, Ws.Failure) := Tasks.Start(
+    Scope, function(): result of (boolean, Ws.Failure) begin
+      return Client(Scope, Port, Mode, Blocked);
+    end function
+  );
+  using const Peer: Net.TcpStream := try Net.Accept(Listener, 4000);
+  var Request: string := '';
+  while not Strings.EndsWith(Request, #13#10#13#10) do
+    const Chunk: array of uint8 := try Net.Read(Peer, 4096, 3000);
+    Assert.IsTrue(Chunk.Length() > 0);
+    Request := Request + Utf8.Decode(Chunk).Unwrap();
+  end while;
+
+  Assert.StartsWith('GET /chat?q=1 HTTP/1.1'#13#10, Request);
+  const Key: string := Strings.Split(Strings.Split(Request, 'Sec-WebSocket-Key: ')[1], #13)[0];
+  const Accepted: string := if Mode = 'accept' then
+    'wrong'
+  else
+    AcceptKey(Key)
+  end if;
+  const Protocol: string := if Mode = 'protocol' then
+    'unknown'
+  else
+    'chat'
+  end if;
+  const Extra: string := if Mode = 'extension' then
+    'Sec-WebSocket-Extensions: unknown'#13#10
+  else
+    ''
+  end if;
+  const Status: string := if Mode = 'status' then
+    '200 OK'
+  else
+    '101 Switching Protocols'
+  end if;
+  const Head: string := 'HTTP/1.1 ' + Status +
+    #13#10'Connection: keep-alive, Upgrade'#13#10'Upgrade: websocket'#13#10
+    'Sec-WebSocket-Protocol: ' + Protocol + #13#10'Sec-WebSocket-Accept: ' + Accepted + #13#10 +
+    Extra + #13#10;
+  if Mode = 'large' then
+    Write(Peer, Head.ToUtf8Bytes());
+    for Byte: uint8 in Frame do
+      Write(Peer, [Byte]);
+    end for;
+
+    Write(Peer, array.CreateFilled(65536, cast 42 as uint8));
+  else
+    Write(Peer, Head.ToUtf8Bytes() + Frame);
+  end if;
+
+  if Mode = 'idle' then
+    CheckFrame(Peer, 129, [111, 107]);
+    Write(Peer, [136, 0]);
+    CheckFrame(Peer, 136, []);
+  elsif Mode = 'pressure' then
+    Assert.Equal(Box.Delivery.Received(true), Box.Receive(Blocked, 10000));
+    Write(Peer, [129, 2, 111, 107]);
+  elsif Mode = 'chat' then
+    CheckFrame(Peer, 138, [42]);
+    CheckFrame(Peer, 129, [111, 107]);
+    Write(Peer, [136, 2, 3, 232]);
+    CheckFrame(Peer, 136, [3, 232]);
+  elsif Mode = 'split' then
+    CheckFrame(Peer, 2, [1, 2]);
+    CheckFrame(Peer, 0, [3, 4]);
+    CheckFrame(Peer, 128, [5]);
+    Write(Peer, [136, 0]);
+    CheckFrame(Peer, 136, []);
+  elsif Mode = 'cross' then
+    CheckFrame(Peer, 136, [3, 232]);
+    Write(Peer, [136, 2, 3, 233]);
+    Assert.Equal(0, Net.Read(Peer, 1, 3000).Unwrap().Length());
+  elsif Mode = 'large' then
+    const Header: array of uint8 := [130, 255, 0, 0, 0, 0, 0, 1, 0, 0];
+    Assert.Equal(Header, Read(Peer, 10));
+    const Data: array of uint8 := Read(Peer, 4) + Read(Peer, 65536);
+    for I: int64 := 4 to 65539 do
+      Assert.Equal(cast 42 as uint8, Data[I] xor Data[I mod 4]);
+    end for;
+
+    Write(Peer, [136, 0]);
+    CheckFrame(Peer, 136, []);
+  elsif Mode = 'eof' then
+    discard try Net.ShutdownWrite(Peer);
+  elsif Mode = 'timeout' then
+    CheckFrame(Peer, 136, [3, 232]);
+  end if;
+
+  Assert.IsTrue(Tasks.Join(Worker).Unwrap().Unwrap());
+  return Ok(true);
+end function;
+
+@Test.Theory
+@Test.InlineData('split', [])
+@Test.InlineData('cross', [])
+@Test.InlineData('large', [130, 127, 0, 0, 0, 0, 0, 1, 0, 0])
+@Test.InlineData('aggregate', [2, 2, 0, 1, 128, 2])
+@Test.InlineData('overflow', [130, 127, 128, 0, 0, 0, 0, 0, 0, 0])
+@Test.InlineData('close-length', [136, 1, 0])
+@Test.InlineData('utf8', [136, 3, 3, 232, 255])
+@Test.InlineData('chat', [1, 1, 226, 137, 1, 42, 128, 2, 130, 172, 130, 0])
+@Test.InlineData('mask', [129, 128])
+@Test.InlineData('utf8', [129, 1, 255])
+@Test.InlineData('size', [130, 127, 0, 0, 0, 0, 0, 1, 0, 1])
+@Test.InlineData('reserved', [193, 0])
+@Test.InlineData('length', [130, 126, 0, 1])
+@Test.InlineData('continuation', [128, 0])
+@Test.InlineData('code', [136, 2, 3, 237])
+@Test.InlineData('control', [9, 0])
+@Test.InlineData('accept', [])
+@Test.InlineData('protocol', [])
+@Test.InlineData('extension', [])
+@Test.InlineData('status', [])
+@Test.InlineData('cancel', [])
+@Test.InlineData('timeout', [])
+@Test.InlineData('stall', [])
+@Test.InlineData('pressure', [])
+@Test.InlineData('idle', [])
+@Test.InlineData('eof', [129, 1])
+procedure WebSocketPeer(Mode: string; Frame: array of uint8);
+begin
+  Assert.IsTrue(
+    Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+        return Script(Scope, Mode, Frame);
+      end function, 3
+    ).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+procedure RepeatedRejectionsReleaseSockets();
+begin
+  WebSocketPeer('accept', []);
+  const Before: int64 := Dir.List('/proc/self/fd').Unwrap().Length();
+  for I: int64 := 1 to 8 do
+    WebSocketPeer('accept', []);
+  end for;
+
+  Assert.IsTrue(Dir.List('/proc/self/fd').Unwrap().Length() <= Before);
+end procedure;
+#endif
+
+end unit;
+

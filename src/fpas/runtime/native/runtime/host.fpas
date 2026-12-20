@@ -1,0 +1,497 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Adapter as Adapter;
+uses Native.Runtime.Host.Diagnostics as Diagnostics;
+uses Native.Runtime.Host.Handlers as Handlers;
+uses Native.Runtime.Host.Local as Local;
+uses Native.Runtime.Host.Operations as Operations;
+uses Native.Runtime.Host.Random as Random;
+uses Native.Runtime.Host.Replies as Replies;
+uses Native.Runtime.Host.Requests as Requests;
+uses Native.Runtime.Host.Resources.Catalog as Catalog;
+uses Native.Runtime.Host.Validation as Validation;
+uses Native.Runtime.Host.Workers as Workers;
+uses Native.Runtime.Host.Zone as Zone;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Output as Output;
+uses Native.Runtime.Process as Process;
+uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Termination as Termination;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function ProfileStart(CountCall: boolean): uint64;
+begin
+  const Monitor: Mem.Address := ExecutionState.Monitor();
+  return if Monitor = Mem.NullAddress then
+    cast 0 as uint64
+  else
+    Profile.BeginHost(Monitor, ExecutionState.Current(), CountCall)
+  end if;
+end function;
+
+@Rt.Routine
+procedure ProfileEnd(Started: uint64);
+begin
+  if Started <> cast 0 as uint64 then
+    Profile.EndHost(ExecutionState.Monitor(), ExecutionState.Current(), Started);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure Validate(Call: Mem.Address; Reply: Mem.Address; Operation: uint64);
+begin
+  if not Validation.Reply(Call, Reply, Operation) then
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);
+  end if;
+end procedure;
+
+@Rt.Routine
+function Async(
+  Pool: Mem.Address;
+  Call: Mem.Address;
+  Reply: Mem.Address;
+  Operation: uint64
+): boolean;
+begin
+  if not Workers.Admit(Pool, Operation, Call) then
+    return false;
+  end if;
+  const Slot: Mem.Address := Workers.Reserve(Pool);
+  const Started: uint64 := ProfileStart(true);
+  const Status: uint64 := Workers.Start(Pool, Slot, Call);
+  ProfileEnd(Started);
+  if Status <> Layout.HostStatusOk then
+    Mem.StoreU64(Reply, cast 0 as uint64, Status);
+    return true;
+  end if;
+
+  while true do
+    if ExecutionState.Cancelled() then
+      while not Workers.Cancel(Pool, Slot) do
+        ExecutionState.Park();
+      end while;
+
+      return false;
+    end if;
+
+    const Poll: uint64 := ProfileStart(false);
+    Workers.Poll(Pool, Slot, Reply);
+    ProfileEnd(Poll);
+    if cast Mem.LoadU8(Reply, cast 0 as uint64) as uint64 <> Layout.HostStatusPending then
+      break;
+    end if;
+
+    ExecutionState.Park();
+  end while;
+
+  Validate(Call, Reply, Operation);
+  return true;
+end function;
+
+@Rt.Routine
+procedure WriteConsole(Call: Mem.Address; Reply: Mem.Address; Value: Mem.Address);
+begin
+  const Data: Mem.Address := Mem.LoadAddress(Call, Layout.HostReqText);
+  const Length: uint64 := Mem.LoadU64(Call, Layout.HostReqText + Layout.HostSpanLength);
+  const ErrorStream: boolean := Mem.LoadU8(Call, Layout.HostReqStderr) <> cast 0 as uint8;
+  if not Output.WriteText(Data, Length, ErrorStream, Value) then
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusIoError);
+  end if;
+end procedure;
+
+@Rt.Routine
+function InvokeWorker(Call: Mem.Address): boolean;
+begin
+  const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
+  if not Validation.Request(Call) then
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);
+    return true;
+  end if;
+  const State: Mem.Address := Adapter.Session();
+  if State = Mem.NullAddress then
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);
+    return true;
+  end if;
+  const Actual: uint64 := cast Mem.LoadU8(Call, cast 0 as uint64) as uint64;
+  if Catalog.Shares(Actual) then
+    return true;
+  elsif Actual = Layout.HostOpDnsResolve then
+    const StartedDns: uint64 := ProfileStart(true);
+    const Done: boolean := Adapter.Resolve(State, Call, Reply);
+    ProfileEnd(StartedDns);
+    Validate(Call, Reply, Actual);
+    return Done;
+  end if;
+
+  if Catalog.Evented(Actual) then
+    return Adapter.InvokeEvented(State, Call, Actual);
+  end if;
+
+  if Catalog.StartProcess(Actual) or Actual = Layout.HostOpProcessDetached then
+    Mem.StoreU64(Call, Layout.HostReqValue, Mem.AddressBits(Mem.InheritedEnvironment()));
+  end if;
+
+  if Catalog.Async(Actual, Call) and (ExecutionState.Active() <> Mem.NullAddress)
+    and not Adapter.Local(State, Call, Actual)
+  then
+    ExecutionState.YieldBeforeIo();
+    return Async(Adapter.Pool(State), Call, Reply, Actual);
+  end if;
+  const Work: Mem.Address := Addressing.At(Call, Layout.HostCallWork);
+  Mem.Zero(Work, Layout.HostReplySize * cast 2 as uint64);
+  const Started: uint64 := ProfileStart(true);
+  Adapter.Invoke(State, Call, Work);
+  ProfileEnd(Started);
+  Validate(Call, Work, Actual);
+  Mem.Copy(Reply, Work, Layout.HostReplySize);
+  return true;
+end function;
+
+@Rt.Routine
+function Invoke(Call: Mem.Address; Operation: uint64): boolean;
+begin
+  if Operation = Layout.HostOpProcessEnv or Operation = Layout.HostOpTerminalInfo
+    or Operation = Layout.HostOpProcessClock or Operation = Layout.HostOpProcessWallClock
+    or Operation = Layout.HostOpProcessClockNs
+    or Operation = Layout.HostOpConsoleWrite
+  then
+    const Started: uint64 := ProfileStart(true);
+    const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
+    const Value: Mem.Address := Addressing.At(Reply, Layout.HostReplyPayload);
+    if Operation = Layout.HostOpProcessEnv then
+      Local.fpn_local_env(Mem.NullAddress, Call, Mem.NullAddress);
+    elsif Operation = Layout.HostOpTerminalInfo then
+      Local.fpn_local_terminal(Mem.NullAddress, Call, Mem.NullAddress);
+    elsif Operation = Layout.HostOpConsoleWrite then
+      WriteConsole(Call, Reply, Value);
+    else
+      Local.fpn_local_clock(Mem.NullAddress, Call, Mem.NullAddress);
+    end if;
+
+    ProfileEnd(Started);
+    return true;
+  end if;
+
+  Handlers.Register(
+    cast Mem.LoadU8(Call, cast 0 as uint64) as uint64,
+    Mem.Callback(Operations.Dynamic)
+  );
+  return InvokeWorker(Call);
+end function;
+
+// Test whether a termination request stops the current execution before or after a host request.
+@Rt.Routine
+function Interrupted(): boolean;
+begin
+  if not ExecutionState.Terminating() then
+    return false;
+  end if;
+
+  return ExecutionState.Active() = Mem.NullAddress or ExecutionState.Cancelled();
+end function;
+
+@Rt.Routine
+function Finish(
+  Heap: Mem.Address;
+  Call: Mem.Address;
+  Release: uint64;
+  Reference: boolean;
+  ReleaseRoutine: Mem.Address
+): uint64;
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Call, cast 0 as uint64) as uint64;
+  const Status: uint64 := cast Mem.LoadU8(Call, Layout.HostCallReply) as uint64;
+  // A termination request interrupts blocking OS calls. The program does not observe that error.
+  if (Status <> Layout.HostStatusOk) and Interrupted() then
+    Process.Cancel(Heap);
+  end if;
+
+  if (Status <> Layout.HostStatusOk) and ((Status <> Layout.HostStatusIoError) or (Operation =
+    Layout.HostOpConsoleWrite))
+  then
+    Diagnostics.Fail(Operation);
+  end if;
+
+  if Operation = Layout.HostOpConsoleWrite then
+    return cast 0 as uint64;
+  end if;
+  const Payload: uint64 := Layout.HostCallReply + Layout.HostReplyPayload;
+  if Operation = Layout.HostOpSignalWait and Status = Layout.HostStatusOk
+    and Mem.LoadU64(Call, Payload) <> cast 0 as uint64
+  then
+    Mem.StoreU64(Call, Payload, Termination.Take());
+  end if;
+  const Published: uint64 := Replies.Publish(
+    Call,
+    Operation,
+    Release,
+    Reference,
+    ReleaseRoutine
+  );
+  if Status = Layout.HostStatusOk then
+    if Catalog.OwnsReadBuffer(Operation) then
+      Mem.Free(Mem.LoadAddress(Call, Payload));
+    elsif Operation = Layout.HostOpCryptoRandom then
+      Random.ReleaseReply(Addressing.At(Call, Payload));
+    end if;
+  end if;
+
+  return Published;
+end function;
+
+@Rt.Routine
+function Handle(Heap: Mem.Address; Operation: uint64; Arguments: Mem.Address): uint64;
+begin
+  const Call: Mem.Address := Mem.LoadAddress(Arguments, cast 0 as uint64);
+  if Operation = Layout.HostOpUnknown then
+    Handlers.Register(
+      cast Mem.LoadU8(Call, cast 0 as uint64) as uint64,
+      Mem.Callback(Operations.Dynamic)
+    );
+    ReleaseCall(Call);
+    return cast 0 as uint64;
+  end if;
+
+  if Interrupted() then
+    Process.Cancel(Heap);
+  end if;
+  const Values: Mem.Address := Mem.LoadAddress(Arguments, cast 8 as uint64);
+  const Reference: boolean := Mem.LoadU64(Arguments, cast 16 as uint64) <> cast 0 as uint64;
+  const Release: uint64 := Mem.LoadU64(Arguments, cast 24 as uint64);
+  if Operation = Layout.HostOpIoErrorCode then
+    Local.fpn_local_error_code(Heap, Call, Values);
+  elsif Operation = Layout.HostOpBytesDigest or Operation = Layout.HostOpDigestStep then
+    Local.fpn_local_digest(Heap, Call, Values);
+  elsif Operation = Layout.HostOpCryptoRandom then
+    Random.fpn_local_random(Heap, Call, Values);
+  elsif Operation = Layout.HostOpProcessWindowsTimeZone then
+    Zone.Lookup(Call, Values);
+  else
+    const Prepared: boolean := Requests.Prepare(Heap, Call, Operation, Values);
+    const Completed: boolean := Prepared and Invoke(Call, Operation);
+    Requests.Dispose(Call);
+    if not Prepared then
+      Diagnostics.Fail(Operation);
+    end if;
+
+    if not Completed then
+      Process.Cancel(Heap);
+    end if;
+  end if;
+
+  return Finish(Heap, Call, Release, Reference, Mem.Callback(ReleaseResource));
+end function;
+
+@Rt.Entry('managed_host')
+@Rt.Routine
+function Dispatch(Heap: Mem.Address; Operation: uint64; Arguments: Mem.Address): uint64;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Value: uint64 := Handle(Heap, Operation, Arguments);
+  Threads.Resume(Worker);
+  return Value;
+end function;
+
+@Rt.Routine
+procedure PrepareRelease(Heap: Mem.Address; Arguments: Mem.Address; Call: Mem.Address);
+begin
+  const Resource: Mem.Address := Objects.Get(Heap, Mem.LoadU64(Arguments, cast 0 as uint64));
+  Mem.Zero(Call, Layout.HostCallReply);
+  Mem.StoreU64(Call, cast 0 as uint64, Objects.Tag(Resource));
+  Mem.StoreU64(Call, Layout.HostReqHandle, Objects.ReadField(Resource, cast 0 as uint64));
+end procedure;
+
+@Rt.Routine
+procedure ReleaseCall(Call: Mem.Address);
+begin
+  const Completed: boolean := InvokeWorker(Call);
+  if (ExecutionState.Active() <> Mem.NullAddress)
+    and (not Completed or cast Mem.LoadU8(
+    Call,
+    Layout.HostCallReply
+  ) as uint64 <> Layout.HostStatusOk)
+  then
+    discard Mem.Service(
+      cast 29 as uint64,
+      cast 0 as uint64,
+      Mem.AddressBits(Mem.Text('Could not release native host resource')),
+      cast 0 as uint64
+    );
+  end if;
+end procedure;
+
+@Rt.Routine
+function ReleaseDefault(Arguments: Mem.Address; Closure: uint64): uint64;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Call: Mem.Address := Mem.Stack(744);
+  PrepareRelease(ExecutionState.Heap(), Arguments, Call);
+  ReleaseCall(Call);
+  Threads.Resume(Worker);
+  return cast 0 as uint64;
+end function;
+
+// Release the token carried by a native owner through the same bound host entry.
+@Rt.Routine
+function ReleaseResource(Arguments: Mem.Address; Closure: uint64): uint64;
+begin
+  const Heap: Mem.Address := ExecutionState.Heap();
+  const Call: Mem.Address := Mem.Stack(744);
+  PrepareRelease(Heap, Arguments, Call);
+  const Words: Mem.Address := Mem.Stack(8);
+  Mem.StoreAddress(Words, cast 0 as uint64, Call);
+  return Dispatch(Heap, Layout.HostOpUnknown, Words);
+end function;
+
+// Write console output through the SDK default when the host binding has no override.
+@Rt.Routine
+function fpn_host_console_write(Arguments: Mem.Address): uint64;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Heap: Mem.Address := ExecutionState.Heap();
+  if Interrupted() then
+    Process.Cancel(Heap);
+  end if;
+  const Call: Mem.Address := Mem.Stack(744);
+  Mem.Zero(Call, Layout.HostCallReply);
+  const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
+  Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusOk);
+  Requests.PrepareConsole(Heap, Call, Arguments);
+  const Started: uint64 := ProfileStart(true);
+  WriteConsole(Call, Reply, Addressing.At(Reply, Layout.HostReplyPayload));
+  ProfileEnd(Started);
+  if Mem.LoadU64(Reply, cast 0 as uint64) <> Layout.HostStatusOk then
+    if Interrupted() then
+      Process.Cancel(Heap);
+    end if;
+
+    Diagnostics.Fail(Layout.HostOpConsoleWrite);
+  end if;
+
+  Threads.Resume(Worker);
+  return cast 0 as uint64;
+end function;
+
+@Rt.Routine
+procedure BeginCall(Heap: Mem.Address; Call: Mem.Address; Operation: uint64);
+begin
+  if Interrupted() then
+    Process.Cancel(Heap);
+  end if;
+
+  Mem.Zero(Call, Layout.HostCallReply);
+  Mem.StoreU64(Call, cast 0 as uint64, Operation);
+  Mem.StoreU64(Call, Layout.HostCallReply, Layout.HostStatusOk);
+end procedure;
+
+// Invoke a statically selected local handler with the three borrowed arguments.
+@Rt.Routine
+function fpn_host_local(
+  Operation: uint32;
+  Arguments: Mem.Address;
+  Reference: boolean;
+  Handler: Mem.Address
+): uint64;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Id: uint64 := cast Operation as uint64;
+  const Heap: Mem.Address := ExecutionState.Heap();
+  const Call: Mem.Address := Mem.Stack(744);
+  BeginCall(Heap, Call, Id);
+  if Id = Layout.HostOpProcessEnv then
+    Requests.Text(
+      Heap,
+      Addressing.At(Call, Layout.HostReqText),
+      Mem.LoadU64(Arguments, cast 0 as uint64)
+    );
+  end if;
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreAddress(Words, cast 0 as uint64, Heap);
+  Mem.StoreAddress(Words, cast 8 as uint64, Call);
+  Mem.StoreAddress(Words, cast 16 as uint64, Arguments);
+  const Profiled: boolean := (Id <> Layout.HostOpBytesDigest) and (Id <> Layout.HostOpIoErrorCode);
+  var Started: uint64 := cast 0 as uint64;
+  if Profiled then
+    Started := ProfileStart(true);
+  end if;
+
+  discard Mem.Invoke(Handler, Words, cast 0 as uint64);
+  ProfileEnd(Started);
+  const Value: uint64 := Finish(Heap, Call, Layout.HostOpUnknown, Reference, Mem.NullAddress);
+  Threads.Resume(Worker);
+  return Value;
+end function;
+
+// Submit the statically selected worker and keep its release handler for an owned result.
+@Rt.Routine
+function fpn_host_worker(
+  Operation: uint32;
+  Arguments: Mem.Address;
+  Reference: boolean;
+  Handler: Mem.Address
+): uint64;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Id: uint64 := cast Operation as uint64;
+  const Heap: Mem.Address := ExecutionState.Heap();
+  const Call: Mem.Address := Mem.Stack(744);
+  BeginCall(Heap, Call, Id);
+  const Acquiring: boolean := Catalog.Acquires(Id);
+  const Prepared: boolean := Requests.Prepare(Heap, Call, Id, Arguments);
+  Handlers.Register(cast Mem.LoadU8(Call, cast 0 as uint64) as uint64, Handler);
+  const Completed: boolean := Prepared and InvokeWorker(Call);
+  Requests.Dispose(Call);
+  if not Prepared then
+    Diagnostics.Fail(Id);
+  end if;
+
+  if not Completed then
+    Process.Cancel(Heap);
+  end if;
+  const Release: uint64 := if Acquiring then
+    Catalog.ResultRelease(Id)
+  else
+    Layout.HostOpUnknown
+  end if;
+  const Value: uint64 := Finish(Heap, Call, Release, Reference, Mem.Callback(ReleaseDefault));
+  Threads.Resume(Worker);
+  return Value;
+end function;
+
+// Lend a stack request and reply to the host entry for the duration of a call.
+@Rt.Routine
+function fpn_host_call(Operation: uint32; Arguments: Mem.Address; Reference: boolean): uint64;
+begin
+  const Call: Mem.Address := Mem.Stack(744);
+  Mem.Zero(Call, Layout.HostCallReply);
+  Mem.StoreU64(Call, cast 0 as uint64, cast Operation as uint64);
+  Mem.StoreU64(Call, Layout.HostCallReply, Layout.HostStatusOk);
+  const Release: uint64 := if Catalog.Acquires(cast Operation as uint64) then
+    Catalog.ResultRelease(cast Operation as uint64)
+  else
+    Layout.HostOpUnknown
+  end if;
+  const Words: Mem.Address := Mem.Stack(32);
+  Mem.StoreAddress(Words, cast 0 as uint64, Call);
+  Mem.StoreAddress(Words, cast 8 as uint64, Arguments);
+  Mem.StoreU64(
+    Words, cast 16 as uint64, if Reference then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if
+  );
+  Mem.StoreU64(Words, cast 24 as uint64, Release);
+  return Dispatch(ExecutionState.Heap(), cast Operation as uint64, Words);
+end function;
+
+end unit;
+

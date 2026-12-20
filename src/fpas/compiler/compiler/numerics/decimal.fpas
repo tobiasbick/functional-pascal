@@ -1,0 +1,163 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#numerics)
+
+unit Compiler.Numerics.Decimal;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.Numerics.Digits as TextDigits;
+uses Compiler.Source.Numerics.Limbs as Words128;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+uses Compiler.Source.Numerics.Magnitudes as Magnitudes;
+uses Compiler.Source.Wire as RawWire;
+
+// Rounds decimal digits to `Keep` significant digits using round-to-nearest-ties-to-even.
+function RoundDecimalDigits(Digits: string; Keep: int64): string;
+begin
+  if Keep <= 0 then
+    if Keep = 0 then
+      const First: int64 := TextDigits.DigitOf(Digits[0]);
+      if First > 5 then
+        return '1';
+      elsif First = 5 then
+        for I: int64 := 1 to Digits.Length() - 1 do
+          if Digits[I] <> '0' then
+            return '1';
+          end if;
+        end for;
+      end if;
+    end if;
+
+    return '0';
+  end if;
+
+  const Guard: int64 := TextDigits.DigitOf(Digits[Keep]);
+  var RoundUp: boolean := Guard > 5;
+  if Guard = 5 then
+    var Sticky: boolean := false;
+    for I: int64 := Keep + 1 to Digits.Length() - 1 do
+      if Digits[I] <> '0' then
+        Sticky := true;
+        break;
+      end if;
+    end for;
+
+    if Sticky or ((TextDigits.DigitOf(Digits[Keep - 1]) mod 2) = 1) then
+      RoundUp := true;
+    end if;
+  end if;
+
+  if not RoundUp then
+    return Strings.Slice(Digits, 0, Keep);
+  end if;
+  var Carry: int64 := 1;
+  var Reversed: array of string := [];
+  for I: int64 := Keep - 1 downto 0 do
+    const Sum: int64 := TextDigits.DigitOf(Digits[I]) + Carry;
+    if Sum = 10 then
+      Reversed := Reversed + ['0'];
+      Carry := 1;
+    else
+      Reversed := Reversed + [string.FromCodePoint(48 + Sum)];
+      Carry := 0;
+    end if;
+  end for;
+
+  if Carry = 1 then
+    Reversed := Reversed + ['1'];
+  end if;
+  var Out: string := '';
+  for I: int64 := Reversed.Length() - 1 downto 0 do
+    Out := Out + Reversed[I];
+  end for;
+
+  return Out;
+end function;
+
+// Convert Lit to the IR decimal representation with ties-to-even rounding. Return a
+// one-byte sign, signed little-endian exponent, and 16-byte coefficient, or None if it cannot
+// be represented.
+public function EncodeDecimal(Lit: NumLiteral.LiteralSpec): option of array of uint8;
+begin
+  var SignByte: uint8 := 0;
+  if Lit.Negative then
+    SignByte := 1;
+  end if;
+  var Digits: string := Lit.Digits;
+  var Exp: int64 := Lit.Exponent;
+  if Lit.IsHex then
+    // Decimal128 magnitudes are below 10^6145 and need at most 5104 hex digits.
+    // MakeLiteral already removed any leading zeros.
+    if Digits.Length() > 5104 then
+      return None;
+    end if;
+
+    Digits := Magnitudes.BigToDecimalString(Magnitudes.BigFromDigits(Lit.Digits, 16));
+    Exp := 0;
+  end if;
+
+  if Digits = '0' then
+    return Some([SignByte] + RawWire.U32(0) + Words128.LimbsToBytes([0, 0, 0, 0], 16));
+  end if;
+
+  // Strip trailing zeros first.
+  var Last: int64 := Digits.Length();
+  while (Last > 1) and (Digits[Last - 1] = '0') do
+    Last := Last - 1;
+    Exp := Exp + 1;
+  end while;
+
+  Digits := Strings.Slice(Digits, 0, Last);
+
+  // Round once at the coarser of the coefficient and exponent limits.
+  var Drop: int64 := Digits.Length() - 34;
+  if -6176 - Exp > Drop then
+    Drop := -6176 - Exp;
+  end if;
+
+  if Drop > 0 then
+    Digits := RoundDecimalDigits(Digits, Digits.Length() - Drop);
+    Exp := Exp + Drop;
+    if Digits = '0' then
+      return None;
+    end if;
+
+    if Digits.Length() > 34 then
+      Digits := Strings.Slice(Digits, 0, 34);
+      Exp := Exp + 1;
+    end if;
+  end if;
+
+  // Canonicalize trailing zeros up to the maximum exponent 6111.
+  Last := Digits.Length();
+  while (Last > 1) and (Digits[Last - 1] = '0') and (Exp < 6111) do
+    Last := Last - 1;
+    Exp := Exp + 1;
+  end while;
+
+  Digits := Strings.Slice(Digits, 0, Last);
+
+  // If exponent exceeds 6111, scale coefficient up while <= 34 digits remain.
+  while (Exp > 6111) and (Digits.Length() < 34) do
+    Digits := Digits + '0';
+    Exp := Exp - 1;
+  end while;
+
+  if Exp > 6111 then
+    return None;
+  end if;
+
+  case Words128.ParseLimbs4(Digits, 10) of
+    when None:
+      return None;
+    when Some(const Coeff: array of int64):
+      var RawExp: int64 := Exp;
+      if RawExp < 0 then
+        RawExp := RawExp + Words128.Base32;
+      end if;
+
+      return Some([SignByte] + RawWire.U32(RawExp) + Words128.LimbsToBytes(Coeff, 16));
+  end case;
+end function;
+
+end unit;
+

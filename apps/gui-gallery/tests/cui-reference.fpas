@@ -1,0 +1,234 @@
+// [Documentation](../README.md#cui-reference)
+
+program CuiReference;
+
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+
+uses Tests.Reference.Navigation as Navigation;
+
+library Cui 'cui';
+
+type Context = cpointer of C.Untyped;
+
+type Frame = cpointer of procedure(Ui: Context; User: option of cpointer of C.Untyped);
+
+@C.Layout
+type Size = record
+  public Kind: int32 := 0;
+  public Value: float32 := 0.0;
+end record;
+
+@C.Layout
+type Color = record
+  public R: uint8 := 0;
+  public G: uint8 := 0;
+  public B: uint8 := 0;
+  public A: uint8 := 0;
+end record;
+
+@C.Layout
+type Box = record
+  public Reserved: int32 := 0;
+  public Id: option of cpointer of C.Char := None;
+  public Direction: int32 := 0;
+  public Width: Size := Size();
+  public Height: Size := Size();
+  public MinWidth: float32 := 0.0;
+  public MaxWidth: float32 := 0.0;
+  public MinHeight: float32 := 0.0;
+  public MaxHeight: float32 := 0.0;
+  public Pad: float32 := 0.0;
+  public PadX: float32 := 0.0;
+  public PadY: float32 := 0.0;
+  public PadTop: float32 := 0.0;
+  public PadRight: float32 := 0.0;
+  public PadBottom: float32 := 0.0;
+  public PadLeft: float32 := 0.0;
+  public Gap: float32 := 0.0;
+  public Columns: int32 := 0;
+  public MinColumnWidth: float32 := 0.0;
+  public Wrap: boolean := false;
+  public Align: int32 := 0;
+  public Justify: int32 := 0;
+  public Background: Color := Color();
+  public BorderColor: Color := Color();
+  public Border: float32 := 0.0;
+  public Radius: float32 := 0.0;
+  public RadiusTopLeft: float32 := 0.0;
+  public RadiusTopRight: float32 := 0.0;
+  public RadiusBottomRight: float32 := 0.0;
+  public RadiusBottomLeft: float32 := 0.0;
+  public Elevation: int32 := 0;
+  public ScrollX: boolean := false;
+  public ScrollY: boolean := false;
+  public Clip: boolean := false;
+  public Opacity: float32 := 0.0;
+  public TextDirection: int32 := 0;
+end record;
+
+@C.Layout
+type AppDescription = record
+  public Title: cpointer of C.Char;
+  public Width: int32;
+  public Height: int32;
+  public MinWidth: int32 := 0;
+  public MinHeight: int32 := 0;
+  public FixedSize: boolean := false;
+  public Continuous: boolean := false;
+  public NoVsync: boolean := false;
+  public Hidden: boolean := false;
+  public Renderer: int32 := 0;
+  public Theme: int32 := 0;
+  public Accent: int32 := 0;
+  public FollowSystemTheme: boolean := false;
+  public AppId: option of cpointer of C.Char := None;
+  public Placement: option of cpointer of C.Untyped := None;
+  public CustomTitleBar: boolean := false;
+  // Load a system font for Chinese, Japanese and Korean text at startup.
+  public LoadSystemCjk: boolean := false;
+end record;
+
+function RunNative(
+  Description: cpointer of AppDescription;
+  Draw: Frame;
+  User: option of cpointer of C.Untyped
+): int32 external Cui name 'cui_app_run';
+
+function BeginBox(Ui: Context; Options: cpointer of Box): uint32 external Cui name 'cui_box_begin';
+
+procedure EndBox(Ui: Context) external Cui name 'cui_box_end';
+
+procedure Label(Ui: Context; Text: string) external Cui name 'cui_label';
+
+procedure Separator(Ui: Context) external Cui name 'cui_separator';
+
+procedure DrawEmpty(Ui: Context; User: option of cpointer of C.Untyped);
+begin
+end procedure;
+
+procedure DrawLayout(Ui: Context; User: option of cpointer of C.Untyped);
+begin
+  // CUI_FILL, CUI_PX(72), and CUI_COLOR_SURFACE from cui.h.
+  const Fill: Size := Size(Kind := 1, Value := 1.0);
+  const TileHeight: Size := Size(Kind := 2, Value := 72.0);
+  const Surface: Color := Color(R := 2, G := 197, B := 29);
+  using const Options: C.Block of Box := C.Allocate(1);
+  Options.Store(0, Box(Width := Fill, Height := Fill, Pad := 24.0, Gap := 16.0));
+  discard BeginBox(Ui, Options.Address());
+  Label(Ui, 'Responsive grid');
+  Separator(Ui);
+  Options.Store(
+    0, Box(Direction := 3, Width := Fill, Columns := 3, MinColumnWidth := 200.0, Gap := 16.0)
+  );
+  discard BeginBox(Ui, Options.Address());
+  for Name: string in ['Navigation', 'Content', 'Inspector'] do
+    Options.Store(
+      0, Box(
+        Width := Fill, Height := TileHeight, Pad := 14.0, Background := Surface,
+        Border := 1.0, Radius := 12.0
+      )
+    );
+    discard BeginBox(Ui, Options.Address());
+    Label(Ui, Name);
+    EndBox(Ui);
+  end for;
+
+  EndBox(Ui);
+  EndBox(Ui);
+end procedure;
+
+// Run the selected reference through CUI's application loop.
+procedure Run(Empty: boolean; Width: int32);
+requires Width >= 360;
+ensures true;
+begin
+  using const Title: C.Block of C.Char := C.TextBlock('GUI Gallery');
+  using const Description: C.Block of AppDescription := C.Allocate(1);
+  Description.Store(0, AppDescription(Title := Title.Address(), Width := Width, Height := 320));
+  const Draw: Frame := if Empty then
+    C.Callback(DrawEmpty)
+  else
+    C.Callback(DrawLayout)
+  end if;
+
+  if RunNative(Description.Address(), Draw, None) <> 0 then
+    panic('Could not open the CUI reference window');
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Width: int32 := if Args.Length() = 2 then
+    Parse.Int32(Args[1], Format.Radix.Decimal).Unwrap()
+  else
+    480
+  end if;
+  if (Args.Length() > 0) and (Args[0] in [
+    'navigation',
+    'drawer',
+    'dark',
+    'buttons',
+    'inputs',
+    'selection',
+    'capture',
+    'capture-view',
+    'disclosure',
+    'disclosure-view',
+    'reader',
+    'reader-view',
+    'grid',
+    'grid-view',
+    'code',
+    'code-view',
+    'social',
+    'social-view',
+    'planning',
+    'planning-view',
+    'motion',
+    'motion-view',
+    'ai',
+    'ai-view',
+    'audio',
+    'audio-view',
+    'files',
+    'files-view',
+    'developer',
+    'developer-view',
+    'overview', 'overview-view',
+    'canvas', 'canvas-view', 'voice', 'voice-view',
+    'creative', 'creative-view',
+    'instruments', 'instruments-view',
+    'more-developer', 'more-developer-view',
+    'more-charts',
+    'more-charts-view',
+    'pickers',
+    'pickers-view',
+    'smart',
+    'smart-view',
+    'actions',
+    'actions-view',
+    'charts',
+    'charts-view',
+    'data-view',
+    'data',
+    'feedback',
+    'feedback-view',
+    'layout-page-view',
+    'navigation-page',
+    'overlays',
+    'profile',
+    'notifications',
+    'buttons-confirm'
+  ])
+  then
+    Navigation.Run(Args[0], Width);
+  else
+    Run((Args.Length() > 0) and (Args[0] = 'empty'), Width);
+  end if;
+end;
+
+end program;
+

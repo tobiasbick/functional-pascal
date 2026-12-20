@@ -1,0 +1,27 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+unit Demo.Wrapper;
+
+uses Demo.Core as First;
+
+// Combines an exported value with a private field for visibility checks.
+public type State = record
+  // The part of the state that other units can read.
+  public Value: int64;
+  HiddenValue: int64 := 0;
+
+  // Returns the sum of the exported value and the private field.
+  public function Total(Self: State): int64;
+  begin
+    return Self.Value + Self.HiddenValue;
+  end function;
+end record;
+
+// Returns the sum of both fields in `Item` and the next core value.
+public function Measure(Item: State): int64;
+begin
+  return Item.Total() + First.ReadValue();
+end function;
+
+end unit;
+

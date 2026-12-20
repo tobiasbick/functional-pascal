@@ -1,0 +1,186 @@
+// [Documentation](../../../README.md#overview)
+
+unit Pages.Overview.View;
+
+uses Std.Ui.Gui.Charts as Charts;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Selection as Controls;
+uses Std.Ui.Gui.Views as Gui;
+
+uses App.State as Model;
+uses Pages.Inputs.State as Inputs;
+uses Pages.Selection.State as Selection;
+
+type View = Gui.View of Model.Message;
+
+const Secondary: L.Color := L.Color.Theme(L.ColorRole.TextSecondary);
+
+function Intro(): View;
+begin
+  return View.Container(
+    L.BoxOptions(Gap := 14.0, PadBottom := 8.0), [
+      View.Heading('Components for FPas', 1),
+      View.StyledText(
+        'Forms, tables, charts, planning boards and chat pieces that draw themselves the same way on Windows, macOS and Linux. Every one works from the keyboard.',
+        Nav.TextStyle(Color := Secondary, Points := 15.0)
+      ),
+      View.Container(
+        L.BoxOptions(Flow := L.Flow.Row, Gap := 8.0, PadTop := 6.0, Wrap := true), [
+          View.StyledButton(
+            'browse', 'Browse components',
+            Nav.ButtonStyle(Variant := Nav.ButtonVariant.Primary, IconRight := Icons.ArrowRight),
+            Model.Message.SelectPage(1)
+          ),
+          View.StyledButton(
+            'palette', 'Open command palette',
+            Nav.ButtonStyle(Variant := Nav.ButtonVariant.Outline, Icon := Icons.Command),
+            Model.Message.TogglePalette
+          )
+        ]
+      )
+    ]
+  );
+end function;
+
+function Metric(Id: string; Data: Charts.Metric): View;
+begin
+  return View.Visualization(Charts.Figure(Id := Id, Plot := Charts.Plot.MetricCard(Data)));
+end function;
+
+function Metrics(): View;
+begin
+  return View.Container(
+    L.BoxOptions(Flow := L.Flow.Grid, Columns := 3, MinColumnWidth := 200.0, Gap := 16.0), [
+      Metric('components', Charts.Metric(Label := 'Components', Value := '150', Icon := Icons.Box)),
+      Metric(
+        'time', Charts.Metric(
+          Label := 'Frame time', Value := '0.4 ms', Icon := Icons.Zap,
+          Delta := -18.0, DeltaLabel := '-18% vs v0.9', LowerIsBetter := true,
+          Spark := [9.0, 7.0, 8.0, 6.0, 5.0, 6.0, 4.0, 4.0, 3.0]
+        )
+      ),
+      Metric(
+        'dependencies',
+        Charts.Metric(Label := 'Dependencies', Value := '0', Icon := Icons.Package)
+      )
+    ]
+  );
+end function;
+
+function Workspace(Profile: Inputs.State; SummaryEnabled: boolean): View;
+begin
+  const Notice: Nav.Notice := Nav.Notice(
+    Title := 'Workspace created',
+    Description := 'It is empty for now. Start with a project.', Success := true
+  );
+  const Summary: string := 'Email me a weekly summary';
+  return View.CardSurface(
+    L.CardOptions(Gap := 16.0), [
+      View.Container(
+        L.BoxOptions(Gap := 4.0), [
+          View.Heading('Create a workspace', 4),
+          View.StyledText(
+            'You can invite people once it exists.',
+            Nav.TextStyle(Color := Secondary)
+          )
+        ]
+      ),
+      View.Field(
+        'ov-name',
+        Profile.Name,
+        Fields.FieldStyle(Label := 'Name', Placeholder := 'Your name', Capacity := 64),
+        function(Value: string): Model.Message begin
+          return Model.Message.Edit(Inputs.Message.Name(Value));
+        end function
+      ),
+      View.Field(
+        'ov-email', Profile.Email, Fields.FieldStyle(
+          Label := 'Email', Icon := Icons.Mail,
+          Placeholder := 'you@company.com', Capacity := 96
+        ),
+        function(Value: string): Model.Message begin
+          return Model.Message.Edit(Inputs.Message.Email(Value));
+        end function
+      ),
+      View.CheckRow(
+        Summary, Summary, SummaryEnabled, Controls.CheckStyle(),
+        function(Value: boolean): Model.Message begin
+          return Model.Message.Choose(Selection.Message.Summary(Value));
+        end function
+      ),
+      View.StyledButton(
+        'create', 'Create workspace', Nav.ButtonStyle(
+          Variant := Nav.ButtonVariant.Primary,
+          FullWidth := true, Feedback := Notice
+        ), Model.Message.Preview
+      )
+    ], None
+  );
+end function;
+
+function Member(Name: string; Email: string; Role: string; Status: string): View;
+begin
+  const Tone: F.Tone := if Role = 'Owner' then
+    F.Tone.Accent
+  else
+    F.Tone.Neutral
+  end if;
+  return View.Container(
+    L.BoxOptions(Flow := L.Flow.Row, Gap := 12.0, PadY := 4.0), [
+      View.Avatar(Name, F.AvatarStyle(Points := 34.0, Status := Status)),
+      View.Container(
+        L.BoxOptions(Width := L.Extent.Fill, Gap := 1.0), [
+          View.StyledText(Name, Nav.TextStyle(Typeface := Nav.Font.Medium, NoWrap := true)),
+          View.StyledText(Email, Nav.TextStyle(Points := 12.0, Color := Secondary, NoWrap := true))
+        ]
+      ),
+      View.StyledBadge(Role, F.BadgeStyle(Tone := Tone))
+    ]
+  );
+end function;
+
+function Team(): View;
+begin
+  return View.CardSurface(
+    L.CardOptions(Gap := 12.0), [
+      View.Container(
+        L.BoxOptions(Flow := L.Flow.Row), [
+          View.Container(
+            L.BoxOptions(Gap := 4.0, Width := L.Extent.Fill), [
+              View.Heading('Team', 4),
+              View.StyledText('Four people, one owner.', Nav.TextStyle(Color := Secondary))
+            ]
+          ),
+          View.StyledButton(
+            'invite',
+            'Invite',
+            Nav.ButtonStyle(Icon := Icons.UserPlus, Size := Nav.Size.Small),
+            Model.Message.Preview
+          )
+        ]
+      ),
+      Member('Jonas Berg', 'jonas@example.com', 'Owner', 'online'),
+      Member('Priya Nair', 'priya@example.com', 'Admin', 'away'),
+      Member('Tomas Rivera', 'tomas@example.com', 'Editor', ''),
+      Member('Lena Fischer', 'lena@example.com', 'Viewer', '')
+    ], None
+  );
+end function;
+
+// Build the landing page from the shared profile and weekly summary in S.
+public function Sections(Profile: Inputs.State; SummaryEnabled: boolean): array of View;
+begin
+  return [
+    Intro(), Metrics(), View.Container(
+      L.BoxOptions(Flow := L.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0),
+      [Workspace(Profile, SummaryEnabled), Team()]
+    )
+  ];
+end function;
+
+end unit;
+

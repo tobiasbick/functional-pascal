@@ -1,0 +1,334 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Run.DebugEvents;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Compiler.Source.Text as SourceText;
+
+var Human: boolean := false;
+var Interactive: boolean := false;
+
+// Select the display. Explicit requests the selected format even with redirected streams.
+// Live enables a command prompt at each stop.
+public procedure Configure(JsonMode: boolean; Explicit: boolean; Live: boolean);
+begin
+  Human := not JsonMode and (Explicit or Progress.OutputTerminal);
+  Interactive := Human and Live;
+end procedure;
+
+// Report whether the session writes the JSON Lines protocol.
+public function Structured(): boolean;
+begin
+  return not Human;
+end function;
+
+// Write a protocol error with its diagnostic. Status identifies a usage or execution failure.
+public procedure ReportError(Message: string; Status: uint8);
+begin
+  if Human then
+    Console.WriteErrorLn('  ERROR     ' + Progress.Lines(Message, '            '));
+  else
+    Console.WriteLn(
+      CliDiagnostics.JsonHeader + ',"event":"error","message":' + Json.Quote(Message) +
+      CliDiagnostics.ProblemField(Message, Status) + '}'
+    );
+  end if;
+end procedure;
+
+function Value(Doc: Json.JsonDocument; Node: int64; Key: string): string;
+begin
+  const At: int64 := Fields.Field(Doc, Node, Key);
+  if At < 0 then
+    return '';
+  end if;
+
+  case Doc.GetNode(At).Value of
+    when Json.JsonValue.StringValue(const Text: string), Json.JsonValue.NumberValue(const Text: string):
+      return Text;
+    when Json.JsonValue.BoolValue(const Flag: boolean):
+      return if Flag then
+        'true'
+      else
+        'false'
+      end if;
+    when Json.JsonValue.NullValue, Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return '';
+  end case;
+end function;
+
+function FileLine(FilePath: string; Line: int64): option of string;
+begin
+  if Line < 1 then
+    return None;
+  end if;
+
+  case Fs.ReadBytes(FilePath) of
+    when Ok(const Data: array of uint8):
+      return SourceText.LineByNumber(Data, Line);
+    when Error(_):
+      null;
+  end case;
+
+  return None;
+end function;
+
+procedure Stopped(Doc: Json.JsonDocument);
+begin
+  const Path: string := OutputPaths.Absolute(Value(Doc, Doc.Root, 'file'));
+  const At: int64 := Fields.Field(Doc, Doc.Root, 'line');
+  const Number: int64 := if At >= 0 then
+    case Json.TryToInt64(Doc.GetNode(At).Value) of
+      when Some(const N: int64): N;
+      when None: 0;
+    end case
+  else
+    0
+  end if;
+  const Line: string := Diagnostics.FormatDecimal(Number);
+  const Reason: string := Value(Doc, Doc.Root, 'reason');
+  const Routine: string := Value(Doc, Doc.Root, 'routine');
+  const Place: string := Progress.Display(Path) + ':' + Line + '  ' + Progress.Display(Routine);
+  const Snippet: option of string := FileLine(Path, Number);
+  const Encoded: string := case Snippet of
+    when Some(const Code: string): Json.Quote(Code);
+    when None: 'null';
+  end case;
+  if Progress.Mode = 'jsonl' then
+    Progress.Event(
+      'debug.stopped', 'STOP', Place, ',"file":' + Json.Quote(Path) + ',"line":' + Line +
+        ',"routine":' + Json.Quote(
+        Routine
+      ) + ',"reason":' + Json.Quote(Reason) + ',"source":' + Encoded
+    );
+  end if;
+  const Header: string := '  STOP      ' + Reason + '  ' + Place;
+  const SourceRow: string := case Snippet of
+    when Some(const Code: string): #10'    > ' + Line + ' | ' + Progress.Display(Code);
+    when None: '';
+  end case;
+  if Human then
+    Console.WriteLn(Header + SourceRow);
+  elsif Progress.Mode = 'text' then
+    Console.WriteErrorLn(Header + SourceRow);
+  end if;
+end procedure;
+
+procedure ShowRows(Doc: Json.JsonDocument; Kind: string);
+begin
+  const Key: string := if Kind = 'locals' then
+    'bindings'
+  else
+    'frames'
+  end if;
+  const At: int64 := Fields.Field(Doc, Doc.Root, Key);
+  if At < 0 then
+    return;
+  end if;
+
+  Console.WriteLn(
+    if Kind = 'locals' then
+      '  LOCALS    Frame ' + Value(Doc, Doc.Root, 'frame')
+    else
+      '  STACK'
+    end if
+  );
+  case Doc.GetNode(At).Value of
+    when Json.JsonValue.ArrayValue(const Rows: array of int64):
+      for Row: int64 in Rows do
+        if Kind = 'locals' then
+          const Size: string := Value(Doc, Row, 'length');
+          const Data: string := if Size = '' then
+            Value(Doc, Row, 'value')
+          else
+            'length ' + Size
+          end if;
+          const Prefix: string := '    ' + Progress.Pad(
+            Progress.Display(Value(Doc, Row, 'name')),
+            18
+          ) +
+            Progress.Pad(Value(Doc, Row, 'kind'), 12);
+          Console.WriteLn(Prefix + Progress.Lines(Data, Progress.Pad('', Prefix.Length())));
+        else
+          Console.WriteLn(
+            '    #' + Value(Doc, Row, 'frame') + '  ' + Progress.Pad(
+              Progress.Display(Value(Doc, Row, 'routine')),
+              18
+            ) +
+            Progress.Display(
+              OutputPaths.Absolute(Value(Doc, Row, 'file'))
+            ) + ':' + Value(Doc, Row, 'line')
+          );
+        end if;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      null;
+  end case;
+end procedure;
+
+procedure AppendPath(
+  var Output: Builder.Buffer;
+  var Copied: int64;
+  Data: array of uint8;
+  Doc: Json.JsonDocument;
+  Row: int64
+);
+begin
+  const Raw: string := Value(Doc, Row, 'file');
+  const Full: string := OutputPaths.Absolute(Raw);
+  if Raw = Full then
+    return;
+  end if;
+  const First: int64 := Doc.GetNode(Fields.Field(Doc, Row, 'file')).Position;
+  var Past: int64 := First + 1;
+  // The parsed field is a JSON string. Skip escaped quotes when finding its end.
+  while Data[Past] <> 34 do
+    Past := Past + (if Data[Past] = 92 then
+      2
+    else
+      1
+    end if);
+  end while;
+
+  Builder.Append(var Output, SourceText.Decode(Data, Copied, First));
+  Builder.Append(var Output, Json.Quote(Full));
+  Copied := Past + 1;
+end procedure;
+
+procedure WriteProtocol(Data: array of uint8; Doc: Json.JsonDocument; Kind: string);
+begin
+  if Kind = 'breakpoint' then
+    const Selector: string := Value(Doc, Doc.Root, 'file');
+    if not Paths.IsAbsolute(Selector, Paths.NativeStyle()) then
+      const Condition: string := Value(Doc, Doc.Root, 'condition');
+      const Clause: string := if Condition = '' then
+        ''
+      else
+        ',"condition":' + Json.Quote(Condition)
+      end if;
+      Console.WriteLn(
+        '{"event":"breakpoint","selector":' + Json.Quote(Selector) +
+        ',"line":' + Value(Doc, Doc.Root, 'line') + Clause + '}'
+      );
+      return;
+    end if;
+  end if;
+
+  var Output: Builder.Buffer := Builder.Empty();
+  var Copied: int64 := 0;
+  if Kind = 'stack' then
+    case Doc.GetNode(Fields.Field(Doc, Doc.Root, 'frames')).Value of
+      when Json.JsonValue.ArrayValue(const Rows: array of int64):
+        for Row: int64 in Rows do
+          AppendPath(var Output, var Copied, Data, Doc, Row);
+        end for;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+        null;
+    end case;
+  else
+    AppendPath(var Output, var Copied, Data, Doc, Doc.Root);
+  end if;
+
+  Builder.Append(var Output, SourceText.Decode(Data, Copied, Data.Length()));
+  Console.WriteLn(Builder.Finish(Output));
+end procedure;
+
+// Render one debugger event. Translate reported source locations at the CLI boundary.
+public procedure Publish(RecordText: string);
+begin
+  if not Human and ('"event":"error"' in RecordText) then
+    const ErrorDoc: Json.JsonDocument := Json.Parse(RecordText.ToUtf8Bytes()).Unwrap();
+    ReportError(Value(ErrorDoc, ErrorDoc.Root, 'message'), 1);
+    return;
+  end if;
+
+  if not Human and not ('"event":"stopped"' in RecordText) and not ('"event":"stack"' in RecordText)
+    and not ('"event":"breakpoint"' in RecordText)
+  then
+    Console.WriteLn(RecordText);
+    return;
+  end if;
+  const RecordBytes: array of uint8 := RecordText.ToUtf8Bytes();
+  const Doc: Json.JsonDocument := Json.Parse(RecordBytes).Unwrap();
+  const Kind: string := Value(Doc, Doc.Root, 'event');
+  if not Human then
+    WriteProtocol(RecordBytes, Doc, Kind);
+    if Progress.Mode = 'off' then
+      return;
+    end if;
+  end if;
+
+  if Kind = 'stopped' then
+    Stopped(Doc);
+  elsif Human then
+    case Kind of
+      when 'session':
+        Console.WriteLn('  DEBUG     Session started');
+      when 'error':
+        Console.WriteLn(
+          '  ERROR     ' + Progress.Lines(Value(Doc, Doc.Root, 'message'), '            ')
+        );
+      when 'locals', 'stack':
+        ShowRows(Doc, Kind);
+      when 'breakpoint':
+        const Condition: string := Value(Doc, Doc.Root, 'condition');
+        const Clause: string := if Condition = '' then
+          ''
+        else
+          ' if ' + Progress.Display(Condition)
+        end if;
+        Console.WriteLn(
+          '  BREAK     ' + Progress.Display(
+            Value(Doc, Doc.Root, 'file')
+          ) + ':' + Value(Doc, Doc.Root, 'line') + Clause
+        );
+      when 'output':
+        const Stream: string := Value(Doc, Doc.Root, 'stream');
+        const At: int64 := Fields.Field(Doc, Doc.Root, 'text');
+        const Data: string := if At >= 0 then
+          Value(Doc, Doc.Root, 'text')
+        else
+          Value(Doc, Doc.Root, 'hex')
+        end if;
+        const Label: string := if At >= 0 then
+          Stream
+        else
+          Stream + ' hex'
+        end if;
+        Console.Write(Progress.TextBlock(Label, Data));
+      when 'exited':
+        const Status: string := if Fields.Field(Doc, Doc.Root, 'signal') >= 0 then
+          'signal ' + Value(Doc, Doc.Root, 'signal')
+        else
+          'code ' + Value(Doc, Doc.Root, 'exitCode')
+        end if;
+        Console.WriteLn('  EXIT      ' + Status);
+      else
+        Console.WriteLn('  DEBUG     ' + Kind);
+    end case;
+  end if;
+
+  if Interactive and (Kind in [
+    'stopped',
+    'locals',
+    'stack',
+    'breakpoint',
+    'breakpoints-cleared',
+    'error'
+  ])
+  then
+    Console.Write('(debug) ');
+  end if;
+end procedure;
+
+end unit;
+

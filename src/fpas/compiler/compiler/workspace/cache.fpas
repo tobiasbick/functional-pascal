@@ -1,0 +1,232 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#artifact-cache)
+
+unit Compiler.Workspace.Cache;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Wire as Wire;
+uses Compiler.Workspace.Cache.Entries as Entries;
+uses Compiler.Workspace.Cache.Gc as Gc;
+uses Compiler.Workspace.Cache.Policy as Policy;
+uses Compiler.Workspace.CacheDirectory as CacheDirectory;
+uses Compiler.Workspace.ProjectModel as Model;
+
+// A cached image and the input digests used to produce it.
+public type Entry = Entries.Entry;
+
+// Return the default cache beside the invoked source or manifest at Input, honoring CLI/env overrides.
+public function DefaultDirectory(Input: string): string;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  return CacheDirectory.Resolve(
+    Paths.Join(Paths.Parent(Input, Style), Model.DefaultCacheName, Style)
+  );
+end function;
+
+// Return the location in Root for the input or target Path and artifact Suffix.
+public function LocationFor(Root: string; Path: string; Suffix: string): string;
+begin
+  const Name: string := Fingerprints.Text(Identity.PathId(Path));
+  return Paths.Join(Root, Name + Suffix, Paths.NativeStyle());
+end function;
+
+// Return the cache suffix for an explicit workspace Member. An empty path keeps the full scope.
+public function SelectionSuffix(Member: string): string;
+begin
+  return if Member = '' then
+    ''
+  else
+    '.' + Fingerprints.Bytes(Identity.Key(Member).ToUtf8Bytes())
+  end if;
+end function;
+
+// Create the cache directory for Location. Return false if it is unavailable.
+public function EnsureDirectory(Location: string): boolean;
+begin
+  const Parent: string := Paths.Parent(Location, Paths.NativeStyle());
+  var Status: result of (Fs.EntryInfo, Fs.IoError) := Fs.Stat(Parent);
+  if Status is Error(Fs.IoError.NotFound) then
+    discard Directory.CreateAll(Parent);
+    Status := Fs.Stat(Parent);
+  end if;
+
+  return case Status of
+    when Ok(const Info: Fs.EntryInfo): Info.Kind = Fs.EntryKind.Directory;
+    when Error(_): false;
+  end case;
+end function;
+
+// Return Key as an absolute path when it can be resolved.
+public function Absolute(Key: string): string;
+begin
+  return Identity.Absolute(Key);
+end function;
+
+// Stream the compiler at Exe into a content digest. Return an empty array on failure.
+public function ToolDigest(Exe: string): array of uint8;
+begin
+  return case Fingerprints.FileDigest(Exe) of
+    when Ok(const Digest: array of uint8): Digest;
+    when Error(_): [];
+  end case;
+end function;
+
+// Combine captured file digests with the pre-build Tool digest for Exe.
+// An empty tool entry indicates a failed read or conflicting observations.
+public function BuildDigests(
+  Snapshot: Inputs.Snapshot;
+  Exe: string;
+  Tool: array of uint8
+): dict of string to array of uint8;
+begin
+  var Digests: dict of string to array of uint8 := if Snapshot.DigestsOnly then
+    Snapshot.Files
+  else
+    Fingerprints.DigestMap(Snapshot.Files)
+  end if;
+  if (Exe in Snapshot.Missing) or ((Exe in Digests) and (Digests[Exe] <> Tool)) then
+    Digests[Exe] := [];
+  else
+    Digests[Exe] := Tool;
+  end if;
+
+  return Digests;
+end function;
+
+// Verify that Saved matches the current invocation and the compiler and captured input digests.
+public function Fresh(Saved: Entry; Context: string; Exe: string): boolean;
+begin
+  return (Saved.Context = Context) and (Exe in Saved.Files)
+    and Fingerprints.MatchesDigests(Saved.Files);
+end function;
+
+// Publish Contents at Location atomically and durably, replacing a regular file.
+public function Publish(
+  Location: string;
+  Contents: array of uint8
+): result of (boolean, Fs.IoError);
+begin
+  case Fs.Stat(Location) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+      discard try File.ReplaceBytesDurable(Location, Contents);
+    when Error(Fs.IoError.NotFound):
+      case File.CreateBytesDurable(Location, Contents) of
+        when Ok(_):
+          null;
+        when Error(Fs.IoError.AlreadyExists):
+          discard try File.ReplaceBytesDurable(Location, Contents);
+        when Error(const Failure: Fs.IoError):
+          return Error(Failure);
+      end case;
+    when Ok(_), Error(_):
+      return Error(Fs.IoError.Other);
+  end case;
+
+  return Ok(true);
+end function;
+
+function WriteRaw(Location: string; Saved: Entry): result of (boolean, Fs.IoError);
+begin
+  const Contents: array of uint8 := Entries.Encode(Saved);
+  if Contents.Length() > Entries.Limit then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  return Publish(Location, Contents);
+end function;
+
+// Publish Saved atomically at Location when persistent caching is enabled, then trigger throttled GC.
+public function Save(Location: string; Saved: Entry): result of (boolean, Fs.IoError);
+begin
+  if Policy.Current().MaxMb = 0 then
+    return Ok(true);
+  end if;
+  const Outcome: boolean := try WriteRaw(Location, Saved);
+  const Style: Paths.Style := Paths.NativeStyle();
+  Gc.MaybeSweep(Paths.Parent(Location, Style), Paths.Name(Location, Style));
+  return Ok(Outcome);
+end function;
+
+function ReadRaw(Location: string): option of Entry;
+begin
+  const Parent: string := Paths.Parent(Location, Paths.NativeStyle());
+  case Fs.Stat(Parent) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.Directory:
+      null;
+    when Ok(_), Error(_):
+      return None;
+  end case;
+
+  case Fs.Stat(Location) of
+    when Ok(const Info: Fs.EntryInfo) if (Info.Kind = Fs.EntryKind.RegularFile) and (Info.Size <=
+      cast Entries.Limit as uint64):
+      null;
+    when Ok(_), Error(_):
+      return None;
+  end case;
+
+  case Fs.ReadBytes(Location) of
+    when Ok(const Data: array of uint8):
+      case Entries.Decode(Data) of
+        when Ok(const Saved: Entry):
+          return Some(Saved);
+        when Error(_):
+          return None;
+      end case;
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Read the persistent entry at Location for inspection. Keep its last-use time.
+public function Peek(Location: string): option of Entry;
+begin
+  if Policy.Current().MaxMb = 0 then
+    return None;
+  end if;
+
+  return ReadRaw(Location);
+end function;
+
+// Read a persistent cache entry from Location when caching is enabled. Touch it for LRU on hit.
+public function Load(Location: string): option of Entry;
+begin
+  case Peek(Location) of
+    when Some(const Saved: Entry):
+      Gc.TouchOnHit(Location);
+      return Some(Saved);
+    when None:
+      return None;
+  end case;
+end function;
+
+// Verify the FPAS owner and integrity footer on the executable stored in Data.
+public function Owns(Data: array of uint8; OwnerId: array of uint8): boolean;
+begin
+  const Footer: int64 := Data.Length() - 20;
+  const Marker: array of uint8 := 'FPASOUT1'.ToUtf8Bytes();
+  if Footer <= 0 then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to 7 do
+    if (Data[Footer + Index] <> Marker[Index]) or (Data[Footer + 8 + Index] <> OwnerId[Index]) then
+      return false;
+    end if;
+  end for;
+  var Hash: int64 := 2166136261;
+  for Index: int64 := 0 to Footer + 15 do
+    Hash := ((Hash xor cast Data[Index] as int64) * 16777619) and 4294967295;
+  end for;
+
+  return Hash = Wire.ReadWord(Data, Footer + 16);
+end function;
+
+end unit;
+

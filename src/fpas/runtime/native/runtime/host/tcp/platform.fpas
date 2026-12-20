@@ -1,0 +1,216 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-tcp.md#platform-bindings)
+
+unit Native.Runtime.Host.Tcp.Platform;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Network.Abi as Abi;
+uses Native.Runtime.Host.Network.Sockets as Sockets;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library SocketApi
+  windows 'ws2_32.dll';
+  linux 'libc.so.6';
+end library;
+
+#if target.os = 'windows'
+@Rt.Routine
+function Receive(
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: int32;
+  Flags: int32
+): int32 external SocketApi name 'recv';
+
+@Rt.Routine
+function Send(
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: int32;
+  Flags: int32
+): int32 external SocketApi name 'send';
+
+@Rt.Routine
+function AcceptSocket(
+  File: Abi.Descriptor;
+  Peer: Mem.Address;
+  Length: Mem.Address
+): Abi.Descriptor external SocketApi name 'accept';
+
+#else
+@Rt.Routine
+function Receive(
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Flags: int32
+): int64 external SocketApi name 'recv';
+
+@Rt.Routine
+function Send(
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Flags: int32
+): int64 external SocketApi name 'send';
+
+@Rt.Routine
+function AcceptSocket(
+  File: Abi.Descriptor;
+  Peer: Mem.Address;
+  Length: Mem.Address;
+  Flags: int32
+): Abi.Descriptor external SocketApi name 'accept4';
+#endif
+@Rt.Routine
+function BeginListen(File: Abi.Descriptor; Backlog: int32): int32 external SocketApi name 'listen';
+
+@Rt.Routine
+function BeginConnect(
+  File: Abi.Descriptor;
+  Name: Mem.Address;
+  Length: uint32
+): int32 external SocketApi name 'connect';
+
+@Rt.Routine
+function Options(
+  File: Abi.Descriptor;
+  Level: int32;
+  Name: int32;
+  Value: Mem.Address;
+  Length: Mem.Address
+): int32 external SocketApi name 'getsockopt';
+
+@Rt.Routine
+function Shutdown(File: Abi.Descriptor; Direction: int32): int32 external SocketApi name 'shutdown';
+
+// Publish the bound TCP socket as a listener.
+@Rt.Routine
+public function Listen(
+  File: Abi.Descriptor;
+  Name: Mem.Address;
+  Size: uint32;
+  Reply: Mem.Address
+): boolean;
+begin
+  if not Sockets.BindSocket(File, Name, Size, Reply) then
+    return false;
+  end if;
+
+  if BeginListen(File, cast 128 as int32) <> cast 0 as int32 then
+    Sockets.Fault(Reply, Sockets.Last());
+    return false;
+  end if;
+
+  return true;
+end function;
+
+// Attempt the connect once. Return the native result.
+@Rt.Routine
+public function Connect(File: Abi.Descriptor; Name: Mem.Address; Size: uint32): int32;
+begin
+  return BeginConnect(File, Name, Size);
+end function;
+
+// Check whether a nonblocking connection completed successfully.
+@Rt.Routine
+public function ConnectStatus(File: Abi.Descriptor; Reply: Mem.Address): boolean;
+begin
+  const Value: Mem.Address := Mem.Stack(16);
+  const Size: Mem.Address := Addressing.At(Value, cast 8 as uint64);
+  Mem.StoreU64(Size, cast 0 as uint64, cast 4 as uint64);
+  if Options(File, Abi.SocketLevel(), Abi.SocketError(), Value, Size) <> cast 0 as int32 then
+    Sockets.Fault(Reply, Sockets.Last());
+    return false;
+  end if;
+  const Code: uint64 := Objects.ReadU32(Value, cast 0 as uint64);
+  if Code <> cast 0 as uint64 then
+    Sockets.Fault(Reply, Code);
+    return false;
+  end if;
+
+  return true;
+end function;
+
+// Accept a connection once. If it fails, store its native error in Status.
+@Rt.Routine
+public function Accept(File: Abi.Descriptor; Status: Mem.Address): Abi.Descriptor;
+begin
+#if target.os = 'windows'
+  const Peer: Abi.Descriptor := AcceptSocket(File, Mem.NullAddress, Mem.NullAddress);
+#else
+  const Peer: Abi.Descriptor := AcceptSocket(
+    File,
+    Mem.NullAddress,
+    Mem.NullAddress,
+    cast $80800 as int32
+  );
+#endif
+  if Peer = Abi.Invalid() then
+    Mem.StoreU64(Status, cast 0 as uint64, Sockets.Last());
+    return Abi.Invalid();
+  end if;
+#if target.os = 'windows'
+  // Accepted sockets inherit the listener's event selection. Remove it before using the stream.
+  if not Detach(Peer) or not Sockets.Configure(Peer) then
+    Mem.StoreU64(Status, cast 0 as uint64, Sockets.Last());
+    Sockets.Close(Peer);
+    return Abi.Invalid();
+  end if;
+#endif
+  return Peer;
+end function;
+
+#if target.os = 'windows'
+@Rt.Routine
+function SelectEvents(
+  File: Abi.Descriptor;
+  Event: Mem.Address;
+  Mask: int32
+): int32 external SocketApi name 'WSAEventSelect';
+
+@Rt.Routine
+function Detach(File: Abi.Descriptor): boolean;
+begin
+  return SelectEvents(File, Mem.NullAddress, cast 0 as int32) = cast 0 as int32;
+end function;
+#endif
+// Transfer up to Count bytes. A negative result leaves the native error available to Last.
+@Rt.Routine
+public function Transfer(
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Reading: boolean
+): int64;
+begin
+#if target.os = 'windows'
+  if Reading then
+    return cast Receive(File, Data, cast Count as int32, cast 0 as int32) as int64;
+  end if;
+
+  return cast Send(File, Data, cast Count as int32, cast 0 as int32) as int64;
+#else
+  if Reading then
+    return Receive(File, Data, Count, cast 0 as int32);
+  end if;
+
+  return Send(File, Data, Count, cast $4000 as int32); // MSG_NOSIGNAL.
+#endif
+end function;
+
+// Shut down writes while leaving the read direction open.
+@Rt.Routine
+public function ShutdownWrite(File: Abi.Descriptor; Reply: Mem.Address): boolean;
+begin
+  if Shutdown(File, cast 1 as int32) = cast 0 as int32 then
+    return true;
+  end if;
+
+  Sockets.Fault(Reply, Sockets.Last());
+  return false;
+end function;
+
+end unit;
+

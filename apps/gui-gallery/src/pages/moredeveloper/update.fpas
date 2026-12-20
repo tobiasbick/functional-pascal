@@ -1,0 +1,36 @@
+// [Documentation](../../../README.md#more-developer-tools)
+
+unit Pages.MoreDeveloper.Update;
+
+uses Std.Ui.Gui.Developer as D;
+
+uses Pages.MoreDeveloper.State as Local;
+
+// Apply a developer tool edit to S.
+public function Update(S: Local.State; Value: D.Event): Local.State;
+begin
+  var Next: Local.State := S;
+  case Value of
+    when D.Event.Matched(const Pattern: string, const Subject: string, const Flags: int32, _, _, _):
+      Next.Pattern := Pattern;
+      Next.Subject := Subject;
+      Next.Bits := Flags;
+    when D.Event.Requested(const Request: D.Http, _, _):
+      Next.Http := Request;
+    when D.Event.EndpointChanged(const Selected: int32, _):
+      Next.Endpoint := Selected;
+    when D.Event.FlagChanged(const Row: int32, const Env: int32, const Enabled: boolean, const Share: int32):
+      Next.Flags[cast Row as int64].Enabled[cast Env as int64] := Enabled;
+      Next.Flags[cast Row as int64].Share[cast Env as int64] := Share;
+    when D.Event.RangeChanged(const First: float64, const Last: float64):
+      Next.First := First;
+      Next.Last := Last;
+    when D.Event.TestAction(_, _, _), D.Event.FrameClicked(_), D.Event.RevisionClicked(_), D.Event.FileOpened(_), D.Event.DayHovered(_, _), D.Event.Inspect(_), D.Event.SelectRow(_, _), D.Event.OpenProblem(_), D.Event.Pairs(_), D.Event.Rules(_), D.Event.Scheduled(_, _, _), D.Event.Keys(_, _, _):
+      return S;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

@@ -1,0 +1,351 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Retry;
+
+uses Std.Crypto.Random as CryptoRandom;
+uses Std.Execution.Timers as Timers;
+uses Std.Math as Math;
+uses Std.Net.Http.Headers as Headers;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+uses Std.Time.Calendar as Calendar;
+
+// Validate RetryPolicy bounds.
+public function Valid(Policy: Model.RetryPolicy): boolean;
+begin
+  return (Policy.MaxAttempts >= 1) and (Policy.BaseDelayMs <= Policy.MaxDelayMs);
+end function;
+
+// Return true if Method is safe to repeat under Policy.
+public function PermitsMethod(Method: string; Policy: Model.RetryPolicy): boolean;
+begin
+  if Policy.AllowNonIdempotent then
+    return true;
+  end if;
+
+  return Method in ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE'];
+end function;
+
+// Return true if Status is listed in Policy.RetryStatuses.
+public function ShouldRetryStatus(Status: uint16; Policy: Model.RetryPolicy): boolean;
+begin
+  for Candidate: uint16 in Policy.RetryStatuses do
+    if Candidate = Status then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return true if Cause may be retried when no response bytes were delivered.
+// AmbiguousWrite is true when request body bytes were already transmitted on the wire.
+public function ShouldRetryError(
+  Cause: Model.HttpError;
+  AmbiguousWrite: boolean;
+  Delivered: boolean
+): boolean;
+begin
+  if Delivered then
+    return false;
+  end if;
+
+  case Cause of
+    when Model.HttpError.Connect, Model.HttpError.NameResolution, Model.HttpError.Tls:
+      return true;
+    when Model.HttpError.Transport, Model.HttpError.Truncated:
+      return not AmbiguousWrite;
+    when Model.HttpError.Timeout(const During: Model.Stage, const Expired: Model.Budget):
+      if Expired = Model.Budget.Total then
+        return false;
+      end if;
+
+      if During in [Model.Stage.Resolve, Model.Stage.Connect, Model.Stage.SecureConnect] then
+        return true;
+      end if;
+
+      return not AmbiguousWrite;
+    when Model.HttpError.InvalidUrl, Model.HttpError.InvalidMethod, Model.HttpError.InvalidHeader, Model.HttpError.InvalidOptions, Model.HttpError.Certificate, Model.HttpError.Protocol, Model.HttpError.HeaderLimit, Model.HttpError.BodyLimit, Model.HttpError.UploadLength, Model.HttpError.ConsumerStopped, Model.HttpError.InvalidRedirect, Model.HttpError.RedirectLimit, Model.HttpError.RedirectBody, Model.HttpError.ProxyAuth, Model.HttpError.ProxyConnect, Model.HttpError.Decode, Model.HttpError.SessionClosed, Model.HttpError.QueueFull:
+      return false;
+  end case;
+end function;
+
+function ParseMonth(Name: string): option of int64;
+begin
+  return case Name of
+    when 'Jan': Some(1);
+    when 'Feb': Some(2);
+    when 'Mar': Some(3);
+    when 'Apr': Some(4);
+    when 'May': Some(5);
+    when 'Jun': Some(6);
+    when 'Jul': Some(7);
+    when 'Aug': Some(8);
+    when 'Sep': Some(9);
+    when 'Oct': Some(10);
+    when 'Nov': Some(11);
+    when 'Dec': Some(12);
+    else None;
+  end case;
+end function;
+
+function ParseDecimalInt(Text: string): option of int64;
+begin
+  if Text = '' then
+    return None;
+  end if;
+
+  for Byte: uint8 in Text.ToUtf8Bytes() do
+    if (Byte < 48) or (Byte > 57) then
+      return None;
+    end if;
+  end for;
+
+  case Parse.UInt64(Text, Format.Radix.Decimal) of
+    when Ok(const Value: uint64):
+      if Value > 9223372036854775807 then
+        return None;
+      end if;
+
+      return Some(cast Value as int64);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+function HttpDateToUnixSeconds(Text: string): option of int64;
+begin
+  // IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT"
+  const Parts: array of string := Strings.Split(Text, ' ');
+  var Filtered: array of string := [];
+  for Part: string in Parts do
+    if Part <> '' then
+      Filtered := Filtered + [Part];
+    end if;
+  end for;
+
+  var Day: int64 := 0;
+  var Month: int64 := 0;
+  var Year: int64 := 0;
+  var TimeText: string := '';
+  if (Filtered.Length() = 6) and (Filtered[5] = 'GMT') then
+    Day := try ParseDecimalInt(Filtered[1]);
+    Month := try ParseMonth(Filtered[2]);
+    Year := try ParseDecimalInt(Filtered[3]);
+    TimeText := Filtered[4];
+  elsif (Filtered.Length() = 4) and (Filtered[3] = 'GMT') then
+    // RFC 850: "Sunday, 06-Nov-94 08:49:37 GMT"
+    const Dmy: array of string := Strings.Split(Filtered[1], '-');
+    if Dmy.Length() <> 3 then
+      return None;
+    end if;
+
+    Day := try ParseDecimalInt(Dmy[0]);
+    Month := try ParseMonth(Dmy[1]);
+    const ShortYear: int64 := try ParseDecimalInt(Dmy[2]);
+    Year := if ShortYear < 70 then
+      2000 + ShortYear
+    else
+      1900 + ShortYear
+    end if;
+    TimeText := Filtered[2];
+  elsif Filtered.Length() = 5 then
+    // asctime: "Sun Nov  6 08:49:37 1994"
+    Month := try ParseMonth(Filtered[1]);
+    Day := try ParseDecimalInt(Filtered[2]);
+    TimeText := Filtered[3];
+    Year := try ParseDecimalInt(Filtered[4]);
+  else
+    return None;
+  end if;
+
+  const Hms: array of string := Strings.Split(TimeText, ':');
+  if Hms.Length() <> 3 then
+    return None;
+  end if;
+  const Hour: int64 := try ParseDecimalInt(Hms[0]);
+  const Minute: int64 := try ParseDecimalInt(Hms[1]);
+  const Second: int64 := try ParseDecimalInt(Hms[2]);
+  if (Hour > 23) or (Minute > 59) or (Second > 59) then
+    return None;
+  end if;
+
+  case Calendar.MakeDate(Year, Month, Day) of
+    when Ok(const Date: Calendar.Date):
+      return Some(Date.DayIndex * 86400 + Hour * 3600 + Minute * 60 + Second);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Parse a Retry-After header value (delta-seconds or HTTP-date) relative to NowUnixSeconds.
+public function ParseRetryAfterMs(Value: string; NowUnixSeconds: int64): option of uint64;
+begin
+  const Trimmed: string := Strings.TrimCharacters(Value, #9' ');
+  if Trimmed = '' then
+    return None;
+  end if;
+
+  case ParseDecimalInt(Trimmed) of
+    when Some(const Seconds: int64):
+      if Seconds > 18446744073709551 then
+        return Some(cast 18446744073709551000 as uint64);
+      end if;
+
+      return Some((cast Seconds as uint64) * 1000);
+    when None:
+      null;
+  end case;
+
+  case HttpDateToUnixSeconds(Trimmed) of
+    when Some(const TargetSec: int64):
+      if TargetSec <= NowUnixSeconds then
+        return Some(0);
+      end if;
+
+      const Diff: int64 := TargetSec - NowUnixSeconds;
+      if Diff > 18446744073709551 then
+        return Some(cast 18446744073709551000 as uint64);
+      end if;
+
+      return Some((cast Diff as uint64) * 1000);
+    when None:
+      return None;
+  end case;
+end function;
+
+// Return the delay in whole milliseconds after the one-based failed Attempt.
+// If Policy allows it, interpret RetryAfterHeader relative to NowUnixSeconds.
+// Otherwise use JitterUnit in [0.0, 1.0] to select a delay in the upper half of the backoff.
+public function ComputeDelayMs(
+  Attempt: uint64;
+  Policy: Model.RetryPolicy;
+  RetryAfterHeader: option of string;
+  NowUnixSeconds: int64;
+  JitterUnit: float64
+): uint64;
+requires Attempt >= 1;
+ensures (Delay: uint64): Delay <= Policy.MaxDelayMs;
+begin
+  if Policy.RespectRetryAfter then
+    case RetryAfterHeader of
+      when Some(const HeaderText: string):
+        case ParseRetryAfterMs(HeaderText, NowUnixSeconds) of
+          when Some(const Suggested: uint64):
+            return if Suggested > Policy.MaxDelayMs then
+              Policy.MaxDelayMs
+            else
+              Suggested
+            end if;
+          when None:
+            null;
+        end case;
+      when None:
+        null;
+    end case;
+  end if;
+
+  var Cap: uint64 := Policy.BaseDelayMs;
+  var Shift: uint64 := 1;
+  while (Shift < Attempt) and (Cap > 0) and (Cap < Policy.MaxDelayMs) do
+    if Cap > Policy.MaxDelayMs div 2 then
+      Cap := Policy.MaxDelayMs;
+    else
+      Cap := Cap * 2;
+    end if;
+
+    Shift := Shift + 1;
+  end while;
+
+  if Cap > Policy.MaxDelayMs then
+    Cap := Policy.MaxDelayMs;
+  end if;
+
+  const Half: uint64 := Cap div 2;
+  if JitterUnit <= 0.0 then
+    return Half;
+  elsif JitterUnit >= 1.0 then
+    return Cap;
+  end if;
+
+  const Span: uint64 := Cap - Half;
+  const Extra: uint64 := cast Math.Floor((cast Span as float64) * JitterUnit) as uint64;
+  return Half + Extra;
+end function;
+
+// Draw a uniform random fraction in [0.0, 1.0] from the OS CSPRNG.
+public function NextJitter(): float64;
+begin
+  case CryptoRandom.RandomBytes(4) of
+    when Ok(const Raw: array of uint8):
+      const Word: uint64 := (cast Raw[0] as uint64) or ((cast Raw[1] as uint64) shl 8)
+        or ((cast Raw[2] as uint64) shl 16) or ((cast Raw[3] as uint64) shl 24);
+      return (cast Word as float64) / 4294967295.0;
+    when Error(_):
+      return 0.5;
+  end case;
+end function;
+
+// Return the current Unix wall-clock seconds, or 0 if unavailable.
+public function WallSeconds(): int64;
+begin
+  case Time.UnixSeconds() of
+    when Ok(const Seconds: uint64):
+      return cast Seconds as int64;
+    when Error(_):
+      return 0;
+  end case;
+end function;
+
+// Extract the first Retry-After header value from Fields, if present.
+public function FirstRetryAfter(Fields: array of Model.Header): option of string;
+begin
+  const Values: array of string := Headers.Values(Fields, 'retry-after');
+  if Values.Length() > 0 then
+    return Some(Values[0]);
+  end if;
+
+  return None;
+end function;
+
+// Sleep for DelayMs while enforcing the exchange's total deadline and task cancellation.
+public function WaitBeforeRetry(
+  DelayMs: uint64;
+  Clock: Transport.Deadline
+): result of (boolean, Model.HttpError);
+begin
+  if DelayMs = 0 then
+    discard try Transport.Remaining(Clock);
+    return Ok(true);
+  end if;
+  var TotalLeft: uint64 := DelayMs;
+  case Clock.Limits.TotalTimeoutMs of
+    when Some(const Total: uint64):
+      const Now: uint64 := try Transport.Now();
+      const Elapsed: uint64 := Now - Clock.Started;
+      if Elapsed >= Total then
+        return Error(Model.HttpError.Timeout(Clock.During, Model.Budget.Total));
+      end if;
+
+      const Remaining: uint64 := Total - Elapsed;
+      if Remaining <= DelayMs then
+        discard Timers.Sleep(Time.FromMilliseconds(cast Remaining as int64));
+        return Error(Model.HttpError.Timeout(Clock.During, Model.Budget.Total));
+      end if;
+
+      TotalLeft := DelayMs;
+    when None:
+      null;
+  end case;
+
+  discard Timers.Sleep(Time.FromMilliseconds(cast TotalLeft as int64));
+  discard try Transport.Remaining(Clock);
+  return Ok(true);
+end function;
+
+end unit;
+

@@ -1,0 +1,63 @@
+// [Documentation](../../../README.md#gallery-navigation)
+
+unit Gallery.App.Sidebar;
+
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+uses Gallery.Shared.Catalog as Catalog;
+uses Gallery.Shared.Theme as Theme;
+
+type View = Views.View of G.Msg;
+
+// Draw the sidebar or filtered page list from S within Width by Height cells.
+public function Menu(S: G.State; Width: int64; Height: int64): View;
+begin
+  const Palette: boolean := S.Overlay = 'palette';
+  const Items: array of int64 := Views.Matches(
+    Catalog.Pages, if Palette then
+      S.Query.Text
+    else
+      ''
+    end if
+  );
+  const Ink: Tui.Style := Theme.Navigation(S.Light);
+  var Lines: array of View := [];
+  if Palette then
+    Lines := [View.Text(' Search: ' + Editor.Line(S.Query, Width - 12) + #10, Ink)];
+    if Items.Length() = 0 then
+      Lines := Lines + [View.Text(' No matching pages', Tui.Style())];
+    end if;
+  end if;
+
+  for I: int64 in Items do
+    const Name: string := Catalog.Pages[I];
+    Lines := Lines + [
+      Views.MenuItem(
+        Name, Name, Width - 2, (Name = S.Page) and not Palette,
+        G.Msg.OpenPage(Name), Ink
+      )
+    ];
+  end for;
+
+  if not Palette and (Height >= 17) then
+    Lines := Lines + [
+      View.Text(#10' Shortcuts', Ink),
+      View.Text(' ↑↓  Page'#10' →   Enter page'#10' ←   Back'#10' ^K  Search', Tui.Style())
+    ];
+  end if;
+
+  return Views.Panel(
+    View.Column(Lines, Views.Flow()),
+    if Palette then
+      ' Find a page '
+    else
+      ' TUI Gallery '
+    end if, Width, Height, Ink
+  );
+end function;
+
+end unit;
+

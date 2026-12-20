@@ -1,0 +1,233 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/motion.md)
+
+unit Std.Ui.Gui.Motion;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+
+// Animated text settings.
+public type Effect = record
+  // Font role.
+  public Typeface: Nav.Font := Nav.Font.Body;
+  // Text size in points.
+  public Points: float32 := 0.0;
+  // Optional tint.
+  public Color: L.Color := L.Color.Default;
+  // Horizontal extent.
+  public Width: L.Extent := L.Extent.Fit;
+  // Keep one line.
+  public NoWrap: boolean := false;
+  // Sweeps or characters per second.
+  public Speed: float32 := 0.0;
+  // Initial delay in seconds.
+  public Delay: float32 := 0.0;
+  // Blink while typing.
+  public Caret: boolean := false;
+end record;
+
+// Two colors across a line of text.
+public type Gradient = record
+  // Font role.
+  public Typeface: Nav.Font := Nav.Font.Body;
+  // Text size in points.
+  public Points: float32 := 0.0;
+  // Left color.
+  public Start: L.Color := L.Color.Default;
+  // Right color.
+  public Finish: L.Color := L.Color.Default;
+  // Move the gradient.
+  public Animate: boolean := false;
+  // Horizontal extent.
+  public Width: L.Extent := L.Extent.Fit;
+end record;
+
+// Pointer light around child views.
+public type Light = record
+  // Horizontal extent.
+  public Width: L.Extent := L.Extent.Fit;
+  // Vertical extent.
+  public Height: L.Extent := L.Extent.Fit;
+  // Inset in points.
+  public Padding: float32 := 0.0;
+  // Child spacing.
+  public Gap: float32 := 0.0;
+  // Optional tint.
+  public Color: L.Color := L.Color.Default;
+  // Move a light around the border.
+  public Beam: boolean := false;
+end record;
+
+// Loading indicator shape.
+@C.Enum
+public type Shape = enum
+  // A row of dots.
+  Dots;
+  // Vertical bars.
+  Bars;
+  // A pulsing circle.
+  Pulse;
+  // Orbiting dots.
+  Orbit;
+  // A grid of cells.
+  Grid;
+end enum;
+
+// Dock icon or tab.
+public type Shortcut = record
+  // Icon glyph.
+  public Icon: string;
+  // Visible name.
+  public Label: string;
+  // Notification count.
+  public Badge: int32 := 0;
+end record;
+
+// Dock entry.
+public type Launch = record
+  // Notice on activation.
+  public Feedback: Nav.Notice := Nav.Notice();
+  // Icon and caption.
+  public Item: Shortcut;
+  // Optional tint.
+  public Color: L.Color := L.Color.Default;
+  // Show a running indicator.
+  public Running: boolean := false;
+  // Draw a divider before this icon.
+  public SeparatorBefore: boolean := false;
+end record;
+
+// Quick setting.
+public type Tile = record
+  // Caption.
+  public Label: string;
+  // Current state.
+  public On: boolean;
+  // Optional glyph.
+  public Icon: string := '';
+  // Override the state line.
+  public Detail: string := '';
+  // Optional tint.
+  public Color: L.Color := L.Color.Default;
+  // Horizontal extent.
+  public Width: L.Extent := L.Extent.Fit;
+  // Place the icon beside the caption.
+  public Wide: boolean := false;
+end record;
+
+// Media transport state.
+public type Track = record
+  // Track title.
+  public Title: string;
+  // Artist name.
+  public Artist: string;
+  // Length in seconds.
+  public Duration: float32;
+  // Elapsed seconds.
+  public Position: float32;
+  // Current playback state.
+  public Playing: boolean;
+  // Registered CUI texture ID or zero for the music note.
+  public Art: uint64 := 0;
+  // Optional tint.
+  public Color: L.Color := L.Color.Default;
+  // Horizontal extent.
+  public Width: L.Extent := L.Extent.Fit;
+  // Hide the previous button and reduce padding.
+  public Compact: boolean := false;
+  // Notice on next track.
+  public Feedback: Nav.Notice := Nav.Notice();
+end record;
+
+// Waveform peaks and seeking.
+public type Signal = record
+  // Sample amplitudes from zero to one.
+  public Peaks: array of float32;
+  // Played fraction or None for display only.
+  public Progress: option of float32 := None;
+  // Horizontal extent.
+  public Width: L.Extent := L.Extent.Fit;
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Bar width in points.
+  public Bar: float32 := 0.0;
+  // Space between bars.
+  public Gap: float32 := 0.0;
+  // Optional tint.
+  public Color: L.Color := L.Color.Default;
+end record;
+
+// Player input for one frame.
+public type Transport = record
+  // Position after seeking in seconds.
+  public Position: float32;
+  // Playback state after input.
+  public Playing: boolean;
+  // Frame duration in seconds.
+  public Elapsed: float32;
+  // The play button changed state.
+  public Toggle: boolean;
+  // Previous track requested.
+  public Previous: boolean;
+  // Next track requested.
+  public Next: boolean;
+  // Position changed through the scrubber.
+  public Seek: boolean;
+end record;
+
+// Native results before the application updates its state.
+public type Event = enum
+  // Typewriter text is complete.
+  Complete;
+  // Index identifies the clicked dock item or selected tab.
+  Select(Index: int64);
+  // On gives the proposed tile state.
+  Switch(On: boolean);
+  // Value gives the new waveform fraction.
+  Seek(Value: float32);
+  // Value contains transport input and the frame duration.
+  Player(Value: Transport);
+end enum;
+
+// Content of one motion view.
+public type Item = enum
+  // Sweep a highlight across Text with Style.
+  Shimmer(Text: string; Style: Effect);
+  // Stream Text with Style.
+  Typewriter(Text: string; Style: Effect);
+  // Reveal the words of Text with Style.
+  Reveal(Text: string; Style: Effect);
+  // Rotate Words at Interval seconds with Style.
+  Rotate(Words: array of string; Interval: float32; Style: Effect);
+  // Display Text with the gradient Style.
+  GradientText(Text: string; Style: Gradient);
+  // Light the child views with Style.
+  Spotlight(Style: Light);
+  // Animate Form at Size in points with Color.
+  Loader(Form: Shape; Size: float32; Color: L.Color);
+  // Magnify Entries from Size by Magnify on hover.
+  Dock(Entries: array of Launch; Size: float32; Magnify: float32);
+  // Toggle Setting.
+  ControlTile(Setting: Tile);
+  // Show TrackInfo and report transport input.
+  NowPlaying(TrackInfo: Track);
+  // Draw Data and allow seeking when it has a position.
+  Waveform(Data: Signal);
+  // Show Tabs at Width with Selected active. ActiveOnly hides inactive labels.
+  TabBar(Tabs: array of Shortcut; Selected: int64; Width: L.Extent; ActiveOnly: boolean);
+end enum;
+
+// Motion content with messages of type M and child views of type V.
+public type Scene of (M, V) = record
+  // Stable local identity.
+  public Id: string;
+  // Control or effect.
+  public Content: Item;
+  // Map input to a message.
+  public Changed: option of function(Value: Event): M := None;
+  // Child views for a spotlight.
+  public Children: array of V := [];
+end record;
+
+end unit;
+

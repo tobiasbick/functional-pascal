@@ -1,0 +1,213 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.Routines;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData(
+  'const Items: array of int64 := [1, 2]; for Item: string in Items do discard Item; end for;',
+  'The loop variable has a different type'
+)
+@Test.InlineData(
+  'for Item: int64 in 1 do discard Item; end for;',
+  'for in needs an array, dictionary, string, or Iterable value'
+)
+@Test.InlineData(
+  'for Item: string := ''a'' to ''c'' do discard Item; end for;',
+  'A counted for needs an integer or subrange counter'
+)
+@Test.InlineData(
+  'const Last: string := ''c''; for Item: int64 := 0 to Last do discard Item; end for;',
+  'The last bound has a different type'
+)
+procedure RejectsInvalidLoopsInCheckAndBuild(Body: string; Message: string);
+begin
+  Harness.RejectSource(
+    'program Fixture; begin ' + Body + ' end; end program;',
+    [Message]
+  );
+end procedure;
+
+@Test.Fact
+procedure BuildsCountedLoopWithAnIntegerSpecialization();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture; procedure Count of T(First: T; Last: T); where T: Numeric; ' +
+    'begin for Item: T := First to Last do discard Item; end for; end procedure; ' +
+    'begin Count(1, 2); end; end program;'
+  );
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'program.exe');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RejectsConditionalMissingReturn();
+begin
+  Harness.RejectDeclarations(
+    'function Missing(X: int64): int64; begin if X > 0 then return 1; end if; end function;',
+    ['FP3030: Function may exit without returning a value']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsGenericMissingReturn();
+begin
+  Harness.RejectDeclarations(
+    'function Missing of T(X: T): T; begin discard X; end function;',
+    ['Function may exit without returning a value']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsNestedGenericMissingReturn();
+begin
+  Harness.RejectDeclarations(
+    'procedure Outer(); function Missing of T(X: T): T; begin discard X; end function; begin null; end procedure;',
+    ['Function may exit without returning a value']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsLoopBreakWithoutReturn();
+begin
+  Harness.RejectDeclarations(
+    'function Missing(): int64; begin while true do break; end while; end function;',
+    ['Function may exit without returning a value']
+  );
+end procedure;
+
+procedure ExpectFlow(Declarations: string; Expected: int64);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const FileName: string := 'flow.fpas';
+  Harness.Write(
+    Work.Directory, FileName,
+    'program Flow;'#10 + Declarations + #10'begin discard Subject(); end; end program;'
+  );
+  if Expected = 0 then
+    const Checked: Harness.Execution := Harness.Compiler(Work.Directory, ['check', FileName], 0);
+    Harness.ExpectText(Checked.Diagnostic, []);
+    Harness.Compile(Work.Directory, FileName, 'flow.exe');
+  else
+    Harness.Reject(Work.Directory, FileName, ['Function may exit without returning a value']);
+  end if;
+end procedure;
+
+@Test.Fact
+procedure RejectsShortCircuitFallthrough();
+begin
+  const Stops: string := 'function Stops(): boolean; begin panic(''stop''); end function;'#10;
+  ExpectFlow(
+    Stops + 'function Subject(): int64; begin discard false and Stops(); end function;',
+    1
+  );
+  ExpectFlow(Stops + 'function Subject(): int64; begin discard true or Stops(); end function;', 1);
+end procedure;
+
+@Test.Fact
+procedure AcceptsNonreturningGuards();
+begin
+  const Stops: string := 'function Stops(): boolean; begin panic(''stop''); end function;'#10;
+  ExpectFlow(
+    Stops + 'function Subject(): int64; begin if Stops() then null; end if; end function;',
+    0
+  );
+  ExpectFlow(
+    Stops + 'function Subject(): int64; begin while Stops() do null; end while; end function;',
+    0
+  );
+  ExpectFlow(
+    Stops + 'function Subject(): int64; begin repeat null; until Stops(); end function;',
+    0
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsRepeatContinueFallthrough();
+begin
+  ExpectFlow('function Subject(): int64; begin repeat continue; until true; end function;', 1);
+end procedure;
+
+@Test.Fact
+procedure PropagatesReturnsToEarlierCallers();
+begin
+  ExpectFlow(
+    'function Subject(): int64; begin discard First(); end function;'#10 +
+    'function First(): int64; begin return Second(); end function;'#10 +
+    'function Second(): int64; begin return 1; end function;', 1
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('discard try X;')
+@Test.InlineData('if try X then null; end if;')
+@Test.InlineData('repeat continue; until try X;')
+@Test.InlineData('discard false or try X;')
+@Test.InlineData('discard if true then try X else false end if;')
+@Test.InlineData('discard case 1 of when 1 if try X: 1; else 2; end case;')
+procedure RejectsFallthroughAfterPropagatedAbsence(Statement: string);
+begin
+  ExpectFlow(
+    'function Subject(): int64; begin discard Maybe(None); end function;'#10 +
+    'function Maybe(X: option of boolean): option of boolean; begin ' + Statement +
+    ' panic(''stop''); end function;', 1
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsFallthroughAfterPropagatedErrorInPanicMessage();
+begin
+  ExpectFlow(
+    'function Subject(): int64; begin discard Maybe(Error(''failed'')); end function;'#10 +
+    'function Maybe(X: result of (string, string)): result of (int64, string); ' +
+    'begin panic(try X); end function;', 1
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsFallthroughAfterPropagationInCallArguments();
+begin
+  ExpectFlow(
+    'function Subject(): int64; begin discard Maybe(None); end function;'#10 +
+    'procedure Stop(Value: int64); begin panic(''stop''); end procedure;'#10 +
+    'function Maybe(X: option of int64): option of int64; begin Stop(try X); end function;', 1
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('discard true or try X;')
+@Test.InlineData('discard if false then try X else false end if;')
+@Test.InlineData('discard try Some(true);')
+@Test.InlineData('discard function(): option of boolean begin return Some(try X); end function;')
+procedure IgnoresUnevaluatedPropagation(Statement: string);
+begin
+  ExpectFlow(
+    'function Subject(): int64; begin discard Maybe(None); end function;'#10 +
+    'function Maybe(X: option of boolean): option of boolean; begin ' + Statement +
+    ' panic(''stop''); end function;', 0
+  );
+end procedure;
+
+@Test.Fact
+procedure AcceptsNonreturningExpressions();
+begin
+  const Stops: string := 'function Stops(): int64; begin panic(''stop''); end function;'#10;
+  ExpectFlow(
+    Stops +
+    'function Subject(): int64; begin discard if true then Stops() else 1 end if; end function;',
+    0
+  );
+  ExpectFlow(
+    Stops +
+    'function Subject(): int64; begin discard case Stops() of when 1: 1; else 2; end case; end function;',
+    0
+  );
+end procedure;
+
+end unit;
+

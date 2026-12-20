@@ -1,0 +1,407 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/disclosure.md)
+
+unit Std.Ui.Gui.Disclosure.Widgets;
+
+uses Std.Collections.LinkedHashMap as Map;
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Disclosure.Native as N;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Layout.Native as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Widgets as Texts;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Mvu.Composition as Composition;
+
+// Accept finite nonnegative sizes and delays.
+public function Valid(Value: float32): boolean;
+begin
+  return (Value >= 0.0) and ((Value - Value) = 0.0);
+end function;
+
+// Show an announcement in Frame under Scope. Send Dismiss on close and Activate with Feedback on action.
+public procedure Banner of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Text: string;
+  Open: boolean;
+  Style: X.Banner;
+  Dismiss: TMsg;
+  Activate: TMsg;
+  Feedback: Nav.Notice
+);
+begin
+
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Text);
+  using const Options: C.Block of N.Banner := C.Allocate(1);
+  Options.Store(
+    0,
+    N.Banner(
+      Tone := Style.Tone,
+      Icon := Texts.OptionalText(var Frame, Style.Icon),
+      Action := Texts.OptionalText(var Frame, Style.Action),
+      Dismissible := Style.Dismissible
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  var Value: boolean := Open;
+  if N.ShowBanner(Frame.Ui, Label.Unwrap(), var Value, Options.Address()) then
+    Buttons.Activate(var Frame, Activate, Feedback);
+  end if;
+
+  if (Value <> Open) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Dismiss];
+  end if;
+end procedure;
+
+// Activate a text link in Frame under Scope. Send Activate on click.
+public procedure Link of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Text: string;
+  Activate: TMsg
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Text);
+
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  Raw.PushId(Frame.Ui, Key.Unwrap());
+  const Click: boolean := N.Link(Frame.Ui, Label.Unwrap());
+  Raw.PopId(Frame.Ui);
+  Widgets.Focus(var Frame, Scope, Id);
+  if Click and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Activate];
+  end if;
+end procedure;
+
+// Inspect the previous control in Frame under Scope. Show Child after the hover delay.
+public function HoverCard of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Style: X.Hover
+): boolean;
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+
+  if not Valid(
+    Style.Width
+  ) or not Valid(Style.Delay) or (Style.Placement < 0) or (Style.Placement > 9)
+  then
+    Frame.Failure := Some('Invalid Hover options.');
+    return false;
+  end if;
+
+  using const Options: C.Block of N.Hover := C.Allocate(1);
+  Options.Store(
+    0,
+    N.Hover(Placement := Style.Placement, Width := Style.Width, Delay := Style.Delay)
+  );
+  if Frame.Failure is Some(_) then
+    return false;
+  end if;
+
+  const Built: boolean := N.HoverBegin(Frame.Ui, Key.Unwrap(), Options.Address());
+  if Frame.Observe and Built then
+    Frame.HoverCards := Frame.HoverCards + [Composition.ScopeId(Scope, Id)];
+  end if;
+
+  return Built;
+end function;
+
+// End the active HoverCard in Ui.
+public procedure EndHoverCard(Ui: Raw.Context);
+begin
+  N.HoverEnd(Ui);
+end procedure;
+
+// Confirm an anchored action in Frame under Scope. Send Confirm only on acceptance.
+public procedure ConfirmPopover of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Style: X.Question;
+  Confirm: TMsg
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+
+  if (Style.Placement < 0) or (Style.Placement > 9) then
+    Frame.Failure := Some('Invalid Question options.');
+    return;
+  end if;
+
+  using const Options: C.Block of N.Question := C.Allocate(1);
+  Options.Store(
+    0,
+    N.Question(
+      Title := Texts.OptionalText(var Frame, Style.Title),
+      Description := Texts.OptionalText(var Frame, Style.Description),
+      ConfirmLabel := Texts.OptionalText(var Frame, Style.ConfirmLabel),
+      CancelLabel := Texts.OptionalText(var Frame, Style.CancelLabel),
+      Danger := Style.Danger,
+      Placement := Style.Placement
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  if N.Confirm(Frame.Ui, Key.Unwrap(), Options.Address()) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Confirm];
+  end if;
+end procedure;
+
+// Expand a text excerpt in Frame under Scope. Send Toggle when CUI changes the line limit.
+public procedure ExpandableText of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Text: string;
+  Style: X.Excerpt;
+  Toggle: TMsg
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Text);
+  if (Style.Lines < 0) or not Valid(Style.Size) then
+    Frame.Failure := Some('Invalid Excerpt options.');
+    return;
+  end if;
+
+  using const Options: C.Block of N.Excerpt := C.Allocate(1);
+  Options.Store(
+    0,
+    N.Excerpt(
+      Lines := Style.Lines,
+      Size := Style.Size,
+      Color := Layout.Color(Style.Color),
+      FadeTo := Layout.Color(Style.FadeTo)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  if N.Expand(Frame.Ui, Key.Unwrap(), Label.Unwrap(), Options.Address()) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Toggle];
+  end if;
+
+  Widgets.Focus(var Frame, Scope, Id);
+end procedure;
+
+// Expand a card in Frame under Scope. Send the proposed Open value to Change.
+public function ExpandableCard of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Title: string;
+  Open: boolean;
+  Style: X.Card;
+  Change: function(Value: boolean): TMsg
+): boolean;
+begin
+
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Title);
+  using const Options: C.Block of N.Card := C.Allocate(1);
+  Options.Store(
+    0,
+    N.Card(
+      Description := Texts.OptionalText(var Frame, Style.Description),
+      Icon := Texts.OptionalText(var Frame, Style.Icon),
+      Badge := Texts.OptionalText(var Frame, Style.Badge),
+      BadgeTone := Style.BadgeTone
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return false;
+  end if;
+
+  var Value: boolean := Open;
+  const Draw: boolean := N.CardBegin(Frame.Ui, Label.Unwrap(), var Value, Options.Address());
+  if (Value <> Open) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Value)];
+  end if;
+
+  return Draw;
+end function;
+
+// End the active ExpandableCard in Ui.
+public procedure EndExpandableCard(Ui: Raw.Context);
+begin
+  N.CardEnd(Ui);
+end procedure;
+
+// Count down from a duration in Frame under Scope. Start Seconds on the first frame.
+public procedure Countdown of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Id: string;
+  Seconds: float64;
+  Style: X.Clock
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+
+  using const Options: C.Block of N.Clock := C.Allocate(1);
+  Options.Store(0, N.Clock(HideDays := Style.HideDays, Compact := Style.Compact));
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  if not ((Seconds >= 0.0) and (Seconds <= 2147483647.0)) then
+    Frame.Failure := Some('Invalid countdown duration.');
+    return;
+  end if;
+  const Path: string := Composition.ScopeId(Scope, Id);
+  const Now: float64 := N.Time(Frame.Ui);
+  var Start: float64 := Now;
+  case Map.TryGet(Buffers.Starts, Path) of
+    when Some(const First: float64):
+      Start := First;
+    when None:
+      if not Frame.Live then
+        Map.Set(var Buffers.Starts, Path, Now);
+      end if;
+  end case;
+
+  N.Countdown(Frame.Ui, Key.Unwrap(), Seconds - (Now - Start), Options.Address());
+end procedure;
+
+// Complete onboarding steps in Frame under Scope. Send edits to Change. Celebrate shows a success toast for actions.
+public procedure Checklist of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Steps: array of X.Step;
+  Style: X.ListStyle;
+  Change: function(Value: X.StepEvent): TMsg;
+  Celebrate: boolean
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+
+  using const Options: C.Block of N.ListStyle := C.Allocate(1);
+  Options.Store(
+    0,
+    N.ListStyle(
+      Title := Texts.OptionalText(var Frame, Style.Title),
+      Description := Texts.OptionalText(var Frame, Style.Description)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  if (Steps.Length() = 0) or (Steps.Length() > 2147483647) then
+    Frame.Failure := Some('Invalid checklist length.');
+    return;
+  end if;
+
+  using const Items: C.Block of N.Step := C.Allocate(Steps.Length());
+  for I: int64 := 0 to Steps.Length() - 1 do
+    Items.Store(
+      I,
+      N.Step(
+        Title := Widgets.Text(var Frame, Steps[I].Title),
+        Description := Texts.OptionalText(var Frame, Steps[I].Description),
+        Action := Texts.OptionalText(var Frame, Steps[I].Action),
+        Done := Steps[I].Done
+      )
+    );
+  end for;
+
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  const Selected: int64 := cast N.Checklist(
+    Frame.Ui,
+    Key.Unwrap(),
+    Items.Address(),
+    cast Steps.Length() as int32,
+    Options.Address()
+  ) as int64;
+  if Frame.Live then
+    return;
+  end if;
+
+  for I: int64 := 0 to Steps.Length() - 1 do
+    const Done: boolean := Items.Load(I).Done;
+    if Done <> Steps[I].Done then
+      Frame.Messages := Frame.Messages + [Change(X.StepEvent.Toggle(I, Done))];
+    end if;
+  end for;
+
+  if (Selected >= 0) and (Selected < Steps.Length()) then
+    Buttons.Activate(
+      var Frame, Change(X.StepEvent.Action(Selected)), Nav.Notice(
+        Title := if Celebrate then
+          Steps[Selected].Title
+        else
+          ''
+        end if, Success := true
+      )
+    );
+  end if;
+end procedure;
+
+// Reveal covered content in Frame under Scope. Send the proposed Shown value to Change.
+public function Veil of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Shown: boolean;
+  Style: X.Veil;
+  Change: function(Value: boolean): TMsg
+): boolean;
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+
+  if not Valid(Style.Radius) then
+    Frame.Failure := Some('Invalid Veil options.');
+    return false;
+  end if;
+
+  using const Options: C.Block of N.Veil := C.Allocate(1);
+  Options.Store(
+    0,
+    N.Veil(
+      Label := Texts.OptionalText(var Frame, Style.Label),
+      Hint := Texts.OptionalText(var Frame, Style.Hint),
+      Toggle := Style.Toggle,
+      Radius := Style.Radius,
+      Color := Layout.Color(Style.Color),
+      Width := Layout.Extent(Style.Width)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return false;
+  end if;
+
+  var Value: boolean := Shown;
+  if N.VeilBegin(Frame.Ui, Key.Unwrap(), var Value, Options.Address()) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Value)];
+  end if;
+
+  return true;
+end function;
+
+// End the veil in Frame. CUI publishes its focus ID after the child closes.
+public procedure EndVeil of TMsg(var Frame: Widgets.FrameState of TMsg; Scope: string; Id: string);
+begin
+  N.VeilEnd(Frame.Ui);
+  Widgets.Focus(var Frame, Scope, Id);
+end procedure;
+
+end unit;
+

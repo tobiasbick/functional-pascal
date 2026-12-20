@@ -1,0 +1,243 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/source-queries.md)
+
+unit Compiler.Analysis.Query.Symbols;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// A position resolved to a declaration in the workspace.
+public type Match = record
+  // Identifier selected by the caller and its target symbol.
+  public Site: Query.Span;
+  public Symbol: int64;
+end record;
+
+// A page of symbols after applying the name and file selectors.
+public type NamePage = record
+  // Matched symbol IDs in source order and total count before paging.
+  public Symbols: array of int64 := [];
+  public Count: int64 := 0;
+end record;
+
+// A page of references to a single declaration.
+public type ReferencePage = record
+  // Source positions and total count before paging.
+  public Sites: array of Query.Span := [];
+  public Count: int64 := 0;
+end record;
+
+// Return whether a declaration can be selected by named routine queries.
+public function Callable(Entity: Model.Symbol): boolean;
+begin
+  return Entity.Kind in [
+    Model.SymbolKind.Routine,
+    Model.SymbolKind.Method,
+    Model.SymbolKind.CImport
+  ];
+end function;
+
+// Return the public query category, or an empty string for unsupported name targets.
+public function Category(Entity: Model.Symbol): string;
+begin
+  if Entity.Kind = Model.SymbolKind.Method then
+    return 'method';
+  end if;
+
+  if Callable(Entity) then
+    return if Entity.Name = '' then
+      ''
+    else
+      'routine'
+    end if;
+  end if;
+
+  if Entity.Kind in [
+    Model.SymbolKind.Parameter, Model.SymbolKind.LocalBinding,
+    Model.SymbolKind.Constant, Model.SymbolKind.GlobalVar
+  ]
+  then
+    return 'binding';
+  end if;
+
+  return '';
+end function;
+
+// Get the compiler-qualified name, omitting the program name from its declarations.
+public function Qualified(World: Model.WorkspaceSemantics; Entity: Model.Symbol): string;
+begin
+  const Header: Pool.Header := World.Units[Entity.OwnerUnit].Source.Heading;
+  if (Header.Kind = Nodes.FileKind.ProgramFile) and (Entity.Kind <>
+    Model.SymbolKind.SourceUnit)
+  then
+    const Bytes: array of uint8 := Entity.QualifiedName.ToUtf8Bytes();
+    return Text.Decode(Bytes, Header.Name.Length() + 1, Bytes.Length());
+  end if;
+
+  return Entity.QualifiedName;
+end function;
+
+// Validate an ASCII identifier or dotted symbol search key.
+public function NameKey(Value: string): option of string;
+begin
+  for Byte: uint8 in Value.ToUtf8Bytes() do
+    const Code: int64 := cast Byte as int64;
+    if not (((Code >= 65) and (Code <= 90)) or ((Code >= 97) and (Code <= 122))
+      or ((Code >= 48) and (Code <= 57)) or (Code = 46) or (Code = 95))
+    then
+      return None;
+    end if;
+  end for;
+
+  return if Value = '' then
+    None
+  else
+    Some(Value)
+  end if;
+end function;
+
+function Matches(Value: string; Needle: string; Mode: string): boolean;
+begin
+  if Mode = 'exact' then
+    return Value = Needle;
+  end if;
+
+  if Value.Length() < Needle.Length() then
+    return false;
+  end if;
+
+  if Mode = 'contains' then
+    return Needle in Value;
+  end if;
+
+  for Index: int64 := 0 to Needle.Length() - 1 do
+    if Value[Index] <> Needle[Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return the declaration IDs matching Key, with an optional unit filter and paging.
+public function Names(
+  World: Model.WorkspaceSemantics;
+  Key: string;
+  Mode: string;
+  UnitFilter: int64;
+  Offset: int64;
+  Limit: int64
+): NamePage;
+begin
+  var Answer: NamePage := NamePage();
+  for Source: Model.UnitSemantics in World.Units do
+    if (UnitFilter >= 0) and (UnitFilter <> Source.UnitId) then
+      continue;
+    end if;
+    var Seen: dict of int64 to boolean := [:];
+    for Id: int64 in Source.Symbols do
+      const Entity: Model.Symbol := Model.SymbolAt(World, Id);
+      if (Category(Entity) = '') or (Entity.NameSpan.StartByte in Seen) then
+        continue;
+      end if;
+
+      if not Matches(Entity.Name, Key, Mode) and not Matches(
+        Qualified(World, Entity),
+        Key,
+        Mode
+      )
+      then
+        continue;
+      end if;
+
+      Seen[Entity.NameSpan.StartByte] := true;
+      Answer.Count := Answer.Count + 1;
+      if (Answer.Count > Offset) and (Answer.Symbols.Length() < Limit) then
+        Answer.Symbols := Answer.Symbols + [Id];
+      end if;
+    end for;
+  end for;
+
+  return Answer;
+end function;
+
+function Contains(Region: Nodes.Span; At: int64): boolean;
+begin
+  return (At >= Region.StartByte) and (At < Region.EndByte);
+end function;
+
+// Resolve a name at At using the explicit reference and symbol tables.
+public function AtPosition(
+  World: Model.WorkspaceSemantics;
+  UnitId: int64;
+  At: int64
+): option of Match;
+begin
+  const Source: Model.UnitSemantics := World.Units[UnitId];
+  for Page: array of Model.RefRecord in Source.References do
+    for Ref: Model.RefRecord in Page do
+      const Entity: Model.Symbol := Model.SymbolAt(World, Ref.TargetSymbol);
+      if (Category(Entity) <> '') and Contains(Ref.UseSpan, At) then
+        return Some(
+          Match(Site := Locations.Range(Source, Ref.UseSpan), Symbol := Ref.TargetSymbol)
+        );
+      end if;
+    end for;
+  end for;
+
+  for Id: int64 in Source.Symbols do
+    const Entity: Model.Symbol := Model.SymbolAt(World, Id);
+    if (Category(Entity) <> '') and Contains(Entity.NameSpan, At) then
+      return Some(Match(Site := Locations.Range(Source, Entity.NameSpan), Symbol := Id));
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Collect unique references from successfully checked units, in file and byte order.
+public function References(
+  World: Model.WorkspaceSemantics;
+  Symbol: int64;
+  Offset: int64;
+  Limit: int64
+): ReferencePage;
+begin
+  var Rows: ArrayList.Buffer of Query.Span := ArrayList.Empty();
+  for Source: Model.UnitSemantics in World.Units do
+    if Source.Problems.Length() > 0 then
+      continue;
+    end if;
+    var Seen: dict of int64 to boolean := [:];
+    for Page: array of Model.RefRecord in Source.References do
+      for Ref: Model.RefRecord in Page do
+        const First: int64 := Ref.UseSpan.StartByte;
+        if (Ref.TargetSymbol = Symbol) and not (First in Seen) then
+          ArrayList.Append(var Rows, Locations.Range(Source, Ref.UseSpan));
+          Seen[First] := true;
+        end if;
+      end for;
+    end for;
+  end for;
+  const Ordered: array of Query.Span := Arrays.SortBy(ArrayList.Finish(Rows), Locations.Before);
+  const EndAt: int64 := if (Limit < 0) or (Limit > Ordered.Length() - Offset) then
+    Ordered.Length()
+  else
+    Offset + Limit
+  end if;
+  var ResultRows: ArrayList.Buffer of Query.Span := ArrayList.Empty();
+  for Index: int64 := Offset to EndAt - 1 do
+    ArrayList.Append(var ResultRows, Ordered[Index]);
+  end for;
+
+  return ReferencePage(Sites := ArrayList.Finish(ResultRows), Count := Ordered.Length());
+end function;
+
+end unit;
+

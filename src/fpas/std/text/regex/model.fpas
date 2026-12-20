@@ -1,0 +1,104 @@
+// [Documentation](../../../../../docs/pascal/std/text/regex.md#source)
+
+unit Std.Text.Regex.Model;
+
+// A syntax, size, or replacement error.
+public type RegexError = error
+  // Invalid pattern syntax at a scalar offset.
+  Invalid(Offset: int64; Message: string);
+  // A pattern or compiled program exceeds a size bound.
+  Limit(Offset: int64; Message: string);
+  // Invalid replacement syntax at a scalar offset.
+  Replacement(Offset: int64; Message: string);
+end error;
+
+// Flags that apply to the entire pattern.
+public type Options = record
+  // Match literals and ranges by Unicode simple case folding.
+  public IgnoreCase: boolean := false;
+  // Let ^ and $ also match next to a line feed.
+  public Multiline: boolean := false;
+  // Let dot match a line feed.
+  public DotAll: boolean := false;
+end record;
+
+// A consuming test for a scalar or an inclusive scalar range.
+public type Term = record
+  // Inclusive lower end of a range.
+  public Low: int64 := 0;
+  // Inclusive upper end of a range.
+  public High: int64 := 0;
+  // Unicode general category, or empty for a scalar range.
+  public Category: string := '';
+  // Invert this term before combining the terms in the class.
+  public Invert: boolean := false;
+end record;
+
+// A union of scalar terms, optionally complemented.
+public type CharacterSet = record
+  // Alternatives in the union.
+  public Terms: array of Term := [];
+  // Invert the complete union.
+  public Invert: boolean := false;
+end record;
+
+// Kind of pattern assertion.
+public type Assertion = enum
+  BeginText;
+  EndText;
+  BeginLine;
+  EndLine;
+  WordBoundary;
+  NotWordBoundary;
+end enum;
+
+// A syntax node. Children are indexes in the parser's node array.
+public type Node = enum
+  Empty;
+  Consume(Allowed: CharacterSet);
+  AssertAt(Rule: Assertion);
+  Sequence(First: int64; Second: int64);
+  Alternate(First: int64; Second: int64);
+  Capture(Group: int64; Child: int64);
+  Repeat(Child: int64; Minimum: int64; Maximum: int64; Greedy: boolean);
+end enum;
+
+// One Thompson virtual-machine instruction.
+public type Instruction = enum
+  Accept;
+  Consume(Allowed: CharacterSet; Next: int64);
+  AssertAt(Rule: Assertion; Next: int64);
+  Save(Slot: int64; Next: int64);
+  Split(First: int64; Second: int64);
+end enum;
+
+// Pattern bytecode and the names of its capture slots.
+public type Program = record
+  // Ordered program instructions.
+  public Code: array of Instruction;
+  // Index of the first instruction.
+  public Entry: int64;
+  // Capture names by group index. Group zero and unnamed groups have empty names.
+  public Names: array of string;
+  // Pattern-wide match options.
+  public Rules: Options;
+end record;
+
+// An input span measured in Unicode scalars.
+public type Span = record
+  // Zero-based first scalar offset.
+  public Start: int64;
+  // Number of matched scalars.
+  public Count: int64;
+end record;
+
+// Whole match and capture spans in group order.
+public type Match = record
+  // The range of the whole match.
+  public Whole: Span;
+  // Group zero is the whole match. Unmatched groups have None.
+  public Groups: array of option of Span;
+end record;
+
+end unit;
+

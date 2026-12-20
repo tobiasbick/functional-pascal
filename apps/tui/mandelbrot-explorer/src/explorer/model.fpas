@@ -1,0 +1,81 @@
+// [Documentation](../../README.md)
+
+unit Explorer.Model;
+
+uses Std.Console as Console;
+
+// Visible window on the complex plane. Span is the width along the real axis.
+public type View = record
+  // Real coordinate at the center.
+  public CenterReal: float64;
+  // Imaginary coordinate at the center.
+  public CenterImag: float64;
+  // Width along the real axis.
+  public Span: float64;
+end record;
+
+// Pixel geometry of one view. Each terminal cell is two pixels high.
+public type Plane = record
+  // Real coordinate of the leftmost pixel.
+  public Left: float64;
+  // Imaginary coordinate of the top pixel.
+  public Top: float64;
+  // Horizontal distance between pixels.
+  public StepX: float64;
+  // Vertical distance between pixels.
+  public StepY: float64;
+end record;
+
+// Report whether Area can show a picture and a status row.
+public function Usable(Area: Console.Dimensions): boolean;
+requires true;
+ensures (Fits: boolean): Fits = ((Area.Columns >= 8) and (Area.Rows >= 4));
+begin
+  return (Area.Columns >= 8) and (Area.Rows >= 4);
+end function;
+
+// Frame the whole set for Area. A short window widens the real axis to keep pixels square.
+public function HomeView(Area: Console.Dimensions): View;
+requires true;
+ensures (Scene: View): Scene.Span >= 3.4;
+begin
+  var Span: float64 := 3.4;
+  if Usable(Area) then
+    const Needed: float64 := 2.7 * (cast Area.Columns as float64) / (cast ((Area.Rows - 1) *
+      2) as float64);
+    if Needed > Span then
+      Span := Needed;
+    end if;
+  end if;
+
+  return View(CenterReal := -0.6, CenterImag := 0.0, Span := Span);
+end function;
+
+// Map Scene onto square pixels. Each terminal cell is two pixels high.
+public function Measure(Scene: View; Area: Console.Dimensions): Plane;
+requires Usable(Area) and (Scene.Span > 0.0);
+ensures (Geometry: Plane): (Geometry.StepX > 0.0) and (Geometry.StepY > 0.0);
+begin
+  const Width: float64 := cast Area.Columns as float64;
+  const Height: float64 := cast ((Area.Rows - 1) * 2) as float64;
+  const SpanY: float64 := Scene.Span * Height / Width;
+  const StepX: float64 := Scene.Span / Width;
+  const StepY: float64 := SpanY / Height;
+  return Plane(
+    Left := Scene.CenterReal - Scene.Span * 0.5 + StepX * 0.5,
+    Top := Scene.CenterImag + SpanY * 0.5 - StepY * 0.5, StepX := StepX, StepY := StepY
+  );
+end function;
+
+// The complete state of the explorer slice.
+public type State = record
+  // Visible complex coordinates.
+  public Scene: View;
+  // Terminal size including the status row.
+  public Area: Console.Dimensions;
+  // Stop consuming input and close the terminal.
+  public Closing: boolean := false;
+end record;
+
+end unit;
+

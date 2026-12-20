@@ -1,0 +1,82 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/disclosure.md)
+
+unit Std.Ui.Gui.Disclosure.Panels;
+
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Disclosure.Widgets as Reveal;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Views as Views;
+
+// Draw Child inside the HoverCard panel when visible in Scope.
+public procedure HoverCard of M(
+  var Frame: Widgets.FrameState of M;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Draw: procedure(
+    var State: Widgets.FrameState of M;
+    var Table: Editors.Table;
+    Path: string;
+    Node: Views.View of M
+  );
+  Id: string;
+  Style: X.Hover;
+  Child: Views.View of M
+);
+begin
+  if Reveal.HoverCard(var Frame, Scope, Id, Style) then
+    Draw(var Frame, var Buffers, Scope, Child);
+    Reveal.EndHoverCard(Frame.Ui);
+  end if;
+end procedure;
+
+// Draw Child inside the ExpandableCard panel when visible in Scope.
+public procedure ExpandableCard of M(
+  var Frame: Widgets.FrameState of M;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Draw: procedure(
+    var State: Widgets.FrameState of M;
+    var Table: Editors.Table;
+    Path: string;
+    Node: Views.View of M
+  );
+  Title: string;
+  Open: boolean;
+  Style: X.Card;
+  Change: function(Value: boolean): M;
+  Child: Views.View of M
+);
+begin
+  if Reveal.ExpandableCard(var Frame, Scope, Title, Open, Style, Change) then
+    Draw(var Frame, var Buffers, Scope, Child);
+    Reveal.EndExpandableCard(Frame.Ui);
+  end if;
+end procedure;
+
+// Draw Child inside the Veil panel when visible in Scope.
+public procedure Veil of M(
+  var Frame: Widgets.FrameState of M;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Draw: procedure(
+    var State: Widgets.FrameState of M;
+    var Table: Editors.Table;
+    Path: string;
+    Node: Views.View of M
+  );
+  Id: string;
+  Shown: boolean;
+  Style: X.Veil;
+  Change: function(Value: boolean): M;
+  Child: Views.View of M
+);
+begin
+  if Reveal.Veil(var Frame, Scope, Id, Shown, Style, Change) then
+    Draw(var Frame, var Buffers, Scope, Child);
+    Reveal.EndVeil(var Frame, Scope, Id);
+  end if;
+end procedure;
+
+end unit;
+

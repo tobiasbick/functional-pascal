@@ -1,0 +1,471 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.HostImports as HostImports;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Intrinsics.CollectionIntrinsics as Collections;
+uses Compiler.Lowering.Expressions.Intrinsics.FileIntrinsics as FileCalls;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Memory as CCalls;
+uses Compiler.Lowering.Expressions.Intrinsics.HostCalls as HostCalls;
+uses Compiler.Lowering.Expressions.Intrinsics.LayoutIntrinsics as LayoutValues;
+uses Compiler.Lowering.Expressions.Intrinsics.MemoryIntrinsics as Memory;
+uses Compiler.Lowering.Expressions.Intrinsics.PipeIntrinsics as PipeCalls;
+uses Compiler.Lowering.Expressions.Intrinsics.ProcessIntrinsics as ChildCalls;
+uses Compiler.Lowering.Expressions.Intrinsics.SocketIntrinsics as SocketCalls;
+uses Compiler.Lowering.Expressions.Intrinsics.TaskIntrinsics as TaskCalls;
+uses Compiler.Lowering.Expressions.Intrinsics.WeakIntrinsics as WeakCalls;
+uses Compiler.Lowering.Expressions.Values.Contracts as Contracts;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Reflection.Emit as Reflection;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure EmitTerminalCall(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Member: string;
+  Position: int64
+);
+begin
+  const Handle: int64 := HostImports.TerminalType();
+  var Import: int64 := -1;
+  if Member = 'Open' then
+    const Returned: int64 := ImageTypes.InternType(
+      ImageWire.KindResult,
+      Handle,
+      ImageWire.IoErrorType
+    );
+    Import := HostImports.HostImport('console.open', Returned, [], false);
+  else
+    const Returned: int64 := ImageTypes.InternType(
+      ImageWire.KindResult,
+      ImageWire.UInt64Type,
+      ImageWire.IoErrorType
+    );
+    if Member = 'SharedSize' then
+      Import := HostImports.HostImport(
+        'console.shared_size',
+        Returned,
+        [ImageWire.UInt64Type],
+        false
+      );
+    else
+      const Signature: int64 := if Member = 'Read' then
+        ImageTypes.SignatureWithModes(
+          Returned,
+          [Handle, ImageWire.UInt64Type],
+          [ImageWire.ModeResource, ImageWire.ModeValue]
+        )
+      else
+        ImageTypes.SignatureWithModes(Returned, [Handle], [ImageWire.ModeResource])
+      end if;
+      const Operation: string := case Member of
+        when 'Share': 'console.share';
+        when 'Size': 'console.size';
+        else 'console.read';
+      end case;
+      Import := HostImports.HostImportWithSignature(Operation, Signature, false);
+    end if;
+  end if;
+
+  HostCalls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+end procedure;
+
+procedure EmitConsoleCall(Message: int64; WriteLine: boolean; ErrorStream: boolean);
+begin
+  var Output: int64 := Message;
+  if WriteLine then
+    const Newline: int64 := ImageRoutines.AddRegister(ImageWire.StringType);
+    const Constant: int64 := ImageConstants.TextConstant(ImageConstants.NewlineText);
+    discard ImageRoutines.Emit(ImageWire.OpLoadConst, Newline, Constant, 0, 0);
+    const Joined: int64 := ImageRoutines.AddRegister(ImageWire.StringType);
+    discard ImageRoutines.Emit(ImageWire.OpConcat, Joined, Output, Newline, 0);
+    Output := Joined;
+  end if;
+  // console.write takes the error stream flag and the text.
+  const Stream: int64 := ImageRoutines.AddRegister(ImageWire.BooleanType);
+  const Flag: int64 := ImageConstants.BoolConstant(ErrorStream);
+  discard ImageRoutines.Emit(ImageWire.OpLoadConst, Stream, Flag, 0, 0);
+  const Base: int64 := Compound.MakeWindow(
+    [Stream, Output],
+    [ImageWire.BooleanType, ImageWire.StringType]
+  );
+  discard ImageRoutines.Emit(
+    ImageWire.OpHostCall,
+    ImageWire.NoTarget,
+    ImageWire.ConsoleImport,
+    Base,
+    2
+  );
+  Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);
+end procedure;
+
+procedure EmitProcessArguments();
+begin
+  const ArgumentsType: int64 := ImageTypes.InternType(ImageWire.KindArray, ImageWire.StringType, 0);
+  const Register: int64 := ImageRoutines.AddRegister(ArgumentsType);
+  discard ImageRoutines.Emit(ImageWire.OpArguments, Register, 0, 0, 0);
+  Val.SetResult(Register, ArgumentsType);
+end procedure;
+
+procedure EmitProcessString(Op: int64);
+begin
+  const Register: int64 := ImageRoutines.AddRegister(ImageWire.StringType);
+  discard ImageRoutines.Emit(Op, Register, 0, 0, 0);
+  Val.SetResult(Register, ImageWire.StringType);
+end procedure;
+
+// Compile intrinsic Member at MemberStart on UnitId with optional CallId. Use CompileExpression
+// for arguments. AsStatement permits procedures.
+public procedure Intrinsic(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  UnitId: int64;
+  Member: string;
+  MemberStart: int64;
+  CallId: int64;
+  AsStatement: boolean
+);
+begin
+  if UnitId = UnitSymbols.UnitLayout then
+    LayoutValues.Emit(Member, MemberStart, CallId >= 0);
+    return;
+  end if;
+
+  if UnitId = UnitSymbols.UnitMemory then
+    Memory.Emit(CompileExpression, Tree, Member, MemberStart, CallId, AsStatement);
+    return;
+  end if;
+
+  if UnitId = UnitSymbols.UnitCollectionsNative then
+    Collections.Emit(CompileExpression, Tree, CallId, Member, MemberStart);
+    return;
+  end if;
+
+  if UnitId = UnitSymbols.UnitExecutionNative then
+    TaskCalls.Operation(CompileExpression, Tree, Member, MemberStart, CallId);
+    return;
+  end if;
+
+  if UnitId = UnitSymbols.UnitMemoryNative then
+    WeakCalls.Operation(CompileExpression, Tree, Member, MemberStart, CallId);
+    return;
+  end if;
+
+  if UnitId = UnitSymbols.UnitInteropNative then
+    CCalls.Operation(CompileExpression, Tree, Member, MemberStart, CallId, AsStatement);
+    return;
+  end if;
+
+  if UnitId = UnitSymbols.UnitReflectionNative then
+    if Member <> 'GetRoutines' then
+      Origin.FailAt(MemberStart, 'Expected GetRoutines');
+    end if;
+
+    if CallId < 0 then
+      Origin.FailAt(MemberStart, 'Expected (');
+    end if;
+
+    if Args.ArgumentNodes(Tree, CallId).Length() <> 0 then
+      Origin.FailAt(MemberStart, 'Too many arguments');
+    end if;
+
+    Reflection.CallCatalog();
+    return;
+  end if;
+
+  if Contracts.InContract then
+    Origin.FailAt(MemberStart, 'Host I/O is not allowed in a contract clause');
+  end if;
+
+  if UnitId = UnitSymbols.UnitCryptoNative then
+    if Member <> 'RandomBytes' then
+      Origin.FailAt(MemberStart, 'Unknown native crypto routine ' + Member);
+    end if;
+
+    const Returned: int64 := ImageTypes.InternType(
+      ImageWire.KindResult, ImageWire.BytesType, ImageWire.IoErrorType
+    );
+    const Import: int64 := HostImports.HostImport(
+      'crypto.random', Returned, [ImageWire.UInt64Type], false
+    );
+    HostCalls.Emit(CompileExpression, Tree, CallId, MemberStart, Import, Member);
+    return;
+  end if;
+
+  if UnitId = UnitSymbols.UnitConsole then
+    if Member in ['Open', 'Size', 'Read', 'Share', 'SharedSize'] then
+      EmitTerminalCall(CompileExpression, Tree, CallId, Member, MemberStart);
+      return;
+    end if;
+    const WriteLine: boolean := (Member = 'WriteLn') or (Member = 'WriteErrorLn');
+    const ErrorStream: boolean := (Member = 'WriteError') or (Member = 'WriteErrorLn');
+    if not WriteLine and not ErrorStream and (Member <> 'Write') then
+      Origin.FailAt(MemberStart, 'Unknown native console routine ' + Member);
+    end if;
+
+    if not AsStatement then
+      Origin.FailAt(MemberStart, 'A procedure call has no value');
+    end if;
+
+    if CallId < 0 then
+      Origin.FailAt(MemberStart, 'Expected (');
+    end if;
+    const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+    if ArgNodes.Length() <> 1 then
+      Origin.FailAt(MemberStart, 'Console output needs one printable argument');
+    end if;
+
+    Val.Expected := 0;
+    CompileExpression(Tree, Args.UnwrapLabel(Tree, ArgNodes[0]).ValueId);
+    var Message: int64 := Val.ResultRegister;
+    if Val.ResultType <> ImageWire.StringType then
+      Message := ImageRoutines.AddRegister(ImageWire.StringType);
+      const Operation: int64 := if Val.ResultType = ImageWire.CharType then
+        ImageWire.OpStringChr
+      else
+        ImageWire.OpValueText
+      end if;
+      discard ImageRoutines.Emit(Operation, Message, Val.ResultRegister, 0, 0);
+    end if;
+
+    EmitConsoleCall(Message, WriteLine, ErrorStream);
+    return;
+  end if;
+
+  if UnitId = UnitSymbols.UnitProcess then
+    if Member = 'SetExitCode' then
+      if not AsStatement then
+        Origin.FailAt(MemberStart, 'A procedure call has no value');
+      end if;
+
+      if CallId < 0 then
+        Origin.FailAt(MemberStart, 'Expected (');
+      end if;
+      const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+      if ArgNodes.Length() <> 1 then
+        Origin.FailAt(MemberStart, 'Process exit code needs one uint8 argument');
+      end if;
+
+      Args.Typed(
+        CompileExpression,
+        Tree,
+        Args.UnwrapLabel(Tree, ArgNodes[0]).ValueId,
+        ImageWire.UInt8Type,
+        'Process exit code needs a uint8'
+      );
+      discard ImageRoutines.Emit(ImageWire.OpSetExitCode, Val.ResultRegister, 0, 0, 0);
+      Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);
+      return;
+    end if;
+
+    if Member = 'Environment' then
+      const Returned: int64 := ImageTypes.InternType(
+        ImageWire.KindResult,
+        ImageWire.StringType,
+        ImageWire.IoErrorType
+      );
+      const Import: int64 := HostImports.HostImport(
+        'process.env',
+        Returned,
+        [ImageWire.StringType],
+        true
+      );
+      HostCalls.Emit(CompileExpression, Tree, CallId, MemberStart, Import, 'Environment');
+      return;
+    end if;
+
+    if (Member <> 'Arguments') and (Member <> 'Platform') and (Member <> 'ExecutablePath') then
+      Origin.FailAt(MemberStart, 'Unknown routine ' + Member);
+    end if;
+
+    if CallId < 0 then
+      Origin.FailAt(MemberStart, 'Expected (');
+    end if;
+
+    if Args.ArgumentNodes(Tree, CallId).Length() <> 0 then
+      Origin.FailAt(MemberStart, 'Too many arguments');
+    end if;
+
+    if Member = 'Platform' then
+      EmitProcessString(ImageWire.OpPlatform);
+    elsif Member = 'ExecutablePath' then
+      EmitProcessString(ImageWire.OpExecutablePath);
+    else
+      EmitProcessArguments();
+    end if;
+
+    return;
+  end if;
+
+  if UnitId = UnitSymbols.UnitTestNative then
+    if Member = 'SliceBytes' then
+      FileCalls.SliceBytes(CompileExpression, Tree, CallId, MemberStart);
+      return;
+    end if;
+
+    if (Member <> 'Fail') or not AsStatement then
+      Origin.FailAt(MemberStart, 'Expected the test failure procedure');
+    end if;
+
+    if CallId < 0 then
+      Origin.FailAt(MemberStart, 'Expected (');
+    end if;
+    const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+    if ArgNodes.Length() <> 1 then
+      Origin.FailAt(MemberStart, 'An assertion requires a message or a message and two values');
+    end if;
+
+    Val.Expected := 0;
+    CompileExpression(Tree, Args.UnwrapLabel(Tree, ArgNodes[0]).ValueId);
+    const Layout: int64 := Val.ResultType;
+    if Layout <> ImageWire.StringType then
+      if (ImageTypes.TypePart(
+        Layout,
+        0
+      ) <> ImageWire.KindRecord) or ImageTypes.TypeOwns(Layout)
+      then
+        Origin.FailAt(MemberStart, 'An assertion requires a message or a message and two values');
+      end if;
+      const Fields: array of int64 := TypeSymbols.RecordOf(Layout).FieldTypes;
+      if (Fields.Length() <> 3) or (Fields[0] <> ImageWire.StringType) then
+        Origin.FailAt(MemberStart, 'An assertion requires a message or a message and two values');
+      end if;
+    end if;
+
+    discard ImageRoutines.Emit(
+      ImageWire.OpRaise,
+      Val.ResultRegister,
+      ImageWire.AssertionFailureCode,
+      0,
+      0
+    );
+    Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);
+  elsif UnitId = UnitSymbols.UnitProcessNative then
+    if (Member = 'FailWithReport') or (Member = 'FailWithError') then
+      if not AsStatement then
+        Origin.FailAt(MemberStart, 'A procedure call has no value');
+      end if;
+
+      if CallId < 0 then
+        Origin.FailAt(MemberStart, 'Expected (');
+      end if;
+      const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+      if ArgNodes.Length() <> 1 then
+        Origin.FailAt(MemberStart, 'A failure report needs a string');
+      end if;
+
+      Args.Typed(
+        CompileExpression,
+        Tree,
+        Args.UnwrapLabel(Tree, ArgNodes[0]).ValueId,
+        ImageWire.StringType,
+        'A failure report needs a string'
+      );
+      const Code: int64 := if Member = 'FailWithReport' then
+        ImageWire.ReportedFailureCode
+      else
+        ImageWire.ReportedErrorCode
+      end if;
+      discard ImageRoutines.Emit(ImageWire.OpRaise, Val.ResultRegister, Code, 0, 0);
+      Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);
+    else
+      ChildCalls.EmitCall(CompileExpression, Tree, CallId, Member, MemberStart);
+    end if;
+  elsif UnitId = UnitSymbols.UnitPipesNative then
+    PipeCalls.PipeIntrinsic(CompileExpression, Tree, CallId, Member, MemberStart);
+  elsif UnitId = UnitSymbols.UnitSocketsNative then
+    SocketCalls.Emit(CompileExpression, Tree, CallId, Member, MemberStart);
+  elsif UnitId = UnitSymbols.UnitTlsNative then
+    SocketCalls.EmitTls(CompileExpression, Tree, CallId, Member, MemberStart);
+  elsif UnitId = UnitSymbols.UnitDnsNative then
+    if Member <> 'Resolve' then
+      Origin.FailAt(MemberStart, 'Unknown native DNS routine ' + Member);
+    end if;
+    const Addresses: int64 := ImageTypes.InternType(ImageWire.KindArray, ImageWire.StringType, 0);
+    const Returned: int64 := ImageTypes.InternType(
+      ImageWire.KindResult,
+      Addresses,
+      ImageWire.IoErrorType
+    );
+    const Import: int64 := HostImports.HostImport(
+      'dns.resolve',
+      Returned,
+      [ImageWire.StringType, ImageWire.UInt64Type],
+      false
+    );
+    HostCalls.Emit(CompileExpression, Tree, CallId, MemberStart, Import, Member);
+  elsif UnitId = UnitSymbols.UnitFs then
+    FileCalls.FileIntrinsic(CompileExpression, Tree, CallId, Member, MemberStart);
+  else
+    Origin.FailAt(MemberStart, 'Unknown intrinsic ' + Member);
+  end if;
+end procedure;
+
+// Emit string.FromCodePoint as a call when CallId >= 0, or as a callable value otherwise.
+public procedure StringFromCodePoint(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Position: int64
+);
+begin
+  if CallId < 0 then
+    const Sig: int64 := ImageTypes.SignatureType(ImageWire.StringType, [ImageWire.Int64Type]);
+    const Key: string := 'string.fromcodepoint';
+    var Slot: int64 := 0;
+    if Key in ImageRoutines.ConstructorWrappers then
+      Slot := ImageRoutines.ConstructorWrappers[Key];
+    else
+      const SavedFn: ImageRoutines.FunctionBuffer := ImageRoutines.SuspendFunction();
+      Slot := ImageRoutines.ReserveFunction();
+      const CodeReg: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+      const TextReg: int64 := ImageRoutines.AddRegister(ImageWire.StringType);
+      discard ImageRoutines.Emit(ImageWire.OpStringChr, TextReg, CodeReg, 0, 0);
+      discard ImageRoutines.Emit(ImageWire.OpReturn, TextReg, 0, 0, 0);
+      ImageRoutines.FinishFunctionAt(Slot, Key.ToUtf8Bytes(), Sig, 0);
+      ImageRoutines.ResumeFunction(SavedFn);
+      ImageRoutines.ConstructorWrappers[Key] := Slot;
+    end if;
+
+    Payload.EmitMakeClosure(Slot, Sig, [], []);
+    return;
+  end if;
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if ArgNodes.Length() <> 1 then
+    Origin.FailAt(Position, 'string.FromCodePoint needs one int64 code point');
+  end if;
+  const Unwrapped: Args.LabeledArg := Args.UnwrapLabel(Tree, ArgNodes[0]);
+  case Unwrapped.Label of
+    when Some(const Label: string):
+      if Label <> 'Code' then
+        Origin.FailAt(Unwrapped.Start, 'Unknown parameter ' + Label);
+      end if;
+    when None:
+      null;
+  end case;
+
+  Args.Typed(
+    CompileExpression,
+    Tree,
+    Unwrapped.ValueId,
+    ImageWire.Int64Type,
+    'string.FromCodePoint needs an int64 code point'
+  );
+  const Register: int64 := ImageRoutines.AddRegister(ImageWire.StringType);
+  discard ImageRoutines.Emit(ImageWire.OpStringChr, Register, Val.ResultRegister, 0, 0);
+  Val.SetResult(Register, ImageWire.StringType);
+end procedure;
+
+end unit;
+

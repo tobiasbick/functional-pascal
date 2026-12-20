@@ -1,0 +1,295 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program CoreFeatures;
+
+type Packet = enum
+  Empty;
+  Data(Count: int64; Tag: string);
+end enum;
+
+type Config = record
+  // Label initialized by a conditional expression.
+  public Label: string := if true then
+    'default'
+  else
+    'other'
+  end if;
+  // Score initialized by a conditional expression.
+  public Score: uint8 := if false then
+    1
+  else
+    7
+  end if;
+
+  // Return the decimal pair formed from First and Second.
+  public static function Pair(First: int64; Second: int64): int64;
+  begin
+    return First * 10 + Second;
+  end function;
+
+  // Combine Left and Right with the score in Self.
+  public function Combine(Self: Config; Left: int64; Right: int64): int64;
+  begin
+    return cast Self.Score as int64 * 100 + Left * 10 + Right;
+  end function;
+end record;
+
+var OrderLog: int64 := 0;
+
+function RecordStep(Digit: int64): int64;
+begin
+  OrderLog := OrderLog * 10 + Digit;
+  return Digit;
+end function;
+
+function MakeDiv(A: int64; B: int64): result of (int64, string);
+begin
+  if B = 0 then
+    return Error('div0');
+  end if;
+
+  return Ok(Value := A div B);
+end function;
+
+function TryResultChain(A: int64; B: int64; C: int64): result of (string, string);
+begin
+  const First: int64 := try MakeDiv(A, B);
+  const Second: int64 := try MakeDiv(First, C);
+  return Ok(
+    if Second > 2 then
+      'big'
+    else
+      'small'
+    end if
+  );
+end function;
+
+function LookupEven(N: int64): option of int64;
+begin
+  if N mod 2 = 0 then
+    return Some(N);
+  end if;
+
+  return None;
+end function;
+
+function TryOptionChain(A: int64; B: int64): option of string;
+begin
+  const X: int64 := try LookupEven(A);
+  const Y: int64 := try LookupEven(B);
+  if X + Y > 10 then
+    return Some('high');
+  end if;
+
+  return Some('low');
+end function;
+
+procedure TestLoopsAndBlocks();
+begin
+  // Empty and scoped plain blocks.
+  begin
+  end;
+  const Outer: int64 := 10;
+  begin
+    const Inner: int64 := Outer + 5;
+    if Inner <> 15 then
+      panic('scoped block failed');
+    end if;
+  end;
+
+  begin
+    const Inner: int64 := 99;
+    if Inner <> 99 then
+      panic('block scope did not close');
+    end if;
+  end;
+
+  // continue in while.
+  var W: int64 := 0;
+  var WSum: int64 := 0;
+  while W < 6 do
+    W := W + 1;
+    if W mod 2 = 0 then
+      continue;
+    end if;
+
+    WSum := WSum + W;
+  end while;
+
+  if WSum <> 9 then
+    panic('while continue failed');
+  end if;
+
+  // continue in counted for, including upper limit without overflow.
+  var FSum: int64 := 0;
+  for I: int64 := 1 to 5 do
+    if I = 3 then
+      continue;
+    end if;
+
+    FSum := FSum + I;
+  end for;
+
+  if FSum <> 12 then
+    panic('for to continue failed');
+  end if;
+
+  var TopHits: int64 := 0;
+  for Limit: int64 := 9223372036854775806 to 9223372036854775807 do
+    TopHits := TopHits + 1;
+    continue;
+  end for;
+
+  if TopHits <> 2 then
+    panic('for limit continue failed');
+  end if;
+
+  // continue in for in.
+  var ArraySum: int64 := 0;
+  for Item: int64 in [1, 2, 3, 4] do
+    if Item = 2 then
+      continue;
+    end if;
+
+    ArraySum := ArraySum + Item;
+  end for;
+
+  if ArraySum <> 8 then
+    panic('for in continue failed');
+  end if;
+
+  // repeat ... until with continue and break.
+  var R: int64 := 0;
+  var RSum: int64 := 0;
+  repeat
+    R := R + 1;
+    if R = 2 then
+      continue;
+    end if;
+
+    RSum := RSum + R;
+  until R = 4;
+
+  if RSum <> 8 then
+    panic('repeat until continue failed');
+  end if;
+
+  var Runs: int64 := 0;
+  repeat
+    const Local: int64 := 1;
+    Runs := Runs + Local;
+  until true;
+
+  if Runs <> 1 then
+    panic('repeat must run once');
+  end if;
+
+  var BreakCount: int64 := 0;
+  repeat
+    BreakCount := BreakCount + 1;
+    if BreakCount = 3 then
+      break;
+    end if;
+  until false;
+
+  if BreakCount <> 3 then
+    panic('repeat break failed');
+  end if;
+end procedure;
+
+procedure TestIfAndIs();
+begin
+  const BytePick: uint8 := if false then
+    1
+  elsif true then
+    200
+  else
+    3
+  end if;
+  if BytePick <> 200 then
+    panic('if expression uint8 context failed');
+  end if;
+  const Cfg: Config := Config();
+  if (Cfg.Label <> 'default') or (Cfg.Score <> 7) then
+    panic('if expression in field default failed');
+  end if;
+
+  const SomeNum: option of int64 := Some(42);
+  const NoNum: option of int64 := None;
+  if not (SomeNum is Some(42)) or not (SomeNum is Some(_)) or (SomeNum is None) then
+    panic('is option Some failed');
+  end if;
+
+  if not (NoNum is None) or (NoNum is Some(_)) then
+    panic('is option None failed');
+  end if;
+
+  const Pkt: Packet := Packet.Data(Count := 3, Tag := 'hi');
+  if not (Pkt is Packet.Data(3, 'hi')) or not (Pkt is Packet.Data(Tag := 'hi', Count := _))
+    or (Pkt is Packet.Empty) or (Pkt is Packet.Data(4, _))
+  then
+    panic('is enum payload failed');
+  end if;
+
+  const Nested: result of (option of int64, string) := Ok(Some(9));
+  if not (Nested is Ok(Some(9))) or (Nested is Ok(None)) or (Nested is Error(_)) then
+    panic('is nested result failed');
+  end if;
+
+  if not (5 is (2 + 3)) or (5 is 6) then
+    panic('is scalar failed');
+  end if;
+end procedure;
+
+procedure TestNamedArgsAndTry();
+begin
+  OrderLog := 0;
+  const StaticVal: int64 := Config.Pair(Second := RecordStep(2), First := RecordStep(1));
+  if (StaticVal <> 12) or (OrderLog <> 21) then
+    panic('named static call order or binding failed');
+  end if;
+
+  OrderLog := 0;
+  const Cfg: Config := Config(Score := 4);
+  const MethodVal: int64 := Cfg.Combine(Right := RecordStep(5), Left := RecordStep(3));
+  if (MethodVal <> 435) or (OrderLog <> 53) then
+    panic('named method call order or binding failed');
+  end if;
+
+  if not (TryResultChain(20, 2, 2) is Ok('big')) then
+    panic('try result ok big failed');
+  end if;
+
+  if not (TryResultChain(8, 2, 2) is Ok('small')) then
+    panic('try result ok small failed');
+  end if;
+
+  if not (TryResultChain(20, 0, 2) is Error('div0')) then
+    panic('try result error propagation 1 failed');
+  end if;
+
+  if not (TryResultChain(20, 2, 0) is Error('div0')) then
+    panic('try result error propagation 2 failed');
+  end if;
+
+  if not (TryOptionChain(6, 8) is Some('high')) then
+    panic('try option some high failed');
+  end if;
+
+  if not (TryOptionChain(2, 4) is Some('low')) then
+    panic('try option some low failed');
+  end if;
+
+  if not (TryOptionChain(3, 4) is None) or not (TryOptionChain(2, 5) is None) then
+    panic('try option none propagation failed');
+  end if;
+end procedure;
+
+begin
+  TestLoopsAndBlocks();
+  TestIfAndIs();
+  TestNamedArgsAndTry();
+end;
+
+end program;
+

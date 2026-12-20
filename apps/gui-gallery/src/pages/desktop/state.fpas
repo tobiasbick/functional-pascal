@@ -1,0 +1,124 @@
+// [Documentation](../../../docs/app-chrome.md)
+
+unit Pages.Desktop.State;
+
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Inputs as Fields;
+
+// Text used by the clipboard example.
+public const SamplePath: string := 'projects/atlas/notes.md';
+
+// Return whether Key belongs to the active editor commands in Keys.
+public function Active(Keys: array of string; Key: string): boolean;
+begin
+  for Item: string in Keys do
+    if Item = Key then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Committed editor choices and dock panels.
+public type Model = record
+  // Documents in their current order.
+  public Tabs: array of D.Tab := [
+    D.Tab(Title := 'README.md', Icon := Icons.FileText, Hint := 'docs/README.md'),
+    D.Tab(Title := 'tile_cache.c', Icon := Icons.Code, Hint := 'src/tile_cache.c', Dirty := true),
+    D.Tab(Title := 'tile_cache.h', Icon := Icons.Code, Hint := 'src/tile_cache.h'),
+    D.Tab(Title := 'CHANGELOG.md', Icon := Icons.FileText, Dirty := true)
+  ];
+  // Active document.
+  public Selected: int64 := 1;
+  // Checked menu and toolbar commands.
+  public Checked: array of string := ['sidebar', 'wrap', 'bold', 'list'];
+  // Status bar choices.
+  public Spaces: int64 := 1;
+  // Encoding index.
+  public Encoding: int64 := 0;
+  // Language index.
+  public Language: int64 := 0;
+  // Current workspace visibility.
+  public Panels: array of D.Tab := [
+    D.Tab(Title := 'Scene tree', Icon := Icons.Layers),
+    D.Tab(Title := 'Assets', Icon := Icons.Folder),
+    D.Tab(Title := 'Viewport', Icon := #57441),
+    D.Tab(Title := 'Log', Icon := Icons.SquareTerminal),
+    D.Tab(Title := 'Inspector', Icon := Icons.SlidersHorizontal)
+  ];
+  // Restore the starting layout on the next regular frame.
+  public Reset: boolean := false;
+  // Selected scene node.
+  public Object: string := 'crate-2';
+  // Expanded scene branches.
+  public Expanded: array of boolean := [true, true, false];
+  // Selected asset.
+  public Asset: string := 'crate_large.obj';
+  // Whether the sample log was cleared.
+  public Cleared: boolean := false;
+  // Properties of the selected crate.
+  public Properties: array of D.Group := [
+    D.Group(
+      Title := 'Transform', Rows := [
+        D.Property(
+          Label := 'Position',
+          Current := D.Value.Vector([12.5, 0.0, -4.25]),
+          Step := 0.05
+        ),
+        D.Property(Label := 'Rotation', Current := D.Value.Vector([0.0, 45.0, 0.0]), Step := 1.0)
+      ]
+    ),
+    D.Group(
+      Title := 'Material', Rows := [
+        D.Property(
+          Label := 'Shader',
+          Current := D.Value.Choice(['Standard PBR', 'Unlit', 'Toon', 'Glass'], 0)
+        ),
+        D.Property(
+          Label := 'Base color',
+          Current := D.Value.Color(Fields.Color(Red := 194, Green := 106, Blue := 61))
+        ),
+        D.Property(
+          Label := 'Roughness',
+          Current := D.Value.Number(0.42),
+          Maximum := 1.0,
+          Step := 0.01
+        ),
+        D.Property(Label := 'Cast shadows', Current := D.Value.Switch(true))
+      ]
+    )
+  ];
+  // Width inside the page margins in logical points.
+  public Width: float32 := 840.0;
+  // Divider position.
+  public Ratio: float32 := 0.35;
+  // Pending window operation.
+  public Pending: option of D.Request := None;
+  // Last window bounds.
+  public Placement: string := 'Placement not read';
+  // Clipboard preview.
+  public Pasted: string := 'No text pasted';
+end record;
+
+// Events from the page and the application host.
+public type Message = enum
+  // Menu, toolbar, tabs or dock change.
+  Edit(Value: D.Event);
+  // Select a scene object.
+  SelectObject(Key: string);
+  // Open or close a tree branch.
+  Expand(Index: int64; Open: boolean);
+  // Select a workspace asset.
+  SelectAsset(Name: string);
+  // Move the divider.
+  Resize(Value: float32);
+  // Ask the window thread to perform an operation.
+  Request(Value: D.Request);
+  // Consume the reply.
+  Completed(Value: D.Reply);
+end enum;
+
+end unit;
+

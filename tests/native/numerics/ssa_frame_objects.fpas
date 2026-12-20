@@ -1,0 +1,280 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#frame-allocation)
+
+program FrameObjects;
+
+uses Std.Console as Console;
+
+type Parcel = record
+  // Managed text retained during an ARC commit.
+  public Text: string;
+  // Scalar value stored with the text.
+  public Count: int64;
+end record;
+
+var Saved: Parcel := Parcel(Text := '', Count := 0);
+
+function Churn(Base: string): string;
+begin
+  var Text: string := Base;
+  for Index: int64 := 1 to 4 do
+    Text := Text + 'x';
+  end for;
+
+  return Text;
+end function;
+
+function ReadParcel(Value: Parcel): int64;
+begin
+  const Scratch: string := Churn('dead');
+  return Value.Text.Length() + Value.Count + Scratch.Length();
+end function;
+
+function ForwardParcel(Value: Parcel): int64;
+begin
+  const Scratch: string := Churn('dead');
+  return ReadParcel(Value) + Scratch.Length();
+end function;
+
+function ReadVariant(Value: option of string): int64;
+begin
+  const Scratch: string := Churn('dead');
+  case Value of
+    when Some(const Text: string):
+      return Text.Length() + Scratch.Length();
+    when None:
+      return 0;
+  end case;
+end function;
+
+function Invoke(Callback: function(): int64): int64;
+begin
+  const Scratch: string := Churn('dead');
+  return Callback() + Scratch.Length();
+end function;
+
+function UseFrames(Seed: string): int64;
+begin
+  const Package: Parcel := Parcel(Text := Churn(Seed), Count := 7);
+  const VariantValue: option of string := Some(Churn(Seed));
+  const Captured: string := Churn(Seed);
+  const Callback: function(): int64 := function(): int64 begin
+    return Captured.Length();
+  end function;
+  return ForwardParcel(Package) + ReadVariant(VariantValue) + Invoke(Callback);
+end function;
+
+function ReadNested(Value: option of Parcel): int64;
+begin
+  const Scratch: string := Churn('dead');
+  case Value of
+    when Some(const Item: Parcel):
+      return ForwardParcel(Item) + Scratch.Length();
+    when None:
+      return 0;
+  end case;
+end function;
+
+function UseNested(Seed: string): int64;
+begin
+  const Inner: Parcel := Parcel(Text := Seed, Count := 9);
+  const Outer: option of Parcel := Some(Inner);
+  return ReadNested(Outer) + Seed.Length();
+end function;
+
+function ChooseParcel(Flag: boolean; First: Parcel; Second: Parcel): int64;
+begin
+  const Chosen: Parcel := if Flag then
+    First
+  else
+    Second
+  end if;
+  var Total: int64 := 0;
+  for Index: int64 := 1 to 2 do
+    const Scratch: string := Churn('dead');
+    Total := Total + Chosen.Text.Length() + Chosen.Count + Scratch.Length();
+  end for;
+
+  return Total;
+end function;
+
+function UseFlowFrames(
+  Flag: boolean;
+  Seed: string;
+  Expected: Parcel;
+  Lookup: dict of Parcel to int64
+): int64;
+begin
+  const First: Parcel := Parcel(Text := Seed, Count := 3);
+  const Second: Parcel := Parcel(Text := Seed, Count := 5);
+  var Total: int64 := ChooseParcel(Flag, First, Second);
+  const Merged: Parcel := if Flag then
+    Parcel(Text := Seed, Count := 11)
+  else
+    Parcel(Text := Seed, Count := 13)
+  end if;
+  Total := Total + ForwardParcel(Merged);
+  if Parcel(Text := Seed, Count := 7) = Expected then
+    Total := Total + 100;
+  end if;
+
+  if Parcel(Text := Seed, Count := 7) in Lookup then
+    Total := Total + Lookup[Parcel(Text := Seed, Count := 7)];
+  end if;
+
+  for Index: int64 := 1 to 3 do
+    const Step: Parcel := if Index mod 2 = 0 then
+      Parcel(Text := Seed, Count := Index)
+    else
+      Parcel(Text := Seed, Count := Index + 10)
+    end if;
+    Total := Total + ForwardParcel(Step);
+  end for;
+
+  return Total;
+end function;
+
+function ReadSlot(var Item: Parcel): int64;
+begin
+  return Item.Count + Item.Text.Length();
+end function;
+
+// Inlining both calls leaves a local slot with a store before either read.
+function LoopSlot(Seed: string; N: int64): int64;
+begin
+  var Total: int64 := 0;
+  for I: int64 := 1 to N do
+    var Item: Parcel := Parcel(Text := Churn(Seed), Count := I);
+    discard Churn(Seed);
+    if I mod 2 = 0 then
+      Total := Total + ReadSlot(var Item);
+    else
+      Total := Total + ReadSlot(var Item) - Seed.Length();
+    end if;
+  end for;
+
+  return Total;
+end function;
+
+// The previous value in the slot must survive the next allocation.
+function LiveLoopSlot(Seed: string; N: int64): int64;
+begin
+  var Previous: Parcel := Parcel(Text := Churn(Seed), Count := 0);
+  var Total: int64 := 0;
+  for I: int64 := 1 to N do
+    const Current: Parcel := Parcel(Text := Churn(Seed), Count := I);
+    Total := Total + ReadSlot(var Previous);
+    Previous := Current;
+  end for;
+
+  return Total;
+end function;
+
+function LoopCarriedOverlap(Seed: string): int64;
+begin
+  var Prev: Parcel := Parcel(Text := Churn(Seed), Count := 1);
+  var Total: int64 := 0;
+  for Index: int64 := 2 to 5 do
+    const Current: Parcel := Parcel(Text := Churn(Seed), Count := Index);
+    Total := Total + Prev.Count * 10 + Current.Count;
+    if Prev.Text <> Current.Text then
+      panic('Lost loop-carried text');
+    end if;
+
+    Prev := Current;
+  end for;
+
+  return Total;
+end function;
+
+procedure Retain(Value: Parcel);
+begin
+  Saved := Value;
+end procedure;
+
+procedure StoreAcrossCall();
+begin
+  Retain(Parcel(Text := Churn('s'), Count := 9));
+end procedure;
+
+procedure UpdatePair(var Left: int64; var Right: int64);
+begin
+  for I: int64 := 1 to 2 do
+    discard Churn('borrow');
+    Right := Right + 1;
+  end for;
+
+  Left := Left + 1;
+end procedure;
+
+// Exercise two reborrows with different prefixes and a recursive call without new selectors.
+procedure ForwardPair(var Left: int64; var Right: int64; Depth: int64);
+begin
+  if Depth > 0 then
+    ForwardPair(var Left, var Right, Depth - 1);
+    return;
+  end if;
+
+  UpdatePair(var Left, var Right);
+end procedure;
+
+procedure ForwardRow(var Row: array of int64; var Total: int64);
+begin
+  ForwardPair(var Row[0], var Total, 3);
+end procedure;
+
+procedure CheckForwarding();
+begin
+  var Total: int64 := 1;
+  var Other: int64 := 2;
+  var Grid: array of array of int64 := [[3]];
+  ForwardPair(var Total, var Other, 2);
+  ForwardRow(var Grid[0], var Total);
+  if (Total <> 4) or (Other <> 4) or (Grid[0][0] <> 4) then
+    panic('Wrong result from forwarded var parameters');
+  end if;
+end procedure;
+
+begin
+  CheckForwarding();
+  if UseFrames('f') <> 54 then
+    panic('Wrong result from frame objects');
+  end if;
+
+  const Seed: string := Churn('k');
+  if UseNested(Seed) <> 43 then
+    panic('Lost nested frame object');
+  end if;
+
+  const Expected: Parcel := Parcel(Text := Seed, Count := 7);
+  const Lookup: dict of Parcel to int64 := [Expected: 17];
+  if UseFlowFrames(true, Seed, Expected, Lookup) <> 270 then
+    panic('Wrong result from control-flow frame objects (true)');
+  end if;
+
+  if UseFlowFrames(false, Seed, Expected, Lookup) <> 276 then
+    panic('Wrong result from control-flow frame objects (false)');
+  end if;
+
+  if LoopSlot(Seed, 6) <> 60 then
+    panic('Wrong result from reused loop slot');
+  end if;
+
+  if LiveLoopSlot(Seed, 6) <> 69 then
+    panic('Overwrote a live loop slot');
+  end if;
+
+  if LoopCarriedOverlap('m') <> 114 then
+    panic('Wrong result from loop-carried objects');
+  end if;
+
+  StoreAcrossCall();
+  discard Churn('dead');
+  if (Saved.Text <> 'sxxxx') or (Saved.Count <> 9) then
+    panic('Escaping object was lost');
+  end if;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

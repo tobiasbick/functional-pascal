@@ -1,0 +1,83 @@
+// [Documentation](../../../README.md#creative-controls)
+
+unit Pages.Creative.Update;
+
+uses Std.Ui.Gui.Creative as D;
+
+uses Pages.Creative.State as Local;
+
+// Apply the proposal from control Id to S.
+function Apply(S: Local.State; Id: string; Event: D.Event): Local.State;
+begin
+  var N: Local.State := S;
+  case Event of
+    when D.Event.Canvas(_):
+      null;
+    when D.Event.Removed:
+      if Id = 'restore' then
+        N.Gone := array.CreateFilled(7, false);
+      else
+        for J: int64 := 0 to Local.Tags.Length() - 1 do
+          if Id = Local.Tags[J] then
+            N.Gone[J] := true;
+          end if;
+        end for;
+      end if;
+    when D.Event.Adjusted(const V: float32, const Action: boolean):
+      case Id of
+        when 'COFFEE':
+          N.Coffee := V;
+        when 'TRAIN':
+          N.Train := V;
+        when 'Hue':
+          N.Hue := V;
+        when 'Opacity':
+          N.Opacity := V;
+        when 'White balance':
+          N.Kelvin := V;
+          if Action then
+            N.Picking := not S.Picking;
+          end if;
+        else
+          null;
+      end case;
+    when D.Event.Chosen(const V: int32, const Action: boolean):
+      case Id of
+        when 'Aspect ratio':
+          N.Aspect := V;
+        when 'Background':
+          N.Background := V;
+        when 'Save as':
+          N.FileType := V;
+          if Action then
+            N.Saved := V;
+          end if;
+        when 'Variations':
+          N.Variations := V;
+          if Action then
+            N.Generated := S.Generated + 1;
+          end if;
+        else
+          null;
+      end case;
+    when D.Event.Recolored(const P: D.Palette, _):
+      N.Swatches := P;
+    when D.Event.Seeded(const V: uint32, const Locked: boolean, _):
+      N.Seed := V;
+      N.Fixed := Locked;
+  end case;
+
+  return N;
+end function;
+
+// Dispatch Input to its control in Current.
+public function Update(Current: Local.State; Input: Local.Message): Local.State;
+begin
+  case Input of
+    when Local.Message.Design(const Id: string, const Value: D.Event):
+      return Apply(Current, Id, Value);
+  end case;
+end function;
+
+end unit;
+

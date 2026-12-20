@@ -1,0 +1,376 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/path.md)
+
+unit Std.Io.Fs.Path;
+
+uses Std.Collections.ArrayList as Lists;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path.Roots as Roots;
+uses Std.Process as Process;
+uses Std.Text.Builder as Text;
+
+// Path rules for POSIX or Windows, including separators and volume roots.
+public type Style = enum
+  // Only a forward slash separates components.
+  Posix;
+  // Both slash forms separate components. Recognize drive and share names.
+  Windows;
+end enum;
+
+type Root = Roots.Root;
+
+// Half-open byte range of a component retained during path normalization.
+type Part = record
+  First: int64;
+  Past: int64;
+  IsParent: boolean;
+end record;
+
+// Return the path rules appropriate for the running runtime.
+public function NativeStyle(): Style;
+begin
+  return if Process.Platform() = 'windows' then
+    Style.Windows
+  else
+    Style.Posix
+  end if;
+end function;
+
+// Return whether `Raw` is fully qualified under `Rules`, including a volume on Windows.
+public function IsAbsolute(Raw: string; Rules: Style): boolean;
+begin
+  const Prefix: Root := Roots.ReadRoot(Raw.ToUtf8Bytes(), Rules = Style.Windows);
+  return Prefix.IsRooted and ((Rules = Style.Posix) or (Prefix.Volume <> ''));
+end function;
+
+function OrdinaryPart(Bytes: array of uint8; First: int64; Past: int64): boolean;
+begin
+  const Size: int64 := Past - First;
+  if Size = 0 then
+    return false;
+  end if;
+
+  if Bytes[First] <> cast 46 as uint8 then
+    return true;
+  end if;
+
+  return (Size > 1) and not ((Size = 2) and (Bytes[First + 1] = cast 46 as uint8));
+end function;
+
+function UnchangedTail(Bytes: array of uint8; First: int64): boolean;
+begin
+  const Count: int64 := Bytes.Length();
+  var Start: int64 := First;
+  for Index: int64 := First to Count - 1 do
+    if Bytes[Index] <> cast 47 as uint8 then
+      continue;
+    end if;
+
+    if not OrdinaryPart(Bytes, Start, Index) then
+      return false;
+    end if;
+
+    Start := Index + 1;
+  end for;
+
+  return OrdinaryPart(Bytes, Start, Count);
+end function;
+
+function ReadParts(Bytes: array of uint8; Prefix: Root; Rules: Style): Lists.Buffer of Part;
+begin
+  var Parts: Lists.Buffer of Part := Lists.Empty();
+  var Start: int64 := Prefix.First;
+  while Start < Bytes.Length() do
+    const Stop: int64 := Roots.NextSeparator(Bytes, Start, Rules = Style.Windows);
+    const Size: int64 := Stop - Start;
+    const Count: int64 := Lists.Length(Parts);
+    if (Size = 2) and (Bytes[Start] = cast 46 as uint8) and (Bytes[
+      Start + 1
+    ] = cast 46 as uint8)
+    then
+      if (Count > 0) and not Lists.Get(Parts, Count - 1).IsParent then
+        discard Lists.Pop(var Parts);
+      elsif not Prefix.IsRooted then
+        Lists.Append(var Parts, Part(First := Start, Past := Stop, IsParent := true));
+      end if;
+    elsif (Size > 0) and not ((Size = 1) and (Bytes[Start] = cast 46 as uint8)) then
+      Lists.Append(var Parts, Part(First := Start, Past := Stop, IsParent := false));
+    end if;
+
+    Start := Stop + 1;
+  end while;
+
+  return Parts;
+end function;
+
+procedure AppendPart(var Output: Text.Buffer; Bytes: array of uint8; Item: Part);
+begin
+  Text.Append(var Output, Roots.Slice(Bytes, Item.First, Item.Past));
+end procedure;
+
+function RenderParts(Bytes: array of uint8; Prefix: Root; Parts: Lists.Buffer of Part): string;
+begin
+  var Output: Text.Buffer := Text.Empty();
+  Text.Append(var Output, Roots.RootText(Prefix));
+  const Separator: string := if Prefix.Verbatim then
+    #92
+  else
+    '/'
+  end if;
+  for Index: int64 := 0 to Lists.Length(Parts) - 1 do
+    if Index > 0 then
+      Text.Append(var Output, Separator);
+    end if;
+
+    AppendPart(var Output, Bytes, Lists.Get(Parts, Index));
+  end for;
+
+  return Text.Finish(Output);
+end function;
+
+// Return the lexical form of Raw under Rules, folding redundant separators and dot components.
+public function Normalize(Raw: string; Rules: Style): string;
+ensures (PathText: string): PathText <> '';
+begin
+  const Bytes: array of uint8 := Raw.ToUtf8Bytes();
+  const Prefix: Root := Roots.ReadRoot(Bytes, Rules = Style.Windows);
+  if not Prefix.Verbatim and ((Rules = Style.Posix) or not (cast 92 as uint8 in Bytes))
+    and UnchangedTail(Bytes, Prefix.First)
+  then
+    return Raw;
+  end if;
+  const Parts: Lists.Buffer of Part := ReadParts(Bytes, Prefix, Rules);
+  if Lists.Length(Parts) = 0 then
+    const Leading: string := Roots.RootText(Prefix);
+    return if Leading = '' then
+      '.'
+    else
+      Leading
+    end if;
+  end if;
+
+  return RenderParts(Bytes, Prefix, Parts);
+end function;
+
+// Return the normalized combination of `Base` and `Relative` under `Rules`. An absolute `Relative`
+// supplies its own location.
+public function Join(Base: string; Relative: string; Rules: Style): string;
+begin
+  const Right: array of uint8 := Relative.ToUtf8Bytes();
+  const RightRoot: Root := Roots.ReadRoot(Right, Rules = Style.Windows);
+  if RightRoot.IsRooted and ((Rules = Style.Posix) or (RightRoot.Volume <> '')) then
+    return Normalize(Relative, Rules);
+  end if;
+
+  const Left: array of uint8 := Base.ToUtf8Bytes();
+  const LeftRoot: Root := Roots.ReadRoot(Left, Rules = Style.Windows);
+  if RightRoot.IsRooted then
+    return Normalize(LeftRoot.Volume + Relative, Rules);
+  end if;
+
+  var Tail: string := Relative;
+  if RightRoot.Volume <> '' then
+    if not Roots.SameVolume(LeftRoot.Volume, RightRoot.Volume) then
+      return Normalize(Relative, Rules);
+    end if;
+
+    Tail := Roots.Slice(Right, RightRoot.First, Right.Length());
+  end if;
+
+  if (Left.Length() = 0) or (Tail = '') or Roots.IsSeparator(
+    Left[Left.Length() - 1],
+    Rules = Style.Windows
+  )
+    or ((Left.Length() = LeftRoot.First) and not LeftRoot.IsRooted)
+  then
+    return Normalize(Base + Tail, Rules);
+  end if;
+
+  return Normalize(Base + '/' + Tail, Rules);
+end function;
+
+function LastSeparator(Bytes: array of uint8; First: int64; Rules: Style): int64;
+begin
+  var Index: int64 := Bytes.Length() - 1;
+  const Windows: boolean := Rules = Style.Windows;
+  while Index >= First do
+    const Byte: uint8 := Bytes[Index];
+    if (Byte = cast 47 as uint8) or (Windows and (Byte = cast 92 as uint8)) then
+      break;
+    end if;
+
+    Index := Index - 1;
+  end while;
+
+  return Index;
+end function;
+
+// Return the enclosing path of `Raw` under `Rules`. A root is its own parent.
+public function Parent(Raw: string; Rules: Style): string;
+begin
+  const Bytes: array of uint8 := Normalize(Raw, Rules).ToUtf8Bytes();
+  const Prefix: Root := Roots.ReadRoot(Bytes, Rules = Style.Windows);
+  const Separator: int64 := LastSeparator(Bytes, Prefix.First, Rules);
+  if Separator < Prefix.First then
+    return Roots.RootText(Prefix);
+  end if;
+
+  return Roots.Slice(Bytes, 0, Separator);
+end function;
+
+// Return the final component of `Raw` under `Rules`. A root or empty input has an empty name.
+public function Name(Raw: string; Rules: Style): string;
+begin
+  if Raw = '' then
+    return '';
+  end if;
+  const Bytes: array of uint8 := Normalize(Raw, Rules).ToUtf8Bytes();
+  const Prefix: Root := Roots.ReadRoot(Bytes, Rules = Style.Windows);
+  const Separator: int64 := LastSeparator(Bytes, Prefix.First, Rules);
+  return Roots.Slice(Bytes, Separator + 1, Bytes.Length());
+end function;
+
+function SamePart(
+  Origin: array of uint8;
+  From: Part;
+  Destination: array of uint8;
+  TargetPart: Part
+): boolean;
+begin
+  const Size: int64 := From.Past - From.First;
+  if Size <> TargetPart.Past - TargetPart.First then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Size - 1 do
+    if Origin[From.First + Index] <> Destination[TargetPart.First + Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return the lexical path from the directory Base to Target. Return None when their roots
+// differ or reaching Target needs a directory name absent from the inputs.
+public function RelativeTo(Base: string; Target: string; Rules: Style): option of string;
+begin
+  const Origin: array of uint8 := Base.ToUtf8Bytes();
+  const Destination: array of uint8 := Target.ToUtf8Bytes();
+  const OriginRoot: Root := Roots.ReadRoot(Origin, Rules = Style.Windows);
+  const DestinationRoot: Root := Roots.ReadRoot(Destination, Rules = Style.Windows);
+  if (OriginRoot.IsRooted <> DestinationRoot.IsRooted)
+    or not Roots.SameVolume(OriginRoot.Volume, DestinationRoot.Volume)
+  then
+    return None;
+  end if;
+
+  const FromParts: Lists.Buffer of Part := ReadParts(Origin, OriginRoot, Rules);
+  const ToParts: Lists.Buffer of Part := ReadParts(Destination, DestinationRoot, Rules);
+  const FromCount: int64 := Lists.Length(FromParts);
+  const ToCount: int64 := Lists.Length(ToParts);
+  var Common: int64 := 0;
+  while (Common < FromCount) and (Common < ToCount)
+    and SamePart(
+    Origin,
+    Lists.Get(FromParts, Common),
+    Destination,
+    Lists.Get(ToParts, Common)
+  ) do
+    Common := Common + 1;
+  end while;
+
+  if (Common < FromCount) and Lists.Get(FromParts, Common).IsParent then
+    return None;
+  end if;
+
+  var Output: Text.Buffer := Text.Empty();
+  if Common < FromCount then
+    Text.Append(var Output, '..');
+    for Index: int64 := Common + 1 to FromCount - 1 do
+      Text.Append(var Output, '/..');
+    end for;
+  elsif (Rules = Style.Windows) and (Common < ToCount) then
+    const Item: Part := Lists.Get(ToParts, Common);
+    if (Item.Past - Item.First >= 2) and (Destination[Item.First + 1] = cast 58 as uint8)
+      and Roots.IsDriveLetter(Destination[Item.First])
+    then
+      Text.Append(var Output, './');
+    end if;
+  end if;
+
+  for Index: int64 := Common to ToCount - 1 do
+    if (Common < FromCount) or (Index > Common) then
+      Text.Append(var Output, '/');
+    end if;
+
+    AppendPart(var Output, Destination, Lists.Get(ToParts, Index));
+  end for;
+  const ResultPath: string := Text.Finish(Output);
+  return Some(
+    if ResultPath = '' then
+      '.'
+    else
+      ResultPath
+    end if
+  );
+end function;
+
+// Resolve Raw against the process working directory and return an absolute native path.
+// Raw can name an entry that has yet to be created.
+public function Absolute(Raw: string): result of (string, Fs.IoError);
+begin
+  case Native.ResolvePath(Raw, false) of
+    when Ok(const Resolved: string):
+      return Ok(
+        if NativeStyle() = Style.Posix then
+          Normalize(Resolved, Style.Posix)
+        else
+          Resolved
+        end if
+      );
+    when Error(const Failure: Fs.IoError):
+      return Error(Failure);
+  end case;
+end function;
+
+// Resolve Raw to the actual absolute path of an existing entry, following symbolic links.
+public function Canonical(Raw: string): result of (string, Fs.IoError);
+begin
+  return Native.ResolvePath(Raw, true);
+end function;
+
+function ExtensionStart(Bytes: array of uint8): int64;
+begin
+  const Count: int64 := Bytes.Length();
+  if (Count = 2) and (Bytes[0] = cast 46 as uint8) and (Bytes[1] = cast 46 as uint8) then
+    return Count;
+  end if;
+  var Index: int64 := Count - 1;
+  while (Index > 0) and (Bytes[Index] <> cast 46 as uint8) do
+    Index := Index - 1;
+  end while;
+
+  return if Index > 0 then
+    Index
+  else
+    Count
+  end if;
+end function;
+
+// Return the name of `Raw` without its last extension under `Rules`.
+public function Stem(Raw: string; Rules: Style): string;
+begin
+  const Leaf: array of uint8 := Name(Raw, Rules).ToUtf8Bytes();
+  return Roots.Slice(Leaf, 0, ExtensionStart(Leaf));
+end function;
+
+// Return the last extension of `Raw` under `Rules`, including its dot, or an empty string.
+public function Extension(Raw: string; Rules: Style): string;
+begin
+  const Leaf: array of uint8 := Name(Raw, Rules).ToUtf8Bytes();
+  return Roots.Slice(Leaf, ExtensionStart(Leaf), Leaf.Length());
+end function;
+
+end unit;
+

@@ -1,0 +1,7 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Wildcard;
+begin
+  const _: int64 := 0;
+end;
+end program;

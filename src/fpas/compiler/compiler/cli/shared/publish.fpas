@@ -1,0 +1,228 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.Publish;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.Progress as Progress;
+
+type StagedFile = record
+  public Plan: Edits.FilePlan;
+  public Directory: string;
+  public Backup: string;
+end record;
+
+// Publication state of one edited file, including any recovery artifacts.
+public type FileOutcome = record
+  // Source path to which the edits apply.
+  public Path: string;
+  // Outcome of publishing or restoring this file.
+  public State: string;
+  // Retained original file used for recovery, when available.
+  public RecoveryPath: string := '';
+  // Directory retained for recovery after an incomplete publication.
+  public StagingDirectory: string := '';
+end record;
+
+// Overall rename publication status and per-file outcomes.
+public type Outcome = record
+  // Machine-readable result of publication.
+  public Status: string;
+  // Human-readable details about a failed publication.
+  public Message: string := '';
+  // Per-file outcomes in publication order.
+  public Files: array of FileOutcome := [];
+end record;
+
+function Stage(Plan: Edits.FilePlan; var Staged: array of StagedFile): option of string;
+begin
+  const Directory: string := Plan.Path + '.fpas-refactor';
+  case Dir.Create(Directory) of
+    when Ok(true):
+      const Style: Paths.Style := Paths.NativeStyle();
+      const Entry: StagedFile := StagedFile(
+        Plan := Plan,
+        Directory := Directory,
+        Backup := Paths.Join(Directory, 'original', Style)
+      );
+      Staged := Staged + [Entry];
+      case File.CreateBytes(Entry.Backup, Plan.Original) of
+        when Ok(_):
+          return None;
+        when Error(_):
+          return Some('Cannot save a recovery copy for ' + Plan.Path + '.');
+      end case;
+    when Ok(false), Error(_):
+      return Some('Cannot reserve the staging directory ' + Directory + '.');
+  end case;
+end function;
+
+function RemoveFile(Path: string): boolean;
+begin
+  case File.Delete(Path) of
+    when Ok(_), Error(Fs.IoError.NotFound):
+      return true;
+    when Error(_):
+      return false;
+  end case;
+end function;
+
+function Cleanup(Entry: StagedFile; KeepBackup: boolean): string;
+begin
+  if KeepBackup then
+    return Entry.Directory;
+  end if;
+
+  if not RemoveFile(Entry.Backup) then
+    return Entry.Directory;
+  end if;
+
+  case Dir.Delete(Entry.Directory) of
+    when Ok(_), Error(Fs.IoError.NotFound):
+      return '';
+    when Error(_):
+      return Entry.Directory;
+  end case;
+end function;
+
+function Restore(Entry: StagedFile): boolean;
+begin
+  if Edits.Current(Entry.Plan.Path, Entry.Plan.Original) then
+    return true;
+  end if;
+
+  if not Edits.Current(Entry.Plan.Path, Entry.Plan.Corrected)
+    or not Edits.Current(Entry.Backup, Entry.Plan.Original)
+  then
+    return false;
+  end if;
+
+  case File.ReplaceBytes(Entry.Plan.Path, Entry.Plan.Original) of
+    when Ok(_):
+      return true;
+    when Error(_):
+      return false;
+  end case;
+end function;
+
+function Finish(
+  Staged: array of StagedFile;
+  Replaced: int64;
+  Status: string;
+  Message: string
+): Outcome;
+begin
+  var Files: array of FileOutcome := [];
+  for Index: int64 := Staged.Length() - 1 downto 0 do
+    const Entry: StagedFile := Staged[Index];
+    var State: string := 'unchanged';
+    var Recovery: string := '';
+    if Index < Replaced then
+      if Status = 'applied' then
+        State := 'applied';
+      elsif Restore(Entry) then
+        State := 'restored';
+      else
+        State := 'unresolved';
+        Recovery := Entry.Backup;
+      end if;
+    end if;
+
+    Files := [
+      FileOutcome(
+        Path := Entry.Plan.Path, State := State, RecoveryPath := Recovery,
+        StagingDirectory := Cleanup(Entry, Recovery <> '')
+      )
+    ] + Files;
+  end for;
+
+  return Outcome(Status := Status, Message := Message, Files := Files);
+end function;
+
+// Publish checked Plans only when all Original input bytes still match. Return the status of
+// publication, including rollback or recovery details when needed.
+public function Apply(
+  Plans: dict of string to Edits.FilePlan;
+  Original: dict of string to array of uint8
+): Outcome;
+begin
+  if Plans.Length() = 0 then
+    return Outcome(Status := 'no_change');
+  end if;
+  var Staged: array of StagedFile := [];
+  var Index: int64 := 0;
+  const Total: int64 := Plans.Length();
+  for Path: string in Plans do
+    Index := Index + 1;
+    Progress.Activity('phase.started', 'Write', Path, Index, Total);
+    case Stage(Plans[Path], var Staged) of
+      when Some(const Message: string):
+        return Finish(Staged, 0, 'apply_failed', Message);
+      when None:
+        null;
+    end case;
+  end for;
+
+  for Path: string in Original do
+    if not Edits.Current(Path, Original[Path]) then
+      return Finish(Staged, 0, 'stale_plan', 'A checked input changed at ' + Path + '.');
+    end if;
+  end for;
+  var Replaced: int64 := 0;
+  for Entry: StagedFile in Staged do
+    const Target: string := Entry.Plan.Path;
+    if not Edits.Current(Target, Entry.Plan.Original) then
+      return Finish(
+        Staged,
+        Replaced,
+        'stale_plan',
+        'The checked source changed at ' + Target + '.'
+      );
+    end if;
+
+    case File.ReplaceBytes(Target, Entry.Plan.Corrected) of
+      when Ok(_):
+        Replaced := Replaced + 1;
+      when Error(_):
+        return Finish(Staged, Replaced, 'apply_failed', 'Cannot replace ' + Target + '.');
+    end case;
+  end for;
+
+  for Path: string in Original do
+    const Expected: array of uint8 := if Path in Plans then
+      Plans[Path].Corrected
+    else
+      Original[Path]
+    end if;
+    if not Edits.Current(Path, Expected) then
+      return Finish(
+        Staged,
+        Replaced,
+        'stale_plan',
+        'A checked input changed during replacement at ' + Path + '.'
+      );
+    end if;
+  end for;
+
+  return Finish(Staged, Replaced, 'applied', '');
+end function;
+
+// Include any retained originals in diagnostics for commands without per-file reports.
+public function Failure(Report: Outcome): string;
+begin
+  var Message: string := Report.Message;
+  for Item: FileOutcome in Report.Files do
+    if Item.RecoveryPath <> '' then
+      Message := Message + ' Restore ' + Item.Path + ' from ' + Item.RecoveryPath + '.';
+    end if;
+  end for;
+
+  return Message;
+end function;
+
+end unit;
+

@@ -1,0 +1,90 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-channels)
+
+unit Native.Runtime.Host.Pipes;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Pipes.Windows as Os;
+#else
+uses Native.Runtime.Host.Pipes.Posix as Os;
+#endif
+@Rt.Routine
+procedure Read(
+  Pipe: Mem.Address;
+  Capacity: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Buffer: Mem.Address
+);
+begin
+  if Capacity = cast 0 as uint64 or Capacity > Layout.HostByteChunk then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Bytes: Mem.Address := Mem.Allocate(Capacity);
+  if Bytes = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Count: uint64 := Os.Transfer(Pipe, Bytes, Capacity, Timeout, Reply, true);
+  if Faults.Failed(Reply) then
+    Mem.Free(Bytes);
+    return;
+  end if;
+
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Bytes);
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Count);
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+end procedure;
+
+// Execute a named-pipe request. The host replaces private state addresses with session handles.
+@Rt.Routine
+public procedure Run(
+  Operation: uint64;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address
+);
+begin
+  const Span: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  const Pipe: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  const Timeout: uint64 := Mem.LoadU64(Request, Layout.HostReqTimeout);
+
+  if Operation = Layout.HostOpPipeListen then
+    Mem.StoreAddress(
+      Reply,
+      Layout.HostReplyPayload,
+      Os.Listen(Span, Mem.LoadU8(Request, Layout.HostReqFlag) <> cast 0 as uint8, Reply)
+    );
+  elsif Operation = Layout.HostOpPipeConnect then
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Os.Connect(Span, Timeout, Reply));
+  elsif Operation = Layout.HostOpPipeAccept then
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Os.Accept(Pipe, Timeout, Reply));
+  elsif Operation = Layout.HostOpPipeRead then
+    Read(Pipe, Mem.LoadU64(Request, Layout.HostReqCount), Timeout, Reply, Buffer);
+  elsif Operation = Layout.HostOpPipeWrite then
+    const Count: uint64 := Os.Transfer(
+      Pipe,
+      Mem.LoadAddress(Request, Layout.HostReqBody),
+      Mem.LoadU64(Request, Layout.HostReqBody + Layout.HostSpanLength),
+      Timeout,
+      Reply,
+      false
+    );
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Count);
+  elsif Operation = Layout.HostOpPipeCloseWrite then
+    Os.CloseWrite(Pipe, Timeout, Reply);
+    if not Faults.Failed(Reply) then
+      Mem.StoreU8(Reply, Layout.HostReplyPayload, cast 1 as uint8);
+    end if;
+  elsif Operation = Layout.HostOpPipeRelease then
+    Os.Close(Pipe, Reply);
+  end if;
+end procedure;
+
+end unit;
+

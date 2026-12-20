@@ -1,0 +1,157 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#machine-code-stage)
+
+program SsaOperands;
+
+uses Std.Console as Console;
+
+type Direction = enum
+  North;
+  East;
+  South;
+end enum;
+
+// Zero keeps the arguments unknown to the optimizer.
+var Zero: int64 := 0;
+
+// Stop with Message unless Condition holds.
+procedure Require(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+// Return a loop result that rotates three values on each back edge.
+function Rotate(Steps: int64): int64;
+begin
+  var A: int64 := 1;
+  var B: int64 := 20;
+  var C: int64 := 300;
+  for I: int64 := 1 to Steps do
+    const Saved: int64 := A;
+    A := B;
+    B := C;
+    C := Saved;
+  end for;
+
+  return A * 1000000 + B * 1000 + C;
+end function;
+
+// Return a loop result that swaps two pairs at once.
+function Swap(Steps: int64): int64;
+begin
+  var A: int64 := 1;
+  var B: int64 := 2;
+  var C: int64 := 3;
+  var D: int64 := 4;
+  for I: int64 := 1 to Steps do
+    const First: int64 := A;
+    const Third: int64 := C;
+    A := B;
+    B := First;
+    C := D;
+    D := Third;
+  end for;
+
+  return A * 1000 + B * 100 + C * 10 + D;
+end function;
+
+// Classify Value against immediate operands at the limits of their encodings.
+function Signed(Value: int64): int64;
+begin
+  var Score: int64 := 0;
+  if Value < 0 then
+    Score := Score + 1;
+  end if;
+
+  if Value >= -128 then
+    Score := Score + 2;
+  end if;
+
+  if Value <= 2147483647 then
+    Score := Score + 4;
+  end if;
+
+  if Value > 2147483648 then
+    Score := Score + 8;
+  end if;
+
+  if Value = 9223372036854775807 then
+    Score := Score + 16;
+  end if;
+
+  return Score;
+end function;
+
+// Classify Value against unsigned immediate operands.
+function Unsigned(Value: uint64): int64;
+begin
+  var Score: int64 := 0;
+  if Value < $80000000 then
+    Score := Score + 1;
+  end if;
+
+  if Value > $7fffffffffffffff then
+    Score := Score + 2;
+  end if;
+
+  if Value >= $ffffffffffffffff then
+    Score := Score + 4;
+  end if;
+
+  return Score;
+end function;
+
+// Return a word computed from constant shifts, masks, and divisors.
+function Words(Value: uint64): uint64;
+begin
+  return (((Value shl cast 13 as uint64) xor (Value shr cast 7 as uint64)) and $ffffffff0f0f) +
+    Value mod cast 10 as uint64 + Value div cast 1000000007 as uint64;
+end function;
+
+// Return the quotient and remainder of Value for the divisors 7 and -1.
+function Quotients(Value: int64): int64;
+begin
+  return (Value div 7) * 10 + Value mod 7 + Value mod -1 + Value div -1;
+end function;
+
+// Return a number for Target by comparing enum values.
+function Turn(Target: Direction): int64;
+begin
+  if Target = Direction.North then
+    return 1;
+  elsif Target < Direction.South then
+    return 2;
+  end if;
+
+  return 3;
+end function;
+
+// Print ok after checking operand encodings, parallel moves, and enum comparisons.
+begin
+  Zero := Zero * 2;
+  Require(Rotate(Zero + 0) = 1020300, 'rotate 0');
+  Require(Rotate(Zero + 1) = 20300001, 'rotate 1');
+  Require(Rotate(Zero + 5) = 300001020, 'rotate 5');
+  Require(Swap(Zero + 3) = 2143, 'swap');
+
+  Require(Signed(Zero + -9223372036854775807) = 5, 'signed minimum');
+  Require(Signed(Zero + -128) = 7, 'signed -128');
+  Require(Signed(Zero + 2147483648) = 2, 'signed 2^31');
+  Require(Signed(Zero + 9223372036854775807) = 26, 'signed maximum');
+  Require(Unsigned(cast (Zero + 5) as uint64) = 1, 'unsigned 5');
+  Require(Unsigned($80000000 + cast Zero as uint64) = 0, 'unsigned 2^31');
+  Require(Unsigned($ffffffffffffffff - cast Zero as uint64) = 6, 'unsigned maximum');
+
+  Require(Words(cast (Zero + 123456789012) as uint64) = cast 166932934230657 as uint64, 'words');
+  Require(Quotients(Zero + 100) = 42, 'quotients');
+  Require(Quotients(Zero + -100) = -42, 'negative quotients');
+  Require(
+    Turn(Direction.North) * 100 + Turn(Direction.East) * 10 + Turn(Direction.South) = 123,
+    'enums'
+  );
+  Console.WriteLn('ok');
+end;
+
+end program;
+

@@ -1,0 +1,499 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/views.md)
+
+unit Std.Ui.Gui.Views;
+
+uses Std.Ui.Gui.Actions as A;
+uses Std.Ui.Gui.Ai as AI;
+uses Std.Ui.Gui.Audio as Au;
+uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Charts as Charts;
+uses Std.Ui.Gui.Code as Code;
+uses Std.Ui.Gui.Creative as Art;
+uses Std.Ui.Gui.Data as D;
+uses Std.Ui.Gui.Desktop as Desk;
+uses Std.Ui.Gui.Developer as Dev;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Files as Fs;
+uses Std.Ui.Gui.Grid as G;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Instruments as Ins;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Motion as Mo;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Planning as Plan;
+uses Std.Ui.Gui.Selection as S;
+uses Std.Ui.Gui.Social as Social;
+
+// Endpoints of a picker or calendar selection.
+public type Dates = P.DateRange;
+
+// Appearance and behavior of a styled dialog.
+public type Modal = Nav.DialogStyle;
+
+// Selection or skin tone change proposed by the emoji picker.
+public type Pick = I.EmojiChange;
+
+// Text carried by buttons and code inputs.
+public type Text = string;
+
+// Open or closed state of an expandable view.
+public type Flag = boolean;
+
+// Appearance of a check row.
+public type Check = S.CheckStyle;
+
+// Declarative desktop view. IDs are local to the enclosing Scope.
+public type View of M = enum
+  // Draw an editor strip or workspace with its panel children.
+  Desktop(Content: Desk.Scene of (M, View of M));
+  // Browse paths, edit a tree or enter commands through Content.
+  Files(Content: Fs.Scene of M);
+  // Edit a creative control and send its typed proposals.
+  Creative(Content: Art.Scene of M);
+  // Display a measurement or propose a chart or timeline change under Id.
+  Instrument(Id: string; Item: Ins.Item; Change: function(Value: Ins.Event): M);
+  // Inspect or edit Content and publish its developer tool events.
+  Developer(Content: Dev.Scene of M);
+  // Draw a mixer control or tour and route events for Content.
+  Audio(Content: Au.Scene of M);
+  // Display a conversation control and route events for Content.
+  Ai(Content: AI.Scene of (M, View of M));
+  // Draw Content and deliver motion events.
+  Motion(Content: Mo.Scene of (M, View of M));
+  // Draw Chart and report its mark or crosshair index.
+  Visualization(Chart: Charts.Figure of M);
+  // Display a planning control with card content and edit messages.
+  Planning(Content: Plan.Item of (M, View of M));
+  // Display a conversation or media element with nested views.
+  Social(Content: Social.Item of (M, View of M));
+  // Show Source under Id with syntax, line and header options from Style.
+  CodeBlock(Id: string; Source: string; Style: Code.Block);
+  // Inspect Doc and report validity and selection changes through Change.
+  JsonView(Doc: Code.Document; Change: function(V: Code.Inspection): M);
+  // Show Style and report filter changes through Change.
+  FilterBar(Style: G.Bar; Change: function(V: G.Filters): M);
+  // Call Row for visible indices in S. Send selection and sort changes to Set.
+  DataGrid(S: G.Options; Row: function(I: int64): array of View of M; Set: function(V: G.State): M);
+  // Edit Style in the current grid cell. Send committed text to Change.
+  GridEdit(Style: G.Editor; Change: function(V: string): M);
+  // Show Style in a table cell. Send the proposed branch state to Change.
+  TreeCell(Style: G.Node; Change: function(V: boolean): M);
+  // Mark the next heading with the local name Id.
+  TocAnchor(Id: string);
+  // List Items for scroll area Id. Send the zero-based section to Change when it differs from Active.
+  Toc(Id: string; Items: array of Nav.TocItem; Active: int64; Change: function(V: int64): M);
+  // Show an announcement. Send Dismiss on close and Activate with Note on action.
+  Banner(Text: string; Open: boolean; Style: X.Banner; Dismiss: M; Activate: M; Note: Nav.Notice);
+  // Activate a text link. Send Activate on click.
+  Link(Id: string; Text: string; Activate: M);
+  // Inspect the previous control. Show Child after the hover delay.
+  HoverCard(Id: string; Style: X.Hover; Child: View of M);
+  // Confirm an anchored action. Send Confirm only on acceptance.
+  ConfirmPopover(Id: string; Style: X.Question; Confirm: M);
+  // Expand a text excerpt. Send Toggle when CUI changes the line limit.
+  ExpandableText(Id: string; Text: string; Style: X.Excerpt; Toggle: M);
+  // Expand a card. Send the proposed Open value to Set.
+  ExpandableCard(Title: Text; Open: Flag; Card: X.Card; Set: function(V: Flag): M; Item: View of M);
+  // Count down from a duration. Start Seconds on the first frame.
+  Countdown(Id: string; Seconds: float64; Style: X.Clock);
+  // Complete onboarding steps. Send edits to Change. Celebrate shows a success toast for actions.
+  Checklist(
+    Id: string;
+    Steps: array of X.Step;
+    Style: X.ListStyle;
+    Change: function(V: X.StepEvent): M;
+    Celebrate: boolean
+  );
+  // Reveal covered content. Send the proposed Shown value to Set.
+  Veil(Id: string; Shown: boolean; Style: X.Veil; Set: function(V: boolean): M; Child: View of M);
+  // Display RGBA or encoded image data. Call Load once per scoped Id.
+  Image(Id: string; Load: function(): X.Pixels; Style: X.Picture);
+  // Accept files at Id with Style. Send clicks and accepted paths to Change.
+  Dropzone(Id: string; Style: Cap.Drop; Change: function(E: Cap.Event): M);
+  // Replace a profile photo at Id with Style. Send clicks and accepted paths to Change.
+  AvatarUpload(Id: string; Style: Cap.Photo; Change: function(E: Cap.Event): M);
+  // Draw freehand strokes at Id with Style. Send the updated strokes to Change.
+  SignaturePad(Id: string; Style: Cap.Pad; Change: function(E: Cap.Ink): M);
+  // Choose several items with chips and checkboxes. Use Id for identity, Items for data, Value for state and Style for presentation. Send proposals to Change.
+  MultiSelect(
+    Id: string;
+    Items: array of string;
+    Value: array of boolean;
+    Style: P.MultiStyle;
+    Change: function(Value: array of boolean): M
+  );
+  // Choose an inclusive date range in a popup. Use Id for identity, Value for state and Style for presentation. Send proposals to Change.
+  DateRangePicker(Id: string; Value: Dates; Style: P.RangeStyle; Change: function(Value: Dates): M);
+  // Select dates in an inline calendar. Use Id for identity, Value for state and Style for presentation. Send proposals to Change.
+  RangeCalendar(Id: string; Value: Dates; Style: int32; Change: function(V: Dates): M);
+  // Choose hours and minutes in a popup. Use Id for identity, Value for state and Style for presentation. Send proposals to Change.
+  TimePicker(Id: string; Value: P.Clock; Style: P.TimeStyle; Change: function(V: P.Clock): M);
+  // Select an item on a wheel. Use Id for identity, Items for data, Value for state and Style for presentation. Send proposals to Change.
+  WheelPicker(
+    Id: string;
+    Items: array of string;
+    Value: int64;
+    Style: P.WheelStyle;
+    Change: function(Value: int64): M
+  );
+  // Set hours and minutes on a clock face. Use Id for identity, Value for state and Style for presentation. Send proposals to Change.
+  TimeDial(Id: string; Value: P.Clock; Style: float32; Change: function(Value: P.Clock): M);
+  // Measure a value on a graduated scale. Use Id for identity, Value for state and Style for presentation. Send proposals to Change.
+  RulerSlider(Id: string; Value: float32; Style: P.RulerStyle; Change: function(V: float32): M);
+  // Filter a distribution with two handles. Use Id for identity, Bins for data, Value for state and Style for presentation. Send proposals to Change.
+  HistogramSlider(
+    Id: string;
+    Bins: array of float32;
+    Value: S.Interval;
+    Style: P.HistogramStyle;
+    Change: function(Value: S.Interval): M
+  );
+  // Edit Value in place. Style sets the text and capacity. Send Change on commit. Use Id for identity.
+  InlineEdit(Id: string; Value: string; Style: I.InlineStyle; Change: function(V: string): M);
+  // Adjust Value by dragging or typing. Style sets limits and units. Send the proposed value to Change. Use Id for identity.
+  Scrub(Id: string; Value: float32; Style: I.ScrubStyle; Change: function(Value: float32): M);
+  // Edit Value as a currency amount with Style. Send the new amount to Change. Use Id for identity.
+  MoneyInput(Id: string; Value: float64; Style: I.MoneyStyle; Change: function(V: float64): M);
+  // Record a key and modifiers over Value. Show Hint when empty. Send Change on capture or clear. Use Id for identity.
+  ShortcutRecorder(Id: string; Value: I.Combo; Hint: string; Change: function(Value: I.Combo): M);
+  // Browse emoji with Style and Value. Send a choice or tone change to Change. Use Id for identity.
+  EmojiPicker(Id: Text; Value: I.EmojiState; Style: I.EmojiStyle; Change: function(Value: Pick): M);
+  // Show Caption and Icon with Variant. Send zero or the one-based Items choice to Choose. Use Id for identity.
+  SplitButton(
+    Id: string;
+    Caption: string;
+    Icon: string;
+    Variant: Nav.ButtonVariant;
+    Items: array of A.Item;
+    Choose: function(Index: int64): M
+  );
+  // Show Items with Values. Exclusive keeps one active. IconOnly hides labels. Send the flags to Change. Use Id for identity.
+  ToggleGroup(
+    Id: string;
+    Items: array of A.Item;
+    Values: array of boolean;
+    Exclusive: boolean;
+    IconOnly: boolean;
+    Change: function(Value: array of boolean): M
+  );
+  // Arm Caption with Icon for three seconds. Send Activate on confirmation. Use Id for identity.
+  ConfirmButton(Id: string; Caption: string; Icon: string; Activate: M);
+  // Show Caption and Icon for Status with Success on completion. Send Activate when idle. Use Id for identity.
+  StatusButton(Id: Text; Caption: Text; Icon: Text; Status: F.Status; Success: Text; Activate: M);
+  // Show Items and send updated counts and flags to Change. Use Id for identity.
+  Reactions(Id: string; Items: array of A.Reaction; Change: function(V: array of A.Reaction): M);
+  // Offer light, dark and system. Set Mode to -1 for automatic initialization. Send changes to Change. Use Id for identity.
+  ThemeSwitcher(Id: string; Mode: int32; Change: function(Value: int32): M);
+  // Toggle the current theme and send Activate. Use Id for identity.
+  ThemeToggle(Id: string; Activate: M);
+  // Show Name, Detail and Status. Send the selected Items index to Choose. Use Id for identity.
+  UserMenu(
+    Id: string;
+    Name: string;
+    Detail: string;
+    Status: string;
+    Items: array of Nav.MenuEntry;
+    Choose: function(Index: int64): M
+  );
+  // Reveal Left or Right behind Child. Send the left index or 100 plus the right index to Choose. Use Id for identity.
+  SwipeItem(
+    Id: string;
+    Left: array of A.Swipe;
+    Right: array of A.Swipe;
+    Child: View of M;
+    Choose: function(Index: int64): M
+  );
+  // Fan out Items from a button with Tooltip. Send the selected index to Choose. Use Id for identity.
+  SpeedDial(Id: string; Items: array of A.Item; Tooltip: string; Choose: function(Index: int64): M);
+  // Plot Series with the labels, curves and fills from Style under Id.
+  LineChart(Id: string; Series: array of Charts.Series; Style: Charts.Style);
+  // Show Series in groups or stacks under Id with Style.
+  BarChart(Id: string; Series: array of Charts.Series; Style: Charts.Style);
+  // Draw Values with Labels under Id at Height. Format controls the readout.
+  DonutChart(
+    Id: string;
+    Values: array of float32;
+    Labels: array of string;
+    Height: float32;
+    Format: Charts.ValueFormat
+  );
+  // Show Parts and free capacity under Id. Style supplies units and grayscale.
+  PatternMeter(Id: string; Parts: array of Charts.Part; Style: Charts.MeterStyle);
+  // Show Value from zero to one with Caption at the requested size in Points.
+  Gauge(Caption: string; Value: float32; Points: float32);
+  // Show Rows under Columns for Id. Send OnSort or Choose and highlight Selected. Omit Choose for passive rows.
+  Table(
+    Id: string;
+    Columns: array of D.Column;
+    Sort: D.Sort;
+    OnSort: function(Value: D.Sort): M;
+    Rows: array of array of View of M;
+    Selected: int64;
+    Choose: option of function(Index: int64): M
+  );
+  // Show Children when Open. Send Change when the user toggles Title for Id.
+  TreeNode(
+    Id: string;
+    Title: string;
+    Open: boolean;
+    Change: function(Value: boolean): M;
+    Children: array of View of M
+  );
+  // Draw a leaf with Title, Icon and Selected state. Send Activate for Id.
+  TreeLeaf(Id: string; Title: string; Icon: string; Selected: boolean; Activate: option of M);
+  // Draw Title with Style. Send Activate when the user chooses Id.
+  StyledListItem(Id: string; Title: string; Style: D.ItemStyle; Activate: M);
+  // Show Items in Order under Id. Send Change and show Feedback after a move.
+  ReorderList(
+    Id: string;
+    Order: array of int32;
+    Items: array of View of M;
+    Change: function(Value: array of int32): M;
+    Feedback: Nav.Notice
+  );
+  // Toggle Child under Title for Id. Send Change when Open changes.
+  Accordion(Id: Text; Title: Text; Open: Flag; Change: function(Value: Flag): M; Child: View of M);
+  // Build visible rows of Id from Count, RowHeight and viewport Height.
+  VirtualList(
+    Id: string;
+    Count: int32;
+    RowHeight: float32;
+    Height: Layout.Extent;
+    Build: function(Index: int64): View of M
+  );
+  // Show Title with Style. Remove Id when CUI reports Dismiss.
+  Alert(Id: string; Title: string; Style: F.AlertStyle; Dismiss: option of M);
+  // Draw a progress track for Value from zero to one.
+  Progress(Value: float32; Style: F.ProgressStyle);
+  // Show Used and Total in Units under Caption.
+  Meter(Caption: string; Used: float32; Total: float32; Units: string);
+  // Draw Style in Color at the requested size in Points.
+  Spinner(Points: float32; Style: F.SpinnerStyle; Color: Layout.Color);
+  // Reserve a loading placeholder of Width and Height.
+  Skeleton(Width: Layout.Extent; Height: float32);
+  // Share a sweep across Child with Gap points and optional Dither.
+  SkeletonGroup(Dither: boolean; Gap: float32; Child: View of M);
+  // Show Status for the job named Id at the requested size in Points.
+  StatusSpinner(Id: string; Status: F.Status; Points: float32);
+  // Draw an activity Title with its time and connector from Style.
+  TimelineItem(Title: string; Style: F.TimelineStyle);
+  // Show Value from zero to one in a ring of Points with Caption.
+  ProgressRing(Caption: string; Value: float32; Points: float32);
+  // Show Caption as a badge with the supplied Style.
+  StyledBadge(Caption: string; Style: F.BadgeStyle);
+  // Show initials from Name with the shape and status from Style.
+  Avatar(Name: string; Style: F.AvatarStyle);
+  // Show up to Limit avatars for Names at Points and count the rest.
+  AvatarGroup(Names: array of string; Limit: int32; Points: float32);
+  // Show Title and Style with a scoped action that sends Activate.
+  EmptyState(Id: string; Title: string; Style: F.EmptyStyle; Activate: M);
+  // Place children from top to bottom.
+  Column(Children: array of View of M);
+  // Place children from left to right.
+  Row(Children: array of View of M);
+  // Group one child.
+  Box(Child: View of M);
+  // Display a scrollable child under a local ID.
+  Scroll(Id: string; Child: View of M);
+  // Present a child with a title.
+  Card(Title: string; Child: View of M);
+  // Lay out Children using any CUI box configuration.
+  Container(Options: Layout.BoxOptions; Children: array of View of M);
+  // Scroll Children with the given dimensions and appearance.
+  ScrollArea(Options: Layout.ScrollOptions; Children: array of View of M);
+  // Lay out Children in a card. Click supplies an optional message for a hoverable card.
+  CardSurface(Options: Layout.CardOptions; Children: array of View of M; Click: option of M);
+  // Divide the available space between First and Second. Change translates a new Ratio.
+  Split(
+    Id: string;
+    Options: Layout.SplitOptions;
+    Ratio: float32;
+    Change: function(Value: float32): M;
+    First: array of View of M;
+    Second: array of View of M
+  );
+  // Insert space that takes a share of the free space on the main axis.
+  Spacer;
+  // Insert a fixed number of logical points on the main axis.
+  Gap(Points: float32);
+  // Draw a one-point rule across the main axis.
+  Separator;
+  // Present a modal while Open. A native dismissal emits Dismiss.
+  Dialog(Id: string; Title: string; Open: boolean; Child: View of M; Dismiss: M);
+  // Show a modal with native supporting text and width.
+  StyledDialog(Id: Text; Title: Text; Style: Modal; Open: boolean; Child: View of M; Dismiss: M);
+  // Display text.
+  Text(Content: string);
+  // Emit Message on activation when Enabled.
+  Button(Id: string; Caption: string; Message: M; Enabled: boolean);
+  // Apply native button options and emit Message on activation.
+  StyledButton(Id: string; Caption: string; Style: Nav.ButtonStyle; Message: M);
+  // Join adjacent button edges.
+  ButtonGroup(Children: array of View of M);
+  // Copy Value through the platform clipboard and report the click.
+  CopyButton(Id: string; Value: string; Message: M);
+  // Emit Message once after a sustained press.
+  HoldButton(Id: string; Caption: string; Style: Nav.HoldStyle; Message: M);
+  // Choose receives the index in Items, including labels and separators.
+  Menu(
+    Id: string;
+    Caption: string;
+    Icon: string;
+    IconOnly: boolean;
+    Items: array of Nav.MenuEntry;
+    Choose: function(Index: int64): M
+  );
+  // Align dialog actions at the end of the footer.
+  DialogFooter(Children: array of View of M);
+  // Anchor a native popup of Width points to the preceding control.
+  Popover(Id: string; Width: float32; Child: View of M);
+  // Open Items on a secondary click of the preceding node. Choose receives the row index.
+  ContextMenu(Id: string; Items: array of Nav.MenuEntry; Choose: function(Index: int64): M);
+  // Draw Glyph in the icon font at Points with Color.
+  Icon(Glyph: string; Points: float32; Color: Layout.Color);
+  // Show a named avatar with Title and Subtitle. Send Activate on selection.
+  ListItem(Id: string; Title: string; Subtitle: string; Avatar: string; Activate: M);
+  // Translate a changed checkbox value into a message.
+  Checkbox(Id: string; Caption: string; Checked: boolean; Change: function(Value: boolean): M);
+  // Translate a changed switch value into a message.
+  Switch(Id: string; Caption: string; Checked: boolean; Change: function(Value: boolean): M);
+  // Translate a changed slider value within the given range.
+  Slider(Id: string; Min: float64; Max: float64; Value: float64; Change: function(V: float64): M);
+  // Show a checkbox or switch with optional help text.
+  CheckRow(Id: Text; Caption: Text; Checked: Flag; Style: Check; Change: function(Value: Flag): M);
+  // Select Item in a group that shares Selected.
+  Radio(
+    Id: string;
+    Caption: string;
+    Selected: int32;
+    Item: int32;
+    Description: string;
+    Change: function(Value: int32): M
+  );
+  // Choose a zero-based index from Items.
+  RadioCards(Id: string; Items: array of S.Choice; Selected: int32; Change: function(V: int32): M);
+  // Show the label and current value above a slider.
+  ValueSlider(
+    Id: string;
+    Minimum: float64;
+    Maximum: float64;
+    Value: float64;
+    Style: S.SliderStyle;
+    Change: function(Value: float64): M
+  );
+  // Move the two handles of an interval within the bounds.
+  RangeSlider(
+    Id: string;
+    Caption: string;
+    Minimum: float32;
+    Maximum: float32;
+    Value: S.Interval;
+    Change: function(Value: S.Interval): M
+  );
+  // Toggle a labeled chip.
+  Chip(Id: string; Caption: string; Checked: boolean; Change: function(Value: boolean): M);
+  // Choose a star or clear the current rating.
+  Rating(Id: string; Value: int32; Maximum: int32; Change: function(Value: int32): M);
+  // Translate an edit of the displayed string into a message.
+  TextInput(Id: string; Value: string; Change: function(Value: string): M);
+  // Translate an edit of a multiline string into a message.
+  TextArea(Id: string; Value: string; Change: function(Value: string): M);
+  // Translate a search field edit or submission into a message.
+  SearchInput(Id: string; Value: string; Change: function(Value: string): M);
+  // Edit a labeled line, search query or text area.
+  Field(Id: string; Value: string; Style: I.FieldStyle; Change: function(Value: string): M);
+  // Edit comma-separated tags with a total UTF-8 byte limit including NUL. Zero uses a growable buffer.
+  TagInput(
+    Id: string;
+    Value: string;
+    Label: string;
+    Placeholder: string;
+    Capacity: int64;
+    Change: function(Value: string): M
+  );
+  // Edit one to twelve ASCII boxes. Optionally show Success on completion.
+  CodeInput(Id: Text; Value: Text; Count: int32; Success: Text; Change: function(Value: Text): M);
+  // Draw the native strength meter without sending a message.
+  PasswordStrength(Value: string);
+  // Choose a zero-based index. Minus one indicates an empty selection.
+  Select(
+    Id: string;
+    Items: array of string;
+    Selected: int64;
+    Style: I.SelectStyle;
+    Change: function(Value: int64): M
+  );
+  // Choose a Gregorian day in the calendar popup.
+  DatePicker(Id: string; Value: I.Date; Label: string; Change: function(Value: I.Date): M);
+  // Propose a bounded numeric value with step buttons.
+  NumberInput(
+    Id: string;
+    Value: float64;
+    Minimum: float64;
+    Maximum: float64;
+    Label: string;
+    Change: function(Value: float64): M
+  );
+  // Propose a color from the native popup.
+  ColorPicker(Id: string; Value: I.Color; Change: function(Value: I.Color): M);
+  // Select an icon tab and send its index.
+  PillTabs(Id: string; Items: array of Nav.Segment; Selected: int64; Change: function(V: int64): M);
+  // Send an ancestor index and optionally show its label.
+  Breadcrumb(Items: array of string; Feedback: boolean; Change: function(Value: int64): M);
+  // Propose a zero-based page in a list of Count pages.
+  Pagination(Id: string; Page: int64; Count: int64; Change: function(Value: int64): M);
+  // Mark the current step in a read-only sequence.
+  Stepper(Items: array of string; Current: int64);
+  // Display the active tab content. Set translates a new zero-based index.
+  Tabs(Id: Text; Labels: array of Text; Index: int64; Set: function(V: int64): M; Child: View of M);
+  // Add one ID segment around Child.
+  Scope(Id: string; Child: View of M);
+  // Leave this branch empty.
+  Empty;
+  // Draw children without inserting a layout container.
+  Group(Children: array of View of M);
+  // Pick a child from the current viewport width, including during live resize.
+  Responsive(Threshold: float32; Narrow: View of M; Wide: View of M);
+  // Apply the window theme and accent before drawing Child.
+  Appearance(Theme: Nav.Theme; Accent: Nav.Accent; Child: View of M);
+  // Draw a title bar segment. Its local ID scopes the controls after the title.
+  TitleBar(Id: string; Children: array of View of M; Style: Nav.TitleBarStyle);
+  // Draw text with a native font, size, and color.
+  StyledText(Content: string; Style: Nav.TextStyle);
+  // Draw a native heading. Level is 1 through 4.
+  Heading(Content: string; Level: int32);
+  // Draw a native badge.
+  Badge(Content: string; Size: Nav.Size);
+  // Draw a section heading in a navigation list.
+  NavSection(Title: string);
+  // Activate one member of a navigation highlight group.
+  NavItem(Id: string; Text: string; Icon: string; Mark: string; Selected: boolean; Activate: M);
+  // Draw an icon button with a tooltip and activation message.
+  IconButton(Id: string; Icon: string; Tooltip: string; Activate: M);
+  // Draw a segmented control and translate the new index with Change.
+  Segmented(
+    Id: string;
+    Items: array of Nav.Segment;
+    Selected: int64;
+    Size: Nav.Size;
+    FullWidth: boolean;
+    Change: function(Value: int64): M
+  );
+  // Draw an accent swatch with the native accent name as a tooltip.
+  AccentSwatch(Id: string; Accent: Nav.Accent; Selected: boolean; Activate: M);
+  // Draw a modal sheet. Emit Dismiss when the native sheet closes.
+  Sheet(Id: Text; Title: Text; Style: Nav.SheetStyle; Open: Flag; Child: View of M; Dismiss: M);
+  // Draw a searchable command palette. Choose receives a zero-based command index.
+  CommandPalette(
+    Id: string;
+    Open: boolean;
+    Commands: array of Nav.Command;
+    Choose: function(Index: int64): M;
+    Dismiss: M
+  );
+end enum;
+
+end unit;
+

@@ -1,0 +1,475 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.Runner;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Cli.Run.DebugOptions as DebugOptions;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Options as CliOptions;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Test.Affected as Affected;
+uses Compiler.Cli.Test.Assertions as Assertions;
+uses Compiler.Cli.Test.Cases as TestCases;
+uses Compiler.Cli.Test.History as History;
+uses Compiler.Cli.Test.Output as Output;
+uses Compiler.Cli.Test.Report as Report;
+uses Compiler.Cli.Test.Restore as Restore;
+uses Compiler.Output.Cache.Session as Sessions;
+uses Compiler.Output.Cache.TestBuild as Cache;
+uses Compiler.Output.Native as NativeOutput;
+uses Compiler.Project.Build as Build;
+uses Compiler.Semantic.Model as SemanticModel;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Workspace.Cache as Locations;
+uses Compiler.Workspace.ProjectModel as Model;
+uses Compiler.Workspace.Store as Store;
+
+type Selection = record
+  public Cases: array of TestCases.TestInvocation := [];
+  public Results: array of Report.TestResult := [];
+  public Revision: string := '';
+  public Consistent: boolean := true;
+end record;
+
+// Selection, execution, and report options for a test invocation.
+public type Options = record
+  // Source paths for import-based selection.
+  public Changed: array of string := [];
+  // Reason to run all tests if plan inputs cannot be verified.
+  public Fallback: string := '';
+  // Case display-name or symbol substring.
+  public Filter: string;
+  // Report the selected catalog.
+  public ListOnly: boolean;
+  // Restore a verified test build.
+  public NoBuild: boolean;
+  // Default case execution limit in milliseconds.
+  public TimeoutMs: uint64;
+  // Maximum concurrent cases per project.
+  public Jobs: int64;
+  // Include runtime stack traces in failures.
+  public Verbose: boolean;
+  // Write structured output.
+  public JsonMode: boolean;
+  // Maximum catalog page size, or zero for an unpaged run.
+  public Limit: int64;
+  // Opaque token from a previous catalog page.
+  public Cursor: option of string;
+  // Stop admission after a failure.
+  public FailFast: boolean;
+  // Select cases from the saved failure history.
+  public RerunFailed: boolean;
+  // Debugger command source for a single selected case.
+  public Debug: option of DebugOptions.Session := None;
+end record;
+
+type CompiledTests = record
+  public Entries: array of string := [];
+  public Programs: array of SsaProgram.Module := [];
+end record;
+
+function CompileTests(Graph: Store.Snapshot; Settings: Options): CompiledTests;
+begin
+  const Entries: array of string := Build.Entries(Graph.Projects[0]);
+  if Entries[0] = '' then
+    const Suite: SsaProgram.Module := NativeOutput.CompileTestSuite(Graph, false);
+    return CompiledTests(Programs := [Suite]);
+  end if;
+
+  var Programs: array of SsaProgram.Module := [];
+  for Entry: string in Entries do
+    if Settings.ListOnly or (Settings.Debug <> None) then
+      // A page must capture the same SDK inputs as a saved test build.
+      const World: SemanticModel.WorkspaceSemantics := if Settings.Limit > 0 then
+        Analysis.CheckNativeTarget(Entry, Some(Graph))
+      else
+        Analysis.CheckTarget(Entry, Some(Graph))
+      end if;
+      Diagnostics.Reject(Analysis.Problems(World, 0).Problems);
+    else
+      Programs := Programs + [NativeOutput.CompileNativeProgram(Entry, Some(Graph))];
+    end if;
+  end for;
+
+  return CompiledTests(Entries := Entries, Programs := Programs);
+end function;
+
+function EmitTestExecutables(var Compiled: CompiledTests; Scratch: string): Cache.Artifacts;
+begin
+  var Executables: array of array of uint8 := [];
+  for Index: int64 := 0 to Compiled.Programs.Length() - 1 do
+    const Path: string := TestCases.ImagePath(Scratch, Index);
+    NativeOutput.WriteExecutable(Path, var Compiled.Programs[Index]);
+    Executables := Executables + [Fs.ReadBytes(Path).Unwrap()];
+  end for;
+
+  return Cache.Artifacts(Entries := Compiled.Entries, Images := Executables);
+end function;
+
+procedure RestoreTestExecutables(Built: Cache.Artifacts; Scratch: string);
+begin
+  for Index: int64 := 0 to Built.Images.Length() - 1 do
+    const Path: string := TestCases.ImagePath(Scratch, Index);
+    Sessions.RestoreExecutable(Path, Built.Images[Index]);
+  end for;
+end procedure;
+
+procedure CaptureTool(Path: string);
+begin
+  case Fs.ReadBytes(Path) of
+    when Ok(const Data: array of uint8):
+      Inputs.Observe(Path, Data);
+    when Error(_):
+      null;
+  end case;
+end procedure;
+
+function SelectProject(
+  Loaded: Store.Snapshot;
+  Project: string;
+  Exe: string;
+  Needle: array of uint8;
+  Failed: dict of string to boolean;
+  Settings: Options;
+  Impact: Affected.Selection;
+  Continuing: boolean
+): Selection;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Work: string := Paths.Parent(Project, Style);
+  const StandardRoot: string := Analysis.StandardLibraryRoot();
+  const Location: string := Locations.LocationFor(Loaded.CacheDir, Project, '.tests');
+  var Built: Cache.Artifacts := Cache.Artifacts();
+  var Compiled: CompiledTests := CompiledTests();
+  if Settings.NoBuild then
+    Inputs.BeginCapture();
+    Built := Restore.Load(
+      Loaded.Context,
+      Project,
+      Location,
+      Exe,
+      StandardRoot,
+      Settings.JsonMode,
+      Continuing
+    );
+  else
+    const Graph: Store.Snapshot := Store.SelectProject(Loaded, Project);
+    Inputs.BeginBuildCapture();
+    Store.ObserveManifests(Graph);
+    if not Settings.ListOnly or (Graph.Projects[0].Entries.Length() = 0) then
+      CaptureTool(Exe);
+    end if;
+
+    Compiled := CompileTests(Graph, Settings);
+    Built := Cache.Artifacts(Entries := Compiled.Entries);
+    Diagnostics.FinishCompilation();
+  end if;
+  const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
+  if (Settings.Limit > 0) and not Snapshot.Consistent then
+    return Selection(Consistent := false);
+  end if;
+
+  const Parent: string := if Work = '' then
+    '.'
+  else
+    Work
+  end if;
+  using const Temporary: Native.Temporary := Temp.CreateDirectory(Parent, '.fpas-test-').Unwrap();
+  const Scratch: string := Temp.Path(Temporary).Unwrap();
+  if ((not Settings.ListOnly) and (Settings.Debug = None)) or (Built.Entries.Length() = 0) then
+    if Settings.NoBuild then
+      RestoreTestExecutables(Built, Scratch);
+    else
+      Built := EmitTestExecutables(var Compiled, Scratch);
+    end if;
+  end if;
+  const Discovered: array of TestCases.TestInvocation := TestCases.Discover(Built, Work, Scratch);
+  if (Discovered.Length() = 0) and not Settings.RerunFailed then
+    panic(Diagnostics.ReportFile(Project, 'No tests found in the project'));
+  end if;
+  const Label: string := if (Settings.Debug <> None) or (Paths.Extension(
+    Loaded.Context,
+    Style
+  ) = '.workspace')
+  then
+    Project
+  else
+    ''
+  end if;
+  var Selected: array of TestCases.TestInvocation := [];
+  const Identified: array of TestCases.TestInvocation := if not Settings.ListOnly
+    or Settings.RerunFailed
+  then
+    TestCases.Identify(Discovered, Locations.Absolute(Project))
+  else
+    Discovered
+  end if;
+  const Verified: Affected.Selection := Affected.Verify(Impact, Identified);
+  for Invocation: TestCases.TestInvocation in Identified do
+    const Reason: string := Affected.Reason(Verified, Invocation.Source.FilePath);
+    if (not Verified.Enabled or (Reason <> '')) and (not Settings.RerunFailed
+      or (Invocation.Identity in Failed)) and TestCases.Matches(
+      Invocation,
+      Needle
+    )
+    then
+      Selected := Selected + [
+        Invocation with
+          Project := Label;
+          SelectionReason := Reason;
+        end with
+      ];
+    end if;
+  end for;
+
+  if not Settings.NoBuild and (Settings.Debug = None) then
+    Cache.Save(Project, Exe, StandardRoot, Location, Snapshot, Built);
+  end if;
+
+  if Settings.ListOnly or (Settings.Debug <> None) then
+    const Revision: string := if Settings.Limit > 0 then
+      Fingerprints.SnapshotId(Snapshot.Files, [Exe])
+    else
+      ''
+    end if;
+    return Selection(Cases := Selected, Revision := Revision);
+  end if;
+
+  if Selected.Length() = 0 then
+    return Selection();
+  end if;
+
+  Assertions.SetSources(Snapshot.Files, Built.SourceBase, StandardRoot);
+  return Selection(
+    Results := TestCases.Run(
+      Selected, Project, Exe, Work, Scratch,
+      Settings.TimeoutMs, Settings.Jobs, Settings.Verbose, Settings.FailFast
+    )
+  );
+end function;
+
+// List or run tests in ProjectPath or its selected Member. Exe locates the toolchain.
+// Settings selects cases, controls execution, and configures reporting.
+public procedure Execute(
+  ProjectPath: string;
+  Member: option of Store.Snapshot;
+  Exe: string;
+  Settings: Options
+);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Context: string := Paths.Normalize(ProjectPath, Style);
+  const Workspace: boolean := Paths.Extension(Context, Style) = '.workspace';
+  const Needle: array of uint8 := TestCases.FoldAscii(Settings.Filter);
+  const Scope: string := case Member of
+    when Some(const Selected: Store.Snapshot): Locations.SelectionSuffix(Selected.SelectedRoot);
+    when None: '';
+  end case;
+  var PageSpec: Paging.Page := Paging.Page();
+  if Settings.Limit > 0 then
+    const Mode: string := if Settings.RerunFailed then
+      'fpas test --list --rerun-failed'
+    else
+      'fpas test --list'
+    end if;
+    case Paging.Prepare(
+      [Mode, Context, Utf8.Decode(Needle).Unwrap(), Scope, Settings.Fallback] + Settings.Changed,
+      Settings.Limit,
+      Settings.Cursor
+    ) of
+      when Some(const Requested: Paging.Page):
+        PageSpec := Requested;
+      when None:
+        Paging.PrintError('invalid_cursor', Paging.InvalidMessage, 2);
+        return;
+    end case;
+  end if;
+  const Continuing: boolean := PageSpec.ExpectedSnapshot <> '';
+  if Continuing then
+    Diagnostics.OnError := Restore.ReportStalePage;
+  elsif Settings.JsonMode then
+    Diagnostics.OnError := CliDiagnostics.ReportFailure;
+  else
+    Diagnostics.OnError := CliDiagnostics.ReportTextFailure;
+  end if;
+
+  if Settings.NoBuild then
+    Inputs.BeginCapture();
+  else
+    Inputs.BeginBuildCapture();
+  end if;
+  const Loaded: Store.Snapshot := case Member of
+    when Some(const Selected: Store.Snapshot): Selected;
+    when None: Analysis.OpenTests(Context, Settings.NoBuild);
+  end case;
+  if Member is Some(_) then
+    Store.ObserveSelection(Loaded);
+  end if;
+  const ManifestInputs: Inputs.Snapshot := Inputs.EndCapture();
+  if not Workspace and (Loaded.Projects[0].Kind <> Model.ProjectKind.Tests) then
+    const Message: string := 'Expected a project with kind "tests"';
+    if Continuing then
+      Restore.ReportStalePage([], false);
+    else
+      CliOptions.UsageError('fpas test', Message, Settings.JsonMode);
+    end if;
+
+    Process.SetExitCode(2);
+    return;
+  end if;
+  const Owner: string := Locations.Absolute(Context);
+  const HistoryPath: string := Locations.LocationFor(
+    Loaded.CacheDir,
+    Owner,
+    Scope + '.test-history'
+  );
+  var Failed: dict of string to boolean := [:];
+  if Settings.RerunFailed then
+    case History.Load(HistoryPath, Owner) of
+      when Some(const Saved: dict of string to boolean):
+        Failed := Saved;
+      when None:
+        if Continuing then
+          Paging.PrintError('stale_cursor', Paging.StaleMessage, 1);
+        else
+          CliOptions.UsageError(
+            'fpas test',
+            'No failure history is available. Run this project or workspace with caching enabled first.',
+            Settings.JsonMode
+          );
+        end if;
+
+        return;
+    end case;
+  end if;
+
+  var Revision: Builder.Buffer := Builder.Empty();
+  if (Settings.Limit > 0) and Workspace then
+    // Each suite contributes its own verified inputs in both build and restore mode.
+    const WorkspaceManifest: dict of string to array of uint8 := [
+      Context: ManifestInputs.Files[Context]
+    ];
+    Builder.Append(var Revision, Fingerprints.SnapshotId(WorkspaceManifest, []) + ',');
+  end if;
+
+  var Cases: array of TestCases.TestInvocation := [];
+  var Results: array of Report.TestResult := [];
+  const PreviousFailures: dict of string to boolean := Failed;
+  const Roots: array of string := if Settings.RerunFailed then
+    Arrays.Filter(
+      Loaded.Roots, function(Project: string): boolean begin
+        return TestCases.HadFailure(Locations.Absolute(Project), PreviousFailures);
+      end function
+    )
+  else
+    Loaded.Roots
+  end if;
+  const Impact: Affected.Selection := Affected.SelectTests(
+    Loaded,
+    Settings.Changed,
+    Settings.Fallback
+  );
+  for Index: int64 := 0 to Roots.Length() - 1 do
+    const Project: string := Roots[Index];
+    Progress.ProjectEvent('project.started', 'Test', Project, Index + 1, Roots.Length());
+    const Found: Selection := SelectProject(
+      Loaded,
+      Project,
+      Exe,
+      Needle,
+      Failed,
+      Settings,
+      Impact,
+      Continuing
+    );
+    if not Found.Consistent then
+      if Continuing then
+        Paging.PrintError('stale_cursor', Paging.StaleMessage, 1);
+      else
+        Paging.PrintError(
+          'source_changed',
+          'A source file changed during discovery. Retry the listing.',
+          1
+        );
+      end if;
+
+      return;
+    end if;
+
+    Cases := Cases + Found.Cases;
+    Results := Results + Found.Results;
+    if Settings.Limit > 0 then
+      Builder.Append(var Revision, Found.Revision + ',');
+    end if;
+
+    if Settings.FailFast and Output.HasFailure(Found.Results) then
+      break;
+    end if;
+  end for;
+
+  if (Settings.Limit > 0) and not Inputs.MatchesAll(ManifestInputs.Files) then
+    if Continuing then
+      Paging.PrintError('stale_cursor', Paging.StaleMessage, 1);
+    else
+      Paging.PrintError(
+        'source_changed',
+        'A manifest changed during discovery. Retry the listing.',
+        1
+      );
+    end if;
+
+    return;
+  end if;
+
+  if Settings.ListOnly then
+    Output.WriteCatalog(Cases, Settings.JsonMode, PageSpec, Builder.Finish(Revision));
+    return;
+  end if;
+
+  case Settings.Debug of
+    when Some(const Session: DebugOptions.Session):
+      if Cases.Length() <> 1 then
+        CliOptions.UsageError(
+          'fpas test',
+          '--debug requires exactly one matching test case. Use --filter to narrow the selection.',
+          Settings.JsonMode
+        );
+      else
+        TestCases.DebugCase(Loaded, Cases[0], Session, Settings.TimeoutMs);
+      end if;
+
+      return;
+    when None:
+      null;
+  end case;
+
+  if (Results.Length() = 0) and not Settings.RerunFailed and not Impact.Enabled then
+    panic(Diagnostics.ReportFile(ProjectPath, 'No test cases match the filter'));
+  end if;
+
+  if Results.Length() > 0 then
+    History.Save(HistoryPath, Owner, Results);
+  end if;
+
+  Output.WriteResults(Results, Settings.JsonMode);
+  if Workspace then
+    Progress.Finish(Context, 0, 0);
+  end if;
+end procedure;
+
+end unit;
+

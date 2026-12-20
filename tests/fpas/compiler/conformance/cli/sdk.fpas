@@ -1,0 +1,53 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.Sdk;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsTheJsonStandardProgram();
+begin
+  Harness.CompileAndRun('std/text/json.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsThePathStandardProgram();
+begin
+  Harness.CompileAndRun('std/io/fs/path.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsTheFilesystemStandardProgram();
+begin
+  Harness.CompileAndRun('std/io/fs/filesystem.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure CopiesALargeFileWithinTheMemoryLimit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Piece: array of uint8 := '0123456789abcdef'.ToUtf8Bytes();
+  var Block: array of uint8 := [];
+  for I: int64 := 1 to 256 do
+    Block := Block + Piece;
+  end for;
+  const Source: string := Harness.Join(Work.Directory, 'large-copy-source.bin');
+  discard File.Create(Source).Unwrap();
+  for I: int64 := 1 to 256 do
+    discard File.AppendBytes(Source, Block).Unwrap();
+  end for;
+
+  Harness.Compile(Work.Directory, Harness.Fixture('std/io/fs/filesystem.fpas'), 'filesystem.elf');
+  Harness.Run(Work.Directory, 'filesystem.elf', ['--large-copy'], 0, '', []);
+  Assert.Equal(
+    File.ReadBytes(Source).Unwrap(),
+    File.ReadBytes(Harness.Join(Work.Directory, 'large-copy-target.bin')).Unwrap()
+  );
+end procedure;
+
+end unit;
+

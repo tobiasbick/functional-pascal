@@ -1,0 +1,377 @@
+// [Documentation](../../docs/behavior.md#layout-boundaries)
+
+unit Tests.Behavior.Layout;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Ui.Gui.Canvas as Canvas;
+uses Std.Ui.Gui.Creative as Art;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Views as V;
+
+uses App.State as Model;
+uses Pages.Canvas.State as Drawing;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Steps as Steps;
+
+type View = V.View of int64;
+
+type Shot = Gui.Snapshot of int64;
+
+function Present(var Driver: Gui.Driver; Tree: View): Shot;
+begin
+  var ResultFrame: Shot := Gui.Step(var Driver, Tree, [], 0.016);
+  Assert.Equal(None, ResultFrame.Failure);
+  ResultFrame := Gui.Step(var Driver, Tree, [], 0.016);
+  Assert.Equal(None, ResultFrame.Failure);
+  Assert.Empty(ResultFrame.Messages);
+  return ResultFrame;
+end function;
+
+function Tile(Id: string): View;
+begin
+  return View.Button(Id, Id, 1, true);
+end function;
+
+function Grid(var Driver: Gui.Driver): boolean;
+begin
+  const Tree: View := View.Container(
+    L.BoxOptions(
+      Flow := L.Flow.Grid, Width := L.Extent.Fill, Columns := 4, MinColumnWidth := 150.0,
+      Padding := 12.0, Gap := 8.0, Direction := L.Direction.RightToLeft
+    ),
+    [Tile('A'), Tile('B'), Tile('C'), Tile('D')]
+  );
+  const GridFrame: Shot := Present(var Driver, Tree);
+  const A: Gui.Bounds := Gui.Find(GridFrame, 'A').Unwrap().Area;
+  const B: Gui.Bounds := Gui.Find(GridFrame, 'B').Unwrap().Area;
+  const C: Gui.Bounds := Gui.Find(GridFrame, 'C').Unwrap().Area;
+  const D: Gui.Bounds := Gui.Find(GridFrame, 'D').Unwrap().Area;
+  Assert.IsTrue(A.X > B.X);
+  Assert.Equal(12.0, A.Y);
+  Assert.Equal(A.Y, B.Y);
+  Assert.Equal(C.Y, D.Y);
+  if GridFrame.Width < 600.0 then
+    Assert.Equal(A.X, C.X);
+    Assert.IsTrue(C.Y >= A.Y + A.Height + 8.0);
+  else
+    Assert.Equal(A.Y, D.Y);
+    Assert.IsTrue((B.X > C.X) and (C.X > D.X));
+  end if;
+
+  return true;
+end function;
+
+@Test.Fact
+procedure GridUsesTheAvailableWidthAndDirection();
+begin
+  Assert.IsTrue(Gui.Run(400.0, 360.0, Grid));
+  Assert.IsTrue(Gui.Run(800.0, 360.0, Grid));
+end procedure;
+
+function Spacing(var Driver: Gui.Driver): boolean;
+begin
+  const Row: View := View.Container(
+    L.BoxOptions(Flow := L.Flow.Row, Width := L.Extent.Fixed(450.0)),
+    [Tile('A'), View.Gap(10.0), Tile('B'), View.Spacer, Tile('C'), View.Spacer, Tile('D')]
+  );
+  const Stack: View := View.Container(
+    L.BoxOptions(Height := L.Extent.Fixed(360.0)),
+    [Tile('E'), View.Gap(14.0), Tile('F'), View.Spacer, Tile('G'), View.Spacer, Tile('H')]
+  );
+  const ResultFrame: Shot := Present(
+    var Driver,
+    View.Container(L.BoxOptions(), [Row, View.Separator, Stack])
+  );
+  const A: Gui.Bounds := Gui.Find(ResultFrame, 'A').Unwrap().Area;
+  const B: Gui.Bounds := Gui.Find(ResultFrame, 'B').Unwrap().Area;
+  const C: Gui.Bounds := Gui.Find(ResultFrame, 'C').Unwrap().Area;
+  const D: Gui.Bounds := Gui.Find(ResultFrame, 'D').Unwrap().Area;
+  const E: Gui.Bounds := Gui.Find(ResultFrame, 'E').Unwrap().Area;
+  const F: Gui.Bounds := Gui.Find(ResultFrame, 'F').Unwrap().Area;
+  const G: Gui.Bounds := Gui.Find(ResultFrame, 'G').Unwrap().Area;
+  const H: Gui.Bounds := Gui.Find(ResultFrame, 'H').Unwrap().Area;
+  Assert.Equal(A.X + A.Width + 10.0, B.X);
+  Assert.IsTrue(C.X > B.X + B.Width);
+  Assert.Equal(C.X - B.X - B.Width, D.X - C.X - C.Width);
+  Assert.Equal(A.Y + A.Height + 1.0, E.Y);
+  Assert.Equal(E.Y + E.Height + 14.0, F.Y);
+  Assert.IsTrue(G.Y > F.Y + F.Height);
+  Assert.Equal(G.Y - F.Y - F.Height, H.Y - G.Y - G.Height);
+  return true;
+end function;
+
+@Test.Fact
+procedure FixedGapsAndFlexibleSpaceOnBothAxes();
+begin
+  Assert.IsTrue(Gui.Run(640.0, 480.0, Spacing));
+end procedure;
+
+function Compact(var Driver: Gui.Driver): boolean;
+begin
+  const Fields: Host.Presentation := Steps.Open(var Driver, 2);
+  const Name: Gui.Bounds := Gui.Find(Fields.Shot, 'name').Unwrap().Area;
+  const Email: Gui.Bounds := Gui.Find(Fields.Shot, 'email').Unwrap().Area;
+  const Choice: Host.Presentation := Steps.Open(var Driver, 3);
+  const Marketing: Gui.Bounds := Gui.Find(Choice.Shot, 'Marketing').Unwrap().Area;
+  const Wireless: Gui.Bounds := Gui.Find(Choice.Shot, 'Wi-Fi').Unwrap().Area;
+  if Choice.Shot.Width < 600.0 then
+    Assert.IsTrue(Email.Y >= Name.Y + Name.Height);
+    Assert.IsTrue(Wireless.Y >= Marketing.Y + Marketing.Height);
+    const Bottom: Host.Presentation := Steps.Bottom(var Driver, Choice);
+    Assert.IsTrue(
+      Gui.Find(Bottom.Shot, 'chip-Finance').Unwrap().Area.Y >
+      Gui.Find(Bottom.Shot, 'chip-Design').Unwrap().Area.Y
+    );
+  else
+    Assert.Equal(Name.Y, Email.Y);
+    Assert.IsTrue(Wireless.X > Marketing.X + Marketing.Width);
+  end if;
+
+  return true;
+end function;
+
+@Test.Fact
+procedure InputAndSelectionCardsStackOnNarrowSurfaces();
+begin
+  Assert.IsTrue(Gui.Run(520.0, 900.0, Compact));
+  Assert.IsTrue(Gui.Run(740.0, 900.0, Compact));
+end procedure;
+
+function Direction(var Driver: Gui.Driver): boolean;
+  function Row(var D: Gui.Driver; Caption: string; Parent: L.Direction): boolean;
+  begin
+    const Content: View := View.Container(
+      L.BoxOptions(Flow := L.Flow.Row, Direction := L.Direction.Auto, Width := L.Extent.Fill),
+      [View.Button('first', Caption, 1, true), Tile('2')]
+    );
+    const Frame: Shot := Present(
+      var D, View.Container(
+        L.BoxOptions(Width := L.Extent.Fill, Direction := Parent), [Content]
+      )
+    );
+    return Gui.Find(Frame, 'first').Unwrap().Area.X > Gui.Find(Frame, '2').Unwrap().Area.X;
+  end function;
+
+begin
+  Assert.IsTrue(Row(var Driver, 'שלום', L.Direction.LeftToRight));
+  Assert.IsFalse(Row(var Driver, 'Example', L.Direction.RightToLeft));
+  Assert.IsTrue(Row(var Driver, '123', L.Direction.RightToLeft));
+  return true;
+end function;
+
+@Test.Fact
+procedure AutomaticDirectionUsesTextOrInherits();
+begin
+  Assert.IsTrue(Gui.Run(640.0, 480.0, Direction));
+end procedure;
+
+function Wrapped(var Driver: Gui.Driver): boolean;
+begin
+  const Row: View := View.Container(
+    L.BoxOptions(
+      Flow := L.Flow.Row, Width := L.Extent.Fill, Wrap := true, Gap := 10.0,
+      Padding := 4.0, PadX := 6.0, PadLeft := 12.0
+    ),
+    [Tile('First target'), Tile('Second target'), Tile('Third target')]
+  );
+  const F: Shot := Present(var Driver, Row);
+  const First: Gui.Bounds := Gui.Find(F, 'First target').Unwrap().Area;
+  const Second: Gui.Bounds := Gui.Find(F, 'Second target').Unwrap().Area;
+  const Third: Gui.Bounds := Gui.Find(F, 'Third target').Unwrap().Area;
+  Assert.Equal(12.0, First.X);
+  Assert.Equal(4.0, First.Y);
+  Assert.Equal(First.Y, Second.Y);
+  Assert.Equal(First.X + First.Width + 10.0, Second.X);
+  if F.Width > 500.0 then
+    Assert.Equal(First.Y, Third.Y);
+  else
+    Assert.Equal(First.Y + First.Height + 10.0, Third.Y);
+    Assert.Equal(First.X, Third.X);
+  end if;
+
+  return true;
+end function;
+
+@Test.Fact
+procedure WrappingPreservesEdgePaddingAndLineGap();
+begin
+  Assert.IsTrue(Gui.Run(290.0, 480.0, Wrapped));
+  Assert.IsTrue(Gui.Run(760.0, 480.0, Wrapped));
+end procedure;
+
+function Scroll(var Driver: Gui.Driver): boolean;
+begin
+  const Frame: View := View.Container(
+    L.BoxOptions(
+      Id := Some('clip'), Width := L.Extent.Fixed(310.0), Height := L.Extent.Fixed(180.0),
+      ScrollX := true, ScrollY := true
+    ),
+    [
+      View.Container(
+        L.BoxOptions(
+          Width := L.Extent.Fixed(620.0), Height := L.Extent.Fixed(380.0),
+          PadLeft := 120.0, PadTop := 96.0
+        ), [Tile('target')]
+      )
+    ]
+  );
+  const Initial: Shot := Present(var Driver, Frame);
+  const Bounds: Gui.Bounds := Gui.Find(Initial, 'target').Unwrap().Area;
+  Assert.Equal(120.0, Bounds.X);
+  Assert.Equal(96.0, Bounds.Y);
+  const Hover: Shot := Gui.Step(var Driver, Frame, [Gui.Input.MoveTo(40.0, 40.0)], 0.016);
+  Assert.Equal(None, Hover.Failure);
+  const Moved: Shot := Gui.Step(var Driver, Frame, [Gui.Input.Scroll(-1.0, -1.0)], 0.016);
+  Assert.Equal(None, Moved.Failure);
+  const Updated: Shot := Present(var Driver, Frame);
+  const After: Gui.Bounds := Gui.Find(Updated, 'target').Unwrap().Area;
+  Assert.IsTrue(After.X < Bounds.X);
+  Assert.IsTrue(After.Y < Bounds.Y);
+  Assert.Equal(Bounds.Width, After.Width);
+  Assert.Equal(Bounds.Height, After.Height);
+  return true;
+end function;
+
+@Test.Fact
+procedure ScrollBothAxesInsideAClippedColumn();
+begin
+  Assert.IsTrue(Gui.Run(640.0, 480.0, Scroll));
+end procedure;
+
+type PageShot = Gui.Snapshot of Model.Message;
+
+function Pager(var D: Gui.Driver): boolean;
+
+  function AtWidth(var Device: Gui.Driver; Before: Model.State; Width: float32): PageShot;
+  begin
+    var Ready: Host.Presentation := Host.Present(
+      var Device,
+      Before,
+      [Gui.Input.Resize(Width, 1200.0)]
+    );
+    for I: int64 := 1 to 3 do
+      Ready := Steps.Send(var Device, Ready, []);
+    end for;
+
+    Assert.Equal(5, Ready.After.Navigation.PageIndex);
+    return Ready.Shot;
+  end function;
+
+begin
+  const Initial: Host.Presentation := Steps.Open(var D, 4);
+  var State: Model.State := Initial.After;
+  State.Navigation.PageIndex := 5;
+  const Small: PageShot := AtWidth(var D, State, 340.0);
+  const Bar: Gui.Control := Gui.Find(Small, 'pages').Unwrap();
+  Assert.Equal(['1', '6', '12'], Bar.Texts);
+  var Found: boolean := false;
+  for Item: Gui.Control in Small.Controls do
+    if Item.Role = 'stepper' then
+      Assert.IsTrue((Item.Area.Width > 0.0) and (Item.Area.X + Item.Area.Width <= Small.Width));
+      Assert.Empty(Item.Parts);
+      Assert.IsFalse(Item.Enabled);
+      Found := true;
+    end if;
+  end for;
+
+  Assert.IsTrue(Found);
+  const Wide: PageShot := AtWidth(var D, State, 1000.0);
+  Assert.Equal(['1', '5', '6', '7', '12'], Gui.Find(Wide, 'pages').Unwrap().Texts);
+  return true;
+end function;
+
+function SpacerTree(Tint: L.Color; Height: float32): View;
+begin
+  return View.Container(
+    L.BoxOptions(
+      Flow := L.Flow.Row,
+      Width := L.Extent.Fill,
+      Height := L.Extent.Fixed(80.0),
+      ScrollY := true
+    ),
+    [
+      View.Text('Left'), View.Container(
+        L.BoxOptions(
+          Width := L.Extent.Fill,
+          Height := L.Extent.Fixed(Height), Background := Tint
+        ), [View.Spacer]
+      ), View.Text('Right')
+    ]
+  );
+end function;
+
+function Paint(var D: Gui.Driver): boolean;
+begin
+  discard Present(var D, SpacerTree(L.Color.Default, 0.0));
+  const Empty: uint32 := Gui.Geometry(D);
+  const Fill: L.Color := L.Color.Theme(L.ColorRole.Foreground);
+  discard Present(var D, SpacerTree(Fill, 0.0));
+  Assert.Equal(Empty, Gui.Geometry(D));
+  discard Present(var D, SpacerTree(Fill, 24.0));
+  Assert.IsTrue(Empty <> Gui.Geometry(D));
+  return true;
+end function;
+
+@Test.Fact
+procedure CompactAndWidePagination();
+begin
+  Assert.IsTrue(Gui.Run(340.0, 900.0, Pager));
+end procedure;
+
+@Test.Fact
+procedure ZeroHeightSpacerDoesNotPaint();
+begin
+  Assert.IsTrue(Gui.Run(420.0, 320.0, Paint));
+end procedure;
+
+function GraphChange(Value: Art.Event): Drawing.Message;
+begin
+  return Drawing.Message.Design('canvas-graph', Value);
+end function;
+
+type GraphView = V.View of Drawing.Message;
+
+function WrappedCursor(var D: Gui.Driver): boolean;
+begin
+  const State: Drawing.State := Drawing.State();
+  const People: array of Canvas.User := Drawing.People();
+  const Position: Canvas.Camera := People[0].Position(8.0);
+  Assert.Equal(437.0, Position.X);
+  Assert.Equal(230.0, Position.Y);
+  const Graph: Canvas.Item := Canvas.Item.Graph(
+    State.Graph,
+    360.0,
+    State.Nodes,
+    [],
+    People,
+    State.Grid,
+    State.Layers
+  );
+  const Tree: GraphView := GraphView.Creative(
+    Art.Scene(
+      Id := 'canvas-graph',
+      Label := 'canvas-graph',
+      Content := Art.Item.Canvas(Graph),
+      Changed := GraphChange
+    )
+  );
+  const Initial: Gui.Snapshot of Drawing.Message := Gui.Step(var D, Tree, [], 0.016);
+  Assert.Equal(None, Initial.Failure);
+  const Before: uint32 := Gui.Geometry(D);
+  const Later: Gui.Snapshot of Drawing.Message := Gui.Step(var D, Tree, [], 8.0);
+  Assert.Equal(None, Later.Failure);
+  Assert.IsTrue(Gui.Find(Later, 'canvas-graph').Unwrap().Visible.Width > 0.0);
+  Assert.IsTrue(Gui.Geometry(D) <> Before);
+  return true;
+end function;
+
+@Test.Fact
+procedure DrawAfterCursorHashWrap();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, WrappedCursor));
+end procedure;
+
+end unit;
+

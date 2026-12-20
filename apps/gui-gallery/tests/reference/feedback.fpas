@@ -1,0 +1,395 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.Feedback;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.Reference.Feedback.Native as Api;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Row(Ui: Raw.Context; Gap: float32);
+begin
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := Gap, Wrap := true));
+end procedure;
+
+const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+const Center: Layout.Alignment := Layout.Alignment.Center;
+
+function Percent(Value: float32): Raw.Extent;
+begin
+  return Raw.Extent(Kind := Raw.SizeKind.Percent, Value := Value);
+end function;
+
+procedure Card(Ui: Raw.Context; Gap: float32);
+begin
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Raw.CardOptions(Gap := Gap));
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure Grid(Ui: Raw.Context);
+begin
+  Box(
+    Ui,
+    Raw.BoxOptions(Flow := Layout.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0)
+  );
+end procedure;
+
+procedure Alerts(Ui: Raw.Context);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, 'Alerts'), 4);
+  Secondary(Ui, Text(Ui, 'Color only when something succeeded, needs attention or failed.'));
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Gap := 10.0));
+  using const Data: C.Block of Api.AlertOptions := C.Allocate(1);
+  Data.Store(
+    0,
+    Api.AlertOptions(
+      Description := Some(Text(Ui, 'Restart to update to 1.1.')),
+      Tone := F.Tone.Neutral,
+      Dismissible := false
+    )
+  );
+  discard Api.Alert(Ui, Text(Ui, 'A new version is available'), Data.Address());
+  Data.Store(
+    0,
+    Api.AlertOptions(
+      Description := Some(Text(Ui, 'Your invoice was paid on November 5.')),
+      Tone := F.Tone.Success,
+      Dismissible := false
+    )
+  );
+  discard Api.Alert(Ui, Text(Ui, 'Payment received'), Data.Address());
+  Data.Store(
+    0,
+    Api.AlertOptions(
+      Description := Some(Text(Ui, 'You have used 92% of your plan.')),
+      Tone := F.Tone.Warning,
+      Dismissible := true
+    )
+  );
+  discard Api.Alert(Ui, Text(Ui, 'Storage almost full'), Data.Address());
+  Data.Store(
+    0,
+    Api.AlertOptions(
+      Description := Some(Text(Ui, 'Missing symbol cui_frame in main.c line 42.')),
+      Tone := F.Tone.Danger,
+      Dismissible := false
+    )
+  );
+  discard Api.Alert(Ui, Text(Ui, 'Build failed'), Data.Address());
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Progress(Ui: Raw.Context);
+begin
+  Card(Ui, 18.0);
+  Native.Heading(Ui, Text(Ui, 'Progress'), 4);
+  using const Data: C.Block of Api.ProgressOptions := C.Allocate(1);
+  Data.Store(
+    0,
+    Api.ProgressOptions(
+      Label := Some(Text(Ui, 'Uploading assets')),
+      ShowValue := true,
+      Dither := false
+    )
+  );
+  Api.Progress(Ui, 0.68, Data.Address());
+  Data.Store(
+    0,
+    Api.ProgressOptions(Label := Some(Text(Ui, 'Indexing')), Indeterminate := true, Dither := false)
+  );
+  Api.Progress(Ui, 0.0, Data.Address());
+  Data.Store(
+    0,
+    Api.ProgressOptions(
+      Label := Some(Text(Ui, 'Exporting clip.mp4')),
+      ShowValue := true,
+      Dither := true
+    )
+  );
+  Api.Progress(Ui, 0.42, Data.Address());
+  Data.Store(
+    0,
+    Api.ProgressOptions(
+      Label := Some(Text(Ui, 'Syncing library')),
+      Indeterminate := true,
+      Dither := true
+    )
+  );
+  Api.Progress(Ui, 0.0, Data.Address());
+  Api.Meter(Ui, Text(Ui, 'Storage'), 18.4, 20.0, Text(Ui, 'GB'));
+  Row(Ui, 16.0);
+  using const Spin: C.Block of Api.SpinnerOptions := C.Allocate(1);
+  Spin.Store(0, Api.SpinnerOptions());
+  for Size: float32 in [16.0, 22.0, 28.0] do
+    Api.Spinner(Ui, Size, Spin.Address());
+  end for;
+
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+procedure Loading(Ui: Raw.Context);
+begin
+  Card(Ui, 14.0);
+  Native.Heading(Ui, Text(Ui, 'Loading'), 4);
+  Row(Ui, 12.0);
+  Api.Skeleton(Ui, Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 40.0), 40.0);
+  Box(Ui, Raw.BoxOptions(Gap := 8.0, Width := Fill));
+  Api.Skeleton(Ui, Percent(70.0), 12.0);
+  Api.Skeleton(Ui, Percent(45.0), 12.0);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  Api.Skeleton(Ui, Fill, 88.0);
+  Api.Skeleton(Ui, Percent(90.0), 12.0);
+  Api.Skeleton(Ui, Percent(60.0), 12.0);
+  using const Data: C.Block of Api.GroupOptions := C.Allocate(1);
+  Data.Store(0, Api.GroupOptions(Dither := true, Gap := 10.0));
+  Api.BeginGroup(Ui, Data.Address());
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Align := Center, Width := Fill));
+  Api.Skeleton(Ui, Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 32.0), 32.0);
+  Box(Ui, Raw.BoxOptions(Gap := 8.0, Width := Fill));
+  Api.Skeleton(Ui, Percent(60.0), 8.0);
+  Api.Skeleton(Ui, Percent(40.0), 8.0);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  Api.Skeleton(Ui, Fill, 8.0);
+  Api.EndGroup(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+procedure Spinners(Ui: Raw.Context);
+begin
+  Card(Ui, 14.0);
+  Native.Heading(Ui, Text(Ui, 'Dither spinners'), 4);
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 20.0, Wrap := true, Align := Center));
+  using const Data: C.Block of Api.SpinnerOptions := C.Allocate(1);
+  for Style: F.SpinnerStyle in [
+    F.SpinnerStyle.Comet,
+    F.SpinnerStyle.DotMatrix,
+    F.SpinnerStyle.FillDrain,
+    F.SpinnerStyle.Radar,
+    F.SpinnerStyle.Ripple,
+    F.SpinnerStyle.Transfer,
+    F.SpinnerStyle.Orbit,
+    F.SpinnerStyle.Bounce,
+    F.SpinnerStyle.Scan,
+    F.SpinnerStyle.Pulse,
+    F.SpinnerStyle.Spiral,
+    F.SpinnerStyle.Plasma
+  ] do
+    Data.Store(0, Api.SpinnerOptions(Style := Style));
+    Api.Spinner(Ui, 40.0, Data.Address());
+  end for;
+
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 10.0, Wrap := true, Align := Center));
+  const Ink: Raw.Color := Raw.Color(Red := 1, Green := 197, Blue := 29);
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 8.0,
+      Align := Center,
+      PadX := 14.0,
+      PadY := 8.0,
+      Radius := 10.0,
+      Background := Raw.Color(Red := 5, Green := 197, Blue := 29)
+    )
+  );
+  Data.Store(0, Api.SpinnerOptions(Style := F.SpinnerStyle.Comet, Color := Ink));
+  Api.Spinner(Ui, 14.0, Data.Address());
+  using const Label: C.Block of Native.TextOptions := C.Allocate(1);
+  Label.Store(0, Native.TextOptions(Typeface := Nav.Font.Medium, Color := Ink));
+  Native.Text(Ui, Text(Ui, 'Saving…'), Label.Address());
+  Raw.EndBox(Ui);
+  for Kind: F.SpinnerStyle in [F.SpinnerStyle.Orbit, F.SpinnerStyle.Ripple] do
+    Box(
+      Ui,
+      Raw.BoxOptions(
+        Flow := Layout.Flow.Row,
+        Gap := 8.0,
+        Align := Center,
+        PadX := 11.0,
+        PadY := 6.0,
+        Radius := 999.0,
+        Border := 1.0,
+        Background := Raw.Color(Red := 2, Green := 197, Blue := 29)
+      )
+    );
+    Data.Store(0, Api.SpinnerOptions(Style := Kind));
+    Api.Spinner(Ui, 14.0, Data.Address());
+    Secondary(
+      Ui, Text(
+        Ui, if Kind = F.SpinnerStyle.Orbit then
+          'Syncing 24 files'
+        else
+          'Connecting'
+        end if
+      )
+    );
+    Raw.EndBox(Ui);
+  end for;
+
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 10.0, Align := Center));
+  using const Button: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Button.Store(0, Native.ButtonOptions(Size := Nav.Size.Small));
+  discard Raw.Button(Ui, Text(Ui, 'Upload'), Some(C.Erase(Button.Address())));
+  using const Status: C.Block of Api.StatusOptions := C.Allocate(1);
+  Status.Store(0, Api.StatusOptions(Size := 18.0));
+  discard Api.StatusSpinner(Ui, Text(Ui, 'upload'), F.Status.Idle, Status.Address());
+  Secondary(Ui, Text(Ui, ''));
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+procedure Activity(Ui: Raw.Context);
+begin
+  Grid(Ui);
+  Card(Ui, 14.0);
+  Native.Heading(Ui, Text(Ui, 'Activity'), 4);
+  using const Data: C.Block of Api.TimelineOptions := C.Allocate(1);
+  Data.Store(
+    0,
+    Api.TimelineOptions(
+      Time := Some(Text(Ui, '2m ago')),
+      Icon := Some(Text(Ui, Icons.Rocket)),
+      Tone := F.Tone.Success,
+      Description := Some(Text(Ui, 'Release 1.0.3 is live in all regions.'))
+    )
+  );
+  Api.TimelineItem(Ui, Text(Ui, 'Deployed to production'), Data.Address());
+  Data.Store(
+    0,
+    Api.TimelineOptions(
+      Time := Some(Text(Ui, '1h ago')),
+      Icon := Some(Text(Ui, Icons.MessageSquare)),
+      Tone := F.Tone.Info,
+      Description := Some(Text(Ui, 'Jonas asked you to review the theming changes.'))
+    )
+  );
+  Api.TimelineItem(Ui, Text(Ui, 'Review requested'), Data.Address());
+  Data.Store(
+    0,
+    Api.TimelineOptions(
+      Time := Some(Text(Ui, '3h ago')),
+      Icon := Some(Text(Ui, Icons.CircleAlert)),
+      Tone := F.Tone.Danger,
+      Last := true
+    )
+  );
+  Api.TimelineItem(Ui, Text(Ui, 'Build failed'), Data.Address());
+  Raw.EndCard(Ui);
+  Card(Ui, 14.0);
+  Native.Heading(Ui, Text(Ui, 'Goals'), 4);
+  Box(
+    Ui,
+    Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 24.0, Justify := Layout.Justification.Around)
+  );
+  Api.Ring(Ui, Text(Ui, 'Onboarding'), 0.72, 104.0);
+  Api.Ring(Ui, Text(Ui, 'Quota'), 0.35, 104.0);
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Badges(Ui: Raw.Context);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, 'Badges and avatars'), 4);
+  Raw.EndBox(Ui);
+  Card(Ui, 16.0);
+  Row(Ui, 8.0);
+  using const Data: C.Block of Native.BadgeOptions := C.Allocate(1);
+  Data.Store(0, Native.BadgeOptions(Tone := F.Tone.Neutral));
+  Native.Badge(Ui, Text(Ui, 'Draft'), Data.Address());
+  Data.Store(0, Native.BadgeOptions(Tone := F.Tone.Accent));
+  Native.Badge(Ui, Text(Ui, 'Recommended'), Data.Address());
+  Data.Store(0, Native.BadgeOptions(Tone := F.Tone.Success, Dot := true));
+  Native.Badge(Ui, Text(Ui, 'Active'), Data.Address());
+  Data.Store(0, Native.BadgeOptions(Tone := F.Tone.Warning, Dot := true));
+  Native.Badge(Ui, Text(Ui, 'Pending'), Data.Address());
+  Data.Store(0, Native.BadgeOptions(Tone := F.Tone.Danger, Dot := true));
+  Native.Badge(Ui, Text(Ui, 'Overdue'), Data.Address());
+  Data.Store(0, Native.BadgeOptions(Tone := F.Tone.Violet));
+  Native.Badge(Ui, Text(Ui, 'Beta'), Data.Address());
+  Data.Store(0, Native.BadgeOptions(Tone := F.Tone.Info, Solid := true));
+  Native.Badge(Ui, Text(Ui, 'New'), Data.Address());
+  Raw.EndBox(Ui);
+  Row(Ui, 16.0);
+  using const Person: C.Block of Api.AvatarOptions := C.Allocate(1);
+  Person.Store(0, Api.AvatarOptions(Size := 40.0, Status := Some(Text(Ui, 'online'))));
+  Api.Avatar(Ui, Text(Ui, 'Sam Whitfield'), Person.Address());
+  Person.Store(0, Api.AvatarOptions(Size := 40.0, Status := Some(Text(Ui, 'busy'))));
+  Api.Avatar(Ui, Text(Ui, 'Daniel Mensah'), Person.Address());
+  Person.Store(0, Api.AvatarOptions(Size := 40.0, Square := true));
+  Api.Avatar(Ui, Text(Ui, 'Rosa Delgado'), Person.Address());
+  using const Team: C.Block of cpointer of C.Char := C.Allocate(7);
+  Team.Store(0, Text(Ui, 'Kwame Asante'));
+  Team.Store(1, Text(Ui, 'Hana Novak'));
+  Team.Store(2, Text(Ui, 'Elif Kaya'));
+  Team.Store(3, Text(Ui, 'Ben Carter'));
+  Team.Store(4, Text(Ui, 'Omar Haddad'));
+  Team.Store(5, Text(Ui, 'Felix Moreau'));
+  Team.Store(6, Text(Ui, 'Iris Coleman'));
+  Api.AvatarGroup(Ui, Team.Address(), 7, 4, 32.0);
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+// Submit the initial page_feedback controls directly to CUI.
+public procedure Draw(Ui: Raw.Context);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Feedback'), 2);
+  Raw.EndBox(Ui);
+  Alerts(Ui);
+  Grid(Ui);
+  Progress(Ui);
+  Loading(Ui);
+  Spinners(Ui);
+  Raw.EndBox(Ui);
+  Activity(Ui);
+  Badges(Ui);
+  Card(Ui, 0.0);
+  using const Data: C.Block of Api.EmptyOptions := C.Allocate(1);
+  Data.Store(
+    0,
+    Api.EmptyOptions(
+      Icon := Some(Text(Ui, Icons.FolderOpen)),
+      Description := Some(
+        Text(Ui, 'A project holds your screens, their builds and who can see them.')
+      ),
+      Action := Some(Text(Ui, 'New project'))
+    )
+  );
+  discard Api.EmptyState(Ui, Text(Ui, 'No projects yet'), Data.Address());
+  Raw.EndCard(Ui);
+end procedure;
+
+end unit;
+

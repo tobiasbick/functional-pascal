@@ -1,0 +1,20 @@
+// [Documentation](../../../../docs/pascal/language/basics/interpolation.md)
+
+program Receipt;
+
+uses Std.Console as Console;
+
+procedure Row(Name: string; Count: int64; Cents: int64);
+begin
+  const Total: float64 := cast (Count * Cents) as float64 / 100.0;
+  Console.WriteLn($"{Name,-12} {Count,3} {Total,8:F2} EUR");
+end procedure;
+
+begin
+  Console.WriteLn($"Order {{#{7:D3}}}");
+  Row('Tea', 3, 250);
+  Row('Coffee', 12, 325);
+end;
+
+end program;
+

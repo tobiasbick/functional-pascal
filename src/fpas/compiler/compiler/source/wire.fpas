@@ -1,0 +1,61 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Wire;
+
+// Encode nonnegative Number as an unsigned little-endian 32-bit word.
+public function U32(Number: int64): array of uint8;
+requires Number >= 0;
+ensures (Out: array of uint8): Out.Length() = 4;
+begin
+  return [
+    cast (Number mod 256) as uint8, cast ((Number div 256) mod 256) as uint8,
+    cast ((Number div 65536) mod 256) as uint8, cast ((Number div 16777216) mod 256) as uint8
+  ];
+end function;
+
+// Prefix Payload with its byte length as an unsigned little-endian word.
+public function Framed(Payload: array of uint8): array of uint8;
+ensures (Out: array of uint8): Out.Length() = Payload.Length() + 4;
+begin
+  return U32(Payload.Length()) + Payload;
+end function;
+
+// Encode signed Number as an eight-byte little-endian integer.
+public function I64(Number: int64): array of uint8;
+ensures (Out: array of uint8): Out.Length() = 8;
+begin
+  var Low: int64 := Number mod 4294967296;
+  if Low < 0 then
+    Low := Low + 4294967296;
+  end if;
+  var High: int64 := (Number - Low) div 4294967296;
+  if High < 0 then
+    High := High + 4294967296;
+  end if;
+
+  return U32(Low) + U32(High);
+end function;
+
+// Decode an unsigned little-endian word from Bytes beginning at offset Start.
+public function ReadWord(Bytes: array of uint8; Start: int64): int64;
+requires (Start >= 0) and (Start + 4 <= Bytes.Length());
+ensures (Out: int64): Out >= 0;
+begin
+  return cast Bytes[Start] as int64 + cast Bytes[Start + 1] as int64 * 256 +
+    cast Bytes[Start + 2] as int64 * 65536 + cast Bytes[Start + 3] as int64 * 16777216;
+end function;
+
+// Encode Numbers as a sequence of unsigned little-endian words.
+public function Words(Numbers: array of int64): array of uint8;
+ensures (Out: array of uint8): Out.Length() = Numbers.Length() * 4;
+begin
+  var Output: array of uint8 := [];
+  for Value: int64 in Numbers do
+    Output := Output + U32(Value);
+  end for;
+
+  return Output;
+end function;
+
+end unit;
+

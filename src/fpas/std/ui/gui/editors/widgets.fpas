@@ -1,0 +1,329 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/editors.md)
+
+unit Std.Ui.Gui.Editors.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Editors as E;
+uses Std.Ui.Gui.Host.Cui as R;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+type Name = cpointer of C.Char;
+
+@C.Layout
+type Span = record
+  public Label: Name;
+  public Start: float64;
+  public Finish: float64;
+  public Depth: int32;
+  public Color: uint32;
+end record;
+
+@C.Layout
+type Viewport = record
+  public Start: float64;
+  public Finish: float64;
+  public Scroll: float32;
+end record;
+
+@C.Layout
+type FlameOptions = record
+  // CUI initializer slot.
+  public Reserved: int32 := 0;
+  // Graph width, or fill by default.
+  public Width: R.Extent := R.Extent();
+  // Graph height in points, or zero to fit the rows.
+  public Height: float32 := 0.0;
+  // Span height in points.
+  public RowHeight: float32 := 0.0;
+  // Minimum visible interval in seconds.
+  public MinRange: float64 := 0.0;
+  // Optional palette borrowed for this call.
+  public Colors: option of cpointer of C.Untyped := None;
+  // Number of palette entries.
+  public ColorCount: int32 := 0;
+  // Unix seconds at time zero. Zero keeps the elapsed time ruler.
+  public ClockEpoch: float64 := 0.0;
+  // Use UTC for clock labels. The default uses local time.
+  public Utc: boolean := false;
+end record;
+
+@C.Layout
+type FlameResult = record
+  public SelectionChanged: boolean;
+  public ViewChanged: boolean;
+  public Hovered: int32;
+  public Zoomed: int32;
+  // The pointer is over the graph or its ruler and is not panning.
+  public HasHoverTime: boolean;
+  // Pointer time in span units, or zero when unavailable.
+  public HoverTime: float64;
+end record;
+
+function Graph(
+  Ui: R.Context;
+  Id: Name;
+  Data: cpointer of Span;
+  Count: int32;
+  var View: Viewport;
+  var Selected: int32;
+  Style: cpointer of FlameOptions
+): FlameResult external Cui name 'cui_flame_graph_ex';
+
+@C.Layout
+type CurveOptions = record
+  public Reserved: int32 := 0;
+  public XMin: float32;
+  public XMax: float32;
+  public YMin: float32;
+  public YMax: float32;
+  public Width: R.Extent := R.Extent();
+  public Height: float32;
+  public XFormat: option of Name := None;
+  public YFormat: option of Name := None;
+  public XLabel: option of Name;
+  public YLabel: option of Name;
+  public Selected: cpointer of int32;
+  public Snap: boolean := false;
+  public Marker: boolean;
+  public Time: float32;
+end record;
+
+@C.Layout
+type CurveResult = record
+  public Changed: boolean;
+  public Added: int32;
+  public Removed: int32;
+  public Selected: int32;
+  public Hovered: boolean;
+  public X: float32;
+  public Y: float32;
+end record;
+
+function EditCurve(
+  Ui: R.Context;
+  Id: Name;
+  Data: cpointer of E.Key;
+  var Count: int32;
+  Capacity: int32;
+  var Style: CurveOptions
+): CurveResult external Cui name 'cui_curve_editor_ex';
+
+@C.Layout
+type GradientOptions = record
+  public Reserved: int32 := 0;
+  public Width: R.Extent := R.Extent();
+  public Height: float32 := 0.0;
+  public Selected: cpointer of int32;
+end record;
+
+@C.Layout
+type GradientResult = record
+  public Changed: boolean;
+  public Added: int32;
+  public Removed: int32;
+  public Selected: int32;
+end record;
+
+function EditGradient(
+  Ui: R.Context;
+  Id: Name;
+  Data: cpointer of E.Stop;
+  var Count: int32;
+  Capacity: int32;
+  var Style: GradientOptions
+): GradientResult external Cui name 'cui_gradient_editor_ex';
+
+// Draw depth-ordered Spans with the supplied View. Return changes in the original index space.
+public function Flame of M(
+  var F: W.FrameState of M;
+  Id: Name;
+  Spans: array of E.Span;
+  View: E.Profile
+): option of D.Event;
+begin
+  if (Spans.Length() = 0) or (Spans.Length() > 2147483647) or (View.Selected < -1)
+    or (cast View.Selected as int64 >= Spans.Length())
+  then
+    F.Failure := Some('A flame graph needs spans and a valid selection.');
+    return None;
+  end if;
+
+  using const Data: C.Block of Span := C.Allocate(Spans.Length());
+  for I: int64 := 0 to Spans.Length() - 1 do
+    const S: E.Span := Spans[I];
+    if (S.Start >= S.Finish) or (S.Depth < 0) or (cast S.Depth as int64 > I) or ((I > 0)
+      and ((Spans[
+      I - 1
+    ].Depth > S.Depth) or ((Spans[I - 1].Depth = S.Depth) and (Spans[I - 1].Finish > S.Start))))
+    then
+      F.Failure := Some('Order flame spans by depth and time without overlap in a row.');
+      return None;
+    end if;
+    const Label: option of Name := W.Text(var F, S.Name);
+    if Label is None then
+      return None;
+    end if;
+
+    Data.Store(
+      I,
+      Span(
+        Label := Label.Unwrap(),
+        Start := S.Start,
+        Finish := S.Finish,
+        Depth := S.Depth,
+        Color := S.Color
+      )
+    );
+  end for;
+
+  var V: Viewport := Viewport(Start := View.Start, Finish := View.Finish, Scroll := View.Scroll);
+  var Selected: int32 := View.Selected;
+  using const Options: C.Block of FlameOptions := C.Allocate(1);
+  Options.Store(0, FlameOptions(ClockEpoch := View.ClockEpoch, Utc := View.Utc));
+  const Change: FlameResult := Graph(
+    F.Ui,
+    Id,
+    Data.Address(),
+    cast Spans.Length() as int32,
+    var V,
+    var Selected,
+    Options.Address()
+  );
+  if Change.SelectionChanged or Change.ViewChanged then
+    return Some(
+      D.Event.Flame(
+        E.Profile(
+          Selected := Selected, Start := V.Start, Finish := V.Finish, Scroll := V.Scroll,
+          ClockEpoch := View.ClockEpoch, Utc := View.Utc
+        )
+      )
+    );
+  end if;
+
+  return None;
+end function;
+
+// Check whether Count elements and Selected fit in Capacity slots.
+public function Fits(Count: int64; Capacity: int32; Selected: int32): boolean;
+begin
+  return (Count <= 2147483647) and ((Capacity = 0) or (cast Capacity as int64 >= Count))
+    and (Selected >= -1) and (cast Selected as int64 < Count);
+end function;
+
+// Draw the editable Curve and return a proposal when keys or selection change.
+public function Plot of M(var F: W.FrameState of M; Id: Name; Curve: E.Curve): option of D.Event;
+begin
+  const Size: int64 := Curve.Keys.Length();
+  if not Fits(
+    Size,
+    Curve.Capacity,
+    Curve.Selected
+  ) or ((Size = 0) and (Curve.Capacity = 0)) or (Curve.XMax <= Curve.XMin) or (Curve.YMax <=
+    Curve.YMin)
+  then
+    F.Failure := Some('Check curve bounds, key capacity and selection.');
+    return None;
+  end if;
+  const Capacity: int32 := if Curve.Capacity = 0 then
+    cast Size as int32
+  else
+    Curve.Capacity
+  end if;
+  using const Data: C.Block of E.Key := C.Allocate(cast Capacity as int64);
+  for I: int64 := 0 to Size - 1 do
+    if (Curve.Keys[I].Mode > E.Step) or ((I > 0) and (Curve.Keys[I].X < Curve.Keys[I - 1].X)) then
+      F.Failure := Some('Use ordered keys with a supported interpolation mode.');
+      return None;
+    end if;
+
+    Data.Store(I, Curve.Keys[I]);
+  end for;
+
+  using const Index: C.Block of int32 := C.Allocate(1);
+  Index.Store(0, Curve.Selected);
+  var Count: int32 := cast Size as int32;
+  var Style: CurveOptions := CurveOptions(
+    XMin := Curve.XMin, XMax := Curve.XMax, YMin := Curve.YMin, YMax := Curve.YMax,
+    Height := Curve.Height, XLabel := Text.OptionalText(var F, Curve.XLabel),
+    YLabel := Text.OptionalText(var F, Curve.YLabel), Selected := Index.Address(),
+    Marker := Curve.Playhead is Some(_), Time := if Curve.Playhead is Some(_) then
+      Curve.Playhead.Unwrap()
+    else
+      0.0
+    end if
+  );
+  const Change: CurveResult := EditCurve(F.Ui, Id, Data.Address(), var Count, Capacity, var Style);
+  if Change.Changed or (Index.Load(0) <> Curve.Selected) then
+    var Next: E.Curve := Curve;
+    Next.Selected := Index.Load(0);
+    Next.Keys := [];
+    for I: int64 := 0 to (cast Count as int64) - 1 do
+      Next.Keys := Next.Keys + [Data.Load(I)];
+    end for;
+
+    return Some(D.Event.Curve(Next));
+  end if;
+
+  return None;
+end function;
+
+// Draw the gradient Ramp and return its edited stops and selection together.
+public function Gradient of M(
+  var F: W.FrameState of M;
+  Id: Name;
+  Ramp: E.Gradient
+): option of D.Event;
+begin
+  const Size: int64 := Ramp.Stops.Length();
+  if (Size < 2) or not Fits(Size, Ramp.Capacity, Ramp.Selected) then
+    F.Failure := Some('A gradient needs two stops, sufficient capacity and a valid selection.');
+    return None;
+  end if;
+  const Capacity: int32 := if Ramp.Capacity = 0 then
+    cast Size as int32
+  else
+    Ramp.Capacity
+  end if;
+  using const Data: C.Block of E.Stop := C.Allocate(cast Capacity as int64);
+  for I: int64 := 0 to Size - 1 do
+    const P: float32 := Ramp.Stops[I].Position;
+    if (P < 0.0) or (P > 1.0) or ((I > 0) and (P < Ramp.Stops[I - 1].Position)) then
+      F.Failure := Some('Order gradient stops from zero to one.');
+      return None;
+    end if;
+
+    Data.Store(I, Ramp.Stops[I]);
+  end for;
+
+  using const Index: C.Block of int32 := C.Allocate(1);
+  Index.Store(0, Ramp.Selected);
+  var Count: int32 := cast Size as int32;
+  var Style: GradientOptions := GradientOptions(Selected := Index.Address());
+  const Change: GradientResult := EditGradient(
+    F.Ui,
+    Id,
+    Data.Address(),
+    var Count,
+    Capacity,
+    var Style
+  );
+  if Change.Changed or (Index.Load(0) <> Ramp.Selected) then
+    var Next: E.Gradient := Ramp;
+    Next.Selected := Index.Load(0);
+    Next.Stops := [];
+    for I: int64 := 0 to (cast Count as int64) - 1 do
+      Next.Stops := Next.Stops + [Data.Load(I)];
+    end for;
+
+    return Some(D.Event.Gradient(Next));
+  end if;
+
+  return None;
+end function;
+
+end unit;
+

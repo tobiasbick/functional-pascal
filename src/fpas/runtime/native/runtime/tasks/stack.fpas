@@ -1,0 +1,184 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Stack;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Frames.Roots as Roots;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Native.Runtime.Tasks.Graph as Dependencies;
+uses Native.Runtime.Tasks.Scopes as Scopes;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Overflow.Platform as Overflow;
+#endif
+@Rt.Routine
+procedure Fail(Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+// Fill chunk Lane of Width directly in the rooted array. Each lane owns disjoint slots.
+@Rt.Routine
+public procedure GenerateChunk(Group: Mem.Address; Lane: uint64);
+begin
+  const Output: Mem.Address := Mem.LoadAddress(Group, Layout.GroupOutputs);
+  const Count: uint64 := Mem.LoadU64(Output, Layout.ObjectLength);
+  const Width: uint64 := Mem.LoadU64(Group, Layout.GroupWidth);
+  const Size: uint64 := Count div Width;
+  const Extra: uint64 := Count mod Width;
+  var Index: uint64 := Lane * Size + (if Lane < Extra then
+    Lane
+  else
+    Extra
+  end if);
+  const Past: uint64 := Index + Size + (if Lane < Extra then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if);
+  const Code: Mem.Address := Mem.LoadAddress(Group, Layout.GroupCaptures);
+  const Closure: uint64 := Mem.LoadU64(Group, Layout.GroupArgument);
+  const Argument: Mem.Address := Mem.Stack(8);
+  while Index < Past do
+    Mem.StoreU64(Argument, cast 0 as uint64, Index);
+    const Value: uint64 := Mem.Invoke(Code, Argument, Closure);
+    if Objects.Tag(Output) <> cast 0 as uint64 then
+      Aggregates.WritePacked(Output, Index, Objects.Tag(Output), Value);
+    else
+      Objects.WriteField(Output, Index, Value);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+@Rt.Routine
+function Run(Heap: Mem.Address; Task: Mem.Address): uint64;
+begin
+  const Group: Mem.Address := Mem.LoadAddress(Task, Layout.TaskGroup);
+  const Graph: Mem.Address := Mem.LoadAddress(Group, Layout.GroupGraph);
+  const Index: uint64 := Mem.LoadU64(Task, Layout.TaskIndex);
+  if Mem.LoadU8(Group, Layout.GroupGenerating) <> cast 0 as uint8 then
+    GenerateChunk(Group, Index);
+    return cast 0 as uint64;
+  end if;
+
+  if Graph <> Mem.NullAddress then
+    return Dependencies.Run(Task, Group, Graph, Index);
+  end if;
+  const Worker: Mem.Address := if Scopes.Dynamic(Group) then
+    Threads.Pause()
+  else
+    Mem.NullAddress
+  end if;
+  const Closure: uint64 := if Scopes.Dynamic(Group) then
+    Scopes.WorkAt(Group, Index)
+  else
+    Objects.ReadField(Mem.LoadAddress(Group, Layout.GroupWork), Index)
+  end if;
+  Threads.Resume(Worker);
+  const ClosureObject: Mem.Address := Objects.Get(Heap, Closure);
+  const Code: Mem.Address := Mem.LoadAddress(ClosureObject, Layout.ObjectRoutine);
+  if (Objects.Kind(ClosureObject) <> Layout.KindClosure) or (Code = Mem.NullAddress) then
+    Fail(Mem.Text('Expected a task function'));
+    return cast 0 as uint64;
+  end if;
+
+  const Arguments: Mem.Address := if Scopes.Dynamic(Group) and (Index = cast 0 as uint64) then
+    Addressing.At(Group, Layout.GroupArgument)
+  else
+    Mem.NullAddress
+  end if;
+  return Mem.Invoke(Code, Arguments, Closure);
+end function;
+
+@Rt.Routine
+procedure PublishCpuResult(Task: Mem.Address; Frame: Mem.Address; Value: uint64);
+begin
+  const Group: Mem.Address := Mem.LoadAddress(Task, Layout.TaskGroup);
+  const Index: uint64 := Mem.LoadU64(Task, Layout.TaskIndex);
+  if Mem.LoadU8(Group, Layout.GroupGenerating) <> cast 0 as uint8 then
+    return;
+  end if;
+
+  if Mem.LoadAddress(Group, Layout.GroupGraph) <> Mem.NullAddress then
+    // The dispatcher's output slots hold reference results while the other workers finish.
+    Mem.StoreU64(Mem.LoadAddress(Group, Layout.GroupOutputs), Index * Layout.WordSize, Value);
+    return;
+  end if;
+
+  // Keep the result alive across ARC commits until the dispatcher publishes it.
+  Roots.Push(Frame, Addressing.At(Task, Layout.TaskResult));
+  const Worker: Mem.Address := Threads.Pause();
+  if Scopes.Dynamic(Group) then
+    if Index = cast 0 as uint64 then
+      Mem.StoreU8(Group, Layout.GroupStopping, cast 1 as uint8);
+    end if;
+  elsif (Mem.LoadU8(Group, Layout.GroupStopping) = cast 0 as uint8)
+    and (Objects.Tag(Mem.AddressFromBits(Value)) <> cast 0 as uint64)
+  then
+    Mem.StoreU64(Group, Layout.GroupErrorIndex, Index);
+    Mem.StoreU8(Group, Layout.GroupStopping, cast 1 as uint8);
+  end if;
+
+  Threads.Resume(Worker);
+end procedure;
+
+@Rt.Routine
+procedure RunStack(Heap: Mem.Address);
+begin
+  const Frame: Mem.Address := Mem.Stack(104);
+  while true do
+    // A recycled stack resumes here with a different task and root chain.
+    const Task: Mem.Address := ExecutionState.Active();
+    const ResultBits: uint64 := Run(Heap, Task);
+    Mem.StoreU64(Task, Layout.TaskResult, ResultBits);
+    const Worker: Mem.Address := Threads.Current();
+    if Worker <> Mem.NullAddress then
+      PublishCpuResult(Task, Frame, ResultBits);
+    end if;
+
+    if not Scopes.Independent(Mem.LoadAddress(Task, Layout.TaskGroup))
+      and ((Worker = Mem.NullAddress) or (Mem.LoadAddress(Worker, Layout.CpuWorkerTask) <> Task))
+    then
+      Mem.StoreU8(Task, Layout.TaskReusable, cast 1 as uint8);
+    end if;
+
+    Mem.StoreU8(Task, Layout.TaskFinished, cast 1 as uint8);
+    ExecutionState.Yield();
+  end while;
+end procedure;
+
+// The operating system starts a newly allocated stack here.
+@Rt.Routine
+#if target.os = 'windows'
+procedure Enter(Parameter: Mem.Address);
+#else
+procedure Enter();
+#endif
+begin
+#if target.os = 'windows'
+  Overflow.Prepare();
+#endif
+  RunStack(ExecutionState.Heap());
+end procedure;
+
+// Return the callback that enters a newly allocated task stack.
+@Rt.Routine
+public function EntryPoint(): Mem.Address;
+begin
+  return Mem.Callback(Enter);
+end function;
+
+end unit;
+

@@ -1,0 +1,70 @@
+// [Documentation](../../../docs/pascal/program-structure/native-globals.md)
+
+program GlobalRoots;
+
+function Make(Value: int64): array of int64;
+begin
+  var Values: array of int64 := [Value];
+  for Index: int64 := 1 to 5 do
+    Values := Values + [Value + Index];
+  end for;
+
+  return Values;
+end function;
+
+const Seed: int64 := 4;
+const UnusedScalar: int64 := 123;
+
+function MakeInitial(): array of int64;
+begin
+  return Make(Seed);
+end function;
+
+const Initial: array of int64 := MakeInitial();
+const DeadRoutineOnly: int64 := 234;
+const NextValues: array of int64 := Make(Initial[5]);
+
+var WriteOnly: int64 := 0;
+var BorrowOnly: int64 := 6;
+var Shared: array of int64 := NextValues;
+
+function UnusedRoutine(): int64;
+begin
+  parallel
+    const UnusedNode: int64 := DeadRoutineOnly;
+  end parallel;
+
+  return UnusedNode;
+end function;
+
+procedure Increase(var Value: int64);
+begin
+  Value := Value + 1;
+end procedure;
+
+procedure CheckBorrow(var Value: int64);
+begin
+  if Value <> 6 then
+    panic('Unexpected global value through a var parameter');
+  end if;
+
+  Value := 7;
+end procedure;
+
+begin
+  parallel
+    const First: int64 := Initial[0];
+    const Second: int64 := NextValues[5];
+  end parallel;
+
+  WriteOnly := 5;
+  CheckBorrow(var BorrowOnly);
+  Increase(var Shared[0]);
+
+  if (First <> 4) or (Second <> 14) or (Shared[0] <> 10) or (NextValues[0] <> 9) then
+    panic('A global value changed through an alias');
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,70 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+program FloatPairs;
+
+uses Std.Process as Process;
+
+function Products(A: float64; B: float64; C: float64; D: float64): float64;
+begin
+  const Left: float64 := A * B;
+  const Right: float64 := C * D;
+  return Left - Right;
+end function;
+
+function Differences(A: float64; B: float64; C: float64; D: float64): float64;
+begin
+  return (A - B) * (C - D);
+end function;
+
+function Sums(A: float64; B: float64; C: float64; D: float64): float64;
+begin
+  return (A + B) - (C + D);
+end function;
+
+function Chain(A: float64; B: float64; C: float64): float64;
+begin
+  return (A - B) - C;
+end function;
+
+function Reuse(A: float64; B: float64; C: float64; D: float64): float64;
+begin
+  const Left: float64 := A + B;
+  const Right: float64 := C + D;
+  const First: float64 := Left * Right;
+  const Second: float64 := Right * Right;
+  return First - Second + Left + Right;
+end function;
+
+// Keep all five scalar register results live across a checked conversion.
+function AcrossConversion(X: float64): float64;
+begin
+  const A: float64 := X + 1.0;
+  const B: float64 := X + 2.0;
+  const C: float64 := X + 3.0;
+  const D: float64 := X + 4.0;
+  const E: float64 := X + 5.0;
+  const Whole: int64 := cast X as int64;
+  return A + B + C + D + E + cast Whole as float64;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if 'first' in Args then
+    discard Products(1.0e308, 2.0, 1.0e308, 3.0);
+  elsif 'second' in Args then
+    discard Products(1.0, 2.0, 1.0e308, 3.0);
+  elsif AcrossConversion(9.0) <> 69.0 then
+    panic('A conversion changed a live float64 value');
+  elsif (Products(2.0, 3.0, 4.0, 5.0) <> -14.0)
+    or (Differences(3.0, 5.0, 6.0, 2.0) <> -8.0)
+    or (Sums(1.0, 1.1102230246251565e-16, 2.0, 3.0) <> -4.0)
+    or (Chain(10.0, 3.0, 2.0) <> 5.0)
+    or (Reuse(1.0, 2.0, 3.0, 4.0) <> -18.0)
+    or (Products(0.0, 2.0, 1.0e-300, 1.0e-10) >= 0.0)
+  then
+    panic('Incorrect float64 lanes');
+  end if;
+end;
+
+end program;
+

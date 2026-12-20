@@ -1,0 +1,33 @@
+// [Documentation](../../../../docs/pascal/std/math/complex.md)
+
+program Mandelbrot;
+
+uses Std.Console as Console;
+uses Std.Math.Complex as C;
+
+function EscapeTime(Point: C.Value; Limit: int64): option of int64;
+begin
+  var Z: C.Value := C.Create(0.0, 0.0);
+  for Step: int64 := 1 to Limit do
+    Z := Z * Z + Point;
+    if C.MagnitudeSquared(Z) > 4.0 then
+      return Some(Step);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+begin
+  for Point: C.Value in [C.Create(-1.0, 0.0), C.Create(1.0, 0.0), C.Create(0.5, 0.5)] do
+    case EscapeTime(Point, 100) of
+      when Some(const Step: int64):
+        Console.WriteLn($"{Point:F1} escaped at step {Step}");
+      when None:
+        Console.WriteLn($"{Point:F1} stayed within radius 2 for 100 steps");
+    end case;
+  end for;
+end;
+
+end program;
+

@@ -1,0 +1,132 @@
+// [Documentation](../../../docs/pascal/std/process/signals.md#verification)
+
+program SignalSubscriptionTest;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+uses Std.Process.Signals as Signals;
+
+#if target.os = 'windows'
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function SetHandler(
+  Handler: Mem.Address;
+  Add: int32
+): int32 external Kernel32 name 'SetConsoleCtrlHandler';
+#endif
+type Cancellation = error
+  Stop;
+end error;
+
+function WaitInTask(Ready: Mailboxes.Mailbox of int64): result of (int64, Cancellation);
+begin
+  using const Subscription: Signals.Subscription := Signals.Subscribe().Unwrap();
+  discard Mailboxes.Send(Ready, 1);
+  discard Signals.Wait(Subscription, 20000).Unwrap();
+  panic('The cancelled signal wait returned normally');
+  return Ok(0);
+end function;
+
+function CancelWait(Ready: Mailboxes.Mailbox of int64): result of (int64, Cancellation);
+begin
+  if Mailboxes.Receive(Ready, 5000) <> Mailboxes.Delivery.Received(1) then
+    panic('The signal task did not start');
+  end if;
+
+  discard Mailboxes.Receive(Ready, 50);
+  return Error(Cancellation.Stop);
+end function;
+
+procedure CheckCancellation();
+begin
+  const Ready: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const Jobs: array of function(
+    Environment: Mailboxes.Mailbox of int64
+  ): result of (int64, Cancellation) := [
+    WaitInTask, CancelWait
+  ];
+  if Tasks.MapBounded(
+    Jobs,
+    2,
+    function(
+      TaskBody: function(Input: Mailboxes.Mailbox of int64): result of (int64, Cancellation)
+    ): result of (int64, Cancellation) begin
+      return TaskBody(Ready);
+    end function
+  ) <> Error(Cancellation.Stop)
+  then
+    panic('Cancelling the signal task changed the group outcome');
+  end if;
+
+  using const Subscription: Signals.Subscription := Signals.Subscribe().Unwrap();
+  if Signals.Poll(Subscription).Unwrap() <> None then
+    panic('Expected no termination request after cancellation');
+  end if;
+
+  Console.Write('SUB_CANCELLED');
+end procedure;
+
+procedure Receive(Mode: string);
+begin
+#if target.os = 'windows'
+  // The fixture inherits disabled Ctrl+C delivery from the test runner's process group.
+  if SetHandler(Mem.NullAddress, cast 0 as int32) = cast 0 as int32 then
+    panic('Cannot enable console interrupt delivery');
+  end if;
+#endif
+  using const Subscription: Signals.Subscription := Signals.Subscribe().Unwrap();
+  if not (Signals.Subscribe() is Error(Console.IoError.Busy)) then
+    panic('Expected a single signal subscription');
+  end if;
+
+  if Signals.Poll(Subscription).Unwrap() <> None
+    or Signals.Wait(Subscription, 5).Unwrap() <> None
+  then
+    panic('Expected no signal before launch handshake');
+  end if;
+
+  Console.Write('SUB_READY');
+  if Mode = 'abandon' then
+    // Keep ownership without consuming the request. Leaving the scope restores default handling.
+    using const Input: File.Reader := Streams.OpenStdin().Unwrap();
+    discard File.ReadChunk(Input, 1).Unwrap();
+    return;
+  end if;
+  const Expected: Signals.Signal := if Mode = 'terminate' then
+    Signals.Signal.Terminate
+  else
+    Signals.Signal.Interrupt
+  end if;
+  if Signals.Wait(Subscription, 10000).Unwrap() <> Some(Expected) then
+    panic('Unexpected termination request');
+  end if;
+
+  if Signals.Poll(Subscription).Unwrap() <> None then
+    panic('Termination request was delivered twice');
+  end if;
+
+  Console.WriteError('SUB_RECEIVED');
+end procedure;
+
+begin
+  const Mode: string := Process.Arguments()[0];
+  if Mode = 'cancel' then
+    CheckCancellation();
+  else
+    Receive(Mode);
+    Process.SetExitCode(37);
+  end if;
+end;
+
+end program;
+

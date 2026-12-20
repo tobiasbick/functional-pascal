@@ -1,0 +1,142 @@
+// [Documentation](../../docs/pascal/program-structure/benchmark-lifetimes.md)
+
+program BenchLifetimes;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Benchmarks.Workloads.Lifetimes.Constructors as Constructors;
+uses Benchmarks.Workloads.Lifetimes.Cycles as Cycles;
+uses Benchmarks.Workloads.Lifetimes.Graphs as Graphs;
+uses Benchmarks.Workloads.Lifetimes.Headless as Headless;
+uses Benchmarks.Workloads.Lifetimes.Promotions as Promotions;
+uses Benchmarks.Workloads.Lifetimes.Recursive as Recursive;
+uses Benchmarks.Workloads.Lifetimes.Snapshots as Snapshots;
+uses Benchmarks.Workloads.Lifetimes.Traffic as Traffic;
+
+function Run(Name: string; Quick: boolean; Details: boolean): int64;
+requires Name <> '';
+ensures (Checksum: int64): Checksum > 0;
+begin
+  const Writes: int64 := if Quick then
+    64
+  else
+    8192
+  end if;
+  const Events: int64 := if Quick then
+    64
+  else
+    16384
+  end if;
+
+  case Name of
+    when 'unique-local-4k':
+      return Snapshots.Writes('local', 4096, Writes);
+    when 'unique-local-8k':
+      return Snapshots.Writes('local', 8192, Writes);
+    when 'unique-expired-4k':
+      return Snapshots.Writes('expired', 4096, Writes);
+    when 'unique-expired-8k':
+      return Snapshots.Writes('expired', 8192, Writes);
+    when 'unique-live-4k':
+      return Snapshots.Writes('live', 4096, Writes);
+    when 'unique-live-8k':
+      return Snapshots.Writes('live', 8192, Writes);
+    when 'shared-ancestor':
+      return Snapshots.Ancestor(Events);
+    when 'reuse-record':
+      return Constructors.Records(
+        if Quick then
+          64
+        else
+          65536
+        end if
+      );
+    when 'reuse-array':
+      return Constructors.Arrays(
+        if Quick then
+          64
+        else
+          65536
+        end if
+      );
+    when 'map-list', 'map-tree':
+      return Recursive.Maps(
+        Name = 'map-tree', Quick, if Quick then
+          2
+        else
+          1024
+        end if
+      );
+    when 'read-wide':
+      return Graphs.Reads(
+        if Quick then
+          32
+        else
+          4096
+        end if, if Quick then
+          4
+        else
+          1024
+        end if
+      );
+    when 'release-list', 'release-wide', 'release-repeated':
+      return Graphs.Run(
+        Name, if Quick then
+          256
+        else
+          65536
+        end if, if Quick then
+          2
+        else
+          16
+        end if, Details
+      );
+    when 'traffic-shared-1':
+      return Traffic.Run(1, Events, true, Details);
+    when 'traffic-shared-4':
+      return Traffic.Run(4, Events, true, Details);
+    when 'traffic-fresh-1':
+      return Traffic.Run(1, Events, false, Details);
+    when 'traffic-fresh-4':
+      return Traffic.Run(4, Events, false, Details);
+    when 'queue-cycles':
+      return Cycles.Run(
+        if Quick then
+          8
+        else
+          512
+        end if, if Quick then
+          2
+        else
+          16
+        end if, Details
+      );
+    when 'weak-promotion':
+      return Promotions.Run(
+        if Quick then
+          64
+        else
+          4096
+        end if, Details
+      );
+    when 'mvu-headless':
+      return Headless.Run(Events, Details);
+    else
+      panic('Unknown lifetime workload');
+  end case;
+
+  return 0;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() = 0 then
+    panic('Specify a lifetime workload');
+  end if;
+  const Checksum: int64 := Run(Args[0], '--quick' in Args, '--details' in Args);
+  Console.WriteLn($"checksum={Checksum}");
+end;
+
+end program;
+

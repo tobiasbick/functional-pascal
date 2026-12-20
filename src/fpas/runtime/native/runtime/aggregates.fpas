@@ -1,0 +1,217 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Aggregates;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Dictionaries as Dictionaries;
+uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Values as Values;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Check the homogeneous array kinds.
+@Rt.Routine
+public function IsArray(Kind: uint64): boolean;
+begin
+  return (Kind = Layout.KindArray) or (Kind = Layout.KindReferenceArray);
+end function;
+
+// Allocate an empty payload for Count elements of Kind.
+@Rt.Routine
+public function AllocateArray(Kind: uint64; Count: uint64): Mem.Address;
+begin
+  if Count > cast 2305843009213693951 as uint64 then
+    Objects.Fail(cast 24 as uint64);
+  end if;
+
+  return Objects.Allocate(Kind, Count, Count * Layout.WordSize);
+end function;
+
+// Allocate Count scalar elements. Format selects the primitive storage type.
+@Rt.Routine
+public function Compact(Count: uint64; Format: uint64): Mem.Address;
+begin
+  if Count > cast 2305843009213693951 as uint64 then
+    Objects.Fail(cast 35 as uint64);
+  end if;
+  const Target: Mem.Address := Objects.Allocate(
+    Layout.KindArray,
+    Count,
+    Count * Objects.Stride(Format)
+  );
+  Objects.SetTag(Target, Format);
+  return Target;
+end function;
+
+// Read an in-range field or unpack an array element.
+@Rt.Routine
+public function Element(Source: Mem.Address; Field: uint64): uint64;
+begin
+  if (Objects.Kind(Source) = Layout.KindArray) and (Objects.Tag(Source) <> cast 0 as uint64) then
+    return Objects.Scalar(Source, Field);
+  end if;
+
+  if Objects.Kind(Source) = Layout.KindDict then
+    return Snapshots.Read(Source, Field);
+  end if;
+
+  return Objects.ReadField(Source, Field);
+end function;
+
+// Read the indexed field of a live aggregate.
+@Rt.Routine
+public function Get(ObjectAddress: Mem.Address; Field: uint64): uint64;
+begin
+  if (Objects.Kind(ObjectAddress) = Layout.KindString)
+    or (Field >= Mem.LoadU64(ObjectAddress, Layout.ObjectLength))
+  then
+    Objects.Fail(cast 10 as uint64);
+  end if;
+
+  return Element(ObjectAddress, Field);
+end function;
+
+// Copy a rooted non-owning aggregate. Dictionaries retain their key index.
+@Rt.Routine
+public function Clone(Heap: Mem.Address; Original: Mem.Address): Mem.Address;
+begin
+  const Kind: uint64 := Objects.Kind(Original);
+  if (Kind <> Layout.KindRecord) and (Kind <> Layout.KindVariant)
+    and (Kind <> Layout.KindDict) and not IsArray(Kind)
+  then
+    Objects.Fail(cast 5 as uint64);
+  end if;
+
+  if Objects.Owned(Original) then
+    Objects.Fail(cast 6 as uint64);
+  end if;
+
+  if Kind = Layout.KindDict then
+    return Dictionaries.Clone(Heap, Original);
+  end if;
+  const Count: uint64 := Mem.LoadU64(Original, Layout.ObjectLength);
+  if (Kind = Layout.KindArray) and (Objects.Tag(Original) <> cast 0 as uint64) then
+    const Packed: Mem.Address := Compact(Count, Objects.Tag(Original));
+    Mem.Copy(
+      Objects.Fields(Packed),
+      Objects.Fields(Original),
+      Count * Objects.Stride(Objects.Tag(Original))
+    );
+    return Packed;
+  end if;
+  const ResultObject: Mem.Address := AllocateArray(Kind, Count);
+  Objects.SetTag(ResultObject, Objects.Tag(Original));
+  Values.Initialize(
+    ResultObject, Objects.Fields(Original), Mem.LoadU64(Original, Layout.ObjectReferences),
+    Mem.NullAddress
+  );
+  Objects.ShareChildren(Original);
+  return ResultObject;
+end function;
+
+// Write Value into Field of a compact Target with element format Tag.
+@Rt.Routine
+public procedure WritePacked(Target: Mem.Address; Field: uint64; Tag: uint64; Value: uint64);
+begin
+  const Width: uint64 := Objects.Stride(Tag);
+  if Width <= 2 then
+    const Offset: uint64 := Layout.ObjectFields + Field * Width;
+    Mem.StoreU8(Target, Offset, cast (Value and 255) as uint8);
+    if Width = 2 then
+      Mem.StoreU8(Target, Offset + 1, cast ((Value shr 8) and 255) as uint8);
+    end if;
+
+    return;
+  end if;
+
+  const Bits: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Bits, cast 0 as uint64, Value);
+  Mem.Copy(Addressing.At(Target, Layout.ObjectFields + Field * Width), Bits, Width);
+end procedure;
+
+// Replace a field of a record or variant, or an element of an array.
+@Rt.Routine
+public function Replace(
+  Heap: Mem.Address;
+  Original: Mem.Address;
+  Field: uint64;
+  Value: uint64;
+  ArrayValue: boolean
+): uint64;
+begin
+  const Kind: uint64 := Objects.Kind(Original);
+  const Count: uint64 := Mem.LoadU64(Original, Layout.ObjectLength);
+  var ResultObject: Mem.Address := Mem.NullAddress;
+  if ArrayValue then
+    if not IsArray(Kind) or Objects.Owned(Original) or (Field >= Count) then
+      Objects.Fail(cast 8 as uint64);
+    end if;
+
+    const Tag: uint64 := Objects.Tag(Original);
+    if (Kind = Layout.KindArray) and (Tag <> cast 0 as uint64) then
+      const Bytes: uint64 := Count * Objects.Stride(Tag);
+      ResultObject := Objects.Allocate(Kind, Count, Bytes);
+      Objects.SetTag(ResultObject, Tag);
+      Mem.Copy(Objects.Fields(ResultObject), Objects.Fields(Original), Bytes);
+      WritePacked(ResultObject, Field, Tag, Value);
+      return Mem.AddressBits(ResultObject);
+    end if;
+
+    ResultObject := AllocateArray(Kind, Count);
+    Mem.Copy(Objects.Fields(ResultObject), Objects.Fields(Original), Count * Layout.WordSize);
+    if Kind = Layout.KindReferenceArray then
+      Objects.ShareChildren(Original);
+    end if;
+  else
+    if ((Kind <> Layout.KindRecord) and (Kind <> Layout.KindVariant)) or (Field >= Count) then
+      Objects.Fail(cast 7 as uint64);
+    end if;
+
+    ResultObject := Clone(Heap, Original);
+  end if;
+
+  Objects.WriteField(ResultObject, Field, Value);
+  return Mem.AddressBits(ResultObject);
+end function;
+
+// Copy a range of a non-owning array or a verified byte array.
+@Rt.Routine
+public function Slice(Source: Mem.Address; Start: uint64; Count: uint64; Bytes: boolean): uint64;
+begin
+  const Kind: uint64 := Objects.Kind(Source);
+  const Length: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
+  const InvalidRange: boolean := (Start > Length) or (Count > Length - Start);
+  if Bytes then
+    if (Kind <> Layout.KindArray) or InvalidRange then
+      Objects.Fail(cast 12 as uint64);
+    end if;
+  elsif not IsArray(Kind) or Objects.Owned(Source) or InvalidRange then
+    Objects.Fail(cast 13 as uint64);
+  end if;
+
+  if (Kind = Layout.KindArray) and (Objects.Tag(Source) <> cast 0 as uint64) then
+    const Packed: Mem.Address := Compact(Count, Objects.Tag(Source));
+    const Width: uint64 := Objects.Stride(Objects.Tag(Source));
+    Mem.Copy(
+      Objects.Fields(Packed),
+      Addressing.At(Objects.Fields(Source), Start * Width),
+      Count * Width
+    );
+    return Mem.AddressBits(Packed);
+  end if;
+  const ResultObject: Mem.Address := AllocateArray(Kind, Count);
+  Mem.Copy(
+    Objects.Fields(ResultObject), Addressing.At(Objects.Fields(Source), Start * Layout.WordSize),
+    Count * Layout.WordSize
+  );
+  if Kind = Layout.KindReferenceArray then
+    Objects.ShareRange(Source, Start, Count);
+  end if;
+
+  return Mem.AddressBits(ResultObject);
+end function;
+
+end unit;
+

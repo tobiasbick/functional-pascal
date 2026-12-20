@@ -1,0 +1,447 @@
+// [Documentation](../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Compiler;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Compiler.Core as Core;
+uses Std.Text.Json.Schema.Compiler.Keywords as Kw;
+uses Std.Text.Json.Schema.Compiler.Scalars as Scalars;
+uses Std.Text.Json.Schema.Compiler.State as CState;
+uses Std.Text.Json.Schema.Model as Model;
+uses Std.Text.Json.Schema.Pointer as Pointer;
+uses Std.Text.Json.Schema.Resolve as Resolve;
+uses Std.Text.Regex as Regex;
+uses Std.Text.Strings as Strings;
+
+// Inspect a parsed JSON document as a JSON Schema Draft 2020-12 document.
+public function InspectDocument(
+  Doc: Json.JsonDocument
+): result of (Model.SchemaDocument, Model.SchemaError);
+begin
+  return Core.InspectDocument(Doc);
+end function;
+
+function CompileSubschemaArray(
+  var State: CState.BuildState;
+  DocIndex: int64;
+  JsonIdx: int64;
+  BaseUri: string;
+  ResIndex: int64;
+  Location: string;
+  Keyword: string;
+  Depth: int64
+): result of (array of int64, Model.SchemaError);
+begin
+  const Doc: Json.JsonDocument := State.Documents[DocIndex];
+  case Doc.GetNode(JsonIdx).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      if Items.Length() = 0 then
+        return Error(
+          Model.SchemaError.InvalidSchema(Location, Keyword, Keyword + ' must be a non-empty array')
+        );
+      end if;
+
+      var Out: ArrayList.Buffer of int64 := ArrayList.Empty();
+      for I: int64 := 0 to Items.Length() - 1 do
+        const ChildLoc: string := Pointer.AppendToken(
+          Location,
+          Format.Int64(I, Format.Radix.Decimal)
+        );
+        const ChildNode: int64 := try CompileNode(
+          var State, DocIndex, Items[I], BaseUri, ResIndex, ChildLoc, Depth + 1
+        );
+        ArrayList.Append(var Out, ChildNode);
+      end for;
+
+      return Ok(ArrayList.Finish(Out));
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(
+        Model.SchemaError.InvalidSchema(Location, Keyword, Keyword + ' must be an array of schemas')
+      );
+  end case;
+end function;
+
+function CompileObjectMap(
+  var State: CState.BuildState;
+  DocIndex: int64;
+  JsonIdx: int64;
+  BaseUri: string;
+  ResIndex: int64;
+  Location: string;
+  Keyword: string;
+  Depth: int64
+): result of (array of Model.PropertyEntry, Model.SchemaError);
+begin
+  const Doc: Json.JsonDocument := State.Documents[DocIndex];
+  case Doc.GetNode(JsonIdx).Value of
+    when Json.JsonValue.ObjectValue(const PKeys: array of string, const PVals: array of int64):
+      var Props: ArrayList.Buffer of Model.PropertyEntry := ArrayList.Empty();
+      for P: int64 := 0 to PKeys.Length() - 1 do
+        const PropNode: int64 := try CompileNode(
+          var State,
+          DocIndex,
+          PVals[P],
+          BaseUri,
+          ResIndex,
+          Pointer.AppendToken(Location, PKeys[P]),
+          Depth + 1
+        );
+        ArrayList.Append(var Props, Model.PropertyEntry(Name := PKeys[P], SchemaNode := PropNode));
+      end for;
+
+      return Ok(ArrayList.Finish(Props));
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      return Error(
+        Model.SchemaError.InvalidSchema(Location, Keyword, Keyword + ' must be an object')
+      );
+  end case;
+end function;
+
+function CompileNode(
+  var State: CState.BuildState;
+  DocIndex: int64;
+  JsonIdx: int64;
+  ParentBaseUri: string;
+  ParentResIndex: int64;
+  Location: string;
+  Depth: int64
+): result of (int64, Model.SchemaError);
+begin
+  if Depth > State.Options.Limits.MaxDepth then
+    return Error(Model.SchemaError.LimitExceeded(Location, 'Schema nesting depth exceeded limit'));
+  end if;
+
+  case Resolve.FindCompiledNode(State.Nodes, DocIndex, JsonIdx) of
+    when Some(const Existing: int64):
+      return Ok(Existing);
+    when None:
+      null;
+  end case;
+
+  const Doc: Json.JsonDocument := State.Documents[DocIndex];
+  const NodeIdx: int64 := State.Nodes.Length();
+  case Doc.GetNode(JsonIdx).Value of
+    when Json.JsonValue.BoolValue(const Allow: boolean):
+      State.Nodes := State.Nodes + [
+        Model.CompiledNode(
+          Kind := Model.NodeKind.BoolNode,
+          BoolAllow := Allow,
+          DocIndex := DocIndex,
+          JsonNode := JsonIdx,
+          Location := Location,
+          BaseUri := ParentBaseUri,
+          ResourceIndex := ParentResIndex
+        )
+      ];
+      return Ok(NodeIdx);
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      const Scope: CState.IdScope := try CState.ResolveObjectId(
+        var State, Doc, DocIndex, JsonIdx, NodeIdx, ParentBaseUri, ParentResIndex, Location
+      );
+      const CurrentBase: string := Scope.BaseUri;
+      const CurrentRes: int64 := Scope.ResIndex;
+
+      var Compiled: Model.CompiledNode := Model.CompiledNode(
+        Kind := Model.NodeKind.ObjectNode,
+        DocIndex := DocIndex,
+        JsonNode := JsonIdx,
+        Location := Location,
+        BaseUri := CurrentBase,
+        ResourceIndex := CurrentRes
+      );
+      State.Nodes := State.Nodes + [Compiled];
+
+      for I: int64 := 0 to Keys.Length() - 1 do
+        const Key: string := Keys[I];
+        const ValIdx: int64 := Values[I];
+        const KeyLoc: string := Pointer.AppendToken(Location, Key);
+
+        if try Core.ApplyCoreKeyword(
+          Doc, Key, ValIdx, KeyLoc, NodeIdx, CurrentRes, var State.Resources, var Compiled
+        )
+        then
+          continue;
+        end if;
+
+        if try Scalars.ApplyValidationKeyword(
+          Doc, State.Options, Key, ValIdx, KeyLoc, var Compiled
+        )
+        then
+          continue;
+        end if;
+
+        if Key = '$defs' then
+          const DefsList: array of Model.PropertyEntry := try CompileObjectMap(
+            var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, '$defs', Depth
+          );
+        elsif Key = 'allOf' then
+          Compiled.AllOf := try CompileSubschemaArray(
+            var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, 'allOf', Depth
+          );
+        elsif Key = 'anyOf' then
+          Compiled.AnyOf := try CompileSubschemaArray(
+            var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, 'anyOf', Depth
+          );
+        elsif Key = 'oneOf' then
+          Compiled.OneOf := try CompileSubschemaArray(
+            var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, 'oneOf', Depth
+          );
+        elsif Key = 'not' then
+          Compiled.NotSchema := Some(
+            try CompileNode(var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, Depth + 1)
+          );
+        elsif Key = 'if' then
+          Compiled.IfSchema := Some(
+            try CompileNode(var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, Depth + 1)
+          );
+        elsif Key = 'then' then
+          Compiled.ThenSchema := Some(
+            try CompileNode(var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, Depth + 1)
+          );
+        elsif Key = 'else' then
+          Compiled.ElseSchema := Some(
+            try CompileNode(var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, Depth + 1)
+          );
+        elsif Key = 'prefixItems' then
+          Compiled.PrefixItems := try CompileSubschemaArray(
+            var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, 'prefixItems', Depth
+          );
+        elsif Key = 'items' then
+          Compiled.ItemsSchema := Some(
+            try CompileNode(var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, Depth + 1)
+          );
+        elsif Key = 'contains' then
+          Compiled.ContainsSchema := Some(
+            try CompileNode(var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, Depth + 1)
+          );
+        elsif Key = 'properties' then
+          Compiled.Properties := try CompileObjectMap(
+            var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, 'properties', Depth
+          );
+        elsif Key = 'patternProperties' then
+          const Mapped: array of Model.PropertyEntry := try CompileObjectMap(
+            var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, 'patternProperties', Depth
+          );
+          var Pats: ArrayList.Buffer of Model.PatternEntry := ArrayList.Empty();
+          for Entry: Model.PropertyEntry in Mapped do
+            const PatLoc: string := Pointer.AppendToken(KeyLoc, Entry.Name);
+            const CompiledPat: Regex.Pattern := try Kw.CompileRegex(
+              Entry.Name, PatLoc, 'patternProperties'
+            );
+            ArrayList.Append(
+              var Pats,
+              Model.PatternEntry(
+                Source := Entry.Name,
+                Compiled := CompiledPat,
+                SchemaNode := Entry.SchemaNode
+              )
+            );
+          end for;
+
+          Compiled.PatternProperties := ArrayList.Finish(Pats);
+        elsif Key = 'additionalProperties' then
+          Compiled.AdditionalProperties := Some(
+            try CompileNode(var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, Depth + 1)
+          );
+        elsif Key = 'propertyNames' then
+          Compiled.PropertyNames := Some(
+            try CompileNode(var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, Depth + 1)
+          );
+        elsif Key = 'dependentSchemas' then
+          const Mapped: array of Model.PropertyEntry := try CompileObjectMap(
+            var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, 'dependentSchemas', Depth
+          );
+          var Deps: ArrayList.Buffer of Model.DependentSchemaEntry := ArrayList.Empty();
+          for Entry: Model.PropertyEntry in Mapped do
+            ArrayList.Append(
+              var Deps,
+              Model.DependentSchemaEntry(Name := Entry.Name, SchemaNode := Entry.SchemaNode)
+            );
+          end for;
+
+          Compiled.DependentSchemas := ArrayList.Finish(Deps);
+        elsif Key = 'unevaluatedProperties' then
+          Compiled.UnevaluatedProperties := Some(
+            try CompileNode(var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, Depth + 1)
+          );
+        elsif Key = 'unevaluatedItems' then
+          Compiled.UnevaluatedItems := Some(
+            try CompileNode(var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, Depth + 1)
+          );
+        end if;
+      end for;
+
+      State.Nodes[NodeIdx] := Compiled;
+      return Ok(NodeIdx);
+    when Json.JsonValue.NullValue, Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      return Error(
+        Model.SchemaError.InvalidSchema(Location, '', 'Subschema must be a boolean or object')
+      );
+  end case;
+end function;
+
+function EnsureRefCompiled(
+  var State: CState.BuildState;
+  FromNodeIndex: int64;
+  RefText: string
+): result of (boolean, Model.SchemaError);
+begin
+  const FromNode: Model.CompiledNode := State.Nodes[FromNodeIndex];
+  var ResolvedUri: string := '';
+  case Pointer.ResolveUri(FromNode.BaseUri, RefText) of
+    when Some(const Full: string):
+      ResolvedUri := Full;
+    when None:
+      return Error(
+        Model.SchemaError.UnresolvedRef(
+          FromNode.Location, RefText, 'Could not resolve reference against base URI'
+        )
+      );
+  end case;
+  const Parts: Pointer.SplitUri := Pointer.Split(ResolvedUri);
+  var ResIndex: int64 := 0;
+  case Resolve.FindResource(State.Resources, Parts.Base) of
+    when Some(const Idx: int64):
+      ResIndex := Idx;
+    when None:
+      return Error(
+        Model.SchemaError.UnresolvedRef(
+          FromNode.Location, RefText, 'Referenced schema resource is not registered locally'
+        )
+      );
+  end case;
+  const Res: Model.ResourceEntry := State.Resources[ResIndex];
+  case Parts.Fragment of
+    when None:
+      return Ok(true);
+    when Some(const RawFrag: string):
+      if RawFrag = '' then
+        return Ok(true);
+      end if;
+
+      var Decoded: string := '';
+      case Pointer.DecodeFragment(RawFrag) of
+        when Some(const Text: string):
+          Decoded := Text;
+        when None:
+          return Error(
+            Model.SchemaError.UnresolvedRef(
+              FromNode.Location, RefText, 'Reference fragment contains invalid percent encoding'
+            )
+          );
+      end case;
+
+      if Strings.StartsWith(Decoded, '/') then
+        const Doc: Json.JsonDocument := State.Documents[Res.DocIndex];
+        case Resolve.ResolvePointer(Doc, Res.RootJsonNode, Decoded) of
+          when Some(const TargetJson: int64):
+            const TargetIdx: int64 := try CompileNode(
+              var State, Res.DocIndex, TargetJson, Res.BaseUri, ResIndex, '#' + Decoded, 0
+            );
+            return Ok(true);
+          when None:
+            return Error(
+              Model.SchemaError.UnresolvedRef(
+                FromNode.Location, RefText, 'JSON Pointer target does not exist in resource'
+              )
+            );
+        end case;
+      else
+        case Resolve.FindAnchor(Res, Decoded) of
+          when Some(_):
+            return Ok(true);
+          when None:
+            return Error(
+              Model.SchemaError.UnresolvedRef(
+                FromNode.Location, RefText, 'Anchor was not found in target resource'
+              )
+            );
+        end case;
+      end if;
+  end case;
+end function;
+
+// Compile a SchemaDocument and any caller-supplied ExternalDocuments into a reusable validator.
+public function Compile(
+  SchemaDoc: Model.SchemaDocument;
+  Options: Model.CompileOptions
+): result of (Model.CompiledSchema, Model.SchemaError);
+begin
+  if (Options.Limits.MaxDepth <= 0) or (Options.Limits.MaxRefHops <= 0)
+    or (Options.Limits.MaxDiagnostics <= 0) or (Options.Limits.MaxExponentSpan <= 0)
+  then
+    return Error(Model.SchemaError.InvalidSchema('#', '', 'All schema limits must be positive'));
+  end if;
+
+  var State: CState.BuildState := CState.BuildState(
+    Options := Options,
+    Documents := [SchemaDoc.Document]
+  );
+  for Ext: Model.ExternalDocument in Options.ExternalDocuments do
+    const ExtInspected: Model.SchemaDocument := try Core.InspectDocument(Ext.Document);
+    State.Documents := State.Documents + [Ext.Document];
+  end for;
+
+  const RootUri: string := CState.DefaultRootUri(Options);
+  const RootRes: int64 := CState.AddOrUpdateResource(
+    var State, RootUri, 0, SchemaDoc.Document.Root, 0
+  );
+  const RootNode: int64 := try CompileNode(
+    var State, 0, SchemaDoc.Document.Root, RootUri, RootRes, '#', 0
+  );
+  var RootEntry: Model.ResourceEntry := State.Resources[RootRes];
+  RootEntry.RootSchemaNode := RootNode;
+  State.Resources[RootRes] := RootEntry;
+
+  for I: int64 := 0 to Options.ExternalDocuments.Length() - 1 do
+    const Ext: Model.ExternalDocument := Options.ExternalDocuments[I];
+    const DocIdx: int64 := I + 1;
+    const ExtUri: string := Pointer.Split(Ext.BaseUri).Base;
+    const NextNodeIdx: int64 := State.Nodes.Length();
+    const ExtRes: int64 := CState.AddOrUpdateResource(
+      var State, ExtUri, DocIdx, Ext.Document.Root, NextNodeIdx
+    );
+    const ExtNode: int64 := try CompileNode(
+      var State, DocIdx, Ext.Document.Root, ExtUri, ExtRes, '#', 0
+    );
+    var ExtEntry: Model.ResourceEntry := State.Resources[ExtRes];
+    ExtEntry.RootSchemaNode := ExtNode;
+    State.Resources[ExtRes] := ExtEntry;
+  end for;
+
+  var Index: int64 := 0;
+  while Index < State.Nodes.Length() do
+    const Node: Model.CompiledNode := State.Nodes[Index];
+    case Node.RefUri of
+      when Some(const RefText: string):
+        const RefOk: boolean := try EnsureRefCompiled(var State, Index, RefText);
+      when None:
+        null;
+    end case;
+
+    case Node.DynamicRefUri of
+      when Some(const DynText: string):
+        const DynOk: boolean := try EnsureRefCompiled(var State, Index, DynText);
+      when None:
+        null;
+    end case;
+
+    Index := Index + 1;
+  end while;
+
+  return Ok(
+    Model.CompiledSchema(
+      Dialect := SchemaDoc.Dialect,
+      RootNode := RootNode,
+      Options := Options,
+      Documents := State.Documents,
+      Nodes := State.Nodes,
+      Resources := State.Resources
+    )
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,184 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/testing.md#os-window-tests)
+
+program WindowSubscriptions;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Driver;
+uses Std.Test.Gui.Window as Window;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+
+type Step = Window.Step;
+
+type Action = Window.Action;
+
+type Change = enum
+  Click;
+  Size(Value: Events.Viewport);
+  Focus(Active: boolean);
+  Cancel;
+end enum;
+
+type Transition = Mvu.Transition of (string, Change, boolean);
+
+function FailWindow(): boolean;
+begin
+  return Process.Environment('FPAS_TEST_FAIL_WINDOW') is Ok('yes');
+end function;
+
+procedure CheckFailure();
+begin
+  const Path: string := Process.ExecutablePath();
+  const Failed: Child.RunOutput := Child.RunWithOptions(
+    Path, [], Child.StartOptions(Environment := ['FPAS_TEST_FAIL_WINDOW': 'yes']),
+    Child.RunLimits(TimeoutMs := 90000)
+  ).Unwrap();
+  Assert.IsFalse(Failed.Status is Child.ExitStatus.Exited(0));
+  const Diagnostic: string := Utf8.Decode(Failed.Stderr).Unwrap();
+  Assert.ContainsText('Intentional window failure', Diagnostic);
+  Assert.ContainsText('Window process exited with code ', Diagnostic);
+  Console.WriteLn('PASS window failure diagnostics');
+end procedure;
+
+function Update(Model: string; Message: Change): Transition;
+begin
+  case Message of
+    when Change.Click:
+      if Model = 'ready' then
+        return Transition(Model := 'clicked');
+      end if;
+    when Change.Size(const Value: Events.Viewport):
+      if (Model = 'start') and (Value.Width = 480.0) then
+        return Transition(Model := 'ready');
+      elsif (Model = 'clicked') and (Value.Width = 512.0) then
+        return Transition(Model := 'resized');
+      end if;
+    when Change.Focus(const Active: boolean):
+      if (Model = 'resized') and not Active then
+        return Transition(Model := 'lost');
+      elsif (Model = 'lost') and Active then
+        return Transition(Model := 'restored');
+      elsif Active and (Model in ['start', 'ready']) then
+        return Transition(Model := Model);
+      end if;
+    when Change.Cancel:
+      if Model = 'restored' then
+        return Transition(Model := 'cancelled');
+      end if;
+  end case;
+
+  panic('Unexpected event after ' + Model);
+end function;
+
+function Describe(Model: string): Views.View of Change;
+begin
+  return Views.View.Scope('form', Views.View.Button('go', 'Go', Change.Click, Model = 'ready'));
+end function;
+
+procedure Notify(Model: string; Request: Mvu.HostRequest of boolean);
+begin
+end procedure;
+
+// Exercise the same scoped button without sending any OS input.
+function Click(var Host: Driver.Driver): Driver.Snapshot of Change;
+begin
+  const Tree: Views.View of Change := Describe('ready');
+  const First: Driver.Snapshot of Change := Driver.Step(var Host, Tree, [], 0.016);
+  const Area: Driver.Bounds := Driver.Find(First, 'form/go').Unwrap().Area;
+  discard Driver.Step(var Host, Tree, [Driver.Input.MoveTo(Area.X + 4.0, Area.Y + 4.0)], 0.016);
+  discard Driver.Step(var Host, Tree, [Driver.Input.Button(0, true)], 0.016);
+  return Driver.Step(var Host, Tree, [Driver.Input.Button(0, false)], 0.016);
+end function;
+
+procedure Exercise(Run: Window.Launch; First: Mailboxes.Mailbox of int64);
+  function Subscribe(Model: string): Events.Subscriptions of Change;
+    procedure Observe(Frame: Events.Completed);
+    begin
+      if Frame.Number = 1 then
+        discard Mailboxes.Offer(First, Frame.Number);
+      end if;
+
+      Window.Report(Run, Frame, Model);
+    end procedure;
+
+  begin
+    return Events.Subscriptions(
+      // The first viewport event enables observation for the first rendered model.
+      OnLayout := if Model = 'start' then
+        None
+      else
+        Some(Observe)
+      end if,
+      FocusChanged := Some(
+        function(Active: boolean): Change begin
+          return Change.Focus(Active);
+        end function
+      ),
+      ViewportChanged := Some(
+        function(Size: Events.Viewport): Change begin
+          return Change.Size(Size);
+        end function
+      ),
+      CloseRequested := if Model = 'cancelled' then
+        None
+      else
+        Some(Change.Cancel)
+      end if
+    );
+  end function;
+
+begin
+  if FailWindow() then
+    panic('Intentional window failure');
+  end if;
+
+  const Snapshot: Driver.Snapshot of Change := Driver.RunWindow(
+    Gui.Options(Title := 'Controlled input', Width := 480, Height := 320), Click
+  );
+  Assert.Equal(4, Snapshot.Number);
+  Assert.IsTrue(Snapshot.Scale > 0.0);
+  Assert.Equal([Change.Click], Snapshot.Messages);
+
+  discard Gui.RunWithSubscriptions(
+    'start', Update, Describe, Notify,
+    Gui.Options(Title := Run.Title, Width := Run.Test.Width, Height := Run.Test.Height), Subscribe
+  ).Unwrap();
+end procedure;
+
+procedure Open(Run: Window.Launch);
+begin
+  const First: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  Exercise(Run, First);
+  Assert.Equal(Mailboxes.Delivery.Received(1), Mailboxes.Receive(First, 0));
+end procedure;
+
+begin
+  if (Process.Arguments().Length() = 0) and not FailWindow() then
+    CheckFailure();
+  end if;
+
+  Window.Check(
+    [
+      Window.Scenario(
+        Name := 'subscriptions', Width := 480, Height := 320, Steps := [
+          Step(Expect := 'ready', Target := 'form/go', Send := Action.Click),
+          Step(Expect := 'clicked', Send := Action.Resize(512, 320)),
+          Step(Expect := 'resized', Send := Action.Blur),
+          Step(Expect := 'lost', Send := Action.Restore),
+          Step(Expect := 'restored', Send := Action.Close),
+          Step(Expect := 'cancelled', Send := Action.Close)
+        ]
+      )
+    ], Open
+  );
+end;
+
+end program;
+

@@ -1,0 +1,66 @@
+// [Documentation](../../../docs/pascal/program-structure/native-heap.md#audit)
+
+program SerialValues;
+
+uses Std.Process as Process;
+
+type Pair = record
+  // First retained word.
+  public Left: string;
+  // Second retained word. It can alias Left.
+  public Right: string;
+  // Scalar field between updates.
+  public Count: int64;
+end record;
+
+function Advance(Current: Pair; Suffix: string): Pair;
+begin
+  var Next: Pair := Current;
+  if Current.Count mod 2 = 0 then
+    Next.Left := Current.Right + Suffix;
+  else
+    Next.Right := Current.Left + Suffix;
+  end if;
+
+  Next.Count := Current.Count + 1;
+  return Next;
+end function;
+
+function History(Seed: string; Steps: int64): array of Pair;
+begin
+  const Initial: Pair := Pair(Left := Seed, Right := Seed, Count := 0);
+  var Both: array of Pair := [Initial, Initial];
+  for I: int64 := 1 to Steps do
+    const Earlier: array of Pair := Both;
+    Both[0] := Advance(Both[0], 'x');
+    Both[1] := Earlier[0];
+  end for;
+
+  return Both;
+end function;
+
+function Pick(Values: array of Pair; Index: int64): string;
+begin
+  return Values[Index].Right;
+end function;
+
+begin
+  const Before: array of Pair := History('λ', 0);
+  const After: array of Pair := History(Pick(Before, 0), 4);
+  const Last: string := Pick(After, 0);
+  const Previous: string := Pick(After, 1);
+  discard Pick(After, 1);
+
+  if (Before[0].Left = 'λ') and (Before[1].Count = 0) and (After.Length() = 2)
+    and (After[0].Count = 4) and (After[1].Count = 3)
+    and (After[0].Left = 'λxxx') and (Previous = 'λxx') and (Last = 'λxxxx')
+    and (Last.Length() = 5)
+  then
+    Process.SetExitCode(23);
+  else
+    Process.SetExitCode(1);
+  end if;
+end;
+
+end program;
+

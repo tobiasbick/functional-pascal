@@ -1,0 +1,87 @@
+// [Documentation](../README.md)
+// Colored console Mandelbrot explorer. The wheel zooms at the pointer and a click recenters.
+
+program Mandelbrot;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Process as Process;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui as Tui;
+
+uses Explorer.Model as Model;
+uses Explorer.Update as Actions;
+uses Explorer.View as Picture;
+
+type Session = Mvu.Session of (Model.State, Console.Event, Console.Event, boolean);
+
+procedure Notify(Current: Model.State; Request: Mvu.HostRequest of boolean);
+begin
+  discard Current;
+  discard Request;
+end procedure;
+
+// Commit input in order and paint once per batch. A resize always invalidates the screen.
+function Pump(Terminal: Console.Terminal; var State: Session): result of (boolean, Console.IoError);
+begin
+  const Palette: array of Tui.Rgb := Picture.PreparePalette();
+  const Initial: Model.State := Mvu.Model(State);
+  Console.Write(Picture.Render(Initial.Scene, Initial.Area, Palette, true));
+
+  while true do
+    const Previous: Model.State := Mvu.Model(State);
+    var Clear: boolean := false;
+    var Timeout: uint64 := 1000;
+    for Pending: int64 := 0 to 200 do
+      const Next: option of Console.Event := try Console.ReadEvent(Terminal, Timeout);
+      case Next of
+        when None:
+          break;
+        when Some(const Value: Console.Event):
+          Clear := Clear or (Value is Console.Event.Resized(_));
+          Mvu.Dispatch(var State, Value);
+          if Mvu.Model(State).Closing then
+            return Ok(true);
+          end if;
+      end case;
+
+      Timeout := 0;
+    end for;
+
+    const Current: Model.State := Mvu.Model(State);
+    if Clear or (Current <> Previous) then
+      Console.Write(Picture.Render(Current.Scene, Current.Area, Palette, Clear));
+    end if;
+  end while;
+end function;
+
+// Run the explorer until quit or end of input. Close the session after any terminal failure.
+function Explore(): result of (boolean, Console.IoError);
+requires true;
+ensures (Outcome: result of (boolean, Console.IoError)): (Outcome is Error(_)) or (Outcome is
+  Ok(true));
+begin
+  using const Terminal: Console.Terminal := try Console.OpenTerminal();
+  const Area: Console.Dimensions := try Console.Size(Terminal);
+  const Initial: Model.State := Model.State(Scene := Model.HomeView(Area), Area := Area);
+  var State: Session := Mvu.Start(Initial, Actions.Update, Notify, 1);
+  const Output: result of (boolean, Console.IoError) := Pump(Terminal, var State);
+  Mvu.Close(var State);
+  return Output;
+end function;
+
+begin
+  case Explore() of
+    when Ok(_):
+      null;
+    when Error(Console.IoError.TerminalInputRequired), Error(Console.IoError.TerminalOutputRequired), Error(Console.IoError.TerminalInputAndOutputRequired):
+      Console.WriteErrorLn('Kein interaktives Terminal. Starte das Programm in einer Konsole.');
+      Process.SetExitCode(1);
+    when Error(const Failure: Console.IoError):
+      Console.WriteErrorLn('Terminalfehler (' + Fs.ErrorName(Failure) + ').');
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

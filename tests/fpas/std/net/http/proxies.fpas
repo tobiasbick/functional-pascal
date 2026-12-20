@@ -1,0 +1,231 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#tests)
+
+unit Tests.Fpas.Std.Net.Http.Proxies;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Net.Http as Http;
+uses Std.Net.Sockets as Net;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+type ProxyFault = error
+  Failed;
+end error;
+
+function Url(Port: uint16; Path: string): string;
+begin
+  return 'http://127.0.0.1:' + Format.UInt64(cast Port as uint64, Format.Radix.Decimal) + Path;
+end function;
+
+function WaitPort(Box: Mailboxes.Mailbox of uint16): uint16;
+begin
+  case Mailboxes.Receive(Box, 5000) of
+    when Mailboxes.Delivery.Received(const Port: uint16):
+      return Port;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      panic('server did not publish port');
+  end case;
+end function;
+
+function ReadHeadText(Stream: Net.TcpStream): string;
+begin
+  var Seen: array of uint8 := [];
+  while Seen.Length() < 8192 do
+    case Net.Read(Stream, 1, 5000) of
+      when Ok(const Part: array of uint8):
+        if Part.Length() = 0 then
+          break;
+        end if;
+
+        Seen := Seen + Part;
+        const N: int64 := Seen.Length();
+        if (N >= 4) and (Seen[N - 4] = 13) and (Seen[N - 3] = 10)
+          and (Seen[N - 2] = 13) and (Seen[N - 1] = 10)
+        then
+          break;
+        end if;
+      when Error(_):
+        break;
+    end case;
+  end while;
+
+  return Utf8.Decode(Seen).Unwrap();
+end function;
+
+procedure WriteText(Stream: Net.TcpStream; Text: string);
+begin
+  discard Net.Write(Stream, Text.ToUtf8Bytes(), 5000);
+end procedure;
+
+@Test.Fact
+procedure RoutesHttpThroughProxyWithSeparateCredentialsAndRecomputesBypassOnRedirect();
+begin
+  const ProxyPortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  const DirectPortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  const DirectReady: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  const Outcome: result of (boolean, ProxyFault) := Tasks.Run(
+    function(Within: Tasks.Scope): result of (boolean, ProxyFault) begin
+      const DirectTask: Tasks.Handle of (boolean, ProxyFault) := Tasks.Start(
+        Within, function(): result of (boolean, ProxyFault) begin
+          using const DirectListener: Net.TcpListener := Net.ListenTcp(
+            Net.Endpoint(Address := '127.0.0.1', Port := 0)
+          ).Unwrap();
+          const DPort: uint16 := Net.LocalPort(DirectListener).Unwrap();
+          discard Mailboxes.Send(DirectPortBox, DPort);
+          discard Mailboxes.Send(DirectReady, DPort);
+          using const Conn: Net.TcpStream := Net.Accept(DirectListener, 5000).Unwrap();
+          const Head: string := ReadHeadText(Conn);
+          Assert.IsTrue(Strings.StartsWith(Head, 'GET /direct HTTP/1.1'#13#10));
+          Assert.IsTrue(Strings.IndexOf(Head, 'Proxy-Authorization') is None);
+          Assert.IsTrue(Strings.IndexOf(Head, 'X-App') is None);
+          WriteText(Conn, 'HTTP/1.1 200 OK'#13#10'Content-Length: 6'#13#10#13#10'direct');
+          return Ok(true);
+        end function
+      );
+      const ProxyTask: Tasks.Handle of (boolean, ProxyFault) := Tasks.Start(
+        Within, function(): result of (boolean, ProxyFault) begin
+          const DPort: uint16 := WaitPort(DirectReady);
+          using const ProxyListener: Net.TcpListener := Net.ListenTcp(
+            Net.Endpoint(Address := '127.0.0.1', Port := 0)
+          ).Unwrap();
+          discard Mailboxes.Send(ProxyPortBox, Net.LocalPort(ProxyListener).Unwrap());
+          using const Conn: Net.TcpStream := Net.Accept(ProxyListener, 5000).Unwrap();
+          const Head: string := ReadHeadText(Conn);
+          Assert.IsTrue(Strings.StartsWith(Head, 'GET http://origin.example/start HTTP/1.1'#13#10));
+          Assert.IsTrue(
+            Strings.IndexOf(Head, 'Proxy-Authorization: Basic c3ludGhldGlj'#13#10) <> None
+          );
+          Assert.IsTrue(Strings.IndexOf(Head, 'X-App: secret'#13#10) <> None);
+          WriteText(
+            Conn,
+            'HTTP/1.1 302 Found'#13#10'Location: ' + Url(DPort, '/direct') +
+            #13#10'Content-Length: 0'#13#10#13#10
+          );
+          return Ok(true);
+        end function
+      );
+      discard WaitPort(DirectPortBox);
+      const ProxyPort: uint16 := WaitPort(ProxyPortBox);
+      const ProxySettings: Http.ProxyConfig := Http.ProxyConfig(
+        Url := Url(ProxyPort, ''),
+        Authorization := Some('Basic c3ludGhldGlj'),
+        Bypass := ['127.0.0.1']
+      );
+      const Answer: Http.Response := Http.Send(
+        Http.Request(
+          Url := 'http://origin.example/start',
+          Headers := [Http.Header(Name := 'X-App', Value := 'secret')]
+        ),
+        [],
+        Http.Options(Proxy := Some(ProxySettings))
+      ).Unwrap();
+      Assert.Equal('direct'.ToUtf8Bytes(), Answer.Body);
+      Assert.IsTrue(Tasks.Join(ProxyTask).Unwrap().Unwrap());
+      Assert.IsTrue(Tasks.Join(DirectTask).Unwrap().Unwrap());
+      return Ok(true);
+    end function,
+    8
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectsOriginProxyAuthorizationHeaderAndReportsConnectAuthAndRefusal();
+begin
+  Assert.IsTrue(
+    Http.Send(
+      Http.Request(
+        Url := 'http://127.0.0.1:80/',
+        Headers := [Http.Header(Name := 'Proxy-Authorization', Value := 'Basic abc')]
+      ),
+      [],
+      Http.Options()
+    ) is Error(Http.HttpError.InvalidHeader)
+  );
+
+  const ProxyPortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  const Outcome: result of (boolean, ProxyFault) := Tasks.Run(
+    function(Within: Tasks.Scope): result of (boolean, ProxyFault) begin
+      const ProxyTask: Tasks.Handle of (boolean, ProxyFault) := Tasks.Start(
+        Within, function(): result of (boolean, ProxyFault) begin
+          using const ProxyListener: Net.TcpListener := Net.ListenTcp(
+            Net.Endpoint(Address := '127.0.0.1', Port := 0)
+          ).Unwrap();
+          discard Mailboxes.Send(ProxyPortBox, Net.LocalPort(ProxyListener).Unwrap());
+          begin
+            using const Conn: Net.TcpStream := Net.Accept(ProxyListener, 5000).Unwrap();
+            const Head: string := ReadHeadText(Conn);
+            Assert.IsTrue(Strings.StartsWith(Head, 'CONNECT secure.example:443 HTTP/1.1'#13#10));
+            WriteText(
+              Conn,
+              'HTTP/1.1 407 Proxy Auth Required'#13#10'Content-Length: 0'#13#10#13#10
+            );
+          end;
+
+          begin
+            using const Conn: Net.TcpStream := Net.Accept(ProxyListener, 5000).Unwrap();
+            discard ReadHeadText(Conn);
+            WriteText(Conn, 'HTTP/1.1 403 Forbidden'#13#10'Content-Length: 0'#13#10#13#10);
+          end;
+
+          using const Tunnel: Net.TcpStream := Net.Accept(ProxyListener, 5000).Unwrap();
+          discard ReadHeadText(Tunnel);
+          WriteText(Tunnel, 'HTTP/1.1 403 Forbidden'#13#10'Content-Length: 0'#13#10#13#10);
+          return Ok(true);
+        end function
+      );
+      const ProxyPort: uint16 := WaitPort(ProxyPortBox);
+      const ProxySettings: Http.ProxyConfig := Http.ProxyConfig(Url := Url(ProxyPort, ''));
+      Assert.IsTrue(
+        Http.Send(
+          Http.Request(Url := 'https://secure.example/data'),
+          [],
+          Http.Options(Proxy := Some(ProxySettings))
+        ) is Error(Http.HttpError.ProxyAuth)
+      );
+      Assert.IsTrue(
+        Http.Send(
+          Http.Request(Url := 'https://secure.example/data'),
+          [],
+          Http.Options(Proxy := Some(ProxySettings))
+        ) is Error(Http.HttpError.ProxyConnect)
+      );
+      const Client: Http.Session := Http.OpenSession(Within, Http.SessionOptions()).Unwrap();
+      const Response: result of (Http.ResponseHead, Http.HttpError) := Http.SessionExchange(
+        Client,
+        Http.Request(Url := 'https://secure.example/data', Method := 'POST'),
+        Http.BodyMode.Chunked,
+        true,
+        function(
+          Context: boolean;
+          Offset: uint64;
+          Limit: uint64
+        ): result of (array of uint8, Http.HttpError) begin
+          return Error(Http.HttpError.UploadLength);
+        end function,
+        true,
+        function(
+          Context: boolean;
+          Info: Http.ResponseHead;
+          Data: array of uint8
+        ): result of (boolean, Http.HttpError) begin
+          return Ok(true);
+        end function,
+        Http.Options(Proxy := Some(ProxySettings))
+      );
+      Assert.IsTrue(Response is Error(Http.HttpError.ProxyConnect));
+      Http.DrainSession(Client);
+      Assert.IsTrue(Tasks.Join(ProxyTask).Unwrap().Unwrap());
+      return Ok(true);
+    end function,
+    8
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+end procedure;
+
+end unit;
+

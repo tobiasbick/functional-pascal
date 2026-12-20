@@ -1,0 +1,76 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Declarations.Captures;
+
+uses Compiler.Image.Routines as Ir;
+uses Compiler.Image.Types as Layout;
+uses Compiler.Lowering.Symbols.Routines as Routines;
+uses Compiler.Lowering.Symbols.Scope as Symbols;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+function Register(Binding: Model.Symbol; Position: int64): Routines.CaptureInfo;
+begin
+  const Name: string := Binding.Name;
+  const Resolved: option of Symbols.Symbol := case Bindings.CheckedBinding(Binding.Id, Position) of
+    when Some(const Active: Symbols.Symbol): Some(Active);
+    when None: Bindings.LookupEnclosingLocal(Name, Position);
+  end case;
+  case Resolved of
+    when Some(Symbols.Symbol.Binding(const Slot: int64, const Described: int64, _, const Mutable: boolean)):
+      if Mutable then
+        Origin.FailAt(Position, 'Closures can only capture immutable value bindings');
+      end if;
+
+      if Layout.TypeOwns(Described) then
+        Origin.FailAt(Position, 'Closures cannot capture resource bindings');
+      end if;
+
+      return Routines.CaptureInfo(
+        Name := Name, OuterSlot := Slot, ValueType := Described,
+        CallableOrigin := Ir.CallableOrigin(Slot)
+      );
+    when Some(Symbols.Symbol.Borrow(_, _)):
+      Origin.FailAt(Position, 'Closures cannot capture var parameters');
+    when Some(Symbols.Symbol.Owner(const Slot: int64, const Described: int64)), Some(Symbols.Symbol.ResourceBorrow(const Slot: int64, const Described: int64)):
+      return Routines.CaptureInfo(
+        Name := Name, OuterSlot := Slot, ValueType := Described, CallableOrigin := -1
+      );
+    when Some(Symbols.Symbol.Hidden), Some(Symbols.Symbol.Routine(_)), None:
+      Origin.FailAt(Position, 'Cannot resolve captured binding ' + Name);
+  end case;
+end function;
+
+// Map the checked environment of callable syntax node NodeId at Position to the enclosing
+// frame's registers.
+public function Environment(NodeId: int64; Position: int64): array of Routines.CaptureInfo;
+begin
+  const Id: int64 := Context.Declaration(NodeId);
+  if Id < 0 then
+    Origin.FailAt(Position, 'Expected a checked callable declaration');
+  end if;
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const Callable: Model.Symbol := Model.SymbolAt(World, Id);
+  const Count: int64 := Callable.Captures.Length();
+  if Count = 0 then
+    return [];
+  end if;
+  const First: Model.CapturedBinding := Callable.Captures[0];
+  const Initial: Routines.CaptureInfo := Register(
+    Model.SymbolAt(World, First.Binding),
+    First.Site.StartByte
+  );
+  var Captures: array of Routines.CaptureInfo := array.CreateFilled(Count, Initial);
+  for At: int64 := 1 to Count - 1 do
+    const Requirement: Model.CapturedBinding := Callable.Captures[At];
+    const Binding: Model.Symbol := Model.SymbolAt(World, Requirement.Binding);
+    Captures[At] := Register(Binding, Requirement.Site.StartByte);
+  end for;
+
+  return Captures;
+end function;
+
+end unit;
+

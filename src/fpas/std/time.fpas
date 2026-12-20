@@ -1,0 +1,203 @@
+// [Documentation](../../../docs/pascal/std/time.md)
+
+unit Std.Time;
+
+uses Std.Io.Fs as Fs;
+uses Std.Math.Integer as Integer;
+uses Std.Process.Native as Native;
+uses Std.Time.Arithmetic as Math;
+
+// Shared I/O error family used by host clock operations.
+public type IoError = Fs.IoError;
+
+// Reasons for rejecting a timestamp or duration.
+public type TimeError = error
+  // A fractional second must be between zero and 999999999 nanoseconds.
+  InvalidNanosecond = 'Expected a fractional second in 0..999999999 nanoseconds';
+  // The result cannot be represented with signed 64-bit seconds.
+  OutOfRange = 'Time value exceeds the signed 64-bit seconds range';
+end error;
+
+// Absolute time on the Unix time scale with nanosecond precision.
+public type Instant = record
+  // Whole Unix second at or before the instant.
+  public Seconds: int64;
+  // Nanoseconds elapsed since that second, from 0 to 999999999.
+  public Fraction: int64;
+end record;
+
+// Elapsed time in either direction with nanosecond precision.
+public type Duration = record
+  // Signed elapsed nanoseconds.
+  public Total: int128;
+end record;
+
+// An exact Unix timestamp. Seconds is the whole second at or before the instant.
+public type UnixParts = record
+  // Signed seconds since 1970-01-01 at 00:00:00 UTC.
+  public Seconds: int64;
+  // Fraction of the second, from 0 to 999999999.
+  public Nanosecond: int64;
+end record;
+
+const Scale: int128 := cast Math.NanosecondsPerSecond as int128;
+const Minimum: int128 := (cast Math.MinSecond as int128) * Scale;
+const Limit: int128 := ((cast Math.MaxSecond as int128) + 1) * Scale;
+
+// Create an instant from signed Seconds and a nonnegative Nanosecond fraction.
+public function FromUnix(Seconds: int64; Nanosecond: int64): result of (Instant, TimeError);
+begin
+  if (Nanosecond < 0) or (Nanosecond >= Math.NanosecondsPerSecond) then
+    return Error(TimeError.InvalidNanosecond);
+  end if;
+
+  return Ok(Instant(Seconds := Seconds, Fraction := Nanosecond));
+end function;
+
+// Decompose Value into Unix seconds and a nonnegative fraction.
+public function ToUnix(Value: Instant): UnixParts;
+begin
+  return UnixParts(Seconds := Value.Seconds, Nanosecond := Value.Fraction);
+end function;
+
+function EpochNanos(Value: Instant): int128;
+begin
+  return (cast Value.Seconds as int128) * Scale + cast Value.Fraction as int128;
+end function;
+
+// Construct the exact elapsed Total in nanoseconds within the signed seconds range.
+public function FromNanoseconds(Total: int128): result of (Duration, TimeError);
+begin
+  if (Total < Minimum) or (Total >= Limit) then
+    return Error(TimeError.OutOfRange);
+  end if;
+
+  return Ok(Duration(Total := Total));
+end function;
+
+// Create an elapsed duration from signed whole Seconds.
+public function FromSeconds(Seconds: int64): Duration;
+begin
+  return Duration(Total := (cast Seconds as int128) * Scale);
+end function;
+
+// Create an elapsed duration from signed whole Milliseconds.
+public function FromMilliseconds(Milliseconds: int64): Duration;
+begin
+  return Duration(Total := (cast Milliseconds as int128) * 1000000);
+end function;
+
+// Return the exact signed nanosecond count of Value.
+public function TotalNanoseconds(Value: Duration): int128;
+begin
+  return Value.Total;
+end function;
+
+function CheckedDuration(Total: option of int128): result of (Duration, TimeError);
+begin
+  case Total of
+    when Some(const Value: int128):
+      return FromNanoseconds(Value);
+    when None:
+      return Error(TimeError.OutOfRange);
+  end case;
+end function;
+
+// Return the signed sum of Left and Right, or OutOfRange.
+public function AddDuration(Left: Duration; Right: Duration): result of (Duration, TimeError);
+begin
+  return CheckedDuration(Integer.CheckedAdd(Left.Total, Right.Total));
+end function;
+
+// Return the signed difference Left minus Right, or OutOfRange.
+public function SubtractDuration(Left: Duration; Right: Duration): result of (Duration, TimeError);
+begin
+  return CheckedDuration(Integer.CheckedSubtract(Left.Total, Right.Total));
+end function;
+
+// Shift Value by the signed elapsed amount Delta, or return OutOfRange.
+public function Add(Value: Instant; Delta: Duration): result of (Instant, TimeError);
+begin
+  const Start: int128 := EpochNanos(Value);
+  if (Delta.Total < Minimum - Start) or (Delta.Total >= Limit - Start) then
+    return Error(TimeError.OutOfRange);
+  end if;
+
+  const Total: int128 := Start + Delta.Total;
+  const Fraction: int128 := Total mod Scale;
+  if Fraction < 0 then
+    return Ok(
+      Instant(
+        Seconds := cast ((Total div Scale) - 1) as int64,
+        Fraction := cast (Fraction + Scale) as int64
+      )
+    );
+  end if;
+
+  return Ok(
+    Instant(Seconds := cast (Total div Scale) as int64, Fraction := cast Fraction as int64)
+  );
+end function;
+
+// Return the signed duration from Start to Finish, or OutOfRange.
+public function Between(Start: Instant; Finish: Instant): result of (Duration, TimeError);
+begin
+  return FromNanoseconds(EpochNanos(Finish) - EpochNanos(Start));
+end function;
+
+// Compare absolute timestamps. Return -1, 0, or 1 in chronological order.
+public function Compare(Left: Instant; Right: Instant): int64;
+ensures (Order: int64): (Order >= -1) and (Order <= 1);
+begin
+  if Left.Seconds <> Right.Seconds then
+    return if Left.Seconds < Right.Seconds then
+      -1
+    else
+      1
+    end if;
+  end if;
+
+  if Left.Fraction < Right.Fraction then
+    return -1;
+  elsif Left.Fraction > Right.Fraction then
+    return 1;
+  end if;
+
+  return 0;
+end function;
+
+// Read the current UTC instant at the precision provided by the system clock.
+public function Now(): result of (Instant, IoError);
+begin
+  const Nanos: uint64 := try Native.WallClock();
+  const UnitScale: uint64 := cast Math.NanosecondsPerSecond as uint64;
+  return Ok(
+    Instant(
+      Seconds := cast (Nanos div UnitScale) as int64,
+      Fraction := cast (Nanos mod UnitScale) as int64
+    )
+  );
+end function;
+
+// Return the current wall-clock time as whole seconds since 1970-01-01 00:00:00 UTC.
+public function UnixSeconds(): result of (uint64, IoError);
+begin
+  const Stamp: Instant := try Now();
+  return Ok(cast Stamp.Seconds as uint64);
+end function;
+
+// Return the process monotonic clock in whole milliseconds for measuring elapsed intervals.
+public function MonotonicMilliseconds(): result of (uint64, IoError);
+begin
+  return Native.Clock();
+end function;
+
+// Read the monotonic clock in nanoseconds from an unspecified origin.
+// Return the timestamp on success or an I/O error if the clock fails.
+public function MonotonicNanoseconds(): result of (uint64, IoError);
+begin
+  return Native.ClockNanoseconds();
+end function;
+
+end unit;
+

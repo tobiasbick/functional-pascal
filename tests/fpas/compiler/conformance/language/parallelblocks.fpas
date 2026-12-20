@@ -1,0 +1,237 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.ParallelBlocks;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('0')
+@Test.InlineData('101')
+@Test.InlineData('1.5')
+@Test.InlineData('$10')
+procedure RejectsInvalidCpuPercent(Value: string);
+begin
+  Harness.RejectStatements(
+    'parallel cpu ' + Value + '% const A: int64 := 1; end parallel;',
+    ['CPU percentage must be a decimal integer from 1 to 100']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresCpuPercentSign();
+begin
+  Harness.RejectStatements('parallel cpu 50 const A: int64 := 1; end parallel;', ['Expected %']);
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelDependencyCycleA();
+begin
+  Harness.RejectStatements(
+    'parallel const A: int64 := A; end parallel;',
+    ['FP3072: Parallel dependency cycle', 'a']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelDependencyCycleABC();
+begin
+  Harness.RejectStatements(
+    'parallel const A: int64 := B; const B: int64 := C; const C: int64 := A; end parallel;',
+    ['FP3072: Parallel dependency cycle', 'A', 'B', 'C']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresABindingInParallelBlock();
+begin
+  Harness.RejectStatements('parallel end parallel;', ['Expected const']);
+end procedure;
+
+@Test.Fact
+procedure RejectsMutableParallelBinding();
+begin
+  Harness.RejectStatements('parallel var A: int64 := 0; end parallel;', ['Expected const']);
+end procedure;
+
+@Test.Fact
+procedure RejectsExpected();
+begin
+  Harness.RejectStatements('parallel const A := 0; end parallel;', ['Expected :']);
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateParallelName();
+begin
+  Harness.RejectStatements(
+    'parallel const A: int64 := 0; const A: int64 := 1; end parallel;',
+    ['Duplicate name A']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsShadowingInParallelBlock();
+begin
+  Harness.RejectStatements(
+    'const A: int64 := 1; parallel const A: int64 := 0; end parallel;',
+    ['Duplicate name A']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelCaptureOfLocalVar();
+begin
+  Harness.RejectStatements(
+    'var A: int64 := 1; parallel const B: int64 := A; end parallel;',
+    ['FP3075', 'cannot capture a mutable or resource']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsTryIsNotAllowedDirectly();
+begin
+  Harness.RejectStatements(
+    'parallel const A: int64 := try Some(1); end parallel;',
+    ['try is not allowed directly']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelInitializerWrittenHasAForbiddenEffectFsWrite();
+begin
+  Harness.RejectStatements(
+    '  parallel'#10
+    '    const Written: result of (uint64, Fs.IoError) := Fs.WriteBytes(''x'', []);'#10
+    '  end parallel;', ['FP3070: Parallel initializer Written has a forbidden effect', 'fs.write']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelInitializerItemsHasAForbiddenEffectConsoleWrite();
+begin
+  Harness.RejectDeclarations(
+    'uses Std.Console as Console;'#10
+    'function Impure(Index: int64): int64; begin Console.WriteLn(''called''); return Index; end function;'#10
+    'procedure Bad(); begin parallel const Items: array of int64 := array.Generate(3, Impure); end parallel; end procedure;',
+    ['Parallel initializer Items has a forbidden effect', 'console.write']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelInitializerAHasAForbiddenEffectConsoleWrite();
+begin
+  Harness.RejectDeclarations(
+    'uses Std.Console as Console; function Touch(): int64; begin Console.WriteLn(''forbidden''); return 1; end function;'#10
+    'procedure Bad(); begin parallel const A: int64 := Touch(); end parallel; end procedure;',
+    ['Parallel initializer A has a forbidden effect', 'console.write']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelInitializerAHasAForbiddenEffectFsWrite();
+begin
+  Harness.RejectDeclarations(
+    'uses Std.Io.Fs as Fs; function Touch(): int64; begin discard Fs.WriteBytes(''file'', []); return 1; end function;'#10
+    'procedure Bad(); begin parallel const A: int64 := Touch(); end parallel; end procedure;',
+    ['Parallel initializer A has a forbidden effect', 'fs.write']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelInitializerAHasAForbiddenEffectReadOf();
+begin
+  Harness.RejectDeclarations(
+    'var Shared: int64 := 0;'#10
+    'procedure Bad(); begin parallel const A: int64 := Shared; end parallel; end procedure;',
+    ['Parallel initializer A has a forbidden effect', 'read of a mutable global']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelCaptureOfVarParameter();
+begin
+  Harness.RejectDeclarations(
+    'procedure Bad(var Input: int64); begin parallel const A: int64 := Input; end parallel; end procedure;',
+    ['cannot capture a mutable or resource']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsEffectFromRecordCleanup();
+begin
+  Harness.RejectDeclarations(
+    'var Shared: int64 := 0;'#10
+    'type Owner = record public Code: int64 := 0; release procedure Drop(Self: Owner); begin Shared := Self.Code; end procedure; end record;'#10
+    'function Obtain(): int64; begin using const R: Owner := Owner(); return R.Code; end function;'#10
+    'procedure Bad(); begin parallel const A: int64 := Obtain(); end parallel; end procedure;',
+    ['Parallel initializer A has a forbidden effect', 'write to a mutable global']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsEffectFromArrayCleanup();
+begin
+  Harness.RejectDeclarations(
+    'var Shared: int64 := 0;'#10
+    'type Owner = record Code: int64 := 0; release procedure Drop(Self: Owner); begin Shared := Self.Code; end procedure; end record;'#10
+    'function Obtain(): int64; begin using const List: array of Owner := [Owner()]; return List.Length(); end function;'#10
+    'procedure Bad(); begin parallel const A: int64 := Obtain(); end parallel; end procedure;',
+    ['Parallel initializer A has a forbidden effect', 'write to a mutable global']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsEffectFromDictionaryCleanup();
+begin
+  Harness.RejectDeclarations(
+    'var Shared: int64 := 0;'#10
+    'type Owner = record Code: int64 := 0; release procedure Drop(Self: Owner); begin Shared := Self.Code; end procedure; end record;'#10
+    'function Obtain(): int64; begin using const Map: dict of string to Owner := [''k'': Owner()]; return Map.Length(); end function;'#10
+    'procedure Bad(); begin parallel const A: int64 := Obtain(); end parallel; end procedure;',
+    ['Parallel initializer A has a forbidden effect', 'write to a mutable global']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelBindingsCannotHoldResourceValues();
+begin
+  Harness.RejectDeclarations(
+    'type Owner = record Code: int64 := 0; release procedure Drop(Self: Owner); begin null; end procedure; end record;'#10
+    'procedure Bad(); begin parallel const A: Owner := Owner(); end parallel; end procedure;',
+    ['Parallel bindings cannot hold resource values']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelCaptureOfResource();
+begin
+  Harness.RejectDeclarations(
+    'type Owner = record public Code: int64 := 0; release procedure Drop(Self: Owner); begin null; end procedure; end record;'#10
+    'procedure Bad(); begin using const R: Owner := Owner(); parallel const A: int64 := R.Code; end parallel; end procedure;',
+    ['cannot capture a mutable or resource']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnresolvedIndirectCall();
+begin
+  Harness.RejectDeclarations(
+    'function Pure(): int64; begin return 1; end function;'#10
+    'const Known: function(): int64 := Pure;'#10
+    'procedure Bad(Callback: function(): int64); begin parallel const A: int64 := Callback(); end parallel; end procedure;',
+    ['unresolved indirect call']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsSelfIsOnlyTheFirstParameterOfAnInstance();
+begin
+  Harness.RejectDeclarations(
+    'function Bad(Self: int64): int64; begin return Self; end function;',
+    ['Self is only the first parameter of an instance method']
+  );
+end procedure;
+
+end unit;
+

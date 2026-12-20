@@ -1,0 +1,127 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmark-lifetimes.md#last-release)
+
+unit Benchmarks.Workloads.Lifetimes.Graphs;
+
+uses Benchmarks.Workloads.Lifetimes.Observations as Observations;
+
+type Node = enum
+  Empty;
+  Link(Value: int64; Tail: Node);
+  Leaf(Value: int64);
+  Branch(Children: array of Node);
+end enum;
+
+// The producer and reader must return before we clear the last root.
+var Root: Node := Node.Empty;
+
+procedure Publish(Mode: string; Size: int64);
+begin
+  if Mode = 'release-list' then
+    var Head: Node := Node.Empty;
+    for I: int64 := 1 to Size do
+      Head := Node.Link(I, Head);
+    end for;
+
+    Root := Head;
+  elsif Mode = 'release-wide' then
+    Root := Node.Branch(
+      array.Generate(
+        Size, function(I: int64): Node begin
+          return Node.Leaf(I + 1);
+        end function
+      )
+    );
+  else
+    const Shared: Node := Node.Leaf(Size);
+    Root := Node.Branch(array.CreateFilled(Size, Shared));
+  end if;
+end procedure;
+
+function ReadGraph(): int64;
+begin
+  var Sum: int64 := 0;
+  var Current: Node := Root;
+  while true do
+    case Current of
+      when Node.Empty:
+        return Sum;
+      when Node.Link(const Value: int64, const Tail: Node):
+        Sum := Sum + Value;
+        Current := Tail;
+      when Node.Branch(const Items: array of Node):
+        for Child: Node in Items do
+          case Child of
+            when Node.Leaf(const N: int64):
+              Sum := Sum + N;
+            when Node.Empty, Node.Link(_, _), Node.Branch(_):
+              panic('Expected graph leaf');
+          end case;
+        end for;
+
+        return Sum;
+      when Node.Leaf(_):
+        panic('Expected a graph root');
+    end case;
+  end while;
+
+  return Sum;
+end function;
+
+// Read the same Size leaves for Rounds passes. Return the checked sum across all passes.
+public function Reads(Size: int64; Rounds: int64): int64;
+requires (Size > 0) and (Size <= 65536) and (Rounds > 0) and (Rounds <= 65536);
+ensures (Total: int64): Total = Rounds * (Size * (Size + 1) div 2);
+begin
+  Publish('release-wide', Size);
+  var Sum: int64 := 0;
+  for Round: int64 := 1 to Rounds do
+    Sum := Sum + ReadGraph();
+  end for;
+
+  Root := Node.Empty;
+  if Sum <> Rounds * (Size * (Size + 1) div 2) then
+    panic('Graph changed during traversal');
+  end if;
+
+  return Sum;
+end function;
+
+// Build and clear Rounds graphs with Size links or children. Mode chooses the shape.
+// With Details, time each root replacement. Return the sum of all graph values.
+public function Run(Mode: string; Size: int64; Rounds: int64; Details: boolean): int64;
+requires Mode in ['release-list', 'release-wide', 'release-repeated'];
+requires (Size > 0) and (Rounds > 0);
+ensures (Total: int64): Total > 0;
+begin
+  const Expected: int64 := if Mode = 'release-repeated' then
+    Size * Size
+  else
+    Size * (Size + 1) div 2
+  end if;
+  var Samples: array of uint64 := array.CreateFilled(Rounds, cast 0 as uint64);
+  var Sum: int64 := 0;
+
+  for Round: int64 := 0 to Rounds - 1 do
+    Publish(Mode, Size);
+    const Seen: int64 := ReadGraph();
+    if Seen <> Expected then
+      panic('Graph payload changed');
+    end if;
+
+    Sum := Sum + Seen;
+    const Start: uint64 := Observations.Now(Details);
+    Root := Node.Empty;
+    if Details then
+      Samples[Round] := Observations.Now(true) - Start;
+    end if;
+  end for;
+
+  if Details then
+    Observations.Report(Samples);
+  end if;
+
+  return Sum;
+end function;
+
+end unit;
+

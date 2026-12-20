@@ -1,0 +1,308 @@
+// [Documentation](../../../README.md#developer-tools)
+
+unit Pages.Developer.State;
+
+uses Std.Ui.Gui.Developer as D;
+
+uses Pages.Developer.Samples as Demo;
+
+// Commits in gallery order.
+public const Commits: array of D.Commit := [
+  D.Commit(
+    Hash := 'a91f3c2e',
+    Message := 'Merge branch ''feature/trace-viewer''',
+    Author := 'Maya Okafor',
+    Date := '2 hours ago',
+    Refs := 'main, origin/main',
+    Parent := 1,
+    Merge := 4
+  ),
+  D.Commit(
+    Hash := '7be04d19',
+    Message := 'Docs: the trace viewer and the waterfall',
+    Author := 'Maya Okafor',
+    Date := '3 hours ago',
+    Refs := '',
+    Parent := 2,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := 'c3d8a7f0',
+    Message := 'Fix the ruler''s last tick on narrow panels',
+    Author := 'Jonas Berg',
+    Date := '5 hours ago',
+    Refs := '',
+    Parent := 3,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := '1f22b9e4',
+    Message := 'Release 1.2',
+    Author := 'Jonas Berg',
+    Date := 'yesterday',
+    Refs := 'tag: v1.2.0',
+    Parent := 6,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := 'e8a0c55b',
+    Message := 'Trace viewer: measure a range with Shift+drag',
+    Author := 'Priya Nair',
+    Date := 'yesterday',
+    Refs := 'feature/trace-viewer',
+    Parent := 5,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := '4d9e1a77',
+    Message := 'Trace viewer: lanes, spans and markers',
+    Author := 'Priya Nair',
+    Date := '2 days ago',
+    Refs := '',
+    Parent := 6,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := '90b7f3c1',
+    Message := 'Merge pull request #21 from fix/atlas',
+    Author := 'Maya Okafor',
+    Date := '3 days ago',
+    Refs := '',
+    Parent := 7,
+    Merge := 8
+  ),
+  D.Commit(
+    Hash := '52ce8d0a',
+    Message := 'Faster soft shadows in software',
+    Author := 'Lena Fischer',
+    Date := '3 days ago',
+    Refs := '',
+    Parent := 9,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := 'b6f1e2d3',
+    Message := 'Glyph atlas: compact after a zoom',
+    Author := 'Aiko Tanaka',
+    Date := '4 days ago',
+    Refs := 'fix/atlas',
+    Parent := 9,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := '0aa4c9e8',
+    Message := 'Right to left layout',
+    Author := 'Omid Saadat',
+    Date := '5 days ago',
+    Refs := '',
+    Parent := -1,
+    Merge := -1
+  )
+];
+
+// Stages in gallery order.
+public const Stages: array of string := [
+  'Build',
+  'Test',
+  'Package',
+  'Deploy'
+];
+
+// Jobs in gallery order.
+public const Jobs: array of D.Job := [
+  D.Job(Name := 'linux-x64', Stage := 0, Status := 2, Duration := 142.0, Optional := false),
+  D.Job(Name := 'macos-arm64', Stage := 0, Status := 2, Duration := 201.0, Optional := false),
+  D.Job(Name := 'windows-x64', Stage := 0, Status := 2, Duration := 236.0, Optional := false),
+  D.Job(Name := 'unit', Stage := 1, Status := 2, Duration := 64.0, Optional := false),
+  D.Job(Name := 'integration', Stage := 1, Status := 1, Duration := 95.0, Optional := false),
+  D.Job(Name := 'lint', Stage := 1, Status := 3, Duration := 12.0, Optional := true),
+  D.Job(Name := 'docker image', Stage := 2, Status := 0, Duration := -1.0, Optional := false),
+  D.Job(Name := 'release notes', Stage := 2, Status := 4, Duration := -1.0, Optional := false),
+  D.Job(Name := 'staging', Stage := 3, Status := 0, Duration := -1.0, Optional := false),
+  D.Job(Name := 'production', Stage := 3, Status := 0, Duration := -1.0, Optional := false)
+];
+
+// Problems in gallery order.
+public const Problems: array of D.Diagnostic := [
+  D.Diagnostic(
+    Severity := 0,
+    Message := 'use of undeclared identifier ''frame_time''',
+    Path := 'src/render/timing.c',
+    Line := 42,
+    Column := 17,
+    Source := 'clang',
+    Code := 'undeclared-var'
+  ),
+  D.Diagnostic(
+    Severity := 1,
+    Message := 'unused variable ''scale''',
+    Path := 'src/render/timing.c',
+    Line := 88,
+    Column := 11,
+    Source := 'clang',
+    Code := '-Wunused-variable'
+  ),
+  D.Diagnostic(
+    Severity := 0,
+    Message := 'incompatible pointer types passing ''float *'' to ''double *''',
+    Path := 'src/core/layout.c',
+    Line := 210,
+    Column := 33,
+    Source := 'clang',
+    Code := '-Wincompatible-pointer-types'
+  ),
+  D.Diagnostic(
+    Severity := 1,
+    Message := 'implicit conversion loses floating-point precision',
+    Path := 'src/core/layout.c',
+    Line := 318,
+    Column := 22,
+    Source := 'clang',
+    Code := '-Wfloat-conversion'
+  ),
+  D.Diagnostic(
+    Severity := 2,
+    Message := 'function ''measure'' could be declared static',
+    Path := 'src/core/layout.c',
+    Line := 402,
+    Column := 6,
+    Source := 'clang-tidy',
+    Code := 'misc-use-internal-linkage'
+  ),
+  D.Diagnostic(
+    Severity := 3,
+    Message := 'loop variable copied on each iteration; consider a pointer',
+    Path := 'src/app/main.c',
+    Line := 51,
+    Column := 9,
+    Source := 'clang-tidy',
+    Code := 'performance-for-range-copy'
+  ),
+  D.Diagnostic(
+    Severity := 1,
+    Message := 'comparison of integers of different signs',
+    Path := 'src/app/main.c',
+    Line := 77,
+    Column := 18,
+    Source := 'gcc',
+    Code := '-Wsign-compare'
+  )
+];
+
+// Categories in gallery order.
+public const Categories: array of string := [
+  'File',
+  'Navigate',
+  'Edit',
+  'Run and debug'
+];
+
+// Bindings in gallery order.
+public const Bindings: array of D.Binding := [
+  D.Binding(Mods := 2, Key := 33, Action := 'Save', Category := 0),
+  D.Binding(Mods := 2, Key := 29, Action := 'Open', Category := 0),
+  D.Binding(Mods := 2, Key := 28, Action := 'New file', Category := 0),
+  D.Binding(Mods := 2, Key := 37, Action := 'Close tab', Category := 0),
+  D.Binding(Mods := 2, Key := 30, Action := 'Go to file', Category := 1),
+  D.Binding(Mods := 2, Key := 21, Action := 'Go to line', Category := 1),
+  D.Binding(Mods := 2, Key := 20, Action := 'Find', Category := 2),
+  D.Binding(Mods := 2, Key := 22, Action := 'Replace', Category := 2),
+  D.Binding(Mods := 2, Key := 40, Action := 'Undo', Category := 2),
+  D.Binding(Mods := 2, Key := 39, Action := 'Redo', Category := 2),
+  D.Binding(Mods := 2, Key := 16, Action := 'Build', Category := 3),
+  D.Binding(Mods := 2, Key := 32, Action := 'Run', Category := 3),
+  D.Binding(Mods := 2, Key := 18, Action := 'Debug', Category := 3),
+  D.Binding(Mods := 2, Key := 55, Action := 'Comment', Category := 2),
+  D.Binding(Mods := 2, Key := 19, Action := 'Recent files', Category := 1),
+  D.Binding(Mods := 2, Key := 32, Action := 'Rename symbol', Category := 2),
+  D.Binding(Mods := 0, Key := 60, Action := 'Continue', Category := 3),
+  D.Binding(Mods := 0, Key := 64, Action := 'Breakpoint', Category := 3),
+  D.Binding(Mods := 0, Key := 65, Action := 'Step over', Category := 3),
+  D.Binding(Mods := 0, Key := 66, Action := 'Step into', Category := 3),
+  D.Binding(Mods := 0, Key := 57, Action := 'Rename', Category := 2),
+  D.Binding(Mods := 0, Key := 67, Action := 'Definition', Category := 1),
+  D.Binding(Mods := 3, Key := 30, Action := 'Commands', Category := 1),
+  D.Binding(Mods := 3, Key := 20, Action := 'Find in files', Category := 2)
+];
+
+// Query fields in menu order.
+public const Fields: array of D.Field := [
+  D.Field(Name := 'Status', Kind := 2, Choices := ['Open', 'In progress', 'Closed']),
+  D.Field(Name := 'Assignee', Kind := 0),
+  D.Field(Name := 'Priority', Kind := 1),
+  D.Field(Name := 'Has PR', Kind := 3)
+];
+
+// User choices on both developer pages.
+public type State = record
+  // Visible time range and selected span.
+  public Trace: D.Timeline := D.Timeline(
+    ClockEpoch := 1735732800.0, Utc := true,
+    Lanes := [
+      D.Lane(Name := 'Main thread'),
+      D.Lane(Name := 'Render'),
+      D.Lane(Name := 'Worker 1'),
+      D.Lane(Name := 'Worker 2'),
+      D.Lane(Name := 'GPU')
+    ],
+    Range := D.Window(Start := 0.0042, Finish := 0.0418, First := 0.0135, Last := 0.021),
+    Selected := 8
+  );
+  // Selected request, vertex, commit and job by section.
+  public Selected: array of int32 := [-1, 2, 1, 1, 3];
+  // Editable sample headers.
+  public Headers: array of D.Pair := [
+    D.Pair(Key := 'Authorization', Value := 'Bearer 00000000000000', Secret := true),
+    D.Pair(Key := 'Accept', Value := 'application/json'),
+    D.Pair(Key := 'X-Request-Id', Value := '7d1c0a', Enabled := false),
+    D.Pair(Key := 'Accept', Value := 'text/html')
+  ];
+  // Query in preorder.
+  public Rules: array of D.Rule := [
+    D.Rule(Group := true),
+    D.Rule(Depth := 1, Value := 'Open'),
+    D.Rule(Depth := 1, Group := true, Any := true),
+    D.Rule(Depth := 2, Field := 1, Value := 'me'),
+    D.Rule(Depth := 2, Field := 2, Op := 2, Value := '2')
+  ];
+  // Backup schedule in UTC.
+  public Cron: string := '30 9 * * 1-5';
+  // Keyboard modifier mask.
+  public Mods: int32 := 2;
+end record;
+
+// Return the control for section I from S.
+public function Item(S: State; I: int64): D.Item;
+begin
+  case I of
+    when 0:
+      return D.Item.Trace(S.Trace, Demo.Spans(), Demo.Marks);
+    when 1:
+      return D.Item.Waterfall(Demo.Requests, S.Selected[1], 0.395, 0.68);
+    when 2:
+      return D.Item.Graph(Demo.Nodes, Demo.Edges, S.Selected[2]);
+    when 3:
+      return D.Item.History(Commits, S.Selected[3]);
+    when 4:
+      return D.Item.Pipeline(Stages, Jobs, S.Selected[4]);
+    when 5:
+      return D.Item.Problems(Problems);
+    when 6:
+      return D.Item.Headers(S.Headers, 12, false);
+    when 7:
+      return D.Item.Query(Fields, S.Rules, 16, false, true);
+    when 8:
+      return D.Item.Schedule(S.Cron, 1794211200, true, 3);
+    else
+      return D.Item.Keymap(Categories, Bindings, S.Mods);
+  end case;
+end function;
+
+// Identify the control that emitted an edit.
+public type Message = enum
+  // Developer tool selections and edits.
+  Tools(Section: int64; Value: D.Event);
+end enum;
+
+end unit;
+

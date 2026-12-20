@@ -1,0 +1,512 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-resource-slots)
+
+unit Native.Runtime.Host.Resources;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.Streams as Streams;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Handlers as Operations;
+uses Native.Runtime.Host.Resources.Catalog as Catalog;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.Host.Waiting as Waiting;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// The table holds its gate, token counter, and first block pointer. The dispatcher
+// uses the trailing request, reply, and buffer cells during cleanup.
+// Each block holds its next pointer and slots. Each slot holds its token,
+// native address, release operation, busy directions, and standard stream number.
+
+@Rt.Routine
+function SlotsPerBlock(): uint64;
+begin
+  return cast 256 as uint64;
+end function;
+
+@Rt.Routine
+function At(Block: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(Block, cast 8 as uint64 + Index * cast 32 as uint64);
+end function;
+
+@Rt.Routine
+function FirstBlock(Arena: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Arena, cast 16 as uint64);
+end function;
+
+@Rt.Routine
+function Gate(Arena: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Arena, cast 0 as uint64);
+end function;
+
+@Rt.Routine
+function Grow(Arena: Mem.Address; Token: uint64): Mem.Address;
+begin
+  const Bytes: uint64 := cast 8 as uint64 + SlotsPerBlock() * cast 32 as uint64;
+  const Block: Mem.Address := Mem.Allocate(Bytes);
+  if Block = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Zero(Block, Bytes);
+  Mem.StoreAddress(Block, cast 0 as uint64, FirstBlock(Arena));
+  Mem.StoreAddress(Arena, cast 16 as uint64, Block);
+  return At(Block, Token mod SlotsPerBlock());
+end function;
+
+// Try the token's preferred index in each block first. A collision can displace a slot.
+// Match zero to reserve an empty slot. Always check the full token on lookup.
+@Rt.Routine
+function Locate(Arena: Mem.Address; Token: uint64; Match: uint64): Mem.Address;
+begin
+  const First: Mem.Address := FirstBlock(Arena);
+  if Token = 0 or First = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  var Index: uint64 := Token mod SlotsPerBlock();
+  for Attempt: uint64 := 1 to SlotsPerBlock() do
+    var Block: Mem.Address := First;
+    while Block <> Mem.NullAddress do
+      const Slot: Mem.Address := At(Block, Index);
+      if Mem.LoadU64(Slot, 0) = Match then
+        return Slot;
+      end if;
+
+      Block := Mem.LoadAddress(Block, 0);
+    end while;
+
+    Index := (Index + 1) mod SlotsPerBlock();
+  end for;
+
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+function Find(Arena: Mem.Address; Token: uint64): Mem.Address;
+begin
+  return Locate(Arena, Token, Token);
+end function;
+
+@Rt.Routine
+function InUse(Arena: Mem.Address; Kind: uint64): boolean;
+begin
+  var Block: Mem.Address := FirstBlock(Arena);
+  while Block <> Mem.NullAddress do
+    for Index: uint64 := 0 to SlotsPerBlock() - 1 do
+      const Slot: Mem.Address := At(Block, Index);
+      if Mem.LoadU64(Slot, 0) <> 0 and Mem.LoadU64(Slot, 16) = Kind then
+        return true;
+      end if;
+    end for;
+
+    Block := Mem.LoadAddress(Block, 0);
+  end while;
+
+  return false;
+end function;
+
+@Rt.Routine
+function Reserve(Arena: Mem.Address; Kind: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  const LockGate: Mem.Address := Gate(Arena);
+  Sync.Lock(LockGate);
+  const Unique: boolean := Kind = Layout.HostOpConsoleRelease or Kind = Layout.HostOpSignalRelease;
+  if Unique and InUse(Arena, Kind) then
+    Sync.Unlock(LockGate);
+    Faults.Local(Reply, 11);
+    return Mem.NullAddress;
+  end if;
+
+  const Counter: uint64 := Mem.LoadU64(Arena, 8);
+  if Counter = cast $ffffffffffffffff as uint64 then
+    Sync.Unlock(LockGate);
+    Faults.Local(Reply, 2);
+    return Mem.NullAddress;
+  end if;
+
+  const Token: uint64 := Counter + 1;
+  var FreeSlot: Mem.Address := Locate(Arena, Token, 0);
+  if FreeSlot = Mem.NullAddress then
+    FreeSlot := Grow(Arena, Token);
+    if FreeSlot = Mem.NullAddress then
+      Sync.Unlock(LockGate);
+      Faults.Local(Reply, 2);
+      return Mem.NullAddress;
+    end if;
+  end if;
+
+  Mem.StoreU64(Arena, cast 8 as uint64, Token);
+  Mem.StoreU64(FreeSlot, cast 0 as uint64, Token);
+  Mem.StoreU64(FreeSlot, cast 16 as uint64, Kind);
+  Mem.StoreU8(FreeSlot, cast 24 as uint64, cast 1 as uint8);
+  Sync.Unlock(LockGate);
+  return FreeSlot;
+end function;
+
+@Rt.Routine
+procedure Install(
+  Arena: Mem.Address;
+  Slot: Mem.Address;
+  Stream: uint8;
+  Reply: Mem.Address;
+  Operation: uint64
+);
+begin
+  const LockGate: Mem.Address := Gate(Arena);
+  Sync.Lock(LockGate);
+  if not Faults.Failed(Reply) then
+    const Resource: Mem.Address := Mem.LoadAddress(Reply, Layout.HostReplyPayload);
+    if Stream = cast 0 as uint8 and Resource = Mem.NullAddress then
+      Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);
+    else
+      if Operation = Layout.HostOpStreamEnd then
+        Mem.StoreU8(Slot, cast 27 as uint64, cast 1 as uint8);
+      end if;
+
+      Mem.StoreAddress(Slot, cast 8 as uint64, Resource);
+      Mem.StoreU8(Slot, cast 25 as uint64, Stream);
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, Mem.LoadU64(Slot, cast 0 as uint64));
+    end if;
+  end if;
+
+  if Faults.Failed(Reply) then
+    Mem.Zero(Slot, cast 32 as uint64);
+  else
+    Mem.StoreU8(Slot, cast 24 as uint64, cast 0 as uint8);
+  end if;
+
+  Sync.Notify(LockGate, cast 0 as uint64);
+  Sync.Unlock(LockGate);
+end procedure;
+
+@Rt.Routine
+procedure Acquire(
+  Arena: Mem.Address;
+  Release: uint64;
+  Operation: uint64;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Stream: uint8 := Catalog.StandardStream(Operation, Request);
+  if Stream <> cast 0 as uint8 and Mem.LoadU64(
+    Request,
+    Layout.HostReqText + Layout.HostSpanLength
+  ) <> cast 0 as uint64
+  then
+    Faults.Local(Reply, cast 9 as uint64);
+    return;
+  end if;
+  const Slot: Mem.Address := Reserve(Arena, Release, Reply);
+  if Slot = Mem.NullAddress then
+    return;
+  end if;
+
+  if Stream = cast 0 as uint8 then
+    Operations.Dispatch(Request, Reply, Buffer, Cancel);
+  end if;
+
+  Install(Arena, Slot, Stream, Reply, Operation);
+end procedure;
+
+@Rt.Routine
+procedure Use(
+  Arena: Mem.Address;
+  Kind: uint64;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address;
+  Operation: uint64
+);
+begin
+  const Token: uint64 := Mem.LoadU64(Request, Layout.HostReqHandle);
+  const LockGate: Mem.Address := Gate(Arena);
+  const Cancellable: boolean := (Cancel <> Mem.NullAddress) and (Operation <> Kind) and Operation <>
+    Layout.HostOpProcessStop;
+  Sync.Lock(LockGate);
+  const Mask: uint8 := Catalog.Directions(Operation, Request);
+  const AtOffset: boolean := Catalog.Positional(Operation);
+  const Secure: boolean := Kind = Layout.HostOpTlsRelease;
+  const Closing: uint64 := Catalog.ClosingOffset(Kind);
+  const Slot: Mem.Address := Find(Arena, Token);
+  Catalog.ChildAccess(Slot, Operation, Request, LockGate);
+  const Duplex: boolean := Catalog.Duplex(Slot, Kind);
+  if Slot <> Mem.NullAddress then
+    while Mem.LoadU64(Slot, cast 0 as uint64) = Token
+      and Catalog.Busy(Slot, Mask, AtOffset) do
+      if Operation = Kind and Duplex then
+        // Wake both borrowers and keep the descriptor alive until they disarm.
+        Mem.StoreU8(Mem.LoadAddress(Slot, cast 8 as uint64), Closing, cast 1 as uint8);
+        Sync.Unlock(LockGate);
+        Execution.Advance();
+        Execution.Park();
+        Sync.Lock(LockGate);
+      elsif Duplex or Catalog.Conflicts(Operation, Kind, Mask) then
+        Sync.Unlock(LockGate);
+        Faults.Local(Reply, cast 11 as uint64);
+        return;
+      elsif not Cancellable then
+        Sync.Wait(LockGate, cast 0 as uint64);
+      elsif Waiting.Cancelled(Cancel, Reply) then
+        Sync.Unlock(LockGate);
+        return;
+      else
+        Sync.WaitFor(LockGate, cast 0 as uint64, cast 10 as uint64);
+      end if;
+    end while;
+  end if;
+
+  if Cancellable and Waiting.Cancelled(Cancel, Reply) then
+    Sync.Unlock(LockGate);
+    return;
+  end if;
+
+  if Slot = Mem.NullAddress or Mem.LoadU64(
+    Slot,
+    cast 0 as uint64
+  ) <> Token or Mem.LoadU64(Slot, cast 16 as uint64) <> Kind
+  then
+    Sync.Unlock(LockGate);
+    if Secure or Catalog.Socket(Operation) then
+      Faults.Local(Reply, Catalog.Closed(Secure));
+    else
+      Faults.Local(Reply, cast 7 as uint64);
+    end if;
+
+    return;
+  end if;
+  const Resource: Mem.Address := Mem.LoadAddress(Slot, cast 8 as uint64);
+  if Duplex and Operation <> Kind and Mem.LoadU8(
+    Resource,
+    Closing
+  ) <> cast 0 as uint8
+  then
+    Sync.Unlock(LockGate);
+    Faults.Local(Reply, Catalog.Closed(Secure));
+    return;
+  end if;
+  const Stream: uint8 := Mem.LoadU8(Slot, cast 25 as uint64);
+  Mem.StoreAddress(Request, Layout.HostReqResource, Resource);
+  if Operation = Kind then
+    Mem.Zero(Slot, cast 32 as uint64);
+  else
+    Catalog.Borrow(Slot, Mask, AtOffset, true);
+  end if;
+
+  Sync.Unlock(LockGate);
+
+  if Stream <> cast 0 as uint8 then
+    Streams.UseStandard(Stream, Operation, Request, Reply);
+  elsif Catalog.FromResource(Operation) then
+    Acquire(Arena, Catalog.ResultRelease(Operation), Operation, Request, Reply, Buffer, Cancel);
+  else
+    Operations.Dispatch(Request, Reply, Buffer, Cancel);
+  end if;
+
+  if Operation <> Kind then
+    Sync.Lock(LockGate);
+    Catalog.Borrow(Slot, Mask, AtOffset, false);
+    if Operation = Layout.HostOpProcessStop then
+      Mem.StoreU8(Resource, cast 4 as uint64, cast 0 as uint8);
+    end if;
+
+    if Duplex and Mem.LoadU8(Resource, Closing) <> cast 0 as uint8 then
+      Execution.Advance();
+    end if;
+
+    Sync.Notify(LockGate, cast 0 as uint64);
+    Sync.Unlock(LockGate);
+  end if;
+end procedure;
+
+// Return whether a request for standard output or error must run on the dispatcher.
+@Rt.Routine
+public function Local(Arena: Mem.Address; Request: Mem.Address; Operation: uint64): boolean;
+begin
+  if Catalog.StandardStream(Operation, Request) <> cast 0 as uint8 then
+    return true;
+  end if;
+
+  if Catalog.Release(Operation) <> Layout.HostOpFsReadRelease then
+    return false;
+  end if;
+  const LockGate: Mem.Address := Gate(Arena);
+  Sync.Lock(LockGate);
+  const Slot: Mem.Address := Find(Arena, Mem.LoadU64(Request, Layout.HostReqHandle));
+  const Stream: boolean := Catalog.LocalStream(Slot, Operation, Request);
+  Sync.Unlock(LockGate);
+  return Stream;
+end function;
+
+// Resolve and duplicate the selected stream handles under the resource gate.
+@Rt.Routine
+function Redirect(Arena: Mem.Address; Request: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const Tokens: Mem.Address := Mem.Stack(24);
+  for Index: uint64 := 0 to 2 do
+    const Offset: uint64 := Streams.Offset(Index);
+    Mem.StoreU64(Tokens, Index * cast 8 as uint64, Mem.LoadU64(Request, Offset));
+    Mem.StoreAddress(Request, Offset, Mem.NullAddress);
+  end for;
+  const Mask: uint64 := Mem.LoadU64(Request, Layout.HostReqMode);
+  if Mask = cast 0 as uint64 or Mask > cast 7 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return false;
+  end if;
+
+  const LockGate: Mem.Address := Gate(Arena);
+  Sync.Lock(LockGate);
+  for Index: uint64 := 0 to 2 do
+    if Streams.Selected(Mask, Index) then
+      const Slot: Mem.Address := Find(Arena, Mem.LoadU64(Tokens, Index * cast 8 as uint64));
+      if Slot = Mem.NullAddress or Mem.LoadU64(
+        Slot,
+        cast 16 as uint64
+      ) <> Layout.HostOpFsReadRelease
+      then
+        Faults.Local(Reply, cast 7 as uint64);
+        break;
+      end if;
+      const Copy: Mem.Address := Streams.Copy(
+        Mem.LoadAddress(Slot, cast 8 as uint64), Mem.LoadU8(Slot, cast 25 as uint64), Index, Reply
+      );
+      if Copy = Mem.NullAddress then
+        break;
+      end if;
+
+      Mem.StoreAddress(Request, Streams.Offset(Index), Copy);
+    end if;
+  end for;
+
+  Sync.Unlock(LockGate);
+  return not Faults.Failed(Reply);
+end function;
+
+// Route a verified mutable request. Resolve its guest token for the duration of the operation.
+@Rt.Routine
+public procedure Dispatch(
+  Arena: Mem.Address;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  const Release: uint64 := Catalog.Release(Operation);
+  if Catalog.StartProcess(Operation) or Operation = Layout.HostOpProcessDetached then
+    Mem.StoreAddress(
+      Request,
+      Layout.HostReqResource,
+      Mem.LoadAddress(Request, Layout.HostReqValue)
+    );
+  end if;
+
+  if Release = Layout.HostOpUnknown then
+    if not Catalog.AllowedMode(Operation, Request) then
+      Faults.Local(Reply, cast 7 as uint64);
+      return;
+    end if;
+
+    Operations.Dispatch(Request, Reply, Buffer, Cancel);
+  elsif Catalog.Acquires(Operation) and not Catalog.FromResource(Operation) then
+    if Operation = Layout.HostOpProcessStartRedirected then
+      if Redirect(Arena, Request, Reply) then
+        Acquire(Arena, Release, Operation, Request, Reply, Buffer, Cancel);
+      end if;
+
+      Streams.Close(Request);
+    else
+      Acquire(Arena, Release, Operation, Request, Reply, Buffer, Cancel);
+    end if;
+  else
+    Use(Arena, Release, Request, Reply, Buffer, Cancel, Operation);
+  end if;
+end procedure;
+
+@Rt.Routine
+function Cleanup(Arena: Mem.Address; Operation: uint64): Mem.Address;
+begin
+  const Scratch: Mem.Address := Addressing.At(Arena, cast 24 as uint64);
+  Mem.Zero(
+    Scratch,
+    Layout.HostRequestSize + Layout.HostReplySize * cast 2 as uint64 + cast 8 as uint64
+  );
+  Mem.StoreU8(Scratch, cast 0 as uint64, cast Operation as uint8);
+  return Scratch;
+end function;
+
+// Release a token from a worker result that the dispatcher will not deliver.
+@Rt.Routine
+public procedure DiscardToken(Arena: Mem.Address; Operation: uint64; Token: uint64);
+begin
+  const Request: Mem.Address := Cleanup(Arena, Operation);
+  const Reply: Mem.Address := Addressing.At(Request, Layout.HostRequestSize);
+  const Buffer: Mem.Address := Addressing.At(Reply, Layout.HostReplySize * cast 2 as uint64);
+  Mem.StoreU64(Request, Layout.HostReqHandle, Token);
+  Dispatch(Arena, Request, Reply, Buffer, Mem.NullAddress);
+  Mem.Free(Mem.LoadAddress(Buffer, cast 0 as uint64));
+end procedure;
+
+// Allocate a host session's resource table and synchronization state.
+@Rt.Routine
+public function Open(): Mem.Address;
+begin
+  const Bytes: uint64 := cast 24 as uint64 + Layout.HostRequestSize +
+    Layout.HostReplySize * cast 2 as uint64 + cast 8 as uint64;
+  const Arena: Mem.Address := Mem.Allocate(Bytes);
+  if Arena = Mem.NullAddress then
+    return Arena;
+  end if;
+  const LockGate: Mem.Address := Sync.Open(cast 1 as uint64);
+  if LockGate = Mem.NullAddress then
+    Mem.Free(Arena);
+    return LockGate;
+  end if;
+
+  Mem.Zero(Arena, Bytes);
+  Mem.StoreAddress(Arena, cast 0 as uint64, LockGate);
+  return Arena;
+end function;
+
+// Release all remaining resources after the workers have joined, then free the table.
+@Rt.Routine
+public procedure Close(Arena: Mem.Address);
+begin
+  var Block: Mem.Address := FirstBlock(Arena);
+  while Block <> Mem.NullAddress do
+    var Index: uint64 := cast 0 as uint64;
+    while Index < SlotsPerBlock() do
+      const Slot: Mem.Address := At(Block, Index);
+      const Resource: Mem.Address := Mem.LoadAddress(Slot, cast 8 as uint64);
+      if Resource <> Mem.NullAddress then
+        const Request: Mem.Address := Cleanup(Arena, Mem.LoadU64(Slot, cast 16 as uint64));
+        const Reply: Mem.Address := Addressing.At(Request, Layout.HostRequestSize);
+        const Buffer: Mem.Address := Addressing.At(Reply, Layout.HostReplySize * cast 2 as uint64);
+        Mem.StoreAddress(Request, Layout.HostReqResource, Resource);
+        Operations.Dispatch(Request, Reply, Buffer, Mem.NullAddress);
+        Mem.Free(Mem.LoadAddress(Buffer, cast 0 as uint64));
+      end if;
+
+      Index := Index + cast 1 as uint64;
+    end while;
+
+    const Next: Mem.Address := Mem.LoadAddress(Block, cast 0 as uint64);
+    Mem.Free(Block);
+    Block := Next;
+  end while;
+
+  Sync.Close(Gate(Arena), cast 1 as uint64);
+  Mem.Free(Arena);
+end procedure;
+
+end unit;
+

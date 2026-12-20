@@ -1,0 +1,97 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.DisclosureInput;
+
+uses Pages.Disclosure.State as D;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+// Send Action to Ui at the specified Tick.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Tick = 9 then
+    case Action of
+      when 'notes':
+        FramesUi.Window(Ui, 800.0, 160.0);
+      when 'dismiss':
+        FramesUi.Window(Ui, 1018.0, 160.0);
+      when 'hover':
+        FramesUi.Window(Ui, 385.0, 296.0);
+      when 'open':
+        FramesUi.Window(Ui, 360.0, 426.0);
+      when 'confirm':
+        FramesUi.Window(Ui, 360.0, 426.0);
+      when 'cancel':
+        FramesUi.Window(Ui, 360.0, 426.0);
+      when 'more':
+        FramesUi.Window(Ui, 310.0, 604.0);
+      when 'billing':
+        FramesUi.Window(Ui, 360.0, 750.0);
+      when 'security':
+        FramesUi.Window(Ui, 365.0, 944.0);
+      when 'step':
+        FramesUi.Window(Ui, 312.0, 1374.0);
+      when 'connect':
+        FramesUi.Window(Ui, 370.0, 1470.0);
+      when 'archive':
+        FramesUi.Window(Ui, 360.0, 1710.0);
+      when 'photo':
+        FramesUi.Window(Ui, 380.0, 1910.0);
+      when 'key':
+        FramesUi.Window(Ui, 650.0, 2025.0);
+      when 'spoiler':
+        FramesUi.Window(Ui, 530.0, 2070.0);
+      else
+        null;
+    end case;
+  elsif (Action <> '') and (Action <> 'hover') and (Tick in [11, 12]) then
+    Mouse(Ui, 0, Tick = 11);
+  elsif (Action in ['confirm', 'cancel']) and (Tick in [20, 21]) then
+    Key(
+      Ui, if Action = 'confirm' then
+        2
+      else
+        3
+      end if, Tick = 20, 0
+    );
+  end if;
+end procedure;
+
+// Verify the committed page S for Action.
+public procedure Verify(S: D.State; Action: string);
+begin
+  const Valid: boolean := case Action of
+    when 'dismiss': not S.Banner;
+    when 'confirm': S.Deleted;
+    when 'cancel': not S.Deleted;
+    when 'billing': not S.Billing;
+    when 'security': S.Security;
+    when 'step': not S.Steps[0].Done;
+    when 'connect': S.Steps[1].Done;
+    when 'photo': S.Photo;
+    when 'key': S.Key;
+    when 'spoiler': S.Spoiler;
+    else true;
+  end case;
+  if not Valid then
+    panic('Unexpected disclosure result: ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

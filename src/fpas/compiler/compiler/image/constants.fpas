@@ -1,0 +1,149 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.Constants;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Image.TypeTable as Table;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Wire as Wire;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+
+var Strings: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+var Entries: ArrayList.Buffer of Program.Constant := ArrayList.Empty();
+
+// UTF-8 line feed bytes for emitted console output.
+public const NewlineText: array of uint8 := #10.ToUtf8Bytes();
+
+function ReadU64(Bytes: array of uint8; Offset: int64): uint64;
+begin
+  return cast Wire.ReadWord(Bytes, Offset) as uint64
+    or (cast Wire.ReadWord(Bytes, Offset + 4) as uint64 shl cast 32 as uint64);
+end function;
+
+function SliceBits(Bytes: array of uint8; First: int64): uint64;
+begin
+  if First + 8 <= Bytes.Length() then
+    return ReadU64(Bytes, First);
+  end if;
+
+  var Bits: uint64 := cast 0 as uint64;
+  var Offset: int64 := First;
+  while Offset < Bytes.Length() do
+    Bits := Bits or (cast Bytes[Offset] as uint64 shl cast ((Offset - First) * 8) as uint64);
+    Offset := Offset + 1;
+  end while;
+
+  return Bits;
+end function;
+
+// Append UTF-8 Bytes to the string pool and return their string index.
+public function AddString(Bytes: array of uint8): int64;
+begin
+  const Index: int64 := ArrayList.Length(Strings);
+  ArrayList.Append(var Strings, Bytes);
+  return Index;
+end function;
+
+// Append the Low and High words of ValueType in its storage type Stored. Return the index
+// used by both SSA loads and the assembled program.
+public function AddBits(ValueType: int64; Stored: int64; Low: uint64; High: uint64): int64;
+begin
+  const Index: int64 := ArrayList.Length(Entries);
+  ArrayList.Append(
+    var Entries,
+    Program.Constant(
+      TypeId := cast ValueType as uint64,
+      Low := Low,
+      High := High,
+      Scalar := Op.IsUnboxedScalar(cast Stored as uint64)
+    )
+  );
+  return Index;
+end function;
+
+// Add Flag as a Boolean constant and return its index.
+public function BoolConstant(Flag: boolean): int64;
+begin
+  const Bits: uint64 := if Flag then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  return AddBits(ImageWire.BooleanType, ImageWire.BooleanType, Bits, 0);
+end function;
+
+// Add Bytes to the string pool and return the index of a constant that references them.
+public function TextConstant(Bytes: array of uint8): int64;
+begin
+  const TextIndex: int64 := AddString(Bytes);
+  return AddBits(ImageWire.StringType, ImageWire.StringType, cast TextIndex as uint64, 0);
+end function;
+
+// Decode Payload for ValueType once and return the new constant index.
+public function RawConstant(ValueType: int64; Payload: array of uint8): int64;
+begin
+  const Stored: int64 := Table.StorageType(ValueType);
+  if Stored = ImageWire.DecimalType then
+    const Low: uint64 := ReadU64(Payload, 5);
+    const Encoded: int64 := Wire.ReadWord(Payload, 1);
+    const Exponent: int64 := if Encoded <= 6111 then
+      Encoded
+    else
+      Encoded - 4294967296
+    end if;
+    const Sign: uint64 := if Payload[0] <> cast 0 as uint8 then
+      cast $8000000000000000 as uint64
+    else
+      cast 0 as uint64
+    end if;
+    const High: uint64 := ReadU64(Payload, 13)
+      or (cast (Exponent + 6176) as uint64 shl cast 49 as uint64) or Sign;
+    return AddBits(ValueType, Stored, Low, High);
+  end if;
+
+  return AddBits(ValueType, Stored, SliceBits(Payload, 0), SliceBits(Payload, 8));
+end function;
+
+// Return a load of constant Index into Destination at source instruction Pc.
+public function SsaLoad(Index: int64; Destination: int64; Pc: int64): Ssa.Instruction;
+begin
+  const Data: Program.Constant := ArrayList.Get(Entries, Index);
+  const Bits: uint64 := if Data.Scalar then
+    Data.Low
+  else
+    cast 0 as uint64
+  end if;
+  return Ssa.Instruction(
+    Kind := Op.LoadConst,
+    Destination := Destination,
+    Aux0 := cast Index as uint64,
+    Bits := Bits,
+    HasBits := Data.Scalar,
+    Pc := Pc
+  );
+end function;
+
+// Return the registered constants in index order.
+public function AllConstants(): array of Program.Constant;
+begin
+  return ArrayList.Finish(Entries);
+end function;
+
+// Return all interned UTF-8 byte strings in index order.
+public function AllStrings(): array of array of uint8;
+begin
+  return ArrayList.Finish(Strings);
+end function;
+
+// Clear both tables and restart their indices at zero.
+public procedure Reset();
+begin
+  Strings := ArrayList.Empty();
+  Entries := ArrayList.Empty();
+end procedure;
+
+end unit;
+

@@ -1,0 +1,293 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+
+unit Native.Runtime.Host.Filesystem.Handles;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Handles.Anonymous as Anonymous;
+uses Native.Runtime.Host.Filesystem.Handles.Root as Root;
+uses Native.Runtime.Host.Filesystem.Platform as Platform;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Filesystem.Handles.Windows as Os;
+#else
+uses Native.Runtime.Host.Children.Posix.Signals as Signals;
+uses Native.Runtime.Host.Filesystem.Handles.Posix as Os;
+#endif
+@Rt.Routine
+procedure ReadChunk(
+  Reader: Mem.Address;
+  Mode: uint64;
+  Count: uint64;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  if Count = cast 0 as uint64 or Count > Layout.HostByteChunk then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  if Workers.Requested(Cancel) then
+    Faults.Local(Reply, cast 4 as uint64);
+    return;
+  end if;
+
+  if Mode = cast 4 as uint64 or Mode = cast 9 as uint64 then
+    Faults.Local(Reply, cast 1 as uint64);
+    return;
+  end if;
+  const Bytes: Mem.Address := Mem.Allocate(Count);
+  if Bytes = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  var Used: int64 := Platform.Read(Os.File(Reader), Bytes, Count, Reply);
+#if target.os = 'windows'
+  if Used < 0 and (Mode = cast 6 as uint64 or Mode = cast 8 as uint64) then
+    const Code: uint64 := Mem.LoadU64(Reply, Layout.HostReplyCode);
+    if Code = cast 109 as uint64 or Code = cast 38 as uint64 then
+      Faults.Reset(Reply);
+      Used := 0;
+    end if;
+  end if;
+#endif
+  if Used < 0 then
+    Mem.Free(Bytes);
+    return;
+  end if;
+
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Bytes);
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, cast Used as uint64);
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+end procedure;
+
+@Rt.Routine
+procedure Control(Reader: Mem.Address; Request: Mem.Address; Reply: Mem.Address; Mode: uint64);
+begin
+  const Command: uint64 := Mem.LoadU64(Request, Layout.HostReqMode);
+  const Offset: uint64 := Mem.LoadU64(Request, Layout.HostReqOffset);
+  if Mode >= cast 6 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+  elsif Command <> cast 0 as uint64 and Offset > cast 9223372036854775807 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+  elsif Command > cast 4 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+  elsif (Command = cast 3 as uint64 or Command = cast 4 as uint64) and Mode = cast 0 as uint64 then
+    Faults.Local(Reply, cast 1 as uint64);
+  elsif Command = cast 3 as uint64 and Mode = cast 4 as uint64 then
+    Faults.Local(Reply, cast 1 as uint64);
+  else
+    Os.Control(Reader, Command, Offset, Reply);
+  end if;
+end procedure;
+
+// A positional operation never consults or changes the sequential cursor.
+@Rt.Routine
+procedure Positioned(
+  Reader: Mem.Address;
+  Mode: uint64;
+  Operation: uint64;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address
+);
+begin
+  if Mode > cast 4 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  elsif Mode = cast 4 as uint64 or (Operation = Layout.HostOpFsWriteAt and Mode =
+    cast 0 as uint64)
+  then
+    Faults.Local(Reply, cast 1 as uint64);
+    return;
+  end if;
+
+  if Operation = Layout.HostOpFsShare then
+#if target.os = 'windows'
+    Os.Share(Reader, Mode, Reply);
+    if Faults.Failed(Reply) then
+      return;
+    end if;
+#endif
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Mem.LoadU64(Request, Layout.HostReqHandle));
+    return;
+  end if;
+
+  const Reading: boolean := Operation = Layout.HostOpFsReadAt;
+  const Offset: uint64 := Mem.LoadU64(Request, Layout.HostReqOffset);
+  const Count: uint64 := if Reading then
+    Mem.LoadU64(Request, Layout.HostReqCount)
+  else
+    Mem.LoadU64(Request, Layout.HostReqBody + Layout.HostSpanLength)
+  end if;
+  if (Reading and Count = cast 0 as uint64) or Count > Layout.HostByteChunk
+    or Offset > cast 9223372036854775807 as uint64 - Count
+  then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  if Count = cast 0 as uint64 then
+    return;
+  end if;
+
+  const Data: Mem.Address := if Reading then
+    Mem.Allocate(Count)
+  else
+    Mem.LoadAddress(Request, Layout.HostReqBody)
+  end if;
+  if Data = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Done: int64 := Os.TransferAt(Reader, Data, Count, Offset, Reading, Reply);
+  if Reading then
+    Mem.StoreAddress(Buffer, cast 0 as uint64, Data);
+    if Done >= 0 then
+      Mem.StoreAddress(Reply, Layout.HostReplyPayload, Data);
+      Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, cast Done as uint64);
+    end if;
+  elsif Done >= 0 then
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, cast Done as uint64);
+  end if;
+end procedure;
+
+// Close and free the native reader.
+@Rt.Routine
+public procedure Close(Reader: Mem.Address; Reply: Mem.Address);
+begin
+  const Code: uint64 := Platform.Close(Os.File(Reader));
+  Mem.Free(Reader);
+  if Code <> cast 0 as uint64 then
+    Faults.Native(Reply, Code);
+  else
+    Mem.StoreU8(Reply, Layout.HostReplyPayload, cast 1 as uint8);
+  end if;
+end procedure;
+
+// Dispatch native operations on a file handle or rooted directory.
+@Rt.Routine
+public procedure Run(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  if Operation = Layout.HostOpStreamPair then
+    Anonymous.Open(Reply);
+    return;
+  end if;
+
+  if Operation = Layout.HostOpFsOpenRead then
+    const Mode: uint64 := Mem.LoadU64(Request, Layout.HostReqMode);
+    if Mode <> cast 5 as uint64 and Mode <> cast 6 as uint64 and (Mode
+      and cast $fffffffffffffff7 as uint64) > cast 4 as uint64
+    then
+      Faults.Local(Reply, cast 7 as uint64);
+      return;
+    end if;
+    const Reader: Mem.Address := Os.Open(Addressing.At(Request, Layout.HostReqText), Mode, Reply);
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Reader);
+    return;
+  end if;
+
+  const Reader: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  const Mode: uint64 := Mem.LoadU64(Reader, cast 8 as uint64);
+  if Operation = Layout.HostOpFsReadRelease then
+    if Mode = cast 7 as uint64 then
+      Anonymous.Release(Reader);
+    elsif Mode = cast 10 as uint64 then
+      Mem.Free(Reader);
+    else
+#if target.os = 'windows'
+      // Only regular file owners have the extra cell. Temporary pins use the short layout.
+      if Mode < cast 4 as uint64 then
+        const Shared: Mem.Address := Mem.LoadAddress(Reader, cast 16 as uint64);
+        if Shared <> Mem.NullAddress then
+          discard Platform.Close(Shared);
+        end if;
+      end if;
+#endif
+      Close(Reader, Reply);
+    end if;
+  elsif Operation = Layout.HostOpStreamRead or Operation = Layout.HostOpStreamWrite then
+    Anonymous.Transfer(
+      Reader,
+      Os.File(Reader),
+      Operation = Layout.HostOpStreamRead,
+      Request,
+      Reply,
+      Buffer
+    );
+  elsif Operation = Layout.HostOpStreamEnd then
+    Anonymous.Take(Reader, Mem.LoadU64(Request, Layout.HostReqMode), Reply);
+  elsif Operation = Layout.HostOpStreamClose and Mode >= cast 8 as uint64 then
+    if Mode <> cast 10 as uint64 then
+      const Code: uint64 := Platform.Close(Os.File(Reader));
+      Mem.StoreU64(Reader, cast 8 as uint64, cast 10 as uint64);
+      if Code <> cast 0 as uint64 then
+        Faults.Native(Reply, Code);
+        return;
+      end if;
+    end if;
+
+    Mem.StoreU8(Reply, Layout.HostReplyPayload, cast 1 as uint8);
+  elsif Mode = cast 7 as uint64 or Mode = cast 10 as uint64 or Operation =
+    Layout.HostOpStreamClose
+  then
+    Faults.Local(Reply, cast 7 as uint64);
+  elsif Operation = Layout.HostOpFsShare or Operation = Layout.HostOpFsReadAt or Operation =
+    Layout.HostOpFsWriteAt
+  then
+    Positioned(Reader, Mode, Operation, Request, Reply, Buffer);
+  elsif Operation = Layout.HostOpFsReadChunk then
+    ReadChunk(Reader, Mode, Mem.LoadU64(Request, Layout.HostReqCount), Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsHandleWrite then
+    if Mode = cast 0 as uint64 or Mode = cast 6 as uint64 or Mode = cast 8 as uint64 then
+      Faults.Local(Reply, cast 1 as uint64);
+      return;
+    end if;
+    const Body: Mem.Address := Addressing.At(Request, Layout.HostReqBody);
+#if target.os = 'linux'
+    if Mode = cast 9 as uint64 then
+      const Sent: uint64 := Signals.Send(
+        Os.Fd(Reader),
+        Mem.LoadAddress(Body, cast 0 as uint64),
+        Mem.LoadU64(Body, Layout.HostSpanLength),
+        Mem.Stack(384),
+        Reply
+      );
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, Sent);
+      return;
+    end if;
+#endif
+    const Written: uint64 := Platform.WriteBytes(
+      Os.File(Reader), Mem.LoadAddress(Body, cast 0 as uint64),
+      Mem.LoadU64(Body, Layout.HostSpanLength), Reply
+    );
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Written);
+  elsif Operation = Layout.HostOpFsFileControl then
+    Control(Reader, Request, Reply, Mode);
+  else
+    if Mode <> cast 5 as uint64 or (Operation = Layout.HostOpFsOpenUnder and Mem.LoadU64(
+      Request,
+      Layout.HostReqMode
+    ) > cast 4 as uint64)
+    then
+      Faults.Local(Reply, cast 7 as uint64);
+      return;
+    end if;
+
+    Root.Run(Os.File(Reader), Request, Reply, Buffer, Cancel);
+  end if;
+end procedure;
+
+end unit;
+

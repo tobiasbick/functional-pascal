@@ -1,0 +1,95 @@
+// [Documentation](../docs/verification.md)
+
+unit Tests.VerificationChecks;
+
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Support.Evidence as Evidence;
+uses Tests.Verification.Report as Report;
+
+function Parent(): string;
+begin
+  const Path: string := Paths.Absolute('../.temp-data').Unwrap();
+  discard Directory.CreateAll(Path).Unwrap();
+  return Path;
+end function;
+
+@Test.Fact
+procedure CountsFailuresWithoutLeakingPathsOrPayloads();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory(Parent(), 'report-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  const Input: string := '{"tests":[{"name":"Tests.A","status":"passed"},' +
+    '{"name":"Tests.B","status":"failed","exitCode":1,"stderr":"private-path",' +
+    '"assertion":{"file":"/private-path/view.fpas","line":2,"expected":"true","actual":"clipboard"}},' +
+    '{"name":"Tests.C","status":"skipped"}]}';
+  Assert.Equal(
+    Report.Counts(Passed := 1, Failed := 1, Skipped := 1),
+    Report.Suite(Root, Input.ToUtf8Bytes(), 'tests/fast.fpasproj', 'linux')
+  );
+  Report.Line(Root, 'second attempt');
+  const Log: string := File.ReadText(Paths.Join(Root, 'report.txt', Paths.NativeStyle())).Unwrap();
+  Assert.ContainsText('failed Tests.B', Log);
+  Assert.ContainsText('expected=true actual=[redacted]', Log);
+  Assert.ContainsText('assertion=view.fpas:2', Log);
+  Assert.ContainsText('--filter "Tests.B"', Log);
+  Assert.IsTrue(Strings.IndexOf(Log, 'private-path') is None);
+  Assert.IsTrue(Strings.IndexOf(Log, 'clipboard') is None);
+end procedure;
+
+@Test.Fact
+procedure RejectsMissingOrEmptyReports();
+begin
+  for Input: string in ['incomplete', '{}', '{"tests":[]}', '{"tests":false}'] do
+    Assert.Equal(1, Report.Suite('', Input.ToUtf8Bytes(), 'unused', 'linux').Failed);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CountsPlatformExclusionsWithoutHidingErrors();
+begin
+  const Name: string := 'Tests.Pixels.DesktopMatchesReviewedLinuxFrame';
+  Assert.Equal('skipped', Report.Outcome(Name, 'passed', 'windows'));
+  Assert.Equal('failed', Report.Outcome(Name, 'failed', 'windows'));
+  Assert.Equal('passed', Report.Outcome(Name, 'passed', 'linux'));
+  Assert.Equal('passed', Report.Outcome('Tests.Pixels.Other', 'passed', 'windows'));
+end procedure;
+
+@Test.Fact
+procedure SavesOrderedInputBeforeTheFrameAndRedactsText();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile(Parent(), 'input-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  Evidence.Stimulus(
+    Path,
+    [Gui.Input.WindowFocus(false), Gui.Input.EnterText('secret'), Gui.Input.Button(0, true)]
+  );
+  Evidence.Stimulus(Path, [Gui.Input.Resize(740.0, 820.0)]);
+  Evidence.Stimulus(Path, [Gui.Input.DropFiles(['secret.png'], 5.0, 2.0)]);
+  const Log: string := File.ReadText(Path).Unwrap();
+  Assert.ContainsText(
+    'focus false | text [redacted] | button 0 true'#10'step | resize 740x820',
+    Log
+  );
+  Assert.ContainsText('drop [redacted] count=1', Log);
+  Assert.IsTrue(Strings.IndexOf(Log, 'secret') is None);
+end procedure;
+
+@Test.Fact
+procedure ReportsDisplayFailuresWithoutTheRawStack();
+begin
+  const Input: string := 'FP5103: Cannot open a GUI test window.'#10'  at /private-path/test.fpas:17';
+  const Hint: string := Report.WindowFailure(Input.ToUtf8Bytes());
+  Assert.ContainsText('-noreset', Hint);
+  Assert.IsTrue(Strings.IndexOf(Hint, 'private-path') is None);
+end procedure;
+
+end unit;
+

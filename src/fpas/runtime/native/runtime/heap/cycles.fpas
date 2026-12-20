@@ -1,0 +1,143 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#cycles)
+
+unit Native.Runtime.Heap.Cycles;
+
+uses Native.Runtime.Heap.Counts as Counts;
+uses Native.Runtime.Heap.Edges as Edges;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Register Table in Heap when the first delivery enters its ring. Every cycle
+// crosses a queued delivery. The private table has no routine, so this word
+// can point back to the link that refers to it. Neither link owns a reference.
+@Rt.Routine
+public procedure Register(Heap: Mem.Address; Table: Mem.Address);
+begin
+  const First: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapCandidates);
+  Mem.StoreAddress(Table, Layout.ObjectAux, First);
+  Mem.StoreAddress(
+    Table,
+    Layout.ObjectRoutine,
+    Mem.AddressFromBits(Mem.AddressBits(Heap) + Layout.HeapCandidates)
+  );
+  if First <> Mem.NullAddress then
+    Mem.StoreAddress(
+      First,
+      Layout.ObjectRoutine,
+      Mem.AddressFromBits(Mem.AddressBits(Table) + Layout.ObjectAux)
+    );
+  end if;
+
+  Mem.StoreAddress(Heap, Layout.HeapCandidates, Table);
+end procedure;
+
+// Remove a registered Table after the final receive or before reclaiming it.
+@Rt.Routine
+public procedure Remove(Table: Mem.Address);
+begin
+  const Link: Mem.Address := Mem.LoadAddress(Table, Layout.ObjectRoutine);
+  const Next: Mem.Address := Mem.LoadAddress(Table, Layout.ObjectAux);
+  Mem.StoreAddress(Link, cast 0 as uint64, Next);
+  if Next <> Mem.NullAddress then
+    Mem.StoreAddress(Next, Layout.ObjectRoutine, Link);
+  end if;
+
+  Mem.StoreAddress(Table, Layout.ObjectAux, Mem.NullAddress);
+  Mem.StoreAddress(Table, Layout.ObjectRoutine, Mem.NullAddress);
+end procedure;
+
+// Unlink dead candidates in Heap before returning their storage to the allocator.
+@Rt.Routine
+public procedure Unlink(Heap: Mem.Address);
+begin
+  var Item: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapCandidates);
+  while Item <> Mem.NullAddress do
+    const Next: Mem.Address := Mem.LoadAddress(Item, Layout.ObjectAux);
+    if Mem.LoadU64(Item, Layout.ObjectStrong) = cast 0 as uint64 then
+      Remove(Item);
+    end if;
+
+    Item := Next;
+  end while;
+end procedure;
+
+// Subtract one trial count for every internal edge. The real counts stay intact.
+@Rt.Routine
+function Trial(Heap: Mem.Address): Mem.Address;
+begin
+  var Item: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapCandidates);
+  while Item <> Mem.NullAddress do
+    Edges.Candidate(Heap, Item);
+    Item := Mem.LoadAddress(Item, Layout.ObjectAux);
+  end while;
+  var Nodes: Mem.Address := Mem.NullAddress;
+  Item := Mem.LoadAddress(Heap, Layout.HeapPending);
+  while Item <> Mem.NullAddress do
+    Mem.StoreAddress(Heap, Layout.HeapPending, Mem.LoadAddress(Item, Layout.ObjectPending));
+    Mem.StoreAddress(Item, Layout.ObjectPending, Nodes);
+    Nodes := Item;
+    Edges.Apply(Heap, Item, cast 3 as uint64);
+    Item := Mem.LoadAddress(Heap, Layout.HeapPending);
+  end while;
+
+  return Nodes;
+end function;
+
+@Rt.Routine
+procedure Survivors(Heap: Mem.Address; Nodes: Mem.Address);
+begin
+  var Item: Mem.Address := Nodes;
+  while Item <> Mem.NullAddress do
+    if Mem.LoadU64(Item, Layout.ObjectDrops) <> cast 0 as uint64 then
+      Edges.Protect(Heap, Item);
+    end if;
+
+    Item := Mem.LoadAddress(Item, Layout.ObjectPending);
+  end while;
+
+  Item := Mem.LoadAddress(Heap, Layout.HeapPending);
+  while Item <> Mem.NullAddress do
+    Mem.StoreAddress(Heap, Layout.HeapPending, Mem.LoadAddress(Item, Layout.ObjectDrops));
+    Edges.Apply(Heap, Item, cast 4 as uint64);
+    Item := Mem.LoadAddress(Heap, Layout.HeapPending);
+  end while;
+end procedure;
+
+// Detach cyclic garbage in Heap with the workers stopped and all pending drops applied.
+// The caller invalidates weak registrations and frees the dead set as one batch.
+@Rt.Routine
+public procedure Detach(Heap: Mem.Address);
+begin
+  const Nodes: Mem.Address := Trial(Heap);
+  Survivors(Heap, Nodes);
+  var Item: Mem.Address := Nodes;
+  while Item <> Mem.NullAddress do
+    if Mem.LoadU8(Item, Layout.ObjectState) = cast 3 as uint8 then
+      Edges.Apply(Heap, Item, cast 5 as uint64);
+    end if;
+
+    Item := Mem.LoadAddress(Item, Layout.ObjectPending);
+  end while;
+
+  if Mem.LoadAddress(Heap, Layout.HeapDead) <> Mem.NullAddress then
+    Counts.Fail(Mem.Text('invalid cycle survivor'));
+  end if;
+
+  Item := Nodes;
+  while Item <> Mem.NullAddress do
+    const Next: Mem.Address := Mem.LoadAddress(Item, Layout.ObjectPending);
+    if Mem.LoadU8(Item, Layout.ObjectState) = cast 3 as uint8 then
+      Counts.Drop(Heap, Item, Mem.LoadU64(Item, Layout.ObjectStrong));
+    else
+      Mem.StoreU64(Item, Layout.ObjectDrops, cast 0 as uint64);
+      Mem.StoreU8(Item, Layout.ObjectState, cast 0 as uint8);
+      Mem.StoreAddress(Item, Layout.ObjectPending, Mem.NullAddress);
+    end if;
+
+    Item := Next;
+  end while;
+end procedure;
+
+end unit;
+

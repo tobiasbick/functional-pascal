@@ -1,0 +1,198 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui/host.md#tests)
+
+unit Tests.Fpas.Std.Ui.Tui.Controls;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Headless as Head;
+uses Std.Ui.Tui.Views as Views;
+
+type State = record
+  Count: int64 := 0;
+  Checked: boolean := false;
+  Active: boolean := false;
+end record;
+
+type Msg = enum
+  Add;
+  Toggle;
+  Choose;
+  Reset;
+end enum;
+
+type Session = Head.Session of (State, Msg, boolean);
+
+type View = Views.View of Msg;
+
+type Transition = Mvu.Transition of (State, Msg, boolean);
+
+type Key = Console.Key;
+
+type Event = Console.Event;
+
+const Plain: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+
+function Update(S: State; Action: Msg): Transition;
+begin
+  var N: State := S;
+  case Action of
+    when Msg.Add:
+      N.Count := S.Count + 1;
+    when Msg.Toggle:
+      N.Checked := not S.Checked;
+    when Msg.Choose:
+      N.Active := true;
+    when Msg.Reset:
+      N.Active := false;
+  end case;
+
+  return Transition(Model := N);
+end function;
+
+function Screen(S: State; Size: Console.Dimensions): View;
+begin
+  const Ink: Tui.Style := Tui.Style(Bold := true);
+  return View.Column(
+    [
+      View.Button('add', 'Add', Msg.Add, S.Count < 2),
+      View.Link('check', Views.Check(S.Checked, '界'), Msg.Toggle, Tui.Style()),
+      Views.MenuItem('menu', 'Menu', Size.Columns, S.Active, Msg.Choose, Ink),
+      Views.Tab('report', 'Report', Msg.Reset, not S.Active, Ink)
+    ], Views.Flow()
+  );
+end function;
+
+function Start(Columns: int64): Session;
+begin
+  const Options: Head.Options of (State, boolean) := Head.Options();
+  return Head.Start(
+    State(),
+    Update,
+    Screen,
+    Console.Dimensions(Columns := Columns, Rows := 25),
+    Options
+  ).Unwrap();
+end function;
+
+procedure Send(var S: Session; Input: Event; Id: string);
+begin
+  Assert.Equal(Mvu.Admission.Accepted, Head.Send(var S, Input));
+  const Step: Head.StepResult := Head.Step(var S).Unwrap();
+  Assert.IsTrue(Step in [Head.StepResult.Rendered, Head.StepResult.Unchanged]);
+  const After: Head.SessionSnapshot of (State, Msg) := Head.Snapshot(S);
+  Assert.Equal(Some(Id), After.FocusId);
+  var Focused: int64 := 0;
+  for Control: Frames.Control of Msg in Frames.Controls(After.Picture) do
+    if Control.Focused then
+      Assert.Equal(Id, Control.Id);
+      Assert.IsTrue(Control.Enabled);
+      Focused := Focused + 1;
+    end if;
+  end for;
+
+  Assert.Equal(1, Focused);
+end procedure;
+
+function Click(X: int64; Y: int64): Event;
+begin
+  return Event.MouseDown(Console.Button.Left, Console.Cell(Column := X, Row := Y), Plain);
+end function;
+
+function Cell(S: Session; X: int64; Y: int64): Frames.Cell;
+begin
+  return Frames.CellAt(Head.Snapshot(S).Picture, Console.Cell(Column := X, Row := Y)).Unwrap();
+end function;
+
+@Test.Theory
+@Test.InlineData(80, 56)
+@Test.InlineData(56, 80)
+procedure DisabledButtonReleasesFocusAndRejectsInput(Columns: int64; Other: int64);
+begin
+  var S: Session := Start(Columns);
+  Send(var S, Event.KeyPressed(Key.Enter, Plain), 'add');
+  Assert.Equal(1, Head.Snapshot(S).Model.Count);
+  Send(var S, Event.Resized(Console.Dimensions(Columns := Other, Rows := 25)), 'add');
+  Send(var S, Click(3, 0), 'check');
+  Assert.Equal(2, Head.Snapshot(S).Model.Count);
+  Assert.Equal('·', Cell(S, 0, 0).Text);
+  Assert.IsFalse(Cell(S, 0, 0).Appearance.Inverse);
+  Send(var S, Click(3, 0), 'check');
+  Send(
+    var S, Event.KeyPressed(
+      Key.Tab, Plain with
+        Shift := true;
+      end with
+    ), 'report'
+  );
+  Send(var S, Event.KeyPressed(Key.Tab, Plain), 'check');
+  Assert.Equal(2, Head.Snapshot(S).Model.Count);
+  Head.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80, 56)
+@Test.InlineData(56, 80)
+procedure CheckLinkTogglesOncePerActivation(Columns: int64; Other: int64);
+begin
+  var S: Session := Start(Columns);
+  Send(var S, Click(5, 1), 'check');
+  Assert.Equal('x', Cell(S, 1, 1).Text);
+  Assert.IsTrue(Cell(S, 4, 1).Appearance.Inverse);
+  Send(
+    var S,
+    Event.MouseUp(Console.Button.Left, Console.Cell(Column := 5, Row := 1), Plain),
+    'check'
+  );
+  Send(var S, Click(6, 1), 'check');
+  Assert.IsTrue(Head.Snapshot(S).Model.Checked);
+  Send(var S, Event.TextEntered(' ', Plain), 'check');
+  Assert.Equal(' ', Cell(S, 1, 1).Text);
+  Send(var S, Event.KeyPressed(Key.Enter, Plain), 'check');
+  Send(var S, Event.Resized(Console.Dimensions(Columns := Other, Rows := 25)), 'check');
+  Assert.IsTrue(Head.Snapshot(S).Model.Checked);
+  Assert.Equal('x', Cell(S, 1, 1).Text);
+  Send(var S, Event.Resized(Console.Dimensions(Columns := 5, Rows := 4)), 'check');
+  Send(var S, Click(4, 1), 'check');
+  Assert.IsTrue(Head.Snapshot(S).Model.Checked);
+  Assert.Equal(' ', Cell(S, 4, 1).Text);
+  Head.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80, 56)
+@Test.InlineData(56, 80)
+procedure MenuAndTabKeepSelectionSeparateFromFocus(Columns: int64; Other: int64);
+begin
+  var S: Session := Start(Columns);
+  Send(var S, Click(Columns - 1, 2), 'menu');
+  Assert.Equal('›', Cell(S, 0, 2).Text);
+  Assert.IsTrue(Cell(S, 0, 2).Appearance.Inverse);
+  Send(var S, Event.KeyPressed(Key.Tab, Plain), 'report');
+  Assert.Equal('›', Cell(S, 0, 2).Text);
+  Assert.IsFalse(Cell(S, 0, 2).Appearance.Inverse);
+  Assert.IsTrue(Cell(S, 0, 3).Appearance.Inverse);
+  Send(var S, Event.KeyPressed(Key.Enter, Plain), 'report');
+  Assert.Equal('●', Cell(S, 0, 3).Text);
+  Send(var S, Event.Resized(Console.Dimensions(Columns := Other, Rows := 25)), 'report');
+  Send(
+    var S, Event.KeyPressed(
+      Key.Tab, Plain with
+        Shift := true;
+      end with
+    ), 'menu'
+  );
+  Assert.IsTrue(Cell(S, 0, 3).Appearance.Underlined);
+  Assert.IsFalse(Cell(S, 0, 3).Appearance.Inverse);
+  Send(var S, Event.TextEntered(' ', Plain), 'menu');
+  Assert.IsTrue(Head.Snapshot(S).Model.Active);
+  Send(var S, Click(0, 3), 'report');
+  Assert.IsFalse(Head.Snapshot(S).Model.Active);
+  Head.Close(var S);
+end procedure;
+
+end unit;
+

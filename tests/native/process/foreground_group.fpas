@@ -1,0 +1,175 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program ForegroundGroup;
+
+#if target.os = 'linux'
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Process.Native as Native;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function GetPgrp(): int32 external LibC name 'getpgrp';
+
+@Rt.Routine
+function TcGetPgrp(Fd: int32): int32 external LibC name 'tcgetpgrp';
+
+@Rt.Routine
+function ReadFd(Fd: int32; Buffer: Mem.Address; Count: uint64): int64 external LibC name 'read';
+
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__errno_location';
+
+@Rt.Routine
+function LastError(): int32;
+begin
+  return cast (Mem.LoadU64(Errno(), cast 0 as uint64) and cast $ffffffff as uint64) as int32;
+end function;
+
+function ReadLineFromStdin(): string;
+begin
+  const ByteSlot: Mem.Address := Mem.Allocate(cast 1 as uint64);
+  if ByteSlot = Mem.NullAddress then
+    panic('Cannot allocate stdin byte buffer');
+  end if;
+
+  var Bytes: array of uint8 := [];
+  while true do
+    const Count: int64 := ReadFd(cast 0 as int32, ByteSlot, cast 1 as uint64);
+    if Count = cast 1 as int64 then
+      const Value: uint8 := Mem.LoadU8(ByteSlot, cast 0 as uint64);
+      if Value = cast 10 as uint8 then
+        break;
+      end if;
+
+      if Value <> cast 13 as uint8 then
+        Bytes := Bytes + [Value];
+      end if;
+    elsif Count = cast 0 as int64 then
+      break;
+    elsif LastError() <> cast 4 as int32 then
+      Mem.Free(ByteSlot);
+      panic('Failed to read terminal line from stdin');
+    end if;
+  end while;
+
+  Mem.Free(ByteSlot);
+  return Utf8.Decode(Bytes).Unwrap();
+end function;
+
+procedure RunChild(ParentGroupText: string);
+begin
+  const ParentGroup: int64 := case Json.TryToInt64(Json.JsonValue.NumberValue(ParentGroupText)) of
+    when Some(const Value: int64): Value;
+    when None: 0;
+  end case;
+  const MyGroup: int64 := cast GetPgrp() as int64;
+  if (ParentGroup <= 0) or (MyGroup <= 0) or (MyGroup = ParentGroup) then
+    panic('Child must run in its own process group');
+  end if;
+
+  if cast TcGetPgrp(cast 0 as int32) as int64 <> MyGroup then
+    panic('Child must start as the terminal foreground group');
+  end if;
+
+  Console.WriteLn('child-ready');
+  const Line: string := ReadLineFromStdin();
+  Console.WriteLn('fg-child-ok');
+  Console.WriteLn('got=' + Line);
+end procedure;
+
+procedure RunParent(SelfExecutable: string);
+begin
+  const MyGroup: int64 := cast GetPgrp() as int64;
+  const Before: int64 := cast TcGetPgrp(cast 0 as int32) as int64;
+  if (MyGroup <= 0) or (Before <> MyGroup) then
+    panic('Parent must start as the terminal foreground group');
+  end if;
+
+  if not (Child.StartWithOptions(
+    SelfExecutable + '.missing', [], Child.StartOptions(InheritStdin := true)
+  ) is Error(Child.IoError.NotFound))
+  then
+    panic('Expected a launch failure for a missing executable');
+  end if;
+
+  if cast TcGetPgrp(cast 0 as int32) as int64 <> MyGroup then
+    panic('Terminal foreground group was not restored after launch failure');
+  end if;
+
+  var ChildOut: array of uint8 := [];
+  var ChildErr: array of uint8 := [];
+  begin
+    using const Sub: Native.Handle := Child.StartWithOptions(
+      SelfExecutable,
+      ['child', Format.Int64(MyGroup, Format.Radix.Decimal)],
+      Child.StartOptions(InheritStdin := true)
+    ).Unwrap();
+    var Announced: boolean := false;
+    var Closed: boolean := false;
+    var Exited: boolean := false;
+    while not (Closed and Exited) do
+      case Child.WaitNext(Sub, 5000).Unwrap() of
+        when None:
+          panic('Timed out waiting for foreground child');
+        when Some(Child.Event.Stdout(const Chunk: array of uint8)):
+          ChildOut := ChildOut + Chunk;
+          if not Announced and ('child-ready' in Utf8.Decode(ChildOut).Unwrap()) then
+            Announced := true;
+            Console.WriteLn('parent-ready');
+          end if;
+        when Some(Child.Event.Stderr(const Chunk: array of uint8)):
+          ChildErr := ChildErr + Chunk;
+        when Some(Child.Event.OutputClosed):
+          Closed := true;
+        when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
+          if Status <> Child.ExitStatus.Exited(0) then
+            panic('Foreground child failed: ' + Utf8.Decode(ChildErr).Unwrap());
+          end if;
+
+          Exited := true;
+      end case;
+    end while;
+  end;
+
+  const OutputText: string := Utf8.Decode(ChildOut).Unwrap();
+  if not ('fg-child-ok' in OutputText) or not ('got=hello-tty' in OutputText) then
+    panic('Unexpected child output: ' + OutputText);
+  end if;
+
+  const After: int64 := cast TcGetPgrp(cast 0 as int32) as int64;
+  if After <> MyGroup then
+    panic('Terminal foreground group was not restored after child exit');
+  end if;
+
+  Console.WriteLn('fg-restored-ok');
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() = 2) and (Args[0] = 'parent') then
+    RunParent(Args[1]);
+  elsif (Args.Length() = 2) and (Args[0] = 'child') then
+    RunChild(Args[1]);
+  else
+    panic('Expected parent or child arguments');
+  end if;
+end;
+#else
+begin
+  null;
+end;
+#endif
+
+end program;
+

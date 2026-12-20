@@ -1,0 +1,46 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#numerics)
+
+unit Compiler.Image.Numerics;
+
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Numerics.BinaryFloat as BinaryEncoding;
+uses Compiler.Numerics.Decimal as DecimalEncoding;
+uses Compiler.Numerics.Integer as NumInteger;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+
+// Encode Lit for the numeric layout Target, including subrange bounds. AllowFractionToInteger
+// permits an exactly integral fractional spelling. Return None when the type or value cannot be
+// encoded.
+public function EncodeConstant(
+  Lit: NumLiteral.LiteralSpec;
+  Target: int64;
+  AllowFractionToInteger: boolean
+): option of array of uint8;
+begin
+  if ImageTypes.TypePart(Target, 0) = ImageWire.KindSubrange then
+    case NumInteger.EncodeInteger(Lit, ImageWire.Int64Type, AllowFractionToInteger) of
+      when None:
+        return None;
+      when Some(const Bytes: array of uint8):
+        const Value: int64 := NumInteger.DecodeSigned64(Bytes);
+        const Bounds: ImageTypes.SubrangeInfo := ImageTypes.SubrangeOf(Target);
+        if (Value < Bounds.Low) or (Value > Bounds.High) then
+          return None;
+        end if;
+
+        return Some(Bytes);
+    end case;
+  elsif (Target >= ImageWire.Int8Type) and (Target <= ImageWire.UInt128Type) then
+    return NumInteger.EncodeInteger(Lit, Target, AllowFractionToInteger);
+  elsif Target = ImageWire.DecimalType then
+    return DecimalEncoding.EncodeDecimal(Lit);
+  elsif (Target >= ImageWire.Float16Type) and (Target <= ImageWire.Float128Type) then
+    return BinaryEncoding.EncodeBinaryFloat(Lit, Target);
+  end if;
+
+  return None;
+end function;
+
+end unit;
+

@@ -1,0 +1,124 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+program TaskBatches;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+
+type Problem = error
+  Rejected;
+end error;
+
+type Gates = record
+  // Notification that the worker has started.
+  public Ready: Mailboxes.Mailbox of int64;
+  // Mailbox where the worker waits for cancellation.
+  public Idle: Mailboxes.Mailbox of int64;
+end record;
+
+type Guard = record
+  // Text emitted during resource cleanup.
+  public Message: string;
+
+  release procedure Release(Self: Guard);
+  begin
+    var Total: int64 := 0;
+    for Index: int64 := 1 to 500 do
+      Total := Total + Index;
+    end for;
+
+    if Total <> 125250 then
+      panic('bad cleanup');
+    end if;
+
+    Console.Write(Self.Message);
+  end procedure;
+end record;
+
+function CountFrom(
+  Initial: int64;
+  Increments: array of int64;
+  Limit: int64
+): result of (array of int64, Problem);
+  function Count(Increment: int64): result of (int64, Problem);
+  begin
+    var Total: int64 := 0;
+    for Index: int64 := 1 to Increment do
+      Total := Total + 1;
+    end for;
+
+    return Ok(Initial + Total);
+  end function;
+
+begin
+  return Tasks.MapBounded(Increments, Limit, Count);
+end function;
+
+function Group(Initial: int64): result of (array of int64, Problem);
+begin
+  return CountFrom(Initial, [900, 1], 2);
+end function;
+
+function Started(Environment: Gates): result of (int64, Problem);
+begin
+  using const Resource: Guard := Guard(Message := 'cleanup');
+  discard Mailboxes.Send(Environment.Ready, 0);
+  discard Mailboxes.Receive(Environment.Idle, 10000);
+  return Ok(0);
+end function;
+
+function Reject(Environment: Gates): result of (int64, Problem);
+begin
+  if Mailboxes.Receive(Environment.Ready, 5000) <> Mailboxes.Delivery.Received(0) then
+    panic('The sibling did not acquire its guard');
+  end if;
+
+  return Error(Problem.Rejected);
+end function;
+
+function Pending(Environment: Gates): result of (int64, Problem);
+begin
+  Console.Write('unexpected');
+  return Ok(0);
+end function;
+
+begin
+  if Group(10).Unwrap() <> [910, 11] then
+    panic('input order');
+  end if;
+
+  if Group(1).Unwrap() <> [901, 2] then
+    panic('run again');
+  end if;
+
+  if CountFrom(10, [1, 900, 1], 1).Unwrap() <> [11, 910, 11] then
+    panic('serial group');
+  end if;
+
+  if Tasks.MapBounded([0, 0], 2, Group).Unwrap() <> [[900, 1], [900, 1]] then
+    panic('nested groups');
+  end if;
+
+  const Empty: array of function(): result of (int64, Problem) := [];
+  if Tasks.RunBatch(Empty, 4).Unwrap().Length() <> 0 then
+    panic('empty group');
+  end if;
+
+  const Environment: Gates := Gates(Ready := Mailboxes.Open(1), Idle := Mailboxes.Open(1));
+  const Stopped: result of (array of int64, Problem) := Tasks.MapBounded(
+    [Started, Reject, Pending],
+    2,
+    function(
+      Work: function(Input: Gates): result of (int64, Problem)
+    ): result of (int64, Problem) begin
+      return Work(Environment);
+    end function
+  );
+  if Stopped <> Error(Problem.Rejected) then
+    panic('wrong error');
+  end if;
+end;
+
+end program;
+

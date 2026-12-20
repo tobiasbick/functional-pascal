@@ -1,0 +1,75 @@
+// [Documentation](../../../../README.md#inputs)
+
+unit Gallery.Pages.Inputs.State;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Ui.Tui.Editor as Editor;
+
+// Committed workspace settings and the draft of the active field.
+public type State = record
+  // Workspace owner.
+  public Name: string := 'Maya Okafor';
+  // Number of seats from zero to 99.
+  public Seats: int64 := 3;
+  // Project name filter.
+  public Search: string := '';
+  // Multiline workspace notes.
+  public Notes: string := 'Review the release notes.'#10'Check the keyboard shortcuts.';
+  // Focus ID of the active editor. An empty ID means navigation mode.
+  public Editing: string := '';
+  // Uncommitted text, caret and selection.
+  public Draft: Editor.State := Editor.State();
+end record;
+
+// Actions sent by the fields and the gallery keyboard handler.
+public type Message = enum
+  // Start editing the field identified by Id.
+  Edit(Id: string);
+  // Apply Event to the active editor.
+  Change(Event: Console.Event);
+  // Add Delta to the seat count.
+  Step(Delta: int64);
+end enum;
+
+// Return the draft for Id, or start with its committed value in S.
+public function Field(S: State; Id: string): Editor.State;
+requires Id in ['first', 'seats', 'search', 'notes'];
+ensures (Draft: Editor.State): (Draft.Caret >= 0) and (Draft.Caret <= Draft.Text.Length());
+begin
+  if Id = S.Editing then
+    return S.Draft;
+  end if;
+
+  case Id of
+    when 'first':
+      return Editor.Start(S.Name);
+    when 'seats':
+      return Editor.Start(Format.Int64(S.Seats, Format.Radix.Decimal)) with
+        Anchor := 0;
+      end with;
+    when 'notes':
+      return Editor.StartLines(S.Notes);
+    else
+      return Editor.Start(S.Search);
+  end case;
+end function;
+
+// Return a valid seat count for Text, or None for an incomplete or invalid value.
+public function SeatCount(Text: string): option of int64;
+begin
+  case Parse.Int64(Text, Format.Radix.Decimal) of
+    when Ok(const Count: int64):
+      if (Count >= 0) and (Count <= 99) then
+        return Some(Count);
+      end if;
+    when Error(_):
+      null;
+  end case;
+
+  return None;
+end function;
+
+end unit;
+

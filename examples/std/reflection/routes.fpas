@@ -1,0 +1,46 @@
+// [Documentation](../README.md#reflection)
+
+program Routes;
+
+uses Std.Console as Console;
+uses Std.Reflection as Reflect;
+
+@Reflect.Retention(Reflect.RetentionPolicy.Runtime)
+@Reflect.Target([Reflect.ElementType.Method])
+type Route = annotation
+  Value: string;
+  Verb: string := 'GET';
+end annotation;
+
+type Users = record
+  @Route(Value := '/users', Verb := 'GET')
+  public static function List(): string;
+  begin
+    return 'users';
+  end function;
+end record;
+
+function RouteFor(MethodName: string): option of Route;
+begin
+  const Handler: Reflect.MethodInfo := try Users.typeinfo.GetMethod(MethodName);
+  return Handler.GetAnnotation(Route.typeinfo);
+end function;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  case RouteFor('List') of
+    when Some(const Metadata: Route):
+      Console.WriteLn(Metadata.Verb + ' ' + Metadata.Value);
+    when None:
+      null;
+  end case;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

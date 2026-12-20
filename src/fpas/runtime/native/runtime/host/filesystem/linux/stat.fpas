@@ -1,0 +1,123 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Linux.Stat;
+
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os <> 'linux' or target.arch <> 'x86_64'
+#error 'Add the native stat layout for this target'
+#endif
+library LibC
+  linux 'libc.so.6';
+end library;
+
+// Bytes required by the glibc x86-64 stat structure.
+@Rt.Routine
+public function BufferSize(): uint64;
+begin
+  return cast 144 as uint64;
+end function;
+
+// Write metadata for Name to Info. Follow the final link. Return zero or -1.
+@Rt.Routine
+public function Follow(Name: Mem.Address; Info: Mem.Address): int32 external LibC name 'stat';
+
+// Write metadata for the final entry at Name to Info. Return zero or -1.
+@Rt.Routine
+public function Link(Name: Mem.Address; Info: Mem.Address): int32 external LibC name 'lstat';
+
+// Write metadata for Descriptor to Info. Return zero or -1.
+@Rt.Routine
+public function File(Descriptor: int32; Info: Mem.Address): int32 external LibC name 'fstat';
+
+// Write metadata for Name relative to Parent to Info. Flags select link handling. Return zero or -1.
+@Rt.Routine
+public function At(
+  Parent: int32;
+  Name: Mem.Address;
+  Info: Mem.Address;
+  Flags: int32
+): int32 external LibC name 'fstatat';
+
+// Read the device from Info.
+@Rt.Routine
+public function Device(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 0 as uint64);
+end function;
+
+// Read the inode from Info.
+@Rt.Routine
+public function Inode(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 8 as uint64);
+end function;
+
+// Read the hard-link count from Info.
+@Rt.Routine
+public function LinkCount(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 16 as uint64);
+end function;
+
+// Read the type and permission bits from Info.
+@Rt.Routine
+public function Mode(Info: Mem.Address): uint64;
+begin
+  return Objects.ReadU32(Info, cast 24 as uint64);
+end function;
+
+// Read the file type bits from Info.
+@Rt.Routine
+public function Kind(Info: Mem.Address): uint64;
+begin
+  return Mode(Info) and cast 61440 as uint64;
+end function;
+
+// Read the owner user ID from Info.
+@Rt.Routine
+public function User(Info: Mem.Address): uint64;
+begin
+  return Objects.ReadU32(Info, cast 28 as uint64);
+end function;
+
+// Read the owner group ID from Info.
+@Rt.Routine
+public function Group(Info: Mem.Address): uint64;
+begin
+  return Objects.ReadU32(Info, cast 32 as uint64);
+end function;
+
+// Read the file length bits from Info.
+@Rt.Routine
+public function Length(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 48 as uint64);
+end function;
+
+// Read seconds from the access (0), modification (1), or status change (2) timestamp in Info.
+@Rt.Routine
+public function Seconds(Info: Mem.Address; TimeIndex: uint64): uint64;
+begin
+  return Mem.LoadU64(Info, cast 72 as uint64 + TimeIndex * cast 16 as uint64);
+end function;
+
+// Read nanoseconds from the access (0), modification (1), or status change (2) timestamp in Info.
+@Rt.Routine
+public function Nanoseconds(Info: Mem.Address; TimeIndex: uint64): uint64;
+begin
+  return Mem.LoadU64(Info, cast 80 as uint64 + TimeIndex * cast 16 as uint64);
+end function;
+
+// Compare the native identity in Info to the expected host metadata if supplied.
+@Rt.Routine
+public function Matches(Info: Mem.Address; Expected: Mem.Address): boolean;
+begin
+  return Expected = Mem.NullAddress or (Device(Info) = Mem.LoadU64(Expected, cast 32 as uint64)
+    and Inode(Info) = Mem.LoadU64(Expected, cast 40 as uint64));
+end function;
+
+end unit;
+

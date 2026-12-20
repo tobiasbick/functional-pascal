@@ -1,0 +1,135 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-layout.md#register-arguments)
+
+unit Compiler.Backend.X64.Frames.TailCalls;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Frames.Registers as Registers;
+uses Compiler.Backend.X64.Machine.Arc as Arc;
+uses Compiler.Backend.X64.Machine.Transfers as Transfers;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// The target copies the words into its own frame before any safepoint.
+procedure FillWindow(F: Frame.Layout; Inputs: array of int64; Start: int64);
+begin
+  const State: Mem.Address := F.State;
+  if Start = Inputs.Length() then
+    Encoding.Zero(State, Encoding.Arg0);
+    return;
+  end if;
+
+  Encoding.Address(State, Encoding.Arg0, Code.TargetRuntimeData, Layout.TaskStateSize);
+  for I: int64 := Start to Inputs.Length() - 1 do
+    const Id: int64 := Inputs[I];
+    var Source: uint64 := Encoding.Rax;
+    if F.ValueReg[Id] >= 0 then
+      Source := cast F.ValueReg[Id] as uint64;
+    else
+      Frame.LoadValue(F, Source, Id);
+    end if;
+
+    Encoding.IndirectOp(
+      State, cast $89 as uint64, Source, Encoding.Arg0, cast (I - Start) as uint64 * Layout.WordSize
+    );
+  end for;
+end procedure;
+
+// Emit a tail jump from block B of F with Inputs. For an Indirect call,
+// Inputs[0] holds the closure. Otherwise Routine selects the direct target.
+// Active tasks and runtime hooks fall through to the ordinary call.
+public procedure Emit(
+  F: Frame.Layout;
+  Inputs: array of int64;
+  Routine: uint64;
+  Indirect: boolean;
+  B: int64
+);
+requires F.Inline and (not Indirect or (Inputs.Length() > 0));
+begin
+  const State: Mem.Address := F.State;
+  const Start: int64 := if Indirect then
+    1
+  else
+    0
+  end if;
+  const Arity: int64 := Inputs.Length() - Start;
+  const Entry: uint64 := if Indirect then
+    cast 0 as uint64
+  else
+    Registers.Target(F.RegisterArity, Routine, Arity)
+  end if;
+  const Bytes: uint64 := Layout.TaskStateSize + cast Arity as uint64 * Layout.WordSize;
+  if (Entry = cast 0 as uint64) and (Bytes > Code.Get(State, Code.RuntimeBytes)) then
+    return;
+  end if;
+
+  Encoding.Address(State, Encoding.R8, Code.TargetExecutionCells, cast 0 as uint64);
+  Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Encoding.R8, Layout.TaskStateHooks);
+  Encoding.IndirectOp(State, cast $0b as uint64, Encoding.Rax, Encoding.R8, Layout.TaskStateActive);
+  Code.EmitBytes(State, [$48, $85, $c0, $0f, $85]);
+  const Hooks: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+
+  // Resolve the closure before touching the untraced transfer window.
+  if Indirect then
+    Frame.LoadValue(F, Encoding.Arg0, Inputs[0]);
+    Encoding.CallImport(State, Imports.FpnClosure);
+    Encoding.Move(State, Encoding.R8, Encoding.Rax);
+  end if;
+
+  Arc.Tail(F, Inputs, B);
+  var Target: uint64 := Routine;
+  if Entry <> cast 0 as uint64 then
+    // R8 and R9 can carry arguments. Keep the execution pointer in RAX.
+    Encoding.IndirectOp(
+      State,
+      cast $8b as uint64,
+      Encoding.Rax,
+      Encoding.R8,
+      Layout.TaskStateCurrent
+    );
+    Frame.LoadArguments(F, Inputs);
+    Target := Entry;
+  else
+    FillWindow(F, Inputs, Start);
+    var Cells: uint64 := Encoding.R8;
+    if Indirect then
+      Frame.LoadValue(F, Encoding.Arg1, Inputs[0]);
+      Cells := Encoding.R11;
+      Encoding.Address(State, Cells, Code.TargetExecutionCells, cast 0 as uint64);
+    else
+      Encoding.Zero(State, Encoding.Arg1);
+    end if;
+
+    Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Cells, Layout.TaskStateCurrent);
+  end if;
+
+  Encoding.FrameOp(
+    State,
+    cast $8b as uint64,
+    Encoding.R11,
+    Frame.ShadowOffset(Layout.FramePrevious)
+  );
+  Encoding.IndirectOp(
+    State,
+    cast $89 as uint64,
+    Encoding.R11,
+    Encoding.Rax,
+    Layout.ExecutionFrames
+  );
+  Frame.RestoreCallee(F);
+  if Indirect then
+    Code.EmitBytes(State, [$c9, $41, $ff, $e0]);
+  else
+    Code.EmitBytes(State, [$c9, $e9]);
+    Code.Relative(State, Code.TargetFunction, Target);
+  end if;
+
+  Transfers.Patch(State, Hooks, Code.Here(State));
+end procedure;
+
+end unit;
+

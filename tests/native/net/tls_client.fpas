@@ -1,0 +1,228 @@
+// [Documentation](../../../docs/pascal/program-structure/native-tls.md#tests)
+
+program TlsClientFixture;
+
+uses Std.Console as Console;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Net.Http as Http;
+uses Std.Net.Sockets as Net;
+uses Std.Net.Tls as Tls;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+procedure Exchange(At: Net.Endpoint; Identity: string);
+begin
+  using const Stream: Tls.TlsStream := Tls.Connect(At, Identity, 5000).Unwrap();
+  const Request: array of uint8 := 'GET / HTTP/1.0'#13#10#13#10.ToUtf8Bytes();
+  if (Tls.Write(Stream, Request, 5000).Unwrap() <> cast Request.Length() as uint64) then
+    panic('Incomplete request');
+  end if;
+  var Response: array of uint8 := [];
+  repeat
+    const Chunk: array of uint8 := Tls.Read(Stream, 257, 5000).Unwrap();
+    if Chunk.Length() = 0 then
+      break;
+    end if;
+
+    Response := Response + Chunk;
+    if Response.Length() > 32000 then
+      panic('Unexpected TLS response size');
+    end if;
+  until false;
+  const Body: string := Utf8.Decode(Response).Unwrap();
+  if not Strings.StartsWith(Body, 'HTTP/1.0 200 ok') then
+    panic('Unexpected TLS response');
+  end if;
+
+  if Tls.Read(Stream, 1, 0).Unwrap().Length() <> 0 then
+    panic('TLS EOF changed');
+  end if;
+end procedure;
+
+function StartReader(
+  Scope: Tasks.Scope;
+  Channel: Tls.TlsChannel
+): Tasks.Handle of (array of uint8, Tls.TlsError);
+begin
+  const Worker: Tasks.Handle of (array of uint8, Tls.TlsError) := Tasks.Start(
+    Scope, function(): result of (array of uint8, Tls.TlsError) begin
+      return Channel.Read(1, 4000);
+    end function
+  );
+  for Attempt: int64 := 1 to 1000 do
+    if Channel.Read(1, 0) is Error(Tls.TlsError.Busy) then
+      return Worker;
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+  end for;
+
+  panic('Missing pending TLS read');
+end function;
+
+function Duplex(
+  Scope: Tasks.Scope;
+  At: Net.Endpoint;
+  Pressure: boolean
+): result of (boolean, Tls.TlsError);
+begin
+  using const Stream: Tls.TlsStream := try Tls.Connect(At, 'localhost', 4000);
+  const Channel: Tls.TlsChannel := try Tls.Share(Stream);
+  if not (Channel.Read(1, 15) is Error(Tls.TlsError.Timeout)) then
+    panic('Expected an idle timeout');
+  end if;
+  const Idle: Tasks.Handle of (array of uint8, Tls.TlsError) := StartReader(Scope, Channel);
+  Tasks.Cancel(Idle);
+  if not (Tasks.Join(Idle) is None) then
+    panic('The cancelled read completed');
+  end if;
+  const Reader: Tasks.Handle of (array of uint8, Tls.TlsError) := StartReader(Scope, Channel);
+  if not Pressure then
+    discard try Tls.Write(Stream, 'GET / HTTP/1.0'#13#10#13#10.ToUtf8Bytes(), 3000);
+    const First: array of uint8 := try Tasks.Join(Reader).Unwrap();
+    const Rest: array of uint8 := try Channel.Read(3, 3000);
+    return Ok(Utf8.Decode(First + Rest).Unwrap() = 'HTTP');
+  end if;
+
+  // The reverse server stops reading when the client stops draining its replies.
+  const Block: array of uint8 := array.CreateFilled(4095, cast 65 as uint8) + [cast 10 as uint8];
+  const Writer: Tasks.Handle of (boolean, Tls.TlsError) := Tasks.Start(
+    Scope, function(): result of (boolean, Tls.TlsError) begin
+      for Index: int64 := 1 to 8192 do
+        discard try Channel.Write(Block, 5000);
+      end for;
+
+      return Ok(false);
+    end function
+  );
+  if (try Tasks.Join(Reader).Unwrap()) <> [cast 65 as uint8] then
+    panic('Unexpected TLS reply');
+  end if;
+
+  for Attempt: int64 := 1 to 2000 do
+    if Channel.Write([], 0) is Error(Tls.TlsError.Busy) then
+      const Reply: array of uint8 := try Channel.Read(1, 1000);
+      Tasks.Cancel(Writer);
+      return Ok(
+        Reply = [cast 65 as uint8] and (Tasks.Join(Writer) is None)
+        and (Channel.Read(1, 0) is Error(Tls.TlsError.Closed))
+      );
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+  end for;
+
+  panic('The TLS writer never blocked');
+end function;
+
+procedure CheckTruncation(At: Net.Endpoint; Identity: string);
+begin
+  using const Stream: Tls.TlsStream := Tls.Connect(At, Identity, 5000).Unwrap();
+  const Message: array of uint8 := 'ping'#10.ToUtf8Bytes();
+  if Tls.Write(Stream, Message, 5000).Unwrap() <> cast Message.Length() as uint64 then
+    panic('Incomplete request');
+  end if;
+  var Received: array of uint8 := [];
+  while Received.Length() < 5 do
+    const Chunk: array of uint8 := Tls.Read(Stream, 5, 5000).Unwrap();
+    if Chunk.Length() = 0 then
+      panic('Missing server response');
+    end if;
+
+    Received := Received + Chunk;
+  end while;
+
+  if Utf8.Decode(Received).Unwrap() <> 'gnip'#10 then
+    panic('Unexpected server response');
+  end if;
+
+  Console.WriteLn('READY');
+  if not (Tls.Read(Stream, 5, 5000) is Error(Tls.TlsError.Truncated)) then
+    panic('Expected unclean transport EOF');
+  end if;
+
+  if not (Tls.Read(Stream, 5, 0) is Error(Tls.TlsError.Closed)) then
+    panic('The failed stream stayed open');
+  end if;
+end procedure;
+
+function Produce(
+  Block: array of uint8;
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, Http.HttpError);
+begin
+  // Leave the interactive peer time to respond before its output pipe fills.
+  discard Timers.Sleep(Time.FromMilliseconds(10)).Unwrap();
+  return Ok(Block);
+end function;
+
+function Consume(
+  Expected: string;
+  Info: Http.ResponseHead;
+  Data: array of uint8
+): result of (boolean, Http.HttpError);
+begin
+  return Ok((Info.Status = 413) and (Data = Expected.ToUtf8Bytes()));
+end function;
+
+procedure HttpsRequest(Port: string; Name: string; Trusted: boolean);
+begin
+  const Target: string := 'https://' + Name + ':' + Port + '/';
+  const Reply: result of (Http.Response, Http.HttpError) := Http.Send(
+    Http.Request(Url := Target), [], Http.Options(TotalTimeoutMs := Some(5000))
+  );
+  if Trusted then
+    const Answer: Http.Response := Reply.Unwrap();
+    if (Answer.Head.Status <> 200) or (Answer.Body.Length() = 0) then
+      panic('Unexpected HTTPS response');
+    end if;
+  elsif not (Reply is Error(Http.HttpError.Certificate)) then
+    panic('Expected HTTPS certificate verification to fail');
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Port: uint16 := cast Parse.UInt64(Args[0], Format.Radix.Decimal).Unwrap() as uint16;
+  const At: Net.Endpoint := Net.Endpoint(Address := '127.0.0.1', Port := Port);
+  if Args[2] = 'trusted' then
+    Exchange(At, Args[1]);
+  elsif Args[2] in ['duplex', 'pressure'] then
+    if not Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Tls.TlsError) begin
+        return Duplex(Scope, At, Args[2] = 'pressure');
+      end function, 2
+    ).Unwrap()
+    then
+      panic('TLS duplex failed');
+    end if;
+  elsif Args[2] = 'early' then
+    const Rejection: Http.ResponseHead := Http.Exchange(
+      Http.Request(Url := 'https://localhost:' + Args[0] + '/', Method := 'POST'),
+      Http.BodyMode.Fixed(1073741824), 'data'.ToUtf8Bytes(), Produce, 'x', Consume,
+      Http.Options(TotalTimeoutMs := Some(4000))
+    ).Unwrap();
+    if Rejection.Status <> 413 then
+      panic('Expected an early HTTPS rejection');
+    end if;
+  elsif Args[2] = 'https' then
+    HttpsRequest(Args[0], Args[1], true);
+  elsif Args[2] = 'https-untrusted' then
+    HttpsRequest(Args[0], Args[1], false);
+  elsif Args[2] = 'truncated' then
+    CheckTruncation(At, Args[1]);
+  elsif not (Tls.Connect(At, Args[1], 5000) is Error(Tls.TlsError.Certificate)) then
+    panic('Expected a certificate validation failure');
+  end if;
+
+  Console.WriteLn('TLS verified');
+end;
+
+end program;
+

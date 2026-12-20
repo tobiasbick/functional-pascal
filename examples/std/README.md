@@ -1,0 +1,132 @@
+# Standard library examples
+
+The directories follow the public [Std namespaces](../../docs/specs/std-namespaces.md#current-public-units).
+Each example has one home. Related units can share an example.
+
+Run these commands from the repository root.
+
+```sh
+mkdir -p .temp-data/std-examples
+bin/fpas build examples/std/math/geometry.fpas .temp-data/std-examples/geometry
+./.temp-data/std-examples/geometry
+```
+
+In Windows PowerShell, use these commands.
+
+```powershell
+New-Item -ItemType Directory -Force .temp-data/std-examples
+.\bin\fpas.exe build examples/std/math/geometry.fpas .temp-data/std-examples/geometry.exe
+.\.temp-data\std-examples\geometry.exe
+```
+
+## Ai
+
+- [Local chat](ai/openai.fpas). List models or stream one answer from a running OpenAI-compatible server.
+  See [run the example](../../docs/pascal/std/ai/openai.md#run-the-example) for the arguments.
+
+## Bytes
+
+- [Packet](bytes/packet.fpas). Prefix a payload with its length and finish a `Std.Bytes` buffer.
+
+## Collections
+
+- [Rankings](collections/rankings.fpas). Collect scores with `ArrayList` and sort them with `Arrays`.
+- [Catalogue](collections/catalogue.fpas). Look up titles with `Dictionaries`, skip repeated codes
+  with `LinkedHashSet`, and compare iteration order in `LinkedHashMap` and `TreeMap`.
+- [Queues](collections/queues.fpas). Insert an urgent request at the front of an `ArrayDeque` and
+  take the earliest deadline from a `PriorityQueue`.
+- [Menu tree](collections/tree.fpas). Build a binary tree and visit the root before its children with `Tree`.
+
+## Console
+
+- [Screen](console/screen.fpas). Draw styled terminal rows.
+- [Concurrent renderer](console/renderer.fpas). Read terminal events while another task renders the status line.
+- [Keyboard](console/keyboard.fpas). Move a marker with the arrow keys.
+  See the keyboard case in the [terminal tests](../../tests/native/process/terminalexamples.fpas).
+- [Mouse](console/mouse.fpas). Read click positions and scroll direction.
+
+## Execution
+
+- [Sum mailbox](execution/mailboxes/sum.fpas). Start a worker with `Tasks` and send values
+  through a bounded `Mailboxes` queue.
+
+## Io
+
+- [Scratch report](io/fs/temp/scratch.fpas). Create a scoped directory with `Fs.Temp`,
+  choose an output path with `Fs.Path` and `Fs.Resolve`, and write a report with `Fs.File`.
+  Make a second name for the report with `Fs.Link`, inspect its metadata with `Fs`, and
+  list the folder with `Fs.Directory`. The temporary filesystem must support hard links.
+- [Directory changes](io/fs/watch/changes.fpas). Use `Fs.Watch` to compare a directory
+  snapshot with its state after adding a file.
+- [Copy lines](io/streams/copy-lines.fpas). Pipe UTF-8 input into the program. It reads
+  lines from standard input with `Streams` and stops at EOF.
+- [Pipe message](io/pipes/message.fpas). Run without arguments. The program starts
+  a second copy and receives a three-byte message over a local `Pipes` connection.
+
+## Math
+
+- [Geometry](math/geometry.fpas). Compute a hypotenuse and a logarithm with `Std.Math`.
+- [Complex coordinates](math/complex/coordinates.fpas) and [Mandelbrot escape times](math/complex/mandelbrot.fpas). Use complex arithmetic and interpolation.
+- [Feature flags](math/bits/flags.fpas). Count enabled flags in a mask with `Bits`.
+- [Reduce a ratio](math/integer/ratio.fpas). Use `Integer.Gcd` to reduce screen dimensions to an aspect ratio.
+- [Seeded dice](math/random/dice.fpas). Roll dice with a reproducible `Random` generator.
+
+## Memory
+
+- [Weak reference](memory/weak-reference.fpas). Try to recover a weakly referenced value with `Std.Memory`.
+
+## Process
+
+- [Arguments](process/arguments.fpas). Print the current program's arguments with `Std.Process`.
+- [Run a child](process/child/run.fpas). Pass the path to a built example and its arguments.
+  The program forwards the output streams captured by `Child.Run`.
+- [Greet](process/commandline/greet.fpas). Pass a name or `--help`. The program uses
+  `CommandLine` to parse arguments and generate help.
+- [Stop on a signal](process/signals/stop.fpas). Press Control+C within 30 seconds
+  to deliver a termination request to the `Signals` subscription.
+
+## Reflection
+
+- [Routes](reflection/routes.fpas). Read a method's route annotation with `Std.Reflection`.
+
+## Test
+
+- [Addition tests](test/addition.fpas). Declare facts and parameterized cases with
+  `Std.Test` and check results with `Std.Test.Assert`. Run the [test project](test/addition.fpasproj).
+
+```sh
+bin/fpas test examples/std/test/addition.fpasproj
+```
+
+## Text
+
+- [Interpolate expressions](text/format/interpolation.fpas) and [align receipt columns](text/format/receipt.fpas).
+- [Format messages](text/format/messages.fpas) and [handle invalid patterns](text/format/validation.fpas) with `Std.Text.Format`.
+- [Format labels](text/utf8/labels.fpas). Decode input bytes with `Utf8`, split the text with
+  `Strings`, and assemble a list with `Builder`.
+- [Read and write JSON](text/json/read-write.fpas). Build an object with `Json.Writer`
+  and read it with `Json`.
+- [Parse numbers](text/parse/numbers.fpas). Read numeric text with `Parse`
+  and print the value with `Format`.
+- [Search with a pattern](text/regex/search.fpas). Compile and apply a `Regex` pattern.
+- [Normalize Unicode](text/unicode/normalize.fpas). Normalize text and fold case with `Unicode`.
+
+## Time
+
+- [Clock](time/clock.fpas). Read Unix time and measure the call with a `Std.Time` monotonic clock.
+
+## Ui
+
+- [Curve editor](ui/gui/curve.fpas). Edit a curve and store each change in the MVU model.
+- [Desktop slices](ui/gui/slices.fpas). Swap views and read a file in a
+  background job with the [desktop host](../../docs/pascal/std/ui/gui/host.md).
+- [Window events](ui/gui/window-events.fpas). Subscribe to focus, file drops,
+  timers, and close requests in the [desktop host](../../docs/pascal/std/ui/gui/subscriptions.md).
+- [Terminal layout](ui/tui/layout.fpas). Run an interactive MVU application with `Tui.Host`
+  and adapt the `Tui.Views` layout to the available width.
+  See the layout case in the [terminal tests](../../tests/native/process/terminalexamples.fpas).
+- [Headless preview](ui/tui/headless/preview.fpas). Send a synthetic key to `Tui.Headless`
+  and read the rendered row with `Tui.Frames`.
+- [Terminal timer](ui/mvu/terminal.fpas). Start and cancel deferred work in an `Mvu` session.
+- [Mapped job](ui/mvu/composition/load.fpas). Turn a result into an MVU message
+  and map the child command into a parent namespace with `Mvu.Composition`.

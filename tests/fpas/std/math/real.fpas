@@ -1,0 +1,137 @@
+// [Documentation](../../../../docs/pascal/std/math.md)
+
+unit Tests.Fpas.Std.Math.Real;
+
+uses Std.Math as Math;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+const Tolerance: float64 := 1.0e-14;
+
+@Test.Fact('Powers, roots and logarithms')
+procedure PowersAndLogarithms();
+begin
+  Assert.Equal(3.0, Math.Sqrt(9.0));
+  Assert.CloseTo(-2.0, Math.Cbrt(-8.0), Tolerance);
+  Assert.Equal(1024.0, Math.Pow(2.0, 10.0));
+  Assert.Equal(-8.0, Math.Pow(-2.0, 3.0));
+  Assert.Equal(0.125, Math.Exp2(-3.0));
+  Assert.CloseTo(Math.E, Math.Exp(1.0), Tolerance);
+  Assert.CloseTo(3.0, Math.Log(Math.Exp(3.0)), Tolerance);
+  Assert.Equal(10.0, Math.Log2(1024.0));
+  Assert.Equal(3.0, Math.Log10(1000.0));
+  Assert.CloseTo(3.0, Math.LogBase(27.0, 3.0), Tolerance);
+  Assert.CloseTo(Math.Ln2, Math.Log(2.0), Tolerance);
+  Assert.CloseTo(Math.Ln10, Math.Log(10.0), Tolerance);
+  Assert.CloseTo(Math.Sqrt2, Math.Sqrt(2.0), Tolerance);
+  Assert.CloseTo(1.0e-20, Math.Log1p(1.0e-20), 1.0e-35);
+  Assert.CloseTo(1.0e-20, Math.Expm1(1.0e-20), 1.0e-35);
+end procedure;
+
+@Test.Fact('Trigonometry in radians and all-quadrant angles')
+procedure Trigonometry();
+begin
+  Assert.CloseTo(Math.Pi, Math.Radians(180.0), Tolerance);
+  Assert.CloseTo(360.0, Math.Degrees(Math.Tau), Tolerance);
+  Assert.CloseTo(0.5, Math.Sin(Math.Pi / 6.0), Tolerance);
+  Assert.CloseTo(0.5, Math.Cos(Math.Pi / 3.0), Tolerance);
+  Assert.CloseTo(1.0, Math.Tan(Math.Pi / 4.0), Tolerance);
+  Assert.CloseTo(Math.Pi / 6.0, Math.Asin(0.5), Tolerance);
+  Assert.CloseTo(Math.Pi / 3.0, Math.Acos(0.5), Tolerance);
+  Assert.CloseTo(Math.Pi / 4.0, Math.Atan(1.0), Tolerance);
+  Assert.CloseTo(3.0 * Math.Pi / 4.0, Math.Atan2(1.0, -1.0), Tolerance);
+  Assert.CloseTo(-3.0 * Math.Pi / 4.0, Math.Atan2(-1.0, -1.0), Tolerance);
+  Assert.Equal(5.0, Math.Hypot(3.0, 4.0));
+  Assert.CloseTo(5.0, Math.Hypot(3.0e200, 4.0e200) / 1.0e200, Tolerance);
+end procedure;
+
+@Test.Fact('Hyperbolic and special functions')
+procedure SpecialFunctions();
+begin
+  Assert.CloseTo(1.1752011936438014, Math.Sinh(1.0), Tolerance);
+  Assert.CloseTo(1.5430806348152437, Math.Cosh(1.0), Tolerance);
+  Assert.CloseTo(0.7615941559557649, Math.Tanh(1.0), Tolerance);
+  Assert.CloseTo(-1.0, Math.Asinh(Math.Sinh(-1.0)), Tolerance);
+  Assert.CloseTo(1.0, Math.Acosh(Math.Cosh(1.0)), Tolerance);
+  Assert.CloseTo(1.0, Math.Atanh(Math.Tanh(1.0)), Tolerance);
+  Assert.CloseTo(0.8427007929497149, Math.Erf(1.0), Tolerance);
+  Assert.CloseTo(2.088487583762545e-45, Math.Erfc(10.0), 1.0e-58);
+  Assert.CloseTo(24.0, Math.Gamma(5.0), Tolerance);
+  Assert.CloseTo(1.7724538509055160, Math.Gamma(0.5), Tolerance);
+end procedure;
+
+@Test.Fact('Rounding rules, remainders and signed zero')
+procedure Rounding();
+begin
+  Assert.Equal(-2.0, Math.Floor(-1.25));
+  Assert.Equal(-1.0, Math.Ceiling(-1.25));
+  Assert.Equal(-1.0, Math.Truncate(-1.25));
+  Assert.Equal(2.0, Math.Round(2.5));
+  Assert.Equal(4.0, Math.Round(3.5));
+  Assert.Equal(-2.0, Math.Round(-2.5));
+  Assert.Equal(-4.0, Math.Round(-3.5));
+  Assert.Equal(-1.0, Math.Round(Math.NextAfter(-0.5, -1.0)));
+  Assert.Equal(0.0, Math.Round(Math.NextAfter(0.5, 0.0)));
+  Assert.Equal(Math.MaxFinite, Math.Round(Math.MaxFinite));
+  Assert.IsTrue(Math.SignBit(Math.Round(-0.5)));
+  Assert.IsTrue(Math.SignBit(Math.Round(-0.0)));
+  Assert.Equal(3.0, Math.RoundAwayFromZero(2.5));
+  Assert.Equal(-3.0, Math.RoundAwayFromZero(-2.5));
+  Assert.Equal(-3.0, Math.Modulo(-7.0, 4.0));
+  Assert.Equal(-1.0, Math.Remainder(7.0, 4.0));
+  Assert.Equal(-2.0, Math.Remainder(6.0, 4.0));
+end procedure;
+
+@Test.Fact('Magnitude, bounds and overflow-safe interpolation')
+procedure Magnitudes();
+begin
+  Assert.Equal(3.0, Math.Abs(-3.0));
+  Assert.IsFalse(Math.SignBit(Math.Abs(-0.0)));
+  Assert.Equal(-2.0, Math.CopySign(2.0, -0.0));
+  Assert.Equal(1, Math.Sign(3.0));
+  Assert.Equal(-1, Math.Sign(-3.0));
+  Assert.Equal(0, Math.Sign(-0.0));
+  Assert.IsTrue(Math.SignBit(Math.Min(-0.0, 0.0)));
+  Assert.IsFalse(Math.SignBit(Math.Max(0.0, -0.0)));
+  Assert.Equal(1.0, Math.Clamp(0.0, 1.0, 3.0));
+  Assert.Equal(2.0, Math.Clamp(2.0, 1.0, 3.0));
+  Assert.Equal(3.0, Math.Clamp(4.0, 1.0, 3.0));
+  Assert.Equal(0.0, Math.Lerp(-Math.MaxFinite, Math.MaxFinite, 0.5));
+  Assert.Equal(Math.MaxFinite, Math.Lerp(1.0e300, Math.MaxFinite, 1.0));
+  Assert.Equal(7.0, Math.Lerp(6.0, 10.0, 0.25));
+end procedure;
+
+@Test.Fact('Binary exponents, subnormals and single rounding')
+procedure Representation();
+begin
+  const Small: float64 := Math.MinPositive;
+  Assert.Equal(Small, Math.NextAfter(0.0, 1.0));
+  Assert.Equal(Small, Math.Ulp(0.0));
+  Assert.Equal(2.220446049250313e-16, Math.Ulp(1.0));
+  Assert.IsTrue(Math.Ulp(Math.MaxFinite) > 0.0);
+  Assert.IsTrue(Math.IsSubnormal(Small));
+  Assert.IsTrue(Math.IsSubnormal(-Small));
+  Assert.IsFalse(Math.IsSubnormal(-0.0));
+  Assert.IsFalse(Math.IsNormal(Small));
+  Assert.IsTrue(Math.IsNormal(-Math.MinNormal));
+  Assert.Equal(-1074, Math.BinaryExponent(Small));
+  Assert.Equal(1023, Math.BinaryExponent(Math.MaxFinite));
+
+  const Parts: Math.BinaryParts := Math.Decompose(-12.0);
+  Assert.Equal(-0.75, Parts.Fraction);
+  Assert.Equal(4, Parts.Exponent);
+  Assert.Equal(-12.0, Math.ScaleByPowerOfTwo(Parts.Fraction, Parts.Exponent));
+  const Tiny: Math.BinaryParts := Math.Decompose(Small);
+  Assert.Equal(0.5, Tiny.Fraction);
+  Assert.Equal(-1073, Tiny.Exponent);
+  Assert.Equal(Small, Math.ScaleByPowerOfTwo(Tiny.Fraction, Tiny.Exponent));
+  const Zero: Math.BinaryParts := Math.Decompose(-0.0);
+  Assert.IsTrue(Math.SignBit(Zero.Fraction));
+  Assert.Equal(0, Zero.Exponent);
+
+  const Step: float64 := Math.ScaleByPowerOfTwo(1.0, -27);
+  Assert.Equal(-Step * Step, Math.FusedMultiplyAdd(1.0 + Step, 1.0 - Step, -1.0));
+end procedure;
+
+end unit;
+

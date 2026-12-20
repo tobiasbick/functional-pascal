@@ -1,0 +1,419 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Rules.Instances;
+
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Interop.Pointers as Pointers;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Rules as Checks;
+uses Compiler.Semantic.Rules.Model as Rules;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// A type argument that contains the type parameter Source and replaces the type parameter Target.
+type Edge = record
+  public Source: int64;
+  public Target: int64;
+  public Grows: boolean;
+  public UnitId: int64;
+  public Site: Nodes.Span;
+end record;
+
+// The instantiations found so far and the type arguments that depend on other type parameters.
+type Survey = record
+  public Edges: array of Edge := [];
+  public Seen: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  public SeenTypes: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+end record;
+
+function IsInstance(State: Model.WorkspaceSemantics; Info: Model.Expression): boolean;
+begin
+  return (Info.Substitutions.Length() > 0) and (Info.SymbolId >= 0)
+    and (Model.SymbolAt(State, Info.SymbolId).Kind in [
+    Model.SymbolKind.Routine,
+    Model.SymbolKind.Method
+  ]);
+end function;
+
+function Parameters(State: Model.WorkspaceSemantics; Id: int64): array of int64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Tag = Types.Kind.TypeParameter then
+    return [Id];
+  end if;
+  var Found: array of int64 := [];
+  for Part: int64 in Shape.Parts do
+    Found := Found + Parameters(State, Part);
+  end for;
+
+  return Found;
+end function;
+
+procedure AddEdges(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  NodeId: int64;
+  Info: Model.Expression;
+  var Work: Survey
+);
+begin
+  for Item: Model.TypeSubstitution in Info.Substitutions do
+    for Source: int64 in Parameters(State, Item.ArgumentType) do
+      const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+      const Named: Nodes.Node := if Node.Tag = Nodes.Kind.Call then
+        Model.NodeAt(UnitData, Node.FirstChild)
+      else
+        Node
+      end if;
+      Work.Edges := Work.Edges + [
+        Edge(
+          Source := Source, Target := Item.ParameterType,
+          Grows := Item.ArgumentType <> Source, UnitId := UnitData.UnitId,
+          Site := Model.NameRange(Named)
+        )
+      ];
+    end for;
+  end for;
+end procedure;
+
+function Targets(Edges: array of Edge): Maps.Table of (int64, array of int64);
+begin
+  var Found: Maps.Table of (int64, array of int64) := Maps.Empty(Maps.HashInt64);
+  for Item: Edge in Edges do
+    const Known: array of int64 := case Maps.TryGet(Found, Item.Source) of
+      when Some(const Earlier: array of int64): Earlier;
+      when None: [];
+    end case;
+    if not (Item.Target in Known) then
+      Maps.Set(var Found, Item.Source, Known + [Item.Target]);
+    end if;
+  end for;
+
+  return Found;
+end function;
+
+function Reaches(Links: Maps.Table of (int64, array of int64); Start: int64; Goal: int64): boolean;
+begin
+  var Reached: array of int64 := [Start];
+  var Position: int64 := 0;
+  while Position < Reached.Length() do
+    if Reached[Position] = Goal then
+      return true;
+    end if;
+
+    case Maps.TryGet(Links, Reached[Position]) of
+      when Some(const Next: array of int64):
+        for Target: int64 in Next do
+          if not (Target in Reached) then
+            Reached := Reached + [Target];
+          end if;
+        end for;
+      when None:
+        null;
+    end case;
+
+    Position := Position + 1;
+  end while;
+
+  return false;
+end function;
+
+procedure Report(
+  var State: Model.WorkspaceSemantics;
+  UnitId: int64;
+  Site: Nodes.Span;
+  Message: string
+);
+begin
+  var UnitData: Model.UnitSemantics := State.Units[UnitId];
+  Model.Problem(var UnitData, Site, Codes.Compile, Message);
+  State.Units[UnitId] := UnitData;
+end procedure;
+
+// Check the body of the routine that Info instantiates and the routines that this body instantiates
+// in turn. Outer holds the type arguments at the place that uses Info. Return the first broken
+// rule, or an empty string.
+function Inspect(
+  var State: Model.WorkspaceSemantics;
+  var Work: Survey;
+  Info: Model.Expression;
+  Outer: Generics.Arguments
+): string;
+begin
+  var Bound: Generics.Arguments := Generics.Arguments();
+  var Owned: boolean := false;
+  var Key: string := Diagnostics.FormatDecimal(Info.SymbolId);
+  for Item: Model.TypeSubstitution in Info.Substitutions do
+    const Argument: int64 := Generics.Substitute(var State, Item.ArgumentType, Outer);
+    Bound.TypesByParameter[Item.ParameterType] := Argument;
+    Owned := Owned or Ownership.Owns(State, Argument);
+    Key := Key + ',' + Diagnostics.FormatDecimal(Argument);
+  end for;
+
+  if Maps.Contains(Work.Seen, Key) then
+    return '';
+  end if;
+
+  Maps.Set(var Work.Seen, Key, true);
+  const Entry: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+  if not Owned and (Entry.NodeId >= 0) then
+    const UnitData: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
+    return Descend(var State, var Work, UnitData, Entry.NodeId, Bound);
+  end if;
+
+  return InspectBody(var State, var Work, Entry, Entry.Name, Bound);
+end function;
+
+// Check the body of the routine Entry for the type arguments Bound of the declaration Name.
+function InspectBody(
+  var State: Model.WorkspaceSemantics;
+  var Work: Survey;
+  Entry: Model.Symbol;
+  Name: string;
+  Bound: Generics.Arguments
+): string;
+begin
+  if Entry.NodeId < 0 then
+    return '';
+  end if;
+  const UnitData: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
+  const Found: array of Rules.Finding := Checks.Inspect(
+    State,
+    UnitData,
+    Entry.NodeId,
+    Bound.TypesByParameter
+  );
+  if Found.Length() > 0 then
+    return 'Cannot instantiate ' + Name + ' with a resource type: ' + Found[0].Message;
+  end if;
+
+  return Descend(var State, var Work, UnitData, Entry.NodeId, Bound);
+end function;
+
+// Check field and variant types after substitution. Resource arguments also require method checks.
+function InspectRecord(
+  var State: Model.WorkspaceSemantics;
+  var Work: Survey;
+  TypeId: int64
+): string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
+  if (Shape.Tag <> Types.Kind.Instance) or (Shape.Declaration < 0)
+    or Maps.Contains(Work.SeenTypes, TypeId)
+  then
+    return '';
+  end if;
+
+  Maps.Set(var Work.SeenTypes, TypeId, true);
+  const Owner: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  const Bound: Generics.Arguments := Generics.Receiver(State, TypeId);
+  var Owned: boolean := false;
+  for Argument: int64 in Shape.Parts do
+    Owned := Owned or Ownership.Owns(State, Argument);
+  end for;
+
+  const UnitData: Model.UnitSemantics := State.Units[Owner.OwnerUnit];
+  for Name: string in Owner.Members do
+    const Member: Model.Symbol := Model.SymbolAt(State, Owner.Members[Name]);
+    var Message: string := '';
+    if Member.Kind in [Model.SymbolKind.RecordField, Model.SymbolKind.EnumVariant] then
+      Message := Descend(var State, var Work, UnitData, Member.NodeId, Bound);
+    elsif Owned and (Member.Kind = Model.SymbolKind.Method)
+      and (Member.TypeParameters.Length() = 0)
+    then
+      Message := InspectBody(var State, var Work, Member, Owner.Name, Bound);
+    end if;
+
+    if Message <> '' then
+      return Message;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+function CheckEntries(
+  var State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  Shape: Types.TypeInfo;
+  Bound: Generics.Arguments
+): string;
+begin
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    var Value: int64 := if Node.Tag = Nodes.Kind.DictValue then
+      Item.FirstChild
+    else
+      Child
+    end if;
+    for Expected: int64 in Shape.Parts do
+      const Actual: int64 := Generics.Substitute(
+        var State, Model.ExpressionAt(UnitData, Value).TypeId, Bound
+      );
+      if not Types.Generic(State.TypeTable, Expected) and not Types.Generic(State.TypeTable, Actual)
+        and not Types.Compatible(State.TypeTable, Expected, Actual)
+      then
+        return 'Literal entries need one type';
+      end if;
+
+      Value := Model.NodeAt(UnitData, Value).NextSibling;
+    end for;
+
+    Child := Item.NextSibling;
+  end while;
+
+  return '';
+end function;
+
+function Descend(
+  var State: Model.WorkspaceSemantics;
+  var Work: Survey;
+  UnitData: Model.UnitSemantics;
+  NodeId: int64;
+  Bound: Generics.Arguments
+): string;
+begin
+  const Info: Model.Expression := Model.ExpressionAt(UnitData, NodeId);
+  if (Info.Substitutions.Length() > 0) and IsInstance(State, Info) then
+    const Message: string := Inspect(var State, var Work, Info, Bound);
+    if Message <> '' then
+      return Message;
+    end if;
+  end if;
+
+  if Info.TypeId <> Types.Pending then
+    const TypeId: int64 := Generics.Substitute(var State, Info.TypeId, Bound);
+    const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+    const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
+    if (Node.Tag = Nodes.Kind.PointerType) and (TypeId <> Info.TypeId) then
+      const Problem: string := Pointers.TargetProblem(State, Shape.Parts[0]);
+      if Problem <> '' then
+        return Problem;
+      end if;
+    end if;
+
+    if Node.Tag in [Nodes.Kind.ArrayValue, Nodes.Kind.DictValue] then
+      const Problem: string := CheckEntries(var State, UnitData, Node, Shape, Bound);
+      if Problem <> '' then
+        return Problem;
+      end if;
+    end if;
+
+    if Shape.Tag = Types.Kind.Instance then
+      const Message: string := InspectRecord(var State, var Work, TypeId);
+      if Message <> '' then
+        return Message;
+      end if;
+    end if;
+  end if;
+  var Child: int64 := Model.NodeAt(UnitData, NodeId).FirstChild;
+  while Child >= 0 do
+    const Message: string := Descend(var State, var Work, UnitData, Child, Bound);
+    if Message <> '' then
+      return Message;
+    end if;
+
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end while;
+
+  return '';
+end function;
+
+procedure Collect(var State: Model.WorkspaceSemantics; UnitId: int64; var Work: Survey);
+begin
+  const UnitData: Model.UnitSemantics := State.Units[UnitId];
+  for Page: int64 := 0 to UnitData.Expressions.Length() - 1 do
+    const Items: array of Model.Expression := UnitData.Expressions[Page];
+    for Slot: int64 := 0 to Items.Length() - 1 do
+      const Info: Model.Expression := Items[Slot];
+      if (Info.Substitutions.Length() > 0) and IsInstance(State, Info) then
+        AddEdges(State, UnitData, Page * Model.PageSize + Slot, Info, var Work);
+      end if;
+    end for;
+  end for;
+end procedure;
+
+procedure CheckUnit(var State: Model.WorkspaceSemantics; UnitId: int64; var Work: Survey);
+begin
+  const UnitData: Model.UnitSemantics := State.Units[UnitId];
+  for Page: int64 := 0 to UnitData.Expressions.Length() - 1 do
+    const Items: array of Model.Expression := UnitData.Expressions[Page];
+    for Slot: int64 := 0 to Items.Length() - 1 do
+      const Info: Model.Expression := Items[Slot];
+      const HasSubs: boolean := Info.Substitutions.Length() > 0;
+      if not HasSubs and (Info.TypeId = Types.Pending) then
+        continue;
+      end if;
+
+      var Message: string := '';
+      if HasSubs and IsInstance(State, Info) then
+        Message := Inspect(var State, var Work, Info, Generics.Arguments());
+      elsif (Info.TypeId <> Types.Pending)
+        and (Types.Read(State.TypeTable, Info.TypeId).Tag = Types.Kind.Instance)
+      then
+        Message := InspectRecord(var State, var Work, Info.TypeId);
+      end if;
+
+      if Message <> '' then
+        const Node: Nodes.Node := Model.NodeAt(UnitData, Page * Model.PageSize + Slot);
+        const Named: Nodes.Node := if Node.Tag = Nodes.Kind.Call then
+          Model.NodeAt(UnitData, Node.FirstChild)
+        else
+          Node
+        end if;
+        Report(var State, UnitId, Model.NameRange(Named), Message);
+      end if;
+    end for;
+  end for;
+end procedure;
+
+// Check the generic routines of State for the type arguments that the workspace supplies. A routine
+// that owns a value of its type parameter must keep the ownership rules for each resource type. A
+// recursive routine cannot supply a type argument that grows with each call.
+public procedure Check(var State: Model.WorkspaceSemantics);
+begin
+  var Work: Survey := Survey();
+  for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    if State.Units[UnitId].Problems.Length() > 0 then
+      return;
+    end if;
+  end for;
+
+  for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    Inputs.OnPulse();
+    Collect(var State, UnitId, var Work);
+  end for;
+  const Links: Maps.Table of (int64, array of int64) := Targets(Work.Edges);
+  var Grows: boolean := false;
+  for Item: Edge in Work.Edges do
+    if Item.Grows and Reaches(Links, Item.Target, Item.Source) then
+      Grows := true;
+      Report(
+        var State,
+        Item.UnitId,
+        Item.Site,
+        'Generic routine instantiation depth limit exceeded'
+      );
+    end if;
+  end for;
+
+  if Grows then
+    return;
+  end if;
+
+  for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    Inputs.OnPulse();
+    CheckUnit(var State, UnitId, var Work);
+  end for;
+end procedure;
+
+end unit;
+

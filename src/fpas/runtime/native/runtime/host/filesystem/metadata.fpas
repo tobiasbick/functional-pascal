@@ -1,0 +1,473 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Metadata;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'linux'
+uses Native.Runtime.Host.Filesystem.Linux.Attributes as Attributes;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#endif
+@Rt.Routine
+procedure Timestamp(Info: Mem.Address; Index: uint64; Seconds: uint64; Nanos: uint64);
+begin
+  if Nanos >= cast 1000000000 as uint64 then
+    return;
+  end if;
+  const Offset: uint64 := Layout.HostStatTimes + Index * Layout.HostTimeSize;
+  Mem.StoreU64(Info, Offset, Seconds);
+  Objects.WriteU32(Info, Offset + Layout.HostTimeNanos, Nanos);
+  Mem.StoreU8(Info, Offset + Layout.HostTimePresent, cast 1 as uint8);
+end procedure;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function FileType(File: Mem.Address): uint32 external Kernel32 name 'GetFileType';
+
+@Rt.Routine
+function Information(
+  File: Mem.Address;
+  Info: Mem.Address
+): int32 external Kernel32 name 'GetFileInformationByHandle';
+
+@Rt.Routine
+function InformationEx(
+  File: Mem.Address;
+  Kind: int32;
+  Info: Mem.Address;
+  Length: uint32
+): int32 external Kernel32 name 'GetFileInformationByHandleEx';
+
+@Rt.Routine
+function SetInformation(
+  File: Mem.Address;
+  Kind: int32;
+  Info: Mem.Address;
+  Length: uint32
+): int32 external Kernel32 name 'SetFileInformationByHandle';
+
+@Rt.Routine
+procedure WindowsTime(Info: Mem.Address; Index: uint64; Ticks: uint64);
+begin
+  if Ticks = cast 0 as uint64 or Ticks > cast 9223372036854775807 as uint64 then
+    return;
+  end if;
+  const Time: int64 := cast (Ticks div cast 10000000 as uint64) as int64 - 11644473600;
+  const Bits: uint64 := if Time >= 0 then
+    cast Time as uint64
+  else
+    cast 18446744073709551615 as uint64 - cast (-1 - Time) as uint64
+  end if;
+  Timestamp(Info, Index, Bits, (Ticks mod cast 10000000 as uint64) * cast 100 as uint64);
+end procedure;
+
+@Rt.Routine
+procedure Identify(File: Mem.Address; Info: Mem.Address; Scratch: Mem.Address);
+begin
+  // FileIdInfo includes the volume and a 128-bit file ID.
+  if InformationEx(File, cast 18 as int32, Scratch, cast 24 as uint32) <> cast 0 as int32 then
+    Mem.StoreU8(Info, Layout.HostStatIdentified, cast 1 as uint8);
+    Mem.Copy(Addressing.At(Info, cast 32 as uint64), Scratch, cast 24 as uint64);
+  elsif Information(File, Scratch) <> cast 0 as int32 then
+    Mem.StoreU8(Info, Layout.HostStatIdentified, cast 1 as uint8);
+    Mem.StoreU64(Info, cast 32 as uint64, Objects.ReadU32(Scratch, cast 28 as uint64));
+    const Top: uint64 := Objects.ReadU32(Scratch, cast 44 as uint64);
+    Mem.StoreU64(
+      Info,
+      cast 40 as uint64,
+      (Top shl cast 32 as uint64) or Objects.ReadU32(Scratch, cast 48 as uint64)
+    );
+  end if;
+end procedure;
+
+// Compare the native file's identity with Expected when supplied.
+// Use the initialized host Reply and its trailing scratch for the identity query.
+@Rt.Routine
+public function Matches(File: Mem.Address; Expected: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  if Expected = Mem.NullAddress then
+    return true;
+  end if;
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplyPayload);
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  Mem.StoreU8(Info, Layout.HostStatIdentified, cast 0 as uint8);
+  Mem.StoreU64(Info, cast 48 as uint64, cast 0 as uint64);
+  Identify(File, Info, Scratch);
+  return Mem.LoadU8(Info, Layout.HostStatIdentified) <> cast 0 as uint8
+    and Mem.LoadU64(Info, cast 32 as uint64) = Mem.LoadU64(Expected, cast 32 as uint64)
+    and Mem.LoadU64(Info, cast 40 as uint64) = Mem.LoadU64(Expected, cast 40 as uint64)
+    and Mem.LoadU64(Info, cast 48 as uint64) = Mem.LoadU64(Expected, cast 48 as uint64);
+end function;
+
+// Store metadata for the borrowed Windows File handle in Reply.
+@Rt.Routine
+public procedure Describe(File: Mem.Address; Reply: Mem.Address);
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplyPayload);
+  if FileType(File) <> cast 1 as uint32 then
+    Mem.StoreU64(Info, cast 0 as uint64, cast 3 as uint64);
+    return;
+  end if;
+
+  // FileAttributeTagInfo, FileBasicInfo, and FileStandardInfo.
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const Basic: Mem.Address := Addressing.At(Scratch, cast 8 as uint64);
+  const Standard: Mem.Address := Addressing.At(Scratch, cast 48 as uint64);
+  if InformationEx(File, cast 9 as int32, Scratch, cast 8 as uint32) = cast 0 as int32
+    or InformationEx(File, cast 0 as int32, Basic, cast 40 as uint32) = cast 0 as int32
+    or InformationEx(File, cast 1 as int32, Standard, cast 24 as uint32) = cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+  const Flags: uint64 := Objects.ReadU32(Scratch, cast 0 as uint64);
+  const Tag: uint64 := Objects.ReadU32(Scratch, cast 4 as uint64);
+  const Link: boolean := (Flags and cast 1024 as uint64) <> cast 0 as uint64 and (Tag
+    and cast 536870912 as uint64) <> cast 0 as uint64;
+  const Directory: boolean := (Flags and cast 16 as uint64) <> cast 0 as uint64;
+  const Kind: uint64 := if Link then
+    cast 2 as uint64
+  elsif Directory then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  const Length: uint64 := if Kind = cast 0 as uint64 then
+    Mem.LoadU64(Standard, cast 8 as uint64)
+  else
+    cast 0 as uint64
+  end if;
+  if Length > cast 9223372036854775807 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Attributes: uint64 := (Objects.ReadU32(Basic, cast 32 as uint64) and cast 3 as uint64)
+    or (if Link and Directory then
+    cast 16 as uint64
+  else
+    cast 0 as uint64
+  end if);
+  Mem.StoreU64(Info, cast 0 as uint64, Kind);
+  Mem.StoreU64(Info, cast 8 as uint64, Length);
+  Mem.StoreU64(Info, cast 16 as uint64, Attributes);
+  Mem.StoreU64(Info, cast 56 as uint64, Objects.ReadU32(Standard, cast 16 as uint64));
+  WindowsTime(Info, cast 0 as uint64, Mem.LoadU64(Basic, cast 16 as uint64));
+  WindowsTime(Info, cast 1 as uint64, Mem.LoadU64(Basic, cast 8 as uint64));
+  WindowsTime(Info, cast 2 as uint64, Mem.LoadU64(Basic, cast 24 as uint64));
+  WindowsTime(Info, cast 3 as uint64, Mem.LoadU64(Basic, cast 0 as uint64));
+  Identify(File, Info, Scratch);
+end procedure;
+
+@Rt.Routine
+function Open(Span: Mem.Address; Reply: Mem.Address; Follow: boolean; Access: uint32): Mem.Address;
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+
+  discard Paths.Trim(Name, Paths.WideLength(Name));
+  const File: Mem.Address := Paths.OpenMetadata(Name, Reply, Follow, Access);
+  Mem.Free(Name);
+  return File;
+end function;
+
+// Report metadata for the path span in Reply. Follow controls the final link.
+@Rt.Routine
+public procedure Stat(Span: Mem.Address; Reply: Mem.Address; Follow: boolean);
+begin
+  const File: Mem.Address := Open(Span, Reply, Follow, cast 128 as uint32); // FILE_READ_ATTRIBUTES.
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  Describe(File, Reply);
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+@Rt.Routine
+procedure Update(
+  File: Mem.Address;
+  Reply: Mem.Address;
+  Mode: uint64;
+  Value: uint64;
+  Fraction: uint64
+);
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if FileType(File) <> cast 1 as uint32 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+
+  if InformationEx(File, cast 9 as int32, Info, cast 8 as uint32) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+  const Flags: uint64 := Objects.ReadU32(Info, cast 0 as uint64);
+  const Tag: uint64 := Objects.ReadU32(Info, cast 4 as uint64);
+  if (Flags and cast 1024 as uint64) <> cast 0 as uint64 and (Tag and cast 536870912 as uint64) <>
+    cast 0 as uint64
+  then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+
+  var Offset: uint64 := cast 32 as uint64;
+  var Data: uint64 := cast 0 as uint64;
+  if Mode < cast 2 as uint64 then
+    const Epoch: int64 := cast 11644473600 as int64;
+    const Scale: int64 := cast 10000000 as int64;
+    const Seconds: int64 := if Value <= cast 9223372036854775807 as uint64 then
+      cast Value as int64
+    else
+      -1 - cast (cast 18446744073709551615 as uint64 - Value) as int64
+    end if;
+    if Fraction >= cast 1000000000 as uint64 or Seconds < -Epoch
+      or Seconds > cast 9223372036854775807 as int64 div Scale - Epoch - 1
+    then
+      Faults.Local(Reply, cast 2 as uint64);
+      return;
+    end if;
+
+    Data := cast ((Seconds + Epoch) * Scale) as uint64 + Fraction div cast 100 as uint64;
+    if Data = cast 0 as uint64 then
+      Faults.Local(Reply, cast 2 as uint64);
+      return;
+    end if;
+
+    Offset := (Mode + cast 1 as uint64) * cast 8 as uint64;
+  else
+    const Flag: uint64 := if Mode = cast 2 as uint64 then
+      cast 1 as uint64
+    elsif Mode = cast 4 as uint64 then
+      cast 2 as uint64
+    else
+      cast 0 as uint64
+    end if;
+    if Flag = cast 0 as uint64 then
+      Faults.Local(Reply, cast 7 as uint64);
+      return;
+    end if;
+    const Attributes: uint64 := Flags and (cast 4294967295 as uint64 xor cast 128 as uint64); // Clear FILE_ATTRIBUTE_NORMAL.
+    Data := if Value <> cast 0 as uint64 then
+      Attributes or Flag
+    else
+      Attributes and (cast 4294967295 as uint64 xor Flag)
+    end if;
+    if Data = cast 0 as uint64 then
+      Data := cast 128 as uint64;
+    end if;
+  end if;
+
+  Mem.Zero(Info, cast 40 as uint64);
+  Mem.StoreU64(Info, Offset, Data);
+  if SetInformation(File, cast 0 as int32, Info, cast 40 as uint32) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+
+// Set one timestamp or attribute. Follow controls the final link. Mode
+// selects the field. Value and Fraction carry seconds and nanos or a flag.
+@Rt.Routine
+public procedure Set(
+  Span: Mem.Address;
+  Reply: Mem.Address;
+  Follow: boolean;
+  Mode: uint64;
+  Value: uint64;
+  Fraction: uint64
+);
+begin
+  const File: Mem.Address := Open(Span, Reply, Follow, cast 384 as uint32); // FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES.
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  Update(File, Reply, Mode, Value, Fraction);
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function OpenFile(Name: Mem.Address; Flags: int32; Mode: uint32): int32 external LibC name 'open';
+
+@Rt.Routine
+function CloseFile(File: int32): int32 external LibC name 'close';
+
+@Rt.Routine
+function Hidden(Name: Mem.Address; Length: uint64): boolean;
+begin
+  var First: uint64 := Length;
+  while First <> cast 0 as uint64 and Mem.LoadU8(
+    Name,
+    First - cast 1 as uint64
+  ) <> cast 47 as uint8 do
+    First := First - cast 1 as uint64;
+  end while;
+  const Size: uint64 := Length - First;
+  return Size > cast 1 as uint64 and Mem.LoadU8(Name, First) = cast 46 as uint8
+    and (Size > cast 2 as uint64 or Mem.LoadU8(Name, First + cast 1 as uint64) <> cast 46 as uint8);
+end function;
+
+// Store metadata from Linux stat storage Source. Name and NameLength determine the hidden flag.
+@Rt.Routine
+public procedure Describe(
+  Reply: Mem.Address;
+  Source: Mem.Address;
+  Name: Mem.Address;
+  NameLength: uint64
+);
+begin
+  const Mode: uint64 := LinuxStat.Mode(Source);
+  const TypeBits: uint64 := Mode and cast 61440 as uint64;
+  const Kind: uint64 := if TypeBits = cast 32768 as uint64 then
+    cast 0 as uint64
+  elsif TypeBits = cast 16384 as uint64 then
+    cast 1 as uint64
+  elsif TypeBits = cast 40960 as uint64 then
+    cast 2 as uint64
+  else
+    cast 3 as uint64
+  end if;
+  const Length: uint64 := if Kind = cast 0 as uint64 then
+    LinuxStat.Length(Source)
+  else
+    cast 0 as uint64
+  end if;
+  if Length > cast 9223372036854775807 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplyPayload);
+  const ReadOnly: uint64 := if (Mode and cast 146 as uint64) = cast 0 as uint64 then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  const HiddenFlag: uint64 := if Hidden(Name, NameLength) then
+    cast 2 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  const Execute: uint64 := if Kind = cast 2 as uint64 then
+    cast 0 as uint64
+  elsif (Mode and cast 73 as uint64) = cast 0 as uint64 then
+    cast 4 as uint64
+  else
+    cast 12 as uint64
+  end if;
+  Mem.StoreU64(Info, cast 0 as uint64, Kind);
+  Mem.StoreU64(Info, cast 8 as uint64, Length);
+  Mem.StoreU64(Info, cast 16 as uint64, ReadOnly or HiddenFlag or Execute);
+  Mem.StoreU8(Info, Layout.HostStatIdentified, cast 1 as uint8);
+  Mem.StoreU64(Info, cast 32 as uint64, LinuxStat.Device(Source));
+  Mem.StoreU64(Info, cast 40 as uint64, LinuxStat.Inode(Source));
+  Mem.StoreU64(Info, cast 56 as uint64, LinuxStat.LinkCount(Source));
+  Timestamp(
+    Info,
+    cast 0 as uint64,
+    LinuxStat.Seconds(Source, cast 1 as uint64),
+    LinuxStat.Nanoseconds(Source, cast 1 as uint64)
+  );
+  Timestamp(
+    Info,
+    cast 1 as uint64,
+    LinuxStat.Seconds(Source, cast 0 as uint64),
+    LinuxStat.Nanoseconds(Source, cast 0 as uint64)
+  );
+  Timestamp(
+    Info,
+    cast 2 as uint64,
+    LinuxStat.Seconds(Source, cast 2 as uint64),
+    LinuxStat.Nanoseconds(Source, cast 2 as uint64)
+  );
+end procedure;
+
+// Report metadata for the path span in Reply. Follow controls the final link.
+@Rt.Routine
+public procedure Stat(Span: Mem.Address; Reply: Mem.Address; Follow: boolean);
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+  const Length: uint64 := Paths.Trim(Name, Mem.LoadU64(Span, Layout.HostSpanLength));
+
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const Status: int32 := if Follow then
+    LinuxStat.Follow(Name, Scratch)
+  else
+    LinuxStat.Link(Name, Scratch)
+  end if;
+  if Status = cast 0 as int32 then
+    Describe(Reply, Scratch, Name, Length);
+  else
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Mem.Free(Name);
+end procedure;
+
+// Set one timestamp or attribute. Follow controls the final link. Mode
+// selects the field. Value and Fraction carry seconds and nanos or a flag.
+@Rt.Routine
+public procedure Set(
+  Span: Mem.Address;
+  Reply: Mem.Address;
+  Follow: boolean;
+  Mode: uint64;
+  Value: uint64;
+  Fraction: uint64
+);
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+
+  discard Paths.Trim(Name, Mem.LoadU64(Span, Layout.HostSpanLength));
+  // O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK and optionally O_NOFOLLOW.
+  const Flags: int32 := if Follow then
+    cast 526592 as int32
+  else
+    cast 657664 as int32
+  end if;
+  const File: int32 := OpenFile(Name, Flags, cast 0 as uint32);
+  const Code: uint64 := if File < cast 0 as int32 then
+    Faults.Last()
+  else
+    cast 0 as uint64
+  end if;
+  Mem.Free(Name);
+  if File < cast 0 as int32 then
+    Faults.Native(Reply, Code);
+    return;
+  end if;
+
+  Attributes.Update(File, Reply, Mode, Value, Fraction);
+  if CloseFile(File) <> cast 0 as int32 and Mem.LoadU8(
+    Reply,
+    cast 0 as uint64
+  ) = cast 0 as uint8
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+#endif
+
+end unit;
+

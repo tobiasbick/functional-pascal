@@ -1,0 +1,498 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.Expressions;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RejectsCompilerDirectivesAreNotSupported();
+begin
+  Harness.RejectStatements('{$DEFINE X}', ['Compiler directives are not supported']);
+end procedure;
+
+@Test.Fact
+procedure RejectsBraceCommentsAreNotSupported();
+begin
+  Harness.RejectStatements('{ comment }', ['Brace comments are not supported']);
+end procedure;
+
+@Test.Fact
+procedure RejectsExpected();
+begin
+  Harness.RejectStatements('  Console.WriteLn(''x'')', ['Expected ;']);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnterminatedStringLiteral();
+begin
+  Harness.RejectStatements('  Console.WriteLn(''x);', ['Unterminated string literal']);
+end procedure;
+
+@Test.Fact
+procedure RejectsOnlyVarBindingsCanBeAssigned();
+begin
+  Harness.RejectStatements(
+    '  const A: int64 := 1;'#10
+    '  A := 2;', ['Only var bindings can be assigned']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateNameA();
+begin
+  Harness.RejectStatements(
+    '  var A: int64 := 1;'#10
+    '  var A: int64 := 2;', ['Duplicate name A']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownNameB();
+begin
+  Harness.RejectStatements('  B := 1;', ['Unknown name B']);
+end procedure;
+
+@Test.Fact
+procedure RejectsBooleanIntegerInitializer();
+begin
+  Harness.RejectStatements('  var A: int64 := true;', ['Initializer has a different type']);
+end procedure;
+
+@Test.Fact
+procedure RejectsABodyNeedsAStatement();
+begin
+  Harness.RejectStatements(
+    '  while true do'#10
+    '  end while;', ['A body needs a statement']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsMixedLogicalOperatorsRequireParentheses();
+begin
+  Harness.RejectStatements(
+    '  var A: boolean := true and false or true;',
+    ['FP3035: Mixed logical operators require parentheses']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUseDivToDivideIntegers();
+begin
+  Harness.RejectStatements('  var A: int64 := 6 / 2;', ['Use div to divide integers']);
+end procedure;
+
+@Test.Fact
+procedure RejectsOnlyNumbersStringsAndFieldlessEnumsAreOrdered();
+begin
+  Harness.RejectStatements(
+    '  var A: boolean := true < false;',
+    ['Only numbers, strings, chars and fieldless enums are ordered']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsOversizedUntypedInteger();
+begin
+  Harness.RejectStatements(
+    '  var A: int64 := 99999999999999999999;',
+    ['Integer literal out of range']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnusedLocalFunctionResult();
+begin
+  Harness.RejectStatements('  F(1);', ['Function results must be used']);
+end procedure;
+
+@Test.Fact
+procedure RejectsProcedureResultInBinding();
+begin
+  Harness.RejectStatements('  var X: int64 := P(true);', ['A procedure call has no value']);
+end procedure;
+
+@Test.Fact
+procedure RejectsTooManyArguments();
+begin
+  Harness.RejectStatements('  discard F(1, 2);', ['Too many arguments']);
+end procedure;
+
+@Test.Fact
+procedure RejectsTooFewArguments();
+begin
+  Harness.RejectStatements('  discard F();', ['Too few arguments']);
+end procedure;
+
+@Test.Fact
+procedure RejectsArgumentHasADifferentType();
+begin
+  Harness.RejectStatements('  discard F(true);', ['Argument has a different type']);
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateNameF();
+begin
+  Harness.RejectStatements('  var F: int64 := 1;', ['Duplicate name F']);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownNameA();
+begin
+  Harness.RejectStatements('  discard A;', ['Unknown name A']);
+end procedure;
+
+@Test.Fact
+procedure RejectsAnEmptyArrayLiteralNeedsAnExpectedArrayType();
+begin
+  Harness.RejectStatements(
+    '  discard [];',
+    ['An empty array literal needs an expected array type']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsLiteralEntriesNeedOneType();
+begin
+  Harness.RejectStatements('  discard [1, true];', ['Literal entries need one type']);
+end procedure;
+
+@Test.Fact
+procedure RejectsOversizedUint8();
+begin
+  Harness.RejectStatements('  var A: uint8 := 256;', ['Integer literal out of range']);
+end procedure;
+
+@Test.Fact
+procedure RejectsOnlyStringsArraysAndDictionariesCanBeIndexed();
+begin
+  Harness.RejectStatements(
+    '  discard 1.0[0];',
+    ['Only strings, arrays and dictionaries can be indexed']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownMemberSize();
+begin
+  Harness.RejectStatements('  discard ''x''.Size();', ['Unknown member Size']);
+end procedure;
+
+@Test.Fact
+procedure RejectsToUtf8BytesNeedsAString();
+begin
+  Harness.RejectStatements('  discard (1).ToUtf8Bytes();', ['ToUtf8Bytes needs a string']);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnwrapOnAPlainValue();
+begin
+  Harness.RejectStatements('  discard F(1).Unwrap();', ['Unwrap needs an option or result']);
+end procedure;
+
+@Test.Fact
+procedure RejectsAConversionNeedsANumericValue();
+begin
+  Harness.RejectStatements(
+    '  var A: uint8 := cast true as uint8;',
+    ['A conversion needs a numeric value']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsArithmeticRequiresOperandsOfOneType();
+begin
+  Harness.RejectStatements(
+    '  var A: int64 := ''a'' + 1;',
+    ['Arithmetic requires operands of one type']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsArithmeticRequiresNumericOperands();
+begin
+  Harness.RejectStatements(
+    '  var A: boolean := true + false;',
+    ['Arithmetic requires numeric operands']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsInNeedsAStringArrayOrDictionary();
+begin
+  Harness.RejectStatements('  discard 1 in 2;', ['in needs a string, array or dictionary']);
+end procedure;
+
+@Test.Fact
+procedure RejectsDiscardOfProcedure();
+begin
+  Harness.RejectStatements('  discard Console.WriteLn(''x'');', ['A procedure call has no value']);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnusedFileReadResult();
+begin
+  Harness.RejectStatements('  Fs.ReadBytes(''x'');', ['Function results must be used']);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnitDoesNotExportRemove();
+begin
+  Harness.RejectStatements('  discard Fs.Remove(''x'');', ['Unit does not export Remove']);
+end procedure;
+
+@Test.Fact
+procedure RejectsCharacterCodeIsNotAUnicodeScalar();
+begin
+  Harness.RejectStatements('  discard #55296;', ['Character code is not a Unicode scalar']);
+end procedure;
+
+@Test.Fact
+procedure RejectsCodePointAboveUnicodeRange();
+begin
+  Harness.RejectStatements('  discard #1114112;', ['FP1104: Character code out of range']);
+end procedure;
+
+@Test.Fact
+procedure RejectsFloat16Overflow();
+begin
+  Harness.RejectStatements('  const A: float16 := 65536.0;', ['Numeric literal out of range']);
+end procedure;
+
+@Test.Fact
+procedure RejectsFloat16Underflow();
+begin
+  Harness.RejectStatements('  const A: float16 := 1.0e-10;', ['Numeric literal out of range']);
+end procedure;
+
+@Test.Fact
+procedure RejectsFractionalIntegerInitializer();
+begin
+  Harness.RejectStatements('  const A: int64 := 1.0;', ['Initializer has a different type']);
+end procedure;
+
+@Test.Fact
+procedure RejectsNonIntegralIntegerConversion();
+begin
+  Harness.RejectStatements('  discard cast 1.5 as int64;', ['Integer literal out of range']);
+end procedure;
+
+@Test.Fact
+procedure RejectsNegativeUint8();
+begin
+  Harness.RejectStatements('  const A: uint8 := -1;', ['Integer literal out of range']);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnaryMinusRequiresASignedNumericType();
+begin
+  Harness.RejectStatements(
+    '  const A: uint8 := 1;'#10
+    '  discard -A;', ['Unary minus requires a signed numeric type']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDivisionKeywordForFloat();
+begin
+  Harness.RejectStatements('  discard 1.0 div 2.0;', ['div and mod require integer operands']);
+end procedure;
+
+@Test.Fact
+procedure RejectsModuloKeywordForFloat();
+begin
+  Harness.RejectStatements('  discard 1.0 mod 2.0;', ['div and mod require integer operands']);
+end procedure;
+
+@Test.Fact
+procedure RejectsOversizedCodePoint();
+begin
+  Harness.RejectStatements('  discard #18446744073709551616;', ['Character code out of range']);
+end procedure;
+
+@Test.Fact
+procedure RejectsBreakNeedsAnEnclosingLoop();
+begin
+  Harness.RejectStatements('  break;', ['break needs an enclosing loop']);
+end procedure;
+
+@Test.Fact
+procedure RejectsContinueNeedsAnEnclosingLoop();
+begin
+  Harness.RejectStatements('  continue;', ['continue needs an enclosing loop']);
+end procedure;
+
+@Test.Fact
+procedure RejectsUntilNeedsABooleanCondition();
+begin
+  Harness.RejectStatements('  repeat null; until 1;', ['until needs a boolean condition']);
+end procedure;
+
+@Test.Fact
+procedure RejectsIfBranchHasADifferentType();
+begin
+  Harness.RejectStatements(
+    '  discard if true then 1 else ''a'' end if;',
+    ['if branch has a different type']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsExpectedElse();
+begin
+  Harness.RejectStatements('  discard if true then 1 end if;', ['Expected else']);
+end procedure;
+
+@Test.Fact
+procedure RejectsPatternBindingsAreNotAllowedInIsExpressions();
+begin
+  Harness.RejectStatements(
+    '  const Opt: option of int64 := Some(1);'#10
+    '  discard Opt is Some(const X: int64);', ['Pattern bindings are not allowed in is expressions']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateMixedArgument();
+begin
+  Harness.RejectStatements(
+    '  discard F(1, A := 2);',
+    ['Duplicate argument A']
+  );
+end procedure;
+
+@Test.Fact
+procedure BindsNamedHostArguments();
+begin
+  Harness.RunSource(
+    'program Fixture; uses Std.Process as Process; uses Std.Io.Fs.Native as Files; ' +
+    'begin discard Process.Environment(Name := ''FPAS_NAMED_ARGUMENT_PROBE''); ' +
+    'discard Files.ReadBytes(Path := ''missing.txt''); Process.SetExitCode(Code := 0); ' +
+    'end; end program;',
+    0, '', []
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownParameterMissing();
+begin
+  Harness.RejectStatements('  discard F(Missing := 1);', ['Unknown parameter Missing']);
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateArgumentA();
+begin
+  Harness.RejectStatements('  discard F(A := 1, A := 2);', ['Duplicate argument A']);
+end procedure;
+
+@Test.Fact
+procedure RejectsOkNeedsAnExpectedResultType();
+begin
+  Harness.RejectStatements('  discard Ok(1);', ['Ok needs an expected result type']);
+end procedure;
+
+@Test.Fact
+procedure RejectsTryOnAnOptionRequiresARoutineReturningAn();
+begin
+  Harness.RejectStatements(
+    '  const Opt: option of int64 := Some(1);'#10
+    '  discard try Opt;', ['try on an option requires a routine returning an option']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsShiftOfAFloat();
+begin
+  Harness.RejectStatements('  discard 1.0 shl 1;', ['shl and shr require integer operands']);
+end procedure;
+
+@Test.Fact
+procedure RejectsNotOfAFloat();
+begin
+  Harness.RejectStatements('  discard not 1.0;', ['not requires a boolean or an integer']);
+end procedure;
+
+@Test.Fact
+procedure RejectsBooleanMixedWithInteger();
+begin
+  Harness.RejectStatements(
+    '  discard true and cast 1 as uint8;',
+    ['Logical operators require booleans']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsMixedIntegerBitwise();
+begin
+  Harness.RejectStatements(
+    '  discard cast 1 as uint8 and cast 2 as uint8 or cast 3 as uint8;',
+    ['FP3035: Mixed logical operators require parentheses']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsChainedComparisonsAndArithmeticNot();
+begin
+  Harness.RejectStatements('  discard 1 < 2 = true;', ['Expected ;, found =']);
+  Harness.RejectStatements('  discard true and 1 < 2 = true;', ['Expected ;, found =']);
+  Harness.RejectStatements(
+    '  discard 1 + not 2;',
+    ['Reserved keyword cannot be used as an identifier: not']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsBitIndexPastTheWidth();
+begin
+  Harness.RejectStatements(
+    '  var Test: uint8 := 1;'#10
+    '  discard Test[8];', ['Bit index is outside the integer width']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsEmptyBitRange();
+begin
+  Harness.RejectStatements('  discard (cast 1 as uint8)[2..1];', ['Bit range is empty']);
+end procedure;
+
+@Test.Fact
+procedure RejectsSliceValueThatDoesNotFit();
+begin
+  Harness.RejectStatements(
+    '  var Test: uint8 := 0;'#10
+    '  Test[0..1] := 4;', ['Value does not fit the selected bits']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsNegativePartialSlice();
+begin
+  Harness.RejectStatements(
+    '  var Test: int8 := 0;'#10
+    '  Test[0..6] := -1;', ['Value does not fit the selected bits']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsShiftCountPastTheWidth();
+begin
+  Harness.RejectStatements(
+    '  discard cast 1 as int8 shl 8;',
+    ['FP3036: Shift count is outside the integer width']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsOversizedComparisonOperand();
+begin
+  Harness.RejectStatements(
+    '  const Small: uint8 := 2;'#10
+    '  discard 256 = Small;', ['Integer literal out of range']
+  );
+end procedure;
+
+end unit;
+

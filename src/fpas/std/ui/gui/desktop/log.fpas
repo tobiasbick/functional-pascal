@@ -1,0 +1,105 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/widgets/desktop.md)
+
+unit Std.Ui.Gui.Desktop.Log;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Host.Cui as R;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+@C.Layout
+type Entry = record
+  public Offset: uint32;
+  public Length: uint32;
+  public Time: float64;
+  public Level: uint8;
+end record;
+
+@C.Layout
+type Buffer = record
+  public Now: float64;
+  public Entries: cpointer of Entry;
+  public Capacity: int32;
+  public Data: cpointer of C.Char;
+  public Size: uint32;
+  public First: int32;
+  public Count: int32;
+  public Tail: uint32;
+  public Total: uint64;
+  public Trace: int32;
+  public Debug: int32;
+  public Info: int32;
+  public Warnings: int32;
+  public Errors: int32;
+end record;
+
+@C.Layout
+type Options = record
+  public Reserved: int32 := 0;
+  public Width: R.Extent := R.Extent();
+  public Height: float32 := -1.0;
+  public Timestamps: boolean := true;
+  public NoToolbar: boolean := false;
+  public Size: float32 := 0.0;
+end record;
+
+procedure Init(
+  Target: cpointer of Buffer;
+  Entries: cpointer of Entry;
+  Count: int32;
+  Bytes: cpointer of C.Char;
+  Size: uint64
+) external Cui name 'cui_log_init';
+
+procedure Append(
+  Target: cpointer of Buffer;
+  Level: int32;
+  Time: float64;
+  Text: cpointer of C.Char;
+  Size: int32
+) external Cui name 'cui_log_append_text';
+
+procedure Show(
+  Ui: R.Context;
+  Id: cpointer of C.Char;
+  Target: cpointer of Buffer;
+  var Style: Options
+) external Cui name 'cui_log_view_ex';
+
+// Draw Lines with the filter state for Key in F. Return true when Clear removes entries.
+public function Draw of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  Lines: array of D.Line
+): boolean;
+begin
+  var Bytes: int64 := 1;
+  for Row: D.Line in Lines do
+    Bytes := Bytes + Row.Text.ToUtf8Bytes().Length() + 1;
+    if (Bytes > 2147483647) or (Row.Level < 0) or (Row.Level > 4) then
+      F.Failure := Some('Invalid log size or severity.');
+      return false;
+    end if;
+  end for;
+  const Count: int64 := Lines.Length() + 1;
+  using const Data: C.Block of C.Char := C.Allocate(Bytes);
+  using const Rows: C.Block of Entry := C.Allocate(Count);
+  using const Target: C.Block of Buffer := C.Allocate(1);
+  Init(Target.Address(), Rows.Address(), cast Count as int32, Data.Address(), cast Bytes as uint64);
+  for Row: D.Line in Lines do
+    const Text: option of cpointer of C.Char := W.Text(var F, Row.Text);
+    if Text is None then
+      return false;
+    end if;
+
+    Append(Target.Address(), Row.Level, Row.Time, Text.Unwrap(), -1);
+  end for;
+  var Style: Options := Options();
+  Show(F.Ui, Key, Target.Address(), var Style);
+  return (Lines.Length() > 0) and (Target.Load(0).Count = 0);
+end function;
+
+end unit;
+

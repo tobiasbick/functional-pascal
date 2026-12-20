@@ -1,0 +1,4 @@
+.build/
+.fpas-test-*/
+/mandelbrot-explorer
+/mandelbrot-explorer.exe

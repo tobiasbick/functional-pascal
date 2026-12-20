@@ -1,0 +1,417 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.Types;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.TypeTable as Table;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Wire as Blocks;
+uses Compiler.Ssa.Program as Program;
+
+function HashBytes(Key: array of uint8): uint64;
+begin
+  var Code: uint64 := 2166136261;
+  for Byte: uint8 in Key do
+    Code := (Code * 257 + cast Byte as uint64 + 1) mod 4294967291;
+  end for;
+
+  return Code xor (Code shr 13);
+end function;
+
+function ToU64Array(Values: array of int64): array of uint64;
+begin
+  var Out: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  ArrayList.Reserve(var Out, Values.Length());
+  for Value: int64 in Values do
+    ArrayList.Append(var Out, cast Value as uint64);
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+// Resolved return type and argument descriptors for a callable type.
+public type CallableSignature = record
+  // Result type index, or the built-in void index for a procedure.
+  public ResultType: int64;
+  // Parameter type indices in argument order.
+  public ParamTypes: array of int64;
+  // Passing mode for each parameter in argument order.
+  public ParamModes: array of int64;
+  // Number of fixed parameters, or zero for a fixed-arity signature.
+  public VariadicPrefix: int64 := 0;
+end record;
+
+// Inclusive signed integer bounds of a named subrange.
+public type SubrangeInfo = record
+  // Smallest value allowed in the subrange.
+  public Low: int64;
+  // Largest value allowed in the subrange.
+  public High: int64;
+end record;
+
+var TypeIndex: Maps.Table of (array of uint8, int64) := Maps.Empty(HashBytes);
+var Callables: Maps.Table of (int64, CallableSignature) := Maps.Empty(Maps.HashInt64);
+var Subranges: dict of int64 to SubrangeInfo := [:];
+
+// Record type indices mapped to their cleanup function slots.
+public var RecordReleases: dict of int64 to int64 := [:];
+
+// Append a complete record descriptor and return its index.
+public function AddRecord(
+  NameIndex: int64;
+  FieldNames: array of int64;
+  FieldTypes: array of int64;
+  Owns: boolean;
+  HasCallable: boolean
+): int64;
+begin
+  return Table.Add(
+    Table.RecordLayout(NameIndex, ToU64Array(FieldNames), ToU64Array(FieldTypes), Owns, HasCallable)
+  );
+end function;
+
+// Register the fields of a record at a reserved descriptor index.
+public procedure DefineRecord(Id: int64; FieldNames: array of int64; FieldTypes: array of int64);
+begin
+  Table.DefineFields(Id, ToU64Array(FieldNames), ToU64Array(FieldTypes));
+end procedure;
+
+// Append a non-interned callable descriptor for prelude host imports and return its type index.
+public function AddPreludeCallable(
+  Returned: int64;
+  Parameters: array of int64;
+  Modes: array of int64
+): int64;
+begin
+  return Table.AddPreludeCallable(
+    cast Returned as uint64,
+    ToU64Array(Parameters),
+    ToU64Array(Modes)
+  );
+end function;
+
+// Report whether Described is itself owned or contains an owned value.
+public function TypeOwns(Described: int64): boolean;
+begin
+  return Table.Property(Described, false);
+end function;
+
+// Report whether Described is itself callable or can contain a callable value.
+public function TypeHasCallable(Described: int64): boolean;
+begin
+  return Table.Property(Described, true);
+end function;
+
+// Attach cleanup FunctionIndex to record Described and mark the type as owned.
+public procedure SetRecordRelease(Described: int64; FunctionIndex: int64);
+begin
+  var Entry: Table.Entry := Table.Read(Described);
+  Entry.Desc.Second := cast FunctionIndex as uint64;
+  Entry.Owns := true;
+  Table.Save(Described, Entry);
+  RecordReleases[Described] := FunctionIndex;
+end procedure;
+
+// Intern a structural descriptor by Kind, First, and Second. Zero means no second component.
+public function InternType(Kind: int64; First: int64; Second: int64): int64;
+begin
+  var Key: array of uint8 := Blocks.U32(Kind) + Blocks.U32(First);
+  if Second <> 0 then
+    Key := Key + Blocks.U32(Second);
+  end if;
+
+  case Maps.TryGet(TypeIndex, Key) of
+    when Some(const Existing: int64):
+      return Existing;
+    when None:
+      null;
+  end case;
+  const Desc: Program.TypeDesc := Program.TypeDesc(
+    Kind := cast Kind as uint64,
+    First := cast First as uint64,
+    Second := cast Second as uint64
+  );
+  var Item: Table.Entry := Table.Entry(
+    Desc := Desc,
+    Kind := Kind,
+    First := First,
+    Second := Second
+  );
+  // A C pointer stores an address. The pointed-to value is outside this layout.
+  if Kind <> ImageWire.KindCPointer then
+    Table.IncludeMember(var Item, First);
+    Table.IncludeMember(var Item, Second);
+  end if;
+
+  const Interned: int64 := Table.Add(Item);
+  Maps.Set(var TypeIndex, Key, Interned);
+  return Interned;
+end function;
+
+// Read the kind, first operand or second operand of a descriptor. Primitives return zero.
+public function TypePart(Described: int64; Part: int64): int64;
+begin
+  if Described < ImageWire.FirstDescriptor then
+    return 0;
+  end if;
+  const Entry: Table.Entry := Table.Read(Described);
+  if Part = 0 then
+    return Entry.Kind;
+  elsif Part = 1 then
+    return Entry.First;
+  end if;
+
+  return Entry.Second;
+end function;
+
+// Report whether Described identifies a fieldless named enumeration.
+public function IsFieldlessEnum(Described: int64): boolean;
+begin
+  return (TypePart(Described, 0) = ImageWire.KindEnum) and (TypePart(Described, 2) = 0);
+end function;
+
+// Report whether Described identifies a named enumeration or error family.
+public function IsNamedEnum(Described: int64): boolean;
+begin
+  return TypePart(Described, 0) = ImageWire.KindEnum;
+end function;
+
+// Resolve Described to the underlying type used to represent its values.
+public function StorageType(Described: int64): int64;
+begin
+  return Table.StorageType(Described);
+end function;
+
+// Report whether a value of type Described holds a managed heap reference.
+public function IsManaged(Described: int64): boolean;
+begin
+  const Stored: int64 := StorageType(Described);
+  const Kind: int64 := if Stored < ImageWire.FirstDescriptor then
+    0
+  else
+    cast Table.Read(Stored).Desc.Kind as int64
+  end if;
+  return (Stored = ImageWire.StringType) or Program.IsBoxed(cast Stored as uint64)
+    or ((Kind <> 0) and (Kind <> ImageWire.KindCPointer));
+end function;
+
+// Return the backend TypeDesc for non-primitive type index Described.
+public function DescriptorOf(Described: int64): Program.TypeDesc;
+begin
+  return Table.Read(Described).Desc;
+end function;
+
+// Append a descriptor for distinct type Key represented using Base and return its index.
+public function AddDistinct(Key: string; Base: int64): int64;
+begin
+  const NameIndex: int64 := ImageConstants.AddString(Key.ToUtf8Bytes());
+  const Desc: Program.TypeDesc := Program.TypeDesc(
+    Kind := Program.KindDistinct,
+    Name := cast NameIndex as uint64,
+    First := cast Base as uint64
+  );
+  return Table.Add(
+    Table.Entry(
+      Desc := Desc,
+      Kind := ImageWire.KindDistinct,
+      First := Base,
+      Second := 0,
+      Owns := false,
+      HasCallable := false
+    )
+  );
+end function;
+
+// Append an opaque C type named Key and return its nominal layout ID.
+public function AddOpaque(Key: string): int64;
+begin
+  const NameIndex: int64 := ImageConstants.AddString(Key.ToUtf8Bytes());
+  const Desc: Program.TypeDesc := Program.TypeDesc(
+    Kind := Program.KindOpaque,
+    Name := cast NameIndex as uint64
+  );
+  return Table.Add(
+    Table.Entry(
+      Desc := Desc,
+      Kind := ImageWire.KindOpaque,
+      First := 0,
+      Second := 0,
+      Owns := false,
+      HasCallable := false
+    )
+  );
+end function;
+
+// Append a descriptor named Key with inclusive Low and High bounds and return its index.
+public function AddSubrange(Key: string; Low: int64; High: int64): int64;
+begin
+  const NameIndex: int64 := ImageConstants.AddString(Key.ToUtf8Bytes());
+  const Desc: Program.TypeDesc := Program.TypeDesc(
+    Kind := Program.KindSubrange,
+    Name := cast NameIndex as uint64,
+    Low := Program.SignedBits(Low),
+    High := Program.SignedBits(High)
+  );
+  const Described: int64 := Table.Add(
+    Table.Entry(
+      Desc := Desc,
+      Kind := ImageWire.KindSubrange,
+      First := 0,
+      Second := 0,
+      Owns := false,
+      HasCallable := false
+    )
+  );
+  Subranges[Described] := SubrangeInfo(Low := Low, High := High);
+  return Described;
+end function;
+
+// Return the inclusive bounds of subrange descriptor Described.
+public function SubrangeOf(Described: int64): SubrangeInfo;
+begin
+  return Subranges[Described];
+end function;
+
+// Append a complete enum descriptor and return its index.
+public function AddEnum(
+  NameIndex: int64;
+  Flavor: int64;
+  Variants: array of Program.VariantDesc;
+  Fields: array of array of int64
+): int64;
+begin
+  const Id: int64 := Table.Reserve(NameIndex, ImageWire.KindEnum, Flavor, false, false, true);
+  Table.DefineVariants(Id, Flavor, Variants, Fields);
+  return Id;
+end function;
+
+// Return the field type indices for Tag in enumeration Described.
+public function EnumFieldTypes(Described: int64; Tag: int64): array of int64;
+begin
+  return Table.EnumFieldTypes(Described, Tag);
+end function;
+
+// Return the type index of the callable with result Returned and aligned Parameters and Modes.
+// Reuse an equivalent signature.
+public function SignatureWithModes(
+  Returned: int64;
+  Parameters: array of int64;
+  Modes: array of int64
+): int64;
+begin
+  return CallSignature(Returned, Parameters, Modes, 0);
+end function;
+
+// Intern a call signature. VariadicPrefix gives the number of fixed C parameters, or zero.
+public function CallSignature(
+  Returned: int64;
+  Parameters: array of int64;
+  Modes: array of int64;
+  VariadicPrefix: int64
+): int64;
+begin
+  var Key: array of uint8 := Blocks.U32(
+    ImageWire.KindCallable
+  ) + Blocks.U32(Returned) + Blocks.U32(
+    Parameters.Length()
+  ) + Blocks.U32(VariadicPrefix);
+  for I: int64 := 0 to Parameters.Length() - 1 do
+    Key := Key + Blocks.U32(Parameters[I]) + Blocks.U32(Modes[I]);
+  end for;
+
+  case Maps.TryGet(TypeIndex, Key) of
+    when Some(const Existing: int64):
+      return Existing;
+    when None:
+      null;
+  end case;
+  const Desc: Program.TypeDesc := Program.TypeDesc(
+    Kind := Program.KindCallable,
+    First := cast Returned as uint64,
+    Second := cast VariadicPrefix as uint64,
+    FieldTypes := ToU64Array(Parameters),
+    ParamModes := ToU64Array(Modes)
+  );
+  const Interned: int64 := Table.Add(
+    Table.Entry(
+      Desc := Desc,
+      Kind := ImageWire.KindCallable,
+      First := 0,
+      Second := 0,
+      Owns := false,
+      HasCallable := true
+    )
+  );
+  Maps.Set(var TypeIndex, Key, Interned);
+  Maps.Set(
+    var Callables,
+    Interned,
+    CallableSignature(
+      ResultType := Returned, ParamTypes := Parameters, ParamModes := Modes,
+      VariadicPrefix := VariadicPrefix
+    )
+  );
+  return Interned;
+end function;
+
+// Return the registered signature of callable type index Described.
+public function CallableOf(Described: int64): CallableSignature;
+begin
+  return case Maps.TryGet(Callables, Described) of
+    when Some(const Found: CallableSignature): Found;
+    when None: CallableSignature(
+      ResultType := ImageWire.VoidType,
+      ParamTypes := [],
+      ParamModes := []
+    );
+  end case;
+end function;
+
+// Return a callable type index with result Returned and by-value parameter types Parameters.
+public function SignatureType(Returned: int64; Parameters: array of int64): int64;
+begin
+  const Modes: array of int64 := array.CreateFilled(Parameters.Length(), ImageWire.ModeValue);
+  return SignatureWithModes(Returned, Parameters, Modes);
+end function;
+
+// Encode integer Number using the storage representation of NumberType and return the constant
+// index.
+public function NumberConstant(Number: int64; NumberType: int64): int64;
+begin
+  const Storage: int64 := StorageType(NumberType);
+  var Low: uint64 := Program.SignedBits(Number);
+  var High: uint64 := 0;
+  if (Storage = ImageWire.Int8Type) or (Storage = ImageWire.UInt8Type) then
+    Low := Low and $ff;
+  elsif (Storage = ImageWire.Int16Type) or (Storage = ImageWire.UInt16Type) then
+    Low := Low and $ffff;
+  elsif (Storage = ImageWire.Int32Type) or (Storage = ImageWire.UInt32Type) then
+    Low := Low and $ffffffff;
+  elsif (Storage = ImageWire.Int128Type) and (Number < 0) then
+    High := not cast 0 as uint64;
+  end if;
+
+  return ImageConstants.AddBits(NumberType, Storage, Low, High);
+end function;
+
+// Return all registered type descriptors in type-ID order.
+public function AllDescriptors(): array of Program.TypeDesc;
+begin
+  return Table.All();
+end function;
+
+// Clear the type descriptors and metadata before compiling a fresh program.
+public procedure Reset();
+begin
+  Table.Reset();
+  TypeIndex := Maps.Empty(HashBytes);
+  Callables := Maps.Empty(Maps.HashInt64);
+  Subranges := [:];
+  RecordReleases := [:];
+end procedure;
+
+end unit;
+

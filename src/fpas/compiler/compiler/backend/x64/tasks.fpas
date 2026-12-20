@@ -1,0 +1,143 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.Tasks;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Check direct calls reachable from a graph before enabling the CPU worker path.
+// The graph effect check already rejects mutable globals and writes to external state.
+public function CpuSafe(Prog: Program.Module; GraphIndex: uint64): boolean;
+begin
+  const GraphItem: Program.Graph := Prog.Graphs[cast GraphIndex as int64];
+  var Pending: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  for Node: Program.GraphNode in GraphItem.Nodes do
+    ArrayList.Append(var Pending, Node.Target);
+  end for;
+
+  var Seen: dict of uint64 to boolean := [:];
+  var Cursor: int64 := 0;
+  while Cursor < ArrayList.Length(Pending) do
+    const RoutineIndex: uint64 := ArrayList.Get(Pending, Cursor);
+    Cursor := Cursor + 1;
+    if RoutineIndex in Seen then
+      continue;
+    end if;
+
+    Seen[RoutineIndex] := true;
+    const Routine: Program.Routine := Prog.Routines[cast RoutineIndex as int64];
+    if Routine.Runtime then
+      return false;
+    end if;
+
+    for Body: Ssa.Block in Routine.Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        const Kind: uint64 := Step.Kind;
+        if Kind = Op.Call then
+          ArrayList.Append(var Pending, Step.Aux0);
+        elsif Kind = Op.CallC then
+          if not Program.WorkerMath(Prog, Step.Aux0) then
+            return false;
+          end if;
+        elsif ((Kind >= Op.Alloc) and (Kind <= Op.TaskCall))
+          or (Kind = Op.MakeOwnedObject)
+          or (Kind in [
+          Op.CallValue,
+          Op.CallCPointer,
+          Op.CLibraryHandle,
+          Op.CSymbol,
+          Op.HostCall,
+          Op.GlobalSet,
+          Op.GlobalPlace,
+          Op.MoveOwned,
+          Op.CleanupPush,
+          Op.CleanupPop,
+          Op.DropOwner,
+          Op.TakeField,
+          Op.AppendOwned,
+          Op.Arguments,
+          Op.RunGraph,
+          Op.ExecutablePath,
+          Op.SetExitCode,
+          Op.RunBatch
+        ])
+        then
+          return false;
+        end if;
+      end for;
+    end for;
+  end while;
+
+  return true;
+end function;
+
+function Descriptor(State: Mem.Address; GraphIndex: uint64): boolean;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Output: Mem.Address := Code.Output(State);
+  const GraphItem: Program.Graph := Prog.Graphs[cast GraphIndex as int64];
+  var Edges: uint64 := cast 0 as uint64;
+  for Node: Program.GraphNode in GraphItem.Nodes do
+    Edges := Edges + cast Node.ArgKinds.Length() as uint64;
+  end for;
+
+  if Edges > cast $ffffffff as uint64 then
+    return false;
+  end if;
+
+  Buffer.Align(Output, cast 8 as uint64);
+  Code.SetSlot(State, Code.GraphOffsets, GraphIndex, Code.Here(State));
+  Code.Emit32(State, cast GraphItem.Nodes.Length() as uint64);
+  Code.Emit32(State, Edges);
+  var First: uint64 := cast 0 as uint64;
+  for Node: Program.GraphNode in GraphItem.Nodes do
+    const Arguments: uint64 := cast Node.ArgKinds.Length() as uint64;
+    Code.Relative(State, Code.TargetFunctionOffset, Node.Target);
+    Code.Relative(State, Code.TargetStringOffset, Node.Name);
+    Code.Emit32(State, First);
+    Code.Emit32(State, Arguments);
+    First := First + Arguments;
+  end for;
+
+  for Node: Program.GraphNode in GraphItem.Nodes do
+    for Index: int64 := 0 to Node.ArgKinds.Length() - 1 do
+      Code.Emit32(State, Node.ArgIndices[Index]);
+      Code.Emit32(
+        State, if Node.ArgKinds[Index] = cast 1 as uint64 then
+          cast 1 as uint64
+        else
+          cast 0 as uint64
+        end if
+      );
+    end for;
+  end for;
+
+  return not Code.HasFailed(State);
+end function;
+
+// Emit the node table and input edges of each marked task graph.
+public function Descriptors(State: Mem.Address): boolean;
+begin
+  const Count: uint64 := cast Code.Program().Graphs.Length() as uint64;
+  var Graph: uint64 := cast 0 as uint64;
+  while Graph < Count do
+    if (Code.Slot(State, Code.GraphOffsets, Graph) <> Code.Missing)
+      and not Descriptor(State, Graph)
+    then
+      return false;
+    end if;
+
+    Graph := Graph + cast 1 as uint64;
+  end while;
+
+  return not Code.HasFailed(State);
+end function;
+
+end unit;
+

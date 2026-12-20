@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-collections",
+  "kind": "program",
+  "entry": "collections.fpas",
+  "output": "../../build/benchmarks/bench-collections"
+}

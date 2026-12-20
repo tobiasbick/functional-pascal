@@ -1,0 +1,155 @@
+// [Documentation](../../../../../docs/pascal/std/ui/mvu.md#verification)
+
+unit Tests.Fpas.Std.Ui.Mvu.Jobs;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Mvu as Mvu;
+
+uses Tests.Fpas.Std.Ui.Mvu.Fixture as App;
+
+@Test.Fact
+procedure WorkIsDeferredAndClaimedInOrder();
+begin
+  var Session: App.Session := App.Open(4);
+  Mvu.Dispatch(var Session, App.Message.Load('first', 10));
+  Mvu.Dispatch(var Session, App.Message.Load('skip', 20));
+  Mvu.Dispatch(var Session, App.Message.Load('last', 30));
+  Mvu.Dispatch(var Session, App.Message.Cancel('skip'));
+  Assert.Equal(0, App.RunCount());
+  Assert.Equal(2, Mvu.Snapshot(Session).Work.Length());
+  Assert.Equal(Mvu.WorkPhase.Pending, Mvu.Snapshot(Session).Work[0].Phase);
+
+  const First: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  const Last: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  Assert.Equal('first', First.Id);
+  Assert.Equal('last', Last.Id);
+  Assert.IsTrue(First.Generation < Last.Generation);
+  Assert.Equal(Mvu.WorkPhase.Running, Mvu.Snapshot(Session).Work[0].Phase);
+  Assert.IsTrue(Mvu.TakeWork(var Session) is None);
+
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, Last, Some(Mvu.Run(Last))));
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, First, Some(Mvu.Run(First))));
+  Assert.Equal(2, App.RunCount());
+  Assert.Equal(0, Mvu.Model(Session));
+  Assert.Equal(Mvu.WorkPhase.Completed, Mvu.Snapshot(Session).Work[0].Phase);
+  discard Mvu.Advance(var Session);
+  Assert.Equal(30, Mvu.Model(Session));
+  discard Mvu.Advance(var Session);
+  Assert.Equal(40, Mvu.Model(Session));
+  Assert.Equal(0, Mvu.Snapshot(Session).Work.Length());
+end procedure;
+
+@Test.Fact
+procedure FullMailboxPreservesCompletionForRetry();
+begin
+  var Session: App.Session := App.Open(1);
+  Mvu.Dispatch(var Session, App.Message.Load('load', 4));
+  const Work: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  const Value: App.Message := Mvu.Run(Work);
+
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Reply(var Session, Work, App.Message.Add(3)));
+  Assert.Equal(Mvu.Admission.Full, Mvu.Reply(var Session, Work, App.Message.Add(30)));
+  Assert.Equal(Mvu.Admission.Full, Mvu.Complete(var Session, Work, Some(Value)));
+  Assert.Equal(Mvu.WorkPhase.Running, Mvu.Snapshot(Session).Work[0].Phase);
+  Assert.Equal(1, Mvu.Snapshot(Session).Work[0].Replies);
+
+  discard Mvu.Advance(var Session);
+  Assert.Equal(3, Mvu.Model(Session));
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, Work, Some(Value)));
+  Assert.Equal(Mvu.Admission.Stale, Mvu.Reply(var Session, Work, App.Message.Add(30)));
+  Assert.Equal(Mvu.Admission.Stale, Mvu.Complete(var Session, Work, Some(Value)));
+  discard Mvu.Advance(var Session);
+  Assert.Equal(7, Mvu.Model(Session));
+  Assert.Equal(0, Mvu.Snapshot(Session).Work.Length());
+  Assert.Equal(1, App.RunCount());
+end procedure;
+
+@Test.Fact
+procedure ReplacingWorkDropsProgressAndLateCompletion();
+begin
+  var Session: App.Session := App.Open(4);
+  Mvu.Dispatch(var Session, App.Message.Load('load', 10));
+  const Old: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Reply(var Session, Old, App.Message.Add(8)));
+  Mvu.Dispatch(var Session, App.Message.Load('load', 2));
+  const New: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  Assert.IsTrue(Old.Generation < New.Generation);
+  Assert.Equal(Mvu.WorkPhase.Cancelled, Mvu.Snapshot(Session).Work[0].Phase);
+  Assert.Equal(Mvu.Admission.Stale, Mvu.Reply(var Session, Old, App.Message.Add(20)));
+  Assert.Equal(Mvu.Admission.Stale, Mvu.Complete(var Session, Old, Some(App.Message.Add(10))));
+
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, New, Some(Mvu.Run(New))));
+  Assert.IsTrue(Mvu.Advance(var Session) is Mvu.Step.Stale);
+  Assert.Equal(1, Mvu.Snapshot(Session).StaleReplies);
+  Assert.Equal(0, Mvu.Model(Session));
+  discard Mvu.Advance(var Session);
+  Assert.Equal(2, Mvu.Model(Session));
+end procedure;
+
+@Test.Fact
+procedure CancellationInvalidatesUnconsumedFinalReplies();
+begin
+  var Session: App.Session := App.Open(4);
+  Mvu.Dispatch(var Session, App.Message.Load('load', 10));
+  const Work: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  discard Mvu.Reply(var Session, Work, App.Message.Add(20));
+  discard Mvu.Complete(var Session, Work, Some(App.Message.Add(30)));
+  Assert.Equal(2, Mvu.Snapshot(Session).Work[0].Replies);
+  Mvu.Dispatch(var Session, App.Message.Cancel('load'));
+  Mvu.Dispatch(var Session, App.Message.Cancel('load'));
+  Assert.IsTrue(Mvu.Advance(var Session) is Mvu.Step.Stale);
+  Assert.IsTrue(Mvu.Advance(var Session) is Mvu.Step.Stale);
+  Assert.Equal(2, Mvu.Snapshot(Session).StaleReplies);
+  Assert.Equal(0, Mvu.Model(Session));
+  Assert.Equal(0, Mvu.Snapshot(Session).Work.Length());
+end procedure;
+
+@Test.Fact
+procedure CompletionWithoutAMessageKeepsAdmittedProgress();
+begin
+  var Session: App.Session := App.Open(4);
+  Mvu.Dispatch(var Session, App.Message.Load('load', 10));
+  const Work: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  discard Mvu.Reply(var Session, Work, App.Message.Add(6));
+  discard Mvu.Reply(var Session, Work, App.Message.Add(7));
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, Work, None));
+  Assert.Equal(2, Mvu.Snapshot(Session).Work[0].Replies);
+  discard Mvu.Advance(var Session);
+  Assert.Equal(1, Mvu.Snapshot(Session).Work[0].Replies);
+  discard Mvu.Advance(var Session);
+  Assert.Equal(0, Mvu.Snapshot(Session).Work.Length());
+  Assert.Equal(13, Mvu.Model(Session));
+end procedure;
+
+@Test.Fact
+procedure ShutdownWaitsForAllClaimedWork();
+begin
+  var Session: App.Session := App.Open(4);
+  Mvu.Dispatch(var Session, App.Message.Load('first', 1));
+  Mvu.Dispatch(var Session, App.Message.Load('second', 2));
+  Mvu.Dispatch(var Session, App.Message.Load('pending', 3));
+  const First: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  const Second: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  discard Mvu.Reply(var Session, First, App.Message.Add(5));
+  Mvu.Close(var Session);
+  Mvu.Close(var Session);
+
+  Assert.Equal(Mvu.Lifecycle.Closing, Mvu.Snapshot(Session).State);
+  Assert.Equal(2, Mvu.Snapshot(Session).Work.Length());
+  Assert.Equal(Mvu.WorkPhase.Cancelled, Mvu.Snapshot(Session).Work[0].Phase);
+  Assert.IsTrue(Mvu.TakeWork(var Session) is None);
+  Assert.IsTrue(Mvu.Advance(var Session) is Mvu.Step.Idle);
+  Assert.Equal(Mvu.Admission.Closed, Mvu.Reply(var Session, Second, App.Message.Add(9)));
+  Assert.Equal(Mvu.Admission.Closed, Mvu.Complete(var Session, Second, None));
+  Assert.Equal(Mvu.Lifecycle.Closing, Mvu.Snapshot(Session).State);
+  Assert.Equal(Mvu.Admission.Closed, Mvu.Complete(var Session, Second, None));
+  Assert.Equal(Mvu.Lifecycle.Closing, Mvu.Snapshot(Session).State);
+  Assert.Equal(Mvu.Admission.Closed, Mvu.Complete(var Session, First, Some(App.Message.Add(8))));
+  Assert.Equal(Mvu.Lifecycle.Closed, Mvu.Snapshot(Session).State);
+  Assert.Equal(0, Mvu.Snapshot(Session).Work.Length());
+  Assert.Equal(0, Mvu.Model(Session));
+end procedure;
+
+end unit;
+

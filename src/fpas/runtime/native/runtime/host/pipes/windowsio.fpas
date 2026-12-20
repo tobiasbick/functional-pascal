@@ -1,0 +1,170 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-channels)
+
+unit Native.Runtime.Host.Pipes.WindowsIo;
+
+uses Native.Runtime.Host.Events as Events;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Waiting as Wait;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function ConnectNamedPipe(
+  File: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'ConnectNamedPipe';
+
+@Rt.Routine
+function ReadFile(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Used: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'ReadFile';
+
+@Rt.Routine
+function WriteFile(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Used: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'WriteFile';
+
+@Rt.Routine
+function CancelIoEx(
+  File: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'CancelIoEx';
+
+// Associate an open pipe with the dispatcher. Close the handle if association fails.
+@Rt.Routine
+public function Attach(File: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  if Events.Attach(File) then
+    return true;
+  end if;
+
+  Faults.Native(Reply, Faults.Last());
+  Paths.CloseMetadata(File, Reply);
+  return false;
+end function;
+
+@Rt.Routine
+function Complete(
+  Pipe: Mem.Address;
+  File: Mem.Address;
+  Pending: Mem.Address;
+  Status: int32;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  if Status = cast 0 as int32 then
+    const Code: uint64 := Faults.Last();
+    if Code <> cast 997 as uint64 then // ERROR_IO_PENDING.
+      return Code;
+    end if;
+  end if;
+
+  Events.AddWait();
+  const Deadline: uint64 := Wait.Deadline(Started, Timeout);
+  var Cancelling: boolean := false;
+  var TimedOut: boolean := false;
+  while true do
+    discard Events.Drive(cast 0 as uint64);
+    if Events.Completed(Pending) then
+      break;
+    end if;
+    var Delay: uint64 := cast $fffffffe as uint64;
+    if not Cancelling then
+      Delay := Wait.TimeLeft(Started, Timeout, Reply);
+      const Interrupted: boolean := Wait.Interrupted() or Mem.LoadU8(
+        Pipe,
+        cast 48 as uint64
+      ) <> cast 0 as uint8;
+      if Interrupted or Delay = cast 0 as uint64 then
+        TimedOut := not Interrupted;
+        // Even when cancellation loses the race, the packet still owns the buffer.
+        discard CancelIoEx(File, Pending);
+        Cancelling := true;
+        continue;
+      end if;
+    end if;
+
+    if Execution.Active() = Mem.NullAddress then
+      discard Events.Drive(Delay);
+    elsif Cancelling then
+      Execution.Park();
+    else
+      Execution.ParkUntil(Deadline);
+    end if;
+  end while;
+
+  Events.RemoveWait();
+  const Code: uint64 := Events.CompletionCode(Pending);
+  if Code = cast 995 as uint64 and Cancelling then // ERROR_OPERATION_ABORTED.
+    Faults.Local(
+      Reply, if TimedOut then
+        cast 3 as uint64
+      else
+        cast 4 as uint64
+      end if
+    );
+  end if;
+
+  return Code;
+end function;
+
+// Await a client on an overlapped named-pipe instance. Return a Win32 status.
+@Rt.Routine
+public function Accept(
+  Pipe: Mem.Address;
+  File: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  const Pending: Mem.Address := Mem.Stack(56);
+  Mem.Zero(Pending, cast 56 as uint64);
+  const Status: int32 := ConnectNamedPipe(File, Pending);
+  return Complete(Pipe, File, Pending, Status, Started, Timeout, Reply);
+end function;
+
+// Transfer one message. Return a Win32 status and store the accepted byte count in Used.
+@Rt.Routine
+public function Transfer(
+  Pipe: Mem.Address;
+  File: Mem.Address;
+  Data: Mem.Address;
+  Size: uint32;
+  Used: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Reading: boolean
+): uint64;
+begin
+  const Pending: Mem.Address := Mem.Stack(56);
+  Mem.Zero(Pending, cast 56 as uint64);
+  const Status: int32 := if Reading then
+    ReadFile(File, Data, Size, Mem.NullAddress, Pending)
+  else
+    WriteFile(File, Data, Size, Mem.NullAddress, Pending)
+  end if;
+  const Code: uint64 := Complete(Pipe, File, Pending, Status, Started, Timeout, Reply);
+  Mem.StoreU64(Used, cast 0 as uint64, Events.Transferred(Pending));
+  return Code;
+end function;
+
+end unit;
+

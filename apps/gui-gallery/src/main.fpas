@@ -1,0 +1,327 @@
+// [Documentation](../README.md)
+
+program GuiGallery;
+
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+
+uses App.Host as Host;
+uses App.State as Navigation;
+uses App.Update as AppUpdate;
+uses App.View as Gallery;
+uses Pages.Controls.View as Controls;
+uses Pages.DataGrid.State as GM;
+uses Pages.Layout.View as Scene;
+
+type Transition = Mvu.Transition of (boolean, boolean, boolean);
+
+function Update(Model: boolean; Message: boolean): Transition;
+begin
+  return Transition(Model := Model);
+end function;
+
+function Describe(Empty: boolean): Views.View of boolean;
+begin
+  return if Empty then
+    Views.View.Empty
+  else
+    Scene.View()
+  end if;
+end function;
+
+procedure Notify(Model: boolean; Request: Mvu.HostRequest of boolean);
+begin
+end procedure;
+
+// Show the selected scene at the given initial window width until it closes.
+procedure RunLayout(Empty: boolean; Width: int32);
+requires Width >= 360;
+begin
+  discard Gui.Run(
+    Empty,
+    Update,
+    Describe,
+    Notify,
+    Gui.Options(Title := 'GUI Gallery', Width := Width, Height := 320, ContentPadding := None)
+  ).Unwrap();
+end procedure;
+
+procedure RunNavigation(SceneName: string; Width: int32; Height: int32);
+requires Width >= 720;
+requires Height >= 480;
+begin
+  var Initial: Navigation.State := Host.InitialState();
+  Initial.Drawer := SceneName = 'drawer';
+  Initial.Palette := SceneName = 'palette';
+  if SceneName in ['buttons', 'buttons-confirm'] then
+    Initial.Page := 1;
+  elsif SceneName = 'inputs' then
+    Initial.Page := 2;
+  elsif SceneName = 'selection' then
+    Initial.Page := 3;
+  elsif SceneName = 'navigation-page' then
+    Initial.Page := 4;
+  elsif SceneName = 'feedback' then
+    Initial.Page := 6;
+  elsif SceneName = 'data' then
+    Initial.Page := 7;
+  elsif SceneName = 'charts' then
+    Initial.Page := 8;
+  elsif SceneName = 'motion' then
+    Initial.Page := 20;
+  elsif SceneName = 'ai' then
+    Initial.Page := 21;
+  elsif SceneName = 'more-developer' then
+    Initial.Page := 25;
+  elsif SceneName = 'instruments' then
+    Initial.Page := 26;
+  elsif SceneName = 'desktop' then
+    Initial.Page := 30;
+  elsif SceneName = 'layout-page' then
+    Initial.Page := 31;
+  elsif SceneName = 'display' then
+    Initial.Page := 32;
+  elsif SceneName = 'editing' then
+    Initial := AppUpdate.Update(Initial, Navigation.Message.SelectPage(33)).Model;
+  elsif SceneName = 'voice' then
+    Initial.Page := 29;
+  elsif SceneName = 'canvas' then
+    Initial.Page := 28;
+  elsif SceneName = 'creative' then
+    Initial.Page := 27;
+  elsif SceneName = 'developer' then
+    Initial.Page := 24;
+  elsif SceneName = 'files' then
+    Initial.Page := 23;
+  elsif SceneName = 'audio' then
+    Initial.Page := 22;
+  elsif SceneName = 'more-charts' then
+    Initial := AppUpdate.Update(Initial, Navigation.Message.SelectPage(19)).Model;
+  elsif SceneName = 'planning' then
+    Initial.Page := 18;
+  elsif SceneName = 'social' then
+    Initial.Page := 17;
+  elsif SceneName = 'code' then
+    Initial.Page := 16;
+  elsif SceneName = 'grid' then
+    Initial.Page := 15;
+    Initial.Grid := GM.Ready(Initial.Grid);
+  elsif SceneName = 'reader' then
+    Initial.Page := 14;
+  elsif SceneName = 'disclosure' then
+    Initial.Page := 13;
+  elsif SceneName = 'capture' then
+    Initial.Page := 12;
+  elsif SceneName = 'pickers' then
+    Initial.Page := 11;
+  elsif SceneName = 'smart' then
+    Initial.Page := 10;
+  elsif SceneName = 'actions' then
+    Initial.Page := 9;
+    Initial.Actions.ThemeMode := 0;
+  elsif SceneName in ['overlays', 'profile', 'notifications'] then
+    Initial.Page := 5;
+    if SceneName = 'profile' then
+      Initial.Overlay := Navigation.Overlay.Profile;
+    elsif SceneName = 'notifications' then
+      Initial.Overlay := Navigation.Overlay.Notifications;
+    end if;
+  end if;
+
+  if SceneName = 'buttons-confirm' then
+    Initial.Overlay := Navigation.Overlay.Confirm;
+  end if;
+
+  if SceneName = 'dark' then
+    Initial.Theme := Nav.Theme.Dark;
+    Initial.Accent := Nav.Accent.Violet;
+  end if;
+
+  discard Gui.RunWithSubscriptions(
+    Initial, Host.Dispatch, Gallery.Describe, Host.Observe,
+    Host.Settings(Gallery.WindowTitle, Width, Height), Gallery.Subscribe
+  ).Unwrap();
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const SceneName: string := if Args.Length() > 0 then
+    Args[0]
+  else
+    'navigation'
+  end if;
+  if (Args.Length() > 2) or not (SceneName in [
+    'overview', 'navigation',
+    'buttons',
+    'buttons-confirm',
+    'inputs',
+    'selection',
+    'feedback',
+    'data',
+    'charts',
+    'actions',
+    'smart',
+    'pickers',
+    'capture',
+    'disclosure',
+    'reader',
+    'grid',
+    'code',
+    'social',
+    'planning',
+    'more-charts',
+    'motion',
+    'ai',
+    'audio',
+    'files',
+    'developer',
+    'more-developer',
+    'instruments', 'creative', 'canvas', 'voice', 'desktop', 'layout-page', 'display', 'editing',
+    'navigation-page',
+    'overlays',
+    'profile',
+    'notifications',
+    'drawer',
+    'dark',
+    'palette',
+    'controls',
+    'dialog',
+    'empty',
+    'layout'
+  ])
+  then
+    panic('Usage: gui-gallery [overview|navigation|buttons|buttons-confirm|inputs|selection|navigation-page|overlays|profile|notifications|feedback|data|charts|actions|smart|pickers|capture|disclosure|reader|grid|code|social|planning|more-charts|motion|ai|audio|files|developer|more-developer|instruments|creative|canvas|voice|desktop|layout-page|display|editing|drawer|dark|palette|controls|dialog|empty|layout] [width]');
+  end if;
+
+  const LayoutOnly: boolean := SceneName in ['empty', 'layout'];
+  const DefaultWidth: int32 := if LayoutOnly then
+    480
+  elsif SceneName in ['controls', 'dialog'] then
+    820
+  elsif SceneName = 'drawer' then
+    759
+  else
+    1240
+  end if;
+  const Width: int32 := if Args.Length() = 2 then
+    Parse.Int32(Args[1], Format.Radix.Decimal).Unwrap()
+  else
+    DefaultWidth
+  end if;
+  if LayoutOnly then
+    RunLayout(SceneName = 'empty', Width);
+  elsif SceneName in ['controls', 'dialog'] then
+    Controls.Run(Width, SceneName = 'dialog');
+  else
+    const Height: int32 := if (SceneName = 'selection') and (Args.Length() = 2) and (Width >= 760)
+      and (Width < 856)
+    then
+      1880
+    elsif (SceneName = 'overview') and (Args.Length() = 2) then
+      if Width = 760 then
+        1520
+      else
+        960
+      end if
+    elsif (SceneName = 'editing') and (Args.Length() = 2) then
+      2360
+    elsif (SceneName = 'display') and (Args.Length() = 2) then
+      1080
+    elsif (SceneName = 'layout-page') and (Args.Length() = 2) then
+      960
+    elsif (SceneName = 'desktop') and (Args.Length() = 2) then
+      1920
+    elsif (SceneName = 'voice') and (Args.Length() = 2) then
+      1320
+    elsif (SceneName = 'canvas') and (Args.Length() = 2) then
+      if Width = 760 then
+        2600
+      else
+        2200
+      end if
+    elsif (SceneName = 'creative') and (Args.Length() = 2) then
+      if Width = 760 then
+        1720
+      else
+        1440
+      end if
+    elsif (SceneName = 'instruments') and (Args.Length() = 2) then
+      900
+    elsif (SceneName = 'more-developer') and (Args.Length() = 2) then
+      4400
+    elsif (SceneName = 'developer') and (Args.Length() = 2) then
+      4020
+    elsif (SceneName = 'files') and (Args.Length() = 2) then
+      1660
+    elsif (SceneName = 'audio') and (Args.Length() = 2) then
+      920
+    elsif (SceneName = 'ai') and (Args.Length() = 2) then
+      1120
+    elsif (SceneName = 'motion') and (Args.Length() = 2) then
+      1760
+    elsif (SceneName = 'more-charts') and (Args.Length() = 2) then
+      3760
+    elsif (SceneName = 'planning') and (Args.Length() = 2) then
+      2600
+    elsif (SceneName = 'social') and (Args.Length() = 2) then
+      if (Width >= 760) and (Width < 856) then
+        2500
+      else
+        2000
+      end if
+    elsif (SceneName = 'code') and (Args.Length() = 2) then
+      1500
+    elsif (SceneName = 'grid') and (Args.Length() = 2) then
+      1240
+    elsif (SceneName = 'reader') and (Args.Length() = 2) then
+      800
+    elsif (SceneName = 'disclosure') and (Args.Length() = 2) then
+      2320
+    elsif (SceneName = 'capture') and (Args.Length() = 2) then
+      1120
+    elsif (SceneName = 'pickers') and (Args.Length() = 2) then
+      1660
+    elsif (SceneName = 'smart') and (Args.Length() = 2) then
+      1320
+    elsif (SceneName = 'actions') and (Args.Length() = 2) then
+      1580
+    elsif (SceneName = 'charts') and (Args.Length() = 2) then
+      if (Width >= 760) and (Width < 856) then
+        2600
+      else
+        2120
+      end if
+    elsif (SceneName = 'data') and (Args.Length() = 2) then
+      if (Width >= 760) and (Width < 856) then
+        2400
+      else
+        2040
+      end if
+    elsif (SceneName = 'feedback') and (Args.Length() = 2) then
+      if (Width >= 760) and (Width < 856) then
+        3100
+      else
+        2280
+      end if
+    elsif (SceneName in ['overlays', 'profile', 'notifications']) and (Args.Length() = 2) then
+      1160
+    elsif (SceneName = 'navigation-page') and (Args.Length() = 2) then
+      980
+    elsif (SceneName in ['buttons', 'inputs', 'selection']) and (Args.Length() = 2) then
+      1480
+    elsif Args.Length() = 2 then
+      480
+    else
+      820
+    end if;
+    RunNavigation(SceneName, Width, Height);
+  end if;
+end;
+
+end program;
+

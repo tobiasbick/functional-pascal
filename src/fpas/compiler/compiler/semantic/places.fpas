@@ -1,0 +1,199 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Places;
+
+uses Compiler.Semantic.Expressions.Calls.Construction as Construction;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// How a statement or call uses a writable place.
+public type Usage = enum
+  // The target of an assignment.
+  Assignment;
+  // The designator after `var` in a call.
+  Argument;
+end enum;
+
+type Outcome = record
+  public Place: Model.Place := Model.Place();
+  public Message: string := '';
+  public FailedAt: int64 := -1;
+end record;
+
+function Reject(Id: int64; Message: string): Outcome;
+begin
+  return Outcome(Message := Message, FailedAt := Id);
+end function;
+
+function NotWritable(Id: int64; Use: Usage): Outcome;
+begin
+  return Reject(
+    Id,
+    if Use = Usage.Assignment then
+      'Only var bindings can be assigned'
+    else
+      'Only var bindings can be passed as var arguments'
+    end if
+  );
+end function;
+
+function StartAt(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  Use: Usage
+): Outcome;
+begin
+  const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+  if Info.TypeValue or (Info.SymbolId < 0) or not Model.SymbolAt(
+    State,
+    Info.SymbolId
+  ).IsMutable
+  then
+    return NotWritable(Id, Use);
+  end if;
+
+  return Outcome(Place := Model.Place(Root := Info.SymbolId, TypeId := Info.TypeId));
+end function;
+
+function Follow(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  Node: Nodes.Node;
+  Base: Model.Place;
+  Use: Usage
+): Outcome;
+begin
+  const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Base.TypeId);
+  var Kind: Model.PlaceKind := Model.PlaceKind.FieldStep;
+  if Node.Tag = Nodes.Kind.Member then
+    if not Construction.IsRecord(State, Base.TypeId) then
+      return Reject(
+        Id,
+        if Use = Usage.Assignment then
+          'Field assignment needs a record'
+        else
+          'Field borrow needs a record'
+        end if
+      );
+    end if;
+
+    if (Info.SymbolId < 0)
+      or (Model.SymbolAt(State, Info.SymbolId).Kind <> Model.SymbolKind.RecordField)
+    then
+      return Reject(Id, 'Unknown field ' + Node.Name);
+    end if;
+  elsif Constants.IsInteger(State.TypeTable, Base.TypeId) then
+    if Use = Usage.Argument then
+      return NotWritable(Id, Use);
+    end if;
+
+    Kind := Model.PlaceKind.BitStep;
+  elsif (Node.Tag = Nodes.Kind.Slice) and (Shape.Tag = Types.Kind.ArrayValue) then
+    return Reject(Id, 'An array slice is a value, not writable storage');
+  elsif (Node.Tag = Nodes.Kind.Index)
+    and (Shape.Tag in [Types.Kind.ArrayValue, Types.Kind.DictionaryValue])
+  then
+    Kind := Model.PlaceKind.ElementStep;
+  else
+    return Reject(
+      Id,
+      if Use = Usage.Assignment then
+        'Only arrays and dictionaries can be indexed in assignments'
+      else
+        'Only arrays and dictionaries can be indexed in var arguments'
+      end if
+    );
+  end if;
+
+  return Outcome(
+    Place := Model.Place(
+      Root := Base.Root,
+      Steps := Base.Steps + [Model.PlaceStep(NodeId := Id, Kind := Kind, Name := Node.Name)],
+      TypeId := Info.TypeId
+    )
+  );
+end function;
+
+function Locate(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  Use: Usage
+): Outcome;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag = Nodes.Kind.Name then
+    return StartAt(State, UnitData, Id, Use);
+  end if;
+
+  if not (Node.Tag in [Nodes.Kind.Member, Nodes.Kind.Index, Nodes.Kind.Slice]) then
+    return NotWritable(Id, Use);
+  end if;
+
+  if (Node.Tag = Nodes.Kind.Member)
+    and (Model.ExpressionAt(UnitData, Node.FirstChild).Alias <> '')
+  then
+    return StartAt(State, UnitData, Id, Use);
+  end if;
+  const Base: Outcome := Locate(State, UnitData, Node.FirstChild, Use);
+  if Base.Message <> '' then
+    return Base;
+  end if;
+
+  return Follow(State, UnitData, Id, Node, Base.Place, Use);
+end function;
+
+// Check that the checked designator Id names writable storage for Use and record its place. Report
+// the first rule that it breaks. Return the place, or None after a problem.
+public function Check(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Id: int64;
+  Use: Usage
+): option of Model.Place;
+begin
+  const Found: Outcome := Locate(State, UnitData, Id, Use);
+  if Found.Message <> '' then
+    const Position: int64 := Model.NodeAt(UnitData, Found.FailedAt).StartByte;
+    Model.TokenProblem(
+      Codes.NotWritable,
+      var UnitData,
+      Position,
+      Found.Message
+    );
+    return None;
+  end if;
+
+  Model.SetPlace(var UnitData, Id, Found.Place);
+  return Some(Found.Place);
+end function;
+
+// Return whether the places Left and Right are known to share storage.
+public function Overlap(Left: Model.Place; Right: Model.Place): boolean;
+begin
+  if Left.Root <> Right.Root then
+    return false;
+  end if;
+  const Count: int64 := if Left.Steps.Length() < Right.Steps.Length() then
+    Left.Steps.Length()
+  else
+    Right.Steps.Length()
+  end if;
+  for Slot: int64 := 0 to Count - 1 do
+    const Step: Model.PlaceStep := Left.Steps[Slot];
+    if (Step.Kind <> Model.PlaceKind.FieldStep) or (Step.Name <> Right.Steps[Slot].Name) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

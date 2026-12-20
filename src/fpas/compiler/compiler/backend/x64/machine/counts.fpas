@@ -1,0 +1,165 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-ownership.md#direct-reference-operations)
+
+unit Compiler.Backend.X64.Machine.Counts;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return whether State supplies the standard object representation and direct drop ABI.
+function Enabled(State: Mem.Address): boolean;
+begin
+  return (Code.Slot(State, Code.ImportRoutines, Imports.FpnArcRetire) <> Code.Missing)
+    and (Code.Slot(State, Code.ImportRoutines, Imports.FpnArcMake) <> Code.Missing)
+    and (Code.Get(State, Code.ApplicationEntries) = cast 0 as uint64);
+end function;
+
+// Report whether the global at Index in State can only change through generated stores.
+public function CountedGlobal(State: Mem.Address; Index: uint64): boolean;
+begin
+  const Item: Program.Global := Code.Program().Globals[cast Index as int64];
+  return Enabled(State) and Types.Managed(Code.Program(), Item.TypeId)
+    and (not Item.Mutable or (Code.Get(State, Code.GlobalPlaces) = cast 0 as uint64));
+end function;
+
+// Emit a relative call or jump to an already emitted helper.
+procedure Transfer(State: Mem.Address; Opcode: uint64; Field: uint64);
+begin
+  Code.Emit(State, Opcode);
+  const Delta: int64 := cast Code.Get(State, Field) as int64 - cast Code.Here(State) as int64 - 4;
+  Code.Emit32(State, Code.Bits(Delta) and cast $ffffffff as uint64);
+end procedure;
+
+// A zero count belongs to a frame object. Never touch it, even through a forwarded parameter.
+// A wrapped increment traps before the value can be used as a frame object.
+procedure RetainBody(State: Mem.Address; Atomic: boolean);
+begin
+  const Count: uint8 := cast Layout.ObjectStrong as uint8;
+  if Atomic then
+    Code.EmitBytes(
+      State, [
+        $48, $85, $c0, $74, 16, $48, $83, $78, Count, 0, $74, 9,
+        $f0, $48, $ff, $40, Count, $75, 2, $0f, $0b
+      ]
+    );
+  else
+    Code.EmitBytes(
+      State, [
+        $48, $85, $c0, $74, 15, $48, $83, $78, Count, 0, $74, 8,
+        $48, $ff, $40, Count, $75, 2, $0f, $0b
+      ]
+    );
+  end if;
+end procedure;
+
+// Leave the last hold for the slow path. No worker can observe a transient zero.
+procedure DropBody(State: Mem.Address; Atomic: boolean);
+begin
+  const Count: uint8 := cast Layout.ObjectStrong as uint8;
+  if Atomic then
+    // rcx = object. Retry LOCK CMPXCHG with the observed count after contention.
+    Code.EmitBytes(
+      State, [
+        $48, $85, $c0, $74, 40, $48, $89, $c1, $48, $8b, $41, Count,
+        $48, $83, $f8, 1, $72, 14, $74, 17, $48, $8d, $50, $ff,
+        $f0, $48, $0f, $b1, $51, Count, $75, $ec, $48, $89, $c8, $eb, 8, $48, $89, $c8
+      ]
+    );
+  else
+    Code.EmitBytes(
+      State, [
+        $48, $85, $c0, $74, 20, $48, $83, $78, Count, 1,
+        $72, 13, $74, 6, $48, $ff, $48, Count, $eb, 5
+      ]
+    );
+  end if;
+
+  // The final drop reuses the return address and stack alignment of this call.
+  Transfer(State, cast $e9 as uint64, Code.ArcRetire);
+  Code.Emit(State, cast $c3 as uint64);
+end procedure;
+
+// Emit shared count helpers in State. They cannot allocate, poll or unwind.
+// Preserve the allocator's volatile registers even between two call-free instructions.
+public procedure Stub(State: Mem.Address);
+begin
+  if not Enabled(State) then
+    return;
+  end if;
+
+  Code.Put(State, Code.ArcRetire, Code.Here(State));
+  const Width: uint8 := cast (Encoding.ShadowBytes + cast 80 as uint64) as uint8;
+  // Save RAX and R8 through R11. Keep RSP aligned at the ABI call.
+  Code.EmitBytes(State, [$50, $41, $50, $41, $51, $41, $52, $41, $53, $48, $83, $ec, Width]);
+  for I: int64 := 1 to 5 do
+    Code.EmitBytes(
+      State, [
+        $0f, $11, cast ($44 + I * 8) as uint8, $24,
+        cast (cast Encoding.ShadowBytes as int64 + (I - 1) * 16) as uint8
+      ]
+    );
+  end for;
+
+  Encoding.Move(State, Encoding.Arg0, Encoding.Rax);
+  Encoding.CallImport(State, Imports.FpnArcRetire);
+  for I: int64 := 1 to 5 do
+    Code.EmitBytes(
+      State, [
+        $0f, $10, cast ($44 + I * 8) as uint8, $24,
+        cast (cast Encoding.ShadowBytes as int64 + (I - 1) * 16) as uint8
+      ]
+    );
+  end for;
+
+  Code.EmitBytes(State, [$48, $83, $c4, Width, $41, $5b, $41, $5a, $41, $59, $41, $58, $58, $c3]);
+  Code.Put(State, Code.ArcRetain, Code.Here(State));
+  RetainBody(State, false);
+  Code.Emit(State, cast $c3 as uint64);
+  Code.Put(State, Code.ArcDrop, Code.Here(State));
+  DropBody(State, false);
+  if Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64 then
+    Code.Put(State, Code.ArcAtomicRetain, Code.Here(State));
+    RetainBody(State, true);
+    Code.Emit(State, cast $c3 as uint64);
+    Code.Put(State, Code.ArcAtomicDrop, Code.Here(State));
+    DropBody(State, true);
+  end if;
+end procedure;
+
+// Acquire RAX in State. Atomic selects the worker entry.
+public procedure Retain(State: Mem.Address; Atomic: boolean);
+begin
+  // The program entry initializes globals before the shared helpers exist.
+  if Code.Get(State, Code.ArcRetain) = cast 0 as uint64 then
+    RetainBody(State, Atomic);
+    return;
+  end if;
+
+  Transfer(
+    State, cast $e8 as uint64, if Atomic then
+      Code.ArcAtomicRetain
+    else
+      Code.ArcRetain
+    end if
+  );
+end procedure;
+
+// Release RAX in F, preserving the value for a return or tail transfer.
+public procedure Drop(F: Frame.Layout);
+begin
+  Transfer(
+    F.State, cast $e8 as uint64, if F.Atomic then
+      Code.ArcAtomicDrop
+    else
+      Code.ArcDrop
+    end if
+  );
+end procedure;
+
+end unit;
+

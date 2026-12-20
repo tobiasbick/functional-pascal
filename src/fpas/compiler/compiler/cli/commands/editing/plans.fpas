@@ -1,0 +1,53 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/editing.md#source)
+
+unit Compiler.Cli.Commands.Editing.Plans;
+
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.PlanFormat as PlanFormat;
+
+// Encode Plans with exact byte edits, content fingerprints and a human-readable diff.
+public function Preview(Plans: array of Edits.FilePlan): string;
+begin
+  return PlanFormat.EncodePreview(Plans);
+end function;
+
+// Rebuild the edit preview from Doc and verify the current input hashes.
+public function Restore(Doc: Json.JsonDocument): result of (array of Edits.FilePlan, string);
+begin
+  const Loaded: PlanFormat.Loaded := PlanFormat.LoadDocument(Doc, true, false);
+  return case Loaded.State of
+    when PlanFormat.PlanState.Original: Ok(Loaded.Plans);
+    when PlanFormat.PlanState.AlreadyApplied: Error(
+      'Stale edit plan. Inputs already match the after state.'
+    );
+    when PlanFormat.PlanState.Stale(const Reason: string), PlanFormat.PlanState.Invalid(const Reason: string): Error(
+      Reason
+    );
+  end case;
+end function;
+
+// Read changed paths from an edit, check --fix, or refactor preview at Path, before or after application.
+public function Affected(Path: string): result of (array of string, string);
+begin
+  return PlanFormat.AffectedPaths(Path);
+end function;
+
+// Load an edit, check --fix, or refactor preview at Path. Verify each input and regenerate the preview before writing.
+public function Load(Path: string): result of (array of Edits.FilePlan, string);
+begin
+  const Loaded: PlanFormat.Loaded := PlanFormat.LoadFile(Path, true, false);
+  return case Loaded.State of
+    when PlanFormat.PlanState.Original: Ok(Loaded.Plans);
+    when PlanFormat.PlanState.AlreadyApplied: Error(
+      'Stale edit plan. Inputs already match the after state.'
+    );
+    when PlanFormat.PlanState.Stale(const Reason: string), PlanFormat.PlanState.Invalid(const Reason: string): Error(
+      Reason
+    );
+  end case;
+end function;
+
+end unit;
+

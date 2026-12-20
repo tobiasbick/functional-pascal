@@ -1,0 +1,290 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Query.Transformations;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as S;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const UnitText: string := 'unit Math;'#13#10#13#10'// Return the value.'#13#10'public function Read(): int64;'#13#10'begin return 1; end function;'#13#10'end unit;'#13#10;
+const MainText: string := 'program Sample;'#10'uses Math as M;'#10'begin discard M.Read() + M.Read(); end; end program;'#10;
+const Signature: array of string := [
+  'change-signature',
+  'suite.workspace',
+  '--symbol',
+  'Math.Read',
+  '--with',
+  'public function Read(N: int64): int64;'
+];
+const Append: array of string := ['--append-argument', '7'];
+
+procedure Setup(Root: string);
+begin
+  Harness.Write(Root, 'math.fpas', UnitText);
+  Harness.Write(Root, 'main.fpas', MainText);
+  Harness.Write(
+    Root,
+    'lib.fpasproj',
+    '{"version":1,"kind":"units","name":"lib","namespaces":["Math"],"exports":["Math"]}'
+  );
+  Harness.Write(
+    Root,
+    'app.fpasproj',
+    '{"version":1,"kind":"program","name":"app","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Root,
+    'suite.workspace',
+    '{"version":1,"projects":["lib.fpasproj","app.fpasproj"]}'
+  );
+end procedure;
+
+function Read(Root: string; Name: string): string;
+begin
+  return File.ReadText(Harness.Join(Root, Name)).Unwrap();
+end function;
+
+function Run(Root: string; Args: array of string; Status: int64): string;
+begin
+  const Report: Harness.Execution := Harness.Compiler(Root, ['refactor'] + Args, Status);
+  Assert.Equal('', Report.Diagnostic);
+  return Report.Output;
+end function;
+
+procedure Save(Root: string; Args: array of string);
+begin
+  const Data: string := Run(Root, Args, 0);
+  Harness.ExpectText(Data, ['"status":"preview"', '"snapshotId":', '"beforeHash":', '"diff":']);
+  Harness.Write(Root, 'plan.json', Data);
+end procedure;
+
+function Apply(Root: string; Status: int64): string;
+begin
+  return Run(Root, ['apply', '--plan', 'plan.json'], Status);
+end function;
+
+procedure Unchanged(Root: string);
+begin
+  Assert.Equal(UnitText, Read(Root, 'math.fpas'));
+  Assert.Equal(MainText, Read(Root, 'main.fpas'));
+end procedure;
+
+@Test.Fact
+procedure SignaturesAndCallersCommitTogether();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Setup(Root);
+  const Bad: string := Run(Root, Signature, 1);
+  Harness.ExpectText(Bad, ['"status":"validation_failed"', 'main.fpas', '"line":3']);
+  Unchanged(Root);
+  Save(Root, Signature + Append);
+  Unchanged(Root);
+  Assert.ContainsText('"status":"applied"', Apply(Root, 0));
+  Assert.ContainsText('Read(N: int64)', Read(Root, 'math.fpas'));
+  Assert.ContainsText('M.Read(7) + M.Read(7)', Read(Root, 'main.fpas'));
+  discard Harness.Compiler(Root, ['check', 'suite.workspace'], 0);
+end procedure;
+
+@Test.Fact
+procedure StaleFileAndBlockedWriteLeaveAllInputsIntact();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Setup(Root);
+  Save(Root, Signature + Append);
+  Harness.Write(Root, 'math.fpas', UnitText + '// newer'#10);
+  Assert.ContainsText('"status":"stale_plan"', Apply(Root, 1));
+  Assert.Equal(UnitText + '// newer'#10, Read(Root, 'math.fpas'));
+  Assert.Equal(MainText, Read(Root, 'main.fpas'));
+  Harness.Write(Root, 'math.fpas', UnitText);
+  discard Dir.Create(Harness.Join(Root, 'math.fpas.fpas-refactor')).Unwrap();
+  Assert.ContainsText('"status":"apply_failed"', Apply(Root, 1));
+  Unchanged(Root);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Root, 'main.fpas.fpas-refactor')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectExtraDeclarationsAndPreserveImportComments();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Setup(Root);
+  const Args: array of string := ['suite.workspace', '--symbol', 'Math.Read', '--with'];
+  const Extra: string := 'const Other: int64 := 3; public function Read(): int64;';
+  Assert.ContainsText(
+    '"status":"invalid_request"',
+    Run(Root, ['change-signature'] + Args + [Extra], 1)
+  );
+  Assert.ContainsText(
+    '"status":"invalid_request"',
+    Run(Root, ['replace'] + Args + [Extra + ' begin return 3; end function;'], 1)
+  );
+  Unchanged(Root);
+
+  Harness.Write(Root, 'main.fpas', S.Replace(MainText, 'as M;', 'as M; // Arithmetic'));
+  Save(
+    Root,
+    [
+      'add-use',
+      'suite.workspace',
+      '--file',
+      'main.fpas',
+      '--unit',
+      'Std.Text.Strings',
+      '--alias',
+      'S'
+    ]
+  );
+  discard Apply(Root, 0);
+  Assert.ContainsText(
+    'as M; // Arithmetic'#10'uses Std.Text.Strings as S;',
+    Read(Root, 'main.fpas')
+  );
+end procedure;
+
+@Test.Fact
+procedure ReplacementUsesPositionAndPreservesComments();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Setup(Root);
+  const Args: array of string := [
+    'refactor',
+    'replace',
+    'suite.workspace',
+    '--file',
+    'math.fpas',
+    '--line',
+    '4',
+    '--column',
+    '17',
+    '--stdin'
+  ];
+  const Code: string := 'public function Read(): int64;'#10'begin return 2; end function;';
+  const Preview: Harness.Execution := Harness.CompilerStdin(Root, Args, Code.ToUtf8Bytes(), 0);
+  Harness.Write(Root, 'plan.json', Preview.Output);
+  discard Apply(Root, 0);
+  Assert.Equal(S.Replace(UnitText, 'return 1', 'return 2'), Read(Root, 'math.fpas'));
+  const WithDoc: Harness.Execution := Harness.CompilerStdin(
+    Root,
+    Args + ['--replace-doc'],
+    ('// Updated.'#10 + Code).ToUtf8Bytes(),
+    0
+  );
+  Harness.Write(Root, 'plan.json', WithDoc.Output);
+  discard Apply(Root, 0);
+  Assert.ContainsText('// Updated.', Read(Root, 'math.fpas'));
+  Assert.DoesNotContainText('// Return the value.', Read(Root, 'math.fpas'));
+end procedure;
+
+@Test.Fact
+procedure CheckEditsWithTheNewSignatureAndRejectStaleDependencies();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Setup(Root);
+  const Edit: Harness.Execution := Harness.Compiler(
+    Root,
+    [
+      'edit',
+      'main.fpas',
+      '--replace',
+      'M.Read() + M.Read()',
+      '--with',
+      'M.Read(1) + M.Read(2)',
+      '--json',
+      '--dry-run'
+    ],
+    0
+  );
+  Harness.Write(Root, 'callers.json', Edit.Output);
+  discard Run(Root, ['validate', 'suite.workspace', '--edits', 'callers.json'], 1);
+  Save(Root, Signature + ['--edits', 'callers.json', '--fmt']);
+  const Manifest: string := Read(Root, 'lib.fpasproj');
+  Harness.Write(Root, 'lib.fpasproj', Manifest + #10);
+  Assert.ContainsText('stale_plan', Apply(Root, 1));
+  Unchanged(Root);
+  Harness.Write(Root, 'lib.fpasproj', Manifest);
+  discard Apply(Root, 0);
+  Assert.ContainsText('M.Read(1) + M.Read(2)', Read(Root, 'main.fpas'));
+  discard Harness.Compiler(Root, ['fmt', '--check', 'suite.workspace'], 0);
+end procedure;
+
+@Test.Fact
+procedure ImportsAndInsertionRespectTheProgramBody();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  const Source: string := 'program Demo;'#10'begin discard $"value {7}"; end; end program;'#10;
+  Harness.Write(Root, 'demo.fpas', Source);
+  const FileArgs: array of string := ['demo.fpas', '--file', 'demo.fpas'];
+  const Add: array of string := ['add-use'] + FileArgs + [
+    '--unit',
+    'Std.Console',
+    '--alias',
+    'Console'
+  ];
+  Save(Root, Add);
+  discard Apply(Root, 0);
+  Assert.ContainsText('uses Std.Console as Console;', Read(Root, 'demo.fpas'));
+  discard Run(Root, Add, 1);
+  Save(Root, ['remove-use'] + FileArgs + ['--alias', 'Console']);
+  discard Apply(Root, 0);
+  Assert.Equal(Source, Read(Root, 'demo.fpas'));
+  Save(
+    Root,
+    ['add-routine'] + FileArgs + [
+      '--with',
+      'procedure Helper(); begin discard $"value {8}"; end procedure;',
+      '--fmt'
+    ]
+  );
+  discard Apply(Root, 0);
+  Assert.ContainsText('procedure Helper();', Read(Root, 'demo.fpas'));
+end procedure;
+
+@Test.Fact
+procedure MoveCarriesDocumentationAndExtractionChecksStatementBoundaries();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Setup(Root);
+  Harness.Write(
+    Root,
+    'main.fpas',
+    'program Sample;'#10'procedure Outer();'#10'begin'#10'  null;'#10'  return;'#10'end procedure;'#10'begin Outer(); end; end program;'
+  );
+  Harness.Write(Root, 'math.fpas', S.Replace(UnitText, 'public function', 'function'));
+  Save(Root, ['move', 'suite.workspace', '--symbol', 'Math.Read', '--to', 'main.fpas', '--fmt']);
+  discard Apply(Root, 0);
+  Assert.DoesNotContainText('// Return', Read(Root, 'math.fpas'));
+  Assert.ContainsText('// Return the value.', Read(Root, 'main.fpas'));
+  Harness.Write(
+    Root,
+    'main.fpas',
+    'program Sample;'#10'procedure Outer();'#10'begin'#10'  null;'#10'  return;'#10'end procedure;'#10'begin Outer(); end; end program;'
+  );
+  const Args: array of string := [
+    'extract',
+    'suite.workspace',
+    '--file',
+    'main.fpas',
+    '--name',
+    'Part',
+    '--lines'
+  ];
+  discard Run(Root, Args + ['5:5'], 1);
+  Save(Root, Args + ['4:4', '--fmt']);
+  discard Apply(Root, 0);
+  Harness.ExpectText(Read(Root, 'main.fpas'), ['  procedure Part();', '  Part();']);
+  discard Harness.Compiler(Root, ['check', 'suite.workspace'], 0);
+end procedure;
+
+end unit;
+

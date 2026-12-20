@@ -1,0 +1,125 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.Closures;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Inline as SsaInline;
+uses Compiler.Ssa.Passes.InlineSplice as Splice;
+
+const MaxCallerOps: int64 := 280;
+const MaxInlinedSites: int64 := 8;
+
+// Devirtualize zero-capture MakeClosure calls into direct Op.Call instructions and splice small
+// capturing closures directly at their Op.CallValue sites. Sets Changed when any call rewrites.
+public function Optimize(
+  CallerId: uint64;
+  Caller: Ssa.Graph;
+  Graphs: array of Ssa.Graph;
+  HasGraph: array of boolean;
+  var Changed: boolean
+): Ssa.Graph;
+requires Caller.Blocks.Length() > 0;
+begin
+  Changed := false;
+  if Caller.Runtime or Caller.Debugging then
+    return Caller;
+  end if;
+
+  var Output: Ssa.Graph := Caller;
+  var D: Flow.DefTable := Flow.BuildDefs(Output);
+  // Phase 1: devirtualize known zero-capture closures into direct calls.
+  for B: int64 := 0 to Output.Blocks.Length() - 1 do
+    var Body: Ssa.Block := Output.Blocks[B];
+    var BlockChanged: boolean := false;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if (Step.Kind <> Op.CallValue) or (Step.Inputs.Length() < 1) then
+        continue;
+      end if;
+      const ClosureId: int64 := Flow.Origin(Output, D, Step.Inputs[0]);
+      if not Flow.HasDef(D, ClosureId) then
+        continue;
+      end if;
+      const Def: Ssa.Instruction := Flow.GetDef(Output, D, ClosureId);
+      if (Def.Kind = Op.MakeClosure) and (Def.Inputs.Length() = 0) then
+        Body.Operations[I] := Ssa.Instruction(
+          Kind := Op.Call,
+          Destination := Step.Destination,
+          Inputs := Flow.DropFirst(Step.Inputs),
+          Aux0 := Def.Aux0,
+          Pc := Step.Pc
+        );
+        BlockChanged := true;
+        Changed := true;
+      end if;
+    end for;
+
+    if BlockChanged then
+      Output.Blocks[B] := Body;
+    end if;
+  end for;
+
+  // Phase 2: splice small capturing closures at their CallValue sites to eliminate closure objects.
+  var OpsCount: int64 := Flow.TotalOps(Output);
+  var InlinedSites: int64 := 0;
+  var B: int64 := 0;
+  while (B < Output.Blocks.Length()) and (InlinedSites < MaxInlinedSites)
+    and (OpsCount < MaxCallerOps) do
+    const Body: Ssa.Block := Output.Blocks[B];
+    var DidInline: boolean := false;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if (Step.Kind <> Op.CallValue) or (Step.Inputs.Length() < 1) then
+        continue;
+      end if;
+      const ClosureId: int64 := Flow.Origin(Output, D, Step.Inputs[0]);
+      if not Flow.HasDef(D, ClosureId) then
+        continue;
+      end if;
+      const Def: Ssa.Instruction := Flow.GetDef(Output, D, ClosureId);
+      if (Def.Kind <> Op.MakeClosure) or (Def.Inputs.Length() = 0) then
+        continue;
+      end if;
+      const CalleeId: int64 := cast Def.Aux0 as int64;
+      if (CalleeId < 0) or (CalleeId >= Graphs.Length()) or not HasGraph[CalleeId]
+        or (Def.Aux0 = CallerId)
+      then
+        continue;
+      end if;
+      const Callee: Ssa.Graph := Graphs[CalleeId];
+      if not SsaInline.CanInlineClosure(Callee, CallerId, Def.Aux0) then
+        continue;
+      end if;
+      const CalleeOps: int64 := Flow.TotalOps(Callee);
+      if OpsCount + CalleeOps > MaxCallerOps then
+        continue;
+      end if;
+
+      case Splice.SpliceClosureCall(Output, B, I, Callee, Def.Inputs) of
+        when Some(const Next: Ssa.Graph):
+          Output := Next;
+          Flow.FreeDefs(D);
+          D := Flow.BuildDefs(Output);
+          OpsCount := OpsCount + CalleeOps;
+          InlinedSites := InlinedSites + 1;
+          Changed := true;
+          DidInline := true;
+          break;
+        when None:
+          null;
+      end case;
+    end for;
+
+    if not DidInline then
+      B := B + 1;
+    end if;
+  end while;
+
+  Flow.FreeDefs(D);
+  return Output;
+end function;
+
+end unit;
+

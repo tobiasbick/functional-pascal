@@ -1,0 +1,414 @@
+// [Documentation](../../../../docs/pascal/std/execution/actors.md)
+
+unit Std.Execution.Actors;
+
+uses Std.Execution.Dispatchers as Dispatchers;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+
+const TurnBudget: int64 := 32;
+const MaxJoinWaitMs: uint64 := $ffffffffffffffff;
+
+type TurnError = error
+  Stopped;
+end error;
+
+type Envelope of (Q, R, E) where E: Error = record
+  Request: Q;
+  Reply: option of Mailboxes.Mailbox of result of (R, E);
+end record;
+
+// Where an actor executes its message turns.
+public type Placement = enum
+  // Run turns on shared workers of the owning task scope.
+  Shared;
+  // Run turns on the OS thread that pumps Target.
+  Bound(Target: Dispatchers.Dispatcher);
+end enum;
+
+// Configuration for spawning an actor.
+public type SpawnOptions = record
+  // Maximum number of queued messages before Tell returns Full and Ask returns Busy.
+  public Capacity: int64 := 64;
+  // Execution placement for turns.
+  public Placement: Placement := Placement.Shared;
+end record;
+
+// The result of Ask with reply type R and error type E.
+public type Answer of (R, E) where E: Error = enum
+  // The actor handled the request and returned Outcome.
+  Replied(Outcome: result of (R, E));
+  // The actor mailbox is full. The actor did not receive the request.
+  Busy;
+  // No reply arrived before the timeout. The actor can still handle the request later.
+  TimedOut;
+  // The actor no longer admits requests.
+  Closed;
+end enum;
+
+type ActorState of (S, Q, R, E) where E: Error = record
+  Scope: Tasks.Scope;
+  Placement: Placement;
+  Handle: function(var State: S; Request: Q): result of (R, E);
+  Inbox: Mailboxes.Mailbox of Envelope of (Q, R, E);
+  StateSlot: Mailboxes.Mailbox of S;
+  Signal: Mailboxes.Mailbox of boolean;
+  Done: Mailboxes.Mailbox of option of S;
+  Stopped: Mailboxes.Mailbox of boolean;
+  ActiveTask: Mailboxes.Mailbox of Tasks.Handle of (boolean, TurnError);
+  CancelledTask: Mailboxes.Mailbox of Tasks.Handle of (boolean, TurnError);
+end record;
+
+function HasSignal(Signal: Mailboxes.Mailbox of boolean): boolean;
+begin
+  return Mailboxes.Receive(Signal, 0) is Mailboxes.Delivery.Received(_);
+end function;
+
+procedure Reject of (Q, R, E)(Item: Envelope of (Q, R, E));
+where E: Error;
+begin
+  if Item.Reply is Some(_) then
+    Mailboxes.Close(Item.Reply.Unwrap());
+  end if;
+end procedure;
+
+procedure PublishDone of (S, Q, R, E)(Ctx: ActorState of (S, Q, R, E); Outcome: option of S);
+where E: Error;
+begin
+  Mailboxes.Close(Ctx.StateSlot);
+  if Outcome is None then
+    // Closing a mailbox preserves queued messages. Wake senders whose requests cannot run.
+    Mailboxes.Close(Ctx.Inbox);
+    while true do
+      case Mailboxes.Receive(Ctx.Inbox, 0) of
+        when Mailboxes.Delivery.Received(const Item: Envelope of (Q, R, E)):
+          Reject(Item);
+        when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+          break;
+      end case;
+    end while;
+  end if;
+
+  discard Mailboxes.Offer(Ctx.Done, Outcome);
+end procedure;
+
+procedure Deliver of (S, Q, R, E)(
+  Handle: function(var State: S; Request: Q): result of (R, E);
+  var Current: S;
+  Item: Envelope of (Q, R, E)
+);
+where E: Error;
+begin
+  const Outcome: result of (R, E) := Handle(var Current, Item.Request);
+  case Item.Reply of
+    when Some(const Box: Mailboxes.Mailbox of result of (R, E)):
+      discard Mailboxes.Offer(Box, Outcome);
+      Mailboxes.Close(Box);
+    when None:
+      null;
+  end case;
+end procedure;
+
+function ExecuteTurn of (S, Q, R, E)(Ctx: ActorState of (S, Q, R, E); InitialState: S): boolean;
+where E: Error;
+begin
+  var Current: S := InitialState;
+  var Processed: int64 := 0;
+  while Processed < TurnBudget do
+    // Stop closes Stopped before Inbox. Check after receiving so Stop owns the final result.
+    case Mailboxes.Receive(Ctx.Inbox, 0) of
+      when Mailboxes.Delivery.Received(const Item: Envelope of (Q, R, E)):
+        if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+          Reject(Item);
+          return false;
+        end if;
+
+        Deliver(Ctx.Handle, var Current, Item);
+        Processed := Processed + 1;
+      when Mailboxes.Delivery.Closed:
+        if not (Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed) then
+          PublishDone(Ctx, Some(Current));
+        end if;
+
+        return false;
+      when Mailboxes.Delivery.TimedOut:
+        if HasSignal(Ctx.Signal) then
+          continue;
+        end if;
+
+        // A sender can signal between the empty check and the return of the state.
+        discard Mailboxes.Offer(Ctx.StateSlot, Current);
+        return HasSignal(Ctx.Signal);
+    end case;
+  end while;
+
+  discard Mailboxes.Offer(Ctx.StateSlot, Current);
+  return true;
+end function;
+
+procedure ScheduleTurn of (S, Q, R, E)(Ctx: ActorState of (S, Q, R, E));
+where E: Error;
+begin
+  case Mailboxes.Receive(Ctx.StateSlot, 0) of
+    when Mailboxes.Delivery.Received(const InitialState: S):
+      case Ctx.Placement of
+        when Placement.Shared:
+          const Task: Tasks.Handle of (boolean, TurnError) := Tasks.Start(
+            Ctx.Scope,
+            function(): result of (boolean, TurnError) begin
+              if ExecuteTurn(Ctx, InitialState) then
+                ScheduleTurn(Ctx);
+              end if;
+
+              return Ok(true);
+            end function
+          );
+          discard Mailboxes.Receive(Ctx.ActiveTask, 0);
+          discard Mailboxes.Offer(Ctx.ActiveTask, Task);
+        when Placement.Bound(const Target: Dispatchers.Dispatcher):
+          if not Dispatchers.Enqueue(
+            Target,
+            procedure() begin
+              if ExecuteTurn(Ctx, InitialState) then
+                ScheduleTurn(Ctx);
+              end if;
+            end procedure
+          )
+          then
+            PublishDone(Ctx, None);
+          end if;
+      end case;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      null;
+  end case;
+end procedure;
+
+// Client address for sending requests of type Q and receiving replies of type R or error E.
+// Copies preserve identity and grant no access to actor state or lifecycle operations.
+public type Ref of (Q, R, E) where E: Error = record
+  Inbox: Mailboxes.Mailbox of Envelope of (Q, R, E);
+  Schedule: procedure();
+
+  // Send Request without waiting for a reply. Return Accepted, Full, or Closed.
+  public function SendTell(Self: Ref of (Q, R, E); Request: Q): Mailboxes.Admission;
+  begin
+    const Sent: Mailboxes.Admission := Mailboxes.Offer(
+      Self.Inbox,
+      Envelope(Request := Request, Reply := None)
+    );
+    if Sent = Mailboxes.Admission.Accepted then
+      Self.Schedule();
+    end if;
+
+    return Sent;
+  end function;
+
+  // Send Request and wait at most TimeoutMs milliseconds for its reply.
+  public function SendAsk(Self: Ref of (Q, R, E); Request: Q; TimeoutMs: uint64): Answer of (R, E);
+  requires TimeoutMs > 0;
+  begin
+    const Reply: Mailboxes.Mailbox of result of (R, E) := Mailboxes.Open(1);
+    const Sent: Mailboxes.Admission := Mailboxes.Offer(
+      Self.Inbox,
+      Envelope(Request := Request, Reply := Some(Reply))
+    );
+    case Sent of
+      when Mailboxes.Admission.Full:
+        return Answer.Busy;
+      when Mailboxes.Admission.Closed:
+        return Answer.Closed;
+      when Mailboxes.Admission.Accepted:
+        Self.Schedule();
+    end case;
+
+    return case Mailboxes.Receive(Reply, TimeoutMs) of
+      when Mailboxes.Delivery.Received(const Outcome: result of (R, E)): Answer.Replied(Outcome);
+      when Mailboxes.Delivery.TimedOut: Answer.TimedOut;
+      when Mailboxes.Delivery.Closed: Answer.Closed;
+    end case;
+  end function;
+
+  // Construct a client reference from internal actor channels.
+  public static function Create(
+    Inbox: Mailboxes.Mailbox of Envelope of (Q, R, E);
+    Schedule: escaping procedure()
+  ): Ref of (Q, R, E);
+  begin
+    return Ref(Inbox := Inbox, Schedule := Schedule);
+  end function;
+end record;
+
+// Lifecycle handle for an actor with state S, requests Q, replies R, and errors E.
+// Copies refer to the same actor.
+public type Actor of (S, Q, R, E) where E: Error = record
+  AddressRef: Ref of (Q, R, E);
+  Ctx: ActorState of (S, Q, R, E);
+
+  // Return the send-only Ref for Self.
+  public function ClientRef(Self: Actor of (S, Q, R, E)): Ref of (Q, R, E);
+  begin
+    return Self.AddressRef;
+  end function;
+
+  // Stop admission to Self and drain queued requests before publishing the final state.
+  public procedure CloseActor(Self: Actor of (S, Q, R, E));
+  begin
+    Mailboxes.Close(Self.Ctx.Inbox);
+    discard Mailboxes.Offer(Self.Ctx.Signal, true);
+    ScheduleTurn(Self.Ctx);
+  end procedure;
+
+  // Discard queued requests on Self and cancel any active turn.
+  public procedure StopActor(Self: Actor of (S, Q, R, E));
+  begin
+    Mailboxes.Close(Self.Ctx.Stopped);
+    Mailboxes.Close(Self.Ctx.Inbox);
+    case Mailboxes.Receive(Self.Ctx.StateSlot, 0) of
+      when Mailboxes.Delivery.Received(_):
+        PublishDone(Self.Ctx, None);
+      when Mailboxes.Delivery.TimedOut:
+        case Mailboxes.Receive(Self.Ctx.ActiveTask, 0) of
+          when Mailboxes.Delivery.Received(const Task: Tasks.Handle of (boolean, TurnError)):
+            Tasks.Cancel(Task);
+            discard Mailboxes.Offer(Self.Ctx.CancelledTask, Task);
+          when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+            null;
+        end case;
+
+        PublishDone(Self.Ctx, None);
+      when Mailboxes.Delivery.Closed:
+        null;
+    end case;
+  end procedure;
+
+  // Wait until Self finishes and return its final state after Close, or None after Stop.
+  public function JoinActor(Self: Actor of (S, Q, R, E)): option of S;
+  begin
+    case Mailboxes.Receive(Self.Ctx.Done, MaxJoinWaitMs) of
+      when Mailboxes.Delivery.Received(const Outcome: option of S):
+        discard Mailboxes.Offer(Self.Ctx.Done, Outcome);
+        case Outcome of
+          when None:
+            case Mailboxes.Receive(Self.Ctx.CancelledTask, 0) of
+              when Mailboxes.Delivery.Received(const Task: Tasks.Handle of (boolean, TurnError)):
+                discard Tasks.Join(Task);
+              when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+                null;
+            end case;
+          when Some(_):
+            null;
+        end case;
+
+        return Outcome;
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        return None;
+    end case;
+  end function;
+
+  // Construct an actor lifecycle handle from internal actor state.
+  public static function Create(
+    AddressRef: Ref of (Q, R, E);
+    Ctx: ActorState of (S, Q, R, E)
+  ): Actor of (S, Q, R, E);
+  begin
+    return Actor(AddressRef := AddressRef, Ctx := Ctx);
+  end function;
+end record;
+
+// Spawn a scoped actor in Within with state Initial, message handler Handle, and Options.
+// Idle actors hold no execution stack until a message or Close arrives.
+public function Spawn of (S, Q, R, E)(
+  Within: Tasks.Scope;
+  Initial: S;
+  Handle: escaping function(var State: S; Request: Q): result of (R, E);
+  Options: SpawnOptions
+): Actor of (S, Q, R, E);
+where E: Error;
+requires Options.Capacity > 0;
+begin
+  const Inbox: Mailboxes.Mailbox of Envelope of (Q, R, E) := Mailboxes.Open(Options.Capacity);
+  const StateSlot: Mailboxes.Mailbox of S := Mailboxes.Open(1);
+  discard Mailboxes.Offer(StateSlot, Initial);
+  const Ctx: ActorState of (S, Q, R, E) := ActorState(
+    Scope := Within,
+    Placement := Options.Placement,
+    Handle := Handle,
+    Inbox := Inbox,
+    StateSlot := StateSlot,
+    Signal := Mailboxes.Open(1),
+    Done := Mailboxes.Open(1),
+    Stopped := Mailboxes.Open(1),
+    ActiveTask := Mailboxes.Open(1),
+    CancelledTask := Mailboxes.Open(1)
+  );
+  const Wake: procedure() := procedure() begin
+    discard Mailboxes.Offer(Ctx.Signal, true);
+    ScheduleTurn(Ctx);
+  end procedure;
+  return Actor.Create(Ref.Create(Inbox, Wake), Ctx);
+end function;
+
+// Return the send-only Ref for Target.
+public function Address of (S, Q, R, E)(Target: Actor of (S, Q, R, E)): Ref of (Q, R, E);
+where E: Error;
+begin
+  return Target.ClientRef();
+end function;
+
+// Send Request of type Q to Target without waiting for a reply. Return Accepted, Full, or Closed.
+public function Tell of (Q, R, E)(Target: Ref of (Q, R, E); Request: Q): Mailboxes.Admission;
+where E: Error;
+begin
+  return Target.SendTell(Request);
+end function;
+
+// Wait for Target to accept Request of type Q. Return false if the actor closes.
+// Discard the reply of type R or error E. Cancellation stops the wait.
+public function TellWhenReady of (Q, R, E)(Target: Ref of (Q, R, E); Request: Q): boolean;
+where E: Error;
+begin
+  const Message: Envelope of (Q, R, E) := Envelope(Request := Request, Reply := None);
+  if Mailboxes.Send(Target.Inbox, Message) <> Mailboxes.Admission.Accepted then
+    return false;
+  end if;
+
+  Target.Schedule();
+  return true;
+end function;
+
+// Send Request of type Q to Target and wait at most TimeoutMs milliseconds for its reply.
+// Return Replied(Outcome), Busy, TimedOut, or Closed.
+public function Ask of (Q, R, E)(
+  Target: Ref of (Q, R, E);
+  Request: Q;
+  TimeoutMs: uint64
+): Answer of (R, E);
+where E: Error;
+requires TimeoutMs > 0;
+begin
+  return Target.SendAsk(Request, TimeoutMs);
+end function;
+
+// Stop admission to Target. Queued requests finish in order before Join returns the final state.
+public procedure Close of (S, Q, R, E)(Target: Actor of (S, Q, R, E));
+where E: Error;
+begin
+  Target.CloseActor();
+end procedure;
+
+// Discard queued requests on Target and cancel any active turn. Join returns None.
+public procedure Stop of (S, Q, R, E)(Target: Actor of (S, Q, R, E));
+where E: Error;
+begin
+  Target.StopActor();
+end procedure;
+
+// Wait until Target finishes and return its final state after Close, or None after Stop or cancellation.
+public function Join of (S, Q, R, E)(Target: Actor of (S, Q, R, E)): option of S;
+where E: Error;
+begin
+  return Target.JoinActor();
+end function;
+
+end unit;
+

@@ -1,0 +1,146 @@
+// [Documentation](../../../docs/pascal/program-structure/native-ownership.md#constructor-reuse)
+
+program ConstructorReuse;
+
+uses Std.Console as Console;
+uses Std.Memory as Memory;
+
+type Row = record
+  // Payload that survives the constructor.
+  public Name: string;
+  // Current iteration.
+  public Counter: int64;
+end record;
+
+type Names = record
+  // Both positions can retain the same text.
+  public First: string;
+  // The slot replaces a scalar in Row.
+  public Second: string;
+end record;
+
+type Payload = enum
+  // One text and a counter.
+  Named(Text: string; Number: int64);
+  // The same layout with a different tag.
+  Counted(Text: string; Number: int64);
+end enum;
+
+var Saved: Row := Row(Name := 'empty', Counter := 0);
+
+// Preserve the caller's row and the third row while reusing the other rows.
+function Advance(Value: Row; Steps: int64): Row;
+begin
+  var Current: Row := Value;
+  for I: int64 := 1 to Steps do
+    Current := Row(Name := Current.Name, Counter := Current.Counter + 1);
+    if I = 3 then
+      Saved := Current;
+    end if;
+  end for;
+
+  return Current;
+end function;
+
+// Rotate three elements while increasing one element per step.
+function Rotate(Values: array of int64; Steps: int64): array of int64;
+begin
+  var Items: array of int64 := Values;
+  for I: int64 := 1 to Steps do
+    Items := [Items[1], Items[2], Items[0] + 1];
+  end for;
+
+  return Items;
+end function;
+
+// Replace a scalar with a second reference and change the mask again.
+function Duplicate(Text: string): Row;
+begin
+  const Current: Row := Row(Name := Text, Counter := 9);
+  const Both: Names := Names(First := Current.Name, Second := Current.Name);
+  return Row(Name := Both.Second, Counter := Both.First.Length());
+end function;
+
+// The mask stays the same while one strong field changes each time.
+function Rename(Seed: Row; Count: int64): Row;
+begin
+  var Current: Row := Seed;
+  for I: int64 := 1 to Count do
+    const Next: string := Current.Name + 'x';
+    Current := Row(Name := Next, Counter := Current.Counter + 1);
+  end for;
+
+  return Current;
+end function;
+
+procedure CheckPayloads();
+begin
+  const Copy: Row := Duplicate('repeat');
+  if (Copy.Name <> 'repeat') or (Copy.Counter <> 6) then
+    panic('duplicate fields');
+  end if;
+
+  const Changed: Row := Rename(Copy, 8);
+  if (Changed.Name <> 'repeatxxxxxxxx') or (Changed.Counter <> 14) or (Copy.Name <> 'repeat') then
+    panic('replacement reference was lost');
+  end if;
+
+  var Current: Payload := Payload.Named('value', 41);
+  case Current of
+    when Payload.Named(const Text: string, const N: int64):
+      Current := Payload.Counted(Text, N + 1);
+    when Payload.Counted(_, _):
+      panic('initial tag');
+  end case;
+
+  if Current <> Payload.Counted('value', 42) then
+    panic('variant payload or tag');
+  end if;
+
+  var Packed: array of int16 := [-1, 123, -32768];
+  for Round: int64 := 1 to 7 do
+    Packed := [Packed[2], Packed[0], Packed[1]];
+  end for;
+
+  if (Packed[0] <> -32768) or (Packed[1] <> -1) or (Packed[2] <> 123) then
+    panic('packed element stride');
+  end if;
+end procedure;
+
+// A weak observation of the original storage must never see the next constructor.
+procedure CheckWeak();
+begin
+  var Items: array of int64 := [11, 12, 13];
+  const Watch: Memory.Weak of array of int64 := Memory.Weaken(Items);
+  Items := [Items[1], Items[2], Items[0]];
+  case Memory.Target(Watch) of
+    when Some(_):
+      panic('weak target survived reuse');
+    when None:
+      if Items <> [12, 13, 11] then
+        panic('replacement payload');
+      end if;
+  end case;
+end procedure;
+
+begin
+  const Seed: Row := Row(Name := 'live', Counter := 0);
+  const Latest: Row := Advance(Seed, 96);
+  if (Latest.Name <> 'live') or (Latest.Counter <> 96) or (Saved.Counter <> 3)
+    or (Saved.Name <> 'live') or (Seed.Counter <> 0)
+  then
+    panic('record alias or payload changed');
+  end if;
+  const Original: array of int64 := [0, 1, 2];
+  const Final: array of int64 := Rotate(Original, 96);
+  if (Final <> [32, 33, 34]) or (Original <> [0, 1, 2]) then
+    panic('array alias or result changed');
+  end if;
+
+  CheckPayloads();
+  CheckWeak();
+  Console.WriteLn('reuse-ok');
+end;
+
+end program;
+

@@ -1,0 +1,354 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.ForeignTests;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsForeignCalls();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/bootstrap/foreign.fpas'),
+    0,
+    ''
+  );
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure CallsImportedBinding();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'native.fpas', 'unit Native;'#10 +
+      'library Host'#10 +
+      '  windows ''kernel32.dll'';'#10 +
+      '  linux ''libc.so.6'';'#10 +
+      '  macos ''libSystem.dylib'';'#10 +
+      'end library;'#10 +
+      '#if target.os = ''windows'''#10 +
+      'public function HostId(): uint32 external Host name ''GetCurrentProcessId'';'#10 +
+      '#elsif target.os = ''linux'' or target.os = ''macos'''#10 +
+      'public function HostId(): int32 external Host name ''getpid'';'#10 +
+      '#endif'#10 +
+      'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
+      'uses Native as Native;'#10 +
+      'begin'#10 +
+      '  if Native.HostId() = 0 then panic(''missing process''); end if;'#10 +
+      'end; end program;'#10
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RejectsPrivateOpaque();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'native.fpas', 'unit Native;'#10 +
+      'type Buffer = opaque;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
+      'uses Native as Native;'#10 +
+      'function F(): cpointer of Native.Buffer;'#10 +
+      'begin panic(''unused''); end function;'#10 +
+      'begin null; end; end program;'#10
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'Type Buffer is not public');
+end procedure;
+
+@Test.Fact
+procedure ParsesCUnionDeclarations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
+      'library Native ''fixture'';'#10 +
+      'type Payload = union Word: uint32; Byte: uint8; end union;'#10 +
+      'function Get(): cpointer of Payload external Native name ''get'';'#10 +
+      'begin null; end; end program;'#10
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+end procedure;
+
+@Test.Fact
+procedure ResolvesLaterCImportTypes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture; library Host ''host'';'#10
+    'type Address = cpointer of Handler;'#10
+    'procedure Apply(F: cpointer of function(X: Size): Size) external Host name ''apply'';'#10
+    'function Get(): Address external Host name ''get'';'#10
+    'function Open(): cpointer of Buffer external Host name ''open'';'#10
+    'type Buffer = opaque; type Handler = procedure(X: Size); type Size = int64;'#10
+    'begin null; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'native.exe');
+end procedure;
+
+@Test.Fact
+procedure RejectsFunctionPointersAsExternalDataThroughLaterAliases();
+begin
+  Bootstrap.RejectBoth(
+    'library Host ''host'';'#10
+    'const Address: cpointer of Handler external Host name ''address'';'#10
+    'type Handler = function(Value: int64): int64;',
+    'null;', 'An external constant needs a C data pointer type'
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsAnOpaqueValueDeclaredLater();
+begin
+  Bootstrap.RejectBoth(
+    'procedure Read(Value: Buffer); begin null; end procedure; type Buffer = opaque;',
+    'null;', 'An opaque C type can only appear as a cpointer target'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('T', 'string')
+@Test.InlineData('option of T', 'option of string')
+procedure SpecializesGenericCPointers(Parameter: string; Argument: string);
+begin
+  Bootstrap.RunBoth(
+    'program Fixture;'#10 +
+    'function Pass of T(Value: int64; Callback: cpointer of function(Item: ' + Parameter +
+    '): T): int64;'#10 +
+    'begin return Value; end function;'#10 +
+    'begin const Chosen: function(Value: int64; Callback: cpointer of function(Item: ' + Argument +
+    '): string): int64 := Pass;'#10 +
+    'discard Chosen; end; end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure ParsesCFunctionPointerSignatures();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
+      'library Native ''fixture'';'#10 +
+      'type Handler = function(Value: int64): int64;'#10 +
+      'type Update = function(var Count: Quantity; Flag: boolean; Name: option of string): string;'#10 +
+      'type UpdateAddress = cpointer of Update;'#10 +
+      'type Quantity = int32;'#10 +
+      'function Get(): cpointer of Handler external Native name ''get'';'#10 +
+      'procedure Set(HandlerAddress: cpointer of procedure(Value: int64)) external Native name ''set'';'#10 +
+      'begin null; end; end program;'#10
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'type Box of T = record Proc: option of cpointer of procedure(Value: T); end record;'#10
+  'type Bad = Box of array of int64;'
+)
+@Test.InlineData(
+  'type Box of T = record Proc: option of cpointer of function(): T; end record;'#10
+  'type Bad = Box of function(): int64;'
+)
+@Test.InlineData(
+  'type Box of T = record Proc: cpointer of procedure(Value: option of T); end record;'#10
+  'type Bad = Box of int64;'
+)
+@Test.InlineData(
+  'const Hi: int64 := 3; type Part = int64 range 0..Hi;'#10
+  'type Handler = procedure(Value: Part); type Ptr = cpointer of Handler;'
+)
+@Test.InlineData('type Part = int64 range 0..3; type Ptr = cpointer of function(): Part;')
+@Test.InlineData('type Ptr = cpointer of procedure(var Value: string);')
+procedure RejectsInvalidCFunctionPointerSignatures(Declarations: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Declarations + #10'begin null; end; end program;'
+  );
+  const Diagnostic: string := 'cpointer needs a C-compatible or opaque target type';
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP3000', Diagnostic]);
+end procedure;
+
+@Test.Fact
+procedure ParsesVariadicAndExternalDataDeclarations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
+      'library Native ''fixture'';'#10 +
+      'procedure Report(Native: int32; ...) external Native name ''report'';'#10 +
+      'type Reporter = cpointer of procedure(Kind: int32; ...);'#10 +
+      'const Counter: cpointer of int32 external Native name ''counter'';'#10 +
+      'begin null; end; end program;'#10
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+end procedure;
+
+@Test.Fact
+procedure RejectsExportedCLibraryInUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'native.fpas',
+    'unit Native; public library Host windows ''a.dll''; end library; end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture; uses Native as Api; begin null; end; end program;'
+  );
+  Bootstrap.Compile(
+    Work.Directory,
+    'fixture.fpas',
+    1,
+    'A C library is private to its unit; export its routines instead'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('library Host ''host''; const Host: int64 := 1;', 'null;', 'Duplicate name Host')
+@Test.InlineData(
+  'const Host: int64 := 1; library Host ''host'';',
+  'null;',
+  'Duplicate C library Host'
+)
+@Test.InlineData(
+  'procedure F(Host: int64); begin null; end procedure; library Host ''host'';',
+  'null;', 'Duplicate name Host'
+)
+@Test.InlineData('library Host ''host'';', 'const Host: int64 := 1;', 'Duplicate name Host')
+procedure RejectsLibraryNameConflicts(Declarations: string; Body: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Declarations + #10'begin ' + Body + ' end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+  Harness.Reject(Work.Directory, 'fixture.fpas', [Diagnostic]);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'library Host windows ''a.dll''; end library;'#10 +
+  'library Host windows ''b.dll''; end library;', 'Duplicate C library Host'
+)
+@Test.InlineData('function F(): int32 external Missing name ''f'';', 'Unknown C library Missing')
+@Test.InlineData(
+  'library Host ''a b'';',
+  'A C library base name accepts ASCII letters, digits, _ and -'
+)
+@Test.InlineData('library Host '''';', 'a C library name must be nonempty and contain no NUL')
+@Test.InlineData('library Host'#10'end library;', 'A C library lists at least one file')
+@Test.InlineData(
+  'library Host'#10'  windows ''a.dll'';'#10'  windows ''b.dll'';'#10'end library;',
+  'The C library already lists this operating system'
+)
+@Test.InlineData(
+  'library Host'#10'  posix ''a.dll'';'#10'end library;',
+  'Expected windows, linux or macos'
+)
+@Test.InlineData(
+  'library Host windows '''';',
+  'a C library file must be nonempty and contain no NUL'
+)
+@Test.InlineData(
+  'library Host windows ''a.dll''; end library;'#10 +
+  'function F(): int32 external Host name '''';', 'a C symbol must be nonempty and contain no NUL'
+)
+@Test.InlineData(
+  'library Host windows ''a.dll''; end library;'#10 +
+  'function F(): string external Host name ''f'';', 'Unsupported C result type'
+)
+@Test.InlineData(
+  'library Host windows ''a.dll''; end library;'#10 +
+  'function F(): boolean external Host name ''f'';', 'Unsupported C result type'
+)
+@Test.InlineData(
+  'library Host windows ''a.dll''; end library;'#10 +
+  'function F(): int128 external Host name ''f'';', 'Unsupported C result type'
+)
+@Test.InlineData(
+  'library Host windows ''a.dll''; end library;'#10 +
+  'type Item = record'#10'  Value: int32;'#10'end record;'#10 +
+  'function F(): Item external Host name ''f'';', 'Unsupported C result type'
+)
+@Test.InlineData(
+  'library Host windows ''a.dll''; end library;'#10 +
+  'procedure F(var Value: int32) external Host name ''f'';',
+  'Unsupported C parameter type or mode'
+)
+@Test.InlineData(
+  'library Native ''fixture'';'#10 +
+  'const Hi: int64 := 3;'#10 +
+  'type Part = int64 range 0..Hi;'#10 +
+  'procedure Read(Value: Part) external Native name ''read'';',
+  'Unsupported C parameter type or mode'
+)
+@Test.InlineData(
+  'type Buffer = opaque;'#10 +
+  'library Host windows ''a.dll''; end library;'#10 +
+  'procedure F(Value: Buffer) external Host name ''f'';',
+  'An opaque C type can only appear as a cpointer target'
+)
+@Test.InlineData(
+  'library Host windows ''a.dll''; end library;'#10 +
+  'function F(): cpointer of int64 external Host name ''f'';',
+  'The bootstrap compiler supports cpointer only for opaque C types'
+)
+@Test.InlineData(
+  'library Host ''host'';'#10 +
+  'type Item = record'#10'  Value: int32;'#10'end record;'#10 +
+  'function F(): cpointer of Item external Host name ''f'';',
+  'The bootstrap compiler supports cpointer only for opaque C types'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'end annotation;'#10 +
+  '@Tag'#10'type Buffer = opaque;', 'An opaque C type cannot have annotations'
+)
+@Test.InlineData(
+  'function Id of T(): int32 external Host name ''id'';',
+  'Generic routines cannot be external'
+)
+@Test.InlineData(
+  'library Host windows ''a.dll''; end library;'#10 +
+  'type Tag = annotation'#10'end annotation;'#10 +
+  '@Tag'#10'function F(): int32 external Host name ''f'';', 'An annotated routine needs a body'
+)
+@Test.InlineData(
+  'type Item = record'#10 +
+  '  procedure Go() external Host name ''go'';'#10 +
+  'end record;', 'Only top-level routines can be external'
+)
+@Test.InlineData(
+  'procedure Outer();'#10 +
+  '  procedure Inner() external Host name ''go'';'#10 +
+  '  begin null; end procedure;'#10 +
+  'begin null; end procedure;', 'Only top-level routines can be external'
+)
+procedure RejectsForeignErrors(Source: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 + Source + #10 +
+      'begin null; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+end procedure;
+
+end unit;
+

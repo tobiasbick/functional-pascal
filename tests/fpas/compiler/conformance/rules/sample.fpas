@@ -1,0 +1,65 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#language-rules)
+
+unit Tests.Fpas.Compiler.Conformance.Rules.Sample;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Imports: string := 'uses Std.Console as Console;'#10 +
+  'uses Std.Io.Fs.File as File;'#10 +
+  'uses Std.Io.Fs as Fs;'#10 +
+  'uses Std.Interop.C as C;'#10 +
+  'uses Std.Reflection as Reflect;'#10 +
+  'uses Std.Memory as Memory;'#10 +
+  'uses Runtime as Rt;'#10 +
+  'uses Runtime.Memory as Mem;'#10 +
+  'uses Runtime.Layout as Layout;'#10 +
+  'uses Std.Execution.Tasks as Tasks;'#10 +
+  'uses Std.Execution.Mailboxes as Boxes;'#10;
+
+const Shared: string := 'type Rec = record'#10 +
+  '  public A: int64 := 1;'#10 +
+  '  public B: string := ''x'';'#10 +
+  'end record;'#10 +
+  'type Col = enum Red; Green; Blue; end enum;'#10 +
+  'type Shp = enum Circle(R: int64); Sq(W: int64; H: int64); Nil; end enum;'#10 +
+  'type Rng = int64 range 1..5;'#10 +
+  'type Dst = distinct int64;'#10 +
+  'type Bad = error Boom(N: int64) = ''boom''; Plain; end error;'#10 +
+  'type Res = record'#10 +
+  '  public Id: int64;'#10 +
+  '  release procedure Drop(Self: Res); begin null; end procedure;'#10 +
+  'end record;'#10 +
+  'function MakeRes(): Res; begin return Res(Id := 1); end function;'#10 +
+  'procedure Proc(); begin null; end procedure;'#10 +
+  'function Fn(X: int64): int64; begin return X; end function;'#10 +
+  'procedure Bump(var V: int64); begin V := V + 1; end procedure;'#10 +
+  'function Gen of T(X: T): T; begin return X; end function;'#10 +
+  'function Opt(): option of int64; begin return None; end function;'#10 +
+  'function Rs(): result of (int64, Bad); begin return Ok(1); end function;'#10;
+
+// Checks that `check` and `build` reject a program with `Declarations` and `Statements` for the
+// reason `Message`. The program also declares the types and routines in `Shared`.
+public procedure Reject(Declarations: string; Statements: string; Message: string);
+begin
+  Harness.RejectSource(
+    'program Sample;'#10 + Imports + Shared + Declarations + #10'begin'#10 + Statements +
+    #10'end;'#10'end program;'#10, [Message]
+  );
+end procedure;
+
+// Checks that `check` and `build` accept a program with `Declarations` and `Statements`.
+public procedure Accept(Declarations: string; Statements: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Sample;'#10 + Imports + Shared + Declarations + #10'begin'#10 + Statements +
+    #10'end;'#10'end program;'#10
+  );
+  discard Harness.Compiler(Work.Directory, ['check', 'fixture.fpas'], 0);
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'program.elf');
+end procedure;
+
+end unit;
+

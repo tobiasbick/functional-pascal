@@ -1,0 +1,124 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/reader.md)
+
+unit Std.Ui.Gui.Navigation.Reader;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Mvu.Composition as Composition;
+
+library Cui 'cui';
+
+@C.Layout
+type Entry = record
+  // Text visible in the list.
+  public Title: cpointer of C.Char;
+  // Scope-qualified marker name.
+  public Anchor: cpointer of C.Char;
+  // Number of indentation steps.
+  public Level: int32;
+end record;
+
+procedure Marker(Ui: Raw.Context; Name: cpointer of C.Char) external Cui name 'cui_toc_anchor';
+
+function List(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Entry;
+  Count: int32
+): int32 external Cui name 'cui_toc';
+
+// CUI hashes anchors independently of its ID stack.
+function Name of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string
+): option of cpointer of C.Char;
+begin
+  if (Id = '') or ('/' in Id) then
+    Frame.Failure := Some('Invalid heading anchor.');
+    return None;
+  end if;
+
+  return Widgets.Text(var Frame, Composition.ScopeId(Scope, Id));
+end function;
+
+// Mark the position of Id in Frame under Scope.
+public procedure Anchor of TMsg(var Frame: Widgets.FrameState of TMsg; Scope: string; Id: string);
+begin
+  const Key: option of cpointer of C.Char := Name(var Frame, Scope, Id);
+  if Key is Some(_) then
+    const First: int32 := Widgets.Mark(Frame);
+    Marker(Frame.Ui, Key.Unwrap());
+    Widgets.RecordWidget(var Frame, First, 'anchor', Composition.ScopeId(Scope, Id), false);
+  end if;
+end procedure;
+
+// Render Items for scroll area Id in Frame under Scope. Report changes from Active through Change.
+public procedure Contents of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Items: array of Nav.TocItem;
+  Active: int64;
+  Change: function(V: int64): TMsg
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  if (Items.Length() < 1) or (Items.Length() > 64) or (Active < 0) or (Active >=
+    Items.Length())
+  then
+    Frame.Failure := Some('Expected 1 to 64 contents entries and a valid active index.');
+    return;
+  end if;
+
+  using const Rows: C.Block of Entry := C.Allocate(Items.Length());
+  for I: int64 := 0 to Items.Length() - 1 do
+    const Item: Nav.TocItem := Items[I];
+    if (Item.Level < 0) or (Item.Level > 4) then
+      Frame.Failure := Some('Invalid heading level.');
+      return;
+    end if;
+
+    for J: int64 := 0 to I - 1 do
+      if Items[J].Anchor = Item.Anchor then
+        Frame.Failure := Some('Duplicate heading anchor.');
+        return;
+      end if;
+    end for;
+    const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Item.Title);
+    const Target: option of cpointer of C.Char := Name(var Frame, Scope, Item.Anchor);
+    if Frame.Failure is Some(_) then
+      return;
+    end if;
+
+    Rows.Store(I, Entry(Title := Label.Unwrap(), Anchor := Target.Unwrap(), Level := Item.Level));
+  end for;
+
+  const Current: int64 := cast List(
+    Frame.Ui,
+    Key.Unwrap(),
+    Rows.Address(),
+    cast Items.Length() as int32
+  ) as int64;
+  if Frame.Observe then
+    var Flags: array of boolean := [];
+    for Index: int64 := 0 to Items.Length() - 1 do
+      Flags := Flags + [Index = Current];
+    end for;
+
+    Widgets.Observe(var Frame, Scope, Id + '/contents', None, Flags);
+  end if;
+
+  if not Frame.Live and (Current <> Active) then
+    Frame.Messages := Frame.Messages + [Change(Current)];
+  end if;
+end procedure;
+
+end unit;
+

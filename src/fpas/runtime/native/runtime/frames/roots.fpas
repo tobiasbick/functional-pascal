@@ -1,0 +1,34 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Frames.Roots;
+
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Link Frame to the active execution and hold the object address in Slot.
+@Rt.Routine
+public procedure Push(Frame: Mem.Address; Slot: Mem.Address);
+begin
+  const Execution: Mem.Address := ExecutionState.Current();
+  Mem.Zero(Frame, Layout.FrameSize);
+  Mem.StoreAddress(Frame, Layout.FramePrevious, Mem.LoadAddress(Execution, Layout.ExecutionFrames));
+  Mem.StoreAddress(Frame, Layout.FrameSlots, Slot);
+  Mem.StoreAddress(Frame, Layout.FrameReferences, Mem.Text(#1));
+  Mem.StoreU64(Frame, Layout.FrameCount, cast 1 as uint64);
+  Mem.StoreAddress(Execution, Layout.ExecutionFrames, Frame);
+end procedure;
+
+// Remove Frame after the caller has finished using its temporary root.
+@Rt.Routine
+public procedure Pop(Frame: Mem.Address);
+begin
+  Mem.StoreAddress(
+    ExecutionState.Current(), Layout.ExecutionFrames,
+    Mem.LoadAddress(Frame, Layout.FramePrevious)
+  );
+end procedure;
+
+end unit;
+

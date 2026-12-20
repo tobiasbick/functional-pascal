@@ -1,0 +1,498 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-channels)
+
+unit Native.Runtime.Host.Pipes.Windows;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Pipes.WindowsIo as Io;
+uses Native.Runtime.Host.Pipes.WindowsSecurity as Security;
+uses Native.Runtime.Host.Waiting as Wait;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function OpenFile(
+  Name: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Attributes: Mem.Address;
+  Creation: uint32;
+  Flags: uint32;
+  Template: Mem.Address
+): Mem.Address external Kernel32 name 'CreateFileW';
+
+@Rt.Routine
+function SetMode(
+  Handle: Mem.Address;
+  Mode: Mem.Address;
+  MaxCount: Mem.Address;
+  Timeout: Mem.Address
+): int32 external Kernel32 name 'SetNamedPipeHandleState';
+
+@Rt.Routine
+function HasFlag(Pipe: Mem.Address; Flag: uint64): boolean;
+begin
+  return (Mem.LoadU64(Pipe, Layout.WinPipeFlagOffset) and Flag) <> cast 0 as uint64;
+end function;
+
+@Rt.Routine
+procedure Mark(Pipe: Mem.Address; Flag: uint64);
+begin
+  Mem.StoreU64(Pipe, Layout.WinPipeFlagOffset, Mem.LoadU64(Pipe, Layout.WinPipeFlagOffset) or Flag);
+end procedure;
+
+@Rt.Routine
+function ValidNameByte(ByteValue: uint8): boolean;
+begin
+  return (ByteValue >= cast 65 as uint8 and ByteValue <= cast 90 as uint8)
+    or (ByteValue >= cast 97 as uint8 and ByteValue <= cast 122 as uint8) or (ByteValue >=
+    cast 48 as uint8 and ByteValue <= cast 57 as uint8)
+    or ByteValue = cast 46 as uint8 or ByteValue = cast 95 as uint8 or ByteValue = cast 45 as uint8;
+end function;
+
+@Rt.Routine
+function PipeName(Span: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  const Count: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  if Data = Mem.NullAddress or Count = cast 0 as uint64 or Count > cast 64 as uint64 then
+    Faults.Local(Reply, cast 9 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Prefix: Mem.Address := Mem.Text(#92#92'.'#92'pipe'#92'fpas-');
+  const PrefixCount: uint64 := cast 14 as uint64;
+  const Name: Mem.Address := Mem.Allocate(
+    (PrefixCount + Count + cast 1 as uint64) * cast 2 as uint64
+  );
+  if Name = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Name;
+  end if;
+
+  Mem.Zero(Name, (PrefixCount + Count + cast 1 as uint64) * cast 2 as uint64);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < PrefixCount do
+    Mem.StoreU8(Name, Index * cast 2 as uint64, Mem.LoadU8(Prefix, Index));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Index := cast 0 as uint64;
+  while Index < Count do
+    const ByteValue: uint8 := Mem.LoadU8(Data, Index);
+    if not ValidNameByte(ByteValue) then
+      Faults.Local(Reply, cast 9 as uint64);
+      Mem.Free(Name);
+      return Mem.NullAddress;
+    end if;
+
+    Mem.StoreU8(Name, (PrefixCount + Index) * cast 2 as uint64, ByteValue);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Name;
+end function;
+
+@Rt.Routine
+function NewState(Reply: Mem.Address): Mem.Address;
+begin
+  const State: Mem.Address := Mem.Allocate(cast 64 as uint64);
+  if State = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+  else
+    Mem.Zero(State, cast 64 as uint64);
+  end if;
+
+  return State;
+end function;
+
+// Consume Pipe, releasing its Win32 handle and frame storage.
+@Rt.Routine
+public procedure Close(Pipe: Mem.Address; Reply: Mem.Address);
+begin
+  Paths.CloseMetadata(Mem.LoadAddress(Pipe, Layout.WinPipeHandleOffset), Reply);
+  Mem.Free(Mem.LoadAddress(Pipe, Layout.WinPipeListenerName));
+  Mem.Free(Mem.LoadAddress(Pipe, Layout.WinPipeFrame));
+  Mem.Free(Pipe);
+end procedure;
+
+// Reserve the named server instance. Keep the name for future accepts on a reusable listener.
+@Rt.Routine
+public function Listen(Span: Mem.Address; Reusable: boolean; Reply: Mem.Address): Mem.Address;
+begin
+  const Name: Mem.Address := PipeName(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  const State: Mem.Address := NewState(Reply);
+  if State = Mem.NullAddress then
+    Mem.Free(Name);
+    return State;
+  end if;
+  const Handle: Mem.Address := Security.Listen(Name, true, Reusable, Reply);
+  if Handle = Mem.NullAddress then
+    Mem.Free(State);
+    Mem.Free(Name);
+    return Handle;
+  end if;
+
+  Mem.StoreAddress(State, Layout.WinPipeHandleOffset, Handle);
+  if Reusable then
+    Mem.StoreAddress(State, Layout.WinPipeListenerName, Name);
+  else
+    Mem.Free(Name);
+  end if;
+
+  return State;
+end function;
+
+@Rt.Routine
+function ConnectHandle(Name: Mem.Address; Timeout: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  const Started: uint64 := Wait.Start(Timeout, Reply);
+  while not Faults.Failed(Reply) and not Wait.Stopping(Reply) do
+    const Handle: Mem.Address := OpenFile(
+      Name,
+      cast $c0000000 as uint32,
+      cast 0 as uint32,
+      Mem.NullAddress,
+      cast 3 as uint32,
+      cast $40110000 as uint32,
+      Mem.NullAddress
+    );
+    if Mem.AddressBits(Handle) <> cast $ffffffffffffffff as uint64 then
+      const Mode: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+      Objects.WriteU32(Mode, cast 0 as uint64, cast 2 as uint64); // PIPE_READMODE_MESSAGE.
+      if SetMode(Handle, Mode, Mem.NullAddress, Mem.NullAddress) <> cast 0 as int32 then
+        return if Io.Attach(Handle, Reply) then
+          Handle
+        else
+          Mem.NullAddress
+        end if;
+      end if;
+
+      Faults.Native(Reply, Faults.Last());
+      Paths.CloseMetadata(Handle, Reply);
+      break;
+    end if;
+    const Code: uint64 := Faults.Last();
+    if Code <> cast 231 as uint64 then
+      Faults.Native(Reply, Code);
+      break;
+    end if;
+
+    discard Wait.Retry(Started, Timeout, Reply);
+  end while;
+
+  return Mem.NullAddress;
+end function;
+
+// Connect to the server within Timeout and transfer ownership of the stream state.
+@Rt.Routine
+public function Connect(Span: Mem.Address; Timeout: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  const Name: Mem.Address := PipeName(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  const Handle: Mem.Address := ConnectHandle(Name, Timeout, Reply);
+  Mem.Free(Name);
+  if Handle = Mem.NullAddress then
+    return Handle;
+  end if;
+  const State: Mem.Address := NewState(Reply);
+  if State = Mem.NullAddress then
+    Paths.CloseMetadata(Handle, Reply);
+    return State;
+  end if;
+
+  Mem.StoreAddress(State, Layout.WinPipeHandleOffset, Handle);
+  Mark(State, Layout.WinPipeConnected);
+  return State;
+end function;
+
+@Rt.Routine
+function AwaitConnection(
+  Pipe: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  if Faults.Failed(Reply) or Wait.Stopping(Reply) then
+    return false;
+  end if;
+
+  if not Wait.ConnectionReady(Pipe, Started, Timeout, Reply) then
+    return false;
+  end if;
+
+  if HasFlag(Pipe, Layout.WinPipeConnected) then
+    return true;
+  end if;
+
+  Mem.StoreU8(Pipe, cast 49 as uint64, cast 1 as uint8);
+  const Code: uint64 := Io.Accept(
+    Pipe, Mem.LoadAddress(Pipe, Layout.WinPipeHandleOffset),
+    Started,
+    Timeout,
+    Reply
+  );
+  Wait.Connected(Pipe);
+  if Faults.Failed(Reply) then
+    return false;
+  end if;
+
+  if Code = cast 0 as uint64 or Code = cast 535 as uint64 or Code = cast 232 as uint64 then
+    Mark(Pipe, Layout.WinPipeConnected);
+    return true;
+  end if;
+
+  Faults.Native(Reply, Code);
+  return false;
+end function;
+
+// Take the connected instance and replace it with a new listener for the next client.
+@Rt.Routine
+public function Accept(Pipe: Mem.Address; Timeout: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  const Name: Mem.Address := Mem.LoadAddress(Pipe, Layout.WinPipeListenerName);
+  if Name = Mem.NullAddress then
+    Faults.Local(Reply, cast 7 as uint64);
+    return Name;
+  end if;
+  const Started: uint64 := Wait.Start(Timeout, Reply);
+  if not AwaitConnection(Pipe, Started, Timeout, Reply) then
+    return Mem.NullAddress;
+  end if;
+  const State: Mem.Address := NewState(Reply);
+  if State = Mem.NullAddress then
+    return State;
+  end if;
+  const Next: Mem.Address := Security.Listen(Name, false, true, Reply);
+  if Next = Mem.NullAddress then
+    Mem.Free(State);
+    return Next;
+  end if;
+
+  Mem.StoreAddress(
+    State,
+    Layout.WinPipeHandleOffset,
+    Mem.LoadAddress(Pipe, Layout.WinPipeHandleOffset)
+  );
+  Mark(State, Layout.WinPipeConnected);
+  Mem.StoreAddress(Pipe, Layout.WinPipeHandleOffset, Next);
+  Mem.StoreU64(Pipe, Layout.WinPipeFlagOffset, cast 0 as uint64);
+  return State;
+end function;
+
+@Rt.Routine
+procedure ReceiveFrame(Pipe: Mem.Address; Started: uint64; Timeout: uint64; Reply: Mem.Address);
+begin
+  var Data: Mem.Address := Mem.LoadAddress(Pipe, Layout.WinPipeFrame);
+  if Data = Mem.NullAddress then
+    Data := Mem.Allocate(Layout.WinPipeFrameSize);
+    if Data = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+      return;
+    end if;
+
+    Mem.StoreAddress(Pipe, Layout.WinPipeFrame, Data);
+  end if;
+  const Count: Mem.Address := Mem.Stack(8);
+  const Code: uint64 := Io.Transfer(
+    Pipe,
+    Mem.LoadAddress(Pipe, Layout.WinPipeHandleOffset),
+    Data,
+    cast Layout.WinPipeFrameSize as uint32,
+    Count,
+    Started,
+    Timeout,
+    Reply,
+    true
+  );
+  if Faults.Failed(Reply) then
+    return;
+  end if;
+
+  if Code = cast 109 as uint64 or Code = cast 233 as uint64 or Code = cast 38 as uint64 then
+    Mark(Pipe, Layout.WinPipeReadClosed);
+    return;
+  elsif Code <> cast 0 as uint64 then
+    Faults.Native(Reply, Code);
+    return;
+  end if;
+  const Length: uint64 := Mem.LoadU64(Count, cast 0 as uint64);
+  const Tag: uint8 := Mem.LoadU8(Data, cast 0 as uint64);
+  if Length = cast 1 as uint64 and Tag = cast 1 as uint8 then
+    Mark(Pipe, Layout.WinPipeReadClosed);
+  elsif Length <= cast 1 as uint64 or Tag <> cast 0 as uint8 then
+    Faults.Local(Reply, cast 10 as uint64);
+  else
+    Mem.StoreU64(Pipe, Layout.WinPipeFrameFirst, cast 1 as uint64);
+    Mem.StoreU64(Pipe, Layout.WinPipeFramePast, Length);
+  end if;
+end procedure;
+
+@Rt.Routine
+function Read(
+  Pipe: Mem.Address;
+  Data: Mem.Address;
+  Capacity: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  if HasFlag(Pipe, Layout.WinPipeReadClosed) then
+    return cast 0 as uint64;
+  end if;
+
+  if Mem.LoadU64(Pipe, Layout.WinPipeFrameFirst) = Mem.LoadU64(Pipe, Layout.WinPipeFramePast) then
+    const Started: uint64 := Wait.Start(Timeout, Reply);
+    if not AwaitConnection(Pipe, Started, Timeout, Reply) then
+      return cast 0 as uint64;
+    end if;
+
+    ReceiveFrame(Pipe, Started, Timeout, Reply);
+    if Faults.Failed(Reply) or HasFlag(Pipe, Layout.WinPipeReadClosed) then
+      return cast 0 as uint64;
+    end if;
+  end if;
+  const First: uint64 := Mem.LoadU64(Pipe, Layout.WinPipeFrameFirst);
+  const Available: uint64 := Mem.LoadU64(Pipe, Layout.WinPipeFramePast) - First;
+  const Count: uint64 := if Available < Capacity then
+    Available
+  else
+    Capacity
+  end if;
+  Mem.Copy(Data, Addressing.At(Mem.LoadAddress(Pipe, Layout.WinPipeFrame), First), Count);
+  Mem.StoreU64(Pipe, Layout.WinPipeFrameFirst, First + Count);
+  return Count;
+end function;
+
+@Rt.Routine
+procedure SendFrame(
+  Pipe: Mem.Address;
+  Data: Mem.Address;
+  Length: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+);
+begin
+  const Started: uint64 := Wait.Start(Timeout, Reply);
+  if not AwaitConnection(Pipe, Started, Timeout, Reply) then
+    return;
+  end if;
+  const Count: Mem.Address := Mem.Stack(8);
+  const Code: uint64 := Io.Transfer(
+    Pipe, Mem.LoadAddress(Pipe, Layout.WinPipeHandleOffset), Data, cast Length as uint32,
+    Count, Started, Timeout, Reply, false
+  );
+  if not Faults.Failed(Reply) then
+    if Code <> cast 0 as uint64 then
+      Faults.Native(Reply, Code);
+    elsif Mem.LoadU64(Count, cast 0 as uint64) <> Length then
+      Faults.Local(Reply, cast 4 as uint64);
+    end if;
+  end if;
+end procedure;
+
+@Rt.Routine
+function Write(
+  Pipe: Mem.Address;
+  Data: Mem.Address;
+  Size: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Eof: boolean
+): uint64;
+begin
+  if HasFlag(Pipe, Layout.WinPipeWriteClosed) then
+    if not Eof then
+      Faults.Local(Reply, cast 1 as uint64);
+    end if;
+
+    return cast 0 as uint64;
+  end if;
+
+  if Size = cast 0 as uint64 and not Eof then
+    return cast 0 as uint64;
+  end if;
+  const Count: uint64 := if Size < Layout.WinPipeFrameSize then
+    Size
+  else
+    Layout.WinPipeFrameSize - cast 1 as uint64
+  end if;
+  const Message: Mem.Address := Mem.Allocate(Count + cast 1 as uint64);
+  if Message = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return cast 0 as uint64;
+  end if;
+
+  Mem.StoreU8(
+    Message, cast 0 as uint64, if Eof then
+      cast 1 as uint8
+    else
+      cast 0 as uint8
+    end if
+  );
+  if Count <> cast 0 as uint64 then
+    Mem.Copy(Addressing.At(Message, cast 1 as uint64), Data, Count);
+  end if;
+
+  SendFrame(Pipe, Message, Count + cast 1 as uint64, Timeout, Reply);
+  Mem.Free(Message);
+  if Faults.Failed(Reply) then
+    return cast 0 as uint64;
+  end if;
+
+  if Eof then
+    Mark(Pipe, Layout.WinPipeWriteClosed);
+  end if;
+
+  return Count;
+end function;
+
+// Transfer at most Size bytes on the stream. Retain the remainder of an incoming message.
+@Rt.Routine
+public function Transfer(
+  Pipe: Mem.Address;
+  Data: Mem.Address;
+  Size: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Reading: boolean
+): uint64;
+begin
+  if Mem.LoadAddress(Pipe, Layout.WinPipeListenerName) <> Mem.NullAddress then
+    Faults.Local(Reply, cast 7 as uint64);
+    return cast 0 as uint64;
+  end if;
+
+  return if Reading then
+    Read(Pipe, Data, Size, Timeout, Reply)
+  else
+    Write(Pipe, Data, Size, Timeout, Reply, false)
+  end if;
+end function;
+
+// Send the end-of-stream frame and keep the read side open.
+@Rt.Routine
+public procedure CloseWrite(Pipe: Mem.Address; Timeout: uint64; Reply: Mem.Address);
+begin
+  if Mem.LoadAddress(Pipe, Layout.WinPipeListenerName) <> Mem.NullAddress then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+
+  discard Write(Pipe, Mem.NullAddress, cast 0 as uint64, Timeout, Reply, true);
+end procedure;
+
+end unit;
+

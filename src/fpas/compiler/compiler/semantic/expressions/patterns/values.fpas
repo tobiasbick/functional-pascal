@@ -1,0 +1,497 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Patterns.Values;
+
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins.Values as BuiltinValues;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// The compile-time value of a scalar label.
+public type Scalar = record
+  // Ordinal of an integer, boolean, or char label.
+  public Number: Constants.IntegerValue := Constants.IntegerValue();
+  // UTF-8 bytes of a string label.
+  public Text: array of uint8 := [];
+end record;
+
+// A label value or the reason that the label has no value.
+public type Reading = record
+  // Value of a valid label.
+  public Value: Scalar := Scalar();
+  // Diagnostic message, or empty for a valid label.
+  public Flaw: string := '';
+  // Source position of the flaw.
+  public At: int64 := -1;
+end record;
+
+// The initializer of an immutable binding.
+type Origin = record
+  // Unit that contains the initializer.
+  public Source: Model.UnitSemantics;
+  // Initializer without enclosing groups, or -1 when the binding has none.
+  public Id: int64;
+end record;
+
+const NotConstant: string := 'Expected a compile-time constant of the case type';
+
+// Return the scalar kind that a label of the type Id compares, or Unknown for any other type.
+public function ScalarKind(State: Model.WorkspaceSemantics; Id: int64): Types.Kind;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  const Base: Types.Kind := if (Shape.Tag = Types.Kind.DistinctValue)
+    and (Shape.Parts.Length() > 0)
+  then
+    Types.Read(State.TypeTable, Shape.Parts[0]).Tag
+  else
+    Shape.Tag
+  end if;
+  return if Base in [
+    Types.Kind.IntegerValue,
+    Types.Kind.SubrangeValue,
+    Types.Kind.BoolValue,
+    Types.Kind.CharValue,
+    Types.Kind.TextValue
+  ]
+  then
+    Base
+  else
+    Types.Kind.Unknown
+  end if;
+end function;
+
+function Failure(Flaw: string; At: int64): Reading;
+begin
+  return Reading(Flaw := Flaw, At := At);
+end function;
+
+// Check Item against the integer or subrange Shape. Composite selects the message for a computed
+// label.
+function Bounded(
+  Shape: Types.TypeInfo;
+  Item: Constants.IntegerValue;
+  Composite: boolean;
+  At: int64
+): Reading;
+begin
+  if Shape.HasBounds and not Constants.Contains(
+    Constants.Interval(
+      Low := Constants.FromInt64(Shape.Lowest),
+      High := Constants.FromInt64(Shape.Highest)
+    ), Item
+  )
+  then
+    return Failure('Integer literal outside subrange bounds', At);
+  end if;
+
+  if not Constants.Fits(Item, Shape.Name) then
+    return Failure(
+      if Composite then
+        'Integer pattern expression out of range'
+      else
+        'Integer literal out of range'
+      end if, At
+    );
+  end if;
+
+  return Reading(Value := Scalar(Number := Item));
+end function;
+
+function ReadText(UnitData: Model.UnitSemantics; Shape: Types.TypeInfo; At: int64): Reading;
+begin
+  const Document: Directives.Document := UnitData.Source.Document;
+  const Scanned: Lexeme.TextScan := Lexeme.ScanText(Document.Tokens, Document.Path, At, true);
+  if Shape.Tag = Types.Kind.TextValue then
+    return Reading(Value := Scalar(Text := Scanned.Bytes));
+  end if;
+
+  case Utf8.DecodeAt(Scanned.Bytes, 0) of
+    when Ok(const Decoded: Utf8.Scalar) if Decoded.NextOffset = Scanned.Bytes.Length():
+      return Reading(Value := Scalar(Number := Constants.FromInt64(Decoded.CodePoint)));
+    when Ok(_), Error(_):
+      return Failure('A char literal must contain exactly one Unicode scalar', At);
+  end case;
+end function;
+
+// Read the literal, or the negated number, at node Id as a value of the scalar Shape.
+function ReadLiteral(UnitData: Model.UnitSemantics; Id: int64; Shape: Types.TypeInfo): Reading;
+begin
+  const Start: int64 := Model.NodeAt(UnitData, Id).StartByte;
+  const First: Tokens.Token := Tokens.Read(UnitData.Source.Document, Start);
+  if Shape.Tag in [Types.Kind.IntegerValue, Types.Kind.SubrangeValue] then
+    if not (First.Word in ['true', 'false']) then
+      case Constants.LiteralValue(UnitData, Id) of
+        when Some(const Item: Constants.IntegerValue):
+          return Bounded(Shape, Item, false, Start);
+        when None:
+          null;
+      end case;
+    end if;
+
+    return Failure('Expected an integer literal in the pattern', Start);
+  end if;
+
+  if (Shape.Tag = Types.Kind.BoolValue) and (First.Word in ['true', 'false']) then
+    const Ordinal: int64 := if First.Word = 'true' then
+      1
+    else
+      0
+    end if;
+    return Reading(Value := Scalar(Number := Constants.FromInt64(Ordinal)));
+  end if;
+
+  if (Shape.Tag in [Types.Kind.TextValue, Types.Kind.CharValue])
+    and (First.Tag = Tokens.Kind.Text)
+  then
+    return ReadText(UnitData, Shape, Start);
+  end if;
+
+  return Failure(NotConstant, Start);
+end function;
+
+function IsLiteral(UnitData: Model.UnitSemantics; Id: int64): boolean;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag in [Nodes.Kind.Literal, Nodes.Kind.LiteralPattern] then
+    return Node.Name <> 'None';
+  end if;
+
+  return (Node.Tag = Nodes.Kind.Unary) and (Node.Name = '-')
+    and (Model.NodeAt(UnitData, Node.FirstChild).Tag = Nodes.Kind.Literal);
+end function;
+
+function Ungrouped(UnitData: Model.UnitSemantics; Id: int64): int64;
+begin
+  var Inner: int64 := Id;
+  while (Inner >= 0) and (Model.NodeAt(UnitData, Inner).Tag in [
+    Nodes.Kind.Group,
+    Nodes.Kind.ValuePattern
+  ]) do
+    Inner := Model.NodeAt(UnitData, Inner).FirstChild;
+  end while;
+
+  return Inner;
+end function;
+
+function Initializer(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol
+): Origin;
+begin
+  const Source: Model.UnitSemantics := if Entry.OwnerUnit = UnitData.UnitId then
+    UnitData
+  else
+    State.Units[Entry.OwnerUnit]
+  end if;
+  if Entry.IsMutable or (Entry.NodeId < 0) or not (Entry.Kind in [
+    Model.SymbolKind.Constant,
+    Model.SymbolKind.LocalBinding
+  ])
+  then
+    return Origin(Source := Source, Id := -1);
+  end if;
+
+  return Origin(
+    Source := Source,
+    Id := Ungrouped(Source, Model.NodeAt(Source, Entry.NodeId).LastChild)
+  );
+end function;
+
+// Return the scalar that the constant Target holds when its initializer is a literal or the
+// conversion of a literal.
+function ReadConstant(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Target: int64;
+  TypeId: int64;
+  At: int64
+): Reading;
+begin
+  const Entry: Model.Symbol := Model.SymbolAt(State, Target);
+  if Entry.TypeId <> TypeId then
+    return Failure(NotConstant, At);
+  end if;
+  const From: Origin := Initializer(State, UnitData, Entry);
+  if From.Id < 0 then
+    return Failure(NotConstant, At);
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(From.Source, From.Id);
+  const Operand: int64 := if Node.Tag = Nodes.Kind.CastValue then
+    Ungrouped(From.Source, Node.FirstChild)
+  else
+    From.Id
+  end if;
+  if not IsLiteral(From.Source, Operand) then
+    return Failure(NotConstant, At);
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
+  const Held: Types.TypeInfo := if Shape.Tag = Types.Kind.DistinctValue then
+    Types.Read(State.TypeTable, Shape.Parts[0])
+  else
+    Shape
+  end if;
+  const Item: Reading := ReadLiteral(From.Source, Operand, Held);
+  return if Item.Flaw = '' then
+    Item
+  else
+    Failure(NotConstant, At)
+  end if;
+end function;
+
+function Fold(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  TypeId: int64
+): Reading;
+begin
+  const Left: Reading := Read(State, UnitData, Node.FirstChild, TypeId);
+  if Left.Flaw <> '' then
+    return Left;
+  end if;
+  const Right: Reading := Read(State, UnitData, Node.LastChild, TypeId);
+  if Right.Flaw <> '' then
+    return Right;
+  end if;
+
+  if not (Node.Name in ['+', '-', '*', 'div', 'mod', 'shl', 'shr']) then
+    return Failure('Expected an integer operator in the pattern', Node.NameStart);
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
+  case Constants.Arithmetic(Left.Value.Number, Right.Value.Number, Node.Name, Shape.Name) of
+    when Some(const Item: Constants.IntegerValue):
+      return Bounded(Shape, Item, true, Node.NameStart);
+    when None:
+      return Failure(
+        if Node.Name in ['shl', 'shr'] then
+          'Shift count is outside the integer width'
+        else
+          'Integer pattern expression out of range'
+        end if, Node.NameStart
+      );
+  end case;
+end function;
+
+// Return the dotted name at node Id, or an empty string for any other node.
+public function Spelling(UnitData: Model.UnitSemantics; Id: int64): string;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag in [Nodes.Kind.Name, Nodes.Kind.NamePattern] then
+    return Node.Name;
+  end if;
+
+  if Node.Tag <> Nodes.Kind.Member then
+    return '';
+  end if;
+  const Base: string := Spelling(UnitData, Node.FirstChild);
+  return if Base = '' then
+    ''
+  else
+    Base + '.' + Node.Name
+  end if;
+end function;
+
+// Return the flaw of the unresolved name at node Id.
+function Unresolved(UnitData: Model.UnitSemantics; Id: int64): Reading;
+begin
+  const Start: int64 := Model.NodeAt(UnitData, Id).StartByte;
+  const Path: Scopes.PathName := Scopes.Split(Spelling(UnitData, Id));
+  if Path.First = '' then
+    return Failure(NotConstant, Start);
+  end if;
+
+  if (Path.Rest <> '') and ((Path.First in UnitData.Imports)
+    or (Path.First in UnitData.BuiltinImports))
+  then
+    return Failure(
+      'Unit does not export ' + Scopes.Split(Path.Rest).First,
+      Start + Path.First.Length() + 1
+    );
+  end if;
+
+  return Failure('Unknown name ' + Path.First, Start);
+end function;
+
+// Read the label that names a constant or converts a value to a distinct type.
+function ReadName(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  TypeId: int64
+): Reading;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  const IsCall: boolean := Node.Tag = Nodes.Kind.Call;
+  const Head: int64 := if IsCall then
+    Node.FirstChild
+  else
+    Id
+  end if;
+  const Argument: int64 := if IsCall then
+    Model.NodeAt(UnitData, Head).NextSibling
+  elsif Node.Tag = Nodes.Kind.NamePattern then
+    Node.FirstChild
+  else
+    -1
+  end if;
+  const Target: int64 := Model.ExpressionAt(UnitData, Head).SymbolId;
+  if Target < 0 then
+    return Unresolved(UnitData, Head);
+  end if;
+
+  if Argument < 0 then
+    return ReadConstant(State, UnitData, Target, TypeId, Node.StartByte);
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
+  if (Shape.Tag <> Types.Kind.DistinctValue) or (Shape.Declaration <> Target) then
+    return Failure(NotConstant, Node.StartByte);
+  end if;
+
+  if Model.NodeAt(UnitData, Argument).NextSibling >= 0 then
+    return Failure('Expected one argument for distinct pattern', Node.StartByte);
+  end if;
+
+  return Read(State, UnitData, Argument, Shape.Parts[0]);
+end function;
+
+// Evaluate the scalar label at node Id for a subject of the type TypeId.
+public function Read(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  TypeId: int64
+): Reading;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag in [Nodes.Kind.Group, Nodes.Kind.ValuePattern] then
+    return Read(State, UnitData, Node.FirstChild, TypeId);
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
+  if IsLiteral(UnitData, Id) then
+    return ReadLiteral(UnitData, Id, Shape);
+  end if;
+
+  if Node.Tag in [
+    Nodes.Kind.NamePattern,
+    Nodes.Kind.Name,
+    Nodes.Kind.Member,
+    Nodes.Kind.Call
+  ]
+  then
+    return ReadName(State, UnitData, Id, TypeId);
+  end if;
+
+  if Shape.Tag in [Types.Kind.IntegerValue, Types.Kind.SubrangeValue] then
+    if Node.Tag = Nodes.Kind.Binary then
+      return Fold(State, UnitData, Node, TypeId);
+    end if;
+
+    if (Node.Tag = Nodes.Kind.Unary) and (Node.Name = '-') then
+      const Operand: Reading := Read(State, UnitData, Node.FirstChild, TypeId);
+      return if Operand.Flaw <> '' then
+        Operand
+      else
+        Bounded(Shape, Constants.Negated(Operand.Value.Number), true, Node.StartByte)
+      end if;
+    end if;
+  end if;
+
+  return Failure(NotConstant, Node.StartByte);
+end function;
+
+// Return the host error variant that the label or the named constant at node Id denotes, or an empty
+// string.
+public function HostVariant(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  TypeId: int64
+): string;
+begin
+  const Inner: int64 := Ungrouped(UnitData, Id);
+  const Target: int64 := Model.ExpressionAt(UnitData, Inner).SymbolId;
+  const Written: string := if Target < 0 then
+    Scopes.SplitLast(Spelling(UnitData, Inner)).Rest
+  else
+    ConstantMember(State, UnitData, Model.SymbolAt(State, Target))
+  end if;
+  return if Written in BuiltinValues.HostVariants(State, TypeId) then
+    Written
+  else
+    ''
+  end if;
+end function;
+
+// Return the member name in the initializer of the constant Entry, or an empty string.
+function ConstantMember(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol
+): string;
+begin
+  const From: Origin := Initializer(State, UnitData, Entry);
+  return if From.Id < 0 then
+    ''
+  else
+    Scopes.SplitLast(Spelling(From.Source, From.Id)).Rest
+  end if;
+end function;
+
+// Return the enum or error variant that the label or the named constant at node Id denotes, or -1.
+public function Variant(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64
+): int64;
+begin
+  const Inner: int64 := Ungrouped(UnitData, Id);
+  if Inner < 0 then
+    return -1;
+  end if;
+  const Target: int64 := Model.ExpressionAt(UnitData, Inner).SymbolId;
+  if Target < 0 then
+    return -1;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Target);
+  if Entry.Kind = Model.SymbolKind.EnumVariant then
+    return Target;
+  end if;
+  const From: Origin := Initializer(State, UnitData, Entry);
+  if (From.Id < 0) or not (Model.NodeAt(From.Source, From.Id).Tag in [
+    Nodes.Kind.Name,
+    Nodes.Kind.Member
+  ])
+  then
+    return -1;
+  end if;
+  const Checked: int64 := Model.ExpressionAt(From.Source, From.Id).SymbolId;
+  const Held: int64 := if Checked >= 0 then
+    Checked
+  else
+    // A global constant can follow the label. Its initializer has no checked name yet.
+    Scopes.Resolve(
+      State,
+      From.Source,
+      Scopes.Frame(Owner := From.Source.HeaderSymbol),
+      Spelling(From.Source, From.Id)
+    )
+  end if;
+  return if (Held >= 0)
+    and (Model.SymbolAt(State, Held).Kind = Model.SymbolKind.EnumVariant)
+  then
+    Held
+  else
+    -1
+  end if;
+end function;
+
+end unit;
+

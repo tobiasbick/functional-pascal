@@ -1,0 +1,206 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.Names;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure AcceptsQualifiedProgramNames();
+begin
+  Bootstrap.RunBoth(
+    'program App.Tools.Main; begin null; end; end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsTrailingDotInProgramName();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'fixture.fpas', 'program App.; begin null; end; end program;');
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, '1:13: Expected a name');
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1300', 'Expected identifier']);
+end procedure;
+
+@Test.Fact
+procedure PreservesCaseDistinctIdentifiers();
+begin
+  Bootstrap.RunSource(
+    'program CaseNames; begin ' +
+    'const Begin: int64 := 1; const beginValue: int64 := 2; const BeginValue: int64 := 3; ' +
+    'if Begin + beginValue <> BeginValue then panic(''Wrong binding''); end if; end; end program;'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('Program CaseNames; begin null; end; end program;', 'Expected program')
+@Test.InlineData(
+  'program CaseNames; begin const Item: int64 := 1; discard item; end; end program;',
+  'Unknown value item'
+)
+@Test.InlineData(
+  'program ImportList; uses Std.Process as Process, Std.Io.Fs as Fs; begin null; end; end program;',
+  'Expected '';'''
+)
+@Test.InlineData(
+  'program Fixture; type Reply = enum Quit; end enum; begin var Reply: Reply := Reply.Quit; end; end program;',
+  'binding Reply conflicts with a visible type'
+)
+@Test.InlineData(
+  'program Fixture; type Reply = enum Quit; end enum; procedure Update(var Reply: Reply); begin null; end procedure; begin null; end; end program;',
+  'parameter Reply conflicts with a visible type'
+)
+@Test.InlineData(
+  'program Fixture; uses Std.Process as Reply; type Reply = enum Quit; end enum; begin null; end; end program;',
+  'type Reply conflicts with a unit alias'
+)
+@Test.InlineData(
+  'program Fixture; begin const int64: int64 := 1; end; end program;',
+  'binding int64 conflicts with a built-in type'
+)
+@Test.InlineData(
+  'program Fixture; begin var while: int64 := 3; discard while; end; end program;',
+  'Reserved keyword cannot be used as an identifier: while'
+)
+@Test.InlineData(
+  'program Fixture; begin var _: int64 := 3; end; end program;',
+  'The pattern wildcard _ cannot be used as an identifier'
+)
+@Test.InlineData(
+  'program Fixture; type Entry = record public Value: int64; public Value: int64; end record; begin null; end; end program;',
+  'Duplicate name Value'
+)
+@Test.InlineData(
+  'program Fixture; type Entry = record public Value: int64; public static procedure Value(); begin null; end procedure; end record; begin null; end; end program;',
+  'Duplicate name Value'
+)
+@Test.InlineData(
+  'program Fixture; type Entry = record public static procedure Show(); begin null; end procedure; public static procedure Show(); begin null; end procedure; end record; begin null; end; end program;',
+  'Duplicate name Show'
+)
+@Test.InlineData(
+  'program Fixture; type Flag = enum Ready; Ready; end enum; begin null; end; end program;',
+  'Duplicate name Ready'
+)
+@Test.InlineData(
+  'program Fixture; type Flag = enum Ready(Value: int64; Value: int64); end enum; begin null; end; end program;',
+  'Duplicate name Value'
+)
+@Test.InlineData(
+  'program Fixture; type Fault = error Failed; Failed; end error; begin null; end; end program;',
+  'Duplicate name Failed'
+)
+procedure RejectsInvalidNames(Source: string; Diagnostic: string);
+begin
+  Bootstrap.RejectSource(Source, Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('const N: int64 := 1; var N: int64 := 2;', 'null;')
+@Test.InlineData('procedure N(); begin end procedure; const N: int64 := 1;', 'null;')
+@Test.InlineData('var N: int64 := 0; procedure N(); begin end procedure;', 'null;')
+@Test.InlineData('procedure N(); begin end procedure; procedure N(); begin end procedure;', 'null;')
+@Test.InlineData('procedure P(N: int64); begin null; end procedure; const N: int64 := 1;', 'P(1);')
+@Test.InlineData('procedure P(N: int64); begin const N: int64 := 1; end procedure;', 'P(1);')
+@Test.InlineData(
+  'function F(N: int64): int64; ensures (N: int64): N > 0; begin return N; end function;',
+  'discard F(1);'
+)
+@Test.InlineData(
+  'const N: int64 := 1;',
+  'const F: function(X: int64): int64 := function(N: int64): int64 begin return N; end function;'
+)
+@Test.InlineData('const N: int64 := 1;', 'var N: int64 := 2;')
+@Test.InlineData('', 'const N: int64 := 1; const N: int64 := 2;')
+@Test.InlineData('', 'const N: int64 := 1; begin const N: int64 := 2; end;')
+@Test.InlineData('', 'const N: int64 := 1; for N: int64 in [2] do null; end for;')
+@Test.InlineData('', 'for N: int64 := 1 to 2 do const N: int64 := 2; end for;')
+@Test.InlineData(
+  '',
+  'const N: int64 := 1; case Some(2) of when Some(const N: int64): null; when None: null; end case;'
+)
+procedure RejectsDuplicateNames(Declarations: string; Body: string);
+begin
+  Bootstrap.RejectBoth(Declarations, Body, 'Duplicate name N');
+end procedure;
+
+@Test.Theory
+@Test.InlineData('const X: Api.int64 := 1;', 'Unknown type Api.int64')
+@Test.InlineData('discard cast 1 as Api.int64;', 'Unknown type Api.int64')
+@Test.InlineData('discard Api.string.FromCodePoint(65);', 'Unit does not export string')
+procedure RejectsQualifiedPrimitives(Body: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'api.fpas', 'unit Api; end unit;');
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture; uses Api as Api; begin ' + Body + ' end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+  Harness.Reject(Work.Directory, 'fixture.fpas', [Diagnostic]);
+end procedure;
+
+@Test.Fact
+procedure PublishesProgramRecordMethods();
+begin
+  Bootstrap.RunSource(
+    'program Fixture; uses Std.Reflection as Reflect;'#10 +
+    'type Users = record public static function List(): string; begin return ''users''; end function; end record;'#10 +
+    'begin if Users.typeinfo.GetMethod(''List'') is None then panic(''missing method''); end if;'#10 +
+    'end; end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure ProgramCanUseItsOwnPrivateMembers();
+begin
+  Bootstrap.RunBoth(
+    'program Fixture;'#10 +
+    'type Box = record Item: int64;'#10 +
+    'static function Make(Value: int64): Box; begin return Box(Item := Value); end function;'#10 +
+    'function Read(Self: Box): int64; begin return Self.Item; end function; end record;'#10 +
+    'begin var B: Box := Box(Item := 1); B.Item := Box.Make(4).Read(); '#10 +
+    'if B.Item <> 4 then panic(''wrong value''); end if; end; end program;'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('discard B.Count;', 'Private field Count')
+@Test.InlineData('B.Count := 2;', 'Private field Count')
+@Test.InlineData('discard M.Box(Count := 2);', 'Private field Count')
+@Test.InlineData('discard B with Count := 2; end with;', 'Private field Count')
+@Test.InlineData('discard B.Read();', 'Private method Read')
+@Test.InlineData('discard M.Box.Make();', 'Private method Make')
+procedure ImportCannotUsePrivateMembers(Statement: string; Reason: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'boxes.fpas', 'unit Boxes; public type Box = record Count: int64 := 0;'#10 +
+      'static function Make(): Box; begin return Box(); end function;'#10 +
+      'function Read(Self: Box): int64; begin return Self.Count; end function; end record; end unit;'
+  );
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture; uses Boxes as M; begin var B: M.Box := M.Box(); '#10 +
+    Statement + ' end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Reason);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP3014: ' + Reason]);
+end procedure;
+
+@Test.Fact
+procedure HidesAPrivateProgramMethod();
+begin
+  Bootstrap.RunSource(
+    'program Fixture; uses Std.Reflection as Reflect;'#10 +
+    'type Users = record static function List(): string; begin return ''users''; end function; end record;'#10 +
+    'begin if Users.typeinfo.GetMethod(''List'') is Some(_) then panic(''private method''); end if;'#10 +
+    'end; end program;'
+  );
+end procedure;
+
+end unit;
+

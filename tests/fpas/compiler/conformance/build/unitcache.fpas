@@ -1,0 +1,455 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Build.UnitCache;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis.CheckCache as UnitCache;
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Compiler.Workspace.Cache as Artifacts;
+uses Compiler.Workspace.Store as Store;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const LibrarySource: string := 'unit Lib;'#10
+  'uses Std.Console as Console;'#10
+  'public function Value(): int64;'#10
+  'begin return 1; end function;'#10'end unit;'#10;
+
+const Consumer: string := 'unit Consumer;'#10
+  'uses Lib as Api;'#10
+  'public function Read(): int64;'#10
+  'requires Api.Value() > 0;'#10
+  'begin return Api.Value(); end function;'#10'end unit;'#10;
+
+const Project: string := '{"version":1,"name":"units","kind":"units","cacheDir":"project-cache",' +
+  '"namespaces":["Lib","Consumer"],"exports":["Lib","Consumer"]}';
+
+procedure WriteProject(Directory: string);
+begin
+  Harness.Write(Directory, 'lib.fpas', LibrarySource);
+  Harness.Write(Directory, 'consumer.fpas', Consumer);
+  Harness.Write(Directory, 'units.fpasproj', Project);
+  Harness.Write(
+    Directory,
+    'scope.workspace',
+    '{"version":1,"projects":["units.fpasproj"],"cacheDir":"workspace-cache"}'
+  );
+end procedure;
+
+function Check(Directory: string; Persistent: boolean): Model.WorkspaceSemantics;
+begin
+  const Readers: Store.ManifestReaders := Store.ManifestReaders(
+    Project := Manifest.ReadProjectMetadata,
+    Workspace := Manifest.ReadWorkspaceMetadata
+  );
+  const Context: string := Harness.Join(Directory, 'scope.workspace');
+  const Sdk: string := Harness.Join(Harness.Repository(), 'bin/std');
+  var Snapshot: Store.Snapshot := Store.Open(Context, Sdk, Readers);
+  return if Persistent then
+    UnitCache.CheckProject(var Snapshot)
+  else
+    Driver.CheckWorkspace(var Snapshot)
+  end if;
+end function;
+
+function Find(World: Model.WorkspaceSemantics; Name: string): Model.UnitSemantics;
+begin
+  for Item: Model.UnitSemantics in World.Units do
+    if Item.Source.Heading.Name = Name then
+      return Item;
+    end if;
+  end for;
+
+  panic('Missing analyzed unit ' + Name);
+end function;
+
+procedure CheckCounts(World: Model.WorkspaceSemantics; LibraryChecks: int64; ConsumerChecks: int64);
+begin
+  const Lib: Model.UnitSemantics := Find(World, 'Lib');
+  const User: Model.UnitSemantics := Find(World, 'Consumer');
+  Assert.IsTrue(Lib.Checked and User.Checked);
+  Assert.Equal(LibraryChecks, Lib.Checks);
+  Assert.Equal(ConsumerChecks, User.Checks);
+end procedure;
+
+@Test.Fact
+procedure ReusesDependentsAfterCommentAndBodyEdits();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProject(Work.Directory);
+  CheckCounts(Check(Work.Directory, true), 1, 1);
+  CheckCounts(Check(Work.Directory, true), 0, 0);
+
+  Harness.Write(Work.Directory, 'lib.fpas', '// A new comment'#10 + LibrarySource);
+  CheckCounts(Check(Work.Directory, true), 1, 0);
+  Harness.Write(
+    Work.Directory, 'lib.fpas', 'unit Lib;'#10
+    'uses Std.Console as Console;'#10
+    'function Helper(): int64; begin return 2; end function;'#10
+    'public function Value(): int64;'#10
+    'begin const Local: int64 := Helper(); return Local; end function;'#10'end unit;'#10
+  );
+  const Updated: Model.WorkspaceSemantics := Check(Work.Directory, true);
+  CheckCounts(Updated, 1, 0);
+  const User: Model.UnitSemantics := Find(Updated, 'Consumer');
+  const Lib: Model.UnitSemantics := Find(Updated, 'Lib');
+  const Expected: int64 := Lib.Surface.Exports['Value'];
+  var Calls: int64 := 0;
+  for Page: array of Model.RefRecord in User.References do
+    for Use: Model.RefRecord in Page do
+      if Use.IsCall then
+        Assert.Equal(Expected, Use.TargetSymbol);
+        Calls := Calls + 1;
+      end if;
+    end for;
+  end for;
+
+  Assert.Equal(2, Calls);
+end procedure;
+
+@Test.Fact
+procedure InvalidatesDependentSignaturesAndRestoresTypeErrors();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProject(Work.Directory);
+  discard Check(Work.Directory, true);
+  Harness.Write(
+    Work.Directory, 'lib.fpas', 'unit Lib;'#10
+    'uses Std.Console as Console;'#10
+    'public function Value(): boolean;'#10
+    'begin return true; end function;'#10'end unit;'#10
+  );
+  const Cold: Model.WorkspaceSemantics := Check(Work.Directory, true);
+  CheckCounts(Cold, 1, 1);
+  const Warm: Model.WorkspaceSemantics := Check(Work.Directory, true);
+  CheckCounts(Warm, 0, 0);
+  const Expected: array of Diagnostics.Diagnostic := Find(Cold, 'Consumer').Problems;
+  Assert.IsTrue(Expected.Length() > 0);
+  Assert.Equal(Expected, Find(Warm, 'Consumer').Problems);
+  Assert.Equal(Expected, Find(Check(Work.Directory, false), 'Consumer').Problems);
+end procedure;
+
+@Test.Fact
+procedure ReportsMissingBindingTypeAfterAnImportedSignatureChanges();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(Home, 'lib.fpas', LibrarySource);
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses Lib as Api; begin const X := Api.Value(); end; end program;'
+  );
+  Harness.Reject(Home, 'main.fpas', ['FP1300', 'const X: int64 := Api.Value();']);
+
+  Harness.Write(
+    Home, 'lib.fpas',
+    'unit Lib; public function Value(): boolean; begin return true; end function; end unit;'
+  );
+  Harness.Reject(Home, 'main.fpas', ['FP1300', 'const X: boolean := Api.Value();']);
+
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses Lib as Api; begin const X: boolean := Api.Value(); end; end program;'
+  );
+  Harness.Compile(Home, 'main.fpas', 'valid.exe');
+end procedure;
+
+@Test.Fact
+procedure ChecksTheRequestedUnitNameBeforeReusingItsBody();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Valid: string := 'program Demo; uses Lib as Api; begin discard Api.Value(); end; end program;';
+  Harness.Write(Home, 'lib.fpas', LibrarySource);
+  Harness.Write(Home, 'main.fpas', Valid);
+  Harness.Compile(Home, 'main.fpas', 'first.exe');
+
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses LIB as Api; begin discard Api.Value(); end; end program;'
+  );
+  Harness.Reject(Home, 'main.fpas', ['FP3000', 'Expected unit LIB, found Lib']);
+
+  Harness.Write(Home, 'main.fpas', Valid);
+  Harness.Compile(Home, 'main.fpas', 'corrected.exe');
+end procedure;
+
+@Test.Fact
+procedure UpdatesTransitiveEffectsWithoutCheckingTheConsumerBody();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProject(Work.Directory);
+  discard Check(Work.Directory, true);
+  Harness.Write(
+    Work.Directory, 'lib.fpas', 'unit Lib;'#10
+    'uses Std.Console as Console;'#10
+    'public function Value(): int64;'#10
+    'begin Console.WriteLn(''effect''); return 1; end function;'#10'end unit;'#10
+  );
+  const Changed: Model.WorkspaceSemantics := Check(Work.Directory, true);
+  CheckCounts(Changed, 1, 0);
+  const Issues: array of Diagnostics.Diagnostic := Find(Changed, 'Consumer').Problems;
+  Assert.Equal(1, Issues.Length());
+  Assert.ContainsText('Host I/O', Issues[0].Message);
+  Assert.Equal(Issues, Find(Check(Work.Directory, true), 'Consumer').Problems);
+end procedure;
+
+@Test.Fact
+procedure IgnoresACorruptUnitRecordAndRebuildsIt();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProject(Work.Directory);
+  discard Check(Work.Directory, true);
+  const Root: string := Harness.Join(Work.Directory, 'workspace-cache');
+  const Artifact: string := Artifacts.LocationFor(
+    Root,
+    Harness.Join(Work.Directory, 'lib.fpas'),
+    '.unit-1'
+  );
+  discard File.ReplaceBytesDurable(Artifact, 'invalid cache'.ToUtf8Bytes()).Unwrap();
+  CheckCounts(Check(Work.Directory, true), 1, 0);
+  CheckCounts(Check(Work.Directory, true), 0, 0);
+end procedure;
+
+procedure CheckLoweringMetadata(World: Model.WorkspaceSemantics);
+begin
+  const Source: Model.UnitSemantics := Find(World, 'Consumer');
+  Assert.Equal(0, Source.Problems.Length());
+  const Seed: int64 := Model.SymbolAt(World, Source.Surface.Exports['Read']).Parameters[0];
+  var CapturingRoutines: int64 := 0;
+  for Id: int64 in Source.Symbols do
+    const Entry: Model.Symbol := Model.SymbolAt(World, Id);
+    if not (Entry.Name in ['First', 'Second']) then
+      continue;
+    end if;
+
+    Assert.Equal(1, Entry.Captures.Length());
+    Assert.Equal(Seed, Entry.Captures[0].Binding);
+    CapturingRoutines := CapturingRoutines + 1;
+  end for;
+
+  Assert.Equal(2, CapturingRoutines);
+
+  const Provider: Model.UnitSemantics := Find(World, 'Lib');
+  const Routine: Model.Symbol := Model.SymbolAt(World, Provider.Surface.Exports['Echo']);
+  const TypeParameter: int64 := Model.SymbolAt(World, Routine.TypeParameters[0]).TypeId;
+  var GenericCalls: int64 := 0;
+  for Page: array of Model.Expression in Source.Expressions do
+    for Item: Model.Expression in Page do
+      if Item.Substitutions.Length() = 0 then
+        continue;
+      end if;
+
+      Assert.Equal(Routine.Id, Item.SymbolId);
+      Assert.Equal(1, Item.Substitutions.Length());
+      const Binding: Model.TypeSubstitution := Item.Substitutions[0];
+      Assert.Equal(TypeParameter, Binding.ParameterType);
+      Assert.Equal(Model.SymbolAt(World, Seed).TypeId, Binding.ArgumentType);
+      Assert.Equal(Types.Kind.IntegerValue, Types.Read(World.TypeTable, Binding.ArgumentType).Tag);
+      GenericCalls := GenericCalls + 1;
+    end for;
+  end for;
+
+  Assert.Equal(1, GenericCalls);
+end procedure;
+
+@Test.Fact
+procedure RestoresGenericSubstitutionsAndTransitiveCaptures();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProject(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'lib.fpas', 'unit Lib;'#10
+    'public function Echo of T(Input: T): T; begin return Input; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'consumer.fpas', 'unit Consumer;'#10
+    'uses Lib as Api;'#10
+    'public function Read(Seed: int64): int64;'#10
+    '  function First(): int64; begin return Second(); end function;'#10
+    '  function Second(): int64; begin return Api.Echo(Seed); end function;'#10
+    'begin return First(); end function;'#10'end unit;'#10
+  );
+
+  const Cold: Model.WorkspaceSemantics := Check(Work.Directory, true);
+  CheckCounts(Cold, 1, 1);
+  CheckLoweringMetadata(Cold);
+  const Warm: Model.WorkspaceSemantics := Check(Work.Directory, true);
+  CheckCounts(Warm, 0, 0);
+  CheckLoweringMetadata(Warm);
+end procedure;
+
+@Test.Fact
+procedure RestoresAnEnumBackingAtTheInt64Limit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProject(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'lib.fpas',
+    'unit Lib;'#10 +
+    'public type Limit = enum Low; High = 9223372036854775807; end enum;'#10 +
+    'public function Value(): int64; begin return 1; end function;'#10 +
+    'end unit;'#10
+  );
+
+  const Cold: Model.WorkspaceSemantics := Check(Work.Directory, true);
+  CheckCounts(Cold, 1, 1);
+  const Warm: Model.WorkspaceSemantics := Check(Work.Directory, true);
+  CheckCounts(Warm, 0, 0);
+  const LibraryUnit: Model.UnitSemantics := Find(Warm, 'Lib');
+  const Limit: Model.Symbol := Model.SymbolAt(Warm, LibraryUnit.Surface.Exports['Limit']);
+  const High: Model.Symbol := Model.SymbolAt(Warm, Limit.Members['High']);
+  Assert.Equal(Some(cast 9223372036854775807 as int64), High.EnumBacking);
+end procedure;
+
+@Test.Fact
+procedure UsesTheExistingCacheDirectoryAndPolicy();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  WriteProject(Home);
+  discard Harness.Compiler(Home, ['check', '--cache-max-mb', '0', 'scope.workspace'], 0);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, 'workspace-cache')).Unwrap());
+
+  discard Harness.Compiler(Home, ['check', 'scope.workspace'], 0);
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, 'workspace-cache')).Unwrap());
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, 'project-cache')).Unwrap());
+  const Summary: Harness.Execution := Harness.Compiler(
+    Home,
+    ['cache', 'show', '--kind', 'unit', '--json', 'scope.workspace'],
+    0
+  );
+  Assert.ContainsText('.unit-1', Summary.Output);
+
+  const Environment: dict of string to string := ['FPAS_CACHE_DIR': 'environment-cache'];
+  discard Harness.CompilerWithEnv(Home, ['check', 'scope.workspace'], Environment, [], 0);
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, 'environment-cache')).Unwrap());
+  discard Harness.CompilerWithEnv(
+    Home,
+    ['check', '--cache-dir', 'cli-cache', 'scope.workspace'],
+    Environment,
+    [],
+    0
+  );
+  const DryRun: Harness.Execution := Harness.CompilerWithEnv(
+    Home, [
+      'cache', 'clear', '--cache-dir', 'cli-cache', '--kind', 'unit',
+      '--dry-run', '--json', 'scope.workspace'
+    ], Environment, [], 0
+  );
+  const Receipt: Json.JsonDocument := Json.Parse(DryRun.Output.ToUtf8Bytes()).Unwrap();
+  const Removed: int64 := Fields.Field(Receipt, Receipt.Root, 'removedEntries');
+  case Json.TryToInt64(Receipt.GetNode(Removed).Value) of
+    when Some(const Count: int64):
+      Assert.IsTrue(Count >= 2);
+    when None:
+      panic('Expected a cache removal count');
+  end case;
+  const StillPresent: Harness.Execution := Harness.Compiler(
+    Home,
+    ['cache', 'show', '--cache-dir', 'cli-cache', '--kind', 'unit', 'scope.workspace'],
+    0
+  );
+  Assert.ContainsText('.unit-1', StillPresent.Output);
+
+  Harness.Write(
+    Home,
+    'default.fpasproj',
+    '{"version":1,"name":"units","kind":"units","namespaces":["Lib","Consumer"],"exports":["Lib","Consumer"]}'
+  );
+  discard Harness.Compiler(Home, ['check', 'default.fpasproj'], 0);
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, '.build')).Unwrap());
+end procedure;
+
+function BuildApp(Home: string; Expected: int64): string;
+begin
+  const Run: Harness.Execution := Harness.Compiler(
+    Home,
+    ['build', '--progress=jsonl', 'app.fpasproj', 'program.exe'], Expected
+  );
+  return Run.Diagnostic;
+end function;
+
+@Test.Fact
+procedure ReusesCheckedUnitsAcrossBuildsAndRechecksChangedInterfaces();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  WriteProject(Home);
+  Harness.Write(
+    Home, 'main.fpas',
+    'program Demo; uses Consumer as Api; uses Std.Console as Console; '#10
+    'begin Console.WriteLn($"value={Api.Read()}"); end; end program;'
+  );
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas",' +
+    '"cacheDir":"app-cache","references":["units.fpasproj"]}'
+  );
+  const Library: string := Harness.JsonPath(Home, 'lib.fpas');
+  const Client: string := Harness.JsonPath(Home, 'consumer.fpas');
+  const Checked: string := '"phase":"check","file":';
+  const Reused: string := '"phase":"reuse","file":';
+  discard Harness.Compiler(Home, ['check', 'app.fpasproj'], 0);
+  Harness.ExpectText(BuildApp(Home, 0), [Reused + Library, Reused + Client, '"target.built"']);
+  Harness.Run(Home, 'program.exe', [], 0, 'value=1'#10, []);
+
+  Harness.Write(
+    Home, 'lib.fpas', 'unit Lib; uses Std.Console as Console; '#10
+    'public function Value(): int64; begin return 2; end function; end unit;'
+  );
+  Harness.ExpectText(BuildApp(Home, 0), [Checked + Library, Reused + Client, '"target.built"']);
+  Harness.Run(Home, 'program.exe', [], 0, 'value=2'#10, []);
+  Assert.ContainsText('"target.reused"', BuildApp(Home, 0));
+
+  Harness.Write(
+    Home, 'lib.fpas', 'unit Lib; uses Std.Console as Console; '#10
+    'public function Value(): boolean; begin return true; end function; end unit;'
+  );
+  Harness.ExpectText(BuildApp(Home, 1), [Checked + Library, Checked + Client, 'error']);
+  Harness.Run(Home, 'program.exe', [], 0, 'value=2'#10, []);
+end procedure;
+
+@Test.Fact
+procedure BuildRecoversFromCorruptUnitAndRespectsDisabledCache();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Name: string := 'demo.fpas';
+  const Output: string := 'demo.exe';
+  Harness.Write(Home, Name, 'program Demo; begin null; end; end program;');
+  const Build: array of string := ['build', '--progress=jsonl', Name, Output];
+  discard Harness.Compiler(Home, ['--cache-max-mb', '0'] + Build, 0);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, '.build')).Unwrap());
+  const Args: array of string := ['--cache-dir', 'units'] + Build;
+  discard Harness.Compiler(Home, Args, 0);
+  const Artifact: string := Artifacts.LocationFor(
+    Harness.Join(Home, 'units'),
+    Harness.Join(Home, Name), UnitCache.Suffix
+  );
+  const Valid: array of uint8 := File.ReadBytes(Artifact).Unwrap();
+  const Warm: Harness.Execution := Harness.Compiler(
+    Home,
+    ['--cache-dir', 'units', 'build', '--progress=jsonl', Name, 'warm.exe'], 0
+  );
+  Assert.ContainsText('"phase":"reuse","file":' + Harness.JsonPath(Home, Name), Warm.Diagnostic);
+  Assert.Equal(
+    File.ReadBytes(Harness.Join(Home, Output)).Unwrap(),
+    File.ReadBytes(Harness.Join(Home, 'warm.exe')).Unwrap()
+  );
+  discard File.ReplaceBytesDurable(Artifact, [cast 0 as uint8]).Unwrap();
+  discard Harness.Compiler(Home, ['--cache-dir', 'units', 'build', Name, 'second.exe'], 0);
+  Assert.Equal(Valid, File.ReadBytes(Artifact).Unwrap());
+end procedure;
+
+end unit;
+

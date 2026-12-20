@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-owned-append",
+  "kind": "program",
+  "entry": "owned-append.fpas",
+  "output": "../../build/benchmarks/bench-owned-append"
+}

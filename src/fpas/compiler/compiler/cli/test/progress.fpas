@@ -1,0 +1,296 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.Progress;
+
+uses Std.Console as Console;
+uses Std.Process.Native as Clock;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Test.Assertions as Assertions;
+uses Compiler.Cli.Test.Report as Report;
+uses Compiler.Source.Diagnostics as Diagnostics;
+
+var Cases: array of Report.TestResult := [];
+var Suite: string := '';
+var Active: array of int64 := [];
+var StartedAt: array of uint64 := [];
+var Painted: int64 := 0;
+var LastPaint: uint64 := 0;
+var Finished: int64 := 0;
+var Passed: int64 := 0;
+var SuiteStarted: uint64 := 0;
+
+const SummaryInterval: uint64 := 5000;
+
+function Number(Value: int64): string;
+begin
+  return Diagnostics.FormatDecimal(Value);
+end function;
+
+procedure Clear();
+begin
+  if Painted > 0 then
+    Console.WriteError(#27'[' + Number(Painted) + 'A'#13#27'[J');
+    Painted := 0;
+  end if;
+end procedure;
+
+function TwoDigits(Value: int64): string;
+begin
+  return if Value < 10 then
+    '0' + Number(Value)
+  else
+    Number(Value)
+  end if;
+end function;
+
+function Duration(Milliseconds: uint64): string;
+begin
+  const Seconds: int64 := cast Milliseconds as int64 div 1000;
+  return TwoDigits(Seconds div 60) + ':' + TwoDigits(Seconds mod 60);
+end function;
+
+procedure Summary();
+begin
+  const Now: uint64 := Clock.Clock().Unwrap();
+  if (Now - LastPaint < SummaryInterval) or (Finished = Cases.Length()) then
+    return;
+  end if;
+
+  LastPaint := Now;
+  var Running: int64 := 0;
+  var Details: string := '';
+  for Slot: int64 := 0 to Active.Length() - 1 do
+    if Active[Slot] >= 0 then
+      Running := Running + 1;
+      const Elapsed: uint64 := Now - StartedAt[Slot];
+      if Elapsed >= SummaryInterval then
+        Details := Details + #10'    ' + Progress.Display(Cases[Active[Slot]].Name) +
+          '  ' + Duration(Elapsed);
+      end if;
+    end if;
+  end for;
+
+  Console.WriteErrorLn(
+    '  Testing   ' + Number(Finished) + '/' + Number(Cases.Length()) +
+    '  passed ' + Number(Passed) + '  failed ' + Number(Finished - Passed) +
+    '  running ' + Number(Running) + '  ' + Duration(Now - SuiteStarted) + Details
+  );
+end procedure;
+
+// Refresh the live worker rows. Force requests an immediate redraw after a state change.
+public procedure Refresh(Force: boolean);
+begin
+  if Progress.Mode = 'summary' then
+    Summary();
+    return;
+  end if;
+  const Width: int64 := Progress.LiveColumns();
+  if Width < 32 then
+    return;
+  end if;
+  const Now: uint64 := Clock.Clock().Unwrap();
+  if not Force and (Now - LastPaint < 500) then
+    return;
+  end if;
+
+  LastPaint := Now;
+  Clear();
+  var Lines: string := '';
+  var Running: int64 := 0;
+  for Slot: int64 := 0 to Active.Length() - 1 do
+    if Active[Slot] >= 0 then
+      Running := Running + 1;
+    end if;
+
+    if (Active[Slot] >= 0) and (Painted < 4) then
+      const Row: Report.TestResult := Cases[Active[Slot]];
+      const Title: string := '  RUN  w' + Number(Slot + 1) + '  ' + Number(
+        cast (Now - StartedAt[Slot]) as int64
+      ) + ' ms  ' + Row.Name;
+      const Data: array of uint8 := Title.ToUtf8Bytes();
+      var Line: string := '';
+      var Offset: int64 := 0;
+      var Cells: int64 := 0;
+      while Offset < Data.Length() do
+        const Scalar: Utf8.Scalar := Utf8.DecodeAt(Data, Offset).Unwrap();
+        const Code: int64 := Scalar.CodePoint;
+        const Cost: int64 := if Code < 128 then
+          1
+        else
+          2
+        end if;
+        if Cells + Cost >= Width then
+          break;
+        end if;
+
+        if (Code < 32) or ((Code >= 127) and (Code <= 159)) then
+          Line := Line + '?';
+        else
+          Line := Line + string.FromCodePoint(Code);
+        end if;
+
+        Offset := Scalar.NextOffset;
+        Cells := Cells + Cost;
+      end while;
+
+      Lines := Lines + #27'[33m' + Line + #27'[0m'#10;
+      Painted := Painted + 1;
+    end if;
+  end for;
+
+  if Painted > 0 then
+    const Totals: string := '  ' + Number(Finished) + '/' + Number(
+      Cases.Length()
+    ) + ' finished    ' +
+      Number(Passed) + ' passed    ' + Number(
+      Finished - Passed
+    ) + ' failed    ' + Number(Running) + ' running';
+    if Totals.Length() < Width then
+      Lines := Lines + Totals + #10;
+      Painted := Painted + 1;
+    end if;
+
+    Console.WriteError(Lines);
+  end if;
+end procedure;
+
+// Set the selected rows, owning Project, and actual number of worker Slots.
+public procedure Prepare(Rows: array of Report.TestResult; Project: string; Slots: int64);
+begin
+  Progress.ClearActivity();
+  Clear();
+  Cases := Rows;
+  Suite := OutputPaths.Absolute(Project);
+  Finished := 0;
+  Passed := 0;
+  SuiteStarted := Clock.Clock().Unwrap();
+  LastPaint := SuiteStarted;
+  Active := [];
+  StartedAt := [];
+  for I: int64 := 1 to Slots do
+    Active := Active + [-1];
+    StartedAt := StartedAt + [cast 0 as uint64];
+  end for;
+
+  Progress.Event(
+    'tests.selected', 'Selected', Number(Rows.Length()) + ' tests  ' + Progress.Display(Suite),
+    ',"project":' + Json.Quote(Suite) + ',"total":' + Number(Rows.Length()) +
+    ',"workers":' + Number(Slots)
+  );
+end procedure;
+
+function Fields(Index: int64; Slot: int64): string;
+begin
+  const Row: Report.TestResult := Cases[Index];
+  return ',"project":' + Json.Quote(Suite) + ',"test":' + Json.Quote(
+    Row.Name
+  ) + ',"index":' + Number(Index + 1) +
+    ',"total":' + Number(
+    Cases.Length()
+  ) + ',"worker":' + Number(Slot + 1) + ',"file":' + Json.Quote(
+    OutputPaths.Absolute(Row.Source.FilePath)
+  ) +
+    ',"line":' + Number(Row.Source.Line);
+end function;
+
+// Publish the start of selected test Index on worker Slot.
+public procedure Start(Index: int64; Slot: int64);
+begin
+  if Progress.Mode = 'off' then
+    return;
+  end if;
+
+  Clear();
+  Active[Slot] := Index;
+  StartedAt[Slot] := Clock.Clock().Unwrap();
+  if Progress.Mode = 'summary' then
+    if (Finished = 0) and (LastPaint = SuiteStarted) then
+      LastPaint := StartedAt[Slot];
+    end if;
+
+    return;
+  end if;
+
+  Progress.Event(
+    'test.started', 'RUN', Progress.Pad('#' + Number(Index + 1), 7) + ' w' + Number(Slot + 1) +
+      '  ' + Progress.Display(Cases[Index].Name), Fields(Index, Slot)
+  );
+  Refresh(true);
+end procedure;
+
+// Publish Completed as soon as worker Slot finishes test Index.
+public procedure Finish(Index: int64; Slot: int64; Completed: Report.TestResult);
+begin
+  if Progress.Mode = 'off' then
+    return;
+  end if;
+
+  Clear();
+  Finished := Finished + 1;
+  if Completed.Status = 'passed' then
+    Passed := Passed + 1;
+  end if;
+
+  Active[Slot] := -1;
+  if Progress.Mode = 'summary' then
+    return;
+  end if;
+  const Label: string := case Completed.Status of
+    when 'passed': 'PASS';
+    when 'timeout': 'TIMEOUT';
+    else 'FAIL';
+  end case;
+  const Elapsed: string := Number(Completed.DurationMs);
+  var Extra: string := Fields(
+    Index,
+    Slot
+  ) + ',"status":' + Json.Quote(Completed.Status) + ',"durationMs":' + Elapsed;
+  if Completed.Status <> 'passed' then
+    Extra := Extra + Assertions.JsonField(
+      Completed.Assertion
+    ) + ',"message":' + Json.Quote(
+      Completed.Message
+    ) + ',"stdout":' + Json.Quote(Completed.Stdout) +
+      ',"stderr":' + Json.Quote(Completed.Stderr);
+  end if;
+
+  if Progress.Mode = 'jsonl' then
+    Progress.Event('test.finished', Label, '', Extra);
+  else
+    const Name: string := Progress.Display(Completed.Name);
+    var Leader: string := ' ';
+    while Name.Length() + Leader.Length() < 36 do
+      Leader := Leader + '.';
+    end while;
+
+    Console.WriteErrorLn(
+      '  ' + Progress.Counter(Finished, Cases.Length()) + Name + Leader +
+      ' ' + Progress.Status(Label) + Progress.Pad('', 9 - Label.Length()) + Elapsed + ' ms'
+    );
+  end if;
+
+  if (Progress.Mode = 'text') and (Completed.Status <> 'passed') then
+    if not Assertions.Show(Completed.Assertion) then
+      Console.WriteErrorLn(
+        '    ' + Progress.Display(OutputPaths.Location(Completed.Source)) +
+        Progress.Lines(Completed.Message, '    ')
+      );
+    end if;
+
+    Console.WriteError(
+      Progress.TextBlock(
+        'stdout',
+        Completed.Stdout
+      ) + Progress.TextBlock('stderr', Completed.Stderr)
+    );
+  end if;
+
+  Refresh(true);
+end procedure;
+
+end unit;
+

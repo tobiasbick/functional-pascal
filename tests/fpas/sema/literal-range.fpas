@@ -1,0 +1,10 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program LiteralRange;
+
+begin
+  const ByteValue: uint8 := 256;
+end;
+
+end program;
+

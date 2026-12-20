@@ -1,0 +1,325 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.Patterns;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData(
+  'case Some(1) of when Some(const X): null; when None: null; end case;',
+  'Expected :'
+)
+@Test.InlineData(
+  'case Some(Some(1)) of when Some(Some(const X: string)): null; when Some(None), None: null; end case;',
+  'Pattern binding type must match the matched value type'
+)
+@Test.InlineData(
+  'case 1 of when const X: uint64 if X > 0: null; else null; end case;',
+  'Pattern binding type must match the matched value type'
+)
+procedure RejectsMissingOrMismatchedBindingTypes(Body: string; Diagnostic: string);
+begin
+  Harness.RejectStatements(Body, [Diagnostic]);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('case 1 of when const X: int64, 0 if X < 0: null; else null; end case;')
+@Test.InlineData('discard case 1 of when 0, const X: int64 if X < 0: 1; else 0; end case;')
+@Test.InlineData('case 1 of when const X: int64: discard X; else null; end case;')
+procedure CheckAndBuildRequireOneGuardedWholeValueBinding(Body: string);
+begin
+  Harness.RejectSource(
+    'program Fixture;'#10'begin'#10 + Body + #10'end;'#10'end program;',
+    ['FP3050', 'A case binding needs a guard and must be the only label of its arm']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsAnUnknownHostTypeInAPattern();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture; uses Std.Process.Native as Native;'#10 +
+      'begin case Some(1) of when Some(const X: Native.Unknown): null; when None: null; end case; end; end program;'
+  );
+  const Message: array of string := ['Unknown type Native.Unknown'];
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'fixture.fpas'],
+    1
+  );
+  Harness.ExpectText(Checked.Diagnostic, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', Message);
+end procedure;
+
+@Test.Fact
+procedure RejectsResultCaseCannotHaveElse();
+begin
+  Harness.RejectStatements(
+    '  case Fs.ReadBytes(''unused'') of when Ok(_): null; when Error(_): null; else null; end case;',
+    ['Result case cannot have else']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateResultPayloadPattern();
+begin
+  Harness.RejectStatements(
+    '  case Fs.WriteBytes(''unused'', []) of when Ok(0), Ok(0): null; when Ok(_), Error(_): null; end case;',
+    ['FP3052: Case label is already covered']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsResultAlternativesMustBindTheSamePayloadNameAnd();
+begin
+  Harness.RejectStatements(
+    '  case Fs.ReadBytes(''unused'') of when Ok(const Bytes: array of uint8), Error(_): discard Bytes; end case;',
+    ['FP3054: Result alternatives must bind the same payload name and type']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsNoneNeedsAnExpectedOptionType();
+begin
+  Harness.RejectStatements('  discard None;', ['None needs an expected option type']);
+end procedure;
+
+@Test.Fact
+procedure RejectsSomePayloadHasADifferentType();
+begin
+  Harness.RejectStatements(
+    '  const Value: option of boolean := Some(0);',
+    ['Initializer has a different type']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresNoneArm();
+begin
+  Harness.RejectStatements(
+    '  case Some(0) of when Some(_): null; end case;',
+    ['Option case must cover Some and None']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresUnguardedSomeArm();
+begin
+  Harness.RejectStatements(
+    '  case Some(0) of when Some(const Value: int64) if Value = 0: null; when None: null; end case;',
+    ['Option case must cover Some and None']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresFullNestedOptionCoverage();
+begin
+  Harness.RejectStatements(
+    '  case Some(Some(0)) of when Some(Some(_)): null; when None: null; end case;',
+    ['Option case must cover Some and None']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsOptionCaseCannotHaveElse();
+begin
+  Harness.RejectStatements(
+    '  case Some(0) of when Some(_), None: null; else null; end case;',
+    ['Option case cannot have else']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateMethodUpdate();
+begin
+  Harness.RejectDeclarations(
+    'type Counter = record'#10
+    '                      static procedure Update(); begin null; end procedure;'#10
+    '                      procedure Update(Self: Counter); begin null; end procedure;'#10
+    '                    end record;', ['Duplicate method Update']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateExplicitEnumOrdinal();
+begin
+  Harness.RejectDeclarations(
+    'type State = enum First; Other = 4; Last = 0; end enum;',
+    ['Duplicate enum backing value']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsImplicitExplicitEnumOrdinalCollision();
+begin
+  Harness.RejectDeclarations(
+    'type State = enum First = 4; NextValue; Last = 5; end enum;',
+    ['Duplicate enum backing value']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsEnumBackingValueOutOfRange();
+begin
+  Harness.RejectDeclarations(
+    'type State = enum First = 9223372036854775807; NextValue; end enum;',
+    ['Enum backing value out of range']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsInitializerHasADifferentType();
+begin
+  Harness.RejectDeclarations(
+    'type Left = enum Ready; end enum;'#10
+    'type Right = enum Ready; end enum;'#10
+    'const Value: Left := Right.Ready;', ['Initializer has a different type']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownEnumVariantUnknown();
+begin
+  Harness.RejectDeclarations(
+    'type State = enum Ready; end enum;'#10
+    'const Value: State := State.Unknown;', ['Unknown enum variant Unknown']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsAnEnumWithPayloadsCannotSpecifyBackingValues();
+begin
+  Harness.RejectDeclarations(
+    'type Mixed = enum Empty = 8; Data(Value: int64); end enum;',
+    ['An enum with payloads cannot specify backing values']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsMissingPayloadFields();
+begin
+  Harness.RejectDeclarations(
+    'type Pair = enum Data(First: int64; Second: boolean); end enum;'#10
+    'const Item: Pair := Pair.Data(1);', ['Missing payload fields']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicatePayloadFieldFirst();
+begin
+  Harness.RejectDeclarations(
+    'type Pair = enum Data(First: int64; Second: boolean); end enum;'#10
+    'const Item: Pair := Pair.Data(First := 1, First := 2);', ['Duplicate payload field First']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsEnumCaseMustCoverEveryVariantAndAllPayload();
+begin
+  Harness.RejectDeclarations(
+    'type Pair = enum Data(Left: boolean; Right: boolean); Empty; end enum;'#10
+    'function Pick(Item: Pair): int64;'#10
+    'begin'#10
+    ' return case Item of when Pair.Data(true, true), Pair.Data(false, false): 1; when Pair.Empty: 0; end case;'#10
+    'end function;', ['Enum case must cover every variant and all payload combinations']
+  );
+end procedure;
+
+@Test.Fact
+procedure CoversNestedPayloadOfGenericVariant();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10
+    'type Wrapper of T = enum Value(Payload: option of T); end enum;'#10
+    'function Pick(Item: Wrapper of boolean): int64;'#10
+    'begin'#10
+    '  return case Item of'#10
+    '    when Wrapper.Value(Some(true)): 1;'#10
+    '    when Wrapper.Value(Some(false)): 0;'#10
+    '    when Wrapper.Value(None): 0;'#10
+    '  end case;'#10
+    'end function;'#10
+    'begin if Pick(Wrapper.Value(Some(true))) <> 1 then panic(''Wrong result''); end if; end;'#10
+    'end program;'
+  );
+  discard Harness.Compiler(Work.Directory, ['check', 'fixture.fpas'], 0);
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'fixture.exe');
+  Harness.Run(Work.Directory, 'fixture.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RejectsBooleanCaseMustCoverTrueAndFalse();
+begin
+  Harness.RejectStatements(
+    '  case true of when true: null; end case;',
+    ['Boolean case must cover true and false']
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('', 'case 1 of when 1: null; end case;')
+@Test.InlineData('', 'discard case ''x'' of when ''x'': 1; end case;')
+@Test.InlineData(
+  'type Key = distinct int64;',
+  'case cast 1 as Key of when Key(1): null; end case;'
+)
+procedure CheckAndBuildRequireElseForOpenDomains(Declarations: string; Body: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+  );
+  const Message: array of string := ['Expected else'];
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'fixture.fpas'],
+    1
+  );
+  Harness.ExpectText(Checked.Diagnostic, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', Message);
+end procedure;
+
+@Test.Fact
+procedure RejectsIntegerCasePointCoveredByRange();
+begin
+  Harness.RejectStatements(
+    '  case 2 of when 1..3: null; when 2: null; else null; end case;',
+    ['Case label is already covered']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresErrorResultArm();
+begin
+  Harness.RejectStatements(
+    '  case Fs.ReadBytes(''unused'') of when Ok(_): null; end case;',
+    ['Result case must cover Ok and Error']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresUnguardedOkResultArm();
+begin
+  Harness.RejectStatements(
+    '  case Fs.ReadBytes(''unused'') of when Ok(const Bytes: array of uint8) if Bytes.Length() > 0: null; when Error(_): null; end case;',
+    ['Result case must cover Ok and Error']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresDefaultOkPayloadCoverage();
+begin
+  Harness.RejectStatements(
+    '  case Fs.WriteBytes(''unused'', []) of when Ok(0): null; when Error(_): null; end case;',
+    ['Result case must cover Ok and Error']
+  );
+end procedure;
+
+end unit;
+

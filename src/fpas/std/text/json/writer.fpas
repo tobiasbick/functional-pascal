@@ -1,0 +1,186 @@
+// [Documentation](../../../../../docs/pascal/std/text/json.md#writing)
+
+unit Std.Text.Json.Writer;
+
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+
+// An encoded JSON value. Obtain values from this unit's constructors.
+public type Value = record
+  public Encoded: string;
+  public Depth: int64;
+end record;
+
+// An object property consisting of a name and a JSON value.
+public type Field = record
+  // Property name as unescaped text.
+  public Name: string;
+  // Property value.
+  public Item: Value;
+end record;
+
+// A JSON document construction failure.
+public type WriteError = error
+  // An object repeats Name.
+  DuplicateField(Name: string);
+  // A value would exceed the JSON nesting limit.
+  TooDeep;
+end error;
+
+function Scalar(Text: string): Value;
+begin
+  return Value(Encoded := Text, Depth := 0);
+end function;
+
+// Create a JSON null.
+public function Null(): Value;
+begin
+  return Scalar('null');
+end function;
+
+// Create a JSON Boolean from Flag.
+public function Boolean(Flag: boolean): Value;
+begin
+  return Scalar(
+    if Flag then
+      'true'
+    else
+      'false'
+    end if
+  );
+end function;
+
+// Create a JSON string containing Text.
+public function String(Text: string): Value;
+begin
+  return Scalar(Json.Quote(Text));
+end function;
+
+// Create a JSON number from a signed integer.
+public function Integer(Number: int128): Value;
+begin
+  return Scalar(Format.Int128(Number, Format.Radix.Decimal));
+end function;
+
+// Create a JSON number from an unsigned integer.
+public function Unsigned(Number: uint128): Value;
+begin
+  return Scalar(Format.UInt128(Number, Format.Radix.Decimal));
+end function;
+
+// Create a JSON number from a finite float128 using round-trip formatting.
+public function Real(Number: float128): Value;
+begin
+  return Scalar(Format.Float128(Number, Format.RealStyle.RoundTrip));
+end function;
+
+// Create a JSON number from a decimal value without converting to binary.
+public function Decimal(Number: decimal): Value;
+begin
+  return Scalar(Format.Decimal(Number, Format.RealStyle.RoundTrip));
+end function;
+
+// Serialize an already parsed Document as a writer value.
+public function Document(Doc: Json.JsonDocument): Value;
+begin
+  // Parsing checks its depth. Reconstruct the maximum so embedding it preserves that limit.
+  return Value(Encoded := Json.Serialize(Doc), Depth := DepthAt(Doc, Doc.Root));
+end function;
+
+function DepthAt(Doc: Json.JsonDocument; Index: int64): int64;
+begin
+  const Node: Json.JsonValue := Doc.GetNode(Index).Value;
+  case Node of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      return ChildrenDepth(Doc, Items);
+    when Json.JsonValue.ObjectValue(_, const Items: array of int64):
+      return ChildrenDepth(Doc, Items);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_):
+      return 0;
+  end case;
+end function;
+
+function ChildrenDepth(Doc: Json.JsonDocument; Children: array of int64): int64;
+begin
+  var Depth: int64 := 1;
+  for Child: int64 in Children do
+    const Current: int64 := 1 + DepthAt(Doc, Child);
+    if Current > Depth then
+      Depth := Current;
+    end if;
+  end for;
+
+  return Depth;
+end function;
+
+// Create a JSON array containing Items in order.
+public function Array(Items: array of Value): result of (Value, WriteError);
+begin
+  var Output: Builder.Buffer := Builder.Empty();
+  var Depth: int64 := 1;
+  Builder.Append(var Output, '[');
+  for At: int64 := 0 to Items.Length() - 1 do
+    const Item: Value := Items[At];
+    if Item.Depth >= 256 then
+      return Error(WriteError.TooDeep);
+    end if;
+
+    if Item.Depth + 1 > Depth then
+      Depth := Item.Depth + 1;
+    end if;
+
+    if At > 0 then
+      Builder.Append(var Output, ',');
+    end if;
+
+    Builder.Append(var Output, Item.Encoded);
+  end for;
+
+  Builder.Append(var Output, ']');
+  return Ok(Value(Encoded := Builder.Finish(Output), Depth := Depth));
+end function;
+
+// Create a JSON object with Fields in order. Require unique property names.
+public function Object(Fields: array of Field): result of (Value, WriteError);
+begin
+  var Names: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  var Output: Builder.Buffer := Builder.Empty();
+  var Depth: int64 := 1;
+  Builder.Append(var Output, '{');
+  for At: int64 := 0 to Fields.Length() - 1 do
+    const Entry: Field := Fields[At];
+    if Maps.Contains(Names, Entry.Name) then
+      return Error(WriteError.DuplicateField(Entry.Name));
+    end if;
+
+    Maps.Set(var Names, Entry.Name, true);
+    if Entry.Item.Depth >= 256 then
+      return Error(WriteError.TooDeep);
+    end if;
+
+    if Entry.Item.Depth + 1 > Depth then
+      Depth := Entry.Item.Depth + 1;
+    end if;
+
+    if At > 0 then
+      Builder.Append(var Output, ',');
+    end if;
+
+    Builder.Append(var Output, Json.Quote(Entry.Name) + ':' + Entry.Item.Encoded);
+  end for;
+
+  Builder.Append(var Output, '}');
+  return Ok(Value(Encoded := Builder.Finish(Output), Depth := Depth));
+end function;
+
+// Return the compact JSON representation of Item.
+public function Finish(Item: Value): string;
+ensures (Output: string): Output <> '';
+begin
+  return Item.Encoded;
+end function;
+
+end unit;
+

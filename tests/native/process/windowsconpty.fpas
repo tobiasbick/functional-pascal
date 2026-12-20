@@ -1,0 +1,186 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Process.WindowsConPty;
+
+#if target.os = 'windows'
+uses Std.Time as Time;
+
+uses Runtime.Memory as Mem;
+uses Tests.Native.Process.PtyBytes as Raw;
+uses Tests.Native.Process.WindowsConPtyApi as Api;
+
+// Exit status and captured raw bytes from a finished ConPTY session.
+public type ExitOutput = record
+  // Process exit code, or -1 if the process timed out.
+  public ExitCode: int64;
+  // Raw bytes drained from the pseudoconsole output pipe.
+  public Bytes: array of uint8;
+end record;
+
+// Scoped Windows pseudoconsole and its attached child process.
+public type Session = record
+  public State: Mem.Address;
+
+  release procedure Close(Self: Session);
+  begin
+    Api.ReleaseState(Self.State);
+  end procedure;
+end record;
+
+// Launch Executable with Arguments attached to a Windows pseudoconsole of Columns by Rows cells.
+public function Start(
+  Executable: string;
+  Arguments: array of string;
+  Columns: int64;
+  Rows: int64
+): Session;
+requires Executable <> '';
+requires Columns > 0;
+requires Rows > 0;
+begin
+  var Line: string := '"' + Executable + '"';
+  for Argument: string in Arguments do
+    Line := Line + ' "' + Argument + '"';
+  end for;
+
+  const CommandBytes: array of uint8 := Line.ToUtf8Bytes();
+  const Utf8: Mem.Address := Raw.CopyRaw(CommandBytes);
+  const Wide: Mem.Address := Api.ToWideCommand(Utf8, cast CommandBytes.Length() as uint64);
+  Mem.Free(Utf8);
+  if Wide = Mem.NullAddress then
+    panic('Cannot convert command line to UTF-16');
+  end if;
+
+  const State: Mem.Address := Api.SpawnInConPty(Wide, cast Columns as uint64, cast Rows as uint64);
+  Mem.Free(Wide);
+  if State = Mem.NullAddress then
+    panic('Cannot create Windows ConPTY session');
+  end if;
+
+  return Session(State := State);
+end function;
+
+// Write raw UTF-8 VT input bytes to the pseudoconsole input pipe.
+public procedure Write(Pty: Session; Text: string);
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if Bytes.Length() = 0 then
+    return;
+  end if;
+
+  const Buffer: Mem.Address := Raw.CopyRaw(Bytes);
+  const Sent: boolean := Api.WriteAllInput(Pty.State, Buffer, cast Bytes.Length() as uint64);
+  Mem.Free(Buffer);
+  if not Sent then
+    panic('Failed to write to Windows ConPTY');
+  end if;
+end procedure;
+
+// Resize the pseudoconsole buffer to Columns by Rows cells.
+public procedure Resize(Pty: Session; Columns: int64; Rows: int64);
+requires Columns > 0;
+requires Rows > 0;
+begin
+  if not Api.ResizeHandle(Pty.State, cast Columns as uint64, cast Rows as uint64) then
+    panic('Failed to resize Windows ConPTY');
+  end if;
+end procedure;
+
+// Read bytes from the pseudoconsole output pipe until Marker appears or TimeoutMs elapses.
+public function ReadUntil(Pty: Session; Marker: string; TimeoutMs: int64): array of uint8;
+requires Marker <> '';
+requires TimeoutMs > 0;
+begin
+  const Needle: array of uint8 := Marker.ToUtf8Bytes();
+  const Chunk: Mem.Address := Mem.Allocate(cast 4096 as uint64);
+  if Chunk = Mem.NullAddress then
+    panic('Cannot allocate ConPTY read buffer');
+  end if;
+
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  var Bytes: array of uint8 := [];
+  var Remaining: int64 := TimeoutMs;
+  while Remaining > 0 do
+    const Count: int64 := Api.TryReadOutput(Pty.State, Chunk, cast 4096 as uint64);
+    if Count > 0 then
+      Bytes := Raw.AppendRaw(Bytes, Chunk, Count);
+      if Raw.Contains(Bytes, Needle) then
+        break;
+      end if;
+    elsif Count < 0 then
+      break;
+    elsif Api.CheckExited(Pty.State) then
+      break;
+    else
+      const Step: int64 := if Remaining > 15 then
+        15
+      else
+        Remaining
+      end if;
+      Api.Pause(cast Step as uint32);
+    end if;
+
+    Remaining := Raw.RemainingMilliseconds(Started, TimeoutMs);
+  end while;
+
+  Mem.Free(Chunk);
+  return Bytes;
+end function;
+
+// Wait for the attached child to exit while draining pseudoconsole output.
+public function WaitExit(Pty: Session; TimeoutMs: int64): ExitOutput;
+requires TimeoutMs > 0;
+begin
+  const Chunk: Mem.Address := Mem.Allocate(cast 4096 as uint64);
+  if Chunk = Mem.NullAddress then
+    panic('Cannot allocate ConPTY read buffer');
+  end if;
+
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  var Bytes: array of uint8 := [];
+  var Remaining: int64 := TimeoutMs;
+  var Exited: boolean := false;
+  while Remaining > 0 do
+    const Count: int64 := Api.TryReadOutput(Pty.State, Chunk, cast 4096 as uint64);
+    if Count > 0 then
+      Bytes := Raw.AppendRaw(Bytes, Chunk, Count);
+    else
+      if Api.CheckExited(Pty.State) then
+        Exited := true;
+        break;
+      end if;
+
+      const Step: int64 := if Remaining > 15 then
+        15
+      else
+        Remaining
+      end if;
+      Api.Pause(cast Step as uint32);
+    end if;
+
+    Remaining := Raw.RemainingMilliseconds(Started, TimeoutMs);
+  end while;
+
+  if Exited then
+    for DrainStep: int64 := 1 to 10 do
+      const Count: int64 := Api.TryReadOutput(Pty.State, Chunk, cast 4096 as uint64);
+      if Count > 0 then
+        Bytes := Raw.AppendRaw(Bytes, Chunk, Count);
+      else
+        Api.Pause(cast 15 as uint32);
+      end if;
+    end for;
+  end if;
+
+  Mem.Free(Chunk);
+  const Code: int64 := if Exited then
+    cast Mem.LoadU64(Pty.State, cast 40 as uint64) as int64
+  else
+    -1
+  end if;
+  return ExitOutput(ExitCode := Code, Bytes := Bytes);
+end function;
+#endif
+
+end unit;
+

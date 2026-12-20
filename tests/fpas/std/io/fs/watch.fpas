@@ -1,0 +1,222 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/watch.md)
+
+program WatchTest;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Fs.Watch as Watch;
+uses Std.Process as Process;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+function HasChange(Changes: array of Watch.Change; Kind: Watch.ChangeKind; Path: string): boolean;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  for Event: Watch.Change in Changes do
+    if (Event.Kind = Kind) and (Paths.Normalize(Event.RelativePath, Style) = Path) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+procedure CheckSnapshot(Root: string);
+begin
+  discard Dir.Create(Root + '/nested').Unwrap();
+  var Tree: Watch.TreeState := Watch.Snapshot(Root, true, 10).Unwrap();
+  Check(
+    Watch.Snapshot(Root, true, 0) is Error(Fs.IoError.Limit),
+    'Bound the number of snapshot entries'
+  );
+  using const Wake: Native.WatchHandle := Watch.Open(Root).Unwrap();
+  const Old: string := Root + '/nested/new';
+  const Moved: string := Root + '/nested/moved';
+
+  discard File.CreateBytes(Old, [1]).Unwrap();
+  const Added: array of Watch.Change := Watch.WaitChanges(Wake, var Tree, 1000).Unwrap();
+  Check(
+    HasChange(Added, Watch.ChangeKind.Added, 'nested/new'),
+    'Find additions below the immediate directory'
+  );
+  discard File.AppendBytes(Old, [2]).Unwrap();
+  const Modified: array of Watch.Change := Watch.WaitChanges(Wake, var Tree, 1000).Unwrap();
+  Check(HasChange(Modified, Watch.ChangeKind.Modified, 'nested/new'), 'Report modified paths');
+  discard File.Move(Old, Moved).Unwrap();
+  const Renamed: array of Watch.Change := Watch.WaitChanges(Wake, var Tree, 1000).Unwrap();
+  Check(
+    HasChange(Renamed, Watch.ChangeKind.Removed, 'nested/new'),
+    'Report the old path after a rename'
+  );
+  Check(
+    HasChange(Renamed, Watch.ChangeKind.Added, 'nested/moved'),
+    'Report the new path after a rename'
+  );
+  Check(
+    Watch.WaitChanges(Wake, var Tree, 15).Unwrap().Length() = 0,
+    'An unchanged snapshot times out'
+  );
+end procedure;
+
+procedure CheckNativeEvents(Root: string);
+begin
+  discard Dir.CreateAll(Root + '/live/deep').Unwrap();
+  using const Events: Native.WatchHandle := Watch.OpenEvents(Root, true).Unwrap();
+  Check(Watch.NextEvents(Events, 0).Unwrap().Length() = 0, 'Poll an idle event watch');
+  const Name: string := Root + '/live/deep/transient';
+  discard File.WriteBytes(Name, [16]).Unwrap();
+  discard File.Delete(Name).Unwrap();
+  var Changes: array of Watch.Change := [];
+  for Attempt: int64 := 1 to 10 do
+    Changes := Changes + Watch.NextEvents(Events, 200).Unwrap();
+    if HasChange(Changes, Watch.ChangeKind.Added, 'live/deep/transient')
+      and HasChange(Changes, Watch.ChangeKind.Removed, 'live/deep/transient')
+    then
+      break;
+    end if;
+  end for;
+
+  Check(
+    HasChange(Changes, Watch.ChangeKind.Added, 'live/deep/transient'),
+    'Report a short-lived nested file addition'
+  );
+  Check(
+    HasChange(Changes, Watch.ChangeKind.Removed, 'live/deep/transient'),
+    'Report its removal in a distinct event'
+  );
+
+  const Before: string := Root + '/live/deep/before';
+  discard File.WriteBytes(Before, [17]).Unwrap();
+  discard File.Move(Before, Root + '/live/deep/after').Unwrap();
+  Changes := [];
+  for Attempt: int64 := 1 to 10 do
+    Changes := Changes + Watch.NextEvents(Events, 200).Unwrap();
+    if HasChange(Changes, Watch.ChangeKind.RenameFrom, 'live/deep/before')
+      and HasChange(Changes, Watch.ChangeKind.RenameTo, 'live/deep/after')
+    then
+      break;
+    end if;
+  end for;
+
+  Check(
+    HasChange(Changes, Watch.ChangeKind.RenameFrom, 'live/deep/before'),
+    'Report the rename source'
+  );
+  Check(
+    HasChange(Changes, Watch.ChangeKind.RenameTo, 'live/deep/after'),
+    'Report the rename destination'
+  );
+
+  if Process.Platform() = 'windows' then
+    const Prefix: string := Root + '/live/deep/overflow-test-with-a-long-filename-';
+    for Index: int64 := 1 to 256 do
+      const Path: string := Prefix + string.FromCodePoint(1024 + Index);
+      discard File.WriteBytes(Path, [18]).Unwrap();
+      discard File.Delete(Path).Unwrap();
+    end for;
+    var Overflow: boolean := false;
+    for Attempt: int64 := 1 to 10 do
+      if HasChange(Watch.NextEvents(Events, 200).Unwrap(), Watch.ChangeKind.Rescan, '.') then
+        Overflow := true;
+        break;
+      end if;
+    end for;
+
+    Check(Overflow, 'A full Windows event queue requests a rescan');
+    discard File.WriteBytes(Root + '/live/deep/recovered', [19]).Unwrap();
+    Changes := Watch.NextEvents(Events, 1000).Unwrap();
+    Check(
+      HasChange(Changes, Watch.ChangeKind.Added, 'live/deep/recovered'),
+      'The watch remains usable after overflow'
+    );
+  else
+    discard Dir.Create(Root + '/live/new-folder').Unwrap();
+    Changes := [];
+    for Attempt: int64 := 1 to 10 do
+      Changes := Changes + Watch.NextEvents(Events, 200).Unwrap();
+      if HasChange(Changes, Watch.ChangeKind.Rescan, '.') then
+        break;
+      end if;
+    end for;
+
+    Check(
+      HasChange(Changes, Watch.ChangeKind.Rescan, '.'),
+      'Directory topology requests a rescan when watches are rebuilt'
+    );
+    discard File.WriteBytes(Root + '/live/new-folder/new', [1]).Unwrap();
+    Changes := Watch.NextEvents(Events, 1000).Unwrap();
+    Check(
+      HasChange(Changes, Watch.ChangeKind.Added, 'live/new-folder/new'),
+      'Rebuild watches for newly added directories'
+    );
+  end if;
+end procedure;
+
+procedure CheckWideTree(Root: string);
+begin
+  const Base: string := Root + '/wide';
+  discard Dir.Create(Base).Unwrap();
+  for Index: int64 := 1 to 24 do
+    discard Dir.Create(Base + '/' + string.FromCodePoint(64 + Index)).Unwrap();
+  end for;
+
+  using const Events: Native.WatchHandle := Watch.OpenEvents(Base, true).Unwrap();
+  const Targets: array of string := ['A/new', 'L/new', 'X/new'];
+  for Path: string in Targets do
+    discard File.WriteBytes(Base + '/' + Path, [1]).Unwrap();
+  end for;
+
+  var Changes: array of Watch.Change := [];
+  for Attempt: int64 := 1 to 10 do
+    Changes := Changes + Watch.NextEvents(Events, 200).Unwrap();
+    if HasChange(Changes, Watch.ChangeKind.Added, Targets[0])
+      and HasChange(Changes, Watch.ChangeKind.Added, Targets[1])
+      and HasChange(Changes, Watch.ChangeKind.Added, Targets[2])
+    then
+      return;
+    end if;
+  end for;
+
+  panic('Report relative paths across a wide directory watch');
+end procedure;
+
+begin
+  using const Scratch: Native.Temporary := Temp.CreateDirectory('.', 'watch-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  const Item: string := Root + '/new.txt';
+
+  Check(Watch.Open(Item) is Error(Fs.IoError.NotFound), 'A missing directory cannot be watched');
+  begin
+    using const Changes: Native.WatchHandle := Watch.Open(Root).Unwrap();
+    Check(not Watch.Wait(Changes, 0).Unwrap(), 'An idle watch returns false when polled');
+    Check(not Watch.Wait(Changes, 15).Unwrap(), 'A timed wait on an idle watch returns false');
+    discard File.CreateBytes(Item, [1, 2, 3]).Unwrap();
+    Check(
+      Watch.Wait(Changes, 3000).Unwrap(),
+      'A creation invalidates the directory view after a timeout'
+    );
+    Check(Watch.Open(Item) is Error(Fs.IoError.WrongType), 'A regular file is not a directory');
+  end;
+
+  using const Deletions: Native.WatchHandle := Watch.Open(Root).Unwrap();
+  discard File.Delete(Item).Unwrap();
+  Check(Watch.Wait(Deletions, 3000).Unwrap(), 'Deletion invalidates the directory view');
+
+  CheckSnapshot(Root);
+  CheckNativeEvents(Root);
+  CheckWideTree(Root);
+  using const Idle: Native.WatchHandle := Watch.Open(Root).Unwrap();
+  Check(not Watch.Wait(Idle, 0).Unwrap(), 'Scope exit can close an armed idle watch');
+end;
+
+end program;
+

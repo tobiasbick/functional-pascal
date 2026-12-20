@@ -1,0 +1,108 @@
+// [Documentation](../../../docs/text-and-display.md)
+
+unit Pages.Typography.View;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Typography.State as Local;
+uses Shared.Catalog as Catalog;
+uses Shared.Landscape as Landscape;
+uses Shared.Sections as G;
+
+type Node = Gui.View of Nav.Accent;
+
+function Row(Gap: float32; Items: array of Node): Node;
+begin
+  return Node.Container(
+    L.BoxOptions(Flow := L.Flow.Row, Gap := Gap, Align := L.Alignment.Center), Items
+  );
+end function;
+
+function Preset(Content: string; Appearance: Nav.TextAppearance): Node;
+begin
+  return Node.StyledText(Content, Nav.TextStyle(Appearance := Appearance));
+end function;
+
+function Reactions(): Node;
+  function Emoji(Glyph: string): Node;
+  begin
+    return Node.StyledText(
+      Glyph,
+      Nav.TextStyle(Appearance := Nav.TextAppearance.Emoji, Points := 22.0)
+    );
+  end function;
+
+  function Count(Value: string): Node;
+  begin
+    return Node.StyledText(Value, Nav.TextStyle(Points := 13.0));
+  end function;
+
+begin
+  return Row(6.0, [Emoji('🎉'), Count('3'), Emoji('👀'), Count('5'), Emoji('🚀'), Count('2')]);
+end function;
+
+function Swatches(Selected: Nav.Accent): Node;
+begin
+  var Items: array of Node := [];
+  for Index: int64 := 0 to Catalog.Accents.Length() - 1 do
+    const Accent: Nav.Accent := Catalog.Accents[Index];
+    const Id: string := 'display-swatch-' + Format.Int64(Index, Format.Radix.Decimal);
+    Items := Items + [Node.AccentSwatch(Id, Accent, Selected = Accent, Accent)];
+  end for;
+
+  return Node.Container(
+    L.BoxOptions(
+      Width := L.Extent.Fixed(200.0),
+      Flow := L.Flow.Row,
+      Justify := L.Justification.Between
+    ),
+    Items
+  );
+end function;
+
+// Show text and media samples. Mark Model.Swatch and send the clicked swatch back to the page.
+public function Sections(Model: Local.Model): array of Node;
+requires true;
+ensures true;
+begin
+  const Caption: Nav.TextStyle := Nav.TextStyle(
+    Points := 12.0, Color := L.Color.Theme(L.ColorRole.TextSecondary)
+  );
+  return [
+    G.Section('Text and inline code', ''),
+    Node.Heading('Components for FPas', 1),
+    Node.StyledText('Components are functions.', Nav.TextStyle()),
+    Preset('Label', Nav.TextAppearance.Label),
+    Preset('Secondary text', Nav.TextAppearance.Secondary),
+    Preset('Muted text', Nav.TextAppearance.Muted),
+    Row(
+      8.0,
+      [
+        Node.StyledText('Run the gallery with', Nav.TextStyle()),
+        Preset('fpas run', Nav.TextAppearance.Code)
+      ]
+    ),
+    G.Section('Icon, emoji and keycap', ''),
+    Row(
+      10.0,
+      [Node.Icon(Icons.FileText, 18.0, L.Color.Default), Node.StyledText('File text', Caption)]
+    ),
+    Reactions(),
+    Preset('Ctrl Shift P', Nav.TextAppearance.Keycap),
+    G.Section('Image', ''),
+    Node.Image(
+      'picture', Landscape.Picture,
+      X.Picture(Width := L.Extent.Fixed(234.0), Height := L.Extent.Fixed(150.0), Radius := 10.0)
+    ),
+    G.Section('Interactive canvas', ''),
+    Swatches(Model.Swatch)
+  ];
+end function;
+
+end unit;
+

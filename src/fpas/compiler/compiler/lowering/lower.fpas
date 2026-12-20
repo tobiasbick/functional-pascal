@@ -1,0 +1,171 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Lower;
+
+uses Compiler.Image.Assembler as Bc;
+uses Compiler.Image.DebugBindings as Debug;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Archive as Archive;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Declarations as Declarations;
+uses Compiler.Lowering.Declarations.Foreign as Ffi;
+uses Compiler.Lowering.Declarations.Routines as Routines;
+uses Compiler.Lowering.Declarations.Units as SourceUnits;
+uses Compiler.Lowering.Expressions as Expr;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Callbacks as CCallbacks;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Reflection.Annotations as Annotations;
+uses Compiler.Lowering.Reflection.Emit as Reflection;
+uses Compiler.Lowering.Specializations as Specs;
+uses Compiler.Lowering.Statements as Stmt;
+uses Compiler.Lowering.Statements.Loops as Loops;
+uses Compiler.Lowering.Statements.ParallelBlocks as Par;
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure ResetCompiler();
+begin
+  Bc.Reset();
+  Annotations.Reset();
+  Reflection.Reset();
+  UnitSymbols.Reset();
+  TypeSymbols.Reset();
+  Generics.Reset();
+  RoutineSymbols.Reset();
+  Sym.Reset();
+  Context.Reset();
+  Val.Reset();
+  Loops.Reset();
+  Ffi.Reset();
+  CCallbacks.Reset();
+  Expr.ClosureCompiler := Routines.CompileClosureExpression;
+  Stmt.ParallelCompiler := Par.CompileBlock;
+  Sym.DeferredBinding := Par.ResolveBinding;
+  Specs.CompileRecord := Declarations.RecordDeclaration;
+  Specs.CompileRoutine := Routines.CompileSpecializedRoutine;
+  Specs.Reset();
+  Origin.Use(Directives.Document(Path := '', Text := [], Tokens := []));
+end procedure;
+
+procedure FinishEmission();
+begin
+  Inputs.OnActivity('phase.started', 'Finish', '', 0, 0);
+  Specs.CompileAll();
+  Reflection.Finish();
+  Context.Reset();
+end procedure;
+
+procedure BeginProgram(var Target: Driver.CheckedTarget);
+begin
+  var World: Model.WorkspaceSemantics := Driver.CheckedTarget.Take(var Target);
+  ResetCompiler();
+  UnitSymbols.UseRootProject(World.Units[0].Project);
+  Context.Take(var World);
+end procedure;
+
+function LowerProgramEntry(): int64;
+begin
+  Bc.Prelude();
+  SourceUnits.Emit();
+
+  const MainSource: Model.UnitSemantics := Context.Workspace().Units[0];
+  Context.UseUnit(MainSource.UnitId);
+  Origin.Use(MainSource.Source.Document);
+  SourceUnits.BindUses(Context.Workspace(), MainSource);
+  Inputs.OnActivity('phase.started', 'Lower', MainSource.Source.Document.Path, 0, 0);
+  Declarations.CompileDeclarations(MainSource);
+
+  // The main block becomes the last function, which is the entry.
+  if MainSource.Source.ProgramBody < 0 then
+    Origin.FailAt(MainSource.Source.Heading.Past, 'Expected begin');
+  end if;
+  const Tree: Syntax.Pool := MainSource.Source.Tree;
+  const Block: Nodes.Node := Syntax.Read(Tree, MainSource.Source.ProgramBody);
+  Val.ResetFrameState();
+  ImageRoutines.CurrentResult := ImageWire.VoidType;
+  Stmt.Contents(Tree, Block);
+
+  discard ImageRoutines.Emit(ImageWire.OpReturnVoid, 0, 0, 0, 0);
+  const Signature: int64 := ImageTypes.SignatureType(ImageWire.VoidType, []);
+  const Entry: int64 := ImageRoutines.ReserveFunction();
+  ImageRoutines.FinishFunctionAt(Entry, ImageRoutines.MainName, Signature, 0);
+  FinishEmission();
+  return Entry;
+end function;
+
+// Consume checked Target directly into an in-memory typed SSA program.
+// StandardRoot identifies SDK paths, Owner selects the build identity, and DebugInfo enables
+// named debug slots and hooks.
+public function Program(
+  var Target: Driver.CheckedTarget;
+  StandardRoot: string;
+  Owner: string;
+  DebugInfo: boolean
+): SsaProgram.Module;
+requires Owner <> '';
+ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
+begin
+  Debug.Enabled := DebugInfo;
+  BeginProgram(var Target);
+  const Entry: int64 := LowerProgramEntry();
+  const OwnerId: array of uint8 := Identity.PathId(Owner);
+  const Built: SsaProgram.Module := Bc.NativeProgram(Entry, StandardRoot, OwnerId, true);
+  ResetCompiler();
+  Debug.Enabled := false;
+  return Built;
+end function;
+
+// Consume checked Target directly into an in-memory typed SSA test suite.
+// StandardRoot identifies SDK paths and Owner is the root project manifest path.
+// DebugInfo retains named slots and debugger hooks.
+public function TestSuite(
+  var Target: Driver.CheckedTarget;
+  StandardRoot: string;
+  Owner: string;
+  DebugInfo: boolean
+): SsaProgram.Module;
+requires Owner <> '';
+ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
+begin
+  var World: Model.WorkspaceSemantics := Driver.CheckedTarget.Take(var Target);
+  Debug.Enabled := DebugInfo;
+  ResetCompiler();
+  UnitSymbols.UseRootProject(Owner);
+  Context.Take(var World);
+  Bc.Prelude();
+  SourceUnits.Emit();
+  const Entry: int64 := case Sym.SymbolAt('Std.Test.Run') of
+    when Sym.Symbol.Routine(const Slot: int64): Slot;
+    when Sym.Symbol.Hidden, Sym.Symbol.Binding(_, _, _, _), Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _): -1;
+  end case;
+  if (Entry < 0) or (Archive.FunctionSignature(Entry) <> ImageTypes.SignatureType(
+    ImageWire.VoidType, []
+  ))
+  then
+    Origin.Fail('Missing checked test runner entry');
+  end if;
+
+  FinishEmission();
+  const OwnerId: array of uint8 := Identity.PathId(Owner);
+  const Built: SsaProgram.Module := Bc.NativeProgram(Entry, StandardRoot, OwnerId, true);
+  ResetCompiler();
+  Debug.Enabled := false;
+  return Built;
+end function;
+
+end unit;
+

@@ -1,0 +1,334 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-numerics.md#c-value-conversion)
+
+unit Native.Runtime.Foreign;
+
+uses Native.Runtime.Abi.Raw as Raw;
+uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Native.Runtime.Foreign.Text as ForeignText;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Tasks.Threads.Platform as ThreadPlatform;
+uses Native.Runtime.Text as RawText;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function fpn_foreign_enter(): uint64;
+begin
+  const Worker: Mem.Address := Threads.Current();
+  const State: Mem.Address := ExecutionState.State();
+  const Calls: uint64 := Mem.LoadU64(State, Layout.TaskStateForeignDepth);
+  Mem.StoreU64(State, Layout.TaskStateForeignDepth, Calls + cast 1 as uint64);
+  if Worker = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+
+  Profile.SuspendThread(ExecutionState.Monitor(), ExecutionState.Current());
+  const Depth: uint64 := Threads.Suspend(Worker);
+  Threads.Leave(Worker);
+  return Depth;
+end function;
+
+@Rt.Routine
+procedure fpn_foreign_leave(Depth: uint64);
+begin
+  const Worker: Mem.Address := Threads.Current();
+  if Worker <> Mem.NullAddress then
+    Threads.Enter(Worker);
+    Threads.Restore(Worker, Depth);
+    Profile.ResumeThread(ExecutionState.Monitor(), ExecutionState.Current());
+  end if;
+  const State: Mem.Address := ExecutionState.State();
+  const Calls: uint64 := Mem.LoadU64(State, Layout.TaskStateForeignDepth);
+  Mem.StoreU64(State, Layout.TaskStateForeignDepth, Calls - cast 1 as uint64);
+end procedure;
+
+@Rt.Routine
+procedure fpn_c_callback_enter();
+begin
+  const Worker: Mem.Address := Threads.Current();
+  const State: Mem.Address := ExecutionState.State();
+  if ((Worker = Mem.NullAddress) and (Mem.LoadU64(
+    State,
+    Layout.TaskStateThread
+  ) <> ThreadPlatform.Identity()))
+    or (Mem.LoadU64(State, Layout.TaskStateForeignDepth) = cast 0 as uint64)
+  then
+    Raw.Fatal(
+      Messages.CallbackThread()
+    );
+    return;
+  end if;
+
+  if Worker <> Mem.NullAddress then
+    Threads.Enter(Worker);
+    Profile.ResumeThread(ExecutionState.Monitor(), ExecutionState.Current());
+  end if;
+  const Depth: uint64 := Mem.LoadU64(State, Layout.TaskStateCallbackDepth);
+  Mem.StoreU64(State, Layout.TaskStateCallbackDepth, Depth + cast 1 as uint64);
+end procedure;
+
+@Rt.Routine
+procedure fpn_c_callback_leave();
+begin
+  const State: Mem.Address := ExecutionState.State();
+  const Depth: uint64 := Mem.LoadU64(State, Layout.TaskStateCallbackDepth);
+  Mem.StoreU64(State, Layout.TaskStateCallbackDepth, Depth - cast 1 as uint64);
+  const Worker: Mem.Address := Threads.Current();
+  if Worker <> Mem.NullAddress then
+    Profile.SuspendThread(ExecutionState.Monitor(), ExecutionState.Current());
+    Threads.Leave(Worker);
+  end if;
+end procedure;
+
+@Rt.Routine
+function IsFinite(FloatType: uint64; Bits: uint64): boolean;
+begin
+  if FloatType = Layout.TypeFloat32 then
+    const Exponent: uint64 := cast 2139095040 as uint64;
+    return (Bits <= cast 4294967295 as uint64) and ((Bits and Exponent) <> Exponent);
+  end if;
+
+  if FloatType = Layout.TypeFloat64 then
+    const Exponent: uint64 := cast 9218868437227405312 as uint64;
+    return (Bits and Exponent) <> Exponent;
+  end if;
+
+  return false;
+end function;
+
+@Rt.Entry('foreign_float')
+@Rt.Routine
+function FloatResult(Format: uint64; Bits: uint64): uint64;
+begin
+  if not IsFinite(Format, Bits) then
+    Objects.Fail(cast 47 as uint64);
+  end if;
+
+  return Bits;
+end function;
+
+@Rt.Entry('cstr')
+@Rt.Routine
+function StringArgument(Value: uint64): uint64;
+begin
+  const Text: Mem.Address := Objects.Get(ExecutionState.Heap(), Value);
+  if Objects.Kind(Text) <> Layout.KindString then
+    Objects.Fail(cast 45 as uint64);
+  end if;
+  const Bytes: uint64 := Mem.AddressBits(Text) + Layout.ObjectFields;
+  if Mem.LoadU8(Text, Layout.ObjectNativeCode) = cast 0 as uint8 then
+    const Length: uint64 := Mem.LoadU64(Text, Layout.ObjectLength);
+    if RawText.HasNul(Mem.AddressFromBits(Bytes), Length) then
+      Objects.Fail(cast 45 as uint64);
+    end if;
+
+    if Threads.Current() = Mem.NullAddress then
+      Mem.StoreU8(Text, Layout.ObjectNativeCode, cast 1 as uint8);
+    end if;
+  end if;
+
+  return Bytes;
+end function;
+
+@Rt.Entry('c_float_argument')
+@Rt.Routine
+function FloatArgument(Value: uint64): uint64;
+begin
+  return Value and cast 4294967295 as uint64;
+end function;
+
+@Rt.Entry('c_pointer_argument')
+@Rt.Routine
+function PointerArgument(Value: uint64): uint64;
+begin
+  const Cell: Mem.Address := Objects.Get(ExecutionState.Heap(), Value);
+  const Shape: uint64 := Mem.LoadU64(Cell, Layout.ObjectKind);
+  if Shape = Layout.KindVariant then
+    return cast 0 as uint64;
+  end if;
+
+  if Shape <> (Layout.KindVariant or (cast 1 as uint64 shl cast 32 as uint64)) then
+    Objects.Fail(cast 11 as uint64);
+  end if;
+
+  return Mem.LoadU64(Cell, Layout.ObjectFields);
+end function;
+
+@Rt.Entry('c_pointer_result')
+@Rt.Routine
+function PointerResult(Value: uint64; Optional: boolean): uint64;
+begin
+  if not Optional then
+    if Value = cast 0 as uint64 then
+      Objects.Fail(cast 46 as uint64);
+    end if;
+
+    return Value;
+  end if;
+
+  if Value = cast 0 as uint64 then
+    return Mem.Service(cast 26 as uint64, cast 0 as uint64, cast 0 as uint64, cast 0 as uint64);
+  end if;
+  const Cell: Mem.Address := Mem.AddressFromBits(
+    Mem.Service(cast 1 as uint64, Layout.KindVariant, cast 1 as uint64, cast 8 as uint64)
+  );
+  Mem.StoreU64(
+    Cell,
+    Layout.ObjectKind,
+    Layout.KindVariant or (cast 1 as uint64 shl cast 32 as uint64)
+  );
+  Mem.StoreU64(Cell, Layout.ObjectFields, Value);
+  return Mem.AddressBits(Cell);
+end function;
+
+@Rt.Routine
+function fpn_c_option_cstr(Value: uint64): uint64;
+begin
+  const Cell: Mem.Address := Objects.Get(ExecutionState.Heap(), Value);
+  const Shape: uint64 := Mem.LoadU64(Cell, Layout.ObjectKind);
+  if Shape = Layout.KindVariant then
+    return cast 0 as uint64;
+  end if;
+
+  if Shape <> (Layout.KindVariant or (cast 1 as uint64 shl cast 32 as uint64)) then
+    Objects.Fail(cast 11 as uint64);
+  end if;
+
+  return StringArgument(Mem.LoadU64(Cell, Layout.ObjectFields));
+end function;
+
+@Rt.Routine
+function fpn_c_wstring_argument(Value: uint64): Mem.Address;
+begin
+  const Text: Mem.Address := Objects.Get(ExecutionState.Heap(), Value);
+  if Objects.Kind(Text) <> Layout.KindString then
+    Objects.Fail(cast 45 as uint64);
+  end if;
+
+  const Bytes: Mem.Address := Objects.Fields(Text);
+  const Length: uint64 := Mem.LoadU64(Text, Layout.ObjectLength);
+  if RawText.HasNul(Bytes, Length) then
+    Objects.Fail(cast 45 as uint64);
+  end if;
+
+  return ForeignText.EncodeUtf16(Bytes, Length);
+end function;
+
+@Rt.Routine
+function fpn_c_option_wstring_argument(Value: uint64): Mem.Address;
+begin
+  const Cell: Mem.Address := Objects.Get(ExecutionState.Heap(), Value);
+  const Shape: uint64 := Mem.LoadU64(Cell, Layout.ObjectKind);
+  if Shape = Layout.KindVariant then
+    return Mem.NullAddress;
+  end if;
+
+  if Shape <> (Layout.KindVariant or (cast 1 as uint64 shl cast 32 as uint64)) then
+    Objects.Fail(cast 11 as uint64);
+  end if;
+
+  return fpn_c_wstring_argument(Mem.LoadU64(Cell, Layout.ObjectFields));
+end function;
+
+@Rt.Routine
+function fpn_c_copy_text(Source: Mem.Address): uint64;
+begin
+  if Source = Mem.NullAddress then
+    Objects.Fail(cast 50 as uint64);
+  end if;
+
+  const Count: uint64 := RawText.TextLength(Source);
+  if not Utf8.Valid(Source, Count) then
+    Objects.Fail(cast 48 as uint64);
+  end if;
+
+  return Mem.Service(cast 4 as uint64, Mem.AddressBits(Source), Count, cast 0 as uint64);
+end function;
+
+@Rt.Routine
+function fpn_c_copy_text_bytes(Source: Mem.Address; Count: uint64): uint64;
+begin
+  if Source = Mem.NullAddress then
+    Objects.Fail(cast 50 as uint64);
+  end if;
+
+  if not Utf8.Valid(Source, Count) then
+    Objects.Fail(cast 48 as uint64);
+  end if;
+
+  return Mem.Service(cast 4 as uint64, Mem.AddressBits(Source), Count, cast 0 as uint64);
+end function;
+
+@Rt.Routine
+function fpn_c_block_text(Source: Mem.Address; Capacity: uint64): uint64;
+begin
+  var Count: uint64 := cast 0 as uint64;
+  while (Count < Capacity) and (Mem.LoadU8(Source, Count) <> cast 0 as uint8) do
+    Count := Count + cast 1 as uint64;
+  end while;
+
+  if Count = Capacity then
+    Objects.Fail(cast 49 as uint64);
+  end if;
+
+  if not Utf8.Valid(Source, Count) then
+    Objects.Fail(cast 48 as uint64);
+  end if;
+
+  return Mem.Service(cast 4 as uint64, Mem.AddressBits(Source), Count, cast 0 as uint64);
+end function;
+
+@Rt.Routine
+function fpn_c_copy_wide_text(Source: Mem.Address): uint64;
+begin
+  return ForeignText.DecodeWide(Source);
+end function;
+
+@Rt.Routine
+function fpn_c_string_length(Value: uint64): uint64;
+begin
+  const Text: Mem.Address := Objects.Get(ExecutionState.Heap(), Value);
+  if Objects.Kind(Text) <> Layout.KindString then
+    Objects.Fail(cast 14 as uint64);
+  end if;
+
+  return Mem.LoadU64(Text, Layout.ObjectLength);
+end function;
+
+@Rt.Routine
+procedure fpn_c_write_text(Target: Mem.Address; Value: uint64);
+begin
+  const Text: Mem.Address := Objects.Get(ExecutionState.Heap(), Value);
+  if Objects.Kind(Text) <> Layout.KindString then
+    Objects.Fail(cast 14 as uint64);
+  end if;
+
+  const Length: uint64 := Mem.LoadU64(Text, Layout.ObjectLength);
+  if Length > cast 0 as uint64 then
+    Mem.Copy(Target, Objects.Fields(Text), Length);
+  end if;
+
+  Mem.StoreU8(Target, Length, cast 0 as uint8);
+end procedure;
+
+@Rt.Routine
+procedure fpn_c_save_error();
+begin
+  const Code: uint64 := Faults.Last();
+  Mem.StoreU64(ExecutionState.State(), Layout.TaskStateLastError, Code);
+end procedure;
+
+@Rt.Routine
+function fpn_c_last_error(): uint64;
+begin
+  return Mem.LoadU64(ExecutionState.State(), Layout.TaskStateLastError);
+end function;
+
+end unit;
+

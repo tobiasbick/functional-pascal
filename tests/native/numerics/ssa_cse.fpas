@@ -1,0 +1,79 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program ScalarCse;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+function RepeatSum(A: int64; B: int64; Again: boolean): int64;
+begin
+  const First: int64 := A + B;
+  if Again then
+    const Second: int64 := B + A;
+    return First + Second;
+  end if;
+
+  return First;
+end function;
+
+function Guarded(A: int64; B: int64; Enabled: boolean; Left: boolean): int64;
+begin
+  if Enabled then
+    if Left then
+      return A + B;
+    else
+      return B + A;
+    end if;
+  end if;
+
+  return 0;
+end function;
+
+function Unused(A: int64; B: int64): int64;
+begin
+  discard A + B;
+  return B + A;
+end function;
+
+function LoopSum(Count: int64; Seed: int64): int64;
+begin
+  var Index: int64 := 0;
+  var Total: int64 := 0;
+  while Index + Seed < Count do
+    const Current: int64 := Seed + Index;
+    Total := Total + Current;
+    Index := Index + 1;
+  end while;
+
+  return Total;
+end function;
+
+begin
+  const Max: int64 := 9223372036854775807;
+  const Args: array of string := Process.Arguments();
+  if 'first-plain' in Args then
+    discard RepeatSum(Max, 1, false);
+  elsif 'first-again' in Args then
+    discard RepeatSum(Max, 1, true);
+  elsif 'double' in Args then
+    discard RepeatSum(Max, 0, true);
+  elsif 'left' in Args then
+    discard Guarded(Max, 1, true, true);
+  elsif 'right' in Args then
+    discard Guarded(Max, 1, true, false);
+  elsif 'unused' in Args then
+    discard Unused(Max, 1);
+  end if;
+
+  if (RepeatSum(4, 5, false) <> 9) or (RepeatSum(4, 5, true) <> 18)
+    or (RepeatSum(Max, 0, false) <> Max) or (Guarded(Max, 1, false, false) <> 0)
+    or (LoopSum(0, 1) <> 0) or (LoopSum(4, 1) <> 6)
+  then
+    panic('Incorrect scalar result');
+  end if;
+
+  Console.WriteLn('9 18 9223372036854775807 0 0 6');
+end;
+
+end program;
+

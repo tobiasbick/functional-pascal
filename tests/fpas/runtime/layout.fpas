@@ -1,0 +1,138 @@
+// [Documentation](../../../docs/pascal/program-structure/native-layout.md)
+
+program LayoutConstants;
+
+uses Std.Console as Console;
+
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+
+@Rt.Routine
+function Header(): uint64;
+begin
+  return Layout.ObjectHeader;
+end function;
+
+procedure Require(Name: string; Actual: uint64; Expected: uint64);
+begin
+  if Actual <> Expected then
+    panic(Name);
+  end if;
+end procedure;
+
+begin
+  Require('WordSize', Layout.WordSize, cast 8 as uint64);
+  Require('FrameSize', Layout.FrameSize, cast 104 as uint64);
+  Require('FramePrevious', Layout.FramePrevious, cast 0 as uint64);
+  Require('FrameSlots', Layout.FrameSlots, cast 8 as uint64);
+  Require('FrameReferences', Layout.FrameReferences, cast 16 as uint64);
+  Require('FrameCount', Layout.FrameCount, cast 24 as uint64);
+  Require('FrameSafepoint', Layout.FrameSafepoint, cast 28 as uint64);
+  Require('FrameOwners', Layout.FrameOwners, cast 32 as uint64);
+  Require('FrameScoped', Layout.FrameScoped, cast 40 as uint64);
+  Require('FrameDiscarded', Layout.FrameDiscarded, cast 48 as uint64);
+  Require('FrameReleasing', Layout.FrameReleasing, cast 56 as uint64);
+  Require('FrameReturning', Layout.FrameReturning, cast 64 as uint64);
+  Require('FrameLayout', Layout.FrameLayout, cast 72 as uint64);
+  Require('FrameInstruction', Layout.FrameInstruction, cast 80 as uint64);
+  Require('FrameDebugLine', Layout.FrameDebugLine, cast 84 as uint64);
+  Require('FrameDebugId', Layout.FrameDebugId, cast 88 as uint64);
+  Require('FrameDebugFile', Layout.FrameDebugFile, cast 96 as uint64);
+  Require('FrameLayoutSize', Layout.FrameLayoutSize, cast 40 as uint64);
+  Require('FrameLayoutCount', Layout.FrameLayoutCount, cast 0 as uint64);
+  Require('FrameLayoutCaptures', Layout.FrameLayoutCaptures, cast 4 as uint64);
+  Require('FrameLayoutParameters', Layout.FrameLayoutParameters, cast 8 as uint64);
+  Require('FrameLayoutTraceCount', Layout.FrameLayoutTraceCount, cast 12 as uint64);
+  Require('FrameLayoutName', Layout.FrameLayoutName, cast 16 as uint64);
+  Require('FrameLayoutDebugCount', Layout.FrameLayoutDebugCount, cast 20 as uint64);
+  Require('FrameLayoutSafepoints', Layout.FrameLayoutSafepoints, cast 24 as uint64);
+  Require('FrameLayoutMaps', Layout.FrameLayoutMaps, cast 28 as uint64);
+  Require('FrameLayoutCode', Layout.FrameLayoutCode, cast 32 as uint64);
+  Require('FrameLayoutPcTable', Layout.FrameLayoutPcTable, cast 36 as uint64);
+  Require('ObjectHeader', Layout.ObjectHeader, cast 80 as uint64);
+  Require('ObjectAux', Layout.ObjectAux, cast 0 as uint64);
+  Require('ObjectBytes', Layout.ObjectBytes, cast 8 as uint64);
+  Require('ObjectLength', Layout.ObjectLength, cast 16 as uint64);
+  Require('ObjectReferences', Layout.ObjectReferences, cast 24 as uint64);
+  Require('ObjectRoutine', Layout.ObjectRoutine, cast 32 as uint64);
+  Require('ObjectKind', Layout.ObjectKind, cast 40 as uint64);
+  Require('ObjectTag', Layout.ObjectTag, cast 44 as uint64);
+  Require('ObjectNativeCode', Layout.ObjectNativeCode, cast 48 as uint64);
+  Require('ObjectState', Layout.ObjectState, cast 52 as uint64);
+  Require('ObjectOwned', Layout.ObjectOwned, cast 53 as uint64);
+  Require('ObjectWeak', Layout.ObjectWeak, cast 54 as uint64);
+  Require('ObjectExclusive', Layout.ObjectExclusive, cast 55 as uint64);
+  Require('ObjectStrong', Layout.ObjectStrong, cast 56 as uint64);
+  Require('ObjectPending', Layout.ObjectPending, cast 64 as uint64);
+  Require('ObjectDrops', Layout.ObjectDrops, cast 72 as uint64);
+  Require('ObjectFields', Layout.ObjectFields, cast 80 as uint64);
+  Require('OwnerSize', Layout.OwnerSize, cast 56 as uint64);
+  Require('OwnerFields', Layout.OwnerFields, cast 0 as uint64);
+  Require('OwnerOlder', Layout.OwnerOlder, cast 8 as uint64);
+  Require('OwnerLink', Layout.OwnerLink, cast 16 as uint64);
+  Require('OwnerScopePrevious', Layout.OwnerScopePrevious, cast 24 as uint64);
+  Require('OwnerReleaseParent', Layout.OwnerReleaseParent, cast 32 as uint64);
+  Require('OwnerScopeSlot', Layout.OwnerScopeSlot, cast 40 as uint64);
+  Require('OwnerReleaseFields', Layout.OwnerReleaseFields, cast 48 as uint64);
+  Require('KindString', Layout.KindString, cast 0 as uint64);
+  Require('KindArray', Layout.KindArray, cast 1 as uint64);
+  Require('KindRecord', Layout.KindRecord, cast 2 as uint64);
+  Require('KindClosure', Layout.KindClosure, cast 3 as uint64);
+  Require('KindVariant', Layout.KindVariant, cast 4 as uint64);
+  Require('KindReferenceArray', Layout.KindReferenceArray, cast 5 as uint64);
+  Require('KindFile', Layout.KindFile, cast 6 as uint64);
+  Require('KindDict', Layout.KindDict, cast 7 as uint64);
+  Require('KindPlace', Layout.KindPlace, cast 8 as uint64);
+  Require('KindBorrow', Layout.KindBorrow, cast 9 as uint64);
+  Require('KindNumber', Layout.KindNumber, cast 10 as uint64);
+  Require('BorrowPathRoot', Layout.BorrowPathRoot, cast 0 as uint64);
+  Require('BorrowPathSlots', Layout.BorrowPathSlots, cast 8 as uint64);
+  Require('BorrowPathCount', Layout.BorrowPathCount, cast 16 as uint64);
+  Require('BorrowPathAuthority', Layout.BorrowPathAuthority, cast 24 as uint64);
+  Require('BorrowRoot', Layout.BorrowRoot, cast 0 as uint64);
+  Require('BorrowAuthority', Layout.BorrowAuthority, cast 1 as uint64);
+  Require('BorrowPrevious', Layout.BorrowPrevious, cast 2 as uint64);
+  Require('BorrowOwnerFrame', Layout.BorrowOwnerFrame, cast 3 as uint64);
+  Require('BorrowSlots', Layout.BorrowSlots, cast 4 as uint64);
+  Require('BorrowActiveTag', Layout.BorrowActiveTag, cast 1 as uint64);
+  Require('BorrowReferences', Layout.BorrowReferences, cast 6 as uint64);
+  Require('HeapThreshold', Layout.HeapThreshold, cast 80 as uint64);
+  Require('HeapCommits', Layout.HeapCommits, cast 88 as uint64);
+  Require('HeapRootVisits', Layout.HeapRootVisits, cast 96 as uint64);
+  Require('HeapStress', Layout.HeapStress, cast 104 as uint64);
+  Require('HeapAudit', Layout.HeapAudit, cast 105 as uint64);
+  Require('HeapRootMode', Layout.HeapRootMode, cast 106 as uint64);
+  Require('FrameDirect', Layout.FrameDirect, cast 4 as uint64);
+  Require('HeapLookupCache', Layout.HeapLookupCache, cast 112 as uint64);
+  Require('HeapCacheSize', Layout.HeapCacheSize, cast 1024 as uint64);
+  Require('HeapCandidates', Layout.HeapCandidates, cast 8304 as uint64);
+  Require('HeapLimit', Layout.HeapLimit, cast 8312 as uint64);
+  Require('HeapWeak', Layout.HeapWeak, cast 8320 as uint64);
+  Require('HeapDead', Layout.HeapDead, cast 8328 as uint64);
+  Require('HeapRecovered', Layout.HeapRecovered, cast 8336 as uint64);
+  Require('HeapReused', Layout.HeapReused, cast 8344 as uint64);
+  Require('HeapSettles', Layout.HeapSettles, cast 8352 as uint64);
+  Require('HeapSettleNs', Layout.HeapSettleNs, cast 8360 as uint64);
+  Require('HeapStateSize', Layout.HeapStateSize, cast 8368 as uint64);
+  Require('ArcBatchBytes', Layout.ArcBatchBytes, cast 4194304 as uint64);
+  Require('ExecutionFrames', Layout.ExecutionFrames, cast 0 as uint64);
+  Require('ExecutionBorrows', Layout.ExecutionBorrows, cast 16 as uint64);
+  Require('ExecutionNext', Layout.ExecutionNext, cast 24 as uint64);
+  Require('ExecutionFailureValue', Layout.ExecutionFailureValue, cast 40 as uint64);
+  Require('TaskStateCurrent', Layout.TaskStateCurrent, cast 0 as uint64);
+  Require('TaskStateActive', Layout.TaskStateActive, cast 8 as uint64);
+  Require('TaskStateHooks', Layout.TaskStateHooks, cast 16 as uint64);
+  Require('TaskStateLastError', Layout.TaskStateLastError, cast 24 as uint64);
+  Require('TaskStateForeignDepth', Layout.TaskStateForeignDepth, cast 32 as uint64);
+  Require('TaskStateCallbackDepth', Layout.TaskStateCallbackDepth, cast 40 as uint64);
+  Require('TaskStateThread', Layout.TaskStateThread, cast 48 as uint64);
+  Require('TaskStateSize', Layout.TaskStateSize, cast 56 as uint64);
+  Require('RootSpanSize', Layout.RootSpanSize, cast 16 as uint64);
+  Require('RootSpanSlots', Layout.RootSpanSlots, cast 0 as uint64);
+  Require('RootSpanCount', Layout.RootSpanCount, cast 8 as uint64);
+  Require('Header', Header(), cast 80 as uint64);
+  Console.WriteLn('layout');
+end;
+
+end program;
+

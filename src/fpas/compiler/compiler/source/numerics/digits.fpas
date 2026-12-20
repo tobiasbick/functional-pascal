@@ -1,0 +1,68 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#numerics)
+
+unit Compiler.Source.Numerics.Digits;
+
+uses Std.Text.Strings as Strings;
+
+// Return the hexadecimal value of Ch. Callers validate the digit before decoding.
+public function DigitOf(Ch: char): int64;
+begin
+  const Code: int64 := cast Ch as int64;
+  if (Code >= 48) and (Code <= 57) then
+    return Code - 48;
+  elsif (Code >= 65) and (Code <= 70) then
+    return Code - 55;
+  elsif (Code >= 97) and (Code <= 102) then
+    return Code - 87;
+  end if;
+
+  return 0;
+end function;
+
+// Return two raised to the nonnegative exponent Shift. The result must fit in int64.
+public function Pow2(Shift: int64): int64;
+begin
+  var Value: int64 := 1;
+  for I: int64 := 1 to Shift do
+    Value := Value * 2;
+  end for;
+
+  return Value;
+end function;
+
+// Remove leading zeros from Text while retaining one digit when all digits are zero.
+public function StripLeadingZeros(Text: string): string;
+begin
+  const Length: int64 := Text.Length();
+  var Index: int64 := 0;
+  while (Index + 1 < Length) and (Text[Index] = '0') do
+    Index := Index + 1;
+  end while;
+
+  return Strings.Slice(Text, Index, Length - Index);
+end function;
+
+// Decode a decimal CPU percentage. Zero represents an invalid or absent value.
+public function CpuPercent(Word: string): int64;
+begin
+  var Value: int64 := 0;
+  for Digit: uint8 in Word.ToUtf8Bytes() do
+    if Digit = cast 95 as uint8 then
+      continue;
+    end if;
+
+    if (Digit < cast 48 as uint8) or (Digit > cast 57 as uint8) then
+      return 0;
+    end if;
+
+    Value := Value * 10 + cast Digit as int64 - 48;
+    if Value > 100 then
+      return 0;
+    end if;
+  end for;
+
+  return Value;
+end function;
+
+end unit;
+

@@ -1,0 +1,153 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#ir-verification)
+
+unit Compiler.Backend.Verify.Entries;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Runtime entry IDs of the raw allocator.
+const RawAllocate: uint64 := 1;
+const RawFree: uint64 := 2;
+// Bits that record a direct or indirect use of raw allocation and release.
+const UsesAllocate: uint8 := 1;
+const UsesFree: uint8 := 2;
+
+type Walk = record
+  public Queue: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  public Seen: dict of uint64 to boolean := [:];
+  public Access: uint8 := 0;
+end record;
+
+procedure Follow(State: Mem.Address; var Work: Walk; Target: uint64);
+begin
+  const Prog: Program.Module := Code.Program();
+  if (Target >= cast Prog.Routines.Length() as uint64) or not Routines.Runtime(Prog, Target) then
+    return;
+  end if;
+
+  const Callee: uint64 := Stubs.SelectedRoutine(State, Target);
+  case Routines.Entry(Prog, Callee) of
+    when RawAllocate:
+      Work.Access := Work.Access or UsesAllocate;
+    when RawFree:
+      Work.Access := Work.Access or UsesFree;
+    else
+      null;
+  end case;
+
+  if not (Callee in Work.Seen) then
+    Work.Seen[Callee] := true;
+    ArrayList.Append(var Work.Queue, Callee);
+  end if;
+end procedure;
+
+function Reach(State: Mem.Address; Root: uint64): uint8;
+begin
+  const Prog: Program.Module := Code.Program();
+  var Work: Walk := Walk();
+  Work.Seen[Root] := true;
+  ArrayList.Append(var Work.Queue, Root);
+  var Head: int64 := 0;
+  while Head < ArrayList.Length(Work.Queue) do
+    const Routine: uint64 := ArrayList.Get(Work.Queue, Head);
+    Head := Head + 1;
+    if Routine < cast Archive.Selected.Members.Length() as uint64 then
+      const Links: array of int64 := Archive.Selected.Members[cast Routine as int64].Links;
+      for Link: int64 := 0 to (Links.Length() div 4) - 1 do
+        const Kind: uint64 := cast Links[Link * 4 + 1] as uint64;
+        const Ref: uint64 := cast Links[Link * 4 + 2] as uint64;
+        if (Kind = Code.TargetFunction) or (Kind = Code.TargetCallback) then
+          Follow(State, var Work, Ref);
+        elsif (Kind = Code.TargetImport) and (Ref < Imports.Count) then
+          Follow(State, var Work, Code.Slot(State, Code.ImportRoutines, Ref));
+        end if;
+      end for;
+    else
+      for Body: Ssa.Block in Prog.Routines[cast Routine as int64].Graph.Blocks do
+        for Step: Ssa.Instruction in Body.Operations do
+          case Step.Kind of
+            when Op.Alloc:
+              Work.Access := Work.Access or UsesAllocate;
+            when Op.Free:
+              Work.Access := Work.Access or UsesFree;
+            when Op.Call, Op.RuntimeCallback:
+              Follow(State, var Work, Step.Aux0);
+            else
+              null;
+          end case;
+        end for;
+      end for;
+    end if;
+  end while;
+
+  return Work.Access;
+end function;
+
+// Check for recursion from application allocator overrides through calls and callbacks.
+public function CheckAllocators(State: Mem.Address): string;
+begin
+  const Prog: Program.Module := Code.Program();
+  var Access: array of uint8 := [0, 0];
+  for Id: int64 := 1 to 2 do
+    const Root: uint64 := Code.Slot(State, Code.EntryRoutines, cast Id as uint64);
+    if (Root <> Code.Missing) and not Routines.RuntimeDefault(Prog, Root) then
+      Access[Id - 1] := Reach(State, Root);
+    end if;
+  end for;
+
+  if ((Access[0] and UsesAllocate) <> 0) or ((Access[1] and UsesFree) <> 0) then
+    return 'A runtime entry cannot call itself';
+  end if;
+
+  if ((Access[0] and UsesFree) <> 0) and ((Access[1] and UsesAllocate) <> 0) then
+    return 'Runtime entries cannot call each other recursively';
+  end if;
+
+  return '';
+end function;
+
+// Check entry IDs and duplicate bindings.
+public function Check(Prog: Program.Module): string;
+begin
+  var Seen: uint64 := cast 0 as uint64;
+  var Defaults: uint64 := cast 0 as uint64;
+  for Index: int64 := 0 to Prog.Routines.Length() - 1 do
+    const Routine: Program.Routine := Prog.Routines[Index];
+    const Entry: uint64 := Routine.Entry;
+    if Entry <> cast 0 as uint64 then
+      if (Entry > Routines.EntryMax) or not Routine.Runtime then
+        return 'Invalid runtime entry';
+      end if;
+
+      const Flag: uint64 := cast 1 as uint64 shl Entry;
+      const Bound: uint64 := if Routine.RuntimeDefault then
+        Defaults
+      else
+        Seen
+      end if;
+      if (Bound and Flag) <> cast 0 as uint64 then
+        return 'A runtime entry is bound more than once';
+      end if;
+
+      if Routine.RuntimeDefault then
+        Defaults := Defaults or Flag;
+      else
+        Seen := Seen or Flag;
+      end if;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+end unit;
+

@@ -1,0 +1,64 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#executable-headers)
+
+unit Compiler.Backend.Formats.Elf.Headers;
+
+uses Compiler.Source.Wire as Wire;
+
+// Preferred address of the executable.
+public const ImageBase: int64 := $400000;
+// Alignment of loadable segments and offset of the entry point.
+public const PageSize: int64 := 4096;
+
+const HeaderSize: int64 := 64;
+const ProgramHeaderSize: int64 := 56;
+const ProgramHeaderCount: int64 := 6;
+
+function Segment(
+  Kind: int64;
+  Flags: int64;
+  Offset: int64;
+  Size: int64;
+  Alignment: int64
+): array of uint8;
+begin
+  const Address: int64 := ImageBase + Offset;
+  return Wire.Words([Kind, Flags]) + Wire.I64(Offset) + Wire.I64(Address) + Wire.I64(Address) +
+    Wire.I64(Size) + Wire.I64(Size) + Wire.I64(Alignment);
+end function;
+
+// Encode the ELF header, program headers, and interpreter path for the linked Layout.
+// Layout contains the executable end, writable offset, file length, and dynamic table offset and size.
+public function Header(
+  Layout: array of int64;
+  Interpreter: string;
+  OsAbi: uint8;
+  Machine: uint64
+): array of uint8;
+requires Layout.Length() = 5;
+begin
+  const Ident: array of uint8 := [127, 69, 76, 70, 2, 1, 1, OsAbi, 0, 0, 0, 0, 0, 0, 0, 0];
+  const InterpreterBytes: array of uint8 := (Interpreter + #0).ToUtf8Bytes();
+  const TableSize: int64 := ProgramHeaderCount * ProgramHeaderSize;
+  const Writable: int64 := Layout[1];
+
+  // ET_EXEC, machine ID, EV_CURRENT, and the program header table extent.
+  const FileHeader: array of uint8 := Ident + Wire.Words(
+    [(cast Machine as int64 shl 16) or 2, 1]
+  ) + Wire.I64(ImageBase + PageSize) +
+    Wire.I64(HeaderSize) + Wire.I64(0) + Wire.Words([0, $00380040, ProgramHeaderCount, 0]);
+  const ProgramHeaders: array of uint8 := Segment(6, 4, HeaderSize, TableSize, 8) +
+    Segment(3, 4, HeaderSize + TableSize, InterpreterBytes.Length(), 1) +
+    Segment(1, 5, 0, Layout[0], PageSize) + Segment(
+    1,
+    6,
+    Writable,
+    Layout[2] - Writable,
+    PageSize
+  ) +
+    Segment(2, 6, Layout[3], Layout[4], 8) + Wire.Words([$6474e551, 6]) + Wire.I64(0) +
+    Wire.I64(0) + Wire.I64(0) + Wire.I64(0) + Wire.I64(0) + Wire.I64(16);
+  return FileHeader + ProgramHeaders + InterpreterBytes;
+end function;
+
+end unit;
+

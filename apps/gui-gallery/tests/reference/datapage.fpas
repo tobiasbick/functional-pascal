@@ -1,0 +1,385 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.DataPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.Reference.Data.Native as Api;
+uses Tests.Reference.Feedback.Native as Feedback;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+@C.Layout
+type ItemOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Glyph field.
+  public Glyph: option of cpointer of C.Char := None;
+  // Native Subtitle field.
+  public Subtitle: option of cpointer of C.Char := None;
+  // Native Trailing field.
+  public Trailing: option of cpointer of C.Char := None;
+  // Native Selected field.
+  public Selected: boolean := false;
+  // Native Avatar field.
+  public Avatar: option of cpointer of C.Char := None;
+end record;
+
+procedure DrawIcon(
+  Ui: Raw.Context;
+  Glyph: cpointer of C.Char;
+  Points: float32;
+  Color: Raw.Color
+) external Cui name 'cui_icon';
+
+function ListRow(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  Options: cpointer of ItemOptions
+): boolean external Cui name 'cui_list_item_ex';
+
+const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+const Muted: Raw.Color := Raw.Color(Red := 7, Green := 197, Blue := 29);
+
+function Px(Value: float32): Raw.Extent;
+begin
+  return Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := Value);
+end function;
+
+procedure Label(Ui: Raw.Context; Caption: string; Style: Native.TextOptions);
+begin
+  using const Options: C.Block of Native.TextOptions := C.Allocate(1);
+  Options.Store(0, Style);
+  Native.Text(Ui, Text(Ui, Caption), Options.Address());
+end procedure;
+
+procedure Badge(Ui: Raw.Context; Caption: string; Tone: F.Tone; Dot: boolean);
+begin
+  using const Options: C.Block of Native.BadgeOptions := C.Allocate(1);
+  Options.Store(0, Native.BadgeOptions(Tone := Tone, Dot := Dot));
+  Native.Badge(Ui, Text(Ui, Caption), Options.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
+begin
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure People(Ui: Raw.Context);
+begin
+  Section(Ui, 'Table', 'Sortable columns, row selection and components in cells.');
+  using const Cols: C.Block of Api.Column := C.Allocate(5);
+  Cols.Store(0, Api.Column(Title := Text(Ui, 'Name'), Width := Fill, Sortable := true));
+  Cols.Store(
+    1,
+    Api.Column(
+      Title := Text(Ui, 'Email'),
+      Width := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.2)
+    )
+  );
+  Cols.Store(2, Api.Column(Title := Text(Ui, 'Role'), Width := Px(110.0), Sortable := true));
+  Cols.Store(3, Api.Column(Title := Text(Ui, 'Status'), Width := Px(120.0), Sortable := true));
+  Cols.Store(4, Api.Column(Title := Text(Ui, 'Revenue'), Width := Px(110.0), Align := 2));
+  using const Sort: C.Block of Api.Sort := C.Allocate(1);
+  Sort.Store(0, Api.Sort(Column := 0, Descending := false));
+  using const Options: C.Block of Api.Options := C.Allocate(1);
+  Options.Store(0, Api.Options(Sort := Sort.Address(), Selectable := true));
+  if Api.Table(Ui, Text(Ui, 'people'), Cols.Address(), 5, Options.Address()) then
+    const Names: array of string := [
+      'Aiko Tanaka',
+      'Jonas Berg',
+      'Lena Fischer',
+      'Priya Nair',
+      'Tomas Rivera'
+    ];
+    const Emails: array of string := [
+      'aiko@tanaka.design',
+      'jonas@northlight.io',
+      'lena@fischer.dev',
+      'priya@harbor.dev',
+      'tomas@kiln.app'
+    ];
+    const Roles: array of string := ['Editor', 'Owner', 'Viewer', 'Admin', 'Editor'];
+    const Statuses: array of string := ['Suspended', 'Active', 'Active', 'Active', 'Invited'];
+    const Colors: array of F.Tone := [
+      F.Tone.Danger,
+      F.Tone.Success,
+      F.Tone.Success,
+      F.Tone.Success,
+      F.Tone.Warning
+    ];
+    const Amounts: array of string := ['$1,962', '$12,384', '$3,127', '$9,846', '$7,215'];
+    using const Person: C.Block of Feedback.AvatarOptions := C.Allocate(1);
+    Person.Store(0, Feedback.AvatarOptions(Size := 26.0));
+    for I: int64 := 0 to 4 do
+      discard Api.Row(Ui, I = 3);
+      Api.Cell(Ui);
+      Feedback.Avatar(Ui, Text(Ui, Names[I]), Person.Address());
+      Label(Ui, Names[I], Native.TextOptions(Typeface := Nav.Font.Medium, NoWrap := true));
+      Api.Cell(Ui);
+      Label(
+        Ui,
+        Emails[I],
+        Native.TextOptions(Color := Raw.Color(Red := 6, Green := 197, Blue := 29), NoWrap := true)
+      );
+      Api.CellText(Ui, Text(Ui, Roles[I]));
+      Api.Cell(Ui);
+      Badge(Ui, Statuses[I], Colors[I], true);
+      Api.CellText(Ui, Text(Ui, Amounts[I]));
+    end for;
+
+    Api.EndTable(Ui);
+  end if;
+end procedure;
+
+procedure Lists(Ui: Raw.Context);
+begin
+  Box(
+    Ui,
+    Raw.BoxOptions(Flow := Layout.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0)
+  );
+  Box(Ui, Raw.BoxOptions(Gap := 12.0));
+  Section(Ui, 'Tree view', '');
+  Card(Ui, Raw.CardOptions(Padding := 10.0, Gap := 1.0));
+  using const Expanded: C.Block of boolean := C.Allocate(1);
+  Expanded.Store(0, true);
+  using const Branch: C.Block of Api.TreeOptions := C.Allocate(1);
+  Branch.Store(0, Api.TreeOptions());
+  using const Leaf: C.Block of Api.TreeOptions := C.Allocate(1);
+  if Api.Tree(Ui, Text(Ui, 'src'), Some(Expanded.Address()), Branch.Address()) then
+    if Api.Tree(Ui, Text(Ui, 'components'), Some(Expanded.Address()), Branch.Address()) then
+      for Name: string in ['button.c', 'dialog.c', 'slider.c', 'table.c'] do
+        Leaf.Store(0, Api.TreeOptions(Leaf := true, Selected := Name = 'slider.c'));
+        discard Api.Tree(Ui, Text(Ui, Name), None, Leaf.Address());
+      end for;
+
+      Api.EndTree(Ui);
+    end if;
+
+    Expanded.Store(0, false);
+    discard Api.Tree(Ui, Text(Ui, 'assets'), Some(Expanded.Address()), Branch.Address());
+    Leaf.Store(0, Api.TreeOptions(Leaf := true));
+    discard Api.Tree(Ui, Text(Ui, 'main.c'), None, Leaf.Address());
+    Api.EndTree(Ui);
+  end if;
+
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Gap := 12.0));
+  Section(Ui, 'List', '');
+  Card(Ui, Raw.CardOptions(Padding := 8.0, Gap := 2.0));
+  using const Item: C.Block of ItemOptions := C.Allocate(1);
+  Item.Store(
+    0,
+    ItemOptions(
+      Avatar := Some(Text(Ui, 'Jonas Berg')),
+      Subtitle := Some(Text(Ui, 'Tomorrow at 10:00')),
+      Trailing := Some(Text(Ui, '45m')),
+      Selected := false
+    )
+  );
+  discard ListRow(Ui, Text(Ui, 'Design review'), Item.Address());
+  Item.Store(
+    0,
+    ItemOptions(
+      Avatar := Some(Text(Ui, 'Priya Nair')),
+      Subtitle := Some(Text(Ui, 'Ship it')),
+      Trailing := Some(Text(Ui, '2h')),
+      Selected := true
+    )
+  );
+  discard ListRow(Ui, Text(Ui, 'Release 1.0'), Item.Address());
+  Item.Store(
+    0,
+    ItemOptions(
+      Avatar := Some(Text(Ui, 'Tomas Rivera')),
+      Subtitle := Some(Text(Ui, 'Q1 roadmap')),
+      Trailing := Some(Text(Ui, '1h')),
+      Selected := false
+    )
+  );
+  discard ListRow(Ui, Text(Ui, 'Planning'), Item.Address());
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Tasks(Ui: Raw.Context);
+begin
+  Section(Ui, 'Reorderable list', 'Drag a row. The others make room as you go.');
+  Box(Ui, Raw.BoxOptions(Width := Fill));
+  const Titles: array of string := [
+    'Write the release notes',
+    'Record the demo video',
+    'Update the screenshots',
+    'Tag version 1.0',
+    'Post the announcement'
+  ];
+  const Tags: array of string := ['Docs', 'Video', 'Docs', 'Release', 'Blog'];
+  const Colors: array of F.Tone := [
+    F.Tone.Info,
+    F.Tone.Neutral,
+    F.Tone.Info,
+    F.Tone.Warning,
+    F.Tone.Teal
+  ];
+  using const Order: C.Block of int32 := C.Allocate(5);
+  for I: int64 := 0 to 4 do
+    Order.Store(I, cast I as int32);
+  end for;
+
+  Api.Reorder(Ui, Text(Ui, 'tasks'), Order.Address(), 5);
+  for I: int64 := 0 to 4 do
+    Api.Item(Ui, cast I as int32);
+    Label(Ui, Titles[I], Native.TextOptions(NoWrap := true, Width := Fill));
+    Badge(Ui, Tags[I], Colors[I], false);
+    Api.EndItem(Ui);
+  end for;
+
+  discard Api.EndReorder(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Questions(Ui: Raw.Context);
+begin
+  Section(Ui, 'Accordion', '');
+  Card(Ui, Raw.CardOptions(PadY := 4.0));
+  using const Expanded: C.Block of boolean := C.Allocate(1);
+  Expanded.Store(0, true);
+  if Api.Accordion(Ui, Text(Ui, 'Is it really dependency free?'), Expanded.Address()) then
+    Secondary(
+      Ui,
+      Text(
+        Ui,
+        'Yes. The core is plain C99. Windows uses Win32, macOS uses Cocoa and Linux uses X11. Fonts and icons are embedded.'
+      )
+    );
+    Api.EndAccordion(Ui);
+  end if;
+
+  Expanded.Store(0, false);
+  discard Api.Accordion(Ui, Text(Ui, 'Can I use my own renderer?'), Expanded.Address());
+  discard Api.Accordion(Ui, Text(Ui, 'Does it respect reduced motion?'), Expanded.Address());
+  Raw.EndCard(Ui);
+end procedure;
+
+procedure Invoices(Ui: Raw.Context);
+begin
+  Section(Ui, 'Virtual list', 'Ten thousand rows. Only the visible ones are built.');
+  Card(Ui, Raw.CardOptions(Padding := 6.0));
+  // The initial CUI viewport requests fourteen rows including overscan.
+  const Numbers: array of string := [
+    'Invoice 2026-10000',
+    'Invoice 2026-09999',
+    'Invoice 2026-09998',
+    'Invoice 2026-09997',
+    'Invoice 2026-09996',
+    'Invoice 2026-09995',
+    'Invoice 2026-09994',
+    'Invoice 2026-09993',
+    'Invoice 2026-09992',
+    'Invoice 2026-09991',
+    'Invoice 2026-09990',
+    'Invoice 2026-09989',
+    'Invoice 2026-09988',
+    'Invoice 2026-09987'
+  ];
+  const Amounts: array of string := [
+    '$929.35',
+    '$603.14',
+    '$1493.49',
+    '$1166.28',
+    '$840.07',
+    '$1730.42',
+    '$1403.21',
+    '$2293.56',
+    '$1967.35',
+    '$1640.14',
+    '$130.49',
+    '$2204.28',
+    '$1877.07',
+    '$367.42'
+  ];
+  const States: array of string := [
+    'Paid',
+    'Paid',
+    'Paid',
+    'Paid',
+    'Paid',
+    'Due',
+    'Paid',
+    'Paid',
+    'Paid',
+    'Paid',
+    'Due',
+    'Due',
+    'Paid',
+    'Paid'
+  ];
+  using const First: C.Block of int32 := C.Allocate(1);
+  using const Last: C.Block of int32 := C.Allocate(1);
+  Api.Virtual(Ui, Text(Ui, 'big'), 10000, 36.0, Px(220.0), First.Address(), Last.Address());
+  for I: int64 := (cast First.Load(0) as int64) to (cast Last.Load(0) as int64) - 1 do
+    Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Height := Px(36.0), PadX := 12.0, Gap := 12.0));
+    DrawIcon(Ui, Text(Ui, #57548), 16.0, Muted);
+    Label(Ui, Numbers[I], Native.TextOptions(Width := Fill, Tabular := true, NoWrap := true));
+    Label(Ui, Amounts[I], Native.TextOptions(Points := 13.0, Tabular := true, NoWrap := true));
+    Label(
+      Ui,
+      States[I],
+      Native.TextOptions(Points := 12.0, Color := Muted, NoWrap := true, Width := Px(32.0))
+    );
+    Raw.EndBox(Ui);
+  end for;
+
+  Api.EndVirtual(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+// Render the initial page_data state with direct CUI calls on Ui.
+public procedure Draw(Ui: Raw.Context);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Data display'), 2);
+  Raw.EndBox(Ui);
+  People(Ui);
+  Lists(Ui);
+  Tasks(Ui);
+  Questions(Ui);
+  Invoices(Ui);
+end procedure;
+
+end unit;
+

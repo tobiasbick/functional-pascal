@@ -1,0 +1,66 @@
+// [Documentation](../../../docs/pascal/std/console.md#terminal-examples)
+
+program TerminalRenderer;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Text.Format as Format;
+
+function Render(
+  Output: Console.TerminalOutput;
+  Lines: Mailboxes.Mailbox of string
+): result of (boolean, Console.IoError);
+begin
+  var Caption: string := 'Ready';
+  repeat
+    discard try Output.MoveTo(0, 0);
+    Console.Write(#27'[2K' + Caption + ' | q quits');
+    case Mailboxes.Receive(Lines, 60000) of
+      when Mailboxes.Delivery.Received(const Line: string):
+        Caption := Line;
+      when Mailboxes.Delivery.Closed:
+        return Ok(true);
+      when Mailboxes.Delivery.TimedOut:
+        Caption := 'Idle';
+    end case;
+  until false;
+end function;
+
+function Run(Within: Tasks.Scope): result of (boolean, Console.IoError);
+begin
+  using const Session: Console.Terminal := try Console.OpenTerminal();
+  const Output: Console.TerminalOutput := try Console.ShareOutput(Session);
+  const Lines: Mailboxes.Mailbox of string := Mailboxes.Open(4);
+  const Renderer: Tasks.Handle of (boolean, Console.IoError) := Tasks.Start(
+    Within, function(): result of (boolean, Console.IoError) begin
+      return Render(Output, Lines);
+    end function
+  );
+  while not (Tasks.Poll(Renderer) is Tasks.Status.Finished(_)) do
+    case Console.ReadEvent(Session, 1000).Unwrap() of
+      when Some(Console.Event.TextEntered('q', _)), Some(Console.Event.InputClosed), Some(Console.Event.KeyPressed(Console.Key.Escape, _)):
+        break;
+      when Some(Console.Event.TextEntered('c', const Held: Console.Modifiers)):
+        if Held.Ctrl then
+          break;
+        end if;
+      when Some(Console.Event.MouseDown(_, _, _)):
+        discard Mailboxes.Offer(Lines, 'Click');
+      when Some(Console.Event.Resized(const Area: Console.Dimensions)):
+        discard Mailboxes.Offer(Lines, 'Width ' + Format.Int64(Area.Columns, Format.Radix.Decimal));
+      when Some(_), None:
+        null;
+    end case;
+  end while;
+
+  Mailboxes.Close(Lines);
+  return Tasks.Join(Renderer).Unwrap();
+end function;
+
+begin
+  discard Tasks.Run(Run, 1).Unwrap();
+end;
+
+end program;
+

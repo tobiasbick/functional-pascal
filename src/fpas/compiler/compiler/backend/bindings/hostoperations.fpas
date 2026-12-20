@@ -1,0 +1,165 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#host-operations)
+
+unit Compiler.Backend.Bindings.HostOperations;
+
+uses Compiler.Ssa.Program as Program;
+
+// Host import ABI version that the native runtime implements.
+const ApiVersion: uint64 := 1;
+
+// Return the host catalog names in operation order. Operation zero is unknown.
+function Names(): array of string;
+begin
+  return [
+    '',
+    'console.write',
+    'fs.read',
+    'fs.write',
+    'fs.copy',
+    'fs.move',
+    'fs.file_delete',
+    'fs.stat',
+    'fs.dir_create',
+    'fs.list',
+    'fs.dir_delete',
+    'process.start',
+    'process.next',
+    'process.clock',
+    'process.write_stdin',
+    'process.close_stdin',
+    'process.request_stop',
+    'process.stop',
+    'process.release',
+    'fs.file_open_under',
+    'fs.file_open',
+    'fs.read_chunk',
+    'fs.file_control',
+    'fs.handle_write',
+    'fs.root_stat',
+    'fs.root_list',
+    'fs.root_change',
+    'fs.read_release',
+    'fs.temp_create',
+    'fs.temp_manage',
+    'fs.temp_release',
+    'fs.dir_open',
+    'fs.dir_next',
+    'fs.dir_release',
+    'fs.read_link',
+    'fs.create_link',
+    'fs.resolve_path',
+    'fs.try_lock',
+    'fs.lock_release',
+    'fs.set_metadata',
+    'fs.watch_open',
+    'fs.watch_wait',
+    'fs.watch_release',
+    'pipe.listen',
+    'pipe.connect',
+    'pipe.accept',
+    'pipe.read',
+    'pipe.write',
+    'pipe.close_write',
+    'pipe.release',
+    'io.error_code',
+    'process.terminal_info',
+    'console.open',
+    'console.size',
+    'console.read',
+    'console.release',
+    'process.env',
+    'process.wall_clock',
+    'fs.digest',
+    'bytes.digest',
+    'process.clock_ns',
+    'signal.subscribe',
+    'signal.wait',
+    'signal.release',
+    'process.start_terminal',
+    'process.resize_terminal',
+    'process.start_redirected',
+    'process.windows_time_zone',
+    'crypto.random',
+    'tcp.listen',
+    'tcp.connect',
+    'tcp.accept',
+    'tcp.read',
+    'tcp.write',
+    'tcp.shutdown_write',
+    'tcp.local_port',
+    'tcp.release_listener',
+    'tcp.release_stream',
+    'udp.bind',
+    'udp.local_port',
+    'udp.send',
+    'udp.receive',
+    'udp.release',
+    'dns.resolve',
+    'tls.connect',
+    'tls.read',
+    'tls.write',
+    'tls.release',
+    'process.detached',
+    'fs.stream_pair',
+    'fs.stream_end',
+    'fs.stream_close',
+    'tls.upgrade',
+    'tcp.share',
+    'udp.share',
+    'tcp.shared_read',
+    'tcp.shared_write',
+    'tcp.shared_shutdown',
+    'udp.shared_send',
+    'udp.shared_receive',
+    'tls.share',
+    'tls.shared_read',
+    'tls.shared_write',
+    'fs.share',
+    'fs.read_at',
+    'fs.write_at',
+    'pipe.share',
+    'pipe.shared_read',
+    'pipe.shared_write',
+    'pipe.shared_close',
+    'fs.stream_share',
+    'fs.stream_read',
+    'fs.stream_write',
+    'fs.stream_shared_close',
+    'process.share',
+    'process.shared_write',
+    'process.shared_close',
+    'process.output',
+    'console.share',
+    'console.shared_size',
+    'tcp.share_listener',
+    'tcp.shared_accept',
+    'tls.accept',
+    'bytes.digest_step'
+  ];
+end function;
+
+// Return the host operation of host import Import, or zero for an unknown name or version.
+public function Operation(Prog: Program.Module; Import: uint64): uint64;
+begin
+  if Import >= cast Prog.HostImports.Length() as uint64 then
+    return cast 0 as uint64;
+  end if;
+
+  const Entry: Program.HostImport := Prog.HostImports[cast Import as int64];
+  if Entry.ApiVersion <> ApiVersion then
+    return cast 0 as uint64;
+  end if;
+
+  const Actual: array of uint8 := Prog.Strings[cast Entry.Name as int64];
+  const Catalog: array of string := Names();
+  for Index: int64 := 1 to Catalog.Length() - 1 do
+    if Actual = Catalog[Index].ToUtf8Bytes() then
+      return cast Index as uint64;
+    end if;
+  end for;
+
+  return cast 0 as uint64;
+end function;
+
+end unit;
+

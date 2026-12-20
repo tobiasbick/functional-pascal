@@ -1,0 +1,434 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/developer.md)
+
+unit Std.Ui.Gui.Developer.Validation;
+
+uses Std.Ui.Gui.Developer as D;
+uses Std.Ui.Gui.Host.Editors as Editors;
+
+function Valid(S: string): boolean;
+begin
+  return Editors.ValidText(S);
+end function;
+
+function Fits(S: string; Capacity: int64): boolean;
+begin
+  return Valid(S) and (S.ToUtf8Bytes().Length() < Capacity);
+end function;
+
+function Finite(V: float64): boolean;
+begin
+  return (V >= -1.0e30) and (V <= 1.0e30);
+end function;
+
+function Size(N: int64): boolean;
+begin
+  return (N > 0) and (N <= 65535);
+end function;
+
+function Inside(I: int32; N: int64): boolean;
+begin
+  return (I >= 0) and ((cast I as int64) < N);
+end function;
+
+function Index(I: int32; N: int64): boolean;
+begin
+  return Size(N) and ((I = -1) or Inside(I, N));
+end function;
+
+function Parent(I: int32; J: int64; N: int64): boolean;
+begin
+  return (I = -1) or (Inside(I, N) and ((cast I as int64) > J));
+end function;
+
+function Room(Capacity: int32; N: int64): boolean;
+begin
+  return Size(cast Capacity as int64) and (N <= (cast Capacity as int64));
+end function;
+
+function Labels(Names: array of string): boolean;
+begin
+  for S: string in Names do
+    if not Valid(S) then
+      return false;
+    end if;
+  end for;
+
+  return Size(Names.Length());
+end function;
+
+function Hits(Total: int32; Covered: int32): boolean;
+begin
+  return (Covered >= 0) and (Covered <= Total);
+end function;
+
+// Return whether Content has valid references and fits the native buffers.
+public function Accept(Content: D.Item): boolean;
+begin
+  case Content of
+    when D.Item.Tests(const Rows: array of D.TestCase):
+      var Level: int32 := 0;
+      for V: D.TestCase in Rows do
+        if not Valid(V.Name) or not Valid(V.Message) or not Inside(
+          V.Status,
+          6
+        ) or (V.Depth < 0) or (V.Depth > Level) or not Finite(
+          cast V.Duration as float64
+        )
+        then
+          return false;
+        end if;
+
+        Level := V.Depth + 1;
+      end for;
+
+      return Size(Rows.Length());
+    when D.Item.Stack(const Frames: array of D.StackFrame, const Title: string, const Message: string, const Language: string):
+      for V: D.StackFrame in Frames do
+        if not Valid(
+          V.Name
+        ) or not Valid(
+          V.Path
+        ) or (V.First < 0) or ((V.Source.Length() > 0) and not Labels(V.Source))
+        then
+          return false;
+        end if;
+      end for;
+
+      return Size(Frames.Length()) and Valid(Title) and Valid(Message) and Valid(Language);
+    when D.Item.Blame(const Lines: array of string, const Owners: array of int32, const Revisions: array of D.Revision, const Language: string, const Now: int64, const First: int32):
+      if not Labels(Lines) or (Owners.Length() <> Lines.Length()) or not Size(
+        Revisions.Length()
+      ) or not Valid(Language) or (First < 1)
+      then
+        return false;
+      end if;
+
+      for I: int32 in Owners do
+        if not Inside(I, Revisions.Length()) then
+          return false;
+        end if;
+      end for;
+
+      for V: D.Revision in Revisions do
+        if not Valid(V.Hash) or not Valid(V.Author) or not Valid(V.Summary) then
+          return false;
+        end if;
+      end for;
+
+      return true;
+    when D.Item.Coverage(const Files: array of D.FileStats):
+      for V: D.FileStats in Files do
+        if not Valid(V.Path) or (V.Path = '') or not Hits(
+          V.Lines,
+          V.LinesHit
+        ) or not Hits(V.Branches, V.BranchesHit) or not Hits(V.Routines, V.RoutinesHit)
+        then
+          return false;
+        end if;
+      end for;
+
+      return Size(Files.Length());
+    when D.Item.Regex(const Pattern: string, const Subject: string, const Flags: int32):
+      return Fits(Pattern, 128) and Fits(Subject, 1024) and Inside(Flags, 8);
+    when D.Item.RequestBar(const Value: D.Http, const ParamsId: string):
+      if not Valid(ParamsId) or (ParamsId = '') or not Inside(
+        Value.Method,
+        7
+      ) or not Fits(Value.Url, 256) or not Finite(Value.Seconds) or not Finite(Value.Bytes)
+      then
+        return false;
+      end if;
+
+      return Accept(D.Item.Headers(Value.Params, 8, false));
+    when D.Item.Api(const Endpoints: array of D.Endpoint, const Selected: int32):
+      for V: D.Endpoint in Endpoints do
+        if not Valid(
+          V.Method
+        ) or not Valid(
+          V.Path
+        ) or not Valid(V.Summary) or not Valid(V.Tag) or (V.Params.Length() > 65535)
+        then
+          return false;
+        end if;
+
+        for P: D.Parameter in V.Params do
+          if not Valid(
+            P.Name
+          ) or not Valid(P.Location) or not Valid(P.Kind) or not Valid(P.Detail)
+          then
+            return false;
+          end if;
+        end for;
+      end for;
+
+      return Index(Selected, Endpoints.Length());
+    when D.Item.Flags(const Features: array of D.Flag, const Environments: array of string):
+      const N: int64 := Environments.Length();
+      if (N > 8) or not Labels(Environments) then
+        return false;
+      end if;
+
+      for V: D.Flag in Features do
+        if not Valid(
+          V.Key
+        ) or not Valid(V.Detail) or (V.Enabled.Length() <> N) or (V.Share.Length() <> N)
+        then
+          return false;
+        end if;
+
+        for I: int32 in V.Share do
+          if not Inside(I, 101) then
+            return false;
+          end if;
+        end for;
+      end for;
+
+      return Size(Features.Length());
+    when D.Item.Uptime(const Services: array of D.Service, const Year: int32, const Month: int32, const Day: int32):
+      for V: D.Service in Services do
+        if not Valid(V.Name) or not Size(V.Days.Length()) then
+          return false;
+        end if;
+
+        for X: float32 in V.Days do
+          if not Finite(cast X as float64) or (X > 1.0) then
+            return false;
+          end if;
+        end for;
+      end for;
+
+      return Size(
+        Services.Length()
+      ) and (Year >= 1) and (Year <= 9999) and (Month >= 1) and (Month <= 12) and (Day >= 1)
+        and (Day <= 31);
+    when D.Item.Histogram(const Start: float64, const Bucket: float64, const Layers: array of D.Series, const First: float64, const Last: float64, const Utc: boolean):
+      if not Size(
+        Layers.Length()
+      ) or not Finite(
+        Start
+      ) or not Finite(Bucket) or (Bucket <= 0.0) or not Finite(First) or not Finite(Last)
+      then
+        return false;
+      end if;
+      const N: int64 := Layers[0].Counts.Length();
+      for V: D.Series in Layers do
+        if not Valid(V.Name) or not Inside(V.Tone, 9) or (V.Counts.Length() <> N) then
+          return false;
+        end if;
+
+        for X: float32 in V.Counts do
+          if not Finite(cast X as float64) or (X < 0.0) then
+            return false;
+          end if;
+        end for;
+      end for;
+
+      return Size(N);
+    when D.Item.Trace(const State: D.Timeline, const Spans: array of D.Span, const Markers: array of D.Marker):
+      if not Index(
+        State.Selected,
+        Spans.Length()
+      ) or not Size(State.Lanes.Length()) or (Markers.Length() > 65535)
+      then
+        return false;
+      end if;
+
+      for L: D.Lane in State.Lanes do
+        if not Valid(L.Name) then
+          return false;
+        end if;
+      end for;
+
+      for M: D.Marker in Markers do
+        if not Valid(M.Name) or not Finite(M.Time) or not Inside(M.Tone, 9) then
+          return false;
+        end if;
+      end for;
+      var Lane: int32 := -1;
+      var Depth: int32 := -1;
+      var Start: float64 := 0.0;
+      var Finish: float64 := 0.0;
+      for V: D.Span in Spans do
+        if not Valid(V.Name) or not Inside(
+          V.Track,
+          State.Lanes.Length()
+        ) or (V.Depth < 0) or (V.Depth > 1024) or not Finite(
+          V.Start
+        ) or not Finite(
+          V.Finish
+        ) or (V.Start > V.Finish) or (V.Track < Lane) or ((V.Track = Lane) and ((V.Depth < Depth)
+          or ((V.Depth = Depth) and ((V.Start < Start) or ((V.Start = Start) and (V.Finish >
+          Finish))))))
+        then
+          return false;
+        end if;
+
+        Lane := V.Track;
+        Depth := V.Depth;
+        Start := V.Start;
+        Finish := V.Finish;
+      end for;
+
+      return Finite(
+        State.Range.Start
+      ) and Finite(
+        State.Range.Finish
+      ) and Finite(State.Range.First) and Finite(State.Range.Last) and Finite(
+        cast State.Range.Scroll as float64
+      );
+    when D.Item.Waterfall(const Requests: array of D.Request, const Selected: int32, const Dom: float64, const Loaded: float64):
+      for R: D.Request in Requests do
+        if not Valid(
+          R.Name
+        ) or not Valid(
+          R.Method
+        ) or not Valid(
+          R.Kind
+        ) or (R.Timing.Length() <> 6) or not Finite(
+          R.Start
+        ) or not Finite(R.Bytes) or (R.Bytes < 0.0)
+        then
+          return false;
+        end if;
+
+        for T: float32 in R.Timing do
+          if not Finite(cast T as float64) or (T < 0.0) then
+            return false;
+          end if;
+        end for;
+      end for;
+
+      return Index(Selected, Requests.Length()) and Finite(Dom) and Finite(Loaded);
+    when D.Item.Graph(const Nodes: array of D.Vertex, const Edges: array of D.Edge, const Selected: int32):
+      for V: D.Vertex in Nodes do
+        if not Valid(V.Label) or not Valid(V.Detail) or not Inside(V.Tone, 9) then
+          return false;
+        end if;
+      end for;
+
+      for E: D.Edge in Edges do
+        if not Inside(E.Source, Nodes.Length()) or not Inside(E.Target, Nodes.Length()) then
+          return false;
+        end if;
+      end for;
+
+      return Index(Selected, Nodes.Length()) and (Edges.Length() <= 65535);
+    when D.Item.History(const Rows: array of D.Commit, const Selected: int32):
+      for J: int64 := 0 to Rows.Length() - 1 do
+        const V: D.Commit := Rows[J];
+        if not Valid(
+          V.Hash
+        ) or not Valid(
+          V.Author
+        ) or not Valid(V.Message) or not Valid(V.Date) or not Valid(V.Refs) or not Parent(
+          V.Parent,
+          J,
+          Rows.Length()
+        ) or not Parent(V.Merge, J, Rows.Length())
+        then
+          return false;
+        end if;
+      end for;
+
+      return Index(Selected, Rows.Length());
+    when D.Item.Pipeline(const Stages: array of string, const Jobs: array of D.Job, const Selected: int32):
+      for V: D.Job in Jobs do
+        if not Valid(V.Name) or not Inside(
+          V.Stage,
+          Stages.Length()
+        ) or not Inside(V.Status, 6) or not Finite(cast V.Duration as float64)
+        then
+          return false;
+        end if;
+      end for;
+
+      return Labels(Stages) and Index(Selected, Jobs.Length());
+    when D.Item.Problems(const Items: array of D.Diagnostic):
+      for V: D.Diagnostic in Items do
+        if not Valid(
+          V.Message
+        ) or not Valid(V.Path) or not Valid(V.Source) or not Valid(V.Code) or not Inside(
+          V.Severity,
+          4
+        )
+        then
+          return false;
+        end if;
+      end for;
+
+      return Size(Items.Length());
+    when D.Item.Headers(const Rows: array of D.Pair, const Capacity: int32, const ReadOnly: boolean):
+      for V: D.Pair in Rows do
+        if not Fits(V.Key, 64) or not Fits(V.Value, 256) then
+          return false;
+        end if;
+      end for;
+
+      return Room(Capacity, Rows.Length());
+    when D.Item.Query(const Fields: array of D.Field, const Rules: array of D.Rule, const Capacity: int32, const ReadOnly: boolean, const Preview: boolean):
+      if not Room(
+        Capacity,
+        Rules.Length()
+      ) or not Size(Fields.Length()) or (Rules.Length() = 0) or not Rules[0].Group
+      then
+        return false;
+      end if;
+
+      for V: D.Field in Fields do
+        if not Valid(V.Name) or not Inside(
+          V.Kind,
+          4
+        ) or ((V.Kind = 2) and not Labels(
+          V.Choices
+        )) or ((V.Kind <> 2) and (V.Choices.Length() > 0))
+        then
+          return false;
+        end if;
+      end for;
+      var Max: int32 := 0;
+      for J: int64 := 0 to Rules.Length() - 1 do
+        const R: D.Rule := Rules[J];
+        if (R.Depth < 0) or (R.Depth > Max) or (R.Depth > 4) or ((J > 0) and (R.Depth = 0))
+          or not Fits(
+          R.Value,
+          64
+        )
+        then
+          return false;
+        end if;
+
+        Max := R.Depth;
+        if R.Group then
+          Max := Max + 1;
+        elsif not Inside(R.Field, Fields.Length()) or not Inside(
+          R.Op, if Fields[cast R.Field as int64].Kind >= 2 then
+            2
+          else
+            6
+          end if
+        )
+        then
+          return false;
+        end if;
+      end for;
+
+      return true;
+    when D.Item.Schedule(const Cron: string, const Now: int64, const Utc: boolean, const Count: int32):
+      return Fits(Cron, 64) and (Count >= 0) and (Count <= 10);
+    when D.Item.Keymap(const Categories: array of string, const Bindings: array of D.Binding, const Mods: int32):
+      for B: D.Binding in Bindings do
+        if not Valid(B.Action) or not Inside(
+          B.Category,
+          Categories.Length()
+        ) or not Inside(B.Mods, 16) or not Inside(B.Key, 128)
+        then
+          return false;
+        end if;
+      end for;
+
+      return Labels(Categories) and Size(Bindings.Length()) and Inside(Mods, 16);
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,445 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Toolchain.CliProgress;
+
+uses Std.Process.Child as Child;
+uses Std.Process.Native as Clock;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Native as Bytes;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure CheckLines(Text: string);
+begin
+  const Data: array of uint8 := Text.ToUtf8Bytes();
+  var Start: int64 := 0;
+  for Index: int64 := 0 to Data.Length() - 1 do
+    if Data[Index] = 10 then
+      Assert.IsTrue(Json.Parse(Bytes.SliceBytes(Data, Start, Index - Start)) is Ok(_));
+      Start := Index + 1;
+    end if;
+  end for;
+
+  Assert.Equal(Data.Length(), Start);
+end procedure;
+
+// Check that each JSON Lines event ends with a non-decreasing `atMs` field.
+procedure CheckTimes(Text: string);
+begin
+  const Data: array of uint8 := Text.ToUtf8Bytes();
+  const Tail: array of uint8 := ',"atMs":'.ToUtf8Bytes();
+  var Last: int64 := 0;
+  for Index: int64 := 0 to Data.Length() - 1 do
+    if Data[Index] = 10 then
+      Assert.Equal(cast 125 as uint8, Data[Index - 1]);
+      var Digit: int64 := Index - 2;
+      var Value: int64 := 0;
+      var Scale: int64 := 1;
+      while (Data[Digit] >= 48) and (Data[Digit] <= 57) do
+        Value := Value + Scale * cast (Data[Digit] - 48) as int64;
+        Scale := Scale * 10;
+        Digit := Digit - 1;
+      end while;
+
+      Assert.IsTrue(Scale > 1);
+      for Offset: int64 := 0 to Tail.Length() - 1 do
+        Assert.Equal(Tail[Tail.Length() - 1 - Offset], Data[Digit - Offset]);
+      end for;
+
+      Assert.IsTrue(Value >= Last);
+      Last := Value;
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RuntimeCacheDirectoryPreservesJsonUsageErrors();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Bad: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['--runtime-cache-dir=custom', 'build', '--json', '--unknown'], 2
+  );
+  Assert.Equal('', Bad.Diagnostic);
+  Assert.IsTrue(Json.Parse(Bad.Output.ToUtf8Bytes()) is Ok(_));
+  Assert.ContainsText('"code":"FP0001"', Bad.Output);
+end procedure;
+
+@Test.Fact
+procedure BuildAndCheckStreamSourceFilesOnStderr();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'item.fpas',
+    'unit Item; public function Value(): int64; begin return 3; end function; ' +
+    'public function Unused(): int64; begin return 4; end function; end unit;'
+  );
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Main; uses Item as ItemUnit; begin discard ItemUnit.Value(); end; end program;'
+  );
+  const Args: array of string := ['build', '--json', '--progress=jsonl', 'main.fpas', 'app.exe'];
+  const Main: string := '"file":' + Harness.JsonPath(Work.Directory, 'main.fpas');
+  const Item: string := '"file":' + Harness.JsonPath(Work.Directory, 'item.fpas');
+  const Built: Harness.Execution := Harness.Compiler(Work.Directory, Args, 0);
+  CheckLines(Built.Diagnostic);
+  CheckTimes(Built.Diagnostic);
+  Assert.IsTrue(Json.Parse(Built.Output.ToUtf8Bytes()) is Ok(_));
+  Harness.ExpectText(
+    Built.Diagnostic, [
+      '"target.started"',
+      '"file.started"',
+      '"phase":"read"',
+      Main,
+      '"file.started"',
+      Item,
+      '"phase":"check"',
+      '"phase":"flow"',
+      '"phase":"lower"',
+      '"phase":"finish"',
+      '"target.emitting"',
+      '"phase":"code"',
+      '"event":"native.routine","command":"build","name":"Item.Value"',
+      '"event":"native.import"',
+      '"target.built"',
+      '"command.finished"'
+    ]
+  );
+  Assert.DoesNotContainText('"name":"Item.Unused"', Built.Diagnostic);
+  const Reused: Harness.Execution := Harness.Compiler(Work.Directory, Args, 0);
+  Harness.ExpectText(Reused.Diagnostic, ['"phase":"reuse"', '"target.reused"']);
+  Assert.ContainsText(Item, Reused.Diagnostic);
+  Assert.DoesNotContainText('"event":"native.routine"', Reused.Diagnostic);
+
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--progress', 'jsonl', 'check', '--json', 'main.fpas'],
+    0
+  );
+  CheckLines(Checked.Diagnostic);
+  Harness.ExpectText(
+    Checked.Diagnostic,
+    ['"file.started"', Main, '"file.started"', Item]
+  );
+  const Bad: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--progress=jsonl', 'check', '--json', 'missing.fpas'],
+    1
+  );
+  CheckLines(Bad.Diagnostic);
+  Assert.IsTrue(Json.Parse(Bad.Output.ToUtf8Bytes()) is Ok(_));
+end procedure;
+
+@Test.Fact
+procedure FormatsLargeSelectionsWithAbsoluteProgressPaths();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Count: int64 := 1000;
+  const UnitText: string := 'unit Item;'#10#10'end unit;'#10#10;
+  for Index: int64 := 1 to Count do
+    Harness.Write(
+      Work.Directory,
+      'item-' + Harness.Digits(cast (100000 + Index) as uint64) + '.fpas',
+      UnitText
+    );
+  end for;
+
+  for Mode: string in ['text', 'jsonl'] do
+    const ResultRow: Child.RunOutput := Child.RunWithOptions(
+      Harness.CompilerPath(), ['fmt', '--check', '--list', '--progress=' + Mode, '.'],
+      Child.StartOptions(WorkingDirectory := Work.Directory),
+      Child.RunLimits(TimeoutMs := 120000, MaxOutputBytes := 16777216)
+    ).Unwrap();
+    Assert.Equal(Child.ExitStatus.Exited(0), ResultRow.Status);
+    Assert.Equal(0, ResultRow.Stdout.Length());
+    var Lines: int64 := 0;
+    for Byte: uint8 in ResultRow.Stderr do
+      if Byte = 10 then
+        Lines := Lines + 1;
+      end if;
+    end for;
+
+    Assert.Equal(Count, Lines);
+    const Output: string := Utf8.Decode(ResultRow.Stderr).Unwrap();
+    if Mode = 'text' then
+      Assert.ContainsText('1000/1000 ' + Harness.Join(Work.Directory, 'item-101000.fpas'), Output);
+    else
+      Assert.ContainsText('"file":' + Harness.JsonPath(Work.Directory, 'item-100001.fpas'), Output);
+      Assert.ContainsText(
+        '"file":' + Harness.JsonPath(Work.Directory, 'item-101000.fpas') +
+        ',"index":1000,"total":1000', Output
+      );
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DebugShowsTheStoppedSourceInTextAndJsonLines();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Main; uses Std.Console as Console;'#10'begin'#10'  const Value: int64 := 42;'#10'  Console.WriteLn(''done'');'#10'end;'#10'end program;'
+  );
+  const Args: array of string := [
+    'debug',
+    'main.fpas',
+    '--command',
+    'next',
+    '--command',
+    'continue'
+  ];
+  const Human: Harness.Execution := Harness.Compiler(Work.Directory, Args + ['--json=false'], 0);
+  Harness.ExpectText(
+    Human.Output,
+    [
+      'STOP',
+      'main.fpas:3',
+      'const Value: int64 := 42;',
+      'main.fpas:4',
+      'Console.WriteLn(''done'');',
+      'EXIT'
+    ]
+  );
+  const Agent: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--json', '--progress=jsonl'] + Args,
+    0
+  );
+  CheckLines(Agent.Output);
+  CheckLines(Agent.Diagnostic);
+  Harness.ExpectText(
+    Agent.Diagnostic, [
+      '"debug.stopped"', '"line":3', '"source":"  const Value: int64 := 42;"',
+      '"debug.stopped"', '"line":4', '"source":"  Console.WriteLn(''done'');"'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure ParallelTestEventsArriveBeforeTheSlowTestCanFinish();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'slow.fpas', 'program Slow; uses Std.Io.Fs as Fs;'#10 +
+      'begin while not Fs.Exists(''release'').Unwrap() do null; end while; end; end program;'
+  );
+  Harness.Write(Work.Directory, 'fast.fpas', 'program Fast; begin null; end; end program;');
+  Harness.Write(
+    Work.Directory,
+    'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","entries":["slow.fpas","fast.fpas"]}'
+  );
+  using const Running: Clock.Handle := Child.StartWithOptions(
+    Harness.CompilerPath(),
+    [
+      'test',
+      '--json',
+      '--progress=jsonl',
+      '--jobs',
+      '2',
+      '--timeout-ms',
+      '15000',
+      'suite.fpasproj'
+    ],
+    Child.StartOptions(WorkingDirectory := Work.Directory)
+  ).Unwrap();
+
+  var Log: array of uint8 := [];
+  var LineStart: int64 := 0;
+  var Out: array of uint8 := [];
+  var Released: boolean := false;
+  var Started: boolean := false;
+  var Closed: boolean := false;
+  var Status: option of Child.ExitStatus := None;
+  var Deadline: uint64 := Clock.Clock().Unwrap() + 120000;
+  while not Closed or (Status = None) do
+    Assert.IsTrue(Clock.Clock().Unwrap() < Deadline);
+    case Child.WaitNext(Running, 100).Unwrap() of
+      when Some(Child.Event.Stdout(const Part: array of uint8)):
+        Out := Out + Part;
+      when Some(Child.Event.Stderr(const Part: array of uint8)):
+        const First: int64 := Log.Length();
+        Log := Log + Part;
+        for Index: int64 := First to Log.Length() - 1 do
+          if Log[Index] = 10 then
+            const Text: string := Utf8.Decode(
+              Bytes.SliceBytes(Log, LineStart, Index - LineStart)
+            ).Unwrap();
+            LineStart := Index + 1;
+            if not Started and ('"event":"test.started"' in Text) then
+              Deadline := Clock.Clock().Unwrap() + 20000;
+              Started := true;
+            end if;
+
+            if not Released and ('"test":"fast"' in Text) and ('"event":"test.finished"' in
+              Text)
+            then
+              Harness.Write(Work.Directory, 'release', '');
+              Released := true;
+            end if;
+          end if;
+        end for;
+      when Some(Child.Event.Exited(const Code: Child.ExitStatus)):
+        Status := Some(Code);
+      when Some(Child.Event.OutputClosed):
+        Closed := true;
+      when None:
+        null;
+    end case;
+  end while;
+  const Events: string := Utf8.Decode(Log).Unwrap();
+  Assert.IsTrue(Released);
+  Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
+  CheckLines(Events);
+  Harness.ExpectText(
+    Events,
+    ['"test.finished"', '"test":"fast"', '"test.finished"', '"test":"slow"', '"tests.finished"']
+  );
+  const Summary: string := Utf8.Decode(Out).Unwrap();
+  Assert.IsTrue(Json.Parse(Out) is Ok(_));
+  Assert.ContainsText('"passed":2,"failed":0', Summary);
+end procedure;
+
+@Test.Fact
+procedure FailedComparisonShowsTheHelperCallAndBothArrays();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","namespaces":["Cases"]}'
+  );
+  Harness.Write(
+    Work.Directory,
+    'cases.fpas',
+    'unit Cases;'#10'uses Std.Test as Test; uses Std.Test.Assert as Assert;'#10 +
+    'procedure Compare();'#10'begin'#10'  Assert.Equal('#10'    [''eins'', ''zwei''],'#10'    [''eins'', ''drei'']);'#10'end procedure;'#10 +
+    '@Test.Fact procedure First(); begin Compare(); end procedure;'#10 +
+    '@Test.Fact procedure Second(); begin null; end procedure; end unit;'
+  );
+  const RunArgs: array of string := ['test', '--jobs', '2', 'suite.fpasproj'];
+  const Header: string := Harness.Join(
+    Work.Directory,
+    'cases.fpas'
+  ) + ':5: assertion failed: Values differ';
+  const Block: string := Header + #10'  5 |   Assert.Equal('#10#10 +
+    '  Expected  ["eins", "zwei"]'#10'  Actual    ["eins", "drei"]';
+  const Human: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    RunArgs + ['--progress=text'],
+    1
+  );
+  Harness.ExpectText(
+    Human.Diagnostic, [
+      'FAIL', #10#10 + Block
+    ]
+  );
+  Assert.DoesNotContainText('fpas-native: FP5106', Human.Diagnostic);
+  Assert.DoesNotContainText('FPAS stack trace:', Human.Diagnostic);
+  const Plain: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    RunArgs + ['--no-build', '--progress=off'],
+    1
+  );
+  Harness.ExpectText(Plain.Diagnostic, ['FAIL', 'First', #10#10 + Block]);
+  Assert.ContainsText('1 passed, 1 failed', Plain.Output);
+  const Verbose: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    RunArgs + ['--no-build', '--verbose', '--progress=text'],
+    1
+  );
+  Harness.ExpectText(
+    Verbose.Diagnostic,
+    [
+      Header,
+      'Expected',
+      'Actual',
+      'FPAS stack trace:',
+      'at Cases.Compare (cases.fpas:5)'
+    ]
+  );
+  Assert.DoesNotContainText('fpas-native: FP5106', Verbose.Diagnostic);
+  const Agent: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    RunArgs + ['--no-build', '--json', '--progress=jsonl'],
+    1
+  );
+  CheckLines(Agent.Diagnostic);
+  Assert.IsTrue(Json.Parse(Agent.Output.ToUtf8Bytes()) is Ok(_));
+  for Stream: string in [Agent.Diagnostic, Agent.Output] do
+    Assert.DoesNotContainText('FPAS stack trace:', Stream);
+    Harness.ExpectText(
+      Stream, [
+        '"assertion":{',
+        '"file":' + Harness.JsonPath(Work.Directory, 'cases.fpas'),
+        '"line":5',
+        '"source":"  Assert.Equal(',
+        '"expected":"[\"eins\", \"zwei\"]"',
+        '"actual":"[\"eins\", \"drei\"]"'
+      ]
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure StructuredValuesKeepTheirTypesInFailureDiagnostics();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","namespaces":["Cases"]}'
+  );
+  Harness.Write(
+    Work.Directory,
+    'cases.fpas',
+    'unit Cases; uses Std.Test as Test; uses Std.Test.Assert as Assert;'#10 +
+    'type Reading = record public Enabled: boolean; public Amount: float128; end record;'#10 +
+    '@Test.Fact procedure Mismatch(); begin'#10 +
+    '  const Wanted: option of Reading := Some(Reading(Enabled := true, Amount := cast 1.5 as float128));'#10 +
+    '  const Got: option of Reading := Some(Reading(Enabled := false, Amount := cast 2.75 as float128));'#10 +
+    '  Assert.Equal(Wanted, Got); end procedure; end unit;'
+  );
+  const Run: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--progress=text', 'suite.fpasproj'],
+    1
+  );
+  Harness.ExpectText(
+    Run.Diagnostic, [
+      Harness.Join(Work.Directory, 'cases.fpas') + ':6: assertion failed: Values differ',
+      'Expected  Some((', 'true', '1.5))',
+      'Actual    Some((', 'false', '2.75))'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure LargeFloatDistanceReportsTheAssertion();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'distance.fpas',
+    'program Distance;'#10'uses Std.Test.Assert as Assert;'#10 +
+    'begin'#10'  Assert.CloseTo(1.0e308, -1.0e308, 1.0e308);'#10'end;'#10'end program;'#10
+  );
+  Harness.Compile(Work.Directory, 'distance.fpas', 'distance.exe');
+  Harness.Run(
+    Work.Directory,
+    'distance.exe',
+    [],
+    1,
+    '',
+    ['FP5106: Values differ by more than the tolerance', 'Expected  1E+308', 'Actual    -1E+308']
+  );
+end procedure;
+
+end unit;
+

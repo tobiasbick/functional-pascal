@@ -1,0 +1,191 @@
+// [Documentation](../../../../../docs/pascal/std/text/unicode.md#source)
+
+unit Std.Text.Unicode.Graphemes;
+
+uses Std.Text.Unicode.Data.Graphemes as Data;
+uses Std.Text.Unicode.Tables as Tables;
+
+const Cr: int64 := 2;
+const Lf: int64 := 3;
+const Control: int64 := 4;
+const Extend: int64 := 5;
+const Regional: int64 := 6;
+const Prepend: int64 := 7;
+const Spacing: int64 := 8;
+const HangulL: int64 := 9;
+const HangulV: int64 := 10;
+const HangulT: int64 := 11;
+const HangulLv: int64 := 12;
+const HangulLvt: int64 := 13;
+const Zwj: int64 := 14;
+
+// A boundary in the original text, in byte and scalar offsets.
+public type Boundary = record
+  // Byte offset in the original UTF-8 data.
+  public ByteOffset: int64;
+  // Scalar offset in the original text.
+  public ScalarOffset: int64;
+end record;
+
+function Breaks(
+  Previous: int64;
+  Current: int64;
+  OddRegional: boolean;
+  EmojiJoin: boolean;
+  IndicJoin: boolean
+): boolean;
+begin
+  if (Previous = Cr) and (Current = Lf) then
+    return false;
+  end if;
+
+  if (Previous in [Cr, Lf, Control]) or (Current in [Cr, Lf, Control]) then
+    return true;
+  end if;
+
+  if ((Previous = HangulL) and (Current in [HangulL, HangulV, HangulLv, HangulLvt]))
+    or ((Previous in [HangulLv, HangulV]) and (Current in [HangulV, HangulT]))
+    or ((Previous in [HangulLvt, HangulT]) and (Current = HangulT))
+  then
+    return false;
+  end if;
+
+  if (Current in [Extend, Zwj, Spacing]) or (Previous = Prepend) or EmojiJoin or IndicJoin then
+    return false;
+  end if;
+
+  return not ((Previous = Regional) and (Current = Regional) and OddRegional);
+end function;
+
+type Mode = enum
+  CountOnly;
+  Collect;
+  NextBoundary;
+end enum;
+
+// Count clusters from Start, or stop at the first boundary after Start and return its scalar offset.
+function Scan(Input: string; Start: int64; Action: Mode; var Output: array of Boundary): int64;
+begin
+  const Categories: array of uint32 := Data.BoundariesWords;
+  const Emoji: array of uint32 := Data.PictographicWords;
+  const Indic: array of uint32 := Data.IndicWords;
+
+  var Total: int64 := 0;
+  var Position: int64 := 0;
+  var Previous: int64 := 0;
+  var OddRegional: boolean := false;
+  var EmojiState: int64 := 0;
+  var IndicState: int64 := 0;
+  for Index: int64 := Start to Input.Length() - 1 do
+    const Code: int64 := cast Input[Index] as int64;
+    var Kind: int64 := 0;
+    var Pictographic: boolean := false;
+    var Conjunct: int64 := 0;
+    if Code >= 128 then
+      Kind := Tables.Range(Categories, Code);
+      Pictographic := Tables.Range(Emoji, Code) <> 0;
+      Conjunct := Tables.Range(Indic, Code);
+    elsif Code = 13 then
+      Kind := Cr;
+    elsif Code = 10 then
+      Kind := Lf;
+    elsif (Code < 32) or (Code = 127) then
+      Kind := Control;
+    end if;
+
+    if (Index = Start) or ((Previous = 0) and (Kind = 0)) or Breaks(
+      Previous, Kind, OddRegional, (EmojiState = 2) and Pictographic,
+      (IndicState = 2) and (Conjunct = 1)
+    )
+    then
+      if (Action = Mode.NextBoundary) and (Index > Start) then
+        return Index;
+      end if;
+
+      Total := Total + 1;
+      if Action = Mode.Collect then
+        Output := Output + [Boundary(ByteOffset := Position, ScalarOffset := Index)];
+      end if;
+    end if;
+
+    if Pictographic then
+      EmojiState := 1;
+    elsif (Kind = Zwj) and (EmojiState = 1) then
+      EmojiState := 2;
+    elsif (Kind <> Extend) or (EmojiState <> 1) then
+      EmojiState := 0;
+    end if;
+
+    if Conjunct = 1 then
+      IndicState := 1;
+    elsif (Conjunct = 3) and (IndicState > 0) then
+      IndicState := 2;
+    elsif Conjunct = 0 then
+      IndicState := 0;
+    end if;
+
+    OddRegional := (Kind = Regional) and not OddRegional;
+    Previous := Kind;
+    if Action = Mode.Collect then
+      Position := Position + (if Code < 128 then
+        1
+      elsif Code < 2048 then
+        2
+      elsif Code < 65536 then
+        3
+      else
+        4
+      end if);
+    end if;
+  end for;
+
+  if Action = Mode.NextBoundary then
+    return Input.Length();
+  end if;
+
+  if Action = Mode.Collect then
+    Output := Output + [Boundary(ByteOffset := Position, ScalarOffset := Input.Length())];
+  end if;
+
+  return Total;
+end function;
+
+// Return the next scalar boundary in Input. Start must be the first scalar of a cluster.
+public function Next(Input: string; Start: int64): int64;
+requires (Start >= 0) and (Start < Input.Length());
+ensures (Past: int64): (Past > Start) and (Past <= Input.Length());
+begin
+  const Second: int64 := Start + 1;
+  if Second = Input.Length() then
+    return Second;
+  end if;
+
+  // Only CR and LF can form a cluster across two ASCII scalars.
+  const First: int64 := cast Input[Start] as int64;
+  if (First < 128) and (First <> 13) and (cast Input[Second] as int64 < 128) then
+    return Second;
+  end if;
+
+  var Output: array of Boundary := [];
+  return Scan(Input, Start, Mode.NextBoundary, var Output);
+end function;
+
+// Return extended grapheme boundaries in Input, including both ends.
+public function Boundaries(Input: string): array of Boundary;
+ensures (Found: array of Boundary): Found.Length() > 0;
+begin
+  var Output: array of Boundary := [];
+  discard Scan(Input, 0, Mode.Collect, var Output);
+  return Output;
+end function;
+
+// Return the number of extended grapheme clusters in Input.
+public function Count(Input: string): int64;
+ensures (Total: int64): (Total >= 0) and (Total <= Input.Length());
+begin
+  var Output: array of Boundary := [];
+  return Scan(Input, 0, Mode.CountOnly, var Output);
+end function;
+
+end unit;
+

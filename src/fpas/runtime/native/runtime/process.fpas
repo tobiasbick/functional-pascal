@@ -1,0 +1,394 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-process.md)
+
+unit Native.Runtime.Process;
+
+uses Native.Runtime.Abi.Raw as Raw;
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Arc as Arc;
+uses Native.Runtime.Debugger as Debugger;
+uses Native.Runtime.Diagnostics as Diagnostics;
+uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Native.Runtime.Environment as Environment;
+uses Native.Runtime.Foreign.Pins as Pins;
+uses Native.Runtime.Frames as Frames;
+uses Native.Runtime.Frames.Roots as Roots;
+uses Native.Runtime.Heap.Policy as Policy;
+uses Native.Runtime.Host.Adapter as Host;
+uses Native.Runtime.Interning.Cache as Cache;
+uses Native.Runtime.Libraries as Libraries;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Output as Output;
+uses Native.Runtime.Overflow.Platform as Overflow;
+uses Native.Runtime.Process.Platform as Platform;
+uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.Profile.Metrics as Metrics;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Native.Runtime.Termination.Platform as Termination;
+uses Native.Runtime.Text as Text;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the shared process startup and lifetime cells.
+@Rt.Routine
+public function State(): Mem.Address;
+begin
+  return RuntimeState.Process();
+end function;
+
+@Rt.Routine
+function DiagnosticMode(): uint64;
+begin
+  const Key: Mem.Address := Mem.Text('FPAS_TEST_DIAGNOSTICS');
+  const Native: Mem.Address := Environment.Read(Key, false);
+  if Native = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+  #if target.os = 'windows'
+  const Format: Mem.Address := Platform.ToUtf8(Native);
+  Mem.Free(Native);
+  if Format = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+  #else
+  const Format: Mem.Address := Native;
+  #endif
+  const Size: uint64 := Text.TextLength(Format);
+  const Mode: uint64 := if (Size = cast 8 as uint64) and Text.StartsWith(
+    Format,
+    Mem.Text('jsonl-v1')
+  )
+  then
+    cast 1 as uint64
+  elsif (Size = cast 16 as uint64) and Text.StartsWith(Format, Mem.Text('jsonl-v1-verbose')) then
+    cast 2 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  Mem.Free(Format);
+  if Mode <> cast 0 as uint64 then
+    Environment.Remove(Key);
+  end if;
+
+  return Mode;
+end function;
+
+@Rt.Routine
+procedure Start(Heap: Mem.Address; Storage: Mem.Address; Count: uint64; Values: Mem.Address);
+begin
+  #if target.os = 'windows'
+  Platform.ConfigureStreams();
+  #endif
+  Overflow.Install();
+  Termination.Install();
+  Mem.StoreU64(
+    Storage, Layout.ProcessStats, if Policy.Configure(Heap) then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if
+  );
+  if Mem.LoadU8(Heap, Layout.HeapStress) = cast 0 as uint8 then
+    Mem.StoreAddress(Storage, Layout.ProcessInterned, Cache.Create());
+  end if;
+
+  Platform.OpenArguments(Storage, Count, Values);
+  Mem.StoreU64(Storage, Layout.ProcessDiagnosticMode, DiagnosticMode());
+  const Monitor: Mem.Address := Profile.Start();
+  Mem.StoreAddress(Storage, Layout.ProcessProfiler, Monitor);
+  // Generated frames take the runtime entry and exit paths while the profiler runs.
+  ExecutionState.SetHooks(Monitor <> Mem.NullAddress);
+end procedure;
+
+@Rt.Routine
+function Arguments(Startup: Mem.Address; Frame: Mem.Address; Root: Mem.Address): uint64;
+begin
+  const Count: uint64 := Mem.LoadU64(Startup, Layout.ProcessArgumentCount);
+  if Count > cast 2305843009213693951 as uint64 then
+    Objects.Fail(cast 24 as uint64);
+  end if;
+  const Items: Mem.Address := Objects.Allocate(
+    Layout.KindReferenceArray,
+    Count,
+    Count * Layout.WordSize
+  );
+  Mem.StoreAddress(Root, cast 0 as uint64, Items);
+  Roots.Push(Frame, Root);
+
+  const Values: Mem.Address := Mem.LoadAddress(Startup, Layout.ProcessArguments);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Bytes: Mem.Address := Mem.LoadAddress(Values, Index * Layout.WordSize);
+    const Size: uint64 := Text.TextLength(Bytes);
+    if not Utf8.Valid(Bytes, Size) then
+      discard Mem.Service(
+        cast 29 as uint64,
+        cast 0 as uint64,
+        Mem.AddressBits(Mem.Text('Program arguments must be valid UTF-8')),
+        cast 0 as uint64
+      );
+    end if;
+    const Value: uint64 := Mem.Service(
+      cast 4 as uint64,
+      Mem.AddressBits(Bytes),
+      Size,
+      cast 0 as uint64
+    );
+    Objects.WriteField(Items, Index, Value);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Roots.Pop(Frame);
+  return Mem.AddressBits(Items);
+end function;
+
+@Rt.Routine
+function ExecutablePath(): uint64;
+begin
+  const Path: Mem.Address := Platform.ExecutablePath();
+  if Path = Mem.NullAddress then
+    return Mem.Service(cast 4 as uint64, cast 0 as uint64, cast 0 as uint64, cast 0 as uint64);
+  end if;
+  const Value: uint64 := Mem.Service(
+    cast 4 as uint64,
+    Mem.AddressBits(Path),
+    Text.TextLength(Path),
+    cast 0 as uint64
+  );
+  Mem.Free(Path);
+  return Value;
+end function;
+
+@Rt.Routine
+procedure HeapReport(Heap: Mem.Address);
+begin
+  const Out: Mem.Address := Text.New();
+  if Out = Mem.NullAddress then
+    return;
+  end if;
+
+  Text.Append(Out, Mem.Text('native-arc commits='));
+  Text.AppendDecimal(Out, Mem.LoadU64(Heap, Layout.HeapCommits));
+  Text.Append(Out, Mem.Text(' live='));
+  Text.AppendDecimal(Out, Mem.LoadU64(Heap, Layout.HeapLive));
+  Text.Append(Out, Mem.Text(' peak='));
+  Text.AppendDecimal(Out, Mem.LoadU64(Heap, Layout.HeapPeak));
+  Text.Append(Out, Mem.Text(' root-visits='));
+  Text.AppendDecimal(Out, Mem.LoadU64(Heap, Layout.HeapRootVisits));
+  Text.Append(Out, Mem.Text(' recovered='));
+  Text.AppendDecimal(Out, Mem.LoadU64(Heap, Layout.HeapRecovered));
+  Text.Append(Out, Mem.Text(' reused='));
+  Text.AppendDecimal(Out, Mem.LoadU64(Heap, Layout.HeapReused));
+  Text.Append(Out, Mem.Text(' settles='));
+  Text.AppendDecimal(Out, Mem.LoadU64(Heap, Layout.HeapSettles));
+  Text.Append(Out, Mem.Text(' heap=fpas'#10));
+  if not Text.Failed(Out) then
+    discard Output.WriteError(Text.Data(Out), Text.Length(Out));
+  end if;
+
+  Text.Dispose(Out);
+end procedure;
+
+@Rt.Routine
+procedure Finish(Heap: Mem.Address; Storage: Mem.Address; RequestedStatus: uint64);
+begin
+  var Status: uint64 := RequestedStatus;
+  const Execution: Mem.Address := ExecutionState.Current();
+  const Monitor: Mem.Address := Mem.LoadAddress(Storage, Layout.ProcessProfiler);
+  if (Mem.LoadU8(Execution, Layout.ExecutionFailed) = cast 0 as uint8)
+    and (Mem.LoadU8(Execution, Layout.ExecutionCancelled) = cast 0 as uint8)
+    and (Mem.LoadAddress(Execution, Layout.ExecutionFrames) <> Mem.NullAddress)
+  then
+    const Message: Mem.Address := Mem.Text('fpas-native: unbalanced native scope at exit'#10);
+    discard Output.WriteError(Message, Text.TextLength(Message));
+    Status := cast 1 as uint64;
+  end if;
+
+  Frames.Drain(Execution, Monitor);
+  if ExecutionState.Active() <> Mem.NullAddress then
+    // A task resumes its scheduler after frame cleanup.
+    ExecutionState.Complete();
+    Raw.Abort();
+    return;
+  end if;
+
+  Debugger.CloseNative();
+  Mem.StoreU64(Execution, Layout.ExecutionFailureValue, cast 0 as uint64);
+  const GlobalFrame: Mem.Address := Mem.LoadAddress(Storage, Layout.ProcessGlobals);
+  if GlobalFrame <> Mem.NullAddress then
+    Frames.RetireLocals(GlobalFrame);
+    Mem.Zero(GlobalFrame, Layout.FrameSize);
+    Mem.StoreAddress(Storage, Layout.ProcessGlobals, Mem.NullAddress);
+  end if;
+  const Interned: Mem.Address := Mem.LoadAddress(Storage, Layout.ProcessInterned);
+  Arc.CloseInterned(Heap, Interned);
+  Mem.StoreAddress(Storage, Layout.ProcessInterned, Mem.NullAddress);
+  Mem.Free(Interned);
+  if Monitor <> Mem.NullAddress then
+    Metrics.SetBeforeCleanup(Monitor, Mem.LoadU64(Heap, Layout.HeapLive));
+  end if;
+
+  Pins.Close();
+  Policy.Finish(Heap);
+  Host.Close();
+  if Mem.LoadU64(Storage, Layout.ProcessStats) <> cast 0 as uint64 then
+    HeapReport(Heap);
+  end if;
+
+  const LibraryCell: Mem.Address := Addressing.At(Storage, Layout.ProcessLibraries);
+  if Mem.LoadAddress(LibraryCell, cast 0 as uint64) <> Mem.NullAddress then
+    const Closed: boolean := Libraries.Close(LibraryCell);
+    if not Closed and (Status = cast 0 as uint64) then
+      Status := cast 1 as uint64;
+    end if;
+  end if;
+  #if target.os = 'windows'
+  Platform.CloseArguments(Storage);
+  #endif
+  const FinalStatus: uint64 := if Status = cast 0 as uint64 then
+    Mem.LoadU64(Storage, Layout.ProcessExitCode)
+  else
+    Status
+  end if;
+  if Monitor <> Mem.NullAddress then
+    Mem.StoreAddress(Storage, Layout.ProcessProfiler, Mem.NullAddress);
+    ExecutionState.SetHooks(false);
+    Metrics.SetRecovered(Monitor, Mem.LoadU64(Heap, Layout.HeapRecovered));
+    Profile.Finish(
+      Monitor,
+      FinalStatus,
+      Mem.LoadU64(Heap, Layout.HeapLive),
+      Mem.LoadU64(Heap, Layout.HeapPeak)
+    );
+  end if;
+
+  // A termination request ends the process with its signal or console status after cleanup.
+  Termination.Conclude();
+  Raw.Exit(cast FinalStatus as int32);
+end procedure;
+
+// Report Failure with the process diagnostic mode. Scratch holds one OS output word.
+@Rt.Routine
+public function Report(
+  Heap: Mem.Address;
+  Failure: Mem.Address;
+  Related: boolean;
+  Scratch: Mem.Address
+): uint64;
+begin
+  return Diagnostics.Report(
+    Heap,
+    Failure,
+    Related,
+    Mem.LoadU64(State(), Layout.ProcessDiagnosticMode),
+    Scratch
+  );
+end function;
+
+// Record Failure on the active execution, trace its frames, and unwind.
+// Scratch holds one OS output word if the root execution reports the failure.
+@Rt.Routine
+public procedure Fail(Heap: Mem.Address; Failure: Mem.Address; Scratch: Mem.Address);
+begin
+  if ExecutionState.InCallback() then
+    discard Report(Heap, Failure, false, Scratch);
+    Raw.ImmediateExit(cast 1 as int32);
+  end if;
+
+  const Execution: Mem.Address := ExecutionState.Current();
+  var Status: uint64 := cast 1 as uint64;
+  if Frames.SaveFailure(Execution, Failure) and (ExecutionState.Active() = Mem.NullAddress) then
+    Status := Report(Heap, Addressing.At(Execution, Layout.ExecutionFailureValue), false, Scratch);
+  end if;
+
+  Finish(Heap, State(), Status);
+end procedure;
+
+// Mark the active execution as cancelled and release its frames.
+@Rt.Routine
+public procedure Cancel(Heap: Mem.Address);
+begin
+  ExecutionState.CheckSuspension();
+  Mem.StoreU8(ExecutionState.Current(), Layout.ExecutionCancelled, cast 1 as uint8);
+  Finish(Heap, State(), cast 1 as uint64);
+end procedure;
+
+@Rt.Routine
+procedure Raise(Heap: Mem.Address; Words: Mem.Address);
+begin
+  const Failure: Mem.Address := Mem.LoadAddress(Words, cast 0 as uint64);
+  const Scratch: Mem.Address := Mem.LoadAddress(Words, cast 8 as uint64);
+  const Value: uint64 := Mem.LoadU64(Words, cast 16 as uint64);
+  const Code: uint64 := Mem.LoadU64(Words, cast 24 as uint64);
+  const Layouts: Mem.Address := Mem.LoadAddress(Words, cast 32 as uint64);
+  const ValueType: uint64 := Mem.LoadU64(Words, cast 40 as uint64);
+  if (Layouts = Mem.NullAddress) or (Code <> Messages.PanicNumber()) then
+    const Message: uint64 := if Layouts = Mem.NullAddress then
+      Value
+    else
+      Objects.ReadField(Objects.Get(Heap, Value), cast 0 as uint64)
+    end if;
+    if Objects.Kind(Objects.Get(Heap, Message)) <> Layout.KindString then
+      discard Mem.Service(
+        cast 29 as uint64,
+        cast 0 as uint64,
+        Mem.AddressBits(Mem.Text('Expected a native failure message')),
+        cast 0 as uint64
+      );
+      return;
+    end if;
+  end if;
+
+  Mem.StoreU64(Failure, cast 0 as uint64, Value);
+  Objects.WriteU32(Failure, Layout.FailureCode, Code);
+  Mem.StoreAddress(Failure, Layout.FailureAssertionLayouts, Layouts);
+  Objects.WriteU32(Failure, Layout.FailureAssertionType, ValueType);
+  Fail(Heap, Failure, Scratch);
+end procedure;
+
+// Dispatch a process operation with its operands in Words.
+@Rt.Entry('process')
+@Rt.Routine
+public function Run(Heap: Mem.Address; Operation: uint64; Words: Mem.Address): uint64;
+begin
+  const Storage: Mem.Address := State();
+  if Operation = cast 1 as uint64 then
+    Start(
+      Heap,
+      Storage,
+      Mem.LoadU64(Words, cast 0 as uint64),
+      Mem.LoadAddress(Words, cast 8 as uint64)
+    );
+  elsif Operation = cast 2 as uint64 then
+    return Arguments(
+      Storage,
+      Mem.LoadAddress(Words, cast 0 as uint64),
+      Mem.LoadAddress(Words, cast 8 as uint64)
+    );
+  elsif Operation = cast 3 as uint64 then
+    return ExecutablePath();
+  elsif Operation = cast 4 as uint64 then
+    Mem.StoreU64(Storage, Layout.ProcessExitCode, Mem.LoadU64(Words, cast 0 as uint64));
+  elsif Operation = cast 5 as uint64 then
+    Finish(Heap, Storage, Mem.LoadU64(Words, cast 0 as uint64));
+  elsif Operation = cast 6 as uint64 then
+    const Failure: Mem.Address := Mem.LoadAddress(Words, cast 0 as uint64);
+    Diagnostics.SetText(
+      Failure,
+      Mem.LoadAddress(Words, cast 16 as uint64),
+      Mem.LoadAddress(Words, cast 24 as uint64)
+    );
+    Fail(Heap, Failure, Mem.LoadAddress(Words, cast 8 as uint64));
+  elsif Operation = cast 7 as uint64 then
+    Raise(Heap, Words);
+  else
+    Objects.Fail(cast 0 as uint64);
+  end if;
+
+  return cast 0 as uint64;
+end function;
+
+end unit;
+

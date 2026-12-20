@@ -1,0 +1,91 @@
+// [Documentation](../../../README.md#voice)
+
+unit Pages.Voice.View;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Ai as AI;
+uses Std.Ui.Gui.Audio as A;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Voice.State as Demo;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Demo.Action;
+
+function Control(Id: string; Content: A.Item; Index: int64): View;
+  function Change(Value: A.Event): Demo.Action;
+  begin
+    return Demo.Action.Audio(Index, Value);
+  end function;
+
+begin
+  return View.Audio(A.Scene(Id := Id, Content := Content, Changed := Some(Change)));
+end function;
+
+function Compose(Value: AI.Event): Demo.Action;
+begin
+  return Demo.Action.Compose(Value);
+end function;
+
+// Render the recorded notes, simulated call and two standalone waveforms.
+public function Sections(S: Demo.State): array of View;
+begin
+  var Notes: array of View := [];
+  for K: int64 := 0 to S.Notes.Length() - 1 do
+    Notes := Notes + [
+      Control('note-' + Format.Int64(K, Format.Radix.Decimal), A.Item.VoiceNote(S.Notes[K]), K)
+    ];
+  end for;
+  const Composer: AI.Composer := AI.Composer(
+    Draft := S.Draft,
+    Capacity := 256,
+    Placeholder := 'Message',
+    Mic := true,
+    Recording := S.Recording,
+    Levels := S.Take,
+    Seconds := (cast S.Take.Length() as float32) / 20.0
+  );
+  const Chat: AI.Scene of (Demo.Action, View) := AI.Scene(
+    Id := 'composer',
+    Content := AI.Item.ChatComposer(Composer),
+    Changed := Some(Compose)
+  );
+  return [
+    SectionsUi.Section(
+      'Voice messages',
+      'Press the microphone to record: the strip scrolls with the level. Cancel throws the take away, send adds it below.'
+    ),
+    View.Container(
+      L.BoxOptions(Gap := 10.0, Width := L.Extent.Fill, MaxWidth := 620.0),
+      Notes + [View.Ai(Chat)]
+    ),
+    SectionsUi.Section(
+      'Voice session',
+      'Both voices on one timeline, with the live transcript. While it thinks there is no sound, so the strip stays flat.'
+    ),
+    View.CardSurface(
+      L.CardOptions(Padding := 20.0, Width := L.Extent.Fill, MaxWidth := 620.0),
+      [Control('call', A.Item.VoiceSession(Demo.Session(S)), -1)], None
+    ),
+    SectionsUi.Section(
+      'Voice waveform',
+      'The strip on its own: the newest levels scroll in from the right, a finished clip fits the width and seeks.'
+    ),
+    View.Container(
+      L.BoxOptions(Gap := 12.0, Width := L.Extent.Fill, MaxWidth := 620.0), [
+        Control('live', A.Item.VoiceWave(A.Wave(Data := S.Call)), -1),
+        Control(
+          'clip',
+          A.Item.VoiceWave(
+            A.Wave(Data := A.Signal(Levels := S.Clip), Progress := Some(S.Progress))
+          ),
+          -1
+        )
+      ]
+    )
+  ];
+end function;
+
+end unit;
+

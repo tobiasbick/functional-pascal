@@ -1,0 +1,37 @@
+// [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program ParallelGraph;
+
+function Double(Value: int64): int64;
+begin
+  var Local: int64 := Value;
+
+  Local := Local * 2;
+  return Local;
+end function;
+
+function Missing(): result of (int64, string);
+begin
+  return Error('unavailable');
+end function;
+
+begin
+  parallel
+    const Total: int64 := Double(Second) + First;
+    const First: int64 := 20;
+    const Second: int64 := 11;
+    const MaybeValue: result of (int64, string) := Missing();
+    const Available: boolean := MaybeValue is Ok(_);
+  end parallel;
+
+  if Total <> 42 then
+    panic('dependency order');
+  end if;
+
+  if Available then
+    panic('expected error result');
+  end if;
+end;
+
+end program;
+

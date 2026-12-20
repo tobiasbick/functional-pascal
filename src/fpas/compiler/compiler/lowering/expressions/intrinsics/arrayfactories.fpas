@@ -1,0 +1,155 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.ArrayFactories;
+
+uses Std.Text.Format as Format;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+
+// Reject a negative factory count using the checked conversion to uint64.
+public procedure ValidateCount(Quantity: int64);
+begin
+  const Checked: int64 := ImageRoutines.AddRegister(ImageWire.UInt64Type);
+  discard ImageRoutines.Emit(ImageWire.OpConvert, Checked, Quantity, 0, 0);
+end procedure;
+
+function EmptyArray(Layout: int64): int64;
+begin
+  const Output: int64 := ImageRoutines.AddValueOrOwner(Layout);
+  discard ImageRoutines.Emit(ImageWire.OpMakeAggregate, Output, 0, 0, 0);
+  return Output;
+end function;
+
+// Append repeated values in powers of two to keep the total copy work linear.
+function FillItems(Quantity: int64; ValueReg: int64; Layout: int64): int64;
+begin
+  ValidateCount(Quantity);
+  const Output: int64 := EmptyArray(Layout);
+  const Chunk: int64 := ImageRoutines.AddRegister(Layout);
+  discard ImageRoutines.Emit(ImageWire.OpMakeAggregate, Chunk, ValueReg, 1, 0);
+  const Remaining: int64 := Compound.CopyRegister(Quantity, ImageWire.Int64Type);
+  const Zero: int64 := Compound.IntegerRegister(0, ImageWire.Int64Type);
+  const Two: int64 := Compound.IntegerRegister(2, ImageWire.Int64Type);
+
+  const LoopStart: int64 := ImageRoutines.Label();
+  const LoopBranch: int64 := ImageRoutines.Emit(
+    ImageWire.OpBranch,
+    Compound.CompareRegisters(Remaining, Zero, 4),
+    0,
+    0,
+    0
+  );
+  ImageRoutines.Patch(LoopBranch, 1, ImageRoutines.CurrentCodeCount);
+  const Remainder: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+  discard ImageRoutines.Emit(ImageWire.OpMod, Remainder, Remaining, Two, 0);
+  const OddBranch: int64 := ImageRoutines.Emit(
+    ImageWire.OpBranch,
+    Compound.CompareRegisters(Remainder, Zero, 1),
+    0,
+    0,
+    0
+  );
+  ImageRoutines.Patch(OddBranch, 1, ImageRoutines.CurrentCodeCount);
+  discard ImageRoutines.Emit(ImageWire.OpConcat, Output, Output, Chunk, 0);
+  ImageRoutines.Patch(OddBranch, 2, ImageRoutines.CurrentCodeCount);
+
+  discard ImageRoutines.Emit(ImageWire.OpIdiv, Remaining, Remaining, Two, 0);
+  const DoubleBranch: int64 := ImageRoutines.Emit(
+    ImageWire.OpBranch,
+    Compound.CompareRegisters(Remaining, Zero, 4),
+    0,
+    0,
+    0
+  );
+  ImageRoutines.Patch(DoubleBranch, 1, ImageRoutines.CurrentCodeCount);
+  discard ImageRoutines.Emit(ImageWire.OpConcat, Chunk, Chunk, Chunk, 0);
+  ImageRoutines.Patch(DoubleBranch, 2, ImageRoutines.CurrentCodeCount);
+  discard ImageRoutines.Emit(ImageWire.OpJump, LoopStart, 0, 0, 0);
+  ImageRoutines.Patch(LoopBranch, 2, ImageRoutines.CurrentCodeCount);
+  return Output;
+end function;
+
+// Emit a fixed-length loop for Quantity elements of Layout. Generate calls Source for
+// each index. A fill repeats the already evaluated Source. Return the array register.
+public function GenerateItems(
+  Quantity: int64;
+  Source: int64;
+  Layout: int64;
+  Generate: boolean
+): int64;
+begin
+  ValidateCount(Quantity);
+  const Output: int64 := EmptyArray(Layout);
+  const Index: int64 := Compound.IntegerRegister(0, ImageWire.Int64Type);
+  const One: int64 := Compound.IntegerRegister(1, ImageWire.Int64Type);
+  const OwnsElements: boolean := ImageTypes.TypeOwns(Layout);
+  var Element: int64 := Source;
+  if Generate then
+    Element := ImageRoutines.AddValueOrOwner(ImageTypes.TypePart(Layout, 1));
+  end if;
+  const NextArray: int64 := ImageRoutines.AddValueOrOwner(Layout);
+
+  const LoopStart: int64 := ImageRoutines.Label();
+  const LoopBranch: int64 := ImageRoutines.Emit(
+    ImageWire.OpBranch,
+    Compound.CompareRegisters(Index, Quantity, 2),
+    0,
+    0,
+    0
+  );
+  ImageRoutines.Patch(LoopBranch, 1, ImageRoutines.CurrentCodeCount);
+  if Generate then
+    discard ImageRoutines.Emit(ImageWire.OpCallValue, Element, Source, Index, 1);
+  end if;
+
+  if OwnsElements then
+    discard ImageRoutines.Emit(ImageWire.OpAppendOwned, NextArray, Output, Element, 0);
+    discard ImageRoutines.Emit(ImageWire.OpMoveOwned, Output, NextArray, 0, 0);
+  else
+    discard ImageRoutines.Emit(ImageWire.OpMakeAggregate, NextArray, Element, 1, 0);
+    discard ImageRoutines.Emit(ImageWire.OpConcat, Output, Output, NextArray, 0);
+  end if;
+
+  discard ImageRoutines.Emit(ImageWire.OpAdd, Index, Index, One, 0);
+  discard ImageRoutines.Emit(ImageWire.OpJump, LoopStart, 0, 0, 0);
+  ImageRoutines.Patch(LoopBranch, 2, ImageRoutines.CurrentCodeCount);
+  return Output;
+end function;
+
+// Return a cached or newly emitted factory routine of callable layout Signature. Generate
+// selects index-based generation instead of repetition.
+public function Wrapper(Generate: boolean; Signature: int64): int64;
+begin
+  var Name: string := 'array.createfilled';
+  if Generate then
+    Name := 'array.generate';
+  end if;
+  const Key: string := Name + ':' + Format.Int64(Signature, Format.Radix.Decimal);
+  if Key in ImageRoutines.ConstructorWrappers then
+    return ImageRoutines.ConstructorWrappers[Key];
+  end if;
+
+  const Saved: ImageRoutines.FunctionBuffer := ImageRoutines.SuspendFunction();
+  const Slot: int64 := ImageRoutines.ReserveFunction();
+  const Spec: ImageTypes.CallableSignature := ImageTypes.CallableOf(Signature);
+  const Quantity: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+  const Second: int64 := ImageRoutines.AddRegister(Spec.ParamTypes[1]);
+  var Output: int64 := 0;
+  if Generate then
+    Output := GenerateItems(Quantity, Second, Spec.ResultType, true);
+  else
+    Output := FillItems(Quantity, Second, Spec.ResultType);
+  end if;
+
+  discard ImageRoutines.Emit(ImageWire.OpReturn, Output, 0, 0, 0);
+  ImageRoutines.FinishFunctionAt(Slot, Name.ToUtf8Bytes(), Signature, 0);
+  ImageRoutines.ResumeFunction(Saved);
+  ImageRoutines.ConstructorWrappers[Key] := Slot;
+  return Slot;
+end function;
+
+end unit;
+

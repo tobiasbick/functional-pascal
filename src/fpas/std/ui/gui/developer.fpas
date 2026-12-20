@@ -1,0 +1,461 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/developer.md)
+
+unit Std.Ui.Gui.Developer;
+
+// Trace lane.
+public type Lane = record
+  // Lane caption.
+  public Name: string;
+  // Show only the first level.
+  public Collapsed: boolean := false;
+end record;
+
+// Timed operation.
+public type Span = record
+  // Operation name.
+  public Name: string;
+  // Start in seconds.
+  public Start: float64;
+  // End in seconds.
+  public Finish: float64;
+  // Zero-based lane.
+  public Track: int32;
+  // Nesting level.
+  public Depth: int32;
+end record;
+
+// Labeled instant.
+public type Marker = record
+  // Label.
+  public Name: string;
+  // Seconds.
+  public Time: float64;
+  // CUI tone index.
+  public Tone: int32 := 0;
+end record;
+
+// Trace viewport and measurement.
+public type Window = record
+  // Left time in seconds.
+  public Start: float64 := 0.0;
+  // Right time or zero to fit.
+  public Finish: float64 := 0.0;
+  // Vertical offset.
+  public Scroll: float32 := 0.0;
+  // Measurement start.
+  public First: float64 := 0.0;
+  // Measurement end.
+  public Last: float64 := 0.0;
+end record;
+
+// Trace navigation state.
+public type Timeline = record
+  // Unix seconds at time zero. Zero keeps the elapsed time ruler.
+  public ClockEpoch: float64 := 0.0;
+  // Use UTC for clock labels. The default uses local time.
+  public Utc: boolean := false;
+  // Lane names and folding.
+  public Lanes: array of Lane;
+  // Displayed interval.
+  public Range: Window := Window();
+  // Sorted span index.
+  public Selected: int32 := -1;
+end record;
+
+// Network waterfall row.
+public type Request = record
+  // Resource URL.
+  public Name: string;
+  // HTTP method.
+  public Method: string;
+  // Response code or zero.
+  public Status: int32;
+  // Resource type.
+  public Kind: string;
+  // Response size.
+  public Bytes: float64;
+  // Start in seconds.
+  public Start: float64;
+  // Six phase durations in seconds.
+  public Timing: array of float32;
+end record;
+
+// Dependency node.
+public type Vertex = record
+  // Name.
+  public Label: string;
+  // Subtitle.
+  public Detail: string := '';
+  // CUI tone index.
+  public Tone: int32 := 0;
+end record;
+
+// Directed dependency.
+public type Edge = record
+  // Origin index.
+  public Source: int32;
+  // Destination index.
+  public Target: int32;
+end record;
+
+// Commit graph row.
+public type Commit = record
+  // Short revision.
+  public Hash: string;
+  // Summary.
+  public Message: string;
+  // Display name.
+  public Author: string;
+  // Relative date.
+  public Date: string;
+  // Reference names.
+  public Refs: string := '';
+  // First parent index.
+  public Parent: int32 := -1;
+  // Second parent index.
+  public Merge: int32 := -1;
+end record;
+
+// Pipeline step.
+public type Job = record
+  // Job title.
+  public Name: string;
+  // Stage index.
+  public Stage: int32;
+  // Pending, running, passed, failed, skipped or canceled (0 through 5).
+  public Status: int32;
+  // Elapsed seconds.
+  public Duration: float32 := -1.0;
+  // Allow failure.
+  public Optional: boolean := false;
+end record;
+
+// Problem list entry.
+public type Diagnostic = record
+  // Error, warning, information or hint (0 through 3).
+  public Severity: int32;
+  // Description.
+  public Message: string;
+  // File name.
+  public Path: string;
+  // Source line.
+  public Line: int32;
+  // Source column.
+  public Column: int32;
+  // Originating tool.
+  public Source: string;
+  // Diagnostic code.
+  public Code: string;
+end record;
+
+// Key-value row.
+public type Pair = record
+  // Name up to 63 UTF-8 bytes.
+  public Key: string := '';
+  // Content up to 255 UTF-8 bytes.
+  public Value: string := '';
+  // Include this row.
+  public Enabled: boolean := true;
+  // Mask the value.
+  public Secret: boolean := false;
+end record;
+
+// Query field.
+public type Field = record
+  // Label.
+  public Name: string;
+  // Text, number, choice or boolean (0 through 3).
+  public Kind: int32;
+  // Values for a choice field.
+  public Choices: array of string := [];
+end record;
+
+// Query node in preorder.
+public type Rule = record
+  // Nesting level.
+  public Depth: int32 := 0;
+  // Start a group.
+  public Group: boolean := false;
+  // Match any child.
+  public Any: boolean := false;
+  // Field index.
+  public Field: int32 := 0;
+  // Operator index for the field type.
+  public Op: int32 := 0;
+  // Operand up to 63 UTF-8 bytes.
+  public Value: string := '';
+end record;
+
+// Keyboard shortcut.
+public type Binding = record
+  // Modifier mask.
+  public Mods: int32;
+  // CUI key code.
+  public Key: int32;
+  // Command name.
+  public Action: string;
+  // Group index.
+  public Category: int32;
+end record;
+
+// Test or suite in preorder.
+public type TestCase = record
+  // Test label.
+  public Name: string;
+  // Nesting level.
+  public Depth: int32;
+  // Pipeline job status.
+  public Status: int32 := 0;
+  // Seconds or negative if pending.
+  public Duration: float32 := 0.0;
+  // Failure detail.
+  public Message: string := '';
+end record;
+
+// Call site.
+public type StackFrame = record
+  // Routine name.
+  public Name: string;
+  // Source path.
+  public Path: string;
+  // Source line.
+  public Line: int32;
+  // Column number.
+  public Column: int32;
+  // Fold with library calls.
+  public LibraryCode: boolean := false;
+  // Source excerpt.
+  public Source: array of string := [];
+  // First excerpt line.
+  public First: int32 := 1;
+end record;
+
+// Source attribution.
+public type Revision = record
+  // Revision identifier.
+  public Hash: string;
+  // Display name.
+  public Author: string;
+  // Commit subject.
+  public Summary: string;
+  // Unix time.
+  public Time: int64;
+end record;
+
+// Coverage totals.
+public type FileStats = record
+  // File path.
+  public Path: string;
+  // Line count.
+  public Lines: int32;
+  // Covered lines.
+  public LinesHit: int32;
+  // Branch count.
+  public Branches: int32;
+  // Covered branches.
+  public BranchesHit: int32;
+  // Routine count.
+  public Routines: int32;
+  // Covered routines.
+  public RoutinesHit: int32;
+end record;
+
+// Endpoint argument.
+public type Parameter = record
+  // Argument name.
+  public Name: string;
+  // Path or query.
+  public Location: string;
+  // Type name.
+  public Kind: string;
+  // Required argument.
+  public Required: boolean;
+  // Help text.
+  public Detail: string;
+end record;
+
+// HTTP endpoint.
+public type Endpoint = record
+  // HTTP verb.
+  public Method: string;
+  // Route.
+  public Path: string;
+  // Description.
+  public Summary: string;
+  // Group label.
+  public Tag: string;
+  // Mark obsolete.
+  public Deprecated: boolean := false;
+  // Accepted arguments.
+  public Params: array of Parameter := [];
+end record;
+
+// Feature availability by environment.
+public type Flag = record
+  // Feature name.
+  public Key: string;
+  // Description.
+  public Detail: string;
+  // Switch positions.
+  public Enabled: array of boolean;
+  // Percentages with zero for everyone.
+  public Share: array of int32;
+end record;
+
+// Daily availability.
+public type Service = record
+  // Service name.
+  public Name: string;
+  // Fractions oldest first or negative for missing data.
+  public Days: array of float32;
+end record;
+
+// Histogram layer.
+public type Series = record
+  // Layer name.
+  public Name: string;
+  // Values in chronological order.
+  public Counts: array of float32;
+  // CUI tone index.
+  public Tone: int32;
+end record;
+
+// Local request and sample response.
+public type Http = record
+  // HTTP verb index.
+  public Method: int32;
+  // Editable address.
+  public Url: string;
+  // Query rows.
+  public Params: array of Pair;
+  // Response code.
+  public Status: int32;
+  // Elapsed time.
+  public Seconds: float64;
+  // Response size.
+  public Bytes: float64;
+  // Offer cancellation.
+  public Loading: boolean := false;
+end record;
+
+// Developer controls. Indices start at zero. A selection of −1 means no selection.
+public type Item = enum
+  // Inspect test Rows and their suites.
+  Tests(Rows: array of TestCase);
+  // Show Frames with Title, Message and source Language.
+  Stack(Frames: array of StackFrame; Title: string; Message: string; Language: string);
+  // Show Lines in Language from First with Owners indexing Revisions relative to Now.
+  Blame(
+    Lines: array of string;
+    Owners: array of int32;
+    Revisions: array of Revision;
+    Language: string;
+    Now: int64;
+    First: int32
+  );
+  // Aggregate Files by folder.
+  Coverage(Files: array of FileStats);
+  // Match Pattern against Subject with Flags.
+  Regex(Pattern: string; Subject: string; Flags: int32);
+  // Edit Value and synchronize the query under ParamsId.
+  RequestBar(Value: Http; ParamsId: string);
+  // Browse Endpoints with Selected expanded.
+  Api(Endpoints: array of Endpoint; Selected: int32);
+  // Edit Features across Environments.
+  Flags(Features: array of Flag; Environments: array of string);
+  // Show Services through Year, Month and Day.
+  Uptime(Services: array of Service; Year: int32; Month: int32; Day: int32);
+  // Plot Layers from Start in Bucket seconds with selection First to Last and Utc labels.
+  Histogram(
+    Start: float64;
+    Bucket: float64;
+    Layers: array of Series;
+    First: float64;
+    Last: float64;
+    Utc: boolean
+  );
+  // Inspect sorted Spans and Markers with lane and viewport State.
+  Trace(State: Timeline; Spans: array of Span; Markers: array of Marker);
+  // Inspect Requests with Selected row and document load times Dom and Loaded.
+  Waterfall(Requests: array of Request; Selected: int32; Dom: float64; Loaded: float64);
+  // Explore Nodes connected by Edges and highlight Selected.
+  Graph(Nodes: array of Vertex; Edges: array of Edge; Selected: int32);
+  // Browse Rows in newest-first order and highlight Selected.
+  History(Rows: array of Commit; Selected: int32);
+  // Show Jobs in Stages and highlight Selected.
+  Pipeline(Stages: array of string; Jobs: array of Job; Selected: int32);
+  // Group Items by file.
+  Problems(Items: array of Diagnostic);
+  // Edit up to Capacity Rows unless ReadOnly.
+  Headers(Rows: array of Pair; Capacity: int32; ReadOnly: boolean);
+  // Edit Rules for Fields within Capacity unless ReadOnly. Preview adds the query sentence.
+  Query(
+    Fields: array of Field;
+    Rules: array of Rule;
+    Capacity: int32;
+    ReadOnly: boolean;
+    Preview: boolean
+  );
+  // Edit Cron relative to Now in Unix seconds. Show Count future runs in UTC when Utc is true.
+  Schedule(Cron: string; Now: int64; Utc: boolean; Count: int32);
+  // Show Bindings by Categories under the modifier mask Mods.
+  Keymap(Categories: array of string; Bindings: array of Binding; Mods: int32);
+end enum;
+
+// Proposed changes for the active control.
+public type Event = enum
+  // Activate Activated or run Run or All tests.
+  TestAction(Activated: int32; Run: int32; All: boolean);
+  // Inspect frame Index.
+  FrameClicked(Index: int32);
+  // Open revision Index.
+  RevisionClicked(Index: int32);
+  // Open file Index.
+  FileOpened(Index: int32);
+  // Commit Pattern, Subject and Flags and report Valid, Matches and ErrorText.
+  Matched(
+    Pattern: string;
+    Subject: string;
+    Flags: int32;
+    Valid: boolean;
+    Matches: int32;
+    ErrorText: string
+  );
+  // Commit Value and handle Send or Cancel in the application.
+  Requested(Value: Http; Send: boolean; Cancel: boolean);
+  // Keep Selected and handle a request to try TryIt.
+  EndpointChanged(Selected: int32; TryIt: int32);
+  // Apply Enabled and Share to flag Index in Environment.
+  FlagChanged(Index: int32; Environment: int32; Enabled: boolean; Share: int32);
+  // Inspect Day for ServiceIndex.
+  DayHovered(ServiceIndex: int32; Day: int32);
+  // Keep the selection from First to Last.
+  RangeChanged(First: float64; Last: float64);
+  // Commit the updated trace State.
+  Inspect(State: Timeline);
+  // Store Index for a chart, graph or pipeline. Activated indicates an open action.
+  SelectRow(Index: int32; Activated: boolean);
+  // Open the problem at Index.
+  OpenProblem(Index: int32);
+  // Replace the header Rows.
+  Pairs(Rows: array of Pair);
+  // Replace the query Nodes.
+  Rules(Nodes: array of Rule);
+  // Store Cron with its validity flag and Next run.
+  Scheduled(Cron: string; Valid: boolean; Next: int64);
+  // Show the modifier layer Mods. Key identifies a clicked key or zero.
+  Keys(Mods: int32; Key: int32; Conflicts: int32);
+end enum;
+
+// Developer control with messages of type M.
+public type Scene of M = record
+  // Local identity.
+  public Id: string;
+  // Control and committed values.
+  public Content: Item;
+  // Convert events to application messages.
+  public Changed: function(Value: Event): M;
+end record;
+
+end unit;
+

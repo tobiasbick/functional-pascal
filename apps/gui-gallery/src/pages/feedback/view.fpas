@@ -1,0 +1,362 @@
+// [Documentation](../../../README.md#feedback)
+
+unit Pages.Feedback.View;
+
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Feedback.State as Local;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Local.Message;
+
+function Alerts(Warning: boolean): View;
+begin
+  var Items: array of View := [
+    View.Alert(
+      'version',
+      'A new version is available',
+      F.AlertStyle(Description := 'Restart to update to 1.1.'),
+      None
+    ),
+    View.Alert(
+      'payment',
+      'Payment received',
+      F.AlertStyle(Description := 'Your invoice was paid on November 5.', Tone := F.Tone.Success),
+      None
+    )
+  ];
+  if Warning then
+    Items := Items + [
+      View.Alert(
+        'storage',
+        'Storage almost full',
+        F.AlertStyle(Description := 'You have used 92% of your plan.', Tone := F.Tone.Warning),
+        Some(Local.Message.DismissStorage)
+      )
+    ];
+  end if;
+
+  return View.Container(
+    Layout.BoxOptions(Gap := 10.0),
+    Items + [
+      View.Alert(
+        'build',
+        'Build failed',
+        F.AlertStyle(
+          Description := 'Missing symbol cui_frame in main.c line 42.',
+          Tone := F.Tone.Danger
+        ),
+        None
+      )
+    ]
+  );
+end function;
+
+function Grid(Children: array of View): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0),
+    Children
+  );
+end function;
+
+function Card(Title: string; Gap: float32; Children: array of View): View;
+begin
+  return View.CardSurface(
+    Layout.CardOptions(Gap := Gap),
+    [View.Heading(Title, 4)] + Children,
+    None
+  );
+end function;
+
+function Progress(): View;
+begin
+  return Card(
+    'Progress', 18.0, [
+      View.Progress(0.68, F.ProgressStyle(Label := 'Uploading assets', ShowValue := true)),
+      View.Progress(0.0, F.ProgressStyle(Label := 'Indexing', Indeterminate := true)),
+      View.Progress(
+        0.42,
+        F.ProgressStyle(Label := 'Exporting clip.mp4', ShowValue := true, Dither := true)
+      ),
+      View.Progress(
+        0.0,
+        F.ProgressStyle(Label := 'Syncing library', Indeterminate := true, Dither := true)
+      ),
+      View.Meter('Storage', 18.4, 20.0, 'GB'),
+      SectionsUi.Line(
+        [
+          View.Spinner(16.0, F.SpinnerStyle.Arc, Layout.Color.Default),
+          View.Spinner(22.0, F.SpinnerStyle.Arc, Layout.Color.Default),
+          View.Spinner(28.0, F.SpinnerStyle.Arc, Layout.Color.Default)
+        ], 16.0
+      )
+    ]
+  );
+end function;
+
+function Lines(First: float32; Second: float32; Height: float32): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(Gap := 8.0, Width := Layout.Extent.Fill), [
+      View.Skeleton(Layout.Extent.Percent(First), Height),
+      View.Skeleton(Layout.Extent.Percent(Second), Height)
+    ]
+  );
+end function;
+
+function Loading(): View;
+begin
+  return Card(
+    'Loading', 14.0, [
+      SectionsUi.Line(
+        [View.Skeleton(Layout.Extent.Fixed(40.0), 40.0), Lines(70.0, 45.0, 12.0)],
+        12.0
+      ),
+      View.Skeleton(Layout.Extent.Fill, 88.0),
+      View.Skeleton(Layout.Extent.Percent(90.0), 12.0),
+      View.Skeleton(Layout.Extent.Percent(60.0), 12.0),
+      View.SkeletonGroup(
+        true, 10.0, View.Group(
+          [
+            View.Container(
+              Layout.BoxOptions(
+                Flow := Layout.Flow.Row,
+                Gap := 12.0,
+                Align := Layout.Alignment.Center,
+                Width := Layout.Extent.Fill
+              ),
+              [View.Skeleton(Layout.Extent.Fixed(32.0), 32.0), Lines(60.0, 40.0, 8.0)]
+            ),
+            View.Skeleton(Layout.Extent.Fill, 8.0)
+          ]
+        )
+      )
+    ]
+  );
+end function;
+
+function Secondary(Value: string): View;
+begin
+  return View.StyledText(
+    Value,
+    Nav.TextStyle(Color := Layout.Color.Theme(Layout.ColorRole.TextSecondary))
+  );
+end function;
+
+function Pill(Style: F.SpinnerStyle; Caption: string): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 8.0,
+      Align := Layout.Alignment.Center,
+      PadX := 11.0,
+      PadY := 6.0,
+      Radius := 999.0,
+      Border := 1.0,
+      Background := Layout.Color.Theme(Layout.ColorRole.Surface)
+    ),
+    [View.Spinner(14.0, Style, Layout.Color.Default), Secondary(Caption)]
+  );
+end function;
+
+function Spinners(Status: F.Status): View;
+begin
+  var Dots: array of View := [];
+  for Style: F.SpinnerStyle in [
+    F.SpinnerStyle.Comet,
+    F.SpinnerStyle.DotMatrix,
+    F.SpinnerStyle.FillDrain,
+    F.SpinnerStyle.Radar,
+    F.SpinnerStyle.Ripple,
+    F.SpinnerStyle.Transfer,
+    F.SpinnerStyle.Orbit,
+    F.SpinnerStyle.Bounce,
+    F.SpinnerStyle.Scan,
+    F.SpinnerStyle.Pulse,
+    F.SpinnerStyle.Spiral,
+    F.SpinnerStyle.Plasma
+  ] do
+    Dots := Dots + [View.Spinner(40.0, Style, Layout.Color.Default)];
+  end for;
+  const Caption: string := case Status of
+    when F.Status.Idle: '';
+    when F.Status.Busy: 'Uploading';
+    when F.Status.Success: 'Uploaded';
+    when F.Status.Failed: 'Upload failed';
+  end case;
+  const Ink: Layout.Color := Layout.Color.Theme(Layout.ColorRole.Background);
+  const Saving: View := View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 8.0,
+      Align := Layout.Alignment.Center,
+      PadX := 14.0,
+      PadY := 8.0,
+      Radius := 10.0,
+      Background := Layout.Color.Theme(Layout.ColorRole.Foreground)
+    ), [
+      View.Spinner(14.0, F.SpinnerStyle.Comet, Ink),
+      View.StyledText('Saving…', Nav.TextStyle(Typeface := Nav.Font.Medium, Color := Ink))
+    ]
+  );
+  return Card(
+    'Dither spinners', 14.0, [
+      View.Container(
+        Layout.BoxOptions(
+          Flow := Layout.Flow.Row,
+          Gap := 20.0,
+          Wrap := true,
+          Align := Layout.Alignment.Center
+        ),
+        Dots
+      ),
+      View.Container(
+        Layout.BoxOptions(
+          Flow := Layout.Flow.Row,
+          Gap := 10.0,
+          Wrap := true,
+          Align := Layout.Alignment.Center
+        ),
+        [
+          Saving,
+          Pill(F.SpinnerStyle.Orbit, 'Syncing 24 files'),
+          Pill(F.SpinnerStyle.Ripple, 'Connecting')
+        ]
+      ),
+      View.Container(
+        Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 10.0, Align := Layout.Alignment.Center), [
+          View.StyledButton(
+            'upload-button',
+            'Upload',
+            Nav.ButtonStyle(Size := Nav.Size.Small, Disabled := Status = F.Status.Busy),
+            Local.Message.StartUpload
+          ),
+          View.StatusSpinner('upload', Status, 18.0), Secondary(Caption)
+        ]
+      )
+    ]
+  );
+end function;
+
+function Activity(): View;
+begin
+  return Card(
+    'Activity', 14.0, [
+      View.TimelineItem(
+        'Deployed to production',
+        F.TimelineStyle(
+          Time := '2m ago',
+          Description := 'Release 1.0.3 is live in all regions.',
+          Icon := Icons.Rocket,
+          Tone := F.Tone.Success
+        )
+      ),
+      View.TimelineItem(
+        'Review requested',
+        F.TimelineStyle(
+          Time := '1h ago',
+          Description := 'Jonas asked you to review the theming changes.',
+          Icon := Icons.MessageSquare,
+          Tone := F.Tone.Info
+        )
+      ),
+      View.TimelineItem(
+        'Build failed',
+        F.TimelineStyle(
+          Time := '3h ago',
+          Icon := Icons.CircleAlert,
+          Tone := F.Tone.Danger,
+          Last := true
+        )
+      )
+    ]
+  );
+end function;
+
+function Goals(): View;
+begin
+  return Card(
+    'Goals', 14.0, [
+      View.Container(
+        Layout.BoxOptions(
+          Flow := Layout.Flow.Row,
+          Gap := 24.0,
+          Justify := Layout.Justification.Around
+        ),
+        [View.ProgressRing('Onboarding', 0.72, 104.0), View.ProgressRing('Quota', 0.35, 104.0)]
+      )
+    ]
+  );
+end function;
+
+function Badges(): View;
+begin
+  return View.CardSurface(
+    Layout.CardOptions(Gap := 16.0), [
+      SectionsUi.Line(
+        [
+          View.Badge('Draft', Nav.Size.Medium),
+          View.StyledBadge('Recommended', F.BadgeStyle(Tone := F.Tone.Accent)),
+          View.StyledBadge('Active', F.BadgeStyle(Tone := F.Tone.Success, Dot := true)),
+          View.StyledBadge('Pending', F.BadgeStyle(Tone := F.Tone.Warning, Dot := true)),
+          View.StyledBadge('Overdue', F.BadgeStyle(Tone := F.Tone.Danger, Dot := true)),
+          View.StyledBadge('Beta', F.BadgeStyle(Tone := F.Tone.Violet)),
+          View.StyledBadge('New', F.BadgeStyle(Tone := F.Tone.Info, Solid := true))
+        ], 8.0
+      ),
+      SectionsUi.Line(
+        [
+          View.Avatar('Sam Whitfield', F.AvatarStyle(Points := 40.0, Status := 'online')),
+          View.Avatar('Daniel Mensah', F.AvatarStyle(Points := 40.0, Status := 'busy')),
+          View.Avatar('Rosa Delgado', F.AvatarStyle(Points := 40.0, Square := true)),
+          View.AvatarGroup(
+            [
+              'Kwame Asante',
+              'Hana Novak',
+              'Elif Kaya',
+              'Ben Carter',
+              'Omar Haddad',
+              'Felix Moreau',
+              'Iris Coleman'
+            ],
+            4,
+            32.0
+          )
+        ], 16.0
+      )
+    ], None
+  );
+end function;
+
+// Build page_feedback from the current warning and upload state.
+public function Sections(State: Local.State): array of View;
+begin
+  return [
+    SectionsUi.Section('Alerts', 'Color only when something succeeded, needs attention or failed.'),
+    Alerts(State.StorageWarning),
+    Grid([Progress(), Loading(), Spinners(State.Upload)]),
+    Grid([Activity(), Goals()]),
+    SectionsUi.Section('Badges and avatars', ''), Badges(),
+    View.CardSurface(
+      Layout.CardOptions(), [
+        View.EmptyState(
+          'create-project', 'No projects yet', F.EmptyStyle(
+            Icon := Icons.FolderOpen,
+            Description := 'A project holds your screens, their builds and who can see them.',
+            Action := 'New project',
+            Feedback := Nav.Notice(Title := 'Project created', Success := true)
+          ), Local.Message.Preview
+        )
+      ], None
+    )
+  ];
+end function;
+
+end unit;
+

@@ -1,0 +1,57 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-tls.md#linux)
+
+unit Native.Runtime.Host.Tls.Server;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Ssl
+  linux 'libssl.so.3';
+end library;
+
+// Select the server protocol method.
+@Rt.Routine
+public function Method(): Mem.Address external Ssl name 'TLS_server_method';
+
+// Advance a nonblocking handshake on Channel.
+@Rt.Routine
+public function Handshake(Channel: Mem.Address): int32 external Ssl name 'SSL_accept';
+
+@Rt.Routine
+function Chain(
+  Ctx: Mem.Address;
+  Path: Mem.Address
+): int32 external Ssl name 'SSL_CTX_use_certificate_chain_file';
+
+@Rt.Routine
+function PrivateKey(
+  Ctx: Mem.Address;
+  Path: Mem.Address;
+  Kind: int32
+): int32 external Ssl name 'SSL_CTX_use_PrivateKey_file';
+
+@Rt.Routine
+function CheckKey(Ctx: Mem.Address): int32 external Ssl name 'SSL_CTX_check_private_key';
+
+@Rt.Routine
+procedure PasswordData(
+  Ctx: Mem.Address;
+  Data: Mem.Address
+) external Ssl name 'SSL_CTX_set_default_passwd_cb_userdata';
+
+// Load the chain and matching private key from one PEM file at Path into Ctx.
+@Rt.Routine
+public function Load(Ctx: Mem.Address; Path: Mem.Address): boolean;
+begin
+  // Never prompt for a passphrase on the service's standard input.
+  PasswordData(Ctx, Mem.StaticStorage(8));
+  return Chain(Ctx, Path) = cast 1 as int32 and PrivateKey(
+    Ctx,
+    Path,
+    cast 1 as int32
+  ) = cast 1 as int32
+    and CheckKey(Ctx) = cast 1 as int32;
+end function;
+
+end unit;
+

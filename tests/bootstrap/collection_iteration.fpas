@@ -1,0 +1,346 @@
+// [Documentation](../../docs/pascal/std/collections/iterators.md#tests)
+
+program CollectionIteration;
+
+uses Std.Collections.ArrayDeque as ArrayDeque;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.ArrayView as ArrayView;
+uses Std.Collections.BitSet as BitSet;
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Collections.LinkedHashSet as LinkedHashSet;
+uses Std.Collections.LinkedList as LinkedList;
+uses Std.Collections.PriorityQueue as PriorityQueue;
+uses Std.Collections.Sequences as Sequences;
+uses Std.Collections.Tree as Tree;
+uses Std.Collections.TreeMap as TreeMap;
+uses Std.Collections.TreeSet as TreeSet;
+
+var Reads: int64 := 0;
+var Starts: int64 := 0;
+
+type Row = record
+  public Values: ArrayList.Buffer of int64 := ArrayList.Empty();
+end record;
+
+type Grid = record
+  public First: Row := Row();
+end record;
+
+procedure Require(Condition: boolean; Context: string);
+begin
+  if not Condition then
+    panic(Context);
+  end if;
+end procedure;
+
+procedure ReplaceFirst(var Current: Row);
+begin
+  ArrayList.Set(var Current.Values, 0, 3);
+end procedure;
+
+procedure BorrowedSnapshot();
+begin
+  var Data: Grid := Grid();
+  ArrayList.Append(var Data.First.Values, 1);
+  const Saved: Grid := Data;
+
+  ReplaceFirst(var Data.First);
+  Require(ArrayList.Get(Saved.First.Values, 0) = 1, 'nested borrow changed snapshot');
+  Require(ArrayList.Get(Data.First.Values, 0) = 3, 'nested borrow lost update');
+end procedure;
+
+function Snapshot(Items: ArrayList.Buffer of int64): ArrayList.Buffer of int64;
+begin
+  Starts := Starts + 1;
+  return Items;
+end function;
+
+function CountedRead(var Index: int64): option of int64;
+begin
+  Reads := Reads + 1;
+  if Index = 4 then
+    return None;
+  end if;
+
+  Index := Index + 1;
+  return Some(Index);
+end function;
+
+function Less(Left: int64; Right: int64): boolean;
+begin
+  return Left < Right;
+end function;
+
+function Parity(Item: int64): int64;
+begin
+  return Item mod 2;
+end function;
+
+procedure ListsAndQueues();
+begin
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Seen: array of int64 := [];
+  for Item: int64 in Items do
+    panic('empty list');
+  end for;
+
+  ArrayList.InsertAll(var Items, 0, [1, 2, 3]);
+  for Item: int64 in Snapshot(Items) do
+    if Item = 1 then
+      ArrayList.Append(var Items, 4);
+      continue;
+    end if;
+
+    Seen := Seen + [Item];
+  end for;
+
+  Require((Seen = [2, 3]) and (Starts = 1), 'list snapshot');
+
+  var Ring: ArrayDeque.Queue of int64 := ArrayDeque.Empty();
+  ArrayDeque.PushFront(var Ring, 2);
+  ArrayDeque.PushFront(var Ring, 1);
+  ArrayDeque.PushBack(var Ring, 3);
+  Seen := [];
+  for Item: int64 in Ring do
+    Seen := Seen + [Item];
+  end for;
+
+  Require(Seen = [1, 2, 3], 'deque order');
+
+  var Chain: LinkedList.List of int64 := LinkedList.Empty();
+  LinkedList.AddFirst(var Chain, 2);
+  LinkedList.AddFirst(var Chain, 1);
+  LinkedList.AddLast(var Chain, 3);
+  Seen := [];
+  for Item: int64 in Chain do
+    Seen := Seen + [Item];
+  end for;
+
+  Require(Seen = [1, 2, 3], 'linked list order');
+
+  var Queue: PriorityQueue.Queue of int64 := PriorityQueue.Empty(Less);
+  PriorityQueue.Push(var Queue, 3);
+  PriorityQueue.Push(var Queue, 1);
+  PriorityQueue.Push(var Queue, 2);
+  Seen := [];
+  for Item: int64 in Queue do
+    Seen := Seen + [Item];
+  end for;
+
+  Require((Seen = [1, 2, 3]) and (PriorityQueue.Length(Queue) = 3), 'priority order');
+end procedure;
+
+procedure MapsAndSets();
+begin
+  var Ordered: TreeMap.Table of (int64, string) := TreeMap.Empty();
+  var Hashed: LinkedHashMap.Table of (int64, string) := LinkedHashMap.Empty(
+    LinkedHashMap.HashInt64
+  );
+  TreeMap.Set(var Ordered, 3, 'c');
+  TreeMap.Set(var Ordered, 1, 'a');
+  TreeMap.Set(var Ordered, 2, 'b');
+  LinkedHashMap.Set(var Hashed, 3, 'c');
+  LinkedHashMap.Set(var Hashed, 1, 'a');
+  LinkedHashMap.Set(var Hashed, 2, 'b');
+  discard LinkedHashMap.Remove(var Hashed, 1);
+
+  var Text: string := '';
+  for Entry: LinkedHashMap.Entry of (int64, string) in Hashed do
+    Text := Text + Entry.Value;
+  end for;
+
+  Require(Text = 'cb', 'hash map positions');
+  Text := '';
+  for Entry: TreeMap.Entry of (int64, string) in Ordered do
+    Text := Text + Entry.Value;
+  end for;
+
+  Require(Text = 'abc', 'tree map order');
+
+  var Sorted: TreeSet.Set of int64 := TreeSet.Empty();
+  var Inserted: LinkedHashSet.Set of int64 := LinkedHashSet.Empty(LinkedHashMap.HashInt64);
+  for Item: int64 in [3, 1, 2, 1] do
+    TreeSet.Add(var Sorted, Item);
+    LinkedHashSet.Add(var Inserted, Item);
+  end for;
+  var Keys: array of int64 := [];
+  for Item: int64 in Inserted do
+    Keys := Keys + [Item];
+  end for;
+
+  Require(Keys = [3, 1, 2], 'hash set order');
+  Keys := [];
+  for Item: int64 in Sorted do
+    Keys := Keys + [Item];
+  end for;
+
+  Require(Keys = [1, 2, 3], 'tree set order');
+
+  var Packed: BitSet.Set := BitSet.Empty();
+  for Index: int64 in [200, 64, 63, 3, 0] do
+    BitSet.Include(var Packed, Index);
+  end for;
+
+  Keys := [];
+  for Item: int64 in Packed do
+    Keys := Keys + [Item];
+  end for;
+
+  Require(Keys = [0, 3, 63, 64, 200], 'bit indices across words');
+end procedure;
+
+procedure ViewsAndArenas();
+begin
+  const View: ArrayView.View of int64 := ArrayView.View.Slice([1, 2, 3, 4], 1, 2);
+  var Seen: array of int64 := [];
+  for Item: int64 in View do
+    Seen := Seen + [Item];
+  end for;
+
+  Require(Seen = [2, 3], 'array view indices');
+
+  var Arena: Tree.Arena of int64 := Tree.Empty();
+  discard Tree.Leaf(var Arena, 1);
+  discard Tree.Leaf(var Arena, 2);
+  Seen := [];
+  for Item: Tree.Node of int64 in Arena do
+    Seen := Seen + [Item.Value];
+  end for;
+
+  Require(Seen = [1, 2], 'arena node insertion order');
+end procedure;
+
+procedure IndependentCursors();
+begin
+  Reads := 0;
+  var Input: Iterators.Cursor of int64 := Iterators.Cursor.Positioned(0, CountedRead);
+  Require(Iterators.Cursor.Next(var Input) = Some(1), 'positioned first');
+  var Mapped: Iterators.Cursor of int64 := Iterators.Map(Input, Parity);
+  Require(Reads = 1, 'map must not read ahead');
+  Require(Iterators.Cursor.Next(var Mapped) = Some(0), 'map starts at current position');
+  var Saved: Iterators.Cursor of int64 := Mapped;
+  Require(Iterators.Cursor.Next(var Mapped) = Some(1), 'mapped third');
+  Require(Iterators.Cursor.Next(var Mapped) = Some(0), 'mapped fourth');
+  Require(Iterators.Cursor.Next(var Mapped) is None, 'mapped end');
+  var Finished: Iterators.Cursor of int64 := Iterators.Map(Mapped, Parity);
+  Require(Iterators.Cursor.Next(var Finished) is None, 'mapping exhausted cursor');
+  Require(Iterators.Cursor.Next(var Mapped) is None, 'end is sticky');
+  Require(Reads = 5, 'no reads after end');
+  Require(Iterators.Cursor.Next(var Saved) = Some(1), 'mapped copy saved its position');
+  Require(Iterators.Cursor.Next(var Input) = Some(2), 'map preserves its source');
+
+  var Chain: LinkedList.List of int64 := LinkedList.Empty();
+  LinkedList.AddFirst(var Chain, 2);
+  LinkedList.AddFirst(var Chain, 1);
+  var Links: Iterators.Cursor of int64 := Chain.Iterate();
+  Chain := LinkedList.Empty();
+  Require(Iterators.Cursor.Next(var Links) = Some(1), 'list snapshot');
+  Saved := Links;
+  Require(Iterators.Cursor.Next(var Links) = Some(2), 'link second');
+  Require(Iterators.Cursor.Next(var Links) is None, 'link end');
+  Require(Iterators.Cursor.Next(var Saved) = Some(2), 'link copy saved its position');
+  Reads := 0;
+end procedure;
+
+procedure StateSnapshots();
+begin
+  const Initial: array of string := ['one', 'two', 'three'];
+  var Words: Iterators.Cursor of string := Iterators.Cursor.Start(
+    Initial, function(var Pending: array of string): option of string begin
+      if Pending.Length() = 0 then
+        return None;
+      end if;
+      const Word: string := Pending[0];
+      Pending := Pending[1..Pending.Length() - 1];
+      return Some(Word);
+    end function
+  );
+  Require(Iterators.Cursor.Next(var Words) = Some('one'), 'first managed value');
+  var Saved: Iterators.Cursor of string := Words;
+  Require(Iterators.Cursor.Next(var Words) = Some('two'), 'second managed value');
+  Require(Iterators.Cursor.Next(var Words) = Some('three'), 'third managed value');
+  Require(Iterators.Cursor.Next(var Words) is None, 'empty managed state');
+  Require(Iterators.Cursor.Next(var Saved) = Some('two'), 'saved managed state');
+
+  Reads := 0;
+  var Numbers: Iterators.Cursor of int64 := Iterators.Cursor.Start(0, CountedRead);
+  var Nested: Iterators.Cursor of int64 := Sequences.Take(Sequences.Skip(Numbers, 1), 2);
+  Require(Iterators.Cursor.Next(var Nested) = Some(2), 'nested first');
+  var Copy: Iterators.Cursor of int64 := Nested;
+  Require(Iterators.Cursor.Next(var Nested) = Some(3), 'nested second');
+  Require(Iterators.Cursor.Next(var Nested) is None, 'nested exhausted');
+  Require(Iterators.Cursor.Next(var Nested) is None, 'nested stays exhausted');
+  Require(Iterators.Cursor.Next(var Copy) = Some(3), 'nested snapshot');
+  Require(Iterators.Cursor.Next(var Numbers) = Some(1), 'original scalar state');
+  Require(Reads = 5, 'exact reads');
+  Reads := 0;
+end procedure;
+
+procedure LazyCursors();
+begin
+  const Input: Iterators.Cursor of int64 := Iterators.Cursor.Start(0, CountedRead);
+  var Window: Iterators.Cursor of int64 := Sequences.Take(Sequences.Skip(Input, 1), 2);
+  Require(Reads = 0, 'adapters must be lazy at construction');
+
+  const EmptyWindow: Iterators.Cursor of int64 := Sequences.Take(Input, 0);
+  for Item: int64 in EmptyWindow do
+    panic('zero take');
+  end for;
+
+  Require(Reads = 0, 'zero take must not read the input');
+
+  for Item: int64 in Window do
+    Require(Item = 2, 'skip first');
+    break;
+  end for;
+
+  Require(Reads = 2, 'break must stop reads');
+  Require(Iterators.Cursor.Next(var Window) = Some(2), 'loop advances a cursor snapshot');
+  Require(Iterators.Cursor.Next(var Window) = Some(3), 'take second item');
+  Require(Iterators.Cursor.Next(var Window) is None, 'take limit');
+  Require(Reads = 5, 'take must not read ahead');
+
+  var Seen: array of int64 := [];
+  for Item: int64 in Sequences.Distinct(Iterators.FromArray([3, 1, 3, 2, 1])) do
+    Seen := Seen + [Item];
+  end for;
+
+  Require(Seen = [3, 1, 2], 'distinct first occurrences');
+
+  const Right: Iterators.Cursor of string := Iterators.FromArray(['a', 'b']);
+  var Text: string := '';
+  Seen := [];
+  for Pair: Sequences.Pair of (int64, string) in Sequences.Zip(
+    Iterators.FromArray([1, 2, 3]),
+    Right
+  ) do
+    Text := Text + Pair.Right;
+    Seen := Seen + [Pair.Left];
+  end for;
+
+  Require((Text = 'ab') and (Seen = [1, 2]), 'zip stops at shortest input');
+
+  const Groups: dict of int64 to array of int64 := Sequences.GroupBy(
+    Iterators.FromArray([3, 4, 1, 2]), Parity
+  );
+  Seen := [];
+  for Key: int64 in Groups do
+    Seen := Seen + [Key];
+  end for;
+
+  Require((Seen = [1, 0]) and (Groups[1] = [3, 1]) and (Groups[0] = [4, 2]), 'group order');
+end procedure;
+
+begin
+  BorrowedSnapshot();
+  ListsAndQueues();
+  MapsAndSets();
+  ViewsAndArenas();
+  IndependentCursors();
+  StateSnapshots();
+  LazyCursors();
+end;
+
+end program;
+

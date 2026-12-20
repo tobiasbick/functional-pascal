@@ -1,0 +1,219 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.ProjectCheck.Report;
+
+uses Std.Collections.Dictionaries as Dictionaries;
+
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Project.Build as Projects;
+uses Compiler.Semantic.Model as Semantics;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Workspace.ProjectModel as Model;
+
+// Status of one workspace root in a project check.
+public type Row = record
+  // Project manifest path.
+  public Path: string;
+  // True if the project produced a diagnostic.
+  public Failed: boolean := false;
+  // Failed dependencies that blocked the project.
+  public BlockedBy: array of string := [];
+end record;
+
+// Project outcomes and diagnostics from a project check.
+public type Summary = record
+  // Outcomes in workspace order.
+  public Rows: array of Row := [];
+  // Project progress events in dependency order.
+  public Events: array of string := [];
+  // Diagnostics in report order.
+  public Problems: array of Diagnostics.Diagnostic := [];
+  // True when the diagnostic limit truncated the report.
+  public Limited: boolean := false;
+  // True when the check failed.
+  public Failed: boolean := false;
+end record;
+
+type ProjectResult = record
+  Failed: boolean := false;
+  // Keep the first occurrence of each selected dependency in reference order.
+  BlockedBy: dict of string to boolean := [:];
+end record;
+
+type Results = record
+  Projects: dict of string to Model.ProjectSpec := [:];
+  Roots: dict of string to boolean := [:];
+  Direct: dict of string to array of Diagnostics.Diagnostic := [:];
+  Global: array of Diagnostics.Diagnostic := [];
+  Checked: dict of string to ProjectResult := [:];
+  Reported: dict of string to boolean := [:];
+  Events: array of string := [];
+end record;
+
+function CheckProject(var State: Results; Path: string): ProjectResult;
+begin
+  if Path in State.Checked then
+    return State.Checked[Path];
+  end if;
+
+  // The graph checker already reports cycles. Ignore only the edge to a project in progress.
+  State.Checked[Path] := ProjectResult();
+  var Outcome: ProjectResult := ProjectResult(Failed := Path in State.Direct);
+
+  for Dependency: string in State.Projects[Path].References do
+    const Checked: ProjectResult := CheckProject(var State, Dependency);
+    if not Checked.Failed and (Checked.BlockedBy.Length() = 0) then
+      continue;
+    end if;
+
+    if Dependency in State.Roots then
+      Outcome.BlockedBy[Dependency] := true;
+    else
+      Outcome.Failed := Outcome.Failed or Checked.Failed;
+      for Blocker: string in Checked.BlockedBy do
+        Outcome.BlockedBy[Blocker] := true;
+      end for;
+    end if;
+  end for;
+
+  if Outcome.BlockedBy.Length() > 0 then
+    Outcome.Failed := false;
+  end if;
+
+  if Path in State.Roots then
+    State.Events := State.Events + [Path];
+  end if;
+
+  State.Checked[Path] := Outcome;
+  return Outcome;
+end function;
+
+procedure AddProblems(var State: Results; Owner: string; Issues: array of Diagnostics.Diagnostic);
+begin
+  if Owner in State.Direct then
+    State.Direct[Owner] := State.Direct[Owner] + Issues;
+  else
+    State.Direct[Owner] := Issues;
+  end if;
+end procedure;
+
+function Gather(Checked: Analysis.Snapshot): Results;
+begin
+  var State: Results := Results();
+  for Root: string in Checked.Sources.Roots do
+    State.Roots[Root] := true;
+  end for;
+
+  for Project: Model.ProjectSpec in Checked.Sources.Projects do
+    State.Projects[Project.Path] := Project;
+  end for;
+
+  for Issue: Diagnostics.Diagnostic in Checked.World.Problems do
+    const Path: string := Issue.Source.FilePath;
+    var Owned: boolean := false;
+    for Project: Model.ProjectSpec in Checked.Sources.Projects do
+      if (Path = Project.Path) or (Path = Project.Entry) or (Path in Project.Entries)
+        or (Path in Project.Files) or (Path in Project.InternalFiles)
+      then
+        AddProblems(var State, Project.Path, [Issue]);
+        Owned := true;
+      end if;
+    end for;
+
+    if not Owned then
+      State.Global := State.Global + [Issue];
+    end if;
+  end for;
+
+  for Source: Semantics.UnitSemantics in Checked.World.Units do
+    if Source.Problems.Length() = 0 then
+      continue;
+    end if;
+    var Owned: boolean := false;
+    for Owner: string in Source.ProjectOwners do
+      if not (Owner in State.Projects) then
+        continue;
+      end if;
+
+      Owned := true;
+      AddProblems(var State, Owner, Source.Problems);
+    end for;
+
+    if not Owned then
+      State.Global := State.Global + Source.Problems;
+    end if;
+  end for;
+
+  return State;
+end function;
+
+procedure Collect(var Result: Summary; Issues: array of Diagnostics.Diagnostic; Limit: int64);
+begin
+  for Issue: Diagnostics.Diagnostic in Issues do
+    if Issue in Result.Problems then
+      continue;
+    end if;
+
+    Result.Failed := true;
+    if Result.Problems.Length() = Limit then
+      Result.Limited := true;
+      return;
+    end if;
+
+    Result.Problems := Result.Problems + [Issue];
+  end for;
+end procedure;
+
+// Follow a failed reference only once. Later references take precedence over earlier ones.
+procedure CollectFailures(var Result: Summary; var State: Results; Path: string; Limit: int64);
+begin
+  if Result.Limited or (Path in State.Reported) or not State.Checked[Path].Failed then
+    return;
+  end if;
+
+  State.Reported[Path] := true;
+  const Dependencies: array of string := State.Projects[Path].References;
+  for I: int64 := Dependencies.Length() - 1 downto 0 do
+    if not (Dependencies[I] in State.Roots) then
+      CollectFailures(var Result, var State, Dependencies[I], Limit);
+    end if;
+  end for;
+
+  if (Path in State.Direct) and not Result.Limited then
+    Collect(var Result, State.Direct[Path], Limit);
+  end if;
+end procedure;
+
+// Return the results for the selected roots in Checked, with at most MaxErrors distinct diagnostics.
+public function Build(Checked: Analysis.Snapshot; MaxErrors: int64): Summary;
+requires MaxErrors > 0;
+ensures (Out: Summary): Out.Problems.Length() <= MaxErrors;
+begin
+  var State: Results := Gather(Checked);
+  var Result: Summary := Summary();
+  const Planned: Projects.BuildPlan := Projects.Plan(Checked.Sources, None);
+  case Planned.Problem of
+    when Some(const Issue: Diagnostics.Diagnostic):
+      Collect(var Result, [Issue], MaxErrors);
+    when None:
+      null;
+  end case;
+
+  Collect(var Result, State.Global, MaxErrors);
+  for Path: string in State.Roots do
+    const Outcome: ProjectResult := CheckProject(var State, Path);
+    Result.Rows := Result.Rows + [
+      Row(Path := Path, Failed := Outcome.Failed, BlockedBy := Dictionaries.Keys(Outcome.BlockedBy))
+    ];
+    Result.Failed := Result.Failed or (Outcome.BlockedBy.Length() > 0) or Outcome.Failed;
+    if Outcome.Failed then
+      CollectFailures(var Result, var State, Path, MaxErrors);
+    end if;
+  end for;
+
+  Result.Events := State.Events;
+  return Result;
+end function;
+
+end unit;
+

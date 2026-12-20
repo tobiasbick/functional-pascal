@@ -1,0 +1,29 @@
+// [Documentation](../../../README.md#buttons)
+
+unit Pages.Buttons.Update;
+
+uses Pages.Buttons.State as Local;
+uses Shared.Catalog as Pages;
+
+// Apply Input to the current page Model.
+public function Update(Model: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := Model;
+  case Input of
+    when Local.Message.Save(const Active: boolean):
+      Next.Saving := Active;
+    when Local.Message.SelectDisplay(const Index: int64):
+      Next.Display := Pages.Choice(Index, 3, Model.Display);
+    when Local.Message.SelectPeriod(const Index: int64):
+      Next.Period := Pages.Choice(Index, 4, Model.Period);
+    when Local.Message.ConfirmDelete:
+      null;
+    when Local.Message.Preview:
+      null;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

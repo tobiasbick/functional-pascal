@@ -1,0 +1,104 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/transformations.md#source)
+
+unit Compiler.Cli.Commands.Transform.Changes;
+
+uses Std.Text.Strings as S;
+
+uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+
+// Original byte edits grouped by absolute source path.
+public type Batch = dict of string to array of Edits.Edit;
+
+// Select the editable source at Path from World and the observed InputsSet.
+public function Source(
+  World: Model.WorkspaceSemantics;
+  InputsSet: Inputs.Snapshot;
+  Path: string
+): result of (Pool.SyntaxFile, string);
+begin
+  const Id: int64 := Locations.File(World, Path);
+  if Id < 0 then
+    return Error('File is outside the checked context: ' + Path);
+  end if;
+  const Doc: Directives.Document := World.Units[Id].Source.Document;
+  if not (Doc.Path in InputsSet.Editable) then
+    return Error('Source is read-only in this context: ' + Doc.Path);
+  end if;
+
+  return Ok(Parser.ParseFile(Doc));
+end function;
+
+// Return the first line separator in Data, defaulting to LF.
+public function Ending(Data: array of uint8): string;
+begin
+  const At: int64 := Text.LinePast(Data, 0);
+  if (At < Data.Length()) and (Data[At] = 13) then
+    return if (At + 1 < Data.Length()) and (Data[At + 1] = 10) then
+      #13#10
+    else
+      #13
+    end if;
+  end if;
+
+  return #10;
+end function;
+
+// Queue replacement of [First, Past) in Doc with Value in Work. Use the source line ending.
+public procedure Put(
+  var Work: Batch;
+  Doc: Directives.Document;
+  First: int64;
+  Past: int64;
+  Value: string
+);
+begin
+  const Replacement: string := S.Replace(
+    S.Replace(S.Replace(Value, #13#10, #10), #13, #10),
+    #10,
+    Ending(Doc.Text)
+  );
+  const Item: Edits.Edit := Edits.Edit(
+    StartByte := First,
+    EndByte := Past,
+    Expected := Text.Decode(Doc.Text, First, Past),
+    Replacement := Replacement
+  );
+  if not (Doc.Path in Work) then
+    Work[Doc.Path] := [];
+  end if;
+
+  Work[Doc.Path] := Work[Doc.Path] + [Item];
+end procedure;
+
+// Delete the selected source range in Doc. Remove an otherwise empty line from Work.
+public procedure Remove(var Work: Batch; Doc: Directives.Document; First: int64; Past: int64);
+begin
+  const Start: int64 := Text.LineStart(Doc.Text, First);
+  var Limit: int64 := Text.LinePast(Doc.Text, Past);
+  if (S.Trim(
+    Text.Decode(Doc.Text, Start, First)
+  ) = '') and (S.Trim(Text.Decode(Doc.Text, Past, Limit)) = '')
+  then
+    if (Limit < Doc.Text.Length()) and (Doc.Text[Limit] = 13) then
+      Limit := Limit + 1;
+    end if;
+
+    if (Limit < Doc.Text.Length()) and (Doc.Text[Limit] = 10) then
+      Limit := Limit + 1;
+    end if;
+
+    Put(var Work, Doc, Start, Limit, '');
+  else
+    Put(var Work, Doc, First, Past, '');
+  end if;
+end procedure;
+
+end unit;
+

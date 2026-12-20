@@ -1,0 +1,224 @@
+// [Documentation](../../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Response.Head;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Net.Http.Headers as Headers;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Wire as Wire;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+
+// Incoming HTTP message delimiting rules.
+public type Framing = enum
+  NoBody;
+  Fixed(Length: uint64);
+  Chunked;
+  UntilClose;
+end enum;
+
+// Parsed metadata and wire framing for the final response of one hop.
+public type Message = record
+  // Public status and fields.
+  public Info: Model.ResponseHead;
+  // Rules for finding the end of the body.
+  public Frame: Framing;
+  // Whether the peer permits keeping this connection alive after full body consumption.
+  public KeepAlive: boolean := false;
+end record;
+
+// Response status and version for HTTP exchanges and protocol upgrades.
+public type StatusLine = record
+  public Status: uint16;
+  public Reason: string;
+  public Http11: boolean;
+end record;
+
+// Status codes supported by the HTTP redirect policy.
+public function CanRedirect(Code: uint16): boolean;
+begin
+  return Code in [cast 301 as uint16, 302, 303, 307, 308];
+end function;
+
+// Parse and validate the response status Line.
+public function Status(Line: array of uint8): result of (StatusLine, Model.HttpError);
+begin
+  if (Line.Length() < 13) or (Line[0] <> 72) or (Line[1] <> 84) or (Line[2] <> 84)
+    or (Line[3] <> 80) or (Line[4] <> 47) or (Line[5] <> 49) or (Line[6] <> 46)
+    or ((Line[7] <> 48) and (Line[7] <> 49)) or (Line[8] <> 32) or (Line[12] <> 32)
+  then
+    return Error(Model.HttpError.Protocol);
+  end if;
+  const First: uint8 := Line[9];
+  const Second: uint8 := Line[10];
+  const Third: uint8 := Line[11];
+  if (First < 49) or (First > 53) or (Second < 48) or (Second > 57) or (Third < 48) or (Third >
+    57)
+  then
+    return Error(Model.HttpError.Protocol);
+  end if;
+  const Code: uint16 := (cast First as uint16 - 48) * 100 + (cast Second as uint16 - 48) * 10 +
+    cast Third as uint16 - 48;
+  return Ok(
+    StatusLine(Status := Code, Reason := try Headers.DecodeValue(Line, 13), Http11 := Line[7] = 49)
+  );
+end function;
+
+// Parse a decimal Content-Length field with optional outer whitespace.
+public function Decimal(Text: string): result of (uint64, Model.HttpError);
+begin
+  const Value: string := Strings.TrimCharacters(Text, #9' ');
+  if Value = '' then
+    return Error(Model.HttpError.Protocol);
+  end if;
+
+  for Byte: uint8 in Value.ToUtf8Bytes() do
+    if (Byte < 48) or (Byte > 57) then
+      return Error(Model.HttpError.Protocol);
+    end if;
+  end for;
+
+  case Parse.UInt64(Value, Format.Radix.Decimal) of
+    when Ok(const Count: uint64):
+      return Ok(Count);
+    when Error(_):
+      return Error(Model.HttpError.Protocol);
+  end case;
+end function;
+
+function Length(Fields: array of string): result of (uint64, Model.HttpError);
+begin
+  var Known: option of uint64 := None;
+  var Count: uint64 := 0;
+  for Field: string in Fields do
+    for Item: string in Strings.Split(Field, ',') do
+      Count := try Decimal(Item);
+      if (Known <> None) and (Known <> Some(Count)) then
+        return Error(Model.HttpError.Protocol);
+      end if;
+
+      Known := Some(Count);
+    end for;
+  end for;
+
+  return Ok(Count);
+end function;
+
+function Classify(
+  Fields: array of Model.Header;
+  Method: string;
+  Line: StatusLine
+): result of (Framing, Model.HttpError);
+begin
+  const Sizes: array of string := Headers.Values(Fields, 'content-length');
+  const Transfer: array of string := Headers.Values(Fields, 'transfer-encoding');
+  const HasLength: boolean := Sizes.Length() > 0;
+  const HasTransfer: boolean := Transfer.Length() > 0;
+  if (HasLength and HasTransfer) or ((Line.Status = 204) and (HasLength or HasTransfer)) then
+    return Error(Model.HttpError.Protocol);
+  end if;
+
+  if HasTransfer and (not Line.Http11 or (Transfer.Length() <> 1)
+    or (Strings.LowerAscii(Transfer[0]) <> 'chunked'))
+  then
+    return Error(Model.HttpError.Protocol);
+  end if;
+  const Count: uint64 := try Length(Sizes);
+  if (Method = 'CONNECT') and (Line.Status >= 200) and (Line.Status < 300) then
+    return Ok(Framing.NoBody);
+  end if;
+
+  if (Method = 'HEAD') or (Line.Status = 204) or (Line.Status = 304) then
+    return Ok(Framing.NoBody);
+  end if;
+
+  if HasTransfer then
+    return Ok(Framing.Chunked);
+  elsif HasLength then
+    return Ok(Framing.Fixed(Count));
+  end if;
+
+  return Ok(Framing.UntilClose);
+end function;
+
+function AllowsKeepAlive(Fields: array of Model.Header; Line: StatusLine; Frame: Framing): boolean;
+begin
+  if Frame is Framing.UntilClose then
+    return false;
+  end if;
+
+  var SawClose: boolean := false;
+  var SawKeepAlive: boolean := false;
+  for Value: string in Headers.Values(Fields, 'connection') do
+    for Token: string in Strings.Split(Value, ',') do
+      const Name: string := Strings.LowerAscii(Strings.TrimCharacters(Token, #9' '));
+      if Name = 'close' then
+        SawClose := true;
+      elsif Name = 'keep-alive' then
+        SawKeepAlive := true;
+      end if;
+    end for;
+  end for;
+
+  if SawClose then
+    return false;
+  end if;
+
+  return Line.Http11 or SawKeepAlive;
+end function;
+
+// Parse the final response, skipping informational responses on the same connection.
+public function Read of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  var State: Wire.Input;
+  Allowance: uint64;
+  Method: string;
+  Url: string
+): result of (Message, Model.HttpError);
+begin
+  var Left: uint64 := Allowance;
+  while Left > 0 do
+    const Line: StatusLine := try Status(
+      try Wire.ReadLine(Link, Ops, var Horizon, var State, var Left)
+    );
+    var Buffer: ArrayList.Buffer of Model.Header := ArrayList.Empty();
+    repeat
+      const Field: array of uint8 := try Wire.ReadLine(Link, Ops, var Horizon, var State, var Left);
+      if Field.Length() = 0 then
+        break;
+      end if;
+
+      ArrayList.Append(var Buffer, try Headers.Decode(Field));
+    until false;
+    const Fields: array of Model.Header := ArrayList.Finish(Buffer);
+    if Line.Status >= 200 then
+      const Frame: Framing := try Classify(Fields, Method, Line);
+      const Info: Model.ResponseHead := Model.ResponseHead(
+        Url := Url, Status := Line.Status,
+        Reason := Line.Reason, Headers := Fields
+      );
+      return Ok(
+        Message(
+          Info := Info,
+          Frame := Frame,
+          KeepAlive := AllowsKeepAlive(Fields, Line, Frame)
+        )
+      );
+    end if;
+
+    if (Line.Status = 101) or (Headers.Values(Fields, 'content-length').Length() <> 0)
+      or (Headers.Values(Fields, 'transfer-encoding').Length() <> 0)
+    then
+      return Error(Model.HttpError.Protocol);
+    end if;
+  end while;
+
+  return Error(Model.HttpError.HeaderLimit);
+end function;
+
+end unit;
+

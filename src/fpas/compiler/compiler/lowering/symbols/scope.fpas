@@ -1,0 +1,188 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Symbols.Scope;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// A scoped declaration classified by storage, ownership, or routine identity.
+public type Symbol = enum
+  // A declaration whose lexical scope has closed.
+  Hidden;
+  // A value binding with storage slot, type, scope class, and mutability.
+  Binding(Slot: int64; SlotType: int64; IsGlobal: boolean; Mutable: boolean);
+  // A mutable reference to a caller-provided location in the given slot.
+  Borrow(Slot: int64; SlotType: int64);
+  // A resource held in the given slot and released at scope exit.
+  Owner(Slot: int64; SlotType: int64);
+  // A non-owning resource argument held in the given slot.
+  ResourceBorrow(Slot: int64; SlotType: int64);
+  // An image function slot, or a negative generic routine index.
+  Routine(Index: int64);
+end enum;
+
+// Lexical symbols and query state saved before switching frames.
+public type ScopeSnapshot = record
+  // Global and routine symbol table at the point of suspension.
+  public SavedSymbols: Maps.Table of (string, Symbol);
+  // Active frame local symbol table at the point of suspension.
+  public SavedLocalSymbols: dict of string to Symbol;
+  // Ordered name list used to close scopes.
+  public SavedDeclared: ArrayList.Buffer of string;
+  // Active local keys in the suspended frame.
+  public SavedLocals: array of string;
+  // Binding keys that need lazy resolution.
+  public SavedDeferredNames: dict of string to boolean;
+end record;
+
+// Active global and routine bindings keyed by scoped name.
+var Symbols: Maps.Table of (string, Symbol) := Maps.Empty(Maps.HashText);
+
+// Active non-global local bindings in the current routine frame keyed by scoped name.
+var LocalSymbols: dict of string to Symbol := [:];
+
+// Scoped names in declaration order. Later scope marks stay valid because closed names remain.
+public var Declared: ArrayList.Buffer of string := ArrayList.Empty();
+
+// Non-global local binding keys declared in the active routine frame.
+var ActiveLocals: array of string := [];
+
+// Scoped keys that are materialized when the compiler first resolves them.
+public var DeferredNames: dict of string to boolean := [:];
+
+// Look up the scoped Key, returning None when no entry exists.
+public function FindSymbol(Key: string): option of Symbol;
+begin
+  if (LocalSymbols.Length() > 0) and (Key in LocalSymbols) then
+    const Local: Symbol := LocalSymbols[Key];
+    if Local <> Symbol.Hidden then
+      return Some(Local);
+    end if;
+  end if;
+
+  case Maps.TryGet(Symbols, Key) of
+    when Some(const Global: Symbol):
+      return Some(Global);
+    when None:
+      null;
+  end case;
+
+  if (LocalSymbols.Length() > 0) and (Key in LocalSymbols) then
+    return Some(Symbol.Hidden);
+  end if;
+
+  return None;
+end function;
+
+// Return the entry for Key, using Hidden for an absent name.
+public function SymbolAt(Key: string): Symbol;
+begin
+  if (LocalSymbols.Length() > 0) and (Key in LocalSymbols) then
+    const Local: Symbol := LocalSymbols[Key];
+    if Local <> Symbol.Hidden then
+      return Local;
+    end if;
+  end if;
+
+  case Maps.TryGet(Symbols, Key) of
+    when Some(const Global: Symbol):
+      return Global;
+    when None:
+      return Symbol.Hidden;
+  end case;
+end function;
+
+// Install or replace Entry at the scoped Key.
+public procedure StoreSymbol(Key: string; Entry: Symbol);
+begin
+  case Entry of
+    when Symbol.Binding(_, _, false, _), Symbol.Borrow(_, _), Symbol.Owner(_, _), Symbol.ResourceBorrow(_, _):
+      if not (Key in LocalSymbols) then
+        ActiveLocals := ActiveLocals + [Key];
+      end if;
+
+      LocalSymbols[Key] := Entry;
+    when Symbol.Hidden:
+      if (LocalSymbols.Length() > 0) and (Key in LocalSymbols) then
+        LocalSymbols[Key] := Symbol.Hidden;
+      end if;
+
+      if Maps.Contains(Symbols, Key) then
+        Maps.Set(var Symbols, Key, Symbol.Hidden);
+      end if;
+    when Symbol.Binding(_, _, true, _), Symbol.Routine(_):
+      Maps.Set(var Symbols, Key, Entry);
+  end case;
+end procedure;
+
+function UnsetDeferredBinding(Key: string; Position: int64): Symbol;
+begin
+  Origin.FailAt(Position, 'Unresolved binding ' + Key);
+end function;
+
+// Callback resolving deferred Key at source byte Position into a compiler symbol.
+public var DeferredBinding: function(Key: string; Position: int64): Symbol := UnsetDeferredBinding;
+
+// Return all registered global and routine symbol entries keyed by scoped name.
+public function AllSymbols(): array of Maps.Entry of (string, Symbol);
+begin
+  return Maps.Entries(Symbols);
+end function;
+
+// Return the local binding keys declared in the current routine frame.
+public function ActiveLocalKeys(): array of string;
+begin
+  return ActiveLocals;
+end function;
+
+// Return the symbol for already qualified Key.
+public function ImportedSymbol(Key: string): Symbol;
+begin
+  case FindSymbol(Key) of
+    when Some(const Entry: Symbol):
+      return Entry;
+    when None:
+      Origin.FailAt(Origin.CurrentPosition, 'Expected a value or routine');
+  end case;
+end function;
+
+// Return the enclosing scope and hide its local bindings while compiling a nested frame.
+public function SuspendFrameScope(): ScopeSnapshot;
+begin
+  const Saved: ScopeSnapshot := ScopeSnapshot(
+    SavedSymbols := Symbols,
+    SavedLocalSymbols := LocalSymbols,
+    SavedDeclared := Declared,
+    SavedLocals := ActiveLocals,
+    SavedDeferredNames := DeferredNames
+  );
+  LocalSymbols := [:];
+  DeferredNames := [:];
+  ActiveLocals := [];
+  return Saved;
+end function;
+
+// Restore the state in Saved when leaving a nested frame.
+public procedure ResumeFrameScope(Saved: ScopeSnapshot);
+begin
+  Symbols := Saved.SavedSymbols;
+  LocalSymbols := Saved.SavedLocalSymbols;
+  Declared := Saved.SavedDeclared;
+  ActiveLocals := Saved.SavedLocals;
+  DeferredNames := Saved.SavedDeferredNames;
+end procedure;
+
+// Clear lexical bindings and their recorded declaration sites.
+public procedure Reset();
+begin
+  Symbols := Maps.Empty(Maps.HashText);
+  LocalSymbols := [:];
+  Declared := ArrayList.Empty();
+  ActiveLocals := [];
+  DeferredNames := [:];
+end procedure;
+
+end unit;
+

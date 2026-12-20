@@ -1,0 +1,255 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Disclosure.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI layout for Banner.
+@C.Layout
+public type Banner = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Semantic color.
+  public Tone: F.Tone := F.Tone.Neutral;
+  // Leading glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Button label. Empty hides the action.
+  public Action: option of cpointer of C.Char := None;
+  // Show a close button.
+  public Dismissible: boolean := false;
+end record;
+
+// CUI layout for Hover.
+@C.Layout
+public type Hover = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // CUI placement index. Zero uses the default.
+  public Placement: int32 := 0;
+  // Requested width.
+  public Width: float32 := 0.0;
+  // Hover delay in seconds. Zero uses 0.45.
+  public Delay: float32 := 0.0;
+end record;
+
+// CUI layout for Question.
+@C.Layout
+public type Question = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Heading text.
+  public Title: option of cpointer of C.Char := None;
+  // Supporting text.
+  public Description: option of cpointer of C.Char := None;
+  // Confirmation caption.
+  public ConfirmLabel: option of cpointer of C.Char := None;
+  // Cancellation caption.
+  public CancelLabel: option of cpointer of C.Char := None;
+  // Use the destructive button style.
+  public Danger: boolean := false;
+  // CUI placement index. Zero uses the default.
+  public Placement: int32 := 0;
+end record;
+
+// CUI layout for Excerpt.
+@C.Layout
+public type Excerpt = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Collapsed line count. Zero uses three.
+  public Lines: int32 := 0;
+  // Font size in points.
+  public Size: float32 := 0.0;
+  // Foreground or veil color.
+  public Color: Raw.Color := Raw.Color();
+  // Surface color at the fade edge.
+  public FadeTo: Raw.Color := Raw.Color();
+end record;
+
+// CUI layout for Card.
+@C.Layout
+public type Card = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Supporting text.
+  public Description: option of cpointer of C.Char := None;
+  // Leading glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Header badge text.
+  public Badge: option of cpointer of C.Char := None;
+  // Badge color.
+  public BadgeTone: F.Tone := F.Tone.Neutral;
+end record;
+
+// CUI layout for Clock.
+@C.Layout
+public type Clock = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Include days in the hour count.
+  public HideDays: boolean := false;
+  // Use small tiles and colons.
+  public Compact: boolean := false;
+end record;
+
+// CUI layout for Step.
+@C.Layout
+public type Step = record
+  // Heading text.
+  public Title: option of cpointer of C.Char := None;
+  // Supporting text.
+  public Description: option of cpointer of C.Char := None;
+  // Button label. Empty hides the action.
+  public Action: option of cpointer of C.Char := None;
+  // Completion state.
+  public Done: boolean := false;
+end record;
+
+// CUI layout for ListStyle.
+@C.Layout
+public type ListStyle = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Heading text.
+  public Title: option of cpointer of C.Char := None;
+  // Supporting text.
+  public Description: option of cpointer of C.Char := None;
+end record;
+
+// CUI layout for Veil.
+@C.Layout
+public type Veil = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Centered text.
+  public Label: option of cpointer of C.Char := None;
+  // Supporting line.
+  public Hint: option of cpointer of C.Char := None;
+  // Allow another click to hide content.
+  public Toggle: boolean := false;
+  // Corner radius in points.
+  public Radius: float32 := 0.0;
+  // Foreground or veil color.
+  public Color: Raw.Color := Raw.Color();
+  // Requested width.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// CUI layout for Picture.
+@C.Layout
+public type Picture = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Requested width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Requested height.
+  public Height: Raw.Extent := Raw.Extent();
+  // Corner radius in points.
+  public Radius: float32 := 0.0;
+  // Image multiplier.
+  public Tint: Raw.Color := Raw.Color();
+end record;
+
+// Call cui_banner_ex on Ui with Text, Open, Style and return its result.
+public function ShowBanner(
+  Ui: Raw.Context;
+  Text: cpointer of C.Char;
+  var Open: boolean;
+  Style: cpointer of Banner
+): boolean external Cui name 'cui_banner_ex';
+
+// Call cui_link on Ui with Text and return its result.
+public function Link(
+  Ui: Raw.Context;
+  Text: cpointer of C.Char
+): boolean external Cui name 'cui_link';
+
+// Call cui_hover_card_begin on Ui with Id, Style and return its result.
+public function HoverBegin(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Style: cpointer of Hover
+): boolean external Cui name 'cui_hover_card_begin';
+
+// Call cui_hover_card_end on Ui.
+public procedure HoverEnd(Ui: Raw.Context) external Cui name 'cui_hover_card_end';
+
+// Call cui_confirm_popover_ex on Ui with Id, Style and return its result.
+public function Confirm(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Style: cpointer of Question
+): boolean external Cui name 'cui_confirm_popover_ex';
+
+// Call cui_expandable_text_ex on Ui with Id, Text, Style and return its result.
+public function Expand(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Text: cpointer of C.Char;
+  Style: cpointer of Excerpt
+): boolean external Cui name 'cui_expandable_text_ex';
+
+// Call cui_expandable_card_begin on Ui with Title, Open, Style and return its result.
+public function CardBegin(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  var Open: boolean;
+  Style: cpointer of Card
+): boolean external Cui name 'cui_expandable_card_begin';
+
+// Call cui_expandable_card_end on Ui.
+public procedure CardEnd(Ui: Raw.Context) external Cui name 'cui_expandable_card_end';
+
+// Call cui_time on Ui and return its result.
+public function Time(Ui: Raw.Context): float64 external Cui name 'cui_time';
+
+// Call cui_countdown_ex on Ui with Id, Seconds, Style.
+public procedure Countdown(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Seconds: float64;
+  Style: cpointer of Clock
+) external Cui name 'cui_countdown_ex';
+
+// Call cui_checklist_ex on Ui with Id, Steps, Count, Style and return its result.
+public function Checklist(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Steps: cpointer of Step;
+  Count: int32;
+  Style: cpointer of ListStyle
+): int32 external Cui name 'cui_checklist_ex';
+
+// Call cui_veil_begin_ex on Ui with Id, Shown, Style and return its result.
+public function VeilBegin(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Shown: boolean;
+  Style: cpointer of Veil
+): boolean external Cui name 'cui_veil_begin_ex';
+
+// Call cui_veil_end on Ui.
+public procedure VeilEnd(Ui: Raw.Context) external Cui name 'cui_veil_end';
+
+// Call cui_image_create on Ui with Width, Height, Pixels and return its result.
+public function CreateImage(
+  Ui: Raw.Context;
+  Width: int32;
+  Height: int32;
+  Pixels: cpointer of uint8
+): uint64 external Cui name 'cui_image_create';
+
+// Call cui_image_ex on Ui with Texture, Style.
+public procedure Image(
+  Ui: Raw.Context;
+  Texture: uint64;
+  Style: cpointer of Picture
+) external Cui name 'cui_image_ex';
+
+end unit;
+

@@ -1,0 +1,229 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Validation;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function ValidSpan(Span: Mem.Address): boolean;
+begin
+  return Mem.LoadU64(Span, Layout.HostSpanLength) = cast 0 as uint64 or Mem.LoadAddress(
+    Span,
+    cast 0 as uint64
+  ) <> Mem.NullAddress;
+end function;
+
+// Check the byte spans of a typed guest request before the adapter consumes them.
+@Rt.Routine
+public function Request(Call: Mem.Address): boolean;
+begin
+  return ValidSpan(Addressing.At(Call, Layout.HostReqText))
+    and ValidSpan(Addressing.At(Call, Layout.HostReqBody))
+    and ValidSpan(Addressing.At(Call, Layout.HostReqDestination))
+    and ValidSpan(Addressing.At(Call, Layout.HostReqArguments))
+    and ValidSpan(Addressing.At(Call, Layout.HostReqDirectory))
+    and ValidSpan(Addressing.At(Call, Layout.HostReqEnvironment));
+end function;
+
+@Rt.Routine
+function NameFields(Span: Mem.Address): uint64;
+begin
+  if not ValidSpan(Span) then
+    return cast $ffffffffffffffff as uint64;
+  end if;
+  const Count: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  var Index: uint64 := cast 0 as uint64;
+  var First: uint64 := cast 0 as uint64;
+  var Fields: uint64 := cast 0 as uint64;
+  while Index < Count do
+    if Mem.LoadU8(Data, Index) = cast 0 as uint8 then
+      if Index = First or not Utf8.Valid(Addressing.At(Data, First), Index - First) then
+        return cast $ffffffffffffffff as uint64;
+      end if;
+
+      First := Index + cast 1 as uint64;
+      Fields := Fields + cast 1 as uint64;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return if First = Count then
+    Fields
+  else
+    cast $ffffffffffffffff as uint64
+  end if;
+end function;
+
+@Rt.Routine
+function DirectoryEntry(Span: Mem.Address): boolean;
+begin
+  const Fields: uint64 := NameFields(Span);
+  if Fields = cast 0 as uint64 then
+    return true;
+  end if;
+
+  if Fields <> cast 4 as uint64 or Mem.LoadU64(Span, Layout.HostSpanLength) < cast 8 as uint64 then
+    return false;
+  end if;
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  const Kind: uint8 := Mem.LoadU8(Data, cast 0 as uint64);
+  return Kind >= cast 48 as uint8 and Kind <= cast 51 as uint8 and Mem.LoadU8(
+    Data,
+    cast 1 as uint64
+  ) = cast 0 as uint8;
+end function;
+
+@Rt.Routine
+function Metadata(Value: Mem.Address): boolean;
+begin
+  if Mem.LoadU64(
+    Value,
+    cast 0 as uint64
+  ) > cast 3 as uint64 or Mem.LoadU64(Value, cast 16 as uint64) > cast 31 as uint64
+  then
+    return false;
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < cast 4 as uint64 do
+    if Objects.ReadU32(
+      Value,
+      Layout.HostStatTimes + Layout.HostTimeSize * Index + Layout.HostTimeNanos
+    ) >= cast 1000000000 as uint64
+    then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+@Rt.Routine
+function Event(Value: Mem.Address): boolean;
+begin
+  const Kind: uint64 := Objects.ReadU32(Value, cast 0 as uint64);
+  const Bytes: Mem.Address := Addressing.At(Value, Layout.HostEventBytes);
+  const Count: uint64 := Mem.LoadU64(Bytes, Layout.HostSpanLength);
+  if Kind = cast 0 as uint64 or Kind = cast 3 as uint64 or Kind = cast 4 as uint64 then
+    return Count = cast 0 as uint64;
+  end if;
+
+  return (Kind = cast 1 as uint64 or Kind = cast 2 as uint64) and ValidSpan(
+    Bytes
+  ) and Count <> cast 0 as uint64 and Count <= Layout.HostByteChunk;
+end function;
+
+// Validate an adapter result before it is converted to a guest value.
+@Rt.Routine
+public function Reply(Call: Mem.Address; ResultAt: Mem.Address; Operation: uint64): boolean;
+begin
+  const Status: uint64 := Objects.ReadU32(ResultAt, cast 0 as uint64);
+  if Status = Layout.HostStatusIoError then
+    const Tag: uint64 := Objects.ReadU32(ResultAt, cast 4 as uint64);
+    return Tag <= cast 12 as uint64
+      or (Operation = Layout.HostOpConsoleOpen and Tag <=
+      Layout.HostTerminalInputAndOutputRequired);
+  end if;
+
+  if Status <> Layout.HostStatusOk then
+    return Status <= Layout.HostStatusInvalid;
+  end if;
+  const Value: Mem.Address := Addressing.At(ResultAt, Layout.HostReplyPayload);
+  const Count: uint64 := Mem.LoadU64(Value, Layout.HostSpanLength);
+  if Operation = Layout.HostOpStreamWrite or Operation = Layout.HostOpFsWriteAt or Operation =
+    Layout.HostOpFsWrite or Operation =
+    Layout.HostOpFsHandleWrite or Operation =
+    Layout.HostOpProcessWriteStdin
+    or Operation = Layout.HostOpPipeWrite or Operation = Layout.HostOpTcpWrite or Operation =
+    Layout.HostOpTlsWrite
+  then
+    const Written: uint64 := Mem.LoadU64(Value, cast 0 as uint64);
+    const Expected: uint64 := Mem.LoadU64(Call, Layout.HostReqBody + Layout.HostSpanLength);
+    if Operation = Layout.HostOpFsWrite and Mem.LoadU64(
+      Call,
+      Layout.HostReqMode
+    ) >= cast 3 as uint64
+    then
+      return Written = Expected;
+    end if;
+
+    return Written <= Expected;
+  end if;
+
+  if Operation = Layout.HostOpUdpSend then
+    return Mem.LoadU64(Value, cast 0 as uint64) = Mem.LoadU64(
+      Call,
+      Layout.HostReqBody + Layout.HostSpanLength
+    );
+  end if;
+
+  if Operation = Layout.HostOpUdpReceive then
+    if not ValidSpan(Value) or Count < Layout.HostDatagramHeader
+      or Count - Layout.HostDatagramHeader > Mem.LoadU64(Call, Layout.HostReqCount)
+    then
+      return false;
+    end if;
+    const Data: Mem.Address := Mem.LoadAddress(Value, cast 0 as uint64);
+    const AddressBytes: uint64 := cast Mem.LoadU8(Data, cast 3 as uint64) as uint64;
+    return Mem.LoadU8(Data, cast 0 as uint64) <= cast 1 as uint8
+      and AddressBytes > cast 0 as uint64 and AddressBytes <= Layout.HostDatagramHeader -
+      cast 4 as uint64
+      and Utf8.Valid(Addressing.At(Data, cast 4 as uint64), AddressBytes);
+  end if;
+
+  if Operation = Layout.HostOpFsRead then
+    return ValidSpan(Value);
+  end if;
+
+  if Operation = Layout.HostOpFsDigest then
+    return ValidSpan(Value) and Count = cast 40 as uint64;
+  end if;
+
+  if Operation = Layout.HostOpStreamRead or Operation = Layout.HostOpProcessOutput or Operation =
+    Layout.HostOpFsReadAt or Operation = Layout.HostOpFsReadChunk or Operation =
+    Layout.HostOpPipeRead or Operation =
+    Layout.HostOpTcpRead or Operation = Layout.HostOpTlsRead
+  then
+    return ValidSpan(Value) and Count <= Mem.LoadU64(Call, Layout.HostReqCount);
+  end if;
+
+  if Operation = Layout.HostOpFsTempPath or Operation = Layout.HostOpFsReadLink or Operation =
+    Layout.HostOpFsResolvePath
+  then
+    const Data: Mem.Address := Mem.LoadAddress(Value, cast 0 as uint64);
+    return Count <> cast 0 as uint64 and Data <> Mem.NullAddress
+      and not Text.HasNul(Data, Count) and Utf8.Valid(Data, Count);
+  end if;
+
+  if Operation = Layout.HostOpWatchWait or Operation = Layout.HostOpFsRootList or Operation =
+    Layout.HostOpFsList or Operation = Layout.HostOpDnsResolve
+  then
+    return NameFields(Value) <> cast $ffffffffffffffff as uint64;
+  end if;
+
+  if Operation = Layout.HostOpFsDirNext then
+    return DirectoryEntry(Value);
+  end if;
+
+  if Operation = Layout.HostOpFsStat or Operation = Layout.HostOpFsRootStat then
+    return Metadata(Value);
+  end if;
+
+  if Operation = Layout.HostOpProcessNext then
+    return Event(Value);
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

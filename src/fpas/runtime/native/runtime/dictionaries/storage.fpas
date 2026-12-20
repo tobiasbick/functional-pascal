@@ -1,0 +1,251 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Dictionaries.Storage;
+
+uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the field position of the key index of Dictionary, or zero without an index.
+@Rt.Routine
+public function IndexStart(Dictionary: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Dictionary, Layout.ObjectNativeCode) and cast 4294967295 as uint64;
+end function;
+
+// Return the byte offset of the key index inside Dictionary, or zero without an index.
+@Rt.Routine
+public function IndexBytes(Dictionary: Mem.Address): uint64;
+begin
+  const Start: uint64 := IndexStart(Dictionary);
+  if Start = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+
+  return Layout.ObjectFields + Start * Layout.WordSize;
+end function;
+
+// Each entry holds an even field offset plus one. The maximum is Fields - 1.
+@Rt.Routine
+function Narrow(StartBytes: uint64): boolean;
+begin
+  return StartBytes <= Layout.ObjectFields + cast 65536 as uint64 * Layout.WordSize;
+end function;
+
+// Return the bytes for Buckets entries. Rounding the field capacity to a power of
+// two preserves the 65536 boundary, so equal bucket counts use equal formats.
+@Rt.Routine
+public function IndexSize(Buckets: uint64): uint64;
+begin
+  if Buckets <= cast 65536 as uint64 then
+    return Buckets * cast 2 as uint64;
+  end if;
+
+  return Buckets * cast 4 as uint64;
+end function;
+
+// Read Bucket inside Dictionary's key index starting at StartBytes. Zero means empty.
+@Rt.Routine
+public function ReadBucket(Dictionary: Mem.Address; StartBytes: uint64; Bucket: uint64): uint64;
+begin
+  if Narrow(StartBytes) then
+    const Offset: uint64 := StartBytes + (Bucket shr cast 2 as uint64) * Layout.WordSize;
+    const Shift: uint64 := (Bucket and cast 3 as uint64) shl cast 4 as uint64;
+    return (Mem.LoadU64(Dictionary, Offset) shr Shift) and cast 65535 as uint64;
+  end if;
+
+  const Word: uint64 := Mem.LoadU64(
+    Dictionary,
+    StartBytes + ((Bucket shr cast 1 as uint64) shl cast 3 as uint64)
+  );
+  return if (Bucket and cast 1 as uint64) = cast 0 as uint64 then
+    Word and cast 4294967295 as uint64
+  else
+    Word shr cast 32 as uint64
+  end if;
+end function;
+
+// Write Value to Bucket inside Dictionary's key index starting at StartBytes.
+@Rt.Routine
+public procedure WriteBucket(
+  Dictionary: Mem.Address;
+  StartBytes: uint64;
+  Bucket: uint64;
+  Value: uint64
+);
+begin
+  if Narrow(StartBytes) then
+    const At: uint64 := StartBytes + Bucket * cast 2 as uint64;
+    Mem.StoreU8(Dictionary, At, cast (Value and cast 255 as uint64) as uint8);
+    Mem.StoreU8(Dictionary, At + cast 1 as uint64, cast (Value shr cast 8 as uint64) as uint8);
+    return;
+  end if;
+
+  const Offset: uint64 := StartBytes + ((Bucket shr cast 1 as uint64) shl cast 3 as uint64);
+  const Word: uint64 := Mem.LoadU64(Dictionary, Offset);
+  const Updated: uint64 := if (Bucket and cast 1 as uint64) = cast 0 as uint64 then
+    (Word and (cast 4294967295 as uint64 shl cast 32 as uint64)) or Value
+  else
+    (Word and cast 4294967295 as uint64) or (Value shl cast 32 as uint64)
+  end if;
+  Mem.StoreU64(Dictionary, Offset, Updated);
+end procedure;
+
+// Adjust all bucket offsets after removing the key at field Removed from Dictionary.
+// StartBytes locates the first of Width packed buckets.
+@Rt.Routine
+public procedure ShiftIndex(
+  Dictionary: Mem.Address;
+  StartBytes: uint64;
+  Width: uint64;
+  Removed: uint64
+);
+begin
+  const Small: boolean := Narrow(StartBytes);
+  const Low: uint64 := if Small then
+    cast $7fff7fff7fff7fff as uint64
+  else
+    cast $7fffffff7fffffff as uint64
+  end if;
+  const Ones: uint64 := if Small then
+    cast $0001000100010001 as uint64
+  else
+    cast $0000000100000001 as uint64
+  end if;
+  const Shift: uint64 := if Small then
+    cast 14 as uint64
+  else
+    cast 30 as uint64
+  end if;
+
+  // Each nonzero bucket stores twice the pair index plus one. Discard its low bit.
+  // The biased sum sets the high bit exactly for pairs after Removed. The sum fits
+  // each lane, and only buckets of at least three lose two, so lanes stay independent.
+  const Bias: uint64 := Low - (Removed shr cast 1 as uint64) * Ones;
+  const EndIndex: uint64 := StartBytes + IndexSize(Width);
+  var At: uint64 := StartBytes;
+  while At < EndIndex do
+    const Packed: uint64 := Mem.LoadU64(Dictionary, At);
+    const Pairs: uint64 := (Packed shr cast 1 as uint64) and Low;
+    const Delta: uint64 := ((Pairs + Bias) and (not Low)) shr Shift;
+    Mem.StoreU64(Dictionary, At, Packed - Delta);
+    At := At + Layout.WordSize;
+  end while;
+end procedure;
+
+// Return the number of buckets in the key index of Dictionary, or zero without an index.
+@Rt.Routine
+public function IndexWidth(Dictionary: Mem.Address): uint64;
+begin
+  const Start: uint64 := IndexStart(Dictionary);
+  if Start = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+  const OwnerBytes: uint64 := if Objects.Owned(Dictionary) then
+    Layout.OwnerSize
+  else
+    cast 0 as uint64
+  end if;
+  const Bytes: uint64 := Mem.LoadU64(Dictionary, Layout.ObjectBytes) - Layout.ObjectHeader -
+    OwnerBytes - Start * Layout.WordSize;
+  if Start <= cast 65536 as uint64 then
+    return Bytes shr cast 1 as uint64;
+  end if;
+
+  return Bytes shr cast 2 as uint64;
+end function;
+
+// Return the number of key and value words that fit in a non-owning Dictionary.
+@Rt.Routine
+public function Capacity(Dictionary: Mem.Address): uint64;
+begin
+  const Start: uint64 := IndexStart(Dictionary);
+  return if Start <> cast 0 as uint64 then
+    Start
+  else
+    (Mem.LoadU64(Dictionary, Layout.ObjectBytes) - Layout.ObjectHeader) shr cast 3 as uint64
+  end if;
+end function;
+
+// Allocate Fields words and their key index. Owned reserves space for the owner.
+@Rt.Routine
+public function Allocate(Fields: uint64; Owned: boolean): Mem.Address;
+begin
+  const Extra: uint64 := if Owned then
+    Layout.OwnerSize
+  else
+    cast 0 as uint64
+  end if;
+  if Fields > cast 4294967295 as uint64 then
+    Objects.Fail(cast 21 as uint64);
+  end if;
+  var Buckets: uint64 := if Fields < cast 16 as uint64 then
+    cast 0 as uint64
+  else
+    cast 16 as uint64
+  end if;
+  while (Buckets <> cast 0 as uint64) and (Buckets < Fields) do
+    Buckets := Buckets * cast 2 as uint64;
+  end while;
+  const Dictionary: Mem.Address := Objects.Allocate(
+    Layout.KindDict,
+    Fields,
+    Fields * Layout.WordSize + IndexSize(Buckets) + Extra
+  );
+  if Buckets <> cast 0 as uint64 then
+    // Keep the flag bytes after the 32-bit index start, including the ARC state.
+    Objects.WriteU32(Dictionary, Layout.ObjectNativeCode, Fields);
+  end if;
+
+  if Owned then
+    Mem.StoreU8(Dictionary, Layout.ObjectOwned, cast 1 as uint8);
+  end if;
+
+  return Dictionary;
+end function;
+
+// Return a shared snapshot of Source with Value at Slot, or null when the changes need
+// a flat copy. Copy only the short list of changes. Never link to another snapshot.
+@Rt.Routine
+public function Changed(Source: Mem.Address; Slot: uint64; Value: uint64): Mem.Address;
+begin
+  const Previous: uint64 := Snapshots.Words(Source);
+  var Index: uint64 := cast 1 as uint64;
+  while (Index < Previous) and (Objects.ReadField(Source, Index) <> Slot) do
+    Index := Index + cast 2 as uint64;
+  end while;
+
+  if Index >= cast 33 as uint64 then
+    return Mem.NullAddress;
+  end if;
+  const Used: uint64 := if Index < Previous then
+    Previous
+  else
+    Index + cast 2 as uint64
+  end if;
+  const ResultObject: Mem.Address := Objects.Allocate(
+    Layout.KindDict, Mem.LoadU64(Source, Layout.ObjectLength), Used * Layout.WordSize
+  );
+  Objects.SetTag(ResultObject, Objects.Tag(Source));
+  Mem.StoreAddress(
+    ResultObject,
+    Layout.ObjectReferences,
+    Mem.LoadAddress(Source, Layout.ObjectReferences)
+  );
+  Objects.WriteU32(ResultObject, Layout.ObjectNativeCode, Used);
+  if Previous = cast 0 as uint64 then
+    Mem.StoreAddress(ResultObject, Layout.ObjectFields, Source);
+  else
+    Mem.Copy(Objects.Fields(ResultObject), Objects.Fields(Source), Previous * Layout.WordSize);
+  end if;
+
+  const At: uint64 := Layout.ObjectFields + Index * Layout.WordSize;
+  Mem.StoreU64(ResultObject, At, Slot);
+  Mem.StoreU64(ResultObject, At + Layout.WordSize, Value);
+  return ResultObject;
+end function;
+
+end unit;
+

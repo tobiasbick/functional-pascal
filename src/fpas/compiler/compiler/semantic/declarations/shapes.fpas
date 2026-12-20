@@ -1,0 +1,278 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Declarations.Shapes;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function ChildOf(UnitData: Model.UnitSemantics; Node: Nodes.Node; Tag: Nodes.Kind): int64;
+begin
+  var Id: int64 := Node.FirstChild;
+  while (Id >= 0) and (Model.NodeAt(UnitData, Id).Tag <> Tag) do
+    Id := Model.NodeAt(UnitData, Id).NextSibling;
+  end while;
+
+  return Id;
+end function;
+
+procedure Report(var UnitData: Model.UnitSemantics; Node: Nodes.Node; Message: string);
+begin
+  Model.Problem(var UnitData, Model.NameRange(Node), Codes.Compile, Message);
+end procedure;
+
+function IsOwnType(State: Model.WorkspaceSemantics; Owner: Model.Symbol; TypeId: int64): boolean;
+begin
+  if Owner.TypeParameters.Length() = 0 then
+    return TypeId = Owner.TypeId;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
+  if (Shape.Tag <> Types.Kind.Instance) or (Shape.Declaration <> Owner.Id)
+    or (Shape.Parts.Length() <> Owner.TypeParameters.Length())
+  then
+    return false;
+  end if;
+
+  for Slot: int64 := 0 to Shape.Parts.Length() - 1 do
+    if Shape.Parts[Slot] <> Model.SymbolAt(State, Owner.TypeParameters[Slot]).TypeId then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+procedure CheckReceiver(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Owner: Model.Symbol;
+  Method: Nodes.Node
+);
+begin
+  const FirstId: int64 := ChildOf(UnitData, Method, Nodes.Kind.Parameter);
+  const First: Nodes.Node := if FirstId < 0 then
+    Method
+  else
+    Model.NodeAt(UnitData, FirstId)
+  end if;
+  if (FirstId < 0) or (First.Name <> 'Self') then
+    Report(var UnitData, First, 'An instance method needs Self as its first parameter');
+    return;
+  end if;
+
+  if First.Modifier = 'var' then
+    Report(var UnitData, First, 'Self cannot be a var parameter');
+    return;
+  end if;
+  const SymbolId: int64 := Model.DeclarationAt(UnitData, FirstId);
+  if SymbolId < 0 then
+    return;
+  end if;
+  const TypeId: int64 := Model.SymbolAt(State, SymbolId).TypeId;
+  if (TypeId <> Types.Pending) and not IsOwnType(State, Owner, TypeId) then
+    Report(var UnitData, First, 'Self must have the enclosing record type');
+  end if;
+end procedure;
+
+function ReleaseFlaw(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  Method: Nodes.Node;
+  Repeated: boolean
+): string;
+begin
+  if Method.Modifier = 'release function' then
+    return 'A release method must be a procedure';
+  elsif ChildOf(UnitData, Method, Nodes.Kind.TypeParameter) >= 0 then
+    return 'Release procedures cannot declare type parameters';
+  elsif ChildOf(UnitData, Method, Nodes.Kind.Annotation) >= 0 then
+    return 'Release procedures do not support annotations';
+  elsif Repeated then
+    return 'A record can declare at most one release procedure';
+  end if;
+  const SymbolId: int64 := Model.DeclarationAt(UnitData, Id);
+  if (SymbolId >= 0) and (Model.SymbolAt(State, SymbolId).Parameters.Length() > 1) then
+    return 'A release procedure takes only Self';
+  end if;
+
+  return '';
+end function;
+
+procedure CheckMethods(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Owner: Model.Symbol;
+  Node: Nodes.Node
+);
+begin
+  var Released: boolean := false;
+  var Id: int64 := Node.FirstChild;
+  while Id >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    if Item.Tag = Nodes.Kind.Method then
+      if not (Item.Modifier in ['static function', 'static procedure']) then
+        CheckReceiver(State, var UnitData, Owner, Item);
+      end if;
+
+      if Item.Modifier in ['release function', 'release procedure'] then
+        const Flaw: string := ReleaseFlaw(State, UnitData, Id, Item, Released);
+        if Flaw <> '' then
+          Report(var UnitData, Item, Flaw);
+        end if;
+
+        Released := true;
+      end if;
+    end if;
+
+    Id := Item.NextSibling;
+  end while;
+end procedure;
+
+// Return the node of the literal after `=` in the variant Item, or -1.
+function Assigned(UnitData: Model.UnitSemantics; Item: Nodes.Node): int64;
+begin
+  return if (Item.LastChild >= 0) and (Model.NodeAt(
+    UnitData,
+    Item.LastChild
+  ).Tag = Nodes.Kind.Literal)
+  then
+    Item.LastChild
+  else
+    -1
+  end if;
+end function;
+
+function IsIntegerLiteral(UnitData: Model.UnitSemantics; LiteralId: int64): boolean;
+begin
+  const Start: int64 := Model.NodeAt(UnitData, LiteralId).StartByte;
+  const Token: Tokens.Token := Tokens.Read(UnitData.Source.Document, Start);
+  const Bytes: array of uint8 := UnitData.Source.Document.Tokens;
+  if Token.Tag <> Tokens.Kind.Number then
+    return false;
+  end if;
+  const Path: string := UnitData.Source.Document.Path;
+  return (Bytes[Token.At] = 36)
+    or not Lexeme.ScanNumber(Bytes, Path, Token.At, 10, Token.At, true).Fraction;
+end function;
+
+procedure CheckEnum(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Owner: Model.Symbol;
+  Node: Nodes.Node
+);
+begin
+  var Seen: array of int64 := [];
+  var Id: int64 := Node.FirstChild;
+  while Id >= 0 do
+    const VariantId: int64 := Id;
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    Id := Item.NextSibling;
+    if Item.Tag <> Nodes.Kind.Variant then
+      continue;
+    end if;
+    const LiteralId: int64 := Assigned(UnitData, Item);
+    const SymbolId: int64 := Model.DeclarationAt(UnitData, VariantId);
+    if (LiteralId >= 0) and not IsIntegerLiteral(UnitData, LiteralId) then
+      Model.NodeProblem(
+        var UnitData,
+        LiteralId,
+        'Expected an integer literal for the enum backing value'
+      );
+      return;
+    end if;
+
+    if Owner.HasPayload then
+      if LiteralId >= 0 then
+        Report(var UnitData, Item, 'An enum with payloads cannot specify backing values');
+      end if;
+
+      continue;
+    end if;
+
+    if SymbolId < 0 then
+      continue;
+    end if;
+
+    case Model.SymbolAt(State, SymbolId).EnumBacking of
+      when Some(const Ordinal: int64):
+        if Ordinal in Seen then
+          Report(var UnitData, Item, 'Duplicate enum backing value');
+        end if;
+
+        Seen := Seen + [Ordinal];
+      when None:
+        Report(var UnitData, Item, 'Enum backing value out of range');
+        return;
+    end case;
+  end while;
+end procedure;
+
+procedure CheckMessages(var UnitData: Model.UnitSemantics; Node: Nodes.Node);
+begin
+  var Id: int64 := Node.FirstChild;
+  while Id >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    const LiteralId: int64 := Assigned(UnitData, Item);
+    if (Item.Tag = Nodes.Kind.Variant) and (LiteralId >= 0) then
+      const Start: int64 := Model.NodeAt(UnitData, LiteralId).StartByte;
+      const Token: Tokens.Token := Tokens.Read(UnitData.Source.Document, Start);
+      const Scanned: Lexeme.TextScan := if Token.Tag = Tokens.Kind.Text then
+        Lexeme.ScanText(
+          UnitData.Source.Document.Tokens,
+          UnitData.Source.Document.Path,
+          Token.At,
+          true
+        )
+      else
+        Lexeme.TextScan(Past := Token.Past)
+      end if;
+      const Flaw: string := if Token.Tag <> Tokens.Kind.Text then
+        'Expected a string literal for the error message'
+      elsif not Scanned.SingleQuoted then
+        'Error message must be a single quoted string literal'
+      elsif Scanned.Bytes.Length() = 0 then
+        'Error message cannot be empty'
+      else
+        ''
+      end if;
+      if Flaw <> '' then
+        Model.NodeProblem(var UnitData, LiteralId, Flaw);
+      end if;
+    end if;
+
+    Id := Item.NextSibling;
+  end while;
+end procedure;
+
+// Check the members of the type declaration Entry at Node: the receivers and release procedure of a
+// record, the backing values of an enum, the messages of an error type, and the members of an
+// annotation type. The member signatures must be resolved.
+public procedure Check(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol;
+  Node: Nodes.Node
+);
+begin
+  if Node.Tag = Nodes.Kind.RecordType then
+    CheckMethods(State, var UnitData, Entry, Node);
+  elsif Node.Tag = Nodes.Kind.EnumType then
+    CheckEnum(State, var UnitData, Entry, Node);
+  elsif Node.Tag = Nodes.Kind.ErrorType then
+    CheckMessages(var UnitData, Node);
+  elsif Node.Tag = Nodes.Kind.AnnotationType then
+    const MethodId: int64 := ChildOf(UnitData, Node, Nodes.Kind.Method);
+    if MethodId >= 0 then
+      const Method: Nodes.Node := Model.NodeAt(UnitData, MethodId);
+      Report(var UnitData, Method, 'Annotations cannot declare methods');
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,37 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Unit.InputCapture;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+
+@Test.Fact
+procedure ExecutableCaptureKeepsDigestsAndDetectsChanges();
+begin
+  const Data: array of uint8 := array.CreateFilled(4096, cast 42 as uint8);
+  Inputs.BeginBuildCapture();
+  Inputs.Observe('manifest', Data);
+  const Seed: Inputs.Snapshot := Inputs.EndCapture();
+
+  Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+  Inputs.Observe('manifest', Data);
+  Inputs.Observe('unit', Data);
+  const Saved: Inputs.Snapshot := Inputs.EndCapture();
+  Assert.IsTrue(Saved.Consistent);
+  Assert.Equal(Fingerprints.ContentDigest(Data), Saved.Files['manifest']);
+  Assert.Equal(Saved.Files['manifest'], Saved.Files['unit']);
+
+  Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+  Inputs.Observe('manifest', [cast 0 as uint8]);
+  Assert.IsTrue(not Inputs.EndCapture().Consistent);
+
+  Inputs.BeginCapture();
+  Inputs.Observe('unit', Data);
+  Assert.Equal(Data, Inputs.EndCapture().Files['unit']);
+end procedure;
+
+end unit;
+

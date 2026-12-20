@@ -1,0 +1,250 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui.md#cell-width)
+
+unit Std.Ui.Tui.Cells;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Unicode as Unicode;
+uses Std.Text.Unicode.Data.CellWidths as WidthData;
+uses Std.Text.Unicode.Data.Graphemes as GraphemeData;
+uses Std.Text.Unicode.Graphemes as Breaks;
+uses Std.Text.Unicode.Tables as Tables;
+
+type WidthRules = record
+  public Wide: array of uint32;
+  public Emoji: array of uint32;
+  public Pictographic: array of uint32;
+end record;
+
+// One visible grapheme and the number of cells it occupies.
+public type Glyph = record
+  // Complete grapheme cluster.
+  public Text: string;
+  // One or two terminal cells.
+  public Width: int64;
+end record;
+
+const DefaultRules: WidthRules := WidthRules(
+  Wide := WidthData.WideWords,
+  Emoji := WidthData.EmojiWords,
+  Pictographic := GraphemeData.PictographicWords
+);
+
+function IsPrintableAscii(Bytes: array of uint8): boolean;
+begin
+  for Byte: uint8 in Bytes do
+    if (Byte < 32) or (Byte > 126) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+procedure AppendSpan(var Output: Builder.Buffer; Text: string; Start: int64; Past: int64);
+begin
+  for Index: int64 := Start to Past - 1 do
+    Builder.Append(var Output, cast Text[Index] as string);
+  end for;
+end procedure;
+
+function ClusterText(Text: string; Start: int64; Past: int64): string;
+begin
+  if Past = Start + 1 then
+    return cast Text[Start] as string;
+  end if;
+
+  var Output: Builder.Buffer := Builder.Empty();
+  AppendSpan(var Output, Text, Start, Past);
+  return Builder.Finish(Output);
+end function;
+
+function Columns(Text: string; Start: int64; Past: int64; Ruleset: WidthRules): int64;
+begin
+  if (Past = Start + 1) and (Text[Start] >= ' ') and (Text[Start] <= '~') then
+    return 1;
+  end if;
+  var Measured: int64 := 0;
+  var EmojiStyle: boolean := false;
+  var Pictographic: boolean := false;
+  var Keycap: boolean := false;
+  for Index: int64 := Start to Past - 1 do
+    const Code: int64 := cast Text[Index] as int64;
+    if Code = 65039 then
+      EmojiStyle := true;
+    elsif Code = 8419 then
+      Keycap := true;
+    end if;
+
+    if Unicode.Category(Code) in ['Mn', 'Me', 'Cc', 'Cf', 'Zl', 'Zp'] then
+      continue;
+    end if;
+
+    if (Tables.Range(Ruleset.Wide, Code) <> 0) or (Tables.Range(Ruleset.Emoji, Code) <> 0) then
+      Measured := 2;
+    elsif Measured = 0 then
+      Measured := 1;
+    end if;
+
+    Pictographic := Pictographic or (Tables.Range(Ruleset.Pictographic, Code) <> 0);
+  end for;
+
+  if (EmojiStyle and Pictographic) or (Keycap and (Measured > 0)) then
+    return 2;
+  end if;
+
+  return Measured;
+end function;
+
+// Measure text in cells with narrow ambiguous characters and two-cell wide glyphs.
+public function Width(Text: string): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if IsPrintableAscii(Bytes) then
+    return Bytes.Length();
+  end if;
+
+  var Count: int64 := 0;
+  var Start: int64 := 0;
+  while Start < Text.Length() do
+    const Past: int64 := Breaks.Next(Text, Start);
+    Count := Count + Columns(Text, Start, Past, DefaultRules);
+    Start := Past;
+  end while;
+
+  return Count;
+end function;
+
+// Keep complete visible clusters that fit in Limit cells.
+public function Clip(Text: string; Limit: int64): string;
+ensures (Prefix: string): (Limit > 0) or (Prefix = '');
+begin
+  if Limit <= 0 then
+    return '';
+  end if;
+
+  if (Text.Length() <= Limit) and IsPrintableAscii(Text.ToUtf8Bytes()) then
+    return Text;
+  end if;
+
+  var Remaining: int64 := Limit;
+  var Start: int64 := 0;
+  var Visible: int64 := 0;
+  var Output: Builder.Buffer := Builder.Empty();
+  while (Start < Text.Length()) and (Remaining > 0) do
+    const Past: int64 := Breaks.Next(Text, Start);
+    const Used: int64 := Columns(Text, Start, Past, DefaultRules);
+    if Used > Remaining then
+      break;
+    end if;
+
+    if Used = 0 then
+      AppendSpan(var Output, Text, Visible, Start);
+      Visible := Past;
+    end if;
+
+    Remaining := Remaining - Used;
+    Start := Past;
+  end while;
+
+  // Slice copies the UTF-8 bytes of the entire input. Build very short prefixes directly.
+  if (Visible = 0) and (Start >= Text.Length() div 2048) then
+    return Strings.Slice(Text, 0, Start);
+  end if;
+
+  AppendSpan(var Output, Text, Visible, Start);
+  return Builder.Finish(Output);
+end function;
+
+// Return the longest suffix of Text that fits in Limit cells. Omit invisible clusters.
+public function ClipEnd(Text: string; Limit: int64): string;
+ensures (Suffix: string): (Limit > 0) or (Suffix = '');
+begin
+  if Limit <= 0 then
+    return '';
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if IsPrintableAscii(Bytes) then
+    if Bytes.Length() <= Limit then
+      return Text;
+    end if;
+
+    return Strings.Slice(Text, Bytes.Length() - Limit, Limit);
+  end if;
+
+  const Positions: array of Breaks.Boundary := Breaks.Boundaries(Text);
+  var Remaining: int64 := Limit;
+  var Kept: ArrayList.Buffer of string := ArrayList.Empty();
+  for Index: int64 := Positions.Length() - 2 downto 0 do
+    const Start: int64 := Positions[Index].ScalarOffset;
+    const Past: int64 := Positions[Index + 1].ScalarOffset;
+    const Used: int64 := Columns(Text, Start, Past, DefaultRules);
+    if Used > Remaining then
+      break;
+    end if;
+
+    if Used > 0 then
+      ArrayList.Append(var Kept, ClusterText(Text, Start, Past));
+      Remaining := Remaining - Used;
+      if Remaining = 0 then
+        break;
+      end if;
+    end if;
+  end for;
+
+  var Output: Builder.Buffer := Builder.Empty();
+  for Index: int64 := ArrayList.Length(Kept) - 1 downto 0 do
+    Builder.Append(var Output, ArrayList.Get(Kept, Index));
+  end for;
+
+  return Builder.Finish(Output);
+end function;
+
+// Decode visible glyphs up to the cell limit and discard control-only clusters.
+public function Measure(Text: string; Limit: int64): array of Glyph;
+ensures (Glyphs: array of Glyph): (Limit > 0) or (Glyphs.Length() = 0);
+begin
+  if Limit <= 0 then
+    return [];
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if IsPrintableAscii(Bytes) then
+    const Count: int64 := if Bytes.Length() < Limit then
+      Bytes.Length()
+    else
+      Limit
+    end if;
+    return array.Generate(
+      Count, function(Index: int64): Glyph begin
+        return Glyph(Text := cast Text[Index] as string, Width := 1);
+      end function
+    );
+  end if;
+
+  var Remaining: int64 := Limit;
+  var Output: ArrayList.Buffer of Glyph := ArrayList.Empty();
+  var Start: int64 := 0;
+  while (Start < Text.Length()) and (Remaining > 0) do
+    const Past: int64 := Breaks.Next(Text, Start);
+    const Used: int64 := Columns(Text, Start, Past, DefaultRules);
+    if Used > Remaining then
+      break;
+    end if;
+
+    if Used > 0 then
+      ArrayList.Append(var Output, Glyph(Text := ClusterText(Text, Start, Past), Width := Used));
+      Remaining := Remaining - Used;
+    end if;
+
+    Start := Past;
+  end while;
+
+  return ArrayList.Finish(Output);
+end function;
+
+end unit;
+

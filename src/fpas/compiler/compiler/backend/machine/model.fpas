@@ -1,0 +1,158 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.Machine.Model;
+
+// Selected instruction forms. Targets choose forms before replacing virtual registers
+// with physical registers or frame slots and writing instructions.
+public type Form = enum
+  // Materialize scalar bits or a constant from the module.
+  Immediate;
+  Constant;
+  // Move a virtual register or invert a Boolean.
+  Move;
+  BooleanNot;
+  // Test membership in a constant word mask with a lower bound.
+  InMask;
+  // Arithmetic on machine words and native floats.
+  WordArithmetic;
+  WordBits;
+  FloatArithmetic;
+  SingleFloat;
+  // Compare words or floats directly, or use the runtime for managed values.
+  WordCompare;
+  // Compare words only to set the flags for the branch that ends the block.
+  BranchCompare;
+  FloatCompare;
+  BoxedCompare;
+  ManagedCompare;
+  // Conversions selected by representation.
+  MoveConvert;
+  WordConvert;
+  IntToFloat;
+  FloatToInt;
+  NumberConvert;
+  // Call the runtime for arithmetic on boxed numbers.
+  NumberArithmetic;
+  // Inline operations on the SDK object layout.
+  InlineObject;
+  // Managed direct and indirect calls and ABI calls.
+  DirectCall;
+  IndirectCall;
+  ForeignCall;
+  HostCall;
+  // Direct or indirect final call that can unlink the frame and jump to the target.
+  TailCall;
+  // Object, collection, and runtime operations that expand during encoding.
+  ManagedOperation;
+  // Replace, append, and store operations that can change an exclusive object in place.
+  UpdateOperation;
+  RuntimeOperation;
+  // An operation without a supported encoding on the selected target.
+  Unsupported;
+end enum;
+
+// A selected operation on virtual registers. Register numbers index the routine's register tables.
+public type Instruction = record
+  // Encoding form chosen by the target.
+  public Form: Form;
+  // Semantic sub-operation within a form, including runtime ABI operation IDs.
+  public Kind: uint64;
+  // Result virtual register, or -1 for an effect with no result.
+  public Destination: int64;
+  // Ordered virtual registers read by this instruction.
+  public Inputs: array of int64;
+  // Primary immediate, such as a constant, symbol, slot, or comparison index.
+  public Aux0: uint64;
+  // Secondary immediate, such as an ABI selector, size, or operation flag.
+  public Aux1: uint64;
+  // Additional immediate used by operations with more metadata operands.
+  public Aux2: uint64;
+  // Inline constant bits or an additional immediate.
+  public Bits: uint64;
+  // Representation selected for the primary operand or result.
+  public Storage: uint64;
+  // Source representation for conversions.
+  public InputStorage: uint64;
+  // Source site used for diagnostics, debug information and PC tables.
+  public Pc: int64;
+  // True if a shadow frame needs the source site before this instruction.
+  public TraceSite: boolean;
+end record;
+
+// One move in a simultaneous assignment of virtual registers.
+public type Move = record
+  // Virtual register read before any destination on the edge is written.
+  public Source: int64;
+  // Virtual register written by the move.
+  public Destination: int64;
+end record;
+
+// Transfer to a block after assigning all edge moves in parallel.
+public type Edge = record
+  // Index of the destination block in the routine.
+  public Target: int64;
+  // Register assignments executed simultaneously before the transfer.
+  public Moves: array of Move;
+end record;
+
+// Control transfer selected for the end of a block.
+public type Transfer = enum
+  Jump;
+  Branch;
+  ReturnValue;
+  ReturnVoid;
+  Raise;
+  Abort;
+  Unsupported;
+end enum;
+
+// Instructions and a terminal transfer. Blocks and their edge targets use routine-local indices.
+public type Block = record
+  // Selected operations in execution order.
+  public Operations: array of Instruction;
+  // Control transfer following the last operation.
+  public EndKind: Transfer;
+  // Condition, return value, or raised error, or -1 when unused.
+  public Operand: int64;
+  // Ownership flag on return or diagnostic code on raise.
+  public Aux: uint64;
+  // Jump edge or two branch edges in true, false order.
+  public Edges: array of Edge;
+  // Source site of the transfer.
+  public Pc: int64;
+  // True if a shadow frame needs the transfer's source site.
+  public TraceSite: boolean;
+  // True when this transfer must poll for task cancellation.
+  public Poll: boolean;
+end record;
+
+// A pinned frame slot used by a runtime operation.
+public type Slot = record
+  // Compiler type table index for the slot.
+  public TypeId: uint64;
+  // Value, owner, place, or borrow role.
+  public Role: uint64;
+  // True when a place can address this slot and direct accesses must check borrows.
+  public Addressed: boolean;
+end record;
+
+// Selected code and virtual register metadata for one routine, ready for encoding.
+public type Routine = record
+  // Reachable blocks, with the entry block at index 0.
+  public Blocks: array of Block;
+  // Frame-pinned slots referenced by runtime operations.
+  public Slots: array of Slot;
+  // Compiler type table index for each virtual register.
+  public RegisterTypes: array of uint64;
+  // Value, owner, place, or borrow role for each virtual register.
+  public RegisterRoles: array of uint64;
+  // Number of formal parameters following any closure captures.
+  public ParameterCount: int64;
+  // True for a raw runtime routine, which uses no managed shadow frame.
+  public Runtime: boolean;
+  // True for a debug build with explicit tracing and preserved source bindings.
+  public Debugging: boolean;
+end record;
+
+end unit;
+

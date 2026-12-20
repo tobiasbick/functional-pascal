@@ -1,0 +1,88 @@
+// [Documentation](../../../../docs/pascal/std/execution/dispatchers.md)
+
+unit Std.Execution.Dispatchers;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+
+const QueueCapacity: int64 := 4096;
+const PumpBudget: int64 := 64;
+
+// A single-thread dispatcher that runs bound actor turns when the owning thread calls Pump.
+// Copies refer to the same dispatcher queue.
+public type Dispatcher = record
+  Queue: Mailboxes.Mailbox of procedure();
+  Wake: option of procedure();
+
+  // Queue Turn on Self and invoke the optional wake callback. Return false if full or closed.
+  public function EnqueueTurn(Self: Dispatcher; Turn: escaping procedure()): boolean;
+  begin
+    if Mailboxes.Offer(Self.Queue, Turn) <> Mailboxes.Admission.Accepted then
+      return false;
+    end if;
+
+    case Self.Wake of
+      when Some(const Notify: procedure()):
+        Notify();
+      when None:
+        null;
+    end case;
+
+    return true;
+  end function;
+
+  // Run ready turns queued on Self without blocking. Return the number of turns executed.
+  public function PumpTurns(Self: Dispatcher): int64;
+  begin
+    var Ran: int64 := 0;
+    while Ran < PumpBudget do
+      case Mailboxes.Receive(Self.Queue, 0) of
+        when Mailboxes.Delivery.Received(const Turn: procedure()):
+          Turn();
+          Ran := Ran + 1;
+        when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+          return Ran;
+      end case;
+    end while;
+
+    return Ran;
+  end function;
+
+  // Reject future turns on Self. Already queued turns can still run in Pump.
+  public procedure CloseQueue(Self: Dispatcher);
+  begin
+    Mailboxes.Close(Self.Queue);
+  end procedure;
+
+  // Create a dispatcher with a bounded turn queue and optional wake callback.
+  public static function Open(Wake: option of procedure()): Dispatcher;
+  begin
+    return Dispatcher(Queue := Mailboxes.Open(QueueCapacity), Wake := Wake);
+  end function;
+end record;
+
+// Attach a dispatcher to the calling OS thread. Wake runs when a turn is queued on the dispatcher.
+public function AttachCurrent(Wake: option of procedure()): Dispatcher;
+begin
+  return Dispatcher.Open(Wake);
+end function;
+
+// Queue Turn for execution on Target and invoke the optional wake callback. Return false if full or closed.
+public function Enqueue(Target: Dispatcher; Turn: escaping procedure()): boolean;
+begin
+  return Target.EnqueueTurn(Turn);
+end function;
+
+// Run ready turns queued on Target without blocking. Return the number of turns executed.
+public function Pump(Target: Dispatcher): int64;
+begin
+  return Target.PumpTurns();
+end function;
+
+// Reject future turns on Target. Already queued turns can still run in Pump.
+public procedure Close(Target: Dispatcher);
+begin
+  Target.CloseQueue();
+end procedure;
+
+end unit;
+

@@ -1,0 +1,225 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-heap.md#allocation)
+
+unit Native.Runtime.Index;
+
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Zero ends a probe. One marks a removed address and preserves the probe chain.
+// Small objects resolve inline from 64 KiB page metadata without division;
+// the hash table in HeapBuckets indexes only large objects (> 4096 bytes).
+
+// Return a bucket's byte offset. Insertions can reuse a removed slot. Lookups must probe past it.
+@Rt.Routine
+function Find(Buckets: Mem.Address; Capacity: uint64; Value: uint64; Insert: boolean): uint64;
+begin
+  const Empty: uint64 := if Insert then
+    1
+  else
+    0
+  end if;
+  const Mask: uint64 := (Capacity - 1) * Layout.WordSize;
+  const Word: uint64 := Value shr cast 4 as uint64;
+  var Offset: uint64 := ((Word xor (Word shr 17) xor (Word shr 33)) * Layout.WordSize) and Mask;
+  while true do
+    const Current: uint64 := Mem.LoadU64(Buckets, Offset);
+    if (Current <= Empty) or (Current = Value) then
+      return Offset;
+    end if;
+
+    Offset := (Offset + Layout.WordSize) and Mask;
+  end while;
+end function;
+
+// Return the live object at Value in Heap, or NullAddress for a miss.
+@Rt.Routine
+public function Lookup(Heap: Mem.Address; Value: uint64): Mem.Address;
+begin
+  // No heap object lies in the first 64 KiB, which also keeps page base 0 out of the directory.
+  if Value < cast 65536 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  if (Value and cast 15 as uint64) = cast 0 as uint64 then
+    const Allocator: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapObjects);
+    if Allocator <> Mem.NullAddress then
+      const DirCapacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
+      if DirCapacity <> cast 0 as uint64 then
+        const PageBits: uint64 := Value and cast 18446744073709486080 as uint64;
+        const DirBuckets: Mem.Address := Mem.LoadAddress(Allocator, cast 264 as uint64);
+        const DirMask: uint64 := DirCapacity - cast 1 as uint64;
+        const PageWord: uint64 := PageBits shr cast 16 as uint64;
+        var DirBucket: uint64 := (PageWord xor (PageWord shr cast 16 as uint64)) and DirMask;
+        var Entry: uint64 := Mem.LoadU64(DirBuckets, DirBucket shl cast 3 as uint64);
+        while (Entry <> cast 0 as uint64) and (Entry <> PageBits) do
+          DirBucket := (DirBucket + cast 1 as uint64) and DirMask;
+          Entry := Mem.LoadU64(DirBuckets, DirBucket shl cast 3 as uint64);
+        end while;
+
+        if Entry = PageBits then
+          const Offset: uint64 := Value - PageBits;
+          if Offset < cast 384 as uint64 then
+            return Mem.NullAddress;
+          end if;
+
+          const Page: Mem.Address := Mem.AddressFromBits(PageBits);
+          const Candidate: Mem.Address := Mem.AddressFromBits(Value);
+          const Slot: uint64 := ((Offset - cast 384 as uint64) * Mem.LoadU64(
+            Page,
+            cast 376 as uint64
+          )) shr cast 32 as uint64;
+          if Slot * Mem.LoadU64(Page, cast 24 as uint64) <> Offset - cast 384 as uint64 then
+            return Mem.NullAddress;
+          end if;
+
+          const WordOffset: uint64 := cast 96 as uint64 +
+            ((Slot shr cast 6 as uint64) shl cast 3 as uint64);
+          const Bit: uint64 := cast 1 as uint64 shl (Slot and cast 63 as uint64);
+          if (Mem.LoadU64(Page, WordOffset) and Bit) <> cast 0 as uint64 then
+            return Candidate;
+          end if;
+
+          return Mem.NullAddress;
+        end if;
+      end if;
+    end if;
+  end if;
+
+  if Mem.LoadU64(Heap, Layout.HeapIndexed) = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  const Capacity: uint64 := Mem.LoadU64(Heap, Layout.HeapCapacity);
+  if Capacity = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  const Buckets: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapBuckets);
+  // Probe directly on cache misses to avoid a call and a second read of the matching bucket.
+  const Mask: uint64 := Capacity - cast 1 as uint64;
+  const Word: uint64 := Value shr cast 4 as uint64;
+  var Bucket: uint64 := (Word xor (Word shr cast 17 as uint64) xor (Word shr cast 33 as uint64))
+    and Mask;
+  while true do
+    const Current: uint64 := Mem.LoadU64(Buckets, Bucket shl cast 3 as uint64);
+    if (Current = cast 0 as uint64) or (Current = Value) then
+      return Mem.AddressFromBits(Current);
+    end if;
+
+    Bucket := (Bucket + cast 1 as uint64) and Mask;
+  end while;
+end function;
+
+@Rt.Routine
+function Rebuild(Heap: Mem.Address; Next: uint64): boolean;
+begin
+  const Capacity: uint64 := Mem.LoadU64(Heap, Layout.HeapCapacity);
+  const Live: uint64 := Mem.LoadU64(Heap, Layout.HeapIndexed);
+  const Bytes: uint64 := Next shl cast 3 as uint64;
+  const Fresh: Mem.Address := Mem.Allocate(Bytes);
+  if Fresh = Mem.NullAddress then
+    return false;
+  end if;
+
+  Mem.Zero(Fresh, Bytes);
+  const Previous: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapBuckets);
+  var Position: uint64 := cast 0 as uint64;
+  while Position < Capacity do
+    const Value: uint64 := Mem.LoadU64(Previous, Position shl cast 3 as uint64);
+    if Value > cast 1 as uint64 then
+      const Offset: uint64 := Find(Fresh, Next, Value, true);
+      Mem.StoreU64(Fresh, Offset, Value);
+    end if;
+
+    Position := Position + cast 1 as uint64;
+  end while;
+
+  Mem.Free(Previous);
+  Mem.StoreAddress(Heap, Layout.HeapBuckets, Fresh);
+  Mem.StoreU64(Heap, Layout.HeapCapacity, Next);
+  Mem.StoreU64(Heap, Layout.HeapUsed, Live);
+  return true;
+end function;
+
+@Rt.Routine
+function Reserve(Heap: Mem.Address): boolean;
+begin
+  const Capacity: uint64 := Mem.LoadU64(Heap, Layout.HeapCapacity);
+  const Live: uint64 := Mem.LoadU64(Heap, Layout.HeapIndexed);
+  var Next: uint64 := if Capacity = cast 0 as uint64 then
+    cast 64 as uint64
+  else
+    Capacity
+  end if;
+  if Live + cast 1 as uint64 >= (Next shr cast 2 as uint64) then
+    if Next > cast 1152921504606846975 as uint64 then
+      return false;
+    end if;
+
+    Next := Next shl cast 1 as uint64;
+  end if;
+
+  return Rebuild(Heap, Next);
+end function;
+
+// Insert a new large ObjectAddress into Heap's large-object index.
+@Rt.Routine
+public function Add(Heap: Mem.Address; ObjectAddress: Mem.Address): boolean;
+begin
+  var Capacity: uint64 := Mem.LoadU64(Heap, Layout.HeapCapacity);
+  const Used: uint64 := Mem.LoadU64(Heap, Layout.HeapUsed);
+  if (Capacity = cast 0 as uint64) or (Used + cast 1 as uint64 >= (Capacity shr
+    cast 1 as uint64))
+  then
+    if not Reserve(Heap) then
+      return false;
+    end if;
+
+    Capacity := Mem.LoadU64(Heap, Layout.HeapCapacity);
+  end if;
+
+  const Buckets: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapBuckets);
+  const Value: uint64 := Mem.AddressBits(ObjectAddress);
+  const Offset: uint64 := Find(Buckets, Capacity, Value, true);
+  const Current: uint64 := Mem.LoadU64(Buckets, Offset);
+  Mem.StoreU64(Buckets, Offset, Value);
+  if Current = cast 0 as uint64 then
+    Mem.StoreU64(Heap, Layout.HeapUsed, Mem.LoadU64(Heap, Layout.HeapUsed) + cast 1 as uint64);
+  end if;
+
+  Mem.StoreU64(Heap, Layout.HeapIndexed, Mem.LoadU64(Heap, Layout.HeapIndexed) + cast 1 as uint64);
+  return true;
+end function;
+
+// Remove a reclaimed large ObjectAddress from Heap's large-object index.
+@Rt.Routine
+public procedure Remove(Heap: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  const Capacity: uint64 := Mem.LoadU64(Heap, Layout.HeapCapacity);
+  if Capacity = cast 0 as uint64 then
+    return;
+  end if;
+
+  const Buckets: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapBuckets);
+  const Value: uint64 := Mem.AddressBits(ObjectAddress);
+  const Offset: uint64 := Find(Buckets, Capacity, Value, false);
+  if Mem.LoadU64(Buckets, Offset) = Value then
+    Mem.StoreU64(Buckets, Offset, 1);
+    Mem.StoreU64(Heap, Layout.HeapIndexed, Mem.LoadU64(Heap, Layout.HeapIndexed) - 1);
+  end if;
+end procedure;
+
+// Release Heap's large-object index and reset its counters.
+@Rt.Routine
+public procedure Dispose(Heap: Mem.Address);
+begin
+  Mem.Free(Mem.LoadAddress(Heap, Layout.HeapBuckets));
+  Mem.StoreAddress(Heap, Layout.HeapBuckets, Mem.NullAddress);
+  Mem.StoreU64(Heap, Layout.HeapCapacity, cast 0 as uint64);
+  Mem.StoreU64(Heap, Layout.HeapIndexed, cast 0 as uint64);
+  Mem.StoreU64(Heap, Layout.HeapUsed, cast 0 as uint64);
+end procedure;
+
+end unit;
+

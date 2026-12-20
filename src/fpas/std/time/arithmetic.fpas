@@ -1,0 +1,38 @@
+// [Documentation](../../../../docs/pascal/std/time.md#source)
+
+unit Std.Time.Arithmetic;
+
+// Number of nanoseconds in one second.
+public const NanosecondsPerSecond: int64 := 1000000000;
+// Number of seconds in one Unix day.
+public const SecondsPerDay: int64 := 86400;
+// First representable signed Unix second.
+public const MinSecond: int64 := -9223372036854775807 - 1;
+// Last representable signed Unix second.
+public const MaxSecond: int64 := 9223372036854775807;
+
+// Divide Value by positive Divisor and round toward negative infinity.
+public function FloorDiv(Value: int64; Divisor: int64): int64;
+requires Divisor > 0;
+begin
+  if Value mod Divisor < 0 then
+    return Value div Divisor - 1;
+  end if;
+
+  return Value div Divisor;
+end function;
+
+// Return the nonnegative remainder of dividing Value by positive Divisor.
+public function FloorMod(Value: int64; Divisor: int64): int64;
+requires Divisor > 0;
+begin
+  const Remainder: int64 := Value mod Divisor;
+  if Remainder < 0 then
+    return Remainder + Divisor;
+  end if;
+
+  return Remainder;
+end function;
+
+end unit;
+

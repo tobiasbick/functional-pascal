@@ -1,0 +1,64 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/affected-tests.md#source)
+
+unit Compiler.Cli.Commands.Browse.Dependencies;
+
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Cli.Commands.Browse.Report as Report;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Cli.Shared.Dependencies as Links;
+uses Compiler.Cli.Shared.OutputPaths as Paths;
+uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Source.Files.Fingerprints as Hash;
+uses Compiler.Source.Files.PathIdentity as Identity;
+
+procedure Row(var Out: Report.Output; Relation: string; Name: string; Path: string; Chain: string);
+begin
+  Report.Add(
+    var Out, Relation + ' ' + Chain + ' ' + Path,
+    '{"relation":' + Json.Quote(Relation) + ',"unit":' + Json.Quote(Name) +
+    ',"file":' + Json.Quote(Path) + ',"chain":' + Json.Quote(Chain) + '}'
+  );
+end procedure;
+
+// Report imports and reverse import chains of Path in Context to the requested page Out.
+public procedure Show(Context: string; Path: string; var Out: Report.Output);
+begin
+  const Checked: Analysis.Snapshot := Analysis.Check(Paths.Absolute(Context), [:]);
+  Diag.Reject(Core.Problems(Checked.World, 8).Problems);
+  const Data: Links.Graph := Links.Build(Checked.World);
+  const Key: string := Identity.Key(Path);
+  if not (Key in Data.Paths) then
+    Report.Issue(var Out, Path, 1, 1, 'source', 'File outside the selected context.');
+    return;
+  end if;
+
+  Report.Track(var Out, Key, Hash.SnapshotId(Analysis.Observed(Checked).Files, []));
+  if not Data.Complete then
+    Report.Issue(var Out, Path, 1, 1, 'dependencies', 'Incomplete import graph.');
+  end if;
+
+  for Target: string in Data.Imports[Key] do
+    Row(
+      var Out,
+      'import',
+      Data.Names[Target],
+      Data.Paths[Target],
+      Data.Names[Key] + ' -> ' + Data.Names[Target]
+    );
+  end for;
+
+  for Name: string in Data.Builtins[Key] do
+    Row(var Out, 'builtin', Name, '', Data.Names[Key] + ' -> ' + Name);
+  end for;
+  const Routes: dict of string to string := Links.Chains(Data, [Key]);
+  for Consumer: string in Routes do
+    if Consumer <> Key then
+      Row(var Out, 'consumer', Data.Names[Consumer], Data.Paths[Consumer], Routes[Consumer]);
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

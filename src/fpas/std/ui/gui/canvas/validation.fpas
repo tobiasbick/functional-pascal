@@ -1,0 +1,112 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/canvas.md)
+
+unit Std.Ui.Gui.Canvas.Validation;
+
+uses Std.Ui.Gui.Canvas as D;
+uses Std.Ui.Gui.Host.Editors as Editors;
+
+function Labels(Values: array of string): boolean;
+begin
+  for S: string in Values do
+    if not Editors.ValidText(S) then
+      return false;
+    end if;
+  end for;
+
+  return Values.Length() <= 2147483647;
+end function;
+
+function ValidTool(Tool: D.Tool): boolean;
+begin
+  return case Tool of
+    when D.Tool.Button(const Icon: string, const Caption: string, const Hint: string, const Keys: string, _, _): ((Icon <>
+      '') or (Caption <> '')) and Labels(
+      [Icon, Caption, Hint, Keys]
+    );
+    when D.Tool.Primary(const Icon: string, const Hint: string): (Icon <> '') and Labels(
+      [Icon, Hint]
+    );
+    when D.Tool.Modes(const Glyphs: array of string, const Names: array of string, const Choice: int32): (Glyphs.Length() =
+      Names.Length()) and Labels(
+      Glyphs
+    ) and Labels(Names) and (Choice >= 0) and (cast Choice as int64 < Names.Length());
+    when D.Tool.Cycle(const Hint: string, const Names: array of string, const Choice: int32): Editors.ValidText(
+      Hint
+    ) and Labels(Names) and (Choice >= 0) and (cast Choice as int64 < Names.Length());
+    when D.Tool.Divider: true;
+  end case;
+end function;
+
+// Check indices and all text passed to CUI before opening a native scope.
+public function Valid(Item: D.Item): boolean;
+begin
+  case Item of
+    when D.Item.Toolbar(const Groups: array of array of D.Tool, _):
+      for Group: array of D.Tool in Groups do
+        if Group.Length() = 0 then
+          return false;
+        end if;
+
+        for Tool: D.Tool in Group do
+          if not ValidTool(Tool) then
+            return false;
+          end if;
+        end for;
+      end for;
+
+      return Groups.Length() > 0;
+    when D.Item.Formatting(const V: D.Format):
+      return (V.Style >= 0) and (V.Style <= 3) and (V.Align >= 0) and (V.Align <= 3) and (V.List >=
+        0) and (V.List <= 3);
+    when D.Item.Graph(_, const H: float32, const Nodes: array of D.Node, _, const Users: array of D.User, _, _):
+      for Node: D.Node in Nodes do
+        if not Labels([Node.Title, Node.Body, Node.SelectedBy]) then
+          return false;
+        end if;
+
+        for Pin: D.Pin in Node.Pins do
+          if not Editors.ValidText(Pin.Label) then
+            return false;
+          end if;
+        end for;
+      end for;
+
+      for User: D.User in Users do
+        if (User.Name = '') or not Editors.ValidText(User.Name) then
+          return false;
+        end if;
+      end for;
+
+      return (H > 0.0) and (Nodes.Length() > 0) and (Users.Length() <= 2147483647);
+    when D.Item.Board(_, const H: float32, const Cards: array of D.Card, const Lines: array of D.Line):
+      for Card: D.Card in Cards do
+        if (Card.Id < 0) or not Labels(
+          [Card.Title, Card.Note]
+        ) or not Labels(Card.Tasks) or (Card.Tasks.Length() <> Card.Checked.Length())
+        then
+          return false;
+        end if;
+      end for;
+
+      for Line: D.Line in Lines do
+        if not Editors.ValidText(Line.Label) then
+          return false;
+        end if;
+      end for;
+
+      return H > 0.0;
+    when D.Item.Result(_, const Width: int32, const Height: int32, const Title: string, const Caption: string, const Badge: string):
+      return (Width > 0) and (Height > 0) and Labels([Title, Caption, Badge]);
+    when D.Item.Files(const Files: array of D.FileRow):
+      for File: D.FileRow in Files do
+        if not Labels([File.Name, File.Size]) then
+          return false;
+        end if;
+      end for;
+
+      return Files.Length() <= 2147483647;
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,484 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.InlineSplice;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+
+function DirectLocalBorrowSlot(
+  Caller: Ssa.Graph;
+  BlockIdx: int64;
+  CallIdx: int64;
+  Handle: int64;
+  var BorrowOpIdx: int64;
+  var PlaceOpIdx: int64;
+  var EndOpIdx: int64
+): int64;
+begin
+  const Ops: array of Ssa.Instruction := Caller.Blocks[BlockIdx].Operations;
+  BorrowOpIdx := -1;
+  PlaceOpIdx := -1;
+  EndOpIdx := -1;
+  if (CallIdx < 2) or (CallIdx + 1 >= Ops.Length()) then
+    return -1;
+  end if;
+
+  var PlaceId: int64 := -1;
+  for I: int64 := CallIdx - 1 downto 0 do
+    if (Ops[I].Kind = Op.Borrow) and (Ops[I].Destination = Handle)
+      and (Ops[I].Aux0 = cast 1 as uint64)
+    then
+      BorrowOpIdx := I;
+      PlaceId := Ops[I].Inputs[0];
+      break;
+    end if;
+  end for;
+
+  if (BorrowOpIdx < 0) or (PlaceId < 0) then
+    return -1;
+  end if;
+
+  var SlotIdx: int64 := -1;
+  for I: int64 := BorrowOpIdx - 1 downto 0 do
+    if (Ops[I].Kind = Op.LocalPlace) and (Ops[I].Destination = PlaceId) then
+      PlaceOpIdx := I;
+      SlotIdx := cast Ops[I].Aux0 as int64;
+      break;
+    end if;
+  end for;
+
+  if (SlotIdx < 0) or (Caller.Slots[SlotIdx].Role <> Op.RoleValue) then
+    return -1;
+  end if;
+
+  for I: int64 := BorrowOpIdx + 1 to CallIdx - 1 do
+    const Mid: Ssa.Instruction := Ops[I];
+    if (Mid.Kind in [Op.Borrow, Op.Call, Op.CallValue])
+      or ((Mid.Kind in [Op.SlotLoad, Op.SlotStore, Op.SlotClear, Op.LocalPlace])
+      and (cast Mid.Aux0 as int64 = SlotIdx))
+    then
+      return -1;
+    end if;
+  end for;
+
+  if (Ops[CallIdx + 1].Kind = Op.EndBorrow) and (Ops[CallIdx + 1].Inputs[0] = Handle) then
+    EndOpIdx := CallIdx + 1;
+  else
+    return -1;
+  end if;
+
+  var HandleUses: int64 := 0;
+  var PlaceUses: int64 := 0;
+  for Body: Ssa.Block in Caller.Blocks do
+    if Body.Operand = Handle then
+      HandleUses := HandleUses + 1;
+    elsif Body.Operand = PlaceId then
+      PlaceUses := PlaceUses + 1;
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      for Arg: int64 in Edge.Arguments do
+        if Arg = Handle then
+          HandleUses := HandleUses + 1;
+        elsif Arg = PlaceId then
+          PlaceUses := PlaceUses + 1;
+        end if;
+      end for;
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      for Id: int64 in Step.Inputs do
+        if Id = Handle then
+          HandleUses := HandleUses + 1;
+        elsif Id = PlaceId then
+          PlaceUses := PlaceUses + 1;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  if (HandleUses <> 2) or (PlaceUses <> 1) then
+    return -1;
+  end if;
+
+  return SlotIdx;
+end function;
+
+function CloneCalleeBlock(
+  SrcBlock: Ssa.Block;
+  IsEntry: boolean;
+  CallStep: Ssa.Instruction;
+  ContId: int64;
+  CalleeBase: int64;
+  SlotOffset: int64;
+  ValMap: array of int64;
+  BorrowToSlot: array of int64
+): Ssa.Block;
+begin
+  const NewParams: array of int64 := if IsEntry or (SrcBlock.Parameters.Length() = 0) then
+    []
+  else
+    array.Generate(
+      SrcBlock.Parameters.Length(),
+      function(I: int64): int64 begin
+        return ValMap[SrcBlock.Parameters[I]];
+      end function
+    )
+  end if;
+
+  const SrcOps: array of Ssa.Instruction := SrcBlock.Operations;
+  const NewOps: array of Ssa.Instruction := array.Generate(
+    SrcOps.Length(),
+    function(I: int64): Ssa.Instruction begin
+      const Step: Ssa.Instruction := SrcOps[I];
+      if (Step.Kind = Op.LoadBorrow) and (BorrowToSlot[Step.Inputs[0]] >= 0) then
+        return Ssa.Instruction(
+          Kind := Op.SlotLoad, Destination := ValMap[Step.Destination],
+          Aux0 := cast BorrowToSlot[Step.Inputs[0]] as uint64, Pc := CallStep.Pc
+        );
+      elsif (Step.Kind = Op.StoreBorrow) and (BorrowToSlot[Step.Inputs[0]] >= 0) then
+        return Ssa.Instruction(
+          Kind := Op.SlotStore, Destination := -1, Inputs := [ValMap[Step.Inputs[1]]],
+          Aux0 := cast BorrowToSlot[Step.Inputs[0]] as uint64, Pc := CallStep.Pc
+        );
+      end if;
+
+      var Out: Ssa.Instruction := Step;
+      if Out.Destination >= 0 then
+        Out.Destination := ValMap[Out.Destination];
+      end if;
+
+      if Out.Inputs.Length() > 0 then
+        const SrcIn: array of int64 := Out.Inputs;
+        Out.Inputs := array.Generate(
+          SrcIn.Length(), function(J: int64): int64 begin
+            return ValMap[SrcIn[J]];
+          end function
+        );
+      end if;
+
+      if Out.Kind in [Op.SlotLoad, Op.SlotStore, Op.SlotClear, Op.LocalPlace] then
+        Out.Aux0 := Out.Aux0 + cast SlotOffset as uint64;
+      end if;
+
+      Out.Pc := CallStep.Pc;
+      return Out;
+    end function
+  );
+
+  var Cloned: Ssa.Block := Ssa.Block(
+    Parameters := NewParams, Operations := NewOps, Pc := CallStep.Pc, Backward := SrcBlock.Backward
+  );
+  if SrcBlock.Terminator = Op.TermReturn then
+    Cloned.Terminator := Op.TermJump;
+    Cloned.Operand := -1;
+    Cloned.Edges := [
+      Ssa.Edge(
+        Target := ContId,
+        Arguments := if CallStep.Destination >= 0 then
+          [ValMap[SrcBlock.Operand]]
+        else
+          []
+        end if
+      )
+    ];
+  elsif SrcBlock.Terminator = Op.TermReturnVoid then
+    Cloned.Terminator := Op.TermJump;
+    Cloned.Operand := -1;
+    Cloned.Edges := [Ssa.Edge(Target := ContId)];
+  else
+    Cloned.Terminator := SrcBlock.Terminator;
+    Cloned.Operand := if SrcBlock.Operand >= 0 then
+      ValMap[SrcBlock.Operand]
+    else
+      -1
+    end if;
+    Cloned.Aux := SrcBlock.Aux;
+    if SrcBlock.Edges.Length() > 0 then
+      const SrcEdges: array of Ssa.Edge := SrcBlock.Edges;
+      Cloned.Edges := array.Generate(
+        SrcEdges.Length(),
+        function(E: int64): Ssa.Edge begin
+          const Edge: Ssa.Edge := SrcEdges[E];
+          const Args: array of int64 := if Edge.Arguments.Length() = 0 then
+            []
+          else
+            array.Generate(
+              Edge.Arguments.Length(),
+              function(A: int64): int64 begin
+                return ValMap[Edge.Arguments[A]];
+              end function
+            )
+          end if;
+          return Ssa.Edge(Target := CalleeBase + Edge.Target, Arguments := Args);
+        end function
+      );
+    end if;
+  end if;
+
+  return Cloned;
+end function;
+
+function SpliceWithArgs(
+  Caller: Ssa.Graph;
+  BlockIdx: int64;
+  CallIdx: int64;
+  Callee: Ssa.Graph;
+  Args: array of int64
+): option of Ssa.Graph;
+begin
+  const Body: Ssa.Block := Caller.Blocks[BlockIdx];
+  const CallStep: Ssa.Instruction := Body.Operations[CallIdx];
+  const EntryCount: int64 := Callee.CaptureCount + Callee.ParameterCount;
+  if Args.Length() <> EntryCount then
+    return None;
+  end if;
+
+  if (CallStep.Destination >= 0) and ((Caller.ValueTypes[CallStep.Destination] <> Callee.ResultType)
+    or (Caller.ValueRoles[CallStep.Destination] <> Op.RoleValue))
+  then
+    return None;
+  end if;
+
+  for P: int64 := 0 to EntryCount - 1 do
+    const Arg: int64 := Args[P];
+    if (Caller.ValueTypes[Arg] <> Callee.EntryTypes[P])
+      or (Caller.ValueRoles[Arg] <> Callee.EntryRoles[P])
+    then
+      return None;
+    end if;
+  end for;
+
+  const CalleeVals: int64 := Callee.ValueTypes.Length();
+  var BorrowToSlot: array of int64 := array.CreateFilled(CalleeVals, -1);
+  var DropOp: array of boolean := array.CreateFilled(Body.Operations.Length(), false);
+  var EntryParamCursor: int64 := 0;
+  for P: int64 := 0 to EntryCount - 1 do
+    if Callee.EntrySlots[P] < 0 then
+      const CalleeParamId: int64 := Callee.Blocks[0].Parameters[EntryParamCursor];
+      EntryParamCursor := EntryParamCursor + 1;
+      if Callee.ValueRoles[CalleeParamId] = Op.RoleBorrow then
+        var BorrowIdx: int64 := -1;
+        var PlaceIdx: int64 := -1;
+        var EndIdx: int64 := -1;
+        const LocalSlot: int64 := DirectLocalBorrowSlot(
+          Caller, BlockIdx, CallIdx, Args[P], var BorrowIdx, var PlaceIdx, var EndIdx
+        );
+        if LocalSlot < 0 then
+          return None;
+        end if;
+
+        BorrowToSlot[CalleeParamId] := LocalSlot;
+        DropOp[PlaceIdx] := true;
+        DropOp[BorrowIdx] := true;
+        DropOp[EndIdx] := true;
+      end if;
+    end if;
+  end for;
+
+  var Output: Ssa.Graph := Caller;
+  const SlotOffset: int64 := Output.Slots.Length();
+  if Callee.Slots.Length() > 0 then
+    Output.Slots := Output.Slots + array.Generate(
+      Callee.Slots.Length(),
+      function(I: int64): Ssa.Slot begin
+        var S: Ssa.Slot := Callee.Slots[I];
+        S.OriginalRegister := -1;
+        return S;
+      end function
+    );
+  end if;
+
+  var ValMap: array of int64 := array.CreateFilled(CalleeVals, -1);
+  var EntrySlotStores: int64 := 0;
+  EntryParamCursor := 0;
+  for P: int64 := 0 to EntryCount - 1 do
+    if Callee.EntrySlots[P] >= 0 then
+      EntrySlotStores := EntrySlotStores + 1;
+    else
+      ValMap[Callee.Blocks[0].Parameters[EntryParamCursor]] := Args[P];
+      EntryParamCursor := EntryParamCursor + 1;
+    end if;
+  end for;
+
+  var PrefixBuf: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  for I: int64 := 0 to CallIdx - 1 do
+    if DropOp[I] and (Body.Operations[I].Destination >= 0) then
+      ArrayList.Append(
+        var PrefixBuf,
+        Ssa.Instruction(
+          Kind := Op.ConstBits, Destination := Body.Operations[I].Destination,
+          Bits := 0, HasBits := true, Pc := CallStep.Pc
+        )
+      );
+    elsif not DropOp[I] then
+      ArrayList.Append(var PrefixBuf, Body.Operations[I]);
+    end if;
+  end for;
+
+  if EntrySlotStores > 0 then
+    for P: int64 := 0 to EntryCount - 1 do
+      if Callee.EntrySlots[P] >= 0 then
+        ArrayList.Append(
+          var PrefixBuf,
+          Ssa.Instruction(
+            Kind := Op.SlotStore, Destination := -1, Inputs := [Args[P]],
+            Aux0 := cast (SlotOffset + Callee.EntrySlots[P]) as uint64, Pc := CallStep.Pc
+          )
+        );
+      end if;
+    end for;
+  end if;
+
+  const PrefixOps: array of Ssa.Instruction := ArrayList.Finish(PrefixBuf);
+
+  var ExtraBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+  const OldValLen: int64 := Output.ValueTypes.Length();
+  for V: int64 := 0 to CalleeVals - 1 do
+    if ValMap[V] < 0 then
+      ValMap[V] := OldValLen + ArrayList.Length(ExtraBuf);
+      ArrayList.Append(var ExtraBuf, V);
+    end if;
+  end for;
+
+  const Pick: array of int64 := ArrayList.Finish(ExtraBuf);
+  if Pick.Length() > 0 then
+    Output.ValueTypes := Output.ValueTypes + array.Generate(
+      Pick.Length(), function(I: int64): uint64 begin
+        return Callee.ValueTypes[Pick[I]];
+      end function
+    );
+    Output.ValueRoles := Output.ValueRoles + array.Generate(
+      Pick.Length(), function(I: int64): uint64 begin
+        return Callee.ValueRoles[Pick[I]];
+      end function
+    );
+    Output.ValueTraced := Output.ValueTraced + array.Generate(
+      Pick.Length(), function(I: int64): boolean begin
+        return Callee.ValueTraced[Pick[I]];
+      end function
+    );
+  end if;
+
+  var SuffixBuf: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  for I: int64 := CallIdx + 1 to Body.Operations.Length() - 1 do
+    if not DropOp[I] then
+      ArrayList.Append(var SuffixBuf, Body.Operations[I]);
+    end if;
+  end for;
+
+  const SuffixOps: array of Ssa.Instruction := ArrayList.Finish(SuffixBuf);
+  const FinalMap: array of int64 := ValMap;
+  const FinalBorrow: array of int64 := BorrowToSlot;
+  if (Callee.Blocks.Length() = 1)
+    and ((Callee.Blocks[0].Terminator = Op.TermReturn)
+    or (Callee.Blocks[0].Terminator = Op.TermReturnVoid))
+  then
+    const Single: Ssa.Block := CloneCalleeBlock(
+      Callee.Blocks[0], true, CallStep, 0, 0, SlotOffset, FinalMap, FinalBorrow
+    );
+    var Merged: array of Ssa.Instruction := PrefixOps + Single.Operations;
+    if (Callee.Blocks[0].Terminator = Op.TermReturn) and (CallStep.Destination >= 0) then
+      Merged := Merged + [
+        Ssa.Instruction(
+          Kind := Op.CopyValue,
+          Destination := CallStep.Destination,
+          Inputs := [FinalMap[Callee.Blocks[0].Operand]],
+          Pc := CallStep.Pc
+        )
+      ];
+    end if;
+
+    Output.Blocks[BlockIdx] := Ssa.Block(
+      Parameters := Body.Parameters,
+      Operations := Merged + SuffixOps,
+      Terminator := Body.Terminator,
+      Operand := Body.Operand,
+      Aux := Body.Aux,
+      Edges := Body.Edges,
+      Pc := Body.Pc,
+      Backward := Body.Backward
+    );
+    return Some(Output);
+  end if;
+
+  const ContId: int64 := Output.Blocks.Length();
+  const CalleeBase: int64 := ContId + 1;
+  const ContBlock: Ssa.Block := Ssa.Block(
+    Parameters := if CallStep.Destination >= 0 then
+      [CallStep.Destination]
+    else
+      []
+    end if,
+    Operations := SuffixOps, Terminator := Body.Terminator, Operand := Body.Operand,
+    Aux := Body.Aux, Edges := Body.Edges, Pc := Body.Pc, Backward := Body.Backward
+  );
+  const ClonedBlocks: array of Ssa.Block := array.Generate(
+    Callee.Blocks.Length(),
+    function(CB: int64): Ssa.Block begin
+      return CloneCalleeBlock(
+        Callee.Blocks[CB], CB = 0, CallStep, ContId, CalleeBase, SlotOffset, FinalMap, FinalBorrow
+      );
+    end function
+  );
+  Output.Blocks := Output.Blocks + [ContBlock] + ClonedBlocks;
+  Output.Blocks[BlockIdx] := Ssa.Block(
+    Parameters := Body.Parameters, Operations := PrefixOps, Terminator := Op.TermJump,
+    Operand := -1, Edges := [Ssa.Edge(Target := CalleeBase)], Pc := CallStep.Pc, Backward := false
+  );
+  return Some(Output);
+end function;
+
+// Splice Callee into Caller at BlockIdx/CallIdx, eliding direct local var-borrow parameters.
+public function SpliceCall(
+  Caller: Ssa.Graph;
+  BlockIdx: int64;
+  CallIdx: int64;
+  Callee: Ssa.Graph
+): option of Ssa.Graph;
+begin
+  if Callee.CaptureCount <> 0 then
+    return None;
+  end if;
+
+  return SpliceWithArgs(
+    Caller,
+    BlockIdx,
+    CallIdx,
+    Callee,
+    Caller.Blocks[BlockIdx].Operations[CallIdx].Inputs
+  );
+end function;
+
+// Splice a closure Callee at CallValue site BlockIdx/CallIdx, binding Captures before call arguments.
+public function SpliceClosureCall(
+  Caller: Ssa.Graph;
+  BlockIdx: int64;
+  CallIdx: int64;
+  Callee: Ssa.Graph;
+  Captures: array of int64
+): option of Ssa.Graph;
+begin
+  const Inputs: array of int64 := Caller.Blocks[BlockIdx].Operations[CallIdx].Inputs;
+  if (Captures.Length() <> Callee.CaptureCount) or (Inputs.Length() < 1) then
+    return None;
+  end if;
+
+  const CapLen: int64 := Captures.Length();
+  const Args: array of int64 := array.Generate(
+    CapLen + Inputs.Length() - 1,
+    function(I: int64): int64 begin
+      return if I < CapLen then
+        Captures[I]
+      else
+        Inputs[I - CapLen + 1]
+      end if;
+    end function
+  );
+  return SpliceWithArgs(Caller, BlockIdx, CallIdx, Callee, Args);
+end function;
+
+end unit;
+

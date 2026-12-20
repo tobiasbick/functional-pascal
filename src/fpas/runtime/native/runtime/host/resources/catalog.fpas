@@ -1,0 +1,473 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-resource-slots)
+
+unit Native.Runtime.Host.Resources.Catalog;
+
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the standard stream selector for an open request, or zero for a file.
+@Rt.Routine
+public function StandardStream(Operation: uint64; Request: Mem.Address): uint8;
+begin
+  if Operation <> Layout.HostOpFsOpenRead then
+    return cast 0 as uint8;
+  end if;
+  const Mode: uint64 := Mem.LoadU64(Request, Layout.HostReqMode);
+  if Mode = cast 16 as uint64 then
+    return cast 1 as uint8;
+  end if;
+
+  if Mode = cast 17 as uint64 then
+    return cast 2 as uint8;
+  end if;
+
+  return cast 0 as uint8;
+end function;
+
+// Check the mode range before dispatching a filesystem request.
+@Rt.Routine
+public function AllowedMode(Operation: uint64; Request: Mem.Address): boolean;
+begin
+  const Mode: uint64 := Mem.LoadU64(Request, Layout.HostReqMode);
+  if Operation = Layout.HostOpFsWrite then
+    return Mode <= cast 5 as uint64;
+  end if;
+
+  if Operation = Layout.HostOpFsCopy or Operation = Layout.HostOpFsMove or Operation =
+    Layout.HostOpFsCreateLink
+  then
+    return Mode <= cast 2 as uint64;
+  end if;
+
+  return true;
+end function;
+
+@Rt.Routine
+public function Closed(Secure: boolean): uint64;
+begin
+  return if Secure then
+    Layout.TlsClosed
+  else
+    cast 7 as uint64
+  end if;
+end function;
+
+// Positional file requests can coexist. Cursor operations and release wait for all of them.
+@Rt.Routine
+public function Positional(Operation: uint64): boolean;
+begin
+  return Operation = Layout.HostOpFsReadAt or Operation = Layout.HostOpFsWriteAt;
+end function;
+
+@Rt.Routine
+public function Busy(Slot: Mem.Address; Mask: uint8; AtOffset: boolean): boolean;
+begin
+  return (Mem.LoadU8(Slot, cast 24 as uint64) and Mask) <> cast 0 as uint8
+    or (not AtOffset and Mem.LoadU8(Slot, cast 26 as uint64) <> cast 0 as uint8);
+end function;
+
+// Reject concurrent use of an occupied direction. Exclusive controls wait for completion.
+@Rt.Routine
+public function Conflicts(Operation: uint64; Kind: uint64; Mask: uint8): boolean;
+begin
+  return Evented(Operation) or Operation = Layout.HostOpStreamClose
+    or (Kind = Layout.HostOpProcessRelease and Mask <> cast 7 as uint8);
+end function;
+
+// These resources can wake a parked task before closing its descriptor.
+@Rt.Routine
+public function Duplex(Slot: Mem.Address; Kind: uint64): boolean;
+begin
+  return Anonymous(Slot) or Kind = Layout.HostOpPipeRelease or Kind = Layout.HostOpTlsRelease
+    or Kind = Layout.HostOpTcpReleaseStream or Kind = Layout.HostOpUdpRelease;
+end function;
+
+// Named pipes store the closing flag after the connection and frame state.
+@Rt.Routine
+public function ClosingOffset(Kind: uint64): uint64;
+begin
+  return if Kind = Layout.HostOpPipeRelease then
+    cast 48 as uint64
+  else
+    cast 16 as uint64
+  end if;
+end function;
+
+// Anonymous endpoints keep a closing flag and readiness interests after the file state.
+@Rt.Routine
+public function Anonymous(Slot: Mem.Address): boolean;
+begin
+  return Slot <> Mem.NullAddress and Mem.LoadU8(Slot, cast 27 as uint64) <> cast 0 as uint8;
+end function;
+
+// Hold the resource gate while publishing a stop to pending child workers.
+@Rt.Routine
+public procedure ChildAccess(
+  Slot: Mem.Address;
+  Operation: uint64;
+  Request: Mem.Address;
+  Gate: Mem.Address
+);
+begin
+  if Slot = Mem.NullAddress or Mem.LoadU64(
+    Slot,
+    cast 16 as uint64
+  ) <> Layout.HostOpProcessRelease
+  then
+    return;
+  end if;
+
+  Mem.StoreAddress(Request, Layout.HostReqValue, Gate);
+  if Operation = Layout.HostOpProcessRelease or Operation = Layout.HostOpProcessStop then
+    Mem.StoreU8(Mem.LoadAddress(Slot, cast 8 as uint64), cast 4 as uint64, cast 1 as uint8);
+  end if;
+end procedure;
+
+// Mark chunk operations on regular files. Standard input and anonymous pipes can block
+// until another worker runs, so they must not compete for the same admission budget.
+@Rt.Routine
+public function LocalStream(Slot: Mem.Address; Operation: uint64; Request: Mem.Address): boolean;
+begin
+  if Slot = Mem.NullAddress or Mem.LoadU64(
+    Slot,
+    cast 16 as uint64
+  ) <> Layout.HostOpFsReadRelease
+  then
+    return false;
+  end if;
+
+  if Mem.LoadU8(
+    Slot,
+    cast 25 as uint64
+  ) <> cast 0 as uint8 or (Operation = Layout.HostOpFsReadRelease and Anonymous(Slot))
+  then
+    return true;
+  end if;
+
+  if Operation = Layout.HostOpFsReadChunk or Operation = Layout.HostOpFsHandleWrite
+    or Operation = Layout.HostOpFsReadRelease
+  then
+    const Resource: Mem.Address := Mem.LoadAddress(Slot, cast 8 as uint64);
+    if Resource <> Mem.NullAddress and Mem.LoadU64(
+      Resource,
+      cast 8 as uint64
+    ) <= cast 4 as uint64
+    then
+      Mem.StoreU8(Request, Layout.HostReqFlag, cast 1 as uint8);
+    end if;
+  end if;
+
+  return false;
+end function;
+
+@Rt.Routine
+public function FileWork(Operation: uint64; Request: Mem.Address): boolean;
+begin
+  if Operation = Layout.HostOpFsReadChunk or Operation = Layout.HostOpFsHandleWrite
+    or Operation = Layout.HostOpFsReadRelease
+  then
+    return Mem.LoadU8(Request, Layout.HostReqFlag) <> cast 0 as uint8;
+  end if;
+
+  return Positional(Operation) or Operation = Layout.HostOpFsShare
+    or Operation = Layout.HostOpFsFileControl or Operation = Layout.HostOpFsOpenRead
+    or Operation = Layout.HostOpFsOpenUnder or Operation = Layout.HostOpFsRead
+    or Operation = Layout.HostOpFsWrite or Operation = Layout.HostOpFsCopy
+    or Operation = Layout.HostOpFsDigest;
+end function;
+
+// Keep the borrower count separate from the socket direction bits.
+@Rt.Routine
+public procedure Borrow(Slot: Mem.Address; Mask: uint8; AtOffset: boolean; Start: boolean);
+begin
+  if AtOffset then
+    const Active: uint8 := Mem.LoadU8(Slot, cast 26 as uint64);
+    if Start then
+      Mem.StoreU8(Slot, cast 26 as uint64, Active + cast 1 as uint8);
+    else
+      Mem.StoreU8(Slot, cast 26 as uint64, Active - cast 1 as uint8);
+    end if;
+  else
+    Mem.StoreU8(Slot, cast 24 as uint64, Mem.LoadU8(Slot, cast 24 as uint64) xor Mask);
+  end if;
+end procedure;
+
+// Read and write may coexist. All other operations need exclusive access.
+@Rt.Routine
+public function Directions(Operation: uint64; Request: Mem.Address): uint8;
+begin
+  if Operation = Layout.HostOpProcessNext then
+    return cast 5 as uint8;
+  elsif Operation = Layout.HostOpProcessOutput then
+    return if Mem.LoadU64(Request, Layout.HostReqMode) = cast 0 as uint64 then
+      cast 1 as uint8
+    else
+      cast 4 as uint8
+    end if;
+  elsif Operation = Layout.HostOpConsoleRead or Operation = Layout.HostOpPipeRead or Operation =
+    Layout.HostOpTcpRead or Operation =
+    Layout.HostOpUdpReceive or Operation =
+    Layout.HostOpTlsRead
+  then
+    return cast 1 as uint8;
+  elsif Operation = Layout.HostOpConsoleSize or Operation = Layout.HostOpPipeWrite or Operation =
+    Layout.HostOpPipeCloseWrite
+    or Operation = Layout.HostOpProcessWriteStdin or Operation = Layout.HostOpProcessCloseStdin
+    or Operation = Layout.HostOpTcpWrite or Operation = Layout.HostOpTcpShutdown
+    or Operation = Layout.HostOpUdpSend or Operation = Layout.HostOpTlsWrite
+  then
+    return cast 2 as uint8;
+  end if;
+
+  return cast 7 as uint8;
+end function;
+
+// Return the release operation for a resource family. Zero denotes a resource-free request.
+@Rt.Routine
+public function Release(Operation: uint64): uint64;
+begin
+  if Operation = Layout.HostOpStreamRead or Operation = Layout.HostOpStreamWrite or Positional(
+    Operation
+  ) or Operation = Layout.HostOpFsShare
+    or (Operation >= Layout.HostOpFsOpenUnder and Operation <= Layout.HostOpFsReadRelease)
+    or (Operation >= Layout.HostOpStreamPair and Operation <= Layout.HostOpStreamClose)
+  then
+    return Layout.HostOpFsReadRelease;
+  end if;
+
+  if (Operation >= Layout.HostOpProcessStart and Operation <= Layout.HostOpProcessRelease
+    and Operation <> Layout.HostOpProcessClock) or StartProcess(Operation)
+    or Operation = Layout.HostOpProcessOutput or Operation = Layout.HostOpProcessResizeTerminal
+  then
+    return Layout.HostOpProcessRelease;
+  end if;
+
+  if Operation >= Layout.HostOpSignalSubscribe and Operation <= Layout.HostOpSignalRelease then
+    return Layout.HostOpSignalRelease;
+  end if;
+
+  if Operation >= Layout.HostOpWatchOpen and Operation <= Layout.HostOpWatchRelease then
+    return Layout.HostOpWatchRelease;
+  end if;
+
+  if Pipe(Operation) then
+    return Layout.HostOpPipeRelease;
+  end if;
+
+  if Operation = Layout.HostOpTlsUpgrade or Operation = Layout.HostOpTlsAccept then
+    return Layout.HostOpTcpReleaseStream;
+  end if;
+
+  if Tls(Operation) then
+    return Layout.HostOpTlsRelease;
+  end if;
+
+  if Udp(Operation) then
+    return Layout.HostOpUdpRelease;
+  end if;
+
+  if Tcp(Operation) then
+    if Operation = Layout.HostOpTcpListen or Operation = Layout.HostOpTcpAccept
+      or Operation = Layout.HostOpTcpPort or Operation = Layout.HostOpTcpReleaseListener
+    then
+      return Layout.HostOpTcpReleaseListener;
+    end if;
+
+    return Layout.HostOpTcpReleaseStream;
+  end if;
+
+  if Operation >= Layout.HostOpFsDirOpen and Operation <= Layout.HostOpFsDirRelease then
+    return Layout.HostOpFsDirRelease;
+  end if;
+
+  if Operation >= Layout.HostOpFsTempCreate and Operation <= Layout.HostOpFsTempRelease then
+    return Layout.HostOpFsTempRelease;
+  end if;
+
+  if Operation = Layout.HostOpFsTryLock or Operation = Layout.HostOpFsLockRelease then
+    return Layout.HostOpFsLockRelease;
+  end if;
+
+  if Operation >= Layout.HostOpConsoleOpen and Operation <= Layout.HostOpConsoleRelease then
+    return Layout.HostOpConsoleRelease;
+  end if;
+
+  return Layout.HostOpUnknown;
+end function;
+
+// Test whether the request creates a resource from an existing one.
+@Rt.Routine
+public function FromResource(Operation: uint64): boolean;
+begin
+  return Operation = Layout.HostOpStreamEnd or Operation = Layout.HostOpFsOpenUnder or Operation =
+    Layout.HostOpPipeAccept
+    or Operation = Layout.HostOpTcpAccept or Operation = Layout.HostOpTcpSharedAccept or Operation =
+    Layout.HostOpTlsUpgrade or Operation = Layout.HostOpTlsAccept;
+end function;
+
+// Test whether a successful request creates a resource for the caller.
+@Rt.Routine
+public function Acquires(Operation: uint64): boolean;
+begin
+  return FromResource(
+    Operation
+  ) or StartProcess(
+    Operation
+  ) or Operation = Layout.HostOpSignalSubscribe or Operation = Layout.HostOpConsoleOpen
+    or Operation = Layout.HostOpStreamPair or Operation = Layout.HostOpFsOpenRead or Operation =
+    Layout.HostOpFsTempCreate or Operation =
+    Layout.HostOpFsDirOpen
+    or Operation = Layout.HostOpFsTryLock or Operation = Layout.HostOpWatchOpen
+    or Operation = Layout.HostOpPipeListen or Operation = Layout.HostOpPipeConnect
+    or Operation = Layout.HostOpTcpListen or Operation = Layout.HostOpTcpConnect
+    or Operation = Layout.HostOpUdpBind or Operation = Layout.HostOpTlsConnect;
+end function;
+
+// Select the cleanup routine for the acquired result. Accept borrows a listener and owns a stream.
+@Rt.Routine
+public function ResultRelease(Operation: uint64): uint64;
+begin
+  return if Operation = Layout.HostOpTcpAccept or Operation = Layout.HostOpTcpSharedAccept then
+    Layout.HostOpTcpReleaseStream
+  elsif Operation = Layout.HostOpTlsUpgrade or Operation = Layout.HostOpTlsAccept then
+    Layout.HostOpTlsRelease
+  else
+    Release(Operation)
+  end if;
+end function;
+
+// Sharing borrows an existing token without calling the operating system.
+@Rt.Routine
+public function Shares(Id: uint64): boolean;
+begin
+  return Id = Layout.HostOpTcpShareListener or Id = Layout.HostOpConsoleShare or Id =
+    Layout.HostOpPipeShare or Id =
+    Layout.HostOpStreamShare or Id =
+    Layout.HostOpProcessShare or Id = Layout.HostOpTcpShare or Id = Layout.HostOpUdpShare or Id =
+    Layout.HostOpTlsShare;
+end function;
+
+// Resolve channel operations to their owner's dispatcher and reply shape.
+@Rt.Routine
+public function OwnerOperation(Id: uint64): uint64;
+begin
+  if Id = Layout.HostOpTcpSharedAccept then
+    return Layout.HostOpTcpAccept;
+  elsif Id = Layout.HostOpConsoleSharedSize then
+    return Layout.HostOpConsoleSize;
+  elsif Id = Layout.HostOpPipeSharedRead then
+    return Layout.HostOpPipeRead;
+  elsif Id = Layout.HostOpPipeSharedWrite then
+    return Layout.HostOpPipeWrite;
+  elsif Id = Layout.HostOpPipeSharedClose then
+    return Layout.HostOpPipeCloseWrite;
+  elsif Id = Layout.HostOpStreamSharedClose then
+    return Layout.HostOpStreamClose;
+  elsif Id = Layout.HostOpProcessSharedWrite then
+    return Layout.HostOpProcessWriteStdin;
+  elsif Id = Layout.HostOpProcessSharedClose then
+    return Layout.HostOpProcessCloseStdin;
+  elsif Id = Layout.HostOpTlsSharedRead then
+    return Layout.HostOpTlsRead;
+  elsif Id = Layout.HostOpTlsSharedWrite then
+    return Layout.HostOpTlsWrite;
+  elsif Id = Layout.HostOpTcpSharedRead then
+    return Layout.HostOpTcpRead;
+  elsif Id = Layout.HostOpTcpSharedWrite then
+    return Layout.HostOpTcpWrite;
+  elsif Id = Layout.HostOpTcpSharedShutdown then
+    return Layout.HostOpTcpShutdown;
+  elsif Id = Layout.HostOpUdpSharedSend then
+    return Layout.HostOpUdpSend;
+  elsif Id = Layout.HostOpUdpSharedReceive then
+    return Layout.HostOpUdpReceive;
+  end if;
+
+  return Id;
+end function;
+
+// Test whether an operation belongs to the TCP dispatcher.
+@Rt.Routine
+public function Tcp(Operation: uint64): boolean;
+begin
+  return Operation >= Layout.HostOpTcpListen and Operation <= Layout.HostOpTcpReleaseStream;
+end function;
+
+@Rt.Routine
+function Udp(Operation: uint64): boolean;
+begin
+  return Operation >= Layout.HostOpUdpBind and Operation <= Layout.HostOpUdpRelease;
+end function;
+
+// Test whether Operation belongs to the TLS dispatcher.
+@Rt.Routine
+public function Tls(Operation: uint64): boolean;
+begin
+  return (Operation >= Layout.HostOpTlsConnect and Operation <= Layout.HostOpTlsRelease)
+    or Operation = Layout.HostOpTlsUpgrade or Operation = Layout.HostOpTlsAccept;
+end function;
+
+// Test whether an operation belongs to the TCP or UDP dispatcher.
+@Rt.Routine
+public function Socket(Operation: uint64): boolean;
+begin
+  return Tcp(Operation) or Udp(Operation);
+end function;
+
+// Test whether the reply span owns an evented or local read buffer.
+@Rt.Routine
+public function OwnsReadBuffer(Operation: uint64): boolean;
+begin
+  return Operation = Layout.HostOpStreamRead or Operation = Layout.HostOpProcessEnv or Operation =
+    Layout.HostOpTcpRead
+    or Operation = Layout.HostOpPipeRead or Operation = Layout.HostOpUdpReceive or Operation =
+    Layout.HostOpTlsRead;
+end function;
+
+// Test whether an operation belongs to a local pipe.
+@Rt.Routine
+public function Pipe(Operation: uint64): boolean;
+begin
+  return Operation >= Layout.HostOpPipeListen and Operation <= Layout.HostOpPipeRelease;
+end function;
+
+// Test whether an operation runs on the event dispatcher.
+@Rt.Routine
+public function Evented(Operation: uint64): boolean;
+begin
+  return Operation = Layout.HostOpStreamRead or Operation = Layout.HostOpStreamWrite or Socket(
+    Operation
+  ) or Tls(Operation) or Pipe(Operation);
+end function;
+
+// Test whether an operation launches a child process.
+@Rt.Routine
+public function StartProcess(Operation: uint64): boolean;
+begin
+  return Operation = Layout.HostOpProcessStart or Operation = Layout.HostOpProcessStartTerminal
+    or Operation = Layout.HostOpProcessStartRedirected;
+end function;
+
+// Test whether an operation can run on an I/O worker.
+@Rt.Routine
+public function Async(Operation: uint64; Request: Mem.Address): boolean;
+begin
+  return Positional(Operation) or Operation = Layout.HostOpFsShare
+    or Operation = Layout.HostOpProcessOutput or Operation = Layout.HostOpProcessDetached
+    or Operation = Layout.HostOpFsDigest
+    or (Operation = Layout.HostOpConsoleRead
+    and Mem.LoadU64(Request, Layout.HostReqTimeout) <> cast 0 as uint64)
+    or (Operation >= Layout.HostOpFsRead and Operation <= Layout.HostOpFsDirDelete)
+    or (Operation >= Layout.HostOpFsOpenUnder and Operation <= Layout.HostOpWatchRelease)
+    or (Operation >= Layout.HostOpProcessStart and Operation <= Layout.HostOpProcessRelease
+    and Operation <> Layout.HostOpProcessClock)
+    or StartProcess(Operation) or Operation = Layout.HostOpProcessResizeTerminal
+    or (Operation = Layout.HostOpSignalWait and Mem.LoadU64(
+    Request,
+    Layout.HostReqTimeout
+  ) <> cast 0 as uint64);
+end function;
+
+end unit;
+

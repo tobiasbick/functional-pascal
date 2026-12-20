@@ -1,0 +1,457 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.PlanFormat;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Io.Fs as Fs;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Compiler.Source.Files.Fingerprints as Hash;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Text as Text;
+
+// Verification result when loading a unified edit or refactor plan.
+public type PlanState = enum
+  Original;
+  AlreadyApplied;
+  Stale(Message: string);
+  Invalid(Message: string);
+end enum;
+
+// Loaded unified edit plan together with its verified state and file list.
+public type Loaded = record
+  // State comparing disk contents with the recorded before and after hashes.
+  public State: PlanState;
+  // Verified per-file plans (populated when State is Original).
+  public Plans: array of Edits.FilePlan := [];
+  // Target file paths recorded in the plan.
+  public Paths: array of string := [];
+end record;
+
+const InvalidMessage: string := 'Invalid edit plan. Use fpas edit --dry-run --json, fpas check --fix --dry-run --json, or a refactor preview.';
+
+function DiffLines(Data: array of uint8): array of string;
+begin
+  var Parts: ArrayList.Buffer of string := ArrayList.Empty();
+  var First: int64 := 0;
+  for At: int64 := 0 to Data.Length() - 1 do
+    if Data[At] = 10 then
+      ArrayList.Append(var Parts, Text.Decode(Data, First, At + 1));
+      First := At + 1;
+    end if;
+  end for;
+
+  if First < Data.Length() then
+    ArrayList.Append(var Parts, Text.Decode(Data, First, Data.Length()));
+  end if;
+
+  return ArrayList.Finish(Parts);
+end function;
+
+function DiffRange(First: int64; Count: int64): string;
+begin
+  const Position: int64 := if Count = 0 then
+    First
+  else
+    First + 1
+  end if;
+  return Format.Int64(Position, Format.Radix.Decimal) + ',' +
+    Format.Int64(Count, Format.Radix.Decimal);
+end function;
+
+function DiffLabel(Path: string): string;
+begin
+  return if (#9 in Path) or (#10 in Path) or (#13 in Path) then
+    Json.Quote(Path)
+  else
+    Path
+  end if;
+end function;
+
+procedure DiffLine(var Output: Builder.Buffer; Marker: string; Content: string);
+begin
+  Builder.Append(var Output, Marker);
+  Builder.Append(var Output, Content);
+  if Content[Content.Length() - 1] <> #10 then
+    Builder.Append(var Output, #10#92' No newline at end of file'#10);
+  end if;
+end procedure;
+
+// Return a unified diff of the source bytes Before and After for Path.
+// Include up to three lines of unchanged context at each end.
+public function RenderDiff(Path: string; Before: array of uint8; After: array of uint8): string;
+begin
+  if Before = After then
+    return '';
+  end if;
+  const Old: array of string := DiffLines(Before);
+  const New: array of string := DiffLines(After);
+  var Prefix: int64 := 0;
+  while (Prefix < Old.Length()) and (Prefix < New.Length()) and (Old[Prefix] = New[Prefix]) do
+    Prefix := Prefix + 1;
+  end while;
+  var Tail: int64 := 0;
+  while (Tail < Old.Length() - Prefix) and (Tail < New.Length() - Prefix)
+    and (Old[Old.Length() - 1 - Tail] = New[New.Length() - 1 - Tail]) do
+    Tail := Tail + 1;
+  end while;
+  const First: int64 := if Prefix >= 3 then
+    Prefix - 3
+  else
+    0
+  end if;
+  const Context: int64 := if Tail >= 3 then
+    3
+  else
+    Tail
+  end if;
+  const OldEnd: int64 := Old.Length() - Tail;
+  const NewEnd: int64 := New.Length() - Tail;
+  const FileLabel: string := DiffLabel(Path);
+  var Output: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Output, '--- ' + FileLabel + #10'+++ ' + FileLabel + #10);
+  Builder.Append(
+    var Output, '@@ -' + DiffRange(First, OldEnd + Context - First) + ' +' +
+      DiffRange(First, NewEnd + Context - First) + ' @@'#10
+  );
+  for At: int64 := First to Prefix - 1 do
+    DiffLine(var Output, ' ', Old[At]);
+  end for;
+
+  for At: int64 := Prefix to OldEnd - 1 do
+    DiffLine(var Output, '-', Old[At]);
+  end for;
+
+  for At: int64 := Prefix to NewEnd - 1 do
+    DiffLine(var Output, '+', New[At]);
+  end for;
+
+  for At: int64 := OldEnd to OldEnd + Context - 1 do
+    DiffLine(var Output, ' ', Old[At]);
+  end for;
+
+  return Builder.Finish(Output);
+end function;
+
+// Encode Plans as the canonical JSON `files` array shared by edit, check --fix, and refactor.
+public function FilesJson(Plans: array of Edits.FilePlan): string;
+begin
+  var Entries: array of string := [];
+  for Plan: Edits.FilePlan in Plans do
+    const Full: string := OutputPaths.Absolute(Plan.Path);
+    var Changes: array of string := [];
+    for Item: Edits.Edit in Plan.Edits do
+      Changes := Changes + [Edits.JsonEdit(Full, Item)];
+    end for;
+
+    Entries := Entries + [
+      '{"file":' + Json.Quote(Full) + ',"beforeHash":' + Json.Quote(
+        Hash.Bytes(Plan.Original)
+      ) + ',"afterHash":' + Json.Quote(
+        Hash.Bytes(Plan.Corrected)
+      ) + ',"edits":[' + S.Join(Changes, ',') + '],"diff":' + Json.Quote(
+        RenderDiff(Full, Plan.Original, Plan.Corrected)
+      ) + '}'
+    ];
+  end for;
+
+  return '[' + S.Join(Entries, ',') + ']';
+end function;
+
+// Compute the canonical planId fingerprint for a serialized `files` JSON array.
+public function PlanId(FilesPayload: string): string;
+begin
+  return Hash.Bytes(FilesPayload.ToUtf8Bytes());
+end function;
+
+// Encode Plans as a complete canonical edit preview envelope.
+public function EncodePreview(Plans: array of Edits.FilePlan): string;
+begin
+  const Payload: string := FilesJson(Plans);
+  return '{"version":1,"positionEncoding":"utf-8","diagnostics":[],"command":"edit","status":"preview","planId":' +
+    Json.Quote(PlanId(Payload)) + ',"files":' + Payload + '}';
+end function;
+
+function FieldAt(Doc: Json.JsonDocument; Parent: int64; Name: string): result of (int64, string);
+begin
+  const Index: int64 := Fields.Field(Doc, Parent, Name);
+  if Index < 0 then
+    return Error(InvalidMessage);
+  end if;
+
+  return Ok(Index);
+end function;
+
+function StringAt(Doc: Json.JsonDocument; Parent: int64; Name: string): result of (string, string);
+begin
+  const Index: int64 := try FieldAt(Doc, Parent, Name);
+  case Doc.GetNode(Index).Value of
+    when Json.JsonValue.StringValue(const Value: string):
+      return Ok(Value);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      null;
+  end case;
+
+  return Error(InvalidMessage);
+end function;
+
+function ItemsAt(
+  Doc: Json.JsonDocument;
+  Parent: int64;
+  Name: string
+): result of (array of int64, string);
+begin
+  const Index: int64 := try FieldAt(Doc, Parent, Name);
+  case Doc.GetNode(Index).Value of
+    when Json.JsonValue.ArrayValue(const Values: array of int64):
+      if Values.Length() > 0 then
+        return Ok(Values);
+      end if;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      null;
+  end case;
+
+  return Error(InvalidMessage);
+end function;
+
+function NumberAt(Doc: Json.JsonDocument; Parent: int64; Name: string): result of (int64, string);
+begin
+  const Index: int64 := try FieldAt(Doc, Parent, Name);
+  case Json.TryToInt64(Doc.GetNode(Index).Value) of
+    when Some(const Number: int64) if Number >= 0:
+      return Ok(Number);
+    when Some(_), None:
+      return Error(InvalidMessage);
+  end case;
+end function;
+
+function Rebuild(
+  Doc: Json.JsonDocument;
+  Entry: int64;
+  Path: string;
+  Data: array of uint8
+): result of (Edits.FilePlan, string);
+begin
+  var Changes: array of Edits.Edit := [];
+  const Nodes: array of int64 := try ItemsAt(Doc, Entry, 'edits');
+  for Node: int64 in Nodes do
+    const Start: int64 := try NumberAt(Doc, Node, 'startByte');
+    const Past: int64 := try NumberAt(Doc, Node, 'endByte');
+    const Old: string := try StringAt(Doc, Node, 'expectedText');
+    const New: string := try StringAt(Doc, Node, 'newText');
+    if #0 in New then
+      return Error(InvalidMessage);
+    end if;
+
+    Changes := Changes + [
+      Edits.Edit(StartByte := Start, EndByte := Past, Expected := Old, Replacement := New)
+    ];
+  end for;
+
+  return Edits.Prepare(Path, Data, Changes);
+end function;
+
+// Locate the node containing `planId` and `files` across edit, check --fix, and refactor plans.
+public function LocateContainer(Doc: Json.JsonDocument): int64;
+begin
+  if Fields.Field(Doc, Doc.Root, 'files') >= 0 then
+    return Doc.Root;
+  end if;
+  const Preview: int64 := Fields.Field(Doc, Doc.Root, 'preview');
+  if (Preview >= 0) and (Fields.Field(Doc, Preview, 'files') >= 0) then
+    return Preview;
+  end if;
+  const Fixes: int64 := Fields.Field(Doc, Doc.Root, 'fixes');
+  if (Fixes >= 0) and (Fields.Field(Doc, Fixes, 'files') >= 0) then
+    return Fixes;
+  end if;
+
+  return -1;
+end function;
+
+function InvalidResult(Message: string): Loaded;
+begin
+  return Loaded(State := PlanState.Invalid(Message));
+end function;
+
+// Load and verify a unified edit plan from Doc.
+// When RequireLocal is true, every target file must reside inside the working directory.
+// When AllowAlreadyApplied is true, files matching afterHash produce AlreadyApplied.
+public function LoadDocument(
+  Doc: Json.JsonDocument;
+  RequireLocal: boolean;
+  AllowAlreadyApplied: boolean
+): Loaded;
+begin
+  var Version: int64 := 0;
+  case NumberAt(Doc, Doc.Root, 'version') of
+    when Ok(const Number: int64):
+      Version := Number;
+    when Error(const Reason: string):
+      return InvalidResult(Reason);
+  end case;
+
+  if Version <> 1 then
+    return InvalidResult(InvalidMessage);
+  end if;
+  const Container: int64 := LocateContainer(Doc);
+  if Container < 0 then
+    return InvalidResult(InvalidMessage);
+  end if;
+  const FilesNode: int64 := Fields.Field(Doc, Container, 'files');
+  const IdNode: int64 := Fields.Field(Doc, Container, 'planId');
+  if IdNode >= 0 then
+    var ExpectedId: string := '';
+    case StringAt(Doc, Container, 'planId') of
+      when Ok(const Value: string):
+        ExpectedId := Value;
+      when Error(const Reason: string):
+        return InvalidResult(Reason);
+    end case;
+
+    if PlanId(Fields.Render(Doc, FilesNode)) <> ExpectedId then
+      return InvalidResult('The saved preview changed. Generate a new plan.');
+    end if;
+  end if;
+  var Entries: array of int64 := [];
+  case ItemsAt(Doc, Container, 'files') of
+    when Ok(const List: array of int64):
+      Entries := List;
+    when Error(const Reason: string):
+      return InvalidResult(Reason);
+  end case;
+  var Plans: array of Edits.FilePlan := [];
+  var Paths: array of string := [];
+  var Seen: dict of string to boolean := [:];
+  var AllBefore: boolean := true;
+  var AllAfter: boolean := true;
+  for Entry: int64 in Entries do
+    var Path: string := '';
+    case StringAt(Doc, Entry, 'file') of
+      when Ok(const Value: string):
+        Path := Value;
+      when Error(const Reason: string):
+        return InvalidResult(Reason);
+    end case;
+    var Before: string := '';
+    case StringAt(Doc, Entry, 'beforeHash') of
+      when Ok(const Value: string):
+        Before := Value;
+      when Error(const Reason: string):
+        return InvalidResult(Reason);
+    end case;
+    var After: string := '';
+    case StringAt(Doc, Entry, 'afterHash') of
+      when Ok(const Value: string):
+        After := Value;
+      when Error(const Reason: string):
+        return InvalidResult(Reason);
+    end case;
+    var Patch: string := '';
+    case StringAt(Doc, Entry, 'diff') of
+      when Ok(const Value: string):
+        Patch := Value;
+      when Error(const Reason: string):
+        return InvalidResult(Reason);
+    end case;
+
+    if (Path = '') or (Before = '') or (After = '') then
+      return InvalidResult(InvalidMessage);
+    end if;
+
+    if RequireLocal and not OutputPaths.LocalTarget(Path) then
+      return InvalidResult('Edit targets must stay inside the current directory: ' + Path);
+    end if;
+    const Key: string := Identity.Key(Path);
+    if Key in Seen then
+      return InvalidResult('Duplicate file in edit plan.');
+    end if;
+
+    Seen[Key] := true;
+    Paths := Paths + [Path];
+    case Fs.ReadBytes(Path) of
+      when Error(_):
+        return Loaded(
+          State := PlanState.Stale('Missing plan input: ' + Path),
+          Paths := Paths
+        );
+      when Ok(const Bytes: array of uint8):
+        const Current: string := Hash.Bytes(Bytes);
+        if Current = Before then
+          AllAfter := false;
+          case Rebuild(Doc, Entry, Path, Bytes) of
+            when Error(const Reason: string):
+              return InvalidResult(Reason);
+            when Ok(const Proposed: Edits.FilePlan):
+              if (Hash.Bytes(Proposed.Corrected) <> After) or (RenderDiff(
+                Path,
+                Bytes,
+                Proposed.Corrected
+              ) <> Patch)
+              then
+                return InvalidResult('The saved preview changed. Generate a new plan.');
+              end if;
+
+              Plans := Plans + [Proposed];
+          end case;
+        elsif AllowAlreadyApplied and (Current = After) then
+          AllBefore := false;
+        else
+          return Loaded(
+            State := PlanState.Stale('Stale edit plan. Input changed: ' + Path),
+            Paths := Paths
+          );
+        end if;
+    end case;
+  end for;
+
+  if AllBefore then
+    return Loaded(State := PlanState.Original, Plans := Plans, Paths := Paths);
+  end if;
+
+  if AllAfter and AllowAlreadyApplied then
+    return Loaded(State := PlanState.AlreadyApplied, Paths := Paths);
+  end if;
+
+  return Loaded(
+    State := PlanState.Stale('Stale edit plan. Inputs are partially applied.'),
+    Paths := Paths
+  );
+end function;
+
+// Load and verify a unified edit plan file from Path.
+public function LoadFile(Path: string; RequireLocal: boolean; AllowAlreadyApplied: boolean): Loaded;
+begin
+  case Fs.ReadBytes(Path) of
+    when Error(_):
+      return InvalidResult('Cannot read ' + Path);
+    when Ok(const Data: array of uint8):
+      case Json.Parse(Data) of
+        when Ok(const Doc: Json.JsonDocument):
+          return LoadDocument(Doc, RequireLocal, AllowAlreadyApplied);
+        when Error(_):
+          return InvalidResult(InvalidMessage);
+      end case;
+  end case;
+end function;
+
+// Read changed file paths from any unified edit, check --fix, or refactor plan.
+public function AffectedPaths(Path: string): result of (array of string, string);
+begin
+  const Result: Loaded := LoadFile(Path, false, true);
+  return case Result.State of
+    when PlanState.Original, PlanState.AlreadyApplied: Ok(Result.Paths);
+    when PlanState.Stale(const Reason: string), PlanState.Invalid(const Reason: string): Error(
+      Reason
+    );
+  end case;
+end function;
+
+end unit;
+

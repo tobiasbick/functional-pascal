@@ -1,0 +1,376 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Format.Sources;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Collections.TreeMap as Maps;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Workspace.Members as Members;
+uses Compiler.Workspace.ProjectModel as Model;
+
+type Sources = record
+  public Paths: Maps.Table of (string, string) := Maps.Empty();
+  public Parents: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+end record;
+
+function Inspect(Path: string): Fs.EntryKind;
+begin
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo):
+      return Info.Kind;
+    when Error(_):
+      panic(Diagnostics.ReportFile(Path, 'Cannot inspect formatting input.'));
+  end case;
+end function;
+
+function Resolve(Path: string): string;
+begin
+  case Paths.Absolute(Path) of
+    when Ok(const Full: string):
+      return Paths.Normalize(Full, Paths.NativeStyle());
+    when Error(_):
+      panic(Diagnostics.ReportFile(Path, 'Cannot resolve formatting input.'));
+  end case;
+end function;
+
+procedure CheckParents(var Found: Sources; Full: string; Style: Paths.Style);
+begin
+  var Current: string := Full;
+  var Parent: string := Paths.Parent(Current, Style);
+  while Parent <> Current do
+    if LinkedHashMap.Contains(Found.Parents, Parent) then
+      return;
+    end if;
+
+    if Inspect(Parent) <> Fs.EntryKind.Directory then
+      panic(Diagnostics.ReportFile(Parent, 'Expected a directory without a symbolic link.'));
+    end if;
+
+    LinkedHashMap.Set(var Found.Parents, Parent, true);
+    Current := Parent;
+    Parent := Paths.Parent(Current, Style);
+  end while;
+end procedure;
+
+procedure Add(var Found: Sources; Full: string);
+begin
+  const Key: string := Identity.Key(Full);
+  if not Maps.Contains(Found.Paths, Key) then
+    Maps.Set(var Found.Paths, Key, Paths.Normalize(Full, Paths.NativeStyle()));
+  end if;
+end procedure;
+
+function ReadManifest(Full: string): array of uint8;
+begin
+  if Inspect(Full) <> Fs.EntryKind.RegularFile then
+    panic(Diagnostics.ReportFile(Full, 'Expected a regular manifest file.'));
+  end if;
+
+  case Fs.ReadBytes(Full) of
+    when Ok(const Data: array of uint8):
+      return Data;
+    when Error(_):
+      panic(Diagnostics.ReportFile(Full, 'Cannot read formatting manifest.'));
+  end case;
+end function;
+
+procedure AddProject(var Found: Sources; Full: string; Style: Paths.Style);
+begin
+  if Strings.LowerAscii(Paths.Extension(Full, Style)) <> '.fpasproj' then
+    panic(Diagnostics.ReportFile(Full, 'Expected a .fpasproj in the workspace.'));
+  end if;
+
+  CheckParents(var Found, Full, Style);
+  const Project: Model.ProjectSpec := Members.ResolveLive(
+    Manifest.ReadProjectMetadata(Full, ReadManifest(Full))
+  );
+  const Entries: array of string := if Project.Entry = '' then
+    Project.Entries
+  else
+    [Project.Entry]
+  end if;
+  for Path: string in Project.Files + Project.InternalFiles + Entries do
+    if Strings.LowerAscii(Paths.Extension(Path, Style)) <> '.fpas' then
+      continue;
+    end if;
+
+    CheckParents(var Found, Path, Style);
+    if Inspect(Path) <> Fs.EntryKind.RegularFile then
+      panic(Diagnostics.ReportFile(Path, 'Expected a regular .fpas source file.'));
+    end if;
+
+    Add(var Found, Path);
+  end for;
+end procedure;
+
+function Excluded(Name: string): boolean;
+begin
+  return Strings.LowerAscii(Name) in [
+    '.git', '.temp-data', '.bootstrap', Model.DefaultCacheName, 'bin', 'obj', 'node_modules'
+  ];
+end function;
+
+function IsSource(Name: string; Style: Paths.Style): boolean;
+begin
+  return Strings.LowerAscii(Paths.Extension(Name, Style)) = '.fpas';
+end function;
+
+function ScanDirectory(
+  var Found: Sources;
+  Full: string;
+  Style: Paths.Style;
+  Recursive: boolean
+): result of (boolean, Fs.IoError);
+begin
+  using const Cursor: Directory.Cursor := try (if Recursive then
+    Directory.OpenTree(Full)
+  else
+    Directory.Open(Full)
+  end if);
+  var Matched: boolean := false;
+  while true do
+    case try Directory.Next(Cursor) of
+      when Some(const Item: Directory.Entry):
+        if Recursive and (Item.Kind = Fs.EntryKind.Directory) and Excluded(Item.Name) then
+          discard try Directory.SkipDescendants(Cursor);
+        elsif (Item.Kind = Fs.EntryKind.RegularFile) and IsSource(Item.Name, Style) then
+          Add(var Found, Item.Path);
+          Matched := true;
+        end if;
+      when None:
+        return Ok(Matched);
+    end case;
+  end while;
+end function;
+
+function HasWildcards(Path: string; Style: Paths.Style): boolean;
+begin
+  if '*' in Path then
+    return true;
+  end if;
+
+  if not ('?' in Path) then
+    return false;
+  end if;
+  const Separators: array of char := ['/', #92];
+  const Verbatim: boolean := (Style = Paths.Style.Windows) and (Path.Length() >= 4)
+    and (Path[0] in Separators) and (Path[1] in Separators) and (Path[2] = '?')
+    and (Path[3] in Separators);
+  if not Verbatim then
+    return true;
+  end if;
+
+  for Index: int64 := 4 to Path.Length() - 1 do
+    if Path[Index] = '?' then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function MatchName(Name: string; Pattern: string; Style: Paths.Style): boolean;
+begin
+  return if Style = Paths.Style.Windows then
+    Directory.Matches(Strings.LowerAscii(Name), Strings.LowerAscii(Pattern))
+  else
+    Directory.Matches(Name, Pattern)
+  end if;
+end function;
+
+function ExpandPattern(
+  var Found: Sources;
+  Root: string;
+  Parts: array of string;
+  Index: int64;
+  Style: Paths.Style;
+  Recursive: boolean
+): result of (boolean, Fs.IoError);
+begin
+  using const Cursor: Directory.Cursor := try Directory.Open(Root);
+  const Last: boolean := Index + 1 = Parts.Length();
+  var Matched: boolean := false;
+  while true do
+    case try Directory.Next(Cursor) of
+      when None:
+        return Ok(Matched);
+      when Some(const Item: Directory.Entry):
+        if not MatchName(Item.Name, Parts[Index], Style) then
+          continue;
+        end if;
+
+        if (Item.Kind = Fs.EntryKind.Directory) and not Excluded(Item.Name) then
+          const Selected: boolean := if Last then
+            try ScanDirectory(var Found, Item.Path, Style, Recursive)
+          else
+            try ExpandPattern(var Found, Item.Path, Parts, Index + 1, Style, Recursive)
+          end if;
+          Matched := Matched or Selected;
+        elsif Last and (Item.Kind = Fs.EntryKind.RegularFile) and IsSource(Item.Name, Style) then
+          Add(var Found, Item.Path);
+          Matched := true;
+        end if;
+    end case;
+  end while;
+end function;
+
+function AddPattern(
+  var Found: Sources;
+  Path: string;
+  Style: Paths.Style;
+  Recursive: boolean
+): boolean;
+begin
+  var Root: string := Path;
+  var Parts: array of string := [];
+  while HasWildcards(Root, Style) do
+    const Parent: string := Paths.Parent(Root, Style);
+    if Parent = Root then
+      panic(Diagnostics.ReportFile(
+        Path,
+        'Expected a concrete filesystem root for the formatting pattern.'
+      ));
+    end if;
+
+    Parts := [Paths.Name(Root, Style)] + Parts;
+    Root := Parent;
+  end while;
+
+  CheckParents(var Found, Root, Style);
+  if Inspect(Root) <> Fs.EntryKind.Directory then
+    panic(Diagnostics.ReportFile(Root, 'Expected a directory without a symbolic link.'));
+  end if;
+
+  case ExpandPattern(var Found, Root, Parts, 0, Style, Recursive) of
+    when Ok(const Matched: boolean):
+      return Matched;
+    when Error(_):
+      panic(Diagnostics.ReportFile(Path, 'Cannot expand formatting pattern.'));
+  end case;
+end function;
+
+function MatchesExclusion(Full: string; Patterns: array of string; Style: Paths.Style): boolean;
+begin
+  for Pattern: string in Patterns do
+    if Paths.IsAbsolute(Pattern, Style) then
+      const Match: boolean := if Style = Paths.Style.Windows then
+        Directory.MatchesPath(
+          Strings.LowerAscii(Full), Strings.LowerAscii(Strings.Replace(Pattern, #92, '/')), Style
+        )
+      else
+        Directory.MatchesPath(Full, Pattern, Style)
+      end if;
+      if Match then
+        return true;
+      end if;
+    elsif MatchName(Paths.Name(Full, Style), Pattern, Style) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Select unique formatting sources from Inputs in normalized path order.
+// Recurse below directory inputs when Recursive is true. Expand an unmatched literal as a pattern.
+// Remove source names or paths matched by Excludes after discovering sources.
+// Return a usage error when discovery finds no sources. Report input failures as diagnostics.
+public function Collect(
+  Inputs: array of string;
+  Recursive: boolean;
+  Excludes: array of string
+): result of (array of string, string);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  var Found: Sources := Sources();
+  Diagnostics.BeginCompilation(1);
+
+  for Raw: string in Inputs do
+    const Full: string := Resolve(Raw);
+    if HasWildcards(Full, Style) and (Fs.Stat(Full) is Error(_)) then
+      if not AddPattern(var Found, Full, Style, Recursive) then
+        return Error('No .fpas sources match ' + Full + '.');
+      end if;
+
+      continue;
+    end if;
+
+    CheckParents(var Found, Full, Style);
+    case Inspect(Full) of
+      when Fs.EntryKind.Directory:
+        case ScanDirectory(var Found, Full, Style, Recursive) of
+          when Ok(_):
+            null;
+          when Error(_):
+            panic(Diagnostics.ReportFile(Raw, 'Cannot scan formatting directory.'));
+        end case;
+      when Fs.EntryKind.RegularFile:
+        case Strings.LowerAscii(Paths.Extension(Full, Style)) of
+          when '.fpas':
+            Add(var Found, Full);
+          when '.fpasproj':
+            AddProject(var Found, Full, Style);
+          when '.workspace':
+            const Workspace: Model.WorkspaceSpec := Manifest.ReadWorkspaceMetadata(
+              Full,
+              ReadManifest(Full)
+            );
+            for Project: string in Workspace.Projects do
+              AddProject(var Found, Project, Style);
+            end for;
+          else
+            return Error('Expected a .fpas file, directory, .fpasproj, or .workspace.');
+        end case;
+      when Fs.EntryKind.Symlink, Fs.EntryKind.Other:
+        panic(Diagnostics.ReportFile(
+          Raw,
+          'Expected a regular file or a directory without a symbolic link.'
+        ));
+    end case;
+  end for;
+
+  if Maps.Length(Found.Paths) = 0 then
+    return Error('The selected inputs contain no .fpas sources.');
+  end if;
+  var Patterns: array of string := [];
+  for Pattern: string in Excludes do
+    if ('/' in Pattern) or ((Style = Paths.Style.Windows) and (#92 in Pattern))
+      or Paths.IsAbsolute(Pattern, Style)
+    then
+      Patterns := Patterns + [Resolve(Pattern)];
+    else
+      Patterns := Patterns + [Pattern];
+    end if;
+  end for;
+  const Exclusions: array of string := Patterns;
+  const Empty: ArrayList.Buffer of string := ArrayList.Empty();
+  const Selected: ArrayList.Buffer of string := Maps.Fold(
+    Found.Paths, Empty,
+    function(
+      State: ArrayList.Buffer of string;
+      Item: Maps.Entry of (string, string)
+    ): ArrayList.Buffer of string begin
+      var Output: ArrayList.Buffer of string := State;
+      if not MatchesExclusion(Item.Value, Exclusions, Style) then
+        ArrayList.Append(var Output, Item.Value);
+      end if;
+
+      return Output;
+    end function
+  );
+
+  return Ok(ArrayList.Finish(Selected));
+end function;
+
+end unit;
+

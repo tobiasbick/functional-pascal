@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "native-tests",
+  "kind": "tests",
+  "outputDir": "../../build/native-tests",
+  "root": "../..",
+  "namespaces": [
+    "Tests.Bootstrap",
+    "Tests.Fpas.Compiler.Conformance.Harness",
+    "Tests.Native.Benchmarks",
+    "Tests.Native.Debugger",
+    "Tests.Native.Ffi",
+    "Tests.Native.Gui.Host",
+    "Tests.Native.Io",
+    "Tests.Native.Net",
+    "Tests.Native.Numerics",
+    "Tests.Native.Process",
+    "Tests.Native.Profile",
+    "Tests.Native.Runtime",
+    "Tests.Native.Text",
+    "Tests.Native.Toolchain"
+  ]
+}

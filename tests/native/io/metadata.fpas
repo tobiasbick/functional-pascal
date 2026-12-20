@@ -1,0 +1,29 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Io.Metadata;
+
+uses Std.Io.Fs as Fs;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure FileMetadataKeepsTheUnchangedTimestamp();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'data');
+  discard Fs.WriteBytes(Path, [42]).Unwrap();
+  const Accessed: Fs.FileTime := Fs.FileTime(Seconds := 1600000000, Nanoseconds := 125000000);
+  const Modified: Fs.FileTime := Fs.FileTime(Seconds := 1700000000, Nanoseconds := 250000000);
+  Assert.IsTrue(Fs.SetTime(Path, Fs.TimeField.Accessed, Accessed, false).Unwrap());
+  Assert.IsTrue(Fs.SetTime(Path, Fs.TimeField.Modified, Modified, false).Unwrap());
+
+  const Info: Fs.EntryInfo := Fs.Stat(Path).Unwrap();
+  Assert.Equal(Some(Accessed), Info.AccessedAt);
+  Assert.Equal(Some(Modified), Info.ModifiedAt);
+  Assert.IsTrue(Info.Identity <> None);
+end procedure;
+
+end unit;
+

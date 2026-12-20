@@ -1,0 +1,527 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#stack-maps)
+
+unit Compiler.Backend.X64.Frames.Entry;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames as Frames;
+uses Compiler.Backend.X64.Frames.EarlyReturn as EarlyReturn;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Frames.Registers as Registers;
+uses Compiler.Backend.X64.Machine.Arc as Arc;
+uses Compiler.Backend.X64.Machine.Transfers as Transfers;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+const R10: uint64 := 10;
+const R11: uint64 := 11;
+
+procedure StoreField(State: Mem.Address; Field: uint64);
+begin
+  Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Frame.ShadowOffset(Field));
+end procedure;
+
+// Emit the stack maps of F after the reference bitmap and record them in the layout at Offset.
+procedure EmitMaps(F: Frame.Layout; Offset: uint64);
+begin
+  const State: Mem.Address := F.State;
+  const Maps: array of array of int64 := F.Points.Maps;
+  if Maps.Length() = 0 then
+    return;
+  end if;
+
+  Buffer.Align(Code.Output(State), cast 4 as uint64);
+  const Table: uint64 := Code.Here(State) - Offset;
+  var Entry: uint64 := Table + cast Maps.Length() as uint64 * cast 4 as uint64;
+  for Slots: array of int64 in Maps do
+    Code.Emit32(State, Entry);
+    Entry := Entry + cast 4 as uint64 + cast Slots.Length() as uint64 * cast 4 as uint64;
+  end for;
+
+  for Slots: array of int64 in Maps do
+    Code.Emit32(State, cast Slots.Length() as uint64);
+    for Slot: int64 in Slots do
+      Code.Emit32(State, cast Slot as uint64);
+    end for;
+  end for;
+
+  // The runtime reads each 32-bit entry as the low half of a 64-bit word.
+  Code.Emit32(State, cast 0 as uint64);
+  if not Code.HasFailed(State) then
+    Buffer.Put32(
+      Code.Output(State),
+      Offset + Layout.FrameLayoutSafepoints,
+      cast Maps.Length() as uint64
+    );
+    Buffer.Put32(Code.Output(State), Offset + Layout.FrameLayoutMaps, Table);
+  end if;
+end procedure;
+
+// Clear the pinned slots of F that the entry values do not fill. RAX holds zero.
+procedure ClearPinned(F: Frame.Layout);
+begin
+  const State: Mem.Address := F.State;
+  const Count: int64 := F.ScanSlots - F.EntryCount;
+  if Count <= 16 then
+    for S: int64 := F.EntryCount to F.ScanSlots - 1 do
+      Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Frame.FrameOffset(F, S));
+    end for;
+
+    return;
+  end if;
+
+  Encoding.FrameOp(State, cast $8d as uint64, R11, Frame.FrameOffset(F, F.EntryCount));
+  Encoding.Immediate(State, R10, cast Count as uint64);
+  const LoopStart: uint64 := Code.Here(State);
+  Encoding.IndirectOp(State, cast $89 as uint64, Encoding.Rax, R11, cast 0 as uint64);
+  Code.EmitBytes(State, [$49, $83, $c3, $08, $49, $ff, $ca, $75]);
+  if not Code.HasFailed(State) then
+    Code.Emit(State, cast 255 as uint64 - (Code.Here(State) - LoopStart));
+  end if;
+end procedure;
+
+// The runtime can unwind a scalar frame at any trap. Clear both slot pointers,
+// count, map ID and all owner links with four stores. XMM0 is volatile on both ABIs.
+procedure ClearScalarFrame(State: Mem.Address);
+begin
+  Code.EmitBytes(State, [$0f, $57, $c0]); // xorps xmm0, xmm0
+  var Field: uint64 := Layout.FrameSlots;
+  while Field < Layout.FrameLayout do
+    Code.EmitBytes(State, [$0f, $11, $45]); // movups [rbp + disp8], xmm0
+    Code.Emit(State, Code.Bits(Frame.ShadowOffset(Field)) and cast 255 as uint64);
+    Field := Field + cast 16 as uint64;
+  end while;
+end procedure;
+
+// The entry hook can clobber volatile registers. Only skip the pinned copies
+// when every argument already has a register that survives the hook.
+function CanLoadIntoSaved(F: Frame.Layout): boolean;
+begin
+  if (not F.ScalarRecursive and (F.RegisterEntry = cast 0 as uint64))
+    or (F.EntryLoadValue.Length() <> F.EntryCount)
+  then
+    return false;
+  end if;
+
+  for Id: int64 in F.EntryLoadValue do
+    if not (F.ValueReg[Id] in F.UsedCallee) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return the register that holds the current execution. Closed recursion
+// inherits it from its caller. Other entries also need the cell address in R11.
+function CurrentExecution(F: Frame.Layout): uint64;
+begin
+  if F.SelfEntry <> cast 0 as uint64 then
+    return Encoding.R8;
+  end if;
+
+  Encoding.Address(F.State, R11, Code.TargetExecutionCells, cast 0 as uint64);
+  Encoding.IndirectOp(F.State, cast $8b as uint64, R10, R11, Layout.TaskStateCurrent);
+  return R10;
+end function;
+
+// Return the branch site that skips the hook, or zero for a short local branch.
+function LinkInline(F: Frame.Layout; Metadata: uint64; References: uint64; Saved: boolean): uint64;
+begin
+  const State: Mem.Address := F.State;
+  for J: int64 := 0 to F.Captures - 1 do
+    Encoding.IndirectOp(
+      State,
+      cast $8b as uint64,
+      Encoding.Rax,
+      Encoding.Arg1,
+      Layout.ObjectFields + cast J as uint64 * cast 8 as uint64
+    );
+    Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Frame.FrameOffset(F, J));
+  end for;
+
+  for I: int64 := 0 to F.EntryCount - F.Captures - 1 do
+    const Destination: uint64 := if Saved then
+      cast F.ValueReg[F.EntryLoadValue[I]] as uint64
+    else
+      Encoding.Rax
+    end if;
+    var Source: uint64 := Destination;
+    if F.RegisterEntry <> cast 0 as uint64 then
+      Source := Encoding.ArgumentRegister(cast I as uint64);
+      if Saved then
+        Encoding.Move(State, Destination, Source);
+      end if;
+    else
+      Encoding.IndirectOp(
+        State, cast $8b as uint64, Destination, Encoding.Arg0, cast I as uint64 * Layout.WordSize
+      );
+    end if;
+
+    if not Saved then
+      Encoding.FrameOp(State, cast $89 as uint64, Source, Frame.FrameOffset(F, F.Captures + I));
+    end if;
+  end for;
+
+  Arc.Enter(F);
+  var SkipLink: uint64 := cast 0 as uint64;
+  if F.PureLeaf then
+    Encoding.Address(State, R11, Code.TargetExecutionCells, cast 0 as uint64);
+    Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, R11, Layout.TaskStateHooks);
+    Encoding.IndirectOp(State, cast $0b as uint64, Encoding.Rax, R11, Layout.TaskStateActive);
+    Code.EmitBytes(State, [$48, $85, $c0, $0f, $84]);
+    SkipLink := Code.Here(State);
+    Code.Emit32(State, cast 0 as uint64);
+  end if;
+
+  if F.ScalarRecursive then
+    ClearScalarFrame(State);
+  else
+    Encoding.Zero(State, Encoding.Rax);
+    ClearPinned(F);
+    StoreField(State, Layout.FrameOwners);
+    StoreField(State, Layout.FrameScoped);
+    StoreField(State, Layout.FrameDiscarded);
+    StoreField(State, Layout.FrameReleasing);
+    StoreField(State, Layout.FrameReturning);
+  end if;
+
+  const Execution: uint64 := CurrentExecution(F);
+  Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Execution, Layout.ExecutionFrames);
+  StoreField(State, Layout.FramePrevious);
+  if not F.ScalarRecursive then
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rax, F.Base);
+    StoreField(State, Layout.FrameSlots);
+    Encoding.Address(State, Encoding.Rax, Code.TargetData, References);
+    StoreField(State, Layout.FrameReferences);
+  end if;
+
+  Encoding.Address(State, Encoding.Rax, Code.TargetData, Metadata);
+  StoreField(State, Layout.FrameLayout);
+  if not F.ScalarRecursive then
+    // Publish entry roots before the hook can poll or collect.
+    Encoding.FrameOp(
+      State,
+      cast $c7 as uint64,
+      cast 0 as uint64,
+      Frame.ShadowOffset(Layout.FrameCount)
+    );
+    Code.Emit32(State, cast F.ScanSlots as uint64);
+    if F.Points.Entry > 0 then
+      Safepoint(State, F.Points.Entry);
+    end if;
+  end if;
+
+  Encoding.FrameOp(
+    State,
+    cast $8d as uint64,
+    Encoding.Rax,
+    Frame.ShadowOffset(Layout.FramePrevious)
+  );
+  Encoding.IndirectOp(State, cast $89 as uint64, Encoding.Rax, Execution, Layout.ExecutionFrames);
+
+  if F.SelfEntry <> cast 0 as uint64 then
+    Registers.TestContext(State);
+    Code.EmitBytes(State, [$0f, $84]);
+    SkipLink := Code.Here(State);
+    Code.Emit32(State, cast 0 as uint64);
+  end if;
+
+  if F.PureLeaf or (F.SelfEntry <> cast 0 as uint64) then
+    Encoding.CallImport(State, Imports.FpnEnterHook);
+    if F.SelfEntry <> cast 0 as uint64 then
+      Registers.LoadContext(State);
+    end if;
+  else
+    Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, R11, Layout.TaskStateHooks);
+    Encoding.IndirectOp(State, cast $0b as uint64, Encoding.Rax, R11, Layout.TaskStateActive);
+    Code.EmitBytes(State, [$48, $85, $c0, $74, $05]);
+    Encoding.CallImport(State, Imports.FpnEnterHook);
+  end if;
+
+  return SkipLink;
+end function;
+
+// Link the shadow frame of F through the runtime entry.
+procedure LinkRuntime(F: Frame.Layout; Metadata: uint64);
+begin
+  const State: Mem.Address := F.State;
+  Arc.Enter(F);
+#if target.os = 'windows'
+  Encoding.StackOp(State, cast $89 as uint64, Encoding.Rdx, cast 32 as uint64);
+  Encoding.Move(State, Encoding.R9, Encoding.Rcx);
+  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rcx, -cast Encoding.FrameSize as int64);
+  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rdx, F.Base);
+  Encoding.Address(State, Encoding.R8, Code.TargetData, Metadata);
+#else
+  Encoding.Move(State, Encoding.Rcx, Encoding.Rdi);
+  Encoding.Move(State, Encoding.R8, Encoding.Rsi);
+  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rdi, -cast Encoding.FrameSize as int64);
+  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rsi, F.Base);
+  Encoding.Address(State, Encoding.Rdx, Code.TargetData, Metadata);
+#endif
+  Encoding.CallImport(State, Imports.FpnEnter);
+end procedure;
+
+// Load the runtime-routine parameters of F from the argument array.
+procedure LoadRuntimeParameters(F: Frame.Layout; Parameters: uint64);
+begin
+  const State: Mem.Address := F.State;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Parameters do
+    if Index = cast 0 as uint64 then
+#if target.os = 'windows'
+      Code.EmitBytes(State, [$48, $8b, $01]);
+#else
+      Code.EmitBytes(State, [$48, $8b, $07]);
+#endif
+    else
+#if target.os = 'windows'
+      Code.EmitBytes(State, [$48, $8b, $81]);
+#else
+      Code.EmitBytes(State, [$48, $8b, $87]);
+#endif
+      Code.Emit32(State, Index * cast 8 as uint64);
+    end if;
+
+    Encoding.FrameOp(
+      State,
+      cast $89 as uint64,
+      Encoding.Rax,
+      Frame.FrameOffset(F, cast Index as int64)
+    );
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+// Emit frame metadata, reference bitmap, stack maps, prologue, callee-save spills, and entry loads.
+// Graph supplies the entry branch and parameter count. IncludeTraces selects legacy PC trace entries.
+// Return the file offset of the emitted FpnFrameLayout header, or 0 for runtime routines.
+// Record the private recursion entry in F and any direct branch to the body in Jumps.
+public function Enter(
+  var F: Frame.Layout;
+  Graph: Machine.Routine;
+  IncludeTraces: boolean;
+  var Jumps: array of Transfers.Jump
+): uint64;
+requires (F.State <> Mem.NullAddress) and (Graph.Blocks.Length() > 0);
+begin
+  const State: Mem.Address := F.State;
+  const Parameters: uint64 := cast Graph.ParameterCount as uint64;
+  var Metadata: uint64 := cast 0 as uint64;
+  var References: uint64 := cast 0 as uint64;
+  if not F.Runtime then
+    Metadata := Frames.Layout(
+      State,
+      F.MetadataRoutine,
+      cast F.ScanSlots as uint64,
+      Parameters,
+      IncludeTraces
+    );
+    References := Code.Here(State);
+    for Flags: uint8 in F.Bitmap do
+      Code.Emit(State, cast Flags as uint64);
+    end for;
+
+    EmitMaps(F, Metadata);
+  end if;
+
+  const Inherit: boolean := (F.RegisterEntry <> cast 0 as uint64) and F.ScalarRecursive
+    and Registers.PreservesContext(Graph);
+  Code.SetSlot(State, Code.FunctionOffsets, F.Routine, Code.Here(State));
+  if F.RegisterEntry <> cast 0 as uint64 then
+    Registers.Unpack(State, F.EntryCount);
+    Code.SetSlot(State, Code.FunctionOffsets, F.RegisterEntry, Code.Here(State));
+    if Inherit then
+      Registers.LoadContext(State);
+    end if;
+  end if;
+
+  const ContinueAt: int64 := EarlyReturn.Enter(F, Graph, Inherit);
+  if Inherit then
+    // The recursive call site has already tested the base case.
+    F.SelfEntry := Code.Here(State);
+  end if;
+
+  if F.ResultSlot >= 0 then
+    // Normal calls, including indirect calls, always use the heap path.
+    Encoding.Zero(State, Encoding.Arg1);
+    Code.SetSlot(
+      State,
+      Code.FunctionOffsets,
+      F.Routine + cast F.Shapes.Length() as uint64,
+      Code.Here(State)
+    );
+  end if;
+
+  Code.EmitBytes(State, [$55, $48, $89, $e5]);
+  const Bytes: uint64 := (cast -F.Base as uint64 + F.ScratchBytes + Encoding.FrameReserve +
+    cast 15 as uint64) and cast $fffffffffffffff0 as uint64;
+  Stubs.ReserveStack(State, Bytes);
+  if F.ResultSlot >= 0 then
+    Encoding.FrameOp(State, cast $89 as uint64, Encoding.Arg1, Frame.FrameOffset(F, F.ResultSlot));
+  end if;
+
+  for I: int64 := 0 to F.UsedCallee.Length() - 1 do
+    Encoding.FrameOp(
+      State,
+      cast $89 as uint64,
+      cast F.UsedCallee[I] as uint64,
+      F.SaveBase - (I + 1) * 8
+    );
+  end for;
+
+  if F.Runtime then
+    LoadRuntimeParameters(F, Parameters);
+  elsif F.Inline then
+    const Saved: boolean := CanLoadIntoSaved(F);
+    const Skip: uint64 := LinkInline(F, Metadata, References, Saved);
+    if Saved and (F.SelfEntry <> cast 0 as uint64) and (ContinueAt >= 0) then
+      // With R9 clear, the early return already resolved the entry comparison.
+      Jumps := Jumps + [Transfers.Jump(Site := Skip, Target := ContinueAt)];
+    elsif Skip <> cast 0 as uint64 then
+      Transfers.Patch(State, Skip, Code.Here(State));
+    end if;
+
+    if Saved then
+      return Metadata;
+    end if;
+  else
+    LinkRuntime(F, Metadata);
+  end if;
+
+  for I: int64 := 0 to F.EntryLoadValue.Length() - 1 do
+    const DstReg: uint64 := cast F.ValueReg[F.EntryLoadValue[I]] as uint64;
+    Encoding.FrameOp(State, cast $8b as uint64, DstReg, Frame.FrameOffset(F, F.EntryLoadFrame[I]));
+  end for;
+
+  return Metadata;
+end function;
+
+// Record stack map Id as the current safepoint of the shadow frame.
+public procedure Safepoint(State: Mem.Address; Id: int64);
+begin
+  Code.Emit(State, cast $c7 as uint64);
+  Code.Emit(State, cast $45 as uint64);
+  Code.Emit(State, Code.Bits(Frame.ShadowOffset(Layout.FrameSafepoint)) and cast 255 as uint64);
+  Code.Emit32(State, cast Id as uint64);
+end procedure;
+
+// Set ZF if an inline exit is safe. Return the execution register for a
+// linked frame. A pure leaf has no frame to unlink when ZF is set.
+function TestExit(F: Frame.Layout): uint64;
+begin
+  const State: Mem.Address := F.State;
+  if F.PureLeaf then
+    Encoding.Address(State, R11, Code.TargetExecutionCells, cast 0 as uint64);
+    Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, R11, Layout.TaskStateHooks);
+    Encoding.IndirectOp(State, cast $0b as uint64, Encoding.Rax, R11, Layout.TaskStateActive);
+    Code.EmitBytes(State, [$48, $85, $c0]);
+    return cast 0 as uint64;
+  end if;
+
+  const Execution: uint64 := CurrentExecution(F);
+  if F.SelfEntry <> cast 0 as uint64 then
+    Registers.TestContext(State);
+    return Execution;
+  end if;
+
+  Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, R11, Layout.TaskStateHooks);
+  if F.Borrows then
+    Encoding.IndirectOp(
+      State,
+      cast $0b as uint64,
+      Encoding.Rax,
+      Execution,
+      Layout.ExecutionBorrows
+    );
+  end if;
+
+  if not F.ScalarRecursive then
+    Encoding.FrameOp(
+      State,
+      cast $0b as uint64,
+      Encoding.Rax,
+      Frame.ShadowOffset(Layout.FrameOwners)
+    );
+    Encoding.FrameOp(
+      State,
+      cast $0b as uint64,
+      Encoding.Rax,
+      Frame.ShadowOffset(Layout.FrameDiscarded)
+    );
+    Encoding.FrameOp(
+      State,
+      cast $0b as uint64,
+      Encoding.Rax,
+      Frame.ShadowOffset(Layout.FrameReleasing)
+    );
+  end if;
+
+  Code.EmitBytes(State, [$48, $85, $c0]);
+  return Execution;
+end function;
+
+// Unlink the shadow frame of F and return the value in Arg0. Retire a Direct result
+// only after the last cleanup callback can no longer inspect it.
+// Owned states whether the result is an owned object that moves to the caller's frame.
+public procedure Leave(F: Frame.Layout; Owned: boolean; Direct: boolean);
+begin
+  const State: Mem.Address := F.State;
+  if F.Inline and not Owned then
+    const Execution: uint64 := TestExit(F);
+    Code.EmitBytes(State, [$0f, $85]);
+    const Slow: uint64 := Code.Here(State);
+    Code.Emit32(State, cast 0 as uint64);
+    if not F.PureLeaf then
+      Encoding.FrameOp(
+        State,
+        cast $8b as uint64,
+        Encoding.Rax,
+        Frame.ShadowOffset(Layout.FramePrevious)
+      );
+      Encoding.IndirectOp(
+        State,
+        cast $89 as uint64,
+        Encoding.Rax,
+        Execution,
+        Layout.ExecutionFrames
+      );
+    end if;
+
+    Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
+    if Direct then
+      Arc.Returned(F);
+    end if;
+
+    Frame.RestoreCallee(F);
+    Code.EmitBytes(State, [$c9, $c3]);
+    Transfers.Patch(State, Slow, Code.Here(State));
+  end if;
+
+  Encoding.Immediate(
+    State, Encoding.Arg1, if Owned then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if
+  );
+  Encoding.CallImport(State, Imports.FpnLeave);
+  if F.SelfEntry <> cast 0 as uint64 then
+    Registers.LoadContext(State);
+  end if;
+
+  if Direct then
+    Arc.Returned(F);
+  end if;
+
+  Frame.RestoreCallee(F);
+  Code.EmitBytes(State, [$c9, $c3]);
+end procedure;
+
+end unit;
+

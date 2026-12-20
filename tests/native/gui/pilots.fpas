@@ -1,0 +1,328 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/testing.md#isolated-regressions)
+
+unit Gui.Pilots;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Driver;
+uses Std.Ui.Gui.Ai as Ai;
+uses Std.Ui.Gui.Disclosure as Cards;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Views as Views;
+
+type View = Views.View of string;
+
+type Input = Driver.Input;
+
+type Shot = Driver.Snapshot of string;
+
+const Tick: float32 := 1.0 / 60.0;
+
+function Select(Value: array of boolean): string;
+begin
+  if Value = [true, false] then
+    return 'Alpha';
+  end if;
+
+  if Value = [false, true] then
+    return 'Beta Test';
+  end if;
+
+  return 'unexpected selection';
+end function;
+
+function Picker(Searchable: boolean): View;
+begin
+  return View.MultiSelect(
+    'list',
+    ['Alpha', 'Beta Test'],
+    [false, false],
+    P.MultiStyle(Searchable := Searchable),
+    Select
+  );
+end function;
+
+function Model(Value: Ai.Event): string;
+begin
+  case Value of
+    when Ai.Event.Compose(const Edit: Ai.Edit):
+      if Edit.ModelChanged and (Edit.Selected = 0) and (Edit.Draft = '') then
+        return 'First';
+      end if;
+    when Ai.Event.Select(_), Ai.Event.React(_), Ai.Event.Tick(_):
+      null;
+  end case;
+
+  return 'unexpected composer action';
+end function;
+
+function Composer(): View;
+begin
+  const Options: Ai.Composer := Ai.Composer(
+    Draft := '',
+    Models := [Ai.Model(Name := 'First'), Ai.Model(Name := 'Second')],
+    Selected := 1
+  );
+  return View.Ai(
+    Ai.Scene(Id := 'chat', Content := Ai.Item.ChatComposer(Options), Changed := Some(Model))
+  );
+end function;
+
+function Key(Code: int32): array of Input;
+begin
+  return [Input.Keyboard(Code, true, 0), Input.Keyboard(Code, false, 0)];
+end function;
+
+function Paint(var Host: Driver.Driver; Tree: View; Events: array of Input): Shot;
+begin
+  const Current: Shot := Driver.Step(var Host, Tree, Events, Tick);
+  if Current.Failure is Some(_) then
+    Assert.Fail(Current.Failure.Unwrap());
+  end if;
+
+  return Current;
+end function;
+
+procedure Quiet(var Host: Driver.Driver; Tree: View; Events: array of Input);
+begin
+  const Current: Shot := Paint(var Host, Tree, Events);
+  Assert.Empty(Current.Messages);
+end procedure;
+
+procedure Idle(var Host: Driver.Driver; Tree: View; Count: int64);
+begin
+  for I: int64 := 1 to Count do
+    Quiet(var Host, Tree, []);
+  end for;
+end procedure;
+
+procedure OpenMenu(var Host: Driver.Driver; Tree: View; Chat: boolean);
+begin
+  const Initial: Shot := Paint(var Host, Tree, [Input.ReducedMotion(false)]);
+  Assert.Empty(Initial.Messages);
+  if Chat then
+    // Hit the model button relative to the composer. It has no public child ID.
+    const Area: Driver.Bounds := Driver.Find(Initial, 'chat').Unwrap().Area;
+    Quiet(var Host, Tree, [Input.MoveTo(Area.X + 75.0, Area.Y + Area.Height - 26.0)]);
+    Quiet(var Host, Tree, [Input.Button(0, true)]);
+    Quiet(var Host, Tree, [Input.Button(0, false)]);
+    Quiet(var Host, Tree, [Input.MoveTo(700.0, 500.0)]);
+  else
+    Quiet(var Host, Tree, Key(1));
+    const Ready: Shot := Paint(var Host, Tree, []);
+    Assert.IsTrue(Driver.Find(Ready, 'list').Unwrap().Focused);
+    Quiet(var Host, Tree, Key(2));
+  end if;
+
+  Idle(var Host, Tree, 30);
+  Quiet(var Host, Tree, Key(10));
+end procedure;
+
+function Search(var Host: Driver.Driver): array of Shot;
+begin
+  const Tree: View := Picker(true);
+  OpenMenu(var Host, Tree, false);
+  const Before: Shot := Paint(var Host, Tree, []);
+  const Space: Shot := Paint(var Host, Tree, [Input.EnterText(' ')] + Key(6));
+  const Enter: Shot := Paint(var Host, Tree, Key(2));
+  return [Before, Space, Enter];
+end function;
+
+// Space must filter the original item list without changing selection.
+public procedure SearchSpace();
+begin
+  const Trace: array of Shot := Driver.Run(800.0, 600.0, Search);
+  Assert.IsTrue(Trace[0].HasFocus);
+  Assert.IsFalse(Driver.Find(Trace[0], 'list').Unwrap().Focused);
+  Assert.Empty(Trace[1].Messages);
+  Assert.Equal([false, false], Driver.Find(Trace[2], 'list').Unwrap().Selection);
+  Assert.Equal(['Beta Test'], Trace[2].Messages);
+end procedure;
+
+function Transfer(var Host: Driver.Driver): Shot;
+begin
+  const Tree: View := Picker(true);
+  const First: Shot := Paint(var Host, Tree, []);
+  const Area: Driver.Bounds := Driver.Find(First, 'list').Unwrap().Area;
+  Quiet(var Host, Tree, [Input.MoveTo(Area.X + 40.0, Area.Y + 12.0)]);
+  Quiet(var Host, Tree, [Input.Button(0, true)]);
+  const Released: Shot := Paint(var Host, Tree, [Input.Button(0, false)]);
+  Assert.IsTrue(Driver.Find(Released, 'list').Unwrap().Focused);
+  return Paint(var Host, Tree, [Input.ClearFocus]);
+end function;
+
+// A pending transfer must respect focus loss.
+public procedure ClearSearchFocus();
+begin
+  const Result: Shot := Driver.Run(800.0, 600.0, Transfer);
+  Assert.IsFalse(Result.HasFocus);
+  Assert.Empty(Result.Messages);
+end procedure;
+
+// Keep focus restoration separate from the deferred opening transfer.
+public procedure EscapeFocus();
+begin
+  const Settled: Shot := Driver.Run(
+    800.0, 600.0, function(var Host: Driver.Driver): Shot begin
+      const Tree: View := Picker(true);
+      OpenMenu(var Host, Tree, false);
+      Quiet(var Host, Tree, Key(3));
+      Idle(var Host, Tree, 30);
+      return Paint(var Host, Tree, []);
+    end function
+  );
+  Assert.Empty(Settled.Messages);
+  Assert.IsTrue(Driver.Find(Settled, 'list').Unwrap().Focused);
+end procedure;
+
+// Test a fresh menu with the same highlight and only the activation boundary changed.
+public procedure Menu(Chat: boolean; Dismiss: boolean; Disable: boolean; Code: int32);
+begin
+  const Trace: array of Shot := Driver.Run(
+    800.0, 600.0, function(var Host: Driver.Driver): array of Shot begin
+      const Tree: View := if Chat then
+        Composer()
+      else
+        Picker(false)
+      end if;
+      OpenMenu(var Host, Tree, Chat);
+      if Dismiss then
+        Quiet(var Host, Tree, Key(3));
+      end if;
+      var Events: array of Input := [];
+      if Dismiss then
+        Events := [Input.ClearFocus];
+      end if;
+
+      if Disable then
+        Events := [Input.DisableFrame];
+      end if;
+      const Attempt: Shot := Paint(var Host, Tree, Events + Key(Code));
+      if not Dismiss and not Disable then
+        return [Attempt];
+      end if;
+
+      Quiet(var Host, Tree, Key(3));
+      Idle(var Host, Tree, 30);
+      Quiet(var Host, Tree, [Input.ClearFocus]);
+      OpenMenu(var Host, Tree, Chat);
+      return [Attempt, Paint(var Host, Tree, Key(Code))];
+    end function
+  );
+  const Expected: string := if Chat then
+    'First'
+  else
+    'Alpha'
+  end if;
+  if Dismiss or Disable then
+    Assert.Empty(Trace[0].Messages);
+  end if;
+
+  Assert.Equal([Expected], Trace[Trace.Length() - 1].Messages);
+end procedure;
+
+function Card(var Host: Driver.Driver; Timer: boolean): array of Shot;
+begin
+  const Tree: View := View.Column(
+    [
+      View.Link('link', 'Details', 'visit'),
+      View.HoverCard('details', Cards.Hover(), View.Button('inside', 'Inside', 'hit', true))
+    ]
+  );
+  const Initial: Shot := Paint(var Host, Tree, []);
+  const Area: Driver.Bounds := Driver.Find(Initial, 'link').Unwrap().Area;
+  const Point: Input := Input.MoveTo(Area.X + 4.0, Area.Y + 5.0);
+  Quiet(var Host, Tree, [Point]);
+  const Waiting: Shot := Paint(var Host, Tree, []);
+  var Held: Shot := Waiting;
+  var Extra: array of Input := [];
+  for I: int64 := 1 to 40 do
+    Extra := [];
+    if Timer then
+      Extra := [Input.WakeAfter(1.0 - (cast I as float32) * Tick)];
+    end if;
+
+    if I = 1 then
+      Extra := Extra + [Input.Button(0, true)];
+    end if;
+    const Current: Shot := Paint(var Host, Tree, Extra);
+    Assert.Empty(Current.HoverCards);
+    Assert.Empty(Current.Messages);
+    if I = 40 then
+      Held := Current;
+    end if;
+  end for;
+
+  if Timer then
+    Extra := [Input.WakeAfter(1.0 - 41.0 * Tick)];
+  end if;
+  const Last: Shot := Paint(var Host, Tree, Extra);
+  Assert.Empty(Last.Messages);
+  Assert.Empty(Last.HoverCards);
+  const Released: Shot := Paint(var Host, Tree, [Input.Button(0, false)]);
+  const Visible: Shot := Paint(var Host, Tree, []);
+  const Inside: Driver.Bounds := Driver.Find(Visible, 'inside').Unwrap().Area;
+  Quiet(var Host, Tree, [Input.MoveTo(Inside.X + 4.0, Inside.Y + 5.0)]);
+  Idle(var Host, Tree, 16);
+  const OnCard: Shot := Paint(var Host, Tree, []);
+  Quiet(var Host, Tree, [Input.MoveTo(700.0, 500.0)]);
+  Idle(var Host, Tree, 5);
+  const Grace: Shot := Paint(var Host, Tree, []);
+  Idle(var Host, Tree, 12);
+  const Gone: Shot := Paint(var Host, Tree, []);
+  Quiet(var Host, Tree, [Point]);
+  Idle(var Host, Tree, 32);
+  const Opened: Shot := Paint(var Host, Tree, []);
+  Quiet(var Host, Tree, Key(3));
+  Idle(var Host, Tree, 32);
+  const Dismissed: Shot := Paint(var Host, Tree, []);
+  Quiet(var Host, Tree, [Input.MoveTo(700.0, 500.0)]);
+  Idle(var Host, Tree, 2);
+  Quiet(var Host, Tree, [Point]);
+  Idle(var Host, Tree, 32);
+  return [
+    Waiting,
+    Held,
+    Last,
+    Released,
+    Visible,
+    OnCard,
+    Grace,
+    Gone,
+    Opened,
+    Dismissed,
+    Paint(var Host, Tree, [])
+  ];
+end function;
+
+// Check timers independently from redraw and from the visible card lifetime.
+public procedure Hover(Timer: boolean; CheckDeadline: boolean);
+begin
+  const Trace: array of Shot := Driver.Run(
+    800.0, 600.0, function(var Host: Driver.Driver): array of Shot begin
+      return Card(var Host, Timer);
+    end function
+  );
+  Assert.IsTrue(Trace[0].NextWakeup > 0.0);
+  Assert.Empty(Trace[0].HoverCards);
+  Assert.Equal(['visit'], Trace[3].Messages);
+  for I: int64 in [4, 5, 6, 8, 10] do
+    Assert.Equal(['details'], Trace[I].HoverCards);
+  end for;
+
+  Assert.Empty(Trace[7].HoverCards);
+  Assert.Empty(Trace[9].HoverCards);
+  if CheckDeadline then
+    for I: int64 := 1 to 2 do
+      Assert.IsFalse(Trace[I].NeedsRedraw);
+      if Timer then
+        const Expected: float32 := 1.0 - (cast (39 + I) as float32) * Tick;
+        Assert.Equal(Expected, Trace[I].NextWakeup);
+      else
+        Assert.IsTrue(Trace[I].NextWakeup < 0.0);
+      end if;
+    end for;
+  end if;
+end procedure;
+
+end unit;
+

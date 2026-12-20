@@ -1,0 +1,148 @@
+// [Documentation](../../../../docs/pascal/std/collections/arraydeque.md)
+
+unit Std.Collections.ArrayDeque;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Iterators as Iterators;
+
+// A double-ended queue of non-owning values of type T.
+public type Queue of T = record is Iterators.Iterable of T
+  public Slots: ArrayList.Buffer of option of T := ArrayList.Empty();
+  public Head: int64 := 0;
+  public Count: int64 := 0;
+
+  function Length(Self: Queue of T): int64;
+  begin
+    return Self.Count;
+  end function;
+
+  function ItemAt(Self: Queue of T; Index: int64): T;
+  begin
+    const Capacity: int64 := ArrayList.Length(Self.Slots);
+    return ArrayList.Get(Self.Slots, (Self.Head + Index) mod Capacity).Unwrap();
+  end function;
+
+  // Read this snapshot from front to back.
+  public function Iterate(Self: Queue of T): Iterators.Cursor of T;
+  begin
+    return Iterators.Indexed(
+      Self.Count, function(Index: int64): T begin
+        return Self.ItemAt(Index);
+      end function
+    );
+  end function;
+end record;
+
+// Return an empty queue of values of type T.
+public function Empty of T(): Queue of T;
+begin
+  return Queue();
+end function;
+
+// Return the number of values in Items of type T.
+public function Length of T(Items: Queue of T): int64;
+begin
+  return Items.Count;
+end function;
+
+procedure Grow of T(var Items: Queue of T);
+begin
+  const Capacity: int64 := ArrayList.Length(Items.Slots);
+  if Capacity = ArrayList.MaxLength then
+    panic('Deque capacity exceeded');
+  end if;
+  const NewCapacity: int64 := if Capacity = 0 then
+    16
+  else
+    Capacity * 2
+  end if;
+  var Slots: ArrayList.Buffer of option of T := ArrayList.Empty();
+
+  ArrayList.Reserve(var Slots, NewCapacity);
+  for Index: int64 := 0 to Items.Count - 1 do
+    ArrayList.Append(var Slots, ArrayList.Get(Items.Slots, (Items.Head + Index) mod Capacity));
+  end for;
+
+  for Index: int64 := Items.Count to NewCapacity - 1 do
+    ArrayList.Append(var Slots, None);
+  end for;
+
+  Items.Slots := Slots;
+  Items.Head := 0;
+end procedure;
+
+// Add Item of type T at the front of Items.
+public procedure PushFront of T(var Items: Queue of T; Item: T);
+begin
+  if Items.Count = ArrayList.Length(Items.Slots) then
+    Grow(var Items);
+  end if;
+  const Capacity: int64 := ArrayList.Length(Items.Slots);
+  const At: int64 := (Items.Head + Capacity - 1) mod Capacity;
+  ArrayList.Set(var Items.Slots, At, Some(Item));
+  Items.Head := At;
+  Items.Count := Items.Count + 1;
+end procedure;
+
+// Add Item of type T at the back of Items.
+public procedure PushBack of T(var Items: Queue of T; Item: T);
+begin
+  if Items.Count = ArrayList.Length(Items.Slots) then
+    Grow(var Items);
+  end if;
+  const At: int64 := (Items.Head + Items.Count) mod ArrayList.Length(Items.Slots);
+  ArrayList.Set(var Items.Slots, At, Some(Item));
+  Items.Count := Items.Count + 1;
+end procedure;
+
+// Return the front value of type T in Items, or None when empty.
+public function TryPeekFront of T(Items: Queue of T): option of T;
+begin
+  return if Items.Count = 0 then
+    None
+  else
+    ArrayList.Get(Items.Slots, Items.Head)
+  end if;
+end function;
+
+// Return the back value of type T in Items, or None when empty.
+public function TryPeekBack of T(Items: Queue of T): option of T;
+begin
+  if Items.Count = 0 then
+    return None;
+  end if;
+  const At: int64 := (Items.Head + Items.Count - 1) mod ArrayList.Length(Items.Slots);
+  return ArrayList.Get(Items.Slots, At);
+end function;
+
+function RemoveAt of T(var Items: Queue of T; At: int64): option of T;
+begin
+  const Item: option of T := ArrayList.Get(Items.Slots, At);
+  ArrayList.Set(var Items.Slots, At, None);
+  Items.Count := Items.Count - 1;
+  return Item;
+end function;
+
+// Remove and return the front value of type T in Items, or None when empty.
+public function PopFront of T(var Items: Queue of T): option of T;
+begin
+  if Items.Count = 0 then
+    return None;
+  end if;
+  const At: int64 := Items.Head;
+  Items.Head := (At + 1) mod ArrayList.Length(Items.Slots);
+  return RemoveAt(var Items, At);
+end function;
+
+// Remove and return the back value of type T in Items, or None when empty.
+public function PopBack of T(var Items: Queue of T): option of T;
+begin
+  if Items.Count = 0 then
+    return None;
+  end if;
+  const At: int64 := (Items.Head + Items.Count - 1) mod ArrayList.Length(Items.Slots);
+  return RemoveAt(var Items, At);
+end function;
+
+end unit;
+

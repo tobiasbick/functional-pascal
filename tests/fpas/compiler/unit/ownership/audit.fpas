@@ -1,0 +1,168 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-ownership.md#count-audit)
+
+unit Tests.Fpas.Compiler.Unit.Ownership.Audit;
+
+// Events from a test execution, independent of the graph and the compiler's liveness sets.
+public type Event = enum
+  // Add a counted copy.
+  Retain;
+  // Hand a reference to another owner.
+  Transfer;
+  // Publish a previously acquired hold.
+  Publish;
+  // Acquire a strong reference through a weak cell.
+  Promote;
+  // Remove a reference.
+  Drop;
+  // Retire storage after the last reference.
+  Release;
+end enum;
+
+// The index in Heap.Objects is an allocation identity. It survives address reuse.
+public type Allocation = record
+  // Test address, which can return to use after release.
+  public Address: int64;
+  // Strong count reported by the event stream.
+  public Count: int64 := 1;
+  // Whether storage has returned to the allocator.
+  public Released: boolean := false;
+  // Physical strong fields. Each initialized slot holds one identity.
+  public Fields: array of int64 := [];
+  // A weak target, excluded from counts and reachability.
+  public Weak: int64 := -1;
+  // Location of the previous event for this allocation.
+  public Previous: string := '';
+  // Location of its most recent event.
+  public Last: string;
+end record;
+
+// A stable snapshot of all owning locations in the test. An empty location contains -1.
+public type Heap = record
+  // All allocation generations in creation order.
+  public Objects: array of Allocation := [];
+  // Frame roots, including temporary arguments.
+  public Frames: array of int64 := [];
+  // Initialized globals.
+  public Globals: array of int64 := [];
+  // Runtime table entries, including queue slots.
+  public Tables: array of int64 := [];
+  // Strong holds for foreign code.
+  public Foreign: array of int64 := [];
+end record;
+
+// Return a new identity for Address at Site in State, with one initial strong reference.
+public function Allocate(var State: Heap; Address: int64; Site: string): int64;
+requires Address >= 0;
+ensures (Identity: int64): (Identity >= 0) and (Identity < State.Objects.Length());
+begin
+  const Id: int64 := State.Objects.Length();
+  State.Objects := State.Objects + [Allocation(Address := Address, Last := Site)];
+  return Id;
+end function;
+
+// Apply Action to Id at Site in State. Keep physical slots independent of the event stream.
+public procedure Observe(var State: Heap; Id: int64; Action: Event; Site: string);
+requires (Id >= 0) and (Id < State.Objects.Length());
+begin
+  var Item: Allocation := State.Objects[Id];
+  Item.Previous := Item.Last;
+  Item.Last := Site;
+  case Action of
+    when Event.Retain, Event.Promote:
+      Item.Count := Item.Count + 1;
+    when Event.Drop:
+      Item.Count := Item.Count - 1;
+    when Event.Release:
+      Item.Released := true;
+    when Event.Transfer, Event.Publish:
+      null;
+  end case;
+
+  State.Objects[Id] := Item;
+end procedure;
+
+function Problem(Id: int64; Item: Allocation; Reason: string): string;
+begin
+  return $"object {Id}: {Reason} ({Item.Previous}, {Item.Last})";
+end function;
+
+function CountSlots(State: Heap; Slots: array of int64; var Counts: array of int64): string;
+begin
+  for Id: int64 in Slots do
+    if Id = -1 then
+      continue;
+    elsif (Id < 0) or (Id >= Counts.Length()) then
+      return 'unknown allocation';
+    elsif State.Objects[Id].Released then
+      return Problem(Id, State.Objects[Id], 'stale reference');
+    end if;
+
+    Counts[Id] := Counts[Id] + 1;
+  end for;
+
+  return '';
+end function;
+
+function Reachable(State: Heap; Roots: array of int64): array of boolean;
+begin
+  var Seen: array of boolean := array.CreateFilled(State.Objects.Length(), false);
+  var Pending: array of int64 := Roots;
+  var I: int64 := 0;
+  while I < Pending.Length() do
+    const Id: int64 := Pending[I];
+    I := I + 1;
+    if (Id >= 0) and not Seen[Id] then
+      Seen[Id] := true;
+      Pending := Pending + State.Objects[Id].Fields;
+    end if;
+  end while;
+
+  return Seen;
+end function;
+
+// Recount State after pending releases finish. Collected rejects unreachable cycles.
+// At Shutdown no allocations may remain. Return the first discrepancy or an empty string.
+public function Inspect(State: Heap; Collected: boolean; Shutdown: boolean): string;
+begin
+  const Roots: array of int64 := State.Frames + State.Globals + State.Tables + State.Foreign;
+  var Counts: array of int64 := array.CreateFilled(State.Objects.Length(), 0);
+  const RootIssue: string := CountSlots(State, Roots, var Counts);
+  if RootIssue <> '' then
+    return RootIssue;
+  end if;
+  var Active: dict of int64 to boolean := [:];
+  for Item: Allocation in State.Objects do
+    if Item.Released then
+      continue;
+    elsif Item.Address in Active then
+      return 'two live allocations at one address';
+    end if;
+
+    Active[Item.Address] := true;
+    const Issue: string := CountSlots(State, Item.Fields, var Counts);
+    if Issue <> '' then
+      return Issue;
+    end if;
+  end for;
+
+  const Seen: array of boolean := Reachable(State, Roots);
+  for Id: int64 := 0 to Counts.Length() - 1 do
+    const Item: Allocation := State.Objects[Id];
+    if Item.Count <> Counts[Id] then
+      return Problem(Id, Item, $"count {Item.Count}, slots {Counts[Id]}");
+    elsif not Item.Released then
+      if Item.Count = 0 then
+        return Problem(Id, Item, 'pending release');
+      elsif Shutdown then
+        return Problem(Id, Item, 'live at teardown');
+      elsif Collected and not Seen[Id] then
+        return Problem(Id, Item, 'unreachable after collection');
+      end if;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+end unit;
+

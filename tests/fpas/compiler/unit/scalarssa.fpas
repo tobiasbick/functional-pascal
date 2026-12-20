@@ -1,0 +1,336 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Tests.Fpas.Compiler.Unit.ScalarSsa;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Allocation.EdgeCopies as Copies;
+uses Compiler.Ssa.Build as Build;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Verify as Verify;
+
+function NewGraph(
+  EntryTypes: array of uint64;
+  ResultType: uint64;
+  ValueTypes: array of uint64;
+  Blocks: array of Ssa.Block
+): Ssa.Graph;
+begin
+  return Ssa.Graph(
+    ParameterCount := EntryTypes.Length(),
+    EntryTypes := EntryTypes,
+    EntryRoles := array.CreateFilled(EntryTypes.Length(), Op.RoleValue),
+    EntrySlots := array.CreateFilled(EntryTypes.Length(), -1),
+    ResultType := ResultType,
+    ValueTypes := ValueTypes,
+    ValueRoles := array.CreateFilled(ValueTypes.Length(), Op.RoleValue),
+    ValueTraced := array.CreateFilled(ValueTypes.Length(), false),
+    Blocks := Blocks
+  );
+end function;
+
+@Test.Fact
+procedure ChecksDominatorsForSmallGraphs();
+begin
+  const Word: uint64 := Op.TypeInt64;
+  const Entry: Ssa.Block := Ssa.Block(Parameters := [0], Terminator := Op.TermReturn, Operand := 0);
+  const Body: Ssa.Block := Ssa.Block(Terminator := Op.TermReturn, Operand := 0);
+  const Jump: Ssa.Block := Ssa.Block(
+    Parameters := [0], Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]
+  );
+
+  Assert.Equal('', Verify.Check(NewGraph([Word], Word, [Word], [Entry])));
+  Assert.Equal('', Verify.Check(NewGraph([Word], Word, [Word], [Jump, Body])));
+  Assert.ContainsText(
+    'unreachable block',
+    Verify.Check(NewGraph([Word], Word, [Word], [Entry, Body]))
+  );
+end procedure;
+
+function LoopGraph(): Ssa.Graph;
+begin
+  const Word: uint64 := Op.TypeInt64;
+  const Flag: uint64 := Op.TypeBoolean;
+  return NewGraph(
+    [Word, Word, Flag],
+    Word,
+    [Word, Word, Flag, Word, Word, Word],
+    [
+      Ssa.Block(
+        Parameters := [0, 1, 2],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [0, 1])]
+      ),
+      Ssa.Block(
+        Parameters := [3, 4],
+        Terminator := Op.TermBranch,
+        Operand := 2,
+        Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 5, Inputs := [3], Pc := 0)
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [4, 3])]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 3)
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure ConstructsLiveLoopParametersFromRegisterAssignments();
+begin
+  const Word: uint64 := Op.TypeInt64;
+  const Flag: uint64 := Op.TypeBoolean;
+  const Source: Ssa.Graph := NewGraph(
+    [Word, Word, Flag],
+    Word,
+    [Word, Word, Flag, Word],
+    [
+      Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]),
+      Ssa.Block(
+        Terminator := Op.TermBranch,
+        Operand := 2,
+        Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 3, Inputs := [0], Pc := 1),
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 0, Inputs := [1], Pc := 2),
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 1, Inputs := [3], Pc := 3)
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1)]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 0)
+    ]
+  );
+  const Graph: Ssa.Graph := Build.Construct(Source);
+  Assert.Equal('', Verify.Check(Graph));
+  Assert.Equal(2, Graph.Blocks[1].Parameters.Length());
+  Assert.Equal(Graph.Blocks[1].Parameters[0], Graph.Blocks[3].Operand);
+  Assert.Equal(Graph.Blocks[1].Parameters[1], Graph.Blocks[2].Operations[1].Inputs[0]);
+end procedure;
+
+@Test.Fact
+procedure MergesSparseRegistersAcrossWordBoundaries();
+begin
+  const Word: uint64 := Op.TypeInt64;
+  const Flag: uint64 := Op.TypeBoolean;
+  const Types: array of uint64 := [Flag] + array.CreateFilled(129, Word);
+  const Source: Ssa.Graph := NewGraph(
+    [Flag, Word], Word, Types,
+    [
+      Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]),
+      Ssa.Block(
+        Terminator := Op.TermBranch, Operand := 0,
+        Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 129, Inputs := [1], Pc := 0),
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 64, Inputs := [1], Pc := 1),
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 63, Inputs := [1], Pc := 2)
+        ],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.Add, Destination := 63, Inputs := [63, 64], Pc := 3),
+          Ssa.Instruction(Kind := Op.Add, Destination := 63, Inputs := [63, 129], Pc := 4)
+        ],
+        Terminator := Op.TermReturn, Operand := 63
+      )
+    ]
+  );
+
+  const Graph: Ssa.Graph := Build.Construct(Source);
+  Assert.Equal('', Verify.Check(Graph));
+  const Join: Ssa.Block := Graph.Blocks[3];
+  Assert.Equal(3, Join.Parameters.Length());
+  Assert.Equal(3, Graph.Blocks[0].Operations.Length());
+  for I: int64 := 0 to 2 do
+    Assert.Equal(Graph.Blocks[0].Operations[I].Destination, Graph.Blocks[1].Edges[1].Arguments[I]);
+    Assert.Equal(
+      Graph.Blocks[2].Operations[2 - I].Destination,
+      Graph.Blocks[2].Edges[0].Arguments[I]
+    );
+  end for;
+
+  Assert.Equal([Join.Parameters[0], Join.Parameters[1]], Join.Operations[0].Inputs);
+  Assert.Equal([Join.Operations[0].Destination, Join.Parameters[2]], Join.Operations[1].Inputs);
+  Assert.Equal(Join.Operations[1].Destination, Join.Operand);
+end procedure;
+
+@Test.Fact
+procedure BackEdgeSwapsOverlappingParameterSlots();
+begin
+  const Graph: Ssa.Graph := LoopGraph();
+  const Back: Ssa.Edge := Graph.Blocks[2].Edges[0];
+  const Parameters: array of int64 := Graph.Blocks[Back.Target].Parameters;
+  var Slots: array of int64 := [0, 0, 0, 17, 31, 0, 0, 0];
+  for Move: Copies.Move in Copies.Schedule(Back.Arguments, Parameters, Graph.ValueTypes.Length()) do
+    Slots[Move.Destination] := Slots[Move.Source];
+  end for;
+
+  Assert.Equal(31, Slots[3]);
+  Assert.Equal(17, Slots[4]);
+end procedure;
+
+@Test.Fact
+procedure ChecksEdgeTypesDefinitionsAndDominance();
+begin
+  const Valid: Ssa.Graph := LoopGraph();
+  Assert.Equal('', Verify.Check(Valid));
+  var Graph: Ssa.Graph := Valid;
+  Graph.Blocks[2].Edges[0].Arguments := [4];
+  Assert.ContainsText('wrong argument count', Verify.Check(Graph));
+  Graph := Valid;
+  Graph.Blocks[2].Edges[0].Arguments := [2, 3];
+  Assert.ContainsText('wrong type', Verify.Check(Graph));
+  Graph := Valid;
+  Graph.Blocks[2].Operations[0].Destination := 4;
+  Assert.ContainsText('multiple definitions', Verify.Check(Graph));
+  Graph := Valid;
+  Graph.Blocks[3].Operand := 5;
+  Assert.ContainsText('does not dominate', Verify.Check(Graph));
+  Graph := Valid;
+  Graph.Blocks[3].Operand := -1;
+  Assert.ContainsText('missing value ID', Verify.Check(Graph));
+  Graph := Valid;
+  Graph.Blocks[2].Edges[0].Target := -1;
+  Assert.ContainsText('missing edge target', Verify.Check(Graph));
+end procedure;
+
+@Test.Fact
+procedure VerifiesExplicitPinnedSlotsAndBorrowOperations();
+begin
+  const Word: uint64 := Op.TypeInt64;
+  var Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [Word],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := Word,
+    Slots := [
+      Ssa.Slot(TypeId := Word, Role := Op.RoleValue, OriginalRegister := 1, Addressed := true)
+    ],
+    ValueTypes := [Word, Word, Word, Word],
+    ValueRoles := [Op.RoleValue, Op.RolePlace, Op.RoleBorrow, Op.RoleValue],
+    ValueTraced := [false, true, true, false],
+    Blocks := [
+      Ssa.Block(Parameters := [0], Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.SlotStore,
+            Destination := -1,
+            Inputs := [0],
+            Aux0 := 0,
+            Aux1 := 1,
+            Pc := 0
+          ),
+          Ssa.Instruction(Kind := Op.LocalPlace, Destination := 1, Aux0 := 0, Pc := 1),
+          Ssa.Instruction(Kind := Op.Borrow, Destination := 2, Inputs := [1], Aux0 := 1, Pc := 2),
+          Ssa.Instruction(Kind := Op.Call, Destination := -1, Inputs := [2], Aux0 := 18, Pc := 3),
+          Ssa.Instruction(Kind := Op.EndBorrow, Destination := -1, Inputs := [2], Pc := 4),
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 3, Aux0 := 0, Aux1 := 1, Pc := 5)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 3,
+        Pc := 6
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  Graph.Blocks[1].Operations[0].Aux0 := 9;
+  Assert.ContainsText('slot index out of range', Verify.Check(Graph));
+end procedure;
+
+@Test.Fact
+procedure RejectsMissingResultsAndInconsistentEntrySlots();
+begin
+  var Graph: Ssa.Graph := NewGraph(
+    [],
+    Op.TypeInt64,
+    [],
+    [Ssa.Block(Terminator := Op.TermReturnVoid)]
+  );
+  Assert.ContainsText('missing return value', Verify.Check(Graph));
+
+  Graph := NewGraph([Op.TypeInt64], Op.TypeVoid, [], [Ssa.Block(Terminator := Op.TermReturnVoid)]);
+  Graph.EntrySlots := [0];
+  Graph.Slots := [Ssa.Slot(TypeId := Op.TypeInt64, Role := Op.RoleValue)];
+  Assert.Equal('', Verify.Check(Graph));
+  Graph.Slots[0].TypeId := Op.TypeBoolean;
+  Assert.ContainsText('entry slot differs from the signature', Verify.Check(Graph));
+  Graph.Slots[0].TypeId := Op.TypeInt64;
+  Graph.Slots[0].Role := Op.RoleBorrow;
+  Assert.ContainsText('entry slot differs from the signature', Verify.Check(Graph));
+
+  Graph.EntrySlots := [-2];
+  Assert.ContainsText('entry slot index out of range', Verify.Check(Graph));
+  Graph.CaptureCount := 9223372036854775807;
+  Assert.ContainsText('invalid SSA entry signature', Verify.Check(Graph));
+end procedure;
+
+@Test.Fact
+procedure RejectsExtraShareOperandsEvenWithAValidSlot();
+begin
+  var Graph: Ssa.Graph := NewGraph(
+    [Op.TypeString], Op.TypeVoid, [Op.TypeString],
+    [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [Ssa.Instruction(Kind := Op.Share, Aux0 := 0, Aux1 := 1)],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  Graph.Slots := [Ssa.Slot(TypeId := Op.TypeString, Traced := true)];
+  Assert.Equal('', Verify.Check(Graph));
+  Graph.Blocks[0].Operations[0].Inputs := [0, 0, 0];
+  Assert.ContainsText('wrong operand count', Verify.Check(Graph));
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownTaskCallOperation();
+begin
+  var Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [Op.TypeUInt64, Op.TypeUInt64],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := Op.TypeUInt64,
+    ValueTypes := [Op.TypeUInt64, Op.TypeUInt64, Op.TypeUInt64],
+    ValueRoles := [Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.TaskCall,
+            Destination := 2,
+            Inputs := [0, 1],
+            Aux0 := 13,
+            Pc := 0
+          )
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 2,
+        Pc := 1
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  Graph.Blocks[0].Operations[0].Aux0 := 14;
+  Assert.ContainsText('unknown task call operation', Verify.Check(Graph));
+end procedure;
+
+end unit;
+

@@ -1,0 +1,35 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.TypeAliases;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('type First = First;')
+@Test.InlineData('type First = Second; type Second = First;')
+@Test.InlineData('type First = Second; type Second = Third; type Third = array of First;')
+@Test.InlineData('type First = procedure(Value: First);')
+procedure RejectsUnusedAliasCycles(Declarations: string);
+begin
+  Harness.RejectDeclarations(Declarations, ['FP3024', 'Cyclic type definition for First']);
+end procedure;
+
+@Test.Fact
+procedure ResolvesAliasesThroughARecursiveRecord();
+begin
+  Harness.RunSource(
+    'program Fixture;'#10
+    'type Tree = Node; type Children = array of Tree;'#10
+    'type Node = record Items: Children; end record;'#10
+    'type Other = Tree;'#10
+    'begin const Root: Other := Node(Items := []);'#10
+    '  if Root.Items.Length() <> 0 then panic(''unexpected child''); end if;'#10
+    'end; end program;',
+    0, '', []
+  );
+end procedure;
+
+end unit;
+

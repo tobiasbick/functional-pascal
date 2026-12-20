@@ -1,0 +1,307 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#output)
+
+unit Compiler.Output.Incremental;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Output.BuildEvents as Events;
+uses Compiler.Output.Native as NativeOutput;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Cache.Policy as Policy;
+uses Compiler.Workspace.Store as Workspace;
+
+// An executable target whose inputs were checked before publication.
+public type Plan = record
+  // Destination of the executable.
+  public Path: string;
+  // Source or project and filename that identify this destination.
+  public Owner: string;
+  // Cache record in the directory selected by this invocation.
+  public Location: string;
+  // Identity recorded in the executable for cache-independent ownership checks.
+  public OwnerId: array of uint8;
+  // Compilation context to use when validating a cache hit.
+  public Context: string;
+  // Captured input metadata for a newly compiled target, absent on a cache hit.
+  public Built: option of Cache.Entry := None;
+  // Lowered typed SSA program for a newly compiled target, absent on a cache hit.
+  public Compiled: option of SsaProgram.Module := None;
+end record;
+
+// Result of processing one executable target.
+public type TargetResult = record
+  // Destination of the executable.
+  public Path: string;
+  // Whether publishing this invocation required a new executable.
+  public Built: boolean;
+end record;
+
+type OutputState = record
+  public Available: boolean := false;
+  public Fresh: boolean := false;
+  public Exists: boolean := false;
+  public Digest: array of uint8 := [];
+  public Files: dict of string to array of uint8 := [:];
+end record;
+
+function Inspect(Target: Plan; Exe: string): OutputState;
+begin
+  case Fs.Stat(Target.Path) of
+    when Error(Fs.IoError.NotFound):
+      return OutputState(Available := true);
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+      case Fingerprints.FileDigest(Target.Path) of
+        when Ok(const LiveDigest: array of uint8):
+          case Cache.Load(Target.Location) of
+            when Some(const Saved: Cache.Entry) if (Saved.Owner = Target.Owner) and (LiveDigest =
+              Saved.Image):
+              const Executable: boolean := Info.Attributes.Executable <> Some(false);
+              return OutputState(
+                Available := true,
+                Fresh := Executable and Cache.Fresh(Saved, Target.Context, Exe),
+                Exists := true, Digest := LiveDigest, Files := Saved.Files
+              );
+            when Some(_), None:
+              null;
+          end case;
+
+          case Fs.ReadBytes(Target.Path) of
+            when Ok(const Live: array of uint8) if Cache.Owns(Live, Target.OwnerId):
+              return OutputState(Available := true, Exists := true, Digest := LiveDigest);
+            when Ok(_), Error(_):
+              null;
+          end case;
+        when Error(_):
+          null;
+      end case;
+    when Ok(_), Error(_):
+      null;
+  end case;
+
+  return OutputState();
+end function;
+
+function MatchesOutput(Path: string; Existing: OutputState): boolean;
+begin
+  if not Existing.Exists then
+    return Fs.Stat(Path) is Error(Fs.IoError.NotFound);
+  end if;
+
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+      return Fingerprints.FileDigest(Path) = Ok(Existing.Digest);
+    when Ok(_), Error(_):
+      return false;
+  end case;
+end function;
+
+// Prepare a build of Source at Path with the Exe toolchain. Owner is the project manifest or,
+// for a standalone program, its source path. Seed contains the inputs used to load Project.
+// CacheDir selects the record directory. An empty Source selects the annotated suite of a test project.
+// OnBuild receives the start of the target check.
+public function Prepare(
+  Exe: string;
+  Owner: string;
+  Source: string;
+  Path: string;
+  CacheDir: string;
+  Project: option of Workspace.Snapshot;
+  Seed: Inputs.Snapshot;
+  OnBuild: Events.Observer
+): Plan;
+begin
+  OnBuild(Events.Kind.TargetStarted, Path, 0, 0);
+  const Key: string := Json.Quote(Cache.Absolute(Owner)) + Json.Quote(
+    Paths.Name(Path, Paths.NativeStyle())
+  );
+  const Context: string := Json.Quote(
+    Cache.Absolute('.')
+  ) + Json.Quote(Source) + Json.Quote(
+    Analysis.StandardLibraryRoot()
+  ) + Json.Quote(Analysis.RuntimeSource()) + Json.Quote(Analysis.ArchiveId);
+  const Location: string := Cache.LocationFor(CacheDir, Path, '.build');
+  const Target: Plan := Plan(
+    Path := Path,
+    Location := Location,
+    Owner := Key,
+    OwnerId := Identity.PathId(Owner),
+    Context := Context
+  );
+  if Seed.Consistent and Inputs.MatchesAll(Seed.Files) then
+    const Existing: OutputState := Inspect(Target, Exe);
+    if Existing.Fresh then
+      Inputs.OnReuse(Existing.Files);
+      return Target;
+    end if;
+  end if;
+
+  Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+  const Tool: array of uint8 := Cache.ToolDigest(Exe);
+  const Program: SsaProgram.Module := case Project of
+    when Some(const Graph: Workspace.Snapshot) if Source = '': NativeOutput.CompileTestSuite(
+      Graph,
+      false
+    );
+    when Some(_), None: NativeOutput.CompileNativeProgram(Source, Project);
+  end case;
+  const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
+  if Tool.Length() = 0 then
+    Diagnostics.FailOutput(Path, 'Cannot read the compiler.', 'Use a complete FPAS SDK.');
+  end if;
+
+  const Digests: dict of string to array of uint8 := Cache.BuildDigests(Snapshot, Exe, Tool);
+  if not Seed.Consistent or not Snapshot.Consistent or (Digests[Exe].Length() = 0) then
+    Diagnostics.FailOutput(Path, 'A build input changed during compilation.', 'Rerun fpas build.');
+  end if;
+
+  return Target with
+    Built := Some(
+      Cache.Entry(
+        Owner := Key, Context := Context,
+        Files := Digests,
+        Image := [], Target := Cache.Absolute(Path)
+      )
+    );
+    Compiled := Some(Program);
+  end with;
+end function;
+
+function PublishTarget(
+  Exe: string;
+  Target: Plan;
+  OnBuild: Events.Observer
+): result of (TargetResult, Fs.IoError);
+begin
+  const Path: string := Target.Path;
+  const Location: string := Target.Location;
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Parent: string := Paths.Parent(Path, Style);
+  const OutputDir: string := if Parent = '' then
+    '.'
+  else
+    Parent
+  end if;
+  discard try Directory.CreateAll(OutputDir);
+  const Cached: boolean := Policy.Current().MaxMb > 0;
+  if Cached and not Cache.EnsureDirectory(Location) then
+    Diagnostics.FailOutput(
+      Path,
+      'Cannot open the build cache directory.',
+      'Check the configured cache directory.'
+    );
+  end if;
+
+  const LockPath: string := if Cached then
+    Location + '.lock'
+  else
+    Cache.LocationFor(OutputDir, Path, '.publish.lock')
+  end if;
+  using const Lock: Native.FileLock := try File.LockWithin(LockPath, 120000);
+  const Existing: OutputState := Inspect(Target, Exe);
+  if not Existing.Available then
+    Diagnostics.FailOutput(
+      Path, 'Cannot publish executable over an output that FPAS cannot verify.',
+      'Choose a new path, or remove the existing output if you own it.'
+    );
+  end if;
+
+  if Existing.Fresh then
+    return Ok(TargetResult(Path := Path, Built := false));
+  end if;
+
+  case Target.Built of
+    when None:
+      Diagnostics.FailOutput(
+        Path,
+        'The cached output changed during the build.',
+        'Rerun fpas build.'
+      );
+      return Error(Fs.IoError.Other);
+    when Some(const Image: Cache.Entry):
+      using const Work: Native.Temporary := try Temp.CreateDirectory(OutputDir, '.fpas-build-');
+      const Staged: string := Paths.Join(try Temp.Path(Work), Paths.Name(Path, Style), Style);
+      OnBuild(Events.Kind.TargetEmitting, Path, 0, 0);
+      case Target.Compiled of
+        when Some(const Program: SsaProgram.Module):
+          var ImageProgram: SsaProgram.Module := Program;
+          NativeOutput.WriteExecutable(Staged, var ImageProgram);
+        when None:
+          Diagnostics.FailOutput(
+            Path,
+            'The cached output changed during the build.',
+            'Rerun fpas build.'
+          );
+          return Error(Fs.IoError.Other);
+      end case;
+      const PublishedDigest: array of uint8 := try Native.Digest(Staged);
+      if not Fingerprints.MatchesDigests(Image.Files) then
+        Diagnostics.FailOutput(
+          Path,
+          'A build input changed during compilation.',
+          'Rerun fpas build.'
+        );
+      end if;
+
+      if not MatchesOutput(Path, Existing) then
+        Diagnostics.FailOutput(Path, 'The output changed during the build.', 'Rerun fpas build.');
+      end if;
+
+      const Saved: Cache.Entry := Image with
+        Image := PublishedDigest;
+      end with;
+      discard try Cache.Save(Location, Saved);
+      if not Existing.Exists then
+        discard try File.Move(Staged, Path);
+      else
+        discard try File.MoveReplacing(Staged, Path);
+      end if;
+
+      return Ok(TargetResult(Path := Path, Built := true));
+  end case;
+end function;
+
+// Finish compilation diagnostics and publish Targets in order using the native emitter at Exe.
+// OnBuild observes emission and publication of the selected targets.
+public function Publish(
+  Exe: string;
+  Targets: array of Plan;
+  OnBuild: Events.Observer
+): array of TargetResult;
+begin
+  Diagnostics.FinishCompilation();
+  var Results: array of TargetResult := [];
+  for Target: Plan in Targets do
+    case PublishTarget(Exe, Target, OnBuild) of
+      when Ok(const Status: TargetResult):
+        Results := Results + [Status];
+        const Phase: Events.Kind := if Status.Built then
+          Events.Kind.TargetBuilt
+        else
+          Events.Kind.TargetReused
+        end if;
+        OnBuild(Phase, Status.Path, Results.Length(), Targets.Length());
+      when Error(_):
+        Diagnostics.FailOutput(
+          Target.Path, 'Cannot publish the executable or its build cache.',
+          'Check permissions and free space in the output directory, then rerun fpas build.'
+        );
+    end case;
+  end for;
+
+  return Results;
+end function;
+
+end unit;
+

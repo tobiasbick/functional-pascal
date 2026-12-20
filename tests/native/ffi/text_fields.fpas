@@ -1,0 +1,67 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#c-string-fields)
+
+program FfiTextFields;
+
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+
+library Values
+  windows 'fpas-ffi-values.dll';
+  linux 'libfpas-ffi-values.so';
+end library;
+
+@C.Layout
+type TextFields = record
+  // Required title that C can read until the caller clears the fields.
+  public Title: cpointer of C.Char;
+  // Optional hint with the same lifetime as the title.
+  public Hint: option of cpointer of C.Char;
+end record;
+
+procedure SetTextFields(
+  Fields: option of cpointer of TextFields
+) external Values name 'ffi_values_set_text_fields';
+
+function RetainedTitle(): option of string external Values name 'ffi_values_retained_title';
+
+function RetainedHint(): option of string external Values name 'ffi_values_retained_hint';
+
+procedure Retain(Title: cpointer of C.Char; Hint: option of cpointer of C.Char);
+begin
+  using const Fields: C.Block of TextFields := C.Allocate(1);
+  Fields.Store(0, TextFields(Title := Title, Hint := Hint));
+  SetTextFields(Some(Fields.Address()));
+end procedure;
+
+begin
+  const TitleText: string := if Process.Arguments() = ['nul-title'] then
+    'a'#0'b'
+  else
+    'Grüße 🚀'
+  end if;
+  const HintText: string := 'Mañana';
+  if (#0 in TitleText) or (#0 in HintText) then
+    panic('C string fields cannot contain a NUL character');
+  end if;
+
+  using const Title: C.Block of C.Char := C.TextBlock(TitleText);
+  using const Hint: C.Block of C.Char := C.TextBlock(HintText);
+
+  Retain(Title.Address(), None);
+  if (RetainedTitle() <> Some('Grüße 🚀')) or (RetainedHint() <> None) then
+    panic('Expected a retained UTF-8 title and a NULL hint');
+  end if;
+
+  Retain(Title.Address(), Some(Hint.Address()));
+  if RetainedHint() <> Some('Mañana') then
+    panic('Expected a retained UTF-8 hint');
+  end if;
+
+  SetTextFields(None);
+  if (RetainedTitle() <> None) or (RetainedHint() <> None) then
+    panic('Expected both retained pointers to be cleared');
+  end if;
+end;
+
+end program;
+

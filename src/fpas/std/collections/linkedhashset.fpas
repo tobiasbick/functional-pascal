@@ -1,0 +1,176 @@
+// [Documentation](../../../../docs/pascal/std/collections/linkedhashset.md)
+
+unit Std.Collections.LinkedHashSet;
+
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+
+// A set of distinct Equatable values of type T in insertion order.
+public type Set of T where T: Equatable = record is Iterators.Iterable of T
+  // The key order and equivalence relation of this set.
+  public Keys: LinkedHashMap.Table of (T, boolean);
+
+  // Read the values in insertion order.
+  public function Iterate(Self: Set of T): Iterators.Cursor of T;
+  begin
+    return Iterators.Map(
+      Self.Keys.Iterate(), function(Pair: LinkedHashMap.Entry of (T, boolean)): T begin
+        return Pair.Key;
+      end function
+    );
+  end function;
+end record;
+
+// Return an empty set of T. Hash must give equal values the same stable hash.
+public function Empty of T(Hash: escaping function(Key: T): uint64): Set of T;
+where T: Equatable;
+begin
+  const Keys: LinkedHashMap.Table of (T, boolean) := LinkedHashMap.Empty(Hash);
+  return Set(Keys := Keys);
+end function;
+
+// Return an empty set of T with a custom equivalence relation.
+// Equal and Hash must be stable. Equal values must have the same hash.
+public function EmptyWithEquality of T(
+  Hash: escaping function(Key: T): uint64;
+  Equal: escaping function(Left: T; Right: T): boolean
+): Set of T;
+where T: Equatable;
+begin
+  const Keys: LinkedHashMap.Table of (T, boolean) := LinkedHashMap.EmptyWithEquality(Hash, Equal);
+  return Set(Keys := Keys);
+end function;
+
+// Return the number of values of type T in Items.
+public function Length of T(Items: Set of T): int64;
+where T: Equatable;
+begin
+  return LinkedHashMap.Length(Items.Keys);
+end function;
+
+// Return whether Item of type T belongs to Items.
+public function Contains of T(Items: Set of T; Item: T): boolean;
+where T: Equatable;
+begin
+  return LinkedHashMap.Contains(Items.Keys, Item);
+end function;
+
+// Add Item of type T to Items. An existing value keeps its position.
+public procedure Add of T(var Items: Set of T; Item: T);
+where T: Equatable;
+begin
+  discard LinkedHashMap.PutIfAbsent(var Items.Keys, Item, true);
+end procedure;
+
+// Remove Item of type T from Items. Return true when removed.
+public function Remove of T(var Items: Set of T; Item: T): boolean;
+where T: Equatable;
+begin
+  return LinkedHashMap.Remove(var Items.Keys, Item);
+end function;
+
+// Return the values of type T in Items in insertion order.
+public function Values of T(Items: Set of T): array of T;
+where T: Equatable;
+begin
+  var Output: array of T := [];
+  for Row: option of LinkedHashMap.Entry of (T, boolean) in Items.Keys.OrderEntries do
+    case Row of
+      when Some(const Entry: LinkedHashMap.Entry of (T, boolean)):
+        Output := Output + [Entry.Key];
+      when None:
+        null;
+    end case;
+  end for;
+
+  return Output;
+end function;
+
+// Return distinct T values from Left followed by new values from Right.
+public function Union of T(Left: Set of T; Right: Set of T): Set of T;
+where T: Equatable;
+begin
+  var Output: Set of T := Left;
+  for Item: T in Right do
+    Add(var Output, Item);
+  end for;
+
+  return Output;
+end function;
+
+// Return the T values common to Left and Right in Left order.
+public function Intersection of T(Left: Set of T; Right: Set of T): Set of T;
+where T: Equatable;
+begin
+  var Output: Set of T := Left;
+  for Item: T in Left do
+    if not Contains(Right, Item) then
+      discard Remove(var Output, Item);
+    end if;
+  end for;
+
+  return Output;
+end function;
+
+// Return the T values in Left that do not occur in Right, in Left order.
+public function Difference of T(Left: Set of T; Right: Set of T): Set of T;
+where T: Equatable;
+begin
+  var Output: Set of T := Left;
+  for Item: T in Right do
+    discard Remove(var Output, Item);
+  end for;
+
+  return Output;
+end function;
+
+// Return whether every value of type T in Left occurs in Right.
+public function IsSubset of T(Left: Set of T; Right: Set of T): boolean;
+where T: Equatable;
+begin
+  if Length(Left) > Length(Right) then
+    return false;
+  end if;
+
+  for Item: T in Left do
+    if not Contains(Right, Item) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return whether Left and Right share a value of type T.
+public function Overlaps of T(Left: Set of T; Right: Set of T): boolean;
+where T: Equatable;
+begin
+  if Length(Left) > Length(Right) then
+    return Overlaps(Right, Left);
+  end if;
+
+  for Item: T in Left do
+    if Contains(Right, Item) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return the T values in exactly one input, with Left values before Right values.
+public function SymmetricDifference of T(Left: Set of T; Right: Set of T): Set of T;
+where T: Equatable;
+begin
+  var Output: Set of T := Left;
+  for Item: T in Right do
+    if not Remove(var Output, Item) then
+      Add(var Output, Item);
+    end if;
+  end for;
+
+  return Output;
+end function;
+
+end unit;
+

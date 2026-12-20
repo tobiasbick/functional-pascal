@@ -1,0 +1,142 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#reflection-tests)
+
+program BootstrapReflection;
+
+uses Std.Reflection as Reflect;
+
+uses Example.Api as Api;
+
+type StringBox = Api.Box of string;
+
+type IntegerBox = Api.Box of int64;
+
+type SaveAction = procedure(Value: int64);
+
+type EmptyAction = procedure();
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+function RouteFor(Member: string): option of Api.Route;
+begin
+  const Method: Reflect.MethodInfo := try Api.Users.typeinfo.GetMethod(Member);
+  return Method.GetAnnotation(Api.Route.typeinfo);
+end function;
+
+procedure CheckDescriptor(Descriptor: Reflect.TypeInfo; Expected: Reflect.TypeInfo);
+begin
+  const ValueField: Reflect.FieldInfo := Descriptor.GetFields()[0];
+  Check(ValueField.GetTypeId() = Expected.GetId(), 'Generic field type ID');
+  case ValueField.GetAnnotation(Api.Route.typeinfo) of
+    when Some(const Route: Api.Route):
+      Check(Route.Value = '/box/value', 'Generic field annotation');
+    when None:
+      panic('Missing generic field annotation');
+  end case;
+end procedure;
+
+begin
+  const Users: Reflect.TypeInfo := Api.Users.typeinfo;
+  Check(Users.GetName() = 'Example.Api.Users', 'Qualified type name');
+  Check(
+    Reflect.RetentionPolicy.typeinfo.GetName() = 'Std.Reflection.RetentionPolicy',
+    'SDK enum literal'
+  );
+  Check(
+    (Users.GetFields().Length() = 1) and (Users.GetMethods().Length() = 2),
+    'Public members only'
+  );
+  Check(
+    (Users.GetField('Hidden') is None) and (Users.GetMethod('HiddenMethod') is None),
+    'Private members hidden'
+  );
+  Check(
+    StringBox.typeinfo.GetId() <> IntegerBox.typeinfo.GetId(),
+    'Concrete generic type identity'
+  );
+  CheckDescriptor(StringBox.typeinfo, string.typeinfo);
+  CheckDescriptor(IntegerBox.typeinfo, int64.typeinfo);
+
+  case Users.GetAnnotation(Api.Route.typeinfo) of
+    when Some(const Route: Api.Route):
+      Check(
+        (Route.Value = '/api') and (Route.Verb = 'POST') and (Route.Priority = -42)
+        and not Route.Enabled,
+        'Named annotation values'
+      );
+    when None:
+      panic('Missing type annotation');
+  end case;
+
+  case RouteFor('List') of
+    when Some(const Route: Api.Route):
+      Check(
+        (Route.Value = '/users') and (Route.Verb = 'GET') and (Route.Priority = 0)
+        and Route.Enabled,
+        'Method annotation defaults'
+      );
+    when None:
+      panic('Missing method annotation');
+  end case;
+
+  case Users.GetMethod('ById') of
+    when Some(const Method: Reflect.MethodInfo):
+      Check(
+        not Method.IsStatic() and (Method.GetReturnTypeId() = string.typeinfo.GetId())
+        and (Method.GetParameterTypeIds() = [string.typeinfo.GetId()]), 'Instance method signature'
+      );
+    when None:
+      panic('Missing instance method');
+  end case;
+
+  case Users.GetMethod('List') of
+    when Some(const Method: Reflect.MethodInfo):
+      Check(
+        Method.IsStatic() and (Method.GetAnnotation(Api.Internal.typeinfo) is None),
+        'Source annotation omitted'
+      );
+    when None:
+      panic('Missing static method');
+  end case;
+
+  const Catalog: array of Reflect.RoutineInfo := Reflect.GetRoutines();
+  Check(Catalog.Length() = 1, 'One annotated free routine');
+  const Entry: Reflect.RoutineInfo := Catalog[0];
+  Check(
+    (Entry.GetName() = 'Example.Api.Save') and (Entry.GetSignatureId() =
+      SaveAction.typeinfo.GetId()),
+    'Routine identity'
+  );
+  const Declaration: Reflect.SourceInfo := Entry.GetSource();
+  Check(
+    ('api.fpas' in Declaration.FilePath) and (Declaration.Line > 0) and (Declaration.Column > 0),
+    'Routine source'
+  );
+  const Labels: array of Api.Tag := Entry.GetAnnotations(Api.Tag.typeinfo);
+  Check([Labels[0].Name, Labels[1].Name] = ['first', 'second'], 'Annotation order');
+  Check(Entry.AsCallable(EmptyAction.typeinfo) is None, 'Mismatched callable signature');
+  case Entry.AsCallable(SaveAction.typeinfo) of
+    when Some(const Save: procedure(Arg0: int64)):
+      Save(7);
+    when None:
+      panic('Missing reflected callable');
+  end case;
+
+  Check(Api.Saved = 7, 'Reflected call');
+  const Bound: array of Reflect.Binding := Entry.GetBindings(Api.CallWith.typeinfo);
+  Check(
+    (Bound.Length() = 2) and (Bound[0].Text = '((2 + 3))') and (Bound[1].Text = '(Value := 42)'),
+    'Bound argument text'
+  );
+  Bound[0].Run();
+  Check(Api.Saved = 5, 'First bound call');
+  Bound[1].Run();
+  Check(Api.Saved = 42, 'Second bound call');
+end;
+
+end program;
+

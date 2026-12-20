@@ -1,0 +1,416 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/files.md)
+
+unit Std.Ui.Gui.Files.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Files as D;
+uses Std.Ui.Gui.Files.Native as N;
+uses Std.Ui.Gui.Grid.Native as Grid;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Navigation.Native as Nav;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+function Read(Value: option of cpointer of C.Char): string;
+begin
+  return if Value is None then
+    ''
+  else
+    C.CopyText(Value.Unwrap())
+  end if;
+end function;
+
+function Browse of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  Value: D.Browser
+): option of D.Event;
+begin
+  if not Editors.ValidText(Value.Path) or (Value.Path.ToUtf8Bytes().Length() >= 1024) then
+    F.Failure := Some('Expected a folder path shorter than 1024 bytes.');
+    return None;
+  end if;
+  const Path: option of Editors.Buffer := Editors.Preview(F.Ui, Value.Path, 1024);
+  if Path is None then
+    F.Failure := Some('Cannot allocate a browser path.');
+    return None;
+  end if;
+
+  using const O: C.Block of N.Browser := C.Allocate(1);
+  O.Store(
+    0,
+    N.Browser(
+      Filter := Text.OptionalText(var F, Value.Filter),
+      Folders := Value.Folders,
+      Hidden := Value.Hidden,
+      NoPlaces := Value.NoPlaces
+    )
+  );
+  if F.Failure is Some(_) then
+    return None;
+  end if;
+  const R: N.Selection := N.Browse(F.Ui, Key, Path.Unwrap().Address, C.ToSize(1024), O.Address());
+  var Next: D.Browser := Value;
+  Next.Path := C.CopyText(Path.Unwrap().Address);
+  Next.Selected := Read(R.Selected);
+  Next.Failed := R.Failed;
+  if (Next <> Value) or (R.Picked is Some(_)) then
+    return Some(D.Event.Browsed(Next, Read(R.Picked)));
+  end if;
+
+  return None;
+end function;
+
+function Pick of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  Value: D.Dialog
+): option of D.Event;
+begin
+  using const O: C.Block of N.Picker := C.Allocate(1);
+  using const Visible: C.Block of boolean := C.Allocate(1);
+  using const Path: C.Block of C.Char := C.Allocate(1024);
+  Visible.Store(0, Value.Visible);
+  O.Store(
+    0,
+    N.Picker(
+      Title := Text.OptionalText(var F, Value.Title),
+      Save := Value.Save,
+      Folders := Value.Folders,
+      Start := Text.OptionalText(var F, Value.Start),
+      Name := Text.OptionalText(var F, Value.Name),
+      Filter := Text.OptionalText(var F, Value.Filter),
+      Label := Text.OptionalText(var F, Value.Label)
+    )
+  );
+  if F.Failure is Some(_) then
+    return None;
+  end if;
+
+  if N.Pick(F.Ui, Key, Visible.Address(), Path.Address(), C.ToSize(1024), O.Address()) then
+    return Some(D.Event.Closed(C.CopyText(Path.Address())));
+  elsif Value.Visible and not Visible.Load(0) then
+    return Some(D.Event.Closed(''));
+  end if;
+
+  return None;
+end function;
+
+// CUI paints the terminal after layout. Keep the ring and its storage in the frame arena.
+function Shell of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  Output: string;
+  Prompt: string
+): option of D.Event;
+begin
+  using const B: C.Block of N.Buffer := C.Allocate(1);
+  using const L: C.Block of N.Line := C.Allocate(1);
+  const Ring: option of cpointer of C.Untyped := Raw.FrameAlloc(F.Ui, C.ToSize(B.ElementSize()));
+  const Rows: option of cpointer of C.Untyped := Raw.FrameAlloc(
+    F.Ui,
+    C.ToSize(L.ElementSize() * 1024)
+  );
+  const Storage: option of cpointer of C.Untyped := Raw.FrameAlloc(F.Ui, C.ToSize(65536));
+  if (Ring is None) or (Rows is None) or (Storage is None) or not Editors.ValidText(Output) then
+    F.Failure := Some('Invalid terminal text or unavailable frame storage.');
+    return None;
+  end if;
+  const Data: cpointer of N.Buffer := C.Assume(Ring.Unwrap());
+  N.Init(Data, C.Assume(Storage.Unwrap()), C.ToSize(65536), C.Assume(Rows.Unwrap()), 1024);
+  N.Append(Data, Output, -1);
+  const Total: uint64 := C.Load(Data).Total;
+  using const O: C.Block of N.Console := C.Allocate(1);
+  O.Store(0, N.Console(Prompt := Text.OptionalText(var F, Prompt)));
+  if F.Failure is Some(_) then
+    return None;
+  end if;
+  const R: N.Result := N.Terminal(F.Ui, Key, Data, O.Address());
+  if R.Command is Some(_) then
+    return Some(D.Event.Submit(Read(R.Command)));
+  elsif R.Interrupt then
+    if not F.Live then
+      using const Toast: C.Block of Nav.ToastOptions := C.Allocate(1);
+      Toast.Store(0, Nav.ToastOptions());
+      discard Nav.Toast(F.Ui, W.Text(var F, 'Interrupted').Unwrap(), Toast.Address());
+    end if;
+
+    return Some(D.Event.Interrupt);
+  elsif C.Load(Data).Total <> Total then
+    return Some(D.Event.Clear);
+  end if;
+
+  return None;
+end function;
+
+function LabelOf(Data: cpointer of C.Untyped; Index: int32): cpointer of C.Char;
+begin
+  const Names: cpointer of cpointer of C.Char := C.Assume(Data);
+  return C.Load(C.Offset(Names, cast Index as int64));
+end function;
+
+function Valid(T: D.Tree): boolean;
+begin
+  const Count: int64 := T.Rows.Length();
+  if (Count < 1) or (Count > 2147483647) or (T.Cursor < -1) or (T.Cursor >= Count) then
+    return false;
+  end if;
+  var Seen: array of boolean := array.CreateFilled(Count, false);
+  var Visited: int64 := 0;
+  for I: int64 := -1 to Count - 1 do
+    var J: int64 := if I = -1 then
+      T.Root
+    else
+      T.Rows[I].Child
+    end if;
+    while J <> -1 do
+      if (J < 0) or (J >= Count) or Seen[J] or (T.Rows[J].Parent <> I) then
+        return false;
+      end if;
+
+      Seen[J] := true;
+      J := T.Rows[J].Sibling;
+    end while;
+  end for;
+  var K: int64 := T.Root;
+  while K <> -1 do
+    Visited := Visited + 1;
+    if T.Rows[K].Child <> -1 then
+      K := T.Rows[K].Child;
+    else
+      while (K <> -1) and (T.Rows[K].Sibling = -1) do
+        K := T.Rows[K].Parent;
+      end while;
+
+      if K <> -1 then
+        K := T.Rows[K].Sibling;
+      end if;
+    end if;
+  end while;
+
+  return Visited = Count;
+end function;
+
+procedure Menu of M(var F: W.FrameState of M; Key: cpointer of C.Char; var Change: D.Change);
+begin
+  using const Row: C.Block of int32 := C.Allocate(1);
+  Row.Store(0, -1);
+  if not N.Menu(F.Ui, Key, Row.Address()) then
+    return;
+  end if;
+  const Index: int64 := cast Row.Load(0) as int64;
+  if (Index >= 0) and (Index < Change.Value.Rows.Length()) then
+    using const O: C.Block of Nav.MenuItemOptions := C.Allocate(1);
+    const Items: array of D.Command := Change.Value.Rows[Index].Menu;
+    for J: int64 := 0 to Items.Length() - 1 do
+      const Item: D.Command := Items[J];
+      if Item.Divider then
+        Nav.MenuSeparator(F.Ui);
+      end if;
+
+      O.Store(
+        0,
+        Nav.MenuItemOptions(Icon := Text.OptionalText(var F, Item.Icon), Disabled := Item.Disabled)
+      );
+      const Caption: option of cpointer of C.Char := W.Text(var F, Item.Caption);
+      if F.Failure is Some(_) then
+        break;
+      end if;
+
+      if Nav.MenuItem(F.Ui, Caption.Unwrap(), O.Address()) and not F.Live then
+        Change.Target := Index;
+        Change.Action := J;
+        const Clip: option of cpointer of C.Char := Text.OptionalText(var F, Item.Copy);
+        if Clip is Some(_) then
+          N.CopyName(F.Ui, Clip.Unwrap());
+        end if;
+      end if;
+    end for;
+  end if;
+
+  N.EndMenu(F.Ui);
+end procedure;
+
+function Table of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  Value: D.Tree
+): option of D.Event;
+begin
+  if not Valid(Value) then
+    F.Failure := Some('Invalid tree links or cursor.');
+    return None;
+  end if;
+  const Count: int64 := Value.Rows.Length();
+  using const Nodes: C.Block of N.Node := C.Allocate(Count);
+  using const Names: C.Block of cpointer of C.Char := C.Allocate(Count);
+  using const Sizes: C.Block of cpointer of C.Char := C.Allocate(Count);
+  using const Kinds: C.Block of cpointer of C.Char := C.Allocate(Count);
+  for J: int64 := 0 to Count - 1 do
+    const R: D.Node := Value.Rows[J];
+    const Name: option of cpointer of C.Char := W.Text(var F, R.Name);
+    const Size: option of cpointer of C.Char := W.Text(var F, R.Size);
+    const Kind: option of cpointer of C.Char := W.Text(var F, R.Kind);
+    if F.Failure is Some(_) then
+      return None;
+    end if;
+
+    Names.Store(J, Name.Unwrap());
+    Sizes.Store(J, Size.Unwrap());
+    Kinds.Store(J, Kind.Unwrap());
+    var Flags: uint32 := 0;
+    if R.Folder then
+      Flags := Flags + 1;
+    end if;
+
+    if R.Expanded then
+      Flags := Flags + 2;
+    end if;
+
+    if R.Selected then
+      Flags := Flags + 4;
+    end if;
+
+    Nodes.Store(
+      J,
+      N.Node(
+        Parent := cast R.Parent as int32,
+        Child := cast R.Child as int32,
+        Sibling := cast R.Sibling as int32,
+        Flags := Flags
+      )
+    );
+  end for;
+
+  using const Columns: C.Block of Grid.Column := C.Allocate(3);
+  const Titles: array of string := ['Name', 'Size', 'Kind'];
+  const Widths: array of float32 := [240.0, 90.0, 120.0];
+  for J: int64 := 0 to 2 do
+    const Caption: option of cpointer of C.Char := W.Text(var F, Titles[J]);
+    if Caption is None then
+      return None;
+    end if;
+
+    Columns.Store(
+      J, Grid.Column(
+        Title := Caption.Unwrap(),
+        Width := Widths[J],
+        Align := if J = 1 then
+          2
+        else
+          3
+        end if,
+        Sortable := false,
+        Fixed := false,
+        Priority := cast J as int32,
+        DescendingFirst := false
+      )
+    );
+  end for;
+
+  using const Cursor: C.Block of int32 := C.Allocate(1);
+  Cursor.Store(0, cast Value.Cursor as int32);
+  using const O: C.Block of N.Table := C.Allocate(1);
+  O.Store(
+    0,
+    N.Table(
+      Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 400.0),
+      Root := cast Value.Root as int32,
+      Cursor := Cursor.Address(),
+      Guides := Value.Guides,
+      Label := C.Callback(LabelOf),
+      Data := C.Erase(Names.Address()),
+      Draggable := Value.Draggable
+    )
+  );
+  N.Start(F.Ui, Key, Columns.Address(), 3, Nodes.Address(), cast Count as int32, O.Address());
+  while true do
+    const J: int64 := cast N.Row(F.Ui) as int64;
+    if J < 0 then
+      break;
+    end if;
+    const Icon: string := if not Value.Rows[J].Folder then
+      #57536
+    elsif (Nodes.Load(J).Flags and 2) <> 0 then
+      #57927
+    else
+      #57559
+    end if;
+    N.NameCell(F.Ui, Names.Load(J), Raw.FrameText(F.Ui, Icon).Unwrap());
+    N.Cell(F.Ui, Sizes.Load(J));
+    N.Cell(F.Ui, Kinds.Load(J));
+  end while;
+  const E: N.Events := N.Finish(F.Ui);
+  var Next: D.Change := D.Change(Value := Value, Activated := cast E.Activated as int64);
+  Next.Value.Cursor := cast Cursor.Load(0) as int64;
+  if E.Count > 0 then
+    Next.Value.Root := cast N.Move(
+      Nodes.Address(),
+      cast Count as int32,
+      cast Value.Root as int32,
+      E.Dropped.Unwrap(),
+      E.Count,
+      E.Target,
+      E.Where
+    ) as int64;
+    for J: int64 := 0 to (cast E.Count as int64) - 1 do
+      Next.Moved := Next.Moved + [cast C.Load(C.Offset(E.Dropped.Unwrap(), J)) as int64];
+    end for;
+  end if;
+
+  for J: int64 := 0 to Count - 1 do
+    const Link: N.Node := Nodes.Load(J);
+    Next.Value.Rows[J].Parent := cast Link.Parent as int64;
+    Next.Value.Rows[J].Child := cast Link.Child as int64;
+    Next.Value.Rows[J].Sibling := cast Link.Sibling as int64;
+    Next.Value.Rows[J].Expanded := (Link.Flags and 2) <> 0;
+    Next.Value.Rows[J].Selected := (Link.Flags and 4) <> 0;
+  end for;
+
+  if E.Count > 0 then
+    const Parent: int64 := Next.Value.Rows[Next.Moved[0]].Parent;
+    if Parent >= 0 then
+      Next.Value.Rows[Parent].Expanded := true;
+    end if;
+  end if;
+
+  Menu(var F, Key, var Next);
+  if (Next.Value <> Value) or (Next.Activated >= 0) or (Next.Action >= 0) or (E.Count > 0) then
+    return Some(D.Event.Edited(Next));
+  end if;
+
+  return None;
+end function;
+
+// Draw Scene in F under Scope. Only normal frames publish proposals.
+public procedure Paint of M(var F: W.FrameState of M; Scope: string; Scene: D.Scene of M);
+begin
+  const Key: option of cpointer of C.Char := W.IdText(var F, Scene.Id);
+  if Key is None then
+    return;
+  end if;
+  const Event: option of D.Event := case Scene.Content of
+    when D.Item.Browse(const B: D.Browser): Browse(var F, Key.Unwrap(), B);
+    when D.Item.Pick(const P: D.Dialog): Pick(var F, Key.Unwrap(), P);
+    when D.Item.Table(const T: D.Tree): Table(var F, Key.Unwrap(), T);
+    when D.Item.Terminal(const Output: string, const Prompt: string): Shell(
+      var F,
+      Key.Unwrap(),
+      Output,
+      Prompt
+    );
+  end case;
+  if (F.Failure is None) and not (Scene.Content is D.Item.Pick(_)) then
+    W.Focus(var F, Scope, Scene.Id);
+  end if;
+
+  if not F.Live and (Event is Some(_)) then
+    F.Messages := F.Messages + [Scene.Changed(Event.Unwrap())];
+  end if;
+end procedure;
+
+end unit;
+

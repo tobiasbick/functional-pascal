@@ -1,0 +1,253 @@
+// [Documentation](../../../../../../docs/pascal/std/net/http/multipart.md)
+
+unit Std.Net.Http.Multipart.Fields;
+
+uses Std.Bytes as Bytes;
+uses Std.Net.Http.Headers as Headers;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// Form metadata. A filename never selects a local path.
+public type Metadata = record
+  // Form field name.
+  public Name: string;
+  // Optional filename, including an empty filename.
+  public Filename: option of string := None;
+  // Optional media type.
+  public MediaType: string := '';
+end record;
+
+// Failures carry the zero-based start of the invalid construct.
+public type FormError = error
+  // Boundary is outside the supported grammar.
+  InvalidBoundary(Position: int64);
+  // Negative file index in the form description.
+  InvalidFile(Position: int64);
+  // Invalid part metadata.
+  InvalidHeader(Position: int64);
+  // Truncated or malformed framing.
+  Framing(Position: int64);
+  // Configured limit exceeded.
+  Limit(Position: int64);
+  // Cannot generate a random boundary.
+  RandomFailure(Position: int64);
+  // Input after finalization.
+  Closed(Position: int64);
+end error;
+
+// Return true for a MIME boundary that needs no quotes in Content-Type.
+public function Valid(Boundary: string): boolean;
+ensures (OkValue: boolean): not OkValue or (Boundary.Length() <= 70);
+begin
+  if (Boundary.Length() > 70) or not Headers.Token(Boundary) then
+    return false;
+  end if;
+
+  for B: uint8 in Boundary.ToUtf8Bytes() do
+    if not (((B >= 48) and (B <= 57)) or ((B >= 65) and (B <= 90))
+      or ((B >= 97) and (B <= 122)) or (B = 39) or (B = 45) or (B = 46) or (B = 95) or (B = 43))
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Safe(Value: string): boolean;
+begin
+  for B: uint8 in Value.ToUtf8Bytes() do
+    if (B < 32) or (B = 127) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Quote(Value: string): string;
+begin
+  return '"' + Strings.Replace(Strings.Replace(Value, '\', '\\'), '"', '\"') + '"';
+end function;
+
+function Media(Value: string): boolean;
+begin
+  const Main: string := Strings.Split(Value, ';')[0];
+  const Parts: array of string := Strings.Split(Strings.Trim(Main), '/');
+  return Safe(Value) and (Parts.Length() = 2) and Headers.Token(
+    Parts[0]
+  ) and Headers.Token(Parts[1]);
+end function;
+
+// Format Info as UTF-8 headers. Use At for errors.
+public function Encode(Info: Metadata; At: int64): result of (array of uint8, FormError);
+ensures (R: result of (array of uint8, FormError)): (R is Error(_)) or (R.Unwrap().Length() > 0);
+begin
+  if (Info.Name = '') or not Safe(Info.Name) then
+    return Error(FormError.InvalidHeader(At));
+  end if;
+  var Text: string := 'Content-Disposition: form-data; name=' + Quote(Info.Name);
+  if Info.Filename is Some(_) then
+    if not Safe(Info.Filename.Unwrap()) then
+      return Error(FormError.InvalidHeader(At));
+    end if;
+
+    Text := Text + '; filename=' + Quote(Info.Filename.Unwrap());
+  end if;
+
+  if Info.MediaType <> '' then
+    if not Media(Info.MediaType) then
+      return Error(FormError.InvalidHeader(At));
+    end if;
+
+    Text := Text + #13#10'Content-Type: ' + Info.MediaType;
+  end if;
+
+  return Ok((Text + #13#10#13#10).ToUtf8Bytes());
+end function;
+
+procedure Spaces(Data: array of uint8; var I: int64);
+begin
+  while (I < Data.Length()) and ((Data[I] = 32) or (Data[I] = 9)) do
+    I := I + 1;
+  end while;
+end procedure;
+
+function Token(Data: array of uint8; var I: int64): string;
+begin
+  const Start: int64 := I;
+  while (I < Data.Length()) and Headers.TokenByte(Data[I]) do
+    I := I + 1;
+  end while;
+
+  return Utf8.DecodeSlice(Data, Start, I - Start).Unwrap();
+end function;
+
+function Parameter(Data: array of uint8; var I: int64; At: int64): result of (string, FormError);
+begin
+  if (I >= Data.Length()) or (Data[I] <> 34) then
+    const Plain: string := Token(Data, var I);
+    if Plain = '' then
+      return Error(FormError.InvalidHeader(At));
+    end if;
+
+    return Ok(Plain);
+  end if;
+
+  I := I + 1;
+  var OutBytes: Bytes.Buffer := Bytes.Empty();
+  while I < Data.Length() do
+    const B: uint8 := Data[I];
+    I := I + 1;
+    if B = 34 then
+      return Ok(Utf8.Decode(Bytes.Finish(OutBytes)).Unwrap());
+    end if;
+
+    if B = 92 then
+      if I >= Data.Length() then
+        return Error(FormError.InvalidHeader(At));
+      end if;
+
+      Bytes.Append(var OutBytes, Data[I]);
+      I := I + 1;
+    else
+      Bytes.Append(var OutBytes, B);
+    end if;
+  end while;
+
+  return Error(FormError.InvalidHeader(At));
+end function;
+
+function Disposition(var Info: Metadata; Value: string; At: int64): result of (boolean, FormError);
+begin
+  const Data: array of uint8 := Value.ToUtf8Bytes();
+  var I: int64 := 0;
+  if Strings.LowerAscii(Token(Data, var I)) <> 'form-data' then
+    return Error(FormError.InvalidHeader(At));
+  end if;
+
+  Spaces(Data, var I);
+  while I < Data.Length() do
+    if Data[I] <> 59 then
+      return Error(FormError.InvalidHeader(At));
+    end if;
+
+    I := I + 1;
+    Spaces(Data, var I);
+    const Key: string := Strings.LowerAscii(Token(Data, var I));
+    Spaces(Data, var I);
+    if (Key = '') or (I >= Data.Length()) or (Data[I] <> 61) then
+      return Error(FormError.InvalidHeader(At));
+    end if;
+
+    I := I + 1;
+    Spaces(Data, var I);
+    const Text: string := try Parameter(Data, var I, At);
+    if Key = 'name' then
+      if (Info.Name <> '') or (Text = '') then
+        return Error(FormError.InvalidHeader(At));
+      end if;
+
+      Info.Name := Text;
+    elsif Key = 'filename' then
+      if Info.Filename is Some(_) then
+        return Error(FormError.InvalidHeader(At));
+      end if;
+
+      Info.Filename := Some(Text);
+    end if;
+
+    Spaces(Data, var I);
+  end while;
+
+  if Info.Name = '' then
+    return Error(FormError.InvalidHeader(At));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Parse the header block Data at absolute byte At. Return validated form metadata.
+public function Decode(Data: array of uint8; At: int64): result of (Metadata, FormError);
+ensures (R: result of (Metadata, FormError)): (R is Error(_)) or (R.Unwrap().Name <> '');
+begin
+  const Decoded: result of (string, Utf8.DecodeError) := Utf8.Decode(Data);
+  if Decoded is Error(_) then
+    return Error(FormError.InvalidHeader(At));
+  end if;
+  var Info: Metadata := Metadata(Name := '');
+  for Line: string in Strings.Split(Decoded.Unwrap(), #13#10) do
+    const Pair: option of Strings.SplitResult := Strings.SplitOnce(Line, ':');
+    if (Pair is None) or not Safe(Line) then
+      return Error(FormError.InvalidHeader(At));
+    end if;
+    const Key: string := Strings.LowerAscii(Pair.Unwrap().Before);
+    const Value: string := Strings.Trim(Pair.Unwrap().After);
+    if not Headers.Token(Key) then
+      return Error(FormError.InvalidHeader(At));
+    end if;
+
+    if Key = 'content-disposition' then
+      if Info.Name <> '' then
+        return Error(FormError.InvalidHeader(At));
+      end if;
+
+      discard try Disposition(var Info, Value, At);
+    elsif Key = 'content-type' then
+      if (Info.MediaType <> '') or not Media(Value) then
+        return Error(FormError.InvalidHeader(At));
+      end if;
+
+      Info.MediaType := Value;
+    end if;
+  end for;
+
+  if Info.Name = '' then
+    return Error(FormError.InvalidHeader(At));
+  end if;
+
+  return Ok(Info);
+end function;
+
+end unit;
+

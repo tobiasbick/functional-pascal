@@ -1,0 +1,146 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/source-queries.md)
+
+unit Compiler.Analysis.Query.Calls;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Analysis.Query.Symbols as Symbols;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// One statically targeted or indirect invocation.
+public type CallSite = record
+  // Range of the call and enclosing symbol and target IDs, or -1 when unavailable.
+  public Site: Query.Span;
+  public Owner: int64;
+  public Target: int64;
+  // Generic bodies are visited after ordinary declarations and program bodies.
+  public GenericBody: boolean := false;
+end record;
+
+// A page in the call graph and evidence about its coverage.
+public type CallPage = record
+  // Requested sites, total matching sites, and unresolved dynamic invocations.
+  public Sites: array of CallSite := [];
+  public Count: int64 := 0;
+  public DynamicCount: int64 := 0;
+  // True when the call target has a checked FPAS body.
+  public BodyAnalyzed: boolean := false;
+end record;
+
+function Before(Left: CallSite; Right: CallSite): boolean;
+begin
+  if Left.GenericBody <> Right.GenericBody then
+    return not Left.GenericBody;
+  end if;
+
+  return Locations.Before(Left.Site, Right.Site);
+end function;
+
+function GenericOwner(World: Model.WorkspaceSemantics; Owner: int64): boolean;
+begin
+  var Id: int64 := Owner;
+  while Id >= 0 do
+    const Item: Model.Symbol := Model.SymbolAt(World, Id);
+    if Item.TypeParameters.Length() > 0 then
+      return true;
+    end if;
+
+    Id := Item.EnclosingSymbol;
+  end while;
+
+  return false;
+end function;
+
+// Select calls targeting or originating from Symbol. Outgoing retains indirect sites.
+public function Find(
+  World: Model.WorkspaceSemantics;
+  Symbol: int64;
+  Outgoing: boolean;
+  Offset: int64;
+  Limit: int64
+): CallPage;
+begin
+  const Target: Model.Symbol := Model.SymbolAt(World, Symbol);
+  var Rows: ArrayList.Buffer of CallSite := ArrayList.Empty();
+  var DynamicCount: int64 := 0;
+  for Source: Model.UnitSemantics in World.Units do
+    if Outgoing and (Source.UnitId <> Target.OwnerUnit) then
+      continue;
+    end if;
+    var Seen: dict of int64 to boolean := [:];
+    for Page: array of Model.RefRecord in Source.References do
+      for Ref: Model.RefRecord in Page do
+        if not Ref.IsCall or (Ref.UseSpan.StartByte in Seen)
+          or not Symbols.Callable(Model.SymbolAt(World, Ref.TargetSymbol))
+        then
+          continue;
+        end if;
+
+        if (Outgoing and (Ref.EnclosingSymbol = Symbol)) or (not Outgoing and (Ref.TargetSymbol =
+          Symbol))
+        then
+          Seen[Ref.UseSpan.StartByte] := true;
+          ArrayList.Append(
+            var Rows, CallSite(
+              Site := Locations.Range(Source, Ref.UseSpan),
+              Owner := Ref.EnclosingSymbol,
+              Target := Ref.TargetSymbol,
+              GenericBody := GenericOwner(World, Ref.EnclosingSymbol)
+            )
+          );
+        end if;
+      end for;
+    end for;
+
+    for Indirect: Model.IndirectCall in Source.IndirectCalls do
+      if Outgoing and (Indirect.Owner <> Symbol) then
+        continue;
+      end if;
+      const Node: Nodes.Node := Model.NodeAt(Source, Indirect.CalleeNode);
+      const Token: Tokens.Token := Tokens.Read(Source.Source.Document, Node.EndByte);
+      if Token.At in Seen then
+        continue;
+      end if;
+
+      Seen[Token.At] := true;
+      DynamicCount := DynamicCount + 1;
+      if Outgoing then
+        const Site: Query.Span := Locations.Range(
+          Source,
+          Nodes.Span(StartByte := Token.At, EndByte := Token.Past)
+        );
+        ArrayList.Append(
+          var Rows, CallSite(
+            Site := Site, Owner := Indirect.Owner, Target := -1,
+            GenericBody := GenericOwner(World, Indirect.Owner)
+          )
+        );
+      end if;
+    end for;
+  end for;
+  const Ordered: array of CallSite := Arrays.SortBy(ArrayList.Finish(Rows), Before);
+  var Answer: CallPage := CallPage(
+    Count := Ordered.Length(), DynamicCount := DynamicCount,
+    BodyAnalyzed := (Target.Kind <> Model.SymbolKind.CImport) and World.Units[
+      Target.OwnerUnit
+    ].Checked
+  );
+  const Past: int64 := if Limit < Ordered.Length() - Offset then
+    Offset + Limit
+  else
+    Ordered.Length()
+  end if;
+  for Index: int64 := Offset to Past - 1 do
+    Answer.Sites := Answer.Sites + [Ordered[Index]];
+  end for;
+
+  return Answer;
+end function;
+
+end unit;
+

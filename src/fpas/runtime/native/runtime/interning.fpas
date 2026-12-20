@@ -1,0 +1,242 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Interning;
+
+uses Native.Runtime.Heap.Counts as Counts;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Values as Values;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function SpanSlots(Spans: Mem.Address; Number: uint64): Mem.Address;
+begin
+  return Mem.LoadAddress(Spans, Number * Layout.RootSpanSize + Layout.RootSpanSlots);
+end function;
+
+// The cache owns one reference per slot. The caller has stopped concurrent replacements.
+@Rt.Routine
+procedure Replace(Slots: Mem.Address; Offset: uint64; Value: Mem.Address);
+begin
+  const Old: Mem.Address := Mem.LoadAddress(Slots, Offset);
+  Counts.Retain(Value);
+  Mem.StoreAddress(Slots, Offset, Value);
+  if Old <> Mem.NullAddress then
+    Counts.Defer(RuntimeState.Heap(), Old);
+  end if;
+end procedure;
+
+// Spread pairs over a span. Small pairs with equal members map to distinct slots.
+@Rt.Routine
+function PairHash(First: uint64; Second: uint64): uint64;
+begin
+  return First xor (First shl cast 3 as uint64) xor (First shr cast 10 as uint64)
+    xor (Second shl cast 1 as uint64) xor (Second shr cast 9 as uint64);
+end function;
+
+// Copy Length bytes from Bytes into a fresh managed string.
+@Rt.Routine
+public function NewString(Bytes: Mem.Address; Length: uint64): Mem.Address;
+begin
+  if Length = cast 18446744073709551615 as uint64 then
+    Objects.Fail(cast 28 as uint64);
+  end if;
+  const StringObject: Mem.Address := Objects.Allocate(
+    Layout.KindString,
+    Length,
+    Length + cast 1 as uint64
+  );
+  if Length <> cast 0 as uint64 then
+    Mem.Copy(Objects.Fields(StringObject), Bytes, Length);
+  end if;
+
+  return StringObject;
+end function;
+
+@Rt.Routine
+function Text(Spans: Mem.Address; Bytes: Mem.Address; Length: uint64): uint64;
+begin
+  if (Spans = Mem.NullAddress) or (Length > cast 64 as uint64) then
+    return Mem.AddressBits(NewString(Bytes, Length));
+  end if;
+  var Slots: Mem.Address := Mem.NullAddress;
+  var Offset: uint64 := cast 0 as uint64;
+  var Dedicated: boolean := true;
+  if Length = cast 0 as uint64 then
+    Slots := SpanSlots(Spans, cast 0 as uint64);
+  elsif (Length = cast 1 as uint64) and (cast Mem.LoadU8(
+    Bytes,
+    cast 0 as uint64
+  ) as uint64 < Layout.InternAsciiCount)
+  then
+    Slots := SpanSlots(Spans, cast 1 as uint64);
+    Offset := cast Mem.LoadU8(Bytes, cast 0 as uint64) as uint64 * Layout.WordSize;
+  else
+    Dedicated := false;
+    Slots := SpanSlots(Spans, cast 2 as uint64);
+    Offset := (Objects.HashBytes(
+      Bytes,
+      Length
+    ) and (Layout.InternStringCount - cast 1 as uint64)) * Layout.WordSize;
+  end if;
+  var Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
+  // Empty and ASCII strings each have a unique slot. Only hashed slots can collide.
+  if Dedicated and (Cached <> Mem.NullAddress) then
+    return Mem.AddressBits(Cached);
+  end if;
+
+  if (Cached <> Mem.NullAddress) and (Mem.LoadU64(Cached, Layout.ObjectLength) = Length)
+    and (Objects.ByteOrder(Objects.Fields(Cached), Bytes, Length) = cast 1 as uint64)
+  then
+    return Mem.AddressBits(Cached);
+  end if;
+
+  const Worker: Mem.Address := Threads.Pause();
+  Cached := Mem.LoadAddress(Slots, Offset);
+  if (Cached = Mem.NullAddress) or (Mem.LoadU64(Cached, Layout.ObjectLength) <> Length)
+    or (Objects.ByteOrder(Objects.Fields(Cached), Bytes, Length) <> cast 1 as uint64)
+  then
+    Cached := NewString(Bytes, Length);
+    Replace(Slots, Offset, Cached);
+  end if;
+
+  Threads.Resume(Worker);
+  return Mem.AddressBits(Cached);
+end function;
+
+// Return the interned value for Ordinal of the fieldless enum variant Tag.
+@Rt.Routine
+public function EnumObject(Spans: Mem.Address; Tag: uint64; Ordinal: uint64): uint64;
+begin
+  const Slots: Mem.Address := SpanSlots(Spans, cast 3 as uint64);
+  const Offset: uint64 := (PairHash(
+    Tag,
+    Ordinal
+  ) and (Layout.InternEnumCount - cast 1 as uint64)) * Layout.WordSize;
+  var Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
+  if (Cached <> Mem.NullAddress) and (Objects.Tag(Cached) = Tag)
+    and (Objects.ReadField(Cached, cast 0 as uint64) = Ordinal)
+  then
+    return Mem.AddressBits(Cached);
+  end if;
+
+  const Worker: Mem.Address := Threads.Pause();
+  Cached := Mem.LoadAddress(Slots, Offset);
+  if (Cached = Mem.NullAddress) or (Objects.Tag(Cached) <> Tag)
+    or (Objects.ReadField(Cached, cast 0 as uint64) <> Ordinal)
+  then
+    Cached := Objects.Allocate(Layout.KindVariant, cast 1 as uint64, Layout.WordSize);
+    Objects.SetTag(Cached, Tag);
+    Objects.WriteField(Cached, cast 0 as uint64, Ordinal);
+    Replace(Slots, Offset, Cached);
+  end if;
+
+  Threads.Resume(Worker);
+  return Mem.AddressBits(Cached);
+end function;
+
+// Return the interned empty object for the requested kind and tag.
+@Rt.Routine
+public function Empty(Spans: Mem.Address; Kind: uint64; Tag: uint64): uint64;
+begin
+  const Slots: Mem.Address := SpanSlots(Spans, cast 4 as uint64);
+  const Offset: uint64 := (PairHash(
+    Kind,
+    Tag
+  ) and (Layout.InternEmptyCount - cast 1 as uint64)) * Layout.WordSize;
+  var Cached: Mem.Address := Mem.LoadAddress(Slots, Offset);
+  if (Cached <> Mem.NullAddress) and (Objects.Kind(Cached) = Kind)
+    and (Objects.Tag(Cached) = Tag)
+  then
+    return Mem.AddressBits(Cached);
+  end if;
+
+  const Worker: Mem.Address := Threads.Pause();
+  Cached := Mem.LoadAddress(Slots, Offset);
+  if (Cached = Mem.NullAddress) or (Objects.Kind(
+    Cached
+  ) <> Kind) or (Objects.Tag(Cached) <> Tag)
+  then
+    Cached := Objects.Allocate(Kind, cast 0 as uint64, cast 0 as uint64);
+    Objects.SetTag(Cached, Tag);
+    Replace(Slots, Offset, Cached);
+  end if;
+
+  Threads.Resume(Worker);
+  return Mem.AddressBits(Cached);
+end function;
+
+@Rt.Routine
+function Encode(Spans: Mem.Address; Scalar: uint64; Bytes: Mem.Address): uint64;
+begin
+  if not Values.ValidScalar(Scalar) then
+    Objects.Fail(cast 29 as uint64);
+  end if;
+  const Width: uint64 := if Scalar < cast 128 as uint64 then
+    cast 1 as uint64
+  elsif Scalar < cast 2048 as uint64 then
+    cast 2 as uint64
+  elsif Scalar < cast 65536 as uint64 then
+    cast 3 as uint64
+  else
+    cast 4 as uint64
+  end if;
+  var Rest: uint64 := Scalar;
+  var Offset: uint64 := Width - cast 1 as uint64;
+  while Offset <> cast 0 as uint64 do
+    Mem.StoreU8(Bytes, Offset, cast (cast 128 as uint64 or (Rest and cast 63 as uint64)) as uint8);
+    Rest := Rest shr cast 6 as uint64;
+    Offset := Offset - cast 1 as uint64;
+  end while;
+  const Prefix: uint64 := if Width = cast 1 as uint64 then
+    cast 0 as uint64
+  elsif Width = cast 2 as uint64 then
+    cast 192 as uint64
+  elsif Width = cast 3 as uint64 then
+    cast 224 as uint64
+  else
+    cast 240 as uint64
+  end if;
+  Mem.StoreU8(Bytes, cast 0 as uint64, cast (Prefix or Rest) as uint8);
+  return Text(Spans, Bytes, Width);
+end function;
+
+@Rt.Routine
+function Intern(Operation: uint64; Arguments: Mem.Address): uint64;
+begin
+  const Spans: Mem.Address := Mem.LoadAddress(Arguments, cast 0 as uint64);
+  const First: uint64 := Mem.LoadU64(Arguments, cast 8 as uint64);
+  const Second: uint64 := Mem.LoadU64(Arguments, cast 16 as uint64);
+  if Operation = cast 1 as uint64 then
+    return Text(Spans, Mem.AddressFromBits(First), Second);
+  end if;
+
+  if Operation = cast 2 as uint64 then
+    return EnumObject(Spans, First, Second);
+  end if;
+
+  if Operation = cast 3 as uint64 then
+    return Empty(Spans, First, Second);
+  end if;
+
+  if Operation = cast 4 as uint64 then
+    return Encode(Spans, First, Mem.AddressFromBits(Second));
+  end if;
+
+  Objects.Fail(cast 0 as uint64);
+  return cast 0 as uint64;
+end function;
+
+// Look up or create an interned value in Heap using the entry's word arguments.
+@Rt.Entry('managed_intern')
+@Rt.Routine
+public function Run(Heap: Mem.Address; Operation: uint64; Arguments: Mem.Address): uint64;
+begin
+  return Intern(Operation, Arguments);
+end function;
+
+end unit;
+

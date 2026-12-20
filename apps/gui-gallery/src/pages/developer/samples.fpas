@@ -1,0 +1,282 @@
+// [Documentation](../../../README.md#developer-tools)
+
+unit Pages.Developer.Samples;
+
+uses Std.Ui.Gui.Developer as D;
+
+// Titles in gallery order.
+public const Titles: array of string := [
+  'Trace viewer',
+  'Network waterfall',
+  'Dependency graph',
+  'Commit graph',
+  'Pipeline',
+  'Problems',
+  'Key-value editor',
+  'Query builder',
+  'Schedule picker',
+  'Keymap'
+];
+
+// Hints in gallery order.
+public const Hints: array of string := [
+  'Wheel scrolls lanes; wheel on the ruler zooms. Drag pans, Shift+drag measures.',
+  'Hover a bar for its timing; Up and Down move the selection.',
+  'Hover a node to light up its neighbours; wheel zooms, F fits.',
+  'Branch lanes, merges and refs; only the rows in view are built.',
+  'Stages of jobs; a stage sums up its jobs.',
+  'Grouped by file; filter by severity or text, Enter opens.',
+  'Type in the empty row to add a pair; the lock hides a value.',
+  'Nested all and any groups.',
+  'Writes a cron expression and shows the next runs.',
+  'Shortcuts on a keyboard; keys bound twice are marked.'
+];
+
+// Ids in gallery order.
+public const Ids: array of string := [
+  'trace',
+  'net',
+  'deps',
+  'history',
+  'run',
+  'problems',
+  'headers',
+  'filter',
+  'backup',
+  'keys'
+];
+
+// Build three frames in track, depth and start order.
+public function Spans(): array of D.Span;
+begin
+  var Rows: array of D.Span := [];
+  for J: int64 := 0 to 2 do
+    const T: float64 := (cast J as float64) * 0.0166;
+    Rows := Rows + [
+      D.Span(Name := 'Frame', Start := T + 0.0004, Finish := T + 0.0151, Track := 0, Depth := 0)
+    ];
+  end for;
+
+  for J: int64 := 0 to 2 do
+    const T: float64 := (cast J as float64) * 0.0166;
+    Rows := Rows + [
+      D.Span(Name := 'Input', Start := T + 0.0006, Finish := T + 0.0019, Track := 0, Depth := 1),
+      D.Span(Name := 'Update', Start := T + 0.0021, Finish := T + 0.0092, Track := 0, Depth := 1),
+      D.Span(Name := 'Layout', Start := T + 0.0094, Finish := T + 0.0121, Track := 0, Depth := 1),
+      D.Span(Name := 'Paint', Start := T + 0.0123, Finish := T + 0.0149, Track := 0, Depth := 1)
+    ];
+  end for;
+
+  for J: int64 := 0 to 2 do
+    const T: float64 := (cast J as float64) * 0.0166;
+    Rows := Rows + [
+      D.Span(Name := 'Physics', Start := T + 0.0023, Finish := T + 0.0051, Track := 0, Depth := 2),
+      D.Span(
+        Name := 'Animation',
+        Start := T + 0.0053,
+        Finish := T + 0.0068,
+        Track := 0,
+        Depth := 2
+      ),
+      D.Span(Name := 'Scripts', Start := T + 0.0070, Finish := T + 0.0090, Track := 0, Depth := 2),
+      D.Span(Name := 'Measure', Start := T + 0.0095, Finish := T + 0.0108, Track := 0, Depth := 2),
+      D.Span(Name := 'Record', Start := T + 0.0124, Finish := T + 0.0139, Track := 0, Depth := 2)
+    ];
+  end for;
+
+  for J: int64 := 0 to 2 do
+    const T: float64 := (cast J as float64) * 0.0166;
+    Rows := Rows + [
+      D.Span(Name := 'Submit', Start := T + 0.0152, Finish := T + 0.0163, Track := 1, Depth := 0)
+    ];
+  end for;
+
+  for J: int64 := 0 to 2 do
+    const T: float64 := (cast J as float64) * 0.0166;
+    Rows := Rows + [
+      D.Span(Name := 'Upload', Start := T + 0.0153, Finish := T + 0.0157, Track := 1, Depth := 1),
+      D.Span(Name := 'Encode', Start := T + 0.0157, Finish := T + 0.0162, Track := 1, Depth := 1)
+    ];
+  end for;
+
+  for J: int64 := 0 to 2 do
+    const T: float64 := (cast J as float64) * 0.0166;
+    Rows := Rows + [
+      D.Span(
+        Name := 'Decode image',
+        Start := T + 0.0012,
+        Finish := T + 0.0074,
+        Track := 2,
+        Depth := 0
+      )
+    ];
+  end for;
+
+  for J: int64 := 0 to 2 do
+    const T: float64 := (cast J as float64) * 0.0166;
+    Rows := Rows + [
+      D.Span(Name := 'Inflate', Start := T + 0.0013, Finish := T + 0.0049, Track := 2, Depth := 1)
+    ];
+  end for;
+
+  for J: int64 := 0 to 2 do
+    const T: float64 := (cast J as float64) * 0.0166;
+    Rows := Rows + [
+      D.Span(
+        Name := 'Parse JSON',
+        Start := T + 0.0081,
+        Finish := T + 0.0118,
+        Track := 3,
+        Depth := 0
+      )
+    ];
+  end for;
+
+  for J: int64 := 0 to 2 do
+    const T: float64 := (cast J as float64) * 0.0166;
+    Rows := Rows + [
+      D.Span(
+        Name := 'Draw',
+        Start := T + 0.0164,
+        Finish := T + 0.0166 + 0.0105,
+        Track := 4,
+        Depth := 0
+      )
+    ];
+  end for;
+
+  return Rows;
+end function;
+
+// Marks in gallery order.
+public const Marks: array of D.Marker := [
+  D.Marker(Name := 'vsync', Time := 0.0, Tone := 0),
+  D.Marker(Name := 'vsync', Time := 0.0166, Tone := 0),
+  D.Marker(Name := 'GC pause', Time := 0.0273, Tone := 3),
+  D.Marker(Name := 'vsync', Time := 0.0332, Tone := 0)
+];
+
+// Requests in gallery order.
+public const Requests: array of D.Request := [
+  D.Request(
+    Name := 'https://shop.example.com/',
+    Method := 'GET',
+    Status := 200,
+    Kind := 'document',
+    Bytes := 18400.0,
+    Start := 0.000,
+    Timing := [0.002, 0.018, 0.024, 0.031, 0.142, 0.012]
+  ),
+  D.Request(
+    Name := 'https://shop.example.com/assets/app.css',
+    Method := 'GET',
+    Status := 200,
+    Kind := 'stylesheet',
+    Bytes := 42100.0,
+    Start := 0.232,
+    Timing := [0.004, 0.0, 0.0, 0.0, 0.061, 0.022]
+  ),
+  D.Request(
+    Name := 'https://shop.example.com/assets/app.js',
+    Method := 'GET',
+    Status := 200,
+    Kind := 'script',
+    Bytes := 186000.0,
+    Start := 0.233,
+    Timing := [0.005, 0.0, 0.0, 0.0, 0.068, 0.094]
+  ),
+  D.Request(
+    Name := 'https://cdn.example.net/fonts/inter.woff2',
+    Method := 'GET',
+    Status := 200,
+    Kind := 'font',
+    Bytes := 48200.0,
+    Start := 0.241,
+    Timing := [0.003, 0.021, 0.019, 0.028, 0.044, 0.018]
+  ),
+  D.Request(
+    Name := 'https://shop.example.com/api/session',
+    Method := 'POST',
+    Status := 401,
+    Kind := 'fetch',
+    Bytes := 312.0,
+    Start := 0.402,
+    Timing := [0.002, 0.0, 0.0, 0.0, 0.083, 0.001]
+  ),
+  D.Request(
+    Name := 'https://shop.example.com/api/products?page=1',
+    Method := 'GET',
+    Status := 200,
+    Kind := 'fetch',
+    Bytes := 9600.0,
+    Start := 0.404,
+    Timing := [0.002, 0.0, 0.0, 0.0, 0.121, 0.006]
+  ),
+  D.Request(
+    Name := 'https://shop.example.com/img/hero.avif',
+    Method := 'GET',
+    Status := 200,
+    Kind := 'image',
+    Bytes := 212000.0,
+    Start := 0.410,
+    Timing := [0.012, 0.0, 0.0, 0.0, 0.052, 0.188]
+  ),
+  D.Request(
+    Name := 'https://shop.example.com/img/p/1042.webp',
+    Method := 'GET',
+    Status := 304,
+    Kind := 'image',
+    Bytes := 0.0,
+    Start := 0.538,
+    Timing := [0.006, 0.0, 0.0, 0.0, 0.038, 0.0]
+  ),
+  D.Request(
+    Name := 'https://shop.example.com/img/p/1043.webp',
+    Method := 'GET',
+    Status := 200,
+    Kind := 'image',
+    Bytes := 31200.0,
+    Start := 0.540,
+    Timing := [0.008, 0.0, 0.0, 0.0, 0.041, 0.024]
+  ),
+  D.Request(
+    Name := 'https://analytics.example.org/collect',
+    Method := 'POST',
+    Status := 0,
+    Kind := 'ping',
+    Bytes := 0.0,
+    Start := 0.702,
+    Timing := [0.004, 0.026, 0.031, 0.036, 0.12, 0.0]
+  )
+];
+
+// Nodes in gallery order.
+public const Nodes: array of D.Vertex := [
+  D.Vertex(Label := 'app', Detail := 'executable', Tone := 5),
+  D.Vertex(Label := 'ui', Detail := 'libcui.a', Tone := 1),
+  D.Vertex(Label := 'net', Detail := 'http client', Tone := 1),
+  D.Vertex(Label := 'storage', Detail := 'sqlite', Tone := 6),
+  D.Vertex(Label := 'render', Detail := 'software, OpenGL', Tone := 1),
+  D.Vertex(Label := 'text', Detail := 'fonts, shaping', Tone := 1),
+  D.Vertex(Label := 'tls', Detail := 'mbedtls', Tone := 3),
+  D.Vertex(Label := 'zlib', Detail := '', Tone := 0),
+  D.Vertex(Label := 'platform', Detail := 'X11, Win32, Cocoa', Tone := 1)
+];
+
+// Edges in gallery order.
+public const Edges: array of D.Edge := [
+  D.Edge(Source := 0, Target := 1),
+  D.Edge(Source := 0, Target := 2),
+  D.Edge(Source := 0, Target := 3),
+  D.Edge(Source := 1, Target := 4),
+  D.Edge(Source := 1, Target := 5),
+  D.Edge(Source := 1, Target := 8),
+  D.Edge(Source := 2, Target := 6),
+  D.Edge(Source := 2, Target := 7),
+  D.Edge(Source := 3, Target := 7),
+  D.Edge(Source := 5, Target := 7),
+  D.Edge(Source := 4, Target := 8)
+];
+
+end unit;
+

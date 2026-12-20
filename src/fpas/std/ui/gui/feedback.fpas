@@ -1,0 +1,124 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/feedback.md)
+
+unit Std.Ui.Gui.Feedback;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Navigation as Nav;
+
+// CUI message and badge colors in native order.
+@C.Enum
+public type Tone = enum
+  Neutral;
+  Info;
+  Success;
+  Warning;
+  Danger;
+  Violet;
+  Teal;
+  Rose;
+  Accent;
+end enum;
+
+// Native spinner patterns. Arc draws a ring. The other patterns use dots.
+@C.Enum
+public type SpinnerStyle = enum
+  Arc;
+  Comet;
+  DotMatrix;
+  FillDrain;
+  Radar;
+  Ripple;
+  Upload;
+  Download;
+  Transfer;
+  Orbit;
+  Bounce;
+  Scan;
+  Pulse;
+  Spiral;
+  Plasma;
+end enum;
+
+// Job state for the status spinner.
+@C.Enum
+public type Status = enum
+  Idle;
+  Busy;
+  Success;
+  Failed;
+end enum;
+
+// Inline notification options.
+public type AlertStyle = record
+  // Optional supporting line.
+  public Description: string := '';
+  // Semantic color and default icon.
+  public Tone: Tone := Tone.Neutral;
+end record;
+
+// Progress track options.
+public type ProgressStyle = record
+  // Track width in points. Zero uses the default width.
+  public Width: float32 := 0.0;
+  // Track thickness in points. Zero uses the default height.
+  public Height: float32 := 0.0;
+  // Caption above the track.
+  public Label: string := '';
+  // Display a percentage beside the caption.
+  public ShowValue: boolean := false;
+  // Animate a segment instead of showing the current fraction.
+  public Indeterminate: boolean := false;
+  // Use dots for the track and its fill.
+  public Dither: boolean := false;
+end record;
+
+// Content beside a timeline marker.
+public type TimelineStyle = record
+  // Time label at the right edge.
+  public Time: string := '';
+  // Optional supporting text.
+  public Description: string := '';
+  // Optional CUI glyph.
+  public Icon: string := '';
+  // Marker color.
+  public Tone: Tone := Tone.Neutral;
+  // Suppress the final connector.
+  public Last: boolean := false;
+end record;
+
+// Appearance of a medium status badge.
+public type BadgeStyle = record
+  // Badge scale.
+  public Size: Nav.Size := Nav.Size.Medium;
+  // Semantic color.
+  public Tone: Tone := Tone.Neutral;
+  // Add a leading dot.
+  public Dot: boolean := false;
+  // Fill the background with the tone.
+  public Solid: boolean := false;
+end record;
+
+// Options for an initials avatar.
+public type AvatarStyle = record
+  // Size in points. Zero uses the theme default.
+  public Points: float32 := 0.0;
+  // Optional presence indicator such as online, busy or away.
+  public Status: string := '';
+  // Use rounded corners instead of a circle.
+  public Square: boolean := false;
+end record;
+
+// Empty collection prompt.
+public type EmptyStyle = record
+  // Button caption.
+  public Action: string;
+  // Optional CUI glyph.
+  public Icon: string := '';
+  // Optional explanation.
+  public Description: string := '';
+  // Native toast on activation.
+  public Feedback: Nav.Notice := Nav.Notice();
+end record;
+
+end unit;
+

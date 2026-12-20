@@ -1,0 +1,77 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-heap.md#weak-references)
+
+unit Native.Runtime.Weak;
+
+uses Native.Runtime.Arc as Arc;
+uses Native.Runtime.Heap as Storage;
+uses Native.Runtime.Heap.Counts as Counts;
+uses Native.Runtime.Heap.Policy as Policy;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.State as State;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return a weak cell with the element of the one-element reference array Cell in Heap.
+// Return any other array unchanged: a value without its own heap object stays strong.
+@Rt.Routine
+public function Weaken(Heap: Mem.Address; Cell: uint64): uint64;
+begin
+  const Source: Mem.Address := Objects.Get(Heap, Cell);
+  if (Objects.Kind(Source) <> Layout.KindReferenceArray)
+    or (Mem.LoadU64(Source, Layout.ObjectLength) <> cast 1 as uint64) or Objects.Owned(Source)
+  then
+    return Cell;
+  end if;
+  const Result: Mem.Address := Objects.Allocate(
+    Layout.KindReferenceArray,
+    cast 1 as uint64,
+    Layout.WordSize
+  );
+  Mem.StoreU64(Result, Layout.ObjectFields, Mem.LoadU64(Source, Layout.ObjectFields));
+  Storage.AddWeak(Heap, Result);
+  return Mem.AddressBits(Result);
+end function;
+
+// Return Cell unchanged if it is strong or empty. Otherwise promote its target in Heap
+// to a strong one-element array, or return the empty cell after the final strong drop.
+@Rt.Routine
+public function Pin(Heap: Mem.Address; Cell: uint64): uint64;
+begin
+  const Source: Mem.Address := Objects.Get(Heap, Cell);
+  if ((Mem.LoadU8(Source, Layout.ObjectWeak) and cast 1 as uint8) = cast 0 as uint8)
+    or (Mem.LoadU64(Source, Layout.ObjectLength) = cast 0 as uint64)
+  then
+    return Cell;
+  end if;
+
+  // The task adapter holds the gate. Only a queued cycle or another execution needs a shared pass.
+  if not Arc.Protects(Heap, State.Root(), Mem.LoadAddress(Source, Layout.ObjectFields)) then
+    if (Mem.LoadAddress(Heap, Layout.HeapCandidates) <> Mem.NullAddress)
+      or not Policy.Settle(Heap)
+    then
+      Policy.Commit(Heap);
+    end if;
+
+    if Mem.LoadU64(Source, Layout.ObjectLength) = cast 0 as uint64 then
+      return Cell;
+    end if;
+  end if;
+  const Result: Mem.Address := Objects.Allocate(
+    Layout.KindReferenceArray,
+    cast 1 as uint64,
+    Layout.WordSize
+  );
+  if Mem.LoadU64(Source, Layout.ObjectLength) = cast 0 as uint64 then
+    Mem.StoreU64(Result, Layout.ObjectLength, cast 0 as uint64);
+    return Mem.AddressBits(Result);
+  end if;
+  const Target: Mem.Address := Mem.LoadAddress(Source, Layout.ObjectFields);
+  Counts.Retain(Target);
+  Mem.StoreAddress(Result, Layout.ObjectFields, Target);
+  Counts.Defer(Heap, Target);
+  return Mem.AddressBits(Result);
+end function;
+
+end unit;
+

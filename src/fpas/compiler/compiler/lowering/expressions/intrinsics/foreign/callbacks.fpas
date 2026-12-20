@@ -1,0 +1,155 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.Foreign.Callbacks;
+
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Marshal as Marshal;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Values as CValues;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Scope as Symbols;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.Types as Types;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Lowering.Types as Layout;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+var Wrappers: dict of int64 to int64 := [:];
+
+// Clear the callback wrappers for a new image.
+public procedure Reset();
+begin
+  Wrappers := [:];
+end procedure;
+
+function Target(Argument: int64; Position: int64): int64;
+begin
+  const Info: Model.Expression := Context.Expression(Argument);
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const Routine: Model.Symbol := Model.SymbolAt(World, Info.SymbolId);
+  if Routine.Kind = Model.SymbolKind.Method then
+    case Layout.Layout(World, Info.ReceiverType, Position) of
+      when Some(const Described: int64):
+        return Types.ResolveRecordMethod(Described, Routine.Name, Position, false);
+      when None:
+        null;
+    end case;
+  else
+    case Bindings.CheckedBinding(Info.SymbolId, Position) of
+      when Some(Symbols.Symbol.Routine(const Index: int64)):
+        return Index;
+      when Some(_), None:
+        null;
+    end case;
+  end if;
+
+  Origin.FailAt(Position, 'C.Callback requires a concrete routine');
+  return -1;
+end function;
+
+function Wrapper(TargetId: int64; Sig: ImageTypes.CallableSignature; Position: int64): int64;
+begin
+  if TargetId in Wrappers then
+    return Wrappers[TargetId];
+  end if;
+
+  const Saved: Routines.FunctionBuffer := Routines.SuspendFunction();
+  const Routine: int64 := Routines.ReserveFunction();
+  const Words: int64 := Routines.AddRegister(Wire.AddressType);
+  var VarAddresses: array of int64 := array.CreateFilled(Sig.ParamTypes.Length(), -1);
+  var VarValues: array of int64 := VarAddresses;
+  const Window: int64 := Compound.AllocateWindow(Sig.ParamTypes, Sig.ParamModes);
+  for Index: int64 := 0 to Sig.ParamTypes.Length() - 1 do
+    const Described: int64 := Sig.ParamTypes[Index];
+    if Sig.ParamModes[Index] = Wire.ModeVar then
+      const Pointer: int64 := Marshal.Read(Words, Index * 8, Wire.AddressType, Position);
+      const Null: int64 := Compound.IntegerRegister(0, Wire.AddressType);
+      CValues.FailWhen(
+        Compound.CompareRegisters(Pointer, Null, 0),
+        'C callback received NULL for a var parameter'
+      );
+      const Value: int64 := Marshal.Read(Pointer, 0, Described, Position);
+      const Place: int64 := Routines.AddRegisterRole(Described, Wire.RolePlace);
+      discard Routines.Emit(Wire.OpLocalPlace, Place, Value, 0, 0);
+      discard Routines.Emit(Wire.OpBorrow, Window + Index, Place, Wire.ModeVar, 0);
+      VarAddresses[Index] := Pointer;
+      VarValues[Index] := Value;
+    else
+      var Value: int64 := 0;
+      if CLayout.IsRecord(Described) then
+        const Pointer: int64 := Marshal.Read(Words, Index * 8, Wire.AddressType, Position);
+        Value := Marshal.Read(Pointer, 0, Described, Position);
+      elsif CValues.IsBoundaryString(Described) then
+        const Pointer: int64 := Marshal.Read(Words, Index * 8, Wire.AddressType, Position);
+        Value := CValues.FromCarrier(Pointer, Described);
+      else
+        Value := Marshal.Read(Words, Index * 8, Described, Position);
+      end if;
+
+      discard Routines.Emit(Wire.OpCopy, Window + Index, Value, 0, 0);
+    end if;
+  end for;
+
+  const Result: int64 := if Sig.ResultType = Wire.VoidType then
+    Wire.NoTarget
+  else
+    Routines.AddRegister(Sig.ResultType)
+  end if;
+  discard Routines.Emit(Wire.OpCall, Result, TargetId, Window, Sig.ParamTypes.Length());
+  for Index: int64 := Sig.ParamTypes.Length() - 1 downto 0 do
+    if VarAddresses[Index] >= 0 then
+      discard Routines.Emit(Wire.OpEndBorrow, Window + Index, 0, 0, 0);
+      Marshal.Write(VarAddresses[Index], 0, VarValues[Index], Sig.ParamTypes[Index], Position);
+    end if;
+  end for;
+
+  if CLayout.IsRecord(Sig.ResultType) then
+    const Address: int64 := Marshal.Read(
+      Words,
+      Sig.ParamTypes.Length() * 8,
+      Wire.AddressType,
+      Position
+    );
+    Marshal.Write(Address, 0, Result, Sig.ResultType, Position);
+  elsif Sig.ResultType <> Wire.VoidType then
+    Marshal.Write(Words, Sig.ParamTypes.Length() * 8, Result, Sig.ResultType, Position);
+  end if;
+
+  discard Routines.Emit(Wire.OpReturnVoid, 0, 0, 0, 0);
+  const WrapperSignature: int64 := ImageTypes.SignatureWithModes(
+    Wire.VoidType, [Wire.AddressType], [Wire.ModeValue]
+  );
+  Routines.FinishFunctionAt(Routine, '$C.Callback'.ToUtf8Bytes(), WrapperSignature, 0);
+  Routines.ResumeFunction(Saved);
+  Wrappers[TargetId] := Routine;
+  return Routine;
+end function;
+
+// Emit the address of the named callback in CallId using its expected C function pointer type.
+public procedure Create(Tree: Syntax.Pool; CallId: int64; Position: int64);
+begin
+  if CallId < 0 then
+    Origin.FailAt(Position, 'Call C.Callback directly with a named routine');
+  end if;
+  const Arguments: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  const Expected: int64 := Val.Expected;
+  const Signature: int64 := ImageTypes.TypePart(Expected, 1);
+  const Sig: ImageTypes.CallableSignature := ImageTypes.CallableOf(Signature);
+  const TargetId: int64 := Target(Arguments[0], Position);
+  if TargetId < 0 then
+    Origin.FailAt(Position, 'C.Callback requires a concrete routine');
+  end if;
+  const Adapter: int64 := Wrapper(TargetId, Sig, Position);
+  const Address: int64 := Routines.AddRegister(Expected);
+  discard Routines.Emit(Wire.OpCCallback, Address, Adapter, Signature, 0);
+  Val.SetResult(Address, Expected);
+end procedure;
+
+end unit;
+

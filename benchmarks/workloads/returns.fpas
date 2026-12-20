@@ -1,0 +1,48 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchReturns;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+type Reading = record
+  // Input sequence number.
+  public Index: int64;
+  // Normalized sample.
+  public Value: int64;
+end record;
+
+// Reuse a default sample for one input in four. Otherwise return a fresh record.
+function Sample(DefaultValue: Reading; Index: int64): Reading;
+begin
+  if Index mod 4 = 0 then
+    return DefaultValue;
+  end if;
+
+  var Value: int64 := Index mod 16;
+  while Value >= 5 do
+    Value := Value - 5;
+  end while;
+
+  return Reading(Index := Index, Value := Value);
+end function;
+
+begin
+  const DefaultValue: Reading := Reading(Index := 0, Value := 1);
+  const Count: int64 := if '--quick' in Process.Arguments() then
+    1600
+  else
+    1600000
+  end if;
+
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Count do
+    const Current: Reading := Sample(DefaultValue, I);
+    Sum := Sum + Current.Index + Current.Value;
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

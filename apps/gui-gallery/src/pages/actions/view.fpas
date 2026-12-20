@@ -1,0 +1,279 @@
+// [Documentation](../../../README.md#actions)
+
+unit Pages.Actions.View;
+
+uses Std.Ui.Gui.Actions as A;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Actions.State as Local;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Local.Message;
+
+function Saved(Index: int64): Local.Message;
+begin
+  return Local.Message.SaveChoice(Index);
+end function;
+
+function Format(Value: array of boolean): Local.Message;
+begin
+  return Local.Message.FormatFlags(Value);
+end function;
+
+function Align(Value: array of boolean): Local.Message;
+begin
+  return Local.Message.Alignment(Value);
+end function;
+
+function React(Value: array of A.Reaction): Local.Message;
+begin
+  return Local.Message.React(Value);
+end function;
+
+function Theme(Value: int32): Local.Message;
+begin
+  return Local.Message.SetMode(Value);
+end function;
+
+function Dial(Index: int64): Local.Message;
+begin
+  return Local.Message.ChooseDial(Index);
+end function;
+
+function Ignore(Index: int64): Local.Message;
+begin
+  return Local.Message.Preview;
+end function;
+
+function Muted(Value: string): View;
+begin
+  return View.StyledText(
+    Value,
+    Nav.TextStyle(Points := 12.0, Color := Layout.Color.Theme(Layout.ColorRole.TextMuted))
+  );
+end function;
+
+function Split(Choice: int64): View;
+begin
+  const Items: array of A.Item := [
+    A.Item(Label := 'Save as draft', Icon := Icons.FileText),
+    A.Item(Label := 'Save and publish', Icon := Icons.Send),
+    A.Item(Label := 'Schedule…', Icon := Icons.Clock)
+  ];
+  var Row: array of View := [
+    View.SplitButton('save', 'Save', Icons.Save, Nav.ButtonVariant.Default, Items, Saved),
+    View.SplitButton(
+      'export',
+      'Export',
+      Icons.Download,
+      Nav.ButtonVariant.Outline,
+      [
+        A.Item(Label := 'Save as draft'),
+        A.Item(Label := 'Save and publish'),
+        A.Item(Label := 'Schedule…')
+      ],
+      Ignore
+    )
+  ];
+  if Choice >= 0 then
+    Row := Row + [
+      Muted(
+        if Choice = 0 then
+          'Saved'
+        else
+          Items[Choice - 1].Label
+        end if
+      )
+    ];
+  end if;
+
+  return SectionsUi.Line(Row, 12.0);
+end function;
+
+function Morph(State: Local.State): View;
+begin
+  var Row: array of View := [
+    View.ConfirmButton('delete', 'Delete project', Icons.Trash, Local.Message.Deleted),
+    View.StatusButton(
+      'saving',
+      'Save changes',
+      Icons.Save,
+      State.SavePhase,
+      'Saved',
+      Local.Message.BeginSave
+    )
+  ];
+  if State.Deleted then
+    Row := Row + [Muted('Project deleted')];
+  end if;
+
+  return SectionsUi.Line(Row, 12.0);
+end function;
+
+function Account(): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(Width := Layout.Extent.Fixed(260.0)), [
+      View.UserMenu(
+        'account', 'Maya Okafor', 'maya@fieldwork.studio', 'online', [
+          Nav.MenuEntry.Item('Profile', Icons.User, 'Ctrl P', false, false),
+          Nav.MenuEntry.Item('Billing', Icons.CreditCard, '', false, false),
+          Nav.MenuEntry.Item('Settings', Icons.Settings, 'Ctrl ,', false, false),
+          Nav.MenuEntry.Separator,
+          Nav.MenuEntry.Item('Log out', Icons.LogOut, '', false, false)
+        ], Ignore
+      )
+    ]
+  );
+end function;
+
+function Tasks(): View;
+begin
+  const MutedColor: Layout.Color := Layout.Color.Theme(Layout.ColorRole.TextMuted);
+  const Left: array of A.Swipe := [
+    A.Swipe(
+      Icon := Icons.Check,
+      Label := 'Done',
+      Tone := F.Tone.Success,
+      Feedback := Nav.Notice(Title := 'Marked as done', Success := true)
+    )
+  ];
+  const Right: array of A.Swipe := [
+    A.Swipe(
+      Icon := Icons.Archive,
+      Label := 'Archive',
+      Tone := F.Tone.Info,
+      Feedback := Nav.Notice(Title := 'Archived', Success := true)
+    ),
+    A.Swipe(
+      Icon := Icons.Trash,
+      Label := 'Delete',
+      Tone := F.Tone.Danger,
+      Feedback := Nav.Notice(Title := 'Deleted', Danger := true)
+    )
+  ];
+  var Rows: array of View := [];
+  for Title: string in [
+    'Review the design tokens',
+    'Reply to Jonas about the release',
+    'Book the offsite venue'
+  ] do
+    Rows := Rows + [
+      View.SwipeItem(
+        Title, Left, Right, View.Group(
+          [
+            View.Icon(Icons.Circle, 16.0, MutedColor),
+            View.StyledText(Title, Nav.TextStyle(Width := Layout.Extent.Fill, NoWrap := true)),
+            View.StyledText('Today', Nav.TextStyle(Points := 12.0, Color := MutedColor))
+          ]
+        ), Ignore
+      )
+    ];
+  end for;
+
+  return View.CardSurface(Layout.CardOptions(Padding := 6.0, Gap := 6.0), Rows, None);
+end function;
+
+function CreateRow(Choice: int64): View;
+begin
+  const Items: array of A.Item := [
+    A.Item(Label := 'New note', Icon := Icons.FileText),
+    A.Item(Label := 'Upload image', Icon := Icons.Image),
+    A.Item(Label := 'Record memo', Icon := Icons.Mic)
+  ];
+  var Row: array of View := [View.SpeedDial('dial', Items, 'Create', Dial)];
+  if Choice >= 0 then
+    Row := Row + [Muted(Items[Choice].Label)];
+  end if;
+
+  return View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 16.0,
+      Align := Layout.Alignment.Center,
+      Height := Layout.Extent.Fixed(80.0)
+    ),
+    Row
+  );
+end function;
+
+// Build the eight action sections with the committed gallery State.
+public function Sections(State: Local.State): array of View;
+begin
+  return [
+    SectionsUi.Section('Split button', 'A main action with related actions one click away.'),
+    Split(State.SplitChoice),
+    SectionsUi.Section(
+      'Toggle group',
+      'Independent toggles for toolbars, or exclusive like radio buttons.'
+    ),
+    SectionsUi.Line(
+      [
+        View.ToggleGroup(
+          'format',
+          [
+            A.Item(Label := 'Bold', Icon := Icons.Bold),
+            A.Item(Label := 'Italic', Icon := Icons.Italic),
+            A.Item(Label := 'Underline', Icon := Icons.Underline),
+            A.Item(Label := 'Code', Icon := Icons.Code)
+          ],
+          State.Formatting,
+          false,
+          true,
+          Format
+        ),
+        View.ToggleGroup(
+          'align',
+          [
+            A.Item(Label := 'Left', Icon := Icons.AlignLeft),
+            A.Item(Label := 'Center', Icon := Icons.List),
+            A.Item(Label := 'Right', Icon := Icons.Menu)
+          ],
+          State.Aligned,
+          true,
+          false,
+          Align
+        )
+      ],
+      12.0
+    ),
+    SectionsUi.Section(
+      'Morphing buttons',
+      'Confirm before destroying, and show the result of work in place.'
+    ),
+    Morph(State),
+    SectionsUi.Section('Reactions', 'Counts roll when they change.'),
+    View.Reactions(
+      'reactions',
+      State.Reactions,
+      React
+    ),
+    SectionsUi.Section(
+      'Theme',
+      'A compact switcher and a single toggle that morphs between sun and moon.'
+    ),
+    SectionsUi.Line(
+      [
+        View.ThemeSwitcher('mode', State.ThemeMode, Theme),
+        View.ThemeToggle('toggle', Local.Message.ToggleTheme)
+      ],
+      16.0
+    ),
+    SectionsUi.Section('User menu', 'Account trigger for sidebars and headers.'),
+    Account(),
+    SectionsUi.Section('Swipe actions', 'Drag a row sideways or swipe with two fingers.'),
+    Tasks(),
+    SectionsUi.Section(
+      'Speed dial',
+      'A floating action button that fans out related actions.'
+    ),
+    CreateRow(State.DialChoice)
+  ];
+end function;
+
+end unit;
+

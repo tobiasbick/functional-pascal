@@ -1,0 +1,32 @@
+// [Documentation](../../../docs/pascal/program-structure/native-profiling.md#source)
+
+program ProfileCleanup;
+
+uses Std.Process as Process;
+
+type Guard = record
+  // Value checked by the release routine.
+  public Id: int64;
+
+  release procedure Drop(Self: Guard);
+  begin
+    if Self.Id <> 1 then
+      panic('Invalid guard');
+    end if;
+  end procedure;
+end record;
+
+procedure Scoped(Fail: boolean);
+begin
+  using const Resource: Guard := Guard(Id := 1);
+  if Fail then
+    panic('Intentional failure');
+  end if;
+end procedure;
+
+begin
+  Scoped(Process.Arguments() = ['panic']);
+end;
+
+end program;
+

@@ -1,0 +1,114 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/affected-tests.md#source)
+
+unit Compiler.Cli.Test.Affected;
+
+uses Std.Text.Strings as S;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Cli.Shared.Dependencies as Links;
+uses Compiler.Cli.Test.Cases as Cases;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Workspace.Store as Store;
+
+// Import chains for selected tests or a conservative reason to run all tests.
+public type Selection = record
+  // True when selection by changed files was requested.
+  public Enabled: boolean := false;
+  // Reason to include every test.
+  public AllReason: string := '';
+  // Source keys that the graph covers.
+  public Known: dict of string to string := [:];
+  // Shortest chain from each affected source to a changed source.
+  public Routes: dict of string to string := [:];
+end record;
+
+function Full(Message: string): Selection;
+begin
+  return Selection(Enabled := true, AllReason := 'full suite: ' + Message);
+end function;
+
+// Compute selection for Loaded from Changed paths. Fallback describes unavailable plan data.
+public function SelectTests(
+  Loaded: Store.Snapshot;
+  Changed: array of string;
+  Fallback: string
+): Selection;
+begin
+  if Fallback <> '' then
+    return Full(Fallback);
+  end if;
+
+  if Changed.Length() = 0 then
+    return Selection();
+  end if;
+  var Seeds: array of string := [];
+  for Path: string in Changed do
+    const Key: string := Identity.Key(Path);
+    if not S.EndsWith(Key, '.fpas') then
+      return Full('project or non-source input ' + Path);
+    end if;
+
+    Seeds := Seeds + [Key];
+  end for;
+
+  const Checked: Analysis.Snapshot := Analysis.CheckSources(Loaded, true);
+  if Core.Problems(Checked.World, 1).Problems.Length() > 0 then
+    return Full('incomplete analysis');
+  end if;
+  const Data: Links.Graph := Links.Build(Checked.World);
+  if not Data.Complete then
+    return Full('incomplete import graph');
+  end if;
+
+  for Key: string in Seeds do
+    if not (Key in Data.Paths) then
+      return Full('unknown source ' + Key);
+    end if;
+
+    if Key in Data.Standard then
+      return Full('implicit standard library dependencies on ' + Data.Names[Key]);
+    end if;
+  end for;
+
+  if not Inputs.MatchesAll(Analysis.Observed(Checked).Files) then
+    return Full('inputs changed during analysis');
+  end if;
+
+  return Selection(Enabled := true, Known := Data.Paths, Routes := Links.Chains(Data, Seeds));
+end function;
+
+// Include all Invocations if a test source is missing from SelectionData.
+public function Verify(
+  SelectionData: Selection;
+  Invocations: array of Cases.TestInvocation
+): Selection;
+begin
+  if SelectionData.Enabled and (SelectionData.AllReason = '') then
+    for Invocation: Cases.TestInvocation in Invocations do
+      if not (Identity.Key(Invocation.Source.FilePath) in SelectionData.Known) then
+        return Full('unknown test source ' + Invocation.Source.FilePath);
+      end if;
+    end for;
+  end if;
+
+  return SelectionData;
+end function;
+
+// Return the reason to include Path in Data, or an empty string for an unaffected source.
+public function Reason(Data: Selection; Path: string): string;
+begin
+  if not Data.Enabled or (Data.AllReason <> '') then
+    return Data.AllReason;
+  end if;
+  const Key: string := Identity.Key(Path);
+  if Key in Data.Routes then
+    return 'changed: ' + Data.Routes[Key];
+  end if;
+
+  return '';
+end function;
+
+end unit;
+

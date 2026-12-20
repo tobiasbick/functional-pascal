@@ -1,0 +1,41 @@
+// [Documentation](../../../docs/pascal/program-structure/native-process.md)
+
+program ProcessLifecycle;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+type Resource = record
+  // Exit status set by the release procedure.
+  public Code: uint8;
+
+  release procedure Close(Self: Resource);
+  begin
+    Console.WriteLn(Process.Arguments()[1]);
+    Process.SetExitCode(Self.Code);
+  end procedure;
+end record;
+
+begin
+  const Words: array of string := Process.Arguments();
+  if (Words.Length() <> 3) or (Words[1] <> 'Grüße') or (Words[2] <> '') then
+    panic('Unexpected process arguments');
+  end if;
+
+  if Process.ExecutablePath() = '' then
+    panic('Missing executable path');
+  end if;
+
+  if Process.Environment('FPAS_TEST_DIAGNOSTICS').IsOk() then
+    panic('Diagnostic setting leaked');
+  end if;
+
+  Process.SetExitCode(37);
+  using const Guard: Resource := Resource(Code := 39);
+  if Words[0] = 'fail' then
+    panic('Intentional process failure');
+  end if;
+end;
+
+end program;
+

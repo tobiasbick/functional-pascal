@@ -1,0 +1,426 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/testing.md#inspect-a-frame)
+
+unit Std.Test.Gui.Inspection;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+
+library Cui 'cui';
+
+// A logical rectangle relative to the viewport.
+@C.Layout
+public type Bounds = record
+  public X: float32;
+  public Y: float32;
+  public Width: float32;
+  public Height: float32;
+end record;
+
+// An interactive descendant in submission order. Area is its clipped hit rectangle.
+public type Part = record
+  public Area: Bounds;
+  // Visible icon glyph, empty for an unlabelled or text-only part.
+  public Icon: string := '';
+  // Identifies the saturation-value and hue input regions of a color picker.
+  public Role: string := '';
+  public Focused: boolean;
+  public Focusable: boolean;
+  public Texts: array of string := [];
+  Id: uint32;
+end record;
+
+// A submitted control or passive widget and its completed layout. Value excludes credential fields.
+public type Control = record
+  // Scoped ID, empty for anonymous widgets.
+  public Name: string;
+  // Passive and composite widget roles use the native layout, including zero-height anchors.
+  public Role: string := '';
+  // Displayed progress of a determinate bar or ring.
+  public Fraction: option of float32 := None;
+  // Icon glyph on the control itself, separate from its interactive parts.
+  public Icon: string := '';
+  public Area: Bounds;
+  public Visible: Bounds;
+  public Enabled: boolean;
+  public Selection: array of boolean;
+  public Focused: boolean;
+  public Focusable: boolean := false;
+  public Parts: array of Part := [];
+  public Texts: array of string := [];
+  public Value: option of string := None;
+  public Scrollable: boolean := false;
+  public ScrollX: float32 := 0.0;
+  public ScrollY: float32 := 0.0;
+  Id: uint32;
+end record;
+
+// Distinguish open popups from closing animations and other floating roots.
+public type Layer = enum
+  Floating;
+  Popup;
+  Tooltip;
+  Toast;
+  Closing;
+end enum;
+
+// One floating surface. Anchor names a submitted control when one owns it.
+public type Overlay = record
+  public Kind: Layer;
+  public Anchor: option of string;
+  public Area: Bounds;
+  public Texts: array of string := [];
+  public Parts: array of Part := [];
+end record;
+
+// Text nodes within the viewport and their clipped bounds.
+public type Label = record
+  public Text: string;
+  public Area: Bounds;
+end record;
+
+// Copied frame data shared by both drivers.
+public type Layout = record
+  public Controls: array of Control := [];
+  public Labels: array of Label := [];
+  public Overlays: array of Overlay := [];
+end record;
+
+@C.Layout
+type Row = record
+  Area: Bounds;
+  Clip: Bounds;
+  ScrollX: float32;
+  ScrollY: float32;
+  Id: uint32;
+  Anchor: uint32;
+  Parent: int32;
+  Kind: int32;
+  Interactive: int32;
+  Focusable: int32;
+  Scrolling: int32;
+  Text: option of cpointer of C.Char;
+  Length: int32;
+  Icon: int32;
+  Surface: int32;
+  Fraction: float32;
+end record;
+
+// Get the next node index during a test submission.
+public function Position(Context: Raw.Context): int32 external Cui name 'fpas_cui_position';
+
+// Read the current draw geometry signature.
+public function Geometry(Context: Raw.Context): uint32 external Cui name 'fpas_cui_geometry';
+
+function Observe(
+  Ui: Raw.Context;
+  Index: int32;
+  Data: cpointer of Row
+): boolean external Cui name 'fpas_cui_observe';
+
+// Set the reduced motion preference.
+public procedure Motion(
+  Ui: Raw.Context;
+  Reduced: boolean
+) external Cui name 'cui_set_reduced_motion';
+
+// Move the pointer.
+public procedure Move(
+  Ui: Raw.Context;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_mouse_move';
+
+// Change a pointer button.
+public procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+// Inject wheel movement.
+public procedure Wheel(
+  Ui: Raw.Context;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_scroll';
+
+// Change a key and modifiers.
+public procedure Key(
+  Ui: Raw.Context;
+  Code: int32;
+  Down: boolean;
+  Mods: int32
+) external Cui name 'cui_input_key';
+
+// Enter a text event.
+public procedure Text(Ui: Raw.Context; Value: string) external Cui name 'cui_input_text';
+
+// Change window activation.
+public procedure Activate(Ui: Raw.Context; Active: boolean) external Cui name 'cui_input_focus';
+
+// Simulate an external file drag.
+public procedure FileHover(
+  Ui: Raw.Context;
+  Active: boolean;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_file_hover';
+
+// Get the native keyboard target.
+public function Focused(Ui: Raw.Context): uint32 external Cui name 'cui_focused_id';
+
+// Check pending repaint requests.
+public function Redraw(Ui: Raw.Context): boolean external Cui name 'cui_needs_redraw';
+
+// Read the next timer deadline.
+public function Wakeup(Ui: Raw.Context): float32 external Cui name 'cui_next_wakeup';
+
+procedure Drop(
+  Ui: Raw.Context;
+  Paths: cpointer of cpointer of C.Char;
+  Count: int32;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_file_drop';
+
+// CUI copies paths immediately. Validate the entire batch before queuing any path.
+public function Files(Ui: Raw.Context; Paths: array of string; X: float32; Y: float32): boolean;
+begin
+  if (Paths.Length() = 0) or (Paths.Length() + (cast Raw.DroppedCount(Ui) as int64) > 64) then
+    return false;
+  end if;
+
+  for Path: string in Paths do
+    if (Path = '') or not Editors.ValidText(Path) then
+      return false;
+    end if;
+  end for;
+
+  using const Address: C.Block of cpointer of C.Char := C.Allocate(1);
+  for Path: string in Paths do
+    using const Name: C.Block of C.Char := C.TextBlock(Path);
+    Address.Store(0, Name.Address());
+    Drop(Ui, Address.Address(), 1, X, Y);
+  end for;
+
+  return true;
+end function;
+
+// Resolve only unique live targets in the preceding frame. -1 denotes the control.
+public function Target(Items: array of Control; Name: string; Index: int64): uint32;
+begin
+  var Found: uint32 := 0;
+  for Item: Control in Items do
+    if Item.Name = Name then
+      if (Found <> 0) or not Item.Enabled or (Index < -1) or (Index >= Item.Parts.Length()) then
+        return 0;
+      end if;
+
+      if Index = -1 then
+        if not Item.Focusable or (Item.Visible.Width <= 0.0) or (Item.Visible.Height <= 0.0) then
+          return 0;
+        end if;
+
+        Found := Item.Id;
+      else
+        const Child: Part := Item.Parts[Index];
+        if not Child.Focusable or (Child.Area.Width <= 0.0) or (Child.Area.Height <= 0.0) then
+          return 0;
+        end if;
+
+        Found := Child.Id;
+      end if;
+    end if;
+  end for;
+
+  return Found;
+end function;
+
+type Owner = record
+  Item: int64 := -1;
+  Surface: int64 := -1;
+  Child: int64 := -1;
+end record;
+
+// A scroll request must address exactly one submitted scroll area.
+public function CanScroll(Items: array of Control; Name: string; Offset: float32): boolean;
+begin
+  var Found: boolean := false;
+  for Item: Control in Items do
+    if Item.Name = Name then
+      if Found or not Item.Scrollable then
+        return false;
+      end if;
+
+      Found := true;
+    end if;
+  end for;
+
+  return Found and (Offset >= 0.0) and (Offset - Offset = 0.0);
+end function;
+
+function Locate(Items: array of Control; Id: uint32): int64;
+begin
+  if Id <> 0 then
+    for I: int64 := 0 to Items.Length() - 1 do
+      if Items[I].Id = Id then
+        return I;
+      end if;
+    end for;
+  end if;
+
+  return -1;
+end function;
+
+function Surface(Items: array of Control; Data: Row): Overlay;
+begin
+  const I: int64 := Locate(Items, Data.Anchor);
+  const Kind: Layer := case Data.Kind of
+    when 2: Layer.Popup;
+    when 3: Layer.Tooltip;
+    when 4: Layer.Toast;
+    when 5: Layer.Closing;
+    else Layer.Floating;
+  end case;
+  return Overlay(
+    Kind := Kind, Anchor := if I >= 0 then
+      Some(Items[I].Name)
+    else
+      None
+    end if, Area := Data.Area
+  );
+end function;
+
+procedure Append(var Texts: array of string; var Parts: array of Part; Index: int64; Value: string);
+begin
+  Texts := Texts + [Value];
+  if Index >= 0 then
+    Parts[Index].Texts := Parts[Index].Texts + [Value];
+  end if;
+end procedure;
+
+// Copy the current frame only. Parents precede children even when paint order differs.
+public function Capture(
+  Ui: Raw.Context;
+  Items: array of Widgets.Submission;
+  Disabled: boolean;
+  Focus: uint32
+): Layout;
+begin
+  var Data: Layout := Layout();
+  const Empty: Bounds := Bounds(X := 0.0, Y := 0.0, Width := 0.0, Height := 0.0);
+  for Item: Widgets.Submission in Items do
+    Data.Controls := Data.Controls + [
+      Control(
+        Name := Item.Name, Role := Item.Role, Id := Item.NativeId, Area := Empty, Visible := Empty,
+        Enabled := Item.Enabled and not Disabled, Selection := Item.Selection, Value := Item.Value,
+        Focused := (Focus <> 0) and (Focus = Item.NativeId)
+      )
+    ];
+  end for;
+
+  using const Buffer: C.Block of Row := C.Allocate(1);
+  var Parents: array of Owner := [];
+  var Pending: int64 := 0;
+  while Observe(Ui, cast Parents.Length() as int32, Buffer.Address()) do
+    const Node: Row := Buffer.Load(0);
+    var Path: Owner := if Node.Parent >= 0 then
+      Parents[cast Node.Parent as int64]
+    else
+      Owner()
+    end if;
+    var I: int64 := Locate(Data.Controls, Node.Id);
+    // Row markers follow submission order. Skip named submissions that use only native IDs.
+    const Current: int32 := cast Parents.Length() as int32;
+    while (Pending < Items.Length()) and (Items[Pending].Row < Current) do
+      Pending := Pending + 1;
+    end while;
+
+    if (Pending < Items.Length()) and (Items[Pending].Row = Current) then
+      I := Pending;
+      Data.Controls[I].Id := Node.Id;
+      Data.Controls[I].Focused := (Focus <> 0) and (Focus = Node.Id);
+    end if;
+
+    if Node.Kind <> 0 then
+      Path := Owner(Surface := Data.Overlays.Length());
+      Data.Overlays := Data.Overlays + [Surface(Data.Controls, Node)];
+    elsif I >= 0 then
+      Path := Owner(Item := I);
+      Data.Controls[I].Area := Node.Area;
+      Data.Controls[I].Visible := Node.Clip;
+      Data.Controls[I].Focusable := Node.Focusable <> 0;
+      Data.Controls[I].Scrollable := Node.Scrolling <> 0;
+      Data.Controls[I].ScrollX := Node.ScrollX;
+      Data.Controls[I].ScrollY := Node.ScrollY;
+    elsif Node.Interactive <> 0 then
+      const Hit: Part := Part(
+        Role := case Node.Surface of
+          when 1: 'saturation-value';
+          when 2: 'hue';
+          else '';
+        end case,
+        Area := Node.Clip,
+        Id := Node.Id,
+        Focused := Focus = Node.Id,
+        Focusable := Node.Focusable <> 0
+      );
+      if Path.Surface >= 0 then
+        Path.Child := Data.Overlays[Path.Surface].Parts.Length();
+        Data.Overlays[Path.Surface].Parts := Data.Overlays[Path.Surface].Parts + [Hit];
+      elsif Path.Item >= 0 then
+        Path.Child := Data.Controls[Path.Item].Parts.Length();
+        Data.Controls[Path.Item].Parts := Data.Controls[Path.Item].Parts + [Hit];
+      end if;
+    end if;
+
+    if (Path.Item >= 0) and (Node.Fraction >= 0.0) then
+      Data.Controls[Path.Item].Fraction := Some(Node.Fraction);
+    end if;
+
+    if ((Node.Icon <> 0) or (Path.Item < 0) or not Items[
+      Path.Item
+    ].Sensitive) and (Node.Text is Some(_)) and (Node.Clip.Width > 0.0) and (Node.Clip.Height > 0.0)
+    then
+      const Value: string := C.CopyTextBytes(Node.Text.Unwrap(), cast Node.Length as int64);
+      if Node.Icon = 0 then
+        Data.Labels := Data.Labels + [Label(Text := Value, Area := Node.Clip)];
+      end if;
+
+      if Node.Icon <> 0 then
+        if (Path.Surface >= 0) and (Path.Child >= 0) then
+          Data.Overlays[Path.Surface].Parts[Path.Child].Icon := Value;
+        elsif Path.Item >= 0 then
+          if Path.Child >= 0 then
+            Data.Controls[Path.Item].Parts[Path.Child].Icon := Value;
+          else
+            Data.Controls[Path.Item].Icon := Value;
+          end if;
+        end if;
+      elsif Path.Surface >= 0 then
+        Append(
+          var Data.Overlays[Path.Surface].Texts,
+          var Data.Overlays[Path.Surface].Parts,
+          Path.Child,
+          Value
+        );
+      elsif Path.Item >= 0 then
+        Append(
+          var Data.Controls[Path.Item].Texts,
+          var Data.Controls[Path.Item].Parts,
+          Path.Child,
+          Value
+        );
+      end if;
+    end if;
+
+    Parents := Parents + [Path];
+  end while;
+
+  return Data;
+end function;
+
+end unit;
+

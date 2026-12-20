@@ -1,0 +1,84 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/layout.md#implementation)
+
+unit Std.Ui.Gui.Layout.Scroll;
+
+uses Std.Interop.C as C;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Mvu as Mvu;
+
+function Valid(Parts: array of string): boolean;
+begin
+  for Name: string in Parts do
+    if (Name = '') or (#0 in Name) then
+      return false;
+    end if;
+  end for;
+
+  return Parts.Length() > 0;
+end function;
+
+procedure Push(Ui: Raw.Context; Parts: array of string);
+begin
+  for Index: int64 := 0 to Parts.Length() - 2 do
+    using const Text: C.Block of C.Char := C.TextBlock('###' + Parts[Index]);
+    Raw.PushId(Ui, Text.Address());
+  end for;
+end procedure;
+
+procedure Pop(Ui: Raw.Context; Parts: array of string);
+begin
+  for Index: int64 := 0 to Parts.Length() - 2 do
+    Raw.PopId(Ui);
+  end for;
+end procedure;
+
+function ApplyOne(Ui: Raw.Context; Request: Mvu.ScrollRequest; Parts: array of string): boolean;
+begin
+  if not Valid(Parts) then
+    return false;
+  end if;
+
+  using const Name: C.Block of C.Char := C.TextBlock('###' + Parts[Parts.Length() - 1]);
+  case Request of
+    when Mvu.ScrollRequest.To(_, const Offset: float32):
+      Push(Ui, Parts);
+      Raw.ScrollTo(Ui, Name.Address(), Offset);
+      Pop(Ui, Parts);
+    when Mvu.ScrollRequest.Reveal(_, const Target: string):
+      const TargetParts: array of string := Strings.Split(Target, '/');
+      if not Valid(TargetParts) then
+        return false;
+      end if;
+
+      using const TargetName: C.Block of C.Char := C.TextBlock(
+        '###' + TargetParts[TargetParts.Length() - 1]
+      );
+      Push(Ui, TargetParts);
+      const TargetId: uint32 := Raw.MakeId(Ui, TargetName.Address());
+      Pop(Ui, TargetParts);
+      Push(Ui, Parts);
+      Raw.Reveal(Ui, Name.Address(), TargetId);
+      Pop(Ui, Parts);
+  end case;
+
+  return true;
+end function;
+
+// Apply Requests in order before building the view. Return false for a malformed scoped ID.
+public function Apply(Ui: Raw.Context; Requests: array of Mvu.ScrollRequest): boolean;
+begin
+  for Request: Mvu.ScrollRequest in Requests do
+    const Id: string := case Request of
+      when Mvu.ScrollRequest.To(const Name: string, _), Mvu.ScrollRequest.Reveal(const Name: string, _): Name;
+    end case;
+    if not ApplyOne(Ui, Request, Strings.Split(Id, '/')) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

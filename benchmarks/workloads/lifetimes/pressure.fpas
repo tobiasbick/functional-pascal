@@ -1,0 +1,50 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmark-lifetimes.md#collection-pressure)
+
+unit Benchmarks.Workloads.Lifetimes.Pressure;
+
+uses Std.Memory as Memory;
+
+// Return true only if Ref promotes to its original token with number Id.
+public function Alive(Ref: Memory.Weak of array of int64; Id: int64): boolean;
+requires Id > 0;
+begin
+  case Memory.Target(Ref) of
+    when Some(const Token: array of int64):
+      if (Token.Length() <> 32) or (Token[0] <> Id) or (Token[31] <> Id) then
+        panic('Weak target changed identity');
+      end if;
+
+      return true;
+    when None:
+      return false;
+  end case;
+end function;
+
+// Allocate in bounded batches until the witness with number Id expires. Return the number
+// of pressure batches. Check the original identity on every successful promotion.
+public function Expire(Ref: Memory.Weak of array of int64; Id: int64): int64;
+requires Id > 0;
+ensures (Batches: int64): (Batches >= 0) and (Batches <= 64);
+begin
+  var Ring: array of array of int64 := [[], [], [], []];
+  var Step: int64 := 0;
+  while Alive(Ref, Id) do
+    if Step = 64 then
+      panic('Unreachable witness survived 64 MiB of allocation pressure');
+    end if;
+
+    Step := Step + 1;
+    for I: int64 := 0 to 15 do
+      Ring[I mod 4] := array.CreateFilled(8192, Step + I);
+    end for;
+
+    if Ring[3][8191] <> Step + 15 then
+      panic('Incorrect pressure ring');
+    end if;
+  end while;
+
+  return Step;
+end function;
+
+end unit;
+

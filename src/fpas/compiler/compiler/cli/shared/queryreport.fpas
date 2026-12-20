@@ -1,0 +1,179 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.QueryReport;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Builder as Builder;
+
+uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Analysis.Query.Symbols as Symbols;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Text as SourceText;
+
+const InspectionLimit: int64 := 4096;
+
+// Encode Span as a JSON source range with UTF-8 byte offsets and one-based line and column
+// positions.
+public function RangeJson(Span: Query.Span): string;
+begin
+  const Path: string := OutputPaths.Absolute(Span.FilePath);
+  const First: Diagnostics.Location := Diagnostics.Locate(Path, Span.Bytes, Span.StartByte);
+  const Last: Diagnostics.Location := Diagnostics.Locate(Path, Span.Bytes, Span.EndByte);
+  return '{"file":' + Reports.JsonString(Path) +
+    ',"line":' + Diagnostics.FormatDecimal(
+    First.Line
+  ) + ',"column":' + Diagnostics.FormatDecimal(First.Column) +
+    ',"endLine":' + Diagnostics.FormatDecimal(
+    Last.Line
+  ) + ',"endColumn":' + Diagnostics.FormatDecimal(Last.Column) +
+    ',"startByte":' + Diagnostics.FormatDecimal(
+    Span.StartByte
+  ) + ',"endByte":' + Diagnostics.FormatDecimal(Span.EndByte) + '}';
+end function;
+
+// Encode the loaded source paths and, for a partial result, their checked subset.
+public function CoverageJson(
+  World: Model.WorkspaceSemantics;
+  Partial: boolean;
+  Details: string
+): string;
+begin
+  var Files: ArrayList.Buffer of string := ArrayList.Empty();
+  var Checked: ArrayList.Buffer of string := ArrayList.Empty();
+  for Source: Model.UnitSemantics in World.Units do
+    const Path: string := OutputPaths.Absolute(Source.Source.Document.Path);
+    ArrayList.Append(var Files, Path);
+    if Partial and not Source.Standard and Source.Checked and (Source.Problems.Length() = 0) then
+      ArrayList.Append(var Checked, Path);
+    end if;
+  end for;
+  const CheckedFields: string := if Partial then
+    ',"checkedFiles":' + Reports.JsonArray(ArrayList.Finish(Checked))
+  else
+    ''
+  end if;
+  return '{"scope":"loaded_sources","files":' + Reports.JsonArray(
+    ArrayList.Finish(Files)
+  ) + CheckedFields + Details + '}';
+end function;
+
+// Encode the bounded source, signature, and comments for Target.
+public function InspectionFields(World: Model.WorkspaceSemantics; Id: int64): string;
+begin
+  const Target: Query.Span := Locations.Declaration(World, Id);
+  const Decl: Model.Symbol := Model.SymbolAt(World, Id);
+  var First: int64 := Target.StartByte;
+  var Past: int64 := Target.EndByte;
+  var Details: string := ',"signature":null,"documentation":null';
+  var Shortened: boolean := false;
+  if Decl.Kind <> Model.SymbolKind.Parameter then
+    First := Decl.FullSpan.StartByte;
+    Past := Decl.FullSpan.EndByte;
+    const SignatureEnd: int64 := SourceText.BoundedPast(
+      Target.Bytes,
+      First,
+      Decl.SignatureSpan.EndByte,
+      InspectionLimit
+    );
+    const Signature: string := SourceText.Decode(Target.Bytes, First, SignatureEnd);
+    const Comment: SourceText.Comment := SourceText.AttachedComment(
+      Target.Bytes,
+      First,
+      InspectionLimit
+    );
+    Details := ',"signature":' + Reports.JsonString(Signature) + ',"documentation":' +
+      (if Comment.Value = '' then
+      'null'
+    else
+      Reports.JsonString(Comment.Value)
+    end if);
+    if SignatureEnd < Decl.SignatureSpan.EndByte then
+      Details := Details + ',"signatureTruncated":true';
+    end if;
+
+    if Comment.Truncated then
+      Details := Details + ',"documentationTruncated":true';
+    end if;
+  else
+    First := SourceText.LineStart(Target.Bytes, First);
+    Past := SourceText.LinePast(Target.Bytes, Past);
+    if Target.StartByte - First >= InspectionLimit then
+      First := Target.StartByte;
+      Shortened := true;
+    end if;
+  end if;
+  const Edge: int64 := SourceText.BoundedPast(Target.Bytes, First, Past, InspectionLimit);
+  const Span: Query.Span := Target with
+    StartByte := First;
+    EndByte := Edge;
+  end with;
+  const Text: string := SourceText.Decode(Target.Bytes, First, Edge);
+  const Truncated: string := if Shortened or (Edge < Past) then
+    'true'
+  else
+    'false'
+  end if;
+  return Details + ',"source":{"text":' + Reports.JsonString(Text) + ',"range":' + RangeJson(Span) +
+    ',"truncated":' + Truncated + '}';
+end function;
+
+// Encode Items as a JSON array of declaration match objects.
+public function MatchesJson(World: Model.WorkspaceSemantics; Items: array of int64): string;
+begin
+  var Report: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Report, '[');
+  for Index: int64 := 0 to Items.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Report, ',');
+    end if;
+    const Hit: Model.Symbol := Model.SymbolAt(World, Items[Index]);
+    const Site: Query.Span := Locations.Declaration(World, Hit.Id);
+    const Spelling: string := SourceText.Decode(Site.Bytes, Site.StartByte, Site.EndByte);
+    Builder.Append(
+      var Report,
+      '{"kind":' + Reports.JsonString(
+        Symbols.Category(Hit)
+      ) + ',"name":' + Reports.JsonString(Spelling) +
+      ',"qualifiedName":' + Reports.JsonString(
+        Symbols.Qualified(World, Hit)
+      ) + ',"range":' + RangeJson(Site) + '}'
+    );
+  end for;
+
+  Builder.Append(var Report, ']');
+  return Builder.Finish(Report);
+end function;
+
+// Encode the reference page for Target together with its snapshot and coverage.
+public function ReferenceFields(
+  Matches: Symbols.ReferencePage;
+  PageSpec: Paging.Page;
+  Snapshot: string;
+  Coverage: string
+): string;
+begin
+  var RowsText: Builder.Buffer := Builder.Empty();
+  for Index: int64 := 0 to Matches.Sites.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var RowsText, ',');
+    end if;
+
+    Builder.Append(var RowsText, RangeJson(Matches.Sites[Index]));
+  end for;
+
+  return ',"references":[' + Builder.Finish(RowsText) + ']' +
+    Paging.Fields(
+    PageSpec,
+    Snapshot,
+    Matches.Count,
+    Matches.Sites.Length()
+  ) + ',"coverage":' + Coverage;
+end function;
+
+end unit;
+

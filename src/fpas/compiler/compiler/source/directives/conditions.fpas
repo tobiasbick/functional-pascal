@@ -1,0 +1,294 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Directives.Conditions;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+
+// Values of the two target properties used in directive comparisons.
+public type Platform = record
+  // Operating system name.
+  public Os: string;
+  // Architecture name.
+  public Arch: string;
+end record;
+
+// Distinct values compared by the directives read so far.
+public type Values = record
+  // Values compared with target.os, in source order.
+  public Systems: array of string := [];
+  // Values compared with target.arch, in source order.
+  public Architectures: array of string := [];
+end record;
+
+// Byte cursor over one directive line in the original source.
+public type Cursor = record
+  // Original UTF-8 source.
+  public Text: array of uint8;
+  // Source path for diagnostics.
+  public Path: string;
+  // Current zero-based byte offset.
+  public At: int64;
+  // First byte after the line content.
+  public Past: int64;
+  // First invalid token on the directive line, if present.
+  public Failure: option of Diagnostics.Diagnostic := None;
+  // Comparison values to collect, when requested by the caller.
+  public Choices: option of Values := None;
+end record;
+
+function Current(Input: Cursor): int64;
+begin
+  return if Input.At < Input.Past then
+    cast Input.Text[Input.At] as int64
+  else
+    -1
+  end if;
+end function;
+
+procedure SkipSpaces(var Input: Cursor);
+begin
+  while Current(Input) in [9, 32] do
+    Input.At := Input.At + 1;
+  end while;
+end procedure;
+
+// Record the first directive syntax error at byte At on Input's source line.
+public procedure SetFailure(var Input: Cursor; At: int64; Message: string);
+begin
+  if Input.Failure <> None then
+    return;
+  end if;
+  const Past: int64 := if At < Input.Past then
+    At + 1
+  else
+    At
+  end if;
+  Input.Failure := Some(
+    Diagnostics.AtRange(Input.Path, Input.Text, At, Past, Message, Codes.Directive, 'lex')
+  );
+end procedure;
+
+// Read an ASCII identifier at Input's current position.
+public function ReadName(var Input: Cursor): string;
+begin
+  SkipSpaces(var Input);
+  if not Lexeme.IsNameStart(Current(Input)) then
+    return '';
+  end if;
+  var Name: string := '';
+  while Lexeme.IsNameStart(Current(Input)) or Lexeme.IsDigit(Current(Input)) do
+    const Code: int64 := Current(Input);
+    if (Code >= 65) and (Code <= 90) then
+      const Offset: int64 := Input.At;
+      SetFailure(
+        var Input,
+        Offset,
+        'Use lowercase names, properties and operators in compiler directives.'
+      );
+    end if;
+
+    Name := Name + string.FromCodePoint(Code);
+    Input.At := Input.At + 1;
+  end while;
+
+  return Name;
+end function;
+
+function TakeWord(var Input: Cursor; Word: string): boolean;
+begin
+  const Start: int64 := Input.At;
+  if ReadName(var Input) = Word then
+    return true;
+  end if;
+
+  Input.At := Start;
+  return false;
+end function;
+
+function TakeSymbol(var Input: Cursor; Symbol: int64): boolean;
+begin
+  SkipSpaces(var Input);
+  if Current(Input) <> Symbol then
+    return false;
+  end if;
+
+  Input.At := Input.At + 1;
+  return true;
+end function;
+
+function ReadScalar(var Input: Cursor): string;
+begin
+  const Lead: int64 := Current(Input);
+  Input.At := Input.At + 1;
+  if Lead < 128 then
+    return string.FromCodePoint(Lead);
+  end if;
+
+  var Scalar: int64 := Lead - 192;
+  var Width: int64 := 1;
+  if Lead >= 240 then
+    Scalar := Lead - 240;
+    Width := 3;
+  elsif Lead >= 224 then
+    Scalar := Lead - 224;
+    Width := 2;
+  end if;
+
+  for Offset: int64 := 1 to Width do
+    Scalar := Scalar * 64 + Current(Input) - 128;
+    Input.At := Input.At + 1;
+  end for;
+
+  return string.FromCodePoint(Scalar);
+end function;
+
+// Read a single-line quoted string from UTF-8-validated Input. Double apostrophes to quote them.
+public function ReadString(var Input: Cursor): string;
+begin
+  SkipSpaces(var Input);
+  const Start: int64 := Input.At;
+  if not TakeSymbol(var Input, 39) then
+    SetFailure(var Input, Start, 'Expected a single-quoted string in compiler directive');
+    return '';
+  end if;
+  var Message: string := '';
+  while Input.At < Input.Past do
+    if Current(Input) = 39 then
+      Input.At := Input.At + 1;
+      if Current(Input) <> 39 then
+        return Message;
+      end if;
+
+      Input.At := Input.At + 1;
+      Message := Message + #39;
+    else
+      Message := Message + ReadScalar(var Input);
+    end if;
+  end while;
+
+  SetFailure(var Input, Start, 'Unterminated string in compiler directive');
+  return '';
+end function;
+
+// Require the end of Input's directive line or a trailing line comment.
+public procedure ExpectEnd(var Input: Cursor);
+begin
+  if Input.Failure <> None then
+    return;
+  end if;
+
+  SkipSpaces(var Input);
+  if (Input.At < Input.Past) and not ((Current(Input) = 47) and (Input.At + 1 < Input.Past)
+    and (Input.Text[Input.At + 1] = 47))
+  then
+    const At: int64 := Input.At;
+    SetFailure(var Input, At, 'Unexpected text after compiler directive');
+  end if;
+end procedure;
+
+procedure Remember(var Input: Cursor; Field: string; Name: string);
+begin
+  case Input.Choices of
+    when Some(const Found: Values):
+      var Updated: Values := Found;
+      if (Field = 'os') and not (Name in Found.Systems) then
+        Updated.Systems := Found.Systems + [Name];
+      elsif (Field = 'arch') and not (Name in Found.Architectures) then
+        Updated.Architectures := Found.Architectures + [Name];
+      end if;
+
+      Input.Choices := Some(Updated);
+    when None:
+      null;
+  end case;
+end procedure;
+
+function ReadComparison(var Input: Cursor; Selected: Platform): boolean;
+begin
+  SkipSpaces(var Input);
+  const Start: int64 := Input.At;
+  if (ReadName(var Input) <> 'target') or not TakeSymbol(var Input, 46) then
+    SetFailure(var Input, Start, 'Expected target.os or target.arch');
+    return false;
+  end if;
+  const Field: string := ReadName(var Input);
+  if (Field <> 'os') and (Field <> 'arch') then
+    SetFailure(var Input, Start, 'Expected target.os or target.arch');
+    return false;
+  end if;
+  const Value: string := if Field = 'os' then
+    Selected.Os
+  else
+    Selected.Arch
+  end if;
+
+  var Equal: boolean := true;
+  if not TakeSymbol(var Input, 61) then
+    if not TakeSymbol(var Input, 60) or (Current(Input) <> 62) then
+      const At: int64 := Input.At;
+      SetFailure(var Input, At, 'Expected = or <> in compiler directive');
+      return false;
+    end if;
+
+    Input.At := Input.At + 1;
+    Equal := false;
+  end if;
+
+  const Name: string := ReadString(var Input);
+  Remember(var Input, Field, Name);
+  return (Value = Name) = Equal;
+end function;
+
+function ReadTerm(var Input: Cursor; Selected: Platform): boolean;
+begin
+  if TakeWord(var Input, 'not') then
+    return not ReadTerm(var Input, Selected);
+  end if;
+
+  if TakeSymbol(var Input, 40) then
+    const Value: boolean := ReadOr(var Input, Selected);
+    if not TakeSymbol(var Input, 41) then
+      const At: int64 := Input.At;
+      SetFailure(var Input, At, 'Expected ) in compiler directive');
+    end if;
+
+    return Value;
+  end if;
+
+  return ReadComparison(var Input, Selected);
+end function;
+
+function ReadAnd(var Input: Cursor; Selected: Platform): boolean;
+begin
+  var Value: boolean := ReadTerm(var Input, Selected);
+  while (Input.Failure = None) and TakeWord(var Input, 'and') do
+    const Following: boolean := ReadTerm(var Input, Selected);
+    Value := Value and Following;
+  end while;
+
+  return Value;
+end function;
+
+function ReadOr(var Input: Cursor; Selected: Platform): boolean;
+begin
+  var Value: boolean := ReadAnd(var Input, Selected);
+  while (Input.Failure = None) and TakeWord(var Input, 'or') do
+    const Following: boolean := ReadAnd(var Input, Selected);
+    Value := Value or Following;
+  end while;
+
+  return Value;
+end function;
+
+// Read the condition on Input's line and evaluate it with the Selected properties.
+public function ReadCondition(var Input: Cursor; Selected: Platform): boolean;
+begin
+  const Value: boolean := ReadOr(var Input, Selected);
+  ExpectEnd(var Input);
+  return Value;
+end function;
+
+end unit;
+

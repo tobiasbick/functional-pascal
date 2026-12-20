@@ -1,0 +1,471 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Reflection.Emit;
+
+uses Compiler.Image.Constants as Constants;
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Routines.Archive as Archive;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Reflection.Annotations as Annotations;
+uses Compiler.Lowering.Reflection.Arguments as Arguments;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.Types as Types;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Lowering.Types as LoweredTypes;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Semantic.Model as Sem;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+var Lookups: dict of int64 to int64 := [:];
+var Lists: dict of int64 to int64 := [:];
+var Callables: dict of int64 to int64 := [:];
+var CatalogSlot: int64 := -1;
+
+// Clear reserved reflection helper slots before compiling a new image.
+public procedure Reset();
+begin
+  Lookups := [:];
+  Lists := [:];
+  Callables := [:];
+  CatalogSlot := -1;
+end procedure;
+
+function ReflectionType(Name: string): int64;
+begin
+  case Types.LookupNamedType('Std.Reflection.' + Name) of
+    when Some(const Id: int64):
+      return Id;
+    when None:
+      Origin.Fail('Missing checked reflection layout for ' + Name);
+  end case;
+end function;
+
+function LoadConstant(Described: int64; Index: int64): int64;
+begin
+  const Register: int64 := Routines.AddRegister(Described);
+  discard Routines.Emit(Wire.OpLoadConst, Register, Index, 0, 0);
+  return Register;
+end function;
+
+function Number(Value: int64): int64;
+begin
+  return Compound.IntegerRegister(Value, Wire.Int64Type);
+end function;
+
+function Text(Value: string): int64;
+begin
+  return LoadConstant(Wire.StringType, Constants.TextConstant(Value.ToUtf8Bytes()));
+end function;
+
+function AnnotationValue(Described: int64; Bytes: array of uint8): int64;
+begin
+  if Described = Wire.StringType then
+    return LoadConstant(Described, Constants.TextConstant(Bytes));
+  end if;
+
+  return LoadConstant(Described, Constants.RawConstant(Described, Bytes));
+end function;
+
+function Aggregate(Described: int64; Values: array of int64; Layout: array of int64): int64;
+begin
+  const Base: int64 := Compound.MakeWindow(Values, Layout);
+  const Register: int64 := Routines.AddRegister(Described);
+  discard Routines.Emit(Wire.OpMakeAggregate, Register, Base, Values.Length(), 0);
+  return Register;
+end function;
+
+function RecordValue(Described: int64; Values: array of int64): int64;
+begin
+  return Aggregate(Described, Values, Types.RecordOf(Described).FieldTypes);
+end function;
+
+function ArrayValue(Element: int64; Values: array of int64): int64;
+begin
+  var Layout: array of int64 := [];
+  for Index: int64 := 0 to Values.Length() - 1 do
+    Layout := Layout + [Element];
+  end for;
+
+  return Aggregate(ImageTypes.InternType(Wire.KindArray, Element, 0), Values, Layout);
+end function;
+
+function ParameterTypes(Index: int64; IsStatic: boolean): int64;
+begin
+  const Info: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Index);
+  var Offset: int64 := 1;
+  if IsStatic then
+    Offset := 0;
+  end if;
+  var Parameters: array of int64 := [];
+  for I: int64 := Offset to Info.ParameterTypes.Length() - 1 do
+    Parameters := Parameters + [Number(Info.ParameterTypes[I])];
+  end for;
+
+  return ArrayValue(Wire.Int64Type, Parameters);
+end function;
+
+// Emit a type descriptor for Described with its rendered Name and the applicable public member
+// metadata.
+public procedure TypeInfoLiteral(Described: int64; Name: string);
+begin
+  const TypeInfo: int64 := ReflectionType('TypeInfo');
+  const FieldInfo: int64 := ReflectionType('FieldInfo');
+  const MethodInfo: int64 := ReflectionType('MethodInfo');
+  var Fields: array of int64 := [];
+  var Methods: array of int64 := [];
+
+  if ImageTypes.TypePart(Described, 0) = Wire.KindRecord then
+    const Info: Types.RecordInfo := Types.RecordOf(Described);
+    for I: int64 := 0 to Info.FieldNames.Length() - 1 do
+      if Info.PublicFields[I] then
+        const Member: string := Info.FieldNames[I];
+        Fields := Fields + [
+          RecordValue(
+            FieldInfo, [
+              Text(Member), Number(Info.FieldTypes[I]),
+              Number(Annotations.FindSite(Described, Arguments.OnField, Member))
+            ]
+          )
+        ];
+      end if;
+    end for;
+
+    for Member: string in Info.Methods do
+      const Method: Types.RecordMethod := Info.Methods[Member];
+      const Index: int64 := Method.RoutineIndex;
+      if Method.Exported and not Method.IsRelease and (Index >= 0) then
+        const StaticCall: int64 := LoadConstant(
+          Wire.BooleanType,
+          Constants.BoolConstant(Method.StaticCall)
+        );
+        Methods := Methods + [
+          RecordValue(
+            MethodInfo, [
+              Text(Member),
+              StaticCall,
+              Number(RoutineSymbols.RoutineOf(Index).ResultType),
+              ParameterTypes(Index, Method.StaticCall),
+              Number(Annotations.FindSite(Described, Arguments.OnMethod, Member))
+            ]
+          )
+        ];
+      end if;
+    end for;
+  end if;
+  const Register: int64 := RecordValue(
+    TypeInfo, [
+      Text(Name),
+      Number(Described),
+      ArrayValue(FieldInfo, Fields),
+      ArrayValue(MethodInfo, Methods),
+      Number(Annotations.FindSite(Described, Arguments.OnType, ''))
+    ]
+  );
+  Val.SetResult(Register, TypeInfo);
+end procedure;
+
+// Return whether Described is the standard routine descriptor type.
+public function IsRoutine(Described: int64): boolean;
+begin
+  return Types.LookupNamedType('Std.Reflection.RoutineInfo') = Some(Described);
+end function;
+
+// Return whether Described is one of the standard types that supports reflection lookups.
+public function IsDescriptor(Described: int64): boolean;
+begin
+  return IsRoutine(
+    Described
+  ) or (Types.LookupNamedType('Std.Reflection.TypeInfo') = Some(Described))
+    or (Types.LookupNamedType('Std.Reflection.FieldInfo') = Some(Described))
+    or (Types.LookupNamedType('Std.Reflection.MethodInfo') = Some(Described));
+end function;
+
+function SlotFor(var Slots: dict of int64 to int64; Key: int64): int64;
+begin
+  if not (Key in Slots) then
+    Slots[Key] := Routines.ReserveFunction();
+  end if;
+
+  return Slots[Key];
+end function;
+
+function ReflectionLayout(
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Position: int64;
+  Message: string
+): int64;
+begin
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if ArgNodes.Length() = 1 then
+    const ValueId: int64 := Args.UnwrapLabel(Tree, ArgNodes[0]).ValueId;
+    const Value: Nodes.Node := Syntax.Read(Tree, ValueId);
+    const Info: Sem.Expression := Context.Expression(ValueId);
+    if (Value.Tag = Nodes.Kind.Member) and (Value.Name = 'typeinfo')
+      and (Info.BuiltinName = 'typeinfo')
+    then
+      case LoweredTypes.Layout(Context.Workspace(), Info.ReceiverType, Position) of
+        when Some(const TypeId: int64):
+          return TypeId;
+        when None:
+          Origin.FailAt(Position, Message);
+      end case;
+    end if;
+  end if;
+
+  Origin.FailAt(Position, 'Expected typeinfo');
+end function;
+
+function OptionValue(Returned: int64; Item: option of int64): int64;
+begin
+  const Output: int64 := Routines.AddRegister(Returned);
+  case Item of
+    when Some(const Value: int64):
+      discard Routines.Emit(Wire.OpMakeVariant, Output, 1, Value, 1);
+    when None:
+      discard Routines.Emit(Wire.OpMakeVariant, Output, 0, 0, 0);
+  end case;
+
+  return Output;
+end function;
+
+procedure CallSiteLookup(Receiver: int64; ReceiverType: int64; Index: int64; Returned: int64);
+begin
+  const SiteField: int64 := Types.RecordOf(ReceiverType).FieldNames.Length() - 1;
+  const Site: int64 := Routines.AddRegister(Wire.Int64Type);
+  discard Routines.Emit(Wire.OpGetField, Site, Receiver, SiteField, 0);
+  const Output: int64 := Routines.AddRegister(Returned);
+  discard Routines.Emit(Wire.OpCall, Output, Index, Site, 1);
+  Val.SetResult(Output, Returned);
+end procedure;
+
+// Emit an annotation lookup for CallId using Receiver and its ReceiverType. Many requests an
+// array; a single lookup returns an option.
+public procedure GetAnnotation(
+  Receiver: int64;
+  ReceiverType: int64;
+  Many: boolean;
+  Tree: Syntax.Pool;
+  CallId: int64
+);
+begin
+  const Position: int64 := Syntax.Read(Tree, CallId).StartByte;
+  const Described: int64 := ReflectionLayout(
+    Tree,
+    CallId,
+    Position,
+    'GetAnnotation requires an annotation type literal'
+  );
+  if not Annotations.IsAnnotation(Described) then
+    Origin.FailAt(Position, 'GetAnnotation requires an annotation type literal');
+  end if;
+  const Kind: int64 := if Many then
+    Wire.KindArray
+  else
+    Wire.KindOption
+  end if;
+  const Returned: int64 := ImageTypes.InternType(Kind, Described, 0);
+  const Index: int64 := if Many then
+    SlotFor(var Lists, Described)
+  else
+    SlotFor(var Lookups, Described)
+  end if;
+  CallSiteLookup(Receiver, ReceiverType, Index, Returned);
+end procedure;
+
+// Emit a callable lookup for CallId on the routine description in Receiver of type ReceiverType.
+// The result is an option of the requested signature.
+public procedure AsCallable(Receiver: int64; ReceiverType: int64; Tree: Syntax.Pool; CallId: int64);
+begin
+  const Position: int64 := Syntax.Read(Tree, CallId).StartByte;
+  const Signature: int64 := ReflectionLayout(
+    Tree,
+    CallId,
+    Position,
+    'AsCallable requires a callable type literal'
+  );
+  if ImageTypes.TypePart(Signature, 0) <> Wire.KindCallable then
+    Origin.FailAt(Position, 'AsCallable requires a callable type literal');
+  end if;
+  const Returned: int64 := ImageTypes.InternType(Wire.KindOption, Signature, 0);
+  CallSiteLookup(Receiver, ReceiverType, SlotFor(var Callables, Signature), Returned);
+end procedure;
+
+// Emit a call returning the array of discoverable routine descriptors.
+public procedure CallCatalog();
+begin
+  const Descriptor: int64 := ReflectionType('RoutineInfo');
+  const Returned: int64 := ImageTypes.InternType(Wire.KindArray, Descriptor, 0);
+  if CatalogSlot < 0 then
+    CatalogSlot := Routines.ReserveFunction();
+  end if;
+  const Output: int64 := Routines.AddRegister(Returned);
+  discard Routines.Emit(Wire.OpCall, Output, CatalogSlot, 0, 0);
+  Val.SetResult(Output, Returned);
+end procedure;
+
+function JumpIfSite(Site: int64; Wanted: int64): int64;
+begin
+  const Matches: int64 := Compound.CompareRegisters(Site, Number(Wanted), 0);
+  const Branch: int64 := Routines.Emit(Wire.OpBranch, Matches, 0, 0, 0);
+  Routines.Patch(Branch, 1, Routines.CurrentCodeCount);
+  return Branch;
+end function;
+
+procedure ReturnValue(Value: int64);
+begin
+  discard Routines.Emit(Wire.OpReturn, Value, 0, 0, 0);
+end procedure;
+
+function AnnotationRecord(Described: int64; Entry: Arguments.Application): int64;
+begin
+  const Layout: array of int64 := Types.RecordOf(Described).FieldTypes;
+  var Values: array of int64 := [];
+  for I: int64 := 0 to Layout.Length() - 1 do
+    Values := Values + [AnnotationValue(Layout[I], Entry.Values[I])];
+  end for;
+
+  return RecordValue(Described, Values);
+end function;
+
+procedure FinishAnnotation(Described: int64; Slot: int64; Many: boolean);
+begin
+  const Kind: int64 := if Many then
+    Wire.KindArray
+  else
+    Wire.KindOption
+  end if;
+  const Returned: int64 := ImageTypes.InternType(Kind, Described, 0);
+  const Site: int64 := Routines.AddRegister(Wire.Int64Type);
+  Routines.CurrentResult := Returned;
+  var Groups: dict of int64 to array of Arguments.Application := [:];
+  for Entry: Arguments.Application in Annotations.ApplicationsFor(Described) do
+    if Entry.Site in Groups then
+      if Many then
+        Groups[Entry.Site] := Groups[Entry.Site] + [Entry];
+      end if;
+    else
+      Groups[Entry.Site] := [Entry];
+    end if;
+  end for;
+
+  for Key: int64 in Groups do
+    const Branch: int64 := JumpIfSite(Site, Key);
+    if Many then
+      var Values: array of int64 := [];
+      for Entry: Arguments.Application in Groups[Key] do
+        Values := Values + [AnnotationRecord(Described, Entry)];
+      end for;
+
+      ReturnValue(ArrayValue(Described, Values));
+    else
+      ReturnValue(OptionValue(Returned, Some(AnnotationRecord(Described, Groups[Key][0]))));
+    end if;
+
+    Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
+  end for;
+
+  ReturnValue(
+    if Many then
+      ArrayValue(Described, [])
+    else
+      OptionValue(Returned, None)
+    end if
+  );
+  const Signature: int64 := ImageTypes.SignatureType(Returned, [Wire.Int64Type]);
+  Routines.FinishFunctionAt(Slot, '$reflection.annotations'.ToUtf8Bytes(), Signature, 0);
+end procedure;
+
+procedure FinishCallables(Signature: int64; Slot: int64);
+begin
+  const Returned: int64 := ImageTypes.InternType(Wire.KindOption, Signature, 0);
+  const Site: int64 := Routines.AddRegister(Wire.Int64Type);
+  Routines.CurrentResult := Returned;
+  for Entry: Annotations.Routine in Annotations.Routines() do
+    if Archive.FunctionSignature(Entry.Slot) = Signature then
+      const Branch: int64 := JumpIfSite(Site, Entry.Site);
+      Payload.EmitMakeClosure(Entry.Slot, Signature, [], []);
+      ReturnValue(OptionValue(Returned, Some(Val.ResultRegister)));
+      Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
+    end if;
+  end for;
+
+  ReturnValue(OptionValue(Returned, None));
+  const Access: int64 := ImageTypes.SignatureType(Returned, [Wire.Int64Type]);
+  Routines.FinishFunctionAt(Slot, '$reflection.callable'.ToUtf8Bytes(), Access, 0);
+end procedure;
+
+function SourceValue(Info: int64; Place: Origin.SourceLocation): int64;
+begin
+  return RecordValue(Info, [Text(Place.FilePath), Number(Place.Line), Number(Place.Column)]);
+end function;
+
+procedure FinishCatalog();
+begin
+  const Info: int64 := ReflectionType('RoutineInfo');
+  const Place: int64 := ReflectionType('SourceInfo');
+  const Binding: int64 := ReflectionType('Binding');
+  const Returned: int64 := ImageTypes.InternType(Wire.KindArray, Info, 0);
+  const Action: int64 := ImageTypes.SignatureType(Wire.VoidType, []);
+  Routines.CurrentResult := Returned;
+  var Rows: array of int64 := [];
+  for Entry: Annotations.Routine in Annotations.Routines() do
+    var Bound: array of int64 := [];
+    for Applied: Arguments.Application in Entry.Bindings do
+      Payload.EmitMakeClosure(Applied.Wrapper, Action, [], []);
+      const Closure: int64 := Val.ResultRegister;
+      Bound := Bound + [
+        RecordValue(
+          Binding, [
+            Number(Applied.Described), AnnotationValue(Wire.StringType, Applied.Text),
+            SourceValue(Place, Applied.Source), Closure
+          ]
+        )
+      ];
+    end for;
+
+    Rows := Rows + [
+      RecordValue(
+        Info, [
+          Text(Entry.Name), Number(Archive.FunctionSignature(Entry.Slot)),
+          SourceValue(Place, Entry.Source), ArrayValue(Binding, Bound), Number(Entry.Site)
+        ]
+      )
+    ];
+  end for;
+
+  ReturnValue(ArrayValue(Info, Rows));
+  const Signature: int64 := ImageTypes.SignatureType(Returned, []);
+  Routines.FinishFunctionAt(CatalogSlot, '$reflection.routines'.ToUtf8Bytes(), Signature, 0);
+end procedure;
+
+// Build lookups after the compiler has linked the routines and their wrappers.
+// Emit the implementations for reserved annotation lookups, callable conversions, and any
+// requested routine catalog.
+public procedure Finish();
+begin
+  for Described: int64 in Lookups do
+    FinishAnnotation(Described, Lookups[Described], false);
+  end for;
+
+  for Described: int64 in Lists do
+    FinishAnnotation(Described, Lists[Described], true);
+  end for;
+
+  for Signature: int64 in Callables do
+    FinishCallables(Signature, Callables[Signature]);
+  end for;
+
+  if CatalogSlot >= 0 then
+    FinishCatalog();
+  end if;
+end procedure;
+
+end unit;
+

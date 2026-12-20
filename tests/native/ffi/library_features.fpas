@@ -1,0 +1,65 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#test-libraries)
+
+program LibraryFeatures;
+
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+
+library Features 'fpas-ffi-features';
+
+library Absent 'fpas-ffi-features-absent';
+
+@C.Layout
+type Pair = record
+  // First integer in the C struct.
+  public Left: int32;
+  // Second integer in the C struct.
+  public Right: int32;
+end record;
+
+function ScaleV1(Value: int32): int32 external Features name 'ffi_features_scale_v1';
+
+function ScaleV2(Value: int32): int32 external Features name 'ffi_features_scale_v2';
+
+function ScaleAbsent(Value: int32): int32 external Absent name 'ffi_features_scale_v2';
+
+function Total(): int32 external Features name 'ffi_features_total';
+
+const Counter: cpointer of int32 external Features name 'ffi_features_counter';
+const Values: cpointer of Pair external Features name 'ffi_features_pair';
+const MissingData: cpointer of int32 external Features name 'ffi_features_missing';
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if Arguments.Length() > 0 then
+    if Arguments[0] = 'required-call' then
+      discard C.Available(ScaleV1);
+      discard ScaleV1(1);
+    else
+      discard C.Available(MissingData);
+      discard C.Load(MissingData);
+    end if;
+  end if;
+
+  if C.Available(ScaleV1) or C.Available(ScaleAbsent) or C.Available(MissingData) then
+    panic('A missing C binding was reported as available');
+  end if;
+
+  if not C.Available(ScaleV2) or not C.Available(Counter) or (ScaleV2(5) <> 15) then
+    panic('An exported C binding was unavailable');
+  end if;
+
+  const Original: Pair := C.Load(Values);
+  if (C.Load(Counter) <> 3) or (Original.Left <> 5) or (Original.Right <> 7) then
+    panic('The external variables contain unexpected data');
+  end if;
+
+  C.Store(Counter, cast 10 as int32);
+  C.Store(Values, Pair(Left := 20, Right := 30));
+  if Total() <> 60 then
+    panic('C did not receive the writes to its variables');
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,122 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#workspace)
+
+unit Compiler.Workspace.Members;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Listings as Listings;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Workspace.ProjectModel as Model;
+
+// Return the path where Project must declare the unit Name.
+public function UnitFile(Project: Model.ProjectSpec; Name: string): string;
+begin
+  return Paths.Join(Project.Root, Names.UnitPath(Name, Project.Standard), Paths.NativeStyle());
+end function;
+
+function Folder(Project: Model.ProjectSpec; Scope: string): string;
+begin
+  return Paths.Join(
+    Project.Root,
+    Names.NamespaceFolder(Scope, Project.Standard),
+    Paths.NativeStyle()
+  );
+end function;
+
+// Return the source listing path of each namespace in Project, in manifest order.
+public function ListingPaths(Project: Model.ProjectSpec): array of string;
+begin
+  var Found: array of string := [];
+  for Scope: string in Project.Namespaces do
+    Found := Found + [Listings.PathFor(Folder(Project, Scope))];
+  end for;
+
+  return Found;
+end function;
+
+// Select the sources of Project from Contents, the bytes of its source listings in namespace order.
+// Program entries are not units. Report an unreadable or empty namespace and a missing export.
+public function Resolve(
+  Project: Model.ProjectSpec;
+  Contents: array of option of array of uint8
+): Model.ProjectSpec;
+requires Contents.Length() = Project.Namespaces.Length();
+begin
+  var Programs: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  for Path: string in Project.Entries + [Project.Entry] do
+    if Path <> '' then
+      Maps.Set(var Programs, Identity.Key(Path), true);
+    end if;
+  end for;
+  var Pending: Maps.Table of (string, string) := Maps.Empty(Maps.HashText);
+  for Name: string in Project.Exports do
+    Maps.Set(var Pending, Identity.Key(UnitFile(Project, Name)), Name);
+  end for;
+
+  var Exported: ArrayList.Buffer of string := ArrayList.Empty();
+  var Private: ArrayList.Buffer of string := ArrayList.Empty();
+  for Index: int64 := 0 to Contents.Length() - 1 do
+    const Scope: string := Project.Namespaces[Index];
+    const Base: string := Folder(Project, Scope);
+    var Found: array of string := [];
+    case Contents[Index] of
+      when Some(const Data: array of uint8):
+        Found := Listings.Sources(Base, Data);
+      when None:
+        panic(Diagnostics.ReportProject(Project.Path, 'Cannot read directory ' + Base));
+    end case;
+
+    if Found.Length() = 0 then
+      panic(Diagnostics.ReportProject(
+        Project.Path,
+        'Namespace ' + Scope + ' has no source files in ' + Base
+      ));
+    end if;
+
+    for Path: string in Found do
+      const Key: string := Identity.Key(Path);
+      if Maps.Contains(Programs, Key) then
+        continue;
+      end if;
+
+      if Project.Kind <> Model.ProjectKind.Units then
+        ArrayList.Append(var Exported, Path);
+      elsif Maps.Contains(Pending, Key) then
+        discard Maps.Remove(var Pending, Key);
+        ArrayList.Append(var Exported, Path);
+      else
+        ArrayList.Append(var Private, Path);
+      end if;
+    end for;
+  end for;
+
+  for Missing: Maps.Entry of (string, string) in Maps.Entries(Pending) do
+    panic(Diagnostics.ReportProject(
+      Project.Path,
+      'Cannot find exported unit ' + Missing.Value + ' at ' + UnitFile(Project, Missing.Value)
+    ));
+  end for;
+
+  return Project with
+    Files := ArrayList.Finish(Exported);
+    InternalFiles := ArrayList.Finish(Private);
+  end with;
+end function;
+
+// Select the sources of Project from the live directories.
+public function ResolveLive(Project: Model.ProjectSpec): Model.ProjectSpec;
+begin
+  var Contents: array of option of array of uint8 := [];
+  for Path: string in ListingPaths(Project) do
+    Contents := Contents + [Listings.Read(Path)];
+  end for;
+
+  return Resolve(Project, Contents);
+end function;
+
+end unit;
+

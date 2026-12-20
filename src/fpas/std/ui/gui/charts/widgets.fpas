@@ -1,0 +1,273 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/charts.md)
+
+unit Std.Ui.Gui.Charts.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Charts as Charts;
+uses Std.Ui.Gui.Charts.Native as Native;
+uses Std.Ui.Gui.Layout.Native as Layout;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+
+library Cui 'cui';
+
+// Keep printf directives under library control. Each format consumes one double.
+function Pattern of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Format: Charts.ValueFormat
+): option of cpointer of C.Char;
+begin
+  return case Format of
+    when Charts.ValueFormat.Whole: None;
+    when Charts.ValueFormat.Thousands: Widgets.Text(var Frame, '%.0fk');
+    when Charts.ValueFormat.DollarsThousands: Widgets.Text(var Frame, '$%.0fk');
+    when Charts.ValueFormat.Percent: Widgets.Text(var Frame, '%.0f%%');
+  end case;
+end function;
+
+function Finite(Value: float32): boolean;
+begin
+  return (Value - Value) = 0.0;
+end function;
+
+function ValidCount(Count: int64): boolean;
+begin
+  return (Count > 0) and (Count <= 2147483647);
+end function;
+
+// Render Series under Id in Frame. Bars selects columns. Style controls axes and fills.
+public procedure Plot of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Id: string;
+  Series: array of Charts.Series;
+  Style: Charts.Style;
+  Bars: boolean
+);
+begin
+  const Count: int64 := Series.Length();
+  const Labels: int64 := Style.Labels.Length();
+  if not ValidCount(Count) or not Finite(Style.Height) or (Style.Height < 0.0) then
+    Frame.Failure := Some('A chart needs series and a nonnegative height.');
+    return;
+  end if;
+  const Length: int64 := Series[0].Values.Length();
+  if not ValidCount(
+    Length
+  ) or ((Labels <> 0) and (Labels <> Length)) or (Count > 2147483647 div Length)
+  then
+    Frame.Failure := Some('Chart labels must match the point count.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  using const Names: C.Block of cpointer of C.Char := C.Allocate(Length);
+  var Axis: option of cpointer of cpointer of C.Char := None;
+  if Labels > 0 then
+    for I: int64 := 0 to Labels - 1 do
+      const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Style.Labels[I]);
+      if Name is None then
+        return;
+      end if;
+
+      Names.Store(I, Name.Unwrap());
+    end for;
+
+    Axis := Some(Names.Address());
+  end if;
+
+  // CUI copies the points and captions into its frame during the plot call.
+  using const Items: C.Block of Native.Series := C.Allocate(Count);
+  using const Values: C.Block of float32 := C.Allocate(Length * Count);
+  for I: int64 := 0 to Count - 1 do
+    const Item: Charts.Series := Series[I];
+    if Item.Values.Length() <> Length then
+      Frame.Failure := Some('Chart series must have equal lengths.');
+      return;
+    end if;
+    const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Item.Name);
+    if Name is None then
+      return;
+    end if;
+    const Offset: int64 := I * Length;
+    for J: int64 := 0 to Length - 1 do
+      if not Finite(Item.Values[J]) then
+        Frame.Failure := Some('Chart points must be finite.');
+        return;
+      end if;
+
+      Values.Store(Offset + J, Item.Values[J]);
+    end for;
+
+    Items.Store(
+      I,
+      Native.Series(
+        Name := Name.Unwrap(),
+        Values := C.Offset(Values.Address(), Offset),
+        Count := cast Length as int32,
+        Color := Layout.Color(Item.Color)
+      )
+    );
+  end for;
+
+  using const Options: C.Block of Native.Options := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.Options(
+      Height := Style.Height,
+      Labels := Axis,
+      LabelCount := cast Labels as int32,
+      Area := Style.Area,
+      Stacked := Style.Stacked,
+      Smooth := Style.Smooth,
+      Dither := Style.Dither,
+      Format := Pattern(var Frame, Style.Format)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  if Bars then
+    Native.Bars(Frame.Ui, Key.Unwrap(), Items.Address(), cast Count as int32, Options.Address());
+  else
+    Native.Line(Frame.Ui, Key.Unwrap(), Items.Address(), cast Count as int32, Options.Address());
+  end if;
+end procedure;
+
+// Render Values and Labels for Id in Frame at Height with Format.
+public procedure Donut of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Id: string;
+  Values: array of float32;
+  Labels: array of string;
+  Height: float32;
+  Format: Charts.ValueFormat
+);
+begin
+  const Count: int64 := Values.Length();
+  if not ValidCount(
+    Count
+  ) or (Count <> Labels.Length()) or not Finite(Height) or (Height < 0.0)
+  then
+    Frame.Failure := Some('Supply a label per slice and a nonnegative donut height.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  using const Slices: C.Block of float32 := C.Allocate(Count);
+  using const Names: C.Block of cpointer of C.Char := C.Allocate(Count);
+  var Total: float32 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Labels[I]);
+    if Name is None then
+      return;
+    end if;
+
+    Total := Total + Values[I];
+    if not Finite(Total) or (Values[I] < 0.0) then
+      Frame.Failure := Some('Invalid donut slice amount.');
+      return;
+    end if;
+
+    Slices.Store(I, Values[I]);
+    Names.Store(I, Name.Unwrap());
+  end for;
+
+  using const Options: C.Block of Native.Options := C.Allocate(1);
+  Options.Store(0, Native.Options(Height := Height, Format := Pattern(var Frame, Format)));
+  if Frame.Failure is None then
+    Native.Donut(
+      Frame.Ui,
+      Key.Unwrap(),
+      Slices.Address(),
+      Names.Address(),
+      cast Count as int32,
+      Options.Address()
+    );
+  end if;
+end procedure;
+
+// Render Parts for Id in Scope with Style and apply pending focus in Frame.
+public procedure Meter of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Parts: array of Charts.Part;
+  Style: Charts.MeterStyle
+);
+begin
+  const Count: int64 := Parts.Length();
+  if (Count < 1) or (Count > 32) or not Finite(Style.Total) or (Style.Total < 0.0) then
+    Frame.Failure := Some('A pattern meter needs 1 to 32 parts and a nonnegative capacity.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  using const Items: C.Block of Native.Part := C.Allocate(Count);
+  var Total: float32 := 0.0;
+  for I: int64 := 0 to Count - 1 do
+    const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Parts[I].Name);
+    if Name is None then
+      return;
+    end if;
+
+    Total := Total + Parts[I].Value;
+    if not Finite(Total) or (Parts[I].Value < 0.0) then
+      Frame.Failure := Some('Invalid pattern meter amount.');
+      return;
+    end if;
+
+    Items.Store(I, Native.Part(Name := Name.Unwrap(), Value := Parts[I].Value));
+  end for;
+
+  using const Options: C.Block of Native.MeterOptions := C.Allocate(1);
+  const Label: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Label);
+  const Units: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Units);
+  if Frame.Failure is None then
+    Options.Store(
+      0,
+      Native.MeterOptions(
+        Total := Style.Total,
+        Label := Label,
+        Units := Units,
+        Grayscale := Style.Grayscale
+      )
+    );
+    discard Native.Meter(
+      Frame.Ui,
+      Key.Unwrap(),
+      Items.Address(),
+      cast Count as int32,
+      Options.Address()
+    );
+    Widgets.Focus(var Frame, Scope, Id);
+  end if;
+end procedure;
+
+// Show Caption and Value in Frame at the requested size in Points.
+public procedure Gauge of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Caption: string;
+  Value: float32;
+  Points: float32
+);
+begin
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Caption);
+  if not ((Value >= 0.0) and (Value <= 1.0) and (Points >= 0.0) and Finite(Points)) then
+    Frame.Failure := Some('A gauge needs a fraction and a nonnegative size.');
+  elsif Label is Some(_) then
+    Native.Gauge(Frame.Ui, Label.Unwrap(), Value, Points);
+  end if;
+end procedure;
+
+end unit;
+

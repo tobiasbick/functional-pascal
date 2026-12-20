@@ -1,0 +1,118 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/widgets/contextmenu.md)
+
+unit Std.Ui.Gui.Buttons.Menus;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Native as Native;
+uses Std.Ui.Gui.Navigation.Widgets as Navigation;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+
+library Cui 'cui';
+
+function ContextBegin(
+  Ui: Raw.Context;
+  Name: cpointer of C.Char
+): boolean external Cui name 'cui_context_menu_begin';
+
+procedure ContextEnd(Ui: Raw.Context) external Cui name 'cui_context_menu_end';
+
+// Draw Entry in Frame and return true when the user selects it.
+public function Row of TMsg(var Frame: Widgets.FrameState of TMsg; Entry: Nav.MenuEntry): boolean;
+begin
+  case Entry of
+    when Nav.MenuEntry.Label(const Title: string):
+      const Value: option of cpointer of C.Char := Widgets.Text(var Frame, Title);
+      if Value is Some(_) then
+        Native.MenuLabel(Frame.Ui, Value.Unwrap());
+      end if;
+    when Nav.MenuEntry.Separator:
+      Native.MenuSeparator(Frame.Ui);
+    when Nav.MenuEntry.Item(const Caption: string, const Icon: string, const Shortcut: string, const Danger: boolean, const Disabled: boolean):
+      const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Caption);
+      const Glyph: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Icon);
+      const Hint: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Shortcut);
+      if Frame.Failure is Some(_) then
+        return false;
+      end if;
+
+      using const Options: C.Block of Native.MenuItemOptions := C.Allocate(1);
+      Options.Store(
+        0,
+        Native.MenuItemOptions(
+          Icon := Glyph,
+          Shortcut := Hint,
+          Danger := Danger,
+          Disabled := Disabled
+        )
+      );
+      return Native.MenuItem(Frame.Ui, Name.Unwrap(), Options.Address()) and not Disabled;
+  end case;
+
+  return false;
+end function;
+
+// Show Items for the preceding node under Id. Choose receives a zero-based row.
+public procedure ContextMenu of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Id: string;
+  Items: array of Nav.MenuEntry;
+  Choose: function(Index: int64): TMsg
+);
+begin
+  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Name is None then
+    return;
+  end if;
+
+  if ContextBegin(Frame.Ui, Name.Unwrap()) then
+    for Index: int64 := 0 to Items.Length() - 1 do
+      if Row(var Frame, Items[Index]) and not Frame.Live then
+        Frame.Messages := Frame.Messages + [Choose(Index)];
+      end if;
+    end for;
+
+    ContextEnd(Frame.Ui);
+  end if;
+end procedure;
+
+// Render a scoped trigger and send the zero-based row index on selection.
+public procedure Menu of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Caption: string;
+  Icon: string;
+  IconOnly: boolean;
+  Items: array of Nav.MenuEntry;
+  Choose: function(Index: int64): TMsg
+);
+begin
+  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Title: option of cpointer of C.Char := Widgets.Text(var Frame, Caption);
+  const Glyph: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Icon);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  using const Options: C.Block of Native.MenuOptions := C.Allocate(1);
+  Options.Store(0, Native.MenuOptions(Icon := Glyph, IconOnly := IconOnly));
+  Raw.PushId(Frame.Ui, Name.Unwrap());
+  if Native.BeginMenu(Frame.Ui, Title.Unwrap(), Options.Address()) then
+    for Index: int64 := 0 to Items.Length() - 1 do
+      if Row(var Frame, Items[Index]) and not Frame.Live then
+        Frame.Messages := Frame.Messages + [Choose(Index)];
+      end if;
+    end for;
+
+    Native.EndMenu(Frame.Ui);
+  else
+    Widgets.Focus(var Frame, Scope, Id);
+  end if;
+
+  Raw.PopId(Frame.Ui);
+end procedure;
+
+end unit;
+

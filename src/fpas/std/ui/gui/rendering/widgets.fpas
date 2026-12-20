@@ -1,0 +1,337 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+unit Std.Ui.Gui.Rendering.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Selection as Selection;
+uses Std.Ui.Gui.Selection.Native as Native;
+uses Std.Ui.Mvu.Composition as Composition;
+
+library Cui 'cui';
+
+// A control registered for a tour in this frame.
+public type Anchor = record
+  // Scoped FPAS ID.
+  public Name: string;
+  // Native control ID.
+  public Target: uint32;
+end record;
+
+// Public control data copied on request during a test paint.
+public type Submission = record
+  // Scoped control ID or the name of an anonymous widget.
+  public Name: string;
+  // Native control ID, or zero for a widget identified by its layout row.
+  public NativeId: uint32;
+  // Whether the control accepts input.
+  public Enabled: boolean;
+  // Selection flags in item order for controls with selectable items.
+  public Selection: array of boolean := [];
+  // Only for plain editors. Never collect password or verification code buffers.
+  public Value: option of string := None;
+  // Omit credential text, including individual code digits.
+  public Sensitive: boolean := false;
+  // Anonymous widgets can only be identified by their first layout row.
+  public Row: int32 := -1;
+  // Semantic name used by layout inspection for this widget.
+  public Role: string := '';
+end record;
+
+// State shared across one render pass. TMsg is the application message type.
+public type FrameState of TMsg = record
+  // Active native context.
+  public Ui: Raw.Context;
+  // Whether a grid row can accept cell editors.
+  public InGrid: boolean := false;
+  // Sequence number used by the editor cache.
+  public Number: int64;
+  // Whether this is a native live-resize pass.
+  public Live: boolean;
+  // Audio controls drawn before the tour.
+  public Anchors: array of Anchor := [];
+  // Whether to collect control data for layout inspection.
+  public Observe: boolean := false;
+  // The driver supplies the next layout row while observing anonymous widgets.
+  public Position: option of function(Context: Raw.Context): int32 := None;
+  // Controls submitted during this pass in draw order.
+  public Controls: array of Submission := [];
+  // Scoped IDs of hover cards displayed in this pass.
+  public HoverCards: array of string := [];
+  // Unconsumed scoped focus request.
+  public Focus: option of string;
+  // Messages collected in draw order.
+  public Messages: array of TMsg := [];
+  // First invalid value or allocation failure.
+  public Failure: option of string := None;
+end record;
+
+// Copy NUL-free Value into Frame's arena. Set Frame.Failure if it cannot be copied.
+public function Text of TMsg(
+  var Frame: FrameState of TMsg;
+  Value: string
+): option of cpointer of C.Char;
+begin
+  if not Editors.ValidText(Value) then
+    Frame.Failure := Some('GUI text cannot contain a NUL character.');
+    return None;
+  end if;
+
+  const Copied: option of cpointer of C.Char := Raw.FrameText(Frame.Ui, Value);
+  if Copied is None then
+    Frame.Failure := Some('Could not allocate GUI frame text.');
+  end if;
+
+  return Copied;
+end function;
+
+function ValidId of TMsg(var Frame: FrameState of TMsg; Id: string): boolean;
+begin
+  if (Id = '') or ('/' in Id) then
+    Frame.Failure := Some('A GUI ID must be nonempty and cannot contain a slash.');
+    return false;
+  end if;
+
+  return true;
+end function;
+
+// Encode a local Id for CUI. Return None and set Frame.Failure if the ID is invalid.
+public function IdText of TMsg(
+  var Frame: FrameState of TMsg;
+  Id: string
+): option of cpointer of C.Char;
+begin
+  if not ValidId(var Frame, Id) then
+    return None;
+  end if;
+
+  // CUI hashes from the first triple hash. Prefix IDs to keep every byte significant.
+  return Text(var Frame, '###' + Id);
+end function;
+
+// Encode an optional local Id for this Frame.
+public function OptionalId of TMsg(
+  var Frame: FrameState of TMsg;
+  Id: option of string
+): option of cpointer of C.Char;
+begin
+  return case Id of
+    when Some(const Name: string): IdText(var Frame, Name);
+    when None: None;
+  end case;
+end function;
+
+// Draw Value as text in this Frame.
+public procedure Label of TMsg(var Frame: FrameState of TMsg; Value: string);
+begin
+  case Text(var Frame, Value) of
+    when Some(const LabelText: cpointer of C.Char):
+      Raw.Label(Frame.Ui, LabelText);
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Save the start of a widget during an inspection pass.
+public function Mark of TMsg(Frame: FrameState of TMsg): int32;
+begin
+  case Frame.Position of
+    when Some(const Read: function(Context: Raw.Context): int32):
+      return Read(Frame.Ui);
+    when None:
+      return -1;
+  end case;
+end function;
+
+// Attach a role only if the widget actually submitted a layout.
+public procedure RecordWidget of TMsg(
+  var Frame: FrameState of TMsg;
+  First: int32;
+  Role: string;
+  Name: string;
+  Interactive: boolean
+);
+begin
+  if (First >= 0) and (Mark(Frame) > First) then
+    Frame.Controls := Frame.Controls + [
+      Submission(Name := Name, NativeId := 0, Enabled := Interactive, Row := First, Role := Role)
+    ];
+  end if;
+end procedure;
+
+// Register a composite control for tests without moving keyboard focus to its container.
+public procedure Observe of TMsg(
+  var Frame: FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Key: option of cpointer of C.Char;
+  Flags: array of boolean
+);
+begin
+  if Frame.Observe then
+    const NativeId: uint32 := if Key is Some(_) then
+      Raw.MakeId(Frame.Ui, Key.Unwrap())
+    else
+      Raw.LastId(Frame.Ui)
+    end if;
+    Frame.Controls := Frame.Controls + [
+      Submission(
+        Name := Composition.ScopeId(Scope, Id),
+        NativeId := NativeId,
+        Enabled := true,
+        Selection := Flags
+      )
+    ];
+  end if;
+end procedure;
+
+// Apply a pending focus request matching local Id and Scope.
+public procedure Focus of TMsg(var Frame: FrameState of TMsg; Scope: string; Id: string);
+begin
+  if Frame.Observe then
+    Observe(var Frame, Scope, Id, None, []);
+  end if;
+
+  if not Frame.Live and (Frame.Focus is Some(_)) and (Frame.Focus.Unwrap() = Composition.ScopeId(
+    Scope,
+    Id
+  ))
+  then
+    Raw.Focus(Frame.Ui, Raw.LastId(Frame.Ui));
+    Raw.Redraw(Frame.Ui);
+    Frame.Focus := None;
+  end if;
+end procedure;
+
+// Combine Value and Id into a native label with a stable identity.
+public function Caption of TMsg(
+  var Frame: FrameState of TMsg;
+  Id: string;
+  Value: string
+): option of cpointer of C.Char;
+begin
+  if not ValidId(var Frame, Id) then
+    return None;
+  end if;
+
+  var Visible: string := Value;
+  if '##' in Value then
+    // Text validates the final caption. Check the hidden suffix before dropping it.
+    if not Editors.ValidText(Value) then
+      Frame.Failure := Some('GUI text cannot contain a NUL character.');
+      return None;
+    end if;
+
+    Visible := Strings.Slice(Value, 0, Strings.IndexOf(Value, '##').Unwrap());
+  end if;
+
+  return Text(var Frame, Visible + '###' + Id);
+end function;
+
+// Draw a button and deliver its Message when it is enabled and pressed.
+public procedure Button of TMsg(
+  var Frame: FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Value: string;
+  Message: TMsg;
+  Enabled: boolean
+);
+begin
+  case Caption(var Frame, Id, Value) of
+    when Some(const Title: cpointer of C.Char):
+      Raw.PushDisabled(Frame.Ui, not Enabled);
+      const Pressed: boolean := Raw.Button(Frame.Ui, Title, None);
+      Raw.PopDisabled(Frame.Ui);
+      if Enabled then
+        Focus(var Frame, Scope, Id);
+        if Pressed and not Frame.Live then
+          Frame.Messages := Frame.Messages + [Message];
+        end if;
+      elsif Frame.Observe then
+        Frame.Controls := Frame.Controls + [
+          Submission(
+            Name := Composition.ScopeId(Scope, Id),
+            NativeId := Raw.LastId(Frame.Ui),
+            Enabled := false
+          )
+        ];
+      end if;
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Draw a slider and turn a changed native value into an application message.
+public procedure Slider of TMsg(
+  var Frame: FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Minimum: float64;
+  Maximum: float64;
+  Value: float64;
+  Style: Selection.SliderStyle;
+  Change: function(Value: float64): TMsg
+);
+begin
+  const Limit: float64 := 3.4028234663852886e38;
+  if not ((Minimum >= -Limit) and (Maximum <= Limit) and (Value >= Minimum) and (Value <= Maximum)
+    and (Maximum - Minimum <= Limit))
+  then
+    Frame.Failure := Some('A GUI slider value must fit within its float32 range.');
+    return;
+  end if;
+
+  const Low: float32 := cast Minimum as float32;
+  const High: float32 := cast Maximum as float32;
+  if not (Low < High) then
+    Frame.Failure := Some('A GUI slider minimum must be below its maximum at float32 precision.');
+    return;
+  end if;
+
+  if not ((Style.Step >= 0.0) and ((cast Style.Step as float64) <= Limit)) then
+    Frame.Failure := Some('A GUI slider step must be finite and nonnegative.');
+    return;
+  end if;
+  var Format: option of cpointer of C.Char := None;
+  if Style.Percent then
+    Format := Text(var Frame, '%.0f%%');
+  end if;
+
+  using const Options: C.Block of Native.SliderOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.SliderOptions(Step := Style.Step, Format := Format, ShowValue := Style.Label <> '')
+  );
+  case Caption(var Frame, Id, Style.Label) of
+    when Some(const Title: cpointer of C.Char):
+      var State: float32 := cast Value as float32;
+      const Changed: boolean := Raw.Slider(
+        Frame.Ui,
+        Title,
+        var State,
+        Low,
+        High,
+        Some(C.Erase(Options.Address()))
+      );
+      Focus(var Frame, Scope, Id);
+      if Changed and not Frame.Live then
+        const Rounded: float64 := cast State as float64;
+        const Next: float64 := if Rounded < Minimum then
+          Minimum
+        elsif Rounded > Maximum then
+          Maximum
+        else
+          Rounded
+        end if;
+        Frame.Messages := Frame.Messages + [Change(Next)];
+      end if;
+    when None:
+      null;
+  end case;
+end procedure;
+
+end unit;
+

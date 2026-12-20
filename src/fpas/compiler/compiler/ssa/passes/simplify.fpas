@@ -1,0 +1,480 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.Simplify;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+procedure SetIdentity(Out: Mem.Address; Count: int64);
+begin
+  for I: int64 := 0 to Count - 1 do
+    Scratch.SetIdx(Out, I, I);
+  end for;
+end procedure;
+
+function Resolve(Alias: Mem.Address; Id: int64): int64;
+begin
+  var Current: int64 := Id;
+  var Next: int64 := Scratch.GetIdx(Alias, Current);
+  while Next <> Current do
+    Current := Next;
+    Next := Scratch.GetIdx(Alias, Current);
+  end while;
+
+  return Current;
+end function;
+
+procedure RewriteUses(var Graph: Ssa.Graph; Alias: Mem.Address);
+begin
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    var Body: Ssa.Block := Graph.Blocks[B];
+    var Dirty: boolean := false;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      var Step: Ssa.Instruction := Body.Operations[I];
+      var StepDirty: boolean := false;
+      for J: int64 := 0 to Step.Inputs.Length() - 1 do
+        const Cur: int64 := Step.Inputs[J];
+        const Direct: int64 := Scratch.GetIdx(Alias, Cur);
+        if Direct <> Cur then
+          Step.Inputs[J] := Resolve(Alias, Direct);
+          StepDirty := true;
+        end if;
+      end for;
+
+      if StepDirty then
+        Body.Operations[I] := Step;
+        Dirty := true;
+      end if;
+    end for;
+
+    if Body.Operand >= 0 then
+      const Direct: int64 := Scratch.GetIdx(Alias, Body.Operand);
+      if Direct <> Body.Operand then
+        Body.Operand := Resolve(Alias, Direct);
+        Dirty := true;
+      end if;
+    end if;
+
+    for E: int64 := 0 to Body.Edges.Length() - 1 do
+      var Edge: Ssa.Edge := Body.Edges[E];
+      var EdgeDirty: boolean := false;
+      for A: int64 := 0 to Edge.Arguments.Length() - 1 do
+        const Cur: int64 := Edge.Arguments[A];
+        const Direct: int64 := Scratch.GetIdx(Alias, Cur);
+        if Direct <> Cur then
+          Edge.Arguments[A] := Resolve(Alias, Direct);
+          EdgeDirty := true;
+        end if;
+      end for;
+
+      if EdgeDirty then
+        Body.Edges[E] := Edge;
+        Dirty := true;
+      end if;
+    end for;
+
+    if Dirty then
+      Graph.Blocks[B] := Body;
+    end if;
+  end for;
+end procedure;
+
+function Remap(Ids: array of int64; Map: Mem.Address): array of int64;
+begin
+  const Len: int64 := Ids.Length();
+  if Len = 0 then
+    return Ids;
+  elsif Len = 1 then
+    const V0: int64 := Ids[0];
+    const M0: int64 := Scratch.GetIdx(Map, V0);
+    return if M0 = V0 then
+      Ids
+    else
+      [M0]
+    end if;
+  elsif Len = 2 then
+    const V0: int64 := Ids[0];
+    const V1: int64 := Ids[1];
+    const M0: int64 := Scratch.GetIdx(Map, V0);
+    const M1: int64 := Scratch.GetIdx(Map, V1);
+    return if (M0 = V0) and (M1 = V1) then
+      Ids
+    else
+      [M0, M1]
+    end if;
+  end if;
+
+  var Changed: boolean := false;
+  for I: int64 := 0 to Len - 1 do
+    if Scratch.GetIdx(Map, Ids[I]) <> Ids[I] then
+      Changed := true;
+      break;
+    end if;
+  end for;
+
+  if not Changed then
+    return Ids;
+  end if;
+
+  return array.Generate(
+    Len, function(I: int64): int64 begin
+      return Scratch.GetIdx(Map, Ids[I]);
+    end function
+  );
+end function;
+
+// Remove unreachable blocks and dead value definitions, compacting block and value IDs.
+public function Compact(Graph: Ssa.Graph): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  const BCount: int64 := Graph.Blocks.Length();
+  const N: int64 := Graph.ValueTypes.Length();
+  using const Storage: Scratch.Region := Scratch.Reserve(2 * (BCount + N));
+  const Blocks: Mem.Address := Scratch.Slice(Storage, 0, BCount);
+  const Pending: Mem.Address := Scratch.Slice(Storage, BCount, BCount);
+  const Values: Mem.Address := Scratch.Slice(Storage, 2 * BCount, N);
+  const KeepVals: Mem.Address := Scratch.Slice(Storage, 2 * BCount + N, N);
+  Scratch.SetIdx(Pending, 0, 0);
+  Scratch.SetIdx(Blocks, 0, 0);
+  var PendLen: int64 := 1;
+  var Cursor: int64 := 0;
+  while Cursor < PendLen do
+    const Body: Ssa.Block := Graph.Blocks[Scratch.GetIdx(Pending, Cursor)];
+    Cursor := Cursor + 1;
+    for Id: int64 in Body.Parameters do
+      Scratch.SetIdx(Values, Id, 0);
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Destination >= 0 then
+        Scratch.SetIdx(Values, Step.Destination, 0);
+      end if;
+    end for;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      if Scratch.GetIdx(Blocks, Edge.Target) < 0 then
+        Scratch.SetIdx(Blocks, Edge.Target, 0);
+        Scratch.SetIdx(Pending, PendLen, Edge.Target);
+        PendLen := PendLen + 1;
+      end if;
+    end for;
+  end while;
+
+  var KeptVCount: int64 := 0;
+  for Id: int64 := 0 to N - 1 do
+    if Scratch.GetIdx(Values, Id) >= 0 then
+      Scratch.SetIdx(Values, Id, KeptVCount);
+      Scratch.SetIdx(KeepVals, KeptVCount, Id);
+      KeptVCount := KeptVCount + 1;
+    end if;
+  end for;
+
+  if (PendLen = BCount) and (KeptVCount = N) then
+    return Graph;
+  end if;
+
+  // Reuse the traversal queue for reachable block IDs in source order.
+  const KeepBlocks: Mem.Address := Pending;
+  var KeptBCount: int64 := 0;
+  for B: int64 := 0 to BCount - 1 do
+    if Scratch.GetIdx(Blocks, B) >= 0 then
+      Scratch.SetIdx(Blocks, B, KeptBCount);
+      Scratch.SetIdx(KeepBlocks, KeptBCount, B);
+      KeptBCount := KeptBCount + 1;
+    end if;
+  end for;
+
+  var Output: Ssa.Graph := Graph;
+  Output.ValueTypes := array.Generate(
+    KeptVCount,
+    function(I: int64): uint64 begin
+      return Graph.ValueTypes[Scratch.GetIdx(KeepVals, I)];
+    end function
+  );
+  Output.ValueRoles := array.Generate(
+    KeptVCount,
+    function(I: int64): uint64 begin
+      return Graph.ValueRoles[Scratch.GetIdx(KeepVals, I)];
+    end function
+  );
+  Output.ValueTraced := array.Generate(
+    KeptVCount,
+    function(I: int64): boolean begin
+      return Graph.ValueTraced[Scratch.GetIdx(KeepVals, I)];
+    end function
+  );
+  Output.Blocks := array.Generate(
+    KeptBCount,
+    function(I: int64): Ssa.Block begin
+      var Body: Ssa.Block := Graph.Blocks[Scratch.GetIdx(KeepBlocks, I)];
+      Body.Parameters := Remap(Body.Parameters, Values);
+      if Body.Operations.Length() > 0 then
+        const SrcOps: array of Ssa.Instruction := Body.Operations;
+        Body.Operations := array.Generate(
+          SrcOps.Length(),
+          function(J: int64): Ssa.Instruction begin
+            var Step: Ssa.Instruction := SrcOps[J];
+            if Step.Destination >= 0 then
+              Step.Destination := Scratch.GetIdx(Values, Step.Destination);
+            end if;
+
+            Step.Inputs := Remap(Step.Inputs, Values);
+            return Step;
+          end function
+        );
+      end if;
+
+      if Body.Operand >= 0 then
+        Body.Operand := Scratch.GetIdx(Values, Body.Operand);
+      end if;
+
+      if Body.Edges.Length() > 0 then
+        const SrcEdges: array of Ssa.Edge := Body.Edges;
+        Body.Edges := array.Generate(
+          SrcEdges.Length(),
+          function(E: int64): Ssa.Edge begin
+            return Ssa.Edge(
+              Target := Scratch.GetIdx(Blocks, SrcEdges[E].Target),
+              Arguments := Remap(SrcEdges[E].Arguments, Values)
+            );
+          end function
+        );
+      end if;
+
+      return Body;
+    end function
+  );
+  return Output;
+end function;
+
+function FeedsParameters(Edge: Ssa.Edge): boolean;
+begin
+  return (Edge.Target > 0) and (Edge.Arguments.Length() > 0);
+end function;
+
+function PropagateCopiesAndParams(Graph: Ssa.Graph): Ssa.Graph;
+begin
+  const BCount: int64 := Graph.Blocks.Length();
+  var HasCopy: boolean := false;
+  var Incoming: int64 := 0;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Edge: Ssa.Edge in Body.Edges do
+      if FeedsParameters(Edge) then
+        Incoming := Incoming + 1;
+      end if;
+    end for;
+
+    if not HasCopy and (Incoming = 0) then
+      for Step: Ssa.Instruction in Body.Operations do
+        if Step.Kind = Op.CopyValue then
+          HasCopy := true;
+          break;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  if not HasCopy and (Incoming = 0) then
+    return Graph;
+  end if;
+
+  // Each incoming link holds the predecessor block, its edge index and the next link.
+  const N: int64 := Graph.ValueTypes.Length();
+  using const Storage: Scratch.Region := Scratch.Reserve(N + BCount + 3 * Incoming);
+  const Alias: Mem.Address := Scratch.Slice(Storage, 0, N);
+  const Heads: Mem.Address := Scratch.Slice(Storage, N, BCount);
+  const Links: Mem.Address := Scratch.Slice(Storage, N + BCount, 3 * Incoming);
+  SetIdentity(Alias, N);
+  var Changed: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.CopyValue) and (Step.Destination >= 0) then
+        const Src: int64 := Resolve(Alias, Step.Inputs[0]);
+        if Src <> Step.Destination then
+          Scratch.SetIdx(Alias, Step.Destination, Src);
+          Changed := true;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  var Next: int64 := 0;
+  for B: int64 := 0 to BCount - 1 do
+    for E: int64 := 0 to Graph.Blocks[B].Edges.Length() - 1 do
+      const Edge: Ssa.Edge := Graph.Blocks[B].Edges[E];
+      if FeedsParameters(Edge) then
+        const T: int64 := Edge.Target;
+        Scratch.SetIdx(Links, Next, B);
+        Scratch.SetIdx(Links, Next + 1, E);
+        Scratch.SetIdx(Links, Next + 2, Scratch.GetIdx(Heads, T));
+        Scratch.SetIdx(Heads, T, Next);
+        Next := Next + 3;
+      end if;
+    end for;
+  end for;
+
+  var ParamPass: boolean := Incoming > 0;
+  while ParamPass do
+    ParamPass := false;
+    for B: int64 := 1 to Graph.Blocks.Length() - 1 do
+      const Params: array of int64 := Graph.Blocks[B].Parameters;
+      for P: int64 := 0 to Params.Length() - 1 do
+        const Id: int64 := Params[P];
+        if Scratch.GetIdx(Alias, Id) <> Id then
+          continue;
+        end if;
+        var Unique: int64 := -1;
+        var Same: boolean := true;
+        var At: int64 := Scratch.GetIdx(Heads, B);
+        while At >= 0 do
+          const Pred: int64 := Scratch.GetIdx(Links, At);
+          const Index: int64 := Scratch.GetIdx(Links, At + 1);
+          const Arg: int64 := Resolve(Alias, Graph.Blocks[Pred].Edges[Index].Arguments[P]);
+          At := Scratch.GetIdx(Links, At + 2);
+          if Arg = Id then
+            continue;
+          elsif Unique < 0 then
+            Unique := Arg;
+          elsif Unique <> Arg then
+            Same := false;
+            break;
+          end if;
+        end while;
+
+        if Same and (Unique >= 0) then
+          Scratch.SetIdx(Alias, Id, Unique);
+          Changed := true;
+          ParamPass := true;
+        end if;
+      end for;
+    end for;
+  end while;
+
+  if not Changed then
+    return Graph;
+  end if;
+
+  var Output: Ssa.Graph := Graph;
+  RewriteUses(var Output, Alias);
+  return Output;
+end function;
+
+function MergeBlocks(Graph: Ssa.Graph): Ssa.Graph;
+begin
+  const BCount: int64 := Graph.Blocks.Length();
+  var Output: Ssa.Graph := Graph;
+  const Preds: Mem.Address := Scratch.NewU64(BCount);
+  for B: int64 := 0 to BCount - 1 do
+    for Edge: Ssa.Edge in Output.Blocks[B].Edges do
+      Scratch.SetU64(Preds, Edge.Target, Scratch.GetU64(Preds, Edge.Target) + cast 1 as uint64);
+    end for;
+  end for;
+
+  var Rewritten: boolean := false;
+  for B: int64 := 0 to BCount - 1 do
+    var Body: Ssa.Block := Output.Blocks[B];
+    var Dirty: boolean := false;
+    for E: int64 := 0 to Body.Edges.Length() - 1 do
+      var Target: int64 := Body.Edges[E].Target;
+      var Args: array of int64 := Body.Edges[E].Arguments;
+      var Steps: int64 := 0;
+      while (Target > 0) and (Steps < 8) do
+        const Next: Ssa.Block := Output.Blocks[Target];
+        if (Next.Parameters.Length() = 0) and (Next.Operations.Length() = 0)
+          and (Next.Terminator = Op.TermJump) and not Next.Backward
+          and (Next.Edges[0].Target <> Target) and (Next.Edges[0].Arguments.Length() = 0)
+        then
+          Scratch.SetU64(Preds, Target, Scratch.GetU64(Preds, Target) - cast 1 as uint64);
+          Target := Next.Edges[0].Target;
+          Scratch.SetU64(Preds, Target, Scratch.GetU64(Preds, Target) + cast 1 as uint64);
+          Args := [];
+          Rewritten := true;
+          Dirty := true;
+          Steps := Steps + 1;
+        else
+          break;
+        end if;
+      end while;
+
+      if Dirty then
+        Body.Edges[E].Target := Target;
+        Body.Edges[E].Arguments := Args;
+      end if;
+    end for;
+
+    if Dirty then
+      Output.Blocks[B] := Body;
+    end if;
+  end for;
+
+  var Alias: Mem.Address := Mem.NullAddress;
+  var Merged: boolean := false;
+  for B: int64 := 0 to BCount - 1 do
+    if (B > 0) and (Scratch.GetU64(Preds, B) = cast 0 as uint64) then
+      continue;
+    end if;
+
+    while (Output.Blocks[B].Terminator = Op.TermJump) and not Output.Blocks[B].Backward do
+      const T: int64 := Output.Blocks[B].Edges[0].Target;
+      if (T <= 0) or (T = B) or (Scratch.GetU64(Preds, T) <> cast 1 as uint64) then
+        break;
+      end if;
+
+      const TargetBlock: Ssa.Block := Output.Blocks[T];
+      const Args: array of int64 := Output.Blocks[B].Edges[0].Arguments;
+      if TargetBlock.Parameters.Length() > 0 then
+        if Alias = Mem.NullAddress then
+          Alias := Scratch.NewIdx(Output.ValueTypes.Length());
+          SetIdentity(Alias, Output.ValueTypes.Length());
+        end if;
+
+        for P: int64 := 0 to TargetBlock.Parameters.Length() - 1 do
+          Scratch.SetIdx(Alias, TargetBlock.Parameters[P], Resolve(Alias, Args[P]));
+        end for;
+      end if;
+
+      var Host: Ssa.Block := Output.Blocks[B];
+      Host.Operations := Host.Operations + TargetBlock.Operations;
+      Host.Terminator := TargetBlock.Terminator;
+      Host.Operand := TargetBlock.Operand;
+      Host.Aux := TargetBlock.Aux;
+      Host.Edges := TargetBlock.Edges;
+      Host.Pc := TargetBlock.Pc;
+      Host.Backward := TargetBlock.Backward;
+      Output.Blocks[B] := Host;
+      Output.Blocks[T] := Ssa.Block(Terminator := Op.TermReturnVoid);
+      Scratch.SetU64(Preds, T, cast 0 as uint64);
+      Merged := true;
+    end while;
+  end for;
+
+  Scratch.Free(Preds);
+  if Merged then
+    if Alias <> Mem.NullAddress then
+      RewriteUses(var Output, Alias);
+      Scratch.Free(Alias);
+    end if;
+
+    return Compact(Output);
+  end if;
+
+  Scratch.Free(Alias);
+  if Rewritten then
+    return Compact(Output);
+  end if;
+
+  return Output;
+end function;
+
+// Propagate copies, fold trivial block parameters, and merge single-predecessor jump chains.
+public function Optimize(Graph: Ssa.Graph): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  const Propagated: Ssa.Graph := PropagateCopiesAndParams(Graph);
+  return MergeBlocks(Propagated);
+end function;
+
+end unit;
+

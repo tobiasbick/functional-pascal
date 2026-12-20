@@ -1,0 +1,163 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.ProcessIntrinsics;
+
+uses Compiler.Image.HostImports as HostImports;
+uses Compiler.Image.ProcessAbi as ProcessAbi;
+uses Compiler.Image.Types as Types;
+uses Compiler.Lowering.Expressions.Intrinsics.HostCalls as Calls;
+uses Compiler.Lowering.Symbols.ProcessTypes as ProcessTypes;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Compile the native process operation Member for CallId at Position, using CompileExpression for
+// arguments. Emit the host import call and publish its result.
+public procedure EmitCall(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Member: string;
+  Position: int64
+);
+begin
+  var Import: int64 := -1;
+  case Member of
+    when 'Start', 'StartDetached', 'StartTerminal', 'StartRedirected':
+      const Handle: int64 := ProcessAbi.HandleType();
+      const Returned: int64 := Types.InternType(Wire.KindResult, Handle, Wire.IoErrorType);
+      const Arguments: int64 := Types.InternType(Wire.KindArray, Wire.StringType, 0);
+      const Common: array of int64 := [
+        Wire.StringType, Arguments, Wire.StringType, Arguments, Wire.BooleanType, Wire.UInt64Type
+      ];
+      if Member = 'Start' then
+        Import := HostImports.HostImport('process.start', Returned, Common, false);
+      elsif Member = 'StartDetached' then
+        const Pid: int64 := Types.InternType(Wire.KindResult, Wire.Int64Type, Wire.IoErrorType);
+        Import := HostImports.HostImport('process.detached', Pid, Common, false);
+      elsif Member = 'StartTerminal' then
+        Import := HostImports.HostImport(
+          'process.start_terminal',
+          Returned,
+          Common + [Wire.UInt64Type],
+          false
+        );
+      else
+        const File: int64 := HostImports.FileReaderType();
+        const Signature: int64 := Types.SignatureWithModes(
+          Returned, Common + [Wire.UInt64Type, File, File, File],
+          [
+            Wire.ModeValue, Wire.ModeValue, Wire.ModeValue, Wire.ModeValue, Wire.ModeValue,
+            Wire.ModeValue, Wire.ModeValue, Wire.ModeResource, Wire.ModeResource, Wire.ModeResource
+          ]
+        );
+        Import := HostImports.HostImportWithSignature('process.start_redirected', Signature, false);
+      end if;
+    when 'ResizeTerminal':
+      const Returned: int64 := Types.InternType(
+        Wire.KindResult,
+        Wire.BooleanType,
+        Wire.IoErrorType
+      );
+      const Signature: int64 := Types.SignatureWithModes(
+        Returned, [ProcessAbi.HandleType(), Wire.UInt64Type], [Wire.ModeResource, Wire.ModeValue]
+      );
+      Import := HostImports.HostImportWithSignature('process.resize_terminal', Signature, false);
+    when 'SubscribeSignals':
+      const Returned: int64 := Types.InternType(
+        Wire.KindResult,
+        ProcessAbi.SignalType(),
+        Wire.IoErrorType
+      );
+      Import := HostImports.HostImport('signal.subscribe', Returned, [], false);
+    when 'WaitSignal':
+      const Returned: int64 := Types.InternType(Wire.KindResult, Wire.UInt64Type, Wire.IoErrorType);
+      const Signature: int64 := Types.SignatureWithModes(
+        Returned, [ProcessAbi.SignalType(), Wire.UInt64Type], [Wire.ModeResource, Wire.ModeValue]
+      );
+      Import := HostImports.HostImportWithSignature('signal.wait', Signature, false);
+    when 'ShareChild':
+      const Returned: int64 := Types.InternType(Wire.KindResult, Wire.UInt64Type, Wire.IoErrorType);
+      const Signature: int64 := Types.SignatureWithModes(
+        Returned,
+        [ProcessAbi.HandleType()],
+        [Wire.ModeResource]
+      );
+      Import := HostImports.HostImportWithSignature('process.share', Signature, false);
+    when 'ReadOutput':
+      const Returned: int64 := Types.InternType(Wire.KindResult, Wire.BytesType, Wire.IoErrorType);
+      Import := HostImports.HostImport(
+        'process.output',
+        Returned,
+        [Wire.UInt64Type, Wire.UInt64Type, Wire.UInt64Type],
+        false
+      );
+    when 'SharedWrite':
+      const Returned: int64 := Types.InternType(Wire.KindResult, Wire.UInt64Type, Wire.IoErrorType);
+      Import := HostImports.HostImport(
+        'process.shared_write',
+        Returned,
+        [Wire.UInt64Type, Wire.BytesType, Wire.UInt64Type],
+        false
+      );
+    when 'SharedClose':
+      const Returned: int64 := Types.InternType(
+        Wire.KindResult,
+        Wire.BooleanType,
+        Wire.IoErrorType
+      );
+      Import := HostImports.HostImport('process.shared_close', Returned, [Wire.UInt64Type], false);
+    when 'Next':
+      Import := ProcessTypes.ResolveNext().ImportIndex;
+    when 'Stop', 'CloseStdin', 'RequestStop':
+      const Handle: int64 := ProcessAbi.HandleType();
+      const Returned: int64 := Types.InternType(
+        Wire.KindResult,
+        Wire.BooleanType,
+        Wire.IoErrorType
+      );
+      const Signature: int64 := Types.SignatureWithModes(Returned, [Handle], [Wire.ModeResource]);
+      const Operation: string := case Member of
+        when 'CloseStdin': 'process.close_stdin';
+        when 'RequestStop': 'process.request_stop';
+        else 'process.stop';
+      end case;
+      Import := HostImports.HostImportWithSignature(Operation, Signature, false);
+    when 'WriteStdin':
+      const Handle: int64 := ProcessAbi.HandleType();
+      const Returned: int64 := Types.InternType(Wire.KindResult, Wire.UInt64Type, Wire.IoErrorType);
+      const Signature: int64 := Types.SignatureWithModes(
+        Returned,
+        [Handle, Wire.BytesType, Wire.UInt64Type],
+        [Wire.ModeResource, Wire.ModeValue, Wire.ModeValue]
+      );
+      Import := HostImports.HostImportWithSignature('process.write_stdin', Signature, false);
+    when 'Clock', 'ClockNanoseconds', 'WallClock', 'TerminalInfo':
+      const Returned: int64 := Types.InternType(Wire.KindResult, Wire.UInt64Type, Wire.IoErrorType);
+      const Operation: string := case Member of
+        when 'Clock': 'process.clock';
+        when 'ClockNanoseconds': 'process.clock_ns';
+        when 'WallClock': 'process.wall_clock';
+        else 'process.terminal_info';
+      end case;
+      Import := HostImports.HostImport(Operation, Returned, [], Member = 'WallClock');
+    when 'WindowsTimeZone':
+      const Returned: int64 := Types.InternType(Wire.KindResult, Wire.UInt64Type, Wire.IoErrorType);
+      Import := HostImports.HostImport(
+        'process.windows_time_zone',
+        Returned,
+        [Wire.UInt64Type],
+        false
+      );
+    when 'Environment':
+      const Returned: int64 := Types.InternType(Wire.KindResult, Wire.StringType, Wire.IoErrorType);
+      Import := HostImports.HostImport('process.env', Returned, [Wire.StringType], true);
+    else
+      Origin.FailAt(Position, 'Unknown native process routine ' + Member);
+  end case;
+
+  Calls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+end procedure;
+
+end unit;
+

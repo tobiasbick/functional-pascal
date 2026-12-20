@@ -1,0 +1,473 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.TypeCheck;
+
+uses Compiler.Semantic.Declarations.Shapes as Shapes;
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Interop.Pointers as Pointers;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Constraints as Constraints;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Semantic.Types.RecursiveTypes as Recursion;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+function DirectType(Tree: Pool.Pool; Node: Nodes.Node): int64;
+begin
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Pool.Read(Tree, Child);
+    if Nodes.IsType(Item.Tag) then
+      return Child;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+function NodeSpan(Node: Nodes.Node): Nodes.Span;
+begin
+  if Node.Tag = Nodes.Kind.NamedType then
+    return Model.NameRange(Node);
+  end if;
+
+  return Nodes.Span(StartByte := Node.StartByte, EndByte := Node.EndByte);
+end function;
+
+procedure Report(var UnitData: Model.UnitSemantics; Where: Nodes.Span; Message: string);
+begin
+  Model.Problem(var UnitData, Where, Codes.Compile, Message);
+end procedure;
+
+procedure CheckErrorFields(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol
+);
+begin
+  for Name: string in Entry.Members do
+    const Member: Model.Symbol := Model.SymbolAt(State, Entry.Members[Name]);
+    if Member.Kind <> Model.SymbolKind.EnumVariant then
+      continue;
+    end if;
+
+    for Param: int64 in Member.Parameters do
+      const Field: Model.Symbol := Model.SymbolAt(State, Param);
+      if Field.Name = 'Cause' then
+        if not Ownership.Satisfies(State, Field.TypeId, Types.Constraint.ErrorFamily) then
+          Report(var UnitData, Field.NameSpan, 'The Cause field must have an Error type');
+        end if;
+      elsif not Ownership.Satisfies(State, Field.TypeId, Types.Constraint.PrintValue) then
+        Report(var UnitData, Field.NameSpan, 'An error payload field must have a Printable type');
+      end if;
+    end for;
+  end for;
+end procedure;
+
+procedure ValidateNamed(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Tree: Pool.Pool;
+  Node: Nodes.Node;
+  Info: Model.Expression;
+  AllowOpaque: boolean
+);
+begin
+  const Where: Nodes.Span := Model.NameRange(Node);
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Info.TypeId);
+  if not AllowOpaque and (Shape.Tag = Types.Kind.OpaqueValue) and (Shape.Declaration >= 0) then
+    Report(var UnitData, Where, 'An opaque C type can only appear as a cpointer target');
+  end if;
+  var Child: int64 := Node.FirstChild;
+  var Arguments: array of int64 := [];
+  while Child >= 0 do
+    ValidateTypeNode(var State, var UnitData, Tree, Child, false);
+    Arguments := Arguments + [Model.ExpressionAt(UnitData, Child).TypeId];
+    Child := Pool.Read(Tree, Child).NextSibling;
+  end while;
+
+  if Info.SymbolId < 0 then
+    if (Info.TypeId <> Types.Pending) and (Node.FirstChild >= 0) then
+      Model.Problem(var UnitData, Where, Codes.TypeArity, 'Incorrect number of type arguments');
+    end if;
+
+    return;
+  end if;
+  const Target: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+  if Types.Read(State.TypeTable, Target.TypeId).Tag = Types.Kind.ConstraintValue then
+    Report(var UnitData, Where, 'The constraint ' + Target.Name + ' cannot be used as a type');
+    return;
+  end if;
+
+  if (Target.QualifiedName = Interop.UnitName + '.Block') and (Arguments.Length() = 1)
+    and (Arguments[0] <> Types.Pending)
+    and (Types.Read(State.TypeTable, Arguments[0]).Tag <> Types.Kind.TypeParameter)
+    and not Interop.Compatible(State, Arguments[0])
+  then
+    Report(var UnitData, Where, 'C.Block needs a C-compatible element type');
+  end if;
+  const Expected: int64 := Target.TypeParameters.Length();
+  if (Expected > 0) and (Node.FirstChild < 0) then
+    Model.Problem(var UnitData, Where, Codes.TypeArity, 'Expected of after the generic type');
+    return;
+  end if;
+
+  if (Node.FirstChild >= 0) and (Arguments.Length() <> Expected) then
+    Model.Problem(var UnitData, Where, Codes.TypeArity, 'Incorrect number of type arguments');
+    return;
+  end if;
+
+  const Applied: Generics.Arguments := Generics.Receiver(State, Info.TypeId);
+  for Slot: int64 := 0 to Arguments.Length() - 1 do
+    const Parameter: Model.Symbol := Model.SymbolAt(State, Target.TypeParameters[Slot]);
+    const Bound: Types.Constraint := Types.Read(State.TypeTable, Parameter.TypeId).Bound;
+    var Meets: boolean := Ownership.Satisfies(State, Arguments[Slot], Bound);
+    for Application: int64 in Parameter.Conformances do
+      const Required: int64 := Generics.Substitute(
+        var State,
+        Application,
+        Applied
+      );
+      Meets := Meets and Constraints.Meets(var State, Arguments[Slot], Required);
+    end for;
+
+    if not Meets then
+      Model.Problem(
+        var UnitData,
+        Where,
+        Codes.ConstraintFailure,
+        'Type argument does not satisfy the constraint on ' + Parameter.Name
+      );
+    end if;
+  end for;
+end procedure;
+
+procedure ValidateTypeNode(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Tree: Pool.Pool;
+  NodeId: int64;
+  AllowOpaque: boolean
+);
+begin
+  if NodeId < 0 then
+    return;
+  end if;
+  const Node: Nodes.Node := Pool.Read(Tree, NodeId);
+  const Info: Model.Expression := Model.ExpressionAt(UnitData, NodeId);
+  if Node.Tag = Nodes.Kind.NamedType then
+    if (Node.FirstChild < 0) and (Info.SymbolId < 0) then
+      return;
+    end if;
+
+    ValidateNamed(var State, var UnitData, Tree, Node, Info, AllowOpaque);
+    return;
+  end if;
+
+  if Node.Tag = Nodes.Kind.PointerType then
+    const TargetNode: int64 := Node.FirstChild;
+    ValidateTypeNode(var State, var UnitData, Tree, TargetNode, true);
+    if TargetNode >= 0 then
+      const TargetId: int64 := Model.ExpressionAt(UnitData, TargetNode).TypeId;
+      const Problem: string := Pointers.TargetProblem(State, TargetId);
+      if Problem <> '' then
+        Report(var UnitData, NodeSpan(Pool.Read(Tree, TargetNode)), Problem);
+      end if;
+    end if;
+
+    return;
+  end if;
+
+  if Node.Tag in [Nodes.Kind.ArrayType, Nodes.Kind.OptionType] then
+    ValidateTypeNode(var State, var UnitData, Tree, Node.FirstChild, false);
+    if (Node.Tag = Nodes.Kind.ArrayType) and (Node.FirstChild >= 0)
+      and (Pool.Read(Tree, Node.FirstChild).NextSibling >= 0)
+    then
+      if Types.FlexibleArray(Types.Read(State.TypeTable, Info.TypeId)) and not AllowOpaque then
+        Report(
+          var UnitData, NodeSpan(Node),
+          'A fixed array length must be positive outside a C flexible member or pointer target'
+        );
+      end if;
+      const ElementId: int64 := Model.ExpressionAt(UnitData, Node.FirstChild).TypeId;
+      if Interop.FlexibleRecord(State, ElementId) then
+        Report(
+          var UnitData,
+          NodeSpan(Node),
+          'A fixed C array needs a cpointer to a record with a flexible array member'
+        );
+      elsif (ElementId <> Types.Pending) and not Interop.Compatible(State, ElementId) then
+        Report(
+          var UnitData,
+          NodeSpan(Pool.Read(Tree, Node.FirstChild)),
+          'A fixed array needs a C-compatible element type'
+        );
+      end if;
+    end if;
+
+    return;
+  end if;
+
+  if Node.Tag = Nodes.Kind.DictType then
+    const KeyNode: int64 := Node.FirstChild;
+    ValidateTypeNode(var State, var UnitData, Tree, KeyNode, false);
+    if KeyNode >= 0 then
+      ValidateTypeNode(var State, var UnitData, Tree, Pool.Read(Tree, KeyNode).NextSibling, false);
+      const KeyId: int64 := Model.ExpressionAt(UnitData, KeyNode).TypeId;
+      if (KeyId <> Types.Pending) and not Ownership.Satisfies(
+        State,
+        KeyId,
+        Types.Constraint.EqualValue
+      )
+      then
+        Model.Problem(
+          var UnitData,
+          NodeSpan(Pool.Read(Tree, KeyNode)),
+          Codes.DictionaryKey,
+          'Dictionary keys cannot contain resources or callable values and must be Equatable'
+        );
+      end if;
+    end if;
+
+    return;
+  end if;
+
+  if Node.Tag = Nodes.Kind.ResultType then
+    const ValueNode: int64 := Node.FirstChild;
+    ValidateTypeNode(var State, var UnitData, Tree, ValueNode, false);
+    if ValueNode >= 0 then
+      const ErrorNode: int64 := Pool.Read(Tree, ValueNode).NextSibling;
+      ValidateTypeNode(var State, var UnitData, Tree, ErrorNode, false);
+      if ErrorNode >= 0 then
+        const ErrorId: int64 := Model.ExpressionAt(UnitData, ErrorNode).TypeId;
+        if (Types.Read(State.TypeTable, ErrorId).Tag = Types.Kind.TypeParameter)
+          and not Ownership.Satisfies(State, ErrorId, Types.Constraint.ErrorFamily)
+        then
+          Report(
+            var UnitData,
+            NodeSpan(Pool.Read(Tree, ErrorNode)),
+            'A generic result error parameter needs the Error constraint'
+          );
+        end if;
+      end if;
+    end if;
+
+    return;
+  end if;
+
+  if Node.Tag = Nodes.Kind.CallableType then
+    if not AllowOpaque and (Pool.ChildOf(Tree, Node, Nodes.Kind.Variadic) >= 0) then
+      Report(var UnitData, NodeSpan(Node), 'Variadic callable types need cpointer of');
+    end if;
+    var Child: int64 := Node.FirstChild;
+    while Child >= 0 do
+      const Item: Nodes.Node := Pool.Read(Tree, Child);
+      if Item.Tag = Nodes.Kind.Parameter then
+        if Item.Name = 'Self' then
+          Report(
+            var UnitData,
+            Model.NameRange(Item),
+            'Self is only the first parameter of an instance method'
+          );
+        elsif Tokens.IsKeyword(Item.Name) then
+          Report(
+            var UnitData,
+            Model.NameRange(Item),
+            'Reserved keyword cannot be used as an identifier: ' + Item.Name
+          );
+        end if;
+
+        ValidateTypeNode(var State, var UnitData, Tree, Item.FirstChild, false);
+        if (Item.Modifier = 'var') and (Item.FirstChild >= 0) then
+          const ParamId: int64 := Model.ExpressionAt(UnitData, Item.FirstChild).TypeId;
+          if Ownership.Owns(State, ParamId) then
+            Model.Problem(
+              var UnitData,
+              Model.NameRange(Item),
+              Codes.ResourceVar, 'A resource cannot be passed as a var parameter'
+            );
+          end if;
+        end if;
+      else
+        ValidateTypeNode(var State, var UnitData, Tree, Child, false);
+      end if;
+
+      Child := Item.NextSibling;
+    end while;
+  end if;
+end procedure;
+
+// Validate a resolved type expression at NodeId in UnitData against State. AllowOpaque permits a
+// direct opaque C target.
+public procedure ValidateType(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  NodeId: int64;
+  AllowOpaque: boolean
+);
+begin
+  const Tree: Pool.Pool := UnitData.Source.Tree;
+  ValidateTypeNode(var State, var UnitData, Tree, NodeId, AllowOpaque);
+end procedure;
+
+procedure ValidateDeclNode(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Tree: Pool.Pool;
+  Id: int64
+);
+begin
+  const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+  const Node: Nodes.Node := Pool.Read(Tree, Entry.NodeId);
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Pool.Read(Tree, Child);
+    if Item.Tag in [
+      Nodes.Kind.Field,
+      Nodes.Kind.Variant,
+      Nodes.Kind.Method,
+      Nodes.Kind.Parameter
+    ]
+    then
+      const ChildId: int64 := Model.DeclarationAt(UnitData, Child);
+      if ChildId >= 0 then
+        ValidateDeclNode(var State, var UnitData, Tree, ChildId);
+      end if;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  if Entry.Kind = Model.SymbolKind.Parameter then
+    if Entry.IsMutable and Ownership.Owns(State, Entry.TypeId) then
+      Model.Problem(
+        var UnitData,
+        Entry.NameSpan,
+        Codes.ResourceVar,
+        'A resource cannot be passed as a var parameter'
+      );
+    end if;
+
+    if Entry.Name = 'Self' then
+      const Owner: Model.Symbol := Model.SymbolAt(State, Entry.EnclosingSymbol);
+      const Allowed: boolean := (Owner.Kind = Model.SymbolKind.Method)
+        and not ('static ' in Owner.Modifier) and (Owner.Parameters.Length() > 0)
+        and (Owner.Parameters[0] = Entry.Id);
+      if not Allowed then
+        Report(
+          var UnitData,
+          Entry.NameSpan,
+          'Self is only the first parameter of an instance method'
+        );
+      end if;
+    end if;
+  end if;
+
+  if (Entry.TypeParameters.Length() > 0) and (Node.Tag in [
+    Nodes.Kind.TypeAlias,
+    Nodes.Kind.DistinctType,
+    Nodes.Kind.SubrangeType,
+    Nodes.Kind.OpaqueType,
+    Nodes.Kind.AnnotationType
+  ])
+  then
+    Report(
+      var UnitData,
+      Entry.NameSpan,
+      'Only records, enums and errors may declare type parameters'
+    );
+    return;
+  end if;
+  const TypeNode: int64 := DirectType(Tree, Node);
+  if (TypeNode >= 0) and (Entry.EnclosingSymbol >= 0) then
+    // A direct reference to the enclosing constraint stands for the implementing type.
+    const Owner: int64 := if Entry.Kind = Model.SymbolKind.Parameter then
+      Model.SymbolAt(State, Entry.EnclosingSymbol).EnclosingSymbol
+    else
+      Entry.EnclosingSymbol
+    end if;
+    const Named: int64 := Model.ExpressionAt(UnitData, TypeNode).TypeId;
+    if (Owner >= 0) and (Constraints.DeclarationOf(State, Named) = Owner)
+      and (Named = Constraints.OwnType(var State, Owner))
+    then
+      return;
+    end if;
+  end if;
+
+  if TypeNode >= 0 then
+    const Flexible: boolean := (Entry.Kind = Model.SymbolKind.RecordField)
+      and Types.FlexibleArray(Types.Read(State.TypeTable, Entry.TypeId))
+      and Interop.Annotated(State, Entry.EnclosingSymbol, 'Layout');
+    const OpaqueAlias: boolean := (Node.Tag = Nodes.Kind.TypeAlias)
+      and (Pool.Read(Tree, TypeNode).Tag = Nodes.Kind.NamedType);
+    ValidateTypeNode(var State, var UnitData, Tree, TypeNode, Flexible or OpaqueAlias);
+    if Node.Tag = Nodes.Kind.DistinctType then
+      const BaseId: int64 := Model.ExpressionAt(UnitData, TypeNode).TypeId;
+      if (BaseId <> Types.Pending) and not (Types.Read(State.TypeTable, BaseId).Tag in [
+        Types.Kind.IntegerValue,
+        Types.Kind.FractionValue,
+        Types.Kind.TextValue,
+        Types.Kind.BoolValue
+      ])
+      then
+        Report(
+          var UnitData,
+          NodeSpan(Pool.Read(Tree, TypeNode)),
+          'Distinct base must be a numeric type, string or boolean'
+        );
+      end if;
+    end if;
+  end if;
+
+  Shapes.Check(State, var UnitData, Entry, Node);
+  if Node.Tag = Nodes.Kind.ErrorType then
+    CheckErrorFields(var State, var UnitData, Entry);
+  elsif Node.Tag = Nodes.Kind.ConstraintType then
+    Constraints.CheckDeclaration(var State, var UnitData, Entry);
+  elsif Node.Tag = Nodes.Kind.RecordType then
+    Constraints.CheckClauses(var State, var UnitData, Entry);
+  end if;
+
+  if Node.Tag in [
+    Nodes.Kind.RecordType,
+    Nodes.Kind.EnumType,
+    Nodes.Kind.ErrorType
+  ]
+  then
+    Recursion.Validate(var State, var UnitData, Entry);
+  end if;
+end procedure;
+
+// Validate resolved declaration Id in UnitData against State, including signatures, constraints,
+// ownership rules, error payloads, and generic layouts.
+public procedure ValidateDeclaration(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Id: int64
+);
+begin
+  const Tree: Pool.Pool := UnitData.Source.Tree;
+  ValidateDeclNode(var State, var UnitData, Tree, Id);
+end procedure;
+
+// Check the resolved TypeId of an escaping parameter Item in UnitData against State.
+public procedure Callback(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Item: Nodes.Node;
+  TypeId: int64
+);
+begin
+  if Types.Read(State.TypeTable, TypeId).Tag <> Types.Kind.Callable then
+    Report(var UnitData, Model.NameRange(Item), 'escaping requires a callback parameter');
+  end if;
+end procedure;
+
+end unit;
+

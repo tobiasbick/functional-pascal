@@ -1,0 +1,481 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Harness;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Path;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Process.Native as Clock;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Native as ByteOps;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// Owns a temporary conformance directory and removes it when released.
+public type Scratch = record
+  // Path of the directory owned by this value.
+  public Directory: string;
+
+  release procedure Drop(Self: Scratch);
+  begin
+    discard Dir.DeleteTree(Self.Directory);
+  end procedure;
+end record;
+
+// Captured UTF-8 output from a native process.
+public type Execution = record
+  // Standard output emitted by the child process.
+  public Output: string;
+  // Standard error emitted by the child process.
+  public Diagnostic: string;
+end record;
+
+// Joins the relative path `Relative` to `Base` using native path rules.
+public function Join(Base: string; Relative: string): string;
+begin
+  return Path.Join(Base, Relative, Path.NativeStyle());
+end function;
+
+// Quote a source path in expectations for JSON returned by the CLI.
+public function JsonPath(Base: string; Relative: string): string;
+begin
+  return Json.Quote(Join(Base, Relative));
+end function;
+
+// Find the repository containing this suite's temporary executable.
+public function Repository(): string;
+begin
+  const Style: Path.Style := Path.NativeStyle();
+  var Directory: string := Path.Parent(Process.ExecutablePath(), Style);
+  while Directory <> '' do
+    if Fs.Stat(Join(Directory, 'fpas.workspace')) is Ok(_) then
+      return Directory;
+    end if;
+    const Parent: string := Path.Parent(Directory, Style);
+    if Parent = Directory then
+      break;
+    end if;
+
+    Directory := Parent;
+  end while;
+
+  panic('Cannot locate the conformance repository');
+end function;
+
+// Resolves a fixture path `Relative` to the repository's `tests/fpas` directory.
+public function Fixture(Relative: string): string;
+begin
+  return Join(Repository(), 'tests/fpas/' + Relative);
+end function;
+
+// Return the published FPAS compiler path for the current host.
+public function CompilerPath(): string;
+begin
+  const Name: string := if Process.Platform() = 'windows' then
+    'fpas.exe'
+  else
+    'fpas'
+  end if;
+  return Join(Repository(), 'bin/' + Name);
+end function;
+
+// Render Value as decimal digits for fixture names and test messages.
+public function Digits(Value: uint64): string;
+begin
+  const Tail: string := string.FromCodePoint(48 + cast (Value mod 10) as int64);
+  if Value < 10 then
+    return Tail;
+  end if;
+
+  return Digits(Value div 10) + Tail;
+end function;
+
+// Creates and returns an owned scratch directory under `.bootstrap/conformance`.
+public function NewScratch(): Scratch;
+begin
+  const Base: string := Join(Repository(), '.bootstrap/conformance');
+  discard Dir.CreateAll(Base).Unwrap();
+  const Stamp: string := Process.Platform() + '-' + Digits(Clock.Clock().Unwrap());
+  for Attempt: uint64 := 0 to 99 do
+    const Candidate: string := Join(Base, Stamp + '-' + Digits(Attempt));
+    case Dir.Create(Candidate) of
+      when Ok(const Created: boolean):
+        if Created then
+          return Scratch(Directory := Candidate);
+        end if;
+      when Error(Fs.IoError.AlreadyExists):
+        null;
+      when Error(_):
+        Assert.Fail('Cannot create the conformance test directory');
+    end case;
+  end for;
+
+  panic('Cannot reserve a conformance test directory');
+end function;
+
+// Writes the UTF-8 text `Content` to file `Name` under `Directory`.
+public procedure Write(Directory: string; Name: string; Content: string);
+begin
+  discard File.WriteText(Join(Directory, Name), Content).Unwrap();
+end procedure;
+
+// Writes the bytes in `Content` to file `Name` under `Directory`.
+public procedure WriteBytes(Directory: string; Name: string; Content: array of uint8);
+begin
+  discard File.WriteBytes(Join(Directory, Name), Content).Unwrap();
+end procedure;
+
+function ExecuteWithOptions(
+  Name: string;
+  WorkingDirectory: string;
+  Arguments: array of string;
+  Environment: dict of string to string;
+  Unset: array of string;
+  Expected: int64;
+  Timeout: uint64
+): Execution;
+begin
+  case Child.RunWithOptions(
+    Name, Arguments,
+    Child.StartOptions(
+      WorkingDirectory := WorkingDirectory, Environment := Environment,
+      UnsetEnvironment := Unset
+    ),
+    Child.RunLimits(TimeoutMs := Timeout)
+  ) of
+    when Ok(const Captured: Child.RunOutput):
+      const Output: string := Utf8.Decode(Captured.Stdout).Unwrap();
+      const Diagnostic: string := Utf8.Decode(Captured.Stderr).Unwrap();
+      if Captured.Status <> Child.ExitStatus.Exited(Expected) then
+        const Invocation: string := if Arguments.Length() = 0 then
+          Name
+        else
+          Name + ' ' + Arguments[0]
+        end if;
+        Assert.Fail(
+          Invocation + ' returned an unexpected exit status, expected ' +
+          Digits(cast Expected as uint64) + #10 + Output + Diagnostic
+        );
+      end if;
+
+      return Execution(Output := Output, Diagnostic := Diagnostic);
+    when Error(Fs.IoError.Timeout):
+      panic(Name + ' timed out');
+    when Error(Fs.IoError.Limit):
+      panic(Name + ' exceeded the output limit');
+    when Error(_):
+      panic('Cannot launch or collect output from ' + Name);
+  end case;
+end function;
+
+function Execute(
+  Name: string;
+  WorkingDirectory: string;
+  Arguments: array of string;
+  Expected: int64;
+  Timeout: uint64
+): Execution;
+begin
+  return ExecuteWithOptions(Name, WorkingDirectory, Arguments, [:], [], Expected, Timeout);
+end function;
+
+// Runs `fpas` with `Arguments` from `WorkingDirectory` and checks that its
+// exit code is `Expected`. Returns both captured streams.
+public function Compiler(
+  WorkingDirectory: string;
+  Arguments: array of string;
+  Expected: int64
+): Execution;
+begin
+  return Execute(CompilerPath(), WorkingDirectory, Arguments, Expected, 120000);
+end function;
+
+// Runs `fpas` with `Arguments` and explicit environment updates from `WorkingDirectory` and checks
+// that its exit code is `Expected`. Returns both captured streams.
+public function CompilerWithEnv(
+  WorkingDirectory: string;
+  Arguments: array of string;
+  Environment: dict of string to string;
+  Unset: array of string;
+  Expected: int64
+): Execution;
+begin
+  return ExecuteWithOptions(
+    CompilerPath(),
+    WorkingDirectory,
+    Arguments,
+    Environment,
+    Unset,
+    Expected,
+    120000
+  );
+end function;
+
+// Runs `fpas` with `Arguments` from `WorkingDirectory` and checks that its
+// exit code is `Expected`. `Timeout` is in milliseconds, with zero disabling
+// the limit. Returns both captured streams.
+public function CompilerWithTimeout(
+  WorkingDirectory: string;
+  Arguments: array of string;
+  Expected: int64;
+  Timeout: uint64
+): Execution;
+begin
+  return Execute(CompilerPath(), WorkingDirectory, Arguments, Expected, Timeout);
+end function;
+
+function FindPart(Bytes: array of uint8; Part: array of uint8; Offset: int64): int64;
+begin
+  for Start: int64 := Offset to Bytes.Length() - Part.Length() do
+    var Matches: boolean := true;
+    for I: int64 := 0 to Part.Length() - 1 do
+      if Bytes[Start + I] <> Part[I] then
+        Matches := false;
+        break;
+      end if;
+    end for;
+
+    if Matches then
+      return Start;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Checks that `Actual` contains `Fragments` in order. An empty array requires
+// empty text.
+public procedure ExpectText(Actual: string; Fragments: array of string);
+begin
+  if Fragments.Length() = 0 then
+    Assert.Equal('', Actual);
+    return;
+  end if;
+  const Bytes: array of uint8 := Actual.ToUtf8Bytes();
+  var Offset: int64 := 0;
+  for Fragment: string in Fragments do
+    const Part: array of uint8 := Fragment.ToUtf8Bytes();
+    const Hit: int64 := FindPart(Bytes, Part, Offset);
+    if Hit < 0 then
+      Assert.Fail('Expected the next fragment "' + Fragment + '" in:' + #10 + Actual);
+    end if;
+
+    Offset := Hit + Part.Length();
+  end for;
+end procedure;
+
+// Returns text from `Actual` between the first `Opening` delimiter and the
+// next `Closing` delimiter. Fails when either delimiter is missing.
+public function TextBetween(Actual: string; Opening: string; Closing: string): string;
+begin
+  const Bytes: array of uint8 := Actual.ToUtf8Bytes();
+  const OpenBytes: array of uint8 := Opening.ToUtf8Bytes();
+  const Found: int64 := FindPart(Bytes, OpenBytes, 0);
+  if Found < 0 then
+    Assert.Fail('Missing opening delimiter in:' + #10 + Actual);
+  end if;
+  const Start: int64 := Found + OpenBytes.Length();
+  const Past: int64 := FindPart(Bytes, Closing.ToUtf8Bytes(), Start);
+  if Past < 0 then
+    Assert.Fail('Missing closing delimiter in:' + #10 + Actual);
+  end if;
+
+  return Utf8.Decode(ByteOps.SliceBytes(Bytes, Start, Past - Start)).Unwrap();
+end function;
+
+// Builds `SourcePath` to `Image` from `WorkingDirectory`. Checks that the build succeeds without
+// standard error text.
+public procedure Compile(WorkingDirectory: string; SourcePath: string; Image: string);
+begin
+  const Checked: Execution := Compiler(WorkingDirectory, ['check', '--', SourcePath], 0);
+  ExpectText(Checked.Diagnostic, []);
+  const ResultRow: Execution := Compiler(WorkingDirectory, ['build', '--', SourcePath, Image], 0);
+  ExpectText(ResultRow.Diagnostic, []);
+end procedure;
+
+// Runs `Image` from `WorkingDirectory` with guest `Arguments`. Checks exit
+// code `Expected`, exact standard `Output` and stderr `Fragments`.
+public procedure Run(
+  WorkingDirectory: string;
+  Image: string;
+  Arguments: array of string;
+  Expected: int64;
+  Output: string;
+  Fragments: array of string
+);
+begin
+  const ResultRow: Execution := Execute(
+    Join(WorkingDirectory, Image),
+    WorkingDirectory,
+    Arguments,
+    Expected,
+    30000
+  );
+  Assert.Equal(Output, ResultRow.Output);
+  ExpectText(ResultRow.Diagnostic, Fragments);
+end procedure;
+
+// Runs compiled `Image` under `WorkingDirectory` with explicit environment updates and checks exit
+// code `Expected` and exact standard `Output`.
+public function RunWithEnv(
+  WorkingDirectory: string;
+  Image: string;
+  Arguments: array of string;
+  Environment: dict of string to string;
+  Unset: array of string;
+  Expected: int64;
+  Output: string
+): Execution;
+begin
+  const ResultRow: Execution := ExecuteWithOptions(
+    Join(WorkingDirectory, Image), WorkingDirectory, Arguments,
+    Environment, Unset, Expected, 30000
+  );
+  Assert.Equal(Output, ResultRow.Output);
+  return ResultRow;
+end function;
+
+// Builds the fixture at `RelativeFixture` under `tests/fpas` in a scratch
+// directory. Checks exit code `Expected`, exact standard `Output` and stderr
+// `Fragments` when running its image.
+public procedure CompileAndRun(
+  RelativeFixture: string;
+  Expected: int64;
+  Output: string;
+  Fragments: array of string
+);
+begin
+  using const Work: Scratch := NewScratch();
+  Compile(Work.Directory, Fixture(RelativeFixture), 'program.elf');
+  Run(Work.Directory, 'program.elf', [], Expected, Output, Fragments);
+end procedure;
+
+// Checks that both `check` and `build` reject `SourcePath` from `WorkingDirectory` with the same
+// diagnostics and that stderr contains `Fragments`.
+public procedure Reject(WorkingDirectory: string; SourcePath: string; Fragments: array of string);
+begin
+  const Checked: Execution := Compiler(WorkingDirectory, ['check', '--', SourcePath], 1);
+  const Built: Execution := Compiler(
+    WorkingDirectory,
+    ['build', '--', SourcePath, 'program.elf'],
+    1
+  );
+  ExpectText(Checked.Diagnostic, Fragments);
+  Assert.Equal(Checked.Diagnostic, Built.Diagnostic);
+  const Repeated: Execution := Compiler(WorkingDirectory, ['check', '--', SourcePath], 1);
+  Assert.Equal(Built.Diagnostic, Repeated.Diagnostic);
+end procedure;
+
+// Checks that `check` and `build` reject the fixture at `RelativeFixture` under `tests/fpas` with
+// stderr `Fragments`.
+public procedure RejectFixture(RelativeFixture: string; Fragments: array of string);
+begin
+  using const Work: Scratch := NewScratch();
+  Reject(Work.Directory, Fixture(RelativeFixture), Fragments);
+end procedure;
+
+// Checks that `check` and `build` reject source text `Content` with stderr `Fragments`.
+public procedure RejectSource(Content: string; Fragments: array of string);
+begin
+  using const Work: Scratch := NewScratch();
+  Write(Work.Directory, 'fixture.fpas', Content);
+  Reject(Work.Directory, 'fixture.fpas', Fragments);
+end procedure;
+
+// Checks that `Statements` in a sample program fail to compile with stderr
+// `Fragments`.
+public procedure RejectStatements(Statements: string; Fragments: array of string);
+begin
+  RejectSource(
+    'program Rejected;'#10'uses Std.Console as Console; uses Std.Io.Fs as Fs;'#10 +
+    'function F(A: int64): int64;'#10'begin'#10'  return A;'#10'end function;'#10 +
+    'procedure P(B: boolean);'#10'begin'#10'  null;'#10'end procedure;'#10 +
+    'begin'#10 + Statements + #10'end;'#10'end program;'#10, Fragments
+  );
+end procedure;
+
+// Checks that top-level `Declarations` in a sample program fail to compile
+// with stderr `Fragments`.
+public procedure RejectDeclarations(Declarations: string; Fragments: array of string);
+begin
+  RejectSource(
+    'program Rejected;'#10 + Declarations + #10'begin'#10'  null;'#10'end;'#10'end program;'#10,
+    Fragments
+  );
+end procedure;
+
+// Builds the source text `Content` in a scratch directory. Checks exit code
+// `Expected`, exact standard `Output` and stderr `Fragments` when running
+// its image.
+public procedure RunSource(
+  Content: string;
+  Expected: int64;
+  Output: string;
+  Fragments: array of string
+);
+begin
+  using const Work: Scratch := NewScratch();
+  Write(Work.Directory, 'fixture.fpas', Content);
+  Compile(Work.Directory, 'fixture.fpas', 'program.elf');
+  Run(Work.Directory, 'program.elf', [], Expected, Output, Fragments);
+end procedure;
+
+// Run the compiler in Work with Options and Data on stdin. Require exit status Expected.
+// Return the captured UTF-8 output and diagnostics.
+public function CompilerStdin(
+  Work: string;
+  Options: array of string;
+  Data: array of uint8;
+  Expected: int64
+): Execution;
+begin
+  using const Running: Child.Handle := Child.StartWithOptions(
+    CompilerPath(), ['--progress', 'off'] + Options,
+    Child.StartOptions(WorkingDirectory := Work, InteractiveStdin := true)
+  ).Unwrap();
+  if Data.Length() > 0 then
+    Assert.Equal(cast Data.Length() as uint64, Child.WriteStdin(Running, Data, 15000).Unwrap());
+  end if;
+
+  discard Child.CloseStdin(Running).Unwrap();
+  var Output: array of uint8 := [];
+  var Errors: array of uint8 := [];
+  var Status: option of Child.ExitStatus := None;
+  var Closed: boolean := false;
+  while (Status = None) or not Closed do
+    case Child.WaitNext(Running, 15000).Unwrap() of
+      when Some(Child.Event.Exited(const Code: Child.ExitStatus)):
+        Status := Some(Code);
+      when Some(Child.Event.Stdout(const Bytes: array of uint8)):
+        Output := Output + Bytes;
+      when Some(Child.Event.Stderr(const Bytes: array of uint8)):
+        Errors := Errors + Bytes;
+      when Some(Child.Event.OutputClosed):
+        Closed := true;
+      when None:
+        Assert.Fail('Timed out waiting for compiler stdin');
+    end case;
+  end while;
+  const Observed: Execution := Execution(
+    Output := Utf8.Decode(Output).Unwrap(), Diagnostic := Utf8.Decode(Errors).Unwrap()
+  );
+  if Status.Unwrap() <> Child.ExitStatus.Exited(Expected) then
+    Assert.Fail('Unexpected compiler stdin exit status: ' + Observed.Output + Observed.Diagnostic);
+  end if;
+
+  return Observed;
+end function;
+
+// Compare complete reports except for the command that produced them.
+public procedure ExpectSameDiagnostics(Checked: string; Built: string);
+begin
+  Assert.ContainsText('"command":"check"', Checked);
+  Assert.Equal(Strings.Replace(Checked, '"command":"check"', '"command":"build"'), Built);
+end procedure;
+
+end unit;
+

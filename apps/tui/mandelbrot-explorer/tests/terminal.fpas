@@ -1,0 +1,135 @@
+// [Documentation](../README.md#test)
+
+unit Tests.Terminal;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Terminal as Terminal;
+uses Std.Text.Utf8 as Utf8;
+
+const Home: string := 're -0.6000  im 0.0000  Breite 3.4000  n 80';
+const Unmodified: Console.Modifiers := Console.Modifiers(
+  Shift := false,
+  Alt := false,
+  Ctrl := false
+);
+
+function SdkCompiler(): string;
+begin
+  case Process.Environment('FPAS_APP_TEST_COMPILER') of
+    when Ok(const Configured: string):
+      return Configured;
+    when Error(_):
+      null;
+  end case;
+
+  return 'fpas';
+end function;
+
+function BuildExplorer(Directory: string): string;
+begin
+  const Image: string := Paths.Join(Directory, 'mandelbrot-explorer.exe', Paths.NativeStyle());
+  const Built: Child.RunOutput := Child.RunWithOptions(
+    SdkCompiler(), ['build', '--progress', 'off', 'mandelbrot-explorer.fpasproj', Image],
+    Child.StartOptions(WorkingDirectory := '..'), Child.RunLimits(TimeoutMs := 120000)
+  ).Unwrap();
+  if not (Built.Status is Child.ExitStatus.Exited(0)) then
+    Assert.Fail(Utf8.Decode(Built.Stderr).Unwrap());
+  end if;
+
+  return Image;
+end function;
+
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure RendersAndRespondsToInput();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'mandelbrot-explorer-test-').Unwrap();
+  const Image: string := BuildExplorer(Temp.Path(Scratch).Unwrap());
+  var Screen: Terminal.Observation := Terminal.Observe(56, 24, 5000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Image,
+    [],
+    Child.StartOptions(),
+    Screen
+  ).Unwrap();
+
+  Terminal.ExpectText(Session, var Screen, Home);
+  case Terminal.CellAt(Screen, Console.Cell(Column := 0, Row := 0)) of
+    when Some(const Pixel: Terminal.Cell):
+      Assert.Equal('▀', Pixel.Text);
+#if target.os = 'linux'
+      Assert.IsTrue(Pixel.Appearance.Foreground is Some(Terminal.Color.Rgb(_)));
+      Assert.IsTrue(Pixel.Appearance.Background is Some(Terminal.Color.Rgb(_)));
+#endif
+    when None:
+      Assert.Fail('Explorer frame did not have a first cell');
+  end case;
+#if target.os = 'linux'
+  const At: Console.Cell := Console.Cell(Column := 36, Row := 10);
+  Terminal.Send(Session, var Screen, Console.Event.MouseWheel(120, At, Unmodified));
+  Terminal.ExpectText(Session, var Screen, 're -0.3706  im 0.0540  Breite 1.8889  n 112');
+  Terminal.Click(Session, var Screen, Console.Button.Left, At, Unmodified);
+  Terminal.ExpectText(Session, var Screen, 're -0.0839  im 0.1214  Breite 1.8889  n 112');
+  Terminal.TypeText(Session, var Screen, 'r');
+  Terminal.ExpectText(Session, var Screen, Home);
+  Terminal.Send(Session, var Screen, Console.Event.MouseWheel(-120, At, Unmodified));
+  Terminal.ExpectText(Session, var Screen, 're -1.0129  im -0.0971  Breite 6.1200  n 80');
+  Terminal.Send(Session, var Screen, Console.Event.KeyPressed(Console.Key.Home, Unmodified));
+  Terminal.ExpectText(Session, var Screen, Home);
+#endif
+  Terminal.Resize(Session, var Screen, Console.Dimensions(Columns := 7, Rows := 3));
+  Terminal.ExpectLine(Session, var Screen, 0, 'Termina');
+  Terminal.Resize(Session, var Screen, Console.Dimensions(Columns := 56, Rows := 12));
+  Terminal.ExpectText(Session, var Screen, Home);
+  Terminal.TypeText(Session, var Screen, 'r');
+  Terminal.ExpectText(Session, var Screen, 're -0.6000  im 0.0000  Breite 6.8727  n 80');
+  Terminal.TypeText(Session, var Screen, 'q');
+  Terminal.ExpectExit(Session, var Screen, 0);
+#if target.os = 'linux'
+  Assert.IsFalse(Terminal.AlternateScreen(Screen));
+  Assert.IsTrue(Terminal.CursorVisible(Screen));
+#endif
+end procedure;
+
+#if target.os = 'linux'
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure ZoomKeepsTheWideFrameAndShowsDeepCoordinateChanges();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'mandelbrot-zoom-test-').Unwrap();
+  const Image: string := BuildExplorer(Temp.Path(Scratch).Unwrap());
+  var Screen: Terminal.Observation := Terminal.Observe(160, 24, 20000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Image, [], Child.StartOptions(), Screen
+  ).Unwrap();
+
+  Terminal.ExpectText(Session, var Screen, 'Breite 9.3913');
+  const ClickCell: Console.Cell := Console.Cell(Column := 100, Row := 11);
+  Terminal.Send(Session, var Screen, Console.Event.MouseWheel(-120, ClickCell, Unmodified));
+  Terminal.Click(Session, var Screen, Console.Button.Left, ClickCell, Unmodified);
+  Terminal.ExpectText(Session, var Screen, 're 0.6033');
+  Terminal.ExpectText(Session, var Screen, 'Breite 9.3913');
+
+  const StatusCell: Console.Cell := Console.Cell(Column := 0, Row := 23);
+  for Notch: int64 := 1 to 27 do
+    Terminal.Send(Session, var Screen, Console.Event.MouseWheel(120, StatusCell, Unmodified));
+  end for;
+
+  Terminal.ExpectText(Session, var Screen, 're 0.603260870');
+  Terminal.Click(
+    Session, var Screen, Console.Button.Left, Console.Cell(Column := 140, Row := 11), Unmodified
+  );
+  Terminal.ExpectText(Session, var Screen, 're 0.603261325');
+  Terminal.TypeText(Session, var Screen, 'q');
+  Terminal.ExpectExit(Session, var Screen, 0);
+end procedure;
+#endif
+
+end unit;
+

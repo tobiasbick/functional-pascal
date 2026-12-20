@@ -1,0 +1,160 @@
+// [Documentation](../../docs/mandelbrot.md)
+
+unit Fractal.Window;
+
+uses Std.Process as Process;
+uses Std.Text.Format as F;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Icons as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+
+uses Fractal.Mandelbrot.Render as R;
+uses Fractal.Mandelbrot.State as Child;
+uses Fractal.Mandelbrot.View as DocumentView;
+uses Fractal.State as S;
+
+type Node = Views.View of S.Message;
+
+function Change(Value: D.Event): S.Message;
+begin
+  return S.Message.Desktop(Value);
+end function;
+
+function Strip(Id: string; Content: D.Item): Node;
+begin
+  return Node.Desktop(
+    D.Scene(
+      Id := Id, Content := Content, Changed := Change
+    )
+  );
+end function;
+
+function Menus(M: S.Model): Node;
+begin
+  return Strip(
+    'menu', D.Item.Menus(
+      [
+        D.Menu(
+          Title := 'File', Items := [
+            D.Action(Key := 'new', Label := 'New Mandelbrot', Disabled := not S.CanAdd(M)),
+            D.Action(), D.Action(Key := 'exit', Label := 'Exit')
+          ]
+        ),
+        D.Menu(Title := 'View', Items := [D.Action(Key := 'layout', Label := 'Reset layout')])
+      ]
+    )
+  );
+end function;
+
+// Lift all child callbacks through the slot that owns this view.
+function Panel(Index: int64; Doc: Child.Model; Title: string): Node;
+begin
+  return Mapping.MapView(
+    DocumentView.Panel(Doc), function(Action: Child.Message): S.Message begin
+      return S.Message.Document(Index, Action);
+    end function, Title
+  );
+end function;
+
+// Build the host window and docked panels from M.
+public function View(M: S.Model): Node;
+begin
+  const Caption: Node := Node.TitleBar(
+    'title',
+    [Menus(M), Node.Spacer],
+    Nav.TitleBarStyle(
+      Title := 'FPAS Int',
+      Icon := I.Sparkles,
+      WindowButtons := Process.Platform() = 'windows'
+    )
+  );
+  var Children: array of Node := [];
+  var Layout: string := 'dock1 [';
+  for Index: int64 := 0 to M.Docs.Length() - 1 do
+    const Title: string := M.Panels[Index].Title;
+    Children := Children + [Panel(Index, M.Docs[Index], Title)];
+    if Index > 0 then
+      Layout := Layout + ',';
+    end if;
+
+    Layout := Layout + Title;
+  end for;
+  const Workspace: Node := Node.Desktop(
+    D.Scene(
+      Id := 'workspace',
+      Changed := Change,
+      Content := D.Item.Workspace(M.Panels, Layout + ']', M.Height - 72.0, M.ResetLayout),
+      Children := Children
+    )
+  );
+  const Status: Node := Strip(
+    'status', D.Item.Status(
+      [
+        D.Action(
+          Key := 'new',
+          Label := 'New Mandelbrot',
+          Icon := I.Plus,
+          Disabled := not S.CanAdd(M)
+        ),
+        D.Action(Spacer := true), D.Action(Label := 'Wheel to zoom   ·   Drag to pan or select'),
+        D.Action(Key := 'layout', Label := 'Reset layout', Icon := I.LayoutDashboard)
+      ], -1.0, ''
+    )
+  );
+  return Node.Appearance(
+    Nav.Theme.Dark,
+    Nav.Accent.Blue,
+    Node.Container(
+      L.BoxOptions(
+        Width := L.Extent.Fill,
+        Height := L.Extent.Fill,
+        Background := L.Color.Theme(L.ColorRole.Background)
+      ),
+      [Caption, Workspace, Status]
+    )
+  );
+end function;
+
+function RenderJob(
+  Index: int64;
+  Revision: int64;
+  Params: R.Parameters
+): Mvu.Subscription of S.Message;
+begin
+  const Id: string := 'render-' + F.Int64(Index, F.Radix.Decimal) + '-' +
+    F.Int64(Revision, F.Radix.Decimal);
+  return Mvu.Subscription(
+    Id := Id,
+    Work := function(Emit: procedure(Value: S.Message)): option of S.Message begin
+      return Some(S.Message.Document(Index, Child.Message.Rendered(Revision, R.Draw(Params))));
+    end function
+  );
+end function;
+
+// Keep the dock height in sync with the client area and render pending views in the background.
+public function Subscribe(M: S.Model): Events.Subscriptions of S.Message;
+begin
+  var Work: array of Mvu.Subscription of S.Message := [];
+  for Index: int64 := 0 to M.Docs.Length() - 1 do
+    if M.Panels[Index].Open and (M.Docs[Index].RenderedRevision <> M.Docs[Index].Revision) then
+      Work := Work + [RenderJob(Index, M.Docs[Index].Revision, M.Docs[Index].Params)];
+    end if;
+  end for;
+
+  return Events.Subscriptions(
+    ViewportChanged := Some(
+      function(Size: Events.Viewport): S.Message begin
+        return S.Message.Resize(Size.Height);
+      end function
+    ),
+    Work := Work
+  );
+end function;
+
+end unit;
+

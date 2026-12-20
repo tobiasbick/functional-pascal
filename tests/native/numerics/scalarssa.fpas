@@ -1,0 +1,341 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Tests.Native.Numerics.ScalarSsa;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ExecutesDeepMutualTailCalls();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/numerics/ssa_tail_calls.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'tail.exe');
+  Harness.Run(Work.Directory, 'tail.exe', [], 0, 'ok'#10, []);
+  // The profiler enables runtime hooks and takes the ordinary call path.
+  discard Harness.RunWithEnv(
+    Work.Directory, 'tail.exe', ['arc'], ['FPAS_NATIVE_ARC_STRESS': '1'], [], 0, 'ok'#10
+  );
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'tail.exe',
+    ['arc'],
+    ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_PROFILE_OUTPUT': 'tail.json'],
+    [],
+    0,
+    'ok'#10
+  );
+  Harness.Run(Work.Directory, 'tail.exe', ['contract'], 1, '', ['FP5104', 'Postcondition failed']);
+end procedure;
+
+function PackedRecord(Fields: int64): string;
+begin
+  var Declarations: string := '';
+  var Initializers: string := '';
+  for Index: int64 := 1 to Fields do
+    const Name: string := 'Field' + Format.Int64(Index, Format.Radix.Decimal);
+    Declarations := Declarations + 'public ' + Name + ': int64;'#10;
+    const Separator: string := if Index = 1 then
+      ''
+    else
+      ', '
+    end if;
+    Initializers := Initializers + Separator + Name + ' := 7';
+  end for;
+
+  return 'program PackedRecord;'#10'type Row = record'#10 + Declarations + 'end record;'#10 +
+    'var Current: Row := Row(' + Initializers + ');'#10 +
+    'begin if Current.Field' + Format.Int64(Fields, Format.Radix.Decimal) +
+    ' <> 7 then panic(''Wrong field''); end if; end;'#10'end program;'#10;
+end function;
+
+@Test.Theory
+@Test.InlineData(64, 0)
+@Test.InlineData(65, 1)
+procedure ReportsTheNativeRecordFieldLimit(Fields: int64; Status: int64);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'packed.fpas', PackedRecord(Fields));
+  discard Harness.Compiler(Work.Directory, ['check', 'packed.fpas'], 0);
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'packed.fpas', 'packed.exe'],
+    Status
+  );
+  if Status = 0 then
+    Harness.Run(Work.Directory, 'packed.exe', [], 0, '', []);
+  else
+    Assert.ContainsText('native object construction supports at most 64', Built.Diagnostic);
+  end if;
+end procedure;
+
+@Test.Fact
+procedure ExecutesBranchJoinsAndReportsReachableOverflow();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_accumulate.fpas'),
+    'ssa.exe'
+  );
+  Harness.Run(Work.Directory, 'ssa.exe', [], 0, '10 12 14 9223372036854775807'#10, []);
+  Harness.Run(
+    Work.Directory, 'ssa.exe', ['overflow'], 1, '', [
+      'FP5101: Integer overflow', 'at Accumulate (', 'ssa_accumulate.fpas:14)'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure ConstantJoinsPreserveResultsAndUnusedCheckedAddsStillTrap();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_constants.fpas'),
+    'constants.exe'
+  );
+  Harness.Run(Work.Directory, 'constants.exe', [], 0, '7 7 17 31'#10, []);
+  Harness.Run(
+    Work.Directory,
+    'constants.exe',
+    ['zero'],
+    1,
+    '',
+    ['FP5101: Integer division by zero']
+  );
+  Harness.Run(
+    Work.Directory, 'constants.exe', ['upper'], 1, '',
+    ['FP5101: Integer overflow', 'at Upper (', 'ssa_constants.fpas:30)']
+  );
+  Harness.Run(
+    Work.Directory, 'constants.exe', ['lower'], 1, '',
+    ['FP5101: Integer overflow', 'at Lower (', 'ssa_constants.fpas:41)']
+  );
+end procedure;
+
+@Test.Fact
+procedure EncodesOperandsParallelMovesAndEnumComparisons();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_operands.fpas'),
+    'operands.exe'
+  );
+  Harness.Run(Work.Directory, 'operands.exe', [], 0, 'ok'#10, []);
+end procedure;
+
+@Test.Fact
+procedure RepeatedSumsPreserveValuesAndTheFirstExecutedOverflow();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_cse.fpas'),
+    'cse.exe'
+  );
+  Harness.Run(Work.Directory, 'cse.exe', [], 0, '9 18 9223372036854775807 0 0 6'#10, []);
+  for Mode: string in ['first-plain', 'first-again'] do
+    Harness.Run(
+      Work.Directory, 'cse.exe', [Mode], 1, '',
+      ['FP5101: Integer overflow', 'at RepeatSum (', 'ssa_cse.fpas:10)']
+    );
+  end for;
+
+  Harness.Run(
+    Work.Directory, 'cse.exe', ['double'], 1, '',
+    ['FP5101: Integer overflow', 'at RepeatSum (', 'ssa_cse.fpas:13)']
+  );
+  Harness.Run(
+    Work.Directory, 'cse.exe', ['left'], 1, '',
+    ['FP5101: Integer overflow', 'at Guarded (', 'ssa_cse.fpas:23)']
+  );
+  Harness.Run(
+    Work.Directory, 'cse.exe', ['right'], 1, '',
+    ['FP5101: Integer overflow', 'at Guarded (', 'ssa_cse.fpas:25)']
+  );
+  Harness.Run(
+    Work.Directory, 'cse.exe', ['unused'], 1, '',
+    ['FP5101: Integer overflow', 'at Unused (', 'ssa_cse.fpas:34)']
+  );
+end procedure;
+
+@Test.Fact
+procedure DeadComparisonsAndCopiesPreserveTheDiscardedSumsOverflowLine();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_dce.fpas'),
+    'dce.exe'
+  );
+  Harness.Run(Work.Directory, 'dce.exe', [], 0, '4 9223372036854775807'#10, []);
+  for Mode: string in ['upper', 'lower'] do
+    Harness.Run(
+      Work.Directory, 'dce.exe', [Mode], 1, '',
+      ['FP5101: Integer overflow', 'at CheckedIdentity (', 'ssa_dce.fpas:11)']
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ArrayReadsPreserveValuesAndReportTheFirstFailingSourceLine();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_bounds.fpas'),
+    'bounds.exe'
+  );
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'bounds.exe',
+    [],
+    ['FPAS_NATIVE_ARC_STRESS': '1'],
+    [],
+    0,
+    '7 14 6 3'#10
+  );
+  const Failure: string := 'Native aggregate index is out of range';
+  for Mode: string in ['empty', 'negative', 'length'] do
+    Harness.Run(
+      Work.Directory,
+      'bounds.exe',
+      [Mode],
+      1,
+      '',
+      [Failure, 'at ReadTwice (', 'ssa_bounds.fpas:10)']
+    );
+  end for;
+
+  Harness.Run(
+    Work.Directory,
+    'bounds.exe',
+    ['overflow'],
+    1,
+    '',
+    ['FP5101: Integer overflow', 'at ReadTwice (', 'ssa_bounds.fpas:13)']
+  );
+  Harness.Run(
+    Work.Directory,
+    'bounds.exe',
+    ['upper-only'],
+    1,
+    '',
+    [Failure, 'at UpperOnly (', 'ssa_bounds.fpas:35)']
+  );
+  Harness.Run(
+    Work.Directory,
+    'bounds.exe',
+    ['discarded'],
+    1,
+    '',
+    [Failure, 'at Discarded (', 'ssa_bounds.fpas:43)']
+  );
+  Harness.Run(
+    Work.Directory,
+    'bounds.exe',
+    ['different'],
+    1,
+    '',
+    [Failure, 'at DifferentArrays (', 'ssa_bounds.fpas:54)']
+  );
+end procedure;
+
+@Test.Fact
+procedure EmitsLocalAndGeneralBorrowsThroughUnifiedSsa();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Harness.Join(Harness.Repository(), 'tests/native/numerics');
+  Harness.Compile(Work.Directory, Harness.Join(Folder, 'ssa_local_borrow.fpas'), 'local.exe');
+  Harness.Run(Work.Directory, 'local.exe', [], 0, '42'#10, []);
+  Harness.Run(
+    Work.Directory, 'local.exe', ['overflow'], 1, '', [
+      'FP5101: Integer overflow',
+      'at Bump (',
+      'ssa_local_borrow.fpas:10)',
+      'at After (',
+      'ssa_local_borrow.fpas:16)'
+    ]
+  );
+  Harness.Compile(Work.Directory, Harness.Join(Folder, 'ssa_borrow_controls.fpas'), 'controls.exe');
+  Harness.Run(Work.Directory, 'controls.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure AscendingLoopsPreserveTheReadAndOverflowDiagnostics();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_loop_bounds.fpas'),
+    'loop-bounds.exe'
+  );
+  Harness.Run(Work.Directory, 'loop-bounds.exe', [], 0, '0 7 8 5 10'#10, []);
+  const BoundsError: string := 'Native aggregate index is out of range';
+  Harness.Run(
+    Work.Directory, 'loop-bounds.exe', ['negative'], 1, '', [
+      BoundsError, 'at SumFrom (', 'ssa_loop_bounds.fpas:26)'
+    ]
+  );
+  Harness.Run(
+    Work.Directory, 'loop-bounds.exe', ['limit'], 1, '', [
+      BoundsError, 'at SumPrefix (', 'ssa_loop_bounds.fpas:39)'
+    ]
+  );
+  Harness.Run(
+    Work.Directory, 'loop-bounds.exe', ['overflow'], 1, '', [
+      'FP5101: Integer overflow', 'at Sum (', 'ssa_loop_bounds.fpas:14)'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure BothElementReadsUseTheSelectedRuntimeBinding();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_bounds_override.fpas'),
+    'override.exe'
+  );
+  Harness.Run(Work.Directory, 'override.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure ArrayInitAndClosureSpecializationPreserveResultsGcAndTrapLines();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_closures.fpas'),
+    'closures.exe'
+  );
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'closures.exe',
+    [],
+    ['FPAS_NATIVE_ARC_STRESS': '1'],
+    [],
+    0,
+    '2000 1000 24 v399'#10
+  );
+  Harness.Run(
+    Work.Directory,
+    'closures.exe',
+    ['trap'],
+    1,
+    '',
+    ['FP5101: Integer overflow', 'at ApplyOverflow (', 'ssa_closures.fpas:42)']
+  );
+end procedure;
+
+end unit;
+

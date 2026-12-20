@@ -1,0 +1,75 @@
+// [Documentation](../../../README.md#disclosure)
+
+unit Pages.Disclosure.State;
+
+uses Std.Ui.Gui.Disclosure as X;
+
+// Shared example text for the two renderers.
+public const About: string := 'CUI is a component library for C. It draws everything itself, so an app looks the same on Windows, macOS and Linux, and it ships the parts most apps need: inputs, pickers, menus, dialogs, tables, charts and a command palette. Every component supports the keyboard, light and dark themes and reduced motion. The core is plain C99 with no dependencies, and it renders through OpenGL or a built-in software rasterizer, so it also runs in virtual machines and over remote desktop.';
+
+// Visible data for the disclosure examples.
+public type State = record
+  // Show the release notice.
+  public Banner: boolean := true;
+  // Show plan details.
+  public Billing: boolean := true;
+  // Show recovery information.
+  public Security: boolean := false;
+  // The confirmation was accepted.
+  public Deleted: boolean := false;
+  // Show the landscape.
+  public Photo: boolean := false;
+  // Show the sample key.
+  public Key: boolean := false;
+  // Show the ending.
+  public Spoiler: boolean := false;
+  // Onboarding steps in display order.
+  public Steps: array of X.Step := [
+    X.Step(
+      Title := 'Create your workspace',
+      Description := 'Pick a name and invite your team.',
+      Action := 'Create',
+      Done := true
+    ),
+    X.Step(
+      Title := 'Connect a repository',
+      Description := 'Link GitHub or GitLab to sync issues and pull requests.',
+      Action := 'Connect'
+    ),
+    X.Step(
+      Title := 'Import your data',
+      Description := 'Bring tasks over from a CSV or another tool.',
+      Action := 'Import'
+    ),
+    X.Step(
+      Title := 'Turn on notifications',
+      Description := 'Get pinged when something needs you.',
+      Action := 'Enable'
+    )
+  ];
+end record;
+
+// Actions from the page.
+public type Message = enum
+  // A native interaction without a model change.
+  Handled;
+  // Accept the deletion example.
+  DeleteBranch;
+  // Show or hide the notice.
+  Banner(Value: boolean);
+  // Set the first card.
+  Billing(Value: boolean);
+  // Set the second card.
+  Security(Value: boolean);
+  // Set image visibility.
+  Photo(Value: boolean);
+  // Set key visibility.
+  Key(Value: boolean);
+  // Set story visibility.
+  Spoiler(Value: boolean);
+  // Apply an onboarding edit.
+  Step(Edit: X.StepEvent);
+end enum;
+
+end unit;
+

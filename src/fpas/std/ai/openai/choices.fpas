@@ -1,0 +1,157 @@
+// [Documentation](../../../../../docs/pascal/std/ai/openai.md#responses)
+
+unit Std.Ai.OpenAi.Choices;
+
+uses Std.Ai.OpenAi.Model as Model;
+uses Std.Ai.OpenAi.Responses as Read;
+uses Std.Text.Json as Json;
+
+// Content of one complete message or one streamed delta for the requested choice.
+public type Choice = record
+  // Updates in delivery order.
+  public Changes: array of Model.Delta := [];
+  // Empty until the server supplies a termination reason.
+  public FinishReason: string := '';
+end record;
+
+function ObjectAt(
+  Doc: Json.JsonDocument;
+  Parent: int64;
+  Key: string
+): result of (int64, Model.ApiError);
+begin
+  case Json.Field(Doc, Parent, Key) of
+    when Some(const At: int64):
+      if Doc.GetNode(At).Value is Json.JsonValue.ObjectValue(_, _) then
+        return Ok(At);
+      end if;
+    when None:
+      null;
+  end case;
+
+  return Error(Model.ApiError.InvalidResponse);
+end function;
+
+function ToolDelta(
+  Doc: Json.JsonDocument;
+  At: int64;
+  Position: int64;
+  Streaming: boolean
+): result of (Model.Delta, Model.ApiError);
+begin
+  const Index: int64 := if Streaming then
+    try Read.Index(Doc, At)
+  else
+    Position
+  end if;
+  const Kind: string := try Read.Text(Doc, At, 'type', not Streaming);
+  if (Kind <> '') and (Kind <> 'function') then
+    return Error(Model.ApiError.InvalidResponse);
+  end if;
+
+  const Id: string := try Read.Text(Doc, At, 'id', not Streaming);
+  var Name: string := '';
+  var Arguments: string := '';
+  if not Streaming or (Json.Field(Doc, At, 'function') <> None) then
+    const Info: int64 := try ObjectAt(Doc, At, 'function');
+    Name := try Read.Text(Doc, Info, 'name', not Streaming);
+    Arguments := try Read.Text(Doc, Info, 'arguments', not Streaming);
+  end if;
+
+  if (Id = '') and (Name = '') and (Arguments = '') then
+    return Error(Model.ApiError.InvalidResponse);
+  end if;
+
+  return Ok(Model.Delta.Tool(Index, Id, Name, Arguments));
+end function;
+
+function Changes(
+  Doc: Json.JsonDocument;
+  At: int64;
+  Streaming: boolean
+): result of (array of Model.Delta, Model.ApiError);
+begin
+  const Role: string := try Read.Text(Doc, At, 'role', false);
+  if (Role <> '') and (Role <> 'assistant') then
+    return Error(Model.ApiError.InvalidResponse);
+  end if;
+  const Refusal: string := try Read.Text(Doc, At, 'refusal', false);
+  if Refusal <> '' then
+    return Error(Model.ApiError.Refused);
+  end if;
+
+  var Updates: array of Model.Delta := [];
+  const Reasoning: string := try Read.Text(Doc, At, 'reasoning_content', false);
+  const Content: string := try Read.Text(Doc, At, 'content', false);
+  if Reasoning <> '' then
+    Updates := Updates + [Model.Delta.Reasoning(Reasoning)];
+  end if;
+
+  if Content <> '' then
+    Updates := Updates + [Model.Delta.Text(Content)];
+  end if;
+
+  case Json.Field(Doc, At, 'tool_calls') of
+    when Some(const Calls: int64):
+      if not (Doc.GetNode(Calls).Value is Json.JsonValue.NullValue) then
+        const Items: array of int64 := try Read.Items(Doc, Calls);
+        for Index: int64 := 0 to Items.Length() - 1 do
+          Updates := Updates + [try ToolDelta(Doc, Items[Index], Index, Streaming)];
+        end for;
+      end if;
+    when None:
+      null;
+  end case;
+
+  if not Streaming and (Updates.Length() = 0) then
+    const Field: option of int64 := Json.Field(Doc, At, 'content');
+    if (Field = None) or not (Doc.GetNode(
+      Field.Unwrap()
+    ).Value is Json.JsonValue.StringValue(_))
+    then
+      return Error(Model.ApiError.InvalidResponse);
+    end if;
+  end if;
+
+  return Ok(Updates);
+end function;
+
+// Read one choice from Doc. Streaming selects delta objects and permits a final usage-only event.
+public function Decode(
+  Doc: Json.JsonDocument;
+  Streaming: boolean
+): result of (Choice, Model.ApiError);
+ensures (Answer: result of (Choice, Model.ApiError)): Streaming or not Answer.IsOk()
+  or (Answer.Unwrap().FinishReason <> '');
+begin
+  const Field: option of int64 := Json.Field(Doc, Doc.Root, 'choices');
+  if Field = None then
+    return Error(Model.ApiError.InvalidResponse);
+  end if;
+  const Items: array of int64 := try Read.Items(Doc, Field.Unwrap());
+  if Streaming and (Items.Length() = 0) then
+    discard try ObjectAt(Doc, Doc.Root, 'usage');
+    return Ok(Choice());
+  end if;
+
+  if Items.Length() <> 1 then
+    return Error(Model.ApiError.InvalidResponse);
+  end if;
+
+  const At: int64 := Items[0];
+  if (Json.Field(Doc, At, 'index') <> None) and ((try Read.Index(Doc, At)) <> 0) then
+    return Error(Model.ApiError.InvalidResponse);
+  end if;
+  const Key: string := if Streaming then
+    'delta'
+  else
+    'message'
+  end if;
+  const MessageAt: int64 := try ObjectAt(Doc, At, Key);
+  const Reason: string := try Read.Text(Doc, At, 'finish_reason', not Streaming);
+  const Updates: array of Model.Delta := try Changes(Doc, MessageAt, Streaming);
+  return Ok(Choice(Changes := Updates, FinishReason := Reason));
+end function;
+
+end unit;
+

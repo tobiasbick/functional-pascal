@@ -1,0 +1,113 @@
+// [Documentation](../../../docs/pascal/program-structure/api-lookup.md#sdk-guides)
+
+unit Tests.Native.Toolchain.SdkFixture;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+// Copy the native compiler to an existing Sdk directory and return its executable path.
+public function InstallCompiler(Sdk: string): string;
+requires Sdk <> '';
+ensures (Path: string): Path <> '';
+begin
+  const Compiler: string := Harness.Join(
+    Sdk,
+    Paths.Name(Harness.CompilerPath(), Paths.NativeStyle())
+  );
+  discard File.Copy(Harness.CompilerPath(), Compiler).Unwrap();
+  if Process.Platform() <> 'windows' then
+    discard Fs.SetAttribute(Compiler, Fs.Attribute.Executable, true, false).Unwrap();
+  end if;
+
+  return Compiler;
+end function;
+
+// Copy the compiler, public guides, standard units, runtime, and CUI into a new SDK under Root.
+// Return the executable path. The test starts it in a separate project directory.
+public function Install(Root: string): string;
+requires Root <> '';
+ensures (Path: string): Path <> '';
+begin
+  const Published: string := Harness.Join(Harness.Repository(), 'bin');
+  const Sdk: string := Harness.Join(Root, 'sdk');
+  discard Dir.Create(Sdk).Unwrap();
+  const Compiler: string := InstallCompiler(Sdk);
+  for Folder: string in ['docs', 'std', 'runtime'] do
+    discard Dir.CopyTree(Harness.Join(Published, Folder), Harness.Join(Sdk, Folder)).Unwrap();
+  end for;
+
+  const LibraryName: string := if Process.Platform() = 'windows' then
+    'cui.dll'
+  else
+    'libcui.so'
+  end if;
+  discard File.Copy(Harness.Join(Published, LibraryName), Harness.Join(Sdk, LibraryName)).Unwrap();
+  return Compiler;
+end function;
+
+// Invoke Compiler with Args in Directory and capture output using the relocated SDK alone.
+public function Capture(
+  Compiler: string;
+  Directory: string;
+  Args: array of string
+): Child.RunOutput;
+requires (Compiler <> '') and (Directory <> '');
+begin
+  const Sdk: string := Paths.Parent(Compiler, Paths.NativeStyle());
+  const Options: Child.StartOptions := Child.StartOptions(
+    WorkingDirectory := Directory, Environment := ['PATH': Sdk, 'LD_LIBRARY_PATH': Sdk],
+    UnsetEnvironment := ['FPAS_STD_ROOT', 'FPAS_RUNTIME_ROOT', 'FPAS_RUNTIME_CACHE_DIR']
+  );
+  return Child.RunWithOptions(
+    Compiler, ['--progress', 'off'] + Args, Options, Child.RunLimits(TimeoutMs := 120000)
+  ).Unwrap();
+end function;
+
+// Run Compiler with Args in Directory. Check the Expected exit code and return stdout.
+public function Run(
+  Compiler: string;
+  Directory: string;
+  Args: array of string;
+  Expected: int64
+): string;
+requires (Compiler <> '') and (Directory <> '');
+begin
+  const Captured: Child.RunOutput := Capture(Compiler, Directory, Args);
+  const Output: string := Utf8.Decode(Captured.Stdout).Unwrap();
+  const Diagnostic: string := Utf8.Decode(Captured.Stderr).Unwrap();
+  if Captured.Status <> Child.ExitStatus.Exited(Expected) then
+    Assert.Fail(Strings.Join(Args, ' ') + #10 + Diagnostic + Output);
+  end if;
+
+  Assert.Equal('', Diagnostic);
+  return Output;
+end function;
+
+// Return the first fenced example with LabelText in Markdown, including the final newline.
+public function Example(Markdown: string; LabelText: string): string;
+requires LabelText <> '';
+begin
+  case Strings.SplitOnce(Markdown, '```' + LabelText + #10) of
+    when Some(const Opening: Strings.SplitResult):
+      case Strings.SplitOnce(Opening.After, #10'```') of
+        when Some(const Closing: Strings.SplitResult):
+          return Closing.Before + #10;
+        when None:
+          panic('Unclosed example in the SDK guide');
+      end case;
+    when None:
+      panic('Missing ' + LabelText + ' example in the SDK guide');
+  end case;
+end function;
+
+end unit;
+

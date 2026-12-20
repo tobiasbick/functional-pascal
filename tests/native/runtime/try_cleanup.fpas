@@ -1,0 +1,48 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program NativeTryCleanup;
+
+library Fixture
+  linux 'libfpas-native-fixture.so';
+  windows 'fpas-native-fixture.dll';
+end library;
+
+function Acquire(Id: int64): int64 external Fixture name 'fixture_acquire';
+
+procedure Release(Id: int64) external Fixture name 'fixture_release';
+
+type Fault = error
+  Rejected;
+end error;
+
+type Guard = record
+  // Identifier recorded during cleanup.
+  public Id: int64;
+
+  release procedure Drop(Self: Guard);
+  begin
+    Release(Self.Id);
+  end procedure;
+end record;
+
+function Reject(): result of (int64, Fault);
+begin
+  return Error(Fault.Rejected);
+end function;
+
+function WithGuard(): result of (int64, Fault);
+begin
+  using const Second: Guard := Guard(Id := Acquire(2));
+  const Value: int64 := try Reject();
+  return Ok(Value);
+end function;
+
+begin
+  using const First: Guard := Guard(Id := Acquire(1));
+  if not (WithGuard() is Error(_)) then
+    panic('Expected the forwarded error');
+  end if;
+end;
+
+end program;
+

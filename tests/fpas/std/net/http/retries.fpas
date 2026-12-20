@@ -1,0 +1,264 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#tests)
+
+unit Tests.Fpas.Std.Net.Http.Retries;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Net.Http as Http;
+uses Std.Net.Sockets as Net;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+type RetryFault = error
+  Failed;
+end error;
+
+function Url(Port: uint16; Path: string): string;
+begin
+  return 'http://127.0.0.1:' + Format.UInt64(cast Port as uint64, Format.Radix.Decimal) + Path;
+end function;
+
+function WaitPort(Box: Mailboxes.Mailbox of uint16): uint16;
+begin
+  case Mailboxes.Receive(Box, 5000) of
+    when Mailboxes.Delivery.Received(const Port: uint16):
+      return Port;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      panic('server did not publish port');
+  end case;
+end function;
+
+procedure ReadHead(Stream: Net.TcpStream);
+begin
+  var Seen: array of uint8 := [];
+  while Seen.Length() < 4096 do
+    case Net.Read(Stream, 1, 5000) of
+      when Ok(const Part: array of uint8):
+        if Part.Length() = 0 then
+          return;
+        end if;
+
+        Seen := Seen + Part;
+        const N: int64 := Seen.Length();
+        if (N >= 4) and (Seen[N - 4] = 13) and (Seen[N - 3] = 10)
+          and (Seen[N - 2] = 13) and (Seen[N - 1] = 10)
+        then
+          return;
+        end if;
+      when Error(_):
+        return;
+    end case;
+  end while;
+end procedure;
+
+@Test.Fact
+procedure ComputesRetryAfterFormsExponentialBackoffAndJitterWithControlledClock();
+begin
+  const Policy: Http.RetryPolicy := Http.RetryPolicy(
+    MaxAttempts := 4,
+    BaseDelayMs := 200,
+    MaxDelayMs := 1000
+  );
+  Assert.Equal(cast 0 as uint64, Http.RetryDelayMs(1, Policy, Some('0'), 1000, 0.5));
+  Assert.Equal(cast 1000 as uint64, Http.RetryDelayMs(1, Policy, Some('12'), 1000, 0.5));
+
+  // HTTP-date Retry-After: "Sun, 06 Nov 1994 08:49:37 GMT" = Unix 784111777.
+  Assert.Equal(
+    cast 1000 as uint64,
+    Http.RetryDelayMs(1, Policy, Some('Sun, 06 Nov 1994 08:49:37 GMT'), 784111770, 0.5)
+  );
+  const WidePolicy: Http.RetryPolicy := Http.RetryPolicy(
+    MaxAttempts := 4,
+    BaseDelayMs := 200,
+    MaxDelayMs := 10000
+  );
+  Assert.Equal(
+    cast 7000 as uint64,
+    Http.RetryDelayMs(1, WidePolicy, Some('Sun, 06 Nov 1994 08:49:37 GMT'), 784111770, 0.5)
+  );
+  Assert.Equal(
+    cast 0 as uint64,
+    Http.RetryDelayMs(1, WidePolicy, Some('Sun, 06 Nov 1994 08:49:37 GMT'), 784111800, 0.5)
+  );
+
+  Assert.Equal(cast 100 as uint64, Http.RetryDelayMs(1, Policy, None, 0, 0.0));
+  Assert.Equal(cast 200 as uint64, Http.RetryDelayMs(1, Policy, None, 0, 1.0));
+  Assert.Equal(cast 200 as uint64, Http.RetryDelayMs(2, Policy, None, 0, 0.0));
+  Assert.Equal(cast 400 as uint64, Http.RetryDelayMs(2, Policy, None, 0, 1.0));
+  Assert.Equal(cast 1000 as uint64, Http.RetryDelayMs(5, Policy, None, 0, 1.0));
+end procedure;
+
+@Test.Fact
+procedure RoundsRetryJitterDownToWholeMilliseconds();
+begin
+  Assert.Equal(cast 112 as uint64, Http.RetryDelayMs(1, Http.RetryPolicy(), None, 0, 0.125));
+  const Odd: Http.RetryPolicy := Http.RetryPolicy(BaseDelayMs := 5, MaxDelayMs := 5);
+  Assert.Equal(cast 3 as uint64, Http.RetryDelayMs(1, Odd, None, 0, 0.5));
+  Assert.Equal(cast 2 as uint64, Http.RetryDelayMs(1, Odd, None, 0, -0.5));
+  Assert.Equal(cast 5 as uint64, Http.RetryDelayMs(1, Odd, None, 0, 1.5));
+end procedure;
+
+@Test.Fact
+procedure RetriesIdempotentRequestsOnlyWhenOptedInAndPreservesSingleSubmissionForNonRepeatable();
+begin
+  const PortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  const Outcome: result of (int64, RetryFault) := Tasks.Run(
+    function(Within: Tasks.Scope): result of (int64, RetryFault) begin
+      const Server: Tasks.Handle of (int64, RetryFault) := Tasks.Start(
+        Within, function(): result of (int64, RetryFault) begin
+          using const Listener: Net.TcpListener := Net.ListenTcp(
+            Net.Endpoint(Address := '127.0.0.1', Port := 0)
+          ).Unwrap();
+          discard Mailboxes.Send(PortBox, Net.LocalPort(Listener).Unwrap());
+          var Submissions: int64 := 0;
+          begin
+            using const C1: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
+            ReadHead(C1);
+            Submissions := Submissions + 1;
+            discard Net.Write(
+              C1,
+              'HTTP/1.1 503 Busy'#13#10'Retry-After: 0'#13#10'Content-Length: 4'#13#10#13#10'busy'.ToUtf8Bytes(),
+              5000
+            );
+          end;
+
+          begin
+            using const C2: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
+            ReadHead(C2);
+            Submissions := Submissions + 1;
+            discard Net.Write(
+              C2,
+              'HTTP/1.1 429 Slow'#13#10'Retry-After: 0'#13#10'Content-Length: 4'#13#10#13#10'busy'.ToUtf8Bytes(),
+              5000
+            );
+          end;
+
+          begin
+            using const C3: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
+            ReadHead(C3);
+            Submissions := Submissions + 1;
+            discard Net.Write(
+              C3,
+              'HTTP/1.1 200 OK'#13#10'X-Rate: 99'#13#10'Content-Length: 2'#13#10#13#10'ok'.ToUtf8Bytes(),
+              5000
+            );
+          end;
+
+          begin
+            using const C4: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
+            ReadHead(C4);
+            discard Net.Read(C4, 4, 5000);
+            Submissions := Submissions + 1;
+          end;
+
+          return Ok(Submissions);
+        end function
+      );
+      const Port: uint16 := WaitPort(PortBox);
+
+      const NoRetry: Http.Response := Http.Send(
+        Http.Request(Url := Url(Port, '/once')),
+        [],
+        Http.Options()
+      ).Unwrap();
+      Assert.Equal(cast 503 as uint16, NoRetry.Head.Status);
+      Assert.Equal(cast 1 as uint64, NoRetry.Head.Attempts);
+
+      const Retried: Http.Response := Http.Send(
+        Http.Request(Url := Url(Port, '/retry')),
+        [],
+        Http.Options(
+          Retry := Http.RetryPolicy(MaxAttempts := 3, BaseDelayMs := 10, MaxDelayMs := 50)
+        )
+      ).Unwrap();
+      Assert.Equal(cast 200 as uint16, Retried.Head.Status);
+      Assert.Equal(cast 2 as uint64, Retried.Head.Attempts);
+      Assert.Equal('ok'.ToUtf8Bytes(), Retried.Body);
+      Assert.Equal(['99'], Http.HeaderValues(Retried.Head.Headers, 'X-Rate'));
+
+      Assert.IsTrue(
+        Http.Send(
+          Http.Request(Url := Url(Port, '/post'), Method := 'POST'),
+          'body'.ToUtf8Bytes(),
+          Http.Options(
+            Retry := Http.RetryPolicy(MaxAttempts := 3, BaseDelayMs := 10, MaxDelayMs := 50)
+          )
+        ) is Error(Http.HttpError.Truncated)
+      );
+
+      return Tasks.Join(Server).Unwrap();
+    end function,
+    8
+  );
+  Assert.Equal(4, Outcome.Unwrap());
+end procedure;
+
+@Test.Fact
+procedure CancelsDuringRetryDelayAndEnforcesTotalBudgetAcrossRetries();
+begin
+  const PortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  const Outcome: result of (boolean, RetryFault) := Tasks.Run(
+    function(Within: Tasks.Scope): result of (boolean, RetryFault) begin
+      const Server: Tasks.Handle of (boolean, RetryFault) := Tasks.Start(
+        Within, function(): result of (boolean, RetryFault) begin
+          using const Listener: Net.TcpListener := Net.ListenTcp(
+            Net.Endpoint(Address := '127.0.0.1', Port := 0)
+          ).Unwrap();
+          discard Mailboxes.Send(PortBox, Net.LocalPort(Listener).Unwrap());
+          for Step: int64 := 1 to 2 do
+            using const Conn: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
+            ReadHead(Conn);
+            discard Net.Write(
+              Conn,
+              'HTTP/1.1 503 Busy'#13#10'Retry-After: 30'#13#10'Content-Length: 0'#13#10#13#10.ToUtf8Bytes(),
+              5000
+            );
+          end for;
+
+          return Ok(true);
+        end function
+      );
+      const Port: uint16 := WaitPort(PortBox);
+
+      const StartedCancel: uint64 := Time.MonotonicMilliseconds().Unwrap();
+      const Worker: Tasks.Handle of (Http.Response, Http.HttpError) := Tasks.Start(
+        Within, function(): result of (Http.Response, Http.HttpError) begin
+          return Http.Send(
+            Http.Request(Url := Url(Port, '/cancel-delay')),
+            [],
+            Http.Options(
+              TotalTimeoutMs := Some(60000),
+              Retry := Http.RetryPolicy(MaxAttempts := 3, BaseDelayMs := 50, MaxDelayMs := 30000)
+            )
+          );
+        end function
+      );
+      discard Timers.Sleep(Time.FromMilliseconds(80));
+      Tasks.Cancel(Worker);
+      Assert.IsNone(Tasks.Join(Worker));
+      Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() - StartedCancel < 3000);
+
+      const Timed: result of (Http.Response, Http.HttpError) := Http.Send(
+        Http.Request(Url := Url(Port, '/total-budget')),
+        [],
+        Http.Options(
+          TotalTimeoutMs := Some(150),
+          Retry := Http.RetryPolicy(MaxAttempts := 3, BaseDelayMs := 50, MaxDelayMs := 30000)
+        )
+      );
+      Assert.IsTrue(
+        Timed is Error(Http.HttpError.Timeout(Http.Stage.Headers, Http.Budget.Total))
+      );
+      Assert.IsTrue(Tasks.Join(Server).Unwrap().Unwrap());
+      return Ok(true);
+    end function,
+    8
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+end procedure;
+
+end unit;
+

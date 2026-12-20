@@ -1,0 +1,49 @@
+// [Documentation](../../../../README.md#navigation)
+
+unit Gallery.Pages.Navigation.View;
+
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+
+type View = Views.View of G.Msg;
+
+// Show the report chosen by Tab. Ink marks the active tab independently of focus.
+public function Content(Tab: int64; Ink: Tui.Style): View;
+begin
+  const Labels: array of string := ['Overview', 'Tests', 'Artifacts'];
+  const Reports: array of string := [
+    'Build 104     Passed'#10'Target        x86-64'#10'Duration      2m 14s',
+    'Passed        48'#10'Failed         0'#10'Skipped        2',
+    'app.zip       2.4 MB'#10'report.txt    6.1 KB'
+  ];
+  var Tabs: array of View := [];
+  for I: int64 := 0 to Labels.Length() - 1 do
+    Tabs := Tabs + [
+      Views.Tab(
+        if I = 0 then
+          'first'
+        else
+          'tab-' + G.Num(I)
+        end if,
+        Labels[I], G.Msg.ChooseTab(I), I = Tab, Ink
+      )
+    ];
+  end for;
+
+  return View.Column(
+    [
+      View.Text('Build report', Ink),
+      View.Row(Tabs, Views.Flow(Gap := 2)),
+      View.Text(Reports[Tab], Tui.Style()),
+      View.Text('Tab Move focus   Enter Show report', Ink),
+      View.Text('Command palette', Ink),
+      View.Button('find', 'Find a page', G.Msg.OpenSearch('find'), true),
+      View.Text('Ctrl+K   Search from any page'#10'Esc      Close the palette', Tui.Style())
+    ], Views.Flow(Gap := 1)
+  );
+end function;
+
+end unit;
+

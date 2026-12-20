@@ -1,0 +1,151 @@
+// [Documentation](../../../../../docs/pascal/std/ai/openai.md)
+
+unit Std.Ai.OpenAi.Model;
+
+uses Std.Net.Http as Http;
+uses Std.Net.Http.Sse as Sse;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema as Schema;
+
+// Settings for an OpenAI-compatible endpoint. A client owns no connection.
+public type Client = record
+  // Absolute HTTP or HTTPS API root, including the version path.
+  public BaseUrl: string;
+  // Send this token in a Bearer authorization header when present.
+  public ApiKey: option of string := None;
+  // Maximum milliseconds between successful transfers.
+  public IdleTimeoutMs: uint64 := 120000;
+  // Maximum milliseconds for the whole HTTP exchange.
+  public TimeoutMs: uint64 := 300000;
+  // Maximum body size in bytes, including event framing for streams.
+  public MaxResponseBytes: uint64 := 16777216;
+end record;
+
+// A proposed function call. The application decides whether to execute it.
+public type ToolCall = record
+  // Identifier to send with the matching tool result.
+  public Id: string;
+  // Function requested by the model.
+  public Name: string;
+  // Untrusted argument text. Parse and validate it before use.
+  public Arguments: string;
+end record;
+
+// One turn in a text conversation.
+public type Message = enum
+  // Set instructions for the conversation in Content.
+  System(Content: string);
+  // Submit user text in Content.
+  User(Content: string);
+  // Replay the assistant's Content and ordered Calls from a previous completion.
+  Assistant(Content: string; Calls: array of ToolCall);
+  // Return Content for the tool request identified by CallId.
+  Tool(CallId: string; Content: string);
+end enum;
+
+// A function offered to the model.
+public type Tool = record
+  // Unique function name in this request.
+  public Name: string;
+  // Description of when and how to use the function.
+  public Description: string;
+  // JSON Schema for the argument object.
+  public Parameters: Schema.SchemaDocument;
+  // Ask the server to enforce the parameter schema.
+  public Strict: boolean := false;
+end record;
+
+// Selection policy for the functions in a request.
+public type ToolChoice = enum
+  // Let the model select a function or answer directly.
+  Auto;
+  // Disable calls for this turn.
+  Disabled;
+  // Require at least one call.
+  Required;
+  // Request the function with the given Name.
+  Named(Name: string);
+end enum;
+
+// Format requested for a final assistant answer.
+public type ResponseFormat = enum
+  // Return plain text.
+  Text;
+  // Request a JSON object and check its root type.
+  JsonObject;
+  // Send Definition as a strict schema with Name and validate the answer locally.
+  JsonSchema(Name: string; Definition: Schema.SchemaDocument);
+end enum;
+
+// Request one assistant answer. Omitted sampling options use the server defaults.
+public type ChatRequest = record
+  // Model identifier understood by the endpoint.
+  public Model: string;
+  // Conversation in chronological order.
+  public Messages: array of Message;
+  // Sampling temperature between zero and two.
+  public Temperature: option of float64 := None;
+  // Positive generation limit in tokens.
+  public MaxTokens: option of uint64 := None;
+  // Functions available in this turn.
+  public Tools: array of Tool := [];
+  // How the model can select a function.
+  public Choice: ToolChoice := ToolChoice.Auto;
+  // Expected format of the answer.
+  public Format: ResponseFormat := ResponseFormat.Text;
+end record;
+
+// One incremental update. Fragments can split a JSON value anywhere.
+public type Delta = enum
+  // Append Part to the assistant's text.
+  Text(Part: string);
+  // Append Part to the separate reasoning text, if the endpoint provides it.
+  Reasoning(Part: string);
+  // Append Id, Name and Arguments fragments to the call at zero-based Index.
+  Tool(Index: int64; Id: string; Name: string; Arguments: string);
+end enum;
+
+// The final assistant turn, shared by buffered and streaming requests.
+public type Completion = record
+  // Text returned by the assistant, excluding reasoning.
+  public Content: string;
+  // Separate reasoning text when supplied by the endpoint.
+  public Reasoning: string;
+  // Function requests in model order.
+  public ToolCalls: array of ToolCall;
+  // Server termination reason, such as stop, length or tool_calls.
+  public FinishReason: string;
+  // Parsed and checked final JSON answer, absent for text and tool turns.
+  public Structured: option of Json.JsonDocument := None;
+end record;
+
+// Failures never include credentials, request data or server-provided messages.
+public type ApiError = error
+  // The endpoint, token or limits are invalid.
+  InvalidClient = 'Invalid API client settings';
+  // The model, conversation, tools, sampling settings or inputs are invalid.
+  InvalidRequest = 'Invalid API request';
+  // A schema is invalid or too deep to embed in this request.
+  InvalidSchema = 'Invalid API schema';
+  // Cause identifies an HTTP failure, including deadlines and body limits.
+  Transport(Cause: Http.HttpError) = 'API transport failed';
+  // The endpoint returned the non-success HTTP status Code.
+  Status(Code: uint16) = 'API request failed';
+  // The endpoint reported an error inside a successful HTTP response.
+  ServerError = 'The API returned an error';
+  // The model explicitly declined the request.
+  Refused = 'The model refused the request';
+  // A response did not match the requested operation.
+  InvalidResponse = 'Invalid API response';
+  // The final answer failed the requested JSON or schema check.
+  InvalidOutput = 'The answer does not match the requested format';
+  // Cause identifies a malformed or oversized server-sent event.
+  Event(Cause: Sse.StreamError) = 'Invalid API event stream';
+  // The event stream ended without a complete final choice and end marker.
+  IncompleteStream = 'Incomplete API event stream';
+  // The application stopped accepting deltas.
+  Stopped = 'The application stopped the stream';
+end error;
+
+end unit;
+

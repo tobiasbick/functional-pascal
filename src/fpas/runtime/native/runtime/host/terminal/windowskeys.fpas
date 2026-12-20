@@ -1,0 +1,72 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-terminal-sessions)
+
+unit Native.Runtime.Host.Terminal.WindowsKeys;
+
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+
+// Return console modifiers for Win32 control Flags.
+@Rt.Routine
+public function Modifiers(Flags: uint64): uint64;
+begin
+  return (if (Flags and cast 16 as uint64) <> cast 0 as uint64 then
+    Layout.ConsoleEventShiftKey
+  else
+    cast 0 as uint64
+  end if)
+    or (if (Flags and cast 3 as uint64) <> cast 0 as uint64 then
+    Layout.ConsoleEventAltKey
+  else
+    cast 0 as uint64
+  end if)
+    or (if (Flags and cast 12 as uint64) <> cast 0 as uint64 then
+    Layout.ConsoleEventCtrlKey
+  else
+    cast 0 as uint64
+  end if);
+end function;
+
+// Return the console code for virtual Key, or zero for an unmapped key.
+@Rt.Routine
+public function KeyCode(Key: uint64): uint64;
+begin
+  case Key of
+    when 27:
+      return Layout.ConsoleEventEscapeKey;
+    when 13:
+      return Layout.ConsoleEventEnterKey;
+    when 9:
+      return Layout.ConsoleEventTabKey;
+    when 8:
+      return Layout.ConsoleEventBackspaceKey;
+    when 45:
+      return Layout.ConsoleEventInsertKey;
+    when 46:
+      return Layout.ConsoleEventDeleteKey;
+    when 36:
+      return Layout.ConsoleEventHomeKey;
+    when 35:
+      return Layout.ConsoleEventEndKey;
+    when 33:
+      return Layout.ConsoleEventPageUpKey;
+    when 34:
+      return Layout.ConsoleEventPageDownKey;
+    when 37:
+      return Layout.ConsoleEventLeftKey;
+    when 39:
+      return Layout.ConsoleEventRightKey;
+    when 38:
+      return Layout.ConsoleEventUpKey;
+    when 40:
+      return Layout.ConsoleEventDownKey;
+    else
+      return if Key >= cast 112 as uint64 and Key <= cast 123 as uint64 then
+        Layout.ConsoleEventF1Key + Key - cast 112 as uint64
+      else
+        cast 0 as uint64
+      end if;
+  end case;
+end function;
+
+end unit;
+

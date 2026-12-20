@@ -1,0 +1,181 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Values;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Copy Fields and set the reference mask and code address of ObjectAddress.
+@Rt.Entry('value_initialize')
+@Rt.Routine
+public procedure Initialize(
+  ObjectAddress: Mem.Address;
+  Fields: Mem.Address;
+  References: uint64;
+  RoutineAddress: Mem.Address
+);
+begin
+  const Bytes: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectLength) * Layout.WordSize;
+  if Fields <> Mem.NullAddress then
+    Mem.Copy(Addressing.At(ObjectAddress, Layout.ObjectFields), Fields, Bytes);
+  end if;
+
+  Mem.StoreU64(ObjectAddress, Layout.ObjectReferences, References);
+  Mem.StoreAddress(ObjectAddress, Layout.ObjectRoutine, RoutineAddress);
+end procedure;
+
+// Copy Left and Right into ObjectAddress. Stride is the size of one input element in bytes.
+@Rt.Entry('value_join')
+@Rt.Routine
+public procedure Join(
+  ObjectAddress: Mem.Address;
+  Left: Mem.Address;
+  Right: Mem.Address;
+  Stride: uint64
+);
+begin
+  const Destination: Mem.Address := Addressing.At(ObjectAddress, Layout.ObjectFields);
+  const First: uint64 := Mem.LoadU64(Left, Layout.ObjectLength) * Stride;
+  const Second: uint64 := Mem.LoadU64(Right, Layout.ObjectLength) * Stride;
+  Mem.Copy(Destination, Addressing.At(Left, Layout.ObjectFields), First);
+  Mem.Copy(Addressing.At(Destination, First), Addressing.At(Right, Layout.ObjectFields), Second);
+end procedure;
+
+// Return the number of UTF-8 scalars in the string at ObjectAddress.
+@Rt.Entry('string_length')
+@Rt.Routine
+public function ScalarCount(ObjectAddress: Mem.Address): uint64;
+begin
+  const Length: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectLength);
+  // A nonempty string has at least one scalar. Zero means the count is unknown.
+  const Cached: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectRoutine);
+  if Cached <> cast 0 as uint64 then
+    return Cached;
+  end if;
+  const Text: Mem.Address := Addressing.At(ObjectAddress, Layout.ObjectFields);
+  const HighBits: uint64 := cast 9259542123273814144 as uint64;
+  var Count: uint64 := cast 0 as uint64;
+  var ByteOffset: uint64 := cast 0 as uint64;
+  while ByteOffset + cast 8 as uint64 <= Length do
+    const Word: uint64 := Mem.LoadU64(Text, ByteOffset);
+    if (Word and HighBits) = cast 0 as uint64 then
+      Count := Count + cast 8 as uint64;
+    else
+      // Only continuation bytes start with 10. Sum their flags in the low byte.
+      const Flags: uint64 := ((Word and HighBits) and (not (Word shl cast 1 as uint64))) shr
+        cast 7 as uint64;
+      const Pairs: uint64 := Flags + (Flags shr cast 32 as uint64);
+      const Quads: uint64 := Pairs + (Pairs shr cast 16 as uint64);
+      const Extra: uint64 := (Quads + (Quads shr cast 8 as uint64)) and cast 255 as uint64;
+      Count := Count + (cast 8 as uint64 - Extra);
+    end if;
+
+    ByteOffset := ByteOffset + cast 8 as uint64;
+  end while;
+
+  while ByteOffset < Length do
+    if (Mem.LoadU8(Text, ByteOffset) and cast 192 as uint8) <> cast 128 as uint8 then
+      Count := Count + cast 1 as uint64;
+    end if;
+
+    ByteOffset := ByteOffset + cast 1 as uint64;
+  end while;
+
+  Mem.StoreU64(ObjectAddress, Layout.ObjectRoutine, Count);
+  return Count;
+end function;
+
+// Store the byte offset of scalar Index in Start and return its byte width.
+// Return zero when Index is outside the string at ObjectAddress.
+@Rt.Entry('string_span')
+@Rt.Routine
+public function ScalarSpan(ObjectAddress: Mem.Address; Index: uint64; Start: Mem.Address): uint64;
+begin
+  const Length: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectLength);
+  const Text: Mem.Address := Addressing.At(ObjectAddress, Layout.ObjectFields);
+  if Index >= Length then
+    return cast 0 as uint64;
+  end if;
+
+  const Count: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectRoutine);
+  if Count = Length then
+    Mem.StoreU64(Start, cast 0 as uint64, Index);
+    return cast 1 as uint64;
+  end if;
+
+  if (Count <> cast 0 as uint64) and (Index >= Count) then
+    return cast 0 as uint64;
+  end if;
+
+  // A string uses its auxiliary word for the UTF-8 cursor.
+  // Read the two coordinates in one aligned word so workers can share the hint.
+  var Position: uint64 := cast 0 as uint64;
+  var Offset: uint64 := cast 0 as uint64;
+  if Length <= cast $ffffffff as uint64 then
+    const Cursor: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectAux);
+    Position := Cursor shr cast 32 as uint64;
+    Offset := Cursor and cast $ffffffff as uint64;
+  end if;
+
+  if (Position > Index) and (Position - Index > Index) then
+    Position := cast 0 as uint64;
+    Offset := cast 0 as uint64;
+  end if;
+
+  if (Count > Index) and (Position < Index) and (Count - Index < Index - Position) then
+    Position := Count;
+    Offset := Length;
+  end if;
+
+  while Position > Index do
+    Offset := Offset - cast 1 as uint64;
+    while (Mem.LoadU8(Text, Offset) and cast 192 as uint8) = cast 128 as uint8 do
+      Offset := Offset - cast 1 as uint64;
+    end while;
+
+    Position := Position - cast 1 as uint64;
+  end while;
+
+  while Offset < Length do
+    const Lead: uint8 := Mem.LoadU8(Text, Offset);
+    const Width: uint64 := if Lead < cast 128 as uint8 then
+      cast 1 as uint64
+    elsif Lead < cast 224 as uint8 then
+      cast 2 as uint64
+    elsif Lead < cast 240 as uint8 then
+      cast 3 as uint64
+    else
+      cast 4 as uint64
+    end if;
+    if Width > Length - Offset then
+      return cast 0 as uint64;
+    end if;
+
+    if Position = Index then
+      if Length <= cast $ffffffff as uint64 then
+        Mem.StoreU64(ObjectAddress, Layout.ObjectAux, (Index shl cast 32 as uint64) or Offset);
+      end if;
+
+      Mem.StoreU64(Start, cast 0 as uint64, Offset);
+      return Width;
+    end if;
+
+    Position := Position + cast 1 as uint64;
+    Offset := Offset + Width;
+  end while;
+
+  return cast 0 as uint64;
+end function;
+
+// A scalar fits the Unicode range and excludes the surrogate interval.
+@Rt.Routine
+public function ValidScalar(Value: uint64): boolean;
+begin
+  return (Value <= cast 1114111 as uint64)
+    and ((Value < cast 55296 as uint64) or (Value > cast 57343 as uint64));
+end function;
+
+end unit;
+

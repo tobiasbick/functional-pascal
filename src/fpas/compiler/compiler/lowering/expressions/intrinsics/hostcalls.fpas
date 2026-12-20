@@ -1,0 +1,70 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.HostCalls;
+
+uses Compiler.Image.HostImports as HostImports;
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as Types;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Targets.Context as Checked;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Read the arguments of CallId to Import with CompileExpression, emit the host call, and publish
+// its result. Member names the routine in argument diagnostics at Position.
+public procedure Emit(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Position: int64;
+  Import: int64;
+  Member: string
+);
+begin
+  if CallId < 0 then
+    Origin.FailAt(Position, 'Expected (');
+  end if;
+  const Shape: Types.CallableSignature := Types.CallableOf(HostImports.HostSignature(Import));
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if ArgNodes.Length() < Shape.ParamTypes.Length() then
+    Origin.FailAt(Position, 'Too few arguments');
+  end if;
+
+  if ArgNodes.Length() > Shape.ParamTypes.Length() then
+    Origin.FailAt(Position, 'Too many arguments');
+  end if;
+
+  const Base: int64 := Compound.AllocateWindow(Shape.ParamTypes, Shape.ParamModes);
+  const Mark: int64 := Ownership.CleanupCount();
+  for PositionIndex: int64 := 0 to ArgNodes.Length() - 1 do
+    const Argument: int64 := ArgNodes[PositionIndex];
+    const Slot: int64 := Checked.Expression(Argument).ParameterSlot;
+    const Index: int64 := if Slot >= 0 then
+      Slot
+    else
+      PositionIndex
+    end if;
+    const ParameterType: int64 := Shape.ParamTypes[Index];
+    Args.Typed(
+      CompileExpression,
+      Tree,
+      Args.UnwrapLabel(Tree, Argument).ValueId,
+      ParameterType,
+      'Incorrect argument type for ' + Member
+    );
+    Ownership.Pass(Base + Index, Val.ResultRegister, Shape.ParamModes[Index], Val.ResultBorrowed);
+  end for;
+
+  const Register: int64 := Routines.AddValueOrOwner(Shape.ResultType);
+  discard Routines.Emit(Wire.OpHostCall, Register, Import, Base, Shape.ParamTypes.Length());
+  Ownership.PopCleanupsTo(Mark);
+
+  Val.SetResult(Register, Shape.ResultType);
+end procedure;
+
+end unit;
+

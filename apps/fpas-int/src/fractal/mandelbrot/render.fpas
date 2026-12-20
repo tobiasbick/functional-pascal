@@ -1,0 +1,242 @@
+// [Documentation](../../../docs/mandelbrot.md)
+
+unit Fractal.Mandelbrot.Render;
+
+uses Std.Math as Math;
+uses Std.Ui.Gui.Disclosure as Images;
+
+// Width of the complex plane is 3.6 at unit zoom.
+public type Parameters = record
+  // Number of columns in the source image.
+  public PixelWidth: int32 := 320;
+  // Number of rows in the source image.
+  public PixelHeight: int32 := 200;
+  // Horizontal center in the complex plane.
+  public RealPart: float32 := -0.65;
+  // Vertical center in the complex plane.
+  public Imaginary: float32 := 0.0;
+  // Magnification relative to the initial width.
+  public Zoom: float32 := 1.0;
+  // Maximum orbit length before classifying a point as interior.
+  public Iterations: int32 := 128;
+  // Index of the selected color ramp.
+  public Palette: int32 := 0;
+  // Use fractional escape levels for color interpolation.
+  public Smooth: boolean := true;
+end record;
+
+// Return a fractional escape count, or zero for a point inside the iteration limit.
+public function Escape(A: float64; B: float64; Limit: int32; Smooth: boolean): float64;
+begin
+  var X: float64 := 0.0;
+  var Y: float64 := 0.0;
+  for I: int32 := 1 to Limit do
+    const Next: float64 := X * X - Y * Y + A;
+    Y := 2.0 * X * Y + B;
+    X := Next;
+    const Radius: float64 := X * X + Y * Y;
+    if Radius > 4.0 then
+      if Smooth then
+        // Two extra steps reduce visible bands near the escape threshold.
+        for K: int32 := 1 to 2 do
+          const RealNext: float64 := X * X - Y * Y + A;
+          Y := 2.0 * X * Y + B;
+          X := RealNext;
+        end for;
+        const Level: float64 := (cast I as float64) + 3.0 - Math.Log(
+          Math.Log(X * X + Y * Y) * 0.5
+        ) / Math.Log(2.0);
+        return if Level > 0.0 then
+          Level
+        else
+          0.01
+        end if;
+      end if;
+
+      return cast I as float64;
+    end if;
+  end for;
+
+  return 0.0;
+end function;
+
+function Ramp(Palette: int32): array of int64;
+begin
+  return case Palette of
+    when 1: [
+      0,
+      5,
+      18,
+      8,
+      35,
+      60,
+      0,
+      102,
+      134,
+      12,
+      190,
+      183,
+      197,
+      255,
+      227,
+      33,
+      146,
+      174,
+      13,
+      58,
+      107,
+      0,
+      5,
+      18
+    ];
+    when 2: [
+      15,
+      4,
+      24,
+      72,
+      13,
+      57,
+      150,
+      24,
+      57,
+      243,
+      72,
+      48,
+      255,
+      175,
+      69,
+      255,
+      248,
+      195,
+      205,
+      64,
+      62,
+      15,
+      4,
+      24
+    ];
+    else [
+      5,
+      8,
+      27,
+      21,
+      27,
+      82,
+      45,
+      81,
+      178,
+      39,
+      184,
+      221,
+      193,
+      247,
+      247,
+      255,
+      190,
+      93,
+      248,
+      82,
+      55,
+      93,
+      29,
+      100,
+      5,
+      8,
+      27
+    ];
+  end case;
+end function;
+
+const RowBands: int64 := 16;
+
+// Interleave rows across bands so contiguous parallel chunks share interior work evenly.
+function RowAt(Slot: int64; Height: int64; Bands: int64): int64;
+begin
+  const Full: int64 := Height div Bands;
+  const Extra: int64 := Height mod Bands;
+  const Wide: int64 := Extra * (Full + 1);
+  if Slot < Wide then
+    const Band: int64 := Slot div (Full + 1);
+    const Step: int64 := Slot mod (Full + 1);
+    return Band + Step * Bands;
+  end if;
+
+  const Rest: int64 := Slot - Wide;
+  const Band: int64 := Extra + Rest div Full;
+  const Step: int64 := Rest mod Full;
+  return Band + Step * Bands;
+end function;
+
+function RenderRow(
+  P: Parameters;
+  Colors: array of int64;
+  Width: int64;
+  MidX: float64;
+  MidY: float64;
+  Scale: float64;
+  Row: int64
+): array of uint8;
+begin
+  const B: float64 := (cast P.Imaginary as float64) + (MidY - (cast Row as float64)) * Scale;
+  var Line: array of uint8 := array.CreateFilled(Width * 4, cast 255 as uint8);
+  for Col: int64 := 0 to Width - 1 do
+    const A: float64 := (cast P.RealPart as float64) + ((cast Col as float64) - MidX) * Scale;
+    const Value: float64 := Escape(A, B, P.Iterations, P.Smooth);
+    const Start: int64 := 4 * Col;
+    if Value <= 0.0 then
+      Line[Start] := 3;
+      Line[Start + 1] := 5;
+      Line[Start + 2] := 16;
+    else
+      const Phase: float64 := Value * 0.48;
+      const Base: float64 := Math.Floor(Phase);
+      const Mix: float64 := Phase - Base;
+      const At: int64 := 3 * ((cast Base as int64) mod (Colors.Length() div 3 - 1));
+      for Channel: int64 := 0 to 2 do
+        const FromColor: int64 := Colors[At + Channel];
+        const Delta: int64 := Colors[At + Channel + 3] - FromColor;
+        Line[Start + Channel] := cast Math.Round(
+          (cast FromColor as float64) + Mix * (cast Delta as float64)
+        ) as uint8;
+      end for;
+    end if;
+  end for;
+
+  return Line;
+end function;
+
+// Sample pixel centers with the same scale on both axes, computing rows in parallel.
+public function Draw(P: Parameters): Images.Pixels;
+requires (P.PixelWidth > 0) and (P.PixelHeight > 0);
+begin
+  const Colors: array of int64 := Ramp(P.Palette);
+  const Width: int64 := cast P.PixelWidth as int64;
+  const Height: int64 := cast P.PixelHeight as int64;
+  const MidX: float64 := (cast (Width - 1) as float64) * 0.5;
+  const MidY: float64 := (cast (Height - 1) as float64) * 0.5;
+  const Scale: float64 := 3.6 / (cast P.Zoom as float64) / (cast Width as float64);
+  const Bands: int64 := if Height < RowBands then
+    Height
+  else
+    RowBands
+  end if;
+  const Rows: array of array of uint8 := array.GenerateParallel(
+    Height, function(Slot: int64): array of uint8 begin
+      return RenderRow(P, Colors, Width, MidX, MidY, Scale, RowAt(Slot, Height, Bands));
+    end function
+  );
+  const RowBytes: int64 := Width * 4;
+  var Data: array of uint8 := array.CreateFilled(RowBytes * Height, cast 255 as uint8);
+  for Slot: int64 := 0 to Height - 1 do
+    const Line: array of uint8 := Rows[Slot];
+    const Offset: int64 := RowAt(Slot, Height, Bands) * RowBytes;
+    for Index: int64 := 0 to RowBytes - 1 do
+      Data[Offset + Index] := Line[Index];
+    end for;
+  end for;
+
+  return Images.Pixels(Width := cast Width as int32, Height := cast Height as int32, Data := Data);
+end function;
+
+end unit;
+

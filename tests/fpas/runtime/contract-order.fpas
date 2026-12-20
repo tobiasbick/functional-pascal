@@ -1,0 +1,113 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program ContractOrder;
+
+var Log: array of int64 := [];
+
+type Resource = record
+  Id: int64;
+
+  release procedure Close(Self: Resource);
+  begin
+    Log := Log + [Self.Id];
+  end procedure;
+end record;
+
+type Pair = record
+  First: Resource;
+  Second: Resource;
+end record;
+
+function Compute(): int64;
+requires Log.Length() = 0;
+ensures (Value: int64): (Log = [1]) and (Value = 42);
+begin
+  using const Handle: Resource := Resource(Id := 1);
+
+  return 42;
+end function;
+
+function AddId(Item: Resource; Value: int64): int64;
+begin
+  return Item.Id + Value;
+end function;
+
+function KeepValue of T(Item: T; Value: int64): int64;
+begin
+  discard Item;
+  return Value;
+end function;
+
+function TryArguments(Value: option of int64): option of int64;
+ensures Log = [4, 3, 2, 1];
+begin
+  using const First: Resource := Resource(Id := 1);
+  const Indirect: function(Item: Resource; Value: int64): int64 := AddId;
+  return Some(
+    AddId(Resource(Id := 2), KeepValue(Resource(Id := 3), Indirect(Resource(Id := 4), try Value)))
+  );
+end function;
+
+function TryAggregate(Last: result of (int64, string)): result of (int64, string);
+ensures Log = (if Last is Error(_) then
+  [4, 3, 2, 1]
+else
+  [5, 4, 3, 2, 1]
+end if);
+begin
+  using const First: Resource := Resource(Id := 1);
+  using const Pairs: array of Pair := [
+    Pair(First := Resource(Id := 2), Second := Resource(Id := 3)),
+    Pair(First := Resource(Id := 4), Second := Resource(Id := try Last))
+  ];
+  return Ok(Pairs.Length());
+end function;
+
+function Contains(Map: dict of int64 to Resource): boolean;
+ensures Log = [2];
+begin
+  return (1 in Map) and (2 in [2: Resource(Id := 2)]);
+end function;
+
+begin
+  const Answer: int64 := Compute();
+
+  if Answer <> 42 then
+    panic('contract result');
+  end if;
+
+  Log := [];
+  if TryArguments(Some(10)) <> Some(16) then
+    panic('nested calls lost an argument');
+  end if;
+
+  Log := [];
+  if TryArguments(None) <> None then
+    panic('a failed argument did not return None');
+  end if;
+
+  Log := [];
+  if not (TryAggregate(Ok(5)) is Ok(2)) then
+    panic('the array did not take ownership of both records');
+  end if;
+
+  Log := [];
+  if not (TryAggregate(Error('failed')) is Error('failed')) then
+    panic('a failed field did not propagate the error');
+  end if;
+
+  Log := [];
+  begin
+    using const Map: dict of int64 to Resource := [1: Resource(Id := 1)];
+    if not Contains(Map) then
+      panic('dictionary membership');
+    end if;
+  end;
+
+  if Log <> [2, 1] then
+    panic('borrowed dictionary cleanup');
+  end if;
+end;
+
+end program;
+

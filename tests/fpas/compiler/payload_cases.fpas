@@ -1,0 +1,59 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program PayloadCases;
+
+type Location = enum
+  Somewhere(X: int64; Y: int64);
+  Unknown;
+end enum;
+
+type Packet = enum
+  Empty;
+  Data(Value: int64; Origin: Location);
+end enum;
+
+type Reply = enum
+  Pair(Left: boolean; Right: boolean);
+  Single(Flag: boolean);
+  Empty;
+end enum;
+
+function Rank(Value: Reply): int64;
+begin
+  return case Value of
+    when Reply.Pair(true, _): 1;
+    when Reply.Pair(false, true): 2;
+    when Reply.Pair(false, false): 3;
+    when Reply.Single(_), Reply.Empty: 4;
+  end case;
+end function;
+
+begin
+  const Item: option of Packet := Some(Packet.Data(42, Location.Somewhere(1, 2)));
+  case Item of
+    when Some(Packet.Data(Origin := Location.Somewhere(Y := const Y: int64, X := 1), Value := const Amount: int64)) if Amount >
+      0:
+      if (Y <> 2) or (Amount <> 42) then
+        panic('nested named payloads');
+      end if;
+    when Some(Packet.Data(_, _)), Some(Packet.Empty), None:
+      panic('unexpected payload arm');
+  end case;
+
+  if (Rank(Reply.Pair(true, false)) <> 1) or (Rank(Reply.Pair(false, true)) <> 2)
+    or (Rank(Reply.Pair(false, false)) <> 3) or (Rank(Reply.Empty) <> 4)
+  then
+    panic('combined payload coverage');
+  end if;
+
+  const Shared: boolean := case Reply.Single(true) of
+    when Reply.Pair(const Flag: boolean, _), Reply.Single(const Flag: boolean): Flag;
+    when Reply.Empty: false;
+  end case;
+  if not Shared then
+    panic('payload binding shared across alternatives');
+  end if;
+end;
+
+end program;
+

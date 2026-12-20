@@ -1,0 +1,125 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Developer.Api;
+
+uses Std.Interop.C as C;
+
+uses Tests.Reference.Developer.Native as N;
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// Draw Count Spans on LaneCount Lanes. Update Range and Selected and return trace changes. Use Options for Id in Ui.
+public function Trace(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Lanes: cpointer of N.Lane;
+  LaneCount: int32;
+  Spans: cpointer of N.Span;
+  Count: int32;
+  Range: cpointer of N.Window;
+  Selected: cpointer of int32;
+  Options: cpointer of N.TraceOptions
+): N.TraceResult external Cui name 'cui_trace_view_ex';
+
+// Draw Count Rows and return request selection. Use Options for Id in Ui.
+public function Network(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Rows: cpointer of N.Request;
+  Count: int32;
+  Options: cpointer of N.NetworkOptions
+): N.Selection external Cui name 'cui_waterfall_ex';
+
+// Draw Count Nodes and Links Edges and return node selection. Use Options for Id in Ui.
+public function Graph(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Nodes: cpointer of N.Vertex;
+  Count: int32;
+  Edges: cpointer of N.Edge;
+  Links: int32;
+  Options: cpointer of N.GraphOptions
+): N.Selection external Cui name 'cui_graph_view_ex';
+
+// Draw Count Rows and return commit selection. Use Options for Id in Ui.
+public function History(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Rows: cpointer of N.Commit;
+  Count: int32;
+  Options: cpointer of N.HistoryOptions
+): N.Selection external Cui name 'cui_commit_graph_ex';
+
+// Display Stages Labels and Count Jobs and return job selection. Use Options for Id in Ui.
+public function Pipeline(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Labels: cpointer of N.Text;
+  Stages: int32;
+  Jobs: cpointer of N.Job;
+  Count: int32;
+  Options: cpointer of N.PipelineOptions
+): N.JobResult external Cui name 'cui_pipeline_ex';
+
+// List Count Items and return the active diagnostic. Use Options for Id in Ui.
+public function Problems(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Items: cpointer of N.Diagnostic;
+  Count: int32;
+  Options: cpointer of N.ProblemsOptions
+): N.ProblemResult external Cui name 'cui_problems_ex';
+
+// Edit Rows and Count within Capacity and return whether they changed. Use Options for Id in Ui.
+public function Headers(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Rows: cpointer of uint8;
+  Count: cpointer of int32;
+  Capacity: int32;
+  Options: cpointer of N.PairOptions
+): boolean external Cui name 'cui_kv_editor_ex';
+
+// Edit Rules and Count within Capacity using FieldCount Fields and return whether they changed. Use Options for Id in Ui.
+public function Query(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Fields: cpointer of N.Field;
+  FieldCount: int32;
+  Rules: cpointer of N.Rule;
+  Count: cpointer of int32;
+  Capacity: int32;
+  Options: cpointer of N.QueryOptions
+): boolean external Cui name 'cui_query_builder_ex';
+
+// Edit Cron within Capacity and return the next run. Use Options for Id in Ui.
+public function Schedule(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Cron: N.Text;
+  Capacity: C.Size;
+  Options: cpointer of N.ScheduleOptions
+): N.ScheduleResult external Cui name 'cui_schedule_picker_ex';
+
+// Show Count Bindings and return the clicked key and conflict count. Use Options for Id in Ui.
+public function Keymap(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Bindings: cpointer of N.Binding;
+  Count: int32;
+  Options: cpointer of N.KeyOptions
+): N.KeyResult external Cui name 'cui_keymap_ex';
+
+// Format Count Rules for FieldCount Fields into Output of Capacity bytes. Return the length.
+public function Sentence(
+  Fields: cpointer of N.Field;
+  FieldCount: int32;
+  Rules: cpointer of N.Rule;
+  Count: int32;
+  Output: N.Text;
+  Capacity: C.Size
+): C.Size external Cui name 'cui_query_text';
+
+end unit;
+

@@ -1,0 +1,96 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program NativeCompilerFoundation;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+
+type Pair = record
+  // First integer in the shared record.
+  public First: int64;
+  // Second integer in the shared record.
+  public Second: int64;
+end record;
+
+var Shared: Pair := Pair(First := 5, Second := 8);
+
+const Initial: Pair := Shared;
+
+procedure Increase(var Value: int64);
+begin
+  Value := Value + 1;
+end procedure;
+
+procedure Change(var First: int64; var Second: int64);
+begin
+  Increase(var First);
+  Second := Second + 2;
+end procedure;
+
+procedure AccessBorrowedGlobal(var Value: int64);
+begin
+  Value := Shared.First;
+end procedure;
+
+begin
+  if Process.Arguments().Length() <> 0 then
+    if Process.Arguments()[0] = 'child' then
+      Console.Write('child');
+      return;
+    end if;
+
+    AccessBorrowedGlobal(var Shared.First);
+    panic('Expected a borrow conflict');
+  end if;
+
+  Change(var Shared.First, var Shared.Second);
+  if (Shared.First <> 6) or (Shared.Second <> 10) or (Initial.First <> 5) or (Initial.Second <>
+    8)
+  then
+    panic('Global or record value changed through an alias');
+  end if;
+
+  var Numbers: dict of string to int64 := ['α': 3, 'β': 8];
+  const Original: dict of string to int64 := Numbers;
+  Increase(var Numbers['α']);
+  Numbers['γ'] := 7;
+  if (Numbers['α'] <> 4) or (Original['α'] <> 3) or ('γ' in Original)
+    or (Numbers.Length() <> 3) or ('aαβ' [1] <> 'α') or ('αβ'.Length() <> 2)
+  then
+    panic('Dictionary or Unicode value semantics changed');
+  end if;
+
+  // Use the reserved file path so path normalization does not dominate the ARC measurement.
+  using const Scratch: Temp.Entry := Temp.CreateFile('.', '.native-foundation-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  const Data: array of uint8 := ('a'#0'b').ToUtf8Bytes();
+  discard Fs.WriteBytes(Path, Data).Unwrap();
+  if Fs.ReadBytes(Path).Unwrap() <> Data then
+    panic('File bytes changed');
+  end if;
+
+  // Keep the child's ARC statistics out of the parent heap measurement.
+  const Options: Child.StartOptions := Child.StartOptions(
+    UnsetEnvironment := ['FPAS_NATIVE_ARC_STATS']
+  );
+  const Captured: Child.RunOutput := Child.RunWithOptions(
+    Process.ExecutablePath(),
+    ['child'],
+    Options,
+    Child.RunLimits()
+  ).Unwrap();
+  if (Captured.Status <> Child.ExitStatus.Exited(
+    0
+  )) or (Captured.Stdout <> 'child'.ToUtf8Bytes())
+  then
+    panic('Child result changed');
+  end if;
+
+  Console.WriteLn('native-foundation-ok');
+end;
+
+end program;
+

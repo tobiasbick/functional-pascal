@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "explorer",
+  "kind": "units",
+  "namespaces": ["Explorer"],
+  "exports": ["Explorer.Model", "Explorer.Update", "Explorer.View"]
+}

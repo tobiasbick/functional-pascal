@@ -1,0 +1,387 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md)
+
+unit Std.Ui.Gui;
+
+uses Std.Execution.Threads as Threads;
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Gui.Desktop as Desktop;
+uses Std.Ui.Gui.Desktop.Host as WindowHost;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Host.EventState as EventState;
+uses Std.Ui.Gui.Host.Live as Live;
+uses Std.Ui.Gui.Navigation.Native as Navigation;
+uses Std.Ui.Gui.Rendering.Frame as Render;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Mvu.Runner as Runner;
+
+library Cui 'cui';
+
+// Settings for a resizable desktop window and its deferred jobs.
+public type Options = record
+  // Window title as plain text.
+  public Title: string;
+  // Replace the Windows caption with a TitleBar view. Other platforms keep the system frame.
+  public CustomTitleBar: boolean := false;
+  // Load a system font for Chinese, Japanese and Korean text at startup.
+  public LoadSystemCjk: boolean := false;
+  // Initial width in logical points.
+  public Width: int32 := 960;
+  // Initial height in logical points.
+  public Height: int32 := 640;
+  // Minimum width in logical points. Zero uses the native default.
+  public MinWidth: int32 := 0;
+  // Minimum height in logical points. Zero uses the native default.
+  public MinHeight: int32 := 0;
+  // Capacity of each MVU mailbox.
+  public Capacity: int64 := 64;
+  // Maximum number of independent jobs that can run at once.
+  public Workers: int64 := 4;
+  // Inset the view by this many logical points. None uses the CUI root directly.
+  public ContentPadding: option of float32 := Some(16.0);
+end record;
+
+// Failures that end the desktop session.
+public type RunError = error
+  InvalidTitle = 'The window title cannot contain a NUL character';
+  WindowUnavailable = 'Could not open a CUI desktop window';
+  // Reason describes why the host could not draw the current view.
+  RenderFailed(Reason: string) = 'Could not render the desktop view';
+  // Id is the supplied timer name, which can be empty.
+  InvalidTimer(Id: string) = 'A window timer must have a nonempty ID and a positive interval';
+  // Id identifies two or more timers in the same subscription list.
+  DuplicateTimer(Id: string) = 'Window timer IDs must be unique';
+  InvalidShortcut = 'A GUI primary shortcut key must be an uppercase ASCII letter';
+  // Cause carries the original clock error.
+  ClockFailed(Cause: Time.IoError) = 'Could not read the monotonic clock for window timers';
+end error;
+
+function Advance of (TModel, TMsg, THost)(
+  var Work: Runner.Runner of TMsg;
+  var State: Mvu.Session of (TModel, TMsg, boolean, THost)
+): boolean;
+begin
+  Runner.Pump(var Work, var State);
+  var Changed: boolean := false;
+  while State.Open do
+    case Mvu.Advance(var State) of
+      when Mvu.Step.Idle:
+        return Changed;
+      when Mvu.Step.Updated:
+        Changed := true;
+      when Mvu.Step.Stale, Mvu.Step.Input(_):
+        null;
+    end case;
+  end while;
+
+  return Changed;
+end function;
+
+function TimerTime(Count: int64): result of (uint64, RunError);
+begin
+  if Count = 0 then
+    return Ok(0);
+  end if;
+
+  return case Time.MonotonicMilliseconds() of
+    when Ok(const Now: uint64): Ok(Now);
+    when Error(const Failure: Time.IoError): Error(RunError.ClockFailed(Failure));
+  end case;
+end function;
+
+function PrepareWait of TMsg(
+  Window: Raw.App;
+  Ui: Raw.Context;
+  var Active: EventState.State of TMsg;
+  Selected: Events.Subscriptions of TMsg
+): result of (boolean, RunError);
+begin
+  const Now: uint64 := try TimerTime(Selected.Timers.Length());
+  case EventState.Arm(var Active, Selected.Timers, Now) of
+    when Error(EventState.TimerError.Invalid(const Id: string)):
+      return Error(RunError.InvalidTimer(Id));
+    when Error(EventState.TimerError.Duplicate(const Id: string)):
+      return Error(RunError.DuplicateTimer(Id));
+    when Ok(_):
+      null;
+  end case;
+
+  Raw.InterceptClose(Window, Selected.CloseRequested is Some(_));
+  case EventState.WaitMs(Active, Now) of
+    when Some(const Wait: uint64):
+      // Keep the relative wait inside the range used by all native backends.
+      const WaitMs: uint64 := if Wait > 3600000 then
+        3600000
+      else
+        Wait
+      end if;
+      Raw.RequestWakeup(Ui, cast (cast WaitMs as float64 / 1000.0) as float32);
+    when None:
+      null;
+  end case;
+
+  return Ok(true);
+end function;
+
+// Resolve primary keys before drawing. An active editor keeps its own shortcuts.
+public function ShortcutMessages of TMsg(
+  Ui: Raw.Context;
+  Shortcuts: array of Events.PrimaryShortcut of TMsg
+): result of (array of TMsg, RunError);
+begin
+  if (Shortcuts.Length() = 0) or Navigation.WantsKeyboard(Ui) then
+    return Ok([]);
+  end if;
+  const Modifier: int32 := if Process.Platform() = 'macos' then
+    8
+  else
+    2
+  end if;
+  var Messages: array of TMsg := [];
+  for Shortcut: Events.PrimaryShortcut of TMsg in Shortcuts do
+    const Letter: int64 := cast Shortcut.Key as int64;
+    if (Letter < 65) or (Letter > 90) then
+      return Error(RunError.InvalidShortcut);
+    end if;
+
+    if Navigation.Shortcut(Ui, Modifier, cast (15 + Letter - 65) as int32) then
+      Messages := Messages + [Shortcut.Activate];
+    end if;
+  end for;
+
+  return Ok(Messages);
+end function;
+
+function Drive of (TModel, TMsg, THost)(
+  Window: Raw.App;
+  var Buffers: Editors.Table;
+  var Work: Runner.Runner of TMsg;
+  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
+  Describe: function(Model: TModel): Views.View of TMsg;
+  Subscribe: function(Model: TModel): Events.Subscriptions of TMsg;
+  Padding: option of float32
+): result of (boolean, RunError);
+begin
+  const Ui: Raw.Context := Raw.Ui(Window);
+  var Active: EventState.State of TMsg := EventState.State(Focused := Raw.WindowFocused(Ui));
+  using const LiveFailure: C.Block of boolean := C.Allocate(1);
+  var Observer: option of procedure(Frame: Events.Completed) := None;
+  var Controls: array of Widgets.Submission := [];
+  var Number: int64 := 0;
+  var Tree: Views.View of TMsg := Describe(Mvu.Model(State));
+  while State.Open do
+    if Advance(var Work, var State) then
+      Tree := Describe(Mvu.Model(State));
+      Raw.Redraw(Ui);
+    elsif Work.Pending is Some(_) then
+      Raw.Redraw(Ui);
+    end if;
+
+    if not State.Open then
+      break;
+    end if;
+
+    var Selected: Events.Subscriptions of TMsg := Subscribe(Mvu.Model(State));
+    if Selected.WindowCommand is Some(_) then
+      const Pending: Desktop.Command of TMsg := Selected.WindowCommand.Unwrap();
+      const Reply: Desktop.Reply := WindowHost.Execute(Window, Pending.Operation);
+      Mvu.Dispatch(var State, Pending.Complete(Reply));
+      if not State.Open then
+        break;
+      end if;
+
+      Tree := Describe(Mvu.Model(State));
+      Raw.Redraw(Ui);
+      Selected := Subscribe(Mvu.Model(State));
+    end if;
+
+    discard try PrepareWait(Window, Ui, var Active, Selected);
+    if Observer is Some(_) then
+      const Report: procedure(Frame: Events.Completed) := Observer.Unwrap();
+      Report(Live.Complete(Window, Number, Controls));
+    end if;
+    const Running: boolean := Live.NextFrame(Window, Tree, Buffers, LiveFailure.Address(), Padding);
+    if LiveFailure.Load(0) then
+      return Error(RunError.RenderFailed('Could not draw the committed view during live resize.'));
+    end if;
+
+    if not Running then
+      break;
+    end if;
+
+    const Paths: array of string := if Selected.FilesDropped is Some(_) then
+      EventState.ReadDrop(Ui)
+    else
+      []
+    end if;
+    var Size: option of Events.Viewport := None;
+    if Selected.ViewportChanged is Some(_) then
+      const Measured: Navigation.Vector := Navigation.Viewport(Ui);
+      Size := Some(Events.Viewport(Width := Measured.X, Height := Measured.Y));
+    end if;
+    const Signals: EventState.Input := EventState.Input(
+      Focused := Raw.WindowFocused(Ui),
+      Paths := Paths,
+      Closing := Raw.CloseRequested(Window),
+      Viewport := Size
+    );
+    const Now: uint64 := try TimerTime(Selected.Timers.Length());
+    const Arrived: array of TMsg := EventState.Collect(var Active, Selected, Signals, Now) +
+      (try ShortcutMessages(Ui, Selected.Shortcuts));
+    for Message: TMsg in Arrived do
+      Mvu.Dispatch(var State, Message);
+    end for;
+    const Updated: boolean := Advance(var Work, var State);
+    if not State.Open then
+      break;
+    end if;
+
+    if Updated or (Arrived.Length() > 0) then
+      // Input can enable or remove the observer for the frame we are about to draw.
+      const Current: TModel := Mvu.Model(State);
+      Tree := Describe(Current);
+      Observer := Subscribe(Current).OnLayout;
+    else
+      Observer := Selected.OnLayout;
+    end if;
+
+    Number := Number + 1;
+    const Target: option of string := Mvu.TakeFocus(var State);
+    const Requests: array of Mvu.ScrollRequest := Mvu.TakeScroll(var State);
+    var Pass: Widgets.FrameState of TMsg := Widgets.FrameState(
+      Ui := Ui, Number := Number, Focus := Target, Live := false, Observe := Observer is Some(_)
+    );
+    Render.Submit(var Pass, Tree, var Buffers, Padding, Requests);
+    Editors.Sweep(var Buffers, Number);
+    if Pass.Failure is Some(_) then
+      return Error(RunError.RenderFailed(Pass.Failure.Unwrap()));
+    end if;
+
+    Controls := Pass.Controls;
+    for Message: TMsg in Pass.Messages do
+      Mvu.Dispatch(var State, Message);
+    end for;
+
+    if State.Open and (Pass.Messages.Length() > 0) then
+      Tree := Describe(Mvu.Model(State));
+      Raw.Redraw(Ui);
+    end if;
+  end while;
+
+  if not State.Open then
+    Raw.Quit(Window);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Run a desktop application on the calling thread until its window or MVU session closes.
+// Call from the main OS thread outside any task scope. Initial sets the first committed model.
+// Update maps messages to transitions. Describe derives an immutable view from each model.
+// Notify observes host requests after a commit. Custom requests are delivered to Notify.
+// Subscribe selects native event handlers, timers, and background sources from each model.
+// Settings controls the window size and work admission. Returns true on normal closure.
+public function RunWithSubscriptions of (TModel, TMsg, THost)(
+  Initial: TModel;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
+  Describe: escaping function(Model: TModel): Views.View of TMsg;
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Settings: Options;
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg
+): result of (boolean, RunError);
+requires (Settings.Width > 0) and (Settings.Height > 0)
+  and (Settings.Capacity > 0) and (Settings.Workers > 0);
+ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
+  function InScope(Within: Threads.Scope): result of (boolean, RunError);
+    function Serve(Window: Raw.App): result of (boolean, RunError);
+      procedure Wake();
+      begin
+        Raw.Wake(Window);
+      end procedure;
+
+      function Sources(Committed: TModel): array of Mvu.Subscription of TMsg;
+      begin
+        return Subscribe(Committed).Work;
+      end function;
+
+    begin
+      var Buffers: Editors.Table := Editors.Open();
+      var State: Mvu.Session of (TModel, TMsg, boolean, THost) := Mvu.Start(
+        Initial, Update, Notify, Settings.Capacity
+      );
+      Mvu.SetSubscriptions(var State, Sources);
+      const WakeOwner: procedure() := Wake;
+      var Work: Runner.Runner of TMsg := Runner.Open(
+        Threads.TaskScope(Within), Settings.Capacity, Some(WakeOwner)
+      );
+      const Outcome: result of (boolean, RunError) := Drive(
+        Window,
+        var Buffers,
+        var Work,
+        var State,
+        Describe,
+        Subscribe,
+        Settings.ContentPadding
+      );
+      Runner.Close(var Work, var State);
+      Editors.Sweep(var Buffers, 0);
+      return Outcome;
+    end function;
+
+  begin
+    using const Title: C.Block of C.Char := C.TextBlock(Settings.Title);
+    using const Native: C.Block of Raw.AppOptions := C.Allocate(1);
+    Native.Store(
+      0, Raw.AppOptions(
+        Title := Title.Address(), Width := Settings.Width, Height := Settings.Height,
+        MinWidth := Settings.MinWidth, MinHeight := Settings.MinHeight,
+        CustomTitleBar := Settings.CustomTitleBar and (Process.Platform() = 'windows'),
+        LoadSystemCjk := Settings.LoadSystemCjk
+      )
+    );
+    case Raw.Open(Native.Address()) of
+      when None:
+        return Error(RunError.WindowUnavailable);
+      when Some(const Window: Raw.App):
+        const Outcome: result of (boolean, RunError) := Serve(Window);
+        Raw.Close(Window);
+        return Outcome;
+    end case;
+  end function;
+
+begin
+  if not Editors.ValidText(Settings.Title) then
+    return Error(RunError.InvalidTitle);
+  end if;
+
+  return Threads.Run(InScope, Settings.Workers);
+end function;
+
+// Run a desktop application with the same model, view, observer, and settings contract as
+// RunWithSubscriptions. Use the platform's default close behavior.
+public function Run of (TModel, TMsg, THost)(
+  Initial: TModel;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
+  Describe: escaping function(Model: TModel): Views.View of TMsg;
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Settings: Options
+): result of (boolean, RunError);
+requires (Settings.Width > 0) and (Settings.Height > 0)
+  and (Settings.Capacity > 0) and (Settings.Workers > 0);
+ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
+  function EmptySources(Committed: TModel): Events.Subscriptions of TMsg;
+  begin
+    return Events.Subscriptions();
+  end function;
+
+begin
+  return RunWithSubscriptions(Initial, Update, Describe, Notify, Settings, EmptySources);
+end function;
+
+end unit;
+

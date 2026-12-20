@@ -1,0 +1,47 @@
+// [Documentation](../../../../README.md#actions)
+
+unit Gallery.Pages.Actions.Update;
+
+uses Std.Math.Integer as Int;
+
+uses Gallery.Pages.Actions.State as Local;
+
+// Apply Action to S and keep the queue within its capacity.
+public function Update(S: Local.State; Action: Local.Message): Local.State;
+ensures (N: Local.State): (N.Count >= 0) and (N.Count <= 20);
+begin
+  var Next: Local.State := S;
+  Next.Menu := false;
+  case Action of
+    when Local.Message.Add:
+      Next.Count := Int.Min(20, S.Count + 1);
+      Next.Notice := if S.Count = 20 then
+        'Queue full'
+      else
+        'Job added'
+      end if;
+    when Local.Message.Take:
+      Next.Count := Int.Max(0, S.Count - 1);
+      Next.Notice := if S.Count = 0 then
+        'Queue empty'
+      else
+        'Job completed'
+      end if;
+    when Local.Message.Toggle:
+      Next.Menu := not S.Menu;
+    when Local.Message.Run(const Index: int64):
+      Next.Count := if Index = 0 then
+        Int.Min(20, S.Count + 5)
+      elsif Index = 1 then
+        0
+      else
+        3
+      end if;
+      Next.Notice := Local.Items[Index];
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

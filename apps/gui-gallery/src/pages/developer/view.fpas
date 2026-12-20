@@ -1,0 +1,64 @@
+// [Documentation](../../../README.md#developer-tools)
+
+unit Pages.Developer.View;
+
+uses Std.Ui.Gui.Developer as D;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Developer.Samples as Demo;
+uses Pages.Developer.State as Dev;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Dev.Message;
+
+function Control(S: Dev.State; I: int64): View;
+begin
+  return View.Developer(
+    D.Scene(
+      Id := Demo.Ids[I],
+      Content := Dev.Item(S, I),
+      Changed := function(Value: D.Event): Dev.Message begin
+        return Dev.Message.Tools(I, Value);
+      end function
+    )
+  );
+end function;
+
+// Build the ten developer sections from S.
+public function Sections(S: Dev.State): array of View;
+begin
+  const Widths: array of float32 := [
+    1000.0,
+    1000.0,
+    1000.0,
+    920.0,
+    920.0,
+    760.0,
+    680.0,
+    720.0,
+    560.0,
+    900.0
+  ];
+  var Items: array of View := [];
+  for I: int64 := 0 to 9 do
+    var Content: array of View := [];
+    if I = 6 then
+      Content := [View.StyledText('Headers', Nav.TextStyle(Typeface := Nav.Font.Medium))];
+    end if;
+
+    Items := Items + [
+      SectionsUi.Section(Demo.Titles[I], Demo.Hints[I]),
+      View.Container(
+        L.BoxOptions(Width := L.Extent.Fill, Gap := 10.0, MaxWidth := Widths[I]),
+        Content + [Control(S, I)]
+      )
+    ];
+  end for;
+
+  return Items;
+end function;
+
+end unit;
+

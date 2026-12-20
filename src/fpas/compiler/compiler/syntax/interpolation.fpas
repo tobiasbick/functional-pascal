@@ -1,0 +1,127 @@
+// [Documentation](../../../../../docs/pascal/language/basics/interpolation.md)
+
+unit Compiler.Syntax.Interpolation;
+
+uses Std.Text.Builder as Builder;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Cursor as Cursor;
+uses Compiler.Syntax.Links as Links;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Build the ordinary Format.Text call while keeping the source offsets of its expressions.
+public function Parse(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Expression: function(
+    var State: Cursor.State;
+    Block: function(var S: Cursor.State; Closing: string): int64
+  ): int64
+): int64;
+begin
+  const Head: Tokens.Token := Cursor.Current(Input);
+  const Bytes: array of uint8 := Input.Document.Tokens;
+  const Limit: int64 := Head.Past - 1;
+  // Give the generated callee the dollar sign and the pattern the opening quote.
+  const Sigil: Tokens.Token := Tokens.Token(
+    Tag := Tokens.Kind.Text,
+    At := Head.At,
+    Past := Head.At + 1
+  );
+  const Quote: Tokens.Token := Tokens.Token(
+    Tag := Tokens.Kind.Text,
+    At := Sigil.Past,
+    Past := Head.At + 2
+  );
+  Cursor.SetPast(Input, Sigil.Past);
+  const Alias: int64 := Links.Open(Input.Edges, Nodes.Kind.Name, Head.At);
+  const ImportName: string := Input.FormatAlias;
+  Cursor.LabelNode(var Input, Alias, Sigil, ImportName);
+  Links.Close(Input.Edges, Alias);
+  const Member: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Member, Alias);
+  Cursor.LabelNode(var Input, Member, Sigil, 'Text');
+  Links.Close(Input.Edges, Member);
+  const Call: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Call, Member);
+  Cursor.LabelNode(var Input, Call, Sigil, '');
+  Cursor.SetPast(Input, Quote.Past);
+  const Pattern: int64 := Links.Open(Input.Edges, Nodes.Kind.Literal, Quote.At);
+  Cursor.SetModifier(var Input, Pattern, 'interpolation');
+  Links.Close(Input.Edges, Pattern);
+  Links.Attach(Input.Edges, Call, Pattern);
+  const Args: int64 := Links.Open(Input.Edges, Nodes.Kind.ArrayValue, Quote.Past);
+  var Output: Builder.Buffer := Builder.Empty();
+  var Index: int64 := 0;
+  var At: int64 := Quote.Past;
+  var Start: int64 := At;
+  while At < Limit do
+    const Ch: uint8 := Bytes[At];
+    if Ch = 34 then
+      Builder.Append(var Output, Text.Decode(Bytes, Start, At + 1));
+      At := At + 2;
+      Start := At;
+    elsif (Ch <> 123) and (Ch <> 125) then
+      At := At + 1;
+    elsif (At + 1 < Limit) and (Bytes[At + 1] = Ch) then
+      At := At + 2;
+    else
+      Builder.Append(var Output, Text.Decode(Bytes, Start, At));
+      if Ch = 125 then
+        Cursor.SetHead(
+          var Input,
+          Tokens.Token(Tag := Tokens.Kind.Invalid, At := At, Past := At + 1)
+        );
+        Cursor.Problem(
+          var Input,
+          'Unexpected } in interpolated string. Use }} for a literal brace.'
+        );
+        break;
+      end if;
+
+      const Inner: Tokens.Token := Tokens.Read(Input.Document, At + 1);
+      Cursor.SetHead(var Input, Inner);
+      if (Inner.At >= Limit) or (Bytes[Inner.At] = 125) then
+        Cursor.Problem(var Input, 'Expected an expression after { in interpolated string.');
+        break;
+      end if;
+      const Child: int64 := Expression(var Input, Body);
+      Links.Attach(Input.Edges, Args, Child);
+      At := Cursor.First(Input);
+      Start := At;
+      if (At < Limit) and ((Bytes[At] = 44) or (Bytes[At] = 58)) then
+        while (At < Limit) and (Bytes[At] <> 125) and (Bytes[At] <> 123) do
+          At := At + 1;
+        end while;
+      end if;
+
+      if (At >= Limit) or (Bytes[At] <> 125) then
+        Cursor.Problem(var Input, 'Expected } after the interpolated expression.');
+        break;
+      end if;
+
+      Builder.Append(
+        var Output,
+        '{' + Diagnostics.FormatDecimal(Index) + Text.Decode(Bytes, Start, At + 1)
+      );
+      Index := Index + 1;
+      At := At + 1;
+      Start := At;
+    end if;
+  end while;
+
+  if At = Limit then
+    Builder.Append(var Output, Text.Decode(Bytes, Start, Limit));
+  end if;
+
+  Cursor.LabelNode(var Input, Pattern, Quote, Builder.Finish(Output));
+  Cursor.SetHead(var Input, Head);
+  Cursor.Advance(var Input);
+  Links.Close(Input.Edges, Args);
+  Links.Attach(Input.Edges, Call, Args);
+  Links.Close(Input.Edges, Call);
+  return Call;
+end function;
+
+end unit;
+

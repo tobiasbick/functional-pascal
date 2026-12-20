@@ -1,0 +1,403 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Reflection.Annotations;
+
+uses Compiler.Image.Constants as Constants;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Reflection.Arguments as Arguments;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Types as Types;
+uses Compiler.Lowering.Symbols.Units as Units;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Annotation applications and policy markers read before a declaration.
+public type Markers = record
+  // Byte offset of the first marker, used in diagnostics.
+  public Position: int64;
+  // Whether a marker appeared before the declaration.
+  public Present: boolean := false;
+  // Parsed user annotations in source order.
+  public Values: array of Arguments.Application := [];
+  // Retention policy flag, with -1 indicating no explicit flag.
+  public Retention: int64 := -1;
+  // Allowed annotation site tags; empty requests the default target set.
+  public Targets: array of int64 := [];
+  // Whether the annotation can be applied multiple times at one site.
+  public Repeatable: boolean := false;
+  // Whether applications bind routine arguments for deferred invocation.
+  public BindArguments: boolean := false;
+  // Whether the declaration is marked as a runtime routine.
+  public Runtime: boolean := false;
+  // Decoded import name supplied by Runtime.Entry.
+  public Entry: array of uint8 := [];
+  // Whether Runtime.Entry appeared on the declaration.
+  public EntryPresent: boolean := false;
+end record;
+
+// Annotated routine eligible for the emitted reflection catalog.
+public type Routine = record
+  // Scoped name of the routine.
+  public Name: string;
+  // Source location of the routine's annotation.
+  public Source: Origin.SourceLocation;
+  // Image function index of the routine.
+  public Slot: int64;
+  // Reflection site ID for the routine annotations.
+  public Site: int64;
+  // Applications with compiled argument-binding wrappers.
+  public Bindings: array of Arguments.Application;
+end record;
+
+var Definitions: dict of int64 to Arguments.Definition := [:];
+var Sites: dict of int64 to dict of string to int64 := [:];
+var SiteCount: int64 := 0;
+var Applications: array of Arguments.Application := [];
+var Catalog: array of Routine := [];
+
+// Clear annotation definitions, sites, retained applications, and the routine catalog.
+public procedure Reset();
+begin
+  Definitions := [:];
+  Sites := [:];
+  SiteCount := 0;
+  Applications := [];
+  Catalog := [];
+end procedure;
+
+// Return catalog entries for annotated routines belonging to the root project.
+public function Routines(): array of Routine;
+begin
+  return Catalog;
+end function;
+
+// Return whether Described identifies a registered annotation type.
+public function IsAnnotation(Described: int64): boolean;
+begin
+  return Described in Definitions;
+end function;
+
+// Return retained applications with annotation type Described in registration order.
+public function ApplicationsFor(Described: int64): array of Arguments.Application;
+begin
+  var Matches: array of Arguments.Application := [];
+  for Entry: Arguments.Application in Applications do
+    if Entry.Described = Described then
+      Matches := Matches + [Entry];
+    end if;
+  end for;
+
+  return Matches;
+end function;
+
+function SiteKey(Target: int64; Member: string): string;
+begin
+  return string.FromCodePoint(48 + Target) + Member;
+end function;
+
+// Return the reflection site for Owner, Target kind, and Member name, or zero if absent.
+public function FindSite(Owner: int64; Target: int64; Member: string): int64;
+begin
+  const Key: string := SiteKey(Target, Member);
+  if (Owner in Sites) and (Key in Sites[Owner]) then
+    return Sites[Owner][Key];
+  end if;
+
+  return 0;
+end function;
+
+// Validate Marks against Target and register visible retained metadata for Member on Owner.
+// Visible determines whether the site may appear at runtime.
+public procedure Attach(
+  Marks: Markers;
+  Owner: int64;
+  Target: int64;
+  Member: string;
+  Visible: boolean
+);
+begin
+  if (Marks.Retention >= 0) or (Marks.Targets.Length() > 0) or Marks.Repeatable
+    or Marks.BindArguments
+  then
+    Origin.FailAt(Marks.Position, 'Reflection policies require an annotation declaration');
+  end if;
+  var Site: int64 := 0;
+  for Entry: Arguments.Application in Marks.Values do
+    const Policy: Arguments.Definition := Definitions[Entry.Described];
+    if not (Target in Policy.Targets) then
+      Origin.FailAt(Marks.Position, 'Annotation is not allowed on this declaration');
+    end if;
+
+    if Visible and Policy.Runtime then
+      if Site = 0 then
+        SiteCount := SiteCount + 1;
+        Site := SiteCount;
+        if not (Owner in Sites) then
+          const Empty: dict of string to int64 := [:];
+          Sites[Owner] := Empty;
+        end if;
+
+        Sites[Owner][SiteKey(Target, Member)] := Site;
+      end if;
+
+      Applications := Applications + [
+        Entry with
+          Site := Site;
+        end with
+      ];
+    end if;
+  end for;
+end procedure;
+
+// Attach Marks to routine Slot and add retained metadata for root-project routine Name to the
+// catalog.
+public procedure RegisterRoutine(Marks: Markers; Slot: int64; Name: string);
+begin
+  Attach(Marks, Slot, Arguments.OnRoutine, '', true);
+  const Site: int64 := FindSite(Slot, Arguments.OnRoutine, '');
+  if (Site = 0) or (Units.ActiveProject() <> Units.RootProject()) then
+    return;
+  end if;
+  var Bindings: array of Arguments.Application := [];
+  for Entry: Arguments.Application in Marks.Values do
+    if Entry.Wrapper >= 0 then
+      Bindings := Bindings + [Entry];
+    end if;
+  end for;
+
+  Catalog := Catalog + [
+    Routine(
+      Name := Units.ScopedName(Name), Source := Origin.PositionAt(Marks.Position),
+      Slot := Slot, Site := Site, Bindings := Bindings
+    )
+  ];
+end procedure;
+
+// Read annotation applications and declaration policy markers attached to Declaration in Tree.
+public function Read(Tree: Syntax.Pool; Declaration: Nodes.Node): Markers;
+begin
+  var Marks: Markers := Markers(Position := Declaration.StartByte);
+  var Seen: array of int64 := [];
+  var Child: int64 := Declaration.FirstChild;
+  while Child >= 0 do
+    const NoteId: int64 := Child;
+    const Note: Nodes.Node := Syntax.Read(Tree, NoteId);
+    Child := Note.NextSibling;
+    if Note.Tag <> Nodes.Kind.Annotation then
+      continue;
+    end if;
+
+    if not Marks.Present then
+      Marks.Position := Note.StartByte;
+      Marks.Present := true;
+    end if;
+    const Start: int64 := Note.NameStart;
+    const Parts: Units.PathName := Units.SplitPath(Note.Name);
+    const Head: string := Parts.First;
+    if Units.LookupIntrinsic(Head) = Some(Units.UnitRuntime) then
+      if Parts.Rest = '' then
+        Origin.FailAt(Start, 'Unknown runtime annotation');
+      end if;
+      const Member: string := Parts.Rest;
+      if Member = 'Routine' then
+        if Note.SignaturePast > 0 then
+          Origin.FailAt(Start, 'Runtime.Routine takes no arguments');
+        elsif Marks.Runtime then
+          Origin.FailAt(Start, 'Duplicate annotation Runtime.Routine');
+        else
+          Marks.Runtime := true;
+        end if;
+      elsif Member = 'Entry' then
+        if (Note.FirstChild < 0) or (Syntax.Read(Tree, Note.FirstChild).NextSibling >= 0) then
+          Origin.FailAt(Start, 'Runtime.Entry requires an import name');
+        end if;
+        const ArgNode: Nodes.Node := Syntax.Read(Tree, Note.FirstChild);
+        if ArgNode.Tag <> Nodes.Kind.Literal then
+          Origin.FailAt(ArgNode.StartByte, 'Runtime.Entry requires an import name');
+        end if;
+
+        case Val.DecodeText(ArgNode.StartByte) of
+          when Some(const Bytes: array of uint8):
+            if Marks.EntryPresent then
+              Origin.FailAt(Start, 'Duplicate annotation Runtime.Entry');
+            end if;
+
+            Marks.Entry := Bytes;
+            Marks.EntryPresent := true;
+          when None:
+            Origin.FailAt(ArgNode.StartByte, 'Runtime.Entry requires an import name');
+        end case;
+      else
+        Origin.FailAt(Start, 'Unknown runtime annotation');
+      end if;
+    elsif Units.IsReflectionAlias(Head) then
+      if Parts.Rest = '' then
+        Origin.FailAt(Start, 'Unknown or duplicate annotation policy');
+      end if;
+      const Meta: string := Parts.Rest;
+      if (Meta = 'Retention') and (Marks.Retention < 0) then
+        if (Note.FirstChild < 0) or (Syntax.Read(Tree, Note.FirstChild).NextSibling >= 0) then
+          Origin.FailAt(Start, 'Expected an annotation retention policy');
+        end if;
+
+        case Arguments.ReadPolicy(Tree, Note.FirstChild, 'RetentionPolicy') of
+          when 'Source':
+            Marks.Retention := 0;
+          when 'Runtime':
+            Marks.Retention := 1;
+          else
+            Origin.FailAt(Start, 'Unknown annotation retention policy');
+        end case;
+      elsif (Meta = 'Target') and (Marks.Targets.Length() = 0) then
+        if (Note.FirstChild < 0) or (Syntax.Read(Tree, Note.FirstChild).NextSibling >= 0) then
+          Origin.FailAt(Start, 'Expected annotation targets');
+        end if;
+
+        Marks.Targets := Arguments.ReadTargets(Tree, Note.FirstChild);
+      elsif (Meta = 'Repeatable') and not Marks.Repeatable then
+        Marks.Repeatable := true;
+      elsif (Meta = 'BindArguments') and not Marks.BindArguments then
+        Marks.BindArguments := true;
+      else
+        Origin.FailAt(Start, 'Unknown or duplicate annotation policy');
+      end if;
+    else
+      var Key: string := Units.ScopedName(Head);
+      if Units.IsUserUnit(Head) then
+        if Parts.Rest = '' then
+          Origin.FailAt(Start, 'Unknown annotation ' + Note.Name);
+        end if;
+
+        Key := Units.ExportedKey(Head, Parts.Rest, Start + Head.Length() + 1);
+      end if;
+
+      case Types.LookupNamedType(Key) of
+        when Some(const Described: int64):
+          if not IsAnnotation(Described) then
+            Origin.FailAt(Start, 'Expected an annotation type');
+          end if;
+
+          if (Described in Seen) and not Definitions[Described].Repeatable then
+            Origin.FailAt(Start, 'Duplicate annotation ' + Key);
+          end if;
+
+          Seen := Seen + [Described];
+          Marks.Values := Marks.Values + [
+            Arguments.ReadApplication(Tree, NoteId, Note, Described, Definitions[Described])
+          ];
+        when None:
+          Origin.FailAt(Start, 'Unknown annotation ' + Key);
+      end case;
+    end if;
+  end while;
+
+  return Marks;
+end function;
+
+// Register annotation declaration Decl in Tree under scoped type Key using the policies in Marks.
+public procedure Define(Tree: Syntax.Pool; Decl: Nodes.Node; Key: string; Marks: Markers);
+begin
+  var Names: array of string := [];
+  var NameIds: array of int64 := [];
+  var ValueTypes: array of int64 := [];
+  var Defaults: array of option of array of uint8 := [];
+  var RecordDefaults: array of int64 := [];
+  var PublicFields: array of boolean := [];
+  var Child: int64 := Decl.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Item.NextSibling;
+    if Item.Tag = Nodes.Kind.Method then
+      Origin.FailAt(Item.NameStart, 'Annotations cannot declare methods');
+    end if;
+
+    if Item.Tag <> Nodes.Kind.Field then
+      continue;
+    end if;
+
+    if Tokens.IsKeyword(Item.Name) then
+      Origin.FailAt(
+        Item.NameStart,
+        'Reserved keyword cannot be used as an identifier: ' + Item.Name
+      );
+    end if;
+
+    if Item.Name in Names then
+      Origin.FailAt(Item.NameStart, 'Duplicate annotation element ' + Item.Name);
+    end if;
+    var TypeNodeId: int64 := Item.FirstChild;
+    while (TypeNodeId >= 0) and (Syntax.Read(Tree, TypeNodeId).Tag = Nodes.Kind.Annotation) do
+      TypeNodeId := Syntax.Read(Tree, TypeNodeId).NextSibling;
+    end while;
+
+    const Element: int64 := TypeSyntax.TypeOf(TypeNodeId);
+    if not (Element in [Wire.StringType, Wire.BooleanType, Wire.Int64Type]) then
+      Origin.FailAt(Item.NameStart, 'Annotation elements require string, boolean or int64');
+    end if;
+    var DefaultValue: option of array of uint8 := None;
+    if (TypeNodeId >= 0) and (TypeNodeId <> Item.LastChild) then
+      DefaultValue := Some(Arguments.ReadConstant(Tree, Item.LastChild, Element));
+    end if;
+
+    Names := Names + [Item.Name];
+    NameIds := NameIds + [Constants.AddString(Item.Name.ToUtf8Bytes())];
+    ValueTypes := ValueTypes + [Element];
+    Defaults := Defaults + [DefaultValue];
+    RecordDefaults := RecordDefaults + [-1];
+    PublicFields := PublicFields + [true];
+  end while;
+
+  const Described: int64 := ImageTypes.AddRecord(
+    Constants.AddString(Key.ToUtf8Bytes()),
+    NameIds,
+    ValueTypes,
+    false,
+    false
+  );
+  Types.RegisterRecord(
+    Key, Described, Types.RecordInfo(
+      FieldNames := Names, FieldTypes := ValueTypes,
+      Defaults := RecordDefaults, UnitName := Units.ActiveUnit(), PublicFields := PublicFields
+    )
+  );
+  var Targets: array of int64 := Marks.Targets;
+  if Targets.Length() = 0 then
+    Targets := [Arguments.OnType, Arguments.OnField, Arguments.OnMethod, Arguments.OnRoutine];
+  end if;
+
+  if Marks.BindArguments and ((Marks.Retention <> 1) or (Targets <> [
+    Arguments.OnRoutine
+  ]) or (Names.Length() <> 0))
+  then
+    Origin.FailAt(
+      Marks.Position,
+      'BindArguments requires a runtime routine annotation without elements'
+    );
+  end if;
+
+  Definitions[Described] := Arguments.Definition(
+    Names := Names,
+    ValueTypes := ValueTypes,
+    Defaults := Defaults,
+    Runtime := Marks.Retention = 1,
+    Targets := Targets,
+    Repeatable := Marks.Repeatable,
+    BindArguments := Marks.BindArguments
+  );
+  Attach(
+    Marks with
+      Retention := -1;
+      Targets := [];
+      Repeatable := false;
+      BindArguments := false;
+    end with,
+    Described, Arguments.OnType, '', true
+  );
+end procedure;
+
+end unit;
+

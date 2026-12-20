@@ -1,0 +1,106 @@
+// [Documentation](../README.md#voice)
+
+unit Tests.Voice;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Ai as AI;
+uses Std.Ui.Gui.Audio as A;
+
+uses App.State as Model;
+uses App.Update as AppUpdate;
+uses App.View as Scene;
+uses Pages.Voice.State as Demo;
+uses Pages.Voice.Update as VoiceUpdate;
+
+function Edit(S: Demo.State; Operation: string): Demo.State;
+begin
+  const Value: AI.Edit := AI.Edit(
+    Draft := 'Draft', Selected := 0, Removed := -1, Send := Operation = 'text',
+    Stop := false, Attach := false, ModelChanged := false, RecordAudio := Operation = 'start',
+    Cancel := Operation = 'cancel', Voice := Operation = 'send'
+  );
+  return VoiceUpdate.Update(S, Demo.Action.Compose(AI.Event.Compose(Value)));
+end function;
+
+function Advance(S: Demo.State; Count: int64): Demo.State;
+begin
+  var Next: Demo.State := S;
+  for I: int64 := 1 to Count do
+    Next := VoiceUpdate.Update(Next, Demo.Action.Tick);
+  end for;
+
+  return Next;
+end function;
+
+@Test.Fact
+procedure VoiceKeepsTheIncomingNoteAndSevenRecentTakes();
+begin
+  const Full: Demo.State := Advance(Edit(Demo.State(), 'start'), 600);
+  var S: Demo.State := Advance(Full, 5);
+  Assert.Equal(Full.Take, S.Take);
+  Assert.Equal(240, S.Call.Levels.Length());
+  Assert.Equal(240, S.Call.Owners.Length());
+  for I: int64 := 0 to 234 do
+    Assert.Equal(Full.Call.Levels[I + 5], S.Call.Levels[I]);
+    Assert.Equal(Full.Call.Owners[I + 5], S.Call.Owners[I]);
+  end for;
+
+  Assert.Equal(600, S.Take.Length());
+  S := Edit(S, 'send');
+  Assert.IsTrue(S.Notes[1].Duration = 30.0);
+  Assert.Equal(64, S.Notes[1].Levels.Length());
+  S := Edit(Advance(Edit(S, 'start'), 4), 'cancel');
+  Assert.IsFalse(S.Recording);
+  Assert.Equal(0, S.Take.Length());
+  Assert.Equal(2, S.Notes.Length());
+  Assert.Equal('Draft', S.Draft);
+  for K: int64 := 1 to 7 do
+    S := Edit(Advance(Edit(S, 'start'), K * 20), 'send');
+  end for;
+
+  Assert.Equal(8, S.Notes.Length());
+  Assert.IsFalse(S.Notes[0].Mine);
+  Assert.IsTrue(S.Notes[1].Mine and (S.Notes[1].Duration = 1.0));
+  Assert.IsTrue(S.Notes[7].Duration = 7.0);
+  Assert.Equal('', Edit(S, 'text').Draft);
+end procedure;
+
+@Test.Fact
+procedure VoiceStopsPlaybackAndLoopsTheTranscript();
+begin
+  const Player: A.Playback := A.Playback(Position := 8.95, Speed := 2.0, Playing := true);
+  var S: Demo.State := VoiceUpdate.Update(
+    Demo.State(),
+    Demo.Action.Audio(0, A.Event.Player(Player))
+  );
+  S := Advance(S, 64);
+  Assert.IsFalse(S.Notes[0].Player.Playing);
+  Assert.IsTrue(S.Notes[0].Player.Position = 0.0);
+  Assert.IsTrue(Demo.Session(S).State = A.VoiceState.Thinking);
+  Assert.Equal('What''s the weather like tomorrow morning?', Demo.Session(S).Transcript);
+  Assert.IsTrue(S.Call.Levels[64] = -1.0);
+  S := Advance(S, 28);
+  Assert.IsTrue(Demo.Session(S).Talking = A.Speaker.Reply);
+  S := Advance(S, 214);
+  Assert.Equal(240, S.Call.Levels.Length());
+  Assert.Equal(240, S.Call.Owners.Length());
+  Assert.IsTrue(Demo.Session(S).State = A.VoiceState.Listening);
+  Assert.Equal('', Demo.Session(S).Transcript);
+  S := VoiceUpdate.Update(S, Demo.Action.Audio(-1, A.Event.EndCall));
+  Assert.Equal(0, S.Call.Levels.Length());
+end procedure;
+
+@Test.Fact
+procedure VoiceOnlySamplesWhileVisible();
+begin
+  var S: Model.State := Model.State(Page := 29);
+  Assert.Equal(50, Scene.Subscribe(S).Timers[0].IntervalMs);
+  S := AppUpdate.Update(S, Scene.Subscribe(S).Timers[0].Tick).Model;
+  Assert.Equal(1, S.Voice.Tick);
+  S := AppUpdate.Update(S, Model.Message.SelectPage(0)).Model;
+  Assert.Equal(0, Scene.Subscribe(S).Timers.Length());
+end procedure;
+
+end unit;
+

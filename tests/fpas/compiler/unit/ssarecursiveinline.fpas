@@ -1,0 +1,115 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-layout.md#partial-inlining)
+
+unit Tests.Fpas.Compiler.Unit.SsaRecursiveInline;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Allocation.RegAlloc as RegAlloc;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.RecursiveInline as Inline;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Verify as Verify;
+
+const Word: uint64 := Op.TypeUInt64;
+const RoutineId: uint64 := 7;
+
+// Return X on the true edge. Otherwise add two recursive results.
+function Branch(Mode: uint64; Limit: uint64; Change: uint64): Ssa.Graph;
+begin
+  return Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [Word],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := Word,
+    ValueTypes := [Word, Word, Op.TypeBoolean, Word, Word, Word, Word, Word, Word, Word],
+    ValueRoles := array.CreateFilled(10, Op.RoleValue),
+    ValueTraced := array.CreateFilled(10, false),
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 1, HasBits := true, Bits := Limit),
+          Ssa.Instruction(Kind := Op.Compare, Destination := 2, Inputs := [0, 1], Aux0 := Mode)
+        ],
+        Terminator := Op.TermBranch, Operand := 2,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 0),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 3, HasBits := true, Bits := 1),
+          Ssa.Instruction(Kind := Change, Destination := 4, Inputs := [0, 3]),
+          Ssa.Instruction(Kind := Op.Call, Destination := 5, Inputs := [4], Aux0 := RoutineId),
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 6, HasBits := true, Bits := 2),
+          Ssa.Instruction(Kind := Change, Destination := 7, Inputs := [0, 6]),
+          Ssa.Instruction(Kind := Op.Call, Destination := 8, Inputs := [7], Aux0 := RoutineId),
+          Ssa.Instruction(Kind := Op.Add, Destination := 9, Inputs := [5, 8])
+        ],
+        Terminator := Op.TermReturn, Operand := 9
+      )
+    ]
+  );
+end function;
+
+function Fold(Graph: Ssa.Graph): Inline.Boundary;
+begin
+  Assert.Equal('', Verify.Check(Graph));
+  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(
+    Program.Module(), Graph, RegAlloc.TargetDesc(CallerSaved := [10, 11], CalleeSaved := [3]), false
+  );
+  return Inline.Analyze(Graph, RoutineId, Plan.Constant, Plan.ConstantBits);
+end function;
+
+@Test.Fact
+procedure FoldsOneStepAtEitherEndOfTheBaseRange();
+begin
+  const Down: Inline.Boundary := Fold(Branch(3, 10, Op.Sub));
+  Assert.Equal(0, Down.Side);
+  Assert.IsTrue(Down.Lower);
+  Assert.Equal(cast 11 as uint64, Down.Input);
+  Assert.Equal(cast 19 as uint64, Down.Output);
+
+  const Up: Inline.Boundary := Fold(Branch(4, 6, Op.Add));
+  Assert.Equal(0, Up.Side);
+  Assert.IsFalse(Up.Lower);
+  Assert.Equal(cast 6 as uint64, Up.Input);
+  Assert.Equal(cast 15 as uint64, Up.Output);
+
+  var Reversed: Ssa.Graph := Branch(4, 10, Op.Sub);
+  Reversed.Blocks[0].Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 1)];
+  const Other: Inline.Boundary := Fold(Reversed);
+  Assert.Equal(1, Other.Side);
+  Assert.IsTrue(Other.Lower);
+  Assert.Equal(Down.Input, Other.Input);
+  Assert.Equal(Down.Output, Other.Output);
+end procedure;
+
+@Test.Fact
+procedure KeepsCallsWhenArgumentsOrResultsCanTrapOrRecurseAgain();
+begin
+  // The second input underflows, the final sum overflows, or no next input exists.
+  Assert.Equal(-1, Fold(Branch(3, 0, Op.Sub)).Side);
+  Assert.Equal(-1, Fold(Branch(3, $8000000000000001, Op.Sub)).Side);
+  Assert.Equal(-1, Fold(Branch(3, $ffffffffffffffff, Op.Sub)).Side);
+  Assert.Equal(-1, Fold(Branch(3, 10, Op.Add)).Side);
+
+  var Other: Ssa.Graph := Branch(3, 10, Op.Sub);
+  Other.Blocks[2].Operations[5].Aux0 := RoutineId + 1;
+  Assert.Equal(-1, Fold(Other).Side);
+end procedure;
+
+@Test.Fact
+procedure LeavesDebugGraphsAndUnsupportedGuardsOrOperationsAlone();
+begin
+  var Debug: Ssa.Graph := Branch(3, 10, Op.Sub);
+  Debug.Debugging := true;
+  Assert.Equal(-1, Fold(Debug).Side);
+  Assert.Equal(-1, Fold(Branch(0, 10, Op.Sub)).Side);
+  Assert.Equal(-1, Fold(Branch(3, 10, Op.IntegerDivide)).Side);
+end procedure;
+
+end unit;
+

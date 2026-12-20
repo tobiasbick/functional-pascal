@@ -1,0 +1,129 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#executable-output)
+
+unit Compiler.Backend.Executable;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Output as Output;
+uses Compiler.Backend.Verify.Entries as Entries;
+uses Compiler.Backend.X64.Archive.Builder as ArchiveBuilder;
+uses Compiler.Backend.X64.Generate as Generate;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Source.Phases as Phases;
+uses Compiler.Ssa.ModuleVerify as ModuleVerify;
+uses Compiler.Ssa.Passes.GlobalConstants as GlobalConstants;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows' and target.arch = 'x86_64'
+uses Compiler.Backend.Formats.Pe.Writer as Writer;
+#elsif target.os = 'linux' and target.arch = 'x86_64'
+uses Compiler.Backend.Formats.Elf.Writer as Writer;
+#else
+#error 'Unsupported native executable target'
+#endif
+function Linked(State: Mem.Address): string;
+begin
+  discard Buffer.Reserve(Code.Output(State), Writer.CodeStart);
+  discard Phases.Switch('generation');
+  const Failure: string := Generate.Generate(State);
+  discard Phases.Switch('');
+  if Failure <> '' then
+    return Failure;
+  end if;
+
+  if Code.HasFailed(State) then
+    return 'code generation failed: ' + Code.FailureReason(State);
+  end if;
+
+  discard Phases.Switch('linking');
+  const Linking: string := Writer.Emit(State);
+  discard Phases.Switch('');
+  if Linking <> '' then
+    return Linking;
+  end if;
+
+  Output.AppendOwner(Code.Output(State), Code.Program().Owner);
+  if Buffer.Failed(Code.Output(State)) then
+    return 'executable exceeds the size limit';
+  end if;
+
+  return '';
+end function;
+
+// Build the target archive from a checked typed SSA runtime program. Return encoded bytes or a
+// verifier diagnostic.
+public function BuildArchive(
+  RuntimeProg: Program.Module;
+  Units: dict of string to string
+): result of (array of uint8, string);
+requires RuntimeProg.Routines.Length() > 0;
+begin
+  var Failure: string := ModuleVerify.Check(RuntimeProg);
+  if Failure = '' then
+    Failure := Entries.Check(RuntimeProg);
+  end if;
+
+  if Failure <> '' then
+    return Error(Failure);
+  end if;
+
+  const State: Mem.Address := Code.Create(RuntimeProg);
+  var Built: result of (Archive.Contents, string) := Error('cannot allocate runtime archive state');
+  if (State <> Mem.NullAddress) and not Code.HasFailed(State) then
+    Built := ArchiveBuilder.Build(State);
+  end if;
+
+  Code.Release(State);
+  var LibraryData: Archive.Contents := try Built;
+  LibraryData.Units := Units;
+  return Ok(Archive.Encode(LibraryData));
+end function;
+
+function Prepare(var Prog: Program.Module; var State: Mem.Address): string;
+begin
+  var Invalid: string := ModuleVerify.Check(Prog);
+  if Invalid = '' then
+    Invalid := Entries.Check(Prog);
+  end if;
+
+  if Invalid <> '' then
+    return 'intermediate verification failed: ' + Invalid;
+  end if;
+
+  discard Phases.Switch('optimization');
+  const Folded: Program.Module := if Prog.Debugging then
+    Prog
+  else
+    GlobalConstants.Optimize(Prog)
+  end if;
+  discard Phases.Switch('');
+  State := Code.Create(Folded);
+  Prog := Program.Module();
+  return '';
+end function;
+
+// Consume the verified SSA program Prog and link the selected runtime members into the executable at
+// Path. Return an empty string on success or a diagnostic on failure.
+public function Write(var Prog: Program.Module; Path: string): string;
+requires Path <> '';
+begin
+  var State: Mem.Address := Mem.NullAddress;
+  const Invalid: string := Prepare(var Prog, var State);
+  if Invalid <> '' then
+    return Invalid;
+  end if;
+
+  var Failure: string := 'cannot allocate the code state';
+  if (State <> Mem.NullAddress) and not Code.HasFailed(State) then
+    Failure := Linked(State);
+    if Failure = '' then
+      Failure := Output.Write(Path, Code.Output(State));
+    end if;
+  end if;
+
+  Code.Release(State);
+  return Failure;
+end function;
+
+end unit;
+

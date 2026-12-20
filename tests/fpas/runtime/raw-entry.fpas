@@ -1,0 +1,39 @@
+// [Documentation](../../../docs/pascal/program-structure/runtime-bindings.md#entry-bindings)
+
+program RawEntry;
+
+uses Std.Console as Console;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure StoreMarker(Base: Mem.Address);
+begin
+  Mem.StoreU64(Base, cast 0 as uint64, cast 99 as uint64);
+end procedure;
+
+@Rt.Entry('raw_free')
+@Rt.Routine
+procedure Keep(Base: Mem.Address);
+begin
+  StoreMarker(Base);
+end procedure;
+
+begin
+  const Block: Mem.Address := Mem.Allocate(cast 8 as uint64);
+  if Block = Mem.NullAddress then
+    panic('allocation failed');
+  end if;
+
+  Mem.StoreU64(Block, cast 0 as uint64, cast 1 as uint64);
+  Mem.Free(Block);
+  if Mem.LoadU64(Block, cast 0 as uint64) <> cast 99 as uint64 then
+    panic('entry was not bound');
+  end if;
+
+  Console.WriteLn('raw entry');
+end;
+
+end program;
+

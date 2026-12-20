@@ -1,0 +1,75 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Io.Digests;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Builder as Builder;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Hex(Data: array of uint8): string;
+begin
+  const Digits: string := '0123456789abcdef';
+  var Output: Builder.Buffer := Builder.Empty();
+  for Byte: uint8 in Data do
+    const Value: int64 := cast Byte as int64;
+    Builder.Append(
+      var Output,
+      cast Digits[Value div 16] as string + cast Digits[Value mod 16] as string
+    );
+  end for;
+
+  return Builder.Finish(Output);
+end function;
+
+@Test.Theory
+@Test.InlineData(
+  '',
+  '0000000000000000e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+)
+@Test.InlineData(
+  'abc',
+  '0300000000000000ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+)
+@Test.InlineData(
+  'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq',
+  '3800000000000000248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1'
+)
+procedure DigestsMatchSha256Vectors(Payload: string; Expected: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'data');
+  Harness.Write(Work.Directory, 'data', Payload);
+
+  Assert.Equal(Expected, Hex(Native.Digest(Path).Unwrap()));
+  Assert.Equal(Expected, Hex(Native.DigestBytes(Payload.ToUtf8Bytes()).Unwrap()));
+end procedure;
+
+@Test.Fact
+procedure FileDigestStreamsAndReportsErrors();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'data');
+  Assert.IsTrue(Native.Digest(Path) is Error(Fs.IoError.NotFound));
+  Assert.IsTrue(Native.Digest(Work.Directory) is Error(Fs.IoError.WrongType));
+
+  var Payload: array of uint8 := array.CreateFilled(1000000, cast 97 as uint8);
+  discard Fs.WriteBytes(Path, Payload).Unwrap();
+  const Original: array of uint8 := Native.Digest(Path).Unwrap();
+  Assert.Equal(
+    '40420f0000000000cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0',
+    Hex(Original)
+  );
+
+  Payload[999999] := cast 98 as uint8;
+  discard Fs.WriteBytes(Path, Payload).Unwrap();
+  const Changed: array of uint8 := Native.Digest(Path).Unwrap();
+  Assert.IsTrue(Original <> Changed);
+  Assert.Equal(Changed, Native.DigestBytes(Payload).Unwrap());
+end procedure;
+
+end unit;
+

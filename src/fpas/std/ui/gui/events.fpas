@@ -1,0 +1,97 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/subscriptions.md)
+
+unit Std.Ui.Gui.Events;
+
+uses Std.Ui.Gui.Desktop as Desktop;
+uses Std.Ui.Mvu as Mvu;
+
+// One recurring window timer. Id is unique among the selected timers.
+public type Timer of TMsg = record
+  // Nonempty identity kept across model updates.
+  public Id: string;
+  // Positive interval in monotonic milliseconds.
+  public IntervalMs: uint64;
+  // Message emitted when a frame reaches the interval.
+  public Tick: TMsg;
+end record;
+
+// Window content dimensions in logical points.
+public type Viewport = record
+  // Available horizontal space.
+  public Width: float32;
+  // Available vertical space.
+  public Height: float32;
+end record;
+
+// One Ctrl/Command shortcut active outside a widget that wants keyboard input.
+public type PrimaryShortcut of TMsg = record
+  // Uppercase ASCII letter.
+  public Key: char;
+  // Message emitted on activation.
+  public Activate: TMsg;
+end record;
+
+// A submitted control in logical window coordinates.
+public type LaidOut = record
+  // Scoped control name.
+  public Name: string;
+  // Left edge in points.
+  public X: float32;
+  // Top edge in points.
+  public Y: float32;
+  // Horizontal extent.
+  public Width: float32;
+  // Vertical extent.
+  public Height: float32;
+  // Whether the control accepts input.
+  public Enabled: boolean;
+  // Whether it owns keyboard focus.
+  public Focused: boolean;
+end record;
+
+// Copy of a completed regular layout. No borrowed context or editor data.
+public type Completed = record
+  // Regular frame number, starting at one.
+  public Number: int64;
+  // Logical client size.
+  public Size: Viewport;
+  // Device pixels per logical point.
+  public Scale: float32;
+  // Native window system.
+  public Backend: string;
+  // True for the CUI software renderer.
+  public Software: boolean;
+  // Whether this window has input focus.
+  public Focused: boolean;
+  // Immediate redraw demand after layout.
+  public Redraw: boolean;
+  // Seconds until the next wakeup, or a negative value for no timer.
+  public Wakeup: float32;
+  // Controls submitted during this frame.
+  public Controls: array of LaidOut;
+end record;
+
+// Events and background sources selected from the committed model.
+public type Subscriptions of TMsg = record
+  // Observe the completed layout on the UI thread without dispatching a message.
+  public OnLayout: option of procedure(Frame: Completed) := None;
+  // Execute a pending window action on the UI thread. Clear it on completion.
+  public WindowCommand: option of Desktop.Command of TMsg := None;
+  // Map a window focus change to a message.
+  public FocusChanged: option of function(Focused: boolean): TMsg := None;
+  // Map one native drop batch of UTF-8 paths to a message.
+  public FilesDropped: option of function(Paths: array of string): TMsg := None;
+  // Intercept native close attempts and deliver this message to Update.
+  public CloseRequested: option of TMsg := None;
+  // Map the initial viewport and later dimension changes to messages.
+  public ViewportChanged: option of function(Size: Viewport): TMsg := None;
+  // Global shortcuts in dispatch order.
+  public Shortcuts: array of PrimaryShortcut of TMsg := [];
+  // Recurring timers driven by the window wait.
+  public Timers: array of Timer of TMsg := [];
+  // Background sources executed by the shared MVU runner.
+  public Work: array of Mvu.Subscription of TMsg := [];
+end record;
+
+end unit;
+

@@ -1,0 +1,236 @@
+// [Documentation](../../../../../docs/pascal/program-structure/api-lookup.md#sdk-guides)
+
+unit Tests.Fpas.Compiler.Conformance.Query.DocGuides;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Report(Directory: string; Args: array of string; Status: int64): string;
+begin
+  const Run: Harness.Execution := Harness.Compiler(
+    Directory, ['doc', '--json', '--doc-root', '.'] + Args, Status
+  );
+  Assert.Equal('', Run.Diagnostic);
+  discard Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  return Run.Output;
+end function;
+
+const SampleGuide: string := '# Example'#13#10 +
+  '## `Input`'#13#10'Read a glacier.'#13#10'```text'#13#10'## Literal'#13#10'```'#13#10 +
+  '### Nested'#13#10'Another glacier.'#13#10'## Output'#13#10'Done.'#13#10;
+
+@Test.Fact
+procedure SectionsIncludeChildrenAndIgnoreHeadingsInCode();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'patterns.md', SampleGuide);
+  const Selected: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['doc', 'patterns', '--doc-root', '.', '--section', 'input', '--std-root', 'missing'],
+    0
+  );
+  Assert.Equal('', Selected.Diagnostic);
+  Harness.ExpectText(
+    Selected.Output,
+    ['## `Input`', '## Literal', '### Nested', 'Another glacier.']
+  );
+  Assert.DoesNotContainText('## Output', Selected.Output);
+
+  const Missing: string := Report(Work.Directory, ['patterns', '--section', 'Literal'], 1);
+  Harness.ExpectText(
+    Missing,
+    ['"status":"not_found"', 'Available headings: Example, Input, Nested, Output']
+  );
+  const Absent: string := Report(Work.Directory, ['gui'], 1);
+  Assert.ContainsText('"status":"unavailable"', Absent);
+  Harness.Write(Work.Directory, 'gui.md', ' '#10);
+  Assert.ContainsText('"status":"unavailable"', Report(Work.Directory, ['gui'], 1));
+end procedure;
+
+@Test.Fact
+procedure GuideSearchPagesDoNotRequireStandardSources();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Query: array of string := [
+    '--search',
+    'GLACIER',
+    '--scope',
+    'guides',
+    '--std-root',
+    'missing'
+  ];
+  Assert.ContainsText('"status":"unavailable"', Report(Work.Directory, Query, 1));
+  Harness.Write(Work.Directory, 'patterns.md', SampleGuide);
+
+  const Page: string := Report(Work.Directory, Query + ['--limit', '1'], 0);
+  Harness.ExpectText(
+    Page,
+    ['"declarations":[]', '"heading":"Input"', 'Read a glacier.', '"totalCount":2']
+  );
+  Assert.DoesNotContainText('"heading":"Nested"', Page);
+  const Cursor: string := Harness.TextBetween(Page, '"nextCursor":"', '"');
+  const Next: string := Report(Work.Directory, Query + ['--cursor', Cursor], 0);
+  Harness.ExpectText(Next, ['"heading":"Nested"', '"nextCursor":null']);
+  const ChangedScope: string := Report(
+    Work.Directory, ['--search', 'glacier', '--scope', 'Std', '--cursor', Cursor], 2
+  );
+  Assert.ContainsText('"status":"invalid_cursor"', ChangedScope);
+
+  Harness.Write(Work.Directory, 'patterns.md', SampleGuide + 'A third glacier.'#10);
+  const Stale: string := Report(Work.Directory, Query + ['--cursor', Cursor], 1);
+  Assert.ContainsText('"status":"stale_cursor"', Stale);
+end procedure;
+
+@Test.Fact
+procedure InvalidCombinationsReportUsage();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Invalid: array of array of string := [
+    ['--topics', 'gui'], ['--topics', '--search', 'View'], ['--section', 'Title'],
+    ['--section', 'Title', 'Std.Console'], ['gui', '--section', ' '],
+    ['--scope', 'Std'], ['--scope', 'gui', '--search', 'View'],
+    ['--scope', 'Std..Gui', '--search', 'View'], ['--topics', '--limit', '1']
+  ];
+  for Args: array of string in Invalid do
+    Assert.ContainsText('FP0001', Report(Work.Directory, Args, 2));
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('Std.Ui.Gui.Views.View.Button', 'variant', 'Caption: string')
+@Test.InlineData('Std.Ui.Tui.Views.View.Row', 'variant', 'Options: Flow')
+@Test.InlineData('Std.Ui.Mvu.Command.Start', 'variant', 'Work: function()')
+@Test.InlineData('Std.Test.Gui.Session.Paint', 'method', 'static function Paint')
+@Test.InlineData('Std.Ui.Gui.Options.Title', 'field', 'Title: string')
+@Test.InlineData('Std.Console.IoError.NotFound', 'variant', 'NotFound;')
+@Test.InlineData('Std.Text.Json.JsonDocument.GetNode', 'method', 'Index: int64')
+procedure LookupIncludesThePublicSpellingOfAMember(Name: string; Kind: string; Fragment: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Item: string := Report(Work.Directory, [Name], 0);
+  Harness.ExpectText(Item, ['"name":"' + Name + '"', '"kind":"' + Kind + '"', Fragment]);
+  Assert.DoesNotContainText('end function;', Item);
+end procedure;
+
+@Test.Fact
+procedure MissingTypeSuggestsTheQualifiedVariantAndScopedSearch();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Missing: string := Report(Work.Directory, ['Std.Ui.Gui.Views.Button'], 1);
+  Harness.ExpectText(
+    Missing, [
+      '"status":"not_found"', '"suggestions":["Std.Ui.Gui.Views.View.Button"]',
+      'fpas doc --search Button --scope Std.Ui.Gui.Views'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure SearchIncludesSectionsAndReexportedMembersButHidesPrivateDeclarations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Here: string := Work.Directory;
+  Harness.Write(Here, 'std.workspace', '{"version":1,"projects":["sdk.fpasproj"]}');
+  Harness.Write(
+    Here, 'sdk.fpasproj',
+    '{"version":1,"kind":"units","name":"sdk","standard":true,' +
+    '"namespaces":["Std.Form","Std.Forms","Std.Hidden"],"exports":["Std.Form","Std.Forms"]}'
+  );
+  Harness.Write(
+    Here, 'form.fpas', 'unit Std.Form;'#10 +
+      'uses Std.Hidden as Data;'#10'public type Row = Data.Line;'#10'end unit;'
+  );
+  Harness.Write(Here, 'forms.fpas', 'unit Std.Forms; public const Glacier: int64 := 1; end unit;');
+  Harness.Write(
+    Here, 'hidden.fpas', 'unit Std.Hidden;'#10 +
+      'public type Line = record'#10 +
+      '  // Ice quantity.'#10'  public Glacier: int64;'#10'  PrivateValue: int64;'#10 +
+      'end record;'#10'public const AnotherGlacier: int64 := 2;'#10'end unit;'
+  );
+  Harness.Write(Here, 'patterns.md', SampleGuide);
+  const Roots: array of string := ['--std-root', '.'];
+  const Query: array of string := Roots + ['--search', 'Glacier'];
+  const Combined: string := Report(Here, Query, 0);
+  Harness.ExpectText(
+    Combined, [
+      '"name":"Std.Form.Row.Glacier"', 'uses Std.Form as Form;', 'Ice quantity.',
+      '"name":"Std.Forms.Glacier"', '"topic":"patterns"', '"totalCount":4'
+    ]
+  );
+  Assert.DoesNotContainText('AnotherGlacier', Combined);
+  const Scoped: string := Report(Here, Query + ['--scope', 'Std.Form'], 0);
+  Harness.ExpectText(Scoped, ['"name":"Std.Form.Row.Glacier"', '"sections":[]', '"totalCount":1']);
+  Assert.DoesNotContainText('Std.Forms.Glacier', Scoped);
+  const Hidden: string := Report(Here, Roots + ['Std.Hidden.Line'], 1);
+  Assert.ContainsText('"status":"internal"', Hidden);
+  const Private: string := Report(Here, Roots + ['Std.Form.Row.PrivateValue'], 1);
+  Assert.ContainsText('"status":"not_found"', Private);
+  Assert.ContainsText('"totalCount":0', Report(Here, Roots + ['--search', 'PrivateValue'], 0));
+  const Typo: string := Report(Here, Roots + ['Std.Form.Row.Glacer'], 1);
+  Assert.ContainsText('"suggestions":["Std.Form.Row.Glacier"]', Typo);
+end procedure;
+
+@Test.Fact
+procedure ManifestSchemaMatchesProjectKindsAndSelectionErrors();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'projects.md', '# Schema check'#10);
+  const ReportText: string := Report(Work.Directory, ['projects'], 0);
+  const Doc: Json.JsonDocument := Json.Parse(ReportText.ToUtf8Bytes()).Unwrap();
+  const Schemas: int64 := Json.Field(Doc, Doc.Root, 'schemas').Unwrap();
+  const Project: int64 := Json.Field(Doc, Schemas, 'project').Unwrap();
+  const Kinds: int64 := Json.Field(Doc, Project, 'oneOf').Unwrap();
+  const Workspace: int64 := Json.Field(Doc, Schemas, 'workspace').Unwrap();
+  const Group: int64 := Json.Field(Doc, Workspace, 'properties').Unwrap();
+  Assert.IsTrue(Json.Field(Doc, Group, 'projects') is Some(_));
+  Assert.IsTrue(Json.Field(Doc, Group, 'references') is None);
+  for Index: int64 := 0 to 2 do
+    const Branch: int64 := Json.Item(Doc, Kinds, Index).Unwrap();
+    const Props: int64 := Json.Field(Doc, Branch, 'properties').Unwrap();
+    Assert.IsTrue(Json.Field(Doc, Props, 'sources') is None);
+    Assert.Equal(Index = 0, Json.Field(Doc, Props, 'exports') is Some(_));
+    Assert.Equal(Index = 1, Json.Field(Doc, Props, 'entry') is Some(_));
+    Assert.Equal(Index = 2, Json.Field(Doc, Props, 'entries') is Some(_));
+    Assert.Equal(Index = 2, Json.Field(Doc, Branch, 'anyOf') is Some(_));
+  end for;
+
+  const Prefix: string := '{"version":1,"name":"checks","kind":"tests",';
+  for Key: string in ['sources', 'files', 'include', 'includes'] do
+    Harness.Write(Work.Directory, 'bad.fpasproj', Prefix + '"' + Key + '":["one.fpas"]}');
+    const Bad: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'bad.fpasproj'], 1);
+    Harness.ExpectText(
+      Bad.Diagnostic,
+      ['FP1201', 'Unknown project field ' + Key, 'namespaces', 'fpas doc projects']
+    );
+  end for;
+
+  Harness.Write(Work.Directory, 'bad.fpasproj', Prefix + '"sources":["one.fpas"]}');
+  const Encoded: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['check', '--json', 'bad.fpasproj'], 1
+  );
+  const Checked: Json.JsonDocument := Json.Parse(Encoded.Output.ToUtf8Bytes()).Unwrap();
+  const Problems: int64 := Json.Field(Checked, Checked.Root, 'diagnostics').Unwrap();
+  const Diagnostic: int64 := Json.Item(Checked, Problems, 0).Unwrap();
+  Assert.Equal(
+    '"Unknown project field sources"',
+    Json.SerializeAt(Checked, Json.Field(Checked, Diagnostic, 'message').Unwrap())
+  );
+  Assert.ContainsText(
+    'fpas doc projects', Json.SerializeAt(Checked, Json.Field(Checked, Diagnostic, 'help').Unwrap())
+  );
+
+  Harness.Write(Work.Directory, 'bad.fpasproj', Prefix + '"entry":"unit.fpas"}');
+  const Entry: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'bad.fpasproj'], 1);
+  Harness.ExpectText(
+    Entry.Diagnostic, [
+      'FP1201', 'namespaces for annotated test units',
+      'entries for standalone programs', 'fpas doc testing'
+    ]
+  );
+end procedure;
+
+end unit;
+

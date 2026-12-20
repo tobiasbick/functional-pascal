@@ -1,0 +1,435 @@
+// [Documentation](../../../docs/pascal/program-structure/native-heap.md#exclusive-values)
+
+program ExclusiveValues;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.ArrayView as Views;
+uses Std.Console as Console;
+uses Std.Text.Builder as Builder;
+
+type Sample = distinct float32;
+
+type Point = record
+  public X: int64;
+  public Y: int64;
+end record;
+
+type Shape = record
+  public Name: string;
+  public Corner: Point;
+  public Values: array of int64;
+end record;
+
+var Kept: array of int64 := [];
+
+// Stop with Message unless Condition holds.
+procedure Require(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+// Change a value parameter. The caller's value must stay unchanged.
+function Changed(Values: array of int64): array of int64;
+begin
+  var Copy: array of int64 := Values;
+  Copy[0] := 99;
+  return Copy;
+end function;
+
+// Change Values through a borrow after the caller has stored a copy.
+procedure Fill(var Values: array of int64; Value: int64);
+begin
+  for I: int64 := 0 to Values.Length() - 1 do
+    Values[I] := Value;
+  end for;
+end procedure;
+
+// A snapshot in a local, a container, a global, or a closure keeps the old elements.
+procedure CheckArrays();
+begin
+  var Items: array of int64 := [];
+  for I: int64 := 0 to 99 do
+    Items := Items + [I];
+  end for;
+  const Snapshot: array of int64 := Items;
+  Items[5] := -1;
+  Require(Snapshot[5] = 5, 'snapshot');
+  Require(Items[5] = -1, 'updated element');
+
+  const Holder: array of array of int64 := [Items];
+  Items[6] := -2;
+  Require(Holder[0][6] = 6, 'container');
+
+  Kept := Items;
+  Items[7] := -3;
+  Require(Kept[7] = 7, 'global');
+
+  const Captured: array of int64 := Items;
+  const Read: function(Index: int64): int64 := function(Index: int64): int64 begin
+    return Captured[Index];
+  end function;
+  Items[8] := -4;
+  Require(Read(8) = 8, 'closure');
+
+  Require(Changed(Items)[0] = 99, 'callee result');
+  Require(Items[0] = 0, 'callee argument');
+
+  const Before: array of int64 := Items;
+  Fill(var Items, 3);
+  Require((Before[0] = 0) and (Before[99] = 99), 'borrow snapshot');
+  Require((Items[0] = 3) and (Items[99] = 3), 'borrow update');
+end procedure;
+
+// Drop the second direct reference before writing the original array again.
+procedure CheckExpired();
+begin
+  var Items: array of int64 := [1, 2, 3];
+  for I: int64 := 1 to 16 do
+    Kept := Items;
+    Require(Kept[0] = I, 'published array');
+    Kept := [];
+    Items[0] := I + 1;
+    Require(Items[0] = I + 1, 'expired snapshot');
+  end for;
+end procedure;
+
+// Appending to one copy leaves the other copy's length and elements unchanged.
+procedure CheckAppends();
+begin
+  var Left: array of int64 := [1, 2, 3];
+  Left := Left + [4];
+  var Right: array of int64 := Left;
+  Left := Left + [5];
+  Right := Right + [6];
+  Require((Left.Length() = 5) and (Left[4] = 5), 'left append');
+  Require((Right.Length() = 5) and (Right[4] = 6), 'right append');
+  Left := Left + Left;
+  Require((Left.Length() = 10) and (Left[9] = 5), 'self append');
+end procedure;
+
+// The old prefix must keep its children alive until the new storage owns them.
+function GrowRows(Seed: int64; Many: boolean): array of array of int64;
+begin
+  var Rows: array of array of int64 := [[Seed, Seed + 1], [Seed + 2, Seed + 3]];
+  if Many then
+    Rows := Rows + [[Seed + 4, Seed + 5], [Seed + 6, Seed + 7]];
+  else
+    Rows := Rows + [[Seed + 4, Seed + 5]];
+    Rows := Rows + [[Seed + 6, Seed + 7]];
+  end if;
+
+  return Rows;
+end function;
+
+procedure CheckGrowingRows();
+begin
+  for Seed: int64 := 1 to 12 do
+    const Rows: array of array of int64 := GrowRows(Seed, Seed mod 2 = 0);
+    for I: int64 := 0 to 3 do
+      Require((Rows[I][0] = Seed + 2 * I) and (Rows[I][1] = Seed + 2 * I + 1), 'array growth');
+    end for;
+  end for;
+end procedure;
+
+// Nested record and array updates leave copies of the outer value unchanged.
+procedure CheckRecords();
+begin
+  var Current: Shape := Shape(Name := 'a', Corner := Point(X := 1, Y := 2), Values := [1, 2]);
+  Current.Name := 'b';
+  const Old: Shape := Current;
+  Current.Corner.X := 10;
+  Current.Values[1] := 20;
+  Current.Name := 'c';
+  Require((Old.Corner.X = 1) and (Old.Values[1] = 2) and (Old.Name = 'b'), 'old record');
+  Require((Current.Corner.X = 10) and (Current.Values[1] = 20), 'new record');
+
+  var Rows: array of Point := [Point(X := 1, Y := 1), Point(X := 2, Y := 2)];
+  const First: Point := Rows[0];
+  Rows[0].X := 7;
+  Require((First.X = 1) and (Rows[0].X = 7) and (Rows[0].Y = 1), 'element record');
+end procedure;
+
+// Check signed extension, unsigned high bits, adjacent elements and a non-word tail.
+procedure CheckWidths();
+begin
+  const Bytes: array of uint8 := array.Generate(
+    257, function(I: int64): uint8 begin
+      return cast (I and 255) as uint8;
+    end function
+  );
+  const Signed: array of int8 := array.Generate(
+    257, function(I: int64): int8 begin
+      return cast ((I and 255) - 128) as int8;
+    end function
+  );
+  const Shorts: array of int16 := array.CreateFilled(257, cast -32768 as int16);
+  const Words: array of uint16 := array.CreateFilled(257, cast 65535 as uint16);
+  const Ints: array of int32 := array.CreateFilled(257, cast -2147483648 as int32);
+  const Wide: array of uint32 := array.CreateFilled(257, cast 4294967295 as uint32);
+  const Flags: array of boolean := array.Generate(
+    257, function(I: int64): boolean begin
+      return I mod 2 = 0;
+    end function
+  );
+  for I: int64 := 0 to 256 do
+    Require(cast Bytes[I] as int64 = (I and 255), 'byte');
+    Require(cast Signed[I] as int64 = (I and 255) - 128, 'signed byte');
+    Require(cast Shorts[I] as int64 = -32768, 'signed word');
+    Require(cast Words[I] as int64 = 65535, 'unsigned word');
+    Require(cast Ints[I] as int64 = -2147483648, 'signed double word');
+    Require(cast Wide[I] as int64 = 4294967295, 'unsigned double word');
+    Require(Flags[I] = (I mod 2 = 0), 'flag');
+  end for;
+end procedure;
+
+// Packing must preserve the exact narrow float values across a snapshot and writes.
+procedure CheckFloats();
+begin
+  var Singles: array of float32 := array.Generate(
+    259, function(I: int64): float32 begin
+      return cast I as float32;
+    end function
+  );
+  const Old: array of float32 := Singles;
+  var Halves: array of float16 := array.CreateFilled(259, cast -1.5 as float16);
+  Singles[0] := cast 3.25 as float32;
+  Singles[258] := cast -7.5 as float32;
+  Halves[258] := cast 0.125 as float16;
+  Require((Old[0] = 0.0) and (Old[258] = 258.0), 'float snapshot');
+  Require((Singles[0] = 3.25) and (Singles[258] = -7.5), 'single writes');
+  Require((Halves[257] = -1.5) and (Halves[258] = 0.125), 'half writes');
+  for I: int64 := 1 to 257 do
+    Require(cast Singles[I] as int64 = I, 'single bits');
+  end for;
+end procedure;
+
+// The heap limit in MemoryTests distinguishes byte payloads from word slots.
+function MakeBytes(): array of uint8;
+begin
+  return array.Generate(
+    100003, function(I: int64): uint8 begin
+      return cast (I and 255) as uint8;
+    end function
+  );
+end function;
+
+function SetFirst(Data: array of uint8; Value: uint8): array of uint8;
+begin
+  var Copy: array of uint8 := Data;
+  Copy[0] := Value;
+  return Copy;
+end function;
+
+procedure CheckCompactUpdates();
+begin
+  var Data: array of uint8 := MakeBytes();
+  const Saved: array of uint8 := Data;
+  Data := SetFirst(Data, cast 0 as uint8);
+  Require(Data[0] = 0, 'unchanged compact byte');
+  Data[100002] := cast 255 as uint8;
+  Data[0] := cast 1 as uint8;
+  Require(cast Saved[100002] as int64 = (100002 and 255), 'compact snapshot');
+  Require(cast Saved[0] as int64 = 0, 'compact prefix');
+  Require(cast Data[100002] as int64 = 255, 'compact last byte');
+  Require(cast Data[0] as int64 = 1, 'compact first byte');
+end procedure;
+
+// A merged array can come from the caller or a local factory.
+function Selected(Input: array of uint16; UseInput: boolean): uint16;
+begin
+  const Values: array of uint16 := if UseInput then
+    Input
+  else
+    array.CreateFilled(11, cast 65534 as uint16)
+  end if;
+  return Values[2];
+end function;
+
+procedure CheckLayoutBoundary();
+begin
+  const Items: array of uint16 := array.Generate(
+    11, function(I: int64): uint16 begin
+      return cast (50000 + I) as uint16;
+    end function
+  );
+  Require(Selected(Items, true) = 50002, 'caller array');
+  Require(Selected(Items, false) = 65534, 'merged local array');
+  const Slice: array of uint16 := Items[2..6];
+  Require((Slice[0] = 50002) and (Slice[4] = 50006), 'array slice');
+end procedure;
+
+// Reusing an unchanged path must not make any shared component writable.
+procedure CheckNested();
+begin
+  var Rows: array of Shape := [
+    Shape(Name := 'a', Corner := Point(X := 1, Y := 2), Values := [1, 2])
+  ];
+  const Saved: array of Shape := Rows;
+  Rows[0].Values[0] := 1;
+  Rows[0].Corner.X := 1;
+  Rows[0].Values[0] := 9;
+  Rows[0].Corner.X := 8;
+  Require((Saved[0].Values[0] = 1) and (Saved[0].Corner.X = 1), 'nested snapshot');
+  Require((Rows[0].Values[0] = 9) and (Rows[0].Corner.X = 8), 'nested changes');
+end procedure;
+
+// Update a local copy while the caller retains a snapshot.
+function WithEntry(Items: dict of int64 to int64; Key: int64; Value: int64): dict of int64 to int64;
+begin
+  var Copy: dict of int64 to int64 := Items;
+  Copy[Key] := Value;
+  return Copy;
+end function;
+
+// Dictionary updates keep snapshots, insertion order, and the key index.
+procedure CheckDictionaries();
+begin
+  var Map: dict of int64 to int64 := [:];
+  for I: int64 := 0 to 63 do
+    Map[I] := I;
+  end for;
+  const Old: dict of int64 to int64 := Map;
+  Map := WithEntry(Map, 3, 3);
+  Require((Map.Length() = 64) and (Map[3] = 3), 'unchanged dictionary entry');
+  Map[3] := 300;
+  Map[64] := 64;
+  Require((Old[3] = 3) and (Old.Length() = 64) and not (64 in Old), 'old dictionary');
+  Require((Map[3] = 300) and (Map.Length() = 65) and (Map[64] = 64), 'new dictionary');
+end procedure;
+
+procedure SetSigned(var Cell: int16);
+begin
+  Cell := -32768;
+end procedure;
+
+function SignedSequence(): array of int16;
+begin
+  return array.GenerateParallel(
+    21, function(I: int64): int16 begin
+      return cast (I - 10) as int16;
+    end function
+  );
+end function;
+
+procedure CheckTransfers();
+begin
+  var Values: array of int16 := SignedSequence();
+  const Part: Views.View of int16 := Views.View.Slice(Values, 1, 3);
+  SetSigned(var Values[1]);
+  Require((Part.Get(0) = -9) and (Values[1] = -32768), 'signed borrow and view');
+  const Tail: array of int16 := [-1, 0, 1];
+  Require((Tail = Values[9..11]) and (cast -1 as int16 in Tail), 'slice equality and membership');
+  var Joined: array of int16 := [];
+  Joined := Joined + Tail;
+  Joined := Joined + Values;
+  Require((Joined[4] = -32768) and (Joined[23] = 10), 'compact append');
+  const Samples: array of Sample := [cast 2.5 as Sample, cast -1.5 as Sample];
+  Require(cast Samples[0] as float32 + cast Samples[1] as float32 = 1.0, 'distinct float storage');
+  const Fractions: array of float32 := array.GenerateParallel(
+    3, function(I: int64): float32 begin
+      return cast I as float32;
+    end function
+  );
+  const Expected: array of float32 := [-0.0, 1.0, 2.0];
+  Require((Fractions = Expected) and (cast 1.0 as float32 in Fractions), 'parallel float equality');
+end procedure;
+
+// Nested exclusive arrays, compact single-element appends, ArrayList, Builder, and large dicts
+// must preserve snapshots after repeated in-place mutations.
+procedure CheckDeepSnapshots();
+begin
+  var Grid: array of array of array of int64 := [[[1, 2], [3, 4]]];
+  Grid[0][0][1] := 20;
+  Grid[0][1][0] := 30;
+  const GridSnap: array of array of array of int64 := Grid;
+  Grid[0][0][1] := 200;
+  Grid[0][1] := Grid[0][1] + [50];
+  Require((GridSnap[0][0][1] = 20) and (GridSnap[0][1].Length() = 2), 'deep grid snapshot');
+  Require((Grid[0][0][1] = 200) and (Grid[0][1][2] = 50), 'deep grid update');
+
+  var Compact: array of uint8 := [];
+  for I: int64 := 0 to 40 do
+    Compact := Compact + [cast I as uint8];
+  end for;
+  const CompactSnap: array of uint8 := Compact;
+  Compact := Compact + [cast 99 as uint8];
+  Compact[0] := cast 77 as uint8;
+  Require((CompactSnap.Length() = 41) and (CompactSnap[0] = 0), 'compact append-one snapshot');
+  Require(
+    (Compact.Length() = 42) and (Compact[0] = 77) and (Compact[41] = 99),
+    'compact append-one'
+  );
+
+  var List: ArrayList.Buffer of int64 := ArrayList.Empty();
+  ArrayList.Reserve(var List, 80);
+  for I: int64 := 0 to 70 do
+    ArrayList.Append(var List, I);
+  end for;
+
+  for I: int64 := 0 to 70 do
+    const Next: int64 := ArrayList.Get(List, I) + 10;
+    ArrayList.Set(var List, I, Next);
+  end for;
+  const ListSnap: ArrayList.Buffer of int64 := List;
+  ArrayList.Set(var List, 5, 999);
+  ArrayList.Set(var List, 68, 888);
+  ArrayList.Append(var List, 777);
+  Require(
+    (ArrayList.Length(ListSnap) = 71) and (ArrayList.Get(ListSnap, 5) = 15)
+    and (ArrayList.Get(ListSnap, 68) = 78),
+    'arraylist snapshot'
+  );
+  Require(
+    (ArrayList.Length(List) = 72) and (ArrayList.Get(List, 5) = 999)
+    and (ArrayList.Get(List, 68) = 888) and (ArrayList.Get(List, 71) = 777),
+    'arraylist update'
+  );
+
+  var TextBuf: Builder.Buffer := Builder.Empty();
+  for I: int64 := 0 to 15 do
+    Builder.Append(var TextBuf, 'ab');
+  end for;
+  const BufSnap: Builder.Buffer := TextBuf;
+  Builder.Append(var TextBuf, 'cd');
+  Require(Builder.Finish(BufSnap).Length() = 32, 'builder snapshot');
+  Require(Builder.Finish(TextBuf).Length() = 34, 'builder update');
+
+  var Big: dict of int64 to int64 := [:];
+  for I: int64 := 0 to 150 do
+    Big[I] := I * 3;
+  end for;
+  const BigSnap: dict of int64 to int64 := Big;
+  Big[10] := -1;
+  Big[151] := 453;
+  Require(
+    (BigSnap.Length() = 151) and (BigSnap[10] = 30) and not (151 in BigSnap),
+    'big dict snap'
+  );
+  Require((Big.Length() = 152) and (Big[10] = -1) and (Big[151] = 453), 'big dict update');
+end procedure;
+
+// Print ok after repeated checks that cross collections.
+begin
+  CheckWidths();
+  CheckTransfers();
+  CheckFloats();
+  CheckLayoutBoundary();
+  CheckCompactUpdates();
+  CheckExpired();
+  CheckGrowingRows();
+  for Round: int64 := 1 to 20 do
+    CheckNested();
+    CheckArrays();
+    CheckAppends();
+    CheckRecords();
+    CheckDictionaries();
+    CheckDeepSnapshots();
+  end for;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

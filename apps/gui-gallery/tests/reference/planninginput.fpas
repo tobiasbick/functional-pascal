@@ -1,0 +1,113 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.PlanningInput;
+
+uses Pages.Planning.State as SM;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+// Replay Action on Ui at Tick.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action = '' then
+    return;
+  end if;
+
+  if Tick = 5 then
+    case Action of
+      when 'card':
+        FramesUi.Window(Ui, 370.0, 310.0);
+      when 'add':
+        FramesUi.Window(Ui, 522.0, 245.0);
+      when 'lane':
+        FramesUi.Window(Ui, 370.0, 310.0);
+      when 'reorder':
+        FramesUi.Window(Ui, 370.0, 310.0);
+      when 'event':
+        FramesUi.Window(Ui, 388.0, 946.0);
+      when 'shift':
+        FramesUi.Window(Ui, 388.0, 946.0);
+      when 'resize':
+        FramesUi.Window(Ui, 387.0, 994.0);
+      when 'task':
+        FramesUi.Window(Ui, 588.0, 1359.0);
+      when 'move':
+        FramesUi.Window(Ui, 588.0, 1359.0);
+      when 'startbar':
+        FramesUi.Window(Ui, 637.0, 1399.0);
+      when 'endbar':
+        FramesUi.Window(Ui, 657.0, 1359.0);
+      when 'month':
+        FramesUi.Window(Ui, 1024.0, 1737.0);
+      when 'day':
+        FramesUi.Window(Ui, 640.0, 1958.0);
+      when 'keys':
+        FramesUi.Window(Ui, 640.0, 1958.0);
+      else
+        null;
+    end case;
+  elsif Tick = 7 then
+    Mouse(Ui, 0, true);
+  elsif Tick in [8, 9] then
+    case Action of
+      when 'lane':
+        FramesUi.Window(Ui, 670.0, 303.0);
+      when 'reorder':
+        FramesUi.Window(Ui, 373.0, 550.0);
+      when 'shift':
+        FramesUi.Window(Ui, 488.0, 972.0);
+      when 'resize':
+        FramesUi.Window(Ui, 387.0, 1046.0);
+      when 'move':
+        FramesUi.Window(Ui, 648.0, 1359.0);
+      when 'startbar':
+        FramesUi.Window(Ui, 697.0, 1399.0);
+      when 'endbar':
+        FramesUi.Window(Ui, 717.0, 1359.0);
+      else
+        null;
+    end case;
+  elsif Tick = 11 then
+    Mouse(Ui, 0, false);
+  elsif (Action = 'keys') and (Tick in [14, 15]) then
+    Key(Ui, 7, Tick = 14, 0);
+  end if;
+end procedure;
+
+// Verify retained edits in V after Action.
+public procedure Verify(Action: string; V: SM.State);
+begin
+  const Valid: boolean := case Action of
+    when 'lane': V.Columns[1].Cards[0] = 1;
+    when 'reorder': V.Columns[0].Cards[2] = 1;
+    when 'shift': (V.Events[1].Day = 1) and (V.Events[1].Starts = 11.5);
+    when 'resize': V.Events[1].Ends = 13.5;
+    when 'move': (V.Tasks[0].Starts = 2) and (V.Tasks[0].Ends = 7);
+    when 'startbar': (V.Tasks[1].Starts = 6) and (V.Tasks[1].Ends = 10);
+    when 'endbar': V.Tasks[0].Ends = 7;
+    when 'month': V.Visible.Year > 0;
+    when 'day', 'keys': V.Selected.Year > 0;
+    else true;
+  end case;
+  if not Valid then
+    panic('Unexpected Planning state after ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

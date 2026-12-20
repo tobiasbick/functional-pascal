@@ -1,0 +1,354 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+
+unit Native.Runtime.Host.Filesystem.Handles.CursorPlatform;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Filesystem.Directories as Directories;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsApi as Os;
+#else
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
+#endif
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function FindNext(
+  Search: Mem.Address;
+  Entry: Mem.Address
+): int32 external Kernel32 name 'FindNextFileW';
+
+@Rt.Routine
+function FindClose(Search: Mem.Address): int32 external Kernel32 name 'FindClose';
+
+// Select a separator after the last byte in a nonempty UTF-8 path.
+@Rt.Routine
+public function Separator(Last: uint8): uint8;
+begin
+  return if Last = cast 47 as uint8 or Last = cast 92 as uint8 or Last = cast 58 as uint8 then
+    cast 0 as uint8
+  else
+    cast 92 as uint8
+  end if;
+end function;
+
+// Open an owned cursor for Path and its byte Count. Parent is the cursor of the parent level, if present.
+// The parent retains its pin while the Windows path opens. Report failures in Reply.
+@Rt.Routine
+public function Open(
+  Path: Mem.Address;
+  Count: uint64;
+  Parent: Mem.Address;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  const Span: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  Mem.StoreAddress(Span, cast 0 as uint64, Path);
+  Mem.StoreU64(Span, Layout.HostSpanLength, Count);
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  const Length: uint64 := Paths.Trim(Name, Paths.WideLength(Name));
+  const Pinned: Mem.Address := Os.OpenEntry(Name, Reply, cast 1 as uint32, cast 3 as uint32);
+  if Pinned = Mem.NullAddress then
+    Mem.Free(Name);
+    return Pinned;
+  end if;
+  const Info: uint64 := Os.EntryInfo(Pinned, Reply);
+  if not Faults.Failed(
+    Reply
+  ) and ((Info and cast 16 as uint64) = cast 0 as uint64 or Os.IsLink(Info))
+  then
+    Faults.Local(Reply, cast 7 as uint64);
+  end if;
+
+  if Faults.Failed(Reply) then
+    Mem.Free(Name);
+    Paths.CloseMetadata(Pinned, Reply);
+    return Mem.NullAddress;
+  end if;
+  const Cursor: Mem.Address := Mem.Allocate(cast 616 as uint64);
+  if Cursor = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    Mem.Free(Name);
+    Paths.CloseMetadata(Pinned, Reply);
+    return Cursor;
+  end if;
+  const Search: Mem.Address := Directories.OpenSearch(
+    Name,
+    Length,
+    Addressing.At(Cursor, cast 24 as uint64),
+    Reply
+  );
+  Mem.Free(Name);
+  if Faults.Failed(Reply) then
+    Mem.Free(Cursor);
+    Paths.CloseMetadata(Pinned, Reply);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreAddress(Cursor, cast 0 as uint64, Pinned);
+  Mem.StoreAddress(Cursor, cast 8 as uint64, Search);
+  Mem.StoreU64(
+    Cursor, cast 16 as uint64, if Search = Mem.NullAddress then
+      cast 2 as uint64
+    else
+      cast 1 as uint64
+    end if
+  );
+  return Cursor;
+end function;
+
+// Return the next owned UTF-8 name or a null address at EOF. Store the entry kind in Reply.
+// Check Cancel before each enumeration call.
+@Rt.Routine
+public function Next(Cursor: Mem.Address; Reply: Mem.Address; Cancel: Mem.Address): Mem.Address;
+begin
+  const Entry: Mem.Address := Addressing.At(Cursor, cast 24 as uint64);
+  const Leaf: Mem.Address := Addressing.At(Entry, cast 44 as uint64);
+  while Mem.LoadU64(Cursor, cast 16 as uint64) <> cast 2 as uint64 do
+    if Workers.Requested(Cancel) then
+      Faults.Local(Reply, cast 4 as uint64);
+      return Mem.NullAddress;
+    end if;
+
+    if Mem.LoadU64(Cursor, cast 16 as uint64) = cast 0 as uint64 and FindNext(
+      Mem.LoadAddress(Cursor, cast 8 as uint64),
+      Entry
+    ) = cast 0 as int32
+    then
+      const Code: uint64 := Faults.Last();
+      Mem.StoreU64(Cursor, cast 16 as uint64, cast 2 as uint64);
+      if Code <> cast 18 as uint64 then
+        Faults.Native(Reply, Code);
+      end if;
+
+      return Mem.NullAddress;
+    end if;
+
+    Mem.StoreU64(Cursor, cast 16 as uint64, cast 0 as uint64);
+    if not Directories.DotEntry(Leaf) then
+      const Info: uint64 := Objects.ReadU32(
+        Entry,
+        cast 0 as uint64
+      ) or (Objects.ReadU32(Entry, cast 36 as uint64) shl cast 32 as uint64);
+      const Tag: uint64 := if Os.IsLink(Info) then
+        cast 2 as uint64
+      elsif (Info and cast 16 as uint64) <> cast 0 as uint64 then
+        cast 1 as uint64
+      else
+        cast 0 as uint64
+      end if;
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, Tag);
+      return Paths.Encode(Leaf, Reply);
+    end if;
+  end while;
+
+  return Mem.NullAddress;
+end function;
+
+// Consume Cursor and release its native handles. Keep the first error in Reply.
+@Rt.Routine
+public procedure Close(Cursor: Mem.Address; Reply: Mem.Address);
+begin
+  const Search: Mem.Address := Mem.LoadAddress(Cursor, cast 8 as uint64);
+  if Search <> Mem.NullAddress and FindClose(
+    Search
+  ) = cast 0 as int32 and not Faults.Failed(Reply)
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Paths.CloseMetadata(Mem.LoadAddress(Cursor, cast 0 as uint64), Reply);
+  Mem.Free(Cursor);
+end procedure;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function OpenStream(File: int32): Mem.Address external LibC name 'fdopendir';
+
+@Rt.Routine
+function StreamFile(Stream: Mem.Address): int32 external LibC name 'dirfd';
+
+@Rt.Routine
+function ReadNext(Stream: Mem.Address): Mem.Address external LibC name 'readdir';
+
+@Rt.Routine
+function CloseStream(Stream: Mem.Address): int32 external LibC name 'closedir';
+
+// Select a separator after the last byte in a nonempty UTF-8 path.
+@Rt.Routine
+public function Separator(Last: uint8): uint8;
+begin
+  return if Last = cast 47 as uint8 then
+    cast 0 as uint8
+  else
+    cast 47 as uint8
+  end if;
+end function;
+
+// Open an owned cursor for Path and its byte Count. Open intermediate children from Parent's descriptor.
+// Report failures in Reply.
+@Rt.Routine
+public function Open(
+  Path: Mem.Address;
+  Count: uint64;
+  Parent: Mem.Address;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  // The walker owns Path and its terminator. Trim the copy used by the kernel without changing its spelling.
+  const Name: Mem.Address := Mem.Allocate(Count + cast 1 as uint64);
+  if Name = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Name;
+  end if;
+
+  Mem.Copy(Name, Path, Count + cast 1 as uint64);
+  discard Paths.Trim(Name, Count);
+  const ParentFd: int32 := if Parent = Mem.NullAddress then
+    cast -100 as int32
+  else
+    StreamFile(Parent)
+  end if;
+  const Leaf: Mem.Address := if Parent = Mem.NullAddress then
+    Name
+  else
+    Addressing.At(Name, Os.Leaf(Name))
+  end if;
+  const File: int32 := Os.OpenAt(ParentFd, Leaf, cast 720896 as int32, cast 0 as uint32);
+  if File < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Mem.Free(Name);
+  if File < cast 0 as int32 then
+    return Mem.NullAddress;
+  end if;
+  const Cursor: Mem.Address := OpenStream(File);
+  if Cursor = Mem.NullAddress then
+    Faults.Native(Reply, Faults.Last());
+    discard Os.Close(File);
+  end if;
+
+  return Cursor;
+end function;
+
+@Rt.Routine
+function ReadLeaf(
+  Cursor: Mem.Address;
+  Leaf: Mem.Address;
+  Count: uint64;
+  Reply: Mem.Address;
+  CheckText: boolean
+): Mem.Address;
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if LinuxStat.At(StreamFile(Cursor), Leaf, Info, cast 256 as int32) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return Mem.NullAddress;
+  end if;
+
+  if CheckText and not Utf8.Valid(Leaf, Count) then
+    Faults.Local(Reply, cast 10 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Name: Mem.Address := Mem.Allocate(Count + cast 1 as uint64);
+  if Name = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Name;
+  end if;
+
+  Mem.Copy(Name, Leaf, Count + cast 1 as uint64);
+  const Bits: uint64 := LinuxStat.Kind(Info);
+  const Tag: uint64 := if Bits = cast 32768 as uint64 then
+    cast 0 as uint64
+  elsif Bits = cast 16384 as uint64 then
+    cast 1 as uint64
+  elsif Bits = cast 40960 as uint64 then
+    cast 2 as uint64
+  else
+    cast 3 as uint64
+  end if;
+  Mem.StoreU64(Reply, Layout.HostReplyPayload, Tag);
+  return Name;
+end function;
+
+// Return the next owned native name or a null address at EOF. Store the entry kind in Reply.
+// Check Cancel before each call. CheckText requires UTF-8 for names that leave the native layer.
+@Rt.Routine
+public function NextNative(
+  Cursor: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  CheckText: boolean
+): Mem.Address;
+begin
+  while true do
+    if Workers.Requested(Cancel) then
+      Faults.Local(Reply, cast 4 as uint64);
+      return Mem.NullAddress;
+    end if;
+
+    Faults.Clear();
+    const Entry: Mem.Address := ReadNext(Cursor);
+    if Entry = Mem.NullAddress then
+      const Code: uint64 := Faults.Last();
+      if Code <> cast 0 as uint64 then
+        Faults.Native(Reply, Code);
+      end if;
+
+      return Mem.NullAddress;
+    end if;
+    const Leaf: Mem.Address := Addressing.At(Entry, cast 19 as uint64);
+    const Count: uint64 := Text.TextLength(Leaf);
+    const Dot: boolean := Count <= cast 2 as uint64 and Mem.LoadU8(
+      Leaf,
+      cast 0 as uint64
+    ) = cast 46 as uint8
+      and (Count = cast 1 as uint64 or Mem.LoadU8(Leaf, cast 1 as uint64) = cast 46 as uint8);
+    if not Dot then
+      return ReadLeaf(Cursor, Leaf, Count, Reply, CheckText);
+    end if;
+  end while;
+
+  return Mem.NullAddress;
+end function;
+
+// Return the next owned UTF-8 name or a null address at EOF. Store the kind in Reply.
+// Check Cancel before each enumeration call.
+@Rt.Routine
+public function Next(Cursor: Mem.Address; Reply: Mem.Address; Cancel: Mem.Address): Mem.Address;
+begin
+  return NextNative(Cursor, Reply, Cancel, true);
+end function;
+
+// Consume Cursor and release its native descriptor. Keep the first error in Reply.
+@Rt.Routine
+public procedure Close(Cursor: Mem.Address; Reply: Mem.Address);
+begin
+  if CloseStream(Cursor) <> cast 0 as int32 and not Faults.Failed(Reply) then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+#endif
+
+end unit;
+

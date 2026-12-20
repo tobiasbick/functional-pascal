@@ -1,0 +1,351 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-debugger)
+
+unit Tests.Native.Debugger.DebuggerTests;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure Prepare(Directory: string);
+begin
+  discard File.Copy(
+    Harness.Join(Harness.Repository(), 'tests/native/debugger/debugger.fpas'),
+    Harness.Join(Directory, 'debugger.fpas')
+  ).Unwrap();
+  Harness.Write(
+    Directory, 'debugger.fpasproj',
+    '{"version":1,"name":"debugger","kind":"program","entry":"debugger.fpas"}'
+  );
+end procedure;
+
+function ControlEvents(Output: string): array of string;
+begin
+  var Events: array of string := [];
+  var Line: string := '';
+  for I: int64 := 0 to Output.Length() - 1 do
+    if Output[I] = #10 then
+      const Row: Json.JsonDocument := Json.Parse(Line.ToUtf8Bytes()).Unwrap();
+      case Row.GetNode(Row.Root).Value of
+        when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+          var Event: string := '';
+          for J: int64 := 0 to Keys.Length() - 1 do
+            if Keys[J] = 'event' then
+              case Row.GetNode(Values[J]).Value of
+                when Json.JsonValue.StringValue(const Name: string):
+                  Event := Name;
+                when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+                  Assert.Fail('Debugger event must be a string');
+              end case;
+            end if;
+          end for;
+
+          Assert.NotEqual('', Event);
+          if Event <> 'output' then
+            Events := Events + [Event];
+          end if;
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+          Assert.Fail('Debugger emitted a non-object JSON line');
+      end case;
+
+      Line := '';
+    else
+      Line := Line + cast Output[I] as string;
+    end if;
+  end for;
+
+  Assert.Equal('', Line);
+  return Events;
+end function;
+
+@Test.Fact
+procedure DebugBuildsCharacterLiterals();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'character.fpas',
+    'program Character; begin const Value: char := ''Ω''; ' +
+    'if Value <> ''Ω'' then panic(''unexpected character''); end if; end; end program;'
+  );
+  const Session: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['debug', 'character.fpas', '--command', 'continue'], 0
+  );
+  Harness.ExpectText(Session.Output, ['"event":"exited","exitCode":0']);
+end procedure;
+
+@Test.Fact
+procedure StepsThroughNestedScopes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Prepare(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'commands.txt',
+    'step'#10'locals'#10'break debugger.fpas:13'#10'continue'#10'stack'#10'locals'#10 +
+    'next'#10'locals'#10'out'#10'locals'#10'continue'#10
+  );
+  const Session: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['debug', 'debugger.fpasproj', '--commands', 'commands.txt'],
+    0
+  );
+
+  Assert.Equal('', Session.Diagnostic);
+  Assert.Equal(
+    [
+      'session', 'stopped', 'stopped', 'locals', 'breakpoint', 'stopped', 'stack', 'locals',
+      'stopped', 'locals', 'stopped', 'locals', 'exited'
+    ], ControlEvents(Session.Output)
+  );
+  Harness.ExpectText(
+    Session.Output, [
+      '"event":"session"',
+      '"reason":"entry"',
+      '"event":"stopped"',
+      '"event":"locals"',
+      '"event":"breakpoint"',
+      '"selector":"debugger.fpas"',
+      '"reason":"breakpoint"',
+      '"file":' + Harness.JsonPath(
+        Work.Directory,
+        'debugger.fpas'
+      ) + ',"line":13,"routine":"Calculate"',
+      '"event":"stack"',
+      '"event":"locals"',
+      '"name":"Value","kind":"integer","value":"4"',
+      '"name":"Temporary","kind":"integer","value":"9"',
+      '"event":"stopped"',
+      '"event":"locals"',
+      '"event":"stopped"',
+      '"event":"locals"',
+      '"name":"Input","kind":"integer","value":"4"',
+      '"name":"Answer","kind":"integer","value":"9"',
+      '"stream":"stdout","text":"answer',
+      '"event":"exited","exitCode":0'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure ConditionalBreakpointsAndFilteredLocals();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'conditional.fpas',
+    'program Conditional;'#10 +
+    'function Seen(Index: int64; Limit: uint64): int64;'#10 +
+    'begin'#10 +
+    '  const Other: int64 := Index * 10;'#10 +
+    '  const Ready: boolean := Index = 2;'#10 +
+    '  return Other;'#10 +
+    'end function;'#10 +
+    'begin'#10 +
+    '  for Index: int64 := -2 to 3 do'#10 +
+    '    if Seen(Index, 18446744073709551615) <> Index * 10 then panic(''unexpected''); end if;'#10 +
+    '  end for;'#10 +
+    'end; end program;'#10
+  );
+  const Session: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    [
+      'debug', 'conditional.fpas', '--progress', 'off',
+      '--command', 'break conditional.fpas:6 if Index < -1',
+      '--command', 'continue',
+      '--command', 'locals --filter Ind',
+      '--command', 'locals 1 --filter Index',
+      '--command', 'break conditional.fpas:6 if Ready',
+      '--command', 'continue',
+      '--command', 'locals 0 --filter Re',
+      '--command', 'locals --filter Missing',
+      '--command', 'break conditional.fpas:6 if Limit=18446744073709551615',
+      '--command', 'continue',
+      '--command', 'locals --filter Limit',
+      '--command', 'clear',
+      '--command', 'continue'
+    ],
+    0
+  );
+  Assert.Equal('', Session.Diagnostic);
+  Assert.Equal(
+    [
+      'session', 'stopped', 'breakpoint', 'stopped', 'locals', 'locals',
+      'breakpoint', 'stopped', 'locals', 'locals', 'breakpoint', 'stopped', 'locals',
+      'breakpoints-cleared', 'exited'
+    ],
+    ControlEvents(Session.Output)
+  );
+  Harness.ExpectText(
+    Session.Output, [
+      '"line":6,"condition":"Index < -1"',
+      '"frame":0,"bindings":[{"name":"Index","kind":"integer","value":"-2"}]',
+      '"frame":1,"bindings":[{"name":"Index","kind":"integer","value":"-2"}]',
+      '"frame":0,"bindings":[{"name":"Ready","kind":"boolean","value":true}]',
+      '"frame":0,"bindings":[],"truncated":false',
+      '"frame":0,"bindings":[{"name":"Limit","kind":"integer","value":"18446744073709551615"}]'
+    ]
+  );
+  Assert.DoesNotContainText('"name":"Other"', Session.Output);
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidConditionsAndAllowsUnavailableBindings();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Prepare(Work.Directory);
+  const Invalid: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    [
+      'debug', 'debugger.fpas',
+      '--command', 'break debugger.fpas:13 if',
+      '--command', 'break debugger.fpas:13 if Value = 18446744073709551616',
+      '--command', 'break debugger.fpas:13 if Value = -9223372036854775809',
+      '--command', 'break debugger.fpas:13 if Value()',
+      '--command', 'locals --filter',
+      '--command', 'break debugger.fpas:13 if not Missing',
+      '--command', 'continue'
+    ],
+    2
+  );
+  Harness.ExpectText(
+    Invalid.Output, [
+      'Use break FILE:LINE if NAME', 'Use locals [FRAME] [--filter TEXT]',
+      '"condition":"not Missing"', '"event":"exited","exitCode":0'
+    ]
+  );
+  Assert.DoesNotContainText('"reason":"breakpoint"', Invalid.Output);
+end procedure;
+
+@Test.Fact
+procedure ReportsFailuresAndStopsOnQuit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Prepare(Work.Directory);
+  const Failed: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['debug', 'debugger.fpasproj', '--command', 'continue', '--', 'fail'],
+    1
+  );
+  Assert.Equal('', Failed.Diagnostic);
+  Assert.ContainsText('expected debuggee failure', Failed.Output);
+  Assert.ContainsText('FPAS stack trace', Failed.Output);
+  const Invalid: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['debug', 'debugger.fpasproj', '--command', 'locals 99', '--command', 'detach'],
+    2
+  );
+  Assert.ContainsText('Unknown stack frame', Invalid.Output);
+  const Quit: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['debug', 'debugger.fpasproj', '--command', 'quit'],
+    0
+  );
+  Assert.Equal(['session', 'stopped', 'quit', 'exited'], ControlEvents(Quit.Output));
+end procedure;
+
+@Test.Fact
+procedure RejectsMalformedCommandsAndResumes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Prepare(Work.Directory);
+  var Oversized: string := 'x';
+  for Round: int64 := 1 to 12 do
+    Oversized := Oversized + Oversized;
+  end for;
+
+  Harness.Write(
+    Work.Directory, 'Befehle-é.txt', Oversized + #13#10 +
+      '  # skip this command'#13#10'locals 4294967296'#10'break debugger.fpas:4294967296'#10 +
+      'break debugger.fpas:13'#10'clear'#10'  stack  '#13#10'detach'#10
+  );
+  const Report: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['debug', 'debugger.fpasproj', '--commands', 'Befehle-é.txt'],
+    2
+  );
+
+  Assert.Equal('', Report.Diagnostic);
+  Assert.Equal(
+    [
+      'session',
+      'stopped',
+      'error',
+      'error',
+      'error',
+      'breakpoint',
+      'breakpoints-cleared',
+      'stack',
+      'exited'
+    ],
+    ControlEvents(Report.Output)
+  );
+  Harness.ExpectText(
+    Report.Output, [
+      'Debugger commands require UTF-8 lines of at most 4095 bytes without NUL bytes',
+      'Use locals [FRAME] [--filter TEXT]',
+      'Use break FILE:LINE with a positive line number',
+      '"stream":"stdout","text":"answer'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure ReportsManagedAndScalarBindings();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  var Prefix: string := '';
+  for Index: int64 := 1 to 255 do
+    Prefix := Prefix + 'a';
+  end for;
+
+  Harness.Write(
+    Work.Directory, 'previews.fpas', 'program Previews;'#10'begin'#10 +
+      '  const Caption: string := ''' + Prefix + '🌟'';'#10 +
+      '  const Minimum: int64 := -9223372036854775808;'#10 +
+      '  const Maximum: uint64 := 18446744073709551615;'#10 +
+      '  const DecimalValue: float64 := 1.25;'#10 +
+      '  const Enabled: boolean := true;'#10 +
+      '  const Items: array of int64 := [3, 4];'#10 +
+      '  if Enabled and (Caption.Length() <> 256) then panic(''Invalid fixture''); end if;'#10 +
+      'end;'#10'end program;'#10
+  );
+  const Report: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'debug', 'previews.fpas', '--command', 'break previews.fpas:9',
+      '--command', 'continue', '--command', 'locals', '--command', 'continue'
+    ], 0
+  );
+
+  Assert.Equal('', Report.Diagnostic);
+  Assert.Equal(
+    ['session', 'stopped', 'breakpoint', 'stopped', 'locals', 'exited'],
+    ControlEvents(Report.Output)
+  );
+  Harness.ExpectText(
+    Report.Output, [
+      '"name":"Caption","kind":"string","value":"' + Prefix + '","truncated":true',
+      '"name":"Minimum","kind":"integer","value":"-9223372036854775808"',
+      '"name":"Maximum","kind":"integer","value":"18446744073709551615"',
+      '"name":"DecimalValue","kind":"float64","value":"1.25"',
+      '"name":"Enabled","kind":"boolean","value":true',
+      '"name":"Items","kind":"array","value":null,"length":2'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure LiveDebuggerAcceptsCommands();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Prepare(Work.Directory);
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/debugger/debugger_live.fpas'),
+    'live.exe'
+  );
+  Harness.Run(Work.Directory, 'live.exe', [Harness.CompilerPath()], 0, '', []);
+  Harness.Run(Work.Directory, 'live.exe', [Harness.CompilerPath(), 'malformed'], 0, '', []);
+end procedure;
+
+end unit;
+

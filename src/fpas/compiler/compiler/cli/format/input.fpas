@@ -1,0 +1,181 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Format.Input;
+
+uses Std.Io.Fs as Fs;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Format.Text as Source;
+uses Compiler.Cli.Format.Variants as Variants;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+
+// A formatted document or the diagnostics that prevented safe formatting.
+public type Formatted = result of (string, array of Diagnostics.Diagnostic);
+
+// Read the byte stream through EOF, including its original line endings and any BOM.
+public function Read(): result of (array of uint8, Fs.IoError);
+begin
+  return Options.ReadStdin();
+end function;
+
+// Strip the synthetic wrapper only when formatting preserved both fragment boundaries.
+public function Unwrap(
+  Bytes: array of uint8;
+  Content: string;
+  Prefix: string;
+  Suffix: string;
+  Ending: string;
+  Body: boolean;
+  Bom: string
+): Formatted;
+begin
+  if not Strings.StartsWith(Content, Prefix) or not Strings.EndsWith(Content, Suffix) then
+    return Error(
+      [
+        Diagnostics.AtRange(
+          OutputPaths.Stdin, Bytes, 0, 0,
+          'Could not preserve the input fragment.', Codes.UnsafeFormat, 'format'
+        )
+      ]
+    );
+  end if;
+
+  const Snippet: string := Strings.Slice(
+    Content, Prefix.Length(), Content.Length() - Prefix.Length() - Suffix.Length()
+  );
+  const Lines: array of string := Strings.Split(Snippet, Ending);
+  var Past: int64 := Lines.Length();
+  while (Past > 0) and (Lines[Past - 1] = '') do
+    Past := Past - 1;
+  end while;
+
+  const Document: Directives.Document := Directives.Read(OutputPaths.Stdin, Content.ToUtf8Bytes());
+  var At: int64 := Prefix.ToUtf8Bytes().Length();
+  var Word: Tokens.Token := Tokens.Read(Document, At);
+  var Output: Builder.Buffer := Builder.Empty();
+  for Index: int64 := 0 to Past - 1 do
+    const Line: string := Lines[Index];
+    while (Word.Tag <> Tokens.Kind.Eof) and (Word.Past <= At) do
+      Word := Tokens.Read(Document, Word.Past);
+    end while;
+    // Whitespace within a multiline literal or inactive region is source text.
+    const Indented: boolean := Body and Strings.StartsWith(Line, '  ') and (At <= Word.At)
+      and (Directives.HiddenPast(Document.Hidden, At) <= At);
+    Builder.Append(
+      var Output, if Indented then
+        Strings.Slice(Line, 2, Line.Length() - 2)
+      else
+        Line
+      end if
+    );
+    Builder.Append(var Output, Ending);
+    At := At + Line.ToUtf8Bytes().Length() + Ending.Length();
+  end for;
+
+  return Ok(Bom + Builder.Finish(Output));
+end function;
+
+function Fragment(
+  Bytes: array of uint8;
+  Input: string;
+  Bom: string;
+  Ending: string;
+  Body: boolean
+): Formatted;
+begin
+  const Prefix: string := Bom + (if Body then
+    'program FormatInput;' + Ending + Ending + 'begin' + Ending
+  else
+    'unit FormatInput;' + Ending + Ending
+  end if);
+  const Suffix: string := (if Body then
+    'end;' + Ending + Ending + 'end program;'
+  else
+    'end unit;'
+  end if) + Ending + Ending;
+  const Boundary: string := if Strings.EndsWith(Input, #10) or Strings.EndsWith(Input, #13) then
+    ''
+  else
+    Ending
+  end if;
+  case Variants.Plan(OutputPaths.Stdin, (Prefix + Input + Boundary + Suffix).ToUtf8Bytes()) of
+    when Ok(const Rendered: Variants.Formatted):
+      return Unwrap(Bytes, Rendered.Content, Prefix, Suffix, Ending, Body, Bom);
+    when Error(const Problems: array of Diagnostics.Diagnostic):
+      const Offset: int64 := Prefix.ToUtf8Bytes().Length() - Bom.ToUtf8Bytes().Length();
+      var Adjusted: array of Diagnostics.Diagnostic := [];
+      for Issue: Diagnostics.Diagnostic in Problems do
+        Adjusted := Adjusted + [
+          Diagnostics.AtRange(
+            OutputPaths.Stdin, Bytes, Issue.StartByte - Offset, Issue.EndByte - Offset,
+            Issue.Message, Issue.Code, Issue.Phase
+          )
+        ];
+      end for;
+
+      return Error(Adjusted);
+  end case;
+end function;
+
+// Format a complete source, a statement sequence or top-level declarations from stdin.
+public function Plan(Bytes: array of uint8): Formatted;
+begin
+  const Document: Directives.Document := Directives.Read(OutputPaths.Stdin, Bytes);
+  case Document.Failure of
+    when Some(const Issue: Diagnostics.Diagnostic) if Issue.Code <> Codes.ActiveError:
+      return Error([Issue]);
+    when Some(_), None:
+      null;
+  end case;
+  const HasBom: boolean := (Bytes.Length() >= 3) and (Bytes[0] = 239)
+    and (Bytes[1] = 187) and (Bytes[2] = 191);
+  const Start: int64 := if HasBom then
+    3
+  else
+    0
+  end if;
+  const Head: string := Tokens.Read(Document, Start).Word;
+  if Head in ['program', 'unit'] then
+    return case Variants.Plan(OutputPaths.Stdin, Bytes) of
+      when Ok(const Full: Variants.Formatted): Ok(Full.Content);
+      when Error(const Problems: array of Diagnostics.Diagnostic): Error(Problems);
+    end case;
+  end if;
+
+  const Input: string := Text.Decode(Bytes, Start, Bytes.Length());
+  const Bom: string := Text.Decode(Bytes, 0, Start);
+  if Strings.Trim(Input) = '' then
+    return Ok(Bom);
+  end if;
+  const Ending: string := Source.Newline(Bytes);
+  const Statements: Formatted := Fragment(Bytes, Input, Bom, Ending, true);
+  if Statements is Ok(_) then
+    return Statements;
+  end if;
+  const Declarations: Formatted := Fragment(Bytes, Input, Bom, Ending, false);
+  case Declarations of
+    when Error(const Other: array of Diagnostics.Diagnostic):
+      case Statements of
+        when Error(const First: array of Diagnostics.Diagnostic) if (First.Length() > 0)
+          and (Other.Length() > 0)
+          and (First[0].StartByte >= Other[0].StartByte):
+          return Statements;
+        when Ok(_), Error(_):
+          null;
+      end case;
+    when Ok(_):
+      null;
+  end case;
+
+  return Declarations;
+end function;
+
+end unit;
+

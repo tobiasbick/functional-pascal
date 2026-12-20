@@ -1,0 +1,125 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#allocation)
+
+unit Native.Runtime.Heap.Allocation;
+
+uses Native.Runtime.Heap.Counts as Counts;
+uses Native.Runtime.Heap.LargeObjects as LargeObjects;
+uses Native.Runtime.Heap.Pages as Pages;
+uses Native.Runtime.Index as Index;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function AllocateLarge(Heap: Mem.Address; Allocator: Mem.Address; Bytes: uint64): Mem.Address;
+begin
+  const Block: Mem.Address := LargeObjects.Allocate(Bytes);
+  if Block = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  if not Index.Add(Heap, Block) then
+    LargeObjects.Release(Block);
+    return Mem.NullAddress;
+  end if;
+
+  LargeObjects.SetNext(Block, Pages.LargeHead(Allocator));
+  Pages.SetLargeHead(Allocator, Block);
+  return Block;
+end function;
+
+// Register a zeroed block of Bytes with Kind, Length and one construction hold in Heap.
+// Return NullAddress on allocation failure, or HeapOverflow when the live byte count would overflow.
+@Rt.Routine
+public function Allocate(
+  Heap: Mem.Address;
+  Kind: uint64;
+  Length: uint64;
+  Bytes: uint64
+): Mem.Address;
+begin
+  const PreviousLive: uint64 := Mem.LoadU64(Heap, Layout.HeapLive);
+  if Bytes > cast 18446744073709551615 as uint64 - PreviousLive then
+    return Mem.AddressFromBits(Layout.HeapOverflow);
+  end if;
+
+  var Allocator: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapObjects);
+  if Allocator = Mem.NullAddress then
+    Allocator := Pages.EnsureAllocator(Heap);
+    if Allocator = Mem.NullAddress then
+      return Mem.NullAddress;
+    end if;
+  end if;
+
+  var Block: Mem.Address := Mem.NullAddress;
+  if Bytes <= cast 4096 as uint64 then
+    const ClassId: uint64 := Pages.ClassFor(Bytes);
+    var Page: Mem.Address := Mem.LoadAddress(Allocator, ClassId shl cast 3 as uint64);
+    if Page = Mem.NullAddress then
+      Page := Pages.PartialPage(Allocator, ClassId);
+      if Page = Mem.NullAddress then
+        return Mem.NullAddress;
+      end if;
+    end if;
+
+    Block := Pages.TakeSlot(Allocator, Page, Bytes);
+  else
+    Block := AllocateLarge(Heap, Allocator, Bytes);
+  end if;
+
+  if Block = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU64(Block, Layout.ObjectKind, Kind);
+  Mem.StoreU64(Block, Layout.ObjectLength, Length);
+  Mem.StoreU64(Block, Layout.ObjectBytes, Bytes);
+  const Bits: uint64 := Mem.AddressBits(Block);
+  const CacheBucket: uint64 := ((Bits shr cast 4 as uint64) xor (Bits shr cast 6 as uint64)
+    xor (Bits shr cast 16 as uint64))
+    and (Layout.HeapCacheSize - cast 1 as uint64);
+  Mem.StoreAddress(Heap, Layout.HeapLookupCache + (CacheBucket shl cast 3 as uint64), Block);
+  const Live: uint64 := PreviousLive + Bytes;
+  Mem.StoreU64(Heap, Layout.HeapLive, Live);
+  if Live > Mem.LoadU64(Heap, Layout.HeapPeak) then
+    Mem.StoreU64(Heap, Layout.HeapPeak, Live);
+  end if;
+
+  Counts.Create(Heap, Layout.HeapPending, Block);
+
+  return Block;
+end function;
+
+// Release a detached Block in Heap after all outgoing references have been dropped.
+@Rt.Routine
+public procedure Release(Heap: Mem.Address; Block: Mem.Address);
+begin
+  const Bits: uint64 := Mem.AddressBits(Block);
+  const Bucket: uint64 := ((Bits shr cast 4 as uint64) xor (Bits shr cast 6 as uint64)
+    xor (Bits shr cast 16 as uint64)) and (Layout.HeapCacheSize - cast 1 as uint64);
+  const Entry: uint64 := Layout.HeapLookupCache + Bucket * Layout.WordSize;
+  if Mem.LoadAddress(Heap, Entry) = Block then
+    Mem.StoreAddress(Heap, Entry, Mem.NullAddress);
+  end if;
+  const Allocator: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapObjects);
+  const Bytes: uint64 := Mem.LoadU64(Block, Layout.ObjectBytes);
+  Mem.StoreU64(Heap, Layout.HeapLive, Mem.LoadU64(Heap, Layout.HeapLive) - Bytes);
+  if Bytes <= cast 4096 as uint64 then
+    Pages.ReleaseSmall(Allocator, Block, Bytes);
+  else
+    const Previous: Mem.Address := LargeObjects.Previous(Block);
+    const Next: Mem.Address := LargeObjects.Next(Block);
+    if Previous = Mem.NullAddress then
+      Pages.SetLargeHead(Allocator, Next);
+      LargeObjects.SetPrevious(Next, Mem.NullAddress);
+    else
+      LargeObjects.SetNext(Previous, Next);
+    end if;
+
+    Index.Remove(Heap, Block);
+    LargeObjects.Release(Block);
+  end if;
+end procedure;
+
+end unit;
+

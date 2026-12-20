@@ -1,0 +1,411 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui/editor.md)
+
+unit Std.Ui.Tui.Editor;
+
+uses Std.Console as Console;
+uses Std.Math.Integer as Int;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Unicode.Graphemes as Graphemes;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Cells as Cells;
+uses Std.Ui.Tui.Layout as Layout;
+uses Std.Ui.Tui.Views as Views;
+
+// A draft retained by the application. Create it with Start or use the empty default.
+public type State = record
+  // Editable text with LF between paragraphs.
+  public Text: string := '';
+  // Scalar offset at the moving end of the selection.
+  public Caret: int64 := 0;
+  // Scalar offset at the fixed end. Equal offsets mean no selection.
+  public Anchor: int64 := 0;
+  // Accept line breaks and move between lines.
+  public Multiline: boolean := false;
+  // Preferred cell column for consecutive vertical movements. Minus one resets it.
+  public Goal: int64 := -1;
+end record;
+
+function Clean(Value: string; Multiline: boolean): string;
+begin
+  const Lines: string := Strings.Replace(Strings.Replace(Value, #13#10, #10), #13, #10);
+  return Strings.Filter(
+    Lines, function(Scalar: string): boolean begin
+      const Code: int64 := cast Scalar[0] as int64;
+      return (Multiline and (Code = 10)) or (Code >= 160) or ((Code >= 32) and (Code < 127));
+    end function
+  );
+end function;
+
+function Open(Value: string; Multiline: boolean): State;
+begin
+  const Text: string := Clean(Value, Multiline);
+  return State(
+    Text := Text,
+    Caret := Text.Length(),
+    Anchor := Text.Length(),
+    Multiline := Multiline
+  );
+end function;
+
+// Start editing Value at its end. Return a single line without terminal control characters.
+public function Start(Value: string): State;
+ensures (Draft: State): (Draft.Caret = Draft.Text.Length()) and (Draft.Anchor = Draft.Caret);
+begin
+  return Open(Value, false);
+end function;
+
+// Start editing Value at its end. Preserve line breaks as LF in the returned draft.
+public function StartLines(Value: string): State;
+ensures (Draft: State): (Draft.Caret = Draft.Text.Length()) and (Draft.Anchor = Draft.Caret);
+begin
+  return Open(Value, true);
+end function;
+
+function LineStart(Text: string; At: int64): int64;
+begin
+  var I: int64 := At;
+  while (I > 0) and (Text[I - 1] <> #10) do
+    I := I - 1;
+  end while;
+
+  return I;
+end function;
+
+function LineEnd(Text: string; At: int64): int64;
+begin
+  var I: int64 := At;
+  while (I < Text.Length()) and (Text[I] <> #10) do
+    I := I + 1;
+  end while;
+
+  return I;
+end function;
+
+function Previous(Text: string; At: int64): int64;
+begin
+  if (At = 0) or (Text[At - 1] = #10) then
+    return Int.Max(0, At - 1);
+  end if;
+
+  var I: int64 := LineStart(Text, At);
+  var Last: int64 := I;
+  while I < At do
+    Last := I;
+    I := Graphemes.Next(Text, I);
+  end while;
+
+  return Last;
+end function;
+
+function Following(Text: string; At: int64): int64;
+begin
+  return if At = Text.Length() then
+    At
+  else
+    Graphemes.Next(Text, At)
+  end if;
+end function;
+
+function Move(S: State; At: int64; Extend: boolean): State;
+begin
+  return S with
+    Caret := At;
+    Anchor := if Extend then
+      S.Anchor
+    else
+      At
+    end if;
+    Goal := -1;
+  end with;
+end function;
+
+function Replace(S: State; First: int64; Past: int64; Added: string): State;
+begin
+  const Text: string := Strings.Slice(S.Text, 0, First) + Added +
+    Strings.Slice(S.Text, Past, S.Text.Length() - Past);
+  // An insertion or deletion can join clusters on either side of the edit.
+  const EndAt: int64 := First + Added.Length();
+  var At: int64 := LineStart(Text, EndAt);
+  while At < EndAt do
+    At := Graphemes.Next(Text, At);
+  end while;
+
+  return State(Text := Text, Caret := At, Anchor := At, Multiline := S.Multiline);
+end function;
+
+function OffsetAtColumn(Text: string; Column: int64): int64;
+begin
+  const Prefix: string := Tui.Clip(Text, Column);
+  if Strings.StartsWith(Text, Prefix) then
+    return Prefix.Length();
+  end if;
+
+  // Clip omits invisible clusters. Count their scalars when mapping back to the draft.
+  var At: int64 := 0;
+  var VisibleCount: int64 := 0;
+  while (At < Text.Length()) and (VisibleCount < Prefix.Length()) do
+    const Past: int64 := Graphemes.Next(Text, At);
+    if Tui.Width(Strings.Slice(Text, At, Past - At)) > 0 then
+      VisibleCount := VisibleCount + Past - At;
+    end if;
+
+    At := Past;
+  end while;
+
+  return At;
+end function;
+
+function Vertical(S: State; Up: boolean; Extend: boolean): State;
+begin
+  const First: int64 := LineStart(S.Text, S.Caret);
+  const Past: int64 := LineEnd(S.Text, S.Caret);
+  if (Up and (First = 0)) or (not Up and (Past = S.Text.Length())) then
+    return S;
+  end if;
+
+  const Goal: int64 := if S.Goal >= 0 then
+    S.Goal
+  else
+    Tui.Width(Strings.Slice(S.Text, First, S.Caret - First))
+  end if;
+  const Next: int64 := if Up then
+    LineStart(S.Text, First - 1)
+  else
+    Past + 1
+  end if;
+  const Destination: string := Strings.Slice(S.Text, Next, LineEnd(S.Text, Next) - Next);
+  return Move(S, Next + OffsetAtColumn(Destination, Goal), Extend) with
+    Goal := Goal;
+  end with;
+end function;
+
+// Apply one keyboard Input to draft S. Keep other events and unsupported keys unchanged.
+// Return a draft with the caret and anchor on grapheme boundaries.
+public function Apply(S: State; Input: Console.Event): State;
+requires (S.Caret >= 0) and (S.Caret <= S.Text.Length())
+  and (S.Anchor >= 0) and (S.Anchor <= S.Text.Length());
+ensures (Next: State): (Next.Caret >= 0) and (Next.Caret <= Next.Text.Length())
+  and (Next.Anchor >= 0) and (Next.Anchor <= Next.Text.Length());
+begin
+  const First: int64 := Int.Min(S.Caret, S.Anchor);
+  const Past: int64 := Int.Max(S.Caret, S.Anchor);
+  case Input of
+    when Console.Event.TextEntered(const Value: string, const Held: Console.Modifiers):
+      if Held.Ctrl and not Held.Alt and (Value in ['a', 'A']) then
+        return Move(Move(S, 0, false), S.Text.Length(), true);
+      end if;
+
+      if not Held.Ctrl and not Held.Alt then
+        const Added: string := Clean(Value, S.Multiline);
+        if Added <> '' then
+          return Replace(S, First, Past, Added);
+        end if;
+      end if;
+    when Console.Event.KeyPressed(const Key: Console.Key, const Held: Console.Modifiers):
+      if Held.Alt then
+        return S;
+      end if;
+
+      if Key = Console.Key.Home then
+        return Move(
+          S, if Held.Ctrl then
+            0
+          else
+            LineStart(S.Text, S.Caret)
+          end if, Held.Shift
+        );
+      elsif Key = Console.Key.EndKey then
+        return Move(
+          S, if Held.Ctrl then
+            S.Text.Length()
+          else
+            LineEnd(S.Text, S.Caret)
+          end if, Held.Shift
+        );
+      elsif Held.Ctrl then
+        return S;
+      end if;
+
+      const Collapse: boolean := (First <> Past) and not Held.Shift;
+      case Key of
+        when Console.Key.Left:
+          return Move(
+            S, if Collapse then
+              First
+            else
+              Previous(S.Text, S.Caret)
+            end if, Held.Shift
+          );
+        when Console.Key.Right:
+          return Move(
+            S, if Collapse then
+              Past
+            else
+              Following(S.Text, S.Caret)
+            end if, Held.Shift
+          );
+        when Console.Key.Up, Console.Key.Down:
+          return Vertical(S, Key = Console.Key.Up, Held.Shift);
+        when Console.Key.Enter:
+          if S.Multiline then
+            return Replace(S, First, Past, #10);
+          end if;
+        when Console.Key.Backspace, Console.Key.Delete:
+          if First <> Past then
+            return Replace(S, First, Past, '');
+          elsif Key = Console.Key.Backspace then
+            return Replace(S, Previous(S.Text, First), First, '');
+          else
+            return Replace(S, First, Following(S.Text, First), '');
+          end if;
+        when Console.Key.Home, Console.Key.EndKey, Console.Key.Tab, Console.Key.Insert, Console.Key.Escape, Console.Key.PageUp, Console.Key.PageDown, Console.Key.F1, Console.Key.F2, Console.Key.F3, Console.Key.F4, Console.Key.F5, Console.Key.F6, Console.Key.F7, Console.Key.F8, Console.Key.F9, Console.Key.F10, Console.Key.F11, Console.Key.F12:
+          null;
+      end case;
+    when Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _), Console.Event.Resized(_), Console.Event.InputClosed:
+      null;
+  end case;
+
+  return S;
+end function;
+
+type Segment = record
+  public Text: string;
+  public First: int64;
+  public Past: int64;
+end record;
+
+function Visible(S: State; StartAt: int64; Past: int64; Width: int64; Editing: boolean): Segment;
+begin
+  const Selected: int64 := Int.Min(S.Caret, S.Anchor);
+  const EndAt: int64 := Int.Max(S.Caret, S.Anchor);
+  const Cursor: boolean := Editing and (StartAt <= S.Caret) and (S.Caret <= Past);
+  var Offset: int64 := StartAt;
+  var Value: string := '';
+  if Cursor then
+    const Before: string := Strings.Slice(S.Text, StartAt, S.Caret - StartAt);
+    const After: string := Strings.Slice(S.Text, S.Caret, Past - S.Caret);
+    // Keep room for the character after the caret when extending a selection to the left.
+    const Budget: int64 := Width - 1;
+    const Reserve: int64 := Int.Min(Tui.Width(After), Int.Max(2, Budget div 2));
+    const Left: string := Cells.ClipEnd(Before, Budget - Reserve);
+    Offset := S.Caret - Left.Length();
+    Value := Left + '_' + Tui.Clip(After, Budget - Tui.Width(Left));
+  else
+    Value := Tui.Clip(Strings.Slice(S.Text, StartAt, Past - StartAt), Width);
+  end if;
+
+  if Editing and (Selected <= Past) and (EndAt > Past) and (Tui.Width(Value) < Width) then
+    Value := Value + ' ';
+  end if;
+
+  const Shift: int64 := if Cursor and (S.Caret = Selected) then
+    1
+  else
+    0
+  end if;
+  return Segment(
+    Text := Value,
+    First := Int.Clamp(Selected - Offset + Shift, 0, Value.Length()),
+    Past := Int.Clamp(EndAt - Offset + Shift, 0, Value.Length())
+  );
+end function;
+
+// Return the line at S.Caret in at most Width cells. An underscore marks the caret.
+// Use Field to show selection styling and multiple lines.
+public function Line(S: State; Width: int64): string;
+requires (S.Caret >= 0) and (S.Caret <= S.Text.Length());
+ensures (Value: string): (Width > 0) or (Value = '');
+begin
+  if Width <= 0 then
+    return '';
+  end if;
+
+  return Visible(S, LineStart(S.Text, S.Caret), LineEnd(S.Text, S.Caret), Width, true).Text;
+end function;
+
+// Draw a focusable Label with Id and activation message Action of type M.
+// Show S in Height lines of Width cells below the label. Editing reveals the caret and selection.
+public function Field of M(
+  Id: string;
+  Label: string;
+  S: State;
+  Editing: boolean;
+  Width: int64;
+  Height: int64;
+  Action: M
+): Views.View of M;
+requires (Id <> '') and (S.Caret >= 0) and (S.Caret <= S.Text.Length())
+  and (Height > 0) and (Height < Layout.AxisLimit);
+begin
+  const Columns: int64 := Int.Clamp(Width, 1, Layout.AxisLimit);
+  const Caption: string := Tui.Clip(
+    if Editing then
+      '› ' + Label
+    else
+      Label
+    end if, Columns
+  );
+  var Rows: array of Views.View of M := [
+    Views.View.Link(
+      Id, if Caption = '' then
+        '…'
+      else
+        Caption
+      end if, Action, Tui.Style(Bold := true)
+    )
+  ];
+  var At: int64 := if Editing then
+    LineStart(S.Text, S.Caret)
+  else
+    0
+  end if;
+  for I: int64 := 1 to Height - 1 do
+    if At = 0 then
+      break;
+    end if;
+
+    At := LineStart(S.Text, At - 1);
+  end for;
+
+  for I: int64 := 0 to Height - 1 do
+    const Past: int64 := LineEnd(S.Text, At);
+    const Part: Segment := Visible(S, At, Past, Columns, Editing);
+    if Editing and (Part.First <> Part.Past) then
+      Rows := Rows + [
+        Views.View.Row(
+          [
+            Views.View.Text(Strings.Slice(Part.Text, 0, Part.First), Tui.Style()),
+            Views.View.Text(
+              Strings.Slice(Part.Text, Part.First, Part.Past - Part.First),
+              Tui.Style(Inverse := true)
+            ),
+            Views.View.Text(
+              Strings.Slice(Part.Text, Part.Past, Part.Text.Length() - Part.Past),
+              Tui.Style()
+            )
+          ], Views.Flow()
+        )
+      ];
+    elsif not Editing and (Height = 1) then
+      Rows := Rows + [
+        Views.View.Text(Views.Cell(Part.Text, Columns), Tui.Style(Underlined := true))
+      ];
+    else
+      Rows := Rows + [Views.View.Text(Part.Text, Tui.Style())];
+    end if;
+
+    if Past = S.Text.Length() then
+      break;
+    end if;
+
+    At := Past + 1;
+  end for;
+
+  return Views.View.Box(
+    Views.View.Column(Rows, Views.Flow()),
+    Views.BoxOptions(Columns := Some(Columns), Rows := Some(Height + 1))
+  );
+end function;
+
+end unit;
+

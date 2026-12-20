@@ -1,0 +1,196 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/capture.md)
+
+unit Std.Ui.Gui.Capture.Widgets;
+
+uses Std.Collections.LinkedHashMap as Map;
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Capture.Native as Native;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Host.EventState as Events;
+uses Std.Ui.Gui.Layout.Native as Layout;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Mvu.Composition as Composition;
+
+library Cui 'cui';
+
+function SizeValid(Value: float32): boolean;
+begin
+  return (Value >= 0.0) and ((Value - Value) = 0.0);
+end function;
+
+procedure Notify of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Result: int32;
+  Change: function(E: Cap.Event): TMsg
+);
+begin
+  if Frame.Live then
+    return;
+  end if;
+
+  if Result = -1 then
+    Frame.Messages := Frame.Messages + [Change(Cap.Event.Browse)];
+  elsif Result > 0 then
+    const Paths: array of string := Events.ReadPaths(Frame.Ui, Result);
+    if Paths.Length() > 0 then
+      Frame.Messages := Frame.Messages + [Change(Cap.Event.Files(Paths))];
+    end if;
+  end if;
+end procedure;
+
+// Render Id under Scope in Frame with Style. Send accepted files and clicks to Change.
+public procedure Dropzone of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Style: Cap.Drop;
+  Change: function(E: Cap.Event): TMsg
+);
+begin
+  if not SizeValid(Style.Height) then
+    Frame.Failure := Some('Invalid dropzone height.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  using const Options: C.Block of Native.DropOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.DropOptions(
+      Title := Text.OptionalText(var Frame, Style.Title),
+      Description := Text.OptionalText(var Frame, Style.Description),
+      Icon := Text.OptionalText(var Frame, Style.Icon),
+      Accept := Text.OptionalText(var Frame, Style.Accept),
+      Width := Layout.Extent(Style.Width),
+      Height := Style.Height,
+      Compact := Style.Compact
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  const Result: int32 := Native.Dropzone(Frame.Ui, Key.Unwrap(), Options.Address());
+  Widgets.Focus(var Frame, Scope, Id);
+  Notify(var Frame, Result, Change);
+end procedure;
+
+// Draw Style for Id in Frame under Scope. Keep the texture in Buffers and report file actions to Change.
+public procedure AvatarUpload of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Id: string;
+  Style: Cap.Photo;
+  Change: function(E: Cap.Event): TMsg
+);
+begin
+  if not SizeValid(Style.Size) then
+    Frame.Failure := Some('Invalid photo size.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Style.Name);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  const Path: string := Composition.ScopeId(Scope, Id);
+  const Previous: uint64 := case Map.TryGet(Buffers.Photos, Path) of
+    when Some(const Handle: uint64): Handle;
+    when None: 0;
+  end case;
+
+  var Image: uint64 := Previous;
+
+  // CUI destroys the previous texture on a successful replacement.
+  const Guard: boolean := Frame.Live and (Raw.DroppedCount(Frame.Ui) > 0);
+  if Guard then
+    Raw.PushDisabled(Frame.Ui, true);
+  end if;
+  const Result: int32 := Native.Avatar(
+    Frame.Ui,
+    Key.Unwrap(),
+    Name.Unwrap(),
+    var Image,
+    Style.Size
+  );
+  if Guard then
+    Raw.PopDisabled(Frame.Ui);
+  end if;
+
+  // A click in the same frame can take precedence over the drop result.
+  if (Image <> Previous) and not Frame.Live then
+    Map.Set(var Buffers.Photos, Path, Image);
+  end if;
+
+  Widgets.Focus(var Frame, Scope, Id);
+  Notify(var Frame, Result, Change);
+end procedure;
+
+function Snapshot(Ui: Raw.Context; Key: cpointer of C.Char): Cap.Ink;
+begin
+  using const Points: C.Block of option of cpointer of Cap.Point := C.Allocate(1);
+  using const Ends: C.Block of option of cpointer of int32 := C.Allocate(1);
+  var Strokes: int32 := 0;
+  const Count: int64 := cast Native.Samples(
+    Ui,
+    Key,
+    Points.Address(),
+    Ends.Address(),
+    var Strokes
+  ) as int64;
+  if Count = 0 then
+    return Cap.Ink();
+  end if;
+
+  const Samples: cpointer of Cap.Point := Points.Load(0).Unwrap();
+  const Limits: cpointer of int32 := Ends.Load(0).Unwrap();
+  var Data: array of Cap.Point := array.CreateFilled(Count, Cap.Point(X := 0.0, Y := 0.0));
+  var Indices: array of int64 := array.CreateFilled(cast Strokes as int64, 0);
+  for I: int64 := 0 to Count - 1 do
+    Data[I] := C.Load(C.Offset(Samples, I));
+  end for;
+
+  for I: int64 := 0 to Indices.Length() - 1 do
+    Indices[I] := cast C.Load(C.Offset(Limits, I)) as int64;
+  end for;
+
+  return Cap.Ink(Points := Data, Ends := Indices);
+end function;
+
+// Draw the native pad Id in Frame with Style. Send stroke snapshots to Change.
+public procedure SignaturePad of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Id: string;
+  Style: Cap.Pad;
+  Change: function(E: Cap.Ink): TMsg
+);
+begin
+  if not SizeValid(Style.Height) then
+    Frame.Failure := Some('Invalid signature height.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  using const Options: C.Block of Native.PadOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.PadOptions(
+      Width := Layout.Extent(Style.Width),
+      Height := Style.Height,
+      Placeholder := Text.OptionalText(var Frame, Style.Placeholder),
+      Ink := Layout.Color(Style.Ink)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  if Native.Pad(Frame.Ui, Key.Unwrap(), Options.Address()) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Snapshot(Frame.Ui, Key.Unwrap()))];
+  end if;
+end procedure;
+
+end unit;
+

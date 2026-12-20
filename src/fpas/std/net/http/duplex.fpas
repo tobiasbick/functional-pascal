@@ -1,0 +1,208 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Duplex;
+
+uses Std.Execution.Mailboxes as Box;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Response.Head as Head;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Upload as Upload;
+uses Std.Net.Http.Wire as Wire;
+
+// Shared with session callers so cancellation wakes a blocked upload.
+public type Event = enum
+  Need(Offset: uint64; Limit: uint64);
+  Progress(Ticks: uint64);
+  Sent;
+  Final(Message: Head.Message; Input: Wire.Input);
+  Failed(Cause: Model.HttpError);
+end enum;
+
+// Bound pending progress notifications and producer requests.
+public function OpenEvents(): Box.Mailbox of Event;
+begin
+  return Box.Open(4);
+end function;
+
+type Pump = record
+  public Link: Transport.Channel;
+  public Events: Box.Mailbox of Event;
+  public Chunks: Box.Mailbox of array of uint8;
+end record;
+
+// The reader and writer report progress to one idle clock. Neither sets its own idle deadline.
+function Pull(
+  Link: Pump;
+  Count: uint64;
+  Budget: Transport.Window
+): result of (array of uint8, Model.HttpError);
+begin
+  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Data: array of uint8 := try Ops.Pull(Link.Link, Count, Budget);
+  if Data.Length() > 0 then
+    discard Box.Send(Link.Events, Event.Progress(try Transport.Now()));
+  end if;
+
+  return Ok(Data);
+end function;
+
+function Push(
+  Link: Pump;
+  Data: array of uint8;
+  Budget: Transport.Window
+): result of (uint64, Model.HttpError);
+begin
+  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Count: uint64 := try Ops.Push(Link.Link, Data, Budget);
+  discard Box.Send(Link.Events, Event.Progress(try Transport.Now()));
+  return Ok(Count);
+end function;
+
+function Borrow(Link: Pump): result of (Transport.Channel, Model.HttpError);
+begin
+  return Ok(Link.Link);
+end function;
+
+function Next(
+  Link: Pump;
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, Model.HttpError);
+begin
+  if Box.Send(Link.Events, Event.Need(Offset, Limit)) is Box.Admission.Accepted then
+    case Box.Receive(Link.Chunks, $ffffffffffffffff) of
+      when Box.Delivery.Received(const Data: array of uint8):
+        return Ok(Data);
+      when Box.Delivery.Closed, Box.Delivery.TimedOut:
+        null;
+    end case;
+  end if;
+
+  return Error(Model.HttpError.Transport);
+end function;
+
+// Keep both task handles inside the scope. The caller retains the borrowed producer.
+public function Receive of (T, A, B)(
+  Within: option of Tasks.Scope;
+  Events: option of Box.Mailbox of Event;
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Clock: Transport.Deadline;
+  Frame: Model.BodyMode;
+  Source: A;
+  Hooks: Model.Callbacks of (A, B);
+  Method: string;
+  Url: string;
+  var Input: Wire.Input;
+  var Written: uint64;
+  var Complete: boolean
+): result of (Head.Message, Model.HttpError);
+begin
+  if Within is None then
+    discard try Upload.Send(Link, Ops, var Clock, Frame, Source, Hooks, var Written);
+    Complete := true;
+    Clock.During := Model.Stage.Headers;
+    const MaxHeader: uint64 := Clock.Limits.MaxHeaderBytes;
+    return Head.Read(Link, Ops, var Clock, var Input, MaxHeader, Method, Url);
+  end if;
+  const Scope: Tasks.Scope := Within.Unwrap();
+  const State: Pump := Pump(
+    Link := try Ops.Borrow(Link),
+    Events := case Events of
+      when Some(const Queue: Box.Mailbox of Event): Queue;
+      when None: OpenEvents();
+    end case,
+    Chunks := Box.Open(1)
+  );
+  const Shared: Transport.Operations of Pump := Transport.Operations(
+    Pull := Pull,
+    Push := Push,
+    Borrow := Borrow
+  );
+  const Initial: Transport.Deadline := Clock with
+    Limits := Clock.Limits with
+      IdleTimeoutMs := $ffffffffffffffff;
+      TotalTimeoutMs := None;
+    end with;
+  end with;
+  discard Tasks.Start(
+    Scope, function(): result of (boolean, Model.HttpError) begin
+      var Local: Transport.Deadline := Initial;
+      var Data: Wire.Input := Wire.Input();
+      const Outcome: result of (Head.Message, Model.HttpError) := Head.Read(
+        State, Shared, var Local, var Data, Initial.Limits.MaxHeaderBytes, Method, Url
+      );
+      discard Box.Send(
+        State.Events, case Outcome of
+          when Ok(const Answer: Head.Message): Event.Final(Answer, Data);
+          when Error(const Failure: Model.HttpError): Event.Failed(Failure);
+        end case
+      );
+      Box.Close(State.Chunks);
+      return Ok(true);
+    end function
+  );
+  discard Tasks.Start(
+    Scope, function(): result of (boolean, Model.HttpError) begin
+      var Local: Transport.Deadline := Initial;
+      var Bytes: uint64 := 0;
+      const Callbacks: Model.Callbacks of (Pump, boolean) := Model.Callbacks(
+        Produce := Next,
+        Consume := None
+      );
+      case Upload.Send(State, Shared, var Local, Frame, State, Callbacks, var Bytes) of
+        when Ok(_):
+          discard Box.Send(State.Events, Event.Sent);
+        when Error(const Failure: Model.HttpError):
+          discard Box.Send(State.Events, Event.Failed(Failure));
+      end case;
+
+      return Ok(true);
+    end function
+  );
+
+  Complete := false;
+  while true do
+    const Wait: Transport.Window := try Transport.Remaining(Clock);
+    case Box.Receive(State.Events, Wait.Milliseconds) of
+      when Box.Delivery.Received(const Item: Event):
+        case Item of
+          when Event.Progress(const Ticks: uint64):
+            if Ticks > Clock.Progress then
+              Clock.Progress := Ticks;
+            end if;
+          when Event.Need(const Offset: uint64, const Limit: uint64):
+            Written := Offset;
+            const Chunk: array of uint8 := try Hooks.Produce(Source, Offset, Limit);
+            if cast Chunk.Length() as uint64 > Limit or ((Chunk.Length() = 0) and not (Frame is
+              Model.BodyMode.Chunked))
+            then
+              return Error(Model.HttpError.UploadLength);
+            end if;
+
+            discard try Transport.Remaining(Clock);
+            if Box.Send(State.Chunks, Chunk) is Box.Admission.Accepted then
+              Written := Offset + cast Chunk.Length() as uint64;
+            end if;
+          when Event.Sent:
+            Clock.During := Model.Stage.Headers;
+            Complete := true;
+          when Event.Final(const Message: Head.Message, const Data: Wire.Input):
+            Input := Data;
+            return Ok(Message);
+          when Event.Failed(const Cause: Model.HttpError):
+            return Error(Cause);
+        end case;
+      when Box.Delivery.TimedOut:
+        return Error(Wait.Failure);
+      when Box.Delivery.Closed:
+        return Error(Model.HttpError.Transport);
+    end case;
+  end while;
+
+  return Error(Model.HttpError.Transport);
+end function;
+
+end unit;
+

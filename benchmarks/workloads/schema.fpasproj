@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-schema",
+  "kind": "program",
+  "entry": "schema.fpas",
+  "output": "../../build/benchmarks/bench-schema"
+}

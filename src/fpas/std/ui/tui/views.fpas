@@ -1,0 +1,452 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui/layout.md)
+// [View helpers](../../../../../docs/pascal/std/ui/tui/compositions.md)
+
+unit Std.Ui.Tui.Views;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Console as Console;
+uses Std.Math.Integer as Int;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Tui as Tui;
+
+// Placement of children on the axis across a row or column.
+public type Alignment = enum
+  // Place children at the first cell.
+  Start;
+  // Split spare cells before and after each child.
+  Center;
+  // Place children at the last available cell.
+  EndAt;
+  // Give each child all available cells across the stack.
+  Stretch;
+end enum;
+
+// Options for a horizontal or vertical stack.
+public type Flow = record
+  // Empty cells between children. Negative values become zero.
+  public Gap: int64 := 0;
+  // Placement across the stack.
+  public Align: Alignment := Alignment.Start;
+end record;
+
+// Empty cells inside the four edges of a box.
+public type Insets = record
+  // Top edge.
+  public Top: int64 := 0;
+  // Right edge.
+  public Right: int64 := 0;
+  // Bottom edge.
+  public Bottom: int64 := 0;
+  // Left edge.
+  public Left: int64 := 0;
+end record;
+
+// A box's requested size, padding, and optional fill.
+public type BoxOptions = record
+  // Internal empty cells. The available size bounds each edge.
+  public Padding: Insets := Insets();
+  // Requested width including padding. None uses the child's measured width.
+  public Columns: option of int64 := None;
+  // Requested height including padding. None uses the child's measured height.
+  public Rows: option of int64 := None;
+  // Share of extra cells on the parent stack axis. Zero keeps the measured size.
+  public Grow: int64 := 0;
+  // Appearance of the box's blank cells. None keeps the underlying cells.
+  public Fill: option of Tui.Style := None;
+end record;
+
+// An immutable terminal view. TMsg is the application's message type.
+public type View of TMsg = enum
+  // Draw one or more lines of styled text.
+  Text(Content: string; Appearance: Tui.Style);
+  // Place children from left to right.
+  Row(Children: array of View of TMsg; Options: Flow);
+  // Place children from top to bottom.
+  Column(Children: array of View of TMsg; Options: Flow);
+  // Allocate and optionally fill an area around a child.
+  Box(Child: View of TMsg; Options: BoxOptions);
+  // Draw an action with a stable ID and a message to send on activation.
+  Button(Id: string; Caption: string; Message: TMsg; Enabled: boolean);
+  // Draw styled action text without padding. Focus inverts its colors.
+  Link(Id: string; Caption: string; Message: TMsg; Appearance: Tui.Style);
+end enum;
+
+// Scale Part of Total to Cells. A large item count can exceed the range of an int64 product.
+function Proportion(Cells: int64; Part: int64; Total: int64): int64;
+begin
+  const Product: int128 := (cast Cells as int128) * (cast Part as int128);
+  return cast (Product div (cast Total as int128)) as int64;
+end function;
+
+// Draw a rail of Height rows for Visible items out of Count. Offset is the first visible item.
+public function Scrollbar(Count: int64; Visible: int64; Offset: int64; Height: int64): string;
+ensures (Rail: string): (Height > 0) or (Rail = '');
+begin
+  if (Height <= 0) or (Visible <= 0) or (Count <= Visible) then
+    return '';
+  end if;
+  const Size: int64 := Int.Max(1, Proportion(Height, Visible, Count));
+  const Last: int64 := Count - Visible;
+  const First: int64 := Proportion(Height - Size, Int.Clamp(Offset, 0, Last), Last);
+  var Lines: array of string := array.CreateFilled(Height, '│');
+  for I: int64 := First to First + Size - 1 do
+    Lines[I] := '┃';
+  end for;
+
+  return Strings.Join(Lines, #10);
+end function;
+
+// Frame Body with Label in style Ink. Width includes both sides. Height counts content rows.
+// M is the message type of the enclosed view.
+public function Panel of M(
+  Body: View of M;
+  Label: string;
+  Width: int64;
+  Height: int64;
+  Ink: Tui.Style
+): View of M;
+begin
+  return ScrollPanel(Body, Label, Width, Height, Ink, 0, 0, 0);
+end function;
+
+// Frame Body of message type M with Label in style Ink. Width includes both sides.
+// Show Visible items of Count at Offset on the right edge of the Height content rows.
+public function ScrollPanel of M(
+  Body: View of M;
+  Label: string;
+  Width: int64;
+  Height: int64;
+  Ink: Tui.Style;
+  Count: int64;
+  Visible: int64;
+  Offset: int64
+): View of M;
+begin
+  const Inside: int64 := Int.Max(2, Width) - 2;
+  const Title: string := Tui.Clip(Label, Inside);
+  const Line: string := Strings.Join(array.CreateFilled(Inside, '─'), '');
+  const Top: View of M := View.Text(
+    '╭' + Title + Tui.Clip(Line, Inside - Tui.Width(Title)) + '╮', Ink
+  );
+  const Bottom: View of M := View.Text('╰' + Line + '╯', Ink);
+  if Height <= 0 then
+    return View.Column([Top, Bottom], Flow());
+  end if;
+
+  const Side: View of M := View.Text(Strings.Join(array.CreateFilled(Height, '│'), #10), Ink);
+  const Rail: string := Scrollbar(Count, Visible, Offset, Height);
+  const Center: View of M := View.Box(
+    Body,
+    BoxOptions(Columns := Some(Inside), Rows := Some(Height))
+  );
+  const Right: View of M := if Rail = '' then
+    Side
+  else
+    View.Text(Rail, Ink)
+  end if;
+  return View.Column([Top, View.Row([Side, Center, Right], Flow()), Bottom], Flow());
+end function;
+
+// Fit Value on one line of Size cells. Pad short text or shorten long text with an ellipsis.
+public function Cell(Value: string; Size: int64): string;
+ensures (Text: string): (Size > 0) or (Text = '');
+begin
+  if Size <= 0 then
+    return '';
+  end if;
+  const Label: string := if Tui.Width(Value) > Size then
+    Tui.Clip(Value, Size - 1) + '…'
+  else
+    Tui.Clip(Value, Size)
+  end if;
+  return Label + Strings.Join(array.CreateFilled(Size - Tui.Width(Label), ' '), '');
+end function;
+
+// Keep a list cursor within the available rows. Empty lists use zero.
+public function Move(Cursor: int64; Count: int64; Rows: int64; Key: Console.Key): int64;
+begin
+  if Count <= 0 then
+    return 0;
+  end if;
+  const Last: int64 := Count - 1;
+  const I: int64 := Int.Clamp(Cursor, 0, Last);
+  const Page: int64 := Int.Clamp(Rows, 1, Count);
+  if Key = Console.Key.Up then
+    return Int.Max(0, I - 1);
+  elsif Key = Console.Key.Down then
+    return Int.Min(Last, I + 1);
+  elsif Key = Console.Key.Home then
+    return 0;
+  elsif Key = Console.Key.EndKey then
+    return Last;
+  elsif Key = Console.Key.PageUp then
+    return I - Int.Min(I, Page);
+  elsif Key = Console.Key.PageDown then
+    return I + Int.Min(Last - I, Page);
+  end if;
+
+  return I;
+end function;
+
+// Return indices of Labels that contain Query in display order. Ignore ASCII case.
+public function Matches(Labels: array of string; Query: string): array of int64;
+ensures (Indices: array of int64): Indices.Length() <= Labels.Length();
+begin
+  const Needle: string := Strings.LowerAscii(Query);
+  var Found: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for I: int64 := 0 to Labels.Length() - 1 do
+    if Strings.IndexOf(Strings.LowerAscii(Labels[I]), Needle) <> None then
+      ArrayList.Append(var Found, I);
+    end if;
+  end for;
+
+  return ArrayList.Finish(Found);
+end function;
+
+// Return a link with Id, Label and Width in cells. Active adds a marker and Ink.
+// Activation sends Action of type M. The host highlights keyboard focus separately.
+public function MenuItem of M(
+  Id: string;
+  Label: string;
+  Width: int64;
+  Active: boolean;
+  Action: M;
+  Ink: Tui.Style
+): View of M;
+begin
+  const Caption: string := (if Active then
+    '› '
+  else
+    '  '
+  end if) + Cell(Label, Int.Max(2, Width) - 2);
+  return View.Link(
+    Id, Tui.Clip(Caption, Int.Max(0, Width)), Action,
+    if Active then
+      Ink
+    else
+      Tui.Style()
+    end if
+  );
+end function;
+
+// Show Percent clamped to 0 through 100 as a gauge and label within Width cells.
+public function Progress(Percent: int64; Width: int64): string;
+ensures (Text: string): (Width > 0) or (Text = '');
+begin
+  const Value: int64 := Int.Clamp(Percent, 0, 100);
+  const Label: string := Format.Int64(Value, Format.Radix.Decimal) + '%';
+  const Cells: int64 := Int.Max(6, Width) - 6;
+  const Full: int64 := Proportion(Cells, Value, 100);
+  if Cells = 0 then
+    return Tui.Clip(Label, Int.Max(0, Width));
+  end if;
+
+  return Strings.Join(array.CreateFilled(Full, '━'), '') +
+    Strings.Join(array.CreateFilled(Cells - Full, '─'), '') + '  ' + Label;
+end function;
+
+// Map a normalized sample to one of eight heights.
+public function Bar(Fraction: float64): string;
+begin
+  const Bars: array of string := ['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+  var Level: int64 := 0;
+  while (Level < 8) and (Fraction > (cast Level as float64) / 8.0) do
+    Level := Level + 1;
+  end while;
+
+  return Bars[Level];
+end function;
+
+// Return one bar per sample in Values relative to Peak, or empty text for a nonpositive peak.
+public function Sparkline(Values: array of int64; Peak: int64): string;
+ensures (Graph: string): (Peak > 0) or (Graph = '');
+begin
+  if Peak <= 0 then
+    return '';
+  end if;
+
+  var Result: Builder.Buffer := Builder.Empty();
+  for Value: int64 in Values do
+    Builder.Append(var Result, Bar((cast Value as float64) / (cast Peak as float64)));
+  end for;
+
+  return Builder.Finish(Result);
+end function;
+
+// Mark the current choice.
+public function Check(Value: boolean; Caption: string): string;
+begin
+  return (if Value then
+    '[x] '
+  else
+    '[ ] '
+  end if) + Caption;
+end function;
+
+// Fixed-width grid cells. A zero width leaves the value unpadded.
+public type ColumnValue = record
+  // Text to show.
+  public Text: string;
+  // Display cells to reserve.
+  public Width: int64 := 0;
+end record;
+
+// Return Columns with a cursor for Current and a checked box for Selected.
+public function TableRow(
+  Columns: array of ColumnValue;
+  Current: boolean;
+  Selected: boolean
+): string;
+ensures (Row: string): Row.Length() >= 4;
+begin
+  var Line: Builder.Buffer := Builder.Empty();
+  Builder.Append(
+    var Line, (if Current then
+      '›'
+    else
+      ' '
+    end if) + (if Selected then
+      '[x]'
+    else
+      '[ ]'
+    end if)
+  );
+  for Column: ColumnValue in Columns do
+    Builder.Append(
+      var Line, if Column.Width > 0 then
+        Cell(Column.Text, Column.Width)
+      else
+        Column.Text
+      end if
+    );
+  end for;
+
+  return Builder.Finish(Line);
+end function;
+
+// A horizontal bar with at most Width cells.
+public function HorizontalBar(Amount: float32; Peak: float32; Width: int64): string;
+begin
+  if (Peak <= 0.0) or (Amount <= 0.0) or (Width <= 0) then
+    return '';
+  end if;
+  var Full: int64 := 0;
+  for J: int64 := 1 to Width do
+    if (cast J as float64) * (cast Peak as float64) <= (cast Amount as float64) *
+      (cast Width as float64)
+    then
+      Full := J;
+    end if;
+  end for;
+
+  return Strings.Join(array.CreateFilled(Full, '━'), '');
+end function;
+
+// Return a heatmap cell for a nonnegative sample.
+public function Shade(X: float32; Peak: float32): string;
+begin
+  return if (X <= 0.0) or (Peak <= 0.0) then
+    '·'
+  elsif X < Peak * 0.25 then
+    '░'
+  elsif X < Peak * 0.5 then
+    '▒'
+  elsif X < Peak * 0.75 then
+    '▓'
+  else
+    '█'
+  end if;
+end function;
+
+// One complete shortcut or readout. Items earlier in the array have priority.
+public type StatusItem = record
+  // Leave Key empty for a readout.
+  public Key: string := '';
+  // Single-line description.
+  public Label: string;
+  // Align this item with the right edge.
+  public Right: boolean := false;
+end record;
+
+// Return Body with a status row of complete Items that fit Width cells.
+// Surface styles the row and KeyStyle styles shortcuts. M is the message type.
+public function WithStatus of M(
+  Body: View of M;
+  Width: int64;
+  Items: array of StatusItem;
+  Surface: Tui.Style;
+  KeyStyle: Tui.Style
+): View of M;
+begin
+  var Left: ArrayList.Buffer of View of M := ArrayList.Empty();
+  var Right: ArrayList.Buffer of View of M := ArrayList.Empty();
+  var Room: int64 := Width;
+  for Item: StatusItem in Items do
+    const Key: string := if Item.Key = '' then
+      ''
+    else
+      ' ' + Item.Key + ' '
+    end if;
+    const Label: string := if Key = '' then
+      Item.Label
+    else
+      ' ' + Item.Label
+    end if;
+    const Size: int64 := Tui.Width(Key) + Tui.Width(Label);
+    if (Size = 0) or (Size > Room) then
+      continue;
+    end if;
+    const Entry: View of M := View.Row(
+      [View.Text(Key, KeyStyle), View.Text(Label, Surface)], Flow()
+    );
+    if Item.Right then
+      ArrayList.Append(var Right, Entry);
+    else
+      ArrayList.Append(var Left, Entry);
+    end if;
+
+    Room := Room - Size - 1;
+  end for;
+  const Gap: Flow := Flow(Gap := 1);
+  const BarView: View of M := View.Row(
+    [
+      View.Row(ArrayList.Finish(Left), Gap),
+      View.Box(View.Text('', Surface), BoxOptions(Columns := Some(0), Grow := 1)),
+      View.Row(ArrayList.Finish(Right), Gap)
+    ], Flow()
+  );
+  return View.Column(
+    [
+      Body, View.Box(
+        BarView, BoxOptions(
+          Columns := Some(Int.Max(0, Width)), Rows := Some(1), Fill := Some(Surface)
+        )
+      )
+    ], Flow()
+  );
+end function;
+
+// Mark the active tab independently of keyboard focus.
+public function Tab of M(
+  Id: string;
+  Caption: string;
+  Action: M;
+  Active: boolean;
+  Ink: Tui.Style
+): View of M;
+begin
+  if Active then
+    return View.Link(
+      Id, '● ' + Caption, Action, Ink with
+        Underlined := true;
+      end with
+    );
+  end if;
+
+  return View.Link(Id, Caption, Action, Tui.Style());
+end function;
+
+end unit;
+

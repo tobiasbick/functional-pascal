@@ -1,0 +1,178 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/editors.md)
+
+unit Std.Ui.Gui.Editors;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Inputs as Fields;
+
+// One measured interval in seconds.
+public type Span = record
+  // Function or task name.
+  public Name: string;
+  // Inclusive start.
+  public Start: float64;
+  // Exclusive end.
+  public Finish: float64;
+  // Zero-based nesting level.
+  public Depth: int32;
+  // Shared palette key. Zero hashes the name.
+  public Color: uint32 := 0;
+end record;
+
+// Profile selection and viewport. Equal bounds fit the capture.
+public type Profile = record
+  // Unix seconds at time zero. Zero keeps the elapsed time ruler.
+  public ClockEpoch: float64 := 0.0;
+  // Use UTC for clock labels. The default uses local time.
+  public Utc: boolean := false;
+  // Selected span or -1.
+  public Selected: int32 := -1;
+  // First visible second.
+  public Start: float64 := 0.0;
+  // Last visible second.
+  public Finish: float64 := 0.0;
+  // Vertical offset in points.
+  public Scroll: float32 := 0.0;
+end record;
+
+// Compute tangents automatically.
+public const Smooth: uint8 := 0;
+// Use explicit tangent handles.
+public const Free: uint8 := 1;
+// Connect adjacent keys with a straight line.
+public const Linear: uint8 := 2;
+// Hold the current value until the next key.
+public const Step: uint8 := 3;
+
+// A point shared by a curve and a timeline.
+@C.Layout
+public type Key = record
+  // Time or horizontal coordinate.
+  public X: float32;
+  // Value at X.
+  public Y: float32;
+  // Incoming handle relative to X.
+  public InX: float32 := 0.0;
+  // Incoming handle relative to Y.
+  public InY: float32 := 0.0;
+  // Outgoing handle relative to X.
+  public OutX: float32 := 0.0;
+  // Outgoing handle relative to Y.
+  public OutY: float32 := 0.0;
+  // Outgoing interpolation mode.
+  public Mode: uint8 := Smooth;
+end record;
+
+// Editable curve in ascending X order.
+public type Curve = record
+  // Control points.
+  public Keys: array of Key;
+  // Selected key or -1.
+  public Selected: int32 := -1;
+  // Maximum key count. Zero uses the current count.
+  public Capacity: int32 := 0;
+  // Lower horizontal limit.
+  public XMin: float32 := 0.0;
+  // Upper horizontal limit.
+  public XMax: float32 := 1.0;
+  // Lower vertical limit.
+  public YMin: float32 := 0.0;
+  // Upper vertical limit.
+  public YMax: float32 := 1.0;
+  // Horizontal axis caption.
+  public XLabel: string := '';
+  // Vertical axis caption.
+  public YLabel: string := '';
+  // Plot height in points. Zero uses the native default.
+  public Height: float32 := 0.0;
+  // Optional time marker.
+  public Playhead: option of float32 := None;
+end record;
+
+// A gradient stop with straight alpha.
+@C.Layout
+public type Stop = record
+  // Position from zero to one.
+  public Position: float32;
+  // Color at Position.
+  public Color: Fields.Color;
+end record;
+
+// Editable gradient in ascending position order.
+public type Gradient = record
+  // At least two stops.
+  public Stops: array of Stop;
+  // Selected stop or -1.
+  public Selected: int32 := -1;
+  // Maximum stop count. Zero uses the current count.
+  public Capacity: int32 := 0;
+end record;
+
+// A timed media region.
+public type Clip = record
+  // Media label.
+  public Name: string;
+  // Start in seconds.
+  public Start: float32;
+  // End in seconds.
+  public Finish: float32;
+  // Source offset in seconds.
+  public Offset: float32 := 0.0;
+  // Include in the selection.
+  public Selected: boolean := false;
+end record;
+
+// One timeline row. Put child rows directly after their parent.
+public type Track = record
+  // Row label.
+  public Name: string;
+  // Optional leading glyph.
+  public Icon: string := '';
+  // Nesting level.
+  public Depth: int32 := 0;
+  // Hide descendants.
+  public Collapsed: boolean := false;
+  // Mute the track.
+  public Muted: boolean := false;
+  // Prevent edits.
+  public Locked: boolean := false;
+  // Series color from 1 to 6. Zero inherits.
+  public Color: uint8 := 0;
+  // Ordered keys.
+  public Keys: array of Key := [];
+  // Selected key indices.
+  public Selected: array of int32 := [];
+  // Maximum key count. Zero uses the current count.
+  public Capacity: int32 := 0;
+  // Non-overlapping media regions.
+  public Clips: array of Clip := [];
+end record;
+
+// A sequence from zero to Finish seconds with a draggable play range.
+public type Timeline = record
+  // Rows in display order.
+  public Tracks: array of Track;
+  // Duration in seconds.
+  public Finish: float32;
+  // Frames per second.
+  public Fps: float32 := 30.0;
+  // Playhead in seconds.
+  public Time: float32 := 0.0;
+  // Start of playback.
+  public LoopStart: float32 := 0.0;
+  // End of playback.
+  public LoopEnd: float32;
+  // Current track or -1.
+  public TrackIndex: int32 := -1;
+  // Current key or -1.
+  public KeyIndex: int32 := -1;
+  // Left edge of the viewport.
+  public Left: float32 := 0.0;
+  // Right edge. Equal bounds fit the sequence.
+  public Right: float32 := 0.0;
+  // Vertical scroll offset.
+  public Scroll: float32 := 0.0;
+end record;
+
+end unit;
+

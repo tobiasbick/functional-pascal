@@ -1,0 +1,23 @@
+# [Documentation](../../docs/pascal/program-structure/distribution.md#release-archives)
+
+cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/package.cmake")
+
+set(work "${CMAKE_CURRENT_BINARY_DIR}/package-test")
+set(bin "${work}/bin")
+set(expected LICENSE.md LICENSE/notice.txt docs/language.md runtime/test.fpar std/core.fpas)
+foreach(path IN ITEMS ${expected} cache/local.lock std/.build/local.unit-1 docs/old.md local.txt)
+    file(WRITE "${bin}/${path}" "fixture")
+endforeach()
+package_sdk("${bin}" "${work}" "${work}/scratch" ${expected})
+if(CMAKE_HOST_WIN32)
+    set(name fpas-win-x64.zip)
+else()
+    set(name fpas-linux-x64.tar.gz)
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar tf "${work}/${name}"
+    OUTPUT_VARIABLE entries OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+string(REPLACE "\n" ";" entries "${entries}")
+if(NOT entries STREQUAL expected)
+    message(FATAL_ERROR "Unexpected SDK archive contents: ${entries}")
+endif()

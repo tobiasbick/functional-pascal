@@ -1,0 +1,267 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+
+unit Native.Runtime.Host.Filesystem.Handles.Root;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Filesystem.Platform as Platform;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Filesystem.Handles.RootWindows as Os;
+#else
+uses Native.Runtime.Host.Filesystem.Handles.RootPosix as Os;
+#endif
+@Rt.Routine
+function Component(Data: Mem.Address; First: uint64; Count: uint64): boolean;
+begin
+  if Count = cast 0 as uint64 then
+    return false;
+  end if;
+
+  return Count > cast 2 as uint64 or Mem.LoadU8(Data, First) <> cast 46 as uint8
+    or (Count = cast 2 as uint64 and Mem.LoadU8(
+    Data,
+    First + cast 1 as uint64
+  ) <> cast 46 as uint8);
+end function;
+
+@Rt.Routine
+function Valid(Span: Mem.Address): boolean;
+begin
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  const Length: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  if Data = Mem.NullAddress or Length = cast 0 as uint64 then
+    return false;
+  end if;
+  var First: uint64 := cast 0 as uint64;
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Length do
+    const Byte: uint8 := Mem.LoadU8(Data, Offset);
+    if Byte = cast 0 as uint8 or Byte = cast 58 as uint8 or Byte = cast 92 as uint8 then
+      return false;
+    end if;
+
+    if Byte = cast 47 as uint8 then
+      if not Component(Data, First, Offset - First) then
+        return false;
+      end if;
+
+      First := Offset + cast 1 as uint64;
+    end if;
+
+    Offset := Offset + cast 1 as uint64;
+  end while;
+
+  return Component(Data, First, Length - First);
+end function;
+
+@Rt.Routine
+function NextSlash(Name: Mem.Address; First: uint64): uint64;
+begin
+  var At: uint64 := First;
+#if target.os = 'windows'
+  while Paths.ReadUnit(
+    Name,
+    At
+  ) <> cast 0 as uint64 and Paths.ReadUnit(Name, At) <> cast 47 as uint64 do
+    At := At + cast 1 as uint64;
+  end while;
+
+  return if Paths.ReadUnit(Name, At) = cast 0 as uint64 then
+    cast 0 as uint64
+  else
+    At
+  end if;
+#else
+  while Mem.LoadU8(Name, At) <> cast 0 as uint8 and Mem.LoadU8(Name, At) <> cast 47 as uint8 do
+    At := At + cast 1 as uint64;
+  end while;
+
+  return if Mem.LoadU8(Name, At) = cast 0 as uint8 then
+    cast 0 as uint64
+  else
+    At
+  end if;
+#endif
+end function;
+
+@Rt.Routine
+procedure Dispose(State: Mem.Address);
+begin
+  var Count: uint64 := Mem.LoadU64(State, cast 24 as uint64);
+  while Count <> cast 0 as uint64 do
+    Count := Count - cast 1 as uint64;
+    discard Platform.Close(Mem.LoadAddress(State, cast 32 as uint64 + Count * cast 8 as uint64));
+  end while;
+
+  Mem.Free(Mem.LoadAddress(State, cast 0 as uint64));
+  Mem.Free(State);
+end procedure;
+
+@Rt.Routine
+function Resolve(Directory: Mem.Address; Span: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  if not Valid(Span) then
+    Faults.Local(Reply, cast 9 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+#if target.os = 'windows'
+  const Width: uint64 := cast 2 as uint64;
+  const State: Mem.Address := Mem.Allocate(cast 2080 as uint64); // Retain every ancestor without delete sharing.
+#else
+  const Width: uint64 := cast 1 as uint64;
+  const State: Mem.Address := Mem.Allocate(cast 40 as uint64); // A POSIX descriptor pins its own directory.
+#endif
+  if State = Mem.NullAddress then
+    Mem.Free(Name);
+    Faults.Local(Reply, cast 2 as uint64);
+    return State;
+  end if;
+
+  Mem.StoreAddress(State, cast 0 as uint64, Name);
+  Mem.StoreU64(State, cast 24 as uint64, cast 0 as uint64);
+
+  var Parent: Mem.Address := Directory;
+  var First: uint64 := cast 0 as uint64;
+  var Depth: uint64 := cast 0 as uint64;
+  var Slash: uint64 := NextSlash(Name, First);
+  while Slash <> cast 0 as uint64 do
+    if Depth = cast 256 as uint64 then
+      Faults.Local(Reply, cast 2 as uint64);
+      Dispose(State);
+      return Mem.NullAddress;
+    end if;
+
+    Mem.Zero(Addressing.At(Name, Slash * Width), Width);
+    const Child: Mem.Address := Os.OpenParent(Parent, Addressing.At(Name, First * Width), Reply);
+    if Child = Mem.NullAddress then
+      Dispose(State);
+      return Child;
+    end if;
+#if target.os = 'windows'
+    Mem.StoreAddress(State, cast 32 as uint64 + Depth * cast 8 as uint64, Child);
+    Mem.StoreU64(State, cast 24 as uint64, Depth + cast 1 as uint64);
+#else
+    if Depth <> cast 0 as uint64 then
+      discard Platform.Close(Parent);
+    end if;
+
+    Mem.StoreAddress(State, cast 32 as uint64, Child);
+    Mem.StoreU64(State, cast 24 as uint64, cast 1 as uint64);
+#endif
+    Depth := Depth + cast 1 as uint64;
+    Parent := Child;
+    First := Slash + cast 1 as uint64;
+    Slash := NextSlash(Name, First);
+  end while;
+
+  Mem.StoreAddress(State, cast 8 as uint64, Addressing.At(Name, First * Width));
+  Mem.StoreAddress(State, cast 16 as uint64, Parent);
+  return State;
+end function;
+
+@Rt.Routine
+function Names(
+  Directory: Mem.Address;
+  Leaf: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address
+): Mem.Address;
+begin
+  const Output: Mem.Address := Text.New();
+  if Output = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Output;
+  end if;
+
+  Os.List(Directory, Leaf, Output, Reply, Cancel);
+  if Faults.Failed(Reply) then
+    Text.Dispose(Output);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Text.Length(Output));
+  return Text.Take(Output);
+end function;
+
+// Run a verified root request beneath Directory. Return an owned reader or transfer an owned list through Buffer.
+// Reply carries metadata, a success flag, or an I/O failure. Check Cancel when listing names.
+@Rt.Routine
+public procedure Run(
+  Directory: Mem.Address;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  if Operation = Layout.HostOpFsRootList and Mem.LoadU64(
+    Path,
+    Layout.HostSpanLength
+  ) = cast 0 as uint64
+  then
+    const Bytes: Mem.Address := Names(Directory, Mem.NullAddress, Reply, Cancel);
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Bytes);
+    Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+    return;
+  end if;
+
+  const State: Mem.Address := Resolve(Directory, Path, Reply);
+  if State = Mem.NullAddress then
+    return;
+  end if;
+  const Parent: Mem.Address := Mem.LoadAddress(State, cast 16 as uint64);
+  const Leaf: Mem.Address := Mem.LoadAddress(State, cast 8 as uint64);
+  const Mode: uint64 := Mem.LoadU64(Request, Layout.HostReqMode);
+  if Operation = Layout.HostOpFsOpenUnder then
+    const Reader: Mem.Address := Os.OpenFile(Parent, Leaf, Mode, Reply);
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Reader);
+  elsif Operation = Layout.HostOpFsRootStat then
+    Os.Stat(Parent, Leaf, Reply);
+  elsif Operation = Layout.HostOpFsRootList then
+    const Bytes: Mem.Address := Names(Parent, Leaf, Reply, Cancel);
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Bytes);
+    Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+  else
+    if Mode > cast 3 as uint64 then
+      Faults.Local(Reply, cast 7 as uint64);
+    elsif Mode = cast 3 as uint64 then
+      const Destination: Mem.Address := Resolve(
+        Directory,
+        Addressing.At(Request, Layout.HostReqDestination),
+        Reply
+      );
+      if Destination <> Mem.NullAddress then
+        Os.Move(
+          Parent,
+          Leaf,
+          Mem.LoadAddress(Destination, cast 16 as uint64),
+          Mem.LoadAddress(Destination, cast 8 as uint64),
+          Reply
+        );
+        Dispose(Destination);
+      end if;
+    else
+      Os.Change(Parent, Leaf, Mode, Reply);
+    end if;
+
+    if not Faults.Failed(Reply) then
+      Mem.StoreU8(Reply, Layout.HostReplyPayload, cast 1 as uint8);
+    end if;
+  end if;
+
+  Dispose(State);
+end procedure;
+
+end unit;
+

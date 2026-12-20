@@ -1,0 +1,287 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-debugger.md)
+
+unit Native.Runtime.Debugger.Streams;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function CreateFile(
+  Path: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Security: Mem.Address;
+  Mode: uint32;
+  Flags: uint32;
+  Template: Mem.Address
+): Mem.Address external Kernel32 name 'CreateFileW';
+
+@Rt.Routine
+function GetStdHandle(Kind: uint32): Mem.Address external Kernel32 name 'GetStdHandle';
+
+@Rt.Routine
+function ReadFile(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Transferred: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'ReadFile';
+
+@Rt.Routine
+function WriteFile(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Transferred: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'WriteFile';
+
+@Rt.Routine
+function CloseHandle(Handle: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+@Rt.Routine
+function Checked(Handle: Mem.Address): Mem.Address;
+begin
+  return if Mem.AddressBits(Handle) = cast 18446744073709551615 as uint64 then
+    Mem.NullAddress
+  else
+    Handle
+  end if;
+end function;
+
+// Open the UTF-16 command Path. A dash borrows standard input. Owned receives 1 for an owned stream.
+@Rt.Routine
+public function OpenInput(Path: Mem.Address; Owned: Mem.Address): Mem.Address;
+begin
+  if (Mem.LoadU8(
+    Path,
+    cast 0 as uint64
+  ) = cast 45 as uint8) and (Mem.LoadU8(Path, cast 1 as uint64) = cast 0 as uint8)
+    and (Mem.LoadU8(
+    Path,
+    cast 2 as uint64
+  ) = cast 0 as uint8) and (Mem.LoadU8(Path, cast 3 as uint64) = cast 0 as uint8)
+  then
+    return Checked(GetStdHandle(cast 4294967286 as uint32));
+  end if;
+
+  Mem.StoreU64(Owned, cast 0 as uint64, cast 1 as uint64);
+  return Checked(
+    CreateFile(
+      Path,
+      cast 2147483648 as uint32,
+      cast 7 as uint32,
+      Mem.NullAddress,
+      cast 3 as uint32,
+      cast 128 as uint32,
+      Mem.NullAddress
+    )
+  );
+end function;
+
+// Open the UTF-16 event Path for writing and allow the CLI to read it during the session.
+@Rt.Routine
+public function OpenOutput(Path: Mem.Address): Mem.Address;
+begin
+  return Checked(
+    CreateFile(
+      Path,
+      cast 1073741824 as uint32,
+      cast 7 as uint32,
+      Mem.NullAddress,
+      cast 2 as uint32,
+      cast 128 as uint32,
+      Mem.NullAddress
+    )
+  );
+end function;
+
+// Read up to Count bytes from Handle into Data. Return zero at end of input or on failure.
+// Scratch holds the transferred byte count.
+@Rt.Routine
+public function Read(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Scratch: Mem.Address
+): uint64;
+begin
+  if ReadFile(Handle, Data, cast Count as uint32, Scratch, Mem.NullAddress) = cast 0 as int32 then
+    return cast 0 as uint64;
+  end if;
+
+  return Mem.LoadU64(Scratch, cast 0 as uint64) and cast 4294967295 as uint64;
+end function;
+
+// Close an owned Handle. NullAddress denotes an unopened stream.
+@Rt.Routine
+public procedure Close(Handle: Mem.Address);
+begin
+  if Handle <> Mem.NullAddress then
+    discard CloseHandle(Handle);
+  end if;
+end procedure;
+
+@Rt.Routine
+function WriteChunk(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Scratch: Mem.Address
+): uint64;
+begin
+  const Chunk: uint32 := if Count > cast 1073741824 as uint64 then
+    cast 1073741824 as uint32
+  else
+    cast Count as uint32
+  end if;
+  if WriteFile(Handle, Data, Chunk, Scratch, Mem.NullAddress) = cast 0 as int32 then
+    return cast 0 as uint64;
+  end if;
+
+  return Mem.LoadU64(Scratch, cast 0 as uint64) and cast 4294967295 as uint64;
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function OpenFile(
+  Path: Mem.Address;
+  Flags: int32;
+  Permissions: uint32
+): int32 external LibC name 'open';
+
+@Rt.Routine
+function ReadFile(
+  Descriptor: int32;
+  Data: Mem.Address;
+  Count: uint64
+): int64 external LibC name 'read';
+
+@Rt.Routine
+function WriteFile(
+  Descriptor: int32;
+  Data: Mem.Address;
+  Count: uint64
+): int64 external LibC name 'write';
+
+@Rt.Routine
+function CloseFile(Descriptor: int32): int32 external LibC name 'close';
+
+// One-based descriptor addresses reserve NullAddress for an open failure.
+@Rt.Routine
+function Encoded(Descriptor: int32): Mem.Address;
+begin
+  return if Descriptor < cast 0 as int32 then
+    Mem.NullAddress
+  else
+    Mem.AddressFromBits(cast Descriptor as uint64 + cast 1 as uint64)
+  end if;
+end function;
+
+@Rt.Routine
+function FileNumber(Handle: Mem.Address): int32;
+begin
+  return cast (Mem.AddressBits(Handle) - cast 1 as uint64) as int32;
+end function;
+
+// Open command Path. A dash borrows standard input. Owned receives 1 for an owned stream.
+@Rt.Routine
+public function OpenInput(Path: Mem.Address; Owned: Mem.Address): Mem.Address;
+begin
+  if (Mem.LoadU8(
+    Path,
+    cast 0 as uint64
+  ) = cast 45 as uint8) and (Mem.LoadU8(Path, cast 1 as uint64) = cast 0 as uint8)
+  then
+    return Encoded(cast 0 as int32);
+  end if;
+
+  Mem.StoreU64(Owned, cast 0 as uint64, cast 1 as uint64);
+  return Encoded(OpenFile(Path, cast 524288 as int32, cast 0 as uint32)); // O_CLOEXEC | O_RDONLY
+end function;
+
+// Open event Path for writing. The mode permits read access subject to the process umask.
+@Rt.Routine
+public function OpenOutput(Path: Mem.Address): Mem.Address;
+begin
+  return Encoded(OpenFile(Path, cast 524865 as int32, cast 438 as uint32)); // O_CLOEXEC | O_WRONLY | O_CREAT | O_TRUNC, 0666
+end function;
+
+// Read up to Count bytes from Handle into Data. Return zero at end of input or on failure.
+// Linux needs no Scratch space.
+@Rt.Routine
+public function Read(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Scratch: Mem.Address
+): uint64;
+begin
+  const Bytes: int64 := ReadFile(FileNumber(Handle), Data, Count);
+  return if Bytes > cast 0 as int64 then
+    cast Bytes as uint64
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+// Close an owned Handle. NullAddress denotes an unopened stream.
+@Rt.Routine
+public procedure Close(Handle: Mem.Address);
+begin
+  if Handle <> Mem.NullAddress then
+    discard CloseFile(FileNumber(Handle));
+  end if;
+end procedure;
+
+@Rt.Routine
+function WriteChunk(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Scratch: Mem.Address
+): uint64;
+begin
+  const Bytes: int64 := WriteFile(FileNumber(Handle), Data, Count);
+  return if Bytes > cast 0 as int64 then
+    cast Bytes as uint64
+  else
+    cast 0 as uint64
+  end if;
+end function;
+#endif
+// Write Count bytes at Data to Handle. Return false on a short or failed write.
+// Scratch holds the Windows transferred byte count.
+@Rt.Routine
+public function Write(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Scratch: Mem.Address
+): boolean;
+begin
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    const Done: uint64 := WriteChunk(Handle, Addressing.At(Data, Offset), Count - Offset, Scratch);
+    if Done = cast 0 as uint64 then
+      return false;
+    end if;
+
+    Offset := Offset + Done;
+  end while;
+
+  return true;
+end function;
+
+end unit;
+

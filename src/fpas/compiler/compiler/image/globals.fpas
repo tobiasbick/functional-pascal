@@ -1,0 +1,78 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.Globals;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Metadata.Encoding as ImageWire;
+
+// Image metadata for one global slot.
+public type Entry = record
+  // String table index of the qualified name.
+  public NameIndex: int64;
+  // Type table index of the declared type.
+  public Bound: int64;
+  // Function slot that initializes the global.
+  public Initializer: int64;
+  // Whether the global can be updated or borrowed mutably.
+  public Mutable: boolean;
+end record;
+
+// Saved globals and their analysis metadata.
+type Snapshot = record
+  public Entries: array of Entry := [];
+  public CallableOrigins: dict of int64 to int64 := [:];
+end record;
+
+var State: Snapshot := Snapshot();
+
+// Reserve the next global slot for Name with type Bound and Initializer function slot. Routines can
+// then use the global before its initializer is compiled.
+public function Reserve(
+  Name: array of uint8;
+  Bound: int64;
+  Initializer: int64;
+  Mutable: boolean
+): int64;
+begin
+  const Index: int64 := ImageConstants.AddString(Name);
+  const Slot: int64 := State.Entries.Length();
+  State.Entries := State.Entries + [
+    Entry(NameIndex := Index, Bound := Bound, Initializer := Initializer, Mutable := Mutable)
+  ];
+
+  return Slot;
+end function;
+
+// Record the known callable Origin that function slot Initializer stores in an immutable global.
+public procedure RecordOrigin(Initializer: int64; Origin: int64);
+begin
+  if Origin <> ImageWire.UnknownCallable then
+    State.CallableOrigins[Initializer] := Origin;
+  end if;
+end procedure;
+
+// Return the known origin for immutable global Slot or the unknown-callable sentinel.
+public function GlobalCallableOrigin(Slot: int64): int64;
+begin
+  const Initializer: int64 := State.Entries[Slot].Initializer;
+  if Initializer in State.CallableOrigins then
+    return State.CallableOrigins[Initializer];
+  end if;
+
+  return ImageWire.UnknownCallable;
+end function;
+
+// Return the global image entries in slot order.
+public function Entries(): array of Entry;
+begin
+  return State.Entries;
+end function;
+
+// Clear the global table and metadata.
+public procedure Reset();
+begin
+  State := Snapshot();
+end procedure;
+
+end unit;
+

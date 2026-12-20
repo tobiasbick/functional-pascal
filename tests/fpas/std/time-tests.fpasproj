@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-time-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-time-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Time"]
+}

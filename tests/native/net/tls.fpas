@@ -1,0 +1,400 @@
+// [Documentation](../../../docs/pascal/program-structure/native-tls.md#tests)
+
+unit Tests.Native.Net.Tls;
+
+#if target.os = 'linux'
+uses Std.Encoding.Base64 as Base64;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs.File as File;
+uses Std.Net.Http as Http;
+uses Std.Net.Http.Server as Receiver;
+uses Std.Net.Sockets as Net;
+uses Std.Net.Tls as Secure;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure Certificate(Folder: string; Stem: string; Domain: string);
+begin
+  const Made: Child.RunOutput := Child.Run(
+    'openssl', [
+      'req', '-batch', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+      '-noenc', '-days', '1', '-subj', '/CN=' + Domain, '-addext', 'subjectAltName=DNS:' + Domain,
+      '-keyout', Harness.Join(Folder, Stem + '-key.pem'),
+      '-out', Harness.Join(Folder, Stem + '.pem')
+    ], Child.RunLimits(TimeoutMs := 5000)
+  ).Unwrap();
+  if Made.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(Utf8.Decode(Made.Stderr).Unwrap());
+  end if;
+end procedure;
+
+function WaitForLine(Running: Child.Handle; Prefix: string): string;
+begin
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  var Output: string := '';
+  var Diagnostics: array of uint8 := [];
+  while Time.MonotonicMilliseconds().Unwrap() - Started < 5000 do
+    case Child.WaitNext(Running, 100).Unwrap() of
+      when Some(Child.Event.Stdout(const Data: array of uint8)):
+        Output := Output + Utf8.Decode(Data).Unwrap();
+        const Lines: array of string := Strings.Split(Output, #10);
+        for Index: int64 := 0 to Lines.Length() - 2 do
+          const LineText: string := Lines[Index];
+          if Strings.StartsWith(LineText, Prefix) then
+            return Strings.Trim(
+              Strings.Slice(LineText, Prefix.Length(), LineText.Length() - Prefix.Length())
+            );
+          end if;
+        end for;
+      when Some(Child.Event.Stderr(const Data: array of uint8)):
+        Diagnostics := Diagnostics + Data;
+      when Some(Child.Event.OutputClosed):
+        break;
+      when Some(Child.Event.Exited(_)), None:
+        null;
+    end case;
+  end while;
+
+  Assert.Fail('Child did not write ' + Prefix + #10 + Utf8.Decode(Diagnostics).Unwrap());
+  return '';
+end function;
+
+function TrustOptions(Folder: string; TrustFile: string): Child.StartOptions;
+begin
+  return Child.StartOptions(Environment := ['SSL_CERT_FILE': TrustFile, 'SSL_CERT_DIR': Folder]);
+end function;
+
+procedure RunClient(
+  Fixture: string;
+  Folder: string;
+  Port: string;
+  Identity: string;
+  TrustFile: string;
+  Expect: string
+);
+begin
+  const Run: Child.RunOutput := Child.RunWithOptions(
+    Fixture, [Port, Identity, Expect],
+    TrustOptions(Folder, TrustFile),
+    Child.RunLimits(TimeoutMs := 8000)
+  ).Unwrap();
+  if Run.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(Utf8.Decode(Run.Stderr).Unwrap());
+  end if;
+
+  Assert.Equal('TLS verified'#10, Utf8.Decode(Run.Stdout).Unwrap());
+end procedure;
+
+@Test.Theory
+@Test.InlineData('-tls1_2')
+@Test.InlineData('-tls1_3')
+procedure VerifiesTrustNameAndSni(Protocol: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/net/tls_client.fpas');
+  Harness.Compile(Folder, Source, 'tls-client.exe');
+  const Fixture: string := Harness.Join(Folder, 'tls-client.exe');
+  Certificate(Folder, 'default', 'wrong.test');
+  Certificate(Folder, 'matched', 'localhost');
+  const Matched: string := Harness.Join(Folder, 'matched.pem');
+  const Other: string := Harness.Join(Folder, 'default.pem');
+
+  // Receiving the certificate for localhost depends on sending the right SNI value.
+  using const Server: Child.Handle := Child.Start(
+    'openssl', [
+      's_server',
+      '-accept',
+      '127.0.0.1:0',
+      Protocol,
+      '-www',
+      '-ign_eof',
+      '-cert',
+      Other,
+      '-key',
+      Harness.Join(Folder, 'default-key.pem'),
+      '-servername',
+      'localhost',
+      '-cert2',
+      Matched,
+      '-key2',
+      Harness.Join(Folder, 'matched-key.pem')
+    ]
+  ).Unwrap();
+  const Port: string := WaitForLine(Server, 'ACCEPT 127.0.0.1:');
+  RunClient(Fixture, Folder, Port, 'localhost.', Matched, 'trusted');
+  RunClient(Fixture, Folder, Port, 'localhost', Matched, 'duplex');
+  RunClient(Fixture, Folder, Port, 'localhost', Other, 'certificate');
+  // The trusted default certificate names wrong.test, not another.test.
+  RunClient(Fixture, Folder, Port, 'wrong.test', Other, 'trusted');
+  RunClient(Fixture, Folder, Port, 'another.test', Other, 'certificate');
+  RunClient(Fixture, Folder, Port, 'localhost', Matched, 'https');
+  RunClient(Fixture, Folder, Port, 'localhost', Other, 'https-untrusted');
+end procedure;
+
+@Test.Fact
+procedure ReadsWithAStalledTlsWriter();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/net/tls_client.fpas');
+  Harness.Compile(Folder, Source, 'tls-client.exe');
+  Certificate(Folder, 'peer', 'localhost');
+  const Peer: string := Harness.Join(Folder, 'peer.pem');
+  using const Server: Child.Handle := Child.Start(
+    'openssl', [
+      's_server', '-accept', '127.0.0.1:0', '-rev', '-ign_eof',
+      '-cert', Peer, '-key', Harness.Join(Folder, 'peer-key.pem')
+    ]
+  ).Unwrap();
+  const Port: string := WaitForLine(Server, 'ACCEPT 127.0.0.1:');
+  RunClient(Harness.Join(Folder, 'tls-client.exe'), Folder, Port, 'localhost', Peer, 'pressure');
+end procedure;
+
+@Test.Fact
+procedure ReportsTransportEofWithoutTlsClose();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/net/tls_client.fpas');
+  Harness.Compile(Folder, Source, 'tls-client.exe');
+  const Fixture: string := Harness.Join(Folder, 'tls-client.exe');
+  Certificate(Folder, 'peer', 'localhost');
+  const Peer: string := Harness.Join(Folder, 'peer.pem');
+  using const Server: Child.Handle := Child.Start(
+    'openssl', [
+      's_server', '-accept', '127.0.0.1:0', '-tls1_2', '-rev', '-ign_eof',
+      '-cert', Peer, '-key', Harness.Join(Folder, 'peer-key.pem')
+    ]
+  ).Unwrap();
+  const Port: string := WaitForLine(Server, 'ACCEPT 127.0.0.1:');
+  using const Client: Child.Handle := Child.StartWithOptions(
+    Fixture, [Port, 'localhost', 'truncated'], TrustOptions(Folder, Peer)
+  ).Unwrap();
+  discard WaitForLine(Client, 'READY');
+  Assert.IsTrue(Child.Stop(Server).Unwrap());
+  discard WaitForLine(Client, 'TLS verified');
+end procedure;
+
+@Test.Fact
+procedure EarlyRejectionOverHttps();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/net/tls_client.fpas');
+  Harness.Compile(Folder, Source, 'tls-client.exe');
+  const Fixture: string := Harness.Join(Folder, 'tls-client.exe');
+  Certificate(Folder, 'peer', 'localhost');
+  const Peer: string := Harness.Join(Folder, 'peer.pem');
+  using const Server: Child.Handle := Child.StartWithOptions(
+    'openssl', [
+      's_server', '-accept', '127.0.0.1:0', '-ign_eof',
+      '-cert', Peer, '-key', Harness.Join(Folder, 'peer-key.pem')
+    ], Child.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+  const Port: string := WaitForLine(Server, 'ACCEPT 127.0.0.1:');
+  using const Client: Child.Handle := Child.StartWithOptions(
+    Fixture, [Port, 'localhost', 'early'], TrustOptions(Folder, Peer)
+  ).Unwrap();
+  discard WaitForLine(Server, 'POST / HTTP/1.1');
+  const Reply: string := 'HTTP/1.1 413 Too Large'#13#10'Content-Length: 1'#13#10#13#10'x';
+  discard Child.WriteStdin(Server, Reply.ToUtf8Bytes(), 3000).Unwrap();
+  discard WaitForLine(Client, 'TLS verified');
+end procedure;
+
+@Test.Fact
+procedure WebSocketWritesWhileReceivingAndCancels();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/net/websocket_client.fpas'
+  );
+  Harness.Compile(Folder, Source, 'client.exe');
+  const Fixture: string := Harness.Join(Folder, 'client.exe');
+  Certificate(Folder, 'peer', 'localhost');
+  Certificate(Folder, 'other', 'localhost');
+  const Peer: string := Harness.Join(Folder, 'peer.pem');
+  using const Server: Child.Handle := Child.StartWithOptions(
+    'openssl', [
+      's_server',
+      '-accept',
+      '127.0.0.1:0',
+      '-ign_eof',
+      '-cert',
+      Peer,
+      '-key',
+      Harness.Join(Folder, 'peer-key.pem')
+    ], Child.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+  const Port: string := WaitForLine(Server, 'ACCEPT 127.0.0.1:');
+  using const Client: Child.Handle := Child.StartWithOptions(
+    Fixture, [Port, 'trusted'], TrustOptions(Folder, Peer)
+  ).Unwrap();
+  const Key: string := WaitForLine(Server, 'Sec-WebSocket-Key: ');
+  const Path: string := Harness.Join(Folder, 'key.txt');
+  discard File.WriteText(Path, Key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').Unwrap();
+  const Digest: Child.RunOutput := Child.Run(
+    'openssl',
+    ['dgst', '-sha1', '-binary', Path],
+    Child.RunLimits(TimeoutMs := 3000)
+  ).Unwrap();
+  const Accepted: string := Utf8.Decode(
+    Base64.Encode(Digest.Stdout, Base64.Alphabet.Standard, Base64.Padding.Required).Unwrap()
+  ).Unwrap();
+  const Reply: string := 'HTTP/1.1 101 Switching Protocols'#13#10'Connection: Upgrade'#13#10'Upgrade: websocket'#13#10
+    'Sec-WebSocket-Accept: ' + Accepted + #13#10#13#10;
+  const First: array of uint8 := Reply.ToUtf8Bytes() + [cast 129 as uint8, 2, 104, 105];
+  Assert.Equal(cast First.Length() as uint64, Child.WriteStdin(Server, First, 3000).Unwrap());
+  var Request: array of uint8 := [];
+  while Request.Length() < 8 do
+    case Child.WaitNext(Server, 4000).Unwrap() of
+      when Some(Child.Event.Stdout(const Data: array of uint8)):
+        Request := Request + Data;
+      when Some(Child.Event.Stderr(_)):
+        null;
+      when None, Some(Child.Event.Exited(_)), Some(Child.Event.OutputClosed):
+        Assert.Fail('Missing masked client frame');
+    end case;
+  end while;
+
+  Assert.Equal(cast 129 as uint8, Request[0]);
+  Assert.Equal(cast 130 as uint8, Request[1]);
+  Assert.Equal(cast 111 as uint8, Request[2] xor Request[6]);
+  Assert.Equal(cast 107 as uint8, Request[3] xor Request[7]);
+  discard Child.WriteStdin(Server, [130, 1, 42], 3000).Unwrap();
+  discard WaitForLine(Client, 'WebSocket verified');
+  const Rejected: Child.RunOutput := Child.RunWithOptions(
+    Fixture, [Port, 'untrusted'],
+    TrustOptions(Folder, Harness.Join(Folder, 'other.pem')), Child.RunLimits(TimeoutMs := 7000)
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Rejected.Status);
+end procedure;
+
+function Welcome(var Message: Receiver.Request): result of (Receiver.Response, Http.HttpError);
+begin
+  discard try Receiver.Read(var Message);
+  return Ok(Receiver.Response(Status := 204));
+end function;
+
+function ServeTls(
+  Ports: Boxes.Mailbox of uint16;
+  Stop: Boxes.Mailbox of boolean;
+  Bundle: string
+): result of (boolean, Net.SocketError);
+begin
+  using const Listener: Net.TcpListener := try Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  discard Boxes.Send(Ports, try Net.LocalPort(Listener));
+  return Receiver.Serve(
+    Listener, Stop, Welcome, Receiver.Options(
+      Workers := 1,
+      Credential := Some(Bundle), HandshakeMs := 3000, DrainMs := 50
+    )
+  );
+end function;
+
+function Probe(Client: Net.TcpStream; Bundle: string): result of (boolean, Secure.TlsError);
+begin
+  using const Stream: Secure.TlsStream := try Secure.Accept(Client, Bundle, 100);
+  return Ok(true);
+end function;
+
+function Incoming(
+  Scope: Tasks.Scope;
+  Bundle: string;
+  Trust: string
+): result of (boolean, Net.SocketError);
+begin
+  using const Listener: Net.TcpListener := try Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  const Local: Net.Endpoint := Net.Endpoint(
+    Address := '127.0.0.1',
+    Port := try Net.LocalPort(Listener)
+  );
+  using const Silent: Net.TcpStream := try Net.ConnectTcp(Local, 1000);
+  using const Slow: Net.TcpStream := try Net.Accept(Listener, 1000);
+  Assert.IsTrue(Probe(Slow, Bundle) is Error(Secure.TlsError.Timeout));
+  using const Other: Net.TcpStream := try Net.ConnectTcp(Local, 1000);
+  using const Invalid: Net.TcpStream := try Net.Accept(Listener, 1000);
+  Assert.IsTrue(Probe(Invalid, Trust) is Error(Secure.TlsError.Certificate));
+
+  const Ports: Boxes.Mailbox of uint16 := Boxes.Open(1);
+  const Stop: Boxes.Mailbox of boolean := Boxes.Open(1);
+  const Worker: Tasks.Handle of (boolean, Net.SocketError) := Tasks.Start(
+    Scope,
+    function(): result of (boolean, Net.SocketError) begin
+      return ServeTls(Ports, Stop, Bundle);
+    end function
+  );
+  const Port: uint16 := case Boxes.Receive(Ports, 2000) of
+    when Boxes.Delivery.Received(const Value: uint16): Value;
+    when Boxes.Delivery.Closed, Boxes.Delivery.TimedOut: cast 0 as uint16;
+  end case;
+  using const Sender: Child.Handle := Child.StartWithOptions(
+    'openssl', [
+      's_client',
+      '-quiet',
+      '-connect',
+      '127.0.0.1:' + Format.UInt64(cast Port as uint64, Format.Radix.Decimal),
+      '-verify_return_error',
+      '-verify_hostname',
+      'localhost',
+      '-CAfile',
+      Trust
+    ], Child.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+  discard Child.WriteStdin(
+    Sender,
+    'POST / HTTP/1.1'#13#10'Host: localhost'#13#10#13#10.ToUtf8Bytes(),
+    2000
+  ).Unwrap();
+  Assert.Equal('', WaitForLine(Sender, 'HTTP/1.1 204'));
+  using const Pending: Net.TcpStream := try Net.ConnectTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := Port),
+    2000
+  );
+  discard Timers.Sleep(Time.FromMilliseconds(50)).Unwrap();
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  Boxes.Close(Stop);
+  Assert.IsTrue(Tasks.Join(Worker).Unwrap().Unwrap());
+  Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() - Start < 1500);
+  return Ok(true);
+end function;
+
+@Test.Fact
+@Test.TimeLimit(15000)
+procedure IncomingTls();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Certificate(Work.Directory, 'local', 'localhost');
+  const Trust: string := Harness.Join(Work.Directory, 'local.pem');
+  const Bundle: string := Harness.Join(Work.Directory, 'bundle.pem');
+  discard File.WriteBytes(
+    Bundle, File.ReadBytes(Trust).Unwrap() +
+      File.ReadBytes(Harness.Join(Work.Directory, 'local-key.pem')).Unwrap()
+  ).Unwrap();
+  Assert.IsTrue(
+    Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+        return Incoming(Scope, Bundle, Trust);
+      end function, 1
+    ).Unwrap()
+  );
+end procedure;
+#endif
+
+end unit;
+

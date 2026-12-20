@@ -1,0 +1,263 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Declarations.Records;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Declarations.Modifiers as Modifiers;
+uses Compiler.Lowering.Declarations.Templates as Templates;
+uses Compiler.Lowering.Reflection.Annotations as Annotations;
+uses Compiler.Lowering.Reflection.Arguments as Arguments;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+function FieldTypeNode(Tree: Syntax.Pool; Item: Nodes.Node): int64;
+begin
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Node: Nodes.Node := Syntax.Read(Tree, Child);
+    if Node.Tag <> Nodes.Kind.Annotation then
+      return Child;
+    end if;
+
+    Child := Node.NextSibling;
+  end while;
+
+  Origin.FailAt(Item.StartByte, 'Expected a field type');
+end function;
+
+procedure CheckReceiver(
+  Described: int64;
+  Signature: RoutineSymbols.RoutineHeading;
+  StaticCall: boolean
+);
+begin
+  var FirstArgument: int64 := 0;
+  if not StaticCall then
+    if Signature.ParamNames.Length() = 0 then
+      Origin.FailAt(Signature.Start, 'An instance method needs Self as its first parameter');
+    end if;
+
+    if Signature.ParamNames[0] <> 'Self' then
+      Origin.FailAt(
+        Signature.ParamStarts[0],
+        'An instance method needs Self as its first parameter'
+      );
+    end if;
+
+    if Signature.ParamTypes[0] <> Described then
+      Origin.FailAt(Signature.ParamStarts[0], 'Self must have the enclosing record type');
+    end if;
+
+    if Signature.ParamModes[0] = ImageWire.ModeVar then
+      Origin.FailAt(Signature.ParamStarts[0], 'Self cannot be a var parameter');
+    end if;
+
+    FirstArgument := 1;
+  end if;
+
+  for I: int64 := FirstArgument to Signature.ParamNames.Length() - 1 do
+    if Signature.ParamNames[I] = 'Self' then
+      Origin.FailAt(
+        Signature.ParamStarts[I],
+        'Self is only the first parameter of an instance method'
+      );
+    end if;
+  end for;
+end procedure;
+
+function ReserveMembers(
+  Tree: Syntax.Pool;
+  RecordNode: Nodes.Node;
+  Name: string;
+  Described: int64
+): array of int64;
+begin
+  var Methods: dict of string to TypeSymbols.RecordMethod := [:];
+  var Defaults: array of int64 := [];
+  var Slots: array of int64 := [];
+  var HasRelease: boolean := false;
+
+  var Child: int64 := RecordNode.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Item.NextSibling;
+    if not (Item.Tag in [Nodes.Kind.Field, Nodes.Kind.Method, Nodes.Kind.CImport]) then
+      continue;
+    end if;
+    const Marks: Annotations.Markers := Annotations.Read(Tree, Item);
+    const Exported: boolean := Modifiers.MemberVisibility(Item);
+    if Item.Tag <> Nodes.Kind.Field then
+      const IsRelease: boolean := Modifiers.IsReleaseModifier(Item);
+      const StaticCall: boolean := not IsRelease and Modifiers.IsStaticModifier(Item);
+      const IsFunction: boolean := Item.Modifier in [
+        'function',
+        'static function',
+        'release function'
+      ];
+      const IsGeneric: boolean := Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) >= 0;
+      if IsGeneric then
+        if Marks.Present then
+          Origin.FailAt(Marks.Position, 'Annotations require a non-generic method');
+        end if;
+
+        if IsRelease then
+          Origin.FailAt(Item.StartByte, 'Release procedures cannot declare type parameters');
+        end if;
+        const Position: int64 := Item.NameStart;
+        const Member: string := Item.Name;
+        if Member in Methods then
+          Origin.FailAt(Position, 'Duplicate method ' + Member);
+        end if;
+
+        const TemplateIndex: int64 := Templates.RegisterTemplateRoutine(
+          Tree,
+          Item,
+          Name + '.',
+          IsFunction,
+          not StaticCall,
+          []
+        );
+        Methods[Member] := TypeSymbols.RecordMethod(
+          RoutineIndex := TemplateIndex, StaticCall := StaticCall,
+          Exported := Exported
+        );
+
+        continue;
+      end if;
+
+      if Item.Tag = Nodes.Kind.CImport then
+        Origin.FailAt(Item.StartByte, 'Only top-level routines can be external');
+      end if;
+      const Signature: RoutineSymbols.RoutineHeading := TypeSyntax.Heading(
+        Tree,
+        Item,
+        IsFunction,
+        not StaticCall
+      );
+      if Signature.Name in Methods then
+        Origin.FailAt(Signature.Start, 'Duplicate method ' + Signature.Name);
+      end if;
+
+      CheckReceiver(Described, Signature, StaticCall);
+      const Index: int64 := ImageRoutines.ReserveFunction();
+      if IsRelease then
+        if Marks.Present then
+          Origin.FailAt(Marks.Position, 'Release procedures do not support annotations');
+        end if;
+
+        if HasRelease then
+          Origin.FailAt(Signature.Start, 'A record can declare at most one release procedure');
+        end if;
+
+        if Signature.ParamNames.Length() <> 1 then
+          Origin.FailAt(Signature.Start, 'A release procedure takes only Self');
+        end if;
+
+        HasRelease := true;
+        ImageTypes.SetRecordRelease(Described, Index);
+      end if;
+
+      Methods[Signature.Name] := TypeSymbols.RecordMethod(
+        RoutineIndex := Index, StaticCall := StaticCall,
+        Exported := Exported, IsRelease := IsRelease
+      );
+
+      Annotations.Attach(Marks, Described, Arguments.OnMethod, Signature.Name, Exported);
+      RoutineSymbols.RecordRoutine(
+        Index,
+        Signature.ResultType,
+        Signature.ParamNames,
+        Signature.ParamTypes,
+        Signature.ParamModes
+      );
+      Slots := Slots + [Index];
+    else
+      const Member: string := Item.Name;
+      Annotations.Attach(Marks, Described, Arguments.OnField, Member, Exported);
+      const TypeId: int64 := FieldTypeNode(Tree, Item);
+      const FieldType: int64 := TypeSyntax.TypeOf(TypeId);
+      if TypeId <> Item.LastChild then
+        const Index: int64 := ImageRoutines.ReserveFunction();
+        Defaults := Defaults + [Index];
+        RoutineSymbols.RecordRoutine(Index, FieldType, [], [], []);
+        Slots := Slots + [Index];
+      else
+        Defaults := Defaults + [-1];
+      end if;
+    end if;
+  end while;
+
+  TypeSymbols.SetRecordRoutines(Described, Defaults, Methods);
+  return Slots;
+end function;
+
+// Register a record layout and reserve its method and default initializer slots in source order.
+public function Prepare(
+  Tree: Syntax.Pool;
+  RecordNode: Nodes.Node;
+  Key: string;
+  Name: string
+): array of int64;
+begin
+  var Fields: array of string := [];
+  var FieldNameIds: array of int64 := [];
+  var FieldTypes: array of int64 := [];
+  var PublicFields: array of boolean := [];
+
+  var Child: int64 := RecordNode.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Item.NextSibling;
+    if Item.Tag <> Nodes.Kind.Field then
+      continue;
+    end if;
+
+    const Exported: boolean := Modifiers.MemberVisibility(Item);
+    const Member: string := Item.Name;
+    if Tokens.IsKeyword(Member) then
+      Origin.FailAt(
+        Item.NameStart,
+        'Reserved keyword cannot be used as an identifier: ' + Member
+      );
+    end if;
+
+    if Member in Fields then
+      Origin.FailAt(Item.NameStart, 'Duplicate field ' + Member);
+    end if;
+
+    const FieldType: int64 := TypeSyntax.TypeOf(FieldTypeNode(Tree, Item));
+    Fields := Fields + [Member];
+    FieldNameIds := FieldNameIds + [ImageConstants.AddString(Member.ToUtf8Bytes())];
+    FieldTypes := FieldTypes + [FieldType];
+    PublicFields := PublicFields + [Exported];
+  end while;
+
+  const Described: int64 := TypeSymbols.ReservedType(Key, RecordNode.NameStart);
+  if RecordNode.Modifier = 'union' then
+    const Bytes: int64 := ImageTypes.InternType(ImageWire.KindArray, ImageWire.UInt8Type, 0);
+    ImageTypes.DefineRecord(Described, [ImageConstants.AddString('$bytes'.ToUtf8Bytes())], [Bytes]);
+  else
+    ImageTypes.DefineRecord(Described, FieldNameIds, FieldTypes);
+  end if;
+
+  TypeSymbols.RegisterRecord(
+    Key, Described,
+    TypeSymbols.RecordInfo(
+      FieldNames := Fields, FieldTypes := FieldTypes,
+      UnitName := UnitSymbols.ActiveUnit(), PublicFields := PublicFields
+    )
+  );
+  return ReserveMembers(Tree, RecordNode, Name, Described);
+end function;
+
+end unit;
+

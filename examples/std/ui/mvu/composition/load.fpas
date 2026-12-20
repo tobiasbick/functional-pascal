@@ -1,0 +1,75 @@
+// [Documentation](../../../README.md#ui)
+
+program MappedJob;
+
+uses Std.Console as Console;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Mvu.Composition as Composition;
+
+type LoadError = error
+  Missing;
+end error;
+
+type Command = Mvu.Command of (string, string);
+
+function Load(Name: string): result of (string, LoadError);
+begin
+  if Name = '' then
+    return Error(LoadError.Missing);
+  end if;
+
+  return Ok(Name);
+end function;
+
+function Loaded(Name: string): string;
+begin
+  return 'Loaded ' + Name;
+end function;
+
+function Failed(Reason: LoadError): string;
+begin
+  return 'No document specified';
+end function;
+
+function ParentMessage(Message: string): string;
+begin
+  return 'Document view: ' + Message;
+end function;
+
+function ParentRequest(Request: string): string;
+begin
+  return Request;
+end function;
+
+procedure Run();
+requires true;
+ensures true;
+  function Job(): string;
+  begin
+    return case Load('notes.txt') of
+      when Ok(const Title: string): Loaded(Title);
+      when Error(const Reason: LoadError): Failed(Reason);
+    end case;
+  end function;
+
+begin
+  const Local: Command := Command.Start('load', Job);
+  const Parent: Command := Composition.MapCommand(
+    Local, ParentMessage, ParentRequest, 'document'
+  );
+
+  // The host runs the mapped job when it handles the start command.
+  case Parent of
+    when Mvu.Command.Start(const Id: string, const Execute: function(): string):
+      Console.WriteLn(Id + ': ' + Execute());
+    when Mvu.Command.StartStream(_, _), Mvu.Command.Cancel(_), Mvu.Command.Host(_):
+      panic('Expected a start command');
+  end case;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

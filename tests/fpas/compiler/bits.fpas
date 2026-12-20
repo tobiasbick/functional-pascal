@@ -1,0 +1,133 @@
+// [Documentation](../../../docs/pascal/language/basics/operators.md)
+
+program Bits;
+
+procedure AssertTrue(Flag: boolean; Message: string);
+begin
+  if not Flag then
+    panic(Message);
+  end if;
+end procedure;
+
+type Box = record
+  public Mode: uint8;
+end record;
+
+type Mode = distinct uint8;
+
+type Small = int64 range 0..10;
+
+var Hits: int64 := 0;
+
+function Touch(): uint8;
+begin
+  Hits := Hits + 1;
+  return 1;
+end function;
+
+function TouchBool(): boolean;
+begin
+  Hits := Hits + 1;
+  return true;
+end function;
+
+function ShiftLabel(Value: uint8): int64;
+begin
+  case Value of
+    when (1 shl 2):
+      return 4;
+    else
+      return 0;
+  end case;
+end function;
+
+function WideLabel(Value: uint128): int64;
+begin
+  case Value of
+    when (1 shl 100):
+      return 100;
+    else
+      return 0;
+  end case;
+end function;
+
+begin
+  const Test: uint8 := 12;
+  AssertTrue(Test[2], 'bit 2');
+  AssertTrue(Test[2] = true, 'bit compare');
+  AssertTrue(not Test[0], 'bit 0 clear');
+  AssertTrue(Test[2..3] = 3, 'slice');
+  AssertTrue(Test[0..7] = 12, 'full slice');
+  AssertTrue((Test and $0C) = 12, 'and');
+  AssertTrue((Test or cast 1 as uint8) = 13, 'or');
+  AssertTrue((Test xor cast 4 as uint8) = 8, 'xor');
+  AssertTrue((not cast 0 as uint8) = 255, 'not uint8');
+
+  const Signed: int8 := -1;
+  AssertTrue(Signed[7], 'sign bit');
+  AssertTrue(Signed[-0], 'negative zero index');
+  AssertTrue((Signed shl (-0)) = Signed, 'negative zero shift count');
+  AssertTrue(Signed[0..6] = 127, 'low slice');
+  AssertTrue(Signed[0..7] = -1, 'full signed slice');
+  AssertTrue((not cast 0 as int8) = -1, 'not int8');
+  AssertTrue(cast -128 as int8 shr 7 = 1, 'logical shr');
+  AssertTrue(cast $FF as uint8 shl 4 = $F0, 'shl drops bits');
+  AssertTrue((cast 1 as uint128 shl 100) shr 100 = 1, 'uint128 shift');
+  AssertTrue((not cast 0 as int128) = -1, 'not int128');
+  AssertTrue(cast -1 as int128 shr 120 = 255, 'int128 logical shr');
+
+  var Mutable: uint8 := 12;
+  var Index: uint8 := 2;
+  AssertTrue(Mutable[Index], 'variable index');
+  Mutable[1] := true;
+  AssertTrue(Mutable = 14, 'set bit');
+  Mutable[2] := false;
+  AssertTrue(Mutable = 10, 'clear bit');
+  Mutable[0..3] := 1;
+  AssertTrue(Mutable = 1, 'assign slice');
+  Mutable[0..7] := 255;
+  AssertTrue(Mutable = 255, 'full assign');
+  Mutable := 0;
+  Mutable[2..4][0] := true;
+  AssertTrue(Mutable = 4, 'nested slice bit');
+
+  var Negative: int8 := 0;
+  Negative[0..7] := -1;
+  AssertTrue(Negative = -1, 'signed full assign');
+  Negative[0..3] := -0;
+  AssertTrue(Negative = -16, 'negative zero fits in a partial slice');
+
+  var Flag: Mode := cast 12 as Mode;
+  AssertTrue(Flag[2], 'distinct bit');
+  AssertTrue(Flag[2..3] = cast 3 as Mode, 'distinct slice');
+  Flag[1] := true;
+  AssertTrue(Flag = cast 14 as Mode, 'distinct assign');
+
+  var S: Small := 1;
+  S[0] := false;
+  AssertTrue(S = 0, 'subrange clear');
+  const Part: int64 := S[0..1];
+  AssertTrue(Part = 0, 'subrange slice');
+
+  var Item: Box := Box(Mode := 0);
+  Item.Mode[0] := true;
+  AssertTrue(Item.Mode = 1, 'field bit');
+
+  var Items: array of uint8 := [12];
+  Items[0][2] := false;
+  AssertTrue(Items[0] = 8, 'array bit');
+
+  AssertTrue(ShiftLabel(4) = 4, 'pattern shl');
+  AssertTrue(WideLabel(cast 1 as uint128 shl 100) = 100, 'wide pattern shl');
+
+  if false and TouchBool() then
+    null;
+  end if;
+
+  AssertTrue(Hits = 0, 'boolean and skips');
+  discard cast 0 as uint8 and Touch();
+  AssertTrue(Hits = 1, 'integer and evaluates both');
+end;
+
+end program;
+

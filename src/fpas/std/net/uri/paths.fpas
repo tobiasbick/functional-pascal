@@ -1,0 +1,69 @@
+// [Documentation](../../../../../docs/pascal/std/net/uri.md#source)
+
+unit Std.Net.Uri.Paths;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// Merge a relative Path with the directory of BasePath. An authority with an empty path owns /.
+public function Merge(BasePath: string; HasAuthority: boolean; Path: string): string;
+begin
+  if HasAuthority and (BasePath = '') then
+    return '/' + Path;
+  end if;
+
+  const Bytes: array of uint8 := BasePath.ToUtf8Bytes();
+  var EndOfDirectory: int64 := Bytes.Length();
+  while (EndOfDirectory > 0) and (Bytes[EndOfDirectory - 1] <> 47) do
+    EndOfDirectory := EndOfDirectory - 1;
+  end while;
+
+  if EndOfDirectory = 0 then
+    return Path;
+  elsif EndOfDirectory = Bytes.Length() then
+    return BasePath + Path;
+  end if;
+
+  return Utf8.DecodeSlice(Bytes, 0, EndOfDirectory).Unwrap() + Path;
+end function;
+
+// Remove literal dot segments during RFC 3986 reference resolution. Retain empty segments.
+public function RemoveDots(Path: string): string;
+begin
+  const Parts: array of string := Strings.Split(Path, '/');
+  var Output: ArrayList.Buffer of string := ArrayList.Empty();
+  var Rooted: boolean := Strings.StartsWith(Path, '/');
+  const First: int64 := if Rooted then
+    1
+  else
+    0
+  end if;
+  for Index: int64 := First to Parts.Length() - 1 do
+    const Part: string := Parts[Index];
+    if (Part = '.') or (Part = '..') then
+      const HasPrefix: boolean := ArrayList.Length(Output) > 0;
+      if Part = '..' then
+        if HasPrefix then
+          discard ArrayList.Pop(var Output);
+          Rooted := Rooted or (ArrayList.Length(Output) = 0);
+        end if;
+      end if;
+
+      if (Index = Parts.Length() - 1) and (Rooted or HasPrefix) then
+        ArrayList.Append(var Output, '');
+      end if;
+    else
+      ArrayList.Append(var Output, Part);
+    end if;
+  end for;
+  const Joined: string := Strings.Join(ArrayList.Finish(Output), '/');
+  return if Rooted then
+    '/' + Joined
+  else
+    Joined
+  end if;
+end function;
+
+end unit;
+

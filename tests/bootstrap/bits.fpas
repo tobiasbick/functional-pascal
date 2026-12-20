@@ -1,0 +1,85 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapBits;
+
+uses Std.Bytes as Bytes;
+
+var Order: array of uint8 := [];
+var Snapshot: uint8 := 0;
+
+function Mark(Item: uint8): uint8;
+begin
+  Order := Order + [Item];
+  return Item;
+end function;
+
+function Source(): uint8;
+begin
+  discard Mark(0);
+  return 6;
+end function;
+
+function ChangeSource(): boolean;
+begin
+  Snapshot := $FF;
+  return true;
+end function;
+
+function Identity of T(Input: T): T;
+begin
+  return Input;
+end function;
+
+procedure SetWide(var Word: uint128; Low: uint128; High: uint128);
+begin
+  Word[Low..High][4..7] := $A;
+end procedure;
+
+function ReadByte(Word: uint64; Lane: uint64): uint8;
+requires Lane < 8;
+begin
+  const Offset: uint64 := Lane * 8;
+  return cast Word[Offset..Offset + 7] as uint8;
+end function;
+
+begin
+  const Bit: boolean := Identity(Source()[Mark(1)]);
+  const LiteralBit: boolean := Identity(2 [1]);
+  var Packed: uint8 := $DA;
+  Packed[Mark(2)..Mark(4)] := Mark(5);
+
+  if not Bit or not LiteralBit or (Packed <> $D6) or (Order <> [0, 1, 2, 4, 5]) then
+    panic('Bit selectors must evaluate once in source order');
+  end if;
+
+  Snapshot[2] := ChangeSource();
+  if Snapshot <> 4 then
+    panic('Bit assignment must read its source before the replacement');
+  end if;
+
+  var Low: int8 := 0;
+  var High: int8 := 7;
+  var Signed: int8 := 12;
+  Signed[Low..High] := -1;
+  if (Signed[Low..High] <> -1) or not Signed[High] then
+    panic('Dynamic full-width signed selection');
+  end if;
+
+  var Words: array of uint128 := [0];
+  SetWide(var Words[0], 96, 111);
+  if (Words[0][96..111] <> $A0) or not Words[0][103] or Words[0][111] then
+    panic('Nested wide selection through a var argument');
+  end if;
+
+  var Buffer: Bytes.Buffer := Bytes.Empty();
+  for Lane: uint64 in [cast 0 as uint64, 1, 2, 3, 4, 5, 6, 7] do
+    Bytes.Append(var Buffer, ReadByte($AA56112233445566, Lane));
+  end for;
+
+  if Bytes.Finish(Buffer) <> [$66, $55, $44, $33, $22, $11, $56, $AA] then
+    panic('Packed byte round trip');
+  end if;
+end;
+
+end program;
+

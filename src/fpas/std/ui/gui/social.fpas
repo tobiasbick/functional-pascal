@@ -1,0 +1,287 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/social.md)
+
+unit Std.Ui.Gui.Social;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+
+// Image source shared by controls within a view scope.
+public type Image = record
+  // Stable local identity.
+  public Id: string;
+  // Pixel width.
+  public Width: int32;
+  // Pixel height.
+  public Height: int32;
+  // Change to refresh the pixels after a content or size change.
+  public Revision: int64 := 0;
+  // Load raw RGBA or encoded bytes once per revision.
+  public Load: function(): X.Pixels;
+end record;
+
+// One incoming or outgoing chat message.
+public type Bubble = record
+  // Message text.
+  public Body: string;
+  // Name on the first bubble.
+  public Author: string := '';
+  // Time label.
+  public Time: string := '';
+  // Receipt on the final outgoing message.
+  public Status: string := '';
+  // Align to the right.
+  public Mine: boolean := false;
+  // Continue the preceding group.
+  public Grouped: boolean := false;
+  // Show avatar or receipt.
+  public Last: boolean := false;
+  // Optional portrait.
+  public Avatar: option of Image := None;
+  // Render compact Markdown.
+  public Markdown: boolean := false;
+end record;
+
+// Like count and action reported for one comment.
+public type Reaction = record
+  // Total likes.
+  public Likes: int32 := 0;
+  // Current user reaction.
+  public Liked: boolean := false;
+  // The user chose Reply.
+  public Reply: boolean := false;
+end record;
+
+// Thread entry with optional badge and edit marker.
+public type Post = record
+  // Stable local identity.
+  public Id: string;
+  // Comment author.
+  public Author: string;
+  // Comment text.
+  public Body: string;
+  // Relative time.
+  public Time: string := '';
+  // Reply level.
+  public Depth: int32 := 0;
+  // Show the edit marker.
+  public Edited: boolean := false;
+  // Badge after the author.
+  public Badge: string := '';
+  // Current reaction.
+  public Value: Reaction := Reaction();
+end record;
+
+// Participant shown in an overlapping avatar list.
+public type Person = record
+  // Tooltip and initials.
+  public Name: string;
+  // Ring color.
+  public Color: L.Color := L.Color.Default;
+  // Show away state.
+  public Idle: boolean := false;
+  // Optional portrait.
+  public Avatar: option of Image := None;
+end record;
+
+// One ticker metric and its signed trend.
+public type Figure = record
+  // Metric name.
+  public Label: string;
+  // Formatted value.
+  public Value: string := '';
+  // Percent change.
+  public Delta: float32 := 0.0;
+  // Tint falling values green.
+  public LowerIsBetter: boolean := false;
+end record;
+
+// Appearance of the rolling integer counter.
+public type NumberStyle = record
+  // Literal prefix without percent signs.
+  public Prefix: string := '';
+  // Font size in points.
+  public Points: float32 := 0.0;
+  // Digit color.
+  public Color: L.Color := L.Color.Default;
+  // Insert commas between thousands.
+  public GroupThousands: boolean := false;
+  // Digit font.
+  public Typeface: Nav.Font := Nav.Font.Display;
+end record;
+
+// Active slide and navigation options for a carousel.
+public type Tour = record
+  // Stable local identity.
+  public Id: string;
+  // Active zero-based slide.
+  public Index: int32;
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Seconds between slides. Zero stops automatic movement.
+  public Advance: float32 := 0.0;
+  // Space between slides.
+  public Gap: float32 := 0.0;
+  // Hide arrow buttons.
+  public NoArrows: boolean := false;
+  // Hide page controls.
+  public NoDots: boolean := false;
+  // Wrap at both ends.
+  public Loop: boolean := false;
+end record;
+
+// Card stack dimensions and optional feedback for each direction.
+public type Deck = record
+  // Stable local identity.
+  public Id: string;
+  // Card width.
+  public Width: L.Extent := L.Extent.Fit;
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Visible cards. Zero uses three.
+  public Visible: int32 := 0;
+  // Feedback for a left flick.
+  public Left: Nav.Notice := Nav.Notice();
+  // Feedback for a right flick.
+  public Right: Nav.Notice := Nav.Notice();
+end record;
+
+// Image viewer scale and center in source coordinates.
+@C.Layout
+public type Camera = record
+  // Points per pixel. Zero fits the image.
+  public Zoom: float32 := 0.0;
+  // Horizontal center in pixels.
+  public X: float32 := 0.0;
+  // Vertical center in pixels.
+  public Y: float32 := 0.0;
+end record;
+
+// Crop rectangle in source pixels.
+@C.Layout
+public type Region = record
+  // Left pixel.
+  public X: float32 := 0.0;
+  // Top pixel.
+  public Y: float32 := 0.0;
+  // Pixel width.
+  public Width: float32 := 0.0;
+  // Pixel height.
+  public Height: float32 := 0.0;
+end record;
+
+// Pointer coordinates relative to the fitted image.
+@C.Layout
+public type Point = record
+  public X: float32 := 0.0;
+  public Y: float32 := 0.0;
+end record;
+
+// Gesture on a fitted image.
+public type Gesture = enum
+  Press(At: Point);
+  Release(At: Point);
+  Wheel(At: Point; Lines: float32);
+end enum;
+
+// Zoomable image and its toolbar options.
+public type Viewer = record
+  // Stable local identity.
+  public Id: string;
+  // Image source.
+  public Picture: Image;
+  // Current zoom and center.
+  public Value: Camera := Camera();
+  // Horizontal extent.
+  public Width: L.Extent := L.Extent.Fit;
+  // Vertical extent.
+  public Height: L.Extent := L.Extent.Fit;
+  // Upper zoom limit.
+  public MaxZoom: float32 := 0.0;
+  // Hide zoom controls.
+  public NoToolbar: boolean := false;
+  // Show transparency grid.
+  public Checkerboard: boolean := false;
+end record;
+
+// Image selection and constraints for the crop handles.
+public type Crop = record
+  // Stable local identity.
+  public Id: string;
+  // Image source.
+  public Picture: Image;
+  // Current pixel selection.
+  public Value: Region := Region();
+  // Horizontal extent.
+  public Width: L.Extent := L.Extent.Fit;
+  // Vertical extent.
+  public Height: L.Extent := L.Extent.Fit;
+  // Width divided by height. Zero allows free sizing.
+  public Aspect: float32 := 0.0;
+  // Use a circular mask.
+  public RoundMask: boolean := false;
+  // Minimum edge in pixels.
+  public Minimum: float32 := 0.0;
+end record;
+
+// Two images separated by a movable divider.
+public type Comparison = record
+  // Stable local identity.
+  public Id: string;
+  // Left image.
+  public Before: Image;
+  // Right image.
+  public After: Image;
+  // Divider position from zero to one.
+  public Position: float32 := 0.5;
+  // Control width.
+  public Width: L.Extent := L.Extent.Fit;
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Left caption.
+  public BeforeLabel: string := '';
+  // Right caption.
+  public AfterLabel: string := '';
+  // Image aspect ratio.
+  public Aspect: float32 := 0.0;
+end record;
+
+// Social and media elements with messages M and children V.
+public type Item of (M, V) = enum
+  // Separate groups with Label.
+  ChatDivider(Label: string);
+  // Display Style as a conversation bubble.
+  ChatMessage(Style: Bubble);
+  // Show typing dots for Name.
+  TypingIndicator(Name: string);
+  // Render Style. Send a proposed reaction through Change.
+  Comment(Style: Post; Change: function(Value: Reaction): M);
+  // Show Users under Id at Size points. Limit visible avatars to Maximum.
+  Presence(Id: string; Users: array of Person; Maximum: int32; Size: float32);
+  // Roll digits under Id to Value with Style.
+  Counter(Id: string; Value: float64; Style: NumberStyle);
+  // Move Figures under Id at Speed points per second within Height.
+  Ticker(Id: string; Figures: array of Figure; Speed: float32; Height: float32);
+  // Display Slides with Style. Send a new index through Change.
+  Carousel(Style: Tour; Slides: array of V; Change: function(Value: int32): M);
+  // Display Cards with Style. Send the flick direction through Change.
+  CardStack(Style: Deck; Cards: array of V; Change: function(Value: int32): M);
+  // Fit the picture and preview a pan or rectangle from Start until release.
+  ImageCanvas(
+    Id: string;
+    Picture: Image;
+    Start: option of Point;
+    SelectArea: boolean;
+    Change: function(Value: Gesture): M
+  );
+  // Inspect Style. Send new camera coordinates through Change.
+  ImageViewer(Style: Viewer; Change: function(Value: Camera): M);
+  // Edit Style. Send a pixel rectangle through Change.
+  Cropper(Style: Crop; Change: function(Value: Region): M);
+  // Compare the images in Style. Send the divider position through Change.
+  ImageCompare(Style: Comparison; Change: function(Value: float32): M);
+end enum;
+
+end unit;
+

@@ -1,0 +1,198 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Wire.Diagnostics;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Wire.Stream as Wire;
+
+procedure Location(var Output: Wire.Writer; Site: Diagnostics.Location);
+begin
+  Wire.Text(var Output, Site.FilePath);
+  Wire.Number(var Output, Site.Line);
+  Wire.Number(var Output, Site.Column);
+end procedure;
+
+function ReadLocation(var Input: Wire.Reader): Diagnostics.Location;
+begin
+  return Diagnostics.Location(
+    FilePath := Wire.ReadText(var Input), Line := Wire.ReadNumber(var Input),
+    Column := Wire.ReadNumber(var Input)
+  );
+end function;
+
+procedure Names(var Output: Wire.Writer; Values: array of string);
+begin
+  Wire.Number(var Output, Values.Length());
+  for Value: string in Values do
+    Wire.Text(var Output, Value);
+  end for;
+end procedure;
+
+function ReadNames(var Input: Wire.Reader): array of string;
+begin
+  const Count: int64 := Wire.Count(var Input);
+  var Values: array of string := [];
+  for Slot: int64 := 1 to Count do
+    Values := Values + [Wire.ReadText(var Input)];
+  end for;
+
+  return Values;
+end function;
+
+procedure WriteOne(var Output: Wire.Writer; Issue: Diagnostics.Diagnostic);
+begin
+  Wire.Text(var Output, Issue.Message);
+  Wire.Text(var Output, Issue.Code);
+  Wire.Text(var Output, Issue.Phase);
+  Location(var Output, Issue.Source);
+  Location(var Output, Issue.EndSource);
+  Wire.Number(var Output, Issue.StartByte);
+  Wire.Number(var Output, Issue.EndByte);
+  Wire.Frame(var Output, Issue.Excerpt);
+  Wire.Number(var Output, Issue.ExcerptStart);
+  Wire.Text(var Output, Issue.Help);
+  Wire.Flag(var Output, Issue.Expected <> None);
+  case Issue.Expected of
+    when Some(const Detail: Diagnostics.Expectation):
+      Wire.Text(var Output, Detail.Kind);
+      Names(var Output, Detail.Expected);
+
+      Wire.Text(var Output, Detail.Found);
+    when None:
+      null;
+  end case;
+
+  Wire.Flag(var Output, Issue.Fix <> None);
+  case Issue.Fix of
+    when Some(const Detail: Diagnostics.LocalFix):
+      Wire.Text(var Output, Detail.Title);
+      Wire.Text(var Output, Detail.ExpectedText);
+      Wire.Text(var Output, Detail.NewText);
+    when None:
+      null;
+  end case;
+
+  Wire.Flag(var Output, Issue.Argument <> None);
+  case Issue.Argument of
+    when Some(const Detail: Diagnostics.ArgumentInfo):
+      Wire.Number(var Output, Detail.Index);
+      Wire.Text(var Output, Detail.Parameter);
+      Wire.Text(var Output, Detail.Mode);
+    when None:
+      null;
+  end case;
+
+  Wire.Flag(var Output, Issue.Call <> None);
+  case Issue.Call of
+    when Some(const Info: Diagnostics.CallInfo):
+      Wire.Text(var Output, Info.Signature);
+      Names(var Output, Info.Provided);
+      Names(var Output, Info.Missing);
+    when None:
+      null;
+  end case;
+
+  Wire.Number(var Output, Issue.Related.Length());
+  for Related: Diagnostics.RelatedLocation in Issue.Related do
+    Wire.Text(var Output, Related.Message);
+    Location(var Output, Related.Source);
+  end for;
+end procedure;
+
+function ReadOne(var Input: Wire.Reader): Diagnostics.Diagnostic;
+begin
+  var Issue: Diagnostics.Diagnostic := Diagnostics.Diagnostic(
+    Message := Wire.ReadText(var Input),
+    Code := Wire.ReadText(var Input),
+    Phase := Wire.ReadText(var Input),
+    Source := ReadLocation(var Input),
+    EndSource := ReadLocation(var Input),
+    StartByte := Wire.ReadNumber(var Input),
+    EndByte := Wire.ReadNumber(var Input),
+    Excerpt := Wire.ReadFrame(
+      var Input
+    ),
+    ExcerptStart := Wire.ReadNumber(var Input),
+    Help := Wire.ReadText(var Input)
+  );
+  if Wire.ReadFlag(var Input) then
+    const Kind: string := Wire.ReadText(var Input);
+    const Expected: array of string := ReadNames(var Input);
+
+    Issue.Expected := Some(
+      Diagnostics.Expectation(Kind := Kind, Expected := Expected, Found := Wire.ReadText(var Input))
+    );
+  end if;
+
+  if Wire.ReadFlag(var Input) then
+    Issue.Fix := Some(
+      Diagnostics.LocalFix(
+        Title := Wire.ReadText(var Input),
+        ExpectedText := Wire.ReadText(var Input), NewText := Wire.ReadText(var Input)
+      )
+    );
+  end if;
+
+  if Wire.ReadFlag(var Input) then
+    Issue.Argument := Some(
+      Diagnostics.ArgumentInfo(
+        Index := Wire.ReadNumber(var Input),
+        Parameter := Wire.ReadText(var Input), Mode := Wire.ReadText(var Input)
+      )
+    );
+  end if;
+
+  if Wire.ReadFlag(var Input) then
+    Issue.Call := Some(
+      Diagnostics.CallInfo(
+        Signature := Wire.ReadText(var Input),
+        Provided := ReadNames(var Input), Missing := ReadNames(var Input)
+      )
+    );
+  end if;
+  const RelatedCount: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to RelatedCount do
+    Issue.Related := Issue.Related + [
+      Diagnostics.RelatedLocation(
+        Message := Wire.ReadText(var Input),
+        Source := ReadLocation(var Input)
+      )
+    ];
+  end for;
+
+  return Issue;
+end function;
+
+// Write diagnostics in their original report order.
+public procedure Write(var Output: Wire.Writer; Issues: array of Diagnostics.Diagnostic);
+begin
+  Wire.Text(var Output, 'diagnostics-2');
+  Wire.Number(var Output, Issues.Length());
+  for Issue: Diagnostics.Diagnostic in Issues do
+    WriteOne(var Output, Issue);
+  end for;
+end procedure;
+
+// Restore diagnostics including ranges, suggestions and structured detail.
+public function Read(var Input: Wire.Reader): array of Diagnostics.Diagnostic;
+begin
+  var Issues: array of Diagnostics.Diagnostic := [];
+  if Wire.ReadText(var Input) <> 'diagnostics-2' then
+    Input.Valid := false;
+    return [];
+  end if;
+  const Count: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to Count do
+    const Issue: Diagnostics.Diagnostic := ReadOne(var Input);
+    if not Input.Valid then
+      return [];
+    end if;
+
+    Issues := Issues + [Issue];
+  end for;
+
+  return Issues;
+end function;
+
+end unit;
+

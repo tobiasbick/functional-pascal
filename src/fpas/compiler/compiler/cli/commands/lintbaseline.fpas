@@ -1,0 +1,254 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#baseline)
+
+unit Compiler.Cli.Commands.LintBaseline;
+
+uses Std.Io.Fs as Fs;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis.Lint.Model as Lint;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+
+const MaximumBytes: int64 := 4194304;
+
+// A known lint error in a baseline.
+public type Entry = record
+  // Project path relative to the context directory, or . for workspace-wide findings.
+  public Project: string;
+  // Versioned rule identifier.
+  public Rule: string;
+  // Stable finding identity.
+  public Key: string;
+  // Directed edges for a previously accepted dependency cycle.
+  public Edges: array of string := [];
+end record;
+
+function Header(Context: string; Limits: Lint.Limits): string;
+begin
+  return '{"kind":"fpas-lint-baseline","version":1,"context":' + Json.Quote(Context) +
+    ',"limits":[' + Diagnostics.FormatDecimal(
+    Limits.HeldInMind
+  ) + ',' + Diagnostics.FormatDecimal(Limits.DirectoryEntries) +
+    ',' + Diagnostics.FormatDecimal(
+    Limits.Lines
+  ) + ',' + Diagnostics.FormatDecimal(Limits.Nesting) + ']';
+end function;
+
+// Return the baseline identity for an error in a project or workspace.
+public function Identify(Root: string; Finding: Lint.Finding): Entry;
+begin
+  const Project: string := if Finding.Rule in ['namespace-cycle', 'tangle', 'wide-directory'] then
+    '.'
+  else
+    Lint.Relative(Root, Finding.Project)
+  end if;
+  return Entry(
+    Project := Project,
+    Rule := Finding.Rule,
+    Key := Finding.Key,
+    Edges := Finding.Edges
+  );
+end function;
+
+// Render ordered strings as one JSON array.
+public function Strings(Items: array of string): string;
+begin
+  var Text: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Text, '[');
+  for At: int64 := 0 to Items.Length() - 1 do
+    if At > 0 then
+      Builder.Append(var Text, ',');
+    end if;
+
+    Builder.Append(var Text, Json.Quote(Items[At]));
+  end for;
+
+  Builder.Append(var Text, ']');
+  return Builder.Finish(Text);
+end function;
+
+// Encode the baseline for this context and these thresholds.
+public function Encode(
+  Context: string;
+  Limits: Lint.Limits;
+  Entries: array of Entry
+): array of uint8;
+begin
+  var Output: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Output, Header(Context, Limits) + ',"entries":[');
+  for At: int64 := 0 to Entries.Length() - 1 do
+    if At > 0 then
+      Builder.Append(var Output, ',');
+    end if;
+    const Item: Entry := Entries[At];
+    Builder.Append(
+      var Output, '{"project":' + Json.Quote(Item.Project) + ',"rule":' + Json.Quote(Item.Rule) +
+        ',"key":' + Json.Quote(Item.Key) + ',"edges":' + Strings(Item.Edges) + '}'
+    );
+  end for;
+
+  Builder.Append(var Output, ']}'#10);
+  return Builder.Finish(Output).ToUtf8Bytes();
+end function;
+
+function TextField(Doc: Json.JsonDocument; Index: int64; Name: string): string;
+begin
+  const Child: int64 := Fields.Field(Doc, Index, Name);
+  if Child < 0 then
+    return '';
+  end if;
+
+  return case Doc.GetNode(Child).Value of
+    when Json.JsonValue.StringValue(const Text: string): Text;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _): '';
+  end case;
+end function;
+
+function ReadEntry(Doc: Json.JsonDocument; Index: int64): option of Entry;
+begin
+  const Rule: string := TextField(Doc, Index, 'rule');
+  const Key: string := TextField(Doc, Index, 'key');
+  const Project: string := TextField(Doc, Index, 'project');
+  const Child: int64 := Fields.Field(Doc, Index, 'edges');
+  if (Rule = '') or (Key = '') or (Project = '') or (Child < 0) then
+    return None;
+  end if;
+  var Edges: array of string := [];
+  case Doc.GetNode(Child).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      for Item: int64 in Items do
+        case Doc.GetNode(Item).Value of
+          when Json.JsonValue.StringValue(const Text: string):
+            if Text = '' then
+              return None;
+            end if;
+
+            Edges := Edges + [Text];
+          when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+            return None;
+        end case;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return None;
+  end case;
+
+  if ((Rule in ['namespace-cycle', 'tangle']) <> (Edges.Length() > 0)) then
+    return None;
+  end if;
+
+  return Some(Entry(Project := Project, Rule := Rule, Key := Key, Edges := Edges));
+end function;
+
+// Read a baseline and require the same context and rule thresholds.
+public function Read(
+  Path: string;
+  Context: string;
+  Limits: Lint.Limits
+): result of (array of Entry, string);
+begin
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo):
+      if Info.Kind <> Fs.EntryKind.RegularFile then
+        return Error('Expected a regular baseline file.');
+      end if;
+
+      if Info.Size > cast MaximumBytes as uint64 then
+        return Error('The lint baseline exceeds 4 MiB.');
+      end if;
+    when Error(_):
+      return Error('Cannot read the lint baseline.');
+  end case;
+  var Data: array of uint8 := [];
+  case Fs.ReadBytes(Path) of
+    when Ok(const Content: array of uint8):
+      Data := Content;
+    when Error(_):
+      return Error('Cannot read the lint baseline.');
+  end case;
+
+  if Data.Length() > MaximumBytes then
+    return Error('The lint baseline exceeds 4 MiB.');
+  end if;
+  const Problem: string := 'Expected a version 1 lint baseline for this context and these thresholds.';
+  case Json.Parse(Data) of
+    when Ok(const Doc: Json.JsonDocument):
+      const Version: int64 := Fields.Field(Doc, Doc.Root, 'version');
+      const Cutoffs: int64 := Fields.Field(Doc, Doc.Root, 'limits');
+      const Values: int64 := Fields.Field(Doc, Doc.Root, 'entries');
+      if (TextField(Doc, Doc.Root, 'kind') <> 'fpas-lint-baseline')
+        or (TextField(
+        Doc,
+        Doc.Root,
+        'context'
+      ) <> Context) or (Version < 0) or (Cutoffs < 0) or (Values < 0)
+      then
+        return Error(Problem);
+      end if;
+
+      if (Fields.Render(Doc, Version) <> '1')
+        or (Fields.Render(
+        Doc,
+        Cutoffs
+      ) <> '[' + Diagnostics.FormatDecimal(Limits.HeldInMind) + ',' +
+        Diagnostics.FormatDecimal(
+        Limits.DirectoryEntries
+      ) + ',' + Diagnostics.FormatDecimal(Limits.Lines) +
+        ',' + Diagnostics.FormatDecimal(Limits.Nesting) + ']')
+      then
+        return Error(Problem);
+      end if;
+      var Entries: array of Entry := [];
+      case Doc.GetNode(Values).Value of
+        when Json.JsonValue.ArrayValue(const Items: array of int64):
+          for Item: int64 in Items do
+            case ReadEntry(Doc, Item) of
+              when Some(const Value: Entry):
+                Entries := Entries + [Value];
+              when None:
+                return Error(Problem);
+            end case;
+          end for;
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+          return Error(Problem);
+      end case;
+
+      return Ok(Entries);
+    when Error(_):
+      return Error(Problem);
+  end case;
+end function;
+
+function IncludesAll(Known: array of string; Current: array of string): boolean;
+begin
+  for Edge: string in Current do
+    if not (Edge in Known) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return whether Known covers this exact error or a superset of its cycle edges.
+public function Covers(Known: array of Entry; Current: Entry): boolean;
+begin
+  for Item: Entry in Known do
+    if (Item.Project <> Current.Project) or (Item.Rule <> Current.Rule) then
+      continue;
+    end if;
+
+    if Current.Edges.Length() = 0 then
+      if Item.Key = Current.Key then
+        return true;
+      end if;
+    elsif IncludesAll(Item.Edges, Current.Edges) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+end unit;
+

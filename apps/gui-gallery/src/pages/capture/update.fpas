@@ -1,0 +1,42 @@
+// [Documentation](../../../README.md#capture)
+
+unit Pages.Capture.Update;
+
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Capture as Cap;
+
+uses Pages.Capture.State as Local;
+
+// Limit Path to the file field's UTF-8 capacity.
+function FileName(Path: string): string;
+begin
+  var Value: string := Path;
+  if Value.Length() > 255 then
+    Value := Strings.Slice(Value, 0, 255);
+  end if;
+
+  while Value.ToUtf8Bytes().Length() > 255 do
+    Value := Strings.Slice(Value, 0, Value.Length() - 1);
+  end while;
+
+  return Value;
+end function;
+
+// Apply Input to the current page Model.
+public function Update(Model: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := Model;
+  case Input of
+    when Local.Message.FileAction(const Target: string, Cap.Event.Files(const Paths: array of string)):
+      if (Target = 'files') and (Paths.Length() > 0) then
+        Next.LastFile := FileName(Paths[0]);
+      end if;
+    when Local.Message.Signed(_), Local.Message.FileAction(_, Cap.Event.Browse):
+      null;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

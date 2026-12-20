@@ -1,0 +1,195 @@
+// [Documentation](../../../docs/mandelbrot.md)
+
+unit Fractal.Mandelbrot.Update;
+
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Disclosure as Images;
+uses Std.Ui.Gui.Social as Media;
+
+uses Fractal.Mandelbrot.Render as R;
+uses Fractal.Mandelbrot.State as S;
+
+procedure Properties(var M: S.Model; Items: array of D.Group);
+begin
+  for Index: int64 := 0 to Items.Length() - 1 do
+    M.Expanded[Index] := Items[Index].Open;
+    for Row: D.Property in Items[Index].Rows do
+      case Row.Current of
+        when D.Value.Number(const V: float32):
+          case Row.Label of
+            when 'Center X':
+              M.Params.RealPart := V;
+            when 'Center Y':
+              M.Params.Imaginary := V;
+            when 'Zoom':
+              M.Params.Zoom := V;
+            else
+              null;
+          end case;
+        when D.Value.Integer(const Steps: int32):
+          case Row.Label of
+            when 'Width (px)':
+              M.Params.PixelWidth := Steps;
+            when 'Height (px)':
+              M.Params.PixelHeight := Steps;
+            when 'Iterations':
+              M.Params.Iterations := Steps;
+            else
+              null;
+          end case;
+        when D.Value.Choice(_, const Selected: int32):
+          M.Params.Palette := Selected;
+        when D.Value.Switch(const Enabled: boolean):
+          M.Params.Smooth := Enabled;
+        when D.Value.Text(_, _), D.Value.Vector(_), D.Value.Color(_):
+          null;
+      end case;
+    end for;
+  end for;
+end procedure;
+
+procedure Invoke(var M: S.Model; Key: string);
+begin
+  case Key of
+    when 'reset':
+      M.Params := R.Parameters();
+    when 'seahorse':
+      M.Params := R.Parameters(
+        PixelWidth := M.Params.PixelWidth, PixelHeight := M.Params.PixelHeight,
+        RealPart := -0.745,
+        Imaginary := 0.113,
+        Zoom := 120.0,
+        Iterations := 320
+      );
+    when 'elephant':
+      M.Params := R.Parameters(
+        PixelWidth := M.Params.PixelWidth, PixelHeight := M.Params.PixelHeight,
+        RealPart := 0.285,
+        Imaginary := 0.01,
+        Zoom := 60.0,
+        Iterations := 256
+      );
+    when 'pan':
+      M.Area := false;
+    when 'select':
+      M.Area := true;
+    when 'properties':
+      M.ShowProperties := not M.ShowProperties;
+    else
+      null;
+  end case;
+
+  M.Start := None;
+end procedure;
+
+function Limit(V: float32; Low: float32; High: float32): float32;
+begin
+  if V < Low then
+    return Low;
+  end if;
+
+  return if V > High then
+    High
+  else
+    V
+  end if;
+end function;
+
+procedure Navigate(var M: S.Model; Input: Media.Gesture);
+begin
+  var X: float32 := 0.0;
+  var Y: float32 := 0.0;
+  const Span: float32 := 3.6 / M.Params.Zoom;
+  case Input of
+    when Media.Gesture.Press(const At: Media.Point):
+      M.Start := Some(At);
+      return;
+    when Media.Gesture.Wheel(const At: Media.Point, const Lines: float32):
+      if Lines = 0.0 then
+        return;
+      end if;
+      const Factor: float32 := if Lines > 0.0 then
+        1.5
+      else
+        1.0 / 1.5
+      end if;
+      const Zoom: float32 := Limit(M.Params.Zoom * Factor, 0.5, 4096.0);
+      const Shift: float32 := 1.0 - M.Params.Zoom / Zoom;
+      X := (At.X - 0.5) * Shift;
+      Y := (At.Y - 0.5) * Shift;
+      M.Params.Zoom := Zoom;
+    when Media.Gesture.Release(const At: Media.Point):
+      if M.Start is None then
+        return;
+      end if;
+      const First: Media.Point := M.Start.Unwrap();
+      M.Start := None;
+      if M.Area then
+        const EndX: float32 := Limit(At.X, 0.0, 1.0);
+        const EndY: float32 := Limit(At.Y, 0.0, 1.0);
+        const W: float32 := if EndX > First.X then
+          EndX - First.X
+        else
+          First.X - EndX
+        end if;
+        const H: float32 := if EndY > First.Y then
+          EndY - First.Y
+        else
+          First.Y - EndY
+        end if;
+        if (W < 0.001) or (H < 0.001) then
+          return;
+        end if;
+        const Size: float32 := if W > H then
+          W
+        else
+          H
+        end if;
+        M.Params.Zoom := Limit(M.Params.Zoom / Size, 0.5, 4096.0);
+        X := (First.X + EndX - 1.0) * 0.5;
+        Y := (First.Y + EndY - 1.0) * 0.5;
+      else
+        X := First.X - At.X;
+        Y := First.Y - At.Y;
+      end if;
+  end case;
+  const Ratio: float32 := (cast M.Params.PixelHeight as float32) /
+    (cast M.Params.PixelWidth as float32);
+  M.Params.RealPart := Limit(M.Params.RealPart + X * Span, -3.0, 3.0);
+  M.Params.Imaginary := Limit(M.Params.Imaginary - Y * Span * Ratio, -3.0, 3.0);
+end procedure;
+
+// Apply one local message. Only a change to the render parameters schedules a new frame.
+public function Update(M: S.Model; Msg: S.Message): S.Model;
+ensures (Output: S.Model): Output.Revision >= M.Revision;
+begin
+  var Next: S.Model := M;
+  case Msg of
+    when S.Message.Inspect(const Input: Media.Gesture):
+      Navigate(var Next, Input);
+    when S.Message.Rendered(const Revision: int64, const Frame: Images.Pixels):
+      if Revision = M.Revision then
+        Next.RenderedRevision := Revision;
+        Next.Pixels := Some(Frame);
+      end if;
+    when S.Message.Desktop(const Event: D.Event):
+      case Event of
+        when D.Event.Invoke(const Key: string):
+          Invoke(var Next, Key);
+        when D.Event.Properties(const Items: array of D.Group):
+          Properties(var Next, Items);
+        when D.Event.Panel(_, _), D.Event.ResetDone, D.Event.Documents(_, _, _, _), D.Event.Flame(_), D.Event.Curve(_), D.Event.Gradient(_), D.Event.Timeline(_, _), D.Event.ClearLog:
+          null;
+      end case;
+  end case;
+
+  if Next.Params <> M.Params then
+    Next.Revision := M.Revision + 1;
+    Next.Start := None;
+  end if;
+
+  return Next;
+end function;
+
+end unit;
+

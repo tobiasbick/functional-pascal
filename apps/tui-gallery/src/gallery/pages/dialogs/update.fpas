@@ -1,0 +1,207 @@
+// [Documentation](../../../../README.md#dialogs)
+
+unit Gallery.Pages.Dialogs.Update;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.Pages.Dialogs.State as Local;
+
+type State = Local.State;
+
+type Kind = Local.Kind;
+
+type Message = Local.Message;
+
+// Return whether a dialog in S owns the keyboard.
+public function IsEditing(S: State): boolean;
+begin
+  return S.Open;
+end function;
+
+// Return the initial focus in S or the trigger to restore after dismissal.
+public function Focus(S: State): string;
+begin
+  if S.Open then
+    return case S.Dialog of
+      when Kind.Confirm: 'cancel';
+      when Kind.Rename: 'draft';
+      when Kind.Browse: 'browser';
+    end case;
+  end if;
+
+  return case S.Dialog of
+    when Kind.Confirm: 'first';
+    when Kind.Rename: 'rename';
+    when Kind.Browse: 'choose';
+  end case;
+end function;
+
+// Map Input for control Id in S. The shell handles Tab and Shift+Tab.
+public function InputFor(S: State; Id: string; Input: Console.Event): option of Message;
+begin
+  if not S.Open then
+    return None;
+  end if;
+
+  case Input of
+    when Console.Event.KeyPressed(const Key: Console.Key, _):
+      if Key = Console.Key.Escape then
+        return Some(Message.Cancel);
+      elsif Key = Console.Key.Tab then
+        return None;
+      elsif S.Dialog = Kind.Browse then
+        if Key = Console.Key.F2 then
+          return Some(Message.UseFolder);
+        elsif Key = Console.Key.Backspace then
+          return Some(Message.Up);
+        elsif (Id = 'browser') and (Key <> Console.Key.Enter) then
+          return Some(Message.Input(Input));
+        end if;
+      elsif (S.Dialog = Kind.Rename) and (Id = 'draft') then
+        if Key = Console.Key.Enter then
+          return Some(Message.Save);
+        end if;
+
+        return Some(Message.Input(Input));
+      end if;
+    when Console.Event.TextEntered(const Ch: string, _):
+      if ((S.Dialog = Kind.Rename) and (Id = 'draft')) or ((Id = 'browser') and (Ch <> ' ')) then
+        return Some(Message.Input(Input));
+      elsif Ch = 'q' then
+        return Some(Message.Cancel);
+      end if;
+    when Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _), Console.Event.Resized(_), Console.Event.InputClosed:
+      null;
+  end case;
+
+  return None;
+end function;
+
+function Read(S: State; Folder: string): State;
+begin
+  return S with
+    Request := S.Request + 1;
+    Folder := Folder;
+    Index := 0;
+    Entries := [];
+    Loading := true;
+    Failed := false;
+  end with;
+end function;
+
+function Close(S: State; Notice: string): State;
+begin
+  return S with
+    Open := false;
+    Notice := Notice;
+    Draft := Editor.State();
+    Loading := false;
+    Index := 0;
+    Entries := [];
+  end with;
+end function;
+
+function Browse(S: State; Input: Console.Event): State;
+begin
+  case Input of
+    when Console.Event.KeyPressed(const Key: Console.Key, _):
+      return S with
+        Index := Views.Move(S.Index, S.Entries.Length(), Local.Rows, Key);
+      end with;
+    when Console.Event.TextEntered(const Ch: string, const Held: Console.Modifiers):
+      if not Held.Ctrl and not Held.Alt then
+        for Offset: int64 := 1 to S.Entries.Length() do
+          const Index: int64 := (S.Index + Offset) mod S.Entries.Length();
+          if Strings.StartsWith(Strings.LowerAscii(S.Entries[Index]), Strings.LowerAscii(Ch)) then
+            return S with
+              Index := Index;
+            end with;
+          end if;
+        end for;
+      end if;
+    when Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _), Console.Event.Resized(_), Console.Event.InputClosed:
+      null;
+  end case;
+
+  return S;
+end function;
+
+// Apply Input to S. A changed Request asks the shell to schedule a folder read.
+public function Update(S: State; Input: Message): State;
+begin
+  var N: State := S;
+  case Input of
+    when Message.Show(const Action: Kind):
+      N.Open := true;
+      N.Dialog := Action;
+      N.Notice := '';
+      if Action = Kind.Browse then
+        return Read(N, S.Folder);
+      elsif Action = Kind.Rename then
+        N.Draft := Editor.Start('');
+      end if;
+    when Message.Cancel:
+      return Close(S, 'Cancelled');
+    when Message.Reset:
+      N.Name := State().Name;
+      return Close(N, 'Name reset');
+    when Message.Save:
+      const Name: string := Strings.Trim(S.Draft.Text);
+      if Name <> '' then
+        N.Name := Name;
+        return Close(N, 'Name saved');
+      end if;
+
+      N.Notice := 'Enter a name.';
+    when Message.EndOfName:
+      N.Draft := Editor.Start(S.Draft.Text);
+    when Message.Input(const Event: Console.Event):
+      if S.Dialog = Kind.Rename then
+        N.Draft := Editor.Apply(S.Draft, Event);
+        N.Notice := '';
+      elsif (S.Dialog = Kind.Browse) and not S.Loading then
+        return Browse(S, Event);
+      end if;
+    when Message.Activate(const Index: int64):
+      if (Index >= 0) and (Index < S.Entries.Length()) then
+        const Entry: string := S.Entries[Index];
+        if Strings.EndsWith(Entry, '/') then
+          return Read(
+            S,
+            Paths.Join(S.Folder, Strings.Slice(Entry, 0, Entry.Length() - 1), Paths.NativeStyle())
+          );
+        end if;
+
+        N.Chosen := Paths.Join(S.Folder, Entry, Paths.NativeStyle());
+        return Close(N, 'File selected');
+      end if;
+    when Message.UseFolder:
+      if not S.Loading and not S.Failed then
+        N.Chosen := S.Folder;
+        return Close(N, 'Folder selected');
+      end if;
+    when Message.Up:
+      if not S.Loading then
+        return Read(S, S.Parent);
+      end if;
+    when Message.Loaded(const Request: int64, const Folder: string, const Parent: string, const Entries: option of array of string):
+      if S.Loading and (S.Request = Request) then
+        N.Loading := false;
+        N.Folder := Folder;
+        N.Parent := Parent;
+        N.Failed := Entries is None;
+        if Entries is Some(_) then
+          N.Entries := Entries.Unwrap();
+        end if;
+      end if;
+  end case;
+
+  return N;
+end function;
+
+end unit;
+

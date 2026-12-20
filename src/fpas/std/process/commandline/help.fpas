@@ -1,0 +1,201 @@
+// [Documentation](../../../../../docs/pascal/std/process/commandline.md#command-declarations)
+
+unit Std.Process.CommandLine.Help;
+
+uses Std.Process.CommandLine.Model as Model;
+
+function OptionLabel(Spec: Model.OptionSpec): string;
+begin
+  var Label: string := Spec.Name;
+  for Alias: string in Spec.Aliases do
+    Label := Label + ', ' + Alias;
+  end for;
+
+  if Spec.Kind <> Model.OptionKind.Flag then
+    Label := Label + ' ' + Spec.ValueName;
+  end if;
+
+  return Label;
+end function;
+
+function ArgumentLabel(Spec: Model.ArgumentSpec): string;
+begin
+  var Label: string := Spec.Name;
+  if Spec.Repeatable then
+    Label := Label + '...';
+  end if;
+
+  if not Spec.Required then
+    Label := '[' + Label + ']';
+  end if;
+
+  return Label;
+end function;
+
+function Spaces(Count: int64): string;
+begin
+  var Text: string := '';
+  for I: int64 := 1 to Count do
+    Text := Text + ' ';
+  end for;
+
+  return Text;
+end function;
+
+function Row(LabelText: string; Description: string; Width: int64): string;
+begin
+  const Indent: string := Spaces(Width + 4);
+  var Text: string := '  ' + LabelText;
+  if LabelText.Length() > Width then
+    Text := Text + #10 + Indent;
+  else
+    Text := Text + Spaces(Width + 2 - LabelText.Length());
+  end if;
+  var Column: int64 := Indent.Length();
+  var Offset: int64 := 0;
+  while Offset < Description.Length() do
+    var Word: string := '';
+    while (Offset < Description.Length()) and (Description[Offset] <> ' ') do
+      Word := Word + cast Description[Offset] as string;
+      Offset := Offset + 1;
+    end while;
+
+    if Word <> '' then
+      if Column > Indent.Length() then
+        if Column + 1 + Word.Length() > 78 then
+          Text := Text + #10 + Indent;
+          Column := Indent.Length();
+        else
+          Text := Text + ' ';
+          Column := Column + 1;
+        end if;
+      end if;
+
+      Text := Text + Word;
+      Column := Column + Word.Length();
+    end if;
+
+    Offset := Offset + 1;
+  end while;
+
+  return Text + #10;
+end function;
+
+// Render help for `Spec` in `App`. `Spec.Options` lists command options followed by global options.
+// Use `Parents` for the selected subcommand path and `Path` for the displayed command name.
+public function FormatHelp(
+  App: Model.Application;
+  Spec: Model.Command;
+  Parents: array of string;
+  Path: string
+): string;
+begin
+  const ReferToRoot: boolean := (Parents.Length() > 0) and (App.GlobalOptions.Length() > 0)
+    and not App.ShowGlobalOptionsInSubcommandHelp;
+  const VisibleCount: int64 := if ReferToRoot then
+    Spec.Options.Length() - App.GlobalOptions.Length()
+  else
+    Spec.Options.Length()
+  end if;
+  var Width: int64 := 10;
+  for Child: Model.Command in App.Subcommands do
+    if (Child.Parent = Parents) and (Child.Name.Length() > Width) then
+      Width := Child.Name.Length();
+    end if;
+  end for;
+
+  for Index: int64 := 0 to VisibleCount - 1 do
+    const Size: int64 := OptionLabel(Spec.Options[Index]).Length();
+    if Size > Width then
+      Width := Size;
+    end if;
+  end for;
+
+  for Positional: Model.ArgumentSpec in Spec.Arguments do
+    const Size: int64 := ArgumentLabel(Positional).Length();
+    if Size > Width then
+      Width := Size;
+    end if;
+  end for;
+
+  if Width > 26 then
+    Width := 26;
+  end if;
+  var Commands: string := '';
+  for Child: Model.Command in App.Subcommands do
+    if Child.Parent = Parents then
+      Commands := Commands + Row(Child.Name, Child.Description, Width);
+    end if;
+  end for;
+
+  var Text: string := 'Usage: ' + Path;
+  if Spec.Options.Length() > 0 then
+    Text := Text + ' [OPTIONS]';
+  end if;
+
+  for Positional: Model.ArgumentSpec in Spec.Arguments do
+    Text := Text + ' ' + ArgumentLabel(Positional);
+  end for;
+
+  if Commands <> '' then
+    Text := Text + #10'       ' + Path + ' COMMAND';
+  end if;
+
+  Text := Text + #10;
+  if Spec.Description <> '' then
+    Text := Text + #10 + Spec.Description + #10;
+  end if;
+
+  if Commands <> '' then
+    Text := Text + #10'Commands:'#10 + Commands;
+  end if;
+
+  if Spec.Arguments.Length() > 0 then
+    Text := Text + #10'Arguments:'#10;
+    for Positional: Model.ArgumentSpec in Spec.Arguments do
+      Text := Text + Row(ArgumentLabel(Positional), Positional.Description, Width);
+    end for;
+  end if;
+
+  Text := Text + #10'Options:'#10 + Row('--help, -h', 'Show help.', Width);
+  if App.Version <> '' then
+    Text := Text + Row('--version', 'Show version.', Width);
+  end if;
+
+  for Index: int64 := 0 to VisibleCount - 1 do
+    const Switch: Model.OptionSpec := Spec.Options[Index];
+    var Detail: string := Switch.Description;
+    if Switch.Required then
+      Detail := Detail + ' (required)';
+    end if;
+
+    if Switch.Repeatable then
+      Detail := Detail + ' (repeatable)';
+    end if;
+
+    case Switch.DefaultValue of
+      when Some(const DefaultText: string):
+        Detail := Detail + ' (default: ' + DefaultText + ')';
+      when None:
+        null;
+    end case;
+
+    Text := Text + Row(OptionLabel(Switch), Detail, Width);
+  end for;
+
+  if Spec.Examples.Length() > 0 then
+    Text := Text + #10'Examples:'#10;
+    for Example: string in Spec.Examples do
+      Text := Text + '  ' + Example + #10;
+    end for;
+  end if;
+
+  if ReferToRoot then
+    Text := Text + #10 + 'See ' + App.Root.Name + ' --help for global options.' + #10;
+  end if;
+
+  return Text;
+end function;
+
+end unit;
+

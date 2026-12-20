@@ -1,0 +1,463 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#exclusive-values)
+
+unit Compiler.Ssa.Passes.ExclusiveLoads;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// The value does not come from a slot, a global, or a borrow.
+public const Direct: uint8 := cast 0 as uint8;
+// The load duplicates the stored reference.
+public const Shared: uint8 := cast 1 as uint8;
+// The value is only read while the storage keeps its object unchanged.
+public const Peeked: uint8 := cast 2 as uint8;
+// An update consumes the value and its result returns to the same storage.
+public const Taken: uint8 := cast 3 as uint8;
+
+// Longest distance in operations between a load and the last use that the analysis follows.
+const Window: int64 := 256;
+
+// Return the load state of value Id in States.
+public function StateOf(States: Mem.Address; Id: int64): uint8;
+begin
+  return Mem.LoadU8(States, cast Id as uint64);
+end function;
+
+// Report whether Step only reads the object in input Index and keeps no reference to it.
+public function Reads(Step: Ssa.Instruction; Index: int64): boolean;
+begin
+  case Step.Kind of
+    when Op.GetField, Op.GetTag, Op.EnumOrdinal, Op.Length, Op.ProvenElementRead, Op.DictKeyAt, Op.StringHash, Op.StringFromUtf8, Op.Compare, Op.Contains, Op.GetIndex, Op.DictTryGet, Op.BytesSlice, Op.ArraySlice, Op.Share:
+      return true;
+    when Op.ReplaceField, Op.ReplaceIndex:
+      return Index = 0;
+    when Op.Concat:
+      return (Step.Aux0 = cast 0 as uint64) or (Index = 0);
+    when Op.DictRemove:
+      // The key stays borrowed. The update analysis checks the dictionary's last use.
+      return true;
+    else
+      return false;
+  end case;
+end function;
+
+// Report whether Step reads input Index without escaping it, including known read-only callees.
+public function ReadsCall(
+  ReadOnly: ArrayList.Buffer of array of boolean;
+  Step: Ssa.Instruction;
+  Index: int64
+): boolean;
+begin
+  if Reads(Step, Index) then
+    return true;
+  end if;
+
+  if (Step.Kind = Op.Call) and (Step.Aux0 < cast ReadOnly.Count as uint64) then
+    const Params: array of boolean := ArrayList.Get(ReadOnly, cast Step.Aux0 as int64);
+    return (Index < Params.Length()) and Params[Index];
+  end if;
+
+  return false;
+end function;
+
+// Report whether Value was loaded directly or transitively from Ancestor.
+function IsDescendant(ParentOf: Mem.Address; Value: int64; Ancestor: int64): boolean;
+begin
+  var Cur: int64 := Value;
+  for Depth: int64 := 0 to 15 do
+    const Stored: uint64 := Scratch.GetU64(ParentOf, Cur);
+    if Stored = cast 0 as uint64 then
+      return false;
+    end if;
+
+    const Parent: int64 := cast Stored as int64 - 1;
+    if Parent = Ancestor then
+      return true;
+    end if;
+
+    Cur := Parent;
+  end for;
+
+  return false;
+end function;
+
+// Report whether Step can change the storage that Load reads or the object in it.
+function Disturbs(
+  States: Mem.Address;
+  ParentOf: Mem.Address;
+  Load: Ssa.Instruction;
+  Step: Ssa.Instruction
+): boolean;
+begin
+  case Step.Kind of
+    when Op.SlotStore, Op.SlotClear:
+      return ((Load.Kind = Op.SlotLoad) and (Step.Aux0 = Load.Aux0))
+        or (Load.Kind = Op.LoadBorrow);
+    when Op.ReplaceField, Op.ReplaceIndex, Op.Concat, Op.DictRemove:
+      // A value outside storage or a descendant of Load cannot share another exclusive alias.
+      return (StateOf(States, Step.Inputs[0]) <> Direct)
+        and not IsDescendant(ParentOf, Step.Inputs[0], Load.Destination);
+    when Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure, Op.AllocArray, Op.InitElement, Op.LocalPlace, Op.GlobalPlace, Op.FieldPlace, Op.IndexPlace, Op.Borrow, Op.LoadBorrow:
+      return false;
+    else
+      return (Op.Flags(Step.Kind) and Op.FlagWritesMemory) <> cast 0 as uint64;
+  end case;
+end function;
+
+// Report whether Value has a use in Body at or after operation Start, or after Body.
+function UsedAfter(
+  Body: Ssa.Block;
+  Value: int64;
+  Start: int64;
+  LiveOut: Mem.Address;
+  Row: int64
+): boolean;
+begin
+  if (Body.Operand = Value) or Scratch.BitTest(LiveOut, Row, Value) then
+    return true;
+  end if;
+
+  for I: int64 := Start to Body.Operations.Length() - 1 do
+    if Value in Body.Operations[I].Inputs then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function FindOp(Body: Ssa.Block; Value: int64): int64;
+begin
+  for I: int64 := 0 to Body.Operations.Length() - 1 do
+    if Body.Operations[I].Destination = Value then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Report whether Left and Right name the same storage or component path within Body.
+function SameBase(Body: Ssa.Block; Left: int64; Right: int64; Depth: int64): boolean;
+begin
+  if Left = Right then
+    return true;
+  end if;
+
+  if Depth <= 0 then
+    return false;
+  end if;
+
+  const PosL: int64 := FindOp(Body, Left);
+  const PosR: int64 := FindOp(Body, Right);
+  if (PosL < 0) or (PosR < 0) then
+    return false;
+  end if;
+
+  const OpL: Ssa.Instruction := Body.Operations[PosL];
+  const OpR: Ssa.Instruction := Body.Operations[PosR];
+  if OpL.Kind <> OpR.Kind then
+    return false;
+  end if;
+
+  case OpL.Kind of
+    when Op.SlotLoad, Op.GlobalGet:
+      return OpL.Aux0 = OpR.Aux0;
+    when Op.LoadBorrow:
+      return OpL.Inputs[0] = OpR.Inputs[0];
+    when Op.GetField:
+      return (OpL.Aux0 = OpR.Aux0) and SameBase(Body, OpL.Inputs[0], OpR.Inputs[0], Depth - 1);
+    when Op.GetIndex, Op.ProvenElementRead:
+      return (OpL.Inputs[1] = OpR.Inputs[1])
+        and SameBase(Body, OpL.Inputs[0], OpR.Inputs[0], Depth - 1);
+    else
+      return false;
+  end case;
+end function;
+
+// Report whether the update at operation At returns its result to the storage of Load without an
+// operation in between that can trap or observe the storage.
+function StoresBack(
+  Body: Ssa.Block;
+  Load: Ssa.Instruction;
+  At: int64;
+  LiveOut: Mem.Address;
+  Row: int64
+): boolean;
+begin
+  const Result: int64 := Body.Operations[At].Destination;
+  var Next: int64 := At + 1;
+  while (Next < Body.Operations.Length()) and (Body.Operations[Next].Kind in [
+    Op.ConstBits, Op.SlotLoad, Op.GlobalGet, Op.LoadBorrow, Op.GetField, Op.GetIndex,
+    Op.ProvenElementRead
+  ]) do
+    Next := Next + 1;
+  end while;
+
+  if Next = Body.Operations.Length() then
+    return false;
+  end if;
+  const Store: Ssa.Instruction := Body.Operations[Next];
+  const Matches: boolean := case Load.Kind of
+    when Op.SlotLoad: (Store.Kind = Op.SlotStore) and (Store.Aux0 = Load.Aux0) and (Store.Inputs[
+      0
+    ] = Result);
+    when Op.GlobalGet: (Store.Kind = Op.GlobalSet) and (Store.Aux0 = Load.Aux0) and (Store.Inputs[
+      0
+    ] = Result);
+    when Op.LoadBorrow: (Store.Kind = Op.StoreBorrow) and (Store.Inputs[0] = Load.Inputs[0])
+      and (Store.Inputs[1] = Result);
+    when Op.GetField: (Store.Kind = Op.ReplaceField)
+      and SameBase(Body, Load.Inputs[0], Store.Inputs[0], 4)
+      and (Store.Aux0 = Load.Aux0) and (Store.Inputs[1] = Result);
+    when Op.GetIndex, Op.ProvenElementRead: (Store.Kind = Op.ReplaceIndex)
+      and SameBase(Body, Load.Inputs[0], Store.Inputs[0], 4)
+      and (Store.Inputs[1] = Load.Inputs[1]) and (Store.Inputs[2] = Result);
+    else false;
+  end case;
+  if not Matches then
+    return false;
+  end if;
+  const ParentFree: boolean := (Load.Kind in [Op.SlotLoad, Op.GlobalGet, Op.LoadBorrow])
+    or not UsedAfter(Body, Store.Inputs[0], Next + 1, LiveOut, Row);
+  return ParentFree and not UsedAfter(Body, Result, Next + 1, LiveOut, Row);
+end function;
+
+// Return the state of the value that operation At of Body loads.
+function Judge(
+  ReadOnly: ArrayList.Buffer of array of boolean;
+  Body: Ssa.Block;
+  At: int64;
+  States: Mem.Address;
+  ParentOf: Mem.Address;
+  LiveOut: Mem.Address;
+  Row: int64
+): uint8;
+begin
+  const Load: Ssa.Instruction := Body.Operations[At];
+  const Value: int64 := Load.Destination;
+  if (Body.Operand = Value) or Scratch.BitTest(LiveOut, Row, Value) then
+    return Shared;
+  end if;
+
+  var Last: int64 := At;
+  var Uses: int64 := 0;
+  for I: int64 := At + 1 to Body.Operations.Length() - 1 do
+    const Step: Ssa.Instruction := Body.Operations[I];
+    for Index: int64 := 0 to Step.Inputs.Length() - 1 do
+      if Step.Inputs[Index] = Value then
+        if not ReadsCall(ReadOnly, Step, Index) or (I - At > Window) then
+          return Shared;
+        end if;
+
+        Uses := if Last = I then
+          Uses + 1
+        else
+          1
+        end if;
+        Last := I;
+      end if;
+    end for;
+  end for;
+
+  for I: int64 := At + 1 to Last - 1 do
+    if Disturbs(States, ParentOf, Load, Body.Operations[I]) then
+      return Shared;
+    end if;
+  end for;
+
+  const Final: Ssa.Instruction := Body.Operations[Last];
+  const CanTake: boolean := (Load.Kind in [Op.SlotLoad, Op.GlobalGet, Op.LoadBorrow])
+    or ((Scratch.GetU64(ParentOf, Value) <> cast 0 as uint64)
+    and ((Scratch.GetU64(ParentOf, Load.Inputs[0]) = cast 0 as uint64)
+    or (StateOf(States, Load.Inputs[0]) = Taken)));
+  return if CanTake and (Last > At) and (Final.Kind in [
+    Op.ReplaceField,
+    Op.ReplaceIndex,
+    Op.Concat,
+    Op.DictRemove
+  ])
+    and (Final.Inputs[0] = Value) and (Uses = 1)
+    and StoresBack(Body, Load, Last, LiveOut, Row)
+  then
+    Taken
+  else
+    Peeked
+  end if;
+end function;
+
+// Store in States how Graph uses each value in Tracked that it loads from a slot, a global, a
+// borrow, or a tracked parent container. LiveOut holds one row of Words words for the values live
+// after each block.
+public procedure Classify(
+  ReadOnly: ArrayList.Buffer of array of boolean;
+  Graph: Ssa.Graph;
+  Tracked: Mem.Address;
+  LiveOut: Mem.Address;
+  Words: int64;
+  States: Mem.Address
+);
+begin
+  const ParentOf: Mem.Address := Scratch.NewU64(Graph.ValueTypes.Length());
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Destination >= 0) and Scratch.GetBool(Tracked, Step.Destination) then
+        if Step.Kind in [Op.SlotLoad, Op.GlobalGet, Op.LoadBorrow, Op.DictKeyAt] then
+          Mem.StoreU8(States, cast Step.Destination as uint64, Shared);
+        elsif Step.Kind in [Op.GetField, Op.GetIndex, Op.ProvenElementRead] then
+          Mem.StoreU8(States, cast Step.Destination as uint64, Shared);
+          if Scratch.GetBool(Tracked, Step.Inputs[0]) then
+            Scratch.SetU64(ParentOf, Step.Destination, cast (Step.Inputs[0] + 1) as uint64);
+          end if;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    for At: int64 := 0 to Body.Operations.Length() - 1 do
+      const Id: int64 := Body.Operations[At].Destination;
+      if (Id >= 0) and (StateOf(States, Id) <> Direct) then
+        Mem.StoreU8(
+          States,
+          cast Id as uint64,
+          Judge(ReadOnly, Body, At, States, ParentOf, LiveOut, B * Words)
+        );
+      end if;
+    end for;
+  end for;
+
+  Scratch.Free(ParentOf);
+end procedure;
+
+// Fold `arr + [item]` where `[item]` is a single-use one-element array literal in the same block.
+public function FoldAppendOne(Prog: Program.Module; Graph: Ssa.Graph): Ssa.Graph;
+begin
+  const N: int64 := Graph.ValueTypes.Length();
+  const Uses: Mem.Address := Scratch.NewU64(N);
+  var AnyConcat: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.Concat) and (Step.Aux0 = cast 0 as uint64) and (Step.Destination >= 0)
+        and (Program.TypeKind(
+        Prog, Program.TypeStorage(Prog, Graph.ValueTypes[Step.Destination])
+      ) = Program.KindArray)
+      then
+        AnyConcat := true;
+      end if;
+
+      for Id: int64 in Step.Inputs do
+        Scratch.SetU64(Uses, Id, Scratch.GetU64(Uses, Id) + cast 1 as uint64);
+      end for;
+    end for;
+
+    if Body.Operand >= 0 then
+      Scratch.SetU64(Uses, Body.Operand, Scratch.GetU64(Uses, Body.Operand) + cast 1 as uint64);
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      for Id: int64 in Edge.Arguments do
+        Scratch.SetU64(Uses, Id, Scratch.GetU64(Uses, Id) + cast 1 as uint64);
+      end for;
+    end for;
+  end for;
+
+  if not AnyConcat then
+    Scratch.Free(Uses);
+    return Graph;
+  end if;
+
+  const SingleItem: Mem.Address := Scratch.NewU64(N);
+  const SingleOp: Mem.Address := Scratch.NewU64(N);
+  var Changed: boolean := false;
+  var Blocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  for Body: Ssa.Block in Graph.Blocks do
+    const Count: int64 := Body.Operations.Length();
+    const Drop: Mem.Address := Scratch.NewBool(Count);
+    var BlockChanged: boolean := false;
+    for I: int64 := 0 to Count - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if (Step.Kind = Op.MakeAggregate) and (Step.Destination >= 0) and (Step.Inputs.Length() = 1)
+        and (Scratch.GetU64(Uses, Step.Destination) = cast 1 as uint64)
+        and (Program.TypeKind(
+        Prog, Program.TypeStorage(Prog, Graph.ValueTypes[Step.Destination])
+      ) = Program.KindArray)
+        and (Graph.ValueRoles[Step.Inputs[0]] = Op.RoleValue)
+      then
+        Scratch.SetU64(SingleItem, Step.Destination, cast (Step.Inputs[0] + 1) as uint64);
+        Scratch.SetU64(SingleOp, Step.Destination, cast (I + 1) as uint64);
+      elsif (Step.Kind = Op.Concat) and (Step.Aux0 = cast 0 as uint64) and (Step.Destination >= 0)
+        and (Program.TypeKind(
+        Prog, Program.TypeStorage(Prog, Graph.ValueTypes[Step.Destination])
+      ) = Program.KindArray)
+      then
+        const Right: int64 := Step.Inputs[1];
+        const OpPos: uint64 := Scratch.GetU64(SingleOp, Right);
+        if OpPos <> cast 0 as uint64 then
+          Scratch.SetBool(Drop, cast OpPos as int64 - 1, true);
+          BlockChanged := true;
+          Changed := true;
+        end if;
+      end if;
+    end for;
+
+    if BlockChanged then
+      var Ops: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+      for I: int64 := 0 to Count - 1 do
+        if Scratch.GetBool(Drop, I) then
+          continue;
+        end if;
+
+        var Step: Ssa.Instruction := Body.Operations[I];
+        if (Step.Kind = Op.Concat) and (Step.Aux0 = cast 0 as uint64) and (Step.Destination >= 0)
+          and (Program.TypeKind(
+          Prog, Program.TypeStorage(Prog, Graph.ValueTypes[Step.Destination])
+        ) = Program.KindArray)
+        then
+          const Stored: uint64 := Scratch.GetU64(SingleItem, Step.Inputs[1]);
+          if Stored <> cast 0 as uint64 then
+            Step.Aux0 := cast 1 as uint64;
+            Step.Inputs := [Step.Inputs[0], cast Stored as int64 - 1];
+          end if;
+        end if;
+
+        ArrayList.Append(var Ops, Step);
+      end for;
+
+      var Updated: Ssa.Block := Body;
+      Updated.Operations := ArrayList.Finish(Ops);
+      ArrayList.Append(var Blocks, Updated);
+    else
+      ArrayList.Append(var Blocks, Body);
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Destination >= 0 then
+        Scratch.SetU64(SingleItem, Step.Destination, cast 0 as uint64);
+        Scratch.SetU64(SingleOp, Step.Destination, cast 0 as uint64);
+      end if;
+    end for;
+
+    Scratch.Free(Drop);
+  end for;
+
+  Scratch.Free(Uses);
+  Scratch.Free(SingleItem);
+  Scratch.Free(SingleOp);
+  if not Changed then
+    return Graph;
+  end if;
+
+  var Output: Ssa.Graph := Graph;
+  Output.Blocks := ArrayList.Finish(Blocks);
+  return Output;
+end function;
+
+end unit;
+

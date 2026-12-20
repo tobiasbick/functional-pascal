@@ -1,0 +1,373 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Build.IncrementalCheck;
+
+uses Std.Io.Fs as Fs;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Check(Directory: string; Status: int64): Harness.Execution;
+begin
+  const Answer: Harness.Execution := Harness.Compiler(
+    Directory,
+    ['check', '--progress=jsonl', '--json', 'suite.workspace'],
+    Status
+  );
+  discard Json.Parse(Answer.Output.ToUtf8Bytes()).Unwrap();
+  return Answer;
+end function;
+
+function Row(Directory: string; Project: string; Status: string; Source: string): string;
+begin
+  return '{"project":' + Harness.JsonPath(
+    Directory,
+    Project
+  ) + ',"status":' + Json.Quote(Status) + ',"source":' + Json.Quote(Source) + '}';
+end function;
+
+@Test.Fact
+procedure ChecksSharedSourcesAndContinuesWhenADependencyFails();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  const Lib: string := 'unit Lib; public function Value(): int64; begin return ';
+  Harness.Write(Folder, 'lib.fpas', Lib + '1; end function; end unit;');
+  Harness.Write(
+    Folder,
+    'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Lib"],"exports":["Lib"]}'
+  );
+  Harness.Write(
+    Folder,
+    'app.fpas',
+    'program App; uses Lib as Shared; begin discard Shared.Value(); end; end program;'
+  );
+  Harness.Write(
+    Folder, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"app.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(Folder, 'other.fpas', 'program Other; begin null; end; end program;');
+  Harness.Write(
+    Folder,
+    'other.fpasproj',
+    '{"version":1,"name":"other","kind":"program","entry":"other.fpas"}'
+  );
+  Harness.Write(
+    Folder, 'suite.workspace',
+    '{"version":1,"cacheDir":"receipts","projects":["app.fpasproj","other.fpasproj","lib.fpasproj"]}'
+  );
+
+  const Cold: Harness.Execution := Check(Folder, 0);
+  Assert.ContainsText(
+    '"event":"project.started","command":"check","file":' + Harness.JsonPath(
+      Work.Directory,
+      'app.fpasproj'
+    ),
+    Cold.Diagnostic
+  );
+  Harness.ExpectText(
+    Cold.Output, [
+      Row(Work.Directory, 'app.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'other.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'lib.fpasproj', 'ok', 'checked')
+    ]
+  );
+
+  const Warm: Harness.Execution := Check(Folder, 0);
+  Harness.ExpectText(
+    Warm.Output, [
+      Row(Work.Directory, 'app.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'other.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'lib.fpasproj', 'ok', 'checked')
+    ]
+  );
+
+  Harness.Write(Folder, 'other.fpas', 'program Other; begin discard 1; end; end program;');
+  const Changed: Harness.Execution := Check(Folder, 0);
+  Harness.ExpectText(
+    Changed.Output, [
+      Row(Work.Directory, 'app.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'other.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'lib.fpasproj', 'ok', 'checked')
+    ]
+  );
+
+  Harness.Write(Folder, 'lib.fpas', Lib + 'Missing; end function; end unit;');
+  Harness.Write(Folder, 'other.fpas', 'program Other; begin discard 2; end; end program;');
+  const Failed: Harness.Execution := Check(Folder, 1);
+  Harness.ExpectText(
+    Failed.Output, [
+      'Unknown name Missing',
+      '{"project":' + Harness.JsonPath(
+        Work.Directory,
+        'app.fpasproj'
+      ) + ',"status":"blocked","blockedBy":[' + Harness.JsonPath(
+        Work.Directory,
+        'lib.fpasproj'
+      ) + ']}',
+      Row(Work.Directory, 'other.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'lib.fpasproj', 'failed', 'checked')
+    ]
+  );
+  Assert.DoesNotContainText(
+    '"event":"project.started","command":"check","file":' + Harness.JsonPath(
+      Work.Directory,
+      'app.fpasproj'
+    ),
+    Failed.Diagnostic
+  );
+  const Repeated: Harness.Execution := Check(Folder, 1);
+  Harness.ExpectText(
+    Repeated.Output, [
+      'Unknown name Missing', Row(Work.Directory, 'other.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'lib.fpasproj', 'failed', 'checked')
+    ]
+  );
+
+  Harness.Write(Folder, 'lib.fpas', Lib + '2; end function; end unit;');
+  const Repaired: Harness.Execution := Check(Folder, 0);
+  Harness.ExpectText(
+    Repaired.Output, [
+      Row(Work.Directory, 'app.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'other.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'lib.fpasproj', 'ok', 'checked')
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure ReportsEachSharedFailureOnceAcrossIndirectReferences();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  Harness.Write(
+    Folder, 'lib.fpas',
+    'unit Lib; public function Value(): int64; begin return Missing; end function; end unit;'
+  );
+  Harness.Write(
+    Folder, 'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Lib"],"exports":["Lib"]}'
+  );
+  for Name: string in ['left', 'right'] do
+    Harness.Write(
+      Folder, Name + '.fpas', 'unit ' + Name + '; uses Lib as Shared; '
+      'public function Read(): int64; begin return Shared.Value(); end function; end unit;'
+    );
+    Harness.Write(
+      Folder, Name + '.fpasproj', '{"version":1,"name":' + Json.Quote(Name) +
+        ',"kind":"units","namespaces":[' + Json.Quote(Name) + '],"exports":[' +
+        Json.Quote(Name) + '],"references":["lib.fpasproj"]}'
+    );
+  end for;
+
+  Harness.Write(
+    Folder, 'app.fpas', 'program Demo; uses left as L; uses right as R; '
+    'begin discard L.Read(); discard R.Read(); end; end program;'
+  );
+  Harness.Write(
+    Folder, 'app.fpasproj', '{"version":1,"name":"app","kind":"program","entry":"app.fpas",' +
+      '"references":["left.fpasproj","right.fpasproj"]}'
+  );
+  Harness.Write(
+    Folder, 'suite.workspace', '{"version":1,"projects":["app.fpasproj","lib.fpasproj"]}'
+  );
+
+  const Cold: Harness.Execution := Check(Folder, 1);
+  Harness.ExpectText(
+    Cold.Output, [
+      'Unknown name Missing', '"blockedBy":[' + Harness.JsonPath(Folder, 'lib.fpasproj') + ']}'
+    ]
+  );
+  Assert.Equal(Cold.Output, Check(Folder, 1).Output);
+  Assert.Equal(
+    Cold.Output,
+    Harness.Compiler(
+      Folder,
+      ['check', '--cache-max-mb', '0', '--json', 'suite.workspace'],
+      1
+    ).Output
+  );
+
+  Harness.Write(Folder, 'suite.workspace', '{"version":1,"projects":["app.fpasproj"]}');
+  const Indirect: Harness.Execution := Check(Folder, 1);
+  Harness.ExpectText(
+    Indirect.Output, [
+      'Unknown name Missing', Row(Folder, 'app.fpasproj', 'failed', 'checked')
+    ]
+  );
+  Assert.DoesNotContainText('"blockedBy"', Indirect.Output);
+end procedure;
+
+@Test.Fact
+procedure OrdersIndependentFailuresAndReportsAllBlockingDependencies();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  for Name: string in ['left', 'right'] do
+    Harness.Write(
+      Folder, Name + '.fpas', 'unit ' + Name +
+        '; public function Value(): int64; begin return missing' + Name +
+        '; end function; end unit;'
+    );
+    Harness.Write(
+      Folder, Name + '.fpasproj', '{"version":1,"name":' + Json.Quote(Name) +
+        ',"kind":"units","namespaces":[' + Json.Quote(
+        Name
+      ) + '],"exports":[' + Json.Quote(Name) + ']}'
+    );
+  end for;
+
+  Harness.Write(Folder, 'app.fpas', 'program Demo; begin null; end; end program;');
+  Harness.Write(
+    Folder, 'app.fpasproj', '{"version":1,"name":"app","kind":"program","entry":"app.fpas",' +
+      '"references":["right.fpasproj","left.fpasproj"]}'
+  );
+  Harness.Write(
+    Folder,
+    'suite.workspace',
+    '{"version":1,"projects":["app.fpasproj","left.fpasproj","right.fpasproj"]}'
+  );
+
+  const Failed: Harness.Execution := Check(Folder, 1);
+  Assert.ContainsText(
+    '"event":"check.project.blocked","command":"check","file":' + Harness.JsonPath(
+      Work.Directory,
+      'app.fpasproj'
+    ),
+    Failed.Diagnostic
+  );
+  Harness.ExpectText(
+    Failed.Output, [
+      'Unknown name missingleft',
+      'Unknown name missingright',
+      '{"project":' + Harness.JsonPath(
+        Work.Directory,
+        'app.fpasproj'
+      ) + ',"status":"blocked","blockedBy":[' + Harness.JsonPath(
+        Work.Directory,
+        'right.fpasproj'
+      ) + ',' + Harness.JsonPath(Work.Directory, 'left.fpasproj') + ']}',
+      Row(Work.Directory, 'left.fpasproj', 'failed', 'checked'),
+      Row(Work.Directory, 'right.fpasproj', 'failed', 'checked')
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure LeavesManifestCyclesForTheCompilerToDiagnose();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  for Name: string in ['first', 'second'] do
+    const Peer: string := if Name = 'first' then
+      'second'
+    else
+      'first'
+    end if;
+    Harness.Write(Folder, Name + '.fpas', 'unit ' + Name + '; end unit;');
+    Harness.Write(
+      Folder, Name + '.fpasproj', '{"version":1,"name":' + Json.Quote(Name) +
+        ',"kind":"units","namespaces":[' + Json.Quote(Name) + '],"exports":[' + Json.Quote(Name) +
+        '],"references":[' + Json.Quote(Peer + '.fpasproj') + ']}'
+    );
+  end for;
+
+  Harness.Write(
+    Folder,
+    'suite.workspace',
+    '{"version":1,"projects":["first.fpasproj","second.fpasproj"]}'
+  );
+
+  const Failed: Harness.Execution := Check(Folder, 1);
+  Harness.ExpectText(
+    Failed.Output, [
+      'Circular project reference',
+      '{"project":' + Harness.JsonPath(
+        Work.Directory,
+        'first.fpasproj'
+      ) + ',"status":"blocked","blockedBy":[' + Harness.JsonPath(
+        Work.Directory,
+        'second.fpasproj'
+      ) + ']}',
+      Row(Work.Directory, 'second.fpasproj', 'failed', 'checked')
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure ChecksCurrentBytesEvenWhenTheModificationTimeMatches();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  const Shared: string := Harness.Join(Folder, 'lib.fpas');
+  const Prefix: string := 'unit Lib; public function Value(): int64; begin return ';
+  const Suffix: string := '; end function; end unit;';
+  const Time: Fs.FileTime := Fs.FileTime(Seconds := 1700000000, Nanoseconds := 0);
+  Harness.Write(Folder, 'lib.fpas', Prefix + '1' + Suffix);
+  Harness.Write(
+    Folder,
+    'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Lib"],"exports":["Lib"]}'
+  );
+  for Name: string in ['first', 'second'] do
+    Harness.Write(
+      Folder, Name + '.fpas',
+      'program Demo; uses Lib as Shared; begin discard Shared.Value(); end; end program;'
+    );
+    Harness.Write(
+      Folder, Name + '.fpasproj', '{"version":1,"name":' + Json.Quote(Name) +
+        ',"kind":"program","entry":' + Json.Quote(
+        Name + '.fpas'
+      ) + ',"references":["lib.fpasproj"]}'
+    );
+  end for;
+
+  Harness.Write(
+    Folder,
+    'suite.workspace',
+    '{"version":1,"projects":["first.fpasproj","second.fpasproj"]}'
+  );
+  discard Fs.SetTime(Shared, Fs.TimeField.Modified, Time, false).Unwrap();
+  const Original: Fs.EntryInfo := Fs.Stat(Shared).Unwrap();
+
+  discard Check(Folder, 0);
+  Harness.ExpectText(
+    Check(Folder, 0).Output,
+    [
+      Row(Work.Directory, 'first.fpasproj', 'ok', 'checked'),
+      Row(Work.Directory, 'second.fpasproj', 'ok', 'checked')
+    ]
+  );
+  const Args: array of string := [
+    'lint',
+    '--cache-dir',
+    'lint-cache',
+    'suite.workspace',
+    '--json'
+  ];
+  const Cold: Harness.Execution := Harness.Compiler(Folder, Args, 0);
+  Assert.ContainsText('"totalCount":0', Cold.Output);
+  Assert.Equal(Cold.Output, Harness.Compiler(Folder, Args, 0).Output);
+
+  Harness.Write(Folder, 'lib.fpas', Prefix + 'x' + Suffix);
+  discard Fs.SetTime(Shared, Fs.TimeField.Modified, Time, false).Unwrap();
+  const Edited: Fs.EntryInfo := Fs.Stat(Shared).Unwrap();
+  Assert.Equal(Original.Size, Edited.Size);
+  Assert.Equal(Original.ModifiedAt, Edited.ModifiedAt);
+
+  const Failed: Harness.Execution := Check(Folder, 1);
+  Harness.ExpectText(
+    Failed.Output, [
+      'Unknown name x', Row(Work.Directory, 'first.fpasproj', 'failed', 'checked'),
+      Row(Work.Directory, 'second.fpasproj', 'failed', 'checked')
+    ]
+  );
+  const Report: Harness.Execution := Harness.Compiler(Folder, Args, 1);
+  Harness.ExpectText(Report.Output, ['"status":"analysis_failed"', 'Unknown name x']);
+end procedure;
+
+end unit;
+

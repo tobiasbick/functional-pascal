@@ -1,0 +1,70 @@
+// [Documentation](../../../README.md#social-and-media)
+
+unit Pages.Social.Samples;
+
+// Chat from the CUI conversation and media examples.
+public const Chat: array of string := [
+  'Did the data grid make it into 1.1?',
+  'I need it for the billing page.',
+  'It did. 2,000 rows scroll at 60 fps on my laptop.',
+  'Shift and Ctrl clicks select like a spreadsheet.'
+];
+
+// Authors from the CUI conversation and media examples.
+public const Authors: array of string := ['Tomas Rivera', 'Priya Nair', 'Maya Okafor'];
+
+// Bodies from the CUI conversation and media examples.
+public const Bodies: array of string := [
+  'The new numbers match the staging run. I would still test the import on a large file before Friday.',
+  'Agreed. I have a 2 GB export we can use.',
+  'Scheduled it for 3 pm.'
+];
+
+// Times from the CUI conversation and media examples.
+public const Times: array of string := ['2h', '1h', '40m'];
+
+// People from the CUI conversation and media examples.
+public const People: array of string := [
+  'Maya Okafor',
+  'Jonas Berg',
+  'Priya Nair',
+  'Lena Fischer',
+  'Aiko Tanaka',
+  'Daniel Mensah',
+  'Rosa Delgado'
+];
+
+// Titles from the CUI conversation and media examples.
+public const Titles: array of string := [
+  'Faster exports',
+  'ARM64 runners',
+  'Shortcuts everywhere',
+  'Smaller downloads'
+];
+
+// Descriptions from the CUI conversation and media examples.
+public const Descriptions: array of string := [
+  'A 900 file project now exports in 40 seconds, down from four minutes.',
+  'Linux and macOS jobs can run on ARM64 machines in every plan.',
+  'Every action in the editor has a key, listed under Help, Shortcuts.',
+  'The desktop app is 38 MB lighter after dropping the bundled browser.'
+];
+
+// Cities from the CUI conversation and media examples.
+public const Cities: array of string := ['Kyoto', 'Lisbon', 'Reykjavik', 'Oaxaca', 'Hanoi'];
+
+// Metrics from the CUI conversation and media examples.
+public const Metrics: array of string := [
+  'Revenue',
+  'Active users',
+  'Churn',
+  'Latency',
+  'Builds',
+  'Uptime'
+];
+
+// Values from the CUI conversation and media examples.
+public const Values: array of string := ['$48.2k', '12,408', '1.7%', '182 ms', '1,204', '99.98%'];
+
+end unit;
+

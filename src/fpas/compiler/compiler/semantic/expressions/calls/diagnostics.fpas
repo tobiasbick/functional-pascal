@@ -1,0 +1,292 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Calls.Diagnostics;
+
+uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Spelling as TypeText;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Source;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// A formal parameter as displayed in an argument diagnostic.
+public type Parameter = record
+  // One-based written argument index.
+  public Index: int64;
+  // Formal label if the callable exposes one.
+  public Name: string := '';
+  // Declared passing mode and checked type.
+  public Mode: string;
+  // Checked type of the parameter.
+  public TypeId: int64;
+end record;
+
+function Describe(State: Model.WorkspaceSemantics; Id: int64): string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if (Shape.Tag = Types.Kind.ArrayValue) and (Shape.Parts.Length() = 1) then
+    const Length: string := if Shape.Name = '' then
+      ''
+    else
+      ' length ' + Shape.Name
+    end if;
+    return 'array of ' + Describe(State, Shape.Parts[0]) + Length;
+  end if;
+
+  if Shape.Name <> '' then
+    return Shape.Name;
+  end if;
+
+  if (Shape.Tag = Types.Kind.OptionValue) and (Shape.Parts.Length() = 1) then
+    return 'option of ' + Describe(State, Shape.Parts[0]);
+  end if;
+
+  if (Shape.Tag = Types.Kind.ForeignPointer) and (Shape.Parts.Length() = 1) then
+    return 'cpointer of ' + Describe(State, Shape.Parts[0]);
+  end if;
+
+  if Shape.Declaration >= 0 then
+    const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+    return Entry.Name;
+  end if;
+
+  return 'an unresolved type';
+end function;
+
+// Enrich an unknown parameter Issue with the first eight explicit formal names.
+// Offset skips parameters supplied implicitly by the caller.
+function ParameterNames(
+  Issue: Source.Diagnostic;
+  Spelling: string;
+  Names: array of string;
+  Offset: int64
+): Source.Diagnostic;
+begin
+  const Past: int64 := if Names.Length() - Offset > 8 then
+    Offset + 8
+  else
+    Names.Length()
+  end if;
+  var ExpectedNames: array of string := [];
+  var Display: string := '';
+  for Index: int64 := Offset to Past - 1 do
+    if ExpectedNames.Length() > 0 then
+      Display := Display + ', ';
+    end if;
+
+    ExpectedNames := ExpectedNames + [Names[Index]];
+    Display := Display + '''' + Names[Index] + '''';
+  end for;
+  var Hint: string := 'Remove this argument. The call takes no explicit parameters.';
+  if ExpectedNames.Length() > 0 then
+    Hint := 'Write ''Parameter := Value'' with a declared name. Parameter names: ' + Display + '.';
+    if Past < Names.Length() then
+      Hint := Hint + ' See the signature for the remaining names.';
+    end if;
+  end if;
+
+  return Issue with
+    Help := Hint;
+    Expected := Some(
+      Source.Expectation(Kind := 'parameter-name', Expected := ExpectedNames, Found := Spelling)
+    );
+  end with;
+end function;
+
+// Report unknown Spelling at Where in UnitData. Skip the first Offset implicit parameters in Names.
+public procedure Unknown(
+  var UnitData: Model.UnitSemantics;
+  Spelling: string;
+  Where: Nodes.Span;
+  Names: array of string;
+  Offset: int64
+);
+begin
+  const Document: Directives.Document := UnitData.Source.Document;
+  const Issue: Source.Diagnostic := Source.NextRange(
+    UnitData.Problems, Document.Path, Document.Text, Where.StartByte, Where.EndByte,
+    'Unknown parameter ' + Spelling, Codes.UnknownParameter, 'check'
+  );
+  const Enriched: Source.Diagnostic := ParameterNames(Issue, Spelling, Names, Offset);
+  UnitData.Problems := UnitData.Problems + [Enriched];
+end procedure;
+
+function LabelText(State: Model.WorkspaceSemantics; Formal: Parameter): string;
+begin
+  const Name: string := if Formal.Name = '' then
+    'argument ' + Source.FormatDecimal(Formal.Index)
+  else
+    'parameter ' + Formal.Name
+  end if;
+  return Name + ' (' + Formal.Mode + ' ' + Describe(State, Formal.TypeId) + ')';
+end function;
+
+function ArgumentInfo(Formal: Parameter): Source.ArgumentInfo;
+begin
+  return Source.ArgumentInfo(Index := Formal.Index, Parameter := Formal.Name, Mode := Formal.Mode);
+end function;
+
+// Report a mode mismatch for Formal at Node in UnitData. State supplies the type name.
+// WithVar records whether the argument starts with var.
+public procedure Mode(
+  var UnitData: Model.UnitSemantics;
+  State: Model.WorkspaceSemantics;
+  Formal: Parameter;
+  Node: Nodes.Node;
+  WithVar: boolean
+);
+begin
+  const Message: string := if WithVar then
+    'var argument requires a var parameter'
+  else
+    'Expected var before argument for var parameter'
+  end if;
+  const Help: string := if WithVar then
+    'Pass the value without ''var''.'
+  else
+    'Pass a mutable place with ''var'', for example ''var Counter''.'
+  end if;
+  const Document: Directives.Document := UnitData.Source.Document;
+  const First: Tokens.Token := Tokens.Read(Document, Node.StartByte);
+  var Issue: Source.Diagnostic := Source.NextRange(
+    UnitData.Problems, Document.Path, Document.Text, First.At, First.Past,
+    Message + ' for ' + LabelText(State, Formal) + '.', Codes.PassingMode, 'check'
+  );
+  Issue.Help := Help;
+  Issue.Argument := Some(ArgumentInfo(Formal));
+  Issue.Expected := Some(
+    Source.Expectation(
+      Kind := 'passing-mode', Expected := [Formal.Mode],
+      Found := if WithVar then
+        'var'
+      else
+        'value'
+      end if
+    )
+  );
+  UnitData.Problems := UnitData.Problems + [Issue];
+end procedure;
+
+// Report the type mismatch at Node in UnitData. State resolves Actual and the type of Formal.
+public procedure Mismatch(
+  var UnitData: Model.UnitSemantics;
+  State: Model.WorkspaceSemantics;
+  Formal: Parameter;
+  Node: Nodes.Node;
+  Actual: int64
+);
+begin
+  const Found: string := Describe(State, Actual);
+  const Document: Directives.Document := UnitData.Source.Document;
+  var Issue: Source.Diagnostic := Source.NextRange(
+    UnitData.Problems, Document.Path,
+    Document.Text,
+    Node.StartByte,
+    Node.EndByte,
+    'Argument has a different type for ' + LabelText(State, Formal) + ', found ' + Found + '.',
+    Codes.ArgumentType,
+    'check'
+  );
+  Issue.Argument := Some(ArgumentInfo(Formal));
+  Issue.Expected := Some(
+    Source.Expectation(Kind := 'type', Expected := [Describe(State, Formal.TypeId)], Found := Found)
+  );
+  UnitData.Problems := UnitData.Problems + [Issue];
+end procedure;
+
+// Annotate UnitData diagnostics from FirstIssue with the call of Target in State.
+// Shape describes the signature. Args identifies the supplied arguments.
+public procedure Context(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Target: Model.Expression;
+  Shape: Types.TypeInfo;
+  Args: array of Binding.Argument;
+  FirstIssue: int64
+);
+begin
+  const Labels: array of string := Binding.Names(State, Target);
+  const Offset: int64 := Binding.ReceiverOffset(State, Target);
+  const Count: int64 := Shape.Parts.Length() - 1;
+  var Name: string := Target.BuiltinName;
+  var Notes: array of Source.RelatedLocation := [];
+  if Target.SymbolId >= 0 then
+    const Entry: Model.Symbol := Model.SymbolAt(State, Target.SymbolId);
+    Name := Entry.Name;
+    if (Entry.OwnerUnit >= 0) and (Entry.NameSpan.StartByte >= 0) then
+      const Doc: Directives.Document := State.Units[Entry.OwnerUnit].Source.Document;
+      Notes := [
+        Source.RelatedLocation(
+          Message := 'Declaration of ' + Name + '.',
+          Source := Source.Locate(Doc.Path, Doc.Text, Entry.NameSpan.StartByte)
+        )
+      ];
+    end if;
+  end if;
+  var Used: dict of int64 to boolean := [:];
+  for Item: Binding.Argument in Args do
+    Used[Item.Slot] := true;
+  end for;
+  var Info: Source.CallInfo := Source.CallInfo(
+    Signature := Name + '(',
+    Provided := [],
+    Missing := []
+  );
+  for Slot: int64 := Offset to Count - 1 do
+    const SlotName: string := if (Slot < Labels.Length()) and (Labels[Slot] <> '') then
+      Labels[Slot]
+    else
+      '#' + Source.FormatDecimal(Slot - Offset + 1)
+    end if;
+    if Slot > Offset then
+      Info.Signature := Info.Signature + '; ';
+    end if;
+
+    if (Slot < Shape.Borrows.Length()) and Shape.Borrows[Slot] then
+      Info.Signature := Info.Signature + 'var ';
+    end if;
+
+    Info.Signature := Info.Signature + SlotName + ': ' + TypeText.Display(
+      State,
+      Shape.Parts[Slot],
+      UnitData.UnitId
+    );
+    if Slot in Used then
+      Info.Provided := Info.Provided + [SlotName];
+    else
+      Info.Missing := Info.Missing + [SlotName];
+    end if;
+  end for;
+
+  Info.Signature := Info.Signature + ')';
+  const Returned: string := TypeText.Display(State, Shape.Parts[Count], UnitData.UnitId);
+  if Returned <> '' then
+    Info.Signature := Info.Signature + ': ' + Returned;
+  end if;
+
+  for Index: int64 := FirstIssue to UnitData.Problems.Length() - 1 do
+    var Issue: Source.Diagnostic := UnitData.Problems[Index];
+    case Issue.Code of
+      when Codes.MissingArgument:
+        Issue.Help := 'Supply each missing parameter. Use Name := value for a named argument.';
+      when Codes.ExtraArgument:
+        Issue.Help := 'Remove the extra arguments or check the selected routine.';
+      when Codes.DuplicateArgument:
+        Issue.Help := 'Pass each parameter once. Positional arguments also occupy named slots.';
+      when Codes.ArgumentType, Codes.PassingMode, Codes.UnknownParameter:
+        null;
+      else
+        continue;
+    end case;
+
+    Issue.Call := Some(Info);
+    Issue.Related := Issue.Related + Notes;
+    UnitData.Problems[Index] := Issue;
+  end for;
+end procedure;
+
+end unit;
+

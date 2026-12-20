@@ -1,0 +1,186 @@
+// [Documentation](../../../../../docs/pascal/std/ai/openai.md#responses)
+
+unit Std.Ai.OpenAi.Responses;
+
+uses Std.Ai.OpenAi.Model as Model;
+uses Std.Text.Json as Json;
+
+// Parse one response or event from Data. Reject API errors even in HTTP success responses.
+public function Parse(Data: array of uint8): result of (Json.JsonDocument, Model.ApiError);
+ensures (Answer: result of (Json.JsonDocument, Model.ApiError)): not Answer.IsOk()
+  or (Answer.Unwrap().NodeCount() > 0);
+begin
+  case Json.Parse(Data) of
+    when Error(_):
+      return Error(Model.ApiError.InvalidResponse);
+    when Ok(const Doc: Json.JsonDocument):
+      if not (Doc.GetNode(Doc.Root).Value is Json.JsonValue.ObjectValue(_, _)) then
+        return Error(Model.ApiError.InvalidResponse);
+      end if;
+
+      case Json.Field(Doc, Doc.Root, 'error') of
+        when Some(const At: int64):
+          if not (Doc.GetNode(At).Value is Json.JsonValue.NullValue) then
+            return Error(Model.ApiError.ServerError);
+          end if;
+        when None:
+          null;
+      end case;
+
+      return Ok(Doc);
+  end case;
+end function;
+
+// Read the array at At in Doc and return its node indices.
+public function Items(
+  Doc: Json.JsonDocument;
+  At: int64
+): result of (array of int64, Model.ApiError);
+requires (At >= 0) and (At < Doc.NodeCount());
+begin
+  case Doc.GetNode(At).Value of
+    when Json.JsonValue.ArrayValue(const Values: array of int64):
+      return Ok(Values);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(Model.ApiError.InvalidResponse);
+  end case;
+end function;
+
+// Read string Name from Parent in Doc. Only optional fields accept null or absence as empty text.
+public function Text(
+  Doc: Json.JsonDocument;
+  Parent: int64;
+  Name: string;
+  Required: boolean
+): result of (string, Model.ApiError);
+requires (Parent >= 0) and (Parent < Doc.NodeCount());
+ensures (Answer: result of (string, Model.ApiError)): not Required or not Answer.IsOk()
+  or (Answer.Unwrap() <> '');
+begin
+  case Json.Field(Doc, Parent, Name) of
+    when Some(const At: int64):
+      case Doc.GetNode(At).Value of
+        when Json.JsonValue.StringValue(const Value: string):
+          if not Required or (Value <> '') then
+            return Ok(Value);
+          end if;
+        when Json.JsonValue.NullValue:
+          if not Required then
+            return Ok('');
+          end if;
+        when Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+          return Error(Model.ApiError.InvalidResponse);
+      end case;
+    when None:
+      if not Required then
+        return Ok('');
+      end if;
+  end case;
+
+  return Error(Model.ApiError.InvalidResponse);
+end function;
+
+// Return the nonnegative index field of Parent in Doc.
+public function Index(Doc: Json.JsonDocument; Parent: int64): result of (int64, Model.ApiError);
+requires (Parent >= 0) and (Parent < Doc.NodeCount());
+ensures (Answer: result of (int64, Model.ApiError)): not Answer.IsOk() or (Answer.Unwrap() >= 0);
+begin
+  case Json.Field(Doc, Parent, 'index') of
+    when Some(const At: int64):
+      case Json.TryToInt64(Doc.GetNode(At).Value) of
+        when Some(const Value: int64) if Value >= 0:
+          return Ok(Value);
+        when Some(_), None:
+          null;
+      end case;
+    when None:
+      null;
+  end case;
+
+  return Error(Model.ApiError.InvalidResponse);
+end function;
+
+function DataRows(Doc: Json.JsonDocument): result of (array of int64, Model.ApiError);
+begin
+  case Json.Field(Doc, Doc.Root, 'data') of
+    when Some(const At: int64):
+      return Items(Doc, At);
+    when None:
+      return Error(Model.ApiError.InvalidResponse);
+  end case;
+end function;
+
+// Extract model identifiers from Doc in server order.
+public function Models(Doc: Json.JsonDocument): result of (array of string, Model.ApiError);
+ensures (Answer: result of (array of string, Model.ApiError)): not Answer.IsOk()
+  or (Answer.Unwrap().Length() < Doc.NodeCount());
+begin
+  const Rows: array of int64 := try DataRows(Doc);
+  var Ids: array of string := [];
+  for Row: int64 in Rows do
+    Ids := Ids + [try Text(Doc, Row, 'id', true)];
+  end for;
+
+  return Ok(Ids);
+end function;
+
+function Vector(Doc: Json.JsonDocument; Row: int64): result of (array of float64, Model.ApiError);
+begin
+  const Field: option of int64 := Json.Field(Doc, Row, 'embedding');
+  if Field = None then
+    return Error(Model.ApiError.InvalidResponse);
+  end if;
+  const Elements: array of int64 := try Items(Doc, Field.Unwrap());
+  if Elements.Length() = 0 then
+    return Error(Model.ApiError.InvalidResponse);
+  end if;
+
+  var Values: array of float64 := [];
+  for At: int64 in Elements do
+    case Json.TryToFloat64(Doc.GetNode(At).Value) of
+      when Some(const Number: float64):
+        Values := Values + [Number];
+      when None:
+        return Error(Model.ApiError.InvalidResponse);
+    end case;
+  end for;
+
+  return Ok(Values);
+end function;
+
+// Return Count equal-width vectors from Doc in input order. Reject missing or duplicate indices.
+public function Embeddings(
+  Doc: Json.JsonDocument;
+  Count: int64
+): result of (array of array of float64, Model.ApiError);
+requires Count > 0;
+ensures (Answer: result of (array of array of float64, Model.ApiError)): not Answer.IsOk()
+  or (Answer.Unwrap().Length() = Count);
+begin
+  const Rows: array of int64 := try DataRows(Doc);
+  if Rows.Length() <> Count then
+    return Error(Model.ApiError.InvalidResponse);
+  end if;
+
+  const Empty: array of float64 := [];
+  var Vectors: array of array of float64 := array.CreateFilled(Count, Empty);
+  var Width: int64 := 0;
+  for Row: int64 in Rows do
+    const Position: int64 := try Index(Doc, Row);
+    if (Position >= Count) or (Vectors[Position].Length() <> 0) then
+      return Error(Model.ApiError.InvalidResponse);
+    end if;
+    const Values: array of float64 := try Vector(Doc, Row);
+    if (Width <> 0) and (Values.Length() <> Width) then
+      return Error(Model.ApiError.InvalidResponse);
+    end if;
+
+    Width := Values.Length();
+    Vectors[Position] := Values;
+  end for;
+
+  return Ok(Vectors);
+end function;
+
+end unit;
+

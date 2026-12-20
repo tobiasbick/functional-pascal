@@ -1,0 +1,44 @@
+// [Documentation](../../../README.md#motion)
+
+unit Pages.Motion.Update;
+
+uses Std.Ui.Gui.Motion as Mo;
+
+uses Pages.Motion.State as Local;
+
+// Apply Input to S.
+public function Update(S: Local.State; Input: Local.Action): Local.State;
+begin
+  var Next: Local.State := S;
+  case Input of
+    when Local.Action.Replay:
+      Next.Replay := S.Replay + 1;
+    when Local.Action.Ignore:
+      null;
+    when Local.Action.Change(const Index: int64, const E: Mo.Event):
+      case E of
+        when Mo.Event.Complete:
+          null;
+        when Mo.Event.Select(const Tab: int64):
+          Next.Tab := Tab;
+        when Mo.Event.Seek(const P: float32):
+          Next.Progress := P;
+        when Mo.Event.Switch(const On: boolean):
+          Next.Enabled[Index] := On;
+        when Mo.Event.Player(const V: Mo.Transport):
+          Next.Playing := V.Playing;
+          Next.Position := V.Position;
+          if V.Playing then
+            Next.Position := V.Position + V.Elapsed;
+            if Next.Position > 222.0 then
+              Next.Position := 0.0;
+            end if;
+          end if;
+      end case;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

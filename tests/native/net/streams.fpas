@@ -1,0 +1,35 @@
+// [Documentation](../../../docs/pascal/std/net/http.md#tests)
+
+unit Tests.Native.Net.Streams;
+
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('live')
+@Test.InlineData('total')
+@Test.InlineData('bytes')
+@Test.TimeLimit(300000)
+procedure LongHttpStream(Mode: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/net/http_stream.fpas');
+  Harness.Compile(Work.Directory, Source, 'stream.exe');
+  const Run: Child.RunOutput := Child.Run(
+    Harness.Join(Work.Directory, 'stream.exe'), [Mode],
+    Child.RunLimits(TimeoutMs := 270000)
+  ).Unwrap();
+  if Run.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(Utf8.Decode(Run.Stderr).Unwrap());
+  end if;
+
+  Assert.Equal('ok', Strings.Trim(Utf8.Decode(Run.Stdout).Unwrap()));
+end procedure;
+
+end unit;
+

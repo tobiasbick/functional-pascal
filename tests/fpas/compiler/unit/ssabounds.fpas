@@ -1,0 +1,215 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Tests.Fpas.Compiler.Unit.SsaBounds;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.BoundsCheckElimination as Bounds;
+uses Compiler.Ssa.Passes.StrengthReduction as Reduction;
+uses Compiler.Ssa.Verify as Verify;
+
+const Word: uint64 := Op.TypeInt64;
+const Flag: uint64 := Op.TypeBoolean;
+const Arr: uint64 := 20;
+
+function NewGraph(
+  EntryTypes: array of uint64;
+  ResultType: uint64;
+  ValueTypes: array of uint64;
+  Blocks: array of Ssa.Block
+): Ssa.Graph;
+begin
+  return Ssa.Graph(
+    ParameterCount := EntryTypes.Length(),
+    EntryTypes := EntryTypes,
+    EntryRoles := array.CreateFilled(EntryTypes.Length(), Op.RoleValue),
+    EntrySlots := array.CreateFilled(EntryTypes.Length(), -1),
+    ResultType := ResultType,
+    ValueTypes := ValueTypes,
+    ValueRoles := array.CreateFilled(ValueTypes.Length(), Op.RoleValue),
+    ValueTraced := array.CreateFilled(ValueTypes.Length(), false),
+    Blocks := Blocks
+  );
+end function;
+
+function Read(Id: int64; ArrId: int64; Index: int64): Ssa.Instruction;
+begin
+  return Ssa.Instruction(
+    Kind := Op.GetIndex,
+    Destination := Id,
+    Inputs := [ArrId, Index],
+    Aux1 := 1,
+    Pc := Id
+  );
+end function;
+
+function Optimized(Graph: Ssa.Graph): Ssa.Graph;
+begin
+  Assert.Equal('', Verify.Check(Graph));
+  const Output: Ssa.Graph := Bounds.Optimize(Graph);
+  Assert.Equal('', Verify.Check(Output));
+  Assert.Equal(Output, Bounds.Optimize(Output));
+  return Output;
+end function;
+
+@Test.Fact
+procedure ReusesCheckedIndexAcrossCopiesBlocksAndMultipleArrays();
+begin
+  var Input: Ssa.Graph := NewGraph(
+    [Arr, Arr, Word, Word],
+    Word,
+    [Arr, Arr, Word, Word, Word, Word, Word, Word, Word],
+    [
+      Ssa.Block(
+        Parameters := [0, 1, 2, 3],
+        Operations := [Read(4, 0, 2), Read(5, 0, 2), Read(6, 1, 2)],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 7, Inputs := [2], Pc := 7),
+          Read(8, 0, 7)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 8
+      )
+    ]
+  );
+  var Expected: Ssa.Graph := Input;
+  Expected.Blocks[0].Operations[1].Kind := Op.ProvenElementRead;
+  Expected.Blocks[1].Operations[1].Kind := Op.ProvenElementRead;
+  Assert.Equal(Expected, Optimized(Input));
+end procedure;
+
+@Test.Fact
+procedure IntersectsBoundsAcrossWordBoundaries();
+begin
+  const EntryTypes: array of uint64 := [Arr, Flag] + array.CreateFilled(33, Word);
+  const Input: Ssa.Graph := NewGraph(
+    EntryTypes, Word, EntryTypes + array.CreateFilled(67, Word),
+    [
+      Ssa.Block(
+        Parameters := array.Generate(
+          35, function(I: int64): int64 begin
+            return I;
+          end function
+        ),
+        Terminator := Op.TermBranch, Operand := 1,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(
+        Operations := array.Generate(
+          33, function(I: int64): Ssa.Instruction begin
+            return Read(35 + I, 0, 2 + I);
+          end function
+        ),
+        Edges := [Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := array.Generate(
+          32, function(I: int64): Ssa.Instruction begin
+            return Read(68 + I, 0, 2 + I);
+          end function
+        ),
+        Edges := [Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := [Read(100, 0, 33), Read(101, 0, 34)],
+        Terminator := Op.TermReturn, Operand := 101
+      )
+    ]
+  );
+  // Both paths read index 33. Only the first path reads index 34.
+  var Expected: Ssa.Graph := Input;
+  Expected.Blocks[3].Operations[0].Kind := Op.ProvenElementRead;
+  Assert.Equal(Expected, Optimized(Input));
+end procedure;
+
+@Test.Fact
+procedure ProvesAscendingLoopBoundsWithLengthGuard();
+begin
+  const Input: Ssa.Graph := NewGraph(
+    [Arr],
+    Word,
+    [Arr, Word, Word, Word, Word, Flag, Word, Word, Word, Word],
+    [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.ConstBits,
+            Destination := 1,
+            Bits := 0,
+            HasBits := true,
+            Pc := 1
+          )
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [1, 1])]
+      ),
+      Ssa.Block(
+        Parameters := [2, 3],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Length, Destination := 4, Inputs := [0], Pc := 4),
+          Ssa.Instruction(
+            Kind := Op.Compare,
+            Destination := 5,
+            Inputs := [2, 4],
+            Aux0 := 2,
+            Pc := 5
+          )
+        ],
+        Terminator := Op.TermBranch,
+        Operand := 5,
+        Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Read(6, 0, 2),
+          Ssa.Instruction(Kind := Op.Add, Destination := 7, Inputs := [3, 6], Pc := 7),
+          Ssa.Instruction(
+            Kind := Op.ConstBits,
+            Destination := 8,
+            Bits := 1,
+            HasBits := true,
+            Pc := 8
+          ),
+          Ssa.Instruction(Kind := Op.Add, Destination := 9, Inputs := [2, 8], Pc := 9)
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [9, 7])]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 3)
+    ]
+  );
+  var Expected: Ssa.Graph := Input;
+  Expected.Blocks[2].Operations[0].Kind := Op.ProvenElementRead;
+  Assert.Equal(Expected, Optimized(Input));
+
+  var Loop: Ssa.Graph := Input;
+  Loop.ValueTypes := Loop.ValueTypes + [Word];
+  Loop.ValueRoles := Loop.ValueRoles + [Op.RoleValue];
+  Loop.ValueTraced := Loop.ValueTraced + [false];
+  Loop.Blocks[0].Operations := Loop.Blocks[0].Operations + [
+    Ssa.Instruction(Kind := Op.ConstBits, Destination := 10, Bits := 4, HasBits := true)
+  ];
+  Loop.Blocks[2].Operations[0] := Ssa.Instruction(
+    Kind := Op.Modulo,
+    Destination := 6,
+    Inputs := [2, 10],
+    Pc := 6
+  );
+  Assert.Equal('', Verify.Check(Loop));
+  const Reduced: Ssa.Graph := Reduction.Optimize(Loop);
+  Assert.Equal('', Verify.Check(Reduced));
+  Assert.Equal(Op.BitAnd, Reduced.Blocks[2].Operations[1].Kind);
+  Loop.Blocks[0].Operations[0].Bits := $ffffffffffffffff;
+  Assert.Equal(Loop, Reduction.Optimize(Loop));
+end procedure;
+
+end unit;
+

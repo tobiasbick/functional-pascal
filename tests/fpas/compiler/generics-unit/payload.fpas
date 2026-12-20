@@ -1,0 +1,21 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+unit Payload;
+
+// Imported scalar case label.
+public const Expected: int64 := 17;
+
+// A concrete type imported by a deferred generic routine.
+public type Item = record
+  // Value read after the defining unit has been lowered.
+  public Value: int64;
+end record;
+
+// Construct an item for a later specialization.
+public function Make(Value: int64): Item;
+begin
+  return Item(Value := Value);
+end function;
+
+end unit;
+

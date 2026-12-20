@@ -1,0 +1,304 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Support.Editing;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses App.State as Model;
+uses Pages.Inputs.State as Fields;
+uses Pages.SmartInputs.State as Smart;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Inspection as Inspect;
+uses Tests.Support.Steps as Steps;
+
+type Frame = Host.Presentation;
+
+type Input = Gui.Input;
+
+type Msg = Model.Message;
+
+// Enter and delete a whole Unicode scalar in a masked field. Check that edits stay in the active field.
+public procedure Inputs(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.Equal('Maya Okafor', Start.After.Fields.Name);
+  Assert.Equal('maya@example.com', Start.After.Fields.Email);
+  Assert.Equal('design, c99, native', Start.After.Fields.Topics);
+  Assert.Equal('418', Start.After.Fields.Code);
+  Assert.Equal(119, Start.After.Fields.Brand.Red);
+  Assert.Equal(71, Start.After.Fields.Brand.Green);
+  Assert.Equal(255, Start.After.Fields.Brand.Blue);
+  Assert.Equal(2026, Start.After.Fields.Due.Year);
+  Assert.Equal(11, Start.After.Fields.Due.Month);
+  Assert.Equal(14, Start.After.Fields.Due.Day);
+  const Email: Gui.Bounds := Inspect.Item(Start, 'email').Area;
+  const Name: Gui.Bounds := Inspect.Item(Start, 'name').Area;
+  Assert.IsTrue(Name.X + Name.Width < Email.X);
+  Assert.IsTrue(Inspect.Has(Start, 'We never share your email.'));
+  const Password: Gui.Bounds := Inspect.Item(Start, 'password').Area;
+  const Query: Gui.Bounds := Inspect.Item(Start, 'search').Area;
+  Assert.IsTrue(Password.X + Password.Width < Query.X);
+  Assert.IsTrue(Inspect.Item(Start, 'bio').Area.Width > Name.Width + Email.Width);
+  const Focus: Frame := Steps.Click(var D, Start, 'password');
+  const Typed: Frame := Steps.Send(var D, Focus, [Input.EnterText('ä界')]);
+  Assert.Equal([Msg.Edit(Fields.Message.Password('ä界'))], Typed.Shot.Messages);
+  const Deleted: Frame := Steps.Key(var D, Typed, 4);
+  Assert.Equal('ä', Deleted.After.Fields.Password);
+  const Target: Frame := Steps.Click(var D, Deleted, 'search');
+  const Search: Frame := Steps.Send(var D, Target, [Input.EnterText('λ')]);
+  Assert.Equal('λ', Search.After.Fields.Query);
+  Assert.Equal(None, Inspect.Item(Search, 'password').Value);
+  Assert.IsTrue(Inspect.Has(Search, 'Use 8 or more characters.'));
+  Assert.Equal(Some('λ'), Inspect.Item(Search, 'search').Value);
+  Assert.Equal('ä', Search.After.Fields.Password);
+  const Body: Frame := Steps.Click(var D, Search, 'bio');
+  const Changed: Frame := Steps.Send(var D, Body, [Input.EnterText('文')]);
+  Assert.Equal(Start.After.Fields.About.Length() + 1, Changed.After.Fields.About.Length());
+  const Undo: Frame := Steps.Key(var D, Changed, 4);
+  Assert.Equal(Start.After.Fields.About, Undo.After.Fields.About);
+  const ReturnToSearch: Frame := Steps.Click(var D, Undo, 'search');
+  const LastChar: Frame := Steps.Key(var D, ReturnToSearch, 12);
+  const Erased: Frame := Steps.Key(var D, LastChar, 4);
+  Assert.Equal('', Erased.After.Fields.Query);
+  const Restored: Frame := Steps.Send(
+    var D,
+    Erased,
+    [Input.Keyboard(40, true, 2), Input.Keyboard(40, false, 0)]
+  );
+  Assert.Equal('λ', Restored.After.Fields.Query);
+  const Blurred: Frame := Steps.Key(var D, Restored, 3);
+  const Code: Frame := Steps.Click(var D, Blurred, 'otp');
+  const Filled: Frame := Steps.Send(var D, Code, [Input.EnterText('7-')]);
+  Assert.Equal('4187', Filled.After.Fields.Code);
+  Assert.Empty(Inspect.Layers(Filled, Gui.Layer.Toast));
+  const Complete: Frame := Steps.Send(var D, Filled, [Input.EnterText('-x89')]);
+  Assert.Equal('4187x8', Complete.After.Fields.Code);
+  Assert.Equal(None, Inspect.Item(Complete, 'otp').Value);
+  Assert.Empty(Inspect.Item(Complete, 'otp').Texts);
+  discard Inspect.SingleToast(Complete, 'Code entered');
+  const Quiet: Frame := Steps.Send(var D, Complete, []);
+  discard Inspect.SingleToast(Quiet, 'Code entered');
+  Assert.Empty(Quiet.Shot.Messages);
+  const Escaped: Frame := Steps.Key(var D, Quiet, 3);
+  Assert.IsFalse(Gui.Find(Escaped.Shot, 'otp').Unwrap().Focused);
+
+  // The confirmation can cover the number buttons after scrolling to the pickers.
+  const Card: Gui.Overlay := Inspect.SingleToast(Escaped, 'Code entered');
+  Assert.Equal(1, Card.Parts.Length());
+  const Closed: Frame := Steps.Tap(var D, Escaped, Inspect.Point(Card.Parts[0].Area));
+  const Ready: Frame := Steps.Send(var D, Closed, []);
+  Assert.Empty(Inspect.Layers(Ready, Gui.Layer.Toast));
+
+  const Next: Frame := Steps.Reveal(var D, Ready, 'new-pw');
+  const Strong: Frame := Steps.Click(var D, Next, 'new-pw');
+  const More: Frame := Steps.Send(var D, Strong, [Input.EnterText('A2!')]);
+  Assert.Equal(4, More.After.Fields.Password.Length());
+  const Short: Frame := Steps.Key(var D, More, 4);
+  Assert.Equal(3, Short.After.Fields.Password.Length());
+  const Row: Frame := Steps.Reveal(var D, Short, 'due');
+  const Due: Gui.Bounds := Gui.Find(Row.Shot, 'due').Unwrap().Area;
+  const Seats: Gui.Bounds := Gui.Find(Row.Shot, 'qty').Unwrap().Area;
+  Assert.Equal(Due.Y, Seats.Y);
+  Assert.IsTrue(Due.X + Due.Width < Seats.X);
+  Assert.Empty(Inspect.Layers(Row, Gui.Layer.Popup));
+  const Calendar: Frame := Steps.Click(var D, Row, 'due');
+  discard Inspect.Popup(Calendar);
+  const Dismiss: Frame := Steps.Key(var D, Calendar, 3);
+  Assert.Empty(Inspect.Layers(Dismiss, Gui.Layer.Popup));
+  Assert.IsTrue(Inspect.Item(Dismiss, 'due').Focused);
+  Assert.Equal(Start.After.Fields.Due, Dismiss.After.Fields.Due);
+  Assert.Empty(Dismiss.Shot.Messages);
+  const Plus: Frame := Steps.Tap(var D, Dismiss, Steps.Move(Dismiss, 'qty', 0.96, 0.5));
+  Assert.Equal(4.0, Plus.After.Fields.Seats);
+  const Minus: Frame := Steps.Tap(var D, Plus, Steps.Move(Plus, 'qty', 0.89, 0.5));
+  Assert.Equal(3.0, Minus.After.Fields.Seats);
+  const Entry: Frame := Steps.Tap(var D, Minus, Steps.Move(Minus, 'qty', 0.3, 0.5));
+  const Increment: Frame := Steps.Send(var D, Entry, [Input.Keyboard(9, true, 1)]);
+  Assert.Equal(13.0, Increment.After.Fields.Seats);
+  const Up: Frame := Steps.Send(var D, Increment, [Input.Keyboard(9, false, 0)]);
+  const Invalid: Frame := Steps.Send(var D, Up, [Input.EnterText('x')]);
+  const Rejected: Frame := Steps.Key(var D, Invalid, 2);
+  Assert.Equal(13.0, Rejected.After.Fields.Seats);
+  const EnterAgain: Frame := Steps.Tap(var D, Rejected, Steps.Move(Rejected, 'qty', 0.3, 0.5));
+  const Tail: Frame := Steps.Key(var D, EnterAgain, 12);
+  const Number: Frame := Steps.Send(var D, Tail, [Input.EnterText('300')]);
+  const Enter: Frame := Steps.Key(var D, Number, 2);
+  Assert.Equal(99.0, Enter.After.Fields.Seats);
+  const Limit: Frame := Steps.Tap(var D, Enter, Steps.Move(Enter, 'qty', 0.96, 0.5));
+  Assert.Equal(99.0, Limit.After.Fields.Seats);
+end procedure;
+
+// Commit a draft by moving focus. Check that the neighbouring money field stays untouched.
+public procedure SmartFields(var D: Gui.Driver; Start: Frame);
+begin
+  const Focus: Frame := Steps.Click(var D, Start, 'title');
+  const Typed: Frame := Steps.Send(var D, Focus, [Input.EnterText('Road 你好')]);
+  Assert.Empty(Typed.Shot.Messages);
+  Assert.Equal(Start.After.Smart.Roadmap, Typed.After.Smart.Roadmap);
+  const Commit: Frame := Steps.Tap(var D, Typed, Steps.Move(Typed, 'url', 0.5, 0.5));
+  Assert.Equal('Road 你好', Commit.After.Smart.Roadmap);
+  const Url: Frame := Steps.Send(var D, Commit, [Input.EnterText('x')]);
+  Assert.Equal([Msg.Smart(Smart.Message.SetUrl('cui.devx'))], Url.Shot.Messages);
+  const Money: Frame := Steps.Tap(var D, Url, Steps.Move(Url, 'amount', 0.5, 0.5));
+  const Stable: Frame := Steps.Key(var D, Money, 2);
+  Assert.Equal(1249.5, Stable.After.Smart.Amount);
+  Assert.Equal(98000.0, Stable.After.Smart.Salary);
+end procedure;
+
+// Dismiss the calendar without committing. Move the ruler and release outside the thumb.
+public procedure Pickers(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.Equal(300.0, Gui.Find(Start.Shot, 'range').Unwrap().Area.Width);
+  Assert.Equal(300.0, Gui.Find(Start.Shot, 'stay').Unwrap().Area.Width);
+  Assert.Equal(11, Start.After.Pickers.Range.First.Month);
+  Assert.Equal(9, Start.After.Pickers.StartTime.Hour);
+  Assert.Equal(30, Start.After.Pickers.StartTime.Minute);
+  Assert.Equal(18, Start.After.Pickers.EndTime.Hour);
+  Assert.Equal(45, Start.After.Pickers.EndTime.Minute);
+  const First: Frame := Steps.Tap(var D, Start, Steps.Move(Start, 'inline-range', 0.19, 0.46));
+  Assert.Equal(12, First.After.Pickers.Stay.First.Month);
+  Assert.Equal(0, First.After.Pickers.Stay.Last.Year);
+  const Last: Frame := Steps.Tap(var D, First, Steps.Move(First, 'inline-range', 0.28, 0.58));
+  Assert.Equal(First.After.Pickers.Stay.First, Last.After.Pickers.Stay.First);
+  Assert.IsTrue(Last.After.Pickers.Stay.Last.Day > Last.After.Pickers.Stay.First.Day);
+  const Opened: Frame := Steps.Tap(var D, Last, Steps.Move(Last, 'range', 0.5, 0.5));
+  const Closed: Frame := Steps.Key(var D, Opened, 3);
+  Assert.Equal(Start.After.Pickers.Range, Closed.After.Pickers.Range);
+  Assert.Empty(Closed.Shot.Messages);
+  const Wheel: Frame := Steps.Reveal(var D, Closed, 'day');
+  Assert.Equal(150.0, Inspect.Item(Wheel, 'start').Area.Width);
+  Assert.Equal(150.0, Inspect.Item(Wheel, 'end').Area.Width);
+  const Adjusted: Frame := Steps.Drag(
+    var D,
+    Wheel,
+    Steps.Move(Wheel, 'day', 0.5, 0.5),
+    Steps.Move(Wheel, 'day', 0.5, 0.12)
+  );
+  Assert.IsTrue(Adjusted.After.Pickers.Day > Wheel.After.Pickers.Day);
+  Assert.Equal(Wheel.After.Pickers.Month, Adjusted.After.Pickers.Month);
+  Assert.Equal(Wheel.After.Pickers.Year, Adjusted.After.Pickers.Year);
+  const Clock: Frame := Steps.Reveal(var D, Adjusted, 'dial');
+  const Hour: Frame := Steps.Tap(var D, Clock, Steps.Move(Clock, 'dial', 0.7, 0.3));
+  Assert.Equal(1, Hour.After.Pickers.Dial.Hour);
+  Assert.Equal(25, Hour.After.Pickers.Dial.Minute);
+  const Ruler: Frame := Steps.Reveal(var D, Hour, 'temp');
+  const Dragged: Frame := Steps.Drag(
+    var D,
+    Ruler,
+    Steps.Move(Ruler, 'temp', 0.5, 0.5),
+    Steps.Move(Ruler, 'temp', 0.65, 0.5)
+  );
+  Assert.IsTrue(Dragged.After.Pickers.Temperature < Start.After.Pickers.Temperature);
+  const Released: Frame := Steps.Send(var D, Dragged, [Steps.Move(Ruler, 'temp', 0.8, 0.5)]);
+  Assert.Equal(Dragged.After.Pickers.Temperature, Released.After.Pickers.Temperature);
+  Assert.Equal(Start.After.Pickers.Height, Released.After.Pickers.Height);
+  const Price: Frame := Steps.Reveal(var D, Released, 'price');
+  const Limit: Frame := Steps.Drag(
+    var D,
+    Price,
+    Steps.Move(Price, 'price', 0.2, 0.5),
+    Steps.Move(Price, 'price', 0.98, 0.5)
+  );
+  Assert.Equal(160.0, Limit.After.Pickers.Price.High);
+  Assert.Equal(160.0, Limit.After.Pickers.Price.Low);
+end procedure;
+
+// Collapse and reopen the same branch. The file selection belongs to a different control.
+public procedure Tree(var D: Gui.Driver; Start: Frame);
+begin
+  const Closed: Frame := Steps.Click(var D, Start, 'src');
+  Assert.IsFalse(Closed.After.Data.Branches[0]);
+  const Hidden: Frame := Steps.Send(var D, Closed, []);
+  Assert.IsTrue(Gui.Find(Hidden.Shot, 'components') is Error(_));
+  const Reopen: Frame := Steps.Click(var D, Hidden, 'src');
+  const Visible: Frame := Steps.Send(var D, Reopen, []);
+  Assert.IsTrue(Gui.Find(Visible.Shot, 'components') is Ok(_));
+  Assert.Equal(Start.After.Data.FileIndex, Visible.After.Data.FileIndex);
+end procedure;
+
+function Rename(var D: Gui.Driver; Before: Frame; Code: int32): Frame;
+begin
+  const Edit: Frame := Steps.Key(var D, Before, 2);
+  const Ready: Frame := Steps.Send(var D, Edit, []);
+  const Typed: Frame := Steps.Send(var D, Ready, [Input.EnterText('Ada')]);
+  return Steps.Key(var D, Typed, Code);
+end function;
+
+// Single selection replaces the old row and leaves the sort unchanged.
+public procedure Rows(var D: Gui.Driver; Start: Frame);
+begin
+  const First: Frame := Steps.Tap(var D, Start, Steps.Move(Start, 'people', 0.12, 0.2));
+  Assert.IsTrue(First.After.Grid.Grid.Selected[1]);
+  const Second: Frame := Steps.Tap(var D, First, Steps.Move(First, 'people', 0.3, 0.3));
+  Assert.IsFalse(Second.After.Grid.Grid.Selected[1]);
+  Assert.IsTrue(Second.After.Grid.Grid.Selected[2]);
+  Assert.Equal(Start.After.Grid.Grid.Sort, Second.After.Grid.Grid.Sort);
+  const Cancel: Frame := Rename(var D, Second, 3);
+  const Person: int64 := Start.After.Grid.PeopleList.Order[2];
+  Assert.Equal(
+    Start.After.Grid.PeopleList.Items[Person].Name,
+    Cancel.After.Grid.PeopleList.Items[Person].Name
+  );
+  const Commit: Frame := Rename(var D, Cancel, 2);
+  Assert.Equal('Ada', Commit.After.Grid.PeopleList.Items[Person].Name);
+  Assert.Equal(Start.After.Grid.PeopleList.Order, Commit.After.Grid.PeopleList.Order);
+  Assert.Equal(3, Start.After.Grid.Grid.Sort.Column);
+  Assert.IsTrue(Start.After.Grid.Grid.Sort.Descending);
+  const Sort: Frame := Steps.Tap(var D, Commit, Steps.Move(Commit, 'people', 0.13, 0.05));
+  Assert.Equal(0, Sort.After.Grid.Grid.Sort.Column);
+  Assert.Equal(Commit.After.Grid.Grid.Selected, Sort.After.Grid.Grid.Selected);
+  Assert.IsFalse(Sort.After.Grid.Grid.Sort.Descending);
+  const Reverse: Frame := Steps.Tap(var D, Sort, Steps.Move(Sort, 'people', 0.13, 0.05));
+  Assert.IsTrue(Reverse.After.Grid.Grid.Sort.Descending);
+  Assert.IsTrue(Reverse.After.Grid.PeopleList.Order <> Sort.After.Grid.PeopleList.Order);
+  const Restore: Frame := Steps.Tap(var D, Reverse, Steps.Move(Reverse, 'people', 0.13, 0.05));
+  Assert.Equal(Sort.After.Grid.PeopleList.Order, Restore.After.Grid.PeopleList.Order);
+end procedure;
+
+// The first Monday standup snaps to the next half hour and keeps its duration.
+public procedure Planning(var D: Gui.Driver; Start: Frame);
+begin
+  const Week: Frame := Steps.Reveal(var D, Start, 'week');
+  const Calendar: Gui.Control := Inspect.Item(Week, 'week');
+  var Found: boolean := false;
+  for Event: Gui.Part in Calendar.Parts do
+    if 'Standup' in Event.Texts then
+      Assert.IsTrue((Event.Area.Width > 0.0) and (Event.Area.Height > 0.0));
+      Found := true;
+    end if;
+  end for;
+
+  Assert.IsTrue(Found);
+  const A: Gui.Bounds := Calendar.Area;
+  const Dragged: Frame := Steps.Drag(
+    var D, Week, Steps.Move(Week, 'week', 0.25, 0.3),
+    Input.MoveTo(A.X + A.Width * 0.25 + 50.0, A.Y + A.Height * 0.3 + 30.0)
+  );
+  Assert.Equal(10.0, Dragged.After.Planning.Events[3].Starts);
+  Assert.Equal(10.25, Dragged.After.Planning.Events[3].Ends);
+  Assert.Equal(Week.After.Planning.Events[2], Dragged.After.Planning.Events[2]);
+  const Released: Frame := Steps.Send(var D, Dragged, [Input.MoveTo(300.0, 480.0)]);
+  Assert.Equal(Dragged.After.Planning.Events, Released.After.Planning.Events);
+end procedure;
+
+// Grab the first node relative to the graph toolbar. Check the final point and reset.
+public procedure Canvas(var D: Gui.Driver; Start: Frame);
+begin
+  const Area: Gui.Bounds := Gui.Find(Start.Shot, 'canvas-graph').Unwrap().Area;
+  const Dragged: Frame := Steps.Drag(
+    var D, Start, Input.MoveTo(Area.X + 100.0, Area.Y + 78.0),
+    Input.MoveTo(Area.X + 160.0, Area.Y + 123.0)
+  );
+  Assert.Equal(96.0, Dragged.After.Drawing.Nodes[0].Area.X);
+  Assert.Equal(109.0, Dragged.After.Drawing.Nodes[0].Area.Y);
+  Assert.Equal(Start.After.Drawing.Nodes[1], Dragged.After.Drawing.Nodes[1]);
+  const Reset: Frame := Steps.Reveal(var D, Dragged, 'reset');
+  const Clicked: Frame := Steps.Tap(var D, Reset, Steps.Move(Reset, 'reset', 0.5, 0.5));
+  Assert.Equal(Start.After.Drawing.Plan, Clicked.After.Drawing.Plan);
+  Assert.Equal(Dragged.After.Drawing.Nodes, Clicked.After.Drawing.Nodes);
+  const ResultCard: Frame := Steps.Reveal(var D, Clicked, 'canvas-result');
+  Assert.IsTrue('Final result' in Inspect.Item(ResultCard, 'canvas-result').Texts);
+end procedure;
+
+end unit;
+

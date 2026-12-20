@@ -1,0 +1,157 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#fieldless-enums)
+
+unit Compiler.Ssa.Passes.Enumerations;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// The integer values that replace enum comparisons in one routine.
+type Rewriter = record
+  // Types of the values that the pass adds after the original values.
+  public Added: int64 := 0;
+  public FirstNew: int64 := 0;
+  public Output: ArrayList.Buffer of Ssa.Instruction;
+end record;
+
+// Report whether TypeId is an enumeration whose values hold only an ordinal.
+public function Fieldless(Prog: Program.Module; TypeId: uint64): boolean;
+begin
+  const Storage: uint64 := Program.TypeStorage(Prog, TypeId);
+  if Program.TypeKind(Prog, Storage) <> Program.KindEnum then
+    return false;
+  end if;
+
+  return Prog.Types[cast (Storage - Program.FirstDescriptor) as int64].First = cast 0 as uint64;
+end function;
+
+// Append the operation that yields the ordinal of Value and return its destination. Makers holds
+// one more than the variant tag of each value that the routine constructs, or zero.
+function Ordinal(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Makers: Mem.Address;
+  Value: int64;
+  Pc: int64;
+  var State: Rewriter
+): int64;
+begin
+  const Destination: int64 := State.FirstNew + State.Added;
+  State.Added := State.Added + 1;
+  const Maker: uint64 := Scratch.GetU64(Makers, Value);
+  if Maker <> cast 0 as uint64 then
+    const Storage: uint64 := Program.TypeStorage(Prog, Graph.ValueTypes[Value]);
+    const Desc: Program.TypeDesc := Prog.Types[cast (Storage - Program.FirstDescriptor) as int64];
+    ArrayList.Append(
+      var State.Output, Ssa.Instruction(
+        Kind := Op.ConstBits,
+        Destination := Destination,
+        Bits := Desc.Variants[cast (Maker - cast 1 as uint64) as int64].Ordinal,
+        HasBits := true,
+        Pc := Pc
+      )
+    );
+  else
+    ArrayList.Append(
+      var State.Output, Ssa.Instruction(
+        Kind := Op.EnumOrdinal, Destination := Destination, Inputs := [Value], Pc := Pc
+      )
+    );
+  end if;
+
+  return Destination;
+end function;
+
+// Compare fieldless enumeration values of Graph by their ordinals instead of calling the runtime.
+public function Optimize(Prog: Program.Module; Graph: Ssa.Graph): Ssa.Graph;
+requires not Graph.Debugging;
+begin
+  var Found: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      Found := Found or ((Step.Kind = Op.Compare)
+        and Fieldless(Prog, Graph.ValueTypes[Step.Inputs[0]]));
+    end for;
+  end for;
+
+  if not Found then
+    return Graph;
+  end if;
+
+  const Count: int64 := Graph.ValueTypes.Length();
+  var HasCompare: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.Compare) and Fieldless(Prog, Graph.ValueTypes[Step.Inputs[0]]) then
+        HasCompare := true;
+        break;
+      end if;
+    end for;
+
+    if HasCompare then
+      break;
+    end if;
+  end for;
+
+  if not HasCompare then
+    return Graph;
+  end if;
+
+  const Makers: Mem.Address := Scratch.NewU64(Count);
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.MakeVariant) and Fieldless(Prog, Graph.ValueTypes[Step.Destination]) then
+        Scratch.SetU64(Makers, Step.Destination, Step.Aux0 + cast 1 as uint64);
+      end if;
+    end for;
+  end for;
+
+  const EmptyOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  var State: Rewriter := Rewriter(FirstNew := Count, Output := EmptyOps);
+  var Blocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  for Body: Ssa.Block in Graph.Blocks do
+    var BlockHasCompare: boolean := false;
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.Compare) and Fieldless(Prog, Graph.ValueTypes[Step.Inputs[0]]) then
+        BlockHasCompare := true;
+        break;
+      end if;
+    end for;
+
+    if not BlockHasCompare then
+      ArrayList.Append(var Blocks, Body);
+      continue;
+    end if;
+
+    State.Output := EmptyOps;
+    for Step: Ssa.Instruction in Body.Operations do
+      var Updated: Ssa.Instruction := Step;
+      if (Step.Kind = Op.Compare) and Fieldless(Prog, Graph.ValueTypes[Step.Inputs[0]]) then
+        const Left: int64 := Ordinal(Prog, Graph, Makers, Step.Inputs[0], Step.Pc, var State);
+        const Right: int64 := Ordinal(Prog, Graph, Makers, Step.Inputs[1], Step.Pc, var State);
+        Updated.Inputs := [Left, Right];
+      end if;
+
+      ArrayList.Append(var State.Output, Updated);
+    end for;
+
+    var Rewritten: Ssa.Block := Body;
+    Rewritten.Operations := ArrayList.Finish(State.Output);
+    ArrayList.Append(var Blocks, Rewritten);
+  end for;
+
+  Scratch.Free(Makers);
+  var Output: Ssa.Graph := Graph;
+  Output.Blocks := ArrayList.Finish(Blocks);
+  Output.ValueTypes := Graph.ValueTypes + array.CreateFilled(State.Added, Op.TypeInt64);
+  Output.ValueRoles := Graph.ValueRoles + array.CreateFilled(State.Added, Op.RoleValue);
+  Output.ValueTraced := Graph.ValueTraced + array.CreateFilled(State.Added, false);
+  return Output;
+end function;
+
+end unit;
+

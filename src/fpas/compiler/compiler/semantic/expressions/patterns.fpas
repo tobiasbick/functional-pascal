@@ -1,0 +1,434 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Patterns;
+
+uses Compiler.Semantic.Expressions.Patterns.Coverage as Coverage;
+uses Compiler.Semantic.Expressions.Patterns.Heads as Heads;
+uses Compiler.Semantic.Expressions.Patterns.Labels as Labels;
+uses Compiler.Semantic.Expressions.Patterns.Spans as Spans;
+uses Compiler.Semantic.Expressions.Patterns.Values as Values;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Semantic.Types.Signatures as Signatures;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function Payload(
+  var State: Model.WorkspaceSemantics;
+  Subject: int64;
+  Head: string;
+  Target: int64;
+  Slot: int64;
+  Field: string
+): int64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Subject);
+  if (Shape.Tag = Types.Kind.OptionValue) and (Shape.Parts.Length() = 1) then
+    return Shape.Parts[0];
+  end if;
+
+  if (Shape.Tag = Types.Kind.ResultValue) and (Shape.Parts.Length() = 2) then
+    return Shape.Parts[
+      if Head = 'Error' then
+        1
+      else
+        0
+      end if
+    ];
+  end if;
+
+  if (Shape.Tag = Types.Kind.DistinctValue) and (Shape.Parts.Length() = 1) then
+    return Shape.Parts[0];
+  end if;
+
+  if Target < 0 then
+    return Subject;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Target);
+  const Bound: Generics.Arguments := Generics.Receiver(State, Subject);
+  if Field <> '' then
+    for Param: int64 in Entry.Parameters do
+      const Member: Model.Symbol := Model.SymbolAt(State, Param);
+      if Member.Name = Field then
+        return Generics.Substitute(var State, Member.TypeId, Bound);
+      end if;
+    end for;
+
+    return Types.Pending;
+  end if;
+
+  if Slot >= Entry.Parameters.Length() then
+    return Subject;
+  end if;
+  const Member: Model.Symbol := Model.SymbolAt(State, Entry.Parameters[Slot]);
+  return Generics.Substitute(var State, Member.TypeId, Bound);
+end function;
+
+function TypeName(State: Model.WorkspaceSemantics; Shape: Types.TypeInfo): string;
+begin
+  if Shape.Declaration >= 0 then
+    return Model.SymbolAt(State, Shape.Declaration).QualifiedName;
+  end if;
+
+  return Shape.Name;
+end function;
+
+function SameBindingType(State: Model.WorkspaceSemantics; Written: int64; Subject: int64): boolean;
+begin
+  if (Written = Subject) or (Written = Types.Pending) or (Subject = Types.Pending) then
+    return true;
+  end if;
+  const Left: Types.TypeInfo := Types.Read(State.TypeTable, Written);
+  const Right: Types.TypeInfo := Types.Read(State.TypeTable, Subject);
+  if (Left.Tag <> Right.Tag) or (Left.Borrows <> Right.Borrows) or (Left.Escaping <> Right.Escaping)
+    or (Left.Parts.Length() <> Right.Parts.Length())
+  then
+    return false;
+  end if;
+
+  if (Left.Declaration >= 0) and (Right.Declaration >= 0) and (Left.Declaration <>
+    Right.Declaration)
+  then
+    return false;
+  end if;
+
+  if TypeName(State, Left) <> TypeName(State, Right) then
+    return false;
+  end if;
+
+  for Slot: int64 := 0 to Left.Parts.Length() - 1 do
+    if not SameBindingType(State, Left.Parts[Slot], Right.Parts[Slot]) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Resolve the names in the constant expression at node Id of a pattern.
+procedure ResolveNames(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64
+);
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag in [Nodes.Kind.Name, Nodes.Kind.Member] then
+    const Target: int64 := Scopes.Resolve(
+      State,
+      UnitData,
+      Scope,
+      Values.Spelling(UnitData, Id)
+    );
+    const TypeId: int64 := if Target < 0 then
+      Types.Pending
+    else
+      Model.SymbolAt(State, Target).TypeId
+    end if;
+    Scopes.Reference(var UnitData, Scope.Owner, Target, Model.NameRange(Node), false);
+    Model.SetExpression(var UnitData, Id, Model.Expression(TypeId := TypeId, SymbolId := Target));
+  end if;
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    ResolveNames(State, var UnitData, Scope, Child);
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end while;
+end procedure;
+
+procedure Bind(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  var Scope: Scopes.Frame;
+  Id: int64;
+  Subject: int64;
+  AllowBinding: boolean
+);
+begin
+  if Id < 0 then
+    return;
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag = Nodes.Kind.BindPattern then
+    if not AllowBinding then
+      Model.Problem(
+        var UnitData,
+        Model.NameRange(Node),
+        Codes.PatternBinding,
+        'Pattern bindings are not allowed in is expressions'
+      );
+      return;
+    end if;
+    const Written: int64 := Signatures.ResolveType(var State, var UnitData, Scope, Node.FirstChild);
+    if not SameBindingType(State, Written, Subject) then
+      const Annotation: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+      const Site: Nodes.Span := Nodes.Span(
+        StartByte := Annotation.StartByte,
+        EndByte := Annotation.EndByte
+      );
+      Model.Problem(
+        var UnitData,
+        Site,
+        Codes.PatternBinding,
+        'Pattern binding type must match the matched value type'
+      );
+    end if;
+
+    if not (Node.Name in Scope.Names) then
+      const Owner: int64 := Scope.Owner;
+      const Binding: int64 := Scopes.Declare(
+        var State,
+        var UnitData,
+        Id,
+        Owner,
+        Model.SymbolKind.LocalBinding,
+        false
+      );
+      var Entry: Model.Symbol := Model.SymbolAt(State, Binding);
+      Entry.TypeId := if Subject = Types.Pending then
+        Written
+      else
+        Subject
+      end if;
+      Model.SaveSymbol(var State, Entry);
+      Scope.Names[Node.Name] := Binding;
+      Model.SetExpression(
+        var UnitData,
+        Id,
+        Model.Expression(TypeId := Entry.TypeId, SymbolId := Binding)
+      );
+    end if;
+
+    return;
+  end if;
+  var Target: int64 := -1;
+  if Node.Tag = Nodes.Kind.NamePattern then
+    Target := Scopes.Resolve(State, UnitData, Scope, Node.Name);
+    const Owner: int64 := Scope.Owner;
+    const Where: Nodes.Span := Model.NameRange(Node);
+    Scopes.Reference(var UnitData, Owner, Target, Where, false);
+  end if;
+
+  Model.SetExpression(var UnitData, Id, Model.Expression(TypeId := Subject, SymbolId := Target));
+  var Child: int64 := Node.FirstChild;
+  var Slot: int64 := 0;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if not Nodes.IsPattern(Item.Tag) then
+      ResolveNames(State, var UnitData, Scope, Child);
+    else
+      const Field: string := if Item.Tag = Nodes.Kind.FieldPattern then
+        Item.Name
+      else
+        ''
+      end if;
+      const TypeId: int64 := if Node.Tag = Nodes.Kind.NamePattern then
+        Payload(var State, Subject, Node.Name, Target, Slot, Field)
+      else
+        Subject
+      end if;
+      Bind(var State, var UnitData, var Scope, Child, TypeId, AllowBinding);
+    end if;
+
+    Child := Item.NextSibling;
+    Slot := Slot + 1;
+  end while;
+end procedure;
+
+// Resolve and check the nonbinding pattern at node Id. SubjectStart is the first byte of the tested
+// value, and Subject is its type.
+public procedure CheckTest(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Outer: Scopes.Frame;
+  Id: int64;
+  SubjectStart: int64;
+  Subject: int64
+);
+begin
+  const Before: int64 := UnitData.Problems.Length();
+  var Scope: Scopes.Frame := Outer;
+  Bind(var State, var UnitData, var Scope, Id, Subject, false);
+  if Subject = Types.Pending then
+    return;
+  end if;
+
+  if not Heads.Matchable(State, Subject) then
+    Model.TokenProblem(
+      Codes.PatternSubject,
+      var UnitData, SubjectStart,
+      'is needs an integer, boolean, string, subrange, distinct scalar, enum, Option or Result'
+    );
+  elsif UnitData.Problems.Length() = Before then
+    Labels.CheckTest(var State, var UnitData, Outer, Id, Subject);
+  end if;
+end procedure;
+
+// Validate whole-value bindings and add the arm's bindings to the guard and body scope.
+public function ArmScope(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Outer: Scopes.Frame;
+  Arm: Nodes.Node;
+  Subject: int64
+): Scopes.Frame;
+begin
+  var Scope: Scopes.Frame := Outer;
+  var Id: int64 := Arm.FirstChild;
+  while Id >= 0 do
+    const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+    if not Nodes.IsPattern(Node.Tag) then
+      break;
+    end if;
+
+    if Node.Tag = Nodes.Kind.BindPattern then
+      const Next: Nodes.Node := Model.NodeAt(UnitData, Node.NextSibling);
+      if (Id <> Arm.FirstChild) or (Node.NextSibling = Arm.LastChild) or Nodes.IsPattern(
+        Next.Tag
+      )
+      then
+        Model.Problem(
+          var UnitData, Model.NameRange(Node), Codes.PatternBinding,
+          'A case binding needs a guard and must be the only label of its arm'
+        );
+      end if;
+    end if;
+
+    Bind(var State, var UnitData, var Scope, Id, Subject, true);
+    Id := Node.NextSibling;
+  end while;
+
+  return Scope;
+end function;
+
+// Return the diagnostic for the first label of Arm that earlier arms already cover. Prior and Seen
+// hold the labels of the earlier unguarded arms. An unguarded arm adds its own labels.
+procedure CoverArm(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Arm: Nodes.Node;
+  Subject: int64;
+  var Prior: array of Spans.Span;
+  var Seen: array of int64
+);
+begin
+  const Form: Types.Kind := Values.ScalarKind(State, Subject);
+  var Ranges: array of Spans.Span := Prior;
+  var Ids: array of int64 := Seen;
+  var Id: int64 := Arm.FirstChild;
+  while (Id >= 0) and (Id <> Arm.LastChild) do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    if not Nodes.IsPattern(Item.Tag) or (Item.Tag = Nodes.Kind.BindPattern) then
+      return;
+    end if;
+    var Repeated: boolean := false;
+    if Form <> Types.Kind.Unknown then
+      const Range: Spans.Span := Spans.OfLabel(State, UnitData, Id, Subject);
+      Repeated := Spans.Covered(Range, Ranges, Form);
+      Ranges := Ranges + [Range];
+    else
+      Repeated := Coverage.Includes(var State, UnitData, Subject, Ids, Id);
+      Ids := Ids + [Id];
+    end if;
+
+    if Repeated then
+      Model.TokenProblem(
+        Codes.CoveredLabel,
+        var UnitData,
+        Item.StartByte,
+        'Case label is already covered'
+      );
+    end if;
+
+    Id := Item.NextSibling;
+  end while;
+
+  Prior := Ranges;
+  Seen := Ids;
+end procedure;
+
+// Check the labels of the case at CaseNode and the coverage of its domain. Subject is the type of
+// the selector, and Scope is the frame around the case.
+public procedure CheckCoverage(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  CaseNode: Nodes.Node;
+  Subject: int64
+);
+begin
+  if Subject = Types.Pending then
+    return;
+  end if;
+  const Selector: Nodes.Node := Model.NodeAt(UnitData, CaseNode.FirstChild);
+  if not Heads.Matchable(State, Subject) then
+    if Types.Read(State.TypeTable, Subject).Tag <> Types.Kind.VoidValue then
+      Model.TokenProblem(
+        Codes.PatternSubject,
+        var UnitData,
+        Selector.StartByte,
+        'case needs an integer, boolean, string, subrange, distinct scalar, enum, Option or Result'
+      );
+    end if;
+
+    return;
+  end if;
+
+  const Before: int64 := UnitData.Problems.Length();
+  var Child: int64 := Selector.NextSibling;
+  while Child >= 0 do
+    const Arm: Nodes.Node := Model.NodeAt(UnitData, Child);
+    Labels.CheckArm(var State, var UnitData, Scope, Arm, Subject);
+    Child := Arm.NextSibling;
+  end while;
+
+  if UnitData.Problems.Length() > Before then
+    return;
+  end if;
+
+  var ElseAt: int64 := -1;
+  var Seen: array of int64 := [];
+  var Prior: array of Spans.Span := [];
+  var Tail: int64 := Selector.EndByte;
+  Child := Selector.NextSibling;
+  while Child >= 0 do
+    const Arm: Nodes.Node := Model.NodeAt(UnitData, Child);
+    Tail := Arm.EndByte;
+    if Arm.Name = 'else' then
+      ElseAt := Arm.StartByte;
+    else
+      CoverArm(var State, var UnitData, Arm, Subject, var Prior, var Seen);
+    end if;
+
+    Child := Arm.NextSibling;
+  end while;
+  const Message: string := Coverage.CaseCoverageMessage(
+    var State, UnitData, Subject, Seen, Prior, ElseAt
+  );
+  if Message = '' then
+    return;
+  end if;
+
+  if Message = 'Expected else' then
+    const Ending: Nodes.Span := Nodes.Span(
+      StartByte := CaseNode.EndByte, EndByte := CaseNode.EndByte
+    );
+    Model.Problem(var UnitData, Ending, Codes.BranchCoverage, Message);
+    return;
+  end if;
+
+  Model.TokenProblem(
+    Codes.BranchCoverage,
+    var UnitData,
+    if ElseAt < 0 then
+      Tail
+    else
+      ElseAt
+    end if, Message
+  );
+end procedure;
+
+end unit;
+

@@ -1,0 +1,36 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-debugger)
+
+program DebuggerFixture;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+function Calculate(Value: int64): int64;
+begin
+  var Doubled: int64 := Value * 2;
+  begin
+    const Temporary: int64 := Doubled + 1;
+    Doubled := Temporary;
+  end;
+
+  return Doubled;
+end function;
+
+const UnusedGlobal: int64 := 21;
+const InitialValue: int64 := 4;
+
+begin
+  const Input: int64 := InitialValue;
+  const Answer: int64 := Calculate(Input);
+  Console.WriteLn('answer');
+  if 'fail' in Process.Arguments() then
+    panic('expected debuggee failure');
+  end if;
+
+  if Answer <> 9 then
+    panic('unexpected answer');
+  end if;
+end;
+
+end program;
+

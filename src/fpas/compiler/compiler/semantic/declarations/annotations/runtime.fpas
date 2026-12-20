@@ -1,0 +1,227 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Declarations.Annotations.Runtime;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function RawIntegerName(Name: string): boolean;
+begin
+  return Name in ['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64'];
+end function;
+
+// Report whether Info is a Boolean, an address, or an integer of at most 64 bits that a runtime routine passes.
+public function RawScalarType(Info: Types.TypeInfo): boolean;
+begin
+  if Info.Tag = Types.Kind.BoolValue then
+    return true;
+  end if;
+
+  if Info.Tag = Types.Kind.AddressValue then
+    return true;
+  end if;
+
+  return (Info.Tag = Types.Kind.IntegerValue) and RawIntegerName(Info.Name);
+end function;
+
+// Check Entry, which the Runtime.Routine annotation Marker marks: a top-level routine without type
+// parameters, contracts, or nested routines, whose parameters and result are raw scalars. Report
+// each violation in UnitData.
+public procedure CheckRuntimeRoutine(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol;
+  Marker: Nodes.Node
+);
+begin
+  if Marker.SignaturePast >= 0 then
+    Model.TokenProblem(
+      Codes.RuntimeAnnotation,
+      var UnitData,
+      Marker.NameStart,
+      'Runtime.Routine takes no arguments'
+    );
+    return;
+  end if;
+
+  if not (Entry.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.CImport]) then
+    Model.TokenProblem(
+      Codes.RuntimeAnnotation,
+      var UnitData,
+      Marker.NameStart,
+      'Runtime.Routine requires a top-level routine'
+    );
+    return;
+  end if;
+
+  if Entry.Kind = Model.SymbolKind.CImport then
+    return;
+  end if;
+
+  if Entry.EnclosingSymbol >= 0 then
+    const Owner: Model.Symbol := Model.SymbolAt(State, Entry.EnclosingSymbol);
+    if Owner.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.Method] then
+      Model.TokenProblem(
+        Codes.RuntimeAnnotation,
+        var UnitData,
+        Marker.NameStart,
+        'A runtime routine must be a top-level routine'
+      );
+      return;
+    end if;
+  end if;
+
+  if Entry.TypeParameters.Length() > 0 then
+    Model.TokenProblem(
+      Codes.RuntimeAnnotation,
+      var UnitData,
+      Marker.NameStart,
+      'A runtime routine cannot have a type parameter'
+    );
+    return;
+  end if;
+
+  for Param: int64 in Entry.Parameters do
+    const Parameter: Model.Symbol := Model.SymbolAt(State, Param);
+    if Parameter.IsMutable or Parameter.IsBorrowed or Parameter.IsOwned then
+      Model.TokenProblem(
+        Codes.RuntimeAnnotation,
+        var UnitData,
+        Marker.NameStart,
+        'A runtime routine requires value parameters'
+      );
+      return;
+    end if;
+
+    if not RawScalarType(Types.Read(State.TypeTable, Parameter.TypeId)) then
+      Model.TokenProblem(
+        Codes.RuntimeAnnotation,
+        var UnitData,
+        Marker.NameStart,
+        'A runtime routine requires an untraced integer, boolean or address'
+      );
+      return;
+    end if;
+  end for;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
+  if (Shape.Tag <> Types.Kind.Callable) or (Shape.Parts.Length() = 0)
+    or not ((Types.Read(
+    State.TypeTable,
+    Shape.Parts[Shape.Parts.Length() - 1]
+  ).Tag = Types.Kind.VoidValue)
+    or RawScalarType(Types.Read(State.TypeTable, Shape.Parts[Shape.Parts.Length() - 1])))
+  then
+    Model.TokenProblem(
+      Codes.RuntimeAnnotation,
+      var UnitData,
+      Marker.NameStart,
+      'A runtime routine requires an untraced integer, boolean or address'
+    );
+    return;
+  end if;
+  var Child: int64 := Model.NodeAt(UnitData, Entry.NodeId).FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if Item.Tag in [Nodes.Kind.Precondition, Nodes.Kind.Postcondition] then
+      Model.TokenProblem(
+        Codes.RuntimeAnnotation,
+        var UnitData,
+        Marker.NameStart,
+        'A runtime routine cannot use a contract'
+      );
+      return;
+    elsif Item.Tag = Nodes.Kind.Block then
+      var Inner: int64 := Item.FirstChild;
+      while Inner >= 0 do
+        const Nested: Nodes.Node := Model.NodeAt(UnitData, Inner);
+        if Nested.Tag in [Nodes.Kind.Routine, Nodes.Kind.Method] then
+          Model.TokenProblem(
+            Codes.RuntimeAnnotation,
+            var UnitData,
+            Marker.NameStart,
+            'A runtime routine cannot contain a nested routine'
+          );
+          return;
+        end if;
+
+        Inner := Nested.NextSibling;
+      end while;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+end procedure;
+
+// Return the member of the built-in Runtime unit that Name selects, or an empty string when Name
+// is not qualified by an alias of Runtime.
+public function RuntimeMember(UnitData: Model.UnitSemantics; Name: Scopes.PathName): string;
+begin
+  if (Name.First in UnitData.BuiltinImports) and (UnitData.BuiltinImports[
+    Name.First
+  ] = 'Runtime')
+  then
+    return Name.Rest;
+  end if;
+
+  return '';
+end function;
+
+// Return whether UnitData belongs to the runtime sources. These units keep their names when an
+// application imports them from a runtime source root.
+public function IsRuntimeSource(UnitData: Model.UnitSemantics): boolean;
+begin
+  const Name: string := UnitData.Source.Heading.Name;
+  return (Name = 'NativeRuntime') or Strings.StartsWith(Name, 'Native.Runtime.');
+end function;
+
+// Return whether SymbolId names a symbol of Kind with the runtime annotation.
+public function RuntimeMarked(
+  State: Model.WorkspaceSemantics;
+  SymbolId: int64;
+  Kind: Model.SymbolKind
+): boolean;
+begin
+  if SymbolId < 0 then
+    return false;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, SymbolId);
+  if Entry.Kind <> Kind then
+    return false;
+  end if;
+  const Source: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
+  var Id: int64 := Model.NodeAt(Source, Entry.NodeId).FirstChild;
+  while Id >= 0 do
+    const Marker: Nodes.Node := Model.NodeAt(Source, Id);
+    if Marker.Tag <> Nodes.Kind.Annotation then
+      break;
+    end if;
+
+    if RuntimeMember(Source, Scopes.Split(Marker.Name)) = 'Routine' then
+      return true;
+    end if;
+
+    Id := Marker.NextSibling;
+  end while;
+
+  return false;
+end function;
+
+// Return whether SymbolId names a routine with the runtime annotation.
+public function IsRuntimeRoutine(State: Model.WorkspaceSemantics; SymbolId: int64): boolean;
+begin
+  return RuntimeMarked(State, SymbolId, Model.SymbolKind.Routine);
+end function;
+
+// Return whether SymbolId names an external C routine with the runtime annotation.
+public function IsRuntimeImport(State: Model.WorkspaceSemantics; SymbolId: int64): boolean;
+begin
+  return RuntimeMarked(State, SymbolId, Model.SymbolKind.CImport);
+end function;
+
+end unit;
+

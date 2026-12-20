@@ -1,0 +1,121 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Suite;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+type SampleError = error
+  Rejected;
+end error;
+
+var Runs: int64 := 0;
+
+function IsPositive(Value: int64): boolean;
+begin
+  return Value > 0;
+end function;
+
+@Test.Fact('Assertion families')
+procedure AssertionFamilies();
+begin
+  const EmptyValues: array of int64 := [];
+  const EmptyMap: dict of string to int64 := [:];
+  const Present: option of int64 := Some(42);
+  const Missing: option of int64 := None;
+  const Success: result of (int64, SampleError) := Ok(42);
+  const Failure: result of (int64, SampleError) := Error(SampleError.Rejected);
+
+  Assert.IsTrue(true);
+  Assert.IsFalse(false);
+  Assert.Equal([1, 2], [1, 2]);
+  Assert.NotEqual([1, 2], [2, 1]);
+  Assert.InRange(2, 1, 2);
+  Assert.NotInRange(3, 1, 2);
+  Assert.GreaterThan(2, 1);
+  Assert.LessThan(1, 2);
+  Assert.CloseTo(1.0, 1.001, 0.01);
+  Assert.Empty(EmptyValues);
+  Assert.NotEmpty([1]);
+  Assert.Single([1]);
+  Assert.Count(2, [1, 2]);
+  Assert.Contains(2, [1, 2]);
+  Assert.DoesNotContain(3, [1, 2]);
+  Assert.ContainsKey('name', ['name': 42]);
+  Assert.DoesNotContainKey('missing', ['name': 42]);
+  Assert.EmptyDictionary(EmptyMap);
+  Assert.NotEmptyDictionary(['name': 42]);
+  Assert.EmptyText('');
+  Assert.NotEmptyText('Grüße');
+  Assert.ContainsText('ü', 'Grüße');
+  Assert.DoesNotContainText('x', 'Grüße');
+  Assert.StartsWith('Grü', 'Grüße');
+  Assert.EndsWith('ße', 'Grüße');
+  Assert.IsSome(Present);
+  Assert.IsNone(Missing);
+  Assert.IsOk(Success);
+  Assert.IsError(Failure);
+  Assert.All([1, 2, 3], IsPositive);
+  Assert.Any([-1, 2], IsPositive);
+  Assert.Satisfies(42, IsPositive);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(2, 3, 5)
+@Test.InlineData(2, -3, 0)
+@Test.InlineData(Left := 0, Right := (5 - 5), Expected := 0)
+procedure AddReturnsExpected(Left: int64; Right: int64; Expected: int64);
+begin
+  Runs := Runs + 1;
+  Assert.Equal(1, Runs);
+  Console.WriteLn('calculating sum');
+  Console.WriteErrorLn('guest diagnostic');
+  Assert.Equal(Expected, Left + Right);
+end procedure;
+
+@Test.Fact
+procedure WaitsForever();
+begin
+  while true do
+    null;
+  end while;
+end procedure;
+
+function RejectPredicate(Predicate: function(Value: int64): boolean): boolean;
+begin
+  return not Predicate(1);
+end function;
+
+@Test.Fact(Name := 'Callable values', Comment := 'Reports the type of a callable')
+procedure ReportsCallableValues();
+begin
+  Assert.Satisfies(IsPositive, RejectPredicate);
+end procedure;
+
+type Numbers = record
+  // First value supplied by the test case.
+  public Left: int64;
+  // Second value supplied by the test case.
+  public Right: int64;
+end record;
+
+@Test.Theory('Generated cases')
+function ProviderCases(): array of Test.TestCase;
+begin
+  const Input: Numbers := Numbers(Left := 7, Right := 3);
+  return [
+    Test.MakeCase(
+      'sum', procedure() begin
+        Assert.Equal(10, Input.Left + Input.Right);
+      end procedure
+    ), Test.MakeCase(
+      'difference', procedure() begin
+        Assert.Equal(4, Input.Left - Input.Right);
+      end procedure
+    )
+  ];
+end function;
+
+end unit;
+

@@ -1,0 +1,196 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#runtime-diagnostics)
+
+unit Native.Runtime.Assertions;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Assertions.Values as Values;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Output as Output;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the first captured frame with a source line outside Std.Test.Assert, or NullAddress.
+@Rt.Routine
+function Site(Failure: Mem.Address): Mem.Address;
+begin
+  const Count: uint64 := Mem.LoadU64(Failure, Layout.FailureTraceCount);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Frame: Mem.Address := Addressing.At(
+      Failure,
+      Layout.FailureTrace + Index * Layout.TraceFrameSize
+    );
+    const Path: Mem.Address := Mem.LoadAddress(Frame, Layout.TraceFramePath);
+    if (Objects.ReadU32(
+      Frame,
+      Layout.TraceFrameLine
+    ) <> cast 0 as uint64) and (Path <> Mem.NullAddress)
+      and not Text.StartsWith(
+      Mem.LoadAddress(Frame, Layout.TraceFrameRoutine),
+      Mem.Text('Std.Test.Assert.')
+    )
+    then
+      return Frame;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Mem.NullAddress;
+end function;
+
+// Append Count bytes at Source to Out as a JSON string.
+@Rt.Routine
+procedure Json(Out: Mem.Address; Source: Mem.Address; Count: uint64; Scratch: Mem.Address);
+begin
+  Text.AppendByte(Out, cast 34 as uint8);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Step: uint64 := Values.Escape(Addressing.At(Source, Index), Count - Index, Scratch);
+    Text.AppendBytes(Out, Scratch, Step and cast 15 as uint64);
+    Index := Index + (Step shr cast 4 as uint64);
+  end while;
+
+  Text.AppendByte(Out, cast 34 as uint8);
+end procedure;
+
+@Rt.Routine
+procedure JsonText(Out: Mem.Address; Literal: Mem.Address; Scratch: Mem.Address);
+begin
+  Json(Out, Literal, Text.TextLength(Literal), Scratch);
+end procedure;
+
+@Rt.Routine
+procedure JsonBuffer(Out: Mem.Address; Source: Mem.Address; Scratch: Mem.Address);
+begin
+  Json(Out, Text.Data(Source), Text.Length(Source), Scratch);
+end procedure;
+
+// Append the call site and both values of an assertion. Framed output is one JSON record for the
+// test runner, started by ASCII RS and ended by LF.
+@Rt.Routine
+procedure Render(
+  Out: Mem.Address;
+  Heap: Mem.Address;
+  Failure: Mem.Address;
+  Framed: boolean;
+  Context: Mem.Address;
+  Expected: Mem.Address;
+  Actual: Mem.Address
+);
+begin
+  const Frame: Mem.Address := Site(Failure);
+  const Table: Mem.Address := Mem.LoadAddress(Failure, Layout.FailureAssertionLayouts);
+  var Message: uint64 := Mem.LoadU64(Failure, cast 0 as uint64);
+  if Table <> Mem.NullAddress then
+    const Described: Mem.Address := Values.Shape(
+      Context,
+      Objects.ReadU32(Failure, Layout.FailureAssertionType)
+    );
+    const Payload: Mem.Address := Objects.Get(Heap, Message);
+    Values.Value(
+      Context,
+      Expected,
+      Objects.ReadU32(Described, cast 20 as uint64),
+      Objects.ReadField(Payload, cast 1 as uint64),
+      cast 0 as uint64
+    );
+    Values.Value(
+      Context,
+      Actual,
+      Objects.ReadU32(Described, cast 28 as uint64),
+      Objects.ReadField(Payload, cast 2 as uint64),
+      cast 0 as uint64
+    );
+    Message := Objects.ReadField(Payload, cast 0 as uint64);
+  end if;
+  const Path: Mem.Address := if Frame = Mem.NullAddress then
+    Mem.NullAddress
+  else
+    Mem.LoadAddress(Frame, Layout.TraceFramePath)
+  end if;
+  const Line: uint64 := if Frame = Mem.NullAddress then
+    cast 0 as uint64
+  else
+    Objects.ReadU32(Frame, Layout.TraceFrameLine)
+  end if;
+
+  if Framed then
+    const Scratch: Mem.Address := Values.Scratch(Context);
+    const Literal: Mem.Address := Objects.Get(Heap, Message);
+    Text.Append(Out, Mem.Text(#30'{"fpasAssertion":1,"message":'));
+    Json(Out, Objects.Fields(Literal), Mem.LoadU64(Literal, Layout.ObjectLength), Scratch);
+    if Frame <> Mem.NullAddress then
+      Text.Append(Out, Mem.Text(',"file":'));
+      JsonText(Out, Path, Scratch);
+      Text.Append(Out, Mem.Text(',"line":'));
+      Text.AppendDecimal(Out, Line);
+    end if;
+
+    if Table <> Mem.NullAddress then
+      Text.Append(Out, Mem.Text(',"expected":'));
+      JsonBuffer(Out, Values.Buffer(Expected), Scratch);
+      Text.Append(Out, Mem.Text(',"actual":'));
+      JsonBuffer(Out, Values.Buffer(Actual), Scratch);
+    end if;
+
+    Text.Append(Out, Mem.Text('}'#10));
+    return;
+  end if;
+
+  if Frame <> Mem.NullAddress then
+    Text.Append(Out, Mem.Text('  At        '));
+    Text.Append(Out, Path);
+    Text.AppendByte(Out, cast 58 as uint8);
+    Text.AppendDecimal(Out, Line);
+    Text.AppendByte(Out, cast 10 as uint8);
+  end if;
+
+  if Table <> Mem.NullAddress then
+    const ExpectedText: Mem.Address := Values.Buffer(Expected);
+    const ActualText: Mem.Address := Values.Buffer(Actual);
+    Text.Append(Out, Mem.Text('  Expected  '));
+    Text.AppendBytes(Out, Text.Data(ExpectedText), Text.Length(ExpectedText));
+    Text.Append(Out, Mem.Text(#10'  Actual    '));
+    Text.AppendBytes(Out, Text.Data(ActualText), Text.Length(ActualText));
+    Text.AppendByte(Out, cast 10 as uint8);
+  end if;
+end procedure;
+
+// Write the assertion call site and values of Failure to standard error, as a runner record when
+// Framed is set or as readable lines otherwise. Return false when the report cannot be written.
+@Rt.Routine
+public function Report(Heap: Mem.Address; Failure: Mem.Address; Framed: boolean): boolean;
+begin
+  const Out: Mem.Address := Text.New();
+  const Context: Mem.Address := Values.NewContext(
+    Heap,
+    Mem.LoadAddress(Failure, Layout.FailureAssertionLayouts)
+  );
+  const BreakText: Mem.Address := if Framed then
+    Mem.NullAddress
+  else
+    Mem.Text(#10'            ')
+  end if;
+  const Expected: Mem.Address := Values.NewPreview(BreakText);
+  const Actual: Mem.Address := Values.NewPreview(BreakText);
+
+  var Written: boolean := false;
+  if (Out <> Mem.NullAddress) and (Context <> Mem.NullAddress) and (Expected <> Mem.NullAddress)
+    and (Actual <> Mem.NullAddress)
+  then
+    Render(Out, Heap, Failure, Framed, Context, Expected, Actual);
+    Written := not Text.Failed(Out) and Output.WriteError(Text.Data(Out), Text.Length(Out));
+  end if;
+
+  Values.DisposePreview(Actual);
+  Values.DisposePreview(Expected);
+  Mem.Free(Context);
+  Text.Dispose(Out);
+  return Written;
+end function;
+
+end unit;
+

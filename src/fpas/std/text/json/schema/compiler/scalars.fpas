@@ -1,0 +1,183 @@
+// [Documentation](../../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Compiler.Scalars;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Compiler.Keywords as Kw;
+uses Std.Text.Json.Schema.Decimal as Decimal;
+uses Std.Text.Json.Schema.Format as FormatCheck;
+uses Std.Text.Json.Schema.Model as Model;
+uses Std.Text.Json.Schema.Pointer as Pointer;
+uses Std.Text.Regex as Regex;
+
+// Apply a Draft 2020-12 validation or format keyword to Compiled.
+// Returns Ok(true) if Key was handled, Ok(false) otherwise.
+public function ApplyValidationKeyword(
+  Doc: Json.JsonDocument;
+  Options: Model.CompileOptions;
+  Key: string;
+  ValIdx: int64;
+  KeyLoc: string;
+  var Compiled: Model.CompiledNode
+): result of (boolean, Model.SchemaError);
+begin
+  if Key = 'type' then
+    Compiled.HasTypeMask := true;
+    Compiled.TypeMask := try Kw.ParseTypeMask(Doc, ValIdx, KeyLoc);
+    return Ok(true);
+  elsif Key = 'const' then
+    Compiled.ConstJsonNode := Some(ValIdx);
+    return Ok(true);
+  elsif Key = 'enum' then
+    case Doc.GetNode(ValIdx).Value of
+      when Json.JsonValue.ArrayValue(const Items: array of int64):
+        Compiled.HasEnum := true;
+        Compiled.EnumJsonNodes := Items;
+        return Ok(true);
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+        return Error(
+          Model.SchemaError.InvalidSchema(KeyLoc, 'enum', 'enum must be an array')
+        );
+    end case;
+  elsif Key = 'multipleOf' then
+    const Num: Decimal.Number := try Kw.ParseDecimalKeyword(Doc, ValIdx, KeyLoc, 'multipleOf');
+    if not Decimal.IsPositive(Num) then
+      return Error(
+        Model.SchemaError.InvalidSchema(KeyLoc, 'multipleOf', 'multipleOf must be > 0')
+      );
+    end if;
+
+    Compiled.MultipleOf := Some(Num);
+    return Ok(true);
+  elsif Key = 'minimum' then
+    Compiled.Minimum := Some(try Kw.ParseDecimalKeyword(Doc, ValIdx, KeyLoc, 'minimum'));
+    return Ok(true);
+  elsif Key = 'maximum' then
+    Compiled.Maximum := Some(try Kw.ParseDecimalKeyword(Doc, ValIdx, KeyLoc, 'maximum'));
+    return Ok(true);
+  elsif Key = 'exclusiveMinimum' then
+    Compiled.ExclusiveMinimum := Some(
+      try Kw.ParseDecimalKeyword(Doc, ValIdx, KeyLoc, 'exclusiveMinimum')
+    );
+    return Ok(true);
+  elsif Key = 'exclusiveMaximum' then
+    Compiled.ExclusiveMaximum := Some(
+      try Kw.ParseDecimalKeyword(Doc, ValIdx, KeyLoc, 'exclusiveMaximum')
+    );
+    return Ok(true);
+  elsif Key = 'minLength' then
+    Compiled.MinLength := Some(try Kw.ParseNonNegIntKeyword(Doc, ValIdx, KeyLoc, 'minLength'));
+    return Ok(true);
+  elsif Key = 'maxLength' then
+    Compiled.MaxLength := Some(try Kw.ParseNonNegIntKeyword(Doc, ValIdx, KeyLoc, 'maxLength'));
+    return Ok(true);
+  elsif Key = 'pattern' then
+    case Doc.GetNode(ValIdx).Value of
+      when Json.JsonValue.StringValue(const PatText: string):
+        const Pat: Regex.Pattern := try Kw.CompileRegex(PatText, KeyLoc, 'pattern');
+        Compiled.HasPattern := true;
+        Compiled.PatternSource := PatText;
+        Compiled.PatternCompiled := Some(Pat);
+        return Ok(true);
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        return Error(
+          Model.SchemaError.InvalidSchema(KeyLoc, 'pattern', 'pattern must be a string')
+        );
+    end case;
+  elsif Key = 'format' then
+    case Doc.GetNode(ValIdx).Value of
+      when Json.JsonValue.StringValue(const Fmt: string):
+        if Options.FormatAssertion and (not Options.AllowUnknownFormats)
+          and (FormatCheck.Check(Fmt, '') = FormatCheck.FormatResult.Unknown)
+        then
+          return Error(
+            Model.SchemaError.UnsupportedFeature(
+              KeyLoc,
+              'format',
+              'Unsupported format assertion: ' + Fmt
+            )
+          );
+        end if;
+
+        Compiled.FormatName := Some(Fmt);
+        return Ok(true);
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        return Error(
+          Model.SchemaError.InvalidSchema(KeyLoc, 'format', 'format must be a string')
+        );
+    end case;
+  elsif Key = 'minItems' then
+    Compiled.MinItems := Some(try Kw.ParseNonNegIntKeyword(Doc, ValIdx, KeyLoc, 'minItems'));
+    return Ok(true);
+  elsif Key = 'maxItems' then
+    Compiled.MaxItems := Some(try Kw.ParseNonNegIntKeyword(Doc, ValIdx, KeyLoc, 'maxItems'));
+    return Ok(true);
+  elsif Key = 'uniqueItems' then
+    case Doc.GetNode(ValIdx).Value of
+      when Json.JsonValue.BoolValue(const Flag: boolean):
+        Compiled.UniqueItems := Flag;
+        return Ok(true);
+      when Json.JsonValue.NullValue, Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        return Error(
+          Model.SchemaError.InvalidSchema(KeyLoc, 'uniqueItems', 'uniqueItems must be a boolean')
+        );
+    end case;
+  elsif Key = 'minContains' then
+    Compiled.MinContains := Some(
+      try Kw.ParseNonNegIntKeyword(Doc, ValIdx, KeyLoc, 'minContains')
+    );
+    return Ok(true);
+  elsif Key = 'maxContains' then
+    Compiled.MaxContains := Some(
+      try Kw.ParseNonNegIntKeyword(Doc, ValIdx, KeyLoc, 'maxContains')
+    );
+    return Ok(true);
+  elsif Key = 'minProperties' then
+    Compiled.MinProperties := Some(
+      try Kw.ParseNonNegIntKeyword(Doc, ValIdx, KeyLoc, 'minProperties')
+    );
+    return Ok(true);
+  elsif Key = 'maxProperties' then
+    Compiled.MaxProperties := Some(
+      try Kw.ParseNonNegIntKeyword(Doc, ValIdx, KeyLoc, 'maxProperties')
+    );
+    return Ok(true);
+  elsif Key = 'required' then
+    Compiled.Required := try Kw.ParseStringArray(Doc, ValIdx, KeyLoc, 'required');
+    return Ok(true);
+  elsif Key = 'dependentRequired' then
+    case Doc.GetNode(ValIdx).Value of
+      when Json.JsonValue.ObjectValue(const DKeys: array of string, const DVals: array of int64):
+        var Entries: ArrayList.Buffer of Model.DependentRequiredEntry := ArrayList.Empty();
+        for D: int64 := 0 to DKeys.Length() - 1 do
+          const ReqList: array of string := try Kw.ParseStringArray(
+            Doc,
+            DVals[D],
+            Pointer.AppendToken(KeyLoc, DKeys[D]),
+            'dependentRequired'
+          );
+          ArrayList.Append(
+            var Entries,
+            Model.DependentRequiredEntry(Name := DKeys[D], Required := ReqList)
+          );
+        end for;
+
+        Compiled.DependentRequired := ArrayList.Finish(Entries);
+        return Ok(true);
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+        return Error(
+          Model.SchemaError.InvalidSchema(
+            KeyLoc,
+            'dependentRequired',
+            'dependentRequired must be an object'
+          )
+        );
+    end case;
+  end if;
+
+  return Ok(false);
+end function;
+
+end unit;
+

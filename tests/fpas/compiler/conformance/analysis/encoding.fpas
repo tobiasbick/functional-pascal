@@ -1,0 +1,80 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.Encoding;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Bom: array of uint8 := [239, 187, 191];
+const InvalidByte: array of uint8 := [255];
+const Surrogate: array of uint8 := [237, 160, 128];
+const Importer: string := 'program Importer; uses Example as Ex; begin end; end program;';
+
+@Test.Fact
+procedure AcceptsBomAndUnicodeScalarsInSource();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Content: string := 'program Encoding; begin const _Cache: string := ''é漢😀''; end; end program;';
+  Harness.WriteBytes(Work.Directory, 'encoding.fpas', Bom + Content.ToUtf8Bytes());
+  Harness.Compile(Work.Directory, 'encoding.fpas', 'program.elf');
+  Harness.Run(Work.Directory, 'program.elf', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure AcceptsBomInImportedUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'import.fpas', Importer);
+  Harness.WriteBytes(Work.Directory, 'example.fpas', Bom + 'unit Example; end unit;'.ToUtf8Bytes());
+  Harness.Compile(Work.Directory, 'import.fpas', 'program.elf');
+  Harness.Run(Work.Directory, 'program.elf', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidUtf8InProgramComment();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Prefix: array of uint8 := 'program Encoding; begin end; end program; // '.ToUtf8Bytes();
+  Harness.WriteBytes(Work.Directory, 'encoding.fpas', Prefix + InvalidByte);
+  Harness.Reject(Work.Directory, 'encoding.fpas', ['Invalid UTF-8 source encoding']);
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidUtf8InImportedUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'import.fpas', Importer);
+  Harness.WriteBytes(
+    Work.Directory, 'example.fpas',
+    'unit Example; // '.ToUtf8Bytes() + InvalidByte + (#10'end unit;').ToUtf8Bytes()
+  );
+  Harness.Reject(Work.Directory, 'import.fpas', ['example.fpas:', 'Invalid UTF-8 source encoding']);
+end procedure;
+
+@Test.Fact
+procedure RejectsUtf8EncodedSurrogate();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Prefix: array of uint8 := 'program Encoding; begin discard '''.ToUtf8Bytes();
+  Harness.WriteBytes(
+    Work.Directory,
+    'encoding.fpas',
+    Prefix + Surrogate + '''; end; end program;'.ToUtf8Bytes()
+  );
+  Harness.Reject(Work.Directory, 'encoding.fpas', ['Invalid UTF-8 source encoding']);
+end procedure;
+
+@Test.Fact
+procedure MissingUnitCloserNamesImportedFile();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const FixturePath: string := Harness.Fixture('parser/missing-unit-closer.fpas');
+  Harness.Write(Work.Directory, 'import.fpas', Importer);
+  discard File.Copy(FixturePath, Harness.Join(Work.Directory, 'example.fpas')).Unwrap();
+  Harness.Reject(Work.Directory, 'import.fpas', ['example.fpas:', 'Expected end']);
+end procedure;
+
+end unit;
+

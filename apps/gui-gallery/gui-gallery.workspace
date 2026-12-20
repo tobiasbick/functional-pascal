@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "projects": [
+    "gui-gallery.fpasproj",
+    "tests/gui-gallery-tests.fpasproj"
+  ]
+}

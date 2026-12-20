@@ -1,0 +1,106 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Patterns.Spans;
+
+uses Compiler.Semantic.Expressions.Patterns.Values as Values;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Inclusive bounds of a scalar label.
+public type Span = record
+  // Lowest matched value.
+  public Low: Values.Scalar;
+  // Highest matched value.
+  public High: Values.Scalar;
+end record;
+
+// Return the values that the valid scalar label at node Id matches.
+public function OfLabel(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  Subject: int64
+): Span;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag <> Nodes.Kind.RangePattern then
+    const Item: Values.Scalar := Values.Read(State, UnitData, Id, Subject).Value;
+    return Span(Low := Item, High := Item);
+  end if;
+
+  return Span(
+    Low := Values.Read(State, UnitData, Node.FirstChild, Subject).Value,
+    High := Values.Read(State, UnitData, Node.LastChild, Subject).Value
+  );
+end function;
+
+// Compare string labels by their UTF-8 bytes. The sign of the result gives the order.
+function CompareText(Left: array of uint8; Right: array of uint8): int64;
+begin
+  var At: int64 := 0;
+  while (At < Left.Length()) and (At < Right.Length()) do
+    if Left[At] <> Right[At] then
+      return cast Left[At] as int64 - cast Right[At] as int64;
+    end if;
+
+    At := At + 1;
+  end while;
+
+  return Left.Length() - Right.Length();
+end function;
+
+// Return whether the upper bound of Range precedes its lower bound. Form is the label's kind.
+public function Inverted(Range: Span; Form: Types.Kind): boolean;
+begin
+  if Form = Types.Kind.TextValue then
+    return CompareText(Range.Low.Text, Range.High.Text) > 0;
+  end if;
+
+  return Constants.Inverted(
+    Constants.Interval(Low := Range.Low.Number, High := Range.High.Number)
+  );
+end function;
+
+// Return whether the labels in Prior match every value of Needed. Form is the kind of the labels.
+public function Covered(Needed: Span; Prior: array of Span; Form: Types.Kind): boolean;
+begin
+  if Form <> Types.Kind.TextValue then
+    var Ranges: array of Constants.Interval := [];
+    for Row: Span in Prior do
+      Ranges := Ranges + [Constants.Interval(Low := Row.Low.Number, High := Row.High.Number)];
+    end for;
+
+    return Constants.Covered(
+      Constants.Interval(Low := Needed.Low.Number, High := Needed.High.Number), Ranges
+    );
+  end if;
+  // Strings have no successor. Only a range that contains the reached string extends the match.
+  var Reached: array of uint8 := Needed.Low.Text;
+  while true do
+    var Found: boolean := false;
+    const Start: array of uint8 := Reached;
+    for Row: Span in Prior do
+      if (CompareText(Row.Low.Text, Start) <= 0) and (CompareText(Row.High.Text, Reached) >= 0) then
+        Found := true;
+        Reached := Row.High.Text;
+      end if;
+    end for;
+
+    if not Found then
+      return false;
+    end if;
+
+    if CompareText(Reached, Needed.High.Text) >= 0 then
+      return true;
+    end if;
+
+    if Reached = Start then
+      return false;
+    end if;
+  end while;
+end function;
+
+end unit;
+

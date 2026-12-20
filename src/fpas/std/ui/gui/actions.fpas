@@ -1,0 +1,39 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/actions.md)
+
+unit Std.Ui.Gui.Actions;
+
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Navigation as Nav;
+
+// A labeled option for a split button, toggle group or speed dial.
+public type Item = record
+  // Visible label or tooltip.
+  public Label: string;
+  // Glyph from the icon font.
+  public Icon: string := '';
+end record;
+
+// One icon and its committed reaction count.
+public type Reaction = record
+  // Glyph to show.
+  public Icon: string;
+  // Total including the current user.
+  public Count: int32;
+  // Whether the current user reacted.
+  public Active: boolean := false;
+end record;
+
+// One command behind a swipe row.
+public type Swipe = record
+  // Action glyph.
+  public Icon: string;
+  // Action name.
+  public Label: string;
+  // Background tone.
+  public Tone: F.Tone;
+  // Optional toast after activation.
+  public Feedback: Nav.Notice := Nav.Notice();
+end record;
+
+end unit;
+

@@ -1,0 +1,110 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Refactor.QueryFields;
+
+uses Std.Text.Builder as Builder;
+
+uses Compiler.Analysis.Query.Calls as Calls;
+uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Analysis.Query.Symbols as Symbols;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.QueryReport as Output;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Return the JSON object that names the routine, initializer, or closure Owner encloses, or null when
+// Owner is negative.
+public function OwnerJson(World: Model.WorkspaceSemantics; Owner: int64): string;
+begin
+  if Owner < 0 then
+    return 'null';
+  end if;
+  const Entity: Model.Symbol := Model.SymbolAt(World, Owner);
+  const Anonymous: boolean := (Entity.NodeId >= 0) and (Model.NodeAt(
+    World.Units[Entity.OwnerUnit],
+    Entity.NodeId
+  ).Tag = Nodes.Kind.Closure);
+  const Kind: string := if Anonymous then
+    'closure'
+  elsif Entity.Kind = Model.SymbolKind.SourceUnit then
+    'program'
+  elsif Entity.Kind = Model.SymbolKind.RecordField then
+    'field_initializer'
+  elsif Entity.Kind in [Model.SymbolKind.Constant, Model.SymbolKind.GlobalVar] then
+    'global_initializer'
+  else
+    'routine'
+  end if;
+  const Name: string := if Anonymous then
+    'null'
+  else
+    Reports.JsonString(Symbols.Qualified(World, Entity))
+  end if;
+  return '{"kind":' + Reports.JsonString(Kind) + ',"qualifiedName":' + Name +
+    ',"declaration":' + Output.RangeJson(Locations.Declaration(World, Owner)) + '}';
+end function;
+
+// Return the JSON fields for one page of incoming or Outgoing calls of TargetId, with paging and
+// coverage of World.
+public function CallFields(
+  World: Model.WorkspaceSemantics;
+  TargetId: int64;
+  PageSpec: Paging.Page;
+  Snapshot: string;
+  Outgoing: boolean
+): string;
+begin
+  const Matches: Calls.CallPage := Calls.Find(
+    World,
+    TargetId,
+    Outgoing,
+    PageSpec.Offset,
+    PageSpec.Limit
+  );
+  var RowsText: Builder.Buffer := Builder.Empty();
+  for Index: int64 := 0 to Matches.Sites.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var RowsText, ',');
+    end if;
+    const Site: Calls.CallSite := Matches.Sites[Index];
+    const Relation: string := if not Outgoing then
+      ',"caller":' + OwnerJson(World, Site.Owner)
+    elsif Site.Target < 0 then
+      ',"kind":"dynamic","target":null'
+    else
+      ',"kind":"direct","target":' + Output.RangeJson(Locations.Declaration(World, Site.Target))
+    end if;
+    Builder.Append(var RowsText, '{"range":' + Output.RangeJson(Site.Site) + Relation + '}');
+  end for;
+  var Coverage: string := ',"unresolvedDynamicCallCount":' + Diagnostics.FormatDecimal(
+    Matches.DynamicCount
+  );
+  if Outgoing then
+    Coverage := Coverage + ',"bodyAnalyzed":' + (if Matches.BodyAnalyzed then
+      'true'
+    else
+      'false'
+    end if);
+  end if;
+
+  return ',"calls":[' + Builder.Finish(RowsText) + ']' +
+    Paging.Fields(
+    PageSpec,
+    Snapshot,
+    Matches.Count,
+    Matches.Sites.Length()
+  ) + ',"coverage":' + Output.CoverageJson(World, false, Coverage);
+end function;
+
+// Return the JSON fields for the range of Hit and the range of its declaration.
+public function DefinitionFields(World: Model.WorkspaceSemantics; Hit: Symbols.Match): string;
+begin
+  return ',"range":' + Output.RangeJson(Hit.Site) + ',"definition":' + Output.RangeJson(
+    Locations.Declaration(World, Hit.Symbol)
+  );
+end function;
+
+end unit;
+

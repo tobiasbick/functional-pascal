@@ -1,0 +1,174 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-tcp.md#system-resolver)
+
+unit Native.Runtime.Host.Dns;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Network.Addresses as Addresses;
+uses Native.Runtime.Host.Network.Sockets as Sockets;
+uses Native.Runtime.Host.Waiting as Wait;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library SocketApi
+  windows 'ws2_32.dll';
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Query(
+  Name: Mem.Address;
+  Service: Mem.Address;
+  Hints: Mem.Address;
+  List: Mem.Address
+): int32 external SocketApi name 'getaddrinfo';
+
+@Rt.Routine
+procedure FreeList(List: Mem.Address) external SocketApi name 'freeaddrinfo';
+
+@Rt.Routine
+procedure Report(Reply: Mem.Address; Code: int32);
+begin
+  const Tag: uint64 := case Code of
+#if target.os = 'windows'
+    when 11001, 11004: 0; // WSAHOST_NOT_FOUND, WSANO_DATA.
+    when 8: 2; // EAI_MEMORY.
+    when 11002: 11; // WSATRY_AGAIN.
+#else
+    when -2, -5: 0; // EAI_NONAME, EAI_NODATA.
+    when -10: 2; // EAI_MEMORY.
+    when -3: 11; // EAI_AGAIN.
+#endif
+    else 4;
+  end case;
+  Faults.WithCode(Reply, Tag, cast (cast Code as int64 and cast $ffffffff as int64) as uint64);
+end procedure;
+
+@Rt.Routine
+function NameBytes(Span: Mem.Address; Name: Mem.Address): boolean;
+begin
+  const Count: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  if Count = cast 0 as uint64 or Count > cast 254 as uint64 then
+    return false;
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Byte: uint8 := Mem.LoadU8(Data, Index);
+    // Accept ASCII host names and numeric IP literals. Other characters do not reach the resolver.
+    if not ((Byte >= cast 48 as uint8 and Byte <= cast 57 as uint8)
+      or (Byte >= cast 65 as uint8 and Byte <= cast 90 as uint8)
+      or (Byte >= cast 97 as uint8 and Byte <= cast 122 as uint8)
+      or Byte = cast 37 as uint8 or Byte = cast 45 as uint8 or Byte = cast 46 as uint8
+      or Byte = cast 58 as uint8 or Byte = cast 95 as uint8)
+    then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Mem.Copy(Name, Data, Count);
+  Mem.StoreU8(Name, Count, cast 0 as uint8);
+  return true;
+end function;
+
+@Rt.Routine
+procedure Pack(List: Mem.Address; Reply: Mem.Address; Buffer: Mem.Address);
+begin
+  var Count: uint64 := cast 0 as uint64;
+  var Entry: Mem.Address := List;
+  while Entry <> Mem.NullAddress do
+    if Count = cast $ffffffffffffffff as uint64 div cast 57 as uint64 then
+      Faults.Local(Reply, cast 2 as uint64);
+      return;
+    end if;
+
+    Count := Count + cast 1 as uint64;
+    Entry := Mem.LoadAddress(Entry, cast 40 as uint64);
+  end while;
+
+  if Count = cast 0 as uint64 then
+    Faults.Local(Reply, cast 0 as uint64);
+    return;
+  end if;
+  const Texts: Mem.Address := Mem.Allocate(Count * cast 57 as uint64);
+  if Texts = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  Entry := List;
+  var Length: uint64 := cast 0 as uint64;
+  while Entry <> Mem.NullAddress do
+#if target.os = 'windows'
+    const Name: Mem.Address := Mem.LoadAddress(Entry, cast 32 as uint64);
+    const Size: uint64 := Mem.LoadU64(Entry, cast 16 as uint64);
+#else
+    const Name: Mem.Address := Mem.LoadAddress(Entry, cast 24 as uint64);
+    const Size: uint64 := Objects.ReadU32(Entry, cast 16 as uint64);
+#endif
+    const Written: uint64 := Addresses.Format(Name, Size, Addressing.At(Texts, Length));
+    if Written <> cast 0 as uint64 then
+      Length := Length + Written + cast 1 as uint64;
+    end if;
+
+    Entry := Mem.LoadAddress(Entry, cast 40 as uint64);
+  end while;
+
+  if Length = cast 0 as uint64 then
+    Mem.Free(Texts);
+    Faults.Local(Reply, cast 0 as uint64);
+    return;
+  end if;
+
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Texts);
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Texts);
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Length);
+end procedure;
+
+// Resolve the request's host name with the system resolver on an I/O worker.
+@Rt.Routine
+public procedure Run(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Input: Mem.Address := Mem.Stack(256);
+  if not NameBytes(Addressing.At(Request, Layout.HostReqText), Input) then
+    Faults.Local(Reply, cast 9 as uint64);
+    return;
+  end if;
+
+  if Wait.Cancelled(Cancel, Reply) or not Sockets.StartNative(Reply) then
+    return;
+  end if;
+
+  const Hints: Mem.Address := Mem.Stack(48);
+  const Output: Mem.Address := Mem.Stack(8);
+  Mem.Zero(Hints, cast 48 as uint64);
+  Mem.StoreAddress(Output, cast 0 as uint64, Mem.NullAddress);
+  Objects.WriteU32(Hints, cast 8 as uint64, cast 1 as uint64); // SOCK_STREAM avoids one row per protocol.
+  const Code: int32 := Query(Input, Mem.NullAddress, Hints, Output);
+  if Code <> cast 0 as int32 then
+    Report(Reply, Code);
+  else
+    const List: Mem.Address := Mem.LoadAddress(Output, cast 0 as uint64);
+    if not Wait.Cancelled(Cancel, Reply) then
+      Pack(List, Reply, Buffer);
+    end if;
+
+    if List <> Mem.NullAddress then
+      FreeList(List);
+    end if;
+  end if;
+
+  Sockets.StopNative();
+end procedure;
+
+end unit;
+

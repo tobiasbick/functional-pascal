@@ -1,0 +1,204 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.Harness;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function LatestBuild(Root: string; Platform: string; Name: string): string;
+begin
+  var Selected: string := '';
+  var Latest: Fs.FileTime := Fs.FileTime(Seconds := 0, Nanoseconds := 0);
+  for Directory: string in [
+    '.bootstrap/verify/' + Platform + '/runtime/Release',
+    '.bootstrap/verify/wsl/runtime/Release',
+    '.bootstrap/runtime/Release', '.bootstrap/runtime/Debug'
+  ] do
+    const Candidate: string := Harness.Join(Root, Directory + '/' + Name);
+    case Fs.Stat(Candidate) of
+      when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+        case Info.ModifiedAt of
+          when Some(const Time: Fs.FileTime):
+            if (Selected = '') or (Time.Seconds > Latest.Seconds)
+              or ((Time.Seconds = Latest.Seconds) and (Time.Nanoseconds > Latest.Nanoseconds))
+            then
+              Selected := Candidate;
+              Latest := Time;
+            end if;
+          when None:
+            if Selected = '' then
+              Selected := Candidate;
+            end if;
+        end case;
+      when Ok(_), Error(_):
+        null;
+    end case;
+  end for;
+
+  return Selected;
+end function;
+
+function Bootstrap(): string;
+begin
+  case Process.Environment('FPAS_TEST_BOOTSTRAP') of
+    when Ok(const Explicit: string):
+      if Paths.IsAbsolute(Explicit, Paths.NativeStyle()) then
+        case Fs.Stat(Explicit) of
+          when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+            return Explicit;
+          when Ok(_), Error(_):
+            null;
+        end case;
+      end if;
+
+      panic('FPAS_TEST_BOOTSTRAP must name an absolute path to the bootstrap executable');
+    when Error(Fs.IoError.NotFound):
+      null;
+    when Error(_):
+      panic('Cannot read FPAS_TEST_BOOTSTRAP');
+  end case;
+
+  const Platform: string := Process.Platform();
+  const Name: string := if Platform = 'windows' then
+    'fpas-bootstrap.exe'
+  else
+    'fpas-bootstrap'
+  end if;
+  const Selected: string := LatestBuild(Harness.Repository(), Platform, Name);
+  if Selected <> '' then
+    return Selected;
+  end if;
+
+  panic('Build fpas-bootstrap in .bootstrap before running the bootstrap tests');
+end function;
+
+@Test.Fact
+procedure SelectsLatestBootstrapBuild();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Platform: string := Process.Platform();
+  const Verify: string := '.bootstrap/verify/' + Platform + '/runtime/Release';
+  const Release: string := '.bootstrap/runtime/Release';
+  const First: Fs.FileTime := Fs.FileTime(Seconds := 1600000000, Nanoseconds := 0);
+  const Later: Fs.FileTime := Fs.FileTime(Seconds := 1600000010, Nanoseconds := 0);
+  for Relative: string in [Verify, Release] do
+    const Directory: string := Harness.Join(Work.Directory, Relative);
+    discard Dir.CreateAll(Directory).Unwrap();
+    Harness.Write(Directory, 'compiler', '');
+    discard Fs.SetTime(
+      Harness.Join(Directory, 'compiler'),
+      Fs.TimeField.Modified,
+      First,
+      false
+    ).Unwrap();
+  end for;
+
+  const Preferred: string := Harness.Join(Work.Directory, Verify + '/compiler');
+  const Newer: string := Harness.Join(Work.Directory, Release + '/compiler');
+  discard Dir.CreateAll(Harness.Join(Work.Directory, '.bootstrap/runtime/Debug/compiler')).Unwrap();
+  Assert.Equal(Preferred, LatestBuild(Work.Directory, Platform, 'compiler'));
+  discard Fs.SetTime(Newer, Fs.TimeField.Modified, Later, false).Unwrap();
+  Assert.Equal(Newer, LatestBuild(Work.Directory, Platform, 'compiler'));
+end procedure;
+
+// Compile Source to the new Output in Directory and check the exit code and diagnostic.
+public procedure CompileTo(
+  Directory: string;
+  Source: string;
+  Output: string;
+  ExitCode: int64;
+  Diagnostic: string
+);
+requires Source <> '';
+requires Output <> '';
+begin
+  const Sdk: string := Harness.Join(Harness.Repository(), 'src/fpas/std');
+  const Report: Child.RunOutput := Child.RunWithOptions(
+    Bootstrap(), ['--std-root', Sdk, Source, Output],
+    Child.StartOptions(WorkingDirectory := Directory), Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const ErrorText: string := Utf8.Decode(Report.Stderr).Unwrap();
+  if Report.Status <> Child.ExitStatus.Exited(ExitCode) then
+    Assert.Fail(Source + ' returned an unexpected exit status.'#10 + ErrorText);
+  end if;
+
+  if Diagnostic = '' then
+    Assert.Equal('', ErrorText);
+  else
+    Harness.ExpectText(ErrorText, ['.fpas:', Diagnostic]);
+  end if;
+end procedure;
+
+// Run the C bootstrap in Directory, write program.exe, and check its exit code and diagnostic.
+public procedure Compile(Directory: string; Source: string; ExitCode: int64; Diagnostic: string);
+begin
+  CompileTo(Directory, Source, 'program.exe', ExitCode, Diagnostic);
+end procedure;
+
+procedure RunProgram(Directory: string; Source: string);
+begin
+  Compile(Directory, Source, 0, '');
+  Harness.Run(Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+// Build and run the test at the repository-relative path `Relative`.
+public procedure RunFixture(Relative: string);
+requires Relative <> '';
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  RunProgram(Work.Directory, Harness.Join(Harness.Repository(), Relative));
+end procedure;
+
+// Compile the program text in `Source` with the bootstrap and check that it runs successfully.
+public procedure RunSource(Source: string);
+requires Source <> '';
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'fixture.fpas', Source);
+  RunProgram(Work.Directory, 'fixture.fpas');
+end procedure;
+
+// Compile the program text in `Source` with both compilers and check both executables.
+public procedure RunBoth(Source: string);
+requires Source <> '';
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'fixture.fpas', Source);
+  RunProgram(Work.Directory, 'fixture.fpas');
+
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'native.exe');
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+end procedure;
+
+// Require the bootstrap to reject the program text in `Source` with `Diagnostic`.
+public procedure RejectSource(Source: string; Diagnostic: string);
+requires Diagnostic <> '';
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'fixture.fpas', Source);
+  Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+end procedure;
+
+// Check that both compilers reject `Declarations` and `Body` with `Diagnostic`.
+public procedure RejectBoth(Declarations: string; Body: string; Diagnostic: string);
+requires Diagnostic <> '';
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end; end program;'
+  );
+  Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+  Harness.Reject(Work.Directory, 'fixture.fpas', [Diagnostic]);
+end procedure;
+
+end unit;
+

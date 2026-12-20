@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "compiler-numerics",
+  "kind": "units",
+  "namespaces": [
+    "Compiler.Metadata",
+    "Compiler.Numerics"
+  ],
+  "exports": [
+    "Compiler.Metadata.Encoding",
+    "Compiler.Metadata.RuntimeEntries",
+    "Compiler.Numerics.BinaryFloat",
+    "Compiler.Numerics.Decimal",
+    "Compiler.Numerics.Integer"
+  ],
+  "references": ["compiler-source.fpasproj"]
+}

@@ -1,0 +1,340 @@
+// [Documentation](../../../README.md#disclosure)
+
+unit Pages.Disclosure.View;
+
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Disclosure.State as D;
+uses Shared.Landscape as Landscape;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of D.Message;
+
+function Billing(V: boolean): D.Message;
+begin
+  return D.Message.Billing(V);
+end function;
+
+function Security(V: boolean): D.Message;
+begin
+  return D.Message.Security(V);
+end function;
+
+function Photo(V: boolean): D.Message;
+begin
+  return D.Message.Photo(V);
+end function;
+
+function Key(V: boolean): D.Message;
+begin
+  return D.Message.Key(V);
+end function;
+
+function Spoiler(V: boolean): D.Message;
+begin
+  return D.Message.Spoiler(V);
+end function;
+
+function Step(V: X.StepEvent): D.Message;
+begin
+  return D.Message.Step(V);
+end function;
+
+function Row(Gap: float32; Items: array of View): View;
+begin
+  return View.Container(L.BoxOptions(Flow := L.Flow.Row, Gap := Gap, Wrap := true), Items);
+end function;
+
+function Small(Caption: string; Message: D.Message): View;
+begin
+  return View.StyledButton(Caption, Caption, Nav.ButtonStyle(Size := Nav.Size.Small), Message);
+end function;
+
+function Muted(Text: string): View;
+begin
+  return View.StyledText(Text, Nav.TextStyle(Color := L.Color.Theme(L.ColorRole.TextMuted)));
+end function;
+
+// Show the assignee link and its hover card together.
+public function Person(): View;
+begin
+  const Ink: L.Color := L.Color.Theme(L.ColorRole.TextMuted);
+  return Row(
+    6.0, [
+      View.StyledText('Assigned to', Nav.TextStyle()),
+      View.Link('jonas', '@jonas', D.Message.Handled),
+      View.HoverCard(
+        'grace-card', X.Hover(Width := 300.0), View.Container(
+          L.BoxOptions(Flow := L.Flow.Row, Gap := 12.0, Align := L.Alignment.Start), [
+            View.Avatar('Jonas Berg', F.AvatarStyle(Points := 44.0, Status := 'online')),
+            View.Container(
+              L.BoxOptions(Gap := 4.0, Width := L.Extent.Fill), [
+                View.StyledText('Jonas Berg', Nav.TextStyle(Typeface := Nav.Font.Medium)),
+                View.StyledText(
+                  'Engineer on the rendering team. Joined March 2024.',
+                  Nav.TextStyle(Points := 13.0, Color := L.Color.Theme(L.ColorRole.TextSecondary))
+                ),
+                View.Container(
+                  L.BoxOptions(Flow := L.Flow.Row, Gap := 6.0, PadTop := 4.0, Wrap := true),
+                  [
+                    View.Icon(Icons.Calendar, 12.0, Ink),
+                    View.StyledText(
+                      'Usually replies within an hour',
+                      Nav.TextStyle(Points := 12.0, Color := Ink)
+                    )
+                  ]
+                )
+              ]
+            )
+          ]
+        )
+      ),
+      View.StyledText('and due Friday.', Nav.TextStyle())
+    ]
+  );
+end function;
+
+function Amount(Caption: string; Value: string): View;
+begin
+  return View.Container(
+    L.BoxOptions(Gap := 2.0),
+    [
+      Muted(Caption),
+      View.StyledText(
+        Value,
+        Nav.TextStyle(Typeface := Nav.Font.Display, Points := 22.0, Tabular := true)
+      )
+    ]
+  );
+end function;
+
+function Cards(S: D.State): View;
+begin
+  return View.Container(
+    L.BoxOptions(Gap := 10.0), [
+      View.ExpandableCard(
+        'Billing',
+        S.Billing,
+        X.Card(
+          Description := 'Pro plan, renews on December 1',
+          Icon := Icons.CreditCard,
+          Badge := 'Active',
+          BadgeTone := F.Tone.Success
+        ),
+        Billing,
+        View.Group(
+          [
+            Row(40.0, [Amount('This month', '$84.00'), Amount('Seats', '7 of 10')]),
+            Row(
+              8.0,
+              [
+                Small('Change plan', D.Message.Handled),
+                View.StyledButton(
+                  'invoices',
+                  'Invoices',
+                  Nav.ButtonStyle(Size := Nav.Size.Small, Variant := Nav.ButtonVariant.Ghost),
+                  D.Message.Handled
+                )
+              ]
+            )
+          ]
+        )
+      ),
+      View.ExpandableCard(
+        'Security',
+        S.Security,
+        X.Card(Description := 'Two-factor authentication is on', Icon := #57688),
+        Security,
+        View.StyledText(
+          'Recovery codes were generated 3 months ago.',
+          Nav.TextStyle(Color := L.Color.Theme(L.ColorRole.TextSecondary))
+        )
+      )
+    ]
+  );
+end function;
+
+function Covers(S: D.State): View;
+begin
+  const Surface: L.Color := L.Color.Theme(L.ColorRole.Surface);
+  return View.Container(
+    L.BoxOptions(
+      Gap := 12.0,
+      Padding := 12.0,
+      Background := Surface,
+      Border := 1.0,
+      Radius := 16.0,
+      Width := L.Extent.Fill,
+      MaxWidth := 420.0
+    ),
+    [
+      View.Veil(
+        'photo',
+        S.Photo,
+        X.Veil(Label := 'Sensitive image', Hint := 'Click to show', Toggle := true, Radius := 10.0),
+        Photo,
+        View.Image(
+          'landscape',
+          Landscape.Picture,
+          X.Picture(Width := L.Extent.Fixed(234.0), Height := L.Extent.Fixed(150.0), Radius := 10.0)
+        )
+      ),
+      View.Container(
+        L.BoxOptions(
+          Flow := L.Flow.Row,
+          Gap := 8.0,
+          Align := L.Alignment.Center,
+          Padding := 8.0,
+          PadX := 10.0,
+          Background := L.Color.Theme(L.ColorRole.SurfaceMuted),
+          Radius := 10.0,
+          Width := L.Extent.Fill
+        ),
+        [
+          View.StyledText(
+            'sk-live-',
+            Nav.TextStyle(
+              Typeface := Nav.Font.Mono,
+              Points := 12.5,
+              Color := L.Color.Theme(L.ColorRole.TextSecondary)
+            )
+          ),
+          View.Container(
+            L.BoxOptions(Width := L.Extent.Fill),
+            [
+              View.Veil(
+                'key',
+                S.Key,
+                X.Veil(Color := Surface),
+                Key,
+                View.StyledText(
+                  '4f9a82c1e07d55b3a9',
+                  Nav.TextStyle(Typeface := Nav.Font.Mono, Points := 12.5)
+                )
+              )
+            ]
+          ),
+          Small(
+            if S.Key then
+              'Hide'
+            else
+              'Reveal'
+            end if, Key(not S.Key)
+          )
+        ]
+      ),
+      View.Container(
+        L.BoxOptions(Flow := L.Flow.Row, Gap := 4.0, Wrap := true, Align := L.Alignment.Center),
+        [
+          View.StyledText('Finished it last night. The ending:', Nav.TextStyle()),
+          View.Veil(
+            'spoiler',
+            S.Spoiler,
+            X.Veil(Toggle := true, Radius := 4.0),
+            Spoiler,
+            View.StyledText('the keeper was the narrator', Nav.TextStyle())
+          )
+        ]
+      )
+    ]
+  );
+end function;
+
+// Build the disclosure examples from S in gallery order.
+public function Sections(S: D.State): array of View;
+begin
+  const Passive: D.Message := D.Message.Handled;
+  var Items: array of View := [
+    View.Banner(
+      'CUI 1.1 is out: data grid, kanban and forty new components.',
+      S.Banner,
+      X.Banner(Action := 'Read the notes', Dismissible := true),
+      D.Message.Banner(false),
+      Passive,
+      Nav.Notice(Title := 'Opening release notes')
+    )
+  ];
+  if not S.Banner then
+    Items := Items + [Small('Show the banner again', D.Message.Banner(true))];
+  end if;
+  var Delete: array of View := [
+    View.StyledButton(
+      'delete',
+      'Delete branch',
+      Nav.ButtonStyle(Icon := Icons.Trash, Popup := Nav.PopupAction.Open('confirm-delete')),
+      Passive
+    ),
+    View.ConfirmPopover(
+      'confirm-delete',
+      X.Question(
+        Title := 'Delete feature/grid?',
+        Description := 'The branch and its 12 commits are removed from the remote.',
+        ConfirmLabel := 'Delete branch',
+        Danger := true
+      ),
+      D.Message.DeleteBranch
+    )
+  ];
+  if S.Deleted then
+    Delete := Delete + [Muted('Branch deleted')];
+  end if;
+
+  return Items + [
+    SectionsUi.Section('Hover card', 'Rest the pointer on a name.'),
+    Person(),
+    SectionsUi.Section('Confirm popover', 'Ask right where the action is.'),
+    Row(12.0, Delete),
+    SectionsUi.Section('Expandable text', 'Long text clamps to a few lines with a fade.'),
+    View.ExpandableText('about', D.About, X.Excerpt(Lines := 2), Passive),
+    SectionsUi.Section('Expandable cards', 'A header that opens a body with a spring.'),
+    Cards(S),
+    SectionsUi.Section('Countdown', 'Digits roll as the time passes.'),
+    View.Container(
+      L.BoxOptions(Flow := L.Flow.Row, Gap := 24.0, Align := L.Alignment.Center),
+      [
+        View.Countdown('launch', 193338.0, X.Clock()),
+        View.Countdown('sale', 20538.0, X.Clock(Compact := true, HideDays := true))
+      ]
+    ),
+    SectionsUi.Section('Onboarding checklist', 'Progress, with the next step open.'),
+    View.Container(
+      L.BoxOptions(Width := L.Extent.Fixed(460.0)),
+      [
+        View.Checklist(
+          'onboarding',
+          S.Steps,
+          X.ListStyle(Title := 'Set up your workspace'),
+          Step,
+          true
+        )
+      ]
+    ),
+    SectionsUi.Section('Undo toast', 'A draining line shows how long Undo stays.'),
+    View.StyledButton(
+      'archive',
+      'Archive 3 conversations',
+      Nav.ButtonStyle(
+        Icon := Icons.Archive,
+        Feedback := Nav.Notice(
+          Title := '3 conversations archived',
+          Action := 'Undo',
+          ShowTimer := true
+        )
+      ),
+      Passive
+    ),
+    SectionsUi.Section(
+      'Veil',
+      'Covers a picture, a secret or a spoiler with moving dots, and dissolves when clicked.'
+    ),
+    Covers(S)
+  ];
+end function;
+
+end unit;
+

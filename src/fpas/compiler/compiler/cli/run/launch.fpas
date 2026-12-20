@@ -1,0 +1,295 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/cli.md#running-a-program)
+
+unit Compiler.Cli.Run.Launch;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as Files;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Process.Native as Clock;
+uses Std.Process.Signals as Signals;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Output.BuildEvents as Events;
+uses Compiler.Output.Cache.Session as Sessions;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Target as Target;
+uses Compiler.Workspace.ProjectModel as Projects;
+uses Compiler.Workspace.Store as Workspace;
+
+function LoaderEnvironment(Exe: string): result of (dict of string to string, Fs.IoError);
+begin
+  const Windows: boolean := Process.Platform() = 'windows';
+  const Variable: string := if Windows then
+    'PATH'
+  else
+    'LD_LIBRARY_PATH'
+  end if;
+  const Separator: string := if Windows then
+    ';'
+  else
+    ':'
+  end if;
+  const Folder: string := Paths.Parent(Exe, Paths.NativeStyle());
+  case Process.Environment(Variable) of
+    when Ok(const Previous: string) if Previous <> '':
+      return Ok([Variable: Folder + Separator + Previous]);
+    when Ok(_), Error(Fs.IoError.NotFound):
+      return Ok([Variable: Folder]);
+    when Error(const Reason: Fs.IoError):
+      return Error(Reason);
+  end case;
+end function;
+
+function ExitCode(Status: Child.ExitStatus): uint8;
+begin
+  return case Status of
+    when Child.ExitStatus.Exited(const Code: int64): if (Code >= 0) and (Code <= 255) then
+        cast Code as uint8
+      else
+        1
+      end if;
+    when Child.ExitStatus.Signaled(const Number: uint64): if Number <= 127 then
+        cast (128 + Number) as uint8
+      else
+        1
+      end if;
+  end case;
+end function;
+
+function InterruptCode(Notice: Signals.Signal): uint8;
+begin
+  return case Notice of
+    when Signals.Signal.Interrupt, Signals.Signal.Break: 130;
+    when Signals.Signal.Hangup: 129;
+    when Signals.Signal.Terminate, Signals.Signal.ConsoleClose, Signals.Signal.Logoff, Signals.Signal.Shutdown, Signals.Signal.Other(_): 143;
+  end case;
+end function;
+
+var TimeoutMs: uint64 := 0;
+var Inherit: boolean := true;
+var TimedOut: boolean := false;
+
+var Stdout: List.Buffer of uint8 := List.Empty();
+var Stderr: List.Buffer of uint8 := List.Empty();
+var Truncated: boolean := false;
+
+procedure Capture(var Buffer: List.Buffer of uint8; Data: array of uint8);
+begin
+  const Used: int64 := List.Length(Buffer);
+  const Room: int64 := 1048576 - Used;
+  if Data.Length() > Room then
+    Truncated := true;
+    if Room > 0 then
+      List.InsertAll(var Buffer, Used, Arrays.Slice(Data, 0, Room));
+    end if;
+  else
+    List.InsertAll(var Buffer, Used, Data);
+  end if;
+end procedure;
+
+function StreamField(Name: string; Data: array of uint8): string;
+begin
+  return case Utf8.Decode(Data) of
+    when Ok(const Content: string): ',' + Json.Quote(Name) + ':' + Json.Quote(Content);
+    when Error(_): ',' + Json.Quote(Name + 'Hex') + ':' + Json.Quote(Fingerprints.Text(Data));
+  end case;
+end function;
+
+function Launch(
+  ProgramPath: string;
+  Arguments: array of string;
+  Exe: string;
+  JsonMode: boolean
+): result of (uint8, Fs.IoError);
+begin
+  const Environment: dict of string to string := try LoaderEnvironment(Exe);
+  using const Interrupts: Signals.Subscription := try Signals.Subscribe();
+  using const Output: Files.Writer := try Streams.OpenStdout();
+  using const Errors: Files.Writer := try Streams.OpenStderr();
+  const Settings: Child.StartOptions := Child.StartOptions(
+    InheritStdin := Inherit,
+    Environment := Environment
+  );
+  using const Running: Child.Handle := try (if JsonMode then
+    Child.StartWithOptions(ProgramPath, Arguments, Settings)
+  else
+    Child.StartWithOutputs(ProgramPath, Arguments, Settings, Output, Errors)
+  end if);
+  const Started: uint64 := (try Clock.Clock());
+  var Closed: boolean := not JsonMode;
+  var Code: option of uint8 := None;
+  while (Code = None) or not Closed do
+    if (TimeoutMs > 0) and ((try Clock.Clock()) - Started >= TimeoutMs) then
+      discard try Child.Stop(Running);
+      TimedOut := true;
+      return Ok(124);
+    end if;
+
+    case try Signals.Poll(Interrupts) of
+      when Some(const Notice: Signals.Signal):
+        discard try Child.Stop(Running);
+        return Ok(InterruptCode(Notice));
+      when None:
+        null;
+    end case;
+
+    case try Child.WaitNext(Running, 50) of
+      when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
+        Code := Some(ExitCode(Status));
+      when Some(Child.Event.Stdout(const Data: array of uint8)):
+        Capture(var Stdout, Data);
+      when Some(Child.Event.Stderr(const Data: array of uint8)):
+        Capture(var Stderr, Data);
+      when Some(Child.Event.OutputClosed):
+        Closed := true;
+      when None:
+        null;
+    end case;
+  end while;
+
+  return Ok(Code.Unwrap());
+end function;
+
+function BuildAndRun(
+  Words: array of string;
+  Exe: string;
+  Project: option of Workspace.Snapshot;
+  Seed: Inputs.Snapshot;
+  JsonMode: boolean
+): result of (uint8, Fs.IoError);
+begin
+  const Input: string := Words[0];
+  using const Scratch: Temp.Entry := try Temp.CreateDirectory('', '.fpas-run-');
+  const ProgramPath: string := Paths.Join(
+    try Temp.Path(Scratch), Target.ExecutableName('program'), Paths.NativeStyle()
+  );
+  Progress.BuildEvent(Events.Kind.TargetStarted, Input, 0, 0);
+  const Prepared: Sessions.ProgramImage := Sessions.Prepare(
+    Input, Exe, Project, Seed, ProgramPath, Sessions.Mode.Run
+  );
+  Progress.BuildEvent(
+    if Prepared.Reused then
+      Events.Kind.TargetReused
+    else
+      Events.Kind.TargetBuilt
+    end if, Input, 1, 1
+  );
+  Progress.ClearActivity();
+  Progress.FileEvent('run.launching', 'Run', Input);
+  const Status: uint8 := try Launch(
+    ProgramPath, Arrays.Slice(Words, 1, Words.Length() - 1), Exe, JsonMode
+  );
+  Progress.Finish(
+    Input, if Prepared.Reused then
+      0
+    else
+      1
+    end if,
+    if Prepared.Reused then
+      1
+    else
+      0
+    end if
+  );
+  return Ok(Status);
+end function;
+
+// Build and run the source file or program project at Words[0]. Relay the remaining words.
+public procedure Execute(
+  Words: array of string;
+  Exe: string;
+  JsonMode: boolean;
+  Limit: int64;
+  Interactive: boolean
+);
+begin
+  if Limit < 0 then
+    Options.UsageError('fpas run', 'Use a nonnegative --timeout-ms.', JsonMode);
+    return;
+  end if;
+
+  TimeoutMs := cast Limit as uint64;
+  Inherit := Interactive;
+  const Input: string := Words[0];
+  var Project: option of Workspace.Snapshot := None;
+  var Seed: Inputs.Snapshot := Inputs.Snapshot();
+  case Paths.Extension(Input, Paths.NativeStyle()) of
+    when '.fpas':
+      null;
+    when '.fpasproj':
+      Inputs.BeginBuildCapture();
+      const Graph: Workspace.Snapshot := Analysis.Open(Input, [:]);
+      Seed := Inputs.EndCapture();
+      if Graph.Projects[0].Kind <> Projects.ProjectKind.ProgramProject then
+        Options.UsageError('fpas run', 'Expected a .fpasproj with kind "program".', JsonMode);
+        return;
+      end if;
+
+      Project := Some(Graph);
+    else
+      Options.UsageError(
+        'fpas run',
+        'Expected a .fpas source file or a program project.',
+        JsonMode
+      );
+      return;
+  end case;
+
+  case BuildAndRun(Words, Exe, Project, Seed, JsonMode) of
+    when Ok(const Code: uint8):
+      if JsonMode then
+        Console.WriteLn(
+          Reports.JsonHeader + ',"command":"run","status":' + Json.Quote(
+            if Code = 0 then
+              'ok'
+            else
+              'failed'
+            end if
+          ) +
+          StreamField('stdout', List.Finish(Stdout)) + StreamField('stderr', List.Finish(Stderr)) +
+          (if Truncated then
+            ',"truncated":true'
+          else
+            ''
+          end if) + ',"exitCode":' + Diagnostics.FormatDecimal(cast Code as int64) +
+          (if TimedOut then
+            ',"timedOut":true'
+          else
+            ''
+          end if) + ',"diagnostics":[]}'
+        );
+      end if;
+
+      if TimedOut and not JsonMode then
+        Console.WriteErrorLn('Program exceeded --timeout-ms.');
+      end if;
+
+      Process.SetExitCode(Code);
+    when Error(const Reason: Fs.IoError):
+      const Message: string := 'Cannot run ' + Input + ' (' + Fs.ErrorName(Reason) + ').';
+      if JsonMode then
+        Reports.CommandError(Message, 1);
+      else
+        Console.WriteErrorLn('fpas: ' + Message);
+      end if;
+
+      Process.SetExitCode(1);
+  end case;
+end procedure;
+
+end unit;
+

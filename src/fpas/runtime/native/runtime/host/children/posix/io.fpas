@@ -1,0 +1,327 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.Posix.Io;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.Posix.Group as Group;
+uses Native.Runtime.Host.Children.Posix.Signals as Signals;
+uses Native.Runtime.Host.Children.Posix.Terminal as Terminal;
+uses Native.Runtime.Host.Children.State as State;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Read(File: int32; Bytes: Mem.Address; Size: uint64): int64 external LibC name 'read';
+
+@Rt.Routine
+function Poll(Files: Mem.Address; Count: uint64; Millis: int32): int32 external LibC name 'poll';
+
+@Rt.Routine
+function WaitId(
+  Kind: int32;
+  Process: uint32;
+  Info: Mem.Address;
+  Flags: int32
+): int32 external LibC name 'waitid';
+
+// The child PID is at 32, its group at 40, and the lifetime writer at 48.
+// The original foreground group is at 56. The reap flag and exit code are at 64 and 72.
+// Signal operations use the 384 bytes of scratch at 80. The keeper PID is at 464.
+@Rt.Routine
+function Pid(Child: Mem.Address): int32;
+begin
+  return cast Mem.LoadU64(Child, cast 32 as uint64) as int32;
+end function;
+
+@Rt.Routine
+function ExitBits(Value: uint64; Signalled: boolean): uint64;
+begin
+  if Signalled and Value <> cast 0 as uint64 then
+    return cast $ffffffffffffffff as uint64 - (Value - cast 1 as uint64);
+  end if;
+
+  return Value;
+end function;
+
+// Read available output bytes. Mark the stream at EOF and report read failures in Reply.
+@Rt.Routine
+public function Drain(
+  Child: Mem.Address;
+  Stream: uint64;
+  Bytes: Mem.Address;
+  Capacity: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  if State.Eof(Child, Stream) then
+    return cast 0 as uint64;
+  end if;
+  const File: int32 := Group.File(State.Output(Child, Stream));
+  var Used: uint64 := cast 0 as uint64;
+  while Used < Capacity do
+    const Count: int64 := Read(File, Addressing.At(Bytes, Used), Capacity - Used);
+    if Count > cast 0 as int64 then
+      Used := Used + cast Count as uint64;
+    elsif Count = cast 0 as int64 then
+      State.Finish(Child, Stream);
+      break;
+    else
+      const Code: uint64 := Faults.Last();
+      if Code = cast 11 as uint64 then
+        break;
+      end if;
+
+      if Code = cast 5 as uint64 and State.IsTerminal(Child) then
+        State.Finish(Child, Stream);
+        break;
+      end if;
+
+      if Code <> cast 4 as uint64 then
+        Faults.Local(Reply, cast 4 as uint64);
+        return cast 0 as uint64;
+      end if;
+    end if;
+  end while;
+
+  return Used;
+end function;
+
+// Check for exit without reaping the PID. Write the exit code to the event reply when available.
+@Rt.Routine
+public function Observe(Child: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const Value: uint64 := Layout.HostReplyPayload + Layout.HostEventCode;
+  if Mem.LoadU8(Child, cast 64 as uint64) <> cast 0 as uint8 then
+    Mem.StoreU64(Reply, Value, Mem.LoadU64(Child, cast 72 as uint64));
+    return true;
+  end if;
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  Mem.Zero(Info, cast 128 as uint64);
+  const Process: uint32 := cast Pid(Child) as uint32;
+  while WaitId(cast 1 as int32, Process, Info, cast $1000005 as int32) <> cast 0 as int32 do
+    if Faults.Last() <> cast 4 as uint64 then
+      Faults.Local(Reply, cast 4 as uint64);
+      return false;
+    end if;
+  end while;
+
+  if Objects.ReadU32(Info, cast 16 as uint64) <> cast Process as uint64 then
+    return false;
+  end if;
+  const Code: uint64 := Objects.ReadU32(Info, cast 24 as uint64);
+  Mem.StoreU64(
+    Reply,
+    Value,
+    ExitBits(Code, Objects.ReadU32(Info, cast 8 as uint64) <> cast 1 as uint64)
+  );
+  return true;
+end function;
+
+@Rt.Routine
+function PollEntry(File: int32; Flags: uint64): uint64;
+begin
+  const Descriptor: uint64 := if File < cast 0 as int32 then
+    cast $ffffffff as uint64
+  else
+    cast File as uint64
+  end if;
+  return Descriptor or (Flags shl cast 32 as uint64);
+end function;
+
+// Wait for output or stdin up to Millis. The caller checks cancellation between waits.
+@Rt.Routine
+public procedure Pause(Child: Mem.Address; Millis: uint64; Selection: uint64; Reply: Mem.Address);
+begin
+  const Entries: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  var Count: uint64 := cast 1 as uint64;
+  if Selection = cast 3 as uint64 then
+    Mem.StoreU64(
+      Entries,
+      cast 0 as uint64,
+      PollEntry(Group.File(State.Input(Child)), cast 4 as uint64)
+    );
+  else
+    const First: int32 := if Selection = cast 1 as uint64 or State.Eof(Child, cast 0 as uint64) then
+      cast -1 as int32
+    else
+      Group.File(State.Output(Child, cast 0 as uint64))
+    end if;
+    const Second: int32 := if Selection = cast 0 as uint64 or State.Eof(
+      Child,
+      cast 1 as uint64
+    )
+    then
+      cast -1 as int32
+    else
+      Group.File(State.Output(Child, cast 1 as uint64))
+    end if;
+    Mem.StoreU64(Entries, cast 0 as uint64, PollEntry(First, cast 1 as uint64));
+    Mem.StoreU64(Entries, cast 8 as uint64, PollEntry(Second, cast 1 as uint64));
+    Count := cast 2 as uint64;
+  end if;
+
+  if Poll(
+    Entries,
+    Count,
+    cast Millis as int32
+  ) < cast 0 as int32 and Faults.Last() <> cast 4 as uint64
+  then
+    Faults.Local(Reply, cast 4 as uint64);
+  end if;
+end procedure;
+
+// Attempt a nonblocking stdin write. Return the number of bytes accepted.
+@Rt.Routine
+public function Write(
+  Child: Mem.Address;
+  Bytes: Mem.Address;
+  Size: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  const File: int32 := Group.File(State.Input(Child));
+  if File < cast 0 as int32 then
+    Faults.Local(Reply, cast 4 as uint64);
+    return cast 0 as uint64;
+  end if;
+
+  if Size = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+
+  return Signals.Send(File, Bytes, Size, Addressing.At(Child, cast 80 as uint64), Reply);
+end function;
+
+// Close stdin. Return true when stdin was open and the descriptor closed successfully.
+@Rt.Routine
+public function CloseInput(Child: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  if State.IsTerminal(Child) then
+    Faults.Local(Reply, cast 7 as uint64);
+    return false;
+  end if;
+  const File: int32 := Group.File(State.TakeInput(Child));
+  if File < cast 0 as int32 then
+    return false;
+  end if;
+
+  if Group.Close(File) then
+    return true;
+  end if;
+
+  Faults.Local(Reply, cast 4 as uint64);
+  return false;
+end function;
+
+// Resize the kernel terminal associated with Child.
+@Rt.Routine
+public function Resize(Child: Mem.Address; Size: uint64; Reply: Mem.Address): boolean;
+begin
+  return Terminal.Resize(Child, Size, Reply);
+end function;
+
+// Send SIGTERM to the group if the initial process remains active.
+@Rt.Routine
+public function RequestStop(Child: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  if Observe(Child, Reply) or Faults.Failed(Reply) then
+    return false;
+  end if;
+
+  if Group.Kill(
+    -cast Mem.LoadU64(Child, cast 40 as uint64) as int32,
+    cast 15 as int32
+  ) = cast 0 as int32
+  then
+    return true;
+  end if;
+  const Code: uint64 := Faults.Last();
+  if Code = cast 1 as uint64 then
+    Faults.Local(Reply, cast 1 as uint64);
+  elsif Code <> cast 3 as uint64 then
+    Faults.Local(Reply, cast 4 as uint64);
+  end if;
+
+  return false;
+end function;
+
+// Terminate the group, reap the initial process, and keep its exit code for later reads.
+@Rt.Routine
+public function Stop(Child: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  if Mem.LoadU8(Child, cast 64 as uint64) <> cast 0 as uint8 then
+    return false;
+  end if;
+  const Exited: boolean := Observe(Child, Reply);
+  const Stopped: boolean := Group.Stop(Child);
+  if Faults.Failed(Reply) then
+    return false;
+  end if;
+
+  if not Exited and Group.Kill(
+    Pid(Child),
+    cast 9 as int32
+  ) <> cast 0 as int32 and Faults.Last() <> cast 3 as uint64
+  then
+    Faults.Local(Reply, cast 4 as uint64);
+    return false;
+  end if;
+  const Status: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if not Group.Wait(Pid(Child), Status) then
+    Faults.Local(Reply, cast 4 as uint64);
+    return false;
+  end if;
+
+  const Word: uint64 := Objects.ReadU32(Status, cast 0 as uint64);
+  const Signal: uint64 := Word and cast 127 as uint64;
+  const Code: uint64 := if Signal = cast 0 as uint64 then
+    (Word shr cast 8 as uint64) and cast 255 as uint64
+  else
+    ExitBits(Signal, true)
+  end if;
+  Mem.StoreU64(Child, cast 72 as uint64, Code);
+  Mem.StoreU8(Child, cast 64 as uint64, cast 1 as uint8);
+  if not Stopped then
+    Faults.Local(Reply, cast 4 as uint64);
+    return false;
+  end if;
+
+  return not Exited;
+end function;
+
+// Restore the foreground group when owned, stop the tree, and release all descriptors and state.
+@Rt.Routine
+public procedure Close(Child: Mem.Address; Reply: Mem.Address);
+begin
+  const Previous: int32 := cast Mem.LoadU64(Child, cast 56 as uint64) as int32;
+  const Restored: boolean := Previous = cast 0 as int32 or Signals.TerminalGroup(
+    cast 0 as int32
+  ) <> cast Mem.LoadU64(
+    Child,
+    cast 40 as uint64
+  ) as int32
+    or Signals.Foreground(Previous, Addressing.At(Child, cast 80 as uint64)) = cast 0 as uint64;
+  if Pid(Child) <> cast 0 as int32 then
+    discard Stop(Child, Reply);
+  else
+    discard Group.Stop(Child);
+  end if;
+
+  discard Group.Close(Group.File(State.TakeInput(Child)));
+  discard Group.Close(Group.File(State.Output(Child, cast 0 as uint64)));
+  discard Group.Close(Group.File(State.Output(Child, cast 1 as uint64)));
+  Mem.Free(Child);
+  if not Restored then
+    Faults.Local(Reply, cast 4 as uint64);
+  end if;
+end procedure;
+
+end unit;
+

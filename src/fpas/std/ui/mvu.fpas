@@ -1,0 +1,527 @@
+// [Documentation](../../../../docs/pascal/std/ui/mvu.md)
+
+unit Std.Ui.Mvu;
+
+uses Std.Collections.ArrayDeque as Ring;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Ui.Mvu.Jobs as Jobs;
+uses Std.Ui.Mvu.Types as Types;
+
+// A stream of application messages of type TMsg that stays selected by ID.
+public type Subscription of TMsg = record
+  // Nonempty ID unique among the selected subscriptions.
+  public Id: string;
+  // Send messages through Emit and optionally return one final message.
+  public Work: function(Emit: procedure(Value: TMsg)): option of TMsg;
+end record;
+
+// A one-time desktop scroll request.
+public type ScrollRequest = Types.ScrollRequest;
+
+// An action interpreted by a presentation host.
+public type HostAction = Types.HostAction;
+
+// Request an action from the host. THost is the host's own request type.
+public type HostRequest of THost = enum
+  // Deliver a shared presentation action.
+  Control(Action: HostAction);
+  // Deliver Request to the host that implements it.
+  Custom(Request: THost);
+end enum;
+
+// Defer work or request a host action after an update commits its model.
+// TMsg is the application's message type. THost is the host's request type.
+public type Command of (TMsg, THost) = enum
+  // Schedule Work under Id, replacing any previous work with the same ID.
+  Start(Id: string; Work: function(): TMsg);
+  // Schedule Work under Id. Work can emit progress and may return no final message.
+  StartStream(Id: string; Work: function(Emit: procedure(Value: TMsg)): option of TMsg);
+  // Invalidate work and queued replies with Id.
+  Cancel(Id: string);
+  // Send Request to the host.
+  Host(Request: HostRequest of THost);
+end enum;
+
+// Next model and ordered commands for one application message.
+public type Transition of (TModel, TMsg, THost) = record
+  // Model to commit before running the commands.
+  public Model: TModel;
+  // Commands to process in array order.
+  public Commands: array of Command of (TMsg, THost) := [];
+end record;
+
+// Outcome of admitting input, a message, or a job completion.
+public type Admission = Types.Admission;
+
+// Outcome of processing at most one mailbox item.
+public type Step of TInput = enum
+  // The host must route Value against its view.
+  Input(Value: TInput);
+  // The mailbox has no item to process.
+  Idle;
+  // An application message updated the model.
+  Updated;
+  // The session discarded an invalidated job reply.
+  Stale;
+end enum;
+
+// Session admission and cleanup state.
+public type Lifecycle = Types.Lifecycle;
+
+// Status of a job in the session.
+public type WorkPhase = Jobs.WorkPhase;
+
+// Work claimed from a session. TMsg is the message type for this job.
+public type Job of TMsg = record
+  // ID assigned by the command or subscription that scheduled the work.
+  public Id: string;
+  // Sequence number that distinguishes successive jobs with the same ID.
+  public Generation: int64;
+  // Work to run once for this generation.
+  public Execute: Jobs.Body of TMsg;
+end record;
+
+// Describe one tracked job without exposing its callable.
+public type WorkState = Jobs.WorkState;
+
+// Report the session state without processing messages.
+public type SessionState = Types.SessionState;
+
+type Entry of (TMsg, TInput) = enum
+  Input(Value: TInput);
+  Message(Value: TMsg);
+  Reply(Generation: int64; Value: TMsg);
+end enum;
+
+// Session state for one serialized owner. TInput is the host's raw input type.
+// TModel, TMsg, and THost identify the model, message, and host request types.
+public type Session of (TModel, TMsg, TInput, THost) = record
+  // Last committed application model.
+  public Current: TModel;
+  // Compute the next model and commands for Message.
+  public Update: function(Model: TModel; Message: TMsg): Transition of (TModel, TMsg, THost);
+  // Deliver Request with the committed model to the presentation host.
+  public NotifyHost: procedure(Model: TModel; Request: HostRequest of THost);
+  // Maximum number of entries in Queue.
+  public Capacity: int64;
+  // Inputs, messages and replies in admission order.
+  public Queue: Ring.Queue of Entry of (TMsg, TInput) := Ring.Empty();
+  // Jobs tracked until their replies and cleanup are complete.
+  public Runs: array of Jobs.WorkRun of TMsg := [];
+  // Select the subscriptions for each committed model.
+  public DescribeSources: option of function(Model: TModel): array of Subscription of TMsg := None;
+  // IDs in the order returned by the last subscription selection.
+  public SourceIds: array of string := [];
+  // Most recent job sequence number, or zero before the first job.
+  public LastGeneration: int64 := 0;
+  // Number of queued replies discarded after invalidation.
+  public StaleReplies: int64 := 0;
+  // Most recent focus request awaiting the host.
+  public PendingFocus: option of string := None;
+  // Scroll requests in dispatch order, consumed by the presentation host.
+  public PendingScroll: array of ScrollRequest := [];
+  // Whether the session still accepts work and input.
+  public Open: boolean := true;
+end record;
+
+// Open a session with InitialModel and positive mailbox Capacity.
+// Update computes a transition. NotifyHost receives the committed model and each host request.
+public function Start of (TModel, TMsg, TInput, THost)(
+  InitialModel: TModel;
+  Update: escaping function(Model: TModel; Message: TMsg): Transition of (TModel, TMsg, THost);
+  NotifyHost: escaping procedure(Model: TModel; Request: HostRequest of THost);
+  Capacity: int64
+): Session of (TModel, TMsg, TInput, THost);
+requires Capacity > 0;
+begin
+  return Session(
+    Current := InitialModel,
+    Update := Update,
+    NotifyHost := NotifyHost,
+    Capacity := Capacity
+  );
+end function;
+
+// Read the committed model of State.
+public function Model of (TModel, TMsg, TInput, THost)(
+  State: Session of (TModel, TMsg, TInput, THost)
+): TModel;
+begin
+  return State.Current;
+end function;
+
+function Enqueue of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost);
+  Item: Entry of (TMsg, TInput)
+): Admission;
+begin
+  if not State.Open then
+    return Admission.Closed;
+  end if;
+
+  if Ring.Length(State.Queue) = State.Capacity then
+    return Admission.Full;
+  end if;
+
+  Ring.PushBack(var State.Queue, Item);
+  return Admission.Accepted;
+end function;
+
+// Admit raw host input to the FIFO of State.
+public function Send of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost);
+  Value: TInput
+): Admission;
+begin
+  return Enqueue(var State, Entry.Input(Value));
+end function;
+
+// Admit an application message to the FIFO of State.
+public function Post of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost);
+  Value: TMsg
+): Admission;
+begin
+  return Enqueue(var State, Entry.Message(Value));
+end function;
+
+function SameIds of TMsg(Sources: array of Subscription of TMsg; Ids: array of string): boolean;
+begin
+  if Sources.Length() <> Ids.Length() then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Ids.Length() - 1 do
+    if Sources[Index].Id <> Ids[Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+procedure Reconcile of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost)
+);
+begin
+  case State.DescribeSources of
+    when Some(const Describe: function(Model: TModel): array of Subscription of TMsg):
+      const Wanted: array of Subscription of TMsg := Describe(State.Current);
+      // Retained IDs keep their original work, even if a selector returns new callables.
+      if SameIds(Wanted, State.SourceIds) then
+        return;
+      end if;
+
+      var Ids: array of string := [];
+      for Source: Subscription of TMsg in Wanted do
+        if (Source.Id = '') or (Source.Id in Ids) then
+          panic('Subscription IDs must be nonempty and unique.');
+        end if;
+
+        Ids := Ids + [Source.Id];
+      end for;
+
+      for Id: string in State.SourceIds do
+        if not (Id in Ids) then
+          Jobs.Invalidate(var State.Runs, Id, true);
+        end if;
+      end for;
+
+      for Source: Subscription of TMsg in Wanted do
+        if not (Source.Id in State.SourceIds) then
+          Jobs.Schedule(
+            var State.Runs,
+            var State.LastGeneration,
+            Source.Id,
+            Jobs.Body.Streaming(Source.Work),
+            true
+          );
+        end if;
+      end for;
+
+      State.SourceIds := Ids;
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Select subscriptions for the current model and each later committed model.
+// Describe returns sources with distinct, nonempty IDs. Retained IDs keep their original work.
+public procedure SetSubscriptions of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost);
+  Describe: escaping function(Model: TModel): array of Subscription of TMsg
+);
+begin
+  if State.Open then
+    State.DescribeSources := Some(Describe);
+    Reconcile(var State);
+  end if;
+end procedure;
+
+// Stop admission, discard queued items, and invalidate claimed jobs of State.
+// The host acknowledges each claimed job after its cleanup finishes. Close is idempotent.
+public procedure Close of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost)
+);
+begin
+  if not State.Open then
+    return;
+  end if;
+
+  Jobs.CancelClaimed(var State.Runs);
+  State.SourceIds := [];
+  State.DescribeSources := None;
+  State.Queue := Ring.Empty();
+  State.PendingFocus := None;
+  State.PendingScroll := [];
+  State.Open := false;
+end procedure;
+
+// Process a message in State on the owner. Commit the model before processing its commands.
+// The owner can dispatch a message immediately after routing raw input from Advance.
+public procedure Dispatch of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost);
+  Value: TMsg
+);
+begin
+  if not State.Open then
+    return;
+  end if;
+  const Update: function(
+    Model: TModel;
+    Message: TMsg
+  ): Transition of (TModel, TMsg, THost) := State.Update;
+  const Next: Transition of (TModel, TMsg, THost) := Update(State.Current, Value);
+  State.Current := Next.Model;
+  const Notify: procedure(Model: TModel; Request: HostRequest of THost) := State.NotifyHost;
+  for Action: Command of (TMsg, THost) in Next.Commands do
+    case Action of
+      when Command.Start(const Id: string, const Work: function(): TMsg):
+        Jobs.Schedule(var State.Runs, var State.LastGeneration, Id, Jobs.Body.Once(Work), false);
+      when Command.StartStream(const Id: string, const Work: function(
+        Emit: procedure(Value: TMsg)
+      ): option of TMsg):
+        Jobs.Schedule(
+          var State.Runs,
+          var State.LastGeneration,
+          Id,
+          Jobs.Body.Streaming(Work),
+          false
+        );
+      when Command.Cancel(const Id: string):
+        Jobs.Invalidate(var State.Runs, Id, false);
+      when Command.Host(const Request: HostRequest of THost):
+        case Request of
+          when HostRequest.Control(HostAction.Close):
+            Close(var State);
+            Notify(State.Current, Request);
+            return;
+          when HostRequest.Control(HostAction.Focus(const Id: string)):
+            State.PendingFocus := Some(Id);
+          when HostRequest.Control(HostAction.Scroll(const Item: ScrollRequest)):
+            State.PendingScroll := State.PendingScroll + [Item];
+          when HostRequest.Custom(_):
+            null;
+        end case;
+
+        Notify(State.Current, Request);
+    end case;
+  end for;
+
+  Reconcile(var State);
+end procedure;
+
+// Consume the most recent focus request for the next view of State.
+public function TakeFocus of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost)
+): option of string;
+begin
+  const Id: option of string := State.PendingFocus;
+  State.PendingFocus := None;
+  return Id;
+end function;
+
+// Consume the queued scroll requests of State in dispatch order.
+public function TakeScroll of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost)
+): array of ScrollRequest;
+ensures State.PendingScroll.Length() = 0;
+begin
+  const Pending: array of ScrollRequest := State.PendingScroll;
+  State.PendingScroll := [];
+  return Pending;
+end function;
+
+// Claim the oldest pending job in State. Return None if no job can be claimed.
+// Complete the job on the originating session after execution or cleanup finishes.
+public function TakeWork of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost)
+): option of Job of TMsg;
+begin
+  case Jobs.Claim(var State.Runs) of
+    when Some(const Pending: Jobs.WorkRun of TMsg):
+      return Some(
+        Job(Id := Pending.Id, Generation := Pending.Generation, Execute := Pending.Execute)
+      );
+    when None:
+      return None;
+  end case;
+end function;
+
+// Run a one-shot Job and return its message. Use RunWithReplies for streams.
+public function Run of TMsg(Work: Job of TMsg): TMsg;
+requires Work.Execute is Jobs.Body.Once(_);
+begin
+  case Work.Execute of
+    when Jobs.Body.Once(const Execute: function(): TMsg):
+      return Execute();
+    when Jobs.Body.Streaming(_):
+      panic('Use RunWithReplies to execute a streaming MVU job.');
+  end case;
+end function;
+
+// Run a claimed Job on the caller's thread. Emit receives intermediate messages.
+// Return the final message, or None when the job has no final message.
+public function RunWithReplies of TMsg(
+  Work: Job of TMsg;
+  Emit: procedure(Value: TMsg)
+): option of TMsg;
+begin
+  case Work.Execute of
+    when Jobs.Body.Once(const Execute: function(): TMsg):
+      return Some(Execute());
+    when Jobs.Body.Streaming(const Execute: function(Emit: procedure(Value: TMsg)): option of TMsg):
+      return Execute(Emit);
+  end case;
+end function;
+
+// Admit a progress message from an active Job in State. Retry on Full.
+public function Reply of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost);
+  Work: Job of TMsg;
+  Value: TMsg
+): Admission;
+begin
+  if not State.Open then
+    return Admission.Closed;
+  end if;
+  const Index: int64 := Jobs.Find(State.Runs, Work.Generation);
+  if (Index < 0) or (State.Runs[Index].Phase <> WorkPhase.Running) then
+    return Admission.Stale;
+  end if;
+  const Status: Admission := Enqueue(var State, Entry.Reply(Work.Generation, Value));
+  if Status = Admission.Accepted then
+    const Active: Jobs.WorkRun of TMsg := State.Runs[Index];
+    State.Runs[Index] := Active with
+      Replies := Active.Replies + 1;
+    end with;
+  end if;
+
+  return Status;
+end function;
+
+// Acknowledge that Work finished. Value optionally supplies a final message.
+// On Full, retry submission with the same Value. Cancelled work still needs acknowledgement.
+public function Complete of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost);
+  Work: Job of TMsg;
+  Value: option of TMsg
+): Admission;
+begin
+  const Index: int64 := Jobs.Find(State.Runs, Work.Generation);
+  if (Index < 0) or (State.Runs[Index].Phase = WorkPhase.Cancelled) then
+    if Index >= 0 then
+      Jobs.Remove(var State.Runs, Index);
+    end if;
+
+    return if State.Open then
+      Admission.Stale
+    else
+      Admission.Closed
+    end if;
+  end if;
+
+  if State.Runs[Index].Phase <> WorkPhase.Running then
+    return Admission.Stale;
+  end if;
+
+  case Value of
+    when Some(const Message: TMsg):
+      const Status: Admission := Reply(var State, Work, Message);
+      if Status <> Admission.Accepted then
+        return Status;
+      end if;
+    when None:
+      null;
+  end case;
+  const Active: Jobs.WorkRun of TMsg := State.Runs[Index];
+  if Active.Replies = 0 then
+    Jobs.Remove(var State.Runs, Index);
+  else
+    State.Runs[Index] := Active with
+      Phase := WorkPhase.Completed;
+    end with;
+  end if;
+
+  return Admission.Accepted;
+end function;
+
+// Process at most one admitted item in State. A raw input gives control back to the host.
+public function Advance of (TModel, TMsg, TInput, THost)(
+  var State: Session of (TModel, TMsg, TInput, THost)
+): Step of TInput;
+begin
+  case Ring.PopFront(var State.Queue) of
+    when None:
+      return Step.Idle;
+    when Some(const Item: Entry of (TMsg, TInput)):
+      case Item of
+        when Entry.Input(const Value: TInput):
+          return Step.Input(Value);
+        when Entry.Message(const Value: TMsg):
+          Dispatch(var State, Value);
+        when Entry.Reply(const Generation: int64, const Value: TMsg):
+          const Index: int64 := Jobs.Find(State.Runs, Generation);
+          if (Index < 0) or (State.Runs[Index].Phase = WorkPhase.Cancelled) then
+            State.StaleReplies := State.StaleReplies + 1;
+            return Step.Stale;
+          end if;
+          const Active: Jobs.WorkRun of TMsg := State.Runs[Index];
+          if (Active.Replies = 1) and (Active.Phase = WorkPhase.Completed) then
+            Jobs.Remove(var State.Runs, Index);
+          else
+            State.Runs[Index] := Active with
+              Replies := Active.Replies - 1;
+            end with;
+          end if;
+
+          Dispatch(var State, Value);
+      end case;
+
+      return Step.Updated;
+  end case;
+end function;
+
+// Read the lifecycle, mailbox, and tracked work of State.
+public function Snapshot of (TModel, TMsg, TInput, THost)(
+  State: Session of (TModel, TMsg, TInput, THost)
+): SessionState;
+begin
+  const Phase: Lifecycle := if State.Open then
+    Lifecycle.Open
+  elsif State.Runs.Length() > 0 then
+    Lifecycle.Closing
+  else
+    Lifecycle.Closed
+  end if;
+  return SessionState(
+    State := Phase,
+    MailboxCount := Ring.Length(State.Queue),
+    MailboxCapacity := State.Capacity,
+    Work := Arrays.Map(State.Runs, Jobs.Describe),
+    StaleReplies := State.StaleReplies
+  );
+end function;
+
+end unit;
+

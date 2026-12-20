@@ -1,0 +1,107 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#language-rules)
+
+unit Tests.Fpas.Compiler.Conformance.Rules.Expressions;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
+
+@Test.Theory
+@Test.InlineData('discard ''abc''.Length;', 'FP3019: Expected (')
+@Test.InlineData('discard array.GenerateParallel;', 'FP3071: Call array.GenerateParallel directly')
+@Test.InlineData('discard C.Callback(Fn);', 'FP3093: Call C.Callback directly')
+@Test.InlineData('discard 5 with A := 1; end with;', 'with needs a record')
+@Test.InlineData('discard Error(1);', 'Error needs an expected result type')
+@Test.InlineData('discard Gen;', 'A generic routine value needs an expected callable type')
+@Test.InlineData('discard None;', 'None needs an expected option type')
+@Test.InlineData('discard Ok(1);', 'Ok needs an expected result type')
+@Test.InlineData('discard Proc();', 'A procedure call has no value')
+@Test.InlineData('discard Rec(1);', 'Expected a field initializer')
+@Test.InlineData('discard Rec(A := 1, A := 2);', 'Duplicate field A')
+@Test.InlineData('discard Res();', 'Missing field Id')
+@Test.InlineData('discard Shp.Circle;', 'Missing payload fields')
+@Test.InlineData('discard Shp.Foo;', 'Unknown enum variant Foo')
+@Test.InlineData('discard Shp.Nil();', 'A fieldless variant takes no payload')
+@Test.InlineData('discard Some();', 'Expected one payload argument')
+@Test.InlineData('discard Some(Foo := 1);', 'FP3017: The payload field is Value')
+@Test.InlineData('discard [:];', 'An empty dictionary literal needs an expected dictionary type')
+@Test.InlineData('discard [];', 'An empty array literal needs an expected array type')
+@Test.InlineData('discard array.CreateFilled(''a'', 2);', 'Count must be an int64')
+@Test.InlineData('discard array.CreateFilled(3);', 'Too few arguments')
+@Test.InlineData(
+  'discard array.CreateFilled(3, MakeRes());',
+  'array.CreateFilled cannot copy a resource element type'
+)
+@Test.InlineData(
+  'discard array.CreateFilled;',
+  'Array factory value needs an expected callable type'
+)
+@Test.InlineData('discard array.Foo(3);', 'Unknown array factory Foo')
+@Test.InlineData(
+  'discard array.Generate(3, 1);',
+  'Item must be a function with one int64 value parameter and a result'
+)
+@Test.InlineData(
+  'discard 1 and true;',
+  'Bitwise operators require operands of the same integer type'
+)
+@Test.InlineData('discard 1 in ''abc'';', 'Membership candidate has a different type')
+@Test.InlineData('discard 1 in 2;', 'in needs a string, array or dictionary')
+@Test.InlineData('discard 1 shl 1.0;', 'shl and shr require integer operands')
+@Test.InlineData('discard 1 shl 64;', 'Shift count is outside the integer width')
+@Test.InlineData('discard 1.0 and 2.0;', 'Logical operators require booleans')
+@Test.InlineData('discard 5.Length();', 'Length needs a string, array or dictionary')
+@Test.InlineData('discard Opt().IsOk();', 'IsOk needs a result')
+@Test.InlineData('discard Proc in [Proc];', 'Membership requires an Equatable element type')
+@Test.InlineData('discard Rec().Zed;', 'Unknown field Zed')
+@Test.InlineData('discard Rec.A;', 'A field needs a record value: A')
+@Test.InlineData('discard Rs().IsOk(1);', 'Too many arguments')
+@Test.InlineData('discard [1].Foo();', 'Unknown member Foo')
+@Test.InlineData(
+  'discard [MakeRes()] + [MakeRes()];',
+  'Concatenation cannot copy owned elements from an array'
+)
+@Test.InlineData('discard cast 9 as Rng;', 'Integer literal outside subrange bounds')
+@Test.InlineData('discard string.Foo(1);', 'Expected FromCodePoint')
+@Test.InlineData(
+  'discard string.FromCodePoint(''a'');',
+  'string.FromCodePoint needs an int64 code point'
+)
+@Test.InlineData(
+  'discard string.FromCodePoint();',
+  'string.FromCodePoint needs one int64 code point'
+)
+@Test.InlineData('discard Gen([]);', 'Cannot infer type argument for T')
+@Test.InlineData('discard [1, 1.5];', 'Literal entries need one type')
+@Test.InlineData('discard int64;', 'A type name is not a value')
+@Test.InlineData('discard 1 and 2 or 3;', 'Mixed logical operators require parentheses')
+@Test.InlineData('discard 5.typeinfo;', 'Unknown member typeinfo')
+@Test.InlineData('discard Rec().typeinfo;', 'Unknown field typeinfo')
+@Test.InlineData('discard Rec.typeinfo.GetAnnotation(1);', 'Expected typeinfo')
+@Test.InlineData(
+  'discard Rec.typeinfo.GetAnnotation(Rec.typeinfo);',
+  'GetAnnotation requires an annotation type literal'
+)
+@Test.InlineData('discard 5();', 'Only callable values can be called')
+@Test.InlineData('discard Fs;', 'A unit name is not a value')
+@Test.InlineData(
+  'discard Memory.Weaken(MakeRes());',
+  'Cannot instantiate Weaken with a resource type: Cannot move a scoped or borrowed resource'
+)
+@Test.InlineData('discard if true then 1 else ''a'' end if;', 'if branch has a different type')
+procedure RejectsExpression(Statements: string; Message: string);
+begin
+  Sample.Reject('', Statements, Message);
+end procedure;
+
+@Test.Fact
+procedure ChecksCollectionEntriesAtInstantiation();
+begin
+  const PairSource: string := 'function Pair of (A, B)(Left: A; Right: B): array of A;'#10 +
+    'begin return [Left, Right]; end function;';
+  Sample.Accept(PairSource, 'discard Pair(1, 2);');
+  Sample.Reject(PairSource, 'discard Pair(1, true);', 'Literal entries need one type');
+end procedure;
+
+end unit;
+

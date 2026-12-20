@@ -1,0 +1,26 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-io-workers)
+
+unit Native.Runtime.Host.Workers.Cancellation;
+
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Read the cancellation flag for a worker slot. A null slot denotes a synchronous request.
+@Rt.Routine
+public function Requested(Slot: Mem.Address): boolean;
+begin
+  if Slot = Mem.NullAddress then
+    return false;
+  end if;
+  const Pool: Mem.Address := Mem.LoadAddress(Slot, Layout.HostWorkerOwner);
+  const Gate: Mem.Address := Mem.LoadAddress(Pool, Layout.HostPoolGate);
+  Sync.Lock(Gate);
+  const Cancelled: boolean := Mem.LoadU64(Slot, Layout.HostWorkerCancelled) <> cast 0 as uint64;
+  Sync.Unlock(Gate);
+  return Cancelled;
+end function;
+
+end unit;
+

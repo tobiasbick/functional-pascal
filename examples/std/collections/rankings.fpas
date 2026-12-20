@@ -1,0 +1,31 @@
+// [Documentation](../README.md#collections)
+
+program Rankings;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  var Scores: ArrayList.Buffer of int64 := ArrayList.Empty();
+
+  ArrayList.Append(var Scores, 72);
+  ArrayList.Append(var Scores, 98);
+  ArrayList.Append(var Scores, 85);
+  const Ordered: array of int64 := Arrays.Sort(ArrayList.Finish(Scores));
+
+  Console.WriteLn(
+    'Best score: ' + Format.Int64(Ordered[Ordered.Length() - 1], Format.Radix.Decimal)
+  );
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

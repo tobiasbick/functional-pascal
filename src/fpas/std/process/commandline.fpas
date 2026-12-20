@@ -1,0 +1,354 @@
+// [Documentation](../../../../docs/pascal/std/process/commandline.md)
+
+unit Std.Process.CommandLine;
+
+uses Std.Process.CommandLine.Help as HelpText;
+uses Std.Process.CommandLine.Model as Model;
+uses Std.Text.Format as NumberFormat;
+uses Std.Text.Parse as ScalarParse;
+uses Std.Text.Strings as Strings;
+
+// Kinds of option values supported by the parser.
+public type OptionKind = Model.OptionKind;
+
+// Declaration of an option and the values it accepts.
+public type OptionSpec = Model.OptionSpec;
+
+// Declaration of a positional argument slot.
+public type ArgumentSpec = Model.ArgumentSpec;
+
+// Declaration of one command's arguments, options, and help.
+public type Command = Model.Command;
+
+// Declaration of a command tree and optional version response.
+public type Application = Model.Application;
+
+// Parsed option value as a Boolean flag, text, or signed integer.
+public type Value = enum
+  Flag(Enabled: boolean);
+  Text(Content: string);
+  Integer(Number: int64);
+end enum;
+
+// Selected command and the arguments and options it received.
+public type Invocation = record
+  // Name of the selected command.
+  public CommandName: string;
+  // Full selected command path, joined with spaces.
+  public CommandPath: string;
+  // Positional argument words in input order.
+  public Arguments: array of string;
+  public Options: dict of string to array of Value;
+  public Supplied: array of string;
+
+  // Return the values of canonical option `Name` from `Self`. An absent option with no default
+  // returns an empty array.
+  public function GetValues(Self: Invocation; Name: string): array of Value;
+  begin
+    if Name in Self.Options then
+      return Self.Options[Name];
+    end if;
+
+    return [];
+  end function;
+
+  // Return whether `Self` received the canonical option `Name` explicitly.
+  public function IsSupplied(Self: Invocation; Name: string): boolean;
+  begin
+    return Name in Self.Supplied;
+  end function;
+end record;
+
+// Successful parse of an invocation, a help request, or a version request.
+public type Outcome = enum
+  Parsed(Call: Invocation);
+  Help(Text: string);
+  Version(Text: string);
+end enum;
+
+// Invalid command declaration or invocation, with the command path and message.
+public type ParseError = error
+  Invalid(CommandPath: string; Message: string);
+end error;
+
+function FindCommand(App: Application; Parents: array of string; Word: string): option of Command;
+begin
+  for Child: Command in App.Subcommands do
+    if (Child.Name = Word) and (Child.Parent = Parents) then
+      return Some(Child);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function FindOption(Spec: Command; Name: string): option of OptionSpec;
+begin
+  for Switch: OptionSpec in Spec.Options do
+    if (Switch.Name = Name) or (Name in Switch.Aliases) then
+      return Some(Switch);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function LooksLikeOption(Word: string): boolean;
+begin
+  return (Word.Length() > 1) and (Word[0] = '-');
+end function;
+
+function ValidateCommand(
+  Spec: Command;
+  Path: string;
+  HasVersion: boolean
+): result of (boolean, ParseError);
+begin
+  var OptionNames: dict of string to boolean := ['--': true, '--help': true, '-h': true];
+  if HasVersion then
+    OptionNames['--version'] := true;
+  end if;
+
+  for Switch: OptionSpec in Spec.Options do
+    for Spelling: string in ([Switch.Name] + Switch.Aliases) do
+      if not LooksLikeOption(Spelling) or ('=' in Spelling) then
+        return Error(ParseError.Invalid(Path, 'Invalid option spelling "' + Spelling + '"'));
+      end if;
+
+      if Spelling in OptionNames then
+        return Error(ParseError.Invalid(Path, 'Duplicate or reserved option ' + Spelling));
+      end if;
+
+      OptionNames[Spelling] := true;
+    end for;
+  end for;
+
+  for Index: int64 := 0 to Spec.Arguments.Length() - 2 do
+    if Spec.Arguments[Index].Repeatable then
+      return Error(ParseError.Invalid(Path, 'Only the final argument can be repeatable'));
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+function ReadValue(Spec: OptionSpec; Text: string; Path: string): result of (Value, ParseError);
+begin
+  if (Spec.Choices.Length() > 0) and not (Text in Spec.Choices) then
+    var Choices: string := Spec.Choices[0];
+    for I: int64 := 1 to Spec.Choices.Length() - 1 do
+      Choices := Choices + ', ' + Spec.Choices[I];
+    end for;
+
+    return Error(
+      ParseError.Invalid(
+        Path,
+        'Expected one of ' + Choices + ' for ' + Spec.Name + ', got "' + Text + '"'
+      )
+    );
+  end if;
+
+  case Spec.Kind of
+    when OptionKind.Flag:
+      case ScalarParse.Boolean(Text) of
+        when Ok(const Flag: boolean):
+          return Ok(Value.Flag(Flag));
+        when Error(_):
+          return Error(
+            ParseError.Invalid(
+              Path,
+              'Expected true or false for ' + Spec.Name + ', got "' + Text + '"'
+            )
+          );
+      end case;
+    when OptionKind.Text:
+      return Ok(Value.Text(Text));
+    when OptionKind.Integer:
+      case ScalarParse.Int64(Text, NumberFormat.Radix.Decimal) of
+        when Ok(const Number: int64):
+          return Ok(Value.Integer(Number));
+        when Error(_):
+          return Error(
+            ParseError.Invalid(
+              Path,
+              'Expected an integer for ' + Spec.Name + ', got "' + Text + '"'
+            )
+          );
+      end case;
+  end case;
+end function;
+
+type OptionToken = record
+  public Name: string;
+  public Attached: option of string := None;
+end record;
+
+function SplitOption(Word: string): OptionToken;
+begin
+  case Strings.SplitOnce(Word, '=') of
+    when Some(const Parts: Strings.SplitResult):
+      return OptionToken(Name := Parts.Before, Attached := Some(Parts.After));
+    when None:
+      return OptionToken(Name := Word);
+  end case;
+end function;
+
+function ReadOption(
+  Spec: OptionSpec;
+  Token: OptionToken;
+  Words: array of string;
+  var Next: int64;
+  Path: string
+): result of (Value, ParseError);
+begin
+  case Token.Attached of
+    when Some(const Text: string):
+      return ReadValue(Spec, Text, Path);
+    when None:
+      null;
+  end case;
+
+  if Spec.Kind = OptionKind.Flag then
+    return ReadValue(Spec, 'true', Path);
+  end if;
+
+  if (Next < Words.Length()) and (Words[Next] <> '--') then
+    const Word: string := Words[Next];
+    const Negative: boolean := (Spec.Kind = OptionKind.Integer) and LooksLikeOption(Word)
+      and ((Word[1] >= '0') and (Word[1] <= '9'));
+    if not LooksLikeOption(Word) or Negative then
+      Next := Next + 1;
+      return ReadValue(Spec, Word, Path);
+    end if;
+  end if;
+
+  return Error(ParseError.Invalid(Path, 'Missing ' + Spec.ValueName + ' for ' + Token.Name));
+end function;
+
+function CheckArguments(Spec: Command; Count: int64; Path: string): result of (boolean, ParseError);
+begin
+  for I: int64 := Count to Spec.Arguments.Length() - 1 do
+    if Spec.Arguments[I].Required then
+      return Error(ParseError.Invalid(Path, 'Missing argument ' + Spec.Arguments[I].Name));
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Interpret argument `Words` against `App`. Return a parsed invocation, the requested help or
+// version text, or a parse error.
+public function Parse(App: Application; Words: array of string): result of (Outcome, ParseError);
+begin
+  const Globals: Model.Command := Command(Name := App.Root.Name, Options := App.GlobalOptions);
+  var Spec: Model.Command := App.Root with
+    Options := App.Root.Options + App.GlobalOptions;
+  end with;
+  var Path: string := Spec.Name;
+  var Parents: array of string := [];
+  var Positionals: array of string := [];
+  var ParsedOptions: dict of string to array of Value := [:];
+  var CanSelect: boolean := true;
+  var OptionsEnabled: boolean := true;
+  var Next: int64 := 0;
+
+  discard try ValidateCommand(Spec, Path, App.Version <> '');
+
+  while Next < Words.Length() do
+    const Word: string := Words[Next];
+    Next := Next + 1;
+    if OptionsEnabled then
+      if Word = '--' then
+        OptionsEnabled := false;
+        continue;
+      end if;
+
+      if (Word = '--help') or (Word = '-h') then
+        return Ok(Outcome.Help(HelpText.FormatHelp(App, Spec, Parents, Path)));
+      end if;
+
+      if (Word = '--version') and (App.Version <> '') then
+        return Ok(Outcome.Version(App.Version));
+      end if;
+
+      if CanSelect then
+        case FindCommand(App, Parents, Word) of
+          when Some(const Child: Model.Command):
+            Spec := Child with
+              Options := Child.Options + App.GlobalOptions;
+            end with;
+            Path := Path + ' ' + Child.Name;
+            Parents := Parents + [Child.Name];
+            discard try ValidateCommand(Spec, Path, App.Version <> '');
+            continue;
+          when None:
+            null;
+        end case;
+      end if;
+
+      if LooksLikeOption(Word) then
+        const Token: OptionToken := SplitOption(Word);
+        case FindOption(Spec, Token.Name) of
+          when Some(const Switch: Model.OptionSpec):
+            if (Switch.Name in ParsedOptions) and not Switch.Repeatable then
+              return Error(
+                ParseError.Invalid(Path, 'Option ' + Switch.Name + ' may only be used once')
+              );
+            end if;
+            const Parsed: Value := try ReadOption(Switch, Token, Words, var Next, Path);
+            if Switch.Name in ParsedOptions then
+              ParsedOptions[Switch.Name] := ParsedOptions[Switch.Name] + [Parsed];
+            else
+              ParsedOptions[Switch.Name] := [Parsed];
+            end if;
+          when None:
+            return Error(ParseError.Invalid(Path, 'Unknown option "' + Token.Name + '"'));
+        end case;
+
+        CanSelect := CanSelect and (FindOption(Globals, Token.Name) is Some(_));
+        continue;
+      end if;
+    end if;
+
+    const Slots: int64 := Spec.Arguments.Length();
+    if (Slots = 0) or ((Positionals.Length() >= Slots) and not Spec.Arguments[
+      Slots - 1
+    ].Repeatable)
+    then
+      return Error(ParseError.Invalid(Path, 'Unexpected argument "' + Word + '"'));
+    end if;
+
+    Positionals := Positionals + [Word];
+    CanSelect := false;
+  end while;
+
+  discard try CheckArguments(Spec, Positionals.Length(), Path);
+  var SuppliedOptions: array of string := [];
+  for Switch: OptionSpec in Spec.Options do
+    if Switch.Name in ParsedOptions then
+      SuppliedOptions := SuppliedOptions + [Switch.Name];
+    elsif Switch.Required then
+      return Error(ParseError.Invalid(Path, 'Missing required option ' + Switch.Name));
+    else
+      case Switch.DefaultValue of
+        when Some(const Text: string):
+          const Default: Value := try ReadValue(Switch, Text, Path);
+          ParsedOptions[Switch.Name] := [Default];
+        when None:
+          null;
+      end case;
+    end if;
+  end for;
+
+  return Ok(
+    Outcome.Parsed(
+      Invocation(
+        CommandName := Spec.Name, CommandPath := Path,
+        Arguments := Positionals, Options := ParsedOptions, Supplied := SuppliedOptions
+      )
+    )
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,174 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.CCalling;
+
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Ssa.Program as Program;
+
+// One register in a C argument or result, and the byte offset it carries.
+public type Part = record
+  // ABI register ordinal within its register class.
+  public Index: uint64;
+  // True for an SSE register and false for an integer register.
+  public Vector: boolean;
+  // Byte offset of this eightbyte within the argument or result.
+  public Offset: uint64;
+end record;
+
+// Location of one C argument. Stack offsets include any Windows shadow space.
+public type Argument = record
+  // Byte offset from the outgoing stack pointer, or -1 for register arguments.
+  public StackByte: int64 := -1;
+  // Ordered register parts. Stack arguments have no register parts.
+  public Parts: array of Part := [];
+  // Complete aggregate passed as bytes. Zero for scalar or indirect arguments.
+  public Size: uint64 := 0;
+end record;
+
+// Locations for the visible arguments and any hidden aggregate result pointer.
+public type Layout = record
+  // Visible argument locations in declaration order.
+  public Arguments: array of Argument := [];
+  // True if an aggregate result uses the first integer argument register.
+  public Hidden: boolean := false;
+  // Size and minimum alignment of the outgoing stack argument area.
+  public StackBytes: uint64 := 0;
+  public StackAlign: uint64 := 16;
+end record;
+
+// Report whether a scalar C argument or result is passed in an SSE register.
+public function VectorType(Prog: Program.Module; Id: uint64): boolean;
+begin
+  return (Id in [Types.TypeFloat32, Types.TypeFloat64])
+    or Types.CRawFloat32(Prog, Id) or Types.CRawFloat64(Prog, Id);
+end function;
+
+// Place the register parts of an aggregate result in ABI return order.
+public function ResultParts(Shape: Program.CAggregate): array of Part;
+begin
+  var Parts: array of Part := [];
+  var General: uint64 := 0;
+  var Vector: uint64 := 0;
+  for Index: int64 := 0 to Shape.Parts.Length() - 1 do
+    const Class: Program.CEightbyte := Shape.Parts[Index];
+    const Offset: uint64 := cast (Index * 8) as uint64;
+    if Class = Program.CEightbyte.Integer then
+      Parts := Parts + [Part(Index := General, Vector := false, Offset := Offset)];
+      General := General + cast 1 as uint64;
+    elsif Class = Program.CEightbyte.Vector then
+      Parts := Parts + [Part(Index := Vector, Vector := true, Offset := Offset)];
+      Vector := Vector + cast 1 as uint64;
+    end if;
+  end for;
+
+  return Parts;
+end function;
+
+// Place parameters of Signature using the target C ABI. Result buffers precede user arguments.
+public function Arguments(Prog: Program.Module; Signature: uint64): Layout;
+begin
+  const Returned: uint64 := Types.ResultType(Prog, Signature);
+  const Hidden: boolean := (Returned in Prog.CAggregates)
+    and (Prog.CAggregates[Returned].Parts.Length() = 0);
+  var Stack: uint64 := Encoding.ShadowBytes;
+  var Align: uint64 := 16;
+  var General: uint64 := if Hidden then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  var Vector: uint64 := 0;
+  var Locations: array of Argument := [];
+  for Position: int64 := 0 to cast Types.ParameterCount(Prog, Signature) as int64 - 1 do
+    const Index: uint64 := cast Position as uint64;
+    const Id: uint64 := Types.ParameterType(Prog, Signature, Index);
+    const ByReference: boolean := Types.ParameterMode(Prog, Signature, Index) <> cast 0 as uint64;
+    const Aggregate: boolean := not ByReference and (Id in Prog.CAggregates);
+    const Shape: Program.CAggregate := if Aggregate then
+      Prog.CAggregates[Id]
+    else
+      Program.CAggregate()
+    end if;
+    const IsVector: boolean := not ByReference and not Aggregate and VectorType(Prog, Id);
+#if target.os = 'windows'
+    const Direct: boolean := Aggregate and (Shape.Parts.Length() > 0);
+    const Size: uint64 := if Direct then
+      cast Shape.Size as uint64
+    else
+      cast 0 as uint64
+    end if;
+    if General < Encoding.ArgumentRegisters then
+      Locations := Locations + [
+        Argument(
+          Size := Size, Parts := [
+            Part(Index := General, Vector := IsVector, Offset := 0)
+          ]
+        )
+      ];
+    else
+      Locations := Locations + [Argument(StackByte := cast Stack as int64, Size := Size)];
+      Stack := Stack + cast 8 as uint64;
+    end if;
+
+    General := General + cast 1 as uint64;
+#else
+    const Classes: array of Program.CEightbyte := if Aggregate then
+      Shape.Parts
+    elsif IsVector then
+      [Program.CEightbyte.Vector]
+    else
+      [Program.CEightbyte.Integer]
+    end if;
+    var NeedGeneral: uint64 := 0;
+    var NeedVector: uint64 := 0;
+    for Class: Program.CEightbyte in Classes do
+      if Class = Program.CEightbyte.Integer then
+        NeedGeneral := NeedGeneral + cast 1 as uint64;
+      elsif Class = Program.CEightbyte.Vector then
+        NeedVector := NeedVector + cast 1 as uint64;
+      end if;
+    end for;
+
+    const Size: uint64 := cast Shape.Size as uint64;
+    if (Classes.Length() > 0) and (General + NeedGeneral <= Encoding.ArgumentRegisters)
+      and (Vector + NeedVector <= cast 8 as uint64)
+    then
+      var Parts: array of Part := [];
+      for Word: int64 := 0 to Classes.Length() - 1 do
+        const Offset: uint64 := cast (8 * Word) as uint64;
+        if Classes[Word] = Program.CEightbyte.Integer then
+          Parts := Parts + [Part(Index := General, Vector := false, Offset := Offset)];
+          General := General + cast 1 as uint64;
+        elsif Classes[Word] = Program.CEightbyte.Vector then
+          Parts := Parts + [Part(Index := Vector, Vector := true, Offset := Offset)];
+          Vector := Vector + cast 1 as uint64;
+        end if;
+      end for;
+
+      Locations := Locations + [Argument(Size := Size, Parts := Parts)];
+    else
+      const ArgAlign: uint64 := if Shape.Align > 8 then
+        cast Shape.Align as uint64
+      else
+        cast 8 as uint64
+      end if;
+      Stack := (Stack + ArgAlign - cast 1 as uint64) and not (ArgAlign - cast 1 as uint64);
+      Locations := Locations + [Argument(StackByte := cast Stack as int64, Size := Size)];
+      Stack := Stack + (if Aggregate then
+        (Size + cast 7 as uint64) and not cast 7 as uint64
+      else
+        cast 8 as uint64
+      end if);
+      if ArgAlign > Align then
+        Align := ArgAlign;
+      end if;
+    end if;
+#endif
+  end for;
+
+  return Layout(Arguments := Locations, Hidden := Hidden, StackBytes := Stack, StackAlign := Align);
+end function;
+
+end unit;
+

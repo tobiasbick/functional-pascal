@@ -1,0 +1,102 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapBlocks;
+
+var Released: array of int64 := [];
+
+type Resource = record
+  public Id: int64;
+
+  release procedure Close(Self: Resource);
+  begin
+    Released := Released + [Self.Id];
+  end procedure;
+end record;
+
+procedure TestNormalExit();
+begin
+  begin
+  end;
+
+  begin
+    using const Outer: Resource := Resource(Id := 8);
+    begin
+      using const Inner: Resource := Resource(Id := 9);
+      if (Inner.Id <> 9) or (Released.Length() <> 0) then
+        panic('The inner resource must stay live inside its block');
+      end if;
+    end;
+
+    if (Outer.Id <> 8) or (Released <> [9]) then
+      panic('Only the inner resource should be released');
+    end if;
+  end;
+
+  begin
+    const Outer: int64 := 10;
+    if (Outer <> 10) or (Released <> [9, 8]) then
+      panic('The preceding block must release its resource and local name');
+    end if;
+  end;
+end procedure;
+
+function LeaveByReturn(): int64;
+begin
+  begin
+    using const Outer: Resource := Resource(Id := 1);
+    begin
+      using const Inner: Resource := Resource(Id := 2);
+      return Outer.Id + Inner.Id;
+    end;
+  end;
+end function;
+
+function LeaveByTry(Input: option of int64): option of int64;
+begin
+  begin
+    using const Pending: Resource := Resource(Id := 3);
+    const Value: int64 := try Input;
+    if Pending.Id <> 3 then
+      panic('Resource unavailable inside block');
+    end if;
+
+    return Some(Value);
+  end;
+end function;
+
+begin
+  TestNormalExit();
+  Released := [];
+
+  const Returned: int64 := LeaveByReturn();
+  if (Returned <> 3) or (Released <> [2, 1]) then
+    panic('return must release both nested blocks in order');
+  end if;
+
+  if not (LeaveByTry(None) is None) or (Released <> [2, 1, 3]) then
+    panic('try must release its block before propagating failure');
+  end if;
+
+  using const Enclosing: Resource := Resource(Id := 7);
+  for Index: int64 := 4 to 6 do
+    begin
+      using const Iteration: Resource := Resource(Id := Index);
+      if Index = 4 then
+        continue;
+      end if;
+
+      if Index = 5 then
+        break;
+      end if;
+    end;
+
+    panic('Expected loop control inside the block');
+  end for;
+
+  if (Enclosing.Id <> 7) or (Released <> [2, 1, 3, 4, 5]) then
+    panic('Loop control must release only the scopes it exits');
+  end if;
+end;
+
+end program;
+

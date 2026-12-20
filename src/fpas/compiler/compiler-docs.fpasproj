@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "compiler-docs",
+  "kind": "units",
+  "namespaces": ["Compiler.Cli.Docs"],
+  "exports": ["Compiler.Cli.Docs.Command", "Compiler.Cli.Docs.Requests"],
+  "references": [
+    "compiler-analysis.fpasproj",
+    "compiler-cli.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-syntax.fpasproj",
+    "compiler-workspace.fpasproj"
+  ]
+}

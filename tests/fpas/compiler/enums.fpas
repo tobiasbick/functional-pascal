@@ -1,0 +1,46 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program Enums;
+
+type Phase = enum
+  Starting;
+  Draining = $A;
+  Stopped;
+  Resume = 2;
+end enum;
+
+type Limit = enum
+  High = $7fff_ffff_ffff_ffff;
+  Low = 0;
+  NextValue;
+end enum;
+
+begin
+  const Current: Phase := Phase.Resume;
+  if not (Phase.Starting < Phase.Resume) or not (Phase.Resume < Phase.Draining)
+    or not (Phase.Draining < Phase.Stopped) or not (Limit.NextValue < Limit.High)
+  then
+    panic('enum order follows backing values');
+  end if;
+
+  const Code: int64 := case Current of
+    when Phase.Starting: 1;
+    when Phase.Starting..Phase.Draining: 2;
+    when Phase.Stopped: 3;
+  end case;
+  if Code <> 2 then
+    panic('enum range or case result');
+  end if;
+
+  case Some(Phase.Draining) of
+    when Some(Phase.Starting), Some(Phase.Resume), None:
+      panic('wrong enum option arm');
+    when Some(Phase.Draining):
+      null;
+    when Some(Phase.Stopped):
+      panic('wrong implicit enum arm');
+  end case;
+end;
+
+end program;
+

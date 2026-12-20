@@ -1,0 +1,137 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/transformations.md#source)
+
+unit Compiler.Cli.Commands.Transform.Spec;
+
+uses Std.Process.CommandLine as Cli;
+
+function Value(Key: string; Label: string; Help: string; Required: boolean): Cli.OptionSpec;
+begin
+  return Cli.OptionSpec(
+    Name := Key,
+    Kind := Cli.OptionKind.Text,
+    ValueName := Label,
+    Description := Help,
+    Required := Required
+  );
+end function;
+
+// Build the checked transformation commands using Context and the shared Selector options.
+public function Commands(
+  Context: Cli.ArgumentSpec;
+  Selector: array of Cli.OptionSpec
+): array of Cli.Command;
+begin
+  const File: Cli.OptionSpec := Value(
+    '--file',
+    'PATH',
+    'Editable source in the selected context.',
+    true
+  );
+  const Input: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--stdin',
+    Description := 'Read the declaration from standard input.'
+  );
+  const Code: array of Cli.OptionSpec := [
+    Input,
+    Value('--with', 'TEXT', 'Supply the declaration instead of --stdin.', false)
+  ];
+  const Extra: Cli.OptionSpec := Value(
+    '--edits',
+    'PLAN',
+    'Combine an fpas edit --dry-run --json preview with this operation.',
+    false
+  );
+  const Format: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--fmt',
+    Description := 'Format each changed file before checking it.'
+  );
+  const Common: array of Cli.OptionSpec := [Extra, Format];
+  const Alias: Cli.OptionSpec := Value('--alias', 'NAME', 'Local import name.', true);
+  return [
+    Cli.Command(
+      Name := 'replace',
+      Parent := ['refactor'],
+      Arguments := [Context],
+      Description := 'Preview a checked replacement for one declaration.',
+      Options := Selector + Code + Common + [
+        Cli.OptionSpec(
+          Name := '--replace-doc',
+          Description := 'Replace the attached documentation too.'
+        )
+      ],
+      Examples := ['fpas refactor replace app.fpasproj --symbol App.Run --stdin']
+    ),
+    Cli.Command(
+      Name := 'add-use',
+      Parent := ['refactor'],
+      Arguments := [Context],
+      Description := 'Preview a new uses clause in an editable source.',
+      Options := [File, Value('--unit', 'UNIT', 'Qualified unit to import.', true), Alias] + Common,
+      Examples := [
+        'fpas refactor add-use main.fpas --file main.fpas --unit Std.Console --alias Console'
+      ]
+    ),
+    Cli.Command(
+      Name := 'remove-use',
+      Parent := ['refactor'],
+      Arguments := [Context],
+      Description := 'Preview removal of a uses clause by alias.',
+      Options := [File, Alias] + Common,
+      Examples := ['fpas refactor remove-use main.fpas --file main.fpas --alias Console']
+    ),
+    Cli.Command(
+      Name := 'add-routine',
+      Parent := ['refactor'],
+      Arguments := [Context],
+      Description := 'Preview a top-level function or procedure in an editable source.',
+      Options := [File] + Code + Common,
+      Examples := ['fpas refactor add-routine main.fpas --file main.fpas --stdin --fmt']
+    ),
+    Cli.Command(
+      Name := 'move',
+      Parent := ['refactor'],
+      Arguments := [Context],
+      Description := 'Move a top-level declaration and its documentation between files.',
+      Options := Selector + [Value('--to', 'FILE', 'Editable destination file.', true)] + Common,
+      Examples := [
+        'fpas refactor move app.fpasproj --symbol App.Sum --to app/math.fpas --edits callers.json'
+      ]
+    ),
+    Cli.Command(
+      Name := 'extract',
+      Parent := ['refactor'],
+      Arguments := [Context],
+      Description := 'Extract consecutive routine statements into a nested procedure.',
+      Options := [
+        File,
+        Value('--lines', 'FIRST:LAST', 'Inclusive source lines.', true),
+        Value('--name', 'NAME', 'New local procedure name.', true)
+      ] + Common,
+      Examples := ['fpas refactor extract main.fpas --file main.fpas --lines 7:9 --name Log --fmt']
+    ),
+    Cli.Command(
+      Name := 'change-signature',
+      Parent := ['refactor'],
+      Arguments := [Context],
+      Description := 'Replace a routine heading and check all callers together.',
+      Options := Selector + Code + Common + [
+        Value('--append-argument', 'EXPR', 'Append one argument at each direct call site.', false)
+      ],
+      Examples := [
+        'fpas refactor change-signature main.fpas --symbol Show --stdin --append-argument true',
+        'fpas refactor change-signature app.fpasproj --symbol App.Run --stdin --edits callers.json'
+      ]
+    ),
+    Cli.Command(
+      Name := 'validate',
+      Parent := ['refactor'],
+      Arguments := [Context],
+      Description := 'Check a saved multi-file edit in memory and preview it for refactor apply.',
+      Options := [Value('--edits', 'PLAN', 'JSON preview from fpas edit.', true), Format],
+      Examples := ['fpas refactor validate app.fpasproj --edits changes.json --fmt']
+    )
+  ];
+end function;
+
+end unit;
+

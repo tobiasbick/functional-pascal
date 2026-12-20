@@ -1,0 +1,267 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.Assembler;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.DebugBindings as Debug;
+uses Compiler.Image.Foreign.Imports as CImports;
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Image.Globals as Globals;
+uses Compiler.Image.Graphs as Graphs;
+uses Compiler.Image.HostImports as HostImports;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Archive as Archive;
+uses Compiler.Image.Routines.RuntimeArchive as RuntimeArchive;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Units.Builtins as BuiltinUnits;
+uses Compiler.Ssa.Program as Program;
+
+// Clear the program tables before compiling a new program.
+public procedure Reset();
+begin
+  ImageConstants.Reset();
+  ImageTypes.Reset();
+  ImageRoutines.Reset();
+  Globals.Reset();
+  HostImports.Reset();
+  CImports.Reset();
+  CLayout.Reset();
+  Graphs.Reset();
+end procedure;
+
+function ErrorFamily(NameIndex: int64; Names: array of string): int64;
+begin
+  const EmptyFields: array of int64 := [];
+  var Variants: array of Program.VariantDesc := [];
+  var Fields: array of array of int64 := [];
+  for Name: string in Names do
+    const VariantName: int64 := ImageConstants.AddString(Name.ToUtf8Bytes());
+    Variants := Variants + [Program.VariantDesc(Name := cast VariantName as uint64)];
+    Fields := Fields + [EmptyFields];
+  end for;
+
+  return ImageTypes.AddEnum(NameIndex, 2, Variants, Fields);
+end function;
+
+// Reserve the standard import, signature, and error type indices required by each program.
+public procedure Prelude();
+begin
+  // Strings 0 to 2 name the imports; string 3 names the IoError family.
+  const Names: array of array of uint8 := [
+    HostImports.ConsoleWriteName, HostImports.FsReadName,
+    HostImports.FsWriteName, 'IoError'.ToUtf8Bytes()
+  ];
+  for ImportName: array of uint8 in Names do
+    discard ImageConstants.AddString(ImportName);
+  end for;
+
+  // Types 19 to 25 are the console signature, bytes, IoError, both results and both file signatures.
+  discard ImageTypes.AddPreludeCallable(
+    ImageWire.VoidType,
+    [ImageWire.BooleanType, ImageWire.StringType],
+    [ImageWire.ModeValue, ImageWire.ModeValue]
+  );
+  discard ImageTypes.InternType(ImageWire.KindArray, ImageWire.UInt8Type, 0);
+
+  discard ErrorFamily(3, BuiltinUnits.IoErrorNames);
+
+  discard ImageTypes.InternType(ImageWire.KindResult, ImageWire.BytesType, ImageWire.IoErrorType);
+  discard ImageTypes.InternType(ImageWire.KindResult, ImageWire.UInt64Type, ImageWire.IoErrorType);
+  discard ImageTypes.AddPreludeCallable(
+    ImageWire.ReadResultType,
+    [ImageWire.StringType],
+    [ImageWire.ModeValue]
+  );
+  discard ImageTypes.AddPreludeCallable(
+    ImageWire.WriteResultType,
+    [ImageWire.StringType, ImageWire.BytesType, ImageWire.UInt64Type],
+    [ImageWire.ModeValue, ImageWire.ModeValue, ImageWire.ModeValue]
+  );
+  const SocketName: int64 := ImageConstants.AddString('SocketError'.ToUtf8Bytes());
+  discard ErrorFamily(SocketName, ImageWire.SocketErrorNames);
+  const TlsName: int64 := ImageConstants.AddString('TlsError'.ToUtf8Bytes());
+  discard ErrorFamily(TlsName, ImageWire.TlsErrorNames);
+  RuntimeArchive.DeclareMembers();
+end procedure;
+
+function PackOwner(OwnerId: array of uint8): uint64;
+begin
+  var Word: uint64 := cast 0 as uint64;
+  for I: int64 := 0 to 7 do
+    Word := Word or (cast OwnerId[I] as uint64 shl cast (I * 8) as uint64);
+  end for;
+
+  return Word;
+end function;
+
+function BuildGlobals(): array of Program.Global;
+begin
+  const Entries: array of Globals.Entry := Globals.Entries();
+  var Out: ArrayList.Buffer of Program.Global := ArrayList.Empty();
+  ArrayList.Reserve(var Out, Entries.Length());
+  for Entry: Globals.Entry in Entries do
+    ArrayList.Append(
+      var Out,
+      Program.Global(
+        Name := cast Entry.NameIndex as uint64,
+        TypeId := cast Entry.Bound as uint64,
+        Initializer := cast Entry.Initializer as uint64,
+        Mutable := Entry.Mutable
+      )
+    );
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+function BuildHostImports(): array of Program.HostImport;
+begin
+  const Entries: array of HostImports.Entry := HostImports.Entries();
+  var Out: ArrayList.Buffer of Program.HostImport := ArrayList.Empty();
+  ArrayList.Reserve(var Out, Entries.Length());
+  for Entry: HostImports.Entry in Entries do
+    ArrayList.Append(
+      var Out,
+      Program.HostImport(
+        Name := cast Entry.NameIndex as uint64,
+        Signature := cast Entry.Signature as uint64,
+        ApiVersion := cast 1 as uint64
+      )
+    );
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+function BuildGraphs(): array of Program.Graph;
+begin
+  const Entries: array of Graphs.Entry := Graphs.Entries();
+  var Out: ArrayList.Buffer of Program.Graph := ArrayList.Empty();
+  ArrayList.Reserve(var Out, Entries.Length());
+  for Entry: Graphs.Entry in Entries do
+    var CapTypes: ArrayList.Buffer of uint64 := ArrayList.Empty();
+    ArrayList.Reserve(var CapTypes, Entry.CaptureTypes.Length());
+    for Cap: int64 in Entry.CaptureTypes do
+      ArrayList.Append(var CapTypes, cast Cap as uint64);
+    end for;
+
+    var Nodes: ArrayList.Buffer of Program.GraphNode := ArrayList.Empty();
+    ArrayList.Reserve(var Nodes, Entry.Nodes.Length());
+    for Node: Graphs.NodeEntry in Entry.Nodes do
+      var Kinds: ArrayList.Buffer of uint64 := ArrayList.Empty();
+      var Indices: ArrayList.Buffer of uint64 := ArrayList.Empty();
+      ArrayList.Reserve(var Kinds, Node.Arguments.Length());
+      ArrayList.Reserve(var Indices, Node.Arguments.Length());
+      for Arg: Graphs.GraphArgument in Node.Arguments do
+        ArrayList.Append(var Kinds, cast Arg.Kind as uint64);
+        ArrayList.Append(var Indices, cast Arg.Index as uint64);
+      end for;
+
+      ArrayList.Append(
+        var Nodes,
+        Program.GraphNode(
+          Name := cast Node.NameIndex as uint64,
+          Target := cast Node.Target as uint64,
+          ArgKinds := ArrayList.Finish(Kinds),
+          ArgIndices := ArrayList.Finish(Indices)
+        )
+      );
+    end for;
+
+    ArrayList.Append(
+      var Out,
+      Program.Graph(CaptureTypes := ArrayList.Finish(CapTypes), Nodes := ArrayList.Finish(Nodes))
+    );
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+function BuildCLibraries(): array of Program.CLibrary;
+begin
+  const Entries: array of CImports.LibraryEntry := CImports.Libraries();
+  var Out: ArrayList.Buffer of Program.CLibrary := ArrayList.Empty();
+  ArrayList.Reserve(var Out, Entries.Length());
+  for Item: CImports.LibraryEntry in Entries do
+    const PairCount: int64 := Item.Files.Length() div 2;
+    var OsTags: ArrayList.Buffer of uint64 := ArrayList.Empty();
+    var Files: ArrayList.Buffer of uint64 := ArrayList.Empty();
+    ArrayList.Reserve(var OsTags, PairCount);
+    ArrayList.Reserve(var Files, PairCount);
+    for I: int64 := 0 to PairCount - 1 do
+      ArrayList.Append(var OsTags, cast Item.Files[I * 2] as uint64);
+      ArrayList.Append(var Files, cast Item.Files[I * 2 + 1] as uint64);
+    end for;
+
+    ArrayList.Append(
+      var Out,
+      Program.CLibrary(
+        Name := cast Item.NameIndex as uint64,
+        OsTags := ArrayList.Finish(OsTags),
+        Files := ArrayList.Finish(Files)
+      )
+    );
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+function BuildCImports(): array of Program.CImport;
+begin
+  const Entries: array of CImports.Entry := CImports.Entries();
+  var Out: ArrayList.Buffer of Program.CImport := ArrayList.Empty();
+  ArrayList.Reserve(var Out, Entries.Length());
+  for Entry: CImports.Entry in Entries do
+    ArrayList.Append(
+      var Out,
+      Program.CImport(
+        Library := cast Entry.LibraryIndex as uint64,
+        Name := cast Entry.NameIndex as uint64,
+        Signature := cast Entry.Signature as uint64,
+        SaveError := Entry.SaveError
+      )
+    );
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+// Assemble the in-memory typed SSA program for Entry. StandardRoot identifies SDK source paths.
+// OwnerId holds the eight-byte build identity. WithLocations retains source locations.
+public function NativeProgram(
+  Entry: int64;
+  StandardRoot: string;
+  OwnerId: array of uint8;
+  WithLocations: boolean
+): Program.Module;
+begin
+  if OwnerId.Length() <> 8 then
+    Origin.Fail('Native program owner ID must contain eight bytes');
+  end if;
+
+  const Routines: array of Program.Routine := Archive.BuildRoutines(StandardRoot, WithLocations);
+  RuntimeArchive.AddTexts();
+  const Strings: array of array of uint8 := ImageConstants.AllStrings();
+  return Program.Module(
+    Entry := cast Entry as uint64,
+    Owner := PackOwner(OwnerId),
+    Debugging := WithLocations and Debug.Enabled,
+    Strings := Strings,
+    Types := ImageTypes.AllDescriptors(),
+    Constants := ImageConstants.AllConstants(),
+    Globals := BuildGlobals(),
+    HostImports := BuildHostImports(),
+    Graphs := BuildGraphs(),
+    CLibraries := BuildCLibraries(),
+    CImports := BuildCImports(),
+    CAggregates := CLayout.CallLayouts(Strings),
+    Routines := Routines
+  );
+end function;
+
+end unit;
+

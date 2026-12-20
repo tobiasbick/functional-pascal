@@ -1,0 +1,84 @@
+// [Documentation](../../docs/pascal/language/basics/interpolation.md)
+
+unit Tests.Bootstrap.Interpolation;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure Both(Source: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(Work.Directory, Source, 0, '');
+  Harness.Compile(Work.Directory, Source, 'native.exe');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure FormatsExpressionsOnceInOrder();
+begin
+  Both(Harness.Fixture('compiler/interpolation.fpas'));
+end procedure;
+
+@Test.Fact
+procedure ReusesExplicitAlias();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'alias.fpas', 'program Demo; uses Std.Text.Format as F; ' +
+      'begin if $"{42}" <> F.Text(''{0}'', [42]) then panic(''alias''); end if; end; end program;'
+  );
+  Both(Harness.Join(Work.Directory, 'alias.fpas'));
+end procedure;
+
+procedure Reject(Value: string; Reason: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'bad.fpas',
+    'program Bad; begin discard ' + Value + '; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, Reason);
+  Harness.Reject(Work.Directory, 'bad.fpas', [Reason]);
+end procedure;
+
+@Test.Fact
+procedure RejectsMalformedFields();
+begin
+  Reject('$"oops }"', 'Unexpected }');
+  Reject('$"{[1, 2]}"', 'Expected a primitive format argument');
+end procedure;
+
+@Test.Fact
+procedure ReportsIncompleteFields();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin discard $"{}"; end; end program;');
+  Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'Expected an interpolated expression');
+  Harness.Reject(Work.Directory, 'bad.fpas', ['Expected an expression after {']);
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin discard $"{42"; end; end program;');
+  Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'Expected } after the interpolated expression');
+  Harness.Reject(Work.Directory, 'bad.fpas', ['Expected } after the interpolated expression']);
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin discard $"{42');
+  Bootstrap.Compile(
+    Work.Directory,
+    'bad.fpas',
+    1,
+    '1:33: Expected } after the interpolated expression'
+  );
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin'#13#10'discard $"é{42');
+  Bootstrap.Compile(
+    Work.Directory,
+    'bad.fpas',
+    1,
+    '2:16: Expected } after the interpolated expression'
+  );
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin discard $"open; end; end program;');
+  Harness.Reject(Work.Directory, 'bad.fpas', ['Expected closing " for interpolated string']);
+end procedure;
+
+end unit;
+

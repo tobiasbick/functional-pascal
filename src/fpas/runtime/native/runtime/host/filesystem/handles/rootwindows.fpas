@@ -1,0 +1,296 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+
+unit Native.Runtime.Host.Filesystem.Handles.RootWindows;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Directories as Directories;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Handles.Windows as Handles;
+uses Native.Runtime.Host.Filesystem.Handles.WindowsRelative as Relative;
+uses Native.Runtime.Host.Filesystem.Metadata as Metadata;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsApi as Os;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Open a real child directory relative to Parent without following the final link.
+@Rt.Routine
+public function OpenParent(Parent: Mem.Address; Leaf: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const File: Mem.Address := Relative.Open(
+    Parent,
+    Leaf,
+    Handles.Access(cast 5 as uint64),
+    cast 3 as uint32,
+    cast 1 as uint32,
+    cast 1 as uint32,
+    Reply
+  );
+  if File = Mem.NullAddress then
+    return File;
+  end if;
+
+  Handles.CheckDirectory(File, Reply);
+  if not Faults.Failed(Reply) then
+    return File;
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+  return Mem.NullAddress;
+end function;
+
+// Open an owned file reader at Leaf relative to Parent with the requested Mode.
+@Rt.Routine
+public function OpenFile(
+  Parent: Mem.Address;
+  Leaf: Mem.Address;
+  Mode: uint64;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  const Disposition: uint32 := if Mode = cast 2 as uint64 then
+    cast 2 as uint32
+  elsif Mode = cast 3 as uint64 or Mode = cast 4 as uint64 then
+    cast 3 as uint32
+  else
+    cast 1 as uint32
+  end if;
+  const File: Mem.Address := Relative.Open(
+    Parent,
+    Leaf,
+    Handles.Access(Mode),
+    cast 7 as uint32,
+    Disposition,
+    cast 64 as uint32,
+    Reply
+  );
+  if File = Mem.NullAddress then
+    return File;
+  end if;
+
+  return Handles.Adopt(File, Mode, Reply);
+end function;
+
+// Store metadata for the final Leaf below Parent in Reply.
+@Rt.Routine
+public procedure Stat(Parent: Mem.Address; Leaf: Mem.Address; Reply: Mem.Address);
+begin
+  const File: Mem.Address := Relative.Open(
+    Parent,
+    Leaf,
+    cast 128 as uint32,
+    cast 7 as uint32,
+    cast 1 as uint32,
+    cast 0 as uint32,
+    Reply
+  );
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  Metadata.Describe(File, Reply);
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+@Rt.Routine
+procedure AppendLeaf(Leaf: Mem.Address; Length: uint64; Names: Mem.Address; Reply: Mem.Address);
+begin
+  const Name: Mem.Address := Mem.Allocate(Length + cast 2 as uint64);
+  if Name = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  Mem.Copy(Name, Leaf, Length);
+  Paths.WriteUnit(Name, Length div cast 2 as uint64, cast 0 as uint64);
+  if not Directories.DotEntry(Name) then
+    const Bytes: Mem.Address := Paths.Encode(Name, Reply);
+    if Bytes <> Mem.NullAddress then
+      Text.AppendBytes(Names, Bytes, Text.TextLength(Bytes) + cast 1 as uint64);
+      Mem.Free(Bytes);
+      if Text.Failed(Names) then
+        Faults.Local(Reply, cast 2 as uint64);
+      end if;
+    end if;
+  end if;
+
+  Mem.Free(Name);
+end procedure;
+
+@Rt.Routine
+procedure Decode(Batch: Mem.Address; Capacity: uint64; Names: Mem.Address; Reply: Mem.Address);
+begin
+  const Header: uint64 := cast 104 as uint64; // FILE_ID_BOTH_DIR_INFO.FileName.
+  var Offset: uint64 := cast 0 as uint64;
+  while Capacity - Offset >= Header do
+    const Entry: Mem.Address := Addressing.At(Batch, Offset);
+    const Count: uint64 := Objects.ReadU32(Entry, cast 60 as uint64);
+    if Count = cast 0 as uint64 or (Count and cast 1 as uint64) <> cast 0 as uint64 or Count >
+      Capacity - Offset - Header
+    then
+      break;
+    end if;
+
+    AppendLeaf(Addressing.At(Entry, Header), Count, Names, Reply);
+    const Step: uint64 := Objects.ReadU32(Entry, cast 0 as uint64);
+    if Faults.Failed(Reply) or Step = cast 0 as uint64 then
+      return;
+    end if;
+
+    if Step < Header + Count or Step > Capacity - Offset or (Step and cast 7 as uint64) <>
+      cast 0 as uint64
+    then
+      break;
+    end if;
+
+    Offset := Offset + Step;
+  end while;
+
+  Faults.Local(Reply, cast 4 as uint64);
+end procedure;
+
+@Rt.Routine
+procedure Collect(File: Mem.Address; Names: Mem.Address; Reply: Mem.Address; Cancel: Mem.Address);
+begin
+  const Capacity: uint32 := cast 16384 as uint32;
+  const Batch: Mem.Address := Mem.Allocate(cast Capacity as uint64);
+  if Batch = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  var Mode: int32 := cast 11 as int32; // FileIdBothDirectoryRestartInfo.
+  while not Faults.Failed(Reply) do
+    if Workers.Requested(Cancel) then
+      Faults.Local(Reply, cast 4 as uint64);
+      break;
+    end if;
+
+    if Os.GetInfo(File, Mode, Batch, Capacity) = cast 0 as int32 then
+      const Code: uint64 := Faults.Last();
+      if Code <> cast 18 as uint64 then
+        Faults.Native(Reply, Code);
+      end if;
+
+      break;
+    end if;
+
+    Decode(Batch, cast Capacity as uint64, Names, Reply);
+    Mode := cast 10 as int32; // FileIdBothDirectoryInfo.
+  end while;
+
+  Mem.Free(Batch);
+end procedure;
+
+// Append the child names of Leaf below Parent to Names. Use Parent itself if Leaf is null.
+// Check Cancel between batches and report failures in Reply.
+@Rt.Routine
+public procedure List(
+  Parent: Mem.Address;
+  Leaf: Mem.Address;
+  Names: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  if Leaf = Mem.NullAddress then
+    Collect(Parent, Names, Reply, Cancel);
+    return;
+  end if;
+  const File: Mem.Address := Relative.Open(
+    Parent,
+    Leaf,
+    cast 129 as uint32,
+    cast 7 as uint32,
+    cast 1 as uint32,
+    cast 1 as uint32,
+    Reply
+  );
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  Handles.CheckDirectory(File, Reply);
+  if not Faults.Failed(Reply) then
+    Collect(File, Names, Reply, Cancel);
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+// Create or unlink Leaf relative to Parent according to Mode. Report failures in Reply.
+@Rt.Routine
+public procedure Change(Parent: Mem.Address; Leaf: Mem.Address; Mode: uint64; Reply: Mem.Address);
+begin
+  const Creating: boolean := Mode = cast 0 as uint64;
+  const Access: uint32 := if Creating then
+    cast 128 as uint32
+  else
+    cast $10080 as uint32
+  end if;
+  const File: Mem.Address := Relative.Open(
+    Parent, Leaf, Access, cast 3 as uint32, if Creating then
+      cast 2 as uint32
+    else
+      cast 1 as uint32
+    end if,
+    if Creating then
+      cast 1 as uint32
+    else
+      cast 0 as uint32
+    end if, Reply
+  );
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  if not Creating then
+    const Info: uint64 := Os.EntryInfo(File, Reply);
+    if not Faults.Failed(Reply) then
+      const Directory: boolean := (Info and cast 16 as uint64) <> cast 0 as uint64
+        and not Os.IsLink(
+        Info
+      ) and Os.FileType(File) = cast 1 as uint32;
+      if Directory <> (Mode = cast 2 as uint64) then
+        Faults.Local(Reply, cast 7 as uint64);
+      else
+        Os.Remove(File, Reply, false);
+      end if;
+    end if;
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+// Rename Source below Parent to the unused Leaf below Destination. Report failures in Reply.
+@Rt.Routine
+public procedure Move(
+  Parent: Mem.Address;
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Leaf: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const File: Mem.Address := Relative.Open(
+    Parent,
+    Source,
+    cast $10080 as uint32,
+    cast 3 as uint32,
+    cast 1 as uint32,
+    cast 0 as uint32,
+    Reply
+  );
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  Relative.Rename(File, Destination, Leaf, Reply);
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+end unit;
+

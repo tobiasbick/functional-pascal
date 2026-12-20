@@ -1,0 +1,50 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/resolve.md)
+
+unit Std.Io.Fs.Resolve;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+
+// Resolve the longest existing ancestor of Raw and append missing components.
+// Apply lexical normalization first. A dangling link or non-directory ancestor is an error.
+public function Planned(Raw: string): result of (string, Fs.IoError);
+begin
+  const Rules: Paths.Style := Paths.NativeStyle();
+  var Prefix: string := try Paths.Absolute(Raw);
+  var Tail: string := '';
+  while true do
+    case Paths.Canonical(Prefix) of
+      when Ok(const Resolved: string):
+        if Tail = '' then
+          return Ok(Resolved);
+        end if;
+        const Info: Fs.EntryInfo := try Fs.StatTarget(Resolved);
+        if Info.Kind <> Fs.EntryKind.Directory then
+          return Error(Fs.IoError.WrongType);
+        end if;
+
+        // The extracted components can start with a drive-like name on Windows.
+        return Ok(Paths.Join(Resolved, './' + Tail, Rules));
+      when Error(Fs.IoError.NotFound):
+        if try Fs.Exists(Prefix) then
+          return Error(Fs.IoError.NotFound);
+        end if;
+        const Up: string := Paths.Parent(Prefix, Rules);
+        if (Up = Prefix) or (Up = '') then
+          return Error(Fs.IoError.NotFound);
+        end if;
+        const Leaf: string := Paths.Name(Prefix, Rules);
+        Tail := if Tail = '' then
+          Leaf
+        else
+          Leaf + '/' + Tail
+        end if;
+        Prefix := Up;
+      when Error(const Failure: Fs.IoError):
+        return Error(Failure);
+    end case;
+  end while;
+end function;
+
+end unit;
+

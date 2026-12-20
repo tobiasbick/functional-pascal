@@ -1,0 +1,140 @@
+// [Documentation](../../../../docs/pascal/std/collections/tree.md)
+
+unit Std.Collections.Tree;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Iterators as Iterators;
+
+// Identifies a node within one tree and its snapshots.
+public type NodeId = record
+  // Zero-based node position in the arena.
+  public Index: int64;
+end record;
+
+// A node with a value of type T and two optional children.
+public type Node of T = record
+  // Value stored in the node.
+  public Value: T;
+  // Left child in the same tree, when present.
+  public Left: option of NodeId := None;
+  // Right child in the same tree, when present.
+  public Right: option of NodeId := None;
+end record;
+
+// A collection of linked binary tree nodes with non-owning values of type T.
+public type Arena of T = record is Iterators.Iterable of Node of T
+  // Nodes in insertion order. Each child has a lower index than its parent.
+  public Nodes: ArrayList.Buffer of Node of T := ArrayList.Empty();
+
+  // Read the nodes of this arena in insertion order.
+  public function Iterate(Self: Arena of T): Iterators.Cursor of Node of T;
+  begin
+    return Self.Nodes.Iterate();
+  end function;
+end record;
+
+// Return an empty tree arena for values of type T.
+public function Empty of T(): Arena of T;
+begin
+  return Arena();
+end function;
+
+// Return the number of nodes in Items, whose values have type T.
+public function Length of T(Items: Arena of T): int64;
+begin
+  return ArrayList.Length(Items.Nodes);
+end function;
+
+function Exists of T(Items: Arena of T; Id: NodeId): boolean;
+begin
+  return (Id.Index >= 0) and (Id.Index < ArrayList.Length(Items.Nodes));
+end function;
+
+function ValidChild of T(Items: Arena of T; Child: option of NodeId): boolean;
+begin
+  return case Child of
+    when Some(const Id: NodeId): Exists(Items, Id);
+    when None: true;
+  end case;
+end function;
+
+// Add a node with Value of type T. Children must already belong to Items.
+// Return the identifier of the newly added node.
+public function Append of T(
+  var Items: Arena of T;
+  Value: T;
+  Left: option of NodeId;
+  Right: option of NodeId
+): NodeId;
+requires ValidChild(Items, Left) and ValidChild(Items, Right);
+begin
+  const Id: NodeId := NodeId(Index := ArrayList.Length(Items.Nodes));
+  ArrayList.Append(var Items.Nodes, Node(Value := Value, Left := Left, Right := Right));
+  return Id;
+end function;
+
+// Add a leaf with Value of type T to Items and return its identifier.
+public function Leaf of T(var Items: Arena of T; Value: T): NodeId;
+begin
+  return Append(var Items, Value, None, None);
+end function;
+
+// Read the node with Id and value type T, or return None for an unavailable node.
+public function TryGet of T(Items: Arena of T; Id: NodeId): option of Node of T;
+begin
+  return if Exists(Items, Id) then
+    Some(ArrayList.Get(Items.Nodes, Id.Index))
+  else
+    None
+  end if;
+end function;
+
+// Replace the value of type T at Id in Items. Keep its child links.
+public procedure Set of T(var Items: Arena of T; Id: NodeId; Value: T);
+requires Exists(Items, Id);
+begin
+  const Current: Node of T := ArrayList.Get(Items.Nodes, Id.Index);
+  ArrayList.Set(
+    var Items.Nodes, Id.Index, Current with
+      Value := Value;
+    end with
+  );
+end procedure;
+
+// Return values of type T from the subtree at Root in root-left-right order.
+public function PreOrder of T(Items: Arena of T; Root: NodeId): array of T;
+requires Exists(Items, Root);
+begin
+  var Pending: array of NodeId := [];
+  var Depth: int64 := 0;
+  var Output: array of T := [];
+  var Id: NodeId := Root;
+  while true do
+    const Current: Node of T := ArrayList.Get(Items.Nodes, Id.Index);
+    Output := Output + [Current.Value];
+    // Only a fork needs a stack entry. Follow single children directly.
+    if Current.Left is Some(_) then
+      if Current.Right is Some(_) then
+        if Depth = Pending.Length() then
+          Pending := Pending + [Current.Right.Unwrap()];
+        else
+          Pending[Depth] := Current.Right.Unwrap();
+        end if;
+
+        Depth := Depth + 1;
+      end if;
+
+      Id := Current.Left.Unwrap();
+    elsif Current.Right is Some(_) then
+      Id := Current.Right.Unwrap();
+    elsif Depth > 0 then
+      Depth := Depth - 1;
+      Id := Pending[Depth];
+    else
+      return Output;
+    end if;
+  end while;
+end function;
+
+end unit;
+

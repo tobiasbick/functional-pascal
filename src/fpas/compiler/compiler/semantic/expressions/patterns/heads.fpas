@@ -1,0 +1,205 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Patterns.Heads;
+
+uses Compiler.Semantic.Expressions.Patterns.Values as Values;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// The payload that one constructor of a tagged type carries.
+public type Payload = record
+  // Field names in declaration order.
+  public Names: array of string := [];
+  // Field types in declaration order.
+  public Layouts: array of int64 := [];
+end record;
+
+// Return the diagnostic name of the tagged type Id, or an empty string for any other type.
+public function TaggedKind(State: Model.WorkspaceSemantics; Id: int64): string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Tag = Types.Kind.OptionValue then
+    return 'Option';
+  end if;
+
+  if Shape.Tag = Types.Kind.ResultValue then
+    return 'Result';
+  end if;
+
+  if Shape.Declaration < 0 then
+    return if Shape.Tag = Types.Kind.ErrorValue then
+      'Enum'
+    else
+      ''
+    end if;
+  end if;
+  const Declared: int64 := Model.SymbolAt(State, Shape.Declaration).TypeId;
+  return if (Shape.Tag in [
+    Types.Kind.EnumValue,
+    Types.Kind.ErrorValue,
+    Types.Kind.Instance
+  ]) and (Types.Read(State.TypeTable, Declared).Tag in [
+    Types.Kind.EnumValue,
+    Types.Kind.ErrorValue
+  ])
+  then
+    'Enum'
+  else
+    ''
+  end if;
+end function;
+
+// Return whether patterns can match a subject of the type Id.
+public function Matchable(State: Model.WorkspaceSemantics; Id: int64): boolean;
+begin
+  return (TaggedKind(State, Id) <> '') or (Values.ScalarKind(State, Id) <> Types.Kind.Unknown);
+end function;
+
+// Report Message at the token at source byte At. Return false.
+public function Report(var UnitData: Model.UnitSemantics; At: int64; Message: string): boolean;
+begin
+  Model.TokenProblem(Codes.PatternLabel, var UnitData, At, Message);
+  return false;
+end function;
+
+// Return why a label names no constructor of a tagged type with the diagnostic name Kind.
+public function WrongHead(Kind: string): string;
+begin
+  return case Kind of
+    when 'Option': 'Expected Some';
+    when 'Result': 'Expected Error';
+    else 'Expected a constant or variant of the case enum type';
+  end case;
+end function;
+
+// Return whether two enum types have one declaration or are the same host error type.
+function SameFamily(State: Model.WorkspaceSemantics; Left: int64; Right: int64): boolean;
+begin
+  const Declared: int64 := Types.Read(State.TypeTable, Left).Declaration;
+  return (Left = Right)
+    or ((Declared >= 0) and (Declared = Types.Read(State.TypeTable, Right).Declaration));
+end function;
+
+// Return the variant of the enum type TypeId that the label at node Id names, or -1.
+public function EnumVariant(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  TypeId: int64
+): int64;
+begin
+  const Found: int64 := Values.Variant(State, UnitData, Id);
+  const Declared: int64 := Types.Read(State.TypeTable, TypeId).Declaration;
+  return if (Found >= 0) and (Model.SymbolAt(State, Found).EnclosingSymbol = Declared) then
+    Found
+  else
+    -1
+  end if;
+end function;
+
+// Return whether the label at node Id names a variant of the host error type TypeId.
+public function IsHostVariant(
+  var State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  TypeId: int64
+): boolean;
+begin
+  if Values.HostVariant(State, UnitData, Id, TypeId) = '' then
+    return false;
+  end if;
+  const Spelling: string := Values.Spelling(UnitData, Id);
+  if Spelling = '' then
+    return false;
+  end if;
+  const Path: Scopes.PathName := Scopes.SplitLast(Spelling);
+  const Owner: Scopes.PathName := Scopes.Split(Path.First);
+  if Owner.First in UnitData.BuiltinImports then
+    const Source: string := UnitData.BuiltinImports[Owner.First];
+    return Builtins.HostType(var State, Source, Owner.Rest) = TypeId;
+  end if;
+  const Head: string := if Model.ExpressionAt(UnitData, Id).SymbolId >= 0 then
+    Spelling
+  else
+    Path.First
+  end if;
+  const Target: int64 := Scopes.Resolve(State, UnitData, Scope, Head);
+  return (Target >= 0) and (Model.SymbolAt(State, Target).TypeId = TypeId);
+end function;
+
+// Report why the label at node Id names no constructor of the enum type TypeId.
+public function ReportVariant(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  TypeId: int64
+): boolean;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag = Nodes.Kind.NamePattern then
+    const Path: Scopes.PathName := Scopes.SplitLast(Node.Name);
+    const Prefix: int64 := Scopes.Resolve(State, UnitData, Scope, Path.First);
+    if (Path.Rest <> '') and (Prefix >= 0)
+      and SameFamily(State, Model.SymbolAt(State, Prefix).TypeId, TypeId)
+    then
+      return Report(
+        var UnitData,
+        Node.StartByte + Path.First.Length() + 1,
+        'Unknown enum variant ' + Path.Rest
+      );
+    end if;
+  end if;
+
+  return Report(var UnitData, Node.StartByte, WrongHead('Enum'));
+end function;
+
+// Return the index of the payload field Name in Fields, or -1.
+public function FieldSlot(Fields: Payload; Name: string): int64;
+begin
+  for Slot: int64 := 0 to Fields.Names.Length() - 1 do
+    if Fields.Names[Slot] = Name then
+      return Slot;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Return why Item cannot be the next payload pattern, or an empty string. Seen holds the fields
+// of the earlier patterns. Named tells whether those patterns have labels.
+public function FieldFlaw(
+  Fields: Payload;
+  Item: Nodes.Node;
+  Seen: array of int64;
+  Named: boolean
+): string;
+begin
+  if (Item.Tag = Nodes.Kind.FieldPattern) <> Named then
+    return 'Use either positional or named payload fields';
+  end if;
+
+  if not Named then
+    return if Seen.Length() >= Fields.Names.Length() then
+      'Too many payload fields'
+    else
+      ''
+    end if;
+  end if;
+  const Slot: int64 := FieldSlot(Fields, Item.Name);
+  return if Slot < 0 then
+    'Unknown payload field ' + Item.Name
+  elsif Slot in Seen then
+    'Duplicate payload field ' + Item.Name
+  else
+    ''
+  end if;
+end function;
+
+end unit;
+

@@ -1,0 +1,122 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#runtime-collections)
+
+unit Native.Runtime.Comparison.Pairs;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Work holds the allocation and the one-based index of the active pair.
+// Each entry holds both addresses, the type ID, the next field and the parent index.
+// Indices stay valid when the allocation moves. Only bucket pointers need rebuilding.
+@Rt.Routine
+function Entry(Block: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(Block, 16 + Index * 40);
+end function;
+
+@Rt.Routine
+function Bucket(Block: Mem.Address; Left: uint64; Right: uint64; TypeId: uint64): Mem.Address;
+begin
+  const Capacity: uint64 := Mem.LoadU64(Block, 8);
+  const Index: Mem.Address := Entry(Block, Capacity);
+  const Mask: uint64 := Capacity * 2 - 1;
+  // The two addresses often advance in parallel. Give them different weights.
+  const Hash: uint64 := (Left shr 3) + (Right shr 2);
+  var Slot: uint64 := (Hash xor (Hash shr 11) xor TypeId) and Mask;
+  while true do
+    const Current: Mem.Address := Mem.LoadAddress(Index, Slot * 8);
+    if (Current = Mem.NullAddress) or ((Mem.LoadU64(Current, 0) = Left)
+      and (Mem.LoadU64(Current, 8) = Right) and (Mem.LoadU64(Current, 16) = TypeId))
+    then
+      return Addressing.At(Index, Slot * 8);
+    end if;
+
+    Slot := (Slot + 1) and Mask;
+  end while;
+end function;
+
+@Rt.Routine
+function Grow(Previous: Mem.Address; Count: uint64): Mem.Address;
+begin
+  // Doubling needs 40 bytes per entry plus two eight-byte buckets.
+  if Count >= (cast 1 as uint64 shl 57) then
+    return Mem.NullAddress;
+  end if;
+  const Capacity: uint64 := if Count = 0 then
+    16
+  else
+    Count * 2
+  end if;
+  const Block: Mem.Address := Mem.Allocate(16 + Capacity * 56);
+  if Block = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU64(Block, 0, Count);
+  Mem.StoreU64(Block, 8, Capacity);
+  Mem.Zero(Entry(Block, Capacity), Capacity * 16);
+  if Previous <> Mem.NullAddress then
+    Mem.Copy(Entry(Block, 0), Entry(Previous, 0), Count * 40);
+    var At: uint64 := 0;
+    while At < Count do
+      const Pair: Mem.Address := Entry(Block, At);
+      const Place: Mem.Address := Bucket(
+        Block, Mem.LoadU64(Pair, 0), Mem.LoadU64(Pair, 8), Mem.LoadU64(Pair, 16)
+      );
+      Mem.StoreAddress(Place, 0, Pair);
+      At := At + 1;
+    end while;
+  end if;
+
+  return Block;
+end function;
+
+// Record Left and Right under TypeId in Work. Return a new one-based index, or zero for a known pair.
+@Rt.Routine
+public function Add(Work: Mem.Address; Left: uint64; Right: uint64; TypeId: uint64): uint64;
+begin
+  var Block: Mem.Address := Mem.LoadAddress(Work, 0);
+  var Count: uint64 := 0;
+  var Place: Mem.Address := Mem.NullAddress;
+  if Block <> Mem.NullAddress then
+    Place := Bucket(Block, Left, Right, TypeId);
+    if Mem.LoadAddress(Place, 0) <> Mem.NullAddress then
+      return 0;
+    end if;
+
+    Count := Mem.LoadU64(Block, 0);
+  end if;
+
+  if (Block = Mem.NullAddress) or (Count = Mem.LoadU64(Block, 8)) then
+    const Next: Mem.Address := Grow(Block, Count);
+    Mem.Free(Block);
+    Mem.StoreAddress(Work, 0, Next);
+    if Next = Mem.NullAddress then
+      Objects.Fail(2);
+    end if;
+
+    Block := Next;
+    Place := Bucket(Block, Left, Right, TypeId);
+  end if;
+  const Pair: Mem.Address := Entry(Block, Count);
+  Mem.StoreU64(Pair, 0, Left);
+  Mem.StoreU64(Pair, 8, Right);
+  Mem.StoreU64(Pair, 16, TypeId);
+  Mem.StoreU64(Pair, 24, 0);
+  Mem.StoreU64(Pair, 32, Mem.LoadU64(Work, 8));
+  Mem.StoreAddress(Place, 0, Pair);
+  Mem.StoreU64(Block, 0, Count + 1);
+  return Count + 1;
+end function;
+
+// Return the pair at one-based Index in Work. Adding another pair can move its storage.
+@Rt.Routine
+public function Read(Work: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Entry(Mem.LoadAddress(Work, 0), Index - 1);
+end function;
+
+end unit;
+

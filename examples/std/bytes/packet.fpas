@@ -1,0 +1,31 @@
+// [Documentation](../README.md#bytes)
+
+program BytePacket;
+
+uses Std.Bytes as Bytes;
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const Payload: array of uint8 := [65, 66, 67];
+  var Packet: Bytes.Buffer := Bytes.Empty();
+
+  Bytes.Reserve(var Packet, 1 + Payload.Length());
+  Bytes.Append(var Packet, cast Payload.Length() as uint8);
+  Bytes.AppendBytes(var Packet, Payload);
+  const WireBytes: array of uint8 := Bytes.Finish(Packet);
+
+  Console.WriteLn(
+    'Payload length: ' + Format.UInt64(cast WireBytes[0] as uint64, Format.Radix.Decimal)
+  );
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

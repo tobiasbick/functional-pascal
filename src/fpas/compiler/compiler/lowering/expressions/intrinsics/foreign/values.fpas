@@ -1,0 +1,298 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-layout.md#c-layout)
+
+unit Compiler.Lowering.Expressions.Intrinsics.Foreign.Values;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Target as TargetInfo;
+
+// Diagnostic code for a value that C supplies outside the FPAS type.
+const ForeignFailure: int64 := Codes.NativeValueNumber;
+
+// Emit an unconditional `FP5206` failure with Message.
+procedure Raise(Message: string);
+begin
+  const Text: int64 := Routines.AddRegister(Wire.StringType);
+  const Entry: int64 := ImageConstants.TextConstant(Message.ToUtf8Bytes());
+  discard Routines.Emit(Wire.OpLoadConst, Text, Entry, 0, 0);
+  discard Routines.Emit(Wire.OpRaise, Text, ForeignFailure, 0, 0);
+end procedure;
+
+// Emit an `FP5206` failure with Message when the boolean register Condition is true.
+public procedure FailWhen(Condition: int64; Message: string);
+begin
+  const Branch: int64 := Routines.Emit(Wire.OpBranch, Condition, 0, 0, 0);
+  Routines.Patch(Branch, 1, Routines.CurrentCodeCount);
+  Raise(Message);
+  Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
+end procedure;
+
+// Return a boolean register for the C `_Bool` byte in the `uint8` register Byte. Any byte other
+// than 0 or 1 fails with `FP5206`.
+public function BooleanFromC(Byte: int64): int64;
+begin
+  const One: int64 := Compound.IntegerRegister(1, Wire.UInt8Type);
+  FailWhen(Compound.CompareRegisters(Byte, One, 4), 'C supplied a _Bool byte other than 0 or 1');
+  return Compound.CompareRegisters(Byte, One, 0);
+end function;
+
+// Return a register of string, `option of string`, `C.WString`, or `option of C.WString` type
+// ValueType decoded from the raw C pointer register Value.
+public function StringFromC(
+  Value: int64;
+  ValueType: int64;
+  Wide: boolean;
+  Optional: boolean
+): int64;
+begin
+  const SubOp: int64 := if Wide then
+    1
+  else
+    0
+  end if;
+  if not Optional then
+    const Text: int64 := Routines.AddRegister(Wire.StringType);
+    discard Routines.Emit(Wire.OpCTextRead, Text, Value, SubOp, 0);
+    if not Wide then
+      return Text;
+    end if;
+
+    const WideValue: int64 := Routines.AddRegister(ValueType);
+    discard Routines.Emit(Wire.OpConvert, WideValue, Text, 0, 0);
+    return WideValue;
+  end if;
+
+  const Null: int64 := Compound.IntegerRegister(0, Wire.AddressType);
+  const Result: int64 := Routines.AddRegister(ValueType);
+  const Branch: int64 := Routines.Emit(
+    Wire.OpBranch,
+    Compound.CompareRegisters(Value, Null, 0),
+    0,
+    0,
+    0
+  );
+  Routines.Patch(Branch, 1, Routines.CurrentCodeCount);
+  discard Routines.Emit(Wire.OpMakeVariant, Result, 0, 0, 0);
+  const Done: int64 := Routines.Emit(Wire.OpJump, 0, 0, 0, 0);
+  Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
+  const Text: int64 := Routines.AddRegister(Wire.StringType);
+  discard Routines.Emit(Wire.OpCTextRead, Text, Value, SubOp, 0);
+  var Payload: int64 := Text;
+  if Wide then
+    const Inner: int64 := ImageTypes.TypePart(ValueType, 1);
+    Payload := Routines.AddRegister(Inner);
+    discard Routines.Emit(Wire.OpConvert, Payload, Text, 0, 0);
+  end if;
+
+  discard Routines.Emit(Wire.OpMakeVariant, Result, 1, Payload, 1);
+  Compound.PatchJumps([Done]);
+  return Result;
+end function;
+
+// Return a register of C enum type Described for the `int32` register Value. A value without a
+// variant fails with `FP5206`.
+public function EnumFromC(Value: int64; Described: int64): int64;
+begin
+  const Backings: array of int64 := TypeSymbols.EnumOf(Described).Backings;
+  const Result: int64 := Routines.AddRegister(Described);
+  var Done: array of int64 := [];
+  for Tag: int64 := 0 to Backings.Length() - 1 do
+    const Expected: int64 := Compound.IntegerRegister(Backings[Tag], Wire.Int32Type);
+    const Branch: int64 := Routines.Emit(
+      Wire.OpBranch,
+      Compound.CompareRegisters(Value, Expected, 0),
+      0,
+      0,
+      0
+    );
+    Routines.Patch(Branch, 1, Routines.CurrentCodeCount);
+    discard Routines.Emit(Wire.OpMakeVariant, Result, Tag, 0, 0);
+    Done := Done + [Routines.Emit(Wire.OpJump, 0, 0, 0, 0)];
+    Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
+  end for;
+
+  Raise('C supplied an enum value without a variant');
+  Compound.PatchJumps(Done);
+  return Result;
+end function;
+
+// Return an `int32` register with the backing value of the C enum register Value of type
+// Described.
+public function EnumToC(Value: int64; Described: int64): int64;
+begin
+  const Backings: array of int64 := TypeSymbols.EnumOf(Described).Backings;
+  const Tag: int64 := Routines.AddRegister(Wire.Int64Type);
+  discard Routines.Emit(Wire.OpGetTag, Tag, Value, 0, 0);
+  const Result: int64 := Routines.AddRegister(Wire.Int32Type);
+  var Done: array of int64 := [];
+  for Index: int64 := 0 to Backings.Length() - 1 do
+    const Constant: int64 := ImageTypes.NumberConstant(Backings[Index], Wire.Int32Type);
+    if Index = Backings.Length() - 1 then
+      discard Routines.Emit(Wire.OpLoadConst, Result, Constant, 0, 0);
+    else
+      const Expected: int64 := Compound.IntegerRegister(Index, Wire.Int64Type);
+      const Branch: int64 := Routines.Emit(
+        Wire.OpBranch,
+        Compound.CompareRegisters(Tag, Expected, 0),
+        0,
+        0,
+        0
+      );
+      Routines.Patch(Branch, 1, Routines.CurrentCodeCount);
+      discard Routines.Emit(Wire.OpLoadConst, Result, Constant, 0, 0);
+      Done := Done + [Routines.Emit(Wire.OpJump, 0, 0, 0, 0)];
+      Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
+    end if;
+  end for;
+
+  Compound.PatchJumps(Done);
+  return Result;
+end function;
+
+function IsNamed(ValueType: int64; Key: string): boolean;
+begin
+  case TypeSymbols.LookupNamedType(Key) of
+    when Some(const Id: int64):
+      return ValueType = Id;
+    when None:
+      return false;
+  end case;
+end function;
+
+function IsRawFloat(ValueType: int64): boolean;
+begin
+  return IsNamed(ValueType, 'Std.Interop.C.Float32Bits')
+    or IsNamed(ValueType, 'Std.Interop.C.Float64Bits');
+end function;
+
+function IsWString(ValueType: int64): boolean;
+begin
+  return IsNamed(ValueType, 'Std.Interop.C.WString');
+end function;
+
+function IsOptionString(ValueType: int64): boolean;
+begin
+  return (ImageTypes.TypePart(ValueType, 0) = Wire.KindOption)
+    and (ImageTypes.TypePart(ValueType, 1) = Wire.StringType);
+end function;
+
+function IsOptionWString(ValueType: int64): boolean;
+begin
+  return (ImageTypes.TypePart(ValueType, 0) = Wire.KindOption)
+    and IsWString(ImageTypes.TypePart(ValueType, 1));
+end function;
+
+// Report whether ValueType needs text conversion at a C call boundary.
+public function IsBoundaryString(ValueType: int64): boolean;
+begin
+  return (ValueType = Wire.StringType) or IsOptionString(ValueType)
+    or IsWString(ValueType) or IsOptionWString(ValueType);
+end function;
+
+function Scalar(ValueType: int64): boolean;
+begin
+  const Kind: int64 := ImageTypes.TypePart(ValueType, 0);
+  return ((ValueType >= Wire.Int8Type) and (ValueType <= Wire.Int64Type))
+    or ((ValueType >= Wire.UInt8Type) and (ValueType <= Wire.UInt64Type))
+    or (ValueType = Wire.Float32Type) or (ValueType = Wire.Float64Type)
+    or (Kind = Wire.KindCPointer)
+    or ((Kind = Wire.KindOption) and (ImageTypes.TypePart(
+    ImageTypes.TypePart(ValueType, 1),
+    0
+  ) = Wire.KindCPointer));
+end function;
+
+// Return the type that carries ValueType across the C boundary: raw floats and boundary string
+// parameters keep their types, string results carry a raw address, C enums use `int32`, and
+// returned `boolean` uses `uint8`.
+public function CarrierType(ValueType: int64; Parameter: boolean): int64;
+begin
+  if IsRawFloat(ValueType) then
+    return ValueType;
+  elsif IsBoundaryString(ValueType) then
+    return if Parameter then
+      ValueType
+    else
+      Wire.AddressType
+    end if;
+  elsif (ValueType = Wire.BooleanType) and not Parameter then
+    return Wire.UInt8Type;
+  end if;
+
+  return CLayout.ScalarType(ValueType);
+end function;
+
+// Report whether ValueType crosses the C boundary of an ordinary external routine.
+public function Accepted(ValueType: int64; Parameter: boolean): boolean;
+begin
+  if CLayout.IsRecord(ValueType) then
+    return CLayout.Of(ValueType).Size > 0;
+  elsif IsBoundaryString(ValueType) then
+    if IsWString(ValueType) or IsOptionWString(ValueType) then
+      return TargetInfo.LibraryOs = cast TargetInfo.OsWindows as uint64;
+    end if;
+
+    return true;
+  elsif IsRawFloat(ValueType) then
+    return true;
+  elsif (ImageTypes.TypePart(
+    ValueType,
+    0
+  ) = Wire.KindEnum) and not CLayout.IsEnum(ValueType)
+  then
+    return false;
+  end if;
+  const Carrier: int64 := CarrierType(ValueType, Parameter);
+  return Scalar(Carrier) or (Carrier = Wire.BooleanType);
+end function;
+
+// Return the register that passes Value of type ValueType to C.
+public function ToCarrier(Value: int64; ValueType: int64): int64;
+begin
+  if IsRawFloat(ValueType) or IsBoundaryString(ValueType) then
+    return Value;
+  elsif ImageTypes.TypePart(ValueType, 0) = Wire.KindEnum then
+    return EnumToC(Value, ValueType);
+  elsif ImageTypes.TypePart(ValueType, 0) = Wire.KindDistinct then
+    const Carrier: int64 := Routines.AddRegister(CLayout.ScalarType(ValueType));
+    discard Routines.Emit(Wire.OpConvert, Carrier, Value, 0, 0);
+    return Carrier;
+  end if;
+
+  return Value;
+end function;
+
+// Return the register with the FPAS value of type ValueType for the C result in Value.
+public function FromCarrier(Value: int64; ValueType: int64): int64;
+begin
+  if IsRawFloat(ValueType) then
+    return Value;
+  elsif ValueType = Wire.StringType then
+    return StringFromC(Value, ValueType, false, false);
+  elsif IsOptionString(ValueType) then
+    return StringFromC(Value, ValueType, false, true);
+  elsif IsWString(ValueType) then
+    return StringFromC(Value, ValueType, true, false);
+  elsif IsOptionWString(ValueType) then
+    return StringFromC(Value, ValueType, true, true);
+  elsif ValueType = Wire.BooleanType then
+    return BooleanFromC(Value);
+  elsif ImageTypes.TypePart(ValueType, 0) = Wire.KindEnum then
+    return EnumFromC(Value, ValueType);
+  elsif ImageTypes.TypePart(ValueType, 0) = Wire.KindDistinct then
+    const Converted: int64 := Routines.AddRegister(ValueType);
+    discard Routines.Emit(Wire.OpConvert, Converted, Value, 0, 0);
+    return Converted;
+  end if;
+
+  return Value;
+end function;
+
+end unit;
+

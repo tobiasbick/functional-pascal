@@ -1,0 +1,266 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#independent-task-scopes)
+
+unit Native.Runtime.Tasks.Background;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Heap.Local as Local;
+uses Native.Runtime.Heap.Policy as Policy;
+uses Native.Runtime.Host.Events as Events;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.Tasks as Tasks;
+uses Native.Runtime.Tasks.Carriers as Carriers;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Native.Runtime.Tasks.Lifetime as Lifetime;
+uses Native.Runtime.Tasks.Stack as Stack;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Tasks.Wakeup as Wakeup;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Fail(Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+@Rt.Routine
+procedure Interrupt(Group: Mem.Address);
+begin
+  if Execution.Terminating() then
+    Mem.StoreU8(Group, Layout.GroupInterrupted, cast 1 as uint8);
+    Mem.StoreU8(Group, Layout.GroupStopping, cast 1 as uint8);
+    Wakeup.Notify();
+  end if;
+end procedure;
+
+@Rt.Routine
+function CanAdmit(Group: Mem.Address): boolean;
+begin
+  return (Mem.LoadU8(Group, Layout.GroupStopping) = cast 0 as uint8)
+    and (Mem.LoadU64(Group, Layout.GroupAdmitted) < Mem.LoadU64(Group, Layout.GroupWidth))
+    and (Mem.LoadU64(Group, Layout.GroupNextTask) < Mem.LoadU64(Group, Layout.GroupCount));
+end function;
+
+@Rt.Routine
+procedure Work(Worker: Mem.Address; Group: Mem.Address; Startup: Mem.Address; List: Mem.Address);
+begin
+  const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
+  while true do
+    const Ticket: uint64 := Wakeup.Snapshot();
+    Threads.Enter(Worker);
+    // Mailbox traffic also wakes this dispatcher. While we are counted as
+    // running, changes to group membership must wait for exclusive access.
+    const Update: boolean := CanAdmit(Group) or Execution.Terminating();
+    if Update then
+      discard Threads.Pause();
+      Interrupt(Group);
+    end if;
+    const CanStart: boolean := Update and CanAdmit(Group);
+    if CanStart then
+      const Admitted: uint64 := Mem.LoadU64(Group, Layout.GroupAdmitted);
+      Tasks.Admit(Group, Mem.NullAddress, Admitted + cast 1 as uint64, Mem.NullAddress);
+      if Mem.LoadAddress(Group, Layout.GroupFirst) <> Mem.NullAddress then
+        const Task: Mem.Address := Execution.Dequeue(Group);
+        if not Carriers.Submit(List, Gate, Group, Startup, Task) then
+          Tasks.Reject(Group, Mem.NullAddress, Task);
+        end if;
+      end if;
+    end if;
+    const Done: boolean := (Mem.LoadU8(Group, Layout.GroupStopping) <> cast 0 as uint8)
+      and (Mem.LoadU64(Group, Layout.GroupAdmitted) = cast 0 as uint64);
+    Threads.Leave(Worker);
+    if Done then
+      Carriers.Join(List);
+      return;
+    end if;
+
+    if not CanStart then
+      if not Events.Await(Ticket, cast 0 as uint64, true) then
+        Wakeup.WaitUntil(Ticket, cast 0 as uint64);
+      end if;
+    end if;
+  end while;
+end procedure;
+
+@Rt.Routine
+procedure Enter(Control: Mem.Address);
+begin
+  const Worker: Mem.Address := Mem.LoadAddress(Control, cast 0 as uint64);
+  const Group: Mem.Address := Mem.LoadAddress(Control, cast 8 as uint64);
+  const Startup: Mem.Address := Mem.LoadAddress(Control, cast 16 as uint64);
+  const Bound: boolean := Threads.Bind(Worker);
+  Sync.Lock(Startup);
+  Mem.StoreU64(
+    Control, cast 24 as uint64, if Bound then
+      cast 1 as uint64
+    else
+      cast 2 as uint64
+    end if
+  );
+  Sync.Notify(Startup, cast 0 as uint64);
+  Sync.Unlock(Startup);
+  if Bound then
+    Work(Worker, Group, Startup, Addressing.At(Control, cast 32 as uint64));
+  end if;
+end procedure;
+
+@Rt.Routine
+#if target.os = 'windows'
+function Callback(Control: Mem.Address): uint32;
+begin
+  Enter(Control);
+  return cast 0 as uint32;
+end function;
+#else
+function Callback(Control: Mem.Address): Mem.Address;
+begin
+  Enter(Control);
+  return Mem.NullAddress;
+end function;
+#endif
+@Rt.Routine
+procedure RunBody(
+  Owner: Mem.Address;
+  Heap: Mem.Address;
+  Group: Mem.Address;
+  Body: Mem.Address;
+  List: Mem.Address
+);
+begin
+  Threads.Enter(Owner);
+  while true do
+    const Ticket: uint64 := Wakeup.Snapshot();
+    Execution.Resume(Group, Body);
+    if Mem.LoadU8(Body, Layout.TaskFinished) <> cast 0 as uint8 then
+      discard Threads.Pause();
+      Tasks.Complete(Heap, Group, Mem.NullAddress, Body);
+      Threads.Leave(Owner);
+      return;
+    end if;
+
+    if Execution.Parked(Body) then
+      discard Threads.Pause();
+      Interrupt(Group);
+      if (Mem.LoadU8(Group, Layout.GroupStopping) = cast 0 as uint8)
+        and Execution.Blocked(Body)
+        and (Mem.LoadU64(Body, Layout.TaskWaitProgress) = Execution.Progress())
+        and not CanAdmit(Group) and Carriers.Blocked(List)
+      then
+        Execution.SignalDeadlock();
+        // Resume the blocked owner immediately to consume the diagnostic.
+        Threads.Resume(Owner);
+        continue;
+      end if;
+
+      const BodyDeadline: uint64 := Execution.Deadline(Body);
+      Threads.Leave(Owner);
+      // Only the dispatcher consumes event packets. The body waits like a carrier.
+      Wakeup.WaitUntil(Ticket, BodyDeadline);
+      Threads.Enter(Owner);
+    end if;
+  end while;
+end procedure;
+
+@Rt.Routine
+function StartWorker(Control: Mem.Address; Handle: Mem.Address): boolean;
+begin
+  if not Sync.Start(Handle, Mem.Callback(Callback), Control) then
+    return false;
+  end if;
+  const Startup: Mem.Address := Mem.LoadAddress(Control, cast 16 as uint64);
+  Sync.Lock(Startup);
+  while Mem.LoadU64(Control, cast 24 as uint64) = cast 0 as uint64 do
+    Sync.Wait(Startup, cast 0 as uint64);
+  end while;
+  const Ready: boolean := Mem.LoadU64(Control, cast 24 as uint64) = cast 1 as uint64;
+  Sync.Unlock(Startup);
+  if not Ready then
+    Sync.Join(Handle);
+  end if;
+
+  return Ready;
+end function;
+
+// Run task zero of Group in Heap on the calling thread. Admit its children on reusable OS threads.
+@Rt.Routine
+public procedure Run(Heap: Mem.Address; Group: Mem.Address);
+begin
+  discard Execution.TakeDeadlock();
+  // Publish one completion queue before the body and carriers can both start an I/O wait.
+  if not Wakeup.Open() or (Events.Open() = Mem.NullAddress) then
+    Fail(Mem.Text('Could not initialize an independent task scope'));
+    return;
+  end if;
+  const Monitor: Mem.Address := Execution.Monitor();
+  const Gate: Mem.Address := Threads.Open(Monitor <> Mem.NullAddress, true);
+  if Gate = Mem.NullAddress then
+    Fail(Mem.Text('Could not initialize an independent task scope'));
+    return;
+  end if;
+  const Startup: Mem.Address := Sync.Open(cast 1 as uint64);
+  if Startup = Mem.NullAddress then
+    Threads.Close(Gate);
+    Fail(Mem.Text('Could not initialize an independent task scope'));
+    return;
+  end if;
+
+  // Both worker records use Layout.CpuWorkerSize.
+  const Owner: Mem.Address := Mem.Stack(240);
+  const Worker: Mem.Address := Mem.Stack(240);
+  const Control: Mem.Address := Mem.Stack(40);
+  const Handle: Mem.Address := Mem.Stack(8);
+  Mem.Zero(Owner, Layout.CpuWorkerSize);
+  Mem.Zero(Worker, Layout.CpuWorkerSize);
+  Mem.Zero(Control, cast 40 as uint64);
+  Mem.StoreAddress(Owner, Layout.CpuWorkerGate, Gate);
+  Mem.StoreAddress(Worker, Layout.CpuWorkerGate, Gate);
+  Mem.StoreAddress(Owner, Layout.TaskStateCurrent, Execution.Root());
+  Mem.StoreAddress(Control, cast 0 as uint64, Worker);
+  Mem.StoreAddress(Control, cast 8 as uint64, Group);
+  Mem.StoreAddress(Control, cast 16 as uint64, Startup);
+
+  var Success: boolean := false;
+  Policy.Commit(Heap);
+  Profile.SuspendThread(Monitor, Execution.Root());
+  if Threads.Bind(Owner) then
+    Execution.SetHooks(Monitor <> Mem.NullAddress);
+    const Body: Mem.Address := Lifetime.Admit(
+      Execution.Root(),
+      Group,
+      cast 0 as uint64,
+      Stack.EntryPoint()
+    );
+    if Body <> Mem.NullAddress then
+      Mem.StoreU64(Group, Layout.GroupNextTask, cast 1 as uint64);
+      Mem.StoreU64(Group, Layout.GroupAdmitted, cast 1 as uint64);
+      Success := StartWorker(Control, Handle);
+      if Success then
+        const List: Mem.Address := Addressing.At(Control, cast 32 as uint64);
+        RunBody(Owner, Heap, Group, Body, List);
+        Sync.Join(Handle);
+        Local.ReleaseAll(Heap);
+        Carriers.Dispose(List);
+      else
+        Lifetime.CloseContext(Body);
+        Lifetime.Dispose(Body);
+      end if;
+    end if;
+  end if;
+
+  Sync.Close(Startup, cast 1 as uint64);
+  Threads.Close(Gate);
+  Profile.ResumeThread(Monitor, Execution.Root());
+  if not Success then
+    Fail(Mem.Text('Could not start an independent task scope'));
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,57 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.Tasks;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsOrderedGroupsAndFinishesCleanupAfterAnExpectedFailure();
+begin
+  Harness.CompileAndRun('runtime/task-batches.fpas', 0, 'cleanup', []);
+end procedure;
+
+@Test.Fact
+procedure RunsGroupsWithScalarMathImports();
+begin
+  Harness.CompileAndRun('runtime/task-batch-math.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure ReportsRuntimeFailuresDuringCanceledCleanup();
+begin
+  Harness.CompileAndRun(
+    'runtime/task-cleanup-failure.fpas',
+    1,
+    '',
+    ['FP5103', 'task cleanup failed']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsTheRemovedEffectSyntax();
+begin
+  Harness.RejectDeclarations(
+    'type Bad = effect of (int64, int64, string);',
+    ['Unknown type effect']
+  );
+  Harness.RejectStatements(
+    'discard effect.Defer(function(): int64 begin return 1; end function);',
+    ['Unknown name effect']
+  );
+end procedure;
+
+@Test.Fact
+procedure LeavesParallelInitializersRestricted();
+begin
+  Harness.RejectDeclarations(
+    'type Fault = error Rejected; end error;'#10 +
+    'function RunWork(Work: function(): result of (int64, Fault)): result of (int64, Fault); begin'#10 +
+    '  parallel const Value: result of (int64, Fault) := Work(); end parallel;'#10 +
+    '  return Value; end function;', ['forbidden effect', 'unresolved indirect call']
+  );
+end procedure;
+
+end unit;
+

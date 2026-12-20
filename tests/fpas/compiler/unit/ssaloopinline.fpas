@@ -1,0 +1,359 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-inlining.md#tests)
+
+unit Tests.Fpas.Compiler.Unit.SsaLoopInline;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.LoopInline as Inline;
+uses Compiler.Ssa.Verify as Verify;
+
+const Word: uint64 := Op.TypeInt64;
+const Main: uint64 := 0;
+const Helper: uint64 := 1;
+const Inner: uint64 := 2;
+
+function Graph(Types: array of uint64; Blocks: array of Ssa.Block): Ssa.Graph;
+begin
+  return Ssa.Graph(
+    ParameterCount := 1, EntryTypes := [Word], EntryRoles := [Op.RoleValue], EntrySlots := [-1],
+    ResultType := Word, ValueTypes := Types,
+    ValueRoles := array.CreateFilled(Types.Length(), Op.RoleValue),
+    ValueTraced := array.CreateFilled(Types.Length(), false), Blocks := Blocks
+  );
+end function;
+
+// Block 1 runs once. Only block 4 has a scheduler poll. Block 3 can execute many times.
+function Countdown(Kind: uint64): Ssa.Graph;
+begin
+  return Graph(
+    [Word, Word, Word, Word, Op.TypeBoolean, Word, Word, Word, Word],
+    [
+      Ssa.Block(Parameters := [0], Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Kind, Destination := 1, Inputs := [0], Aux0 := Helper)
+        ],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 2, Arguments := [1])]
+      ),
+      Ssa.Block(
+        Parameters := [2],
+        Operations := [
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 3, HasBits := true, Bits := 0),
+          Ssa.Instruction(Kind := Op.Compare, Destination := 4, Inputs := [2, 3], Aux0 := 4)
+        ],
+        Terminator := Op.TermBranch, Operand := 4,
+        Edges := [Ssa.Edge(Target := 3), Ssa.Edge(Target := 5)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Kind, Destination := 5, Inputs := [2], Aux0 := Helper),
+          Ssa.Instruction(Kind := Kind, Destination := 6, Inputs := [5], Aux0 := Helper)
+        ],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 4)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 7, HasBits := true, Bits := 1),
+          Ssa.Instruction(Kind := Op.Sub, Destination := 8, Inputs := [6, 7])
+        ],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 2, Arguments := [8])],
+        Backward := true
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 2)
+    ]
+  );
+end function;
+
+function Wrapper(Target: uint64): Ssa.Graph;
+begin
+  return Graph(
+    [Word, Word, Word, Word],
+    [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Call, Destination := 1, Inputs := [0], Aux0 := Target),
+          Ssa.Instruction(Kind := Op.Call, Destination := 2, Inputs := [1], Aux0 := Target),
+          Ssa.Instruction(Kind := Op.Add, Destination := 3, Inputs := [1, 2])
+        ],
+        Terminator := Op.TermReturn, Operand := 3
+      )
+    ]
+  );
+end function;
+
+function Expand(Caller: Ssa.Graph; Callee: Ssa.Graph; var Changed: boolean): Ssa.Graph;
+begin
+  Assert.Equal('', Verify.Check(Caller));
+  Assert.Equal('', Verify.Check(Callee));
+  const Output: Ssa.Graph := Inline.Optimize(
+    Main, Main, Caller, [Caller, Callee, Countdown(Op.CopyValue)], var Changed
+  );
+  Assert.Equal('', Verify.Check(Output));
+  return Output;
+end function;
+
+function Calls(GraphValue: Ssa.Graph; Target: uint64): int64;
+begin
+  var Count: int64 := 0;
+  for Body: Ssa.Block in GraphValue.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.Call) and (Step.Aux0 = Target) then
+        Count := Count + 1;
+      end if;
+    end for;
+  end for;
+
+  return Count;
+end function;
+
+@Test.Fact
+procedure InlinesOnlyRepeatedSitesAndLeavesNestedCallsInOrder();
+begin
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Expand(Countdown(Op.Call), Wrapper(Inner), var Changed);
+
+  Assert.IsTrue(Changed);
+  Assert.Equal(1, Calls(Out, Helper));
+  Assert.Equal(Op.Call, Out.Blocks[1].Operations[0].Kind);
+  Assert.Equal(4, Calls(Out, Inner));
+  const Ops: array of Ssa.Instruction := Out.Blocks[3].Operations;
+  Assert.Equal(Ops[0].Destination, Ops[1].Inputs[0]);
+  Assert.Equal(Ops[3].Destination, Ops[4].Inputs[0]);
+end procedure;
+
+@Test.Fact
+procedure KeepsMaterializedTextAndTracedFieldsInTheirOwnFrames();
+begin
+  var TextLength: Ssa.Graph := Graph(
+    [Word, Op.TypeString, Word], [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.LoadConst, Destination := 1),
+          Ssa.Instruction(Kind := Op.Length, Destination := 2, Inputs := [1])
+        ],
+        Terminator := Op.TermReturn, Operand := 2
+      )
+    ]
+  );
+  TextLength.ValueTraced := [false, true, false];
+  KeepsCalls(TextLength);
+
+  const RecordType: uint64 := 42;
+  const OuterType: uint64 := 43;
+  var Nested: Ssa.Graph := Graph(
+    [Word, RecordType, OuterType, RecordType, Word], [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 1, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 2, Inputs := [1]),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 3, Inputs := [2]),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 4, Inputs := [3])
+        ],
+        Terminator := Op.TermReturn, Operand := 4
+      )
+    ]
+  );
+  Nested.ValueTraced := [false, true, true, true, false];
+  KeepsCalls(Nested);
+end procedure;
+
+@Test.Fact
+procedure DistinguishesRemaindersInsideAndOutsideTheInnerLoop();
+begin
+  var Callee: Ssa.Graph := Countdown(Op.CopyValue);
+  Callee.Blocks[3].Operations[0] := Ssa.Instruction(
+    Kind := Op.Modulo,
+    Destination := 5,
+    Inputs := [2, 2]
+  );
+  KeepsCalls(Callee);
+
+  Callee := Countdown(Op.CopyValue);
+  Callee.Blocks[1].Operations[0] := Ssa.Instruction(
+    Kind := Op.Modulo,
+    Destination := 1,
+    Inputs := [0, 0]
+  );
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Expand(Countdown(Op.Call), Callee, var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal(1, Calls(Out, Helper));
+end procedure;
+
+@Test.Fact
+procedure LimitsExpansionAcrossAllSitesInACaller();
+begin
+  var Caller: Ssa.Graph := Countdown(Op.Call);
+  for Id: int64 := 9 to 12 do
+    Caller.ValueTypes := Caller.ValueTypes + [Word];
+    Caller.ValueRoles := Caller.ValueRoles + [Op.RoleValue];
+    Caller.ValueTraced := Caller.ValueTraced + [false];
+    Caller.Blocks[3].Operations := Caller.Blocks[3].Operations + [
+      Ssa.Instruction(Kind := Op.Call, Destination := Id, Inputs := [2], Aux0 := Helper)
+    ];
+  end for;
+
+  // Each copy costs six blocks and seven operations. Four copies fit in 64 units.
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Expand(Caller, Countdown(Op.CopyValue), var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal(7, Calls(Caller, Helper));
+  Assert.Equal(3, Calls(Out, Helper));
+end procedure;
+
+@Test.Fact
+procedure KeepsFrameSlotsAndLoopsWithNestedCalls();
+begin
+  var Pinned: Ssa.Graph := Wrapper(Inner);
+  Pinned.Slots := [Ssa.Slot(TypeId := Word)];
+  KeepsCalls(Pinned);
+
+  var Nested: Ssa.Graph := Countdown(Op.CopyValue);
+  Nested.Blocks[3].Operations[0].Kind := Op.Call;
+  Nested.Blocks[3].Operations[0].Aux0 := Inner;
+  KeepsCalls(Nested);
+end procedure;
+
+@Test.Fact
+procedure ClonesLoopArgumentsAndPreservesEachSchedulerPoll();
+begin
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Expand(Countdown(Op.Call), Countdown(Op.CopyValue), var Changed);
+  var Polls: int64 := 0;
+  for Body: Ssa.Block in Out.Blocks do
+    if Body.Backward then
+      Polls := Polls + 1;
+    end if;
+  end for;
+
+  Assert.IsTrue(Changed);
+  Assert.Equal(1, Calls(Out, Helper));
+  Assert.Equal(3, Polls);
+end procedure;
+
+procedure KeepsCalls(Callee: Ssa.Graph);
+begin
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Expand(Countdown(Op.Call), Callee, var Changed);
+  Assert.IsFalse(Changed);
+  Assert.Equal(3, Calls(Out, Helper));
+end procedure;
+
+@Test.Fact
+procedure KeepsRecursiveCallsAndTailTransfers();
+begin
+  KeepsCalls(Wrapper(Main));
+  KeepsCalls(Wrapper(Helper));
+  KeepsCalls(
+    Graph(
+      [Word, Word], [
+        Ssa.Block(
+          Parameters := [0],
+          Operations := [
+            Ssa.Instruction(Kind := Op.Call, Destination := 1, Inputs := [0], Aux0 := Inner)
+          ],
+          Terminator := Op.TermReturn, Operand := 1
+        )
+      ]
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure KeepsGlobalReadsInTheCallee();
+begin
+  KeepsCalls(
+    Graph(
+      [Word, Word, Word], [
+        Ssa.Block(
+          Parameters := [0],
+          Operations := [
+            Ssa.Instruction(Kind := Op.GlobalGet, Destination := 1),
+            Ssa.Instruction(Kind := Op.Add, Destination := 2, Inputs := [0, 1])
+          ],
+          Terminator := Op.TermReturn, Operand := 2
+        )
+      ]
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure KeepsCallResultsForwardedAfterACondition();
+begin
+  KeepsCalls(
+    Graph(
+      [Word, Word, Word, Op.TypeBoolean], [
+        Ssa.Block(
+          Parameters := [0],
+          Operations := [
+            Ssa.Instruction(Kind := Op.Call, Destination := 1, Inputs := [0], Aux0 := Inner),
+            Ssa.Instruction(Kind := Op.ConstBits, Destination := 2, HasBits := true, Bits := 0),
+            Ssa.Instruction(Kind := Op.Compare, Destination := 3, Inputs := [1, 2], Aux0 := 4)
+          ],
+          Terminator := Op.TermBranch, Operand := 3,
+          Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+        ),
+        Ssa.Block(Terminator := Op.TermReturn, Operand := 1),
+        Ssa.Block(Terminator := Op.TermReturn, Operand := 2)
+      ]
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure RespectsDebugModeAndKeepsEarlierChanges();
+begin
+  var Debug: Ssa.Graph := Wrapper(Inner);
+  Debug.Debugging := true;
+  KeepsCalls(Debug);
+
+  var Caller: Ssa.Graph := Countdown(Op.Call);
+  Caller.Debugging := true;
+  var Changed: boolean := true;
+  const Out: Ssa.Graph := Expand(Caller, Wrapper(Inner), var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal(3, Calls(Out, Helper));
+end procedure;
+
+@Test.Fact
+procedure KeepsAggregateUpdatesAtTheCopyOnWriteBoundary();
+begin
+  const Aggregate: uint64 := 42;
+  var Update: Ssa.Graph := Graph(
+    [Word, Aggregate, Aggregate, Word], [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 1, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.ReplaceField, Destination := 2, Inputs := [1, 0]),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 3, Inputs := [2])
+        ],
+        Terminator := Op.TermReturn, Operand := 3
+      )
+    ]
+  );
+  Update.ValueTraced := [false, true, true, false];
+  KeepsCalls(Update);
+
+  Update.Blocks[0].Operations[1] := Ssa.Instruction(
+    Kind := Op.ReplaceIndex,
+    Destination := 2,
+    Inputs := [1, 0, 0]
+  );
+  Update.Blocks[0].Operations[2] := Ssa.Instruction(
+    Kind := Op.GetIndex,
+    Destination := 3,
+    Inputs := [2, 0]
+  );
+  KeepsCalls(Update);
+end procedure;
+
+end unit;
+

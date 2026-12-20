@@ -1,0 +1,79 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+unit Tests.Native.Text.Characters;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure SupportsUnicodeScalarsInBothCompilers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/fpas/compiler/characters.fpas');
+
+  Bootstrap.CompileTo(Work.Directory, Source, 'bootstrap.exe', 0, '');
+  Harness.Compile(Work.Directory, Source, 'native.exe');
+  Harness.Run(Work.Directory, 'bootstrap.exe', [], 0, '', []);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('''''')
+@Test.InlineData('''e''#769')
+@Test.InlineData('''ab''')
+procedure RejectsLiteralsWithoutExactlyOneScalar(Literal: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture; begin const Value: char := ' + Literal + '; end; end program;'
+  );
+
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'exactly one Unicode scalar');
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['exactly one Unicode scalar']);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('-1')
+@Test.InlineData('55296')
+@Test.InlineData('57343')
+@Test.InlineData('1114112')
+procedure RejectsInvalidScalarConversions(Code: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture; begin const CodePoint: int64 := ' + Code +
+    '; discard cast CodePoint as char;' +
+    ' end; end program;'
+  );
+
+  Bootstrap.CompileTo(Work.Directory, 'fixture.fpas', 'bootstrap.exe', 0, '');
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'native.exe');
+  Harness.Run(Work.Directory, 'bootstrap.exe', [], 1, '', ['FP5101']);
+  Harness.Run(Work.Directory, 'native.exe', [], 1, '', ['FP5101']);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('discard Text[1];')
+@Test.InlineData('discard Text.Length(); discard Text[0];')
+procedure RejectsIndexPastLastScalar(Access: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'bounds.fpas',
+    'program Bounds; begin const Text: string := ''ä😀''; ' + Access +
+    ' discard Text[2]; end; end program;'
+  );
+  Bootstrap.CompileTo(Work.Directory, 'bounds.fpas', 'bootstrap.exe', 0, '');
+  Harness.Compile(Work.Directory, 'bounds.fpas', 'native.exe');
+  Harness.Run(Work.Directory, 'bootstrap.exe', [], 1, '', ['Native string index is out of range']);
+  Harness.Run(Work.Directory, 'native.exe', [], 1, '', ['Native string index is out of range']);
+end procedure;
+
+end unit;
+

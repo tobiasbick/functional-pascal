@@ -1,0 +1,73 @@
+// [Documentation](../../../README.md#code)
+
+unit Pages.Code.View;
+
+uses Std.Ui.Gui.Code as C;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Code.Samples as Samples;
+uses Pages.Code.State as Local;
+
+type Msg = Local.Message;
+
+type View = Gui.View of Msg;
+
+const Secondary: L.Color := L.Color.Theme(L.ColorRole.TextSecondary);
+
+function Section(Title: string; Hint: string): View;
+begin
+  return View.Container(
+    L.BoxOptions(Gap := 4.0, PadTop := 18.0),
+    [View.Heading(Title, 4), View.StyledText(Hint, Nav.TextStyle(Color := Secondary))]
+  );
+end function;
+
+function Tree(S: Local.State; Index: int64; Id: string; Source: string): View;
+begin
+  return View.JsonView(
+    C.Document(Id := Id, Source := Source, ExpandDepth := 2, Current := S.Documents[Index]),
+    function(V: C.Inspection): Msg begin
+      return Msg.Inspect(Index, V);
+    end function
+  );
+end function;
+
+// Build the listings and trees with the inspections acknowledged in S.
+public function Sections(S: Local.State): array of View;
+begin
+  const Column: L.BoxOptions := L.BoxOptions(Width := L.Extent.Grow(1.0));
+  return [
+    Section(
+      'Code block',
+      'Highlighting for C, C++, JavaScript, TypeScript, Python, Rust, Go, JSON and shell.'
+    ),
+    View.CodeBlock(
+      'c-sample',
+      Samples.Counter,
+      C.Block(Language := 'c', Title := 'counter.c', LineNumbers := true, HighlightFrom := 7)
+    ),
+    View.Container(
+      L.BoxOptions(
+        Flow := L.Flow.Row,
+        Gap := 16.0,
+        Align := L.Alignment.Start,
+        Width := L.Extent.Fill
+      ),
+      [
+        View.Container(
+          Column,
+          [View.CodeBlock('py', Samples.Python, C.Block(Language := 'python', Title := 'fib.py'))]
+        ),
+        View.Container(Column, [View.CodeBlock('sh', Samples.Shell, C.Block(Language := 'shell'))])
+      ]
+    ),
+    Section('JSON viewer', 'Collapsible, with counts. Click a brace to fold it.'),
+    Tree(S, 0, 'json', Samples.Json),
+    Tree(S, 1, 'broken', Samples.Broken)
+  ];
+end function;
+
+end unit;
+

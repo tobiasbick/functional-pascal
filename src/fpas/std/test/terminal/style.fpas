@@ -1,0 +1,122 @@
+// [Documentation](../../../../../docs/pascal/program-structure/terminal-testing.md#screen-model)
+
+unit Std.Test.Terminal.Style;
+
+uses Std.Ui.Tui as Tui;
+
+// A terminal color selected by its palette index or by explicit RGB channels.
+public type Color = enum
+  Indexed(Index: uint8);
+  Rgb(Channels: Tui.Rgb);
+end enum;
+
+// Visible attributes. None selects the terminal's default color.
+public type Appearance = record
+  // Text color.
+  public Foreground: option of Color := None;
+  // Background color.
+  public Background: option of Color := None;
+  // Bold or increased intensity.
+  public Bold: boolean := false;
+  // Underlined text.
+  public Underlined: boolean := false;
+  // Reverse video.
+  public Inverse: boolean := false;
+end record;
+
+function Channel(Value: int64): boolean;
+begin
+  return (Value >= 0) and (Value <= 255);
+end function;
+
+procedure SetColor(var Current: Appearance; Foreground: boolean; Value: option of Color);
+begin
+  if Foreground then
+    Current.Foreground := Value;
+  else
+    Current.Background := Value;
+  end if;
+end procedure;
+
+function Extended(var Current: Appearance; Codes: array of int64; At: int64): int64;
+begin
+  if At + 1 >= Codes.Length() then
+    return Codes.Length();
+  end if;
+  const Foreground: boolean := Codes[At] = 38;
+  case Codes[At + 1] of
+    when 2:
+      if At + 4 >= Codes.Length() then
+        return Codes.Length();
+      end if;
+      const Red: int64 := Codes[At + 2];
+      const Green: int64 := Codes[At + 3];
+      const Blue: int64 := Codes[At + 4];
+      if Channel(Red) and Channel(Green) and Channel(Blue) then
+        SetColor(
+          var Current, Foreground, Some(
+            Color.Rgb(
+              Tui.Rgb(
+                Red := cast Red as uint8, Green := cast Green as uint8, Blue := cast Blue as uint8
+              )
+            )
+          )
+        );
+      end if;
+
+      return At + 5;
+    when 5:
+      if At + 2 >= Codes.Length() then
+        return Codes.Length();
+      end if;
+
+      if Channel(Codes[At + 2]) then
+        SetColor(var Current, Foreground, Some(Color.Indexed(cast Codes[At + 2] as uint8)));
+      end if;
+
+      return At + 3;
+    else
+      return Codes.Length();
+  end case;
+end function;
+
+// Apply semicolon-separated SGR codes to the current attributes.
+public procedure Apply(var Current: Appearance; Codes: array of int64);
+begin
+  var At: int64 := 0;
+  while At < Codes.Length() do
+    const Code: int64 := Codes[At];
+    case Code of
+      when 0:
+        Current := Appearance();
+      when 1, 22:
+        Current.Bold := Code = 1;
+      when 4, 24:
+        Current.Underlined := Code = 4;
+      when 7, 27:
+        Current.Inverse := Code = 7;
+      when 39:
+        Current.Foreground := None;
+      when 49:
+        Current.Background := None;
+      when 38, 48:
+        At := Extended(var Current, Codes, At);
+        continue;
+      else
+        if (Code >= 30) and (Code <= 37) then
+          Current.Foreground := Some(Color.Indexed(cast (Code - 30) as uint8));
+        elsif (Code >= 40) and (Code <= 47) then
+          Current.Background := Some(Color.Indexed(cast (Code - 40) as uint8));
+        elsif (Code >= 90) and (Code <= 97) then
+          Current.Foreground := Some(Color.Indexed(cast (Code - 82) as uint8));
+        elsif (Code >= 100) and (Code <= 107) then
+          Current.Background := Some(Color.Indexed(cast (Code - 92) as uint8));
+        end if;
+    end case;
+
+    At := At + 1;
+  end while;
+end procedure;
+
+end unit;
+

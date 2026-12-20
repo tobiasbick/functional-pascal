@@ -1,0 +1,167 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#strong-fields)
+
+unit Native.Runtime.Heap.Edges;
+
+uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
+uses Native.Runtime.Heap.Counts as Counts;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Add ObjectAddress to the trial graph of Heap once. ObjectDrops is free during the trial.
+@Rt.Routine
+public procedure Candidate(Heap: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  if Mem.LoadU8(ObjectAddress, Layout.ObjectState) = cast 0 as uint8 then
+    Mem.StoreU8(ObjectAddress, Layout.ObjectState, cast 3 as uint8);
+    Mem.StoreU64(
+      ObjectAddress,
+      Layout.ObjectDrops,
+      Mem.LoadU64(ObjectAddress, Layout.ObjectStrong)
+    );
+    Mem.StoreAddress(
+      ObjectAddress,
+      Layout.ObjectPending,
+      Mem.LoadAddress(Heap, Layout.HeapPending)
+    );
+    Mem.StoreAddress(Heap, Layout.HeapPending, ObjectAddress);
+  end if;
+end procedure;
+
+// Protect ObjectAddress and its descendants in Heap's trial. Use the spent trial count as a link.
+@Rt.Routine
+public procedure Protect(Heap: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  if Mem.LoadU8(ObjectAddress, Layout.ObjectState) = cast 3 as uint8 then
+    Mem.StoreU8(ObjectAddress, Layout.ObjectState, cast 4 as uint8);
+    Mem.StoreAddress(ObjectAddress, Layout.ObjectDrops, Mem.LoadAddress(Heap, Layout.HeapPending));
+    Mem.StoreAddress(Heap, Layout.HeapPending, ObjectAddress);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure Visit(Heap: Mem.Address; Child: Mem.Address; Action: uint64);
+begin
+  if Child = Mem.NullAddress then
+    return;
+  end if;
+
+  case Action of
+    when 0:
+      Counts.Retain(Child);
+    when 1:
+      Counts.Defer(Heap, Child);
+    when 2:
+      Counts.Drop(Heap, Child, cast 1 as uint64);
+    when 3:
+      Candidate(Heap, Child);
+      const Count: uint64 := Mem.LoadU64(Child, Layout.ObjectDrops);
+      if Count = cast 0 as uint64 then
+        Counts.Fail(Mem.Text('trial count underflow'));
+      end if;
+
+      Mem.StoreU64(Child, Layout.ObjectDrops, Count - cast 1 as uint64);
+    when 4:
+      Protect(Heap, Child);
+    when 5:
+      if Mem.LoadU8(Child, Layout.ObjectState) = cast 4 as uint8 then
+        Counts.Drop(Heap, Child, cast 1 as uint64);
+      end if;
+    when 6:
+      if ((Mem.LoadU8(Child, Layout.ObjectExclusive) and cast 2 as uint8) <> cast 0 as uint8)
+        and (Mem.LoadU8(Child, Layout.ObjectState) = cast 0 as uint8)
+        and (Mem.LoadU8(Child, Layout.ObjectWeak) = cast 0 as uint8)
+      then
+        Counts.Drop(Heap, Child, cast 1 as uint64);
+        return;
+      end if;
+
+      // Only a dead parent ends the physical alias. A native transfer or a write
+      // can move the same reference to another slot without ending it.
+      Counts.Defer(Heap, Child);
+      if Mem.LoadU8(Child, Layout.ObjectState) = cast 1 as uint8 then
+        Mem.StoreU8(Child, Layout.ObjectState, cast 5 as uint8);
+      end if;
+    else
+      Counts.Fail(Mem.Text('invalid edge operation'));
+  end case;
+end procedure;
+
+// Apply Action to every initialized strong field of ObjectAddress in Heap.
+// 0 acquires, 1 defers, 2 releases, 3 subtracts trial edges, 4 protects survivors and
+// 5 releases edges leaving a dead component and 6 retires a direct parent's fields.
+@Rt.Routine
+public procedure Apply(Heap: Mem.Address; ObjectAddress: Mem.Address; Action: uint64);
+begin
+  const Shape: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectKind);
+  const Kind: uint64 := Shape and cast $ffffffff as uint64;
+  const Length: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectLength);
+  if Kind = Layout.KindReferenceArray then
+    if (Mem.LoadU8(ObjectAddress, Layout.ObjectWeak) and cast 1 as uint8) <> cast 0 as uint8 then
+      return;
+    end if;
+    var Offset: uint64 := Layout.ObjectFields;
+    const Limit: uint64 := Offset + Length * Layout.WordSize;
+    while Offset < Limit do
+      Visit(Heap, Mem.LoadAddress(ObjectAddress, Offset), Action);
+      Offset := Offset + Layout.WordSize;
+    end while;
+
+    return;
+  end if;
+
+  if Kind = Layout.KindDict then
+    const Keys: boolean := ((Shape shr cast 32 as uint64) and cast 1 as uint64) <> cast 0 as uint64;
+    const Values: boolean := ((Shape shr cast 33 as uint64) and cast 1 as uint64) <>
+      cast 0 as uint64;
+    const Used: uint64 := Snapshots.Words(ObjectAddress);
+    var Field: uint64 := 0;
+    if Used <> cast 0 as uint64 then
+      Visit(Heap, Mem.LoadAddress(ObjectAddress, Layout.ObjectFields), Action);
+      if Values then
+        Field := cast 2 as uint64;
+        while Field < Used do
+          Visit(
+            Heap,
+            Mem.LoadAddress(ObjectAddress, Layout.ObjectFields + Field * Layout.WordSize),
+            Action
+          );
+          Field := Field + cast 2 as uint64;
+        end while;
+      end if;
+    elsif Keys or Values then
+      while Field < Length do
+        const Offset: uint64 := Layout.ObjectFields + Field * Layout.WordSize;
+        if Keys then
+          Visit(Heap, Mem.LoadAddress(ObjectAddress, Offset), Action);
+        end if;
+
+        if Values then
+          Visit(Heap, Mem.LoadAddress(ObjectAddress, Offset + Layout.WordSize), Action);
+        end if;
+
+        Field := Field + cast 2 as uint64;
+      end while;
+    end if;
+
+    return;
+  end if;
+
+  var Mask: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectReferences);
+  var Field: uint64 := 0;
+  while (Mask <> cast 0 as uint64) and (Field < Length) do
+    if (Mask and cast 1 as uint64) <> cast 0 as uint64 then
+      Visit(
+        Heap,
+        Mem.LoadAddress(ObjectAddress, Layout.ObjectFields + Field * Layout.WordSize),
+        Action
+      );
+    end if;
+
+    Mask := Mask shr cast 1 as uint64;
+    Field := Field + cast 1 as uint64;
+  end while;
+end procedure;
+
+end unit;
+

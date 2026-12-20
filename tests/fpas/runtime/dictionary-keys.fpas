@@ -1,0 +1,100 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#runtime-collections)
+
+program DictionaryKeys;
+
+uses Std.Interop.C as C;
+
+function NegativeZero(Value: float64): float64;
+begin
+  return -Value;
+end function;
+
+procedure Verify(Items: dict of float64 to int64; Expected: int64);
+begin
+  if (Items[0.0] <> Expected) or (Items[NegativeZero(0.0)] <> Expected) then
+    panic('incorrect value at zero');
+  end if;
+
+  for Key: float64 in Items do
+    if Key = 0.0 then
+      if C.FromFloat64(Key) <> C.FromFloat64(NegativeZero(0.0)) then
+        panic('replaced stored key');
+      end if;
+
+      return;
+    end if;
+  end for;
+
+  panic('lost stored key');
+end procedure;
+
+procedure Replace(Count: int64);
+begin
+  var Items: dict of float64 to int64 := [:];
+  Items[NegativeZero(0.0)] := 1;
+  Items[0.0] := 2;
+  Verify(Items, 2);
+
+  for Index: int64 := 1 to Count do
+    Items[cast Index as float64] := Index;
+  end for;
+  const Previous: dict of float64 to int64 := Items;
+  Items[0.0] := 3;
+  Verify(Previous, 2);
+  Verify(Items, 3);
+  if Items.Length() <> Count + 1 then
+    panic('duplicated an equal key');
+  end if;
+end procedure;
+
+procedure ArrayKeys();
+begin
+  var Items: dict of array of float64 to int64 := [:];
+  var Key: array of float64 := array.CreateFilled(80, 0.0);
+  Key[78] := NegativeZero(0.0);
+  for Index: int64 := 1 to 32 do
+    Key[79] := cast Index as float64;
+    Items[Key] := Index;
+  end for;
+
+  Key[78] := 0.0;
+  for Index: int64 := 1 to 32 do
+    Key[79] := cast Index as float64;
+    if Items[Key] <> Index then
+      panic('array key with signed zero');
+    end if;
+  end for;
+end procedure;
+
+// Keys can differ inside or outside the sampled regions. Probe collisions with a fresh key.
+procedure ByteKeys(Size: int64; Offset: int64);
+begin
+  var Items: dict of array of uint8 to int64 := [:];
+  var Key: array of uint8 := array.CreateFilled(Size, 0);
+  for Index: int64 := 1 to 32 do
+    Key[Offset] := cast Index as uint8;
+    Items[Key] := Index;
+  end for;
+
+  var Probe: array of uint8 := array.CreateFilled(Size - 1, 0) + [cast 0 as uint8];
+  for Index: int64 := 1 to 32 do
+    Probe[Offset] := cast Index as uint8;
+    if Items[Probe] <> Index then
+      panic('packed array key');
+    end if;
+  end for;
+end procedure;
+
+begin
+  Verify([NegativeZero(0.0): 1, 0.0: 2], 2);
+  Replace(0);
+  Replace(64);
+  ArrayKeys();
+  ByteKeys(1535, 1534);
+  ByteKeys(1536, 0);
+  ByteKeys(1537, 768);
+  ByteKeys(3072, 700);
+end;
+
+end program;
+

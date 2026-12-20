@@ -1,0 +1,175 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/widgets/desktop.md)
+
+unit Std.Ui.Gui.Desktop.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as R;
+
+library Cui 'cui';
+
+// Borrowed UTF-8 string for the current frame.
+public type Text = cpointer of C.Char;
+
+// ABI of cui_doc_tab.
+@C.Layout
+public type Document = record
+  public Title: Text;
+  public Icon: option of Text;
+  public Hint: option of Text;
+  public Dirty: boolean;
+end record;
+
+// ABI of cui_doc_tabs_result.
+@C.Layout
+public type Change = record
+  public Changed: boolean;
+  public Close: int32;
+  public Source: int32;
+  public Target: int32;
+end record;
+
+// ABI of cui_doc_tabs_opts.
+@C.Layout
+public type TabOptions = record
+  public Reserved: int32 := 0;
+  public Shortcuts: boolean := true;
+  public NoClose: boolean := false;
+  public NoMove: boolean := false;
+end record;
+
+// ABI of cui_dockspace_opts.
+@C.Layout
+public type Workspace = record
+  public Reserved: int32 := 0;
+  public Layout: Text;
+  public Width: R.Extent := R.Extent();
+  public Height: R.Extent;
+  public MinWidth: float32 := 0.0;
+  public MinHeight: float32 := 0.0;
+  public Shortcuts: boolean := true;
+end record;
+
+// ABI of cui_dock_panel_opts.
+@C.Layout
+public type Panel = record
+  public Reserved: int32 := 0;
+  public Icon: option of Text;
+  public Dirty: boolean;
+end record;
+
+// ABI of cui_status_item_opts.
+@C.Layout
+public type Status = record
+  public Reserved: int32 := 0;
+  public Icon: option of Text;
+  public Tone: int32 := 0;
+  public Hint: option of Text;
+  public Disabled: boolean;
+end record;
+
+// ABI of cui_status_progress_opts.
+@C.Layout
+public type Progress = record
+  public Reserved: int32 := 0;
+  public Label: option of Text;
+  public Busy: boolean := false;
+  public Width: float32 := 0.0;
+end record;
+
+// Draw Count documents and return the selection, close and reorder proposal.
+public function Tabs(
+  Ui: R.Context;
+  Id: Text;
+  Items: cpointer of Document;
+  Count: int32;
+  var Selected: int32;
+  var Options: TabOptions
+): Change external Cui name 'cui_doc_tabs_ex';
+
+// Open the workspace for Id with Options.
+public procedure BeginWorkspace(
+  Ui: R.Context;
+  Id: Text;
+  var Options: Workspace
+) external Cui name 'cui_dockspace_begin_ex';
+
+// Finish the current workspace.
+public procedure EndWorkspace(Ui: R.Context) external Cui name 'cui_dockspace_end';
+
+// Restore Layout for Id and report whether CUI accepted it.
+public function Load(
+  Ui: R.Context;
+  Id: Text;
+  Layout: Text
+): boolean external Cui name 'cui_dock_load';
+
+// Update Open and return whether the panel needs its children.
+public function BeginPanel(
+  Ui: R.Context;
+  Title: Text;
+  var Open: boolean;
+  var Options: Panel
+): boolean external Cui name 'cui_dock_panel_begin_ex';
+
+// Close a visible panel.
+public procedure EndPanel(Ui: R.Context) external Cui name 'cui_dock_panel_end';
+
+// Open the menu bar under Id.
+public procedure Menus(
+  Ui: R.Context;
+  Id: Text;
+  Options: option of R.Context
+) external Cui name 'cui_menu_bar_begin';
+
+// Close the menu bar.
+public procedure EndMenus(Ui: R.Context) external Cui name 'cui_menu_bar_end';
+
+// Return whether the current menu needs its entries.
+public function BeginMenu(
+  Ui: R.Context;
+  Title: Text;
+  Options: option of R.Context
+): boolean external Cui name 'cui_menu_bar_menu_begin';
+
+// Close the open menu.
+public procedure EndMenu(Ui: R.Context) external Cui name 'cui_menu_bar_menu_end';
+
+// Right-align the remaining toolbar controls.
+public procedure Spacer(Ui: R.Context) external Cui name 'cui_toolbar_spacer';
+
+// Open the status bar under Id.
+public procedure BeginStatus(
+  Ui: R.Context;
+  Id: Text;
+  Options: option of R.Context
+) external Cui name 'cui_status_bar_begin';
+
+// Close the status bar.
+public procedure EndStatus(Ui: R.Context) external Cui name 'cui_status_bar_end';
+
+// Right-align the remaining status controls.
+public procedure Gap(Ui: R.Context) external Cui name 'cui_status_bar_spacer';
+
+// Draw passive status text.
+public procedure Label(
+  Ui: R.Context;
+  Value: Text;
+  var Options: Status
+) external Cui name 'cui_status_bar_text_ex';
+
+// Draw a status command and report activation.
+public function Item(
+  Ui: R.Context;
+  Value: Text;
+  var Options: Status
+): boolean external Cui name 'cui_status_bar_item_ex';
+
+// Draw the progress fraction with its label.
+public procedure Meter(
+  Ui: R.Context;
+  Value: float32;
+  var Options: Progress
+) external Cui name 'cui_status_bar_progress_ex';
+
+end unit;
+

@@ -1,0 +1,72 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Metadata.RuntimeEntries;
+
+uses Compiler.Source.RuntimeContracts as Contracts;
+
+// Return the runtime entry id of the import Name, or zero when the runtime has no such import.
+public function IdOf(Name: string): int64;
+begin
+  return case Name of
+    when 'raw_allocate': Contracts.RuntimeEntryAllocate;
+    when 'raw_free': Contracts.RuntimeEntryFree;
+    when 'set_exit_code': Contracts.RuntimeEntryExit;
+    when 'owner_attach': Contracts.RuntimeEntryOwnerAttach;
+    when 'owner_detach': Contracts.RuntimeEntryOwnerDetach;
+    when 'owner_start_release': Contracts.RuntimeEntryOwnerStartRelease;
+    when 'owner_next_release': Contracts.RuntimeEntryOwnerNextRelease;
+    when 'value_initialize': Contracts.RuntimeEntryValueInitialize;
+    when 'value_join': Contracts.RuntimeEntryValueJoin;
+    when 'string_length': Contracts.RuntimeEntryStringLength;
+    when 'string_span': Contracts.RuntimeEntryStringSpan;
+    when 'host_bytes': Contracts.RuntimeEntryHostBytes;
+    when 'task_cancelled': Contracts.RuntimeEntryTaskCancelled;
+    when 'foreign_float': Contracts.RuntimeEntryForeignFloat;
+    when 'box_number': Contracts.RuntimeEntryBoxNumber;
+    when 'borrow_conflicts': Contracts.RuntimeEntryBorrowConflicts;
+    when 'borrow_end': Contracts.RuntimeEntryBorrowEnd;
+    when 'borrow_unwind': Contracts.RuntimeEntryBorrowUnwind;
+    when 'borrow_register': Contracts.RuntimeEntryBorrowRegister;
+    when 'managed_value': Contracts.RuntimeEntryManagedValue;
+    when 'managed_dictionary': Contracts.RuntimeEntryManagedDictionary;
+    when 'managed_place': Contracts.RuntimeEntryManagedPlace;
+    when 'managed_intern': Contracts.RuntimeEntryManagedIntern;
+    when 'managed_scope': Contracts.RuntimeEntryManagedScope;
+    when 'managed_frame': Contracts.RuntimeEntryManagedFrame;
+    when 'managed_read': Contracts.RuntimeEntryManagedRead;
+    when 'managed_host': Contracts.RuntimeEntryManagedHost;
+    when 'managed_task': Contracts.RuntimeEntryManagedTask;
+    when 'task_poll': Contracts.RuntimeEntryTaskPoll;
+    when 'managed_number': Contracts.RuntimeEntryManagedNumber;
+    when 'cstr': Contracts.RuntimeEntryCString;
+    when 'c_float_argument': Contracts.RuntimeEntryCFloatArgument;
+    when 'c_pointer_argument': Contracts.RuntimeEntryCPointerArgument;
+    when 'c_pointer_result': Contracts.RuntimeEntryCPointerResult;
+    when 'c_symbol': Contracts.RuntimeEntryCSymbol;
+    when 'c_libraries_close': Contracts.RuntimeEntryCLibrariesClose;
+    when 'debug_session': Contracts.RuntimeEntryDebugSession;
+    when 'process': Contracts.RuntimeEntryProcess;
+    when 'resolve_object': Contracts.RuntimeEntryResolveObject;
+    else 0;
+  end case;
+end function;
+
+// Return whether ResultType and the value types Parameters form the signature of the entry Id.
+public function Matches(Id: int64; ResultType: int64; Parameters: array of int64): boolean;
+begin
+  const Row: array of Contracts.Part := Contracts.Entry(Id);
+  if (Row.Length() <> Parameters.Length() + 1) or (Contracts.WireType(Row[0]) <> ResultType) then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Parameters.Length() - 1 do
+    if Contracts.WireType(Row[I + 1]) <> Parameters[I] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

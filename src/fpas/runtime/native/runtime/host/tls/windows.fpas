@@ -1,0 +1,462 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-tls.md#windows)
+
+unit Native.Runtime.Host.Tls.Windows;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Network.Abi as Abi;
+uses Native.Runtime.Host.Tls.Windows.Sspi as Sspi;
+uses Native.Runtime.Host.Tls.Wire as Wire;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function ServerName(State: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(State, cast 104 as uint64);
+end function;
+
+@Rt.Routine
+function Cipher(State: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(ServerName(State), cast 512 as uint64);
+end function;
+
+@Rt.Routine
+function Plain(State: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(Cipher(State), cast 262144 as uint64);
+end function;
+
+@Rt.Routine
+function Receive(
+  State: Mem.Address;
+  File: Abi.Descriptor;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  const Pending: uint64 := Mem.LoadU64(State, cast 40 as uint64);
+  if Pending = cast 262144 as uint64 then
+    Faults.Local(Reply, Layout.TlsLimit);
+    return false;
+  end if;
+  const Data: Mem.Address := Addressing.At(Cipher(State), Pending);
+  const Done: uint64 := Wire.Transfer(
+    Mem.LoadAddress(State, cast 88 as uint64),
+    File,
+    Data,
+    cast 262144 as uint64 - Pending,
+    true,
+    Started,
+    Timeout,
+    Reply
+  );
+  Mem.StoreU64(State, cast 40 as uint64, Pending + Done);
+  return not Faults.Failed(Reply);
+end function;
+
+@Rt.Routine
+function Handshake(
+  State: Mem.Address;
+  File: Abi.Descriptor;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  const Buffers: Mem.Address := Mem.Stack(64);
+  const OutToken: Mem.Address := Addressing.At(Buffers, cast 32 as uint64);
+  const Alert: Mem.Address := Addressing.At(Buffers, cast 48 as uint64);
+  const Descs: Mem.Address := Mem.Stack(32);
+  const OutDesc: Mem.Address := Addressing.At(Descs, cast 16 as uint64);
+  const Attributes: Mem.Address := Mem.Stack(8);
+  Sspi.Descriptor(Descs, Buffers, cast 2 as uint64);
+  Sspi.Descriptor(OutDesc, OutToken, cast 2 as uint64);
+
+  const Server: boolean := Mem.LoadU8(ServerName(State), cast 0 as uint64) = cast 0 as uint8;
+  const Required: uint64 := if Server then
+    cast $10010 as uint64
+  else
+    cast $8010 as uint64
+  end if;
+  var First: boolean := Mem.LoadU64(State, cast 32 as uint64) = cast 0 as uint64;
+  while Wire.Healthy(Started, Timeout, Reply) do
+    if Server and Mem.LoadU64(State, cast 40 as uint64) = cast 0 as uint64 then
+      if not Receive(State, File, Started, Timeout, Reply) then
+        return false;
+      end if;
+    end if;
+    const Pending: uint64 := Mem.LoadU64(State, cast 40 as uint64);
+    Sspi.Buffer(Buffers, cast 2 as uint64, Pending, Cipher(State));
+    const ExtraSlot: Mem.Address := Addressing.At(Buffers, cast 16 as uint64);
+    Sspi.Buffer(ExtraSlot, cast 0 as uint64, cast 0 as uint64, Mem.NullAddress);
+    Sspi.Buffer(OutToken, cast 2 as uint64, cast 0 as uint64, Mem.NullAddress);
+    Sspi.Buffer(Alert, cast 17 as uint64, cast 0 as uint64, Mem.NullAddress);
+    const Input: Mem.Address := if First and not Server then
+      Mem.NullAddress
+    else
+      Descs
+    end if;
+    const Status: uint32 := Sspi.Step(State, First, ServerName(State), Input, OutDesc, Attributes);
+    const More: boolean := Status = cast $90312 as uint32; // SEC_I_CONTINUE_NEEDED.
+    const Incomplete: boolean := Status = cast $80090318 as uint32; // SEC_E_INCOMPLETE_MESSAGE.
+    const Complete: boolean := Status = cast 0 as uint32;
+    if Complete or More then
+      Mem.StoreU64(State, cast 32 as uint64, cast 1 as uint64);
+      discard Wire.Send(
+        Mem.LoadAddress(State, cast 88 as uint64),
+        File,
+        Sspi.Data(OutToken),
+        Sspi.Length(OutToken),
+        Started,
+        Timeout,
+        Reply
+      );
+      const Extra: uint64 := if Sspi.Kind(ExtraSlot) = cast 5 as uint64 then
+        Sspi.Length(ExtraSlot)
+      else
+        cast 0 as uint64
+      end if;
+      if Extra > Pending then
+        Faults.Local(Reply, Layout.TlsProtocol);
+      else
+        Sspi.KeepTail(Cipher(State), Pending, Extra);
+        Mem.StoreU64(State, cast 40 as uint64, Extra);
+      end if;
+    elsif not Incomplete then
+      Sspi.Report(Status, Reply);
+    end if;
+
+    Sspi.FreeOutput(OutToken);
+    Sspi.FreeOutput(Alert);
+    if Faults.Failed(Reply) then
+      return false;
+    end if;
+
+    if Complete then
+      if (Objects.ReadU32(
+        Attributes,
+        cast 0 as uint64
+      ) and Required) = Required
+      then
+        return CommitSizes(State, Reply);
+      end if;
+
+      Faults.Local(Reply, Layout.TlsProtocol);
+      return false;
+    end if;
+
+    First := First and Incomplete;
+    if Incomplete or (Mem.LoadU64(State, cast 40 as uint64) = cast 0 as uint64) then
+      if not Receive(State, File, Started, Timeout, Reply) then
+        return false;
+      end if;
+    end if;
+  end while;
+
+  return false;
+end function;
+
+@Rt.Routine
+function CommitSizes(State: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const Sizes: Mem.Address := Mem.Stack(24);
+  const Status: uint32 := Sspi.Sizes(State, Sizes);
+  if Status <> cast 0 as uint32 then
+    Sspi.Report(Status, Reply);
+    return false;
+  end if;
+  const Header: uint64 := Objects.ReadU32(Sizes, cast 0 as uint64);
+  const Trailer: uint64 := Objects.ReadU32(Sizes, cast 4 as uint64);
+  const MaxPlain: uint64 := Objects.ReadU32(Sizes, cast 8 as uint64);
+  if (MaxPlain = cast 0 as uint64) or (MaxPlain > cast 16384 as uint64)
+    or (Header + Trailer + MaxPlain > cast 65536 as uint64)
+    or (Objects.ReadU32(Sizes, cast 12 as uint64) <> cast 4 as uint64)
+  then
+    Faults.Local(Reply, Layout.TlsProtocol);
+    return false;
+  end if;
+
+  Mem.StoreU64(State, cast 64 as uint64, Header);
+  Mem.StoreU64(State, cast 72 as uint64, Trailer);
+  Mem.StoreU64(State, cast 80 as uint64, MaxPlain);
+  return true;
+end function;
+
+// Establish a TLS client context on File using the system certificate store and the DNS Name.
+@Rt.Routine
+public function Connect(
+  File: Abi.Descriptor;
+  Name: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Server: boolean
+): Mem.Address;
+begin
+  // Handle pair, handshake state, stream sizes, server name, and stream buffers.
+  const State: Mem.Address := Mem.Allocate(cast 279144 as uint64);
+  if State = Mem.NullAddress then
+    Faults.Local(Reply, Layout.TlsLimit);
+    return State;
+  end if;
+
+  Mem.Zero(State, cast 104 as uint64);
+  if Server then
+    Mem.StoreU8(ServerName(State), cast 0 as uint64, cast 0 as uint8);
+  else
+    Sspi.StoreServerName(Name, ServerName(State));
+  end if;
+
+  if not Sspi.Acquire(
+    State, Reply, if Server then
+      Name
+    else
+      Mem.NullAddress
+    end if
+  )
+  then
+    Mem.Free(State);
+    return Mem.NullAddress;
+  end if;
+
+  if not Handshake(State, File, Started, Timeout, Reply) then
+    Close(State);
+    return Mem.NullAddress;
+  end if;
+
+  return State;
+end function;
+
+// Release State's Schannel handles and buffers. The caller closes the socket.
+@Rt.Routine
+public procedure Close(State: Mem.Address);
+begin
+  Sspi.Close(State, Mem.LoadU64(State, cast 32 as uint64) <> cast 0 as uint64);
+  Mem.Free(State);
+end procedure;
+
+// Read or write plaintext on State within a shared transport deadline.
+@Rt.Routine
+public function Transfer(
+  Stream: Mem.Address;
+  State: Mem.Address;
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Reading: boolean;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  Mem.StoreAddress(State, cast 88 as uint64, Stream);
+  if Reading then
+    return Read(State, File, Data, Count, Started, Timeout, Reply);
+  end if;
+
+  return Write(State, File, Data, Count, Started, Timeout, Reply);
+end function;
+
+@Rt.Routine
+function Read(
+  State: Mem.Address;
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  const Slots: Mem.Address := Mem.Stack(64);
+  const Desc: Mem.Address := Mem.Stack(16);
+  Sspi.Descriptor(Desc, Slots, cast 4 as uint64);
+  while Mem.LoadU64(State, cast 56 as uint64) = cast 0 as uint64 do
+    if Mem.LoadU64(State, cast 40 as uint64) = cast 0 as uint64 then
+      if not Receive(State, File, Started, Timeout, Reply) then
+        return cast 0 as uint64;
+      end if;
+    end if;
+
+    if not Wire.Healthy(Started, Timeout, Reply) then
+      return cast 0 as uint64;
+    end if;
+    const Pending: uint64 := Mem.LoadU64(State, cast 40 as uint64);
+    Mem.Zero(Slots, cast 64 as uint64);
+    Sspi.Buffer(Slots, cast 1 as uint64, Pending, Cipher(State));
+    const Status: uint32 := Sspi.Decode(State, Desc);
+    if Status = cast $90317 as uint32 then // SEC_I_CONTEXT_EXPIRED denotes close_notify.
+      return cast 0 as uint64;
+    elsif Status = cast $80090318 as uint32 then
+      if not Receive(State, File, Started, Timeout, Reply) then
+        return cast 0 as uint64;
+      end if;
+    else
+      const PostHandshake: boolean := Status = cast $90321 as uint32; // SEC_I_RENEGOTIATE.
+      if (Status <> cast 0 as uint32) and (not PostHandshake or not Sspi.UsesTls13(State)) then
+        Sspi.Report(Status, Reply);
+        return cast 0 as uint64;
+      end if;
+
+      if not SavePlain(State, Slots, Pending, PostHandshake, Reply) then
+        return cast 0 as uint64;
+      end if;
+
+      if PostHandshake then
+        const Stream: Mem.Address := Mem.LoadAddress(State, cast 88 as uint64);
+        Mem.StoreU8(Stream, cast 21 as uint64, cast 1 as uint8);
+        if not Wire.BeginOutput(Stream, Started, Timeout, Reply) then
+          return cast 0 as uint64;
+        end if;
+        const Complete: boolean := Handshake(State, File, Started, Timeout, Reply);
+        Wire.EndOutput(Stream);
+        if not Complete then
+          if Objects.ReadU32(Reply, cast 4 as uint64) = Layout.TlsTimeout then
+            Faults.Local(Reply, Layout.TlsProtocol);
+          end if;
+
+          return cast 0 as uint64;
+        end if;
+
+        Wire.EndControl(Stream);
+      end if;
+    end if;
+  end while;
+
+  const PlainCount: uint64 := Mem.LoadU64(State, cast 56 as uint64);
+  const Kept: uint64 := if Count < PlainCount then
+    Count
+  else
+    PlainCount
+  end if;
+  const Offset: uint64 := Mem.LoadU64(State, cast 48 as uint64);
+  Mem.Copy(Data, Addressing.At(Plain(State), Offset), Kept);
+  Mem.StoreU64(State, cast 48 as uint64, Offset + Kept);
+  Mem.StoreU64(State, cast 56 as uint64, PlainCount - Kept);
+  return Kept;
+end function;
+
+@Rt.Routine
+function SavePlain(
+  State: Mem.Address;
+  Slots: Mem.Address;
+  Pending: uint64;
+  PostHandshake: boolean;
+  Reply: Mem.Address
+): boolean;
+begin
+  var Extra: uint64 := cast 0 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < cast 64 as uint64 do
+    const Slot: Mem.Address := Addressing.At(Slots, Index);
+    const Kind: uint64 := Sspi.Kind(Slot);
+    const Length: uint64 := Sspi.Length(Slot);
+    if Kind = cast 1 as uint64 and Length <> cast 0 as uint64 then
+      const Source: Mem.Address := Sspi.Data(Slot);
+      const Base: uint64 := Mem.AddressBits(Cipher(State));
+      const Start: uint64 := Mem.AddressBits(Source);
+      if (Length > cast 16384 as uint64) or (Length > Pending) or (Start < Base)
+        or (Start - Base > Pending - Length)
+      then
+        Faults.Local(Reply, Layout.TlsProtocol);
+        return false;
+      end if;
+
+      Mem.Copy(Plain(State), Source, Length);
+      Mem.StoreU64(State, cast 48 as uint64, cast 0 as uint64);
+      Mem.StoreU64(State, cast 56 as uint64, Length);
+    elsif Kind = cast 5 as uint64 then
+      Extra := Length;
+    end if;
+
+    Index := Index + cast 16 as uint64;
+  end while;
+
+  if (Extra > Pending) or ((Extra = Pending) and not PostHandshake) then
+    Faults.Local(Reply, Layout.TlsProtocol);
+    return false;
+  end if;
+
+  Sspi.KeepTail(Cipher(State), Pending, Extra);
+  Mem.StoreU64(State, cast 40 as uint64, Extra);
+  return true;
+end function;
+
+@Rt.Routine
+function Write(
+  State: Mem.Address;
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  const Header: uint64 := Mem.LoadU64(State, cast 64 as uint64);
+  const Trailer: uint64 := Mem.LoadU64(State, cast 72 as uint64);
+  const Maximum: uint64 := Mem.LoadU64(State, cast 80 as uint64);
+  const Accepted: uint64 := if Count < Maximum then
+    Count
+  else
+    Maximum
+  end if;
+  const Packet: Mem.Address := Mem.Allocate(Header + Accepted + Trailer);
+  if Packet = Mem.NullAddress then
+    Faults.Local(Reply, Layout.TlsLimit);
+    return cast 0 as uint64;
+  end if;
+  const Payload: Mem.Address := Addressing.At(Packet, Header);
+  Mem.Copy(Payload, Data, Accepted);
+  const Slots: Mem.Address := Mem.Stack(64);
+  const Desc: Mem.Address := Mem.Stack(16);
+  Sspi.Descriptor(Desc, Slots, cast 4 as uint64);
+  Sspi.Buffer(Slots, cast 7 as uint64, Header, Packet);
+  Sspi.Buffer(Addressing.At(Slots, cast 16 as uint64), cast 1 as uint64, Accepted, Payload);
+  Sspi.Buffer(
+    Addressing.At(Slots, cast 32 as uint64),
+    cast 6 as uint64,
+    Trailer,
+    Addressing.At(Payload, Accepted)
+  );
+  Sspi.Buffer(
+    Addressing.At(Slots, cast 48 as uint64),
+    cast 0 as uint64,
+    cast 0 as uint64,
+    Mem.NullAddress
+  );
+  const Status: uint32 := Sspi.Encode(State, Desc);
+  if Status <> cast 0 as uint32 then
+    Sspi.Report(Status, Reply);
+  else
+    var Index: uint64 := cast 0 as uint64;
+    while Index < cast 48 as uint64 do
+      const Slot: Mem.Address := Addressing.At(Slots, Index);
+      if not Wire.Send(
+        Mem.LoadAddress(State, cast 88 as uint64),
+        File,
+        Sspi.Data(Slot),
+        Sspi.Length(Slot),
+        Started,
+        Timeout,
+        Reply
+      )
+      then
+        break;
+      end if;
+
+      Index := Index + cast 16 as uint64;
+    end while;
+  end if;
+
+  Mem.Free(Packet);
+  return Accepted;
+end function;
+
+end unit;
+

@@ -1,0 +1,136 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects.Initialization;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+
+// Return whether Entry represents a global store initialized in source order.
+public function IsGlobal(Entry: Model.Symbol): boolean;
+begin
+  return Entry.Kind in [Model.SymbolKind.GlobalVar, Model.SymbolKind.Constant];
+end function;
+
+function Premature(
+  State: Model.WorkspaceSemantics;
+  Initializer: Model.Symbol;
+  Dependencies: Graphs.EdgeMap
+): int64;
+begin
+  var Pending: ArrayList.Buffer of int64 := ArrayList.Empty();
+  case Maps.TryGet(Dependencies, Initializer.Id) of
+    when Some(const First: array of int64):
+      for Id: int64 in First do
+        ArrayList.Append(var Pending, Id);
+      end for;
+    when None:
+      return -1;
+  end case;
+  var Seen: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var Slot: int64 := 0;
+  while Slot < ArrayList.Length(Pending) do
+    const Id: int64 := ArrayList.Get(Pending, Slot);
+    Slot := Slot + 1;
+    if Maps.Contains(Seen, Id) then
+      continue;
+    end if;
+
+    Maps.Set(var Seen, Id, true);
+    // An ID past the last symbol denotes an instance of a generic routine.
+    const Named: boolean := Id < State.SymbolCount;
+    if Named and IsGlobal(Model.SymbolAt(State, Id)) then
+      const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+      if (Entry.OwnerUnit = Initializer.OwnerUnit) and (Entry.NameSpan.StartByte >=
+        Initializer.NameSpan.StartByte)
+      then
+        return Id;
+      end if;
+    else
+      case Maps.TryGet(Dependencies, Id) of
+        when Some(const Next: array of int64):
+          for Target: int64 in Next do
+            if not Maps.Contains(Seen, Target) then
+              ArrayList.Append(var Pending, Target);
+            end if;
+          end for;
+        when None:
+          null;
+      end case;
+    end if;
+  end while;
+
+  return -1;
+end function;
+
+// Diagnose global initializers that can read a value before that value is initialized.
+public procedure Check(
+  var State: Model.WorkspaceSemantics;
+  Dependencies: Graphs.EdgeMap;
+  Unprovable: Graphs.FlagSet
+);
+begin
+  for Slot: int64 := 0 to State.Units.Length() - 1 do
+    var Item: Model.UnitSemantics := State.Units[Slot];
+    const Fields: dict of string to int64 := Item.TopLevel;
+    const Document: Directives.Document := Item.Source.Document;
+    for Name: string in Fields do
+      const Entry: Model.Symbol := Model.SymbolAt(State, Fields[Name]);
+      if not IsGlobal(Entry) then
+        continue;
+      end if;
+      const Blocker: int64 := Premature(State, Entry, Dependencies);
+      if Blocker < 0 then
+        if Maps.Contains(Unprovable, Entry.Id) then
+          const Message: string := 'Global initializer ' + Entry.Name +
+            ' has an unprovable dependency through an indirect call';
+          Item.Problems := Item.Problems + [
+            Diagnostics.AtRange(
+              Document.Path,
+              Document.Text,
+              Entry.NameSpan.StartByte,
+              Entry.NameSpan.EndByte,
+              Message,
+              Codes.GlobalInitialization,
+              'check'
+            )
+          ];
+        end if;
+
+        continue;
+      end if;
+      const Needed: Model.Symbol := Model.SymbolAt(State, Blocker);
+      const Source: Diagnostics.Location := Diagnostics.Locate(
+        Document.Path,
+        Document.Text,
+        Needed.NameSpan.StartByte
+      );
+      var Issue: Diagnostics.Diagnostic := Diagnostics.AtRange(
+        Document.Path,
+        Document.Text,
+        Entry.NameSpan.StartByte,
+        Entry.NameSpan.EndByte,
+        'Global initializer ' + Entry.Name + ' depends on an uninitialized global ' + Needed.Name,
+        Codes.GlobalInitialization,
+        'check'
+      );
+      Issue.Related := [
+        Diagnostics.RelatedLocation(
+          Message := 'The referenced global is declared here.',
+          Source := Source
+        )
+      ];
+      Item.Problems := Item.Problems + [Issue];
+    end for;
+
+    State.Units[Slot] := Item;
+  end for;
+end procedure;
+
+end unit;
+

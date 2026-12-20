@@ -1,0 +1,108 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#language-rules)
+
+unit Tests.Fpas.Compiler.Conformance.Rules.Patterns;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
+
+@Test.Theory
+@Test.InlineData(
+  'case 5 of when _: null; else null; end case;',
+  'Expected a compile-time constant of the case type'
+)
+@Test.InlineData(
+  'case MakeRes() of when _: null; end case;',
+  'FP3051: case needs an integer, boolean, string, subrange, distinct scalar, enum, Option or Result'
+)
+@Test.InlineData(
+  'case Opt() of when None(_): null; when Some(_): null; end case;',
+  'A fieldless variant takes no payload pattern'
+)
+@Test.InlineData(
+  'case Opt() of when Some(Foo := _): null; when None: null; end case;',
+  'Unknown payload field Foo'
+)
+@Test.InlineData(
+  'case Opt() of when Some(_, _): null; when None: null; end case;',
+  'Too many payload fields'
+)
+@Test.InlineData(
+  'case Shp.Nil of when Shp.Circle(_): null; when Shp.Sq(W := _, W := _): null; when Shp.Nil: null; end case;',
+  'Duplicate payload field W'
+)
+@Test.InlineData(
+  'case Shp.Nil of when Shp.Circle(_): null; when Shp.Sq(const A: int64, const A: int64): null; when Shp.Nil: null; end case;',
+  'Duplicate case binding A'
+)
+@Test.InlineData(
+  'case Shp.Nil of when Shp.Circle(const A: int64), Shp.Nil: null; when Shp.Sq(_, _): null; end case;',
+  'Enum alternatives must bind the same payload name and type'
+)
+@Test.InlineData(
+  'const X: string := case 5 of when 1: 2; else 3; end case;',
+  'Initializer has a different type'
+)
+@Test.InlineData('discard 5 is ''a'';', 'Expected an integer literal in the pattern')
+@Test.InlineData(
+  'discard Rec() is 1;',
+  'is needs an integer, boolean, string, subrange, distinct scalar, enum, Option or Result'
+)
+@Test.InlineData(
+  'case ''a'' of when ''a''..''c'': null; when ''b'': null; else null; end case;',
+  'Case label is already covered'
+)
+@Test.InlineData(
+  'case ''a'' of when ''b''..''a'': null; else null; end case;',
+  'Inverted case range'
+)
+@Test.InlineData(
+  'case 5 of when Console.Foo: null; else null; end case;',
+  'Unit does not export Foo'
+)
+@Test.InlineData(
+  'case Col.Red of when _: null; end case;',
+  'Expected a constant or variant of the case enum type'
+)
+@Test.InlineData(
+  'case Opt() of when Some(const A: int64), None: null; end case;',
+  'Option alternatives must bind the same payload name and type'
+)
+@Test.InlineData(
+  'const C1: char := ''a''; case C1 of when ''bb'': null; else null; end case;',
+  'FP3054: A char literal must contain exactly one Unicode scalar'
+)
+@Test.InlineData('discard Shp.Nil is Shp.Circle;', 'Missing payload patterns')
+@Test.InlineData(
+  'discard Shp.Nil is Shp.Sq(1, H := 5);',
+  'Use either positional or named payload fields'
+)
+@Test.InlineData(
+  'discard case 1 of when 1: ''a''; else 2; end case;',
+  'Case arm has a different type'
+)
+@Test.InlineData(
+  'using const X: option of Res := Some(MakeRes()); case X of when Some(const R: Res): discard R.Id; when None: null; end case;',
+  'FP3065: An owned payload can only be ignored with _ in a pattern'
+)
+procedure RejectsPattern(Statements: string; Message: string);
+begin
+  Sample.Reject('', Statements, Message);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'function Pick(Color: Col): int64; begin return case Color of when Early: 1; when Col.Green: 2; when Blue: 3; end case; end function; const Early: Col := Col.Red; const Blue: Col := Col.Blue;',
+  'discard Pick(Col.Red);'
+)
+@Test.InlineData(
+  'function Pick(N: uint64): int64; begin return case N of when Big: 1; else 2; end case; end function; const Big: uint64 := 18446744073709551615;',
+  'discard Pick(1);'
+)
+procedure AcceptsPattern(Declarations: string; Statements: string);
+begin
+  Sample.Accept(Declarations, Statements);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,51 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/source-queries.md)
+
+unit Compiler.Analysis.Query.Locations;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.PathIdentity as Paths;
+uses Compiler.Source.Query as Query;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Return the loaded unit at Path, or -1 if the context did not load it.
+public function File(World: Model.WorkspaceSemantics; Path: string): int64;
+begin
+  const Key: string := Paths.Key(Path);
+  for Source: Model.UnitSemantics in World.Units do
+    if Key = Paths.Key(Source.Source.Document.Path) then
+      return Source.UnitId;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Associate a byte span with its original source document.
+public function Range(Source: Model.UnitSemantics; Region: Nodes.Span): Query.Span;
+begin
+  const Document: Directives.Document := Source.Source.Document;
+  return Query.Span(
+    FilePath := Document.Path,
+    Bytes := Document.Text,
+    StartByte := Region.StartByte,
+    EndByte := Region.EndByte
+  );
+end function;
+
+// Get the source range of a declaration identifier.
+public function Declaration(World: Model.WorkspaceSemantics; Id: int64): Query.Span;
+begin
+  const Entity: Model.Symbol := Model.SymbolAt(World, Id);
+  return Range(World.Units[Entity.OwnerUnit], Entity.NameSpan);
+end function;
+
+// Return whether Left precedes Right in file and byte order.
+public function Before(Left: Query.Span; Right: Query.Span): boolean;
+begin
+  return (Left.FilePath < Right.FilePath) or ((Left.FilePath = Right.FilePath) and (Left.StartByte <
+    Right.StartByte));
+end function;
+
+end unit;
+

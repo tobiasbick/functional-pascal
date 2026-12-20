@@ -1,0 +1,120 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Unit.ByteBlocks;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Source.Wire as Blocks;
+uses Compiler.Source.Wire.Stream as Stream;
+
+@Test.Fact
+procedure ReadsWireNumbersOfMixedWidths();
+begin
+  const Values: array of int64 := [-1, 0, 252, 253, -32768, 32767, 32768, -32769, 42];
+  const Large: array of int64 := array.Generate(
+    4097, function(Index: int64): int64 begin
+      return Values[Index mod Values.Length()];
+    end function
+  );
+  var Output: Stream.Writer := Stream.Writer();
+  Stream.Numbers(var Output, []);
+  Stream.Numbers(var Output, [17]);
+  Stream.Numbers(var Output, Values);
+  Stream.Numbers(var Output, Large);
+  Stream.Number(var Output, 99);
+
+  var Input: Stream.Reader := Stream.Reader(Data := Stream.Finish(Output));
+  Assert.Equal(0, Stream.ReadNumbers(var Input).Length());
+  Assert.Equal([17], Stream.ReadNumbers(var Input));
+  Assert.Equal(Values, Stream.ReadNumbers(var Input));
+  Assert.Equal(Large, Stream.ReadNumbers(var Input));
+  Assert.Equal(99, Stream.ReadNumber(var Input));
+  Assert.IsTrue(Stream.Done(Input));
+end procedure;
+
+@Test.Fact
+procedure RejectsTruncatedWireNumbers();
+begin
+  // Five values with an incomplete final wide integer.
+  var Input: Stream.Reader := Stream.Reader(Data := [6, 1, 2, 3, 4, 255, 0]);
+
+  Assert.Equal(0, Stream.ReadNumbers(var Input).Length());
+  Assert.IsTrue(not Input.Valid);
+end procedure;
+
+@Test.Fact
+procedure KeepsByteOrderAndSnapshotsAcrossAppends();
+begin
+  const Prefix: array of uint8 := array.CreateFilled(256, cast 1 as uint8);
+  const Large: array of uint8 := array.CreateFilled(301, cast 2 as uint8);
+  const Suffix: array of uint8 := array.CreateFilled(191, cast 3 as uint8);
+  const Last: array of uint8 := array.CreateFilled(256, cast 4 as uint8);
+  var Output: Stream.Writer := Stream.Writer();
+
+  Stream.Append(var Output, Prefix);
+  Stream.Append(var Output, Large);
+  const Saved: Stream.Writer := Output;
+  const Snapshot: array of uint8 := Stream.Finish(Output);
+
+  Stream.Append(var Output, Suffix);
+  Stream.Append(var Output, Last);
+  Stream.Flag(var Output, true);
+  Assert.Equal(Prefix + Large + Suffix + Last + [cast 1 as uint8], Stream.Finish(Output));
+  Assert.Equal(Prefix + Large, Stream.Finish(Saved));
+  Assert.Equal(Prefix + Large, Snapshot);
+end procedure;
+
+@Test.Fact
+procedure PreservesCompactIntegerMarkersAndStringSlots();
+begin
+  var Output: Stream.Writer := Stream.Writer();
+  Stream.Numbers(var Output, [-1, 252, 253, -32768, 32767, -2147483648, 2147483647]);
+  Stream.Flag(var Output, false);
+  Stream.Text(var Output, 'a');
+  Stream.Text(var Output, 'a');
+  const Expected: array of uint8 := [
+    8, 0, 253, 254, 253, 128, 254, 0, 0, 254, 255, 255,
+    255, 0, 0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 2, 97, 2
+  ];
+  Assert.Equal(Expected, Stream.Finish(Output));
+end procedure;
+
+@Test.Fact
+procedure EncodesAndDecodesWireWordsAndFrames();
+begin
+  const Word: array of uint8 := Blocks.U32(305419896);
+  Assert.Equal(4, Word.Length());
+  Assert.Equal(305419896, Blocks.ReadWord(Word, 0));
+
+  const Pair: array of uint8 := Blocks.Words([0, 42, 65537]);
+  Assert.Equal(12, Pair.Length());
+  Assert.Equal(0, Blocks.ReadWord(Pair, 0));
+  Assert.Equal(42, Blocks.ReadWord(Pair, 4));
+  Assert.Equal(65537, Blocks.ReadWord(Pair, 8));
+
+  const Body: array of uint8 := [cast 9 as uint8, cast 10 as uint8, cast 11 as uint8];
+  const Frame: array of uint8 := Blocks.Framed(Body);
+  Assert.Equal(7, Frame.Length());
+  Assert.Equal(3, Blocks.ReadWord(Frame, 0));
+  Assert.Equal(cast 9 as uint8, Frame[4]);
+  Assert.Equal(cast 11 as uint8, Frame[6]);
+
+  const Zero: array of uint8 := Blocks.I64(0);
+  Assert.Equal(8, Zero.Length());
+  Assert.Equal(0, Blocks.ReadWord(Zero, 0));
+  Assert.Equal(0, Blocks.ReadWord(Zero, 4));
+
+  const NegOne: array of uint8 := Blocks.I64(-1);
+  Assert.Equal(8, NegOne.Length());
+  Assert.Equal(4294967295, Blocks.ReadWord(NegOne, 0));
+  Assert.Equal(4294967295, Blocks.ReadWord(NegOne, 4));
+
+  const MinVal: array of uint8 := Blocks.I64(-9223372036854775807 - 1);
+  Assert.Equal(8, MinVal.Length());
+  Assert.Equal(0, Blocks.ReadWord(MinVal, 0));
+  Assert.Equal(2147483648, Blocks.ReadWord(MinVal, 4));
+end procedure;
+
+end unit;
+

@@ -1,0 +1,67 @@
+// [Documentation](../../../docs/pascal/program-structure/terminal-testing.md#screen-model)
+
+program ScreenBoundaries;
+
+uses Std.Test.Assert as Assert;
+
+uses Decoder.Ansi as Ansi;
+uses Decoder.Screen as Screen;
+
+procedure Send(var State: Ansi.Model; Text: string);
+begin
+  Assert.IsTrue(Ansi.Append(var State, Text.ToUtf8Bytes()));
+end procedure;
+
+procedure EraseCharacters();
+begin
+  var State: Ansi.Model := Ansi.Model(Screen := Screen.Blank(15, 2));
+  Send(var State, 'AabcdefghijklmB'#27'[1;2H'#27'[13X');
+  Assert.Equal('A             B', Screen.RowText(State.Screen, 0));
+  Assert.Equal(1, Screen.CursorPosition(State.Screen).Column);
+
+  Send(var State, #27'[2;1Hnext'#27'[1;12H界zB'#27'[1;13H'#27'[X');
+  Assert.Equal('A            zB', Screen.RowText(State.Screen, 0));
+  Send(var State, #27'[99X');
+  Assert.Equal('A', Screen.RowText(State.Screen, 0));
+  Assert.Equal('next', Screen.RowText(State.Screen, 1));
+end procedure;
+
+begin
+  EraseCharacters();
+
+  var State: Ansi.Model := Ansi.Model(Screen := Screen.Blank(3, 3));
+  Send(var State, 'abc'#27'[DX');
+  Assert.Equal('aXc', Screen.RowText(State.Screen, 0));
+
+  Send(var State, #27'[1;1Habc'#10'X');
+  Assert.Equal('  X', Screen.RowText(State.Screen, 1));
+  Assert.Equal('', Screen.RowText(State.Screen, 2));
+  Send(var State, 'Y');
+  Assert.Equal('Y', Screen.RowText(State.Screen, 2));
+
+  Send(var State, #27'[2J'#27'[1;1Hab❤');
+  Send(var State, #65039);
+  Assert.Equal('ab', Screen.RowText(State.Screen, 0));
+  Assert.Equal('❤'#65039, Screen.RowText(State.Screen, 1));
+  Send(var State, #27'[2;2H'#27'[K');
+  Assert.Equal('', Screen.RowText(State.Screen, 1));
+
+  Send(var State, #27'[1;1H界z'#27'[1;1H'#27'[1K');
+  Assert.Equal('  z', Screen.RowText(State.Screen, 0));
+
+  Send(var State, #27'[?1049hA界');
+  Screen.Resize(var State.Screen, 2, 2);
+  Assert.Equal('A', Screen.RowText(State.Screen, 0));
+  Send(var State, #27'[?1049l');
+  Assert.Equal('', Screen.RowText(State.Screen, 0));
+
+  Send(var State, #27'[1;1H1234');
+  const Before: Screen.Model := State.Screen;
+  Send(var State, '5');
+  Assert.Equal('12', Screen.RowText(Before, 0));
+  Assert.Equal('34', Screen.RowText(State.Screen, 0));
+  Assert.Equal('5', Screen.RowText(State.Screen, 1));
+end;
+
+end program;
+

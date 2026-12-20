@@ -1,0 +1,13 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program ParallelCycle;
+
+begin
+  parallel
+    const First: int64 := Second + 1;
+    const Second: int64 := First + 1;
+  end parallel;
+end;
+
+end program;
+

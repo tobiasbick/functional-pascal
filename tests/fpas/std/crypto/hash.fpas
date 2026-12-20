@@ -1,0 +1,72 @@
+// [Documentation](../../../../docs/pascal/std/crypto/hash.md#tests)
+
+unit Tests.Fpas.Std.Crypto.Hash;
+
+uses Std.Crypto.Hash as Hash;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Builder as Text;
+
+function Hex(Data: array of uint8): string;
+begin
+  const Digits: string := '0123456789abcdef';
+  var Output: Text.Buffer := Text.Empty();
+  for Item: uint8 in Data do
+    const Byte: int64 := cast Item as int64;
+    Text.Append(
+      var Output,
+      cast Digits[Byte div 16] as string + cast Digits[Byte mod 16] as string
+    );
+  end for;
+
+  return Text.Finish(Output);
+end function;
+
+@Test.Theory
+@Test.InlineData('', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+@Test.InlineData('abc', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+@Test.InlineData(
+  'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq',
+  '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1'
+)
+procedure ByteAndFileHashesMatchKnownVectors(Input: string; Expected: string);
+begin
+  using const Work: Temp.Entry := Temp.CreateDirectory('', 'crypto-hash-').Unwrap();
+  const Data: array of uint8 := Input.ToUtf8Bytes();
+  const Path: string := Temp.Path(Work).Unwrap() + '/data';
+  discard File.CreateBytes(Path, Data).Unwrap();
+  Assert.Equal(Expected, Hex(Hash.Sha256(Data).Unwrap()));
+  Assert.Equal(Expected, Hex(Hash.Sha256File(Path).Unwrap()));
+end procedure;
+
+@Test.Fact
+procedure LargeFilesAndArbitraryBytes();
+begin
+  using const Work: Temp.Entry := Temp.CreateDirectory('', 'crypto-hash-').Unwrap();
+  const Path: string := Temp.Path(Work).Unwrap() + '/large';
+  const Data: array of uint8 := array.CreateFilled(1000000, cast 97 as uint8);
+  discard File.CreateBytes(Path, Data).Unwrap();
+  const Expected: string := 'cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0';
+  Assert.Equal(Expected, Hex(Hash.Sha256File(Path).Unwrap()));
+  Assert.Equal(Expected, Hex(Hash.Sha256(Data).Unwrap()));
+
+  const Binary: array of uint8 := [0, 255, 128, 10];
+  discard File.ReplaceBytes(Path, Binary).Unwrap();
+  Assert.Equal(Hash.Sha256(Binary).Unwrap(), Hash.Sha256File(Path).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure FileErrorsKeepTheirType();
+begin
+  using const Work: Temp.Entry := Temp.CreateDirectory('', 'crypto-hash-').Unwrap();
+  const Path: string := Temp.Path(Work).Unwrap();
+  Assert.IsTrue(Hash.Sha256File(Path + '/missing') is Error(Fs.IoError.NotFound));
+  Assert.IsTrue(Hash.Sha256File(Path) is Error(Fs.IoError.WrongType));
+  Assert.IsTrue(Hash.Sha256File(Path + #0 + 'invalid') is Error(Fs.IoError.InvalidPath));
+end procedure;
+
+end unit;
+

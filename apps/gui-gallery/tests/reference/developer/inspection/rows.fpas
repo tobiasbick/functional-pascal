@@ -1,0 +1,255 @@
+// [Documentation](../../../../docs/reference.md)
+
+unit Tests.Reference.Developer.Inspection.Rows;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Developer as D;
+
+uses Tests.Reference.Developer.Inspection.Native as T;
+uses Tests.Reference.Developer.Native as N;
+uses Tests.Reference.Developer.Rows as R;
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+function State(
+  Ui: Raw.Context;
+  Id: uint32;
+  Length: C.Size
+): cpointer of C.Untyped external Cui name 'cui_state';
+
+// Copy Value to Ui for this frame.
+public function Text(Ui: Raw.Context; Value: string): N.Text;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+// Copy Values into Ui for the current frame.
+public function Numbers of A(Ui: Raw.Context; Values: array of A): cpointer of A;
+begin
+  const P: cpointer of A := R.Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    C.Store(C.Offset(P, J), Values[J]);
+  end for;
+
+  return P;
+end function;
+
+// Copy Values into Ui's frame and return the first native row.
+public function Cases(Ui: Raw.Context; Values: array of D.TestCase): cpointer of T.TestCase;
+begin
+  const Data: cpointer of T.TestCase := R.Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.TestCase := Values[J];
+    C.Store(
+      C.Offset(Data, J), T.TestCase(
+        Name := Text(Ui, V.Name),
+        Depth := V.Depth,
+        Status := V.Status,
+        Duration := V.Duration,
+        Message := if V.Message = '' then
+          None
+        else
+          Some(Text(Ui, V.Message))
+        end if
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame and return the first native row.
+public function Frames(Ui: Raw.Context; Values: array of D.StackFrame): cpointer of T.StackFrame;
+begin
+  const Data: cpointer of T.StackFrame := R.Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.StackFrame := Values[J];
+    C.Store(
+      C.Offset(Data, J), T.StackFrame(
+        Name := Text(Ui, V.Name),
+        Path := Text(Ui, V.Path),
+        Line := V.Line,
+        Column := V.Column,
+        LibraryCode := V.LibraryCode,
+        Source := if V.Source.Length() = 0 then
+          None
+        else
+          Some(R.Texts(Ui, V.Source))
+        end if,
+        Count := cast V.Source.Length() as int32,
+        First := V.First
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame and return the first native row.
+public function Revisions(Ui: Raw.Context; Values: array of D.Revision): cpointer of T.Revision;
+begin
+  const Data: cpointer of T.Revision := R.Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Revision := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      T.Revision(
+        Hash := Text(Ui, V.Hash),
+        Author := Text(Ui, V.Author),
+        Summary := Text(Ui, V.Summary),
+        Time := V.Time
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values for Key in Ui. Return rows whose path bytes live with the coverage tree.
+public function Files(
+  Ui: Raw.Context;
+  Key: N.Text;
+  Values: array of D.FileStats
+): cpointer of T.FileStats;
+begin
+  var Bytes: int64 := 0;
+  for V: D.FileStats in Values do
+    Bytes := Bytes + V.Path.ToUtf8Bytes().Length() + 1;
+  end for;
+
+  Raw.PushId(Ui, Key);
+  const Id: uint32 := Raw.MakeId(Ui, Text(Ui, 'coverage-paths'));
+  Raw.PopId(Ui);
+  var Paths: cpointer of uint8 := C.Assume(State(Ui, Id, C.ToSize(Bytes)));
+  const Data: cpointer of T.FileStats := R.Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.FileStats := Values[J];
+    const Path: N.Text := R.AtByte(Paths, 0);
+    const Size: int64 := V.Path.ToUtf8Bytes().Length() + 1;
+    discard R.Copy(Path, V.Path, C.ToSize(Size));
+    Paths := C.Offset(Paths, Size);
+    C.Store(
+      C.Offset(Data, J),
+      T.FileStats(
+        Path := Path,
+        Lines := V.Lines,
+        LinesHit := V.LinesHit,
+        Branches := V.Branches,
+        BranchesHit := V.BranchesHit,
+        Routines := V.Routines,
+        RoutinesHit := V.RoutinesHit
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame and return the first native row.
+public function Params(Ui: Raw.Context; Values: array of D.Parameter): cpointer of T.Parameter;
+begin
+  const Data: cpointer of T.Parameter := R.Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Parameter := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      T.Parameter(
+        Name := Text(Ui, V.Name),
+        Location := Text(Ui, V.Location),
+        Kind := Text(Ui, V.Kind),
+        Required := V.Required,
+        Detail := Text(Ui, V.Detail)
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame and return the first native row.
+public function Endpoints(Ui: Raw.Context; Values: array of D.Endpoint): cpointer of T.Endpoint;
+begin
+  const Data: cpointer of T.Endpoint := R.Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Endpoint := Values[J];
+    C.Store(
+      C.Offset(Data, J), T.Endpoint(
+        Method := Text(Ui, V.Method),
+        Path := Text(Ui, V.Path),
+        Summary := Text(Ui, V.Summary),
+        Tag := Text(Ui, V.Tag),
+        Deprecated := V.Deprecated,
+        Params := if V.Params.Length() = 0 then
+          None
+        else
+          Some(Params(Ui, V.Params))
+        end if,
+        Count := cast V.Params.Length() as int32
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame and return the first native row.
+public function Flags(Ui: Raw.Context; Values: array of D.Flag): cpointer of T.Flag;
+begin
+  const Data: cpointer of T.Flag := R.Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Flag := Values[J];
+    C.Store(C.Offset(Data, J), T.Flag(Key := Text(Ui, V.Key), Detail := Text(Ui, V.Detail)));
+    const P: cpointer of uint8 := C.Assume(C.Erase(C.Offset(Data, J)));
+    const Shares: cpointer of int32 := C.Assume(C.Erase(C.Offset(P, 24)));
+    for K: int64 := 0 to V.Enabled.Length() - 1 do
+      C.Store(
+        C.Offset(P, 16 + K), if V.Enabled[K] then
+          1
+        else
+          0
+        end if
+      );
+      C.Store(C.Offset(Shares, K), V.Share[K]);
+    end for;
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame and return the first native row.
+public function Services(Ui: Raw.Context; Values: array of D.Service): cpointer of T.Service;
+begin
+  const Data: cpointer of T.Service := R.Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Service := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      T.Service(
+        Name := Text(Ui, V.Name),
+        Days := Numbers(Ui, V.Days),
+        Count := cast V.Days.Length() as int32
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame and return the first native row.
+public function Layers(Ui: Raw.Context; Values: array of D.Series): cpointer of T.Series;
+begin
+  const Data: cpointer of T.Series := R.Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Series := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      T.Series(Name := Text(Ui, V.Name), Counts := Numbers(Ui, V.Counts), Tone := V.Tone)
+    );
+  end for;
+
+  return Data;
+end function;
+
+end unit;
+

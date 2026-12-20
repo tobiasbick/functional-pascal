@@ -1,0 +1,151 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/disclosure.md)
+
+unit Std.Ui.Gui.Disclosure.Images;
+
+uses Std.Collections.LinkedHashMap as Map;
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Disclosure.Native as N;
+uses Std.Ui.Gui.Disclosure.Widgets as Disclosure;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Layout.Native as Layout;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Mvu.Composition as Composition;
+
+// Display an image in Frame under Scope. Call Load once per scoped Id.
+public procedure Image of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Id: string;
+  Load: function(): X.Pixels;
+  Style: X.Picture
+);
+begin
+  discard Widgets.IdText(var Frame, Id);
+  if not Disclosure.Valid(Style.Radius) then
+    Frame.Failure := Some('Invalid Picture options.');
+    return;
+  end if;
+
+  using const Options: C.Block of N.Picture := C.Allocate(1);
+  Options.Store(
+    0,
+    N.Picture(
+      Width := Layout.Extent(Style.Width),
+      Height := Layout.Extent(Style.Height),
+      Radius := Style.Radius,
+      Tint := Layout.Color(Style.Tint)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  const Handle: uint64 := Texture(var Frame, var Buffers, Scope, Id, Load, 0, 0, 0);
+  if Handle <> 0 then
+    N.Image(Frame.Ui, Handle, Options.Address());
+  end if;
+end procedure;
+
+// Return the scoped texture for Id in Buffers or zero on failure. Refresh on a new Revision.
+// Check nonzero Width and Height against the loaded image before creating it in Frame.
+public function Texture of M(
+  var Frame: Widgets.FrameState of M;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Id: string;
+  Load: function(): X.Pixels;
+  Width: int32;
+  Height: int32;
+  Revision: int64
+): uint64;
+begin
+  const Path: string := Composition.ScopeId(Scope, Id);
+  var Result: uint64 := 0;
+  var Previous: uint64 := 0;
+  case Map.TryGet(Buffers.Images, Path) of
+    when Some(const Cached: Editors.Texture):
+      if Frame.Live or (Cached.Revision = Revision) then
+        return Cached.Handle;
+      end if;
+
+      if (Width <> Cached.Width) or (Height <> Cached.Height) then
+        Previous := Cached.Handle;
+      else
+        Result := Cached.Handle;
+      end if;
+    when None:
+      if Frame.Live then
+        return 0;
+      end if;
+  end case;
+  const P: X.Pixels := Load();
+  const Count: int64 := (cast P.Width as int64) * (cast P.Height as int64);
+  if ((Width <> 0) and ((Width <> P.Width) or (Height <> P.Height))) or (P.Width <= 0)
+    or (P.Height <= 0) or (Count > 536870911) or (P.Data.Length() = 0)
+    or (P.Data.Length() > 2147483647) or ((not P.Encoded) and (P.Data.Length() <> Count * 4))
+  then
+    Frame.Failure := Some('Invalid image dimensions.');
+    return 0;
+  end if;
+
+  using const Bytes: C.Block of uint8 := C.Allocate(P.Data.Length());
+  var Index: int64 := 0;
+  for ByteValue: uint8 in P.Data do
+    Bytes.Store(Index, ByteValue);
+    Index := Index + 1;
+  end for;
+
+  if P.Encoded then
+    var W: int32 := 0;
+    var H: int32 := 0;
+    const Decoded: uint64 := N.LoadImage(
+      Frame.Ui,
+      Bytes.Address(),
+      cast P.Data.Length() as uint64,
+      var W,
+      var H
+    );
+    if Decoded = 0 then
+      Frame.Failure := Some('Cannot decode image.');
+      return 0;
+    end if;
+
+    if (W <> P.Width) or (H <> P.Height) then
+      N.DestroyImage(Frame.Ui, Decoded);
+      Frame.Failure := Some('Unexpected decoded image dimensions.');
+      return 0;
+    end if;
+
+    if Result <> 0 then
+      Previous := Result;
+    end if;
+
+    Result := Decoded;
+  else
+    if Result = 0 then
+      Result := N.CreateImage(Frame.Ui, P.Width, P.Height, Bytes.Address());
+      if Result = 0 then
+        Frame.Failure := Some('Cannot create image.');
+        return 0;
+      end if;
+    else
+      N.UpdateImage(Frame.Ui, Result, 0, 0, P.Width, P.Height, Bytes.Address(), P.Width * 4);
+    end if;
+  end if;
+
+  if Previous <> 0 then
+    N.DestroyImage(Frame.Ui, Previous);
+  end if;
+
+  Map.Set(
+    var Buffers.Images,
+    Path,
+    Editors.Texture(Handle := Result, Width := P.Width, Height := P.Height, Revision := Revision)
+  );
+  return Result;
+end function;
+
+end unit;
+

@@ -1,0 +1,254 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.CanvasEditors;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Canvas as D;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+
+uses Pages.Canvas.State as Demo;
+uses Tests.Reference.Canvas.Native as N;
+uses Tests.Reference.Developer.Rows as Rows;
+uses Tests.Reference.Disclosure.Native as Clock;
+uses Tests.Reference.Host.Cui as R;
+uses Tests.Reference.Host.Editors as Edit;
+uses Tests.Reference.Inputs.Native as Input;
+uses Tests.Reference.Navigation.Native as Nav;
+
+library Cui 'cui';
+
+const Fill: R.Extent := R.Extent(Kind := R.SizeKind.Grow, Value := 1.0);
+const Height: R.Extent := R.Extent(Kind := R.SizeKind.Fixed, Value := 360.0);
+
+function Text(Ui: R.Context; S: string): N.Text;
+begin
+  return R.FrameText(Ui, S).Unwrap();
+end function;
+
+procedure Box(Ui: R.Context; Style: R.BoxOptions);
+begin
+  using const O: C.Block of R.BoxOptions := C.Allocate(1);
+  O.Store(0, Style);
+  discard R.Box(Ui, O.Address());
+end procedure;
+
+procedure Secondary(Ui: R.Context; Value: string);
+begin
+  using const O: C.Block of Nav.TextOptions := C.Allocate(1);
+  O.Store(0, Nav.TextOptions(Points := 12.0, Color := R.Color(Red := 6, Green := 197, Blue := 29)));
+  Nav.Text(Ui, Text(Ui, Value), O.Address());
+end procedure;
+
+// Submit the original three nodes, two connections and collaborator overlays.
+public procedure Graph(Ui: R.Context; var S: Demo.State);
+begin
+  const Time: float64 := Clock.Time(Ui);
+  const Users: array of D.User := Demo.People();
+  const People: cpointer of N.Person := Rows.Space(Ui, 3);
+  for K: int64 := 0 to 2 do
+    const U: D.User := Users[K];
+    const P: D.Camera := U.Position(Time);
+    const Hint: string := U.Says(Time);
+    C.Store(
+      C.Offset(People, K), N.Person(
+        Name := Text(Ui, U.Name),
+        Tone := U.Tone,
+        X := P.X,
+        Y := P.Y,
+        Speaking := K = 0,
+        Says := if Hint = '' then
+          None
+        else
+          R.FrameText(Ui, Hint)
+        end if
+      )
+    );
+  end for;
+
+  R.RequestWakeup(Ui, 0.4);
+  using const V: C.Block of D.Camera := C.Allocate(1);
+  V.Store(0, S.Graph);
+  Box(
+    Ui,
+    R.BoxOptions(
+      Flow := L.Flow.Stack,
+      Width := Fill,
+      Height := Height,
+      Radius := 14.0,
+      Clip := true
+    )
+  );
+  var Style: N.GraphStyle := N.GraphStyle(Height := Height, NoGrid := not S.Grid);
+  if N.Graph(Ui, Text(Ui, 'canvas-graph'), V.Address(), var Style) then
+    var Node: N.NodeStyle := N.NodeStyle(Width := 184.0);
+    var Pin: N.PinStyle := N.PinStyle();
+    for I: int64 := 0 to 2 do
+      var X: float32 := S.Nodes[I].Area.X;
+      var Y: float32 := S.Nodes[I].Area.Y;
+      discard N.Node(Ui, cast I as int32, var X, var Y, Text(Ui, S.Nodes[I].Title), var Node);
+      S.Nodes[I].Area.X := X;
+      S.Nodes[I].Area.Y := Y;
+      if I < 2 then
+        discard N.Output(
+          Ui, cast (I + 1) as int32, Text(
+            Ui, if I = 0 then
+              'Prompt'
+            else
+              'Avoid'
+            end if
+          ), var Pin
+        );
+      else
+        discard N.Input(Ui, 3, Text(Ui, 'Prompt'), var Pin);
+        discard N.Input(Ui, 4, Text(Ui, 'Avoid'), var Pin);
+      end if;
+
+      N.Content(Ui);
+      Secondary(Ui, S.Nodes[I].Body);
+      N.EndContent(Ui);
+      N.EndNode(Ui);
+      if I = 2 then
+        var Ring: N.Ring := N.Ring(Name := Text(Ui, 'Paul'));
+        N.SelectNode(
+          Ui,
+          Nav.ResolveColor(Ui, R.Color(Red := 16, Green := 197, Blue := 29)),
+          var Ring
+        );
+      end if;
+    end for;
+
+    discard N.Wire(Ui, 1, 1, 3);
+    discard N.Wire(Ui, 2, 2, 4);
+    N.EndGraph(Ui);
+  end if;
+
+  using const Grid: C.Block of boolean := C.Allocate(1);
+  using const Layers: C.Block of boolean := C.Allocate(1);
+  Grid.Store(0, S.Grid);
+  Layers.Store(0, S.Layers);
+  using const Tools: C.Block of N.Toggle := C.Allocate(2);
+  Tools.Store(
+    0,
+    N.Toggle(Icon := Text(Ui, Icons.Eye), Label := Text(Ui, 'Show grid'), Flag := Grid.Address())
+  );
+  Tools.Store(
+    1,
+    N.Toggle(Icon := Text(Ui, Icons.Layers), Label := Text(Ui, 'Layers'), Flag := Layers.Address())
+  );
+  const Origin: D.Bounds := S.Nodes[0].Area;
+  var Rail: N.Controls := N.Controls(
+    Content := D.Bounds(
+      X := Origin.X,
+      Y := Origin.Y,
+      Width := S.Nodes[2].Area.X + 184.0 - Origin.X,
+      Height := 290.0
+    ),
+    Toggles := Some(Tools.Address()),
+    Length := 2
+  );
+  discard N.Rail(Ui, Text(Ui, 'canvas-zoom'), V.Address(), var Rail);
+  S.Grid := Grid.Load(0);
+  S.Layers := Layers.Load(0);
+  S.Graph := V.Load(0);
+  var Cursors: N.Cursors := N.Cursors(View := V.Address());
+  N.Live(Ui, Text(Ui, 'canvas-people'), People, 3, var Cursors);
+  Box(Ui, R.BoxOptions(Padding := 12.0));
+  N.Presence(Ui, Text(Ui, 'canvas-here'), People, 3, None);
+  R.EndBox(Ui);
+  R.EndBox(Ui);
+end procedure;
+
+// Submit the trip board and its editable labels for the comparison frames.
+public procedure Board(Ui: R.Context; var S: Demo.State);
+begin
+  using const V: C.Block of D.Camera := C.Allocate(1);
+  V.Store(0, S.Board);
+  Box(Ui, R.BoxOptions(Flow := L.Flow.Stack, Width := Fill, Height := Height));
+  var Style: N.BoardStyle := N.BoardStyle(Height := Height);
+  if N.Board(Ui, Text(Ui, 'board-trip'), V.Address(), var Style) then
+    using const Inline: C.Block of Input.InlineOptions := C.Allocate(1);
+    Inline.Store(0, Input.InlineOptions(Width := Fill));
+    for I: int64 := 0 to S.Plan.Cards.Length() - 1 do
+      var Card: D.Card := S.Plan.Cards[I];
+      var O: N.CardStyle := N.CardStyle(
+        Tone := Card.Tone, Radius := if I = 4 then
+          -1.0
+        else
+          0.0
+        end if
+      );
+      var Area: D.Bounds := Card.Area;
+      if N.Card(Ui, Card.Id, var Area, var O) then
+        const Buffer: Edit.Buffer := Edit.Preview(Ui, Card.Title, 48).Unwrap();
+        discard Input.InlineEdit(
+          Ui,
+          Text(Ui, '##title'),
+          Buffer.Address,
+          C.ToSize(48),
+          Inline.Address()
+        );
+        Card.Title := C.CopyText(Buffer.Address);
+        if Card.Note <> '' then
+          Secondary(Ui, Card.Note);
+        end if;
+
+        if I = 2 then
+          for J: int64 := 0 to 2 do
+            var Flag: boolean := Card.Checked[J];
+            discard R.Checkbox(Ui, Text(Ui, Card.Tasks[J]), var Flag, None);
+            Card.Checked[J] := Flag;
+          end for;
+        end if;
+
+        N.EndCard(Ui);
+      end if;
+
+      Card.Area := Area;
+      S.Plan.Cards[I] := Card;
+    end for;
+
+    for Line: D.Line in S.Plan.Lines do
+      const Label: Edit.Buffer := Edit.Preview(Ui, Line.Label, 32).Unwrap();
+      var Options: N.LinkStyle := N.LinkStyle(
+        Dash := if Line.Id = 4 then
+          1
+        else
+          0
+        end if, Edit := Label.Address, Capacity := C.ToSize(32), Tone := Line.Tone
+      );
+      discard N.Link(Ui, Line.Id, Line.Source, Line.Target, var Options);
+    end for;
+
+    var Number: int32 := 0;
+    var Left: float32 := 0.0;
+    var Top: float32 := 0.0;
+    while N.Activated(Ui, var Number, var Left, var Top) do
+      if Number < 0 then
+        S.Plan.Cards := S.Plan.Cards + [
+          D.Card(
+            Id := S.Plan.NextCard,
+            Title := 'New idea',
+            Area := D.Bounds(X := Left - 80.0, Y := Top - 20.0, Width := 160.0)
+          )
+        ];
+        S.Plan.NextCard := S.Plan.NextCard + 1;
+      end if;
+    end while;
+
+    N.EndBoard(Ui);
+  end if;
+  var Target: N.Target := N.Target();
+  if N.Menu(Ui, Text(Ui, 'board-trip'), var Target) then
+    N.EndMenu(Ui);
+  end if;
+  var Rail: N.Controls := N.Controls(
+    Content := D.Bounds(X := 20.0, Y := 24.0, Width := 690.0, Height := 296.0)
+  );
+  discard N.Rail(Ui, Text(Ui, 'board-trip-zoom'), V.Address(), var Rail);
+  S.Board := V.Load(0);
+  R.EndBox(Ui);
+end procedure;
+
+end unit;
+

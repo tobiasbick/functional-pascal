@@ -1,0 +1,397 @@
+// [Documentation](../../../../../docs/pascal/std/net/http/server.md)
+
+unit Std.Net.Http.Server;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Net.Http.Headers as Fields;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Response.Body as Framing;
+uses Std.Net.Http.Response.Head as Head;
+uses Std.Net.Http.Target as Target;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Wire as Wire;
+uses Std.Net.Sockets as Net;
+uses Std.Net.Tls as Tls;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// One worker handles one connection at a time. No user-space backlog.
+public type Options = record
+  // Maximum simultaneous connections including handshakes.
+  public Workers: int64 := 4;
+  // Request head, each chunk line and the trailer section each have this budget.
+  public MaxHeaderBytes: uint64 := 16384;
+  // Maximum payload bytes after transfer framing.
+  public MaxBodyBytes: uint64 := 1048576;
+  // Maximum pause between transfers.
+  public IdleMs: uint64 := 5000;
+  // Deadline for the HTTP exchange.
+  public TotalMs: uint64 := 30000;
+  // Maximum graceful shutdown wait.
+  public DrainMs: uint64 := 5000;
+  // Server certificate selector. None accepts plaintext.
+  public Credential: option of string := None;
+  // Maximum duration of an incoming TLS handshake.
+  public HandshakeMs: uint64 := 5000;
+end record;
+
+// Borrow the body only during the callback. Read until an empty block.
+public type Request = record
+  // Case-sensitive HTTP token.
+  public Method: string;
+  // Original path and query.
+  public Path: string;
+  // Repeated fields in wire order.
+  public Headers: array of Model.Header;
+  Link: Transport.Channel;
+  Input: Wire.Input;
+  Horizon: Transport.Deadline;
+  Left: uint64 := 0;
+  Room: uint64;
+  Chunked: boolean := false;
+  Failed: boolean := false;
+end record;
+
+// A final HTTP response. The server supplies framing and closes the stream.
+public type Response = record
+  // Status code from 200 through 599.
+  public Status: uint16 := 200;
+  // Extra response fields.
+  public Headers: array of Model.Header := [];
+  // Exact payload bytes.
+  public Body: array of uint8 := [];
+end record;
+
+// Return all request values for Name in arrival order.
+public function Values(Message: Request; Name: string): array of string;
+begin
+  return Fields.Values(Message.Headers, Name);
+end function;
+
+function Parse(Link: Transport.Channel; Policy: Options): result of (Request, Model.HttpError);
+begin
+  const Now: uint64 := try Transport.Now();
+  var Limit: Transport.Deadline := Transport.Deadline(
+    Started := Now, Progress := Now,
+    During := Model.Stage.Headers, Limits := Model.Options(
+      IdleTimeoutMs := Policy.IdleMs,
+      TotalTimeoutMs := Some(Policy.TotalMs), MaxHeaderBytes := Policy.MaxHeaderBytes
+    )
+  );
+  var Input: Wire.Input := Wire.Input();
+  var Room: uint64 := Policy.MaxHeaderBytes;
+  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Line: array of uint8 := try Wire.ReadLine(Link, Ops, var Limit, var Input, var Room);
+  for Byte: uint8 in Line do
+    if (Byte < 32) or (Byte > 126) then
+      return Error(Model.HttpError.Protocol);
+    end if;
+  end for;
+  const Parts: array of string := Strings.Split(Utf8.Decode(Line).Unwrap(), ' ');
+  if (Parts.Length() <> 3) or not Fields.Token(Parts[0]) or (Parts[2] <> 'HTTP/1.1')
+    or not Strings.StartsWith(Parts[1], '/') or Strings.IndexOf(Parts[1], '#') is Some(_)
+    or (Parts[0] = 'CONNECT')
+  then
+    return Error(Model.HttpError.Protocol);
+  end if;
+
+  var Items: List.Buffer of Model.Header := List.Empty();
+  while true do
+    const Field: array of uint8 := try Wire.ReadLine(Link, Ops, var Limit, var Input, var Room);
+    if Field.Length() = 0 then
+      break;
+    end if;
+
+    List.Append(var Items, try Fields.Decode(Field));
+  end while;
+  const Headers: array of Model.Header := List.Finish(Items);
+  const Hosts: array of string := Fields.Values(Headers, 'host');
+  if (Hosts.Length() <> 1) or (Hosts[0] = '') or Strings.IndexOf(Hosts[0], '/') is Some(_)
+    or Strings.IndexOf(Hosts[0], '?') is Some(_) or Strings.IndexOf(Hosts[0], '#') is Some(_)
+    or Target.Prepare('http://' + Hosts[0] + Parts[1]) is Error(_)
+    or Fields.Has(Headers, 'expect') or Fields.Has(Headers, 'upgrade')
+  then
+    return Error(Model.HttpError.Protocol);
+  end if;
+  const Sizes: array of string := Fields.Values(Headers, 'content-length');
+  const Transfer: array of string := Fields.Values(Headers, 'transfer-encoding');
+  if (Sizes.Length() + Transfer.Length() > 1) or ((Transfer.Length() = 1)
+    and (Strings.LowerAscii(Transfer[0]) <> 'chunked'))
+  then
+    return Error(Model.HttpError.Protocol);
+  end if;
+  var Count: uint64 := 0;
+  if Sizes.Length() = 1 then
+    Count := try Head.Decimal(Sizes[0]);
+    if Count > Policy.MaxBodyBytes then
+      return Error(Model.HttpError.BodyLimit);
+    end if;
+  end if;
+
+  Limit.During := Model.Stage.Body;
+  return Ok(
+    Request(
+      Method := Parts[0],
+      Path := Parts[1],
+      Headers := Headers,
+      Link := Link,
+      Input := Input,
+      Horizon := Limit,
+      Room := Policy.MaxBodyBytes,
+      Left := Count,
+      Chunked := Transfer.Length() = 1
+    )
+  );
+end function;
+
+function Next(var Message: Request): result of (array of uint8, Model.HttpError);
+begin
+  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Link: Transport.Channel := Message.Link;
+  if Message.Chunked and (Message.Left = 0) then
+    var Room: uint64 := Message.Horizon.Limits.MaxHeaderBytes;
+    const Line: array of uint8 := try Wire.ReadLine(
+      Link,
+      Ops,
+      var Message.Horizon,
+      var Message.Input,
+      var Room
+    );
+    Message.Left := try Framing.ChunkSize(Line);
+    if Message.Left = 0 then
+      const Max: uint64 := Message.Horizon.Limits.MaxHeaderBytes;
+      discard try Framing.Trailers(Link, Ops, var Message.Horizon, var Message.Input, Max);
+      Message.Chunked := false;
+    end if;
+
+    if Message.Left > Message.Room then
+      return Error(Model.HttpError.BodyLimit);
+    end if;
+  end if;
+
+  if Message.Left = 0 then
+    return Ok([]);
+  end if;
+  const Count: uint64 := Message.Left;
+  const Data: array of uint8 := try Wire.ReadSome(
+    Link,
+    Ops,
+    var Message.Horizon,
+    var Message.Input,
+    Count
+  );
+  if Data.Length() = 0 then
+    return Error(Model.HttpError.Truncated);
+  end if;
+
+  Message.Left := Count - cast Data.Length() as uint64;
+  Message.Room := Message.Room - cast Data.Length() as uint64;
+  if Message.Chunked and (Message.Left = 0) then
+    discard try Framing.EndChunk(Link, Ops, var Message.Horizon, var Message.Input);
+  end if;
+
+  return Ok(Data);
+end function;
+
+// Consume up to 16384 original body bytes from Message. Empty means validated end of body.
+public function Read(var Message: Request): result of (array of uint8, Model.HttpError);
+begin
+  if Message.Failed then
+    return Error(Model.HttpError.Protocol);
+  end if;
+  const Part: result of (array of uint8, Model.HttpError) := Next(var Message);
+  Message.Failed := not Part.IsOk();
+  return Part;
+end function;
+
+function Reply(Data: Response): result of (array of uint8, Model.HttpError);
+begin
+  const Empty: boolean := Data.Status in [cast 204 as uint16, 205, 304];
+  if (Data.Status < 200) or (Data.Status > 599) or (Empty and (Data.Body.Length() <> 0)) then
+    return Error(Model.HttpError.Protocol);
+  end if;
+  var Text: string := 'HTTP/1.1 ' + Format.UInt64(
+    cast Data.Status as uint64,
+    Format.Radix.Decimal
+  ) + ' '#13#10'Connection: close'#13#10;
+  if (Data.Status <> 204) and (Data.Status <> 304) then
+    Text := Text + 'Content-Length: ' + Format.Int64(
+      Data.Body.Length(),
+      Format.Radix.Decimal
+    ) + #13#10;
+  end if;
+  var Bytes: array of uint8 := Text.ToUtf8Bytes();
+  for Field: Model.Header in Data.Headers do
+    if not Fields.Token(Field.Name) or Fields.Reserved(Field.Name) then
+      return Error(Model.HttpError.InvalidHeader);
+    end if;
+
+    Bytes := Bytes + (Field.Name + ': ').ToUtf8Bytes() + (try Fields.EncodeValue(
+      Field.Value
+    )) + #13#10.ToUtf8Bytes();
+  end for;
+
+  return Ok(Bytes + #13#10.ToUtf8Bytes());
+end function;
+
+function Exchange(
+  Link: Transport.Channel;
+  Policy: Options;
+  Handle: function(var Message: Request): result of (Response, Model.HttpError)
+): result of (boolean, Model.HttpError);
+begin
+  var Message: Request := try Parse(Link, Policy);
+  const Answer: result of (Response, Model.HttpError) := Handle(var Message);
+  if Message.Failed then
+    return Error(Model.HttpError.Protocol);
+  end if;
+  var Data: Response := Response(Status := 500);
+  if Answer.IsOk() then
+    Data := Answer.Unwrap();
+  end if;
+  const Header: array of uint8 := try Reply(Data);
+  Message.Horizon.During := Model.Stage.Upload;
+  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  discard try Wire.WriteAll(Link, Ops, var Message.Horizon, Header);
+  if Message.Method <> 'HEAD' then
+    discard try Wire.WriteAll(Link, Ops, var Message.Horizon, Data.Body);
+  end if;
+
+  return Ok(true);
+end function;
+
+type Pool = record
+  public Listener: Net.ListenerChannel;
+  public Gate: Boxes.Mailbox of boolean;
+  public Done: Boxes.Mailbox of option of Net.SocketError;
+  public Policy: Options;
+  public Handle: function(var Message: Request): result of (Response, Model.HttpError);
+end record;
+
+function Secure(
+  Client: Net.TcpStream;
+  Name: string;
+  Group: Pool
+): result of (boolean, Tls.TlsError);
+begin
+  using const Session: Tls.TlsStream := try Tls.Accept(Client, Name, Group.Policy.HandshakeMs);
+  const Link: Transport.Channel := Transport.Channel.SecureTls(try Tls.Share(Session));
+  return Ok(Exchange(Link, Group.Policy, Group.Handle).IsOk());
+end function;
+
+function Accept(Group: Pool): result of (boolean, Net.SocketError);
+begin
+  using const Client: Net.TcpStream := try Group.Listener.Accept(100);
+  if Boxes.Send(Group.Gate, true) = Boxes.Admission.Closed then
+    return Ok(false);
+  end if;
+
+  case Group.Policy.Credential of
+    when Some(const Name: string):
+      discard Secure(Client, Name, Group);
+    when None:
+      const Link: Transport.Channel := Transport.Channel.PlainTcp(try Net.ShareTcp(Client));
+      discard Exchange(Link, Group.Policy, Group.Handle);
+  end case;
+
+  return Ok(true);
+end function;
+
+function Worker(Group: Pool): result of (boolean, Net.SocketError);
+begin
+  while true do
+    case Boxes.Receive(Group.Gate, 1000) of
+      when Boxes.Delivery.Closed:
+        break;
+      when Boxes.Delivery.TimedOut:
+        continue;
+      when Boxes.Delivery.Received(_):
+        null;
+    end case;
+
+    case Accept(Group) of
+      when Error(const Failure: Net.SocketError):
+        if Failure <> Net.SocketError.Timeout then
+          discard Boxes.Send(Group.Done, Some(Failure));
+          return Error(Failure);
+        end if;
+
+        discard Boxes.Send(Group.Gate, true);
+      when Ok(const Again: boolean):
+        if not Again then
+          break;
+        end if;
+    end case;
+  end while;
+
+  discard Boxes.Send(Group.Done, None);
+  return Ok(true);
+end function;
+
+function Run(
+  Scope: Tasks.Scope;
+  Group: Pool;
+  Stop: Boxes.Mailbox of boolean
+): result of (boolean, Net.SocketError);
+begin
+  for I: int64 := 1 to Group.Policy.Workers do
+    discard Tasks.Start(
+      Scope, function(): result of (boolean, Net.SocketError) begin
+        return Worker(Group);
+      end function
+    );
+  end for;
+
+  while Boxes.Receive(Stop, 100) is Boxes.Delivery.TimedOut do
+    case Boxes.Receive(Group.Done, 0) of
+      when Boxes.Delivery.Received(Some(const Failure: Net.SocketError)):
+        return Error(Failure);
+      when Boxes.Delivery.Received(None), Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
+        null;
+    end case;
+  end while;
+
+  Boxes.Close(Group.Gate);
+  const Start: uint64 := Transport.Now().Unwrap();
+  for I: int64 := 1 to Group.Policy.Workers do
+    const Age: uint64 := Transport.Now().Unwrap() - Start;
+    if (Age >= Group.Policy.DrainMs) or (Boxes.Receive(
+      Group.Done,
+      Group.Policy.DrainMs - Age
+    ) is Boxes.Delivery.TimedOut)
+    then
+      break;
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Serve one request per connection on Listener until Stop receives a value or closes.
+// Handle runs concurrently up to Policy.Workers times. Return after all workers stop.
+public function Serve(
+  Listener: Net.TcpListener;
+  Stop: Boxes.Mailbox of boolean;
+  Handle: escaping function(var Message: Request): result of (Response, Model.HttpError);
+  Policy: Options
+): result of (boolean, Net.SocketError);
+requires (Policy.Workers > 0) and (Policy.IdleMs > 0) and (Policy.TotalMs > 0)
+  and (Policy.HandshakeMs > 0);
+begin
+  const Group: Pool := Pool(
+    Listener := try Net.ShareListener(Listener), Gate := Boxes.Open(1),
+    Done := Boxes.Open(Policy.Workers), Policy := Policy, Handle := Handle
+  );
+  discard Boxes.Send(Group.Gate, true);
+  return Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+      return Run(Scope, Group, Stop);
+    end function, Policy.Workers
+  );
+end function;
+
+end unit;
+

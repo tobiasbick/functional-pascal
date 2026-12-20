@@ -1,0 +1,451 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Declarations;
+
+uses Compiler.Image.Globals as Globals;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Entries as EntryBindings;
+uses Compiler.Image.Routines.RuntimeArchive as RuntimeMembers;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Declarations.CTypes as CTypes;
+uses Compiler.Lowering.Declarations.DataTypes as DataTypes;
+uses Compiler.Lowering.Declarations.Foreign as Ffi;
+uses Compiler.Lowering.Declarations.Records as Records;
+uses Compiler.Lowering.Declarations.Routines as Routines;
+uses Compiler.Lowering.Declarations.Templates as Templates;
+uses Compiler.Lowering.Declarations.Variants as Variants;
+uses Compiler.Lowering.Expressions as Expr;
+uses Compiler.Lowering.Expressions.Calls as Calls;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Reflection.Annotations as Annotations;
+uses Compiler.Lowering.Reflection.Arguments as Arguments;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Model as Sem;
+uses Compiler.Source.Diagnostics.Origin as SourceOrigin;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+function FirstNonAnnotation(Tree: Syntax.Pool; Item: Nodes.Node): int64;
+begin
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Node: Nodes.Node := Syntax.Read(Tree, Child);
+    if Node.Tag <> Nodes.Kind.Annotation then
+      return Child;
+    end if;
+
+    Child := Node.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+function IsTypeDecl(Tag: Nodes.Kind): boolean;
+begin
+  return Tag in [
+    Nodes.Kind.RecordType,
+    Nodes.Kind.EnumType,
+    Nodes.Kind.ErrorType,
+    Nodes.Kind.AnnotationType,
+    Nodes.Kind.OpaqueType,
+    Nodes.Kind.DistinctType,
+    Nodes.Kind.SubrangeType,
+    Nodes.Kind.TypeAlias
+  ];
+end function;
+
+function PrepareType(
+  Tree: Syntax.Pool;
+  NodeId: int64;
+  Item: Nodes.Node;
+  Marks: Annotations.Markers
+): array of int64;
+begin
+  const Position: int64 := Item.NameStart;
+  const Name: string := Item.Name;
+  if Tokens.IsKeyword(Name) then
+    SourceOrigin.FailAt(Position, 'Reserved keyword cannot be used as an identifier: ' + Name);
+  end if;
+  const Key: string := UnitSymbols.ScopedName(Name);
+  if Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) >= 0 then
+    if Marks.Present then
+      SourceOrigin.FailAt(
+        Marks.Position,
+        'Annotate members of a generic record or a concrete type declaration'
+      );
+    end if;
+
+    return [];
+  end if;
+
+  var Slots: array of int64 := [];
+  if Item.Tag = Nodes.Kind.AnnotationType then
+    Annotations.Define(Tree, Item, Key, Marks);
+    return [];
+  elsif Item.Tag = Nodes.Kind.EnumType then
+    Variants.PrepareEnum(Tree, Item, Key);
+    CTypes.Register(Tree, NodeId, Item, Key);
+  elsif Item.Tag = Nodes.Kind.ErrorType then
+    Variants.PrepareError(Tree, Item, Key);
+  elsif Item.Tag = Nodes.Kind.RecordType then
+    Slots := Records.Prepare(Tree, Item, Key, Name);
+    CTypes.Register(Tree, NodeId, Item, Key);
+  elsif Item.Tag = Nodes.Kind.TypeAlias then
+    if Marks.Present then
+      SourceOrigin.FailAt(
+        Marks.Position,
+        'Annotations require a type declaration with its own identity'
+      );
+    end if;
+
+    const Aliased: int64 := TypeSyntax.DescribedType(Item.LastChild, true);
+    TypeSymbols.RegisterTypeAlias(Key, Aliased);
+    return [];
+  end if;
+
+  if Marks.Present then
+    case TypeSymbols.LookupNamedType(Key) of
+      when Some(const Described: int64):
+        Annotations.Attach(Marks, Described, Arguments.OnType, '', true);
+      when None:
+        SourceOrigin.FailAt(Position, 'The annotated type is unavailable');
+    end case;
+  end if;
+
+  return Slots;
+end function;
+
+// Declare the global Item before any body is compiled. A routine can use a later global.
+procedure ReserveGlobal(Tree: Syntax.Pool; Item: Nodes.Node; Initializer: int64);
+begin
+  const Mutable: boolean := Item.Tag = Nodes.Kind.VarDecl;
+  const Bound: int64 := TypeSyntax.TypeOf(FirstNonAnnotation(Tree, Item));
+  const Slot: int64 := Globals.Reserve(
+    UnitSymbols.ScopedName(Item.Name).ToUtf8Bytes(),
+    Bound,
+    Initializer,
+    Mutable
+  );
+  Bindings.Declare(Item.Name, Item.NameStart, Sym.Symbol.Binding(Slot, Bound, true, Mutable));
+end procedure;
+
+// Reserve routine and initializer slots and register named layouts in syntax declaration order.
+function Prepare(SourceFile: Syntax.SyntaxFile): array of int64;
+begin
+  const Shared: boolean := Archive.SharedUnit(SourceFile.Heading.Name, SourceFile.Document.Path);
+  const Tree: Syntax.Pool := SourceFile.Tree;
+  var Slots: array of int64 := [];
+  var Child: int64 := Syntax.Read(Tree, SourceFile.Root).FirstChild;
+  while (Child >= 0) and (Child <> SourceFile.ProgramBody) do
+    const NodeId: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, NodeId);
+    Child := Item.NextSibling;
+    const Marks: Annotations.Markers := Annotations.Read(Tree, Item);
+    if Item.Exported and (UnitSymbols.ActiveUnit() <> '') and (Item.Tag = Nodes.Kind.CLibrary) then
+      SourceOrigin.FailAt(
+        Item.StartByte,
+        'A C library is private to its unit; export its routines instead'
+      );
+    end if;
+
+    const IsRoutine: boolean := Item.Tag in [Nodes.Kind.Routine, Nodes.Kind.CImport];
+    const IsType: boolean := IsTypeDecl(Item.Tag);
+    if Marks.Present and not IsType and not IsRoutine then
+      SourceOrigin.FailAt(
+        Marks.Position,
+        'Annotations require a type declaration, record member or routine'
+      );
+    end if;
+
+    if Marks.EntryPresent and not IsRoutine then
+      SourceOrigin.FailAt(Marks.Position, 'Runtime.Entry requires a runtime routine');
+    end if;
+
+    if Item.Tag = Nodes.Kind.CLibrary then
+      Ffi.LibraryDeclaration(Tree, Item);
+    elsif IsType then
+      Slots := Slots + PrepareType(Tree, NodeId, Item, Marks);
+    elsif IsRoutine then
+      const IsFunction: boolean := Item.Modifier = 'function';
+      const IsGeneric: boolean := Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) >= 0;
+      if Marks.Present and IsGeneric then
+        SourceOrigin.FailAt(Marks.Position, 'Annotations require a non-generic routine');
+      end if;
+
+      if IsGeneric then
+        const Index: int64 := Templates.RegisterGenericRoutine(Tree, Item, '', IsFunction);
+        Bindings.Declare(Item.Name, Item.NameStart, Sym.Symbol.Routine(Index));
+      else
+        const Signature: RoutineSymbols.RoutineHeading := TypeSyntax.Heading(
+          Tree,
+          Item,
+          IsFunction,
+          false
+        );
+        const Index: int64 := if Shared then
+          RuntimeMembers.Resolve(
+            SourceFile.Heading.Name + '.' + Signature.Name, Signature.ResultType,
+            Signature.ParamTypes, Signature.ParamModes, Marks.Runtime, Signature.Start
+          )
+        else
+          ImageRoutines.ReserveFunction()
+        end if;
+        Bindings.Declare(Signature.Name, Signature.Start, Sym.Symbol.Routine(Index));
+        RoutineSymbols.RecordRoutine(
+          Index,
+          Signature.ResultType,
+          Signature.ParamNames,
+          Signature.ParamTypes,
+          Signature.ParamModes
+        );
+        if Marks.Runtime then
+          ImageRoutines.MarkRuntime(Index);
+        end if;
+
+        if Marks.EntryPresent and not Shared then
+          if not Marks.Runtime then
+            SourceOrigin.FailAt(Marks.Position, 'Runtime.Entry requires Runtime.Routine');
+          end if;
+
+          SourceOrigin.At(Marks.Position);
+          EntryBindings.Bind(Index, Marks.Entry, Signature.ResultType, Signature.ParamTypes);
+        end if;
+
+        Slots := Slots + [Index];
+        if (Item.Tag = Nodes.Kind.CImport) and Marks.Present then
+          const SaveError: boolean := CTypes.HasSaveError(NodeId);
+          const ValidRuntime: boolean := Marks.Runtime and not Marks.EntryPresent
+            and (Marks.Values.Length() = 0);
+          const ValidSaveError: boolean := SaveError and not Marks.Runtime
+            and not Marks.EntryPresent and (Marks.Values.Length() = 1);
+          if not ValidRuntime and not ValidSaveError then
+            SourceOrigin.FailAt(
+              Marks.Position,
+              'An external routine accepts only Runtime.Routine or C.SaveError'
+            );
+          end if;
+        end if;
+      end if;
+    elsif (Item.Modifier = 'external') or (Item.Tag = Nodes.Kind.ConstraintType) then
+      continue;
+    elsif Item.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.ConstDecl] then
+      const Index: int64 := ImageRoutines.ReserveFunction();
+      RoutineSymbols.RecordRoutine(Index, ImageWire.VoidType, [], [], []);
+      ReserveGlobal(Tree, Item, Index);
+      Slots := Slots + [Index];
+    else
+      SourceOrigin.FailAt(Item.StartByte, 'Expected a declaration');
+    end if;
+  end while;
+
+  return Slots;
+end function;
+
+procedure AnnotateRoutine(Tree: Syntax.Pool; Marks: Annotations.Markers; Slot: int64; Name: string);
+begin
+  const SourceBytes: array of uint8 := SourceOrigin.Document().Text;
+  var Entries: array of Arguments.Application := Marks.Values;
+  for I: int64 := 0 to Entries.Length() - 1 do
+    const Row: Arguments.Application := Entries[I];
+    if Row.Start < 0 then
+      continue;
+    end if;
+    const Heading: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Slot);
+    if Heading.ResultType <> ImageWire.VoidType then
+      SourceOrigin.FailAt(Row.Start, 'BindArguments requires a procedure');
+    end if;
+
+    for Mode: int64 in Heading.ParameterModes do
+      if Mode <> ImageWire.ModeValue then
+        SourceOrigin.FailAt(Row.Start, 'BindArguments requires value parameters');
+      end if;
+    end for;
+
+    const Wrapper: int64 := ImageRoutines.ReserveFunction();
+    SourceOrigin.At(Row.Start);
+    Val.ResetFrameState();
+    Calls.CallRoutine(Expr.Emit, Tree, Row.NodeId, Row.Start, Slot, None, true);
+    discard ImageRoutines.Emit(ImageWire.OpReturnVoid, 0, 0, 0, 0);
+    ImageRoutines.FinishFunctionAt(
+      Wrapper,
+      '$reflection.binding'.ToUtf8Bytes(),
+      ImageTypes.SignatureType(ImageWire.VoidType, []),
+      0
+    );
+    var Bytes: array of uint8 := [];
+    for At: int64 := Row.Start to Row.Past - 1 do
+      Bytes := Bytes + [SourceBytes[At]];
+    end for;
+
+    Entries[I] := Row with
+      Wrapper := Wrapper;
+      Text := Bytes;
+      Source := SourceOrigin.PositionAt(Row.Start);
+    end with;
+  end for;
+
+  Annotations.RegisterRoutine(
+    Marks with
+      Values := Entries;
+    end with, Slot, Name
+  );
+end procedure;
+
+// Each field default is evaluated in the declaration's scope when called by a constructor.
+procedure RecordFieldDeclaration(
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Name: string;
+  Slots: array of int64;
+  var SlotCursor: int64
+);
+begin
+  const TypeId: int64 := FirstNonAnnotation(Tree, Item);
+  if (TypeId < 0) or (TypeId = Item.LastChild) then
+    return;
+  end if;
+  const FieldType: int64 := TypeSyntax.TypeOf(TypeId);
+  const Slot: int64 := Slots[SlotCursor];
+  SlotCursor := SlotCursor + 1;
+  Val.ResetFrameState();
+  ImageRoutines.CurrentResult := FieldType;
+  Val.Expected := FieldType;
+  const FieldKey: string := UnitSymbols.ScopedName(Name + '.' + Item.Name);
+
+  Expr.Emit(Tree, Item.LastChild);
+
+  Val.CoerceSubrange(FieldType);
+  Val.ExpectType(FieldType, 'Field default has a different type');
+  if ImageTypes.TypeOwns(FieldType) then
+    Ownership.RequireOwnedValue(
+      Val.ResultBorrowed,
+      'Field default cannot return a scoped or borrowed resource'
+    );
+  end if;
+
+  discard ImageRoutines.Emit(ImageWire.OpReturn, Val.ResultRegister, 0, 0, 0);
+  ImageRoutines.FinishFunctionAt(
+    Slot, FieldKey.ToUtf8Bytes(),
+    ImageTypes.SignatureType(FieldType, []), 0
+  );
+end procedure;
+
+// A program-level `var` or `const` with a required type. Its initializer becomes its own function.
+procedure GlobalDeclaration(
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Mutable: boolean;
+  Initializer: int64
+);
+begin
+  const GlobalKey: string := UnitSymbols.ScopedName(Item.Name);
+  const TypeId: int64 := FirstNonAnnotation(Tree, Item);
+  const Bound: int64 := TypeSyntax.TypeOf(TypeId);
+  if ImageTypes.TypeOwns(Bound) then
+    SourceOrigin.FailAt(Item.NameStart, 'Globals cannot hold resource values');
+  end if;
+
+  Val.ResetFrameState();
+  ImageRoutines.CurrentResult := Bound;
+  Val.Expected := Bound;
+
+  Expr.Emit(Tree, Item.LastChild);
+
+  Val.CoerceSubrange(Bound);
+  Val.ExpectType(Bound, 'Initializer has a different type');
+  discard ImageRoutines.Emit(ImageWire.OpReturn, Val.ResultRegister, 0, 0, 0);
+
+  const Signature: int64 := ImageTypes.SignatureType(Bound, []);
+  const Origin: int64 := ImageRoutines.CallableOrigin(Val.ResultRegister);
+  ImageRoutines.FinishFunctionAt(Initializer, GlobalKey.ToUtf8Bytes(), Signature, 0);
+  if not Mutable then
+    Globals.RecordOrigin(Initializer, Origin);
+  end if;
+end procedure;
+
+// Compile RecordNode's methods and field defaults into their reserved Slots in source order.
+public procedure RecordDeclaration(
+  Tree: Syntax.Pool;
+  RecordNode: Nodes.Node;
+  Name: string;
+  Slots: array of int64;
+  var SlotCursor: int64
+);
+begin
+  var Child: int64 := RecordNode.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Item.NextSibling;
+    if not (Item.Tag in [Nodes.Kind.Field, Nodes.Kind.Method]) then
+      continue;
+    end if;
+
+    if Item.Tag = Nodes.Kind.Field then
+      RecordFieldDeclaration(Tree, Item, Name, Slots, var SlotCursor);
+    elsif Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) < 0 then
+      const Slot: int64 := Slots[SlotCursor];
+      SlotCursor := SlotCursor + 1;
+      Routines.EmitDeclaration(Tree, Item, Name + '.', Slot, false);
+    end if;
+  end while;
+end procedure;
+
+// Compile Source's declarations in syntax order.
+public procedure CompileDeclarations(Source: Sem.UnitSemantics);
+begin
+  const SourceFile: Syntax.SyntaxFile := Source.Source;
+  DataTypes.Prepare(SourceFile);
+  const Slots: array of int64 := Prepare(SourceFile);
+  const Tree: Syntax.Pool := SourceFile.Tree;
+  var SlotCursor: int64 := 0;
+  var Child: int64 := Syntax.Read(Tree, SourceFile.Root).FirstChild;
+  while (Child >= 0) and (Child <> SourceFile.ProgramBody) do
+    Inputs.OnPulse();
+    const NodeId: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, NodeId);
+    Child := Item.NextSibling;
+    const Markers: Annotations.Markers := Annotations.Read(Tree, Item);
+    if Item.Exported and (UnitSymbols.ActiveUnit() <> '') then
+      UnitSymbols.ExportName(Item.Name);
+    end if;
+
+    if Item.Tag in [Nodes.Kind.Routine, Nodes.Kind.CImport] then
+      if Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) < 0 then
+        const Slot: int64 := Slots[SlotCursor];
+        SlotCursor := SlotCursor + 1;
+        if Slot < Archive.Selected.Members.Length() then
+          continue;
+        end if;
+
+        const SaveError: boolean := (Item.Tag = Nodes.Kind.CImport) and CTypes.HasSaveError(NodeId);
+        Routines.EmitDeclaration(Tree, Item, '', Slot, SaveError);
+        if Markers.Present and (Item.Tag <> Nodes.Kind.CImport) then
+          AnnotateRoutine(Tree, Markers, Slot, Item.Name);
+        end if;
+      end if;
+    elsif Item.Modifier = 'external' then
+      continue;
+    elsif Item.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.ConstDecl] then
+      const Slot: int64 := Slots[SlotCursor];
+      SlotCursor := SlotCursor + 1;
+      GlobalDeclaration(Tree, Item, Item.Tag = Nodes.Kind.VarDecl, Slot);
+    elsif Item.Tag = Nodes.Kind.RecordType then
+      if Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) < 0 then
+        RecordDeclaration(Tree, Item, Item.Name, Slots, var SlotCursor);
+      end if;
+    end if;
+  end while;
+end procedure;
+
+end unit;
+

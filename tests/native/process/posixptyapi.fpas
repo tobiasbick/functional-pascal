@@ -1,0 +1,345 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Process.PosixPtyApi;
+
+#if target.os = 'linux'
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+uses Tests.Native.Process.PtyBytes as Raw;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__errno_location';
+
+@Rt.Routine
+function OpenPath(Path: Mem.Address; Flags: int32; Mode: uint32): int32 external LibC name 'open';
+
+@Rt.Routine
+function GrantPt(Master: int32): int32 external LibC name 'grantpt';
+
+@Rt.Routine
+function UnlockPt(Master: int32): int32 external LibC name 'unlockpt';
+
+@Rt.Routine
+function PtsNameR(
+  Master: int32;
+  Buffer: Mem.Address;
+  Capacity: uint64
+): int32 external LibC name 'ptsname_r';
+
+@Rt.Routine
+function IoctlAddr(
+  Descriptor: int32;
+  Request: uint64;
+  Value: Mem.Address
+): int32 external LibC name 'ioctl';
+
+@Rt.Routine
+function IoctlInt(
+  Descriptor: int32;
+  Request: uint64;
+  Value: int32
+): int32 external LibC name 'ioctl';
+
+@Rt.Routine
+function GetTermios(Descriptor: int32; Mode: Mem.Address): int32 external LibC name 'tcgetattr';
+
+@Rt.Routine
+function Fork(): int32 external LibC name 'fork';
+
+@Rt.Routine
+function Setsid(): int32 external LibC name 'setsid';
+
+@Rt.Routine
+function Dup2(FromFd: int32; ToFd: int32): int32 external LibC name 'dup2';
+
+@Rt.Routine
+function Execv(Executable: Mem.Address; Argv: Mem.Address): int32 external LibC name 'execv';
+
+@Rt.Routine
+procedure RawExit(Code: int32) external LibC name '_exit';
+
+@Rt.Routine
+function CloseFd(Descriptor: int32): int32 external LibC name 'close';
+
+@Rt.Routine
+function ReadFd(
+  Descriptor: int32;
+  Buffer: Mem.Address;
+  Count: uint64
+): int64 external LibC name 'read';
+
+@Rt.Routine
+function WriteFd(
+  Descriptor: int32;
+  Buffer: Mem.Address;
+  Count: uint64
+): int64 external LibC name 'write';
+
+@Rt.Routine
+function PollFd(
+  Entries: Mem.Address;
+  Count: uint64;
+  Timeout: int32
+): int32 external LibC name 'poll';
+
+@Rt.Routine
+function WaitPid(
+  Pid: int32;
+  Status: Mem.Address;
+  Options: int32
+): int32 external LibC name 'waitpid';
+
+@Rt.Routine
+function Kill(Pid: int32; Signal: int32): int32 external LibC name 'kill';
+
+@Rt.Routine
+function LastError(): int32;
+begin
+  return cast (Mem.LoadU64(Errno(), cast 0 as uint64) and cast $ffffffff as uint64) as int32;
+end function;
+
+// Set the PTY window size in cells using TIOCSWINSZ.
+@Rt.Routine
+public function SetWindowSize(Master: int32; Columns: uint64; Rows: uint64): boolean;
+begin
+  const Size: Mem.Address := Mem.Stack(8);
+  Mem.Zero(Size, cast 8 as uint64);
+  Raw.WriteU16(Size, cast 0 as uint64, Rows);
+  Raw.WriteU16(Size, cast 2 as uint64, Columns);
+  return IoctlAddr(Master, cast $5414 as uint64, Size) = cast 0 as int32;
+end function;
+
+// Stop any surviving process group, close PTY descriptors, and free State.
+@Rt.Routine
+public procedure ReleaseState(State: Mem.Address);
+begin
+  if State = Mem.NullAddress then
+    return;
+  end if;
+
+  const Master: int32 := Raw.ReadI32(State, cast 0 as uint64);
+  const Slave: int32 := Raw.ReadI32(State, cast 4 as uint64);
+  const Pid: int32 := Raw.ReadI32(State, cast 8 as uint64);
+  if Pid > cast 0 as int32 and Raw.ReadU32(State, cast 12 as uint64) = cast 0 as uint64 then
+    const Status: Mem.Address := Mem.Stack(8);
+    discard Kill(-Pid, cast 9 as int32);
+    discard Kill(Pid, cast 9 as int32);
+    while WaitPid(Pid, Status, cast 0 as int32) < cast 0 as int32
+      and LastError() = cast 4 as int32 do
+      null;
+    end while;
+  end if;
+
+  if Master >= cast 0 as int32 then
+    discard CloseFd(Master);
+  end if;
+
+  if Slave >= cast 0 as int32 then
+    discard CloseFd(Slave);
+  end if;
+
+  Mem.Free(State);
+end procedure;
+
+// Create a PTY pair, record initial termios, and fork/exec Executable in a new session.
+@Rt.Routine
+public function SpawnInPty(
+  Executable: Mem.Address;
+  Argv: Mem.Address;
+  Columns: uint64;
+  Rows: uint64
+): Mem.Address;
+begin
+  const State: Mem.Address := Mem.Allocate(cast 96 as uint64);
+  if State = Mem.NullAddress then
+    return State;
+  end if;
+
+  Mem.Zero(State, cast 96 as uint64);
+  Raw.WriteU32(State, cast 0 as uint64, cast $ffffffff as uint64);
+  Raw.WriteU32(State, cast 4 as uint64, cast $ffffffff as uint64);
+  const Master: int32 := OpenPath(Mem.Text('/dev/ptmx'), cast $80102 as int32, cast 0 as uint32);
+  if Master < cast 0 as int32 then
+    Mem.Free(State);
+    return Mem.NullAddress;
+  end if;
+
+  Raw.WriteU32(State, cast 0 as uint64, cast Master as uint64);
+  const SlavePath: Mem.Address := Mem.Stack(128);
+  Mem.Zero(SlavePath, cast 128 as uint64);
+  if GrantPt(Master) <> cast 0 as int32 or UnlockPt(Master) <> cast 0 as int32
+    or PtsNameR(Master, SlavePath, cast 128 as uint64) <> cast 0 as int32
+    or not SetWindowSize(Master, Columns, Rows)
+  then
+    ReleaseState(State);
+    return Mem.NullAddress;
+  end if;
+
+  const Slave: int32 := OpenPath(SlavePath, cast $80102 as int32, cast 0 as uint32);
+  if Slave < cast 0 as int32 then
+    ReleaseState(State);
+    return Mem.NullAddress;
+  end if;
+
+  Raw.WriteU32(State, cast 4 as uint64, cast Slave as uint64);
+  if GetTermios(Slave, Mem.AddressFromBits(Mem.AddressBits(State) + cast 24 as uint64)) <>
+    cast 0 as int32
+  then
+    ReleaseState(State);
+    return Mem.NullAddress;
+  end if;
+
+  const Pid: int32 := Fork();
+  if Pid < cast 0 as int32 then
+    ReleaseState(State);
+    return Mem.NullAddress;
+  end if;
+
+  if Pid = cast 0 as int32 then
+    discard Setsid();
+    const ChildSlave: int32 := OpenPath(SlavePath, cast 2 as int32, cast 0 as uint32);
+    if ChildSlave < cast 0 as int32 then
+      RawExit(cast 126 as int32);
+    end if;
+
+    discard IoctlInt(ChildSlave, cast $540e as uint64, cast 0 as int32);
+    discard Dup2(ChildSlave, cast 0 as int32);
+    discard Dup2(ChildSlave, cast 1 as int32);
+    discard Dup2(ChildSlave, cast 2 as int32);
+    if ChildSlave > cast 2 as int32 then
+      discard CloseFd(ChildSlave);
+    end if;
+
+    discard CloseFd(Master);
+    discard CloseFd(Slave);
+    discard Execv(Executable, Argv);
+    RawExit(cast 127 as int32);
+  end if;
+
+  Raw.WriteU32(State, cast 8 as uint64, cast Pid as uint64);
+  return State;
+end function;
+
+// Poll and read available bytes from the PTY master.
+@Rt.Routine
+public function PollReadMaster(
+  State: Mem.Address;
+  Buffer: Mem.Address;
+  Capacity: uint64;
+  TimeoutMs: int32
+): int64;
+begin
+  const Master: int32 := Raw.ReadI32(State, cast 0 as uint64);
+  const Entry: Mem.Address := Mem.Stack(8);
+  Raw.WriteU32(Entry, cast 0 as uint64, cast Master as uint64);
+  Raw.WriteU32(Entry, cast 4 as uint64, cast 1 as uint64);
+  if PollFd(Entry, cast 1 as uint64, TimeoutMs) <= cast 0 as int32 then
+    return cast 0 as int64;
+  end if;
+
+  const Count: int64 := ReadFd(Master, Buffer, Capacity);
+  return if Count < cast 0 as int64 then
+    cast 0 as int64
+  else
+    Count
+  end if;
+end function;
+
+// Write Count bytes to the PTY master descriptor.
+@Rt.Routine
+public function WriteAllMaster(State: Mem.Address; Buffer: Mem.Address; Count: uint64): boolean;
+begin
+  const Master: int32 := Raw.ReadI32(State, cast 0 as uint64);
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    const Written: int64 := WriteFd(
+      Master,
+      Mem.AddressFromBits(Mem.AddressBits(Buffer) + Offset),
+      Count - Offset
+    );
+    if Written > cast 0 as int64 then
+      Offset := Offset + cast Written as uint64;
+    elsif Written < cast 0 as int64 and LastError() = cast 4 as int32 then
+      null;
+    else
+      return false;
+    end if;
+  end while;
+
+  return true;
+end function;
+
+// Poll waitpid without blocking and record the exit status when the child terminates.
+@Rt.Routine
+public function CheckExited(State: Mem.Address): boolean;
+begin
+  if Raw.ReadU32(State, cast 12 as uint64) <> cast 0 as uint64 then
+    return true;
+  end if;
+
+  const Pid: int32 := Raw.ReadI32(State, cast 8 as uint64);
+  const Status: Mem.Address := Mem.Stack(8);
+  if WaitPid(Pid, Status, cast 1 as int32) <> Pid then
+    return false;
+  end if;
+
+  const RawStatus: uint64 := Raw.ReadU32(Status, cast 0 as uint64);
+  const Signal: uint64 := RawStatus and cast 127 as uint64;
+  const Code: uint64 := if Signal = cast 0 as uint64 then
+    (RawStatus shr cast 8 as uint64) and cast 255 as uint64
+  else
+    Signal
+  end if;
+  // Offset 12 holds 1 after a normal exit and 2 after a signal exit.
+  Raw.WriteU32(
+    State,
+    cast 12 as uint64,
+    if Signal = cast 0 as uint64 then
+      cast 1 as uint64
+    else
+      cast 2 as uint64
+    end if
+  );
+  Mem.StoreU64(State, cast 16 as uint64, Code);
+  return true;
+end function;
+
+// Read termios c_lflag on the PTY slave.
+@Rt.Routine
+public function ReadLocalFlags(State: Mem.Address): uint64;
+begin
+  const Mode: Mem.Address := Mem.Stack(64);
+  Mem.Zero(Mode, cast 64 as uint64);
+  if GetTermios(Raw.ReadI32(State, cast 4 as uint64), Mode) <> cast 0 as int32 then
+    return cast $ffffffffffffffff as uint64;
+  end if;
+
+  return Raw.ReadU32(Mode, cast 12 as uint64);
+end function;
+
+// Compare current slave termios fields against the saved initial state.
+@Rt.Routine
+public function SameTermios(State: Mem.Address): boolean;
+begin
+  const Mode: Mem.Address := Mem.Stack(64);
+  Mem.Zero(Mode, cast 64 as uint64);
+  if GetTermios(Raw.ReadI32(State, cast 4 as uint64), Mode) <> cast 0 as int32 then
+    return false;
+  end if;
+
+  const Saved: Mem.Address := Mem.AddressFromBits(Mem.AddressBits(State) + cast 24 as uint64);
+  return Raw.ReadU32(Mode, cast 0 as uint64) = Raw.ReadU32(Saved, cast 0 as uint64)
+    and Raw.ReadU32(Mode, cast 4 as uint64) = Raw.ReadU32(Saved, cast 4 as uint64)
+    and Raw.ReadU32(Mode, cast 8 as uint64) = Raw.ReadU32(Saved, cast 8 as uint64)
+    and Raw.ReadU32(Mode, cast 12 as uint64) = Raw.ReadU32(Saved, cast 12 as uint64)
+    and Mem.LoadU8(Mode, cast 22 as uint64) = Mem.LoadU8(Saved, cast 22 as uint64)
+    and Mem.LoadU8(Mode, cast 23 as uint64) = Mem.LoadU8(Saved, cast 23 as uint64);
+end function;
+#endif
+
+end unit;
+

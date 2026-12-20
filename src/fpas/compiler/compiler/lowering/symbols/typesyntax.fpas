@@ -1,0 +1,195 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Symbols.TypeSyntax;
+
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Lowering.Types as CheckedLayout;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Model as Semantics;
+uses Compiler.Semantic.Types as SemanticTypes;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Validate a parameter name at Position, permitting Self only when AllowSelf is true.
+public function ParameterName(Name: string; Position: int64; AllowSelf: boolean): string;
+begin
+  if Name = 'Self' then
+    if not AllowSelf then
+      Origin.FailAt(Position, 'Self is only the first parameter of an instance method');
+    end if;
+
+    return Name;
+  end if;
+
+  if Tokens.IsKeyword(Name) then
+    Origin.FailAt(Position, 'Reserved keyword cannot be used as an identifier: ' + Name);
+  end if;
+
+  return Name;
+end function;
+
+// Return the checked type parameters of Item in Tree, starting with Inherited.
+public function TypeParameters(
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Inherited: array of Generics.TypeParameter
+): array of Generics.TypeParameter;
+begin
+  var Parameters: array of Generics.TypeParameter := Inherited;
+  var Names: dict of string to boolean := [:];
+  for Param: Generics.TypeParameter in Inherited do
+    Names[Param.Name] := true;
+  end for;
+  const World: Semantics.WorkspaceSemantics := Context.Workspace();
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Param: Nodes.Node := Syntax.Read(Tree, Child);
+    if Param.Tag = Nodes.Kind.TypeParameter then
+      if Tokens.IsKeyword(Param.Name) then
+        Origin.FailAt(
+          Param.NameStart,
+          'Reserved keyword cannot be used as an identifier: ' + Param.Name
+        );
+      end if;
+
+      if (Param.Name in Names) or (Param.Name in Generics.TypeBindings) then
+        Origin.FailAt(Param.NameStart, 'Duplicate type parameter ' + Param.Name);
+      end if;
+
+      Names[Param.Name] := true;
+      const Id: int64 := Context.Declaration(Child);
+      const Info: SemanticTypes.TypeInfo := SemanticTypes.Read(
+        World.TypeTable,
+        Semantics.SymbolAt(World, Id).TypeId
+      );
+      const Constraint: int64 := case Info.Bound of
+        when SemanticTypes.Constraint.EqualValue: Generics.EquatableConstraint;
+        when SemanticTypes.Constraint.OrderedValue: Generics.ComparableConstraint;
+        when SemanticTypes.Constraint.NumberValue: Generics.NumericConstraint;
+        when SemanticTypes.Constraint.IntegralValue: Generics.IntegralConstraint;
+        when SemanticTypes.Constraint.PrintValue: Generics.PrintableConstraint;
+        when SemanticTypes.Constraint.ErrorFamily: Generics.ErrorConstraint;
+        when SemanticTypes.Constraint.Declared: Generics.DeclaredConstraint;
+        when SemanticTypes.Constraint.Unconstrained: Generics.Unconstrained;
+      end case;
+      if (Param.FirstChild >= 0) and (Constraint = Generics.Unconstrained) then
+        const Restriction: Nodes.Node := Syntax.Read(Tree, Param.FirstChild);
+        Origin.FailAt(Restriction.NameStart, 'Unknown type constraint ' + Restriction.Name);
+      end if;
+
+      Parameters := Parameters + [
+        Generics.TypeParameter(Name := Param.Name, Constraint := Constraint)
+      ];
+    end if;
+
+    Child := Param.NextSibling;
+  end while;
+
+  return Parameters;
+end function;
+
+// Lower checked type node Id in the active unit into an image layout.
+public function TypeOf(Id: int64): int64;
+begin
+  return DescribedType(Id, false);
+end function;
+
+// Lower Id, allowing an opaque declaration as the target of an alias.
+public function DescribedType(Id: int64; AllowOpaque: boolean): int64;
+begin
+  const Node: Nodes.Node := Syntax.Read(Context.Tree(), Id);
+  const Position: int64 := Node.StartByte;
+  const Info: Semantics.Expression := Context.Expression(Id);
+  const Resolved: int64 := if Info.TypeValue and (Node.Name <> 'void') then
+    Info.TypeId
+  else
+    SemanticTypes.Pending
+  end if;
+  case CheckedLayout.Layout(Context.Workspace(), Resolved, Position) of
+    when Some(const Described: int64):
+      if not AllowOpaque and (ImageTypes.TypePart(Described, 0) = ImageWire.KindOpaque) then
+        Origin.FailAt(Position, 'An opaque C type can only appear as a cpointer target');
+      end if;
+
+      return Described;
+    when None:
+      Origin.FailAt(Position, 'Unresolved type layout');
+  end case;
+end function;
+
+// Lay out the signature of Item in Tree. AllowSelf permits an instance receiver.
+public function Heading(
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  IsFunction: boolean;
+  AllowSelf: boolean
+): RoutineSymbols.RoutineHeading;
+begin
+  const Anonymous: boolean := Item.Tag in [Nodes.Kind.Closure, Nodes.Kind.CallableType];
+  const Start: int64 := if Anonymous then
+    Item.StartByte
+  else
+    Item.NameStart
+  end if;
+  var Name: string := '';
+  if not Anonymous then
+    if Tokens.IsKeyword(Item.Name) then
+      Origin.FailAt(Start, 'Reserved keyword cannot be used as an identifier: ' + Item.Name);
+    end if;
+
+    Name := Item.Name;
+  end if;
+
+  var Names: array of string := [];
+  var Starts: array of int64 := [];
+  var Parameters: array of int64 := [];
+  var Modes: array of int64 := [];
+  var ResultType: int64 := ImageWire.VoidType;
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Formal: Nodes.Node := Syntax.Read(Tree, Child);
+    if Formal.Tag = Nodes.Kind.Parameter then
+      const ParamName: string := ParameterName(
+        Formal.Name,
+        Formal.NameStart,
+        AllowSelf and (Names.Length() = 0)
+      );
+      const Layout: int64 := TypeOf(Formal.FirstChild);
+      const ByVar: boolean := Formal.Modifier = 'var';
+      const Owned: boolean := ImageTypes.TypeOwns(Layout);
+      if ByVar and Owned then
+        Origin.FailAt(Formal.NameStart, 'A resource cannot be passed as a var parameter');
+      end if;
+
+      Names := Names + [ParamName];
+      Starts := Starts + [Formal.NameStart];
+      Parameters := Parameters + [Layout];
+      Modes := Modes + [
+        if ByVar then
+          ImageWire.ModeVar
+        elsif Owned then
+          ImageWire.ModeResource
+        else
+          ImageWire.ModeValue
+        end if
+      ];
+    elsif IsFunction and Nodes.IsType(Formal.Tag) then
+      ResultType := TypeOf(Child);
+    end if;
+
+    Child := Formal.NextSibling;
+  end while;
+
+  return RoutineSymbols.RoutineHeading(
+    Name := Name, Start := Start, ParamStarts := Starts, ParamNames := Names,
+    ParamTypes := Parameters, ParamModes := Modes, ResultType := ResultType
+  );
+end function;
+
+end unit;
+

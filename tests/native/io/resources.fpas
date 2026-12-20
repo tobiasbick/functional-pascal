@@ -1,0 +1,78 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-resource-slots)
+
+unit Tests.Native.Io.Resources;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ScheduledReadCannotCaptureAnOwner();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'capture.fpas',
+    'program Capture; uses Std.Execution.Tasks as Tasks; uses Std.Net.Sockets as Net;' +
+    'function Check(Scope: Tasks.Scope): result of (boolean, Net.SocketError); begin ' +
+    'using const Socket: Net.UdpSocket := try Net.BindUdp(Net.Endpoint(Address := ''127.0.0.1'', Port := 0));' +
+    'discard Tasks.Start(Scope, function(): result of (Net.Datagram, Net.SocketError) begin ' +
+    'return Net.ReceiveFrom(Socket, 1, 1000); end function); return Ok(true); end function;' +
+    'begin discard Tasks.Run(Check, 1); end; end program;'
+  );
+  const Reason: string := 'FP3064: Closures cannot capture resource bindings';
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'capture.fpas'],
+    1
+  );
+  Harness.ExpectText(Checked.Diagnostic, [Reason]);
+  Harness.Reject(Work.Directory, 'capture.fpas', [Reason]);
+end procedure;
+
+@Test.Fact
+procedure ReusedSlotsDoNotHideAReaderWithTheSamePreferredIndex();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'data', 'ab');
+  const Path: string := Harness.Join(Work.Directory, 'data');
+  using const Oldest: File.Reader := File.OpenRead(Path).Unwrap();
+  Assert.Equal('a'.ToUtf8Bytes(), File.ReadChunk(Oldest, 1).Unwrap());
+
+  // The next 256 tokens cover every preferred slot, including the one held by Oldest.
+  for Index: int64 := 1 to 256 do
+    using const Current: File.Reader := File.OpenRead(Path).Unwrap();
+    Assert.Equal('a'.ToUtf8Bytes(), File.ReadChunk(Current, 1).Unwrap());
+  end for;
+
+  Assert.Equal('b'.ToUtf8Bytes(), File.ReadChunk(Oldest, 1).Unwrap());
+end procedure;
+
+// Keep each reader in scope until the deepest call has checked the oldest reader.
+procedure KeepReadersOpen(Path: string; Oldest: File.Reader; Remaining: int64);
+begin
+  using const Input: File.Reader := File.OpenRead(Path).Unwrap();
+  if Remaining = 1 then
+    Assert.Equal('b'.ToUtf8Bytes(), File.ReadChunk(Oldest, 1).Unwrap());
+  else
+    KeepReadersOpen(Path, Oldest, Remaining - 1);
+  end if;
+
+  Assert.Equal('a'.ToUtf8Bytes(), File.ReadChunk(Input, 1).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure OlderFileHandlesRemainUsableWith513Open();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'data', 'ab');
+  const Path: string := Harness.Join(Work.Directory, 'data');
+
+  using const Oldest: File.Reader := File.OpenRead(Path).Unwrap();
+  Assert.Equal('a'.ToUtf8Bytes(), File.ReadChunk(Oldest, 1).Unwrap());
+  KeepReadersOpen(Path, Oldest, 512);
+end procedure;
+
+end unit;
+

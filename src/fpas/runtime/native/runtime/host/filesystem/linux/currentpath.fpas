@@ -1,0 +1,68 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Linux.CurrentPath;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function CurrentDirectory(
+  Name: Mem.Address;
+  Capacity: uint64
+): Mem.Address external LibC name 'getcwd';
+
+// Return an owned absolute path for Count bytes of Name. Report errors in Reply.
+@Rt.Routine
+public function JoinCurrent(Name: Mem.Address; Count: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  const Directory: Mem.Address := CurrentDirectory(Mem.NullAddress, cast 0 as uint64); // glibc allocates the path.
+  if Directory = Mem.NullAddress then
+    Faults.Native(Reply, Faults.Last());
+    return Directory;
+  end if;
+  const Prefix: uint64 := Text.TextLength(Directory);
+  if Prefix = cast 0 as uint64 or Mem.LoadU8(Directory, cast 0 as uint64) <> cast 47 as uint8 then
+    Mem.Free(Directory);
+    Faults.Native(Reply, cast 22 as uint64); // EINVAL.
+    return Mem.NullAddress;
+  end if;
+  const SeparatorBytes: uint64 := if Mem.LoadU8(
+    Directory,
+    Prefix - cast 1 as uint64
+  ) = cast 47 as uint8
+  then
+    cast 0 as uint64
+  else
+    cast 1 as uint64
+  end if;
+  const Offset: uint64 := Prefix + SeparatorBytes;
+  var Combined: Mem.Address := Mem.NullAddress;
+  if Count < cast 18446744073709551615 as uint64 - Offset then
+    Combined := Mem.Allocate(Offset + Count + cast 1 as uint64);
+  end if;
+
+  if Combined = Mem.NullAddress then
+    Mem.Free(Directory);
+    Faults.Native(Reply, cast 12 as uint64); // ENOMEM.
+    return Combined;
+  end if;
+
+  Mem.Copy(Combined, Directory, Prefix);
+  if SeparatorBytes <> cast 0 as uint64 then
+    Mem.StoreU8(Combined, Prefix, cast 47 as uint8);
+  end if;
+
+  Mem.Copy(Addressing.At(Combined, Offset), Name, Count + cast 1 as uint64);
+  Mem.Free(Directory);
+  return Combined;
+end function;
+
+end unit;
+

@@ -1,0 +1,228 @@
+// [Documentation](../../../../../docs/pascal/std/ui/mvu.md#verification)
+
+unit Tests.Fpas.Std.Ui.Mvu.Composition;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Mvu.Composition as Composition;
+
+type JobFailure = error
+  Failed;
+end error;
+
+type HostRequest = Mvu.HostRequest of string;
+
+type Command = Mvu.Command of (int64, string);
+
+type Transition = Mvu.Transition of (string, int64, string);
+
+type BatchSession = Mvu.Session of (array of int64, int64, string, string);
+
+type BatchTransition = Mvu.Transition of (array of int64, int64, string);
+
+type ParentTransition = Mvu.Transition of (string, uint64, string);
+
+type ParentRequest = Mvu.HostRequest of string;
+
+var Runs: int64 := 0;
+
+function ParentMessage(Value: int64): uint64;
+begin
+  return cast (Value + 100) as uint64;
+end function;
+
+function ParentHost(Value: string): string;
+begin
+  return 'parent:' + Value;
+end function;
+
+function Compute(Value: int64): function(): int64;
+  function Execute(): int64;
+  begin
+    return Value * Value;
+  end function;
+
+begin
+  return Execute;
+end function;
+
+function BatchUpdate(Model: array of int64; Value: int64): BatchTransition;
+begin
+  if Value = 0 then
+    const First: Command := Command.Start('first', Compute(2));
+    const Second: Command := Command.Start('second', Compute(3));
+    return BatchTransition(Model := Model, Commands := [First, Second]);
+  end if;
+
+  return BatchTransition(Model := Model + [Value]);
+end function;
+
+procedure ObserveBatch(Model: array of int64; Request: HostRequest);
+begin
+  discard Model;
+  discard Request;
+end procedure;
+
+@Test.Fact
+procedure CompositionMapsWorkAndRequestsAndScopesFocus();
+  function Delayed(): int64;
+  begin
+    Runs := Runs + 1;
+    return 12;
+  end function;
+
+begin
+  Runs := 0;
+  const Custom: HostRequest := HostRequest.Custom('toast');
+  const Focus: HostRequest := HostRequest.Control(Mvu.HostAction.Focus('search'));
+  const Start: Command := Command.Start('load', Delayed);
+  const Cancel: Command := Command.Cancel('load');
+  const Show: Command := Command.Host(Custom);
+  const Select: Command := Command.Host(Focus);
+  const Child: Transition := Transition(
+    Model := 'child',
+    Commands := [Start, Cancel, Show, Select]
+  );
+  const Parent: Mvu.Transition of (string, uint64, string) := Composition.MapTransition(
+    Child, ParentMessage, ParentHost, 'section'
+  );
+
+  Assert.Equal('child', Parent.Model);
+  Assert.Equal(4, Parent.Commands.Length());
+  Assert.Equal(0, Runs);
+  case Parent.Commands[0] of
+    when Mvu.Command.Start(const Id: string, const Execute: function(): uint64):
+      Assert.Equal('section/load', Id);
+      Assert.Equal(cast 112 as uint64, Execute());
+    when Mvu.Command.StartStream(_, _), Mvu.Command.Cancel(_), Mvu.Command.Host(_):
+      panic('Expected mapped work.');
+  end case;
+
+  Assert.IsTrue(Parent.Commands[1] is Mvu.Command.Cancel('section/load'));
+  Assert.IsTrue(Parent.Commands[2] is Mvu.Command.Host(Mvu.HostRequest.Custom('parent:toast')));
+  Assert.IsTrue(
+    Parent.Commands[
+      3
+    ] is Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Focus('section/search')))
+  );
+  Assert.Equal(1, Runs);
+end procedure;
+
+@Test.Fact
+procedure ChildScrollRequestsResolveBothPathsAndAreConsumedInOrder();
+  function Update(Model: string; Message: uint64): ParentTransition;
+  begin
+    const To: Command := Command.Host(
+      HostRequest.Control(Mvu.HostAction.Scroll(Mvu.ScrollRequest.To('list', 20.0)))
+    );
+    const Reveal: Command := Command.Host(
+      HostRequest.Control(Mvu.HostAction.Scroll(Mvu.ScrollRequest.Reveal('list', 'body/item')))
+    );
+    const Child: Transition := Transition(Model := Model, Commands := [To, Reveal]);
+    return Composition.MapTransition(Child, ParentMessage, ParentHost, 'section');
+  end function;
+
+  procedure Notify(Model: string; Request: ParentRequest);
+  begin
+  end procedure;
+
+begin
+  var Session: Mvu.Session of (string, uint64, boolean, string) := Mvu.Start(
+    'model', Update, Notify, 1
+  );
+  const Input: uint64 := 0;
+  Mvu.Dispatch(var Session, Input);
+  const Commands: array of Mvu.ScrollRequest := Mvu.TakeScroll(var Session);
+  Assert.Equal(2, Commands.Length());
+  case Commands[0] of
+    when Mvu.ScrollRequest.To(const Id: string, const Offset: float32):
+      Assert.Equal('section/list', Id);
+      Assert.IsTrue(Offset = 20.0);
+    when Mvu.ScrollRequest.Reveal(_, _):
+      panic('Expected the scroll offset before the reveal request.');
+  end case;
+
+  Assert.IsTrue(Commands[1] is Mvu.ScrollRequest.Reveal('section/list', 'section/body/item'));
+  Assert.Equal(0, Mvu.TakeScroll(var Session).Length());
+end procedure;
+
+@Test.Fact
+procedure CompositionLiftsStreamingCommandsAndSubscriptions();
+  function Produce(Emit: procedure(Value: int64)): option of int64;
+  begin
+    Emit(1);
+    Emit(2);
+    return Some(3);
+  end function;
+
+  procedure Check(Work: function(Emit: procedure(Value: uint64)): option of uint64);
+  begin
+    const Values: Mailboxes.Mailbox of uint64 := Mailboxes.Open(2);
+    const Final: option of uint64 := Work(
+      procedure(Value: uint64) begin
+        Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(Values, Value));
+      end procedure
+    );
+    Assert.Equal(Some(cast 103 as uint64), Final);
+    Assert.IsTrue(Mailboxes.Receive(Values, 0) is Mailboxes.Delivery.Received(101));
+    Assert.IsTrue(Mailboxes.Receive(Values, 0) is Mailboxes.Delivery.Received(102));
+    Assert.IsTrue(Mailboxes.Receive(Values, 0) is Mailboxes.Delivery.TimedOut);
+  end procedure;
+
+begin
+  const Child: Command := Command.StartStream('load', Produce);
+  const Mapped: Mvu.Command of (uint64, string) := Composition.MapCommand(
+    Child, ParentMessage, ParentHost, 'section'
+  );
+  case Mapped of
+    when Mvu.Command.StartStream(const Id: string, const Work: function(
+      Emit: procedure(Value: uint64)
+    ): option of uint64):
+      Assert.Equal('section/load', Id);
+      Check(Work);
+    when Mvu.Command.Start(_, _), Mvu.Command.Cancel(_), Mvu.Command.Host(_):
+      panic('Expected mapped streaming work.');
+  end case;
+
+  const Source: Mvu.Subscription of int64 := Mvu.Subscription(Id := 'watch', Work := Produce);
+  const Sources: array of Mvu.Subscription of uint64 := Composition.MapSubscriptions(
+    [Source], ParentMessage, 'section'
+  );
+  Assert.Equal('section/watch', Sources[0].Id);
+  Check(Sources[0].Work);
+  Assert.Equal('search', Composition.ScopeId('', 'search'));
+  Assert.Equal(
+    'outer/inner/search',
+    Composition.ScopeId('outer', Composition.ScopeId('inner', 'search'))
+  );
+end procedure;
+
+@Test.Fact
+procedure NativeTaskBatchKeepsJobOrder();
+  function Execute(Work: Mvu.Job of int64): result of (int64, JobFailure);
+  begin
+    return Ok(Mvu.Run(Work));
+  end function;
+
+begin
+  const Empty: array of int64 := [];
+  var Session: BatchSession := Mvu.Start(Empty, BatchUpdate, ObserveBatch, 2);
+  Mvu.Dispatch(var Session, 0);
+  const First: Mvu.Job of int64 := Mvu.TakeWork(var Session).Unwrap();
+  const Second: Mvu.Job of int64 := Mvu.TakeWork(var Session).Unwrap();
+  const Messages: array of int64 := Tasks.MapBounded([First, Second], 2, Execute).Unwrap();
+  Assert.Equal([4, 9], Messages);
+  Assert.Equal(Empty, Mvu.Model(Session));
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, First, Some(Messages[0])));
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, Second, Some(Messages[1])));
+  discard Mvu.Advance(var Session);
+  discard Mvu.Advance(var Session);
+  Assert.Equal([4, 9], Mvu.Model(Session));
+  Assert.Equal(0, Mvu.Snapshot(Session).Work.Length());
+end procedure;
+
+end unit;
+

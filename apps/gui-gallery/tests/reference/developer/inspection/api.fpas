@@ -1,0 +1,140 @@
+// [Documentation](../../../../docs/reference.md)
+
+unit Tests.Reference.Developer.Inspection.Api;
+
+uses Std.Interop.C as C;
+
+uses Tests.Reference.Developer.Inspection.Native as T;
+uses Tests.Reference.Developer.Native as N;
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// Draw Tests for Id in Ui with Options and Rows, Count. Return the native Test result.
+public function Tests(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Rows: cpointer of T.TestCase;
+  Count: int32;
+  Options: cpointer of T.Box
+): T.TestResult external Cui name 'cui_test_explorer_ex';
+
+// Draw Stack for Id in Ui with Options and Frames, Count. Return the native Frame result.
+public function Stack(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Frames: cpointer of T.StackFrame;
+  Count: int32;
+  Options: cpointer of T.StackOptions
+): T.FrameResult external Cui name 'cui_stack_trace_ex';
+
+// Draw Blame for Id in Ui with Options and Lines, Owners, Count, Revisions, Total. Return the native Blame result.
+public function Blame(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Lines: cpointer of N.Text;
+  Owners: cpointer of int32;
+  Count: int32;
+  Revisions: cpointer of T.Revision;
+  Total: int32;
+  Options: cpointer of T.BlameOptions
+): T.BlameResult external Cui name 'cui_blame_ex';
+
+// Draw Coverage for Id in Ui with Options and Files, Count. Return the native Coverage result.
+public function Coverage(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Files: cpointer of T.FileStats;
+  Count: int32;
+  Options: cpointer of T.CoverageOptions
+): T.CoverageResult external Cui name 'cui_coverage_ex';
+
+// Draw Regex for Id in Ui with Options and Pattern, Capacity, Subject, Size. Return the native Regex result.
+public function Regex(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Pattern: N.Text;
+  Capacity: C.Size;
+  Subject: N.Text;
+  Size: C.Size;
+  Options: cpointer of T.RegexOptions
+): T.RegexResult external Cui name 'cui_regex_tester_ex';
+
+// Draw RequestBar for Id in Ui with Options and Method, Url, Size. Return the native Request result.
+public function RequestBar(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Method: cpointer of int32;
+  Url: N.Text;
+  Size: C.Size;
+  Options: cpointer of T.RequestOptions
+): T.RequestResult external Cui name 'cui_request_bar_ex';
+
+// Draw Api for Id in Ui with Options and Rows, Count. Return the native Api result.
+public function Api(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Rows: cpointer of T.Endpoint;
+  Count: int32;
+  Options: cpointer of T.ApiOptions
+): T.ApiResult external Cui name 'cui_api_explorer_ex';
+
+// Draw Flags for Id in Ui with Options and Rows, Count, Environments, Total. Return the native Flag result.
+public function Flags(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Rows: cpointer of T.Flag;
+  Count: int32;
+  Environments: cpointer of N.Text;
+  Total: int32;
+  Options: cpointer of T.Box
+): T.FlagResult external Cui name 'cui_feature_flags_ex';
+
+// Draw Uptime for Id in Ui with Options and Services, Count. Return the native Day result.
+public function Uptime(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Services: cpointer of T.Service;
+  Count: int32;
+  Options: cpointer of T.DayOptions
+): T.DayResult external Cui name 'cui_uptime_ex';
+
+// Draw Histogram for Id in Ui with Options and Start, Bucket, Count, Layers, Total, First, Last. Return the native Time result.
+public function Histogram(
+  Ui: Raw.Context;
+  Id: N.Text;
+  Start: float64;
+  Bucket: float64;
+  Count: int32;
+  Layers: cpointer of T.Series;
+  Total: int32;
+  First: cpointer of float64;
+  Last: cpointer of float64;
+  Options: cpointer of T.TimeOptions
+): T.TimeResult external Cui name 'cui_time_histogram_ex';
+
+// Show Status, Seconds and Bytes in Ui.
+public procedure Response(
+  Ui: Raw.Context;
+  Status: int32;
+  Seconds: float64;
+  Bytes: float64
+) external Cui name 'cui_response_status';
+
+// Read up to Capacity query Rows from Url. Return their count.
+public function Parse(
+  Url: N.Text;
+  Rows: cpointer of uint8;
+  Capacity: int32
+): int32 external Cui name 'cui_url_params';
+
+// Apply Count Rows to Url. Return whether the result fits Size bytes.
+public function WriteUrl(
+  Url: N.Text;
+  Size: C.Size;
+  Rows: cpointer of uint8;
+  Count: int32
+): boolean external Cui name 'cui_url_set_params';
+
+end unit;
+

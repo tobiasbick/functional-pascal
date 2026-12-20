@@ -1,0 +1,55 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-process.md#signal-subscriptions)
+
+unit Native.Runtime.Host.Children.Signals;
+
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.Host.Waiting as Waiting;
+uses Native.Runtime.Termination as Termination;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Open the single subscription while its host slot is reserved.
+@Rt.Routine
+public procedure Open(Reply: Mem.Address);
+begin
+  const Gate: Mem.Address := Sync.Open(cast 0 as uint64);
+  if Gate = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  Termination.SetSubscription(Gate);
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Gate);
+end procedure;
+
+// Wait for availability. The dispatcher takes the event when it publishes a successful reply.
+@Rt.Routine
+public procedure Wait(Timeout: uint64; Reply: Mem.Address; Cancel: Mem.Address);
+begin
+  const Started: uint64 := Waiting.Start(Timeout, Reply);
+  while not Faults.Failed(Reply) and not Waiting.Cancelled(Cancel, Reply) do
+    if Termination.Available() then
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, cast 1 as uint64);
+      return;
+    end if;
+    const Delay: uint64 := Waiting.Slice(Started, Timeout, Reply);
+    if Delay = cast 0 as uint64 then
+      return;
+    end if;
+
+    Waiting.Pause(Delay, Reply);
+  end while;
+end procedure;
+
+// Detach the subscription and restore automatic handling of an unobserved request.
+@Rt.Routine
+public procedure Close(Gate: Mem.Address);
+begin
+  Termination.SetSubscription(Mem.NullAddress);
+  Sync.Close(Gate, cast 0 as uint64);
+end procedure;
+
+end unit;
+

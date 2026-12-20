@@ -1,0 +1,47 @@
+// [Documentation](../../../../docs/pascal/std/execution/tasks.md#verification)
+
+program TasksEnded;
+
+uses Std.Execution.Tasks as Tasks;
+
+type Fault = error
+  Refused;
+end error;
+
+function Quick(): function(Environment: int64): result of (int64, Fault);
+  function Execute(Value: int64): result of (int64, Fault);
+  begin
+    return Ok(Value);
+  end function;
+
+begin
+  return Execute;
+end function;
+
+// Return the handle of a started task, which outlives its scope.
+function Escape(
+  Within: Tasks.Scope;
+  Value: int64
+): result of (Tasks.Handle of (int64, Fault), Fault);
+begin
+  return Ok(
+    Tasks.Start(
+      Within, function(): result of (int64, Fault) begin
+        return Quick()(Value);
+      end function
+    )
+  );
+end function;
+
+begin
+  const Task: Tasks.Handle of (int64, Fault) := Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of (Tasks.Handle of (int64, Fault), Fault) begin
+      return Escape(WithinScope, 1);
+    end function, 1
+  ).Unwrap();
+  // A handle is valid only while its scope runs.
+  discard Tasks.Poll(Task);
+end;
+
+end program;
+

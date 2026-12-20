@@ -1,0 +1,28 @@
+// [Documentation](../README.md#time)
+
+program ClockDemo;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const Started: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const Epoch: uint64 := Time.UnixSeconds().Unwrap();
+  const Finished: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  Console.WriteLn('Unix seconds: ' + Format.UInt64(Epoch, Format.Radix.Decimal));
+  Console.WriteLn(
+    'Clock read took ' + Format.UInt64(Finished - Started, Format.Radix.Decimal) + ' ns'
+  );
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

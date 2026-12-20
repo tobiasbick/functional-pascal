@@ -1,0 +1,131 @@
+// [Documentation](../../../../docs/pascal/std/reflection.md)
+
+program ReflectionDemo;
+
+uses Std.Reflection as Reflect;
+uses Std.Test.Assert as Assert;
+
+uses Example.Api as Api;
+
+type TextBox = Api.Box of string;
+
+type NumberBox = Api.Box of int64;
+
+type NumberAction = procedure(Value: int64);
+
+type EmptyAction = procedure();
+
+function RouteOf(MethodName: string): option of Api.Route;
+begin
+  const Handler: Reflect.MethodInfo := try Api.Users.typeinfo.GetMethod(MethodName);
+  return Handler.GetAnnotation(Api.Route.typeinfo);
+end function;
+
+procedure CheckBoxField(BoxType: Reflect.TypeInfo; ValueType: Reflect.TypeInfo);
+begin
+  const ValueField: Reflect.FieldInfo := BoxType.GetFields()[0];
+  Assert.Equal(ValueType.GetId(), ValueField.GetTypeId());
+  case ValueField.GetAnnotation(Api.Route.typeinfo) of
+    when Some(const Entry: Api.Route):
+      Assert.Equal('/box/value', Entry.Value);
+    when None:
+      panic('missing generic field annotation');
+  end case;
+end procedure;
+
+procedure CheckRoutine();
+begin
+  const Entries: array of Reflect.RoutineInfo := Reflect.GetRoutines();
+  Assert.Equal(1, Entries.Length());
+  const Entry: Reflect.RoutineInfo := Entries[0];
+  Assert.Equal('Example.Api.Save', Entry.GetName());
+  Assert.Equal(NumberAction.typeinfo.GetId(), Entry.GetSignatureId());
+  Assert.IsNone(Entry.AsCallable(EmptyAction.typeinfo));
+  const Tags: array of Api.Tag := Entry.GetAnnotations(Api.Tag.typeinfo);
+  Assert.Equal(['first', 'second'], [Tags[0].Name, Tags[1].Name]);
+  case Entry.AsCallable(NumberAction.typeinfo) of
+    when Some(const Save: procedure(Arg0: int64)):
+      Save(7);
+    when None:
+      panic('missing routine callable');
+  end case;
+
+  Assert.Equal(7, Api.Saved);
+  const Bindings: array of Reflect.Binding := Entry.GetBindings(Api.CallWith.typeinfo);
+  Assert.Equal(2, Bindings.Length());
+  Bindings[0].Run();
+  Assert.Equal(5, Api.Saved);
+  Bindings[1].Run();
+  Assert.Equal(42, Api.Saved);
+end procedure;
+
+begin
+  const UsersType: Reflect.TypeInfo := Api.Users.typeinfo;
+  CheckRoutine();
+  Assert.Equal('Example.Api.Users', UsersType.GetName());
+  Assert.Equal('Std.Reflection.RetentionPolicy', Reflect.RetentionPolicy.typeinfo.GetName());
+  Assert.Equal(1, UsersType.GetFields().Length());
+  Assert.Equal(2, UsersType.GetMethods().Length());
+  Assert.IsNone(UsersType.GetField('Hidden'));
+  Assert.IsNone(UsersType.GetMethod('HiddenMethod'));
+  Assert.IsNone(UsersType.GetField('id'));
+  Assert.IsNone(UsersType.GetMethod('LIST'));
+  Assert.IsNone(RouteOf('ById'));
+  Assert.IsNone(RouteOf('Missing'));
+  Assert.NotEqual(TextBox.typeinfo.GetId(), NumberBox.typeinfo.GetId());
+  CheckBoxField(TextBox.typeinfo, string.typeinfo);
+  CheckBoxField(NumberBox.typeinfo, int64.typeinfo);
+
+  case RouteOf('List') of
+    when Some(const MatchRoute: Api.Route):
+      Assert.Equal('/users', MatchRoute.Value);
+      Assert.Equal('GET', MatchRoute.Verb);
+      Assert.Equal(0, MatchRoute.Priority);
+      Assert.IsTrue(MatchRoute.Enabled);
+    when None:
+      panic('missing method annotation');
+  end case;
+
+  case UsersType.GetAnnotation(Api.Route.typeinfo) of
+    when Some(const TypeRoute: Api.Route):
+      Assert.Equal('/api', TypeRoute.Value);
+      Assert.Equal('POST', TypeRoute.Verb);
+      Assert.Equal(-42, TypeRoute.Priority);
+      Assert.IsFalse(TypeRoute.Enabled);
+    when None:
+      panic('missing type annotation');
+  end case;
+
+  case UsersType.GetField('Id') of
+    when Some(const IdField: Reflect.FieldInfo):
+      Assert.Equal(int64.typeinfo.GetId(), IdField.GetTypeId());
+      case IdField.GetAnnotation(Api.Route.typeinfo) of
+        when Some(const FieldRoute: Api.Route):
+          Assert.Equal('/id', FieldRoute.Value);
+        when None:
+          panic('missing field annotation');
+      end case;
+    when None:
+      panic('missing field');
+  end case;
+
+  case UsersType.GetMethod('ById') of
+    when Some(const Instance: Reflect.MethodInfo):
+      Assert.IsFalse(Instance.IsStatic());
+      Assert.Equal(string.typeinfo.GetId(), Instance.GetReturnTypeId());
+      Assert.Equal([string.typeinfo.GetId()], Instance.GetParameterTypeIds());
+    when None:
+      panic('missing instance method');
+  end case;
+
+  case UsersType.GetMethod('List') of
+    when Some(const StaticMethod: Reflect.MethodInfo):
+      Assert.IsTrue(StaticMethod.IsStatic());
+      Assert.IsNone(StaticMethod.GetAnnotation(Api.Internal.typeinfo));
+    when None:
+      panic('missing static method');
+  end case;
+end;
+
+end program;
+

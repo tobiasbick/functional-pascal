@@ -1,0 +1,347 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Build.Units;
+
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Source.Diagnostics.Suggestions as Suggestions;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RejectsDuplicateProjectReferencePaths();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'main.fpas', 'program App; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'shared.fpas', 'unit Shared; end unit;');
+  Harness.Write(
+    Work.Directory, 'library.fpasproj',
+    '{"version":1,"name":"library","kind":"units","namespaces":["Shared"],"exports":["Shared"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["library.fpasproj",' +
+    Harness.JsonPath(Work.Directory, 'library.fpasproj') + ']}'
+  );
+  const Report: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'app.fpasproj'], 1);
+  Harness.ExpectText(Report.Diagnostic, ['Duplicate path in references']);
+end procedure;
+
+@Test.Fact
+procedure WorkspaceChecksSharedSourceInEachProjectContext();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'shared.fpas',
+    'unit Shared; uses Config as C; public function Read(): int64; ' +
+    'begin return C.Value(); end function; end unit;'
+  );
+  for Side: string in ['left', 'right'] do
+    const Folder: string := Harness.Join(Work.Directory, Side);
+    discard Directory.Create(Folder).Unwrap();
+    Harness.Write(
+      Folder, 'module.fpasproj',
+      '{"version":1,"name":"module","kind":"units","root":"..","namespaces":["Shared"],"exports":["Shared"],' +
+      '"references":["config.fpasproj"]}'
+    );
+    Harness.Write(
+      Folder, 'config.fpasproj',
+      '{"version":1,"name":"config","kind":"units","namespaces":["Config"],"exports":["Config"]}'
+    );
+    const Name: string := if Side = 'left' then
+      'Value'
+    else
+      'Other'
+    end if;
+    Harness.Write(
+      Folder, 'config.fpas',
+      'unit Config; public function ' + Name + '(): int64; begin return 1; end function; end unit;'
+    );
+  end for;
+
+  Harness.Write(
+    Work.Directory, 'both.workspace',
+    '{"version":1,"projects":["left/module.fpasproj","right/module.fpasproj"]}'
+  );
+  const Report: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'both.workspace'],
+    1
+  );
+  Harness.ExpectText(Report.Diagnostic, ['Unit does not export Value']);
+end procedure;
+
+@Test.Fact
+procedure RejectsCommaSeparatedImports();
+begin
+  Harness.RejectSource(
+    'program ImportList;'#10
+    'uses Std.Console as Console, Std.Process as Process;'#10
+    'begin null; end; end program;', ['fixture.fpas:2:28:', 'Expected ;']
+  );
+end procedure;
+
+@Test.Fact
+procedure ResolvesCaseDistinctNamesAndRejectsMismatchedUses();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'values.fpas', 'unit Values; public const Item: int64 := 1; ' +
+      'public const item: int64 := 2; end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'case-names.fpas', 'program CaseNames; uses Values as V; begin ' +
+      'const Begin: int64 := V.Item + V.item; if Begin <> 3 then panic(''Wrong binding''); end if; end; end program;'
+  );
+  Harness.Compile(Work.Directory, 'case-names.fpas', 'program.elf');
+  Harness.Run(Work.Directory, 'program.elf', [], 0, '', []);
+
+  Harness.RejectSource(
+    'Program CaseNames; begin null; end; end program;',
+    ['Expected unit or program']
+  );
+  Harness.RejectSource(
+    'program CaseNames; begin const Item: int64 := 1; discard item; end; end program;',
+    ['Unknown name item']
+  );
+  Harness.Write(
+    Work.Directory,
+    'wrong-unit.fpas',
+    'program CaseNames; uses values as V; begin null; end; end program;'
+  );
+  Harness.Reject(Work.Directory, 'wrong-unit.fpas', ['Expected unit values']);
+end procedure;
+
+@Test.Fact
+procedure ChecksEveryImportOfTheSameSourceInEitherOrder();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(Home, 'lib.fpas', 'unit Lib; end unit;');
+  Harness.Write(Home, 'other.fpas', 'unit Other; uses LIB as Api; end unit;');
+  const Direct: string := 'uses Lib as Api; ';
+  const Indirect: string := 'uses Other as Helper; ';
+  for Imports: string in [Direct + Indirect, Indirect + Direct] do
+    Harness.Write(Home, 'main.fpas', 'program Demo; ' + Imports + 'begin null; end; end program;');
+    Harness.Reject(Home, 'main.fpas', ['FP3000', 'Expected unit LIB, found Lib']);
+  end for;
+
+  Harness.Write(Home, 'other.fpas', 'unit Other; uses Lib as Api; end unit;');
+  Harness.Compile(Home, 'main.fpas', 'valid.exe');
+end procedure;
+
+@Test.Fact
+procedure ReportsCircularImportAtItsUseSite();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'a.fpas', 'unit A;'#10'uses B as Other;'#10'end unit;'#10);
+  Harness.Write(Work.Directory, 'b.fpas', 'unit B;'#10'uses A as Other;'#10'end unit;'#10);
+  Harness.Write(
+    Work.Directory,
+    'cycle.fpas',
+    'program Cycle;'#10'uses A as Start;'#10'begin null; end; end program;'
+  );
+  Harness.Reject(Work.Directory, 'cycle.fpas', ['b.fpas:2:6:', 'FP3006: Circular import of A']);
+end procedure;
+
+@Test.Fact
+procedure RejectsPrivateBindingOfAnImportedUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'private.fpas',
+    'unit Private;'#10'const Secret: int64 := 3;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'access.fpas',
+    'program Access;'#10'uses Private as Item;'#10'begin discard Item.Secret; end; end program;'
+  );
+  Harness.Reject(Work.Directory, 'access.fpas', ['Unit does not export Secret']);
+end procedure;
+
+@Test.Fact
+procedure SuggestsCloseExportsOfAnImportedUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'shapes.fpas',
+    'unit Shapes;'#10'public const Count: int64 := 3;'#10'const Counter: int64 := 4;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'use.fpas',
+    'program Use;'#10'uses Shapes as Item;'#10'begin discard Item.Cout; end; end program;'
+  );
+  Harness.Reject(
+    Work.Directory,
+    'use.fpas',
+    ['Unit does not export Cout', 'Did you mean Count? Available: Count.']
+  );
+end procedure;
+
+@Test.Fact
+procedure LimitsSuggestionsAfterRankingDistinctSpellings();
+begin
+  const Candidates: array of string := [
+    'getLongest', 'getLong', 'getFour', 'getCat', 'getDog', 'getA', 'got', 'GET', 'getA', 'get'
+  ];
+  const Expected: array of string := ['GET', 'getA', 'got', 'getCat', 'getDog'];
+  Assert.Equal(Expected, Suggestions.Closest('get', Candidates));
+end procedure;
+
+@Test.Fact
+procedure SuggestsCaseDistinctExportsAndFixesOnlyUnambiguousNames();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'program Use; uses Shapes as S; begin discard S.count; end; end program;';
+  Harness.Write(Work.Directory, 'use.fpas', Source);
+  Harness.Write(
+    Work.Directory, 'shapes.fpas',
+    'unit Shapes; public const Count: int64 := 3; public const COUNT: int64 := 4; end unit;'
+  );
+  const Ambiguous: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['check', '--json', 'use.fpas'], 1
+  );
+  Harness.ExpectText(Ambiguous.Output, ['Did you mean COUNT or Count?']);
+  Assert.DoesNotContainText('"fixes"', Ambiguous.Output);
+
+  Harness.Write(
+    Work.Directory,
+    'shapes.fpas',
+    'unit Shapes; public const Count: int64 := 3; end unit;'
+  );
+  const Single: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['check', '--fix', '--json', 'use.fpas'], 0
+  );
+  Assert.Equal('', Single.Diagnostic);
+  Assert.ContainsText(
+    'discard S.Count;',
+    File.ReadText(Harness.Join(Work.Directory, 'use.fpas')).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+procedure FreeRoutinesCanUsePrivateRecordMembersInTheirUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'boxes.fpas',
+    'unit Boxes; public type Box = record public Step: int64 := 1; Count: int64 := 0;'#10 +
+    'static function Make(): Box; begin return Box(Count := 2); end function;'#10 +
+    'function Read(Self: Box): int64; begin return Self.Count; end function; end record;'#10 +
+    'public function Next(B: Box): int64; begin var X: Box := Box.Make();'#10 +
+    'X.Count := X.Count + B.Step; return (X with Count := X.Read() + 1; end with).Read();'#10 +
+    'end function; end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program App; uses Boxes as M; begin var B: M.Box := M.Box(Step := 3); B.Step := B.Step + 1;'#10 +
+    'if M.Next(B) <> 7 then panic(''wrong count''); end if; end; end program;'
+  );
+  discard Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 0);
+  Harness.Compile(Work.Directory, 'main.fpas', 'program.elf');
+  Harness.Run(Work.Directory, 'program.elf', [], 0, '', []);
+  discard Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 0);
+end procedure;
+
+@Test.Fact
+procedure RejectsPrivateMethodOfAnImportedUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard File.Copy(
+    Harness.Fixture('compiler/record-methods/geometry.fpas'),
+    Harness.Join(Work.Directory, 'geometry.fpas')
+  ).Unwrap();
+  Harness.Write(
+    Work.Directory, 'private-method.fpas',
+    'program Access;'#10'uses Geometry as Shape;'#10'begin discard Shape.Point.Create(0).ReadCoordinate(); end; end program;'
+  );
+  Harness.Reject(Work.Directory, 'private-method.fpas', ['FP3014: Private method ReadCoordinate']);
+end procedure;
+
+@Test.Fact
+procedure MissingUnitNamesExpectedPath();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'missing-access.fpas',
+    'program MissingAccess;'#10'uses Missing.Dependency as Item;'#10'begin null; end; end program;'
+  );
+  Harness.Reject(
+    Work.Directory, 'missing-access.fpas', [
+      'missing-access.fpas:2:6:',
+      'Cannot read unit Missing.Dependency at ',
+      'missing/dependency.fpas'
+    ]
+  );
+end procedure;
+
+// A unit must sit in the file that its lowercase name segments select below the project root.
+@Test.Theory
+@Test.InlineData('lib/wrong.fpas')
+@Test.InlineData('lib/inner/base.fpas')
+@Test.InlineData('lib.fpas')
+@Test.InlineData('lib/Base.fpas')
+procedure RejectsMisplacedUnit(Path: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Directory.CreateAll(Harness.Join(Work.Directory, 'lib/inner')).Unwrap();
+
+  Harness.Write(Work.Directory, Path, 'unit Lib.Base;'#10'end unit;'#10);
+  Harness.Write(
+    Work.Directory, 'library.fpasproj',
+    '{"version":1,"name":"library","kind":"tests","namespaces":["Lib"]}'
+  );
+
+  const Report: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'library.fpasproj'],
+    1
+  );
+  Harness.ExpectText(
+    Report.Diagnostic,
+    [Path + ':1:6:', 'FP3000', 'Unit Lib.Base must be in a file whose path ends with lib/base.fpas']
+  );
+end procedure;
+
+@Test.Fact
+procedure AcceptsUnitWhoseNameEndsItsPath();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Directory.CreateAll(Harness.Join(Work.Directory, 'src/lib')).Unwrap();
+  Harness.Write(Work.Directory, 'src/lib/base.fpas', 'unit Lib.Base;'#10'end unit;'#10);
+  Harness.Write(
+    Work.Directory, 'library.fpasproj',
+    '{"version":1,"name":"library","kind":"units","root":"src","namespaces":["Lib"],"exports":["Lib.Base"]}'
+  );
+
+  discard Harness.Compiler(Work.Directory, ['check', 'library.fpasproj'], 0);
+end procedure;
+
+@Test.Fact
+procedure LoweringFailureReportsInternalCompilerCode();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  // Trigger the compiler's failure path in a child so its panic cannot stop the suite.
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program Probe; uses Compiler.Source.Diagnostics.Origin as Origin;'#10
+    'begin Origin.Fail(''missing lowering''); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'probe.fpasproj',
+    '{"version":1,"name":"probe","kind":"program","entry":"main.fpas","references":[' +
+    Harness.JsonPath(Harness.Repository(), 'src/fpas/compiler/compiler-source.fpasproj') + ']}'
+  );
+
+  const Failed: Harness.Execution := Harness.Compiler(Work.Directory, ['run', 'probe.fpasproj'], 1);
+  Harness.ExpectText(
+    Failed.Diagnostic,
+    ['input.fpas:1:1: FP9001: Internal compiler error: missing lowering']
+  );
+end procedure;
+
+end unit;
+

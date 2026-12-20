@@ -1,0 +1,427 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Objects;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Native.Runtime.Frames.Objects as FrameObjects;
+uses Native.Runtime.Heap as Storage;
+uses Native.Runtime.Index as Index;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Report a managed diagnostic with the native unwind path.
+@Rt.Routine
+public procedure Fail(Code: uint64);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Messages.ForCode(Code)),
+    cast 0 as uint64
+  );
+end procedure;
+
+// Resolve Value in Heap or on the active execution's frame chain.
+@Rt.Entry('resolve_object')
+@Rt.Routine
+public function Get(Heap: Mem.Address; Value: uint64): Mem.Address;
+begin
+  const Bucket: uint64 := ((Value shr cast 4 as uint64) xor (Value shr cast 6 as uint64)
+    xor (Value shr cast 16 as uint64))
+    and (Layout.HeapCacheSize - cast 1 as uint64);
+  const Offset: uint64 := Layout.HeapLookupCache + Bucket * Layout.WordSize;
+  const WorkerCells: Mem.Address := Threads.Current();
+  const Worker: boolean := WorkerCells <> Mem.NullAddress;
+  var Found: Mem.Address := if Worker then
+    Mem.NullAddress
+  else
+    Mem.LoadAddress(Heap, Offset)
+  end if;
+  if Worker or (Mem.AddressBits(Found) <> Value) then
+    Found := Index.Lookup(Heap, Value);
+    if not Worker then
+      Mem.StoreAddress(Heap, Offset, Found);
+    end if;
+  end if;
+
+  if Found = Mem.NullAddress then
+    const Cells: Mem.Address := if Worker then
+      WorkerCells
+    else
+      Mem.ExecutionCells()
+    end if;
+    const Execution: Mem.Address := Mem.LoadAddress(Cells, Layout.TaskStateCurrent);
+    if Execution <> Mem.NullAddress then
+      Found := FrameObjects.Find(Mem.LoadAddress(Execution, Layout.ExecutionFrames), Value);
+    end if;
+
+    if Found = Mem.NullAddress then
+      Fail(cast 1 as uint64);
+    end if;
+  end if;
+
+  return Found;
+end function;
+
+// Allocate a rooted caller's next object. It must root the result before another allocation.
+@Rt.Routine
+public function Allocate(ValueKind: uint64; Length: uint64; Bytes: uint64): Mem.Address;
+begin
+  return Mem.AddressFromBits(Mem.Service(cast 1 as uint64, ValueKind, Length, Bytes));
+end function;
+
+// Return the object kind from its packed kind and tag.
+@Rt.Routine
+public function Kind(ObjectAddress: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(ObjectAddress, Layout.ObjectKind) and cast 4294967295 as uint64;
+end function;
+
+// Return the object's tag.
+@Rt.Routine
+public function Tag(ObjectAddress: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(ObjectAddress, Layout.ObjectKind) shr cast 32 as uint64;
+end function;
+
+// Update the tag while retaining the object kind.
+@Rt.Routine
+public procedure SetTag(ObjectAddress: Mem.Address; Value: uint64);
+begin
+  Mem.StoreU64(
+    ObjectAddress,
+    Layout.ObjectKind,
+    Kind(ObjectAddress) or (Value shl cast 32 as uint64)
+  );
+end procedure;
+
+// Check whether ObjectAddress holds a release obligation.
+@Rt.Routine
+public function Owned(ObjectAddress: Mem.Address): boolean;
+begin
+  return Mem.LoadU8(ObjectAddress, Layout.ObjectOwned) <> cast 0 as uint8;
+end function;
+
+// Return whether ObjectAddress has only directly counted incoming references.
+@Rt.Routine
+public function Counted(ObjectAddress: Mem.Address): boolean;
+begin
+  return (Mem.LoadU8(ObjectAddress, Layout.ObjectExclusive) and cast 2 as uint8) <> cast 0 as uint8;
+end function;
+
+// The compiler invalidates the mutation permission at each potential alias.
+// Keep native handoff holds separate from live direct references.
+@Rt.Routine
+public function Exclusive(ObjectAddress: Mem.Address): boolean;
+begin
+  const Strong: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectStrong);
+  return ((Mem.LoadU8(
+    ObjectAddress,
+    Layout.ObjectExclusive
+  ) and cast 1 as uint8) <> cast 0 as uint8)
+    and ((Strong <= cast 1 as uint64)
+    or (Strong - cast 1 as uint64 <= Mem.LoadU64(ObjectAddress, Layout.ObjectDrops)))
+    and (Mem.LoadU8(ObjectAddress, Layout.ObjectWeak) = cast 0 as uint8);
+end function;
+
+// Record that the caller receives the only reference to the new object ObjectAddress.
+@Rt.Routine
+public procedure SetExclusive(ObjectAddress: Mem.Address);
+begin
+  Mem.StoreU8(
+    ObjectAddress, Layout.ObjectExclusive,
+    Mem.LoadU8(ObjectAddress, Layout.ObjectExclusive) or cast 1 as uint8
+  );
+end procedure;
+
+// Clear the exclusive flag of Value when it names a live heap object.
+@Rt.Routine
+public procedure ClearExclusive(Value: uint64);
+begin
+  if Value <> cast 0 as uint64 then
+    const Target: Mem.Address := Mem.AddressFromBits(Value);
+    if Mem.LoadU8(Target, Layout.ObjectExclusive) <> cast 0 as uint8 then
+      Mem.StoreU8(Target, Layout.ObjectExclusive, cast 0 as uint8);
+    end if;
+  end if;
+end procedure;
+
+// Clear the exclusive flag on Count reference elements of ObjectAddress starting at Start.
+@Rt.Routine
+public procedure ShareRange(ObjectAddress: Mem.Address; Start: uint64; Count: uint64);
+begin
+  var Position: uint64 := cast 0 as uint64;
+  while Position < Count do
+    ClearExclusive(ReadField(ObjectAddress, Start + Position));
+    Position := Position + cast 1 as uint64;
+  end while;
+end procedure;
+
+// Clear the exclusive flag on every reference child stored inside ObjectAddress.
+@Rt.Routine
+public procedure ShareChildren(ObjectAddress: Mem.Address);
+begin
+  const ValueKind: uint64 := Kind(ObjectAddress);
+  const Length: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectLength);
+  if ValueKind = Layout.KindReferenceArray then
+    ShareRange(ObjectAddress, cast 0 as uint64, Length);
+  elsif (ValueKind = Layout.KindRecord) or (ValueKind = Layout.KindVariant) then
+    var Mask: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectReferences);
+    var Position: uint64 := cast 0 as uint64;
+    while (Mask <> cast 0 as uint64) and (Position < Length) do
+      if (Mask and cast 1 as uint64) <> cast 0 as uint64 then
+        ClearExclusive(ReadField(ObjectAddress, Position));
+      end if;
+
+      Mask := Mask shr cast 1 as uint64;
+      Position := Position + cast 1 as uint64;
+    end while;
+  elsif ValueKind = Layout.KindDict then
+    const ValueTag: uint64 := Tag(ObjectAddress);
+    const RefKeys: boolean := (ValueTag and cast 1 as uint64) <> cast 0 as uint64;
+    const RefValues: boolean := (ValueTag and cast 2 as uint64) <> cast 0 as uint64;
+    if RefKeys or RefValues then
+      var Position: uint64 := cast 0 as uint64;
+      while Position < Length do
+        if RefKeys then
+          ClearExclusive(ReadField(ObjectAddress, Position));
+        end if;
+
+        if RefValues then
+          ClearExclusive(ReadField(ObjectAddress, Position + cast 1 as uint64));
+        end if;
+
+        Position := Position + cast 2 as uint64;
+      end while;
+    end if;
+  end if;
+end procedure;
+
+// Return the base of the object's fields.
+@Rt.Routine
+public function Fields(ObjectAddress: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(ObjectAddress, Layout.ObjectFields);
+end function;
+
+// Return the byte width for an array element type. Zero selects a word.
+@Rt.Routine
+public function Stride(Format: uint64): uint64;
+begin
+  if Format = 0 then
+    return Layout.WordSize;
+  elsif (Format = cast 1 as uint64) or (Format = Layout.TypeInt8) or (Format =
+    Layout.TypeUInt8)
+  then
+    return cast 1 as uint64;
+  elsif (Format = Layout.TypeFloat16) or (Format = Layout.TypeInt8 + cast 1 as uint64)
+    or (Format = Layout.TypeUInt8 + cast 1 as uint64)
+  then
+    return cast 2 as uint64;
+  elsif (Format = Layout.TypeFloat32) or (Format = Layout.TypeChar)
+    or (Format = Layout.TypeInt8 + cast 2 as uint64) or (Format = Layout.TypeUInt8 +
+    cast 2 as uint64)
+  then
+    return cast 4 as uint64;
+  end if;
+
+  return Layout.WordSize;
+end function;
+
+// Return a scalar element at a checked index. Keep floating-point bits unboxed.
+@Rt.Routine
+public function Scalar(Source: Mem.Address; Field: uint64): uint64;
+begin
+  const Format: uint64 := Tag(Source);
+  const Width: uint64 := Stride(Format);
+  var Raw: uint64 := 0;
+  if Width <= 2 then
+    const Offset: uint64 := Layout.ObjectFields + Field * Width;
+    Raw := cast Mem.LoadU8(Source, Offset) as uint64;
+    if Width = 2 then
+      Raw := Raw or (cast Mem.LoadU8(Source, Offset + 1) as uint64 shl 8);
+    end if;
+  else
+    const Bits: Mem.Address := Mem.Stack(8);
+    Mem.StoreU64(Bits, 0, 0);
+    Mem.Copy(Bits, Addressing.At(Source, Layout.ObjectFields + Field * Width), Width);
+    Raw := Mem.LoadU64(Bits, 0);
+  end if;
+
+  if (Format >= Layout.TypeInt8) and (Format < Layout.TypeInt128) then
+    const Sign: uint64 := cast 1 as uint64 shl (Width * cast 8 as uint64 - cast 1 as uint64);
+    if (Raw and Sign) <> cast 0 as uint64 then
+      return Raw or not (Sign - cast 1 as uint64);
+    end if;
+  end if;
+
+  return Raw;
+end function;
+
+// Return the word at a field index checked by the caller.
+@Rt.Routine
+public function ReadField(ObjectAddress: Mem.Address; Field: uint64): uint64;
+begin
+  return Mem.LoadU64(ObjectAddress, Layout.ObjectFields + Field * Layout.WordSize);
+end function;
+
+// Check whether a field belongs to the object's reference layout.
+@Rt.Routine
+public function ReferenceField(ObjectAddress: Mem.Address; Field: uint64): boolean;
+begin
+  const Shape: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectKind);
+  const ObjectKind: uint64 := Shape and cast 4294967295 as uint64;
+  if ObjectKind = Layout.KindReferenceArray then
+    return true;
+  end if;
+
+  if ObjectKind = Layout.KindDict then
+    return ((Shape shr (cast 32 as uint64 + (Field and cast 1 as uint64))) and cast 1 as uint64) <>
+      cast 0 as uint64;
+  end if;
+
+  return (Field < cast 64 as uint64) and ((Mem.LoadU64(
+    ObjectAddress,
+    Layout.ObjectReferences
+  ) shr Field) and cast 1 as uint64) <> cast 0 as uint64;
+end function;
+
+// Preserve the old reference fields of ObjectAddress before a bulk update.
+@Rt.Routine
+public procedure Changing(ObjectAddress: Mem.Address);
+begin
+  Storage.Changing(RuntimeState.Heap(), ObjectAddress);
+end procedure;
+
+// Store Value at Field of ObjectAddress after saving any previously published strong references.
+@Rt.Routine
+public procedure WriteField(ObjectAddress: Mem.Address; Field: uint64; Value: uint64);
+begin
+  const Offset: uint64 := Layout.ObjectFields + Field * Layout.WordSize;
+  if (Mem.LoadU8(ObjectAddress, Layout.ObjectState) <> cast 2 as uint8)
+    and ReferenceField(ObjectAddress, Field)
+  then
+    Changing(ObjectAddress);
+  end if;
+
+  Mem.StoreU64(ObjectAddress, Offset, Value);
+end procedure;
+
+// Compare Count bytes. Return 0 for less, 1 for equal, and 2 for greater.
+@Rt.Routine
+public function ByteOrder(Left: Mem.Address; Right: Mem.Address; Count: uint64): uint64;
+begin
+  var Position: uint64 := cast 0 as uint64;
+  while Position + cast 8 as uint64 <= Count do
+    if Mem.LoadU64(Left, Position) <> Mem.LoadU64(Right, Position) then
+      break;
+    end if;
+
+    Position := Position + cast 8 as uint64;
+  end while;
+
+  while Position < Count do
+    const A: uint8 := Mem.LoadU8(Left, Position);
+    const B: uint8 := Mem.LoadU8(Right, Position);
+    if A <> B then
+      return if A < B then
+        cast 0 as uint64
+      else
+        cast 2 as uint64
+      end if;
+    end if;
+
+    Position := Position + cast 1 as uint64;
+  end while;
+
+  return cast 1 as uint64;
+end function;
+
+// Hash an untraced byte span with a 32-bit FNV-1a accumulator.
+@Rt.Routine
+public function HashBytes(Bytes: Mem.Address; Count: uint64): uint64;
+begin
+  const Mask: uint64 := cast 4294967295 as uint64;
+  const Prime: uint64 := cast 16777619 as uint64;
+  var Digest: uint64 := cast 2166136261 as uint64;
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset + cast 4 as uint64 <= Count do
+    Digest := ((Digest xor cast Mem.LoadU8(Bytes, Offset) as uint64) * Prime) and Mask;
+    Digest := ((Digest xor cast Mem.LoadU8(
+      Bytes,
+      Offset + cast 1 as uint64
+    ) as uint64) * Prime) and Mask;
+    Digest := ((Digest xor cast Mem.LoadU8(
+      Bytes,
+      Offset + cast 2 as uint64
+    ) as uint64) * Prime) and Mask;
+    Digest := ((Digest xor cast Mem.LoadU8(
+      Bytes,
+      Offset + cast 3 as uint64
+    ) as uint64) * Prime) and Mask;
+    Offset := Offset + cast 4 as uint64;
+  end while;
+
+  while Offset < Count do
+    Digest := ((Digest xor cast Mem.LoadU8(Bytes, Offset) as uint64) * Prime) and Mask;
+    Offset := Offset + cast 1 as uint64;
+  end while;
+
+  return Digest;
+end function;
+
+// Read the packed 32-bit word at Offset, including at a four-byte aligned address.
+@Rt.Routine
+public function ReadU32(Base: Mem.Address; Offset: uint64): uint64;
+begin
+  return cast Mem.LoadU8(Base, Offset) as uint64 or (cast Mem.LoadU8(
+    Base,
+    Offset + cast 1 as uint64
+  ) as uint64 shl cast 8 as uint64)
+    or (cast Mem.LoadU8(Base, Offset + cast 2 as uint64) as uint64 shl cast 16 as uint64)
+    or (cast Mem.LoadU8(Base, Offset + cast 3 as uint64) as uint64 shl cast 24 as uint64);
+end function;
+
+// Resolve the signed 32-bit offset at Base + Offset, which counts from the end of that field.
+@Rt.Routine
+public function RelativeAddress(Base: Mem.Address; Offset: uint64): Mem.Address;
+begin
+  const EndAddress: uint64 := Mem.AddressBits(Base) + Offset + cast 4 as uint64;
+  const Relative: uint64 := ReadU32(Base, Offset);
+  return Mem.AddressFromBits(
+    if Relative < cast 2147483648 as uint64 then
+      EndAddress + Relative
+    else
+      EndAddress - (cast 4294967296 as uint64 - Relative)
+    end if
+  );
+end function;
+
+// Write the low 32 bits of Value at Offset.
+@Rt.Routine
+public procedure WriteU32(Base: Mem.Address; Offset: uint64; Value: uint64);
+begin
+  Mem.StoreU8(Base, Offset, cast (Value and cast 255 as uint64) as uint8);
+  Mem.StoreU8(
+    Base,
+    Offset + cast 1 as uint64,
+    cast ((Value shr cast 8 as uint64) and cast 255 as uint64) as uint8
+  );
+  Mem.StoreU8(
+    Base,
+    Offset + cast 2 as uint64,
+    cast ((Value shr cast 16 as uint64) and cast 255 as uint64) as uint8
+  );
+  Mem.StoreU8(
+    Base,
+    Offset + cast 3 as uint64,
+    cast ((Value shr cast 24 as uint64) and cast 255 as uint64) as uint8
+  );
+end procedure;
+
+end unit;
+

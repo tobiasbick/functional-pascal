@@ -1,0 +1,288 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.BorrowOrigins;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.BorrowGlobals as GlobalRoots;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Count or number checked var parameters of Graph using the formal Modes.
+// A null Ids buffer selects counting only. Resource parameters retain their checks.
+public function Entries(Graph: Ssa.Graph; Modes: array of uint64; Ids: Mem.Address): int64;
+begin
+  if (Modes.Length() <> Graph.ParameterCount) or (Modes.Length() = 0) then
+    return 0;
+  end if;
+  var Cursor: int64 := 0;
+  var Count: int64 := 0;
+  for I: int64 := 0 to Graph.EntrySlots.Length() - 1 do
+    if Graph.EntrySlots[I] < 0 then
+      if (I >= Graph.CaptureCount) and (Graph.EntryRoles[I] = Op.RoleBorrow)
+        and (Modes[I - Graph.CaptureCount] = cast 1 as uint64)
+      then
+        if Ids <> Mem.NullAddress then
+          Scratch.SetIdx(Ids, Graph.Blocks[0].Parameters[Cursor], Count);
+        end if;
+
+        Count := Count + 1;
+      end if;
+
+      Cursor := Cursor + 1;
+    end if;
+  end for;
+
+  return Count;
+end function;
+
+function Merge(Ids: Mem.Address; Dest: int64; Source: int64; Unknown: int64): boolean;
+begin
+  const Old: int64 := Scratch.GetIdx(Ids, Dest);
+  if (Old = Unknown) or (Source < 0) or (Old = Source) then
+    return false;
+  end if;
+
+  Scratch.SetIdx(
+    Ids, Dest, if Old < 0 then
+      Source
+    else
+      Unknown
+    end if
+  );
+  return true;
+end function;
+
+// Number the non-resource borrows of Graph after the EntryCount incoming
+// handles in Ids. Count is the total number of handles. Keep a block argument
+// exact only when every incoming value names the same handle.
+public procedure Resolve(Graph: Ssa.Graph; Ids: Mem.Address; EntryCount: int64; Count: int64);
+begin
+  for Id: int64 in Graph.Blocks[0].Parameters do
+    if (Graph.ValueRoles[Id] = Op.RoleBorrow) and (Scratch.GetIdx(Ids, Id) < 0) then
+      Scratch.SetIdx(Ids, Id, Count);
+    end if;
+  end for;
+
+  var Next: int64 := EntryCount;
+  var Copies: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      const D: int64 := Step.Destination;
+      if (D < 0) or ((Step.Kind <> Op.Borrow) and (Graph.ValueRoles[D] <> Op.RoleBorrow)) then
+        continue;
+      end if;
+
+      if (Step.Kind = Op.Borrow) and (Step.Aux0 <> cast 2 as uint64) then
+        Scratch.SetIdx(Ids, D, Next);
+        Next := Next + 1;
+      elsif Step.Kind = Op.CopyValue then
+        Copies := true;
+      else
+        Scratch.SetIdx(Ids, D, Count);
+      end if;
+    end for;
+  end for;
+
+  var Changed: boolean := Copies or (Graph.Blocks.Length() > 1);
+  while Changed do
+    Changed := false;
+    for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+      const Body: Ssa.Block := Graph.Blocks[B];
+      if Copies then
+        for Step: Ssa.Instruction in Body.Operations do
+          if (Step.Kind = Op.CopyValue) and (Graph.ValueRoles[
+            Step.Destination
+          ] = Op.RoleBorrow)
+          then
+            Changed := Merge(
+              Ids,
+              Step.Destination,
+              Scratch.GetIdx(Ids, Step.Inputs[0]),
+              Count
+            ) or Changed;
+          end if;
+        end for;
+      end if;
+
+      for Edge: Ssa.Edge in Body.Edges do
+        const Params: array of int64 := Graph.Blocks[Edge.Target].Parameters;
+        for I: int64 := 0 to Params.Length() - 1 do
+          if Graph.ValueRoles[Params[I]] = Op.RoleBorrow then
+            // A previous iteration can have a different dynamic instance.
+            const Source: int64 := if Edge.Target <= B then
+              Count
+            else
+              Scratch.GetIdx(Ids, Edge.Arguments[I])
+            end if;
+            Changed := Merge(Ids, Params[I], Source, Count) or Changed;
+          end if;
+        end for;
+      end for;
+    end for;
+  end while;
+
+  for Id: int64 := 0 to Graph.ValueRoles.Length() - 1 do
+    if Scratch.GetIdx(Ids, Id) = Count then
+      Scratch.SetIdx(Ids, Id, -1);
+    end if;
+  end for;
+end procedure;
+
+function IsPlaceOrBorrow(Role: uint64): boolean;
+begin
+  return (Role = Op.RolePlace) or (Role = Op.RoleBorrow);
+end function;
+
+// Merge Words from Src at SrcOff into Dst at DstOff. Return true if any bit changed.
+public function BitOrDiff(
+  Dst: Mem.Address;
+  DstOff: int64;
+  Src: Mem.Address;
+  SrcOff: int64;
+  Words: int64
+): boolean;
+begin
+  var Changed: boolean := false;
+  for W: int64 := 0 to Words - 1 do
+    const Prev: uint64 := Scratch.GetU64(Dst, DstOff + W);
+    const Next: uint64 := Prev or Scratch.GetU64(Src, SrcOff + W);
+    if Next <> Prev then
+      Scratch.SetU64(Dst, DstOff + W, Next);
+      Changed := true;
+    end if;
+  end for;
+
+  return Changed;
+end function;
+
+procedure SetAllBits(Base: Mem.Address; RowOff: int64; Count: int64);
+begin
+  for W: int64 := 0 to (Count + 63) div 64 - 1 do
+    Scratch.SetU64(Base, RowOff + W, not cast 0 as uint64);
+  end for;
+end procedure;
+
+// Fill SlotRoots and Derived for Graph using the resolved ValToBorrow indices.
+// Each root row spans SlotWords for SlotCount locals and dense Globals combined.
+// BorrowDest and BorrowInput map BorrowCount handles to their definitions and
+// sources. Each derivation row spans BorrowWords.
+public procedure Propagate(
+  Graph: Ssa.Graph;
+  Globals: GlobalRoots.Summary;
+  ValToBorrow: Mem.Address;
+  BorrowDest: Mem.Address;
+  BorrowInput: Mem.Address;
+  SlotRoots: Mem.Address;
+  SlotCount: int64;
+  SlotWords: int64;
+  Derived: Mem.Address;
+  BorrowCount: int64;
+  BorrowWords: int64
+);
+begin
+  for Id: int64 in Graph.Blocks[0].Parameters do
+    const Index: int64 := Scratch.GetIdx(ValToBorrow, Id);
+    if Index >= 0 then
+      Scratch.SetIdx(BorrowDest, Index, Id);
+      Scratch.BitSet(Derived, Id * BorrowWords, Index);
+    end if;
+  end for;
+
+  // Seed local-slot root sets and borrow-derivation sets.
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      const Dest: int64 := Step.Destination;
+      if (Step.Kind = Op.Borrow) and (Step.Aux0 <> cast 2 as uint64) and (Dest >= 0) then
+        const BIdx: int64 := Scratch.GetIdx(ValToBorrow, Dest);
+        Scratch.SetIdx(BorrowDest, BIdx, Dest);
+        Scratch.SetIdx(BorrowInput, BIdx, Step.Inputs[0]);
+        Scratch.BitSet(Derived, Dest * BorrowWords, BIdx);
+      elsif (Step.Kind = Op.LocalPlace) and (Dest >= 0) and (SlotWords > 0) then
+        Scratch.BitSet(SlotRoots, Dest * SlotWords, cast Step.Aux0 as int64);
+      elsif (Step.Kind = Op.GlobalPlace) and (Globals.Count > 0) then
+        const Root: int64 := Globals.Roots[cast Step.Aux0 as int64];
+        Scratch.BitSet(SlotRoots, Dest * SlotWords, SlotCount - Globals.Count + Root);
+      elsif (Dest >= 0) and IsPlaceOrBorrow(Graph.ValueRoles[Dest])
+        and not (Step.Kind in [
+        Op.GlobalPlace,
+        Op.FieldPlace,
+        Op.IndexPlace,
+        Op.CopyValue,
+        Op.Borrow
+      ])
+      then
+        if SlotWords > 0 then
+          SetAllBits(SlotRoots, Dest * SlotWords, SlotCount);
+        end if;
+
+        SetAllBits(Derived, Dest * BorrowWords, BorrowCount);
+      end if;
+    end for;
+  end for;
+
+  // Propagate root sets and borrow derivation across places, copies, borrows, and edges.
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        const Dest: int64 := Step.Destination;
+        if (Dest >= 0) and (Step.Kind in [Op.FieldPlace, Op.IndexPlace, Op.CopyValue, Op.Borrow])
+          and IsPlaceOrBorrow(Graph.ValueRoles[Dest])
+          and not ((Step.Kind = Op.Borrow) and (Step.Aux0 = cast 2 as uint64))
+        then
+          const Src: int64 := Step.Inputs[0];
+          if (SlotWords > 0) and BitOrDiff(
+            SlotRoots,
+            Dest * SlotWords,
+            SlotRoots,
+            Src * SlotWords,
+            SlotWords
+          )
+          then
+            Changed := true;
+          end if;
+
+          if BitOrDiff(Derived, Dest * BorrowWords, Derived, Src * BorrowWords, BorrowWords) then
+            Changed := true;
+          end if;
+        end if;
+      end for;
+
+      for Edge: Ssa.Edge in Body.Edges do
+        const Params: array of int64 := Graph.Blocks[Edge.Target].Parameters;
+        for At: int64 := 0 to Edge.Arguments.Length() - 1 do
+          const Target: int64 := Params[At];
+          if IsPlaceOrBorrow(Graph.ValueRoles[Target]) then
+            const Src: int64 := Edge.Arguments[At];
+            if (SlotWords > 0) and BitOrDiff(
+              SlotRoots,
+              Target * SlotWords,
+              SlotRoots,
+              Src * SlotWords,
+              SlotWords
+            )
+            then
+              Changed := true;
+            end if;
+
+            if BitOrDiff(
+              Derived,
+              Target * BorrowWords,
+              Derived,
+              Src * BorrowWords,
+              BorrowWords
+            )
+            then
+              Changed := true;
+            end if;
+          end if;
+        end for;
+      end for;
+    end for;
+  end while;
+end procedure;
+
+end unit;
+

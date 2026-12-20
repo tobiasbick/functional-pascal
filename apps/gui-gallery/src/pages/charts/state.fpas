@@ -1,0 +1,18 @@
+// [Documentation](../../../README.md#charts)
+
+unit Pages.Charts.State;
+
+// Values retained while the Charts page is hidden.
+public type State = record
+  // Render storage segments in a single color.
+  public Grayscale: boolean := false;
+end record;
+
+// Events from the Charts controls.
+public type Message = enum
+  // Set the Charts page palette.
+  SetGrayscale(Value: boolean);
+end enum;
+
+end unit;
+

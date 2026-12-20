@@ -1,0 +1,61 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Calls.GenericCalls;
+
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Targets.Context as Checked;
+uses Compiler.Lowering.Types as CheckedLayout;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// Return the concrete routine slot for template Index at NodeId using the checked type
+// substitutions. Position identifies the call or routine value in the caller's source.
+public function Specialize(Index: int64; NodeId: int64; Position: int64): int64;
+begin
+  const Template: Generics.GenericRoutine := Generics.GenericRoutines[0 - Index - 1];
+  const Call: Model.Expression := Checked.Expression(NodeId);
+  const World: Model.WorkspaceSemantics := Checked.Workspace();
+  if Call.SymbolId < 0 then
+    Origin.FailAt(Position, 'Cannot lower the checked specialization of ' + Template.Name);
+  end if;
+  const Target: Model.Symbol := Model.SymbolAt(World, Call.SymbolId);
+  if (Target.NameSpan.StartByte <> Template.NameStart)
+    or (Target.OwnerUnit <> Template.Definition.UnitId)
+  then
+    Origin.FailAt(Position, 'Cannot lower the checked specialization of ' + Template.Name);
+  end if;
+
+  var ByName: dict of string to int64 := [:];
+  for Substitution: Model.TypeSubstitution in Call.Substitutions do
+    const Formal: Types.TypeInfo := Types.Read(World.TypeTable, Substitution.ParameterType);
+    if Formal.Tag = Types.Kind.TypeParameter then
+      ByName[Model.SymbolAt(World, Formal.Declaration).Name] := Substitution.ArgumentType;
+    end if;
+  end for;
+
+  var Arguments: array of int64 := array.CreateFilled(
+    Template.Parameters.Length(),
+    ImageWire.VoidType
+  );
+  for Slot: int64 := 0 to Template.Parameters.Length() - 1 do
+    const Name: string := Template.Parameters[Slot].Name;
+    if Name in ByName then
+      case CheckedLayout.Layout(World, ByName[Name], Position) of
+        when Some(const Described: int64):
+          Arguments[Slot] := Described;
+          continue;
+        when None:
+          null;
+      end case;
+    end if;
+
+    Origin.FailAt(Position, 'Cannot infer type argument for ' + Name);
+  end for;
+
+  return Generics.InstantiateRoutine(Index, Arguments, Position);
+end function;
+
+end unit;
+

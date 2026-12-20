@@ -1,0 +1,55 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/temp.md)
+
+unit Std.Io.Fs.Temp;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+
+// Owned temporary file or directory. Bind it with `using const` for scoped cleanup.
+public type Entry = Native.Temporary;
+
+// Create an empty file with a unique name that starts with Prefix. Empty Parent selects the
+// system temporary directory. Empty Prefix selects '.fpas-'. Returns an entry or an I/O error.
+public function CreateFile(Parent: string; Prefix: string): result of (Entry, Fs.IoError);
+begin
+  return Native.CreateTemporary(Parent, Prefix, false);
+end function;
+
+// Create an empty directory with a unique name that starts with Prefix. Empty Parent selects the
+// system temporary directory. Empty Prefix selects '.fpas-'. Release deletes the directory tree.
+public function CreateDirectory(Parent: string; Prefix: string): result of (Entry, Fs.IoError);
+begin
+  return Native.CreateTemporary(Parent, Prefix, true);
+end function;
+
+// Return the absolute path of the owned temporary entry, or an I/O error.
+public function Path(Temporary: Entry): result of (string, Fs.IoError);
+begin
+  return Native.TemporaryManage(Temporary, 0, '');
+end function;
+
+// Keep the reserved entry at its current path when Temporary leaves scope.
+public function Keep(Temporary: Entry): result of (string, Fs.IoError);
+begin
+  return Native.TemporaryManage(Temporary, 1, '');
+end function;
+
+// Move the reserved entry to an unused destination on the same filesystem.
+// On success, Path returns the absolute destination and cleanup leaves it in place.
+public function Publish(Temporary: Entry; Destination: string): result of (string, Fs.IoError);
+begin
+  return Native.TemporaryManage(Temporary, 2, Destination);
+end function;
+
+// Synchronize a staged file and replace a writable regular file on the same filesystem.
+// If synchronization fails after publication, Path still reports Destination.
+public function PublishReplacingDurable(
+  Temporary: Entry;
+  Destination: string
+): result of (string, Fs.IoError);
+begin
+  return Native.TemporaryManage(Temporary, 3, Destination);
+end function;
+
+end unit;
+

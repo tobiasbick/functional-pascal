@@ -1,0 +1,16 @@
+// [Documentation](../../docs/behavior.md)
+
+unit Tests.Behavior.Pickers;
+
+uses Std.Test as Test;
+
+uses Tests.Support.Selection as Selection;
+
+@Test.Fact
+procedure RemoveOneLanguage();
+begin
+  Selection.RemoveOneLanguage();
+end procedure;
+
+end unit;
+

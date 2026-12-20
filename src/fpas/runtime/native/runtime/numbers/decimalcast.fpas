@@ -1,0 +1,146 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-numerics.md)
+
+unit Native.Runtime.Numbers.DecimalCast;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Numbers.Conversion as Casts;
+uses Native.Runtime.Numbers.Limbs as Big;
+uses Native.Runtime.Numbers.Real as Real;
+uses Native.Runtime.Numbers.Rounding as Round;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function ToInteger(
+  Target: uint64;
+  Pair: Mem.Address;
+  Scratch: Mem.Address;
+  Scale: int64;
+  Neg: boolean
+): uint64;
+begin
+  Big.Load(Scratch, Pair);
+  if Big.Count(Scratch) <> cast 0 as uint64 then
+    if Scale > 38 then
+      return cast 1 as uint64;
+    end if;
+
+    if Scale >= 0 then
+      Round.Grow(Scratch, cast 10 as uint64, cast Scale as uint64);
+    elsif Round.Drop(Scratch, cast 10 as uint64, cast -Scale as uint64) then
+      return cast 1 as uint64;
+    end if;
+
+    if Big.Count(Scratch) > cast 4 as uint64 then
+      return cast 1 as uint64;
+    end if;
+
+    Big.Save(Scratch, Pair);
+  end if;
+
+  return if Casts.ToInteger(Target, Pair, Neg) then
+    cast 0 as uint64
+  else
+    cast 1 as uint64
+  end if;
+end function;
+
+// Size of one scratch integer for a coefficient scaled by Radix^Scale.
+@Rt.Routine
+public function ScratchStride(Radix: uint64; Scale: int64): uint64;
+begin
+  const Magnitude: uint64 := cast if Scale < 0 then
+    -Scale
+  else
+    Scale
+  end if as uint64;
+  const Bits: uint64 := if Radix = cast 10 as uint64 then
+    Magnitude * cast 4 as uint64
+  else
+    Magnitude
+  end if;
+  return if Bits <= cast 256 as uint64 then
+    cast 136 as uint64
+  else
+    (Bits div cast 32 as uint64 + cast 17 as uint64) * cast 8 as uint64
+  end if;
+end function;
+
+// Express the coefficient at Pair scaled by Radix^Scale as a rational.
+@Rt.Routine
+public procedure Ratio(
+  Numerator: Mem.Address;
+  Denominator: Mem.Address;
+  Pair: Mem.Address;
+  Radix: uint64;
+  Scale: int64
+);
+begin
+  Big.Load(Numerator, Pair);
+  Big.SetSmall(Denominator, cast 1 as uint64);
+  if Big.Count(Numerator) = cast 0 as uint64 then
+    return;
+  end if;
+
+  if Scale > 0 then
+    Round.Grow(Numerator, Radix, cast Scale as uint64);
+  elsif Scale < 0 then
+    Round.Grow(Denominator, Radix, cast -Scale as uint64);
+  end if;
+end procedure;
+
+// Convert the exact encoding at Work to or from decimal in place. Return the numeric status.
+@Rt.Routine
+public function Convert(Source: uint64; Target: uint64; Work: Mem.Address): uint64;
+begin
+  if Source = Target then
+    return cast 0 as uint64;
+  end if;
+  const Neg: boolean := Casts.Negative(Source, Work);
+  const Scale: int64 := Casts.Unpack(Source, Work, Neg);
+  const Local: Mem.Address := Addressing.At(Work, cast 48 as uint64);
+  if Target < Layout.TypeFloat16 then
+    return ToInteger(Target, Work, Local, Scale, Neg);
+  end if;
+
+  // Fold a nonzero source exponent into a rational when the radices differ.
+  const Radix: uint64 := if Source = Layout.TypeDecimal then
+    cast 10 as uint64
+  else
+    cast 2 as uint64
+  end if;
+  const Stride: uint64 := ScratchStride(Radix, Scale);
+  const LocalFits: boolean := Stride = cast 136 as uint64;
+  const Scratch: Mem.Address := if LocalFits then
+    Local
+  else
+    Mem.Allocate(Stride * cast 3 as uint64)
+  end if;
+  if Scratch = Mem.NullAddress then
+    return cast 3 as uint64;
+  end if;
+
+  const Numerator: Mem.Address := Scratch;
+  const Denominator: Mem.Address := Addressing.At(Scratch, Stride);
+  const Coefficient: Mem.Address := Addressing.At(Scratch, Stride * cast 2 as uint64);
+  Ratio(Numerator, Denominator, Work, Radix, Scale);
+  const Status: uint64 := Real.Encode(
+    Target,
+    Numerator,
+    Denominator,
+    Coefficient,
+    Work,
+    0,
+    Neg,
+    true
+  );
+  if not LocalFits then
+    Mem.Free(Scratch);
+  end if;
+
+  return Status;
+end function;
+
+end unit;
+

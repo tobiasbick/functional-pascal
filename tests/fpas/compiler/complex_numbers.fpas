@@ -1,0 +1,20 @@
+// [Documentation](../../../docs/pascal/std/math/complex.md)
+
+program ComplexNumbers;
+
+uses Std.Math.Complex as C;
+
+begin
+  const Z: C.Value := C.Create(3.0, 4.0);
+  const W: C.Value := C.Create(1.0, -2.0);
+  if (Z * W <> C.Create(11.0, -2.0)) or (Z / W <> C.Create(-1.0, 2.0)) then
+    panic('Product or quotient');
+  end if;
+
+  if (-Z + Z - W <> -W) or ($"{Z + W:F1}" <> '4.0+2.0i') then
+    panic('Sum, negation or formatting');
+  end if;
+end;
+
+end program;
+

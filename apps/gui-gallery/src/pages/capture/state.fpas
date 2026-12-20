@@ -1,0 +1,22 @@
+// [Documentation](../../../README.md#capture)
+
+unit Pages.Capture.State;
+
+uses Std.Ui.Gui.Capture as Cap;
+
+// Values retained while the Capture page is hidden.
+public type State = record
+  // First accepted path from the primary dropzone.
+  public LastFile: string := '';
+end record;
+
+// Events from the Capture controls.
+public type Message = enum
+  // Forward Event from Target.
+  FileAction(Target: string; Event: Cap.Event);
+  // Report the pad snapshot in Value.
+  Signed(Value: Cap.Ink);
+end enum;
+
+end unit;
+

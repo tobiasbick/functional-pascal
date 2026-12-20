@@ -1,0 +1,341 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.AiPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Ai as A;
+uses Std.Ui.Gui.Icons as I;
+uses Std.Ui.Gui.Layout as Layout;
+
+uses Pages.Ai.State as D;
+uses Tests.Reference.Ai.Native as N;
+uses Tests.Reference.Charts.Visualization.Native as V;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Motion.Native as Fx;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Social.Native as Social;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+
+procedure Styled(Ui: Raw.Context; Caption: string; O: Native.TextOptions);
+begin
+  using const Value: C.Block of Native.TextOptions := C.Allocate(1);
+  Value.Store(0, O);
+  Native.Text(Ui, Text(Ui, Caption), Value.Address());
+end procedure;
+
+procedure Conversation(Ui: Raw.Context; S: D.State);
+begin
+  Section(Ui, 'Conversation', 'Reasoning, tool calls, an answer with sources, and the composer.');
+  using const Chat: C.Block of Social.Chat := C.Allocate(1);
+  Chat.Store(0, Social.Chat(Mine := true));
+  Social.Bubble(Ui, Text(Ui, D.Question), Chat.Address());
+  using const R: C.Block of N.Reason := C.Allocate(1);
+  R.Store(
+    0, N.Reason(
+      Thinking := S.Busy, Seconds := if S.Busy then
+        S.Elapsed
+      else
+        8.0
+      end if
+    )
+  );
+  if N.BeginReason(Ui, Text(Ui, 'think'), R.Address()) then
+    const Style: Native.TextOptions := Native.TextOptions(
+      Points := 13.5,
+      Color := Raw.Color(Red := 6, Green := 197, Blue := 29)
+    );
+    Styled(Ui, D.Summary, Style);
+    Styled(Ui, D.Research, Style);
+    N.EndReason(Ui);
+  end if;
+
+  using const O: C.Block of N.Tool := C.Allocate(1);
+  O.Store(
+    0,
+    N.Tool(
+      Icon := Some(Text(Ui, I.Globe)),
+      Detail := Some(Text(Ui, 'immediate mode gui performance')),
+      Status := A.Status.Done,
+      Seconds := 1.4,
+      Input := Some(Text(Ui, D.Request)),
+      Output := Some(Text(Ui, D.ResultText))
+    )
+  );
+  N.Call(Ui, Text(Ui, 'search'), Text(Ui, 'web_search'), O.Address());
+  O.Store(
+    0, N.Tool(
+      Icon := Some(Text(Ui, I.FileText)),
+      Detail := Some(Text(Ui, 'quarterly-report.pdf')),
+      Status := if S.Busy then
+        A.Status.Running
+      else
+        A.Status.Done
+      end if,
+      Seconds := if S.Busy then
+        S.Elapsed
+      else
+        2.1
+      end if
+    )
+  );
+  N.Call(Ui, Text(Ui, 'read'), Text(Ui, 'read_file'), O.Address());
+  if S.Busy then
+    using const Info: C.Block of N.Agent := C.Allocate(1);
+    Info.Store(0, N.Agent(Status := A.Status.Running, Seconds := S.Elapsed));
+    N.State(Ui, Text(Ui, 'Reading quarterly-report.pdf'), Info.Address());
+  end if;
+
+  using const Effect: C.Block of Fx.Effect := C.Allocate(1);
+  Effect.Store(0, Fx.Effect(Points := 15.0));
+  discard Fx.Typewriter(Ui, Text(Ui, 'answer'), Text(Ui, D.Answer), Effect.Address());
+end procedure;
+
+procedure Actions(Ui: Raw.Context; var S: D.State);
+begin
+  using const Docs: C.Block of N.Source := C.Allocate(3);
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 6.0, Align := Layout.Alignment.Center));
+  Styled(
+    Ui,
+    'Sources',
+    Native.TextOptions(Points := 12.0, Color := Raw.Color(Red := 7, Green := 197, Blue := 29))
+  );
+  for J: int64 := 0 to 2 do
+    const Src: A.Source := D.Sources[J];
+    Docs.Store(
+      J,
+      N.Source(
+        Title := Some(Text(Ui, Src.Title)),
+        Url := Text(Ui, Src.Url),
+        Snippet := Some(Text(Ui, Src.Snippet))
+      )
+    );
+    discard N.Citation(Ui, cast (J + 1) as int32, C.Offset(Docs.Address(), J));
+  end for;
+
+  Raw.EndBox(Ui);
+  discard N.Sources(Ui, Text(Ui, 'sources'), Docs.Address(), 3);
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 8.0,
+      Align := Layout.Alignment.Center,
+      Width := Fill
+    )
+  );
+  using const Vote: C.Block of int32 := C.Allocate(1);
+  Vote.Store(0, S.Vote);
+  using const Options: C.Block of N.Actions := C.Allocate(1);
+  Options.Store(0, N.Actions(CopyText := Some(Text(Ui, D.CopyText)), Vote := Some(Vote.Address())));
+  if (N.Response(Ui, Text(Ui, 'actions'), Options.Address()) and 2) <> 0 then
+    S.Busy := true;
+  end if;
+
+  S.Vote := Vote.Load(0);
+  Raw.Spacer(Ui);
+  using const Parts: C.Block of V.Mark := C.Allocate(3);
+  for J: int64 := 0 to 2 do
+    Parts.Store(J, V.Mark(Label := Text(Ui, D.Parts[J].Label), Value := D.Parts[J].Value));
+  end for;
+
+  using const Meter: C.Block of N.Context := C.Allocate(1);
+  Meter.Store(0, N.Context(Parts := Some(Parts.Address()), Count := 3));
+  N.Meter(Ui, Text(Ui, 'ctx'), 113400.0, 200000.0, Meter.Address());
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Composer(Ui: Raw.Context; var S: D.State);
+begin
+  using const Models: C.Block of N.Model := C.Allocate(3);
+  for J: int64 := 0 to 2 do
+    const Item: A.Model := D.Models[J];
+    Models.Store(
+      J, N.Model(
+        Name := Text(Ui, Item.Name), Detail := Some(Text(Ui, Item.Detail)), Badge := if J = 0 then
+          Some(Text(Ui, 'New'))
+        else
+          None
+        end if, Icon := Some(Text(Ui, Item.Icon))
+      )
+    );
+  end for;
+
+  using const Input: C.Block of C.Char := C.TextBlock(S.Draft);
+  using const Draft: C.Block of C.Char := C.Allocate(512);
+  for J: int64 := 0 to S.Draft.ToUtf8Bytes().Length() do
+    Draft.Store(J, Input.Load(J));
+  end for;
+
+  using const Files: C.Block of cpointer of C.Char := C.Allocate(2);
+  for J: int64 := 0 to S.Files.Length() - 1 do
+    Files.Store(J, Text(Ui, S.Files[J]));
+  end for;
+
+  using const Removed: C.Block of int32 := C.Allocate(1);
+  Removed.Store(0, -1);
+  using const Selected: C.Block of int32 := C.Allocate(1);
+  Selected.Store(0, cast S.Selected as int32);
+  using const O: C.Block of N.Composer := C.Allocate(1);
+  O.Store(
+    0,
+    N.Composer(
+      Placeholder := Some(Text(Ui, 'Ask a follow up')),
+      Busy := S.Busy,
+      Attachments := Some(Files.Address()),
+      AttachmentCount := cast S.Files.Length() as int32,
+      Removed := Some(Removed.Address()),
+      Models := Some(Models.Address()),
+      ModelCount := 3,
+      Selected := Some(Selected.Address())
+    )
+  );
+  const Bits: int32 := N.Compose(
+    Ui,
+    Text(Ui, 'composer'),
+    Draft.Address(),
+    C.ToSize(512),
+    O.Address()
+  );
+  S.Selected := cast Selected.Load(0) as int64;
+  S.Draft := C.CopyText(Draft.Address());
+  if (Bits and 1) <> 0 then
+    S.Draft := '';
+    S.Busy := true;
+  end if;
+
+  if (Bits and 2) <> 0 then
+    S.Busy := false;
+  end if;
+
+  if (Bits and 8) <> 0 then
+    if S.Files.Length() = 2 then
+      S.Files := [S.Files[1 - (cast Removed.Load(0) as int64)]];
+    else
+      S.Files := [];
+    end if;
+  end if;
+
+  if (Bits and 4) <> 0 then
+    using const Toast: C.Block of Native.ToastOptions := C.Allocate(1);
+    Toast.Store(
+      0,
+      Native.ToastOptions(Description := Some(Text(Ui, 'Drop files on the window, too.')))
+    );
+    discard Native.Toast(Ui, Text(Ui, 'Attach files'), Toast.Address());
+  end if;
+end procedure;
+
+procedure Plan(Ui: Raw.Context; var S: D.State);
+begin
+  Section(Ui, 'Agent plan', 'Steps and their status.');
+  const Steps: array of A.Step := D.Steps(S.Busy);
+  using const Items: C.Block of N.Step := C.Allocate(5);
+  for J: int64 := 0 to 4 do
+    Items.Store(
+      J, N.Step(
+        Title := Text(Ui, Steps[J].Title), Detail := if J < 2 then
+          Some(Text(Ui, Steps[J].Detail))
+        else
+          None
+        end if, Status := Steps[J].State
+      )
+    );
+  end for;
+
+  using const O: C.Block of N.Plan := C.Allocate(1);
+  O.Store(0, N.Plan(Title := Some(Text(Ui, 'Research plan'))));
+  discard N.Steps(Ui, Text(Ui, 'plan'), Items.Address(), 5, O.Address());
+  Section(Ui, 'Suggestions', 'Ways to start.');
+  using const Suggestions: C.Block of N.Suggestion := C.Allocate(4);
+  for J: int64 := 0 to 3 do
+    const P: A.Suggestion := D.Prompts[J];
+    Suggestions.Store(
+      J,
+      N.Suggestion(
+        Icon := Some(Text(Ui, P.Icon)),
+        Title := Text(Ui, P.Title),
+        Detail := Some(Text(Ui, P.Detail))
+      )
+    );
+  end for;
+
+  using const Opt: C.Block of N.Suggestions := C.Allocate(1);
+  Opt.Store(0, N.Suggestions(Columns := 1));
+  const Index: int32 := N.Prompts(Ui, Text(Ui, 'sugg'), Suggestions.Address(), 4, Opt.Address());
+  if Index >= 0 then
+    S.Draft := D.Prompts[cast Index as int64].Title + ': ';
+  end if;
+end procedure;
+
+// Draw the direct CUI conversation in Ui and retain its state in S.
+public procedure Draw(Ui: Raw.Context; var S: D.State);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'AI'), 2);
+  Raw.EndBox(Ui);
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 28.0,
+      Align := Layout.Alignment.Start,
+      Width := Fill
+    )
+  );
+  Box(
+    Ui,
+    Raw.BoxOptions(Width := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.6), Gap := 14.0)
+  );
+  Conversation(Ui, S);
+  if S.Busy then
+    S.Elapsed := S.Elapsed + Fx.Delta(Ui);
+  end if;
+
+  Actions(Ui, var S);
+  Composer(Ui, var S);
+  if not S.Busy then
+    S.Elapsed := 0.0;
+  end if;
+
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Width := Fill, Gap := 14.0));
+  Plan(Ui, var S);
+  if S.Elapsed > 9.0 then
+    S.Busy := false;
+    S.Elapsed := 0.0;
+  end if;
+
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,145 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#rule-engine)
+
+unit Compiler.Analysis.Lint.Catalog;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Analysis.Lint.Model as Lint;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Query as Query;
+
+// Routine counts and public declaration evidence for one unit.
+public type Surface = record
+  // Count of all top-level routines and methods in the unit.
+  public Count: int64 := 0;
+  // Public routine sites in declaration order.
+  public PublicRoutines: ArrayList.Buffer of Lint.Note;
+  // Number of public routines in each declaration group and the widest group.
+  public Groups: Maps.Table of (string, int64);
+  public LargestGroup: int64 := 0;
+end record;
+
+// Source metadata and visibility for the interface rules.
+public type SourceData = record
+  // Metadata of the checked source and its path relative to the lint context.
+  public Source: Lint.Source;
+  public Relative: string;
+  // Routine counts and exported routine locations.
+  public Interface: Surface;
+end record;
+
+// Lint sources with a direct lookup from unit IDs.
+public type Catalog = record
+  // Dense rows used by the project layout and architecture rules.
+  public Files: ArrayList.Buffer of SourceData;
+  // File index for each analyzed unit, or -1 for SDK and other excluded units.
+  public UnitFiles: array of int64;
+end record;
+
+// Return the top-level declaration owning Symbol, or -1 for a unit heading.
+public function Group(World: Model.WorkspaceSemantics; Symbol: int64): int64;
+begin
+  var Id: int64 := Symbol;
+  while Id >= 0 do
+    const Item: Model.Symbol := Model.SymbolAt(World, Id);
+    if Item.Kind in [Model.SymbolKind.SourceUnit, Model.SymbolKind.UsesAlias] then
+      return -1;
+    end if;
+    const Owner: int64 := Item.EnclosingSymbol;
+    if (Owner < 0) or (Model.SymbolAt(World, Owner).Kind = Model.SymbolKind.SourceUnit) then
+      return Id;
+    end if;
+
+    Id := Owner;
+  end while;
+
+  return -1;
+end function;
+
+function Summarize(World: Model.WorkspaceSemantics; Source: Model.UnitSemantics): Surface;
+begin
+  var ResultRow: Surface := Surface(
+    PublicRoutines := ArrayList.Empty(),
+    Groups := Maps.Empty(Maps.HashText)
+  );
+  if Source.Source.Heading.Name = '' then
+    return ResultRow;
+  end if;
+  const Document: Directives.Document := Source.Source.Document;
+  for SymbolId: int64 in Source.Symbols do
+    const Item: Model.Symbol := Model.SymbolAt(World, SymbolId);
+    if (Item.Kind <> Model.SymbolKind.Method)
+      and not ((Item.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.CImport])
+      and (Item.EnclosingSymbol = Source.HeaderSymbol))
+    then
+      continue;
+    end if;
+
+    ResultRow.Count := ResultRow.Count + 1;
+    if Item.Export = Model.ExportKind.NoExport then
+      continue;
+    end if;
+    const OwningGroup: Model.Symbol := Model.SymbolAt(World, Group(World, SymbolId));
+    if OwningGroup.Access <> Model.Visibility.PublicName then
+      continue;
+    end if;
+    const Site: Query.Span := Query.Span(
+      FilePath := Document.Path, Bytes := Document.Text,
+      StartByte := Item.NameSpan.StartByte, EndByte := Item.NameSpan.EndByte
+    );
+    ArrayList.Append(
+      var ResultRow.PublicRoutines,
+      Lint.Note(Site := Site, Message := 'Public routine ' + Item.QualifiedName + '.')
+    );
+    const Count: int64 := case Maps.TryGet(ResultRow.Groups, OwningGroup.QualifiedName) of
+      when Some(const Previous: int64): Previous + 1;
+      when None: 1;
+    end case;
+    Maps.Set(var ResultRow.Groups, OwningGroup.QualifiedName, Count);
+    if Count > ResultRow.LargestGroup then
+      ResultRow.LargestGroup := Count;
+    end if;
+  end for;
+
+  return ResultRow;
+end function;
+
+// Collect public routines and project ownership directly from the semantic model.
+public function Collect(
+  ContextRoot: string;
+  World: Model.WorkspaceSemantics;
+  Sources: dict of string to Lint.Source
+): Catalog;
+begin
+  var Ids: dict of string to string := [:];
+  for Path: string in Sources do
+    Ids[Identity.Key(Path)] := Path;
+  end for;
+  var ResultRows: ArrayList.Buffer of SourceData := ArrayList.Empty();
+  var UnitFiles: array of int64 := [];
+  for Item: Model.UnitSemantics in World.Units do
+    Inputs.OnPulse();
+    const Key: string := Identity.Key(Item.Source.Document.Path);
+    if Key in Ids then
+      const Path: string := Ids[Key];
+      UnitFiles := UnitFiles + [ArrayList.Length(ResultRows)];
+      ArrayList.Append(
+        var ResultRows, SourceData(
+          Source := Sources[Path], Relative := Lint.Relative(ContextRoot, Path),
+          Interface := Summarize(World, Item)
+        )
+      );
+    else
+      UnitFiles := UnitFiles + [-1];
+    end if;
+  end for;
+
+  return Catalog(Files := ResultRows, UnitFiles := UnitFiles);
+end function;
+
+end unit;
+

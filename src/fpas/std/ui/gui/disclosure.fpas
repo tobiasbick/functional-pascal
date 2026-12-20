@@ -1,0 +1,147 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/disclosure.md)
+
+unit Std.Ui.Gui.Disclosure;
+
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Layout as Layout;
+
+// Options for Banner.
+public type Banner = record
+  // Semantic color.
+  public Tone: F.Tone := F.Tone.Neutral;
+  // Leading glyph.
+  public Icon: string := '';
+  // Button label. Empty hides the action.
+  public Action: string := '';
+  // Show a close button.
+  public Dismissible: boolean := false;
+end record;
+
+// Options for Hover.
+public type Hover = record
+  // CUI placement index. Zero uses the default.
+  public Placement: int32 := 0;
+  // Requested width.
+  public Width: float32 := 0.0;
+  // Hover delay in seconds. Zero uses 0.45.
+  public Delay: float32 := 0.0;
+end record;
+
+// Options for Question.
+public type Question = record
+  // Heading text.
+  public Title: string := '';
+  // Supporting text.
+  public Description: string := '';
+  // Confirmation caption.
+  public ConfirmLabel: string := '';
+  // Cancellation caption.
+  public CancelLabel: string := '';
+  // Use the destructive button style.
+  public Danger: boolean := false;
+  // CUI placement index. Zero uses the default.
+  public Placement: int32 := 0;
+end record;
+
+// Options for Excerpt.
+public type Excerpt = record
+  // Collapsed line count. Zero uses three.
+  public Lines: int32 := 0;
+  // Font size in points.
+  public Size: float32 := 0.0;
+  // Foreground or veil color.
+  public Color: Layout.Color := Layout.Color.Default;
+  // Surface color at the fade edge.
+  public FadeTo: Layout.Color := Layout.Color.Default;
+end record;
+
+// Options for Card.
+public type Card = record
+  // Supporting text.
+  public Description: string := '';
+  // Leading glyph.
+  public Icon: string := '';
+  // Header badge text.
+  public Badge: string := '';
+  // Badge color.
+  public BadgeTone: F.Tone := F.Tone.Neutral;
+end record;
+
+// Options for Clock.
+public type Clock = record
+  // Include days in the hour count.
+  public HideDays: boolean := false;
+  // Use small tiles and colons.
+  public Compact: boolean := false;
+end record;
+
+// Options for Step.
+public type Step = record
+  // Heading text.
+  public Title: string := '';
+  // Supporting text.
+  public Description: string := '';
+  // Button label. Empty hides the action.
+  public Action: string := '';
+  // Completion state.
+  public Done: boolean := false;
+end record;
+
+// Options for ListStyle.
+public type ListStyle = record
+  // Heading text.
+  public Title: string := '';
+  // Supporting text.
+  public Description: string := '';
+end record;
+
+// Options for Veil.
+public type Veil = record
+  // Centered text.
+  public Label: string := '';
+  // Supporting line.
+  public Hint: string := '';
+  // Allow another click to hide content.
+  public Toggle: boolean := false;
+  // Corner radius in points.
+  public Radius: float32 := 0.0;
+  // Foreground or veil color.
+  public Color: Layout.Color := Layout.Color.Default;
+  // Requested width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+end record;
+
+// Options for Picture.
+public type Picture = record
+  // Requested width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Requested height.
+  public Height: Layout.Extent := Layout.Extent.Fit;
+  // Corner radius in points.
+  public Radius: float32 := 0.0;
+  // Image multiplier.
+  public Tint: Layout.Color := Layout.Color.Default;
+end record;
+
+// A checklist interaction identifies one zero-based step.
+public type StepEvent = enum
+  // The user selected the action for Index.
+  Action(Index: int64);
+  // The user requested Value for Index.
+  Toggle(Index: int64; Value: boolean);
+end enum;
+
+// Supply RGBA pixels or an encoded image with the specified dimensions.
+public type Pixels = record
+  // Width in pixels.
+  public Width: int32;
+  // Height in pixels.
+  public Height: int32;
+  // RGBA rows from top to bottom or the encoded file bytes.
+  public Data: array of uint8;
+  // Decode Data with CUI, for example when it contains PNG or JPEG bytes.
+  public Encoded: boolean := false;
+end record;
+
+end unit;
+

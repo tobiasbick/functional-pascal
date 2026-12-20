@@ -1,0 +1,81 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.RecursiveTypes;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RejectsSharedVariantsWithoutABase();
+begin
+  var Declarations: string := '';
+  for Index: int64 := 0 to 31 do
+    const Child: string := $"L{(Index + 1) mod 32}";
+    Declarations := Declarations +
+      $"type L{Index} = enum A(X: {Child}); B(Y: {Child}); end enum;" + #10;
+  end for;
+
+  Harness.RejectDeclarations(Declarations, ['FP3024: Recursive type L0 has no finite value']);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('type Node = record Link: result of (Node, Node); end record;')
+@Test.InlineData(
+  'type Wrap of T = record Item: T; end record;'#10
+  'type Node = record Link: Wrap of Node; end record;'
+)
+procedure RejectsRequiredRecursiveFields(Declarations: string);
+begin
+  Harness.RejectDeclarations(Declarations, ['FP3024: Recursive type Node has no finite value']);
+end procedure;
+
+@Test.Fact
+procedure ValidatesGenericExpansionEvenWithABase();
+begin
+  Harness.RejectDeclarations(
+    'type Chain of T = enum Stop; More(Item: Chain of array of T); end enum;',
+    ['FP3023: Generic type instantiation depth limit exceeded in Chain']
+  );
+end procedure;
+
+@Test.Fact
+procedure AcceptsMutualRecursionThroughBaseVariants();
+begin
+  Harness.RunSource(
+    'program Fixture;'#10
+    'type Root = record First: Branch; Second: Leaf; end record;'#10
+    'type Branch = enum More(Child: Leaf); Stop; end enum;'#10
+    'type Leaf = record Next: Branch; end record;'#10
+    'type Node = record Link: result of (Node, int64); end record;'#10
+    'begin'#10
+    '  discard Root(First := Branch.Stop, Second := Leaf(Next := Branch.Stop));'#10
+    '  discard Node(Link := Error(1));'#10
+    'end; end program;',
+    0, '', []
+  );
+end procedure;
+
+@Test.Fact
+procedure BuildsSharedRecursiveLayouts();
+begin
+  // Both fields of each branch use the same type. The empty value needs no tree of data.
+  var Layers: string := 'type Layer0 = Link of int64;'#10;
+  for Index: int64 := 1 to 24 do
+    Layers := Layers + $"type Layer{Index} = Fork of Layer{Index - 1};" + #10;
+  end for;
+
+  Harness.RunSource(
+    'program Fixture;'#10
+    'type Link of T = record Tail: option of Link of T; Value: T; end record;'#10
+    'type Fork of T = enum Empty; Branch(Left: T; Right: T); end enum;'#10 +
+    Layers +
+    'begin const Root: Layer24 := Fork.Empty;'#10
+    '  if not (Root is Fork.Empty) then panic(''shared layout''); end if;'#10
+    'end; end program;',
+    0, '', []
+  );
+end procedure;
+
+end unit;
+

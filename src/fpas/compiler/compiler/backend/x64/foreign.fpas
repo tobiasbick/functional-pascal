@@ -1,0 +1,29 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.Foreign;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Source.Target as Target;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Emit the NUL-terminated file list of each C library for the target system.
+public procedure Libraries(State: Mem.Address);
+begin
+  const Prog: Program.Module := Code.Program();
+  for Owner: int64 := 0 to Prog.CLibraries.Length() - 1 do
+    Code.SetSlot(State, Code.Libraries, cast Owner as uint64, Code.Here(State));
+    const Lib: Program.CLibrary := Prog.CLibraries[Owner];
+    for Index: int64 := 0 to Lib.OsTags.Length() - 1 do
+      if Lib.OsTags[Index] = Target.LibraryOs then
+        Code.EmitBytes(State, Prog.Strings[cast Lib.Files[Index] as int64]);
+        Code.Emit(State, cast 0 as uint64);
+      end if;
+    end for;
+
+    Code.Emit(State, cast 0 as uint64);
+  end for;
+end procedure;
+
+end unit;
+

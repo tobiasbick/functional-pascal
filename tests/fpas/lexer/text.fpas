@@ -1,0 +1,32 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Text;
+
+begin
+  const _cache: string := 'a''b';
+  const Joined: string := 'ä' #10 // continue the literal
+                          'z';
+
+  if _cache <> 'a' #39 'b' then
+    panic('apostrophe');
+  end if;
+
+  if Joined <> 'ä'#10'z' then
+    panic('joined text');
+  end if;
+
+  if 'one' 'two' <> 'onetwo' then
+    panic('adjacent quoted elements');
+  end if;
+
+  if #228#8_364#128512 <> 'ä€😀' then
+    panic('encoded scalars');
+  end if;
+
+  if #0#1114111 <> string.FromCodePoint(0) + string.FromCodePoint(1114111) then
+    panic('scalar bounds');
+  end if;
+end;
+
+end program;
+

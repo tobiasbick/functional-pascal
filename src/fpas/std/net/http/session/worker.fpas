@@ -1,0 +1,517 @@
+// [Documentation](../../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Session.Worker;
+
+uses Std.Execution.Actors as Actors;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Net.Http.Duplex as Duplex;
+uses Std.Net.Http.Headers as Headers;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Proxy as Proxy;
+uses Std.Net.Http.Response.Body as Body;
+uses Std.Net.Http.Response.Head as Head;
+uses Std.Net.Http.Session.Pool as Pool;
+uses Std.Net.Http.Target as Target;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Wire as Wire;
+uses Std.Net.Sockets as Net;
+uses Std.Net.Tls as Tls;
+
+// Return the slot to the pool when the worker exits or is cancelled.
+type SlotGuard = record
+  Within: Tasks.Scope;
+  Ref: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError);
+  ConnId: uint64;
+  Key: string;
+  Commands: Mailboxes.Mailbox of Pool.Job;
+
+  release procedure Close(Self: SlotGuard);
+  begin
+    Mailboxes.Close(Self.Commands);
+    // A caller can enqueue a job as the worker times out or is cancelled.
+    case Mailboxes.Receive(Self.Commands, 0) of
+      when Mailboxes.Delivery.Received(const Pending: Pool.Job):
+        Mailboxes.Close(Pending.DownBox);
+      when Mailboxes.Delivery.Closed, Mailboxes.Delivery.TimedOut:
+        null;
+    end case;
+
+    Pool.ReleaseSlot(Self.Within, Self.Ref, Self.ConnId, Self.Key);
+  end procedure;
+end record;
+
+// Wake the caller when a job finishes or the worker is cancelled.
+type JobGuard = record
+  UpBox: Mailboxes.Mailbox of array of uint8;
+  DownBox: Mailboxes.Mailbox of Pool.DownloadEvent;
+
+  release procedure Close(Self: JobGuard);
+  begin
+    Mailboxes.Close(Self.UpBox);
+    Mailboxes.Close(Self.DownBox);
+  end procedure;
+end record;
+
+function PullUploadChunk(
+  Source: Pool.Job;
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, Model.HttpError);
+begin
+  const Need: Pool.DownloadEvent := Pool.DownloadEvent.Need(Offset, Limit);
+  if not (Mailboxes.Send(Source.DownBox, Need) is Mailboxes.Admission.Accepted) then
+    return Error(Model.HttpError.Transport);
+  end if;
+
+  case Mailboxes.Receive(Source.UpBox, $ffffffffffffffff) of
+    when Mailboxes.Delivery.Received(const Chunk: array of uint8):
+      return Ok(Chunk);
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      return Error(Model.HttpError.Transport);
+  end case;
+end function;
+
+function PushDownloadChunk(
+  Sink: Pool.Job;
+  Info: Model.ResponseHead;
+  Data: array of uint8
+): result of (boolean, Model.HttpError);
+begin
+  case Mailboxes.Send(Sink.DownBox, Pool.DownloadEvent.Data(Data)) of
+    when Mailboxes.Admission.Accepted:
+      return Ok(true);
+    when Mailboxes.Admission.Closed, Mailboxes.Admission.Full:
+      return Ok(false);
+  end case;
+end function;
+
+function FailJob(
+  DownBox: Mailboxes.Mailbox of Pool.DownloadEvent;
+  Cause: Model.HttpError;
+  Written: boolean;
+  Reused: boolean
+): boolean;
+begin
+  discard Mailboxes.Send(DownBox, Pool.DownloadEvent.Failed(Cause, Written, Reused));
+  Mailboxes.Close(DownBox);
+  return false;
+end function;
+
+function RunJobOnLink of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  Task: Pool.Job;
+  Reused: boolean
+): boolean;
+begin
+  using const Cleanup: JobGuard := JobGuard(UpBox := Task.UpBox, DownBox := Task.DownBox);
+  if not (Task.UploadEvents is None) then
+    const Kept: result of (boolean, Model.HttpError) := Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Model.HttpError) begin
+        return Ok(Transfer(Some(Scope), Link, Ops, Task, Reused));
+      end function, 2
+    );
+    return Kept.Unwrap();
+  end if;
+
+  return Transfer(None, Link, Ops, Task, Reused);
+end function;
+
+function Transfer of T(
+  Within: option of Tasks.Scope;
+  Link: T;
+  Ops: Transport.Operations of T;
+  Task: Pool.Job;
+  Reused: boolean
+): boolean;
+begin
+  var Clock: Transport.Deadline := Transport.Deadline(
+    Started := Task.StartedMs,
+    Progress := case Transport.Now() of
+      when Ok(const Now: uint64): Now;
+      when Error(_): Task.StartedMs;
+    end case,
+    During := Model.Stage.Upload,
+    Limits := Task.Limits
+  );
+  var Written: uint64 := 0;
+  case Wire.WriteAll(Link, Ops, var Clock, Task.HeadBytes) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Model.HttpError):
+      return FailJob(Task.DownBox, Cause, false, Reused);
+  end case;
+
+  const Hooks: Model.Callbacks of (Pool.Job, Pool.Job) := Model.Callbacks(
+    Produce := PullUploadChunk,
+    Consume := Some(PushDownloadChunk)
+  );
+  var Complete: boolean := false;
+  var Input: Wire.Input := Wire.Input();
+  var Message: Head.Message := Head.Message(
+    Info := Model.ResponseHead(Url := Task.Url, Status := 0, Reason := '', Headers := []),
+    Frame := Head.Framing.NoBody,
+    KeepAlive := false
+  );
+  case Duplex.Receive(
+    Within, Task.UploadEvents,
+    Link,
+    Ops,
+    var Clock,
+    Task.Frame,
+    Task,
+    Hooks,
+    Task.Method,
+    Task.Url,
+    var Input,
+    var Written,
+    var Complete
+  ) of
+    when Ok(const Parsed: Head.Message):
+      Mailboxes.Close(Task.UpBox);
+      Message := Parsed;
+    when Error(const Cause: Model.HttpError):
+      return FailJob(Task.DownBox, Cause, Written > 0, Reused);
+  end case;
+
+  if (Task.Limits.MaxRedirects <> 0) and Head.CanRedirect(Message.Info.Status) then
+    const Locations: array of string := Headers.Values(Message.Info.Headers, 'location');
+    if Locations.Length() > 1 then
+      return FailJob(Task.DownBox, Model.HttpError.InvalidRedirect, Written > 0, Reused);
+    elsif Locations.Length() = 1 then
+      discard Mailboxes.Send(
+        Task.DownBox,
+        Pool.DownloadEvent.Redirect(Locations[0], Message.Info.Status)
+      );
+      Mailboxes.Close(Task.DownBox);
+      return false;
+    end if;
+  end if;
+
+  if not (Mailboxes.Send(
+    Task.DownBox,
+    Pool.DownloadEvent.Head(Message.Info, Message.Frame, Message.KeepAlive)
+  ) is Mailboxes.Admission.Accepted)
+  then
+    Mailboxes.Close(Task.DownBox);
+    return false;
+  end if;
+
+  Clock.During := Model.Stage.Body;
+  var Delivered: boolean := false;
+  case Body.Read(
+    Link, Ops, var Clock, var Input, Message, Task.Limits,
+    Task, Hooks, var Delivered
+  ) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Model.HttpError):
+      return FailJob(Task.DownBox, Cause, Written > 0, Reused);
+  end case;
+
+  case Transport.Remaining(Clock) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Model.HttpError):
+      return FailJob(Task.DownBox, Cause, Written > 0, Reused);
+  end case;
+
+  discard Mailboxes.Send(Task.DownBox, Pool.DownloadEvent.Done);
+  Mailboxes.Close(Task.DownBox);
+
+  if not Complete or not Message.KeepAlive or Input.Ended or (Input.Offset <
+    Input.Buffered.Length())
+  then
+    return false;
+  end if;
+
+  case Mailboxes.Receive(Task.AckBox, 5000) of
+    when Mailboxes.Delivery.Received(const Confirmed: boolean):
+      return Confirmed;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      return false;
+  end case;
+end function;
+
+procedure ServeLoop of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  FirstJob: Pool.Job;
+  ConnId: uint64;
+  Key: string;
+  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  MaxIdleTimeMs: uint64;
+  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
+);
+begin
+  var CurrentJob: Pool.Job := FirstJob;
+  var Reused: boolean := false;
+  while RunJobOnLink(Link, Ops, CurrentJob, Reused) do
+    const NowMs: uint64 := case Transport.Now() of
+      when Ok(const Ticks: uint64): Ticks;
+      when Error(_): 0;
+    end case;
+    discard Actors.TellWhenReady(
+      Coordinator,
+      Pool.PoolRequest.ReleaseIdle(ConnId, Key, CmdBox, NowMs)
+    );
+    Mailboxes.Close(CurrentJob.ReleasedBox);
+    case Mailboxes.Receive(CmdBox, MaxIdleTimeMs) of
+      when Mailboxes.Delivery.Received(const NextJob: Pool.Job):
+        CurrentJob := NextJob;
+        Reused := true;
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        break;
+    end case;
+  end while;
+
+  Mailboxes.Close(CurrentJob.ReleasedBox);
+end procedure;
+
+function PlainAttempt(
+  At: Net.Endpoint;
+  TimeoutMs: uint64;
+  FirstJob: Pool.Job;
+  ConnId: uint64;
+  Key: string;
+  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  MaxIdleTimeMs: uint64;
+  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
+): result of (boolean, Net.SocketError);
+begin
+  using const Link: Net.TcpStream := try Net.ConnectTcp(At, TimeoutMs);
+  ServeLoop(Link, Transport.Plain(), FirstJob, ConnId, Key, CmdBox, MaxIdleTimeMs, Coordinator);
+  return Ok(true);
+end function;
+
+function TlsAttempt(
+  At: Net.Endpoint;
+  Host: string;
+  TimeoutMs: uint64;
+  FirstJob: Pool.Job;
+  ConnId: uint64;
+  Key: string;
+  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  MaxIdleTimeMs: uint64;
+  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
+): result of (boolean, Tls.TlsError);
+begin
+  using const Link: Tls.TlsStream := try Tls.Connect(At, Host, TimeoutMs);
+  ServeLoop(Link, Transport.Secure(), FirstJob, ConnId, Key, CmdBox, MaxIdleTimeMs, Coordinator);
+  return Ok(true);
+end function;
+
+function UpgradeAndServe(
+  Raw: Net.TcpStream;
+  Host: string;
+  TimeoutMs: uint64;
+  FirstJob: Pool.Job;
+  ConnId: uint64;
+  Key: string;
+  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  MaxIdleTimeMs: uint64;
+  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
+): result of (boolean, Tls.TlsError);
+begin
+  using const Link: Tls.TlsStream := try Tls.Upgrade(Raw, Host, TimeoutMs);
+  ServeLoop(Link, Transport.Secure(), FirstJob, ConnId, Key, CmdBox, MaxIdleTimeMs, Coordinator);
+  return Ok(true);
+end function;
+
+function TunnelThroughProxy(
+  At: Net.Endpoint;
+  AtTarget: Target.Destination;
+  Auth: option of string;
+  Wait: Transport.Window;
+  var Clock: Transport.Deadline;
+  FirstJob: Pool.Job;
+  ConnId: uint64;
+  Key: string;
+  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  MaxIdleTimeMs: uint64;
+  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
+): result of (result of (boolean, Model.HttpError), Net.SocketError);
+begin
+  using const Raw: Net.TcpStream := try Net.ConnectTcp(At, Wait.Milliseconds);
+  case Proxy.EstablishTunnel(Raw, AtTarget, Auth, FirstJob.Limits.MaxHeaderBytes, var Clock) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Model.HttpError):
+      return Ok(Error(Cause));
+  end case;
+  const UpgradeRes: result of (Transport.Window, Model.HttpError) := Transport.Remaining(Clock);
+  if not UpgradeRes.IsOk() then
+    case UpgradeRes of
+      when Error(const Cause: Model.HttpError):
+        return Ok(Error(Cause));
+      when Ok(_):
+        null;
+    end case;
+  end if;
+  const UpgradeWait: Transport.Window := UpgradeRes.Unwrap();
+  case UpgradeAndServe(
+    Raw, AtTarget.Host, UpgradeWait.Milliseconds, FirstJob, ConnId, Key, CmdBox,
+    MaxIdleTimeMs, Coordinator
+  ) of
+    when Ok(_):
+      return Ok(Ok(true));
+    when Error(const Failure: Tls.TlsError):
+      if Failure = Tls.TlsError.Certificate then
+        return Ok(Error(Model.HttpError.Certificate));
+      elsif Failure = Tls.TlsError.InvalidName then
+        return Ok(Error(Model.HttpError.InvalidUrl));
+      elsif Failure = Tls.TlsError.Timeout then
+        return Ok(Error(UpgradeWait.Failure));
+      end if;
+
+      return Ok(Error(Model.HttpError.Tls));
+  end case;
+end function;
+
+function DialAndServe(
+  AtTarget: Target.Destination;
+  Via: Proxy.Route;
+  FirstJob: Pool.Job;
+  ConnId: uint64;
+  Key: string;
+  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  MaxIdleTimeMs: uint64;
+  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
+): result of (boolean, Model.HttpError);
+begin
+  const DialTarget: Target.Destination := case Via of
+    when Proxy.Route.Direct: AtTarget;
+    when Proxy.Route.HttpProxy(const P: Target.Destination, _): P;
+    when Proxy.Route.HttpsTunnel(const P: Target.Destination, _): P;
+  end case;
+  var Clock: Transport.Deadline := Transport.Deadline(
+    Started := FirstJob.StartedMs,
+    Progress := try Transport.Now(),
+    During := Model.Stage.Resolve,
+    Limits := FirstJob.Limits
+  );
+  const Lookup: Transport.Window := try Transport.Remaining(Clock);
+  const Addresses: array of string := try Target.Addresses(DialTarget, Lookup);
+  discard try Transport.Remaining(Clock);
+  Clock.During := if AtTarget.Secure then
+    Model.Stage.SecureConnect
+  else
+    Model.Stage.Connect
+  end if;
+  var Last: Model.HttpError := if Via is Proxy.Route.Direct then
+    Model.HttpError.Connect
+  else
+    Model.HttpError.ProxyConnect
+  end if;
+  for Address: string in Addresses do
+    const Wait: Transport.Window := try Transport.Remaining(Clock);
+    const At: Net.Endpoint := Net.Endpoint(Address := Address, Port := DialTarget.Port);
+    case Via of
+      when Proxy.Route.Direct:
+        if AtTarget.Secure then
+          case TlsAttempt(
+            At, AtTarget.Host, Wait.Milliseconds, FirstJob, ConnId, Key, CmdBox,
+            MaxIdleTimeMs, Coordinator
+          ) of
+            when Ok(_):
+              return Ok(true);
+            when Error(const Failure: Tls.TlsError):
+              if Failure = Tls.TlsError.Certificate then
+                return Error(Model.HttpError.Certificate);
+              elsif Failure = Tls.TlsError.InvalidName then
+                return Error(Model.HttpError.InvalidUrl);
+              elsif Failure = Tls.TlsError.Timeout then
+                return Error(Wait.Failure);
+              elsif Failure <> Tls.TlsError.Transport then
+                Last := Model.HttpError.Tls;
+              end if;
+          end case;
+        else
+          case PlainAttempt(
+            At, Wait.Milliseconds, FirstJob, ConnId, Key, CmdBox, MaxIdleTimeMs, Coordinator
+          ) of
+            when Ok(_):
+              return Ok(true);
+            when Error(const Failure: Net.SocketError):
+              if Failure = Net.SocketError.Timeout then
+                return Error(Wait.Failure);
+              end if;
+          end case;
+        end if;
+      when Proxy.Route.HttpProxy(_, _):
+        case PlainAttempt(
+          At, Wait.Milliseconds, FirstJob, ConnId, Key, CmdBox, MaxIdleTimeMs, Coordinator
+        ) of
+          when Ok(_):
+            return Ok(true);
+          when Error(const Failure: Net.SocketError):
+            if Failure = Net.SocketError.Timeout then
+              return Error(Wait.Failure);
+            end if;
+        end case;
+      when Proxy.Route.HttpsTunnel(_, const Auth: option of string):
+        case TunnelThroughProxy(
+          At, AtTarget, Auth, Wait, var Clock, FirstJob, ConnId, Key, CmdBox,
+          MaxIdleTimeMs, Coordinator
+        ) of
+          when Ok(const Outcome: result of (boolean, Model.HttpError)):
+            return Outcome;
+          when Error(const Failure: Net.SocketError):
+            if Failure = Net.SocketError.Timeout then
+              return Error(Wait.Failure);
+            end if;
+        end case;
+    end case;
+  end for;
+
+  return Error(Last);
+end function;
+
+// Run a persistent connection to AtTarget through Via in Within. Read CmdBox for at most
+// MaxIdleTimeMs between jobs and report the slot for ConnId and Key to Coordinator.
+public function Run(
+  AtTarget: Target.Destination;
+  Via: Proxy.Route;
+  ConnId: uint64;
+  Key: string;
+  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  MaxIdleTimeMs: uint64;
+  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError);
+  Within: Tasks.Scope
+): result of (boolean, Model.HttpError);
+begin
+  using const Guard: SlotGuard := SlotGuard(
+    Within := Within,
+    Ref := Coordinator,
+    ConnId := ConnId,
+    Key := Key,
+    Commands := CmdBox
+  );
+  case Mailboxes.Receive(CmdBox, MaxIdleTimeMs) of
+    when Mailboxes.Delivery.Received(const Job: Pool.Job):
+      using const Cleanup: JobGuard := JobGuard(UpBox := Job.UpBox, DownBox := Job.DownBox);
+      // Cancellation before the task's first step would skip both guards.
+      if not Actors.TellWhenReady(
+        Coordinator,
+        Pool.PoolRequest.RegisterWorker(ConnId, Job.Worker.Unwrap())
+      )
+      then
+        return Ok(true);
+      end if;
+
+      case DialAndServe(AtTarget, Via, Job, ConnId, Key, CmdBox, MaxIdleTimeMs, Coordinator) of
+        when Ok(_):
+          null;
+        when Error(const Cause: Model.HttpError):
+          discard FailJob(Job.DownBox, Cause, false, false);
+      end case;
+    when Mailboxes.Delivery.Closed, Mailboxes.Delivery.TimedOut:
+      null;
+  end case;
+
+  return Ok(true);
+end function;
+
+end unit;
+

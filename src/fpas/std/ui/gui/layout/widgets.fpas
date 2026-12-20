@@ -1,0 +1,366 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/layout.md#implementation)
+
+unit Std.Ui.Gui.Layout.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Layout.Native as Native;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Native as Navigation;
+uses Std.Ui.Gui.Navigation.Widgets as NavigationWidgets;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu.Composition as Composition;
+
+// Emit a childless layout marker in Ui. Empty contributes no layout node.
+public procedure Marker of M(Ui: Raw.Context; Node: Views.View of M);
+begin
+  if Node is Views.View.Spacer then
+    Raw.Spacer(Ui);
+  elsif Node is Views.View.Separator then
+    Raw.Separator(Ui);
+  end if;
+end procedure;
+
+// Draw Container in Frame under Scope with Buffers and Draw. Use Settings, Children for this view.
+public procedure Container of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Settings: Layout.BoxOptions;
+  Children: array of Views.View of TMsg
+);
+begin
+  const Id: option of cpointer of C.Char := Widgets.OptionalId(var Frame, Settings.Id);
+  using const Options: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Options.Store(0, Native.Box(Settings, Id));
+  discard Raw.Box(Frame.Ui, Options.Address());
+  for Child: Views.View of TMsg in Children do
+    Draw(var Frame, var Buffers, Scope, Child);
+  end for;
+
+  Raw.EndBox(Frame.Ui);
+end procedure;
+
+// Draw ScrollArea in Frame under Scope with Buffers and Draw. Use Settings, Children for this view.
+public procedure ScrollArea of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Settings: Layout.ScrollOptions;
+  Children: array of Views.View of TMsg
+);
+begin
+  const Id: option of cpointer of C.Char := Widgets.OptionalId(var Frame, Settings.Id);
+  using const Options: C.Block of Raw.ScrollOptions := C.Allocate(1);
+  Options.Store(0, Native.Scroll(Settings, Id));
+  if Frame.Observe and (Id is Some(_)) then
+    Widgets.Observe(var Frame, Scope, Settings.Id.Unwrap(), Id, []);
+  end if;
+
+  Raw.Scroll(Frame.Ui, Options.Address());
+  for Child: Views.View of TMsg in Children do
+    Draw(var Frame, var Buffers, Scope, Child);
+  end for;
+
+  Raw.EndScroll(Frame.Ui);
+end procedure;
+
+// Draw CardSurface in Frame under Scope with Buffers and Draw. Use Settings, Children, Click for this view.
+public procedure CardSurface of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Settings: Layout.CardOptions;
+  Children: array of Views.View of TMsg;
+  Click: option of TMsg
+);
+begin
+  const Id: option of cpointer of C.Char := Widgets.OptionalId(var Frame, Settings.Id);
+  using const Options: C.Block of Raw.CardOptions := C.Allocate(1);
+  Options.Store(0, Native.Card(Settings, Id));
+  const Pressed: boolean := Raw.Card(Frame.Ui, Some(Options.Address()));
+  if Settings.Hoverable and (Id is Some(_)) then
+    Widgets.Focus(var Frame, Scope, Settings.Id.Unwrap());
+  end if;
+
+  for Child: Views.View of TMsg in Children do
+    Draw(var Frame, var Buffers, Scope, Child);
+  end for;
+
+  Raw.EndCard(Frame.Ui);
+  if Pressed and not Frame.Live and (Click is Some(_)) then
+    Frame.Messages := Frame.Messages + [Click.Unwrap()];
+  end if;
+end procedure;
+
+// Draw Split in Frame under Scope with Buffers and Draw. Use Id, Settings, Ratio, Change, First, Second for this view.
+public procedure Split of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Settings: Layout.SplitOptions;
+  Ratio: float32;
+  Change: function(Value: float32): TMsg;
+  First: array of Views.View of TMsg;
+  Second: array of Views.View of TMsg
+);
+begin
+  if (Ratio < 0.0) or (Ratio > 1.0) then
+    Frame.Failure := Some('The split ratio must be between zero and one.');
+    return;
+  end if;
+
+  case Widgets.IdText(var Frame, Id) of
+    when Some(const Pointer: cpointer of C.Char):
+      using const Options: C.Block of Raw.SplitOptions := C.Allocate(1);
+      using const Position: C.Block of float32 := C.Allocate(1);
+      Options.Store(0, Native.Split(Settings));
+      Position.Store(0, Ratio);
+      Raw.Split(Frame.Ui, Pointer, Position.Address(), Options.Address());
+      for Child: Views.View of TMsg in First do
+        Draw(var Frame, var Buffers, Scope, Child);
+      end for;
+
+      Raw.NextPane(Frame.Ui);
+      for Child: Views.View of TMsg in Second do
+        Draw(var Frame, var Buffers, Scope, Child);
+      end for;
+
+      Raw.EndSplit(Frame.Ui);
+      const Updated: float32 := Position.Load(0);
+      if not Frame.Live and (Updated <> Ratio) then
+        Frame.Messages := Frame.Messages + [Change(Updated)];
+      end if;
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Use Draw and Buffers to render Child in Frame under Scope and local Id.
+public procedure Scoped of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Child: Views.View of TMsg
+);
+begin
+  case Widgets.IdText(var Frame, Id) of
+    when Some(const Pointer: cpointer of C.Char):
+      Raw.PushId(Frame.Ui, Pointer);
+      Draw(var Frame, var Buffers, Composition.ScopeId(Scope, Id), Child);
+      Raw.PopId(Frame.Ui);
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Draw Stack in Frame under Scope with Buffers and Draw. Use Children,Horizontal for this view.
+public procedure Stack of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Children: array of Views.View of TMsg;
+  Horizontal: boolean
+);
+begin
+  const Flow: Layout.Flow := if Horizontal then
+    Layout.Flow.Row
+  else
+    Layout.Flow.Column
+  end if;
+  Draw(
+    var Frame,
+    var Buffers,
+    Scope,
+    Views.View.Container(Layout.BoxOptions(Flow := Flow, Gap := 8.0), Children)
+  );
+end procedure;
+
+// Draw Scroll in Frame under Scope with Buffers and Draw. Use Id,Child for this view.
+public procedure Scroll of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Child: Views.View of TMsg
+);
+begin
+  Draw(
+    var Frame,
+    var Buffers,
+    Scope,
+    Views.View.ScrollArea(
+      Layout.ScrollOptions(Id := Some(Id), Width := Layout.Extent.Fill),
+      [Child]
+    )
+  );
+end procedure;
+
+// Draw Card in Frame under Scope with Buffers and Draw. Use Title,Child for this view.
+public procedure Card of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Title: string;
+  Child: Views.View of TMsg
+);
+begin
+  discard Raw.Card(Frame.Ui, None);
+  Widgets.Label(var Frame, Title);
+  Draw(var Frame, var Buffers, Scope, Child);
+  Raw.EndCard(Frame.Ui);
+end procedure;
+
+// Draw Group in Frame under Scope with Buffers and Draw. Use Children for this view.
+public procedure Group of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Children: array of Views.View of TMsg;
+  ButtonGroup: boolean
+);
+begin
+  if ButtonGroup then
+    Navigation.BeginGroup(Frame.Ui);
+  end if;
+
+  for Child: Views.View of TMsg in Children do
+    Draw(var Frame, var Buffers, Scope, Child);
+  end for;
+
+  if ButtonGroup then
+    Navigation.EndGroup(Frame.Ui);
+  end if;
+end procedure;
+
+// Draw Responsive in Frame under Scope with Buffers and Draw. Use Threshold,Narrow,Wide for this view.
+public procedure Responsive of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Threshold: float32;
+  Narrow: Views.View of TMsg;
+  Wide: Views.View of TMsg
+);
+begin
+  if Navigation.Viewport(Frame.Ui).X < Threshold then
+    Draw(var Frame, var Buffers, Scope, Narrow);
+  else
+    Draw(var Frame, var Buffers, Scope, Wide);
+  end if;
+end procedure;
+
+// Draw Appearance in Frame under Scope with Buffers and Draw. Use Theme,Accent,Child for this view.
+public procedure Appearance of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Theme: Nav.Theme;
+  Accent: Nav.Accent;
+  Child: Views.View of TMsg
+);
+begin
+  Navigation.SetTheme(Frame.Ui, Theme);
+  Navigation.SetAccent(Frame.Ui, Accent);
+  Draw(var Frame, var Buffers, Scope, Child);
+end procedure;
+
+// Draw TitleBar in Frame under Scope with Buffers and Draw. Use Id,Children,Style for this view.
+public procedure TitleBar of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Children: array of Views.View of TMsg;
+  Style: Nav.TitleBarStyle
+);
+begin
+  if NavigationWidgets.BeginTitleBar(var Frame, Id, Style) then
+    const Local: string := Composition.ScopeId(Scope, Id);
+    for Child: Views.View of TMsg in Children do
+      Draw(var Frame, var Buffers, Local, Child);
+    end for;
+
+    Navigation.EndTitleBar(Frame.Ui);
+  end if;
+end procedure;
+
+end unit;
+

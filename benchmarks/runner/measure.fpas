@@ -1,0 +1,436 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#runner-source)
+
+unit Benchmarks.Runner.Measure;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.Native as FsNative;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+
+uses Benchmarks.Runner.Commands as Commands;
+uses Benchmarks.Runner.Cpu as Cpu;
+uses Benchmarks.Runner.Model as Model;
+
+function NativeJoin(Base: string; Relative: string): string;
+begin
+  return Paths.Join(Base, Relative, Paths.NativeStyle());
+end function;
+
+function ExecutableSuffix(): string;
+begin
+  return if Process.Platform() = 'windows' then
+    '.exe'
+  else
+    ''
+  end if;
+end function;
+
+function FindWorkspaceFrom(StartDir: string): option of string;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  var Current: string := StartDir;
+
+  while Current <> '' do
+    if Fs.Stat(Paths.Join(Current, 'fpas.workspace', Style)) is Ok(_) then
+      return Some(Current);
+    end if;
+
+    const Parent: string := Paths.Parent(Current, Style);
+    if Parent = Current then
+      break;
+    end if;
+
+    Current := Parent;
+  end while;
+
+  return None;
+end function;
+
+// Locate the repository root containing `fpas.workspace`.
+public function ResolveRepository(): result of (string, Model.BenchError);
+begin
+  case Paths.Absolute('.') of
+    when Ok(const WorkingDir: string):
+      case FindWorkspaceFrom(WorkingDir) of
+        when Some(const Root: string):
+          return Ok(Root);
+        when None:
+          null;
+      end case;
+    when Error(_):
+      null;
+  end case;
+
+  const Executable: string := Process.ExecutablePath();
+  if Executable <> '' then
+    const ExecDir: string := Paths.Parent(Executable, Paths.NativeStyle());
+    case FindWorkspaceFrom(ExecDir) of
+      when Some(const Root: string):
+        return Ok(Root);
+      when None:
+        null;
+    end case;
+  end if;
+
+  return Error(Model.BenchError.Failed('Cannot locate repository root containing fpas.workspace'));
+end function;
+
+// Return the default published compiler path inside `Repository`.
+public function DefaultCompiler(Repository: string): string;
+requires Repository <> '';
+ensures (Path: string): Path <> '';
+begin
+  return NativeJoin(Repository, 'bin/fpas' + ExecutableSuffix());
+end function;
+
+function BuildProject(
+  Settings: Model.Config;
+  Compiler: string;
+  ProjectRelative: string;
+  OutputPath: string;
+  CacheDir: string;
+  ProfilePath: string;
+  Label: string
+): result of (Commands.CommandResult, Model.BenchError);
+begin
+  const ProjectPath: string := NativeJoin(Settings.Repository, ProjectRelative);
+  const Args: array of string := [
+    '--cache-max-mb', '0', '--cache-dir', CacheDir,
+    'build', ProjectPath, OutputPath
+  ];
+  const Env: dict of string to string := if ProfilePath = '' then
+    [:]
+  else
+    ['FPAS_PROFILE_OUTPUT': ProfilePath]
+  end if;
+  return Commands.RunCommand(
+    Compiler,
+    Args,
+    Settings.Repository,
+    Env,
+    Settings.TimeoutMs,
+    Label
+  );
+end function;
+
+// Each compiler has its own output files, cache and profiling pass.
+type Target = record
+  // Compiler path to invoke.
+  public Compiler: string;
+  // Private scratch directory.
+  public Directory: string;
+  // Executable for all cases of a workload group.
+  public Binary: string := '';
+  // Time for the shared workload build.
+  public Build: Commands.CommandResult := Commands.CommandResult();
+end record;
+
+type Samples = record
+  // Timed wall samples in pair order.
+  public Wall: array of uint64 := [];
+  // Timed CPU samples in pair order.
+  public Cpu: array of uint64 := [];
+  // Output length checked across self-build iterations.
+  public Size: uint64 := 0;
+end record;
+
+type Rows = record
+  // Results from the selected compiler.
+  public Current: array of Model.BenchmarkResult := [];
+  // Matching results from the optional baseline.
+  public Baseline: array of Model.BenchmarkResult := [];
+end record;
+
+function Prepare(
+  Settings: Model.Config;
+  Name: string;
+  Compiler: string;
+  Directory: string
+): result of (Target, Model.BenchError);
+begin
+  if Name = 'self-build' then
+    return Ok(Target(Compiler := Compiler, Directory := Directory));
+  end if;
+
+  const Binary: string := NativeJoin(Directory, 'bench-' + Name + ExecutableSuffix());
+  const Build: Commands.CommandResult := try BuildProject(
+    Settings, Compiler, 'benchmarks/workloads/' + Name + '.fpasproj', Binary,
+    NativeJoin(Directory, 'cache-' + Name), '', 'build ' + Name
+  );
+  return Ok(Target(Compiler := Compiler, Directory := Directory, Binary := Binary, Build := Build));
+end function;
+
+function ProfileFile(Directory: string; Name: string): string;
+begin
+  return NativeJoin(Directory, Name + '-profile.json');
+end function;
+
+function MeasureOne(
+  Settings: Model.Config;
+  Tool: Target;
+  Name: string;
+  Args: array of string;
+  Step: int64;
+  Profile: boolean;
+  var Data: Samples;
+  var Checksum: string
+): result of (boolean, Model.BenchError);
+begin
+  const Path: string := if Profile then
+    ProfileFile(Tool.Directory, Name)
+  else
+    ''
+  end if;
+  const Tag: string := if Profile then
+    'profile'
+  else
+    Model.FormatI64(Step)
+  end if;
+  const Label: string := Name + ' #' + Tag + ' (' + Tool.Compiler + ')';
+  var Sample: Commands.CommandResult := Commands.CommandResult();
+  if Name = 'self-build' then
+    const Output: string := NativeJoin(Tool.Directory, 'self-build-' + Tag + ExecutableSuffix());
+    Sample := try BuildProject(
+      Settings, Tool.Compiler, 'src/fpas/compiler/fpas.fpasproj', Output,
+      NativeJoin(Tool.Directory, 'cache-self-' + Tag), Path, Label
+    );
+    const Size: uint64 := try Commands.ReadExecutableSize(Output);
+    if (Data.Size > 0) and (Size <> Data.Size) then
+      return Error(Model.BenchError.Failed(Label + ' produced inconsistent executable sizes'));
+    end if;
+
+    Data.Size := Size;
+  else
+    const Env: dict of string to string := if Profile then
+      ['FPAS_PROFILE_OUTPUT': Path]
+    else
+      [:]
+    end if;
+    Sample := try Commands.RunCommand(
+      Tool.Binary,
+      Args,
+      Tool.Directory,
+      Env,
+      Settings.TimeoutMs,
+      Label
+    );
+    Checksum := try Commands.VerifyChecksum(Checksum, Sample.Stdout, Name);
+  end if;
+
+  if not Profile and (Step > 0) then
+    Data.Wall := Data.Wall + [Sample.ElapsedNs];
+    Data.Cpu := Data.Cpu + [Sample.CpuNs];
+  end if;
+
+  return Ok(true);
+end function;
+
+function Row(Name: string; Tool: Target; Data: Samples; Checksum: string): Model.BenchmarkResult;
+begin
+  const Wall: Model.TimingSummary := Model.SummarizeTimings(Data.Wall);
+  const CpuTime: Model.TimingSummary := Model.SummarizeTimings(Data.Cpu);
+  return Model.BenchmarkResult(
+    Name := Name,
+    BuildNs := if Name = 'self-build' then
+      Wall.MedianNs
+    else
+      Tool.Build.ElapsedNs
+    end if,
+    BuildCpuNs := if Name = 'self-build' then
+      CpuTime.MedianNs
+    else
+      Tool.Build.CpuNs
+    end if,
+    ExecutableBytes := Data.Size,
+    RunNs := Wall,
+    CpuNs := CpuTime,
+    Profile := Model.ProfileStats(),
+    Checksum := Checksum
+  );
+end function;
+
+function MeasureCase(
+  Settings: Model.Config;
+  Tools: array of Target;
+  Name: string;
+  Args: array of string;
+  var Results: Rows
+): result of (boolean, Model.BenchError);
+begin
+  const SelfBuild: boolean := Name = 'self-build';
+  const Warmup: int64 := if SelfBuild then
+    0
+  else
+    Settings.Warmup
+  end if;
+  const Count: int64 := if SelfBuild then
+    Settings.SelfBuildIterations
+  else
+    Settings.Iterations
+  end if;
+  var Checksum: string := '';
+  var Data: array of Samples := [];
+  for Tool: Target in Tools do
+    var Info: Samples := Samples();
+    if not SelfBuild then
+      Info.Size := try Commands.ReadExecutableSize(Tool.Binary);
+    end if;
+
+    Data := Data + [Info];
+  end for;
+
+  // Index 0 is the candidate. A warmup never changes which side starts the first timed pair.
+  const Last: int64 := if Settings.SkipProfile then
+    Count
+  else
+    Count + 1
+  end if;
+  for Step: int64 := 1 - Warmup to Last do
+    for Position: int64 := 0 to Tools.Length() - 1 do
+      const Side: int64 := if (Step mod 2) <> 0 then
+        Tools.Length() - 1 - Position
+      else
+        Position
+      end if;
+      discard try MeasureOne(
+        Settings, Tools[Side], Name, Args, Step, Step > Count, var Data[Side], var Checksum
+      );
+    end for;
+  end for;
+
+  Results.Current := Results.Current + [Row(Name, Tools[0], Data[0], Checksum)];
+  if Tools.Length() = 2 then
+    Results.Baseline := Results.Baseline + [Row(Name, Tools[1], Data[1], Checksum)];
+  end if;
+
+  return Ok(true);
+end function;
+
+function MeasureSelected(
+  Settings: Model.Config;
+  CurrentDir: string;
+  BaselineDir: string;
+  Name: string;
+  var Results: Rows
+): result of (boolean, Model.BenchError);
+begin
+  if not (Name in Model.Groups) then
+    return Error(Model.BenchError.Usage('Unknown benchmark "' + Name + '"'));
+  end if;
+
+  var Tools: array of Target := [];
+  if Settings.Baseline <> '' then
+    Tools := [try Prepare(Settings, Name, Settings.Baseline, BaselineDir)];
+  end if;
+
+  Tools := [try Prepare(Settings, Name, Settings.Compiler, CurrentDir)] + Tools;
+  for Label: string in Model.Cases(Name) do
+    var Args: array of string := [];
+    if Label <> Name then
+      Args := [Label];
+    end if;
+
+    if Settings.Quick then
+      Args := Args + ['--quick'];
+    end if;
+
+    discard try MeasureCase(Settings, Tools, Label, Args, var Results);
+  end for;
+
+  return Ok(true);
+end function;
+
+function LoadProfiles(
+  Directory: string;
+  var Items: array of Model.BenchmarkResult
+): result of (boolean, Model.BenchError);
+begin
+  for I: int64 := 0 to Items.Length() - 1 do
+    const Path: string := ProfileFile(Directory, Items[I].Name);
+    Items[I].Profile := try Commands.ReadProfileFile(Path);
+  end for;
+
+  return Ok(true);
+end function;
+
+function MeasureSuite(
+  Settings: Model.Config;
+  CurrentDir: string;
+  BaselineDir: string
+): result of (Model.SuiteReport, Model.BenchError);
+begin
+  var Results: Rows := Rows();
+  for Name: string in Settings.Benchmarks do
+    discard try MeasureSelected(Settings, CurrentDir, BaselineDir, Name, var Results);
+  end for;
+
+  // Parsing a profile can raise the resident memory peak of the next child on Linux.
+  if not Settings.SkipProfile then
+    discard try LoadProfiles(CurrentDir, var Results.Current);
+    discard try LoadProfiles(BaselineDir, var Results.Baseline);
+  end if;
+
+  return Ok(
+    Model.SuiteReport(
+      Platform := Process.Platform(),
+      Compiler := Settings.Compiler,
+      Quick := Settings.Quick,
+      Profiled := not Settings.SkipProfile,
+      Iterations := Settings.Iterations,
+      Warmup := Settings.Warmup,
+      SelfBuildIterations := Settings.SelfBuildIterations,
+      BaselineCompiler := Settings.Baseline,
+      Cpu := Settings.Cpu,
+      Baseline := Results.Baseline,
+      Benchmarks := Results.Current
+    )
+  );
+end function;
+
+function RunBenchmarksInScratch(
+  Settings: Model.Config;
+  ScratchRoot: string
+): result of (result of (Model.SuiteReport, Model.BenchError), Fs.IoError);
+begin
+  discard try Dir.CreateAll(ScratchRoot);
+  using const Scratch: FsNative.Temporary := try Temp.CreateDirectory(ScratchRoot, 'run-');
+  const ScratchDir: string := try Temp.Path(Scratch);
+  // Equal path lengths keep the executable and working directory inputs comparable.
+  const CurrentDir: string := NativeJoin(ScratchDir, 'measured');
+  const BaselineDir: string := NativeJoin(ScratchDir, 'baseline');
+  discard try Dir.CreateAll(CurrentDir);
+  if Settings.Baseline <> '' then
+    discard try Dir.CreateAll(BaselineDir);
+  end if;
+
+  return Ok(MeasureSuite(Settings, CurrentDir, BaselineDir));
+end function;
+
+// Execute every benchmark selected in `Settings` and return the completed `SuiteReport`.
+public function RunSuite(Settings: Model.Config): result of (Model.SuiteReport, Model.BenchError);
+requires (Settings.Repository <> '') and (Settings.Compiler <> '');
+requires (Settings.Benchmarks.Length() > 0) and (Settings.Iterations > 0);
+requires (Settings.Warmup >= 0) and (Settings.SelfBuildIterations > 0);
+begin
+  const ScratchRoot: string := NativeJoin(Settings.Repository, '.temp-data/benchmark-runs');
+
+  discard try Cpu.Start(Settings.Cpu);
+  const Measured: result of (result of (Model.SuiteReport, Model.BenchError), Fs.IoError) := RunBenchmarksInScratch(
+    Settings,
+    ScratchRoot
+  );
+  Cpu.Finish();
+  case Measured of
+    when Ok(const Outcome: result of (Model.SuiteReport, Model.BenchError)):
+      return Outcome;
+    when Error(_):
+      return Error(
+        Model.BenchError.Failed('Cannot prepare benchmark scratch directory in ' + ScratchRoot)
+      );
+  end case;
+end function;
+
+end unit;
+

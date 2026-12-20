@@ -1,0 +1,61 @@
+// [Documentation](../../../../README.md#dialogs)
+
+unit Gallery.Pages.Dialogs.Load;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as Strings;
+
+uses Gallery.Pages.Dialogs.State as Local;
+
+function Entries(Folder: string): option of array of string;
+begin
+  var Items: List.Buffer of string := List.Empty();
+  case Dir.List(Folder) of
+    when Error(_):
+      return None;
+    when Ok(const Names: array of string):
+      for Name: string in Names do
+        if not Strings.StartsWith(Name, '.') then
+          case Fs.StatTarget(Paths.Join(Folder, Name, Paths.NativeStyle())) of
+            when Ok(const Info: Fs.EntryInfo):
+              if not Info.Attributes.Hidden then
+                List.Append(
+                  var Items, if Info.Kind = Fs.EntryKind.Directory then
+                    Name + '/'
+                  else
+                    Name
+                  end if
+                );
+              end if;
+            when Error(_):
+              null;
+          end case;
+        end if;
+      end for;
+  end case;
+
+  return Some(Arrays.Sort(List.Finish(Items)));
+end function;
+
+// Read Folder in an MVU command. Tag its sorted visible entries or failure with Request.
+public function Snapshot(Folder: string; Request: int64): Local.Message;
+begin
+  case Paths.Absolute(Folder) of
+    when Ok(const Full: string):
+      return Local.Message.Loaded(
+        Request,
+        Full,
+        Paths.Parent(Full, Paths.NativeStyle()),
+        Entries(Full)
+      );
+    when Error(_):
+      return Local.Message.Loaded(Request, Folder, '.', None);
+  end case;
+end function;
+
+end unit;
+

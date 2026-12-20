@@ -1,0 +1,38 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-debugger.md)
+
+unit Native.Runtime.Json;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Assertions.Values as Escaping;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Append the Count bytes at Source as a JSON string. Scratch holds at least six bytes.
+@Rt.Routine
+public procedure Span(Out: Mem.Address; Source: Mem.Address; Count: uint64; Scratch: Mem.Address);
+begin
+  Text.AppendByte(Out, cast 34 as uint8);
+  var Index: uint64 := cast 0 as uint64;
+  while (Index < Count) and not Text.Failed(Out) do
+    const Step: uint64 := Escaping.Escape(Addressing.At(Source, Index), Count - Index, Scratch);
+    Text.AppendBytes(Out, Scratch, Step and cast 15 as uint64);
+    Index := Index + (Step shr cast 4 as uint64);
+  end while;
+
+  Text.AppendByte(Out, cast 34 as uint8);
+end procedure;
+
+// Append a NUL-terminated Source as a JSON string. NullAddress writes JSON null.
+@Rt.Routine
+public procedure Quote(Out: Mem.Address; Source: Mem.Address; Scratch: Mem.Address);
+begin
+  if Source = Mem.NullAddress then
+    Text.Append(Out, Mem.Text('null'));
+  else
+    Span(Out, Source, Text.TextLength(Source), Scratch);
+  end if;
+end procedure;
+
+end unit;
+

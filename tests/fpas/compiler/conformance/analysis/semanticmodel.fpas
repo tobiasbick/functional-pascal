@@ -1,0 +1,465 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.SemanticModel;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.PathIdentity as Paths;
+uses Compiler.Workspace.ProjectModel as Projects;
+uses Compiler.Workspace.Store as Workspace;
+uses Tests.Fpas.Compiler.Conformance.Analysis.DiagnosticParity as Parity;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Readers(): Workspace.ManifestReaders;
+begin
+  return Workspace.ManifestReaders(
+    Project := Manifest.ReadProjectMetadata,
+    Workspace := Manifest.ReadWorkspaceMetadata
+  );
+end function;
+
+function Open(Context: string): Model.WorkspaceSemantics;
+begin
+  const Standard: string := Harness.Join(Harness.Repository(), 'bin/std');
+  return Driver.CheckContext(Context, Standard, Readers());
+end function;
+
+procedure AssertHealthy(World: Model.WorkspaceSemantics);
+begin
+  Assert.Equal(0, World.Problems.Length());
+  for Item: Model.UnitSemantics in World.Units do
+    Assert.IsTrue(Item.Checked);
+    Assert.Equal(1, Item.Checks);
+    if Item.Problems.Length() <> 0 then
+      const Issue: Diagnostics.Diagnostic := Item.Problems[0];
+      panic(Issue.Source.FilePath + ':' + Diagnostics.FormatDecimal(Issue.Source.Line) + ':' +
+        Diagnostics.FormatDecimal(Issue.Source.Column) + ' ' + Issue.Code + ' ' + Issue.Message);
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ChecksEachWorkspaceSourceExactlyOnce();
+begin
+  const Root: string := Harness.Repository();
+  const Context: string := Harness.Join(Root, 'fpas.workspace');
+  const Sdk: string := Harness.Join(Root, 'bin/std');
+  var Snapshot: Workspace.Snapshot := Workspace.Open(Context, Sdk, Readers());
+  const World: Model.WorkspaceSemantics := Driver.CheckWorkspace(var Snapshot);
+  AssertHealthy(World);
+
+  var Sources: dict of string to boolean := [:];
+  for Item: Model.UnitSemantics in World.Units do
+    const Key: string := Paths.Key(Item.Source.Document.Path);
+    Assert.IsTrue(not (Key in Sources));
+    Sources[Key] := true;
+  end for;
+  const CompilerDir: string := Paths.Key(Harness.Join(Root, 'src/fpas/compiler'));
+  var Count: int64 := 0;
+  for Project: Projects.ProjectSpec in Snapshot.Projects do
+    if (Project.Kind <> Projects.ProjectKind.Units) or (Paths.Key(
+      Project.Directory
+    ) <> CompilerDir)
+    then
+      continue;
+    end if;
+
+    for UnitPath: string in Project.Files + Project.InternalFiles do
+      Assert.IsTrue(Paths.Key(UnitPath) in Sources);
+      Count := Count + 1;
+    end for;
+  end for;
+
+  Assert.IsTrue(Count >= 172);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('program Demo; begin discard Missing; end; end program;', 'Unknown name')
+@Test.InlineData(
+  'program Demo; begin const Item: int64 := true; discard Item; end; end program;',
+  'Initializer has a different type'
+)
+@Test.InlineData(
+  'program Demo; begin discard 1 / 2; end; end program;',
+  'Use div to divide integers'
+)
+@Test.InlineData(
+  'program Demo; type Small = int64 range 3..5; begin const Item: Small := 6; discard Item; end; end program;',
+  'Integer literal outside subrange bounds'
+)
+@Test.InlineData(
+  'program Demo; function Compute(): int64; begin null; end function; begin discard Compute(); end; end program;',
+  'without returning'
+)
+@Test.InlineData(
+  'program Demo; begin case true of when true: null; end case; end; end program;',
+  'must cover true and false'
+)
+@Test.InlineData(
+  'program Demo; type Small = int64 range 3..5; begin const Item: Small := 3; case Item of when 3..4: null; end case; end; end program;',
+  'Subrange case must cover every value'
+)
+@Test.InlineData(
+  'program Demo; begin case 2 of when (1 + 1): null; when 2: null; else null; end case; end; end program;',
+  'Case label is already covered'
+)
+@Test.InlineData(
+  'program Demo; begin const Item: uint128 := 18446744073709551616; case Item of when 18446744073709551616..18446744073709551620: null; when $10000000000000002: null; else null; end case; end; end program;',
+  'Case label is already covered'
+)
+@Test.InlineData(
+  'program Demo; begin const Item: int128 := -18446744073709551616; case Item of when -18446744073709551616..-18446744073709551618: null; else null; end case; end; end program;',
+  'Inverted case range'
+)
+@Test.InlineData(
+  'program Demo; begin const Item: uint128 := 0; case Item of when 0..340282366920938463463374607431768211456: null; else null; end case; end; end program;',
+  'Integer literal out of range'
+)
+@Test.InlineData(
+  'program Demo; type Pair = enum Data(Left: boolean; Right: boolean); Empty; end enum; function Pick(Item: Pair): int64; begin return case Item of when Pair.Data(true, true), Pair.Data(false, false): 1; when Pair.Empty: 0; end case; end function; begin discard Pick(Pair.Empty); end; end program;',
+  'must cover every variant and all payload combinations'
+)
+@Test.InlineData(
+  'program Demo; procedure Touch(var Left: int64; var Right: int64); begin null; end procedure; begin var Item: int64 := 1; Touch(var Item, var Item); end; end program;',
+  'overlapping exclusive borrows'
+)
+@Test.InlineData(
+  'program Demo; procedure Touch(var Whole: array of int64; var Part: int64); begin null; end procedure; begin var Items: array of int64 := [1, 2]; const Index: int64 := 1; Touch(var Items, var Items[Index]); end; end program;',
+  'overlapping exclusive borrows'
+)
+@Test.InlineData(
+  'program Demo; function Twice of T(X: T): T; where T: Numeric; begin return X + X; end function; begin discard Twice(true); end; end program;',
+  'does not satisfy the constraint'
+)
+@Test.InlineData(
+  'program Demo; procedure Go(); requires 1; begin null; end procedure; begin Go(); end; end program;',
+  'clause needs a boolean'
+)
+@Test.InlineData(
+  'program Demo; uses Std.Process as Process; procedure Go(); requires Process.Platform() = ''linux''; begin null; end procedure; begin Go(); end; end program;',
+  'Host I/O is not allowed'
+)
+@Test.InlineData(
+  'program Demo; var Count: int64 := 1; begin parallel const Next: int64 := Count; end parallel; discard Next; end; end program;',
+  'read of a mutable global'
+)
+@Test.InlineData(
+  'program Demo; procedure Consume(Callback: escaping function(): int64); begin parallel const Next: int64 := Callback(); end parallel; discard Next; end procedure; begin null; end; end program;',
+  'unresolved indirect call'
+)
+@Test.InlineData(
+  'program Demo; uses Std.Console as Console; function Read(): boolean; begin Console.WriteLn(''called''); return true; end function; procedure Check(Callback: function(): boolean); requires Callback(); begin null; end procedure; begin Check(Read); end; end program;',
+  'Host I/O is not allowed'
+)
+@Test.InlineData(
+  'program Demo; uses Std.Console as Console; function Render(Index: int64): int64; begin Console.WriteLn(''output''); return Index; end function; begin parallel const Values: array of int64 := array.Generate(3, Render); end parallel; discard Values; end; end program;',
+  'console.write'
+)
+@Test.InlineData(
+  'program Demo; const First: int64 := Read(); const Later: int64 := 1; function Read(): int64; begin return Later; end function; begin discard First; end; end program;',
+  'depends on an uninitialized global'
+)
+@Test.InlineData(
+  'program Demo; const First: int64 := Invoke(Read); const Later: int64 := 1; function Invoke(Callback: function(): int64): int64; begin return Callback(); end function; function Read(): int64; begin return Later; end function; begin discard First; end; end program;',
+  'depends on an uninitialized global'
+)
+@Test.InlineData(
+  'program Demo; procedure Touch(Item: int64); begin null; end procedure; begin Touch(true); end; end program;',
+  'Argument has a different type'
+)
+@Test.InlineData(
+  'program Demo; procedure Touch(var Item: int64); begin null; end procedure; begin var Value: int64 := 1; Touch(Value); end; end program;',
+  'Expected var before argument'
+)
+@Test.InlineData(
+  'program Demo; procedure Touch(Item: int64); begin discard Item; end procedure; begin Touch(Unlisted := 1); end; end program;',
+  'Unknown parameter'
+)
+@Test.InlineData(
+  'program Demo; procedure Touch(Item: int64; Other: int64); begin discard Item + Other; end procedure; begin Touch(1, Item := 2); end; end program;',
+  'Duplicate argument Item'
+)
+@Test.InlineData(
+  'program Demo; begin const Item: int64 = 1; discard Item; end; end program;',
+  'in a binding declaration'
+)
+@Test.InlineData(
+  'program Demo; begin if true&&false then null; end if; end; end program;',
+  'Unexpected operator'
+)
+@Test.InlineData('program Demo; begin null end; end program;', 'Expected ; before end')
+@Test.InlineData('program Demo; begin null; end.', 'Expected ;, found .')
+@Test.InlineData(
+  'program Demo; uses Std.Console Console; begin null; end; end program;',
+  'Expected as'
+)
+@Test.InlineData(
+  'program Demo; uses Std.Process as Process; begin discard Process.Platfrom(); end; end program;',
+  'Unknown routine'
+)
+@Test.InlineData(
+  'program Demo; @Unknown procedure Check(); begin null; end procedure; begin Check(); end; end program;',
+  'Unknown annotation'
+)
+@Test.InlineData(
+  'program Demo; type Note = annotation Caption: string; end annotation; @Note procedure Check(); begin null; end procedure; begin Check(); end; end program;',
+  'Missing annotation element'
+)
+@Test.InlineData(
+  'program Demo; type Note = annotation Caption: string; end annotation; @Note(true) procedure Check(); begin null; end procedure; begin Check(); end; end program;',
+  'Expected an annotation literal'
+)
+@Test.InlineData(
+  'program Demo; type Note = annotation Caption: string := ''''; end annotation; @Note @Note procedure Check(); begin null; end procedure; begin Check(); end; end program;',
+  'Duplicate annotation'
+)
+@Test.InlineData(
+  'program Demo; uses Std.Reflection as Reflect; @Reflect.Target([Reflect.ElementType.Field]) type Note = annotation end annotation; @Note procedure Check(); begin null; end procedure; begin Check(); end; end program;',
+  'Annotation is not allowed'
+)
+@Test.InlineData(
+  'program Demo; uses Std.Test as Test; @Test.InlineData(true) procedure Check(Value: int64); begin discard Value; end procedure; begin null; end; end program;',
+  'Argument has a different type'
+)
+@Test.InlineData(
+  'program Demo; begin const Value: uint8 := 1; discard Value[8]; end; end program;',
+  'Bit index is outside the integer width'
+)
+@Test.InlineData(
+  'program Demo; begin const Value: uint8 := 1; discard Value[4..2]; end; end program;',
+  'Bit range is empty'
+)
+@Test.InlineData(
+  'program Demo; begin const Value: option of int64 := Some(2); discard try Value; end; end program;',
+  'try on an option requires a routine returning an option'
+)
+procedure MatchesLegacyDiagnosticRange(Source: string; Description: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(Root, 'main.fpas', Source);
+  Harness.Write(
+    Root,
+    'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas"}'
+  );
+  const World: Model.WorkspaceSemantics := Open(Harness.Join(Root, 'app.fpasproj'));
+  const Legacy: Harness.Execution := Harness.Compiler(
+    Root,
+    ['check', 'main.fpas', '--json'],
+    1
+  );
+  Parity.Compare(World, Legacy, Description);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'program Demo; procedure Touch(var Left: int64; var Right: int64); begin null; end procedure; begin var Items: array of int64 := [1, 2]; const Index: int64 := 0; Touch(var Items[Index], var Items[Index + 1]); end; end program;'
+)
+@Test.InlineData(
+  'program Demo; uses Std.Io.Fs as Fs; uses Std.Io.Fs.File as File; begin parallel const Data: result of (array of uint8, Fs.IoError) := File.ReadBytes(''example.txt''); end parallel; discard Data; end; end program;'
+)
+@Test.InlineData(
+  'program Demo; function Increment(Value: int64): int64; begin return Value + 1; end function; begin const Callback: function(Value: int64): int64 := Increment; parallel const Values: array of int64 := array.Generate(3, Callback); end parallel; discard Values; end; end program;'
+)
+@Test.InlineData(
+  'program Demo; begin const Value: uint8 := 1; const Flag: boolean := Value[0]; const Bits: uint8 := Value[0..1]; discard Flag; discard Bits; end; end program;'
+)
+procedure AcceptsDynamicBorrowsAndPermittedParallelEffects(Source: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(Root, 'main.fpas', Source);
+  Harness.Write(
+    Root,
+    'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas"}'
+  );
+  discard Harness.Compiler(Root, ['check', 'main.fpas'], 0);
+  AssertHealthy(Open(Harness.Join(Root, 'app.fpasproj')));
+end procedure;
+
+@Test.Fact
+procedure MatchesCircularImportDiagnostic();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(Root, 'one.fpas', 'unit One; uses Two as Other; end unit;');
+  Harness.Write(Root, 'two.fpas', 'unit Two; uses One as Other; end unit;');
+  Harness.Write(
+    Root,
+    'libs.fpasproj',
+    '{"version":1,"name":"libs","kind":"units","namespaces":["One","Two"],"exports":["One","Two"]}'
+  );
+  const World: Model.WorkspaceSemantics := Open(Harness.Join(Root, 'libs.fpasproj'));
+  const Legacy: Harness.Execution := Harness.Compiler(
+    Root,
+    ['check', 'libs.fpasproj', '--json'],
+    1
+  );
+  Parity.Compare(World, Legacy, 'Circular import');
+end procedure;
+
+@Test.Fact
+procedure ChecksVisibilityAndRecordsCallTargets();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(
+    Root, 'api.fpas', 'unit Api; function Hidden(): int64; begin return 1; end function; ' +
+      'public function Read(): int64; begin return Hidden(); end function; end unit;'
+  );
+  Harness.Write(
+    Root,
+    'libs.fpasproj',
+    '{"version":1,"name":"libs","kind":"units","namespaces":["Api"],"exports":["Api"]}'
+  );
+  Harness.Write(
+    Root,
+    'main.fpas',
+    'program Demo; uses Api as Api; begin discard Api.Read(); end; end program;'
+  );
+  Harness.Write(
+    Root, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["libs.fpasproj"]}'
+  );
+  const Context: string := Harness.Join(Root, 'app.fpasproj');
+  const World: Model.WorkspaceSemantics := Open(Context);
+  AssertHealthy(World);
+  const Api: Model.UnitSemantics := World.Units[World.Names['Api'][0]];
+  const Target: int64 := Api.Surface.Exports['Read'];
+  Assert.IsTrue(not ('Hidden' in Api.Surface.Exports));
+  const Member: Model.Symbol := Model.SymbolAt(World, Target);
+  Assert.IsTrue(Member.NameSpan.StartByte < Member.NameSpan.EndByte);
+  Assert.IsTrue(Member.NameSpan.EndByte < Member.SignatureSpan.EndByte);
+  const Signature: Types.TypeInfo := Types.Read(World.TypeTable, Member.TypeId);
+  Assert.Equal('int64', Types.Read(World.TypeTable, Signature.Parts[0]).Name);
+  var Calls: int64 := 0;
+  for Item: Model.UnitSemantics in World.Units do
+    for Page: array of Model.RefRecord in Item.References do
+      for Use: Model.RefRecord in Page do
+        if Use.IsCall and (Use.TargetSymbol = Target) then
+          Calls := Calls + 1;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  Assert.Equal(1, Calls);
+
+  Harness.Write(
+    Root,
+    'main.fpas',
+    'program Demo; uses Api as Api; begin discard Api.Hidden(); end; end program;'
+  );
+  const HiddenWorld: Model.WorkspaceSemantics := Open(Context);
+  const Legacy: Harness.Execution := Harness.Compiler(
+    Root,
+    ['check', 'app.fpasproj', '--json'],
+    1
+  );
+  Parity.Compare(HiddenWorld, Legacy, 'Unit does not export');
+
+  Harness.Write(
+    Root,
+    'main.fpas',
+    'program Demo; uses Api as Api; begin discard Api.Rread(); end; end program;'
+  );
+  const TypoWorld: Model.WorkspaceSemantics := Open(Context);
+  const Checked: Harness.Execution := Harness.Compiler(
+    Root,
+    ['check', 'app.fpasproj', '--json'],
+    1
+  );
+  Parity.Compare(TypoWorld, Checked, 'Unit does not export');
+end procedure;
+
+@Test.Fact
+procedure ChecksGenericValuesAndContextualLiterals();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Name: string := 'generics.fpas';
+  Harness.Write(
+    Work.Directory, Name,
+    'program GenericValues;'#10 +
+    'function Identity of T(Item: T): T; begin return Item; end function;'#10 +
+    'function First of T(Left: T; Right: T): T; where T: Numeric; begin return Left; end function;'#10 +
+    'begin'#10 +
+    '  const Transform: function(Value: uint8): uint8 := Identity;'#10 +
+    '  const Answer: uint8 := First(1, cast 2 as uint8);'#10 +
+    '  const Number: uint8 := Transform(Answer);'#10 +
+    'end; end program;'
+  );
+
+  AssertHealthy(Open(Harness.Join(Work.Directory, Name)));
+end procedure;
+
+@Test.Fact
+procedure ChecksTypeInfoAndAnnotationMembers();
+begin
+  const Path: string := Harness.Join(
+    Harness.Repository(),
+    'tests/fpas/compiler/reflection/main.fpas'
+  );
+  AssertHealthy(Open(Path));
+end procedure;
+
+@Test.Fact
+procedure KeepsDeclarationSlotsLocalToEachSnapshot();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'demo.fpas',
+    'program Demo; function Value(): int64; begin return 3; end function; begin discard Value(); end; end program;'
+  );
+  const World: Model.WorkspaceSemantics := Open(Harness.Join(Work.Directory, 'demo.fpas'));
+  AssertHealthy(World);
+  const Original: Model.UnitSemantics := World.Units[0];
+  const Target: int64 := Original.TopLevel['Value'];
+  const Node: int64 := Model.SymbolAt(World, Target).NodeId;
+  var Entry: Model.Symbol := Model.SymbolAt(World, Target);
+  Entry.Members['Other'] := Target;
+  Entry.Parameters := Entry.Parameters + [Target];
+  const Saved: Model.Symbol := Model.SymbolAt(World, Target);
+  Assert.IsTrue(not ('Other' in Saved.Members));
+  Assert.Equal(0, Saved.Parameters.Length());
+  Assert.Equal(Target, Model.DeclarationAt(Original, Node));
+  Assert.Equal(-1, Model.DeclarationAt(Original, -1));
+  Assert.Equal(-1, Model.DeclarationAt(Original, Original.Source.Tree.Count));
+  var Copy: Model.UnitSemantics := Original;
+  Model.SetDeclaration(var Copy, Node, 0);
+  Assert.Equal(0, Model.DeclarationAt(Copy, Node));
+  Assert.Equal(Target, Model.DeclarationAt(Original, Node));
+end procedure;
+
+@Test.Fact
+procedure ResolvesScalarIdsInEachWorkspace();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'demo.fpas');
+  for Name: string in ['int64', 'uint8'] do
+    Harness.Write(
+      Work.Directory, 'demo.fpas',
+      'program Demo; function Twice(Value: ' + Name + '): ' + Name +
+      '; begin return Value + Value; end function; begin discard Twice(2); end; end program;'
+    );
+    const World: Model.WorkspaceSemantics := Open(Path);
+    AssertHealthy(World);
+    const RoutineId: int64 := World.Units[0].TopLevel['Twice'];
+    const Signature: Types.TypeInfo := Types.Read(
+      World.TypeTable,
+      Model.SymbolAt(World, RoutineId).TypeId
+    );
+    Assert.Equal(Signature.Parts[0], Signature.Parts[1]);
+    Assert.Equal(Name, Types.Read(World.TypeTable, Signature.Parts[0]).Name);
+  end for;
+end procedure;
+
+end unit;
+

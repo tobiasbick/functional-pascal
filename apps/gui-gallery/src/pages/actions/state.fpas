@@ -1,0 +1,66 @@
+// [Documentation](../../../README.md#actions)
+
+unit Pages.Actions.State;
+
+uses Std.Ui.Gui.Actions as A;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+
+// Initial reaction counts.
+const InitialReactions: array of A.Reaction := [
+  A.Reaction(Icon := Icons.ThumbsUp, Count := 12, Active := true),
+  A.Reaction(Icon := Icons.Heart, Count := 4),
+  A.Reaction(Icon := Icons.Rocket, Count := 7),
+  A.Reaction(Icon := Icons.Smile, Count := 2)
+];
+
+// Values retained while the Actions page is hidden.
+public type State = record
+  // Result of the Save split button.
+  public SplitChoice: int64 := -1;
+  // Selected speed dial command.
+  public DialChoice: int64 := -1;
+  // Independent toolbar flags.
+  public Formatting: array of boolean := [true, false, false, false];
+  // Exclusive alignment.
+  public Aligned: array of boolean := [true, false, false];
+  // Last explicit switcher selection.
+  public ThemeMode: int32 := -1;
+  // Confirmed deletion.
+  public Deleted: boolean := false;
+  // Current save phase.
+  public SavePhase: F.Status := F.Status.Idle;
+  // Current reaction counts and membership.
+  public Reactions: array of A.Reaction := InitialReactions;
+end record;
+
+// Events from the Actions controls.
+public type Message = enum
+  // Select the primary action or a menu item by Index.
+  SaveChoice(Index: int64);
+  // Record the dial Index.
+  ChooseDial(Index: int64);
+  // Commit the formatting flags in Value.
+  FormatFlags(Value: array of boolean);
+  // Commit the alignment flags in Value.
+  Alignment(Value: array of boolean);
+  // Replace the reactions with Value.
+  React(Value: array of A.Reaction);
+  // Select light, dark or system by Value.
+  SetMode(Value: int32);
+  // Confirmed deletion.
+  Deleted;
+  // Start the status button timer.
+  BeginSave;
+  // Enter the success phase.
+  Saved;
+  // Restore the idle caption.
+  ResetSave;
+  // Switch between light and dark.
+  ToggleTheme;
+  // Acknowledge a visual example without changing state.
+  Preview;
+end enum;
+
+end unit;
+

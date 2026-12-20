@@ -1,0 +1,120 @@
+// [Documentation](../../../../docs/pascal/std/text/regex.md#source)
+
+unit Tests.Fpas.Std.Text.Regex;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Regex as Regex;
+uses Std.Text.Strings as Strings;
+
+function Required(Value: option of Regex.Match): Regex.Match;
+begin
+  case Value of
+    when Some(const Found: Regex.Match):
+      return Found;
+    when None:
+      panic('Expected a regex match');
+  end case;
+end function;
+
+@Test.Fact('Leftmost priority, greediness, and full matching')
+procedure Priority();
+begin
+  Assert.Equal(1, Required(Regex.Find(Regex.Compile('a|ab').Unwrap(), 'ab')).Whole.Count);
+  Assert.Equal(2, Required(Regex.FullMatch(Regex.Compile('a|ab').Unwrap(), 'ab')).Whole.Count);
+  Assert.Equal(4, Required(Regex.Find(Regex.Compile('a{2,4}').Unwrap(), 'baaaa')).Whole.Count);
+  Assert.Equal(2, Required(Regex.Find(Regex.Compile('a{2,4}?').Unwrap(), 'baaaa')).Whole.Count);
+  Assert.IsNone(Regex.Find(Regex.Compile('^a+$').Unwrap(), 'baaaa'));
+  Assert.IsNone(Regex.FullMatch(Regex.Compile('ab').Unwrap(), 'zab'));
+  Assert.Equal(0, Required(Regex.Find(Regex.Compile('(?:){1000}').Unwrap(), 'abc')).Whole.Count);
+end procedure;
+
+@Test.Fact('Captures use Unicode scalar indices and absent groups remain absent')
+procedure Captures();
+begin
+  const Pattern: Regex.Pattern := Regex.Compile('(?<word>\p{L}+)-(\d{2})(?:\.(x))?').Unwrap();
+  const Found: Regex.Match := Required(Regex.Find(Pattern, '🙂Ömega-17'));
+  Assert.Equal(1, Found.Whole.Start);
+  Assert.Equal(8, Found.Whole.Count);
+  Assert.Equal(Some(1), Regex.GroupIndex(Pattern, 'word'));
+  Assert.IsNone(Regex.GroupIndex(Pattern, 'missing'));
+  Assert.Equal(Some(Regex.Span(Start := 1, Count := 5)), Found.Groups[1]);
+  Assert.Equal(Some(Regex.Span(Start := 7, Count := 2)), Found.Groups[2]);
+  Assert.IsNone(Found.Groups[3]);
+  Assert.Equal(
+    '🙂Ömega:17:$$',
+    Regex.Replace(Pattern, '🙂Ömega-17', '${word}:$2:$3$$$$', 1).Unwrap()
+  );
+  Assert.IsError(Regex.Replace(Pattern, 'other', '$999999', 1));
+  Assert.IsError(Regex.Replace(Pattern, '', '${absent}', 0));
+end procedure;
+
+@Test.Fact
+procedure SpeculativePathsDoNotHideLaterMatches();
+begin
+  const Pattern: Regex.Pattern := Regex.Compile('((a+)b|a)').Unwrap();
+  const Hits: array of Regex.Match := Regex.FindAll(Pattern, 'aaa!aab', 10);
+  Assert.Equal(4, Hits.Length());
+  for I: int64 := 0 to 2 do
+    Assert.Equal(Regex.Span(Start := I, Count := 1), Hits[I].Whole);
+    Assert.IsNone(Hits[I].Groups[2]);
+  end for;
+
+  Assert.Equal(Some(Regex.Span(Start := 4, Count := 2)), Hits[3].Groups[2]);
+  Assert.Equal(Regex.Span(Start := 4, Count := 3), Hits[3].Whole);
+end procedure;
+
+@Test.Fact('Options, ranges, shorthand complements, and Unicode classes')
+procedure Rules();
+begin
+  const Fold: Regex.Options := Regex.Options(IgnoreCase := true);
+  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('[A-Z]+', Fold).Unwrap(), 'K'));
+  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('σ', Fold).Unwrap(), 'ς'));
+  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('[\W]', Fold).Unwrap(), 'K'));
+  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('[\W]', Fold).Unwrap(), '🙂'));
+  Assert.IsTrue(Regex.IsMatch(Regex.Compile('^\p{L}[^0-9]\x{1F642}$').Unwrap(), 'Ab🙂'));
+  Assert.IsFalse(Regex.IsMatch(Regex.Compile('a.b').Unwrap(), 'a'#10'b'));
+  Assert.IsTrue(
+    Regex.IsMatch(Regex.CompileWith('a.b', Regex.Options(DotAll := true)).Unwrap(), 'a'#10'b')
+  );
+  Assert.IsTrue(
+    Regex.IsMatch(
+      Regex.CompileWith('^a$', Regex.Options(Multiline := true)).Unwrap(),
+      'b'#10'a'#10'c'
+    )
+  );
+  Assert.IsTrue(Regex.IsMatch(Regex.Compile('\bcat\b').Unwrap(), 'a cat!'));
+  Assert.IsFalse(Regex.IsMatch(Regex.Compile('\bcat\b').Unwrap(), 'concatenate'));
+end procedure;
+
+@Test.Fact('Search limits, empty matches, and bounded failure on hostile repetition')
+procedure Limits();
+begin
+  const Empty: Regex.Pattern := Regex.Compile('').Unwrap();
+  Assert.IsTrue(Regex.IsMatch(Regex.Compile(Regex.Quote('a.(b)*[c]')).Unwrap(), 'a.(b)*[c]'));
+  const Runs: array of Regex.Match := Regex.FindAll(Empty, 'é🙂', 4);
+  Assert.Equal(3, Runs.Length());
+  Assert.Equal(2, Runs[2].Whole.Start);
+  Assert.Equal(['', 'é', '🙂', ''], Regex.Split(Empty, 'é🙂', 4));
+  Assert.Equal(['a', 'b,c'], Regex.Split(Regex.Compile(',').Unwrap(), 'a,b,c', 1));
+  Assert.Equal('-é-🙂-', Regex.Replace(Empty, 'é🙂', '-', 4).Unwrap());
+  Assert.IsNone(Regex.FindFrom(Empty, 'é🙂', 3));
+  Assert.IsError(Regex.Compile('[z-a]'));
+  Assert.IsError(Regex.Compile('(unclosed'));
+  Assert.IsError(Regex.Compile('a{3,2}'));
+  Assert.IsError(Regex.Compile('(?<x>a)(?<x>b)'));
+  Assert.IsError(Regex.Compile('\p{NoSuchCategory}'));
+  Assert.IsError(Regex.Compile('\uD800'));
+  Assert.IsError(Regex.Compile('(?:a{1000}){1000}'));
+  const Repeated: string := Strings.Join(
+    array.Generate(
+      1000, function(Index: int64): string begin
+        return 'a';
+      end function
+    ), ''
+  );
+  Assert.IsFalse(Regex.IsMatch(Regex.Compile('(a+)+b').Unwrap(), Repeated));
+end procedure;
+
+end unit;
+

@@ -1,0 +1,32 @@
+// [Documentation](../../docs/behavior.md#run-strict-diagnostics)
+
+unit Tests.Diagnostics.Theme;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses Tests.Support.Host as Host;
+uses Tests.Support.Steps as Steps;
+
+function Activate(var D: Gui.Driver): boolean;
+begin
+  const Initial: Host.Presentation := Steps.Open(var D, 9);
+  const Changed: Host.Presentation := Steps.Click(var D, Initial, 'toggle');
+  Assert.IsTrue(Initial.After.Theme <> Changed.After.Theme);
+  Assert.IsTrue(Gui.Find(Changed.Shot, 'toggle').Unwrap().Focused);
+  const Next: Host.Presentation := Steps.Send(var D, Changed, []);
+  Assert.IsTrue(Gui.Find(Next.Shot, 'toggle').Unwrap().Focused);
+  const Restore: Host.Presentation := Steps.Key(var D, Next, 6);
+  Assert.Equal(Initial.After.Theme, Restore.After.Theme);
+  return true;
+end function;
+
+@Test.Fact
+procedure KeepThemeToggleFocusAfterGlyphChange();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Activate));
+end procedure;
+
+end unit;
+

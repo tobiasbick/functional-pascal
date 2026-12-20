@@ -1,0 +1,347 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.Report;
+
+uses Std.Console as Console;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Test.Assertions as Assertions;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.JsonFields as JsonFields;
+
+// One test's display metadata, outcome, diagnostic and process streams.
+public type TestResult = record
+  // Display name reported by the test catalog.
+  public Name: string;
+  // Import chain or full-suite fallback for affected tests.
+  public SelectionReason: string := '';
+  // Stable case selection key used by the failure history.
+  public Identity: string := '';
+  // Test project path when the input is a workspace.
+  public Project: string := '';
+  // Optional description attached to the test.
+  public Comment: string := '';
+  // Source location of the discovered test.
+  public Source: Diagnostics.Location;
+  // Reported outcome such as passed, failed, or timeout.
+  public Status: string := 'passed';
+  // Elapsed time recorded by the runner in milliseconds.
+  public DurationMs: int64 := 0;
+  // Exit status of a normally exited guest process, if available.
+  public ExitCode: option of int64 := None;
+  // Human-readable detail for an unsuccessful execution.
+  public Message: string := '';
+  // Comparison and call site reported by a failing assertion in the guest.
+  public Assertion: option of Assertions.Failure := None;
+  // Captured guest standard output.
+  public Stdout: string := '';
+  // Captured guest and runtime diagnostic output.
+  public Stderr: string := '';
+end record;
+
+// A discovered test and the arguments that select it for execution.
+public type CatalogCase = record
+  // Display name of the discovered case.
+  public Name: string;
+  // Optional comment supplied by the test annotation.
+  public Comment: string;
+  // Qualified routine name used when filtering.
+  public Symbol: string;
+  // Source location reported by the catalog.
+  public Source: Diagnostics.Location;
+  // Routine and theory row selectors passed to the test image.
+  public Arguments: array of string;
+  // Minimum time limit requested with `Test.TimeLimit`, or zero.
+  public TimeLimitMs: uint64 := 0;
+end record;
+
+// Decode process output Data as UTF-8, or return a diagnostic placeholder for invalid bytes.
+public function Decode(Data: array of uint8): string;
+begin
+  case Utf8.Decode(Data) of
+    when Ok(const Content: string):
+      return Content;
+    when Error(_):
+      return '(output is not valid UTF-8)';
+  end case;
+end function;
+
+function TextAt(Document: Json.JsonDocument; Index: int64): string;
+begin
+  if Index >= 0 then
+    case Document.GetNode(Index).Value of
+      when Json.JsonValue.StringValue(const Content: string), Json.JsonValue.NumberValue(const Content: string):
+        return Content;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        null;
+    end case;
+  end if;
+
+  return '';
+end function;
+
+function CatalogNumber(Document: Json.JsonDocument; At: int64; Name: string): int64;
+begin
+  const Index: int64 := JsonFields.Field(Document, At, Name);
+  if Index >= 0 then
+    case Json.TryToInt64(Document.GetNode(Index).Value) of
+      when Some(const Value: int64) if Value >= 0:
+        return Value;
+      when Some(_), None:
+        null;
+    end case;
+  end if;
+
+  panic('Invalid ' + Name + ' in test catalog');
+end function;
+
+// Parse discovery Output as a JSON array and return its cases in catalog order.
+public function ReadCatalog(Output: array of uint8): array of CatalogCase;
+begin
+  case Json.Parse(Output) of
+    when Ok(const Document: Json.JsonDocument):
+      case Document.GetNode(Document.Root).Value of
+        when Json.JsonValue.ArrayValue(const Rows: array of int64):
+          var Items: array of CatalogCase := [];
+          for Row: int64 in Rows do
+            const Title: string := TextAt(Document, JsonFields.Field(Document, Row, 'name'));
+            const Symbol: string := TextAt(Document, JsonFields.Field(Document, Row, 'symbol'));
+            if (Title = '') or (Symbol = '') then
+              panic('Missing name or symbol in test catalog');
+            end if;
+            const Place: Diagnostics.Location := Diagnostics.Location(
+              FilePath := TextAt(Document, JsonFields.Field(Document, Row, 'file')),
+              Line := CatalogNumber(Document, Row, 'line'),
+              Column := CatalogNumber(Document, Row, 'column')
+            );
+            const Args: array of string := [
+              Diagnostics.FormatDecimal(CatalogNumber(Document, Row, 'routine')),
+              Diagnostics.FormatDecimal(CatalogNumber(Document, Row, 'row'))
+            ];
+            Items := Items + [
+              CatalogCase(
+                Name := Title,
+                Comment := TextAt(Document, JsonFields.Field(Document, Row, 'comment')),
+                Symbol := Symbol,
+                Source := Place,
+                Arguments := Args,
+                TimeLimitMs := cast CatalogNumber(Document, Row, 'timeLimitMs') as uint64
+              )
+            ];
+          end for;
+
+          return Items;
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+          null;
+      end case;
+    when Error(_):
+      null;
+  end case;
+
+  panic('Invalid test catalog from Std.Test');
+end function;
+
+function LocationFields(Place: Diagnostics.Location): string;
+begin
+  if Place.FilePath = '' then
+    return '';
+  end if;
+  var Fields: string := ',"file":' + CliDiagnostics.JsonString(
+    OutputPaths.Absolute(Place.FilePath)
+  );
+  if Place.Line > 0 then
+    Fields := Fields + ',"line":' + Diagnostics.FormatDecimal(
+      Place.Line
+    ) + ',"column":' + Diagnostics.FormatDecimal(Place.Column);
+  end if;
+
+  return Fields;
+end function;
+
+function CommentField(Comment: string): string;
+begin
+  return if Comment = '' then
+    ''
+  else
+    ',"comment":' + CliDiagnostics.JsonString(Comment)
+  end if;
+end function;
+
+function ProjectField(Project: string): string;
+begin
+  return if Project = '' then
+    ''
+  else
+    ',"project":' + CliDiagnostics.JsonString(OutputPaths.Absolute(Project))
+  end if;
+end function;
+
+// Open the test array on stdout when JsonMode is enabled.
+public procedure BeginReport(JsonMode: boolean);
+begin
+  if JsonMode then
+    Console.Write(CliDiagnostics.JsonHeader + ',"diagnostics":[],"tests":[');
+  end if;
+end procedure;
+
+function ReasonField(Reason: string): string;
+begin
+  return if Reason = '' then
+    ''
+  else
+    ',"selectionReason":' + CliDiagnostics.JsonString(Reason)
+  end if;
+end function;
+
+// Format Reason for text catalogs and test results.
+public function Explanation(Reason: string): string;
+begin
+  return if Reason = '' then
+    ''
+  else
+    ' [' + Reason + ']'
+  end if;
+end function;
+
+// Encode Name, Comment, Source, workspace Project and optional Reason for the catalog.
+public function CatalogJson(
+  Name: string;
+  Comment: string;
+  Source: Diagnostics.Location;
+  Project: string;
+  Reason: string
+): string;
+begin
+  return '{"name":' + CliDiagnostics.JsonString(
+    Name
+  ) + CommentField(
+    Comment
+  ) + LocationFields(Source) + ProjectField(Project) + ReasonField(Reason) + '}';
+end function;
+
+// Qualify Name with Project for workspace text reports.
+public function DisplayName(Name: string; Project: string): string;
+begin
+  return if Project = '' then
+    Name
+  else
+    OutputPaths.Absolute(Project) + ' :: ' + Name
+  end if;
+end function;
+
+// Write ResultRow as JSON or text according to JsonMode. First controls the JSON array separator.
+public procedure WriteCase(ResultRow: TestResult; JsonMode: boolean; First: boolean);
+begin
+  const Duration: string := Diagnostics.FormatDecimal(ResultRow.DurationMs);
+  if JsonMode then
+    const Separator: string := if First then
+      ''
+    else
+      ','
+    end if;
+    var Fields: string := '{"name":' + CliDiagnostics.JsonString(
+      ResultRow.Name
+    ) + CommentField(ResultRow.Comment) + LocationFields(ResultRow.Source) +
+      ProjectField(
+      ResultRow.Project
+    ) + ReasonField(ResultRow.SelectionReason) + Assertions.JsonField(
+      ResultRow.Assertion
+    ) + ',"status":' + CliDiagnostics.JsonString(ResultRow.Status) + ',"durationMs":' + Duration;
+    case ResultRow.ExitCode of
+      when Some(const StatusCode: int64):
+        Fields := Fields + ',"exitCode":' + Diagnostics.FormatDecimal(StatusCode);
+      when None:
+        null;
+    end case;
+
+    if ResultRow.Message <> '' then
+      Fields := Fields + ',"message":' + CliDiagnostics.JsonString(ResultRow.Message);
+    end if;
+
+    Console.Write(
+      Separator + Fields + ',"stdout":' + CliDiagnostics.JsonString(ResultRow.Stdout) +
+      ',"stderr":' + CliDiagnostics.JsonString(ResultRow.Stderr) + '}'
+    );
+  elsif ResultRow.Status = 'passed' then
+    const OutColor: boolean := CliDiagnostics.OutputColorEnabled();
+    Console.WriteLn(
+      CliDiagnostics.Paint(OutColor, '1;32', 'PASS') + ' ' + DisplayName(
+        ResultRow.Name,
+        ResultRow.Project
+      ) + Explanation(ResultRow.SelectionReason) + CliDiagnostics.Paint(
+        OutColor,
+        '90',
+        ' (' + Duration + ' ms)'
+      )
+    );
+  else
+    const ErrColor: boolean := CliDiagnostics.ColorEnabled();
+    Console.WriteErrorLn(
+      CliDiagnostics.Paint(ErrColor, '1;31', 'FAIL') + ' ' + DisplayName(
+        ResultRow.Name,
+        ResultRow.Project
+      ) + Explanation(ResultRow.SelectionReason) + CliDiagnostics.Paint(
+        ErrColor,
+        '90',
+        ' (' + Duration + ' ms)'
+      )
+    );
+    if not Assertions.Show(ResultRow.Assertion) then
+      Console.WriteErrorLn(
+        '  ' + Progress.Display(OutputPaths.Location(ResultRow.Source)) +
+        Progress.Lines(ResultRow.Message, '    ')
+      );
+    end if;
+
+    Console.WriteError(Progress.TextBlock('stdout', ResultRow.Stdout));
+    Console.WriteError(Progress.TextBlock('stderr', ResultRow.Stderr));
+  end if;
+end procedure;
+
+// Close the catalog JSON in JsonMode, including the extra report Fields.
+public procedure EndList(JsonMode: boolean; Fields: string);
+begin
+  if JsonMode then
+    Console.WriteLn(']' + Fields + '}');
+  end if;
+end procedure;
+
+// Finish the execution report in JsonMode or text, using the Passed and Failed totals.
+public procedure EndReport(JsonMode: boolean; Passed: int64; Failed: int64);
+begin
+  if JsonMode then
+    Console.WriteLn(
+      '],"passed":' + Diagnostics.FormatDecimal(
+        Passed
+      ) + ',"failed":' + Diagnostics.FormatDecimal(Failed) + '}'
+    );
+  else
+    const OutColor: boolean := CliDiagnostics.OutputColorEnabled();
+    const PassedText: string := CliDiagnostics.Paint(
+      OutColor,
+      if Passed > 0 then
+        '32'
+      else
+        '90'
+      end if,
+      Diagnostics.FormatDecimal(Passed) + ' passed'
+    );
+    const FailedText: string := CliDiagnostics.Paint(
+      OutColor,
+      if Failed > 0 then
+        '1;31'
+      else
+        '90'
+      end if,
+      Diagnostics.FormatDecimal(Failed) + ' failed'
+    );
+    Console.WriteLn(PassedText + ', ' + FailedText);
+  end if;
+end procedure;
+
+end unit;
+

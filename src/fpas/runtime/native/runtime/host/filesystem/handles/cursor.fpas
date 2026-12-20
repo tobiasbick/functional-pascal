@@ -1,0 +1,264 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+
+unit Native.Runtime.Host.Filesystem.Handles.Cursor;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Handles.CursorPlatform as Os;
+uses Native.Runtime.Text as Text;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Push(Scan: Mem.Address; Path: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const Parent: Mem.Address := Mem.LoadAddress(Scan, cast 0 as uint64);
+  const Depth: uint64 := if Parent = Mem.NullAddress then
+    cast 0 as uint64
+  else
+    Mem.LoadU64(Parent, cast 24 as uint64) + cast 1 as uint64
+  end if;
+  if Depth >= cast 256 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return false;
+  end if;
+  const Level: Mem.Address := Mem.Allocate(cast 32 as uint64);
+  if Level = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return false;
+  end if;
+  const Directory: Mem.Address := if Parent = Mem.NullAddress then
+    Mem.NullAddress
+  else
+    Mem.LoadAddress(Parent, cast 8 as uint64)
+  end if;
+  const Native: Mem.Address := Os.Open(Path, Text.TextLength(Path), Directory, Reply);
+  if Native = Mem.NullAddress then
+    Mem.Free(Level);
+    return false;
+  end if;
+
+  Mem.StoreAddress(Level, cast 0 as uint64, Parent);
+  Mem.StoreAddress(Level, cast 8 as uint64, Native);
+  Mem.StoreAddress(Level, cast 16 as uint64, Path);
+  Mem.StoreU64(Level, cast 24 as uint64, Depth);
+  Mem.StoreAddress(Scan, cast 0 as uint64, Level);
+  return true;
+end function;
+
+@Rt.Routine
+procedure Pop(Scan: Mem.Address; Reply: Mem.Address);
+begin
+  const Level: Mem.Address := Mem.LoadAddress(Scan, cast 0 as uint64);
+  Mem.StoreAddress(Scan, cast 0 as uint64, Mem.LoadAddress(Level, cast 0 as uint64));
+  Os.Close(Mem.LoadAddress(Level, cast 8 as uint64), Reply);
+  Mem.Free(Mem.LoadAddress(Level, cast 16 as uint64));
+  Mem.Free(Level);
+end procedure;
+
+@Rt.Routine
+function Open(Span: Mem.Address; Reply: Mem.Address; Recursive: boolean): Mem.Address;
+begin
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  const Count: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  if Data = Mem.NullAddress or Count = cast 0 as uint64 or Count =
+    cast 18446744073709551615 as uint64
+    or Text.HasNul(Data, Count)
+  then
+    Faults.Local(Reply, cast 9 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  if not Utf8.Valid(Data, Count) then
+    Faults.Local(Reply, cast 10 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Scan: Mem.Address := Mem.Allocate(cast 32 as uint64);
+  const Path: Mem.Address := Mem.Allocate(Count + cast 1 as uint64);
+  if Scan = Mem.NullAddress or Path = Mem.NullAddress then
+    Mem.Free(Scan);
+    Mem.Free(Path);
+    Faults.Local(Reply, cast 2 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Copy(Path, Data, Count);
+  Mem.StoreU8(Path, Count, cast 0 as uint8);
+  Mem.Zero(Scan, cast 32 as uint64);
+  const Separator: uint8 := Os.Separator(Mem.LoadU8(Path, Count - cast 1 as uint64));
+  Mem.StoreU64(
+    Scan, cast 8 as uint64, if Separator = cast 0 as uint8 then
+      Count
+    else
+      Count + cast 1 as uint64
+    end if
+  );
+  if Recursive then
+    Mem.StoreU64(Scan, cast 16 as uint64, cast 1 as uint64);
+  end if;
+
+  if Push(Scan, Path, Reply) then
+    return Scan;
+  end if;
+
+  Mem.Free(Path);
+  Mem.Free(Scan);
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+function Child(Parent: Mem.Address; Leaf: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Count: uint64 := Text.TextLength(Parent);
+  const Suffix: uint64 := Text.TextLength(Leaf);
+  if Count >= cast 18446744073709551614 as uint64 or Suffix >= cast 18446744073709551614 as uint64 -
+    Count
+  then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Separator: uint8 := Os.Separator(Mem.LoadU8(Parent, Count - cast 1 as uint64));
+  const Start: uint64 := if Separator = cast 0 as uint8 then
+    Count
+  else
+    Count + cast 1 as uint64
+  end if;
+  const Path: Mem.Address := Mem.Allocate(Start + Suffix + cast 1 as uint64);
+  if Path = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Path;
+  end if;
+
+  Mem.Copy(Path, Parent, Count);
+  if Separator <> cast 0 as uint8 then
+    Mem.StoreU8(Path, Count, Separator);
+  end if;
+
+  Mem.Copy(Addressing.At(Path, Start), Leaf, Suffix + cast 1 as uint64);
+  return Path;
+end function;
+
+@Rt.Routine
+function Describe(
+  Scan: Mem.Address;
+  Parent: Mem.Address;
+  Leaf: Mem.Address;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  const Kind: uint64 := Mem.LoadU64(Reply, Layout.HostReplyPayload);
+  const Path: Mem.Address := Child(Parent, Leaf, Reply);
+  if Path = Mem.NullAddress then
+    return Path;
+  end if;
+  const Output: Mem.Address := Text.New();
+  if Output = Mem.NullAddress then
+    Mem.Free(Path);
+    Faults.Local(Reply, cast 2 as uint64);
+    return Output;
+  end if;
+
+  Text.AppendByte(Output, cast (cast 48 as uint64 + Kind) as uint8);
+  Text.AppendByte(Output, cast 0 as uint8);
+  Text.AppendBytes(Output, Leaf, Text.TextLength(Leaf) + cast 1 as uint64);
+  const Count: uint64 := Text.TextLength(Path) + cast 1 as uint64;
+  Text.AppendBytes(Output, Path, Count);
+  const Relative: uint64 := Mem.LoadU64(Scan, cast 8 as uint64);
+  Text.AppendBytes(Output, Addressing.At(Path, Relative), Count - Relative);
+  if Text.Failed(Output) then
+    Text.Dispose(Output);
+    Mem.Free(Path);
+    Faults.Local(Reply, cast 2 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  if Kind = cast 1 as uint64 and Mem.LoadU64(Scan, cast 16 as uint64) <> cast 0 as uint64 then
+    Mem.StoreAddress(Scan, cast 24 as uint64, Path);
+  else
+    Mem.Free(Path);
+  end if;
+
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Text.Length(Output));
+  return Text.Take(Output);
+end function;
+
+@Rt.Routine
+function Next(Scan: Mem.Address; Reply: Mem.Address; Cancel: Mem.Address): Mem.Address;
+begin
+  const Pending: Mem.Address := Mem.LoadAddress(Scan, cast 24 as uint64);
+  Mem.StoreAddress(Scan, cast 24 as uint64, Mem.NullAddress);
+  if Pending <> Mem.NullAddress and not Push(Scan, Pending, Reply) then
+    Mem.Free(Pending);
+    return Mem.NullAddress;
+  end if;
+  var Level: Mem.Address := Mem.LoadAddress(Scan, cast 0 as uint64);
+  while Level <> Mem.NullAddress do
+    const Leaf: Mem.Address := Os.Next(Mem.LoadAddress(Level, cast 8 as uint64), Reply, Cancel);
+    if Faults.Failed(Reply) then
+      return Mem.NullAddress;
+    end if;
+
+    if Leaf <> Mem.NullAddress then
+      const Bytes: Mem.Address := Describe(
+        Scan,
+        Mem.LoadAddress(Level, cast 16 as uint64),
+        Leaf,
+        Reply
+      );
+      Mem.Free(Leaf);
+      return Bytes;
+    end if;
+
+    Pop(Scan, Reply);
+    if Faults.Failed(Reply) then
+      return Mem.NullAddress;
+    end if;
+
+    Level := Mem.LoadAddress(Scan, cast 0 as uint64);
+  end while;
+
+  return Mem.NullAddress;
+end function;
+
+// Open, advance, or release a directory walk. The host lends the cursor through Request.
+// The next result is a packed name batch transferred through Buffer. Cancel applies to enumeration.
+@Rt.Routine
+public procedure Run(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  const Flag: boolean := Mem.LoadU8(Request, Layout.HostReqFlag) <> cast 0 as uint8;
+  if Operation = Layout.HostOpFsDirOpen then
+    Mem.StoreAddress(
+      Reply,
+      Layout.HostReplyPayload,
+      Open(Addressing.At(Request, Layout.HostReqText), Reply, Flag)
+    );
+    return;
+  end if;
+  const Scan: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  if Operation = Layout.HostOpFsDirRelease or Flag then
+    Mem.Free(Mem.LoadAddress(Scan, cast 24 as uint64));
+    Mem.StoreAddress(Scan, cast 24 as uint64, Mem.NullAddress);
+    if Operation = Layout.HostOpFsDirRelease then
+      while Mem.LoadAddress(Scan, cast 0 as uint64) <> Mem.NullAddress do
+        Pop(Scan, Reply);
+      end while;
+
+      Mem.Free(Scan);
+    end if;
+  else
+    const Bytes: Mem.Address := Next(Scan, Reply, Cancel);
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Bytes);
+    Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+  end if;
+end procedure;
+
+end unit;
+

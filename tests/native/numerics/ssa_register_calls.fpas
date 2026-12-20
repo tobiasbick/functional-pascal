@@ -1,0 +1,97 @@
+// [Documentation](../../../docs/pascal/program-structure/native-layout.md#register-arguments)
+
+program RegisterCalls;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+var Selected: char := 'a';
+
+// Check a procedure with narrower values and a non-ASCII character.
+procedure Choose(First: boolean; Left: char; Right: char; Tag: uint8);
+begin
+  if Tag <> 255 then
+    panic('Wrong byte argument');
+  end if;
+
+  Selected := if First then
+    Left
+  else
+    Right
+  end if;
+end procedure;
+
+// Rotate the same three digits through a four-word and a six-word tail call.
+function Four(N: int64; A: int64; B: int64; C: int64): int64;
+begin
+  if N = 0 then
+    return 100 * A + 10 * B + C;
+  end if;
+
+  return Six(N - 1, B, C, A, A + B + C, N);
+end function;
+
+function Six(N: int64; A: int64; B: int64; C: int64; Sum: int64; Previous: int64): int64;
+begin
+  if (Sum <> A + B + C) or (Previous <> N + 1) then
+    panic('Wrong trailing arguments');
+  end if;
+
+  if N = 0 then
+    return 100 * A + 10 * B + C;
+  end if;
+
+  return Four(N - 1, B, C, A);
+end function;
+
+function Reverse(N: int64; A: int64; B: int64; C: int64): int64;
+begin
+  return Four(N, C, B, A);
+end function;
+
+// The first argument is still live when the call returns.
+function Keep(N: int64): int64;
+begin
+  if N <= 0 then
+    return N;
+  end if;
+
+  const Next: int64 := N - 1;
+  return Keep(Next) + Next;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Backwards: boolean := 'reverse' in Args;
+  const Rotate: function(N: int64; A: int64; B: int64; C: int64): int64 := if Backwards then
+    Reverse
+  else
+    Four
+  end if;
+  const Expected: int64 := if Backwards then
+    132
+  else
+    312
+  end if;
+  const Depth: int64 := if 'deep' in Args then
+    300002
+  else
+    8
+  end if;
+
+  Choose(Backwards, 'Ω', 'λ', 255);
+  if (Backwards and (Selected <> 'Ω')) or (not Backwards and (Selected <> 'λ')) then
+    panic('Wrong character argument');
+  end if;
+
+  if (Four(Depth, 1, 2, 3) <> 312) or (Rotate(8, 1, 2, 3) <> Expected)
+    or (Six(7, 2, 3, 1, 6, 8) <> 312) or (Keep(5) <> 10)
+  then
+    panic('Wrong scalar call result');
+  end if;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

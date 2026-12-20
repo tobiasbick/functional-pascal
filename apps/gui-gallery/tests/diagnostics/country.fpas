@@ -1,0 +1,35 @@
+// [Documentation](../../docs/behavior.md#run-strict-diagnostics)
+
+unit Tests.Diagnostics.Country;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses Tests.Support.Host as Host;
+uses Tests.Support.Inspection as Inspect;
+uses Tests.Support.Steps as Steps;
+
+function SelectCountry(var D: Gui.Driver): boolean;
+begin
+  const Initial: Host.Presentation := Steps.Open(var D, 2);
+  const Row: Host.Presentation := Steps.Reveal(var D, Initial, 'country');
+  const Open: Host.Presentation := Steps.Click(var D, Row, 'country');
+  Assert.IsTrue(Inspect.Item(Open, 'country').Focused);
+  const Japan: Gui.Part := Inspect.Popup(Open).Parts[4];
+  Assert.IsTrue('Japan' in Japan.Texts);
+  const Pick: Host.Presentation := Steps.Tap(var D, Open, Inspect.Point(Japan.Area));
+  const Done: Host.Presentation := Steps.Send(var D, Pick, []);
+  Assert.Equal(4, Done.After.Fields.Country);
+  Assert.Empty(Inspect.Layers(Done, Gui.Layer.Popup));
+  return Inspect.Item(Done, 'country').Focused;
+end function;
+
+@Test.Fact
+procedure RestoreCountryFocusAfterPointerSelection();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, SelectCountry));
+end procedure;
+
+end unit;
+

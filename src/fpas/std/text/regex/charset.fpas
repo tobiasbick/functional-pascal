@@ -1,0 +1,279 @@
+// [Documentation](../../../../../docs/pascal/std/text/regex.md#source)
+
+unit Std.Text.Regex.Charset;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Regex.Model as Model;
+
+// Input cursor shared by the pattern reader and character-class reader.
+public type Cursor = record
+  // Pattern scalars.
+  public Points: array of int64;
+  // Next unread scalar.
+  public At: int64 := 0;
+end record;
+
+// Return the next scalar or -1 at the end of the pattern.
+public function Peek(Input: Cursor): int64;
+begin
+  return if Input.At < Input.Points.Length() then
+    Input.Points[Input.At]
+  else
+    -1
+  end if;
+end function;
+
+// Consume Code if it appears next.
+public function Take(var Input: Cursor; Code: int64): boolean;
+begin
+  if Peek(Input) <> Code then
+    return false;
+  end if;
+
+  Input.At := Input.At + 1;
+  return true;
+end function;
+
+// Return the next scalar and advance if it exists.
+public function Next(var Input: Cursor): int64;
+begin
+  const Value: int64 := Peek(Input);
+  if Value >= 0 then
+    Input.At := Input.At + 1;
+  end if;
+
+  return Value;
+end function;
+
+// A single accepted scalar.
+public function Literal(Code: int64): Model.CharacterSet;
+begin
+  return Model.CharacterSet(Terms := [Model.Term(Low := Code, High := Code)]);
+end function;
+
+// A test that matches any scalar except line feed, unless DotAll is enabled.
+public function Dot(DotAll: boolean): Model.CharacterSet;
+begin
+  if DotAll then
+    return Model.CharacterSet(Terms := [Model.Term(Low := 0, High := 1114111)]);
+  end if;
+
+  return Model.CharacterSet(Terms := [Model.Term(Low := 10, High := 10)], Invert := true);
+end function;
+
+// The ASCII word class used by \w and word boundaries.
+public function Word(Code: int64): boolean;
+begin
+  return ((Code >= 48) and (Code <= 57)) or ((Code >= 65) and (Code <= 90))
+    or (Code = 95) or ((Code >= 97) and (Code <= 122));
+end function;
+
+function HexValue(Code: int64): int64;
+begin
+  if (Code >= 48) and (Code <= 57) then
+    return Code - 48;
+  elsif (Code >= 65) and (Code <= 70) then
+    return Code - 55;
+  elsif (Code >= 97) and (Code <= 102) then
+    return Code - 87;
+  end if;
+
+  return -1;
+end function;
+
+function HexEscape(var Input: Cursor; Width: int64): result of (int64, Model.RegexError);
+begin
+  const Variable: boolean := (Width = 2) and Take(var Input, 123);
+  const First: int64 := Input.At;
+  var Code: int64 := 0;
+  var Read: int64 := 0;
+  while (Variable and (Peek(Input) <> 125)) or ((not Variable) and (Read < Width)) do
+    const Digit: int64 := HexValue(Next(var Input));
+    if (Digit < 0) or (Read = 6) then
+      return Error(Model.RegexError.Invalid(First, 'Invalid hexadecimal scalar escape'));
+    end if;
+
+    Code := Code * 16 + Digit;
+    Read := Read + 1;
+  end while;
+
+  if Variable then
+    discard Take(var Input, 125);
+  end if;
+
+  if (Read = 0) or (Code > 1114111) or ((Code >= 55296) and (Code <= 57343)) then
+    return Error(Model.RegexError.Invalid(First, 'Escape must denote a Unicode scalar'));
+  end if;
+
+  return Ok(Code);
+end function;
+
+function Category(var Input: Cursor): result of (string, Model.RegexError);
+begin
+  const First: int64 := Input.At;
+  if not Take(var Input, 123) then
+    return Error(Model.RegexError.Invalid(First, 'Expected a braced Unicode category'));
+  end if;
+  var Name: string := '';
+  while (Peek(Input) >= 0) and (Peek(Input) <> 125) and (Name.Length() < 3) do
+    Name := Name + string.FromCodePoint(Next(var Input));
+  end while;
+
+  if not Take(var Input, 125) or not (Name in [
+    'L',
+    'Lu',
+    'Ll',
+    'Lt',
+    'Lm',
+    'Lo',
+    'M',
+    'Mn',
+    'Mc',
+    'Me',
+    'N',
+    'Nd',
+    'Nl',
+    'No',
+    'P',
+    'Pc',
+    'Pd',
+    'Ps',
+    'Pe',
+    'Pi',
+    'Pf',
+    'Po',
+    'S',
+    'Sm',
+    'Sc',
+    'Sk',
+    'So',
+    'Z',
+    'Zs',
+    'Zl',
+    'Zp',
+    'C',
+    'Cc',
+    'Cf',
+    'Cs',
+    'Co',
+    'Cn'
+  ])
+  then
+    return Error(Model.RegexError.Invalid(First, 'Unknown Unicode general category'));
+  end if;
+
+  return Ok(Name);
+end function;
+
+function Predefined(Code: int64): Model.CharacterSet;
+begin
+  const Lower: int64 := if Code < 97 then
+    Code + 32
+  else
+    Code
+  end if;
+  const Name: string := case Lower of
+    when 100: 'digit';
+    when 115: 'space';
+    else 'word';
+  end case;
+  return Model.CharacterSet(Terms := [Model.Term(Category := Name, Invert := Code < 97)]);
+end function;
+
+// Read an escape after the backslash as a consuming character test.
+public function Escape(
+  var Input: Cursor;
+  InClass: boolean
+): result of (Model.CharacterSet, Model.RegexError);
+begin
+  const At: int64 := Input.At;
+  const Code: int64 := Next(var Input);
+  if Code in [68, 83, 87, 100, 115, 119] then
+    return Ok(Predefined(Code));
+  end if;
+
+  if Code in [80, 112] then
+    const Name: string := try Category(var Input);
+    return Ok(Model.CharacterSet(Terms := [Model.Term(Category := Name, Invert := Code = 80)]));
+  end if;
+
+  if Code in [120, 117] then
+    const Width: int64 := if Code = 120 then
+      2
+    else
+      4
+    end if;
+    return Ok(Literal(try HexEscape(var Input, Width)));
+  end if;
+
+  if (Code = 98) and InClass then
+    return Ok(Literal(8));
+  end if;
+
+  if Code in [102, 110, 114, 116, 118] then
+    const Scalar: int64 := case Code of
+      when 102: 12;
+      when 110: 10;
+      when 114: 13;
+      when 116: 9;
+      else 11;
+    end case;
+    return Ok(Literal(Scalar));
+  end if;
+
+  if (Code < 0) or Word(Code) then
+    return Error(Model.RegexError.Invalid(At, 'Unsupported or incomplete escape'));
+  end if;
+
+  return Ok(Literal(Code));
+end function;
+
+function ReadTerm(var Input: Cursor): result of (Model.CharacterSet, Model.RegexError);
+begin
+  if Take(var Input, 92) then
+    return Escape(var Input, true);
+  end if;
+  const Code: int64 := Next(var Input);
+  if Code < 0 then
+    return Error(Model.RegexError.Invalid(Input.At, 'Unclosed character class'));
+  end if;
+
+  return Ok(Literal(Code));
+end function;
+
+function Single(Test: Model.CharacterSet): boolean;
+begin
+  return (Test.Terms.Length() = 1) and not Test.Invert
+    and (Test.Terms[0].Low = Test.Terms[0].High)
+    and (Test.Terms[0].Category = '') and not Test.Terms[0].Invert;
+end function;
+
+// Read a character class after the left bracket.
+public function Class(var Input: Cursor): result of (Model.CharacterSet, Model.RegexError);
+begin
+  const Negated: boolean := Take(var Input, 94);
+  var Terms: ArrayList.Buffer of Model.Term := ArrayList.Empty();
+  repeat
+    const Part: Model.CharacterSet := try ReadTerm(var Input);
+    if (Peek(Input) = 45) and (Input.At + 1 < Input.Points.Length())
+      and (Input.Points[Input.At + 1] <> 93)
+    then
+      Input.At := Input.At + 1;
+      const Last: Model.CharacterSet := try ReadTerm(var Input);
+      if not Single(Part) or not Single(Last) or (Part.Terms[0].Low > Last.Terms[0].High) then
+        return Error(Model.RegexError.Invalid(Input.At, 'Expected an ascending scalar range'));
+      end if;
+
+      ArrayList.Append(var Terms, Model.Term(Low := Part.Terms[0].Low, High := Last.Terms[0].High));
+    else
+      for Item: Model.Term in Part.Terms do
+        ArrayList.Append(var Terms, Item);
+      end for;
+    end if;
+  until Take(var Input, 93);
+
+  return Ok(Model.CharacterSet(Terms := ArrayList.Finish(Terms), Invert := Negated));
+end function;
+
+end unit;
+

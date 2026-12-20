@@ -1,0 +1,79 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Places.Guards;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Borrows as Borrows;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Check(
+  Active: Mem.Address;
+  Root: Mem.Address;
+  Slots: Mem.Address;
+  Count: uint64;
+  Authority: Mem.Address;
+  Path: Mem.Address
+);
+begin
+  if Active = Mem.NullAddress then
+    return;
+  end if;
+
+  Mem.StoreAddress(Path, Layout.BorrowPathRoot, Root);
+  Mem.StoreAddress(Path, Layout.BorrowPathSlots, Slots);
+  Mem.StoreU64(Path, Layout.BorrowPathCount, Count);
+  Mem.StoreAddress(Path, Layout.BorrowPathAuthority, Authority);
+  if Borrows.Conflicts(Active, Path) then
+    Objects.Fail(cast 27 as uint64);
+  end if;
+end procedure;
+
+// Reject direct access to Root while Active contains an overlapping borrow.
+// Path supplies writable scratch for the bound conflict routine.
+@Rt.Routine
+public procedure CheckRoot(Active: Mem.Address; Root: Mem.Address; Path: Mem.Address);
+begin
+  Check(Active, Root, Mem.NullAddress, cast 0 as uint64, Mem.NullAddress, Path);
+end procedure;
+
+// Resolve Value to an active borrow and check its path against Active.
+// AllowOwner permits a live owner and returns NullAddress for that case.
+// Path supplies writable scratch for the bound conflict routine.
+@Rt.Routine
+public function Borrow(
+  Heap: Mem.Address;
+  Active: Mem.Address;
+  Value: uint64;
+  Path: Mem.Address;
+  AllowOwner: boolean
+): Mem.Address;
+begin
+  // The head is already validated and no newer borrow can overlap it.
+  if (Active <> Mem.NullAddress) and (Mem.AddressBits(Active) = Value) then
+    return Active;
+  end if;
+
+  const Found: Mem.Address := Objects.Get(Heap, Value);
+  if AllowOwner and Objects.Owned(Found) then
+    return Mem.NullAddress;
+  end if;
+
+  if (Objects.Kind(Found) <> Layout.KindBorrow) or (Objects.Tag(Found) = cast 0 as uint64) then
+    Objects.Fail(cast 26 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  const Count: uint64 := Mem.LoadU64(Found, Layout.ObjectLength) - Layout.BorrowSlots;
+  Check(
+    Active, Mem.AddressFromBits(Objects.ReadField(Found, Layout.BorrowRoot)),
+    Addressing.At(Objects.Fields(Found), Layout.BorrowSlots * Layout.WordSize), Count, Found, Path
+  );
+  return Found;
+end function;
+
+end unit;
+

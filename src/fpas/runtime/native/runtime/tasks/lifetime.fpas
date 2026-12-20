@@ -1,0 +1,241 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Lifetime;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.Tasks.Context as Context;
+uses Native.Runtime.Tasks.Context.Platform as Platform;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Allocate(Bytes: uint64): Mem.Address;
+begin
+  const State: Mem.Address := Mem.Allocate(Bytes);
+  if State <> Mem.NullAddress then
+    Mem.Zero(State, Bytes);
+  end if;
+
+  return State;
+end function;
+
+@Rt.Routine
+procedure Link(Root: Mem.Address; Execution: Mem.Address);
+begin
+  const Next: Mem.Address := Mem.LoadAddress(Root, Layout.ExecutionNext);
+  Mem.StoreAddress(Execution, Layout.ExecutionNext, Next);
+  Mem.StoreAddress(Execution, Layout.ExecutionLink, Addressing.At(Root, Layout.ExecutionNext));
+  if Next <> Mem.NullAddress then
+    Mem.StoreAddress(Next, Layout.ExecutionLink, Addressing.At(Execution, Layout.ExecutionNext));
+  end if;
+
+  Mem.StoreAddress(Root, Layout.ExecutionNext, Execution);
+end procedure;
+
+// Allocate task Index and link its execution to Root. A null EntryPoint defers stack creation
+// to the CPU worker that will run it.
+// Return NullAddress if its state or platform context cannot be allocated.
+@Rt.Routine
+public function Admit(
+  Root: Mem.Address;
+  Group: Mem.Address;
+  Index: uint64;
+  EntryPoint: Mem.Address
+): Mem.Address;
+begin
+  const Graph: Mem.Address := Mem.LoadAddress(Group, Layout.GroupGraph);
+  const Count: uint64 := if Graph = Mem.NullAddress then
+    cast 0 as uint64
+  else
+    Mem.LoadU64(
+      Graph,
+      Layout.GraphHeaderSize + Index * Layout.GraphNodeSize + Layout.GraphNodeRange
+    ) shr cast 32 as uint64
+  end if;
+  const Task: Mem.Address := Allocate(Layout.TaskStorage + Count * Layout.WordSize);
+  if Task = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  var Stack: Mem.Address := Mem.NullAddress;
+  if EntryPoint <> Mem.NullAddress then
+    Stack := Context.Reuse(Addressing.At(Group, Layout.GroupIdleContexts));
+    if Stack = Mem.NullAddress then
+      Stack := Platform.Create(EntryPoint);
+    end if;
+
+    if Stack = Mem.NullAddress then
+      Mem.Free(Task);
+      return Mem.NullAddress;
+    end if;
+  end if;
+
+  const Owner: Mem.Address := Mem.LoadAddress(Group, Layout.GroupOwner);
+  const Execution: Mem.Address := Addressing.At(Task, Layout.TaskExecution);
+  const Cancellation: Mem.Address := Addressing.At(Task, Layout.TaskCancellation);
+  Mem.StoreAddress(Task, Layout.TaskContext, Stack);
+  Mem.StoreAddress(Task, Layout.TaskGroup, Group);
+  Mem.StoreAddress(Task, Layout.TaskArguments, Addressing.At(Task, Layout.TaskStorage));
+  Mem.StoreU64(Task, Layout.TaskIndex, Index);
+  Mem.StoreAddress(
+    Execution, Layout.ExecutionParent,
+    if Owner = Mem.NullAddress then
+      Root
+    else
+      Addressing.At(Owner, Layout.TaskExecution)
+    end if
+  );
+  if Owner <> Mem.NullAddress then
+    Mem.StoreAddress(
+      Cancellation,
+      Layout.CancelParent,
+      Addressing.At(Owner, Layout.TaskCancellation)
+    );
+  end if;
+
+  Mem.StoreAddress(
+    Cancellation,
+    Layout.CancelCleanup,
+    Addressing.At(Execution, Layout.ExecutionCleanup)
+  );
+  Mem.StoreAddress(
+    Cancellation,
+    Layout.CancelDraining,
+    Addressing.At(Execution, Layout.ExecutionDraining)
+  );
+  Mem.StoreAddress(Cancellation, Layout.CancelStopping, Addressing.At(Group, Layout.GroupStopping));
+  Link(Root, Execution);
+  const Monitor: Mem.Address := ExecutionState.Monitor();
+  if Monitor <> Mem.NullAddress then
+    Profile.Spawn(Monitor);
+  end if;
+
+  return Task;
+end function;
+
+// Recycle a normally completed Task's stack, or dispose it after failure or cancellation.
+@Rt.Routine
+public procedure CloseContext(Task: Mem.Address);
+begin
+  const Stack: Mem.Address := Mem.LoadAddress(Task, Layout.TaskContext);
+  if Stack = Mem.NullAddress then
+    return;
+  end if;
+
+  if Mem.LoadU8(Task, Layout.TaskReusable) <> cast 0 as uint8 then
+    Context.Recycle(
+      Addressing.At(Mem.LoadAddress(Task, Layout.TaskGroup), Layout.GroupIdleContexts),
+      Stack
+    );
+  else
+    Platform.Dispose(Stack);
+  end if;
+
+  Mem.StoreAddress(Task, Layout.TaskContext, Mem.NullAddress);
+end procedure;
+
+// Detach a finished Task's execution from the execution list and release the task state.
+@Rt.Routine
+public procedure Dispose(Task: Mem.Address);
+begin
+  const Execution: Mem.Address := Addressing.At(Task, Layout.TaskExecution);
+  const Next: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionNext);
+  const PreviousLink: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionLink);
+  Mem.StoreAddress(PreviousLink, cast 0 as uint64, Next);
+  if Next <> Mem.NullAddress then
+    Mem.StoreAddress(Next, Layout.ExecutionLink, PreviousLink);
+  end if;
+
+  Mem.Free(Task);
+end procedure;
+
+@Rt.Routine
+procedure Fail(Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+// Prepare Group's dispatcher and graph storage before any task can run.
+@Rt.Routine
+public procedure OpenGroup(Group: Mem.Address);
+begin
+  const Dispatch: Mem.Address := Platform.Host();
+  if Dispatch = Mem.NullAddress then
+    Fail(Mem.Text('Could not initialize native task scheduler context'));
+    return;
+  end if;
+
+  Mem.StoreAddress(Group, Layout.GroupDispatch, Dispatch);
+  const Graph: Mem.Address := Mem.LoadAddress(Group, Layout.GroupGraph);
+  if Graph = Mem.NullAddress then
+    return;
+  end if;
+
+  const Count: uint64 := Mem.LoadU64(Group, Layout.GroupCount);
+  if Count <> cast 0 as uint64 then
+    const Nodes: Mem.Address := Allocate(Count shl cast 5 as uint64);
+    if Nodes = Mem.NullAddress then
+      Platform.Dispose(Dispatch);
+      Fail(Mem.Text('Could not allocate native task slots'));
+      return;
+    end if;
+
+    Mem.StoreAddress(Group, Layout.GroupNodes, Nodes);
+  end if;
+
+  const Edges: uint64 := Objects.ReadU32(Graph, cast 4 as uint64);
+  if Edges = cast 0 as uint64 then
+    return;
+  end if;
+  const Links: Mem.Address := Allocate(Edges shl cast 4 as uint64);
+  if Links = Mem.NullAddress then
+    Mem.Free(Mem.LoadAddress(Group, Layout.GroupNodes));
+    Platform.Dispose(Dispatch);
+    Fail(Mem.Text('Could not allocate native graph dependencies'));
+    return;
+  end if;
+
+  Mem.StoreAddress(Group, Layout.GroupLinks, Links);
+end procedure;
+
+// Dispose the dispatcher and idle stacks after Group finishes scheduling.
+@Rt.Routine
+public procedure CloseGroup(Group: Mem.Address);
+begin
+  Platform.Dispose(Mem.LoadAddress(Group, Layout.GroupDispatch));
+  Mem.StoreAddress(Group, Layout.GroupDispatch, Mem.NullAddress);
+  const Pool: Mem.Address := Addressing.At(Group, Layout.GroupIdleContexts);
+  var Stack: Mem.Address := Context.Reuse(Pool);
+  while Stack <> Mem.NullAddress do
+    Platform.Dispose(Stack);
+    Stack := Context.Reuse(Pool);
+  end while;
+end procedure;
+
+// Release Group's failure roots and graph storage after the failure report has been emitted.
+@Rt.Routine
+public procedure DisposeGroup(Group: Mem.Address);
+begin
+  var Task: Mem.Address := Mem.LoadAddress(Group, Layout.GroupFailures);
+  while Task <> Mem.NullAddress do
+    const Next: Mem.Address := Mem.LoadAddress(Task, Layout.TaskNext);
+    Dispose(Task);
+    Task := Next;
+  end while;
+
+  Mem.StoreAddress(Group, Layout.GroupFailures, Mem.NullAddress);
+  Mem.Free(Mem.LoadAddress(Group, Layout.GroupLinks));
+  Mem.Free(Mem.LoadAddress(Group, Layout.GroupNodes));
+end procedure;
+
+end unit;
+

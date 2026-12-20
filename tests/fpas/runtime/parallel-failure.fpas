@@ -1,0 +1,32 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+program ParallelFailure;
+
+function Fail(): int64;
+begin
+  panic('failed initializer');
+end function;
+
+function RunUntilCancelled(): int64;
+begin
+  var Value: int64 := 0;
+  while Value >= 0 do
+    Value := (Value + 1) mod 1009;
+  end while;
+
+  return Value;
+end function;
+
+begin
+  parallel
+    const Busy: int64 := RunUntilCancelled();
+    const Root: int64 := Fail();
+    const Dependent: int64 := Root + 1;
+    const Transitive: int64 := Dependent + 1;
+  end parallel;
+
+  panic('unreachable after graph failure');
+end;
+
+end program;
+

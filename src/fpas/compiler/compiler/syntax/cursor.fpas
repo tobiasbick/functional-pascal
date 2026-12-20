@@ -1,0 +1,401 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#syntax)
+
+unit Compiler.Syntax.Cursor;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.Hints as Hints;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Links as Links;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Runtime.Memory as Mem;
+
+// All mutable state for one syntax parse.
+public type State = record
+  // Directive-prepared source.
+  public Document: Directives.Document;
+  // Alias for the interpolation formatter.
+  public FormatAlias: string := '#Format';
+  // Lexical category of the current token.
+  public Tag: Tokens.Kind;
+  // Spelling of the current identifier or symbol.
+  public Word: string;
+  // Diagnostic to report when the parser consumes this token.
+  public Failure: option of Diagnostics.Diagnostic;
+  // Node table and token offsets borrowed for one parse.
+  public Edges: Mem.Address;
+  // Dynamic names referenced by index from Edges.
+  public Names: ArrayList.Buffer of string := ArrayList.Empty();
+  // Dynamic modifier spellings referenced by index from Edges.
+  public Modifiers: ArrayList.Buffer of string := ArrayList.Empty();
+  // Diagnostics for tokens and syntax in source order.
+  public Problems: array of Diagnostics.Diagnostic := [];
+  // Current control flow nesting depth.
+  public Depth: int64 := 0;
+end record;
+
+// Return the byte after the last consumed token in Input.
+public function Past(Input: State): int64;
+begin
+  return cast Mem.LoadU64(Input.Edges, Links.Consumed) as int64;
+end function;
+
+// Return the first byte of the current token in Input.
+public function First(Input: State): int64;
+begin
+  return cast Mem.LoadU64(Input.Edges, Links.TokenStart) as int64;
+end function;
+
+// Return the byte after the current token in Input.
+public function NextPast(Input: State): int64;
+begin
+  return cast Mem.LoadU64(Input.Edges, Links.TokenEnd) as int64;
+end function;
+
+// Set the consumed byte offset of Input to Offset during interpolation.
+public procedure SetPast(Input: State; Offset: int64);
+begin
+  Mem.StoreU64(Input.Edges, Links.Consumed, cast Offset as uint64);
+end procedure;
+
+// Start at Offset in the lexical view of Document. Borrow Header from Links.Create until parsing ends.
+public function Start(Document: Directives.Document; Offset: int64; Header: Mem.Address): State;
+begin
+  const Initial: Tokens.Token := Tokens.Read(Document, Offset);
+  Mem.StoreU64(Header, Links.Consumed, cast Offset as uint64);
+  Mem.StoreU64(Header, Links.TokenStart, cast Initial.At as uint64);
+  Mem.StoreU64(Header, Links.TokenEnd, cast Initial.Past as uint64);
+  return State(
+    Document := Document, Tag := Initial.Tag, Word := Initial.Word,
+    Failure := Initial.Failure, Edges := Header
+  );
+end function;
+
+// Return a snapshot of the current token in Input.
+public function Current(Input: State): Tokens.Token;
+begin
+  return Tokens.Token(
+    Tag := Input.Tag, Word := Input.Word, At := First(Input), Past := NextPast(Input),
+    Failure := Input.Failure
+  );
+end function;
+
+// Restore the lookahead fields of Input from Token.
+public procedure SetHead(var Input: State; Token: Tokens.Token);
+begin
+  Input.Tag := Token.Tag;
+  Input.Word := Token.Word;
+  Mem.StoreU64(Input.Edges, Links.TokenStart, cast Token.At as uint64);
+  Mem.StoreU64(Input.Edges, Links.TokenEnd, cast Token.Past as uint64);
+  Input.Failure := Token.Failure;
+end procedure;
+
+// Return the next spelling without moving Input.
+public function PeekWord(Input: State): string;
+begin
+  return Tokens.Read(Input.Document, NextPast(Input)).Word;
+end function;
+
+// Consume the current token.
+public procedure Advance(var Input: State);
+begin
+  case Input.Failure of
+    when Some(const Issue: Diagnostics.Diagnostic):
+      Input.Problems := Input.Problems + [Issue];
+      Input.Failure := None;
+    when None:
+      null;
+  end case;
+  const Header: Mem.Address := Input.Edges;
+  const Offset: int64 := cast Mem.LoadU64(Header, Links.TokenEnd) as int64;
+  const Next: Tokens.Token := Tokens.Read(Input.Document, Offset);
+  Mem.StoreU64(Header, Links.Consumed, cast Offset as uint64);
+  Mem.StoreU64(Header, Links.TokenStart, cast Next.At as uint64);
+  Mem.StoreU64(Header, Links.TokenEnd, cast Next.Past as uint64);
+  Input.Tag := Next.Tag;
+  Input.Word := Next.Word;
+  if Next.Failure <> None then
+    Input.Failure := Next.Failure;
+  end if;
+end procedure;
+
+// Return whether Input is at the end of the source.
+public function Ended(Input: State): boolean;
+begin
+  return Input.Tag = Tokens.Kind.Eof;
+end function;
+
+// Return whether the current token has the specified spelling.
+public function At(Input: State; Word: string): boolean;
+begin
+  return Input.Word = Word;
+end function;
+
+// Consume Word if present and report whether it was consumed.
+public function Accept(var Input: State; Word: string): boolean;
+begin
+  if Input.Word <> Word then
+    return false;
+  end if;
+
+  Advance(var Input);
+  return true;
+end function;
+
+procedure AddIssue(var Input: State; Issue: Diagnostics.Diagnostic);
+begin
+  const Count: int64 := Input.Problems.Length();
+  if (Count = 0) or (Input.Problems[Count - 1].StartByte <> Issue.StartByte) then
+    Input.Problems := Input.Problems + [Issue];
+  end if;
+end procedure;
+
+// Record a syntax diagnostic at the current token.
+public procedure Problem(var Input: State; Message: string);
+begin
+  const Issue: Diagnostics.Diagnostic := Diagnostics.NextRange(
+    Input.Problems, Input.Document.Path, Input.Document.Text,
+    First(Input), NextPast(Input), Message, Codes.Syntax, 'parse'
+  );
+  AddIssue(var Input, Issue);
+end procedure;
+
+// Record the missing operand at the current token.
+public procedure MissingExpression(var Input: State);
+begin
+  const Issue: Diagnostics.Diagnostic := Diagnostics.NextRange(
+    Input.Problems, Input.Document.Path, Input.Document.Text,
+    First(Input), NextPast(Input), 'Expected an expression', Codes.Compile, 'compile'
+  );
+  AddIssue(var Input, Issue);
+end procedure;
+
+// Return a structured expectation at the current token. Message overrides the default if provided.
+public function Expected(Input: State; Word: string; Message: string): Diagnostics.Diagnostic;
+begin
+  const Found: string := case Input.Tag of
+    when Tokens.Kind.Eof: 'end of file';
+    when Tokens.Kind.Text: 'a string literal';
+    when Tokens.Kind.Number: 'an integer literal';
+    when Tokens.Kind.Identifier, Tokens.Kind.Symbol, Tokens.Kind.Invalid: Input.Word;
+  end case;
+  const Text: string := if Message <> '' then
+    Message
+  else
+    'Expected ' + Word + ', found ' + Found
+  end if;
+  const Issue: Diagnostics.Diagnostic := Diagnostics.NextRange(
+    Input.Problems, Input.Document.Path, Input.Document.Text, First(Input), NextPast(Input),
+    Text, Codes.ExpectedSyntax, 'parse'
+  );
+  return Hints.ExpectedInput(Issue, Word, Found);
+end function;
+
+// Consume Word or record a syntax diagnostic at the current token.
+public procedure Expect(var Input: State; Word: string);
+begin
+  if not Accept(var Input, Word) then
+    Problem(var Input, 'Expected ' + Word + '.');
+  end if;
+end procedure;
+
+// Consume the binding initializer or recover an equality sign with a local fix.
+public procedure Initializer(var Input: State);
+begin
+  if At(Input, '=') then
+    const Issue: Diagnostics.Diagnostic := Expected(
+      Input,
+      ':=',
+      'Expected '':='' in a binding declaration, found ''=''.'
+    );
+    Input.Problems := Input.Problems + [Hints.Initializer(Issue)];
+    Advance(var Input);
+    return;
+  end if;
+
+  Expect(var Input, ':=');
+end procedure;
+
+// Consume a statement semicolon or add an insertion before the next statement.
+public procedure StatementEnd(var Input: State);
+begin
+  if Accept(var Input, ';') then
+    return;
+  end if;
+  const Word: string := Input.Word;
+  if Hints.StatementBoundary(Word) then
+    const Issue: Diagnostics.Diagnostic := Diagnostics.NextRange(
+      Input.Problems, Input.Document.Path, Input.Document.Text, Past(Input), Past(Input),
+      'Expected ; before ' + Word, Codes.ExpectedSyntax, 'parse'
+    );
+    Input.Problems := Input.Problems + [Hints.StatementEnd(Issue, Word)];
+    return;
+  end if;
+
+  const Message: string := if Word = 'of' then
+    'Explicit generic arguments are only allowed in type annotations'
+  else
+    ''
+  end if;
+  const Issue: Diagnostics.Diagnostic := Expected(Input, ';', Message);
+  AddIssue(var Input, Issue);
+  while not Ended(Input) and not At(Input, ';') and not Hints.StatementBoundary(
+    Input.Word
+  ) do
+    Advance(var Input);
+  end while;
+
+  discard Accept(var Input, ';');
+end procedure;
+
+// Consume an identifier from Input and return its token. RejectKeywords excludes reserved names.
+public function Name(var Input: State; RejectKeywords: boolean): Tokens.Token;
+begin
+  const Word: string := Input.Word;
+  if RejectKeywords and Tokens.IsKeyword(Word) then
+    Problem(var Input, 'Reserved keyword cannot be used as an identifier: ' + Word);
+  end if;
+
+  const StartByte: int64 := First(Input);
+  if Input.Tag <> Tokens.Kind.Identifier then
+    Problem(var Input, 'Expected identifier.');
+    return Tokens.Token(Tag := Tokens.Kind.Identifier, At := StartByte, Past := StartByte);
+  end if;
+
+  const EndByte: int64 := NextPast(Input);
+  const Failure: option of Diagnostics.Diagnostic := Input.Failure;
+  Advance(var Input);
+  return Tokens.Token(
+    Tag := Tokens.Kind.Identifier, Word := Word, At := StartByte, Past := EndByte,
+    Failure := Failure
+  );
+end function;
+
+// A qualified identifier and the location of its first component.
+public type QualifiedName = record
+  // The first component token.
+  public First: Tokens.Token;
+  // The complete name.
+  public Spelling: string;
+end record;
+
+// Read a qualified name. RejectKeywords validates every component.
+public function Qualified(var Input: State; RejectKeywords: boolean): QualifiedName;
+begin
+  const Initial: Tokens.Token := Name(var Input, RejectKeywords);
+  var Spelling: string := Initial.Word;
+  while Accept(var Input, '.') do
+    const Part: Tokens.Token := Name(var Input, RejectKeywords);
+    Spelling := Spelling + '.' + Part.Word;
+  end while;
+
+  return QualifiedName(First := Initial, Spelling := Spelling);
+end function;
+
+function AppendText(var Buffer: ArrayList.Buffer of string; Value: string): int64;
+begin
+  if Value = '' then
+    return 0;
+  end if;
+
+  ArrayList.Append(var Buffer, Value);
+  return ArrayList.Length(Buffer);
+end function;
+
+// Consume the current token and return a node of kind Tag with its spelling.
+// If Left is nonnegative, start at Left and attach it as the first child.
+public function TakeNode(var Input: State; Tag: Nodes.Kind; Left: int64): int64;
+begin
+  const Header: Mem.Address := Input.Edges;
+  const StartByte: int64 := First(Input);
+  const EndByte: int64 := NextPast(Input);
+  const From: int64 := if Left >= 0 then
+    Links.StartOf(Header, Left)
+  else
+    StartByte
+  end if;
+  const Id: int64 := Links.Append(Header, Tag, From, EndByte);
+  if Left >= 0 then
+    Links.Attach(Header, Id, Left);
+  end if;
+
+  if Input.Word <> '' then
+    var NameIdx: int64 := Links.SourceNameCode;
+    if (Input.Failure <> None)
+      or ((Input.Tag <> Tokens.Kind.Identifier) and (Input.Tag <> Tokens.Kind.Symbol))
+    then
+      var Names: ArrayList.Buffer of string := Input.Names;
+      NameIdx := AppendText(var Names, Input.Word) + Links.DynamicNameBase - 1;
+      Input.Names := Names;
+    end if;
+
+    Links.SetName(Header, Id, StartByte, EndByte, NameIdx);
+  end if;
+
+  Advance(var Input);
+  return Id;
+end function;
+
+// Set the node's spelling and identifier range from NameToken and Spelling.
+public procedure LabelNode(var Input: State; Id: int64; NameToken: Tokens.Token; Spelling: string);
+begin
+  var NameIdx: int64 := 0;
+  if Spelling <> '' then
+    if (NameToken.Failure = None)
+      and ((NameToken.Tag = Tokens.Kind.Identifier) or (NameToken.Tag = Tokens.Kind.Symbol))
+      and (NameToken.Past > NameToken.At)
+      and (Spelling.Length() = NameToken.Past - NameToken.At)
+    then
+      NameIdx := Links.SourceNameCode;
+    else
+      var Names: ArrayList.Buffer of string := Input.Names;
+      NameIdx := AppendText(var Names, Spelling) + Links.DynamicNameBase - 1;
+      Input.Names := Names;
+    end if;
+  end if;
+
+  Links.SetName(Input.Edges, Id, NameToken.At, NameToken.Past, NameIdx);
+end procedure;
+
+// Set the contextual modifier text of node Id.
+public procedure SetModifier(var Input: State; Id: int64; Value: string);
+begin
+  var ModIdx: int64 := 0;
+  if Value <> '' then
+    ModIdx := Links.StaticModifierCode(Value);
+    if ModIdx = 0 then
+      var Modifiers: ArrayList.Buffer of string := Input.Modifiers;
+      ModIdx := AppendText(var Modifiers, Value) + Links.DynamicModifierBase - 1;
+      Input.Modifiers := Modifiers;
+    end if;
+  end if;
+
+  Links.SetModifier(Input.Edges, Id, ModIdx);
+end procedure;
+
+// Record how deeply the current control construct is nested.
+public procedure Enter(var Input: State; Id: int64);
+begin
+  Input.Depth := Input.Depth + 1;
+  Links.SetDepth(Input.Edges, Id, Input.Depth, First(Input), NextPast(Input));
+end procedure;
+
+// Restore the depth of the surrounding construct.
+public procedure Leave(var Input: State);
+begin
+  Input.Depth := Input.Depth - 1;
+end procedure;
+
+// Force progress when a declaration or statement fails to consume a token.
+public procedure Recover(var Input: State; Before: int64);
+begin
+  if not Ended(Input) and (First(Input) = Before) then
+    Advance(var Input);
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,54 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Files.PathIdentity;
+
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.Wire as Wire;
+
+// Return the normalized absolute path for Path. Keep '<stdin>' and the original spelling if resolution fails.
+public function Absolute(Path: string): string;
+begin
+  if Path = '<stdin>' then
+    return Path;
+  end if;
+
+  return case Paths.Absolute(Path) of
+    when Ok(const Full: string): if Paths.NativeStyle() = Paths.Style.Windows then
+        Paths.Normalize(Full, Paths.Style.Windows)
+      else
+        Full
+      end if;
+    when Error(_): Path;
+  end case;
+end function;
+
+// Return the absolute identity of Path. Windows comparisons ignore ASCII case.
+public function Key(Path: string): string;
+begin
+  const Full: string := Absolute(Path);
+  return if Paths.NativeStyle() = Paths.Style.Windows then
+    Strings.LowerAscii(Full)
+  else
+    Full
+  end if;
+end function;
+
+// Return the eight-byte identity of Path for native output ownership and cache lookups.
+public function PathId(Path: string): array of uint8;
+ensures (Id: array of uint8): Id.Length() = 8;
+begin
+  var First: int64 := 0;
+  var Second: int64 := 0;
+  for Octet: uint8 in Key(Path).ToUtf8Bytes() do
+    const Digit: int64 := cast Octet as int64;
+    First := (First * 257 + Digit + 1) mod 4294967291;
+    Second := (Second * 65599 + Digit + 1) mod 4294967279;
+  end for;
+
+  return Wire.U32(First) + Wire.U32(Second);
+end function;
+
+end unit;
+

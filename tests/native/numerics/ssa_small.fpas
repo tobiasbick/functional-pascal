@@ -1,0 +1,111 @@
+// [Documentation](../../../docs/pascal/program-structure/native-layout.md#frame-objects)
+
+program SmallValues;
+
+uses Std.Console as Console;
+
+type Item = record
+  // Text retained after the array goes out of scope.
+  public Text: string;
+end record;
+
+function Churn(Base: string): string;
+begin
+  var Text: string := Base;
+  for I: int64 := 1 to 4 do
+    Text := Text + 'x';
+  end for;
+
+  return Text;
+end function;
+
+function Packed(N: int64): int64;
+begin
+  var Total: int64 := 0;
+  for I: int64 := 0 to N - 1 do
+    const J: int64 := I mod 3;
+    const Bytes: array of uint8 := [255, 0, cast I as uint8];
+    const Signed: array of int8 := [
+      -128, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, cast I as int8, 127
+    ];
+    const Short: array of int16 := [-2, -32000, cast I as int16];
+    const Wide: array of int64 := [I, 3, 5];
+    Total := Total + (cast Bytes[J] as int64) + (cast Short[J] as int64) + Wide[J] +
+      (cast Signed[15 - J] as int64);
+  end for;
+
+  return Total;
+end function;
+
+function Floats(N: int64): int64;
+begin
+  var Total: int64 := 0;
+  for I: int64 := 0 to N - 1 do
+    const A: float16 := cast I as float16;
+    const B: float32 := cast I as float32;
+    const Halves: array of float16 := [A + 0.5, -A];
+    const Singles: array of float32 := [B * 2.0, B + 1.5];
+    const J: int64 := I mod 2;
+    if Halves[J] < 0.0 then
+      Total := Total + (cast (Singles[J] - 0.5) as int64);
+    else
+      Total := Total + (cast (Halves[J] * 2.0) as int64);
+    end if;
+  end for;
+
+  return Total;
+end function;
+
+function References(Seed: string; Other: string): int64;
+begin
+  const Texts: array of string := [Churn(Seed), Churn(Other)];
+  var Total: int64 := 0;
+  for I: int64 := 0 to 1 do
+    const Scratch: string := Churn(Seed);
+    Total := Total + Texts[I].Length() + Scratch.Length();
+  end for;
+
+  return Total;
+end function;
+
+function Pick(Index: int64): Item;
+begin
+  const Items: array of Item := [Item(Text := Churn('a')), Item(Text := Churn('b'))];
+  return Items[Index];
+end function;
+
+function Overlap(N: int64): int64;
+begin
+  var Previous: array of int64 := [0, 0];
+  var Total: int64 := 0;
+  for I: int64 := 1 to N do
+    const Current: array of int64 := [I, I + 1];
+    Total := Total + Previous[0];
+    Previous := Current;
+  end for;
+
+  return Total;
+end function;
+
+function Retain(N: int64): array of int64;
+begin
+  return [N, N + 1];
+end function;
+
+begin
+  const Escaped: Item := Pick(1);
+  const Last: array of int64 := Retain(5);
+  if (Packed(3) <> -31594) or (Overlap(5) <> 10) or (Floats(4) <> 12) or (References(
+    'a',
+    'ab'
+  ) <> 21)
+    or (Escaped.Text <> 'bxxxx') or (Last[1] <> 6)
+  then
+    panic('small values');
+  end if;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

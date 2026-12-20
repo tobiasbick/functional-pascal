@@ -1,0 +1,252 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/widgets/desktop.md)
+
+unit Std.Ui.Gui.Desktop.Inspector;
+
+uses Std.Interop.C as C;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Host.Cui as R;
+uses Std.Ui.Gui.Host.Editors as Buffers;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+type Text = cpointer of C.Char;
+
+@C.Layout
+type Options = record
+  public Reserved: int32 := 0;
+  public Minimum: float32 := 0.0;
+  public Maximum: float32 := 0.0;
+  public Step: float32 := 0.0;
+  public Format: option of Text := None;
+  public Suffix: option of Text := None;
+  public Placeholder: option of Text := None;
+  public Tip: option of Text := None;
+  public Disabled: boolean := false;
+  public Checkbox: boolean := false;
+end record;
+
+function Start(
+  Ui: R.Context;
+  Id: Text;
+  Style: option of R.Context
+): boolean external Cui name 'cui_inspector_begin_ex';
+
+procedure Finish(Ui: R.Context) external Cui name 'cui_inspector_end';
+
+function Header(
+  Ui: R.Context;
+  Title: Text;
+  var Open: boolean
+): boolean external Cui name 'cui_inspector_group';
+
+function Vector(
+  Ui: R.Context;
+  Label: Text;
+  Value: cpointer of float32;
+  Count: int32;
+  var Style: Options
+): boolean external Cui name 'cui_prop_vec_ex';
+
+function Scalar(
+  Ui: R.Context;
+  Label: Text;
+  var Value: float32;
+  var Style: Options
+): boolean external Cui name 'cui_prop_float_ex';
+
+function Flag(
+  Ui: R.Context;
+  Label: Text;
+  var Value: boolean;
+  var Style: Options
+): boolean external Cui name 'cui_prop_bool_ex';
+
+function Choice(
+  Ui: R.Context;
+  Label: Text;
+  Items: cpointer of Text;
+  Count: int32;
+  var Index: int32;
+  var Style: Options
+): boolean external Cui name 'cui_prop_enum_ex';
+
+function Color(
+  Ui: R.Context;
+  Label: Text;
+  var Value: Fields.Color;
+  var Style: Options
+): boolean external Cui name 'cui_prop_color_ex';
+
+function IntegerField(
+  Ui: R.Context;
+  Label: Text;
+  var Value: int32;
+  var Style: Options
+): boolean external Cui name 'cui_prop_int_ex';
+
+function TextField(
+  Ui: R.Context;
+  Label: Text;
+  Buffer: Text;
+  Capacity: C.Size;
+  var Style: Options
+): boolean external Cui name 'cui_prop_text_ex';
+
+function Edit of M(var F: W.FrameState of M; Row: D.Property): option of D.Value;
+begin
+  const Name: option of Text := W.Text(var F, Row.Label);
+  if Name is None then
+    return None;
+  end if;
+  const Label: Text := Name.Unwrap();
+  var Style: Options := Options(Minimum := Row.Minimum, Maximum := Row.Maximum, Step := Row.Step);
+  if Row.Suffix <> '' then
+    Style.Suffix := W.Text(var F, Row.Suffix);
+  end if;
+
+  if (Row.Digits >= 0) and (Row.Digits <= 9) and ((Row.Current is D.Value.Vector(_))
+    or (Row.Current is D.Value.Number(_)))
+  then
+    Style.Format := W.Text(
+      var F,
+      '%.' + Format.Int64(cast Row.Digits as int64, Format.Radix.Decimal) + 'f'
+    );
+  end if;
+
+  case Row.Current of
+    when D.Value.Integer(const Current: int32):
+      var Next: int32 := Current;
+      if IntegerField(F.Ui, Label, var Next, var Style) then
+        return Some(D.Value.Integer(Next));
+      end if;
+    when D.Value.Text(const Content: string, const Capacity: int64):
+      const Bytes: array of uint8 := Content.ToUtf8Bytes();
+      if (Capacity <= Bytes.Length()) or (Capacity > 2147483647) or (cast 0 as uint8 in Bytes) then
+        F.Failure := Some('Property text needs space for its UTF-8 bytes and terminator.');
+        return None;
+      end if;
+
+      const Buffer: option of Buffers.Buffer := Buffers.Preview(F.Ui, Content, Capacity);
+      if Buffer is None then
+        F.Failure := Some('Could not allocate property text.');
+        return None;
+      end if;
+      const Address: Text := Buffer.Unwrap().Address;
+      if TextField(F.Ui, Label, Address, C.ToSize(Capacity), var Style) then
+        return Some(D.Value.Text(C.CopyText(Address), Capacity));
+      end if;
+    when D.Value.Vector(const Values: array of float32):
+      if (Values.Length() < 2) or (Values.Length() > 4) then
+        F.Failure := Some('Property vectors need two to four components.');
+        return None;
+      end if;
+
+      using const V: C.Block of float32 := C.Allocate(Values.Length());
+      for I: int64 := 0 to Values.Length() - 1 do
+        V.Store(I, Values[I]);
+      end for;
+
+      if Vector(F.Ui, Label, V.Address(), cast Values.Length() as int32, var Style) then
+        var Updated: array of float32 := Values;
+        for I: int64 := 0 to Values.Length() - 1 do
+          Updated[I] := V.Load(I);
+        end for;
+
+        return Some(D.Value.Vector(Updated));
+      end if;
+    when D.Value.Number(const Number: float32):
+      var Next: float32 := Number;
+      if Scalar(F.Ui, Label, var Next, var Style) then
+        return Some(D.Value.Number(Next));
+      end if;
+    when D.Value.Switch(const Checked: boolean):
+      var Next: boolean := Checked;
+      if Flag(F.Ui, Label, var Next, var Style) then
+        return Some(D.Value.Switch(Next));
+      end if;
+    when D.Value.Color(const Tint: Fields.Color):
+      var Next: Fields.Color := Tint;
+      if Color(F.Ui, Label, var Next, var Style) then
+        return Some(D.Value.Color(Next));
+      end if;
+    when D.Value.Choice(const Labels: array of string, const Selected: int32):
+      if (Selected < 0) or (Labels.Length() > 2147483647) or ((cast Selected as int64) >=
+        Labels.Length())
+      then
+        F.Failure := Some('Select an existing property choice.');
+        return None;
+      end if;
+
+      using const Names: C.Block of Text := C.Allocate(Labels.Length());
+      for I: int64 := 0 to Labels.Length() - 1 do
+        const Item: option of Text := W.Text(var F, Labels[I]);
+        if Item is None then
+          return None;
+        end if;
+
+        Names.Store(I, Item.Unwrap());
+      end for;
+      var Next: int32 := Selected;
+      if Choice(
+        F.Ui,
+        Label,
+        Names.Address(),
+        cast Labels.Length() as int32,
+        var Next,
+        var Style
+      )
+      then
+        return Some(D.Value.Choice(Labels, Next));
+      end if;
+  end case;
+
+  return None;
+end function;
+
+// Draw Groups under Key in F. Return the changed groups once per frame.
+public function Draw of M(
+  var F: W.FrameState of M;
+  Key: Text;
+  Groups: array of D.Group
+): option of D.Event;
+begin
+  var Next: array of D.Group := Groups;
+  var Changed: boolean := false;
+  if Start(F.Ui, Key, None) then
+    for I: int64 := 0 to Groups.Length() - 1 do
+      const Title: option of Text := W.Text(var F, Groups[I].Title);
+      if Title is None then
+        break;
+      end if;
+      var Open: boolean := Groups[I].Open;
+      if Header(F.Ui, Title.Unwrap(), var Open) then
+        for J: int64 := 0 to Groups[I].Rows.Length() - 1 do
+          const Update: option of D.Value := Edit(var F, Groups[I].Rows[J]);
+          if Update is Some(_) then
+            Next[I].Rows[J].Current := Update.Unwrap();
+            Changed := true;
+          end if;
+        end for;
+      end if;
+
+      if Open <> Groups[I].Open then
+        Next[I].Open := Open;
+        Changed := true;
+      end if;
+    end for;
+
+    Finish(F.Ui);
+  end if;
+
+  return if Changed then
+    Some(D.Event.Properties(Next))
+  else
+    None
+  end if;
+end function;
+
+end unit;
+

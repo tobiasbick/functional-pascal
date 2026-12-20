@@ -1,0 +1,29 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program NumericBoundaries;
+
+begin
+  const Low: int8 := -128;
+  const High: uint128 := 340282366920938463463374607431768211455;
+  const Half: float32 := 1 / 2;
+  const Price: decimal := 0.1 + 0.2;
+
+  if Low mod (-1) <> 0 then
+    panic('signed minimum remainder');
+  end if;
+
+  if High <> $FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF then
+    panic('unsigned maximum');
+  end if;
+
+  if Half <> 0.5 then
+    panic('typed division');
+  end if;
+
+  if Price <> 0.3 then
+    panic('decimal addition');
+  end if;
+end;
+
+end program;
+

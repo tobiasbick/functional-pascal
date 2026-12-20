@@ -1,0 +1,186 @@
+// [Documentation](../../../../../docs/pascal/std/text/json.md#source)
+
+unit Std.Text.Json.Reader;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Text.Json.Model as Model;
+uses Std.Text.Json.Tokens as Tokens;
+
+type JsonValue = Model.JsonValue;
+
+type JsonNode = Model.JsonNode;
+
+type JsonDocument = Model.JsonDocument;
+
+type ParseError = Model.ParseError;
+
+type Parser = record
+  public Input: Tokens.Cursor;
+  public Nodes: ArrayList.Buffer of JsonNode := ArrayList.Empty();
+end record;
+
+const MaxNesting: int64 := 256;
+const SmallObjectFields: int64 := 16;
+
+function AppendNode(var State: Parser; At: int64; Value: JsonValue): int64;
+begin
+  const Index: int64 := ArrayList.Length(State.Nodes);
+  ArrayList.Append(var State.Nodes, JsonNode(Position := At, Value := Value));
+  return Index;
+end function;
+
+function ParseArray(var State: Parser; Start: int64; Depth: int64): result of (int64, ParseError);
+begin
+  State.Input.Position := State.Input.Position + 1;
+  Tokens.SkipWhitespace(var State.Input);
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  if Tokens.PeekByte(State.Input) = 93 then
+    State.Input.Position := State.Input.Position + 1;
+    return Ok(AppendNode(var State, Start, JsonValue.ArrayValue([])));
+  end if;
+
+  while true do
+    const Item: int64 := try ParseValue(var State, Depth + 1);
+    ArrayList.Append(var Items, Item);
+    Tokens.SkipWhitespace(var State.Input);
+    if Tokens.PeekByte(State.Input) = 44 then
+      State.Input.Position := State.Input.Position + 1;
+      Tokens.SkipWhitespace(var State.Input);
+    elsif Tokens.PeekByte(State.Input) = 93 then
+      State.Input.Position := State.Input.Position + 1;
+      return Ok(AppendNode(var State, Start, JsonValue.ArrayValue(ArrayList.Finish(Items))));
+    else
+      return Error(ParseError.Invalid(State.Input.Position, 'Expected , or ] in JSON array'));
+    end if;
+  end while;
+end function;
+
+function WideObject(Members: LinkedHashMap.Table of (string, int64)): JsonValue;
+begin
+  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+  var Values: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for Member: LinkedHashMap.Entry of (string, int64) in Members do
+    ArrayList.Append(var Keys, Member.Key);
+    ArrayList.Append(var Values, Member.Value);
+  end for;
+
+  return JsonValue.ObjectValue(ArrayList.Finish(Keys), ArrayList.Finish(Values));
+end function;
+
+function ParseObject(var State: Parser; Start: int64; Depth: int64): result of (int64, ParseError);
+begin
+  State.Input.Position := State.Input.Position + 1;
+  Tokens.SkipWhitespace(var State.Input);
+  var Keys: array of string := [];
+  var Values: array of int64 := [];
+  var Members: LinkedHashMap.Table of (string, int64) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+  if Tokens.PeekByte(State.Input) = 125 then
+    State.Input.Position := State.Input.Position + 1;
+    return Ok(AppendNode(var State, Start, JsonValue.ObjectValue([], [])));
+  end if;
+
+  while true do
+    const KeyAt: int64 := State.Input.Position;
+    const Key: string := try Tokens.ParseStringText(var State.Input);
+    const Wide: boolean := Keys.Length() = SmallObjectFields;
+    if Wide and (LinkedHashMap.Length(Members) = 0) then
+      for Index: int64 := 0 to Keys.Length() - 1 do
+        LinkedHashMap.Set(var Members, Keys[Index], Values[Index]);
+      end for;
+    end if;
+
+    if (Wide and LinkedHashMap.Contains(Members, Key)) or (not Wide and (Key in Keys)) then
+      return Error(ParseError.Invalid(KeyAt, 'Duplicate JSON key ' + Key));
+    end if;
+
+    Tokens.SkipWhitespace(var State.Input);
+    if Tokens.PeekByte(State.Input) <> 58 then
+      return Error(ParseError.Invalid(State.Input.Position, 'Expected : after JSON object key'));
+    end if;
+
+    State.Input.Position := State.Input.Position + 1;
+    const Value: int64 := try ParseValue(var State, Depth + 1);
+    if Wide then
+      LinkedHashMap.Set(var Members, Key, Value);
+    else
+      Keys := Keys + [Key];
+      Values := Values + [Value];
+    end if;
+
+    Tokens.SkipWhitespace(var State.Input);
+    if Tokens.PeekByte(State.Input) = 44 then
+      State.Input.Position := State.Input.Position + 1;
+      Tokens.SkipWhitespace(var State.Input);
+    elsif Tokens.PeekByte(State.Input) = 125 then
+      State.Input.Position := State.Input.Position + 1;
+      if not Wide then
+        return Ok(AppendNode(var State, Start, JsonValue.ObjectValue(Keys, Values)));
+      end if;
+
+      return Ok(AppendNode(var State, Start, WideObject(Members)));
+    else
+      return Error(ParseError.Invalid(State.Input.Position, 'Expected , or } in JSON object'));
+    end if;
+  end while;
+end function;
+
+function ParseValue(var State: Parser; Depth: int64): result of (int64, ParseError);
+begin
+  Tokens.SkipWhitespace(var State.Input);
+  const Start: int64 := State.Input.Position;
+  const Byte: int64 := Tokens.PeekByte(State.Input);
+  if (Byte = 123) or (Byte = 91) then
+    if Depth >= MaxNesting then
+      return Error(ParseError.Invalid(Start, 'JSON nesting exceeds 256 levels'));
+    end if;
+
+    if Byte = 123 then
+      return ParseObject(var State, Start, Depth);
+    end if;
+
+    return ParseArray(var State, Start, Depth);
+  elsif Byte = 34 then
+    const Text: string := try Tokens.ParseStringText(var State.Input);
+    return Ok(AppendNode(var State, Start, JsonValue.StringValue(Text)));
+  elsif Byte = 116 then
+    discard try Tokens.ExpectLiteral(var State.Input, 'true', Start);
+    return Ok(AppendNode(var State, Start, JsonValue.BoolValue(true)));
+  elsif Byte = 102 then
+    discard try Tokens.ExpectLiteral(var State.Input, 'false', Start);
+    return Ok(AppendNode(var State, Start, JsonValue.BoolValue(false)));
+  elsif Byte = 110 then
+    discard try Tokens.ExpectLiteral(var State.Input, 'null', Start);
+    return Ok(AppendNode(var State, Start, JsonValue.NullValue));
+  elsif (Byte = 45) or Tokens.IsDigit(Byte) then
+    const Text: string := try Tokens.ParseNumber(var State.Input);
+    return Ok(AppendNode(var State, Start, JsonValue.NumberValue(Text)));
+  end if;
+
+  return Error(ParseError.Invalid(Start, 'Expected a JSON value'));
+end function;
+
+// Parse one JSON document from UTF-8 `Bytes`. Return the document or the first parse error with its
+// byte offset.
+public function Parse(Bytes: array of uint8): result of (JsonDocument, ParseError);
+begin
+  var State: Parser := Parser(Input := Tokens.Cursor(Source := Bytes));
+  if (Bytes.Length() >= 3) and (Bytes[0] = 239) and (Bytes[1] = 187) and (Bytes[2] = 191) then
+    State.Input.Position := 3;
+  end if;
+
+  const Root: int64 := try ParseValue(var State, 0);
+  Tokens.SkipWhitespace(var State.Input);
+  if State.Input.Position <> Bytes.Length() then
+    return Error(
+      ParseError.Invalid(State.Input.Position, 'Unexpected trailing characters after JSON document')
+    );
+  end if;
+
+  return Ok(Model.MakeDocument(Root, ArrayList.Finish(State.Nodes)));
+end function;
+
+end unit;
+

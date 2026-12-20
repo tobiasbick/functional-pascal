@@ -1,0 +1,166 @@
+// [Documentation](../../../README.md#creative-controls)
+
+unit Pages.Creative.View;
+
+uses Std.Ui.Gui.Creative as D;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Creative.State as Demo;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Demo.Message;
+
+function Control(Label: string; Item: D.Item): View;
+  function Change(Value: D.Event): Demo.Message;
+  begin
+    return Demo.Message.Design(Label, Value);
+  end function;
+
+begin
+  const Id: string := if Item is D.Item.Tag(_, false, _) then
+    'large-' + Label
+  else
+    Label
+  end if;
+  return View.Creative(D.Scene(Id := Id, Label := Label, Content := Item, Changed := Change));
+end function;
+
+// Render the editable controls for gallery state S.
+public function Sections(S: Demo.State): array of View;
+begin
+  const States: array of D.Status := [
+    D.Status.Pending,
+    D.Status.InProgress,
+    D.Status.Submitted,
+    D.Status.InReview,
+    D.Status.Success,
+    D.Status.Failed,
+    D.Status.Expired
+  ];
+  var Large: array of View := [];
+  var Small: array of View := [];
+  for J: int64 := 0 to Demo.Tags.Length() - 1 do
+    Large := Large + [Control(Demo.Tags[J], D.Item.Tag(States[J], false, false))];
+    if not S.Gone[J] then
+      Small := Small + [Control(Demo.Tags[J], D.Item.Tag(States[J], true, true))];
+    end if;
+  end for;
+
+  if Small.Length() = 0 then
+    Small := [
+      View.StyledButton(
+        'restore',
+        'Bring them back',
+        Nav.ButtonStyle(Size := Nav.Size.Small, Variant := Nav.ButtonVariant.Ghost),
+        Demo.Message.Design('restore', D.Event.Removed)
+      )
+    ];
+  end if;
+  const Column: L.BoxOptions := L.BoxOptions(Gap := 12.0, Width := L.Extent.Fill);
+  const Grid: L.BoxOptions := L.BoxOptions(
+    Flow := L.Flow.Grid,
+    Columns := 2,
+    MinColumnWidth := 260.0,
+    Gap := 12.0,
+    Width := L.Extent.Fill
+  );
+  const Empty: Inputs.Color := Inputs.Color(Red := 0, Green := 0, Blue := 0, Alpha := 0);
+  const Tint: Inputs.Color := Inputs.Color(Red := 43, Green := 184, Blue := 166);
+  const Pick: D.Tool := D.Tool(
+    Icon := Icons.Target,
+    Hint := 'Pick from image',
+    Active := S.Picking
+  );
+  const Generate: D.Tool := D.Tool(
+    Icon := Icons.RefreshCw,
+    Hint := 'Generate',
+    Caption := Demo.Made(S)
+  );
+  return [
+    SectionsUi.Section(
+      'Status tag',
+      'An icon, a label and a tinted fill for each state. Click a small tag to remove it.'
+    ),
+    View.Container(L.BoxOptions(Flow := L.Flow.Row, Gap := 8.0, Wrap := true), Large),
+    View.Container(
+      L.BoxOptions(Flow := L.Flow.Row, Gap := 6.0, Wrap := true, Align := L.Alignment.Center),
+      Small
+    ),
+    SectionsUi.Section(
+      'Ratio slider',
+      'Two named parts with a bar between them. Drag it or use the arrow keys (Shift for steps of ten).'
+    ),
+    View.Container(
+      Column, [
+        Control('COFFEE', D.Item.Ratio('MILK', S.Coffee, F.Tone.Warning)),
+        Control('TRAIN', D.Item.Ratio('TEST', S.Train, F.Tone.Info))
+      ]
+    ),
+    SectionsUi.Section(
+      'Gradient and step sliders',
+      'The track is the value: a hue, a white balance, an opacity. Step sliders snap to a few stops.'
+    ),
+    View.Container(
+      Grid, [
+        Control('Hue', D.Item.Gradient(D.Track.Hue, S.Hue, 0.0, 360.0, 0.0, Empty, true, D.Tool())),
+        Control(
+          'White balance',
+          D.Item.Gradient(D.Track.Temperature, S.Kelvin, 2500.0, 10000.0, 100.0, Empty, false, Pick)
+        ),
+        Control(
+          'Opacity',
+          D.Item.Gradient(D.Track.Opacity, S.Opacity, 0.0, 1.0, 0.0, Tint, false, D.Tool())
+        ),
+        Control('Variations', D.Item.Steps(S.Variations, 1, 4, Generate))
+      ]
+    ),
+    SectionsUi.Section('Palette strip', 'Click a swatch to lock it, then shuffle the rest.'),
+    Control('Color palette', D.Item.Strip(S.Swatches, 'Click a swatch to lock it')),
+    SectionsUi.Section(
+      'Aspect ratio, options and seed',
+      'Each ratio drawn as its own shape, a choice with the action it feeds, and a seed that rolls.'
+    ),
+    View.Container(
+      Column, [
+        Control('Aspect ratio', D.Item.Aspect(S.Aspect, true)),
+        View.Container(
+          Grid, [
+            Control(
+              'Background',
+              D.Item.Options(
+                Demo.Backgrounds,
+                S.Background,
+                D.Tool(Icon := Icons.Scissors, Hint := 'Cut out', Caption := 'erase')
+              )
+            ),
+            Control(
+              'Save as',
+              D.Item.Options(
+                Demo.Formats,
+                S.FileType,
+                D.Tool(Icon := Icons.Download, Hint := 'Download', Caption := Demo.Size(S))
+              )
+            )
+          ]
+        ),
+        Control(
+          'Seed', D.Item.Seed(
+            S.Seed, S.Fixed, if S.Fixed then
+              'Same image every run'
+            else
+              'Random each run'
+            end if
+          )
+        )
+      ]
+    )
+  ];
+end function;
+
+end unit;
+

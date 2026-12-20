@@ -1,0 +1,53 @@
+// [Documentation](../../../docs/pascal/std/ui/mvu.md#terminal-timer)
+
+unit Tests.Native.Process.MvuTerminal;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+#if target.os = 'linux'
+uses Tests.Native.Process.PosixPty as Pty;
+#else
+uses Tests.Native.Process.WindowsConPty as Pty;
+#endif
+procedure ExpectScreen(Terminal: Pty.Session; Status: string);
+begin
+  const Bytes: array of uint8 := Pty.ReadUntil(Terminal, Status, 10000);
+  Assert.ContainsText(Status, Utf8.Decode(Bytes).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure TimerCompletesCancelsAndClosesWithWorkRunning();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'examples/std/ui/mvu/terminal.fpas');
+  Harness.Compile(Work.Directory, Source, 'timer.exe');
+  const Image: string := Harness.Join(Work.Directory, 'timer.exe');
+  using const Terminal: Pty.Session := Pty.Start(Image, [], 80, 24);
+
+  ExpectScreen(Terminal, 'Ready');
+  Pty.Write(Terminal, 's');
+  ExpectScreen(Terminal, 'Timer running');
+  Pty.Write(Terminal, 'c');
+  ExpectScreen(Terminal, 'Timer cancelled');
+  const AfterCancel: array of uint8 := Pty.ReadUntil(Terminal, 'Time is up', 2500);
+  Assert.DoesNotContainText('Time is up', Utf8.Decode(AfterCancel).Unwrap());
+
+  Pty.Write(Terminal, 'ss');
+  ExpectScreen(Terminal, 'Time is up');
+  Pty.Write(Terminal, 's');
+  ExpectScreen(Terminal, 'Timer running');
+  Pty.Write(Terminal, 'q');
+  // Closing must interrupt the two-second wait.
+  const Finished: Pty.ExitOutput := Pty.WaitExit(Terminal, 1000);
+  Assert.Equal(0, Finished.ExitCode);
+  Assert.DoesNotContainText('Time is up', Utf8.Decode(Finished.Bytes).Unwrap());
+#if target.os = 'linux'
+  Assert.IsTrue(Pty.MatchesInitialMode(Terminal));
+#endif
+end procedure;
+
+end unit;
+

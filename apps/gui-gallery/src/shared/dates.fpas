@@ -1,0 +1,41 @@
+// [Documentation](../../README.md#planning)
+
+unit Shared.Dates;
+
+uses Std.Time as Time;
+uses Std.Time.Calendar as Cal;
+uses Std.Time.Zones as Zones;
+uses Std.Ui.Gui.Inputs as I;
+
+// Convert a calendar date to a GUI date.
+public function AsDate(Day: Cal.Date): I.Date;
+begin
+  const P: Cal.DateParts := Cal.Parts(Day);
+  return I.Date(
+    Year := cast P.Year as int32,
+    Month := cast P.Month as int32,
+    Day := cast P.Day as int32
+  );
+end function;
+
+// Use the local date, falling back to UTC when the system zone is unavailable.
+public function Today(): Cal.Date;
+begin
+  const Now: Time.Instant := Time.Now().Unwrap();
+  case Zones.System() of
+    when Ok(const Zone: Zones.TimeZone):
+      case Zones.At(Zone, Now) of
+        when Ok(const Local: Zones.ZonedDateTime):
+          return Local.Civil.Day;
+        when Error(_):
+          null;
+      end case;
+    when Error(_):
+      null;
+  end case;
+
+  return Cal.FromUtc(Now).Unwrap().Day;
+end function;
+
+end unit;
+

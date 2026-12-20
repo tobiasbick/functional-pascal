@@ -1,0 +1,46 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.DebugBindings;
+
+// A named register and its half-open instruction range.
+public type Binding = record
+  // Declared binding name.
+  public Name: string;
+  // Frame slot that stores the binding.
+  public Slot: int64;
+  // First instruction at which the binding is initialized and visible.
+  public First: int64;
+  // First instruction outside the scope, or -1 until the scope closes.
+  public Past: int64 := -1;
+end record;
+
+// Collect named bindings only when compiling a debug image.
+public var Enabled: boolean := false;
+// Names collected for the active routine.
+public var Current: array of Binding := [];
+
+// Register Name in Slot after initialization at instruction First.
+public procedure Open(Name: string; Slot: int64; First: int64);
+begin
+  Current := Current + [Binding(Name := Name, Slot := Slot, First := First)];
+end procedure;
+
+// End the visibility of Slot just before instruction Past.
+public procedure Close(Slot: int64; Past: int64);
+begin
+  var Index: int64 := Current.Length() - 1;
+  while Index >= 0 do
+    const Item: Binding := Current[Index];
+    if (Item.Slot = Slot) and (Item.Past < 0) then
+      Current[Index] := Item with
+        Past := Past;
+      end with;
+      return;
+    end if;
+
+    Index := Index - 1;
+  end while;
+end procedure;
+
+end unit;
+

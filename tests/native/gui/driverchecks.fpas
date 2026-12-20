@@ -1,0 +1,371 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/testing.md)
+
+unit Gui.DriverChecks;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Test.Gui.Window as Window;
+uses Std.Ui.Gui.Actions as Actions;
+uses Std.Ui.Gui.Capture as Capture;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Feedback as Feedback;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+
+uses Gui.Pilots as Pilots;
+
+type View = Views.View of string;
+
+type Shot = Gui.Snapshot of string;
+
+function Echo(Value: string): string;
+begin
+  return Value;
+end function;
+
+function Form(Value: string): View;
+begin
+  return View.Column(
+    [
+      View.Scope('left', View.Button('save', 'Save', 'left', true)),
+      View.Scope('right', View.Button('save', 'Save', 'right', false)),
+      View.TextInput('name', Value, Echo)
+    ]
+  );
+end function;
+
+function Journey(var Host: Gui.Driver): array of Shot;
+begin
+  const Tree: View := Form('');
+  const First: Shot := Gui.Step(var Host, Tree, [], 0.016);
+  const Area: Gui.Bounds := Gui.Find(First, 'left/save').Unwrap().Area;
+  const Hover: Shot := Gui.Step(
+    var Host,
+    Tree,
+    [Gui.Input.MoveTo(Area.X + 4.0, Area.Y + 4.0)],
+    0.016
+  );
+  const Press: Shot := Gui.Step(var Host, Tree, [Gui.Input.Button(0, true)], 0.016);
+  const Click: Shot := Gui.Step(var Host, Tree, [Gui.Input.Button(0, false)], 0.016);
+  const Field: Gui.Bounds := Gui.Find(Click, 'name').Unwrap().Area;
+  discard Gui.Step(var Host, Tree, [Gui.Input.MoveTo(Field.X + 8.0, Field.Y + 8.0)], 0.016);
+  discard Gui.Step(var Host, Tree, [Gui.Input.Button(0, true)], 0.016);
+  const Edit: Shot := Gui.Step(var Host, Tree, [Gui.Input.Button(0, false)], 0.016);
+  const Typed: Shot := Gui.Step(var Host, Tree, [Gui.Input.EnterText('abc')], 0.016);
+  const Erased: Shot := Gui.Step(
+    var Host,
+    Form(Typed.Messages[0]),
+    [Gui.Input.Keyboard(4, true, 0)],
+    0.016
+  );
+  const Empty: Shot := Gui.Step(
+    var Host, View.Empty, [
+      Gui.Input.Keyboard(4, false, 0),
+      Gui.Input.Scroll(0.0, -1.0), Gui.Input.WindowFocus(false), Gui.Input.Resize(320.0, 200.0)
+    ], 5.0
+  );
+  return [First, Hover, Press, Click, Edit, Typed, Erased, Empty];
+end function;
+
+function Missing(var Host: Gui.Driver): result of (Gui.Control, Gui.Problem);
+begin
+  const Tree: View := View.Button('save', 'Save', 'saved', true);
+  return Gui.WaitFor(var Host, Tree, 'absent', 10, 0.02);
+end function;
+
+function Duplicate(var Host: Gui.Driver): Shot;
+begin
+  const Button: View := View.Button('save', 'Save', 'saved', true);
+  return Gui.Step(var Host, View.Column([Button, Button]), [], 0.016);
+end function;
+
+function Pick(Index: int64): string;
+begin
+  return 'picked';
+end function;
+
+function Notices(var Host: Gui.Driver): array of Shot;
+begin
+  const Tree: View := View.StyledButton(
+    'done',
+    'Done',
+    Nav.ButtonStyle(Tooltip := 'Finish', Feedback := Nav.Notice(Title := 'Saved')),
+    'done'
+  );
+  const First: Shot := Gui.Step(var Host, Tree, [], 0.016);
+  const Button: Gui.Bounds := Gui.Find(First, 'done').Unwrap().Area;
+  const Cold: Shot := Gui.Step(
+    var Host,
+    Tree,
+    [Gui.Input.MoveTo(Button.X + 8.0, Button.Y + 8.0)],
+    0.016
+  );
+  const Tip: Shot := Gui.Step(var Host, Tree, [], 0.7);
+  discard Gui.Step(var Host, Tree, [Gui.Input.Button(0, true)], 0.016);
+  const Click: Shot := Gui.Step(var Host, Tree, [Gui.Input.Button(0, false)], 0.016);
+  const Toast: Shot := Gui.Step(var Host, Tree, [], 0.016);
+  const Gone: Shot := Gui.Step(var Host, View.Empty, [Gui.Input.MoveTo(0.0, 0.0)], 5.0);
+  return [Cold, Tip, Click, Toast, Gone];
+end function;
+
+function InvalidTargets(var Host: Gui.Driver): array of Shot;
+begin
+  const Tree: View := Form('');
+  discard Gui.Step(var Host, Tree, [], 0.016);
+  const Disabled: Shot := Gui.Step(var Host, Tree, [Gui.Input.Focus('right/save', -1)], 0.016);
+  discard Duplicate(var Host);
+  const Ambiguous: Shot := Gui.Step(var Host, Tree, [Gui.Input.Focus('save', -1)], 0.016);
+  discard Gui.Step(var Host, Tree, [], 0.016);
+  const Invalid: Shot := Gui.Step(var Host, Tree, [Gui.Input.ScrollTo('left/save', 5.0)], 0.016);
+  return [Disabled, Ambiguous, Invalid];
+end function;
+
+function Captions(var Host: Gui.Driver): array of Shot;
+begin
+  const Marked: View := View.Button('save', 'Öffnen##extra', 'go', true);
+  const VisibleNul: View := View.Button('save', 'a'#0'b', 'go', true);
+  const HiddenNul: View := View.Button('save', 'ok##a'#0'b', 'go', true);
+  const InvalidId: View := View.Button('x'#0'y', 'ok', 'go', true);
+  return [
+    Gui.Step(var Host, Marked, [], 0.016),
+    Gui.Step(var Host, VisibleNul, [], 0.016),
+    Gui.Step(var Host, HiddenNul, [], 0.016),
+    Gui.Step(var Host, InvalidId, [], 0.016)
+  ];
+end function;
+
+function Composite(var Host: Gui.Driver): array of Shot;
+begin
+  const Tree: View := View.Column(
+    [
+      View.SplitButton(
+        'save',
+        'Save',
+        '',
+        Nav.ButtonVariant.Default,
+        [Actions.Item(Label := 'Draft')],
+        Pick
+      ),
+      View.Field('secret', 'hidden-value', Inputs.FieldStyle(Password := true), Echo),
+      View.CodeInput('otp', '739', 4, '', Echo)
+    ]
+  );
+  const First: Shot := Gui.Step(var Host, Tree, [], 0.016);
+  const Trigger: Shot := Gui.Step(var Host, Tree, [Gui.Input.Focus('save', 1)], 0.016);
+  const Opened: Shot := Gui.Step(var Host, Tree, [Gui.Input.Keyboard(10, true, 0)], 0.016);
+  const Closed: Shot := Gui.Step(
+    var Host,
+    Tree,
+    [Gui.Input.Keyboard(10, false, 0), Gui.Input.Keyboard(3, true, 0)],
+    0.016
+  );
+  const MissingPart: Shot := Gui.Step(var Host, Tree, [Gui.Input.Focus('save', 2)], 0.016);
+  discard Gui.Step(var Host, Tree, [], 0.016);
+  const Removed: Shot := Gui.Step(var Host, View.Empty, [Gui.Input.Focus('save', 0)], 0.016);
+  const Returned: Shot := Gui.Step(var Host, Tree, [], 0.016);
+  return [First, Trigger, Opened, Closed, MissingPart, Removed, Returned];
+end function;
+
+function Scroll(var Host: Gui.Driver): array of Shot;
+begin
+  const Tree: View := View.ScrollArea(
+    Layout.ScrollOptions(
+      Id := Some('list'),
+      Width := Layout.Extent.Fill,
+      Height := Layout.Extent.Fixed(52.0)
+    ),
+    [
+      View.Button('one', 'One', 'one', true), View.Button('two', 'Two', 'two', true),
+      View.Button('three', 'Three', 'three', true), View.Button('four', 'Four', 'four', true)
+    ]
+  );
+  const First: Shot := Gui.Step(var Host, Tree, [], 0.016);
+  discard Gui.Step(var Host, Tree, [Gui.Input.ScrollTo('list', 60.0)], 0.016);
+  return [First, Gui.Step(var Host, Tree, [], 0.016)];
+end function;
+
+function Files(Event: Capture.Event): string;
+begin
+  return case Event of
+    when Capture.Event.Files(const Paths: array of string): Paths[0] + ',' + Paths[1];
+    when Capture.Event.Browse: 'browse';
+  end case;
+end function;
+
+function Drop(var Host: Gui.Driver): array of Shot;
+begin
+  const Tree: View := View.Dropzone('zone', Capture.Drop(Accept := '.txt'), Files);
+  const First: Shot := Gui.Step(var Host, Tree, [], 0.016);
+  const Area: Gui.Bounds := Gui.Find(First, 'zone').Unwrap().Area;
+  const X: float32 := Area.X + Area.Width / 2.0;
+  const Y: float32 := Area.Y + Area.Height / 2.0;
+  const Hover: Shot := Gui.Step(var Host, Tree, [Gui.Input.FileHoverAt(true, X, Y)], 0.016);
+  const Sent: Shot := Gui.Step(
+    var Host,
+    Tree,
+    [Gui.Input.FileHoverAt(false, X, Y), Gui.Input.DropFiles(['α.txt', 'no.png', 'b.TXT'], X, Y)],
+    0.016
+  );
+  const Quiet: Shot := Gui.Step(var Host, Tree, [], 0.016);
+  const Invalid: Shot := Gui.Step(
+    var Host,
+    Tree,
+    [Gui.Input.DropFiles(['x.txt', ''], X, Y)],
+    0.016
+  );
+  return [Hover, Sent, Quiet, Invalid];
+end function;
+
+function Indicators(var Host: Gui.Driver): boolean;
+begin
+  const Tree: View := View.Column(
+    [
+      View.Skeleton(Layout.Extent.Fixed(42.0), 16.0),
+      View.ProgressRing('Ready', 0.75, 96.0),
+      View.Alert('notice', 'Done', Feedback.AlertStyle(), Some('close'))
+    ]
+  );
+  const First: Shot := Gui.Step(var Host, Tree, [], 0.016);
+  Assert.Equal(None, First.Failure);
+  Assert.Equal(3, First.Controls.Length());
+  Assert.Equal('skeleton', First.Controls[0].Role);
+  Assert.Equal(42.0, First.Controls[0].Area.Width);
+  Assert.IsFalse(First.Controls[0].Enabled);
+  Assert.Equal('progress-ring', First.Controls[1].Role);
+  Assert.Equal(Some(cast 0.75 as float32), First.Controls[1].Fraction);
+  Assert.Equal(['Ready'], First.Controls[1].Texts);
+  const Button: Gui.Part := Gui.Find(First, 'notice').Unwrap().Parts[0];
+  Assert.IsTrue(Button.Icon <> '');
+  const Before: uint32 := Gui.Geometry(Host);
+  const Empty: Shot := Gui.Step(var Host, View.Empty, [], 0.016);
+  Assert.Empty(Empty.Controls);
+  Assert.IsTrue(Before <> Gui.Geometry(Host));
+  const Trigger: Shot := Gui.StepWithShortcuts(
+    var Host,
+    View.Empty,
+    [Gui.Input.Keyboard(24, true, 2), Gui.Input.Keyboard(24, false, 0)],
+    0.016,
+    [Events.PrimaryShortcut(Key := 'J', Activate := 'jump')]
+  );
+  Assert.Equal(None, Trigger.Failure);
+  Assert.Equal(['jump'], Trigger.Messages);
+  const Invalid: Shot := Gui.StepWithShortcuts(
+    var Host, View.Empty, [], 0.016, [Events.PrimaryShortcut(Key := 'j', Activate := 'invalid')]
+  );
+  Assert.Equal(Some('Invalid primary shortcut key.'), Invalid.Failure);
+  Assert.Empty(Invalid.Messages);
+  return true;
+end function;
+
+procedure CheckInspection();
+begin
+  Assert.IsTrue(Gui.Run(480.0, 320.0, Indicators));
+  const Labels: array of Shot := Gui.Run(480.0, 320.0, Captions);
+  Assert.Equal(['Öffnen'], Gui.Find(Labels[0], 'save').Unwrap().Texts);
+  for Index: int64 := 1 to 3 do
+    Assert.Equal(Some('GUI text cannot contain a NUL character.'), Labels[Index].Failure);
+  end for;
+
+  for Invalid: Shot in Gui.Run(480.0, 320.0, InvalidTargets) do
+    Assert.IsTrue(Invalid.Failure is Some(_));
+    Assert.Empty(Invalid.Messages);
+  end for;
+  const NoticesTrace: array of Shot := Gui.Run(480.0, 320.0, Notices);
+  Assert.Empty(NoticesTrace[0].Overlays);
+  Assert.Equal(Gui.Layer.Tooltip, NoticesTrace[1].Overlays[0].Kind);
+  Assert.Equal(['Finish'], NoticesTrace[1].Overlays[0].Texts);
+  Assert.Equal(['done'], NoticesTrace[2].Messages);
+  Assert.Equal(Gui.Layer.Toast, NoticesTrace[3].Overlays[0].Kind);
+  Assert.Equal(['Saved'], NoticesTrace[3].Overlays[0].Texts);
+  Assert.Empty(NoticesTrace[4].Overlays);
+  const Parts: array of Shot := Gui.Run(480.0, 320.0, Composite);
+  const Save: Gui.Control := Gui.Find(Parts[0], 'save').Unwrap();
+  Assert.Equal(2, Save.Parts.Length());
+  Assert.Equal(['Save'], Save.Parts[0].Texts);
+  Assert.IsTrue(Save.Parts[0].Area.X < Save.Parts[1].Area.X);
+  Assert.Equal(None, Gui.Find(Parts[0], 'secret').Unwrap().Value);
+  Assert.Empty(Gui.Find(Parts[0], 'otp').Unwrap().Texts);
+  for Label: Gui.Label in Parts[0].Labels do
+    Assert.IsFalse('hidden-value' in Label.Text);
+    Assert.IsFalse(Label.Text = '7');
+  end for;
+
+  Assert.Equal(None, Parts[1].Failure);
+  Assert.IsTrue(Gui.Find(Parts[1], 'save').Unwrap().Parts[1].Focused);
+  Assert.Equal(1, Parts[2].Overlays.Length());
+  Assert.Equal(Gui.Layer.Popup, Parts[2].Overlays[0].Kind);
+  Assert.Equal(Some('save'), Parts[2].Overlays[0].Anchor);
+  Assert.IsTrue('Draft' in Parts[2].Overlays[0].Texts);
+  for Surface: Gui.Overlay in Parts[3].Overlays do
+    Assert.IsFalse(Surface.Kind = Gui.Layer.Popup);
+  end for;
+
+  Assert.IsTrue(Parts[4].Failure is Some(_));
+  Assert.IsTrue(Parts[5].Failure is Some(_));
+  Assert.IsFalse(Parts[6].HasFocus);
+
+  const List: array of Shot := Gui.Run(480.0, 320.0, Scroll);
+  Assert.Equal(0.0, Gui.Find(List[0], 'list').Unwrap().ScrollY);
+  Assert.Equal(60.0, Gui.Find(List[1], 'list').Unwrap().ScrollY);
+  Assert.IsTrue(Gui.Find(List[1], 'one') is Error(_));
+
+  const Batch: array of Shot := Gui.Run(480.0, 320.0, Drop);
+  Assert.Empty(Batch[0].Messages);
+  Assert.Equal(['α.txt,b.TXT'], Batch[1].Messages);
+  Assert.Empty(Batch[2].Messages);
+  Assert.IsTrue(Batch[3].Failure is Some(_));
+  Assert.Empty(Batch[3].Messages);
+end procedure;
+
+// Assert after Run has released the context and editor storage.
+public procedure Run();
+begin
+  CheckInspection();
+  Assert.Equal(0, Window.Pixel(0.0, 1.5));
+  Assert.Equal(125, Window.Pixel(100.0, 1.25));
+  Assert.Equal(31, Window.Pixel(15.5, 2.0));
+  Pilots.Menu(false, false, false, 6);
+  Pilots.Menu(false, false, false, 2);
+  Pilots.Menu(true, false, false, 2);
+  Pilots.Hover(false, false);
+  const Trace: array of Shot := Gui.Run(480.0, 320.0, Journey);
+  Assert.IsTrue(Gui.Find(Trace[0], 'right/save') is Error(_));
+  Assert.IsTrue(Gui.Find(Trace[0], 'save') is Error(_));
+  Assert.Empty(Trace[1].Messages);
+  Assert.Empty(Trace[2].Messages);
+  Assert.Equal(['left'], Trace[3].Messages);
+  Assert.IsTrue(Gui.Mismatch(Trace[3], ['left']) is None);
+  Assert.IsTrue(Gui.Mismatch(Trace[3], ['right']) is Some(_));
+  Assert.IsTrue(Gui.Mismatch(Trace[2], ['left']) is Some(_));
+  const Extra: Shot := Trace[3] with
+    Messages := ['left', 'left'];
+  end with;
+  Assert.Equal(
+    Some('Frame 4: expected 1 messages, received 2. Check payload and order.'),
+    Gui.Mismatch(Extra, ['left'])
+  );
+  Assert.IsTrue(Trace[4].HasFocus);
+  Assert.IsTrue(Gui.Find(Trace[4], 'name').Unwrap().Focused);
+  Assert.Equal(['Save'], Gui.Find(Trace[0], 'left/save').Unwrap().Texts);
+  Assert.Equal(Some('abc'), Gui.Find(Trace[5], 'name').Unwrap().Value);
+  Assert.Equal(['abc'], Trace[5].Messages);
+  Assert.Equal(['ab'], Trace[6].Messages);
+  Assert.Equal(320.0, Trace[7].Width);
+  Assert.Equal(1.0, Trace[7].Scale);
+  Assert.IsFalse(Trace[7].WindowFocused);
+  Assert.Empty(Trace[7].Controls);
+  Assert.IsTrue(Gui.Find(Trace[7], 'name') is Error(_));
+  const Ambiguous: Shot := Gui.Run(480.0, 320.0, Duplicate);
+  Assert.IsTrue(Gui.Find(Ambiguous, 'save') is Error(_));
+  case Gui.Run(480.0, 320.0, Missing) of
+    when Error(Gui.Problem.Invalid(const Reason: string)):
+      Assert.Equal('Timed out. Frame 2, target absent: 0 matches. Candidates: save', Reason);
+    when Ok(_):
+      Assert.Fail('Missing control was accepted.');
+  end case;
+end procedure;
+
+end unit;
+

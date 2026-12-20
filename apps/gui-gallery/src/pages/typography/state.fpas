@@ -1,0 +1,14 @@
+// [Documentation](../../../docs/text-and-display.md)
+
+unit Pages.Typography.State;
+
+uses Std.Ui.Gui.Navigation as Nav;
+
+// Selection on the sample canvas, independent of the gallery theme.
+public type Model = record
+  // Accent under the selection ring.
+  public Swatch: Nav.Accent := Nav.Accent.Neutral;
+end record;
+
+end unit;
+

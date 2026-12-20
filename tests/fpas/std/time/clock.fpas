@@ -1,0 +1,93 @@
+// [Documentation](../../../../docs/pascal/std/time.md#tests)
+
+unit Tests.Fpas.Std.Time.Clock;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+@Test.Fact
+procedure NormalizesNegativeTimestampArithmetic();
+begin
+  const Epoch: Time.Instant := Time.FromUnix(0, 0).Unwrap();
+  const Earlier: Time.Instant := Time.Add(Epoch, Time.FromNanoseconds(-1).Unwrap()).Unwrap();
+  Assert.Equal(Time.UnixParts(Seconds := -1, Nanosecond := 999999999), Time.ToUnix(Earlier));
+  Assert.Equal(cast 1 as int128, Time.TotalNanoseconds(Time.Between(Earlier, Epoch).Unwrap()));
+  Assert.Equal(cast -1 as int128, Time.TotalNanoseconds(Time.Between(Epoch, Earlier).Unwrap()));
+  Assert.Equal(-1, Time.Compare(Earlier, Epoch));
+  Assert.Equal(0, Time.Compare(Epoch, Epoch));
+  Assert.Equal(1, Time.Compare(Epoch, Earlier));
+end procedure;
+
+@Test.Fact
+procedure ReportsArithmeticRangeViolations();
+begin
+  const VeryEarly: Time.Instant := Time.FromUnix(-9223372036854775807 - 1, 0).Unwrap();
+  const VeryLate: Time.Instant := Time.FromUnix(9223372036854775807, 999999999).Unwrap();
+  Assert.IsTrue(Time.FromUnix(0, -1) is Error(Time.TimeError.InvalidNanosecond));
+  Assert.IsTrue(Time.FromUnix(0, 1000000000) is Error(Time.TimeError.InvalidNanosecond));
+  Assert.IsTrue(
+    Time.Add(VeryEarly, Time.FromNanoseconds(-1).Unwrap()) is Error(Time.TimeError.OutOfRange)
+  );
+  Assert.IsTrue(
+    Time.Add(VeryLate, Time.FromNanoseconds(1).Unwrap()) is Error(Time.TimeError.OutOfRange)
+  );
+  Assert.IsTrue(Time.Between(VeryEarly, VeryLate) is Error(Time.TimeError.OutOfRange));
+  Assert.IsTrue(
+    Time.FromNanoseconds(9223372036854775808000000000) is Error(Time.TimeError.OutOfRange)
+  );
+  Assert.IsTrue(
+    Time.AddDuration(
+      Time.FromSeconds(9223372036854775807),
+      Time.FromSeconds(1)
+    ) is Error(Time.TimeError.OutOfRange)
+  );
+  Assert.Equal(
+    cast 875000000 as int128,
+    Time.TotalNanoseconds(
+      Time.SubtractDuration(Time.FromSeconds(1), Time.FromMilliseconds(125)).Unwrap()
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsOverflowBeforeAddingNanoseconds();
+begin
+  const Largest: int128 := 170141183460469231731687303715884105727;
+  const High: Time.Duration := Time.Duration(Total := Largest);
+  const Low: Time.Duration := Time.Duration(Total := -Largest - 1);
+  const One: Time.Duration := Time.FromNanoseconds(1).Unwrap();
+
+  Assert.IsTrue(Time.AddDuration(High, One) is Error(Time.TimeError.OutOfRange));
+  Assert.IsTrue(Time.SubtractDuration(Low, One) is Error(Time.TimeError.OutOfRange));
+  Assert.IsTrue(Time.Add(Time.FromUnix(0, 1).Unwrap(), High) is Error(Time.TimeError.OutOfRange));
+  Assert.IsTrue(Time.Add(Time.FromUnix(-1, 0).Unwrap(), Low) is Error(Time.TimeError.OutOfRange));
+end procedure;
+
+@Test.Fact
+procedure OrdersSecondsBeforeFractionAtBothBounds();
+begin
+  const First: Time.Instant := Time.FromUnix(-9223372036854775807 - 1, 999999999).Unwrap();
+  const Last: Time.Instant := Time.FromUnix(9223372036854775807, 0).Unwrap();
+  const Later: Time.Instant := Time.FromUnix(9223372036854775807, 1).Unwrap();
+
+  Assert.Equal(-1, Time.Compare(First, Last));
+  Assert.Equal(1, Time.Compare(Last, First));
+  Assert.Equal(-1, Time.Compare(Last, Later));
+  Assert.Equal(1, Time.Compare(Later, Last));
+  Assert.Equal(0, Time.Compare(Later, Later));
+end procedure;
+
+@Test.Fact
+procedure ReadsWallClockAndMonotonicClock();
+begin
+  const Stamp: Time.UnixParts := Time.ToUnix(Time.Now().Unwrap());
+  Assert.IsTrue(Stamp.Seconds > 946684800);
+  Assert.IsTrue((Stamp.Nanosecond >= 0) and (Stamp.Nanosecond < 1000000000));
+  Assert.IsTrue(Time.UnixSeconds().Unwrap() > 946684800);
+  const Started: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  Assert.IsTrue(Time.MonotonicNanoseconds().Unwrap() >= Started);
+end procedure;
+
+end unit;
+

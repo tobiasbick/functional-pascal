@@ -1,0 +1,138 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Testing.Runner;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsJobsConcurrentlyAndReportsInPlanOrder();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'first.fpas',
+    'program First; uses Std.Io.Fs as Fs; uses Std.Console as Console;'#10 +
+    'begin while not Fs.Exists(''second.done'').Unwrap() do null; end while;'#10 +
+    'Console.WriteLn(''first finished''); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'second.fpas',
+    'program Second; uses Std.Io.Fs.File as File; uses Std.Console as Console;'#10 +
+    'begin discard File.Create(''second.done'').Unwrap(); Console.WriteLn(''second finished''); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory,
+    'slow.fpas',
+    'program Slow; begin while true do null; end while; end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'tests.fpasproj',
+    '{"version":1,"name":"jobs","kind":"tests","entries":["first.fpas","second.fpas","slow.fpas"]}'
+  );
+
+  const Run: array of string := [
+    'test',
+    '--jobs',
+    '2',
+    '--timeout-ms',
+    '2000',
+    '--json',
+    'tests.fpasproj'
+  ];
+  const Completed: Harness.Execution := Harness.Compiler(Work.Directory, Run, 1);
+
+  Assert.Equal('', Completed.Diagnostic);
+  Harness.ExpectText(
+    Completed.Output, [
+      '"name":"first"',
+      '"status":"passed"',
+      '"stdout":"first finished',
+      '"name":"second"',
+      '"status":"passed"',
+      '"stdout":"second finished',
+      '"name":"slow"',
+      '"status":"timeout"',
+      '"passed":2,"failed":1'
+    ]
+  );
+end procedure;
+
+procedure WriteLimitProject(Directory: string; Limit: string);
+begin
+  Harness.Write(
+    Directory, 'limits.fpas',
+    'unit Limits; uses Std.Test as Test; uses Std.Time as Time;'#10 +
+    'procedure Wait(); begin const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 3000;'#10 +
+    'while Time.MonotonicMilliseconds().Unwrap() < Until do null; end while; end procedure;'#10 +
+    '@Test.Fact @Test.TimeLimit(' + Limit +
+    ') procedure Limited(); begin Wait(); end procedure;'#10 +
+    '@Test.Fact procedure Default(); begin Wait(); end procedure;'#10'end unit;'
+  );
+  Harness.Write(
+    Directory, 'tests.fpasproj',
+    '{"version":1,"name":"limits","kind":"tests","namespaces":["Limits"]}'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('1')
+@Test.InlineData('2')
+procedure TimeLimitRaisesTheLimitOfItsCasesOnly(Jobs: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteLimitProject(Work.Directory, '60000');
+
+  const Run: array of string := [
+    'test', '--jobs', Jobs, '--timeout-ms', '1000', '--json', 'tests.fpasproj'
+  ];
+  const Completed: Harness.Execution := Harness.Compiler(Work.Directory, Run, 1);
+
+  Assert.Equal('', Completed.Diagnostic);
+  Harness.ExpectText(
+    Completed.Output, [
+      '"name":"Limits.Limited"',
+      '"status":"passed"',
+      '"name":"Limits.Default"',
+      '"status":"timeout"',
+      '"passed":1,"failed":1'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsANonPositiveTimeLimit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteLimitProject(Work.Directory, '0');
+
+  const Listed: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--list', 'tests.fpasproj'],
+    1
+  );
+
+  Harness.ExpectText(Listed.Diagnostic, ['Limited needs a positive TimeLimit']);
+end procedure;
+
+@Test.Fact
+procedure RejectsJobCountsOutsideTheHostLimit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Count: string in ['0', '257'] do
+    const Checked: Harness.Execution := Harness.Compiler(
+      Work.Directory,
+      ['test', '--jobs', Count, 'missing.fpasproj'],
+      2
+    );
+    Assert.Equal('', Checked.Output);
+    Harness.ExpectText(
+      Checked.Diagnostic,
+      ['--jobs must be between 1 and 256', 'See fpas test --help']
+    );
+  end for;
+end procedure;
+
+end unit;
+

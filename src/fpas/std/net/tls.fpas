@@ -1,0 +1,106 @@
+// [Documentation](../../../../docs/pascal/std/net/tls.md)
+
+unit Std.Net.Tls;
+
+uses Std.Net.Sockets as Sockets;
+uses Std.Net.Tls.Native as Native;
+
+// An owned TLS client stream. Release it at the end of a using const scope.
+public type TlsStream = Native.TlsStream;
+
+// Failure to connect or transfer authenticated TLS data.
+public type TlsError = Native.TlsError;
+
+// Connect to At and verify the peer for the DNS ServerName. TimeoutMs covers TCP and TLS.
+public function Connect(
+  At: Sockets.Endpoint;
+  ServerName: string;
+  TimeoutMs: uint64
+): result of (TlsStream, TlsError);
+begin
+  return Native.ConnectTls(At.Address, cast At.Port as uint64, ServerName, TimeoutMs);
+end function;
+
+// Upgrade an open TCP Stream to authenticated TLS for the DNS ServerName.
+// Ownership of the underlying socket transfers to the TLS stream (or closes on failure).
+public function Upgrade(
+  Stream: Sockets.TcpStream;
+  ServerName: string;
+  TimeoutMs: uint64
+): result of (TlsStream, TlsError);
+begin
+  return Native.UpgradeTls(Stream, ServerName, TimeoutMs);
+end function;
+
+// Accept TLS on a connected Stream using Credential within TimeoutMs. Transfer socket ownership.
+public function Accept(
+  Stream: Sockets.TcpStream;
+  Credential: string;
+  TimeoutMs: uint64
+): result of (TlsStream, TlsError);
+begin
+  return Native.AcceptTls(Stream, Credential, TimeoutMs);
+end function;
+
+// Read up to MaxBytes (1 through 65536) within TimeoutMs. An empty successful array means TLS EOF.
+public function Read(
+  Stream: TlsStream;
+  MaxBytes: uint64;
+  TimeoutMs: uint64
+): result of (array of uint8, TlsError);
+ensures (Received: result of (array of uint8, TlsError)): not Received.IsOk()
+  or (cast Received.Unwrap().Length() as uint64 <= MaxBytes);
+begin
+  return Native.ReadBytes(Stream, MaxBytes, TimeoutMs);
+end function;
+
+// Send a prefix of Data within TimeoutMs. Return the number of plaintext bytes accepted.
+public function Write(
+  Stream: TlsStream;
+  Data: array of uint8;
+  TimeoutMs: uint64
+): result of (uint64, TlsError);
+ensures (Sent: result of (uint64, TlsError)): not Sent.IsOk() or (Sent.Unwrap() <=
+  cast Data.Length() as uint64);
+begin
+  return Native.WriteBytes(Stream, Data, TimeoutMs);
+end function;
+
+// A copyable borrow. The owner must stay open until the tasks finish.
+public type TlsChannel = record
+  Token: uint64;
+
+  // Read up to MaxBytes within TimeoutMs. An empty array indicates authenticated EOF.
+  public function Read(
+    Self: TlsChannel;
+    MaxBytes: uint64;
+    TimeoutMs: uint64
+  ): result of (array of uint8, TlsError);
+  ensures (Received: result of (array of uint8, TlsError)): not Received.IsOk()
+    or cast Received.Unwrap().Length() as uint64 <= MaxBytes;
+  begin
+    return Native.SharedRead(Self.Token, MaxBytes, TimeoutMs);
+  end function;
+
+  // Write a prefix of Data within TimeoutMs and return the plaintext count.
+  public function Write(
+    Self: TlsChannel;
+    Data: array of uint8;
+    TimeoutMs: uint64
+  ): result of (uint64, TlsError);
+  ensures (Sent: result of (uint64, TlsError)): not Sent.IsOk() or Sent.Unwrap() <=
+    cast Data.Length() as uint64;
+  begin
+    return Native.SharedWrite(Self.Token, Data, TimeoutMs);
+  end function;
+end record;
+
+// Borrow Stream for one reader and one writer without transferring ownership.
+public function Share(Stream: TlsStream): result of (TlsChannel, TlsError);
+ensures (View: result of (TlsChannel, TlsError)): not View.IsOk() or View.Unwrap().Token <> 0;
+begin
+  return Ok(TlsChannel(Token := try Native.ShareTls(Stream)));
+end function;
+
+end unit;
+

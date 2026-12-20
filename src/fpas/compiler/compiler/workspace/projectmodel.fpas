@@ -1,0 +1,60 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#workspace)
+
+unit Compiler.Workspace.ProjectModel;
+
+// Default directory for persistent compiler records beside an input file.
+public const DefaultCacheName: string := '.build';
+
+// Manifest kind used to choose project validation, entry points, and outputs.
+public type ProjectKind = enum
+  Units;
+  ProgramProject;
+  Tests;
+end enum;
+
+// Projects and the shared cache selected by a workspace.
+public type WorkspaceSpec = record
+  // Resolved project manifests in workspace order.
+  public Projects: array of string;
+  // Directory for persistent build, test, and debug records.
+  public CacheDir: string;
+end record;
+
+// Normalized project manifest fields.
+public type ProjectSpec = record
+  // Normalized path of the project manifest.
+  public Path: string;
+  // Base directory for paths declared in the manifest.
+  public Directory: string;
+  // Directory for the project's persistent cache when invoked directly.
+  public CacheDir: string := '';
+  // Project name used for reports and default artifacts.
+  public Name: string;
+  // Units, executable program, or tests project.
+  public Kind: ProjectKind;
+  // Whether this units project belongs to the FPAS standard library.
+  public Standard: boolean := false;
+  // Program entry path, if declared.
+  public Entry: string := '';
+  // Explicit program image path, if configured.
+  public Output: string := '';
+  // Test program entry paths, if declared.
+  public Entries: array of string := [];
+  // Explicit output directory for standalone test programs.
+  public OutputDir: string := '';
+  // Source root that unit names are resolved against.
+  public Root: string := '';
+  // Namespaces owned by the project. Each covers the unit of that name and the units below it.
+  public Namespaces: array of string := [];
+  // Units that a units project offers to the projects that reference it.
+  public Exports: array of string := [];
+  // Public source files found in the project's namespaces.
+  public Files: array of string := [];
+  // Source files of a units project that it does not export.
+  public InternalFiles: array of string := [];
+  // Resolved paths of directly referenced project manifests.
+  public References: array of string := [];
+end record;
+
+end unit;
+

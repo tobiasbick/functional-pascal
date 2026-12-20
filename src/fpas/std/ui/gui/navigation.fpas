@@ -1,0 +1,270 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/navigation.md)
+
+unit Std.Ui.Gui.Navigation;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as Layout;
+
+// Window color scheme.
+@C.Enum
+public type Theme = enum
+  // Light surfaces and dark text.
+  Light;
+  // Dark surfaces and light text.
+  Dark;
+end enum;
+
+// Accent palettes in native order.
+@C.Enum
+public type Accent = enum
+  Neutral;
+  Violet;
+  Blue;
+  Green;
+  Amber;
+  Orange;
+  Coral;
+  Rose;
+end enum;
+
+// Edge from which a sheet opens.
+@C.Enum
+public type Edge = enum
+  Right;
+  Left;
+  Bottom;
+  Top;
+end enum;
+
+// Appearance of a CUI title bar segment.
+public type TitleBarStyle = record
+  // Optional icon font glyph before the title.
+  public Icon: string := '';
+  // Window or document caption. Empty omits the label.
+  public Title: string := '';
+  // Draw the rule below the bar.
+  public Border: boolean := true;
+  // Show window controls on this segment when Windows uses a custom caption.
+  public WindowButtons: boolean := true;
+end record;
+
+// Native dialog header and width.
+public type DialogStyle = record
+  // Supporting text under the title.
+  public Description: string := '';
+  // Width in points. Zero uses the native default.
+  public Width: float32 := 0.0;
+  // Move the dialog by its header.
+  public Draggable: boolean := false;
+  // Resize the dialog at its edges.
+  public Resizable: boolean := false;
+end record;
+
+// Size and placement of a modal sheet.
+public type SheetStyle = record
+  // Edge from which the sheet opens.
+  public Side: Edge := Edge.Right;
+  // Size in logical points. Zero uses the native default.
+  public Points: float32 := 0.0;
+  // Optional subtitle in the sheet header.
+  public Description: string := '';
+end record;
+
+// Native control size.
+@C.Enum
+public type Size = enum
+  Medium;
+  Small;
+  Large;
+end enum;
+
+// Native appearance. Default selects Ghost for groups and icons, otherwise Secondary.
+@C.Enum
+public type ButtonVariant = enum
+  Default;
+  Secondary;
+  Primary;
+  Outline;
+  Ghost;
+  Danger;
+  Link;
+end enum;
+
+// Optional feedback that CUI queues once on activation.
+public type Notice = record
+  // Toast title. An empty title suppresses the toast.
+  public Title: string := '';
+  // Supporting text below the title.
+  public Description: string := '';
+  // Use the information tone when neither danger nor success applies.
+  public Info: boolean := false;
+  // Use the danger tone for a destructive action.
+  public Danger: boolean := false;
+  // Use the success tone when the action completes.
+  public Success: boolean := false;
+  // Optional action label.
+  public Action: string := '';
+  // Show the remaining toast time.
+  public ShowTimer: boolean := false;
+end record;
+
+// Native popover operation on button activation.
+public type PopupAction = enum
+  // Leave the popup state unchanged.
+  NoneSelected;
+  // Open the named popover in the current scope.
+  Open(Id: string);
+  // Toggle the named popover in the current scope.
+  Toggle(Id: string);
+  // Close the named popover.
+  Close(Id: string);
+end enum;
+
+// Options for a labeled button or an icon button.
+public type ButtonStyle = record
+  // Select the native visual variant.
+  public Variant: ButtonVariant := ButtonVariant.Default;
+  // Select a control height.
+  public Size: Size := Size.Medium;
+  // Leading glyph or the only glyph for IconOnly.
+  public Icon: string := '';
+  // Trailing glyph for a labeled button.
+  public IconRight: string := '';
+  // Draw only Icon and use the caption as a tooltip.
+  public IconOnly: boolean := false;
+  // Ignore input while unavailable.
+  public Disabled: boolean := false;
+  // Show a spinner and ignore input.
+  public Loading: boolean := false;
+  // Fill the parent width.
+  public FullWidth: boolean := false;
+  // Show the toggled state.
+  public Selected: boolean := false;
+  // Hint for a labeled button.
+  public Tooltip: string := '';
+  // Display a shortcut hint in the tooltip.
+  public Shortcut: string := '';
+  // Change a popover before drawing the next node.
+  public Popup: PopupAction := PopupAction.NoneSelected;
+  // Optional native feedback.
+  public Feedback: Notice := Notice();
+end record;
+
+// Options for a press that must continue until the progress bar fills.
+public type HoldStyle = record
+  // Required time in seconds. Zero selects the CUI default of 1.2 seconds.
+  public Duration: float32 := 0.0;
+  // Leading glyph.
+  public Icon: string := '';
+  // Native variant. Default selects danger.
+  public Variant: ButtonVariant := ButtonVariant.Default;
+  // Optional native feedback.
+  public Feedback: Notice := Notice();
+end record;
+
+// A dropdown row. Only Item sends a selection.
+public type MenuEntry = enum
+  // A noninteractive section title.
+  Label(Title: string);
+  // A rule between groups.
+  Separator;
+  // An action with a glyph, shortcut hint and optional danger or disabled state.
+  Item(Caption: string; Icon: string; Shortcut: string; Danger: boolean; Disabled: boolean);
+end enum;
+
+// Font role used by styled text.
+@C.Enum
+public type Font = enum
+  Body;
+  Medium;
+  Display;
+  Mono;
+end enum;
+
+// Select a native text preset or supply individual font and layout settings.
+public type TextAppearance = enum
+  // Use the individual fields of TextStyle.
+  Custom;
+  // Medium-weight label.
+  Label;
+  // Body text in the secondary color.
+  Secondary;
+  // Small, muted text.
+  Muted;
+  // Inline code with a themed background.
+  Code;
+  // Keyboard shortcut such as Ctrl Shift P.
+  Keycap;
+  // One emoji at the requested point size.
+  Emoji;
+end enum;
+
+// Appearance of one text node.
+public type TextStyle = record
+  // Built-in font role.
+  public Typeface: Font := Font.Body;
+  // Text size in points. Zero uses the theme size.
+  public Points: float32 := 0.0;
+  // Text color. Default uses the theme foreground.
+  public Color: Layout.Color := Layout.Color.Default;
+  // Center text within its line.
+  public Center: boolean := false;
+  // Keep the text on one line.
+  public NoWrap: boolean := false;
+  // Use equal-width digits.
+  public Tabular: boolean := false;
+  // Requested text width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Line-height multiplier. Zero uses the native default.
+  public LineHeight: float32 := 0.0;
+  // Presets use the theme defaults. Only Emoji also reads Points.
+  public Appearance: TextAppearance := TextAppearance.Custom;
+end record;
+
+// One choice in a segmented control or pill tab strip.
+public type Segment = record
+  // Visible choice label.
+  public Caption: string;
+  // Optional glyph from Std.Ui.Gui.Icons.
+  public Icon: string := '';
+end record;
+
+// One searchable command in a palette.
+public type Command = record
+  // Visible command title and search text.
+  public Title: string;
+  // Optional glyph from Std.Ui.Gui.Icons.
+  public Icon: string := '';
+  // Optional heading above consecutive commands in the same group.
+  public Group: string := '';
+  // Optional shortcut hint. The host can bind the key separately.
+  public Hint: string := '';
+end record;
+
+// Return the toolbar swatch color for Palette.
+public function SwatchColor(Palette: Accent): Layout.Color;
+begin
+  return case Palette of
+    when Accent.Neutral: Layout.Color.Rgba(85, 85, 85, 255);
+    when Accent.Violet: Layout.Color.Rgba(119, 71, 255, 255);
+    when Accent.Blue: Layout.Color.Rgba(5, 98, 239, 255);
+    when Accent.Green: Layout.Color.Rgba(0, 134, 75, 255);
+    when Accent.Amber: Layout.Color.Rgba(243, 173, 32, 255);
+    when Accent.Orange: Layout.Color.Rgba(194, 83, 0, 255);
+    when Accent.Coral: Layout.Color.Rgba(209, 64, 58, 255);
+    when Accent.Rose: Layout.Color.Rgba(210, 50, 134, 255);
+  end case;
+end function;
+
+// One table of contents entry in document order.
+public type TocItem = record
+  // Visible section title.
+  public Title: string;
+  // Local name of the heading marker.
+  public Anchor: string;
+  // Indentation from zero to four.
+  public Level: int32 := 0;
+end record;
+
+end unit;
+

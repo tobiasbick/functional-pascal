@@ -1,0 +1,207 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/widgets/desktop.md)
+
+unit Std.Ui.Gui.Desktop;
+
+uses Std.Ui.Gui.Editors as E;
+uses Std.Ui.Gui.Inputs as Fields;
+
+// An editor action. Empty keys denote separators or passive status labels.
+public type Action = record
+  // Message key. Leave it empty for a separator or passive label.
+  public Key: string := '';
+  // Visible text.
+  public Label: string := '';
+  // Optional CUI glyph.
+  public Icon: string := '';
+  // Tooltip text.
+  public Hint: string := '';
+  // Displayed shortcut hint.
+  public Shortcut: string := '';
+  // Checked state for a toggle action.
+  public Toggle: option of boolean := None;
+  // Prevent activation.
+  public Disabled: boolean := false;
+  // Align the following actions to the right.
+  public Spacer: boolean := false;
+end record;
+
+// A top-level menu and its entries.
+public type Menu = record
+  // Visible title and local identity.
+  public Title: string;
+  // Ordered commands.
+  public Items: array of Action;
+end record;
+
+// A document tab or dock panel. Titles identify items within a strip.
+public type Tab = record
+  // Visible title and local identity.
+  public Title: string;
+  // Optional CUI glyph.
+  public Icon: string := '';
+  // Tooltip text.
+  public Hint: string := '';
+  // Show the unsaved changes marker.
+  public Dirty: boolean := false;
+  // Include the panel in the workspace.
+  public Open: boolean := true;
+end record;
+
+// Editable inspector values.
+public type Value = enum
+  // Editable UTF-8 string with capacity including the terminator.
+  Text(Content: string; Capacity: int64);
+  // Integer field.
+  Integer(Current: int32);
+  // Two to four coordinates.
+  Vector(Values: array of float32);
+  // Scalar field.
+  Number(Current: float32);
+  // Boolean field.
+  Switch(Checked: boolean);
+  // Color swatch.
+  Color(Tint: Fields.Color);
+  // Single selection.
+  Choice(Labels: array of string; Selected: int32);
+end enum;
+
+// One inspector row.
+public type Property = record
+  // Visible field name.
+  public Label: string;
+  // Value and editor type.
+  public Current: Value;
+  // Lower numeric bound. Two zero bounds mean unbounded.
+  public Minimum: float32 := 0.0;
+  // Upper numeric bound.
+  public Maximum: float32 := 0.0;
+  // Drag and keyboard increment.
+  public Step: float32 := 0.0;
+  // Optional numeric unit.
+  public Suffix: string := '';
+  // Fixed decimal places for vectors and numbers. Negative uses the default.
+  public Digits: int32 := -1;
+end record;
+
+// A collapsible inspector section.
+public type Group = record
+  // Section heading.
+  public Title: string;
+  // Whether the properties are expanded.
+  public Open: boolean := true;
+  // Properties in display order.
+  public Rows: array of Property;
+end record;
+
+// One timestamped console entry.
+public type Line = record
+  // Severity from trace (0) to error (4).
+  public Level: int32;
+  // Timestamp in seconds.
+  public Time: float64;
+  // Plain log message.
+  public Text: string;
+end record;
+
+// A native editor control.
+public type Item = enum
+  // Depth-ordered profile and viewport.
+  Flame(Spans: array of E.Span; Viewport: E.Profile);
+  // Editable control points.
+  Curve(Data: E.Curve);
+  // Editable color stops.
+  Gradient(Data: E.Gradient);
+  // Tracks, playback range and playhead.
+  Timeline(Data: E.Timeline);
+  // Editable groups.
+  Inspector(Groups: array of Group);
+  // Filterable console with timestamps.
+  Log(Lines: array of Line);
+  // Top-level command menus.
+  Menus(Groups: array of Menu);
+  // Native toolbar with overflow.
+  Tools(Items: array of Action);
+  // Document strip with a zero-based selection.
+  Documents(Tabs: array of Tab; Selected: int64);
+  // Status labels and optional progress before the spacer.
+  Status(Items: array of Action; Progress: float32; Label: string);
+  // Initial dock layout with one child per panel.
+  Workspace(Panels: array of Tab; Layout: string; Height: float32; Reset: boolean);
+end enum;
+
+// Proposed changes. Document indices refer to the original list except for Selected.
+public type Event = enum
+  // Proposed profiler selection and viewport.
+  Flame(Viewport: E.Profile);
+  // Proposed keys and selection.
+  Curve(Data: E.Curve);
+  // Proposed stops and selection.
+  Gradient(Data: E.Gradient);
+  // Updated timeline and Space key request.
+  Timeline(Data: E.Timeline; TogglePlayback: boolean);
+  // Activated command.
+  Invoke(Key: string);
+  // Selection, close and reorder proposal.
+  Documents(Selected: int64; Close: int64; FromIndex: int64; ToIndex: int64);
+  // Requested panel visibility.
+  Panel(Index: int64; Open: boolean);
+  // Layout reset completed.
+  ResetDone;
+  // Updated inspector rows and expanded sections.
+  Properties(Groups: array of Group);
+  // The user cleared the console.
+  ClearLog;
+end enum;
+
+// A desktop control. Supply one child per dock panel in declaration order.
+public type Scene of (M, V) = record
+  // Stable identity within the view scope.
+  public Id: string;
+  // Desktop element to render.
+  public Content: Item;
+  // Translate each proposal into a message.
+  public Changed: function(Value: Event): M;
+  // Panel bodies in tab order.
+  public Children: array of V := [];
+end record;
+
+// Host actions for the current window.
+public type Request = enum
+  // Maximize the current window.
+  Maximize;
+  // Minimize the current window.
+  Minimize;
+  // Restore normal window size.
+  Restore;
+  // Request the given screen coordinates.
+  Move(X: int32; Y: int32);
+  // Read normal bounds and current state.
+  ReadPlacement;
+  // Write UTF-8 text to the system clipboard.
+  Copy(Value: string);
+  // Read the system clipboard text.
+  Paste;
+end enum;
+
+// Result of a host action. Coordinates can be unavailable on Wayland.
+public type Reply = enum
+  // The host issued the command.
+  Done;
+  // The host could not read or transfer the value.
+  Unavailable;
+  // Normal bounds, state and coordinate availability.
+  Placement(X: int32; Y: int32; Width: int32; Height: int32; State: int32; Positioned: boolean);
+  // Text copied from the clipboard.
+  Clipboard(Value: string);
+end enum;
+
+// Clear the pending action in Update when Complete delivers the result.
+public type Command of M = record
+  // Action for the active window.
+  public Operation: Request;
+  // Translate the host result to a message.
+  public Complete: function(Value: Reply): M;
+end record;
+
+end unit;
+

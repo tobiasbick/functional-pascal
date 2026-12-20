@@ -1,0 +1,118 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-ir.md#raw-memory)
+
+program RawMemory;
+
+uses Std.Console as Console;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Poke(Base: Mem.Address; Value: uint8);
+begin
+  Mem.StoreU8(Base, cast 0 as uint64, Value);
+end procedure;
+
+@Rt.Routine
+function Peek(Base: Mem.Address): uint8;
+begin
+  return Mem.LoadU8(Base, cast 0 as uint64);
+end function;
+
+@Rt.Routine
+procedure Link(Base: Mem.Address; Target: Mem.Address);
+begin
+  Mem.StoreAddress(Base, cast 8 as uint64, Target);
+end procedure;
+
+@Rt.Routine
+function Follow(Base: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Base, cast 8 as uint64);
+end function;
+
+begin
+  const Marker: string := 'live';
+  const Block: Mem.Address := Mem.Allocate(cast 16 as uint64);
+  if Block = Mem.NullAddress then
+    panic('allocation failed');
+  end if;
+
+  Mem.StoreU64(Block, cast 0 as uint64, cast 42 as uint64);
+  Mem.StoreU64(Block, cast 8 as uint64, cast 7 as uint64);
+  const First: uint64 := Mem.LoadU64(Block, cast 0 as uint64);
+  const Second: uint64 := Mem.LoadU64(Block, cast 8 as uint64);
+  Mem.StoreU64(Block, cast 0 as uint64, cast 384 as uint64);
+  if (Mem.LoadU8(
+    Block,
+    cast 0 as uint64
+  ) <> cast 128 as uint8) or (Mem.LoadU8(Block, cast 1 as uint64) <> cast 1 as uint8)
+    or (Mem.LoadU8(Block, cast 2 as uint64) <> cast 0 as uint8)
+  then
+    panic('byte order');
+  end if;
+
+  Poke(Block, cast 7 as uint8);
+  if (Peek(Block) <> cast 7 as uint8) or (Mem.LoadU8(Block, cast 1 as uint64) <> cast 1 as uint8)
+    or (Mem.LoadU64(Block, cast 0 as uint64) <> cast 263 as uint64)
+  then
+    panic('byte store');
+  end if;
+
+  Link(Block, Block);
+  if (Follow(Block) <> Block) or (Mem.LoadAddress(Block, cast 8 as uint64) <> Block) then
+    panic('address link');
+  end if;
+
+  Mem.StoreAddress(Block, cast 8 as uint64, Mem.NullAddress);
+  if Mem.LoadAddress(Block, cast 8 as uint64) <> Mem.NullAddress then
+    panic('null address');
+  end if;
+  const Bits: uint64 := Mem.AddressBits(Block);
+  if (Bits = cast 0 as uint64) or (Mem.AddressFromBits(Bits) <> Block) then
+    panic('address bits');
+  end if;
+
+  Mem.StoreU8(Block, cast 15 as uint64, cast 5 as uint8);
+  Mem.Zero(Block, cast 15 as uint64);
+  if (Mem.LoadU64(Block, cast 0 as uint64) <> cast 0 as uint64)
+    or (Mem.LoadU8(
+    Block,
+    cast 14 as uint64
+  ) <> cast 0 as uint8) or (Mem.LoadU8(Block, cast 15 as uint64) <> cast 5 as uint8)
+  then
+    panic('zero span');
+  end if;
+  const CopyTarget: Mem.Address := Mem.Allocate(cast 16 as uint64);
+  if CopyTarget = Mem.NullAddress then
+    panic('copy allocation failed');
+  end if;
+
+  Mem.StoreU64(Block, cast 0 as uint64, cast 71 as uint64);
+  Mem.StoreU64(CopyTarget, cast 8 as uint64, cast 80 as uint64);
+  Mem.Copy(CopyTarget, Block, cast 8 as uint64);
+  if (Mem.LoadU64(CopyTarget, cast 0 as uint64) <> cast 71 as uint64)
+    or (Mem.LoadU64(CopyTarget, cast 8 as uint64) <> cast 80 as uint64)
+  then
+    panic('copy span');
+  end if;
+
+  Mem.Free(CopyTarget);
+  Console.WriteLn(Marker);
+  Mem.Free(Block);
+  Mem.Free(Mem.NullAddress);
+  if Mem.Allocate(cast 0 as uint64) <> Mem.NullAddress then
+    panic('zero size allocated');
+  end if;
+
+  if Mem.Allocate(cast 18446744073709551615 as uint64) <> Mem.NullAddress then
+    panic('impossible allocation succeeded');
+  end if;
+
+  if (First <> cast 42 as uint64) or (Second <> cast 7 as uint64) or (Marker <> 'live') then
+    panic('raw memory mismatch');
+  end if;
+end;
+
+end program;
+

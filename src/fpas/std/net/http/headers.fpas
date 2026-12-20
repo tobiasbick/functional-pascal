@@ -1,0 +1,152 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Headers;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Net.Http.Model as Model;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// Test if Byte can be part of an HTTP token.
+public function TokenByte(Byte: uint8): boolean;
+begin
+  return ((Byte >= 48) and (Byte <= 57)) or ((Byte >= 65) and (Byte <= 90))
+    or ((Byte >= 97) and (Byte <= 122))
+    or (Byte in [cast 33 as uint8, 35, 36, 37, 38, 39, 42, 43, 45, 46, 94, 95, 96, 124, 126]);
+end function;
+
+// Test if Value is a nonempty ASCII HTTP token.
+public function Token(Value: string): boolean;
+begin
+  if Value = '' then
+    return false;
+  end if;
+
+  for Byte: uint8 in Value.ToUtf8Bytes() do
+    if not TokenByte(Byte) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Scan printable ASCII and horizontal tabs without converting individual bytes to strings.
+function Plain(Data: array of uint8; First: int64): boolean;
+begin
+  for Index: int64 := First to Data.Length() - 1 do
+    const Byte: uint8 := Data[Index];
+    if (Byte <> 9) and ((Byte < 32) or (Byte >= 127)) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function ValueByte(Scalar: int64): boolean;
+begin
+  return (Scalar = 9) or ((Scalar >= 32) and (Scalar <> 127) and (Scalar <= 255));
+end function;
+
+// Encode characters as one byte each. Reject control characters other than horizontal tab.
+public function EncodeValue(Value: string): result of (array of uint8, Model.HttpError);
+begin
+  const Input: array of uint8 := Value.ToUtf8Bytes();
+  if Plain(Input, 0) then
+    return Ok(Input);
+  end if;
+
+  var Output: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Offset: int64 := 0;
+  while Offset < Input.Length() do
+    const Scalar: Utf8.Scalar := Utf8.DecodeAt(Input, Offset).Unwrap();
+    if not ValueByte(Scalar.CodePoint) then
+      return Error(Model.HttpError.InvalidHeader);
+    end if;
+
+    ArrayList.Append(var Output, cast Scalar.CodePoint as uint8);
+    Offset := Scalar.NextOffset;
+  end while;
+
+  return Ok(ArrayList.Finish(Output));
+end function;
+
+// Decode a wire field value or reason phrase, retaining opaque high bytes.
+public function DecodeValue(
+  Data: array of uint8;
+  First: int64
+): result of (string, Model.HttpError);
+requires (First >= 0) and (First <= Data.Length());
+begin
+  if Plain(Data, First) then
+    return Ok(Utf8.DecodeSlice(Data, First, Data.Length() - First).Unwrap());
+  end if;
+
+  var Chunks: ArrayList.Buffer of string := ArrayList.Empty();
+  for Index: int64 := First to Data.Length() - 1 do
+    const Scalar: int64 := cast Data[Index] as int64;
+    if not ValueByte(Scalar) then
+      return Error(Model.HttpError.Protocol);
+    end if;
+
+    ArrayList.Append(var Chunks, string.FromCodePoint(Scalar));
+  end for;
+
+  return Ok(Strings.Join(ArrayList.Finish(Chunks), ''));
+end function;
+
+// Parse one header field, removing leading and trailing HTTP optional whitespace.
+public function Decode(Line: array of uint8): result of (Model.Header, Model.HttpError);
+begin
+  var At: int64 := 0;
+  while (At < Line.Length()) and TokenByte(Line[At]) do
+    At := At + 1;
+  end while;
+
+  if (At = 0) or (At = Line.Length()) or (Line[At] <> 58) then
+    return Error(Model.HttpError.Protocol);
+  end if;
+  const Name: string := Utf8.DecodeSlice(Line, 0, At).Unwrap();
+  const Value: string := try DecodeValue(Line, At + 1);
+  return Ok(Model.Header(Name := Name, Value := Strings.TrimCharacters(Value, #9' ')));
+end function;
+
+// Return all values named Name, in their original order.
+public function Values(Fields: array of Model.Header; Name: string): array of string;
+begin
+  const Key: string := Strings.LowerAscii(Name);
+  var Found: ArrayList.Buffer of string := ArrayList.Empty();
+  for Field: Model.Header in Fields do
+    if Strings.LowerAscii(Field.Name) = Key then
+      ArrayList.Append(var Found, Field.Value);
+    end if;
+  end for;
+
+  return ArrayList.Finish(Found);
+end function;
+
+// Check whether Name is reserved for the client or describes an unsupported hop feature.
+public function Reserved(Name: string): boolean;
+begin
+  return Strings.LowerAscii(Name) in [
+    'connection', 'content-length', 'expect', 'host', 'proxy-authorization',
+    'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'
+  ];
+end function;
+
+// Check whether Fields contains any header named Name (case-insensitive).
+public function Has(Fields: array of Model.Header; Name: string): boolean;
+begin
+  const Key: string := Strings.LowerAscii(Name);
+  for Field: Model.Header in Fields do
+    if Strings.LowerAscii(Field.Name) = Key then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+end unit;
+

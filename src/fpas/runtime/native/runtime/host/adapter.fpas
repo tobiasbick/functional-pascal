@@ -1,0 +1,244 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Adapter;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Events as Events;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Platform as Platform;
+uses Native.Runtime.Host.Resources as Resources;
+uses Native.Runtime.Host.Resources.Catalog as Catalog;
+uses Native.Runtime.Host.Validation as Validation;
+uses Native.Runtime.Host.Waiting as Wait;
+uses Native.Runtime.Host.Workers as Workers;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Native.Runtime.Tasks.Wakeup as Wakeup;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Open(): Mem.Address;
+begin
+  const State: Mem.Address := Mem.Allocate(cast 24 as uint64);
+  if State = Mem.NullAddress then
+    return State;
+  end if;
+  const Arena: Mem.Address := Resources.Open();
+  if Arena = Mem.NullAddress then
+    Mem.Free(State);
+    return Arena;
+  end if;
+  const WorkerPool: Mem.Address := Workers.Open(Arena);
+  if WorkerPool = Mem.NullAddress then
+    Resources.Close(Arena);
+    Mem.Free(State);
+    return WorkerPool;
+  end if;
+
+  Mem.StoreAddress(State, cast 0 as uint64, Arena);
+  Mem.StoreAddress(State, cast 8 as uint64, WorkerPool);
+  Mem.StoreAddress(State, cast 16 as uint64, Mem.NullAddress);
+  return State;
+end function;
+
+@Rt.Routine
+function Cell(): Mem.Address;
+begin
+  return Mem.StaticStorage(8);
+end function;
+
+// Return the process host state. Open it on the first request.
+@Rt.Routine
+public function Session(): Mem.Address;
+begin
+  const Location: Mem.Address := Cell();
+  var State: Mem.Address := Mem.LoadAddress(Location, cast 0 as uint64);
+  if State = Mem.NullAddress then
+    State := Open();
+    Mem.StoreAddress(Location, cast 0 as uint64, State);
+  end if;
+
+  return State;
+end function;
+
+// Close the process host session after the last task and owned value have finished.
+@Rt.Routine
+public procedure Close();
+begin
+  const Location: Mem.Address := Cell();
+  const State: Mem.Address := Mem.LoadAddress(Location, cast 0 as uint64);
+  if State = Mem.NullAddress then
+    Wakeup.Close();
+    Events.Close();
+    return;
+  end if;
+
+  Mem.StoreAddress(Location, cast 0 as uint64, Mem.NullAddress);
+  Workers.Close(Mem.LoadAddress(State, cast 8 as uint64));
+  Wakeup.Close();
+  Resources.Close(Mem.LoadAddress(State, cast 0 as uint64));
+  Events.Close();
+  Mem.Free(Mem.LoadAddress(State, cast 16 as uint64));
+  Mem.Free(State);
+end procedure;
+
+// Test whether the request operates on a borrowed output stream on the dispatcher.
+@Rt.Routine
+public function Local(State: Mem.Address; Request: Mem.Address; Operation: uint64): boolean;
+begin
+  return Resources.Local(Mem.LoadAddress(State, cast 0 as uint64), Request, Operation);
+end function;
+
+// Return the pool borrowed from this host session.
+@Rt.Routine
+public function Pool(State: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(State, cast 8 as uint64);
+end function;
+
+// Wait for an event, worker completion, or termination request until monotonic Deadline (ms, 0 = none).
+@Rt.Routine
+public procedure Await(Ticket: uint64; Deadline: uint64);
+begin
+  discard Wakeup.Open();
+  if Deadline = cast 0 as uint64 then
+    if not Events.Await(Ticket, cast 0 as uint64, true) then
+      Wakeup.WaitUntil(Ticket, cast 0 as uint64);
+    end if;
+
+    return;
+  end if;
+  const ClockValue: Mem.Address := Mem.Stack(8);
+  if not Platform.Clock(ClockValue, false) then
+    return;
+  end if;
+  const Now: uint64 := Mem.LoadU64(ClockValue, cast 0 as uint64);
+  if Now >= Deadline then
+    return;
+  end if;
+  const Remaining: uint64 := Deadline - Now;
+  if not Events.Await(Ticket, Remaining, false) then
+    Wakeup.WaitUntil(Ticket, Deadline);
+  end if;
+end procedure;
+
+// Run the DNS request in Call on State's pool. Publish Reply or return false on task cancellation.
+@Rt.Routine
+public function Resolve(State: Mem.Address; Call: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const WorkersPool: Mem.Address := Pool(State);
+  const Timeout: uint64 := Mem.LoadU64(Call, Layout.HostReqTimeout);
+  const Started: uint64 := Wait.Start(Timeout, Reply);
+  if Faults.Failed(Reply) then
+    return true;
+  end if;
+  const Deadline: uint64 := Wait.Deadline(Started, Timeout);
+  if not Wakeup.Open() or not Workers.LookupAvailable(WorkersPool) then
+    Faults.Local(Reply, cast 2 as uint64);
+    return true;
+  end if;
+  const Slot: Mem.Address := Workers.Reserve(WorkersPool);
+  const Status: uint64 := Workers.Start(WorkersPool, Slot, Call);
+  if Status <> Layout.HostStatusOk then
+    Mem.StoreU64(Reply, cast 0 as uint64, Status);
+    return true;
+  end if;
+
+  while true do
+    const Ticket: uint64 := Wakeup.Snapshot();
+    if Wait.Interrupted() then
+      Workers.AbandonLookup(WorkersPool, Slot);
+      return false;
+    end if;
+
+    if Timeout <> cast 0 as uint64 and Wait.TimeLeft(
+      Started,
+      Timeout,
+      Reply
+    ) = cast 0 as uint64
+    then
+      Workers.AbandonLookup(WorkersPool, Slot);
+      Faults.Local(Reply, cast 3 as uint64);
+      return true;
+    end if;
+
+    Workers.Poll(WorkersPool, Slot, Reply);
+    if cast Mem.LoadU8(Reply, cast 0 as uint64) as uint64 <> Layout.HostStatusPending then
+      return true;
+    end if;
+
+    if Execution.Active() = Mem.NullAddress then
+      Await(Ticket, Deadline);
+    else
+      Execution.ParkUntil(Deadline);
+    end if;
+  end while;
+end function;
+
+// Execute a yielding request. Each task keeps its own scratch reply and packed read buffer.
+@Rt.Routine
+public function InvokeEvented(State: Mem.Address; Call: Mem.Address; Operation: uint64): boolean;
+begin
+  const Arena: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  const Work: Mem.Address := Addressing.At(Call, Layout.HostCallWork);
+  const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
+  const Buffer: Mem.Address := Mem.Stack(8);
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Mem.NullAddress);
+  Mem.Zero(Work, Layout.HostReplySize * cast 2 as uint64);
+  Resources.Dispatch(Arena, Call, Work, Buffer, Mem.NullAddress);
+  const Status: uint64 := cast Mem.LoadU8(Work, cast 0 as uint64) as uint64;
+  if Operation <> Catalog.Release(Operation) and Wait.Interrupted() then
+    if Status = Layout.HostStatusOk and Catalog.Acquires(Operation) then
+      Resources.DiscardToken(
+        Arena,
+        Catalog.ResultRelease(Operation),
+        Mem.LoadU64(Work, Layout.HostReplyPayload)
+      );
+    end if;
+
+    Mem.Free(Mem.LoadAddress(Buffer, cast 0 as uint64));
+    return false;
+  end if;
+
+  if not Validation.Reply(Call, Work, Operation) then
+    Mem.Free(Mem.LoadAddress(Buffer, cast 0 as uint64));
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);
+  else
+    Mem.Copy(Reply, Work, Layout.HostReplySize);
+    if Status = Layout.HostStatusIoError and Catalog.Socket(Operation) then
+      // Translate common host tags to the SocketError family at publication.
+      const Tag: uint64 := case Objects.ReadU32(Reply, cast 4 as uint64) of
+        when 0, 1, 2, 3, 5: Objects.ReadU32(Reply, cast 4 as uint64);
+        when 7: 6;
+        when 8: 7;
+        when 9: 8;
+        when 11: 9;
+        else 4;
+      end case;
+      Objects.WriteU32(Reply, cast 4 as uint64, Tag);
+    end if;
+  end if;
+
+  return true;
+end function;
+
+// Execute a synchronous request. Reply is followed by 144 bytes of native scratch.
+@Rt.Routine
+public procedure Invoke(State: Mem.Address; Request: Mem.Address; Reply: Mem.Address);
+begin
+  const Buffer: Mem.Address := Addressing.At(State, cast 16 as uint64);
+  Mem.Free(Mem.LoadAddress(Buffer, cast 0 as uint64));
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Mem.NullAddress);
+  Resources.Dispatch(
+    Mem.LoadAddress(State, cast 0 as uint64),
+    Request,
+    Reply,
+    Buffer,
+    Mem.NullAddress
+  );
+end procedure;
+
+end unit;
+

@@ -1,0 +1,184 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+
+unit Native.Runtime.Comparison.Hashing;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Comparison.Equality as Equality;
+uses Native.Runtime.Comparison.Layout as Types;
+uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
+uses Native.Runtime.Numbers.Ordering as Numbers;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Mix(Value: uint64): uint64;
+begin
+  const Mask: uint64 := cast 4294967295 as uint64;
+  // Weight the high half before folding so equal halves do not cancel.
+  const High: uint64 := Value shr cast 32 as uint64;
+  const Fold: uint64 := (Value xor (High * cast $9e3779b1 as uint64)) and Mask;
+  const A: uint64 := ((Fold xor (Fold shr cast 16 as uint64)) * cast 2246822507 as uint64) and Mask;
+  const B: uint64 := ((A xor (A shr cast 13 as uint64)) * cast 3266489909 as uint64) and Mask;
+  return B xor (B shr cast 16 as uint64);
+end function;
+
+// Mix both halves of each complete word, then consume the remaining bytes.
+@Rt.Routine
+function BlockHash(Data: Mem.Address; Bytes: uint64; Seed: uint64): uint64;
+begin
+  const Mask: uint64 := cast $ffffffff as uint64;
+  const Prime: uint64 := 16777619;
+  var Low: uint64 := Seed;
+  var High: uint64 := 0;
+  var Offset: uint64 := 0;
+  while Bytes - Offset >= Layout.WordSize do
+    const Word: uint64 := Mem.LoadU64(Data, Offset);
+    Low := ((Low xor (Word and Mask)) * Prime) and Mask;
+    High := ((High xor (Word shr 32)) * Prime) and Mask;
+    Offset := Offset + Layout.WordSize;
+  end while;
+
+  while Offset < Bytes do
+    Low := ((Low xor cast Mem.LoadU8(Data, Offset) as uint64) * Prime) and Mask;
+    Offset := Offset + 1;
+  end while;
+
+  return Mix((High shl 32) or Low);
+end function;
+
+// Cover all short keys and bounded regions at the beginning, middle and end of large keys.
+@Rt.Routine
+function DataHash(Data: Mem.Address; Bytes: uint64; Seed: uint64): uint64;
+begin
+  const Span: uint64 := 512;
+  if Bytes <= Span * 3 then
+    return BlockHash(Data, Bytes, Seed);
+  end if;
+
+  const First: uint64 := BlockHash(Data, Span, Seed);
+  const Center: uint64 := BlockHash(Addressing.At(Data, (Bytes - Span) shr 1), Span, First);
+  return BlockHash(Addressing.At(Data, Bytes - Span), Span, Center);
+end function;
+
+// Sample both ends of a long key so a common prefix does not hide a distinct suffix.
+@Rt.Routine
+function Sample(Index: uint64; Count: uint64; Length: uint64): uint64;
+begin
+  if Index < (Count shr 1) then
+    return Index;
+  end if;
+
+  return Length - Count + Index;
+end function;
+
+// Use the contents of string and scalar keys. Divide the field budget across composite keys.
+@Rt.Routine
+function Hash(
+  Heap: Mem.Address;
+  Key: uint64;
+  Reference: boolean;
+  Budget: uint64;
+  Table: Mem.Address;
+  TypeId: uint64
+): uint64;
+begin
+  if not Reference then
+    if TypeId <> 0 then
+      return Mix(Equality.ScalarKey(Types.Storage(Table, TypeId), Key));
+    end if;
+
+    return Mix(Key);
+  end if;
+  const ObjectAddress: Mem.Address := Objects.Get(Heap, Key);
+  const Shape: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectKind);
+  const Length: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectLength);
+  const Kind: uint64 := Shape and cast 4294967295 as uint64;
+  if Kind = Layout.KindNumber then
+    return Mix(Shape xor Numbers.KeyBits(Shape shr 32, ObjectAddress));
+  end if;
+
+  if Kind = Layout.KindString then
+    return Mix(Shape xor Objects.HashBytes(Objects.Fields(ObjectAddress), Length));
+  end if;
+
+  var Code: uint64 := Mix(Shape xor Length);
+  if (Length = 0) or (Budget <= 1) then
+    return Code;
+  end if;
+  const Tag: uint64 := Shape shr 32;
+  if (Kind = Layout.KindArray) and ((Table = Mem.NullAddress) or (Tag <> 0))
+    and (Tag <> Layout.TypeFloat16) and (Tag <> Layout.TypeFloat32)
+  then
+    return DataHash(Objects.Fields(ObjectAddress), Length * Objects.Stride(Tag), Code);
+  end if;
+
+  // Sample both ends when each child has at most one visit left.
+  const Available: uint64 := Budget - 1;
+  const Fields: uint64 := if Length < Available * 2 then
+    Length
+  else
+    Available * 2
+  end if;
+  const PackedFloat: boolean := Kind = Layout.KindArray and Tag <> 0;
+  const Share: uint64 := Available div Fields;
+  const KeyFormat: uint64 := if Kind = Layout.KindDict then
+    Tag shr Layout.DictKeyShift
+  else
+    0
+  end if;
+  const Cursor: Mem.Address := Mem.Stack(24);
+  if Table <> Mem.NullAddress and not PackedFloat then
+    Types.Fields(Table, TypeId, Tag, Cursor);
+  end if;
+
+  var Index: uint64 := 0;
+  while Index < Fields do
+    const Field: uint64 := Sample(Index, Fields, Length);
+    if PackedFloat then
+      Code := Mix(Code xor Equality.ScalarKey(Tag, Objects.Scalar(ObjectAddress, Field)));
+    else
+      const Word: uint64 := if Kind = Layout.KindDict then
+        Snapshots.Read(ObjectAddress, Field)
+      else
+        Objects.ReadField(ObjectAddress, Field)
+      end if;
+      const FieldKey: uint64 := if KeyFormat <> 0 and (Field and 1) = 0 then
+        Equality.ScalarKey(KeyFormat, Word)
+      else
+        Word
+      end if;
+      const Child: uint64 := if Table = Mem.NullAddress then
+        0
+      else
+        Types.Child(Cursor, Field)
+      end if;
+      const IsReference: boolean := Objects.ReferenceField(ObjectAddress, Field);
+      Code := Mix(Code xor Hash(Heap, FieldKey, IsReference, Share, Table, Child));
+    end if;
+
+    Index := Index + 1;
+  end while;
+
+  return Code;
+end function;
+
+// Hash Value in Heap as an object when Reference is true. Selector describes nested floating fields.
+@Rt.Routine
+public function KeyHash(
+  Heap: Mem.Address;
+  Value: uint64;
+  Reference: boolean;
+  Selector: Mem.Address
+): uint64;
+begin
+  if Selector <> Mem.NullAddress then
+    return Hash(Heap, Value, Reference, 64, Types.Table(Selector), Types.Root(Selector));
+  end if;
+
+  return Hash(Heap, Value, Reference, 64, Mem.NullAddress, 0);
+end function;
+
+end unit;
+

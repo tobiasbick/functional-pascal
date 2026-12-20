@@ -1,0 +1,71 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.History;
+
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.Diagnostics as Diagnostics;
+uses Compiler.Cli.Test.Report as Report;
+uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Cache.Policy as Policy;
+
+const Kind: string := 'failed-tests-v1';
+
+// Load the failures from the last completed run for Context, or return None for missing history.
+public function Load(Location: string; Context: string): option of dict of string to boolean;
+begin
+  case Cache.Load(Location) of
+    when Some(const Saved: Cache.Entry) if (Saved.Owner = Context) and (Saved.Context = Kind):
+      case Json.Parse(Saved.Image) of
+        when Ok(const Document: Json.JsonDocument):
+          case Document.GetNode(Document.Root).Value of
+            when Json.JsonValue.ArrayValue(const Items: array of int64):
+              var Failed: dict of string to boolean := [:];
+              for Item: int64 in Items do
+                case Document.GetNode(Item).Value of
+                  when Json.JsonValue.StringValue(const Key: string):
+                    Failed[Key] := true;
+                  when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+                    return None;
+                end case;
+              end for;
+
+              return Some(Failed);
+            when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+              return None;
+          end case;
+        when Error(_):
+          return None;
+      end case;
+    when Some(_), None:
+      return None;
+  end case;
+end function;
+
+// Atomically replace the failure history for Context after execution. History is a local cache entry.
+public procedure Save(Location: string; Context: string; Rows: array of Report.TestResult);
+begin
+  if Policy.Current().MaxMb = 0 then
+    return;
+  end if;
+
+  var Failed: array of string := [];
+  for Row: Report.TestResult in Rows do
+    if Row.Status <> 'passed' then
+      Failed := Failed + [Row.Identity];
+    end if;
+  end for;
+
+  if Cache.EnsureDirectory(Location) then
+    discard Cache.Save(
+      Location,
+      Cache.Entry(
+        Owner := Context, Context := Kind, Files := [:],
+        Image := Diagnostics.JsonArray(Failed).ToUtf8Bytes()
+      )
+    );
+  end if;
+end procedure;
+
+end unit;
+

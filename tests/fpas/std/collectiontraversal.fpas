@@ -1,0 +1,199 @@
+// [Documentation](../../../docs/pascal/std/collections/README.md#tests)
+
+unit Tests.Fpas.Std.CollectionTraversal;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Collections.Sequences as Sequences;
+uses Std.Collections.Tree as Tree;
+uses Std.Collections.TreeMap as TreeMap;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function IsTwo(Item: int64): boolean;
+begin
+  Assert.IsTrue(Item < 3);
+  return Item = 2;
+end function;
+
+@Test.Fact
+procedure ArraySearchStopsAtTheFirstDecisiveItem();
+begin
+  const Items: array of int64 := [1, 2, 2, 3];
+  const Empty: array of int64 := [];
+  Assert.IsTrue(Arrays.Find(Items, IsTwo) is Some(2));
+  Assert.IsTrue(Arrays.FindIndex(Items, IsTwo) is Some(1));
+  Assert.IsTrue(Arrays.Any(Items, IsTwo));
+  Assert.IsFalse(Arrays.All([2, 1, 3], IsTwo));
+  Assert.IsTrue(Arrays.All([2, 2], IsTwo));
+  Assert.IsTrue(Arrays.Find([1, 0], IsTwo) is None);
+  Assert.IsTrue(Arrays.FindIndex([1, 0], IsTwo) is None);
+  Assert.IsFalse(Arrays.Any([1, 0], IsTwo));
+  Assert.IsFalse(Arrays.Any(Empty, IsTwo));
+  Assert.IsTrue(Arrays.All(Empty, IsTwo));
+end procedure;
+
+@Test.Fact
+procedure ArrayFilterMapAndFlatMapPreserveOrder();
+begin
+  const Items: array of int64 := [67, 66, 65];
+  const Letters: array of string := Arrays.FilterMap(
+    Items,
+    function(Item: int64): option of string begin
+      if Item = 66 then
+        return None;
+      end if;
+
+      return Some(
+        if Item = 65 then
+          ''
+        else
+          string.FromCodePoint(Item)
+        end if
+      );
+    end function
+  );
+  const Expanded: array of int64 := Arrays.FlatMap(
+    Items,
+    function(Item: int64): array of int64 begin
+      if Item = 66 then
+        return [];
+      end if;
+
+      return [Item, -Item];
+    end function
+  );
+
+  Assert.Equal(['C', ''], Letters);
+  Assert.Equal([67, -67, 65, -65], Expanded);
+end procedure;
+
+function NextVectorIndex(State: int64; Item: int64): int64;
+begin
+  Assert.Equal(State, Item);
+  return State + 1;
+end function;
+
+@Test.Fact
+procedure GroupByPreservesKeyAndMemberOrderAcrossGrowingGroups();
+begin
+  const Data: array of int64 := array.Generate(
+    2051, function(I: int64): int64 begin
+      return 2051 - I;
+    end function
+  );
+  const Source: Iterators.Cursor of int64 := Iterators.FromArray(Data);
+  const Groups: dict of int64 to array of int64 := Sequences.GroupBy(
+    Source, function(N: int64): int64 begin
+      return N mod 3;
+    end function
+  );
+
+  var Expected: int64 := 2;
+  for Key: int64 in Groups do
+    Assert.Equal(Expected, Key);
+    Expected := Expected - 1;
+  end for;
+
+  Assert.Equal(-1, Expected);
+  for I: int64 := 0 to Data.Length() - 1 do
+    Assert.Equal(Data[I], Groups[Data[I] mod 3][I div 3]);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure VectorFoldVisitsEveryIndexAcrossRootPagesAndTail();
+begin
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  Assert.Equal(17, ArrayList.Fold(Items, 17, NextVectorIndex));
+
+  for Index: int64 := 0 to 2050 do
+    ArrayList.Append(var Items, Index);
+  end for;
+
+  Assert.Equal(2051, ArrayList.Fold(Items, 0, NextVectorIndex));
+end procedure;
+
+function NextHashKey(State: int64; Item: LinkedHashMap.Entry of (int64, string)): int64;
+begin
+  Assert.Equal(State, Item.Key);
+  case Item.Key of
+    when 0:
+      Assert.Equal('reinserted', Item.Value);
+      return 70;
+    when 1:
+      Assert.Equal('updated', Item.Value);
+    when 63:
+      return 65;
+    when 69:
+      return 0;
+    else
+      null;
+  end case;
+
+  return State + 1;
+end function;
+
+@Test.Fact
+procedure HashMapFoldVisitsLiveEntriesInInsertionOrder();
+begin
+  var Items: LinkedHashMap.Table of (int64, string) := LinkedHashMap.Empty(LinkedHashMap.HashInt64);
+  Assert.Equal(8, LinkedHashMap.Fold(Items, 8, NextHashKey));
+  for Key: int64 := 0 to 69 do
+    LinkedHashMap.Set(var Items, Key, 'original');
+  end for;
+
+  Assert.IsTrue(LinkedHashMap.Remove(var Items, 0));
+  Assert.IsTrue(LinkedHashMap.Remove(var Items, 64));
+  LinkedHashMap.Set(var Items, 1, 'updated');
+  LinkedHashMap.Set(var Items, 0, 'reinserted');
+
+  Assert.Equal(70, LinkedHashMap.Fold(Items, 1, NextHashKey));
+end procedure;
+
+function AddSortedValue(State: string; Item: TreeMap.Entry of (int64, string)): string;
+begin
+  return State + Item.Value;
+end function;
+
+@Test.Fact
+procedure PreOrderVisitsEachLinkAndKeepsDeferredChildrenInOrder();
+begin
+  var Items: Tree.Arena of int64 := Tree.Empty();
+  const Leaf: Tree.NodeId := Tree.Leaf(var Items, -1);
+  var Root: Tree.NodeId := Tree.Append(var Items, 0, None, Some(Leaf));
+  for Index: int64 := 1 to 256 do
+    const Side: Tree.NodeId := Tree.Leaf(var Items, -Index - 1);
+    Root := Tree.Append(var Items, Index, Some(Root), Some(Side));
+  end for;
+  const Shared: Tree.NodeId := Tree.Append(var Items, 257, Some(Root), Some(Root));
+
+  const Seen: array of int64 := Tree.PreOrder(Items, Shared);
+  Assert.Equal(1029, Seen.Length());
+  Assert.Equal(257, Seen[0]);
+  for Index: int64 := 0 to 513 do
+    Assert.Equal(256 - Index, Seen[Index + 1]);
+    Assert.Equal(Seen[Index + 1], Seen[Index + 515]);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure SortedMapFoldVisitsLiveEntriesInAscendingKeyOrder();
+begin
+  var Items: TreeMap.Table of (int64, string) := TreeMap.Empty();
+  Assert.Equal('>', TreeMap.Fold(Items, '>', AddSortedValue));
+  TreeMap.Set(var Items, 4, 'D');
+  TreeMap.Set(var Items, 2, 'B');
+  TreeMap.Set(var Items, 1, 'A');
+  TreeMap.Set(var Items, 3, 'c');
+
+  Assert.IsTrue(TreeMap.Remove(var Items, 2));
+  TreeMap.Set(var Items, 3, 'C');
+
+  Assert.Equal('>ACD', TreeMap.Fold(Items, '>', AddSortedValue));
+end procedure;
+
+end unit;
+

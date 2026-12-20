@@ -1,0 +1,213 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#frame-allocation)
+
+unit Compiler.Ssa.Passes.BorrowPaths;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Bound the extra frame space per forwarded borrow to eight selector words.
+// A cycle that adds selectors reaches Unknown instead of growing indefinitely.
+const Unknown: int64 := 9;
+
+type Link = record
+  // Caller parameter that supplies the prefix.
+  public Source: int64;
+  // Callee parameter that receives the resolved path.
+  public Target: int64;
+  // Selectors added by the caller.
+  public Extra: int64;
+end record;
+
+procedure Exclude(
+  Graphs: array of Ssa.Graph;
+  Bases: Mem.Address;
+  Bounds: Mem.Address;
+  Target: uint64
+);
+begin
+  if Target >= cast Graphs.Length() as uint64 then
+    return;
+  end if;
+  const I: int64 := cast Target as int64;
+  const Base: int64 := Scratch.GetIdx(Bases, I);
+  if Base >= 0 then
+    for P: int64 := 0 to Graphs[I].EntryRoles.Length() - 1 do
+      Scratch.SetIdx(Bounds, Base + P, Unknown);
+    end for;
+  end if;
+end procedure;
+
+// Trace one actual argument back to a root or a formal parameter. Block merges,
+// slot loads and resource borrows do not prove a bound.
+procedure Argument(
+  Graph: Ssa.Graph;
+  Defs: Flow.DefTable;
+  Base: int64;
+  Value: int64;
+  Target: int64;
+  Bounds: Mem.Address;
+  var Pending: ArrayList.Buffer of Link
+);
+begin
+  var Id: int64 := Value;
+  var Extra: int64 := 0;
+  while Flow.HasDef(Defs, Id) do
+    const Step: Ssa.Instruction := Flow.GetDef(Graph, Defs, Id);
+    if Step.Kind in [Op.LocalPlace, Op.GlobalPlace] then
+      if Extra > Scratch.GetIdx(Bounds, Target) then
+        Scratch.SetIdx(Bounds, Target, Extra);
+      end if;
+
+      return;
+    elsif Step.Kind in [Op.FieldPlace, Op.IndexPlace] then
+      Extra := Extra + 1;
+      if Extra >= Unknown then
+        break;
+      end if;
+    elsif (Step.Kind <> Op.CopyValue) and ((Step.Kind <> Op.Borrow) or (Step.Aux0 =
+      cast 2 as uint64))
+    then
+      break;
+    end if;
+
+    Id := Step.Inputs[0];
+  end while;
+
+  if Base >= 0 then
+    var Cursor: int64 := 0;
+    for P: int64 := 0 to Graph.EntrySlots.Length() - 1 do
+      if Graph.EntrySlots[P] < 0 then
+        if (Graph.Blocks[0].Parameters[Cursor] = Id) and (Graph.EntryRoles[P] = Op.RoleBorrow) then
+          ArrayList.Append(var Pending, Link(Source := Base + P, Target := Target, Extra := Extra));
+          return;
+        end if;
+
+        Cursor := Cursor + 1;
+      end if;
+    end for;
+  end if;
+
+  Scratch.SetIdx(Bounds, Target, Unknown);
+end procedure;
+
+// Return the maximum incoming selector count per entry slot of each optimized
+// routine in Graphs. Use -1 for unknown prefixes and empty rows for routines
+// without borrows. Prog identifies implicit calls outside the direct call graph.
+public function Analyze(Prog: Program.Module; Graphs: array of Ssa.Graph): array of array of int64;
+ensures (Out: array of array of int64): Out.Length() = Graphs.Length();
+begin
+  const Bases: Mem.Address := Scratch.NewIdx(Graphs.Length());
+  var Count: int64 := 0;
+  for I: int64 := 0 to Graphs.Length() - 1 do
+    if Op.RoleBorrow in Graphs[I].EntryRoles then
+      Scratch.SetIdx(Bases, I, Count);
+      Count := Count + Graphs[I].EntryRoles.Length();
+    end if;
+  end for;
+
+  const Bounds: Mem.Address := Scratch.NewIdx(Count);
+  var Pending: ArrayList.Buffer of Link := ArrayList.Empty();
+  for I: int64 := 0 to Graphs.Length() - 1 do
+    const Graph: Ssa.Graph := Graphs[I];
+    var Defs: Flow.DefTable := Flow.DefTable(Block := Mem.NullAddress, Pos := Mem.NullAddress);
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if Step.Kind in [Op.MakeClosure, Op.CCallback, Op.RuntimeCallback] then
+          Exclude(Graphs, Bases, Bounds, Step.Aux0);
+        elsif (Step.Kind = Op.MakeOwnedObject) and (Step.Aux0 = Op.MakeClosure) then
+          Exclude(Graphs, Bases, Bounds, Step.Aux1);
+        elsif (Step.Kind = Op.Call) and (Step.Aux0 < cast Graphs.Length() as uint64) then
+          const Callee: int64 := cast Step.Aux0 as int64;
+          const Target: int64 := Scratch.GetIdx(Bases, Callee);
+          if Target < 0 then
+            continue;
+          end if;
+          const Roles: array of uint64 := Graphs[Callee].EntryRoles;
+          if Roles.Length() <> Step.Inputs.Length() then
+            Exclude(Graphs, Bases, Bounds, Step.Aux0);
+            continue;
+          end if;
+
+          if Defs.Block = Mem.NullAddress then
+            Defs := Flow.BuildDefs(Graph);
+          end if;
+
+          for P: int64 := 0 to Roles.Length() - 1 do
+            if Roles[P] = Op.RoleBorrow then
+              Argument(
+                Graph,
+                Defs,
+                Scratch.GetIdx(Bases, I),
+                Step.Inputs[P],
+                Target + P,
+                Bounds,
+                var Pending
+              );
+            end if;
+          end for;
+        end if;
+      end for;
+    end for;
+
+    Flow.FreeDefs(Defs);
+  end for;
+
+  Exclude(Graphs, Bases, Bounds, Prog.Entry);
+  for Item: Program.TypeDesc in Prog.Types do
+    if Item.Kind = Program.KindRecord then
+      Exclude(Graphs, Bases, Bounds, Item.Second);
+    end if;
+  end for;
+
+  for Task: Program.Graph in Prog.Graphs do
+    for Node: Program.GraphNode in Task.Nodes do
+      Exclude(Graphs, Bases, Bounds, Node.Target);
+    end for;
+  end for;
+
+  const Links: array of Link := ArrayList.Finish(Pending);
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for Edge: Link in Links do
+      const Prefix: int64 := Scratch.GetIdx(Bounds, Edge.Source);
+      const Old: int64 := Scratch.GetIdx(Bounds, Edge.Target);
+      if (Prefix >= 0) and (Old < Unknown) and (Prefix + Edge.Extra > Old) then
+        Scratch.SetIdx(Bounds, Edge.Target, Prefix + Edge.Extra);
+        Changed := true;
+      end if;
+    end for;
+  end while;
+
+  const Rows: array of array of int64 := array.Generate(
+    Graphs.Length(), function(I: int64): array of int64 begin
+      const Base: int64 := Scratch.GetIdx(Bases, I);
+      if Base < 0 then
+        return [];
+      end if;
+
+      return array.Generate(
+        Graphs[I].EntryRoles.Length(), function(P: int64): int64 begin
+          const Depth: int64 := Scratch.GetIdx(Bounds, Base + P);
+          return if Depth >= Unknown then
+            -1
+          else
+            Depth
+          end if;
+        end function
+      );
+    end function
+  );
+  Scratch.Free(Bounds);
+  Scratch.Free(Bases);
+  return Rows;
+end function;
+
+end unit;
+

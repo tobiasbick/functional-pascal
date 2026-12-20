@@ -1,0 +1,134 @@
+// [Documentation](../../../docs/pascal/std/bytes.md)
+
+unit Std.Bytes;
+
+// Maximum number of bytes in one buffer.
+public const MaxLength: int64 := 8589934592;
+
+// A growable sequence of bytes. Copy the buffer to keep a snapshot.
+public type Buffer = record
+  // Number of bytes in use.
+  public Count: int64 := 0;
+  // Largest requested capacity. Storage grows as bytes arrive.
+  Reserved: int64 := 0;
+  // Pop can leave unused bytes at the end for the next append.
+  Storage: array of uint8 := [];
+end record;
+
+// Return an empty byte buffer.
+public function Empty(): Buffer;
+ensures (Data: Buffer): Data.Count = 0;
+begin
+  return Buffer();
+end function;
+
+// Return the number of bytes stored in Data.
+public function Length(Data: Buffer): int64;
+ensures (Size: int64): Size = Data.Count;
+begin
+  return Data.Count;
+end function;
+
+// Record the planned capacity for Count bytes in Data.
+public procedure Reserve(var Data: Buffer; Count: int64);
+requires (Count >= 0) and (Count <= MaxLength);
+ensures Data.Reserved >= Count;
+begin
+  if Count > Data.Reserved then
+    Data.Reserved := Count;
+  end if;
+end procedure;
+
+// Return the byte at the zero-based Index in Data.
+public function Get(Data: Buffer; Index: int64): uint8;
+requires (Index >= 0) and (Index < Data.Count);
+begin
+  return Data.Storage[Index];
+end function;
+
+// Replace the byte at the zero-based Index in Data with Item.
+public procedure Set(var Data: Buffer; Index: int64; Item: uint8);
+requires (Index >= 0) and (Index < Data.Count);
+ensures Get(Data, Index) = Item;
+begin
+  Data.Storage[Index] := Item;
+end procedure;
+
+// Append one byte Item to Data.
+public procedure Append(var Data: Buffer; Item: uint8);
+requires Data.Count < MaxLength;
+ensures Data.Count <= MaxLength;
+begin
+  const At: int64 := Data.Count;
+  if At = Data.Storage.Length() then
+    Data.Storage := Data.Storage + [Item];
+  else
+    Data.Storage[At] := Item;
+  end if;
+
+  Data.Count := At + 1;
+end procedure;
+
+// Append all byte values in Items to Data in order.
+public procedure AppendBytes(var Data: Buffer; Items: array of uint8);
+requires Items.Length() <= MaxLength - Data.Count;
+ensures Data.Count <= MaxLength;
+begin
+  if Items.Length() = 0 then
+    return;
+  end if;
+
+  const At: int64 := Data.Count;
+  if At = 0 then
+    Data.Storage := Items;
+  elsif At = Data.Storage.Length() then
+    Data.Storage := Data.Storage + Items;
+  else
+    // Refill slots left by Pop before appending any remaining bytes as a block.
+    const Free: int64 := Data.Storage.Length() - At;
+    var I: int64 := 0;
+    while (I < Free) and (I < Items.Length()) do
+      Data.Storage[At + I] := Items[I];
+      I := I + 1;
+    end while;
+
+    if I < Items.Length() then
+      Data.Storage := Data.Storage + Items[I..Items.Length() - 1];
+    end if;
+  end if;
+
+  Data.Count := At + Items.Length();
+end procedure;
+
+// Remove and return the last byte in Data, or return None when empty.
+public function Pop(var Data: Buffer): option of uint8;
+ensures Data.Count >= 0;
+begin
+  if Data.Count = 0 then
+    return None;
+  end if;
+  const At: int64 := Data.Count - 1;
+  const Item: uint8 := Data.Storage[At];
+  Data.Count := At;
+  if At = 0 then
+    Data.Storage := [];
+  elsif At * 4 <= Data.Storage.Length() then
+    Data.Storage := Data.Storage[0..At * 2 - 1];
+  end if;
+
+  return Some(Item);
+end function;
+
+// Return a snapshot of the bytes in Data in index order.
+public function Finish(Data: Buffer): array of uint8;
+ensures (Items: array of uint8): Items.Length() = Data.Count;
+begin
+  if Data.Count = Data.Storage.Length() then
+    return Data.Storage;
+  end if;
+
+  return Data.Storage[0..Data.Count - 1];
+end function;
+
+end unit;
+

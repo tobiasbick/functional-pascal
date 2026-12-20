@@ -1,0 +1,52 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapParallel;
+
+function Relay of T(Input: T): T;
+begin
+  parallel cpu 50%
+    const Forwarded: T := Original;
+    const Original: T := Input;
+  end parallel;
+
+  return Forwarded;
+end function;
+
+function Combine(Input: int64): int64;
+begin
+  const Unused: int64 := 12;
+  const Offset: int64 := 40;
+
+  parallel
+    const Answer: int64 := Callback(2);
+    const Callback: function(Arg: int64): int64 := function(Arg: int64): int64
+      function Add(): int64;
+      begin
+        return Addend + Arg;
+      end function;
+
+    begin
+      parallel
+        const Forward: int64 := Add();
+      end parallel;
+
+      return Forward;
+    end function;
+    const Addend: int64 := Input + Offset;
+  end parallel;
+
+  parallel
+    const Again: int64 := Callback(3);
+  end parallel;
+
+  return Answer + Again + Unused;
+end function;
+
+begin
+  if (Relay('value') <> 'value') or (Combine(1) <> 99) then
+    panic('Parallel captures and typed results differ');
+  end if;
+end;
+
+end program;
+

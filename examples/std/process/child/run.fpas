@@ -1,0 +1,40 @@
+// [Documentation](../../README.md#process)
+
+program RunChild;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() = 0 then
+    Console.WriteErrorLn('Usage: RunChild PROGRAM [ARG ...]');
+    Process.SetExitCode(2);
+    return;
+  end if;
+
+  const ChildArgs: array of string := Arrays.Slice(Args, 1, Args.Length() - 1);
+  const Completed: Child.RunOutput := Child.Run(Args[0], ChildArgs, Child.RunLimits()).Unwrap();
+
+  using const Output: File.Writer := Streams.OpenStdout().Unwrap();
+  using const Diagnostics: File.Writer := Streams.OpenStderr().Unwrap();
+  discard File.WriteAll(Output, Completed.Stdout).Unwrap();
+  discard File.WriteAll(Diagnostics, Completed.Stderr).Unwrap();
+  if Completed.Status <> Child.ExitStatus.Exited(0) then
+    Process.SetExitCode(1);
+  end if;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

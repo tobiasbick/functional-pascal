@@ -1,0 +1,321 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.TypeTable;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Ssa.Program as Program;
+
+// Image descriptor, cached properties and the operands used by lowering.
+public type Entry = record
+  // Descriptor emitted into the program.
+  public Desc: Program.TypeDesc;
+  // Type kind used by lowering.
+  public Kind: int64;
+  // Primary layout operand.
+  public First: int64 := 0;
+  // Secondary layout operand.
+  public Second: int64 := 0;
+  // Resource ownership, or a local ownership seed for a deferred descriptor.
+  public Owns: boolean := false;
+  // Callable containment, or a local callable seed for a deferred descriptor.
+  public HasCallable: boolean := false;
+  // True if a member can refer to an unfinished or recursive descriptor.
+  public Deferred: boolean := false;
+end record;
+
+const PageSize: int64 := 64;
+
+var Pages: array of array of Entry := [];
+var Tail: array of Entry := [];
+var Count: int64 := 0;
+var EnumFields: Maps.Table of (int64, array of array of int64) := Maps.Empty(Maps.HashInt64);
+
+// Read the entry at a descriptor index.
+public function Read(Id: int64): Entry;
+begin
+  const Index: int64 := Id - Wire.FirstDescriptor;
+  const Full: int64 := Pages.Length() * PageSize;
+  return if Index >= Full then
+    Tail[Index - Full]
+  else
+    Pages[Index div PageSize][Index mod PageSize]
+  end if;
+end function;
+
+// Return the type that stores values of Id, resolving distinct types and subranges.
+public function StorageType(Id: int64): int64;
+begin
+  if Id >= Wire.FirstDescriptor then
+    const Item: Entry := Read(Id);
+    if Item.Kind = Wire.KindDistinct then
+      return Item.First;
+    elsif Item.Kind = Wire.KindSubrange then
+      return Wire.Int64Type;
+    end if;
+  end if;
+
+  return Id;
+end function;
+
+// Set the entry at a previously allocated descriptor index.
+public procedure Save(Id: int64; Value: Entry);
+begin
+  const Index: int64 := Id - Wire.FirstDescriptor;
+  const Full: int64 := Pages.Length() * PageSize;
+  if Index >= Full then
+    Tail[Index - Full] := Value;
+  else
+    Pages[Index div PageSize][Index mod PageSize] := Value;
+  end if;
+end procedure;
+
+// Append Value and return its stable descriptor index.
+public function Add(Value: Entry): int64;
+begin
+  if Tail.Length() = PageSize then
+    Pages := Pages + [Tail];
+    Tail := [Value];
+  else
+    Tail := Tail + [Value];
+  end if;
+
+  Count := Count + 1;
+  return Count - 1 + Wire.FirstDescriptor;
+end function;
+
+// Append a non-interned callable descriptor used by a prelude host import.
+public function AddPreludeCallable(
+  Returned: uint64;
+  Parameters: array of uint64;
+  Modes: array of uint64
+): int64;
+begin
+  const Desc: Program.TypeDesc := Program.TypeDesc(
+    Kind := Program.KindCallable, First := Returned, FieldTypes := Parameters, ParamModes := Modes
+  );
+  return Add(
+    Entry(
+      Desc := Desc, Kind := Wire.KindCallable, First := 0, Second := 0,
+      Owns := false, HasCallable := true
+    )
+  );
+end function;
+
+// Append an owned host resource descriptor and return its index.
+public function AddHostResource(NameIndex: int64; ReleaseImport: int64): int64;
+begin
+  const Desc: Program.TypeDesc := Program.TypeDesc(
+    Kind := Program.KindHostResource,
+    Name := cast NameIndex as uint64,
+    Second := cast ReleaseImport as uint64
+  );
+  return Add(
+    Entry(
+      Desc := Desc,
+      Kind := Wire.KindHostResource,
+      First := 0,
+      Second := 0,
+      Owns := true,
+      HasCallable := false
+    )
+  );
+end function;
+
+// Inherit the known properties of member type Id. An unfinished member can acquire more
+// properties when its fields become available.
+public procedure IncludeMember(var Item: Entry; Id: int64);
+begin
+  if Id >= Wire.FirstDescriptor then
+    const Member: Entry := Read(Id);
+    Item.Owns := Item.Owns or Member.Owns;
+    Item.HasCallable := Item.HasCallable or Member.HasCallable;
+    Item.Deferred := Item.Deferred or Member.Deferred;
+  end if;
+end procedure;
+
+// Create the descriptor and property entry for a complete record.
+public function RecordLayout(
+  Name: int64;
+  Names: array of uint64;
+  Fields: array of uint64;
+  Owns: boolean;
+  HasCallable: boolean
+): Entry;
+begin
+  return Entry(
+    Desc := Program.TypeDesc(
+      Kind := Program.KindRecord, Name := cast Name as uint64,
+      Second := Program.Absent, FieldNames := Names, FieldTypes := Fields
+    ),
+    Kind := Wire.KindRecord, Owns := Owns, HasCallable := HasCallable
+  );
+end function;
+
+// Reserve an index that fields can reference before the record or enum is complete.
+public function Reserve(
+  Name: int64;
+  Kind: int64;
+  Flavor: int64;
+  Owns: boolean;
+  HasCallable: boolean;
+  Deferred: boolean
+): int64;
+begin
+  if Kind = Wire.KindRecord then
+    var Value: Entry := RecordLayout(Name, [], [], Owns, HasCallable);
+    Value.Deferred := Deferred;
+    return Add(Value);
+  end if;
+
+  return Add(
+    Entry(
+      Desc := Program.TypeDesc(
+        Kind := Program.KindEnum, Name := cast Name as uint64,
+        First := cast Flavor as uint64
+      ), Kind := Kind, Second := Flavor,
+      Owns := Owns, HasCallable := HasCallable, Deferred := Deferred
+    )
+  );
+end function;
+
+// Define the names and types of the fields at an allocated record index.
+public procedure DefineFields(Id: int64; Names: array of uint64; Fields: array of uint64);
+begin
+  var Item: Entry := Read(Id);
+  Item.Desc.FieldNames := Names;
+  Item.Desc.FieldTypes := Fields;
+  Item.Deferred := false;
+  for Field: uint64 in Fields do
+    IncludeMember(var Item, cast Field as int64);
+  end for;
+
+  Save(Id, Item);
+end procedure;
+
+// Define enum variants at an allocated index and keep their field type IDs for lowering.
+public procedure DefineVariants(
+  Id: int64;
+  Flavor: int64;
+  Variants: array of Program.VariantDesc;
+  Fields: array of array of int64
+);
+begin
+  var Item: Entry := Read(Id);
+  Item.Desc.Variants := Variants;
+  Item.Desc.First := cast Flavor as uint64;
+  Item.First := Variants.Length();
+  Item.Second := Flavor;
+  Item.Deferred := false;
+  for Variant: Program.VariantDesc in Variants do
+    for Field: uint64 in Variant.FieldTypes do
+      IncludeMember(var Item, cast Field as int64);
+    end for;
+  end for;
+
+  Maps.Set(var EnumFields, Id, Fields);
+  Save(Id, Item);
+end procedure;
+
+// Return the type indices of the fields for one enum variant.
+public function EnumFieldTypes(Id: int64; Tag: int64): array of int64;
+begin
+  return case Maps.TryGet(EnumFields, Id) of
+    when Some(const Fields: array of array of int64): Fields[Tag];
+    when None: [];
+  end case;
+end function;
+
+// Report whether Id contains a callable if Callable is set, or an owned resource otherwise.
+public function Property(Id: int64; Callable: boolean): boolean;
+begin
+  if Id < Wire.FirstDescriptor then
+    return false;
+  end if;
+
+  const Root: Entry := Read(Id);
+  if not Root.Deferred then
+    return if Callable then
+      Root.HasCallable
+    else
+      Root.Owns
+    end if;
+  end if;
+
+  // A shared or recursive member needs only one visit per search. A later search can see
+  // new fields after a forward declaration has been completed.
+  var Pending: array of uint64 := [cast Id as uint64];
+  var Seen: dict of int64 to boolean := [:];
+  var Next: int64 := 0;
+  while Next < Pending.Length() do
+    const Current: int64 := cast Pending[Next] as int64;
+    Next := Next + 1;
+    if (Current < Wire.FirstDescriptor) or (Current in Seen) then
+      continue;
+    end if;
+
+    const Item: Entry := Read(Current);
+    if (Callable and Item.HasCallable) or (not Callable and Item.Owns) then
+      return true;
+    end if;
+
+    if not Item.Deferred then
+      continue;
+    end if;
+
+    Seen[Current] := true;
+    if Item.Kind = Wire.KindRecord then
+      Pending := Pending + Item.Desc.FieldTypes;
+    elsif Item.Kind = Wire.KindEnum then
+      for Variant: Program.VariantDesc in Item.Desc.Variants do
+        Pending := Pending + Variant.FieldTypes;
+      end for;
+    else
+      Pending := Pending + [Item.Desc.First, Item.Desc.Second];
+    end if;
+  end while;
+
+  return false;
+end function;
+
+// Preserve the final resource property for callback captures after SSA copy elimination.
+function Descriptor(Item: Entry; Index: int64): Program.TypeDesc;
+begin
+  var Desc: Program.TypeDesc := Item.Desc;
+  Desc.Owns := Item.Owns or (Item.Deferred and Property(Wire.FirstDescriptor + Index, false));
+  return Desc;
+end function;
+
+// Return all registered descriptors in type-ID order.
+public function All(): array of Program.TypeDesc;
+begin
+  var Out: ArrayList.Buffer of Program.TypeDesc := ArrayList.Empty();
+  ArrayList.Reserve(var Out, Count);
+  for Page: array of Entry in Pages do
+    for Item: Entry in Page do
+      const Value: Program.TypeDesc := Descriptor(Item, Out.Count);
+      ArrayList.Append(var Out, Value);
+    end for;
+  end for;
+
+  for Item: Entry in Tail do
+    const Value: Program.TypeDesc := Descriptor(Item, Out.Count);
+    ArrayList.Append(var Out, Value);
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+// Discard all descriptors before building a fresh image.
+public procedure Reset();
+begin
+  Pages := [];
+  Tail := [];
+  Count := 0;
+  EnumFields := Maps.Empty(Maps.HashInt64);
+end procedure;
+
+end unit;
+

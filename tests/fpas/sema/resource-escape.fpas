@@ -1,0 +1,22 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program ResourceEscape;
+
+type Resource = record
+  release procedure Close(Self: Resource);
+  begin
+    null;
+  end procedure;
+end record;
+
+function Escape(): Resource;
+begin
+  using const Handle: Resource := Resource();
+  return Handle;
+end function;
+
+begin
+end;
+
+end program;
+

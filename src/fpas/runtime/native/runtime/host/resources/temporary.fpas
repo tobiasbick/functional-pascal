@@ -1,0 +1,275 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-resource-slots)
+
+unit Native.Runtime.Host.Resources.Temporary;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Handles as Handles;
+uses Native.Runtime.Host.Filesystem.Handles.Temporary as NativeTemp;
+uses Native.Runtime.Host.Filesystem.Metadata as Metadata;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsEntries as Entries;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsPublication as Publication;
+#else
+uses Native.Runtime.Host.Filesystem.Mutations.PosixEntries as Entries;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixPublication as Publication;
+#endif
+// The entry stores its reader at 0, path span at 8, flags at 24, and file identity at 32.
+@Rt.Routine
+function ValidPrefix(Span: Mem.Address): boolean;
+begin
+  const Size: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  if Size > cast 64 as uint64 or (Size <> cast 0 as uint64 and Data = Mem.NullAddress) then
+    return false;
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Size do
+    const ByteValue: uint8 := Mem.LoadU8(Data, Index);
+    if not ((ByteValue >= cast 65 as uint8 and ByteValue <= cast 90 as uint8)
+      or (ByteValue >= cast 97 as uint8 and ByteValue <= cast 122 as uint8) or (ByteValue >=
+      cast 48 as uint8 and ByteValue <= cast 57 as uint8)
+      or ByteValue = cast 46 as uint8 or ByteValue = cast 95 as uint8 or ByteValue =
+      cast 45 as uint8)
+    then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+@Rt.Routine
+function IsDirectory(Entry: Mem.Address): boolean;
+begin
+  return (Mem.LoadU64(Entry, cast 24 as uint64) and cast 1 as uint64) <> cast 0 as uint64;
+end function;
+
+@Rt.Routine
+procedure Keep(Entry: Mem.Address);
+begin
+  Mem.StoreU64(Entry, cast 24 as uint64, Mem.LoadU64(Entry, cast 24 as uint64) or cast 2 as uint64);
+end procedure;
+
+@Rt.Routine
+procedure StorePath(Span: Mem.Address; Name: Mem.Address; Count: uint64);
+begin
+  Mem.StoreAddress(Span, cast 0 as uint64, Name);
+  Mem.StoreU64(Span, Layout.HostSpanLength, Count);
+end procedure;
+
+@Rt.Routine
+procedure Create(Request: Mem.Address; Reply: Mem.Address);
+begin
+  const Prefix: Mem.Address := Addressing.At(Request, Layout.HostReqDestination);
+  if not ValidPrefix(Prefix) then
+    Faults.Local(Reply, cast 9 as uint64);
+    return;
+  end if;
+  const Entry: Mem.Address := Mem.Allocate(cast 160 as uint64);
+  if Entry = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Path: Mem.Address := Addressing.At(Entry, cast 8 as uint64);
+  StorePath(Path, Mem.Text('.fpas-'), cast 6 as uint64);
+  const Directory: boolean := Mem.LoadU8(Request, Layout.HostReqFlag) <> cast 0 as uint8;
+  const Name: Mem.Address := NativeTemp.Create(
+    Addressing.At(Request, Layout.HostReqText),
+    if Mem.LoadU64(Prefix, Layout.HostSpanLength) = cast 0 as uint64 then
+      Path
+    else
+      Prefix
+    end if, Entry, Reply, Directory
+  );
+  if Name = Mem.NullAddress then
+    Mem.Free(Entry);
+    return;
+  end if;
+
+  StorePath(Path, Name, Text.TextLength(Name));
+  Mem.StoreU64(
+    Entry, cast 24 as uint64, if Directory then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if
+  );
+  Mem.Copy(
+    Addressing.At(Entry, cast 32 as uint64),
+    Addressing.At(Reply, Layout.HostReplyPayload),
+    cast 128 as uint64
+  );
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Entry);
+end procedure;
+
+@Rt.Routine
+function Matches(Entry: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  Metadata.Stat(Addressing.At(Entry, cast 8 as uint64), Reply, false);
+  if Faults.Failed(Reply) then
+    return false;
+  end if;
+  const Value: Mem.Address := Addressing.At(Reply, Layout.HostReplyPayload);
+  const Expected: Mem.Address := Addressing.At(Entry, cast 32 as uint64);
+  const Same: boolean := Mem.LoadU8(Value, Layout.HostStatIdentified) <> cast 0 as uint8
+    and Mem.LoadU64(Value, cast 0 as uint64) = Mem.LoadU64(Expected, cast 0 as uint64)
+    and Mem.LoadU64(Value, cast 32 as uint64) = Mem.LoadU64(Expected, cast 32 as uint64)
+    and Mem.LoadU64(Value, cast 40 as uint64) = Mem.LoadU64(Expected, cast 40 as uint64)
+    and Mem.LoadU64(Value, cast 48 as uint64) = Mem.LoadU64(Expected, cast 48 as uint64);
+  if not Same then
+    Faults.Local(Reply, cast 0 as uint64);
+  end if;
+
+  return Same;
+end function;
+
+@Rt.Routine
+procedure Move(
+  Entry: Mem.Address;
+  Path: Mem.Address;
+  Destination: Mem.Address;
+  Reply: Mem.Address;
+  Replace: boolean
+);
+begin
+  const Expected: Mem.Address := Addressing.At(Entry, cast 32 as uint64);
+  Mem.StoreU64(Reply, Layout.HostReplyPayload, cast 0 as uint64); // Reset the publication flag.
+  if Replace then
+    Publication.ReplaceTemporary(
+      Path,
+      Destination,
+      Mem.LoadAddress(Entry, cast 0 as uint64),
+      Expected,
+      Reply
+    );
+  else
+    Entries.Move(
+      Path, Destination, Expected, Reply, if IsDirectory(Entry) then
+        cast 2 as uint64
+      else
+        cast 0 as uint64
+      end if
+    );
+  end if;
+  const Name: Mem.Address := Mem.LoadAddress(Destination, cast 0 as uint64);
+  if not Faults.Failed(Reply) or (Replace and Mem.LoadU8(
+    Reply,
+    Layout.HostReplyPayload
+  ) <> cast 0 as uint8)
+  then
+    Mem.Free(Mem.LoadAddress(Path, cast 0 as uint64));
+    StorePath(Path, Name, Mem.LoadU64(Destination, Layout.HostSpanLength));
+    Keep(Entry);
+  else
+    Mem.Free(Name);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure Manage(Entry: Mem.Address; Request: Mem.Address; Reply: Mem.Address; Buffer: Mem.Address);
+begin
+  const Mode: uint64 := Mem.LoadU64(Request, Layout.HostReqMode);
+  if Mode > cast 3 as uint64 or (Mode = cast 3 as uint64 and IsDirectory(Entry)) then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+
+  if Mode <> cast 0 as uint64 and not Matches(Entry, Reply) then
+    return;
+  end if;
+  const Path: Mem.Address := Addressing.At(Entry, cast 8 as uint64);
+  const Target: Mem.Address := Addressing.At(Request, Layout.HostReqDestination);
+  var Name: Mem.Address := Mem.LoadAddress(Path, cast 0 as uint64);
+  var Size: uint64 := Mem.LoadU64(Path, Layout.HostSpanLength);
+  if Mode >= cast 2 as uint64 then
+    Name := Paths.Resolve(Addressing.At(Request, Layout.HostReqText), Reply, false);
+    if Name = Mem.NullAddress then
+      return;
+    end if;
+
+    Size := Mem.LoadU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength);
+    StorePath(Target, Name, Size);
+  end if;
+  const Copy: Mem.Address := Mem.Allocate(Size);
+  if Copy = Mem.NullAddress then
+    if Mode >= cast 2 as uint64 then
+      Mem.Free(Name);
+    end if;
+
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  Mem.Copy(Copy, Name, Size);
+  if Mode >= cast 2 as uint64 then
+    Move(Entry, Path, Target, Reply, Mode = cast 3 as uint64);
+    if Faults.Failed(Reply) then
+      Mem.Free(Copy);
+      return;
+    end if;
+  end if;
+
+  if Mode <> cast 0 as uint64 then
+    Keep(Entry);
+  end if;
+
+  StorePath(Addressing.At(Reply, Layout.HostReplyPayload), Copy, Size);
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Copy);
+end procedure;
+
+@Rt.Routine
+procedure Release(Entry: Mem.Address; Reply: Mem.Address);
+begin
+  const Path: Mem.Address := Addressing.At(Entry, cast 8 as uint64);
+  if (Mem.LoadU64(Entry, cast 24 as uint64) and cast 2 as uint64) = cast 0 as uint64 then
+    const Expected: Mem.Address := Addressing.At(Entry, cast 32 as uint64);
+    if IsDirectory(Entry) then
+      Entries.DeleteDirectory(Path, Expected, Reply, Mem.NullAddress, true);
+    else
+      Entries.DeleteFile(Path, Expected, Reply);
+    end if;
+  end if;
+  const Status: uint64 := Mem.LoadU64(Reply, cast 0 as uint64);
+  const Code: uint64 := Mem.LoadU64(Reply, Layout.HostReplyCode);
+  Faults.Reset(Reply);
+  Handles.Close(Mem.LoadAddress(Entry, cast 0 as uint64), Reply);
+  if Status <> cast 0 as uint64 and Status <> Layout.HostStatusIoError then
+    Mem.StoreU64(Reply, cast 0 as uint64, Status);
+    Mem.StoreU64(Reply, Layout.HostReplyCode, Code);
+  end if;
+
+  Mem.Free(Mem.LoadAddress(Path, cast 0 as uint64));
+  Mem.Free(Entry);
+end procedure;
+
+// Reserve, inspect, publish, or release a temporary entry owned by a host resource slot.
+@Rt.Routine
+public procedure Run(
+  Operation: uint64;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address
+);
+begin
+  if Operation = Layout.HostOpFsTempCreate then
+    Create(Request, Reply);
+    return;
+  end if;
+  const Entry: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  if Operation = Layout.HostOpFsTempPath then
+    Manage(Entry, Request, Reply, Buffer);
+  else
+    Release(Entry, Reply);
+  end if;
+end procedure;
+
+end unit;
+

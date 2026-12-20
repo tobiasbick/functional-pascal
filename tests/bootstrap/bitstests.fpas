@@ -1,0 +1,102 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.BitsTests;
+
+uses Std.Io.Fs as Fs;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('tests/fpas/compiler/bits.fpas', 0, '')
+@Test.InlineData('tests/bootstrap/bits.fpas', 0, '')
+@Test.InlineData('tests/fpas/runtime/bit-index.fpas', 1, 'FP5101')
+@Test.InlineData('tests/fpas/runtime/bit-slice.fpas', 1, 'FP5101')
+procedure MatchesSharedBitSemantics(Fixture: string; ExitCode: int64; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(Work.Directory, Harness.Join(Harness.Repository(), Fixture), 0, '');
+  const Fragments: array of string := if Diagnostic = '' then
+    []
+  else
+    [Diagnostic]
+  end if;
+  Harness.Run(Work.Directory, 'program.exe', [], ExitCode, '', Fragments);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('', 'discard (cast 1 as uint8)[8];', 'Bit index is outside the integer width')
+@Test.InlineData('', 'discard (cast 1 as uint8)[-1];', 'Bit index is outside the integer width')
+@Test.InlineData(
+  '', 'const TooHigh: uint8 := 4 + 4; discard (cast 1 as uint8)[TooHigh];',
+  'Bit index is outside the integer width'
+)
+@Test.InlineData(
+  'type Offset = int64 range 0..64;',
+  'const TooHigh: Offset := 64; discard (cast 1 as int64)[TooHigh];',
+  'Bit index is outside the integer width'
+)
+@Test.InlineData('', 'discard (cast 1 as uint8)[2..1];', 'Bit range is empty')
+@Test.InlineData(
+  '',
+  'var Word: uint8 := 0; Word[0..1] := 4;',
+  'Value does not fit the selected bits'
+)
+@Test.InlineData(
+  '',
+  'var Word: int8 := 0; Word[0..6] := -1;',
+  'Value does not fit the selected bits'
+)
+@Test.InlineData(
+  'type Part = int64 range 0..4;',
+  'const TooLarge: Part := 4; var Word: int64 := 0; Word[0..1] := TooLarge;',
+  'Value does not fit the selected bits'
+)
+@Test.InlineData('', 'discard ''abc''[0..1];', 'Only arrays and integers support slices')
+@Test.InlineData('', 'discard (cast 1 as uint8)[0][0];', 'A bit value cannot be indexed')
+@Test.InlineData(
+  'procedure Update(var Flag: boolean); begin Flag := true; end procedure;',
+  'var Word: uint8 := 0; Update(var Word[0]);', 'Bit selections cannot be passed as var arguments'
+)
+procedure RejectsInvalidBitAccess(Declarations: string; Body: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+  Assert.IsError(Fs.Stat(Harness.Join(Work.Directory, 'program.exe')));
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  '',
+  'var High: uint128 := $10000000000000000; discard (cast 1 as uint128)[0..High];'
+)
+@Test.InlineData('', 'var Index: int8 := -1; discard (cast 1 as int8)[Index];')
+@Test.InlineData(
+  '',
+  'var Low: uint8 := 2; var High: uint8 := 1; discard (cast 1 as uint8)[Low..High];'
+)
+@Test.InlineData(
+  'function Replacement(): uint8; begin panic(''Replacement must not run''); end function;',
+  'var Word: uint8 := 0; var Low: uint8 := 2; Word[Low..1] := Replacement();'
+)
+@Test.InlineData('', 'var Word: int8 := 0; var Written: int8 := -1; Word[0..6] := Written;')
+@Test.InlineData('type Valid = int64 range 0..10;', 'var Word: Valid := 8; Word[2] := true;')
+procedure ChecksDynamicBoundsAndValues(Declarations: string; Body: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 1, '', ['FP5101']);
+end procedure;
+
+end unit;
+

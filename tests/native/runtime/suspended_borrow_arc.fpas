@@ -1,0 +1,112 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program SuspendedBorrowArc;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Process as Process;
+
+type Failure = error
+  Unexpected;
+end error;
+
+type Input = record
+  // Code point used to build the retained strings.
+  public Code: int64;
+  // Whether to panic while the borrow is active.
+  public Fail: boolean;
+  // Notification that the borrow is active.
+  public Held: Mailboxes.Mailbox of int64;
+  // Notification that the other task has allocated.
+  public Allocated: Mailboxes.Mailbox of int64;
+end record;
+
+procedure Hold(var Borrowed: string; Environment: Input);
+begin
+  Console.WriteLn('held');
+  discard Mailboxes.Send(Environment.Held, 0);
+  if Mailboxes.Receive(Environment.Allocated, 5000) <> Mailboxes.Delivery.Received(0) then
+    panic('The sibling did not allocate while the borrow was suspended');
+  end if;
+
+  Borrowed := Borrowed + '!';
+  Console.WriteLn('resumed');
+  if Environment.Fail then
+    panic('panic with suspended borrow');
+  end if;
+end procedure;
+
+procedure Forward(var Row: array of string; Environment: Input);
+begin
+  // Reborrow through a parameter whose path already includes an index.
+  Hold(var Row[0], Environment);
+end procedure;
+
+function Retain(Environment: Input): result of (string, Failure);
+begin
+  var Values: array of array of string := [['retained-' + string.FromCodePoint(Environment.Code)]];
+  Forward(var Values[0], Environment);
+  return Ok(Values[0][0]);
+end function;
+
+function Allocate(Environment: Input): result of (string, Failure);
+begin
+  if Mailboxes.Receive(Environment.Held, 5000) <> Mailboxes.Delivery.Received(0) then
+    return Error(Failure.Unexpected);
+  end if;
+
+  const Fresh: string := 'allocated-' + string.FromCodePoint(Environment.Code + 1);
+  Console.WriteLn(Fresh);
+  discard Mailboxes.Send(Environment.Allocated, 0);
+  return Ok(Fresh);
+end function;
+
+procedure CrossArcBatch();
+begin
+  var Numbers: array of int64 := [1];
+  for Step: int64 := 1 to 20 do
+    Numbers := Numbers + Numbers;
+  end for;
+
+  if (Numbers.Length() <> 1048576) or (Numbers[1048575] <> 1) then
+    panic('lost an array across a transfer');
+  end if;
+end procedure;
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if (Arguments.Length() <> 0) and (Arguments[0] = 'threshold') then
+    CrossArcBatch();
+  else
+    const Jobs: function(
+      Environment: Input
+    ): result of (array of string, Failure) := function(
+      BatchInput: Input
+    ): result of (array of string, Failure) begin
+      return Tasks.MapBounded(
+        [Retain, Allocate],
+        2,
+        function(
+          TaskBody: function(Input: Input): result of (string, Failure)
+        ): result of (string, Failure) begin
+          return TaskBody(BatchInput);
+        end function
+      );
+    end function;
+    const Values: array of string := Jobs(
+      Input(
+        Code := 65,
+        Fail := Arguments.Length() <> 0,
+        Held := Mailboxes.Open(1),
+        Allocated := Mailboxes.Open(1)
+      )
+    ).Unwrap();
+    if Values <> ['retained-A!', 'allocated-B'] then
+      panic('lost a suspended task value');
+    end if;
+  end if;
+end;
+
+end program;
+

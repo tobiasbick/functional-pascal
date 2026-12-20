@@ -1,0 +1,109 @@
+// [Documentation](../../../../docs/pascal/std/ui/tui.md)
+
+unit Std.Ui.Tui;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+uses Std.Ui.Tui.Cells as Cells;
+
+// Terminal color with one byte per red, green, and blue channel.
+public type Rgb = record
+  // Red channel.
+  public Red: uint8;
+  // Green channel.
+  public Green: uint8;
+  // Blue channel.
+  public Blue: uint8;
+end record;
+
+// Appearance of terminal text and cells. None selects the terminal's default color.
+public type Style = record
+  // Foreground color.
+  public Foreground: option of Rgb := None;
+  // Background color.
+  public Background: option of Rgb := None;
+  // Enable bold text.
+  public Bold: boolean := false;
+  // Enable underlining.
+  public Underlined: boolean := false;
+  // Swap foreground and background colors.
+  public Inverse: boolean := false;
+end record;
+
+// Return the display cell count of Text for the library's width policy.
+public function Width(Text: string): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  return Cells.Width(Text);
+end function;
+
+// Clip Text to Columns cells while keeping complete grapheme clusters.
+public function Clip(Text: string; Columns: int64): string;
+begin
+  return Cells.Clip(Text, Columns);
+end function;
+
+function Channels(Color: Rgb): string;
+begin
+  return Format.UInt8(Color.Red, Format.Radix.Decimal) + ';' +
+    Format.UInt8(Color.Green, Format.Radix.Decimal) + ';' +
+    Format.UInt8(Color.Blue, Format.Radix.Decimal);
+end function;
+
+// Encode Appearance as a complete terminal SGR sequence.
+public function EncodeStyle(Appearance: Style): string;
+begin
+  var Text: string := #27'[0';
+  if Appearance.Bold then
+    Text := Text + ';1';
+  end if;
+
+  if Appearance.Underlined then
+    Text := Text + ';4';
+  end if;
+
+  if Appearance.Inverse then
+    Text := Text + ';7';
+  end if;
+
+  case Appearance.Foreground of
+    when Some(const Color: Rgb):
+      Text := Text + ';38;2;' + Channels(Color);
+    when None:
+      null;
+  end case;
+
+  case Appearance.Background of
+    when Some(const Color: Rgb):
+      Text := Text + ';48;2;' + Channels(Color);
+    when None:
+      null;
+  end case;
+
+  return Text + 'm';
+end function;
+
+// Clear the visible screen and move the cursor to its first cell.
+public function Clear(Session: Console.Terminal): result of (boolean, Console.IoError);
+begin
+  discard try Console.MoveTo(Session, 0, 0);
+  Console.Write(#27'[2J');
+  return Ok(true);
+end function;
+
+// Write one styled row at Position. Clip to the visible columns and restore default styling.
+public function Draw(
+  Session: Console.Terminal;
+  Position: Console.Cell;
+  Text: string;
+  Appearance: Style
+): result of (boolean, Console.IoError);
+begin
+  const Area: Console.Dimensions := try Console.Size(Session);
+  discard try Console.MoveTo(Session, Position.Column, Position.Row);
+  Console.Write(EncodeStyle(Appearance) + Clip(Text, Area.Columns - Position.Column) + #27'[0m');
+  return Ok(true);
+end function;
+
+end unit;
+

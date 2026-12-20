@@ -1,0 +1,33 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+unit Demo.Core;
+
+// Tracks whether the fixture is ready or done. The first ordinal is 10.
+public type Progress = enum
+  Ready = 10;
+  Done;
+end enum;
+
+// Progress value exported when the unit loads.
+public const Initial: Progress := Progress.Ready;
+
+// Number of increments shared by importers of this unit.
+public var Counter: int64 := 0;
+
+const HiddenValue: int64 := 5;
+
+// Increases the exported counter by one.
+public procedure Increment();
+begin
+  Counter := Counter + 1;
+end procedure;
+
+// Increments the counter and returns its value plus the private base.
+public function ReadValue(): int64;
+begin
+  Increment();
+  return HiddenValue + Counter;
+end function;
+
+end unit;
+

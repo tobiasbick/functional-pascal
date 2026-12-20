@@ -1,0 +1,347 @@
+// [Documentation](../../../README.md#data-display)
+
+unit Pages.Display.View;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Data as D;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Display.State as Local;
+
+type View = Gui.View of Local.Message;
+
+const Names: array of string := [
+  'Jonas Berg',
+  'Priya Nair',
+  'Tomas Rivera',
+  'Lena Fischer',
+  'Aiko Tanaka'
+];
+const Roles: array of string := ['Owner', 'Admin', 'Editor', 'Viewer', 'Editor'];
+const Statuses: array of string := ['Active', 'Active', 'Invited', 'Active', 'Suspended'];
+const Secondary: Layout.Color := Layout.Color.Theme(Layout.ColorRole.TextSecondary);
+
+function Section(Title: string; Hint: string): View;
+begin
+  var Children: array of View := [View.Heading(Title, 4)];
+  if Hint <> '' then
+    Children := Children + [View.StyledText(Hint, Nav.TextStyle(Color := Secondary))];
+  end if;
+
+  return View.Container(Layout.BoxOptions(Gap := 4.0, PadTop := 18.0), Children);
+end function;
+
+// Return stable indices into the original people array for Sort.
+public function People(Sort: D.Sort): array of int64;
+  function Key(Index: int64): string;
+  begin
+    return case Sort.Column of
+      when 0: Names[Index];
+      when 2: Roles[Index];
+      else Statuses[Index];
+    end case;
+  end function;
+
+  function Before(Left: int64; Right: int64): boolean;
+  begin
+    return if Sort.Descending then
+      Key(Left) > Key(Right)
+    else
+      Key(Left) < Key(Right)
+    end if;
+  end function;
+
+begin
+  const Indices: array of int64 := [0, 1, 2, 3, 4];
+  return Arrays.SortBy(Indices, Before);
+end function;
+
+function Table(S: Local.State): View;
+  function SortBy(Value: D.Sort): Local.Message;
+  begin
+    return Local.Message.SortBy(Value);
+  end function;
+
+  function SelectPerson(Index: int64): Local.Message;
+  begin
+    return Local.Message.SelectPerson(People(S.Sort)[Index]);
+  end function;
+
+begin
+  const Emails: array of string := [
+    'jonas@northlight.io',
+    'priya@harbor.dev',
+    'tomas@kiln.app',
+    'lena@fischer.dev',
+    'aiko@tanaka.design'
+  ];
+  const Amounts: array of string := ['$12,384', '$9,846', '$7,215', '$3,127', '$1,962'];
+  const Tones: array of F.Tone := [
+    F.Tone.Success,
+    F.Tone.Success,
+    F.Tone.Warning,
+    F.Tone.Success,
+    F.Tone.Danger
+  ];
+  const Columns: array of D.Column := [
+    D.Column(Title := 'Name', Sortable := true),
+    D.Column(Title := 'Email', Width := Layout.Extent.Grow(1.2)),
+    D.Column(Title := 'Role', Width := Layout.Extent.Fixed(110.0), Sortable := true),
+    D.Column(Title := 'Status', Width := Layout.Extent.Fixed(120.0), Sortable := true),
+    D.Column(Title := 'Revenue', Width := Layout.Extent.Fixed(110.0), Right := true)
+  ];
+  var Rows: array of array of View := [];
+  var Selected: int64 := -1;
+  for I: int64 in People(S.Sort) do
+    if I = S.Person then
+      Selected := Rows.Length();
+    end if;
+    const Row: array of View := [
+      View.Group(
+        [
+          View.Avatar(Names[I], F.AvatarStyle(Points := 26.0)),
+          View.StyledText(Names[I], Nav.TextStyle(Typeface := Nav.Font.Medium, NoWrap := true))
+        ]
+      ),
+      View.StyledText(Emails[I], Nav.TextStyle(Color := Secondary, NoWrap := true)),
+      View.StyledText(Roles[I], Nav.TextStyle(NoWrap := true, LineHeight := 1.3)),
+      View.StyledBadge(Statuses[I], F.BadgeStyle(Tone := Tones[I], Dot := true)),
+      View.StyledText(Amounts[I], Nav.TextStyle(NoWrap := true, Tabular := true, LineHeight := 1.3))
+    ];
+    Rows := Rows + [Row];
+  end for;
+
+  return View.Table('people', Columns, S.Sort, SortBy, Rows, Selected, Some(SelectPerson));
+end function;
+
+function Tree(S: Local.State): View;
+  function Expand(Index: int64): function(Value: boolean): Local.Message;
+    function Change(Value: boolean): Local.Message;
+    begin
+      return Local.Message.Expand(Index, Value);
+    end function;
+
+  begin
+    return Change;
+  end function;
+
+begin
+  const Files: array of string := ['button.c', 'dialog.c', 'slider.c', 'table.c'];
+  var Leaves: array of View := [];
+  for I: int64 := 0 to 3 do
+    Leaves := Leaves + [
+      View.TreeLeaf(Files[I], Files[I], '', S.FileIndex = I, Some(Local.Message.SelectFile(I)))
+    ];
+  end for;
+
+  return View.TreeNode(
+    'src', 'src', S.Branches[0], Expand(0), [
+      View.TreeNode('components', 'components', S.Branches[1], Expand(1), Leaves),
+      View.TreeNode(
+        'assets',
+        'assets',
+        S.Branches[2],
+        Expand(2),
+        [View.TreeLeaf('logo', 'logo.png', Icons.Image, false, None)]
+      ),
+      View.TreeLeaf('main', 'main.c', '', false, None)
+    ]
+  );
+end function;
+
+function Lists(S: Local.State): View;
+begin
+  const Meetings: array of View := [
+    View.StyledListItem(
+      'design',
+      'Design review',
+      D.ItemStyle(Avatar := Names[0], Subtitle := 'Tomorrow at 10:00', Trailing := '45m'),
+      Local.Message.Preview
+    ),
+    View.StyledListItem(
+      'release',
+      'Release 1.0',
+      D.ItemStyle(Avatar := Names[1], Subtitle := 'Ship it', Trailing := '2h', Selected := true),
+      Local.Message.Preview
+    ),
+    View.StyledListItem(
+      'planning',
+      'Planning',
+      D.ItemStyle(Avatar := Names[2], Subtitle := 'Q1 roadmap', Trailing := '1h'),
+      Local.Message.Preview
+    )
+  ];
+  return View.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0),
+    [
+      View.Container(
+        Layout.BoxOptions(Gap := 12.0),
+        [
+          Section('Tree view', ''),
+          View.CardSurface(Layout.CardOptions(Padding := 10.0, Gap := 1.0), [Tree(S)], None)
+        ]
+      ),
+      View.Container(
+        Layout.BoxOptions(Gap := 12.0),
+        [
+          Section('List', ''),
+          View.CardSurface(Layout.CardOptions(Padding := 8.0, Gap := 2.0), Meetings, None)
+        ]
+      )
+    ]
+  );
+end function;
+
+function Tasks(S: Local.State): View;
+  function Save(Value: array of int32): Local.Message;
+  begin
+    return Local.Message.Reordered(Value);
+  end function;
+
+begin
+  const Titles: array of string := [
+    'Write the release notes',
+    'Record the demo video',
+    'Update the screenshots',
+    'Tag version 1.0',
+    'Post the announcement'
+  ];
+  const Tags: array of string := ['Docs', 'Video', 'Docs', 'Release', 'Blog'];
+  const Tones: array of F.Tone := [
+    F.Tone.Info,
+    F.Tone.Neutral,
+    F.Tone.Info,
+    F.Tone.Warning,
+    F.Tone.Teal
+  ];
+  var Items: array of View := [];
+  for I: int64 := 0 to 4 do
+    Items := Items + [
+      View.Group(
+        [
+          View.StyledText(Titles[I], Nav.TextStyle(NoWrap := true, Width := Layout.Extent.Fill)),
+          View.StyledBadge(Tags[I], F.BadgeStyle(Tone := Tones[I]))
+        ]
+      )
+    ];
+  end for;
+
+  return View.Container(
+    Layout.BoxOptions(Width := Layout.Extent.Fill),
+    [View.ReorderList('tasks', S.Tasks, Items, Save, Nav.Notice(Title := 'Order saved'))]
+  );
+end function;
+
+function Questions(S: Local.State): View;
+  function Toggle(Index: int64): function(Value: boolean): Local.Message;
+    function Change(Value: boolean): Local.Message;
+    begin
+      return Local.Message.Answer(Index, Value);
+    end function;
+
+  begin
+    return Change;
+  end function;
+
+begin
+  const Titles: array of string := [
+    'Is it really dependency free?',
+    'Can I use my own renderer?',
+    'Does it respect reduced motion?'
+  ];
+  const Answers: array of string := [
+    'Yes. The core is plain C99. Windows uses Win32, macOS uses Cocoa and Linux uses X11. Fonts and icons are embedded.',
+    'CUI outputs vertices and draw commands. Port the 60 line shader to Vulkan, Metal or Direct3D and you are done.',
+    'Every animation has a reduced motion path that keeps the final state and feedback.'
+  ];
+  var Items: array of View := [];
+  for I: int64 := 0 to 2 do
+    Items := Items + [
+      View.Accordion(
+        Titles[I],
+        Titles[I],
+        S.Questions[I],
+        Toggle(I),
+        View.StyledText(Answers[I], Nav.TextStyle(Color := Secondary))
+      )
+    ];
+  end for;
+
+  return View.CardSurface(Layout.CardOptions(PadY := 4.0), Items, None);
+end function;
+
+function Digits(Value: int64; Width: int64): string;
+begin
+  var Label: string := Format.Int64(Value, Format.Radix.Decimal);
+  while Label.Length() < Width do
+    Label := '0' + Label;
+  end while;
+
+  return Label;
+end function;
+
+function Invoice(Index: int64): View;
+begin
+  const Hash: int64 := ((Index + 1) * 2654435761) mod 4294967296;
+  const Amount: string := '$' + Digits(
+    40 + (Hash div 256) mod 2400,
+    1
+  ) + '.' + Digits((Hash div 16) mod 100, 2);
+  const Muted: Layout.Color := Layout.Color.Theme(Layout.ColorRole.TextMuted);
+  return View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Height := Layout.Extent.Fixed(36.0),
+      PadX := 12.0,
+      Gap := 12.0
+    ),
+    [
+      View.Icon(Icons.FileText, 16.0, Muted),
+      View.StyledText(
+        'Invoice 2026-' + Digits(10000 - Index, 5),
+        Nav.TextStyle(Width := Layout.Extent.Fill, NoWrap := true, Tabular := true)
+      ),
+      View.StyledText(Amount, Nav.TextStyle(Points := 13.0, Tabular := true, NoWrap := true)),
+      View.StyledText(
+        if (Hash div 1048576) mod 5 = 0 then
+          'Due'
+        else
+          'Paid'
+        end if,
+        Nav.TextStyle(
+          Points := 12.0,
+          Color := Muted,
+          NoWrap := true,
+          Width := Layout.Extent.Fixed(32.0)
+        )
+      )
+    ]
+  );
+end function;
+
+// Compose the six CUI data examples from S and defer invoice creation until paint.
+public function Describe(S: Local.State): View;
+begin
+  return View.Group(
+    [
+      Section('Table', 'Sortable columns, row selection and components in cells.'), Table(S),
+      Lists(S),
+      Section('Reorderable list', 'Drag a row. The others make room as you go.'), Tasks(S),
+      Section('Accordion', ''), Questions(S),
+      Section('Virtual list', 'Ten thousand rows. Only the visible ones are built.'),
+      View.CardSurface(
+        Layout.CardOptions(Padding := 6.0),
+        [View.VirtualList('big', 10000, 36.0, Layout.Extent.Fixed(220.0), Invoice)],
+        None
+      )
+    ]
+  );
+end function;
+
+end unit;
+

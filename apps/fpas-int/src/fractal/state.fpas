@@ -1,0 +1,113 @@
+// [Documentation](../../docs/mandelbrot.md)
+
+unit Fractal.State;
+
+uses Std.Text.Format as F;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Icons as I;
+uses Std.Ui.Mvu as Mvu;
+
+uses Fractal.Mandelbrot.State as Child;
+uses Fractal.Mandelbrot.Update as Reducer;
+
+// The window owns the dock layout and routes messages to independent documents.
+public type Model = record
+  // Last usable window height in logical pixels.
+  public Height: float32 := 692.0;
+  // Dock slots with titles and open flags.
+  public Panels: array of D.Tab := [D.Tab(Title := 'Mandelbrot 1', Icon := I.Image)];
+  // Document for each slot, including placeholders for closed tabs.
+  public Docs: array of Child.Model := [Child.Model()];
+  // Keep the reset request active until the dock acknowledges it.
+  public ResetLayout: boolean := false;
+end record;
+
+// Window actions and messages routed by dock slot.
+public type Message = enum
+  Desktop(Event: D.Event);
+  Document(Index: int64; Action: Child.Message);
+  Resize(Height: float32);
+end enum;
+
+// The next window state and any host commands.
+public type Transition = Mvu.Transition of (Model, Message, boolean);
+
+// A dock supports 48 panels. Reuse closed slots before allocating another.
+public function CanAdd(M: Model): boolean;
+begin
+  for Panel: D.Tab in M.Panels do
+    if not Panel.Open then
+      return true;
+    end if;
+  end for;
+
+  return M.Panels.Length() < 48;
+end function;
+
+procedure AddWindow(var M: Model);
+begin
+  for Index: int64 := 0 to M.Panels.Length() - 1 do
+    if not M.Panels[Index].Open then
+      M.Panels[Index].Open := true;
+
+      return;
+    end if;
+  end for;
+
+  if CanAdd(M) then
+    const Name: string := 'Mandelbrot ' + F.Int64(M.Docs.Length() + 1, F.Radix.Decimal);
+    M.Panels := M.Panels + [D.Tab(Title := Name, Icon := I.Image)];
+    M.Docs := M.Docs + [Child.Model()];
+  end if;
+end procedure;
+
+// Route shell events and apply document messages only to open slots.
+public function Update(M: Model; Msg: Message): Transition;
+requires M.Panels.Length() = M.Docs.Length();
+ensures (NextState: Transition): NextState.Model.Panels.Length() = NextState.Model.Docs.Length();
+begin
+  var Next: Model := M;
+  case Msg of
+    when Message.Document(const Index: int64, const Action: Child.Message):
+      if (Index >= 0) and (Index < M.Panels.Length()) and M.Panels[Index].Open then
+        Next.Docs[Index] := Reducer.Update(M.Docs[Index], Action);
+      end if;
+    when Message.Resize(const Height: float32):
+      if Height > 72.0 then
+        Next.Height := Height;
+      end if;
+    when Message.Desktop(const Event: D.Event):
+      case Event of
+        when D.Event.Invoke(const Key: string):
+          case Key of
+            when 'exit':
+              const Request: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(
+                Mvu.HostAction.Close
+              );
+              return Transition(Model := M, Commands := [Mvu.Command.Host(Request)]);
+            when 'new':
+              AddWindow(var Next);
+            when 'layout':
+              Next.ResetLayout := true;
+            else
+              null;
+          end case;
+        when D.Event.Panel(const Slot: int64, const Open: boolean):
+          if (Slot >= 0) and (Slot < M.Panels.Length()) and (M.Panels[Slot].Open <> Open) then
+            Next.Panels[Slot].Open := Open;
+            if not Open then
+              Next.Docs[Slot] := Child.Model(Revision := M.Docs[Slot].Revision + 1);
+            end if;
+          end if;
+        when D.Event.ResetDone:
+          Next.ResetLayout := false;
+        when D.Event.Properties(_), D.Event.Documents(_, _, _, _), D.Event.Flame(_), D.Event.Curve(_), D.Event.Gradient(_), D.Event.Timeline(_, _), D.Event.ClearLog:
+          null;
+      end case;
+  end case;
+
+  return Transition(Model := Next);
+end function;
+
+end unit;
+

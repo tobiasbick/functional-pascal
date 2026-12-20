@@ -1,0 +1,425 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-tcp.md#event-loop)
+
+unit Native.Runtime.Host.Events;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Tasks.Wakeup as Wakeup;
+uses Native.Runtime.Termination as Termination;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function CreatePort(
+  File: Mem.Address;
+  Existing: Mem.Address;
+  Key: uint64;
+  ConcurrentThreads: uint32
+): Mem.Address external Kernel name 'CreateIoCompletionPort';
+
+@Rt.Routine
+function PostPort(
+  Port: Mem.Address;
+  Bytes: uint32;
+  Key: uint64;
+  Overlapped: Mem.Address
+): int32 external Kernel name 'PostQueuedCompletionStatus';
+
+@Rt.Routine
+function Take(
+  Port: Mem.Address;
+  Count: Mem.Address;
+  Key: Mem.Address;
+  Event: Mem.Address;
+  Timeout: uint32
+): int32 external Kernel name 'GetQueuedCompletionStatus';
+
+@Rt.Routine
+function ClosePort(Port: Mem.Address): int32 external Kernel name 'CloseHandle';
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function CreatePoll(Flags: int32): int32 external LibC name 'epoll_create1';
+
+@Rt.Routine
+function CreateWake(Initial: uint32; Flags: int32): int32 external LibC name 'eventfd';
+
+@Rt.Routine
+function Control(
+  Poll: int32;
+  Operation: int32;
+  File: int32;
+  Event: Mem.Address
+): int32 external LibC name 'epoll_ctl';
+
+@Rt.Routine
+function Take(
+  Poll: int32;
+  Events: Mem.Address;
+  Count: int32;
+  Timeout: int32
+): int32 external LibC name 'epoll_wait';
+
+@Rt.Routine
+function ReadWake(File: int32; Data: Mem.Address; Count: uint64): int64 external LibC name 'read';
+
+@Rt.Routine
+function WriteWake(File: int32; Data: Mem.Address; Count: uint64): int64 external LibC name 'write';
+
+@Rt.Routine
+function ClosePoll(Poll: int32): int32 external LibC name 'close';
+#endif
+// Offset 0 holds Queue, 8 holds WaitCount, 16 holds Teardown, 24 holds Linux WakeFd + 1.
+@Rt.Routine
+function Cell(): Mem.Address;
+begin
+  return Mem.StaticStorage(32);
+end function;
+
+// Return the cell for an optional native teardown callback.
+@Rt.Routine
+public function Teardown(): Mem.Address;
+begin
+  return Addressing.At(Cell(), cast 16 as uint64);
+end function;
+
+// Wake any dispatcher sleeping in Await or Drive. Safe from async signal handlers on Linux.
+@Rt.Routine
+public procedure Signal();
+begin
+  const State: Mem.Address := Cell();
+#if target.os = 'windows'
+  const Queue: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  if Queue <> Mem.NullAddress then
+    discard PostPort(Queue, cast 0 as uint32, cast 1 as uint64, Mem.NullAddress);
+  end if;
+#else
+  const Encoded: uint64 := Mem.LoadU64(State, cast 24 as uint64);
+  if Encoded <> cast 0 as uint64 then
+    const One: Mem.Address := Mem.Stack(8);
+    Mem.StoreU64(One, cast 0 as uint64, cast 1 as uint64);
+    discard WriteWake(cast (Encoded - cast 1 as uint64) as int32, One, cast 8 as uint64);
+  end if;
+#endif
+end procedure;
+
+@Rt.Routine
+function SignalCallback(): uint64;
+begin
+  Signal();
+  return cast 0 as uint64;
+end function;
+
+#if target.os <> 'windows'
+@Rt.Routine
+procedure DrainWake();
+begin
+  const Encoded: uint64 := Mem.LoadU64(Cell(), cast 24 as uint64);
+  if Encoded <> cast 0 as uint64 then
+    const Buffer: Mem.Address := Mem.Stack(8);
+    discard ReadWake(cast (Encoded - cast 1 as uint64) as int32, Buffer, cast 8 as uint64);
+  end if;
+end procedure;
+#endif
+// Return the shared completion queue, opening it and its wake source on first use.
+@Rt.Routine
+public function Open(): Mem.Address;
+begin
+  const State: Mem.Address := Cell();
+  var Queue: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  if Queue = Mem.NullAddress then
+#if target.os = 'windows'
+    Queue := CreatePort(
+      Mem.AddressFromBits(cast $ffffffffffffffff as uint64),
+      Mem.NullAddress,
+      cast 0 as uint64,
+      cast 1 as uint32
+    );
+#else
+    const Descriptor: int32 := CreatePoll(cast $80000 as int32); // EPOLL_CLOEXEC.
+    if Descriptor < cast 0 as int32 then
+      return Mem.NullAddress;
+    end if;
+    const WakeFd: int32 := CreateWake(cast 0 as uint32, cast $80800 as int32); // EFD_CLOEXEC | EFD_NONBLOCK.
+    if WakeFd < cast 0 as int32 then
+      discard ClosePoll(Descriptor);
+      return Mem.NullAddress;
+    end if;
+    const Event: Mem.Address := Mem.Stack(16);
+    Objects.WriteU32(Event, cast 0 as uint64, cast 1 as uint64); // EPOLLIN.
+    Mem.StoreU64(Event, cast 4 as uint64, cast 1 as uint64);
+    if Control(Descriptor, cast 1 as int32, WakeFd, Event) <> cast 0 as int32 then
+      discard ClosePoll(WakeFd);
+      discard ClosePoll(Descriptor);
+      return Mem.NullAddress;
+    end if;
+
+    Mem.StoreU64(State, cast 24 as uint64, cast WakeFd as uint64 + cast 1 as uint64);
+    Queue := Mem.AddressFromBits(cast Descriptor as uint64 + cast 1 as uint64);
+#endif
+    if Queue <> Mem.NullAddress then
+      Mem.StoreAddress(State, cast 0 as uint64, Queue);
+      Wakeup.SetSignal(Mem.Callback(SignalCallback));
+    end if;
+  end if;
+
+  return Queue;
+end function;
+
+#if target.os = 'windows'
+// Associate an overlapped handle with the shared completion port.
+@Rt.Routine
+public function Attach(File: Mem.Address): boolean;
+begin
+  const Queue: Mem.Address := Open();
+  return Queue <> Mem.NullAddress and CreatePort(
+    File, Queue, cast 0 as uint64, cast 0 as uint32
+  ) = Queue;
+end function;
+
+// Test whether the port removed the packet for this OVERLAPPED and its result cells.
+@Rt.Routine
+public function Completed(Overlapped: Mem.Address): boolean;
+begin
+  return Mem.LoadU64(Overlapped, cast 32 as uint64) <> cast 0 as uint64;
+end function;
+
+// Read the byte count from a removed completion packet.
+@Rt.Routine
+public function Transferred(Overlapped: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Overlapped, cast 40 as uint64);
+end function;
+
+// Read the Win32 status from a removed completion packet. Zero denotes success.
+@Rt.Routine
+public function CompletionCode(Overlapped: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Overlapped, cast 48 as uint64);
+end function;
+#endif
+// Record an active wait so the task dispatcher can wait on the queue when idle.
+@Rt.Routine
+public procedure AddWait();
+begin
+  const State: Mem.Address := Cell();
+  Mem.StoreU64(State, cast 8 as uint64, Mem.LoadU64(State, cast 8 as uint64) + cast 1 as uint64);
+end procedure;
+
+// End a previously recorded wait.
+@Rt.Routine
+public procedure RemoveWait();
+begin
+  const State: Mem.Address := Cell();
+  Mem.StoreU64(State, cast 8 as uint64, Mem.LoadU64(State, cast 8 as uint64) - cast 1 as uint64);
+end procedure;
+
+#if target.os = 'linux'
+// Register level-triggered readiness. A late event must never address a task stack.
+@Rt.Routine
+public function Arm(File: int32; Mask: uint64; Shared: Mem.Address): boolean;
+begin
+  const Queue: Mem.Address := Open();
+  if Queue = Mem.NullAddress then
+    return false;
+  end if;
+  const Event: Mem.Address := Mem.Stack(16);
+  const Active: uint64 := if Shared = Mem.NullAddress then
+    cast 0 as uint64
+  else
+    Mem.LoadU64(Shared, cast 24 as uint64)
+  end if;
+  Objects.WriteU32(Event, cast 0 as uint64, Mask or Active);
+  Mem.StoreU64(Event, cast 4 as uint64, cast 0 as uint64);
+  if Control(
+    cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32,
+    if Active = cast 0 as uint64 then
+      cast 1 as int32
+    else
+      cast 3 as int32
+    end if,
+    File,
+    Event
+  ) <> cast 0 as int32
+  then
+    return false;
+  end if;
+
+  if Shared <> Mem.NullAddress then
+    Mem.StoreU64(Shared, cast 24 as uint64, Active or Mask);
+  end if;
+
+  AddWait();
+  return true;
+end function;
+
+// Remove the registration before the owner can release the descriptor.
+@Rt.Routine
+public procedure Disarm(File: int32; Mask: uint64; Shared: Mem.Address);
+begin
+  const Queue: Mem.Address := Mem.LoadAddress(Cell(), cast 0 as uint64);
+  const Event: Mem.Address := Mem.Stack(16);
+  var Remaining: uint64 := cast 0 as uint64;
+  if Shared <> Mem.NullAddress then
+    Remaining := Mem.LoadU64(Shared, cast 24 as uint64) xor Mask;
+    Mem.StoreU64(Shared, cast 24 as uint64, Remaining);
+  end if;
+
+  Objects.WriteU32(Event, cast 0 as uint64, Remaining);
+  Mem.StoreU64(Event, cast 4 as uint64, cast 0 as uint64);
+  discard Control(
+    cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32,
+    if Remaining = cast 0 as uint64 then
+      cast 2 as int32
+    else
+      cast 3 as int32
+    end if,
+    File,
+    Event
+  );
+  RemoveWait();
+end procedure;
+#endif
+@Rt.Routine
+procedure PollOnce(Queue: Mem.Address; Timeout: uint64; Indefinite: boolean);
+begin
+  const Event: Mem.Address := Mem.Stack(32);
+#if target.os = 'windows'
+  const Slot: Mem.Address := Addressing.At(Event, cast 16 as uint64);
+  Mem.StoreAddress(Slot, cast 0 as uint64, Mem.NullAddress);
+  const WaitMs: uint32 := if Indefinite then
+    cast $ffffffff as uint32
+  elsif Timeout > cast $fffffffe as uint64 then
+    cast $fffffffe as uint32
+  else
+    cast Timeout as uint32
+  end if;
+  const Success: int32 := Take(
+    Queue, Event, Addressing.At(Event, cast 8 as uint64), Slot, WaitMs
+  );
+  const Code: uint64 := if Success = cast 0 as int32 then
+    Faults.Last()
+  else
+    cast 0 as uint64
+  end if;
+  const Overlapped: Mem.Address := Mem.LoadAddress(Slot, cast 0 as uint64);
+  if Overlapped <> Mem.NullAddress then
+    Mem.StoreU64(Overlapped, cast 40 as uint64, Objects.ReadU32(Event, cast 0 as uint64));
+    Mem.StoreU64(Overlapped, cast 48 as uint64, Code);
+    Mem.StoreU64(Overlapped, cast 32 as uint64, cast 1 as uint64);
+    Wakeup.Notify();
+  elsif (Success <> cast 0 as int32) and (Mem.LoadU64(
+    Event,
+    cast 8 as uint64
+  ) = cast 0 as uint64)
+  then
+    // Socket callbacks post key 0. Key 1 is our own wake signal and must not echo.
+    Wakeup.Notify();
+  end if;
+#else
+  const WaitMs: int32 := if Indefinite then
+    cast -1 as int32
+  elsif Timeout > cast $7fffffff as uint64 then
+    cast $7fffffff as int32
+  else
+    cast Timeout as int32
+  end if;
+  if Take(
+    cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32,
+    Event,
+    cast 1 as int32,
+    WaitMs
+  ) > cast 0 as int32
+  then
+    const Tag: uint64 := Mem.LoadU64(Event, cast 4 as uint64);
+    if Tag = cast 1 as uint64 then
+      DrainWake();
+    else
+      Wakeup.Notify();
+    end if;
+  end if;
+#endif
+end procedure;
+
+// Consume a completion when active socket or pipe waits exist. Return whether any exist.
+@Rt.Routine
+public function Drive(Timeout: uint64): boolean;
+begin
+  const State: Mem.Address := Cell();
+  if Mem.LoadU64(State, cast 8 as uint64) = cast 0 as uint64 then
+    return false;
+  end if;
+
+  if Threads.IndependentGate() = Mem.NullAddress then
+    PollOnce(Mem.LoadAddress(State, cast 0 as uint64), Timeout, false);
+  end if;
+
+  return true;
+end function;
+
+// Wait for an I/O event, a wake signal changing Ticket, a termination request, or Timeout.
+// When Indefinite is true, sleep without a periodic timeout.
+// Return false if the event queue is unavailable or another thread already owns the wait.
+@Rt.Routine
+public function Await(Ticket: uint64; Timeout: uint64; Indefinite: boolean): boolean;
+begin
+  const Queue: Mem.Address := Open();
+  if (Queue = Mem.NullAddress) or not Wakeup.TryClaimEventWait() then
+    return false;
+  end if;
+#if target.os <> 'windows'
+  DrainWake();
+#endif
+  if (Wakeup.Snapshot() = Ticket) and not Termination.DefaultRequested() then
+    PollOnce(Queue, Timeout, Indefinite);
+  end if;
+
+  Wakeup.ReleaseEventWait();
+  if Termination.DefaultRequested() then
+    Wakeup.Notify();
+  end if;
+
+  return true;
+end function;
+
+// Close the queue after its last registration has been removed.
+@Rt.Routine
+public procedure Close();
+begin
+  Wakeup.SetSignal(Mem.NullAddress);
+  const State: Mem.Address := Cell();
+#if target.os <> 'windows'
+  const Encoded: uint64 := Mem.LoadU64(State, cast 24 as uint64);
+  if Encoded <> cast 0 as uint64 then
+    discard ClosePoll(cast (Encoded - cast 1 as uint64) as int32);
+    Mem.StoreU64(State, cast 24 as uint64, cast 0 as uint64);
+  end if;
+#endif
+  const Queue: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  if Queue <> Mem.NullAddress then
+#if target.os = 'windows'
+    discard ClosePort(Queue);
+#else
+    discard ClosePoll(cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32);
+#endif
+    Mem.StoreAddress(State, cast 0 as uint64, Mem.NullAddress);
+  end if;
+  const Stop: Mem.Address := Mem.LoadAddress(Teardown(), cast 0 as uint64);
+  if Stop <> Mem.NullAddress then
+    discard Mem.Invoke(Stop, Mem.NullAddress, cast 0 as uint64);
+    Mem.StoreAddress(Teardown(), cast 0 as uint64, Mem.NullAddress);
+  end if;
+end procedure;
+
+end unit;
+

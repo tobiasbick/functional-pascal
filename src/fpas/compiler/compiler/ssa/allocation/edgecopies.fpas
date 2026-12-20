@@ -1,0 +1,37 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Allocation.EdgeCopies;
+
+// One sequential copy between storage slots.
+public type Move = record
+  // Read this slot before writing the destination.
+  public Source: int64;
+  // Slot that receives the value.
+  public Destination: int64;
+end record;
+
+// Lower simultaneous edge assignments to sequential moves. Arguments and Parameters
+// contain slot IDs in matching order. Scratch starts a disjoint range of temporary slots.
+public function Schedule(
+  Arguments: array of int64;
+  Parameters: array of int64;
+  Scratch: int64
+): array of Move;
+requires (Arguments.Length() = Parameters.Length()) and (Scratch >= 0);
+ensures (Out: array of Move): Out.Length() = 2 * Arguments.Length();
+begin
+  const Count: int64 := Arguments.Length();
+  return array.Generate(
+    2 * Count,
+    function(Index: int64): Move begin
+      if Index < Count then
+        return Move(Source := Arguments[Index], Destination := Scratch + Index);
+      end if;
+      const I: int64 := Index - Count;
+      return Move(Source := Scratch + I, Destination := Parameters[I]);
+    end function
+  );
+end function;
+
+end unit;
+

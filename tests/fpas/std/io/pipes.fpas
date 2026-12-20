@@ -1,0 +1,362 @@
+// [Documentation](../../../../docs/pascal/std/io/pipes.md)
+
+program PipesTest;
+
+uses Std.Bytes as Bytes;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as FsNative;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Pipes as Pipes;
+uses Std.Io.Pipes.Native as Native;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+uses Std.Process.Child as Children;
+uses Std.Process.Native as ProcessNative;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+function ReadExactly(Pipe: Pipes.Handle; Count: uint64): array of uint8;
+begin
+  var Data: array of uint8 := [];
+  while cast Data.Length() as uint64 < Count do
+    const Chunk: array of uint8 := Pipes.Read(
+      Pipe,
+      Count - cast Data.Length() as uint64,
+      10000
+    ).Unwrap();
+    Check(Chunk.Length() <> 0, 'Unexpected pipe EOF');
+    Data := Data + Chunk;
+  end while;
+
+  return Data;
+end function;
+
+procedure Client(Address: string);
+begin
+  using const Pipe: Native.Handle := Pipes.Connect(Address, 1000).Unwrap();
+
+  Check(Pipes.Write(Pipe, [1, 2, 3, 4], 10000).Unwrap() = 4, 'Write binary data to the server');
+  Check(ReadExactly(Pipe, 2) = [5, 6], 'Receive the server response');
+  Check(Pipes.Write(Pipe, [0, 255], 10000).Unwrap() = 2, 'Write bytes before closing the client');
+end procedure;
+
+procedure CheckExit(Child: Children.Handle);
+begin
+  for Attempt: int64 := 1 to 4 do
+    case Children.WaitNext(Child, 10000).Unwrap() of
+      when Some(Children.Event.Exited(const Status: Children.ExitStatus)):
+        Check(Status = Children.ExitStatus.Exited(0), 'The pipe client exits successfully');
+        return;
+      when Some(const Event: Children.Event):
+        Check(Event is Children.Event.OutputClosed, 'Unexpected output from the pipe client');
+      when None:
+        panic('The pipe client did not exit before the deadline');
+    end case;
+  end for;
+
+  panic('Missing pipe client exit status');
+end procedure;
+
+procedure Server(ProgramPath: string);
+begin
+  using const Scratch: FsNative.Temporary := Temp.CreateDirectory('', 'pipe-test-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Address: string := if Style = Paths.Style.Posix then
+    Root + '/pipe'
+  else
+    Paths.Name(Root, Style)
+  end if;
+
+  Check(
+    Pipes.Connect(Address, 0) is Error(Fs.IoError.NotFound),
+    'A missing endpoint returns NotFound'
+  );
+  begin
+    using const Pipe: Native.Handle := Pipes.Listen(Address).Unwrap();
+    if Style = Paths.Style.Posix then
+      Check(
+        Pipes.Listen(Address) is Error(Fs.IoError.AlreadyExists),
+        'A failed bind leaves the existing listener intact'
+      );
+    end if;
+
+    Check(Pipes.Read(Pipe, 0, 0) is Error(Fs.IoError.Limit), 'Reject a zero-byte read');
+    const TooLarge: uint64 := cast Bytes.MaxLength as uint64 + 1;
+    Check(
+      Pipes.ReadExactly(Pipe, TooLarge, 0) = Error(
+        Pipes.ReadFailure(Partial := [], Cause := Fs.IoError.Limit)
+      ),
+      'Reject an impossible exact read before waiting for a peer'
+    );
+    Check(
+      Pipes.Read(Pipe, 4, 0) is Error(Fs.IoError.Timeout),
+      'The listening pipe has no client yet'
+    );
+    Check(Pipes.Read(Pipe, 4, 15) is Error(Fs.IoError.Timeout), 'An idle wait expires');
+    Check(Pipes.Write(Pipe, [], 0).Unwrap() = 0, 'An empty write completes immediately');
+    Check(Pipes.WriteAll(Pipe, [], 0).Unwrap() = 0, 'An empty full write needs no peer');
+
+    using const Child: ProcessNative.Handle := Children.Start(
+      ProgramPath,
+      ['client', Address]
+    ).Unwrap();
+    Check(ReadExactly(Pipe, 4) = [1, 2, 3, 4], 'Receive bytes from a separate process');
+    Check(Pipes.Write(Pipe, [5, 6], 10000).Unwrap() = 2, 'Write a response to the client');
+    CheckExit(Child);
+    Check(ReadExactly(Pipe, 2) = [0, 255], 'Drain data queued before the client closed');
+    Check(Pipes.Read(Pipe, 4, 10000).Unwrap().Length() = 0, 'A closed peer yields EOF');
+  end;
+
+  if Style = Paths.Style.Posix then
+    Check(not Fs.Exists(Address).Unwrap(), 'Scope exit removes an owned socket path');
+  end if;
+
+  using const Reopened: Native.Handle := Pipes.Listen(Address).Unwrap();
+end procedure;
+
+function LargePayload(): array of uint8;
+begin
+  var Data: array of uint8 := [0, 255];
+  for Level: int64 := 1 to 12 do
+    Data := Data + Data;
+  end for;
+
+  return Data;
+end function;
+
+procedure HalfCloseClient(Address: string);
+begin
+  using const Peer: Native.Handle := Pipes.Connect(Address, 3000).Unwrap();
+  const Data: array of uint8 := LargePayload();
+  Check(
+    Pipes.WriteAll(Peer, Data, 10000).Unwrap() = cast Data.Length() as uint64,
+    'WriteAll completes partial sends'
+  );
+  Check(Pipes.CloseWrite(Peer, 10000).Unwrap(), 'Close just the client write direction');
+  Check(Pipes.CloseWrite(Peer, 0).Unwrap(), 'CloseWrite is idempotent');
+  Check(Pipes.Write(Peer, [7], 0) is Error(Fs.IoError.AccessDenied), 'Reject writes after EOF');
+  Check(
+    Pipes.ReadExactly(Peer, 3, 10000).Unwrap() = Pipes.Exact.Complete([5, 6, 7]),
+    'Receive a reply after sending EOF'
+  );
+  Check(Pipes.Read(Peer, 10, 10000).Unwrap() = [], 'Receive server EOF');
+end procedure;
+
+procedure TimeoutClient(Address: string);
+begin
+  using const Peer: Native.Handle := Pipes.Connect(Address, 10000).Unwrap();
+  Check(
+    Pipes.Write(Peer, [77, 8, 9], 10000).Unwrap() = 3,
+    'Send a ready byte and an incomplete read'
+  );
+  Check(Pipes.Read(Peer, 1, 10000).Unwrap() = [1], 'Wait until the exact read times out');
+  Check(
+    Pipes.Write(Peer, [10, 77, 71, 195], 10000).Unwrap() = 4,
+    'Resume the read and start a fragmented line'
+  );
+  Check(Pipes.Read(Peer, 1, 10000).Unwrap() = [2], 'Wait until the line read times out');
+  Check(Pipes.Write(Peer, [188, 13, 10], 10000).Unwrap() = 3, 'Complete the fragmented UTF-8 line');
+  Check(Pipes.CloseWrite(Peer, 10000).Unwrap(), 'Finish the fragmented stream');
+end procedure;
+
+procedure CheckTimeoutTransfers(ProgramPath: string; Address: string; Listener: Pipes.Listener);
+begin
+  using const Worker: ProcessNative.Handle := Children.Start(
+    ProgramPath,
+    ['timeout', Address]
+  ).Unwrap();
+  using const Connection: Native.Handle := Pipes.Accept(Listener, 10000).Unwrap();
+  Check(Pipes.Read(Connection, 1, 10000).Unwrap() = [77], 'An incomplete reply is waiting');
+  case Pipes.ReadExactly(Connection, 3, 50) of
+    when Error(const Stopped: Pipes.ReadFailure):
+      Check(Stopped.Cause = Fs.IoError.Timeout, 'Report the exact-read timeout');
+      Check(Stopped.Partial = [8, 9], 'Return bytes consumed before the timeout');
+    when Ok(_):
+      panic('Expected an interrupted exact read');
+  end case;
+
+  discard Pipes.Write(Connection, [1], 10000).Unwrap();
+  Check(
+    Pipes.ReadExactly(Connection, 1, 10000).Unwrap() = Pipes.Exact.Complete([10]),
+    'Resume after the reported prefix'
+  );
+  Check(Pipes.Read(Connection, 1, 10000).Unwrap() = [77], 'A fragmented line is waiting');
+
+  var State: Streams.Lines := Streams.NewLines(2).Unwrap();
+  Check(
+    Streams.ReadPipeLine(Connection, var State, 20, 50) is Error(Fs.IoError.Timeout),
+    'The fragmented line times out'
+  );
+  discard Pipes.Write(Connection, [2], 10000).Unwrap();
+  const Continued: option of string := Streams.ReadPipeLine(
+    Connection,
+    var State,
+    20,
+    10000
+  ).Unwrap();
+  Check(Continued = Some('G'#252), 'Keep the partial UTF-8 sequence across a timeout');
+  Check(
+    Streams.ReadPipeLine(Connection, var State, 20, 10000).Unwrap() = None,
+    'Recognize stream EOF'
+  );
+  CheckExit(Worker);
+end procedure;
+
+procedure BackpressureClient(Address: string);
+begin
+  using const Peer: Native.Handle := Pipes.Connect(Address, 10000).Unwrap();
+  using const Control: Native.Handle := Pipes.Connect(Address, 10000).Unwrap();
+  const Progress: array of uint8 := ReadExactly(Control, 3);
+  const Expected: uint64 := cast Progress[
+    0
+  ] as uint64 + 256 * cast Progress[1] as uint64 + 65536 * cast Progress[2] as uint64;
+  var Total: uint64 := 0;
+  while true do
+    const Block: array of uint8 := Pipes.Read(Peer, 65536, 10000).Unwrap();
+    if Block.Length() = 0 then
+      break;
+    end if;
+
+    Check(Block[0] = 17, 'Receive data from the original payload');
+    Total := Total + cast Block.Length() as uint64;
+  end while;
+
+  Check(Total = Expected, 'The reported prefix matches the bytes actually received');
+end procedure;
+
+procedure CheckBackpressure(ProgramPath: string; Address: string; Listener: Pipes.Listener);
+begin
+  using const Worker: ProcessNative.Handle := Children.Start(
+    ProgramPath,
+    ['backpressure', Address]
+  ).Unwrap();
+  using const Connection: Native.Handle := Pipes.Accept(Listener, 10000).Unwrap();
+  using const Control: Native.Handle := Pipes.Accept(Listener, 10000).Unwrap();
+  const Payload: array of uint8 := array.CreateFilled(2097152, cast 17 as uint8);
+  case Pipes.WriteAll(Connection, Payload, 100) of
+    when Error(const Stopped: Pipes.WriteFailure):
+      Check(
+        (Stopped.Cause = Fs.IoError.Timeout) and (Stopped.Written > 0)
+        and (Stopped.Written < cast Payload.Length() as uint64),
+        'Return a nonempty prefix on write timeout'
+      );
+      const Count: uint64 := Stopped.Written;
+      discard Pipes.Write(
+        Control,
+        [
+          cast (Count mod 256) as uint8,
+          cast ((Count div 256) mod 256) as uint8,
+          cast (Count div 65536) as uint8
+        ],
+        10000
+      ).Unwrap();
+    when Ok(_):
+      panic('Expected a blocked writer');
+  end case;
+
+  Check(Pipes.CloseWrite(Connection, 10000).Unwrap(), 'Deliver EOF after the drained prefix');
+  CheckExit(Worker);
+end procedure;
+
+procedure LimitedClient(Address: string);
+begin
+  using const Peer: Native.Handle := Pipes.Connect(Address, 3000).Unwrap();
+  Check(
+    Pipes.Read(Peer, 65537, 10000) is Error(Fs.IoError.Limit),
+    'Reject an oversized read before consuming bytes'
+  );
+  Check(Pipes.Read(Peer, 1, 10000).Unwrap() = [42], 'The failed read keeps the first byte queued');
+end procedure;
+
+procedure CheckAdditionalConnections(ProgramPath: string);
+begin
+  using const Scratch: FsNative.Temporary := Temp.CreateDirectory('', 'pipe-many-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Address: string := if Style = Paths.Style.Posix then
+    Root + '/pipe'
+  else
+    Paths.Name(Root, Style)
+  end if;
+  using const Listener: Native.Handle := Pipes.ListenMany(Address).Unwrap();
+  Check(
+    Pipes.Write(Listener, [], 0) is Error(Fs.IoError.WrongType),
+    'An empty write requires a connection'
+  );
+  Check(
+    Pipes.WriteAll(Listener, [], 0) = Error(
+      Pipes.WriteFailure(Written := 0, Cause := Fs.IoError.WrongType)
+    ),
+    'An empty full write requires a connection'
+  );
+  Check(Pipes.Accept(Listener, 0) is Error(Fs.IoError.Timeout), 'Accept polls an idle listener');
+  CheckTimeoutTransfers(ProgramPath, Address, Listener);
+  CheckBackpressure(ProgramPath, Address, Listener);
+
+  for Attempt: int64 := 1 to 2 do
+    using const Worker: ProcessNative.Handle := Children.Start(
+      ProgramPath,
+      ['half', Address]
+    ).Unwrap();
+    using const Connection: Native.Handle := Pipes.Accept(Listener, 10000).Unwrap();
+    const Payload: array of uint8 := LargePayload();
+    Check(
+      Pipes.ReadExactly(Connection, cast Payload.Length() as uint64 + 1, 10000).Unwrap() =
+      Pipes.Exact.EndOfStream(Payload), 'EOF preserves incomplete exact-read bytes'
+    );
+    Check(Pipes.WriteAll(Connection, [5, 6, 7], 10000).Unwrap() = 3, 'Reply after peer half-close');
+    Check(Pipes.CloseWrite(Connection, 10000).Unwrap(), 'Finish the response');
+    Check(
+      Pipes.WriteAll(Connection, [], 0) = Error(
+        Pipes.WriteFailure(Written := 0, Cause := Fs.IoError.AccessDenied)
+      ),
+      'An empty full write must still reject a closed write side'
+    );
+    CheckExit(Worker);
+  end for;
+
+  using const Worker: ProcessNative.Handle := Children.Start(
+    ProgramPath,
+    ['limited', Address]
+  ).Unwrap();
+  using const Connection: Native.Handle := Pipes.Accept(Listener, 10000).Unwrap();
+  Check(
+    Pipes.Write(Connection, [42], 10000).Unwrap() = 1,
+    'Send the first byte before the guest retries'
+  );
+  CheckExit(Worker);
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() = 0 then
+    Server(Process.ExecutablePath());
+    CheckAdditionalConnections(Process.ExecutablePath());
+  else
+    Check(Args.Length() = 2, 'Expected a client mode and address');
+    case Args[0] of
+      when 'client':
+        Client(Args[1]);
+      when 'half':
+        HalfCloseClient(Args[1]);
+      when 'limited':
+        LimitedClient(Args[1]);
+      when 'timeout':
+        TimeoutClient(Args[1]);
+      when 'backpressure':
+        BackpressureClient(Args[1]);
+      else
+        panic('Unexpected pipe test mode');
+    end case;
+  end if;
+end;
+
+end program;
+

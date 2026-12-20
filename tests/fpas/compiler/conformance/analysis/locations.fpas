@@ -1,0 +1,469 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.Locations;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ConflictLinksToTheLaterTopLevelDeclaration();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#10'procedure Caller(Start: int64);'#10
+    'begin null; end procedure;'#10'procedure Start();'#10'begin null; end procedure;'#10'begin null; end; end program;'
+  );
+  const Plain: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
+  Harness.ExpectText(
+    Plain.Diagnostic,
+    [
+      'main.fpas:2:18: error FP3001: Duplicate name Start',
+      'note: ',
+      'main.fpas:4:11: Conflicting declaration is here.'
+    ]
+  );
+  const Report: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'main.fpas'],
+    1
+  );
+  Harness.ExpectText(
+    Report.Output,
+    [
+      '"code":"FP3001"',
+      '"line":2,"column":18',
+      '"related":[',
+      '"file":' + Harness.JsonPath(Work.Directory, 'main.fpas'),
+      '"line":4,"column":11'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure UnresolvedImportsHaveTheirOwnCode();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Sample;'#10'uses Std.Consol as Console;'#10'begin null; end; end program;'
+  );
+  const Report: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'main.fpas'],
+    1
+  );
+  Harness.ExpectText(
+    Report.Output,
+    [
+      '"code":"FP3002"',
+      'Unknown unit Std.Consol',
+      '"line":2,"column":6',
+      '"endLine":2,"endColumn":16',
+      '"suggestions":["Std.Console"'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure MissingLoopTypePreservesTheForInHeader();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'loop.fpas', 'program Demo;'#10'begin'#10
+    '  for Item in [1, 2] do discard Item; end for;'#10'end; end program;'
+  );
+
+  const Checked: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'loop.fpas'], 1);
+
+  Assert.ContainsText(
+    'loop.fpas:3:12: error FP1300: Expected : before the binding type.',
+    Checked.Diagnostic
+  );
+  Assert.DoesNotContainText('Expected :=', Checked.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure LocatesEnumCaseMustCoverEveryVariant();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'type State = enum Ready; Loading; Done; end enum;'#10
+    'begin'#10
+    '  case State.Ready of'#10
+    '    when State.Ready, State.Loading: null;'#10
+    '    when State.Done if true: null;'#10
+    '  end case;'#10
+    'end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:7:3:', 'Enum case must cover every variant']
+  );
+end procedure;
+
+@Test.Fact
+procedure LocatesUnknownNameB();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'begin'#10
+    '  B := 1;'#10
+    'end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:3:3:', 'Unknown name B']
+  );
+end procedure;
+
+@Test.Fact
+procedure LocatesDuplicateNameA();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'begin'#10
+    '  var A: int64 := 1;'#10
+    '  var Abc: int64 := 2;'#10
+    '  var A: int64 := 3;'#10
+    'end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:5:7:', 'Duplicate name A']
+  );
+end procedure;
+
+@Test.Fact
+procedure LocatesDuplicateNameX();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'procedure Q(X: int64; X: int64);'#10
+    'begin'#10
+    '  null;'#10
+    'end procedure;'#10
+    'begin'#10
+    '  null;'#10
+    'end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:2:23:', 'Duplicate name X']
+  );
+end procedure;
+
+@Test.Fact
+procedure LocatesUnknownTypeInteger();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'var X: integer := 1;'#10
+    'begin'#10
+    '  null;'#10
+    'end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:2:8:', 'Unknown type integer']
+  );
+end procedure;
+
+@Test.Fact
+procedure LocatesExpected();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'uses Std.Console as Console;'#10
+    'begin'#10
+    '  Console.WriteLn(''x'')'#10
+    'end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:4:23:', 'Expected ;']
+  );
+end procedure;
+
+@Test.Fact
+procedure LocatesUnterminatedStringLiteral();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'begin'#10
+    '  var A: string := ''open;'#10
+    'end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:3:20:', 'Unterminated string literal']
+  );
+end procedure;
+
+@Test.Fact
+procedure LocatesExpectedDecimalDigitsAfter();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'begin'#10
+    '  discard ''text'' #_1;'#10
+    'end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:3:18:', 'Expected decimal digits after #']
+  );
+end procedure;
+
+@Test.Fact
+procedure LocatesUnknownUnitStdText();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'uses Std.Text as Text;'#10
+    'begin'#10
+    '  null;'#10
+    'end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:2:6:', 'Unknown unit Std.Text']
+  );
+end procedure;
+
+@Test.Fact
+procedure LocatesUnknownMemberSize();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'begin'#10
+    '  discard ''x''.Size();'#10
+    'end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:3:15:', 'Unknown member Size']
+  );
+end procedure;
+
+@Test.Fact
+procedure LocatesHostIOIsNotAllowedInAContract();
+begin
+  Harness.RejectSource(
+    'program P;'#10
+    'uses Std.Io.Fs as Fs;'#10
+    'function F(): int64;'#10
+    'ensures Check();'#10
+    'begin return 1; end function;'#10
+    'function Check(): boolean;'#10
+    'begin return Fs.ReadBytes(''x'').IsOk(); end function;'#10
+    'begin discard F(); end;'#10
+    'end program;'#10
+    '', ['fixture.fpas:4:9:', 'Host I/O is not allowed in a contract clause']
+  );
+end procedure;
+
+@Test.Fact
+procedure NameHintsUseTheVisibleScopeForCheckAndBuild();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Demo;'#10'begin'#10'  const Count: int64 := 3;'#10'  discard Coutn;'#10'end; end program;'
+  );
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'main.fpas'],
+    1
+  );
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', 'main.fpas', 'demo'],
+    1
+  );
+  for Output: string in [Checked.Output, Built.Output] do
+    Harness.ExpectText(
+      Output,
+      [
+        '"code":"FP3003"',
+        'Unknown name Coutn',
+        'Did you mean Count?',
+        '"suggestions":["Count"]',
+        '"excerpt":"  discard Coutn;"',
+        '"excerptStartByte":',
+        '"docs":"fpas doc FP3003"'
+      ]
+    );
+    Assert.DoesNotContainText('"fixes"', Output);
+    Assert.DoesNotContainText(#27, Output);
+  end for;
+  const Plain: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
+  Harness.ExpectText(
+    Plain.Diagnostic,
+    ['main.fpas:4:11: error FP3003', 'help: Did you mean Count?', 'docs: fpas doc FP3003']
+  );
+  Assert.DoesNotContainText(#27, Plain.Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'function Count(): int64; begin return 3; end function;',
+  'discard Coutn();',
+  'FP3003',
+  'Count'
+)
+@Test.InlineData('type Amount = distinct int64;', 'var N: Amuont := 1;', 'FP3004', 'Amount')
+@Test.InlineData(
+  'type Item = record public Size: int64; end record;',
+  'const X: Item := Item(Size := 1); discard X.Szie;',
+  'FP3005',
+  'Size'
+)
+procedure SuggestsVisibleSpelling(
+  Declarations: string;
+  Statements: string;
+  Code: string;
+  Name: string
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Demo;'#10 + Declarations + #10'begin'#10 + Statements + #10'end; end program;'
+  );
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'main.fpas'],
+    1
+  );
+  Harness.ExpectText(Checked.Output, [Code, '"suggestions":["' + Name + '"']);
+end procedure;
+
+@Test.Fact
+procedure ExplainsLiteralTypesAndSyntaxRepairs();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Demo;'#10'begin'#10'  const Count: int64 := ''123'';'#10'end; end program;'
+  );
+  const Typed: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
+  Harness.ExpectText(
+    Typed.Diagnostic,
+    [
+      'FP3100',
+      'expected: int64',
+      'found:    string',
+      'Integer literals do not use quotes',
+      'write 123.'
+    ]
+  );
+  Assert.DoesNotContainText('fix:', Typed.Diagnostic);
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Demo;'#10'begin'#10'  const Count: int64 := 3'#10'  discard Count;'#10'end; end program;'
+  );
+  const Missing: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
+  Harness.ExpectText(
+    Missing.Diagnostic,
+    ['FP2101', 'fix:  Insert a semicolon', 'docs: fpas doc FP2101']
+  );
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Demo;'#10'begin'#10'  const Items: array<int64> := [1];'#10'end; end program;'
+  );
+  const Generic: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
+  Assert.ContainsText('Use array of int64', Generic.Diagnostic);
+  Assert.DoesNotContainText('found >', Generic.Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('Right := 1', 'FP3102', 'Right', 'Left')
+@Test.InlineData('1, Left := 2', 'FP3104', 'Left', 'Right')
+@Test.InlineData('1, Rgiht := 2', 'FP3108', 'Left', 'Right')
+@Test.InlineData('1, 2, 3, 4', 'FP3103', 'Left","Right', '')
+@Test.InlineData('Right := true, Left := 2', 'FP3101', 'Left","Right', '')
+procedure CallReportsBoundSlotsAndDeclaration(
+  Args: string;
+  Code: string;
+  Provided: string;
+  Missing: string
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program Demo;'#10'function Combine(Left: int64; Right: int64): int64;'#10
+    'begin return Left + Right; end function;'#10
+    'begin discard Combine(' + Args + '); end; end program;'
+  );
+  const Absent: string := if Missing = '' then
+    '[]'
+  else
+    '["' + Missing + '"]'
+  end if;
+  for Command: array of string in [
+    ['check', '--json', 'main.fpas'],
+    ['build', '--json', 'main.fpas', 'demo']
+  ] do
+    const ResultRow: Harness.Execution := Harness.Compiler(Work.Directory, Command, 1);
+    Harness.ExpectText(
+      ResultRow.Output, [
+        '"code":"' + Code + '"',
+        '"call":{"signature":"Combine(Left: int64; Right: int64): int64"',
+        '"provided":["' + Provided + '"]', '"missing":' + Absent,
+        'Declaration of Combine.', '"line":2,"column":10'
+      ]
+    );
+    Assert.DoesNotContainText('},{"severity":', ResultRow.Output);
+    Assert.DoesNotContainText('"fixes"', ResultRow.Output);
+  end for;
+  const Plain: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
+  Harness.ExpectText(
+    Plain.Diagnostic,
+    [Code, 'signature: Combine(', 'provided:', 'main.fpas:2:10:']
+  );
+  if Missing <> '' then
+    Assert.ContainsText('missing:   ' + Missing, Plain.Diagnostic);
+  end if;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('true||false', '||', ' or ')
+@Test.InlineData('true || false', '||', 'or')
+@Test.InlineData('1!=2', '!=', '<>')
+procedure RepairsOperators(Expression: string; Original: string; Replacement: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Demo;'#13#10'begin const Prefix: string := ''ä''; if ' +
+      Expression + ' then null; end if; end; end program;'
+  );
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'main.fpas'],
+    1
+  );
+  Harness.ExpectText(
+    Checked.Output,
+    ['FP1103', '"expectedText":"' + Original + '"', '"newText":"' + Replacement + '"']
+  );
+  Assert.DoesNotContainText('},{"severity":', Checked.Output);
+  const Fixed: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--fix', '--json', 'main.fpas'],
+    0
+  );
+  Assert.ContainsText('"status":"ok"', Fixed.Output);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('discard Point(X := 1);', 'FP3010')
+@Test.InlineData('discard Point(X := 1, Z := 2);', 'FP3011')
+@Test.InlineData('discard Point(X := 1, X := 2);', 'FP3012')
+@Test.InlineData('discard Point(1, 2);', 'FP3013')
+@Test.InlineData('discard int64(1);', 'FP3033')
+@Test.InlineData('break;', 'FP3038')
+@Test.InlineData('const N: int64 := 1; N := 2;', 'FP3039')
+@Test.InlineData('ReadCount();', 'FP3040')
+@Test.InlineData('var N: int64 := 1; Update(var N, N);', 'FP3062')
+procedure ReportsSpecificSemanticCode(Body: string; Code: string);
+begin
+  Harness.RejectSource(
+    'program Demo;'#10'type Point = record public X: int64; public Y: int64; end record;'#10
+    'function ReadCount(): int64; begin return 1; end function;'#10
+    'procedure Update(var Value: int64; Old: int64); begin Value := Old; end procedure;'#10
+    'begin ' + Body + ' end; end program;',
+    [Code]
+  );
+end procedure;
+
+end unit;
+

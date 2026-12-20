@@ -1,0 +1,231 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#reachable-routines)
+
+unit Compiler.Backend.Reachability;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Flag for a reachable task graph or task batch.
+public const ParallelWork: uint64 := 1;
+// Flag for a reachable global place.
+public const GlobalPlaces: uint64 := 2;
+
+function Add(
+  Prog: Program.Module;
+  Marks: Mem.Address;
+  Queue: Mem.Address;
+  Tail: uint64;
+  Index: uint64
+): uint64;
+begin
+  if Index >= cast Prog.Routines.Length() as uint64 then
+    return Code.Missing;
+  end if;
+
+  if Mem.LoadU8(Marks, Index) <> cast 0 as uint8 then
+    return Tail;
+  end if;
+
+  Mem.StoreU8(Marks, Index, cast 1 as uint8);
+  Mem.StoreU64(Queue, Tail * cast 8 as uint64, Index);
+  return Tail + cast 1 as uint64;
+end function;
+
+// Report whether the initializer of GlobalItem only returns an unboxed literal.
+function Droppable(Prog: Program.Module; GlobalItem: Program.Global): boolean;
+begin
+  const TypeId: uint64 := GlobalItem.TypeId;
+  const Init: Program.Routine := Prog.Routines[cast GlobalItem.Initializer as int64];
+  if not Op.IsUnboxedScalar(TypeId) or Init.Runtime or (Init.Graph.Blocks.Length() > 2) then
+    return false;
+  end if;
+
+  for Body: Ssa.Block in Init.Graph.Blocks do
+    if not (Body.Terminator in [Op.TermJump, Op.TermReturn]) or Body.Backward then
+      return false;
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      const Literal: boolean := Step.HasBits and (Step.Kind in [Op.ConstBits, Op.LoadConst]);
+      if not Literal and not (Step.Kind in [Op.SlotStore, Op.SlotLoad]) then
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+function AddGlobal(
+  State: Mem.Address;
+  Marks: Mem.Address;
+  Queue: Mem.Address;
+  Tail: uint64;
+  Index: uint64
+): uint64;
+begin
+  if Code.Slot(State, Code.GlobalSlots, Index) <> Code.Missing then
+    return Tail;
+  end if;
+
+  Code.SetSlot(State, Code.GlobalSlots, Index, cast 0 as uint64);
+  const Prog: Program.Module := Code.Program();
+  return Add(Prog, Marks, Queue, Tail, Prog.Globals[cast Index as int64].Initializer);
+end function;
+
+function Seed(State: Mem.Address; Marks: Mem.Address; Queue: Mem.Address): uint64;
+begin
+  const Prog: Program.Module := Code.Program();
+  var Tail: uint64 := Add(Prog, Marks, Queue, cast 0 as uint64, Prog.Entry);
+  if Prog.Debugging and (Tail <> Code.Missing) then
+    const Session: uint64 := Code.Slot(State, Code.EntryRoutines, Routines.DebugSessionEntry);
+    if Session <> Code.Missing then
+      Tail := Add(Prog, Marks, Queue, Tail, Session);
+    end if;
+  end if;
+
+  var Index: int64 := 0;
+  while (Index < Prog.Globals.Length()) and (Tail <> Code.Missing) do
+    if not Droppable(Prog, Prog.Globals[Index]) then
+      Tail := AddGlobal(State, Marks, Queue, Tail, cast Index as uint64);
+    end if;
+
+    Index := Index + 1;
+  end while;
+
+  return Tail;
+end function;
+
+function AddGraph(
+  State: Mem.Address;
+  Marks: Mem.Address;
+  Queue: Mem.Address;
+  Tail: uint64;
+  GraphIndex: uint64
+): uint64;
+begin
+  if Code.Slot(State, Code.GraphOffsets, GraphIndex) <> Code.Missing then
+    return Tail;
+  end if;
+
+  Code.SetSlot(State, Code.GraphOffsets, GraphIndex, cast 0 as uint64);
+  const Prog: Program.Module := Code.Program();
+  const GraphItem: Program.Graph := Prog.Graphs[cast GraphIndex as int64];
+  var Past: uint64 := Tail;
+  var Index: int64 := 0;
+  while (Index < GraphItem.Nodes.Length()) and (Past <> Code.Missing) do
+    Past := Add(Prog, Marks, Queue, Past, GraphItem.Nodes[Index].Target);
+    Index := Index + 1;
+  end while;
+
+  return Past;
+end function;
+
+procedure NumberGlobals(State: Mem.Address);
+begin
+  const Count: uint64 := cast Code.Program().Globals.Length() as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  var Slot: uint64 := cast 0 as uint64;
+  while Index < Count do
+    if Code.Slot(State, Code.GlobalSlots, Index) <> Code.Missing then
+      Code.SetSlot(State, Code.GlobalSlots, Index, Slot);
+      Slot := Slot + cast 1 as uint64;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Code.Put(State, Code.GlobalCount, Slot);
+end procedure;
+
+// Mark reachable routines in Marks, one byte per routine. Record graph selection and the dense
+// global slot map in State. Return the flags shifted left with bit 0 set, or zero on failure.
+public function Find(State: Mem.Address; Marks: Mem.Address): uint64;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Count: uint64 := cast Prog.Routines.Length() as uint64;
+  const Queue: Mem.Address := Mem.Allocate(Count * cast 8 as uint64 + cast 8 as uint64);
+  if Queue = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+
+  Mem.Zero(Marks, Count);
+  var Past: uint64 := Seed(State, Marks, Queue);
+
+  var Flags: uint64 := cast 0 as uint64;
+  var Read: uint64 := cast 0 as uint64;
+  while (Read < Past) and (Past <> Code.Missing) do
+    const RoutineIndex: uint64 := Mem.LoadU64(Queue, Read * cast 8 as uint64);
+    const Routine: Program.Routine := Prog.Routines[cast RoutineIndex as int64];
+    const Graph: Ssa.Graph := Routine.Graph;
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if Past = Code.Missing then
+          break;
+        end if;
+
+        const Kind: uint64 := Step.Kind;
+        if Kind = Op.RunGraph then
+          Flags := Flags or ParallelWork;
+          Past := AddGraph(State, Marks, Queue, Past, Step.Aux0);
+        elsif (Kind in [Op.RunBatch, Op.TaskCall, Op.GenerateParallel]) then
+          Flags := Flags or ParallelWork;
+          if (Kind = Op.TaskCall) and (Step.Aux0 = cast 13 as uint64) then
+            Code.Put(State, Code.IndependentScopes, cast 1 as uint64);
+          end if;
+        elsif (Kind in [Op.CallCPointer, Op.CSymbol, Op.CLibraryHandle])
+          or ((Kind = Op.CallC) and not Routine.Runtime and not Program.WorkerMath(Prog, Step.Aux0))
+        then
+          Code.Put(State, Code.ApplicationForeignCalls, cast 1 as uint64);
+        elsif Kind = Op.GlobalPlace then
+          Flags := Flags or GlobalPlaces;
+          Past := AddGlobal(State, Marks, Queue, Past, Step.Aux0);
+        elsif (Kind = Op.GlobalGet) or (Kind = Op.GlobalSet) then
+          Past := AddGlobal(State, Marks, Queue, Past, Step.Aux0);
+        elsif Kind = Op.CCallback then
+          Code.Put(State, Code.ManagedCallbacks, cast 1 as uint64);
+          Code.SetSlot(State, Code.CallbackSignatures, Step.Aux0, Step.Aux1);
+          Past := Add(Prog, Marks, Queue, Past, Step.Aux0);
+        elsif (Kind = Op.Call) or (Kind = Op.RuntimeCallback) then
+          const Callee: uint64 := Stubs.SelectedRoutine(State, Step.Aux0);
+          Past := Add(Prog, Marks, Queue, Past, Callee);
+        elsif Kind = Op.MakeClosure then
+          Past := Add(Prog, Marks, Queue, Past, Step.Aux0);
+        elsif Kind = Op.MakeAggregate then
+          const Release: uint64 := Types.ReleaseIndex(Prog, Graph.ValueTypes[Step.Destination]);
+          if Release <> cast 0 as uint64 then
+            Past := Add(Prog, Marks, Queue, Past, Release - cast 1 as uint64);
+          end if;
+        elsif Kind = Op.MakeOwnedObject then
+          if Step.Aux0 = Op.MakeClosure then
+            Past := Add(Prog, Marks, Queue, Past, Step.Aux1);
+          elsif Step.Aux0 = Op.MakeAggregate then
+            const Release: uint64 := Types.ReleaseIndex(Prog, Graph.ValueTypes[Step.Destination]);
+            if Release <> cast 0 as uint64 then
+              Past := Add(Prog, Marks, Queue, Past, Release - cast 1 as uint64);
+            end if;
+          end if;
+        end if;
+      end for;
+    end for;
+
+    Read := Read + cast 1 as uint64;
+  end while;
+
+  Mem.Free(Queue);
+  if Past = Code.Missing then
+    return cast 0 as uint64;
+  end if;
+
+  NumberGlobals(State);
+  return (Flags shl cast 1 as uint64) or cast 1 as uint64;
+end function;
+
+end unit;
+

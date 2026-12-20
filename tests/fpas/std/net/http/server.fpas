@@ -1,0 +1,177 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#tests)
+
+unit Tests.Fpas.Std.Net.Http.Server;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Net.Sockets as Net;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+
+const Deadline: uint64 := 4000;
+
+// One request and the corresponding reply fragments.
+public type Step = record
+  // Exact wire request. {port} is replaced with the assigned port.
+  public Expected: string;
+  // Response fragments to send in order.
+  public Parts: array of string;
+  // Delay the first response byte to test a shared redirect deadline.
+  public DelayMs: int64 := 0;
+  // Pause between fragments to exercise incremental reads.
+  public Fragmented: boolean := false;
+  // Hold the connection open until the test finishes its exchange.
+  public Hold: boolean := false;
+end record;
+
+// Port publication and completion signals for one scripted server.
+public type Channels = record
+  // Published once the listener is available.
+  public Ports: Mailboxes.Mailbox of uint16;
+  // Sent after a client has completed a timeout test.
+  public Stop: Mailboxes.Mailbox of boolean;
+end record;
+
+// Reply script and its coordination handles.
+public type Script = record
+  // Steps in connection order.
+  public Steps: array of Step;
+  // Shared signal channels.
+  public Signals: Channels;
+end record;
+
+type Scenario = record
+  public Steps: array of Step;
+  public Check: procedure(Port: uint16);
+end record;
+
+// Open channels for one server.
+public function NewChannels(): Channels;
+begin
+  return Channels(Ports := Mailboxes.Open(1), Stop := Mailboxes.Open(1));
+end function;
+
+// Format a loopback URL with the assigned port.
+public function Url(Port: uint16; Path: string): string;
+begin
+  return 'http://127.0.0.1:' + Format.UInt64(cast Port as uint64, Format.Radix.Decimal) + Path;
+end function;
+
+// Wait for the port of a started server.
+public function PortOf(Signals: Channels): uint16;
+begin
+  case Mailboxes.Receive(Signals.Ports, Deadline) of
+    when Mailboxes.Delivery.Received(const Port: uint16):
+      return Port;
+    when Mailboxes.Delivery.Closed, Mailboxes.Delivery.TimedOut:
+      panic('HTTP test server did not start');
+  end case;
+end function;
+
+procedure ReadRequest(Peer: Net.TcpStream; Expected: string);
+begin
+  const Bytes: array of uint8 := Expected.ToUtf8Bytes();
+  var Received: array of uint8 := [];
+  while Received.Length() < Bytes.Length() do
+    const Chunk: array of uint8 := Net.Read(Peer, 16384, Deadline).Unwrap();
+    if Chunk.Length() = 0 then
+      panic('HTTP test connection ended before the complete request');
+    end if;
+
+    Received := Received + Chunk;
+  end while;
+
+  Assert.Equal(Bytes, Received);
+end procedure;
+
+procedure SendReply(Peer: Net.TcpStream; Item: Step);
+begin
+  if Item.DelayMs > 0 then
+    discard Timers.Sleep(Time.FromMilliseconds(Item.DelayMs)).Unwrap();
+  end if;
+
+  for Part: string in Item.Parts do
+    const Bytes: array of uint8 := Part.ToUtf8Bytes();
+    var Offset: int64 := 0;
+    while Offset < Bytes.Length() do
+      const Sent: uint64 := Net.Write(
+        Peer,
+        Arrays.Slice(Bytes, Offset, Bytes.Length() - Offset),
+        Deadline
+      ).Unwrap();
+      if Sent = 0 then
+        panic('HTTP test server write made no progress');
+      end if;
+
+      Offset := Offset + cast Sent as int64;
+    end while;
+
+    if Item.Fragmented then
+      discard Timers.Sleep(Time.FromMilliseconds(6)).Unwrap();
+    end if;
+  end for;
+end procedure;
+
+// Listen on IPv4 loopback and serve all steps.
+public function Serve(Work: Script): result of (boolean, Net.SocketError);
+begin
+  using const Listener: Net.TcpListener := try Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  const Port: uint16 := try Net.LocalPort(Listener);
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Send(Work.Signals.Ports, Port));
+  const Number: string := Format.UInt64(cast Port as uint64, Format.Radix.Decimal);
+  for Item: Step in Work.Steps do
+    using const Peer: Net.TcpStream := try Net.Accept(Listener, Deadline);
+    ReadRequest(Peer, Strings.Replace(Item.Expected, '{port}', Number));
+    SendReply(Peer, Item);
+    if Item.Hold then
+      Assert.Equal(
+        Mailboxes.Delivery.Received(true),
+        Mailboxes.Receive(Work.Signals.Stop, Deadline)
+      );
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Wait for a scripted server and verify that it served every expected request.
+public procedure CheckFinished(Worker: Tasks.Handle of (boolean, Net.SocketError));
+begin
+  const Expected: option of result of (boolean, Net.SocketError) := Some(Ok(true));
+  Assert.Equal(Expected, Tasks.Join(Worker));
+end procedure;
+
+function Run(Scope: Tasks.Scope; TestCase: Scenario): result of (boolean, Net.SocketError);
+begin
+  const Signals: Channels := NewChannels();
+  const Worker: Tasks.Handle of (boolean, Net.SocketError) := Tasks.Start(
+    Scope, function(): result of (boolean, Net.SocketError) begin
+      return Serve(Script(Steps := TestCase.Steps, Signals := Signals));
+    end function
+  );
+  TestCase.Check(PortOf(Signals));
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Send(Signals.Stop, true));
+  CheckFinished(Worker);
+  return Ok(true);
+end function;
+
+// Run Check against a server and wait for every mock exchange to finish.
+public procedure Execute(Steps: array of Step; Check: escaping procedure(Port: uint16));
+begin
+  Assert.IsTrue(
+    Tasks.Run(
+      function(WithinScope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+        return Run(WithinScope, Scenario(Steps := Steps, Check := Check));
+      end function, 1
+    ).Unwrap()
+  );
+end procedure;
+
+end unit;
+

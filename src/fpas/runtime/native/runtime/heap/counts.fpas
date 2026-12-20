@@ -1,0 +1,107 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#reference-counts)
+
+unit Native.Runtime.Heap.Counts;
+
+uses Native.Runtime.Abi.Raw as Raw;
+uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Native.Runtime.Output as Output;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// ObjectState is zero off the work list, one for deferred drops and two for fields
+// that still need acquisition. States three and four belong to trial deletion.
+// State five marks a drop from the destruction of a direct parent.
+
+// Report an invalid count transition without allocating or starting another transfer.
+@Rt.Routine
+public procedure Fail(Message: Mem.Address);
+begin
+  const Prefix: Mem.Address := Messages.ArcPrefix();
+  discard Output.WriteError(Prefix, Text.TextLength(Prefix));
+  discard Output.WriteError(Message, Text.TextLength(Message));
+  discard Output.WriteError(Mem.Text(#10), cast 1 as uint64);
+  Raw.ImmediateExit(cast 1 as int32);
+end procedure;
+
+// Give a zeroed ObjectAddress a construction hold. Link it into the batch at Base and Offset.
+@Rt.Routine
+public procedure Create(Base: Mem.Address; Offset: uint64; ObjectAddress: Mem.Address);
+begin
+  Mem.StoreU64(ObjectAddress, Layout.ObjectStrong, cast 1 as uint64);
+  Mem.StoreU64(ObjectAddress, Layout.ObjectDrops, cast 1 as uint64);
+  Mem.StoreU8(ObjectAddress, Layout.ObjectState, cast 2 as uint8);
+  Mem.StoreAddress(ObjectAddress, Layout.ObjectPending, Mem.LoadAddress(Base, Offset));
+  Mem.StoreAddress(Base, Offset, ObjectAddress);
+end procedure;
+
+// Acquire one initialized reference to ObjectAddress. A dead target cannot be revived.
+@Rt.Routine
+public procedure Retain(ObjectAddress: Mem.Address);
+begin
+  const Count: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectStrong);
+  if Count = cast 0 as uint64 then
+    Fail(Mem.Text('retain of dead object'));
+  elsif Count = cast $ffffffffffffffff as uint64 then
+    Fail(Mem.Text('strong count overflow'));
+  end if;
+
+  Mem.StoreU64(ObjectAddress, Layout.ObjectStrong, Count + cast 1 as uint64);
+end procedure;
+
+// Record a changed edge set for ObjectAddress in Heap. Repeated writes coalesce.
+@Rt.Routine
+public procedure Publish(Heap: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  if Mem.LoadU8(ObjectAddress, Layout.ObjectState) = cast 0 as uint8 then
+    Mem.StoreAddress(
+      ObjectAddress,
+      Layout.ObjectPending,
+      Mem.LoadAddress(Heap, Layout.HeapPending)
+    );
+    Mem.StoreAddress(Heap, Layout.HeapPending, ObjectAddress);
+  end if;
+
+  Mem.StoreU8(ObjectAddress, Layout.ObjectState, cast 2 as uint8);
+end procedure;
+
+// Defer the release of one old reference to ObjectAddress in Heap until all destinations exist.
+@Rt.Routine
+public procedure Defer(Heap: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  if Mem.LoadU8(ObjectAddress, Layout.ObjectState) = cast 0 as uint8 then
+    Mem.StoreAddress(
+      ObjectAddress,
+      Layout.ObjectPending,
+      Mem.LoadAddress(Heap, Layout.HeapPending)
+    );
+    Mem.StoreAddress(Heap, Layout.HeapPending, ObjectAddress);
+    Mem.StoreU8(ObjectAddress, Layout.ObjectState, cast 1 as uint8);
+  end if;
+  const Count: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectDrops);
+  if Count >= Mem.LoadU64(ObjectAddress, Layout.ObjectStrong) then
+    Fail(Mem.Text('unbalanced deferred drop'));
+  end if;
+
+  Mem.StoreU64(ObjectAddress, Layout.ObjectDrops, Count + cast 1 as uint64);
+end procedure;
+
+// Drop Amount holds of ObjectAddress. Only a zero transition adds work to Heap's release list.
+@Rt.Routine
+public procedure Drop(Heap: Mem.Address; ObjectAddress: Mem.Address; Amount: uint64);
+begin
+  const Count: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectStrong);
+  if (Count = cast 0 as uint64) or (Amount > Count) then
+    Fail(Mem.Text('strong count underflow'));
+  end if;
+
+  Mem.StoreU64(ObjectAddress, Layout.ObjectStrong, Count - Amount);
+  if Count = Amount then
+    Mem.StoreAddress(ObjectAddress, Layout.ObjectPending, Mem.LoadAddress(Heap, Layout.HeapDead));
+    Mem.StoreAddress(Heap, Layout.HeapDead, ObjectAddress);
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,266 @@
+// [Documentation](../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Model;
+
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Decimal as Decimal;
+uses Std.Text.Regex as Regex;
+
+// Supported JSON Schema dialects.
+public type Dialect = enum
+  // JSON Schema Draft 2020-12 (https://json-schema.org/draft/2020-12/schema).
+  Draft2020_12;
+end enum;
+
+// Resource and safety bounds enforced during schema compilation and validation.
+public type Limits = record
+  // Maximum number of $ref / $dynamicRef hops along a single validation path.
+  public MaxRefHops: int64 := 64;
+  // Maximum recursive schema evaluation depth.
+  public MaxDepth: int64 := 128;
+  // Maximum validation issues collected before truncating the report.
+  public MaxDiagnostics: int64 := 64;
+  // Maximum base-10 exponent span permitted during exact multipleOf division.
+  public MaxExponentSpan: int64 := 1024;
+end record;
+
+// A caller-supplied external schema document bound to a known base URI.
+public type ExternalDocument = record
+  // Absolute base URI under which Document is registered (without fragment).
+  public BaseUri: string;
+  // Parsed JSON document for the external schema.
+  public Document: Json.JsonDocument;
+end record;
+
+// Options controlling schema compilation and validation behavior.
+public type CompileOptions = record
+  // Optional base URI for the root schema when it does not declare an absolute $id.
+  public BaseUri: option of string := None;
+  // Local reference documents available to $ref and $dynamicRef without network access.
+  public ExternalDocuments: array of ExternalDocument := [];
+  // Bounds on reference hops, depth, diagnostics, and numeric division.
+  public Limits: Limits := Limits();
+  // When true, evaluate known Draft 2020-12 format keywords as assertions.
+  // Default is false (annotation-only per Draft 2020-12).
+  public FormatAssertion: boolean := false;
+  // When FormatAssertion is true and a format name is unknown, fail compilation if false
+  // or ignore the unknown format as an annotation if true.
+  public AllowUnknownFormats: boolean := true;
+end record;
+
+// Failure to parse, inspect, or compile a JSON Schema document.
+public type SchemaError = error
+  // Input bytes are not valid UTF-8 JSON.
+  InvalidJson(Position: int64; Message: string);
+  // Schema document violates Draft 2020-12 syntax or keyword type rules.
+  InvalidSchema(Location: string; Keyword: string; Message: string);
+  // Schema requires a dialect, vocabulary, or regex feature not supported by this implementation.
+  UnsupportedFeature(Location: string; Keyword: string; Message: string);
+  // A $ref or $dynamicRef could not be resolved against local definitions or supplied documents.
+  UnresolvedRef(Location: string; Reference: string; Message: string);
+  // A compilation or safety limit was exceeded.
+  LimitExceeded(Location: string; Message: string);
+end error;
+
+// One validation failure at an instance location and schema location.
+public type ValidationIssue = record
+  // RFC 6901 JSON Pointer to the failing value in the instance (empty string for root).
+  public InstanceLocation: string;
+  // Schema location (JSON Pointer or URI with fragment) of the failing keyword.
+  public SchemaLocation: string;
+  // Name of the keyword that failed (for example 'type', 'required', 'minimum').
+  public Keyword: string;
+  // Human-readable diagnostic message.
+  public Message: string;
+end record;
+
+// Result of validating one JSON instance against a compiled schema.
+public type ValidationReport = record
+  // True when the instance satisfies the schema and no limit was exceeded.
+  public Valid: boolean := true;
+  // True when additional issues were omitted because MaxDiagnostics was reached.
+  public Truncated: boolean := false;
+  // Present when validation aborted early due to a recursion, reference, cycle, or numeric limit.
+  public LimitReached: option of string := None;
+  // Collected validation issues in evaluation order.
+  public Issues: array of ValidationIssue := [];
+end record;
+
+// A parsed JSON Schema document that preserves its original JSON structure and unknown annotations.
+public type SchemaDocument = record
+  // Underlying parsed JSON document (boolean or object at Root).
+  public Document: Json.JsonDocument;
+  // Identified JSON Schema dialect.
+  public Dialect: Dialect;
+  // Explicit $schema URI when present in the root object.
+  public SchemaUri: option of string;
+end record;
+
+public type PropertyEntry = record
+  public Name: string;
+  public SchemaNode: int64;
+end record;
+
+public type PatternEntry = record
+  public Source: string;
+  public Compiled: Regex.Pattern;
+  public SchemaNode: int64;
+end record;
+
+public type DependentRequiredEntry = record
+  public Name: string;
+  public Required: array of string;
+end record;
+
+public type DependentSchemaEntry = record
+  public Name: string;
+  public SchemaNode: int64;
+end record;
+
+public type AnchorEntry = record
+  public Name: string;
+  public SchemaNode: int64;
+end record;
+
+public type ResourceEntry = record
+  public BaseUri: string;
+  public DocIndex: int64;
+  public RootJsonNode: int64;
+  public RootSchemaNode: int64;
+  public Anchors: array of AnchorEntry := [];
+  public DynamicAnchors: array of AnchorEntry := [];
+end record;
+
+public type NodeKind = enum
+  BoolNode;
+  ObjectNode;
+end enum;
+
+// Bitmask constants for JSON Schema 'type' keyword.
+public function TypeNullBit(): int64;
+begin
+  return 1;
+end function;
+
+public function TypeBooleanBit(): int64;
+begin
+  return 2;
+end function;
+
+public function TypeObjectBit(): int64;
+begin
+  return 4;
+end function;
+
+public function TypeArrayBit(): int64;
+begin
+  return 8;
+end function;
+
+public function TypeNumberBit(): int64;
+begin
+  return 16;
+end function;
+
+public function TypeStringBit(): int64;
+begin
+  return 32;
+end function;
+
+public function TypeIntegerBit(): int64;
+begin
+  return 64;
+end function;
+
+public type CompiledNode = record
+  public Kind: NodeKind := NodeKind.ObjectNode;
+  public BoolAllow: boolean := true;
+  public DocIndex: int64 := 0;
+  public JsonNode: int64 := 0;
+  public Location: string := '#';
+  public BaseUri: string := '';
+  public ResourceIndex: int64 := 0;
+
+  // Core references.
+  public RefUri: option of string := None;
+  public DynamicRefUri: option of string := None;
+  public DynamicRefFragment: option of string := None;
+
+  // Validation: generic.
+  public HasTypeMask: boolean := false;
+  public TypeMask: int64 := 0;
+  public ConstJsonNode: option of int64 := None;
+  public HasEnum: boolean := false;
+  public EnumJsonNodes: array of int64 := [];
+
+  // Validation: numbers.
+  public MultipleOf: option of Decimal.Number := None;
+  public Minimum: option of Decimal.Number := None;
+  public Maximum: option of Decimal.Number := None;
+  public ExclusiveMinimum: option of Decimal.Number := None;
+  public ExclusiveMaximum: option of Decimal.Number := None;
+
+  // Validation: strings.
+  public MinLength: option of int64 := None;
+  public MaxLength: option of int64 := None;
+  public HasPattern: boolean := false;
+  public PatternSource: string := '';
+  public PatternCompiled: option of Regex.Pattern := None;
+  public FormatName: option of string := None;
+
+  // Validation: arrays.
+  public MinItems: option of int64 := None;
+  public MaxItems: option of int64 := None;
+  public UniqueItems: boolean := false;
+  public MinContains: option of int64 := None;
+  public MaxContains: option of int64 := None;
+
+  // Validation: objects.
+  public MinProperties: option of int64 := None;
+  public MaxProperties: option of int64 := None;
+  public Required: array of string := [];
+  public DependentRequired: array of DependentRequiredEntry := [];
+
+  // Applicator: composition and conditionals.
+  public AllOf: array of int64 := [];
+  public AnyOf: array of int64 := [];
+  public OneOf: array of int64 := [];
+  public NotSchema: option of int64 := None;
+  public IfSchema: option of int64 := None;
+  public ThenSchema: option of int64 := None;
+  public ElseSchema: option of int64 := None;
+
+  // Applicator: arrays.
+  public PrefixItems: array of int64 := [];
+  public ItemsSchema: option of int64 := None;
+  public ContainsSchema: option of int64 := None;
+
+  // Applicator: objects.
+  public Properties: array of PropertyEntry := [];
+  public PatternProperties: array of PatternEntry := [];
+  public AdditionalProperties: option of int64 := None;
+  public PropertyNames: option of int64 := None;
+  public DependentSchemas: array of DependentSchemaEntry := [];
+
+  // Unevaluated vocabulary.
+  public UnevaluatedProperties: option of int64 := None;
+  public UnevaluatedItems: option of int64 := None;
+end record;
+
+// A compiled, reusable JSON Schema validator.
+public type CompiledSchema = record
+  public Dialect: Dialect := Dialect.Draft2020_12;
+  public RootNode: int64 := 0;
+  public Options: CompileOptions := CompileOptions();
+  public Documents: array of Json.JsonDocument := [];
+  public Nodes: array of CompiledNode := [];
+  public Resources: array of ResourceEntry := [];
+end record;
+
+public function Draft2020_12Uri(): string;
+begin
+  return 'https://json-schema.org/draft/2020-12/schema';
+end function;
+
+end unit;
+

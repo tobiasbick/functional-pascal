@@ -1,0 +1,161 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/pickers.md)
+
+unit Std.Ui.Gui.Pickers.Dates;
+
+uses Std.Interop.C as C;
+uses Std.Time.Calendar as Calendar;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Layout.Native as Layout;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Pickers.Native as Native;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+
+function Day(D: Inputs.Date): result of (Calendar.Date, Calendar.CalendarError);
+begin
+  return Calendar.MakeDate(cast D.Year as int64, cast D.Month as int64, cast D.Day as int64);
+end function;
+
+function Valid(R: P.DateRange): boolean;
+begin
+  if R.First = Inputs.Date() then
+    return R.Last = Inputs.Date();
+  end if;
+  const First: result of (Calendar.Date, Calendar.CalendarError) := Day(R.First);
+  if First is Error(_) then
+    return false;
+  end if;
+
+  if R.Last = Inputs.Date() then
+    return true;
+  end if;
+
+  return case Day(R.Last) of
+    when Ok(const Last: Calendar.Date): Calendar.DayNumber(
+      First.Unwrap()
+    ) <= Calendar.DayNumber(Last);
+    when Error(_): false;
+  end case;
+end function;
+
+// Choose an inclusive date range in a popup. Use Id for identity, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
+public procedure DateRangePicker of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Value: P.DateRange;
+  Style: P.RangeStyle;
+  Change: function(Value: P.DateRange): TMsg
+);
+begin
+  if not Valid(Value) then
+    Frame.Failure := Some('Invalid DateRangePicker value or options.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  using const Options: C.Block of Native.RangeOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.RangeOptions(
+      Label := Text.OptionalText(var Frame, Style.Label),
+      Placeholder := Text.OptionalText(var Frame, Style.Placeholder),
+      Width := Layout.Extent(Style.Width),
+      NoPresets := Style.NoPresets
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  var Next: P.DateRange := Value;
+  const Changed: boolean := Native.DateRangePicker(
+    Frame.Ui,
+    Key.Unwrap(),
+    var Next,
+    Options.Address()
+  );
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+end procedure;
+
+// Select dates in an inline calendar. Use Id for identity, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
+public procedure RangeCalendar of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Value: P.DateRange;
+  Style: int32;
+  Change: function(Value: P.DateRange): TMsg
+);
+begin
+  if not Valid(Value) or (Style < 1) or (Style > 2) then
+    Frame.Failure := Some('Invalid RangeCalendar value or options.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+  var Next: P.DateRange := Value;
+  const Changed: boolean := Native.RangeCalendar(Frame.Ui, Key.Unwrap(), var Next, Style);
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+end procedure;
+
+// Choose hours and minutes in a popup. Use Id for identity, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
+public procedure TimePicker of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Value: P.Clock;
+  Style: P.TimeStyle;
+  Change: function(Value: P.Clock): TMsg
+);
+begin
+  if (Value.Hour < 0) or (Value.Hour > 23) or (Value.Minute < 0) or (Value.Minute > 59)
+    or (Style.MinuteStep < 0) or (Style.MinuteStep > 60)
+  then
+    Frame.Failure := Some('Invalid TimePicker value or options.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  using const Options: C.Block of Native.TimeOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.TimeOptions(
+      Label := Text.OptionalText(var Frame, Style.Label),
+      TwelveHour := Style.TwelveHour,
+      MinuteStep := Style.MinuteStep,
+      Width := Layout.Extent(Style.Width)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  var Next: P.Clock := Value;
+  const Changed: boolean := Native.TimePicker(
+    Frame.Ui,
+    Key.Unwrap(),
+    var Next.Hour,
+    var Next.Minute,
+    Options.Address()
+  );
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+end procedure;
+
+end unit;
+

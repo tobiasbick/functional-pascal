@@ -1,0 +1,209 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+
+unit Native.Runtime.Host.Filesystem.Handles.RootPosix;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Handles.Posix as Handles;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Metadata as Metadata;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Native.Runtime.Text as Text;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function OpenStream(Fd: int32): Mem.Address external LibC name 'fdopendir';
+
+@Rt.Routine
+function NextEntry(Stream: Mem.Address): Mem.Address external LibC name 'readdir';
+
+@Rt.Routine
+function CloseStream(Stream: Mem.Address): int32 external LibC name 'closedir';
+
+@Rt.Routine
+function MakeDirectory(
+  Parent: int32;
+  Leaf: Mem.Address;
+  Mode: uint32
+): int32 external LibC name 'mkdirat';
+
+@Rt.Routine
+function Descriptor(Parent: Mem.Address): int32;
+begin
+  return cast (Mem.AddressBits(Parent) - cast 1 as uint64) as int32;
+end function;
+
+@Rt.Routine
+function Directory(Parent: Mem.Address; Leaf: Mem.Address; Reply: Mem.Address): int32;
+begin
+  const Fd: int32 := Os.OpenAt(Descriptor(Parent), Leaf, cast 720896 as int32, cast 0 as uint32); // DIRECTORY | NOFOLLOW | CLOEXEC.
+  if Fd < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  return Fd;
+end function;
+
+// Open a real child directory relative to Parent without following the final link.
+@Rt.Routine
+public function OpenParent(Parent: Mem.Address; Leaf: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Fd: int32 := Directory(Parent, Leaf, Reply);
+  return if Fd < cast 0 as int32 then
+    Mem.NullAddress
+  else
+    Os.FileAddress(Fd)
+  end if;
+end function;
+
+// Open an owned file reader at Leaf relative to Parent with the requested Mode.
+@Rt.Routine
+public function OpenFile(
+  Parent: Mem.Address;
+  Leaf: Mem.Address;
+  Mode: uint64;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  const Fd: int32 := Os.OpenAt(Descriptor(Parent), Leaf, Handles.Flags(Mode), cast 438 as uint32);
+  if Fd < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return Mem.NullAddress;
+  end if;
+
+  return Handles.Adopt(Fd, Mode, Reply);
+end function;
+
+// Store metadata for the final Leaf below Parent in Reply.
+@Rt.Routine
+public procedure Stat(Parent: Mem.Address; Leaf: Mem.Address; Reply: Mem.Address);
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if LinuxStat.At(Descriptor(Parent), Leaf, Info, cast 256 as int32) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  else
+    Metadata.Describe(Reply, Info, Leaf, Text.TextLength(Leaf));
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure Collect(Stream: Mem.Address; Names: Mem.Address; Reply: Mem.Address; Cancel: Mem.Address);
+begin
+  while true do
+    if Workers.Requested(Cancel) then
+      Faults.Local(Reply, cast 4 as uint64);
+      return;
+    end if;
+
+    Faults.Clear();
+    const Entry: Mem.Address := NextEntry(Stream);
+    if Entry = Mem.NullAddress then
+      const Code: uint64 := Faults.Last();
+      if Code <> cast 0 as uint64 then
+        Faults.Native(Reply, Code);
+      end if;
+
+      return;
+    end if;
+    const Leaf: Mem.Address := Addressing.At(Entry, cast 19 as uint64);
+    const Count: uint64 := Text.TextLength(Leaf);
+    const Dot: boolean := Count <= cast 2 as uint64 and Mem.LoadU8(
+      Leaf,
+      cast 0 as uint64
+    ) = cast 46 as uint8
+      and (Count = cast 1 as uint64 or Mem.LoadU8(Leaf, cast 1 as uint64) = cast 46 as uint8);
+    if not Dot then
+      if not Utf8.Valid(Leaf, Count) then
+        Faults.Local(Reply, cast 10 as uint64);
+        return;
+      end if;
+
+      Text.AppendBytes(Names, Leaf, Count + cast 1 as uint64);
+      if Text.Failed(Names) then
+        Faults.Local(Reply, cast 2 as uint64);
+        return;
+      end if;
+    end if;
+  end while;
+end procedure;
+
+// Append the child names of Leaf below Parent to Names. Use Parent itself if Leaf is null.
+// Check Cancel between entries and report failures in Reply.
+@Rt.Routine
+public procedure List(
+  Parent: Mem.Address;
+  Leaf: Mem.Address;
+  Names: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Fd: int32 := Directory(
+    Parent, if Leaf = Mem.NullAddress then
+      Mem.Text('.')
+    else
+      Leaf
+    end if, Reply
+  );
+  if Fd < cast 0 as int32 then
+    return;
+  end if;
+  const Stream: Mem.Address := OpenStream(Fd);
+  if Stream = Mem.NullAddress then
+    Faults.Native(Reply, Faults.Last());
+    discard Os.Close(Fd);
+    return;
+  end if;
+
+  Collect(Stream, Names, Reply, Cancel);
+  if CloseStream(Stream) <> cast 0 as int32 and not Faults.Failed(Reply) then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+
+// Create or unlink Leaf relative to Parent according to Mode. Report failures in Reply.
+@Rt.Routine
+public procedure Change(Parent: Mem.Address; Leaf: Mem.Address; Mode: uint64; Reply: Mem.Address);
+begin
+  const Fd: int32 := Descriptor(Parent);
+  const Code: int32 := if Mode = cast 0 as uint64 then
+    MakeDirectory(Fd, Leaf, cast 511 as uint32)
+  else
+    Os.UnlinkAt(
+      Fd, Leaf, if Mode = cast 2 as uint64 then
+        cast 512 as int32
+      else
+        cast 0 as int32
+      end if
+    )
+  end if;
+  if Code <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+
+// Rename Source below Parent to the unused Leaf below Destination. Report failures in Reply.
+@Rt.Routine
+public procedure Move(
+  Parent: Mem.Address;
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Leaf: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  if not Os.RenameExclusive(Descriptor(Parent), Source, Descriptor(Destination), Leaf) then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+
+end unit;
+

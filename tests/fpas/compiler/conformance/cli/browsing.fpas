@@ -1,0 +1,166 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.Browsing;
+
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Sample: string := 'program Demo;'#13#10'procedure Outer();'#13#10'  procedure Inner(Name: string);'#13#10'  begin'#13#10'    // ü Name'#13#10'    discard ''Name'';'#13#10'  end procedure;'#13#10'begin null; end procedure;'#13#10'begin null; end;'#13#10;
+
+// Run a command and require a clean error stream.
+function Run(Base: string; Args: array of string; Status: int64): string;
+begin
+  const Item: Harness.Execution := Harness.Compiler(Base, Args, Status);
+  Assert.Equal('', Item.Diagnostic);
+  return Item.Output;
+end function;
+
+@Test.Fact
+procedure SearchFiltersUseTokensAndDeclarations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'space here.fpas', Sample + 'end program;');
+  Harness.Write(Work.Directory, 'fpas.workspace', 'broken manifest');
+  const Args: array of string := ['search', 'Name', '--kind'];
+  const Comments: string := Run(Work.Directory, Args + ['comment', '--json', '--context', '1'], 0);
+  Harness.ExpectText(
+    Comments,
+    ['"line":5,"column":11', '"context":[', '"line":4', '"line":6', '"totalCount":1']
+  );
+  Assert.ContainsText('space here.fpas:6:14:', Run(Work.Directory, Args + ['string'], 0));
+  Assert.ContainsText(
+    'space here.fpas:3:19:',
+    Run(Work.Directory, ['search', '^Na.e$', '--regex', '--kind', 'parameter'], 0)
+  );
+  Assert.ContainsText(
+    '"column":11',
+    Run(Work.Directory, ['search', 'N[a]me', '--path', 'space here.fpas', '--regex', '--json'], 0)
+  );
+  Assert.ContainsText(
+    'Invalid regular expression',
+    Run(Work.Directory, ['search', '[', '--regex', '--json'], 2)
+  );
+end procedure;
+
+@Test.Fact
+procedure ReadAndOutlineRecoverNestedDeclarations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'demo.fpas', Sample);
+  const Outline: string := Run(Work.Directory, ['query', 'outline', 'demo.fpas', '--json'], 1);
+  Harness.ExpectText(
+    Outline,
+    [
+      '"symbol":"Demo.Outer.Inner"',
+      '"line":3',
+      '"endLine":7',
+      'procedure Inner(Name: string);',
+      '"diagnostics":[{',
+      '"code":"FP1300"'
+    ]
+  );
+  const Selected: string := Run(
+    Work.Directory,
+    ['read', 'demo.fpas', '--symbol', 'Outer.Inner', '--json'],
+    1
+  );
+  Harness.ExpectText(Selected, ['"line":3', '"line":7', '"totalCount":5']);
+  Assert.DoesNotContainText('"line":8,', Selected);
+  Harness.Write(Work.Directory, 'demo.fpas', Sample + 'end program;');
+  Assert.ContainsText(
+    '3-7    procedure Inner',
+    Run(Work.Directory, ['query', 'outline', 'demo.fpas'], 0)
+  );
+  Assert.ContainsText(
+    '5 |     // ü Name',
+    Run(Work.Directory, ['read', 'demo.fpas', '--around', '5', '--context', '0'], 0)
+  );
+  discard Run(Work.Directory, ['read', 'demo.fpas', '--lines', '3:2', '--json'], 2);
+end procedure;
+
+@Test.Fact
+procedure FilesApplyGlobsTestsAndIgnoreRules();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Directory.Create(Harness.Join(Work.Directory, 'tests')).Unwrap();
+  Harness.Write(Work.Directory, '.gitignore', '*.tmp'#10'/draft.md'#10);
+  Harness.Write(Work.Directory, 'draft.md', 'needle');
+  Harness.Write(Work.Directory, 'page.md', 'needle');
+  Harness.Write(Work.Directory, 'tests/check.fpas', '// needle');
+  Harness.Write(Work.Directory, 'tests/a.tmp', 'needle');
+  const Tree: string := Run(Work.Directory, ['files', '--tree', '--tests'], 0);
+  Harness.ExpectText(Tree, ['tests/', '  check.fpas']);
+  Assert.DoesNotContainText('a.tmp', Tree);
+  Assert.DoesNotContainText('page.md', Tree);
+  Assert.ContainsText(
+    '"items":["page.md"]',
+    Run(Work.Directory, ['files', '--glob', '*.md', '--json'], 0)
+  );
+  Assert.ContainsText('"totalCount":2', Run(Work.Directory, ['search', 'needle', '--json'], 0));
+  Harness.Write(
+    Work.Directory,
+    'app.fpasproj',
+    '{"version":1,"name":"sample","kind":"program","entry":"tests/main.fpas"}'
+  );
+  Harness.Write(Work.Directory, 'tests/main.fpas', 'program Sample; begin null; end; end program;');
+  Assert.ContainsText(
+    'main.fpas',
+    Run(Work.Directory, ['files', '--project', 'app.fpasproj', '--glob', 'tests/**/*.fpas'], 0)
+  );
+end procedure;
+
+@Test.Fact
+procedure SearchAndReadADeclarationInAnIncompleteProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'broken.fpasproj', '{');
+  Harness.Write(
+    Work.Directory,
+    'problem.fpas',
+    'unit Problems;'#10'procedure Report();'#10'begin'#10'  discard ''Duplicate name'';'#10'end procedure;'#10
+  );
+  Harness.Write(Work.Directory, 'problem_test.fpas', '// Duplicate name');
+  const Search: string := Run(Work.Directory, ['search', 'Duplicate name', '--json'], 0);
+  Harness.ExpectText(Search, ['problem.fpas', '"line":4', 'problem_test.fpas', '"totalCount":2']);
+  Assert.ContainsText(
+    'problem_test.fpas',
+    Run(Work.Directory, ['search', 'Duplicate name', '--tests'], 0)
+  );
+  const Outline: string := Run(Work.Directory, ['query', 'outline', 'problem.fpas', '--json'], 1);
+  Harness.ExpectText(Outline, ['Problems.Report', '"endLine":5', '"diagnostics":[{']);
+  const Routine: string := Run(
+    Work.Directory,
+    ['read', 'problem.fpas', '--symbol', 'Report', '--json'],
+    1
+  );
+  Harness.ExpectText(Routine, ['procedure Report();', 'Duplicate name', 'end procedure;']);
+end procedure;
+
+@Test.Fact
+procedure ReadPagesRejectStaleAndUnrelatedCursors();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'notes.md', 'one'#10'two'#10'three'#10);
+  const Args: array of string := ['read', 'notes.md', '--lines', '2:3', '--json', '--limit', '1'];
+  const First: string := Run(Work.Directory, Args, 0);
+  Assert.ContainsText('"line":2,"text":"two"', First);
+  const Doc: Json.JsonDocument := Json.Parse(First.ToUtf8Bytes()).Unwrap();
+  const Key: int64 := Fields.Field(Doc, Doc.Root, 'nextCursor');
+  const Token: string := case Doc.GetNode(Key).Value of
+    when Json.JsonValue.StringValue(const Value: string): Value;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _): '';
+  end case;
+  const Next: array of string := Args + ['--cursor', Token];
+  Assert.ContainsText('"line":3,"text":"three"', Run(Work.Directory, Next, 0));
+  discard Run(Work.Directory, ['files', '--cursor', Token, '--json'], 2);
+  Harness.Write(Work.Directory, 'notes.md', 'new'#10'two'#10'three'#10);
+  Assert.ContainsText('"status":"stale"', Run(Work.Directory, Next, 2));
+end procedure;
+
+end unit;
+

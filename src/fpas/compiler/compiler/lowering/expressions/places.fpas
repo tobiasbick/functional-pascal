@@ -1,0 +1,144 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Places;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Targets.Context as Checked;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+// The storage of the binding that a checked place starts at.
+public type Storage = record
+  // Register, global slot, or borrow register of the binding.
+  public Slot: int64;
+  // Type ID of the complete binding.
+  public Layout: int64;
+  // Whether Slot is a global slot.
+  public IsGlobal: boolean := false;
+  // Whether Slot holds a borrow of the storage.
+  public IsBorrow: boolean := false;
+end record;
+
+// The operand and the value type of one step into a record, an array, or a dictionary.
+public type Selection = record
+  // Field index, or the register of the index value.
+  public Operand: int64;
+  // Type ID of the selected value.
+  public Layout: int64;
+  // Whether the step selects a record field.
+  public IsField: boolean;
+end record;
+
+// Return the storage of the checked place Target. Position is the byte offset of the designator.
+public function Root(Target: Model.Place; Position: int64): Storage;
+begin
+  const World: Model.WorkspaceSemantics := Checked.Workspace();
+  const Entry: Model.Symbol := Model.SymbolAt(World, Target.Root);
+  Origin.At(Position);
+  const Found: Sym.Symbol := if Entry.OwnerUnit = Checked.UnitId() then
+    Bindings.Lookup(Entry.Name)
+  else
+    Sym.ImportedSymbol(Checked.UnitKey(World, World.Units[Entry.OwnerUnit]) + '.' + Entry.Name)
+  end if;
+  case Found of
+    when Sym.Symbol.Binding(const Slot: int64, const Layout: int64, const IsGlobal: boolean, true):
+      return Storage(Slot := Slot, Layout := Layout, IsGlobal := IsGlobal);
+    when Sym.Symbol.Borrow(const Slot: int64, const Layout: int64):
+      return Storage(Slot := Slot, Layout := Layout, IsBorrow := true);
+    when Sym.Symbol.Binding(_, _, _, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _), Sym.Symbol.Hidden, Sym.Symbol.Routine(_):
+      Origin.FailAt(Position, 'The place ' + Entry.Name + ' has no writable storage');
+  end case;
+end function;
+
+// Resolve the checked step Step on a value of type Described. CompileExpression reads an index.
+public function Select(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Step: Model.PlaceStep;
+  Described: int64
+): Selection;
+begin
+  const Item: Nodes.Node := Syntax.Read(Tree, Step.NodeId);
+  if Step.Kind = Model.PlaceKind.FieldStep then
+    const Field: int64 := TypeSymbols.RecordField(Described, Step.Name, Item.NameStart);
+    return Selection(
+      Operand := Field,
+      Layout := TypeSymbols.RecordOf(Described).FieldTypes[Field],
+      IsField := true
+    );
+  end if;
+  const IsDictionary: boolean := ImageTypes.TypePart(Described, 0) = ImageWire.KindDictionary;
+  const IndexType: int64 := if IsDictionary then
+    ImageTypes.TypePart(Described, 1)
+  else
+    ImageWire.Int64Type
+  end if;
+  Args.Typed(CompileExpression, Tree, Item.LastChild, IndexType, 'Index has a different type');
+  return Selection(
+    Operand := Val.ResultRegister,
+    Layout := ImageTypes.TypePart(
+      Described, if IsDictionary then
+        2
+      else
+        1
+      end if
+    ),
+    IsField := false
+  );
+end function;
+
+// Return the register of the checked place for var argument VarArgId in Tree.
+// CompileExpression reads index values. Wanted is the parameter layout.
+public function ReadVarArgument(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  VarArgId: int64;
+  Wanted: int64
+): int64;
+begin
+  const Item: Nodes.Node := Syntax.Read(Tree, VarArgId);
+  const Target: Model.Place := Checked.Place(Item.FirstChild);
+  const Start: Storage := Root(Target, Item.StartByte);
+  var Place: int64 := Start.Slot;
+  var Layout: int64 := Start.Layout;
+  if not Start.IsBorrow then
+    Place := ImageRoutines.AddRegisterRole(Layout, ImageWire.RolePlace);
+    const Open: int64 := if Start.IsGlobal then
+      ImageWire.OpGlobalPlace
+    else
+      ImageWire.OpLocalPlace
+    end if;
+    discard ImageRoutines.Emit(Open, Place, Start.Slot, 0, 0);
+  end if;
+
+  for Step: Model.PlaceStep in Target.Steps do
+    const Part: Selection := Select(CompileExpression, Tree, Step, Layout);
+    const Inner: int64 := ImageRoutines.AddRegisterRole(Part.Layout, ImageWire.RolePlace);
+    const Enter: int64 := if Part.IsField then
+      ImageWire.OpFieldPlace
+    else
+      ImageWire.OpIndexPlace
+    end if;
+    discard ImageRoutines.Emit(Enter, Inner, Place, Part.Operand, 0);
+    Place := Inner;
+    Layout := Part.Layout;
+  end for;
+
+  if Layout <> Wanted then
+    Origin.FailAt(Item.StartByte, 'var argument has a different type');
+  end if;
+
+  return Place;
+end function;
+
+end unit;
+

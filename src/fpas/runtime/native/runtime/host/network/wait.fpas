@@ -1,0 +1,331 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-tcp.md#event-loop)
+
+unit Native.Runtime.Host.Network.Wait;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Events as Events;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Network.Abi as Abi;
+uses Native.Runtime.Host.Network.Sockets as Os;
+uses Native.Runtime.Host.Waiting as Time;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+library Winsock
+  windows 'ws2_32.dll';
+end library;
+
+@Rt.Routine
+function CreateEvent(): Mem.Address external Winsock name 'WSACreateEvent';
+
+@Rt.Routine
+function CloseEvent(Event: Mem.Address): int32 external Winsock name 'WSACloseEvent';
+
+@Rt.Routine
+function SelectEvents(
+  File: Abi.Descriptor;
+  Event: Mem.Address;
+  Mask: int32
+): int32 external Winsock name 'WSAEventSelect';
+
+@Rt.Routine
+function Enumerate(
+  File: Abi.Descriptor;
+  Event: Mem.Address;
+  Signals: Mem.Address
+): int32 external Winsock name 'WSAEnumNetworkEvents';
+
+@Rt.Routine
+function CreateWait(
+  Callback: Mem.Address;
+  Context: Mem.Address;
+  Environment: Mem.Address
+): Mem.Address external Kernel name 'CreateThreadpoolWait';
+
+@Rt.Routine
+procedure SetWait(
+  Waiter: Mem.Address;
+  Event: Mem.Address;
+  Timeout: Mem.Address
+) external Kernel name 'SetThreadpoolWait';
+
+@Rt.Routine
+procedure DrainWait(
+  Waiter: Mem.Address;
+  Cancel: int32
+) external Kernel name 'WaitForThreadpoolWaitCallbacks';
+
+@Rt.Routine
+procedure CloseWait(Waiter: Mem.Address) external Kernel name 'CloseThreadpoolWait';
+
+@Rt.Routine
+function WaitOne(
+  Event: Mem.Address;
+  Timeout: uint32
+): uint32 external Kernel name 'WaitForSingleObject';
+
+@Rt.Routine
+function Post(
+  Queue: Mem.Address;
+  Count: uint32;
+  Key: uint64;
+  Event: Mem.Address
+): int32 external Kernel name 'PostQueuedCompletionStatus';
+
+@Rt.Routine
+procedure Signal(Instance: Mem.Address; Queue: Mem.Address; Waiter: Mem.Address; Status: uint32);
+begin
+  // The packet only wakes the dispatcher. It does not contain a pointer to the waiting task.
+  discard Post(Queue, cast 0 as uint32, cast 0 as uint64, Mem.NullAddress);
+end procedure;
+#endif
+// Return shared transfer state for File, or null on allocation failure.
+// Winsock shares one event, one thread pool wait and any unconsumed notifications.
+@Rt.Routine
+public function CreateState(File: Abi.Descriptor): Mem.Address;
+begin
+#if target.os = 'windows'
+  const Size: uint64 := cast 56 as uint64;
+#else
+  const Size: uint64 := cast 32 as uint64;
+#endif
+  const State: Mem.Address := Mem.Allocate(Size);
+  if State <> Mem.NullAddress then
+    Mem.Zero(State, Size);
+    Mem.StoreU64(State, cast 0 as uint64, cast File as uint64);
+  end if;
+
+  return State;
+end function;
+
+// Initialize a transfer's State with its readiness Interest and optional Shared socket state.
+@Rt.Routine
+public procedure Prepare(State: Mem.Address; Interest: uint64; Shared: Mem.Address);
+begin
+  Mem.StoreAddress(State, cast 0 as uint64, Mem.NullAddress);
+  Mem.StoreU64(State, cast 16 as uint64, Interest);
+  Mem.StoreAddress(State, cast 24 as uint64, Shared);
+end procedure;
+
+// Register File for the interest in State and report any failure in Reply.
+// Winsock needs the registration before connect or the retry of a blocked transfer.
+@Rt.Routine
+public function Arm(File: Abi.Descriptor; State: Mem.Address; Reply: Mem.Address): boolean;
+begin
+#if target.os = 'windows'
+  const Shared: Mem.Address := Mem.LoadAddress(State, cast 24 as uint64);
+  var Mask: uint64 := Mem.LoadU64(State, cast 16 as uint64);
+  if Shared <> Mem.NullAddress then
+    Mask := Abi.Readable() or Abi.Writable();
+    const Users: uint64 := Mem.LoadU64(Shared, cast 24 as uint64);
+    if Users <> cast 0 as uint64 then
+      Mem.StoreU64(Shared, cast 24 as uint64, Users + cast 1 as uint64);
+      Mem.Copy(State, Addressing.At(Shared, cast 32 as uint64), cast 16 as uint64);
+      return true;
+    end if;
+  end if;
+  const Queue: Mem.Address := Events.Open();
+  if Queue = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return false;
+  end if;
+  const Event: Mem.Address := CreateEvent();
+  if Event = Mem.NullAddress then
+    Os.Fault(Reply, Os.Last());
+    return false;
+  end if;
+  const Waiter: Mem.Address := CreateWait(Mem.Callback(Signal), Queue, Mem.NullAddress);
+  if Waiter = Mem.NullAddress then
+    discard CloseEvent(Event);
+    Faults.Local(Reply, cast 2 as uint64);
+    return false;
+  end if;
+
+  if SelectEvents(File, Event, cast Mask as int32) <> cast 0 as int32 then
+    Os.Fault(Reply, Os.Last());
+    CloseWait(Waiter);
+    discard CloseEvent(Event);
+    return false;
+  end if;
+
+  Mem.StoreAddress(State, cast 0 as uint64, Event);
+  Mem.StoreAddress(State, cast 8 as uint64, Waiter);
+  if Shared <> Mem.NullAddress then
+    Mem.StoreU64(Shared, cast 24 as uint64, cast 1 as uint64);
+    Mem.Copy(Addressing.At(Shared, cast 32 as uint64), State, cast 16 as uint64);
+    Mem.StoreU64(Shared, cast 48 as uint64, cast 0 as uint64);
+  end if;
+
+  Events.AddWait();
+  SetWait(Waiter, Event, Mem.NullAddress);
+#endif
+  return true;
+end function;
+
+// Drop File's registration in State if present. Drain callbacks before releasing the event.
+@Rt.Routine
+public procedure Disarm(File: Abi.Descriptor; State: Mem.Address);
+begin
+#if target.os = 'windows'
+  const Event: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  if Event = Mem.NullAddress then
+    return;
+  end if;
+  const Shared: Mem.Address := Mem.LoadAddress(State, cast 24 as uint64);
+  if Shared <> Mem.NullAddress then
+    const Users: uint64 := Mem.LoadU64(Shared, cast 24 as uint64) - cast 1 as uint64;
+    Mem.StoreU64(Shared, cast 24 as uint64, Users);
+    if Users <> cast 0 as uint64 then
+      return;
+    end if;
+  end if;
+  const Waiter: Mem.Address := Mem.LoadAddress(State, cast 8 as uint64);
+  SetWait(Waiter, Mem.NullAddress, Mem.NullAddress);
+  DrainWait(Waiter, cast 1 as int32);
+  discard Events.Drive(cast 0 as uint64);
+  CloseWait(Waiter);
+  discard SelectEvents(File, Mem.NullAddress, cast 0 as int32);
+  discard CloseEvent(Event);
+  Events.RemoveWait();
+#endif
+end procedure;
+
+#if target.os = 'windows'
+@Rt.Routine
+function Ready(File: Abi.Descriptor; State: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const Event: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  const Shared: Mem.Address := Mem.LoadAddress(State, cast 24 as uint64);
+  const Interest: uint64 := Mem.LoadU64(State, cast 16 as uint64);
+  if Shared <> Mem.NullAddress then
+    const Pending: uint64 := Mem.LoadU64(Shared, cast 48 as uint64);
+    if (Pending and Interest) <> cast 0 as uint64 then
+      // Keep only the opposite data bit. A close notification is consumed once.
+      Mem.StoreU64(Shared, cast 48 as uint64, Pending and (Interest xor cast 35 as uint64));
+      return true;
+    end if;
+  end if;
+
+  if WaitOne(Event, cast 0 as uint32) <> cast 0 as uint32 then
+    return false;
+  end if;
+  const Signals: Mem.Address := Mem.Stack(48);
+  if Enumerate(File, Event, Signals) <> cast 0 as int32 then
+    Os.Fault(Reply, Os.Last());
+  elsif Shared <> Mem.NullAddress then
+    const Bits: uint64 := Objects.ReadU32(Signals, cast 0 as uint64);
+    const Other: uint64 := Bits and (Interest xor cast 3 as uint64);
+    if Other <> cast 0 as uint64 and Mem.LoadU64(Shared, cast 24 as uint64) > cast 1 as uint64 then
+      Mem.StoreU64(Shared, cast 48 as uint64, Mem.LoadU64(Shared, cast 48 as uint64) or Other);
+      Execution.Advance();
+    end if;
+
+    SetWait(Mem.LoadAddress(State, cast 8 as uint64), Event, Mem.NullAddress);
+    return (Bits and Interest) <> cast 0 as uint64;
+  elsif Interest = Abi.Connected() then
+    const Code: uint64 := Objects.ReadU32(Signals, cast 20 as uint64); // FD_CONNECT error.
+    if Code <> cast 0 as uint64 then
+      Os.Fault(Reply, Code);
+    end if;
+  else
+    // The operation can block again after this readiness notification.
+    SetWait(Mem.LoadAddress(State, cast 8 as uint64), Event, Mem.NullAddress);
+  end if;
+
+  return true;
+end function;
+#endif
+// Wait for File using State within Timeout from Started. Report failure in Reply.
+// The caller disarms State after the last attempt.
+@Rt.Routine
+public function Await(
+  File: Abi.Descriptor;
+  State: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  const Shared: Mem.Address := Mem.LoadAddress(State, cast 24 as uint64);
+#if target.os = 'windows'
+  const Deadline: uint64 := Time.Deadline(Started, Timeout);
+  while not Time.Stopping(Reply) do
+    if Shared <> Mem.NullAddress and Mem.LoadU8(Shared, cast 16 as uint64) <> cast 0 as uint8 then
+      Faults.Local(Reply, cast 7 as uint64);
+      return false;
+    end if;
+
+    discard Events.Drive(cast 0 as uint64);
+    if Ready(File, State, Reply) then
+      return not Faults.Failed(Reply);
+    end if;
+    const Budget: uint64 := Time.TimeLeft(Started, Timeout, Reply);
+    if Budget = cast 0 as uint64 then
+      Faults.Local(Reply, cast 3 as uint64);
+      return false;
+    end if;
+
+    if Execution.Active() = Mem.NullAddress then
+      discard Events.Drive(Budget);
+    else
+      Execution.ParkUntil(Deadline);
+    end if;
+  end while;
+
+  return false;
+#else
+  return Time.FileReady(
+    Shared,
+    File,
+    Mem.LoadU64(State, cast 16 as uint64),
+    Started,
+    Timeout,
+    Reply
+  );
+#endif
+end function;
+
+// After native error Code, retry File within Timeout from Started or fail Reply.
+// Keep Event armed across retries until the caller disarms it.
+@Rt.Routine
+public function Retry(
+  File: Abi.Descriptor;
+  Event: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Code: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  if not (Os.Pending(Code) or Os.Interrupted(Code)) then
+    Os.Fault(Reply, Code);
+    return false;
+  end if;
+
+  if Time.TimeLeft(Started, Timeout, Reply) = cast 0 as uint64 then
+    Faults.Local(Reply, cast 3 as uint64);
+    return false;
+  end if;
+
+  if Os.Interrupted(Code) then
+    return true;
+  end if;
+
+#if target.os = 'windows'
+  if Mem.LoadAddress(Event, cast 0 as uint64) = Mem.NullAddress then
+    // Retry once after subscribing so readiness between the first call and Arm cannot be lost.
+    return Arm(File, Event, Reply);
+  end if;
+#endif
+  return Await(File, Event, Started, Timeout, Reply);
+end function;
+
+end unit;
+

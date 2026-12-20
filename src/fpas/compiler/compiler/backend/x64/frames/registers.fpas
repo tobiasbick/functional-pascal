@@ -1,0 +1,172 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-layout.md#register-arguments)
+
+unit Compiler.Backend.X64.Frames.Registers;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+function IntegerWord(Id: uint64): boolean;
+begin
+  return Op.IsMachineInt(Id) or (Id = Op.TypeBoolean) or (Id = Op.TypeChar);
+end function;
+
+function Eligible(Graph: Ssa.Graph): boolean;
+begin
+  if Graph.Runtime or Graph.Debugging or (Graph.CaptureCount <> 0)
+    or (Graph.ParameterCount < 1) or (Graph.ParameterCount >
+    cast Encoding.ArgumentRegisters as int64)
+    or ((Graph.ResultType <> Op.TypeVoid) and not IntegerWord(Graph.ResultType))
+  then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Graph.ParameterCount - 1 do
+    if (Graph.EntryRoles[I] <> Op.RoleValue) or not IntegerWord(Graph.EntryTypes[I]) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return the register arity of each direct call target in the final Graphs.
+// Zero keeps the argument array. Specialized routines have their own indices.
+public function Analyze(Graphs: array of Ssa.Graph): array of int64;
+ensures (Arities: array of int64): Arities.Length() = Graphs.Length();
+begin
+  var Arities: array of int64 := array.CreateFilled(Graphs.Length(), 0);
+  for Graph: Ssa.Graph in Graphs do
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if (Step.Kind = Op.Call) and (Step.Aux0 < cast Graphs.Length() as uint64) then
+          const Id: int64 := cast Step.Aux0 as int64;
+          Arities[Id] := Graphs[Id].ParameterCount;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  for Id: int64 := 0 to Arities.Length() - 1 do
+    if (Arities[Id] > 0) and not Eligible(Graphs[Id]) then
+      Arities[Id] := 0;
+    end if;
+  end for;
+
+  return Arities;
+end function;
+
+// Return the alternate entry index of Routine for Count argument words, or zero.
+// Register entries and result buffer entries cannot share a result type.
+public function Target(Arities: array of int64; Routine: uint64; Count: int64): uint64;
+requires Count >= 0;
+begin
+  if (Count > 0) and (Routine < cast Arities.Length() as uint64)
+    and (Arities[cast Routine as int64] = Count)
+  then
+    return Routine + cast Arities.Length() as uint64;
+  end if;
+
+  return cast 0 as uint64;
+end function;
+
+// For direct integer recursion, identify producers of the next call's first word
+// or the value passed to the return sequence. Allocation checks the last use.
+public function Destinations(Graph: Ssa.Graph): array of int64;
+requires Graph.Blocks.Length() > 0;
+ensures (Locations: array of int64): Locations.Length() = Graph.ValueTypes.Length();
+begin
+  var Locations: array of int64 := array.CreateFilled(Graph.ValueTypes.Length(), -1);
+  for Body: Ssa.Block in Graph.Blocks do
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      const Id: int64 := Step.Destination;
+      if (Id < 0) or not (Step.Kind in [Op.Add, Op.Sub, Op.BitAnd, Op.BitOr, Op.BitXor])
+        or not (Graph.ValueTypes[Id] in [Op.TypeInt64, Op.TypeUInt64])
+      then
+        continue;
+      end if;
+
+      if I + 1 < Body.Operations.Length() then
+        const Next: Ssa.Instruction := Body.Operations[I + 1];
+        if (Next.Kind = Op.Call) and (Next.Inputs.Length() > 0) and (Next.Inputs[0] = Id) then
+          Locations[Id] := cast Encoding.Arg0 as int64;
+        end if;
+      elsif (Body.Terminator = Op.TermReturn) and (Body.Operand = Id) then
+        Locations[Id] := cast Encoding.Arg0 as int64;
+      end if;
+    end for;
+  end for;
+
+  return Locations;
+end function;
+
+// Emit the array entry in State for indirect callers. Load argument zero last
+// because its register holds the address of all Count words until then.
+public procedure Unpack(State: Mem.Address; Count: int64);
+requires (State <> Mem.NullAddress) and (Count > 0) and (Count <=
+  cast Encoding.ArgumentRegisters as int64);
+begin
+  for I: int64 := Count - 1 downto 0 do
+    Encoding.IndirectOp(
+      State, cast $8b as uint64, Encoding.ArgumentRegister(cast I as uint64),
+      Encoding.Arg0, cast I as uint64 * Layout.WordSize
+    );
+  end for;
+end procedure;
+
+// Check the selected instructions of a closed integer recursion. R8 and R9
+// must be free on both sides of each recursive call, including at the return.
+public function PreservesContext(Graph: Machine.Routine): boolean;
+requires Graph.Blocks.Length() > 0;
+begin
+  if Graph.ParameterCount > cast Encoding.ArgumentRegisters as int64 - 2 then
+    return false;
+  end if;
+
+  for Body: Machine.Block in Graph.Blocks do
+    for Step: Machine.Instruction in Body.Operations do
+      if not (Step.Form in [
+        Machine.Form.Immediate, Machine.Form.Constant, Machine.Form.Move, Machine.Form.BooleanNot,
+        Machine.Form.WordArithmetic, Machine.Form.WordBits, Machine.Form.WordCompare,
+        Machine.Form.BranchCompare, Machine.Form.DirectCall
+      ])
+      then
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+// Load the execution pointer and hook state into R8 and R9 at an external
+// entry or after a runtime hook. Preserve argument registers and the result.
+public procedure LoadContext(State: Mem.Address);
+requires State <> Mem.NullAddress;
+begin
+  Encoding.Address(State, Encoding.R11, Code.TargetExecutionCells, cast 0 as uint64);
+  Encoding.IndirectOp(
+    State,
+    cast $8b as uint64,
+    Encoding.R8,
+    Encoding.R11,
+    Layout.TaskStateCurrent
+  );
+  Encoding.IndirectOp(State, cast $8b as uint64, Encoding.R9, Encoding.R11, Layout.TaskStateHooks);
+  Encoding.IndirectOp(State, cast $0b as uint64, Encoding.R9, Encoding.R11, Layout.TaskStateActive);
+end procedure;
+
+// Set ZF in the emitted code when neither a task nor a hook is active.
+public procedure TestContext(State: Mem.Address);
+requires State <> Mem.NullAddress;
+begin
+  Encoding.RegisterOp(State, cast $85 as uint64, Encoding.R9, Encoding.R9);
+end procedure;
+
+end unit;
+

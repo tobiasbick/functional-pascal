@@ -1,0 +1,81 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program SsaClosuresFixture;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+function FormatInt(Value: int64): string;
+begin
+  if Value = 0 then
+    return '0';
+  end if;
+
+  var Remaining: int64 := Value;
+  var Digits: string := '';
+  while Remaining > 0 do
+    Digits := string.FromCodePoint(48 + (Remaining mod 10)) + Digits;
+    Remaining := Remaining div 10;
+  end while;
+
+  return Digits;
+end function;
+
+function Scale(X: int64): int64;
+begin
+  return X * 3 + 1;
+end function;
+
+function KeepEven(X: int64): boolean;
+begin
+  return (X mod 2) = 0;
+end function;
+
+function SumPair(Acc: int64; Item: int64): int64;
+begin
+  return Acc + Item;
+end function;
+
+function ApplyOverflow(X: int64; F: function(V: int64): int64): int64;
+begin
+  return F(X);
+end function;
+
+function AddOne(V: int64): int64;
+begin
+  return V + 1;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() > 0) and (Args[0] = 'trap') then
+    Console.WriteLn(FormatInt(ApplyOverflow(9223372036854775807, AddOne)));
+    return;
+  end if;
+
+  const Bias: int64 := 7;
+  const Generated: array of int64 := array.Generate(
+    2000,
+    function(I: int64): int64 begin
+      return I + Bias;
+    end function
+  );
+  const Labels: array of string := array.Generate(
+    400,
+    function(I: int64): string begin
+      return 'v' + FormatInt(I);
+    end function
+  );
+  const Mapped: array of int64 := Arrays.Map(Generated, Scale);
+  const Filtered: array of int64 := Arrays.Filter(Mapped, KeepEven);
+  const Sorted: array of int64 := Arrays.Sort([5, 2, 9, 1, 7]);
+  const Folded: int64 := Arrays.Fold(Sorted, 0, SumPair);
+  Console.WriteLn(
+    FormatInt(Generated.Length()) + ' ' + FormatInt(Filtered.Length()) + ' ' +
+    FormatInt(Folded) + ' ' + Labels[399]
+  );
+end;
+
+end program;
+

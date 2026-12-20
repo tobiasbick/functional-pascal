@@ -1,0 +1,81 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-terminal-sessions)
+
+program TerminalAttachments;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function SetStandard(
+  Which: uint32;
+  Handle: Mem.Address
+): int32 external Kernel32 name 'SetStdHandle';
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function OpenFile(Name: Mem.Address; Flags: int32): int32 external LibC name 'open';
+
+@Rt.Routine
+function Duplicate(Source: int32; Destination: int32): int32 external LibC name 'dup2';
+
+@Rt.Routine
+function CloseFile(Source: int32): int32 external LibC name 'close';
+#endif
+@Rt.Routine
+function Redirect(StandardInput: boolean): boolean;
+begin
+#if target.os = 'windows'
+  const Which: uint32 := if StandardInput then
+    cast 4294967286 as uint32
+  else
+    cast 4294967285 as uint32
+  end if;
+  return SetStandard(Which, Mem.NullAddress) <> cast 0 as int32;
+#else
+  const Which: int32 := if StandardInput then
+    cast 0 as int32
+  else
+    cast 1 as int32
+  end if;
+  const File: int32 := OpenFile(Mem.Text('/dev/null'), cast 2 as int32);
+  if File < cast 0 as int32 then
+    return false;
+  end if;
+  const Redirected: boolean := Duplicate(File, Which) = Which;
+  discard CloseFile(File);
+  return Redirected;
+#endif
+end function;
+
+begin
+  const StandardInput: boolean := Process.Arguments()[0] = 'input';
+  if not Redirect(StandardInput) then
+    Process.SetExitCode(2);
+    return;
+  end if;
+  const Expected: Console.IoError := if StandardInput then
+    Console.IoError.TerminalInputRequired
+  else
+    Console.IoError.TerminalOutputRequired
+  end if;
+  case Console.OpenTerminal() of
+    when Error(const Actual: Console.IoError) if Actual = Expected:
+      null;
+    when Error(_), Ok(_):
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

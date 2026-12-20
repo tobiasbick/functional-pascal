@@ -1,0 +1,20 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#runtime-diagnostics)
+
+program RuntimeTrace;
+
+function Leaf(Divisor: int64): int64;
+begin
+  return 42 div Divisor;
+end function;
+
+function Middle(): int64;
+begin
+  return Leaf(0) + 1;
+end function;
+
+begin
+  discard Middle();
+end;
+
+end program;
+

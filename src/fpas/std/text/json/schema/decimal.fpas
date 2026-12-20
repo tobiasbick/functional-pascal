@@ -1,0 +1,525 @@
+// [Documentation](../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Decimal;
+
+uses Std.Math.Integer as Integer;
+
+// Exact base-10 number normalized so Digits has no leading or trailing zeros.
+// Zero is represented as Neg = false, Digits = [], Exp = 0.
+public type Number = record
+  // True for negative nonzero numbers.
+  public Neg: boolean := false;
+  // Significant digits in most significant order.
+  public Digits: array of uint8 := [];
+  // Power of ten applied to Digits, bounded to the signed magnitude of int64.
+  public Exp: int64 := 0;
+  // Exact magnitude of a long exponent. Exp keeps its sign.
+  Wide: array of uint8 := [];
+end record;
+
+// Normalize a long exponent in its original base without expanding its power of ten.
+// The decimal point and any trailing zeros change only the low end of the exponent.
+function Adjust(Raw: array of uint8; Start: int64; Change: int64): array of uint8;
+begin
+  var Digits: array of uint8 := Raw[Start..Raw.Length() - 1];
+  var Carry: int64 := Change;
+  for I: int64 := Digits.Length() - 1 downto 0 do
+    const Sum: int64 := cast Digits[I] as int64 - 48 + Carry;
+    var Rest: int64 := Sum mod 10;
+    Carry := Sum div 10;
+    if Rest < 0 then
+      Rest := Rest + 10;
+      Carry := Carry - 1;
+    end if;
+
+    Digits[I] := cast Rest as uint8;
+  end for;
+
+  // Change is at most the length of the significand. It can change the width by one.
+  if Carry <> 0 then
+    return [cast Carry as uint8] + Digits;
+  elsif Digits[0] = 0 then
+    return Digits[1..Digits.Length() - 1];
+  end if;
+
+  return Digits;
+end function;
+
+// Parse a validated JSON number spelling into an exact normalized decimal number.
+public function Parse(Text: string): option of Number;
+begin
+  const Raw: array of uint8 := Text.ToUtf8Bytes();
+  if Raw.Length() = 0 then
+    return None;
+  end if;
+
+  var Pos: int64 := 0;
+  var Neg: boolean := false;
+  if Raw[Pos] = 45 then
+    Neg := true;
+    Pos := Pos + 1;
+  end if;
+
+  if Pos >= Raw.Length() then
+    return None;
+  end if;
+
+  const Start: int64 := Pos;
+  while (Pos < Raw.Length()) and (Raw[Pos] >= 48) and (Raw[Pos] <= 57) do
+    Pos := Pos + 1;
+  end while;
+
+  if Pos = Start then
+    return None;
+  end if;
+
+  const Point: int64 := Pos;
+  var FracDigits: int64 := 0;
+  if (Pos < Raw.Length()) and (Raw[Pos] = 46) then
+    Pos := Pos + 1;
+    while (Pos < Raw.Length()) and (Raw[Pos] >= 48) and (Raw[Pos] <= 57) do
+      Pos := Pos + 1;
+    end while;
+
+    FracDigits := Pos - Point - 1;
+    if FracDigits = 0 then
+      return None;
+    end if;
+  end if;
+
+  const Past: int64 := Pos;
+  var ExpStart: int64 := Raw.Length();
+  var ExpNeg: boolean := false;
+  if (Pos < Raw.Length()) and ((Raw[Pos] = 101) or (Raw[Pos] = 69)) then
+    Pos := Pos + 1;
+    if (Pos < Raw.Length()) and ((Raw[Pos] = 45) or (Raw[Pos] = 43)) then
+      ExpNeg := Raw[Pos] = 45;
+      Pos := Pos + 1;
+    end if;
+
+    if Pos = Raw.Length() then
+      return None;
+    end if;
+
+    while (Pos < Raw.Length()) and (Raw[Pos] = 48) do
+      Pos := Pos + 1;
+    end while;
+
+    ExpStart := Pos;
+    while (Pos < Raw.Length()) and (Raw[Pos] >= 48) and (Raw[Pos] <= 57) do
+      Pos := Pos + 1;
+    end while;
+  end if;
+
+  if Pos <> Raw.Length() then
+    return None;
+  end if;
+
+  // Trim the significand in the input. Copy only its significant digits.
+  var First: int64 := Start;
+  while (First < Past) and ((Raw[First] = 48) or (First = Point)) do
+    First := First + 1;
+  end while;
+
+  if First = Past then
+    return Some(Number());
+  end if;
+
+  var Last: int64 := Past - 1;
+  var Change: int64 := -FracDigits;
+  while (Raw[Last] = 48) or (Last = Point) do
+    if Last <> Point then
+      Change := Change + 1;
+    end if;
+
+    Last := Last - 1;
+  end while;
+
+  var Digits: array of uint8 := [];
+  for I: int64 := First to Last do
+    if I <> Point then
+      Digits := Digits + [Raw[I] - 48];
+    end if;
+  end for;
+
+  // Eighteen digits leave room in int64 for the adjustment and for comparisons.
+  var Exp: int64 := 0;
+  if Raw.Length() - ExpStart <= 18 then
+    for I: int64 := ExpStart to Raw.Length() - 1 do
+      Exp := Exp * 10 + cast (Raw[I] - 48) as int64;
+    end for;
+
+    Exp := if ExpNeg then
+      Change - Exp
+    else
+      Change + Exp
+    end if;
+    if (Exp > -1000000000000000000) and (Exp < 1000000000000000000) then
+      return Some(Number(Neg := Neg, Digits := Digits, Exp := Exp));
+    end if;
+  end if;
+
+  const Wide: array of uint8 := Adjust(
+    Raw, ExpStart, if ExpNeg then
+      -Change
+    else
+      Change
+    end if
+  );
+  var Magnitude: int64 := 0;
+  for D: uint8 in Wide do
+    if Magnitude > (9223372036854775807 - cast D as int64) div 10 then
+      Magnitude := 9223372036854775807;
+      break;
+    end if;
+
+    Magnitude := Magnitude * 10 + cast D as int64;
+  end for;
+
+  Exp := if ExpNeg then
+    -Magnitude
+  else
+    Magnitude
+  end if;
+  if Wide.Length() <= 18 then
+    return Some(Number(Neg := Neg, Digits := Digits, Exp := Exp));
+  end if;
+
+  return Some(Number(Neg := Neg, Digits := Digits, Exp := Exp, Wide := Wide));
+end function;
+
+// Return true when N is mathematically zero.
+public function IsZero(N: Number): boolean;
+begin
+  return N.Digits.Length() = 0;
+end function;
+
+// Return true when N is strictly greater than zero.
+public function IsPositive(N: Number): boolean;
+begin
+  return (N.Digits.Length() > 0) and (not N.Neg);
+end function;
+
+// Return true when N has no fractional part (for example 1, 1.0, or 1e2).
+public function IsInteger(N: Number): boolean;
+begin
+  return (N.Digits.Length() = 0) or (N.Exp >= 0);
+end function;
+
+// Convert a non-negative integer value into int64 when it fits.
+public function ToNonNegativeInt(N: Number): option of int64;
+begin
+  if N.Neg or (not IsInteger(N)) then
+    return None;
+  end if;
+
+  if N.Digits.Length() = 0 then
+    return Some(0);
+  end if;
+
+  if N.Exp > 19 - N.Digits.Length() then
+    return None;
+  end if;
+
+  var Value: int64 := 0;
+  const Limit: int64 := 9223372036854775807;
+  for D: uint8 in N.Digits do
+    const Digit: int64 := cast D as int64;
+    if Value > (Limit - Digit) div 10 then
+      return None;
+    end if;
+
+    Value := Value * 10 + Digit;
+  end for;
+
+  for Step: int64 := 1 to N.Exp do
+    if Value > Limit div 10 then
+      return None;
+    end if;
+
+    Value := Value * 10;
+  end for;
+
+  return Some(Value);
+end function;
+
+function CompareIntegers of T(Left: T; Right: T): int64;
+where T: Integral;
+begin
+  if Left < Right then
+    return -1;
+  elsif Left > Right then
+    return 1;
+  end if;
+
+  return 0;
+end function;
+
+// Compare significands whose leading digits have the same weight.
+// The longer one wins a tie because normalized digits never end in zero.
+function CompareDigits(A: array of uint8; B: array of uint8): int64;
+begin
+  const Count: int64 := if A.Length() < B.Length() then
+    A.Length()
+  else
+    B.Length()
+  end if;
+  for I: int64 := 0 to Count - 1 do
+    if A[I] <> B[I] then
+      return CompareIntegers(A[I], B[I]);
+    end if;
+  end for;
+
+  return CompareIntegers(A.Length(), B.Length());
+end function;
+
+function CompareBigInt(A: array of uint8; B: array of uint8): int64;
+begin
+  if A.Length() <> B.Length() then
+    return CompareIntegers(A.Length(), B.Length());
+  end if;
+
+  return CompareDigits(A, B);
+end function;
+
+function SubtractBigInt(A: array of uint8; B: array of uint8): array of uint8;
+begin
+  var Out: array of uint8 := A;
+  var Borrow: int64 := 0;
+  var Ia: int64 := Out.Length() - 1;
+  var Ib: int64 := B.Length() - 1;
+  while Ia >= 0 do
+    const Da: int64 := cast Out[Ia] as int64;
+    const Db: int64 := if Ib >= 0 then
+      cast B[Ib] as int64
+    else
+      0
+    end if;
+    var Diff: int64 := Da - Db - Borrow;
+    if Diff < 0 then
+      Diff := Diff + 10;
+      Borrow := 1;
+    else
+      Borrow := 0;
+    end if;
+
+    Out[Ia] := cast Diff as uint8;
+    Ia := Ia - 1;
+    Ib := Ib - 1;
+  end while;
+
+  var First: int64 := 0;
+  while (First < Out.Length()) and (Out[First] = 0) do
+    First := First + 1;
+  end while;
+
+  if First = Out.Length() then
+    return [];
+  end if;
+
+  if First = 0 then
+    return Out;
+  end if;
+
+  return Out[First..Out.Length() - 1];
+end function;
+
+// A difference wider than twenty digits already exceeds every possible int64 span.
+// Only clamp after subtraction, since long exponents can differ by one.
+function Bounded(Digits: array of uint8): int128;
+begin
+  if Digits.Length() > 20 then
+    return (cast 1000000000000000000 as int128) * 100;
+  end if;
+
+  var Value: int128 := 0;
+  for Digit: uint8 in Digits do
+    Value := Value * 10 + cast Digit as int128;
+  end for;
+
+  return Value;
+end function;
+
+function Power(N: Number): int128;
+begin
+  if N.Wide.Length() = 0 then
+    return cast N.Exp as int128;
+  end if;
+
+  const Value: int128 := Bounded(N.Wide);
+  return if N.Exp < 0 then
+    -Value
+  else
+    Value
+  end if;
+end function;
+
+function PowerGap(A: Number; B: Number): int128;
+begin
+  if (A.Wide.Length() = 0) and (B.Wide.Length() = 0) then
+    return cast A.Exp as int128 - cast B.Exp as int128;
+  end if;
+
+  if (A.Wide.Length() = 0) or (B.Wide.Length() = 0) or ((A.Exp < 0) <> (B.Exp < 0)) then
+    return Power(A) - Power(B);
+  end if;
+
+  const Order: int64 := CompareBigInt(A.Wide, B.Wide);
+  if Order = 0 then
+    return 0;
+  end if;
+
+  const Delta: int128 := if Order > 0 then
+    Bounded(SubtractBigInt(A.Wide, B.Wide))
+  else
+    -Bounded(SubtractBigInt(B.Wide, A.Wide))
+  end if;
+  return if A.Exp < 0 then
+    -Delta
+  else
+    Delta
+  end if;
+end function;
+
+function CompareMagnitude(A: Number; B: Number): int64;
+begin
+  const Wanted: int64 := B.Digits.Length() - A.Digits.Length();
+  // A difference outside int64 already exceeds any difference in digit counts.
+  const Order: int64 := if (A.Wide.Length() = 0) and (B.Wide.Length() = 0) then
+    case Integer.CheckedSubtract(A.Exp, B.Exp) of
+      when Some(const Gap: int64): CompareIntegers(Gap, Wanted);
+      when None: CompareIntegers(A.Exp, B.Exp);
+    end case
+  else
+    CompareIntegers(PowerGap(A, B), cast Wanted as int128)
+  end if;
+  if Order <> 0 then
+    return Order;
+  end if;
+
+  return CompareDigits(A.Digits, B.Digits);
+end function;
+
+// Compare A and B exactly. Return -1, 0, or 1.
+public function Compare(A: Number; B: Number): int64;
+begin
+  const ZeroA: boolean := A.Digits.Length() = 0;
+  const ZeroB: boolean := B.Digits.Length() = 0;
+  if ZeroA and ZeroB then
+    return 0;
+  elsif ZeroA then
+    return if B.Neg then
+      1
+    else
+      -1
+    end if;
+  elsif ZeroB then
+    return if A.Neg then
+      -1
+    else
+      1
+    end if;
+  end if;
+
+  if A.Neg <> B.Neg then
+    return if A.Neg then
+      -1
+    else
+      1
+    end if;
+  end if;
+
+  const Mag: int64 := CompareMagnitude(A, B);
+  return if A.Neg then
+    -Mag
+  else
+    Mag
+  end if;
+end function;
+
+// Return true when A and B represent the same mathematical number.
+public function Equal(A: Number; B: Number): boolean;
+begin
+  return Compare(A, B) = 0;
+end function;
+
+// Return Ok(true/false) when Value is an exact multiple of positive Divisor,
+// or Error(true) when the exponent span exceeds MaxExpSpan.
+public function IsMultipleOf(
+  Value: Number;
+  Divisor: Number;
+  MaxExpSpan: int64
+): result of (boolean, boolean);
+begin
+  if not IsPositive(Divisor) then
+    return Ok(false);
+  end if;
+
+  if Value.Digits.Length() = 0 then
+    return Ok(true);
+  end if;
+
+  const Shift: int128 := PowerGap(Value, Divisor);
+  const Limit: int128 := cast MaxExpSpan as int128;
+  const Extra: int128 := cast (Value.Digits.Length() - Divisor.Digits.Length()) as int128;
+  if (Shift < -Limit) or (Shift > Limit) or (Shift + Extra > Limit) then
+    return Error(true);
+  end if;
+
+  // A normalized nonzero significand never ends in zero. It cannot be divisible by 10.
+  if (Shift < 0) or (Shift < -Extra) then
+    return Ok(false);
+  end if;
+
+  if (Shift = 0) and (Value.Digits = Divisor.Digits) then
+    return Ok(true);
+  end if;
+
+  // After four zeros per divisor digit, the power of ten supplies every possible
+  // factor of two or five in the divisor. More zeros cannot change divisibility.
+  const Bound: int64 := Divisor.Digits.Length() * 4;
+  const Zeros: int64 := if Shift < cast Bound as int128 then
+    cast Shift as int64
+  else
+    Bound
+  end if;
+  // A remainder modulo an 18-digit divisor takes at most 19 digits after
+  // bringing down the next digit. It fits in uint64 without a big integer.
+  if Divisor.Digits.Length() <= 18 then
+    var Modulus: uint64 := 0;
+    for Digit: uint8 in Divisor.Digits do
+      Modulus := Modulus * 10 + cast Digit as uint64;
+    end for;
+    var Residue: uint64 := 0;
+    for Digit: uint8 in Value.Digits do
+      Residue := (Residue * 10 + cast Digit as uint64) mod Modulus;
+    end for;
+
+    for I: int64 := 1 to Zeros do
+      Residue := (Residue * 10) mod Modulus;
+    end for;
+
+    return Ok(Residue = 0);
+  end if;
+
+  var Rem: array of uint8 := [];
+  for Index: int64 := 0 to Value.Digits.Length() + Zeros - 1 do
+    const Digit: uint8 := if Index < Value.Digits.Length() then
+      Value.Digits[Index]
+    else
+      0
+    end if;
+    if (Rem.Length() > 0) or (Digit <> 0) then
+      Rem := Rem + [Digit];
+    end if;
+
+    while CompareBigInt(Rem, Divisor.Digits) >= 0 do
+      Rem := SubtractBigInt(Rem, Divisor.Digits);
+    end while;
+  end for;
+
+  return Ok(Rem.Length() = 0);
+end function;
+
+end unit;
+

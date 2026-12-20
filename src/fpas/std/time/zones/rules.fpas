@@ -1,0 +1,213 @@
+// [Documentation](../../../../../docs/pascal/std/time/zones.md#source)
+
+unit Std.Time.Zones.Rules;
+
+uses Std.Time.Arithmetic as Math;
+uses Std.Time.Calendar as Calendar;
+
+// UTC offset and display abbreviation for a time-zone interval.
+public type ZoneType = record
+  // Signed seconds east of UTC.
+  public Offset: int64;
+  // Abbreviation used by the source data.
+  public Abbreviation: string;
+  // Whether daylight saving time applies in this interval.
+  public Daylight: boolean;
+end record;
+
+// Start of one interval in the explicit transition table.
+public type Transition = record
+  // UTC Unix second when the new type starts.
+  public At: int64;
+  // Index into the zone's type table.
+  public TypeIndex: int64;
+end record;
+
+// Clock basis used by a recurring transition rule.
+public type Basis = enum
+  // Local time before this transition.
+  Wall;
+  // Local standard time.
+  Standard;
+  // UTC time.
+  Universal;
+end enum;
+
+// Calendar day used by a TZ string transition rule.
+public type RuleDay = enum
+  // Zero-based day of year, counting February 29.
+  Ordinal(Index: int64);
+  // One-based day of year, skipping February 29.
+  Julian(Index: int64);
+  // Weekday with Sunday numbered zero. Week 5 selects the last occurrence.
+  MonthWeek(Month: int64; Week: int64; Day: int64);
+end enum;
+
+// A rule that repeats once per year.
+public type Rule = record
+  // Calendar day of the transition.
+  public Day: RuleDay;
+  // Seconds relative to the day's midnight in the selected clock basis.
+  public Seconds: int64;
+  // Clock basis for Seconds.
+  public Clock: Basis;
+end record;
+
+// Optional daylight interval and its two recurring transition rules.
+public type Seasonal = record
+  // Type in the daylight interval.
+  public Active: ZoneType;
+  // Rule that starts the daylight interval.
+  public Start: Rule;
+  // Rule that ends the daylight interval.
+  public Finish: Rule;
+end record;
+
+// Rule for times beyond the explicit transitions.
+public type Recurrence = record
+  // Type outside the daylight interval.
+  public StandardType: ZoneType;
+  // Daylight type and rules, when the zone changes offsets.
+  public Saving: option of Seasonal;
+end record;
+
+// Decoded TZif rules for a zone.
+public type Table = record
+  // Types referenced by the transitions. The first is used before the first transition.
+  public Types: array of ZoneType;
+  // Transitions in increasing Unix-second order.
+  public Changes: array of Transition;
+  // Future recurrence from the TZif footer.
+  public Tail: option of Recurrence;
+end record;
+
+function RuleIndex(Year: int64; Day: RuleDay): int64;
+begin
+  case Day of
+    when RuleDay.Ordinal(const Index: int64):
+      return Calendar.DayNumber(Calendar.MakeDate(Year, 1, 1).Unwrap()) + Index;
+    when RuleDay.Julian(const Index: int64):
+      const LeapAdjustment: int64 := if (Index >= 60) and Calendar.IsLeapYear(Year) then
+        1
+      else
+        0
+      end if;
+      return Calendar.DayNumber(
+        Calendar.MakeDate(Year, 1, 1).Unwrap()
+      ) + Index - 1 + LeapAdjustment;
+    when RuleDay.MonthWeek(const Month: int64, const Week: int64, const DayOfMonth: int64):
+      const First: int64 := Calendar.DayNumber(Calendar.MakeDate(Year, Month, 1).Unwrap());
+      const FirstWeekday: int64 := Math.FloorMod(First + 4, 7);
+      const Candidate: int64 := Math.FloorMod(DayOfMonth - FirstWeekday, 7) + (Week - 1) * 7;
+      const Days: int64 := Calendar.DaysInMonth(Year, Month).Unwrap();
+      return First + (if Candidate >= Days then
+        Candidate - 7
+      else
+        Candidate
+      end if);
+  end case;
+end function;
+
+// Find the last occurrence in the rule's own clock. Moving the query by the
+// clock offset first also handles transition hours outside the calendar day.
+function Latest(At: int64; Spec: Rule; StandardOffset: int64; PreviousOffset: int64): int64;
+begin
+  const SourceOffset: int64 := case Spec.Clock of
+    when Basis.Wall: PreviousOffset;
+    when Basis.Standard: StandardOffset;
+    when Basis.Universal: 0;
+  end case;
+  const Shift: int64 := Spec.Seconds - SourceOffset;
+  const Today: int64 := Math.FloorDiv(At - Shift, Math.SecondsPerDay);
+  const Year: int64 := Calendar.Parts(Calendar.FromDayNumber(Today).Unwrap()).Year;
+  var Day: int64 := RuleIndex(Year, Spec.Day);
+  if Day > Today then
+    Day := RuleIndex(Year - 1, Spec.Day);
+  end if;
+
+  return Day * Math.SecondsPerDay + Shift;
+end function;
+
+function RecurringType(Spec: Recurrence; Seconds: int64): ZoneType;
+begin
+  case Spec.Saving of
+    when None:
+      return Spec.StandardType;
+    when Some(const Saving: Seasonal):
+      // The Gregorian 400-year cycle keeps all rule dates within the calendar.
+      const At: int64 := Math.FloorMod(Seconds, 146097 * Math.SecondsPerDay);
+      const Standard: int64 := Spec.StandardType.Offset;
+      const Start: int64 := Latest(At, Saving.Start, Standard, Standard);
+      const Finish: int64 := Latest(At, Saving.Finish, Standard, Saving.Active.Offset);
+      // Coincident changes leave daylight time in effect for the entire year.
+      return if Start >= Finish then
+        Saving.Active
+      else
+        Spec.StandardType
+      end if;
+  end case;
+end function;
+
+// Find the type in effect at UTC Unix second At. Apply future rules after the last stored change.
+public function AtSecond(Value: Table; At: int64): ZoneType;
+requires Value.Types.Length() > 0;
+begin
+  if (Value.Changes.Length() = 0) or (At > Value.Changes[Value.Changes.Length() - 1].At) then
+    case Value.Tail of
+      when Some(const Spec: Recurrence):
+        return RecurringType(Spec, At);
+      when None:
+        null;
+    end case;
+  end if;
+  var Low: int64 := 0;
+  var High: int64 := Value.Changes.Length();
+  while Low < High do
+    const Middle: int64 := Low + (High - Low) div 2;
+    if Value.Changes[Middle].At <= At then
+      Low := Middle + 1;
+    else
+      High := Middle;
+    end if;
+  end while;
+
+  if Low = 0 then
+    return Value.Types[0];
+  end if;
+
+  return Value.Types[Value.Changes[Low - 1].TypeIndex];
+end function;
+
+// Return the possible offsets for a local-time lookup.
+public function Offsets(Value: Table): array of int64;
+begin
+  var Found: array of int64 := [];
+  for Entry: ZoneType in Value.Types do
+    if not (Entry.Offset in Found) then
+      Found := Found + [Entry.Offset];
+    end if;
+  end for;
+
+  case Value.Tail of
+    when Some(const Spec: Recurrence):
+      if not (Spec.StandardType.Offset in Found) then
+        Found := Found + [Spec.StandardType.Offset];
+      end if;
+
+      case Spec.Saving of
+        when Some(const Saving: Seasonal):
+          if not (Saving.Active.Offset in Found) then
+            Found := Found + [Saving.Active.Offset];
+          end if;
+        when None:
+          null;
+      end case;
+    when None:
+      null;
+  end case;
+
+  return Found;
+end function;
+
+end unit;
+

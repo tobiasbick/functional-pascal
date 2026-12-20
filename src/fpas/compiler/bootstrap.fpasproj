@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "bootstrap",
+  "kind": "program",
+  "entry": "bootstrap.fpas",
+  "output": "../../../build/compiler/bootstrap",
+  "references": [
+    "compiler-analysis.fpasproj",
+    "compiler-ssa.fpasproj",
+    "compiler-output.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-workspace.fpasproj"
+  ]
+}

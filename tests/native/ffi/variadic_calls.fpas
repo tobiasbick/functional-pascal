@@ -1,0 +1,84 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#test-libraries)
+
+program VariadicCalls;
+
+uses Std.Interop.C as C;
+
+library Varargs 'fpas-ffi-variadic';
+
+@C.Layout
+type Reading = record
+  // Floating-point value passed to the variadic formatter.
+  public Amount: float64;
+  // Integer value passed to the variadic formatter.
+  public Count: int32;
+end record;
+
+@C.SaveError
+function Format(
+  Target: cpointer of C.Char;
+  Capacity: C.Size;
+  Template: string;
+  ...
+): int32 external Varargs name 'ffi_variadic_format';
+
+function Read(
+  Initial: float64;
+  Kinds: string;
+  ...
+): uint32 external Varargs name 'ffi_variadic_read';
+
+type ReadPointer = cpointer of function(Initial: float64; Kinds: string; ...): uint32;
+
+begin
+  using const Buffer: C.Block of C.Char := C.Allocate(128);
+  const Capacity: C.Size := C.ToSize(Buffer.Count());
+  const Expected: string := '-12 -23000 251 65000 -140000 -5000000000 1.25 text';
+  const Written: int32 := Format(
+    Buffer.Address(), Template := '%d %d %u %u %d %jd %.2f %s', Capacity,
+    cast -12 as int8, cast -23000 as int16, cast 251 as uint8, cast 65000 as uint16,
+    cast -140000 as int32, cast -5000000000 as int64, cast 1.25 as float32, 'text'
+  );
+  if (cast Written as int64 <> Expected.Length()) or (Buffer.Text() <> Expected) then
+    panic('C formatted different variadic arguments');
+  end if;
+
+  if C.LastError() <> 17 then
+    panic('The variadic call did not save the C error code');
+  end if;
+
+  const Missing: option of string := None;
+  const Present: option of string := Some('text');
+  const Sample: Reading := Reading(Amount := 2.5, Count := 15);
+  if Read(
+    7.5, 'fdbBhH?snr', cast 1.25 as float32, cast 4.5 as float64,
+    cast -12 as int8, cast 251 as uint8, cast -23000 as int16, cast 65000 as uint16,
+    true, Present, Missing, Sample
+  ) <> 2047
+  then
+    panic('C received incorrect default promotions or aggregate data');
+  end if;
+
+#if target.os = 'windows'
+  const File: string := './fpas-ffi-variadic.dll';
+#else
+  const File: string := './libfpas-ffi-variadic.so';
+#endif
+  using const Loaded: C.Library := C.Open(File).Unwrap();
+  case Loaded.Find('ffi_variadic_read') of
+    when Some(const Address: cpointer of C.Untyped):
+      const ReadAddress: ReadPointer := C.Assume(Address);
+      if (ReadAddress(7.5, '') <> 1) or (ReadAddress(
+        Kinds := 'fd', Initial := 7.5, cast 1.25 as float32,
+        cast 4.5 as float64
+      ) <> 7)
+      then
+        panic('C received incorrect variadic function pointer arguments');
+      end if;
+    when None:
+      panic('The variadic export was not found');
+  end case;
+end;
+
+end program;
+

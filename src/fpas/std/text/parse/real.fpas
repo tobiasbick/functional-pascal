@@ -1,0 +1,259 @@
+// [Documentation](../../../../../docs/pascal/std/text/parse.md#source)
+
+unit Std.Text.Parse.Real;
+
+uses Std.Text.Parse.Input as Input;
+uses Std.Text.Parse.Magnitude as Big;
+
+// Compare Numerator * 2^Shift with Denominator.
+function CompareScaled(
+  Numerator: array of uint64;
+  Denominator: array of uint64;
+  Shift: int64
+): int64;
+begin
+  if Shift >= 0 then
+    return Big.Compare(Big.Shift(Numerator, Shift), Denominator);
+  end if;
+
+  return Big.Compare(Numerator, Big.Shift(Denominator, -Shift));
+end function;
+
+// Recover a binary number from its rounded coefficient and exact power of two.
+function Scale(Value: uint128; Exponent: int64): float128;
+begin
+  var Number: float128 := cast Value as float128;
+  var Power: float128 := 2.0;
+  var Bits: int64 := if Exponent < 0 then
+    -Exponent
+  else
+    Exponent
+  end if;
+  // Apply large powers in separate chunks when the scale itself would overflow.
+  const Chunk: int64 := 8192;
+  for Index: int64 := 1 to 13 do
+    Power := Power * Power;
+  end for;
+
+  while Bits >= Chunk do
+    Number := if Exponent < 0 then
+      Number / Power
+    else
+      Number * Power
+    end if;
+    Bits := Bits - Chunk;
+  end while;
+
+  Power := 2.0;
+  while Bits > 0 do
+    if Bits mod 2 = 1 then
+      Number := if Exponent < 0 then
+        Number / Power
+      else
+        Number * Power
+      end if;
+    end if;
+
+    Bits := Bits div 2;
+    if Bits > 0 then
+      Power := Power * Power;
+    end if;
+  end while;
+
+  return Number;
+end function;
+
+// Round a decimal spelling directly to binary Precision at the exponent range set by Bias.
+// Return the exactly representable result in float128.
+public function Binary(
+  Text: Input.Spelling;
+  Precision: int64;
+  Bias: int64
+): result of (float128, Input.ParseError);
+begin
+  if Text.Digits.Length() = 0 then
+    return Ok(
+      if Text.Negative then
+        -0.0
+      else
+        0.0
+      end if
+    );
+  end if;
+
+  const Estimate: int64 := Text.Digits.Length() - 1 + Text.Exponent;
+  // 302/1000 is a conservative upper bound on log10(2).
+  if (Estimate > (Bias * 302 div 1000) + 1)
+    or (Estimate < - ((Bias + Precision) * 302 div 1000) - 2)
+  then
+    return Error(Input.ParseError.Range);
+  end if;
+
+  var Numerator: array of uint64 := Big.Decimal(Text.Digits);
+  var Denominator: array of uint64 := [1];
+  if Text.Exponent >= 0 then
+    Numerator := Big.PowersOfFive(Numerator, Text.Exponent);
+  else
+    Denominator := Big.PowersOfFive(Denominator, -Text.Exponent);
+  end if;
+
+  var Exponent: int64 := Big.Length(Numerator) - Big.Length(Denominator) + Text.Exponent;
+  if CompareScaled(Numerator, Denominator, Text.Exponent - Exponent) < 0 then
+    Exponent := Exponent - 1;
+  end if;
+
+  if Exponent > Bias then
+    return Error(Input.ParseError.Range);
+  end if;
+
+  if Exponent < 1 - Bias then
+    Exponent := 1 - Bias;
+  end if;
+
+  const FractionBits: int64 := Precision - 1;
+  const Shift: int64 := FractionBits - Exponent + Text.Exponent;
+  if Shift >= 0 then
+    Numerator := Big.Shift(Numerator, Shift);
+  else
+    Denominator := Big.Shift(Denominator, -Shift);
+  end if;
+
+  var Quotient: uint128 := 0;
+  const First: int64 := Big.Length(Numerator) - Big.Length(Denominator);
+  for Bit: int64 := First downto 0 do
+    const Scaled: array of uint64 := Big.Shift(Denominator, Bit);
+    if Big.Compare(Numerator, Scaled) >= 0 then
+      Numerator := Big.Subtract(Numerator, Scaled);
+      Quotient := Quotient or ((cast 1 as uint128) shl cast Bit as uint128);
+    end if;
+  end for;
+  const Half: int64 := Big.Compare(Big.Shift(Numerator, 1), Denominator);
+  if (Half > 0) or ((Half = 0) and ((Quotient and 1) <> 0)) then
+    Quotient := Quotient + 1;
+  end if;
+
+  if Quotient = 0 then
+    return Error(Input.ParseError.Range);
+  end if;
+
+  if Quotient = ((cast 1 as uint128) shl cast Precision as uint128) then
+    Exponent := Exponent + 1;
+    Quotient := Quotient shr 1;
+  end if;
+
+  if Exponent > Bias then
+    return Error(Input.ParseError.Range);
+  end if;
+  const Value: float128 := Scale(Quotient, Exponent - FractionBits);
+  return Ok(
+    if Text.Negative then
+      -Value
+    else
+      Value
+    end if
+  );
+end function;
+
+function RoundUp(Digits: array of uint8; Kept: int64; Coefficient: uint128): boolean;
+begin
+  if Digits[Kept] <> 53 then
+    return Digits[Kept] > 53;
+  end if;
+
+  for Index: int64 := Kept + 1 to Digits.Length() - 1 do
+    if Digits[Index] <> 48 then
+      return true;
+    end if;
+  end for;
+
+  return (Coefficient and 1) <> 0;
+end function;
+
+function DecimalScale(Coefficient: uint128; Exponent: int64): decimal;
+begin
+  var Number: decimal := cast Coefficient as decimal;
+  var Rest: int64 := if Exponent < 0 then
+    -Exponent
+  else
+    Exponent
+  end if;
+  while Rest >= 256 do
+    Number := if Exponent < 0 then
+      Number / 1.0e256
+    else
+      Number * 1.0e256
+    end if;
+    Rest := Rest - 256;
+  end while;
+  var Factor: decimal := 1.0;
+  for Index: int64 := 1 to Rest do
+    Factor := Factor * 10.0;
+  end for;
+
+  return if Exponent < 0 then
+    Number / Factor
+  else
+    Number * Factor
+  end if;
+end function;
+
+// Round a decimal spelling to the 34-digit decimal128 coefficient and exponent range.
+public function Decimal(Text: Input.Spelling): result of (decimal, Input.ParseError);
+begin
+  const Length: int64 := Text.Digits.Length();
+  if Length = 0 then
+    return Ok(
+      if Text.Negative then
+        -0.0
+      else
+        0.0
+      end if
+    );
+  end if;
+
+  if (Length - 1 + Text.Exponent > 6144) or (Length - 1 + Text.Exponent < -6177) then
+    return Error(Input.ParseError.Range);
+  end if;
+  var Kept: int64 := if Length < 34 then
+    Length
+  else
+    34
+  end if;
+  const Available: int64 := Length + Text.Exponent + 6176;
+  if Available < Kept then
+    Kept := Available;
+  end if;
+  var Coefficient: uint128 := 0;
+  for Index: int64 := 0 to Kept - 1 do
+    Coefficient := Coefficient * 10 + cast (Text.Digits[Index] - 48) as uint128;
+  end for;
+
+  if (Kept < Length) and RoundUp(Text.Digits, Kept, Coefficient) then
+    Coefficient := Coefficient + 1;
+  end if;
+
+  if Coefficient = 0 then
+    return Error(Input.ParseError.Range);
+  end if;
+  var Exponent: int64 := Text.Exponent + Length - Kept;
+  if Coefficient = 10000000000000000000000000000000000 then
+    Coefficient := Coefficient div 10;
+    Exponent := Exponent + 1;
+  end if;
+
+  // Rounding can carry past the largest finite value.
+  if (Kept >= 34) and (Exponent > 6111) then
+    return Error(Input.ParseError.Range);
+  end if;
+  const Value: decimal := DecimalScale(Coefficient, Exponent);
+  return Ok(
+    if Text.Negative then
+      -Value
+    else
+      Value
+    end if
+  );
+end function;
+
+end unit;
+

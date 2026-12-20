@@ -1,0 +1,155 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#exclusive-values)
+
+unit Compiler.Backend.X64.Machine.Updates;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Comparisons as Comparisons;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Clear the exclusive flag of the object in RAX if it is set. RAX can be null. Reading the flag
+// first keeps shared cache lines clean.
+procedure ClearFlag(F: Frame.Layout);
+begin
+  const Flag: uint8 := cast Layout.ObjectExclusive as uint8;
+  // Clear the mutation permission and keep the counted-edge bit.
+  Code.EmitBytes(
+    F.State, [$48, $85, $c0, $74, 10, $f6, $40, Flag, 1, $74, 4, $80, $60, Flag, 2]
+  );
+end procedure;
+
+procedure EmitShare(F: Frame.Layout; Step: Machine.Instruction);
+begin
+  if Step.Inputs.Length() = 2 then
+    // Demote Child only when Parent is already shared.
+    Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+    const Flag: uint8 := cast Layout.ObjectExclusive as uint8;
+    // test byte [rax + Flag], 1; jne done
+    Code.EmitBytes(F.State, [$f6, $40, Flag, 1, $75]);
+    const Skip: uint64 := Buffer.Reserve(Code.Output(F.State), cast 1 as uint64);
+    Frame.LoadValue(F, Encoding.Rax, Step.Inputs[1]);
+    ClearFlag(F);
+    if not Code.HasFailed(F.State) then
+      const Dist: int64 := cast Code.Here(F.State) as int64 - cast Skip as int64 - 1;
+      Mem.StoreU8(Buffer.Data(Code.Output(F.State)), Skip, cast Dist as uint8);
+    end if;
+
+    return;
+  end if;
+
+  if Step.Inputs.Length() = 0 then
+    Frame.LoadSlot(F, Encoding.Rax, Step.Aux0);
+  else
+    Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+  end if;
+
+  ClearFlag(F);
+end procedure;
+
+procedure EmitStoreBorrow(F: Frame.Layout; Step: Machine.Instruction);
+begin
+  Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+  Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+  Encoding.CallImport(F.State, Imports.FpnBorrowStore);
+end procedure;
+
+// Return the runtime routine for a replace or append operation, or Code.Missing.
+function Target(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): uint64;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Consumes: boolean := Step.Aux1 = Exclusive.Consumes;
+  if Step.Kind = Op.ReplaceField then
+    return if Consumes then
+      Imports.FpnFieldUpdate
+    else
+      Imports.FpnFieldReplace
+    end if;
+  elsif Step.Kind = Op.Concat then
+    return if Graph.RegisterTypes[Step.Destination] = Types.StringType then
+      Imports.FpnJoin
+    elsif Step.Aux0 = cast 1 as uint64 then
+      Imports.FpnArrayAppendOne
+    elsif Consumes then
+      Imports.FpnArrayAppend
+    else
+      Imports.FpnArrayJoin
+    end if;
+  end if;
+
+  const Id: uint64 := Graph.RegisterTypes[Step.Inputs[0]];
+  const Kind: uint64 := Types.Kind(Prog, Id);
+  if Kind = Types.KindArray then
+    return if Consumes then
+      Imports.FpnArrayUpdate
+    else
+      Imports.FpnArrayReplace
+    end if;
+  elsif (Kind = Types.KindDictionary)
+    and (Comparisons.Classify(F.State, Types.Desc(Prog, Id).First) <> Comparisons.Invalid)
+  then
+    return if Consumes then
+      Imports.FpnDictUpdate
+    else
+      Imports.FpnDictReplace
+    end if;
+  end if;
+
+  return Code.Missing;
+end function;
+
+// Emit a share, replace, append, or borrowed store operation.
+public function Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
+begin
+  if Step.Kind = Op.Share then
+    EmitShare(F, Step);
+    return true;
+  elsif Step.Kind = Op.StoreBorrow then
+    EmitStoreBorrow(F, Step);
+    return true;
+  end if;
+
+  const Import: uint64 := Target(F, Graph, Step);
+  if Import = Code.Missing then
+    return false;
+  end if;
+
+  Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+  if Step.Kind = Op.ReplaceField then
+    Encoding.Immediate(F.State, Encoding.Arg1, Step.Aux0);
+    Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[1]);
+  else
+    Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+    if Step.Kind = Op.ReplaceIndex then
+      Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[2]);
+    elsif Import = Imports.FpnArrayAppendOne then
+      Encoding.Immediate(
+        F.State, Encoding.Arg2, if Step.Aux1 = Exclusive.Consumes then
+          cast 1 as uint64
+        else
+          cast 0 as uint64
+        end if
+      );
+    end if;
+  end if;
+
+  Encoding.CallImport(F.State, Import);
+  if (Step.Aux1 = Exclusive.Copies) and (Import <> Imports.FpnArrayAppendOne) then
+    // mov byte [rax + Flag], 1
+    Code.EmitBytes(F.State, [$c6, $40, cast Layout.ObjectExclusive as uint8, 1]);
+  end if;
+
+  Frame.SaveValue(F, Step.Destination);
+  return true;
+end function;
+
+end unit;
+

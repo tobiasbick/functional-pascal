@@ -1,0 +1,22 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+program Arguments;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+begin
+  const Values: array of string := Process.Arguments();
+  if Values.Length() = 0 then
+    Console.WriteLn('no arguments');
+  else
+    if Values <> ['--json', '', 'Grüße 😀', '--', '-'] then
+      panic('argument values or order');
+    end if;
+
+    Console.WriteLn('arguments ok');
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,48 @@
+// [Documentation](../../../docs/pascal/language/basics/interpolation.md)
+
+program Interpolation;
+
+var Calls: int64 := 0;
+
+function Next(): int64;
+begin
+  Calls := Calls + 1;
+  return Calls;
+end function;
+
+function Add(A: int64; B: int64): int64;
+begin
+  return A + B;
+end function;
+
+begin
+  const Name: string := 'Ada';
+  const Price: float64 := 12.5;
+  const Color: int64 := $FF;
+  if $"Hello, {Name}! {Price:F2} #{Color:X6}" <> 'Hello, Ada! 12.50 #0000FF' then
+    panic('Mixed values');
+  end if;
+
+  if $"{{{Add(1, 2):D3}}} ""Hello"" {Name,-4}!" <> '{003} "Hello" Ada !' then
+    panic('Escapes and alignment');
+  end if;
+
+  if $"".Length() <> 0 then
+    panic('Empty string');
+  end if;
+
+  if $"It's {'okay'} ☀" <> 'It''s okay ☀' then
+    panic('Unicode and literals');
+  end if;
+
+  if $"{'"'} {'}'}" <> '" }' then
+    panic('Quoted delimiters');
+  end if;
+
+  if $"{Next()}{Next()}{Next() + 1}" <> '124' then
+    panic('Evaluation order');
+  end if;
+end;
+
+end program;
+

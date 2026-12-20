@@ -1,0 +1,477 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-ownership.md#verification)
+
+unit Tests.Fpas.Compiler.Unit.SsaOwnership;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Source.RuntimeContracts as Contracts;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.ModuleVerify as ModuleVerify;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Ownership.Planner as Planner;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
+uses Compiler.Ssa.Passes.Workers as Workers;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Verify as Verify;
+
+function Check(Graph: Ssa.Graph; Plan: Arc.Plan): string;
+begin
+  return Verify.CheckOwnership(Program.Module(), 7, Graph, Plan);
+end function;
+
+function Valid(Graph: Ssa.Graph): Arc.Plan;
+begin
+  Assert.Equal('', Verify.Check(Graph));
+  const Plan: Arc.Plan := Planner.Build(Program.Module(), Graph);
+  Assert.Equal('', Check(Graph, Plan));
+  return Plan;
+end function;
+
+function Strings(Count: int64; Blocks: array of Ssa.Block): Ssa.Graph;
+begin
+  const Inputs: int64 := Blocks[0].Parameters.Length();
+  return Ssa.Graph(
+    ParameterCount := Inputs,
+    EntryTypes := array.CreateFilled(Inputs, Op.TypeString),
+    EntryRoles := array.CreateFilled(Inputs, Op.RoleValue),
+    EntrySlots := array.CreateFilled(Inputs, -1),
+    ResultType := Op.TypeString,
+    ValueTypes := array.CreateFilled(Count, Op.TypeString),
+    ValueRoles := array.CreateFilled(Count, Op.RoleValue),
+    ValueTraced := array.CreateFilled(Count, true),
+    Blocks := Blocks
+  );
+end function;
+
+@Test.Fact
+procedure WorkerRootsIncludeIndirectEntriesAndTransitiveCalls();
+begin
+  const Prog: Program.Module := Program.Module(
+    Graphs := [Program.Graph(Nodes := [Program.GraphNode(Target := 3)])],
+    Globals := [Program.Global(Initializer := 4)],
+    Types := [Program.TypeDesc(Kind := Program.KindRecord, Second := 5)]
+  );
+  var Graphs: array of Ssa.Graph := array.CreateFilled(10, Ssa.Graph());
+  Graphs[0].Blocks := [
+    Ssa.Block(
+      Operations := [
+        Ssa.Instruction(Kind := Op.MakeClosure, Aux0 := 1),
+        Ssa.Instruction(Kind := Op.CCallback, Aux0 := 6),
+        Ssa.Instruction(Kind := Op.MakeOwnedObject, Aux0 := Op.MakeClosure, Aux1 := 7),
+        Ssa.Instruction(Kind := Op.RuntimeCallback, Aux0 := 8),
+        Ssa.Instruction(Kind := Op.Call, Aux0 := 9)
+      ]
+    )
+  ];
+  Graphs[1].Blocks := [Ssa.Block(Operations := [Ssa.Instruction(Kind := Op.Call, Aux0 := 2)])];
+  Graphs[2].Blocks := [Ssa.Block(Operations := [Ssa.Instruction(Kind := Op.Call, Aux0 := 1)])];
+
+  const Flags: array of boolean := Workers.Reachable(Prog, Graphs);
+  for I: int64 := 0 to Flags.Length() - 1 do
+    Assert.Equal((I > 0) and (I < 9), Flags[I]);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RetainsEachAdditionalArgumentBeforeMovingTheLastOne();
+begin
+  const Graph: Ssa.Graph := Strings(
+    3, [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Call, Destination := 1, Inputs := [0, 0]),
+          Ssa.Instruction(Kind := Op.Call, Destination := 2, Inputs := [0, 0])
+        ],
+        Terminator := Op.TermReturn, Operand := 2
+      )
+    ]
+  );
+  const Plan: Arc.Plan := Valid(Graph);
+  Assert.Equal([Arc.Use.Move], Plan.Entry);
+  Assert.Equal([Arc.Use.Retain, Arc.Use.Retain], Plan.Blocks[0].Operations[0].Inputs);
+  Assert.Equal([1], Plan.Blocks[0].Operations[0].Ends);
+  Assert.Equal([Arc.Use.Retain, Arc.Use.Move], Plan.Blocks[0].Operations[1].Inputs);
+  Assert.Equal([Arc.Use.Move], Plan.Blocks[0].ExitSite.Inputs);
+
+  var Bad: Arc.Plan := Plan;
+  Bad.Blocks[0].Operations[0].Ends := [];
+  Assert.Equal(
+    'ownership in routine 7 block 0 operation 0: missing drop of result 1',
+    Check(Graph, Bad)
+  );
+  Bad := Plan;
+  Bad.Blocks[0].Operations[1].Inputs[0] := Arc.Use.Move;
+  Assert.Equal('ownership in routine 7 block 0 operation 1: duplicate move 0', Check(Graph, Bad));
+  Bad := Plan;
+  Bad.Blocks[0].Operations[1].Failure := Arc.Cleanup.Infallible;
+  Assert.Equal(
+    'ownership in routine 7 block 0 operation 1: missing or invalid cleanup',
+    Check(Graph, Bad)
+  );
+end procedure;
+
+@Test.Fact
+procedure AcquiresTheChildBeforeDroppingTheParent();
+begin
+  var Graph: Ssa.Graph := Strings(
+    2, [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [Ssa.Instruction(Kind := Op.GetField, Destination := 1, Inputs := [0])],
+        Terminator := Op.TermReturn, Operand := 1
+      )
+    ]
+  );
+  Graph.CaptureCount := 1;
+  Graph.ParameterCount := 0;
+  const Plan: Arc.Plan := Valid(Graph);
+  Assert.Equal([Arc.Use.Retain], Plan.Entry);
+  Assert.Equal(Arc.ResultKind.Acquire, Plan.Blocks[0].Operations[0].Output);
+  Assert.Equal([0], Plan.Blocks[0].Operations[0].Ends);
+
+  var Bad: Arc.Plan := Plan;
+  Bad.Blocks[0].Operations[0].Ends := [0, 0];
+  Assert.Equal(
+    'ownership in routine 7 block 0 operation 0: second drop or stale borrow 0',
+    Check(Graph, Bad)
+  );
+end procedure;
+
+@Test.Fact
+procedure BalancesOnlyTheSelectedBranch();
+begin
+  var Graph: Ssa.Graph := Strings(
+    3, [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Terminator := Op.TermBranch, Operand := 2,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 0),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 1)
+    ]
+  );
+  Graph.EntryTypes[2] := Op.TypeBoolean;
+  Graph.ValueTypes[2] := Op.TypeBoolean;
+  Graph.ValueTraced[2] := false;
+  const Plan: Arc.Plan := Valid(Graph);
+  Assert.Equal([1], Plan.Blocks[0].Edges[0].Ends);
+  Assert.Equal([0], Plan.Blocks[0].Edges[1].Ends);
+  var Bad: Arc.Plan := Plan;
+  Bad.Blocks[0].Edges[1].Ends := [];
+  Assert.Equal(
+    'ownership in routine 7 block 0 edge 1: unbalanced branch to block 2',
+    Check(Graph, Bad)
+  );
+
+  Graph.Blocks[2].Operand := 0;
+  const Same: Arc.Plan := Valid(Graph);
+  Assert.Equal([1], Same.Blocks[0].Unused);
+  Assert.Equal(0, Same.Blocks[0].Edges[0].Ends.Length());
+  Assert.Equal(0, Same.Blocks[0].Edges[1].Ends.Length());
+end procedure;
+
+@Test.Fact
+procedure SwapsLoopArgumentsInParallelAndCopiesDuplicates();
+begin
+  var Graph: Ssa.Graph := Strings(
+    4, [
+      Ssa.Block(Parameters := [0, 1], Edges := [Ssa.Edge(Target := 1, Arguments := [0, 0])]),
+      Ssa.Block(
+        Parameters := [2, 3], Terminator := Op.TermBranch, Operand := 1, Backward := true,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [3, 2]), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 2)
+    ]
+  );
+  Graph.EntryTypes[1] := Op.TypeBoolean;
+  Graph.ValueTypes[1] := Op.TypeBoolean;
+  Graph.ValueTraced[1] := false;
+  const Plan: Arc.Plan := Valid(Graph);
+  Assert.Equal([Arc.Use.Retain, Arc.Use.Move], Plan.Blocks[0].Edges[0].Inputs);
+  Assert.Equal([Arc.Use.Move, Arc.Use.Move], Plan.Blocks[1].Edges[0].Inputs);
+  Assert.Equal([3], Plan.Blocks[1].Edges[1].Ends);
+  Assert.Equal(Arc.Cleanup.Frame, Plan.Blocks[1].ExitSite.Failure);
+end procedure;
+
+@Test.Fact
+procedure RejectsAStaleBorrowAtItsReadAndAnEscapingHandleAtReturn();
+begin
+  var Graph: Ssa.Graph := Strings(
+    2, [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [Ssa.Instruction(Kind := Op.LoadBorrow, Inputs := [0], Destination := 1)],
+        Terminator := Op.TermReturn, Operand := 1
+      )
+    ]
+  );
+  Graph.EntryRoles[0] := Op.RoleBorrow;
+  Graph.ValueRoles[0] := Op.RoleBorrow;
+  var Bad: Arc.Plan := Valid(Graph);
+  Bad.Blocks[0].Unused := [0];
+  Assert.Equal('ownership in routine 7 block 0 operation 0: stale borrow 0', Check(Graph, Bad));
+
+  Graph.Blocks[0].Operand := 0;
+  Assert.Equal('', Verify.Check(Graph));
+  Assert.Equal(
+    'ownership in routine 7 block 0 terminator: escaping borrow 0',
+    Check(Graph, Planner.Build(Program.Module(), Graph))
+  );
+end procedure;
+
+@Test.Fact
+procedure DictionaryRemovalConsumesOnlyAWriteBackToTheSameBorrow();
+begin
+  const D: uint64 := Program.FirstDescriptor;
+  const Prog: Program.Module := Program.Module(
+    Types := [
+      Program.TypeDesc(
+        Kind := Program.KindDictionary,
+        First := Op.TypeString,
+        Second := Op.TypeInt64
+      )
+    ]
+  );
+  var Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2, EntryTypes := [D, Op.TypeString],
+    EntryRoles := [Op.RoleBorrow, Op.RoleValue], EntrySlots := [-1, -1],
+    ValueTypes := [D, Op.TypeString, D, D],
+    ValueRoles := [Op.RoleBorrow, Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [true, true, true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.LoadBorrow, Inputs := [0], Destination := 2),
+          Ssa.Instruction(Kind := Op.DictRemove, Inputs := [2, 1], Destination := 3),
+          Ssa.Instruction(Kind := Op.StoreBorrow, Inputs := [0, 3])
+        ],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  const Updated: Ssa.Graph := Exclusive.OptimizeModule(Prog, [Graph])[0];
+  Assert.Equal('', Verify.Check(Updated));
+  Assert.Equal(Op.DictRemove, Updated.Blocks[0].Operations[1].Kind);
+  Assert.Equal(Exclusive.Consumes, Updated.Blocks[0].Operations[1].Aux1);
+  const Plan: Arc.Plan := Planner.Build(Prog, Updated);
+  Assert.Equal('', Verify.CheckOwnership(Prog, 0, Updated, Plan));
+  Assert.Equal([Arc.Use.Move, Arc.Use.Read], Plan.Blocks[0].Operations[1].Inputs);
+
+  // A missing key can leave the result identical to the borrowed dictionary.
+  Graph.Blocks[0].Operations := Graph.Blocks[0].Operations[0..1];
+  Graph.ResultType := D;
+  Graph.Blocks[0].Terminator := Op.TermReturn;
+  Graph.Blocks[0].Operand := 3;
+  const Separate: Ssa.Graph := Exclusive.OptimizeModule(Prog, [Graph])[0];
+  Assert.Equal('', Verify.Check(Separate));
+  Assert.Equal(Op.Share, Separate.Blocks[0].Operations[1].Kind);
+  Assert.Equal([2], Separate.Blocks[0].Operations[1].Inputs);
+  Assert.Equal(Op.DictRemove, Separate.Blocks[0].Operations[2].Kind);
+  Assert.Equal(Exclusive.Copies, Separate.Blocks[0].Operations[2].Aux1);
+end procedure;
+
+@Test.Fact
+procedure KeepsShadowSlotsAndWeakTargetsSeparate();
+begin
+  var Graph: Ssa.Graph := Strings(
+    4, [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotStore, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 2),
+          Ssa.Instruction(Kind := Op.TaskCall, Aux0 := 11, Inputs := [2, 1], Destination := 3),
+          Ssa.Instruction(Kind := Op.SlotClear)
+        ],
+        Terminator := Op.TermReturn, Operand := 3
+      )
+    ]
+  );
+  Graph.Slots := [Ssa.Slot(TypeId := Op.TypeString, Traced := true)];
+  Graph.EntryTypes[1] := Op.TypeUInt64;
+  Graph.ValueTypes[1] := Op.TypeUInt64;
+  Graph.ValueTraced[1] := false;
+  const Plan: Arc.Plan := Valid(Graph);
+  Assert.Equal([Arc.Class.Strong], Plan.Slots);
+  Assert.Equal(Arc.Storage.Replace, Plan.Blocks[0].Operations[0].Write);
+  Assert.Equal(Arc.ResultKind.Acquire, Plan.Blocks[0].Operations[1].Output);
+  Assert.Equal(Arc.Use.WeakTarget, Plan.Blocks[0].Operations[2].Inputs[0]);
+  Assert.Equal([2], Plan.Blocks[0].Operations[2].Ends);
+  Assert.Equal(Arc.Storage.Clear, Plan.Blocks[0].Operations[3].Write);
+
+  var Bad: Arc.Plan := Plan;
+  Bad.Slots[0] := Arc.Class.Raw;
+  Assert.Equal('ownership in routine 7 invalid slot class 0', Check(Graph, Bad));
+end procedure;
+
+@Test.Fact
+procedure RawBodiesHaveNoAutomaticTransfers();
+begin
+  const Graph: Ssa.Graph := Ssa.Graph(
+    Runtime := true,
+    Blocks := [Ssa.Block(Terminator := Op.TermRawAbort)]
+  );
+  const Plan: Arc.Plan := Valid(Graph);
+  Assert.Equal(0, Plan.Blocks.Length());
+  Assert.Equal(
+    'ownership in routine 7 implicit ownership in a raw runtime body',
+    Check(Graph, Arc.Plan(Blocks := [Arc.Block()]))
+  );
+end procedure;
+
+@Test.Fact
+procedure UnlinkInvalidatesCopiesOfTheSameAuthority();
+begin
+  var Graph: Ssa.Graph := Strings(
+    3, [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 1, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.EndBorrow, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.LoadBorrow, Inputs := [1], Destination := 2)
+        ],
+        Terminator := Op.TermReturn, Operand := 2
+      )
+    ]
+  );
+  Graph.EntryRoles[0] := Op.RoleBorrow;
+  Graph.ValueRoles := [Op.RoleBorrow, Op.RoleBorrow, Op.RoleValue];
+  Assert.Equal('', Verify.Check(Graph));
+  Assert.Equal(
+    'ownership in routine 7 block 0 operation 1: stale borrow 0',
+    Check(Graph, Planner.Build(Program.Module(), Graph))
+  );
+  const Ops: array of Ssa.Instruction := Graph.Blocks[0].Operations;
+  Graph.Blocks[0].Operations := [Ops[0], Ops[2], Ops[1]];
+  const Plan: Arc.Plan := Valid(Graph);
+  Assert.Equal([Arc.Use.Unlink], Plan.Blocks[0].Operations[2].Inputs);
+end procedure;
+
+@Test.Fact
+procedure KeepsTheClosureAliveAndDisposesOfAnUnusedReturn();
+begin
+  const Prog: Program.Module := Program.Module(
+    Types := [
+      Program.TypeDesc(
+        Kind := Program.KindCallable,
+        First := Op.TypeString,
+        FieldTypes := [Op.TypeString]
+      )
+    ]
+  );
+  var Graph: Ssa.Graph := Strings(
+    2, [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [Ssa.Instruction(Kind := Op.CallValue, Inputs := [0, 1])],
+        Terminator := Op.TermRaise, Operand := 1
+      )
+    ]
+  );
+  Graph.ValueTypes[0] := Program.FirstDescriptor;
+  Graph.EntryTypes[0] := Program.FirstDescriptor;
+  Assert.Equal('', Verify.Check(Graph));
+  const Plan: Arc.Plan := Planner.Build(Prog, Graph);
+  Assert.Equal('', Verify.CheckOwnership(Prog, 7, Graph, Plan));
+  Assert.Equal([Arc.Use.Read, Arc.Use.Retain], Plan.Blocks[0].Operations[0].Inputs);
+  Assert.Equal(Arc.ResultKind.Discard, Plan.Blocks[0].Operations[0].Output);
+  Assert.Equal([0], Plan.Blocks[0].Operations[0].Ends);
+  Assert.Equal([1], Plan.Blocks[0].ExitSite.Ends);
+  Assert.Equal(Arc.Cleanup.ExitFrame, Plan.Blocks[0].ExitSite.Failure);
+end procedure;
+
+@Test.Fact
+procedure ChecksTheSameContractForOverridesAndArchivedEntries();
+begin
+  for Id: int64 := 1 to cast Program.EntryMax as int64 do
+    Assert.IsTrue(Contracts.Entry(Id).Length() >= 2);
+  end for;
+
+  Assert.Equal(Contracts.Part.NewBits, Contracts.Entry(Contracts.RuntimeEntryBoxNumber)[0]);
+  Assert.Equal(Contracts.Part.View, Contracts.Entry(Contracts.RuntimeEntryResolveObject)[0]);
+  Assert.Equal(Contracts.Part.Window, Contracts.Entry(Contracts.RuntimeEntryManagedTask)[3]);
+  Assert.Equal(0, Contracts.Entry(cast Program.EntryMax as int64 + 1).Length());
+  const Signature: Program.TypeDesc := Program.TypeDesc(
+    Kind := Program.KindCallable, First := Op.TypeUInt64, FieldTypes := [Op.TypeAddress]
+  );
+  const Body: Ssa.Graph := Ssa.Graph(
+    Runtime := true, ParameterCount := 1, EntryTypes := [Op.TypeAddress],
+    EntryRoles := [Op.RoleValue], EntrySlots := [-1], ResultType := Op.TypeUInt64,
+    ValueTypes := [Op.TypeAddress, Op.TypeUInt64], ValueRoles := [Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false], Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [Ssa.Instruction(Kind := Op.ConstBits, Destination := 1)],
+        Terminator := Op.TermReturn, Operand := 1
+      )
+    ]
+  );
+  var Prog: Program.Module := Program.Module(
+    Strings := [[105]], Types := [Signature], Routines := [
+      Program.Routine(
+        Signature := Program.FirstDescriptor,
+        Runtime := true,
+        Entry := cast Contracts.RuntimeEntryStringLength as uint64,
+        Graph := Body
+      )
+    ]
+  );
+  Assert.Equal('', ModuleVerify.Check(Prog));
+  Prog.Types[0].FieldTypes := [Op.TypeUInt64];
+  Assert.Equal('invalid runtime ownership contract in routine 0', ModuleVerify.Check(Prog));
+  Prog.Routines[0].RuntimeDefault := true;
+  Prog.Routines[0].Graph := Ssa.Graph();
+  Assert.Equal('invalid runtime ownership contract in routine 0', ModuleVerify.Check(Prog));
+  Prog.Types[0] := Signature;
+  Assert.Equal('', ModuleVerify.Check(Prog));
+end procedure;
+
+@Test.Fact
+procedure ImmediateCallbackBorrowsAResourceAndRejectsAVarHandle();
+begin
+  const Resource: uint64 := Program.FirstDescriptor;
+  const Callable: uint64 := Resource + cast 1 as uint64;
+  const Prog: Program.Module := Program.Module(
+    Types := [
+      Program.TypeDesc(Kind := Program.KindHostResource),
+      Program.TypeDesc(Kind := Program.KindCallable, First := Op.TypeVoid)
+    ]
+  );
+  var Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [Resource],
+    EntryRoles := [Op.RoleBorrow],
+    EntrySlots := [-1],
+    ValueTypes := [Resource, Callable],
+    ValueRoles := [Op.RoleBorrow, Op.RoleValue],
+    ValueTraced := [true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeClosure, Destination := 1, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.CallValue, Inputs := [1])
+        ], Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  const Plan: Arc.Plan := Planner.Build(Prog, Graph);
+  Assert.Equal('', Verify.CheckOwnership(Prog, 7, Graph, Plan));
+
+  Assert.Equal([Arc.Use.Lend], Plan.Blocks[0].Operations[0].Inputs);
+  Graph.EntryTypes[0] := Op.TypeString;
+  Graph.ValueTypes[0] := Op.TypeString;
+  Assert.Equal(
+    'ownership in routine 7 block 0 operation 0: escaping borrow 0',
+    Verify.CheckOwnership(Prog, 7, Graph, Planner.Build(Prog, Graph))
+  );
+end procedure;
+
+end unit;
+

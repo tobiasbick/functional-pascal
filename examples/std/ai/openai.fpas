@@ -1,0 +1,70 @@
+// [Documentation](../../../docs/pascal/std/ai/openai.md#run-the-example)
+
+program LocalChat;
+
+uses Std.Ai.OpenAi as OpenAi;
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+function Show(Change: OpenAi.Delta): boolean;
+begin
+  case Change of
+    when OpenAi.Delta.Text(const Part: string):
+      Console.Write(Part);
+    when OpenAi.Delta.Reasoning(_), OpenAi.Delta.Tool(_, _, _, _):
+      null;
+  end case;
+
+  return true;
+end function;
+
+function Run(Args: array of string): result of (boolean, OpenAi.ApiError);
+requires (Args.Length() = 1) or (Args.Length() = 3);
+begin
+  const Endpoint: OpenAi.Client := OpenAi.Client(BaseUrl := Args[0]);
+  if Args.Length() = 1 then
+    const Models: array of string := try OpenAi.ListModels(Endpoint);
+    for Model: string in Models do
+      Console.WriteLn(Model);
+    end for;
+
+    return Ok(true);
+  end if;
+
+  const Request: OpenAi.ChatRequest := OpenAi.ChatRequest(
+    Model := Args[1], Messages := [OpenAi.Message.User(Args[2])]
+  );
+  const Answer: OpenAi.Completion := try OpenAi.StreamChat(Endpoint, Request, Show);
+
+  Console.WriteLn('');
+  if Answer.FinishReason <> 'stop' then
+    Console.WriteLn('Finish reason: ' + Answer.FinishReason);
+  end if;
+
+  return Ok(Answer.Content <> '');
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() <> 1) and (Args.Length() <> 3) then
+    Console.WriteLn('Usage: local-chat BASE_URL [MODEL PROMPT]');
+    Process.SetExitCode(2);
+  else
+    case Run(Args) of
+      when Ok(true):
+        null;
+      when Ok(false):
+        Console.WriteLn('The model returned no text.');
+        Process.SetExitCode(1);
+      when Error(OpenAi.ApiError.Status(const Code: uint16)):
+        Console.WriteLn($"HTTP status {Code}");
+        Process.SetExitCode(1);
+      when Error(_):
+        Console.WriteLn('Check the API root, model and server configuration.');
+        Process.SetExitCode(1);
+    end case;
+  end if;
+end;
+
+end program;
+

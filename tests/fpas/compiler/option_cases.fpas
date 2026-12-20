@@ -1,0 +1,46 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program OptionCases;
+
+function Classify(Input: option of option of int64): int64;
+begin
+  return case Input of
+    when Some(Some(const Payload: int64)): Payload;
+    when Some(None): -1;
+    when None: -2;
+  end case;
+end function;
+
+begin
+  var Maybe: option of uint8 := Some(Value := 0);
+  const Present: int64 := case Maybe of
+    when Some(const Byte: uint8) if Byte > 0: -1;
+    when Some(const Byte: uint8): cast Byte as int64;
+    when None: -2;
+  end case;
+  Maybe := None;
+  const Absent: boolean := case Maybe of
+    when Some(_): false;
+    when None: true;
+  end case;
+  if (Present <> 0) or not Absent then
+    panic('Some with zero or None');
+  end if;
+
+  if (Classify(
+    Some(Some(7))
+  ) <> 7) or (Classify(Some(None)) <> -1) or (Classify(None) <> -2)
+  then
+    panic('nested options');
+  end if;
+
+  case Some(false) of
+    when Some(true), None:
+      panic('wrong boolean option arm');
+    when Some(false):
+      null;
+  end case;
+end;
+
+end program;
+

@@ -1,0 +1,473 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/testing.md#os-window-tests)
+
+unit Std.Test.Gui.Window;
+
+uses Std.Console as Console;
+uses Std.Crypto.Random as Random;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Streams as Streams;
+uses Std.Math as Math;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test.Gui.Platform as Native;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+uses Std.Ui.Gui.Events as Events;
+
+// Native input operations. Resize uses logical client dimensions.
+public type Action = Native.Action;
+
+// Condition on a completed frame and the action to take next.
+public type Step = record
+  // Application state label before this action.
+  public Expect: string;
+  // One OS operation.
+  public Send: Action;
+  // Scoped control name for a click.
+  public Target: string := '';
+  // Horizontal position within the target, from left to right.
+  public Fraction: float32 := 0.5;
+  // Accept a completed layout while an animation keeps requesting redraws.
+  public DuringMotion: boolean := false;
+end record;
+
+// Run one process per case on the current Windows desktop or a private X11 display.
+public type Scenario = record
+  // Unique scenario name.
+  public Name: string;
+  // Initial logical width.
+  public Width: int32;
+  // Initial logical height.
+  public Height: int32;
+  // The last action closes the window.
+  public Steps: array of Step;
+end record;
+
+// Child process configuration. Use Title as the actual window title.
+public type Launch = record
+  // Identity and input script.
+  public Test: Scenario;
+  // Unique title for the OS window.
+  public Title: string;
+  // Process allowed to receive focus for a blur action.
+  public Controller: uint32;
+end record;
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+// Convert logical client coordinates to the nearest device pixel.
+public function Pixel(Point: float32; Scale: float32): int32;
+requires (Point >= 0.0) and (Scale > 0.0);
+ensures (Value: int32): Value >= 0;
+begin
+  return cast Math.Round(cast Point as float64 * cast Scale as float64) as int32;
+end function;
+
+function RealText(Value: float32): string;
+begin
+  return Format.Float32(Value, Format.RealStyle.RoundTrip);
+end function;
+
+// Emit one bounded ASCII line from the UI thread after layout. Mark identifies
+// the painted application state. Include only requested, unambiguous click targets.
+public procedure Report(Run: Launch; Frame: Events.Completed; Mark: string);
+requires (Mark <> '') and not ('|' in Mark) and not (#10 in Mark) and not (#13 in Mark);
+begin
+  const Mode: string := if Frame.Software then
+    'software'
+  else
+    'accelerated'
+  end if;
+  const Focus: string := if Frame.Focused then
+    'focus'
+  else
+    'blur'
+  end if;
+  const Demand: string := if Frame.Redraw then
+    'draw'
+  elsif Frame.Wakeup >= 0.0 then
+    'timer'
+  else
+    'idle'
+  end if;
+  // Only one action can be outstanding. Read its decimal number on the next real frame.
+  var Ack: string := '-';
+  const Pending: uint32 := Native.Pending();
+  if Pending > 20 then
+    panic('Invalid window action number');
+  elsif Pending > 0 then
+    using const Input: File.Reader := Streams.OpenStdin().Unwrap();
+    Ack := Utf8.Decode(File.ReadChunk(Input, cast Pending as uint64).Unwrap()).Unwrap();
+  end if;
+  var Line: string := Run.Title + '|' + Number(Frame.Number) + '|' +
+    Number(cast Native.Pid() as int64) + '|' + Frame.Backend + '|' + Mode + '|' +
+    RealText(Frame.Size.Width) + '|' + RealText(Frame.Size.Height) + '|' + RealText(Frame.Scale) +
+    '|' + Focus + '|' + Demand + '|' + Mark + '|' + Ack;
+  for I: int64 := 0 to Run.Test.Steps.Length() - 1 do
+    const Item: Step := Run.Test.Steps[I];
+    if Item.Expect <> Mark then
+      continue;
+    end if;
+    const Sequence: string := '|' + Number(I + 1) + ':';
+#if target.os = 'windows'
+    if Frame.Focused and (Item.Send = Action.Blur) then
+      Native.PermitFocus(Run.Controller);
+    end if;
+#endif
+    if Item.Send <> Action.Click then
+      Line := Line + Sequence + '0:0';
+      continue;
+    end if;
+    var Found: boolean := false;
+    for Control: Events.LaidOut in Frame.Controls do
+      if Control.Name <> Item.Target then
+        continue;
+      end if;
+
+      if Found then
+        panic('Duplicate window target ' + Item.Target);
+      end if;
+
+      Found := true;
+      if Control.Enabled and (Control.Width > 0.0) and (Control.Height > 0.0)
+        and (Control.X >= 0.0) and (Control.Y >= 0.0)
+        and (Control.X + Control.Width <= Frame.Size.Width)
+        and (Control.Y + Control.Height <= Frame.Size.Height)
+      then
+        const Px: int32 := Pixel(Control.X + Control.Width * Item.Fraction, Frame.Scale);
+        const Py: int32 := Pixel(Control.Y + Control.Height / 2.0, Frame.Scale);
+        Line := Line + Sequence + Number(cast Px as int64) + ':' + Number(cast Py as int64);
+      end if;
+    end for;
+  end for;
+
+  if Line.ToUtf8Bytes().Length() > 2048 then
+    panic('Window report exceeds 2048 bytes');
+  end if;
+
+  Console.WriteLn(Line);
+end procedure;
+
+type Pipe = record
+  public Pending: string := '';
+  public Last: string := '';
+  public Frame: int64 := 0;
+  public ProcessId: string := '';
+  public Acknowledged: int64 := 0;
+  public Status: option of Child.ExitStatus := None;
+  public Closed: boolean := false;
+  public HasErrors: boolean := false;
+end record;
+
+function Now(): uint64;
+begin
+  return Time.MonotonicMilliseconds().Unwrap();
+end function;
+
+function Read(Owner: Child.Handle; var Data: Pipe; Until: uint64): option of string;
+begin
+  // The process can exit before the last stderr bytes reach the controller.
+  while (Data.Status is None) or not Data.Closed do
+    const Next: option of Strings.SplitResult := Strings.SplitOnce(Data.Pending, #10);
+    if (Data.Status is None) and (Next is Some(_)) then
+      const Parts: Strings.SplitResult := Next.Unwrap();
+      Data.Pending := Parts.After;
+      Data.Last := Strings.Trim(Parts.Before);
+      return Some(Data.Last);
+    end if;
+    const Stamp: uint64 := Now();
+    if Stamp >= Until then
+      break;
+    end if;
+
+    case Child.WaitNext(Owner, Until - Stamp).Unwrap() of
+      when None:
+        break;
+      when Some(Child.Event.Stdout(const Bytes: array of uint8)):
+        Data.Pending := Data.Pending + Utf8.Decode(Bytes).Unwrap();
+        if Data.Pending.Length() > 131072 then
+          panic('Window observation channel overflow');
+        end if;
+      when Some(Child.Event.Stderr(const Bytes: array of uint8)):
+        Data.HasErrors := true;
+        using const Errors: File.Writer := Streams.OpenStderr().Unwrap();
+        discard File.WriteAll(Errors, Bytes).Unwrap();
+      when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
+        Data.Status := Some(Status);
+      when Some(Child.Event.OutputClosed):
+        Data.Closed := true;
+    end case;
+  end while;
+
+  case Data.Status of
+    when None, Some(Child.ExitStatus.Exited(0)):
+      return None;
+    when Some(Child.ExitStatus.Exited(const Code: int64)):
+      panic('Window process exited with code ' + Number(Code) + '. ' + Data.Last);
+    when Some(Child.ExitStatus.Signaled(const Signal: uint64)):
+      panic('Window process received signal ' + Number(cast Signal as int64) + '. ' + Data.Last);
+  end case;
+end function;
+
+function Receive(Owner: Child.Handle; var Data: Pipe; Run: Launch; Until: uint64): array of string;
+begin
+  const ResultLine: option of string := Read(Owner, var Data, Until);
+  if ResultLine is None then
+    return [];
+  end if;
+  const Fields: array of string := Strings.Split(ResultLine.Unwrap(), '|');
+  const Backend: string := if Process.Platform() = 'windows' then
+    'win32'
+  else
+    'x11'
+  end if;
+  if (Fields.Length() < 12) or (Fields[0] <> Run.Title) or (Fields[3] <> Backend)
+    or (Fields[4] <> 'software') or (Parse.Float32(Fields[7]).Unwrap() <= 0.0)
+  then
+    panic('Unexpected run, backend, renderer or scale: ' + Data.Last);
+  elsif (Data.ProcessId <> '') and (Fields[2] <> Data.ProcessId) then
+    panic('Unexpected process in window channel');
+  end if;
+
+  Data.ProcessId := Fields[2];
+  const Index: int64 := Parse.Int64(Fields[1], Format.Radix.Decimal).Unwrap();
+  if Index <= Data.Frame then
+    panic('Replayed window frame');
+  end if;
+
+  if Fields[11] <> '-' then
+    const Sequence: int64 := Parse.Int64(Fields[11], Format.Radix.Decimal).Unwrap();
+    if Sequence <> Data.Acknowledged + 1 then
+      panic('Out-of-order window acknowledgement');
+    end if;
+
+    Data.Acknowledged := Sequence;
+  end if;
+
+  Data.Frame := Index;
+  return Fields;
+end function;
+
+procedure StopBlocked(Owner: Child.Handle);
+begin
+  if not Child.Stop(Owner).Unwrap() then
+    panic('Watchdog found an exited child');
+  end if;
+  const EndBy: uint64 := Now() + 5000;
+  while Now() < EndBy do
+    if Child.WaitNext(Owner, 100).Unwrap() is Some(Child.Event.Exited(_)) then
+      return;
+    end if;
+  end while;
+
+  panic('Watchdog could not reap the child');
+end procedure;
+
+procedure Drive(Owner: Child.Handle; Server: string; Run: Launch);
+begin
+  var Data: Pipe := Pipe();
+  var Fields: array of string := Receive(Owner, var Data, Run, Now() + 15000);
+  if (Fields.Length() = 0) or (Parse.Float32(Fields[5]).Unwrap() <> cast Run.Test.Width as float32)
+    or (Parse.Float32(Fields[6]).Unwrap() <> cast Run.Test.Height as float32)
+  then
+    if Data.Status is None then
+      StopBlocked(Owner);
+    end if;
+
+    panic('Window startup failed or wrong viewport: ' + Data.Last);
+  end if;
+
+  Console.WriteLn(
+    Run.Test.Name + ' ready backend=' + Fields[3] + ' renderer=' + Fields[4] +
+    ' viewport=' + Fields[5] + 'x' + Fields[6] + ' scale=' + Fields[7] + ' run=' + Run.Title
+  );
+  using const Device: Native.Session := Native.Attach(
+    Server, Run.Title, Parse.UInt32(Fields[2], Format.Radix.Decimal).Unwrap()
+  );
+  for I: int64 := 0 to Run.Test.Steps.Length() - 1 do
+    const Item: Step := Run.Test.Steps[I];
+    const Sequence: string := Number(I + 1);
+    const Deadline: uint64 := Now() + 5000;
+    while true do
+      if Fields.Length() = 0 then
+        Fields := Receive(Owner, var Data, Run, Deadline);
+      end if;
+
+      if (Fields.Length() = 0) or (Now() >= Deadline) then
+        if Data.Status is None then
+          StopBlocked(Owner);
+        end if;
+
+        panic('Window action ' + Sequence + ' expected ' + Item.Expect + ' ' + Item.Target +
+          ' after ' + Data.Last);
+      end if;
+
+      if (Fields[8] = 'blur') and (I > 0) and (Item.Send <> Action.Restore)
+        and (Run.Test.Steps[I - 1].Send <> Action.Restore)
+      then
+        panic('Unexpected focus loss');
+      end if;
+      var Match: array of string := [];
+      const Settled: boolean := Item.DuringMotion or (Fields[9] <> 'draw');
+      if Settled and (Data.Acknowledged = I) and (Fields[10] = Item.Expect)
+        and ((Fields[8] = 'blur') = (Item.Send = Action.Restore))
+      then
+        for J: int64 := 12 to Fields.Length() - 1 do
+          const Token: array of string := Strings.Split(Fields[J], ':');
+          if (Token.Length() = 3) and (Token[0] = Sequence) then
+            Match := Token;
+          end if;
+        end for;
+      end if;
+
+      if Match.Length() = 3 then
+        const TokenBytes: array of uint8 := Sequence.ToUtf8Bytes();
+        const Sent: uint64 := Child.WriteStdin(Owner, TokenBytes, 1000).Unwrap();
+        if Sent <> cast TokenBytes.Length() as uint64 then
+          panic('Could not send the action number');
+        end if;
+
+        var Px: int32 := Parse.Int32(Match[1], Format.Radix.Decimal).Unwrap();
+        var Py: int32 := Parse.Int32(Match[2], Format.Radix.Decimal).Unwrap();
+        case Item.Send of
+          when Action.Resize(const Width: int32, const Height: int32):
+            const Scale: float32 := Parse.Float32(Fields[7]).Unwrap();
+            Px := Pixel(cast Width as float32, Scale);
+            Py := Pixel(cast Height as float32, Scale);
+          when Action.Click, Action.Escape, Action.TypeX, Action.Tab, Action.Blur, Action.Restore, Action.Close:
+            null;
+        end case;
+
+        Console.WriteLn(
+          'action ' + Sequence + ' frame=' + Fields[1] + ' state=' + Fields[10] +
+          ' ' + Fields[8] + ' ' + Fields[9] + ' ' + Item.Target
+        );
+        Native.Send(Device, Item.Send, Px, Py);
+        Fields := [];
+        break;
+      end if;
+
+      Fields := [];
+    end while;
+  end for;
+  const EndBy: uint64 := Now() + 5000;
+  while Read(Owner, var Data, EndBy) is Some(_) do
+    null;
+  end while;
+
+  if Data.Status is None then
+    StopBlocked(Owner);
+    panic('Window did not close');
+  elsif not Data.Closed then
+    panic('Window output did not close');
+  elsif Data.HasErrors then
+    panic('The window process wrote to stderr');
+  end if;
+
+  Console.WriteLn('PASS ' + Run.Test.Name);
+end procedure;
+
+procedure Start(Test: Scenario; Server: string);
+begin
+  var Title: string := 'FPAS-';
+  for Byte: uint8 in Random.RandomBytes(16).Unwrap() do
+    Title := Title + Format.UInt8(Byte, Format.Radix.Hexadecimal);
+  end for;
+
+  const Run: Launch := Launch(Test := Test, Title := Title, Controller := Native.Pid());
+  var Environment: dict of string to string := ['CUI_RENDERER': 'software'];
+  const Width: string := Number(cast Test.Width as int64);
+  const Height: string := Number(cast Test.Height as int64);
+  const Args: array of string := [
+    Test.Name,
+    'software',
+    Width,
+    Height,
+    Title,
+    Number(cast Run.Controller as int64)
+  ];
+#if target.os = 'linux'
+  Environment['DISPLAY'] := Server;
+#endif
+  using const Owner: Child.Handle := Child.StartWithOptions(
+    Process.ExecutablePath(), Args,
+    Child.StartOptions(
+      InteractiveStdin := true,
+      Environment := Environment,
+      UnsetEnvironment := ['CUI_SCREENSHOT', 'WAYLAND_DISPLAY']
+    )
+  ).Unwrap();
+  Drive(Owner, Server, Run);
+end procedure;
+
+// Run the script in a separate process, or open the selected child window.
+// Call once from the main thread.
+public procedure Check(Tests: array of Scenario; Open: procedure(Run: Launch));
+requires Tests.Length() > 0;
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() > 0 then
+    for Test: Scenario in Tests do
+      const Width: string := Number(cast Test.Width as int64);
+      const Height: string := Number(cast Test.Height as int64);
+      if (Args.Length() = 6) and (Args[0] = Test.Name) and (Args[1] = 'software')
+        and (Args[2] = Width) and (Args[3] = Height)
+        and Strings.StartsWith(Args[4], 'FPAS-')
+      then
+        Open(
+          Launch(
+            Test := Test,
+            Title := Args[4],
+            Controller := Parse.UInt32(Args[5], Format.Radix.Decimal).Unwrap()
+          )
+        );
+        return;
+      end if;
+    end for;
+
+    panic('Invalid window scenario');
+  end if;
+#if target.os = 'linux'
+  if Child.Run('Xvfb', ['-help'], Child.RunLimits(TimeoutMs := 3000)) is Error(_) then
+    panic('BLOCKED: install Xvfb and XTest');
+  end if;
+
+  using const Virtual: Child.Handle := Child.Start(
+    'Xvfb', ['-displayfd', '1', '-screen', '0', '1920x1200x24', '-nolisten', 'tcp', '-noreset']
+  ).Unwrap();
+  var Info: Pipe := Pipe();
+  const Display: option of string := Read(Virtual, var Info, Now() + 10000);
+  if Display is None then
+    panic('BLOCKED: Xvfb did not publish its display');
+  end if;
+  const Server: string := ':' + Number(
+    Parse.Int64(Display.Unwrap(), Format.Radix.Decimal).Unwrap()
+  );
+#else
+  const Server: string := 'win32';
+#endif
+  for Test: Scenario in Tests do
+    for Item: Step in Test.Steps do
+      if (Item.Fraction <= 0.0) or (Item.Fraction >= 1.0) then
+        panic('Click fraction must be inside the control');
+      end if;
+    end for;
+    const Count: int64 := Test.Steps.Length();
+    if (Count = 0) or (Test.Steps[Count - 1].Send <> Action.Close) then
+      panic('Each window scenario must end with Close');
+    end if;
+  end for;
+
+  for Test: Scenario in Tests do
+    Start(Test, Server);
+  end for;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,200 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.CommonSubexpressions;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Dictionaries as Maps;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+type LiteralKey = record
+  public TypeId: uint64;
+  public Bits: uint64;
+end record;
+
+type Expression = record
+  public Kind: uint64;
+  public TypeId: uint64;
+  public Aux0: uint64;
+  public Left: int64;
+  public Right: int64;
+end record;
+
+type Table = record
+  public Numbers: Mem.Address;
+  public Literals: dict of LiteralKey to int64 := [:];
+  public Available: dict of Expression to int64 := [:];
+end record;
+
+function CanReuse(Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  const DestType: uint64 := Graph.ValueTypes[Step.Destination];
+  if Step.Kind = Op.BoolNot then
+    return DestType = Op.TypeBoolean;
+  elsif Step.Kind = Op.BitNot then
+    return (DestType = Op.TypeInt64) or (DestType = Op.TypeUInt64);
+  elsif Step.Kind = Op.Compare then
+    return Op.IsUnboxedScalar(Graph.ValueTypes[Step.Inputs[0]]);
+  elsif Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.BitAnd, Op.BitOr, Op.BitXor] then
+    return (DestType = Op.TypeInt64) or (DestType = Op.TypeUInt64);
+  end if;
+
+  return false;
+end function;
+
+function Rewrite(
+  Graph: Ssa.Graph;
+  Body: Ssa.Block;
+  var State: Table;
+  var Introduced: ArrayList.Buffer of Expression;
+  var Changed: boolean
+): Ssa.Block;
+begin
+  var Output: Ssa.Block := Body;
+  Changed := false;
+  for Id: int64 in Body.Parameters do
+    Scratch.SetIdx(State.Numbers, Id, Id);
+  end for;
+
+  for I: int64 := 0 to Body.Operations.Length() - 1 do
+    const Step: Ssa.Instruction := Body.Operations[I];
+    const Id: int64 := Step.Destination;
+    if Id < 0 then
+      continue;
+    end if;
+    var Number: int64 := Id;
+    if ((Step.Kind = Op.ConstBits) or ((Step.Kind = Op.LoadConst) and Step.HasBits))
+      and Op.IsUnboxedScalar(Graph.ValueTypes[Id])
+    then
+      const Key: LiteralKey := LiteralKey(TypeId := Graph.ValueTypes[Id], Bits := Step.Bits);
+      if Key in State.Literals then
+        Number := State.Literals[Key];
+      else
+        State.Literals[Key] := Id;
+      end if;
+    elsif Step.Kind = Op.CopyValue then
+      Number := Scratch.GetIdx(State.Numbers, Step.Inputs[0]);
+    elsif CanReuse(Graph, Step) then
+      const A: int64 := Scratch.GetIdx(State.Numbers, Step.Inputs[0]);
+      const B: int64 := if Step.Inputs.Length() > 1 then
+        Scratch.GetIdx(State.Numbers, Step.Inputs[1])
+      else
+        -1
+      end if;
+      var Key: Expression := Expression(
+        Kind := Step.Kind,
+        TypeId := Graph.ValueTypes[Id],
+        Aux0 := if Step.Kind = Op.Compare then
+          Step.Aux0
+        else
+          cast 0 as uint64
+        end if,
+        Left := A,
+        Right := B
+      );
+      const Commutes: boolean := Op.IsCommutative(Step.Kind)
+        or ((Step.Kind = Op.Compare) and (Step.Aux0 <= cast 1 as uint64));
+      if Commutes and (B >= 0) and (A > B) then
+        Key.Left := B;
+        Key.Right := A;
+      end if;
+
+      if Key in State.Available then
+        const Leader: int64 := State.Available[Key];
+        Output.Operations[I] := Ssa.Instruction(
+          Kind := Op.CopyValue, Destination := Id, Inputs := [Leader], Pc := Step.Pc
+        );
+        Changed := true;
+        Number := Scratch.GetIdx(State.Numbers, Leader);
+      else
+        State.Available[Key] := Id;
+        ArrayList.Append(var Introduced, Key);
+      end if;
+    end if;
+
+    Scratch.SetIdx(State.Numbers, Id, Number);
+  end for;
+
+  return Output;
+end function;
+
+// Replace dominating duplicate scalar expressions in verified Graph with copies, reporting whether
+// any block changed.
+public function OptimizeTracked(Graph: Ssa.Graph; var Changed: boolean): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+ensures (Out: Ssa.Graph): Out.Blocks.Length() = Graph.Blocks.Length();
+begin
+  Changed := false;
+  var Candidates: int64 := 0;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Destination >= 0) and CanReuse(Graph, Step) then
+        Candidates := Candidates + 1;
+        if Candidates >= 2 then
+          break;
+        end if;
+      end if;
+    end for;
+
+    if Candidates >= 2 then
+      break;
+    end if;
+  end for;
+
+  if Candidates < 2 then
+    return Graph;
+  end if;
+  const Tree: Flow.Dominators := Flow.ComputeDominators(Graph.Blocks);
+  var Output: Ssa.Graph := Graph;
+  var State: Table := Table(Numbers := Scratch.NewIdx(Graph.ValueTypes.Length()));
+  var Trail: ArrayList.Buffer of Expression := ArrayList.Empty();
+  // The preorder visits each subtree contiguously. Undo its expressions before a sibling.
+  using const Marks: Scratch.Region := Scratch.Reserve(Graph.Blocks.Length());
+  var Previous: int64 := 0;
+  for B: int64 in Tree.Preorder do
+    while Previous <> Tree.Parent[B] do
+      const Mark: int64 := Scratch.GetIdx(Marks.Base, Previous);
+      while ArrayList.Length(Trail) > Mark do
+        case ArrayList.Pop(var Trail) of
+          when Some(const Key: Expression):
+            discard Maps.Remove(var State.Available, Key);
+          when None:
+            break;
+        end case;
+      end while;
+
+      Previous := Tree.Parent[Previous];
+    end while;
+
+    Scratch.SetIdx(Marks.Base, B, ArrayList.Length(Trail));
+    Previous := B;
+    var BlockChanged: boolean := false;
+    const Rewritten: Ssa.Block := Rewrite(
+      Graph, Graph.Blocks[B], var State, var Trail, var BlockChanged
+    );
+    if BlockChanged then
+      Output.Blocks[B] := Rewritten;
+      Changed := true;
+    end if;
+  end for;
+
+  Scratch.Free(State.Numbers);
+  return Output;
+end function;
+
+// Replace dominating duplicate scalar expressions in verified Graph with copies.
+// Preserves value IDs, control flow, observable traps, and trace positions.
+public function Optimize(Graph: Ssa.Graph): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+ensures (Out: Ssa.Graph): Out.Blocks.Length() = Graph.Blocks.Length();
+begin
+  var Changed: boolean := false;
+  return OptimizeTracked(Graph, var Changed);
+end function;
+
+end unit;
+

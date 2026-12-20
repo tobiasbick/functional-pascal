@@ -1,0 +1,204 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/motion.md)
+
+unit Gui.MotionChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Motion as Mo;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Move(
+  Ui: Raw.Context;
+  Horizontal: float32;
+  Vertical: float32
+) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+function Event(E: Mo.Event): int64;
+begin
+  return case E of
+    when Mo.Event.Complete: 1;
+    when Mo.Event.Select(const Index: int64): 10 + Index;
+    when Mo.Event.Switch(const On: boolean): if On then
+        20
+      else
+        21
+      end if;
+    when Mo.Event.Seek(const P: float32): if P > 0.5 then
+        30
+      else
+        31
+      end if;
+    when Mo.Event.Player(const T: Mo.Transport): if T.Previous then
+        40
+      elsif T.Next then
+        41
+      elsif T.Toggle then
+        42
+      elsif T.Seek then
+        43
+      else
+        44
+      end if;
+  end case;
+end function;
+
+function Node(Content: Mo.Item): View;
+begin
+  return View.Motion(Mo.Scene(Id := 'sample', Content := Content, Changed := Some(Event)));
+end function;
+
+procedure Click(Item: View; X: float32; Y: float32; Live: boolean; Expected: array of int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Root: View := Mapping.MapView(Item, Lift, 'motion');
+  var Events: array of int64 := [];
+  for Tick: int64 := 1 to 12 do
+    Move(Ui, X, Y);
+    if Tick in [4, 5, 9, 10] then
+      Mouse(Ui, 0, Tick in [4, 9]);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    Events := Events + Render.Paint(Ui, Root, var Buffers, Tick, None, Live, None, []).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Events);
+end procedure;
+
+// Check mapped messages, invalid values and live redraws without a window.
+public procedure Run();
+begin
+  const Stream: View := Node(Mo.Item.Typewriter('é', Mo.Effect(Speed := 100.0)));
+  Click(Stream, 0.0, 0.0, false, array.CreateFilled(12, 2));
+  Click(Stream, 0.0, 0.0, true, []);
+  const Dock: View := Node(
+    Mo.Item.Dock([Mo.Launch(Item := Mo.Shortcut(Icon := 'A', Label := 'Files'))], 46.0, 1.55)
+  );
+  Click(Dock, 400.0, 29.0, false, [11, 11]);
+  const Tile: View := Node(Mo.Item.ControlTile(Mo.Tile(Label := 'Radio', On := false)));
+  Click(Tile, 30.0, 30.0, false, [21, 21]);
+  Click(Tile, 30.0, 30.0, true, []);
+  const Player: View := Node(
+    Mo.Item.NowPlaying(
+      Mo.Track(
+        Title := 'Low Tide',
+        Artist := 'Marlow Avenue',
+        Duration := 222.0,
+        Position := 76.0,
+        Playing := false
+      )
+    )
+  );
+  Click(Player, 235.0, 48.0, false, [41, 41]);
+  Click(Player, 329.0, 48.0, false, [42, 42]);
+  Click(Player, 282.0, 48.0, false, [43, 43]);
+  Click(Player, 130.0, 101.0, false, [44, 44]);
+  Click(Player, 282.0, 48.0, true, []);
+  const Tabs: array of Mo.Shortcut := [
+    Mo.Shortcut(Icon := 'A', Label := 'One'),
+    Mo.Shortcut(Icon := 'B', Label := 'Two')
+  ];
+  Click(Node(Mo.Item.TabBar(Tabs, 0, L.Extent.Fixed(300.0), false)), 224.0, 35.0, false, [12, 12]);
+  Click(
+    Node(
+      Mo.Item.Waveform(
+        Mo.Signal(Peaks := [0.1, 0.9], Progress := Some(0.1), Width := L.Extent.Fixed(200.0))
+      )
+    ),
+    150.0,
+    20.0,
+    false,
+    [31, 31]
+  );
+  Click(Node(Mo.Item.Waveform(Mo.Signal(Peaks := [0.1, 0.9]))), 90.0, 20.0, false, []);
+  const Spotlight: View := View.Motion(
+    Mo.Scene(Id := 'spot', Content := Mo.Item.Spotlight(Mo.Light()), Children := [Tile])
+  );
+  Click(Spotlight, 45.0, 45.0, false, [21, 21]);
+  Reject(Node(Mo.Item.TabBar(Tabs, 2, L.Extent.Fill, false)));
+  Reject(Node(Mo.Item.Shimmer('a'#0'b', Mo.Effect())));
+  Reject(Node(Mo.Item.Rotate([], 2.0, Mo.Effect())));
+  Reject(Node(Mo.Item.Loader(Mo.Shape.Grid, -1.0, L.Color.Default)));
+  Reject(Node(Mo.Item.Waveform(Mo.Signal(Peaks := [1.1]))));
+  Reject(
+    Node(
+      Mo.Item.NowPlaying(
+        Mo.Track(
+          Title := 'Title',
+          Artist := 'Band',
+          Duration := 1.0,
+          Position := 2.0,
+          Playing := true
+        )
+      )
+    )
+  );
+end procedure;
+
+end unit;
+

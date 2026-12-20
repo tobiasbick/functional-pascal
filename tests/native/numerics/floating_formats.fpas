@@ -1,0 +1,161 @@
+// [Documentation](../../../docs/pascal/program-structure/native-numerics.md)
+
+program FloatingFormats;
+
+uses Std.Process as Process;
+
+#if target.os = 'linux'
+library Math
+  linux 'libm.so.6';
+end library;
+
+function SetRounding(Mode: int32): int32 external Math name 'fesetround';
+
+function NearbyInteger(Value: float64): float64 external Math name 'nearbyint';
+
+procedure CheckDoubleRounding(HalfAtOne: float64; IntegerTie: int64);
+begin
+  if (1.0 + HalfAtOne <> 1.0) or (cast IntegerTie as float64 <> 9007199254740992.0) then
+    panic('Native float64 did not round ties to even');
+  end if;
+
+  if NearbyInteger(1.25) <> 2.0 then
+    panic('Native float64 did not preserve the foreign rounding mode');
+  end if;
+end procedure;
+#endif
+function HalfSum(Value: float16): float16;
+begin
+  return Value + Value;
+end function;
+
+function QuadDivide(Value: float128; Divisor: float128): float128;
+begin
+  return Value / Divisor;
+end function;
+
+function DecimalDivide(Value: decimal; Divisor: decimal): decimal;
+begin
+  return Value / Divisor;
+end function;
+
+function DecimalMultiply(Value: decimal; Factor: decimal): decimal;
+begin
+  return Value * Factor;
+end function;
+
+function Narrow(Value: float32): float16;
+begin
+  return cast Value as float16;
+end function;
+
+function ExactInteger(Value: float32): int64;
+begin
+  return cast Value as int64;
+end function;
+
+procedure CheckRounding(
+  LowerTie: float32;
+  UpperTie: float32;
+  Subnormal: float32;
+  NormalTie: float32
+);
+begin
+  if (Narrow(LowerTie) <> 2048.0) or (Narrow(UpperTie) <> 2052.0)
+    or (cast Narrow(Subnormal) as float32 <> Subnormal) or (Narrow(NormalTie) <> 0.00006103515625)
+  then
+    panic('Native binary rounding at a format boundary');
+  end if;
+end procedure;
+
+procedure CheckSingleArithmetic(Tiny: float32; HalfAtOne: float32; ThreeHalves: float32);
+begin
+  if (Tiny <= 0.0) or (Tiny + Tiny <> 2.802596928649634e-45)
+    or (1.0 + HalfAtOne <> 1.0) or (1.0 + ThreeHalves <> 1.0000002384185791015625)
+  then
+    panic('Native float32 arithmetic lost a subnormal or rounded a tie incorrectly');
+  end if;
+end procedure;
+
+procedure CheckSingleOperations(Left: float32; Right: float32);
+begin
+  if (Left - Right <> 2.0) or (Left * Right <> 15.0)
+    or (Left / Right <> 1.66666662693023681640625) or (-Left <> -5.0)
+  then
+    panic('Native float32 arithmetic returned incorrect bits');
+  end if;
+end procedure;
+
+procedure CheckDecimalOrder(Larger: decimal; Smaller: decimal; Zero: decimal);
+begin
+  if (Larger <= Smaller) or (-Larger >= -Smaller) or (Smaller <= Zero)
+    or (-Smaller >= Zero) or ([-Zero] <> [Zero])
+  then
+    panic('Native decimal order across scales and signs');
+  end if;
+end procedure;
+
+procedure Check(Value: float16; Other: float16; Scale: float32; Price: decimal);
+begin
+  const Quad: float128 := cast Scale as float128;
+  const Totals: dict of decimal to float128 := [Price: Quad];
+  if ([Value] <> [Other]) or (not (Other in [Value]))
+    or (Totals[cast Scale as decimal] <> Quad) or (cast (Quad * 2.0) as float32 <> 2.0)
+    or (ExactInteger(Scale) <> 1) or (Narrow(Scale) <> 1.0)
+  then
+    panic('Native floating-point values or comparisons');
+  end if;
+end procedure;
+
+begin
+  const Words: array of string := Process.Arguments();
+  if 'overflow' in Words then
+    discard HalfSum(65504.0);
+  elsif 'quad-zero' in Words then
+    discard QuadDivide(1.0, -0.0);
+  elsif 'decimal-zero' in Words then
+    discard DecimalDivide(1.0, 0.0);
+  elsif 'decimal-overflow' in Words then
+    discard DecimalMultiply(9.999999999999999999999999999999999e6144, 10.0);
+  elsif 'narrow' in Words then
+    discard Narrow(65536.0);
+  elsif 'fraction' in Words then
+    discard ExactInteger(1.5);
+  elsif 'underflow' in Words then
+    discard Narrow(0.0000000298023223876953125);
+  else
+    Check(0.0, -0.0, 1.0, 1.00);
+    CheckRounding(2049.0, 2051.0, 0.000000059604644775390625, 0.0000610053539276123046875);
+    CheckSingleArithmetic(
+      1.401298464324817e-45,
+      0.000000059604644775390625,
+      0.000000178813934326171875
+    );
+    CheckSingleOperations(5.0, 3.0);
+    #if target.os = 'linux'
+    // FE_UPWARD changes MXCSR. FPAS arithmetic must still round ties to even.
+    if SetRounding(2048) <> cast 0 as int32 then
+      panic('Could not set the rounding mode');
+    end if;
+
+    CheckSingleArithmetic(
+      1.401298464324817e-45,
+      0.000000059604644775390625,
+      0.000000178813934326171875
+    );
+    CheckSingleOperations(5.0, 3.0);
+    CheckDoubleRounding(
+      0.00000000000000011102230246251565404236316680908203125,
+      (cast NearbyInteger(9007199254740992.0) as int64) + 1
+    );
+    if SetRounding(0) <> cast 0 as int32 then
+      panic('Could not restore the rounding mode');
+    end if;
+    #endif
+    CheckDecimalOrder(1000.0, 999.9, 0.0);
+    CheckDecimalOrder(1.0e100, 1.0e-100, 0.0);
+  end if;
+end;
+
+end program;
+

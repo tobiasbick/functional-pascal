@@ -1,0 +1,41 @@
+// [Documentation](../../../../README.md#feedback)
+
+unit Gallery.Pages.Feedback.State;
+
+// Files in a single indexing batch.
+public const Total: int64 := 20;
+
+// The job can stop before it reports its first file.
+public type Phase = enum
+  // No batch has started yet.
+  Ready;
+  // The job accepts cancellation and progress reports.
+  Running;
+  // The user cancelled the batch.
+  Stopped;
+  // All files were processed.
+  Complete;
+end enum;
+
+// A short background job and its notification.
+public type State = record
+  // Number of finished files in the latest batch.
+  public Done: int64 := 0;
+  // Current job state, independent of the number of files processed.
+  public Status: Phase := Phase.Ready;
+  // Show the storage warning.
+  public Warning: boolean := true;
+end record;
+
+// Feedback actions and work reports.
+public type Message = enum
+  // Start or cancel the batch.
+  Toggle;
+  // Show or dismiss the warning.
+  Warning;
+  // Record Count completed files.
+  Progress(Count: int64);
+end enum;
+
+end unit;
+

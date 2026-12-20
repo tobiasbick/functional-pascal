@@ -1,0 +1,154 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.Posix.Environment;
+
+uses Native.Runtime.Host.Children.Text as Text;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Prefix(
+  Left: Mem.Address;
+  Right: Mem.Address;
+  Size: uint64
+): int32 external LibC name 'strncmp';
+
+@Rt.Routine
+function KeyLength(Entry: Mem.Address): uint64;
+begin
+  var Count: uint64 := cast 0 as uint64;
+  while Mem.LoadU8(
+    Entry,
+    Count
+  ) <> cast 0 as uint8 and Mem.LoadU8(Entry, Count) <> cast 61 as uint8 do
+    Count := Count + cast 1 as uint64;
+  end while;
+
+  return Count;
+end function;
+
+@Rt.Routine
+function Apply(Values: Mem.Address; Count: uint64; Entry: Mem.Address): uint64;
+begin
+  const Key: uint64 := KeyLength(Entry);
+  var Used: uint64 := Count;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Used do
+    const Existing: Mem.Address := Mem.LoadAddress(Values, Index * cast 8 as uint64);
+    if Prefix(
+      Existing,
+      Entry,
+      Key
+    ) = cast 0 as int32 and Mem.LoadU8(Existing, Key) = cast 61 as uint8
+    then
+      Used := Used - cast 1 as uint64;
+      Mem.StoreAddress(
+        Values,
+        Index * cast 8 as uint64,
+        Mem.LoadAddress(Values, Used * cast 8 as uint64)
+      );
+    else
+      Index := Index + cast 1 as uint64;
+    end if;
+  end while;
+
+  if Mem.LoadU8(Entry, Key) = cast 61 as uint8 then
+    Mem.StoreAddress(Values, Used * cast 8 as uint64, Entry);
+    Used := Used + cast 1 as uint64;
+  end if;
+
+  Mem.StoreAddress(Values, Used * cast 8 as uint64, Mem.NullAddress);
+  return Used;
+end function;
+
+// Release a prepared environment. State holds values, owned updates, the update count, and a borrow flag.
+@Rt.Routine
+public procedure Close(State: Mem.Address);
+begin
+  Text.FreeTable(Mem.LoadAddress(State, cast 8 as uint64), Mem.LoadU64(State, cast 16 as uint64));
+  if Mem.LoadU8(State, cast 24 as uint64) = cast 0 as uint8 then
+    Mem.Free(Mem.LoadAddress(State, cast 0 as uint64));
+  end if;
+end procedure;
+
+// Build the NUL-terminated pointer vector in zeroed State. Borrow inherited entries during spawn.
+@Rt.Routine
+public function Build(Request: Mem.Address; State: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  // The host lends the process environment vector in the private launch request.
+  const Inherited: Mem.Address := if Mem.LoadU8(
+    Request,
+    Layout.HostReqInherit
+  ) <> cast 0 as uint8
+  then
+    Mem.LoadAddress(Request, Layout.HostReqResource)
+  else
+    Mem.NullAddress
+  end if;
+  const Updates: uint64 := Mem.LoadU64(Request, Layout.HostReqEnvironment + Layout.HostSpanLength);
+  if Inherited <> Mem.NullAddress and Updates = cast 0 as uint64 then
+    Mem.StoreU8(State, cast 24 as uint64, cast 1 as uint8);
+    return Inherited;
+  end if;
+  var Count: uint64 := cast 0 as uint64;
+  while Inherited <> Mem.NullAddress and Mem.LoadAddress(
+    Inherited,
+    Count * cast 8 as uint64
+  ) <> Mem.NullAddress do
+    Count := Count + cast 1 as uint64;
+  end while;
+
+  if Updates >= cast 2305843009213693951 as uint64 - Count then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Values: Mem.Address := Mem.Allocate(
+    (Count + Updates + cast 1 as uint64) * cast 8 as uint64
+  );
+  if Values = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Values;
+  end if;
+
+  Mem.StoreAddress(State, cast 0 as uint64, Values);
+  if Count <> cast 0 as uint64 then
+    Mem.Copy(Values, Inherited, Count * cast 8 as uint64);
+  end if;
+
+  Mem.StoreAddress(Values, Count * cast 8 as uint64, Mem.NullAddress);
+  if Updates = cast 0 as uint64 then
+    return Values;
+  end if;
+
+  const Entries: Mem.Address := Mem.Allocate(Updates * cast 8 as uint64);
+  if Entries = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Entries;
+  end if;
+
+  Mem.StoreAddress(State, cast 8 as uint64, Entries);
+  const Table: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqEnvironment);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Updates do
+    const Entry: Mem.Address := Text.Copy(Text.Span(Table, Index), Reply);
+    if Entry = Mem.NullAddress then
+      return Entry;
+    end if;
+
+    Mem.StoreAddress(Entries, Index * cast 8 as uint64, Entry);
+    Count := Apply(Values, Count, Entry);
+    Index := Index + cast 1 as uint64;
+    Mem.StoreU64(State, cast 16 as uint64, Index);
+  end while;
+
+  return Values;
+end function;
+
+end unit;
+

@@ -1,0 +1,19 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program CleanupFailure;
+
+type Resource = record
+  release procedure Close(Self: Resource);
+  begin
+    panic('release failed');
+  end procedure;
+end record;
+
+begin
+  using const Handle: Resource := Resource();
+
+  panic('primary failure');
+end;
+
+end program;
+

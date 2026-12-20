@@ -1,0 +1,295 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Values.State;
+
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Numerics as Num;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Lowering.Expressions.Values.Contracts as Contracts;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+
+// Register holding the most recently compiled expression result.
+public var ResultRegister: int64 := 0;
+// Image type ID of the most recently compiled expression result.
+public var ResultType: int64 := 0;
+// Whether the current resource result is borrowed and cannot transfer ownership.
+public var ResultBorrowed: boolean := false;
+// Expected layout for the next expression. Zero denotes no known expected layout.
+public var Expected: int64 := 0;
+// Whether the current result is a numeric literal with a known value.
+public var ResultLiteral: boolean := false;
+// Parsed numeric literal for bit selections and assignments.
+public var LiteralData: NumLiteral.LiteralSpec := NumLiteral.MakeLiteral(
+  '0',
+  0,
+  false,
+  false,
+  false
+);
+// Starting byte offset of the current numeric literal in the source.
+public var LiteralPosition: int64 := 0;
+
+// Whether compilation is inside a parallel initializer.
+public var InParallel: boolean := false;
+
+// Compilation state saved before entering a nested routine frame.
+public type FrameState = record
+  public ContractFrame: Contracts.Frame;
+  public OwnershipFrame: Ownership.Frame;
+  public ParallelInitializer: boolean;
+end record;
+
+// Reset contract, ownership and parallel-initializer state for a new frame.
+public procedure ResetFrameState();
+begin
+  Contracts.Reset();
+  Ownership.Reset();
+  InParallel := false;
+end procedure;
+
+// Save the current frame and reset its state before compiling an inner frame.
+public function SuspendFrame(): FrameState;
+begin
+  const Saved: FrameState := FrameState(
+    ContractFrame := Contracts.Suspend(), OwnershipFrame := Ownership.Suspend(),
+    ParallelInitializer := InParallel
+  );
+  InParallel := false;
+  return Saved;
+end function;
+
+// Restore the enclosing compiler frame from Saved.
+public procedure ResumeFrame(Saved: FrameState);
+begin
+  Contracts.Resume(Saved.ContractFrame);
+  Ownership.Resume(Saved.OwnershipFrame);
+  InParallel := Saved.ParallelInitializer;
+end procedure;
+
+// Clear the current expression result and reset compilation frame state.
+public procedure Reset();
+begin
+  ResultRegister := 0;
+  ResultType := 0;
+  ResultBorrowed := false;
+  Expected := 0;
+  ResultLiteral := false;
+  LiteralPosition := 0;
+  ResetFrameState();
+end procedure;
+
+// Publish Register and its layout Described as the current result, clearing transient literal
+// and borrow state.
+public procedure SetResult(Register: int64; Described: int64);
+begin
+  ResultRegister := Register;
+  ResultType := Described;
+  ResultBorrowed := false;
+  ResultLiteral := false;
+end procedure;
+
+// Publish the resource at Slot of type SlotType as a borrowed expression result.
+public procedure LoadResource(Slot: int64; SlotType: int64);
+begin
+  SetResult(Slot, SlotType);
+  ResultBorrowed := true;
+end procedure;
+
+// Load a string constant from UTF-8 Bytes.
+public procedure TextLiteral(Bytes: array of uint8);
+begin
+  const Register: int64 := ImageRoutines.AddRegister(ImageWire.StringType);
+  const Constant: int64 := ImageConstants.TextConstant(Bytes);
+  discard ImageRoutines.Emit(ImageWire.OpLoadConst, Register, Constant, 0, 0);
+  SetResult(Register, ImageWire.StringType);
+end procedure;
+
+// Decode a literal containing exactly one Unicode scalar. Report an error at Position otherwise.
+public function DecodeChar(Bytes: array of uint8; Position: int64): int64;
+begin
+  case Utf8.DecodeAt(Bytes, 0) of
+    when Ok(const Scalar: Utf8.Scalar) if Scalar.NextOffset = Bytes.Length():
+      return Scalar.CodePoint;
+    when Ok(_), Error(_):
+      Origin.FailAt(Position, 'A char literal must contain exactly one Unicode scalar');
+  end case;
+end function;
+
+// Load one Unicode scalar from a checked literal.
+public procedure CharLiteral(Bytes: array of uint8; Position: int64);
+begin
+  const CodePoint: int64 := DecodeChar(Bytes, Position);
+  const Register: int64 := Compound.IntegerRegister(CodePoint, ImageWire.CharType);
+  SetResult(Register, ImageWire.CharType);
+end procedure;
+
+// Emit a branch using the current boolean result and FalseTarget. Return its instruction index
+// for later patching.
+public function EmitCondition(FalseTarget: int64): int64;
+begin
+  return ImageRoutines.Emit(ImageWire.OpBranch, ResultRegister, 0, FalseTarget, 0);
+end function;
+
+// Load Flag as a boolean constant and remember its value for the next condition.
+public procedure BoolLiteral(Flag: boolean);
+begin
+  const Register: int64 := ImageRoutines.AddRegister(ImageWire.BooleanType);
+  const Constant: int64 := ImageConstants.BoolConstant(Flag);
+  discard ImageRoutines.Emit(ImageWire.OpLoadConst, Register, Constant, 0, 0);
+  SetResult(Register, ImageWire.BooleanType);
+end procedure;
+
+// Diagnose a result type different from Want using Message.
+public procedure ExpectType(Want: int64; Message: string);
+begin
+  if ResultType <> Want then
+    Origin.Fail(Message);
+  end if;
+end procedure;
+
+// Convert the current result to Want when coercion between int64 and a subrange is allowed.
+public procedure CoerceSubrange(Want: int64);
+begin
+  if ResultType = Want then
+    return;
+  end if;
+
+  if (TypeSymbols.IsSubrange(Want) and (ResultType = ImageWire.Int64Type))
+    or ((Want = ImageWire.Int64Type) and TypeSymbols.IsSubrange(ResultType))
+  then
+    const Register: int64 := ImageRoutines.AddRegister(Want);
+    discard ImageRoutines.Emit(ImageWire.OpConvert, Register, ResultRegister, 0, 0);
+    SetResult(Register, Want);
+  end if;
+end procedure;
+
+// Convert a subrange result to its int64 storage type when needed.
+public procedure WidenIfSubrange();
+begin
+  if TypeSymbols.IsSubrange(ResultType) then
+    CoerceSubrange(ImageWire.Int64Type);
+  end if;
+end procedure;
+
+function EncodeLiteralOrFail(
+  Lit: NumLiteral.LiteralSpec;
+  Target: int64;
+  Position: int64;
+  AllowFractionToInt: boolean
+): array of uint8;
+begin
+  case Num.EncodeConstant(Lit, Target, AllowFractionToInt) of
+    when Some(const Bytes: array of uint8):
+      return Bytes;
+    when None:
+      if TypeSymbols.IsSubrange(Target) then
+        Origin.FailAt(Position, 'Integer literal outside subrange bounds');
+      elsif Lit.IsFraction and TypeSymbols.IsInteger(Target) and not AllowFractionToInt then
+        Origin.FailAt(Position, 'Fractional literal requires a floating-point or decimal type');
+      elsif TypeSymbols.IsInteger(Target) then
+        Origin.FailAt(Position, 'Integer literal out of range');
+      end if;
+
+      Origin.FailAt(Position, 'Numeric literal out of range');
+  end case;
+end function;
+
+// Encode Lit at source Position directly in the checked layout Target.
+public procedure NumericLiteral(Lit: NumLiteral.LiteralSpec; Target: int64; Position: int64);
+requires Position >= 0;
+ensures ResultLiteral and (ResultType = Target);
+begin
+  const Bytes: array of uint8 := EncodeLiteralOrFail(Lit, Target, Position, false);
+  const Register: int64 := ImageRoutines.AddRegister(Target);
+  const Constant: int64 := ImageConstants.RawConstant(Target, Bytes);
+  discard ImageRoutines.Emit(ImageWire.OpLoadConst, Register, Constant, 0, 0);
+  SetResult(Register, Target);
+  ResultLiteral := true;
+  LiteralData := Lit;
+  LiteralPosition := Position;
+end procedure;
+
+// Convert register Converted from checked SourceType to Target.
+public procedure EmitConversion(Converted: int64; SourceType: int64; Target: int64);
+begin
+  if SourceType = ImageWire.CharType then
+    if Target = ImageWire.CharType then
+      return;
+    elsif Target = ImageWire.StringType then
+      const Text: int64 := ImageRoutines.AddRegister(Target);
+      discard ImageRoutines.Emit(ImageWire.OpStringChr, Text, Converted, 0, 0);
+      SetResult(Text, Target);
+      return;
+    end if;
+  end if;
+
+  const Register: int64 := ImageRoutines.AddRegister(Target);
+  discard ImageRoutines.Emit(ImageWire.OpConvert, Register, Converted, 0, 0);
+  SetResult(Register, Target);
+end procedure;
+
+// Encode the literal Lit directly for Target and load it as a constant. Position locates range
+// or typing diagnostics.
+public procedure EmitLiteralConversion(Lit: NumLiteral.LiteralSpec; Target: int64; Position: int64);
+begin
+  const Bytes: array of uint8 := EncodeLiteralOrFail(Lit, Target, Position, true);
+  const Register: int64 := ImageRoutines.AddRegister(Target);
+  const Constant: int64 := ImageConstants.RawConstant(Target, Bytes);
+  discard ImageRoutines.Emit(ImageWire.OpLoadConst, Register, Constant, 0, 0);
+  SetResult(Register, Target);
+end procedure;
+
+// Decode the text literal beginning at StartByte in the active document, or None if not text.
+public function DecodeText(StartByte: int64): option of array of uint8;
+begin
+  const Doc: Directives.Document := Origin.Document();
+  const At: int64 := Lexeme.SkipBlanks(Doc.Tokens, StartByte);
+  if (At >= Doc.Tokens.Length()) or ((Doc.Tokens[At] <> 39) and (Doc.Tokens[At] <> 35)) then
+    return None;
+  end if;
+  const Scanned: Lexeme.TextScan := Lexeme.ScanText(Doc.Tokens, Doc.Path, At, true);
+  Lexeme.ReportFailure(Scanned.Failure);
+  return Some(Scanned.Bytes);
+end function;
+
+// Decode the numeric literal beginning at StartByte in the active document, or None if not numeric.
+public function DecodeNumber(StartByte: int64; Negative: boolean): option of NumLiteral.LiteralSpec;
+begin
+  const Doc: Directives.Document := Origin.Document();
+  const At: int64 := Lexeme.SkipBlanks(Doc.Tokens, StartByte);
+  if At >= Doc.Tokens.Length() then
+    return None;
+  end if;
+  const First: int64 := cast Doc.Tokens[At] as int64;
+  var Scanned: Lexeme.NumberScan := Lexeme.NumberScan(Past := At);
+  if First = 36 then
+    Scanned := Lexeme.ScanNumber(Doc.Tokens, Doc.Path, At + 1, 16, At, true);
+  elsif Lexeme.IsDigit(First) then
+    Scanned := Lexeme.ScanNumber(Doc.Tokens, Doc.Path, At, 10, At, true);
+  else
+    return None;
+  end if;
+
+  Lexeme.ReportFailure(Scanned.Failure);
+  return Some(
+    NumLiteral.MakeLiteral(
+      Scanned.Digits,
+      Scanned.Exponent,
+      Scanned.Hex,
+      Scanned.Fraction,
+      Negative
+    )
+  );
+end function;
+
+end unit;
+

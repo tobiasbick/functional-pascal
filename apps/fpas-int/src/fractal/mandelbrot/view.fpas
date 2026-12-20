@@ -1,0 +1,185 @@
+// [Documentation](../../../docs/mandelbrot.md)
+
+unit Fractal.Mandelbrot.View;
+
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Disclosure as Images;
+uses Std.Ui.Gui.Icons as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Social as Media;
+uses Std.Ui.Gui.Views as Views;
+
+uses Fractal.Mandelbrot.Render as R;
+uses Fractal.Mandelbrot.State as S;
+
+type Node = Views.View of S.Message;
+
+type Item = Media.Item of (S.Message, Node);
+
+// Bind the inspector to the same parameters as the renderer.
+public function Groups(M: S.Model): array of D.Group;
+begin
+  const P: R.Parameters := M.Params;
+  return [
+    D.Group(
+      Title := 'Viewport', Open := M.Expanded[0], Rows := [
+        D.Property(
+          Label := 'Center X',
+          Current := D.Value.Number(P.RealPart),
+          Minimum := -3.0,
+          Maximum := 3.0,
+          Step := 0.01 / P.Zoom,
+          Digits := 6
+        ),
+        D.Property(
+          Label := 'Center Y',
+          Current := D.Value.Number(P.Imaginary),
+          Minimum := -3.0,
+          Maximum := 3.0,
+          Step := 0.01 / P.Zoom,
+          Digits := 6
+        ),
+        D.Property(
+          Label := 'Zoom',
+          Current := D.Value.Number(P.Zoom),
+          Minimum := 0.5,
+          Maximum := 4096.0,
+          Step := P.Zoom * 0.02,
+          Digits := 2
+        )
+      ]
+    ),
+    D.Group(
+      Title := 'Rendering', Open := M.Expanded[1], Rows := [
+        D.Property(
+          Label := 'Width (px)',
+          Current := D.Value.Integer(P.PixelWidth),
+          Minimum := 1.0,
+          Maximum := 2048.0,
+          Step := 1.0
+        ),
+        D.Property(
+          Label := 'Height (px)',
+          Current := D.Value.Integer(P.PixelHeight),
+          Minimum := 1.0,
+          Maximum := 2048.0,
+          Step := 1.0
+        ),
+        D.Property(
+          Label := 'Iterations',
+          Current := D.Value.Integer(P.Iterations),
+          Minimum := 8.0,
+          Maximum := 1024.0,
+          Step := 1.0
+        ),
+        D.Property(
+          Label := 'Palette',
+          Current := D.Value.Choice(['Aurora', 'Lagoon', 'Ember'], P.Palette)
+        ),
+        D.Property(Label := 'Smooth', Current := D.Value.Switch(P.Smooth))
+      ]
+    )
+  ];
+end function;
+
+function Strip(Id: string; Content: D.Item): Node;
+begin
+  return Node.Desktop(
+    D.Scene(
+      Id := Id, Content := Content, Changed := function(Value: D.Event): S.Message begin
+        return S.Message.Desktop(Value);
+      end function
+    )
+  );
+end function;
+
+function Preview(M: S.Model): Node;
+begin
+  const Frame: Images.Pixels := case M.Pixels of
+    when Some(const Ready: Images.Pixels): Ready;
+    when None: Images.Pixels(Width := 1, Height := 1, Data := [3, 5, 16, 255]);
+  end case;
+  const Picture: Media.Image := Media.Image(
+    Id := 'pixels',
+    Width := Frame.Width,
+    Height := Frame.Height,
+    Revision := M.RenderedRevision,
+    Load := function(): Images.Pixels begin
+      return Frame;
+    end function
+  );
+  return Node.Social(
+    Item.ImageCanvas(
+      'viewer', Picture, M.Start, M.Area, function(Value: Media.Gesture): S.Message begin
+        return S.Message.Inspect(Value);
+      end function
+    )
+  );
+end function;
+
+function Command(Key: string; Caption: string; Icon: string): Node;
+begin
+  return Node.StyledButton(
+    Key,
+    Caption,
+    Nav.ButtonStyle(Icon := Icon, FullWidth := true, Variant := Nav.ButtonVariant.Secondary),
+    S.Message.Desktop(D.Event.Invoke(Key))
+  );
+end function;
+
+// Build the image, toolbar and inspector for one document.
+public function Panel(M: S.Model): Node;
+begin
+  const Toolbar: Node := Strip(
+    'tools', D.Item.Tools(
+      [
+        D.Action(Key := 'pan', Icon := I.Move, Hint := 'Pan', Toggle := Some(not M.Area)),
+        D.Action(
+          Key := 'select',
+          Icon := I.Search,
+          Hint := 'Zoom to rectangle',
+          Toggle := Some(M.Area)
+        ),
+        D.Action(),
+        D.Action(Key := 'reset', Icon := I.RotateCcw, Hint := 'Reset parameters'),
+        D.Action(Spacer := true),
+        D.Action(
+          Key := 'properties',
+          Icon := I.SlidersHorizontal,
+          Hint := 'Properties',
+          Toggle := Some(M.ShowProperties)
+        )
+      ]
+    )
+  );
+  var Body: array of Node := [Preview(M)];
+  if M.ShowProperties then
+    Body := Body + [
+      Node.ScrollArea(
+        L.ScrollOptions(Width := L.Extent.Fixed(310.0), Height := L.Extent.Fill, Padding := 12.0), [
+          Node.Container(
+            L.BoxOptions(Width := L.Extent.Fill, Gap := 10.0), [
+              Strip('inspector', D.Item.Inspector(Groups(M))),
+              Command('seahorse', 'Seahorse Valley', I.Moon),
+              Command('elephant', 'Elephant Valley', I.Sun)
+            ]
+          )
+        ]
+      )
+    ];
+  end if;
+
+  return Node.Container(
+    L.BoxOptions(Width := L.Extent.Fill, Height := L.Extent.Fill), [
+      Toolbar,
+      Node.Container(
+        L.BoxOptions(Width := L.Extent.Fill, Height := L.Extent.Fill, Flow := L.Flow.Row),
+        Body
+      )
+    ]
+  );
+end function;
+
+end unit;
+

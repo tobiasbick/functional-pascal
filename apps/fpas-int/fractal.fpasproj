@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "fractal",
+  "kind": "units",
+  "root": "src",
+  "namespaces": ["Fractal"],
+  "exports": ["Fractal.Mandelbrot.Render", "Fractal.Mandelbrot.State", "Fractal.Mandelbrot.View", "Fractal.State", "Fractal.Window"]
+}

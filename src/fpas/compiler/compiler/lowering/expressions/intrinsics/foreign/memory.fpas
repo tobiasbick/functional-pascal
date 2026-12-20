@@ -1,0 +1,437 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-layout.md#c-layout)
+
+unit Compiler.Lowering.Expressions.Intrinsics.Foreign.Memory;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Declarations.Foreign as Foreign;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Callbacks as CCallbacks;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Marshal as Marshal;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Lowering.Types as Layout;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+function Arity(Member: string): int64;
+begin
+  return case Member of
+    when 'LastError': 0;
+    when 'Retype', 'Size', 'Allocate', 'AllocateTrailing', 'Free', 'Pin', 'Recall', 'Unpin', 'CopyText', 'CopyWideText', 'TextLength', 'Float32Bits', 'Float32FromBits', 'Float64Bits', 'Float64FromBits', 'LibraryOpen', 'LibraryClose': 1;
+    when 'Load', 'Offset', 'CopyTextBytes', 'CopyBlockText', 'WriteText', 'LibraryFind': 2;
+    when 'Store': 3;
+    else -1;
+  end case;
+end function;
+
+// Compile the C pointer argument Id and return its register. Store its type in Described.
+function Pointer(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Id: int64;
+  var Described: int64
+): int64;
+begin
+  Val.Expected := Wire.VoidType;
+  CompileExpression(Tree, Id);
+  Described := Val.ResultType;
+  if ImageTypes.TypePart(Described, 0) <> Wire.KindCPointer then
+    Origin.FailAt(Syntax.Read(Tree, Id).StartByte, 'Expected a cpointer');
+  end if;
+
+  return Val.ResultRegister;
+end function;
+
+// Return a register with Base moved by Count elements of Size bytes, typed as Described.
+function Move(Base: int64; Count: int64; Size: int64; Described: int64): int64;
+begin
+  const Bytes: int64 := Routines.AddRegister(Wire.Int64Type);
+  const Width: int64 := Compound.IntegerRegister(Size, Wire.Int64Type);
+  discard Routines.Emit(Wire.OpMul, Bytes, Count, Width, 0);
+  const Moved: int64 := Routines.AddRegister(Described);
+  discard Routines.Emit(Wire.OpCOffset, Moved, Base, Bytes, 0);
+  return Moved;
+end function;
+
+function FloatBitOp(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Member: string;
+  ArgId: int64
+): boolean;
+begin
+  const InputType: int64 := case Member of
+    when 'Float32Bits': Wire.Float32Type;
+    when 'Float32FromBits': Wire.UInt32Type;
+    when 'Float64Bits': Wire.Float64Type;
+    when 'Float64FromBits': Wire.UInt64Type;
+    else -1;
+  end case;
+  if InputType < 0 then
+    return false;
+  end if;
+
+  const ResultType: int64 := case Member of
+    when 'Float32Bits': Wire.UInt32Type;
+    when 'Float32FromBits': Wire.Float32Type;
+    when 'Float64Bits': Wire.UInt64Type;
+    else Wire.Float64Type;
+  end case;
+  const SubOp: int64 := case Member of
+    when 'Float32Bits': 0;
+    when 'Float32FromBits': 1;
+    when 'Float64Bits': 2;
+    else 3;
+  end case;
+  Args.Typed(CompileExpression, Tree, ArgId, InputType, 'Expected a floating-point or bit value');
+  const Out: int64 := Routines.AddRegister(ResultType);
+  discard Routines.Emit(Wire.OpCFloatBits, Out, Val.ResultRegister, SubOp, 0);
+  Val.SetResult(Out, ResultType);
+  return true;
+end function;
+
+// Compile `Std.Interop.C.Native.Member` for CallId at Position. Handles pointer memory access,
+// block allocation, text conversion, raw float bit conversion, and saved error reads.
+public procedure Operation(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Member: string;
+  Position: int64;
+  CallId: int64;
+  AsStatement: boolean
+);
+begin
+  const Expected: int64 := Val.Expected;
+  if CallId < 0 then
+    Origin.FailAt(Position, 'Expected (');
+  end if;
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if Arity(Member) < 0 then
+    Origin.FailAt(Position, 'Unknown C operation ' + Member);
+  end if;
+
+  if ArgNodes.Length() <> Arity(Member) then
+    Origin.FailAt(
+      Position,
+      'Std.Interop.C.Native.' + Member + ' has the wrong number of arguments'
+    );
+  end if;
+
+  const FirstId: int64 := if ArgNodes.Length() > 0 then
+    Args.UnwrapLabel(Tree, ArgNodes[0]).ValueId
+  else
+    -1
+  end if;
+
+  if (Member in ['Store', 'Free', 'Unpin', 'WriteText']) <> AsStatement then
+    Origin.FailAt(Position, 'Std.Interop.C.Native.' + Member + ' has the wrong call form');
+  end if;
+
+  if Member in ['LibraryOpen', 'LibraryFind', 'LibraryClose'] then
+    var Head: int64 := 0;
+    var Tail: int64 := 0;
+    var Described: int64 := 0;
+    var ResultType: int64 := Expected;
+    const OperationId: int64 := case Member of
+      when 'LibraryOpen': 0;
+      when 'LibraryFind': 1;
+      else 2;
+    end case;
+    if OperationId = 0 then
+      Args.Typed(CompileExpression, Tree, FirstId, Wire.StringType, 'The path needs a string');
+      Head := Val.ResultRegister;
+    elsif OperationId = 1 then
+      const Handle: int64 := Args.ParameterType(ArgNodes, 0, Position);
+      const Values: array of int64 := Args.ReadValues(
+        CompileExpression, Tree, ArgNodes, [Handle, Wire.StringType],
+        ['The library needs a cpointer', 'The symbol needs a string']
+      );
+      Head := Values[0];
+      Tail := Values[1];
+    else
+      Head := Pointer(CompileExpression, Tree, FirstId, var Described);
+      ResultType := Wire.BooleanType;
+    end if;
+    const Target: int64 := Routines.AddRegister(ResultType);
+    discard Routines.Emit(Wire.OpCLibraryHandle, Target, Head, Tail, OperationId);
+    Val.SetResult(Target, ResultType);
+    return;
+  elsif Member = 'Pin' then
+    Val.Expected := Wire.VoidType;
+    CompileExpression(Tree, FirstId);
+    if ImageTypes.TypeOwns(Val.ResultType) then
+      Origin.FailAt(Position, 'C.Pin needs a non-owning value');
+    end if;
+    const Handle: int64 := Routines.AddRegister(Expected);
+    discard Routines.Emit(Wire.OpCPin, Handle, Val.ResultRegister, 0, 0);
+    Val.SetResult(Handle, Expected);
+    return;
+  elsif Member in ['Recall', 'Unpin'] then
+    var Described: int64 := 0;
+    const Handle: int64 := Pointer(CompileExpression, Tree, FirstId, var Described);
+    if Member = 'Unpin' then
+      discard Routines.Emit(Wire.OpCUnpin, Handle, 0, 0, 0);
+      Val.SetResult(Wire.NoTarget, Wire.VoidType);
+    else
+      if (Expected = Wire.VoidType) or ImageTypes.TypeOwns(Expected) then
+        Origin.FailAt(Position, 'C.Recall needs a concrete non-owning result type');
+      end if;
+      const Value: int64 := Routines.AddRegister(Expected);
+      discard Routines.Emit(Wire.OpCRecall, Value, Handle, 0, 0);
+      Val.SetResult(Value, Expected);
+    end if;
+
+    return;
+  elsif Member = 'LastError' then
+    const Code: int64 := Routines.AddRegister(Wire.Int32Type);
+    discard Routines.Emit(Wire.OpCLastError, Code, 0, 0, 0);
+    Val.SetResult(Code, Wire.Int32Type);
+    return;
+  elsif Member = 'TextLength' then
+    Args.Typed(CompileExpression, Tree, FirstId, Wire.StringType, 'Expected a string');
+    const Unsigned: int64 := Routines.AddRegister(Wire.UInt64Type);
+    discard Routines.Emit(Wire.OpCTextRead, Unsigned, Val.ResultRegister, 2, 0);
+    const Signed: int64 := Routines.AddRegister(Wire.Int64Type);
+    discard Routines.Emit(Wire.OpConvert, Signed, Unsigned, 0, 0);
+    Val.SetResult(Signed, Wire.Int64Type);
+    return;
+  elsif (ArgNodes.Length() = 1) and FloatBitOp(CompileExpression, Tree, Member, FirstId) then
+    return;
+  elsif Member in ['Allocate', 'AllocateTrailing'] then
+    if ImageTypes.TypePart(Expected, 0) <> Wire.KindCPointer then
+      Origin.FailAt(Position, 'Allocate needs an expected cpointer type');
+    end if;
+    const Target: int64 := ImageTypes.TypePart(Expected, 1);
+    Args.Typed(CompileExpression, Tree, FirstId, Wire.Int64Type, 'The count needs an int64');
+    const Count: int64 := Val.ResultRegister;
+    const Size: int64 := Marshal.SizeOf(Target, Position);
+    var Stride: int64 := Size;
+    if Member = 'AllocateTrailing' then
+      if not CLayout.IsRecord(Target) then
+        Origin.FailAt(Position, 'C.AllocateTrailing needs a record with a flexible array');
+      end if;
+      const Fields: array of int64 := CLayout.FieldTypes(Target);
+      if (Fields.Length() = 0) or not CLayout.IsArray(Fields[Fields.Length() - 1])
+        or (CLayout.FixedLength(Fields[Fields.Length() - 1]) <> 0)
+      then
+        Origin.FailAt(Position, 'C.AllocateTrailing needs a record with a flexible array');
+      end if;
+
+      Stride := Marshal.SizeOf(ImageTypes.TypePart(Fields[Fields.Length() - 1], 1), Position);
+    end if;
+    const Width: int64 := Compound.IntegerRegister(Stride, Wire.Int64Type);
+    var Bytes: int64 := Routines.AddRegister(Wire.Int64Type);
+    discard Routines.Emit(Wire.OpMul, Bytes, Count, Width, 0);
+    if Member = 'AllocateTrailing' then
+      const Header: int64 := Compound.IntegerRegister(Size, Wire.Int64Type);
+      const Total: int64 := Routines.AddRegister(Wire.Int64Type);
+      discard Routines.Emit(Wire.OpAdd, Total, Header, Bytes, 0);
+      Bytes := Total;
+    end if;
+    const Unsigned: int64 := Routines.AddRegister(Wire.UInt64Type);
+    discard Routines.Emit(Wire.OpConvert, Unsigned, Bytes, 0, 0);
+    const Align: int64 := Compound.IntegerRegister(
+      Marshal.AlignOf(Target, Position),
+      Wire.UInt64Type
+    );
+    const Block: int64 := Routines.AddRegister(Wire.AddressType);
+    discard Routines.Emit(Wire.OpCAllocate, Block, Unsigned, Align, 0);
+    const Null: int64 := Compound.IntegerRegister(0, Wire.AddressType);
+    const Branch: int64 := Routines.Emit(
+      Wire.OpBranch,
+      Compound.CompareRegisters(Block, Null, 0),
+      0,
+      0,
+      0
+    );
+    Routines.Patch(Branch, 1, Routines.CurrentCodeCount);
+    const Text: int64 := Routines.AddRegister(Wire.StringType);
+    discard Routines.Emit(
+      Wire.OpLoadConst,
+      Text,
+      ImageConstants.TextConstant('C.Allocate cannot reserve the block'.ToUtf8Bytes()),
+      0,
+      0
+    );
+    discard Routines.Emit(Wire.OpRaise, Text, Wire.PanicCode, 0, 0);
+    Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
+    const Zero: int64 := Compound.IntegerRegister(0, Wire.Int64Type);
+    const Typed: int64 := Routines.AddRegister(Expected);
+    discard Routines.Emit(Wire.OpCOffset, Typed, Block, Zero, 0);
+    Val.SetResult(Typed, Expected);
+    return;
+  end if;
+  var Described: int64 := 0;
+  var Base: int64 := 0;
+  var Other: int64 := 0;
+  var Stored: int64 := 0;
+  if ArgNodes.Length() = 1 then
+    Base := Pointer(CompileExpression, Tree, FirstId, var Described);
+  else
+    Described := Args.ParameterType(ArgNodes, 0, Position);
+    if ImageTypes.TypePart(Described, 0) <> Wire.KindCPointer then
+      Origin.FailAt(Position, 'Expected a cpointer');
+    end if;
+    const SecondType: int64 := if Member = 'WriteText' then
+      Wire.StringType
+    else
+      Wire.Int64Type
+    end if;
+    var Wanted: array of int64 := [Described, SecondType];
+    var Messages: array of string := ['Expected a cpointer', 'Incorrect second C operand'];
+    if Member = 'Store' then
+      Wanted := Wanted + [ImageTypes.TypePart(Described, 1)];
+      Messages := Messages + ['The stored value needs the pointer target type'];
+    end if;
+
+    const Values: array of int64 := Args.ReadValues(
+      CompileExpression,
+      Tree,
+      ArgNodes,
+      Wanted,
+      Messages
+    );
+    Base := Values[0];
+    Other := Values[1];
+    if Values.Length() > 2 then
+      Stored := Values[2];
+    end if;
+  end if;
+  const Target: int64 := ImageTypes.TypePart(Described, 1);
+  if Member = 'Free' then
+    discard Routines.Emit(Wire.OpCFree, Base, 0, 0, 0);
+    Val.SetResult(Wire.NoTarget, Wire.VoidType);
+    return;
+  elsif Member = 'CopyText' then
+    const Out: int64 := Routines.AddRegister(Wire.StringType);
+    discard Routines.Emit(Wire.OpCTextRead, Out, Base, 0, 0);
+    Val.SetResult(Out, Wire.StringType);
+    return;
+  elsif Member = 'CopyWideText' then
+    const Out: int64 := Routines.AddRegister(Wire.StringType);
+    discard Routines.Emit(Wire.OpCTextRead, Out, Base, 1, 0);
+    Val.SetResult(Out, Wire.StringType);
+    return;
+  elsif Member in ['CopyTextBytes', 'CopyBlockText'] then
+    const Unsigned: int64 := Routines.AddRegister(Wire.UInt64Type);
+    discard Routines.Emit(Wire.OpConvert, Unsigned, Other, 0, 0);
+    const Out: int64 := Routines.AddRegister(Wire.StringType);
+    const SubOp: int64 := if Member = 'CopyTextBytes' then
+      0
+    else
+      1
+    end if;
+    discard Routines.Emit(Wire.OpCTextSlice, Out, Base, Unsigned, SubOp);
+    Val.SetResult(Out, Wire.StringType);
+    return;
+  elsif Member = 'WriteText' then
+    discard Routines.Emit(Wire.OpCTextWrite, Base, Other, 0, 0);
+    Val.SetResult(Wire.NoTarget, Wire.VoidType);
+    return;
+  elsif Member = 'Retype' then
+    if ImageTypes.TypePart(Expected, 0) <> Wire.KindCPointer then
+      Origin.FailAt(Position, 'Retype needs an expected cpointer type');
+    end if;
+    const Zero: int64 := Compound.IntegerRegister(0, Wire.Int64Type);
+    const Typed: int64 := Routines.AddRegister(Expected);
+    discard Routines.Emit(Wire.OpCOffset, Typed, Base, Zero, 0);
+    Val.SetResult(Typed, Expected);
+    return;
+  end if;
+  const Size: int64 := Marshal.SizeOf(Target, Position);
+  if Member = 'Size' then
+    Val.SetResult(Compound.IntegerRegister(Size, Wire.Int64Type), Wire.Int64Type);
+    return;
+  end if;
+
+  const Element: int64 := Move(Base, Other, Size, Described);
+  if Member = 'Offset' then
+    Val.SetResult(Element, Described);
+  elsif Member = 'Load' then
+    Val.SetResult(Marshal.Read(Element, 0, Target, Position), Target);
+  else
+    Marshal.Write(Element, 0, Stored, Target, Position);
+    Val.SetResult(Wire.NoTarget, Wire.VoidType);
+  end if;
+end procedure;
+
+// Lower a checked public C operation whose type depends on source operands or context.
+public procedure PublicCall(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Member: Nodes.Node;
+  CallId: int64
+);
+begin
+  const Position: int64 := Member.NameStart;
+  if Member.Name = 'Callback' then
+    CCallbacks.Create(Tree, CallId, Position);
+    return;
+  end if;
+  const Arguments: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if Member.Name = 'Available' then
+    const Address: int64 := Foreign.ReadSymbol(
+      Context.Expression(Arguments[0]).SymbolId,
+      Wire.AddressType,
+      true
+    );
+    const Missing: int64 := Compound.IntegerRegister(0, Wire.AddressType);
+    Val.SetResult(Compound.CompareRegisters(Address, Missing, 1), Wire.BooleanType);
+    return;
+  end if;
+  var Described: int64 := 0;
+  var Base: int64 := 0;
+  var Index: int64 := 0;
+  for Argument: int64 in Arguments do
+    const ValueId: int64 := Args.UnwrapLabel(Tree, Argument).ValueId;
+    if Context.Expression(Argument).ParameterSlot = 0 then
+      const Result: int64 := Pointer(CompileExpression, Tree, ValueId, var Described);
+      Base := Compound.CopyRegister(Result, Described);
+    else
+      Args.Typed(CompileExpression, Tree, ValueId, Wire.Int64Type, 'The index needs an int64');
+      Index := Compound.CopyRegister(Val.ResultRegister, Wire.Int64Type);
+    end if;
+  end for;
+  const Element: int64 := ImageTypes.TypePart(ImageTypes.TypePart(Described, 1), 1);
+  const AddressType: int64 := ImageTypes.InternType(Wire.KindCPointer, Element, 0);
+  const Address: int64 := Move(
+    Base,
+    Index,
+    Marshal.SizeOf(Element, Position),
+    AddressType
+  );
+  Val.SetResult(Address, AddressType);
+end procedure;
+
+// Set the expression result to the address of the external constant at NodeId, if present.
+public function ReadData(NodeId: int64; Position: int64): boolean;
+begin
+  const DeclarationId: int64 := Context.Expression(NodeId).SymbolId;
+  if DeclarationId < 0 then
+    return false;
+  end if;
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const Entry: Model.Symbol := Model.SymbolAt(World, DeclarationId);
+  if (Entry.Kind <> Model.SymbolKind.Constant) or (Entry.Modifier <> 'external') then
+    return false;
+  end if;
+
+  case Layout.Layout(World, Entry.TypeId, Position) of
+    when Some(const Described: int64):
+      Val.SetResult(Foreign.ReadSymbol(DeclarationId, Described, false), Described);
+    when None:
+      Origin.FailAt(Position, 'The C data pointer type is unavailable');
+  end case;
+
+  return true;
+end function;
+
+end unit;
+

@@ -1,0 +1,394 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-tls.md#windows)
+
+unit Native.Runtime.Host.Tls.Windows.Sspi;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Secur32
+  windows 'secur32.dll';
+end library;
+
+library Crypt32
+  windows 'crypt32.dll';
+end library;
+
+@Rt.Routine
+function OpenStore(
+  Provider: Mem.Address;
+  Name: Mem.Address
+): Mem.Address external Crypt32 name 'CertOpenSystemStoreA';
+
+@Rt.Routine
+function FindCertificate(
+  Store: Mem.Address;
+  Encoding: uint32;
+  Flags: uint32;
+  Find: uint32;
+  Value: Mem.Address;
+  Previous: Mem.Address
+): Mem.Address external Crypt32 name 'CertFindCertificateInStore';
+
+@Rt.Routine
+function CloseStore(
+  Store: Mem.Address;
+  Flags: uint32
+): int32 external Crypt32 name 'CertCloseStore';
+
+@Rt.Routine
+function FreeCertificate(
+  Cert: Mem.Address
+): int32 external Crypt32 name 'CertFreeCertificateContext';
+
+@Rt.Routine
+function AcceptContext(
+  Credential: Mem.Address;
+  Existing: Mem.Address;
+  Input: Mem.Address;
+  Flags: uint32;
+  Representation: uint32;
+  Context: Mem.Address;
+  Output: Mem.Address;
+  Attributes: Mem.Address;
+  Expiry: Mem.Address
+): uint32 external Secur32 name 'AcceptSecurityContext';
+
+@Rt.Routine
+function ServerCertificate(Name: Mem.Address): Mem.Address;
+begin
+  const Hash: Mem.Address := Mem.Stack(32);
+  var I: uint64 := cast 0 as uint64;
+  var Value: uint64 := cast 0 as uint64;
+  while I < cast 64 as uint64 do
+    const Ch: uint64 := cast Mem.LoadU8(Name, I) as uint64;
+    const Lower: uint64 := Ch or cast 32 as uint64;
+    Value := (Value and cast 15 as uint64) shl cast 4 as uint64;
+    if Ch >= cast 48 as uint64 and Ch <= cast 57 as uint64 then
+      Value := Value + (Ch - cast 48 as uint64);
+    elsif Lower >= cast 97 as uint64 and Lower <= cast 102 as uint64 then
+      Value := Value + (Lower - cast 87 as uint64);
+    else
+      return Mem.NullAddress;
+    end if;
+
+    Mem.StoreU8(Hash, I shr cast 1 as uint64, cast Value as uint8);
+    I := I + cast 1 as uint64;
+  end while;
+
+  if Mem.LoadU8(Name, I) <> cast 0 as uint8 then
+    return Mem.NullAddress;
+  end if;
+  const Store: Mem.Address := OpenStore(Mem.NullAddress, Mem.Text('MY'));
+  if Store = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+  const Blob: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Blob, cast 0 as uint64, cast 32 as uint64);
+  Mem.StoreAddress(Blob, cast 8 as uint64, Hash);
+  const Cert: Mem.Address := FindCertificate(
+    Store, cast 1 as uint32, cast 0 as uint32,
+    cast $160000 as uint32, Blob, Mem.NullAddress
+  );
+  discard CloseStore(Store, cast 0 as uint32);
+  return Cert;
+end function;
+
+@Rt.Routine
+function AcquireCredentials(
+  Principal: Mem.Address;
+  Package: Mem.Address;
+  UseMode: uint32;
+  Logon: Mem.Address;
+  Settings: Mem.Address;
+  GetKey: Mem.Address;
+  KeyArgument: Mem.Address;
+  Credential: Mem.Address;
+  Expiry: Mem.Address
+): uint32 external Secur32 name 'AcquireCredentialsHandleA';
+
+@Rt.Routine
+function FreeCredentials(
+  Credential: Mem.Address
+): uint32 external Secur32 name 'FreeCredentialsHandle';
+
+@Rt.Routine
+function DeleteContext(Context: Mem.Address): uint32 external Secur32 name 'DeleteSecurityContext';
+
+@Rt.Routine
+function FreeBuffer(Data: Mem.Address): uint32 external Secur32 name 'FreeContextBuffer';
+
+@Rt.Routine
+function Initialize(
+  Credential: Mem.Address;
+  Existing: Mem.Address;
+  Name: Mem.Address;
+  Flags: uint32;
+  Reserved: uint32;
+  Representation: uint32;
+  Input: Mem.Address;
+  ReservedAgain: uint32;
+  Context: Mem.Address;
+  Output: Mem.Address;
+  Attributes: Mem.Address;
+  Expiry: Mem.Address
+): uint32 external Secur32 name 'InitializeSecurityContextW';
+
+@Rt.Routine
+function Query(
+  Context: Mem.Address;
+  Attribute: uint32;
+  Output: Mem.Address
+): uint32 external Secur32 name 'QueryContextAttributesW';
+
+@Rt.Routine
+function EncryptMessage(
+  Context: Mem.Address;
+  Quality: uint32;
+  Buffers: Mem.Address;
+  Sequence: uint32
+): uint32 external Secur32 name 'EncryptMessage';
+
+@Rt.Routine
+function DecryptMessage(
+  Context: Mem.Address;
+  Buffers: Mem.Address;
+  Sequence: uint32;
+  Quality: Mem.Address
+): uint32 external Secur32 name 'DecryptMessage';
+
+// Return the Windows stream context stored immediately after the credential handle.
+@Rt.Routine
+public function Context(State: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(State, cast 16 as uint64);
+end function;
+
+// Initialize a SecBuffer at Slot with a type, length, and optional data pointer.
+@Rt.Routine
+public procedure Buffer(Slot: Mem.Address; BufferType: uint64; Count: uint64; Bytes: Mem.Address);
+begin
+  Objects.WriteU32(Slot, cast 0 as uint64, Count);
+  Objects.WriteU32(Slot, cast 4 as uint64, BufferType);
+  Mem.StoreAddress(Slot, cast 8 as uint64, Bytes);
+end procedure;
+
+// Initialize a SecBufferDesc for Count consecutive SecBuffer structures.
+@Rt.Routine
+public procedure Descriptor(Desc: Mem.Address; Items: Mem.Address; Count: uint64);
+begin
+  Mem.StoreU64(Desc, cast 0 as uint64, Count shl cast 32 as uint64);
+  Mem.StoreAddress(Desc, cast 8 as uint64, Items);
+end procedure;
+
+// Return the byte count in a SecBuffer.
+@Rt.Routine
+public function Length(Slot: Mem.Address): uint64;
+begin
+  return Objects.ReadU32(Slot, cast 0 as uint64);
+end function;
+
+// Return the lower type bits in a SecBuffer.
+@Rt.Routine
+public function Kind(Slot: Mem.Address): uint64;
+begin
+  return Objects.ReadU32(Slot, cast 4 as uint64) and cast $0fffffff as uint64;
+end function;
+
+// Return the data pointer in a SecBuffer.
+@Rt.Routine
+public function Data(Slot: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Slot, cast 8 as uint64);
+end function;
+
+// Retain the trailing Extra bytes of a Schannel input buffer, moving them to the start.
+@Rt.Routine
+public procedure KeepTail(Bytes: Mem.Address; Total: uint64; Extra: uint64);
+begin
+  if (Extra = cast 0 as uint64) or (Extra >= Total) then
+    return;
+  end if;
+
+  const Gap: uint64 := Total - Extra;
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Extra do
+    const Remaining: uint64 := Extra - Offset;
+    // Keep each copy disjoint so the source remains valid during compaction.
+    const Count: uint64 := if Remaining < Gap then
+      Remaining
+    else
+      Gap
+    end if;
+    Mem.Copy(Addressing.At(Bytes, Offset), Addressing.At(Bytes, Gap + Offset), Count);
+    Offset := Offset + Count;
+  end while;
+end procedure;
+
+// Report a native Schannel failure and preserve the original status.
+@Rt.Routine
+public procedure Report(Status: uint32; Reply: Mem.Address);
+begin
+  const Code: uint64 := cast Status as uint64;
+  const Cert: boolean := ((Code >= cast $800b0100 as uint64) and (Code <= cast $800b0114 as uint64))
+    or (Code = cast $80090322 as uint64) or (Code = cast $80090325 as uint64)
+    or (Code = cast $80090327 as uint64) or (Code = cast $80090328 as uint64)
+    or (Code = cast $80092010 as uint64);
+  const Tag: uint64 := if Cert then
+    Layout.TlsCertificate
+  else
+    Layout.TlsProtocol
+  end if;
+  Faults.WithCode(Reply, Tag, Code);
+end procedure;
+
+// Acquire credentials in State. Name selects an inbound certificate. Report failures through Reply.
+@Rt.Routine
+public function Acquire(State: Mem.Address; Reply: Mem.Address; Name: Mem.Address): boolean;
+begin
+  const Settings: Mem.Address := Mem.Stack(72);
+  const Protocols: Mem.Address := Mem.Stack(40);
+  const Expiry: Mem.Address := Mem.Stack(8);
+  Mem.Zero(Settings, cast 72 as uint64);
+  Mem.Zero(Protocols, cast 40 as uint64);
+  Objects.WriteU32(Protocols, cast 16 as uint64, cast $3ff as uint64); // Disable protocols below TLS 1.2.
+  Objects.WriteU32(Settings, cast 0 as uint64, cast 5 as uint64); // SCH_CREDENTIALS_VERSION.
+  // Automatic peer validation, no implicit client certificate, strong crypto.
+  Objects.WriteU32(Settings, cast 52 as uint64, cast $400030 as uint64);
+  Objects.WriteU32(Settings, cast 56 as uint64, cast 1 as uint64);
+  Mem.StoreAddress(Settings, cast 64 as uint64, Protocols);
+  const Slot: Mem.Address := Mem.Stack(8);
+  var Mode: uint32 := cast 2 as uint32;
+  if Name <> Mem.NullAddress then
+    const Cert: Mem.Address := ServerCertificate(Name);
+    if Cert = Mem.NullAddress then
+      Faults.Local(Reply, Layout.TlsCertificate);
+      return false;
+    end if;
+
+    Mode := cast 1 as uint32;
+    Mem.StoreAddress(Slot, cast 0 as uint64, Cert);
+    // SCH_CREDENTIALS keeps dwCredFormat at offset 4 and aligns paCred after cCreds.
+    Objects.WriteU32(Settings, cast 8 as uint64, cast 1 as uint64);
+    Mem.StoreAddress(Settings, cast 16 as uint64, Slot);
+    Objects.WriteU32(Settings, cast 52 as uint64, cast $400000 as uint64);
+  end if;
+  const Status: uint32 := AcquireCredentials(
+    Mem.NullAddress, Mem.Text('Microsoft Unified Security Protocol Provider'), Mode,
+    Mem.NullAddress, Settings, Mem.NullAddress, Mem.NullAddress, State, Expiry
+  );
+  if Name <> Mem.NullAddress then
+    discard FreeCertificate(Mem.LoadAddress(Slot, cast 0 as uint64));
+  end if;
+
+  if Status <> cast 0 as uint32 then
+    Faults.WithCode(Reply, Layout.TlsUnavailable, cast Status as uint64);
+    return false;
+  end if;
+
+  return true;
+end function;
+
+// Store the validated ASCII DNS Name in the wide-character buffer at Wide.
+@Rt.Routine
+public procedure StoreServerName(Name: Mem.Address; Wide: Mem.Address);
+begin
+  var Index: uint64 := cast 0 as uint64;
+  repeat
+    const Byte: uint8 := Mem.LoadU8(Name, Index);
+    Mem.StoreU8(Wide, Index * cast 2 as uint64, Byte);
+    Mem.StoreU8(Wide, Index * cast 2 as uint64 + cast 1 as uint64, cast 0 as uint8);
+    Index := Index + cast 1 as uint64;
+  until Mem.LoadU8(Name, Index - cast 1 as uint64) = cast 0 as uint8;
+end procedure;
+
+// Advance a handshake. First selects a new context. Name holds the wide server name.
+@Rt.Routine
+public function Step(
+  State: Mem.Address;
+  First: boolean;
+  Name: Mem.Address;
+  Input: Mem.Address;
+  Output: Mem.Address;
+  Attributes: Mem.Address
+): uint32;
+begin
+  const Existing: Mem.Address := if First then
+    Mem.NullAddress
+  else
+    Context(State)
+  end if;
+  const Expiry: Mem.Address := Mem.Stack(8);
+  if Mem.LoadU8(Name, cast 0 as uint64) = cast 0 as uint8 then
+    return AcceptContext(
+      State, Existing, Input, cast $1011c as uint32, cast 0 as uint32,
+      Context(State), Output, Attributes, Expiry
+    );
+  end if;
+
+  // Request stream confidentiality, sequence/replay checks and provider-owned output.
+  return Initialize(
+    State, Existing, Name, cast $811c as uint32, cast 0 as uint32, cast 0 as uint32,
+    Input, cast 0 as uint32, Context(State), Output, Attributes, Expiry
+  );
+end function;
+
+// Free a Schannel-owned output buffer, if the provider set a pointer.
+@Rt.Routine
+public procedure FreeOutput(Slot: Mem.Address);
+begin
+  const Item: Mem.Address := Data(Slot);
+  if Item <> Mem.NullAddress then
+    discard FreeBuffer(Item);
+  end if;
+end procedure;
+
+// Get the stream sizes from an established context. Output has space for five DWORD fields.
+@Rt.Routine
+public function Sizes(State: Mem.Address; Output: Mem.Address): uint32;
+begin
+  return Query(Context(State), cast 4 as uint32, Output);
+end function;
+
+// Check whether the established context in State uses the TLS 1.3 protocol.
+@Rt.Routine
+public function UsesTls13(State: Mem.Address): boolean;
+begin
+  const Info: Mem.Address := Mem.Stack(32);
+  const Status: uint32 := Query(Context(State), cast $5a as uint32, Info); // SECPKG_ATTR_CONNECTION_INFO.
+  return (Status = cast 0 as uint32) and ((Objects.ReadU32(
+    Info,
+    cast 0 as uint64
+  ) and cast $3000 as uint64) <> cast 0 as uint64);
+end function;
+
+// Encrypt plaintext held in the stream data slot of Buffers.
+@Rt.Routine
+public function Encode(State: Mem.Address; Buffers: Mem.Address): uint32;
+begin
+  return EncryptMessage(Context(State), cast 0 as uint32, Buffers, cast 0 as uint32);
+end function;
+
+// Decrypt the encrypted bytes in Buffers and report data and any unconsumed input.
+@Rt.Routine
+public function Decode(State: Mem.Address; Buffers: Mem.Address): uint32;
+begin
+  return DecryptMessage(Context(State), Buffers, cast 0 as uint32, Mem.NullAddress);
+end function;
+
+// Release the context, when acquired, before its credentials.
+@Rt.Routine
+public procedure Close(State: Mem.Address; HasContext: boolean);
+begin
+  if HasContext then
+    discard DeleteContext(Context(State));
+  end if;
+
+  discard FreeCredentials(State);
+end procedure;
+
+end unit;
+

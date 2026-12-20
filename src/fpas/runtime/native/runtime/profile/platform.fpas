@@ -1,0 +1,163 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-profiling.md)
+
+unit Native.Runtime.Profile.Platform;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function CurrentProcess(): Mem.Address external Kernel32 name 'GetCurrentProcess';
+
+@Rt.Routine
+function MemoryInfo(
+  Process: Mem.Address;
+  Info: Mem.Address;
+  Size: uint32
+): int32 external Kernel32 name 'K32GetProcessMemoryInfo';
+
+// Return the peak working set in bytes, or zero when the counter is unavailable.
+@Rt.Routine
+public function PeakResident(): uint64;
+begin
+  const Info: Mem.Address := Mem.Stack(72);
+  if MemoryInfo(CurrentProcess(), Info, cast 72 as uint32) = cast 0 as int32 then
+    return cast 0 as uint64;
+  end if;
+
+  return Mem.LoadU64(Info, cast 8 as uint64);
+end function;
+
+@Rt.Routine
+function CreateFile(
+  Path: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Security: Mem.Address;
+  Mode: uint32;
+  Flags: uint32;
+  Template: Mem.Address
+): Mem.Address external Kernel32 name 'CreateFileW';
+
+@Rt.Routine
+function WriteFile(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Written: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'WriteFile';
+
+@Rt.Routine
+function CloseHandle(Handle: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+// Write Count bytes at Data to the configured UTF-16 path and close the handle.
+@Rt.Routine
+public procedure WriteReport(
+  Path: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Scratch: Mem.Address
+);
+begin
+  const Handle: Mem.Address := CreateFile(
+    Path,
+    cast 1073741824 as uint32,
+    cast 0 as uint32,
+    Mem.NullAddress,
+    cast 2 as uint32,
+    cast 128 as uint32,
+    Mem.NullAddress
+  );
+  if Mem.AddressBits(Handle) = cast 18446744073709551615 as uint64 then
+    return;
+  end if;
+
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    const Remaining: uint64 := Count - Offset;
+    const Chunk: uint32 := if Remaining > cast 1073741824 as uint64 then
+      cast 1073741824 as uint32
+    else
+      cast Remaining as uint32
+    end if;
+    if WriteFile(
+      Handle,
+      Addressing.At(Data, Offset),
+      Chunk,
+      Scratch,
+      Mem.NullAddress
+    ) = cast 0 as int32
+    then
+      break;
+    end if;
+    const Written: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64) and cast 4294967295 as uint64;
+    if Written = cast 0 as uint64 then
+      break;
+    end if;
+
+    Offset := Offset + Written;
+  end while;
+
+  discard CloseHandle(Handle);
+end procedure;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Usage(Who: int32; Info: Mem.Address): int32 external LibC name 'getrusage';
+
+// Return the Linux peak resident set in bytes, or zero on failure.
+@Rt.Routine
+public function PeakResident(): uint64;
+begin
+  const Info: Mem.Address := Mem.Stack(144);
+  if Usage(cast 0 as int32, Info) <> cast 0 as int32 then
+    return cast 0 as uint64;
+  end if;
+
+  return Mem.LoadU64(Info, cast 32 as uint64) * cast 1024 as uint64;
+end function;
+
+@Rt.Routine
+function Open(Path: Mem.Address; Mode: Mem.Address): Mem.Address external LibC name 'fopen';
+
+@Rt.Routine
+function Write(
+  Data: Mem.Address;
+  Size: uint64;
+  Count: uint64;
+  File: Mem.Address
+): uint64 external LibC name 'fwrite';
+
+@Rt.Routine
+function Close(File: Mem.Address): int32 external LibC name 'fclose';
+
+// Write Count bytes at Data to Path and close the stream. Linux needs no Scratch space.
+@Rt.Routine
+public procedure WriteReport(
+  Path: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Scratch: Mem.Address
+);
+begin
+  const Stream: Mem.Address := Open(Path, Mem.Text('wb'));
+  if Stream = Mem.NullAddress then
+    return;
+  end if;
+
+  discard Write(Data, cast 1 as uint64, Count, Stream);
+  discard Close(Stream);
+end procedure;
+#endif
+
+end unit;
+

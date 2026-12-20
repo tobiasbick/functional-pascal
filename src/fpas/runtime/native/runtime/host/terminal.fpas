@@ -1,0 +1,69 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-terminal-sessions)
+
+unit Native.Runtime.Host.Terminal;
+
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Waiting as Waiting;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Terminal.Windows as Os;
+#else
+uses Native.Runtime.Host.Terminal.Posix as Os;
+#endif
+@Rt.Routine
+function Read(
+  Session: Mem.Address;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Cancel: Mem.Address
+): uint64;
+begin
+  if Cancel = Mem.NullAddress or Timeout = cast 0 as uint64 then
+    return Os.Read(Session, Timeout, Reply);
+  end if;
+
+  const Started: uint64 := Waiting.Start(Timeout, Reply);
+  while not Faults.Failed(Reply) and not Waiting.Cancelled(Cancel, Reply) do
+    const Slice: uint64 := Waiting.Slice(Started, Timeout, Reply);
+    if Slice = cast 0 as uint64 then
+      break;
+    end if;
+
+    const Event: uint64 := Os.Read(Session, Slice, Reply);
+    if Event <> cast 0 as uint64 then
+      return Event;
+    end if;
+  end while;
+
+  return cast 0 as uint64;
+end function;
+
+// Execute an interactive terminal request with the session state supplied by the host.
+@Rt.Routine
+public procedure Run(
+  Operation: uint64;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Session: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  if Operation = Layout.HostOpConsoleOpen then
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Os.Open(Reply));
+  elsif Operation = Layout.HostOpConsoleSize then
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Os.Size(Session, Reply));
+  elsif Operation = Layout.HostOpConsoleRead then
+    Mem.StoreU64(
+      Reply,
+      Layout.HostReplyPayload,
+      Read(Session, Mem.LoadU64(Request, Layout.HostReqTimeout), Reply, Cancel)
+    );
+  elsif Operation = Layout.HostOpConsoleRelease then
+    Os.Close(Session, Reply);
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,160 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Constructors;
+
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function PayloadReason(State: Model.WorkspaceSemantics; Name: string; Expected: int64): string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Expected);
+  if Shape.Tag <> Types.Kind.Callable then
+    return 'Payload constructor value needs an expected callable type';
+  end if;
+
+  if (Shape.Parts.Length() <> 2) or ((Shape.Borrows.Length() > 0) and Shape.Borrows[0]) then
+    return 'Payload constructor expects a single value parameter';
+  end if;
+  const Returned: Types.TypeInfo := Types.Read(State.TypeTable, Shape.Parts[1]);
+  if (Name = 'Some') and (Returned.Tag <> Types.Kind.OptionValue) then
+    return 'Some callable needs an option return type';
+  end if;
+
+  if (Name <> 'Some') and (Returned.Tag <> Types.Kind.ResultValue) then
+    return 'Result constructor callable needs a result return type';
+  end if;
+  const Payload: int64 := if Name = 'Error' then
+    Returned.Parts[1]
+  else
+    Returned.Parts[0]
+  end if;
+  if Payload <> Shape.Parts[0] then
+    return 'Payload constructor parameter type does not match its return type';
+  end if;
+
+  if (Types.Read(
+    State.TypeTable,
+    Payload
+  ).Tag = Types.Kind.Callable) and not (0 in Shape.Escaping)
+  then
+    return 'A stored callback parameter must be escaping';
+  end if;
+
+  if Ownership.Owns(State, Payload) then
+    return 'Cannot use a resource payload constructor as a callable value';
+  end if;
+
+  return '';
+end function;
+
+// Return the reason why Callback does not produce the array items, or an empty string.
+public function CallbackReason(State: Model.WorkspaceSemantics; Callback: int64): string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Callback);
+  if (Shape.Tag <> Types.Kind.Callable) or (Shape.Parts.Length() <> 2)
+    or (Types.Read(State.TypeTable, Shape.Parts[0]).Name <> 'int64')
+    or ((Shape.Borrows.Length() > 0) and Shape.Borrows[0])
+    or (Types.Read(State.TypeTable, Shape.Parts[1]).Tag = Types.Kind.VoidValue)
+  then
+    return 'Item must be a function with one int64 value parameter and a result';
+  end if;
+
+  return '';
+end function;
+
+function FactoryReason(State: Model.WorkspaceSemantics; Name: string; Expected: int64): string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Expected);
+  if Shape.Tag <> Types.Kind.Callable then
+    return 'Array factory value needs an expected callable type';
+  end if;
+  const Returned: Types.TypeInfo := Types.Read(
+    State.TypeTable,
+    Shape.Parts[Shape.Parts.Length() - 1]
+  );
+  if (Shape.Parts.Length() <> 3) or (true in Shape.Borrows)
+    or (Types.Read(State.TypeTable, Shape.Parts[0]).Name <> 'int64')
+    or (Returned.Tag <> Types.Kind.ArrayValue)
+  then
+    return 'Array factory needs two value parameters and an array result';
+  end if;
+  var Element: int64 := Shape.Parts[1];
+  if Name = 'Generate' then
+    const Callback: string := CallbackReason(State, Element);
+    if Callback <> '' then
+      return Callback;
+    end if;
+
+    Element := Types.Read(State.TypeTable, Element).Parts[1];
+  elsif (Types.Read(
+    State.TypeTable,
+    Element
+  ).Tag = Types.Kind.Callable) and not (1 in Shape.Escaping)
+  then
+    return 'A stored callback parameter must be escaping';
+  elsif Ownership.Owns(State, Element) then
+    return 'array.CreateFilled cannot copy a resource element type';
+  end if;
+
+  if Returned.Parts[0] <> Element then
+    return 'Array factory element type does not match its result';
+  end if;
+
+  return '';
+end function;
+
+// Type the built-in constructor or factory Info at Node when it is used as a callable value of the
+// type Expected. Return every other expression unchanged.
+public function Value(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  Info: Model.Expression;
+  Expected: int64
+): Model.Expression;
+begin
+  if not (Node.Tag in [Nodes.Kind.Name, Nodes.Kind.Member]) then
+    return Info;
+  end if;
+
+  if (Info.BuiltinUnit = 'value') and (Info.BuiltinName = 'FromCodePoint')
+    and (Types.Read(State.TypeTable, Info.ReceiverType).Tag = Types.Kind.TextValue)
+  then
+    const IndexType: int64 := Builtins.Scalar(var State, 'int64');
+    const Described: int64 := Model.Intern(
+      var State, Types.TypeInfo(
+        Tag := Types.Kind.Callable, Parts := [IndexType, Info.ReceiverType], Borrows := [false]
+      )
+    );
+    return Info with
+      TypeId := Described;
+    end with;
+  end if;
+  const IsPayload: boolean := (Info.BuiltinUnit = '')
+    and (Info.BuiltinName in ['Some', 'Ok', 'Error']);
+  const IsFactory: boolean := (Info.BuiltinUnit = 'array')
+    and (Info.BuiltinName in ['Generate', 'CreateFilled']) and (Node.Tag = Nodes.Kind.Member);
+  if not IsPayload and not IsFactory then
+    return Info;
+  end if;
+  const Reason: string := if IsPayload then
+    PayloadReason(State, Info.BuiltinName, Expected)
+  else
+    FactoryReason(State, Info.BuiltinName, Expected)
+  end if;
+  if Reason <> '' then
+    Model.Problem(var UnitData, Model.NameRange(Node), Codes.Compile, Reason);
+    return Info;
+  end if;
+
+  return Info with
+    TypeId := Expected;
+  end with;
+end function;
+
+end unit;
+

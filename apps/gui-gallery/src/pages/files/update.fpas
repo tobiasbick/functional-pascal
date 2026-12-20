@@ -1,0 +1,116 @@
+// [Documentation](../../../README.md#files)
+
+unit Pages.Files.Update;
+
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Files as D;
+
+uses Pages.Files.State as Local;
+
+procedure TreeEdit(var S: Local.State; E: D.Change);
+begin
+  S.Tree := E.Value;
+  for K: int64 := 0 to S.Tree.Rows.Length() - 1 do
+    S.Tree.Rows[K].Menu := [];
+  end for;
+
+  if E.Moved.Length() > 0 then
+    const First: D.Node := S.Tree.Rows[E.Moved[0]];
+    const What: string := if E.Moved.Length() = 1 then
+      First.Name
+    else
+      Local.Num(E.Moved.Length()) + ' items'
+    end if;
+    S.Status := 'Moved ' + What + (if First.Parent < 0 then
+      ' to the top level.'
+    else
+      ' into ' + S.Tree.Rows[First.Parent].Name + '.'
+    end if);
+  end if;
+
+  if E.Target < 0 then
+    return;
+  end if;
+  const R: D.Node := S.Tree.Rows[E.Target];
+  case E.Action of
+    when 0:
+      if R.Folder then
+        S.Tree.Rows[E.Target].Expanded := not R.Expanded;
+      else
+        S.Status := 'Opened ' + R.Name + '.';
+      end if;
+    when 1:
+      S.Status := 'Copied “' + R.Name + '”.';
+    when 2:
+      if R.Folder then
+        var Count: int64 := 0;
+        for Item: D.Node in S.Tree.Rows do
+          if Item.Parent = E.Target then
+            Count := Count + 1;
+          end if;
+        end for;
+
+        S.Status := R.Name + ': folder, ' + Local.Num(Count) + (if Count = 1 then
+          ' item.'
+        else
+          ' items.'
+        end if);
+      else
+        S.Status := R.Name + ': ' + R.Kind + ', ' + R.Size + '.';
+      end if;
+    when 3:
+      S.Tree := Local.Move(S.Tree, E.Target, -1);
+      S.Status := 'Moved ' + R.Name + ' to the top level.';
+    else
+      null;
+  end case;
+end procedure;
+
+// Apply Input to S and keep the other controls unchanged.
+public function Update(S: Local.State; Input: Local.Action): Local.State;
+begin
+  var Next: Local.State := S;
+  case Input of
+    when Local.Action.Show(const Id: string):
+      Next.Dialog := Id;
+    when Local.Action.Reset:
+      Next.Tree := Local.Project;
+      Next.Status := 'Back to the start.';
+    when Local.Action.Edit(D.Event.Browsed(const B: D.Browser, const Picked: string)):
+      Next.Browser := B;
+      if Picked <> '' then
+        Next.Chosen := Picked;
+      end if;
+    when Local.Action.Edit(D.Event.Closed(const Path: string)):
+      Next.Dialog := '';
+      if Path <> '' then
+        Next.Chosen := Path;
+      end if;
+    when Local.Action.Edit(D.Event.Edited(const E: D.Change)):
+      TreeEdit(var Next, E);
+    when Local.Action.Listed(const Items: option of array of string):
+      Next.Output := S.Output + #27 '[2m> ' #27 '[0mls' #10 + Local.Reply(Items, 'ls');
+    when Local.Action.Edit(D.Event.Submit(const Line: string)):
+      if Line = 'clear' then
+        Next.Output := '';
+      else
+        Next.Output := S.Output + #27 '[2m> ' #27 '[0m' + Line + #10 + Local.Reply(
+          None,
+          Line
+        );
+      end if;
+    when Local.Action.Edit(D.Event.Interrupt):
+      Next.Output := S.Output + '^C' #10;
+    when Local.Action.Edit(D.Event.Clear):
+      Next.Output := '';
+  end case;
+
+  if Next.Output.Length() > 65536 then
+    Next.Output := Strings.Slice(Next.Output, Next.Output.Length() - 65536, 65536);
+  end if;
+
+  return Next;
+end function;
+
+end unit;
+

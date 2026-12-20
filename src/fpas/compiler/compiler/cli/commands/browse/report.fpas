@@ -1,0 +1,155 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/browsing.md#source)
+
+unit Compiler.Cli.Commands.Browse.Report;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Source.Files.Fingerprints as Hash;
+
+// Output for one request. Keep only the selected page of rows.
+public type Output = record
+  // Requested window.
+  public Page: Paging.Page;
+  // Content fingerprint for a direct read, distinct from the page snapshot.
+  public Digest: string := '';
+  // Select structured output.
+  public Structured: boolean;
+  // Total number of rows before paging.
+  public Total: int64 := 0;
+  // Buffered text or JSON rows.
+  public Body: Builder.Buffer := Builder.Empty();
+  // Paths and hashes used to detect stale cursors.
+  public Identity: Builder.Buffer := Builder.Empty();
+  // Diagnostic objects or text.
+  public Issues: Builder.Buffer := Builder.Empty();
+  // Number of reported failures.
+  public Errors: int64 := 0;
+end record;
+
+// Return true if the next result belongs to the page in Out.
+public function Wanted(Out: Output): boolean;
+begin
+  return (Out.Total >= Out.Page.Offset) and (Out.Total - Out.Page.Offset < Out.Page.Limit);
+end function;
+
+// Count a result and append Plain or Data to Out when selected.
+public procedure Add(var Out: Output; Plain: string; Data: string);
+begin
+  if Wanted(Out) then
+    if Out.Structured and (Out.Total > Out.Page.Offset) then
+      Builder.Append(var Out.Body, ',');
+    end if;
+    const Row: string := if Out.Structured then
+      Data
+    else
+      Plain + #10
+    end if;
+    Builder.Append(var Out.Body, Row);
+  end if;
+
+  Out.Total := Out.Total + 1;
+end procedure;
+
+// Include Path and Digest in the cursor identity of Out.
+public procedure Track(var Out: Output; Path: string; Digest: string);
+begin
+  Builder.Append(var Out.Identity, Json.Quote(Path) + Digest + #10);
+end procedure;
+
+// Append a diagnostic at Path, Line and Column with Code and Message to Out.
+public procedure Issue(
+  var Out: Output;
+  Path: string;
+  Line: int64;
+  Column: int64;
+  Code: string;
+  Message: string
+);
+begin
+  const L: string := Diag.FormatDecimal(Line);
+  const C: string := Diag.FormatDecimal(Column);
+  if Out.Structured then
+    if Out.Errors > 0 then
+      Builder.Append(var Out.Issues, ',');
+    end if;
+
+    Builder.Append(
+      var Out.Issues,
+      '{"severity":"error","file":' + Json.Quote(
+        Path
+      ) + ',"line":' + L + ',"column":' + C + ',"code":' + Json.Quote(
+        Code
+      ) + ',"message":' + Json.Quote(Message) + '}'
+    );
+  else
+    Builder.Append(var Out.Issues, Path + ':' + L + ':' + C + ': ' + Code + ' ' + Message + #10);
+  end if;
+
+  Out.Errors := Out.Errors + 1;
+end procedure;
+
+// Write Out and set the exit status for partial results or a stale cursor.
+public procedure Finish(Out: Output);
+begin
+  const Snapshot: string := Hash.Bytes(Builder.Finish(Out.Identity).ToUtf8Bytes());
+  if (Out.Page.ExpectedSnapshot <> '') and ((Out.Page.ExpectedSnapshot <> Snapshot)
+    or (Out.Page.Offset >= Out.Total))
+  then
+    if Out.Structured then
+      Paging.PrintError('stale', Paging.StaleMessage, 2);
+    else
+      Console.WriteErrorLn(Paging.StaleMessage);
+      Process.SetExitCode(2);
+    end if;
+
+    return;
+  end if;
+  const Count: int64 := if Out.Total - Out.Page.Offset < Out.Page.Limit then
+    Out.Total - Out.Page.Offset
+  else
+    Out.Page.Limit
+  end if;
+  if Out.Structured then
+    const ResultText: string := '{"version":1,"positionEncoding":"utf-8"' + (if Out.Digest = '' then
+      ''
+    else
+      ',"hash":' + Json.Quote(Out.Digest)
+    end if) + ',"items":[' +
+      Builder.Finish(
+      Out.Body
+    ) + '],"diagnostics":[' + Builder.Finish(Out.Issues) + ']' + Paging.Fields(
+      Out.Page,
+      Snapshot,
+      Out.Total,
+      Count
+    ) + '}';
+    Options.Charge(ResultText + #10, true);
+    Console.WriteLn(ResultText);
+  else
+    const Body: string := Builder.Finish(Out.Body);
+    Options.Charge(Body, false);
+    Console.Write(Body);
+    if Out.Errors > 0 then
+      Console.WriteError(Builder.Finish(Out.Issues));
+    end if;
+
+    if Out.Total > Out.Page.Offset + Count then
+      Console.WriteErrorLn(
+        'More results. Use --cursor ' + Paging.NextCursor(Out.Page, Snapshot, Count)
+      );
+    end if;
+  end if;
+
+  if Out.Errors > 0 then
+    Process.SetExitCode(1);
+  end if;
+end procedure;
+
+end unit;
+

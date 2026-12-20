@@ -1,0 +1,219 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#runtime-collections)
+
+program CollectionArc;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Dictionaries as Dictionaries;
+uses Std.Process as Process;
+
+// Compact array keys must ignore spare capacity and compare both signed zeros alike.
+procedure CheckPackedKeys();
+begin
+  var Bytes: dict of array of uint8 to int64 := [:];
+  var Singles: dict of array of float32 to int64 := [:];
+  var Halves: dict of array of float16 to int64 := [:];
+  for I: int64 := 1 to 32 do
+    const Byte: uint8 := cast I as uint8;
+    Bytes[[Byte, 1, 2, 3, 4, 5, 6, 7, 8]] := I;
+    Singles[[cast I as float32, -0.0]] := I;
+    Halves[[cast I as float16, -0.0]] := I;
+  end for;
+
+  for I: int64 := 1 to 32 do
+    const Key: array of uint8 := [cast I as uint8, 1, 2, 3, 4, 5, 6, 7] + [cast 8 as uint8];
+    if Dictionaries.TryGet(Bytes, Key) <> Some(I) then
+      panic('Missing packed byte array key');
+    end if;
+    const SingleKey: array of float32 := [cast I as float32, 0.0];
+    const HalfKey: array of float16 := [cast I as float16, 0.0];
+    if (Dictionaries.TryGet(Singles, SingleKey) <> Some(I))
+      or (Dictionaries.TryGet(Halves, HalfKey) <> Some(I))
+    then
+      panic('Missing packed floating-point array key');
+    end if;
+  end for;
+end procedure;
+
+procedure Change(var Value: array of string);
+begin
+  Value[0] := 'borrowed';
+end procedure;
+
+// Keep only the snapshots alive. Each one must retain its base, updates and managed keys.
+function MakeVersions(): array of dict of string to array of string;
+begin
+  var Items: dict of string to array of string := [:];
+  var Keys: array of string := [];
+  for I: int64 := 0 to 95 do
+    const Key: string := $"k{I}";
+    Keys := Keys + [Key];
+    Items[Key] := [$"original {I}"];
+  end for;
+  var Versions: array of dict of string to array of string := [];
+  for I: int64 := 0 to 39 do
+    Versions := Versions + [Items];
+    Items[Keys[I]] := [$"updated {I}"];
+  end for;
+
+  return Versions;
+end function;
+
+// Numeric keys and values own no references, but the shared base is still a reference.
+function NumericVersion(): dict of int64 to int64;
+begin
+  var Items: dict of int64 to int64 := [:];
+  for I: int64 := 0 to 127 do
+    Items[I] := I * 2;
+  end for;
+
+  const Original: dict of int64 to int64 := Items;
+  Items[12] := -1;
+  if Original[12] <> 24 then
+    panic('A numeric update changed its base');
+  end if;
+
+  return Items;
+end function;
+
+procedure CheckVersions();
+begin
+  const Numbers: dict of int64 to int64 := NumericVersion();
+  const Versions: array of dict of string to array of string := MakeVersions();
+  for I: int64 := 1 to 39 do
+    if (Versions[I][$"k{I - 1}"][0] <> $"updated {I - 1}")
+      or (Versions[I][$"k{I}"][0] <> $"original {I}")
+    then
+      panic('Lost a dictionary key or value in a retained version');
+    end if;
+  end for;
+
+  var Branch: dict of string to array of string := Versions[14];
+  Change(var Branch['k3']);
+  Branch['k7'][0] := 'new';
+  if (Branch['k3'][0] <> 'borrowed') or (Versions[14]['k3'][0] <> 'updated 3')
+    or (Versions[14]['k7'][0] <> 'updated 7')
+  then
+    panic('A borrowed write changed another version');
+  end if;
+
+  var Keys: dict of dict of string to array of string to int64 := [:];
+  for I: int64 := 0 to 39 do
+    Keys[Versions[I]] := I;
+  end for;
+  var Flat: dict of string to array of string := [:];
+  for I: int64 := 0 to 95 do
+    Flat[$"k{I}"] := [
+      if I < 12 then
+        $"updated {I}"
+      else
+        $"original {I}"
+      end if
+    ];
+  end for;
+
+  if (Numbers[12] <> -1) or (Numbers[127] <> 254) then
+    panic('A numeric snapshot lost its base');
+  end if;
+
+  if (Flat <> Versions[12]) or (Keys[Flat] <> 12) then
+    panic('Snapshot and flat dictionary keys disagree');
+  end if;
+end procedure;
+
+// Remove managed keys and values after a snapshot, then reuse the emptied dictionary.
+procedure CheckRemovals();
+begin
+  var Items: dict of string to array of string := [:];
+  for I: int64 := 0 to 127 do
+    Items[$"k{I}"] := [$"v{I}"];
+  end for;
+  const Saved: dict of string to array of string := Items;
+
+  for I: int64 := 0 to 127 do
+    const Index: int64 := (I * 71) mod 128;
+    const Key: string := $"k{Index}";
+    if not Dictionaries.Remove(var Items, Key) or (Key in Items)
+      or (Saved[Key][0] <> $"v{Index}") or (Items.Length() <> 127 - I)
+    then
+      panic('Dictionary removal lost a managed key or changed a snapshot');
+    end if;
+  end for;
+
+  Items['k0'] := ['new'];
+  if (Items['k0'][0] <> 'new') or (Saved['k0'][0] <> 'v0') then
+    panic('Dictionary reuse changed a snapshot');
+  end if;
+end procedure;
+
+// Keep a large set of small reference arrays live across several reference transfers.
+procedure CheckPacing();
+begin
+  const Padding: array of int64 := array.CreateFilled(2100000, 7);
+  const Rows: array of array of string := array.Generate(
+    160000, function(I: int64): array of string begin
+      return ['row', string.FromCodePoint(65 + I mod 26)];
+    end function
+  );
+  for I: int64 := 0 to Rows.Length() - 1 do
+    if Rows[I][1] <> string.FromCodePoint(65 + I mod 26) then
+      panic('Lost a row during an ARC transfer');
+    end if;
+  end for;
+
+  if Padding[0] <> 7 then
+    panic('Lost a large allocation during an ARC transfer');
+  end if;
+end procedure;
+
+begin
+  if 'pacing' in Process.Arguments() then
+    CheckPacing();
+    return;
+  elsif Process.Arguments().Length() <> 0 then
+    discard Arrays.Slice(['a'], 2, 0);
+  end if;
+
+  CheckPackedKeys();
+  CheckVersions();
+  CheckRemovals();
+  var Names: List.Buffer of string := List.Empty();
+  for I: int64 := 0 to 66 do
+    List.Append(var Names, 'item-' + string.FromCodePoint(65 + I));
+  end for;
+
+  const Snapshot: List.Buffer of string := Names;
+  for I: int64 := 0 to 66 do
+    List.Set(var Names, I, 'new-' + string.FromCodePoint(65 + I));
+  end for;
+
+  for I: int64 := 0 to 66 do
+    const Key: string := string.FromCodePoint(65 + I);
+    if (List.Get(Snapshot, I) <> 'item-' + Key) or (List.Get(Names, I) <> 'new-' + Key) then
+      panic('ArrayList update lost a managed value or changed a snapshot');
+    end if;
+  end for;
+
+  var Items: dict of int64 to array of string := [:];
+  for Key: int64 := 0 to 31 do
+    Items[Key] := ['first', string.FromCodePoint(Key + 65), 'last'];
+  end for;
+  const Saved: dict of int64 to array of string := Items;
+  const Removed: boolean := Dictionaries.Remove(var Items, 12);
+  if not Removed or (Dictionaries.TryGet(Items, 12) is Some(_)) then
+    panic('Dictionary removal did not isolate the snapshot');
+  end if;
+
+  case Dictionaries.TryGet(Saved, 12) of
+    when Some(const Found: array of string):
+      const Selected: array of string := Arrays.Slice(Found, 1, 2);
+      if Selected <> ['M', 'last'] then
+        panic('Array slice lost a managed element');
+      end if;
+    when None:
+      panic('Dictionary lookup lost a managed value');
+  end case;
+end;
+
+end program;
+

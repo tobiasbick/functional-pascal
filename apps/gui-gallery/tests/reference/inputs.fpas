@@ -1,0 +1,253 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.Inputs;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Layout as Layout;
+
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Inputs.Native as Native;
+uses Tests.Reference.Navigation.Native as Nav;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Options);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Grid(Ui: Raw.Context);
+begin
+  Box(
+    Ui,
+    Raw.BoxOptions(Flow := Layout.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0)
+  );
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Nav.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+  using const Card: C.Block of Raw.CardOptions := C.Allocate(1);
+  Card.Store(0, Raw.CardOptions(Gap := 16.0));
+  discard Raw.Card(Ui, Some(Card.Address()));
+end procedure;
+
+procedure Fill(Target: C.Block of C.Char; Value: string);
+requires Value.ToUtf8Bytes().Length() < Target.Elements;
+begin
+  using const Source: C.Block of C.Char := C.TextBlock(Value);
+  for Index: int64 := 0 to Value.ToUtf8Bytes().Length() do
+    Target.Store(Index, Source.Load(Index));
+  end for;
+end procedure;
+
+procedure TextFields(Ui: Raw.Context; Password: cpointer of C.Char);
+begin
+  Section(Ui, 'Text fields', 'Labels above, hints and errors below.');
+  Grid(Ui);
+  using const Name: C.Block of C.Char := C.Allocate(64);
+  using const Email: C.Block of C.Char := C.Allocate(96);
+  using const Query: C.Block of C.Char := C.Allocate(64);
+  using const Bio: C.Block of C.Char := C.Allocate(512);
+  Fill(Name, 'Maya Okafor');
+  Fill(Email, 'maya@example.com');
+  Fill(
+    Bio,
+    'Mathematician and writer. I like engines that compute and interfaces that stay out of the way.'
+  );
+  using const F: C.Block of Native.FieldOptions := C.Allocate(1);
+  const Options: option of cpointer of C.Untyped := Some(C.Erase(F.Address()));
+  F.Store(
+    0,
+    Native.FieldOptions(
+      Label := Some(Text(Ui, 'Full name')),
+      Placeholder := Some(Text(Ui, 'Maya Okafor'))
+    )
+  );
+  discard Raw.Input(Ui, Text(Ui, 'name'), Name.Address(), C.ToSize(64), Options);
+  F.Store(
+    0,
+    Native.FieldOptions(
+      Label := Some(Text(Ui, 'Email')),
+      Icon := Some(Text(Ui, #57422)),
+      Hint := Some(Text(Ui, 'We never share your email.'))
+    )
+  );
+  discard Raw.Input(Ui, Text(Ui, 'email'), Email.Address(), C.ToSize(96), Options);
+  F.Store(
+    0,
+    Native.FieldOptions(
+      Label := Some(Text(Ui, 'Password')),
+      Password := true,
+      Placeholder := Some(Text(Ui, 'At least 8 characters'))
+    )
+  );
+  discard Raw.Input(Ui, Text(Ui, 'password'), Password, C.ToSize(64), Options);
+  F.Store(
+    0,
+    Native.FieldOptions(
+      Label := Some(Text(Ui, 'Search')),
+      Placeholder := Some(Text(Ui, 'Search projects'))
+    )
+  );
+  discard Raw.Search(Ui, Text(Ui, 'search'), Query.Address(), C.ToSize(64), Options);
+  Raw.EndBox(Ui);
+  F.Store(
+    0,
+    Native.FieldOptions(
+      Label := Some(Text(Ui, 'About')),
+      Height := 96.0,
+      Hint := Some(Text(Ui, 'Markdown is supported.'))
+    )
+  );
+  discard Raw.TextArea(Ui, Text(Ui, 'bio'), Bio.Address(), C.ToSize(512), Options);
+  Raw.EndCard(Ui);
+end procedure;
+
+procedure Codes(Ui: Raw.Context; Password: cpointer of C.Char);
+begin
+  Section(Ui, 'Tags, codes and password strength', '');
+  using const Tags: C.Block of C.Char := C.Allocate(256);
+  Fill(Tags, 'design, c99, native');
+  using const Options: C.Block of Native.TagOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.TagOptions(
+      Label := Some(Text(Ui, 'Topics')),
+      Placeholder := Some(Text(Ui, 'Add a topic'))
+    )
+  );
+  discard Native.Tags(Ui, Text(Ui, 'tags'), Tags.Address(), C.ToSize(256), Options.Address());
+  Box(Ui, Raw.BoxOptions(Gap := 8.0));
+  Raw.Label(Ui, Text(Ui, 'Verification code'));
+  using const Code: C.Block of C.Char := C.Allocate(8);
+  Fill(Code, '418');
+  discard Native.CodeInput(Ui, Text(Ui, 'otp'), Code.Address(), 6);
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Gap := 8.0));
+  using const F: C.Block of Native.FieldOptions := C.Allocate(1);
+  F.Store(
+    0,
+    Native.FieldOptions(
+      Label := Some(Text(Ui, 'New password')),
+      Password := true,
+      Placeholder := Some(Text(Ui, 'Try a long passphrase'))
+    )
+  );
+  discard Raw.Input(Ui, Text(Ui, 'new-pw'), Password, C.ToSize(64), Some(C.Erase(F.Address())));
+  discard Native.Strength(Ui, Password);
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+procedure Choice(
+  Ui: Raw.Context;
+  Id: string;
+  Items: array of string;
+  Initial: int32;
+  Style: Native.SelectOptions
+);
+begin
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(Items.Length());
+  for I: int64 := 0 to Items.Length() - 1 do
+    Labels.Store(I, Text(Ui, Items[I]));
+  end for;
+
+  using const Data: C.Block of Native.SelectOptions := C.Allocate(1);
+  Data.Store(0, Style);
+  var Index: int32 := Initial;
+  discard Native.SelectItem(
+    Ui,
+    Text(Ui, Id),
+    Labels.Address(),
+    cast Items.Length() as int32,
+    var Index,
+    Data.Address()
+  );
+end procedure;
+
+procedure Pickers(Ui: Raw.Context);
+begin
+  Section(Ui, 'Pickers', '');
+  Grid(Ui);
+  Choice(
+    Ui,
+    'country',
+    [
+      'Canada',
+      'Denmark',
+      'Germany',
+      'Iran',
+      'Japan',
+      'Kenya',
+      'Netherlands',
+      'Portugal',
+      'United States'
+    ],
+    2,
+    Native.SelectOptions(Label := Some(Text(Ui, 'Country')))
+  );
+  Choice(
+    Ui,
+    'framework',
+    ['C99', 'C11', 'C17', 'C23', 'C++17', 'Objective-C', 'Zig', 'Odin', 'Rust'],
+    -1,
+    Native.SelectOptions(
+      Label := Some(Text(Ui, 'Language')),
+      Searchable := true,
+      Placeholder := Some(Text(Ui, 'Pick a language'))
+    )
+  );
+  var Due: Fields.Date := Fields.Date(Year := 2026, Month := 11, Day := 14);
+  using const Date: C.Block of Native.DateOptions := C.Allocate(1);
+  Date.Store(0, Native.DateOptions(Label := Some(Text(Ui, 'Due date'))));
+  discard Native.DatePicker(Ui, Text(Ui, 'due'), var Due, Date.Address());
+  var Seats: float64 := 3.0;
+  using const Number: C.Block of Native.NumberOptions := C.Allocate(1);
+  Number.Store(
+    0,
+    Native.NumberOptions(
+      Label := Some(Text(Ui, 'Seats')),
+      Width := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0)
+    )
+  );
+  discard Native.NumberInput(Ui, Text(Ui, 'qty'), var Seats, 0.0, 99.0, Number.Address());
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Gap := 6.0));
+  Raw.Label(Ui, Text(Ui, 'Brand color'));
+  var Color: Fields.Color := Fields.Color(Red := 119, Green := 71, Blue := 255);
+  discard Native.ColorPicker(Ui, Text(Ui, 'brand'), var Color);
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+// Render the initial page_inputs state from the pinned CUI gallery.
+public procedure Draw(Ui: Raw.Context);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Nav.Heading(Ui, Text(Ui, 'Inputs'), 2);
+  Raw.EndBox(Ui);
+  using const Password: C.Block of C.Char := C.Allocate(64);
+  TextFields(Ui, Password.Address());
+  Codes(Ui, Password.Address());
+  Pickers(Ui);
+end procedure;
+
+end unit;
+

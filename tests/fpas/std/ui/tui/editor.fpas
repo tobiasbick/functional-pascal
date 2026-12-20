@@ -1,0 +1,212 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui/editor.md)
+
+unit Tests.Fpas.Std.Ui.Tui.Editor;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Headless as Headless;
+uses Std.Ui.Tui.Views as Views;
+
+const Plain: Console.Modifiers := Console.Modifiers(Shift := false, Ctrl := false, Alt := false);
+const Shift: Console.Modifiers := Console.Modifiers(Shift := true, Ctrl := false, Alt := false);
+const Ctrl: Console.Modifiers := Console.Modifiers(Shift := false, Ctrl := true, Alt := false);
+
+function Key(S: Editor.State; Code: Console.Key): Editor.State;
+begin
+  return Editor.Apply(S, Console.Event.KeyPressed(Code, Plain));
+end function;
+
+@Test.Fact
+procedure EditsWholeGraphemes();
+begin
+  var Draft: Editor.State := Editor.Start('é界👩‍⚕️');
+  Draft := Key(Draft, Console.Key.Left);
+  Assert.Equal(3, Draft.Caret);
+  Draft := Key(Draft, Console.Key.Delete);
+  Assert.Equal('é界', Draft.Text);
+  Draft := Editor.Apply(Draft, Console.Event.KeyPressed(Console.Key.Left, Shift));
+  Assert.Equal(2, Draft.Caret);
+  Assert.Equal(3, Draft.Anchor);
+  Draft := Editor.Apply(Draft, Console.Event.TextEntered('z', Plain));
+  Assert.Equal('éz', Draft.Text);
+  Draft := Key(Key(Draft, Console.Key.Left), Console.Key.Backspace);
+  Assert.Equal('z', Draft.Text);
+  Assert.Equal(0, Draft.Caret);
+end procedure;
+
+@Test.Fact
+procedure JoinsClustersAfterInsertingOrDeleting();
+begin
+  var Draft: Editor.State := Key(Editor.Start('👩⚕️'), Console.Key.Left);
+  Draft := Editor.Apply(Draft, Console.Event.TextEntered('‍', Plain));
+  Assert.Equal('👩‍⚕️', Draft.Text);
+  Assert.Equal(Draft.Text.Length(), Draft.Caret);
+  Assert.Equal('', Key(Draft, Console.Key.Backspace).Text);
+
+  Draft := Key(Editor.StartLines('A'#10'́B'), Console.Key.Home);
+  Draft := Key(Draft, Console.Key.Backspace);
+  Assert.Equal('ÁB', Draft.Text);
+  Assert.Equal(2, Draft.Caret);
+  Assert.Equal('B', Key(Draft, Console.Key.Backspace).Text);
+end procedure;
+
+@Test.Fact
+procedure MovesAcrossLines();
+begin
+  var Draft: Editor.State := Editor.StartLines('界ab'#13#10'x'#13'1234');
+  Assert.Equal('界ab'#10'x'#10'1234', Draft.Text);
+  Draft := Key(Draft, Console.Key.Up);
+  Assert.Equal('x_', Editor.Line(Draft, 8));
+  Draft := Key(Draft, Console.Key.Up);
+  Assert.Equal('界ab_', Editor.Line(Draft, 8));
+  Draft := Key(Key(Draft, Console.Key.Home), Console.Key.Right);
+  Draft := Key(Key(Draft, Console.Key.Down), Console.Key.Down);
+  Assert.Equal('12_34', Editor.Line(Draft, 8));
+  Draft := Editor.Apply(Draft, Console.Event.KeyPressed(Console.Key.EndKey, Shift));
+  Draft := Key(Draft, Console.Key.Enter);
+  Assert.Equal('界ab'#10'x'#10'12'#10, Draft.Text);
+
+  Draft := Editor.Apply(Draft, Console.Event.KeyPressed(Console.Key.Home, Ctrl));
+  Assert.Equal(0, Draft.Caret);
+  Draft := Editor.Apply(Draft, Console.Event.KeyPressed(Console.Key.EndKey, Ctrl));
+  Assert.Equal(Draft.Text.Length(), Draft.Caret);
+  Draft := Editor.Apply(Draft, Console.Event.TextEntered('a', Ctrl));
+  Assert.Equal(0, Draft.Anchor);
+  Draft := Editor.Apply(Draft, Console.Event.TextEntered('Done', Plain));
+  Assert.Equal('Done', Draft.Text);
+  Draft := Key(Editor.StartLines('́é'#10'x'), Console.Key.Up);
+  Assert.Equal(3, Draft.Caret);
+  Assert.Equal('́'#10'x', Key(Draft, Console.Key.Backspace).Text);
+end procedure;
+
+@Test.Fact
+procedure SingleLineFiltersControlsAndKeepsNavigationLocal();
+begin
+  const Initial: Editor.State := Editor.Start('a'#10'b'#9'c'#27);
+  Assert.Equal('abc', Initial.Text);
+  Assert.Equal(Initial, Key(Initial, Console.Key.Enter));
+  Assert.Equal(Initial, Key(Initial, Console.Key.Up));
+  Assert.Equal(Initial, Key(Initial, Console.Key.Delete));
+  const Selected: Editor.State := Editor.Apply(Initial, Console.Event.TextEntered('a', Ctrl));
+  Assert.Equal(Selected, Editor.Apply(Selected, Console.Event.TextEntered('q', Ctrl)));
+  Assert.Equal(0, Key(Selected, Console.Key.Left).Caret);
+  Assert.Equal(3, Key(Selected, Console.Key.Right).Caret);
+  Assert.Equal('', Key(Selected, Console.Key.Delete).Text);
+  Assert.Equal('a', Editor.Apply(Selected, Console.Event.TextEntered('a'#13#10, Plain)).Text);
+  Assert.Equal('_', Editor.Line(Selected, 1));
+  Assert.Equal('', Editor.Line(Selected, 0));
+end procedure;
+
+@Test.Fact
+procedure KeepsSelectionVisible();
+  function Picture(S: Editor.State): Frames.Frame of int64;
+  begin
+    const Field: Views.View of int64 := Editor.Field('name', 'Name', S, true, 4, 2, 42);
+    return Frames.Render(Field, Console.Dimensions(Columns := 4, Rows := 3), Some('name')).Unwrap();
+  end function;
+
+begin
+  var Draft: Editor.State := Editor.StartLines('old'#10'next'#10'abc界d');
+  Draft := Editor.Apply(Draft, Console.Event.KeyPressed(Console.Key.Left, Shift));
+  const Grid: Frames.Frame of int64 := Picture(Draft);
+  Assert.Equal(Some('next'), Frames.Line(Grid, 1));
+  Assert.Equal(Some('界_d'), Frames.Line(Grid, 2));
+  Assert.IsTrue(
+    Frames.CellAt(Grid, Console.Cell(Column := 3, Row := 2)).Unwrap().Appearance.Inverse
+  );
+  Assert.Equal(Some(42), Frames.Activate(Grid, 'name'));
+  Assert.Equal(Some('name'), Frames.Hit(Grid, Console.Cell(Column := 0, Row := 0)));
+  Assert.IsTrue(Frames.Controls(Grid)[0].Focused);
+  Draft := Editor.Apply(Draft, Console.Event.KeyPressed(Console.Key.Left, Shift));
+  const Marked: Frames.Frame of int64 := Picture(Draft);
+  Assert.Equal(Some('c_界'), Frames.Line(Marked, 2));
+  Assert.IsTrue(
+    Frames.CellAt(Marked, Console.Cell(Column := 2, Row := 2)).Unwrap().Appearance.Inverse
+  );
+  Draft := Key(Draft, Console.Key.EndKey);
+  Draft := Editor.Apply(Draft, Console.Event.KeyPressed(Console.Key.Home, Shift));
+  const All: Frames.Frame of int64 := Picture(Draft);
+  Assert.Equal(Some('_abc'), Frames.Line(All, 2));
+  Assert.IsFalse(
+    Frames.CellAt(All, Console.Cell(Column := 0, Row := 2)).Unwrap().Appearance.Inverse
+  );
+  Assert.IsTrue(
+    Frames.CellAt(All, Console.Cell(Column := 1, Row := 2)).Unwrap().Appearance.Inverse
+  );
+end procedure;
+
+type Session = Headless.Session of (Editor.State, Console.Event, boolean);
+
+type Transition = Mvu.Transition of (Editor.State, Console.Event, boolean);
+
+function Update(S: Editor.State; Input: Console.Event): Transition;
+begin
+  return Transition(Model := Editor.Apply(S, Input));
+end function;
+
+function Screen(S: Editor.State; Size: Console.Dimensions): Views.View of Console.Event;
+begin
+  return Editor.Field(
+    'name',
+    'Name',
+    S,
+    true,
+    Size.Columns,
+    1,
+    Console.Event.KeyPressed(Console.Key.EndKey, Plain)
+  );
+end function;
+
+function Route(
+  S: Editor.State;
+  Focus: option of string;
+  Size: Console.Dimensions;
+  Event: Console.Event
+): option of Console.Event;
+begin
+  if Focus = Some('name') then
+    return Some(Event);
+  end if;
+
+  return None;
+end function;
+
+procedure Send(var S: Session; Input: Console.Event);
+begin
+  Assert.Equal(Mvu.Admission.Accepted, Headless.Send(var S, Input));
+  Assert.Equal(Headless.StepResult.Rendered, Headless.Step(var S).Unwrap());
+  Assert.Equal(Some('name'), Headless.Snapshot(S).FocusId);
+end procedure;
+
+@Test.Fact
+procedure EditorConsumesShortcutsBeforeAndAfterResize();
+begin
+  const Wide: Console.Dimensions := Console.Dimensions(Columns := 80, Rows := 25);
+  const Narrow: Console.Dimensions := Console.Dimensions(Columns := 56, Rows := 25);
+  const Settings: Headless.Options of (Editor.State, boolean) := Headless.Options(CloseOnQ := true);
+  var S: Session := Headless.Start(Editor.Start('界'), Update, Screen, Wide, Settings).Unwrap();
+  S.OnKey := Some(Headless.KeyHandler(MapKey := Route));
+  Send(var S, Console.Event.TextEntered('q', Plain));
+  Assert.Equal('界q', Headless.Snapshot(S).Model.Text);
+  Send(var S, Console.Event.TextEntered('a', Ctrl));
+  Send(var S, Console.Event.Resized(Narrow));
+  const Picture: Frames.Frame of Console.Event := Headless.Snapshot(S).Picture;
+  Assert.IsTrue(
+    Frames.CellAt(Picture, Console.Cell(Column := 1, Row := 1)).Unwrap().Appearance.Inverse
+  );
+  Send(var S, Console.Event.TextEntered('Ω', Plain));
+  Assert.Equal('Ω', Headless.Snapshot(S).Model.Text);
+  Send(var S, Console.Event.Resized(Wide));
+  Assert.Equal(
+    'Ω',
+    Frames.CellAt(Headless.Snapshot(S).Picture, Console.Cell(Column := 0, Row := 1)).Unwrap().Text
+  );
+  Headless.Close(var S);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,330 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Places;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Borrows as Borrows;
+uses Native.Runtime.Dictionaries as Dictionaries;
+uses Native.Runtime.Frames.Roots as Roots;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Places.Guards as Guards;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Root(Slot: uint64): uint64;
+begin
+  const Place: Mem.Address := Objects.Allocate(Layout.KindPlace, cast 1 as uint64, Layout.WordSize);
+  Objects.WriteField(Place, cast 0 as uint64, Slot);
+  return Mem.AddressBits(Place);
+end function;
+
+@Rt.Routine
+function Extend(Base: uint64; Selector: uint64; Kind: uint64; Reference: boolean): uint64;
+begin
+  const Place: Mem.Address := Objects.Allocate(
+    Layout.KindPlace,
+    cast 2 as uint64,
+    cast 2 as uint64 * Layout.WordSize
+  );
+  Objects.SetTag(Place, Kind);
+  Mem.StoreU64(
+    Place, Layout.ObjectReferences, if Reference then
+      cast 3 as uint64
+    else
+      cast 1 as uint64
+    end if
+  );
+  Objects.WriteField(Place, cast 0 as uint64, Base);
+  Objects.WriteField(Place, cast 1 as uint64, Selector);
+  return Mem.AddressBits(Place);
+end function;
+
+@Rt.Routine
+function Resolve(Heap: Mem.Address; First: uint64; Scratch: Mem.Address; Path: Mem.Address): uint64;
+begin
+  const PathLimit: uint64 := Layout.BorrowPathLimit;
+  const Slots: Mem.Address := Addressing.At(Scratch, PathLimit * Layout.WordSize);
+  var Pending: uint64 := cast 0 as uint64;
+  var Place: Mem.Address := Objects.Get(Heap, First);
+  while (Objects.Kind(Place) = Layout.KindPlace) and (Objects.Tag(Place) <> cast 0 as uint64) do
+    if Pending = PathLimit then
+      Objects.Fail(cast 25 as uint64);
+    end if;
+
+    Mem.StoreAddress(Scratch, Pending * Layout.WordSize, Place);
+    Pending := Pending + cast 1 as uint64;
+    Place := Objects.Get(Heap, Objects.ReadField(Place, cast 0 as uint64));
+  end while;
+
+  var Authority: Mem.Address := Mem.NullAddress;
+  var Count: uint64 := cast 0 as uint64;
+  if Objects.Kind(Place) <> Layout.KindPlace then
+    if (Objects.Kind(Place) <> Layout.KindBorrow) or (Objects.Tag(Place) = cast 0 as uint64) then
+      Objects.Fail(cast 26 as uint64);
+    end if;
+
+    Authority := Place;
+    Count := Mem.LoadU64(Authority, Layout.ObjectLength) - Layout.BorrowSlots;
+    if Count > PathLimit - Pending then
+      Objects.Fail(cast 25 as uint64);
+    end if;
+
+    Mem.Copy(
+      Slots,
+      Addressing.At(Objects.Fields(Authority), Layout.BorrowSlots * Layout.WordSize),
+      Count * Layout.WordSize
+    );
+  end if;
+
+  const RootSlot: Mem.Address := Mem.AddressFromBits(Objects.ReadField(Place, Layout.BorrowRoot));
+  var Current: uint64 := Mem.LoadU64(RootSlot, cast 0 as uint64);
+  var Position: uint64 := cast 0 as uint64;
+  while Position < Count do
+    Current := Aggregates.Get(
+      Objects.Get(Heap, Current),
+      Mem.LoadU64(Slots, Position * Layout.WordSize)
+    );
+    Position := Position + cast 1 as uint64;
+  end while;
+
+  while Pending <> cast 0 as uint64 do
+    Pending := Pending - cast 1 as uint64;
+    const Step: Mem.Address := Mem.LoadAddress(Scratch, Pending * Layout.WordSize);
+    const Key: uint64 := Objects.ReadField(Step, cast 1 as uint64);
+    const ValueObject: Mem.Address := Objects.Get(Heap, Current);
+    const Slot: uint64 := if Objects.Tag(Step) = cast 2 as uint64 then
+      Dictionaries.Slot(Heap, ValueObject, Key)
+    else
+      Key
+    end if;
+    Mem.StoreU64(Slots, Count * Layout.WordSize, Slot);
+    Count := Count + cast 1 as uint64;
+    Current := Aggregates.Get(ValueObject, Slot);
+  end while;
+
+  Mem.StoreAddress(Path, Layout.BorrowPathRoot, RootSlot);
+  Mem.StoreAddress(Path, Layout.BorrowPathSlots, Slots);
+  Mem.StoreU64(Path, Layout.BorrowPathCount, Count);
+  Mem.StoreAddress(Path, Layout.BorrowPathAuthority, Authority);
+  return Count;
+end function;
+
+@Rt.Routine
+function BeginBorrow(Heap: Mem.Address; First: uint64; Arguments: Mem.Address): uint64;
+begin
+  const Execution: Mem.Address := ExecutionState.Current();
+  const Head: Mem.Address := Addressing.At(Execution, Layout.ExecutionBorrows);
+  const Frame: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
+  const Scratch: Mem.Address := Mem.LoadAddress(Arguments, cast 8 as uint64);
+  const Path: Mem.Address := Mem.LoadAddress(Arguments, cast 16 as uint64);
+  const Count: uint64 := Resolve(Heap, First, Scratch, Path);
+  const Active: Mem.Address := Mem.LoadAddress(Head, cast 0 as uint64);
+  if (Active <> Mem.NullAddress) and Borrows.Conflicts(Active, Path) then
+    Objects.Fail(cast 27 as uint64);
+  end if;
+  const Fields: uint64 := Count + Layout.BorrowSlots;
+  var Borrow: Mem.Address := Mem.LoadAddress(Arguments, cast 24 as uint64);
+  if Borrow = Mem.NullAddress then
+    Borrow := Objects.Allocate(Layout.KindBorrow, Fields, Fields * Layout.WordSize);
+  else
+    Mem.StoreU64(Borrow, Layout.ObjectKind, Layout.KindBorrow);
+    Mem.StoreU64(Borrow, Layout.ObjectLength, Fields);
+  end if;
+
+  Borrows.RegisterBorrow(Head, Borrow, Path, Frame);
+  return Mem.AddressBits(Borrow);
+end function;
+
+@Rt.Routine
+function Load(Heap: Mem.Address; Borrow: Mem.Address): uint64;
+begin
+  const RootSlot: Mem.Address := Mem.AddressFromBits(Objects.ReadField(Borrow, Layout.BorrowRoot));
+  const Count: uint64 := Mem.LoadU64(Borrow, Layout.ObjectLength);
+  var Current: uint64 := Mem.LoadU64(RootSlot, cast 0 as uint64);
+  var Index: uint64 := Layout.BorrowSlots;
+  while Index < Count do
+    const Parent: Mem.Address := Objects.Get(Heap, Current);
+    const Field: uint64 := Objects.ReadField(Borrow, Index);
+    Current := Aggregates.Get(Parent, Field);
+    // A shared ancestor also shares each reference reached through this path.
+    if not Objects.Exclusive(Parent) and Objects.ReferenceField(Parent, Field) then
+      Objects.ClearExclusive(Current);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Current;
+end function;
+
+@Rt.Routine
+procedure Store(Heap: Mem.Address; Borrow: Mem.Address; Value: uint64; RootedCopy: Mem.Address);
+begin
+  const RootSlot: Mem.Address := Mem.AddressFromBits(Objects.ReadField(Borrow, Layout.BorrowRoot));
+  const Count: uint64 := Mem.LoadU64(Borrow, Layout.ObjectLength);
+  if Count = Layout.BorrowSlots then
+    Mem.StoreU64(RootSlot, cast 0 as uint64, Value);
+    return;
+  end if;
+
+  // Walk down exclusive parents in place until reaching the leaf or the first shared object.
+  var Parent: Mem.Address := Mem.NullAddress;
+  var ParentField: uint64 := cast 0 as uint64;
+  var Current: Mem.Address := Objects.Get(Heap, Mem.LoadU64(RootSlot, cast 0 as uint64));
+  var Index: uint64 := Layout.BorrowSlots;
+  while Objects.Exclusive(Current) do
+    const Field: uint64 := Objects.ReadField(Borrow, Index);
+    if Index + cast 1 as uint64 = Count then
+      if (Objects.Kind(
+        Current
+      ) = Layout.KindArray) and (Objects.Tag(Current) <> cast 0 as uint64)
+      then
+        Aggregates.WritePacked(Current, Field, Objects.Tag(Current), Value);
+      elsif Objects.ReadField(Current, Field) <> Value then
+        Objects.WriteField(Current, Field, Value);
+      end if;
+
+      return;
+    end if;
+
+    Parent := Current;
+    ParentField := Field;
+    Current := Objects.Get(Heap, Objects.ReadField(Current, Field));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Mem.StoreU64(RootedCopy, cast 0 as uint64, Mem.AddressBits(Current));
+  var Slot: Mem.Address := RootedCopy;
+  var Container: Mem.Address := Mem.NullAddress;
+  var Packed: boolean := false;
+  while Index < Count do
+    const Copy: Mem.Address := Aggregates.Clone(
+      Heap,
+      Objects.Get(Heap, Mem.LoadU64(Slot, cast 0 as uint64))
+    );
+    // A borrow can replace a shared root without an SSA update at the caller.
+    // Keep that root shared so later snapshots cannot observe in-place stores.
+    if Parent <> Mem.NullAddress then
+      Objects.SetExclusive(Copy);
+    end if;
+
+    if Container <> Mem.NullAddress then
+      Objects.Changing(Container);
+    end if;
+
+    Mem.StoreAddress(Slot, cast 0 as uint64, Copy);
+    Container := Copy;
+    if (Objects.Kind(Copy) = Layout.KindArray) and (Objects.Tag(Copy) <> cast 0 as uint64) then
+      Aggregates.WritePacked(
+        Copy,
+        Objects.ReadField(Borrow, Index),
+        Objects.Tag(Copy),
+        Value
+      );
+      Packed := true;
+      break;
+    end if;
+
+    Slot := Addressing.At(Objects.Fields(Copy), Objects.ReadField(Borrow, Index) * Layout.WordSize);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if not Packed then
+    if Container <> Mem.NullAddress then
+      Objects.Changing(Container);
+    end if;
+
+    Mem.StoreU64(Slot, cast 0 as uint64, Value);
+  end if;
+  const Updated: Mem.Address := Mem.LoadAddress(RootedCopy, cast 0 as uint64);
+  if Parent <> Mem.NullAddress then
+    Objects.WriteField(Parent, ParentField, Mem.AddressBits(Updated));
+  else
+    Mem.StoreAddress(RootSlot, cast 0 as uint64, Updated);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure Publish(Heap: Mem.Address; Borrow: Mem.Address; Arguments: Mem.Address);
+begin
+  const Count: uint64 := Mem.LoadU64(Borrow, Layout.ObjectLength);
+  const Value: uint64 := Mem.LoadU64(Arguments, cast 16 as uint64);
+  const Frame: Mem.Address := Mem.LoadAddress(Arguments, cast 24 as uint64);
+  const CopyRoot: Mem.Address := Mem.LoadAddress(Arguments, cast 32 as uint64);
+  const NeedsRoot: boolean := Count <> Layout.BorrowSlots;
+  if NeedsRoot then
+    Roots.Push(Frame, CopyRoot);
+  end if;
+
+  Store(Heap, Borrow, Value, CopyRoot);
+  if NeedsRoot then
+    Roots.Pop(Frame);
+  end if;
+end procedure;
+
+// Apply a place or borrow operation in Heap using the entry's word arguments.
+@Rt.Entry('managed_place')
+@Rt.Routine
+public function Run(Heap: Mem.Address; Operation: uint64; Arguments: Mem.Address): uint64;
+begin
+  if Operation = cast 0 as uint64 or Operation > cast 8 as uint64 then
+    Objects.Fail(cast 0 as uint64);
+    return cast 0 as uint64;
+  end if;
+  const First: uint64 := Mem.LoadU64(Arguments, cast 0 as uint64);
+  if Operation = cast 1 as uint64 then
+    return Root(First);
+  end if;
+
+  if Operation = cast 2 as uint64 then
+    return Extend(
+      First, Mem.LoadU64(Arguments, cast 8 as uint64), Mem.LoadU64(Arguments, cast 16 as uint64),
+      Mem.LoadU64(Arguments, cast 24 as uint64) <> cast 0 as uint64
+    );
+  end if;
+
+  if Operation = cast 3 as uint64 then
+    return BeginBorrow(Heap, First, Arguments);
+  end if;
+  const Head: Mem.Address := Addressing.At(ExecutionState.Current(), Layout.ExecutionBorrows);
+  const Active: Mem.Address := Mem.LoadAddress(Head, cast 0 as uint64);
+  const Path: Mem.Address := Mem.LoadAddress(Arguments, cast 8 as uint64);
+  if Operation = cast 6 as uint64 then
+    Guards.CheckRoot(Active, Mem.AddressFromBits(First), Path);
+    return cast 0 as uint64;
+  end if;
+  const Borrow: Mem.Address := Guards.Borrow(
+    Heap,
+    Active,
+    First,
+    Path,
+    Operation >= cast 7 as uint64
+  );
+  if Operation = cast 4 as uint64 then
+    return Load(Heap, Borrow);
+  end if;
+
+  if Operation = cast 5 as uint64 then
+    Publish(Heap, Borrow, Arguments);
+  elsif (Operation = cast 8 as uint64) and (Borrow <> Mem.NullAddress) and not Borrows.EndBorrow(
+    Head,
+    Borrow
+  )
+  then
+    discard Mem.Service(
+      cast 29 as uint64,
+      cast 0 as uint64,
+      Mem.AddressBits(Mem.Text('Native borrow is out of scope')),
+      cast 0 as uint64
+    );
+  end if;
+
+  return cast 0 as uint64;
+end function;
+
+end unit;
+

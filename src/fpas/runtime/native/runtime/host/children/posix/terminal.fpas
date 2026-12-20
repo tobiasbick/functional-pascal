@@ -1,0 +1,95 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md#pseudoterminals)
+
+unit Native.Runtime.Host.Children.Posix.Terminal;
+
+uses Native.Runtime.Host.Children.Posix.Group as Group;
+uses Native.Runtime.Host.Children.State as State;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function OpenMaster(Flags: int32): int32 external LibC name 'posix_openpt';
+
+@Rt.Routine
+function Grant(Master: int32): int32 external LibC name 'grantpt';
+
+@Rt.Routine
+function Unlock(Master: int32): int32 external LibC name 'unlockpt';
+
+@Rt.Routine
+function SlaveName(
+  Master: int32;
+  Buffer: Mem.Address;
+  Capacity: uint64
+): int32 external LibC name 'ptsname_r';
+
+@Rt.Routine
+function Ioctl(File: int32; Request: uint64; Value: Mem.Address): int32 external LibC name 'ioctl';
+
+@Rt.Routine
+function SetSize(Master: int32; Size: uint64): uint64;
+begin
+  const Value: Mem.Address := Mem.Stack(8);
+  const Columns: uint64 := Size and cast $ffff as uint64;
+  const Rows: uint64 := Size shr cast 16 as uint64;
+  Mem.StoreU64(Value, cast 0 as uint64, Rows or (Columns shl cast 16 as uint64));
+  if Ioctl(Master, cast $5414 as uint64, Value) = cast 0 as int32 then
+    return cast 0 as uint64;
+  end if;
+
+  return Faults.Last();
+end function;
+
+// Open the terminal master, prepare its slave path, and provide separate parent read and write
+// descriptors. Pipes has the same layout as for ordinary child streams. Name has 128 bytes.
+@Rt.Routine
+public function Prepare(Size: uint64; Name: Mem.Address; Pipes: Mem.Address): uint64;
+begin
+  // O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC.
+  const Master: int32 := OpenMaster(cast $80902 as int32);
+  if Master < cast 0 as int32 then
+    return Faults.Last();
+  end if;
+
+  Objects.WriteU32(Pipes, cast 0 as uint64, cast Master as uint64);
+  if Grant(Master) <> cast 0 as int32 or Unlock(Master) <> cast 0 as int32 then
+    return Faults.Last();
+  end if;
+  const Result: int32 := SlaveName(Master, Name, cast 128 as uint64);
+  if Result <> cast 0 as int32 then
+    return cast Result as uint64;
+  end if;
+  const Changed: uint64 := SetSize(Master, Size);
+  if Changed <> cast 0 as uint64 then
+    return Changed;
+  end if;
+  const Writer: int32 := Group.Control(Master, cast 1030 as int32, cast 3 as int32);
+  if Writer < cast 0 as int32 then
+    return Faults.Last();
+  end if;
+
+  Objects.WriteU32(Pipes, cast 20 as uint64, cast Writer as uint64);
+  return cast 0 as uint64;
+end function;
+
+// Resize a pseudoterminal. Report native errors through Reply.
+@Rt.Routine
+public function Resize(Child: Mem.Address; Size: uint64; Reply: Mem.Address): boolean;
+begin
+  const Code: uint64 := SetSize(Group.File(State.Output(Child, cast 0 as uint64)), Size);
+  if Code = cast 0 as uint64 then
+    return true;
+  end if;
+
+  Faults.Native(Reply, Code);
+  return false;
+end function;
+
+end unit;
+

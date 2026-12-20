@@ -1,0 +1,319 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui/host.md#tests)
+
+unit Tests.Fpas.Std.Ui.Tui.Headless;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Headless as Headless;
+uses Std.Ui.Tui.Views as Views;
+
+type View = Views.View of int64;
+
+type Session = Headless.Session of (int64, int64, string);
+
+type Options = Headless.Options of (int64, string);
+
+type Command = Mvu.Command of (int64, string);
+
+type Transition = Mvu.Transition of (int64, int64, string);
+
+function Deferred(): int64;
+begin
+  return 7;
+end function;
+
+function Update(Model: int64; Message: int64): Transition;
+begin
+  case Message of
+    when 30:
+      return Transition(
+        Model := Model, Commands := [
+          Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Focus('one'))),
+          Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Focus('two')))
+        ]
+      );
+    when 40:
+      return Transition(
+        Model := Model, Commands := [
+          Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Focus('disabled')))
+        ]
+      );
+    when 50:
+      return Transition(
+        Model := Model + 1, Commands := [
+          Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Close))
+        ]
+      );
+    when 60:
+      return Transition(Model := Model, Commands := [Command.Start('deferred', Deferred)]);
+    else
+      return Transition(Model := Model + Message);
+  end case;
+end function;
+
+function Screen(Model: int64; Size: Console.Dimensions): View;
+begin
+  const SecondId: string := if Model < 0 then
+    'one'
+  else
+    'two'
+  end if;
+  const Buttons: array of View := [
+    View.Button('one', 'A', 1, true),
+    View.Button('disabled', 'D', 20, false),
+    View.Button(SecondId, 'B', 2, true)
+  ];
+  return if Size.Columns < 12 then
+    View.Column(Buttons, Views.Flow())
+  else
+    View.Row(Buttons, Views.Flow())
+  end if;
+end function;
+
+function Start(Capacity: int64): Session;
+begin
+  return Headless.Start(
+    0, Update, Screen, Console.Dimensions(Columns := 24, Rows := 3),
+    Options(Capacity := Capacity)
+  ).Unwrap();
+end function;
+
+function Input(var State: Session; Event: Console.Event): Headless.StepResult;
+begin
+  Assert.Equal(Mvu.Admission.Accepted, Headless.Send(var State, Event));
+  return Headless.Step(var State).Unwrap();
+end function;
+
+@Test.Fact
+procedure RoutesKeyboardAndMouseThroughTheSameFocus();
+begin
+  var State: Session := Start(2);
+  Assert.Equal(Some('one'), Headless.Snapshot(State).FocusId);
+  Assert.Equal(Headless.StepResult.Idle, Headless.Step(var State).Unwrap());
+  discard Input(
+    var State,
+    Console.Event.KeyPressed(
+      Console.Key.Tab,
+      Console.Modifiers(Shift := false, Alt := false, Ctrl := false)
+    )
+  );
+  Assert.Equal(Some('two'), Headless.Snapshot(State).FocusId);
+  discard Input(
+    var State,
+    Console.Event.KeyPressed(
+      Console.Key.Enter,
+      Console.Modifiers(Shift := false, Alt := false, Ctrl := false)
+    )
+  );
+  Assert.Equal(2, Headless.Snapshot(State).Model);
+  discard Input(
+    var State,
+    Console.Event.KeyPressed(
+      Console.Key.Tab,
+      Console.Modifiers(Shift := false, Alt := false, Ctrl := false)
+    )
+  );
+  Assert.Equal(Some('one'), Headless.Snapshot(State).FocusId);
+  discard Input(
+    var State,
+    Console.Event.KeyPressed(
+      Console.Key.Tab,
+      Console.Modifiers(Shift := true, Alt := false, Ctrl := false)
+    )
+  );
+  Assert.Equal(Some('two'), Headless.Snapshot(State).FocusId);
+  discard Input(
+    var State,
+    Console.Event.TextEntered(' ', Console.Modifiers(Shift := false, Alt := false, Ctrl := false))
+  );
+  Assert.Equal(4, Headless.Snapshot(State).Model);
+
+  const Before: Headless.SessionSnapshot of (int64, int64) := Headless.Snapshot(State);
+  const Controls: array of Frames.Control of int64 := Frames.Controls(Before.Picture);
+  const Disabled: Console.Cell := Console.Cell(Column := Controls[1].Area.Column, Row := 0);
+  Assert.Equal(
+    Headless.StepResult.Unchanged, Input(
+      var State,
+      Console.Event.MouseDown(
+        Console.Button.Left,
+        Disabled,
+        Console.Modifiers(Shift := false, Alt := false, Ctrl := false)
+      )
+    )
+  );
+  Assert.Equal(4, Headless.Snapshot(State).Model);
+  discard Input(
+    var State,
+    Console.Event.MouseDown(
+      Console.Button.Left,
+      Console.Cell(Column := 0, Row := 0),
+      Console.Modifiers(Shift := false, Alt := false, Ctrl := false)
+    )
+  );
+  Assert.Equal(Some('one'), Headless.Snapshot(State).FocusId);
+  Assert.Equal(5, Headless.Snapshot(State).Model);
+  Assert.Equal(Some('two'), Before.FocusId);
+  Assert.IsTrue(Frames.Controls(Before.Picture)[2].Focused);
+end procedure;
+
+@Test.Fact
+procedure LinkActivationCommitsAndReflows();
+  function Links(Model: int64; Size: Console.Dimensions): View;
+  begin
+    const Caption: string := if Model = 0 then
+      'Open'
+    else
+      'Done'
+    end if;
+    const Items: array of View := [
+      View.Button('skip', 'Skip', 20, false),
+      View.Link('go', Caption, 1, Tui.Style())
+    ];
+    return if Size.Columns < 80 then
+      View.Column(Items, Views.Flow())
+    else
+      View.Row(Items, Views.Flow())
+    end if;
+  end function;
+
+begin
+  const Plain: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+  var State: Session := Headless.Start(
+    0, Update, Links, Console.Dimensions(Columns := 80, Rows := 25), Options(Capacity := 1)
+  ).Unwrap();
+  discard Input(var State, Console.Event.KeyPressed(Console.Key.Tab, Plain));
+  Assert.Equal(Some('go'), Headless.Snapshot(State).FocusId);
+  discard Input(var State, Console.Event.KeyPressed(Console.Key.Enter, Plain));
+  Assert.Equal(1, Headless.Snapshot(State).Model);
+  discard Input(var State, Console.Event.Resized(Console.Dimensions(Columns := 56, Rows := 25)));
+  const Picture: Frames.Frame of int64 := Headless.Snapshot(State).Picture;
+  Assert.Equal(Some('go'), Headless.Snapshot(State).FocusId);
+  Assert.Equal('D', Frames.CellAt(Picture, Console.Cell(Column := 0, Row := 1)).Unwrap().Text);
+  discard Input(
+    var State,
+    Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 1, Row := 0), Plain)
+  );
+  Assert.Equal(1, Headless.Snapshot(State).Model);
+  discard Input(
+    var State,
+    Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 1, Row := 1), Plain)
+  );
+  Assert.Equal(2, Headless.Snapshot(State).Model);
+end procedure;
+
+@Test.Fact
+procedure ResolvesRequestedFocusAgainstResizedFrames();
+begin
+  var State: Session := Start(1);
+  discard Headless.Post(var State, 30);
+  Assert.Equal(Headless.StepResult.Rendered, Headless.Step(var State).Unwrap());
+  Assert.Equal(Some('two'), Headless.Snapshot(State).FocusId);
+  discard Headless.Post(var State, 40);
+  discard Headless.Step(var State).Unwrap();
+  Assert.Equal(Some('two'), Headless.Snapshot(State).FocusId);
+
+  const Narrow: Console.Dimensions := Console.Dimensions(Columns := 8, Rows := 2);
+  Assert.Equal(Headless.StepResult.Rendered, Input(var State, Console.Event.Resized(Narrow)));
+  const After: Headless.SessionSnapshot of (int64, int64) := Headless.Snapshot(State);
+  Assert.Equal(Narrow, Frames.Size(After.Picture));
+  Assert.Equal(Some('one'), After.FocusId);
+  Assert.Equal(2, Frames.Controls(After.Picture).Length());
+  Assert.Equal(Headless.StepResult.Unchanged, Input(var State, Console.Event.Resized(Narrow)));
+
+  discard Input(var State, Console.Event.Resized(Console.Dimensions(Columns := 0, Rows := 0)));
+  Assert.IsTrue(Headless.Snapshot(State).FocusId = None);
+  Assert.Equal(
+    Headless.StepResult.Unchanged, Input(
+      var State,
+      Console.Event.KeyPressed(
+        Console.Key.Enter,
+        Console.Modifiers(Shift := false, Alt := false, Ctrl := false)
+      )
+    )
+  );
+  Assert.Equal(0, Headless.Snapshot(State).Model);
+end procedure;
+
+@Test.Fact
+procedure EnforcesMailboxOrderAndClosesOnCommand();
+begin
+  var State: Session := Start(2);
+  Assert.Equal(Mvu.Admission.Accepted, Headless.Post(var State, 30));
+  const Enter: Console.Event := Console.Event.KeyPressed(
+    Console.Key.Enter,
+    Console.Modifiers(Shift := false, Alt := false, Ctrl := false)
+  );
+  Assert.Equal(Mvu.Admission.Accepted, Headless.Send(var State, Enter));
+  Assert.Equal(Mvu.Admission.Full, Headless.Post(var State, 50));
+  discard Headless.Step(var State).Unwrap();
+  Assert.Equal(Mvu.Admission.Accepted, Headless.Post(var State, 50));
+  discard Headless.Step(var State).Unwrap();
+  Assert.Equal(2, Headless.Snapshot(State).Model);
+  Assert.Equal(Headless.StepResult.Closed, Headless.Step(var State).Unwrap());
+  Assert.Equal(3, Headless.Snapshot(State).Model);
+  Assert.Equal(Mvu.Admission.Closed, Headless.Send(var State, Enter));
+  Assert.Equal(Mvu.Lifecycle.Closed, Headless.Snapshot(State).MvuState.State);
+end procedure;
+
+@Test.Fact
+procedure QuitsOnTerminalCloseAndKeepsPlainQAvailable();
+begin
+  var State: Session := Start(2);
+  Assert.Equal(
+    Headless.StepResult.Unchanged, Input(
+      var State,
+      Console.Event.TextEntered('q', Console.Modifiers(Shift := false, Alt := false, Ctrl := false))
+    )
+  );
+  Assert.Equal(Headless.StepResult.Closed, Input(var State, Console.Event.InputClosed));
+
+  State := Start(2);
+  Assert.Equal(
+    Headless.StepResult.Closed, Input(
+      var State,
+      Console.Event.TextEntered('c', Console.Modifiers(Shift := false, Alt := false, Ctrl := true))
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure ProcessesDeferredCompletionThroughTheMailbox();
+begin
+  var State: Session := Start(1);
+  discard Headless.Post(var State, 60);
+  discard Headless.Step(var State).Unwrap();
+  case Headless.TakeWork(var State) of
+    when Some(const Work: Mvu.Job of int64):
+      Assert.Equal(Mvu.Admission.Accepted, Headless.Post(var State, 1));
+      const Reply: int64 := Mvu.Run(Work);
+      Assert.Equal(Mvu.Admission.Full, Headless.Complete(var State, Work, Some(Reply)));
+      discard Headless.Step(var State).Unwrap();
+      Assert.Equal(Mvu.Admission.Accepted, Headless.Complete(var State, Work, Some(Reply)));
+      Assert.Equal(1, Headless.Snapshot(State).Model);
+      discard Headless.Step(var State).Unwrap();
+      Assert.Equal(8, Headless.Snapshot(State).Model);
+    when None:
+      panic('Expected a deferred job');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure KeepsTheLastFrameAndStopsAdmissionOnRenderError();
+begin
+  var State: Session := Start(1);
+  const Before: Headless.SessionSnapshot of (int64, int64) := Headless.Snapshot(State);
+  discard Headless.Post(var State, -1);
+  Assert.IsTrue(Headless.Step(var State) is Error(Frames.RenderError.DuplicateId('one')));
+  const After: Headless.SessionSnapshot of (int64, int64) := Headless.Snapshot(State);
+  Assert.Equal(-1, After.Model);
+  Assert.Equal(Frames.Controls(Before.Picture), Frames.Controls(After.Picture));
+  Assert.Equal(Mvu.Admission.Closed, Headless.Post(var State, 2));
+  Assert.Equal(Headless.StepResult.Closed, Headless.Step(var State).Unwrap());
+end procedure;
+
+end unit;
+

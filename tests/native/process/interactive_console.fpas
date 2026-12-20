@@ -1,0 +1,289 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program InteractiveConsole;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+#if target.os = 'windows'
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function GetStdHandle(Kind: uint32): Mem.Address external Kernel32 name 'GetStdHandle';
+
+@Rt.Routine
+function GetConsoleMode(
+  Handle: Mem.Address;
+  ModeOut: Mem.Address
+): int32 external Kernel32 name 'GetConsoleMode';
+
+@Rt.Routine
+function ConsoleMode(Id: uint32): uint64;
+begin
+  const Slot: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Slot, cast 0 as uint64, cast 0 as uint64);
+  if GetConsoleMode(GetStdHandle(Id), Slot) = cast 0 as int32 then
+    return cast $ffffffffffffffff as uint64;
+  end if;
+
+  return Mem.LoadU64(Slot, cast 0 as uint64) and cast $ffffffff as uint64;
+end function;
+#endif
+function NextEvent(Term: Console.Terminal; Label: string): Console.Event;
+begin
+  case Console.ReadEvent(Term, 5000).Unwrap() of
+    when Some(const Event: Console.Event):
+      return Event;
+    when None:
+      panic('Timed out waiting for ' + Label);
+      return Console.Event.InputClosed;
+  end case;
+end function;
+
+procedure ExpectEvent(Term: Console.Terminal; Expected: Console.Event; Label: string);
+begin
+  const Actual: Console.Event := NextEvent(Term, Label);
+  if Actual <> Expected then
+    panic('Unexpected console event for ' + Label);
+  end if;
+end procedure;
+
+// The parent waits for the renderer before sending input. A serialized Size call would deadlock.
+procedure RenderDuringRead(Term: Console.Terminal; First: Console.Event);
+begin
+  const Output: Console.TerminalOutput := Console.ShareOutput(Term).Unwrap();
+  discard Tasks.Run(
+    function(Within: Tasks.Scope): result of (boolean, Console.IoError) begin
+      const Renderer: Tasks.Handle of (boolean, Console.IoError) := Tasks.Start(
+        Within, function(): result of (boolean, Console.IoError) begin
+          discard Timers.Sleep(Time.FromMilliseconds(20)).Unwrap();
+          if not (Console.OpenTerminal() is Error(Console.IoError.Busy)) then
+            panic('Renderer acquired a second session');
+          end if;
+
+          if not (Output.MoveTo(80, 0) is Error(Console.IoError.Limit)) then
+            panic('Renderer ignored the viewport');
+          end if;
+
+          discard try Output.MoveTo(4, 2);
+          Console.Write('CON_READY');
+          return Ok(true);
+        end function
+      );
+      ExpectEvent(Term, First, 'ascii text');
+      return Tasks.Join(Renderer).Unwrap();
+    end function, 1
+  ).Unwrap();
+end procedure;
+
+procedure RunInteractive();
+begin
+  const NoneHeld: Console.Modifiers := Console.Modifiers(
+    Shift := false,
+    Alt := false,
+    Ctrl := false
+  );
+  const CtrlHeld: Console.Modifiers := Console.Modifiers(
+    Shift := false,
+    Alt := false,
+    Ctrl := true
+  );
+#if target.os = 'windows'
+  const SavedIn: uint64 := ConsoleMode(cast 4294967286 as uint32);
+  const SavedOut: uint64 := ConsoleMode(cast 4294967285 as uint32);
+  if (SavedIn = cast $ffffffffffffffff as uint64)
+    or (SavedOut = cast $ffffffffffffffff as uint64)
+  then
+    panic('Expected ConPTY console handles');
+  end if;
+#endif
+  var Saved: option of Console.TerminalOutput := None;
+  begin
+    using const Term: Console.Terminal := Console.OpenTerminal().Unwrap();
+    if not (Console.OpenTerminal() is Error(Console.IoError.Busy)) then
+      panic('Second OpenTerminal must fail with Busy');
+    end if;
+
+    const Initial: Console.Dimensions := Console.Size(Term).Unwrap();
+    if Initial <> Console.Dimensions(Columns := 80, Rows := 24) then
+      panic('Unexpected initial terminal dimensions');
+    end if;
+
+    if not (Console.MoveTo(Term, 80, 0) is Error(Console.IoError.Limit))
+      or not (Console.MoveTo(Term, -1, 0) is Error(Console.IoError.Limit))
+    then
+      panic('Out-of-bounds MoveTo must fail with Limit');
+    end if;
+
+#if target.os = 'windows'
+    const ActiveIn: uint64 := ConsoleMode(cast 4294967286 as uint32);
+    if ActiveIn = SavedIn then
+      panic('OpenTerminal must modify Windows console input mode');
+    end if;
+#endif
+    Saved := Some(Console.ShareOutput(Term).Unwrap());
+    RenderDuringRead(Term, Console.Event.TextEntered('a', NoneHeld));
+    ExpectEvent(Term, Console.Event.TextEntered('ü', NoneHeld), 'utf8 text');
+    ExpectEvent(Term, Console.Event.TextEntered('c', CtrlHeld), 'ctrl+c');
+    ExpectEvent(Term, Console.Event.KeyPressed(Console.Key.Up, NoneHeld), 'up arrow');
+    ExpectEvent(Term, Console.Event.KeyPressed(Console.Key.Enter, NoneHeld), 'enter');
+    ExpectEvent(Term, Console.Event.KeyPressed(Console.Key.Backspace, NoneHeld), 'backspace');
+#if target.os = 'linux'
+    const ShiftHeld: Console.Modifiers := Console.Modifiers(
+      Shift := true,
+      Alt := false,
+      Ctrl := false
+    );
+    ExpectEvent(Term, Console.Event.KeyPressed(Console.Key.Tab, ShiftHeld), 'shift+tab');
+    ExpectEvent(Term, Console.Event.KeyPressed(Console.Key.F5, NoneHeld), 'f5');
+    ExpectEvent(
+      Term,
+      Console.Event.MouseDown(Console.Button.Left, Console.Cell(Column := 4, Row := 2), NoneHeld),
+      'mouse down'
+    );
+    ExpectEvent(
+      Term,
+      Console.Event.MouseMoved(Console.Cell(Column := 5, Row := 3), NoneHeld),
+      'mouse move'
+    );
+    ExpectEvent(
+      Term,
+      Console.Event.MouseUp(Console.Button.Left, Console.Cell(Column := 4, Row := 2), NoneHeld),
+      'mouse up'
+    );
+    ExpectEvent(
+      Term,
+      Console.Event.MouseWheel(120, Console.Cell(Column := 4, Row := 2), NoneHeld),
+      'mouse wheel'
+    );
+#endif
+    Console.Write('CON_RESIZE');
+    var Resized: boolean := false;
+    for Attempt: int64 := 1 to 10 do
+      if NextEvent(Term, 'resize') = Console.Event.Resized(
+        Console.Dimensions(Columns := 100, Rows := 30)
+      )
+      then
+        Resized := true;
+        break;
+      end if;
+    end for;
+
+    if not Resized then
+      panic('Did not observe terminal resize to 100x30');
+    end if;
+
+    if Saved.Unwrap().Size().Unwrap() <> Console.Dimensions(Columns := 100, Rows := 30) then
+      panic('Terminal Size did not reflect resize');
+    end if;
+  end;
+
+#if target.os = 'windows'
+  if (ConsoleMode(cast 4294967286 as uint32) <> SavedIn)
+    or (ConsoleMode(cast 4294967285 as uint32) <> SavedOut)
+  then
+    panic('Windows console modes were not restored on release');
+  end if;
+#endif
+  if not (Saved.Unwrap().Size() is Error(Console.IoError.WrongType)) then
+    panic('Output view outlived its session');
+  end if;
+
+  Console.Write('CON_DONE');
+end procedure;
+
+procedure RunPanic();
+begin
+  using const Term: Console.Terminal := Console.OpenTerminal().Unwrap();
+  Console.Write('CON_PANIC_READY');
+  discard NextEvent(Term, 'panic trigger');
+  panic('console unwind');
+end procedure;
+
+type Fault = error
+  Stopped;
+end error;
+
+function ReadInTask(Ready: Mailboxes.Mailbox of int64): result of (int64, Fault);
+begin
+  using const Terminal: Console.Terminal := Console.OpenTerminal().Unwrap();
+  Console.Write('CON_TASK_READY');
+  discard Mailboxes.Send(Ready, 0);
+  ExpectEvent(
+    Terminal,
+    Console.Event.TextEntered('x', Console.Modifiers(Shift := false, Alt := false, Ctrl := false)),
+    'task input'
+  );
+  return Ok(1);
+end function;
+
+function StopReading(Ready: Mailboxes.Mailbox of int64): result of (int64, Fault);
+begin
+  if Mailboxes.Receive(Ready, 5000) <> Mailboxes.Delivery.Received(0) then
+    panic('The terminal task did not start');
+  end if;
+
+  // Give the terminal task a turn to submit its read before the group ends.
+  discard Mailboxes.Receive(Ready, 100);
+  return Error(Fault.Stopped);
+end function;
+
+procedure RunInTask(Cancelled: boolean);
+begin
+  const Ready: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const Read: function(
+    Environment: Mailboxes.Mailbox of int64
+  ): result of (int64, Fault) := ReadInTask;
+  if Cancelled then
+    if Tasks.MapBounded(
+      [Read, StopReading],
+      2,
+      function(
+        TaskBody: function(Input: Mailboxes.Mailbox of int64): result of (int64, Fault)
+      ): result of (int64, Fault) begin
+        return TaskBody(Ready);
+      end function
+    ) <> Error(Fault.Stopped)
+    then
+      panic('Cancelling the terminal read changed the group outcome');
+    end if;
+  elsif Tasks.MapBounded(
+    [Read],
+    1,
+    function(
+      TaskBody: function(Input: Mailboxes.Mailbox of int64): result of (int64, Fault)
+    ): result of (int64, Fault) begin
+      return TaskBody(Ready);
+    end function
+  ) <> Ok([1])
+  then
+    panic('The group did not receive normal terminal input');
+  end if;
+
+  Console.Write('CON_TASK_DONE');
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() = 1) and (Args[0] = 'panic') then
+    RunPanic();
+  elsif (Args.Length() = 1) and (Args[0] = 'task-cancel') then
+    RunInTask(true);
+  elsif (Args.Length() = 1) and (Args[0] = 'task-input') then
+    RunInTask(false);
+  else
+    RunInteractive();
+  end if;
+end;
+
+end program;
+

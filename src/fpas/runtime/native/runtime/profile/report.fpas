@@ -1,0 +1,216 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-profiling.md)
+
+unit Native.Runtime.Profile.Report;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Json as Json;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Profile.Metrics as Metrics;
+uses Native.Runtime.Profile.Platform as Platform;
+uses Native.Runtime.Profile.Table as Table;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Number(Out: Mem.Address; Key: Mem.Address; Value: uint64);
+begin
+  Text.Append(Out, Key);
+  Text.AppendDecimal(Out, Value);
+end procedure;
+
+@Rt.Routine
+function Name(Metadata: Mem.Address): Mem.Address;
+begin
+  return Objects.RelativeAddress(Metadata, Layout.FrameLayoutName);
+end function;
+
+@Rt.Routine
+function TopCaller(Entry: Mem.Address): Mem.Address;
+begin
+  const Best: Mem.Address := Mem.LoadAddress(Entry, Layout.ProfileRowCallers);
+  return if Best = Mem.NullAddress then
+    Best
+  else
+    Name(Best)
+  end if;
+end function;
+
+@Rt.Routine
+procedure Usage(Out: Mem.Address; Entry: Mem.Address);
+begin
+  Number(Out, Mem.Text(',"allocations":'), Mem.LoadU64(Entry, Layout.ProfileRowAllocations));
+  Number(Out, Mem.Text(',"allocatedBytes":'), Mem.LoadU64(Entry, Layout.ProfileRowBytes));
+end procedure;
+
+@Rt.Routine
+procedure RoutineRow(Out: Mem.Address; Entry: Mem.Address; Scratch: Mem.Address);
+begin
+  const Id: Mem.Address := Mem.LoadAddress(Entry, Layout.ProfileRowMetadata);
+  var Source: Mem.Address := Mem.NullAddress;
+  var Line: uint64 := cast 0 as uint64;
+  if Objects.ReadU32(Id, Layout.FrameLayoutTraceCount) <> cast 0 as uint64 then
+    const First: Mem.Address := Addressing.At(Id, Layout.FrameLayoutSize);
+    Source := Objects.RelativeAddress(First, Layout.TracePointPath);
+    Line := Objects.ReadU32(First, Layout.TracePointLine);
+  else
+    const PcTableOff: uint64 := Objects.ReadU32(Id, Layout.FrameLayoutPcTable);
+    if PcTableOff <> cast 0 as uint64 then
+      const PcTable: Mem.Address := Addressing.At(Id, PcTableOff);
+      if Objects.ReadU32(PcTable, cast 0 as uint64) <> cast 0 as uint64 then
+        const First: Mem.Address := Addressing.At(PcTable, cast 4 as uint64);
+        Source := Objects.RelativeAddress(First, Layout.TracePointPath);
+        Line := Objects.ReadU32(First, Layout.TracePointLine);
+      end if;
+    end if;
+  end if;
+
+  Text.Append(Out, Mem.Text('{"name":'));
+  Json.Quote(Out, Name(Id), Scratch);
+  Text.Append(Out, Mem.Text(',"file":'));
+  Json.Quote(Out, Source, Scratch);
+  Number(Out, Mem.Text(',"line":'), Line);
+  Number(Out, Mem.Text(',"calls":'), Mem.LoadU64(Entry, Layout.ProfileRowCalls));
+  Number(Out, Mem.Text(',"selfNs":'), Mem.LoadU64(Entry, Layout.ProfileRowSelfTime));
+  Number(Out, Mem.Text(',"inclusiveNs":'), Mem.LoadU64(Entry, Layout.ProfileRowInclusive));
+  Number(Out, Mem.Text(',"hostNs":'), Mem.LoadU64(Entry, Layout.ProfileRowHostTime));
+  Usage(Out, Entry);
+  Text.Append(Out, Mem.Text(',"topCaller":'));
+  Json.Quote(Out, TopCaller(Entry), Scratch);
+  Text.AppendByte(Out, cast 125 as uint8);
+end procedure;
+
+@Rt.Routine
+procedure LineRow(Out: Mem.Address; Entry: Mem.Address; Scratch: Mem.Address);
+begin
+  Text.Append(Out, Mem.Text('{"file":'));
+  Json.Quote(Out, Mem.LoadAddress(Entry, Layout.ProfileRowFile), Scratch);
+  Number(Out, Mem.Text(',"line":'), Mem.LoadU64(Entry, Layout.ProfileRowLine));
+  Text.Append(Out, Mem.Text(',"routine":'));
+  Json.Quote(Out, Name(Mem.LoadAddress(Entry, Layout.ProfileRowMetadata)), Scratch);
+  Number(Out, Mem.Text(',"selfNs":'), Mem.LoadU64(Entry, Layout.ProfileRowSelfTime));
+  Usage(Out, Entry);
+  Text.AppendByte(Out, cast 125 as uint8);
+end procedure;
+
+@Rt.Routine
+procedure Rows(Out: Mem.Address; Ledger: Mem.Address; Width: uint64; Scratch: Mem.Address);
+begin
+  var Index: uint64 := cast 0 as uint64;
+  var First: boolean := true;
+  const Count: uint64 := Table.Capacity(Ledger);
+  while (Index < Count) and not Text.Failed(Out) do
+    const Entry: Mem.Address := Table.Row(Ledger, Index, Width);
+    if Mem.LoadAddress(Entry, Layout.ProfileRowMetadata) <> Mem.NullAddress then
+      if not First then
+        Text.AppendByte(Out, cast 44 as uint8);
+      end if;
+
+      First := false;
+      if Width = Layout.ProfileRowRoutineSize then
+        RoutineRow(Out, Entry, Scratch);
+      else
+        LineRow(Out, Entry, Scratch);
+      end if;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+@Rt.Routine
+procedure Graph(Out: Mem.Address; Edges: Mem.Address; Scratch: Mem.Address);
+begin
+  Text.Append(Out, Mem.Text(',"callGraph":['));
+  var Index: uint64 := cast 0 as uint64;
+  var First: boolean := true;
+  while Index < Table.Capacity(Edges) do
+    const Edge: Mem.Address := Table.Row(Edges, Index, Layout.ProfileRowLineSize);
+    const Callee: Mem.Address := Mem.LoadAddress(Edge, Layout.ProfileRowMetadata);
+    if Callee <> Mem.NullAddress then
+      if not First then
+        Text.AppendByte(Out, cast 44 as uint8);
+      end if;
+
+      First := false;
+      Text.Append(Out, Mem.Text('{"caller":'));
+      Json.Quote(Out, Name(Mem.LoadAddress(Edge, Layout.ProfileRowFile)), Scratch);
+      Text.Append(Out, Mem.Text(',"callee":'));
+      Json.Quote(Out, Name(Callee), Scratch);
+      Number(Out, Mem.Text(',"calls":'), Mem.LoadU64(Edge, Layout.ProfileRowAllocations));
+      Text.AppendByte(Out, cast 125 as uint8);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Text.AppendByte(Out, cast 93 as uint8);
+end procedure;
+
+// Write the raw JSON report. Profile holds the counters and both attribution tables.
+@Rt.Routine
+public procedure Write(
+  Profile: Mem.Address;
+  Code: uint64;
+  Wall: uint64;
+  Live: uint64;
+  Peak: uint64
+);
+begin
+  const Resident: uint64 := Platform.PeakResident();
+  const Out: Mem.Address := Text.New();
+  if Out = Mem.NullAddress then
+    return;
+  end if;
+  const Scratch: Mem.Address := Addressing.At(Profile, Layout.ProfileScratch);
+
+  Number(Out, Mem.Text('{"exitCode":'), Code);
+  Number(Out, Mem.Text(',"wallNs":'), Wall);
+  Number(Out, Mem.Text(',"activeNs":'), Mem.LoadU64(Profile, Layout.ProfileActive));
+  Number(Out, Mem.Text(',"arcNs":'), Mem.LoadU64(Profile, Layout.ProfileArcTime));
+  Number(Out, Mem.Text(',"hostNs":'), Mem.LoadU64(Profile, Layout.ProfileHostTime));
+  Number(Out, Mem.Text(',"calls":'), Mem.LoadU64(Profile, Layout.ProfileCalls));
+  Number(Out, Mem.Text(',"allocations":'), Mem.LoadU64(Profile, Layout.ProfileAllocations));
+  Number(Out, Mem.Text(',"allocatedBytes":'), Mem.LoadU64(Profile, Layout.ProfileBytes));
+  Number(Out, Mem.Text(',"liveHeapBytes":'), Live);
+  Number(Out, Mem.Text(',"peakHeapBytes":'), Peak);
+  Number(Out, Mem.Text(',"peakResidentBytes":'), Resident);
+  Number(Out, Mem.Text(',"nativeAllocations":'), Metrics.NativeCalls(Profile));
+  Number(Out, Mem.Text(',"nativeAllocatedBytes":'), Metrics.NativeBytes(Profile));
+  Number(Out, Mem.Text(',"arcRecovered":'), Metrics.Recovered(Profile));
+  Number(Out, Mem.Text(',"arcReused":'), Mem.LoadU64(RuntimeState.Heap(), Layout.HeapReused));
+  Number(Out, Mem.Text(',"arcSettles":'), Mem.LoadU64(RuntimeState.Heap(), Layout.HeapSettles));
+  Number(Out, Mem.Text(',"arcSettleNs":'), Mem.LoadU64(RuntimeState.Heap(), Layout.HeapSettleNs));
+  Number(Out, Mem.Text(',"sampling":'), Metrics.Sampling(Profile));
+  Number(Out, Mem.Text(',"samples":'), Metrics.Samples(Profile));
+  Number(Out, Mem.Text(',"droppedEdges":'), Metrics.Dropped(Profile));
+  Number(Out, Mem.Text(',"heapBeforeCleanupBytes":'), Metrics.BeforeCleanup(Profile));
+  Graph(Out, Metrics.Edges(Profile), Scratch);
+  Number(Out, Mem.Text(',"arcCommits":'), Mem.LoadU64(Profile, Layout.ProfileArcCommits));
+  Number(Out, Mem.Text(',"arcPublished":'), Mem.LoadU64(Profile, Layout.ProfileArcPublished));
+  Number(Out, Mem.Text(',"arcReleased":'), Mem.LoadU64(Profile, Layout.ProfileArcReleased));
+  Number(Out, Mem.Text(',"hostCalls":'), Mem.LoadU64(Profile, Layout.ProfileHostCalls));
+  Number(Out, Mem.Text(',"taskSpawns":'), Mem.LoadU64(Profile, Layout.ProfileTaskSpawns));
+  Number(Out, Mem.Text(',"taskYields":'), Mem.LoadU64(Profile, Layout.ProfileTaskYields));
+  Text.Append(Out, Mem.Text(',"routines":['));
+  Rows(Out, Addressing.At(Profile, Layout.ProfileRoutines), Layout.ProfileRowRoutineSize, Scratch);
+  Text.Append(Out, Mem.Text('],"lines":['));
+  Rows(Out, Addressing.At(Profile, Layout.ProfileLines), Layout.ProfileRowLineSize, Scratch);
+  Text.Append(Out, Mem.Text(']}'#10));
+
+  if not Text.Failed(Out) then
+    Platform.WriteReport(
+      Mem.LoadAddress(Profile, Layout.ProfilePath),
+      Text.Data(Out),
+      Text.Length(Out),
+      Scratch
+    );
+  end if;
+
+  Text.Dispose(Out);
+end procedure;
+
+end unit;
+

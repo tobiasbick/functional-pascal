@@ -1,0 +1,62 @@
+// [Documentation](../../../../docs/pascal/std/net/dns.md)
+
+unit Std.Net.Dns;
+
+uses Std.Io.Fs as Fs;
+uses Std.Net.Dns.Native as Native;
+
+// Failure to resolve a name to IPv4 or IPv6 addresses.
+public type DnsError = error
+  InvalidName = 'Enter an ASCII host name or a numeric IP literal';
+  NotFound = 'The system resolver found no IP addresses';
+  TryAgain = 'The system resolver reported a temporary failure';
+  Limit = 'The system resolver ran out of resources';
+  Timeout = 'The resolver exceeded its time budget';
+  Other = 'The system resolver failed';
+end error;
+
+// Resolve Name in system order within TimeoutMs milliseconds. Zero uses the system timeout.
+public function ResolveWithin(
+  Name: string;
+  TimeoutMs: uint64
+): result of (array of string, DnsError);
+ensures (Resolved: result of (array of string, DnsError)): not Resolved.IsOk()
+  or (Resolved.Unwrap().Length() > 0);
+begin
+  case Native.Resolve(Name, TimeoutMs) of
+    when Ok(const Addresses: array of string):
+      var Unique: array of string := [];
+      for Address: string in Addresses do
+        if not (Address in Unique) then
+          Unique := Unique + [Address];
+        end if;
+      end for;
+
+      return Ok(Unique);
+    when Error(const Cause: Fs.IoError):
+      if Cause = Fs.IoError.Timeout then
+        return Error(DnsError.Timeout);
+      elsif Cause = Fs.IoError.InvalidPath then
+        return Error(DnsError.InvalidName);
+      elsif Cause = Fs.IoError.NotFound then
+        return Error(DnsError.NotFound);
+      elsif Cause = Fs.IoError.Busy then
+        return Error(DnsError.TryAgain);
+      elsif Cause = Fs.IoError.Limit then
+        return Error(DnsError.Limit);
+      end if;
+
+      return Error(DnsError.Other);
+  end case;
+end function;
+
+// Return distinct numeric IP addresses for Name in system resolver order.
+public function Resolve(Name: string): result of (array of string, DnsError);
+ensures (Resolved: result of (array of string, DnsError)): not Resolved.IsOk()
+  or (Resolved.Unwrap().Length() > 0);
+begin
+  return ResolveWithin(Name, 0);
+end function;
+
+end unit;
+

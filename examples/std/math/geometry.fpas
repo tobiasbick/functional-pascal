@@ -1,0 +1,22 @@
+// [Documentation](../README.md#math)
+
+program MathDemo;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Text.Format as Format;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  Console.WriteLn(Format.Int64(cast Math.Hypot(3.0, 4.0) as int64, Format.Radix.Decimal));
+  Console.WriteLn(Format.Int64(cast Math.Log2(8.0) as int64, Format.Radix.Decimal));
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

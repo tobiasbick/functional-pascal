@@ -1,0 +1,68 @@
+// [Documentation](../../../../docs/pascal/std/net/tls.md#tests)
+
+unit Tests.Fpas.Std.Net.Tls;
+
+uses Std.Net.Sockets as Net;
+uses Std.Net.Tls as Tls;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Theory
+@Test.InlineData('')
+@Test.InlineData('127.0.0.1')
+@Test.InlineData('::1')
+@Test.InlineData('localhost' #0 'other.test')
+@Test.InlineData('a..test')
+@Test.InlineData('-host.test')
+@Test.InlineData('host-.test')
+procedure RejectsInvalidServerNames(Identity: string);
+begin
+  const At: Net.Endpoint := Net.Endpoint(Address := '127.0.0.1', Port := 0);
+  Assert.IsTrue(Tls.Connect(At, Identity, 1000) is Error(Tls.TlsError.InvalidName));
+end procedure;
+
+@Test.Fact
+procedure ValidatesTheEndpoint();
+begin
+  const At: Net.Endpoint := Net.Endpoint(Address := 'localhost', Port := 0);
+  Assert.IsTrue(Tls.Connect(At, 'localhost.', 1000) is Error(Tls.TlsError.InvalidEndpoint));
+end procedure;
+
+@Test.Fact
+procedure TimesOutWhenThePeerDoesNotHandshake();
+begin
+  using const Idle: Net.TcpListener := Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  ).Unwrap();
+  const At: Net.Endpoint := Net.Endpoint(
+    Address := '127.0.0.1',
+    Port := Net.LocalPort(Idle).Unwrap()
+  );
+  Assert.IsTrue(Tls.Connect(At, 'localhost', 40) is Error(Tls.TlsError.Timeout));
+end procedure;
+
+function AcceptWith(Peer: Net.TcpStream; Credential: string): result of (boolean, Tls.TlsError);
+begin
+  using const Link: Tls.TlsStream := try Tls.Accept(Peer, Credential, 500);
+  return Ok(true);
+end function;
+
+@Test.Theory
+@Test.InlineData('')
+@Test.InlineData('invalid'#0'selector')
+@Test.InlineData('no-such-certificate.pem')
+procedure RejectsInvalidCredentials(Credential: string);
+begin
+  using const Listener: Net.TcpListener := Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  ).Unwrap();
+  using const Client: Net.TcpStream := Net.ConnectTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := Net.LocalPort(Listener).Unwrap()),
+    1000
+  ).Unwrap();
+  using const Peer: Net.TcpStream := Net.Accept(Listener, 1000).Unwrap();
+  Assert.IsTrue(AcceptWith(Peer, Credential) is Error(Tls.TlsError.Certificate));
+end procedure;
+
+end unit;
+

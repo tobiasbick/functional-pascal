@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "compiler-workspace",
+  "kind": "units",
+  "namespaces": [
+    "Compiler.Project",
+    "Compiler.Workspace"
+  ],
+  "exports": [
+    "Compiler.Project.Build",
+    "Compiler.Project.Manifest",
+    "Compiler.Project.Schema",
+    "Compiler.Workspace.Cache",
+    "Compiler.Workspace.Cache.Gc",
+    "Compiler.Workspace.Cache.Inventory",
+    "Compiler.Workspace.Cache.Policy",
+    "Compiler.Workspace.Files",
+    "Compiler.Workspace.Members",
+    "Compiler.Workspace.ProjectChecks",
+    "Compiler.Workspace.ProjectModel",
+    "Compiler.Workspace.Store",
+    "Compiler.Workspace.UnitIndex"
+  ],
+  "references": [
+    "compiler-source.fpasproj",
+    "compiler-syntax.fpasproj"
+  ]
+}

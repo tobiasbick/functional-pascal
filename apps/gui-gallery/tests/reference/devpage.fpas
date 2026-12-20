@@ -1,0 +1,369 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.DevPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Developer as D;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Pages.Developer.Samples as Demo;
+uses Pages.Developer.State as FM;
+uses Pages.MoreDeveloper.State as ExtraData;
+uses Tests.Reference.Developer.Api as Api;
+uses Tests.Reference.Developer.Native as N;
+uses Tests.Reference.Developer.Rows as R;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Host.Editors as Editors;
+uses Tests.Reference.InspectPage as Extra;
+uses Tests.Reference.Layout.Native as Sizes;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: string) external Cui name 'cui_secondary';
+
+procedure TypeText(Ui: Raw.Context; Value: string) external Cui name 'cui_input_text';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  Secondary(Ui, Hint);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Tool(Ui: Raw.Context; var S: FM.State; I: int64);
+begin
+  const Key: N.Text := Text(Ui, Demo.Ids[I]);
+  using const Choice: C.Block of int32 := C.Allocate(1);
+  if I <= 4 then
+    Choice.Store(0, S.Selected[I]);
+  end if;
+
+  case I of
+    when 0:
+      const State: D.Timeline := S.Trace;
+      const Spans: array of D.Span := Demo.Spans();
+      const Markers: array of D.Marker := Demo.Marks;
+      const L: cpointer of N.Lane := R.Lanes(Ui, State.Lanes);
+      const V: D.Window := State.Range;
+      using const Range: C.Block of N.Window := C.Allocate(1);
+      Range.Store(
+        0,
+        N.Window(
+          Start := V.Start,
+          Finish := V.Finish,
+          Scroll := V.Scroll,
+          First := V.First,
+          Last := V.Last
+        )
+      );
+      Choice.Store(0, State.Selected);
+      using const O: C.Block of N.TraceOptions := C.Allocate(1);
+      O.Store(
+        0,
+        N.TraceOptions(
+          H := 320.0,
+          Markers := Some(R.Markers(Ui, Markers)),
+          Count := cast Markers.Length() as int32,
+          ClockEpoch := State.ClockEpoch,
+          Utc := State.Utc
+        )
+      );
+      discard Api.Trace(
+        Ui,
+        Key,
+        L,
+        cast State.Lanes.Length() as int32,
+        R.Spans(Ui, Spans),
+        cast Spans.Length() as int32,
+        Range.Address(),
+        Choice.Address(),
+        O.Address()
+      );
+      const Wn: N.Window := Range.Load(0);
+      var Next: D.Timeline := State;
+      Next.Selected := Choice.Load(0);
+      Next.Range := D.Window(
+        Start := Wn.Start,
+        Finish := Wn.Finish,
+        Scroll := Wn.Scroll,
+        First := Wn.First,
+        Last := Wn.Last
+      );
+      for J: int64 := 0 to Next.Lanes.Length() - 1 do
+        Next.Lanes[J].Collapsed := C.Load(C.Offset(L, J)).Collapsed;
+      end for;
+
+      S.Trace := Next;
+      if S.Trace.Selected < 0 then
+        S.Trace.Selected := 8;
+      end if;
+    when 1:
+      using const O: C.Block of N.NetworkOptions := C.Allocate(1);
+      O.Store(
+        0,
+        N.NetworkOptions(H := 340.0, Dom := 0.395, Loaded := 0.68, Selected := Choice.Address())
+      );
+      discard Api.Network(Ui, Key, R.Requests(Ui, Demo.Requests), 10, O.Address());
+    when 2:
+      using const O: C.Block of N.GraphOptions := C.Allocate(1);
+      O.Store(0, N.GraphOptions(H := 340.0, Selected := Choice.Address()));
+      discard Api.Graph(
+        Ui,
+        Key,
+        R.Nodes(Ui, Demo.Nodes),
+        9,
+        R.Edges(Ui, Demo.Edges),
+        11,
+        O.Address()
+      );
+    when 3:
+      using const O: C.Block of N.HistoryOptions := C.Allocate(1);
+      O.Store(0, N.HistoryOptions(H := 320.0, Selected := Choice.Address()));
+      discard Api.History(Ui, Key, R.Commits(Ui, FM.Commits), 10, O.Address());
+    when 4:
+      using const O: C.Block of N.PipelineOptions := C.Allocate(1);
+      O.Store(0, N.PipelineOptions(Selected := Choice.Address()));
+      discard Api.Pipeline(
+        Ui,
+        Key,
+        R.Texts(Ui, FM.Stages),
+        4,
+        R.Jobs(Ui, FM.Jobs),
+        10,
+        O.Address()
+      );
+    when 5:
+      using const O: C.Block of N.ProblemsOptions := C.Allocate(1);
+      O.Store(0, N.ProblemsOptions(H := 300.0));
+      discard Api.Problems(Ui, Key, R.Diagnostics(Ui, FM.Problems), 7, O.Address());
+    when 6:
+      using const Label: C.Block of Native.TextOptions := C.Allocate(1);
+      Label.Store(0, Native.TextOptions(Typeface := Nav.Font.Medium));
+      Native.Text(Ui, Text(Ui, 'Headers'), Label.Address());
+      const Data: cpointer of uint8 := R.Pairs(Ui, S.Headers, 12);
+      Choice.Store(0, cast S.Headers.Length() as int32);
+      using const O: C.Block of N.PairOptions := C.Allocate(1);
+      O.Store(0, N.PairOptions());
+      if Api.Headers(Ui, Key, Data, Choice.Address(), 12, O.Address()) then
+        var Next: array of D.Pair := [];
+        for J: int64 := 0 to (cast Choice.Load(0) as int64) - 1 do
+          const P: cpointer of uint8 := C.Offset(Data, J * 322);
+          Next := Next + [
+            D.Pair(
+              Key := C.CopyText(R.AtByte(P, 0)),
+              Value := C.CopyText(R.AtByte(P, 64)),
+              Enabled := C.Load(C.Offset(P, 320)) <> 0,
+              Secret := C.Load(C.Offset(P, 321)) <> 0
+            )
+          ];
+        end for;
+
+        S.Headers := Next;
+      end if;
+    when 7:
+      const Data: cpointer of N.Rule := R.Rules(Ui, S.Rules, 16);
+      const Names: cpointer of N.Field := R.Fields(Ui, FM.Fields);
+      const Size: int32 := 4;
+      Choice.Store(0, cast S.Rules.Length() as int32);
+      using const O: C.Block of N.QueryOptions := C.Allocate(1);
+      O.Store(0, N.QueryOptions());
+      const Changed: boolean := Api.Query(
+        Ui,
+        Key,
+        Names,
+        Size,
+        Data,
+        Choice.Address(),
+        16,
+        O.Address()
+      );
+
+      using const Caption: C.Block of C.Char := C.Allocate(256);
+      discard Api.Sentence(Names, Size, Data, Choice.Load(0), Caption.Address(), C.ToSize(256));
+      using const Style: C.Block of Native.TextOptions := C.Allocate(1);
+      Style.Store(
+        0,
+        Native.TextOptions(
+          Points := 12.0,
+          Color := Sizes.Color(Layout.Color.Theme(Layout.ColorRole.TextMuted))
+        )
+      );
+      Native.Text(Ui, Raw.FrameText(Ui, C.CopyText(Caption.Address())).Unwrap(), Style.Address());
+      if Changed then
+        var Next: array of D.Rule := [];
+        for J: int64 := 0 to (cast Choice.Load(0) as int64) - 1 do
+          const V: N.Rule := C.Load(C.Offset(Data, J));
+          Next := Next + [
+            D.Rule(
+              Depth := V.Depth,
+              Group := V.Group,
+              Any := V.Any,
+              Field := V.Field,
+              Op := V.Op,
+              Value := C.CopyText(R.RuleText(C.Offset(Data, J)))
+            )
+          ];
+        end for;
+
+        S.Rules := Next;
+      end if;
+    when 8:
+      const Buffer: Editors.Buffer := Editors.Preview(Ui, S.Cron, 64).Unwrap();
+      using const O: C.Block of N.ScheduleOptions := C.Allocate(1);
+      O.Store(0, N.ScheduleOptions(Now := 1794211200, Utc := true, Count := 3));
+      const Result: N.ScheduleResult := Api.Schedule(
+        Ui,
+        Key,
+        Buffer.Address,
+        C.ToSize(64),
+        O.Address()
+      );
+      if Result.Changed then
+        S.Cron := C.CopyText(Buffer.Address);
+      end if;
+    else
+      Choice.Store(0, S.Mods);
+      using const O: C.Block of N.KeyOptions := C.Allocate(1);
+      O.Store(
+        0,
+        N.KeyOptions(
+          Categories := Some(R.Texts(Ui, FM.Categories)),
+          Count := 4,
+          Mods := Choice.Address()
+        )
+      );
+      discard Api.Keymap(Ui, Key, R.Bindings(Ui, FM.Bindings), 24, O.Address());
+
+      S.Mods := Choice.Load(0);
+  end case;
+
+  if (I >= 1) and (I <= 4) then
+    S.Selected[I] := Choice.Load(0);
+  end if;
+end procedure;
+
+// Render Page in Ui and retain native edits in S.
+public procedure Draw(Ui: Raw.Context; var S: FM.State; var More: ExtraData.State; Page: int64);
+begin
+  if Page = 25 then
+    Extra.Draw(Ui, var More);
+    return;
+  end if;
+
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Developer tools'), 2);
+  Raw.EndBox(Ui);
+  const Widths: array of float32 := [
+    1000.0,
+    1000.0,
+    1000.0,
+    920.0,
+    920.0,
+    760.0,
+    680.0,
+    720.0,
+    560.0,
+    900.0
+  ];
+  for I: int64 := 0 to 9 do
+    Section(Ui, Demo.Titles[I], Demo.Hints[I]);
+    Box(Ui, Raw.BoxOptions(Gap := 10.0, MaxWidth := Widths[I]));
+    Tool(Ui, var S, I);
+    Raw.EndBox(Ui);
+  end for;
+end procedure;
+
+// Replay Action at Tick in Ui.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action = '' then
+    return;
+  end if;
+
+  if Tick = 4 then
+    case Action of
+      when 'fold':
+        FramesUi.Window(Ui, 292.0, 276.0);
+      when 'request':
+        FramesUi.Window(Ui, 363.0, 786.0);
+      when 'node':
+        FramesUi.Window(Ui, 380.0, 1255.0);
+      when 'commit':
+        FramesUi.Window(Ui, 392.0, 1603.0);
+      when 'severity':
+        FramesUi.Window(Ui, 318.0, 2212.0);
+      when 'enabled':
+        FramesUi.Window(Ui, 290.0, 2716.0);
+      when 'lock':
+        FramesUi.Window(Ui, 907.0, 2681.0);
+      when 'group':
+        FramesUi.Window(Ui, 377.0, 2945.0);
+      when 'schedule':
+        FramesUi.Window(Ui, 451.0, 3371.0);
+      when 'mods':
+        FramesUi.Window(Ui, 591.0, 3645.0);
+      when 'add':
+        FramesUi.Window(Ui, 355.0, 2811.0);
+      when 'rule':
+        FramesUi.Window(Ui, 338.0, 3210.0);
+      when 'job':
+        FramesUi.Window(Ui, 367.0, 1998.0);
+      else
+        return;
+    end case;
+  elsif Tick in [6, 8] then
+    Mouse(Ui, 0, Tick = 6);
+  elsif (Action = 'add') and (Tick = 11) then
+    TypeText(Ui, 'Host');
+  end if;
+end procedure;
+
+// Check that Action changed the application model S.
+public procedure Verify(Action: string; S: FM.State);
+begin
+  const Passed: boolean := case Action of
+    when 'fold': S.Trace.Lanes[0].Collapsed;
+    when 'request': S.Selected[1] = 4;
+    when 'node': S.Selected[2] = 0;
+    when 'commit': S.Selected[3] = 2;
+    // The filter lives in CUI. The pixel test requires a changed reference image.
+    when 'severity': S = FM.State();
+    when 'enabled': S.Headers[2].Enabled;
+    when 'lock': S.Headers[1].Secret;
+    when 'group': S.Rules[0].Any;
+    when 'schedule': S.Cron <> '30 9 * * 1-5';
+    when 'mods': S.Mods = 3;
+    when 'add': S.Headers.Length() = 5;
+    when 'rule': S.Rules.Length() = 6;
+    when 'job': S.Selected[4] = 0;
+    else Action = '';
+  end case;
+  if not Passed then
+    panic('Developer tool input failed: ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

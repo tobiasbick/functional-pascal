@@ -1,0 +1,198 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/social.md)
+
+unit Std.Ui.Gui.Social.Surface;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as R;
+uses Std.Ui.Gui.Navigation.Native as N;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+uses Std.Ui.Gui.Social as S;
+
+library Cui 'cui';
+
+function Mouse(Ui: R.Context): N.Vector external Cui name 'cui_mouse_pos';
+
+function Down(Ui: R.Context; Button: int32): boolean external Cui name 'cui_mouse_down';
+
+procedure Region(Ui: R.Context; Id: uint32; Bounds: N.Rect) external Cui name 'cui_wheel_region';
+
+function Take(
+  Ui: R.Context;
+  Id: uint32;
+  var Delta: N.Vector
+): boolean external Cui name 'cui_wheel_take';
+
+procedure Clip(Ui: R.Context; Bounds: N.Rect) external Cui name 'cui_push_clip';
+
+procedure Pop(Ui: R.Context) external Cui name 'cui_pop_clip';
+
+@C.Layout
+type Corners = record
+  public TL: float32 := 0.0;
+  public TR: float32 := 0.0;
+  public BR: float32 := 0.0;
+  public BL: float32 := 0.0;
+end record;
+
+procedure Image(
+  Ui: R.Context;
+  Texture: uint64;
+  Bounds: N.Rect;
+  UV: N.Rect;
+  Radius: Corners;
+  Tint: R.Color
+) external Cui name 'cui_draw_image';
+
+procedure Outline(
+  Ui: R.Context;
+  Bounds: N.Rect;
+  Radius: Corners;
+  Fill: R.Color;
+  Border: R.Color;
+  Thickness: float32
+) external Cui name 'cui_draw_rect_border';
+
+@C.Layout
+type SurfaceData = record
+  public Texture: uint64;
+  public Id: uint32;
+  public Aspect: float32;
+  public Start: S.Point;
+  public Dragging: boolean;
+  public Area: boolean;
+end record;
+
+function Fit(Bounds: N.Rect; Aspect: float32): N.Rect;
+begin
+  var Box: N.Rect := Bounds;
+  if Bounds.Width > Bounds.Height * Aspect then
+    Box.Width := Bounds.Height * Aspect;
+    Box.X := Bounds.X + (Bounds.Width - Box.Width) * 0.5;
+  else
+    Box.Height := Bounds.Width / Aspect;
+    Box.Y := Bounds.Y + (Bounds.Height - Box.Height) * 0.5;
+  end if;
+
+  return Box;
+end function;
+
+procedure Paint(Ui: R.Context; Bounds: N.Rect; Data: cpointer of C.Untyped);
+begin
+  const Pointer: cpointer of SurfaceData := C.Assume(Data);
+  const Info: SurfaceData := C.Load(Pointer);
+  var Box: N.Rect := Fit(Bounds, Info.Aspect);
+  const White: R.Color := R.Color(Red := 255, Green := 255, Blue := 255, Alpha := 255);
+  Region(Ui, Info.Id, Box);
+  Clip(Ui, Box);
+  const Cursor: N.Vector := Mouse(Ui);
+  const X: float32 := Box.X + Info.Start.X * Box.Width;
+  const Y: float32 := Box.Y + Info.Start.Y * Box.Height;
+  if Info.Dragging and not Info.Area then
+    Box.X := Box.X + Cursor.X - X;
+    Box.Y := Box.Y + Cursor.Y - Y;
+  end if;
+
+  Image(
+    Ui,
+    Info.Texture,
+    Box,
+    N.Rect(X := 0.0, Y := 0.0, Width := 1.0, Height := 1.0),
+    Corners(),
+    White
+  );
+  if Info.Dragging and Info.Area then
+    const Left: float32 := if X < Cursor.X then
+      X
+    else
+      Cursor.X
+    end if;
+    const Top: float32 := if Y < Cursor.Y then
+      Y
+    else
+      Cursor.Y
+    end if;
+    Outline(
+      Ui,
+      N.Rect(
+        X := Left,
+        Y := Top,
+        Width := (X - Left) + (Cursor.X - Left),
+        Height := (Y - Top) + (Cursor.Y - Top)
+      ),
+      Corners(),
+      R.Color(Green := 128, Blue := 255, Alpha := 60),
+      White,
+      1.5
+    );
+  end if;
+
+  Pop(Ui);
+end procedure;
+
+// Report gestures in normalized image coordinates, excluding the margins.
+public procedure Draw of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  Pic: S.Image;
+  Handle: uint64;
+  Start: option of S.Point;
+  Area: boolean;
+  Change: function(Value: S.Gesture): M
+);
+begin
+  const Aspect: float32 := (cast Pic.Width as float32) / (cast Pic.Height as float32);
+  const Id: uint32 := R.MakeId(F.Ui, Key);
+  const Fill: R.Extent := R.Extent(Kind := R.SizeKind.Grow, Value := 1.0);
+  using const Data: C.Block of SurfaceData := C.Allocate(1);
+  var Origin: S.Point := S.Point();
+  if Start is Some(_) then
+    Origin := Start.Unwrap();
+  end if;
+
+  Data.Store(
+    0,
+    SurfaceData(
+      Texture := Handle,
+      Id := Id,
+      Aspect := Aspect,
+      Start := Origin,
+      Dragging := Start is Some(_),
+      Area := Area
+    )
+  );
+  const Signal: N.CanvasResult := N.Canvas(
+    F.Ui,
+    Key,
+    Fill,
+    Fill,
+    C.Callback(Paint),
+    C.Erase(Data.Address()),
+    C.ToSize(Data.ElementSize())
+  );
+  if F.Live then
+    return;
+  end if;
+  const Box: N.Rect := Fit(Signal.Bounds, Aspect);
+  if (Box.Width <= 0.0) or (Box.Height <= 0.0) then
+    return;
+  end if;
+  const At: S.Point := S.Point(
+    X := (Signal.Mouse.X + Signal.Bounds.X - Box.X) / Box.Width,
+    Y := (Signal.Mouse.Y + Signal.Bounds.Y - Box.Y) / Box.Height
+  );
+  var Delta: N.Vector := N.Vector(X := 0.0, Y := 0.0);
+  if Start is Some(_) then
+    if not Down(F.Ui, 0) then
+      F.Messages := F.Messages + [Change(S.Gesture.Release(At))];
+    end if;
+  elsif (At.X >= 0.0) and (At.X <= 1.0) and (At.Y >= 0.0) and (At.Y <= 1.0) then
+    if Signal.Pressed then
+      F.Messages := F.Messages + [Change(S.Gesture.Press(At))];
+    elsif Take(F.Ui, Id, var Delta) and (Delta.Y <> 0.0) then
+      F.Messages := F.Messages + [Change(S.Gesture.Wheel(At, Delta.Y))];
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

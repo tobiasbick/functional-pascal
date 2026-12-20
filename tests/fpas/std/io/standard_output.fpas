@@ -1,0 +1,113 @@
+// [Documentation](../../../../docs/pascal/std/io/streams.md)
+
+program StandardOutputTest;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure WriteBinary();
+begin
+  Console.Write('O');
+  begin
+    using const Outputs: array of File.Reader := [Streams.OpenStdout().Unwrap()];
+    Check(File.ReadChunk(Outputs[0], 1) is Error(Fs.IoError.WrongType), 'stdout is write-only');
+    Check(File.Seek(Outputs[0], 0) is Error(Fs.IoError.WrongType), 'stdout is not seekable');
+    Check(File.WriteAll(Outputs[0], []).Unwrap() = 0, 'Write an empty span');
+    const Payload: array of uint8 := [0, 10, 13, 128, 255];
+    Check(File.WriteChunk(Outputs[0], Payload).Unwrap() = 5, 'Write a binary span to stdout');
+  end;
+
+  Console.Write('o');
+
+  begin
+    using const ErrorOutput: Native.Reader := Streams.OpenStderr().Unwrap();
+    Check(
+      File.SetLength(ErrorOutput, 0) is Error(Fs.IoError.WrongType),
+      'stderr is not resizable'
+    );
+    const Payload: array of uint8 := [255, 0, 10, 13];
+    Check(File.WriteAll(ErrorOutput, Payload).Unwrap() = 4, 'Write a binary span to stderr');
+  end;
+
+  using const Again: Native.Reader := Streams.OpenStderr().Unwrap();
+  discard File.WriteAll(Again, 'e'.ToUtf8Bytes()).Unwrap(); // Breakpoint after both binary writes.
+end procedure;
+
+procedure WriteText();
+begin
+  using const Output: Native.Reader := Streams.OpenStdout().Unwrap();
+  const First: array of uint8 := [195];
+  const Second: array of uint8 := [188];
+  discard File.WriteAll(Output, First).Unwrap();
+  discard File.WriteAll(Output, Second).Unwrap();
+end procedure;
+
+procedure WriteLarge(BothStreams: boolean);
+begin
+  using const Output: Native.Reader := Streams.OpenStdout().Unwrap();
+  discard File.WriteAll(Output, array.CreateFilled(70000, cast 254 as uint8)).Unwrap();
+  if BothStreams then
+    using const ErrorOutput: Native.Reader := Streams.OpenStderr().Unwrap();
+    discard File.WriteAll(ErrorOutput, array.CreateFilled(70000, cast 255 as uint8)).Unwrap();
+  end if;
+end procedure;
+
+procedure CopyInput();
+begin
+  using const Input: Native.Reader := Streams.OpenStdin().Unwrap();
+  using const Output: Native.Reader := Streams.OpenStdout().Unwrap();
+  using const ErrorOutput: Native.Reader := Streams.OpenStderr().Unwrap();
+  var Data: array of uint8 := File.ReadChunk(Input, 8192).Unwrap();
+  while Data.Length() > 0 do
+    discard File.WriteAll(Output, Data).Unwrap();
+    discard File.WriteAll(ErrorOutput, Data).Unwrap();
+    Data := File.ReadChunk(Input, 8192).Unwrap();
+  end while;
+end procedure;
+
+procedure ReadTerminal();
+begin
+  using const Input: Native.Reader := Streams.OpenStdin().Unwrap();
+  Console.Write('tty-ready'#10);
+  Check(
+    File.ReadChunk(Input, 64).Unwrap() = ('terminal'#10).ToUtf8Bytes(),
+    'Read from the foreground terminal'
+  );
+  Console.Write('tty-received'#10);
+end procedure;
+
+begin
+  case Process.Arguments()[0] of
+    when 'binary':
+      WriteBinary();
+    when 'text':
+      WriteText();
+    when 'large':
+      WriteLarge(true);
+    when 'produce':
+      WriteLarge(false);
+    when 'echo':
+      CopyInput();
+    when 'tty':
+      ReadTerminal();
+    when 'failure':
+      WriteBinary();
+      panic('Failure after writing bytes');
+    else
+      panic('Unknown stream test mode');
+  end case;
+end;
+
+end program;
+

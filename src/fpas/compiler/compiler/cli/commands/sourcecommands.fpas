@@ -1,0 +1,223 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.SourceCommands;
+
+uses Std.Process.CommandLine as Cli;
+
+uses Compiler.Cli.Commands.Transform.Spec as Transform;
+
+// Return the source query and refactor commands. PageLimit and PageCursor configure result paging.
+public function Commands(
+  PageLimit: Cli.OptionSpec;
+  PageCursor: Cli.OptionSpec
+): array of Cli.Command;
+ensures (Items: array of Cli.Command): Items.Length() > 0;
+begin
+  const QueryCommand: Cli.Command := Cli.Command(
+    Name := 'query',
+    Description := 'Inspect source structure or query checked declarations as JSON.'
+  );
+  const QueryContext: Cli.ArgumentSpec := Cli.ArgumentSpec(
+    Name := 'CONTEXT',
+    Required := false,
+    Description := 'Path to a program source, .fpasproj, or .workspace. Optional with --stdin.'
+  );
+  const RefactorContext: Cli.ArgumentSpec := Cli.ArgumentSpec(
+    Name := 'CONTEXT',
+    Description := 'Path to a program source, .fpasproj, or .workspace.'
+  );
+  const OffsetOption: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--offset', Kind := Cli.OptionKind.Integer, ValueName := 'N',
+    Description := 'Zero-based UTF-8 byte offset. Alternative to --line and --column.'
+  );
+  const StdinOption: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--stdin',
+    Description := 'Read source text from standard input instead of disk for --file (or <stdin>).'
+  );
+  const QueryPosition: array of Cli.OptionSpec := [
+    Cli.OptionSpec(
+      Name := '--file',
+      Kind := Cli.OptionKind.Text,
+      ValueName := 'PATH',
+      Description := 'Source path in the context, relative to the current directory or absolute.'
+    ),
+    Cli.OptionSpec(
+      Name := '--line', Kind := Cli.OptionKind.Integer,
+      ValueName := 'N', Description := 'One-based source line. Combine with --column.'
+    ),
+    Cli.OptionSpec(
+      Name := '--column', Kind := Cli.OptionKind.Integer,
+      ValueName := 'N', Description := 'One-based UTF-8 byte column. Combine with --line.'
+    ),
+    OffsetOption,
+    StdinOption
+  ];
+  const SymbolTarget: array of Cli.OptionSpec := [
+    Cli.OptionSpec(
+      Name := '--symbol', Kind := Cli.OptionKind.Text, ValueName := 'NAME',
+      Description := 'Short or qualified declaration name, matched case-sensitively.'
+    ),
+    Cli.OptionSpec(
+      Name := '--file', Kind := Cli.OptionKind.Text, ValueName := 'PATH',
+      Description := 'Source path in the context. Optional filter with --symbol; required with --line/--column or --offset.'
+    ),
+    Cli.OptionSpec(
+      Name := '--line', Kind := Cli.OptionKind.Integer, ValueName := 'N',
+      Description := 'One-based source line. Combine with --file and --column.'
+    ),
+    Cli.OptionSpec(
+      Name := '--column', Kind := Cli.OptionKind.Integer, ValueName := 'N',
+      Description := 'One-based UTF-8 byte column. Combine with --file and --line.'
+    ),
+    OffsetOption
+  ];
+  const QuerySymbolTarget: array of Cli.OptionSpec := SymbolTarget + [StdinOption];
+  const QueryType: Cli.Command := Cli.Command(
+    Name := 'type',
+    Parent := ['query'],
+    Description := 'Report the checked type at a source position as JSON, including partial results after errors.',
+    Arguments := [QueryContext],
+    Options := QueryPosition,
+    Examples := [
+      'fpas query type app.fpasproj --file main.fpas --line 5 --column 10',
+      'fpas query type --stdin --offset 42 --json'
+    ]
+  );
+  const QueryComplete: Cli.Command := Cli.Command(
+    Name := 'complete', Parent := ['query'],
+    Description := 'List accessible members or the expected argument type at a cursor position.',
+    Arguments := [QueryContext], Options := QueryPosition + [
+      Cli.OptionSpec(
+        Name := '--limit', Kind := Cli.OptionKind.Integer, ValueName := 'N',
+        DefaultValue := Some('100'), Description := 'Maximum candidates to return (1 to 1000).'
+      )
+    ],
+    Examples := [
+      'fpas query complete app.fpasproj --file main.fpas --line 5 --column 10',
+      'fpas query complete --stdin --offset 42 --json'
+    ]
+  );
+  const QueryDefinition: Cli.Command := Cli.Command(
+    Name := 'definition',
+    Parent := ['query'],
+    Description := 'Locate the source declaration bound to a name.',
+    Arguments := [QueryContext],
+    Options := QuerySymbolTarget,
+    Examples := [
+      'fpas query definition fpas.workspace --symbol Demo.Read',
+      'fpas query definition app.fpasproj --file main.fpas --line 5 --column 10',
+      'fpas query definition app.fpasproj --file main.fpas --offset 42'
+    ]
+  );
+  const QueryInspect: Cli.Command := Cli.Command(
+    Name := 'inspect', Parent := ['query'],
+    Description := 'Show a declaration, signature, documentation and source as JSON, including partial results after errors.',
+    Arguments := [QueryContext], Options := QuerySymbolTarget,
+    Examples := [
+      'fpas query inspect fpas.workspace --symbol Demo.Read',
+      'fpas query inspect app.fpasproj --file main.fpas --line 5 --column 10',
+      'fpas query inspect app.fpasproj --file main.fpas --offset 42'
+    ]
+  );
+  const QueryRefs: Cli.Command := Cli.Command(
+    Name := 'refs',
+    Parent := ['query'],
+    Description := 'List checked references to a source declaration.',
+    Arguments := [QueryContext],
+    Options := QuerySymbolTarget + [PageLimit, PageCursor],
+    Examples := [
+      'fpas query refs fpas.workspace --symbol Demo.Read --limit 50',
+      'fpas query refs app.fpasproj --file main.fpas --line 5 --column 10 --limit 50'
+    ]
+  );
+  const QueryCallers: Cli.Command := Cli.Command(
+    Name := 'callers', Parent := ['query'],
+    Description := 'List statically resolved calls to a named routine and the bodies that contain them.',
+    Arguments := [QueryContext], Options := QuerySymbolTarget + [PageLimit, PageCursor],
+    Examples := [
+      'fpas query callers fpas.workspace --symbol Demo.Read --limit 50',
+      'fpas query callers app.fpasproj --file main.fpas --line 5 --column 10 --limit 50'
+    ]
+  );
+  const QueryCallees: Cli.Command := Cli.Command(
+    Name := 'callees', Parent := ['query'],
+    Description := 'List direct and unresolved dynamic calls in a named routine.',
+    Arguments := [QueryContext], Options := QuerySymbolTarget + [PageLimit, PageCursor],
+    Examples := [
+      'fpas query callees fpas.workspace --symbol Demo.Run --limit 50',
+      'fpas query callees app.fpasproj --file main.fpas --line 5 --column 10 --limit 50'
+    ]
+  );
+  const QueryFind: Cli.Command := Cli.Command(
+    Name := 'find',
+    Parent := ['query'],
+    Description := 'Find declarations by name, including partial results after errors.',
+    Arguments := [QueryContext],
+    Options := [
+      Cli.OptionSpec(
+        Name := '--name', Kind := Cli.OptionKind.Text, Required := true, ValueName := 'NAME',
+        Description := 'Short or qualified declaration name, matched case-sensitively.'
+      ),
+      Cli.OptionSpec(
+        Name := '--match',
+        Kind := Cli.OptionKind.Text,
+        ValueName := 'MODE',
+        Choices := ['exact', 'prefix', 'contains'],
+        DefaultValue := Some(
+          'exact'
+        ),
+        Description := 'Literal name matching mode. Defaults to exact.'
+      ),
+      Cli.OptionSpec(
+        Name := '--file', Kind := Cli.OptionKind.Text, ValueName := 'PATH',
+        Description := 'Logical source path for --stdin.'
+      ),
+      StdinOption, PageLimit, PageCursor
+    ],
+    Examples := ['fpas query find fpas.workspace --name ReadText --match exact']
+  );
+  const Refactor: Cli.Command := Cli.Command(
+    Name := 'refactor',
+    Description := 'Preview and apply checked source changes.'
+  );
+  const RenameSymbol: Cli.Command := Cli.Command(
+    Name := 'rename', Parent := ['refactor'],
+    Description := 'Preview and validate the byte edits for a symbol rename.',
+    Arguments := [RefactorContext],
+    Options := SymbolTarget + [
+      Cli.OptionSpec(
+        Name := '--new-name', Kind := Cli.OptionKind.Text, Required := true,
+        ValueName := 'NAME', Description := 'New FPAS identifier.'
+      )
+    ],
+    Examples := [
+      'fpas refactor rename fpas.workspace --symbol Demo.Read --new-name Calculate',
+      'fpas refactor rename app.fpasproj --file main.fpas --line 5 --column 10 --new-name Calculate'
+    ]
+  );
+  const ApplyRefactor: Cli.Command := Cli.Command(
+    Name := 'apply', Parent := ['refactor'],
+    Description := 'Revalidate a saved edit or refactoring plan and apply its edits.',
+    Options := [
+      Cli.OptionSpec(
+        Name := '--plan', Kind := Cli.OptionKind.Text, Required := true,
+        ValueName := 'FILE', Description := 'JSON edit or refactor plan file.'
+      ),
+      Cli.OptionSpec(
+        Name := '--dry-run',
+        Description := 'Validate the plan and preview its diff without writing files.'
+      )
+    ],
+    Examples := [
+      'fpas refactor apply --plan rename.json',
+      'fpas refactor apply --plan plan.json --dry-run'
+    ]
+  );
+  return [
+    QueryCommand, QueryComplete, QueryType, QueryDefinition, QueryInspect, QueryRefs, QueryCallers,
+    QueryCallees, QueryFind, Refactor, RenameSymbol, ApplyRefactor
+  ] + Transform.Commands(RefactorContext, SymbolTarget);
+end function;
+
+end unit;
+

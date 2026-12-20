@@ -1,0 +1,456 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Members;
+
+uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Expressions.Members.Intrinsics as Intrinsics;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.NameHints as Hints;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Builtins.Values as BuiltinValues;
+uses Compiler.Semantic.Types.Constraints as Constraints;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.Suggestions as Suggestions;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Units.Builtins as BuiltinUnits;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Resolve a name use in Scope. Alias roots carry the import key for their next member.
+public function Name(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  Invoked: boolean
+): Model.Expression;
+begin
+  const Where: Nodes.Span := Model.NameRange(Node);
+  const Id: int64 := Scopes.Lookup(UnitData, Scope, Node.Name);
+  if Id >= 0 then
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    Scopes.Reference(var UnitData, Scope.Owner, Id, Where, Invoked);
+    return Model.Expression(
+      SymbolId := Id, TypeId := Entry.TypeId,
+      TypeValue := Entry.Kind in [
+        Model.SymbolKind.TypeName,
+        Model.SymbolKind.TypeParam,
+        Model.SymbolKind.Annotation
+      ]
+    );
+  end if;
+
+  if Node.Name in UnitData.Imports then
+    const Imported: int64 := UnitData.Imports[Node.Name];
+    const Heading: int64 := State.Units[Imported].HeaderSymbol;
+    Scopes.Reference(var UnitData, Scope.Owner, Heading, Where, false);
+    return Model.Expression(SymbolId := Heading, Alias := Node.Name);
+  end if;
+
+  if Node.Name in UnitData.BuiltinImports then
+    return Model.Expression(Alias := Node.Name);
+  end if;
+  const Scalar: int64 := Builtins.Scalar(var State, Node.Name);
+  if Scalar <> Types.Pending then
+    return Model.Expression(TypeId := Scalar, TypeValue := true);
+  end if;
+
+  if Builtins.IntrinsicName(Node.Name) then
+    return Model.Expression(
+      BuiltinName := Node.Name,
+      BuiltinUnit := if Node.Name = 'array' then
+        Node.Name
+      else
+        ''
+      end if
+    );
+  end if;
+
+  Hints.Unknown(State, var UnitData, Scope, Node, false);
+  return Model.Expression();
+end function;
+
+function Spelling(UnitData: Model.UnitSemantics; Range: Nodes.Span): string;
+begin
+  const Bytes: array of uint8 := UnitData.Source.Document.Text;
+  var Text: string := '';
+  for At: int64 := Range.StartByte to Range.EndByte - 1 do
+    Text := Text + string.FromCodePoint(cast Bytes[At] as int64);
+  end for;
+
+  return Text;
+end function;
+
+procedure UnknownMember(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Alias: string;
+  Where: Nodes.Span
+);
+begin
+  const Document: Directives.Document := UnitData.Source.Document;
+  const Written: string := Spelling(UnitData, Where);
+  const Issue: Diagnostics.Diagnostic := Diagnostics.AtRange(
+    Document.Path, Document.Text, Where.StartByte, Where.EndByte,
+    'Unit does not export ' + Written, Codes.UnknownMember, 'compile'
+  );
+  if not (Alias in UnitData.Imports) then
+    UnitData.Problems := UnitData.Problems + [Issue];
+    return;
+  end if;
+  const Owner: Model.UnitSemantics := State.Units[UnitData.Imports[Alias]];
+  const Header: Nodes.Node := Model.NodeAt(Owner, Owner.Source.Root);
+  var Child: int64 := Header.FirstChild;
+  var Exports: array of string := [];
+  while Child >= 0 do
+    const Node: Nodes.Node := Model.NodeAt(Owner, Child);
+    if Node.Exported then
+      Exports := Exports + [Spelling(Owner, Model.NameRange(Node))];
+    end if;
+
+    Child := Node.NextSibling;
+  end while;
+  const Hint: string := if Owner.Standard then
+    'Run fpas doc ' + Owner.Source.Heading.Name + ' for signatures.'
+  else
+    ''
+  end if;
+  UnitData.Problems := UnitData.Problems + [
+    Suggestions.UnknownMember(Issue, Written, Exports, Hint)
+  ];
+end procedure;
+
+function ImportMember(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Alias: string;
+  Node: Nodes.Node;
+  Invoked: boolean
+): Model.Expression;
+begin
+  if Alias in UnitData.BuiltinImports then
+    const UnitName: string := UnitData.BuiltinImports[Alias];
+    const Described: int64 := Builtins.HostType(var State, UnitName, Node.Name);
+    if Described <> Types.Pending then
+      return Model.Expression(TypeId := Described, TypeValue := true);
+    end if;
+    const ValueType: int64 := BuiltinValues.MemoryValue(var State, UnitName, Node.Name);
+    if ValueType <> Types.Pending then
+      return Model.Expression(TypeId := ValueType);
+    end if;
+    const LayoutType: int64 := BuiltinValues.LayoutValue(var State, UnitName, Node.Name);
+    if LayoutType <> Types.Pending then
+      return Model.Expression(TypeId := LayoutType);
+    end if;
+
+    if UnitName = 'Runtime' then
+      const Where: Nodes.Span := Model.NameRange(Node);
+      const Message: string := if Node.Name = 'Routine' then
+        'Runtime.Routine is an annotation'
+      elsif Node.Name = 'Entry' then
+        'Runtime.Entry is an annotation'
+      else
+        'Unknown runtime member ' + Node.Name
+      end if;
+      Model.Problem(var UnitData, Where, Codes.Compile, Message);
+      return Model.Expression();
+    end if;
+    const RoutineType: int64 := Builtins.Routine(var State, UnitName, Node.Name);
+    if (RoutineType = Types.Pending)
+      and (UnitName in ['Std.Process', 'Runtime.Memory', 'Runtime.Layout'])
+    then
+      const Document: Directives.Document := UnitData.Source.Document;
+      const Where: Nodes.Span := Model.NameRange(Node);
+      const Written: string := Spelling(UnitData, Where);
+      const Message: string := if UnitName = 'Runtime.Layout' then
+        'Unknown runtime layout member ' + Written
+      else
+        'Unknown routine ' + Written
+      end if;
+      const Issue: Diagnostics.Diagnostic := Diagnostics.AtRange(
+        Document.Path, Document.Text, Where.StartByte, Where.EndByte,
+        Message, Codes.UnknownMember, 'compile'
+      );
+      var Names: array of string := BuiltinUnits.RoutineNames(UnitName);
+      if UnitName = 'Runtime.Memory' then
+        Names := ['Address', 'NullAddress'] + Names;
+      end if;
+      const Hint: string := if UnitName = 'Runtime.Memory' then
+        'Run fpas doc Runtime.Memory for signatures.'
+      elsif UnitName = 'Runtime.Layout' then
+        'Run fpas doc Runtime.Layout for the constants.'
+      else
+        'Run fpas doc Std.Process for signatures.'
+      end if;
+      UnitData.Problems := UnitData.Problems + [
+        Suggestions.UnknownMember(Issue, Written, Names, Hint)
+      ];
+    end if;
+
+    return Model.Expression(
+      TypeId := RoutineType,
+      BuiltinUnit := UnitName,
+      BuiltinName := Node.Name
+    );
+  end if;
+
+  if (Node.Name in ['Callback', 'Element', 'Available']) and (Alias in UnitData.Imports)
+    and (State.Units[UnitData.Imports[Alias]].Source.Heading.Name = Interop.UnitName)
+  then
+    if not Invoked or ((Node.Name <> 'Available') and not Interop.DeclaresLibrary(
+      State,
+      UnitData
+    ))
+    then
+      Model.Problem(
+        var UnitData,
+        Model.NameRange(Node),
+        Codes.NativeOperation,
+        'Call C.' + Node.Name + ' directly from a program or unit that declares a library'
+      );
+    end if;
+
+    return Model.Expression(BuiltinUnit := Interop.UnitName, BuiltinName := Node.Name);
+  end if;
+
+  const Id: int64 := Scopes.Imported(State, UnitData, Alias, Node.Name);
+  const Where: Nodes.Span := Model.NameRange(Node);
+  if Id < 0 then
+    UnknownMember(State, var UnitData, Alias, Where);
+    return Model.Expression();
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+  if (Entry.QualifiedName = Interop.UnitName + '.' + Entry.Name) and Interop.RawOperation(
+    Entry.Name
+  )
+    and not Interop.DeclaresLibrary(State, UnitData)
+  then
+    Model.Problem(
+      var UnitData,
+      Where,
+      Codes.NativeOperation,
+      'Raw C operations need a program or unit that declares a library'
+    );
+  end if;
+
+  Scopes.Reference(var UnitData, Scope.Owner, Id, Where, Invoked);
+  return Model.Expression(
+    SymbolId := Id, TypeId := Entry.TypeId,
+    TypeValue := Entry.Kind in [Model.SymbolKind.TypeName, Model.SymbolKind.Annotation]
+  );
+end function;
+
+// Reject explicit private fields in Args when Target belongs to another unit.
+public procedure RejectPrivateConstruction(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Target: Model.Expression;
+  Args: array of Binding.Argument
+);
+begin
+  if not Target.TypeValue then
+    return;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Target.TypeId);
+  if (Shape.Declaration < 0) or not (Shape.Tag in [
+    Types.Kind.RecordValue,
+    Types.Kind.Instance
+  ])
+  then
+    return;
+  end if;
+  const Owner: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  if (Owner.Kind <> Model.SymbolKind.TypeName) or (Owner.OwnerUnit = UnitData.UnitId) then
+    return;
+  end if;
+
+  for Item: Binding.Argument in Args do
+    if (Item.Name = '') or not (Item.Name in Owner.Members) then
+      continue;
+    end if;
+    const Field: Model.Symbol := Model.SymbolAt(State, Owner.Members[Item.Name]);
+    if (Field.Kind = Model.SymbolKind.RecordField) and (Field.Access <>
+      Model.Visibility.PublicName)
+    then
+      const Where: Nodes.Span := Model.NameRange(Model.NodeAt(UnitData, Item.NodeId));
+      Model.Problem(var UnitData, Where, Codes.PrivateMember, 'Private field ' + Item.Name);
+    end if;
+  end for;
+end procedure;
+
+// Resolve Node's member against Base and record its declaration reference when known.
+public function SelectMember(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Base: Model.Expression;
+  Node: Nodes.Node;
+  Invoked: boolean
+): Model.Expression;
+begin
+  if Base.Alias <> '' then
+    return ImportMember(var State, var UnitData, Scope, Base.Alias, Node, Invoked);
+  end if;
+
+  if Base.BuiltinUnit = 'array' then
+    if (Node.Name = 'GenerateParallel') and not Invoked then
+      Model.Problem(
+        var UnitData,
+        Model.NameRange(Node),
+        Codes.IndirectGenerator,
+        'Call array.GenerateParallel directly so its Item effects can be checked'
+      );
+    end if;
+
+    return Model.Expression(BuiltinUnit := Base.BuiltinUnit, BuiltinName := Node.Name);
+  end if;
+
+  if Base.TypeValue and (Node.Name = 'typeinfo') then
+
+    return Model.Expression(
+      TypeId := Intrinsics.ReflectedType(State, var UnitData, Node), ReceiverType := Base.TypeId,
+      BuiltinUnit := 'value', BuiltinName := Node.Name
+    );
+  end if;
+  const Pointer: Types.TypeInfo := Types.Read(State.TypeTable, Base.TypeId);
+  const FieldAddress: boolean := (Pointer.Tag = Types.Kind.ForeignPointer)
+    and not Base.TypeValue and (Pointer.Parts.Length() = 1);
+  const Shape: Types.TypeInfo := if FieldAddress then
+    Types.Read(State.TypeTable, Pointer.Parts[0])
+  else
+    Pointer
+  end if;
+  if (Shape.Tag = Types.Kind.TypeParameter) and not FieldAddress then
+    const Required: Model.Expression := Constraints.Member(var State, Base.TypeId, Node.Name);
+    const Where: Nodes.Span := Model.NameRange(Node);
+    if Required.SymbolId >= 0 then
+      if ('static ' in Model.SymbolAt(State, Required.SymbolId).Modifier) <> Base.TypeValue then
+        Model.Problem(
+          var UnitData,
+          Where,
+          Codes.MethodReceiver,
+          'Call static methods through a type and instance methods through a value'
+        );
+      end if;
+
+      Scopes.Reference(var UnitData, Scope.Owner, Required.SymbolId, Where, Invoked);
+      return Required;
+    end if;
+
+    if Model.SymbolAt(State, Shape.Declaration).Conformances.Length() > 0 then
+      const Param: string := Model.SymbolAt(State, Shape.Declaration).Name;
+      Model.Problem(
+        var UnitData, Where, Codes.ConstraintFailure,
+        'No constraint on ' + Param + ' declares ' + Node.Name
+      );
+      return Model.Expression();
+    end if;
+  end if;
+
+  if Shape.Declaration >= 0 then
+    const Owner: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+    if Node.Name in Owner.Members then
+      const Id: int64 := Owner.Members[Node.Name];
+      const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+      const Where: Nodes.Span := Model.NameRange(Node);
+      if Entry.Kind = Model.SymbolKind.Method then
+        const IsStatic: boolean := Entry.Modifier in ['static function', 'static procedure'];
+        if Entry.Modifier = 'release procedure' then
+          Model.Problem(
+            var UnitData,
+            Where,
+            Codes.ExplicitRelease,
+            'Only scope cleanup can call a release procedure'
+          );
+        elsif IsStatic <> Base.TypeValue then
+          const Reason: string := if IsStatic then
+            'Call a static method through its record type'
+          else
+            'An instance method needs a record value'
+          end if;
+          Model.Problem(var UnitData, Where, Codes.MethodReceiver, Reason);
+        end if;
+      end if;
+
+      if FieldAddress and ((Entry.Kind <> Model.SymbolKind.RecordField)
+        or not Interop.Annotated(State, Owner.Id, 'Layout')
+        or not Interop.DeclaresLibrary(State, UnitData))
+      then
+        Model.Problem(
+          var UnitData,
+          Where,
+          Codes.Representation,
+          'A C field address needs a C layout field in a unit that declares a library'
+        );
+        return Model.Expression();
+      end if;
+
+      if FieldAddress and Interop.Annotated(State, Entry.Id, 'Bits') then
+        Model.Problem(var UnitData, Where, Codes.Representation, 'A C bit-field has no address');
+        return Model.Expression();
+      end if;
+
+      if (Entry.Access <> Model.Visibility.PublicName)
+        and (Entry.Kind in [Model.SymbolKind.RecordField, Model.SymbolKind.Method])
+        and (Owner.Kind <> Model.SymbolKind.Annotation)
+        and (Owner.OwnerUnit <> UnitData.UnitId)
+      then
+        const Kind: string := if Entry.Kind = Model.SymbolKind.Method then
+          'method'
+        else
+          'field'
+        end if;
+        Model.Problem(
+          var UnitData,
+          Where,
+          Codes.PrivateMember,
+          'Private ' + Kind + ' ' + Node.Name
+        );
+      end if;
+
+      if (Owner.QualifiedName = Interop.UnitName + '.Block') and (Node.Name = 'Text')
+        and (Shape.Parts.Length() = 1)
+        and not Interop.IsCharType(State, Shape.Parts[0])
+      then
+        Model.Problem(
+          var UnitData,
+          Where,
+          Codes.NativeOperation,
+          'Block.Text requires C.Block of C.Char'
+        );
+      end if;
+
+      if (Owner.QualifiedName = Interop.UnitName + '.Libraries.Library') and (Node.Name = 'Find')
+        and not Interop.DeclaresLibrary(State, UnitData)
+      then
+        Model.Problem(
+          var UnitData,
+          Where,
+          Codes.NativeOperation,
+          'Raw C operations need a program or unit that declares a library'
+        );
+      end if;
+
+      Scopes.Reference(var UnitData, Scope.Owner, Id, Where, Invoked);
+      if FieldAddress then
+        const Address: int64 := Model.Intern(
+          var State, Types.TypeInfo(Tag := Types.Kind.ForeignPointer, Parts := [Entry.TypeId])
+        );
+        return Model.Expression(TypeId := Address, SymbolId := Id);
+      end if;
+      const Bound: Generics.Arguments := Generics.Receiver(State, Base.TypeId);
+      const TypeId: int64 := Generics.Substitute(var State, Entry.TypeId, Bound);
+      return Model.Expression(SymbolId := Id, TypeId := TypeId, ReceiverType := Base.TypeId);
+    end if;
+  end if;
+
+  return Intrinsics.Resolve(var State, var UnitData, Base, Node, Invoked);
+end function;
+
+end unit;
+

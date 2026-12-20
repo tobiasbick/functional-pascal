@@ -1,0 +1,70 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Calls.Invocation;
+
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// The evaluated receiver passed as the implied first argument of an instance method.
+public type ReceiverValue = record
+  // Register containing the evaluated receiver.
+  public Register: int64;
+  // Whether the resource receiver is already borrowed and remains owned by its original scope.
+  public Borrowed: boolean;
+end record;
+
+// Build a closure for routine Slot and Signature using its Captures, resolving each from the
+// enclosing local bindings.
+public procedure MakeRoutineClosure(
+  Slot: int64;
+  Signature: int64;
+  Captures: array of RoutineSymbols.CaptureInfo
+);
+begin
+  var Registers: array of int64 := [];
+  var Layouts: array of int64 := [];
+  for Cap: RoutineSymbols.CaptureInfo in Captures do
+    case Bindings.LookupEnclosingLocal(Cap.Name, Origin.CurrentPosition) of
+      when Some(Sym.Symbol.Binding(const Register: int64, const Layout: int64, false, false)) if Layout =
+        Cap.ValueType:
+        Registers := Registers + [Register];
+        Layouts := Layouts + [Layout];
+      when Some(_), None:
+        Origin.Fail('Nested routine capture is unavailable: ' + Cap.Name);
+    end case;
+  end for;
+
+  Payload.EmitMakeClosure(Slot, Signature, Registers, Layouts);
+end procedure;
+
+// Emit a call to Slot with Count arguments at Base. Use a closure call when the routine has
+// Captures. Position identifies the caller's source line.
+public procedure EmitRoutineCall(
+  Slot: int64;
+  Base: int64;
+  Count: int64;
+  Captures: array of RoutineSymbols.CaptureInfo;
+  Position: int64
+);
+begin
+  if Captures.Length() = 0 then
+    Payload.EmitWindowCall(Slot, Base, Count, Position);
+  else
+    const Routine: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Slot);
+    const Signature: int64 := ImageTypes.SignatureWithModes(
+      Routine.ResultType,
+      Routine.ParameterTypes,
+      Routine.ParameterModes
+    );
+    MakeRoutineClosure(Slot, Signature, Captures);
+    Payload.EmitCallValue(Val.ResultRegister, Routine.ResultType, Base, Count, Position);
+  end if;
+end procedure;
+
+end unit;
+

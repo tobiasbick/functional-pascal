@@ -1,0 +1,466 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Declarations.Routines;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Declarations.Captures as CaptureLayout;
+uses Compiler.Lowering.Declarations.Foreign as Ffi;
+uses Compiler.Lowering.Declarations.Templates as Templates;
+uses Compiler.Lowering.Expressions as Expr;
+uses Compiler.Lowering.Expressions.Intrinsics.CollectionIntrinsics as Collections;
+uses Compiler.Lowering.Expressions.Values.Contracts as Contracts;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Statements as Stmt;
+uses Compiler.Lowering.Statements.Loops as Loops;
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+type EnsuresClause = record
+  public Name: option of string;
+  public NameStart: int64;
+  public ExprId: int64;
+end record;
+
+type NestedRoutineDecl = record
+  public NodeId: int64;
+  public Item: Nodes.Node;
+  public Heading: RoutineSymbols.RoutineHeading;
+  public IsFunction: boolean;
+  public Slot: int64;
+end record;
+
+procedure EmitEnsuresEpilogue(
+  Tree: Syntax.Pool;
+  Clauses: array of EnsuresClause;
+  IsFunction: boolean;
+  ResultType: int64;
+  PendingReturn: int64
+);
+begin
+  Compound.PatchJumps(Contracts.TakeEnsuresJumps());
+  var DropOnFail: option of int64 := None;
+  if IsFunction and ImageTypes.TypeOwns(ResultType) then
+    DropOnFail := Some(PendingReturn);
+  end if;
+
+  for Clause: EnsuresClause in Clauses do
+    const ClauseMark: int64 := Bindings.ScopeMark();
+    case Clause.Name of
+      when Some(const BindName: string):
+        if ImageTypes.TypeOwns(ResultType) then
+          Bindings.Declare(
+            BindName,
+            Clause.NameStart,
+            Sym.Symbol.ResourceBorrow(PendingReturn, ResultType)
+          );
+        else
+          Bindings.Declare(
+            BindName,
+            Clause.NameStart,
+            Sym.Symbol.Binding(PendingReturn, ResultType, false, false)
+          );
+        end if;
+      when None:
+        null;
+    end case;
+
+    Contracts.InContract := true;
+    Val.Expected := ImageWire.BooleanType;
+    Expr.Emit(Tree, Clause.ExprId);
+    Contracts.InContract := false;
+    Val.ExpectType(ImageWire.BooleanType, 'ensures clause needs a boolean');
+    Contracts.EmitContractCheck(Val.ResultRegister, 'Postcondition failed', DropOnFail);
+    Bindings.ScopeClose(ClauseMark);
+  end for;
+
+  if IsFunction then
+    discard ImageRoutines.Emit(ImageWire.OpReturn, PendingReturn, 0, 0, 0);
+  else
+    discard ImageRoutines.Emit(ImageWire.OpReturnVoid, 0, 0, 0, 0);
+  end if;
+end procedure;
+
+procedure CompileNestedRoutines(Tree: Syntax.Pool; BodyNode: Nodes.Node; Qualifier: string);
+begin
+  var Decls: array of NestedRoutineDecl := [];
+  var GenericSlots: array of int64 := [];
+  var GenericNodes: array of int64 := [];
+  var GenericStarts: array of int64 := [];
+  var Child: int64 := BodyNode.FirstChild;
+  while (Child >= 0) and (Child <> BodyNode.LastChild) do
+    const NodeId: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, NodeId);
+    Child := Item.NextSibling;
+    if not (Item.Tag in [Nodes.Kind.Routine, Nodes.Kind.CImport]) then
+      continue;
+    end if;
+
+    if ImageRoutines.CompilingRuntime() then
+      Origin.FailAt(Item.StartByte, 'A runtime routine cannot contain a nested routine');
+    end if;
+    const IsFunction: boolean := Item.Modifier = 'function';
+    const IsGeneric: boolean := Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) >= 0;
+    if IsGeneric then
+      const Slot: int64 := Templates.RegisterGenericRoutine(Tree, Item, Qualifier, IsFunction);
+      const Index: int64 := 0 - Slot - 1;
+      Generics.GenericRoutines[Index] := Generics.GenericRoutines[Index] with
+        IsNested := true;
+      end with;
+      Bindings.Declare(Item.Name, Item.NameStart, Sym.Symbol.Routine(Slot));
+      GenericSlots := GenericSlots + [Index];
+      GenericNodes := GenericNodes + [NodeId];
+      GenericStarts := GenericStarts + [Item.StartByte];
+      continue;
+    end if;
+
+    if Item.Tag = Nodes.Kind.CImport then
+      Origin.FailAt(Item.StartByte, 'Only top-level routines can be external');
+    end if;
+    const Heading: RoutineSymbols.RoutineHeading := TypeSyntax.Heading(
+      Tree,
+      Item,
+      IsFunction,
+      false
+    );
+    const Slot: int64 := ImageRoutines.ReserveFunction();
+
+    Bindings.Declare(Heading.Name, Heading.Start, Sym.Symbol.Routine(Slot));
+    RoutineSymbols.RecordRoutine(
+      Slot,
+      Heading.ResultType,
+      Heading.ParamNames,
+      Heading.ParamTypes,
+      Heading.ParamModes
+    );
+    RoutineSymbols.SetNestedRoutine(Slot, []);
+    Decls := Decls + [
+      NestedRoutineDecl(
+        NodeId := NodeId,
+        Item := Item,
+        Heading := Heading,
+        IsFunction := IsFunction,
+        Slot := Slot
+      )
+    ];
+  end while;
+
+  if (Decls.Length() = 0) and (GenericSlots.Length() = 0) then
+    return;
+  end if;
+
+  const LocalRoutines: dict of string to int64 := if GenericSlots.Length() > 0 then
+    Generics.SnapshotLocalRoutines()
+  else
+    [:]
+  end if;
+  for Decl: NestedRoutineDecl in Decls do
+    RoutineSymbols.SetNestedRoutine(
+      Decl.Slot,
+      CaptureLayout.Environment(Decl.NodeId, Decl.Item.StartByte)
+    );
+  end for;
+
+  for At: int64 := 0 to GenericSlots.Length() - 1 do
+    const Index: int64 := GenericSlots[At];
+    const Template: Generics.GenericRoutine := Generics.GenericRoutines[Index];
+    const Captures: array of RoutineSymbols.CaptureInfo := CaptureLayout.Environment(
+      GenericNodes[At],
+      GenericStarts[At]
+    );
+    Generics.GenericRoutines[Index] := Template with
+      Captures := Captures;
+      LocalRoutines := LocalRoutines;
+    end with;
+  end for;
+
+  for Decl: NestedRoutineDecl in Decls do
+    const SavedFn: ImageRoutines.FunctionBuffer := ImageRoutines.SuspendFunction();
+    const SavedFrame: Val.FrameState := Val.SuspendFrame();
+    const SavedLoops: Loops.LoopState := Loops.SuspendLoops();
+    const SavedScope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
+
+    CompileRoutineBody(
+      Tree,
+      Decl.Item,
+      Qualifier + Decl.Heading.Name,
+      Decl.Heading,
+      Decl.IsFunction,
+      Decl.Slot,
+      RoutineSymbols.RoutineOf(Decl.Slot).Captures,
+      true
+    );
+
+    Sym.ResumeFrameScope(SavedScope);
+    Loops.ResumeLoops(SavedLoops);
+    Val.ResumeFrame(SavedFrame);
+    ImageRoutines.ResumeFunction(SavedFn);
+  end for;
+end procedure;
+
+procedure CompileRoutineBody(
+  Tree: Syntax.Pool;
+  DeclNode: Nodes.Node;
+  FullName: string;
+  Heading: RoutineSymbols.RoutineHeading;
+  IsFunction: boolean;
+  Slot: int64;
+  Captures: array of RoutineSymbols.CaptureInfo;
+  AllowContracts: boolean
+);
+begin
+  Origin.At(Heading.Start);
+  const Scoped: string := UnitSymbols.ScopedName(FullName);
+  const Name: array of uint8 := Scoped.ToUtf8Bytes();
+  const Signature: int64 := ImageTypes.SignatureWithModes(
+    Heading.ResultType,
+    Heading.ParamTypes,
+    Heading.ParamModes
+  );
+  const Mark: int64 := Bindings.ScopeMark();
+  Val.ResetFrameState();
+  ImageRoutines.CurrentResult := Heading.ResultType;
+  ImageRoutines.UseRuntime(ImageRoutines.IsRuntime(Slot));
+  if ImageRoutines.CompilingRuntime() then
+    if Captures.Length() > 0 then
+      Origin.FailAt(Heading.Start, 'A runtime routine cannot capture a value');
+    end if;
+
+    if not ImageRoutines.RuntimeResult(Heading.ResultType) then
+      Origin.FailAt(
+        Heading.Start,
+        'A runtime routine requires an untraced integer, boolean or address'
+      );
+    end if;
+  end if;
+
+  for Cap: RoutineSymbols.CaptureInfo in Captures do
+    const Register: int64 := ImageRoutines.AddRegister(Cap.ValueType);
+    ImageRoutines.SetCallableOrigin(Register, Cap.CallableOrigin);
+    Bindings.DeclareCapture(Cap, Heading.Start, Register);
+  end for;
+
+  for I: int64 := 0 to Heading.ParamTypes.Length() - 1 do
+    if Heading.ParamModes[I] = ImageWire.ModeVar then
+      const Register: int64 := ImageRoutines.AddRegisterRole(
+        Heading.ParamTypes[I],
+        ImageWire.RoleBorrow
+      );
+      Bindings.Declare(
+        Heading.ParamNames[I], Heading.ParamStarts[I],
+        Sym.Symbol.Borrow(Register, Heading.ParamTypes[I])
+      );
+    elsif Heading.ParamModes[I] = ImageWire.ModeResource then
+      const Register: int64 := ImageRoutines.AddRegisterRole(
+        Heading.ParamTypes[I],
+        ImageWire.RoleBorrow
+      );
+      Bindings.Declare(
+        Heading.ParamNames[I], Heading.ParamStarts[I],
+        Sym.Symbol.ResourceBorrow(Register, Heading.ParamTypes[I])
+      );
+    else
+      const Register: int64 := ImageRoutines.AddRegister(Heading.ParamTypes[I]);
+      Bindings.Declare(
+        Heading.ParamNames[I], Heading.ParamStarts[I],
+        Sym.Symbol.Binding(Register, Heading.ParamTypes[I], false, false)
+      );
+    end if;
+  end for;
+
+  var Postconditions: array of EnsuresClause := [];
+  var PendingReturn: int64 := -1;
+  var Child: int64 := DeclNode.FirstChild;
+  while Child >= 0 do
+    const Clause: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Clause.NextSibling;
+    if not (Clause.Tag in [Nodes.Kind.Precondition, Nodes.Kind.Postcondition]) then
+      continue;
+    end if;
+
+    if not AllowContracts then
+      continue;
+    end if;
+
+    if Clause.Tag = Nodes.Kind.Precondition then
+      Contracts.InContract := true;
+      Val.Expected := ImageWire.BooleanType;
+      Expr.Emit(Tree, Clause.LastChild);
+      Contracts.InContract := false;
+      Val.ExpectType(ImageWire.BooleanType, 'requires clause needs a boolean');
+      Contracts.EmitContractCheck(Val.ResultRegister, 'Precondition failed', None);
+    else
+      var ResultName: option of string := None;
+      if Clause.NameStart >= 0 then
+        ResultName := Some(Clause.Name);
+      end if;
+
+      Postconditions := Postconditions + [
+        EnsuresClause(
+          Name := ResultName,
+          NameStart := Clause.NameStart,
+          ExprId := Clause.LastChild
+        )
+      ];
+    end if;
+  end while;
+
+  if Postconditions.Length() > 0 then
+    if IsFunction then
+      PendingReturn := ImageRoutines.AddValueOrOwner(Heading.ResultType);
+    end if;
+
+    Contracts.BeginEnsures(PendingReturn);
+  end if;
+
+  const BodyNode: Nodes.Node := Syntax.Read(Tree, DeclNode.LastChild);
+  CompileNestedRoutines(Tree, BodyNode, FullName + '.');
+  const BodyMark: int64 := Bindings.ScopeMark();
+  if not Collections.EmitCursorState(Heading, Captures.Length()) then
+    Stmt.Contents(Tree, Syntax.Read(Tree, BodyNode.LastChild));
+  end if;
+
+  Bindings.ScopeClose(BodyMark);
+
+  if IsFunction then
+    if ImageRoutines.CompilingRuntime() then
+      discard ImageRoutines.Emit(ImageWire.OpRawAbort, 0, 0, 0, 0);
+    else
+      const Message: int64 := ImageRoutines.AddRegister(ImageWire.StringType);
+      const Constant: int64 := ImageConstants.TextConstant(ImageRoutines.ReturnMessage);
+      discard ImageRoutines.Emit(ImageWire.OpLoadConst, Message, Constant, 0, 0);
+      discard ImageRoutines.Emit(ImageWire.OpRaise, Message, ImageWire.PanicCode, 0, 0);
+    end if;
+  elsif Postconditions.Length() > 0 then
+    Ownership.EmitCleanupTo(0);
+  else
+    discard ImageRoutines.Emit(ImageWire.OpReturnVoid, 0, 0, 0, 0);
+  end if;
+
+  if Postconditions.Length() > 0 then
+    EmitEnsuresEpilogue(Tree, Postconditions, IsFunction, Heading.ResultType, PendingReturn);
+  end if;
+
+  Bindings.ScopeClose(Mark);
+  ImageRoutines.FinishFunctionAt(Slot, Name, Signature, Captures.Length());
+end procedure;
+
+// Compile the anonymous routine at NodeId in Tree, including its captured values.
+// IsFunction selects the heading with a result type for Item.
+public procedure CompileClosureExpression(
+  Tree: Syntax.Pool;
+  NodeId: int64;
+  Item: Nodes.Node;
+  IsFunction: boolean
+);
+begin
+  const Heading: RoutineSymbols.RoutineHeading := TypeSyntax.Heading(Tree, Item, IsFunction, false);
+  const Captures: array of RoutineSymbols.CaptureInfo := CaptureLayout.Environment(
+    NodeId,
+    Item.StartByte
+  );
+  const Slot: int64 := ImageRoutines.ReserveFunction();
+  const SigType: int64 := ImageTypes.SignatureWithModes(
+    Heading.ResultType,
+    Heading.ParamTypes,
+    Heading.ParamModes
+  );
+
+  const SavedFn: ImageRoutines.FunctionBuffer := ImageRoutines.SuspendFunction();
+  const SavedFrame: Val.FrameState := Val.SuspendFrame();
+  const SavedLoops: Loops.LoopState := Loops.SuspendLoops();
+  const SavedScope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
+
+  CompileRoutineBody(Tree, Item, 'closure', Heading, IsFunction, Slot, Captures, false);
+
+  Sym.ResumeFrameScope(SavedScope);
+  Loops.ResumeLoops(SavedLoops);
+  Val.ResumeFrame(SavedFrame);
+  ImageRoutines.ResumeFunction(SavedFn);
+
+  var CapRegs: array of int64 := [];
+  var CapTypes: array of int64 := [];
+  for Cap: RoutineSymbols.CaptureInfo in Captures do
+    CapRegs := CapRegs + [Cap.OuterSlot];
+    CapTypes := CapTypes + [Cap.ValueType];
+  end for;
+
+  Payload.EmitMakeClosure(Slot, SigType, CapRegs, CapTypes);
+end procedure;
+
+// Emit the routine Item in Slot using its reserved signature. Qualifier qualifies method names.
+public procedure EmitDeclaration(
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Qualifier: string;
+  Slot: int64;
+  SaveError: boolean
+);
+begin
+  const Reserved: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Slot);
+  var Starts: array of int64 := array.CreateFilled(
+    Reserved.ParameterNames.Length(),
+    Item.NameStart
+  );
+  var Child: int64 := Item.FirstChild;
+  var Index: int64 := 0;
+  while Child >= 0 do
+    const Parameter: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Parameter.NextSibling;
+    if Parameter.Tag = Nodes.Kind.Parameter then
+      Starts[Index] := Parameter.NameStart;
+      Index := Index + 1;
+    end if;
+  end while;
+  const Heading: RoutineSymbols.RoutineHeading := RoutineSymbols.RoutineHeading(
+    Name := Item.Name,
+    Start := Item.NameStart,
+    ParamStarts := Starts,
+    ParamNames := Reserved.ParameterNames,
+    ParamTypes := Reserved.ParameterTypes,
+    ParamModes := Reserved.ParameterModes,
+    ResultType := Reserved.ResultType
+  );
+  if Item.Tag = Nodes.Kind.CImport then
+    if Qualifier <> '' then
+      Origin.FailAt(Item.StartByte, 'Only top-level routines can be external');
+    end if;
+
+    Ffi.CompileBinding(Ffi.ExternalBinding(Tree, Item), Heading, Slot, SaveError);
+    return;
+  end if;
+  const IsFunction: boolean := Item.Modifier in ['function', 'static function', 'release function'];
+  const SavedScope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
+  CompileRoutineBody(Tree, Item, Qualifier + Heading.Name, Heading, IsFunction, Slot, [], true);
+  Sym.ResumeFrameScope(SavedScope);
+end procedure;
+
+// Compile the specialized body of Declaration in Tree named Name in Slot with concrete Heading
+// and Captures. IsFunction controls result checking.
+public procedure CompileSpecializedRoutine(
+  Tree: Syntax.Pool;
+  Declaration: Nodes.Node;
+  Name: string;
+  Heading: RoutineSymbols.RoutineHeading;
+  IsFunction: boolean;
+  Slot: int64;
+  Captures: array of RoutineSymbols.CaptureInfo
+);
+begin
+  CompileRoutineBody(Tree, Declaration, Name, Heading, IsFunction, Slot, Captures, true);
+end procedure;
+
+end unit;
+

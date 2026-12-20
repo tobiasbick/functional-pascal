@@ -1,0 +1,51 @@
+// [Documentation](../../../docs/pascal/std/math.md#parallel-calculation)
+
+program ParallelMath;
+
+uses Std.Math as Math;
+uses Std.Process as Process;
+
+// Exercise each native math binding with finite inputs, including mixed C signatures.
+function Sample(Index: int64): array of float64;
+begin
+  const X: float64 := (cast Index as float64 + 1.0) / 32.0;
+  const Parts: Math.BinaryParts := Math.Decompose(X);
+  return [
+    Math.Sqrt(X), Math.Cbrt(X), Math.Pow(X, 2.0), Math.Exp(X), Math.Exp2(X), Math.Expm1(X),
+    Math.Log(X), Math.Log2(X), Math.Log10(X), Math.Log1p(X), Math.Sin(X), Math.Cos(X),
+    Math.Tan(X), Math.Asin(X), Math.Acos(X), Math.Atan(X), Math.Atan2(X, -X), Math.Hypot(X, X),
+    Math.Sinh(X), Math.Cosh(X), Math.Tanh(X), Math.Asinh(X), Math.Acosh(1.0 + X), Math.Atanh(X),
+    Math.Floor(X), Math.Ceiling(X), Math.Truncate(X), Math.RoundAwayFromZero(X),
+    Math.Modulo(X, 0.125), Math.Remainder(X, 0.125), Math.NextAfter(X, 1.0),
+    Math.Erf(X), Math.Erfc(X), Math.Gamma(1.0 + X), Math.FusedMultiplyAdd(X, 2.0, -X),
+    Math.CopySign(X, -1.0), Math.ScaleByPowerOfTwo(Parts.Fraction, Parts.Exponent)
+  ];
+end function;
+
+function Root(Index: int64): float64;
+begin
+  return Math.Sqrt(-1.0 - cast Index as float64);
+end function;
+
+begin
+  if 'domain' in Process.Arguments() then
+    discard array.GenerateParallel(8, Root);
+    return;
+  end if;
+
+  parallel
+    const First: array of float64 := Sample(0);
+    const Last: array of float64 := Sample(15);
+  end parallel;
+  const Rows: array of array of float64 := array.GenerateParallel(16, Sample);
+  if (Rows <> array.Generate(16, Sample)) or (Rows[0] <> First) or (Rows[15] <> Last) then
+    panic('Math result changed across execution modes');
+  end if;
+  const N: int64 := Last.Length();
+  if (Last[N - 3] <> 0.5) or (Last[N - 2] <> -0.5) or (Last[N - 1] <> 0.5) then
+    panic('Mixed math ABI result');
+  end if;
+end;
+
+end program;
+

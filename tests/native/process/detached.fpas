@@ -1,0 +1,57 @@
+// [Documentation](../../../docs/pascal/program-structure/native-child-processes.md#verification)
+
+program DetachedFixture;
+
+uses Std.Console as Console;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Time as Time;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args[0] = 'launch' then
+    const Options: Child.StartOptions := Child.StartOptions(
+      WorkingDirectory := Args[1], Environment := ['FPAS_DETACHED_VALUE': 'ok']
+    );
+    case Child.StartDetached(Process.ExecutablePath(), ['worker', 'two words'], Options) of
+      when Ok(const Pid: int64):
+        if Pid <= 0 then
+          panic('Missing PID');
+        end if;
+      when Error(const Failure: Child.IoError):
+#if target.os = 'windows'
+        if Failure = Child.IoError.AccessDenied then
+          Console.Write('job denied');
+        else
+          panic('Launch failed');
+        end if;
+#else
+        panic('Launch failed');
+#endif
+    end case;
+  else
+    using const Input: File.Reader := Streams.OpenStdin().Unwrap();
+    if File.ReadChunk(Input, 1).Unwrap().Length() <> 0 then
+      panic('Expected EOF');
+    end if;
+
+    Console.Write('discarded');
+    for Attempt: int64 := 1 to 500 do
+      if File.ReadText('go') is Ok(_) then
+        discard File.WriteText(
+          'done',
+          Process.Environment('FPAS_DETACHED_VALUE').Unwrap() + Args[1]
+        ).Unwrap();
+        break;
+      end if;
+
+      discard Timers.Sleep(Time.FromMilliseconds(10)).Unwrap();
+    end for;
+  end if;
+end;
+
+end program;
+

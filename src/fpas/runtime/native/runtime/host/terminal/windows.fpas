@@ -1,0 +1,472 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-terminal-sessions)
+
+unit Native.Runtime.Host.Terminal.Windows;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Terminal.Control as Control;
+uses Native.Runtime.Host.Terminal.Events as Event;
+uses Native.Runtime.Host.Terminal.Input as Input;
+uses Native.Runtime.Host.Terminal.WindowsKeys as Keys;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Termination as Termination;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function StdHandle(Id: uint32): Mem.Address external Kernel32 name 'GetStdHandle';
+
+@Rt.Routine
+function Mode(
+  Handle: Mem.Address;
+  Saved: Mem.Address
+): int32 external Kernel32 name 'GetConsoleMode';
+
+@Rt.Routine
+function SetMode(Handle: Mem.Address; Value: uint32): int32 external Kernel32 name 'SetConsoleMode';
+
+@Rt.Routine
+function BufferInfo(
+  Handle: Mem.Address;
+  Value: Mem.Address
+): int32 external Kernel32 name 'GetConsoleScreenBufferInfo';
+
+@Rt.Routine
+function Tick(): uint64 external Kernel32 name 'GetTickCount64';
+
+@Rt.Routine
+function Wait(
+  Handle: Mem.Address;
+  Milliseconds: uint32
+): uint32 external Kernel32 name 'WaitForSingleObject';
+
+@Rt.Routine
+function ReadRecord(
+  Handle: Mem.Address;
+  Records: Mem.Address;
+  Count: uint32;
+  Used: Mem.Address
+): int32 external Kernel32 name 'ReadConsoleInputW';
+
+// State stores the input and output handles, their saved modes at 16 and 20, and
+// active mode flags at 24. Size is at 32 and the byte decoder starts at 40.
+// Mouse events occupy 120..143 with their count at 144. The repeated key is
+// at 152, its remaining count at 160, the UTF-16 prefix at 168, and buttons at 176.
+@Rt.Routine
+function SignedWord(Data: Mem.Address; Offset: uint64): int64;
+begin
+  const Value: int64 := cast Event.Word(Data, Offset) as int64;
+  return if Value >= cast 32768 as int64 then
+    Value - cast 65536 as int64
+  else
+    Value
+  end if;
+end function;
+
+@Rt.Routine
+function Viewport(Session: Mem.Address; Info: Mem.Address): boolean;
+begin
+  if BufferInfo(Mem.LoadAddress(Session, cast 8 as uint64), Info) = cast 0 as int32 then
+    return false;
+  end if;
+
+  return SignedWord(Info, cast 14 as uint64) >= SignedWord(Info, cast 10 as uint64)
+    and SignedWord(Info, cast 16 as uint64) >= SignedWord(Info, cast 12 as uint64);
+end function;
+
+// Read the size of the visible window in cells.
+@Rt.Routine
+public function Size(Session: Mem.Address; Reply: Mem.Address): uint64;
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if not Viewport(Session, Info) then
+    Faults.Local(Reply, cast 4 as uint64);
+    return cast 0 as uint64;
+  end if;
+  const Columns: uint64 := cast (SignedWord(
+    Info,
+    cast 14 as uint64
+  ) - SignedWord(Info, cast 10 as uint64) + cast 1 as int64) as uint64;
+  const Rows: uint64 := cast (SignedWord(
+    Info,
+    cast 16 as uint64
+  ) - SignedWord(Info, cast 12 as uint64) + cast 1 as int64) as uint64;
+  if Columns > cast 65535 as uint64 or Rows > cast 65535 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return cast 0 as uint64;
+  end if;
+
+  return Columns or (Rows shl cast 16 as uint64);
+end function;
+
+// Restore the screen and modes that were changed. Consume Session even on failure.
+@Rt.Routine
+public procedure Close(Session: Mem.Address; Reply: Mem.Address);
+begin
+  Termination.Forget();
+  const Flags: uint8 := Mem.LoadU8(Session, cast 24 as uint64);
+  const Screen: boolean := (Flags and cast 4 as uint8) = cast 0 as uint8 or Event.Screen(
+    false,
+    Reply
+  );
+  const InMode: boolean := (Flags and cast 1 as uint8) = cast 0 as uint8
+    or SetMode(
+    Mem.LoadAddress(Session, cast 0 as uint64),
+    cast Objects.ReadU32(Session, cast 16 as uint64) as uint32
+  ) <> cast 0 as int32;
+  const OutMode: boolean := (Flags and cast 2 as uint8) = cast 0 as uint8
+    or SetMode(
+    Mem.LoadAddress(Session, cast 8 as uint64),
+    cast Objects.ReadU32(Session, cast 20 as uint64) as uint32
+  ) <> cast 0 as int32;
+  Mem.Free(Session);
+  if not Screen or not InMode or not OutMode then
+    Faults.Local(Reply, cast 4 as uint64);
+  end if;
+end procedure;
+
+// Enter an interactive session on the process console.
+@Rt.Routine
+public function Open(Reply: Mem.Address): Mem.Address;
+begin
+  const Session: Mem.Address := Mem.Allocate(cast 184 as uint64);
+  if Session = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Session;
+  end if;
+
+  Mem.Zero(Session, cast 184 as uint64);
+  const InHandle: Mem.Address := StdHandle(cast 4294967286 as uint32); // STD_INPUT_HANDLE.
+  const OutHandle: Mem.Address := StdHandle(cast 4294967285 as uint32); // STD_OUTPUT_HANDLE.
+  Mem.StoreAddress(Session, cast 0 as uint64, InHandle);
+  Mem.StoreAddress(Session, cast 8 as uint64, OutHandle);
+  const InputReady: boolean := Mode(
+    InHandle,
+    Addressing.At(Session, cast 16 as uint64)
+  ) <> cast 0 as int32;
+  const OutputReady: boolean := Mode(
+    OutHandle,
+    Addressing.At(Session, cast 20 as uint64)
+  ) <> cast 0 as int32;
+  if not Control.Attachments(Reply, InputReady, OutputReady) then
+    Mem.Free(Session);
+    return Mem.NullAddress;
+  end if;
+  const InMode: uint32 := cast ((Objects.ReadU32(
+    Session,
+    cast 16 as uint64
+  ) and cast $ffffffb8 as uint64) or cast $298 as uint64) as uint32;
+  const OutMode: uint32 := cast (Objects.ReadU32(
+    Session,
+    cast 20 as uint64
+  ) or cast 5 as uint64) as uint32;
+  const Initial: uint64 := Size(Session, Reply);
+  if Initial = cast 0 as uint64 or SetMode(InHandle, InMode) = cast 0 as int32 then
+    Faults.Local(Reply, cast 4 as uint64);
+    Mem.Free(Session);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU64(Session, cast 32 as uint64, Initial);
+  Mem.StoreU8(Session, cast 24 as uint64, cast 1 as uint8);
+  if SetMode(OutHandle, OutMode) <> cast 0 as int32 then
+    Mem.StoreU8(Session, cast 24 as uint64, cast 7 as uint8);
+    // A repeated console control event restores these handles and modes without the session.
+    Termination.Remember(Session, cast 24 as uint64, cast 7 as uint8);
+    if Event.Screen(true, Reply) then
+      return Session;
+    end if;
+  end if;
+
+  Close(Session, Reply);
+  Faults.Local(Reply, cast 4 as uint64);
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+function FeedScalar(
+  Decoder: Mem.Address;
+  Scalar: uint64;
+  Now: uint64;
+  Scratch: Mem.Address
+): uint64;
+begin
+  if Scalar < cast 128 as uint64 then
+    return Input.Feed(Decoder, cast Scalar as uint8, Now, Scratch);
+  end if;
+  const Count: uint64 := if Scalar < cast $800 as uint64 then
+    cast 1 as uint64
+  elsif Scalar < cast $10000 as uint64 then
+    cast 2 as uint64
+  else
+    cast 3 as uint64
+  end if;
+  const Prefix: uint64 := if Count = cast 1 as uint64 then
+    cast 192 as uint64
+  elsif Count = cast 2 as uint64 then
+    cast 224 as uint64
+  else
+    cast 240 as uint64
+  end if;
+  var Initial: uint64 := Input.Feed(
+    Decoder,
+    cast (Prefix or (Scalar shr (Count * cast 6 as uint64))) as uint8,
+    Now,
+    Scratch
+  );
+  var Left: uint64 := Count;
+  while Left > cast 0 as uint64 do
+    Left := Left - cast 1 as uint64;
+    const ByteValue: uint8 := cast (cast 128 as uint64 or ((Scalar shr (Left * cast 6 as uint64))
+      and cast 63 as uint64)) as uint8;
+    const Ready: uint64 := Input.Feed(Decoder, ByteValue, Now, Scratch);
+    if Ready <> cast 0 as uint64 then
+      Initial := Ready;
+    end if;
+  end while;
+
+  return Initial;
+end function;
+
+@Rt.Routine
+function KeyEvent(
+  Session: Mem.Address;
+  RecordData: Mem.Address;
+  Now: uint64;
+  Scratch: Mem.Address
+): uint64;
+begin
+  if Objects.ReadU32(RecordData, cast 0 as uint64) = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+  var Scalar: uint64 := Event.Word(RecordData, cast 10 as uint64);
+  if Scalar >= cast $d800 as uint64 and Scalar <= cast $dbff as uint64 then
+    Mem.StoreU64(Session, cast 168 as uint64, Scalar);
+    return cast 0 as uint64;
+  end if;
+
+  if Scalar >= cast $dc00 as uint64 and Scalar <= cast $dfff as uint64 then
+    const High: uint64 := Mem.LoadU64(Session, cast 168 as uint64);
+    Scalar := if High >= cast $d800 as uint64 then
+      cast $10000 as uint64 + ((High - cast $d800 as uint64) shl cast 10 as uint64) + Scalar -
+      cast $dc00 as uint64
+    else
+      cast $fffd as uint64
+    end if;
+  end if;
+
+  Mem.StoreU64(Session, cast 168 as uint64, cast 0 as uint64);
+  const Key: uint64 := Event.Word(RecordData, cast 6 as uint64);
+  if Key = cast 0 as uint64 and Scalar <> cast 0 as uint64 then
+    return FeedScalar(Addressing.At(Session, cast 40 as uint64), Scalar, Now, Scratch);
+  end if;
+  const Flags: uint64 := Keys.Modifiers(Objects.ReadU32(RecordData, cast 12 as uint64));
+  const Code: uint64 := Keys.KeyCode(Key);
+  const Ready: uint64 := if Code <> cast 0 as uint64 then
+    Event.Character(Layout.ConsoleEventKey, Flags, Code)
+  elsif Scalar <> cast 0 as uint64 or (Key = cast 32 as uint64 and (Flags
+    and Layout.ConsoleEventCtrlKey) <> cast 0 as uint64)
+  then
+    Event.Scalar(Scalar, Flags)
+  else
+    cast 0 as uint64
+  end if;
+  const Repeats: uint64 := Event.Word(RecordData, cast 4 as uint64);
+  if Ready <> cast 0 as uint64 and Repeats > cast 1 as uint64 then
+    Mem.StoreU64(Session, cast 152 as uint64, Ready);
+    Mem.StoreU64(Session, cast 160 as uint64, Repeats - cast 1 as uint64);
+  end if;
+
+  return Ready;
+end function;
+
+@Rt.Routine
+function QueuedMouse(Session: Mem.Address): uint64;
+begin
+  const Count: uint64 := Mem.LoadU64(Session, cast 144 as uint64);
+  if Count = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+
+  Mem.StoreU64(Session, cast 144 as uint64, Count - cast 1 as uint64);
+  return Mem.LoadU64(Session, cast 120 as uint64 + (Count - cast 1 as uint64) * cast 8 as uint64);
+end function;
+
+@Rt.Routine
+function MouseButtons(
+  Session: Mem.Address;
+  Buttons: uint64;
+  Flags: uint64;
+  X: uint64;
+  Y: uint64
+): uint64;
+begin
+  const Changed: uint64 := Mem.LoadU64(Session, cast 176 as uint64) xor Buttons;
+  Mem.StoreU64(Session, cast 176 as uint64, Buttons);
+  var Count: uint64 := cast 0 as uint64;
+  var Button: uint64 := cast 3 as uint64;
+  while Button <> cast 0 as uint64 do
+    // Win32 flags are 2, 4, and 1 for the right, middle, and left buttons.
+    const Mask: uint64 := if Button = cast 3 as uint64 then
+      cast 2 as uint64
+    elsif Button = cast 2 as uint64 then
+      cast 4 as uint64
+    else
+      cast 1 as uint64
+    end if;
+    if (Changed and Mask) <> cast 0 as uint64 then
+      const Kind: uint64 := if (Buttons and Mask) <> cast 0 as uint64 then
+        Layout.ConsoleEventDown
+      else
+        Layout.ConsoleEventUp
+      end if;
+      Mem.StoreU64(
+        Session,
+        cast 120 as uint64 + Count * cast 8 as uint64,
+        Event.Pack(Kind, Flags, X, Y, Button)
+      );
+      Count := Count + cast 1 as uint64;
+    end if;
+
+    Button := Button - cast 1 as uint64;
+  end while;
+
+  Mem.StoreU64(Session, cast 144 as uint64, Count);
+  return QueuedMouse(Session);
+end function;
+
+@Rt.Routine
+function MouseEvent(Session: Mem.Address; RecordData: Mem.Address; Info: Mem.Address): uint64;
+begin
+  if not Viewport(Session, Info) then
+    return cast 0 as uint64;
+  end if;
+  const Column: int64 := SignedWord(RecordData, cast 0 as uint64);
+  const Row: int64 := SignedWord(RecordData, cast 2 as uint64);
+  const Left: int64 := SignedWord(Info, cast 10 as uint64);
+  const Top: int64 := SignedWord(Info, cast 12 as uint64);
+  if Column < Left or Column > SignedWord(
+    Info,
+    cast 14 as uint64
+  ) or Row < Top or Row > SignedWord(Info, cast 16 as uint64)
+  then
+    return cast 0 as uint64;
+  end if;
+  const X: uint64 := cast (Column - Left) as uint64;
+  const Y: uint64 := cast (Row - Top) as uint64;
+  const Flags: uint64 := Keys.Modifiers(Objects.ReadU32(RecordData, cast 8 as uint64));
+  const Buttons: uint64 := Objects.ReadU32(RecordData, cast 4 as uint64);
+  const Kind: uint64 := Objects.ReadU32(RecordData, cast 12 as uint64);
+  if Kind = cast 4 as uint64 then
+    const Delta: uint64 := Buttons shr cast 16 as uint64;
+    return if Delta = cast 0 as uint64 then
+      cast 0 as uint64
+    else
+      Event.Pack(Layout.ConsoleEventWheel, Flags, X, Y, Delta)
+    end if;
+  end if;
+
+  if Kind = cast 1 as uint64 then
+    return Event.Pack(Layout.ConsoleEventMove, Flags, X, Y, cast 0 as uint64);
+  end if;
+
+  if Kind = cast 0 as uint64 or Kind = cast 2 as uint64 then
+    return MouseButtons(Session, Buttons, Flags, X, Y);
+  end if;
+
+  return cast 0 as uint64;
+end function;
+
+@Rt.Routine
+function NextRecord(
+  Session: Mem.Address;
+  Handle: Mem.Address;
+  Scratch: Mem.Address;
+  Reply: Mem.Address
+): uint64;
+begin
+  const Used: Mem.Address := Addressing.At(Scratch, cast 24 as uint64);
+  if ReadRecord(Handle, Scratch, cast 1 as uint32, Used) = cast 0 as int32 then
+    if Faults.Last() = cast 109 as uint64 then
+      return Layout.ConsoleEventEof;
+    end if;
+
+    Faults.Local(Reply, cast 4 as uint64);
+    return cast 0 as uint64;
+  end if;
+
+  if Objects.ReadU32(Used, cast 0 as uint64) <> cast 1 as uint64 then
+    Faults.Local(Reply, cast 4 as uint64);
+    return cast 0 as uint64;
+  end if;
+  const Kind: uint64 := Event.Word(Scratch, cast 0 as uint64);
+  const Data: Mem.Address := Addressing.At(Scratch, cast 4 as uint64);
+  const Extra: Mem.Address := Addressing.At(Scratch, cast 32 as uint64);
+  if Kind = cast 1 as uint64 then
+    return KeyEvent(Session, Data, Tick(), Extra);
+  end if;
+
+  if Kind = cast 2 as uint64 then
+    return MouseEvent(Session, Data, Extra);
+  end if;
+
+  return cast 0 as uint64;
+end function;
+
+// Wait for queued input, a resize, or the timeout. A zero timeout polls once.
+@Rt.Routine
+public function Read(Session: Mem.Address; Timeout: uint64; Reply: Mem.Address): uint64;
+begin
+  const Handle: Mem.Address := Mem.LoadAddress(Session, cast 0 as uint64);
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const Decoder: Mem.Address := Addressing.At(Session, cast 40 as uint64);
+  var Now: uint64 := Tick();
+  const Deadline: uint64 := Event.Deadline(Now, Timeout);
+  var Polled: boolean := false;
+  while not Faults.Failed(Reply) do
+    const CurrentSize: uint64 := Size(Session, Reply);
+    if Faults.Failed(Reply) then
+      break;
+    end if;
+
+    if CurrentSize <> Mem.LoadU64(Session, cast 32 as uint64) then
+      Mem.StoreU64(Session, cast 32 as uint64, CurrentSize);
+      return Event.Character(Layout.ConsoleEventResize, cast 0 as uint64, CurrentSize);
+    end if;
+    const Button: uint64 := QueuedMouse(Session);
+    if Button <> cast 0 as uint64 then
+      return Button;
+    end if;
+    const Repeats: uint64 := Mem.LoadU64(Session, cast 160 as uint64);
+    if Repeats <> cast 0 as uint64 then
+      Mem.StoreU64(Session, cast 160 as uint64, Repeats - cast 1 as uint64);
+      return Mem.LoadU64(Session, cast 152 as uint64);
+    end if;
+    const Ready: uint64 := Input.Take(Decoder, Now, false, Scratch);
+    if Ready <> cast 0 as uint64 or (Polled and Now >= Deadline) then
+      return Ready;
+    end if;
+    const Status: uint32 := Wait(Handle, cast Input.Delay(Decoder, Now, Deadline) as uint32);
+    Polled := true;
+    if Status = cast 0 as uint32 then
+      const RecordEvent: uint64 := NextRecord(Session, Handle, Scratch, Reply);
+      if RecordEvent <> cast 0 as uint64 then
+        return RecordEvent;
+      end if;
+    elsif Status <> cast 258 as uint32 then
+      Faults.Local(Reply, cast 4 as uint64);
+    end if;
+
+    Now := Tick();
+  end while;
+
+  return cast 0 as uint64;
+end function;
+
+end unit;
+

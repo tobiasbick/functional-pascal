@@ -1,0 +1,469 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/developer.md)
+
+unit Std.Ui.Gui.Developer.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// UTF-8 frame text.
+public type Text = cpointer of C.Char;
+
+// CUI Lane layout.
+@C.Layout
+public type Lane = record
+  // Lane caption.
+  public Name: Text;
+  // Hide nested rows.
+  public Collapsed: boolean := false;
+end record;
+
+// CUI Span layout.
+@C.Layout
+public type Span = record
+  // Operation name.
+  public Name: Text;
+  // Start time in seconds.
+  public Start: float64;
+  // End time in seconds.
+  public Finish: float64;
+  // Lane index.
+  public Track: int32 := 0;
+  // Nesting level.
+  public Depth: int32 := 0;
+  // Palette key or zero for the name hash.
+  public Color: uint32 := 0;
+end record;
+
+// CUI Marker layout.
+@C.Layout
+public type Marker = record
+  // Event caption.
+  public Name: Text;
+  // Position on the time ruler in seconds.
+  public Time: float64;
+  // Semantic color index.
+  public Tone: int32 := 0;
+end record;
+
+// CUI Window layout.
+@C.Layout
+public type Window = record
+  // Left edge in seconds.
+  public Start: float64;
+  // Right edge in seconds.
+  public Finish: float64;
+  // Vertical offset in points.
+  public Scroll: float32 := 0.0;
+  // Measurement start.
+  public First: float64;
+  // Measurement end.
+  public Last: float64;
+end record;
+
+// CUI Request layout.
+@C.Layout
+public type Request = record
+  // Path or URL.
+  public Name: Text;
+  // HTTP method.
+  public Method: Text;
+  // HTTP status or zero while pending.
+  public Status: int32 := 0;
+  // Resource type.
+  public Kind: Text;
+  // Transferred bytes.
+  public Bytes: float64;
+  // Start time in seconds.
+  public Start: float64;
+  // Queue time in seconds.
+  public Queued: float32 := 0.0;
+  // DNS time in seconds.
+  public Dns: float32 := 0.0;
+  // Connection time in seconds.
+  public Connect: float32 := 0.0;
+  // TLS handshake time in seconds.
+  public Tls: float32 := 0.0;
+  // Wait time in seconds.
+  public Wait: float32 := 0.0;
+  // Download time in seconds.
+  public Download: float32 := 0.0;
+end record;
+
+// CUI Vertex layout.
+@C.Layout
+public type Vertex = record
+  // Node title.
+  public Label: Text;
+  // Optional secondary line.
+  public Detail: option of Text := None;
+  // Semantic color index.
+  public Tone: int32 := 0;
+end record;
+
+// CUI Edge layout.
+@C.Layout
+public type Edge = record
+  // Source node index.
+  public Source: int32 := 0;
+  // Destination node index.
+  public Target: int32 := 0;
+  // Stroke multiplier. Zero selects the default width.
+  public Weight: float32 := 0.0;
+  // Optional edge label.
+  public Label: option of Text := None;
+  // Solid, dashed or dotted line.
+  public Style: int32 := 0;
+  // CUI color tone. Zero uses the theme border.
+  public Tone: int32 := 0;
+end record;
+
+// CUI Commit layout.
+@C.Layout
+public type Commit = record
+  // Short identifier.
+  public Hash: Text;
+  // Subject line.
+  public Message: Text;
+  // Author name.
+  public Author: Text;
+  // Display date.
+  public Date: Text;
+  // Comma-separated labels.
+  public Refs: option of Text := None;
+  // First parent index or −1.
+  public Parent: int32 := 0;
+  // Second parent index or −1.
+  public Merge: int32 := 0;
+end record;
+
+// CUI Job layout.
+@C.Layout
+public type Job = record
+  // Job label.
+  public Name: Text;
+  // Index in the stage list.
+  public Stage: int32 := 0;
+  // CUI job status.
+  public Status: int32 := 0;
+  // Elapsed seconds or −1 when unknown.
+  public Duration: float32 := 0.0;
+  // Allow failure.
+  public Optional: boolean := false;
+end record;
+
+// CUI Diagnostic layout.
+@C.Layout
+public type Diagnostic = record
+  // CUI severity.
+  public Severity: int32 := 0;
+  // Problem description.
+  public Message: Text;
+  // Source file.
+  public Path: Text;
+  // Source line.
+  public Line: int32 := 0;
+  // Source column.
+  public Column: int32 := 0;
+  // Reporting tool.
+  public Source: Text;
+  // Diagnostic identifier.
+  public Code: Text;
+end record;
+
+// CUI Field layout.
+@C.Layout
+public type Field = record
+  // Field label.
+  public Name: Text;
+  // CUI query type.
+  public Kind: int32 := 0;
+  // Choice labels.
+  public Choices: option of cpointer of Text := None;
+  // Number of choices.
+  public Count: int32 := 0;
+end record;
+
+// CUI Rule layout.
+@C.Layout
+public type Rule = record
+  // Group depth.
+  public Depth: int32 := 0;
+  // Start of a group.
+  public Group: boolean := false;
+  // Match any child.
+  public Any: boolean := false;
+  // Field index.
+  public Field: int32 := 0;
+  // Operator index.
+  public Op: int32 := 0;
+  // Bytes 0 through 7 of the inline value.
+  public Value0: int64 := 0;
+  // Bytes 8 through 15 of the inline value.
+  public Value1: int64 := 0;
+  // Bytes 16 through 23 of the inline value.
+  public Value2: int64 := 0;
+  // Bytes 24 through 31 of the inline value.
+  public Value3: int64 := 0;
+  // Bytes 32 through 39 of the inline value.
+  public Value4: int64 := 0;
+  // Bytes 40 through 47 of the inline value.
+  public Value5: int64 := 0;
+  // Bytes 48 through 55 of the inline value.
+  public Value6: int64 := 0;
+  // Bytes 56 through 63 of the inline value.
+  public Value7: int64 := 0;
+end record;
+
+// CUI Binding layout.
+@C.Layout
+public type Binding = record
+  // Modifier mask.
+  public Mods: int32 := 0;
+  // CUI key code.
+  public Key: int32 := 0;
+  // Action label.
+  public Action: Text;
+  // Category index.
+  public Category: int32 := 0;
+end record;
+
+// CUI TraceOptions layout.
+@C.Layout
+public type TraceOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public H: float32 := 0.0;
+  // Row height in points.
+  public Row: float32 := 0.0;
+  // Time markers.
+  public Markers: option of cpointer of Marker := None;
+  // Number of markers.
+  public Count: int32 := 0;
+  // Links between spans.
+  public Links: option of cpointer of C.Untyped := None;
+  // Number of links.
+  public LinkCount: int32 := 0;
+  // Span palette.
+  public Colors: option of cpointer of C.Untyped := None;
+  // Palette length.
+  public ColorCount: int32 := 0;
+  // Unix seconds at time zero. Zero keeps the elapsed time ruler.
+  public ClockEpoch: float64 := 0.0;
+  // Use UTC for clock labels. The default uses local time.
+  public Utc: boolean := false;
+  // Lane name width in points. Zero uses the automatic width.
+  public GutterWidth: float32 := 0.0;
+end record;
+
+// CUI NetworkOptions layout.
+@C.Layout
+public type NetworkOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public H: float32 := 0.0;
+  // Mutable request index.
+  public Selected: cpointer of int32;
+  // DOM load time in seconds.
+  public Dom: float64;
+  // Page load time in seconds.
+  public Loaded: float64;
+end record;
+
+// CUI GraphOptions layout.
+@C.Layout
+public type GraphOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public H: float32 := 0.0;
+  // Stack layers vertically.
+  public TopDown: boolean := false;
+  // Mutable node index.
+  public Selected: cpointer of int32;
+  // Hide the background and border.
+  public Plain: boolean := false;
+end record;
+
+// CUI HistoryOptions layout.
+@C.Layout
+public type HistoryOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public H: float32 := 0.0;
+  // Mutable commit index.
+  public Selected: cpointer of int32;
+end record;
+
+// CUI PipelineOptions layout.
+@C.Layout
+public type PipelineOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Mutable job index.
+  public Selected: cpointer of int32;
+end record;
+
+// CUI ProblemsOptions layout.
+@C.Layout
+public type ProblemsOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public H: float32 := 0.0;
+  // Hide filter controls.
+  public NoToolbar: boolean := false;
+end record;
+
+// CUI PairOptions layout.
+@C.Layout
+public type PairOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Key placeholder.
+  public Key: option of Text := None;
+  // Value placeholder.
+  public Value: option of Text := None;
+  // Hide enable controls.
+  public NoToggles: boolean := false;
+  // Hide secret controls.
+  public NoSecrets: boolean := false;
+  // Prevent edits.
+  public ReadOnly: boolean := false;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// CUI QueryOptions layout.
+@C.Layout
+public type QueryOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Maximum group depth.
+  public Depth: int32 := 0;
+  // Prevent edits.
+  public ReadOnly: boolean := false;
+end record;
+
+// CUI ScheduleOptions layout.
+@C.Layout
+public type ScheduleOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Reference time in Unix seconds.
+  public Now: int64 := 0;
+  // Use UTC.
+  public Utc: boolean := false;
+  // Requested future runs.
+  public Count: int32 := 0;
+end record;
+
+// CUI KeyOptions layout.
+@C.Layout
+public type KeyOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Category names.
+  public Categories: option of cpointer of Text := None;
+  // Number of categories.
+  public Count: int32 := 0;
+  // Mutable modifier mask.
+  public Mods: cpointer of int32;
+  // Hide function keys.
+  public NoFunctionRow: boolean := false;
+end record;
+
+// CUI TraceResult layout.
+@C.Layout
+public type TraceResult = record
+  // Selection changed.
+  public Selection: boolean := false;
+  // Viewport or measurement changed.
+  public Changed: boolean := false;
+  // Span under the pointer.
+  public Hovered: int32 := 0;
+  // Link under the pointer.
+  public Link: int32 := 0;
+  // Lane under the pointer, or minus one.
+  public HoveredTrack: int32 := -1;
+  // The pointer is over the timeline and is not panning.
+  public HasHoverTime: boolean := false;
+  // Pointer time in span units, or zero when unavailable.
+  public HoverTime: float64 := 0.0;
+end record;
+
+// CUI Selection layout.
+@C.Layout
+public type Selection = record
+  // Clicked row.
+  public Clicked: int32 := 0;
+  // Activated row.
+  public Activated: int32 := 0;
+  // Row under the pointer.
+  public Hovered: int32 := 0;
+end record;
+
+// CUI JobResult layout.
+@C.Layout
+public type JobResult = record
+  // Clicked job.
+  public Clicked: int32 := 0;
+  // Job under the pointer.
+  public Hovered: int32 := 0;
+end record;
+
+// CUI ProblemResult layout.
+@C.Layout
+public type ProblemResult = record
+  // Selected diagnostic.
+  public Selected: int32 := 0;
+  // Activated diagnostic.
+  public Activated: int32 := 0;
+  // Number of matching diagnostics.
+  public Shown: int32 := 0;
+end record;
+
+// CUI ScheduleResult layout.
+@C.Layout
+public type ScheduleResult = record
+  // Cron text changed.
+  public Changed: boolean := false;
+  // Valid cron expression.
+  public Valid: boolean := false;
+  // Next run in Unix seconds.
+  public Next: int64 := 0;
+end record;
+
+// CUI KeyResult layout.
+@C.Layout
+public type KeyResult = record
+  // Clicked key code or zero.
+  public Clicked: int32 := 0;
+  // Number of repeated combinations.
+  public Conflicts: int32 := 0;
+end record;
+
+end unit;
+

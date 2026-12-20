@@ -1,0 +1,71 @@
+// [Documentation](../../../../../docs/pascal/std/collections/linkedhashmap.md#source)
+
+unit Std.Collections.LinkedHashMap.Order;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Iterators as Iterators;
+
+// Read live T values from Items in insertion order.
+public function Iterate of T(Items: ArrayList.Buffer of option of T): Iterators.Cursor of T;
+begin
+  return Iterators.Cursor.Positioned(
+    0, function(var At: int64): option of T begin
+      while At < Items.Count do
+        const Item: option of T := ArrayList.Get(Items, At);
+        At := At + 1;
+        if Item is Some(_) then
+          return Item;
+        end if;
+      end while;
+
+      return None;
+    end function
+  );
+end function;
+
+// Copy live values of type T from Items in order. Count is the number of live values.
+public function Entries of T(Items: ArrayList.Buffer of option of T; Count: int64): array of T;
+begin
+  if Items.Count = Count then
+    return array.Generate(
+      Count, function(Index: int64): T begin
+        return ArrayList.Get(Items, Index).Unwrap();
+      end function
+    );
+  end if;
+
+  var Output: array of T := [];
+  for Index: int64 := 0 to Items.Count - 1 do
+    case ArrayList.Get(Items, Index) of
+      when Some(const Value: T):
+        Output := Output + [Value];
+      when None:
+        null;
+    end case;
+  end for;
+
+  return Output;
+end function;
+
+// Fold the live T values in Items. Combine updates A, starting at Initial.
+public function Fold of (T, A)(
+  Items: ArrayList.Buffer of option of T;
+  Initial: A;
+  Combine: function(State: A; Item: T): A
+): A;
+begin
+  var State: A := Initial;
+  for Index: int64 := 0 to Items.Count - 1 do
+    case ArrayList.Get(Items, Index) of
+      when Some(const Value: T):
+        State := Combine(State, Value);
+      when None:
+        null;
+    end case;
+  end for;
+
+  return State;
+end function;
+
+end unit;
+

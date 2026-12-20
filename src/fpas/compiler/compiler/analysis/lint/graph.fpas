@@ -1,0 +1,215 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#rule-engine)
+
+unit Compiler.Analysis.Lint.Graph;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Source.Query as Query;
+
+type Pair = record
+  public Source: int64;
+  public Target: int64;
+end record;
+
+type Arc = record
+  public Target: int64;
+  public Site: Query.Span;
+end record;
+
+type Adjacency = ArrayList.Buffer of ArrayList.Buffer of Arc;
+
+// A directed graph with stable vertex IDs and the first source location for each edge.
+public type Edges = record
+  public Ids: Maps.Table of (string, int64);
+  public Names: ArrayList.Buffer of string;
+  public Links: Maps.Table of (Pair, boolean);
+  public Adjacent: Adjacency;
+end record;
+
+// An outgoing edge with the target name and its first observed source range.
+public type Edge = record
+  // Target vertex name.
+  public Name: string;
+  // The source range of the first observation.
+  public Site: Query.Span;
+end record;
+
+type Step = record
+  public Vertex: int64;
+  public Done: boolean := false;
+end record;
+
+function HashPair(Key: Pair): uint64;
+begin
+  return (Maps.HashInt64(Key.Source) * cast 65537 as uint64) xor Maps.HashInt64(Key.Target);
+end function;
+
+// Return a graph with no vertices or edges.
+public function Empty(): Edges;
+begin
+  return Edges(
+    Ids := Maps.Empty(Maps.HashText), Names := ArrayList.Empty(),
+    Links := Maps.Empty(HashPair), Adjacent := ArrayList.Empty()
+  );
+end function;
+
+function Vertex(var Graph: Edges; Name: string): int64;
+begin
+  case Maps.TryGet(Graph.Ids, Name) of
+    when Some(const Id: int64):
+      return Id;
+    when None:
+      const Id: int64 := ArrayList.Length(Graph.Names);
+      Maps.Set(var Graph.Ids, Name, Id);
+      ArrayList.Append(var Graph.Names, Name);
+      const Row: ArrayList.Buffer of Arc := ArrayList.Empty();
+      ArrayList.Append(var Graph.Adjacent, Row);
+      return Id;
+  end case;
+end function;
+
+procedure AppendArc(var Rows: Adjacency; FromId: int64; Item: Arc);
+begin
+  var Row: ArrayList.Buffer of Arc := ArrayList.Get(Rows, FromId);
+  ArrayList.Append(var Row, Item);
+  ArrayList.Set(var Rows, FromId, Row);
+end procedure;
+
+// Store the first use that connects FromName to ToName. Skip self edges.
+public procedure Link(var Graph: Edges; FromName: string; ToName: string; Site: Query.Span);
+begin
+  if FromName = ToName then
+    return;
+  end if;
+  const FromId: int64 := Vertex(var Graph, FromName);
+  const ToId: int64 := Vertex(var Graph, ToName);
+  const Key: Pair := Pair(Source := FromId, Target := ToId);
+  if Maps.Contains(Graph.Links, Key) then
+    return;
+  end if;
+
+  Maps.Set(var Graph.Links, Key, true);
+  AppendArc(var Graph.Adjacent, FromId, Arc(Target := ToId, Site := Site));
+end procedure;
+
+// Return the edges from Name in first-observation order.
+public function Outgoing(Graph: Edges; Name: string): array of Edge;
+begin
+  case Maps.TryGet(Graph.Ids, Name) of
+    when Some(const Id: int64):
+      const Row: ArrayList.Buffer of Arc := ArrayList.Get(Graph.Adjacent, Id);
+      return array.Generate(
+        ArrayList.Length(Row), function(Index: int64): Edge begin
+          const Item: Arc := ArrayList.Get(Row, Index);
+          return Edge(Name := ArrayList.Get(Graph.Names, Item.Target), Site := Item.Site);
+        end function
+      );
+    when None:
+      return [];
+  end case;
+end function;
+
+function Reverse(Graph: Edges): Adjacency;
+begin
+  var ResultRows: Adjacency := ArrayList.Empty();
+  const EmptyRow: ArrayList.Buffer of Arc := ArrayList.Empty();
+  for Id: int64 := 0 to ArrayList.Length(Graph.Names) - 1 do
+    ArrayList.Append(var ResultRows, EmptyRow);
+  end for;
+
+  for FromId: int64 := 0 to ArrayList.Length(Graph.Names) - 1 do
+    const Row: ArrayList.Buffer of Arc := ArrayList.Get(Graph.Adjacent, FromId);
+    for At: int64 := 0 to ArrayList.Length(Row) - 1 do
+      const Item: Arc := ArrayList.Get(Row, At);
+      AppendArc(var ResultRows, Item.Target, Arc(Target := FromId, Site := Item.Site));
+    end for;
+  end for;
+
+  return ResultRows;
+end function;
+
+procedure Traverse(
+  Graph: Adjacency;
+  Seed: int64;
+  FinishOrder: boolean;
+  var Seen: ArrayList.Buffer of boolean;
+  var Visited: ArrayList.Buffer of int64
+);
+begin
+  var Stack: ArrayList.Buffer of Step := ArrayList.Empty();
+  ArrayList.Append(var Stack, Step(Vertex := Seed));
+  while true do
+    case ArrayList.Pop(var Stack) of
+      when Some(const Current: Step):
+        const Id: int64 := Current.Vertex;
+        if Current.Done then
+          ArrayList.Append(var Visited, Id);
+          continue;
+        end if;
+
+        if ArrayList.Get(Seen, Id) then
+          continue;
+        end if;
+
+        ArrayList.Set(var Seen, Id, true);
+        if FinishOrder then
+          ArrayList.Append(var Stack, Step(Vertex := Id, Done := true));
+        else
+          ArrayList.Append(var Visited, Id);
+        end if;
+        const Row: ArrayList.Buffer of Arc := ArrayList.Get(Graph, Id);
+        for At: int64 := 0 to ArrayList.Length(Row) - 1 do
+          const Next: int64 := ArrayList.Get(Row, At).Target;
+          if not ArrayList.Get(Seen, Next) then
+            ArrayList.Append(var Stack, Step(Vertex := Next));
+          end if;
+        end for;
+      when None:
+        return;
+    end case;
+  end while;
+end procedure;
+
+// Return the cyclic strongly connected components, with the names in each component sorted.
+public function Cycles(Graph: Edges): array of array of string;
+begin
+  const Reversed: ArrayList.Buffer of ArrayList.Buffer of Arc := Reverse(Graph);
+  var Unseen: ArrayList.Buffer of boolean := ArrayList.Empty();
+  for Id: int64 := 0 to ArrayList.Length(Graph.Names) - 1 do
+    ArrayList.Append(var Unseen, false);
+  end for;
+  var Seen: ArrayList.Buffer of boolean := Unseen;
+  var Ordered: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for Id: int64 := 0 to ArrayList.Length(Graph.Names) - 1 do
+    if not ArrayList.Get(Seen, Id) then
+      Traverse(Graph.Adjacent, Id, true, var Seen, var Ordered);
+    end if;
+  end for;
+
+  Seen := Unseen;
+  var Groups: ArrayList.Buffer of array of string := ArrayList.Empty();
+  for Index: int64 := ArrayList.Length(Ordered) - 1 downto 0 do
+    const Id: int64 := ArrayList.Get(Ordered, Index);
+    if ArrayList.Get(Seen, Id) then
+      continue;
+    end if;
+    var Group: ArrayList.Buffer of int64 := ArrayList.Empty();
+    Traverse(Reversed, Id, false, var Seen, var Group);
+    if ArrayList.Length(Group) > 1 then
+      const Members: array of int64 := ArrayList.Finish(Group);
+      const Names: array of string := array.Generate(
+        Members.Length(), function(At: int64): string begin
+          return ArrayList.Get(Graph.Names, Members[At]);
+        end function
+      );
+      ArrayList.Append(var Groups, Arrays.Sort(Names));
+    end if;
+  end for;
+
+  return ArrayList.Finish(Groups);
+end function;
+
+end unit;
+

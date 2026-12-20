@@ -1,0 +1,101 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.X64.Machine.ForeignRaw;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Integer as Integer;
+uses Compiler.Backend.X64.Raw as Raw;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+
+function RawType(Id: uint64): boolean;
+begin
+  return (Id = Types.TypeBoolean) or (Id = Types.AddressType) or Types.Integer(Id);
+end function;
+
+// Emit a direct raw runtime C call from selected machine operation Step in frame F.
+public function Emit(F: Frame.Layout; Step: Machine.Instruction): boolean;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Import: uint64 := Step.Aux0;
+  const Arity: uint64 := cast Step.Inputs.Length() as uint64;
+  const Signature: uint64 := Prog.CImports[cast Import as int64].Signature;
+  const Returned: uint64 := Types.ResultType(Prog, Signature);
+  if (Arity <> Types.ParameterCount(Prog, Signature))
+    or ((Returned <> Types.TypeVoid) and not RawType(Returned))
+  then
+    return false;
+  end if;
+
+  var I: uint64 := cast 0 as uint64;
+  while I < Arity do
+    if not RawType(Types.ParameterType(Prog, Signature, I)) then
+      return false;
+    end if;
+
+    I := I + cast 1 as uint64;
+  end while;
+
+  const Symbol: uint64 := Raw.PlatformBindingFor(F.State, Op.CallC, Import);
+  if Symbol = Code.Missing then
+    return false;
+  end if;
+
+  const RegCount: uint64 := Encoding.ArgumentRegisters;
+  const Stacked: uint64 := if Arity > RegCount then
+    Arity - RegCount
+  else
+    cast 0 as uint64
+  end if;
+  const Reserve: uint64 := (Encoding.ShadowBytes + Stacked * cast 8 as uint64 + cast 15 as uint64)
+    and cast $fffffff0 as uint64;
+  Stubs.ReserveStack(F.State, Reserve);
+  I := cast 0 as uint64;
+  while I < Stacked do
+    Frame.LoadValue(F, Encoding.Rax, Step.Inputs[cast (RegCount + I) as int64]);
+    Encoding.StackOp(
+      F.State,
+      cast $89 as uint64,
+      Encoding.Rax,
+      Encoding.ShadowBytes + I * cast 8 as uint64
+    );
+    I := I + cast 1 as uint64;
+  end while;
+
+  I := cast 0 as uint64;
+  while (I < Arity) and (I < RegCount) do
+    Frame.LoadValue(F, Encoding.ArgumentRegister(I), Step.Inputs[cast I as int64]);
+    I := I + cast 1 as uint64;
+  end while;
+
+#if target.os <> 'windows'
+  Encoding.Zero(F.State, Encoding.Rax);
+#endif
+  Code.EmitBytes(F.State, [$ff, $15]);
+  Code.Relative(F.State, Code.TargetPlatformSymbol, Symbol);
+  if Reserve <> cast 0 as uint64 then
+    Code.EmitBytes(F.State, [$48, $81, $c4]);
+    Code.Emit32(F.State, Reserve);
+  end if;
+
+  if Step.Destination >= 0 then
+    Integer.Normalize(
+      F.State, if Returned = Types.TypeBoolean then
+        Types.TypeUInt8
+      else
+        Returned
+      end if
+    );
+    Frame.SaveValue(F, Step.Destination);
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

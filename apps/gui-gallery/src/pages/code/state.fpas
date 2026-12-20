@@ -1,0 +1,20 @@
+// [Documentation](../../../README.md#code)
+
+unit Pages.Code.State;
+
+uses Std.Ui.Gui.Code as Code;
+
+// Values retained while the Code page is hidden.
+public type State = record
+  // Last inspection of each JSON sample.
+  public Documents: array of Code.Inspection := [Code.Inspection(), Code.Inspection()];
+end record;
+
+// Events from the Code controls.
+public type Message = enum
+  // Record Value for document Index.
+  Inspect(Index: int64; Value: Code.Inspection);
+end enum;
+
+end unit;
+

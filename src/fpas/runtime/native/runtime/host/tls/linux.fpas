@@ -1,0 +1,481 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-tls.md#linux)
+
+unit Native.Runtime.Host.Tls.Linux;
+
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Network.Abi as Abi;
+uses Native.Runtime.Host.Tls.Server as Inbound;
+uses Native.Runtime.Host.Tls.Wire as Wire;
+uses Native.Runtime.Host.Waiting as Wait;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Ssl
+  linux 'libssl.so.3';
+end library;
+
+library Crypto
+  linux 'libcrypto.so.3';
+end library;
+
+@Rt.Routine
+function MemoryMethod(): Mem.Address external Crypto name 'BIO_s_mem';
+
+@Rt.Routine
+function NewBuffer(Method: Mem.Address): Mem.Address external Crypto name 'BIO_new';
+
+@Rt.Routine
+procedure SetOutput(Channel: Mem.Address; Output: Mem.Address) external Ssl name 'SSL_set0_wbio';
+
+@Rt.Routine
+function OutputOf(Channel: Mem.Address): Mem.Address external Ssl name 'SSL_get_wbio';
+
+@Rt.Routine
+function Pending(Output: Mem.Address): uint64 external Crypto name 'BIO_ctrl_pending';
+
+@Rt.Routine
+function Drain(
+  Output: Mem.Address;
+  Data: Mem.Address;
+  Count: int32
+): int32 external Crypto name 'BIO_read';
+
+@Rt.Routine
+function ClientMethod(): Mem.Address external Ssl name 'TLS_client_method';
+
+@Rt.Routine
+function NewContext(Method: Mem.Address): Mem.Address external Ssl name 'SSL_CTX_new';
+
+@Rt.Routine
+procedure FreeContext(Context: Mem.Address) external Ssl name 'SSL_CTX_free';
+
+@Rt.Routine
+function ContextControl(
+  Context: Mem.Address;
+  Command: int32;
+  Argument: int64;
+  Data: Mem.Address
+): int64 external Ssl name 'SSL_CTX_ctrl';
+
+@Rt.Routine
+procedure VerifyPeer(
+  Context: Mem.Address;
+  Mode: int32;
+  Callback: Mem.Address
+) external Ssl name 'SSL_CTX_set_verify';
+
+@Rt.Routine
+function DefaultTrust(
+  Context: Mem.Address
+): int32 external Ssl name 'SSL_CTX_set_default_verify_paths';
+
+@Rt.Routine
+function NewChannel(Context: Mem.Address): Mem.Address external Ssl name 'SSL_new';
+
+@Rt.Routine
+procedure FreeChannel(Channel: Mem.Address) external Ssl name 'SSL_free';
+
+@Rt.Routine
+procedure HostFlags(Channel: Mem.Address; Flags: uint32) external Ssl name 'SSL_set_hostflags';
+
+@Rt.Routine
+function VerifyName(
+  Channel: Mem.Address;
+  Name: Mem.Address
+): int32 external Ssl name 'SSL_set1_host';
+
+@Rt.Routine
+function ChannelControl(
+  Channel: Mem.Address;
+  Command: int32;
+  Argument: int64;
+  Data: Mem.Address
+): int64 external Ssl name 'SSL_ctrl';
+
+@Rt.Routine
+function Options(Channel: Mem.Address; Flags: uint64): uint64 external Ssl name 'SSL_set_options';
+
+@Rt.Routine
+function SetFile(Channel: Mem.Address; File: int32): int32 external Ssl name 'SSL_set_fd';
+
+@Rt.Routine
+function Handshake(Channel: Mem.Address): int32 external Ssl name 'SSL_connect';
+
+@Rt.Routine
+function ReadBytes(
+  Channel: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Done: Mem.Address
+): int32 external Ssl name 'SSL_read_ex';
+
+@Rt.Routine
+function WriteBytes(
+  Channel: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Done: Mem.Address
+): int32 external Ssl name 'SSL_write_ex';
+
+@Rt.Routine
+function GetError(Channel: Mem.Address; Status: int32): int32 external Ssl name 'SSL_get_error';
+
+@Rt.Routine
+function VerifyResult(Channel: Mem.Address): int64 external Ssl name 'SSL_get_verify_result';
+
+@Rt.Routine
+procedure ClearErrors() external Crypto name 'ERR_clear_error';
+
+@Rt.Routine
+function LibraryError(): uint64 external Crypto name 'ERR_peek_last_error';
+
+@Rt.Routine
+function Build(
+  File: Abi.Descriptor;
+  Name: Mem.Address;
+  Reply: Mem.Address;
+  Server: boolean
+): Mem.Address;
+begin
+  const Context: Mem.Address := NewContext(
+    if Server then
+      Inbound.Method()
+    else
+      ClientMethod()
+    end if
+  );
+  if Context = Mem.NullAddress then
+    Faults.Local(Reply, Layout.TlsUnavailable);
+    return Context;
+  end if;
+
+  if Server then
+    if not Inbound.Load(Context, Name) then
+      FreeContext(Context);
+      Faults.Local(Reply, Layout.TlsCertificate);
+      return Mem.NullAddress;
+    end if;
+  else
+    VerifyPeer(Context, cast 1 as int32, Mem.NullAddress);
+  end if;
+
+  if ContextControl(
+    Context,
+    cast 123 as int32,
+    cast $303 as int64,
+    Mem.NullAddress
+  ) <> cast 1 as int64
+    or (not Server and DefaultTrust(Context) <> cast 1 as int32)
+  then
+    FreeContext(Context);
+    Faults.Local(Reply, Layout.TlsUnavailable);
+    return Mem.NullAddress;
+  end if;
+  const Channel: Mem.Address := NewChannel(Context);
+  FreeContext(Context);
+  if Channel = Mem.NullAddress then
+    Faults.Local(Reply, Layout.TlsLimit);
+    return Channel;
+  end if;
+
+  HostFlags(Channel, cast 4 as uint32); // No partial wildcards.
+  discard Options(Channel, cast $40000000 as uint64); // Disable renegotiation.
+  if (not Server and (VerifyName(Channel, Name) <> cast 1 as int32
+    or ChannelControl(Channel, cast 55 as int32, cast 0 as int64, Name) <> cast 1 as int64))
+    or SetFile(Channel, File) <> cast 1 as int32
+  then
+    FreeChannel(Channel);
+    Faults.Local(Reply, Layout.TlsUnavailable);
+    return Mem.NullAddress;
+  end if;
+
+  return Channel;
+end function;
+
+@Rt.Routine
+function Retry(
+  File: Abi.Descriptor;
+  ErrorKind: int32;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  const Mask: uint64 := if ErrorKind = cast 2 as int32 then
+    Abi.Readable()
+  else
+    Abi.Writable()
+  end if;
+  if Wait.FileReady(Mem.NullAddress, File, Mask, Started, Timeout, Reply) then
+    return true;
+  end if;
+  const Tag: uint64 := Objects.ReadU32(Reply, cast 4 as uint64);
+  if (Tag <> Layout.TlsTimeout) and (Tag <> Layout.TlsLimit) then
+    Faults.WithCode(Reply, Layout.TlsTransport, Mem.LoadU64(Reply, Layout.HostReplyCode));
+  end if;
+
+  return false;
+end function;
+
+@Rt.Routine
+procedure Report(Channel: Mem.Address; ErrorKind: int32; Reply: Mem.Address);
+begin
+  const Code: uint64 := LibraryError();
+  const Certificate: int64 := VerifyResult(Channel);
+  if Certificate <> cast 0 as int64 then
+    Faults.WithCode(Reply, Layout.TlsCertificate, cast Certificate as uint64);
+  elsif ErrorKind = cast 5 as int32 then
+    Faults.WithCode(Reply, Layout.TlsTransport, Code);
+  elsif (Code = cast $0a000126 as uint64) then // SSL_R_UNEXPECTED_EOF_WHILE_READING.
+    Faults.WithCode(Reply, Layout.TlsTruncated, Code);
+  elsif ErrorKind = cast 6 as int32 then
+    Faults.Local(Reply, Layout.TlsClosed);
+  else
+    Faults.WithCode(Reply, Layout.TlsProtocol, Code);
+  end if;
+end procedure;
+
+// Start a verified client session on File. Name is a NUL-terminated ASCII DNS name.
+@Rt.Routine
+public function Connect(
+  File: Abi.Descriptor;
+  Name: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Server: boolean
+): Mem.Address;
+begin
+  ClearErrors();
+  const Channel: Mem.Address := Build(File, Name, Reply, Server);
+  if Channel = Mem.NullAddress then
+    return Channel;
+  end if;
+
+  while not Wait.Stopping(Reply) do
+    ClearErrors();
+    const Status: int32 := if Server then
+      Inbound.Handshake(Channel)
+    else
+      Handshake(Channel)
+    end if;
+    if Status = cast 1 as int32 then
+      if (Timeout <> cast 0 as uint64) and (Wait.Slice(
+        Started,
+        Timeout,
+        Reply
+      ) = cast 0 as uint64)
+      then
+        Faults.Local(Reply, Layout.TlsTimeout);
+        break;
+      end if;
+
+      if VerifyResult(Channel) = cast 0 as int64 then
+        // Complete SSL_write_ex before a slow socket can suspend the writer.
+        // Leave the socket input and any decrypted handshake data in place.
+        const Output: Mem.Address := NewBuffer(MemoryMethod());
+        if Output = Mem.NullAddress then
+          Faults.Local(Reply, Layout.TlsLimit);
+          break;
+        end if;
+
+        SetOutput(Channel, Output);
+        return Channel;
+      end if;
+
+      Report(Channel, cast 1 as int32, Reply);
+      break;
+    end if;
+    const Kind: int32 := GetError(Channel, Status);
+    if (Kind <> cast 2 as int32) and (Kind <> cast 3 as int32) then
+      Report(Channel, Kind, Reply);
+      break;
+    end if;
+
+    if not Retry(File, Kind, Started, Timeout, Reply) then
+      break;
+    end if;
+  end while;
+
+  FreeChannel(Channel);
+  return Mem.NullAddress;
+end function;
+
+// Drain before yielding. The peer can send data while the OS send buffer is full.
+@Rt.Routine
+function Flush(
+  Stream: Mem.Address;
+  File: Abi.Descriptor;
+  Output: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  const Size: uint64 := Pending(Output);
+  const Packet: Mem.Address := Mem.Allocate(Size);
+  if Packet = Mem.NullAddress then
+    Faults.Local(Reply, Layout.TlsLimit);
+    return false;
+  end if;
+
+  if Drain(Output, Packet, cast Size as int32) <> cast Size as int32 then
+    Faults.Local(Reply, Layout.TlsProtocol);
+  else
+    discard Wire.Send(Stream, File, Packet, Size, Started, Timeout, Reply);
+  end if;
+
+  Mem.Free(Packet);
+  return not Faults.Failed(Reply);
+end function;
+
+@Rt.Routine
+function SendPending(
+  Stream: Mem.Address;
+  File: Abi.Descriptor;
+  Output: Mem.Address;
+  Reading: boolean;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  if Pending(Output) = cast 0 as uint64 then
+    return true;
+  end if;
+
+  if Reading then
+    Mem.StoreU8(Stream, cast 21 as uint64, cast 1 as uint8);
+    if not Wire.BeginOutput(Stream, Started, Timeout, Reply) then
+      return false;
+    end if;
+  end if;
+  const Sent: boolean := Flush(Stream, File, Output, Started, Timeout, Reply);
+  if Reading then
+    Wire.EndOutput(Stream);
+    if Sent then
+      Wire.EndControl(Stream);
+    end if;
+  end if;
+
+  return Sent;
+end function;
+
+// Retry with the same plaintext buffer. A writer may need input for a TLS control record.
+@Rt.Routine
+function InputReady(
+  Stream: Mem.Address;
+  File: Abi.Descriptor;
+  Reading: boolean;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  if not Reading then
+    Mem.StoreU8(Stream, cast 19 as uint64, cast 1 as uint8);
+    if (Mem.LoadU64(Stream, cast 24 as uint64) and Abi.Readable()) <> cast 0 as uint64 then
+      Mem.StoreU8(Stream, cast 20 as uint64, cast 1 as uint8);
+      Execution.Advance();
+      if not Wire.WaitFree(Stream, cast 20 as uint64, Started, Timeout, Reply) then
+        return false;
+      end if;
+    end if;
+  end if;
+  const Ready: boolean := Wait.FileReady(Stream, File, Abi.Readable(), Started, Timeout, Reply);
+  if not Reading then
+    Mem.StoreU8(Stream, cast 19 as uint64, cast 0 as uint8);
+    Execution.Advance();
+  end if;
+
+  if not Ready and Objects.ReadU32(Reply, cast 4 as uint64) <> Layout.TlsTimeout then
+    Faults.Local(Reply, Layout.TlsTransport);
+  end if;
+
+  return Ready;
+end function;
+
+// Transfer plaintext through the shared provider. Bound output to one plaintext record.
+@Rt.Routine
+public function Transfer(
+  Stream: Mem.Address;
+  Channel: Mem.Address;
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Reading: boolean;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  const Done: Mem.Address := Mem.Stack(8);
+  const Size: uint64 := if not Reading and Count > cast 16384 as uint64 then
+    cast 16384 as uint64
+  else
+    Count
+  end if;
+  const Output: Mem.Address := OutputOf(Channel);
+  while not Wait.Stopping(Reply) do
+    if Reading and not Wire.WaitFree(Stream, cast 19 as uint64, Started, Timeout, Reply) then
+      break;
+    end if;
+
+    ClearErrors();
+    const Status: int32 := if Reading then
+      ReadBytes(Channel, Data, Size, Done)
+    else
+      WriteBytes(Channel, Data, Size, Done)
+    end if;
+    const Kind: int32 := if Status = cast 1 as int32 then
+      cast 0 as int32
+    else
+      GetError(Channel, Status)
+    end if;
+    if Kind <> cast 0 as int32 and Kind <> cast 2 as int32 and Kind <> cast 3 as int32 then
+      if Reading and Kind = cast 6 as int32 then
+        return cast 0 as uint64;
+      end if;
+
+      Report(Channel, Kind, Reply);
+      break;
+    end if;
+
+    // A memory BIO cannot make more room by waiting for socket writability.
+    if Kind = cast 3 as int32 and Pending(Output) = cast 0 as uint64 then
+      Faults.Local(Reply, Layout.TlsProtocol);
+      break;
+    end if;
+
+    if not SendPending(Stream, File, Output, Reading, Started, Timeout, Reply) then
+      break;
+    end if;
+
+    if Status = cast 1 as int32 then
+      return Mem.LoadU64(Done, cast 0 as uint64);
+    end if;
+
+    if Kind = cast 2 as int32 then
+      if not InputReady(Stream, File, Reading, Started, Timeout, Reply) then
+        break;
+      end if;
+    elsif not Wire.Healthy(Started, Timeout, Reply) then
+      break;
+    end if;
+  end while;
+
+  return cast 0 as uint64;
+end function;
+
+// Release Channel. The caller owns File and closes it separately.
+@Rt.Routine
+public procedure Close(Channel: Mem.Address);
+begin
+  FreeChannel(Channel);
+end procedure;
+
+end unit;
+

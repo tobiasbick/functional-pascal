@@ -1,0 +1,461 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Calls;
+
+uses Compiler.Semantic.Declarations.Annotations.Runtime as RuntimeRoutines;
+uses Compiler.Semantic.Expressions.Calls.Arguments as Calls;
+uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Expressions.Calls.Intrinsics as Intrinsics;
+uses Compiler.Semantic.Expressions.Members as Members;
+uses Compiler.Semantic.Expressions.Visitor as Visitor;
+uses Compiler.Semantic.Flow.Effects as Effects;
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function ReadArguments(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Target: Model.Expression;
+  First: int64;
+  Expected: int64;
+  Body: Scopes.CodeReader;
+  Nested: Visitor.Reader
+): array of Binding.Argument;
+begin
+  var Args: array of Binding.Argument := [];
+  const Offset: int64 := Binding.ReceiverOffset(State, Target);
+  const Labels: array of string := Binding.Names(State, Target);
+  var Next: int64 := Offset;
+  var Used: dict of int64 to boolean := [:];
+  var Child: int64 := First;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    const LabelText: string := if Item.Tag = Nodes.Kind.NamedArg then
+      Item.Name
+    else
+      ''
+    end if;
+    const Slot: int64 := if LabelText = '' then
+      Next
+    else
+      Binding.Slot(Labels, LabelText, Offset)
+    end if;
+    const Hint: int64 := Binding.Expected(var State, Target, LabelText, Slot, Args, Expected);
+    var Actual: Model.Expression := Visitor.Visit(
+      Nested,
+      var State,
+      var UnitData,
+      Scope,
+      Child,
+      Hint,
+      false,
+      Body
+    );
+    Actual.ParameterSlot := Slot;
+    Model.SetExpression(var UnitData, Child, Actual);
+    var Borrowed: boolean := Item.Tag = Nodes.Kind.VarArg;
+    if (Item.Tag = Nodes.Kind.NamedArg) and (Item.FirstChild >= 0) then
+      Borrowed := Model.NodeAt(UnitData, Item.FirstChild).Tag = Nodes.Kind.VarArg;
+    end if;
+
+    if Borrowed and (Scope.ContractAt >= 0) then
+      Model.NodeProblem(
+        var UnitData, if LabelText = '' then
+          Child
+        else
+          Item.FirstChild
+        end if,
+        'var arguments are not allowed in a contract clause'
+      );
+    end if;
+    const IsNumber: boolean := Binding.IsNumericArgument(UnitData, Child);
+    const Fractional: boolean := IsNumber and (Types.Read(
+      State.TypeTable,
+      Actual.TypeId
+    ).Tag = Types.Kind.FractionValue);
+    Args := Args + [
+      Binding.Argument(
+        NodeId := Child,
+        ValueNodeId := if LabelText = '' then
+          Child
+        else
+          Item.FirstChild
+        end if,
+        Name := LabelText, Value := Actual, Borrowed := Borrowed,
+        NumericLiteral := IsNumber, Fractional := Fractional, Slot := Slot
+      )
+    ];
+    Used[Slot] := true;
+    while Next in Used do
+      Next := Next + 1;
+    end while;
+
+    Child := Item.NextSibling;
+  end while;
+
+  return Args;
+end function;
+
+procedure CheckCallback(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Called: Nodes.Node;
+  Args: array of Binding.Argument
+);
+begin
+  if not RuntimeRoutines.IsRuntimeRoutine(State, Scope.Owner) then
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(Called),
+      Codes.Compile,
+      'Callback requires a runtime routine'
+    );
+    return;
+  end if;
+
+  if Args.Length() = 1 then
+    const Site: Nodes.Node := Model.NodeAt(UnitData, Args[0].ValueNodeId);
+    const Target: int64 := Args[0].Value.SymbolId;
+    if (Site.Tag in [
+      Nodes.Kind.Name,
+      Nodes.Kind.Member
+    ]) and RuntimeRoutines.IsRuntimeRoutine(State, Target)
+    then
+      return;
+    end if;
+  end if;
+
+  Model.Problem(
+    var UnitData, Model.NameRange(Called), Codes.Compile,
+    'Callback needs the name of a runtime routine'
+  );
+end procedure;
+
+procedure CheckCCallback(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Called: Nodes.Node;
+  Args: array of Binding.Argument;
+  Expected: int64
+);
+begin
+  const Where: Nodes.Span := Model.NameRange(Called);
+  const Signature: int64 := Interop.PointerSignature(State, Expected);
+  if Signature = Types.Pending then
+    Model.Problem(
+      var UnitData,
+      Where,
+      Codes.Callback,
+      'C.Callback needs an expected C function pointer type'
+    );
+    return;
+  end if;
+
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Signature);
+  var Wide: boolean := false;
+  if Interop.BoundaryString(State, Shape.Parts[Shape.Parts.Length() - 1], var Wide) then
+    Model.Problem(
+      var UnitData, Where, Codes.Callback,
+      'A C callback must return text through a C pointer with explicit storage lifetime'
+    );
+    return;
+  end if;
+
+  if (Args.Length() = 1) and (Args[0].Slot = 0) and not Args[0].Borrowed
+    and (Args[0].Value.SymbolId >= 0)
+    and (Model.NodeAt(UnitData, Args[0].ValueNodeId).Tag in [Nodes.Kind.Name, Nodes.Kind.Member])
+  then
+    const Routine: Model.Symbol := Model.SymbolAt(State, Args[0].Value.SymbolId);
+    if ((Routine.Kind = Model.SymbolKind.Routine)
+      and (Routine.EnclosingSymbol = State.Units[Routine.OwnerUnit].HeaderSymbol))
+      or ((Routine.Kind = Model.SymbolKind.Method)
+      and (Routine.Modifier in ['static function', 'static procedure']))
+    then
+      if Types.Same(State.TypeTable, Args[0].Value.TypeId, Signature) then
+        return;
+      end if;
+
+      Model.Problem(
+        var UnitData,
+        Where,
+        Codes.Callback,
+        'The routine must match the C function pointer signature'
+      );
+      return;
+    end if;
+  end if;
+
+  Model.Problem(
+    var UnitData,
+    Where,
+    Codes.Callback,
+    'C.Callback needs a named top-level routine or static record method'
+  );
+end procedure;
+
+// Check call node `Id` with the parsed `Node` against the type `Expected` and resolve its target.
+// `Body` checks the bodies of anonymous routines, and `Nested` checks the callee and arguments.
+public function ReadCall(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Node: Nodes.Node;
+  Expected: int64;
+  Body: Scopes.CodeReader;
+  Nested: Visitor.Reader
+): Model.Expression;
+begin
+  const Before: int64 := UnitData.Problems.Length();
+  const Original: Model.Expression := Visitor.Visit(
+    Nested,
+    var State,
+    var UnitData,
+    Scope,
+    Node.FirstChild,
+    Types.Pending,
+    true,
+    Body
+  );
+  const Called: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+  const CSignature: int64 := Interop.PointerSignature(State, Original.TypeId);
+  Effects.Observe(State, var UnitData, Scope, Original, Node.FirstChild);
+  if (CSignature <> Types.Pending) and not Interop.DeclaresLibrary(State, UnitData) then
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(Called),
+      Codes.NativeOperation,
+      'Calling a C function pointer needs a program or unit that declares a library'
+    );
+  end if;
+  const Callee: Model.Expression := if (CSignature <> Types.Pending) and not Original.TypeValue then
+    Model.Expression(TypeId := CSignature)
+  else
+    Original
+  end if;
+  const Args: array of Binding.Argument := ReadArguments(
+    var State,
+    var UnitData,
+    Scope,
+    Callee,
+    Called.NextSibling,
+    Expected,
+    Body,
+    Nested
+  );
+  if (Original.SymbolId >= 0) and (Args.Length() = 1)
+    and (Model.SymbolAt(State, Original.SymbolId).QualifiedName = 'Std.Interop.C.Pin')
+    and Ownership.Owns(State, Args[0].Value.TypeId)
+  then
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(Called),
+      Codes.Representation,
+      'C.Pin needs a non-owning value'
+    );
+  end if;
+
+  if (Callee.BuiltinName = 'Callback') and (Callee.BuiltinUnit = 'Runtime.Memory') then
+    CheckCallback(State, var UnitData, Scope, Called, Args);
+  elsif (Callee.BuiltinName = 'Callback') and (Callee.BuiltinUnit = Interop.UnitName) then
+    CheckCCallback(State, var UnitData, Called, Args, Expected);
+  elsif (Callee.BuiltinName in [
+    'Stack',
+    'StaticStorage'
+  ]) and (Callee.BuiltinUnit = 'Runtime.Memory')
+  then
+    Intrinsics.CheckStorage(State, var UnitData, Scope.Owner, Called, Args, Callee.BuiltinName);
+  elsif (Callee.BuiltinUnit = 'Runtime.Memory')
+    and (Callee.BuiltinName in [
+    'Bindings',
+    'InheritedEnvironment',
+    'CurrentFiber',
+    'ExecutionCells',
+    'FramePointer'
+  ])
+    and not RuntimeRoutines.IsRuntimeRoutine(State, Scope.Owner)
+  then
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(Called),
+      Codes.Compile,
+      'Image addresses require a runtime routine'
+    );
+  elsif (Callee.BuiltinName = 'Invoke') and (Callee.BuiltinUnit = 'Runtime.Memory')
+    and not RuntimeRoutines.IsRuntimeRoutine(State, Scope.Owner)
+  then
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(Called),
+      Codes.Compile,
+      'Invoke requires a runtime routine'
+    );
+  elsif (Callee.BuiltinUnit = 'array') and (Callee.BuiltinName in [
+    'Generate',
+    'GenerateParallel'
+  ])
+  then
+    case Binding.ArrayInput('Item', Args) of
+      when Some(const Callback: Binding.Argument) if Types.Read(
+        State.TypeTable,
+        Callback.Value.TypeId
+      ).Tag = Types.Kind.Callable:
+        Effects.ObserveIndirect(
+          var UnitData,
+          Scope,
+          Callback.NodeId,
+          Callback.Value.TypeId,
+          Callee.BuiltinName = 'GenerateParallel'
+        );
+      when Some(_), None:
+        null;
+    end case;
+  end if;
+
+  if (Callee.BuiltinUnit = Interop.UnitName) and (Callee.BuiltinName = 'Available') then
+    if (Args.Length() <> 1) or (Args[0].Slot <> 0) or Args[0].Borrowed
+      or not Interop.DeclaredBinding(State, Args[0].Value.SymbolId)
+      or not (Model.NodeAt(UnitData, Args[0].ValueNodeId).Tag in [
+      Nodes.Kind.Name,
+      Nodes.Kind.Member
+    ])
+    then
+      Model.Problem(
+        var UnitData,
+        Model.NameRange(Called),
+        Codes.NativeOperation,
+        'C.Available needs a named C binding'
+      );
+    end if;
+
+    return Model.Expression(TypeId := Builtins.Scalar(var State, 'boolean'));
+  elsif (Callee.BuiltinUnit = Interop.UnitName) and (Callee.BuiltinName = 'Element') then
+    if (Args.Length() = 2) and not Args[0].Borrowed and not Args[1].Borrowed
+      and ((Args[0].Slot + Args[1].Slot) = 1)
+    then
+      const Pointer: int64 := if Args[0].Slot = 0 then
+        0
+      else
+        1
+      end if;
+      const Element: int64 := if Types.Read(
+        State.TypeTable,
+        Args[1 - Pointer].Value.TypeId
+      ).Name = 'int64'
+      then
+        Interop.ArrayElement(State, Args[Pointer].Value.TypeId)
+      else
+        Types.Pending
+      end if;
+      if Element <> Types.Pending then
+        const Address: int64 := Model.Intern(
+          var State, Types.TypeInfo(Tag := Types.Kind.ForeignPointer, Parts := [Element])
+        );
+        return Model.Expression(TypeId := Address);
+      end if;
+    end if;
+
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(Called),
+      Codes.NativeOperation,
+      'C.Element needs a C array pointer and an int64 index'
+    );
+    return Model.Expression();
+  end if;
+
+  Members.RejectPrivateConstruction(var State, var UnitData, Callee, Args);
+  const Resolved: Model.Expression := Calls.Resolve(
+    var State,
+    var UnitData,
+    Id,
+    Callee,
+    Args,
+    Expected
+  );
+  if (Resolved.SymbolId >= 0) and (UnitData.Problems.Length() = Before) then
+    const Name: string := Generics.Unresolved(State, Resolved.SymbolId, Resolved.Substitutions);
+    if Name <> '' then
+      const Start: int64 := if Called.Tag = Nodes.Kind.Member then
+        Called.NameStart
+      else
+        Node.StartByte
+      end if;
+      Model.TokenProblem(
+        Codes.TypeInference,
+        var UnitData,
+        Start,
+        'Cannot infer type argument for ' + Name
+      );
+    end if;
+  end if;
+
+  if (Expected <> Types.Pending) and (Types.Read(
+    State.TypeTable,
+    Expected
+  ).Tag <> Types.Kind.VoidValue)
+    and (Types.Read(State.TypeTable, Resolved.TypeId).Tag = Types.Kind.VoidValue)
+  then
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(Called),
+      Codes.ProcedureValue,
+      'A procedure call has no value'
+    );
+    return Resolved with
+      TypeId := Types.Pending;
+    end with;
+  end if;
+
+  return Resolved;
+end function;
+
+// Check the arguments bound to `Routine` by annotation `NoteId` without creating a wrapper.
+// `Body` checks the bodies of anonymous routines, and `Nested` checks the arguments.
+public procedure CheckBinding(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  NoteId: int64;
+  Routine: Model.Symbol;
+  Body: Scopes.CodeReader;
+  Nested: Visitor.Reader
+);
+begin
+  const Note: Nodes.Node := Model.NodeAt(UnitData, NoteId);
+  const Target: Model.Expression := Model.Expression(
+    TypeId := Routine.TypeId,
+    SymbolId := Routine.Id
+  );
+  const Args: array of Binding.Argument := ReadArguments(
+    var State,
+    var UnitData,
+    Scope,
+    Target,
+    Note.FirstChild,
+    Types.Pending,
+    Body,
+    Nested
+  );
+  const Resolved: Model.Expression := Calls.Resolve(
+    var State,
+    var UnitData,
+    NoteId,
+    Target,
+    Args,
+    Types.Pending
+  );
+  Model.SetExpression(var UnitData, NoteId, Resolved);
+end procedure;
+
+end unit;
+

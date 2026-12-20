@@ -1,0 +1,155 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Rules.Entries;
+
+uses Compiler.Semantic.Declarations.Annotations.Runtime as Marks;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Rules.Runtime as Runtime;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.RuntimeContracts as ImageWire;
+
+// A routine that an application binds to a runtime import.
+type Binding = record
+  public SymbolId: int64;
+  public EntryId: int64;
+end record;
+
+// The raw memory operations that a routine reaches.
+type Access = record
+  public Bindings: array of Binding;
+  public Allocates: boolean := false;
+  public Frees: boolean := false;
+  public Seen: array of int64 := [];
+end record;
+
+procedure Follow(State: Model.WorkspaceSemantics; SymbolId: int64; var Reached: Access);
+begin
+  const Entry: Model.Symbol := Model.SymbolAt(State, SymbolId);
+  if (Entry.Kind <> Model.SymbolKind.Routine) or (SymbolId in Reached.Seen) then
+    return;
+  end if;
+
+  Reached.Seen := Reached.Seen + [SymbolId];
+  Collect(State, State.Units[Entry.OwnerUnit], Entry.NodeId, var Reached);
+end procedure;
+
+procedure Collect(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  var Reached: Access
+);
+begin
+  const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+  if Info.BuiltinUnit = 'Runtime.Memory' then
+    Reached.Allocates := Reached.Allocates or (Info.BuiltinName = 'Allocate');
+    Reached.Frees := Reached.Frees or (Info.BuiltinName = 'Free');
+  elsif Info.SymbolId >= 0 then
+    for Item: Binding in Reached.Bindings do
+      if Item.SymbolId = Info.SymbolId then
+        Reached.Allocates := Reached.Allocates or (Item.EntryId = ImageWire.RuntimeEntryAllocate);
+        Reached.Frees := Reached.Frees or (Item.EntryId = ImageWire.RuntimeEntryFree);
+      end if;
+    end for;
+
+    Follow(State, Info.SymbolId, var Reached);
+  end if;
+  var Child: int64 := Model.NodeAt(UnitData, Id).FirstChild;
+  while Child >= 0 do
+    Collect(State, UnitData, Child, var Reached);
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end while;
+end procedure;
+
+function Reach(State: Model.WorkspaceSemantics; Found: array of Binding; EntryId: int64): Access;
+begin
+  var Reached: Access := Access(Bindings := Found);
+  for Item: Binding in Found do
+    if Item.EntryId = EntryId then
+      Follow(State, Item.SymbolId, var Reached);
+    end if;
+  end for;
+
+  return Reached;
+end function;
+
+function Flaw(State: Model.WorkspaceSemantics; Found: array of Binding): string;
+begin
+  const Allocate: Access := Reach(State, Found, ImageWire.RuntimeEntryAllocate);
+  const Free: Access := Reach(State, Found, ImageWire.RuntimeEntryFree);
+  if Allocate.Allocates or Free.Frees then
+    return 'A runtime entry cannot call itself';
+  elsif Allocate.Frees and Free.Allocates then
+    return 'Runtime entries cannot call each other recursively';
+  end if;
+
+  return '';
+end function;
+
+procedure Report(var State: Model.WorkspaceSemantics; SymbolId: int64; Message: string);
+begin
+  const Entry: Model.Symbol := Model.SymbolAt(State, SymbolId);
+  var UnitData: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
+  Model.Problem(var UnitData, Entry.NameSpan, Codes.Compile, Message);
+  State.Units[Entry.OwnerUnit] := UnitData;
+end procedure;
+
+procedure CheckProject(var State: Model.WorkspaceSemantics; Found: array of Binding);
+begin
+  var Seen: array of int64 := [];
+  for Item: Binding in Found do
+    if Item.EntryId in Seen then
+      Report(var State, Item.SymbolId, 'A runtime entry is bound more than once');
+      return;
+    end if;
+
+    Seen := Seen + [Item.EntryId];
+  end for;
+  const Message: string := Flaw(State, Found);
+  if Message <> '' then
+    Report(var State, Found[0].SymbolId, Message);
+  end if;
+end procedure;
+
+// Check the application routines of State that replace runtime imports. Each project binds an import
+// at most once and supplies an allocator that does not depend on itself.
+public procedure Check(var State: Model.WorkspaceSemantics);
+begin
+  var Projects: dict of string to array of Binding := [:];
+  for Source: Model.UnitSemantics in State.Units do
+    var UsesRuntime: boolean := false;
+    for Alias: string in Source.BuiltinImports do
+      UsesRuntime := UsesRuntime or (Source.BuiltinImports[Alias] = 'Runtime');
+    end for;
+
+    if not UsesRuntime or (Source.Problems.Length() > 0) or Marks.IsRuntimeSource(Source) then
+      continue;
+    end if;
+
+    for Name: string in Source.TopLevel do
+      const Entry: Model.Symbol := Model.SymbolAt(State, Source.TopLevel[Name]);
+      const EntryId: int64 := if Entry.Kind = Model.SymbolKind.Routine then
+        Runtime.EntryId(Source, Entry)
+      else
+        0
+      end if;
+      if EntryId <> 0 then
+        for Owner: string in Source.ProjectOwners do
+          const Known: array of Binding := if Owner in Projects then
+            Projects[Owner]
+          else
+            []
+          end if;
+          Projects[Owner] := Known + [Binding(SymbolId := Entry.Id, EntryId := EntryId)];
+        end for;
+      end if;
+    end for;
+  end for;
+
+  for Owner: string in Projects do
+    CheckProject(var State, Projects[Owner]);
+  end for;
+end procedure;
+
+end unit;
+

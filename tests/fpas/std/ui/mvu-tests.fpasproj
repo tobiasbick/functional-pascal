@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-mvu-tests",
+  "kind": "tests",
+  "outputDir": "../../../../build/std-mvu-tests",
+  "root": "../../../..",
+  "namespaces": ["Tests.Fpas.Std.Ui.Mvu"]
+}

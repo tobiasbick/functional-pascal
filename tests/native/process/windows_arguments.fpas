@@ -1,0 +1,43 @@
+// [Documentation](../../../docs/pascal/program-structure/native-child-processes.md#verification)
+
+program WindowsArguments;
+
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+
+function Expand(Piece: string): string;
+begin
+  var Value: string := Piece;
+  for Step: int64 := 1 to 13 do
+    Value := Value + Value;
+  end for;
+
+  return Value;
+end function;
+
+begin
+  const Expected: array of string := ['child', '', Expand('x😀'), 'a'#92#92'"b', 'end'#92#92];
+  const Actual: array of string := Process.Arguments();
+  if Actual.Length() = 0 then
+    const Executable: string := Process.ExecutablePath();
+    const Output: Child.RunOutput := Child.Run(Executable, Expected, Child.RunLimits()).Unwrap();
+    if Output.Status <> Child.ExitStatus.Exited(0) then
+      panic('Windows changed a quoted argument');
+    end if;
+
+    // Quoting doubles the final run of backslashes before the closing quote.
+    if not (Child.Run(
+      Executable,
+      [Expand(#92#92)],
+      Child.RunLimits()
+    ) is Error(Child.IoError.Limit))
+    then
+      panic('Windows accepted an oversized command line');
+    end if;
+  elsif Actual <> Expected then
+    panic('unexpected argument value');
+  end if;
+end;
+
+end program;
+

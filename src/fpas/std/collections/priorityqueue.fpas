@@ -1,0 +1,120 @@
+// [Documentation](../../../../docs/pascal/std/collections/priorityqueue.md)
+
+unit Std.Collections.PriorityQueue;
+
+uses Std.Collections.Iterators as Iterators;
+
+// A binary heap of non-owning values of type T.
+public type Queue of T = record is Iterators.Iterable of T
+  // Heap slots in level order. Vacant slots do not retain removed values.
+  public Items: array of option of T := [];
+  // Number of occupied slots, starting at index zero.
+  public Count: int64 := 0;
+  // Strict ordering that gives Left priority over Right.
+  public Before: function(Left: T; Right: T): boolean;
+
+  // Read a copy of this queue in the order that Pop returns values.
+  public function Iterate(Self: Queue of T): Iterators.Cursor of T;
+  begin
+    return Iterators.Cursor.Start(
+      Self, function(var State: Queue of T): option of T begin
+        return Pop(var State);
+      end function
+    );
+  end function;
+end record;
+
+// Return an empty priority queue of type T. Before must define a strict weak order.
+public function Empty of T(Before: escaping function(Left: T; Right: T): boolean): Queue of T;
+ensures (Heap: Queue of T): Heap.Count = 0;
+begin
+  return Queue(Before := Before);
+end function;
+
+// Return the number of values in Heap of type T.
+public function Length of T(Heap: Queue of T): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  return Heap.Count;
+end function;
+
+// Return the highest-priority value of type T in Heap, or None when empty.
+public function TryPeek of T(Heap: Queue of T): option of T;
+begin
+  return if Heap.Count = 0 then
+    None
+  else
+    Heap.Items[0]
+  end if;
+end function;
+
+// Add Item of type T to Heap and restore heap order.
+public procedure Push of T(var Heap: Queue of T; Item: T);
+ensures Heap.Count > 0;
+begin
+  const Last: int64 := Heap.Count;
+  if Last = Heap.Items.Length() then
+    Heap.Items := Heap.Items + [None];
+  end if;
+  var At: int64 := Last;
+  while At > 0 do
+    const Parent: int64 := (At - 1) div 2;
+    const Entry: option of T := Heap.Items[Parent];
+    if not Heap.Before(Item, Entry.Unwrap()) then
+      break;
+    end if;
+
+    Heap.Items[At] := Entry;
+    At := Parent;
+  end while;
+
+  Heap.Items[At] := Some(Item);
+  Heap.Count := Last + 1;
+end procedure;
+
+// Remove and return the highest-priority value of type T, or None when Heap is empty.
+public function Pop of T(var Heap: Queue of T): option of T;
+begin
+  if Heap.Count = 0 then
+    return None;
+  end if;
+
+  const First: option of T := Heap.Items[0];
+  const Count: int64 := Heap.Count - 1;
+  Heap.Count := Count;
+  if Count = 0 then
+    Heap.Items := [];
+    return First;
+  end if;
+  const Last: option of T := Heap.Items[Count];
+  const Tail: T := Last.Unwrap();
+  Heap.Items[Count] := None;
+  var At: int64 := 0;
+  while At * 2 + 1 < Count do
+    const Left: int64 := At * 2 + 1;
+    const Right: int64 := Left + 1;
+    var Child: int64 := Left;
+    var Best: option of T := Heap.Items[Left];
+    if (Right < Count) and Heap.Before(Heap.Items[Right].Unwrap(), Best.Unwrap()) then
+      Child := Right;
+      Best := Heap.Items[Right];
+    end if;
+
+    if not Heap.Before(Best.Unwrap(), Tail) then
+      break;
+    end if;
+
+    Heap.Items[At] := Best;
+    At := Child;
+  end while;
+
+  Heap.Items[At] := Last;
+  if (Count >= 16) and (Count * 4 <= Heap.Items.Length()) then
+    Heap.Items := Heap.Items[0..Count * 2 - 1];
+  end if;
+
+  return First;
+end function;
+
+end unit;
+

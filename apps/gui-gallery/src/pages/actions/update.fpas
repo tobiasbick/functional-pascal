@@ -1,0 +1,64 @@
+// [Documentation](../../../README.md#actions)
+
+unit Pages.Actions.Update;
+
+uses Std.Ui.Gui.Actions as A;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Feedback as F;
+
+uses Pages.Actions.State as Local;
+
+// Apply Input to the current page Model.
+public function Update(Model: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := Model;
+  case Input of
+    when Local.Message.SaveChoice(const Index: int64):
+      Next.SplitChoice := Index;
+    when Local.Message.ChooseDial(const Index: int64):
+      Next.DialChoice := Index;
+    when Local.Message.FormatFlags(const Value: array of boolean):
+      Next.Formatting := Value;
+    when Local.Message.Alignment(const Value: array of boolean):
+      Next.Aligned := Value;
+    when Local.Message.React(const Value: array of A.Reaction):
+      Next.Reactions := Value;
+    when Local.Message.SetMode(const Value: int32):
+      Next.ThemeMode := Value;
+    when Local.Message.Deleted:
+      Next.Deleted := true;
+    when Local.Message.BeginSave:
+      if Model.SavePhase = F.Status.Idle then
+        Next.SavePhase := F.Status.Busy;
+      end if;
+    when Local.Message.Saved:
+      if Model.SavePhase = F.Status.Busy then
+        Next.SavePhase := F.Status.Success;
+      end if;
+    when Local.Message.ResetSave:
+      if Model.SavePhase = F.Status.Success then
+        Next.SavePhase := F.Status.Idle;
+      end if;
+    when Local.Message.ToggleTheme:
+      null;
+    when Local.Message.Preview:
+      null;
+  end case;
+
+  return Next;
+end function;
+
+// Schedule Saved or Reset in the parent message type M for the current save phase.
+public function Timers of M(Model: Local.State; Saved: M; Reset: M): array of Events.Timer of M;
+begin
+  if Model.SavePhase = F.Status.Busy then
+    return [Events.Timer(Id := 'save', IntervalMs := 1400, Tick := Saved)];
+  elsif Model.SavePhase = F.Status.Success then
+    return [Events.Timer(Id := 'saved', IntervalMs := 1600, Tick := Reset)];
+  end if;
+
+  return [];
+end function;
+
+end unit;
+

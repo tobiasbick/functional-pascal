@@ -1,0 +1,132 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.Signatures.Ordinals;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Assign the declared or implicit ordinal to each fieldless enum variant in Node.
+public procedure EnumBackings(
+  var State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node
+);
+begin
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Id: int64 := Model.DeclarationAt(UnitData, Child);
+    if Id >= 0 then
+      const Variant: Model.Symbol := Model.SymbolAt(State, Id);
+      if (Variant.Kind = Model.SymbolKind.EnumVariant) and (Variant.Parameters.Length() > 0) then
+        return;
+      end if;
+    end if;
+
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end while;
+
+  Child := Node.FirstChild;
+  var Previous: int64 := -1;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    const Id: int64 := Model.DeclarationAt(UnitData, Child);
+    Child := Item.NextSibling;
+    if (Id < 0) or (Item.Tag <> Nodes.Kind.Variant) then
+      continue;
+    end if;
+    var Known: option of int64 := None;
+    if Item.LastChild >= 0 then
+      Known := Constants.Ordinal(UnitData, Item.LastChild);
+    elsif Previous < 9223372036854775807 then
+      Known := Some(Previous + 1);
+    end if;
+
+    case Known of
+      when Some(const Number: int64):
+        const Entity: Model.Symbol := Model.SymbolAt(State, Id);
+        Model.SaveSymbol(
+          var State, Entity with
+            EnumBacking := Known;
+          end with
+        );
+        Previous := Number;
+      when None:
+        return;
+    end case;
+  end while;
+end procedure;
+
+procedure ReportNode(var UnitData: Model.UnitSemantics; NodeId: int64; Message: string);
+begin
+  const Item: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+  Model.Problem(
+    var UnitData,
+    Nodes.Span(StartByte := Item.StartByte, EndByte := Item.EndByte),
+    Codes.Subrange,
+    Message
+  );
+end procedure;
+
+// Resolve the int64 bounds of a subrange declaration in the given scope.
+public function Subrange(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  Id: int64;
+  TypeNode: int64;
+  Base: int64
+): int64;
+begin
+  const BaseNode: Nodes.Node := Model.NodeAt(UnitData, TypeNode);
+  if (Base <> Types.Pending) and (Base <> Builtins.Scalar(var State, 'int64')) then
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(BaseNode),
+      Codes.Subrange,
+      'Subrange base must be int64'
+    );
+  end if;
+
+  const LowNode: int64 := BaseNode.NextSibling;
+  const HighNode: int64 := Node.LastChild;
+  if (LowNode < 0) or (LowNode = HighNode) then
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(Node),
+      Codes.Subrange,
+      'Expected two bounds for the subrange'
+    );
+  else
+    case Constants.Int64Constant(State, UnitData, Scope, LowNode) of
+      when Some(const Lowest: int64):
+        case Constants.Int64Constant(State, UnitData, Scope, HighNode) of
+          when Some(const Highest: int64):
+            if Lowest > Highest then
+              ReportNode(var UnitData, LowNode, 'Subrange lower bound exceeds its upper bound');
+            end if;
+
+            return Model.Intern(
+              var State, Types.TypeInfo(
+                Tag := Types.Kind.SubrangeValue,
+                Declaration := Id, HasBounds := true, Lowest := Lowest, Highest := Highest
+              )
+            );
+          when None:
+            ReportNode(var UnitData, HighNode, 'Expected a compile-time int64 upper bound');
+        end case;
+      when None:
+        ReportNode(var UnitData, LowNode, 'Expected a compile-time int64 lower bound');
+    end case;
+  end if;
+
+  return Types.Pending;
+end function;
+
+end unit;
+

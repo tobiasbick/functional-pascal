@@ -1,0 +1,117 @@
+// [Documentation](../../../docs/pascal/language/types/arrays.md#inclusive-slices)
+
+program Ranges;
+
+type Offset = int64 range 1..3;
+
+var Calls: int64 := 0;
+
+function Bound(N: int64): int64;
+begin
+  Calls := Calls * 10 + N;
+  return N;
+end function;
+
+function Source(): array of int64;
+begin
+  Calls := Calls * 10 + 9;
+  return [10, 20, 30, 40];
+end function;
+
+begin
+  var Total: int64 := 0;
+  for I: int64 := Bound(1) to Bound(4) do
+    if I = 2 then
+      continue;
+    end if;
+
+    Total := Total + I;
+  end for;
+
+  if (Total <> 8) or (Calls <> 14) then
+    panic('Bounds or continue');
+  end if;
+
+  for I: int64 := 5 to 2 do
+    panic('Descending range');
+  end for;
+
+  for I: uint8 := 254 to 255 do
+    Total := Total + 1;
+  end for;
+
+  for I: int64 := 9223372036854775807 to 9223372036854775807 do
+    Total := Total + 1;
+  end for;
+
+  if Total <> 11 then
+    panic('Inclusive upper limit');
+  end if;
+
+  Calls := 0;
+  var Items: array of int64 := Source();
+  var Part: array of int64 := Items[Bound(1)..Bound(3)];
+  if (Part <> [20, 30, 40]) or (Calls <> 913) then
+    panic('Slice bounds or order');
+  end if;
+
+  Part[1] := 77;
+  if (Items[2] <> 30) or (Items[0..3][1..2] <> [20, 30]) then
+    panic('Slice independence');
+  end if;
+
+  if (Items[3..3] <> [40]) or (Items[5..2].Length() <> 0) then
+    panic('Singleton or reversed slice');
+  end if;
+  const Empty: array of int64 := [];
+  if Empty[0..-1].Length() <> 0 then
+    panic('Empty slice');
+  end if;
+
+  for N: int64 in Items[5..2] do
+    panic('Empty iteration');
+  end for;
+
+  Total := 0;
+  for N: int64 in Items[1..3] do
+    Items[2] := 90;
+    Total := Total + N;
+  end for;
+
+  if Total <> 90 then
+    panic('Iteration snapshot');
+  end if;
+
+  Calls := 0;
+  Total := 0;
+  for N: int64 in Source()[Bound(1)..Bound(3)] do
+    Total := Total + N;
+    if N = 30 then
+      break;
+    end if;
+  end for;
+
+  if (Calls <> 913) or (Total <> 50) then
+    panic('Source and bounds must run once in order');
+  end if;
+
+  Total := 0;
+  for I: Offset := 1 to 3 do
+    Total := Total + I;
+  end for;
+  const Names: array of string := ['abc', 'def', 'ghi'];
+  if Names[1..2][0] <> 'def' then
+    panic('String slice');
+  end if;
+
+  for S: string in (Names[1..2]) do
+    Total := Total + S.Length();
+  end for;
+
+  if Total <> 12 then
+    panic('Subrange counter or string iteration');
+  end if;
+end;
+
+end program;
+

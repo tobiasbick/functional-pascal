@@ -1,0 +1,170 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-profiling.md)
+
+unit Native.Runtime.Profile.Metrics;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the total bytes for the header, location cache, counters and edge table.
+@Rt.Routine
+public function Size(): uint64;
+begin
+  return Layout.ProfileSize + cast 8288 as uint64;
+end function;
+
+// Return the caller-callee table for Profile.
+@Rt.Routine
+public function Edges(Profile: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(Profile, Layout.ProfileSize + cast 8256 as uint64);
+end function;
+
+// Return the number of recovered unique holds in Profile.
+@Rt.Routine
+public function Recovered(Profile: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8192 as uint64);
+end function;
+
+// Set the number of recovered unique holds in Profile to Value.
+@Rt.Routine
+public procedure SetRecovered(Profile: Mem.Address; Value: uint64);
+begin
+  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8192 as uint64, Value);
+end procedure;
+
+// Return the NativeCalls counter in Profile.
+@Rt.Routine
+public function NativeCalls(Profile: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8200 as uint64);
+end function;
+
+// Set the NativeCalls counter in Profile to Value.
+@Rt.Routine
+public procedure SetNativeCalls(Profile: Mem.Address; Value: uint64);
+begin
+  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8200 as uint64, Value);
+end procedure;
+
+// Return the NativeBytes counter in Profile.
+@Rt.Routine
+public function NativeBytes(Profile: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8208 as uint64);
+end function;
+
+// Set the NativeBytes counter in Profile to Value.
+@Rt.Routine
+public procedure SetNativeBytes(Profile: Mem.Address; Value: uint64);
+begin
+  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8208 as uint64, Value);
+end procedure;
+
+// Return the Sampling counter in Profile.
+@Rt.Routine
+public function Sampling(Profile: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8216 as uint64);
+end function;
+
+// Set the Sampling counter in Profile to Value.
+@Rt.Routine
+public procedure SetSampling(Profile: Mem.Address; Value: uint64);
+begin
+  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8216 as uint64, Value);
+end procedure;
+
+// Return the Countdown counter in Profile.
+@Rt.Routine
+public function Countdown(Profile: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8224 as uint64);
+end function;
+
+// Set the Countdown counter in Profile to Value.
+@Rt.Routine
+public procedure SetCountdown(Profile: Mem.Address; Value: uint64);
+begin
+  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8224 as uint64, Value);
+end procedure;
+
+// Return the Samples counter in Profile.
+@Rt.Routine
+public function Samples(Profile: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8232 as uint64);
+end function;
+
+// Set the Samples counter in Profile to Value.
+@Rt.Routine
+public procedure SetSamples(Profile: Mem.Address; Value: uint64);
+begin
+  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8232 as uint64, Value);
+end procedure;
+
+// Return the Dropped counter in Profile.
+@Rt.Routine
+public function Dropped(Profile: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8240 as uint64);
+end function;
+
+// Set the Dropped counter in Profile to Value.
+@Rt.Routine
+public procedure SetDropped(Profile: Mem.Address; Value: uint64);
+begin
+  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8240 as uint64, Value);
+end procedure;
+
+// Return the BeforeCleanup counter in Profile.
+@Rt.Routine
+public function BeforeCleanup(Profile: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Profile, Layout.ProfileSize + cast 8248 as uint64);
+end function;
+
+// Set the BeforeCleanup counter in Profile to Value.
+@Rt.Routine
+public procedure SetBeforeCleanup(Profile: Mem.Address; Value: uint64);
+begin
+  Mem.StoreU64(Profile, Layout.ProfileSize + cast 8248 as uint64, Value);
+end procedure;
+
+// Count a successful native allocation of Bytes while Profile is active.
+@Rt.Routine
+public procedure Native(Profile: Mem.Address; Bytes: uint64);
+begin
+  if Profile <> Mem.NullAddress then
+    SetNativeCalls(Profile, NativeCalls(Profile) + cast 1 as uint64);
+    if Bytes <= cast 18446744073709551615 as uint64 - NativeBytes(Profile) then
+      SetNativeBytes(Profile, NativeBytes(Profile) + Bytes);
+    end if;
+  end if;
+end procedure;
+
+// Return true when Profile can skip this event. Vary the interval to avoid loop periods.
+@Rt.Routine
+public function Skip(Profile: Mem.Address): boolean;
+begin
+  if Sampling(Profile) = cast 0 as uint64 then
+    return false;
+  end if;
+
+  const Left: uint64 := Countdown(Profile);
+  if Left <> cast 0 as uint64 then
+    SetCountdown(Profile, Left - cast 1 as uint64);
+    return true;
+  end if;
+
+  SetCountdown(
+    Profile,
+    cast 32 as uint64 + Mem.LoadU64(Profile, Layout.ProfileLast) mod cast 67 as uint64
+  );
+  return false;
+end function;
+
+end unit;
+

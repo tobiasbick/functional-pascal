@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "compiler-testing",
+  "kind": "units",
+  "namespaces": ["Compiler.Cli.Test"],
+  "exports": [
+    "Compiler.Cli.Test.Jobs",
+    "Compiler.Cli.Test.Runner",
+    "Compiler.Cli.Test.Workers"
+  ],
+  "references": [
+    "compiler-analysis.fpasproj",
+    "compiler-cli.fpasproj",
+    "compiler-ssa.fpasproj",
+    "compiler-output.fpasproj",
+    "compiler-run.fpasproj",
+    "compiler-semantic.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-workspace.fpasproj"
+  ]
+}

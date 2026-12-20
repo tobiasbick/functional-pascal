@@ -1,0 +1,84 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.DisplayEvents;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Headless as Head;
+
+uses Tests.Driver as H;
+
+type Key = Console.Key;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure WrappingAndAppearanceSurviveResizeAndNavigation(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Text');
+  const Origin: Console.Cell := Console.Cell(Column := 0, Row := 0);
+  const Dark: Frames.Cell := Frames.CellAt(Head.Snapshot(S).Picture, Origin).Unwrap();
+  H.Click(var S, 'first');
+  H.Expect(S, 'Word wrap · 30 cells');
+  Assert.Equal('first', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  H.Expect(S, 'Wrap at 30 cells');
+  H.Text(var S, ' ');
+  H.Click(var S, 'theme');
+  const Light: Frames.Cell := Frames.CellAt(Head.Snapshot(S).Picture, Origin).Unwrap();
+  Assert.IsTrue(Dark.Appearance.Background <> Light.Appearance.Background);
+  Assert.Equal('theme', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  Assert.Equal('accent', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  H.Expect(S, 'Accent: Green');
+  H.Click(var S, 'accent');
+  H.Expect(S, 'Accent: Amber');
+  H.SwitchWidth(var S);
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('theme', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  Assert.IsFalse(H.Model(S).Light);
+  H.Ctrl(var S, 't');
+  Assert.IsTrue(H.Model(S).Light);
+  H.Ctrl(var S, 'k');
+  H.Click(var S, 'Actions');
+  H.Ctrl(var S, 'k');
+  H.Click(var S, 'Text');
+  H.Expect(S, 'Word wrap · 30 cells');
+  H.Expect(S, 'Accent: Amber');
+  H.Expect(S, 'Light');
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure DayLinkWrapsAndPreservesTheCurrentDay(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Visualization');
+  const Sidebar: string := H.Focus(S);
+  H.Press(var S, Key.Tab);
+  Assert.Equal('first', H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal(Sidebar, H.Focus(S));
+  H.Click(var S, 'first');
+  H.Expect(S, '› Tue');
+  H.Expect(S, 'Tue · 20 builds');
+  H.SwitchWidth(var S);
+  Assert.Equal('first', H.Focus(S));
+  H.Text(var S, ' ');
+  H.Expect(S, 'Wed · 15 builds');
+  for I: int64 := 3 to 7 do
+    H.Press(var S, Key.Enter);
+    Assert.Equal(I mod 7, H.Model(S).Day);
+  end for;
+
+  H.Expect(S, 'Mon · 12 builds');
+  H.Close(var S);
+end procedure;
+
+end unit;
+

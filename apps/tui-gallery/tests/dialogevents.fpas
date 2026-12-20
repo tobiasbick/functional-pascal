@@ -1,0 +1,206 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.DialogEvents;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui.Headless as Headless;
+
+uses Gallery.App.State as G;
+uses Gallery.Pages.Dialogs.State as D;
+uses Tests.Driver as H;
+
+type Key = Console.Key;
+
+type Job = Mvu.Job of G.Msg;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure NameDialogValidatesEditsAndRestoresFocus(Width: int64);
+begin
+  var S: H.Session := H.Start(Width, 'Dialogs');
+  H.Press(var S, Key.Right);
+  Assert.Equal('first', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  Assert.Equal('rename', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  Assert.Equal('draft', H.Focus(S));
+  H.Expect(S, 'Project name');
+  H.Text(var S, '  ');
+  H.Click(var S, 'save');
+  H.Expect(S, 'Enter a name.');
+  Assert.Equal('draft', H.Focus(S));
+  H.Ctrl(var S, 'a');
+  H.Text(var S, 'q界');
+  H.Press(var S, Key.Home);
+  H.Click(var S, 'draft');
+  H.Text(var S, 's');
+  H.SwitchWidth(var S);
+  H.Expect(S, 'q界s');
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('cancel', H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('save', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  Assert.Equal('rename', H.Focus(S));
+  H.Expect(S, 'Name saved');
+  H.Expect(S, 'q界s');
+  H.Click(var S, 'rename');
+  H.Text(var S, 'discard');
+  H.Click(var S, 'cancel');
+  H.Expect(S, 'Cancelled');
+  Assert.Equal('q界s', H.Model(S).Dialogs.Name);
+  Assert.Equal('rename', H.Focus(S));
+
+  H.Shift(var S, Key.Tab);
+  H.Press(var S, Key.Enter);
+  Assert.Equal('cancel', H.Focus(S));
+  H.Ctrl(var S, 'k');
+  H.Expect(S, 'Reset the name?');
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('reset', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  H.Text(var S, ' ');
+  Assert.Equal('first', H.Focus(S));
+  H.Expect(S, 'q界s');
+  H.Click(var S, 'first');
+  H.Resize(var S, Width);
+  Assert.Equal('cancel', H.Focus(S));
+  H.Click(var S, 'reset');
+  H.Expect(S, 'Name reset');
+  Assert.Equal(D.State().Name, H.Model(S).Dialogs.Name);
+  Assert.Equal('first', H.Focus(S));
+  H.Close(var S);
+end procedure;
+
+function Pending(var S: H.Session): Job;
+begin
+  H.Expect(S, 'Reading folder...');
+  const Work: Job := Headless.TakeWork(var S).Unwrap();
+  Assert.Equal('gallery.files', Work.Id);
+  return Work;
+end function;
+
+procedure Loaded(var S: H.Session; Folder: string; Entries: option of array of string);
+begin
+  const Work: Job := Pending(var S);
+  const Result: G.Msg := G.Msg.Dialogs(
+    D.Message.Loaded(H.Model(S).Dialogs.Request, Folder, 'root', Entries)
+  );
+  Assert.Equal(Mvu.Admission.Accepted, Headless.Complete(var S, Work, Some(Result)));
+  Assert.Equal(Headless.StepResult.Rendered, Headless.Step(var S).Unwrap());
+  Assert.Equal('browser', H.Focus(S));
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure FileChooserNavigatesAndChoosesVisibleRows(Width: int64);
+begin
+  var S: H.Session := H.Start(Width, 'Dialogs');
+  H.Click(var S, 'choose');
+  H.Expect(S, 'Choose a file or folder');
+  H.Press(var S, Key.F2);
+  Loaded(var S, 'root', Some(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'src/', '界.txt']));
+  H.Expect(S, '› a');
+  H.Press(var S, Key.EndKey);
+  H.Expect(S, '› 界.txt');
+  H.Press(var S, Key.PageUp);
+  Assert.Equal(1, H.Model(S).Dialogs.Index);
+  H.Press(var S, Key.PageDown);
+  Assert.Equal(11, H.Model(S).Dialogs.Index);
+  H.Press(var S, Key.Home);
+  H.Text(var S, 'S');
+  H.Expect(S, '› src/');
+  H.Press(var S, Key.Down);
+  H.SwitchWidth(var S);
+  H.Expect(S, '› 界.txt');
+  H.Press(var S, Key.Up);
+  H.Press(var S, Key.Tab);
+  Assert.Equal('folder', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  Assert.Equal('cancel', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  Assert.Equal('browser', H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('cancel', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  H.Press(var S, Key.Enter);
+  Loaded(var S, 'src', Some(['code.fpas', 'main.fpas']));
+  H.Expect(S, '› code.fpas');
+  H.Click(var S, 'entry-1');
+  H.Expect(S, 'File selected');
+  Assert.Equal(Paths.Join('src', 'main.fpas', Paths.NativeStyle()), H.Model(S).Dialogs.Chosen);
+  Assert.Equal('choose', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  Loaded(var S, 'src', Some(['code.fpas']));
+  H.Click(var S, 'browser');
+  H.Expect(S, 'code.fpas');
+
+  const Long: string := Strings.Join(array.CreateFilled(41, '界'), '');
+  H.Click(var S, 'choose');
+  Loaded(var S, 'root', Some(['a', Long + '/']));
+  H.Expect(S, '界…/');
+  H.Click(var S, 'entry-1');
+  Assert.Equal(Paths.Join('root', Long, Paths.NativeStyle()), H.Model(S).Dialogs.Folder);
+  Loaded(var S, 'docs', Some(['readme']));
+  H.Press(var S, Key.Escape);
+  H.Expect(S, 'code.fpas');
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure FolderChooserRejectsStaleReadsAndRecoversFromErrors(Width: int64);
+begin
+  var S: H.Session := H.Start(Width, 'Dialogs');
+  H.Click(var S, 'choose');
+  const Old: Job := Pending(var S);
+  H.Press(var S, Key.Escape);
+  H.Expect(S, 'Cancelled');
+  Assert.Equal('choose', H.Focus(S));
+  Assert.Equal(Mvu.Admission.Stale, Headless.Complete(var S, Old, None));
+  H.Press(var S, Key.Enter);
+  Loaded(var S, 'blocked', None);
+  H.Expect(S, 'Cannot read this folder.');
+  H.Press(var S, Key.F2);
+  Assert.IsTrue(H.Model(S).Dialogs.Open);
+  H.Click(var S, 'browser');
+  Loaded(var S, 'root', Some([]));
+  H.Expect(S, 'Empty folder');
+  H.Press(var S, Key.F2);
+  H.Expect(S, 'Folder selected');
+  Assert.Equal('root', H.Model(S).Dialogs.Chosen);
+  H.Click(var S, 'choose');
+  Loaded(var S, 'docs', Some(['page.md']));
+  H.Press(var S, Key.Backspace);
+  H.SwitchWidth(var S);
+  Loaded(var S, 'parent', Some(['docs/']));
+  H.Click(var S, 'folder');
+  Assert.Equal('parent', H.Model(S).Dialogs.Chosen);
+  H.Click(var S, 'choose');
+  Loaded(var S, 'other', Some(['a']));
+  H.Click(var S, 'cancel');
+  H.Expect(S, 'Cancelled');
+  Assert.Equal('parent', H.Model(S).Dialogs.Chosen);
+  H.Click(var S, 'rename');
+  Assert.Equal('draft', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  Assert.Equal('save', H.Focus(S));
+  H.Press(var S, Key.Escape);
+  H.Click(var S, 'choose');
+  H.Expect(S, 'Reading folder...');
+  H.Click(var S, 'browser');
+  H.Expect(S, 'Cancelled');
+  Assert.IsTrue(Headless.TakeWork(var S) is None);
+  H.Close(var S);
+end procedure;
+
+end unit;
+

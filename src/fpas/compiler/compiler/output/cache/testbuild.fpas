@@ -1,0 +1,224 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#build-caches)
+
+unit Compiler.Output.Cache.TestBuild;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Test.Native as Native;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.Listings as Listings;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Wire.Stream as Stream;
+uses Compiler.Workspace.Cache as Locations;
+uses Compiler.Workspace.Cache.Gc as Gc;
+uses Compiler.Workspace.Cache.Policy as Policy;
+
+// Rebuilt inputs for discovery and execution of one saved test build.
+public type Artifacts = record
+  // Compilation directory of a restored image, for its relative source locations.
+  public SourceBase: string := '';
+  // Standalone test program paths in compilation order.
+  public Entries: array of string := [];
+  // Executables in entry order, or the single annotated suite executable.
+  public Images: array of array of uint8 := [];
+end record;
+
+const Magic: array of uint8 := 'FPASTEST8'.ToUtf8Bytes();
+const MaximumBytes: int64 := 67108864;
+const InvalidCache: string := 'The saved test build is incomplete or invalid.';
+
+// Save a record at Location for Project, CompilerPath, and StandardRoot
+// with the captured Snapshot when the verified inputs and archive size permit it.
+public procedure Save(
+  Project: string;
+  CompilerPath: string;
+  StandardRoot: string;
+  Location: string;
+  Snapshot: Inputs.Snapshot;
+  Built: Artifacts
+);
+begin
+  if (Policy.Current().MaxMb = 0) or (not Snapshot.Consistent) or (Built.Images.Length() = 0)
+    or (not (CompilerPath in Snapshot.Files))
+  then
+    return;
+  end if;
+
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Append(var Out, Magic);
+  Stream.Text(var Out, Locations.Absolute(Project));
+  Stream.Text(var Out, Locations.Absolute('.'));
+  Stream.Text(var Out, CompilerPath);
+  Stream.Text(var Out, StandardRoot);
+  Stream.Text(var Out, Analysis.ArchiveId);
+  Stream.Number(var Out, Snapshot.Files.Length());
+  Stream.Number(var Out, Built.Entries.Length());
+  for Path: string in Snapshot.Files do
+    Stream.Text(var Out, Path);
+    Stream.Frame(var Out, Fingerprints.ContentDigest(Snapshot.Files[Path]));
+  end for;
+
+  for Entry: string in Built.Entries do
+    Stream.Text(var Out, Entry);
+  end for;
+
+  for Image: array of uint8 in Built.Images do
+    Stream.Frame(var Out, Image);
+  end for;
+  const Data: array of uint8 := Stream.Finish(Out);
+  if (Data.Length() <= MaximumBytes) and Locations.EnsureDirectory(Location) then
+    if Locations.Publish(Location, Data) is Ok(_) then
+      const Style: Paths.Style := Paths.NativeStyle();
+      Gc.MaybeSweep(Paths.Parent(Location, Style), Paths.Name(Location, Style));
+    end if;
+  end if;
+end procedure;
+
+function ReadCache(Path: string): result of (array of uint8, string);
+begin
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo) if (Info.Kind = Fs.EntryKind.RegularFile) and (Info.Size <=
+      cast MaximumBytes as uint64):
+      case Fs.ReadBytes(Path) of
+        when Ok(const Data: array of uint8) if Data.Length() <= MaximumBytes:
+          return Ok(Data);
+        when Ok(_), Error(_):
+          return Error('Cannot read the saved test build.');
+      end case;
+    when Error(Fs.IoError.NotFound):
+      return Error('No saved test build was found.');
+    when Ok(_), Error(_):
+      return Error('Cannot read the saved test build.');
+  end case;
+end function;
+
+function VerifyInputs(
+  var Reader: Stream.Reader;
+  Count: int64;
+  Base: string;
+  Required: array of string
+): result of (dict of string to array of uint8, string);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const SameDirectory: boolean := Locations.Absolute('.') = Base;
+  var Seen: dict of string to boolean := [:];
+  var Verified: dict of string to array of uint8 := [:];
+  for Index: int64 := 1 to Count do
+    Inputs.OnPulse();
+    const Path: string := Stream.ReadText(var Reader);
+    const Saved: array of uint8 := Stream.ReadFrame(var Reader);
+    const Full: string := Paths.Join(Base, Path, Style);
+    if not Reader.Valid or (Path = '') or (Path in Seen) then
+      return Error(InvalidCache);
+    end if;
+
+    Seen[Path] := true;
+    Verified[Full] := Saved;
+    const LivePath: string := if SameDirectory then
+      Path
+    else
+      Full
+    end if;
+    case Listings.Live(LivePath) of
+      when Some(const Data: array of uint8) if Fingerprints.ContentDigest(Data) = Saved:
+        Inputs.Observe(LivePath, Data);
+      when Some(_), None:
+        return Error('The saved test build is out of date: ' + Path);
+    end case;
+  end for;
+
+  for Path: string in Required do
+    if not (Locations.Absolute(Path) in Verified) then
+      return Error(InvalidCache);
+    end if;
+  end for;
+
+  return Ok(Verified);
+end function;
+
+// Restore the record at Location for Project when CompilerPath, StandardRoot, and all observed inputs still match;
+// otherwise return a diagnostic message.
+public function Load(
+  Project: string;
+  CompilerPath: string;
+  StandardRoot: string;
+  Location: string
+): result of (Artifacts, string);
+begin
+  if Policy.Current().MaxMb = 0 then
+    return Error('No saved test build was found.');
+  end if;
+  const Data: array of uint8 := try ReadCache(Location);
+  if (Data.Length() < Magic.Length()) or (Native.SliceBytes(Data, 0, Magic.Length()) <> Magic) then
+    return Error(InvalidCache);
+  end if;
+  var Reader: Stream.Reader := Stream.Reader(Data := Data, Offset := Magic.Length());
+  const SavedProject: string := Stream.ReadText(var Reader);
+  const Base: string := Stream.ReadText(var Reader);
+  const SavedCompiler: string := Stream.ReadText(var Reader);
+  const SavedRoot: string := Stream.ReadText(var Reader);
+  const Runtime: string := Stream.ReadText(var Reader);
+  const FileCount: int64 := Stream.Count(var Reader);
+  const EntryCount: int64 := Stream.Count(var Reader);
+  if not Reader.Valid then
+    return Error(InvalidCache);
+  end if;
+
+  if SavedProject <> Locations.Absolute(Project) then
+    return Error('The saved test build used a different project path.');
+  end if;
+
+  if (SavedCompiler <> CompilerPath) or (SavedRoot <> StandardRoot) or (Runtime <>
+    Analysis.ArchiveId)
+  then
+    return Error('The saved test build used a different toolchain path.');
+  end if;
+  const Verified: dict of string to array of uint8 := try VerifyInputs(
+    var Reader,
+    FileCount,
+    Base,
+    [Project, CompilerPath]
+  );
+
+  const SameDirectory: boolean := Base = Locations.Absolute('.');
+  var Entries: array of string := [];
+  for Index: int64 := 1 to EntryCount do
+    const Entry: string := Stream.ReadText(var Reader);
+    Entries := Entries + [
+      if SameDirectory then
+        Entry
+      else
+        Paths.Join(Base, Entry, Paths.NativeStyle())
+      end if
+    ];
+  end for;
+  var Images: array of array of uint8 := [];
+  const ImageCount: int64 := if EntryCount = 0 then
+    1
+  else
+    EntryCount
+  end if;
+  const OwnerId: array of uint8 := Identity.PathId(Project);
+  for Index: int64 := 1 to ImageCount do
+    const Image: array of uint8 := Stream.ReadFrame(var Reader);
+    if not Reader.Valid or not Locations.Owns(Image, OwnerId) then
+      return Error(InvalidCache);
+    end if;
+
+    Images := Images + [Image];
+  end for;
+
+  if not Stream.Done(Reader) then
+    return Error(InvalidCache);
+  end if;
+
+  Gc.TouchOnHit(Location);
+  Inputs.OnReuse(Verified);
+  return Ok(Artifacts(SourceBase := Base, Entries := Entries, Images := Images));
+end function;
+
+end unit;
+

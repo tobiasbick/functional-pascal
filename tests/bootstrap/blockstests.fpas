@@ -1,0 +1,100 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.BlocksTests;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsScopedBlocks();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/bootstrap/blocks.fpas'),
+    0,
+    ''
+  );
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('begin const Local: int64 := 1; end; discard Local;', 'Unknown value Local')
+@Test.InlineData('begin null; end', 'Expected '';''')
+procedure RejectsInvalidBlocks(Body: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture;'#10'begin'#10 + Body + #10'end;'#10'end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure RejectsEmptyRecordUpdate();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture; type Point = record public X: int64; end record;'#10
+    'begin const P: Point := Point(X := 1); discard P with // no fields'#10
+    'end with; end; end program;'
+  );
+
+  const Message: string := 'A record update needs a field assignment. Use the original value directly.';
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1300', Message]);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('public const Limit: int64 := 1;')
+@Test.InlineData('public var Count: int64 := 0;')
+@Test.InlineData('public type Point = record public X: int64; end record;')
+@Test.InlineData('public function Read(): int64; begin return 1; end function;')
+@Test.InlineData('public procedure Run(); begin null; end procedure;')
+@Test.InlineData(
+  'type Tag = annotation end annotation; @Tag public procedure Run(); begin null; end procedure;'
+)
+@Test.InlineData('public library Host windows ''a.dll''; end library;')
+procedure RejectsProgramExports(Declaration: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Declaration + #10'begin null; end; end program;'
+  );
+  const Message: string := 'Remove public. Programs cannot export declarations.';
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1300', Message]);
+end procedure;
+
+@Test.Fact
+procedure AllowsUnitExportsAndPublicProgramRecordMembers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'limits.fpas',
+    'unit Limits; public const Max: int64 := 42; end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture; uses Limits as Values;'#10
+    'type Point = record public X: int64;'#10
+    '  public function Read(Self: Point): int64; begin return Self.X; end function;'#10
+    'end record;'#10
+    'begin const P: Point := Point(X := Values.Max);'#10
+    '  if P.Read() <> 42 then panic(''Unexpected value''); end if;'#10
+    'end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'native.exe');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+end procedure;
+
+end unit;
+

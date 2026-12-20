@@ -1,0 +1,69 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program CallingConvention;
+
+uses Std.Process as Process;
+
+library Fixture
+  linux 'libfpas-test-missing-file.so', 'libfpas-native-fixture.so';
+  windows 'fpas-test-missing-file.dll', 'fpas-native-fixture.dll';
+end library;
+
+library OtherTarget
+  macos 'not-on-linux-or-windows.dylib';
+end library;
+
+function Mixed(
+  A: float64;
+  First: int8;
+  B: float32;
+  Second: uint16;
+  C: float64;
+  Third: int32;
+  D: float32;
+  Fourth: uint64;
+  E: float64;
+  Fifth: int64;
+  F: float32;
+  Sixth: int16;
+  Seventh: int64;
+  G: float64;
+  Text: string;
+  H: float32;
+  I: float64;
+  J: float32
+): float32 external Fixture name 'fixture_mixed';
+
+function Double(Value: float64): float64 external Fixture name 'fixture_float64';
+
+function Infinite(): float32 external Fixture name 'fixture_infinite';
+
+function NotANumber(): float64 external Fixture name 'fixture_nan';
+
+procedure MissingSymbol() external Fixture name 'fixture_missing_symbol';
+
+procedure MissingFile() external OtherTarget name 'fixture_missing_file';
+
+begin
+  const Words: array of string := Process.Arguments();
+  if 'infinity' in Words then
+    discard Infinite();
+  elsif 'nan' in Words then
+    discard NotANumber();
+  elsif 'missing-file' in Words then
+    MissingFile();
+  elsif 'missing-symbol' in Words then
+    MissingSymbol();
+  else
+    const Value: float32 := Mixed(
+      0.5, -1, 1.5, 60000, 2.5, -3, 3.5, $f000000000000000,
+      4.5, 5, 5.5, -6, 7, 6.5, 'Grüße', 7.5, 8.5, 9.5
+    );
+    if (Value <> 9.75) or (Double(cast Value as float64) <> 19.5) then
+      panic('C floating-point result');
+    end if;
+  end if;
+end;
+
+end program;
+

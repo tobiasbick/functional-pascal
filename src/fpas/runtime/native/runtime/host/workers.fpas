@@ -1,0 +1,444 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-io-workers)
+
+unit Native.Runtime.Host.Workers;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Resources as Resources;
+uses Native.Runtime.Host.Resources.Catalog as Catalog;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.Host.Workers.Snapshot as Snapshot;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Native.Runtime.Tasks.Wakeup as Wakeup;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// A slot is idle (0), active (1), skipped by cancellation (2), or finished (3).
+// The runtime gate serializes dispatch. Each worker touches only its own slot.
+// The pool lock protects the phases and cancellation flags.
+
+@Rt.Routine
+function First(Pool: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Pool, Layout.HostPoolFirst);
+end function;
+
+@Rt.Routine
+function Next(Slot: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Slot, Layout.HostWorkerNext);
+end function;
+
+@Rt.Routine
+function Gate(Pool: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Pool, Layout.HostPoolGate);
+end function;
+
+@Rt.Routine
+function Arena(Pool: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Pool, Layout.HostPoolResources);
+end function;
+
+@Rt.Routine
+procedure Lock(Pool: Mem.Address);
+begin
+  Sync.Lock(Gate(Pool));
+end procedure;
+
+@Rt.Routine
+procedure Unlock(Pool: Mem.Address);
+begin
+  Sync.Unlock(Gate(Pool));
+end procedure;
+
+@Rt.Routine
+procedure ClearResponse(Pool: Mem.Address);
+begin
+  Mem.Free(Mem.LoadAddress(Pool, Layout.HostPoolResponse));
+  Mem.StoreAddress(Pool, Layout.HostPoolResponse, Mem.NullAddress);
+end procedure;
+
+@Rt.Routine
+function AdmissionWait(): Mem.Address;
+begin
+  // The host session shares one pool. Its lock protects this wake request.
+  return Mem.StaticStorage(8);
+end function;
+
+@Rt.Routine
+procedure Reset(Slot: Mem.Address);
+begin
+  Mem.Free(Mem.LoadAddress(Slot, Layout.HostWorkerInput));
+  Mem.Free(Mem.LoadAddress(Slot, Layout.HostWorkerSpans));
+  Mem.Free(Mem.LoadAddress(Slot, Layout.HostWorkerResponse));
+  Mem.Zero(
+    Addressing.At(Slot, Layout.HostWorkerPhase),
+    Layout.HostWorkerThread - Layout.HostWorkerPhase
+  );
+
+  // Completion wakes the collector, but the result still occupies its slot until this reset.
+  const Waiting: Mem.Address := AdmissionWait();
+  if Mem.LoadU8(Waiting, cast 0 as uint64) <> cast 0 as uint8 then
+    Mem.StoreU8(Waiting, cast 0 as uint64, cast 0 as uint8);
+    Wakeup.Notify();
+  end if;
+end procedure;
+
+@Rt.Routine
+function BeginJob(Pool: Mem.Address; Slot: Mem.Address; Request: Mem.Address): uint64;
+begin
+  Lock(Pool);
+  const Available: boolean := (Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 0 as uint64)
+    and (Mem.LoadU64(Pool, Layout.HostPoolStopping) = cast 0 as uint64);
+  Unlock(Pool);
+  if not Available then
+    return Layout.HostStatusInvalid;
+  end if;
+
+  // Copy outside the lock. The worker cannot see a request until the slot becomes active.
+  const Limit: uint64 := Layout.HostStatusIoError or (cast 2 as uint64 shl cast 32 as uint64);
+  if not Snapshot.Prepare(Slot, Request) then
+    return Limit;
+  end if;
+
+  Lock(Pool);
+  const Thread: Mem.Address := Addressing.At(Slot, Layout.HostWorkerThread);
+  if Mem.LoadAddress(Thread, cast 0 as uint64) = Mem.NullAddress and not Sync.Start(
+    Thread,
+    Mem.Callback(EnterWorker),
+    Slot
+  )
+  then
+    Reset(Slot);
+    Unlock(Pool);
+    return Limit;
+  end if;
+
+  Mem.StoreU64(Slot, Layout.HostWorkerPhase, cast 1 as uint64);
+  Sync.Notify(Gate(Pool), cast 0 as uint64);
+  Unlock(Pool);
+  return Layout.HostStatusOk;
+end function;
+
+@Rt.Routine
+procedure Collect(Pool: Mem.Address; Slot: Mem.Address; Reply: Mem.Address);
+begin
+  Lock(Pool);
+  const Phase: uint64 := Mem.LoadU64(Slot, Layout.HostWorkerPhase);
+  if Phase = cast 0 as uint64 then
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);
+  elsif Phase = cast 1 as uint64 then
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusPending);
+  else
+    Mem.Copy(Reply, Addressing.At(Slot, Layout.HostWorkerReply), Layout.HostReplySize);
+    const Response: Mem.Address := Mem.LoadAddress(Slot, Layout.HostWorkerResponse);
+    Mem.StoreAddress(Pool, Layout.HostPoolResponse, Response);
+    Mem.StoreAddress(Slot, Layout.HostWorkerResponse, Mem.NullAddress);
+    Reset(Slot);
+  end if;
+
+  Unlock(Pool);
+end procedure;
+
+@Rt.Routine
+procedure WaitForSlot(Pool: Mem.Address; Slot: Mem.Address);
+begin
+  while Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 1 as uint64 do
+    Sync.Wait(Gate(Pool), cast 1 as uint64);
+  end while;
+end procedure;
+
+@Rt.Routine
+procedure DiscardSlot(Pool: Mem.Address; Slot: Mem.Address);
+begin
+  Lock(Pool);
+  const Finished: boolean := Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 3 as uint64;
+  Unlock(Pool);
+  // A release can block. Run it outside the lock after the worker finishes.
+  const Operation: uint64 := cast Mem.LoadU8(Slot, Layout.HostWorkerRequest) as uint64;
+  const Reply: Mem.Address := Addressing.At(Slot, Layout.HostWorkerReply);
+  if Finished and cast Mem.LoadU8(
+    Reply,
+    cast 0 as uint64
+  ) as uint64 = Layout.HostStatusOk and Catalog.Acquires(Operation)
+  then
+    Resources.DiscardToken(
+      Arena(Pool),
+      Catalog.ResultRelease(Operation),
+      Mem.LoadU64(Reply, Layout.HostReplyPayload)
+    );
+  end if;
+
+  Lock(Pool);
+  Reset(Slot);
+  Unlock(Pool);
+end procedure;
+
+@Rt.Routine
+procedure CancelAll(Pool: Mem.Address);
+begin
+  Lock(Pool);
+  var Slot: Mem.Address := First(Pool);
+  while Slot <> Mem.NullAddress do
+    if Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 1 as uint64 then
+      Mem.StoreU64(Slot, Layout.HostWorkerCancelled, cast 1 as uint64);
+    end if;
+
+    Slot := Next(Slot);
+  end while;
+
+  Slot := First(Pool);
+  while Slot <> Mem.NullAddress do
+    WaitForSlot(Pool, Slot);
+    Slot := Next(Slot);
+  end while;
+
+  Unlock(Pool);
+
+  Slot := First(Pool);
+  while Slot <> Mem.NullAddress do
+    DiscardSlot(Pool, Slot);
+    Slot := Next(Slot);
+  end while;
+
+  ClearResponse(Pool);
+end procedure;
+
+@Rt.Routine
+procedure Stop(Pool: Mem.Address);
+begin
+  Lock(Pool);
+  Mem.StoreU64(Pool, Layout.HostPoolStopping, cast 1 as uint64);
+  Sync.Notify(Gate(Pool), cast 0 as uint64);
+  Unlock(Pool);
+  var Slot: Mem.Address := First(Pool);
+  while Slot <> Mem.NullAddress do
+    const Following: Mem.Address := Next(Slot);
+    if Mem.LoadAddress(Slot, Layout.HostWorkerThread) <> Mem.NullAddress then
+      Sync.Join(Addressing.At(Slot, Layout.HostWorkerThread));
+    end if;
+
+    Mem.Free(Slot);
+    Slot := Following;
+  end while;
+end procedure;
+
+@Rt.Routine
+procedure RunWorker(Slot: Mem.Address);
+begin
+  const Pool: Mem.Address := Mem.LoadAddress(Slot, Layout.HostWorkerOwner);
+  const LockGate: Mem.Address := Gate(Pool);
+  const Request: Mem.Address := Addressing.At(Slot, Layout.HostWorkerRequest);
+  const Reply: Mem.Address := Addressing.At(Slot, Layout.HostWorkerReply);
+  const Buffer: Mem.Address := Addressing.At(Slot, Layout.HostWorkerResponse);
+  Lock(Pool);
+  while Mem.LoadU64(Pool, Layout.HostPoolStopping) = cast 0 as uint64 do
+    if Mem.LoadU64(Slot, Layout.HostWorkerPhase) <> cast 1 as uint64 then
+      Sync.Wait(LockGate, cast 0 as uint64);
+    else
+      const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+      const Skip: boolean := Mem.LoadU64(
+        Slot,
+        Layout.HostWorkerCancelled
+      ) <> cast 0 as uint64 and Operation <> Catalog.Release(Operation);
+      if Skip then
+        Mem.StoreU64(Slot, Layout.HostWorkerPhase, cast 2 as uint64);
+      else
+        Unlock(Pool);
+        Resources.Dispatch(Arena(Pool), Request, Reply, Buffer, Slot);
+        Lock(Pool);
+        Mem.StoreU64(Slot, Layout.HostWorkerPhase, cast 3 as uint64);
+      end if;
+
+      // A detached lookup owns its snapshot until the native resolver returns.
+      if Mem.LoadU64(Slot, Layout.HostWorkerCancelled) = cast 2 as uint64 then
+        Reset(Slot);
+      end if;
+
+      Wakeup.Notify();
+      Sync.Notify(LockGate, cast 1 as uint64);
+    end if;
+  end while;
+
+  Unlock(Pool);
+end procedure;
+
+#if target.os = 'windows'
+@Rt.Routine
+function EnterWorker(Slot: Mem.Address): uint32;
+begin
+  RunWorker(Slot);
+  return cast 0 as uint32;
+end function;
+#else
+@Rt.Routine
+function EnterWorker(Slot: Mem.Address): Mem.Address;
+begin
+  RunWorker(Slot);
+  return Mem.NullAddress;
+end function;
+#endif
+// Keep separate admission budgets for regular file work and blocking DNS lookups.
+@Rt.Routine
+function AdmissionAvailable(Pool: Mem.Address; Files: boolean): boolean;
+begin
+  Lock(Pool);
+  var Slot: Mem.Address := First(Pool);
+  var Count: uint64 := cast 0 as uint64;
+  while Slot <> Mem.NullAddress do
+    if Mem.LoadU64(Slot, Layout.HostWorkerPhase) <> cast 0 as uint64 then
+      const Request: Mem.Address := Addressing.At(Slot, Layout.HostWorkerRequest);
+      const Id: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+      if (Files and Catalog.FileWork(
+        Id,
+        Request
+      )) or (not Files and Id = Layout.HostOpDnsResolve)
+      then
+        Count := Count + cast 1 as uint64;
+      end if;
+    end if;
+
+    Slot := Next(Slot);
+  end while;
+
+  const Available: boolean := Count < cast 32 as uint64;
+  if Files and not Available then
+    Mem.StoreU8(AdmissionWait(), cast 0 as uint64, cast 1 as uint8);
+  end if;
+
+  Unlock(Pool);
+  return Available;
+end function;
+
+// Report whether Pool has room for a DNS job, including abandoned lookups in its limit.
+@Rt.Routine
+public function LookupAvailable(Pool: Mem.Address): boolean;
+begin
+  return AdmissionAvailable(Pool, false);
+end function;
+
+// Wait for file admission in Pool before copying Request for Operation. Return false on cancellation.
+@Rt.Routine
+public function Admit(Pool: Mem.Address; Operation: uint64; Request: Mem.Address): boolean;
+begin
+  if Catalog.FileWork(Operation, Request) then
+    while not Execution.Cancelled() and not AdmissionAvailable(Pool, true) do
+      Execution.Park();
+    end while;
+  end if;
+
+  return not Execution.Cancelled();
+end function;
+
+// Reuse an idle slot or allocate another one. Return null if allocation fails.
+@Rt.Routine
+public function Reserve(Pool: Mem.Address): Mem.Address;
+begin
+  Lock(Pool);
+  var Slot: Mem.Address := First(Pool);
+  while Slot <> Mem.NullAddress do
+    if Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 0 as uint64 then
+      Unlock(Pool);
+      return Slot;
+    end if;
+
+    Slot := Next(Slot);
+  end while;
+
+  Slot := Mem.Allocate(Layout.HostWorkerSize);
+  if Slot <> Mem.NullAddress then
+    Mem.Zero(Slot, Layout.HostWorkerSize);
+    Mem.StoreAddress(Slot, Layout.HostWorkerOwner, Pool);
+    Mem.StoreAddress(Slot, Layout.HostWorkerNext, First(Pool));
+    Mem.StoreAddress(Pool, Layout.HostPoolFirst, Slot);
+  end if;
+
+  Unlock(Pool);
+  return Slot;
+end function;
+
+// Snapshot Request and start the job in the selected idle slot. Return its status word.
+@Rt.Routine
+public function Start(Pool: Mem.Address; Slot: Mem.Address; Request: Mem.Address): uint64;
+begin
+  if Slot = Mem.NullAddress then
+    return Layout.HostStatusIoError or (cast 2 as uint64 shl cast 32 as uint64);
+  end if;
+
+  ClearResponse(Pool);
+  return BeginJob(Pool, Slot, Request);
+end function;
+
+// Poll a slot and write its status or result to Reply. The pool owns returned buffers.
+@Rt.Routine
+public procedure Poll(Pool: Mem.Address; Slot: Mem.Address; Reply: Mem.Address);
+begin
+  ClearResponse(Pool);
+  Collect(Pool, Slot, Reply);
+end procedure;
+
+// Stop waiting for the DNS result in Slot. Only the worker can retire a live snapshot.
+@Rt.Routine
+public procedure AbandonLookup(Pool: Mem.Address; Slot: Mem.Address);
+begin
+  Lock(Pool);
+  if Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 1 as uint64 then
+    Mem.StoreU64(Slot, Layout.HostWorkerCancelled, cast 2 as uint64);
+  else
+    Reset(Slot);
+  end if;
+
+  Unlock(Pool);
+end procedure;
+
+// Request cancellation of Slot. Return true after it has stopped and its result is discarded.
+@Rt.Routine
+public function Cancel(Pool: Mem.Address; Slot: Mem.Address): boolean;
+begin
+  Lock(Pool);
+  Mem.StoreU64(Slot, Layout.HostWorkerCancelled, cast 1 as uint64);
+  const Active: boolean := Mem.LoadU64(Slot, Layout.HostWorkerPhase) = cast 1 as uint64;
+  Unlock(Pool);
+  if Active then
+    return false;
+  end if;
+
+  DiscardSlot(Pool, Slot);
+  return true;
+end function;
+
+// Allocate a worker pool that borrows Resources until Close returns.
+@Rt.Routine
+public function Open(ResourceTable: Mem.Address): Mem.Address;
+begin
+  const Pool: Mem.Address := Mem.Allocate(Layout.HostPoolSize);
+  if Pool = Mem.NullAddress then
+    return Pool;
+  end if;
+  const LockGate: Mem.Address := Sync.Open(cast 2 as uint64);
+  if LockGate = Mem.NullAddress then
+    Mem.Free(Pool);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Zero(Pool, Layout.HostPoolSize);
+  Mem.StoreAddress(Pool, Layout.HostPoolGate, LockGate);
+  Mem.StoreAddress(Pool, Layout.HostPoolResources, ResourceTable);
+
+  return Pool;
+end function;
+
+// Cancel pending work, join the threads, and release the pool.
+@Rt.Routine
+public procedure Close(Pool: Mem.Address);
+begin
+  CancelAll(Pool);
+  Stop(Pool);
+  Sync.Close(Gate(Pool), cast 2 as uint64);
+  Mem.Free(Pool);
+end procedure;
+
+end unit;
+

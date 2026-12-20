@@ -1,0 +1,175 @@
+// [Documentation](../../../docs/pascal/program-structure/native-numerics.md)
+
+program NumericKeys;
+
+uses Std.Collections.Dictionaries as Dictionaries;
+
+type Narrow = record
+  // Half-precision component of the dictionary key.
+  public Half: float16;
+  // Single-precision component of the dictionary key.
+  public Single: float32;
+end record;
+
+type Reading = record
+  public Label: int64;
+  public Value: float64;
+end record;
+
+type Measurement = enum
+  Single(Value: float64);
+  Group(Values: array of Reading);
+end enum;
+
+type InvalidReading = error
+  Rejected(Value: float64);
+end error;
+
+type Outcome = result of (option of Measurement, InvalidReading);
+
+function Negate(Value: float64): float64;
+begin
+  return -Value;
+end function;
+
+// Fail with Message if Condition is false.
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure CheckArrays(NegativeZero: float64);
+begin
+  const Left: array of float64 := [NegativeZero, 3.5];
+  const Right: array of float64 := [0.0, 3.5];
+  const Short: array of float64 := [0.0];
+  const Empty: array of float64 := [];
+  Check(Left = Right, 'Signed zeros compare equal inside arrays');
+  Check(not (Left <> Right), 'Signed zeros agree for array inequality');
+  Check(Left <> Short, 'Array equality compares lengths');
+  Check(Left <> [0.0, -3.5], 'Array equality compares every element');
+  Check(0.0 in Left, 'Array membership finds negative zero');
+  Check(NegativeZero in Right, 'Array membership finds positive zero');
+  Check(not (1.0 in Right), 'Array membership distinguishes nonzero values');
+  Check(not (0.0 in Empty), 'An empty array has no elements');
+end procedure;
+
+function Group(Label: int64; Value: float64): Measurement;
+begin
+  return Measurement.Group([Reading(Label := Label, Value := Value)]);
+end function;
+
+procedure CheckNested(NegativeZero: float64);
+begin
+  const Left: Reading := Reading(Label := 0, Value := NegativeZero);
+  const Right: Reading := Reading(Label := 0, Value := 0.0);
+  const IntegerSign: Reading := Reading(Label := -9223372036854775808, Value := 0.0);
+  Check(Left = Right, 'Record float64 fields compare signed zeros by value');
+  Check((Right in [Left]) and not (IntegerSign in [Left]), 'Record fields retain their types');
+  Check([Left] <> [IntegerSign], 'The sign bit of an int64 field is significant');
+
+  const Direct: Measurement := Measurement.Single(NegativeZero);
+  Check(Direct = Measurement.Single(0.0), 'Variant float64 payload compares signed zeros');
+  Check(Direct <> Measurement.Single(0.5), 'Variant float64 payload distinguishes nonzero');
+  const Wrapped: option of Measurement := Some(Group(0, NegativeZero));
+  const Same: option of Measurement := Some(Group(0, 0.0));
+  const Changed: option of Measurement := Some(Group(0, 1.5));
+  const Good: Outcome := Ok(Wrapped);
+  const EqualValue: Outcome := Ok(Same);
+  const Other: Outcome := Ok(Changed);
+  const Rejected: Outcome := Error(InvalidReading.Rejected(NegativeZero));
+  const EqualError: Outcome := Error(InvalidReading.Rejected(0.0));
+  Check((Good = EqualValue) and (EqualValue in [Good]), 'Nested result and option compare zeros');
+  Check((Good <> Other) and not (Other in [Good]), 'Nested values retain nonzero differences');
+  Check((Rejected = EqualError) and (Rejected <> Good), 'Error payload and result tag equality');
+
+  const SignedMap: dict of int64 to float64 := [0: NegativeZero];
+  const EqualMap: dict of int64 to float64 := [0: 0.0];
+  const OtherMap: dict of int64 to float64 := [0: 1.0];
+  Check((SignedMap = EqualMap) and (SignedMap <> OtherMap), 'Dictionary float64 value equality');
+end procedure;
+
+procedure CheckCompositeKeys(NegativeZero: float64);
+begin
+  var Table: dict of Measurement to int64 := [:];
+  for Index: int64 := 0 to 15 do
+    Table[Group(Index, NegativeZero)] := Index;
+  end for;
+
+  const Saved: dict of Measurement to int64 := Table;
+  const First: Measurement := Group(0, 0.0);
+  const SignBit: Measurement := Group(-9223372036854775808, 0.0);
+  Check(Dictionaries.TryGet(Table, First) is Some(0), 'Indexed nested key matches signed zero');
+  Check(not (SignBit in Table), 'Indexed record key retains integer sign bits');
+  Check(not (Group(0, -0.5) in Table), 'Indexed key retains nonzero float64 bits');
+  Table[SignBit] := 17;
+  Table[First] := 99;
+  Check(Table.Length() = 17, 'An equivalent composite key replaces its value');
+  Check(Table[Group(0, NegativeZero)] = 99, 'Equivalent key reads the replacement');
+  Check(Dictionaries.Remove(var Table, First), 'Equivalent composite key removes the entry');
+  Check(not (Group(0, NegativeZero) in Table), 'Removal deletes both spellings of zero');
+  Check((Table[SignBit] = 17) and (Table[Group(15, 0.0)] = 15), 'Other indexed keys survive');
+  Check((Saved.Length() = 16) and (Saved[First] = 0), 'A snapshot keeps its original index');
+end procedure;
+
+procedure CheckNarrowKeys(Zero: float64);
+begin
+  const Key: Narrow := Narrow(Half := cast Zero as float16, Single := cast Zero as float32);
+  const Same: Narrow := Narrow(Half := 0.0, Single := 0.0);
+  const Halves: array of float16 := [Key.Half, 0.5];
+  const Singles: array of float32 := [Key.Single, 2.5];
+  Check((Same.Half in Halves) and (Same.Single in Singles), 'Compact membership matches zeros');
+  Check((Key = Same) and (Same in [Key]), 'Narrow fields compare signed zeros by value');
+
+  var Table: dict of Narrow to int64 := [:];
+  var Direct: dict of float32 to float16 := [Key.Single: Key.Half];
+  Check(Direct[Same.Single] = Same.Half, 'Linear search matches narrow zeros');
+  for I: int64 := 0 to 15 do
+    Table[Narrow(Half := Key.Half, Single := cast I as float32)] := I;
+    Direct[cast I as float32] := cast I as float16;
+  end for;
+
+  Table[Same] := 23;
+  Check((Table.Length() = 16) and (Table[Key] = 23), 'Composite keys hash signed zeros equally');
+  Check(
+    Dictionaries.Remove(var Direct, Key.Single) and (Direct.Length() = 15),
+    'Remove float32 zero'
+  );
+  Check(Direct[1.0] = 1.0, 'Removing a narrow key preserves other entries');
+end procedure;
+
+procedure CheckIndexedKeys(Scale: decimal; Whole: decimal; NegativeZero: float128);
+begin
+  var Prices: dict of decimal to int64 := [:];
+  var Quads: dict of float128 to int64 := [:];
+  var Halves: dict of float16 to int64 := [:];
+  var Singles: dict of float32 to int64 := [:];
+  for Index: int64 := 0 to 15 do
+    Prices[cast Index as decimal] := Index;
+    Quads[cast Index as float128] := Index;
+    Halves[cast Index as float16] := Index;
+    Singles[cast Index as float32] := Index;
+  end for;
+
+  Prices[Whole] := 81;
+  if Prices[Scale] <> 81 or Prices[cast NegativeZero as decimal] <> 0 or Quads[NegativeZero] <> 0
+    or Halves[cast NegativeZero as float16] <> 0 or Singles[cast NegativeZero as float32] <> 0
+  then
+    panic('Equal numeric keys must select the same indexed entry');
+  end if;
+end procedure;
+
+begin
+  const NegativeZero: float64 := Negate(0.0);
+  CheckArrays(NegativeZero);
+  CheckNarrowKeys(NegativeZero);
+  CheckNested(NegativeZero);
+  CheckCompositeKeys(NegativeZero);
+  CheckIndexedKeys(1.0000000000, 1.0, -0.0);
+  CheckIndexedKeys(-12345678901234567890123.00000, -12345678901234567890123.0, -0.0);
+end;
+
+end program;
+

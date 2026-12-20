@@ -1,0 +1,429 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Tests.Fpas.Compiler.Unit.SsaRegAlloc;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
+uses Compiler.Ssa.Allocation.RegAlloc as RegAlloc;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.Verify as Verify;
+uses Runtime.Memory as Mem;
+
+function ScalarGraph(
+  EntryTypes: array of uint64;
+  ResultType: uint64;
+  ValueTypes: array of uint64;
+  Blocks: array of Ssa.Block
+): Ssa.Graph;
+begin
+  return Ssa.Graph(
+    ParameterCount := EntryTypes.Length(),
+    EntryTypes := EntryTypes,
+    EntryRoles := array.CreateFilled(EntryTypes.Length(), Op.RoleValue),
+    EntrySlots := array.CreateFilled(EntryTypes.Length(), -1),
+    ResultType := ResultType,
+    ValueTypes := ValueTypes,
+    ValueRoles := array.CreateFilled(ValueTypes.Length(), Op.RoleValue),
+    ValueTraced := array.CreateFilled(ValueTypes.Length(), false),
+    Blocks := Blocks
+  );
+end function;
+
+@Test.Fact
+procedure LivenessPropagatesThroughBackEdgesAndParallelEdges();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Flag: uint64 := Op.TypeBoolean;
+  const Graph: Ssa.Graph := ScalarGraph(
+    [W, W, Flag], W, [W, W, Flag, W],
+    [
+      Ssa.Block(Parameters := [0, 1, 2], Edges := [Ssa.Edge(Target := 4)]),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 3),
+      Ssa.Block(
+        Parameters := [3], Terminator := Op.TermBranch, Operand := 2,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 4)]
+      ),
+      Ssa.Block(
+        Terminator := Op.TermBranch, Operand := 2,
+        Edges := [Ssa.Edge(Target := 2, Arguments := [0]), Ssa.Edge(Target := 2, Arguments := [1])]
+      ),
+      Ssa.Block(Edges := [Ssa.Edge(Target := 3)])
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+
+  using const Storage: Scratch.Region := Scratch.Reserve(10);
+  const LiveIn: Mem.Address := Scratch.Slice(Storage, 0, 5);
+  const LiveOut: Mem.Address := Scratch.Slice(Storage, 5, 5);
+  Liveness.Solve(Graph, LiveIn, LiveOut, 1);
+
+  // The return needs only parameter 3. The next iteration needs all three entry values.
+  const ExpectedIn: array of uint64 := [0, 8, 7, 7, 7];
+  const ExpectedOut: array of uint64 := [7, 0, 15, 7, 7];
+  Assert.Equal(ExpectedIn, Scratch.U64SliceToArray(LiveIn, 0, 5));
+  Assert.Equal(ExpectedOut, Scratch.U64SliceToArray(LiveOut, 0, 5));
+end procedure;
+
+@Test.Fact
+procedure SingleBlockLivenessDistinguishesEntryParametersFromIncomingRegisters();
+begin
+  const Types: array of uint64 := array.CreateFilled(65, Op.TypeInt64);
+  var Graph: Ssa.Graph := ScalarGraph(
+    Types, Op.TypeInt64, Types,
+    [
+      Ssa.Block(
+        Parameters := array.Generate(
+          65, function(I: int64): int64 begin
+            return I;
+          end function
+        ),
+        Terminator := Op.TermReturn, Operand := 64
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+
+  using const Storage: Scratch.Region := Scratch.Reserve(4);
+  const LiveIn: Mem.Address := Scratch.Slice(Storage, 0, 2);
+  const LiveOut: Mem.Address := Scratch.Slice(Storage, 2, 2);
+  Liveness.Solve(Graph, LiveIn, LiveOut, 2);
+  const Empty: array of uint64 := [0, 0];
+  Assert.Equal(Empty, Scratch.U64SliceToArray(LiveIn, 0, 2));
+  Assert.Equal(Empty, Scratch.U64SliceToArray(LiveOut, 0, 2));
+
+  // Before SSA construction the same register is an incoming value in the final word.
+  Graph.Blocks[0].Parameters := [];
+  Scratch.SetU64(LiveOut, 0, 7);
+  Liveness.Solve(Graph, LiveIn, Mem.NullAddress, 2);
+  const Incoming: array of uint64 := [0, 1];
+  Assert.Equal(Incoming, Scratch.U64SliceToArray(LiveIn, 0, 2));
+  Assert.Equal(cast 7 as uint64, Scratch.GetU64(LiveOut, 0));
+end procedure;
+
+@Test.Fact
+procedure SimplifyDistinguishesTwoIncomingEdgesFromOneBlock();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const B: uint64 := Op.TypeBoolean;
+  const Graph: Ssa.Graph := ScalarGraph(
+    [W, W, B], B, [W, W, B, W, W, B],
+    [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Terminator := Op.TermBranch, Operand := 2,
+        Edges := [
+          Ssa.Edge(Target := 1, Arguments := [0, 0]),
+          Ssa.Edge(Target := 1, Arguments := [0, 1])
+        ]
+      ),
+      Ssa.Block(
+        Parameters := [3, 4],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.Compare,
+            Destination := 5,
+            Inputs := [3, 4],
+            Aux0 := 2,
+            Pc := 1
+          )
+        ],
+        Terminator := Op.TermReturn, Operand := 5
+      )
+    ]
+  );
+
+  Assert.Equal('', Verify.Check(Graph));
+  const Output: Ssa.Graph := Simplify.Optimize(Graph);
+  Assert.Equal('', Verify.Check(Output));
+  Assert.Equal([0, 4], Output.Blocks[1].Operations[0].Inputs);
+  Assert.Equal([3, 4], Graph.Blocks[1].Operations[0].Inputs);
+end procedure;
+
+@Test.Fact
+procedure ScratchRegionKeepsAdjacentSlicesSeparate();
+begin
+  using const Storage: Scratch.Region := Scratch.Reserve(5);
+  const Queue: Mem.Address := Scratch.Slice(Storage, 0, 2);
+  const Map: Mem.Address := Scratch.Slice(Storage, 2, 3);
+  Scratch.SetIdx(Queue, 1, 17);
+  Scratch.SetIdx(Map, 2, 41);
+
+  Assert.Equal(-1, Scratch.GetIdx(Map, 0));
+  Assert.Equal(17, Scratch.GetIdx(Queue, 1));
+  Assert.Equal(41, Scratch.GetIdx(Map, 2));
+end procedure;
+
+@Test.Fact
+procedure SimplifyPropagatesCopiesBypassesTrampolinesAndMergesBlocks();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Graph: Ssa.Graph := ScalarGraph(
+    [W], W, [W, W, W],
+    [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.CopyValue, Destination := 1, Inputs := [0], Pc := 1)
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1)]
+      ),
+      Ssa.Block(
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 2, Arguments := [1])]
+      ),
+      Ssa.Block(
+        Parameters := [2],
+        Terminator := Op.TermReturn,
+        Operand := 2
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  const Out: Ssa.Graph := Simplify.Optimize(Graph);
+  Assert.Equal('', Verify.Check(Out));
+  Assert.Equal(1, Out.Blocks.Length());
+  Assert.Equal(Op.TermReturn, Out.Blocks[0].Terminator);
+  Assert.Equal(0, Out.Blocks[0].Operand);
+end procedure;
+
+@Test.Fact
+procedure FloatRegistersRespectPressureCallsAndReturns();
+begin
+  const F: uint64 := Op.TypeFloat64;
+  const Graph: Ssa.Graph := ScalarGraph(
+    [F], F, [F, F, F, F, F, F],
+    [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Add, Destination := 1, Inputs := [0, 0], Pc := 1),
+          Ssa.Instruction(Kind := Op.Neg, Destination := 2, Inputs := [0], Pc := 2),
+          Ssa.Instruction(Kind := Op.Divide, Destination := 3, Inputs := [1, 2], Pc := 3),
+          Ssa.Instruction(Kind := Op.Call, Destination := -1, Inputs := [], Aux0 := 5, Pc := 4),
+          Ssa.Instruction(Kind := Op.Mul, Destination := 4, Inputs := [3, 0], Pc := 5),
+          Ssa.Instruction(Kind := Op.Sub, Destination := 5, Inputs := [4, 4], Pc := 6)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 5
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  const Target: RegAlloc.TargetDesc := RegAlloc.TargetDesc(FloatRegisters := [1]);
+  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), Graph, Target, false);
+  Assert.Equal(1, Plan.ValueFloat[1]);
+  Assert.Equal(-1, Plan.ValueSpill[1]);
+  Assert.IsTrue(Plan.ValueSpill[2] >= 0);
+  Assert.IsTrue(Plan.ValueSpill[3] >= 0);
+  Assert.Equal(1, Plan.ValueFloat[4]);
+  Assert.IsTrue(Plan.ValueSpill[5] >= 0);
+end procedure;
+
+@Test.Fact
+procedure ReservedArgumentRegisterRequiresLastUseAtTheNextInstruction();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    ValueTypes := [W, W, W, W, W],
+    ValueRoles := array.CreateFilled(5, Op.RoleValue),
+    ValueTraced := array.CreateFilled(5, false),
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Add, Destination := 1, Inputs := [0, 0]),
+          Ssa.Instruction(Kind := Op.Call, Destination := 2, Inputs := [1]),
+          Ssa.Instruction(Kind := Op.Add, Destination := 3, Inputs := [1, 2]),
+          Ssa.Instruction(Kind := Op.Call, Destination := 4, Inputs := [3])
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 4
+      )
+    ]
+  );
+  const Target: RegAlloc.TargetDesc := RegAlloc.TargetDesc(
+    CallerSaved := [10, 11], CalleeSaved := [3, 12], NextRegister := [-1, 7, -1, 7, -1]
+  );
+  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), Graph, Target, false);
+
+  Assert.IsTrue(Plan.ValueReg[1] in Target.CalleeSaved);
+  Assert.Equal(7, Plan.ValueReg[3]);
+  Assert.Equal(-1, Plan.ValueSpill[3]);
+end procedure;
+
+@Test.Fact
+procedure RegAllocAssignsCallerCalleeRegistersSpillPoolsAndPinsFloatOps();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const F: uint64 := Op.TypeFloat64;
+  const B: uint64 := Op.TypeBoolean;
+  const Obj: uint64 := Op.TypeString;
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [W, Obj],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := B,
+    ValueTypes := [W, Obj, W, W, F, F, B],
+    ValueRoles := array.CreateFilled(7, Op.RoleValue),
+    ValueTraced := [false, true, false, false, false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.ConstBits,
+            Destination := 2,
+            Bits := 1,
+            HasBits := true,
+            Pc := 1
+          ),
+          Ssa.Instruction(Kind := Op.Add, Destination := 3, Inputs := [0, 2], Pc := 2),
+          Ssa.Instruction(Kind := Op.Call, Destination := -1, Inputs := [1], Aux0 := 5, Pc := 3),
+          Ssa.Instruction(Kind := Op.Convert, Destination := 4, Inputs := [3], Pc := 4),
+          Ssa.Instruction(
+            Kind := Op.ConstBits,
+            Destination := 5,
+            Bits := 0,
+            HasBits := true,
+            Pc := 5
+          ),
+          Ssa.Instruction(
+            Kind := Op.Compare,
+            Destination := 6,
+            Inputs := [4, 5],
+            Aux0 := 0,
+            Pc := 6
+          )
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 6
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  const Target: RegAlloc.TargetDesc := RegAlloc.TargetDesc(
+    CallerSaved := [10, 11],
+    CalleeSaved := [3, 12]
+  );
+  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), Graph, Target, false);
+  // Entry param 0 receives a caller-saved register before the call.
+  Assert.Equal(10, Plan.ValueReg[0]);
+  // Word constant 2 has no location, because the encoder writes it at each use.
+  Assert.Equal(-1, Plan.ValueReg[2]);
+  Assert.Equal(-1, Plan.ValueSpill[2]);
+  Assert.IsTrue(Plan.Constant[2]);
+  Assert.Equal(cast 1 as uint64, Plan.ConstantBits[2]);
+  // Value 3 feeds Convert(Int64 -> Float64), so it must stay in a memory slot.
+  Assert.Equal(-1, Plan.ValueReg[3]);
+  Assert.IsTrue(Plan.ValueSpill[3] >= 0);
+  // Float64 values 4, 5 and Float64 Compare result 6 must stay in memory slots.
+  Assert.Equal(-1, Plan.ValueReg[4]);
+  Assert.Equal(-1, Plan.ValueReg[5]);
+  Assert.IsFalse(Plan.Constant[5]);
+  Assert.Equal(-1, Plan.ValueReg[6]);
+
+  // Debug graphs disable register allocation and assign unique spill slots.
+  var DebugGraph: Ssa.Graph := Graph;
+  DebugGraph.Debugging := true;
+  const DebugPlan: RegAlloc.Assignment := RegAlloc.Allocate(
+    Program.Module(),
+    DebugGraph,
+    Target,
+    false
+  );
+  Assert.Equal(-1, DebugPlan.ValueReg[2]);
+  Assert.IsFalse(DebugPlan.Constant[2]);
+  Assert.Equal(0, DebugPlan.UsedCallee.Length());
+end procedure;
+
+@Test.Fact
+procedure RegAllocPlacesCallFreeTracedValuesInCallerRegsWhenInlineReadsEnabled();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Obj: uint64 := Op.TypeString;
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [Obj],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    ValueTypes := [Obj, Obj, W, W],
+    ValueRoles := array.CreateFilled(4, Op.RoleValue),
+    ValueTraced := [true, true, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.GetField, Destination := 1, Inputs := [0], Aux0 := 0, Pc := 1),
+          Ssa.Instruction(Kind := Op.Length, Destination := 2, Inputs := [1], Aux0 := 1, Pc := 2),
+          Ssa.Instruction(Kind := Op.Call, Destination := 3, Inputs := [0, 2], Aux0 := 7, Pc := 3)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 3
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  const Target: RegAlloc.TargetDesc := RegAlloc.TargetDesc(
+    CallerSaved := [10, 11],
+    CalleeSaved := [3, 12],
+    InlineReads := true
+  );
+  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), Graph, Target, false);
+  // Value 0 is live into Call, so it stays in its ABI slot; value 1 is call-free and gets r10.
+  Assert.Equal(-1, Plan.ValueReg[0]);
+  Assert.Equal(10, Plan.ValueReg[1]);
+  Assert.Equal(-1, Plan.ValueSpill[1]);
+end procedure;
+
+@Test.Fact
+procedure ScratchBuffersRoundTripIndicesBitsetsAndRawLists();
+begin
+  const Idx: Mem.Address := Scratch.NewIdx(12);
+  Assert.Equal(-1, Scratch.GetIdx(Idx, 0));
+  for I: int64 := 0 to 11 do
+    Scratch.SetIdx(Idx, I, I - 1);
+  end for;
+
+  const Arr: array of int64 := Scratch.IdxToArray(Idx, 12);
+  Assert.Equal(12, Arr.Length());
+  Assert.Equal(-1, Arr[0]);
+  Assert.Equal(10, Arr[11]);
+  Scratch.Free(Idx);
+
+  const Bits: Mem.Address := Scratch.NewU64(4);
+  Scratch.BitSet(Bits, 0, 3);
+  Scratch.BitSet(Bits, 0, 70);
+  Scratch.BitSet(Bits, 2, 70);
+  Assert.IsTrue(Scratch.BitTest(Bits, 0, 3));
+  Assert.IsTrue(Scratch.BitTest(Bits, 0, 70));
+  Scratch.BitAnd(Bits, 0, Bits, 2, 2);
+  Assert.IsFalse(Scratch.BitTest(Bits, 0, 3));
+  Assert.IsTrue(Scratch.BitTest(Bits, 0, 70));
+  Scratch.Free(Bits);
+
+  const List: Mem.Address := Scratch.NewList(2);
+  for I: int64 := 0 to 19 do
+    Scratch.Push(List, I * 2);
+  end for;
+
+  Assert.Equal(20, Scratch.ListCount(List));
+  Assert.Equal(38, Scratch.Pop(List));
+  Assert.Equal(19, Scratch.ListCount(List));
+  Scratch.FreeList(List);
+end procedure;
+
+end unit;
+

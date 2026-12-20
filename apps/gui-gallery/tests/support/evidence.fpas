@@ -1,0 +1,193 @@
+// [Documentation](../../docs/verification.md)
+
+unit Tests.Support.Evidence;
+
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Test.Gui as Gui;
+uses Std.Text.Format as Format;
+
+uses App.State as Model;
+
+type Input = Gui.Input;
+
+type Msg = Model.Message;
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function RealText(Value: float32): string;
+begin
+  return Format.Float32(Value, Format.RealStyle.RoundTrip);
+end function;
+
+function Flag(Value: boolean): string;
+begin
+  return if Value then
+    'true'
+  else
+    'false'
+  end if;
+end function;
+
+// Only the verification driver requests a trace.
+public function Target(): string;
+begin
+  return case Process.Environment('FPAS_GALLERY_TRACE') of
+    when Ok(const Path: string): Path;
+    when Error(_): '';
+  end case;
+end function;
+
+// Record an input batch before calling the driver so a timeout keeps its trigger.
+public procedure Stimulus(Path: string; Events: array of Input);
+begin
+  if Path = '' then
+    return;
+  end if;
+  var Line: string := 'step';
+  for Event: Input in Events do
+    const Label: string := case Event of
+      when Input.MoveTo(const X: float32, const Y: float32): 'move ' + RealText(
+        X
+      ) + ',' + RealText(Y);
+      when Input.Scroll(const X: float32, const Y: float32): 'scroll ' + RealText(
+        X
+      ) + ',' + RealText(Y);
+      when Input.Button(const I: int32, const Down: boolean): 'button ' + Number(
+        cast I as int64
+      ) + ' ' + Flag(Down);
+      when Input.Keyboard(const Key: int32, const Down: boolean, const Mods: int32): 'key ' +
+        Number(
+        cast Key as int64
+      ) + ' ' + Flag(Down) + ' mods=' + Number(cast Mods as int64);
+      when Input.EnterText(_): 'text [redacted]';
+      when Input.WindowFocus(const Active: boolean): 'focus ' + Flag(Active);
+      when Input.Resize(const W: float32, const H: float32): 'resize ' + RealText(
+        W
+      ) + 'x' + RealText(H);
+      when Input.ReducedMotion(const Reduced: boolean): 'motion ' + Flag(Reduced);
+      when Input.Focus(_, const Index: int64): 'focus-part ' + Number(Index);
+      when Input.ScrollTo(_, const Offset: float32): 'scroll-to ' + RealText(Offset);
+      when Input.DropFiles(const Paths: array of string, _, _): 'drop [redacted] count=' + Number(
+        Paths.Length()
+      );
+      when Input.FileHoverAt(const Active: boolean, _, _): 'file-hover ' + Flag(Active);
+      when Input.ClearFocus: 'clear-focus';
+      when Input.DisableFrame: 'disable';
+      when Input.WakeAfter(const Delay: float32): 'wake ' + RealText(Delay);
+    end case;
+    Line := Line + ' | ' + Label;
+  end for;
+
+  discard File.AppendText(Path, Line + #10).Unwrap();
+end procedure;
+
+// Never serialize application messages with their text payloads.
+public function Kind(Item: Msg): string;
+begin
+  return case Item of
+    when Msg.SelectPage(const Index: int64): 'SelectPage ' + Number(Index);
+    when Msg.OpenDrawer: 'OpenDrawer';
+    when Msg.CloseDrawer: 'CloseDrawer';
+    when Msg.ViewportChanged(_): 'ViewportChanged';
+    when Msg.SelectTheme(_): 'SelectTheme';
+    when Msg.ToggleTheme: 'ToggleTheme';
+    when Msg.SelectAccent(_): 'SelectAccent';
+    when Msg.TogglePalette: 'TogglePalette';
+    when Msg.ClosePalette: 'ClosePalette';
+    when Msg.ChooseCommand(_): 'ChooseCommand';
+    when Msg.ShowOverlay(_): 'ShowOverlay';
+    when Msg.CloseOverlay: 'CloseOverlay';
+    when Msg.Preview: 'Preview';
+    when Msg.SelectSwatch(_): 'SelectSwatch';
+    when Msg.ConfirmDelete: 'ConfirmDelete';
+    when Msg.Buttons(_): 'Buttons';
+    when Msg.Navigation(_): 'Navigation';
+    when Msg.Feedback(_): 'Feedback';
+    when Msg.Charts(_): 'Charts';
+    when Msg.Actions(_): 'Actions';
+    when Msg.Smart(_): 'Smart';
+    when Msg.Capture(_): 'Capture';
+    when Msg.Code(_): 'Code';
+    when Msg.Reader(_): 'Reader';
+    when Msg.Edit(_): 'Edit';
+    when Msg.Choose(_): 'Choose';
+    when Msg.DataChanged(_): 'DataChanged';
+    when Msg.Desktop(_): 'Desktop';
+    when Msg.Editing(_): 'Editing';
+    when Msg.Voice(_): 'Voice';
+    when Msg.Files(_): 'Files';
+    when Msg.Mixer(_): 'Mixer';
+    when Msg.Motion(_): 'Motion';
+    when Msg.Conversation(_): 'Conversation';
+    when Msg.Coffee(_): 'Coffee';
+    when Msg.GridChanged(_): 'GridChanged';
+    when Msg.Disclosure(_): 'Disclosure';
+    when Msg.Picker(_): 'Picker';
+    when Msg.Social(_): 'Social';
+    when Msg.Planning(_): 'Planning';
+    when Msg.Canvas(_): 'Canvas';
+    when Msg.Creative(_): 'Creative';
+    when Msg.Developer(_): 'Developer';
+    when Msg.InspectTools(_): 'InspectTools';
+    when Msg.ChartsChanged(_): 'ChartsChanged';
+  end case;
+end function;
+
+// Store synthetic widget IDs and geometry, never labels, buffers or clipboard text.
+public procedure Frame of T(
+  Path: string;
+  Shot: Gui.Snapshot of T;
+  State: Model.State;
+  Messages: string
+);
+begin
+  if Path = '' then
+    return;
+  end if;
+  var Line: string := 'frame=' + Number(Shot.Number) + ' elapsed=' + Number(Shot.Number) + '/60s ' +
+    RealText(Shot.Width) + 'x' + RealText(Shot.Height) + ' scale=' + RealText(Shot.Scale) +
+    ' windowFocus=' + Flag(Shot.WindowFocused) + ' focus=' + Flag(Shot.HasFocus) +
+    ' redraw=' + Flag(Shot.NeedsRedraw) + ' wake=' + RealText(Shot.NextWakeup) +
+    ' page=' + Number(
+    State.Page
+  ) + ' drawer=' + Flag(State.Drawer) + ' palette=' + Flag(State.Palette) +
+    ' saving=' + Flag(
+    State.Buttons.Saving
+  ) + ' composerIndex=' + Number(State.Conversation.Selected) +
+    ' overlay=' + Flag(
+    State.Overlay <> Model.Overlay.Closed
+  ) + ' hoverCards=' + Number(Shot.HoverCards.Length()) +
+    ' messages=[' + Messages + ']'#10;
+  for C: Gui.Control in Shot.Controls do
+    Line := Line + C.Name + ' bounds=' + RealText(C.Area.X) + ',' + RealText(C.Area.Y) + ',' +
+      RealText(C.Area.Width) + ',' + RealText(C.Area.Height) + ' enabled=' + Flag(C.Enabled) +
+      ' focused=' + Flag(C.Focused) + #10;
+  end for;
+
+  discard File.AppendText(Path, Line).Unwrap();
+end procedure;
+
+// Mark the next controlled window or pilot in an ordered batch.
+public procedure Scenario(Name: string);
+begin
+  const Path: string := Target();
+  if Path <> '' then
+    discard File.AppendText(Path, 'scenario ' + Name + #10).Unwrap();
+  end if;
+end procedure;
+
+// Persist the last checked invariant before any subsequent assertion can fail.
+public procedure Checked(Label: string);
+begin
+  const Path: string := Target();
+  if Path <> '' then
+    discard File.AppendText(Path, 'checked ' + Label + #10).Unwrap();
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,125 @@
+// [Documentation](../README.md#data)
+
+unit Tests.DataGrid;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Gallery.Pages.DataGrid.State as Table;
+uses Gallery.Pages.DataGrid.Update as Actions;
+uses Shared.People as P;
+
+type State = Table.State;
+
+type Message = Table.Message;
+
+const Plain: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+
+function Send(S: State; Input: Console.Event): State;
+begin
+  return Actions.Update(S, Actions.InputFor(S, 'first', Input).Unwrap());
+end function;
+
+function Key(S: State; Code: Console.Key): State;
+begin
+  return Send(S, Console.Event.KeyPressed(Code, Plain));
+end function;
+
+function TypeIn(S: State; Text: string): State;
+begin
+  return Send(S, Console.Event.TextEntered(Text, Plain));
+end function;
+
+@Test.Fact
+procedure SelectionTracksPeopleAfterFilteringAndSorting();
+begin
+  const Start: State := Table.Ready(State());
+  const Filtered: State := Key(TypeIn(TypeIn(Start, '/'), 'dOcS'), Console.Key.Enter);
+  Assert.IsTrue((Filtered.Rows.Length() > 2) and (Filtered.Rows.Length() < P.Count));
+  const Shift: Console.Modifiers := Console.Modifiers(Shift := true, Alt := false, Ctrl := false);
+  const Range: State := Send(Filtered, Console.Event.KeyPressed(Console.Key.Down, Shift));
+  const Sorted: State := TypeIn(Range, 'n');
+  Assert.IsTrue(Sorted.Flags[Filtered.Rows[0]] and Sorted.Flags[Filtered.Rows[1]]);
+  Assert.IsTrue(not Sorted.Flags[Filtered.Rows[2]]);
+
+  const Ctrl: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := true);
+  const All: State := Send(Sorted, Console.Event.TextEntered('a', Ctrl));
+  const Restored: State := Key(All, Console.Key.Escape);
+  Assert.Equal(P.Count, Restored.Rows.Length());
+  for Id: int64 in Restored.Rows do
+    Assert.Equal(Restored.Data.Items[Id].Team = 'Docs', Restored.Flags[Id]);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ClickUsesFilteredOrderAndStartsANewRange();
+begin
+  const Start: State := Table.Ready(State());
+  const Filtered: State := Key(TypeIn(TypeIn(Start, '/'), 'Docs'), Console.Key.Enter);
+  const Checked: State := Actions.Update(Filtered, Message.Point(2, true));
+  Assert.IsTrue(Checked.Flags[Filtered.Rows[2]]);
+  const Moved: State := Actions.Update(Checked, Message.Point(5, false));
+  Assert.Equal(Checked.Flags, Moved.Flags);
+  Assert.Equal(5, Moved.Cursor);
+  const Shift: Console.Modifiers := Plain with
+    Shift := true;
+  end with;
+  const Range: State := Send(Moved, Console.Event.KeyPressed(Console.Key.Down, Shift));
+  Assert.IsTrue(Range.Flags[Filtered.Rows[5]] and Range.Flags[Filtered.Rows[6]]);
+  Assert.IsTrue(not Range.Flags[Filtered.Rows[4]]);
+end procedure;
+
+@Test.Fact
+procedure CancellingSearchRestoresTheCursorAndRange();
+begin
+  const Start: State := Key(Table.Ready(State()), Console.Key.PageDown);
+  const Shift: Console.Modifiers := Console.Modifiers(Shift := true, Alt := false, Ctrl := false);
+  const Range: State := Send(Start, Console.Event.KeyPressed(Console.Key.Down, Shift));
+  const Editing: State := Key(TypeIn(TypeIn(Range, '/'), 'q'), Console.Key.Tab);
+  Assert.IsTrue(Actions.IsEditing(Editing));
+  const Cancelled: State := Key(Editing, Console.Key.Escape);
+  Assert.Equal(Range.Cursor, Cancelled.Cursor);
+  Assert.Equal(Range.Anchor, Cancelled.Anchor);
+  Assert.Equal(Range.Flags, Cancelled.Flags);
+  Assert.Equal(Range.Rows, Cancelled.Rows);
+  Assert.Equal(Range.Query, Cancelled.Query);
+end procedure;
+
+@Test.Fact
+procedure EmptyFilterAndRenamingTheFinalMatchStayInBounds();
+begin
+  const Start: State := TypeIn(Table.Ready(State()), 'n');
+  const Edited: State := Key(
+    TypeIn(Actions.Update(Start, Message.Edit), 'Ada界'),
+    Console.Key.Enter
+  );
+  Assert.Equal('Ada界', Edited.Data.Items[Edited.Rows[Edited.Cursor]].Name);
+  const Found: State := Key(TypeIn(TypeIn(Edited, '/'), '界'), Console.Key.Enter);
+  Assert.Equal(1, Found.Rows.Length());
+  const NoneLeft: State := Key(
+    TypeIn(Actions.Update(Found, Message.Edit), 'Lee'),
+    Console.Key.Enter
+  );
+  Assert.Equal(0, NoneLeft.Rows.Length());
+  Assert.Equal(0, Key(NoneLeft, Console.Key.EndKey).Cursor);
+  Assert.IsTrue(not Actions.IsEditing(Actions.Update(NoneLeft, Message.Edit)));
+
+  const Search: State := TypeIn(TypeIn(NoneLeft, '/'), 'q');
+  const Cancelled: State := Key(Search, Console.Key.Escape);
+  Assert.Equal('界', Cancelled.Query);
+  Assert.Equal(P.Count, Key(Cancelled, Console.Key.Escape).Rows.Length());
+end procedure;
+
+@Test.Fact
+procedure TreeCursorSkipsHiddenChildren();
+begin
+  const Folded: State := Actions.Update(State(), Message.Open);
+  const Down: Console.Event := Console.Event.KeyPressed(Console.Key.Down, Plain);
+  const Moved: State := Actions.Update(Folded, Actions.InputFor(Folded, 'tree', Down).Unwrap());
+  Assert.Equal(4, Table.Tree(Moved)[Moved.TreeRow]);
+  Assert.IsTrue(Actions.Update(Moved, Message.Open).Details);
+end procedure;
+
+end unit;
+

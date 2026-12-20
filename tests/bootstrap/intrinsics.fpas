@@ -1,0 +1,49 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapIntrinsics;
+
+type Version = record
+  public Release: int64 := 42;
+end record;
+
+type StatusCheck = record
+  public IsOk: function(): boolean;
+end record;
+
+function Map(Code: int64): string;
+begin
+  return string.FromCodePoint(Code := Code);
+end function;
+
+function Accept(Use: function(Code: int64): string): string;
+begin
+  return Use(66);
+end function;
+
+begin
+  const Make: function(Code: int64): string := string.FromCodePoint;
+  const Explicit: function(Code: int64): string := string.FromCodePoint;
+  const Generated: array of string := array.Generate(1, string.FromCodePoint);
+  if (Version().Release <> 42) or (Map(65) <> 'A') or (Make(8364) <> #8_364)
+    or (Explicit(67) <> 'C') or (Accept(string.FromCodePoint) <> 'B') or (Generated <> [#0])
+  then
+    panic('Contextual field and Unicode intrinsic');
+  end if;
+
+  const Good: result of (int64, string) := Ok(7);
+  const Bad: result of (int64, string) := Error('problem');
+  if not Good.IsOk() or Bad.IsOk() or (Good.Unwrap() <> 7) then
+    panic('Result status and payload');
+  end if;
+  const Check: StatusCheck := StatusCheck(
+    IsOk := function(): boolean begin
+      return true;
+    end function
+  );
+  if not Check.IsOk() then
+    panic('Callable record field');
+  end if;
+end;
+
+end program;
+

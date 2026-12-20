@@ -1,0 +1,263 @@
+// [Documentation](../../../../docs/pascal/std/net/sockets.md)
+
+unit Std.Net.Sockets;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Net.Sockets.Native as Native;
+uses Std.Text.Utf8 as Utf8;
+
+// An endpoint with a numeric IPv4 or IPv6 literal and a host-order port.
+public type Endpoint = record
+  // Numeric IP literal, for example '127.0.0.1' or '::1'.
+  public Address: string;
+  // Port. Zero selects an available port when binding.
+  public Port: uint16;
+end record;
+
+// An owned TCP listener. Bind with using const and borrow it for Accept.
+public type TcpListener = Native.TcpListener;
+
+// An owned bidirectional TCP stream. Bind with using const.
+public type TcpStream = Native.TcpStream;
+
+// A failure to bind, connect, or transfer data.
+public type SocketError = Native.SocketError;
+
+// An owned UDP socket. Bind with using const and borrow it for datagram operations.
+public type UdpSocket = Native.UdpSocket;
+
+// One received UDP datagram.
+public type Datagram = record
+  // Numeric IP address and source port.
+  public Sender: Endpoint;
+  // Received data, limited by MaxBytes.
+  public Data: array of uint8;
+  // True if Data contains only a prefix of the datagram.
+  public Truncated: boolean;
+end record;
+
+// Bind At to a new TCP listener. For port zero, use LocalPort to read the selected port.
+public function ListenTcp(At: Endpoint): result of (TcpListener, SocketError);
+begin
+  return Native.ListenTcp(At.Address, cast At.Port as uint64);
+end function;
+
+// Return the port bound to Listener.
+public function LocalPort(Listener: TcpListener): result of (uint16, SocketError);
+ensures (Bound: result of (uint16, SocketError)): not Bound.IsOk() or (Bound.Unwrap() > 0);
+begin
+  const Port: uint64 := try Native.LocalPort(Listener);
+  return Ok(cast Port as uint16);
+end function;
+
+// Accept an incoming connection within TimeoutMs. Listener stays open.
+public function Accept(
+  Listener: TcpListener;
+  TimeoutMs: uint64
+): result of (TcpStream, SocketError);
+begin
+  return Native.Accept(Listener, TimeoutMs);
+end function;
+
+// A listener borrow for a scoped accept loop. Keep the listener open and serialize accepts.
+public type ListenerChannel = record
+  Token: uint64;
+
+  // Return an owned stream from Self or a socket error within TimeoutMs.
+  public function Accept(
+    Self: ListenerChannel;
+    TimeoutMs: uint64
+  ): result of (TcpStream, SocketError);
+  begin
+    return Native.SharedAccept(Self.Token, TimeoutMs);
+  end function;
+end record;
+
+// Borrow Listener for a task without transferring ownership.
+public function ShareListener(Listener: TcpListener): result of (ListenerChannel, SocketError);
+begin
+  return Ok(ListenerChannel(Token := try Native.ShareListener(Listener)));
+end function;
+
+// Connect to the numeric remote endpoint At within TimeoutMs.
+public function ConnectTcp(At: Endpoint; TimeoutMs: uint64): result of (TcpStream, SocketError);
+begin
+  return Native.ConnectTcp(At.Address, cast At.Port as uint64, TimeoutMs);
+end function;
+
+// Receive up to MaxBytes (1 through 65536) within TimeoutMs. An empty result means EOF.
+public function Read(
+  Stream: TcpStream;
+  MaxBytes: uint64;
+  TimeoutMs: uint64
+): result of (array of uint8, SocketError);
+ensures (Received: result of (array of uint8, SocketError)): not Received.IsOk()
+  or (cast Received.Unwrap().Length() as uint64 <= MaxBytes);
+begin
+  return Native.ReadBytes(Stream, MaxBytes, TimeoutMs);
+end function;
+
+// Send up to 65536 bytes from the start of Data within TimeoutMs. Return the accepted count.
+public function Write(
+  Stream: TcpStream;
+  Data: array of uint8;
+  TimeoutMs: uint64
+): result of (uint64, SocketError);
+ensures (Sent: result of (uint64, SocketError)): not Sent.IsOk()
+  or ((Sent.Unwrap() <= cast Data.Length() as uint64) and (Sent.Unwrap() <= 65536));
+begin
+  return Native.WriteBytes(Stream, Data, TimeoutMs);
+end function;
+
+// Send EOF to the peer. Keep the read direction open. Repeat safely after success.
+public function ShutdownWrite(Stream: TcpStream): result of (boolean, SocketError);
+ensures (Closed: result of (boolean, SocketError)): not Closed.IsOk() or Closed.Unwrap();
+begin
+  return Native.ShutdownWrite(Stream);
+end function;
+
+// Bind At to a new UDP socket. For port zero, use UdpLocalPort to read the selected port.
+public function BindUdp(At: Endpoint): result of (UdpSocket, SocketError);
+begin
+  return Native.BindUdp(At.Address, cast At.Port as uint64);
+end function;
+
+// Return the port bound to Socket.
+public function UdpLocalPort(Socket: UdpSocket): result of (uint16, SocketError);
+ensures (Bound: result of (uint16, SocketError)): not Bound.IsOk() or (Bound.Unwrap() > 0);
+begin
+  return Ok(cast (try Native.UdpLocalPort(Socket)) as uint16);
+end function;
+
+// Send Data as one UDP datagram to Destination within TimeoutMs.
+public function SendTo(
+  Socket: UdpSocket;
+  Destination: Endpoint;
+  Data: array of uint8;
+  TimeoutMs: uint64
+): result of (uint64, SocketError);
+ensures (Sent: result of (uint64, SocketError)): not Sent.IsOk()
+  or (Sent.Unwrap() = cast Data.Length() as uint64);
+begin
+  return Native.SendTo(
+    Socket,
+    Destination.Address,
+    cast Destination.Port as uint64,
+    Data,
+    TimeoutMs
+  );
+end function;
+
+// Receive one datagram within TimeoutMs, keeping at most MaxBytes (0 through 65535).
+public function ReceiveFrom(
+  Socket: UdpSocket;
+  MaxBytes: uint64;
+  TimeoutMs: uint64
+): result of (Datagram, SocketError);
+ensures (Received: result of (Datagram, SocketError)): not Received.IsOk()
+  or cast Received.Unwrap().Data.Length() as uint64 <= MaxBytes;
+begin
+  return Ok(Decode(try Native.ReceiveFrom(Socket, MaxBytes, TimeoutMs)));
+end function;
+
+function Decode(Packet: array of uint8): Datagram;
+begin
+  // The host validates the fixed header and its address length before returning.
+  const Header: int64 := 60;
+  const AddressBytes: array of uint8 := Arrays.Slice(Packet, 4, cast Packet[3] as int64);
+  const Port: uint16 := (cast Packet[1] as uint16 shl 8) or cast Packet[2] as uint16;
+  const Sender: Endpoint := Endpoint(Address := Utf8.Decode(AddressBytes).Unwrap(), Port := Port);
+  const Data: array of uint8 := Arrays.Slice(Packet, Header, Packet.Length() - Header);
+  return Datagram(Sender := Sender, Data := Data, Truncated := Packet[0] <> 0);
+end function;
+
+// A copyable view for tasks. The stream owner controls its lifetime.
+public type TcpChannel = record
+  Token: uint64;
+
+  // Read up to MaxBytes within TimeoutMs. An empty array indicates EOF.
+  public function Read(
+    Self: TcpChannel;
+    MaxBytes: uint64;
+    TimeoutMs: uint64
+  ): result of (array of uint8, SocketError);
+  ensures (Received: result of (array of uint8, SocketError)): not Received.IsOk()
+    or (cast Received.Unwrap().Length() as uint64 <= MaxBytes);
+  begin
+    return Native.SharedRead(Self.Token, MaxBytes, TimeoutMs);
+  end function;
+
+  // Send a prefix of Data within TimeoutMs and return the accepted count.
+  public function Write(
+    Self: TcpChannel;
+    Data: array of uint8;
+    TimeoutMs: uint64
+  ): result of (uint64, SocketError);
+  ensures (Sent: result of (uint64, SocketError)): not Sent.IsOk()
+    or ((Sent.Unwrap() <= cast Data.Length() as uint64) and (Sent.Unwrap() <= 65536));
+  begin
+    return Native.SharedWrite(Self.Token, Data, TimeoutMs);
+  end function;
+
+  // Close the write direction and keep reading.
+  public function ShutdownWrite(Self: TcpChannel): result of (boolean, SocketError);
+  ensures (Closed: result of (boolean, SocketError)): not Closed.IsOk() or Closed.Unwrap();
+  begin
+    return Native.SharedShutdown(Self.Token);
+  end function;
+end record;
+
+// Borrow Stream for concurrent reads and writes without transferring ownership.
+public function ShareTcp(Stream: TcpStream): result of (TcpChannel, SocketError);
+ensures (Shared: result of (TcpChannel, SocketError)): not Shared.IsOk() or Shared.Unwrap().Token <>
+  0;
+begin
+  return Ok(TcpChannel(Token := try Native.ShareTcp(Stream)));
+end function;
+
+// A copyable view for tasks. Closing the owner invalidates all copies.
+public type UdpChannel = record
+  Token: uint64;
+
+  // Send Data to Destination within TimeoutMs and return the datagram size.
+  public function SendTo(
+    Self: UdpChannel;
+    Destination: Endpoint;
+    Data: array of uint8;
+    TimeoutMs: uint64
+  ): result of (uint64, SocketError);
+  ensures (Sent: result of (uint64, SocketError)): not Sent.IsOk()
+    or (Sent.Unwrap() = cast Data.Length() as uint64);
+  begin
+    return Native.SharedSend(
+      Self.Token,
+      Destination.Address,
+      cast Destination.Port as uint64,
+      Data,
+      TimeoutMs
+    );
+  end function;
+
+  // Receive one datagram within TimeoutMs. Keep its sender and up to MaxBytes.
+  public function ReceiveFrom(
+    Self: UdpChannel;
+    MaxBytes: uint64;
+    TimeoutMs: uint64
+  ): result of (Datagram, SocketError);
+  ensures (Received: result of (Datagram, SocketError)): not Received.IsOk()
+    or cast Received.Unwrap().Data.Length() as uint64 <= MaxBytes;
+  begin
+    return Ok(Decode(try Native.SharedReceive(Self.Token, MaxBytes, TimeoutMs)));
+  end function;
+end record;
+
+// Borrow Socket for concurrent sends and receives without transferring ownership.
+public function ShareUdp(Socket: UdpSocket): result of (UdpChannel, SocketError);
+ensures (Shared: result of (UdpChannel, SocketError)): not Shared.IsOk() or Shared.Unwrap().Token <>
+  0;
+begin
+  return Ok(UdpChannel(Token := try Native.ShareUdp(Socket)));
+end function;
+
+end unit;
+

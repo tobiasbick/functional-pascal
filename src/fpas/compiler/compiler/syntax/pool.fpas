@@ -1,0 +1,126 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#syntax)
+
+unit Compiler.Syntax.Pool;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Number of nodes in each page.
+public const PageSize: int64 := 16;
+
+// A file's nodes in fixed-size pages. A node ID stays valid for the life of the tree.
+public type Pool = record
+  // Completed node pages.
+  public Pages: array of array of Nodes.Node := [];
+  // Number of allocated node IDs.
+  public Count: int64 := 0;
+end record;
+
+// A file heading and its direct uses items.
+public type Header = record
+  // Program or unit category.
+  public Kind: Nodes.FileKind := Nodes.FileKind.InvalidFile;
+  // The program or qualified unit name.
+  public Name: string := '';
+  // Byte range of the complete name.
+  public Range: Nodes.Span := Nodes.Span(StartByte := 0, EndByte := 0);
+  // Uses items in source order.
+  public UsesItems: array of Nodes.UsesItem := [];
+  // Whether the header also includes the uses clauses.
+  public IncludesUses: boolean := false;
+  // Byte after the heading or last uses clause, where parsing resumes.
+  public Past: int64 := 0;
+  // Diagnostics collected while parsing the heading and uses clauses.
+  public Problems: array of Diagnostics.Diagnostic := [];
+end record;
+
+// Parsed syntax and its source. Root stores the file's declaration and body children.
+public type SyntaxFile = record
+  // Original source and directive-prepared lexical bytes.
+  public Document: Directives.Document;
+  // Program or unit heading and its imports.
+  public Heading: Header;
+  // Pool of declaration, statement, expression, type, pattern, and contract nodes.
+  public Tree: Pool;
+  // Root with the top-level declarations and optional program block in source order.
+  public Root: int64;
+  // Program block ID, or -1 for a unit.
+  public ProgramBody: int64 := -1;
+  // Syntax diagnostics, in source order of detection.
+  public ParseDiagnostics: array of Diagnostics.Diagnostic := [];
+end record;
+
+// Return the node with ID Id, which must be in the pool.
+public function Read(Tree: Pool; Id: int64): Nodes.Node;
+begin
+  return Tree.Pages[Id shr 4][Id and 15];
+end function;
+
+// Return the first child of Item of the requested Kind, or -1 when absent.
+public function ChildOf(Tree: Pool; Item: Nodes.Node; Kind: Nodes.Kind): int64;
+begin
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Detail: Nodes.Node := Read(Tree, Child);
+    if Detail.Tag = Kind then
+      return Child;
+    end if;
+
+    Child := Detail.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+// Return the where requirements of Parameter in Declaration, in source order.
+public function Requirements(
+  Tree: Pool;
+  Declaration: Nodes.Node;
+  Parameter: Nodes.Node
+): array of int64;
+begin
+  var Bounds: array of int64 := [];
+  var Id: int64 := Declaration.FirstChild;
+  while Id >= 0 do
+    const Clause: Nodes.Node := Read(Tree, Id);
+    if (Clause.Tag = Nodes.Kind.Conformance) and (Clause.Name = Parameter.Name) then
+      var Child: int64 := Clause.FirstChild;
+      while Child >= 0 do
+        Bounds := Bounds + [Child];
+        Child := Read(Tree, Child).NextSibling;
+      end while;
+    end if;
+
+    Id := Clause.NextSibling;
+  end while;
+
+  return Bounds;
+end function;
+
+function IsSelector(Tag: Nodes.Kind): boolean;
+begin
+  return Tag in [Nodes.Kind.Call, Nodes.Kind.Member, Nodes.Kind.Index, Nodes.Kind.Slice];
+end function;
+
+// Return the selectors through Id in evaluation order.
+public function Selectors(Tree: Pool; Id: int64): array of int64;
+begin
+  var Count: int64 := 0;
+  var Current: int64 := Id;
+  while IsSelector(Read(Tree, Current).Tag) do
+    Count := Count + 1;
+    Current := Read(Tree, Current).FirstChild;
+  end while;
+  var Order: array of int64 := array.CreateFilled(Count, Id);
+  Current := Id;
+  for At: int64 := Count - 1 downto 0 do
+    Order[At] := Current;
+    Current := Read(Tree, Current).FirstChild;
+  end for;
+
+  return Order;
+end function;
+
+end unit;
+

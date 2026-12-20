@@ -1,0 +1,42 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Cases;
+
+const Small: uint8 := 2;
+
+var Calls: int64 := 0;
+
+function SelectValue(): uint8;
+begin
+  Calls := Calls + 1;
+  return 5;
+end function;
+
+begin
+  var Outcome: string := '';
+  case SelectValue() of
+    when Small, (2 + 2):
+      panic('wrong label');
+    when 4..6 if false:
+      panic('guard evaluated false');
+    when const Match: uint8 if Match > 4:
+      Outcome := 'guarded';
+    else
+      panic('fallback');
+  end case;
+
+  const MatchText: boolean := case Outcome of
+    when 'guarded': true;
+    else false;
+  end case;
+  const Chosen: uint8 := case MatchText of
+    when false: 1;
+    when true: 2;
+  end case;
+  if (Calls <> 1) or (Chosen <> 2) then
+    panic('case evaluation');
+  end if;
+end;
+
+end program;
+

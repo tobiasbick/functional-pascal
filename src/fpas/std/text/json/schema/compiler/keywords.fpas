@@ -1,0 +1,277 @@
+// [Documentation](../../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Compiler.Keywords;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Decimal as Decimal;
+uses Std.Text.Json.Schema.Model as Model;
+uses Std.Text.Regex as Regex;
+uses Std.Text.Strings as Strings;
+
+// Check whether a Draft 2020-12 vocabulary URI is supported by this implementation.
+public function IsKnownVocabulary(UriText: string): boolean;
+begin
+  return (UriText = 'https://json-schema.org/draft/2020-12/vocab/core')
+    or (UriText = 'https://json-schema.org/draft/2020-12/vocab/applicator')
+    or (UriText = 'https://json-schema.org/draft/2020-12/vocab/unevaluated')
+    or (UriText = 'https://json-schema.org/draft/2020-12/vocab/validation')
+    or (UriText = 'https://json-schema.org/draft/2020-12/vocab/meta-data')
+    or (UriText = 'https://json-schema.org/draft/2020-12/vocab/format-annotation')
+    or (UriText = 'https://json-schema.org/draft/2020-12/vocab/format-assertion')
+    or (UriText = 'https://json-schema.org/draft/2020-12/vocab/content');
+end function;
+
+// Validate $vocabulary object: reject unknown required vocabularies (value = true).
+public function CheckVocabulary(
+  Doc: Json.JsonDocument;
+  NodeIndex: int64;
+  Location: string
+): result of (boolean, Model.SchemaError);
+begin
+  case Doc.GetNode(NodeIndex).Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      for I: int64 := 0 to Keys.Length() - 1 do
+        case Doc.GetNode(Values[I]).Value of
+          when Json.JsonValue.BoolValue(const Required: boolean):
+            if Required and (not IsKnownVocabulary(Keys[I])) then
+              return Error(
+                Model.SchemaError.UnsupportedFeature(
+                  Location,
+                  '$vocabulary',
+                  'Required vocabulary is not supported: ' + Keys[I]
+                )
+              );
+            end if;
+          when Json.JsonValue.NullValue, Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+            return Error(
+              Model.SchemaError.InvalidSchema(
+                Location,
+                '$vocabulary',
+                'Vocabulary entries must be boolean values'
+              )
+            );
+        end case;
+      end for;
+
+      return Ok(true);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      return Error(
+        Model.SchemaError.InvalidSchema(Location, '$vocabulary', '$vocabulary must be an object')
+      );
+  end case;
+end function;
+
+// Parse a single JSON Schema type name into its TypeMask bit.
+public function TypeNameBit(Name: string): option of int64;
+begin
+  if Name = 'null' then
+    return Some(Model.TypeNullBit());
+  elsif Name = 'boolean' then
+    return Some(Model.TypeBooleanBit());
+  elsif Name = 'object' then
+    return Some(Model.TypeObjectBit());
+  elsif Name = 'array' then
+    return Some(Model.TypeArrayBit());
+  elsif Name = 'number' then
+    return Some(Model.TypeNumberBit());
+  elsif Name = 'string' then
+    return Some(Model.TypeStringBit());
+  elsif Name = 'integer' then
+    return Some(Model.TypeIntegerBit());
+  end if;
+
+  return None;
+end function;
+
+// Parse 'type' keyword (string or non-empty unique array of type strings).
+public function ParseTypeMask(
+  Doc: Json.JsonDocument;
+  NodeIndex: int64;
+  Location: string
+): result of (int64, Model.SchemaError);
+begin
+  case Doc.GetNode(NodeIndex).Value of
+    when Json.JsonValue.StringValue(const Name: string):
+      case TypeNameBit(Name) of
+        when Some(const Bit: int64):
+          return Ok(Bit);
+        when None:
+          return Error(
+            Model.SchemaError.InvalidSchema(Location, 'type', 'Unknown JSON Schema type: ' + Name)
+          );
+      end case;
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      if Items.Length() = 0 then
+        return Error(
+          Model.SchemaError.InvalidSchema(Location, 'type', 'type array must not be empty')
+        );
+      end if;
+
+      var Mask: int64 := 0;
+      for ItemIdx: int64 in Items do
+        case Doc.GetNode(ItemIdx).Value of
+          when Json.JsonValue.StringValue(const Name: string):
+            case TypeNameBit(Name) of
+              when Some(const Bit: int64):
+                if (Mask and Bit) <> 0 then
+                  return Error(
+                    Model.SchemaError.InvalidSchema(
+                      Location,
+                      'type',
+                      'Duplicate entry in type array: ' + Name
+                    )
+                  );
+                end if;
+
+                Mask := Mask or Bit;
+              when None:
+                return Error(
+                  Model.SchemaError.InvalidSchema(
+                    Location,
+                    'type',
+                    'Unknown JSON Schema type: ' + Name
+                  )
+                );
+            end case;
+          when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+            return Error(
+              Model.SchemaError.InvalidSchema(
+                Location,
+                'type',
+                'type array elements must be strings'
+              )
+            );
+        end case;
+      end for;
+
+      return Ok(Mask);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(
+        Model.SchemaError.InvalidSchema(
+          Location,
+          'type',
+          'type must be a string or an array of strings'
+        )
+      );
+  end case;
+end function;
+
+// Parse a required exact decimal number keyword.
+public function ParseDecimalKeyword(
+  Doc: Json.JsonDocument;
+  NodeIndex: int64;
+  Location: string;
+  Keyword: string
+): result of (Decimal.Number, Model.SchemaError);
+begin
+  case Doc.GetNode(NodeIndex).Value of
+    when Json.JsonValue.NumberValue(const Text: string):
+      case Decimal.Parse(Text) of
+        when Some(const Num: Decimal.Number):
+          return Ok(Num);
+        when None:
+          return Error(
+            Model.SchemaError.InvalidSchema(Location, Keyword, Keyword + ' is not a valid number')
+          );
+      end case;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(
+        Model.SchemaError.InvalidSchema(Location, Keyword, Keyword + ' must be a number')
+      );
+  end case;
+end function;
+
+// Parse a non-negative integer keyword (accepts 1 and 1.0 per Draft 2020-12).
+public function ParseNonNegIntKeyword(
+  Doc: Json.JsonDocument;
+  NodeIndex: int64;
+  Location: string;
+  Keyword: string
+): result of (int64, Model.SchemaError);
+begin
+  const Num: Decimal.Number := try ParseDecimalKeyword(Doc, NodeIndex, Location, Keyword);
+  case Decimal.ToNonNegativeInt(Num) of
+    when Some(const Value: int64):
+      return Ok(Value);
+    when None:
+      return Error(
+        Model.SchemaError.InvalidSchema(
+          Location,
+          Keyword,
+          Keyword + ' must be a non-negative integer'
+        )
+      );
+  end case;
+end function;
+
+// Parse an array of unique strings (for 'required' and 'dependentRequired' values).
+public function ParseStringArray(
+  Doc: Json.JsonDocument;
+  NodeIndex: int64;
+  Location: string;
+  Keyword: string
+): result of (array of string, Model.SchemaError);
+begin
+  case Doc.GetNode(NodeIndex).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      var Out: ArrayList.Buffer of string := ArrayList.Empty();
+      for ItemIdx: int64 in Items do
+        case Doc.GetNode(ItemIdx).Value of
+          when Json.JsonValue.StringValue(const Text: string):
+            ArrayList.Append(var Out, Text);
+          when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+            return Error(
+              Model.SchemaError.InvalidSchema(
+                Location,
+                Keyword,
+                Keyword + ' elements must be strings'
+              )
+            );
+        end case;
+      end for;
+
+      return Ok(ArrayList.Finish(Out));
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(
+        Model.SchemaError.InvalidSchema(Location, Keyword, Keyword + ' must be an array of strings')
+      );
+  end case;
+end function;
+
+// Compile a regular expression for pattern or patternProperties, distinguishing unsupported syntax and limits.
+public function CompileRegex(
+  Source: string;
+  Location: string;
+  Keyword: string
+): result of (Regex.Pattern, Model.SchemaError);
+begin
+  case Regex.Compile(Source) of
+    when Ok(const Pat: Regex.Pattern):
+      return Ok(Pat);
+    when Error(const Err: Regex.RegexError):
+      case Err of
+        when Regex.RegexError.Limit(_, const Msg: string):
+          return Error(Model.SchemaError.LimitExceeded(Location, Keyword + ': ' + Msg));
+        when Regex.RegexError.Invalid(_, const Msg: string):
+          const Lower: string := Strings.LowerAscii(Msg);
+          if (Strings.IndexOf(Lower, 'unsupported') <> None)
+            or (Strings.IndexOf(Lower, 'expected a noncapturing or named group') <> None)
+            or (Strings.IndexOf(Lower, 'unknown unicode general category') <> None)
+            or (Strings.IndexOf(Lower, 'lookaround') <> None)
+            or (Strings.IndexOf(Lower, 'backreference') <> None)
+          then
+            return Error(
+              Model.SchemaError.UnsupportedFeature(Location, Keyword, Msg)
+            );
+          end if;
+
+          return Error(Model.SchemaError.InvalidSchema(Location, Keyword, Msg));
+        when Regex.RegexError.Replacement(_, const Msg: string):
+          return Error(Model.SchemaError.InvalidSchema(Location, Keyword, Msg));
+      end case;
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,105 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Symbols.Routines;
+
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// A binding copied from an enclosing callable into a closure.
+public type CaptureInfo = record
+  // Binding name as seen inside the closure.
+  public Name: string;
+  // Register index holding the captured value outside the closure.
+  public OuterSlot: int64;
+  // Type layout of the captured value.
+  public ValueType: int64;
+  // Known callable origin used for indirect-call analysis.
+  public CallableOrigin: int64;
+end record;
+
+// Concrete routine signature and capture metadata keyed by function slot.
+public type RoutineInfo = record
+  // Result layout, including the void layout for procedures.
+  public ResultType: int64;
+  // Names in parameter order for named argument resolution.
+  public ParameterNames: array of string := [];
+  // Layouts in parameter order.
+  public ParameterTypes: array of int64;
+  // Passing modes in parameter order.
+  public ParameterModes: array of int64 := [];
+  // Bindings captured from enclosing scopes in register order.
+  public Captures: array of CaptureInfo := [];
+  // Whether the routine is declared inside another callable.
+  public IsNested: boolean := false;
+end record;
+
+// Parsed routine declaration header and source locations.
+public type RoutineHeading = record
+  // Declared name, empty for an anonymous heading.
+  public Name: string;
+  // Byte offset of the heading's name or anonymous declaration start.
+  public Start: int64;
+  // Byte offsets of parameter names in declaration order.
+  public ParamStarts: array of int64;
+  // Parameter names in declaration order.
+  public ParamNames: array of string;
+  // Parameter type layouts in declaration order.
+  public ParamTypes: array of int64;
+  // Parameter passing modes in declaration order.
+  public ParamModes: array of int64 := [];
+  // Declared result layout, or void for a procedure.
+  public ResultType: int64;
+end record;
+
+var Routines: Maps.Table of (int64, RoutineInfo) := Maps.Empty(Maps.HashInt64);
+
+// Register slot Index with result type Returned, ParameterNames, parameter type layouts
+// Parameters, and ParameterModes.
+public procedure RecordRoutine(
+  Index: int64;
+  Returned: int64;
+  ParameterNames: array of string;
+  Parameters: array of int64;
+  ParameterModes: array of int64
+);
+begin
+  Maps.Set(
+    var Routines, Index, RoutineInfo(
+      ResultType := Returned, ParameterNames := ParameterNames,
+      ParameterTypes := Parameters, ParameterModes := ParameterModes
+    )
+  );
+end procedure;
+
+// Return the concrete routine descriptor at function slot Index.
+public function RoutineOf(Index: int64): RoutineInfo;
+begin
+  case Maps.TryGet(Routines, Index) of
+    when Some(const Found: RoutineInfo):
+      return Found;
+    when None:
+      Origin.Fail('Unknown routine slot');
+  end case;
+end function;
+
+// Mark Slot as nested and record its Captures.
+public procedure SetNestedRoutine(Slot: int64; Captures: array of CaptureInfo);
+begin
+  const Current: RoutineInfo := RoutineOf(Slot);
+  Maps.Set(
+    var Routines, Slot, Current with
+      IsNested := true;
+      Captures := Captures;
+    end with
+  );
+end procedure;
+
+// Clear the routine descriptors.
+public procedure Reset();
+begin
+  Routines := Maps.Empty(Maps.HashInt64);
+end procedure;
+
+end unit;
+

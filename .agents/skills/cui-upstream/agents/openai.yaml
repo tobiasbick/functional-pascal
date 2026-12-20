@@ -1,0 +1,4 @@
+interface:
+  display_name: "CUI Upstream"
+  short_description: "Verify CUI defects and prepare upstream reports"
+  default_prompt: "Use $cui-upstream to verify the selected CUI bug, check existing reports and prepare a local draft."

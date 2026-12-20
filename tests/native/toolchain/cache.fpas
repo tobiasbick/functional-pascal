@@ -1,0 +1,196 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Toolchain.Cache;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Records(Root: string; Suffix: string): int64;
+begin
+  var Count: int64 := 0;
+  for Item: string in Dir.List(Root).Unwrap() do
+    if Paths.Extension(Item, Paths.NativeStyle()) = Suffix then
+      Count := Count + 1;
+    end if;
+  end for;
+
+  return Count;
+end function;
+
+// A negative header byte matches any value in that position.
+function ContainsHeader(Data: array of uint8; Header: array of int64): boolean;
+begin
+  for At: int64 := 0 to Data.Length() - Header.Length() do
+    if cast Data[At] as int64 = Header[0] then
+      var Match: boolean := true;
+      for Index: int64 := 1 to Header.Length() - 1 do
+        if (Header[Index] >= 0) and (cast Data[At + Index] as int64 <> Header[Index]) then
+          Match := false;
+          break;
+        end if;
+      end for;
+
+      if Match then
+        return true;
+      end if;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+procedure CheckNativeRecords(Root: string; Suffix: string);
+begin
+#if target.os = 'windows'
+  const Header: array of int64 := [77, 90];
+#else
+  const Header: array of int64 := [127, 69, 76, 70, 2, 1, 1];
+#endif
+  const Ir: array of int64 := [70, 80, 73, 82, -1, 0, 0, 0];
+  for Item: string in Dir.List(Root).Unwrap() do
+    if Paths.Extension(Item, Paths.NativeStyle()) = Suffix then
+      const Data: array of uint8 := File.ReadBytes(Harness.Join(Root, Item)).Unwrap();
+      Assert.IsTrue(ContainsHeader(Data, Header));
+      Assert.IsFalse(ContainsHeader(Data, Ir));
+    end if;
+  end for;
+end procedure;
+
+function Main(Text: string): string;
+begin
+  return 'program Main; uses Std.Console as Console; begin Console.Write(''' + Text +
+    '''); end; end program;';
+end function;
+
+@Test.Fact
+procedure DeletedCacheRebuildsOwnedOutputAndProtectsOtherFiles();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Work.Directory, 'source');
+  discard Dir.Create(Source).Unwrap();
+  Harness.Write(Source, 'main.fpas', Main('first'));
+  const Args: array of string := ['build', '--json', 'source/main.fpas', 'app.exe'];
+  const Cache: string := Harness.Join(Source, '.build');
+  const Output: string := Harness.Join(Work.Directory, 'app.exe');
+  discard Harness.Compiler(Work.Directory, Args, 0);
+  Assert.Equal(1, Records(Cache, '.build'));
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, '.build')).Unwrap());
+
+  discard Dir.DeleteTree(Cache).Unwrap();
+  Harness.Write(Source, 'main.fpas', Main('second'));
+  Assert.ContainsText('"built"', Harness.Compiler(Work.Directory, Args, 0).Output);
+  Harness.Run(Work.Directory, 'app.exe', [], 0, 'second', []);
+  Assert.ContainsText('"reused"', Harness.Compiler(Work.Directory, Args, 0).Output);
+
+  discard Dir.DeleteTree(Cache).Unwrap();
+  Harness.Write(Source, 'other.fpas', Main('other'));
+  const Foreign: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'source/other.fpas', 'app.exe'],
+    1
+  );
+  Assert.ContainsText('FPAS cannot verify', Foreign.Diagnostic);
+  var Edited: array of uint8 := File.ReadBytes(Output).Unwrap();
+  Edited[2] := Edited[2] xor cast 1 as uint8;
+  discard File.WriteBytes(Output, Edited).Unwrap();
+  Assert.ContainsText('FPAS cannot verify', Harness.Compiler(Work.Directory, Args, 1).Output);
+  Assert.Equal(Edited, File.ReadBytes(Output).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure WorkspaceCacheOwnsMemberBuildsAndSavedTests();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in ['one', 'two'] do
+    const Member: string := Harness.Join(Work.Directory, Name);
+    discard Dir.Create(Member).Unwrap();
+    Harness.Write(Member, 'main.fpas', Main(Name));
+    Harness.Write(
+      Member, 'suite.fpasproj',
+      '{"version":1,"name":"suite","kind":"tests","entries":["main.fpas"],"cacheDir":"local/cache"}'
+    );
+  end for;
+  const Members: string := '"projects":["one/suite.fpasproj","two/suite.fpasproj"]}';
+  Harness.Write(Work.Directory, 'all.workspace', '{"version":1,' + Members);
+  const Build: array of string := ['build', '--json', 'all.workspace'];
+  const Run: array of string := ['test', 'all.workspace'];
+  const Reuse: array of string := ['test', '--no-build', 'all.workspace'];
+  const Default: string := Harness.Join(Work.Directory, '.build');
+  discard Harness.Compiler(Work.Directory, Build, 0);
+  Assert.Equal(2, Records(Default, '.build'));
+  discard Harness.Compiler(Work.Directory, Run, 0);
+  Assert.Equal(2, Records(Default, '.tests'));
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'one/local')).Unwrap());
+
+  Harness.Write(
+    Work.Directory,
+    'all.workspace',
+    '{"version":1,"cacheDir":"shared/nested",' + Members
+  );
+  discard Harness.Compiler(Work.Directory, Reuse, 1);
+  const Fresh: Harness.Execution := Harness.Compiler(Work.Directory, Build, 0);
+  Assert.DoesNotContainText('"reused"', Fresh.Output);
+  discard Harness.Compiler(Work.Directory, Run, 0);
+  Assert.ContainsText('2 passed', Harness.Compiler(Work.Directory, Reuse, 0).Output);
+  const FromMember: Harness.Execution := Harness.Compiler(
+    Harness.Join(Work.Directory, 'one'),
+    ['test', '--no-build', '../all.workspace'],
+    0
+  );
+  Assert.ContainsText('2 passed', FromMember.Output);
+  const Shared: string := Harness.Join(Work.Directory, 'shared/nested');
+  Assert.Equal(2, Records(Shared, '.build'));
+  Assert.Equal(2, Records(Shared, '.tests'));
+  CheckNativeRecords(Shared, '.tests');
+
+  discard Harness.Compiler(Work.Directory, ['build', 'one/suite.fpasproj'], 0);
+  discard Harness.Compiler(Work.Directory, ['test', 'one/suite.fpasproj'], 0);
+  const Local: string := Harness.Join(Work.Directory, 'one/local/cache');
+  Assert.Equal(1, Records(Local, '.build'));
+  Assert.Equal(1, Records(Local, '.tests'));
+end procedure;
+
+@Test.Fact
+procedure DebugUsesCacheBesideInputOrInProjectDirectoryOverride();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Member: string := Harness.Join(Work.Directory, 'member');
+  discard Dir.Create(Member).Unwrap();
+  Harness.Write(Member, 'main.fpas', Main('debug'));
+  Harness.Write(
+    Member, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","cacheDir":"custom/debug"}'
+  );
+  discard Harness.Compiler(
+    Work.Directory,
+    ['debug', 'member/main.fpas', '--command', 'continue'],
+    0
+  );
+  discard Harness.Compiler(
+    Work.Directory,
+    ['debug', 'member/app.fpasproj', '--command', 'continue'],
+    0
+  );
+  Assert.Equal(1, Records(Harness.Join(Member, '.build'), '.debug'));
+  const Cache: string := Harness.Join(Member, 'custom/debug');
+  Assert.Equal(1, Records(Cache, '.debug'));
+  CheckNativeRecords(Cache, '.debug');
+  discard Harness.Compiler(
+    Work.Directory,
+    ['debug', 'member/app.fpasproj', '--command', 'continue'],
+    0
+  );
+  discard Harness.Compiler(Work.Directory, ['profile', 'member/app.fpasproj'], 0);
+  discard Harness.Compiler(Work.Directory, ['profile', 'member/app.fpasproj'], 0);
+  Assert.Equal(1, Records(Cache, '.profile'));
+  CheckNativeRecords(Cache, '.profile');
+end procedure;
+
+end unit;
+

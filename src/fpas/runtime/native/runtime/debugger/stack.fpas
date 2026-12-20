@@ -1,0 +1,388 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-debugger.md)
+
+unit Native.Runtime.Debugger.Stack;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Debugger.Commands as Commands;
+uses Native.Runtime.Debugger.Events as Events;
+uses Native.Runtime.FrameLocation as Trace;
+uses Native.Runtime.Index as HeapIndex;
+uses Native.Runtime.Json as Json;
+uses Native.Runtime.Numbers.Display as NumberText;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Collect up to 64 mapped frames from Execution and the executions joining it.
+@Rt.Routine
+public function Collect(Execution: Mem.Address; Stack: Mem.Address): uint64;
+begin
+  var Count: uint64 := cast 0 as uint64;
+  var Current: Mem.Address := Execution;
+  while Current <> Mem.NullAddress do
+    var Frame: Mem.Address := Mem.LoadAddress(Current, Layout.ExecutionFrames);
+    while Frame <> Mem.NullAddress do
+      if Mem.LoadAddress(Frame, Layout.FrameLayout) <> Mem.NullAddress then
+        Mem.StoreAddress(Stack, Count * cast 8 as uint64, Frame);
+        Count := Count + cast 1 as uint64;
+        if Count = cast 64 as uint64 then
+          return Count;
+        end if;
+      end if;
+
+      Frame := Mem.LoadAddress(Frame, Layout.FramePrevious);
+    end while;
+
+    Current := Mem.LoadAddress(Current, Layout.ExecutionParent);
+  end while;
+
+  return Count;
+end function;
+
+// Write a stack event for the currently stopped Execution.
+@Rt.Routine
+public procedure Report(Session: Mem.Address; Execution: Mem.Address);
+begin
+  const Stack: Mem.Address := Addressing.At(Session, Layout.DebugStack);
+  const Count: uint64 := Collect(Execution, Stack);
+  const Out: Mem.Address := Mem.LoadAddress(Session, Layout.DebugOutput);
+  const Location: Mem.Address := Addressing.At(Session, Layout.DebugLocation);
+  const Scratch: Mem.Address := Addressing.At(Session, Layout.DebugScratch);
+  Text.Append(Out, Mem.Text('{"event":"stack","frames":['));
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    Mem.Zero(Location, Layout.TraceFrameSize);
+    discard Trace.Get(Mem.LoadAddress(Stack, Index * cast 8 as uint64), Location);
+    if Index <> cast 0 as uint64 then
+      Text.AppendByte(Out, cast 44 as uint8);
+    end if;
+
+    Text.Append(Out, Mem.Text('{"frame":'));
+    Text.AppendDecimal(Out, Index);
+    Text.AppendByte(Out, cast 44 as uint8);
+    Events.LocationFields(Out, Location, Scratch);
+    Text.AppendByte(Out, cast 125 as uint8);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Text.Append(Out, Mem.Text(']}'));
+  Events.Emit(Session, Out);
+end procedure;
+
+@Rt.Routine
+function DebugKind(Kind: uint64): Mem.Address;
+begin
+  if (Kind = Layout.KindArray) or (Kind = Layout.KindReferenceArray) then
+    return Mem.Text('array');
+  end if;
+
+  if Kind = Layout.KindRecord then
+    return Mem.Text('record');
+  end if;
+
+  if Kind = Layout.KindClosure then
+    return Mem.Text('routine');
+  end if;
+
+  if Kind = Layout.KindVariant then
+    return Mem.Text('variant');
+  end if;
+
+  if Kind = Layout.KindFile then
+    return Mem.Text('resource');
+  end if;
+
+  if Kind = Layout.KindDict then
+    return Mem.Text('dictionary');
+  end if;
+
+  if Kind = Layout.KindPlace then
+    return Mem.Text('place');
+  end if;
+
+  if Kind = Layout.KindBorrow then
+    return Mem.Text('borrow');
+  end if;
+
+  if Kind = Layout.KindNumber then
+    return Mem.Text('number');
+  end if;
+
+  return Mem.Text('managed');
+end function;
+
+@Rt.Routine
+procedure StringValue(
+  Out: Mem.Address;
+  ObjectAddress: Mem.Address;
+  Length: uint64;
+  Scratch: Mem.Address
+);
+begin
+  const Bytes: Mem.Address := Objects.Fields(ObjectAddress);
+  var Preview: uint64 := Length;
+  if Preview > cast 256 as uint64 then
+    Preview := cast 256 as uint64;
+    while (Preview > cast 0 as uint64) and ((Mem.LoadU8(
+      Bytes,
+      Preview
+    ) and cast 192 as uint8) = cast 128 as uint8) do
+      Preview := Preview - cast 1 as uint64;
+    end while;
+  end if;
+
+  Text.Append(Out, Mem.Text('"kind":"string","value":'));
+  Json.Span(Out, Bytes, Preview, Scratch);
+  if Preview <> Length then
+    Text.Append(Out, Mem.Text(',"truncated":true'));
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure ManagedValue(Out: Mem.Address; Heap: Mem.Address; Value: uint64; Scratch: Mem.Address);
+begin
+  const ObjectAddress: Mem.Address := HeapIndex.Lookup(Heap, Value);
+  if ObjectAddress = Mem.NullAddress then
+    Text.Append(Out, Mem.Text('"kind":"unavailable","value":null'));
+    return;
+  end if;
+  const Kind: uint64 := Objects.Kind(ObjectAddress);
+  const Length: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectLength);
+  if Kind = Layout.KindString then
+    StringValue(Out, ObjectAddress, Length, Scratch);
+    return;
+  end if;
+
+  Text.Append(Out, Mem.Text('"kind":'));
+  Json.Quote(Out, DebugKind(Kind), Scratch);
+  Text.Append(Out, Mem.Text(',"value":null'));
+  if (Kind = Layout.KindArray) or (Kind = Layout.KindReferenceArray) or (Kind = Layout.KindRecord)
+    or (Kind = Layout.KindDict) or (Kind = Layout.KindVariant)
+  then
+    Text.Append(Out, Mem.Text(',"length":'));
+    Text.AppendDecimal(
+      Out, if Kind = Layout.KindDict then
+        Length div cast 2 as uint64
+      else
+        Length
+      end if
+    );
+  end if;
+
+  if Kind = Layout.KindVariant then
+    Text.Append(Out, Mem.Text(',"tag":'));
+    Text.AppendDecimal(Out, Objects.ReadU32(ObjectAddress, Layout.ObjectTag));
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure BindingValue(
+  Out: Mem.Address;
+  Heap: Mem.Address;
+  TypeId: uint64;
+  Value: uint64;
+  Scratch: Mem.Address
+);
+begin
+  if TypeId = cast 4294967295 as uint64 then
+    Text.Append(Out, Mem.Text('"kind":"borrow","value":null'));
+  elsif TypeId = cast 1 as uint64 then
+    Text.Append(
+      Out, if Value = cast 0 as uint64 then
+        Mem.Text('"kind":"boolean","value":false')
+      else
+        Mem.Text('"kind":"boolean","value":true')
+      end if
+    );
+  elsif ((TypeId >= Layout.TypeInt8) and (TypeId < Layout.TypeInt128))
+    or ((TypeId >= Layout.TypeUInt8) and (TypeId < Layout.TypeUInt128))
+  then
+    Text.Append(Out, Mem.Text('"kind":"integer","value":"'));
+    if (TypeId < Layout.TypeInt128) and (Value >= cast 9223372036854775808 as uint64) then
+      Text.AppendByte(Out, cast 45 as uint8);
+      Text.AppendDecimal(Out, cast 18446744073709551615 as uint64 - Value + cast 1 as uint64);
+    else
+      Text.AppendDecimal(Out, Value);
+    end if;
+
+    Text.AppendByte(Out, cast 34 as uint8);
+  elsif TypeId = Layout.TypeFloat64 then
+    Mem.StoreU64(Scratch, cast 0 as uint64, Value);
+    Mem.StoreU64(Scratch, cast 8 as uint64, cast 0 as uint64);
+    const Digits: Mem.Address := Addressing.At(Scratch, cast 16 as uint64);
+    const Count: uint64 := NumberText.Write(TypeId, Scratch, Digits);
+    Text.Append(Out, Mem.Text('"kind":"float64","value":"'));
+    Text.AppendBytes(Out, Digits, Count);
+    Text.AppendByte(Out, cast 34 as uint8);
+  else
+    ManagedValue(Out, Heap, Value, Scratch);
+  end if;
+end procedure;
+
+@Rt.Routine
+function BindingAt(Metadata: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(
+    Metadata, Layout.FrameLayoutSize +
+      Objects.ReadU32(Metadata, Layout.FrameLayoutTraceCount) * Layout.TracePointSize +
+      Index * Layout.DebugBindingSize
+  );
+end function;
+
+@Rt.Routine
+function Visible(Frame: Mem.Address; Binding: Mem.Address): boolean;
+begin
+  const Code: uint64 := Objects.ReadU32(Frame, Layout.FrameInstruction);
+  return (Code >= Objects.ReadU32(Binding, Layout.DebugBindingFirst))
+    and (Code < Objects.ReadU32(Binding, Layout.DebugBindingPast));
+end function;
+
+// Find the visible binding with the exact name at the start of Name.
+@Rt.Routine
+public function FindBinding(Frame: Mem.Address; Name: Mem.Address; Length: uint64): Mem.Address;
+begin
+  const Metadata: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameLayout);
+  const Count: uint64 := Objects.ReadU32(Metadata, Layout.FrameLayoutDebugCount);
+  var Cursor: uint64 := cast 0 as uint64;
+  while Cursor < Count do
+    const Binding: Mem.Address := BindingAt(Metadata, Cursor);
+    const Spelling: Mem.Address := Objects.RelativeAddress(Binding, Layout.DebugBindingName);
+    if Visible(Frame, Binding) and (Text.TextLength(Spelling) = Length)
+      and Text.StartsWith(Name, Spelling)
+    then
+      return Binding;
+    end if;
+
+    Cursor := Cursor + cast 1 as uint64;
+  end while;
+
+  return Mem.NullAddress;
+end function;
+
+// Read the stored bits of a visible binding from its frame.
+@Rt.Routine
+public function ValueBits(Frame: Mem.Address; Binding: Mem.Address): uint64;
+begin
+  const Slot: uint64 := Objects.ReadU32(Binding, Layout.DebugBindingSlot);
+  return Mem.LoadU64(Mem.LoadAddress(Frame, Layout.FrameSlots), Slot * cast 8 as uint64);
+end function;
+
+@Rt.Routine
+function Contains(Name: Mem.Address; Filter: Mem.Address): boolean;
+begin
+  if Mem.LoadU8(Filter, cast 0 as uint64) = cast 0 as uint8 then
+    return true;
+  end if;
+  var At: uint64 := cast 0 as uint64;
+  while Mem.LoadU8(Name, At) <> cast 0 as uint8 do
+    if Text.StartsWith(Addressing.At(Name, At), Filter) then
+      return true;
+    end if;
+
+    At := At + cast 1 as uint64;
+  end while;
+
+  return false;
+end function;
+
+@Rt.Routine
+procedure ReportLocals(
+  Session: Mem.Address;
+  Heap: Mem.Address;
+  Execution: Mem.Address;
+  Index: uint64;
+  Filter: Mem.Address
+);
+begin
+  const Stack: Mem.Address := Addressing.At(Session, Layout.DebugStack);
+  if Index >= Collect(Execution, Stack) then
+    Events.ErrorEvent(Session, Mem.Text('Unknown stack frame'));
+    return;
+  end if;
+  const Frame: Mem.Address := Mem.LoadAddress(Stack, Index * cast 8 as uint64);
+  const Metadata: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameLayout);
+  const Count: uint64 := Objects.ReadU32(Metadata, Layout.FrameLayoutDebugCount);
+  const Out: Mem.Address := Mem.LoadAddress(Session, Layout.DebugOutput);
+  const Scratch: Mem.Address := Addressing.At(Session, Layout.DebugScratch);
+
+  Text.Append(Out, Mem.Text('{"event":"locals","frame":'));
+  Text.AppendDecimal(Out, Index);
+  Text.Append(Out, Mem.Text(',"bindings":['));
+  var Shown: uint64 := cast 0 as uint64;
+  var Cursor: uint64 := cast 0 as uint64;
+  var Truncated: boolean := false;
+  while Cursor < Count do
+    const Binding: Mem.Address := BindingAt(Metadata, Cursor);
+    Cursor := Cursor + cast 1 as uint64;
+    const Name: Mem.Address := Objects.RelativeAddress(Binding, Layout.DebugBindingName);
+    if Visible(Frame, Binding) and Contains(Name, Filter) then
+      if Shown = cast 64 as uint64 then
+        Truncated := true;
+        break;
+      end if;
+
+      if Shown <> cast 0 as uint64 then
+        Text.AppendByte(Out, cast 44 as uint8);
+      end if;
+
+      Shown := Shown + cast 1 as uint64;
+      Text.Append(Out, Mem.Text('{"name":'));
+      Json.Quote(Out, Name, Scratch);
+      Text.AppendByte(Out, cast 44 as uint8);
+      BindingValue(
+        Out,
+        Heap,
+        Objects.ReadU32(Binding, Layout.DebugBindingType),
+        ValueBits(Frame, Binding),
+        Scratch
+      );
+      Text.AppendByte(Out, cast 125 as uint8);
+    end if;
+  end while;
+
+  Text.Append(
+    Out, if Truncated then
+      Mem.Text('],"truncated":true}')
+    else
+      Mem.Text('],"truncated":false}')
+    end if
+  );
+  Events.Emit(Session, Out);
+end procedure;
+
+// Report locals for the requested frame and optional case-sensitive name substring.
+@Rt.Routine
+public procedure Locals(
+  Session: Mem.Address;
+  Heap: Mem.Address;
+  Execution: Mem.Address;
+  Argument: Mem.Address
+);
+begin
+  var Word: Mem.Address := Argument;
+  var Rest: Mem.Address := Commands.Split(Word);
+  var Index: int64 := cast 0 as int64;
+  if (Mem.LoadU8(Word, cast 0 as uint64) <> cast 0 as uint8)
+    and not Commands.Equal(Word, Mem.Text('--filter'))
+  then
+    Index := Commands.Natural(Word);
+    Word := Rest;
+    Rest := Commands.Split(Word);
+  end if;
+
+  if (Index < cast 0 as int64)
+    or ((Mem.LoadU8(Word, cast 0 as uint64) <> cast 0 as uint8)
+    and (not Commands.Equal(Word, Mem.Text('--filter'))
+    or (Mem.LoadU8(Rest, cast 0 as uint64) = cast 0 as uint8)))
+  then
+    Events.ErrorEvent(Session, Mem.Text('Use locals [FRAME] [--filter TEXT]'));
+    return;
+  end if;
+
+  ReportLocals(Session, Heap, Execution, cast Index as uint64, Rest);
+end procedure;
+
+end unit;
+

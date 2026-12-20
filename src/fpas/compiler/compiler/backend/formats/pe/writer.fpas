@@ -1,0 +1,122 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#pe-linking)
+
+unit Compiler.Backend.Formats.Pe.Writer;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Code.Fixups as Fixups;
+uses Compiler.Backend.Formats.Pe.Headers as Headers;
+uses Compiler.Backend.Formats.Pe.Imports as PeImports;
+uses Compiler.Backend.X64.Globals as Globals;
+uses Runtime.Memory as Mem;
+
+// Offset of the first emitted byte in the unlinked code buffer.
+public const CodeStart: uint64 := 0;
+
+const PageSize: uint64 := 4096;
+const CodeRva: uint64 := 4096;
+const FileAlignment: uint64 := 512;
+// DOS stub, PE signature, COFF header, optional header, and five section headers.
+const HeaderBytes: uint64 := 592;
+
+function NextPage(Address: uint64): uint64;
+begin
+  return (Address + PageSize - cast 1 as uint64) and not (PageSize - cast 1 as uint64);
+end function;
+
+function Assemble(
+  State: Mem.Address;
+  Groups: array of Mem.Address;
+  Rvas: array of uint64;
+  Imports: uint64
+): boolean;
+begin
+  const Output: Mem.Address := Buffer.Create();
+  if Output = Mem.NullAddress then
+    return false;
+  end if;
+
+  discard Buffer.Reserve(Output, HeaderBytes);
+  Buffer.Align(Output, FileAlignment);
+  const Last: int64 := Groups.Length() - 1;
+  var Layout: array of int64 := [
+    cast Buffer.Length(Output) as int64,
+    cast NextPage(Rvas[Last] + Buffer.Length(Groups[Last])) as int64, cast Imports as int64
+  ];
+  var Index: int64 := 0;
+  while Index < Groups.Length() do
+    const Raw: uint64 := Buffer.Length(Output);
+    discard Buffer.AppendFrom(Output, Buffer.Data(Groups[Index]), Buffer.Length(Groups[Index]));
+    Buffer.Align(Output, FileAlignment);
+    Layout := Layout + [
+      cast Buffer.Length(Groups[Index]) as int64,
+      cast Rvas[Index] as int64,
+      cast (Buffer.Length(Output) - Raw) as int64,
+      cast Raw as int64
+    ];
+    Index := Index + 1;
+  end while;
+
+  if Buffer.Failed(Output) then
+    Buffer.Release(Output);
+    return false;
+  end if;
+  const Header: array of uint8 := Headers.Header(Layout);
+  var Offset: int64 := 0;
+  while Offset < Header.Length() do
+    Mem.StoreU8(Buffer.Data(Output), cast Offset as uint64, Header[Offset]);
+    Offset := Offset + 1;
+  end while;
+
+  Code.ReplaceOutput(State, Output);
+  return true;
+end function;
+
+// Write the PE32+ headers, writable data, and loader import directory for State.
+public function Emit(State: Mem.Address): string;
+begin
+  const Empty: Mem.Address := Buffer.Create();
+  const Data: Mem.Address := Buffer.Create();
+  var Failure: string := 'cannot allocate PE sections';
+  if (Empty <> Mem.NullAddress) and (Data <> Mem.NullAddress) then
+    const Text: Mem.Address := Code.Output(State);
+    const DataRva: uint64 := NextPage(CodeRva + Buffer.Length(Text));
+    const Imports: uint64 := PeImports.Write(State, Data, DataRva);
+    Buffer.Align(Data, cast 8 as uint64);
+    Code.Put(
+      State,
+      Code.RuntimeData,
+      DataRva + Buffer.Reserve(Data, Code.Get(State, Code.RuntimeBytes))
+    );
+    const Cache: uint64 := Code.Get(State, Code.SymbolCacheCount);
+    if Cache <> cast 0 as uint64 then
+      Buffer.Align(Data, cast 8 as uint64);
+      Code.Put(State, Code.SymbolCache, DataRva + Buffer.Reserve(Data, Cache * cast 8 as uint64));
+    end if;
+
+    Globals.Place(State, Data, DataRva);
+    const EndRva: uint64 := NextPage(DataRva + Buffer.Length(Data));
+    if (Imports = Code.Missing) or Buffer.Failed(Data) then
+      Failure := 'cannot write PE writable data';
+    elsif not Fixups.Apply(State, CodeRva) then
+      Failure := 'cannot patch code fixups';
+    elsif not Assemble(
+      State,
+      [Text, Empty, Data, Empty, Empty],
+      [CodeRva, DataRva, DataRva, EndRva, EndRva],
+      Imports
+    )
+    then
+      Failure := 'cannot assemble the PE image';
+    else
+      Failure := '';
+    end if;
+  end if;
+
+  Buffer.Release(Data);
+  Buffer.Release(Empty);
+  return Failure;
+end function;
+
+end unit;
+

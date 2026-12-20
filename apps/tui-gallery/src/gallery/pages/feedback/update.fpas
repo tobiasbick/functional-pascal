@@ -1,0 +1,52 @@
+// [Documentation](../../../../README.md#feedback)
+
+unit Gallery.Pages.Feedback.Update;
+
+uses Std.Execution.Timers as Timers;
+uses Std.Time as Time;
+uses Std.Ui.Mvu as Mvu;
+
+uses Gallery.App.State as G;
+uses Gallery.Pages.Feedback.State as F;
+
+type Command = Mvu.Command of (G.Msg, boolean);
+
+function Run(Emit: procedure(Value: G.Msg)): option of G.Msg;
+begin
+  for I: int64 := 1 to F.Total do
+    discard Timers.Sleep(Time.FromMilliseconds(120)).Unwrap();
+    Emit(G.Msg.Feedback(F.Message.Progress(I)));
+  end for;
+
+  return None;
+end function;
+
+// Apply Input to S. Start a finite progress stream or cancel its pending replies.
+public function Update(S: G.State; Input: F.Message): G.Transition;
+begin
+  var N: G.State := S;
+  var Commands: array of Command := [];
+  case Input of
+    when F.Message.Warning:
+      N.Feedback.Warning := not S.Feedback.Warning;
+    when F.Message.Toggle:
+      if S.Feedback.Status = F.Phase.Running then
+        N.Feedback.Status := F.Phase.Stopped;
+        Commands := [Command.Cancel('batch')];
+      else
+        N.Feedback.Status := F.Phase.Running;
+        N.Feedback.Done := 0;
+        Commands := [Command.StartStream('batch', Run)];
+      end if;
+    when F.Message.Progress(const Count: int64):
+      N.Feedback.Done := Count;
+      if Count = F.Total then
+        N.Feedback.Status := F.Phase.Complete;
+      end if;
+  end case;
+
+  return G.Transition(Model := N, Commands := Commands);
+end function;
+
+end unit;
+

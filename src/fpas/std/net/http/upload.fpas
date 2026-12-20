@@ -1,0 +1,178 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Upload;
+
+uses Std.Bytes as Bytes;
+uses Std.Net.Http.Headers as Headers;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Target as Target;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Wire as Wire;
+uses Std.Text.Format as Format;
+
+// Test whether Frame can send payload bytes.
+public function HasBody(Frame: Model.BodyMode): boolean;
+begin
+  return case Frame of
+    when Model.BodyMode.NoBody: false;
+    when Model.BodyMode.Fixed(const Count: uint64): Count <> 0;
+    when Model.BodyMode.Chunked: true;
+  end case;
+end function;
+
+function Add(
+  var Output: Bytes.Buffer;
+  Data: array of uint8;
+  Limit: uint64
+): result of (boolean, Model.HttpError);
+begin
+  const Used: uint64 := cast Bytes.Length(Output) as uint64;
+  if (Used > Limit) or (cast Data.Length() as uint64 > Limit - Used) then
+    return Error(Model.HttpError.HeaderLimit);
+  end if;
+
+  Bytes.AppendBytes(var Output, Data);
+  return Ok(true);
+end function;
+
+// Wire serialization options for one HTTP/1.1 request head.
+public type HeadOptions = record
+  // Send Connection: keep-alive instead of Connection: close.
+  public KeepAlive: boolean := false;
+  // Send absolute-form request target (for plain HTTP through a proxy).
+  public AbsoluteTarget: boolean := false;
+  // Optional Proxy-Authorization header sent only to an HTTP proxy.
+  public ProxyAuth: option of string := None;
+  // Add Accept-Encoding: gzip when the caller did not specify Accept-Encoding.
+  public AdvertiseGzip: boolean := false;
+end record;
+
+// Serialize the request line and fields after enforcing syntax and the header limit.
+public function Head(
+  Request: Model.Request;
+  At: Target.Destination;
+  Frame: Model.BodyMode;
+  Limit: uint64;
+  WireOpts: HeadOptions
+): result of (array of uint8, Model.HttpError);
+begin
+  if not Headers.Token(Request.Method) or (Request.Method = 'CONNECT') then
+    return Error(Model.HttpError.InvalidMethod);
+  end if;
+
+  if (Request.Method = 'HEAD') and HasBody(Frame) then
+    return Error(Model.HttpError.InvalidMethod);
+  end if;
+  var Output: Bytes.Buffer := Bytes.Empty();
+  const TargetForm: string := if WireOpts.AbsoluteTarget then
+    At.Url
+  else
+    At.PathAndQuery
+  end if;
+  const ConnValue: string := if WireOpts.KeepAlive then
+    'keep-alive'
+  else
+    'close'
+  end if;
+  const Start: string := Request.Method + ' ' + TargetForm + ' HTTP/1.1'#13#10 +
+    'Host: ' + At.Authority + #13#10'Connection: ' + ConnValue + #13#10;
+  discard try Add(var Output, Start.ToUtf8Bytes(), Limit);
+  case WireOpts.ProxyAuth of
+    when Some(const Auth: string):
+      const AuthBytes: array of uint8 := try Headers.EncodeValue(Auth);
+      discard try Add(var Output, 'Proxy-Authorization: '.ToUtf8Bytes(), Limit);
+      discard try Add(var Output, AuthBytes, Limit);
+      discard try Add(var Output, #13#10.ToUtf8Bytes(), Limit);
+    when None:
+      null;
+  end case;
+
+  if WireOpts.AdvertiseGzip and not Headers.Has(Request.Headers, 'accept-encoding') then
+    discard try Add(var Output, 'Accept-Encoding: gzip'#13#10.ToUtf8Bytes(), Limit);
+  end if;
+
+  for Field: Model.Header in Request.Headers do
+    if not Headers.Token(Field.Name) or Headers.Reserved(Field.Name) then
+      return Error(Model.HttpError.InvalidHeader);
+    end if;
+    const Value: array of uint8 := try Headers.EncodeValue(Field.Value);
+    discard try Add(var Output, (Field.Name + ': ').ToUtf8Bytes(), Limit);
+    discard try Add(var Output, Value, Limit);
+    discard try Add(var Output, #13#10.ToUtf8Bytes(), Limit);
+  end for;
+  const Length: string := case Frame of
+    when Model.BodyMode.NoBody: '';
+    when Model.BodyMode.Fixed(const Count: uint64): 'Content-Length: ' + Format.UInt64(
+      Count,
+      Format.Radix.Decimal
+    ) + #13#10;
+    when Model.BodyMode.Chunked: 'Transfer-Encoding: chunked'#13#10;
+  end case;
+  discard try Add(var Output, (Length + #13#10).ToUtf8Bytes(), Limit);
+  return Ok(Bytes.Finish(Output));
+end function;
+
+// Pull bounded chunks from the producer and send them in the specified framing.
+public function Send of (T, A, B)(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  Frame: Model.BodyMode;
+  Context: A;
+  Hooks: Model.Callbacks of (A, B);
+  var Written: uint64
+): result of (boolean, Model.HttpError);
+begin
+  if not HasBody(Frame) then
+    return Ok(true);
+  end if;
+  const Chunked: boolean := Frame is Model.BodyMode.Chunked;
+  const Expected: uint64 := case Frame of
+    when Model.BodyMode.Fixed(const Count: uint64): Count;
+    when Model.BodyMode.NoBody, Model.BodyMode.Chunked: cast $ffffffffffffffff as uint64;
+  end case;
+  var Offset: uint64 := 0;
+  while Chunked or (Offset < Expected) do
+    discard try Transport.Remaining(Horizon);
+    const Remaining: uint64 := Expected - Offset;
+    if Remaining = 0 then
+      return Error(Model.HttpError.UploadLength);
+    end if;
+    const Limit: uint64 := if Remaining < 16384 then
+      Remaining
+    else
+      16384
+    end if;
+    const Data: array of uint8 := try Hooks.Produce(Context, Offset, Limit);
+    const Count: uint64 := cast Data.Length() as uint64;
+    if Count > Limit then
+      return Error(Model.HttpError.UploadLength);
+    end if;
+
+    if Count = 0 then
+      if Chunked then
+        return Wire.WriteAll(Link, Ops, var Horizon, '0'#13#10#13#10.ToUtf8Bytes());
+      end if;
+
+      return Error(Model.HttpError.UploadLength);
+    end if;
+
+    if Chunked then
+      const Tag: string := Format.UInt64(Count, Format.Radix.Hexadecimal) + #13#10;
+      discard try Wire.WriteAll(Link, Ops, var Horizon, Tag.ToUtf8Bytes());
+    end if;
+
+    discard try Wire.WriteAll(Link, Ops, var Horizon, Data);
+    Written := Written + Count;
+    if Chunked then
+      discard try Wire.WriteAll(Link, Ops, var Horizon, #13#10.ToUtf8Bytes());
+    end if;
+
+    Offset := Offset + Count;
+  end while;
+
+  return Ok(true);
+end function;
+
+end unit;
+

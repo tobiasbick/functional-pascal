@@ -1,0 +1,111 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.FeedbackEvents;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui.Headless as Headless;
+
+uses Gallery.App.State as G;
+uses Gallery.Pages.Feedback.State as F;
+uses Tests.Driver as H;
+
+type Key = Console.Key;
+
+type Job = Mvu.Job of G.Msg;
+
+function Work(var S: H.Session): Job;
+begin
+  H.Expect(S, 'Indexing files');
+  H.Expect(S, '0 / 20');
+  const Batch: Job := Headless.TakeWork(var S).Unwrap();
+  Assert.Equal('batch', Batch.Id);
+  Assert.IsTrue(Headless.TakeWork(var S) is None);
+  return Batch;
+end function;
+
+procedure Progress(var S: H.Session; Batch: Job; Count: int64);
+begin
+  const Report: G.Msg := G.Msg.Feedback(F.Message.Progress(Count));
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Reply(var S.Runtime, Batch, Report));
+  Assert.Equal(Headless.StepResult.Rendered, Headless.Step(var S).Unwrap());
+  Assert.Equal(Count, H.Model(S).Feedback.Done);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure CancelBeforeFirstReportAndRestart(Width: int64);
+begin
+  var S: H.Session := H.Start(Width, 'Feedback');
+  H.Expect(S, 'Ready to index');
+  H.Press(var S, Key.Right);
+  H.Press(var S, Key.Enter);
+  const First: Job := Work(var S);
+  H.Click(var S, 'first');
+  H.Expect(S, 'Index stopped');
+  H.Expect(S, 'Start indexing');
+  H.Expect(S, '0 / 20');
+  Assert.Equal('first', H.Focus(S));
+  H.Text(var S, ' ');
+  const Second: Job := Work(var S);
+  Assert.IsTrue(First.Generation <> Second.Generation);
+  Assert.Equal(
+    Mvu.Admission.Stale,
+    Mvu.Reply(var S.Runtime, First, G.Msg.Feedback(F.Message.Progress(20)))
+  );
+  Assert.Equal(Mvu.Admission.Stale, Headless.Complete(var S, First, None));
+  Progress(var S, Second, 5);
+  H.Expect(S, '25%');
+  H.Press(var S, Key.Enter);
+  Assert.Equal(Mvu.Admission.Stale, Headless.Complete(var S, Second, None));
+  H.Expect(S, 'Index stopped');
+  H.Expect(S, '5 / 20');
+  H.Expect(S, '25%');
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure WarningAndKeyboardFocusSurviveReportsAndResize(Width: int64);
+begin
+  var S: H.Session := H.Start(Width, 'Feedback');
+  H.Expect(S, 'Storage almost full');
+  H.Click(var S, 'first');
+  const Batch: Job := Work(var S);
+  H.Expect(S, '⠋');
+  H.Press(var S, Key.Tab);
+  Assert.Equal('warning', H.Focus(S));
+  H.Text(var S, ' ');
+  H.Expect(S, 'No active warnings');
+  Progress(var S, Batch, 1);
+  H.Expect(S, '⠙');
+  H.Expect(S, '5%');
+  H.SwitchWidth(var S);
+  H.Expect(S, 'Restore warning');
+  Assert.Equal('warning', H.Focus(S));
+  H.Click(var S, 'warning');
+  H.Expect(S, 'Dismiss warning');
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('first', H.Focus(S));
+  Progress(var S, Batch, 10);
+  H.Expect(S, '50%');
+  H.Click(var S, 'warning');
+  H.Expect(S, 'No active warnings');
+  Progress(var S, Batch, 20);
+  Assert.Equal(Mvu.Admission.Accepted, Headless.Complete(var S, Batch, None));
+  H.Expect(S, 'Index complete');
+  H.Expect(S, '100%');
+  H.Expect(S, 'Start indexing');
+  H.Expect(S, 'Restore warning');
+  Assert.Equal('warning', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  H.Expect(S, 'Storage almost full');
+  H.Close(var S);
+end procedure;
+
+end unit;
+

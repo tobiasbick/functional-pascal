@@ -1,0 +1,432 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#rule-engine)
+
+unit Compiler.Analysis.Lint.Architecture;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Builder as Builder;
+
+uses Compiler.Analysis.Lint.Catalog as Catalogs;
+uses Compiler.Analysis.Lint.Graph as Graph;
+uses Compiler.Analysis.Lint.Model as Lint;
+uses Compiler.Analysis.Query.Symbols as Symbols;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Text as Text;
+
+type Pair = record
+  public ConsumerId: int64;
+  public UnitId: int64;
+end record;
+
+type Consumer = record
+  public Exports: Maps.Table of (string, boolean);
+  public Notes: ArrayList.Buffer of Lint.Note;
+  public HasNonConstant: boolean := false;
+end record;
+
+type Dependencies = record
+  public Tangles: Graph.Edges;
+  public Owners: Maps.Table of (string, int64);
+  public Consumers: Maps.Table of (Pair, Consumer);
+end record;
+
+function HashPair(Key: Pair): uint64;
+begin
+  return (Maps.HashInt64(Key.ConsumerId) * cast 65537 as uint64) xor Maps.HashInt64(Key.UnitId);
+end function;
+
+function DisplayName(Key: string; Leaf: boolean): string;
+begin
+  const Data: array of uint8 := Key.ToUtf8Bytes();
+  var Start: int64 := 0;
+  for Index: int64 := 0 to Data.Length() - 1 do
+    if (Leaf and (Data[Index] = 46)) or ((Data[Index] = 58) and (Index > 0) and (Data[
+      Index - 1
+    ] = 58))
+    then
+      Start := Index + 1;
+    end if;
+  end for;
+
+  return Text.Decode(Data, Start, Data.Length());
+end function;
+
+function CycleSummary(Rule: string; Names: array of string): string;
+begin
+  if Names.Length() = 2 then
+    const Leaf: boolean := (Rule = 'tangle') and (DisplayName(
+      Names[0],
+      true
+    ) <> DisplayName(Names[1], true));
+    const First: string := DisplayName(Names[0], Leaf);
+    const Second: string := DisplayName(Names[1], Leaf);
+    return 'Dependency cycle: ' + First + ' -> ' + Second + ' -> ' + First + '.';
+  end if;
+  const Members: string := if Rule = 'tangle' then
+    ' declarations.'
+  else
+    ' namespaces.'
+  end if;
+  return 'Dependency cycle involving ' + Diagnostics.FormatDecimal(Names.Length()) + Members;
+end function;
+
+function CycleFinding(
+  Rule: string;
+  Names: array of string;
+  Dependency: Graph.Edges;
+  Sources: dict of string to Lint.Source
+): Lint.Finding;
+begin
+  var Members: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  var LabelText: Builder.Buffer := Builder.Empty();
+  for At: int64 := 0 to Names.Length() - 1 do
+    if At > 0 then
+      Builder.Append(var LabelText, ', ');
+    end if;
+
+    Builder.Append(var LabelText, Names[At]);
+    Maps.Set(var Members, Names[At], true);
+  end for;
+  const Labels: string := Builder.Finish(LabelText);
+  var Notes: ArrayList.Buffer of Lint.Note := ArrayList.Empty();
+  var Ids: ArrayList.Buffer of string := ArrayList.Empty();
+  for Name: string in Names do
+    const Outgoing: array of Graph.Edge := Arrays.SortBy(
+      Graph.Outgoing(Dependency, Name), function(Left: Graph.Edge; Right: Graph.Edge): boolean begin
+        return Left.Name < Right.Name;
+      end function
+    );
+    for Other: Graph.Edge in Outgoing do
+      if not Maps.Contains(Members, Other.Name) then
+        continue;
+      end if;
+
+      ArrayList.Append(var Ids, Name + ' -> ' + Other.Name);
+      const Leaf: boolean := (Rule = 'tangle') and (DisplayName(Name, true) <> DisplayName(
+        Other.Name,
+        true
+      ));
+      ArrayList.Append(
+        var Notes,
+        Lint.Note(
+          Site := Other.Site, Message := Name + ' depends on ' + Other.Name + '.',
+          ShortMessage := DisplayName(Name, Leaf) + ' depends on ' + DisplayName(
+            Other.Name,
+            Leaf
+          ) + '.'
+        )
+      );
+    end for;
+  end for;
+  const First: Query.Span := ArrayList.Get(Notes, 0).Site;
+  return Lint.Finding(
+    Rule := Rule,
+    Key := Labels,
+    Site := First,
+    Project := Sources[First.FilePath].Project,
+    Message := 'Cyclic dependencies between ' + Labels + '.',
+    ShortMessage := CycleSummary(Rule, Names),
+    Related := ArrayList.Finish(Notes),
+    Edges := ArrayList.Finish(Ids)
+  );
+end function;
+
+function NamespaceOf(Name: string): string;
+begin
+  const Bytes: array of uint8 := Name.ToUtf8Bytes();
+  var Past: int64 := 0;
+  for At: int64 := 0 to Bytes.Length() - 1 do
+    if Bytes[At] = 46 then
+      Past := At;
+    end if;
+  end for;
+
+  return Text.Decode(Bytes, 0, Past);
+end function;
+
+procedure LinkSiblings(
+  var Dependency: Graph.Edges;
+  FromName: string;
+  ToName: string;
+  Site: Query.Span
+);
+begin
+  const Left: array of uint8 := NamespaceOf(FromName).ToUtf8Bytes();
+  const Right: array of uint8 := NamespaceOf(ToName).ToUtf8Bytes();
+  var Start: int64 := 0;
+  while (Start < Left.Length()) and (Start < Right.Length()) do
+    var FirstPast: int64 := Start;
+    var SecondPast: int64 := Start;
+    while (FirstPast < Left.Length()) and (Left[FirstPast] <> 46) do
+      FirstPast := FirstPast + 1;
+    end while;
+
+    while (SecondPast < Right.Length()) and (Right[SecondPast] <> 46) do
+      SecondPast := SecondPast + 1;
+    end while;
+    const First: string := Text.Decode(Left, 0, FirstPast);
+    const Second: string := Text.Decode(Right, 0, SecondPast);
+    if First <> Second then
+      Graph.Link(var Dependency, First, Second, Site);
+      return;
+    end if;
+
+    Start := FirstPast + 1;
+  end while;
+end procedure;
+
+// Find namespace cycles using the aliases observed in the source syntax.
+public function NamespaceCycles(Sources: dict of string to Lint.Source): array of Lint.Finding;
+begin
+  var Known: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  for Path: string in Sources do
+    Inputs.OnPulse();
+    const Name: string := Sources[Path].UnitName;
+    if not Maps.Contains(Known, Name) then
+      Maps.Set(var Known, Name, true);
+    end if;
+  end for;
+  var Dependency: Graph.Edges := Graph.Empty();
+  for Path: string in Sources do
+    Inputs.OnPulse();
+    const Source: Lint.Source := Sources[Path];
+    if Source.UnitName = '' then
+      continue;
+    end if;
+
+    for Alias: string in Source.Used do
+      const Target: string := Source.Imports[Alias];
+      if Maps.Contains(Known, Target) then
+        LinkSiblings(var Dependency, Source.UnitName, Target, Source.Used[Alias]);
+      end if;
+    end for;
+  end for;
+  var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
+  for Names: array of string in Graph.Cycles(Dependency) do
+    ArrayList.Append(var Findings, CycleFinding('namespace-cycle', Names, Dependency, Sources));
+  end for;
+
+  return ArrayList.Finish(Findings);
+end function;
+
+procedure ObserveConsumer(
+  var Consumers: Maps.Table of (Pair, Consumer);
+  ConsumerKey: Pair;
+  Name: string;
+  IsConstant: boolean;
+  Use: Query.Span
+);
+begin
+  var Usage: Consumer := case Maps.TryGet(Consumers, ConsumerKey) of
+    when Some(const Found: Consumer): Found;
+    when None: Consumer(Exports := Maps.Empty(Maps.HashText), Notes := ArrayList.Empty());
+  end case;
+  const NewExport: boolean := not Maps.Contains(Usage.Exports, Name);
+  const NewNonConstant: boolean := not IsConstant and not Usage.HasNonConstant;
+  if not NewExport and not NewNonConstant then
+    return;
+  end if;
+
+  if NewNonConstant then
+    Usage.HasNonConstant := true;
+  end if;
+
+  if NewExport then
+    Maps.Set(var Usage.Exports, Name, true);
+    ArrayList.Append(
+      var Usage.Notes, Lint.Note(
+        Site := Use,
+        Message := 'Uses ' + Name + ' here.',
+        ShortMessage := 'Uses ' + DisplayName(Name, true) + ' here.'
+      )
+    );
+  end if;
+
+  Maps.Set(var Consumers, ConsumerKey, Usage);
+end procedure;
+
+procedure RecordTangle(
+  var Edges: Dependencies;
+  Left: string;
+  Right: string;
+  FromId: int64;
+  ToId: int64;
+  Use: Query.Span
+);
+begin
+  Graph.Link(var Edges.Tangles, Left, Right, Use);
+  if not Maps.Contains(Edges.Owners, Left) then
+    Maps.Set(var Edges.Owners, Left, FromId);
+  end if;
+
+  if not Maps.Contains(Edges.Owners, Right) then
+    Maps.Set(var Edges.Owners, Right, ToId);
+  end if;
+end procedure;
+
+procedure ObserveReferences(
+  World: Model.WorkspaceSemantics;
+  Data: Catalogs.Catalog;
+  var Edges: Dependencies
+);
+begin
+  var Groups: ArrayList.Buffer of int64 := ArrayList.Empty();
+  ArrayList.Reserve(var Groups, World.SymbolCount);
+  for Id: int64 := 0 to World.SymbolCount - 1 do
+    if (Id mod 64) = 0 then
+      Inputs.OnPulse();
+    end if;
+
+    ArrayList.Append(var Groups, Catalogs.Group(World, Id));
+  end for;
+
+  for Source: Model.UnitSemantics in World.Units do
+    Inputs.OnPulse();
+    const FromId: int64 := Data.UnitFiles[Source.UnitId];
+    if FromId < 0 then
+      continue;
+    end if;
+    const FromFile: Catalogs.SourceData := ArrayList.Get(Data.Files, FromId);
+    for Page: array of Model.RefRecord in Source.References do
+      for Ref: Model.RefRecord in Page do
+        if Symbols.Category(Model.SymbolAt(World, Ref.TargetSymbol)) = '' then
+          continue;
+        end if;
+        const ExportId: int64 := ArrayList.Get(Groups, Ref.TargetSymbol);
+        if ExportId < 0 then
+          continue;
+        end if;
+        const Export: Model.Symbol := Model.SymbolAt(World, ExportId);
+        const ToId: int64 := Data.UnitFiles[Export.OwnerUnit];
+        if ToId < 0 then
+          continue;
+        end if;
+        const ToFile: Catalogs.SourceData := ArrayList.Get(Data.Files, ToId);
+        const Use: Query.Span := Query.Span(
+          FilePath := FromFile.Source.Header.FilePath, Bytes := Source.Source.Document.Text,
+          StartByte := Ref.UseSpan.StartByte, EndByte := Ref.UseSpan.EndByte
+        );
+        if (Ref.EnclosingSymbol >= 0) and (ArrayList.Get(Groups, Ref.EnclosingSymbol) >= 0) then
+          const Origin: Model.Symbol := Model.SymbolAt(
+            World,
+            ArrayList.Get(Groups, Ref.EnclosingSymbol)
+          );
+          const Left: string := FromFile.Relative + '::' + Symbols.Qualified(World, Origin);
+          const Right: string := ToFile.Relative + '::' + Symbols.Qualified(World, Export);
+          RecordTangle(var Edges, Left, Right, FromId, ToId, Use);
+        end if;
+
+        if (FromId <> ToId) and not FromFile.Source.TestOnly and not ToFile.Source.TestOnly
+          and (Export.Access = Model.Visibility.PublicName)
+        then
+          ObserveConsumer(
+            var Edges.Consumers, Pair(ConsumerId := FromId, UnitId := ToId), Export.QualifiedName,
+            Export.Export = Model.ExportKind.ConstantExport, Use
+          );
+        end if;
+      end for;
+    end for;
+  end for;
+end procedure;
+
+procedure UnitSurfaces(
+  Data: Catalogs.Catalog;
+  Limits: Lint.Limits;
+  var Findings: ArrayList.Buffer of Lint.Finding
+);
+begin
+  for Id: int64 := 0 to ArrayList.Length(Data.Files) - 1 do
+    const File: Catalogs.SourceData := ArrayList.Get(Data.Files, Id);
+    const Surface: Catalogs.Surface := File.Interface;
+    const Count: int64 := ArrayList.Length(Surface.PublicRoutines);
+    if (Count <= Limits.HeldInMind) or (Count < Surface.Count - Count) then
+      continue;
+    end if;
+
+    if (Maps.Length(
+      Surface.Groups
+    ) > Limits.HeldInMind) or (Surface.LargestGroup > Limits.HeldInMind)
+    then
+      const Source: Lint.Source := File.Source;
+      ArrayList.Append(
+        var Findings, Lint.Finding(
+          Rule := 'shallow-module',
+          Key := 'declaration:' + Source.UnitName,
+          Site := Source.Header,
+          Project := Source.Project,
+          Related := ArrayList.Finish(Surface.PublicRoutines),
+          Message := 'Unit ' + Source.UnitName + ' exposes ' + Diagnostics.FormatDecimal(
+            Count
+          ) + ' of its ' +
+            Diagnostics.FormatDecimal(Surface.Count) + ' routines through a wide interface.'
+        )
+      );
+    end if;
+  end for;
+end procedure;
+
+// Find namespace cycles, declaration cycles and wide unit interfaces and consumers.
+public function Find(
+  ContextRoot: string;
+  World: Model.WorkspaceSemantics;
+  Sources: dict of string to Lint.Source;
+  Limits: Lint.Limits
+): array of Lint.Finding;
+begin
+  const Data: Catalogs.Catalog := Catalogs.Collect(ContextRoot, World, Sources);
+  var Edges: Dependencies := Dependencies(
+    Tangles := Graph.Empty(), Owners := Maps.Empty(Maps.HashText),
+    Consumers := Maps.Empty(HashPair)
+  );
+  ObserveReferences(World, Data, var Edges);
+
+  var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
+  UnitSurfaces(Data, Limits, var Findings);
+  for Names: array of string in Graph.Cycles(Edges.Tangles) do
+    const Owner: option of int64 := Maps.TryGet(Edges.Owners, Names[0]);
+    var Wide: boolean := Names.Length() > Limits.HeldInMind;
+    for Name: string in Names do
+      if Maps.TryGet(Edges.Owners, Name) <> Owner then
+        Wide := true;
+        break;
+      end if;
+    end for;
+
+    if Wide then
+      ArrayList.Append(var Findings, CycleFinding('tangle', Names, Edges.Tangles, Sources));
+    end if;
+  end for;
+
+  for Row: Maps.Entry of (Pair, Consumer) in Maps.Entries(Edges.Consumers) do
+    const Usage: Consumer := Row.Value;
+    const Count: int64 := ArrayList.Length(Usage.Notes);
+    if not Usage.HasNonConstant or (Count <= Limits.HeldInMind) then
+      continue;
+    end if;
+    const FromFile: Catalogs.SourceData := ArrayList.Get(Data.Files, Row.Key.ConsumerId);
+    const Target: string := ArrayList.Get(Data.Files, Row.Key.UnitId).Source.UnitName;
+    ArrayList.Append(
+      var Findings, Lint.Finding(
+        Rule := 'shallow-module',
+        Warning := true,
+        Key := 'consumer:' + FromFile.Relative + '::' + Target,
+        Site := ArrayList.Get(Usage.Notes, 0).Site,
+        Project := FromFile.Source.Project,
+        Related := ArrayList.Finish(Usage.Notes),
+        Message := 'This source uses ' + Diagnostics.FormatDecimal(
+          Count
+        ) + ' distinct exports of unit ' +
+          Target + '. The limit is ' + Diagnostics.FormatDecimal(Limits.HeldInMind) + '.'
+      )
+    );
+  end for;
+
+  return ArrayList.Finish(Findings);
+end function;
+
+end unit;
+

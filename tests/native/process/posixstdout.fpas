@@ -1,0 +1,301 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Process.PosixStdout;
+
+#if target.os = 'linux'
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+uses Tests.Native.Process.PtyBytes as Raw;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+// Exit code and captured standard error from a process whose stdout is redirected to a path.
+public type RunResult = record
+  // Process exit status, or -1 if terminated by a signal.
+  public ExitCode: int64;
+  // Decoded standard error output.
+  public Stderr: string;
+end record;
+
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__errno_location';
+
+@Rt.Routine
+function Pipe2(Descriptors: Mem.Address; Flags: int32): int32 external LibC name 'pipe2';
+
+@Rt.Routine
+function CloseFd(Descriptor: int32): int32 external LibC name 'close';
+
+@Rt.Routine
+function ReadFd(
+  Descriptor: int32;
+  Buffer: Mem.Address;
+  Count: uint64
+): int64 external LibC name 'read';
+
+@Rt.Routine
+function PollFd(
+  Entries: Mem.Address;
+  Count: uint64;
+  Timeout: int32
+): int32 external LibC name 'poll';
+
+@Rt.Routine
+function WaitPid(
+  Pid: int32;
+  Status: Mem.Address;
+  Options: int32
+): int32 external LibC name 'waitpid';
+
+@Rt.Routine
+function Kill(Pid: int32; Signal: int32): int32 external LibC name 'kill';
+
+@Rt.Routine
+function InitActions(
+  Actions: Mem.Address
+): int32 external LibC name 'posix_spawn_file_actions_init';
+
+@Rt.Routine
+function FreeActions(
+  Actions: Mem.Address
+): int32 external LibC name 'posix_spawn_file_actions_destroy';
+
+@Rt.Routine
+function AddDup(
+  Actions: Mem.Address;
+  FromFd: int32;
+  ToFd: int32
+): int32 external LibC name 'posix_spawn_file_actions_adddup2';
+
+@Rt.Routine
+function AddOpen(
+  Actions: Mem.Address;
+  Fd: int32;
+  Path: Mem.Address;
+  Flags: int32;
+  Mode: uint32
+): int32 external LibC name 'posix_spawn_file_actions_addopen';
+
+@Rt.Routine
+function Spawn(
+  Pid: Mem.Address;
+  ProgramPath: Mem.Address;
+  Actions: Mem.Address;
+  Attributes: Mem.Address;
+  Args: Mem.Address;
+  Env: Mem.Address
+): int32 external LibC name 'posix_spawnp';
+
+@Rt.Routine
+function LastError(): int32;
+begin
+  return cast (Mem.LoadU64(Errno(), cast 0 as uint64) and cast $ffffffff as uint64) as int32;
+end function;
+
+@Rt.Routine
+function LaunchChild(
+  Executable: Mem.Address;
+  Argv: Mem.Address;
+  StdoutPath: Mem.Address;
+  ErrReadOut: Mem.Address
+): int32;
+begin
+  const Pipes: Mem.Address := Mem.Stack(16);
+  const Actions: Mem.Address := Mem.Stack(128);
+  const PidSlot: Mem.Address := Mem.Stack(8);
+  if Pipe2(Pipes, cast $80000 as int32) <> cast 0 as int32 then
+    return cast -1 as int32;
+  end if;
+
+  const ReadEnd: int32 := Raw.ReadI32(Pipes, cast 0 as uint64);
+  const WriteEnd: int32 := Raw.ReadI32(Pipes, cast 4 as uint64);
+  if InitActions(Actions) <> cast 0 as int32 then
+    discard CloseFd(ReadEnd);
+    discard CloseFd(WriteEnd);
+    return cast -1 as int32;
+  end if;
+
+  var Code: int32 := AddOpen(
+    Actions,
+    cast 0 as int32,
+    Mem.Text('/dev/null'),
+    cast 0 as int32,
+    cast 0 as uint32
+  );
+  if Code = cast 0 as int32 then
+    Code := AddOpen(Actions, cast 1 as int32, StdoutPath, cast 1 as int32, cast 0 as uint32);
+  end if;
+
+  if Code = cast 0 as int32 then
+    Code := AddDup(Actions, WriteEnd, cast 2 as int32);
+  end if;
+
+  if Code = cast 0 as int32 then
+    const EmptyEnv: Mem.Address := Mem.Stack(8);
+    Mem.StoreAddress(EmptyEnv, cast 0 as uint64, Mem.NullAddress);
+    Mem.StoreU64(PidSlot, cast 0 as uint64, cast 0 as uint64);
+    Code := Spawn(PidSlot, Executable, Actions, Mem.NullAddress, Argv, EmptyEnv);
+  end if;
+
+  discard FreeActions(Actions);
+  discard CloseFd(WriteEnd);
+  if Code <> cast 0 as int32 then
+    discard CloseFd(ReadEnd);
+    return cast -1 as int32;
+  end if;
+
+  Raw.WriteU32(ErrReadOut, cast 0 as uint64, cast ReadEnd as uint64);
+  return Raw.ReadI32(PidSlot, cast 0 as uint64);
+end function;
+
+@Rt.Routine
+function PollRead(Fd: int32; Buffer: Mem.Address; Capacity: uint64; TimeoutMs: int32): int64;
+begin
+  const Entry: Mem.Address := Mem.Stack(8);
+  Raw.WriteU32(Entry, cast 0 as uint64, cast Fd as uint64);
+  Raw.WriteU32(Entry, cast 4 as uint64, cast 1 as uint64);
+  if PollFd(Entry, cast 1 as uint64, TimeoutMs) <= cast 0 as int32 then
+    return cast -2 as int64;
+  end if;
+
+  const Count: int64 := ReadFd(Fd, Buffer, Capacity);
+  if Count < cast 0 as int64 and (LastError() = cast 4 as int32 or LastError() =
+    cast 11 as int32)
+  then
+    return cast -2 as int64;
+  end if;
+
+  return Count;
+end function;
+
+@Rt.Routine
+function ReapChild(Pid: int32; TimeoutMs: int64): int64;
+begin
+  const StatusSlot: Mem.Address := Mem.Stack(8);
+  const Entry: Mem.Address := Mem.Stack(8);
+  var Remaining: int64 := TimeoutMs;
+  while Remaining >= 0 do
+    const Done: int32 := WaitPid(Pid, StatusSlot, cast 1 as int32);
+    if Done = Pid then
+      const RawStatus: uint64 := Raw.ReadU32(StatusSlot, cast 0 as uint64);
+      return if (RawStatus and cast 127 as uint64) = cast 0 as uint64 then
+        cast ((RawStatus shr cast 8 as uint64) and cast 255 as uint64) as int64
+      else
+        -1
+      end if;
+    end if;
+
+    if Done < cast 0 as int32 and LastError() <> cast 4 as int32 then
+      return -2;
+    end if;
+
+    if Remaining = 0 then
+      break;
+    end if;
+    const Step: int64 := if Remaining > 10 then
+      10
+    else
+      Remaining
+    end if;
+    discard PollFd(Entry, cast 0 as uint64, cast Step as int32);
+    Remaining := Remaining - Step;
+  end while;
+
+  discard Kill(Pid, cast 9 as int32);
+  discard WaitPid(Pid, StatusSlot, cast 0 as int32);
+  return -3;
+end function;
+
+// Run Executable with Arguments while stdout is opened on StdoutPath. Capture stderr and exit code.
+public function RunWithStdoutPath(
+  Executable: string;
+  Arguments: array of string;
+  StdoutPath: string;
+  TimeoutMs: int64
+): RunResult;
+requires Executable <> '';
+requires StdoutPath <> '';
+requires TimeoutMs > 0;
+begin
+  const Count: int64 := Arguments.Length() + 1;
+  const Argv: Mem.Address := Mem.Allocate(cast (Count + 1) as uint64 * cast 8 as uint64);
+  if Argv = Mem.NullAddress then
+    panic('Cannot allocate argument vector');
+  end if;
+
+  const ExeC: Mem.Address := Raw.CopyCString(Executable);
+  const OutC: Mem.Address := Raw.CopyCString(StdoutPath);
+  Mem.StoreAddress(Argv, cast 0 as uint64, ExeC);
+  for Index: int64 := 0 to Arguments.Length() - 1 do
+    Mem.StoreAddress(
+      Argv,
+      cast (Index + 1) as uint64 * cast 8 as uint64,
+      Raw.CopyCString(Arguments[Index])
+    );
+  end for;
+
+  Mem.StoreAddress(Argv, cast Count as uint64 * cast 8 as uint64, Mem.NullAddress);
+
+  const ErrFdBox: Mem.Address := Mem.Allocate(cast 8 as uint64);
+  const Pid: int32 := if ErrFdBox = Mem.NullAddress then
+    cast -1 as int32
+  else
+    LaunchChild(ExeC, Argv, OutC, ErrFdBox)
+  end if;
+  const ErrFd: int32 := if Pid < cast 0 as int32 then
+    cast -1 as int32
+  else
+    Raw.ReadI32(ErrFdBox, cast 0 as uint64)
+  end if;
+  Mem.Free(ErrFdBox);
+  Mem.Free(OutC);
+  for Index: int64 := 0 to Count - 1 do
+    Mem.Free(Mem.LoadAddress(Argv, cast Index as uint64 * cast 8 as uint64));
+  end for;
+
+  Mem.Free(Argv);
+  if Pid < cast 0 as int32 then
+    panic('Cannot launch child with redirected stdout');
+  end if;
+
+  const Chunk: Mem.Address := Mem.Allocate(cast 4096 as uint64);
+  if Chunk = Mem.NullAddress then
+    discard CloseFd(ErrFd);
+    discard ReapChild(Pid, 0);
+    panic('Cannot allocate redirected output read buffer');
+  end if;
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  var Bytes: array of uint8 := [];
+  var Remaining: int64 := TimeoutMs;
+  while Remaining > 0 do
+    const Step: int64 := if Remaining > 50 then
+      50
+    else
+      Remaining
+    end if;
+    const ReadCount: int64 := PollRead(ErrFd, Chunk, cast 4096 as uint64, cast Step as int32);
+    if ReadCount > 0 then
+      Bytes := Raw.AppendRaw(Bytes, Chunk, ReadCount);
+    elsif ReadCount = 0 or ReadCount = -1 then
+      break;
+    end if;
+
+    Remaining := Raw.RemainingMilliseconds(Started, TimeoutMs);
+  end while;
+
+  Mem.Free(Chunk);
+  discard CloseFd(ErrFd);
+  return RunResult(
+    ExitCode := ReapChild(Pid, Raw.RemainingMilliseconds(Started, TimeoutMs)),
+    Stderr := Utf8.Decode(Bytes).Unwrap()
+  );
+end function;
+#endif
+
+end unit;
+

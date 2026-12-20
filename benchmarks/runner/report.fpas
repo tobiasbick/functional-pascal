@@ -1,0 +1,375 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#runner-source)
+
+unit Benchmarks.Runner.Report;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as FsNative;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Benchmarks.Runner.Model as Model;
+
+function PadRight(Text: string; Width: int64): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, Text);
+  for Step: int64 := Text.Length() to Width - 1 do
+    Builder.Append(var Out, ' ');
+  end for;
+
+  return Builder.Finish(Out);
+end function;
+
+function PadLeft(Text: string; Width: int64): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  for Step: int64 := Text.Length() to Width - 1 do
+    Builder.Append(var Out, ' ');
+  end for;
+
+  Builder.Append(var Out, Text);
+  return Builder.Finish(Out);
+end function;
+
+function FormatScaledTenths(Value: uint64; Divisor: uint64): string;
+begin
+  const Tenths: uint64 := (Value * 10 + (Divisor div 2)) div Divisor;
+  return Model.FormatU64(Tenths div 10) + '.' + Model.FormatU64(Tenths mod 10);
+end function;
+
+function FormatBytes(Bytes: uint64): string;
+begin
+  if Bytes >= 1048576 then
+    return FormatScaledTenths(Bytes, 1048576) + ' MiB';
+  end if;
+
+  if Bytes >= 1024 then
+    return FormatScaledTenths(Bytes, 1024) + ' KiB';
+  end if;
+
+  return Model.FormatU64(Bytes) + ' B';
+end function;
+
+function FormatNsAsMs(Nanoseconds: int64): string;
+begin
+  if Nanoseconds <= 0 then
+    return '0.0';
+  end if;
+
+  return FormatScaledTenths(cast Nanoseconds as uint64, 1000000);
+end function;
+
+function FormatMilliseconds(Nanoseconds: uint64; FractionDigits: int64): string;
+begin
+  const Whole: string := Model.FormatU64(Nanoseconds div 1000000);
+  const PaddedFraction: string := Model.FormatU64(1000000 + (Nanoseconds mod 1000000));
+  return Whole + '.' + Strings.Slice(PaddedFraction, 1, FractionDigits);
+end function;
+
+function BoolJson(Flag: boolean): string;
+begin
+  return if Flag then
+    'true'
+  else
+    'false'
+  end if;
+end function;
+
+function SamplesJson(Samples: array of uint64): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, '[');
+
+  for Index: int64 := 0 to Samples.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+
+    Builder.Append(var Out, FormatMilliseconds(Samples[Index], 6));
+  end for;
+
+  Builder.Append(var Out, ']');
+  return Builder.Finish(Out);
+end function;
+
+function TimingJson(Timing: Model.TimingSummary): string;
+begin
+  return '{"median":' + FormatMilliseconds(Timing.MedianNs, 6) +
+    ',"mad":' + FormatMilliseconds(Timing.MadNs, 6) +
+    ',"min":' + FormatMilliseconds(Timing.MinNs, 6) +
+    ',"max":' + FormatMilliseconds(Timing.MaxNs, 6) +
+    ',"samples":' + SamplesJson(Timing.SamplesNs) + '}';
+end function;
+
+function BenchmarkJson(Entry: Model.BenchmarkResult; Comparison: string): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, '{"name":' + Json.Quote(Entry.Name));
+  Builder.Append(var Out, ',"buildMs":' + FormatMilliseconds(Entry.BuildNs, 6));
+  Builder.Append(var Out, ',"executableBytes":' + Model.FormatU64(Entry.ExecutableBytes));
+  Builder.Append(var Out, ',"buildCpuMs":' + FormatMilliseconds(Entry.BuildCpuNs, 6));
+  Builder.Append(var Out, ',"runMs":' + TimingJson(Entry.RunNs));
+  Builder.Append(var Out, ',"cpuMs":' + TimingJson(Entry.CpuNs));
+  Builder.Append(var Out, ',"profiled":' + BoolJson(Entry.Profile.Available));
+  Builder.Append(var Out, ',"allocations":' + Model.FormatI64(Entry.Profile.Allocations));
+  Builder.Append(var Out, ',"allocatedBytes":' + Model.FormatI64(Entry.Profile.AllocatedBytes));
+  Builder.Append(var Out, ',"peakHeapBytes":' + Model.FormatI64(Entry.Profile.PeakHeapBytes));
+  Builder.Append(
+    var Out,
+    ',"peakResidentBytes":' + Model.FormatI64(Entry.Profile.PeakResidentBytes)
+  );
+  Builder.Append(
+    var Out,
+    ',"nativeAllocations":' + Model.FormatI64(Entry.Profile.NativeAllocations)
+  );
+  Builder.Append(
+    var Out,
+    ',"nativeAllocatedBytes":' + Model.FormatI64(Entry.Profile.NativeAllocatedBytes)
+  );
+  Builder.Append(var Out, ',"arcCommits":' + Model.FormatI64(Entry.Profile.ArcCommits));
+  Builder.Append(var Out, ',"arcRecovered":' + Model.FormatI64(Entry.Profile.ArcRecovered));
+  Builder.Append(var Out, ',"arcReused":' + Model.FormatI64(Entry.Profile.ArcReused));
+  Builder.Append(var Out, ',"arcSettles":' + Model.FormatI64(Entry.Profile.ArcSettles));
+  Builder.Append(
+    var Out,
+    ',"arcSettleMs":' + FormatMilliseconds(cast Entry.Profile.ArcSettleNs as uint64, 6)
+  );
+  Builder.Append(var Out, ',"arcMs":' + FormatMilliseconds(cast Entry.Profile.ArcNs as uint64, 6));
+  Builder.Append(var Out, ',"calls":' + Model.FormatI64(Entry.Profile.Calls));
+  Builder.Append(var Out, ',"checksum":' + Json.Quote(Entry.Checksum) + Comparison + '}');
+  return Builder.Finish(Out);
+end function;
+
+function Wins(Reference: Model.BenchmarkResult; Current: Model.BenchmarkResult): int64;
+begin
+  var Count: int64 := 0;
+  for I: int64 := 0 to Current.RunNs.SamplesNs.Length() - 1 do
+    if Current.RunNs.SamplesNs[I] < Reference.RunNs.SamplesNs[I] then
+      Count := Count + 1;
+    end if;
+  end for;
+
+  return Count;
+end function;
+
+function Change(Reference: Model.BenchmarkResult; Current: Model.BenchmarkResult): string;
+begin
+  const Base: uint64 := Reference.RunNs.MedianNs;
+  const Measured: uint64 := Current.RunNs.MedianNs;
+  if Base = 0 then
+    return 'null';
+  end if;
+
+  if Measured < Base then
+    return '-' + FormatScaledTenths((Base - Measured) * 100, Base);
+  end if;
+
+  return FormatScaledTenths((Measured - Base) * 100, Base);
+end function;
+
+procedure AppendRow(var Out: Builder.Buffer; Entry: Model.BenchmarkResult; Side: string);
+begin
+  const Range: string := FormatMilliseconds(Entry.RunNs.MinNs, 3) + '/' +
+    FormatMilliseconds(Entry.RunNs.MaxNs, 3);
+  const Allocs: string := if Entry.Profile.Available then
+    Model.FormatI64(Entry.Profile.Allocations)
+  else
+    '-'
+  end if;
+  const AllocSize: string := if Entry.Profile.Available then
+    FormatBytes(cast Entry.Profile.AllocatedBytes as uint64)
+  else
+    '-'
+  end if;
+  const PeakSize: string := if Entry.Profile.Available then
+    FormatBytes(cast Entry.Profile.PeakHeapBytes as uint64)
+  else
+    '-'
+  end if;
+  const ArcText: string := if Entry.Profile.Available then
+    FormatNsAsMs(Entry.Profile.ArcNs)
+  else
+    '-'
+  end if;
+  Builder.Append(
+    var Out,
+    PadRight(Entry.Name, 22) + PadRight(Side, 10) +
+    PadLeft(FormatMilliseconds(Entry.BuildNs, 3), 13) +
+    PadLeft(FormatMilliseconds(Entry.BuildCpuNs, 3), 13) +
+    PadLeft(FormatMilliseconds(Entry.RunNs.MedianNs, 3), 13) +
+    PadLeft(FormatMilliseconds(Entry.RunNs.MadNs, 3), 11) +
+    PadLeft(FormatMilliseconds(Entry.CpuNs.MedianNs, 3), 13) +
+    PadLeft(Range, 25) +
+    PadLeft(FormatBytes(Entry.ExecutableBytes), 11) +
+    PadLeft(Allocs, 12) +
+    PadLeft(AllocSize, 11) +
+    PadLeft(PeakSize, 11) +
+    PadLeft(
+      if Entry.Profile.Available then
+        FormatBytes(cast Entry.Profile.PeakResidentBytes as uint64)
+      else
+        '-'
+      end if, 11
+    ) +
+    PadLeft(
+      if Entry.Profile.Available then
+        FormatBytes(cast Entry.Profile.NativeAllocatedBytes as uint64)
+      else
+        '-'
+      end if, 11
+    ) +
+    PadLeft(ArcText, 9) + #10
+  );
+end procedure;
+
+// Format `Suite` as an aligned human-readable summary table.
+public function FormatText(Suite: Model.SuiteReport): string;
+ensures (Text: string): Text.Length() > 0;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, 'FPAS benchmarks (' + Suite.Platform + ')' + #10);
+  Builder.Append(var Out, 'Compiler: ' + Suite.Compiler + #10);
+  if Suite.Cpu >= 0 then
+    Builder.Append(var Out, 'Logical CPU: ' + Model.FormatI64(Suite.Cpu) + #10);
+  end if;
+
+  if Suite.Baseline.Length() > 0 then
+    Builder.Append(
+      var Out,
+      'Baseline: ' + Suite.BaselineCompiler + ' (alternating pairs, baseline first)' + #10
+    );
+  end if;
+
+  Builder.Append(
+    var Out,
+    PadRight('Benchmark', 22) + PadRight('Side', 10) +
+    PadLeft('Build ms', 13) +
+    PadLeft('Build CPU ms', 13) +
+    PadLeft('Median ms', 13) +
+    PadLeft('MAD ms', 11) +
+    PadLeft('CPU ms', 13) +
+    PadLeft('Min/Max', 25) +
+    PadLeft('Binary', 11) +
+    PadLeft('Allocs', 12) +
+    PadLeft('Alloc', 11) +
+    PadLeft('Heap peak', 11) +
+    PadLeft('RSS peak', 11) +
+    PadLeft('Native', 11) +
+    PadLeft('ARC ms', 9) + #10
+  );
+
+  for I: int64 := 0 to Suite.Benchmarks.Length() - 1 do
+    const Current: Model.BenchmarkResult := Suite.Benchmarks[I];
+    if Suite.Baseline.Length() > 0 then
+      const Reference: Model.BenchmarkResult := Suite.Baseline[I];
+      AppendRow(var Out, Reference, 'baseline');
+      AppendRow(var Out, Current, 'current');
+      const Percent: string := if Reference.RunNs.MedianNs = 0 then
+        'unavailable'
+      else
+        Change(Reference, Current) + '%'
+      end if;
+      Builder.Append(
+        var Out, '  Median change ' + Percent +
+          ', faster in ' + Model.FormatI64(Wins(Reference, Current)) + '/' +
+          Model.FormatI64(Current.RunNs.SamplesNs.Length()) + ' pairs' + #10
+      );
+    else
+      AppendRow(var Out, Current, 'current');
+    end if;
+  end for;
+
+  return Builder.Finish(Out);
+end function;
+
+// Format `Suite` as one UTF-8 JSON document (`version: 1`, `format: "fpas-benchmarks"`).
+public function FormatJson(Suite: Model.SuiteReport): string;
+ensures (Text: string): Text.Length() > 0;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, '{"version":1,"format":"fpas-benchmarks"');
+  Builder.Append(var Out, ',"platform":' + Json.Quote(Suite.Platform));
+  Builder.Append(var Out, ',"compiler":' + Json.Quote(Suite.Compiler));
+  Builder.Append(
+    var Out, ',"cpu":' + (if Suite.Cpu >= 0 then
+      Model.FormatI64(Suite.Cpu)
+    else
+      'null'
+    end if)
+  );
+  if Suite.Baseline.Length() > 0 then
+    Builder.Append(var Out, ',"baselineCompiler":' + Json.Quote(Suite.BaselineCompiler));
+    Builder.Append(var Out, ',"pairOrder":"alternating-baseline-first"');
+  end if;
+
+  Builder.Append(var Out, ',"quick":' + BoolJson(Suite.Quick));
+  Builder.Append(var Out, ',"profiled":' + BoolJson(Suite.Profiled));
+  Builder.Append(var Out, ',"iterations":' + Model.FormatI64(Suite.Iterations));
+  Builder.Append(var Out, ',"warmup":' + Model.FormatI64(Suite.Warmup));
+  Builder.Append(var Out, ',"selfBuildIterations":' + Model.FormatI64(Suite.SelfBuildIterations));
+  Builder.Append(var Out, ',"benchmarks":[');
+
+  for Index: int64 := 0 to Suite.Benchmarks.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+
+    const Current: Model.BenchmarkResult := Suite.Benchmarks[Index];
+    var Comparison: string := '';
+    if Suite.Baseline.Length() > 0 then
+      const Reference: Model.BenchmarkResult := Suite.Baseline[Index];
+      Comparison := ',"baseline":' + BenchmarkJson(Reference, '') +
+        ',"fasterPairs":' + Model.FormatI64(Wins(Reference, Current)) +
+        ',"changePercent":' + Change(Reference, Current);
+    end if;
+
+    Builder.Append(var Out, BenchmarkJson(Current, Comparison));
+  end for;
+
+  Builder.Append(var Out, ']}' + #10);
+  return Builder.Finish(Out);
+end function;
+
+function WriteOutputAtomic(Destination: string; Content: string): result of (boolean, Fs.IoError);
+begin
+  const Target: string := try Paths.Absolute(Destination);
+  const Parent: string := Paths.Parent(Target, Paths.NativeStyle());
+  if Parent <> '' then
+    discard try Dir.CreateAll(Parent);
+  end if;
+
+  using const Staged: FsNative.Temporary := try Temp.CreateFile(Parent, '.fpas-bench-');
+  const StagedPath: string := try Temp.Path(Staged);
+  discard try File.WriteText(StagedPath, Content);
+
+  if try Fs.Exists(Target) then
+    discard try Temp.PublishReplacingDurable(Staged, Target);
+    return Ok(true);
+  end if;
+
+  discard try Temp.Publish(Staged, Target);
+  return Ok(true);
+end function;
+
+// Write UTF-8 `Content` atomically to `Destination`, creating parent directories when needed.
+public function WriteOutput(
+  Destination: string;
+  Content: string
+): result of (boolean, Model.BenchError);
+requires Destination <> '';
+begin
+  case WriteOutputAtomic(Destination, Content) of
+    when Ok(_):
+      return Ok(true);
+    when Error(_):
+      return Error(Model.BenchError.Failed('Cannot write benchmark report to ' + Destination));
+  end case;
+end function;
+
+end unit;
+

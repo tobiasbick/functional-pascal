@@ -1,0 +1,61 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program ScalarSsa;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+function Accumulate(Count: int64; Seed: int64): int64;
+begin
+  var Index: int64 := 0;
+  var Total: int64 := Seed;
+  while Index < Count do
+    if Index < 1 then
+      Total := Total + 2;
+    else
+      Total := Total + 1;
+    end if;
+
+    Index := Index + 1;
+  end while;
+
+  return Total;
+end function;
+
+// Rotate two loop-carried values and return the first one.
+function Rotate(Count: int64; First: int64; Second: int64): int64;
+begin
+  var A: int64 := First;
+  var B: int64 := Second;
+  var Index: int64 := 0;
+  while Index < Count do
+    const Saved: int64 := A;
+    A := B;
+    B := Saved;
+    Index := Index + 1;
+  end while;
+
+  return A;
+end function;
+
+begin
+  if 'overflow' in Process.Arguments() then
+    discard Accumulate(1, 9223372036854775807);
+    panic('Expected integer overflow');
+  end if;
+
+  if (Accumulate(0, 10) <> 10) or (Accumulate(1, 10) <> 12) or (Accumulate(3, 10) <> 14)
+    or (Accumulate(0, 9223372036854775807) <> 9223372036854775807)
+  then
+    panic('Incorrect loop or branch value');
+  end if;
+
+  if (Rotate(1, 17, 31) <> 31) or (Rotate(2, 17, 31) <> 17) then
+    panic('Incorrect simultaneous edge assignment');
+  end if;
+
+  Console.WriteLn('10 12 14 9223372036854775807');
+end;
+
+end program;
+

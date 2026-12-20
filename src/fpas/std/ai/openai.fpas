@@ -1,0 +1,100 @@
+// [Documentation](../../../../docs/pascal/std/ai/openai.md)
+
+unit Std.Ai.OpenAi;
+
+uses Std.Ai.OpenAi.Answers as Answers;
+uses Std.Ai.OpenAi.Choices as Choices;
+uses Std.Ai.OpenAi.Model as Model;
+uses Std.Ai.OpenAi.Requests as Requests;
+uses Std.Ai.OpenAi.Responses as Responses;
+uses Std.Ai.OpenAi.Stream as Stream;
+uses Std.Ai.OpenAi.Transport as Transport;
+uses Std.Text.Json as Json;
+
+// API root, optional Bearer token and exchange limits.
+public type Client = Model.Client;
+
+// One requested function call, including its identifier and raw argument text.
+public type ToolCall = Model.ToolCall;
+
+// A system, user, assistant or tool turn.
+public type Message = Model.Message;
+
+// A function name, description and parameter schema offered to the model.
+public type Tool = Model.Tool;
+
+// How the model can select tools for a turn.
+public type ToolChoice = Model.ToolChoice;
+
+// Text, JSON object or schema-checked JSON output.
+public type ResponseFormat = Model.ResponseFormat;
+
+// Conversation, model, tools, sampling settings and output format.
+public type ChatRequest = Model.ChatRequest;
+
+// One text, reasoning or tool fragment from a stream.
+public type Delta = Model.Delta;
+
+// A complete assistant turn with optional validated JSON.
+public type Completion = Model.Completion;
+
+// Configuration, transport, protocol, output and consumer failures.
+public type ApiError = Model.ApiError;
+
+// List the model identifiers advertised by Endpoint in server order.
+public function ListModels(Endpoint: Client): result of (array of string, ApiError);
+ensures (Answer: result of (array of string, ApiError)): not Answer.IsOk()
+  or not ('' in Answer.Unwrap());
+begin
+  const Data: array of uint8 := try Transport.Fetch(Endpoint, 'models', []);
+  return Responses.Models(try Responses.Parse(Data));
+end function;
+
+// Submit Input to Endpoint. Return one complete assistant answer or a typed failure.
+public function Chat(Endpoint: Client; Input: ChatRequest): result of (Completion, ApiError);
+ensures (Answer: result of (Completion, ApiError)): not Answer.IsOk()
+  or (Answer.Unwrap().FinishReason <> '');
+begin
+  const Request: Requests.Prepared := try Requests.Chat(Input, false);
+  const Data: array of uint8 := try Transport.Fetch(Endpoint, 'chat/completions', Request.Body);
+  const Part: Choices.Choice := try Choices.Decode(try Responses.Parse(Data), false);
+  var State: Answers.State := Answers.State();
+  discard try Answers.Add(
+    var State, Part, function(Change: Delta): boolean begin
+      return true;
+    end function
+  );
+  return Answers.Finish(State, Input.Format, Request.Validator);
+end function;
+
+// Stream Input from Endpoint and return the assembled answer after the end marker.
+// Consume receives each Change in order. Return false to stop with ApiError.Stopped.
+public function StreamChat(
+  Endpoint: Client;
+  Input: ChatRequest;
+  Consume: escaping function(Change: Delta): boolean
+): result of (Completion, ApiError);
+ensures (Answer: result of (Completion, ApiError)): not Answer.IsOk()
+  or (Answer.Unwrap().FinishReason <> '');
+begin
+  const Request: Requests.Prepared := try Requests.Chat(Input, true);
+  return Stream.Run(Endpoint, Request, Input.Format, Consume);
+end function;
+
+// Embed nonempty Inputs with ModelId at Endpoint. Return one vector per input in that order.
+public function Embeddings(
+  Endpoint: Client;
+  ModelId: string;
+  Inputs: array of string
+): result of (array of array of float64, ApiError);
+ensures (Answer: result of (array of array of float64, ApiError)): not Answer.IsOk()
+  or (Answer.Unwrap().Length() = Inputs.Length());
+begin
+  const Body: array of uint8 := try Requests.Embeddings(ModelId, Inputs);
+  const Data: array of uint8 := try Transport.Fetch(Endpoint, 'embeddings', Body);
+  const Doc: Json.JsonDocument := try Responses.Parse(Data);
+  return Responses.Embeddings(Doc, Inputs.Length());
+end function;
+
+end unit;
+

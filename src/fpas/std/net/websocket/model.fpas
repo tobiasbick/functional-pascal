@@ -1,0 +1,64 @@
+// [Documentation](../../../../../docs/pascal/std/net/websocket.md#source)
+
+unit Std.Net.WebSocket.Model;
+
+uses Std.Net.Http.Model as Http;
+
+// Bounds and request settings for one connection.
+public type Options = record
+  // Additional application headers, for example Authorization.
+  public Headers: array of Http.Header := [];
+  // Ordered, unique protocol tokens.
+  public Protocols: array of string := [];
+  // Optional HTTP proxy with bypass rules.
+  public Proxy: option of Http.ProxyConfig := None;
+  // Total time for resolution, connect, TLS and upgrade.
+  public OpenTimeoutMs: uint64 := 30000;
+  // Maximum time to write one frame.
+  public WriteTimeoutMs: uint64 := 10000;
+  // Maximum time to complete a close exchange.
+  public CloseTimeoutMs: uint64 := 5000;
+  // Maximum payload in one frame.
+  public FrameBytes: int64 := 65536;
+  // Maximum payload after reassembly.
+  public MessageBytes: int64 := 1048576;
+  // Capacity of each direction in messages.
+  public Capacity: int64 := 8;
+end record;
+
+// Application data and control frames.
+public type Message = enum
+  // A complete UTF-8 message.
+  Text(Value: string);
+  // A complete binary message.
+  Binary(Data: array of uint8);
+  // A request for a matching pong. The receiver replies automatically.
+  Ping(Data: array of uint8);
+  // A heartbeat response.
+  Pong(Data: array of uint8);
+  // A peer or local close with optional status and UTF-8 reason.
+  Close(Code: option of int64; Reason: string);
+end enum;
+
+// Failures omit all request and payload data.
+public type Failure = error
+  // Invalid settings, URL or application headers.
+  Invalid = 'Invalid WebSocket input';
+  // Rejected or malformed upgrade.
+  Handshake = 'WebSocket upgrade failed';
+  // HTTP transport, proxy, DNS or TLS failure.
+  Transport(Cause: Http.HttpError) = 'WebSocket transport failed';
+  // Invalid framing, text or payload size.
+  Protocol(Code: int64) = 'Invalid WebSocket message';
+  // Queue capacity reached.
+  Full = 'WebSocket queue full';
+  // The worker has stopped.
+  Closed = 'WebSocket closed';
+  // The peer did not complete the close handshake.
+  CloseTimeout = 'WebSocket close timed out';
+  // No secure randomness.
+  Random = 'Secure randomness unavailable';
+end error;
+
+end unit;
+

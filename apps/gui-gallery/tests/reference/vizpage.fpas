@@ -1,0 +1,388 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.VizPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Charts as V;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Pages.MoreCharts.State as D;
+uses Tests.Reference.Charts.Native as Api;
+uses Tests.Reference.Charts.Visualization.Native as N;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
+begin
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure SetLabels(
+  Ui: Raw.Context;
+  Target: cpointer of cpointer of C.Char;
+  Names: array of string
+);
+begin
+  for I: int64 := 0 to Names.Length() - 1 do
+    C.Store(C.Offset(Target, I), Text(Ui, Names[I]));
+  end for;
+end procedure;
+
+procedure SetPoints(Target: cpointer of float32; Values: array of float32);
+begin
+  for I: int64 := 0 to Values.Length() - 1 do
+    C.Store(C.Offset(Target, I), Values[I]);
+  end for;
+end procedure;
+
+const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+const Surface: Raw.CardOptions := Raw.CardOptions(Padding := 18.0, Width := Fill);
+const Row: Raw.BoxOptions := Raw.BoxOptions(
+  Flow := Layout.Flow.Row,
+  Width := Fill,
+  Gap := 24.0,
+  Align := Layout.Alignment.Start
+);
+
+procedure Column(Ui: Raw.Context; Weight: float32; Center: boolean);
+begin
+  Box(
+    Ui, Raw.BoxOptions(
+      Width := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := Weight),
+      Gap := 10.0,
+      Align := if Center then
+        Layout.Alignment.Center
+      else
+        Layout.Alignment.Default
+      end if
+    )
+  );
+end procedure;
+
+procedure Heat(Ui: Raw.Context; S: D.Data);
+begin
+  const Rows: cpointer of cpointer of C.Char := C.Assume(
+    Raw.FrameAlloc(Ui, C.ToSize(7 * 8)).Unwrap()
+  );
+  const Cols: cpointer of cpointer of C.Char := C.Assume(
+    Raw.FrameAlloc(Ui, C.ToSize(24 * 8)).Unwrap()
+  );
+  SetLabels(Ui, Rows, D.Week);
+  for J: int64 := 0 to 23 do
+    if (J mod 3) = 0 then
+      C.Store(C.Offset(Cols, J), Text(Ui, D.Hours[J]));
+    end if;
+  end for;
+
+  using const Values: C.Block of float32 := C.Allocate(364);
+  SetPoints(Values.Address(), S.Traffic);
+  using const Matrix: C.Block of N.Matrix := C.Allocate(1);
+  Matrix.Store(
+    0,
+    N.Matrix(
+      RowLabels := Some(Rows),
+      ColumnLabels := Some(Cols),
+      Format := Some(Text(Ui, '%.0f req'))
+    )
+  );
+  Box(Ui, Row);
+  Column(Ui, 1.0, false);
+  Section(Ui, 'Heatmap', 'Requests by weekday and hour.');
+  Card(Ui, Surface);
+  discard N.Heatmap(Ui, Text(Ui, 'traffic'), Values.Address(), 7, 24, Matrix.Address());
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+
+  Section(Ui, 'Calendar heatmap', 'A year of activity, one square a day.');
+  Card(Ui, Raw.CardOptions(Padding := 18.0));
+  SetPoints(Values.Address(), S.Days);
+  using const Calendar: C.Block of N.Calendar := C.Allocate(1);
+  Calendar.Store(0, N.Calendar(Units := Some(Text(Ui, 'contributions'))));
+  discard N.CalendarHeatmap(
+    Ui,
+    Text(Ui, 'activity'),
+    S.First,
+    Values.Address(),
+    364,
+    Calendar.Address()
+  );
+  Raw.EndCard(Ui);
+end procedure;
+
+procedure Marks(Ui: Raw.Context; Items: cpointer of N.Mark; Data: array of V.Mark);
+begin
+  for J: int64 := 0 to Data.Length() - 1 do
+    C.Store(C.Offset(Items, J), N.Mark(Label := Text(Ui, Data[J].Label), Value := Data[J].Value));
+  end for;
+end procedure;
+
+procedure Radar(Ui: Raw.Context);
+begin
+  using const Names: C.Block of cpointer of C.Char := C.Allocate(6);
+  SetLabels(Ui, Names.Address(), D.Axes);
+  using const Series: C.Block of Api.Series := C.Allocate(2);
+  using const Values: C.Block of float32 := C.Allocate(12);
+  for J: int64 := 0 to 1 do
+    const P: cpointer of float32 := C.Offset(Values.Address(), 6 * J);
+    SetPoints(P, D.Scores[J].Values);
+    Series.Store(J, Api.Series(Name := Text(Ui, D.Scores[J].Name), Values := P, Count := 6));
+  end for;
+
+  using const O: C.Block of N.Web := C.Allocate(1);
+  O.Store(0, N.Web(Size := 220.0, Maximum := 100.0));
+  discard N.Radar(Ui, Text(Ui, 'radar'), Series.Address(), 2, Names.Address(), 6, O.Address());
+end procedure;
+
+procedure Flows(Ui: Raw.Context);
+begin
+  // The Sankey painter retains the table of names through the end of the frame.
+  const Names: cpointer of cpointer of C.Char := C.Assume(
+    Raw.FrameAlloc(Ui, C.ToSize(8 * 8)).Unwrap()
+  );
+  SetLabels(Ui, Names, D.Nodes);
+  using const Links: C.Block of V.Link := C.Allocate(8);
+  for J: int64 := 0 to 7 do
+    Links.Store(J, D.Links[J]);
+  end for;
+
+  using const O: C.Block of N.Flow := C.Allocate(1);
+  O.Store(0, N.Flow(Height := 280.0));
+  discard N.Sankey(Ui, Text(Ui, 'flow'), Names, 8, Links.Address(), 8, O.Address());
+end procedure;
+
+procedure Scatter(Ui: Raw.Context; S: D.Data);
+begin
+  using const Groups: C.Block of N.Cloud := C.Allocate(2);
+  using const Points: C.Block of V.Point := C.Allocate(80);
+  using const Sizes: C.Block of float32 := C.Allocate(80);
+  for J: int64 := 0 to 1 do
+    const Group: V.Cloud := S.Clouds[J];
+    for K: int64 := 0 to 39 do
+      Points.Store(J * 40 + K, Group.Points[K]);
+    end for;
+
+    SetPoints(C.Offset(Sizes.Address(), J * 40), Group.Sizes);
+    Groups.Store(
+      J,
+      N.Cloud(
+        Name := Text(Ui, Group.Name),
+        Points := C.Offset(Points.Address(), J * 40),
+        Sizes := Some(C.Offset(Sizes.Address(), J * 40)),
+        Count := 40
+      )
+    );
+  end for;
+
+  using const O: C.Block of N.ScatterPlot := C.Allocate(1);
+  O.Store(
+    0,
+    N.ScatterPlot(
+      Height := 300.0,
+      XLabel := Some(Text(Ui, 'Nodes')),
+      YLabel := Some(Text(Ui, 'Frame time (ms)')),
+      YFormat := Some(Text(Ui, '%.2f'))
+    )
+  );
+  discard N.Scatter(Ui, Text(Ui, 'scatter'), Groups.Address(), 2, O.Address());
+end procedure;
+
+procedure Dials(Ui: Raw.Context);
+begin
+  using const Bands: C.Block of N.Band := C.Allocate(3);
+  Bands.Store(0, N.Band(Limit := 60.0, Tone := F.Tone.Success, Name := Some(Text(Ui, 'Normal'))));
+  Bands.Store(1, N.Band(Limit := 85.0, Tone := F.Tone.Warning, Name := Some(Text(Ui, 'Busy'))));
+  Bands.Store(
+    2,
+    N.Band(Limit := 100.0, Tone := F.Tone.Danger, Name := Some(Text(Ui, 'Overloaded')))
+  );
+  using const O: C.Block of N.Dial := C.Allocate(1);
+  O.Store(
+    0,
+    N.Dial(
+      Units := Some(Text(Ui, '%')),
+      Label := Some(Text(Ui, 'CPU')),
+      Bands := Some(Bands.Address()),
+      BandCount := 3,
+      Size := 180.0
+    )
+  );
+  N.RadialGauge(Ui, Text(Ui, 'cpu'), 64.0, 0.0, 100.0, O.Address());
+  O.Store(
+    0,
+    N.Dial(
+      Units := Some(Text(Ui, 'C')),
+      Label := Some(Text(Ui, 'GPU temperature')),
+      ShowTarget := true,
+      Target := 85.0,
+      Size := 180.0
+    )
+  );
+  N.RadialGauge(Ui, Text(Ui, 'temp'), 71.0, 20.0, 100.0, O.Address());
+  O.Store(
+    0,
+    N.Dial(
+      Units := Some(Text(Ui, 'GB')),
+      Label := Some(Text(Ui, 'Memory')),
+      Format := Some(Text(Ui, '%.1f')),
+      Detail := Some(Text(Ui, 'of 32 GB')),
+      Style := V.DialStyle.Ring,
+      Size := 150.0
+    )
+  );
+  N.RadialGauge(Ui, Text(Ui, 'mem'), 19.84, 0.0, 32.0, O.Address());
+end procedure;
+
+procedure Prices(Ui: Raw.Context; S: D.Data);
+begin
+  using const Candles: C.Block of V.Candle := C.Allocate(2000);
+  for J: int64 := 0 to 1999 do
+    Candles.Store(J, S.Prices[J]);
+  end for;
+
+  using const O: C.Block of N.Prices := C.Allocate(1);
+  O.Store(0, N.Prices(Height := 280.0));
+  discard N.Candlestick(Ui, Text(Ui, 'price'), Candles.Address(), 2000, O.Address());
+end procedure;
+
+// Draw the direct CUI gallery in Ui and retain the page counts in S.
+public procedure Draw(Ui: Raw.Context; var S: D.Data);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'More charts'), 2);
+  Raw.EndBox(Ui);
+  Heat(Ui, S);
+  using const Items: C.Block of N.Mark := C.Allocate(10);
+  Box(Ui, Row);
+  Column(Ui, 1.3, false);
+  Section(Ui, 'Treemap', 'Bundle size by module.');
+  Marks(Ui, Items.Address(), D.Modules);
+  using const O2: C.Block of N.Tree := C.Allocate(1);
+  O2.Store(0, N.Tree(Height := 280.0, Format := Some(Text(Ui, '%.0f KB'))));
+  discard N.Treemap(Ui, Text(Ui, 'bundle'), Items.Address(), 10, O2.Address());
+  Raw.EndBox(Ui);
+  Column(Ui, 1.0, true);
+  Section(Ui, 'Radar', 'Two releases across six qualities.');
+  Radar(Ui);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  Box(Ui, Row);
+  Column(Ui, 1.0, false);
+  Section(Ui, 'Funnel', 'Sign up conversion.');
+  Marks(Ui, Items.Address(), D.Stages);
+  using const O4: C.Block of N.Stages := C.Allocate(1);
+  O4.Store(0, N.Stages());
+  discard N.Funnel(Ui, Text(Ui, 'funnel'), Items.Address(), 4, O4.Address());
+  Raw.EndBox(Ui);
+  Column(Ui, 1.0, false);
+  Section(Ui, 'Split bar', 'Where the time goes.');
+  Marks(Ui, Items.Address(), D.Times);
+  using const O7: C.Block of N.Split := C.Allocate(1);
+  O7.Store(0, N.Split(Format := Some(Text(Ui, '%.0f ms'))));
+  discard N.SplitBar(Ui, Text(Ui, 'split'), Items.Address(), 5, O7.Address());
+  Raw.Gap(Ui, 18.0);
+  Section(Ui, 'Waffle', 'Platforms of the last 100 installs.');
+  Marks(Ui, Items.Address(), D.Platforms);
+  using const O6: C.Block of N.Squares := C.Allocate(1);
+  O6.Store(0, N.Squares(Cell := 14.0));
+  discard N.Waffle(Ui, Text(Ui, 'waffle'), Items.Address(), 3, O6.Address());
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Sankey', 'Where sign ups come from and where they end up.');
+  Card(Ui, Surface);
+  Flows(Ui);
+  Raw.EndCard(Ui);
+
+  Box(Ui, Row);
+  Column(Ui, 1.4, false);
+  Section(
+    Ui,
+    'Bar list',
+    'Ranked, keyed by label: press Shuffle and the rows slide to their new rank.'
+  );
+  Marks(Ui, Items.Address(), S.Ranking);
+  using const O8: C.Block of N.Ranking := C.Allocate(1);
+  O8.Store(0, N.Ranking());
+  discard N.BarList(Ui, Text(Ui, 'pages'), Items.Address(), 6, O8.Address());
+  using const Button: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Button.Store(
+    0,
+    Native.ButtonOptions(
+      Size := Nav.Size.Small,
+      Icon := Some(Text(Ui, #57694)),
+      Variant := Nav.ButtonVariant.Outline
+    )
+  );
+  if Raw.Button(Ui, Text(Ui, 'Shuffle'), Some(C.Erase(Button.Address()))) then
+    S.Ranking := D.Shuffle(var S.Generator);
+  end if;
+
+  Raw.EndBox(Ui);
+  Column(Ui, 1.0, true);
+  Section(Ui, 'Activity rings', 'Past one, a ring keeps winding.');
+  Marks(Ui, Items.Address(), D.Goals);
+  using const O9: C.Block of N.Rings := C.Allocate(1);
+  O9.Store(
+    0,
+    N.Rings(Size := 170.0, Center := Some(Text(Ui, '82%')), Caption := Some(Text(Ui, 'of goal')))
+  );
+  discard N.ActivityRings(Ui, Text(Ui, 'rings'), Items.Address(), 3, O9.Address());
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+
+  Section(Ui, 'Scatter', 'Frame time against node count, sized by draw calls.');
+  Card(Ui, Surface);
+  Scatter(Ui, S);
+  Raw.EndCard(Ui);
+  Card(
+    Ui,
+    Raw.CardOptions(
+      Padding := 18.0,
+      Width := Fill,
+      Flow := Layout.Flow.Row,
+      Wrap := true,
+      Gap := 24.0,
+      Align := Layout.Alignment.Center
+    )
+  );
+  Dials(Ui);
+  Raw.EndCard(Ui);
+  Card(Ui, Raw.CardOptions(Padding := 18.0, Width := Fill, Gap := 10.0));
+  Raw.Label(Ui, Text(Ui, 'Price, 2,000 periods'));
+  Prices(Ui, S);
+  Raw.EndCard(Ui);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,73 @@
+// [Documentation](../../../../docs/pascal/std/math/random.md)
+
+unit Std.Math.Random;
+
+// The state of a deterministic SplitMix64 sequence. Initialize it with Seed.
+public type Generator = record
+  // The current counter. Each draw updates the counter before mixing its bits.
+  public Counter: uint64;
+end record;
+
+const WordMask: uint128 := $FFFFFFFFFFFFFFFF;
+
+function LowWord(Value: uint128): uint64;
+begin
+  return cast (Value and WordMask) as uint64;
+end function;
+
+// Start a new sequence from SeedValue. Equal seeds give equal sequences.
+public function Seed(SeedValue: uint64): Generator;
+ensures (Initial: Generator): Initial.Counter = SeedValue;
+begin
+  return Generator(Counter := SeedValue);
+end function;
+
+// Advance State and return a pseudorandom value across the full uint64 range.
+public function NextUInt64(var State: Generator): uint64;
+begin
+  State := Generator(Counter := LowWord((cast State.Counter as uint128) + $9E3779B97F4A7C15));
+  var Mixed: uint64 := State.Counter;
+  Mixed := LowWord((cast (Mixed xor (Mixed shr 30)) as uint128) * $BF58476D1CE4E5B9);
+  Mixed := LowWord((cast (Mixed xor (Mixed shr 27)) as uint128) * $94D049BB133111EB);
+  return Mixed xor (Mixed shr 31);
+end function;
+
+// Advance State and draw uniformly from [0, Upper). Upper must be positive.
+public function Below(var State: Generator; Upper: uint64): uint64;
+requires Upper > 0;
+ensures (Sample: uint64): Sample < Upper;
+begin
+  const Maximum: uint64 := $FFFFFFFFFFFFFFFF;
+  const Threshold: uint64 := (Maximum - Upper + 1) mod Upper;
+  var Sample: uint64 := 0;
+  repeat
+    Sample := NextUInt64(var State);
+  until Sample >= Threshold;
+
+  return Sample mod Upper;
+end function;
+
+// Advance State and draw uniformly from the signed interval [Low, High).
+public function Between(var State: Generator; Low: int64; High: int64): int64;
+requires Low < High;
+ensures (Sample: int64): (Sample >= Low) and (Sample < High);
+begin
+  const Width: uint64 := cast ((cast High as int128) - (cast Low as int128)) as uint64;
+  return cast ((cast Low as int128) + (cast Below(var State, Width) as int128)) as int64;
+end function;
+
+// Advance State and return one of 2^53 equally spaced float64 values in [0, 1).
+public function NextFloat64(var State: Generator): float64;
+ensures (Sample: float64): (Sample >= 0.0) and (Sample < 1.0);
+begin
+  return (cast (NextUInt64(var State) shr 11) as float64) / 9007199254740992.0;
+end function;
+
+// Advance State and return true or false with equal probability.
+public function NextBoolean(var State: Generator): boolean;
+begin
+  return (NextUInt64(var State) shr 63) <> 0;
+end function;
+
+end unit;
+

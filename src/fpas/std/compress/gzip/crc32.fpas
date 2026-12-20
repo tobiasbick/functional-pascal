@@ -1,0 +1,39 @@
+// [Documentation](../../../../../docs/pascal/std/compress/gzip.md#source)
+
+unit Std.Compress.Gzip.Crc32;
+
+// Reflected IEEE CRC-32 polynomial. Share the byte table across all chunks.
+const Lookup: array of uint32 := array.Generate(
+  256, function(Index: int64): uint32 begin
+    var Value: uint32 := cast Index as uint32;
+    for Bit: int64 := 1 to 8 do
+      if (Value and 1) <> 0 then
+        Value := (Value shr 1) xor (cast $EDB88320 as uint32);
+      else
+        Value := Value shr 1;
+      end if;
+    end for;
+
+    return Value;
+  end function
+);
+
+// Update a running CRC-32 state with one byte. Start with $FFFFFFFF and finalize with xor $FFFFFFFF.
+public function UpdateByte(Current: uint32; Byte: uint8): uint32;
+begin
+  return (Current shr 8) xor Lookup[cast ((Current xor cast Byte as uint32) and 255) as int64];
+end function;
+
+// Update a running CRC-32 state with all bytes in Data.
+public function Update(Current: uint32; Data: array of uint8): uint32;
+begin
+  var Value: uint32 := Current;
+  for Byte: uint8 in Data do
+    Value := (Value shr 8) xor Lookup[cast ((Value xor cast Byte as uint32) and 255) as int64];
+  end for;
+
+  return Value;
+end function;
+
+end unit;
+

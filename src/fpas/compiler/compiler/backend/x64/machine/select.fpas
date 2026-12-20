@@ -1,0 +1,418 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.X64.Machine.Select;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.TailCalls as TailCalls;
+uses Compiler.Ssa.Program as Program;
+
+type Choice = record
+  public Form: Machine.Form;
+  public Storage: uint64 := 0;
+  public InputStorage: uint64 := 0;
+end record;
+
+function Arithmetic(Prog: Program.Module; Graph: Ssa.Graph; Step: Ssa.Instruction): Choice;
+begin
+  const Id: uint64 := Types.Storage(Prog, Graph.ValueTypes[Step.Destination]);
+  const Form: Machine.Form := if Types.Integer(Id) then
+    if Step.Kind in [Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot, Op.ShiftLeft, Op.ShiftRight] then
+      Machine.Form.WordBits
+    else
+      Machine.Form.WordArithmetic
+    end if
+  elsif Graph.Runtime then
+    Machine.Form.Unsupported
+  elsif Types.RuntimeNumber(Id) then
+    Machine.Form.NumberArithmetic
+  elsif (Id = Types.TypeFloat64) and (Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.Neg]) then
+    Machine.Form.FloatArithmetic
+  else
+    Machine.Form.Unsupported
+  end if;
+  return Choice(Form := Form, Storage := Id);
+end function;
+
+function Comparison(Prog: Program.Module; Graph: Ssa.Graph; Step: Ssa.Instruction): Choice;
+begin
+  const Id: uint64 := Types.Storage(Prog, Graph.ValueTypes[Step.Inputs[0]]);
+  const Form: Machine.Form := if Graph.Runtime
+    and ((Id = Types.TypeFloat64) or Types.RuntimeNumber(Id) or Types.Managed(Prog, Id))
+  then
+    Machine.Form.Unsupported
+  elsif Id = Types.TypeFloat64 then
+    Machine.Form.FloatCompare
+  elsif Types.RuntimeNumber(Id) then
+    Machine.Form.BoxedCompare
+  elsif Types.Managed(Prog, Id) then
+    Machine.Form.ManagedCompare
+  else
+    Machine.Form.WordCompare
+  end if;
+  return Choice(Form := Form, Storage := Id);
+end function;
+
+function Conversion(Prog: Program.Module; Graph: Ssa.Graph; Step: Ssa.Instruction): Choice;
+begin
+  const RawTarget: uint64 := Graph.ValueTypes[Step.Destination];
+  const RawSource: uint64 := Graph.ValueTypes[Step.Inputs[0]];
+  const Source: uint64 := Types.Storage(Prog, RawSource);
+  const Target: uint64 := Types.Storage(Prog, RawTarget);
+  const Form: Machine.Form := if Graph.Runtime
+    and ((RawTarget = Types.TypeFloat64) or (RawSource = Types.TypeFloat64))
+  then
+    Machine.Form.Unsupported
+  elsif (RawTarget = Types.TypeFloat64) and (RawSource = Types.TypeInt64) then
+    Machine.Form.IntToFloat
+  elsif (RawTarget = Types.TypeInt64) and (RawSource = Types.TypeFloat64) then
+    Machine.Form.FloatToInt
+  elsif (Source = Target) or ((Source = Types.CharType) and (Target = Types.TypeInt64))
+    or ((Source = Types.AddressType) and (Target = Types.TypeUInt64))
+    or ((Source = Types.TypeUInt64) and (Target = Types.AddressType))
+  then
+    Machine.Form.MoveConvert
+  elsif not Graph.Runtime and (Source = Types.TypeInt64) and (Target = Types.CharType) then
+    Machine.Form.NumberConvert
+  elsif Types.Integer(Source) and Types.Integer(Target) then
+    Machine.Form.WordConvert
+  elsif not Graph.Runtime and (Source >= Types.TypeInt8) and (Source <= Types.TypeDecimal)
+    and (Target >= Types.TypeInt8) and (Target <= Types.TypeDecimal)
+  then
+    Machine.Form.NumberConvert
+  else
+    Machine.Form.Unsupported
+  end if;
+  return Choice(Form := Form, Storage := Target, InputStorage := Source);
+end function;
+
+function InlineObject(Prog: Program.Module; Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  case Step.Kind of
+    when Op.GetField, Op.GetTag, Op.EnumOrdinal, Op.ProvenElementRead, Op.AllocArray, Op.InitElement:
+      return true;
+    when Op.Length, Op.GetIndex:
+      return Types.Kind(Prog, Graph.ValueTypes[Step.Inputs[0]]) = Types.KindArray;
+    else
+      return false;
+  end case;
+end function;
+
+function Choose(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  InlineReads: boolean
+): Choice;
+begin
+  if InlineReads and InlineObject(Prog, Graph, Step) then
+    return Choice(Form := Machine.Form.InlineObject);
+  end if;
+
+  case Step.Kind of
+    when Op.ConstBits:
+      return Choice(
+        Form := Machine.Form.Immediate,
+        Storage := Types.Storage(Prog, Graph.ValueTypes[Step.Destination])
+      );
+    when Op.LoadConst:
+      return Choice(Form := Machine.Form.Constant);
+    when Op.CopyValue:
+      return Choice(Form := Machine.Form.Move);
+    when Op.InMask:
+      return Choice(Form := Machine.Form.InMask);
+    when Op.BoolNot:
+      return Choice(Form := Machine.Form.BooleanNot);
+    when Op.Sse32:
+      return Choice(Form := Machine.Form.SingleFloat);
+    when Op.Compare:
+      return Comparison(Prog, Graph, Step);
+    when Op.Convert:
+      return Conversion(Prog, Graph, Step);
+    when Op.Add, Op.Sub, Op.Mul, Op.Neg, Op.Divide, Op.IntegerDivide, Op.Modulo, Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot, Op.ShiftLeft, Op.ShiftRight:
+      return Arithmetic(Prog, Graph, Step);
+    when Op.Call:
+      return Choice(Form := Machine.Form.DirectCall);
+    when Op.CallValue:
+      return Choice(Form := Machine.Form.IndirectCall);
+    when Op.HostCall:
+      return Choice(Form := Machine.Form.HostCall);
+    when Op.CallC, Op.CallCPointer, Op.CSymbol:
+      return Choice(Form := Machine.Form.ForeignCall);
+    when Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure, Op.MakeOwnedObject, Op.GetField, Op.TakeField, Op.GetIndex, Op.ProvenElementRead, Op.GetTag, Op.Length, Op.DictKeyAt, Op.DictTryGet, Op.DictRemove, Op.Contains, Op.EnumOrdinal, Op.StringChr, Op.StringUtf8Bytes, Op.StringHash, Op.ValueText, Op.StringFromUtf8, Op.BytesSlice, Op.ArraySlice, Op.Arguments, Op.Platform, Op.ExecutablePath, Op.SetExitCode:
+      return Choice(Form := Machine.Form.ManagedOperation);
+    when Op.ReplaceField, Op.ReplaceIndex, Op.Concat, Op.StoreBorrow, Op.Share:
+      return Choice(Form := Machine.Form.UpdateOperation);
+    else
+      return Choice(Form := Machine.Form.RuntimeOperation);
+  end case;
+end function;
+
+function TraceSite(Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  if Graph.Debugging then
+    return true;
+  end if;
+
+  case Step.Kind of
+    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.StaticText, Op.RuntimeCallback, Op.InitElement, Op.Share:
+      return false;
+    when Op.LoadConst:
+      return not Step.HasBits;
+    when Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot:
+      return (Step.Destination < 0) or not Op.IsMachineInt(Graph.ValueTypes[Step.Destination]);
+    when Op.Compare:
+      return not Op.IsUnboxedScalar(Graph.ValueTypes[Step.Inputs[0]]);
+    else
+      return true;
+  end case;
+end function;
+
+function Instruction(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  InlineReads: boolean
+): Machine.Instruction;
+begin
+  const Selected: Choice := Choose(Prog, Graph, Step, InlineReads);
+  return Machine.Instruction(
+    Form := Selected.Form,
+    Kind := Step.Kind,
+    Destination := Step.Destination,
+    Inputs := Step.Inputs,
+    Aux0 := Step.Aux0,
+    Aux1 := Step.Aux1,
+    Aux2 := Step.Aux2,
+    Bits := Step.Bits,
+    Storage := Selected.Storage,
+    InputStorage := Selected.InputStorage,
+    Pc := Step.Pc,
+    TraceSite := TraceSite(Graph, Step)
+  );
+end function;
+
+function Edge(Body: Ssa.Edge; Graph: Ssa.Graph): Machine.Edge;
+begin
+  const Targets: array of int64 := Graph.Blocks[Body.Target].Parameters;
+  var Moves: ArrayList.Buffer of Machine.Move := ArrayList.Empty();
+  for At: int64 := 0 to Targets.Length() - 1 do
+    ArrayList.Append(
+      var Moves,
+      Machine.Move(Source := Body.Arguments[At], Destination := Targets[At])
+    );
+  end for;
+
+  return Machine.Edge(Target := Body.Target, Moves := ArrayList.Finish(Moves));
+end function;
+
+// The runtime reports the first frame outside Std.Test.Assert as the assertion site.
+function AssertionTarget(Name: array of uint8): boolean;
+begin
+  const Prefix: array of uint8 := 'Std.Test.Assert.'.ToUtf8Bytes();
+  if Name.Length() < Prefix.Length() then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Prefix.Length() - 1 do
+    if Name[Index] <> Prefix[Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function ReturningCall(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  TailOrigins: array of uint64;
+  HasLocalObjects: boolean
+): boolean;
+begin
+  if Step.Kind = Op.Call then
+    const Original: uint64 := TailOrigins[cast Step.Aux0 as int64];
+    const Target: Program.Routine := Prog.Routines[cast Original as int64];
+    if Target.Runtime or Target.RuntimeDefault or (Target.Captures <> cast 0 as uint64)
+      or (Target.Entry <> cast 0 as uint64)
+      or AssertionTarget(Prog.Strings[cast Target.Name as int64])
+    then
+      return false;
+    end if;
+  end if;
+
+  for Id: int64 in Step.Inputs do
+    if (Graph.ValueRoles[Id] <> Op.RoleValue) or (HasLocalObjects and Graph.ValueTraced[Id]) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function CountUses(Graph: Ssa.Graph): array of int64;
+begin
+  var Uses: array of int64 := array.CreateFilled(Graph.ValueTypes.Length(), 0);
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      for Id: int64 in Step.Inputs do
+        Uses[Id] := Uses[Id] + 1;
+      end for;
+    end for;
+
+    for Link: Ssa.Edge in Body.Edges do
+      for Id: int64 in Link.Arguments do
+        Uses[Id] := Uses[Id] + 1;
+      end for;
+    end for;
+
+    if Body.Operand >= 0 then
+      Uses[Body.Operand] := Uses[Body.Operand] + 1;
+    end if;
+  end for;
+
+  return Uses;
+end function;
+
+// Report whether only the branch at the end of Body reads the result of its last operation Step.
+// A cancellation poll before the branch would clobber operand registers.
+function FeedsBranch(
+  Graph: Ssa.Graph;
+  Body: Ssa.Block;
+  Step: Machine.Instruction;
+  Uses: array of int64;
+  Poll: boolean
+): boolean;
+begin
+  return (Step.Form = Machine.Form.WordCompare) and (Body.Terminator = Op.TermBranch)
+    and (Step.Destination = Body.Operand)
+    and not Graph.Debugging and not (Poll and Body.Backward)
+    and (Uses[Step.Destination] = 1);
+end function;
+
+function Block(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Body: Ssa.Block;
+  Uses: array of int64;
+  InlineReads: boolean;
+  Poll: boolean;
+  TailOrigins: array of uint64;
+  HasLocalObjects: boolean
+): Machine.Block;
+begin
+  var Operations: ArrayList.Buffer of Machine.Instruction := ArrayList.Empty();
+  const Last: int64 := Body.Operations.Length() - 1;
+  for Index: int64 := 0 to Last do
+    const Step: Ssa.Instruction := Body.Operations[Index];
+    var Selected: Machine.Instruction := Instruction(Prog, Graph, Step, InlineReads);
+    if Step.Kind in [
+      Op.AllocArray,
+      Op.InitElement,
+      Op.GetIndex,
+      Op.ProvenElementRead
+    ]
+    then
+      const Id: int64 := if Step.Kind = Op.AllocArray then
+        Step.Destination
+      else
+        Step.Inputs[0]
+      end if;
+      if Types.Kind(Prog, Graph.ValueTypes[Id]) = Types.KindArray then
+        Selected.Storage := Types.Storage(Prog, Types.Desc(Prog, Graph.ValueTypes[Id]).First);
+      end if;
+    end if;
+
+    if (Index = Last) and (TailOrigins.Length() > 0) and (TailCalls.ReturningArity(Body) >= 0)
+      and ReturningCall(Prog, Graph, Step, TailOrigins, HasLocalObjects)
+    then
+      Selected.Form := Machine.Form.TailCall;
+    elsif (Index = Last) and FeedsBranch(Graph, Body, Selected, Uses, Poll) then
+      Selected.Form := Machine.Form.BranchCompare;
+    end if;
+
+    ArrayList.Append(var Operations, Selected);
+  end for;
+  var Edges: ArrayList.Buffer of Machine.Edge := ArrayList.Empty();
+  for Link: Ssa.Edge in Body.Edges do
+    ArrayList.Append(var Edges, Edge(Link, Graph));
+  end for;
+  const EndKind: Machine.Transfer := case Body.Terminator of
+    when Op.TermJump: Machine.Transfer.Jump;
+    when Op.TermBranch: Machine.Transfer.Branch;
+    when Op.TermReturn: Machine.Transfer.ReturnValue;
+    when Op.TermReturnVoid: Machine.Transfer.ReturnVoid;
+    when Op.TermRaise: Machine.Transfer.Raise;
+    when Op.TermRawAbort: Machine.Transfer.Abort;
+    else Machine.Transfer.Unsupported;
+  end case;
+  const Trace: boolean := Graph.Debugging
+    or (EndKind in [
+    Machine.Transfer.Raise,
+    Machine.Transfer.Abort,
+    Machine.Transfer.ReturnValue,
+    Machine.Transfer.ReturnVoid
+  ])
+    or (Poll and Body.Backward);
+  return Machine.Block(
+    Operations := ArrayList.Finish(Operations), EndKind := EndKind, Operand := Body.Operand,
+    Aux := Body.Aux, Edges := ArrayList.Finish(Edges), Pc := Body.Pc, TraceSite := Trace,
+    Poll := not Graph.Runtime and Poll and Body.Backward
+  );
+end function;
+
+// Select x86-64 lowering forms and lower block arguments to explicit parallel moves.
+// Keep virtual register indices and operation order so the existing allocation and stack maps apply.
+// TailOrigins maps specialized targets to their declarations. An empty map disables tail calls.
+// HasLocalObjects states whether Caller owns frame-allocated objects that must outlive traced calls.
+public function Select(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  InlineReads: boolean;
+  Poll: boolean;
+  TailOrigins: array of uint64;
+  HasLocalObjects: boolean;
+  Caller: uint64
+): Machine.Routine;
+requires Graph.Blocks.Length() > 0;
+begin
+  const Routine: Program.Routine := Prog.Routines[cast Caller as int64];
+  const CanTail: boolean := (TailOrigins.Length() > 0) and not Routine.Runtime
+    and not Routine.RuntimeDefault
+    and (Routine.Entry = cast 0 as uint64) and not TailCalls.HasFrameObligations(Graph);
+  const Uses: array of int64 := CountUses(Graph);
+  var Blocks: ArrayList.Buffer of Machine.Block := ArrayList.Empty();
+  for Body: Ssa.Block in Graph.Blocks do
+    ArrayList.Append(
+      var Blocks,
+      Block(
+        Prog, Graph, Body, Uses, InlineReads, Poll, if CanTail then
+          TailOrigins
+        else
+          []
+        end if, HasLocalObjects
+      )
+    );
+  end for;
+  var Slots: ArrayList.Buffer of Machine.Slot := ArrayList.Empty();
+  for Item: Ssa.Slot in Graph.Slots do
+    ArrayList.Append(
+      var Slots,
+      Machine.Slot(TypeId := Item.TypeId, Role := Item.Role, Addressed := Item.Addressed)
+    );
+  end for;
+
+  return Machine.Routine(
+    Blocks := ArrayList.Finish(Blocks), Slots := ArrayList.Finish(Slots),
+    RegisterTypes := Graph.ValueTypes, RegisterRoles := Graph.ValueRoles,
+    ParameterCount := Graph.ParameterCount, Runtime := Graph.Runtime, Debugging := Graph.Debugging
+  );
+end function;
+
+end unit;
+

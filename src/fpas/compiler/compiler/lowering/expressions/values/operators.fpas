@@ -1,0 +1,179 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Values.Operators;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Scope as Scope;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// Return the IR opcode for an arithmetic operator, or zero for another spelling.
+public function ArithmeticOpcode(Spelling: string): int64;
+begin
+  return case Spelling of
+    when '*': ImageWire.OpMul;
+    when '/': ImageWire.OpDiv;
+    when 'div': ImageWire.OpIdiv;
+    when 'mod': ImageWire.OpMod;
+    when 'shl': ImageWire.OpShl;
+    when 'shr': ImageWire.OpShr;
+    when '+': ImageWire.OpAdd;
+    when '-': ImageWire.OpSub;
+    else 0;
+  end case;
+end function;
+
+// Return the predicate code for the comparison or membership operator, or -1 otherwise.
+public function ComparisonPredicate(Spelling: string): int64;
+begin
+  return case Spelling of
+    when '=': 0;
+    when '<>': 1;
+    when '<': 2;
+    when '<=': 3;
+    when '>': 4;
+    when '>=': 5;
+    when 'in': 6;
+    else -1;
+  end case;
+end function;
+
+procedure ComplexCall(Name: string; Layout: int64; Inputs: array of int64);
+begin
+  case Scope.SymbolAt('Std.Math.Complex.' + Name) of
+    when Scope.Symbol.Routine(const Index: int64):
+      const Base: int64 := Compound.MakeWindow(Inputs, array.CreateFilled(Inputs.Length(), Layout));
+      const Target: int64 := ImageRoutines.AddRegister(Layout);
+      discard ImageRoutines.Emit(ImageWire.OpCall, Target, Index, Base, Inputs.Length());
+      Val.SetResult(Target, Layout);
+    when Scope.Symbol.Hidden, Scope.Symbol.Binding(_, _, _, _), Scope.Symbol.Borrow(_, _), Scope.Symbol.Owner(_, _), Scope.Symbol.ResourceBorrow(_, _):
+      Origin.Fail('Missing Std.Math.Complex.' + Name);
+  end case;
+end procedure;
+
+// Emit Operation on Left and Right of type Described and publish its result. The addition
+// opcode also handles string or array concatenation.
+public procedure EmitBinaryOp(Operation: int64; Left: int64; Right: int64; Described: int64);
+begin
+  var Op: int64 := Operation;
+  if TypeSymbols.IsComplex(Described) then
+    const Name: string := case Operation of
+      when ImageWire.OpAdd: 'Add';
+      when ImageWire.OpSub: 'Subtract';
+      when ImageWire.OpMul: 'Multiply';
+      when ImageWire.OpDiv: 'Divide';
+      else '';
+    end case;
+    ComplexCall(Name, Described, [Left, Right]);
+    return;
+  end if;
+
+  if (Op = ImageWire.OpAdd) and ((Described = ImageWire.StringType) or (ImageTypes.TypePart(
+    Described,
+    0
+  ) = ImageWire.KindArray))
+  then
+    Op := ImageWire.OpConcat;
+  end if;
+  const Register: int64 := ImageRoutines.AddRegister(Described);
+  discard ImageRoutines.Emit(Op, Register, Left, Right, 0);
+  Val.SetResult(Register, Described);
+end procedure;
+
+// Test whether Container of layout ContainerType includes Left of layout LeftType.
+// Borrowed containers keep their owner. Release temporary containers after the test.
+public procedure EmitContains(
+  Left: int64;
+  LeftType: int64;
+  Container: int64;
+  ContainerType: int64;
+  Borrowed: boolean
+);
+requires (Left >= 0) and (Container >= 0);
+ensures Val.ResultType = ImageWire.BooleanType;
+begin
+  var Element: int64 := ContainerType;
+  if ContainerType <> ImageWire.StringType then
+    Element := ImageTypes.TypePart(ContainerType, 1);
+  end if;
+
+  var CheckedLeft: int64 := Left;
+  if (LeftType <> Element)
+    and ((TypeSymbols.IsSubrange(LeftType) and (Element = ImageWire.Int64Type))
+    or ((LeftType = ImageWire.Int64Type) and TypeSymbols.IsSubrange(Element)))
+  then
+    CheckedLeft := ImageRoutines.AddRegister(Element);
+    discard ImageRoutines.Emit(ImageWire.OpConvert, CheckedLeft, Left, 0, 0);
+  end if;
+
+  const Register: int64 := ImageRoutines.AddRegister(ImageWire.BooleanType);
+  discard ImageRoutines.Emit(ImageWire.OpContains, Register, Container, CheckedLeft, 0);
+  Ownership.DropTemporaryIfOwned(Container, ContainerType, Borrowed);
+  Val.SetResult(Register, ImageWire.BooleanType);
+end procedure;
+
+// Compare Left and Right for Predicate using their checked layouts LeftType and RightType.
+public procedure EmitComparison(
+  Predicate: int64;
+  Left: int64;
+  LeftType: int64;
+  Right: int64;
+  RightType: int64
+);
+requires (Predicate >= 0) and (Predicate <= 5) and (Left >= 0) and (Right >= 0);
+ensures Val.ResultType = ImageWire.BooleanType;
+begin
+  var LeftReg: int64 := Left;
+  var RightReg: int64 := Right;
+
+  if (LeftType <> RightType)
+    and ((TypeSymbols.IsSubrange(LeftType) and (RightType = ImageWire.Int64Type))
+    or ((LeftType = ImageWire.Int64Type) and TypeSymbols.IsSubrange(RightType))
+    or (TypeSymbols.IsSubrange(LeftType) and TypeSymbols.IsSubrange(RightType)))
+  then
+    if TypeSymbols.IsSubrange(LeftType) then
+      const Widened: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+      discard ImageRoutines.Emit(ImageWire.OpConvert, Widened, LeftReg, 0, 0);
+      LeftReg := Widened;
+    end if;
+
+    if TypeSymbols.IsSubrange(RightType) then
+      const Widened: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+      discard ImageRoutines.Emit(ImageWire.OpConvert, Widened, RightReg, 0, 0);
+      RightReg := Widened;
+    end if;
+  end if;
+
+  Val.SetResult(
+    Compound.CompareRegisters(LeftReg, RightReg, Predicate),
+    ImageWire.BooleanType
+  );
+end procedure;
+
+// Emit numeric negation of Negand using the current result type and publish the negated value.
+public procedure EmitUnaryNeg(Negand: int64);
+begin
+  if TypeSymbols.IsComplex(Val.ResultType) then
+    ComplexCall('Negate', Val.ResultType, [Negand]);
+    return;
+  end if;
+  const Register: int64 := ImageRoutines.AddRegister(Val.ResultType);
+  discard ImageRoutines.Emit(ImageWire.OpNeg, Register, Negand, 0, 0);
+  Val.SetResult(Register, Val.ResultType);
+end procedure;
+
+// Emit and publish the logical inverse of Negated.
+public procedure EmitBoolNot(Negated: int64);
+begin
+  const Register: int64 := ImageRoutines.AddRegister(ImageWire.BooleanType);
+  discard ImageRoutines.Emit(ImageWire.OpBoolNot, Register, Negated, 0, 0);
+  Val.SetResult(Register, ImageWire.BooleanType);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,202 @@
+// [Documentation](../../../docs/pascal/std/reflection.md)
+
+unit Std.Reflection;
+
+uses Std.Reflection.Native as Native;
+
+// Controls annotation retention. `Source` validates the annotation at compile time. `Runtime` also
+// emits metadata.
+public type RetentionPolicy = enum
+  Source;
+  Runtime;
+end enum;
+
+// Permitted annotation target as a type declaration, field, method, or free routine.
+public type ElementType = enum
+  TypeDeclaration;
+  Field;
+  Method;
+  Routine;
+end enum;
+
+// Reflection descriptor for one public record field.
+public type FieldInfo = record
+  Name: string;
+  ValueType: int64;
+  Site: int64;
+
+  // Return the name of the field described by `Self`.
+  public function GetName(Self: FieldInfo): string;
+  begin
+    return Self.Name;
+  end function;
+
+  // Return the linked type ID of the field described by `Self`.
+  public function GetTypeId(Self: FieldInfo): int64;
+  begin
+    return Self.ValueType;
+  end function;
+end record;
+
+// Reflection descriptor for one public record method.
+public type MethodInfo = record
+  Name: string;
+  StaticCall: boolean;
+  ReturnType: int64;
+  Parameters: array of int64;
+  Site: int64;
+
+  // Return the name of the method described by `Self`.
+  public function GetName(Self: MethodInfo): string;
+  begin
+    return Self.Name;
+  end function;
+
+  // Return whether `Self` describes a static method.
+  public function IsStatic(Self: MethodInfo): boolean;
+  begin
+    return Self.StaticCall;
+  end function;
+
+  // Return the linked result type ID for `Self`, or zero for a procedure.
+  public function GetReturnTypeId(Self: MethodInfo): int64;
+  begin
+    return Self.ReturnType;
+  end function;
+
+  // Return the linked type IDs of `Self`'s parameters in declaration order, excluding the receiver.
+  public function GetParameterTypeIds(Self: MethodInfo): array of int64;
+  begin
+    return Self.Parameters;
+  end function;
+end record;
+
+// Descriptor produced by a type's `.typeinfo` expression.
+public type TypeInfo = record
+  Name: string;
+  Id: int64;
+  Fields: array of FieldInfo;
+  Methods: array of MethodInfo;
+  Site: int64;
+
+  // Return the linked name of the type described by `Self`.
+  public function GetName(Self: TypeInfo): string;
+  begin
+    return Self.Name;
+  end function;
+
+  // Return the type ID of `Self` for use within the current linked program.
+  public function GetId(Self: TypeInfo): int64;
+  begin
+    return Self.Id;
+  end function;
+
+  // Return the public field descriptors of `Self`.
+  public function GetFields(Self: TypeInfo): array of FieldInfo;
+  begin
+    return Self.Fields;
+  end function;
+
+  // Return the public method descriptors of `Self`.
+  public function GetMethods(Self: TypeInfo): array of MethodInfo;
+  begin
+    return Self.Methods;
+  end function;
+
+  // Look up `Wanted` among public fields of `Self` by exact name.
+  // Return the field descriptor or `None`.
+  public function GetField(Self: TypeInfo; Wanted: string): option of FieldInfo;
+  begin
+    for Entry: FieldInfo in Self.Fields do
+      if Entry.GetName() = Wanted then
+        return Some(Entry);
+      end if;
+    end for;
+
+    return None;
+  end function;
+
+  // Look up `Wanted` among public methods of `Self` by exact name.
+  // Return the method descriptor or `None`.
+  public function GetMethod(Self: TypeInfo; Wanted: string): option of MethodInfo;
+  begin
+    for Entry: MethodInfo in Self.Methods do
+      if Entry.GetName() = Wanted then
+        return Some(Entry);
+      end if;
+    end for;
+
+    return None;
+  end function;
+end record;
+
+// Source location associated with a reflected declaration or bound annotation.
+public type SourceInfo = record
+  // Source file path for this location.
+  public FilePath: string;
+  // One-based source line number.
+  public Line: int64;
+  // One-based UTF-8 byte column.
+  public Column: int64;
+end record;
+
+// Call arguments bound by one annotation application.
+public type Binding = record
+  public AnnotationId: int64;
+  // Original argument text for the bound call.
+  public Text: string;
+  // Source location of the annotation application.
+  public Source: SourceInfo;
+  // Parameterless closure that evaluates the bound arguments and invokes the routine.
+  public Run: procedure();
+end record;
+
+// Descriptor for one reflected free routine.
+public type RoutineInfo = record
+  Name: string;
+  SignatureId: int64;
+  Source: SourceInfo;
+  Bindings: array of Binding;
+  Site: int64;
+
+  // Return the linked name of the routine described by `Self`.
+  public function GetName(Self: RoutineInfo): string;
+  begin
+    return Self.Name;
+  end function;
+
+  // Return the linked callable type ID for the routine described by `Self`.
+  public function GetSignatureId(Self: RoutineInfo): int64;
+  begin
+    return Self.SignatureId;
+  end function;
+
+  // Return the declaration location of the routine described by `Self`.
+  public function GetSource(Self: RoutineInfo): SourceInfo;
+  begin
+    return Self.Source;
+  end function;
+
+  // Return the bindings on `Self` for `AnnotationType` in declaration order.
+  public function GetBindings(Self: RoutineInfo; AnnotationType: TypeInfo): array of Binding;
+  begin
+    const Id: int64 := AnnotationType.GetId();
+    var Matches: array of Binding := [];
+    for Entry: Binding in Self.Bindings do
+      if Entry.AnnotationId = Id then
+        Matches := Matches + [Entry];
+      end if;
+    end for;
+
+    return Matches;
+  end function;
+end record;
+
+// Return the catalog of free routines with runtime annotations in the current linked program.
+public function GetRoutines(): array of RoutineInfo;
+begin
+  return Native.GetRoutines();
+end function;
+
+end unit;
+

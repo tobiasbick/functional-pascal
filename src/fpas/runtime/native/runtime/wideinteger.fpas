@@ -1,0 +1,115 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-numerics.md#numeric-operations)
+
+unit Native.Runtime.WideInteger;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.WideBits as Words;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function BitOperation(
+  Operation: uint64;
+  Left: Mem.Address;
+  Right: Mem.Address;
+  Out: Mem.Address
+): uint64;
+begin
+  const Low: uint64 := Mem.LoadU64(Left, cast 0 as uint64);
+  const High: uint64 := Mem.LoadU64(Left, cast 8 as uint64);
+  const RightLow: uint64 := Mem.LoadU64(Right, cast 0 as uint64);
+  const RightHigh: uint64 := Mem.LoadU64(Right, cast 8 as uint64);
+  case Operation of
+    when 72:
+      Words.Put(Out, Low and RightLow, High and RightHigh);
+    when 73:
+      Words.Put(Out, Low or RightLow, High or RightHigh);
+    when 74:
+      Words.Put(Out, Low xor RightLow, High xor RightHigh);
+    when 75:
+      Words.Put(Out, not Low, not High);
+    when 76, 77:
+      if (RightHigh <> cast 0 as uint64) or (RightLow >= cast 128 as uint64) then
+        return cast 1 as uint64;
+      end if;
+
+      Words.Shift(Out, Low, High, RightLow, Operation = cast 76 as uint64);
+    else
+      return cast 1 as uint64;
+  end case;
+
+  return cast 0 as uint64;
+end function;
+
+@Rt.Routine
+function Encode(Out: Mem.Address; Negative: boolean; SignedMode: boolean): uint64;
+begin
+  const Low: uint64 := Mem.LoadU64(Out, cast 0 as uint64);
+  const High: uint64 := Mem.LoadU64(Out, cast 8 as uint64);
+  const Limit: uint64 := cast 9223372036854775808 as uint64;
+  if Negative and ((Low <> cast 0 as uint64) or (High <> cast 0 as uint64)) then
+    if not SignedMode or (High > Limit) or ((High = Limit) and (Low <> cast 0 as uint64)) then
+      return cast 1 as uint64;
+    end if;
+
+    Words.Negate(Out);
+  elsif SignedMode and (High >= Limit) then
+    return cast 1 as uint64;
+  end if;
+
+  return cast 0 as uint64;
+end function;
+
+// Evaluate the integer opcode. Data holds two input pairs and the result pair. SignedMode selects signed limits.
+// Status 0 is success, 1 is overflow, and 2 is a zero divisor.
+// The operation number uses the FpasOperation values in compiler IR.
+@Rt.Routine
+public function Evaluate(Operation: uint64; SignedMode: boolean; Data: Mem.Address): uint64;
+begin
+  const Left: Mem.Address := Data;
+  const Right: Mem.Address := Addressing.At(Data, cast 16 as uint64);
+  const Out: Mem.Address := Addressing.At(Data, cast 32 as uint64);
+  if (Operation >= cast 72 as uint64) and (Operation <= cast 77 as uint64) then
+    return BitOperation(Operation, Left, Right, Out);
+  end if;
+
+  const Limit: uint64 := cast 9223372036854775808 as uint64;
+  const LeftNegative: boolean := SignedMode and (Mem.LoadU64(Left, cast 8 as uint64) >= Limit);
+  const RightNegative: boolean := SignedMode and (Mem.LoadU64(Right, cast 8 as uint64) >= Limit);
+  if LeftNegative then
+    Words.Negate(Left);
+  end if;
+
+  if RightNegative then
+    Words.Negate(Right);
+  end if;
+  var Negative: boolean := LeftNegative;
+  case Operation of
+    when 16:
+      Mem.Copy(Out, Left, cast 16 as uint64);
+      Negative := not LeftNegative;
+    when 18:
+      Negative := LeftNegative <> RightNegative;
+      if not Words.Product(Left, Right, Out) then
+        return cast 1 as uint64;
+      end if;
+    when 20, 21:
+      if (Mem.LoadU64(
+        Right,
+        cast 0 as uint64
+      ) or Mem.LoadU64(Right, cast 8 as uint64)) = cast 0 as uint64
+      then
+        return cast 2 as uint64;
+      end if;
+      const Remainder: boolean := Operation = cast 21 as uint64;
+      Negative := LeftNegative <> (RightNegative and not Remainder);
+      Words.Divide(Left, Right, Out, Remainder);
+    else
+      return cast 1 as uint64;
+  end case;
+
+  return Encode(Out, Negative, SignedMode);
+end function;
+
+end unit;
+

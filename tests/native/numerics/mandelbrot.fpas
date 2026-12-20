@@ -1,0 +1,88 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program Mandelbrot;
+
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+uses Std.Text.Json as Json;
+
+procedure Render(Output: File.Writer; Width: int64);
+requires Width > 0;
+begin
+  const Scale: float64 := 2.0 / cast Width as float64;
+  const RowLength: int64 := (Width + 7) div 8;
+
+  for Y: int64 := 0 to Width - 1 do
+    const Imaginary: float64 := 2.0 * cast Y as float64 / cast Width as float64 - 1.0;
+    var Row: array of uint8 := array.CreateFilled(RowLength, cast 0 as uint8);
+
+    for Column: int64 := 0 to RowLength - 1 do
+      const FirstPixel: int64 := Column * 8;
+      const LastBit: int64 := FirstPixel + 7;
+      const LastPixel: int64 := if LastBit < Width then
+        LastBit
+      else
+        Width - 1
+      end if;
+      var Bits: int64 := 0;
+      for X: int64 := FirstPixel to LastPixel do
+        Bits := Bits + Bits;
+        const RealPart: float64 := cast X as float64 * Scale - 1.5;
+        var Zr: float64 := 0.0;
+        var Zi: float64 := 0.0;
+        var ZrSquared: float64 := 0.0;
+        var ZiSquared: float64 := 0.0;
+
+        for Iteration: int64 := 1 to 50 do
+          const Product: float64 := Zr * Zi;
+          Zr := ZrSquared - ZiSquared + RealPart;
+          Zi := Product + Product + Imaginary;
+          ZrSquared := Zr * Zr;
+          ZiSquared := Zi * Zi;
+          if ZrSquared + ZiSquared > 4.0 then
+            Bits := Bits + 1;
+            break;
+          end if;
+        end for;
+      end for;
+
+      for Padding: int64 := Width to LastBit do
+        Bits := Bits + Bits + 1;
+      end for;
+
+      Row[Column] := cast (255 - Bits) as uint8;
+    end for;
+
+    discard File.WriteAll(Output, Row).Unwrap();
+  end for;
+end procedure;
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if Arguments.Length() <> 1 then
+    panic('Expected one image width');
+  end if;
+  const WidthText: string := Arguments[0];
+  const Width: int64 := case Json.TryToInt64(Json.JsonValue.NumberValue(WidthText)) of
+    when Some(const Value: int64): Value;
+    when None: 0;
+  end case;
+  if (Width < 1) or (Width > 16000) or (WidthText.ToUtf8Bytes()[
+    0
+  ] < 49) or (WidthText.ToUtf8Bytes()[0] > 57)
+  then
+    panic('Expected a decimal width from 1 to 16000');
+  end if;
+
+  using const Output: Native.Reader := Streams.OpenStdout().Unwrap();
+  discard File.WriteAll(
+    Output,
+    ('P4'#10 + WidthText + ' ' + WidthText + #10).ToUtf8Bytes()
+  ).Unwrap();
+  Render(Output, Width);
+end;
+
+end program;
+

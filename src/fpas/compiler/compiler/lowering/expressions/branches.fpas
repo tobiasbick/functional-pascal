@@ -1,0 +1,202 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Branches;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Patterns as Match;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure StoreBranchValue(Target: int64; TargetType: int64);
+begin
+  if ImageTypes.TypeOwns(TargetType) then
+    Ownership.RequireOwnedValue(Val.ResultBorrowed, 'Cannot move a scoped or borrowed resource');
+    discard ImageRoutines.Emit(ImageWire.OpMoveOwned, Target, Val.ResultRegister, 0, 0);
+  else
+    discard ImageRoutines.Emit(ImageWire.OpCopy, Target, Val.ResultRegister, 0, 0);
+  end if;
+end procedure;
+
+function CaseExpressionBody(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  ValueId: int64;
+  Context: int64;
+  Target: int64;
+  TargetType: int64
+): int64;
+begin
+  var Register: int64 := Target;
+  var ResolvedType: int64 := TargetType;
+  Val.Expected := Context;
+  if Target <> -1 then
+    Val.Expected := TargetType;
+  end if;
+
+  CompileExpression(Tree, ValueId);
+  if Target = -1 then
+    ResolvedType := Val.ResultType;
+    Register := ImageRoutines.AddValueOrOwner(ResolvedType);
+  else
+    Val.CoerceSubrange(TargetType);
+    Val.ExpectType(TargetType, 'Case arm has a different type');
+  end if;
+
+  StoreBranchValue(Register, ResolvedType);
+  return Register;
+end function;
+
+// Compile the subject and arm expressions of Selection through CompileExpression. Check coverage
+// and publish the selected arm value.
+public procedure CaseExpression(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Selection: Nodes.Node
+);
+begin
+  const Context: int64 := Val.Expected;
+  const SubjectId: int64 := Selection.FirstChild;
+  const Subject: Nodes.Node := Syntax.Read(Tree, SubjectId);
+  Val.Expected := 0;
+  CompileExpression(Tree, SubjectId);
+  const Header: Match.CaseHeader := Match.BeginCase(
+    Val.ResultRegister,
+    Val.ResultType,
+    Val.ResultBorrowed
+  );
+
+  var Ends: array of int64 := [];
+  var Target: int64 := -1;
+  var TargetType: int64 := 0;
+  var Child: int64 := Subject.NextSibling;
+  while (Child >= 0) and (Syntax.Read(Tree, Child).Name = 'when') do
+    const ArmNode: Nodes.Node := Syntax.Read(Tree, Child);
+    const Mark: int64 := Bindings.ScopeMark();
+    const Arm: Match.CaseArm := Match.MatchArm(Tree, ArmNode, Header);
+    var Guard: option of int64 := None;
+    if Arm.GuardId >= 0 then
+      Args.Typed(
+        CompileExpression,
+        Tree,
+        Arm.GuardId,
+        ImageWire.BooleanType,
+        'Case guard needs a boolean'
+      );
+      const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Val.ResultRegister, 0, 0, 0);
+      Guard := Some(Branch);
+      ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+    end if;
+
+    Target := CaseExpressionBody(
+      CompileExpression,
+      Tree,
+      ArmNode.LastChild,
+      Context,
+      Target,
+      TargetType
+    );
+    TargetType := Val.ResultType;
+    Ends := Ends + [ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0)];
+    if Arm.Miss <> -1 then
+      ImageRoutines.Patch(Arm.Miss, 0, ImageRoutines.CurrentCodeCount);
+    end if;
+
+    case Guard of
+      when Some(const Branch: int64):
+        ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+      when None:
+        null;
+    end case;
+
+    Bindings.ScopeClose(Mark);
+    Child := ArmNode.NextSibling;
+  end while;
+  const HasElse: boolean := (Child >= 0) and (Syntax.Read(Tree, Child).Name = 'else');
+  if HasElse then
+    Target := CaseExpressionBody(
+      CompileExpression,
+      Tree,
+      Syntax.Read(Tree, Child).LastChild,
+      Context,
+      Target,
+      TargetType
+    );
+  else
+    Match.FinishExhaustive();
+  end if;
+
+  Compound.PatchJumps(Ends);
+  Match.EndCase(Header);
+  Val.SetResult(Target, TargetType);
+end procedure;
+
+// Use CompileExpression for the conditions and branch values of Selection. Emit a branch chain
+// and publish one typed result.
+public procedure IfExpression(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Selection: Nodes.Node
+);
+begin
+  const Context: int64 := Val.Expected;
+  var Ends: array of int64 := [];
+  var Target: int64 := -1;
+  var TargetType: int64 := 0;
+  var Child: int64 := Selection.FirstChild;
+  var HasElse: boolean := false;
+  while Child >= 0 do
+    const BranchNode: Nodes.Node := Syntax.Read(Tree, Child);
+    if BranchNode.Name = 'else' then
+      HasElse := true;
+      Val.Expected := TargetType;
+      CompileExpression(Tree, BranchNode.LastChild);
+      Val.CoerceSubrange(TargetType);
+      Val.ExpectType(TargetType, 'if branch has a different type');
+      StoreBranchValue(Target, TargetType);
+      break;
+    end if;
+
+    Val.Expected := ImageWire.BooleanType;
+    CompileExpression(Tree, BranchNode.FirstChild);
+    Val.ExpectType(ImageWire.BooleanType, 'if needs a boolean condition');
+    const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Val.ResultRegister, 0, 0, 0);
+    ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+    if Target = -1 then
+      Val.Expected := Context;
+    else
+      Val.Expected := TargetType;
+    end if;
+
+    CompileExpression(Tree, BranchNode.LastChild);
+    if Target = -1 then
+      TargetType := Val.ResultType;
+      Target := ImageRoutines.AddValueOrOwner(TargetType);
+    else
+      Val.CoerceSubrange(TargetType);
+      Val.ExpectType(TargetType, 'if branch has a different type');
+    end if;
+
+    StoreBranchValue(Target, TargetType);
+    Ends := Ends + [ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0)];
+    ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+    Child := BranchNode.NextSibling;
+  end while;
+
+  if not HasElse then
+    Origin.FailAt(Selection.EndByte, 'Expected else');
+  end if;
+
+  Compound.PatchJumps(Ends);
+  Val.SetResult(Target, TargetType);
+end procedure;
+
+end unit;
+

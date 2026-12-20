@@ -1,0 +1,168 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/layout.md#implementation)
+
+unit Std.Ui.Gui.Layout.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Layout as Layout;
+
+// Convert Value to the corresponding CUI size and unit.
+public function Extent(Value: Layout.Extent): Raw.Extent;
+begin
+  return case Value of
+    when Layout.Extent.Fit: Raw.Extent();
+    when Layout.Extent.Fill: Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+    when Layout.Extent.Grow(const Weight: float32): Raw.Extent(
+      Kind := Raw.SizeKind.Grow, Value := Weight
+    );
+    when Layout.Extent.Fixed(const Points: float32): Raw.Extent(
+      Kind := Raw.SizeKind.Fixed, Value := Points
+    );
+    when Layout.Extent.Percent(const Size: float32): Raw.Extent(
+      Kind := Raw.SizeKind.Percent, Value := Size
+    );
+  end case;
+end function;
+
+function Token(Role: Layout.ColorRole): uint8;
+begin
+  return case Role of
+    when Layout.ColorRole.Background: 1;
+    when Layout.ColorRole.Surface: 2;
+    when Layout.ColorRole.SurfaceRaised: 3;
+    when Layout.ColorRole.SurfaceMuted: 4;
+    when Layout.ColorRole.Foreground: 5;
+    when Layout.ColorRole.TextSecondary: 6;
+    when Layout.ColorRole.TextMuted: 7;
+    when Layout.ColorRole.Border: 8;
+    when Layout.ColorRole.BorderSubtle: 9;
+    when Layout.ColorRole.BorderStrong: 10;
+    when Layout.ColorRole.Accent: 11;
+    when Layout.ColorRole.AccentStrong: 12;
+    when Layout.ColorRole.AccentSubtle: 13;
+    when Layout.ColorRole.AccentForeground: 14;
+    when Layout.ColorRole.Success: 15;
+    when Layout.ColorRole.Warning: 16;
+    when Layout.ColorRole.Danger: 17;
+    when Layout.ColorRole.Info: 18;
+    when Layout.ColorRole.ControlOn: 19;
+    when Layout.ColorRole.ControlGlyph: 20;
+    when Layout.ColorRole.ControlTrack: 21;
+    when Layout.ColorRole.ControlTrackHover: 22;
+    when Layout.ColorRole.ControlThumb: 23;
+    when Layout.ColorRole.ControlThumbOn: 24;
+    when Layout.ColorRole.Hover: 25;
+    when Layout.ColorRole.Active: 26;
+    when Layout.ColorRole.Scrim: 27;
+    when Layout.ColorRole.FocusRing: 28;
+    when Layout.ColorRole.Series1: 29;
+    when Layout.ColorRole.Series2: 30;
+    when Layout.ColorRole.Series3: 31;
+    when Layout.ColorRole.Series4: 32;
+    when Layout.ColorRole.Series5: 33;
+    when Layout.ColorRole.Series6: 34;
+  end case;
+end function;
+
+// Encode Value as a native theme token or RGBA color.
+public function Color(Value: Layout.Color): Raw.Color;
+begin
+  return case Value of
+    when Layout.Color.Default: Raw.Color();
+    when Layout.Color.Rgba(const Red: uint8, const Green: uint8, const Blue: uint8, const Alpha: uint8): Raw.Color(
+      Red := Red,
+      Green := Green,
+      Blue := Blue,
+      Alpha := Alpha
+    );
+    when Layout.Color.Theme(const Role: Layout.ColorRole): Raw.Color(
+      Red := Token(Role),
+      Green := 197,
+      Blue := 29
+    );
+  end case;
+end function;
+
+// Encode Settings and frame-owned Id in the native box format.
+public function Box(Settings: Layout.BoxOptions; Id: option of cpointer of C.Char): Raw.BoxOptions;
+begin
+  return Raw.BoxOptions(
+    Id := Id,
+    Flow := Settings.Flow,
+    Width := Extent(Settings.Width),
+    Height := Extent(Settings.Height),
+    MinWidth := Settings.MinWidth,
+    MaxWidth := Settings.MaxWidth,
+    MinHeight := Settings.MinHeight,
+    MaxHeight := Settings.MaxHeight,
+    Padding := Settings.Padding,
+    PadX := Settings.PadX,
+    PadY := Settings.PadY,
+    PadTop := Settings.PadTop,
+    PadRight := Settings.PadRight,
+    PadBottom := Settings.PadBottom,
+    PadLeft := Settings.PadLeft,
+    Gap := Settings.Gap,
+    Columns := Settings.Columns,
+    MinColumnWidth := Settings.MinColumnWidth,
+    Wrap := Settings.Wrap,
+    Align := Settings.Align,
+    Justify := Settings.Justify,
+    Background := Color(Settings.Background),
+    BorderColor := Color(
+      Settings.BorderColor
+    ),
+    Border := Settings.Border,
+    Radius := Settings.Radius,
+    RadiusTopLeft := Settings.RadiusTopLeft,
+    RadiusTopRight := Settings.RadiusTopRight,
+    RadiusBottomRight := Settings.RadiusBottomRight,
+    RadiusBottomLeft := Settings.RadiusBottomLeft,
+    Elevation := Settings.Elevation,
+    ScrollX := Settings.ScrollX,
+    ScrollY := Settings.ScrollY,
+    Clip := Settings.Clip,
+    Opacity := Settings.Opacity,
+    Direction := Settings.Direction
+  );
+end function;
+
+// Encode Settings and frame-owned Id in the native scroll area format.
+public function Scroll(
+  Settings: Layout.ScrollOptions;
+  Id: option of cpointer of C.Char
+): Raw.ScrollOptions;
+begin
+  return Raw.ScrollOptions(
+    Id := Id, Width := Extent(Settings.Width), Height := Extent(Settings.Height),
+    Horizontal := Settings.Horizontal, Padding := Settings.Padding, Gap := Settings.Gap,
+    FadeEdges := Settings.FadeEdges, FadeColor := Color(Settings.FadeColor)
+  );
+end function;
+
+// Encode Settings and frame-owned Id in the native card format.
+public function Card(
+  Settings: Layout.CardOptions;
+  Id: option of cpointer of C.Char
+): Raw.CardOptions;
+begin
+  return Raw.CardOptions(
+    Id := Id, Width := Extent(Settings.Width), Height := Extent(Settings.Height),
+    MinWidth := Settings.MinWidth, MaxWidth := Settings.MaxWidth, Padding := Settings.Padding,
+    PadX := Settings.PadX, PadY := Settings.PadY, Gap := Settings.Gap, Flow := Settings.Flow,
+    Align := Settings.Align, Wrap := Settings.Wrap, Hoverable := Settings.Hoverable,
+    Muted := Settings.Muted, Selected := Settings.Selected
+  );
+end function;
+
+// Encode Settings in the native split format.
+public function Split(Settings: Layout.SplitOptions): Raw.SplitOptions;
+begin
+  return Raw.SplitOptions(
+    Vertical := Settings.Vertical, MinFirst := Settings.MinFirst, MinSecond := Settings.MinSecond,
+    Width := Extent(Settings.Width), Height := Extent(Settings.Height)
+  );
+end function;
+
+end unit;
+

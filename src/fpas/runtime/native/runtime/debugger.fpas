@@ -1,0 +1,399 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-debugger.md)
+
+unit Native.Runtime.Debugger;
+
+uses Native.Runtime.Abi.Raw as Raw;
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Debugger.Breakpoints as Breakpoints;
+uses Native.Runtime.Debugger.Commands as Commands;
+uses Native.Runtime.Debugger.Events as Events;
+uses Native.Runtime.Debugger.Stack as Stack;
+uses Native.Runtime.Debugger.Streams as Streams;
+uses Native.Runtime.Environment as Environment;
+uses Native.Runtime.FrameLocation as Trace;
+uses Native.Runtime.Json as Json;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Tasks.Threads.Platform as ThreadPlatform;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Close(Session: Mem.Address);
+begin
+  Breakpoints.Clear(Session);
+  if Mem.LoadU64(Session, Layout.DebugOwnCommands) <> cast 0 as uint64 then
+    Streams.Close(Mem.LoadAddress(Session, Layout.DebugCommands));
+  end if;
+
+  Streams.Close(Mem.LoadAddress(Session, Layout.DebugEvents));
+  Text.Dispose(Mem.LoadAddress(Session, Layout.DebugOutput));
+  Mem.Free(Session);
+end procedure;
+
+@Rt.Routine
+function OpenSession(): Mem.Address;
+begin
+  const InputPath: Mem.Address := Environment.Read(Mem.Text('FPAS_DEBUG_COMMANDS'), false);
+  const OutputPath: Mem.Address := Environment.Read(Mem.Text('FPAS_DEBUG_EVENTS'), false);
+  if (InputPath = Mem.NullAddress) or (OutputPath = Mem.NullAddress) then
+    Mem.Free(InputPath);
+    Mem.Free(OutputPath);
+    return Mem.NullAddress;
+  end if;
+  const Session: Mem.Address := Mem.Allocate(Layout.DebugSize);
+  if Session = Mem.NullAddress then
+    Mem.Free(InputPath);
+    Mem.Free(OutputPath);
+    return Session;
+  end if;
+
+  Mem.Zero(Session, Layout.DebugSize);
+
+  const Input: Mem.Address := Streams.OpenInput(
+    InputPath,
+    Addressing.At(Session, Layout.DebugOwnCommands)
+  );
+  const Output: Mem.Address := Streams.OpenOutput(OutputPath);
+  const Buffer: Mem.Address := Text.New();
+  Mem.Free(InputPath);
+  Mem.Free(OutputPath);
+  Mem.StoreAddress(Session, Layout.DebugCommands, Input);
+  Mem.StoreAddress(Session, Layout.DebugEvents, Output);
+  Mem.StoreAddress(Session, Layout.DebugOutput, Buffer);
+  if (Input = Mem.NullAddress) or (Output = Mem.NullAddress) or (Buffer = Mem.NullAddress) then
+    Close(Session);
+    return Mem.NullAddress;
+  end if;
+
+  return Session;
+end function;
+
+@Rt.Routine
+procedure Resume(Session: Mem.Address; Execution: Mem.Address; Mode: uint64);
+begin
+  Mem.StoreU64(Session, Layout.DebugMode, Mode);
+  Mem.StoreU64(Session, Layout.DebugStepThread, ThreadPlatform.Identity());
+  const Frames: Mem.Address := Addressing.At(Session, Layout.DebugStack);
+  const Count: uint64 := Stack.Collect(Execution, Frames);
+  if Count = cast 0 as uint64 then
+    discard Mem.Service(
+      cast 29 as uint64,
+      cast 0 as uint64,
+      Mem.AddressBits(Mem.Text('No active debugger frame')),
+      cast 0 as uint64
+    );
+    return;
+  end if;
+
+  Mem.StoreU64(
+    Session,
+    Layout.DebugAnchor,
+    Mem.LoadU64(Mem.LoadAddress(Frames, cast 0 as uint64), Layout.FrameDebugId)
+  );
+  Mem.StoreU64(Session, Layout.DebugCallerCount, Count - cast 1 as uint64);
+  var Index: uint64 := cast 1 as uint64;
+  while Index < Count do
+    const Frame: Mem.Address := Mem.LoadAddress(Frames, Index * cast 8 as uint64);
+    Mem.StoreU64(
+      Session,
+      Layout.DebugCallers + (Index - cast 1 as uint64) * cast 8 as uint64,
+      Mem.LoadU64(Frame, Layout.FrameDebugId)
+    );
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+// Return -1 to read another command, 0 to resume, 1 to detach, or 2 to exit successfully.
+@Rt.Routine
+function Command(
+  Session: Mem.Address;
+  Heap: Mem.Address;
+  Execution: Mem.Address;
+  Word: Mem.Address
+): int64;
+begin
+  const First: uint8 := Mem.LoadU8(Word, cast 0 as uint64);
+  if (First = cast 0 as uint8) or (First = cast 35 as uint8) then
+    return cast -1 as int64;
+  end if;
+  const Argument: Mem.Address := Commands.Split(Word);
+  const HasArgument: boolean := Mem.LoadU8(Argument, cast 0 as uint64) <> cast 0 as uint8;
+
+  if Commands.Equal(Word, Mem.Text('break')) then
+    Breakpoints.SetBreak(Session, Argument);
+  elsif Commands.Equal(Word, Mem.Text('locals')) then
+    Stack.Locals(Session, Heap, Execution, Argument);
+  elsif HasArgument then
+    Events.ErrorEvent(Session, Mem.Text('Unexpected debugger argument'));
+  elsif Commands.Equal(Word, Mem.Text('stack')) then
+    Stack.Report(Session, Execution);
+  elsif Commands.Equal(Word, Mem.Text('clear')) then
+    Breakpoints.Clear(Session);
+    const Out: Mem.Address := Mem.LoadAddress(Session, Layout.DebugOutput);
+    Text.Append(Out, Mem.Text('{"event":"breakpoints-cleared"}'));
+    Events.Emit(Session, Out);
+  elsif Commands.Equal(Word, Mem.Text('continue')) then
+    Mem.StoreU64(Session, Layout.DebugMode, cast 1 as uint64);
+    return cast 0 as int64;
+  elsif Commands.Equal(Word, Mem.Text('step')) then
+    Resume(Session, Execution, cast 2 as uint64);
+    return cast 0 as int64;
+  elsif Commands.Equal(Word, Mem.Text('next')) then
+    Resume(Session, Execution, cast 3 as uint64);
+    return cast 0 as int64;
+  elsif Commands.Equal(Word, Mem.Text('out')) then
+    Resume(Session, Execution, cast 4 as uint64);
+    return cast 0 as int64;
+  elsif Commands.Equal(Word, Mem.Text('detach')) then
+    return cast 1 as int64;
+  elsif Commands.Equal(Word, Mem.Text('quit')) then
+    const Out: Mem.Address := Mem.LoadAddress(Session, Layout.DebugOutput);
+    Text.Append(Out, Mem.Text('{"event":"quit"}'));
+    Events.Emit(Session, Out);
+    return cast 2 as int64;
+  else
+    Events.ErrorEvent(
+      Session,
+      Mem.Text(
+        'Unknown command. Use break, clear, continue, step, next, out, stack, locals, detach, or quit'
+      )
+    );
+  end if;
+
+  return cast -1 as int64;
+end function;
+
+@Rt.Routine
+function CommandsAtStop(Session: Mem.Address; Heap: Mem.Address; Execution: Mem.Address): uint64;
+begin
+  const Line: Mem.Address := Addressing.At(Session, Layout.DebugCommandLine);
+  while Mem.LoadU64(Session, Layout.DebugEventCount) < cast 256 as uint64 do
+    const Status: int64 := Commands.ReadLine(Session, Line);
+    if Status = cast 0 as int64 then
+      return cast 1 as uint64;
+    end if;
+
+    if Status < cast 0 as int64 then
+      Events.ErrorEvent(
+        Session,
+        Mem.Text('Debugger commands require UTF-8 lines of at most 4095 bytes without NUL bytes')
+      );
+    else
+      const Action: int64 := Command(Session, Heap, Execution, Commands.Trim(Line));
+      if Action >= cast 0 as int64 then
+        return cast Action as uint64;
+      end if;
+    end if;
+  end while;
+
+  return cast 1 as uint64;
+end function;
+
+@Rt.Routine
+function NewLocation(Frame: Mem.Address; Destination: Mem.Address): boolean;
+begin
+  if not Trace.Get(Frame, Destination) then
+    return false;
+  end if;
+  const Path: Mem.Address := Mem.LoadAddress(Destination, Layout.TraceFramePath);
+  const Line: uint64 := Objects.ReadU32(Destination, Layout.TraceFrameLine);
+  if (Path = Mem.NullAddress)
+    or ((Path = Mem.LoadAddress(
+    Frame,
+    Layout.FrameDebugFile
+  )) and (Line = Objects.ReadU32(Frame, Layout.FrameDebugLine)))
+  then
+    return false;
+  end if;
+
+  Mem.StoreAddress(Frame, Layout.FrameDebugFile, Path);
+  Objects.WriteU32(Frame, Layout.FrameDebugLine, Line);
+  return true;
+end function;
+
+@Rt.Routine
+function StopReason(
+  Session: Mem.Address;
+  Id: uint64;
+  Location: Mem.Address;
+  Frame: Mem.Address
+): Mem.Address;
+begin
+  const Path: Mem.Address := Mem.LoadAddress(Location, Layout.TraceFramePath);
+  if Breakpoints.Matches(
+    Session,
+    Path,
+    Objects.ReadU32(Location, Layout.TraceFrameLine),
+    Frame
+  )
+  then
+    return Mem.Text('breakpoint');
+  end if;
+
+  if Text.StartsWith(Path, Mem.Text('<sdk>/std/')) then
+    return Mem.NullAddress;
+  end if;
+  const Mode: uint64 := Mem.LoadU64(Session, Layout.DebugMode);
+  if Mode = cast 0 as uint64 then
+    return Mem.Text('entry');
+  end if;
+
+  if Mem.LoadU64(Session, Layout.DebugStepThread) <> ThreadPlatform.Identity() then
+    return Mem.NullAddress;
+  end if;
+
+  if (Mode = cast 2 as uint64) or ((Mode = cast 3 as uint64) and (Id = Mem.LoadU64(
+    Session,
+    Layout.DebugAnchor
+  )))
+  then
+    return Mem.Text('step');
+  end if;
+
+  if (Mode = cast 3 as uint64) or (Mode = cast 4 as uint64) then
+    const Count: uint64 := Mem.LoadU64(Session, Layout.DebugCallerCount);
+    var Index: uint64 := cast 0 as uint64;
+    while Index < Count do
+      if Id = Mem.LoadU64(Session, Layout.DebugCallers + Index * cast 8 as uint64) then
+        return Mem.Text('step');
+      end if;
+
+      Index := Index + cast 1 as uint64;
+    end while;
+  end if;
+
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+function Tick(
+  Session: Mem.Address;
+  Heap: Mem.Address;
+  Execution: Mem.Address;
+  Frame: Mem.Address
+): uint64;
+begin
+  var Id: uint64 := Mem.LoadU64(Frame, Layout.FrameDebugId);
+  if Id = cast 0 as uint64 then
+    Id := Mem.LoadU64(Session, Layout.DebugSerial) + cast 1 as uint64;
+    Mem.StoreU64(Session, Layout.DebugSerial, Id);
+    Mem.StoreU64(Frame, Layout.FrameDebugId, Id);
+  end if;
+  const Location: Mem.Address := Addressing.At(Session, Layout.DebugLocation);
+  if not NewLocation(Frame, Location) then
+    return cast 0 as uint64;
+  end if;
+  const Reason: Mem.Address := StopReason(Session, Id, Location, Frame);
+  if Reason = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+
+  const Out: Mem.Address := Mem.LoadAddress(Session, Layout.DebugOutput);
+  const Scratch: Mem.Address := Addressing.At(Session, Layout.DebugScratch);
+  Text.Append(Out, Mem.Text('{"event":"stopped","reason":'));
+  Json.Quote(Out, Reason, Scratch);
+  Text.AppendByte(Out, cast 44 as uint8);
+  Events.LocationFields(Out, Location, Scratch);
+  Text.AppendByte(Out, cast 125 as uint8);
+  Events.Emit(Session, Out);
+  return CommandsAtStop(Session, Heap, Execution);
+end function;
+
+// Open, advance, or close the debugger through the bound entry.
+@Rt.Entry('debug_session')
+@Rt.Routine
+function Run(Heap: Mem.Address; Operation: uint64; Arguments: Mem.Address): uint64;
+begin
+  if Operation = cast 1 as uint64 then
+    return Mem.AddressBits(OpenSession());
+  end if;
+  const Session: Mem.Address := Mem.LoadAddress(Arguments, cast 0 as uint64);
+  if Operation = cast 2 as uint64 then
+    return Tick(
+      Session,
+      Heap,
+      Mem.LoadAddress(Arguments, cast 8 as uint64),
+      Mem.LoadAddress(Arguments, cast 16 as uint64)
+    );
+  end if;
+
+  Close(Session);
+  return cast 0 as uint64;
+end function;
+
+@Rt.Routine
+function SessionCell(): Mem.Address;
+begin
+  return Mem.StaticStorage(8);
+end function;
+
+@Rt.Routine
+procedure fpn_debug_start();
+begin
+  const Session: Mem.Address := Mem.AddressFromBits(
+    Run(ExecutionState.Heap(), cast 1 as uint64, Mem.NullAddress)
+  );
+  if Session = Mem.NullAddress then
+    const Message: Mem.Address := Mem.Text('Cannot open debugger commands and events');
+    discard Mem.Service(
+      cast 29 as uint64,
+      cast 0 as uint64,
+      Mem.AddressBits(Message),
+      cast 0 as uint64
+    );
+  end if;
+
+  Mem.StoreAddress(SessionCell(), cast 0 as uint64, Session);
+end procedure;
+
+// Reset the shared cell before closing the session so an unwind closes it once.
+@Rt.Routine
+public procedure CloseNative();
+begin
+  const Cell: Mem.Address := SessionCell();
+  const Session: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
+  if Session = Mem.NullAddress then
+    return;
+  end if;
+
+  Mem.StoreAddress(Cell, cast 0 as uint64, Mem.NullAddress);
+  const Words: Mem.Address := Mem.Stack(8);
+  Mem.StoreAddress(Words, cast 0 as uint64, Session);
+  discard Run(ExecutionState.Heap(), cast 3 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+procedure fpn_debug_tick(Frame: Mem.Address);
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Session: Mem.Address := Mem.LoadAddress(SessionCell(), cast 0 as uint64);
+  if Session = Mem.NullAddress then
+    Threads.Resume(Worker);
+    return;
+  end if;
+  const Execution: Mem.Address := ExecutionState.Current();
+  if Mem.LoadU8(Execution, Layout.ExecutionDraining) <> cast 0 as uint8 then
+    Threads.Resume(Worker);
+    return;
+  end if;
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreAddress(Words, cast 0 as uint64, Session);
+  Mem.StoreAddress(Words, cast 8 as uint64, Execution);
+  Mem.StoreAddress(Words, cast 16 as uint64, Frame);
+  const Action: uint64 := Run(ExecutionState.Heap(), cast 2 as uint64, Words);
+  if Action <> cast 0 as uint64 then
+    CloseNative();
+    if Action = cast 2 as uint64 then
+      Raw.Exit(cast 0 as int32);
+    end if;
+  end if;
+
+  Threads.Resume(Worker);
+end procedure;
+
+end unit;
+

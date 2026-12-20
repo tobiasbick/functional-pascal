@@ -1,0 +1,72 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.MemoryServices;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Targets.Context as Checked;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Numerics.Integer as Integer;
+uses Compiler.Source.Numerics.Literal as Number;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+function RuntimeServiceId(Tree: Syntax.Pool; Id: int64): int64;
+begin
+  var Item: Nodes.Node := Syntax.Read(Tree, Id);
+  while (Item.Tag = Nodes.Kind.Group) or (Item.Tag = Nodes.Kind.CastValue) do
+    Item := Syntax.Read(Tree, Item.FirstChild);
+  end while;
+
+  if Item.Tag = Nodes.Kind.Literal then
+    case Val.DecodeNumber(Item.StartByte, false) of
+      when Some(const Literal: Number.LiteralSpec) if not Literal.IsFraction:
+        case Integer.TryInt64(Literal) of
+          when Some(const Value: int64) if Value in [1, 4, 14, 19, 26, 29]:
+            return Value;
+          when Some(_), None:
+            null;
+        end case;
+      when Some(_), None:
+        null;
+    end case;
+  end if;
+
+  return 0;
+end function;
+
+// Lower the four runtime service ArgNodes from Tree with CompileExpression.
+public procedure Emit(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  ArgNodes: array of int64
+);
+requires ArgNodes.Length() = 4;
+begin
+  const Word: int64 := ImageWire.UInt64Type;
+  const Arguments: array of int64 := Args.ReadValues(
+    CompileExpression, Tree, ArgNodes, [Word, Word, Word, Word],
+    array.CreateFilled(4, 'A runtime service operand needs a uint64')
+  );
+  var StaticOperation: int64 := 0;
+  for Argument: int64 in ArgNodes do
+    if Checked.Expression(Argument).ParameterSlot = 0 then
+      StaticOperation := RuntimeServiceId(Tree, Args.UnwrapLabel(Tree, Argument).ValueId);
+    end if;
+  end for;
+  const Base: int64 := Compound.MakeWindow(Arguments, [Word, Word, Word, Word]);
+  const Destination: int64 := ImageRoutines.AddRegister(Word);
+  discard ImageRoutines.Emit(
+    ImageWire.OpRuntimeService,
+    Destination,
+    Base,
+    StaticOperation,
+    0
+  );
+  Val.SetResult(Destination, Word);
+end procedure;
+
+end unit;
+

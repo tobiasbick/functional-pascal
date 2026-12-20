@@ -1,0 +1,123 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchMembership;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+// Test the same 17 hits and 7 misses per cycle for both value types.
+type Tag = enum
+  T0;
+  T1;
+  T2;
+  T3;
+  T4;
+  T5;
+  T6;
+  T7;
+  T8;
+  T9;
+  T10;
+  T11;
+  T12;
+  T13;
+  T14;
+  T15;
+  T16;
+  T17;
+  T18;
+  T19;
+  T20;
+  T21;
+  T22;
+  T23;
+end enum;
+
+function EnumHits(Values: array of Tag; Count: int64): int64;
+begin
+  var Hits: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    if Values[I mod 24] in [
+      Tag.T0,
+      Tag.T1,
+      Tag.T2,
+      Tag.T4,
+      Tag.T5,
+      Tag.T7,
+      Tag.T8,
+      Tag.T9,
+      Tag.T10,
+      Tag.T12,
+      Tag.T13,
+      Tag.T14,
+      Tag.T16,
+      Tag.T19,
+      Tag.T21,
+      Tag.T22,
+      Tag.T23
+    ]
+    then
+      Hits := Hits + 1;
+    end if;
+  end for;
+
+  return Hits;
+end function;
+
+function IntegerHits(Count: int64): int64;
+begin
+  var Hits: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    if I mod 24 in [0, 1, 2, 4, 5, 7, 8, 9, 10, 12, 13, 14, 16, 19, 21, 22, 23] then
+      Hits := Hits + 1;
+    end if;
+  end for;
+
+  return Hits;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Count: int64 := if '--quick' in Args then
+    2400
+  else
+    2400000
+  end if;
+  const Sum: int64 := if Args[0] = 'membership-enum' then
+    EnumHits(
+      [
+        Tag.T0,
+        Tag.T1,
+        Tag.T2,
+        Tag.T3,
+        Tag.T4,
+        Tag.T5,
+        Tag.T6,
+        Tag.T7,
+        Tag.T8,
+        Tag.T9,
+        Tag.T10,
+        Tag.T11,
+        Tag.T12,
+        Tag.T13,
+        Tag.T14,
+        Tag.T15,
+        Tag.T16,
+        Tag.T17,
+        Tag.T18,
+        Tag.T19,
+        Tag.T20,
+        Tag.T21,
+        Tag.T22,
+        Tag.T23
+      ],
+      Count
+    )
+  else
+    IntegerHits(Count)
+  end if;
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

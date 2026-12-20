@@ -1,0 +1,581 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-profiler)
+
+unit Tests.Native.Profile.Profile;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure Prepare(Directory: string);
+begin
+  discard File.Copy(
+    Harness.Join(Harness.Repository(), 'tests/native/profile/profile_fixture.fpas'),
+    Harness.Join(Directory, 'profile_fixture.fpas')
+  ).Unwrap();
+  Harness.Write(
+    Directory, 'profile_fixture.fpasproj',
+    '{"version":1,"name":"profile_fixture","kind":"program","entry":"profile_fixture.fpas"}'
+  );
+end procedure;
+
+function FindField(Doc: Json.JsonDocument; Node: int64; Key: string): int64;
+begin
+  case Doc.GetNode(Node).Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      for I: int64 := 0 to Keys.Length() - 1 do
+        if Keys[I] = Key then
+          return Values[I];
+        end if;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      null;
+  end case;
+
+  return -1;
+end function;
+
+function StringField(Doc: Json.JsonDocument; Node: int64; Key: string): string;
+begin
+  const At: int64 := FindField(Doc, Node, Key);
+  Assert.IsTrue(At >= 0);
+  return case Doc.GetNode(At).Value of
+    when Json.JsonValue.StringValue(const Value: string): Value;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _): '';
+  end case;
+end function;
+
+function IntField(Doc: Json.JsonDocument; Node: int64; Key: string): int64;
+begin
+  const At: int64 := FindField(Doc, Node, Key);
+  Assert.IsTrue(At >= 0);
+  return Json.TryToInt64(Doc.GetNode(At).Value).Unwrap();
+end function;
+
+function ArrayField(Doc: Json.JsonDocument; Node: int64; Key: string): array of int64;
+begin
+  const At: int64 := FindField(Doc, Node, Key);
+  Assert.IsTrue(At >= 0);
+  return case Doc.GetNode(At).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64): Items;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _): [];
+  end case;
+end function;
+
+procedure CheckCleanup(Directory: string; Mode: string; Expected: int64);
+begin
+  const Path: string := Mode + '.json';
+  discard Harness.RunWithEnv(
+    Directory, 'cleanup.exe', [Mode], ['FPAS_PROFILE_OUTPUT': Path], [], Expected, ''
+  );
+
+  const Report: Json.JsonDocument := Json.Parse(
+    File.ReadBytes(Harness.Join(Directory, Path)).Unwrap()
+  ).Unwrap();
+  var Checked: int64 := 0;
+  for Row: int64 in ArrayField(Report, Report.Root, 'routines') do
+    const Name: string := StringField(Report, Row, 'name');
+    if (Name = 'Scoped') or (Name = 'Guard.Drop') then
+      Assert.Equal(1, IntField(Report, Row, 'calls'));
+      Assert.IsTrue(IntField(Report, Row, 'selfNs') <= IntField(Report, Row, 'inclusiveNs'));
+      Checked := Checked + 1;
+    end if;
+  end for;
+
+  Assert.Equal(2, Checked);
+end procedure;
+
+@Test.Fact
+procedure ScopeTimingIncludesCleanupOnReturnAndPanic();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/profile/cleanup.fpas');
+  Harness.Compile(Work.Directory, Source, 'cleanup.exe');
+  CheckCleanup(Work.Directory, 'return', 0);
+  CheckCleanup(Work.Directory, 'panic', 1);
+end procedure;
+
+procedure CheckNoAllocations(SourceName: string; Routines: array of string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/numerics/' + SourceName);
+  Harness.Compile(Work.Directory, Source, 'objects.exe');
+  discard Harness.RunWithEnv(
+    Work.Directory, 'objects.exe', [],
+    ['FPAS_PROFILE_OUTPUT': 'objects.json', 'FPAS_NATIVE_ARC_STRESS': '1'], [], 0, 'ok'#10
+  );
+
+  const Report: Json.JsonDocument := Json.Parse(
+    File.ReadBytes(Harness.Join(Work.Directory, 'objects.json')).Unwrap()
+  ).Unwrap();
+  const Rows: array of int64 := ArrayField(Report, Report.Root, 'routines');
+  for Name: string in Routines do
+    var Found: boolean := false;
+    for Row: int64 in Rows do
+      if StringField(Report, Row, 'name') = Name then
+        Assert.Equal(0, IntField(Report, Row, 'allocations'));
+        Found := true;
+      end if;
+    end for;
+
+    Assert.IsTrue(Found);
+  end for;
+
+  Assert.IsTrue(IntField(Report, Report.Root, 'arcCommits') > 0);
+end procedure;
+
+@Test.Fact
+procedure ConstantMembershipUsesNoHeapStorage();
+begin
+  CheckNoAllocations(
+    'ssa_membership.fpas',
+    ['EnumHits', 'SignedHits', 'UnsignedHits', 'NarrowMatches']
+  );
+end procedure;
+
+function UnionAllocations(Directory: string; Mode: string): int64;
+begin
+  const Path: string := Mode + '.json';
+  discard Harness.RunWithEnv(
+    Directory, 'update.exe', [Mode], ['FPAS_PROFILE_OUTPUT': Path], [], 0, ''
+  );
+
+  const Report: Json.JsonDocument := Json.Parse(
+    File.ReadBytes(Harness.Join(Directory, Path)).Unwrap()
+  ).Unwrap();
+  return IntField(Report, Report.Root, 'nativeAllocations');
+end function;
+
+@Test.Fact
+procedure FailedUnionUpdatesDoNotAllocateNativeBuffers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/profile/union_updates.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'update.exe');
+
+  const Baseline: int64 := UnionAllocations(Work.Directory, 'skip');
+  Assert.IsTrue(Baseline > 0);
+  Assert.Equal(Baseline, UnionAllocations(Work.Directory, 'fail'));
+end procedure;
+
+@Test.Fact
+procedure LocalArraysAndNarrowFloatsUseNoHeapStorage();
+begin
+  CheckNoAllocations('ssa_small.fpas', ['Packed', 'Floats', 'References']);
+end procedure;
+
+@Test.Fact
+procedure NonEscapingObjectsSaveHeapAllocationsUnderArcStress();
+begin
+  CheckNoAllocations(
+    'ssa_frame_objects.fpas',
+    ['UseFrames', 'UseNested', 'UseFlowFrames', 'LoopSlot', 'ForwardPair', 'ForwardRow']
+  );
+end procedure;
+
+@Test.Fact
+procedure BranchesForwardFieldsAndTagsWithoutAllocations();
+begin
+  CheckNoAllocations('ssa_joins.fpas', ['PickRecord', 'PickResult', 'PickOption']);
+end procedure;
+
+@Test.Fact
+procedure DirectCallsReturnLocalRecordsAndVariantsWithoutAllocations();
+begin
+  CheckNoAllocations('ssa_returns.fpas', ['Pack', 'Pick', 'TryRead', 'SelectParcel']);
+end procedure;
+
+@Test.Fact
+procedure GrowsRawProfileTablesAndWritesUnicodePath();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'Profil-Grüße.fpas';
+  const Report: string := 'Ausgabe-Grüße.json';
+  var Code: string := 'program ProfileGrowth;'#10'uses Std.Process as Process;'#10;
+  Code := Code + 'function Shared(): int64; begin var V: int64 := 0;'#10 +
+    'for I: int64 := 1 to 5 do V := V + I; end for; return V; end function;'#10;
+  var Calls: string := '';
+  for Index: int64 := 1 to 200 do
+    const Name: string := 'Visit' + string.FromCodePoint(48 + Index div 100) +
+      string.FromCodePoint(48 + (Index div 10) mod 10) + string.FromCodePoint(48 + Index mod 10);
+    Code := Code + 'function ' + Name + '(): int64;'#10 +
+      'begin return Shared() - 14; end function;'#10;
+    Calls := Calls + '  Total := Total + ' + Name + '();'#10;
+  end for;
+
+  Code := Code + 'begin'#10'  if Process.Environment(''FPAS_PROFILE_OUTPUT'').IsOk() then'#10 +
+    '    panic(''Profile output leaked into the program environment'');'#10'  end if;'#10 +
+    '  var Total: int64 := 0;'#10 + Calls +
+    '  if Total <> 200 then panic(''Unexpected total''); end if;'#10'end;'#10'end program;'#10;
+
+  Harness.Write(Work.Directory, Source, Code);
+  Harness.Compile(Work.Directory, Source, 'profile-growth.exe');
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'profile-growth.exe',
+    [],
+    ['FPAS_PROFILE_OUTPUT': Report],
+    [],
+    0,
+    ''
+  );
+
+  const Doc: Json.JsonDocument := Json.Parse(
+    Fs.ReadBytes(Harness.Join(Work.Directory, Report)).Unwrap()
+  ).Unwrap();
+  var Visited: int64 := 0;
+  for Item: int64 in ArrayField(Doc, Doc.Root, 'routines') do
+    if 'Visit' in StringField(Doc, Item, 'name') then
+      Assert.Equal(1, IntField(Doc, Item, 'calls'));
+      Assert.ContainsText(Source, StringField(Doc, Item, 'file'));
+      Visited := Visited + 1;
+    end if;
+  end for;
+
+  Assert.Equal(200, Visited);
+  var Callers: int64 := 0;
+  for Edge: int64 in ArrayField(Doc, Doc.Root, 'callGraph') do
+    if StringField(Doc, Edge, 'callee') = 'Shared' then
+      Callers := Callers + 1;
+    end if;
+  end for;
+
+  Assert.Equal(200, Callers);
+  Assert.Equal(0, IntField(Doc, Doc.Root, 'droppedEdges'));
+  Assert.IsTrue(ArrayField(Doc, Doc.Root, 'lines').Length() >= 200);
+
+  const Run: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['profile', '--json', '--top', '37', Source], 0
+  );
+  const Summary: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  for Key: string in ['routines', 'lines'] do
+    const Group: int64 := FindField(Summary, Summary.Root, Key);
+    Assert.IsTrue(IntField(Summary, Group, 'total') >= 200);
+    const Rows: array of int64 := ArrayField(Summary, Group, 'rows');
+    Assert.Equal(37, Rows.Length());
+    for Row: int64 in Rows do
+      const Name: string := StringField(
+        Summary, Row, if Key = 'lines' then
+          'routine'
+        else
+          'name'
+        end if
+      );
+      if 'Visit' in Name then
+        Assert.ContainsText(Source, StringField(Summary, Row, 'file'));
+      end if;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ProfilesProgramJsonAndText();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Prepare(Work.Directory);
+
+  const JsonRun: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', '--json', '--top', '5',
+      'profile_fixture.fpasproj', '--', 'ok'
+    ], 0
+  );
+  Assert.Equal('', JsonRun.Diagnostic);
+  const Doc: Json.JsonDocument := Json.Parse(JsonRun.Output.ToUtf8Bytes()).Unwrap();
+  Assert.Equal(1, IntField(Doc, Doc.Root, 'version'));
+  Assert.Equal('fpas-profile', StringField(Doc, Doc.Root, 'format'));
+  Assert.Equal('ok', StringField(Doc, Doc.Root, 'status'));
+  Assert.Equal(0, IntField(Doc, Doc.Root, 'exitCode'));
+
+  const TargetNode: int64 := FindField(Doc, Doc.Root, 'target');
+  Assert.Equal('project', StringField(Doc, TargetNode, 'kind'));
+  const TargetPath: string := Harness.Join(Work.Directory, 'profile_fixture.fpasproj');
+  Assert.Equal(TargetPath, StringField(Doc, TargetNode, 'name'));
+  Assert.NotEqual('', StringField(Doc, TargetNode, 'digest'));
+
+  const CountersNode: int64 := FindField(Doc, Doc.Root, 'counters');
+  Assert.IsTrue(IntField(Doc, CountersNode, 'calls') >= 6);
+  Assert.Equal(0, IntField(Doc, CountersNode, 'liveHeapBytes'));
+
+  const Summary: int64 := FindField(Doc, Doc.Root, 'summary');
+  Assert.IsTrue(IntField(Doc, Summary, 'peakResidentBytes') > 0);
+  Assert.IsTrue(IntField(Doc, Summary, 'arcCommits') >= 1);
+  Assert.IsTrue(IntField(Doc, Summary, 'arcRecovered') >= 0);
+  Assert.IsTrue(IntField(Doc, Summary, 'arcReused') >= 0);
+  Assert.IsTrue(IntField(Doc, Summary, 'arcSettles') >= 0);
+  Assert.IsTrue(IntField(Doc, Summary, 'arcSettleNs') >= 0);
+  Assert.Equal(IntField(Doc, Summary, 'allocations'), IntField(Doc, CountersNode, 'arcReleased'));
+  Assert.ContainsText('"caller":"main","callee":"Compute","calls":5', JsonRun.Output);
+
+  const RoutinesNode: int64 := FindField(Doc, Doc.Root, 'routines');
+  Assert.Equal(5, IntField(Doc, RoutinesNode, 'limit'));
+  Harness.ExpectText(
+    JsonRun.Output, [
+      '"name":"Compute"', '"calls":5', '"topCaller":"main"',
+      '"file":' + Harness.JsonPath(Work.Directory, 'profile_fixture.fpas')
+    ]
+  );
+
+  const TextRun: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['profile', 'profile_fixture.fpasproj', '--', 'ok'],
+    0
+  );
+  Assert.Equal('', TextRun.Diagnostic);
+  Harness.ExpectText(
+    TextRun.Output, [
+      'Target', TargetPath + ' (project)', 'Status', 'ok (exit 0)',
+      'Top routines', 'Compute'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure WritesOutputFileAndRelaysProgramStreams();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Prepare(Work.Directory);
+
+  const First: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', '--output', 'out/profile.json',
+      'profile_fixture.fpasproj', '--', 'ok'
+    ], 0
+  );
+  Assert.Equal('profile-stderr'#10, First.Diagnostic);
+  Assert.Equal('profile-stdout'#10, First.Output);
+  const Saved: array of uint8 := Fs.ReadBytes(
+    Harness.Join(Work.Directory, 'out/profile.json')
+  ).Unwrap();
+  const Doc: Json.JsonDocument := Json.Parse(Saved).Unwrap();
+  Assert.Equal('fpas-profile', StringField(Doc, Doc.Root, 'format'));
+  Assert.Equal('ok', StringField(Doc, Doc.Root, 'status'));
+
+  const Second: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', '--progress=jsonl', '--output', 'out/profile.json',
+      'profile_fixture.fpasproj', '--', 'ok'
+    ], 0
+  );
+  Assert.Equal('profile-stdout'#10, Second.Output);
+  Harness.ExpectText(Second.Diagnostic, ['profile-stderr', '"event":"profile.finished"']);
+end procedure;
+
+@Test.Fact
+procedure DetectsAllocationHotspotArcAndParallelTasks();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Prepare(Work.Directory);
+
+  const AllocRun: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', '--json',
+      'profile_fixture.fpasproj', '--', 'alloc'
+    ], 0
+  );
+  Assert.Equal('', AllocRun.Diagnostic);
+  const AllocDoc: Json.JsonDocument := Json.Parse(AllocRun.Output.ToUtf8Bytes()).Unwrap();
+  const AllocCounters: int64 := FindField(AllocDoc, AllocDoc.Root, 'counters');
+  Assert.IsTrue(IntField(AllocDoc, AllocCounters, 'allocations') >= 180);
+  Assert.IsTrue(IntField(AllocDoc, AllocCounters, 'allocatedBytes') >= 65536);
+  Assert.IsTrue(IntField(AllocDoc, AllocCounters, 'arcCommits') >= 1);
+  Harness.ExpectText(AllocRun.Output, ['"code":"allocation_hotspot"', '"routine":"Churn"']);
+
+  const ParallelRun: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', '--json',
+      'profile_fixture.fpasproj', '--', 'parallel'
+    ], 0
+  );
+  Assert.Equal('', ParallelRun.Diagnostic);
+  const ParallelDoc: Json.JsonDocument := Json.Parse(ParallelRun.Output.ToUtf8Bytes()).Unwrap();
+  const ParallelCounters: int64 := FindField(ParallelDoc, ParallelDoc.Root, 'counters');
+  Assert.IsTrue(IntField(ParallelDoc, ParallelCounters, 'taskSpawns') >= 2);
+  Assert.IsTrue(IntField(ParallelDoc, ParallelCounters, 'taskYields') >= 2);
+  Assert.ContainsText('"name":"BranchWork"', ParallelRun.Output);
+end procedure;
+
+@Test.Fact
+procedure IdleGroupSleepsUntilAWorkerFinishes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard File.Copy(
+    Harness.Join(Harness.Repository(), 'tests/native/profile/idle_fixture.fpas'),
+    Harness.Join(Work.Directory, 'idle_fixture.fpas')
+  ).Unwrap();
+  Harness.Compile(Work.Directory, 'idle_fixture.fpas', 'idle-fixture.exe');
+
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'idle-fixture.exe',
+    [],
+    ['FPAS_PROFILE_OUTPUT': 'idle.json'],
+    [],
+    0,
+    ''
+  );
+
+  const Doc: Json.JsonDocument := Json.Parse(
+    Fs.ReadBytes(Harness.Join(Work.Directory, 'idle.json')).Unwrap()
+  ).Unwrap();
+  // Two tasks wait one second each in I/O workers. A polling dispatcher yields far more often.
+  Assert.Equal(2, IntField(Doc, Doc.Root, 'taskSpawns'));
+  Assert.IsTrue(IntField(Doc, Doc.Root, 'taskYields') < 1000);
+end procedure;
+
+@Test.Fact
+procedure ReportsFailuresTimeoutsProgressAndUsageErrors();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Prepare(Work.Directory);
+
+  const Failed: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', '--json',
+      'profile_fixture.fpasproj', '--', 'fail'
+    ], 1
+  );
+  Assert.Equal('', Failed.Diagnostic);
+  const FailDoc: Json.JsonDocument := Json.Parse(Failed.Output.ToUtf8Bytes()).Unwrap();
+  Assert.Equal('error', StringField(FailDoc, FailDoc.Root, 'status'));
+  Assert.Equal(1, IntField(FailDoc, FailDoc.Root, 'exitCode'));
+  Assert.ContainsText('"name":"Compute"', Failed.Output);
+
+  const TimedOut: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', '--json', '--timeout-ms', '100',
+      'profile_fixture.fpasproj', '--', 'slow'
+    ], 124
+  );
+  Assert.Equal('', TimedOut.Diagnostic);
+  const TimeoutDoc: Json.JsonDocument := Json.Parse(TimedOut.Output.ToUtf8Bytes()).Unwrap();
+  Assert.Equal('timeout', StringField(TimeoutDoc, TimeoutDoc.Root, 'status'));
+
+  const ProgressRun: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      '--progress=jsonl', 'profile', '--json',
+      'profile_fixture.fpasproj', '--', 'ok'
+    ], 0
+  );
+  const ProgressDoc: Json.JsonDocument := Json.Parse(ProgressRun.Output.ToUtf8Bytes()).Unwrap();
+  Assert.Equal('fpas-profile', StringField(ProgressDoc, ProgressDoc.Root, 'format'));
+  Harness.ExpectText(
+    ProgressRun.Diagnostic, [
+      '"event":"profile.launching"', '"command":"profile"',
+      '"event":"profile.finished"'
+    ]
+  );
+
+  const BadTop: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', '--json', '--top', '0',
+      'profile_fixture.fpasproj'
+    ], 2
+  );
+  Harness.ExpectText(BadTop.Output, ['"code":"FP0001"', '--top must be between 1 and 200']);
+
+  const BadOut: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', '--progress=jsonl', '--json', '--output', '-',
+      'profile_fixture.fpasproj'
+    ], 2
+  );
+  Harness.ExpectText(BadOut.Output, ['"code":"FP0001"', '--output requires a file path']);
+
+  const Conflict: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', '--json', '--output', 'conflict.json',
+      'profile_fixture.fpasproj', '--', 'ok'
+    ], 2
+  );
+  Assert.Equal('', Conflict.Diagnostic);
+  const ConflictDoc: Json.JsonDocument := Json.Parse(Conflict.Output.ToUtf8Bytes()).Unwrap();
+  Assert.IsTrue(FindField(ConflictDoc, ConflictDoc.Root, 'diagnostics') >= 0);
+  Assert.ContainsText('Choose either --json or --output FILE.', Conflict.Output);
+  Assert.IsTrue(
+    Fs.Stat(Harness.Join(Work.Directory, 'conflict.json')) is Error(Fs.IoError.NotFound)
+  );
+end procedure;
+
+@Test.Fact
+procedure ProfileReportCannotReplaceBuildInputs();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const App: string := 'program App; uses Helper as Helper; begin discard Helper.Value(); end; end program;';
+  const Helper: string := 'unit Helper; public function Value(): int64; begin return 3; end function; end unit;';
+  Harness.Write(Work.Directory, 'app.fpas', App);
+  Harness.Write(Work.Directory, 'helper.fpas', Helper);
+
+  const Direct: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['profile', '--output', './app.fpas', 'app.fpas'], 2
+  );
+  Assert.ContainsText('must differ from the compilation inputs', Direct.Diagnostic);
+
+  for Attempt: int64 := 1 to 2 do
+    const Dependency: Harness.Execution := Harness.Compiler(
+      Work.Directory, ['profile', '--output', './helper.fpas', 'app.fpas'], 2
+    );
+    Assert.ContainsText('must differ from the compilation inputs', Dependency.Diagnostic);
+  end for;
+
+  Assert.Equal(App.ToUtf8Bytes(), Fs.ReadBytes(Harness.Join(Work.Directory, 'app.fpas')).Unwrap());
+  Assert.Equal(
+    Helper.ToUtf8Bytes(),
+    Fs.ReadBytes(Harness.Join(Work.Directory, 'helper.fpas')).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+procedure ProfilesCompilerAndComparesSampledBuilds();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Prepare(Work.Directory);
+  const Source: string := 'profile_fixture.fpas';
+  const Base: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['profile-self', '--sample', '--output', 'base.json', Source], 0
+  );
+  Assert.Equal('', Base.Diagnostic);
+  const Same: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['profile-compare', '--json', 'base.json', 'base.json'], 0
+  );
+  Assert.ContainsText('"wallNs":0', Same.Output);
+  const Run: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['profile-self', '--sample', '--compare', 'base.json', '--json', Source], 0
+  );
+
+  const Doc: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  const Summary: int64 := FindField(Doc, Doc.Root, 'summary');
+  Assert.Equal(1, IntField(Doc, Summary, 'sampling'));
+  Assert.IsTrue(IntField(Doc, Summary, 'samples') > 0);
+  Assert.IsTrue(IntField(Doc, Summary, 'nativeAllocatedBytes') > 0);
+  const Counters: int64 := FindField(Doc, Doc.Root, 'counters');
+  Assert.IsTrue(IntField(Doc, Summary, 'arcCommits') > 0);
+  Assert.Equal(IntField(Doc, Summary, 'allocations'), IntField(Doc, Counters, 'arcReleased'));
+  Assert.IsTrue(IntField(Doc, Counters, 'arcPublished') >= IntField(Doc, Counters, 'arcReleased'));
+  Assert.IsTrue(FindField(Doc, Doc.Root, 'delta') >= 0);
+  Assert.Equal(0, ArrayField(Doc, Doc.Root, 'callGraph').Length());
+  const Phases: int64 := FindField(Doc, Doc.Root, 'phasesNs');
+  for Key: string in [
+    'parsing',
+    'semantics',
+    'loweringSsa',
+    'optimization',
+    'codegen',
+    'linking'
+  ] do
+    Assert.IsTrue(IntField(Doc, Phases, Key) > 0);
+  end for;
+
+  discard Harness.Compiler(
+    Work.Directory, ['profile-self', '--compare', 'base.json', Source], 2
+  );
+end procedure;
+
+end unit;
+

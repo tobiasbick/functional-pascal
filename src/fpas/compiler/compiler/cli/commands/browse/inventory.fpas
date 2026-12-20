@@ -1,0 +1,232 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/browsing.md#source)
+
+unit Compiler.Cli.Commands.Browse.Inventory;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as S;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Format.Sources as Sources;
+
+// Path selection for files and search.
+public type Filter = record
+  // Root path or explicit file.
+  public Root: string;
+  // Optional project manifest.
+  public Project: string;
+  // Optional glob.
+  public Glob: string;
+  // Restrict results to tests.
+  public Tests: boolean;
+end record;
+
+type Rule = record
+  // Relative directory prefix.
+  public Prefix: string;
+  // File name or path pattern.
+  public Pattern: string;
+  // Reinclude a previous exclusion.
+  public Include: boolean;
+  // Restrict the rule to directories.
+  public Folder: boolean;
+end record;
+
+function Matches(Path: string; Name: string; Pattern: string): boolean;
+begin
+  return if '/' in Pattern then
+    Dir.MatchesPath(Path, Pattern, Paths.NativeStyle())
+  else
+    Dir.Matches(Name, Pattern)
+  end if;
+end function;
+
+function Accept(Selection: Filter; Path: string; Relative: string): boolean;
+begin
+  const Name: string := Paths.Name(Path, Paths.NativeStyle());
+  if Selection.Tests then
+    const Lower: string := S.LowerAscii('/' + S.Replace(Path, #92, '/'));
+    if (S.IndexOf(
+      Lower,
+      '/tests/'
+    ) = None) and (S.IndexOf(
+      Lower,
+      '/test/'
+    ) = None) and not S.EndsWith(Lower, 'test.fpas') and not S.EndsWith(Lower, 'tests.fpas')
+    then
+      return false;
+    end if;
+  end if;
+
+  return (Selection.Glob = '') or Matches(Relative, Name, Selection.Glob);
+end function;
+
+function Rules(Folder: string; Prefix: string): array of Rule;
+begin
+  const FileName: string := Paths.Join(Folder, '.gitignore', Paths.NativeStyle());
+  var Items: array of Rule := [];
+  case Fs.ReadBytes(FileName) of
+    when Error(_):
+      return [];
+    when Ok(const Bytes: array of uint8):
+      case Utf8.Decode(Bytes) of
+        when Error(_):
+          return [];
+        when Ok(const Text: string):
+          for Row: string in S.Split(Text, #10) do
+            var Pattern: string := S.Trim(Row);
+            if (Pattern = '') or S.StartsWith(Pattern, '#') then
+              continue;
+            end if;
+            const Negated: boolean := S.StartsWith(Pattern, '!');
+            if Negated then
+              Pattern := S.Slice(Pattern, 1, Pattern.Length() - 1);
+            end if;
+            const OnlyDir: boolean := S.EndsWith(Pattern, '/');
+            if OnlyDir then
+              Pattern := S.Slice(Pattern, 0, Pattern.Length() - 1);
+            end if;
+
+            if Pattern <> '' then
+              Items := Items + [
+                Rule(Prefix := Prefix, Pattern := Pattern, Include := Negated, Folder := OnlyDir)
+              ];
+            end if;
+          end for;
+      end case;
+  end case;
+
+  return Items;
+end function;
+
+function Ignored(Items: array of Rule; Name: string; Relative: string; Folder: boolean): boolean;
+begin
+  if Folder and ((Relative in ['build', 'bin']) or (Name in [
+    '.git',
+    '.build',
+    '.bootstrap',
+    '.temp-data',
+    '.fpas-cache',
+    'node_modules'
+  ]))
+  then
+    return true;
+  end if;
+  var Skip: boolean := false;
+  for Item: Rule in Items do
+    if Item.Folder and not Folder then
+      continue;
+    end if;
+    const Local: string := if Item.Prefix = '' then
+      Relative
+    else
+      S.Slice(Relative, Item.Prefix.Length(), Relative.Length() - Item.Prefix.Length())
+    end if;
+    const Pattern: string := Item.Pattern;
+    if (S.StartsWith(Pattern, '/') and Dir.MatchesPath(
+      Local,
+      S.Slice(Pattern, 1, Pattern.Length() - 1),
+      Paths.NativeStyle()
+    )) or (not S.StartsWith(Pattern, '/') and Matches(Local, Name, Pattern))
+    then
+      Skip := not Item.Include;
+    end if;
+  end for;
+
+  return Skip;
+end function;
+
+function Walk(
+  Selection: Filter;
+  Folder: string;
+  Prefix: string;
+  Parent: array of Rule;
+  var Found: List.Buffer of string
+): result of (boolean, Fs.IoError);
+begin
+  const Items: array of Rule := Parent + Rules(Folder, Prefix);
+  using const Cursor: Dir.Cursor := try Dir.Open(Folder);
+  while true do
+    case try Dir.Next(Cursor) of
+      when None:
+        return Ok(true);
+      when Some(const Entry: Dir.Entry):
+        const Rel: string := Prefix + Entry.Name;
+        const Path: string := Paths.Normalize(Entry.Path, Paths.NativeStyle());
+        if Ignored(Items, Entry.Name, Rel, Entry.Kind = Fs.EntryKind.Directory) then
+          continue;
+        end if;
+
+        if Entry.Kind = Fs.EntryKind.Directory then
+          discard try Walk(Selection, Path, Rel + '/', Items, var Found);
+        elsif (Entry.Kind = Fs.EntryKind.RegularFile) and Accept(Selection, Path, Rel) then
+          List.Append(var Found, Path);
+        end if;
+    end case;
+  end while;
+end function;
+
+// Return sorted file paths selected by Selection or a readable error.
+public function Collect(Selection: Filter): result of (array of string, string);
+begin
+  var Found: List.Buffer of string := List.Empty();
+  if Selection.Project <> '' then
+    const Project: string := Selection.Project;
+    if not (Paths.Extension(
+      Project,
+      Paths.NativeStyle()
+    ) in ['.workspace', '.fpasproj']) or (Fs.Stat(Project) is Error(_))
+    then
+      return Error('Expected an existing .workspace or .fpasproj file.');
+    end if;
+
+    const Resolved: result of (string, Fs.IoError) := Paths.Absolute(Project);
+    if Resolved is Error(_) then
+      return Error('Cannot resolve ' + Project);
+    end if;
+    const Full: string := Resolved.Unwrap();
+    const Base: string := Paths.Parent(Full, Paths.NativeStyle());
+    case Sources.Collect([Project], false, []) of
+      when Error(const Message: string):
+        return Error(Message);
+      when Ok(const Files: array of string):
+        for Path: string in Files do
+          const Relative: string := case Paths.RelativeTo(Base, Path, Paths.NativeStyle()) of
+            when Some(const Name: string): Name;
+            when None: Path;
+          end case;
+          if Accept(Selection, Path, Relative) then
+            List.Append(var Found, Path);
+          end if;
+        end for;
+    end case;
+  else
+    case Fs.Stat(Selection.Root) of
+      when Error(_):
+        return Error('Cannot inspect ' + Selection.Root);
+      when Ok(const Entry: Fs.EntryInfo):
+        if Entry.Kind = Fs.EntryKind.RegularFile then
+          if Accept(Selection, Selection.Root, Selection.Root) then
+            List.Append(var Found, Selection.Root);
+          end if;
+        elsif (Entry.Kind <> Fs.EntryKind.Directory) or (Walk(
+          Selection,
+          Selection.Root,
+          '',
+          [],
+          var Found
+        ) is Error(_))
+        then
+          return Error('Cannot list ' + Selection.Root);
+        end if;
+    end case;
+  end if;
+
+  return Ok(Arrays.Sort(List.Finish(Found)));
+end function;
+
+end unit;
+

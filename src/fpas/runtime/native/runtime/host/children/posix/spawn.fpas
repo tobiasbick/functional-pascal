@@ -1,0 +1,335 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md#launch)
+
+unit Native.Runtime.Host.Children.Posix.Spawn;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.Posix.Group as Group;
+uses Native.Runtime.Host.Children.Posix.Signals as Signals;
+uses Native.Runtime.Host.Children.Streams as Streams;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function InitAttributes(Attributes: Mem.Address): int32 external LibC name 'posix_spawnattr_init';
+
+@Rt.Routine
+function FreeAttributes(
+  Attributes: Mem.Address
+): int32 external LibC name 'posix_spawnattr_destroy';
+
+@Rt.Routine
+function Flags(
+  Attributes: Mem.Address;
+  Value: int16
+): int32 external LibC name 'posix_spawnattr_setflags';
+
+@Rt.Routine
+function SetGroup(
+  Attributes: Mem.Address;
+  Value: int32
+): int32 external LibC name 'posix_spawnattr_setpgroup';
+
+@Rt.Routine
+function SetMask(
+  Attributes: Mem.Address;
+  Value: Mem.Address
+): int32 external LibC name 'posix_spawnattr_setsigmask';
+
+@Rt.Routine
+function SetDefaults(
+  Attributes: Mem.Address;
+  Value: Mem.Address
+): int32 external LibC name 'posix_spawnattr_setsigdefault';
+
+@Rt.Routine
+function InitActions(
+  Actions: Mem.Address
+): int32 external LibC name 'posix_spawn_file_actions_init';
+
+@Rt.Routine
+function FreeActions(
+  Actions: Mem.Address
+): int32 external LibC name 'posix_spawn_file_actions_destroy';
+
+@Rt.Routine
+function AddDup(
+  Actions: Mem.Address;
+  FromFile: int32;
+  ToFile: int32
+): int32 external LibC name 'posix_spawn_file_actions_adddup2';
+
+@Rt.Routine
+function AddOpen(
+  Actions: Mem.Address;
+  File: int32;
+  Path: Mem.Address;
+  OpenFlags: int32;
+  Mode: uint32
+): int32 external LibC name 'posix_spawn_file_actions_addopen';
+
+@Rt.Routine
+function AddDirectory(
+  Actions: Mem.Address;
+  Path: Mem.Address
+): int32 external LibC name 'posix_spawn_file_actions_addchdir_np';
+
+@Rt.Routine
+function Spawn(
+  Pid: Mem.Address;
+  Name: Mem.Address;
+  Actions: Mem.Address;
+  Attributes: Mem.Address;
+  Args: Mem.Address;
+  Env: Mem.Address
+): int32 external LibC name 'posix_spawnp';
+
+@Rt.Routine
+function OutputActions(Actions: Mem.Address; Pipes: Mem.Address; Request: Mem.Address): int32;
+begin
+  var Index: uint64 := cast 1 as uint64;
+  while Index <= cast 2 as uint64 do
+    const Endpoint: Mem.Address := Streams.Endpoint(Request, Index);
+    const Output: int32 := if Endpoint = Mem.NullAddress then
+      Group.Descriptor(Pipes, Index * cast 8 as uint64 - cast 4 as uint64)
+    else
+      Group.File(Endpoint)
+    end if;
+    const Code: int32 := AddDup(Actions, Output, cast Index as int32);
+    if Code <> cast 0 as int32 then
+      return Code;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return cast 0 as int32;
+end function;
+
+@Rt.Routine
+function StandardActions(Actions: Mem.Address; Pipes: Mem.Address; Request: Mem.Address): int32;
+begin
+  const Endpoint: Mem.Address := Streams.Endpoint(Request, cast 0 as uint64);
+  const Inherit: boolean := Mem.LoadU64(Request, Layout.HostReqStdin) = cast 2 as uint64;
+  const Input: int32 := if Endpoint <> Mem.NullAddress then
+    Group.File(Endpoint)
+  elsif Inherit and Group.Control(
+    cast 0 as int32,
+    cast 1 as int32,
+    cast 0 as int32
+  ) >= cast 0 as int32
+  then
+    cast 0 as int32
+  else
+    Group.Descriptor(Pipes, cast 16 as uint64)
+  end if;
+  const Code: int32 := if Input < cast 0 as int32 then
+    AddOpen(Actions, cast 0 as int32, Mem.Text('/dev/null'), cast 0 as int32, cast 0 as uint32)
+  else
+    AddDup(Actions, Input, cast 0 as int32)
+  end if;
+  if Code <> cast 0 as int32 then
+    return Code;
+  end if;
+
+  return OutputActions(Actions, Pipes, Request);
+end function;
+
+@Rt.Routine
+function SessionActions(Actions: Mem.Address; SessionDevice: Mem.Address): int32;
+begin
+  // Open the terminal slave or null device after setsid, then duplicate it to both outputs.
+  var Code: int32 := AddOpen(
+    Actions,
+    cast 0 as int32,
+    SessionDevice,
+    cast 2 as int32,
+    cast 0 as uint32
+  );
+  if Code = cast 0 as int32 then
+    Code := AddDup(Actions, cast 0 as int32, cast 1 as int32);
+  end if;
+
+  if Code = cast 0 as int32 then
+    Code := AddDup(Actions, cast 0 as int32, cast 2 as int32);
+  end if;
+
+  return Code;
+end function;
+
+@Rt.Routine
+function InitialActions(
+  Actions: Mem.Address;
+  Pipes: Mem.Address;
+  Directory: Mem.Address;
+  Request: Mem.Address;
+  SessionDevice: Mem.Address
+): int32;
+begin
+  const Code: int32 := if SessionDevice = Mem.NullAddress then
+    StandardActions(Actions, Pipes, Request)
+  else
+    SessionActions(Actions, SessionDevice)
+  end if;
+  if Code = cast 0 as int32 and Directory <> Mem.NullAddress then
+    return AddDirectory(Actions, Directory);
+  end if;
+
+  return Code;
+end function;
+
+@Rt.Routine
+function Configure(Attributes: Mem.Address; SignalsAt: Mem.Address; GroupId: int32): int32;
+begin
+  const Defaults: Mem.Address := Addressing.At(SignalsAt, cast 128 as uint64);
+  discard Signals.Empty(SignalsAt);
+  discard Signals.Empty(Defaults);
+  discard Signals.Add(Defaults, cast 13 as int32); // SIGPIPE.
+  discard Signals.Add(Defaults, cast 15 as int32); // SIGTERM.
+  discard Signals.Add(Defaults, cast 25 as int32); // SIGXFSZ.
+  // Combine SETSIGDEF and SETSIGMASK with SETSID or SETPGROUP.
+  const Mode: int16 := if GroupId = cast 0 as int32 then
+    cast 140 as int16
+  else
+    cast 14 as int16
+  end if;
+  var Code: int32 := Flags(Attributes, Mode);
+  if Code = cast 0 as int32 and GroupId <> cast 0 as int32 then
+    Code := SetGroup(Attributes, GroupId);
+  end if;
+
+  if Code = cast 0 as int32 then
+    Code := SetMask(Attributes, SignalsAt);
+  end if;
+
+  if Code = cast 0 as int32 then
+    Code := SetDefaults(Attributes, Defaults);
+  end if;
+
+  return Code;
+end function;
+
+@Rt.Routine
+function WriteReport(
+  File: int32;
+  Data: Mem.Address;
+  Size: uint64
+): int64 external LibC name 'write';
+
+// All allocation and spawn setup is complete before fork. The launcher reports
+// one atomic pair of 32-bit words (PID, errno) and exits without running cleanup.
+@Rt.Routine
+function Detached(
+  Pid: Mem.Address;
+  Actions: Mem.Address;
+  Attributes: Mem.Address;
+  Args: Mem.Address;
+  Env: Mem.Address
+): int32;
+begin
+  const Ends: Mem.Address := Mem.Stack(8);
+  const Report: Mem.Address := Mem.Stack(8);
+  if Group.Pipe2(Ends, cast $80000 as int32) <> cast 0 as int32 then
+    return cast Faults.Last() as int32;
+  end if;
+  const Input: int32 := Group.Descriptor(Ends, cast 0 as uint64);
+  const Output: int32 := Group.Descriptor(Ends, cast 4 as uint64);
+  const Launcher: int32 := Group.Fork();
+  if Launcher = cast 0 as int32 then
+    discard Group.Close(Input);
+    Mem.StoreU64(Report, cast 0 as uint64, cast 0 as uint64);
+    const ErrorCode: int32 := Spawn(
+      Report,
+      Mem.LoadAddress(Args, cast 0 as uint64),
+      Actions,
+      Attributes,
+      Args,
+      Env
+    );
+    Objects.WriteU32(Report, cast 4 as uint64, cast ErrorCode as uint64);
+    while WriteReport(Output, Report, cast 8 as uint64) < 0 and Faults.Last() = cast 4 as uint64 do
+      null;
+    end while;
+
+    Group.ExitProcess(cast 0 as int32);
+  end if;
+  const Failure: uint64 := Faults.Last();
+  discard Group.Close(Output);
+  if Launcher < cast 0 as int32 then
+    discard Group.Close(Input);
+    return cast Failure as int32;
+  end if;
+  var Received: int64 := Group.Read(Input, Report, cast 8 as uint64);
+  while Received < 0 and Faults.Last() = cast 4 as uint64 do
+    Received := Group.Read(Input, Report, cast 8 as uint64);
+  end while;
+
+  discard Group.Close(Input);
+  if not Group.Wait(Launcher, Mem.NullAddress) or Received <> 8 then
+    return cast 5 as int32;
+  end if;
+
+  Mem.StoreU64(Pid, cast 0 as uint64, Objects.ReadU32(Report, cast 0 as uint64));
+  return cast Objects.ReadU32(Report, cast 4 as uint64) as int32;
+end function;
+
+// Scratch holds a spawn attribute object, file actions, and two signal sets.
+@Rt.Routine
+public function Create(
+  Child: Mem.Address;
+  Pipes: Mem.Address;
+  Args: Mem.Address;
+  Env: Mem.Address;
+  Directory: Mem.Address;
+  Request: Mem.Address;
+  SessionDevice: Mem.Address;
+  Scratch: Mem.Address
+): uint64;
+begin
+  const Actions: Mem.Address := Addressing.At(Scratch, cast 352 as uint64);
+  var Code: int32 := InitActions(Actions);
+  if Code <> cast 0 as int32 then
+    return cast Code as uint64;
+  end if;
+  const Initialized: int32 := InitAttributes(Scratch);
+  Code := Initialized;
+  if Initialized = cast 0 as int32 then
+    Code := InitialActions(Actions, Pipes, Directory, Request, SessionDevice);
+    if Code = cast 0 as int32 then
+      Code := Configure(
+        Scratch,
+        Addressing.At(Scratch, cast 448 as uint64),
+        cast Mem.LoadU64(Child, cast 40 as uint64) as int32
+      );
+    end if;
+
+    if Code = cast 0 as int32 then
+      if cast Mem.LoadU8(Request, cast 0 as uint64) as uint64 = Layout.HostOpProcessDetached then
+        Code := Detached(Addressing.At(Child, cast 32 as uint64), Actions, Scratch, Args, Env);
+      else
+        Code := Spawn(
+          Addressing.At(Child, cast 32 as uint64),
+          Mem.LoadAddress(Args, cast 0 as uint64),
+          Actions,
+          Scratch,
+          Args,
+          Env
+        );
+      end if;
+    end if;
+
+    discard FreeAttributes(Scratch);
+  end if;
+
+  discard FreeActions(Actions);
+  return cast Code as uint64;
+end function;
+
+end unit;
+

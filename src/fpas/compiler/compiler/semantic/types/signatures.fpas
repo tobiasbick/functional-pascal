@@ -1,0 +1,497 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.Signatures;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.NameHints as Hints;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Semantic.Types.Constraints as Constraints;
+uses Compiler.Semantic.Types.Signatures.Ordinals as Ordinals;
+uses Compiler.Semantic.Types.TypeCheck as TypeCheck;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+type Resolution = record
+  public Forward: boolean := false;
+  public Active: array of int64 := [];
+  public Done: dict of int64 to boolean := [:];
+end record;
+
+function Named(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  NodeId: int64;
+  var Context: Resolution
+): int64;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+  const Parts: Scopes.PathName := Scopes.Split(Node.Name);
+  const Where: Nodes.Span := Model.NameRange(Node);
+  var Id: int64 := -1;
+  var Resolved: int64 := Types.Pending;
+  if Parts.Rest = '' then
+    if Node.Name <> 'void' then
+      Resolved := Builtins.Scalar(var State, Node.Name);
+    end if;
+
+    if Resolved = Types.Pending then
+      Id := Scopes.Lookup(UnitData, Scope, Node.Name);
+      if (Id >= 0) and (Model.SymbolAt(State, Id).Kind <> Model.SymbolKind.TypeParam)
+        and (Node.Name in UnitData.TopLevel)
+      then
+        Id := UnitData.TopLevel[Node.Name];
+      end if;
+    end if;
+  elsif Parts.First in UnitData.BuiltinImports then
+    Resolved := Builtins.HostType(var State, UnitData.BuiltinImports[Parts.First], Parts.Rest);
+  else
+    Id := Scopes.Imported(State, UnitData, Parts.First, Parts.Rest);
+  end if;
+
+  if Resolved <> Types.Pending then
+    var Child: int64 := Node.FirstChild;
+    while Child >= 0 do
+      discard ResolveNode(var State, var UnitData, Scope, Child, var Context);
+      Child := Model.NodeAt(UnitData, Child).NextSibling;
+    end while;
+
+    Model.SetExpression(
+      var UnitData,
+      NodeId,
+      Model.Expression(TypeId := Resolved, TypeValue := true)
+    );
+    return Resolved;
+  end if;
+
+  if (Id < 0) or not (Model.SymbolAt(State, Id).Kind in
+    [Model.SymbolKind.TypeName, Model.SymbolKind.TypeParam, Model.SymbolKind.Annotation])
+  then
+    Hints.Unknown(State, var UnitData, Scope, Node, true);
+    Model.SetExpression(
+      var UnitData,
+      NodeId,
+      Model.Expression(TypeId := Types.Pending, TypeValue := true)
+    );
+    return Types.Pending;
+  end if;
+
+  Scopes.Reference(var UnitData, Scope.Owner, Id, Where, false);
+  var Target: Model.Symbol := Model.SymbolAt(State, Id);
+  if Context.Forward and (Target.OwnerUnit = UnitData.UnitId) and (Target.NodeId >= 0)
+    and not (Id in Context.Done)
+    and (Model.NodeAt(UnitData, Target.NodeId).Tag in [
+    Nodes.Kind.TypeAlias,
+    Nodes.Kind.DistinctType,
+    Nodes.Kind.SubrangeType
+  ])
+  then
+    if Id in Context.Active then
+      const Message: string := 'Cyclic type definition for ' + Target.Name;
+      Model.Problem(var UnitData, Where, Codes.RecursiveType, Message);
+    else
+      const TopFrame: Scopes.Frame := Scopes.Frame(Owner := UnitData.HeaderSymbol);
+      ResolveSymbol(var State, var UnitData, TopFrame, Id, var Context);
+      Target := Model.SymbolAt(State, Id);
+    end if;
+  end if;
+
+  Resolved := Target.TypeId;
+  if Node.FirstChild < 0 then
+    Model.SetExpression(
+      var UnitData,
+      NodeId,
+      Model.Expression(SymbolId := Id, TypeId := Resolved, TypeValue := true)
+    );
+    return Resolved;
+  end if;
+  var Arguments: array of int64 := [];
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Arg: int64 := ResolveNode(var State, var UnitData, Scope, Child, var Context);
+    Arguments := Arguments + [Arg];
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end while;
+  const Instance: int64 := Model.Intern(
+    var State,
+    Types.TypeInfo(Tag := Types.Kind.Instance, Declaration := Id, Parts := Arguments)
+  );
+  Model.SetExpression(
+    var UnitData,
+    NodeId,
+    Model.Expression(SymbolId := Id, TypeId := Instance, TypeValue := true)
+  );
+  return Instance;
+end function;
+
+// Resolve `array of T length N`. N must be a nonnegative int64 constant expression.
+function FixedArray(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  NodeId: int64;
+  var Context: Resolution
+): int64;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+  const Element: int64 := ResolveNode(var State, var UnitData, Scope, Node.FirstChild, var Context);
+  const SizeNode: int64 := Model.NodeAt(UnitData, Node.FirstChild).NextSibling;
+  const Size: Nodes.Node := Model.NodeAt(UnitData, SizeNode);
+  const Where: Nodes.Span := Nodes.Span(StartByte := Size.StartByte, EndByte := Size.EndByte);
+  var Count: int64 := -1;
+  case Constants.Int64Constant(State, UnitData, Scope, SizeNode) of
+    when Some(const Value: int64):
+      Count := Value;
+      if Count < 0 then
+        Model.Problem(
+          var UnitData,
+          Where,
+          Codes.ArrayLength,
+          'A fixed array length must be positive'
+        );
+      end if;
+    when None:
+      Model.Problem(
+        var UnitData,
+        Where,
+        Codes.ArrayLength,
+        'A fixed array length needs an int64 constant expression'
+      );
+  end case;
+
+  if Count < 0 then
+    Model.SetExpression(
+      var UnitData,
+      NodeId,
+      Model.Expression(TypeId := Types.Pending, TypeValue := true)
+    );
+    return Types.Pending;
+  end if;
+  const Described: int64 := Model.Intern(
+    var State,
+    Types.TypeInfo(
+      Tag := Types.Kind.ArrayValue,
+      Name := Types.FixedLengthName(Count),
+      Parts := [Element]
+    )
+  );
+  Model.SetExpression(
+    var UnitData,
+    NodeId,
+    Model.Expression(TypeId := Described, TypeValue := true)
+  );
+  return Described;
+end function;
+
+function ResolveNode(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  NodeId: int64;
+  var Context: Resolution
+): int64;
+begin
+  if NodeId < 0 then
+    return Types.Pending;
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+  if Node.Tag = Nodes.Kind.NamedType then
+    return Named(var State, var UnitData, Scope, NodeId, var Context);
+  end if;
+  const Tag: Types.Kind := Types.Form(Node.Tag);
+  if Tag = Types.Kind.Unknown then
+    return Types.Pending;
+  end if;
+
+  if (Node.Tag = Nodes.Kind.ArrayType) and (Node.FirstChild >= 0)
+    and (Model.NodeAt(UnitData, Node.FirstChild).NextSibling >= 0)
+  then
+    return FixedArray(var State, var UnitData, Scope, NodeId, var Context);
+  end if;
+  var Children: array of int64 := [];
+  var Borrows: array of boolean := [];
+  var Escapes: array of int64 := [];
+  var Labels: array of string := [];
+  var Marker: string := '';
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if Item.Tag = Nodes.Kind.Variadic then
+      Marker := '...';
+      Child := Item.NextSibling;
+      continue;
+    end if;
+    const TypeNode: int64 := if Item.Tag = Nodes.Kind.Parameter then
+      Item.FirstChild
+    else
+      Child
+    end if;
+    Children := Children + [ResolveNode(var State, var UnitData, Scope, TypeNode, var Context)];
+    if Item.Tag = Nodes.Kind.Parameter then
+      if Item.Modifier = 'escaping' then
+        TypeCheck.Callback(State, var UnitData, Item, Children[Children.Length() - 1]);
+        Escapes := Escapes + [Borrows.Length()];
+      end if;
+
+      Borrows := Borrows + [Item.Modifier = 'var'];
+      Labels := Labels + [Item.Name];
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  if (Tag = Types.Kind.Callable) and (Node.Name = 'procedure') then
+    Children := Children + [Builtins.Scalar(var State, 'void')];
+  end if;
+  const Described: int64 := Model.Intern(
+    var State,
+    Types.TypeInfo(
+      Tag := Tag, Name := Marker, Parts := Children, Borrows := Borrows,
+      ParameterNames := Labels, Escaping := Escapes
+    )
+  );
+  Model.SetExpression(
+    var UnitData,
+    NodeId,
+    Model.Expression(TypeId := Described, TypeValue := true)
+  );
+  return Described;
+end function;
+
+// Resolve and validate the type expression at NodeId in Scope and record its declaration reference.
+public function ResolveType(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  NodeId: int64
+): int64;
+begin
+  if NodeId < 0 then
+    return Types.Pending;
+  end if;
+  var Context: Resolution := Resolution();
+  const Described: int64 := ResolveNode(var State, var UnitData, Scope, NodeId, var Context);
+  const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+  if (Node.Tag = Nodes.Kind.NamedType) and (Node.FirstChild < 0)
+    and (Types.Read(State.TypeTable, Described).Tag in [
+    Types.Kind.BoolValue,
+    Types.Kind.TextValue,
+    Types.Kind.IntegerValue,
+    Types.Kind.FractionValue,
+    Types.Kind.AddressValue
+  ])
+  then
+    return Described;
+  end if;
+
+  TypeCheck.ValidateType(var State, var UnitData, NodeId, false);
+  return Described;
+end function;
+
+// Return the first type expression on Node, or -1 when Node has no type expression.
+public function DirectType(UnitData: Model.UnitSemantics; Node: Nodes.Node): int64;
+begin
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if Nodes.IsType(Item.Tag) then
+      return Child;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+// Extend Outer with the declaration's own type parameters and formal parameters.
+public function ScopeFor(
+  State: Model.WorkspaceSemantics;
+  Outer: Scopes.Frame;
+  Entry: Model.Symbol
+): Scopes.Frame;
+begin
+  var Context: Scopes.Frame := Outer;
+  Context.Owner := Entry.Id;
+  for Id: int64 in Entry.Parameters + Entry.TypeParameters do
+    const Binding: Model.Symbol := Model.SymbolAt(State, Id);
+    Context.Names[Binding.Name] := Id;
+  end for;
+
+  return Context;
+end function;
+
+procedure ResolveSymbol(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Outer: Scopes.Frame;
+  Id: int64;
+  var Context: Resolution
+);
+begin
+  if Context.Forward and ((Id in Context.Done) or (Id in Context.Active)) then
+    return;
+  end if;
+  const SavedActive: array of int64 := Context.Active;
+  if Context.Forward then
+    Context.Active := SavedActive + [Id];
+  end if;
+  var Entry: Model.Symbol := Model.SymbolAt(State, Id);
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+  Scopes.CheckSignature(State, var UnitData, Entry);
+  const Scope: Scopes.Frame := ScopeFor(State, Outer, Entry);
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const ChildId: int64 := Model.DeclarationAt(UnitData, Child);
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if ChildId >= 0 then
+      var Member: Model.Symbol := Model.SymbolAt(State, ChildId);
+      if Member.Kind <> Model.SymbolKind.TypeParam then
+        ResolveSymbol(var State, var UnitData, Scope, ChildId, var Context);
+      else
+        Member.Conformances := [];
+        var Seen: array of string := [];
+        for Index: int64 in Pool.Requirements(UnitData.Source.Tree, Node, Item) do
+          const Restriction: Nodes.Node := Model.NodeAt(UnitData, Index);
+          if Types.ConstraintNamed(Restriction.Name) = Types.Constraint.Unconstrained then
+            const Resolved: int64 := ResolveNode(
+              var State,
+              var UnitData,
+              Scope,
+              Index,
+              var Context
+            );
+            Constraints.Add(var Member, State, var UnitData, Restriction, Resolved);
+          elsif Restriction.Name in Seen then
+            Constraints.Duplicate(var UnitData, Restriction);
+          else
+            Seen := Seen + [Restriction.Name];
+          end if;
+        end for;
+
+        Model.SaveSymbol(var State, Member);
+      end if;
+    elsif (Item.Tag = Nodes.Kind.Conformance) and (Item.Name = '') then
+      const Clause: Nodes.Node := Model.NodeAt(UnitData, Item.FirstChild);
+      const Resolved: int64 := ResolveNode(
+        var State, var UnitData, Scope, Item.FirstChild, var Context
+      );
+      Constraints.Add(var Entry, State, var UnitData, Clause, Resolved);
+    end if;
+
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end while;
+  const TypeNode: int64 := DirectType(UnitData, Node);
+  if Entry.Kind in [
+    Model.SymbolKind.Routine,
+    Model.SymbolKind.Method,
+    Model.SymbolKind.CImport,
+    Model.SymbolKind.EnumVariant
+  ]
+  then
+    if (Entry.Kind = Model.SymbolKind.EnumVariant) and (Entry.Parameters.Length() = 0) then
+      Entry.TypeId := Model.SymbolAt(State, Entry.EnclosingSymbol).TypeId;
+    else
+      var Shapes: array of int64 := [];
+      var Modes: array of boolean := [];
+      var Escapes: array of int64 := [];
+      var Labels: array of string := [];
+      for Param: int64 in Entry.Parameters do
+        const Parameter: Model.Symbol := Model.SymbolAt(State, Param);
+        const Stored: boolean := (Entry.Kind = Model.SymbolKind.EnumVariant)
+          and (Types.Read(State.TypeTable, Parameter.TypeId).Tag = Types.Kind.Callable);
+        const ParamNode: Nodes.Node := Model.NodeAt(UnitData, Parameter.NodeId);
+        if Stored or (ParamNode.Modifier = 'escaping') then
+          TypeCheck.Callback(State, var UnitData, ParamNode, Parameter.TypeId);
+          Escapes := Escapes + [Shapes.Length()];
+        end if;
+
+        Shapes := Shapes + [Parameter.TypeId];
+        Modes := Modes + [Parameter.IsMutable];
+        Labels := Labels + [Parameter.Name];
+      end for;
+      var Returned: int64 := Types.Pending;
+      if Entry.Kind = Model.SymbolKind.EnumVariant then
+        Returned := Model.SymbolAt(State, Entry.EnclosingSymbol).TypeId;
+      elsif TypeNode < 0 then
+        Returned := Builtins.Scalar(var State, 'void');
+      else
+        Returned := ResolveNode(var State, var UnitData, Scope, TypeNode, var Context);
+      end if;
+
+      Entry.TypeId := Model.Intern(
+        var State,
+        Types.TypeInfo(
+          Tag := Types.Kind.Callable, Parts := Shapes + [Returned], Borrows := Modes,
+          ParameterNames := Labels, Escaping := Escapes,
+          Name := if Pool.ChildOf(UnitData.Source.Tree, Node, Nodes.Kind.Variadic) >= 0 then
+            '...'
+          else
+            ''
+          end if
+        )
+      );
+    end if;
+  elsif Node.Tag = Nodes.Kind.SubrangeType then
+    const Base: int64 := ResolveNode(var State, var UnitData, Scope, TypeNode, var Context);
+    Entry.TypeId := Ordinals.Subrange(var State, var UnitData, Scope, Node, Id, TypeNode, Base);
+  elsif TypeNode >= 0 then
+    const Described: int64 := ResolveNode(var State, var UnitData, Scope, TypeNode, var Context);
+    if Node.Tag = Nodes.Kind.DistinctType then
+      Entry.TypeId := Model.Intern(
+        var State,
+        Types.TypeInfo(Tag := Types.Kind.DistinctValue, Declaration := Id, Parts := [Described])
+      );
+    else
+      Entry.TypeId := Described;
+    end if;
+  end if;
+
+  if (Entry.Kind = Model.SymbolKind.Parameter) and Entry.IsMutable then
+    Entry.IsBorrowed := true;
+  end if;
+
+  if Node.Tag = Nodes.Kind.EnumType then
+    Ordinals.EnumBackings(var State, UnitData, Node);
+  end if;
+
+  Model.SaveSymbol(var State, Entry);
+  if Context.Forward then
+    Context.Active := SavedActive;
+    Context.Done[Id] := true;
+  end if;
+end procedure;
+
+// Resolve a top-level declaration signature, resolving forward-referenced aliases, distinct types,
+// and subranges in UnitData on demand and recording completed IDs in Done.
+public procedure ResolveTop(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Outer: Scopes.Frame;
+  Id: int64;
+  var Done: dict of int64 to boolean
+);
+begin
+  var Context: Resolution := Resolution(Forward := true, Done := Done);
+  ResolveSymbol(var State, var UnitData, Outer, Id, var Context);
+  Done := Context.Done;
+end procedure;
+
+// Resolve a declaration signature and its fields and formals before checking initializers or bodies.
+public procedure Resolve(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Outer: Scopes.Frame;
+  Id: int64
+);
+begin
+  var Context: Resolution := Resolution();
+  ResolveSymbol(var State, var UnitData, Outer, Id, var Context);
+end procedure;
+
+end unit;
+

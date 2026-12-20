@@ -1,0 +1,192 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/transformations.md#source)
+
+unit Compiler.Cli.Commands.Transform.Routines;
+
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Transform.Changes as Changes;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Scanner as Scan;
+uses Compiler.Source.Scanner.LineIndex as Lines;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// Append Argument to direct calls of Target in World. Resolve each editable file from Captured and queue edits in Work.
+public function Callers(
+  var Work: Changes.Batch;
+  World: Model.WorkspaceSemantics;
+  Captured: Inputs.Snapshot;
+  Target: int64;
+  Argument: string
+): result of (boolean, string);
+begin
+  if S.Trim(Argument) = '' then
+    return Error('Supply an expression for --append-argument.');
+  end if;
+
+  for UnitData: Model.UnitSemantics in World.Units do
+    var Sites: dict of int64 to boolean := [:];
+    for Page: array of Model.RefRecord in UnitData.References do
+      for Ref: Model.RefRecord in Page do
+        if (Ref.TargetSymbol = Target) and Ref.IsCall then
+          Sites[Ref.UseSpan.StartByte] := true;
+        end if;
+      end for;
+    end for;
+
+    if Sites.Length() = 0 then
+      continue;
+    end if;
+    const File: Pool.SyntaxFile := try Changes.Source(
+      World,
+      Captured,
+      UnitData.Source.Document.Path
+    );
+    var Found: int64 := 0;
+    for Id: int64 := 0 to File.Tree.Count - 1 do
+      const Invocation: Nodes.Node := Pool.Read(File.Tree, Id);
+      if Invocation.Tag <> Nodes.Kind.Call then
+        continue;
+      end if;
+      const Called: Nodes.Node := Pool.Read(File.Tree, Invocation.FirstChild);
+      if (Called.NameStart in Sites) and Sites[Called.NameStart] then
+        const Offset: int64 := Invocation.EndByte - 1;
+        const Prefix: string := if Called.NextSibling >= 0 then
+          ', '
+        else
+          ''
+        end if;
+        Changes.Put(var Work, File.Document, Offset, Offset, Prefix + Argument);
+        Sites[Called.NameStart] := false;
+        Found := Found + 1;
+      end if;
+    end for;
+
+    if Found <> Sites.Length() then
+      return Error(
+        'Cannot append an argument to an implicit call. Use --edits for explicit caller changes.'
+      );
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+function Boundary(File: Pool.SyntaxFile; At: int64): int64;
+begin
+  return Lines.LineAt(File.Document.Path, File.Document.Text, At);
+end function;
+
+function ExtractBlock(
+  var Work: Changes.Batch;
+  File: Pool.SyntaxFile;
+  Block: Nodes.Node;
+  First: int64;
+  Last: int64;
+  Name: string
+): boolean;
+begin
+  var Id: int64 := Block.FirstChild;
+  var Start: int64 := -1;
+  var Past: int64 := -1;
+  while Id >= 0 do
+    const Statement: Nodes.Node := Pool.Read(File.Tree, Id);
+    if Boundary(File, Statement.StartByte) = First then
+      Start := Statement.StartByte;
+    end if;
+
+    if Boundary(File, Statement.EndByte - 1) = Last then
+      Past := Statement.EndByte;
+    end if;
+
+    Id := Statement.NextSibling;
+  end while;
+
+  if (Start < 0) or (Past <= Start) then
+    return false;
+  end if;
+  const Data: array of uint8 := File.Document.Text;
+  const Line: int64 := Text.LineStart(Data, Start);
+  const Indent: string := Text.Decode(Data, Line, Start);
+  if (S.Trim(Indent) <> '') or (S.Trim(
+    Text.Decode(Data, Past, Text.LinePast(Data, Past))
+  ) <> '')
+  then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to File.Tree.Count - 1 do
+    const Node: Nodes.Node := Pool.Read(File.Tree, Index);
+    if (Node.StartByte >= Start) and (Node.EndByte <= Past) and (Node.Tag in [
+      Nodes.Kind.ReturnStmt,
+      Nodes.Kind.BreakStmt,
+      Nodes.Kind.ContinueStmt,
+      Nodes.Kind.UsingStmt
+    ])
+    then
+      return false;
+    end if;
+  end for;
+  const Outer: string := Text.Decode(Data, Text.LineStart(Data, Block.StartByte), Block.StartByte);
+  if S.Trim(Outer) <> '' then
+    return false;
+  end if;
+  const Body: string := S.Replace(Text.Decode(Data, Line, Past), #13#10, #10);
+  const Code: string := '  procedure ' + Name + '();'#10 + Outer + '  begin'#10'  ' + S.Replace(
+    Body,
+    #10,
+    #10'  '
+  ) + #10 + Outer + '  end procedure;'#10#10 + Outer;
+  Changes.Put(var Work, File.Document, Block.StartByte, Block.StartByte, Code);
+  Changes.Put(var Work, File.Document, Start, Past, Name + '();');
+  return true;
+end function;
+
+// Extract complete statements on Selection lines from File into a local procedure Name in Work.
+public function Extract(
+  var Work: Changes.Batch;
+  File: Pool.SyntaxFile;
+  Selection: string;
+  Name: string
+): string;
+begin
+  const Pair: array of string := S.Split(Selection, ':');
+  if (Pair.Length() <> 2) or not Scan.IsIdentifier(Name) then
+    return 'Supply --lines FIRST:LAST and a valid --name.';
+  end if;
+  const First: int64 := Options.Coordinate(Pair[0]);
+  const Last: int64 := Options.Coordinate(Pair[1]);
+  if (First < 1) or (Last < First) then
+    return 'Invalid extraction range.';
+  end if;
+
+  for Id: int64 := 0 to File.Tree.Count - 1 do
+    const Owner: Nodes.Node := Pool.Read(File.Tree, Id);
+    if not (Owner.Tag in [Nodes.Kind.Routine, Nodes.Kind.Method]) or (Owner.LastChild < 0) then
+      continue;
+    end if;
+    const Wrapper: Nodes.Node := Pool.Read(File.Tree, Owner.LastChild);
+    if (Wrapper.Tag = Nodes.Kind.Block) and (Wrapper.LastChild >= 0) then
+      const Block: Nodes.Node := Pool.Read(File.Tree, Wrapper.LastChild);
+      if (Block.Tag = Nodes.Kind.Block) and ExtractBlock(
+        var Work,
+        File,
+        Block,
+        First,
+        Last,
+        Name
+      )
+      then
+        return '';
+      end if;
+    end if;
+  end for;
+
+  return 'Select complete statements from the main block of one routine without return, break, continue or using.';
+end function;
+
+end unit;
+

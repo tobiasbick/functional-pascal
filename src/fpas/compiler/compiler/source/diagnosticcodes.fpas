@@ -1,0 +1,149 @@
+// [Documentation](../../../../../docs/pascal/program-structure/diagnostics.md#diagnostic-codes)
+
+unit Compiler.Source.DiagnosticCodes;
+
+// Commands and input
+public const UnknownCommand: string := 'CLI001';
+public const MissingInput: string := 'CLI002';
+public const UnknownOption: string := 'CLI003';
+public const InvalidUsage: string := 'CLI004';
+public const Usage: string := 'FP0001';
+public const Command: string := 'FP0002';
+public const Input: string := 'FP1001';
+public const InvalidUtf8: string := 'FP1101';
+public const UnclosedString: string := 'FP1102';
+public const InvalidToken: string := 'FP1103';
+public const InvalidLiteral: string := 'FP1104';
+public const Directive: string := 'FP1110';
+public const ActiveError: string := 'FP1111';
+public const Manifest: string := 'FP1201';
+public const Syntax: string := 'FP1300';
+public const SavedTests: string := 'FP1301';
+public const ExpectedSyntax: string := 'FP2101';
+
+// Names and imports
+public const Compile: string := 'FP3000';
+public const NameConflict: string := 'FP3001';
+public const UnknownUnit: string := 'FP3002';
+public const UnknownName: string := 'FP3003';
+public const UnknownType: string := 'FP3004';
+public const UnknownMember: string := 'FP3005';
+public const ImportCycle: string := 'FP3006';
+
+// Construction and members
+public const MissingField: string := 'FP3010';
+public const UnknownField: string := 'FP3011';
+public const DuplicateField: string := 'FP3012';
+public const RecordConstruction: string := 'FP3013';
+public const PrivateMember: string := 'FP3014';
+public const MethodReceiver: string := 'FP3015';
+public const ArrayGenerator: string := 'FP3016';
+public const VariantPayload: string := 'FP3017';
+public const BuiltinReceiver: string := 'FP3018';
+public const CallParentheses: string := 'FP3019';
+
+// Types and generics
+public const TypeArity: string := 'FP3020';
+public const ConstraintFailure: string := 'FP3021';
+public const TypeInference: string := 'FP3022';
+public const GenericDepth: string := 'FP3023';
+public const RecursiveType: string := 'FP3024';
+public const ArrayLength: string := 'FP3025';
+public const Subrange: string := 'FP3026';
+public const ConstraintDeclaration: string := 'FP3027';
+public const DictionaryKey: string := 'FP3028';
+
+// Statements and expressions
+public const MissingReturn: string := 'FP3030';
+public const ReturnValue: string := 'FP3031';
+public const ProcedureValue: string := 'FP3032';
+public const ConversionSyntax: string := 'FP3033';
+public const NotCallable: string := 'FP3034';
+public const LogicalGrouping: string := 'FP3035';
+public const ShiftCount: string := 'FP3036';
+public const LoopOperand: string := 'FP3037';
+public const LoopControl: string := 'FP3038';
+public const NotWritable: string := 'FP3039';
+public const UnusedResult: string := 'FP3040';
+public const GlobalInitialization: string := 'FP3041';
+public const CharLiteral: string := 'FP3042';
+
+// Patterns
+public const PatternBinding: string := 'FP3050';
+public const PatternSubject: string := 'FP3051';
+public const CoveredLabel: string := 'FP3052';
+public const BranchCoverage: string := 'FP3053';
+public const PatternLabel: string := 'FP3054';
+
+// Ownership and captures
+public const ResourceVar: string := 'FP3060';
+public const ClosureCapture: string := 'FP3061';
+public const BorrowConflict: string := 'FP3062';
+public const ExplicitRelease: string := 'FP3063';
+public const ResourceCopy: string := 'FP3064';
+public const OwnedPayload: string := 'FP3065';
+public const ResourceLifetime: string := 'FP3066';
+
+// Parallel execution and contracts
+public const ParallelEffect: string := 'FP3070';
+public const IndirectGenerator: string := 'FP3071';
+public const ParallelCycle: string := 'FP3072';
+public const ContractIo: string := 'FP3073';
+public const ContractResult: string := 'FP3074';
+public const ParallelCapture: string := 'FP3075';
+
+// Annotations and reflection
+public const AnnotationArgument: string := 'FP3080';
+public const UnknownElement: string := 'FP3081';
+public const DuplicateAnnotation: string := 'FP3082';
+public const MissingElement: string := 'FP3083';
+public const ArgumentBinding: string := 'FP3084';
+public const UnknownAnnotation: string := 'FP3085';
+public const RuntimeAnnotation: string := 'FP3086';
+public const ReflectionArgument: string := 'FP3087';
+public const AnnotationPolicy: string := 'FP3088';
+
+// C interop
+public const Library: string := 'FP3090';
+public const ExternalRoutine: string := 'FP3091';
+public const Representation: string := 'FP3092';
+public const NativeOperation: string := 'FP3093';
+public const Callback: string := 'FP3094';
+
+// Calls
+public const TypeMismatch: string := 'FP3100';
+public const ArgumentType: string := 'FP3101';
+public const MissingArgument: string := 'FP3102';
+public const ExtraArgument: string := 'FP3103';
+public const DuplicateArgument: string := 'FP3104';
+public const PassingMode: string := 'FP3107';
+public const UnknownParameter: string := 'FP3108';
+
+// Output and formatting
+public const Output: string := 'FP3301';
+public const Correction: string := 'FP3401';
+public const FormatRequired: string := 'FP3501';
+public const UnsafeFormat: string := 'FP3502';
+public const FormatWrite: string := 'FP3503';
+
+// Native execution
+public const InvalidValue: string := 'FP5101';
+public const NativeBorrow: string := 'FP5102';
+public const Panic: string := 'FP5103';
+public const ContractFailure: string := 'FP5104';
+public const AssertionFailure: string := 'FP5106';
+public const StackOverflow: string := 'FP5108';
+public const LoadLibrary: string := 'FP5203';
+public const NativeValue: string := 'FP5206';
+
+// Compiler defects
+public const InternalError: string := 'FP9001';
+
+// Numeric IDs carried by the native failure ABI.
+public const PanicNumber: int64 := 5103;
+public const ContractFailureNumber: int64 := 5104;
+public const AssertionFailureNumber: int64 := 5106;
+public const NativeValueNumber: int64 := 5206;
+
+end unit;
+

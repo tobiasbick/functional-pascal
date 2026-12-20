@@ -1,0 +1,256 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Calls.Arguments;
+
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Lowering.Types as Layouts;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+// One argument node with any optional field or parameter label unwrapped.
+public type LabeledArg = record
+  // Optional label before ':=' when the argument is named.
+  public Label: option of string := None;
+  // Expression or var-arg node ID inside the argument.
+  public ValueId: int64 := -1;
+  // Byte span of the argument for diagnostics.
+  public Start: int64 := 0;
+  public EndByte: int64 := 0;
+end record;
+
+// Return the child argument node IDs of call node CallId in source order.
+public function ArgumentNodes(Tree: Syntax.Pool; CallId: int64): array of int64;
+begin
+  if CallId < 0 then
+    return [];
+  end if;
+  const Site: Nodes.Node := Syntax.Read(Tree, CallId);
+  var Child: int64 := Site.FirstChild;
+  if (Site.Tag = Nodes.Kind.Call) and (Child >= 0) then
+    Child := Syntax.Read(Tree, Child).NextSibling;
+  end if;
+  var Count: int64 := 0;
+  var Walk: int64 := Child;
+  while Walk >= 0 do
+    Count := Count + 1;
+    Walk := Syntax.Read(Tree, Walk).NextSibling;
+  end while;
+  var Result: array of int64 := array.CreateFilled(Count, -1);
+  Walk := Child;
+  for Slot: int64 := 0 to Count - 1 do
+    Result[Slot] := Walk;
+    Walk := Syntax.Read(Tree, Walk).NextSibling;
+  end for;
+
+  return Result;
+end function;
+
+// Unwrap any NamedArg or FieldInit label on ArgId and validate that its label is not a keyword.
+public function UnwrapLabel(Tree: Syntax.Pool; ArgId: int64): LabeledArg;
+begin
+  const Item: Nodes.Node := Syntax.Read(Tree, ArgId);
+  if ((Item.Tag = Nodes.Kind.NamedArg) and (Item.Modifier in [':=', '=']))
+    or ((Item.Tag = Nodes.Kind.FieldInit) and (Item.Modifier = ':='))
+  then
+    if Tokens.IsKeyword(Item.Name) then
+      Origin.FailAt(
+        Item.NameStart,
+        'Reserved keyword cannot be used as an identifier: ' + Item.Name
+      );
+    end if;
+
+    return LabeledArg(
+      Label := Some(Item.Name),
+      ValueId := Item.FirstChild,
+      Start := Item.StartByte,
+      EndByte := Item.EndByte
+    );
+  end if;
+
+  return LabeledArg(
+    Label := None,
+    ValueId := ArgId,
+    Start := Item.StartByte,
+    EndByte := Item.EndByte
+  );
+end function;
+
+// Run CompileExpression on Id with expected type Want, coercing compatible subranges. Report
+// Message if the result type still differs.
+public procedure Typed(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Id: int64;
+  Want: int64;
+  Message: string
+);
+begin
+  Val.Expected := Want;
+  CompileExpression(Tree, Id);
+  Val.CoerceSubrange(Want);
+  Val.ExpectType(Want, Message);
+end procedure;
+
+// Read non-owning arguments in written order and return their registers by parameter slot.
+public function ReadValues(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  NodesInOrder: array of int64;
+  ParameterTypes: array of int64;
+  Messages: array of string
+): array of int64;
+begin
+  var Registers: array of int64 := array.CreateFilled(ParameterTypes.Length(), -1);
+  for Position: int64 := 0 to NodesInOrder.Length() - 1 do
+    const Argument: int64 := NodesInOrder[Position];
+    const Slot: int64 := Context.Expression(Argument).ParameterSlot;
+    const Index: int64 := if Slot >= 0 then
+      Slot
+    else
+      Position
+    end if;
+    const ValueId: int64 := UnwrapLabel(Tree, Argument).ValueId;
+    if ParameterTypes[Index] <> ImageWire.VoidType then
+      Typed(CompileExpression, Tree, ValueId, ParameterTypes[Index], Messages[Index]);
+      Registers[Index] := Compound.CopyRegister(Val.ResultRegister, Val.ResultType);
+      Routines.SetCallableOrigin(Registers[Index], Routines.CallableOrigin(Val.ResultRegister));
+    end if;
+  end for;
+
+  return Registers;
+end function;
+
+// Read the available layout of a bound argument before evaluating any operands.
+public function ParameterType(
+  NodesInOrder: array of int64;
+  Parameter: int64;
+  Position: int64
+): int64;
+begin
+  for Index: int64 := 0 to NodesInOrder.Length() - 1 do
+    const Argument: int64 := NodesInOrder[Index];
+    const Slot: int64 := Context.Expression(Argument).ParameterSlot;
+    if (Slot = Parameter) or ((Slot < 0) and (Index = Parameter)) then
+      case Layouts.Layout(Context.Workspace(), Context.Expression(Argument).TypeId, Position) of
+        when Some(const Described: int64):
+          return Described;
+        when None:
+          break;
+      end case;
+    end if;
+  end for;
+
+  Origin.FailAt(Position, 'The call argument needs a concrete type');
+  return ImageWire.VoidType;
+end function;
+
+// Resolve Label against Names or use positional Count when Label is None. Skip Offset receiver
+// slots. Return the declaration slot or report a diagnostic at Position.
+public function FindSlot(
+  Label: option of string;
+  Names: array of string;
+  Offset: int64;
+  Count: int64;
+  Position: int64
+): int64;
+begin
+  case Label of
+    when Some(const Spelling: string):
+      for I: int64 := Offset to Names.Length() - 1 do
+        if Names[I] = Spelling then
+          return I;
+        end if;
+      end for;
+
+      Origin.FailAt(Position, 'Unknown parameter ' + Spelling);
+    when None:
+      const Slot: int64 := Offset + Count;
+      if Slot >= Names.Length() then
+        Origin.FailAt(Position, 'Too many arguments');
+      end if;
+
+      return Slot;
+  end case;
+end function;
+
+// Use Checked when it belongs to the active signature. Resolve unmodeled arguments for
+// the active specialization and preserve its argument diagnostics.
+public function CheckedSlot(
+  Checked: int64;
+  Label: option of string;
+  Names: array of string;
+  Offset: int64;
+  Count: int64;
+  Position: int64
+): int64;
+begin
+  if (Checked >= Offset) and (Checked < Names.Length()) then
+    case Label of
+      when Some(const Name: string) if Names[Checked] = Name:
+        return Checked;
+      when None:
+        return Checked;
+      when Some(_):
+        null;
+    end case;
+  end if;
+
+  return FindSlot(Label, Names, Offset, Count, Position);
+end function;
+
+// Unwrap the optional Value label on payload argument ArgId, diagnosing any other label.
+public function ReadPayloadField(Tree: Syntax.Pool; ArgId: int64): int64;
+begin
+  const Unwrapped: LabeledArg := UnwrapLabel(Tree, ArgId);
+  case Unwrapped.Label of
+    when Some(const Member: string):
+      if Member <> 'Value' then
+        Origin.FailAt(Unwrapped.Start, 'The payload field is Value');
+      end if;
+    when None:
+      null;
+  end case;
+
+  return Unwrapped.ValueId;
+end function;
+
+// Check that FieldLabel matches the Named style. Return its slot in Names or the positional
+// Index. Diagnose invalid fields at Position.
+public function ResolvePayloadField(
+  FieldLabel: option of string;
+  Names: array of string;
+  Index: int64;
+  Named: boolean;
+  Position: int64
+): int64;
+begin
+  if (FieldLabel <> None) <> Named then
+    Origin.FailAt(Position, 'Use either positional or named payload fields');
+  end if;
+
+  case FieldLabel of
+    when Some(const Name: string):
+      for I: int64 := 0 to Names.Length() - 1 do
+        if Names[I] = Name then
+          return I;
+        end if;
+      end for;
+
+      Origin.FailAt(Position, 'Unknown payload field ' + Name);
+    when None:
+      if Index >= Names.Length() then
+        Origin.FailAt(Position, 'Too many payload fields');
+      end if;
+
+      return Index;
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,20 @@
+// [Documentation](../../../README.md#more-charts)
+
+unit Pages.MoreCharts.Update;
+
+uses Pages.MoreCharts.State as Local;
+
+// Update the displayed chart data for Input.
+public function Update(Current: Local.Data; Input: Local.Message): Local.Data;
+begin
+  var Next: Local.Data := Current;
+  case Input of
+    when Local.Message.Shuffle:
+      Next.Ranking := Local.Shuffle(var Next.Generator);
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

@@ -1,0 +1,193 @@
+// [Documentation](../../../../docs/pascal/std/text/json.md)
+
+program JsonTest;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Text.Json as Json;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure CheckDocument();
+begin
+  const Input: string := '{"ok":true,"flag":false,"empty":null,' +
+    '"text":"Hallo Gr'#252#223'e \n\t\"\\\/\u0041\uD83D\uDE00",' +
+    '"items":[-9223372036854775808,9223372036854775807,9223372036854775808,-0,0.001E+401,2e-1000],' +
+    '"nested":{"x":[]}}';
+  const Bom: array of uint8 := [239, 187, 191];
+  const Doc: Json.JsonDocument := Json.Parse(Bom + Input.ToUtf8Bytes()).Unwrap();
+  const Root: Json.JsonNode := Doc.GetNode(Doc.Root);
+
+  Check(Root.Position = 3, 'root position includes the UTF-8 BOM');
+  case Root.Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      Check(
+        Keys = ['ok', 'flag', 'empty', 'text', 'items', 'nested'],
+        'object keys in source order'
+      );
+      Check(Doc.GetNode(Values[0]).Value = Json.JsonValue.BoolValue(true), 'true value');
+      Check(Doc.GetNode(Values[1]).Value = Json.JsonValue.BoolValue(false), 'false value');
+      Check(Doc.GetNode(Values[2]).Value = Json.JsonValue.NullValue, 'null value');
+      const Expected: string := 'Hallo Gr'#252#223'e '#10#9'"\/A'#128512;
+      Check(
+        Doc.GetNode(Values[3]).Value = Json.JsonValue.StringValue(Expected),
+        'UTF-8 and escaped text'
+      );
+      case Doc.GetNode(Values[4]).Value of
+        when Json.JsonValue.ArrayValue(const Items: array of int64):
+          Check(Items.Length() = 6, 'array item count');
+          Check(
+            Json.TryToInt64(Doc.GetNode(Items[0]).Value) = Some(-9223372036854775808),
+            'smallest int64'
+          );
+          Check(
+            Json.TryToInt64(Doc.GetNode(Items[1]).Value) = Some(9223372036854775807),
+            'largest int64'
+          );
+          Check(Json.TryToInt64(Doc.GetNode(Items[2]).Value) is None, 'int64 overflow');
+          Check(Json.TryToInt64(Doc.GetNode(Items[3]).Value) = Some(0), 'negative zero');
+          Check(
+            Doc.GetNode(Items[4]).Value = Json.JsonValue.NumberValue('0.001E+401'),
+            'original fraction and exponent'
+          );
+          Check(
+            Doc.GetNode(Items[5]).Value = Json.JsonValue.NumberValue('2e-1000'),
+            'original negative exponent'
+          );
+          Check(
+            Json.TryToInt64(Doc.GetNode(Items[5]).Value) is None,
+            'integer conversion rejects exponent syntax'
+          );
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+          panic('expected array');
+      end case;
+
+      case Doc.GetNode(Values[5]).Value of
+        when Json.JsonValue.ObjectValue(const NestedKeys: array of string, const NestedValues: array of int64):
+          const EmptyItems: array of int64 := [];
+          Check(NestedKeys = ['x'], 'nested object keys');
+          Check(
+            Doc.GetNode(NestedValues[0]).Value = Json.JsonValue.ArrayValue(EmptyItems),
+            'empty nested array'
+          );
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+          panic('expected nested object');
+      end case;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      panic('expected root object');
+  end case;
+end procedure;
+
+procedure ExpectInvalid(Input: array of uint8; Offset: int64; Fragment: string);
+begin
+  case Json.Parse(Input) of
+    when Ok(_):
+      panic('expected JSON parse failure');
+    when Error(Json.ParseError.Invalid(const Position: int64, const Message: string)):
+      Check(
+        (Position = Offset) and (Fragment in Message),
+        'unexpected JSON diagnostic: ' + Message
+      );
+  end case;
+end procedure;
+
+procedure CheckDepth();
+begin
+  var Openings: string := '';
+  var Closings: string := '';
+  for I: int64 := 1 to 256 do
+    Openings := Openings + '[';
+    Closings := Closings + ']';
+  end for;
+
+  Check(Json.Parse((Openings + 'null' + Closings).ToUtf8Bytes()).IsOk(), 'valid nesting limit');
+  ExpectInvalid((Openings + '[]' + Closings).ToUtf8Bytes(), 256, 'nesting');
+
+  // Inline aggregate headers also occupy space in each recursive task frame.
+  const Nested: array of uint8 := (Openings + 'null' + Closings).ToUtf8Bytes();
+  const Jobs: array of function(): result of (boolean, Json.ParseError) := [
+    function(): result of (boolean, Json.ParseError) begin
+      return Ok(Json.Parse(Nested).IsOk());
+    end function
+  ];
+  Check(Tasks.RunBatch(Jobs, 1).Unwrap()[0], 'valid nesting limit in a task');
+end procedure;
+
+procedure CheckWideArray();
+begin
+  var Prefix: string := 'null,';
+  for Index: int64 := 1 to 7 do
+    Prefix := Prefix + Prefix;
+  end for;
+  const Doc: Json.JsonDocument := Json.Parse(('[' + Prefix + 'true]').ToUtf8Bytes()).Unwrap();
+  case Doc.GetNode(Doc.Root).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      Check(Items.Length() = 129, 'retain all array items');
+      for Index: int64 := 0 to 127 do
+        const Node: Json.JsonNode := Doc.GetNode(Items[Index]);
+        Check(Node.Position = 1 + 5 * Index, 'retain source offsets across pages');
+        Check(Node.Value = Json.JsonValue.NullValue, 'retain array item order');
+      end for;
+
+      Check(Doc.GetNode(Items[128]).Value = Json.JsonValue.BoolValue(true), 'retain array tail');
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('expected array');
+  end case;
+end procedure;
+
+procedure CheckWideObject();
+begin
+  var Fields: string := '{';
+  for Index: int64 := 0 to 63 do
+    Fields := Fields + '"' + string.FromCodePoint(256 + Index) + '":null,';
+  end for;
+  const Doc: Json.JsonDocument := Json.Parse((Fields + '"done":true}').ToUtf8Bytes()).Unwrap();
+  case Doc.GetNode(Doc.Root).Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      Check((Keys.Length() = 65) and (Values.Length() = 65), 'collect all fields');
+      for Index: int64 := 0 to 63 do
+        Check(Keys[Index] = string.FromCodePoint(256 + Index), 'retain wide object key order');
+        Check(Doc.GetNode(Values[Index]).Value = Json.JsonValue.NullValue, 'retain field index');
+      end for;
+
+      Check(
+        (Keys[64] = 'done') and (Doc.GetNode(Values[64]).Value = Json.JsonValue.BoolValue(true)),
+        'retain the final key and value'
+      );
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      panic('expected object');
+  end case;
+
+  const At: int64 := Fields.ToUtf8Bytes().Length();
+  ExpectInvalid((Fields + '"\u0100":null}').ToUtf8Bytes(), At, 'Duplicate JSON key');
+  ExpectInvalid((Fields + '"\u013f":null}').ToUtf8Bytes(), At, 'Duplicate JSON key');
+end procedure;
+
+begin
+  Check(Json.Quote('') = '""', 'quote an empty string');
+  Check(Json.Quote('Grüße/東京') = '"Grüße/東京"', 'retain unescaped Unicode');
+  Check(
+    Json.Quote('Grüße'#0#9#34#92'東京') = '"Grüße\u0000\u0009\"\\東京"',
+    'escape controls, quotes, and backslashes in Unicode text'
+  );
+  ExpectInvalid('01'.ToUtf8Bytes(), 1, 'Leading zeros');
+  ExpectInvalid('1.'.ToUtf8Bytes(), 2, 'decimal point');
+  ExpectInvalid('1e-'.ToUtf8Bytes(), 3, 'exponent');
+  ExpectInvalid('{"x":1,"\u0078":2}'.ToUtf8Bytes(), 7, 'Duplicate JSON key x');
+  ExpectInvalid('[1,]'.ToUtf8Bytes(), 3, 'Expected a JSON value');
+  ExpectInvalid('"\uD800"'.ToUtf8Bytes(), 1, 'Unpaired high surrogate');
+  ExpectInvalid([34, 192, 128, 34], 1, 'Invalid UTF-8');
+  ExpectInvalid([34, 244, 144, 128, 128, 34], 1, 'Invalid UTF-8 scalar');
+  ExpectInvalid(('true'#10'false').ToUtf8Bytes(), 5, 'trailing characters');
+  CheckDepth();
+  CheckDocument();
+  CheckWideArray();
+  CheckWideObject();
+end;
+
+end program;
+

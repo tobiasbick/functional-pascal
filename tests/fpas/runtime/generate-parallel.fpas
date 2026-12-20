@@ -1,0 +1,61 @@
+// [Documentation](../../../docs/pascal/language/types/arrays.md#array-factories)
+
+program ParallelArray;
+
+uses Std.Process as Process;
+
+function NeverCalled(Index: int64): string;
+begin
+  panic('Unexpected callback');
+end function;
+
+function FailChunk(Index: int64): int64;
+begin
+  if Index = 0 then
+    panic('Chunk failure');
+  end if;
+
+  // Siblings can only leave this loop through group cancellation.
+  while true do
+    null;
+  end while;
+end function;
+
+function Row(Index: int64): array of string;
+begin
+  return array.GenerateParallel(
+    3, function(Column: int64): string begin
+      return 'cell' + string.FromCodePoint(65 + (Index + Column) mod 26);
+    end function
+  );
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if 'panic' in Args then
+    discard array.GenerateParallel(13, FailChunk);
+  elsif 'negative' in Args then
+    discard array.GenerateParallel(-1, NeverCalled);
+  else
+    if array.GenerateParallel(0, NeverCalled).Length() <> 0 then
+      panic('Empty array');
+    end if;
+
+    if array.GenerateParallel(1, Row) <> [['cellA', 'cellB', 'cellC']] then
+      panic('Single row');
+    end if;
+    const Letters: array of string := array.GenerateParallel(66, string.FromCodePoint);
+    const Wrapped: array of option of int64 := array.GenerateParallel(5, Some);
+    if (Letters[65] <> 'A') or (Wrapped[4] <> Some(4)) then
+      panic('Intrinsic item');
+    end if;
+
+    const Rows: array of array of string := array.GenerateParallel(Item := Row, Count := 37);
+    if Rows <> array.Generate(37, Row) then
+      panic('Row order or lifetime');
+    end if;
+  end if;
+end;
+
+end program;
+

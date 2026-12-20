@@ -1,0 +1,88 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/views.md)
+
+unit Std.Ui.Gui.Mapping.Handlers;
+
+uses Std.Collections.Arrays as Arrays;
+
+// Translate all cells in Input and preserve the table shape.
+public function Matrix of (A, B)(
+  Input: array of array of A;
+  Translate: function(Item: A): B
+): array of array of B;
+begin
+  var Output: array of array of B := [];
+  for Cells: array of A in Input do
+    Output := Output + [Arrays.Map(Cells, Translate)];
+  end for;
+
+  return Output;
+end function;
+
+// Map each cell from Build through Translate when the visible row is requested.
+public function Rows of (A, B)(
+  Build: escaping function(Index: int64): array of A;
+  Translate: escaping function(Item: A): B
+): function(Index: int64): array of B;
+  function Cells(Index: int64): array of B;
+  begin
+    return Arrays.Map(Build(Index), Translate);
+  end function;
+
+begin
+  return Cells;
+end function;
+
+// Return a callback that converts a proposed value to a child message and then a parent message.
+public function Map of (TValue, TChild, TParent)(
+  Change: escaping function(Value: TValue): TChild;
+  LiftMsg: escaping function(Value: TChild): TParent
+): function(Value: TValue): TParent;
+  function Lift(Value: TValue): TParent;
+  begin
+    return LiftMsg(Change(Value));
+  end function;
+
+begin
+  return Lift;
+end function;
+
+// Convert an optional child message with LiftMsg. Preserve an absent message.
+public function MapOptional of (TChild, TParent)(
+  Input: option of TChild;
+  LiftMsg: function(Value: TChild): TParent
+): option of TParent;
+begin
+  return case Input of
+    when Some(const Value: TChild): Some(LiftMsg(Value));
+    when None: None;
+  end case;
+end function;
+
+// Pass the row Index to Choose and lift the result into the parent.
+public function Choice of (TChild, TParent)(
+  Choose: escaping function(Index: int64): TChild;
+  LiftMsg: escaping function(Value: TChild): TParent
+): function(Index: int64): TParent;
+  function Lift(Index: int64): TParent;
+  begin
+    return LiftMsg(Choose(Index));
+  end function;
+
+begin
+  return Lift;
+end function;
+
+// Convert an optional table row handler through LiftMsg.
+public function SelectRow of (A, B)(
+  Choose: option of function(Index: int64): A;
+  LiftMsg: escaping function(Value: A): B
+): option of function(Index: int64): B;
+begin
+  return case Choose of
+    when None: None;
+    when Some(const Select: function(Index: int64): A): Some(Choice(Select, LiftMsg));
+  end case;
+end function;
+
+end unit;
+

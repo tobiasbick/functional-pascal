@@ -1,0 +1,53 @@
+// [Documentation](../../../docs/pascal/program-structure/native-tls.md#tests)
+
+program WebSocketClientFixture;
+
+uses Std.Console as Console;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Net.Http as Http;
+uses Std.Net.WebSocket as Ws;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+function Exchange(Scope: Tasks.Scope): result of (boolean, Ws.Failure);
+begin
+  const Args: array of string := Process.Arguments();
+  const Url: string := 'wss://localhost:' + Args[0] + '/socket';
+  const Reply: result of (Ws.Client, Ws.Failure) := Ws.Open(
+    Scope,
+    Url,
+    Ws.Options(OpenTimeoutMs := 4000)
+  );
+  if Args[1] = 'untrusted' then
+    return Ok(Reply is Error(Ws.Failure.Transport(Http.HttpError.Certificate)));
+  end if;
+  const Link: Ws.Client := try Reply;
+  if (try Ws.Receive(Link, 3000)) <> Some(Ws.Message.Text('hi')) then
+    panic('Missing first frame');
+  end if;
+  const Sender: Tasks.Handle of (boolean, Ws.Failure) := Tasks.Start(
+    Scope, function(): result of (boolean, Ws.Failure) begin
+      discard Timers.Sleep(Time.FromMilliseconds(100)).Unwrap();
+      return Ws.Send(Link, Ws.Message.Text('ok'));
+    end function
+  );
+  if (try Ws.Receive(Link, 3000)) <> Some(Ws.Message.Binary([cast 42 as uint8])) then
+    panic('Missing duplex reply');
+  end if;
+
+  discard Tasks.Join(Sender).Unwrap().Unwrap();
+  Ws.Cancel(Link);
+  return Ok(Ws.Receive(Link, 50) is Error(Ws.Failure.Closed));
+end function;
+
+begin
+  if not Tasks.Run(Exchange, 3).Unwrap() then
+    panic('Unexpected WebSocket result');
+  end if;
+
+  Console.WriteLn('WebSocket verified');
+end;
+
+end program;
+

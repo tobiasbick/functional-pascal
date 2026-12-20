@@ -1,0 +1,114 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-tcp.md#platform-bindings)
+
+unit Native.Runtime.Host.Network.Abi;
+
+uses Runtime as Rt;
+
+#if target.os = 'windows'
+// Winsock socket identifier.
+public type Descriptor = uint64;
+#else
+// POSIX socket descriptor.
+public type Descriptor = int32;
+#endif
+// Return the platform invalid socket.
+@Rt.Routine
+public function Invalid(): Descriptor;
+begin
+#if target.os = 'windows'
+  return cast $ffffffffffffffff as Descriptor;
+#else
+  return cast -1 as Descriptor;
+#endif
+end function;
+
+// Return the platform readable readiness mask.
+@Rt.Routine
+public function Readable(): uint64;
+begin
+#if target.os = 'windows'
+  return cast 33 as uint64;
+#else
+  return cast 1 as uint64;
+#endif
+end function;
+
+// Return the platform writable readiness mask.
+@Rt.Routine
+public function Writable(): uint64;
+begin
+#if target.os = 'windows'
+  return cast 34 as uint64;
+#else
+  return cast 4 as uint64;
+#endif
+end function;
+
+// Return the platform incoming readiness mask.
+@Rt.Routine
+public function Incoming(): uint64;
+begin
+#if target.os = 'windows'
+  return cast 8 as uint64;
+#else
+  return cast 1 as uint64;
+#endif
+end function;
+
+// Return the platform connected readiness mask.
+@Rt.Routine
+public function Connected(): uint64;
+begin
+#if target.os = 'windows'
+  return cast 16 as uint64;
+#else
+  return cast 4 as uint64;
+#endif
+end function;
+
+// Return the platform IPv6 address family.
+@Rt.Routine
+public function Inet6(): int32;
+begin
+#if target.os = 'windows'
+  return cast 23 as int32;
+#else
+  return cast 10 as int32;
+#endif
+end function;
+
+// Return the platform IPv6-only socket option.
+@Rt.Routine
+public function Inet6Only(): int32;
+begin
+#if target.os = 'windows'
+  return cast 27 as int32;
+#else
+  return cast 26 as int32;
+#endif
+end function;
+
+// Return the platform socket option level.
+@Rt.Routine
+public function SocketLevel(): int32;
+begin
+#if target.os = 'windows'
+  return cast $ffff as int32;
+#else
+  return cast 1 as int32;
+#endif
+end function;
+
+// Return the platform pending error option.
+@Rt.Routine
+public function SocketError(): int32;
+begin
+#if target.os = 'windows'
+  return cast $1007 as int32;
+#else
+  return cast 4 as int32;
+#endif
+end function;
+
+end unit;
+

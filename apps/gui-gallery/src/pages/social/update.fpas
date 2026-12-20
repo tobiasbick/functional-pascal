@@ -1,0 +1,36 @@
+// [Documentation](../../../README.md#social-and-media)
+
+unit Pages.Social.Update;
+
+uses Std.Ui.Gui.Social as S;
+
+uses Pages.Social.State as Local;
+
+// Return Previous after Action.
+public function Update(Previous: Local.State; Action: Local.Message): Local.State;
+begin
+  var N: Local.State := Previous;
+  case Action of
+    when Local.Message.React(const I: int64, const V: S.Reaction):
+      if not V.Reply then
+        N.Posts[I] := V;
+      end if;
+    when Local.Message.Sale:
+      N.Revenue := N.Revenue + 1287.0;
+    when Local.Message.Show(const I: int32):
+      N.Slide := I;
+    when Local.Message.Zoom(const V: S.Camera):
+      N.Camera := V;
+    when Local.Message.Cut(const V: S.Region):
+      N.Crop := V;
+    when Local.Message.Divide(const V: float32):
+      N.Split := V;
+    when Local.Message.Flick(_):
+      N.Deck := (N.Deck + 1) mod 5;
+  end case;
+
+  return N;
+end function;
+
+end unit;
+

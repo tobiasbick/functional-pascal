@@ -1,0 +1,42 @@
+// [Documentation](../../../docs/mandelbrot.md)
+
+unit Fractal.Mandelbrot.State;
+
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Disclosure as Images;
+uses Std.Ui.Gui.Social as Media;
+
+uses Fractal.Mandelbrot.Render as R;
+
+// A single image, its inspector and the current gesture.
+public type Model = record
+  // Scene and image dimensions for the next render.
+  public Params: R.Parameters := R.Parameters();
+  // Identity of the requested frame.
+  public Revision: int64 := 0;
+  // Revision of the displayed pixels or -1 before the first frame.
+  public RenderedRevision: int64 := -1;
+  // Most recent complete frame.
+  public Pixels: option of Images.Pixels := None;
+  // Pointer origin for an active gesture.
+  public Start: option of Media.Point := None;
+  // Select a rectangle when true, pan otherwise.
+  public Area: boolean := false;
+  // Whether to display the inspector.
+  public ShowProperties: boolean := true;
+  // Expansion flags for viewport and rendering groups.
+  public Expanded: array of boolean := [true, true];
+end record;
+
+// Inputs local to one Mandelbrot view.
+public type Message = enum
+  // Toolbar or inspector change.
+  Desktop(Event: D.Event);
+  // Mouse input in normalized image coordinates.
+  Inspect(Input: Media.Gesture);
+  // Only accept the frame for the current parameter revision.
+  Rendered(Revision: int64; Frame: Images.Pixels);
+end enum;
+
+end unit;
+

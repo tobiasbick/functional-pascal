@@ -1,0 +1,331 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.Routines;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.DebugBindings as Debug;
+uses Compiler.Image.Routines.Entries as EntryBindings;
+uses Compiler.Image.SsaBlocks as Blocks;
+uses Compiler.Image.SsaLower as SsaLower;
+uses Compiler.Image.SsaLowerOps as Values;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as SourceOrigin;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Program as Program;
+
+// Mutable routine-emission state saved while compiling a nested routine.
+public type FunctionBuffer = record
+  // SSA blocks and value metadata of the suspended routine.
+  public Graph: SsaLower.Builder;
+  // Next source site.
+  public CodeCount: int64;
+  // Expected return type index.
+  public ResultType: int64;
+  // Known callable origins, by register.
+  public Known: dict of int64 to int64;
+  // Debug bindings of the suspended routine.
+  public Bindings: array of Debug.Binding;
+  // Whether the suspended routine is a runtime routine.
+  public Runtime: boolean := false;
+end record;
+
+// One completed function lowered directly to typed SSA.
+public type CompiledFunction = record
+  // Constant-pool index of the function name.
+  public NameIndex: int64 := 0;
+  // True for a routine defined in the SDK runtime source project.
+  public RuntimeDefault: boolean := false;
+  // Callable type index.
+  public Signature: int64 := 0;
+  // Constructed block-parameter typed SSA graph, or empty for archived SDK members.
+  public Graph: Ssa.Graph := Ssa.Graph();
+  // Leading registers captured by a closure.
+  public CaptureCount: int64 := 0;
+  // Source line transitions in site order.
+  public Traces: array of SsaLower.RawTrace := [];
+  // Named debug slots when DebugBindings.Enabled is active.
+  public Bindings: array of Program.DebugBinding := [];
+  // Whether the routine uses raw slots and does not enter the managed runtime.
+  public Runtime: boolean := false;
+  // Runtime entry id, or zero when the routine is not an entry.
+  public Entry: int64 := 0;
+end record;
+
+// Completed functions in image order.
+var Functions: ArrayList.Buffer of CompiledFunction := ArrayList.Empty();
+
+// Number of allocated slots, including unfinished functions.
+public var FunctionCount: int64 := 0;
+// Generated constructor functions indexed by their compilation keys.
+public var ConstructorWrappers: dict of string to int64 := [:];
+
+// Index at which the next instruction will be emitted.
+public var CurrentCodeCount: int64 := 0;
+
+// Expected result type index of the routine being compiled.
+public var CurrentResult: int64 := 0;
+
+var KnownCallables: dict of int64 to int64 := [:];
+// Archive members occupy consecutive slots at the start of the image.
+var RuntimePrefix: int64 := 0;
+// Explicit runtime declarations beyond the prefix.
+var RuntimeFunctions: dict of int64 to boolean := [:];
+// Whether the routine being compiled is a runtime routine.
+var CurrentRuntime: boolean := false;
+
+// UTF-8 name of the generated entry routine.
+public const MainName: array of uint8 := 'main'.ToUtf8Bytes();
+// Guest failure payload for the fallback at the end of a value-returning function.
+public const ReturnMessage: array of uint8 := 'Function ended without return'.ToUtf8Bytes();
+
+procedure ResetCurrent();
+begin
+  Debug.Current := [];
+  SsaLower.Restore(SsaLower.Builder());
+  CurrentCodeCount := 0;
+  CurrentResult := 0;
+  KnownCallables := [:];
+  CurrentRuntime := false;
+end procedure;
+
+// Return the compiled function stored at Slot.
+public function FunctionAt(Slot: int64): CompiledFunction;
+begin
+  return ArrayList.Get(Functions, Slot);
+end function;
+
+// Replace the compiled function stored at Slot with Entry.
+public procedure StoreFunction(Slot: int64; Entry: CompiledFunction);
+begin
+  ArrayList.Set(var Functions, Slot, Entry);
+end procedure;
+
+// Return the known origin for Register, or the unknown-callable sentinel.
+public function CallableOrigin(Register: int64): int64;
+begin
+  if Register in KnownCallables then
+    return KnownCallables[Register];
+  end if;
+
+  return ImageWire.UnknownCallable;
+end function;
+
+// Record the known Origin of the callable in Register for later effect analysis.
+public procedure SetCallableOrigin(Register: int64; Origin: int64);
+begin
+  if Origin <> ImageWire.UnknownCallable then
+    KnownCallables[Register] := Origin;
+  end if;
+end procedure;
+
+// Record Slot as a runtime routine before its body is compiled.
+public procedure MarkRuntime(Slot: int64);
+begin
+  if Slot = RuntimePrefix then
+    RuntimePrefix := RuntimePrefix + 1;
+  elsif Slot > RuntimePrefix then
+    RuntimeFunctions[Slot] := true;
+  end if;
+end procedure;
+
+// Return whether Slot was marked as a runtime routine.
+public function IsRuntime(Slot: int64): boolean;
+begin
+  return (Slot >= 0) and ((Slot < RuntimePrefix) or (Slot in RuntimeFunctions));
+end function;
+
+// Return whether the routine being compiled is a runtime routine.
+public function CompilingRuntime(): boolean;
+begin
+  return CurrentRuntime;
+end function;
+
+// Select the runtime-routine emission mode for the routine being compiled.
+public procedure UseRuntime(Enabled: boolean);
+begin
+  CurrentRuntime := Enabled;
+end procedure;
+
+// Return whether RegisterType can be the result of a runtime routine.
+public function RuntimeResult(RegisterType: int64): boolean;
+begin
+  return (RegisterType = ImageWire.VoidType) or EntryBindings.RawScalar(RegisterType);
+end function;
+
+// Allocate a register with RegisterType and Role. Return its index and track the type when Role
+// denotes ownership.
+public function AddRegisterRole(RegisterType: int64; Role: int64): int64;
+begin
+  if CurrentRuntime and (Role <> ImageWire.RoleValue) then
+    SourceOrigin.Fail('A runtime routine requires value parameters');
+  elsif CurrentRuntime and not EntryBindings.RawScalar(RegisterType) then
+    SourceOrigin.Fail('A runtime routine requires an untraced integer, boolean or address');
+  end if;
+  const Id: int64 := ArrayList.Length(Values.ValueMeta);
+  ArrayList.Append(var Values.ValueMeta, Values.PackMeta(RegisterType, Role));
+
+  return Id;
+end function;
+
+// Allocate an ordinary value register with RegisterType and return its index.
+public function AddRegister(RegisterType: int64): int64;
+begin
+  return AddRegisterRole(RegisterType, ImageWire.RoleValue);
+end function;
+
+// Allocate a value or owner register according to RegisterType and return its index.
+public function AddValueOrOwner(RegisterType: int64): int64;
+begin
+  if ImageTypes.TypeOwns(RegisterType) then
+    return AddRegisterRole(RegisterType, ImageWire.RoleOwner);
+  end if;
+
+  return AddRegisterRole(RegisterType, ImageWire.RoleValue);
+end function;
+
+// Change the type descriptor of Register to Target.
+public procedure RetypeRegister(Register: int64; Target: int64);
+begin
+  const Role: int64 := cast Values.RoleOf(Register) as int64;
+  ArrayList.Set(var Values.ValueMeta, Register, Values.PackMeta(Target, Role));
+end procedure;
+
+// Reserve and return the next function slot so existing calls can reference it before its body is
+// compiled.
+public function ReserveFunction(): int64;
+begin
+  ArrayList.Append(var Functions, CompiledFunction());
+  FunctionCount := FunctionCount + 1;
+  return FunctionCount - 1;
+end function;
+
+// Save the current routine's emission state and return it after clearing the current buffer.
+public function SuspendFunction(): FunctionBuffer;
+begin
+  const Saved: FunctionBuffer := FunctionBuffer(
+    Graph := SsaLower.Snapshot(), CodeCount := CurrentCodeCount,
+    ResultType := CurrentResult, Known := KnownCallables,
+    Bindings := Debug.Current, Runtime := CurrentRuntime
+  );
+  ResetCurrent();
+  return Saved;
+end function;
+
+// Restore Saved as the current routine's emission state.
+public procedure ResumeFunction(Saved: FunctionBuffer);
+begin
+  Debug.Current := Saved.Bindings;
+  SsaLower.Restore(Saved.Graph);
+  CurrentCodeCount := Saved.CodeCount;
+  CurrentResult := Saved.ResultType;
+  KnownCallables := Saved.Known;
+  CurrentRuntime := Saved.Runtime;
+end procedure;
+
+// Store the current routine in reserved Slot with UTF-8 Name, callable Signature, and leading
+// CaptureCount registers. Clear the current emission state.
+public procedure FinishFunctionAt(
+  Slot: int64;
+  Name: array of uint8;
+  Signature: int64;
+  CaptureCount: int64
+);
+begin
+  const Index: int64 := ImageConstants.AddString(Name);
+  const EntryId: int64 := EntryBindings.EntryOf(Slot);
+  const Runtime: boolean := IsRuntime(Slot) or (EntryId <> 0);
+  const Lowered: SsaLower.LoweredRoutine := SsaLower.Finish(
+    SsaLower.Snapshot(), CurrentCodeCount,
+    Signature,
+    CaptureCount,
+    Runtime,
+    Debug.Enabled,
+    Debug.Current
+  );
+  StoreFunction(
+    Slot, CompiledFunction(
+      NameIndex := Index, Signature := Signature,
+      Graph := Lowered.Graph, CaptureCount := CaptureCount,
+      Traces := Lowered.Traces, Bindings := Lowered.Bindings,
+      Runtime := Runtime, Entry := EntryId, RuntimeDefault := EntryBindings.FromRuntime
+    )
+  );
+  ResetCurrent();
+end procedure;
+
+// Append instruction Op with operands A through D. Record its debug location and
+// return its function-local index.
+public function EmitAt(Op: int64; A: int64; B: int64; C: int64; D: int64; Position: int64): int64;
+begin
+  if CurrentRuntime then
+    if Op = ImageWire.OpCall then
+      if not IsRuntime(B) then
+        SourceOrigin.Fail('A runtime routine cannot call an ordinary routine');
+      end if;
+    elsif not EntryBindings.OpAllowed(
+      Op, if A < ArrayList.Length(Values.ValueMeta) then
+        Values.TypeOf(A)
+      else
+        0
+      end if
+    )
+    then
+      SourceOrigin.Fail('A runtime routine cannot use a managed operation');
+    end if;
+  end if;
+
+  if Op = ImageWire.OpMakeClosure then
+    SetCallableOrigin(A, B);
+  end if;
+
+  SsaLower.Emit(
+    Op,
+    A,
+    B,
+    C,
+    D,
+    CurrentCodeCount,
+    SourceOrigin.Path(),
+    SourceOrigin.LineAt(Position)
+  );
+  CurrentCodeCount := CurrentCodeCount + 1;
+  return CurrentCodeCount - 1;
+end function;
+
+// Emit Op with operands A through D at the most recently consumed token. Return its index.
+public function Emit(Op: int64; A: int64; B: int64; C: int64; D: int64): int64;
+begin
+  return EmitAt(Op, A, B, C, D, SourceOrigin.PreviousPast);
+end function;
+
+// Start a block at the next site and return its label for backward edges.
+public function Label(): int64;
+begin
+  Blocks.Label(CurrentCodeCount);
+  return CurrentCodeCount;
+end function;
+
+// Resolve the edge or literal selected by Field at source site At to Target.
+public procedure Patch(At: int64; Field: int64; Target: int64);
+begin
+  Blocks.Patch(At, Field, Target, CurrentCodeCount);
+end procedure;
+
+// Clear completed routines, pending checks and the current SSA builder.
+public procedure Reset();
+begin
+  SourceOrigin.ClearLines();
+  Functions := ArrayList.Empty();
+  FunctionCount := 0;
+  ConstructorWrappers := [:];
+  RuntimePrefix := 0;
+  RuntimeFunctions := [:];
+  EntryBindings.Reset();
+  ResetCurrent();
+end procedure;
+
+end unit;
+

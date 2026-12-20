@@ -1,0 +1,87 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.MonotonicClock;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function QueryFrequency(
+  Target: Mem.Address
+): int32 external Kernel32 name 'QueryPerformanceFrequency';
+
+@Rt.Routine
+function QueryCounter(Target: Mem.Address): int32 external Kernel32 name 'QueryPerformanceCounter';
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function GetTime(Kind: int32; Target: Mem.Address): int32 external LibC name 'clock_gettime';
+#endif
+// Prepare the 16 bytes at Scratch for monotonic reads. Windows caches the frequency there.
+@Rt.Routine
+public procedure Prepare(Scratch: Mem.Address);
+begin
+#if target.os = 'windows'
+  if QueryFrequency(Scratch) = cast 0 as int32 then
+    Mem.StoreU64(Scratch, cast 0 as uint64, cast 0 as uint64);
+  end if;
+#else
+  null;
+#endif
+end procedure;
+
+// Write a monotonic timestamp in nanoseconds at Value. Return false on clock or range failure.
+// Scratch is a prepared 16-byte buffer. Value has space for one uint64.
+@Rt.Routine
+public function Read(Scratch: Mem.Address; Value: Mem.Address): boolean;
+begin
+  const Second: uint64 := cast 1000000000 as uint64;
+  const MaxValue: uint64 := cast 18446744073709551615 as uint64;
+#if target.os = 'windows'
+  const Frequency: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64);
+  const Counter: Mem.Address := Addressing.At(Scratch, cast 8 as uint64);
+  if (Frequency = cast 0 as uint64) or (Frequency > MaxValue div Second)
+    or (QueryCounter(Counter) = cast 0 as int32)
+  then
+    return false;
+  end if;
+
+  const Ticks: uint64 := Mem.LoadU64(Counter, cast 0 as uint64);
+  // A 10 MHz counter advances in exact 100 ns steps.
+  if Frequency = cast 10000000 as uint64 then
+    if Ticks > MaxValue div cast 100 as uint64 then
+      return false;
+    end if;
+
+    Mem.StoreU64(Value, cast 0 as uint64, Ticks * cast 100 as uint64);
+    return true;
+  end if;
+  const Seconds: uint64 := Ticks div Frequency;
+  const Fraction: uint64 := ((Ticks mod Frequency) * Second) div Frequency;
+#else
+  if GetTime(cast 1 as int32, Scratch) <> cast 0 as int32 then
+    return false;
+  end if;
+
+  const Seconds: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64);
+  const Fraction: uint64 := Mem.LoadU64(Scratch, cast 8 as uint64);
+#endif
+  if (Fraction >= Second) or (Seconds > (MaxValue - Fraction) div Second) then
+    return false;
+  end if;
+
+  Mem.StoreU64(Value, cast 0 as uint64, Seconds * Second + Fraction);
+  return true;
+end function;
+
+end unit;
+

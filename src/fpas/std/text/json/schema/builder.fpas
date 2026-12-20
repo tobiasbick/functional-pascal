@@ -1,0 +1,389 @@
+// [Documentation](../../../../../../docs/pascal/std/text/json/schema.md#building-schemas)
+
+unit Std.Text.Json.Schema.Builder;
+
+uses Std.Text.Json.Schema as Schema;
+uses Std.Text.Json.Schema.Builder.Encode as Enc;
+uses Std.Text.Json.Writer as Writer;
+
+// An immutable JSON Schema builder value (either a boolean schema or an ordered object schema).
+// Absent keywords are omitted from the generated object; explicit null values use Writer.Null().
+public type Node = Enc.Node;
+
+// One named property schema entry for Object schemas.
+public type Property = record
+  public Name: string;
+  public Schema: Node;
+end record;
+
+// Create a boolean schema (true accepts everything, false rejects everything).
+public function Bool(Allow: boolean): Node;
+begin
+  return Node(IsBool := true, BoolValue := Allow);
+end function;
+
+// Create an empty object schema {} that accepts any JSON value.
+public function Any(): Node;
+begin
+  return Node(IsBool := false);
+end function;
+
+// Create a schema matching a single JSON Schema type name.
+public function OfType(TypeName: string): Node;
+requires TypeName <> '';
+begin
+  return Enc.PutField(Any(), 'type', Writer.String(TypeName));
+end function;
+
+// Create a schema matching any of the given JSON Schema type names.
+public function Types(TypeNames: array of string): Node;
+requires TypeNames.Length() > 0;
+begin
+  return Enc.PutField(Any(), 'type', Enc.StringArrayValue(TypeNames));
+end function;
+
+public function Object(): Node;
+begin
+  return OfType('object');
+end function;
+
+public function Array(): Node;
+begin
+  return OfType('array');
+end function;
+
+public function String(): Node;
+begin
+  return OfType('string');
+end function;
+
+public function Integer(): Node;
+begin
+  return OfType('integer');
+end function;
+
+public function Number(): Node;
+begin
+  return OfType('number');
+end function;
+
+public function Boolean(): Node;
+begin
+  return OfType('boolean');
+end function;
+
+public function Null(): Node;
+begin
+  return OfType('null');
+end function;
+
+// Allow either Inner or an explicit JSON null value (distinct from an absent property).
+public function Nullable(Inner: Node): Node;
+begin
+  return AnyOf([Inner, Null()]);
+end function;
+
+// Create an enum schema matching any value in Values (supports explicit Writer.Null()).
+public function Enum(Values: array of Writer.Value): Node;
+begin
+  return Enc.PutField(Any(), 'enum', Writer.Array(Values).Unwrap());
+end function;
+
+// Create a const schema matching Value exactly (supports explicit Writer.Null()).
+public function Const(Value: Writer.Value): Node;
+begin
+  return Enc.PutField(Any(), 'const', Value);
+end function;
+
+// Create a $ref schema pointing to Target.
+public function Ref(Target: string): Node;
+requires Target <> '';
+begin
+  return Enc.PutField(Any(), '$ref', Writer.String(Target));
+end function;
+
+public function AllOf(Schemas: array of Node): Node;
+requires Schemas.Length() > 0;
+begin
+  return Enc.PutField(Any(), 'allOf', Enc.NodeArrayValue(Schemas));
+end function;
+
+public function AnyOf(Schemas: array of Node): Node;
+requires Schemas.Length() > 0;
+begin
+  return Enc.PutField(Any(), 'anyOf', Enc.NodeArrayValue(Schemas));
+end function;
+
+public function OneOf(Schemas: array of Node): Node;
+requires Schemas.Length() > 0;
+begin
+  return Enc.PutField(Any(), 'oneOf', Enc.NodeArrayValue(Schemas));
+end function;
+
+public function Not(Inner: Node): Node;
+begin
+  return Enc.PutField(Any(), 'not', Enc.NodeToWriter(Inner).Unwrap());
+end function;
+
+public function IfThenElse(
+  Cond: Node;
+  ThenSchema: option of Node;
+  ElseSchema: option of Node
+): Node;
+begin
+  var Out: Node := Enc.PutField(Any(), 'if', Enc.NodeToWriter(Cond).Unwrap());
+  case ThenSchema of
+    when Some(const T: Node):
+      Out := Enc.PutField(Out, 'then', Enc.NodeToWriter(T).Unwrap());
+    when None:
+      null;
+  end case;
+
+  case ElseSchema of
+    when Some(const E: Node):
+      Out := Enc.PutField(Out, 'else', Enc.NodeToWriter(E).Unwrap());
+    when None:
+      null;
+  end case;
+
+  return Out;
+end function;
+
+// Core & metadata modifiers.
+public function WithDraft2020_12(Base: Node): Node;
+begin
+  return Enc.PutField(Base, '$schema', Writer.String(Schema.Draft2020_12Uri()));
+end function;
+
+public function WithId(Base: Node; IdUri: string): Node;
+requires IdUri <> '';
+begin
+  return Enc.PutField(Base, '$id', Writer.String(IdUri));
+end function;
+
+public function WithAnchor(Base: Node; Name: string): Node;
+requires Name <> '';
+begin
+  return Enc.PutField(Base, '$anchor', Writer.String(Name));
+end function;
+
+public function WithDynamicAnchor(Base: Node; Name: string): Node;
+requires Name <> '';
+begin
+  return Enc.PutField(Base, '$dynamicAnchor', Writer.String(Name));
+end function;
+
+public function WithRef(Base: Node; Target: string): Node;
+requires Target <> '';
+begin
+  return Enc.PutField(Base, '$ref', Writer.String(Target));
+end function;
+
+public function WithDynamicRef(Base: Node; Target: string): Node;
+requires Target <> '';
+begin
+  return Enc.PutField(Base, '$dynamicRef', Writer.String(Target));
+end function;
+
+public function WithDef(Base: Node; Name: string; DefSchema: Node): Node;
+requires Name <> '';
+begin
+  return Enc.AppendObjectEntry(Base, '$defs', Name, Enc.NodeToWriter(DefSchema).Unwrap());
+end function;
+
+public function WithTitle(Base: Node; Text: string): Node;
+begin
+  return Enc.PutField(Base, 'title', Writer.String(Text));
+end function;
+
+public function WithDescription(Base: Node; Text: string): Node;
+begin
+  return Enc.PutField(Base, 'description', Writer.String(Text));
+end function;
+
+public function WithDefault(Base: Node; Value: Writer.Value): Node;
+begin
+  return Enc.PutField(Base, 'default', Value);
+end function;
+
+// Attach any custom or unknown annotation keyword (including explicit Writer.Null()).
+public function WithAnnotation(Base: Node; Name: string; Value: Writer.Value): Node;
+requires Name <> '';
+begin
+  return Enc.PutField(Base, Name, Value);
+end function;
+
+// Object modifiers.
+public function WithProperty(Base: Node; Name: string; PropSchema: Node): Node;
+begin
+  return Enc.AppendObjectEntry(Base, 'properties', Name, Enc.NodeToWriter(PropSchema).Unwrap());
+end function;
+
+public function WithProperties(Base: Node; Props: array of Property): Node;
+begin
+  var Out: Node := Base;
+  for Prop: Property in Props do
+    Out := WithProperty(Out, Prop.Name, Prop.Schema);
+  end for;
+
+  return Out;
+end function;
+
+public function WithRequired(Base: Node; Names: array of string): Node;
+begin
+  return Enc.PutField(Base, 'required', Enc.StringArrayValue(Names));
+end function;
+
+public function WithAdditionalProperties(Base: Node; Extra: Node): Node;
+begin
+  return Enc.PutField(Base, 'additionalProperties', Enc.NodeToWriter(Extra).Unwrap());
+end function;
+
+public function WithUnevaluatedProperties(Base: Node; Extra: Node): Node;
+begin
+  return Enc.PutField(Base, 'unevaluatedProperties', Enc.NodeToWriter(Extra).Unwrap());
+end function;
+
+public function WithPatternProperty(Base: Node; Pattern: string; PropSchema: Node): Node;
+begin
+  return Enc.AppendObjectEntry(
+    Base,
+    'patternProperties',
+    Pattern,
+    Enc.NodeToWriter(PropSchema).Unwrap()
+  );
+end function;
+
+public function WithPropertyNames(Base: Node; NameSchema: Node): Node;
+begin
+  return Enc.PutField(Base, 'propertyNames', Enc.NodeToWriter(NameSchema).Unwrap());
+end function;
+
+public function WithMinProperties(Base: Node; Count: int64): Node;
+requires Count >= 0;
+begin
+  return Enc.PutField(Base, 'minProperties', Writer.Integer(cast Count as int128));
+end function;
+
+public function WithMaxProperties(Base: Node; Count: int64): Node;
+requires Count >= 0;
+begin
+  return Enc.PutField(Base, 'maxProperties', Writer.Integer(cast Count as int128));
+end function;
+
+// Array modifiers.
+public function WithItems(Base: Node; ItemSchema: Node): Node;
+begin
+  return Enc.PutField(Base, 'items', Enc.NodeToWriter(ItemSchema).Unwrap());
+end function;
+
+public function WithPrefixItems(Base: Node; Prefix: array of Node): Node;
+requires Prefix.Length() > 0;
+begin
+  return Enc.PutField(Base, 'prefixItems', Enc.NodeArrayValue(Prefix));
+end function;
+
+public function WithUnevaluatedItems(Base: Node; Extra: Node): Node;
+begin
+  return Enc.PutField(Base, 'unevaluatedItems', Enc.NodeToWriter(Extra).Unwrap());
+end function;
+
+public function WithContains(Base: Node; ItemSchema: Node): Node;
+begin
+  return Enc.PutField(Base, 'contains', Enc.NodeToWriter(ItemSchema).Unwrap());
+end function;
+
+public function WithMinItems(Base: Node; Count: int64): Node;
+requires Count >= 0;
+begin
+  return Enc.PutField(Base, 'minItems', Writer.Integer(cast Count as int128));
+end function;
+
+public function WithMaxItems(Base: Node; Count: int64): Node;
+requires Count >= 0;
+begin
+  return Enc.PutField(Base, 'maxItems', Writer.Integer(cast Count as int128));
+end function;
+
+public function WithUniqueItems(Base: Node; Flag: boolean): Node;
+begin
+  return Enc.PutField(Base, 'uniqueItems', Writer.Boolean(Flag));
+end function;
+
+// String & numeric modifiers.
+public function WithMinLength(Base: Node; Count: int64): Node;
+requires Count >= 0;
+begin
+  return Enc.PutField(Base, 'minLength', Writer.Integer(cast Count as int128));
+end function;
+
+public function WithMaxLength(Base: Node; Count: int64): Node;
+requires Count >= 0;
+begin
+  return Enc.PutField(Base, 'maxLength', Writer.Integer(cast Count as int128));
+end function;
+
+public function WithPattern(Base: Node; PatternText: string): Node;
+begin
+  return Enc.PutField(Base, 'pattern', Writer.String(PatternText));
+end function;
+
+public function WithFormat(Base: Node; FormatName: string): Node;
+requires FormatName <> '';
+begin
+  return Enc.PutField(Base, 'format', Writer.String(FormatName));
+end function;
+
+public function WithMinimum(Base: Node; Value: Writer.Value): Node;
+begin
+  return Enc.PutField(Base, 'minimum', Value);
+end function;
+
+public function WithMaximum(Base: Node; Value: Writer.Value): Node;
+begin
+  return Enc.PutField(Base, 'maximum', Value);
+end function;
+
+public function WithExclusiveMinimum(Base: Node; Value: Writer.Value): Node;
+begin
+  return Enc.PutField(Base, 'exclusiveMinimum', Value);
+end function;
+
+public function WithExclusiveMaximum(Base: Node; Value: Writer.Value): Node;
+begin
+  return Enc.PutField(Base, 'exclusiveMaximum', Value);
+end function;
+
+public function WithMultipleOf(Base: Node; Value: Writer.Value): Node;
+begin
+  return Enc.PutField(Base, 'multipleOf', Value);
+end function;
+
+// Convert the builder Node to a Std.Text.Json.Writer.Value.
+public function ToValue(Item: Node): result of (Writer.Value, Writer.WriteError);
+begin
+  return Enc.NodeToWriter(Item);
+end function;
+
+// Serialize the builder Node to compact JSON text.
+public function Serialize(Item: Node): result of (string, Writer.WriteError);
+begin
+  const Value: Writer.Value := try Enc.NodeToWriter(Item);
+  return Ok(Writer.Finish(Value));
+end function;
+
+// Build and inspect the Node as a Draft 2020-12 SchemaDocument.
+public function Build(Item: Node): result of (Schema.SchemaDocument, Schema.SchemaError);
+begin
+  case Serialize(Item) of
+    when Ok(const Text: string):
+      return Schema.ParseDocument(Text.ToUtf8Bytes());
+    when Error(_):
+      return Error(
+        Schema.SchemaError.LimitExceeded('#', 'Built schema exceeded JSON nesting depth')
+      );
+  end case;
+end function;
+
+end unit;
+

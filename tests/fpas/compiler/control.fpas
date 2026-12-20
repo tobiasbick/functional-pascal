@@ -1,0 +1,71 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Control;
+
+uses Std.Console as Console;
+
+begin
+  // Sum 1 to 10 and count the even numbers with a loop.
+  var Sum: int64 := 0;
+  var Even: int64 := 0;
+  var I: int64 := 1;
+  while I <= 10 do
+    Sum := Sum + I;
+    if I mod 2 = 0 then
+      Even := Even + 1;
+    end if;
+
+    I := I + 1;
+  end while;
+
+  if Sum <> 55 then
+    panic('sum');
+  elsif Even <> 5 then
+    panic('even');
+  else
+    Console.WriteLn('loop ok');
+  end if;
+
+  // Precedence, unary minus, div and mod truncate toward zero.
+  const Mixed: int64 := 2 + 3 * 4 - -6 div 4;
+  if (Mixed <> 15) or (-7 mod 3 <> -1) or (- (2 - 5) <> 3) or (1_000 * 3 <> 3000) then
+    panic('arithmetic');
+  end if;
+
+  // Logical chains short-circuit and xor compares truth values.
+  const Small: boolean := 1 < 2;
+  var Checked: boolean := false;
+  if Small and not (2 >= 3) and (Small = true) then
+    Checked := true;
+  end if;
+
+  if (not Checked) or (false or false or (1 = 2)) or (true xor true) then
+    panic('logic');
+  end if;
+
+  if false and (1 div 0 = 1) then
+    panic('and evaluated its right operand');
+  end if;
+
+  if true or (1 div 0 = 1) then
+    Console.WriteLn('logic ok');
+  end if;
+
+  // Body bindings leave scope, so the name can be declared again.
+  var Rounds: int64 := 0;
+  while Rounds < 3 do
+    const Step: int64 := 1;
+    Rounds := Rounds + Step;
+  end while;
+  const Step: int64 := Rounds;
+  if Step <> 3 then
+    panic('scope');
+  else
+    null;
+  end if;
+
+  Console.WriteLn('scope ok');
+end;
+
+end program;
+

@@ -1,0 +1,146 @@
+// [Documentation](../../../docs/pascal/program-structure/native-child-processes.md#verification)
+
+program WindowsSlowExit;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+type Signal = enum
+  Attached;
+  ReleasingExit;
+end enum;
+
+const ExceptionEvent: uint32 := 1;
+const CreateProcessEvent: uint32 := 3;
+const ExitProcessEvent: uint32 := 5;
+const LoadDllEvent: uint32 := 6;
+const DebugContinue: uint32 := $10002;
+
+// Win64 DEBUG_EVENT. The union starts at offset 16 and occupies 160 bytes.
+@C.Layout
+type DebugEvent = record
+  Kind: uint32;
+  ProcessId: uint32;
+  ThreadId: uint32;
+  FileHandle: uint64;
+  Remaining: array of uint64 length 19;
+end record;
+
+function CurrentId(): uint32 external Kernel32 name 'GetCurrentProcessId';
+
+function Attach(Id: uint32): int32 external Kernel32 name 'DebugActiveProcess';
+
+@C.SaveError
+function Next(
+  Event: cpointer of DebugEvent;
+  Timeout: uint32
+): int32 external Kernel32 name 'WaitForDebugEvent';
+
+function Resume(
+  Pid: uint32;
+  ThreadId: uint32;
+  Status: uint32
+): int32 external Kernel32 name 'ContinueDebugEvent';
+
+function Close(Handle: uint64): int32 external Kernel32 name 'CloseHandle';
+
+procedure Sleep(Ms: uint32) external Kernel32 name 'Sleep';
+
+// Keep all debug calls on one thread. Only attach to the child started by this test.
+function Observe(Pid: uint32; Signals: Boxes.Mailbox of Signal): result of (boolean, Child.IoError);
+begin
+  using const Storage: C.Block of DebugEvent := C.Allocate(1);
+  Assert.IsTrue(Attach(Pid) <> 0);
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  while Time.MonotonicMilliseconds().Unwrap() - Started < 10000 do
+    if Next(Storage.Address(), 100) = 0 then
+      Assert.Equal(121, C.LastError()); // ERROR_SEM_TIMEOUT.
+      continue;
+    end if;
+    const Event: DebugEvent := C.Load(Storage.Address());
+    if (Event.Kind = CreateProcessEvent) or (Event.Kind = LoadDllEvent) then
+      // CREATE_PROCESS and LOAD_DLL transfer an image file handle to the debugger.
+      if Event.FileHandle <> 0 then
+        Assert.IsTrue(Close(Event.FileHandle) <> 0);
+      end if;
+    elsif Event.Kind = ExitProcessEvent then
+      // Windows cannot finish kernel cleanup until we continue EXIT_PROCESS_DEBUG_EVENT.
+      Sleep(2400);
+      Assert.Equal(Boxes.Admission.Accepted, Boxes.Offer(Signals, Signal.ReleasingExit));
+    end if;
+
+    Assert.IsTrue(Resume(Event.ProcessId, Event.ThreadId, DebugContinue) <> 0);
+    if Event.Kind = ExceptionEvent then
+      // The initial breakpoint completes the attachment.
+      Assert.Equal(Boxes.Admission.Accepted, Boxes.Offer(Signals, Signal.Attached));
+    elsif Event.Kind = ExitProcessEvent then
+      return Ok(true);
+    end if;
+  end while;
+
+  return Error(Child.IoError.Timeout);
+end function;
+
+function ReadId(Worker: Child.Handle): uint32;
+begin
+  var Line: string := '';
+  while not Strings.EndsWith(Line, #10) do
+    case Child.WaitNext(Worker, 10000).Unwrap() of
+      when Some(Child.Event.Stdout(const Data: array of uint8)):
+        Line := Line + Utf8.Decode(Data).Unwrap();
+      when Some(_), None:
+        panic('Missing worker process identifier');
+    end case;
+  end while;
+
+  return Parse.UInt32(Strings.Trim(Line), Format.Radix.Decimal).Unwrap();
+end function;
+
+function Exercise(Scope: Threads.Scope): result of (boolean, Child.IoError);
+begin
+  using const Worker: Child.Handle := try Child.Start(Process.ExecutablePath(), ['worker']);
+  const Pid: uint32 := ReadId(Worker);
+  const Signals: Boxes.Mailbox of Signal := Boxes.Open(1);
+  const Observer: Threads.Handle of (boolean, Child.IoError) := Threads.Start(
+    Scope,
+    function(): result of (boolean, Child.IoError) begin
+      return Observe(Pid, Signals);
+    end function,
+    Threads.Options(Name := 'observe-exit')
+  );
+  Assert.Equal(Boxes.Delivery.Received(Signal.Attached), Boxes.Receive(Signals, 10000));
+
+  const Stopped: result of (boolean, Child.IoError) := Child.Stop(Worker);
+  const Released: Boxes.Delivery of Signal := Boxes.Receive(Signals, 0);
+  Assert.IsTrue(Threads.Join(Observer) is Some(Ok(true)));
+  Assert.IsTrue(Stopped.Unwrap());
+  Assert.Equal(Boxes.Delivery.Received(Signal.ReleasingExit), Released);
+  Assert.IsFalse(Child.Stop(Worker).Unwrap());
+  return Ok(true);
+end function;
+
+begin
+  if Process.Arguments().Length() = 0 then
+    discard Threads.Run(Exercise, 1).Unwrap();
+  else
+    Console.WriteLn($"{CurrentId()}");
+    Sleep(20000);
+  end if;
+end;
+
+end program;
+

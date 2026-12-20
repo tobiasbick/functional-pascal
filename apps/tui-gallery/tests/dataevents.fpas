@@ -1,0 +1,243 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.DataEvents;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Gallery.Pages.DataGrid.State as Table;
+uses Shared.People as People;
+uses Tests.Driver as H;
+
+type Key = Console.Key;
+
+function Left(Columns: int64): int64;
+begin
+  return if Columns = 80 then
+    22
+  else
+    2
+  end if;
+end function;
+
+function Top(Columns: int64): int64;
+begin
+  return if Columns = 80 then
+    3
+  else
+    5
+  end if;
+end function;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure RowClicksAndCheckboxesKeepOneTableFocus(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Data');
+  const Sidebar: string := H.Focus(S);
+  const X: int64 := Left(Columns);
+  const Y: int64 := Top(Columns);
+  H.At(var S, X + 4, Y + 2);
+  Assert.Equal('first', H.Focus(S));
+  H.Expect(S, 'Row 3 / 2000');
+  H.Expect(S, 'Selected: 0');
+  H.At(var S, X, Y + 4);
+  H.Expect(S, 'Row 5 / 2000');
+  H.At(var S, X + 3, Y + 5);
+  H.Expect(S, '›[x]');
+  H.Expect(S, 'Selected: 1');
+  const Marked: int64 := H.Model(S).Table.Rows[5];
+  H.Press(var S, Key.Down);
+  H.Expect(S, 'Row 7 / 2000');
+  H.At(var S, X + 51, Y + 1);
+  H.Expect(S, 'Row 8 / 2000');
+  H.Expect(S, 'Selected: 1');
+  H.SwitchWidth(var S);
+  Assert.Equal('first', H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal(Sidebar, H.Focus(S));
+  H.Press(var S, Key.Tab);
+  H.Press(var S, Key.PageUp);
+  H.Expect(S, 'Row 2 / 2000');
+  H.Click(var S, 'check-' + People.Num(Marked));
+  H.Expect(S, 'Selected: 0');
+  H.Resize(var S, Columns);
+  H.Press(var S, Key.Tab);
+  Assert.Equal('tree', H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('first', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  H.Press(var S, Key.Tab);
+  Assert.Equal(Sidebar, H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('tree', H.Focus(S));
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure HeadersAndKeysSortWithoutLosingSelection(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Data');
+  H.Press(var S, Key.Right);
+  H.Press(var S, Key.EndKey);
+  H.Press(var S, Key.Down);
+  H.Expect(S, 'Row 2000 / 2000');
+  H.Press(var S, Key.Home);
+  H.Press(var S, Key.PageDown);
+  H.Text(var S, ' ');
+  H.Shift(var S, Key.Down);
+  H.Shift(var S, Key.Down);
+  H.Shift(var S, Key.Up);
+  H.Expect(S, 'Selected: 2');
+  const First: int64 := H.Model(S).Table.Rows[6];
+  const Second: int64 := H.Model(S).Table.Rows[7];
+  H.At(var S, Left(Columns) + 22, Top(Columns) - 1);
+  Assert.Equal('first', H.Focus(S));
+  H.Expect(S, 'Sort: Team ↑');
+  H.Text(var S, 't');
+  H.Expect(S, 'Sort: Team ↓');
+  H.Click(var S, 'sort-n');
+  H.Text(var S, 'n');
+  H.Expect(S, 'Sort: Name ↓');
+  H.Click(var S, 'sort-c');
+  H.Text(var S, 'c');
+  H.Expect(S, 'Sort: Commits ↓');
+  H.Click(var S, 'sort-s');
+  H.Text(var S, 's');
+  H.Expect(S, 'Sort: Score ↓');
+  Assert.IsTrue(H.Model(S).Table.Flags[First] and H.Model(S).Table.Flags[Second]);
+  H.Expect(S, 'Selected: 2');
+  H.Ctrl(var S, 'a');
+  H.Expect(S, 'Selected: 2000');
+  H.Press(var S, Key.Escape);
+  H.Expect(S, 'Selected: 0');
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure FilterPreviewIgnoresClicksAndRestoresCursor(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Data');
+  H.Press(var S, Key.Right);
+  H.Press(var S, Key.EndKey);
+  H.Click(var S, 'filter');
+  H.Text(var S, 'zzq');
+  H.Expect(S, 'No matches');
+  H.At(var S, Left(Columns) + 2, Top(Columns));
+  H.Press(var S, Key.Tab);
+  Assert.Equal('first', H.Focus(S));
+  H.Expect(S, 'Filter: zzq_');
+  H.Press(var S, Key.Escape);
+  H.Expect(S, 'Row 2000 / 2000');
+
+  H.Text(var S, '/zzq');
+  H.Press(var S, Key.Enter);
+  H.Expect(S, 'Row 0 / 0');
+  H.Press(var S, Key.Enter);
+  H.Ctrl(var S, 'a');
+  H.Text(var S, 'Docs');
+  H.Press(var S, Key.Enter);
+  H.Expect(S, '/ Filter: Docs');
+  H.Press(var S, Key.PageDown);
+  H.At(var S, Left(Columns) + 1, Top(Columns) + 3);
+  const T: Table.State := H.Model(S).Table;
+  Assert.Equal(9, T.Cursor);
+  Assert.Equal('Docs', T.Data.Items[T.Rows[9]].Team);
+  Assert.IsTrue(T.Flags[T.Rows[9]]);
+  H.Ctrl(var S, 'a');
+  H.Expect(S, 'Selected: ' + People.Num(T.Rows.Length()));
+  H.Press(var S, Key.Escape);
+  H.Expect(S, 'Row 1 / 2000');
+  H.Expect(S, 'Selected: ' + People.Num(T.Rows.Length()));
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure RenameKeepsTheOriginalRecordAndCancelsDrafts(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Data');
+  H.Press(var S, Key.Right);
+  H.Text(var S, 'n');
+  H.Press(var S, Key.Down);
+  const Id: int64 := H.Model(S).Table.Rows[1];
+  const Name: string := H.Model(S).Table.Data.Items[Id].Name;
+  H.Press(var S, Key.Enter);
+  H.Text(var S, 'q');
+  H.SwitchWidth(var S);
+  H.Press(var S, Key.Tab);
+  H.Expect(S, 'Name: q_');
+  H.Press(var S, Key.Escape);
+  Assert.Equal(Name, H.Model(S).Table.Data.Items[Id].Name);
+  Assert.Equal('first', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  H.Press(var S, Key.Enter);
+  H.Expect(S, 'Name: _');
+  H.Text(var S, 'A界');
+  H.Press(var S, Key.Left);
+  H.Text(var S, 'da');
+  H.Press(var S, Key.Enter);
+  const T: Table.State := H.Model(S).Table;
+  Assert.Equal('Ada界', T.Data.Items[Id].Name);
+  Assert.Equal(Id, T.Rows[T.Cursor]);
+  H.Text(var S, '/界');
+  H.Expect(S, 'Row 1 / 1');
+  H.Press(var S, Key.Enter);
+  H.Resize(var S, Columns);
+  H.At(var S, Left(Columns) + 2, Top(Columns) + 1);
+  H.Expect(S, 'Selected: 0');
+  H.Expect(S, '›[ ]Ada界');
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure TreeClickAndKeysFollowVisibleNodes(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Data');
+  H.At(var S, Left(Columns) + 6, Top(Columns) + 13);
+  H.Expect(S, 'button.c');
+  Assert.Equal('tree', H.Focus(S));
+  H.Press(var S, Key.Down);
+  H.Press(var S, Key.Enter);
+  H.Expect(S, 'Path: src/ui/button.c   Enter Close');
+  H.SwitchWidth(var S);
+  H.Expect(S, 'Path: src/ui/button.c   Enter Close');
+  Assert.Equal('tree', H.Focus(S));
+  H.Click(var S, 'node-3');
+  H.Expect(S, 'Path: src/main.c');
+  H.Click(var S, 'tree');
+  Assert.IsTrue(not H.Model(S).Table.Details);
+  H.Press(var S, Key.EndKey);
+  H.Text(var S, ' ');
+  H.Expect(S, 'Path: README.md');
+  H.Press(var S, Key.Home);
+  H.Press(var S, Key.Enter);
+  H.Expect(S, '▸ src');
+  H.Press(var S, Key.PageDown);
+  Assert.Equal(1, H.Model(S).Table.TreeRow);
+  H.Press(var S, Key.Enter);
+  H.Expect(S, 'Path: README.md');
+  H.Click(var S, 'node-0');
+  H.Expect(S, 'button.c');
+  Assert.IsTrue(not H.Model(S).Table.Details);
+  H.Press(var S, Key.PageDown);
+  H.Press(var S, Key.Up);
+  Assert.Equal(3, H.Model(S).Table.TreeRow);
+  H.Press(var S, Key.PageUp);
+  Assert.Equal(0, H.Model(S).Table.TreeRow);
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('first', H.Focus(S));
+  H.Close(var S);
+end procedure;
+
+end unit;
+

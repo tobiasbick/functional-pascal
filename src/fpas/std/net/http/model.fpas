@@ -1,0 +1,189 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Model;
+
+// One HTTP field. Names are case-insensitive. Repeated fields retain their order.
+public type Header = record
+  // Field name as sent or received.
+  public Name: string;
+  // Field value. Code points 0 through 255 represent individual wire bytes.
+  public Value: string;
+end record;
+
+// Request metadata shared by buffered and streaming calls.
+public type Request = record
+  // Absolute HTTP or HTTPS URL.
+  public Url: string;
+  // Case-sensitive HTTP method token.
+  public Method: string := 'GET';
+  // Application fields. The client supplies Host, Connection, and framing fields.
+  public Headers: array of Header := [];
+end record;
+
+// Operation in progress when a deadline expires.
+public type Stage = enum
+  // System name resolution.
+  Resolve;
+  // TCP connection to a plain endpoint.
+  Connect;
+  // Secure connection including TCP setup and TLS authentication.
+  SecureConnect;
+  // Request headers or payload.
+  Upload;
+  // Response status and headers.
+  Headers;
+  // Response payload, chunk framing and trailers.
+  Body;
+end enum;
+
+// Clock that expired first.
+public type Budget = enum
+  // One connection attempt across all candidate addresses.
+  Connect;
+  // Time since transport progress.
+  Idle;
+  // Whole exchange including redirects.
+  Total;
+end enum;
+
+// Explicit HTTP proxy settings with optional credentials and host bypass rules.
+public type ProxyConfig = record
+  // Absolute http:// URL of the proxy server without userinfo.
+  public Url: string;
+  // Optional Proxy-Authorization header value sent only to the proxy.
+  public Authorization: option of string := None;
+  // Hostnames, .suffixes, host:port entries, or '*' that bypass the proxy.
+  public Bypass: array of string := [];
+end record;
+
+// Opt-in retry policy for repeatable HTTP requests.
+public type RetryPolicy = record
+  // Maximum total attempts including the initial try. One disables retries.
+  public MaxAttempts: uint64 := 1;
+  // Permit retrying non-idempotent methods such as POST when the body is replayable.
+  public AllowNonIdempotent: boolean := false;
+  // Initial exponential backoff delay in milliseconds.
+  public BaseDelayMs: uint64 := 200;
+  // Upper bound for computed retry delays in milliseconds.
+  public MaxDelayMs: uint64 := 5000;
+  // HTTP status codes eligible for retry.
+  public RetryStatuses: array of uint16 := [408, 429, 500, 502, 503, 504];
+  // Honor Retry-After delta-seconds and HTTP-date response headers.
+  public RespectRetryAfter: boolean := true;
+end record;
+
+// Bounds for a persistent HTTP connection-pooling session.
+public type SessionOptions = record
+  // Maximum time in milliseconds an idle connection stays open in the pool.
+  public MaxIdleTimeMs: uint64 := 30000;
+  // Maximum total open connections across all origins and proxies.
+  public MaxTotalConnections: uint64 := 32;
+  // Maximum open connections per (origin, proxy, TLS) partition.
+  public MaxConnectionsPerOrigin: uint64 := 6;
+  // Maximum callers waiting for a connection slot before returning QueueFull.
+  public MaxQueuedRequests: uint64 := 64;
+end record;
+
+// Limits for a single exchange, including followed redirects.
+public type Options = record
+  // Positive milliseconds for DNS and connection setup per hop.
+  public ConnectTimeoutMs: uint64 := 30000;
+  // Positive milliseconds between successful transfers after connection setup.
+  public IdleTimeoutMs: uint64 := 30000;
+  // Positive total milliseconds. Only Exchange accepts None.
+  public TotalTimeoutMs: option of uint64 := Some(30000);
+  // Maximum incoming status and field bytes, or outgoing request head bytes, per hop.
+  public MaxHeaderBytes: uint64 := 65536;
+  // Maximum final response payload bytes (decoded when Decompress is true). Only Exchange accepts None.
+  public MaxBodyBytes: option of uint64 := Some(16777216);
+  // Optional separate limit on payload bytes before content decoding.
+  public MaxWireBytes: option of uint64 := None;
+  // Maximum redirects to follow. Zero returns the first response.
+  public MaxRedirects: uint64 := 5;
+  // Advertise Accept-Encoding: gzip when absent and decode gzip response bodies incrementally.
+  public Decompress: boolean := false;
+  // Optional explicit HTTP proxy configuration.
+  public Proxy: option of ProxyConfig := None;
+  // Opt-in retry policy. MaxAttempts = 1 performs a single attempt.
+  public Retry: RetryPolicy := RetryPolicy();
+end record;
+
+// Request body framing for a streaming producer.
+public type BodyMode = enum
+  // Send headers without calling the producer.
+  NoBody;
+  // Send exactly Length payload bytes.
+  Fixed(Length: uint64);
+  // Send chunks until the producer returns an empty array.
+  Chunked;
+end enum;
+
+// Response metadata delivered to the consumer and returned on success.
+public type ResponseHead = record
+  // Last URL requested, without its fragment.
+  public Url: string;
+  // Final numeric HTTP status.
+  public Status: uint16;
+  // Optional reason phrase as sent by the server.
+  public Reason: string;
+  // Final response fields in wire order.
+  public Headers: array of Header;
+  // Number of attempts performed for this exchange (1-based).
+  public Attempts: uint64 := 1;
+end record;
+
+// Final metadata and payload from the bounded buffered API.
+public type Response = record
+  // Final response metadata.
+  public Head: ResponseHead;
+  // Body bytes after HTTP framing is removed.
+  public Body: array of uint8;
+end record;
+
+// Failure to prepare, exchange, or consume an HTTP message.
+public type HttpError = error
+  InvalidUrl = 'Use an absolute HTTP or HTTPS URL with a supported host and port';
+  InvalidMethod = 'Use a valid HTTP method token';
+  InvalidHeader = 'The request has an invalid or reserved header';
+  InvalidOptions = 'Use a positive timeout and header limit within the supported bounds';
+  NameResolution = 'The HTTP host could not be resolved';
+  Connect = 'The HTTP connection could not be opened';
+  Certificate = 'TLS certificate or host name verification failed';
+  Tls = 'The TLS connection or transfer failed';
+  // During identifies the interrupted operation. Expired identifies the first elapsed budget.
+  Timeout(During: Stage; Expired: Budget) = 'The HTTP exchange exceeded its time budget';
+  Transport = 'The connection failed while transferring an HTTP message';
+  Protocol = 'The peer sent an invalid or unsupported HTTP message';
+  HeaderLimit = 'The HTTP header or framing metadata limit was exceeded';
+  BodyLimit = 'The HTTP body exceeded the configured byte limit';
+  Truncated = 'The connection ended before the HTTP message was complete';
+  UploadLength = 'The request producer did not supply the expected bytes';
+  ConsumerStopped = 'The response consumer stopped the exchange';
+  InvalidRedirect = 'The redirect has an invalid target or downgrades HTTPS';
+  RedirectLimit = 'The configured redirect limit was reached';
+  RedirectBody = 'Following the redirect would replay a streaming body or send a body to a different origin';
+  ProxyAuth = 'The HTTP proxy rejected or required authentication';
+  ProxyConnect = 'The HTTP proxy refused or failed to open the tunnel';
+  Decode = 'The HTTP response content encoding could not be decoded';
+  SessionClosed = 'The HTTP session is closing or closed';
+  QueueFull = 'The HTTP session request queue is full';
+end error;
+
+// Producer and optional consumer for the borrowed upload context A and download context B.
+public type Callbacks of (A, B) = record
+  // Supply up to Limit bytes at Offset. Empty bytes mark end of input.
+  public Produce: function(
+    Context: A;
+    Offset: uint64;
+    Limit: uint64
+  ): result of (array of uint8, HttpError);
+  // Accept one nonempty chunk of the final response, or let the caller buffer it.
+  public Consume: option of function(
+    Context: B;
+    Info: ResponseHead;
+    Data: array of uint8
+  ): result of (boolean, HttpError);
+end record;
+
+end unit;
+

@@ -1,0 +1,228 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Process.PosixPty;
+
+#if target.os = 'linux'
+uses Std.Time as Time;
+
+uses Runtime.Memory as Mem;
+uses Tests.Native.Process.PosixPtyApi as Api;
+uses Tests.Native.Process.PtyBytes as Raw;
+
+// Exit status and captured raw bytes from a finished pseudoterminal session.
+public type ExitOutput = record
+  // Process exit status, or -1 if terminated by a signal.
+  public ExitCode: int64;
+  // Raw bytes drained from the pseudoterminal master.
+  public Bytes: array of uint8;
+end record;
+
+// Scoped controlling pseudoterminal and its launched session leader process.
+public type Session = record
+  // Address of the native state owned by the session.
+  public State: Mem.Address;
+
+  release procedure Close(Self: Session);
+  begin
+    Api.ReleaseState(Self.State);
+  end procedure;
+end record;
+
+// Launch Executable with Arguments in a new controlling pseudoterminal of Columns by Rows cells.
+public function Start(
+  Executable: string;
+  Arguments: array of string;
+  Columns: int64;
+  Rows: int64
+): Session;
+requires Executable <> '';
+requires Columns > 0;
+requires Rows > 0;
+begin
+  const Count: int64 := Arguments.Length() + 1;
+  const Argv: Mem.Address := Mem.Allocate(cast (Count + 1) as uint64 * cast 8 as uint64);
+  if Argv = Mem.NullAddress then
+    panic('Cannot allocate PTY argument vector');
+  end if;
+
+  const ExeC: Mem.Address := Raw.CopyCString(Executable);
+  Mem.StoreAddress(Argv, cast 0 as uint64, ExeC);
+  for Index: int64 := 0 to Arguments.Length() - 1 do
+    Mem.StoreAddress(
+      Argv,
+      cast (Index + 1) as uint64 * cast 8 as uint64,
+      Raw.CopyCString(Arguments[Index])
+    );
+  end for;
+
+  Mem.StoreAddress(Argv, cast Count as uint64 * cast 8 as uint64, Mem.NullAddress);
+  const State: Mem.Address := Api.SpawnInPty(
+    ExeC,
+    Argv,
+    cast Columns as uint64,
+    cast Rows as uint64
+  );
+  for Index: int64 := 0 to Count - 1 do
+    Mem.Free(Mem.LoadAddress(Argv, cast Index as uint64 * cast 8 as uint64));
+  end for;
+
+  Mem.Free(Argv);
+  if State = Mem.NullAddress then
+    panic('Cannot create POSIX pseudoterminal session');
+  end if;
+
+  return Session(State := State);
+end function;
+
+// Write raw UTF-8 bytes to the pseudoterminal master.
+public procedure Write(Pty: Session; Text: string);
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if Bytes.Length() = 0 then
+    return;
+  end if;
+
+  const Buffer: Mem.Address := Raw.CopyRaw(Bytes);
+  const Sent: boolean := Api.WriteAllMaster(Pty.State, Buffer, cast Bytes.Length() as uint64);
+  Mem.Free(Buffer);
+  if not Sent then
+    panic('Failed to write to POSIX pseudoterminal');
+  end if;
+end procedure;
+
+// Change the pseudoterminal window size to Columns by Rows cells.
+public procedure Resize(Pty: Session; Columns: int64; Rows: int64);
+requires Columns > 0;
+requires Rows > 0;
+begin
+  if not Api.SetWindowSize(
+    Raw.ReadI32(Pty.State, cast 0 as uint64),
+    cast Columns as uint64,
+    cast Rows as uint64
+  )
+  then
+    panic('Failed to resize POSIX pseudoterminal');
+  end if;
+end procedure;
+
+// Read bytes from the pseudoterminal master until Marker appears or TimeoutMs elapses.
+public function ReadUntil(Pty: Session; Marker: string; TimeoutMs: int64): array of uint8;
+requires Marker <> '';
+requires TimeoutMs > 0;
+begin
+  const Needle: array of uint8 := Marker.ToUtf8Bytes();
+  const Chunk: Mem.Address := Mem.Allocate(cast 4096 as uint64);
+  if Chunk = Mem.NullAddress then
+    panic('Cannot allocate PTY read buffer');
+  end if;
+
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  var Bytes: array of uint8 := [];
+  var Remaining: int64 := TimeoutMs;
+  while Remaining > 0 do
+    const Step: int64 := if Remaining > 25 then
+      25
+    else
+      Remaining
+    end if;
+    const Count: int64 := Api.PollReadMaster(
+      Pty.State,
+      Chunk,
+      cast 4096 as uint64,
+      cast Step as int32
+    );
+    if Count > 0 then
+      Bytes := Raw.AppendRaw(Bytes, Chunk, Count);
+      if Raw.Contains(Bytes, Needle) then
+        break;
+      end if;
+    elsif Api.CheckExited(Pty.State) then
+      break;
+    end if;
+
+    Remaining := Raw.RemainingMilliseconds(Started, TimeoutMs);
+  end while;
+
+  Mem.Free(Chunk);
+  return Bytes;
+end function;
+
+// Wait for the session leader to exit while draining remaining master output.
+public function WaitExit(Pty: Session; TimeoutMs: int64): ExitOutput;
+requires TimeoutMs > 0;
+begin
+  const Chunk: Mem.Address := Mem.Allocate(cast 4096 as uint64);
+  if Chunk = Mem.NullAddress then
+    panic('Cannot allocate PTY read buffer');
+  end if;
+
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  var Bytes: array of uint8 := [];
+  var Remaining: int64 := TimeoutMs;
+  var Exited: boolean := false;
+  while Remaining > 0 do
+    const Step: int64 := if Remaining > 20 then
+      20
+    else
+      Remaining
+    end if;
+    const Count: int64 := Api.PollReadMaster(
+      Pty.State,
+      Chunk,
+      cast 4096 as uint64,
+      cast Step as int32
+    );
+    if Count > 0 then
+      Bytes := Raw.AppendRaw(Bytes, Chunk, Count);
+    end if;
+
+    if Api.CheckExited(Pty.State) then
+      Exited := true;
+      break;
+    end if;
+
+    Remaining := Raw.RemainingMilliseconds(Started, TimeoutMs);
+  end while;
+
+  if Exited then
+    for DrainStep: int64 := 1 to 10 do
+      const Count: int64 := Api.PollReadMaster(
+        Pty.State,
+        Chunk,
+        cast 4096 as uint64,
+        cast 15 as int32
+      );
+      if Count <= 0 then
+        break;
+      end if;
+
+      Bytes := Raw.AppendRaw(Bytes, Chunk, Count);
+    end for;
+  end if;
+
+  Mem.Free(Chunk);
+  const Code: int64 := if not Exited then
+    -3
+  elsif Raw.ReadU32(Pty.State, cast 12 as uint64) = cast 2 as uint64 then
+    -1
+  else
+    cast Mem.LoadU64(Pty.State, cast 16 as uint64) as int64
+  end if;
+  return ExitOutput(ExitCode := Code, Bytes := Bytes);
+end function;
+
+// Return the current termios c_lflag word on the pseudoterminal slave.
+public function LocalFlags(Pty: Session): uint64;
+begin
+  return Api.ReadLocalFlags(Pty.State);
+end function;
+
+// Return whether the slave termios matches the saved initial terminal mode.
+public function MatchesInitialMode(Pty: Session): boolean;
+begin
+  return Api.SameTermios(Pty.State);
+end function;
+#endif
+
+end unit;
+

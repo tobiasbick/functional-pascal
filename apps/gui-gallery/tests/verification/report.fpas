@@ -1,0 +1,206 @@
+// [Documentation](../../docs/verification.md)
+
+unit Tests.Verification.Report;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+// Count native executions separately from unavailable capabilities and source exceptions.
+public type Counts = record
+  // Successful native executions.
+  public Passed: int64 := 0;
+  // Failed checks, including invalid driver reports.
+  public Failed: int64 := 0;
+  // Capabilities that this SDK or host cannot provide.
+  public Blocked: int64 := 0;
+  // Excluded checks and unexecuted cases after a failure.
+  public Skipped: int64 := 0;
+  // Packaging contracts specific to the CLR.
+  public ClrOnly: int64 := 0;
+end record;
+
+// Use decimal numbers throughout the text report.
+public function N(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+// Append immediately. A later crash must not lose the first failure.
+public procedure Line(Root: string; Text: string);
+begin
+  discard File.AppendText(Paths.Join(Root, 'report.txt', Paths.NativeStyle()), Text + #10).Unwrap();
+end procedure;
+
+// Print a short progress line and keep it in the report.
+public procedure Note(Root: string; Text: string);
+begin
+  Console.WriteLn(Text);
+  Line(Root, Text);
+end procedure;
+
+// Report a group even when the host cannot run any of its tests.
+public procedure Finish(
+  Root: string;
+  Name: string;
+  Started: uint64;
+  Group: Counts;
+  var Total: Counts
+);
+begin
+  const Elapsed: uint64 := Time.MonotonicMilliseconds().Unwrap() - Started;
+  Note(
+    Root, Name + ' ms=' + Format.UInt64(Elapsed, Format.Radix.Decimal) +
+      ' passed=' + N(Group.Passed) + ' failed=' + N(Group.Failed) + ' blocked=' + N(Group.Blocked) +
+      ' skipped=' + N(Group.Skipped) + ' CLR-only=' + N(Group.ClrOnly)
+  );
+  Total.Passed := Total.Passed + Group.Passed;
+  Total.Failed := Total.Failed + Group.Failed;
+  Total.Blocked := Total.Blocked + Group.Blocked;
+  Total.Skipped := Total.Skipped + Group.Skipped;
+  Total.ClrOnly := Total.ClrOnly + Group.ClrOnly;
+end procedure;
+
+// Keep numeric and Boolean observations. Never include a user's strings or paths.
+public function Scalar(Value: string): string;
+begin
+  if (Value in ['true', 'false', 'None', '[]']) or (Parse.Float32(Value) is Ok(_)) then
+    return Value;
+  end if;
+
+  return '[redacted]';
+end function;
+
+// Classify a child failure without copying arbitrary stderr into the report.
+public function WindowFailure(Data: array of uint8): string;
+begin
+  const Text: string := case Utf8.Decode(Data) of
+    when Ok(const Content: string): Content;
+    when Error(_): '';
+  end case;
+  if Strings.IndexOf(Text, 'Cannot open a GUI test window') is Some(_) then
+    return 'Window creation failed. Check the display. Start Xvfb with -noreset for repeated windows.';
+  end if;
+
+  if Strings.IndexOf(Text, 'Expected a software window') is Some(_) then
+    return 'The SDK did not open a software window.';
+  end if;
+
+  return 'Check the last input, frame and assertion in the trace.';
+end function;
+
+// Read a string field from the installed SDK's JSON output.
+public function Field(Doc: Json.JsonDocument; At: int64; Key: string): string;
+begin
+  const Index: option of int64 := Json.Field(Doc, At, Key);
+  if Index is Some(_) then
+    case Doc.Nodes[Index.Unwrap()].Value of
+      when Json.JsonValue.StringValue(const Value: string):
+        return Value;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        return '';
+    end case;
+  end if;
+
+  return '';
+end function;
+
+// Four approved PNGs are specific to the Linux font stack.
+public function Outcome(Name: string; Status: string; Platform: string): string;
+begin
+  if (Platform <> 'linux') and (Status = 'passed') and Strings.EndsWith(
+    Name,
+    'MatchesReviewedLinuxFrame'
+  )
+  then
+    return 'skipped';
+  end if;
+
+  return Status;
+end function;
+
+procedure Failure(
+  Root: string;
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Project: string;
+  Name: string
+);
+begin
+  const Assertion: option of int64 := Json.Field(Doc, Index, 'assertion');
+  const Code: option of int64 := Json.Field(Doc, Index, 'exitCode');
+  if Code is Some(_) then
+    Line(Root, 'exit=' + Json.SerializeAt(Doc, Code.Unwrap()));
+  end if;
+
+  if Assertion is Some(_) then
+    const Position: int64 := Assertion.Unwrap();
+    const Source: string := Paths.Name(Field(Doc, Position, 'file'), Paths.NativeStyle());
+    const Location: option of int64 := Json.Field(Doc, Position, 'line');
+    if Location is Some(_) then
+      Line(Root, 'assertion=' + Source + ':' + Json.SerializeAt(Doc, Location.Unwrap()));
+    end if;
+
+    Line(
+      Root, 'expected=' + Scalar(Field(Doc, Position, 'expected')) + ' actual=' +
+        Scalar(Field(Doc, Position, 'actual'))
+    );
+  end if;
+
+  Note(Root, 'Reproduce with fpas test --jobs 1 --filter "' + Name + '" ' + Project);
+end procedure;
+
+// Read per-test outcomes. An empty selection or broken report must never pass.
+public function Suite(
+  Root: string;
+  Data: array of uint8;
+  Project: string;
+  Platform: string
+): Counts;
+begin
+  var ResultCounts: Counts := Counts();
+  const Parsed: result of (Json.JsonDocument, Json.ParseError) := Json.Parse(Data);
+  if Parsed is Error(_) then
+    return Counts(Failed := 1);
+  end if;
+  const Doc: Json.JsonDocument := Parsed.Unwrap();
+  const Tests: option of int64 := Json.Field(Doc, Doc.Root, 'tests');
+  if Tests is None then
+    return Counts(Failed := 1);
+  end if;
+
+  case Doc.Nodes[Tests.Unwrap()].Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      if Items.Length() = 0 then
+        return Counts(Failed := 1);
+      end if;
+
+      for Index: int64 in Items do
+        const Name: string := Field(Doc, Index, 'name');
+        const Status: string := Outcome(Name, Field(Doc, Index, 'status'), Platform);
+        Line(Root, Status + ' ' + Name);
+        case Status of
+          when 'passed':
+            ResultCounts.Passed := ResultCounts.Passed + 1;
+          when 'skipped':
+            ResultCounts.Skipped := ResultCounts.Skipped + 1;
+          else
+            ResultCounts.Failed := ResultCounts.Failed + 1;
+            Failure(Root, Doc, Index, Project, Name);
+        end case;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Counts(Failed := 1);
+  end case;
+
+  return ResultCounts;
+end function;
+
+end unit;
+

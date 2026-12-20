@@ -1,0 +1,376 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/file.md)
+
+unit Std.Io.Fs.File;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+uses Std.Text.Utf8 as Utf8;
+
+// Scoped reader for one open regular file. Bind it with `using const`.
+public type Reader = Native.Reader;
+
+// Scoped handle opened for writing. Update and creation modes also allow reads.
+public type Writer = Native.Reader;
+
+// Open directory used as the anchor of confined file opens.
+public type Root = Native.Reader;
+
+// Select how to open a writable regular file.
+public type WriteMode = enum
+  Update;
+  CreateNew;
+  Truncate;
+  Append;
+end enum;
+
+// Select how to handle a symbolic link in the final path segment.
+public type LinkPolicy = enum
+  Reject;
+  Follow;
+end enum;
+
+// Exclusive lock on a dedicated lock file. Bind it with `using const`.
+public type Lock = Native.FileLock;
+
+// Acquire the lock at Path immediately, creating the lock file if necessary.
+// Returns Busy if held. Keep the lock file at Path so all callers use the same entry.
+public function TryLock(Path: string): result of (Lock, Fs.IoError);
+begin
+  return Native.TryLock(Path, 0);
+end function;
+
+// Wait up to TimeoutMs for a lock. Return Busy on an immediate attempt or Timeout on expiry.
+public function LockWithin(Path: string; TimeoutMs: uint64): result of (Lock, Fs.IoError);
+begin
+  return Native.TryLock(Path, TimeoutMs);
+end function;
+
+// Open the regular file at Path at byte offset zero. Reject a final symbolic link.
+// Bind the successful reader with `using const` to close it at scope exit.
+public function OpenRead(Path: string): result of (Reader, Fs.IoError);
+begin
+  return Native.OpenFile(Path, 0);
+end function;
+
+// Open a regular file with an explicit policy for the final symbolic link.
+public function OpenReadWithLinks(Path: string; Links: LinkPolicy): result of (Reader, Fs.IoError);
+begin
+  return Native.OpenFile(
+    Path, if Links = LinkPolicy.Follow then
+      8
+    else
+      0
+    end if
+  );
+end function;
+
+function WriteAccess(Mode: WriteMode): uint64;
+begin
+  return case Mode of
+    when WriteMode.Update: 1;
+    when WriteMode.CreateNew: 2;
+    when WriteMode.Truncate: 3;
+    when WriteMode.Append: 4;
+  end case;
+end function;
+
+// Open a writable regular file. Update requires an existing file. CreateNew is exclusive.
+// Truncate creates or truncates. Append creates if missing and writes at the current end.
+public function OpenWrite(
+  Path: string;
+  Mode: WriteMode;
+  Links: LinkPolicy
+): result of (Writer, Fs.IoError);
+begin
+  const Flag: uint64 := if Links = LinkPolicy.Follow then
+    8
+  else
+    0
+  end if;
+  return Native.OpenFile(Path, WriteAccess(Mode) + Flag);
+end function;
+
+// Open a real directory as an anchor for OpenReadAt and OpenWriteAt. Use using const.
+public function OpenRoot(Path: string): result of (Root, Fs.IoError);
+begin
+  return Native.OpenFile(Path, 5);
+end function;
+
+// Open a slash-separated relative file below Base. Reject dot components and links.
+public function OpenReadAt(Base: Root; Relative: string): result of (Reader, Fs.IoError);
+begin
+  return Native.OpenUnder(Base, Relative, 0);
+end function;
+
+// Open a writable file below Base. Resolve each component relative to an opened directory.
+public function OpenWriteAt(
+  Base: Root;
+  Relative: string;
+  Mode: WriteMode
+): result of (Writer, Fs.IoError);
+begin
+  return Native.OpenUnder(Base, Relative, WriteAccess(Mode));
+end function;
+
+// Remove a file or the symbolic link itself below Base.
+public function DeleteAt(Base: Root; Relative: string): result of (boolean, Fs.IoError);
+begin
+  return Native.RootChange(Base, 1, Relative, '');
+end function;
+
+// Move an entry to an unused name below the same Base.
+public function MoveAt(
+  Base: Root;
+  Source: string;
+  Destination: string
+): result of (boolean, Fs.IoError);
+begin
+  return Native.RootChange(Base, 3, Source, Destination);
+end function;
+
+// Read up to MaxBytes (1 through 65536) from Input and advance its position.
+// An empty successful result means EOF. An invalid count returns Limit.
+public function ReadChunk(Input: Reader; MaxBytes: uint64): result of (array of uint8, Fs.IoError);
+begin
+  return Native.ReadChunk(Input, MaxBytes);
+end function;
+
+// A copyable borrow of a regular file. Join all tasks before the owner closes.
+public type FileChannel = record
+  Token: uint64;
+
+  // Read at a byte offset without moving the cursor. An empty result means EOF.
+  public function ReadAt(
+    Self: FileChannel;
+    Offset: uint64;
+    MaxBytes: uint64
+  ): result of (array of uint8, Fs.IoError);
+  begin
+    return Native.ReadAt(Self.Token, Offset, MaxBytes);
+  end function;
+
+  // Write one bounded prefix at a byte offset. Use disjoint ranges for concurrent writes.
+  public function WriteAt(
+    Self: FileChannel;
+    Offset: uint64;
+    Data: array of uint8
+  ): result of (uint64, Fs.IoError);
+  begin
+    return Native.WriteAt(Self.Token, Offset, Data);
+  end function;
+end record;
+
+// Borrow a regular file for positional transfers. Append handles cannot use explicit offsets.
+public function Share(Input: Reader): result of (FileChannel, Fs.IoError);
+begin
+  return Ok(FileChannel(Token := try Native.ShareFile(Input)));
+end function;
+
+// Return the open file's current byte size without changing Input's position.
+public function Size(Input: Reader): result of (uint64, Fs.IoError);
+begin
+  return Native.FileControl(Input, 0, 0);
+end function;
+
+// Return the current byte offset of Input.
+public function Position(Input: Reader): result of (uint64, Fs.IoError);
+begin
+  return Native.FileControl(Input, 1, 0);
+end function;
+
+// Set the byte offset of Input and return it. Seeking past EOF does not extend the file.
+public function Seek(Input: Reader; Offset: uint64): result of (uint64, Fs.IoError);
+begin
+  return Native.FileControl(Input, 2, Offset);
+end function;
+
+// Set the byte length of Output and return it. The current position stays unchanged.
+public function SetLength(Output: Writer; Length: uint64): result of (uint64, Fs.IoError);
+begin
+  return Native.FileControl(Output, 3, Length);
+end function;
+
+// Synchronize a writable file through Output and return Ok(true) when the host succeeds.
+public function Sync(Output: Writer): result of (boolean, Fs.IoError);
+begin
+  discard try Native.FileControl(Output, 4, 0);
+  return Ok(true);
+end function;
+
+// Write up to the first 65536 bytes of Data through Output. Return the written byte count.
+public function WriteChunk(Output: Writer; Data: array of uint8): result of (uint64, Fs.IoError);
+begin
+  return Native.HandleWrite(Output, Data);
+end function;
+
+// Write all Data through Output, one bounded block at a time. Return the total byte count.
+public function WriteAll(Output: Writer; Data: array of uint8): result of (uint64, Fs.IoError);
+begin
+  var Offset: int64 := 0;
+  while Offset < Data.Length() do
+    const Count: int64 := if Data.Length() - Offset > 65536 then
+      65536
+    else
+      Data.Length() - Offset
+    end if;
+    const Written: uint64 := try WriteChunk(Output, Native.SliceBytes(Data, Offset, Count));
+    if Written <> cast Count as uint64 then
+      return Error(Fs.IoError.Other);
+    end if;
+
+    Offset := Offset + Count;
+  end while;
+
+  return Ok(cast Offset as uint64);
+end function;
+
+// Read the regular file at `Path` and return its bytes or an I/O error.
+public function ReadBytes(Path: string): result of (array of uint8, Fs.IoError);
+begin
+  return Fs.ReadBytes(Path);
+end function;
+
+// Reads UTF-8 text from a regular file. Returns InvalidText for invalid UTF-8.
+// `Path` selects the file. Returns the text on success or an I/O error.
+//
+// Save this example as read-text.fpas and create input.txt.
+// Build with `fpas build read-text.fpas ./read-text`, then start `./read-text`.
+//
+// ```pascal
+// program ReadFile;
+//
+// uses Std.Io.Fs.File as File; uses Std.Console as Console; uses Std.Process as Process;
+//
+// begin
+//   case File.ReadText('input.txt') of
+//     when Ok(const Text: string): Console.Write(Text);
+//     when Error(_):
+//       Console.WriteErrorLn('Cannot read input.txt as UTF-8.');
+//       Process.SetExitCode(1);
+//   end case;
+// end;
+// end program;
+// ```
+public function ReadText(Path: string): result of (string, Fs.IoError);
+begin
+  const Data: array of uint8 := try ReadBytes(Path);
+  case Utf8.Decode(Data) of
+    when Ok(const Text: string):
+      return Ok(Text);
+    when Error(_):
+      return Error(Fs.IoError.InvalidText);
+  end case;
+end function;
+
+// Write `Data` to `Path`, creating or replacing the file. Return the byte count or an I/O error.
+public function WriteBytes(Path: string; Data: array of uint8): result of (uint64, Fs.IoError);
+begin
+  return Fs.WriteBytes(Path, Data);
+end function;
+
+// Encode `Text` as UTF-8 at `Path`, creating or replacing the file. Return the byte count or an I/O
+// error.
+public function WriteText(Path: string; Text: string): result of (uint64, Fs.IoError);
+begin
+  return WriteBytes(Path, Text.ToUtf8Bytes());
+end function;
+
+// Atomically replace the regular file at `Path` with `Data` and preserve its permissions.
+// Return the byte count or an I/O error.
+public function ReplaceBytes(Path: string; Data: array of uint8): result of (uint64, Fs.IoError);
+begin
+  return Native.ReplaceBytes(Path, Data);
+end function;
+
+// Create a new file at `Path` with `Data`. Return the byte count or an I/O error.
+public function CreateBytes(Path: string; Data: array of uint8): result of (uint64, Fs.IoError);
+begin
+  return Native.CreateBytes(Path, Data);
+end function;
+
+// Publish a synchronized new regular file. Returns AlreadyExists for an occupied path.
+public function CreateBytesDurable(
+  Path: string;
+  Data: array of uint8
+): result of (uint64, Fs.IoError);
+begin
+  return Native.CreateBytesDurable(Path, Data);
+end function;
+
+// Synchronize Data and atomically replace the existing regular file, preserving its permissions.
+public function ReplaceBytesDurable(
+  Path: string;
+  Data: array of uint8
+): result of (uint64, Fs.IoError);
+begin
+  return Native.ReplaceBytesDurable(Path, Data);
+end function;
+
+// Create a new empty file at `Path`. Return `Ok(0)` on success or an I/O error.
+public function Create(Path: string): result of (uint64, Fs.IoError);
+begin
+  return CreateBytes(Path, []);
+end function;
+
+// Append `Data` to the file at `Path`, creating it if needed. Return the appended byte count or an
+// I/O error.
+public function AppendBytes(Path: string; Data: array of uint8): result of (uint64, Fs.IoError);
+begin
+  return Native.AppendBytes(Path, Data);
+end function;
+
+// Append all Data and synchronize the open file before returning its byte count.
+public function AppendBytesDurable(
+  Path: string;
+  Data: array of uint8
+): result of (uint64, Fs.IoError);
+begin
+  using const Output: Native.Reader := try OpenWrite(Path, WriteMode.Append, LinkPolicy.Reject);
+  const Written: uint64 := try WriteAll(Output, Data);
+  discard try Sync(Output);
+  return Ok(Written);
+end function;
+
+// Append `Text` as UTF-8 to the file at `Path`, creating it if needed. Return the appended byte
+// count or an I/O error.
+public function AppendText(Path: string; Text: string): result of (uint64, Fs.IoError);
+begin
+  return AppendBytes(Path, Text.ToUtf8Bytes());
+end function;
+
+// Copy the regular file at `Source` to a new file at `Destination`. Return `Ok(true)` or an I/O
+// error.
+public function Copy(Source: string; Destination: string): result of (boolean, Fs.IoError);
+begin
+  return Native.CopyFile(Source, Destination, 0);
+end function;
+
+// Copy the regular file at `Source` to `Destination`, allowing replacement. Return `Ok(true)` or an
+// I/O error.
+public function CopyReplacing(Source: string; Destination: string): result of (boolean, Fs.IoError);
+begin
+  return Native.CopyFile(Source, Destination, 1);
+end function;
+
+// Rename `Source` to an unused `Destination` on the same filesystem. Return `Ok(true)` or an I/O
+// error.
+public function Move(Source: string; Destination: string): result of (boolean, Fs.IoError);
+begin
+  return Native.MoveEntry(Source, Destination, 0);
+end function;
+
+// Rename `Source` to `Destination` on the same filesystem, allowing replacement. Return `Ok(true)`
+// or an I/O error.
+public function MoveReplacing(Source: string; Destination: string): result of (boolean, Fs.IoError);
+begin
+  return Native.MoveEntry(Source, Destination, 1);
+end function;
+
+// Unlink the file or symbolic link at `Path`. Return `Ok(true)` or an I/O error.
+public function Delete(Path: string): result of (boolean, Fs.IoError);
+begin
+  return Native.DeleteFile(Path);
+end function;
+
+end unit;
+

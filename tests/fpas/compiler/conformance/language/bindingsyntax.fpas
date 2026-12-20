@@ -1,0 +1,49 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.BindingSyntax;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('X + 2', 'Expected := in a record update')
+@Test.InlineData('X = 2', 'Expected := in a record update')
+@Test.InlineData('X 1 2', 'Expected := in a record update')
+@Test.InlineData('X := var P.X', 'Expected an expression, found var')
+@Test.InlineData('X := Item := 2', 'Unexpected := after a binding value')
+procedure RejectsInvalidFieldUpdates(Field: string; Reason: string);
+begin
+  Harness.RejectSource(
+    'program Fixture; type Point = record X: int64 := 1; end record;'#10
+    'begin var P: Point := Point(); discard P with ' + Field + '; end with; end; end program;',
+    ['FP1300: ' + Reason]
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsRepeatedArgumentLabels();
+begin
+  Harness.RejectSource(
+    'program Fixture; procedure Use(Value: int64); begin null; end procedure;'#10
+    'begin Use(Value := Item := 2); end; end program;',
+    ['FP1300: Unexpected := after a binding value']
+  );
+end procedure;
+
+@Test.Fact
+procedure AcceptsNamedBorrowsAndExpressionsInUpdates();
+begin
+  Harness.RunSource(
+    'program Fixture; type Point = record X: int64 := 1; end record;'#10
+    'procedure Add(var Value: int64); begin Value := Value + 1; end procedure;'#10
+    'begin var P: Point := Point(); Add(Value := var P.X);'#10
+    '  const Q: Point := P with X := P.X + 1; end with;'#10
+    '  if (P.X <> 2) or (Q.X <> 3) then panic(''Unexpected update''); end if;'#10
+    'end; end program;',
+    0, '', []
+  );
+end procedure;
+
+end unit;
+

@@ -1,0 +1,255 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#tests)
+
+unit Tests.Fpas.Std.Net.Http.Deadlines;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Net.Dns as Dns;
+uses Std.Net.Http as Http;
+uses Std.Net.Sockets as Net;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Std.Net.Http.Server as Server;
+
+function Produce(
+  Data: array of uint8;
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, Http.HttpError);
+begin
+  return Ok(Data);
+end function;
+
+function Consume(
+  Keep: boolean;
+  Info: Http.ResponseHead;
+  Data: array of uint8
+): result of (boolean, Http.HttpError);
+begin
+  return Ok(Keep);
+end function;
+
+function Client(
+  Port: uint16;
+  During: Http.Stage;
+  Cancel: boolean
+): result of (Http.ResponseHead, Http.HttpError);
+begin
+  const Ms: uint64 := if Cancel then
+    10000
+  elsif During = Http.Stage.SecureConnect then
+    1500
+  else
+    400
+  end if;
+  const Url: string := if During = Http.Stage.SecureConnect then
+    'https://localhost:' + Format.UInt64(cast Port as uint64, Format.Radix.Decimal) + '/'
+  else
+    Server.Url(Port, '/')
+  end if;
+  const Upload: boolean := During = Http.Stage.Upload;
+  var Block: string := 'x';
+  while Block.Length() < 16384 do
+    Block := Block + Block;
+  end while;
+  const Frame: Http.BodyMode := if Upload then
+    Http.BodyMode.Fixed(1073741824)
+  else
+    Http.BodyMode.NoBody
+  end if;
+  return Http.Exchange(
+    Http.Request(Url := Url), Frame, Block.ToUtf8Bytes(), Produce, true, Consume,
+    Http.Options(
+      ConnectTimeoutMs := Ms,
+      IdleTimeoutMs := Ms,
+      TotalTimeoutMs := None,
+      MaxBodyBytes := None
+    )
+  );
+end function;
+
+function Stall(
+  Scope: Tasks.Scope;
+  During: Http.Stage;
+  Cancel: boolean
+): result of (boolean, Net.SocketError);
+begin
+  const Address: string := if During = Http.Stage.SecureConnect then
+    Dns.Resolve('localhost').Unwrap()[0]
+  else
+    '127.0.0.1'
+  end if;
+  using const Listener: Net.TcpListener := try Net.ListenTcp(
+    Net.Endpoint(Address := Address, Port := 0)
+  );
+  const Port: uint16 := try Net.LocalPort(Listener);
+  const Worker: Tasks.Handle of (Http.ResponseHead, Http.HttpError) := Tasks.Start(
+    Scope, function(): result of (Http.ResponseHead, Http.HttpError) begin
+      return Client(Port, During, Cancel);
+    end function
+  );
+  using const Peer: Net.TcpStream := try Net.Accept(Listener, 4000);
+  const First: array of uint8 := try Net.Read(Peer, 1024, 4000);
+  Assert.IsTrue(First.Length() > 0);
+  if During = Http.Stage.Body then
+    const Head: array of uint8 := 'HTTP/1.1 200 OK'#13#10'Content-Length: 1'#13#10#13#10.ToUtf8Bytes();
+    Assert.Equal(cast Head.Length() as uint64, Net.Write(Peer, Head, 4000).Unwrap());
+  end if;
+
+  if Cancel then
+    discard Timers.Sleep(Time.FromMilliseconds(100)).Unwrap();
+    Assert.IsTrue(Tasks.Poll(Worker) is Tasks.Status.Running);
+    const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+    Tasks.Cancel(Worker);
+    Assert.IsTrue(Tasks.Join(Worker) is None);
+    Assert.IsTrue(Tasks.Poll(Worker) is Tasks.Status.Cancelled);
+    Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() - Start < 2000);
+  else
+    const Kind: Http.Budget := if During = Http.Stage.SecureConnect then
+      Http.Budget.Connect
+    else
+      Http.Budget.Idle
+    end if;
+    const Expected: result of (Http.ResponseHead, Http.HttpError) := Error(
+      Http.HttpError.Timeout(During, Kind)
+    );
+    Assert.Equal(Expected, Tasks.Join(Worker).Unwrap());
+  end if;
+
+  return Ok(true);
+end function;
+
+procedure Check(During: Http.Stage; Cancel: boolean);
+begin
+  Assert.IsTrue(
+    Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+        return Stall(Scope, During, Cancel);
+      end function, 1
+    ).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+procedure HandshakeWait();
+begin
+  Check(Http.Stage.SecureConnect, true);
+  Check(Http.Stage.SecureConnect, false);
+end procedure;
+
+@Test.Fact
+procedure UploadWait();
+begin
+  Check(Http.Stage.Upload, true);
+  Check(Http.Stage.Upload, false);
+end procedure;
+
+@Test.Fact
+procedure HeaderWait();
+begin
+  Check(Http.Stage.Headers, true);
+  Check(Http.Stage.Headers, false);
+end procedure;
+
+@Test.Fact
+procedure BodyWait();
+begin
+  Check(Http.Stage.Body, true);
+  Check(Http.Stage.Body, false);
+end procedure;
+
+@Test.Fact
+procedure RejectsMissingBufferedLimitsAndZeroIntervals();
+begin
+  const Request: Http.Request := Http.Request(Url := 'http://127.0.0.1:1/');
+  for Policy: Http.Options in [
+    Http.Options(MaxBodyBytes := None), Http.Options(TotalTimeoutMs := None),
+    Http.Options(IdleTimeoutMs := 0), Http.Options(ConnectTimeoutMs := 0)
+  ] do
+    Assert.IsTrue(Http.Send(Request, [], Policy) is Error(Http.HttpError.InvalidOptions));
+  end for;
+end procedure;
+
+const RequestHead: string := 'GET / HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10'Connection: close'#13#10#13#10;
+
+function Slow(
+  Fail: boolean;
+  Info: Http.ResponseHead;
+  Data: array of uint8
+): result of (boolean, Http.HttpError);
+begin
+  discard Timers.Sleep(Time.FromMilliseconds(300)).Unwrap();
+  if Fail then
+    return Error(Http.HttpError.InvalidHeader);
+  end if;
+
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure CallbackTimeIsNotProgressAndErrorsSurvive();
+begin
+  const Reply: Server.Step := Server.Step(
+    Expected := RequestHead,
+    Parts := ['HTTP/1.1 200 OK'#13#10'Content-Length: 1'#13#10#13#10'x']
+  );
+  Server.Execute(
+    [Reply, Reply], procedure(Port: uint16) begin
+      for Fail: boolean in [true, false] do
+        const Answer: result of (Http.ResponseHead, Http.HttpError) := Http.Exchange(
+          Http.Request(Url := Server.Url(Port, '/')), Http.BodyMode.NoBody,
+          'x'.ToUtf8Bytes(), Produce, Fail, Slow, Http.Options(IdleTimeoutMs := 150)
+        );
+        if Fail then
+          Assert.IsTrue(Answer is Error(Http.HttpError.InvalidHeader));
+        else
+          Assert.IsTrue(Answer = Error(Http.HttpError.Timeout(Http.Stage.Body, Http.Budget.Idle)));
+        end if;
+      end for;
+    end procedure
+  );
+end procedure;
+
+@Test.Fact
+procedure ZeroPayloadLimitAcceptsOnlyEmptyMessages();
+begin
+  Server.Execute(
+    [
+      Server.Step(
+        Expected := RequestHead,
+        Parts := ['HTTP/1.1 200 OK'#13#10'Content-Length: 0'#13#10#13#10]
+      ),
+      Server.Step(Expected := RequestHead, Parts := ['HTTP/1.1 200 OK'#13#10#13#10'x'])
+    ], procedure(Port: uint16) begin
+      const Request: Http.Request := Http.Request(Url := Server.Url(Port, '/'));
+      const Policy: Http.Options := Http.Options(MaxBodyBytes := Some(0));
+      Assert.IsTrue(Http.Send(Request, [], Policy) is Ok(_));
+      Assert.IsTrue(Http.Send(Request, [], Policy) is Error(Http.HttpError.BodyLimit));
+    end procedure
+  );
+end procedure;
+
+@Test.Fact
+procedure RedirectsShareTheOriginalDeadline();
+begin
+  const Redirect: Server.Step := Server.Step(
+    Expected := RequestHead, DelayMs := 300,
+    Parts := ['HTTP/1.1 302 Found'#13#10'Location: /'#13#10#13#10]
+  );
+  Server.Execute(
+    [Redirect, Server.Step(Expected := RequestHead, Parts := [], Hold := true)],
+    procedure(Port: uint16) begin
+      const Answer: result of (Http.Response, Http.HttpError) := Http.Send(
+        Http.Request(Url := Server.Url(Port, '/')), [],
+        Http.Options(TotalTimeoutMs := Some(700), IdleTimeoutMs := 550)
+      );
+      Assert.IsTrue(Answer = Error(Http.HttpError.Timeout(Http.Stage.Headers, Http.Budget.Total)));
+    end procedure
+  );
+end procedure;
+
+end unit;
+

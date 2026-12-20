@@ -1,0 +1,159 @@
+// [Documentation](../../../docs/app-chrome.md)
+
+unit Pages.Desktop.View;
+
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Desktop.Editor as Editor;
+uses Pages.Desktop.State as S;
+uses Pages.Desktop.Workspace as Workspace;
+uses Shared.Sections as G;
+
+type Node = Gui.View of S.Message;
+
+function Title(): Node;
+  function Tool(Id: string; Icon: string; Hint: string): Node;
+  begin
+    return Node.IconButton(Id, Icon, Hint, S.Message.Edit(D.Event.Invoke(Id)));
+  end function;
+
+begin
+  return Node.Container(
+    L.BoxOptions(
+      Width := L.Extent.Fill,
+      Flow := L.Flow.Row,
+      Background := L.Color.Theme(L.ColorRole.Surface)
+    ),
+    [
+      Node.Container(
+        L.BoxOptions(
+          Width := L.Extent.Fixed(162.0),
+          Background := L.Color.Theme(L.ColorRole.SurfaceMuted)
+        ),
+        [
+          Node.TitleBar(
+            'desktop-title-side',
+            [],
+            Nav.TitleBarStyle(
+              Title := 'Workspace',
+              Icon := Icons.Layers,
+              Border := false,
+              WindowButtons := false
+            )
+          ),
+          Node.Container(
+            L.BoxOptions(Padding := 12.0, Gap := 6.0),
+            [Node.Text('harbor_town'), Node.Text('market_square'), Node.Text('lighthouse')]
+          )
+        ]
+      ),
+      Node.Separator,
+      Node.Container(
+        L.BoxOptions(Width := L.Extent.Fill), [
+          Node.TitleBar(
+            'desktop-title-main',
+            [
+              Node.Spacer,
+              Tool('title-search', Icons.Search, 'Search'),
+              Tool('title-share', Icons.Share, 'Share'),
+              Tool('title-more', #57526, 'More')
+            ],
+            Nav.TitleBarStyle(Title := 'harbor_town', WindowButtons := false)
+          ),
+          Node.Container(
+            L.BoxOptions(Padding := 16.0),
+            [
+              Node.Text(
+                'With CustomTitleBar on Windows, drag the window title bar to move the window. Double-click to maximize it.'
+              )
+            ]
+          )
+        ]
+      )
+    ]
+  );
+end function;
+
+function Host(M: S.Model): Node;
+  function Button(Id: string; Label: string; Op: D.Request): Node;
+  begin
+    return Node.Button(Id, Label, S.Message.Request(Op), M.Pending is None);
+  end function;
+
+begin
+  return Node.Container(
+    L.BoxOptions(
+      Width := L.Extent.Fill,
+      Padding := 16.0,
+      Gap := 12.0,
+      Background := L.Color.Theme(L.ColorRole.Surface)
+    ),
+    [
+      G.Line(
+        [
+          Button('desktop-maximize', 'Maximize window', D.Request.Maximize),
+          Button('desktop-minimize', 'Minimize', D.Request.Minimize),
+          Button('desktop-restore', 'Restore', D.Request.Restore),
+          Button('desktop-move', 'Move to 120, 120', D.Request.Move(120, 120)),
+          Button('desktop-placement', 'Read placement', D.Request.ReadPlacement)
+        ], 8.0
+      ),
+      Node.Text(M.Placement), Node.Text(S.SamplePath),
+      G.Line(
+        [
+          Button('desktop-copy-path', 'Copy path', D.Request.Copy(S.SamplePath)),
+          Button('desktop-paste-text', 'Paste text', D.Request.Paste)
+        ],
+        8.0
+      ),
+      Node.Text(M.Pasted)
+    ]
+  );
+end function;
+
+// Build the five desktop examples from the current page model M.
+public function Sections(M: S.Model): array of Node;
+begin
+  return [
+    Node.Text('Menu bar, toolbar, document tabs and status bar around an editor.'),
+    Editor.View(M),
+    G.Section('Docking', 'Drag a tab to dock it, or drag a divider to resize its pane.'),
+    Workspace.View(M),
+    G.Section('Split view', 'Drag the divider between the two panes.'),
+    Node.Split(
+      'desktop-split',
+      L.SplitOptions(
+        Vertical := M.Width < 440.0,
+        Height := L.Extent.Fixed(128.0),
+        MinFirst := 96.0,
+        MinSecond := 120.0
+      ),
+      M.Ratio,
+      function(Value: float32): S.Message begin
+        return S.Message.Resize(Value);
+      end function,
+      [
+        Node.Container(
+          L.BoxOptions(Padding := 16.0, Background := L.Color.Theme(L.ColorRole.SurfaceMuted)),
+          [Node.Text('Notes')]
+        )
+      ],
+      [
+        Node.Container(
+          L.BoxOptions(Padding := 16.0, Background := L.Color.Theme(L.ColorRole.Surface)),
+          [Node.Text('Selected note')]
+        )
+      ]
+    ),
+    G.Section('Title bar', 'The top row of a window, with a segment over the sidebar.'),
+    Title(),
+    G.Section('Window and clipboard', ''), Host(M)
+  ];
+end function;
+
+end unit;
+

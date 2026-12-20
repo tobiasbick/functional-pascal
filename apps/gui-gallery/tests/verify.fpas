@@ -1,0 +1,173 @@
+// [Documentation](../docs/verification.md)
+
+program VerifyGallery;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+uses Tests.Verification.Report as Report;
+uses Tests.Verification.Runner as Runner;
+
+procedure Stress(S: Runner.Session; var Total: Report.Counts);
+begin
+  const Pilots: array of string := [
+    'selection', 'rust', 'model', 'reopen', 'language', 'hover', 'desktop', 'drawer', 'browse'
+  ];
+  for Round: int64 := 1 to 20 do
+    if not Runner.Windows(S, 'stress-' + Report.N(Round), Pilots, var Total) then
+      Total.Skipped := Total.Skipped + (21 - Round) * Pilots.Length();
+      return;
+    end if;
+  end for;
+  var Reverse: array of string := [];
+  for Item: string in Pilots do
+    Reverse := [Item] + Reverse;
+  end for;
+
+  discard Runner.Windows(S, 'reverse', Reverse, var Total);
+end procedure;
+
+procedure Verify(Mode: string; var S: Runner.Session; var Total: Report.Counts);
+begin
+  const Backend: string := if Process.Platform() = 'windows' then
+    'Win32'
+  else
+    'X11'
+  end if;
+  Report.Note(S.Root, 'mode=' + Mode + ' os=' + Process.Platform() + ' backend=headless');
+  if Mode in ['stress', 'full'] then
+    Report.Line(S.Root, 'window backend=' + Backend + ' renderer=software');
+  end if;
+
+  Report.Line(S.Root, 'contracts=tests/inventory/README.md + phase-4.md CLR=3a9e43eb6');
+  Report.Line(S.Root, 'motion=reduced unless changed by synthetic input, step=1/60s');
+  if not Runner.Prepare(var S) then
+    Total.Blocked := 1;
+    Process.SetExitCode(2);
+    return;
+  end if;
+
+  if (Mode = 'full') and not Runner.Compile(S, ['check', 'gui-gallery.workspace']) then
+    Total.Failed := 1;
+    return;
+  end if;
+
+  if not Runner.Compile(
+    S,
+    ['build', 'tests/window.fpasproj', Paths.Join(S.Bin, 'window.exe', Paths.NativeStyle())]
+  )
+  then
+    Total.Failed := 1;
+    return;
+  end if;
+
+  if not Runner.Available(S, 'headless') then
+    Report.Note(S.Root, 'blocked: SDK headless CUI probe failed');
+    Total.Blocked := 1;
+    Process.SetExitCode(2);
+    return;
+  end if;
+
+  if Mode = 'diagnostics' then
+    Runner.Suite(S, Mode, 'tests/diagnostics.fpasproj', 'Tests.Diagnostics', var Total);
+    return;
+  end if;
+
+  if Mode <> 'stress' then
+    Runner.Suite(S, 'fast', 'tests/fast.fpasproj', '', var Total);
+    if Mode = 'fast' then
+      return;
+    end if;
+  end if;
+
+  Report.Note(
+    S.Root,
+    'blocked: SDK RunWindow requires software, OS input injection is unavailable'
+  );
+  Total.Blocked := Total.Blocked + 2;
+  if Process.Platform() = 'linux' then
+    Report.Line(S.Root, 'skipped: Wayland requires a separate backend run');
+    Total.Skipped := Total.Skipped + 1;
+  end if;
+
+  if Mode = 'full' then
+    Total.ClrOnly := 2;
+    Report.Line(S.Root, 'CLR-only: both packaging contracts in tests/inventory/widgets.md');
+    Report.Line(S.Root, 'skipped: fourteen strict probes, run diagnostics separately');
+    Total.Skipped := Total.Skipped + 14;
+  end if;
+
+  if not Runner.Available(S, 'probe') then
+    Report.Note(S.Root, 'blocked: software window at scale 1 unavailable');
+    Total.Blocked := Total.Blocked + 1;
+    Process.SetExitCode(2);
+    return;
+  end if;
+
+  if Mode = 'stress' then
+    Stress(S, var Total);
+    return;
+  end if;
+  const Video: boolean := Runner.Available(S, 'ffmpeg');
+  discard Runner.Windows(S, 'software', [], var Total);
+  S.Scale := '1.25';
+  if Runner.Available(S, 'probe') then
+    discard Runner.Windows(S, 'high-dpi', [], var Total);
+  else
+    Report.Note(S.Root, 'blocked: display did not provide scale 1.25');
+    Total.Blocked := Total.Blocked + 1;
+  end if;
+
+  S.Scale := '1';
+  if not Video then
+    Report.Note(S.Root, 'blocked: FFmpeg is required for pixels');
+    Total.Blocked := Total.Blocked + 1;
+    Process.SetExitCode(2);
+    return;
+  end if;
+
+  if Runner.Compile(
+    S,
+    ['build', 'tests/reference.fpasproj', Paths.Join(S.Bin, 'reference.exe', Paths.NativeStyle())]
+  )
+    and Runner.Compile(
+    S,
+    ['build', 'gui-gallery.fpasproj', Paths.Join(S.Bin, 'gallery.exe', Paths.NativeStyle())]
+  )
+  then
+    Runner.Suite(S, 'pixels', 'gui-gallery.workspace', 'Tests.Pixels', var Total);
+  else
+    Total.Failed := Total.Failed + 1;
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() <> 1) or not (Args[0] in ['fast', 'full', 'stress', 'diagnostics']) then
+    Console.WriteLn('Usage: fpas run tests/verify.fpasproj -- fast|full|stress|diagnostics');
+    Process.SetExitCode(2);
+    return;
+  end if;
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  const Parent: string := Paths.Absolute('.temp-data').Unwrap();
+  discard Directory.CreateAll(Parent).Unwrap();
+  using const Evidence: Temp.Entry := Temp.CreateDirectory(Parent, 'verify-').Unwrap();
+  const Root: string := Temp.Keep(Evidence).Unwrap();
+  using const Images: Temp.Entry := Temp.CreateDirectory(Root, 'bin-').Unwrap();
+  Console.WriteLn('Evidence in .temp-data/' + Paths.Name(Root, Paths.NativeStyle()));
+  var S: Runner.Session := Runner.Session(Root := Root, Bin := Temp.Path(Images).Unwrap());
+  var Total: Report.Counts := Report.Counts();
+  Verify(Args[0], var S, var Total);
+  var Summary: Report.Counts := Report.Counts();
+  Report.Finish(Root, 'total', Start, Total, var Summary);
+  if Total.Failed > 0 then
+    Process.SetExitCode(1);
+  end if;
+end;
+
+end program;
+

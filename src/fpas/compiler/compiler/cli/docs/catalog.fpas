@@ -1,0 +1,380 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Docs.Catalog;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Scanner as Scan;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+uses Compiler.Source.Units.Builtins as BuiltinUnits;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+uses Compiler.Workspace.Store as Workspace;
+
+// One public declaration of a standard-library unit.
+public type Entry = record
+  // Documented spelling qualified by the unit, such as `Std.Console.WriteLn`.
+  public QualifiedName: string;
+  // Declaration spelling without the unit, such as `WriteLn`.
+  public Name: string;
+  // Declaration keyword or member kind (field, method, or variant).
+  public Kind: string;
+  // Import clause of the declaring unit.
+  public ImportClause: string;
+  // Declaration source without `public`. Types and constants include their full definition.
+  public Signature: string;
+  // Consecutive `//` documentation lines above the declaration.
+  public Comment: string;
+  // Fully qualified target of a named type alias. Empty for other declarations.
+  public AliasTarget: string := '';
+  // Declaration heading in the SDK source, or `None` for a compiler built-in.
+  public Place: option of Diagnostics.Location := None;
+end record;
+
+// Public declarations of one standard-library unit in source order.
+public type UnitListing = record
+  // Documented unit spelling, such as `Std.Io.Fs.File`.
+  public Name: string;
+  // Recommended import clause with the unit's last name part as alias.
+  public ImportClause: string;
+  // True when the compiler implements the unit without SDK source.
+  public Builtin: boolean := false;
+  // Public declarations in source order.
+  public Entries: array of Entry := [];
+  // Public fields, methods, and variants of the unit's own types, when requested.
+  public Members: array of Entry := [];
+end record;
+
+function SourceText(Start: int64; Past: int64): string;
+begin
+  return Text.Decode(Scan.SaveSource().Tokens, Start, Past);
+end function;
+
+// Return the first line of Value without its line break.
+public function FirstLine(Value: string): string;
+begin
+  var Line: string := '';
+  for Index: int64 := 0 to Value.Length() - 1 do
+    if (Value[Index] = #10) or (Value[Index] = #13) then
+      return Line;
+    end if;
+
+    Line := Line + cast Value[Index] as string;
+  end for;
+
+  return Line;
+end function;
+
+function ReadHeader(Heading: Syntax.Header; UnitKey: string): UnitListing;
+begin
+  if (Heading.Kind <> Nodes.FileKind.UnitFile) or (Heading.Name <> UnitKey) then
+    Scan.FailAt(Heading.Range.StartByte, 'Expected unit ' + UnitKey);
+  end if;
+
+  Scan.ScanFrom(Heading.Range.StartByte);
+  var UnitName: string := '';
+  var Alias: string := '';
+  repeat
+    const Separator: string := if UnitName = '' then
+      ''
+    else
+      '.'
+    end if;
+    Alias := SourceText(Scan.TokenStart, Scan.TokenPast());
+    UnitName := UnitName + Separator + Alias;
+    Scan.NextToken();
+    if not Scan.IsSymbol('.') then
+      break;
+    end if;
+
+    Scan.NextToken();
+  until false;
+
+  return UnitListing(Name := UnitName, ImportClause := 'uses ' + UnitName + ' as ' + Alias + ';');
+end function;
+
+function AliasTarget(Listing: UnitListing; Source: Syntax.SyntaxFile; Item: Nodes.Node): string;
+begin
+  if (Item.Tag <> Nodes.Kind.TypeAlias) or (Item.LastChild < 0) then
+    return '';
+  end if;
+  const Shape: Nodes.Node := Syntax.Read(Source.Tree, Item.LastChild);
+  if Shape.Tag <> Nodes.Kind.NamedType then
+    return '';
+  end if;
+  const Prefix: string := WithoutLastPart(Shape.Name);
+  if Prefix = '' then
+    return Listing.Name + '.' + Shape.Name;
+  end if;
+
+  for Import: Nodes.UsesItem in Source.Heading.UsesItems do
+    if Import.Alias = Prefix then
+      return Import.UnitName + '.' + LastPart(Shape.Name);
+    end if;
+  end for;
+
+  return '';
+end function;
+
+function HeadingToken(Source: Syntax.SyntaxFile; Item: Nodes.Node): Tokens.Token;
+begin
+  var Heading: Tokens.Token := Tokens.Read(Source.Document, Item.StartByte);
+  var Note: int64 := Item.FirstChild;
+  while Note >= 0 do
+    const Marker: Nodes.Node := Syntax.Read(Source.Tree, Note);
+    if Marker.Tag <> Nodes.Kind.Annotation then
+      break;
+    end if;
+
+    Heading := Tokens.Read(Source.Document, Marker.EndByte);
+    Note := Marker.NextSibling;
+  end while;
+
+  if Heading.Word = 'public' then
+    return Tokens.Read(Source.Document, Heading.Past);
+  end if;
+
+  return Heading;
+end function;
+
+procedure ReadMembers(
+  Source: Syntax.SyntaxFile;
+  Owner: Nodes.Node;
+  Parent: Entry;
+  var Members: List.Buffer of Entry
+);
+begin
+  if Parent.QualifiedName = 'Std.Io.Fs.IoError' then
+    for LabelText: string in BuiltinUnits.IoErrorNames do
+      List.Append(
+        var Members, Entry(
+          QualifiedName := Parent.QualifiedName + '.' + LabelText, Name := LabelText,
+          Kind := 'variant', ImportClause := Parent.ImportClause, Signature := LabelText + ';',
+          Comment := ''
+        )
+      );
+    end for;
+
+    return;
+  end if;
+
+  var Index: int64 := Owner.FirstChild;
+  while Index >= 0 do
+    const Child: Nodes.Node := Syntax.Read(Source.Tree, Index);
+    Index := Child.NextSibling;
+    if (Child.Tag <> Nodes.Kind.Variant) and not (Child.Exported
+      and (Child.Tag in [Nodes.Kind.Field, Nodes.Kind.Method]))
+    then
+      continue;
+    end if;
+
+    const Heading: Tokens.Token := HeadingToken(Source, Child);
+    const Past: int64 := if Child.SignaturePast < 0 then
+      Child.EndByte
+    else
+      Child.SignaturePast
+    end if;
+    const Kind: string := if Child.Tag = Nodes.Kind.Field then
+      'field'
+    elsif Child.Tag = Nodes.Kind.Variant then
+      'variant'
+    else
+      'method'
+    end if;
+    List.Append(
+      var Members, Entry(
+        QualifiedName := Parent.QualifiedName + '.' + Child.Name,
+        Name := Child.Name,
+        Kind := Kind,
+        ImportClause := Parent.ImportClause,
+        Signature := SourceText(Heading.At, Past),
+        Comment := Text.AttachedComment(Scan.Source, Child.StartByte, Scan.Source.Length()).Value,
+        Place := Some(Scan.PositionAt(Child.NameStart))
+      )
+    );
+  end while;
+end procedure;
+
+function ReadEntries(
+  Listing: UnitListing;
+  Source: Syntax.SyntaxFile;
+  IncludeMembers: boolean
+): UnitListing;
+begin
+  var Entries: array of Entry := [];
+  var Members: List.Buffer of Entry := List.Empty();
+  const Tree: Syntax.Pool := Source.Tree;
+  var Child: int64 := Syntax.Read(Tree, Source.Root).FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Item.NextSibling;
+    if not Item.Exported or (Item.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.CLibrary]) then
+      continue;
+    end if;
+
+    const Heading: Tokens.Token := HeadingToken(Source, Item);
+    const Past: int64 := if Item.SignaturePast < 0 then
+      Item.EndByte
+    else
+      Item.SignaturePast
+    end if;
+    var Signature: string := SourceText(Heading.At, Past);
+    if Item.Tag = Nodes.Kind.CImport then
+      Signature := Signature + ';';
+    end if;
+    const Member: string := SourceText(Item.NameStart, Item.NamePast);
+    var Target: string := AliasTarget(Listing, Source, Item);
+    if (Listing.Name = 'Std.Io.Fs') and (Member = 'IoError')
+      and (Target = 'Std.Io.Fs.Native.IoError')
+    then
+      Signature := 'type IoError = error'#10'  ' + Strings.Join(
+        BuiltinUnits.IoErrorNames,
+        ';'#10'  '
+      ) +
+        ';'#10'end error;';
+      Target := '';
+    end if;
+
+    const Current: Entry := Entry(
+      QualifiedName := Listing.Name + '.' + Member, Name := Member, Kind := Heading.Word,
+      ImportClause := Listing.ImportClause, Signature := Signature,
+      Comment := Text.AttachedComment(Scan.Source, Item.StartByte, Scan.Source.Length()).Value,
+      AliasTarget := Target, Place := Some(Scan.PositionAt(Heading.At))
+    );
+    Entries := Entries + [Current];
+    if IncludeMembers and (Heading.Word = 'type') then
+      ReadMembers(Source, Item, Current, var Members);
+    end if;
+  end while;
+
+  return Listing with
+    Entries := Entries;
+    Members := List.Finish(Members);
+  end with;
+end function;
+
+// Read the public declarations of UnitKey at Path through the SDK source store.
+// IncludeMembers also collects declarations nested inside public types.
+public function ReadUnit(
+  var Sdk: Workspace.Snapshot;
+  Path: string;
+  UnitKey: string;
+  IncludeMembers: boolean
+): UnitListing;
+requires (Path <> '') and (UnitKey <> '');
+begin
+  case Workspace.Parse(var Sdk, Path) of
+    when Some(const Source: Syntax.SyntaxFile):
+      case Source.Document.Failure of
+        when Some(const Issue: Diagnostics.Diagnostic):
+          Scan.FailWith(Issue);
+        when None:
+          null;
+      end case;
+
+      if Source.ParseDiagnostics.Length() > 0 then
+        Scan.FailWith(Source.ParseDiagnostics[0]);
+      end if;
+
+      Scan.RestoreSource(Source.Document);
+      return ReadEntries(ReadHeader(Source.Heading, UnitKey), Source, IncludeMembers);
+    when None:
+      panic(Diagnostics.ReportFile(
+        Path,
+        'Cannot read the SDK source for ' + UnitKey + ' at ' + Path +
+        '. Run fpas env to verify the SDK.'
+      ));
+  end case;
+end function;
+
+function FirstWord(Value: string): string;
+begin
+  var Word: string := '';
+  for Index: int64 := 0 to Value.Length() - 1 do
+    if Value[Index] = ' ' then
+      return Word;
+    end if;
+
+    Word := Word + cast Value[Index] as string;
+  end for;
+
+  return Word;
+end function;
+
+// Return the last dot-separated part of `Name`, such as `Console` for `Std.Console`.
+public function LastPart(Name: string): string;
+begin
+  var Part: string := '';
+  for Index: int64 := 0 to Name.Length() - 1 do
+    Part := if Name[Index] = '.' then
+      ''
+    else
+      Part + cast Name[Index] as string
+    end if;
+  end for;
+
+  return Part;
+end function;
+
+// Return `Name` without its last dot-separated part, such as `Std` for `Std.Console`.
+public function WithoutLastPart(Name: string): string;
+begin
+  var Head: string := '';
+  var Part: string := '';
+  for Index: int64 := 0 to Name.Length() - 1 do
+    if Name[Index] = '.' then
+      Head := Head + (if Head = '' then
+        ''
+      else
+        '.'
+      end if) + Part;
+      Part := '';
+    else
+      Part := Part + cast Name[Index] as string;
+    end if;
+  end for;
+
+  return Head;
+end function;
+
+// Return the listing of the public built-in unit named `UnitKey`, if any.
+public function FindBuiltin(UnitKey: string): option of UnitListing;
+requires UnitKey <> '';
+begin
+  const Item: BuiltinUnits.BuiltinUnit := try Arrays.Find(
+    BuiltinUnits.PublicUnits(),
+    function(Candidate: BuiltinUnits.BuiltinUnit): boolean begin
+      return Candidate.Key = UnitKey;
+    end function
+  );
+  const ImportClause: string := 'uses ' + Item.Name + ' as ' + LastPart(Item.Name) + ';';
+  const Entries: array of Entry := Arrays.Map(
+    Item.Routines,
+    function(Member: BuiltinUnits.BuiltinRoutine): Entry begin
+      return Entry(
+        QualifiedName := Item.Name + '.' + Member.Name,
+        Name := Member.Name,
+        Kind := FirstWord(Member.Signature),
+        ImportClause := ImportClause,
+        Signature := Member.Signature,
+        Comment := Member.Documentation
+      );
+    end function
+  );
+
+  return Some(
+    UnitListing(
+      Name := Item.Name,
+      ImportClause := ImportClause,
+      Builtin := true,
+      Entries := Entries
+    )
+  );
+end function;
+
+end unit;
+

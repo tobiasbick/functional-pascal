@@ -1,0 +1,99 @@
+// [Documentation](../../../docs/pascal/program-structure/runtime-archive.md#build-and-rebuild)
+
+unit Tests.Native.Toolchain.RuntimeEnvironment;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directories;
+uses Std.Io.Fs.File as Files;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Root: string := 'runtime sources';
+const ProcessSource: string := 'native/runtime/abi/process.fpas';
+const Marker: string := 'Mem.StoreU64(Words, cast 0 as uint64, cast Code as uint64);';
+
+function ArchivePath(Report: string): string;
+begin
+  const Document: Json.JsonDocument := Json.Parse(Report.ToUtf8Bytes()).Unwrap();
+  const Node: int64 := Json.Field(Document, Document.Root, 'runtimeArchive').Unwrap();
+  case Document.GetNode(Node).Value of
+    when Json.JsonValue.StringValue(const Path: string):
+      return Path;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected a runtime archive path');
+  end case;
+end function;
+
+procedure WriteExitOffset(Directory: string; Original: string; Offset: string);
+begin
+  Harness.Write(
+    Directory, Root + '/' + ProcessSource, Strings.Replace(
+      Original, Marker,
+      'Mem.StoreU64(Words, cast 0 as uint64, cast Code as uint64 + cast ' + Offset + ' as uint64);'
+    )
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure EnvironmentRuntimeBuildsAndRefreshesTheSameArchiveAsTheFlag();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Published: string := Harness.Join(Harness.Repository(), 'bin/runtime');
+  discard Directories.CopyTree(Published, Harness.Join(Work.Directory, Root)).Unwrap();
+  const Source: string := Files.ReadText(
+    Harness.Join(Work.Directory, Root + '/' + ProcessSource)
+  ).Unwrap();
+  Assert.ContainsText(Marker, Source);
+  WriteExitOffset(Work.Directory, Source, '5');
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program Main; uses Std.Process as Proc; begin Proc.SetExitCode(7); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"runtime-root","entries":["main.fpas"]}'
+  );
+
+  const Environment: dict of string to string := ['FPAS_RUNTIME_ROOT': './' + Root];
+  const CacheOptions: array of string := [
+    '--json',
+    '--progress',
+    'off',
+    '--runtime-cache-dir',
+    'runtime-cache'
+  ];
+  const Build: array of string := ['build', 'main.fpas', 'app.exe'] + CacheOptions;
+  const Info: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['env'] + CacheOptions, Environment, ['FPAS_STD_ROOT'], 0
+  );
+  const Archive: string := ArchivePath(Info.Output);
+  Assert.IsFalse(Fs.Exists(Archive).Unwrap());
+  discard Harness.CompilerWithEnv(Work.Directory, Build, Environment, ['FPAS_STD_ROOT'], 0);
+  Assert.IsTrue(Fs.Exists(Archive).Unwrap());
+  Assert.IsTrue(Fs.Exists(Archive + '.inputs').Unwrap());
+  Harness.Run(Work.Directory, 'app.exe', [], 12, '', []);
+
+  const Reused: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['runtime', 'build', '--runtime-root', '.' + '/' + Root] + CacheOptions,
+    ['FPAS_RUNTIME_ROOT': 'invalid runtime'], ['FPAS_STD_ROOT'], 0
+  );
+  Assert.ContainsText('"status":"reused"', Reused.Output);
+  Assert.Equal(Archive, ArchivePath(Reused.Output));
+
+  const Tested: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['test', 'suite.fpasproj'] + CacheOptions, Environment, ['FPAS_STD_ROOT'], 1
+  );
+  Assert.ContainsText('"exitCode":12', Tested.Output);
+
+  WriteExitOffset(Work.Directory, Source, '9');
+  discard Harness.CompilerWithEnv(Work.Directory, Build, Environment, ['FPAS_STD_ROOT'], 0);
+  Harness.Run(Work.Directory, 'app.exe', [], 16, '', []);
+end procedure;
+
+end unit;
+

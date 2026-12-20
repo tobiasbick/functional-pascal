@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "compiler-format",
+  "kind": "units",
+  "namespaces": ["Compiler.Cli.Format"],
+  "exports": ["Compiler.Cli.Format.Command", "Compiler.Cli.Format.Diff", "Compiler.Cli.Format.Input", "Compiler.Cli.Format.Sources", "Compiler.Cli.Format.Variants"],
+  "references": [
+    "compiler-cli.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-syntax.fpasproj",
+    "compiler-workspace.fpasproj"
+  ]
+}

@@ -1,0 +1,167 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#audit)
+
+unit Native.Runtime.Heap.Audit;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
+uses Native.Runtime.Heap.Counts as Counts;
+uses Native.Runtime.Heap.LargeObjects as LargeObjects;
+uses Native.Runtime.Heap.Pages as Pages;
+uses Native.Runtime.Index as Index;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Count an observed live reference to Target in Heap between the transfer and the next batch.
+// The release queue and all per-object drop counters must be empty at this point.
+@Rt.Routine
+public procedure Observe(Heap: Mem.Address; Target: Mem.Address);
+begin
+  if Target = Mem.NullAddress then
+    return;
+  end if;
+
+  if Index.Lookup(Heap, Mem.AddressBits(Target)) <> Target then
+    Counts.Fail(Mem.Text('reference outside the live heap'));
+  end if;
+  const Seen: uint64 := Mem.LoadU64(Target, Layout.ObjectDrops);
+  if Seen >= Mem.LoadU64(Target, Layout.ObjectStrong) then
+    Counts.Fail(Mem.Text('missing strong hold'));
+  end if;
+
+  Mem.StoreU64(Target, Layout.ObjectDrops, Seen + cast 1 as uint64);
+end procedure;
+
+// Check physical fields independently of the transfer code, including aliases in a dictionary
+// snapshot. Count only the base and the stored replacements, never the materialized contents.
+@Rt.Routine
+procedure Fields(Heap: Mem.Address; Item: Mem.Address);
+begin
+  const Shape: uint64 := Mem.LoadU64(Item, Layout.ObjectKind);
+  const Kind: uint64 := Shape and cast $ffffffff as uint64;
+  const Mask: uint64 := Mem.LoadU64(Item, Layout.ObjectReferences);
+  var Size: uint64 := Mem.LoadU64(Item, Layout.ObjectLength);
+  var Snapshot: boolean := false;
+  if Kind = Layout.KindDict then
+    const Used: uint64 := Snapshots.Words(Item);
+    if Used <> cast 0 as uint64 then
+      Size := Used;
+      Snapshot := true;
+    end if;
+  elsif Kind = Layout.KindReferenceArray then
+    if (Mem.LoadU8(Item, Layout.ObjectWeak) and cast 1 as uint8) <> cast 0 as uint8 then
+      if Size <> cast 0 as uint64 then
+        const Target: Mem.Address := Mem.LoadAddress(Item, Layout.ObjectFields);
+        if Index.Lookup(Heap, Mem.AddressBits(Target)) <> Target then
+          Counts.Fail(Mem.Text('dangling weak target'));
+        end if;
+      end if;
+
+      return;
+    end if;
+  elsif Mask = cast 0 as uint64 then
+    return;
+  elsif Size > cast 64 as uint64 then
+    Size := cast 64 as uint64;
+  end if;
+
+  var I: uint64 := 0;
+  while I < Size do
+    const Even: boolean := (I and cast 1 as uint64) = cast 0 as uint64;
+    const Strong: boolean := if Snapshot then
+      (I = cast 0 as uint64) or (Even and ((Shape and cast $200000000 as uint64) <>
+        cast 0 as uint64))
+    elsif Kind = Layout.KindDict then
+      (Shape and (cast $100000000 as uint64 shl (I and cast 1 as uint64))) <> cast 0 as uint64
+    elsif Kind = Layout.KindReferenceArray then
+      true
+    else
+      (Mask and (cast 1 as uint64 shl I)) <> cast 0 as uint64
+    end if;
+    if Strong then
+      Observe(Heap, Mem.LoadAddress(Item, Layout.ObjectFields + I * Layout.WordSize));
+    end if;
+
+    I := I + cast 1 as uint64;
+  end while;
+end procedure;
+
+@Rt.Routine
+function Inspect(Heap: Mem.Address; Item: Mem.Address; Compare: boolean): uint64;
+begin
+  if Compare then
+    const Strong: uint64 := Mem.LoadU64(Item, Layout.ObjectStrong);
+    if (Strong = cast 0 as uint64) or (Strong <> Mem.LoadU64(Item, Layout.ObjectDrops)) then
+      Counts.Fail(Mem.Text('unmatched strong hold'));
+    end if;
+
+    Mem.StoreU64(Item, Layout.ObjectDrops, cast 0 as uint64);
+  else
+    if (Mem.LoadU8(Item, Layout.ObjectState) <> cast 0 as uint8)
+      or (Mem.LoadAddress(Item, Layout.ObjectPending) <> Mem.NullAddress)
+    then
+      Counts.Fail(Mem.Text('unfinished transfer'));
+    end if;
+
+    Fields(Heap, Item);
+  end if;
+
+  return Mem.LoadU64(Item, Layout.ObjectBytes);
+end function;
+
+// Only audit mode visits all allocated slots. The regular release path follows zero counts.
+@Rt.Routine
+function Walk(Heap: Mem.Address; Compare: boolean): uint64;
+begin
+  const Allocator: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapObjects);
+  if Allocator = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+  var Total: uint64 := 0;
+  var List: uint64 := 0;
+  while List < cast 256 as uint64 do
+    var Page: Mem.Address := Mem.LoadAddress(Allocator, List);
+    while Page <> Mem.NullAddress do
+      const Bump: uint64 := Mem.LoadU64(Page, cast 40 as uint64);
+      const Width: uint64 := Mem.LoadU64(Page, cast 24 as uint64);
+      var Slot: uint64 := 0;
+      while Slot < Bump do
+        const Bits: uint64 := Mem.LoadU64(
+          Page,
+          cast 96 as uint64 + (Slot shr cast 6 as uint64) * Layout.WordSize
+        );
+        if (Bits and (cast 1 as uint64 shl (Slot and cast 63 as uint64))) <> cast 0 as uint64 then
+          const Block: Mem.Address := Addressing.At(Page, cast 384 as uint64 + Slot * Width);
+          Total := Total + Inspect(Heap, Block, Compare);
+        end if;
+
+        Slot := Slot + cast 1 as uint64;
+      end while;
+
+      Page := Mem.LoadAddress(Page, cast 0 as uint64);
+    end while;
+
+    List := List + Layout.WordSize;
+  end while;
+  var Large: Mem.Address := Pages.LargeHead(Allocator);
+  while Large <> Mem.NullAddress do
+    Total := Total + Inspect(Heap, Large, Compare);
+    Large := LargeObjects.Next(Large);
+  end while;
+
+  return Total;
+end function;
+
+// Verify all strong counts and the live byte total in Heap after recording the current roots.
+@Rt.Routine
+public procedure Check(Heap: Mem.Address);
+begin
+  if Walk(Heap, false) <> Mem.LoadU64(Heap, Layout.HeapLive) then
+    Counts.Fail(Mem.Text('live byte count mismatch'));
+  end if;
+
+  discard Walk(Heap, true);
+end procedure;
+
+end unit;
+

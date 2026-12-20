@@ -1,0 +1,563 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Dictionaries;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Comparison as Comparison;
+uses Native.Runtime.Comparison.Equality as Equality;
+uses Native.Runtime.Comparison.Hashing as Hashing;
+uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
+uses Native.Runtime.Dictionaries.Storage as Storage;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Owners as Owners;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function KeyMatches(
+  Heap: Mem.Address;
+  Stored: uint64;
+  Key: uint64;
+  Reference: boolean;
+  KeyFormat: uint64;
+  Selector: Mem.Address
+): boolean;
+begin
+  if KeyFormat <> cast 0 as uint64 then
+    return Equality.ScalarKey(KeyFormat, Stored) = Key;
+  end if;
+
+  if Selector <> Mem.NullAddress then
+    return Comparison.Typed(Heap, Stored, Key, Selector);
+  end if;
+
+  return (Stored = Key) or (Reference and Comparison.Equal(Heap, Stored, Key, true));
+end function;
+
+// Pack the matching flat key offset, or length for a miss, below the bucket number.
+@Rt.Routine
+function Locate(Heap: Mem.Address; Source: Mem.Address; Key: uint64): uint64;
+begin
+  const Dictionary: Mem.Address := Snapshots.Base(Source);
+  const Tag: uint64 := Objects.Tag(Dictionary);
+  const Reference: boolean := (Tag and cast 1 as uint64) <> cast 0 as uint64;
+  const Selector: Mem.Address := Mem.LoadAddress(Dictionary, Layout.ObjectReferences);
+  const KeyFormat: uint64 := Tag shr Layout.DictKeyShift;
+  const MatchKey: uint64 := if KeyFormat <> cast 0 as uint64 then
+    Equality.ScalarKey(KeyFormat, Key)
+  else
+    Key
+  end if;
+  const Length: uint64 := Mem.LoadU64(Dictionary, Layout.ObjectLength);
+  const Width: uint64 := Storage.IndexWidth(Dictionary);
+  if Width = cast 0 as uint64 then
+    var Position: uint64 := cast 0 as uint64;
+    while Position < Length do
+      const Match: uint64 := Objects.ReadField(Dictionary, Position);
+      if KeyMatches(Heap, Match, MatchKey, Reference, KeyFormat, Selector) then
+        return Position;
+      end if;
+
+      Position := Position + cast 2 as uint64;
+    end while;
+
+    return Length;
+  end if;
+
+  const StartBytes: uint64 := Storage.IndexBytes(Dictionary);
+  const Mask: uint64 := Width - cast 1 as uint64;
+  var Bucket: uint64 := Hashing.KeyHash(Heap, MatchKey, Reference, Selector) and Mask;
+  while true do
+    const Entry: uint64 := Storage.ReadBucket(Dictionary, StartBytes, Bucket);
+    if Entry = cast 0 as uint64 then
+      return (Bucket shl cast 32 as uint64) or Length;
+    end if;
+    const Offset: uint64 := Entry - cast 1 as uint64;
+    const Match: uint64 := Objects.ReadField(Dictionary, Offset);
+    if KeyMatches(Heap, Match, MatchKey, Reference, KeyFormat, Selector) then
+      return (Bucket shl cast 32 as uint64) or Offset;
+    end if;
+
+    Bucket := (Bucket + cast 1 as uint64) and Mask;
+  end while;
+end function;
+
+// Test membership of Key in a validated dictionary.
+@Rt.Routine
+public function Contains(Heap: Mem.Address; Dictionary: Mem.Address; Key: uint64): boolean;
+begin
+  return (Locate(
+    Heap,
+    Dictionary,
+    Key
+  ) and cast 4294967295 as uint64) <> Mem.LoadU64(Dictionary, Layout.ObjectLength);
+end function;
+
+// Resolve an existing key to its value slot.
+@Rt.Routine
+public function Slot(Heap: Mem.Address; Dictionary: Mem.Address; Key: uint64): uint64;
+begin
+  if Objects.Kind(Dictionary) <> Layout.KindDict then
+    Objects.Fail(cast 18 as uint64);
+  end if;
+  const Offset: uint64 := Locate(Heap, Dictionary, Key) and cast 4294967295 as uint64;
+  if Offset = Mem.LoadU64(Dictionary, Layout.ObjectLength) then
+    Objects.Fail(cast 19 as uint64);
+  end if;
+
+  return Offset + cast 1 as uint64;
+end function;
+
+@Rt.Routine
+procedure IndexKey(Dictionary: Mem.Address; Position: uint64; Probe: uint64);
+begin
+  const StartBytes: uint64 := Storage.IndexBytes(Dictionary);
+  if StartBytes <> cast 0 as uint64 then
+    Storage.WriteBucket(
+      Dictionary,
+      StartBytes,
+      Probe shr cast 32 as uint64,
+      Position + cast 1 as uint64
+    );
+  end if;
+end procedure;
+
+// Initialize Count words from Fields and return the displaced owner chain.
+@Rt.Routine
+public function Build(
+  Heap: Mem.Address;
+  Dictionary: Mem.Address;
+  Fields: Mem.Address;
+  Count: uint64
+): uint64;
+begin
+  Mem.StoreU64(Dictionary, Layout.ObjectLength, cast 0 as uint64);
+  var Discarded: Mem.Address := Mem.NullAddress;
+  var Position: uint64 := cast 0 as uint64;
+  while Position < Count do
+    const Key: uint64 := Mem.LoadU64(Fields, Position * Layout.WordSize);
+    const Probe: uint64 := Locate(Heap, Dictionary, Key);
+    const Offset: uint64 := Probe and cast 4294967295 as uint64;
+    if Offset = Mem.LoadU64(Dictionary, Layout.ObjectLength) then
+      Objects.WriteField(Dictionary, Offset, Key);
+      IndexKey(Dictionary, Offset, Probe);
+      Mem.StoreU64(Dictionary, Layout.ObjectLength, Offset + cast 2 as uint64);
+    elsif Objects.Owned(Dictionary) then
+      const Previous: Mem.Address := Objects.Get(
+        Heap,
+        Objects.ReadField(Dictionary, Offset + cast 1 as uint64)
+      );
+      Mem.StoreAddress(Owners.Owner(Previous), Layout.OwnerScopePrevious, Discarded);
+      Discarded := Previous;
+    end if;
+
+    Objects.WriteField(
+      Dictionary,
+      Offset + cast 1 as uint64,
+      Mem.LoadU64(Fields, (Position + cast 1 as uint64) * Layout.WordSize)
+    );
+    Position := Position + cast 2 as uint64;
+  end while;
+
+  return Mem.AddressBits(Discarded);
+end function;
+
+@Rt.Routine
+procedure RebuildIndex(Heap: Mem.Address; Dictionary: Mem.Address);
+begin
+  const Width: uint64 := Storage.IndexWidth(Dictionary);
+  if Width = cast 0 as uint64 then
+    return;
+  end if;
+
+  const StartBytes: uint64 := Storage.IndexBytes(Dictionary);
+  const Mask: uint64 := Width - cast 1 as uint64;
+  const Tag: uint64 := Objects.Tag(Dictionary);
+  const Reference: boolean := (Tag and cast 1 as uint64) <> cast 0 as uint64;
+  const Selector: Mem.Address := Mem.LoadAddress(Dictionary, Layout.ObjectReferences);
+  const KeyFormat: uint64 := Tag shr Layout.DictKeyShift;
+  const Length: uint64 := Mem.LoadU64(Dictionary, Layout.ObjectLength);
+  var Position: uint64 := cast 0 as uint64;
+  while Position < Length do
+    const RawKey: uint64 := Objects.ReadField(Dictionary, Position);
+    const Key: uint64 := if KeyFormat <> cast 0 as uint64 then
+      Equality.ScalarKey(KeyFormat, RawKey)
+    else
+      RawKey
+    end if;
+    var Bucket: uint64 := Hashing.KeyHash(Heap, Key, Reference, Selector) and Mask;
+    while Storage.ReadBucket(Dictionary, StartBytes, Bucket) <> cast 0 as uint64 do
+      Bucket := (Bucket + cast 1 as uint64) and Mask;
+    end while;
+
+    Storage.WriteBucket(Dictionary, StartBytes, Bucket, Position + cast 1 as uint64);
+    Position := Position + cast 2 as uint64;
+  end while;
+end procedure;
+
+@Rt.Routine
+function CopyIndex(Target: Mem.Address; Original: Mem.Address): boolean;
+begin
+  const Source: Mem.Address := Snapshots.Base(Original);
+  const Width: uint64 := Storage.IndexWidth(Target);
+  if (Width = cast 0 as uint64) or (Width <> Storage.IndexWidth(Source)) then
+    return false;
+  end if;
+
+  Mem.Copy(
+    Addressing.At(Objects.Fields(Target), Storage.IndexStart(Target) * Layout.WordSize),
+    Addressing.At(Objects.Fields(Source), Storage.IndexStart(Source) * Layout.WordSize),
+    Storage.IndexSize(Width)
+  );
+  return true;
+end function;
+
+@Rt.Routine
+function Prefix(Source: Mem.Address; Count: uint64): Mem.Address;
+begin
+  if Objects.Owned(Source) then
+    Objects.Fail(cast 6 as uint64);
+  end if;
+  const ResultObject: Mem.Address := Storage.Allocate(Count, false);
+  Objects.SetTag(ResultObject, Objects.Tag(Source));
+  Mem.StoreAddress(
+    ResultObject,
+    Layout.ObjectReferences,
+    Mem.LoadAddress(Source, Layout.ObjectReferences)
+  );
+  Mem.Copy(
+    Objects.Fields(ResultObject),
+    Objects.Fields(Snapshots.Base(Source)),
+    Mem.LoadU64(Source, Layout.ObjectLength) * Layout.WordSize
+  );
+  Snapshots.Apply(ResultObject, Source, Mem.LoadU64(Source, Layout.ObjectLength));
+  return ResultObject;
+end function;
+
+// Copy the entries and index of a non-owning dictionary.
+@Rt.Routine
+public function Clone(Heap: Mem.Address; Source: Mem.Address): Mem.Address;
+begin
+  const ResultObject: Mem.Address := Prefix(Source, Mem.LoadU64(Source, Layout.ObjectLength));
+  if not CopyIndex(ResultObject, Source) then
+    RebuildIndex(Heap, ResultObject);
+  end if;
+
+  Objects.ShareChildren(ResultObject);
+  return ResultObject;
+end function;
+
+@Rt.Routine
+function ReplaceAt(
+  Heap: Mem.Address;
+  Source: Mem.Address;
+  Key: uint64;
+  Value: uint64;
+  Probe: uint64
+): uint64;
+begin
+  const Offset: uint64 := Probe and cast 4294967295 as uint64;
+  const Length: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
+  const Added: boolean := Offset = Length;
+  const ResultObject: Mem.Address := Prefix(
+    Source, Length + (if Added then
+      cast 2 as uint64
+    else
+      cast 0 as uint64
+    end if)
+  );
+  // An equal key can have another representation, such as the other signed zero.
+  // Updating an entry keeps the original key, just as an in-place write does.
+  if Added then
+    Objects.WriteField(ResultObject, Offset, Key);
+  end if;
+
+  Objects.WriteField(ResultObject, Offset + cast 1 as uint64, Value);
+  if CopyIndex(ResultObject, Source) then
+    if Added then
+      IndexKey(ResultObject, Offset, Probe);
+    end if;
+  else
+    RebuildIndex(Heap, ResultObject);
+  end if;
+
+  Objects.ShareChildren(ResultObject);
+  return Mem.AddressBits(ResultObject);
+end function;
+
+// Store Value at Key in a consumed dictionary. Change an exclusive Source in place while its
+// capacity lasts. Share the base for a small set of changes to existing values. Copy the
+// entries for other shared updates and grow exclusive dictionaries geometrically.
+@Rt.Routine
+public function Update(Heap: Mem.Address; Source: Mem.Address; Key: uint64; Value: uint64): uint64;
+begin
+  if Objects.Kind(Source) <> Layout.KindDict then
+    Objects.Fail(cast 18 as uint64);
+  end if;
+
+  const Probe: uint64 := Locate(Heap, Source, Key);
+  const Offset: uint64 := Probe and cast 4294967295 as uint64;
+  const Length: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
+  if not Objects.Exclusive(Source) then
+    if (Offset < Length) and not Objects.Owned(Source) then
+      const Position: uint64 := Offset + cast 1 as uint64;
+      if Snapshots.Read(Source, Position) = Value then
+        return Mem.AddressBits(Source);
+      end if;
+
+      if Length >= cast 64 as uint64 then
+        const Changed: Mem.Address := Storage.Changed(Source, Position, Value);
+        if Changed <> Mem.NullAddress then
+          return Mem.AddressBits(Changed);
+        end if;
+      end if;
+    end if;
+
+    const Copy: uint64 := ReplaceAt(Heap, Source, Key, Value, Probe);
+    Objects.SetExclusive(Mem.AddressFromBits(Copy));
+    return Copy;
+  end if;
+
+  if Offset < Length then
+    Objects.WriteField(Source, Offset + cast 1 as uint64, Value);
+    return Mem.AddressBits(Source);
+  end if;
+
+  const Fits: boolean := Length + cast 2 as uint64 <= Storage.Capacity(Source);
+  const Target: Mem.Address := if Fits then
+    Source
+  else
+    Prefix(Source, Length * cast 2 as uint64 + cast 4 as uint64)
+  end if;
+  Objects.Changing(Target);
+  Mem.StoreU64(Objects.Fields(Target), Length * Layout.WordSize, Key);
+  Mem.StoreU64(Objects.Fields(Target), (Length + cast 1 as uint64) * Layout.WordSize, Value);
+  Mem.StoreU64(Target, Layout.ObjectLength, Length + cast 2 as uint64);
+  if Fits then
+    IndexKey(Target, Offset, Probe);
+  else
+    RebuildIndex(Heap, Target);
+  end if;
+
+  Objects.SetExclusive(Target);
+  return Mem.AddressBits(Target);
+end function;
+
+@Rt.Routine
+function TryGet(Heap: Mem.Address; Source: Mem.Address; Key: uint64): uint64;
+begin
+  if Objects.Owned(Source) then
+    Objects.Fail(cast 23 as uint64);
+  end if;
+  const Offset: uint64 := Locate(Heap, Source, Key) and cast 4294967295 as uint64;
+  const Count: uint64 := if Offset = Mem.LoadU64(Source, Layout.ObjectLength) then
+    cast 0 as uint64
+  else
+    cast 1 as uint64
+  end if;
+  const Variant: Mem.Address := Objects.Allocate(
+    Layout.KindVariant,
+    Count,
+    Count * Layout.WordSize
+  );
+  if Count <> cast 0 as uint64 then
+    Objects.SetTag(Variant, cast 1 as uint64);
+    Mem.StoreU64(
+      Variant,
+      Layout.ObjectReferences,
+      (Objects.Tag(Source) shr cast 1 as uint64) and cast 1 as uint64
+    );
+    Objects.WriteField(
+      Variant,
+      cast 0 as uint64,
+      Snapshots.Read(Source, Offset + cast 1 as uint64)
+    );
+  end if;
+
+  return Mem.AddressBits(Variant);
+end function;
+
+// Remove Key from Source in Heap and return the resulting dictionary.
+// Consumes permits an in-place change only when Source is also exclusive.
+@Rt.Routine
+public function Remove(
+  Heap: Mem.Address;
+  Source: Mem.Address;
+  Key: uint64;
+  Consumes: boolean
+): uint64;
+begin
+  if Objects.Kind(Source) <> Layout.KindDict then
+    Objects.Fail(cast 18 as uint64);
+  end if;
+
+  if Objects.Owned(Source) then
+    Objects.Fail(cast 6 as uint64);
+  end if;
+  const Probe: uint64 := Locate(Heap, Source, Key);
+  const Offset: uint64 := Probe and cast 4294967295 as uint64;
+  const Length: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
+  if Offset = Length then
+    return Mem.AddressBits(Source);
+  end if;
+
+  if Consumes and Objects.Exclusive(Source) then
+    const Width: uint64 := Storage.IndexWidth(Source);
+    const StartBytes: uint64 := Storage.IndexBytes(Source);
+    if Width <> cast 0 as uint64 then
+      const Mask: uint64 := Width - cast 1 as uint64;
+      const Tag: uint64 := Objects.Tag(Source);
+      const Reference: boolean := (Tag and cast 1 as uint64) <> cast 0 as uint64;
+      const Selector: Mem.Address := Mem.LoadAddress(Source, Layout.ObjectReferences);
+      const KeyFormat: uint64 := Tag shr Layout.DictKeyShift;
+      var Hole: uint64 := Probe shr cast 32 as uint64;
+      var Next: uint64 := (Hole + cast 1 as uint64) and Mask;
+      while true do
+        const Entry: uint64 := Storage.ReadBucket(Source, StartBytes, Next);
+        if Entry = cast 0 as uint64 then
+          break;
+        end if;
+        const RawKey: uint64 := Objects.ReadField(Source, Entry - cast 1 as uint64);
+        const EntryKey: uint64 := if KeyFormat <> cast 0 as uint64 then
+          Equality.ScalarKey(KeyFormat, RawKey)
+        else
+          RawKey
+        end if;
+        const Home: uint64 := Hashing.KeyHash(Heap, EntryKey, Reference, Selector) and Mask;
+        if ((Hole + Width - Home) and Mask) < ((Next + Width - Home) and Mask) then
+          Storage.WriteBucket(Source, StartBytes, Hole, Entry);
+          Hole := Next;
+        end if;
+
+        Next := (Next + cast 1 as uint64) and Mask;
+      end while;
+
+      Storage.WriteBucket(Source, StartBytes, Hole, cast 0 as uint64);
+    end if;
+
+    // Publish the old references once. The spans overlap, so move one pair at a time.
+    if (Objects.Tag(Source) and cast 3 as uint64) <> cast 0 as uint64 then
+      Objects.Changing(Source);
+    end if;
+    const NewLength: uint64 := Length - cast 2 as uint64;
+    const EndBytes: uint64 := Layout.ObjectFields + NewLength * Layout.WordSize;
+    var At: uint64 := Layout.ObjectFields + Offset * Layout.WordSize;
+    while At < EndBytes do
+      Mem.StoreU64(Source, At, Mem.LoadU64(Source, At + cast 16 as uint64));
+      Mem.StoreU64(Source, At + Layout.WordSize, Mem.LoadU64(Source, At + cast 24 as uint64));
+      At := At + cast 16 as uint64;
+    end while;
+
+    Mem.StoreU64(Source, EndBytes, cast 0 as uint64);
+    Mem.StoreU64(Source, EndBytes + Layout.WordSize, cast 0 as uint64);
+    Mem.StoreU64(Source, Layout.ObjectLength, NewLength);
+    if (Width <> cast 0 as uint64) and (Offset < NewLength) then
+      Storage.ShiftIndex(Source, StartBytes, Width, Offset);
+    end if;
+
+    return Mem.AddressBits(Source);
+  end if;
+
+  const ResultObject: Mem.Address := Storage.Allocate(Length - cast 2 as uint64, false);
+  Objects.SetTag(ResultObject, Objects.Tag(Source));
+  Mem.StoreAddress(
+    ResultObject,
+    Layout.ObjectReferences,
+    Mem.LoadAddress(Source, Layout.ObjectReferences)
+  );
+  const First: Mem.Address := Objects.Fields(ResultObject);
+  const Previous: Mem.Address := Objects.Fields(Snapshots.Base(Source));
+  const Split: uint64 := Offset * Layout.WordSize;
+  Mem.Copy(First, Previous, Split);
+  Mem.Copy(
+    Addressing.At(First, Split),
+    Addressing.At(Previous, Split + cast 2 as uint64 * Layout.WordSize),
+    (Length - Offset - cast 2 as uint64) * Layout.WordSize
+  );
+  Snapshots.Apply(ResultObject, Source, Offset);
+  RebuildIndex(Heap, ResultObject);
+  Objects.ShareChildren(ResultObject);
+  if Consumes then
+    Objects.SetExclusive(ResultObject);
+  end if;
+
+  return Mem.AddressBits(ResultObject);
+end function;
+
+// Read or update a dictionary in Heap using the entry's word arguments.
+@Rt.Entry('managed_dictionary')
+@Rt.Routine
+public function Run(Heap: Mem.Address; Operation: uint64; Arguments: Mem.Address): uint64;
+begin
+  const First: uint64 := Mem.LoadU64(Arguments, cast 0 as uint64);
+  const Second: uint64 := Mem.LoadU64(Arguments, Layout.WordSize);
+  if Operation = cast 1 as uint64 then
+    return Mem.AddressBits(Storage.Allocate(First, Second <> cast 0 as uint64));
+  end if;
+  const Dictionary: Mem.Address := Objects.Get(Heap, First);
+  if Objects.Kind(Dictionary) <> Layout.KindDict then
+    Objects.Fail(cast 18 as uint64);
+  end if;
+
+  if Operation = cast 2 as uint64 then
+    return Build(
+      Heap,
+      Dictionary,
+      Mem.AddressFromBits(Second),
+      Mem.LoadU64(Arguments, cast 16 as uint64)
+    );
+  end if;
+
+  if Operation = cast 3 as uint64 then
+    return if Contains(Heap, Dictionary, Second) then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if;
+  end if;
+
+  if Operation = cast 4 as uint64 then
+    return Slot(Heap, Dictionary, Second);
+  end if;
+
+  if Operation = cast 5 as uint64 then
+    if Second >= (Mem.LoadU64(Dictionary, Layout.ObjectLength) shr cast 1 as uint64) then
+      Objects.Fail(cast 20 as uint64);
+    end if;
+
+    return Objects.ReadField(Snapshots.Base(Dictionary), Second shl cast 1 as uint64);
+  end if;
+
+  if Operation = cast 6 as uint64 then
+    return Mem.AddressBits(Clone(Heap, Dictionary));
+  end if;
+
+  if Operation = cast 7 as uint64 then
+    return ReplaceAt(
+      Heap,
+      Dictionary,
+      Second,
+      Mem.LoadU64(Arguments, cast 16 as uint64),
+      Locate(Heap, Dictionary, Second)
+    );
+  end if;
+
+  if Operation = cast 8 as uint64 then
+    return TryGet(Heap, Dictionary, Second);
+  end if;
+
+  if Operation = cast 9 as uint64 then
+    return Remove(Heap, Dictionary, Second, false);
+  end if;
+
+  if Operation = cast 10 as uint64 then
+    return Snapshots.Read(Dictionary, Slot(Heap, Dictionary, Second));
+  end if;
+
+  Objects.Fail(cast 0 as uint64);
+  return cast 0 as uint64;
+end function;
+
+end unit;
+

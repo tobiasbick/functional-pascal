@@ -1,0 +1,36 @@
+// [Documentation](../README.md)
+
+program TuiGallery;
+
+uses Std.Process as Process;
+uses Std.Ui.Tui.Headless as Headless;
+uses Std.Ui.Tui.Host as Host;
+
+uses Gallery.App.Keys as GalleryKeys;
+uses Gallery.App.State as G;
+uses Gallery.App.Update as AppUpdate;
+uses Gallery.App.View as AppView;
+
+type Options = Headless.Options of (G.State, boolean);
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() > 1) or ((Args.Length() = 1) and not (Args[0] in ['home', 'grid'])) then
+    panic('Usage: tui-gallery [home|grid]');
+  end if;
+
+  const Keys: Headless.KeyHandler of (G.State, G.Msg) := Headless.KeyHandler(
+    MapKey := GalleryKeys.KeyInput
+  );
+  const Initial: G.State := G.State(Grid := (Args.Length() = 1) and (Args[0] = 'grid'));
+  discard Host.RunWithInput(
+    Initial,
+    AppUpdate.Update,
+    AppView.Screen,
+    Options(CloseOnQ := true),
+    Some(Keys)
+  ).Unwrap();
+end;
+
+end program;
+

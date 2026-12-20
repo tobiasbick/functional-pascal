@@ -1,0 +1,73 @@
+// [Documentation](../../../README.md#social-and-media)
+
+unit Pages.Social.Image;
+
+uses Std.Math as Math;
+uses Std.Ui.Gui.Disclosure as X;
+
+function Sine(Value: float32): float32;
+begin
+  return cast Math.Sin(cast Value as float64) as float32;
+end function;
+
+function Channel(Value: float32): uint8;
+begin
+  return cast Math.Floor(cast (Value * 255.0) as float64) as uint8;
+end function;
+
+function Picture(Color: boolean): X.Pixels;
+begin
+  var Data: array of uint8 := array.CreateFilled(640 * 400 * 4, 0);
+  for Col: int64 := 0 to 639 do
+    const U: float32 := (cast Col as float32) / 640.0;
+    const A: float32 := 0.5 + 0.1 * Sine(U * 6.0 + 0.6) + 0.03 * Sine(U * 23.0);
+    const B: float32 := 0.68 + 0.06 * Sine(U * 4.0 + 2.1) + 0.02 * Sine(U * 31.0);
+    for Y: int64 := 0 to 399 do
+      const V: float32 := (cast Y as float32) / 400.0;
+      var Red: float32 := 0.56 + V * 0.34;
+      var Green: float32 := 0.72 + V * 0.2;
+      var Blue: float32 := 0.88 + V * 0.06;
+      if V > B then
+        Red := 0.3 - (V - B) * 0.2;
+        Green := 0.45 - (V - B) * 0.25;
+        Blue := 0.3;
+      elsif V > A then
+        Red := 0.5;
+        Green := 0.6;
+        Blue := 0.62 - V * 0.08;
+      elsif ((U - 0.72) * (U - 0.72) * 15.4 + (V - 0.24) * (V - 0.24) * 6.0) < 0.024 then
+        Red := 1.0;
+        Green := 0.97;
+        Blue := 0.86;
+      end if;
+
+      if not Color then
+        Red := (Red * 0.3 + Green * 0.59 + Blue * 0.11) * 0.85 + 0.05;
+        Green := Red;
+        Blue := Red;
+      end if;
+      const At: int64 := (Y * 640 + Col) * 4;
+      Data[At] := Channel(Red);
+      Data[At + 1] := Channel(Green);
+      Data[At + 2] := Channel(Blue);
+      Data[At + 3] := 255;
+    end for;
+  end for;
+
+  return X.Pixels(Width := 640, Height := 400, Data := Data);
+end function;
+
+// Return the grayscale CUI landscape.
+public function Gray(): X.Pixels;
+begin
+  return Picture(false);
+end function;
+
+// Return the color CUI landscape.
+public function Day(): X.Pixels;
+begin
+  return Picture(true);
+end function;
+
+end unit;
+

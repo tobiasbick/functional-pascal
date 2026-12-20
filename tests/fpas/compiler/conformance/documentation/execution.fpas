@@ -1,0 +1,73 @@
+// [Documentation](../../../../../docs/pascal/program-structure/documentation-examples.md)
+
+unit Tests.Fpas.Compiler.Conformance.Documentation.Execution;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Settings(Directory: string): Child.StartOptions;
+begin
+  const Sdk: string := Paths.Parent(Harness.CompilerPath(), Paths.NativeStyle());
+  const Windows: boolean := Process.Platform() = 'windows';
+  const Name: string := if Windows then
+    'PATH'
+  else
+    'LD_LIBRARY_PATH'
+  end if;
+  const Separator: string := if Windows then
+    ';'
+  else
+    ':'
+  end if;
+  case Process.Environment(Name) of
+    when Ok(const Previous: string) if Previous <> '':
+      return Child.StartOptions(
+        WorkingDirectory := Directory, Environment := [Name: Sdk + Separator + Previous]
+      );
+    when Ok(_), Error(Fs.IoError.NotFound):
+      return Child.StartOptions(WorkingDirectory := Directory, Environment := [Name: Sdk]);
+    when Error(_):
+      panic('Cannot read ' + Name + ' for documentation examples');
+  end case;
+end function;
+
+// Run `ProgramPath` with `Args` in `Directory` and return its status and both output streams.
+// Limit the run to `TimeoutMs` milliseconds. Prefix failures with the example location `Here`.
+public function Capture(
+  Here: string;
+  Directory: string;
+  ProgramPath: string;
+  Args: array of string;
+  TimeoutMs: uint64
+): Child.RunOutput;
+requires (Directory <> '') and (ProgramPath <> '') and (TimeoutMs > 0);
+begin
+  case Child.RunWithOptions(
+    ProgramPath, Args, Settings(Directory),
+    Child.RunLimits(TimeoutMs := TimeoutMs)
+  ) of
+    when Ok(const Captured: Child.RunOutput):
+      return Captured;
+    when Error(Fs.IoError.Timeout):
+      panic(Here + 'Documentation example command timed out: ' + ProgramPath);
+    when Error(Fs.IoError.Limit):
+      panic(Here + 'Documentation example exceeded the output limit: ' + ProgramPath);
+    when Error(_):
+      panic(Here + 'Cannot launch or collect output from ' + ProgramPath);
+  end case;
+end function;
+
+// Run the published compiler with `Args` in `Directory` and return its captured output and status.
+// Use `Here` to identify the example if the command fails to start or exceeds its limits.
+public function Compiler(Here: string; Directory: string; Args: array of string): Child.RunOutput;
+requires Directory <> '';
+begin
+  return Capture(Here, Directory, Harness.CompilerPath(), Args, 120000);
+end function;
+
+end unit;
+

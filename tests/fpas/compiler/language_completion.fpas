@@ -1,0 +1,108 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program LanguageCompletion;
+
+const Earlier: int64 := 7;
+const Initialized: int64 := GetEarlier();
+const Deferred: function(): int64 := ReadLater;
+const Later: int64 := 35;
+const Wrap: function(Value: int64): option of int64 := Some;
+const Succeed: function(Value: int64): result of (int64, string) := Ok;
+const FailWith: function(Value: string): result of (int64, string) := Error;
+const DuringInitialization: option of int64 := Wrap(42);
+
+function GetEarlier(): int64;
+begin
+  return Earlier;
+end function;
+
+function ReadLater(): int64;
+begin
+  return Later;
+end function;
+
+function Apply(Wrapping: function(Input: int64): option of int64; Item: int64): option of int64;
+begin
+  return Wrapping(Item);
+end function;
+
+function WrapGeneric of T(Value: T): function(Item: T): option of T;
+begin
+  discard Value;
+  return Some;
+end function;
+
+function Branches(Value: int64): int64;
+begin
+  if Value = 0 then
+    return 0;
+  elsif Value < 0 then
+    return -1;
+  else
+    return 1;
+  end if;
+end function;
+
+function Cases(Choice: boolean): int64;
+begin
+  case Choice of
+    when true:
+      return 42;
+    when false:
+      return 0;
+  end case;
+end function;
+
+procedure Stop();
+begin
+  panic('abort');
+end procedure;
+
+function Aborts(): int64;
+begin
+  Stop();
+end function;
+
+function FixedLoop(): int64;
+begin
+  while true do
+    return 42;
+  end while;
+end function;
+
+function FixedBranch(): int64;
+begin
+  if true then
+    return 42;
+  end if;
+end function;
+
+function Spins(): int64;
+begin
+  repeat
+    null;
+  until false;
+end function;
+
+begin
+  const GenericWrap: function(Item: string): option of string := WrapGeneric('generic');
+  if (Initialized <> 7) or (Deferred() <> 35) then
+    panic('global initialization order');
+  end if;
+
+  if not (DuringInitialization is Some(42)) or not (Succeed(7) is Ok(7))
+    or not (FailWith('x') is Error('x')) or not (Apply(Some, 42) is Some(42))
+    or not (GenericWrap('text') is Some('text'))
+  then
+    panic('constructor callable');
+  end if;
+
+  if (Branches(-1) <> -1) or (Cases(true) <> 42)
+    or (FixedLoop() <> 42) or (FixedBranch() <> 42)
+  then
+    panic('function reachability');
+  end if;
+end;
+
+end program;
+

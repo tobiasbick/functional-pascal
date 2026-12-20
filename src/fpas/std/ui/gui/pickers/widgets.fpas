@@ -1,0 +1,354 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/pickers.md)
+
+unit Std.Ui.Gui.Pickers.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Layout.Native as Layout;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Pickers.Native as Native;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Selection as Selection;
+
+library Cui 'cui';
+
+function Finite(V: float32): boolean;
+begin
+  return (V - V) = 0.0;
+end function;
+
+function ItemTable of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Items: array of string
+): option of cpointer of cpointer of C.Char;
+begin
+  const Count: int64 := Items.Length();
+  // The wheel painter reads the pointer array after this procedure returns.
+  const Storage: option of cpointer of C.Untyped := Raw.FrameAlloc(Frame.Ui, C.ToSize(Count * 8));
+  if Storage is None then
+    Frame.Failure := Some('Could not allocate picker labels.');
+    return None;
+  end if;
+  const Labels: cpointer of cpointer of C.Char := C.Assume(Storage.Unwrap());
+
+  for I: int64 := 0 to Count - 1 do
+    const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Items[I]);
+    if Name is None then
+      return None;
+    end if;
+
+    C.Store(C.Offset(Labels, I), Name.Unwrap());
+  end for;
+
+  return Some(Labels);
+end function;
+
+// Choose several items with chips and checkboxes. Use Id for identity, Items for data, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
+public procedure MultiSelect of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Items: array of string;
+  Value: array of boolean;
+  Style: P.MultiStyle;
+  Change: function(Value: array of boolean): TMsg
+);
+begin
+  const Count: int64 := Items.Length();
+  if (Count = 0) or (Count > 2147483647) or (Value.Length() <> Count) or (Style.MaxChips < 0) then
+    Frame.Failure := Some('Invalid MultiSelect value or options.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  const Labels: option of cpointer of cpointer of C.Char := ItemTable(var Frame, Items);
+  if Labels is None then
+    return;
+  end if;
+
+  using const Flags: C.Block of boolean := C.Allocate(Count);
+  for I: int64 := 0 to Count - 1 do
+    Flags.Store(I, Value[I]);
+  end for;
+
+  using const Options: C.Block of Native.MultiOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.MultiOptions(
+      Label := Text.OptionalText(var Frame, Style.Label),
+      Placeholder := Text.OptionalText(var Frame, Style.Placeholder),
+      Searchable := Style.Searchable,
+      MaxChips := Style.MaxChips,
+      Width := Layout.Extent(Style.Width)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  var Next: array of boolean := Value;
+  const Changed: boolean := Native.MultiSelect(
+    Frame.Ui,
+    Key.Unwrap(),
+    Labels.Unwrap(),
+    cast Count as int32,
+    Flags.Address(),
+    Options.Address()
+  );
+  Widgets.Focus(var Frame, Scope, Id);
+  if Frame.Observe then
+    // Popup children can replace the last ID. Resolve the field in its original scope.
+    const Index: int64 := Frame.Controls.Length() - 1;
+    Frame.Controls[Index].NativeId := Raw.MakeId(Frame.Ui, Key.Unwrap());
+    Frame.Controls[Index].Selection := Value;
+  end if;
+
+  if Changed and not Frame.Live then
+    for I: int64 := 0 to Count - 1 do
+      Next[I] := Flags.Load(I);
+    end for;
+
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+end procedure;
+
+// Select an item on a wheel. Use Id for identity, Items for data, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
+public procedure WheelPicker of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Items: array of string;
+  Value: int64;
+  Style: P.WheelStyle;
+  Change: function(Value: int64): TMsg
+);
+begin
+  const Count: int64 := Items.Length();
+  if (Count = 0) or (Count > 2147483647) or (Value < 0) or (Value >= Count) or (Style.Rows < 0)
+    or (Style.Rows > 2147483645)
+  then
+    Frame.Failure := Some('Invalid WheelPicker value or options.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  const Labels: option of cpointer of cpointer of C.Char := ItemTable(var Frame, Items);
+  if Labels is None then
+    return;
+  end if;
+
+  using const Options: C.Block of Native.WheelOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.WheelOptions(
+      Width := Layout.Extent(Style.Width),
+      Rows := Style.Rows,
+      Loop := Style.Loop,
+      JoinLeft := Style.JoinLeft,
+      JoinRight := Style.JoinRight
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  var Next: int32 := cast Value as int32;
+  const Changed: boolean := Native.WheelPicker(
+    Frame.Ui,
+    Key.Unwrap(),
+    Labels.Unwrap(),
+    cast Count as int32,
+    var Next,
+    Options.Address()
+  );
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(cast Next as int64)];
+  end if;
+end procedure;
+
+// Set hours and minutes on a clock face. Use Id for identity, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
+public procedure TimeDial of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Value: P.Clock;
+  Style: float32;
+  Change: function(Value: P.Clock): TMsg
+);
+begin
+  if (Value.Hour < 0) or (Value.Hour > 23) or (Value.Minute < 0) or (Value.Minute > 59)
+    or not Finite(
+    Style
+  ) or (Style < 0.0)
+  then
+    Frame.Failure := Some('Invalid TimeDial value or options.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+  var Next: P.Clock := Value;
+  const Changed: boolean := Native.TimeDial(
+    Frame.Ui,
+    Key.Unwrap(),
+    var Next.Hour,
+    var Next.Minute,
+    Style
+  );
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+end procedure;
+
+// Measure a value on a graduated scale. Use Id for identity, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
+public procedure RulerSlider of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Value: float32;
+  Style: P.RulerStyle;
+  Change: function(Value: float32): TMsg
+);
+begin
+  if not Finite(
+    Style.Maximum - Style.Minimum
+  ) or (Style.Maximum <= Style.Minimum) or not ((Value >= Style.Minimum) and (Value <=
+    Style.Maximum)) or not Finite(
+    Style.Step
+  ) or (Style.Step < 0.0) or (Style.MajorEvery < 0) or not Finite(
+    Style.Spacing
+  ) or (Style.Spacing < 0.0)
+  then
+    Frame.Failure := Some('Invalid RulerSlider value or options.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Style.Label);
+  if Key is None then
+    return;
+  end if;
+
+  // A float32 tick index must advance when the painter adds one.
+  const Step: float32 := if Style.Step = 0.0 then
+    1.0
+  else
+    Style.Step
+  end if;
+  if (Style.Maximum - Style.Minimum) / Step >= 16777216.0 then
+    Frame.Failure := Some('Too many ruler intervals for a float32 scale.');
+    return;
+  end if;
+
+  using const Options: C.Block of Native.RulerOptions := C.Allocate(1);
+  Options.Store(
+    0, Native.RulerOptions(
+      Step := Style.Step,
+      MajorEvery := Style.MajorEvery,
+      Spacing := Style.Spacing,
+      Format := if Style.Tenths then
+        Widgets.Text(var Frame, '%.1f')
+      else
+        None
+      end if,
+      Suffix := Text.OptionalText(
+        var Frame,
+        Style.Suffix
+      ),
+      Width := Layout.Extent(Style.Width)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  var Next: float32 := Value;
+  const Changed: boolean := Native.RulerSlider(
+    Frame.Ui,
+    Key.Unwrap(),
+    var Next,
+    Style.Minimum,
+    Style.Maximum,
+    Options.Address()
+  );
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+end procedure;
+
+// Filter a distribution with two handles. Use Id for identity, Bins for data, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
+public procedure HistogramSlider of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Bins: array of float32;
+  Value: Selection.Interval;
+  Style: P.HistogramStyle;
+  Change: function(Value: Selection.Interval): TMsg
+);
+begin
+  const Count: int64 := Bins.Length();
+  if not Finite(
+    Style.Maximum - Style.Minimum
+  ) or (Style.Maximum <= Style.Minimum) or (Count = 0) or (Count > 2147483647) or not ((Value.Low >=
+    Style.Minimum) and (Value.High <= Style.Maximum) and (Value.Low <= Value.High)) or not Finite(
+    Style.Height
+  ) or (Style.Height < 0.0)
+  then
+    Frame.Failure := Some('Invalid HistogramSlider value or options.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Style.Label);
+  if Key is None then
+    return;
+  end if;
+
+  using const Data: C.Block of float32 := C.Allocate(Count);
+  for I: int64 := 0 to Count - 1 do
+    if not Finite(Bins[I]) or (Bins[I] < 0.0) then
+      Frame.Failure := Some('Invalid histogram bin.');
+      return;
+    end if;
+
+    Data.Store(I, Bins[I]);
+  end for;
+
+  using const Options: C.Block of Native.HistogramOptions := C.Allocate(1);
+  Options.Store(
+    0, Native.HistogramOptions(
+      Height := Style.Height, Format := if Style.Dollars then
+        Widgets.Text(var Frame, '$%.0f')
+      else
+        None
+      end if
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  var Next: Selection.Interval := Value;
+  const Changed: boolean := Native.HistogramSlider(
+    Frame.Ui,
+    Key.Unwrap(),
+    Data.Address(),
+    cast Count as int32,
+    var Next.Low,
+    var Next.High,
+    Style.Minimum,
+    Style.Maximum,
+    Options.Address()
+  );
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+end procedure;
+
+end unit;
+

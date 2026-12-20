@@ -1,0 +1,48 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#language-rules)
+
+unit Tests.Fpas.Compiler.Conformance.Rules.Annotations;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
+
+@Test.Theory
+@Test.InlineData(
+  'type An = annotation Z: int64; end annotation; @An(1) const A: int64 := 1;',
+  'Annotations require a type declaration, record member or routine'
+)
+@Test.InlineData(
+  'type An = annotation Z: int64; end annotation; @An(1) function Q of T(X: T): T; begin return X; end function;',
+  'Annotations require a non-generic routine'
+)
+@Test.InlineData(
+  '@Reflect.Target([]) type An = annotation Z: int64; end annotation;',
+  'FP3088: Expected a list of annotation targets'
+)
+@Test.InlineData(
+  'type An = annotation Z: int64; end annotation; @An(1) type T3 = int64;',
+  'Annotations require a type declaration with its own identity'
+)
+@Test.InlineData(
+  'type An = annotation Z: int64; end annotation; @An(1) type T3 of T = record public A: T; end record;',
+  'Annotate members of a generic record or a concrete type declaration'
+)
+@Test.InlineData(
+  'type An = annotation Z: int64; end annotation; type T3 = record @An(1) procedure M of T(Self: T3; X: T); begin null; end procedure; end record;',
+  'Annotations require a non-generic method'
+)
+@Test.InlineData(
+  'type An = annotation Z: int64; end annotation; type T3 = record @An(1) release procedure D(Self: T3); begin null; end procedure; end record;',
+  'Release procedures do not support annotations'
+)
+@Test.InlineData(
+  'type An = annotation Z: int64; procedure P(); begin null; end procedure; end annotation;',
+  'Annotations cannot declare methods'
+)
+procedure RejectsAnnotation(Declarations: string; Message: string);
+begin
+  Sample.Reject(Declarations, 'null;', Message);
+end procedure;
+
+end unit;
+

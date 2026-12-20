@@ -1,0 +1,62 @@
+// [Documentation](../../../../../docs/pascal/std/ui/mvu.md)
+
+unit Std.Ui.Mvu.Types;
+
+uses Std.Ui.Mvu.Jobs as Jobs;
+
+// A one-time request to move a desktop scroll area.
+public type ScrollRequest = enum
+  // Scroll Id to Offset points from its top.
+  To(Id: string; Offset: float32);
+  // Reveal Target inside Id using the most recent completed layout.
+  Reveal(Id: string; Target: string);
+end enum;
+
+// An action interpreted by a presentation host.
+public type HostAction = enum
+  // End the session and release its presentation resources.
+  Close;
+  // Focus the element with Id in the next view.
+  Focus(Id: string);
+  // Apply a one-time scroll Request in the desktop host.
+  Scroll(Request: ScrollRequest);
+end enum;
+
+// Outcome of admitting input, a message, or a job completion.
+public type Admission = enum
+  // The session accepted the operation.
+  Accepted;
+  // The mailbox is at capacity. The host can retry the operation.
+  Full;
+  // The session stopped accepting messages.
+  Closed;
+  // The reply belongs to work that the session no longer accepts.
+  Stale;
+end enum;
+
+// Session admission and cleanup state.
+public type Lifecycle = enum
+  // Input and messages can enter the session.
+  Open;
+  // Admission has stopped. The host still has work to finish.
+  Closing;
+  // All claimed work has finished or been abandoned.
+  Closed;
+end enum;
+
+// Report the session state without processing messages.
+public type SessionState = record
+  // Admission and cleanup state.
+  public State: Lifecycle;
+  // Number of items admitted to the mailbox.
+  public MailboxCount: int64;
+  // Maximum number of items admitted at once.
+  public MailboxCapacity: int64;
+  // Tracked jobs in scheduling order.
+  public Work: array of Jobs.WorkState;
+  // Number of invalidated replies discarded by Advance.
+  public StaleReplies: int64;
+end record;
+
+end unit;
+

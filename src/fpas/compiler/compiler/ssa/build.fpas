@@ -1,0 +1,374 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Build;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+const PoolOffTypes: uint64 := 0;
+const PoolOffRoles: uint64 := 8;
+const PoolOffTraced: uint64 := 16;
+const PoolOffCount: uint64 := 24;
+const PoolOffCap: uint64 := 32;
+
+function NewPool(InitCap: int64): Mem.Address;
+begin
+  const Cap: int64 := if InitCap < 16 then
+    16
+  else
+    InitCap
+  end if;
+  const P: Mem.Address := Scratch.AllocZero(40);
+  Mem.StoreAddress(P, PoolOffTypes, Scratch.NewU64(Cap));
+  Mem.StoreAddress(P, PoolOffRoles, Scratch.NewU64(Cap));
+  Mem.StoreAddress(P, PoolOffTraced, Scratch.NewBool(Cap));
+  Mem.StoreU64(P, PoolOffCount, cast 0 as uint64);
+  Mem.StoreU64(P, PoolOffCap, cast Cap as uint64);
+  return P;
+end function;
+
+function NewValue(Pool: Mem.Address; TypeId: uint64; Role: uint64; Traced: boolean): int64;
+begin
+  const Count: int64 := cast Mem.LoadU64(Pool, PoolOffCount) as int64;
+  const Cap: int64 := cast Mem.LoadU64(Pool, PoolOffCap) as int64;
+  var Types: Mem.Address := Mem.LoadAddress(Pool, PoolOffTypes);
+  var Roles: Mem.Address := Mem.LoadAddress(Pool, PoolOffRoles);
+  var TracedBuf: Mem.Address := Mem.LoadAddress(Pool, PoolOffTraced);
+  if Count >= Cap then
+    const NextCap: int64 := Cap * 2;
+    const NextTypes: Mem.Address := Scratch.NewU64(NextCap);
+    const NextRoles: Mem.Address := Scratch.NewU64(NextCap);
+    const NextTraced: Mem.Address := Scratch.NewBool(NextCap);
+    if Count > 0 then
+      Mem.Copy(NextTypes, Types, cast Count as uint64 shl cast 3 as uint64);
+      Mem.Copy(NextRoles, Roles, cast Count as uint64 shl cast 3 as uint64);
+      Mem.Copy(NextTraced, TracedBuf, cast Count as uint64);
+    end if;
+
+    Scratch.Free(Types);
+    Scratch.Free(Roles);
+    Scratch.Free(TracedBuf);
+    Types := NextTypes;
+    Roles := NextRoles;
+    TracedBuf := NextTraced;
+    Mem.StoreAddress(Pool, PoolOffTypes, Types);
+    Mem.StoreAddress(Pool, PoolOffRoles, Roles);
+    Mem.StoreAddress(Pool, PoolOffTraced, TracedBuf);
+    Mem.StoreU64(Pool, PoolOffCap, cast NextCap as uint64);
+  end if;
+
+  Scratch.SetU64(Types, Count, TypeId);
+  Scratch.SetU64(Roles, Count, Role);
+  Scratch.SetBool(TracedBuf, Count, Traced);
+  Mem.StoreU64(Pool, PoolOffCount, cast (Count + 1) as uint64);
+  return Count;
+end function;
+
+procedure FreePool(Pool: Mem.Address);
+begin
+  Scratch.Free(Mem.LoadAddress(Pool, PoolOffTypes));
+  Scratch.Free(Mem.LoadAddress(Pool, PoolOffRoles));
+  Scratch.Free(Mem.LoadAddress(Pool, PoolOffTraced));
+  Scratch.Free(Pool);
+end procedure;
+
+procedure Propagate(
+  Source: Ssa.Graph;
+  Pool: Mem.Address;
+  Live: Mem.Address;
+  Words: int64;
+  RegCount: int64;
+  Incoming: Mem.Address;
+  Outgoing: Mem.Address;
+  Defined: Mem.Address;
+  Merge: Mem.Address;
+  Preds: array of array of int64
+);
+begin
+  const BCount: int64 := Source.Blocks.Length();
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for B: int64 := 1 to BCount - 1 do
+      const LiveBase: int64 := B * Words;
+      const RowBase: int64 := B * RegCount;
+      for W: int64 := 0 to Words - 1 do
+        var Bits: uint64 := Scratch.GetU64(Live, LiveBase + W);
+        if Bits = cast 0 as uint64 then
+          continue;
+        end if;
+        const Base: int64 := W * 64;
+        var Bit: int64 := 0;
+        while Bits <> cast 0 as uint64 do
+          if (Bits and cast 1 as uint64) <> cast 0 as uint64 then
+            const R: int64 := Base + Bit;
+            if R < RegCount then
+              var Id: int64 := -1;
+              if Scratch.BitTest(Merge, LiveBase, R) then
+                Id := Scratch.GetIdx(Incoming, RowBase + R);
+              else
+                for Pred: int64 in Preds[B] do
+                  const Argument: int64 := Scratch.GetIdx(Outgoing, Pred * RegCount + R);
+                  if Argument >= 0 then
+                    if (Id >= 0) and (Id <> Argument) then
+                      Id := NewValue(
+                        Pool,
+                        Source.ValueTypes[R],
+                        Source.ValueRoles[R],
+                        Source.ValueTraced[R]
+                      );
+                      Scratch.BitSet(Merge, LiveBase, R);
+                      break;
+                    end if;
+
+                    Id := Argument;
+                  end if;
+                end for;
+              end if;
+
+              Scratch.SetIdx(Incoming, RowBase + R, Id);
+              if not Scratch.BitTest(Defined, LiveBase, R)
+                and (Scratch.GetIdx(Outgoing, RowBase + R) <> Id)
+              then
+                Scratch.SetIdx(Outgoing, RowBase + R, Id);
+                Changed := true;
+              end if;
+            end if;
+          end if;
+
+          Bits := Bits shr cast 1 as uint64;
+          Bit := Bit + 1;
+        end while;
+      end for;
+    end for;
+  end while;
+end procedure;
+
+// Visit the same merge registers in ascending order for parameters and edge arguments.
+procedure Gather(
+  Merge: Mem.Address;
+  Block: int64;
+  Words: int64;
+  Values: Mem.Address;
+  Ids: Mem.Address
+);
+begin
+  Scratch.ListClear(Ids);
+  for W: int64 := 0 to Words - 1 do
+    var Bits: uint64 := Scratch.GetU64(Merge, Block * Words + W);
+    var R: int64 := W * 64;
+    while Bits <> cast 0 as uint64 do
+      if (Bits and cast 1 as uint64) <> cast 0 as uint64 then
+        Scratch.Push(Ids, Scratch.GetIdx(Values, R));
+      end if;
+
+      Bits := Bits shr cast 1 as uint64;
+      R := R + 1;
+    end while;
+  end for;
+end procedure;
+
+function RenameInputs(Inputs: array of int64; Current: Mem.Address): array of int64;
+begin
+  if Inputs.Length() = 1 then
+    return [Scratch.GetIdx(Current, Inputs[0])];
+  elsif Inputs.Length() = 2 then
+    return [Scratch.GetIdx(Current, Inputs[0]), Scratch.GetIdx(Current, Inputs[1])];
+  end if;
+
+  return array.Generate(
+    Inputs.Length(), function(J: int64): int64 begin
+      return Scratch.GetIdx(Current, Inputs[J]);
+    end function
+  );
+end function;
+
+// Rename mutable register definitions in Source and insert live block parameters at joins.
+// Source starts with a synthetic entry block (block 0) whose outgoing edge enters the body.
+// Registers live-in at block 0 without an entry parameter receive a zero-initialized ConstBits(0).
+public function Construct(Source: Ssa.Graph): Ssa.Graph;
+requires Source.Blocks.Length() > 0;
+ensures (Out: Ssa.Graph): Out.Blocks.Length() = Source.Blocks.Length();
+begin
+  const RegCount: int64 := Source.ValueTypes.Length();
+  const BCount: int64 := Source.Blocks.Length();
+  const Words: int64 := (RegCount + 63) div 64;
+  const BlockOpOff: Mem.Address := Scratch.NewIdx(BCount + 1);
+  var TotalOps: int64 := 0;
+  for B: int64 := 0 to BCount - 1 do
+    Scratch.SetIdx(BlockOpOff, B, TotalOps);
+    TotalOps := TotalOps + Source.Blocks[B].Operations.Length();
+  end for;
+
+  Scratch.SetIdx(BlockOpOff, BCount, TotalOps);
+  const Pool: Mem.Address := NewPool(RegCount + TotalOps + 16);
+  const StepDest: Mem.Address := Scratch.NewIdx(TotalOps);
+  const Live: Mem.Address := Scratch.NewU64(BCount * Words);
+  const Incoming: Mem.Address := Scratch.NewIdx(BCount * RegCount);
+  const Outgoing: Mem.Address := Scratch.NewIdx(BCount * RegCount);
+  const Defined: Mem.Address := Scratch.NewU64(BCount * Words);
+  const Merge: Mem.Address := Scratch.NewU64(BCount * Words);
+  const EmptyInts: array of int64 := [];
+  var Preds: array of array of int64 := array.CreateFilled(BCount, EmptyInts);
+
+  Liveness.Solve(Source, Live, Mem.NullAddress, Words);
+
+  const EntryParams: Mem.Address := Scratch.NewList(Source.EntrySlots.Length() + 4);
+  const ZeroIds: Mem.Address := Scratch.NewList(8);
+  for B: int64 := 0 to BCount - 1 do
+    const Body: Ssa.Block := Source.Blocks[B];
+    const RowBase: int64 := B * RegCount;
+    if B = 0 then
+      for R: int64 := 0 to Source.EntrySlots.Length() - 1 do
+        if Source.EntrySlots[R] < 0 then
+          const Id: int64 := NewValue(
+            Pool, Source.ValueTypes[R], Source.ValueRoles[R], Source.ValueTraced[R]
+          );
+          Scratch.Push(EntryParams, Id);
+          Scratch.SetIdx(Outgoing, R, Id);
+        end if;
+      end for;
+
+      for R: int64 := 0 to RegCount - 1 do
+        if Scratch.BitTest(Live, 0, R) and (Scratch.GetIdx(Outgoing, R) < 0) then
+          const Id: int64 := NewValue(
+            Pool, Source.ValueTypes[R], Source.ValueRoles[R], Source.ValueTraced[R]
+          );
+          Scratch.Push(ZeroIds, Id);
+          Scratch.SetIdx(Outgoing, R, Id);
+        end if;
+      end for;
+
+      if RegCount > 0 then
+        Mem.Copy(Incoming, Outgoing, cast RegCount as uint64 shl cast 3 as uint64);
+      end if;
+    end if;
+
+    const OpBase: int64 := Scratch.GetIdx(BlockOpOff, B);
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const R: int64 := Body.Operations[I].Destination;
+      if R >= 0 then
+        const Id: int64 := NewValue(
+          Pool, Source.ValueTypes[R], Source.ValueRoles[R], Source.ValueTraced[R]
+        );
+        Scratch.SetIdx(StepDest, OpBase + I, Id);
+        Scratch.SetIdx(Outgoing, RowBase + R, Id);
+        Scratch.BitSet(Defined, B * Words, R);
+      end if;
+    end for;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      Preds[Edge.Target] := Preds[Edge.Target] + [B];
+    end for;
+  end for;
+
+  Propagate(Source, Pool, Live, Words, RegCount, Incoming, Outgoing, Defined, Merge, Preds);
+  Scratch.Free(Defined);
+  Scratch.Free(Outgoing);
+  Scratch.Free(Live);
+
+  const ScratchIds: Mem.Address := Scratch.NewList(16);
+  var BlocksVec: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  ArrayList.Reserve(var BlocksVec, BCount);
+  for B: int64 := 0 to BCount - 1 do
+    var Body: Ssa.Block := Source.Blocks[B];
+    const RowBase: int64 := B * RegCount;
+    // Propagation is complete. Reuse this block's incoming row for local renaming.
+    const Current: Mem.Address := Mem.AddressFromBits(
+      Mem.AddressBits(Incoming) + (cast RowBase as uint64 shl cast 3 as uint64)
+    );
+
+    var Params: array of int64 := if B = 0 then
+      Scratch.IdxToArray(Scratch.ListBase(EntryParams), Scratch.ListCount(EntryParams))
+    else
+      Body.Parameters
+    end if;
+    Gather(Merge, B, Words, Current, ScratchIds);
+
+    if Scratch.ListCount(ScratchIds) > 0 then
+      Params := Params + Scratch.IdxToArray(
+        Scratch.ListBase(ScratchIds),
+        Scratch.ListCount(ScratchIds)
+      );
+    end if;
+
+    Body.Parameters := Params;
+    const ZeroCount: int64 := if B = 0 then
+      Scratch.ListCount(ZeroIds)
+    else
+      0
+    end if;
+    const SrcOps: array of Ssa.Instruction := Source.Blocks[B].Operations;
+    const ZeroBase: Mem.Address := Scratch.ListBase(ZeroIds);
+    const OpBase: int64 := Scratch.GetIdx(BlockOpOff, B);
+    // Generate visits indices in order. Read the operands before replacing the destination.
+    Body.Operations := array.Generate(
+      ZeroCount + SrcOps.Length(), function(Index: int64): Ssa.Instruction begin
+        if Index < ZeroCount then
+          return Ssa.Instruction(
+            Kind := Op.ConstBits, Destination := Scratch.GetIdx(ZeroBase, Index),
+            Bits := 0, HasBits := true
+          );
+        end if;
+
+        const I: int64 := Index - ZeroCount;
+        var Step: Ssa.Instruction := SrcOps[I];
+        if Step.Inputs.Length() > 0 then
+          Step.Inputs := RenameInputs(Step.Inputs, Current);
+        end if;
+
+        const OrigDest: int64 := Step.Destination;
+        if OrigDest >= 0 then
+          const NewDest: int64 := Scratch.GetIdx(StepDest, OpBase + I);
+          Step.Destination := NewDest;
+          Scratch.SetIdx(Current, OrigDest, NewDest);
+        end if;
+
+        return Step;
+      end function
+    );
+    if Body.Operand >= 0 then
+      Body.Operand := Scratch.GetIdx(Current, Body.Operand);
+    end if;
+
+    for I: int64 := 0 to Body.Edges.Length() - 1 do
+      var Edge: Ssa.Edge := Body.Edges[I];
+      Gather(Merge, Edge.Target, Words, Current, ScratchIds);
+
+      if Scratch.ListCount(ScratchIds) > 0 then
+        Edge.Arguments := Scratch.IdxToArray(
+          Scratch.ListBase(ScratchIds),
+          Scratch.ListCount(ScratchIds)
+        );
+      end if;
+
+      Body.Edges[I] := Edge;
+    end for;
+
+    ArrayList.Append(var BlocksVec, Body);
+  end for;
+
+  const ValCount: int64 := cast Mem.LoadU64(Pool, PoolOffCount) as int64;
+  var Output: Ssa.Graph := Source;
+  Output.Blocks := ArrayList.Finish(BlocksVec);
+  Output.ValueTypes := Scratch.U64SliceToArray(Mem.LoadAddress(Pool, PoolOffTypes), 0, ValCount);
+  Output.ValueRoles := Scratch.U64SliceToArray(Mem.LoadAddress(Pool, PoolOffRoles), 0, ValCount);
+  Output.ValueTraced := Scratch.BoolToArray(Mem.LoadAddress(Pool, PoolOffTraced), ValCount);
+  FreePool(Pool);
+  Scratch.Free(BlockOpOff);
+  Scratch.Free(StepDest);
+  Scratch.Free(Incoming);
+  Scratch.Free(Merge);
+  Scratch.FreeList(EntryParams);
+  Scratch.FreeList(ZeroIds);
+  Scratch.FreeList(ScratchIds);
+  return Output;
+end function;
+
+end unit;
+

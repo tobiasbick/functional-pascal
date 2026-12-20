@@ -1,0 +1,165 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Files.Listings;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// A listing is an input whose path ends in this name. Its bytes name the sources of a folder, so
+// a captured build notices added and removed files.
+const Marker: string := '*';
+// Listing row for the source beside the folder, such as `demo/api.fpas` for `demo/api/*`.
+const Sibling: string := '..';
+
+// Return the listing path for the sources in Folder and its subdirectories.
+public function PathFor(Folder: string): string;
+begin
+  return Paths.Join(Folder, Marker, Paths.NativeStyle());
+end function;
+
+// Report whether Path names a source listing.
+public function IsListing(Path: string): boolean;
+begin
+  return (Marker in Path) and (Paths.Name(Path, Paths.NativeStyle()) = Marker);
+end function;
+
+// Append the sources below Folder to Rows with Prefix. Actual is the canonical path of Folder.
+// A unit name has no dot in a segment, so only names without one can be relevant directories.
+function Scan(
+  Folder: string;
+  Actual: string;
+  Prefix: string;
+  var Rows: ArrayList.Buffer of string
+): result of (boolean, Fs.IoError);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  for Name: string in try Native.ListDirectory(Folder) do
+    if Strings.LowerAscii(Paths.Extension(Name, Style)) = '.fpas' then
+      ArrayList.Append(var Rows, Prefix + Name);
+    elsif not ('.' in Name) then
+      const Child: string := Paths.Join(Folder, Name, Style);
+      const Expected: string := Paths.Join(Actual, Name, Style);
+      // Skip symbolic links. A link can form a cycle.
+      if Paths.Canonical(Child) = Ok(Expected) then
+        case Scan(Child, Expected, Prefix + Name + '/', var Rows) of
+          when Ok(_), Error(Fs.IoError.WrongType), Error(Fs.IoError.NotFound):
+            null;
+          when Error(const Failure: Fs.IoError):
+            return Error(Failure);
+        end case;
+      end if;
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+function HasSibling(Folder: string): boolean;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Name: string := Paths.Name(Folder, Style);
+  if Name in ['', '.', '..'] then
+    return false;
+  end if;
+
+  const Parent: string := Paths.Parent(Folder, Style);
+  const Outer: string := if Parent = '' then
+    '.'
+  else
+    Parent
+  end if;
+  const Target: string := Name + '.fpas';
+  const Windows: boolean := Style = Paths.Style.Windows;
+  const Folded: string := if Windows then
+    Strings.LowerAscii(Target)
+  else
+    Target
+  end if;
+  case Native.ListDirectory(Outer) of
+    when Ok(const Entries: array of string):
+      for Entry: string in Entries do
+        if (Entry = Target) or (Windows and (Strings.LowerAscii(Entry) = Folded)) then
+          return true;
+        end if;
+      end for;
+    when Error(_):
+      null;
+  end case;
+
+  return false;
+end function;
+
+// Read the listing at Path from disk. Return None if a directory cannot be read.
+public function Read(Path: string): option of array of uint8;
+begin
+  const Parent: string := Paths.Parent(Path, Paths.NativeStyle());
+  const Folder: string := if Parent = '' then
+    '.'
+  else
+    Parent
+  end if;
+  var Rows: ArrayList.Buffer of string := ArrayList.Empty();
+  if HasSibling(Folder) then
+    ArrayList.Append(var Rows, Sibling);
+  end if;
+
+  case Paths.Canonical(Folder) of
+    when Ok(const Actual: string):
+      case Scan(Folder, Actual, '', var Rows) of
+        when Ok(_), Error(Fs.IoError.WrongType), Error(Fs.IoError.NotFound):
+          null;
+        when Error(_):
+          return None;
+      end case;
+    when Error(Fs.IoError.NotFound):
+      null;
+    when Error(_):
+      return None;
+  end case;
+
+  return Some(Strings.Join(Arrays.Sort(ArrayList.Finish(Rows)), #10).ToUtf8Bytes());
+end function;
+
+// Return the source paths recorded in the Data of the listing for Folder.
+public function Sources(Folder: string; Data: array of uint8): array of string;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  var Found: ArrayList.Buffer of string := ArrayList.Empty();
+  case Utf8.Decode(Data) of
+    when Ok(const Text: string):
+      for Row: string in Strings.Split(Text, #10) do
+        if Row = Sibling then
+          ArrayList.Append(var Found, Folder + '.fpas');
+        elsif Row <> '' then
+          ArrayList.Append(var Found, Paths.Join(Folder, Row, Style));
+        end if;
+      end for;
+    when Error(_):
+      null;
+  end case;
+
+  return ArrayList.Finish(Found);
+end function;
+
+// Read the live bytes of the file or source listing at Path. Return None if it is unavailable.
+public function Live(Path: string): option of array of uint8;
+begin
+  if IsListing(Path) then
+    return Read(Path);
+  end if;
+
+  case Fs.ReadBytes(Path) of
+    when Ok(const Data: array of uint8):
+      return Some(Data);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+end unit;
+

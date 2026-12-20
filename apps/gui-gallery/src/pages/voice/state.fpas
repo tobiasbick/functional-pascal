@@ -1,0 +1,156 @@
+// [Documentation](../../../README.md#voice)
+
+unit Pages.Voice.State;
+
+uses Std.Math as Math;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Ai as AI;
+uses Std.Ui.Gui.Audio as A;
+uses Std.Ui.Gui.Navigation as Nav;
+
+function Sin(T: float32): float32;
+begin
+  return cast Math.Sin(cast T as float64) as float32;
+end function;
+
+function Noise(T: float32; S: float32): float32;
+begin
+  return (Sin(T * 1.7 + S) * 0.5 + Sin(
+    T * 3.1 + S * 2.3
+  ) * 0.3 + Sin(T * 7.3 + S * 0.7) * 0.2) * 0.5 + 0.5;
+end function;
+
+// Compute the waveform level at T with seed S.
+public function Level(T: float32; S: float32): float32;
+begin
+  return (if Sin(T * 2.6 + S) > -0.45 then
+    1.0
+  else
+    0.06
+  end if) * (0.28 + Noise(T * 2.4, S) * 0.72);
+end function;
+
+function Incoming(K: int64): float32;
+begin
+  const T: float32 := cast K as float32;
+  return (0.2 + Noise(T * 0.3, 0.4) * 0.8) * (if Sin(T * 0.45 + 0.4) > -0.7 then
+    1.0
+  else
+    0.15
+  end if);
+end function;
+
+function ClipLevel(K: int64): float32;
+begin
+  const T: float32 := cast K as float32;
+  return (0.2 + Noise(T * 0.22, 1.3) * 0.8) * (if Sin(T * 0.12 + 1.0) > -0.75 then
+    1.0
+  else
+    0.1
+  end if);
+end function;
+
+// A timer, a note or session control, or an edit from the composer.
+public type Action = enum
+  // Advance the simulation by 50 ms.
+  Tick;
+  // Apply the control event. Index selects the note for Player events.
+  Audio(Index: int64; Value: A.Event);
+  // Apply a draft or recorder edit.
+  Compose(Value: AI.Event);
+end enum;
+
+// Simulated messages and conversation. No microphone or audio device is opened.
+public type State = record
+  // Number of 50 ms intervals since opening the page.
+  public Tick: int64 := 0;
+  // First tick of this conversation.
+  public Start: int64 := 0;
+  // Include local speech only when false.
+  public Muted: boolean := false;
+  // Newest 12 seconds of the conversation.
+  public Call: A.Signal := A.Signal();
+  // Committed input.
+  public Draft: string := '';
+  // Show the recorder.
+  public Recording: boolean := false;
+  // Up to 30 seconds of recording.
+  public Take: array of float32 := [];
+  // Incoming message followed by up to seven sent messages.
+  public Notes: array of A.Note := [
+    A.Note(Levels := array.Generate(64, Incoming), Duration := 9.0)
+  ];
+  // Standalone waveform.
+  public Clip: array of float32 := array.Generate(160, ClipLevel);
+  // Standalone playhead.
+  public Progress: float32 := 0.3;
+end record;
+
+// Spoken lines for each simulated turn.
+public const Script: array of string := [
+  'What''s the weather like tomorrow morning?', '',
+  'Clear and cool, about 9 degrees at eight, warming to 15 by noon.',
+  'Should I bring a jacket?', '', 'A light one, yes. It''s breezy until around ten.'
+];
+
+const Lengths: array of int64 := [64, 28, 84, 48, 22, 60];
+
+// Locate the transcript turn in S and set its Offset.
+public function Turn(S: State; var Offset: int64): int64;
+begin
+  Offset := (S.Tick - S.Start) mod 306;
+  for K: int64 := 0 to 5 do
+    if Offset < Lengths[K] then
+      return K;
+    end if;
+
+    Offset := Offset - Lengths[K];
+  end for;
+
+  return 0;
+end function;
+
+// Return the visible transcript and activity for S.
+public function Session(S: State): A.Session;
+begin
+  var Offset: int64 := 0;
+  const K: int64 := Turn(S, var Offset);
+  const Thinking: boolean := Script[K] = '';
+  const Said: int64 := if Thinking then
+    K - 1
+  else
+    K
+  end if;
+  const Words: string := Script[Said];
+  const Reveal: int64 := Words.Length() * Offset * 115 div (Lengths[K] * 100);
+  const Shown: int64 := if Thinking or (Reveal > Words.Length()) then
+    Words.Length()
+  else
+    Reveal
+  end if;
+  const Status: A.VoiceState := if Thinking then
+    A.VoiceState.Thinking
+  elsif K in [2, 5] then
+    A.VoiceState.Speaking
+  elsif S.Muted then
+    A.VoiceState.Muted
+  else
+    A.VoiceState.Listening
+  end if;
+  return A.Session(
+    State := Status,
+    Data := S.Call,
+    Muted := Some(S.Muted),
+    Talking := if Said in [0, 3] then
+      A.Speaker.You
+    else
+      A.Speaker.Reply
+    end if,
+    Transcript := Strings.Slice(Words, 0, Shown),
+    Upcoming := Strings.Slice(Words, Shown, Words.Length() - Shown),
+    EndNotice := Nav.Notice(Title := 'Call ended', Description := 'A new one starts from the top.')
+  );
+end function;
+
+end unit;
+

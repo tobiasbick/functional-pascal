@@ -1,0 +1,60 @@
+// [Documentation](../../../README.md#ai)
+
+unit Pages.Ai.Update;
+
+uses Std.Ui.Gui.Ai as A;
+
+uses Pages.Ai.State as Local;
+
+// Apply the composer, prompt, response or clock event E to S.
+public function Update(S: Local.State; E: A.Event): Local.State;
+begin
+  var Next: Local.State := S;
+  case E of
+    when A.Event.Select(const Index: int64):
+      if (Index >= 0) and (Index < Local.Prompts.Length()) then
+        Next.Draft := Local.Prompts[Index].Title + ': ';
+      end if;
+    when A.Event.Tick(const Seconds: float32):
+      if S.Busy then
+        Next.Elapsed := S.Elapsed + Seconds;
+        if Next.Elapsed > 9.0 then
+          Next.Busy := false;
+        end if;
+      end if;
+    when A.Event.React(const R: A.Response):
+      Next.Vote := R.Vote;
+      if R.Regenerate then
+        Next.Busy := true;
+      end if;
+    when A.Event.Compose(const C: A.Edit):
+      Next.Draft := C.Draft;
+      Next.Selected := C.Selected;
+      if C.Send then
+        Next.Draft := '';
+        Next.Busy := true;
+      end if;
+
+      if C.Stop then
+        Next.Busy := false;
+      end if;
+
+      if (C.Removed >= 0) and (C.Removed < S.Files.Length()) then
+        Next.Files := [];
+        for J: int64 := 0 to S.Files.Length() - 1 do
+          if J <> C.Removed then
+            Next.Files := Next.Files + [S.Files[J]];
+          end if;
+        end for;
+      end if;
+  end case;
+
+  if not Next.Busy then
+    Next.Elapsed := 0.0;
+  end if;
+
+  return Next;
+end function;
+
+end unit;
+

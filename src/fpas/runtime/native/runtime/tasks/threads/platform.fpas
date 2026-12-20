@@ -1,0 +1,146 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Threads.Platform;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function TlsAlloc(): uint32 external Kernel32 name 'TlsAlloc';
+
+@Rt.Routine
+function TlsFree(Key: uint32): int32 external Kernel32 name 'TlsFree';
+
+@Rt.Routine
+function TlsSetValue(Key: uint32; Value: Mem.Address): int32 external Kernel32 name 'TlsSetValue';
+
+@Rt.Routine
+function Affinity(
+  Process: Mem.Address;
+  Allowed: Mem.Address;
+  System: Mem.Address
+): int32 external Kernel32 name 'GetProcessAffinityMask';
+
+@Rt.Routine
+function CurrentProcess(): Mem.Address external Kernel32 name 'GetCurrentProcess';
+
+@Rt.Routine
+function SystemThread(): uint32 external Kernel32 name 'GetCurrentThreadId';
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function KeyCreate(
+  Key: Mem.Address;
+  Destructor: Mem.Address
+): int32 external LibC name 'pthread_key_create';
+
+@Rt.Routine
+function KeyDelete(Key: uint32): int32 external LibC name 'pthread_key_delete';
+
+@Rt.Routine
+function KeySet(Key: uint32; Value: Mem.Address): int32 external LibC name 'pthread_setspecific';
+
+@Rt.Routine
+function Affinity(
+  Pid: int32;
+  Bytes: uint64;
+  Mask: Mem.Address
+): int32 external LibC name 'sched_getaffinity';
+
+@Rt.Routine
+function SystemThread(): uint64 external LibC name 'pthread_self';
+#endif
+// Return the platform identity of the calling OS thread.
+@Rt.Routine
+public function Identity(): uint64;
+begin
+#if target.os = 'windows'
+  return cast SystemThread() as uint64;
+#else
+  return SystemThread();
+#endif
+end function;
+
+// Create the thread-local key and write it into Key.
+@Rt.Routine
+public function Open(Key: Mem.Address): boolean;
+begin
+#if target.os = 'windows'
+  const Id: uint32 := TlsAlloc();
+  Mem.StoreU64(Key, cast 0 as uint64, cast Id as uint64);
+  return Id <> cast $ffffffff as uint32;
+#else
+  Mem.StoreU64(Key, cast 0 as uint64, cast 0 as uint64);
+  return KeyCreate(Key, Mem.NullAddress) = cast 0 as int32;
+#endif
+end function;
+
+// Release Key after all threads that use it have joined.
+@Rt.Routine
+public procedure Close(Key: uint32);
+begin
+#if target.os = 'windows'
+  discard TlsFree(Key);
+#else
+  discard KeyDelete(Key);
+#endif
+end procedure;
+
+// Attach the calling thread's worker state to Key.
+@Rt.Routine
+public function Set(Key: uint32; Worker: Mem.Address): boolean;
+begin
+#if target.os = 'windows'
+  return TlsSetValue(Key, Worker) <> cast 0 as int32;
+#else
+  return KeySet(Key, Worker) = cast 0 as int32;
+#endif
+end function;
+
+// Read the calling thread's worker state, or null on the dispatcher.
+@Rt.Routine
+#if target.os = 'windows'
+public function Get(Key: uint32): Mem.Address external Kernel32 name 'TlsGetValue';
+#else
+public function Get(Key: uint32): Mem.Address external LibC name 'pthread_getspecific';
+#endif
+// Count logical CPUs allowed by the operating system's affinity mask.
+@Rt.Routine
+public function Available(): uint64;
+begin
+#if target.os = 'windows'
+  const Mask: Mem.Address := Mem.Stack(8);
+  const System: Mem.Address := Mem.Stack(8);
+  const Words: uint64 := cast 1 as uint64;
+  if Affinity(CurrentProcess(), Mask, System) = cast 0 as int32 then
+    return cast 1 as uint64;
+  end if;
+#else
+  const Mask: Mem.Address := Mem.Stack(128);
+  const Words: uint64 := cast 16 as uint64;
+  if Affinity(cast 0 as int32, cast 128 as uint64, Mask) <> cast 0 as int32 then
+    return cast 1 as uint64;
+  end if;
+#endif
+  var Count: uint64 := cast 0 as uint64;
+  for Index: uint64 := cast 0 as uint64 to Words - cast 1 as uint64 do
+    var Bits: uint64 := Mem.LoadU64(Mask, Index * cast 8 as uint64);
+    while Bits <> cast 0 as uint64 do
+      Bits := Bits and (Bits - cast 1 as uint64);
+      Count := Count + cast 1 as uint64;
+    end while;
+  end for;
+
+  return Count;
+end function;
+
+end unit;
+

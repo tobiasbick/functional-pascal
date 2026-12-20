@@ -1,0 +1,248 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/widgets/instrument.md)
+
+unit Std.Ui.Gui.Instruments.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Developer.Rows as Rows;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Instruments as I;
+uses Std.Ui.Gui.Instruments.Native as N;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+function Optional(Ui: Raw.Context; Value: string): option of cpointer of C.Char;
+begin
+  if Value = '' then
+    return None;
+  end if;
+
+  return Raw.FrameText(Ui, Value);
+end function;
+
+function AxisValid(A: I.Axis): boolean;
+begin
+  return (A.First >= -1.0e30) and (A.Last <= 1.0e30) and (A.First < A.Last)
+    and (A.Spacing >= 0.0) and (A.Spacing <= 1.0e30);
+end function;
+
+function Valid(Item: I.Item): boolean;
+begin
+  case Item of
+    when I.Item.Readout(const Label: string, const Value: string, const Suffix: string, const Detail: string, const Size: int32, _):
+      return Editors.ValidText(
+        Label
+      ) and Editors.ValidText(
+        Value
+      ) and Editors.ValidText(Suffix) and Editors.ValidText(Detail) and (Size >= 0) and (Size <= 2);
+    when I.Item.DotDisplay(const Value: string, const Pitch: float32, _, _):
+      return Editors.ValidText(Value) and (Pitch >= 0.0) and (Pitch <= 1.0e30);
+    when I.Item.DotChart(const A: I.Axis, const Layers: array of I.Series, const Count: int32, const Maximum: float32, const Height: float32, const Suffix: string, const Lines: array of I.Note):
+      if not AxisValid(A) or (Layers.Length() > 16) or (Count < 1)
+        or not ((Maximum >= 0.0) and (Maximum <= 1.0e30) and (Height >= 0.0) and (Height <= 1.0e30))
+        or not Editors.ValidText(Suffix)
+      then
+        return false;
+      end if;
+
+      for Layer: I.Series in Layers do
+        if (Layer.Values.Length() <> cast Count as int64) or not Editors.ValidText(Layer.Name) then
+          return false;
+        end if;
+
+        for Point: float32 in Layer.Values do
+          if not ((Point >= -1.0e30) and (Point <= 1.0e30)) then
+            return false;
+          end if;
+        end for;
+      end for;
+
+      for Line: I.Note in Lines do
+        if not Editors.ValidText(Line.Label) or not Editors.ValidText(Line.Detail)
+          or not ((Line.At >= -1.0e30) and (Line.At <= 1.0e30))
+        then
+          return false;
+        end if;
+      end for;
+
+      return true;
+    when I.Item.EventTrack(const A: I.Axis, const Current: I.Timeline, const Capacity: int32, const Step: float64):
+      if not AxisValid(A) or (Capacity < 1) or (Current.Times.Length() > cast Capacity as int64)
+        or (Current.Selected < -1) or (cast Current.Selected as int64 >= Current.Times.Length())
+        or not ((Step >= 0.0) and (Step <= 1.0e30))
+      then
+        return false;
+      end if;
+      var Previous: float64 := A.First;
+      for Time: float64 in Current.Times do
+        if not ((Time >= Previous) and (Time <= A.Last)) then
+          return false;
+        end if;
+
+        Previous := Time;
+      end for;
+
+      return true;
+  end case;
+end function;
+
+function Draw(Ui: Raw.Context; Key: cpointer of C.Char; Item: I.Item): option of I.Event;
+begin
+  case Item of
+    when I.Item.Readout(const Label: string, const Value: string, const Suffix: string, const Detail: string, const Size: int32, const Accent: boolean):
+      using const O: C.Block of N.Reading := C.Allocate(1);
+      O.Store(
+        0,
+        N.Reading(
+          Suffix := Optional(Ui, Suffix),
+          Detail := Optional(Ui, Detail),
+          Size := Size,
+          Accent := Accent
+        )
+      );
+      N.Readout(
+        Ui,
+        Raw.FrameText(Ui, Label).Unwrap(),
+        Raw.FrameText(Ui, Value).Unwrap(),
+        O.Address()
+      );
+    when I.Item.DotDisplay(const Value: string, const Pitch: float32, const Accent: boolean, const Marquee: boolean):
+      using const O: C.Block of N.Display := C.Allocate(1);
+      O.Store(0, N.Display(Pitch := Pitch, Accent := Accent, Marquee := Marquee));
+      N.Matrix(Ui, Raw.FrameText(Ui, Value).Unwrap(), O.Address());
+    when I.Item.DotChart(const A: I.Axis, const Layers: array of I.Series, const Count: int32, const Maximum: float32, const Height: float32, const Suffix: string, const Lines: array of I.Note):
+      const Data: cpointer of N.Series := Rows.Space(Ui, Layers.Length());
+      for J: int64 := 0 to Layers.Length() - 1 do
+        const Layer: I.Series := Layers[J];
+        const Points: cpointer of float32 := Rows.Space(Ui, Layer.Values.Length());
+        for K: int64 := 0 to Layer.Values.Length() - 1 do
+          C.Store(C.Offset(Points, K), Layer.Values[K]);
+        end for;
+
+        C.Store(
+          C.Offset(Data, J),
+          N.Series(Values := Points, Name := Optional(Ui, Layer.Name), Accent := Layer.Accent)
+        );
+      end for;
+      const Notes: cpointer of N.Note := Rows.Space(Ui, Lines.Length());
+      for J: int64 := 0 to Lines.Length() - 1 do
+        const Line: I.Note := Lines[J];
+        C.Store(
+          C.Offset(Notes, J), N.Note(
+            Kind := if Line.Horizontal then
+              1
+            else
+              0
+            end if,
+            X := if Line.Horizontal then
+              0.0
+            else
+              Line.At
+            end if, Y := if Line.Horizontal then
+              Line.At
+            else
+              0.0
+            end if,
+            Label := Optional(Ui, Line.Label), Detail := Optional(Ui, Line.Detail)
+          )
+        );
+      end for;
+
+      using const O: C.Block of N.ChartOptions := C.Allocate(1);
+      O.Store(
+        0, N.ChartOptions(
+          First := A.First,
+          Last := A.Last,
+          Hours := if A.Hours then
+            1
+          else
+            0
+          end if,
+          Spacing := A.Spacing,
+          NoAxis := A.Hidden,
+          Height := Height,
+          High := Maximum,
+          Suffix := Optional(Ui, Suffix),
+          Notes := Some(Notes),
+          Count := cast Lines.Length() as int32
+        )
+      );
+      const Hit: N.Hit := N.Chart(Ui, Key, Data, cast Layers.Length() as int32, Count, O.Address());
+      if Hit.Clicked then
+        return Some(I.Event.Activated(Hit.Hovered, Hit.X, Hit.Value));
+      end if;
+    when I.Item.EventTrack(const A: I.Axis, const Current: I.Timeline, const Capacity: int32, const Step: float64):
+      using const Data: C.Block of float64 := C.Allocate(cast Capacity as int64);
+      using const Count: C.Block of int32 := C.Allocate(1);
+      using const Selected: C.Block of int32 := C.Allocate(1);
+      using const O: C.Block of N.TrackOptions := C.Allocate(1);
+      for J: int64 := 0 to Current.Times.Length() - 1 do
+        Data.Store(J, Current.Times[J]);
+      end for;
+
+      Count.Store(0, cast Current.Times.Length() as int32);
+      Selected.Store(0, Current.Selected);
+      O.Store(
+        0, N.TrackOptions(
+          Selected := Selected.Address(), Step := Step, Hours := if A.Hours then
+            1
+          else
+            0
+          end if,
+          LabelStep := A.Spacing, NoAxis := A.Hidden
+        )
+      );
+      const Edit: N.Edit := N.Track(
+        Ui,
+        Key,
+        Data.Address(),
+        Count.Address(),
+        Capacity,
+        A.First,
+        A.Last,
+        O.Address()
+      );
+      if Edit.Changed or (Current.Selected <> Selected.Load(0)) then
+        var Times: array of float64 := [];
+        for J: int64 := 0 to (cast Count.Load(0) as int64) - 1 do
+          Times := Times + [Data.Load(J)];
+        end for;
+
+        return Some(I.Event.Edited(I.Timeline(Times := Times, Selected := Selected.Load(0))));
+      end if;
+  end case;
+
+  return None;
+end function;
+
+// Draw Item in F under Scope and Id. Send committed input through Change.
+public procedure Paint of M(
+  var F: W.FrameState of M;
+  Scope: string;
+  Id: string;
+  Item: I.Item;
+  Change: function(Value: I.Event): M
+);
+begin
+  const Key: option of cpointer of C.Char := W.IdText(var F, Id);
+  if Key is None then
+    return;
+  end if;
+
+  if not Valid(Item) then
+    F.Failure := Some('Invalid instrument data.');
+    return;
+  end if;
+  const Event: option of I.Event := Draw(F.Ui, Key.Unwrap(), Item);
+  if (Item is I.Item.DotChart(_, _, _, _, _, _, _)) or (Item is I.Item.EventTrack(_, _, _, _)) then
+    W.Focus(var F, Scope, Id);
+  end if;
+
+  if not F.Live and (Event is Some(_)) then
+    F.Messages := F.Messages + [Change(Event.Unwrap())];
+  end if;
+end procedure;
+
+end unit;
+

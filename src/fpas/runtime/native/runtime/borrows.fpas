@@ -1,0 +1,187 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Borrows;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Two paths with the same root overlap when the shorter path is a prefix.
+@Rt.Routine
+function SharesPrefix(Borrow: Mem.Address; Slots: Mem.Address; Count: uint64): boolean;
+begin
+  const Length: uint64 := Mem.LoadU64(Borrow, Layout.ObjectLength) - Layout.BorrowSlots;
+  const SharedCount: uint64 := if Count < Length then
+    Count
+  else
+    Length
+  end if;
+  const Start: uint64 := Layout.ObjectFields + Layout.BorrowSlots * Layout.WordSize;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < SharedCount do
+    const Offset: uint64 := Index * Layout.WordSize;
+    if Mem.LoadU64(Borrow, Start + Offset) <> Mem.LoadU64(Slots, Offset) then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+// Initialize Borrow for a resolved Path, then publish it as the active Head of Frame.
+@Rt.Entry('borrow_register')
+@Rt.Routine
+public procedure RegisterBorrow(
+  Head: Mem.Address;
+  Borrow: Mem.Address;
+  Path: Mem.Address;
+  Frame: Mem.Address
+);
+begin
+  const Fields: Mem.Address := Addressing.At(Borrow, Layout.ObjectFields);
+  const Slots: Mem.Address := Mem.LoadAddress(Path, Layout.BorrowPathSlots);
+  const Count: uint64 := Mem.LoadU64(Path, Layout.BorrowPathCount);
+  Mem.StoreAddress(
+    Fields,
+    Layout.BorrowRoot * Layout.WordSize,
+    Mem.LoadAddress(Path, Layout.BorrowPathRoot)
+  );
+  Mem.StoreAddress(
+    Fields, Layout.BorrowAuthority * Layout.WordSize,
+    Mem.LoadAddress(Path, Layout.BorrowPathAuthority)
+  );
+  Mem.StoreAddress(
+    Fields,
+    Layout.BorrowPrevious * Layout.WordSize,
+    Mem.LoadAddress(Head, cast 0 as uint64)
+  );
+  Mem.StoreAddress(Fields, Layout.BorrowOwnerFrame * Layout.WordSize, Frame);
+  Mem.Copy(
+    Addressing.At(Fields, Layout.BorrowSlots * Layout.WordSize),
+    Slots,
+    Count * Layout.WordSize
+  );
+  // The runtime walks the active chain, which can include frame addresses.
+  Mem.StoreU64(Borrow, Layout.ObjectReferences, cast 0 as uint64);
+  Mem.StoreU8(Borrow, Layout.ObjectTag, cast Layout.BorrowActiveTag as uint8);
+  Mem.StoreAddress(Head, cast 0 as uint64, Borrow);
+end procedure;
+
+// Report whether Root lies on the current stack in a frame newer than the owner of Borrow.
+// Scratch is stack storage of the caller. Frames grow down, so every older borrow has an
+// owner above Root and cannot refer to it.
+@Rt.Routine
+function PredatesRoot(Borrow: Mem.Address; Root: uint64; Scratch: Mem.Address): boolean;
+begin
+  if Root <= Mem.AddressBits(Scratch) then
+    return false;
+  end if;
+  const Owner: Mem.Address := Mem.LoadAddress(
+    Borrow,
+    Layout.ObjectFields + Layout.BorrowOwnerFrame * Layout.WordSize
+  );
+  return (Root < Mem.AddressBits(Owner)) and (Root < Mem.LoadU64(Owner, Layout.FrameSlots));
+end function;
+
+// Check the resolved Path for an overlap in the Active chain. Path must be stack storage of
+// the caller. The chain runs from the newest borrow to the oldest. The borrow check at creation
+// compared the authority of Path with every older borrow, so the search ends at the authority.
+@Rt.Entry('borrow_conflicts')
+@Rt.Routine
+public function Conflicts(Active: Mem.Address; Path: Mem.Address): boolean;
+begin
+  const Root: Mem.Address := Mem.LoadAddress(Path, Layout.BorrowPathRoot);
+  const Slots: Mem.Address := Mem.LoadAddress(Path, Layout.BorrowPathSlots);
+  const Count: uint64 := Mem.LoadU64(Path, Layout.BorrowPathCount);
+  const Authority: Mem.Address := Mem.LoadAddress(Path, Layout.BorrowPathAuthority);
+  var Current: Mem.Address := Active;
+  while Current <> Mem.NullAddress do
+    if Current = Authority then
+      return false;
+    end if;
+
+    if Mem.LoadAddress(
+      Current,
+      Layout.ObjectFields + Layout.BorrowRoot * Layout.WordSize
+    ) = Root
+    then
+      if SharesPrefix(Current, Slots, Count) then
+        return true;
+      end if;
+    elsif PredatesRoot(Current, Mem.AddressBits(Root), Path) then
+      return false;
+    end if;
+
+    Current := Mem.LoadAddress(
+      Current,
+      Layout.ObjectFields + Layout.BorrowPrevious * Layout.WordSize
+    );
+  end while;
+
+  return false;
+end function;
+
+// Update the link that leads to the borrow and invalidate the detached node.
+@Rt.Routine
+procedure Unlink(Link: Mem.Address; Borrow: Mem.Address);
+begin
+  const Previous: uint64 := Layout.ObjectFields + Layout.BorrowPrevious * Layout.WordSize;
+  Mem.StoreAddress(Link, cast 0 as uint64, Mem.LoadAddress(Borrow, Previous));
+  Mem.StoreAddress(Borrow, Previous, Mem.NullAddress);
+  Mem.StoreU8(Borrow, Layout.ObjectTag, cast 0 as uint8);
+end procedure;
+
+// Unlink Target from Head and invalidate it. Return false when Target is outside the chain.
+@Rt.Entry('borrow_end')
+@Rt.Routine
+public function EndBorrow(Head: Mem.Address; Target: Mem.Address): boolean;
+begin
+  const Previous: uint64 := Layout.ObjectFields + Layout.BorrowPrevious * Layout.WordSize;
+  var Link: Mem.Address := Head;
+  var Current: Mem.Address := Mem.LoadAddress(Link, cast 0 as uint64);
+  while Current <> Mem.NullAddress do
+    if Current = Target then
+      Unlink(Link, Current);
+      return true;
+    end if;
+
+    Link := Addressing.At(Current, Previous);
+    Current := Mem.LoadAddress(Link, cast 0 as uint64);
+  end while;
+
+  return false;
+end function;
+
+@Rt.Entry('borrow_unwind')
+@Rt.Routine
+procedure UnwindBorrows(Head: Mem.Address; Frame: Mem.Address);
+begin
+  const Owner: uint64 := Layout.ObjectFields + Layout.BorrowOwnerFrame * Layout.WordSize;
+  var Current: Mem.Address := Mem.LoadAddress(Head, cast 0 as uint64);
+  while (Current <> Mem.NullAddress) and (Mem.LoadAddress(Current, Owner) = Frame) do
+    Unlink(Head, Current);
+    Current := Mem.LoadAddress(Head, cast 0 as uint64);
+  end while;
+end procedure;
+
+// Clear the active prefix of borrows owned by Frame while draining Execution.
+@Rt.Routine
+public procedure UnwindFrame(Execution: Mem.Address; Frame: Mem.Address);
+begin
+  const Head: Mem.Address := Addressing.At(Execution, Layout.ExecutionBorrows);
+  const Active: Mem.Address := Mem.LoadAddress(Head, cast 0 as uint64);
+  if (Active <> Mem.NullAddress)
+    and (Mem.LoadAddress(
+    Active,
+    Layout.ObjectFields + Layout.BorrowOwnerFrame * Layout.WordSize
+  ) = Frame)
+  then
+    UnwindBorrows(Head, Frame);
+  end if;
+end procedure;
+
+end unit;
+

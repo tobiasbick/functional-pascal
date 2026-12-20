@@ -1,0 +1,33 @@
+// [Documentation](../../../README.md#navigation-page)
+
+unit Pages.Navigation.Update;
+
+uses Std.Math.Integer as Int;
+
+uses Pages.Navigation.State as Local;
+uses Shared.Catalog as Pages;
+
+// Apply Input to the current page Model.
+public function Update(Model: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := Model;
+  case Input of
+    when Local.Message.ChooseTab(const Index: int64):
+      Next.Tab := Pages.Choice(Index, 4, Model.Tab);
+    when Local.Message.ChoosePill(const Index: int64):
+      Next.Pill := Pages.Choice(Index, 3, Model.Pill);
+    when Local.Message.ChoosePage(const Index: int64):
+      Next.PageIndex := Pages.Choice(Index, 12, Model.PageIndex);
+    when Local.Message.BackStep:
+      Next.Step := Int.Max(0, Model.Step - 1);
+    when Local.Message.NextStep:
+      Next.Step := Int.Min(3, Model.Step + 1);
+    when Local.Message.Preview:
+      null;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

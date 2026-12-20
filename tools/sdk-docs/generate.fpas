@@ -1,0 +1,251 @@
+// [Documentation](../../docs/pascal/program-structure/build-source.md#sdk-guides)
+
+program GenerateSdkDocs;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Text.Builder as Text;
+uses Std.Text.Strings as Strings;
+
+const RepositoryOnly: string := '<!-- repository-only -->';
+const EndRepositoryOnly: string := '<!-- /repository-only -->';
+
+const LanguagePages: array of string := [
+  'README.md', 'basics.md', 'functions.md', 'types.md', 'patterns-errors.md', 'parallel.md',
+  'tooling.md'
+];
+
+function Link(LabelText: string; Target: string; Language: boolean): string;
+begin
+  const Anchor: string := case Target of
+    when 'README.md': '#fpas-for-agents';
+    when 'basics.md': '#basics';
+    when 'functions.md': '#functions-parameters-and-captures';
+    when 'types.md': '#types-and-units';
+    when 'patterns-errors.md': '#patterns-errors-and-resources';
+    when 'parallel.md': '#parallel-blocks';
+    when 'tooling.md': '#tooling-and-cli';
+    when '../program-structure/native-heap.md#heap-settings': '#heap-settings';
+    when '../language/basics/target-directives.md': '#target-directives';
+    when '../language/basics/variables.md#lexical-scopes-and-shadowing': '#types-literals-and-bindings';
+    when '../language/types/constraints.md': '#generics-and-domain-types';
+    when '../language/types/arrays.md#fixed-arrays': '#arrays-dictionaries-and-strings';
+    when '../language/functions/c-imports.md': '#declarations-and-calls';
+    when '../language/functions/contracts.md': '#contracts';
+    else '';
+  end case;
+  if Language and (Anchor <> '') then
+    return '[' + LabelText + '](' + Anchor + ')';
+  end if;
+
+  const Invocation: string := case Target of
+    when '../program-structure/cache.md', 'cache.md': 'cache show --help';
+    when '../program-structure/api-lookup.md#search-the-sdk': 'doc --help';
+    when '../program-structure/cli.md#compiler-invocation': 'build --help';
+    when '../program-structure/checking.md#applying-diagnostic-corrections', '../program-structure/diagnostics.md': 'check --help';
+    when '../program-structure/cli.md#creating-a-starter-project': 'init --help';
+    when '../program-structure/cli.md#inspecting-the-installed-toolchain': 'env --help';
+    when '../program-structure/debugging.md#commands': 'debug --help';
+    when '../program-structure/formatting.md', '../program-structure/formatting.md#command-line': 'fmt --help';
+    when '../program-structure/lint.md': 'lint --help';
+    when '../program-structure/profiling.md': 'profile --help';
+    when '../program-structure/refactoring.md#previewing-a-rename': 'refactor rename --help';
+    when '../program-structure/runtime-archive.md': 'runtime build --help';
+    when '../program-structure/source-queries.md', '../program-structure/source-queries.md#paging-result-lists': 'query find --help';
+    when '../program-structure/source-queries.md#completing-incomplete-source': 'query complete --help';
+    when '../program-structure/terminal-testing.md', 'terminal-testing.md': 'doc terminal-testing';
+    when '../program-structure/testing.md', '../program-structure/testing.md#running-tests', 'testing.md': 'doc testing';
+    when '../program-structure/projects.md', '../program-structure/projects.md#namespaces', '../program-structure/projects.md#selecting-one-workspace-project', 'projects.md#selecting-one-workspace-project': 'doc projects';
+    when 'patterns.md': 'doc patterns';
+    when 'common-errors.md': 'doc common-errors';
+    when '../std/test.md': 'doc Std.Test';
+    when '../std/test/assert.md': 'doc Std.Test.Assert';
+    when '../std/math.md': 'doc Std.Math';
+    when '../std/README.md': 'doc Std.Text';
+    when '../std/ai/openai.md': 'doc Std.Ai.OpenAi';
+    when '../std/collections/arrays.md': 'doc Std.Collections.Arrays';
+    when '../std/collections/arrayview.md': 'doc Std.Collections.ArrayView';
+    when '../std/collections/README.md': 'doc Std.Collections';
+    when '../std/collections/sequences.md': 'doc Std.Collections.Sequences';
+    when '../std/console.md#render-while-waiting-for-input': 'doc Std.Console.ShareOutput';
+    when '../std/crypto/random.md': 'doc Std.Crypto.Random';
+    when '../std/crypto/hash.md': 'doc Std.Crypto.Hash';
+    when '../std/crypto/hmac.md': 'doc Std.Crypto.Hmac';
+    when '../std/execution/actors.md': 'doc Std.Execution.Actors';
+    when '../std/execution/mailboxes.md': 'doc Std.Execution.Mailboxes';
+    when '../std/execution/tasks.md': 'doc Std.Execution.Tasks';
+    when '../std/execution/tasks.md#bounded-batches': 'doc Std.Execution.Tasks.MapBounded';
+    when '../std/execution/tasks.md#cancellation-during-io': 'doc Std.Execution.Tasks.Cancel';
+    when '../std/execution/threads.md': 'doc Std.Execution.Threads.Run';
+    when '../std/interop-c.md': 'doc Std.Interop.C';
+    when '../std/io/fs/file.md#positional-access': 'doc Std.Io.Fs.File.Share';
+    when '../std/io/pipes.md#anonymous-streams': 'doc Std.Io.Pipes';
+    when '../std/io/pipes.md#task-scheduling': 'doc Std.Io.Pipes.Share';
+    when '../std/memory.md': 'doc Std.Memory';
+    when '../std/net/dns.md': 'doc Std.Net.Dns';
+    when '../std/net/http.md': 'doc Std.Net.Http';
+    when '../std/net/http/server.md': 'doc Std.Net.Http.Server';
+    when '../std/net/sockets.md', '../std/net/sockets.md#sharing-a-socket-between-tasks': 'doc Std.Net.Sockets';
+    when '../std/net/tls.md': 'doc Std.Net.Tls';
+    when '../std/net/tls.md#duplex-transfers': 'doc Std.Net.Tls.Share';
+    when '../std/net/uri.md': 'doc Std.Net.Uri';
+    when '../std/net/websocket.md': 'doc Std.Net.WebSocket';
+    when '../std/process/child.md', '../std/process/child.md#pseudoterminals': 'doc Std.Process.Child';
+    when '../std/process/child.md#detached-launch': 'doc Std.Process.Child.StartDetached';
+    when '../std/process/child.md#independent-streams': 'doc Std.Process.Child.Share';
+    when '../std/process/signals.md': 'doc Std.Process.Signals';
+    when '../std/reflection.md': 'doc Std.Reflection';
+    when '../std/text/strings.md': 'doc Std.Text.Strings';
+    when '../std/ui/mvu.md': 'doc mvu';
+    when '../std/ui/mvu/runner.md', 'mvu/runner.md': 'doc Std.Ui.Mvu.Runner';
+    when 'mvu/composition.md': 'doc Std.Ui.Mvu.Composition';
+    when '../std/ui/gui/host.md#verification', '../std/ui/gui/testing.md': 'doc gui-testing';
+    when '../std/ui/gui/testing.md#step-through-a-window': 'doc Std.Test.Gui.RunWindow';
+    when '../std/ui/gui/testing.md#os-window-tests': 'doc Std.Test.Gui.Window';
+    when '../std/ui/gui/first-app.md', '../gui/first-app.md', '../std/ui/gui/host.md': 'doc gui';
+    when '../std/ui/gui/views.md': 'doc Std.Ui.Gui.Views';
+    when '../std/ui/gui/layout.md': 'doc Std.Ui.Gui.Layout';
+    when 'gui/layout.md#scroll-areas-and-cards': 'doc Std.Ui.Gui.Views.View.ScrollArea';
+    when '../std/ui/gui/navigation.md': 'doc Std.Ui.Gui.Navigation';
+    when '../std/ui/gui/navigation.md#page-navigation': 'doc Std.Ui.Gui.Views.View.Tabs';
+    when '../std/ui/gui/selection.md': 'doc Std.Ui.Gui.Selection';
+    when '../std/ui/gui/inputs.md': 'doc Std.Ui.Gui.Inputs';
+    when '../std/ui/gui/subscriptions.md', 'gui/subscriptions.md': 'doc Std.Ui.Gui.Events.Subscriptions';
+    when '../std/ui/tui/first-app.md', '../tui/first-app.md', 'tui/host.md': 'doc tui';
+    when '../std/ui/tui/compositions.md': 'doc Std.Ui.Tui.Views';
+    when '../std/ui/tui.md', '../std/ui/tui.md#cell-width': 'doc Std.Ui.Tui';
+    when '../std/ui/tui/frames.md': 'doc Std.Ui.Tui.Frames';
+    when '../std/ui/tui/host.md': 'doc Std.Ui.Tui.Host';
+    when '../std/ui/tui/host.md#headless-sessions': 'doc Std.Ui.Tui.Headless';
+    when '../std/ui/tui/layout.md': 'doc Std.Ui.Tui.Views';
+    else '';
+  end case;
+  if Invocation <> '' then
+    return LabelText + ' (`fpas ' + Invocation + '`)';
+  end if;
+
+  if Strings.StartsWith(Target, 'https://') or Strings.StartsWith(Target, '#') then
+    return '[' + LabelText + '](' + Target + ')';
+  end if;
+
+  return LabelText;
+end function;
+
+function RenderLinks(Line: string; Language: boolean): string;
+begin
+  var Output: Text.Buffer := Text.Empty();
+  var Rest: string := Line;
+  while true do
+    case Strings.SplitOnce(Rest, '](') of
+      when None:
+        Text.Append(var Output, Rest);
+        break;
+      when Some(const Fields: Strings.SplitResult):
+        const Prefix: array of string := Strings.Split(Fields.Before, '[');
+        case Strings.SplitOnce(Fields.After, ')') of
+          when Some(const Parts: Strings.SplitResult) if Prefix.Length() >= 2:
+            const Last: int64 := Prefix.Length() - 1;
+            Text.Append(var Output, Strings.Join(Arrays.Slice(Prefix, 0, Last), '['));
+            Text.Append(var Output, Link(Prefix[Last], Parts.Before, Language));
+            Rest := Parts.After;
+          when Some(_), None:
+            Text.Append(var Output, Fields.Before + '](');
+            Rest := Fields.After;
+        end case;
+    end case;
+  end while;
+
+  return Text.Finish(Output);
+end function;
+
+type SourcePage = record
+  // Markdown source path.
+  public Path: string;
+  // Empty for chapters of the language guide.
+  public Topic: string;
+end record;
+
+function RenderPage(Page: SourcePage): result of (string, Fs.IoError);
+begin
+  const Language: boolean := Page.Topic = '';
+  const Topic: boolean := Language and not Strings.EndsWith(Page.Path, 'README.md');
+  const Source: string := try File.ReadText(Page.Path);
+  const Content: string := Strings.Replace(Source, #13#10, #10);
+  var Output: Text.Buffer := Text.Empty();
+  var Skipping: boolean := false;
+  var InFence: boolean := false;
+  for Line: string in Strings.Split(Content, #10) do
+    if InFence then
+      Text.Append(var Output, Line + #10);
+      InFence := not Strings.StartsWith(Line, '```');
+    elsif Line = RepositoryOnly then
+      Skipping := true;
+    elsif Line = EndRepositoryOnly then
+      Skipping := false;
+    elsif not Skipping and (Strings.IndexOf(Line, RepositoryOnly) is None) then
+      if Strings.StartsWith(Line, '```') then
+        Text.Append(var Output, Line + #10);
+        InFence := true;
+      else
+        if Topic and Strings.StartsWith(Line, '#') then
+          Text.Append(var Output, '#');
+        end if;
+
+        Text.Append(var Output, RenderLinks(Line, Language) + #10);
+      end if;
+    end if;
+  end for;
+
+  if Skipping or InFence then
+    panic('Unclosed repository block or code fence in ' + Page.Path);
+  end if;
+
+  return Ok(Strings.TrimEnd(Text.Finish(Output)) + #10);
+end function;
+
+procedure Generate(Repository: string; Destination: string; Args: array of string);
+requires (Repository <> '') and (Destination <> '');
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Agents: string := Paths.Join(Repository, 'docs/pascal/agents', Style);
+  var Pages: array of SourcePage := [];
+  for Name: string in LanguagePages do
+    Pages := Pages + [SourcePage(Path := Paths.Join(Agents, Name, Style), Topic := '')];
+  end for;
+
+  for Index: int64 := 2 to Args.Length() - 1 do
+    case Strings.SplitOnce(Args[Index], '=') of
+      when Some(const Parts: Strings.SplitResult) if Parts.Before <> '':
+        const Path: string := Paths.Join(Repository, 'docs/pascal/' + Parts.After, Style);
+        Pages := Pages + [SourcePage(Path := Path, Topic := Parts.Before)];
+      when Some(_), None:
+        panic('Expected TOPIC=PAGE.');
+    end case;
+  end for;
+
+  const Rendered: array of string := Tasks.MapBounded(Pages, 4, RenderPage).Unwrap();
+  const Count: int64 := LanguagePages.Length();
+  const Language: string := Strings.Join(Arrays.Slice(Rendered, 0, Count), #10);
+
+  discard File.WriteText(Paths.Join(Destination, 'language.md', Style), Language).Unwrap();
+  for Index: int64 := Count to Pages.Length() - 1 do
+    const Output: string := Paths.Join(Destination, Pages[Index].Topic + '.md', Style);
+    discard File.WriteText(Output, Rendered[Index]).Unwrap();
+  end for;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() < 3 then
+    panic('Expected REPOSITORY DESTINATION TOPIC=PAGE ...');
+  end if;
+
+  Generate(Args[0], Args[1], Args);
+end;
+
+end program;
+

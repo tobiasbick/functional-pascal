@@ -1,0 +1,39 @@
+// [Documentation](../../../README.md#planning)
+
+unit Pages.Planning.State;
+
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Planning as P;
+
+uses Pages.Planning.Samples as D;
+
+// Edits retained when the user changes pages.
+public type State = record
+  // Local day supplied by the host for the example schedule.
+  public Today: I.Date := I.Date(Year := 1970, Month := 1, Day := 1);
+  // Board order.
+  public Columns: array of P.Column := D.Columns;
+  // Weekly events.
+  public Events: array of P.Event := D.Events;
+  // Project timeline.
+  public Tasks: array of P.Task := D.Tasks;
+  // Visible month.
+  public Visible: I.Date := I.Date();
+  // Selected day.
+  public Selected: I.Date := I.Date();
+end record;
+
+// Actions from the four planning controls.
+public type Message = enum
+  // Apply Action on the board.
+  Board(Action: P.BoardAction);
+  // Apply Edit in the week.
+  Week(Edit: P.WeekChange);
+  // Apply Edit in the chart.
+  Gantt(Edit: P.TaskChange);
+  // Apply Edit in the month.
+  Month(Edit: P.MonthChange);
+end enum;
+
+end unit;
+

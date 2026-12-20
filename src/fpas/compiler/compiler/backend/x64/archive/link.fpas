@@ -1,0 +1,98 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/runtime-archive.md)
+
+unit Compiler.Backend.X64.Archive.Link;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Platform as Platform;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Copy the selected archive member for Routine. Add its symbolic references to the linker queue.
+public function Emit(State: Mem.Address; Routine: uint64): string;
+begin
+  const Prog: Program.Module := Code.Program();
+  const TextCount: int64 := Archive.Selected.Texts.Length();
+  const FirstText: int64 := Prog.Strings.Length() - TextCount;
+  const Id: int64 := cast Routine as int64;
+  if (Id < 0) or (Id >= Archive.Selected.Members.Length()) then
+    return 'missing runtime archive member';
+  end if;
+  const Item: Archive.Member := Archive.Selected.Members[Id];
+  const Base: uint64 := Code.Get(State, Code.RuntimeBytes);
+  if cast Item.Storage as uint64 > cast 16777216 as uint64 - Base then
+    return 'runtime data exceeds its size limit';
+  end if;
+  const Start: uint64 := Code.Here(State);
+  Code.SetSlot(State, Code.FunctionOffsets, Routine, Start);
+  Code.EmitBytes(State, Item.Code);
+  Code.Put(State, Code.RuntimeBytes, Base + cast Item.Storage as uint64);
+
+  var At: int64 := 0;
+  var Past: int64 := 0;
+  while At < Item.Links.Length() do
+    const Site: int64 := Item.Links[At];
+    const Kind: int64 := Item.Links[At + 1];
+    const Value: int64 := Item.Links[At + 2];
+    const Extra: int64 := Item.Links[At + 3];
+    if (Site < Past) or (Site > Item.Code.Length() - 4) or (Value < 0) or (Kind < 0) then
+      return 'invalid runtime fixup';
+    end if;
+
+    Past := Site + 4;
+    var Ref: uint64 := cast Value as uint64;
+    case cast Kind as uint64 of
+      when Code.TargetFunction, Code.TargetCallback:
+        if Value >= Archive.Selected.Members.Length() then
+          return 'invalid runtime symbol';
+        end if;
+
+        Ref := Stubs.SelectedRoutine(State, cast Value as uint64);
+      when Code.TargetString:
+        if Value >= TextCount then
+          return 'invalid runtime literal';
+        end if;
+
+        Ref := cast (FirstText + Value) as uint64;
+      when Code.TargetPlatformSymbol:
+        if (Value >= TextCount) or (Extra < 0) or (Extra >= TextCount) then
+          return 'invalid platform import';
+        end if;
+        const Lib: int64 := FirstText + Value;
+        const Symbol: int64 := FirstText + Extra;
+        Ref := Platform.BindingBytes(State, Prog.Strings[Lib], Prog.Strings[Symbol]);
+      when Code.TargetData:
+        if (Ref <> Code.RawFailure) and (Ref <> Code.OverrideFlags) then
+          return 'invalid runtime state reference';
+        end if;
+
+        Ref := Code.Get(State, Ref);
+      when Code.TargetRuntimeData:
+        if (Value >= Item.Storage) or ((Value mod 8) <> 0) then
+          return 'invalid static storage reference';
+        end if;
+
+        Ref := Base + Ref;
+      when Code.TargetImport:
+        if Ref >= Imports.Count then
+          return 'invalid runtime ABI reference';
+        end if;
+      when Code.TargetExecutionCells:
+        if Ref <> cast 0 as uint64 then
+          return 'invalid execution cell reference';
+        end if;
+      else
+        return 'unknown runtime fixup';
+    end case;
+
+    Code.RecordFixup(State, Start + cast Site as uint64, cast Kind as uint64, Ref);
+    At := At + 4;
+  end while;
+
+  return '';
+end function;
+
+end unit;
+

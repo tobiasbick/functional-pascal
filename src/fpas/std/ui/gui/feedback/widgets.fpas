@@ -1,0 +1,365 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/feedback.md)
+
+unit Std.Ui.Gui.Feedback.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Feedback.Native as Native;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Layout.Native as Sizes;
+uses Std.Ui.Gui.Navigation.Native as Nav;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu.Composition as Composition;
+
+function ValidSize of TMsg(var Frame: Widgets.FrameState of TMsg; Value: float32): boolean;
+begin
+  if Value >= 0.0 then
+    return true;
+  end if;
+
+  Frame.Failure := Some('Feedback dimensions cannot be negative.');
+  return false;
+end function;
+
+function Fraction of TMsg(var Frame: Widgets.FrameState of TMsg; Value: float32): boolean;
+begin
+  if (Value >= 0.0) and (Value <= 1.0) then
+    return true;
+  end if;
+
+  Frame.Failure := Some('Progress must be between zero and one.');
+  return false;
+end function;
+
+// Show Title with Style. Remove Id when CUI reports Dismiss.
+public procedure Alert of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Title: string;
+  Style: F.AlertStyle;
+  Dismiss: option of TMsg
+);
+begin
+  const Label: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Title);
+  const Detail: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Description);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  using const Data: C.Block of Native.AlertOptions := C.Allocate(1);
+  Data.Store(
+    0,
+    Native.AlertOptions(
+      Description := Detail,
+      Tone := Style.Tone,
+      Dismissible := Dismiss is Some(_)
+    )
+  );
+  const First: int32 := Widgets.Mark(Frame);
+  const Keep: boolean := Native.Alert(Frame.Ui, Label.Unwrap(), Data.Address());
+  Widgets.RecordWidget(
+    var Frame,
+    First,
+    'alert',
+    Composition.ScopeId(Scope, Id),
+    Dismiss is Some(_)
+  );
+  if not Keep and not Frame.Live and (Dismiss is Some(_)) then
+    Frame.Messages := Frame.Messages + [Dismiss.Unwrap()];
+  end if;
+end procedure;
+
+// Draw a progress track for Value from zero to one.
+public procedure Progress of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Value: float32;
+  Style: F.ProgressStyle
+);
+begin
+  const Label: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Label);
+  if Frame.Failure is Some(_) or not Fraction(var Frame, Value) then
+    return;
+  end if;
+
+  using const Data: C.Block of Native.ProgressOptions := C.Allocate(1);
+  Data.Store(
+    0,
+    Native.ProgressOptions(
+      Height := Style.Height,
+      Width := if Style.Width > 0.0 then
+        Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := Style.Width)
+      else
+        Raw.Extent()
+      end if,
+      Label := Label,
+      ShowValue := Style.ShowValue,
+      Indeterminate := Style.Indeterminate,
+      Dither := Style.Dither
+    )
+  );
+  const First: int32 := Widgets.Mark(Frame);
+  Native.Progress(Frame.Ui, Value, Data.Address());
+  Widgets.RecordWidget(var Frame, First, 'progress', '', false);
+end procedure;
+
+// Show Used and Total in Units under Caption.
+public procedure Meter of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Caption: string;
+  Used: float32;
+  Total: float32;
+  Units: string
+);
+begin
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Caption);
+  const Suffix: option of cpointer of C.Char := Widgets.Text(var Frame, Units);
+  if not ((Total > 0.0) and (Used >= 0.0) and (Used <= Total)) then
+    Frame.Failure := Some('The meter needs a positive total and a value within its capacity.');
+  elsif Frame.Failure is None then
+    const First: int32 := Widgets.Mark(Frame);
+    Native.Meter(Frame.Ui, Label.Unwrap(), Used, Total, Suffix.Unwrap());
+    Widgets.RecordWidget(var Frame, First, 'meter', '', false);
+  end if;
+end procedure;
+
+// Draw Style in Color at the requested size in Points.
+public procedure Spinner of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Points: float32;
+  Style: F.SpinnerStyle;
+  Color: Layout.Color
+);
+begin
+  if ValidSize(var Frame, Points) then
+    using const Data: C.Block of Native.SpinnerOptions := C.Allocate(1);
+    Data.Store(0, Native.SpinnerOptions(Style := Style, Color := Sizes.Color(Color)));
+    Native.Spinner(Frame.Ui, Points, Data.Address());
+  end if;
+end procedure;
+
+// Reserve a loading placeholder of Width and Height.
+public procedure Skeleton of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Width: Layout.Extent;
+  Height: float32
+);
+begin
+  const Extent: Raw.Extent := Sizes.Extent(Width);
+  if ValidSize(var Frame, Height) and ValidSize(var Frame, Extent.Value) then
+    const First: int32 := Widgets.Mark(Frame);
+    Native.Skeleton(Frame.Ui, Extent, Height);
+    Widgets.RecordWidget(var Frame, First, 'skeleton', '', false);
+  end if;
+end procedure;
+
+// Start a group with optional Dither and Gap points.
+public procedure BeginGroup of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Dither: boolean;
+  Gap: float32
+);
+begin
+  if ValidSize(var Frame, Gap) then
+    using const Data: C.Block of Native.GroupOptions := C.Allocate(1);
+    Data.Store(0, Native.GroupOptions(Dither := Dither, Gap := Gap));
+    Native.BeginGroup(Frame.Ui, Data.Address());
+  end if;
+end procedure;
+
+// Show Status for the job named Id at the requested size in Points.
+public procedure StatusSpinner of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Id: string;
+  Status: F.Status;
+  Points: float32
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if (Key is Some(_)) and ValidSize(var Frame, Points) then
+    using const Data: C.Block of Native.StatusOptions := C.Allocate(1);
+    Data.Store(0, Native.StatusOptions(Size := Points));
+    discard Native.StatusSpinner(Frame.Ui, Key.Unwrap(), Status, Data.Address());
+  end if;
+end procedure;
+
+// Draw an activity Title with its time and connector from Style.
+public procedure TimelineItem of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Title: string;
+  Style: F.TimelineStyle
+);
+begin
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Title);
+  const Time: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Time);
+  const Detail: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Description);
+  const Icon: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Icon);
+  if Frame.Failure is None then
+    using const Data: C.Block of Native.TimelineOptions := C.Allocate(1);
+    Data.Store(
+      0,
+      Native.TimelineOptions(
+        Time := Time,
+        Description := Detail,
+        Icon := Icon,
+        Tone := Style.Tone,
+        Last := Style.Last
+      )
+    );
+    const First: int32 := Widgets.Mark(Frame);
+    Native.TimelineItem(Frame.Ui, Label.Unwrap(), Data.Address());
+    Widgets.RecordWidget(var Frame, First, 'timeline-item', '', false);
+  end if;
+end procedure;
+
+// Show Value from zero to one in a ring of Points with Caption.
+public procedure ProgressRing of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Caption: string;
+  Value: float32;
+  Points: float32
+);
+begin
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Caption);
+  if (Label is Some(_)) and Fraction(var Frame, Value) and ValidSize(var Frame, Points) then
+    const First: int32 := Widgets.Mark(Frame);
+    Native.Ring(Frame.Ui, Label.Unwrap(), Value, Points);
+    Widgets.RecordWidget(var Frame, First, 'progress-ring', '', false);
+  end if;
+end procedure;
+
+// Show Caption as a badge with the supplied Style.
+public procedure StyledBadge of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Caption: string;
+  Style: F.BadgeStyle
+);
+begin
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Caption);
+  if Label is Some(_) then
+    using const Data: C.Block of Nav.BadgeOptions := C.Allocate(1);
+    Data.Store(
+      0,
+      Nav.BadgeOptions(
+        Size := Style.Size,
+        Tone := Style.Tone,
+        Dot := Style.Dot,
+        Solid := Style.Solid
+      )
+    );
+    Nav.Badge(Frame.Ui, Label.Unwrap(), Data.Address());
+  end if;
+end procedure;
+
+// Show initials from Name with the shape and status from Style.
+public procedure Avatar of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Name: string;
+  Style: F.AvatarStyle
+);
+begin
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Name);
+  const Status: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Status);
+  if Frame.Failure is None and ValidSize(var Frame, Style.Points) then
+    using const Data: C.Block of Native.AvatarOptions := C.Allocate(1);
+    Data.Store(
+      0,
+      Native.AvatarOptions(Size := Style.Points, Status := Status, Square := Style.Square)
+    );
+    const First: int32 := Widgets.Mark(Frame);
+    Native.Avatar(Frame.Ui, Label.Unwrap(), Data.Address());
+    Widgets.RecordWidget(var Frame, First, 'avatar', '', false);
+  end if;
+end procedure;
+
+// Show up to Limit avatars for Names at Points and count the rest.
+public procedure AvatarGroup of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Names: array of string;
+  Limit: int32;
+  Points: float32
+);
+begin
+  const Count: int64 := Names.Length();
+  if (Count = 0) or (Count > 2147483647) or (Limit <= 0) then
+    Frame.Failure := Some('An avatar group needs names and a positive limit.');
+    return;
+  end if;
+
+  if not ValidSize(var Frame, Points) then
+    return;
+  end if;
+
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(Count);
+  for Index: int64 := 0 to Count - 1 do
+    const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Names[Index]);
+    if Name is None then
+      return;
+    end if;
+
+    Labels.Store(Index, Name.Unwrap());
+  end for;
+
+  Native.AvatarGroup(Frame.Ui, Labels.Address(), cast Count as int32, Limit, Points);
+end procedure;
+
+// Show Title and Style with a scoped action that sends Activate.
+public procedure EmptyState of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Title: string;
+  Style: F.EmptyStyle;
+  Activate: TMsg
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Title);
+  const Action: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Action);
+  const Icon: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Icon);
+  const Detail: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Description);
+  if Action is None then
+    Frame.Failure := Some('The empty state needs an action caption.');
+  elsif Frame.Failure is None then
+    using const Data: C.Block of Native.EmptyOptions := C.Allocate(1);
+    Data.Store(0, Native.EmptyOptions(Icon := Icon, Description := Detail, Action := Action));
+    Raw.PushId(Frame.Ui, Key.Unwrap());
+    const Pressed: boolean := Native.EmptyState(Frame.Ui, Label.Unwrap(), Data.Address());
+    Widgets.Focus(var Frame, Scope, Id);
+    Raw.PopId(Frame.Ui);
+    if Pressed then
+      Buttons.Activate(var Frame, Activate, Style.Feedback);
+    end if;
+  end if;
+end procedure;
+
+// Draw Child in Frame with Scope and Buffers. Apply Dither and Gap to the group.
+public procedure Group of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Dither: boolean;
+  Gap: float32;
+  Child: Views.View of TMsg
+);
+begin
+  BeginGroup(var Frame, Dither, Gap);
+  if Frame.Failure is None then
+    Draw(var Frame, var Buffers, Scope, Child);
+    Native.EndGroup(Frame.Ui);
+  end if;
+end procedure;
+
+end unit;
+

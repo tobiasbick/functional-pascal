@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "gui-gallery-cui-reference",
+  "kind": "program",
+  "root": "..",
+  "entry": "cui-reference.fpas",
+  "namespaces": ["Tests.Reference", "Tests.NavigationCatalog"],
+  "references": ["../navigation.fpasproj"]
+}

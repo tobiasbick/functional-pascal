@@ -1,0 +1,484 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Directories;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Native.Runtime.Text as Text;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'linux'
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#endif
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function MakeDirectory(
+  Name: Mem.Address;
+  Security: Mem.Address
+): int32 external Kernel32 name 'CreateDirectoryW';
+
+@Rt.Routine
+function Attributes(Name: Mem.Address): uint32 external Kernel32 name 'GetFileAttributesW';
+
+@Rt.Routine
+function FindFirst(
+  Pattern: Mem.Address;
+  Entry: Mem.Address
+): Mem.Address external Kernel32 name 'FindFirstFileW';
+
+@Rt.Routine
+function FindNext(
+  Search: Mem.Address;
+  Entry: Mem.Address
+): int32 external Kernel32 name 'FindNextFileW';
+
+@Rt.Routine
+function FindClose(Search: Mem.Address): int32 external Kernel32 name 'FindClose';
+
+@Rt.Routine
+function ComponentEnd(Name: Mem.Address; First: uint64): uint64;
+begin
+  var EndIndex: uint64 := First;
+  while Paths.ReadUnit(Name, EndIndex) <> cast 0 as uint64 and not Paths.Separator(
+    Paths.ReadUnit(Name, EndIndex)
+  ) do
+    EndIndex := EndIndex + cast 1 as uint64;
+  end while;
+
+  return EndIndex;
+end function;
+
+@Rt.Routine
+function PastSeparator(Name: Mem.Address; Index: uint64): uint64;
+begin
+  return if Paths.ReadUnit(Name, Index) = cast 0 as uint64 then
+    Index
+  else
+    Index + cast 1 as uint64
+  end if;
+end function;
+
+@Rt.Routine
+function IsUncMarker(Name: Mem.Address; Count: uint64): boolean;
+begin
+  return Count >= cast 8 as uint64 and (Paths.ReadUnit(
+    Name,
+    cast 4 as uint64
+  ) or cast 32 as uint64) = cast 117 as uint64
+    and (Paths.ReadUnit(Name, cast 5 as uint64) or cast 32 as uint64) = cast 110 as uint64
+    and (Paths.ReadUnit(
+    Name,
+    cast 6 as uint64
+  ) or cast 32 as uint64) = cast 99 as uint64 and Paths.Separator(
+    Paths.ReadUnit(Name, cast 7 as uint64)
+  );
+end function;
+
+// Return the length of the root of an absolute Windows Name in code units.
+@Rt.Routine
+public function RootEnd(Name: Mem.Address; Count: uint64): uint64;
+begin
+  if Count >= cast 2 as uint64 and Paths.Separator(Paths.ReadUnit(Name, cast 0 as uint64))
+    and Paths.Separator(Paths.ReadUnit(Name, cast 1 as uint64))
+  then
+    var First: uint64 := cast 2 as uint64;
+    const Marker: uint64 := Paths.ReadUnit(Name, cast 2 as uint64);
+    if Count >= cast 4 as uint64 and (Marker = cast 63 as uint64 or Marker = cast 46 as uint64)
+      and Paths.Separator(Paths.ReadUnit(Name, cast 3 as uint64))
+    then
+      if not IsUncMarker(Name, Count) then
+        return PastSeparator(Name, ComponentEnd(Name, cast 4 as uint64));
+      end if;
+
+      First := cast 8 as uint64;
+    end if;
+    // Both the server name and share name belong to the root.
+    const Server: uint64 := ComponentEnd(Name, First);
+    return PastSeparator(Name, ComponentEnd(Name, PastSeparator(Name, Server)));
+  end if;
+
+  return if Count >= cast 3 as uint64 and Paths.ReadUnit(Name, cast 1 as uint64) = cast 58 as uint64
+    and Paths.Separator(Paths.ReadUnit(Name, cast 2 as uint64))
+  then
+    cast 3 as uint64
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+@Rt.Routine
+procedure Make(Name: Mem.Address; Reply: Mem.Address; Existing: boolean);
+begin
+  if MakeDirectory(Name, Mem.NullAddress) <> cast 0 as int32 then
+    return;
+  end if;
+  const Code: uint64 := Faults.Last();
+  if Existing and (Code = cast 183 as uint64 or Code = cast 80 as uint64 or Code =
+    cast 5 as uint64)
+  then
+    const Flags: uint32 := Attributes(Name);
+    if Flags = cast 4294967295 as uint32 then
+      Faults.Native(
+        Reply, if Code = cast 5 as uint64 then
+          Code
+        else
+          Faults.Last()
+        end if
+      );
+    elsif (Flags and cast 16 as uint32) = cast 0 as uint32 then
+      Faults.Local(Reply, cast 7 as uint64);
+    end if;
+  else
+    Faults.Native(Reply, Code);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure CreateParents(Name: Mem.Address; Reply: Mem.Address);
+begin
+  const Absolute: Mem.Address := Paths.Absolute(Name, Reply);
+  if Absolute = Mem.NullAddress then
+    return;
+  end if;
+  const Count: uint64 := Paths.Trim(Absolute, Paths.WideLength(Absolute));
+  const Root: uint64 := RootEnd(Absolute, Count);
+  var Index: uint64 := Root;
+  while Index < Count and Mem.LoadU8(Reply, cast 0 as uint64) = cast 0 as uint8 do
+    const Code: uint64 := Paths.ReadUnit(Absolute, Index);
+    if Paths.Separator(Code) and Index > Root and not Paths.Separator(
+      Paths.ReadUnit(Absolute, Index - cast 1 as uint64)
+    )
+    then
+      Paths.WriteUnit(Absolute, Index, cast 0 as uint64);
+      Make(Absolute, Reply, true);
+      Paths.WriteUnit(Absolute, Index, Code);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if Mem.LoadU8(Reply, cast 0 as uint64) = cast 0 as uint8 then
+    Make(Absolute, Reply, true);
+  end if;
+
+  Mem.Free(Absolute);
+end procedure;
+
+// Create the directory at Span. Parents permits existing directories and creates missing parents.
+// Report failures in Reply.
+@Rt.Routine
+public procedure Create(Span: Mem.Address; Reply: Mem.Address; Parents: boolean);
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+
+  if Parents then
+    CreateParents(Name, Reply);
+  else
+    Make(Name, Reply, false);
+  end if;
+
+  Mem.Free(Name);
+end procedure;
+
+// Begin enumeration of a nonempty native directory Name. Count is its code-unit length.
+// Fill Entry with the first result and report failures in Reply. A null result without an error means empty.
+@Rt.Routine
+public function OpenSearch(
+  Name: Mem.Address;
+  Count: uint64;
+  Entry: Mem.Address;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  const Tail: uint64 := Paths.ReadUnit(Name, Count - cast 1 as uint64);
+  const AddSeparator: boolean := not Paths.Separator(Tail) and Tail <> cast 58 as uint64;
+  const Star: uint64 := if AddSeparator then
+    Count + cast 1 as uint64
+  else
+    Count
+  end if;
+  const Pattern: Mem.Address := Mem.Allocate((Star + cast 2 as uint64) * cast 2 as uint64);
+  if Pattern = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Pattern;
+  end if;
+
+  Mem.Copy(Pattern, Name, Count * cast 2 as uint64);
+  if AddSeparator then
+    Paths.WriteUnit(Pattern, Count, cast 92 as uint64);
+  end if;
+
+  Paths.WriteUnit(Pattern, Star, cast 42 as uint64);
+  Paths.WriteUnit(Pattern, Star + cast 1 as uint64, cast 0 as uint64);
+  const Search: Mem.Address := FindFirst(Pattern, Entry);
+  const Failed: boolean := Mem.AddressBits(Search) = cast 18446744073709551615 as uint64;
+  const Code: uint64 := if Failed then
+    Faults.Last()
+  else
+    cast 0 as uint64
+  end if;
+  Mem.Free(Pattern);
+  if not Failed then
+    return Search;
+  end if;
+
+  if Code <> cast 2 as uint64 then
+    Faults.Native(Reply, Code);
+  end if; // ERROR_FILE_NOT_FOUND can mean empty.
+
+  return Mem.NullAddress;
+end function;
+
+// Test whether the native name is the current or parent directory marker.
+@Rt.Routine
+public function DotEntry(Name: Mem.Address): boolean;
+begin
+  if Paths.ReadUnit(Name, cast 0 as uint64) <> cast 46 as uint64 then
+    return false;
+  end if;
+  const Next: uint64 := Paths.ReadUnit(Name, cast 1 as uint64);
+  return Next = cast 0 as uint64 or (Next = cast 46 as uint64 and Paths.ReadUnit(
+    Name,
+    cast 2 as uint64
+  ) = cast 0 as uint64);
+end function;
+
+@Rt.Routine
+procedure Collect(Name: Mem.Address; Reply: Mem.Address; Cancel: Mem.Address; Names: Mem.Address);
+begin
+  const Count: uint64 := Paths.Trim(Name, Paths.WideLength(Name));
+  const Flags: uint32 := Attributes(Name);
+  if Flags = cast 4294967295 as uint32 then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+
+  if (Flags and cast 16 as uint32) = cast 0 as uint32 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+  const Entry: Mem.Address := Mem.Allocate(cast 592 as uint64); // WIN32_FIND_DATAW.
+  if Entry = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Search: Mem.Address := OpenSearch(Name, Count, Entry, Reply);
+  if Search = Mem.NullAddress then
+    Mem.Free(Entry);
+    return;
+  end if;
+  const Leaf: Mem.Address := Addressing.At(Entry, cast 44 as uint64);
+  while true do
+    if Workers.Requested(Cancel) then
+      Faults.Local(Reply, cast 4 as uint64);
+      break;
+    end if;
+
+    if not DotEntry(Leaf) then
+      const Bytes: Mem.Address := Paths.Encode(Leaf, Reply);
+      if Bytes = Mem.NullAddress then
+        break;
+      end if;
+
+      Text.AppendBytes(Names, Bytes, Text.TextLength(Bytes) + cast 1 as uint64);
+      Mem.Free(Bytes);
+      if Text.Failed(Names) then
+        Faults.Local(Reply, cast 2 as uint64);
+        break;
+      end if;
+    end if;
+
+    if FindNext(Search, Entry) = cast 0 as int32 then
+      const Code: uint64 := Faults.Last();
+      if Code <> cast 18 as uint64 then
+        Faults.Native(Reply, Code);
+      end if; // ERROR_NO_MORE_FILES.
+
+      break;
+    end if;
+  end while;
+
+  if FindClose(Search) = cast 0 as int32 and Mem.LoadU8(
+    Reply,
+    cast 0 as uint64
+  ) = cast 0 as uint8
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Mem.Free(Entry);
+end procedure;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function MakeDirectory(Name: Mem.Address; Mode: uint32): int32 external LibC name 'mkdir';
+
+@Rt.Routine
+function OpenDirectory(Name: Mem.Address): Mem.Address external LibC name 'opendir';
+
+@Rt.Routine
+function ReadDirectory(Directory: Mem.Address): Mem.Address external LibC name 'readdir';
+
+@Rt.Routine
+function CloseDirectory(Directory: Mem.Address): int32 external LibC name 'closedir';
+
+@Rt.Routine
+procedure Make(Name: Mem.Address; Reply: Mem.Address; Existing: boolean);
+begin
+  if MakeDirectory(Name, cast 511 as uint32) = cast 0 as int32 then
+    return;
+  end if; // Octal 0777.
+  const Code: uint64 := Faults.Last();
+  if Existing and (Code = cast 17 as uint64 or Code = cast 30 as uint64 or Code =
+    cast 13 as uint64 or Code = cast 21 as uint64)
+  then
+    const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+    if LinuxStat.Follow(Name, Info) <> cast 0 as int32 then
+      Faults.Native(
+        Reply, if Code = cast 17 as uint64 then
+          Faults.Last()
+        else
+          Code
+        end if
+      );
+    elsif LinuxStat.Kind(Info) <> cast 16384 as uint64 then
+      Faults.Local(Reply, cast 7 as uint64);
+    end if;
+  else
+    Faults.Native(Reply, Code);
+  end if;
+end procedure;
+
+// Create the directory at Span. Parents permits existing directories and creates missing parents.
+// Report failures in Reply.
+@Rt.Routine
+public procedure Create(Span: Mem.Address; Reply: Mem.Address; Parents: boolean);
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+  const Count: uint64 := Paths.Trim(Name, Mem.LoadU64(Span, Layout.HostSpanLength));
+  if Parents then
+    var Index: uint64 := cast 1 as uint64;
+    while Index < Count and Mem.LoadU8(Reply, cast 0 as uint64) = cast 0 as uint8 do
+      if Mem.LoadU8(Name, Index) = cast 47 as uint8 and Mem.LoadU8(
+        Name,
+        Index - cast 1 as uint64
+      ) <> cast 47 as uint8
+      then
+        Mem.StoreU8(Name, Index, cast 0 as uint8);
+        Make(Name, Reply, true);
+        Mem.StoreU8(Name, Index, cast 47 as uint8);
+      end if;
+
+      Index := Index + cast 1 as uint64;
+    end while;
+  end if;
+
+  if Mem.LoadU8(Reply, cast 0 as uint64) = cast 0 as uint8 then
+    Make(Name, Reply, Parents);
+  end if;
+
+  Mem.Free(Name);
+end procedure;
+
+@Rt.Routine
+procedure Collect(Name: Mem.Address; Reply: Mem.Address; Cancel: Mem.Address; Names: Mem.Address);
+begin
+  const Directory: Mem.Address := OpenDirectory(Name);
+  if Directory = Mem.NullAddress then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+
+  while true do
+    if Workers.Requested(Cancel) then
+      Faults.Local(Reply, cast 4 as uint64);
+      break;
+    end if;
+
+    Faults.Clear();
+    const Entry: Mem.Address := ReadDirectory(Directory);
+    if Entry = Mem.NullAddress then
+      const Code: uint64 := Faults.Last();
+      if Code <> cast 0 as uint64 then
+        Faults.Native(Reply, Code);
+      end if;
+
+      break;
+    end if;
+    const Leaf: Mem.Address := Addressing.At(Entry, cast 19 as uint64); // struct dirent.d_name on Linux x86-64.
+    const Count: uint64 := Text.TextLength(Leaf);
+    const Dot: boolean := Count <= cast 2 as uint64 and Mem.LoadU8(
+      Leaf,
+      cast 0 as uint64
+    ) = cast 46 as uint8
+      and (Count = cast 1 as uint64 or Mem.LoadU8(Leaf, cast 1 as uint64) = cast 46 as uint8);
+    if not Dot then
+      if not Utf8.Valid(Leaf, Count) then
+        Faults.Local(Reply, cast 10 as uint64);
+        break;
+      end if;
+
+      Text.AppendBytes(Names, Leaf, Count + cast 1 as uint64);
+      if Text.Failed(Names) then
+        Faults.Local(Reply, cast 2 as uint64);
+        break;
+      end if;
+    end if;
+  end while;
+
+  if CloseDirectory(Directory) <> cast 0 as int32 and Mem.LoadU8(
+    Reply,
+    cast 0 as uint64
+  ) = cast 0 as uint8
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+#endif
+// Return the owned NUL-separated names inside Span and write their byte count in Reply.
+// Stop if Cancel reports cancellation. Report failures in Reply.
+@Rt.Routine
+public function List(Span: Mem.Address; Reply: Mem.Address; Cancel: Mem.Address): Mem.Address;
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  const Names: Mem.Address := Text.New();
+  if Names = Mem.NullAddress then
+    Mem.Free(Name);
+    Faults.Local(Reply, cast 2 as uint64);
+    return Names;
+  end if;
+
+  Collect(Name, Reply, Cancel, Names);
+  Mem.Free(Name);
+  if Mem.LoadU8(Reply, cast 0 as uint64) <> cast 0 as uint8 then
+    Text.Dispose(Names);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Text.Length(Names));
+  return Text.Take(Names);
+end function;
+
+end unit;
+

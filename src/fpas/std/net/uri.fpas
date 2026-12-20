@@ -1,0 +1,343 @@
+// [Documentation](../../../../docs/pascal/std/net/uri.md)
+
+unit Std.Net.Uri;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Net.Uri.Paths as Paths;
+uses Std.Net.Uri.Syntax as Syntax;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// A URI authority as written, with the host brackets stored separately.
+public type Authority = record
+  // Optional user information, in its original percent-encoded form.
+  public UserInfo: option of string;
+  // Host name, IPv4 address, or the contents of an IP literal.
+  public Host: string;
+  // True if Host was enclosed in brackets.
+  public IpLiteral: boolean;
+  // Optional port text, including an explicit empty port or leading zeroes.
+  public Port: option of string;
+end record;
+
+// An RFC 3986 URI reference. Components retain their original encoding.
+public type Reference = record
+  // Scheme without its colon. A missing scheme indicates a relative reference.
+  public Scheme: option of string;
+  // Optional authority after //.
+  public Origin: option of Authority;
+  // Path, including any leading and trailing slashes.
+  public Path: string;
+  // Optional query without its question mark.
+  public Query: option of string;
+  // Optional fragment without its hash sign.
+  public Fragment: option of string;
+end record;
+
+// Failure to parse, resolve, or percent-decode a URI component.
+public type UriError = error
+  InvalidReference = 'The text is not an RFC 3986 URI reference';
+  BaseNotAbsolute = 'The base URI must have a scheme';
+  InvalidEscape = 'A percent escape must contain two hex digits';
+  InvalidUtf8 = 'The decoded bytes are not valid UTF-8';
+end error;
+
+function Digits(Port: string): boolean;
+begin
+  for Byte: uint8 in Port.ToUtf8Bytes() do
+    if not Syntax.Digit(Byte) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function ReadAuthority(Value: string): result of (Authority, UriError);
+begin
+  var UserInfo: option of string := None;
+  var HostPort: string := Value;
+  case Strings.SplitOnce(Value, '@') of
+    when Some(const Fields: Strings.SplitResult):
+      if not Syntax.Component(Fields.Before, [cast 58 as uint8]) then
+        return Error(UriError.InvalidReference);
+      end if;
+
+      UserInfo := Some(Fields.Before);
+      HostPort := Fields.After;
+    when None:
+      null;
+  end case;
+  var Host: string := HostPort;
+  var Port: option of string := None;
+  const Literal: boolean := Strings.StartsWith(HostPort, '[');
+  if Literal then
+    case Strings.SplitOnce(HostPort, ']') of
+      when Some(const Parts: Strings.SplitResult):
+        Host := Strings.Slice(Parts.Before, 1, Parts.Before.Length() - 1);
+        if not Syntax.IpLiteral(Host) then
+          return Error(UriError.InvalidReference);
+        end if;
+
+        if Parts.After <> '' then
+          if not Strings.StartsWith(Parts.After, ':') then
+            return Error(UriError.InvalidReference);
+          end if;
+
+          Port := Some(Strings.Slice(Parts.After, 1, Parts.After.Length() - 1));
+        end if;
+      when None:
+        return Error(UriError.InvalidReference);
+    end case;
+  else
+    case Strings.SplitOnce(HostPort, ':') of
+      when Some(const Fields: Strings.SplitResult):
+        Host := Fields.Before;
+        Port := Some(Fields.After);
+      when None:
+        null;
+    end case;
+
+    if not Syntax.Component(Host, []) then
+      return Error(UriError.InvalidReference);
+    end if;
+  end if;
+
+  case Port of
+    when Some(const PortText: string):
+      if not Digits(PortText) then
+        return Error(UriError.InvalidReference);
+      end if;
+    when None:
+      null;
+  end case;
+
+  return Ok(Authority(UserInfo := UserInfo, Host := Host, IpLiteral := Literal, Port := Port));
+end function;
+
+// Parse Text as an absolute or relative URI reference. Preserve empty components.
+public function Parse(Text: string): result of (Reference, UriError);
+begin
+  var Rest: string := Text;
+  var Fragment: option of string := None;
+  var Query: option of string := None;
+  case Strings.SplitOnce(Rest, '#') of
+    when Some(const Fields: Strings.SplitResult):
+      Rest := Fields.Before;
+      Fragment := Some(Fields.After);
+    when None:
+      null;
+  end case;
+
+  case Strings.SplitOnce(Rest, '?') of
+    when Some(const Fields: Strings.SplitResult):
+      Rest := Fields.Before;
+      Query := Some(Fields.After);
+    when None:
+      null;
+  end case;
+  const Tail: array of uint8 := [cast 47 as uint8, 58, 63, 64];
+  if not Syntax.Component(
+    OptionalText(Query),
+    Tail
+  ) or not Syntax.Component(OptionalText(Fragment), Tail)
+  then
+    return Error(UriError.InvalidReference);
+  end if;
+
+  var Scheme: option of string := None;
+  case Strings.SplitOnce(Rest, ':') of
+    when Some(const Fields: Strings.SplitResult):
+      if Strings.IndexOf(Fields.Before, '/') is None then
+        if not Syntax.Scheme(Fields.Before) then
+          return Error(UriError.InvalidReference);
+        end if;
+
+        Scheme := Some(Fields.Before);
+        Rest := Fields.After;
+      end if;
+    when None:
+      null;
+  end case;
+  var Origin: option of Authority := None;
+  if Strings.StartsWith(Rest, '//') then
+    const After: string := Strings.Slice(Rest, 2, Rest.Length() - 2);
+    case Strings.SplitOnce(After, '/') of
+      when Some(const Fields: Strings.SplitResult):
+        Origin := Some(try ReadAuthority(Fields.Before));
+        Rest := '/' + Fields.After;
+      when None:
+        Origin := Some(try ReadAuthority(After));
+        Rest := '';
+    end case;
+  end if;
+
+  if not Syntax.Component(Rest, [cast 47 as uint8, 58, 64]) then
+    return Error(UriError.InvalidReference);
+  end if;
+
+  return Ok(
+    Reference(
+      Scheme := Scheme,
+      Origin := Origin,
+      Path := Rest,
+      Query := Query,
+      Fragment := Fragment
+    )
+  );
+end function;
+
+function OptionalText(Part: option of string): string;
+begin
+  return case Part of
+    when Some(const Present: string): Present;
+    when None: '';
+  end case;
+end function;
+
+function AddDelimiter(Part: option of string; Before: string; After: string): string;
+begin
+  return case Part of
+    when Some(const Present: string): Before + Present + After;
+    when None: '';
+  end case;
+end function;
+
+// Format a parsed or resolved Reference value.
+public function Format(Value: Reference): string;
+begin
+  var Head: string := AddDelimiter(Value.Scheme, '', ':');
+  case Value.Origin of
+    when Some(const Part: Authority):
+      const Host: string := if Part.IpLiteral then
+        '[' + Part.Host + ']'
+      else
+        Part.Host
+      end if;
+      Head := Head + '//' + AddDelimiter(Part.UserInfo, '', '@') + Host +
+        AddDelimiter(Part.Port, ':', '');
+    when None:
+      null;
+  end case;
+
+  return Head + Value.Path + AddDelimiter(
+    Value.Query,
+    '?',
+    ''
+  ) + AddDelimiter(Value.Fragment, '#', '');
+end function;
+
+// Resolve Link against absolute Base using the RFC 3986 component merge rules.
+public function Resolve(Base: Reference; Link: Reference): result of (Reference, UriError);
+begin
+  if Base.Scheme is None then
+    return Error(UriError.BaseNotAbsolute);
+  end if;
+
+  if Link.Scheme <> None then
+    return Ok(
+      Reference(
+        Scheme := Link.Scheme,
+        Origin := Link.Origin,
+        Path := Paths.RemoveDots(Link.Path),
+        Query := Link.Query,
+        Fragment := Link.Fragment
+      )
+    );
+  elsif Link.Origin <> None then
+    return Ok(
+      Reference(
+        Scheme := Base.Scheme,
+        Origin := Link.Origin,
+        Path := Paths.RemoveDots(Link.Path),
+        Query := Link.Query,
+        Fragment := Link.Fragment
+      )
+    );
+  elsif Link.Path = '' then
+    const Query: option of string := if Link.Query is None then
+      Base.Query
+    else
+      Link.Query
+    end if;
+    return Ok(
+      Reference(
+        Scheme := Base.Scheme,
+        Origin := Base.Origin,
+        Path := Base.Path,
+        Query := Query,
+        Fragment := Link.Fragment
+      )
+    );
+  end if;
+  const Merged: string := if Strings.StartsWith(Link.Path, '/') then
+    Link.Path
+  else
+    Paths.Merge(Base.Path, Base.Origin <> None, Link.Path)
+  end if;
+  return Ok(
+    Reference(
+      Scheme := Base.Scheme,
+      Origin := Base.Origin,
+      Path := Paths.RemoveDots(Merged),
+      Query := Link.Query,
+      Fragment := Link.Fragment
+    )
+  );
+end function;
+
+// Percent-encode UTF-8 bytes outside the unreserved set. Use this on one URI component.
+public function EncodeComponent(Value: string): string;
+begin
+  const Hex: array of uint8 := '0123456789ABCDEF'.ToUtf8Bytes();
+  var Buffer: Builder.Buffer := Builder.Empty();
+  for Byte: uint8 in Value.ToUtf8Bytes() do
+    const Bits: int64 := cast Byte as int64;
+    if Syntax.Unreserved(Byte) then
+      Builder.Append(var Buffer, string.FromCodePoint(Bits));
+    else
+      const High: string := string.FromCodePoint(cast Hex[Bits div 16] as int64);
+      const Low: string := string.FromCodePoint(cast Hex[Bits mod 16] as int64);
+      Builder.Append(var Buffer, '%' + High + Low);
+    end if;
+  end for;
+
+  return Builder.Finish(Buffer);
+end function;
+
+// Decode percent escapes once and return UTF-8 text. Keep a literal plus sign.
+public function DecodeComponent(Value: string): result of (string, UriError);
+begin
+  const Bytes: array of uint8 := Value.ToUtf8Bytes();
+  var Output: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Index: int64 := 0;
+  while Index < Bytes.Length() do
+    if Bytes[Index] <> 37 then
+      ArrayList.Append(var Output, Bytes[Index]);
+      Index := Index + 1;
+    else
+      if Bytes.Length() - Index < 3 then
+        return Error(UriError.InvalidEscape);
+      end if;
+      const High: int64 := Syntax.Hex(Bytes[Index + 1]);
+      const Low: int64 := Syntax.Hex(Bytes[Index + 2]);
+      if (High < 0) or (Low < 0) then
+        return Error(UriError.InvalidEscape);
+      end if;
+
+      ArrayList.Append(var Output, cast (High * 16 + Low) as uint8);
+      Index := Index + 3;
+    end if;
+  end while;
+
+  case Utf8.Decode(ArrayList.Finish(Output)) of
+    when Ok(const Decoded: string):
+      return Ok(Decoded);
+    when Error(_):
+      return Error(UriError.InvalidUtf8);
+  end case;
+end function;
+
+end unit;
+

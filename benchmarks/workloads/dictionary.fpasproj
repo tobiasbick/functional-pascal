@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-dictionary",
+  "kind": "program",
+  "entry": "dictionary.fpas",
+  "output": "../../build/benchmarks/bench-dictionary"
+}

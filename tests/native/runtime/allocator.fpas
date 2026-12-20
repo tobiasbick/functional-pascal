@@ -1,0 +1,189 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Runtime.Allocator;
+
+uses Std.Io.Fs.File as File;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function RunAllocatorFixture(
+  Directory: string;
+  Arguments: array of string;
+  Stress: boolean
+): string;
+begin
+  const Env: dict of string to string := if Stress then
+    ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_STATS': '1']
+  else
+    ['FPAS_NATIVE_ARC_STATS': '1']
+  end if;
+  const Unset: array of string := if Stress then
+    []
+  else
+    ['FPAS_NATIVE_ARC_STRESS']
+  end if;
+  const Run: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Directory, 'allocator.exe'),
+    Arguments,
+    Child.StartOptions(
+      WorkingDirectory := Directory,
+      Environment := Env,
+      UnsetEnvironment := Unset
+    ),
+    Child.RunLimits(TimeoutMs := 60000)
+  ).Unwrap();
+  const Diagnostic: string := Utf8.Decode(Run.Stderr).Unwrap();
+  if Run.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(Diagnostic);
+  end if;
+
+  Assert.Empty(Run.Stdout);
+  Assert.StartsWith('native-arc commits=', Diagnostic);
+  Assert.ContainsText(' live=0 ', Diagnostic);
+  Assert.ContainsText(' heap=fpas'#10, Diagnostic);
+  return Diagnostic;
+end function;
+
+@Test.Fact
+procedure ReclaimsSmallPagesFreelistsAndLargeObjects();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/runtime/page_allocator_arc.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'allocator.exe');
+
+  const ThresholdRun: string := RunAllocatorFixture(Work.Directory, [], false);
+  const Count: string := Harness.TextBetween(ThresholdRun, 'native-arc commits=', ' live=');
+  case Json.TryToInt64(Json.JsonValue.NumberValue(Count)) of
+    when Some(const Total: int64):
+      Assert.IsTrue(Total > 1);
+    when None:
+      Assert.Fail('Invalid ARC commit count: ' + Count);
+  end case;
+
+  discard RunAllocatorFixture(Work.Directory, ['stress'], true);
+end procedure;
+
+@Test.Fact
+procedure LargeLiveHeapUsesBoundedBatches();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/runtime/collection_arc.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'collection.exe');
+  discard Harness.RunWithEnv(
+    Work.Directory, 'collection.exe', ['pacing'],
+    [
+      'FPAS_PROFILE_OUTPUT': 'arc.json',
+      'FPAS_NATIVE_ARC_LIMIT': '80MiB'
+    ],
+    ['FPAS_NATIVE_ARC_STRESS'], 0, ''
+  );
+
+  const Doc: Json.JsonDocument := Json.Parse(
+    File.ReadBytes(Harness.Join(Work.Directory, 'arc.json')).Unwrap()
+  ).Unwrap();
+  const Commits: int64 := Json.TryToInt64(
+    Doc.GetNode(Json.Field(Doc, Doc.Root, 'arcCommits').Unwrap()).Value
+  ).Unwrap();
+  const Peak: int64 := Json.TryToInt64(
+    Doc.GetNode(Json.Field(Doc, Doc.Root, 'peakHeapBytes').Unwrap()).Value
+  ).Unwrap();
+  Assert.IsTrue(Commits > 1);
+  Assert.InRange(Peak, 16 * 1024 * 1024, 56 * 1024 * 1024);
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidAndInsufficientHeapLimits();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/runtime/collection_arc.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'collection.exe');
+  const Unset: array of string := ['FPAS_NATIVE_ARC_STRESS', 'FPAS_PROFILE_OUTPUT'];
+
+  const Invalid: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'collection.exe', ['pacing'], ['FPAS_NATIVE_ARC_LIMIT': '0'], Unset, 1, ''
+  );
+  Assert.ContainsText('FPAS_NATIVE_ARC_LIMIT must be a positive byte count', Invalid.Diagnostic);
+
+  // The first array in the pacing fixture needs 16,800,000 payload bytes.
+  const Insufficient: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'collection.exe', ['pacing'], ['FPAS_NATIVE_ARC_LIMIT': '16MiB'], Unset, 1, ''
+  );
+  Assert.ContainsText('Native heap limit exceeded', Insufficient.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure WorkerPagesReleaseAcrossBatches();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/runtime/worker_allocator_arc.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'allocator.exe');
+
+  const NormalRun: string := RunAllocatorFixture(Work.Directory, [], false);
+  const Count: string := Harness.TextBetween(NormalRun, 'native-arc commits=', ' live=');
+  case Json.TryToInt64(Json.JsonValue.NumberValue(Count)) of
+    when Some(const Total: int64):
+      Assert.IsTrue(Total > 1);
+    when None:
+      Assert.Fail('Invalid ARC commit count: ' + Count);
+  end case;
+
+  const LimitRun: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Work.Directory, 'allocator.exe'),
+    [],
+    Child.StartOptions(
+      WorkingDirectory := Work.Directory,
+      Environment := ['FPAS_NATIVE_ARC_LIMIT': '16MiB', 'FPAS_NATIVE_ARC_STATS': '1'],
+      UnsetEnvironment := ['FPAS_NATIVE_ARC_STRESS']
+    ),
+    Child.RunLimits(TimeoutMs := 60000)
+  ).Unwrap();
+  const LimitDiagnostic: string := Utf8.Decode(LimitRun.Stderr).Unwrap();
+  if LimitRun.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(LimitDiagnostic);
+  end if;
+
+  Assert.Empty(LimitRun.Stdout);
+  Assert.ContainsText(' live=0 ', LimitDiagnostic);
+  discard RunAllocatorFixture(Work.Directory, ['stress'], true);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('int64')
+@Test.InlineData('uint8')
+procedure SmallArraysRespectRuntimeOverrides(Element: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  // The entry selector is nonzero. An overflow proves that the hook ran.
+  Harness.Write(
+    Work.Directory, 'override.fpas',
+    'program OverrideTest;'#10'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
+    '@Rt.Entry(''managed_value'')'#10'@Rt.Routine'#10 +
+    'function Hook(Heap: Mem.Address; Op: uint64; Args: Mem.Address): uint64; begin ' +
+    'return Op + cast 18446744073709551615 as uint64; ' +
+    'end function;'#10'begin const Items: array of ' + Element + ' := [42]; ' +
+    'if Items[0] <> 42 then panic(''wrong value''); end if; end; end program;'
+  );
+
+  Harness.Compile(Work.Directory, 'override.fpas', 'override.exe');
+  Harness.Run(Work.Directory, 'override.exe', [], 1, '', ['FP5101: Runtime routine failed']);
+end procedure;
+
+end unit;
+

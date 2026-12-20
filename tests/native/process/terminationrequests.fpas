@@ -1,0 +1,116 @@
+// [Documentation](../../../docs/pascal/program-structure/native-process.md#termination-requests)
+
+unit Tests.Native.Process.TerminationRequests;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Process.PtyBytes as Raw;
+#if target.os = 'linux'
+uses Std.Process.Child as Child;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Native.Process.PosixPty as Pty;
+#else
+uses Tests.Native.Process.WindowsConPty as Pty;
+#endif
+// Return the status that the pseudoterminal helper reports after SIGINT or CTRL_C_EVENT.
+function InterruptStatus(): int64;
+begin
+#if target.os = 'linux'
+  // The POSIX helper reports a signal exit as -1.
+  return -1;
+#else
+  return 3221225786; // STATUS_CONTROL_C_EXIT.
+#endif
+end function;
+
+function Build(Directory: string): string;
+begin
+  Harness.Compile(
+    Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/process/termination.fpas'),
+    'termination.exe'
+  );
+  return Harness.Join(Directory, 'termination.exe');
+end function;
+
+// Press Ctrl+C `Presses` times in a pseudoterminal and check the exit status and the cleanup output.
+procedure Interrupt(Mode: string; Presses: int64; Cleanup: boolean);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Executable: string := Build(Work.Directory);
+  using const Session: Pty.Session := Pty.Start(Executable, [Mode], 80, 24);
+
+  var Output: array of uint8 := Pty.ReadUntil(Session, 'TERM_READY', 10000);
+  Assert.IsTrue(Raw.Contains(Output, 'TERM_READY'.ToUtf8Bytes()));
+  for Press: int64 := 1 to Presses do
+    Pty.Write(Session, #3);
+    // Give the first request time to arrive before the next one.
+    Output := Output + Pty.ReadUntil(Session, 'TERM_CLEANUP', 300);
+  end for;
+
+  const Finished: Pty.ExitOutput := Pty.WaitExit(Session, 10000);
+  Output := Output + Finished.Bytes;
+  Assert.Equal(InterruptStatus(), Finished.ExitCode);
+  Assert.Equal(Cleanup, Raw.Contains(Output, 'TERM_CLEANUP'.ToUtf8Bytes()));
+  Assert.IsFalse(Raw.Contains(Output, 'TERM_FINISHED'.ToUtf8Bytes()));
+end procedure;
+
+@Test.Theory
+@Test.InlineData('wait')
+@Test.InlineData('block')
+@Test.InlineData('task')
+procedure InterruptRunsCleanupAndEndsWithTheInterruptStatus(Mode: string);
+begin
+  Interrupt(Mode, 1, true);
+end procedure;
+
+@Test.Fact
+procedure RepeatedInterruptEndsWithoutCleanup();
+begin
+  Interrupt('spin', 2, false);
+end procedure;
+
+#if target.os = 'linux'
+@Test.Fact
+procedure LinuxStopRequestRunsCleanupAndEndsWithSigterm();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Executable: string := Build(Work.Directory);
+  const Options: Child.StartOptions := Child.StartOptions(InteractiveStdin := true);
+  using const Running: Child.Handle := Child.StartWithOptions(
+    Executable,
+    ['block'],
+    Options
+  ).Unwrap();
+
+  var Output: array of uint8 := [];
+  var Requested: boolean := false;
+  var Status: option of Child.ExitStatus := None;
+  for Step: int64 := 1 to 20 do
+    case Child.WaitNext(Running, 5000).Unwrap() of
+      when Some(Child.Event.Stdout(const Bytes: array of uint8)):
+        Output := Output + Bytes;
+      when Some(Child.Event.Exited(const Exit: Child.ExitStatus)):
+        Status := Some(Exit);
+      when Some(_):
+        null;
+      when None:
+        break;
+    end case;
+
+    if not Requested and Raw.Contains(Output, 'TERM_READY'.ToUtf8Bytes()) then
+      Assert.IsTrue(Child.RequestStop(Running).Unwrap());
+      Requested := true;
+    end if;
+  end for;
+
+  Assert.Equal(Some(Child.ExitStatus.Signaled(15)), Status);
+  Harness.ExpectText(Utf8.Decode(Output).Unwrap(), ['TERM_READY', 'TERM_CLEANUP']);
+end procedure;
+#endif
+
+end unit;
+

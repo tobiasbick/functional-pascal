@@ -1,0 +1,390 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Links;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'linux'
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#endif
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function ReadReparse(
+  File: Mem.Address;
+  Control: uint32;
+  Input: Mem.Address;
+  InSize: uint32;
+  Data: Mem.Address;
+  OutSize: uint32;
+  Received: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'DeviceIoControl';
+
+@Rt.Routine
+function Information(
+  File: Mem.Address;
+  Kind: int32;
+  Info: Mem.Address;
+  Size: uint32
+): int32 external Kernel32 name 'GetFileInformationByHandleEx';
+
+@Rt.Routine
+function FileType(File: Mem.Address): uint32 external Kernel32 name 'GetFileType';
+
+@Rt.Routine
+function CreateHard(
+  Name: Mem.Address;
+  Target: Mem.Address;
+  Security: Mem.Address
+): int32 external Kernel32 name 'CreateHardLinkW';
+
+@Rt.Routine
+function CreateSymbolic(
+  Name: Mem.Address;
+  Target: Mem.Address;
+  Flags: uint32
+): uint8 external Kernel32 name 'CreateSymbolicLinkW';
+
+@Rt.Routine
+function TargetText(
+  Data: Mem.Address;
+  Count: uint64;
+  Printed: boolean;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  const Units: uint64 := Count div cast 2 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Units do
+    if Paths.ReadUnit(Data, Index) = cast 0 as uint64 then
+      Faults.Local(Reply, cast 10 as uint64);
+      return Mem.NullAddress;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  const Wide: Mem.Address := Mem.Allocate(Count + cast 2 as uint64);
+  if Wide = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Wide;
+  end if;
+
+  Mem.Copy(Wide, Data, Count);
+  Paths.WriteUnit(Wide, Units, cast 0 as uint64);
+  // Convert the NT substitute prefix to a Win32 verbatim prefix.
+  if not Printed and Units >= cast 4 as uint64 and Paths.ReadUnit(
+    Wide,
+    cast 0 as uint64
+  ) = cast 92 as uint64
+    and Paths.ReadUnit(
+    Wide,
+    cast 1 as uint64
+  ) = cast 63 as uint64 and Paths.ReadUnit(Wide, cast 2 as uint64) = cast 63 as uint64
+    and Paths.ReadUnit(Wide, cast 3 as uint64) = cast 92 as uint64
+  then
+    Paths.WriteUnit(Wide, cast 1 as uint64, cast 92 as uint64);
+  end if;
+  const Bytes: Mem.Address := Paths.Encode(Wide, Reply);
+  Mem.Free(Wide);
+  if Bytes <> Mem.NullAddress then
+    Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Text.TextLength(Bytes));
+  end if;
+
+  return Bytes;
+end function;
+
+@Rt.Routine
+function Decode(Data: Mem.Address; Received: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  if Received < cast 8 as uint64 then
+    Faults.Local(Reply, cast 10 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Tag: uint64 := Objects.ReadU32(Data, cast 0 as uint64);
+  if Tag <> cast $a000000c as uint64 and Tag <> cast $a0000003 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return Mem.NullAddress;
+  end if;
+  // The common header is followed by a symbolic-link or mount-point header.
+  const Header: uint64 := if Tag = cast $a000000c as uint64 then
+    cast 12 as uint64
+  else
+    cast 8 as uint64
+  end if;
+  const Length: uint64 := Paths.ReadUnit(Data, cast 2 as uint64);
+  if Length < Header or Length > Received - cast 8 as uint64 then
+    Faults.Local(Reply, cast 10 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  const Printed: boolean := Paths.ReadUnit(Data, cast 7 as uint64) <> cast 0 as uint64;
+  const Field: uint64 := if Printed then
+    cast 6 as uint64
+  else
+    cast 4 as uint64
+  end if;
+  const Start: uint64 := Paths.ReadUnit(Data, Field);
+  const Count: uint64 := Paths.ReadUnit(Data, Field + cast 1 as uint64);
+  const Available: uint64 := Length - Header;
+  if (Start and cast 1 as uint64) <> cast 0 as uint64 or (Count and cast 1 as uint64) <>
+    cast 0 as uint64
+    or Count = cast 0 as uint64 or Start > Available or Count > Available - Start
+  then
+    Faults.Local(Reply, cast 10 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  return TargetText(Addressing.At(Data, cast 8 as uint64 + Header + Start), Count, Printed, Reply);
+end function;
+
+@Rt.Routine
+function ReadTarget(File: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Capacity: uint32 := cast 16384 as uint32; // MAXIMUM_REPARSE_DATA_BUFFER_SIZE.
+  const Data: Mem.Address := Mem.Allocate(cast Capacity as uint64);
+  if Data = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Data;
+  end if;
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  // FSCTL_GET_REPARSE_POINT.
+  const Success: boolean := ReadReparse(
+    File, cast $900a8 as uint32, Mem.NullAddress, cast 0 as uint32, Data, Capacity,
+    Scratch, Mem.NullAddress
+  ) <> cast 0 as int32;
+  var Bytes: Mem.Address := Mem.NullAddress;
+  if Success then
+    const Received: uint64 := Objects.ReadU32(Scratch, cast 0 as uint64);
+    if Received <= cast Capacity as uint64 then
+      Bytes := Decode(Data, Received, Reply);
+    else
+      Faults.Local(Reply, cast 10 as uint64);
+    end if;
+  else
+    const Code: uint64 := Faults.Last();
+    if Code = cast 4390 as uint64 then
+      Faults.Local(Reply, cast 7 as uint64); // ERROR_NOT_A_REPARSE_POINT.
+    else
+      Faults.Native(Reply, Code);
+    end if;
+  end if;
+
+  Mem.Free(Data);
+  return Bytes;
+end function;
+
+// Read the stored target of the link at Span. Return owned bytes and write their length in Reply.
+@Rt.Routine
+public function Read(Span: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+
+  discard Paths.Trim(Name, Paths.WideLength(Name));
+  const File: Mem.Address := Paths.OpenMetadata(Name, Reply, false, cast 128 as uint32);
+  Mem.Free(Name);
+  if File = Mem.NullAddress then
+    return File;
+  end if;
+
+  const Bytes: Mem.Address := ReadTarget(File, Reply);
+  Paths.CloseMetadata(File, Reply);
+  if Mem.LoadU8(Reply, cast 0 as uint64) = cast 0 as uint8 then
+    return Bytes;
+  end if;
+
+  Mem.Free(Bytes);
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+procedure Hard(Name: Mem.Address; Target: Mem.Address; Reply: Mem.Address);
+begin
+  discard Paths.Trim(Target, Paths.WideLength(Target));
+  const File: Mem.Address := Paths.OpenMetadata(Target, Reply, false, cast 128 as uint32);
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if Information(File, cast 9 as int32, Info, cast 8 as uint32) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  else
+    const Flags: uint64 := Objects.ReadU32(Info, cast 0 as uint64);
+    const Tag: uint64 := Objects.ReadU32(Info, cast 4 as uint64);
+    const Link: boolean := (Flags and cast 1024 as uint64) <> cast 0 as uint64 and (Tag
+      and cast $20000000 as uint64) <> cast 0 as uint64;
+    if FileType(
+      File
+    ) <> cast 1 as uint32 or (Flags and cast 16 as uint64) <> cast 0 as uint64 or Link
+    then
+      Faults.Local(Reply, cast 7 as uint64);
+    elsif CreateHard(Name, Target, Mem.NullAddress) = cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+@Rt.Routine
+procedure CreateAt(Name: Mem.Address; Target: Mem.Address; Reply: Mem.Address; Mode: uint64);
+begin
+  if Mode = cast 2 as uint64 then
+    Hard(Name, Target, Reply);
+  else
+    // Allow unprivileged creation. Mode 1 also marks the target as a directory.
+    const Flags: uint32 := if Mode = cast 1 as uint64 then
+      cast 3 as uint32
+    else
+      cast 2 as uint32
+    end if;
+    if CreateSymbolic(Name, Target, Flags) = cast 0 as uint8 then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+  end if;
+end procedure;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function ReadLink(
+  Name: Mem.Address;
+  Data: Mem.Address;
+  Size: uint64
+): int64 external LibC name 'readlink';
+
+@Rt.Routine
+function LinkAt(
+  FromDirectory: int32;
+  Target: Mem.Address;
+  ToDirectory: int32;
+  Name: Mem.Address;
+  Flags: int32
+): int32 external LibC name 'linkat';
+
+@Rt.Routine
+function CreateSymbolic(Target: Mem.Address; Name: Mem.Address): int32 external LibC name 'symlink';
+
+@Rt.Routine
+function ReadTarget(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  var Capacity: uint64 := cast 256 as uint64;
+  while Capacity <= cast 1048576 as uint64 do
+    const Bytes: Mem.Address := Mem.Allocate(Capacity);
+    if Bytes = Mem.NullAddress then
+      break;
+    end if;
+    const Used: int64 := ReadLink(Name, Bytes, Capacity);
+    const Code: uint64 := if Used < 0 then
+      Faults.Last()
+    else
+      cast 0 as uint64
+    end if;
+    if Used > 0 and cast Used as uint64 < Capacity and Utf8.Valid(Bytes, cast Used as uint64) then
+      Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, cast Used as uint64);
+      return Bytes;
+    end if;
+
+    Mem.Free(Bytes);
+    if Used < 0 then
+      if Code = cast 22 as uint64 then
+        Faults.Local(Reply, cast 7 as uint64); // EINVAL for a non-link.
+      else
+        Faults.Native(Reply, Code);
+      end if;
+
+      return Mem.NullAddress;
+    elsif cast Used as uint64 < Capacity then
+      Faults.Local(Reply, cast 10 as uint64);
+      return Mem.NullAddress;
+    end if;
+
+    Capacity := Capacity * cast 2 as uint64;
+  end while;
+
+  Faults.Local(Reply, cast 2 as uint64);
+  return Mem.NullAddress;
+end function;
+
+// Read the stored target of the link at Span. Return owned bytes and write their length in Reply.
+@Rt.Routine
+public function Read(Span: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+
+  discard Paths.Trim(Name, Mem.LoadU64(Span, Layout.HostSpanLength));
+  const Bytes: Mem.Address := ReadTarget(Name, Reply);
+  Mem.Free(Name);
+  return Bytes;
+end function;
+
+@Rt.Routine
+procedure CreateAt(Name: Mem.Address; Target: Mem.Address; Reply: Mem.Address; Mode: uint64);
+begin
+  if Mode = cast 2 as uint64 then
+    const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+    if LinuxStat.Link(Target, Info) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    elsif LinuxStat.Kind(Info) <> cast 32768 as uint64 then
+      Faults.Local(Reply, cast 7 as uint64);
+    elsif LinkAt(
+      cast -100 as int32,
+      Target,
+      cast -100 as int32,
+      Name,
+      cast 0 as int32
+    ) <> cast 0 as int32
+    then // AT_FDCWD.
+      Faults.Native(Reply, Faults.Last());
+    end if;
+  elsif CreateSymbolic(Target, Name) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+#endif
+// Create the link at Span to Destination. Mode selects a file, directory, or hard link.
+// Report failures in Reply.
+@Rt.Routine
+public procedure Create(
+  Span: Mem.Address;
+  Destination: Mem.Address;
+  Reply: Mem.Address;
+  Mode: uint64
+);
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+  const Target: Mem.Address := Paths.Copy(Destination, Reply);
+  if Target <> Mem.NullAddress then
+    CreateAt(Name, Target, Reply, Mode);
+    Mem.Free(Target);
+  end if;
+
+  Mem.Free(Name);
+end procedure;
+
+end unit;
+

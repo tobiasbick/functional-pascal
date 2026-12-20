@@ -1,0 +1,188 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Process.Terminal;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Process.PtyBytes as Raw;
+#if target.os = 'linux'
+uses Tests.Native.Process.PosixPty as Pty;
+uses Tests.Native.Process.PosixStdout as PosixStdout;
+#else
+uses Tests.Native.Process.WindowsConPty as ConPty;
+#endif
+function ProcessSource(Name: string): string;
+begin
+  return Harness.Join(Harness.Repository(), 'tests/native/' + Name);
+end function;
+
+#if target.os = 'linux'
+@Test.Fact
+procedure LinuxConsoleStdoutWriteFailureReportsHostError();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'console_full.fpas',
+    'program ConsoleFull;'#10'uses Std.Console as Console;'#10
+    'begin Console.WriteLn(''blocked''); end;'#10'end program;'#10
+  );
+  Harness.Compile(Work.Directory, 'console_full.fpas', 'console_full.exe');
+  const Result: PosixStdout.RunResult := PosixStdout.RunWithStdoutPath(
+    Harness.Join(Work.Directory, 'console_full.exe'),
+    [],
+    '/dev/full',
+    10000
+  );
+
+  Assert.Equal(1, Result.ExitCode);
+  Assert.ContainsText('Host operation console.write failed', Result.Stderr);
+end procedure;
+
+@Test.Fact
+procedure LinuxMandelbrotStdoutWriteFailureFails();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, ProcessSource('numerics/mandelbrot.fpas'), 'render.exe');
+  const Result: PosixStdout.RunResult := PosixStdout.RunWithStdoutPath(
+    Harness.Join(Work.Directory, 'render.exe'),
+    ['17'],
+    '/dev/full',
+    10000
+  );
+
+  Assert.Equal(1, Result.ExitCode);
+  Assert.StartsWith('fpas-native: ', Result.Stderr);
+end procedure;
+
+@Test.Fact
+procedure LinuxForegroundProcessGroupReceivesTerminalInputAndRestoresOwner();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, ProcessSource('process/foreground_group.fpas'), 'fg.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'fg.exe');
+  using const Session: Pty.Session := Pty.Start(Executable, ['parent', Executable], 80, 24);
+  const Ready: array of uint8 := Pty.ReadUntil(Session, 'parent-ready', 10000);
+  Assert.IsTrue(Raw.Contains(Ready, 'parent-ready'.ToUtf8Bytes()));
+
+  Pty.Write(Session, 'hello-tty'#10);
+  const Finished: Pty.ExitOutput := Pty.WaitExit(Session, 10000);
+  Assert.Equal(0, Finished.ExitCode);
+  Assert.IsTrue(Raw.Contains(Finished.Bytes, 'fg-restored-ok'.ToUtf8Bytes()));
+end procedure;
+
+@Test.Fact
+procedure LinuxConsoleInteractiveInputResizeAndRestore();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, ProcessSource('process/interactive_console.fpas'), 'console.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'console.exe');
+  using const Session: Pty.Session := Pty.Start(Executable, [], 80, 24);
+
+  const Ready: array of uint8 := Pty.ReadUntil(Session, 'CON_READY', 10000);
+  Assert.IsTrue(Raw.Contains(Ready, (#27'[?1049h').ToUtf8Bytes()));
+  Assert.IsTrue(Raw.Contains(Ready, (#27'[3;5HCON_READY').ToUtf8Bytes()));
+  // Raw mode clears ICANON (2) and ECHO (8) while the session is active.
+  Assert.Equal(cast 0 as uint64, Pty.LocalFlags(Session) and cast 10 as uint64);
+  Assert.IsFalse(Pty.MatchesInitialMode(Session));
+
+  Pty.Write(
+    Session,
+    'aü'#3#27'[A'#13#127#27'[Z'#27'[15~'#27'[<0;5;3M'#27'[<35;6;4M'#27'[<0;5;3m'#27'[<64;5;3M'
+  );
+  const ResizePrompt: array of uint8 := Pty.ReadUntil(Session, 'CON_RESIZE', 10000);
+  Assert.IsTrue(Raw.Contains(ResizePrompt, 'CON_RESIZE'.ToUtf8Bytes()));
+
+  Pty.Resize(Session, 100, 30);
+  const Finished: Pty.ExitOutput := Pty.WaitExit(Session, 10000);
+  Assert.Equal(0, Finished.ExitCode);
+  Assert.IsTrue(Raw.Contains(Finished.Bytes, (#27'[?1049l').ToUtf8Bytes()));
+  Assert.IsTrue(Raw.Contains(Finished.Bytes, 'CON_DONE'.ToUtf8Bytes()));
+  Assert.IsTrue(Pty.MatchesInitialMode(Session));
+end procedure;
+
+@Test.Fact
+procedure LinuxConsolePanicRestoresTerminal();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, ProcessSource('process/interactive_console.fpas'), 'console.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'console.exe');
+  using const Session: Pty.Session := Pty.Start(Executable, ['panic'], 80, 24);
+
+  const Ready: array of uint8 := Pty.ReadUntil(Session, 'CON_PANIC_READY', 10000);
+  Assert.IsTrue(Raw.Contains(Ready, 'CON_PANIC_READY'.ToUtf8Bytes()));
+  Assert.Equal(cast 0 as uint64, Pty.LocalFlags(Session) and cast 10 as uint64);
+
+  Pty.Write(Session, '!');
+  const Finished: Pty.ExitOutput := Pty.WaitExit(Session, 10000);
+  Assert.Equal(1, Finished.ExitCode);
+  Assert.IsTrue(Raw.Contains(Finished.Bytes, (#27'[?1049l').ToUtf8Bytes()));
+  Assert.IsTrue(Raw.Contains(Finished.Bytes, 'console unwind'.ToUtf8Bytes()));
+  Assert.IsTrue(Pty.MatchesInitialMode(Session));
+end procedure;
+
+@Test.Theory
+@Test.InlineData('task-input')
+@Test.InlineData('task-cancel')
+procedure LinuxTerminalReadInTaskReadsOrCancels(Mode: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, ProcessSource('process/interactive_console.fpas'), 'console.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'console.exe');
+  using const Session: Pty.Session := Pty.Start(Executable, [Mode], 80, 24);
+
+  const Ready: array of uint8 := Pty.ReadUntil(Session, 'CON_TASK_READY', 10000);
+  Assert.IsTrue(Raw.Contains(Ready, 'CON_TASK_READY'.ToUtf8Bytes()));
+  if Mode = 'task-input' then
+    Pty.Write(Session, 'x');
+  end if;
+
+  const Finished: Pty.ExitOutput := Pty.WaitExit(Session, 10000);
+  Assert.Equal(0, Finished.ExitCode);
+  Assert.IsTrue(Raw.Contains(Finished.Bytes, 'CON_TASK_DONE'.ToUtf8Bytes()));
+  Assert.IsTrue(Pty.MatchesInitialMode(Session));
+end procedure;
+#else
+@Test.Fact
+procedure WindowsConsoleInteractiveInputResizeAndRestore();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, ProcessSource('process/interactive_console.fpas'), 'console.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'console.exe');
+  using const Session: ConPty.Session := ConPty.Start(Executable, [], 80, 24);
+
+  const Ready: array of uint8 := ConPty.ReadUntil(Session, 'CON_READY', 10000);
+  Assert.IsTrue(Raw.Contains(Ready, 'CON_READY'.ToUtf8Bytes()));
+
+  ConPty.Write(Session, 'aü'#3#27'[A'#13#127);
+  const ResizePrompt: array of uint8 := ConPty.ReadUntil(Session, 'CON_RESIZE', 10000);
+  Assert.IsTrue(Raw.Contains(ResizePrompt, 'CON_RESIZE'.ToUtf8Bytes()));
+
+  ConPty.Resize(Session, 100, 30);
+  const Finished: ConPty.ExitOutput := ConPty.WaitExit(Session, 10000);
+  Assert.Equal(0, Finished.ExitCode);
+  Assert.IsTrue(Raw.Contains(Finished.Bytes, 'CON_DONE'.ToUtf8Bytes()));
+end procedure;
+
+@Test.Fact
+procedure WindowsConsolePanicUnwindsTerminalSession();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, ProcessSource('process/interactive_console.fpas'), 'console.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'console.exe');
+  using const Session: ConPty.Session := ConPty.Start(Executable, ['panic'], 80, 24);
+
+  const Ready: array of uint8 := ConPty.ReadUntil(Session, 'CON_PANIC_READY', 10000);
+  Assert.IsTrue(Raw.Contains(Ready, 'CON_PANIC_READY'.ToUtf8Bytes()));
+
+  ConPty.Write(Session, '!');
+  const Finished: ConPty.ExitOutput := ConPty.WaitExit(Session, 10000);
+  Assert.Equal(1, Finished.ExitCode);
+  Assert.IsTrue(Raw.Contains(Finished.Bytes, 'console unwind'.ToUtf8Bytes()));
+end procedure;
+#endif
+
+end unit;
+

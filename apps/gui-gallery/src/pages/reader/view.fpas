@@ -1,0 +1,87 @@
+// [Documentation](../../../README.md#reader)
+
+unit Pages.Reader.View;
+
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Reader.State as Local;
+
+type View = Gui.View of Local.Message;
+
+function Section(Index: int64): Local.Message;
+begin
+  return Local.Message.ReaderSection(Index);
+end function;
+
+// Show the CUI document with Active as the current contents index.
+public function Sections(Active: int64): array of View;
+begin
+  const Items: array of Nav.TocItem := [
+    Nav.TocItem(Title := 'Introduction', Anchor := 'intro'),
+    Nav.TocItem(Title := 'Install', Anchor := 'install'),
+    Nav.TocItem(Title := 'With CMake', Anchor := 'cmake', Level := 1),
+    Nav.TocItem(Title := 'Without CMake', Anchor := 'nocmake', Level := 1),
+    Nav.TocItem(Title := 'First window', Anchor := 'window'),
+    Nav.TocItem(Title := 'Immediate mode', Anchor := 'imm'),
+    Nav.TocItem(Title := 'Layout', Anchor := 'layout'),
+    Nav.TocItem(Title := 'Next steps', Anchor := 'next')
+  ];
+  const Paragraph: View := View.StyledText(
+    'Components are functions. They draw themselves, handle input and return what happened. Your variables are the source of truth, so there is nothing to keep in sync, and conditional interface is just an if statement. ',
+    Nav.TextStyle(Color := L.Color.Theme(L.ColorRole.TextSecondary))
+  );
+  var Body: array of View := [];
+  for Item: Nav.TocItem in Items do
+    Body := Body + [
+      View.TocAnchor(Item.Anchor), View.Heading(
+        Item.Title, if Item.Level = 0 then
+          3
+        else
+          4
+        end if
+      ), Paragraph, Paragraph, Paragraph
+    ];
+  end for;
+
+  return [
+    View.Container(
+      L.BoxOptions(
+        Flow := L.Flow.Row,
+        Gap := 28.0,
+        Align := L.Alignment.Start,
+        Width := L.Extent.Fill
+      ),
+      [
+        View.ScrollArea(
+          L.ScrollOptions(
+            Id := Some('reader'),
+            Height := L.Extent.Fixed(560.0),
+            Width := L.Extent.Fill,
+            Gap := 14.0,
+            FadeEdges := true
+          ),
+          Body + [View.Gap(200.0)]
+        ),
+        View.Container(
+          L.BoxOptions(Width := L.Extent.Fixed(200.0), Gap := 10.0),
+          [
+            View.StyledText(
+              'On this page',
+              Nav.TextStyle(
+                Points := 12.0,
+                Typeface := Nav.Font.Medium,
+                Color := L.Color.Theme(L.ColorRole.TextMuted)
+              )
+            ),
+            View.Toc('reader', Items, Active, Section)
+          ]
+        )
+      ]
+    )
+  ];
+end function;
+
+end unit;
+

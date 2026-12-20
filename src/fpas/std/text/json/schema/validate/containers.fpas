@@ -1,0 +1,310 @@
+// [Documentation](../../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Validate.Containers;
+
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Model as JsonModel;
+uses Std.Text.Json.Schema.Model as Model;
+uses Std.Text.Json.Schema.Pointer as Pointer;
+uses Std.Text.Json.Schema.Validate.State as State;
+uses Std.Text.Regex as Regex;
+
+public type EvalStep = record
+  public Ctx: State.Context;
+  public Outcome: State.EvalResult;
+end record;
+
+public type EvalCallback = function(
+  Ctx: State.Context;
+  SchemaNodeIdx: int64;
+  InstanceIdx: int64;
+  InstancePath: string
+): EvalStep;
+
+function IndexPath(Base: string; Index: int64): string;
+begin
+  return Pointer.AppendToken(Base, Format.Int64(Index, Format.Radix.Decimal));
+end function;
+
+function RunEval(
+  var Ctx: State.Context;
+  EvalFn: EvalCallback;
+  SchemaNodeIdx: int64;
+  InstanceIdx: int64;
+  InstancePath: string
+): State.EvalResult;
+begin
+  const Step: EvalStep := EvalFn(Ctx, SchemaNodeIdx, InstanceIdx, InstancePath);
+  Ctx := Step.Ctx;
+  return Step.Outcome;
+end function;
+
+function EvalPropertyName(
+  var Ctx: State.Context;
+  EvalFn: EvalCallback;
+  PropNameSchema: int64;
+  KeyText: string;
+  InstancePath: string
+): boolean;
+begin
+  const SavedInstance: Json.JsonDocument := Ctx.Instance;
+  const SavedActive: array of State.ActivePair := Ctx.Active;
+  Ctx.Instance := JsonModel.MakeDocument(
+    0,
+    [JsonModel.JsonNode(Position := 0, Value := Json.JsonValue.StringValue(KeyText))]
+  );
+  Ctx.Active := [];
+  const Outcome: State.EvalResult := RunEval(var Ctx, EvalFn, PropNameSchema, 0, InstancePath);
+  Ctx.Instance := SavedInstance;
+  Ctx.Active := SavedActive;
+  return Outcome.Valid;
+end function;
+
+// Evaluate array applicator and unevaluatedItems keywords.
+public function EvalArray(
+  var Ctx: State.Context;
+  EvalFn: EvalCallback;
+  Node: Model.CompiledNode;
+  Items: array of int64;
+  InstancePath: string;
+  var Notes: State.Annotations
+): boolean;
+begin
+  var Valid: boolean := true;
+  const PrefixCount: int64 := Node.PrefixItems.Length();
+  for I: int64 := 0 to PrefixCount - 1 do
+    if I >= Items.Length() then
+      break;
+    end if;
+
+    if RunEval(
+      var Ctx,
+      EvalFn,
+      Node.PrefixItems[I],
+      Items[I],
+      IndexPath(InstancePath, I)
+    ).Valid
+    then
+      State.AddItem(var Notes, I);
+    else
+      Valid := false;
+    end if;
+  end for;
+
+  case Node.ItemsSchema of
+    when Some(const ItemsNode: int64):
+      var AllOk: boolean := true;
+      for I: int64 := PrefixCount to Items.Length() - 1 do
+        if RunEval(var Ctx, EvalFn, ItemsNode, Items[I], IndexPath(InstancePath, I)).Valid then
+          State.AddItem(var Notes, I);
+        else
+          AllOk := false;
+          Valid := false;
+        end if;
+      end for;
+
+      if AllOk and (Items.Length() > PrefixCount) then
+        Notes.AllItems := true;
+      end if;
+    when None:
+      null;
+  end case;
+
+  case Node.ContainsSchema of
+    when Some(const ContainsNode: int64):
+      const SavedRecord: boolean := Ctx.RecordIssues;
+      Ctx.RecordIssues := false;
+      var MatchCount: int64 := 0;
+      for I: int64 := 0 to Items.Length() - 1 do
+        if RunEval(var Ctx, EvalFn, ContainsNode, Items[I], IndexPath(InstancePath, I)).Valid then
+          MatchCount := MatchCount + 1;
+          State.AddItem(var Notes, I);
+        end if;
+      end for;
+
+      Ctx.RecordIssues := SavedRecord;
+      const MinReq: int64 := case Node.MinContains of
+        when Some(const V: int64): V;
+        when None: 1;
+      end case;
+      if MatchCount < MinReq then
+        Valid := false;
+        const KwName: string := if Node.MinContains <> None then
+          'minContains'
+        else
+          'contains'
+        end if;
+        State.AddIssue(
+          var Ctx,
+          InstancePath,
+          Pointer.AppendToken(Node.Location, KwName),
+          KwName,
+          'Array does not contain enough matching items'
+        );
+      end if;
+
+      case Node.MaxContains of
+        when Some(const MaxReq: int64):
+          if MatchCount > MaxReq then
+            Valid := false;
+            State.AddIssue(
+              var Ctx,
+              InstancePath,
+              Pointer.AppendToken(Node.Location, 'maxContains'),
+              'maxContains',
+              'Array contains more matching items than maxContains'
+            );
+          end if;
+        when None:
+          null;
+      end case;
+    when None:
+      null;
+  end case;
+
+  case Node.UnevaluatedItems of
+    when Some(const UnevalIdx: int64):
+      if not Notes.AllItems then
+        var UnevalOk: boolean := true;
+        for I: int64 := 0 to Items.Length() - 1 do
+          if not State.HasItem(Notes.Items, I) then
+            if RunEval(var Ctx, EvalFn, UnevalIdx, Items[I], IndexPath(InstancePath, I)).Valid then
+              State.AddItem(var Notes, I);
+            else
+              UnevalOk := false;
+              Valid := false;
+            end if;
+          end if;
+        end for;
+
+        if UnevalOk then
+          Notes.AllItems := true;
+        end if;
+      end if;
+    when None:
+      null;
+  end case;
+
+  return Valid;
+end function;
+
+// Evaluate object applicator and unevaluatedProperties keywords.
+public function EvalObject(
+  var Ctx: State.Context;
+  EvalFn: EvalCallback;
+  Node: Model.CompiledNode;
+  InstanceIdx: int64;
+  Keys: array of string;
+  Values: array of int64;
+  InstancePath: string;
+  var Notes: State.Annotations
+): boolean;
+begin
+  var Valid: boolean := true;
+
+  case Node.PropertyNames of
+    when Some(const NameSchema: int64):
+      for K: string in Keys do
+        if not EvalPropertyName(
+          var Ctx, EvalFn, NameSchema, K, Pointer.AppendToken(InstancePath, K)
+        )
+        then
+          Valid := false;
+        end if;
+      end for;
+    when None:
+      null;
+  end case;
+
+  var LocalMatched: array of string := [];
+  for Prop: Model.PropertyEntry in Node.Properties do
+    case Json.Field(Ctx.Instance, InstanceIdx, Prop.Name) of
+      when Some(const ValIdx: int64):
+        LocalMatched := LocalMatched + [Prop.Name];
+        State.AddProp(var Notes, Prop.Name);
+        if not RunEval(
+          var Ctx, EvalFn, Prop.SchemaNode, ValIdx, Pointer.AppendToken(InstancePath, Prop.Name)
+        ).Valid
+        then
+          Valid := false;
+        end if;
+      when None:
+        null;
+    end case;
+  end for;
+
+  for I: int64 := 0 to Keys.Length() - 1 do
+    const K: string := Keys[I];
+    for Pat: Model.PatternEntry in Node.PatternProperties do
+      if Regex.IsMatch(Pat.Compiled, K) then
+        if not State.HasProp(LocalMatched, K) then
+          LocalMatched := LocalMatched + [K];
+        end if;
+
+        State.AddProp(var Notes, K);
+        if not RunEval(
+          var Ctx, EvalFn, Pat.SchemaNode, Values[I], Pointer.AppendToken(InstancePath, K)
+        ).Valid
+        then
+          Valid := false;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  case Node.AdditionalProperties of
+    when Some(const AddSchema: int64):
+      for I: int64 := 0 to Keys.Length() - 1 do
+        const K: string := Keys[I];
+        if not State.HasProp(LocalMatched, K) then
+          State.AddProp(var Notes, K);
+          if not RunEval(
+            var Ctx, EvalFn, AddSchema, Values[I], Pointer.AppendToken(InstancePath, K)
+          ).Valid
+          then
+            Valid := false;
+          end if;
+        end if;
+      end for;
+    when None:
+      null;
+  end case;
+
+  for Dep: Model.DependentSchemaEntry in Node.DependentSchemas do
+    if Json.Field(Ctx.Instance, InstanceIdx, Dep.Name) <> None then
+      const Child: State.EvalResult := RunEval(
+        var Ctx, EvalFn, Dep.SchemaNode, InstanceIdx, InstancePath
+      );
+      if Child.Valid then
+        State.MergeAnnotations(var Notes, Child.Notes);
+      else
+        Valid := false;
+      end if;
+    end if;
+  end for;
+
+  case Node.UnevaluatedProperties of
+    when Some(const UnevalIdx: int64):
+      for I: int64 := 0 to Keys.Length() - 1 do
+        const K: string := Keys[I];
+        if not State.HasProp(Notes.Props, K) then
+          if RunEval(
+            var Ctx, EvalFn, UnevalIdx, Values[I], Pointer.AppendToken(InstancePath, K)
+          ).Valid
+          then
+            State.AddProp(var Notes, K);
+          else
+            Valid := false;
+          end if;
+        end if;
+      end for;
+    when None:
+      null;
+  end case;
+
+  return Valid;
+end function;
+
+end unit;
+

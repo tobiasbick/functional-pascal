@@ -1,0 +1,139 @@
+// [Documentation](../../../../../docs/pascal/program-structure/documentation-examples.md)
+
+unit Tests.Fpas.Compiler.Conformance.Documentation.Fences;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Builder as Builder;
+
+uses Compiler.Source.Text as Text;
+
+type Marker = record
+  public Byte: uint8 := 0;
+  public Width: int64 := 0;
+  public Indent: int64 := 0;
+  public LabelText: string := '';
+end record;
+
+// An extracted Markdown fence and its one-based opening line.
+public type Block = record
+  // The trimmed fence info string.
+  public LabelText: string;
+  // The opening line in the Markdown file.
+  public Line: int64;
+  // The fence contents, with fence indentation removed and LF line endings.
+  public Source: string;
+end record;
+
+// Markdown fence extraction failed.
+public type FenceError = error
+  // The opening line of a fence without a matching closer.
+  Unclosed(Line: int64);
+end error;
+
+function Space(ByteValue: uint8): boolean;
+begin
+  return (ByteValue = 32) or (ByteValue = 9);
+end function;
+
+function ReadMarker(Bytes: array of uint8; First: int64; Past: int64): Marker;
+begin
+  var At: int64 := First;
+  while (At < Past) and (At - First < 3) and (Bytes[At] = 32) do
+    At := At + 1;
+  end while;
+
+  if (At >= Past) or not (Bytes[At] in [cast 96 as uint8, cast 126 as uint8]) then
+    return Marker();
+  end if;
+  const Delimiter: uint8 := Bytes[At];
+  var Tail: int64 := At;
+  while (Tail < Past) and (Bytes[Tail] = Delimiter) do
+    Tail := Tail + 1;
+  end while;
+
+  if Tail - At < 3 then
+    return Marker();
+  end if;
+  var Last: int64 := Past;
+  while (Last > Tail) and Space(Bytes[Last - 1]) do
+    Last := Last - 1;
+  end while;
+
+  var LabelStart: int64 := Tail;
+  while (LabelStart < Last) and Space(Bytes[LabelStart]) do
+    LabelStart := LabelStart + 1;
+  end while;
+
+  const LabelText: string := Text.Decode(Bytes, LabelStart, Last);
+  if (Delimiter = 96) and (#96 in LabelText) then
+    return Marker();
+  end if;
+
+  return Marker(
+    Byte := Delimiter,
+    Width := Tail - At,
+    Indent := At - First,
+    LabelText := LabelText
+  );
+end function;
+
+// Read top-level backtick and tilde fences from the UTF-8 bytes of one page.
+// Preserve blank lines inside fences. An unclosed fence returns its opening line.
+public function Read(Bytes: array of uint8): result of (array of Block, FenceError);
+begin
+  var Blocks: ArrayList.Buffer of Block := ArrayList.Empty();
+  var Content: Builder.Buffer := Builder.Empty();
+  var Opening: Marker := Marker();
+  var OpeningLine: int64 := 0;
+  var Line: int64 := 1;
+  var At: int64 := if (Bytes.Length() >= 3) and (Bytes[0] = 239) and (Bytes[1] = 187)
+    and (Bytes[2] = 191)
+  then
+    3
+  else
+    0
+  end if;
+  while At < Bytes.Length() do
+    const Past: int64 := Text.LinePast(Bytes, At);
+    const Fence: Marker := ReadMarker(Bytes, At, Past);
+    if Opening.Width = 0 then
+      if Fence.Width > 0 then
+        Opening := Fence;
+        OpeningLine := Line;
+        Content := Builder.Empty();
+      end if;
+    elsif (Fence.Byte = Opening.Byte) and (Fence.Width >= Opening.Width) and (Fence.LabelText =
+      '')
+    then
+      ArrayList.Append(
+        var Blocks, Block(
+          LabelText := Opening.LabelText, Line := OpeningLine, Source := Builder.Finish(Content)
+        )
+      );
+      Opening := Marker();
+    else
+      var Start: int64 := At;
+      while (Start < Past) and (Start - At < Opening.Indent) and (Bytes[Start] = 32) do
+        Start := Start + 1;
+      end while;
+
+      Builder.Append(var Content, Text.Decode(Bytes, Start, Past) + #10);
+    end if;
+
+    At := Past + 1;
+    if (Past + 1 < Bytes.Length()) and (Bytes[Past] = 13) and (Bytes[Past + 1] = 10) then
+      At := At + 1;
+    end if;
+
+    Line := Line + 1;
+  end while;
+
+  if Opening.Width <> 0 then
+    return Error(FenceError.Unclosed(OpeningLine));
+  end if;
+
+  return Ok(ArrayList.Finish(Blocks));
+end function;
+
+end unit;
+

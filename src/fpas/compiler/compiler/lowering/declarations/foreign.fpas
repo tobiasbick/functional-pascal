@@ -1,0 +1,452 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Declarations.Foreign;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Foreign.Imports as CImports;
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Routines.Entries as EntryBindings;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Marshal as Marshal;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Values as CValues;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Lowering.Types as CheckedLayout;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Scoped C library names map to their image index.
+var Libraries: dict of string to int64 := [:];
+
+type LibraryFile = record
+  public Os: int64;
+  public Bytes: array of uint8;
+end record;
+
+// A C symbol bound to a registered library import.
+public type Binding = record
+  // Index of the library in the compiler IR.
+  public LibraryIndex: int64;
+  // UTF-8 bytes of the native symbol name.
+  public SymbolBytes: array of uint8;
+end record;
+
+// Clear the library-name registry for a new compilation.
+public procedure Reset();
+begin
+  Libraries := [:];
+end procedure;
+
+function Usable(Bytes: array of uint8): boolean;
+begin
+  return (Bytes.Length() > 0) and not (cast 0 as uint8 in Bytes);
+end function;
+
+function ConventionCharacter(Byte: uint8): boolean;
+begin
+  return ((Byte >= 65) and (Byte <= 90)) or ((Byte >= 97) and (Byte <= 122))
+    or ((Byte >= 48) and (Byte <= 57)) or (Byte = 45) or (Byte = 95);
+end function;
+
+function ReadText(Literal: Nodes.Node; Message: string): array of uint8;
+begin
+  case Val.DecodeText(Literal.StartByte) of
+    when Some(const Bytes: array of uint8):
+      if not Usable(Bytes) then
+        Origin.FailAt(Literal.StartByte, Message + ' must be nonempty and contain no NUL');
+      end if;
+
+      return Bytes;
+    when None:
+      Origin.FailAt(Literal.StartByte, 'Expected ' + Message);
+  end case;
+end function;
+
+function OsTag(Word: string; At: int64): int64;
+begin
+  case Word of
+    when 'windows':
+      return TargetInfo.OsWindows;
+    when 'linux':
+      return TargetInfo.OsLinux;
+    when 'macos':
+      return TargetInfo.OsMacos;
+    else
+      Origin.FailAt(At, 'Expected windows, linux or macos');
+  end case;
+end function;
+
+// A base name follows the platform convention: name.dll, libname.so and libname.dylib.
+function ConventionFiles(Literal: Nodes.Node): array of LibraryFile;
+begin
+  const Base: array of uint8 := ReadText(Literal, 'a C library name');
+  for Byte: uint8 in Base do
+    if not ConventionCharacter(Byte) then
+      Origin.FailAt(
+        Literal.StartByte,
+        'A C library base name accepts ASCII letters, digits, _ and -'
+      );
+    end if;
+  end for;
+  const Prefix: array of uint8 := 'lib'.ToUtf8Bytes();
+  return [
+    LibraryFile(Os := TargetInfo.OsWindows, Bytes := Base + '.dll'.ToUtf8Bytes()),
+    LibraryFile(Os := TargetInfo.OsLinux, Bytes := Prefix + Base + '.so'.ToUtf8Bytes()),
+    LibraryFile(Os := TargetInfo.OsMacos, Bytes := Prefix + Base + '.dylib'.ToUtf8Bytes())
+  ];
+end function;
+
+function ListedFiles(Tree: Syntax.Pool; Declaration: Nodes.Node): array of LibraryFile;
+begin
+  var Files: array of LibraryFile := [];
+  var Seen: array of int64 := [];
+  var Group: int64 := Declaration.FirstChild;
+  while Group >= 0 do
+    const Candidates: Nodes.Node := Syntax.Read(Tree, Group);
+    Group := Candidates.NextSibling;
+    if Candidates.Tag <> Nodes.Kind.LibraryFiles then
+      continue;
+    end if;
+    const Os: int64 := OsTag(Candidates.Name, Candidates.NameStart);
+    if Os in Seen then
+      Origin.FailAt(Candidates.NameStart, 'The C library already lists this operating system');
+    end if;
+
+    Seen := Seen + [Os];
+    var Child: int64 := Candidates.FirstChild;
+    while Child >= 0 do
+      const Literal: Nodes.Node := Syntax.Read(Tree, Child);
+      const Bytes: array of uint8 := ReadText(Literal, 'a C library file');
+      Files := Files + [LibraryFile(Os := Os, Bytes := Bytes)];
+      Child := Literal.NextSibling;
+    end while;
+  end while;
+
+  if Files.Length() = 0 then
+    Origin.FailAt(Declaration.StartByte, 'A C library lists at least one file');
+  end if;
+
+  return Files;
+end function;
+
+// Emit the platform files of Declaration in Tree and register its image library index.
+public procedure LibraryDeclaration(Tree: Syntax.Pool; Declaration: Nodes.Node);
+begin
+  if Tokens.IsKeyword(Declaration.Name) then
+    Origin.FailAt(
+      Declaration.NameStart,
+      'Reserved keyword cannot be used as an identifier: ' + Declaration.Name
+    );
+  end if;
+  const Spelling: string := Declaration.Name;
+  const LiteralId: int64 := Syntax.ChildOf(Tree, Declaration, Nodes.Kind.Literal);
+  const Files: array of LibraryFile := if LiteralId >= 0 then
+    ConventionFiles(Syntax.Read(Tree, LiteralId))
+  else
+    ListedFiles(Tree, Declaration)
+  end if;
+
+  const Key: string := UnitSymbols.ScopedName(Spelling);
+  if Key in Libraries then
+    Origin.FailAt(Declaration.NameStart, 'Duplicate C library ' + Spelling);
+  end if;
+  var Entries: array of int64 := [];
+  for File: LibraryFile in Files do
+    Entries := Entries + [File.Os, ImageConstants.AddString(File.Bytes)];
+  end for;
+
+  Libraries[Key] := CImports.AddCLibrary(Key.ToUtf8Bytes(), Entries);
+end procedure;
+
+// Return the library index and symbol bytes of the external routine Declaration in Tree.
+public function ExternalBinding(Tree: Syntax.Pool; Declaration: Nodes.Node): Binding;
+begin
+  const Reference: int64 := Syntax.ChildOf(Tree, Declaration, Nodes.Kind.Name);
+  const Symbol: int64 := Syntax.ChildOf(Tree, Declaration, Nodes.Kind.Literal);
+  if (Reference < 0) or (Symbol < 0) then
+    Origin.FailAt(Declaration.StartByte, 'Expected a C library and symbol');
+  end if;
+  const Name: Nodes.Node := Syntax.Read(Tree, Reference);
+  const Spelling: string := Name.Name;
+  const Info: Model.Expression := Context.Expression(Reference);
+  const Key: string := if Info.SymbolId >= 0 then
+    CheckedLayout.Key(Context.Workspace(), Info.SymbolId)
+  else
+    UnitSymbols.ScopedName(Spelling)
+  end if;
+  if not (Key in Libraries) then
+    Origin.FailAt(Name.StartByte, 'Unknown C library ' + Spelling);
+  end if;
+
+  const SymbolBytes: array of uint8 := ReadText(Syntax.Read(Tree, Symbol), 'a C symbol');
+  return Binding(LibraryIndex := Libraries[Key], SymbolBytes := SymbolBytes);
+end function;
+
+// Return the library and symbol declared by DeclarationId.
+public function DeclarationBinding(DeclarationId: int64): Binding;
+begin
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const Entry: Model.Symbol := Model.SymbolAt(World, DeclarationId);
+  const SourceUnit: int64 := Context.UnitId();
+  const Position: int64 := Origin.CurrentPosition;
+  Context.UseUnit(Entry.OwnerUnit);
+  const Spec: Binding := ExternalBinding(
+    Context.Tree(),
+    Model.NodeAt(World.Units[Entry.OwnerUnit], Entry.NodeId)
+  );
+  Context.UseUnit(SourceUnit);
+  Origin.At(Position);
+  return Spec;
+end function;
+
+// Resolve DeclarationId as an address. Optional returns a zero address on lookup failure.
+public function ReadSymbol(DeclarationId: int64; AddressType: int64; Optional: boolean): int64;
+begin
+  const Spec: Binding := DeclarationBinding(DeclarationId);
+  const Signature: int64 := ImageTypes.SignatureType(ImageWire.VoidType, []);
+  const Import: int64 := CImports.AddCImport(Spec.LibraryIndex, Spec.SymbolBytes, Signature, false);
+  const Address: int64 := ImageRoutines.AddRegister(AddressType);
+  discard ImageRoutines.Emit(
+    ImageWire.OpCSymbol, Address, Import, if Optional then
+      1
+    else
+      0
+    end if, 0
+  );
+  return Address;
+end function;
+
+type VarTemp = record
+  public BorrowReg: int64;
+  public TempAddr: int64;
+  public ValueType: int64;
+end record;
+
+// Emit a C call and return the converted result register. Arguments in Window follow the FPAS
+// signature. Pointer selects a function pointer instead of the library binding.
+function EmitCall(
+  Spec: Binding;
+  Sig: ImageTypes.CallableSignature;
+  Sites: array of int64;
+  Window: int64;
+  Pointer: int64;
+  SaveError: boolean;
+  Runtime: boolean
+): int64;
+begin
+  const Returned: int64 := Sig.ResultType;
+  var CParams: array of int64 := Sig.ParamTypes;
+  var CModes: array of int64 := Sig.ParamModes;
+  const CReturned: int64 := if Runtime or (Returned = ImageWire.VoidType) then
+    Returned
+  else
+    CValues.CarrierType(Returned, false)
+  end if;
+  var Base: int64 := Window;
+  var Temps: array of VarTemp := [];
+  var Copies: array of int64 := [];
+  var ResultAddress: int64 := -1;
+  var Count: int64 := CParams.Length();
+  if not Runtime then
+    var Values: array of int64 := [];
+    var ValueTypes: array of int64 := [];
+    if CLayout.IsRecord(Returned) then
+      ResultAddress := Marshal.AllocateTemp(Returned, Origin.CurrentPosition);
+      Values := [ResultAddress];
+      ValueTypes := [ImageWire.AddressType];
+      Count := Count + 1;
+    end if;
+
+    for Index: int64 := 0 to CParams.Length() - 1 do
+      const Kind: int64 := Sig.ParamTypes[Index];
+      CModes[Index] := ImageWire.ModeValue;
+      if Sig.ParamModes[Index] = ImageWire.ModeVar then
+        const Current: int64 := ImageRoutines.AddValueOrOwner(Kind);
+        discard ImageRoutines.Emit(ImageWire.OpLoadBorrow, Current, Window + Index, 0, 0);
+        const Temp: int64 := Marshal.AllocateTemp(Kind, Sites[Index]);
+        Marshal.Write(Temp, 0, Current, Kind, Sites[Index]);
+        CParams[Index] := ImageWire.AddressType;
+        Values := Values + [Temp];
+        ValueTypes := ValueTypes + [ImageWire.AddressType];
+        Temps := Temps + [
+          VarTemp(BorrowReg := Window + Index, TempAddr := Temp, ValueType := Kind)
+        ];
+      elsif CLayout.IsRecord(Kind) then
+        const Temp: int64 := Marshal.AllocateTemp(Kind, Sites[Index]);
+        Marshal.Write(Temp, 0, Window + Index, Kind, Sites[Index]);
+        Copies := Copies + [Temp];
+        Values := Values + [Temp];
+        ValueTypes := ValueTypes + [ImageWire.AddressType];
+      else
+        CParams[Index] := CValues.CarrierType(Kind, true);
+        Values := Values + [CValues.ToCarrier(Window + Index, Kind)];
+        ValueTypes := ValueTypes + [CParams[Index]];
+      end if;
+    end for;
+
+    if (ValueTypes <> Sig.ParamTypes) or (Temps.Length() > 0) then
+      Base := Compound.MakeWindow(Values, ValueTypes);
+    end if;
+  end if;
+  var Destination: int64 := ImageWire.NoTarget;
+  if (Returned <> ImageWire.VoidType) and (ResultAddress < 0) then
+    Destination := ImageRoutines.AddRegister(CReturned);
+  end if;
+
+  const CSignature: int64 := ImageTypes.CallSignature(
+    CReturned,
+    CParams,
+    CModes,
+    Sig.VariadicPrefix
+  );
+  if Pointer >= 0 then
+    discard ImageRoutines.Emit(
+      ImageWire.OpCallCPointer,
+      Destination,
+      Pointer,
+      Base,
+      CSignature
+    );
+  else
+    const Import: int64 := CImports.AddCImport(
+      Spec.LibraryIndex,
+      Spec.SymbolBytes,
+      CSignature,
+      SaveError
+    );
+    discard ImageRoutines.Emit(ImageWire.OpCallC, Destination, Import, Base, Count);
+  end if;
+
+  for Temp: int64 in Copies do
+    discard ImageRoutines.Emit(ImageWire.OpCFree, Temp, 0, 0, 0);
+  end for;
+
+  for Entry: VarTemp in Temps do
+    const Updated: int64 := Marshal.Read(
+      Entry.TempAddr,
+      0,
+      Entry.ValueType,
+      Origin.CurrentPosition
+    );
+    discard ImageRoutines.Emit(ImageWire.OpCFree, Entry.TempAddr, 0, 0, 0);
+    discard ImageRoutines.Emit(ImageWire.OpStoreBorrow, Entry.BorrowReg, Updated, 0, 0);
+  end for;
+
+  if Runtime or (Returned = ImageWire.VoidType) then
+    return Destination;
+  elsif ResultAddress >= 0 then
+    const Result: int64 := Marshal.Read(ResultAddress, 0, Returned, Origin.CurrentPosition);
+    discard ImageRoutines.Emit(ImageWire.OpCFree, ResultAddress, 0, 0, 0);
+    return Result;
+  end if;
+
+  return CValues.FromCarrier(Destination, Returned);
+end function;
+
+// Emit an indirect C call through Pointer with arguments in Window. Set the expression result.
+public procedure CallPointer(
+  Pointer: int64;
+  Sig: ImageTypes.CallableSignature;
+  Window: int64;
+  Site: int64
+);
+begin
+  const Sites: array of int64 := array.CreateFilled(Sig.ParamTypes.Length(), Site);
+  const Destination: int64 := EmitCall(
+    Binding(LibraryIndex := -1, SymbolBytes := []), Sig, Sites, Window, Pointer, false, false
+  );
+  Val.SetResult(Destination, Sig.ResultType);
+end procedure;
+
+// Call a declared variadic C binding using the argument and result types at the call site.
+public procedure CallVariadic(
+  DeclarationId: int64;
+  Sig: ImageTypes.CallableSignature;
+  Window: int64;
+  Site: int64
+);
+begin
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const Entry: Model.Symbol := Model.SymbolAt(World, DeclarationId);
+  const SaveError: boolean := Interop.Marker(
+    World,
+    World.Units[Entry.OwnerUnit],
+    Entry.NodeId,
+    'SaveError'
+  ) >= 0;
+  const Sites: array of int64 := array.CreateFilled(Sig.ParamTypes.Length(), Site);
+  const Destination: int64 := EmitCall(
+    DeclarationBinding(DeclarationId), Sig, Sites, Window, -1, SaveError, false
+  );
+  Val.SetResult(Destination, Sig.ResultType);
+end procedure;
+
+// Validate the C signature described by Heading and emit a wrapper in Slot using the library
+// and symbol in Spec. A runtime routine passes only integers, Booleans, and addresses.
+public procedure CompileBinding(
+  Spec: Binding;
+  Heading: RoutineSymbols.RoutineHeading;
+  Slot: int64;
+  SaveError: boolean
+);
+begin
+  const Runtime: boolean := ImageRoutines.IsRuntime(Slot);
+  const Returned: int64 := Heading.ResultType;
+  if (Returned <> ImageWire.VoidType) and not (if Runtime then
+    EntryBindings.RawScalar(Returned)
+  else
+    CValues.Accepted(Returned, false)
+  end if)
+  then
+    Origin.FailAt(Heading.Start, 'Unsupported C result type');
+  end if;
+
+  for Index: int64 := 0 to Heading.ParamTypes.Length() - 1 do
+    const Kind: int64 := Heading.ParamTypes[Index];
+    const Mode: int64 := Heading.ParamModes[Index];
+    const Supported: boolean := if Runtime then
+      (Mode = ImageWire.ModeValue) and EntryBindings.RawScalar(Kind)
+    elsif Mode = ImageWire.ModeVar then
+      CLayout.Of(Kind).Size > 0
+    else
+      (Mode = ImageWire.ModeValue) and CValues.Accepted(Kind, true)
+    end if;
+    if not Supported then
+      Origin.FailAt(Heading.ParamStarts[Index], 'Unsupported C parameter type or mode');
+    end if;
+  end for;
+
+  Origin.At(Heading.Start);
+  Val.ResetFrameState();
+  ImageRoutines.UseRuntime(Runtime);
+  ImageRoutines.CurrentResult := Returned;
+  const Signature: int64 := ImageTypes.SignatureWithModes(
+    Returned,
+    Heading.ParamTypes,
+    Heading.ParamModes
+  );
+  const Sig: ImageTypes.CallableSignature := ImageTypes.CallableOf(Signature);
+  const Window: int64 := Compound.AllocateWindow(Sig.ParamTypes, Sig.ParamModes);
+  const Value: int64 := EmitCall(Spec, Sig, Heading.ParamStarts, Window, -1, SaveError, Runtime);
+  if Returned = ImageWire.VoidType then
+    discard ImageRoutines.Emit(ImageWire.OpReturnVoid, 0, 0, 0, 0);
+  else
+    discard ImageRoutines.Emit(ImageWire.OpReturn, Value, 0, 0, 0);
+  end if;
+
+  const Name: string := UnitSymbols.ScopedName(Heading.Name);
+  ImageRoutines.FinishFunctionAt(Slot, Name.ToUtf8Bytes(), Signature, 0);
+end procedure;
+
+end unit;
+

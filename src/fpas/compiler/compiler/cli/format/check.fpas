@@ -1,0 +1,391 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Format.Check;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Process as Process;
+uses Std.Process.Native as Native;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Format.Diff as Diff;
+uses Compiler.Cli.Format.Input as Input;
+uses Compiler.Cli.Format.Text as Source;
+uses Compiler.Cli.Format.Variants as Variants;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Shared.Publish as Batch;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Text as Text;
+
+// Select the formatting operation and its output.
+public type Mode = enum
+  Write;
+  WriteJson;
+  CheckText;
+  ListChanged;
+  CheckJson;
+  Preview;
+  Diff;
+end enum;
+
+function JsonReport(
+  Operation: string;
+  Success: boolean;
+  Files: string;
+  Problems: array of Diagnostics.Diagnostic;
+  ErrorFields: string
+): string;
+begin
+  const Status: string := if Success then
+    'true'
+  else
+    'false'
+  end if;
+  return CliDiagnostics.JsonHeader + ',"command":"fmt","status":' + Json.Quote(
+    if Success then
+      'ok'
+    elsif Problems.Length() > 0 then
+      'failed'
+    else
+      'drift'
+    end if
+  ) + ',"success":' + Status +
+    ',"mode":' + Json.Quote(Operation) + ',"files":[' + Files + '],"diagnostics":' +
+    CliDiagnostics.JsonDiagnostics(Problems) + ErrorFields + '}';
+end function;
+
+// Emit formatting failures on stdout and exit with status 1.
+public procedure ReportFailure(Problems: array of Diagnostics.Diagnostic; LimitReached: boolean);
+begin
+  const Fields: string := if LimitReached then
+    ',"limitReached":true'
+  else
+    ''
+  end if;
+  Native.FailWithReport(JsonReport('check', false, '', Problems, Fields));
+end procedure;
+
+function FileProblem(Path: string; Code: string; Message: string): array of Diagnostics.Diagnostic;
+begin
+  return [
+    Diagnostics.Diagnostic(
+      Code := Code,
+      Phase := if Code = Codes.Input then
+        'input'
+      else
+        'format'
+      end if,
+      Source := Diagnostics.Location(FilePath := Path), Message := Message
+    )
+  ];
+end function;
+
+type FileResult = result of (boolean, array of Diagnostics.Diagnostic);
+
+procedure ReportChange(Document: Directives.Document; Offset: int64; Message: string);
+begin
+  const Place: Diagnostics.Location := Diagnostics.AtRange(
+    Document.Path,
+    Document.Text,
+    Offset,
+    Offset,
+    '',
+    '',
+    'format'
+  ).Source;
+  Console.WriteErrorLn(Diagnostics.FormatLocation(Place) + Codes.FormatRequired + ': ' + Message);
+end procedure;
+
+function LayoutChange(Gap: string; Lines: int64): string;
+begin
+  var Indent: int64 := 0;
+  const Bytes: array of uint8 := Gap.ToUtf8Bytes();
+  for At: int64 := Bytes.Length() - 1 downto 0 do
+    if Bytes[At] <> 32 then
+      break;
+    end if;
+
+    Indent := Indent + 1;
+  end for;
+
+  if Lines = 0 then
+    return 'Use ' + Format.Int64(Indent, Format.Radix.Decimal) + ' spaces between these tokens.';
+  end if;
+  const Breaks: string := if Lines = 1 then
+    'one line break'
+  else
+    Format.Int64(Lines, Format.Radix.Decimal) + ' line breaks'
+  end if;
+  return 'Use ' + Breaks + ' followed by ' + Format.Int64(Indent, Format.Radix.Decimal) +
+    ' spaces of indentation.';
+end function;
+
+procedure ReportLayout(Before: Source.Source; After: Source.Source);
+begin
+  var First: int64 := Before.Prefix;
+  var Start: int64 := After.Prefix;
+  for Index: int64 := 0 to Before.Words.Length() - 1 do
+    const Past: int64 := Before.Words[Index].At;
+    const Stop: int64 := After.Words[Index].At;
+    const OldGap: string := Text.Decode(Before.Document.Text, First, Past);
+    const NewGap: string := Text.Decode(After.Document.Text, Start, Stop);
+    if OldGap <> NewGap then
+      const Message: string := if NewGap = '' then
+        'Remove spaces between these tokens.'
+      elsif NewGap = ' ' then
+        'Use one space between these tokens.'
+      elsif (Index = Before.Words.Length() - 1) and (Before.Gaps[Index].Pieces.Length() = 0) then
+        'Leave one blank line after the file terminator.'
+      else
+        LayoutChange(NewGap, After.Gaps[Index].Lines)
+      end if;
+      ReportChange(Before.Document, First, Message);
+    end if;
+
+    First := Before.Words[Index].Past;
+    Start := After.Words[Index].Past;
+  end for;
+end procedure;
+
+function Publish(
+  Path: string;
+  Data: array of uint8;
+  OutputMode: Mode;
+  Plan: Variants.Formatted;
+  var Changes: dict of string to Edits.FilePlan
+): FileResult;
+begin
+  const Formatted: array of uint8 := Plan.Content.ToUtf8Bytes();
+  if Formatted = Data then
+    if OutputMode = Mode.Preview then
+      Console.Write(Plan.Content);
+    end if;
+
+    return Ok(false);
+  end if;
+
+  if OutputMode in [Mode.Write, Mode.WriteJson] then
+    Changes[Path] := Edits.FilePlan(
+      Path := Path,
+      Original := Data,
+      Corrected := Formatted,
+      Edits := []
+    );
+  elsif OutputMode = Mode.Preview then
+    Console.Write(Plan.Content);
+  elsif OutputMode = Mode.Diff then
+    Diff.Write(Path, Data, Formatted);
+  elsif OutputMode = Mode.CheckText then
+    const Document: Directives.Document := Directives.Read(Path, Data);
+    if Plan.ImportChanges.Length() > 0 then
+      for Offset: int64 in Plan.ImportChanges do
+        ReportChange(Document, Offset, 'Sort uses aliases by unit name with Std first.');
+      end for;
+    elsif Document.Hidden.Length() = 0 then
+      ReportLayout(Source.Read(Document), Source.Read(Directives.Read(Path, Formatted)));
+    else
+      for Offset: int64 in Plan.RegionChanges do
+        ReportChange(Document, Offset, 'Format this target region.');
+      end for;
+    end if;
+  end if;
+
+  return Ok(true);
+end function;
+
+function FormatFile(
+  Path: string;
+  OutputMode: Mode;
+  var Changes: dict of string to Edits.FilePlan
+): FileResult;
+begin
+  Diagnostics.BeginCompilation(1);
+  case Fs.ReadBytes(Path) of
+    when Ok(const Data: array of uint8):
+      case Variants.Plan(Path, Data) of
+        when Ok(const Plan: Variants.Formatted):
+          return Publish(Path, Data, OutputMode, Plan, var Changes);
+        when Error(const Problems: array of Diagnostics.Diagnostic):
+          return Error(Problems);
+      end case;
+    when Error(_):
+      return Error(FileProblem(Path, Codes.Input, 'Cannot read the source file.'));
+  end case;
+end function;
+
+// Format standard input without writing any files. Check and diff keep their usual exit codes.
+public procedure RunStdin(OutputMode: Mode);
+begin
+  Diagnostics.BeginCompilation(1);
+  const Path: string := OutputPaths.Stdin;
+  var Data: array of uint8 := [];
+  case Input.Read() of
+    when Ok(const Bytes: array of uint8):
+      Data := Bytes;
+    when Error(_):
+      Diagnostics.Reject(FileProblem(Path, Codes.Input, 'Cannot read stdin.'));
+      return;
+  end case;
+  var Content: string := '';
+  case Input.Plan(Data) of
+    when Ok(const Rendered: string):
+      Content := Rendered;
+    when Error(const Problems: array of Diagnostics.Diagnostic):
+      Diagnostics.Reject(Problems);
+      return;
+  end case;
+
+  if OutputMode = Mode.Preview then
+    Console.Write(Content);
+    return;
+  end if;
+  const Formatted: array of uint8 := Content.ToUtf8Bytes();
+  const Changed: boolean := Formatted <> Data;
+  if OutputMode = Mode.CheckJson then
+    const Drift: string := if Changed then
+      'true'
+    else
+      'false'
+    end if;
+    Console.WriteLn(
+      JsonReport(
+        'check', not Changed,
+        '{"path":' + Json.Quote(Path) + ',"changed":' + Drift + ',"written":false}', [], ''
+      )
+    );
+  elsif Changed and (OutputMode = Mode.Diff) then
+    Diff.Write(Path, Data, Formatted);
+  elsif Changed then
+    var First: int64 := 0;
+    while (First < Data.Length()) and (First < Formatted.Length())
+      and (Data[First] = Formatted[First]) do
+      First := First + 1;
+    end while;
+
+    ReportChange(Directives.Read(Path, Data), First, 'Format this input with fpas fmt --stdin.');
+  end if;
+
+  if Changed then
+    Process.SetExitCode(3);
+  end if;
+end procedure;
+
+// Format the sources in Paths according to OutputMode.
+// Preview requires one source. Check modes exit with status 3 when any source needs changes.
+public procedure Run(Paths: array of string; OutputMode: Mode);
+requires (OutputMode <> Mode.Preview) or (Paths.Length() = 1);
+begin
+  var Changed: boolean := false;
+  var Changes: dict of string to Edits.FilePlan := [:];
+  var Failed: boolean := false;
+  var Listed: ArrayList.Buffer of string := ArrayList.Empty();
+  var ReportFiles: Builder.Buffer := Builder.Empty();
+  var ReportCount: int64 := 0;
+  var ReportProblems: array of Diagnostics.Diagnostic := [];
+  for Index: int64 := 0 to Paths.Length() - 1 do
+    const Path: string := Paths[Index];
+    Progress.Activity('file.started', 'Format', Path, Index + 1, Paths.Length());
+    var FileChanged: boolean := false;
+    case FormatFile(Path, OutputMode, var Changes) of
+      when Ok(const Formatted: boolean):
+        FileChanged := Formatted;
+      when Error(const Problems: array of Diagnostics.Diagnostic):
+        case OutputMode of
+          when Mode.WriteJson:
+            ReportProblems := ReportProblems + Problems;
+          when Mode.Write:
+            for Problem: Diagnostics.Diagnostic in Problems do
+              Console.WriteErrorLn(CliDiagnostics.TextDiagnostic(Problem));
+            end for;
+          when Mode.CheckText, Mode.ListChanged, Mode.CheckJson, Mode.Preview, Mode.Diff:
+            Diagnostics.Reject(Problems);
+        end case;
+
+        Failed := true;
+        continue;
+    end case;
+
+    Changed := Changed or FileChanged;
+    if (OutputMode = Mode.ListChanged) and FileChanged then
+      ArrayList.Append(var Listed, Path);
+    elsif OutputMode in [Mode.CheckJson, Mode.WriteJson] then
+      if ReportCount > 0 then
+        Builder.Append(var ReportFiles, ',');
+      end if;
+
+      ReportCount := ReportCount + 1;
+      const Drift: string := if FileChanged then
+        'true'
+      else
+        'false'
+      end if;
+      Builder.Append(
+        var ReportFiles, '{"path":' + Json.Quote(Path) +
+          ',"changed":' + Drift + ',"written":' +
+          (if OutputMode = Mode.WriteJson then
+          Drift
+        else
+          'false'
+        end if) + '}'
+      );
+    end if;
+  end for;
+
+  if Changes.Length() > 0 then
+    var Originals: dict of string to array of uint8 := [:];
+    for Path: string in Changes do
+      Originals[Path] := Changes[Path].Original;
+    end for;
+    const Published: Batch.Outcome := Batch.Apply(Changes, Originals);
+    if Published.Status <> 'applied' then
+      const Issue: array of Diagnostics.Diagnostic := FileProblem(
+        Paths[0],
+        Codes.FormatWrite,
+        Batch.Failure(Published)
+      );
+      if OutputMode = Mode.WriteJson then
+        Console.WriteLn(JsonReport('write', false, '', ReportProblems + Issue, ''));
+      else
+        Console.WriteErrorLn(Batch.Failure(Published));
+      end if;
+
+      Process.SetExitCode(1);
+      return;
+    end if;
+  end if;
+
+  if OutputMode = Mode.ListChanged then
+    for Path: string in ArrayList.Finish(Listed) do
+      Console.WriteLn(Path);
+    end for;
+  elsif OutputMode = Mode.CheckJson then
+    Console.WriteLn(JsonReport('check', not Changed, Builder.Finish(ReportFiles), [], ''));
+  elsif OutputMode = Mode.WriteJson then
+    Console.WriteLn(
+      JsonReport('write', not Failed, Builder.Finish(ReportFiles), ReportProblems, '')
+    );
+  end if;
+
+  if Failed then
+    Process.SetExitCode(1);
+  elsif (OutputMode in [
+    Mode.CheckText,
+    Mode.CheckJson,
+    Mode.ListChanged,
+    Mode.Diff
+  ]) and Changed
+  then
+    Process.SetExitCode(3);
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,48 @@
+// [Documentation](../../../../../docs/pascal/std/collections/treemap.md#source)
+
+unit Std.Collections.TreeMap.Order;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Iterators as Iterators;
+
+// One tree node with payload T and its child slots.
+public type Branch of T = record
+  // Value returned when the traversal visits this node.
+  public Item: T;
+  // Left child slot, or -1 when absent.
+  public Left: int64;
+  // Right child slot, or -1 when absent.
+  public Right: int64;
+end record;
+
+type Path of T = record
+  public Site: int64;
+  public Pending: ArrayList.Buffer of Branch of T := ArrayList.Empty();
+end record;
+
+// Read T values in left-root-right order. First is the root slot or -1.
+// ReadNode returns the payload and child slots for each visited node.
+public function Iterate of T(
+  First: int64;
+  ReadNode: escaping function(Site: int64): Branch of T
+): Iterators.Cursor of T;
+begin
+  const Initial: Path of T := Path(Site := First);
+  return Iterators.Cursor.Start(
+    Initial,
+    function(var State: Path of T): option of T begin
+      while State.Site >= 0 do
+        const Node: Branch of T := ReadNode(State.Site);
+        ArrayList.Append(var State.Pending, Node);
+        State.Site := Node.Left;
+      end while;
+
+      const Current: Branch of T := try ArrayList.Pop(var State.Pending);
+      State.Site := Current.Right;
+      return Some(Current.Item);
+    end function
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,299 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.ControlFlow;
+
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Index incoming edges of Blocks in zeroed scratch space. Heads has one slot per block.
+// Links has two slots per block. Link 2 * B + E identifies edge E of predecessor B.
+// Each list ends at -1. A verified jump or branch has at most two edges.
+public procedure IndexPredecessors(
+  Blocks: array of Ssa.Block;
+  Heads: Mem.Address;
+  Links: Mem.Address
+);
+requires Blocks.Length() > 0;
+begin
+  for B: int64 := Blocks.Length() - 1 downto 0 do
+    const Edges: array of Ssa.Edge := Blocks[B].Edges;
+    for E: int64 := Edges.Length() - 1 downto 0 do
+      const T: int64 := Edges[E].Target;
+      const Link: int64 := 2 * B + E;
+      Scratch.SetIdx(Links, Link, Scratch.GetIdx(Heads, T));
+      Scratch.SetIdx(Heads, T, Link);
+    end for;
+  end for;
+end procedure;
+
+// Dominator tree and O(1) dominance intervals for a verified control-flow graph.
+public type Dominators = record
+  // Reachable blocks in dominator tree preorder. Siblings have ascending block IDs.
+  public Preorder: array of int64 := [];
+  // Immediate dominator of each block (entry block 0 is its own parent).
+  public Parent: array of int64 := [];
+  // First position of each subtree in Preorder, or -1 for unreachable blocks.
+  public Tin: array of int64 := [];
+  // Position past each subtree in Preorder, or -1 for unreachable blocks.
+  public Tout: array of int64 := [];
+end record;
+
+// Return reachable block IDs in reverse postorder starting from block zero.
+public function ReversePostorder(Blocks: array of Ssa.Block): array of int64;
+requires Blocks.Length() > 0;
+begin
+  const N: int64 := Blocks.Length();
+  using const Storage: Scratch.Region := Scratch.Reserve(3 * N);
+  const Post: Mem.Address := Scratch.Slice(Storage, 0, N);
+  const Path: Mem.Address := Scratch.Slice(Storage, N, N);
+  const NextEdge: Mem.Address := Scratch.Slice(Storage, 2 * N, N);
+  var Count: int64 := 0;
+  var Depth: int64 := 0;
+  Scratch.SetIdx(Path, 0, 0);
+  Scratch.SetIdx(NextEdge, 0, 0);
+
+  while Depth >= 0 do
+    const B: int64 := Scratch.GetIdx(Path, Depth);
+    const I: int64 := Scratch.GetIdx(NextEdge, B);
+    if I = Blocks[B].Edges.Length() then
+      Scratch.SetIdx(Post, Count, B);
+      Count := Count + 1;
+      Depth := Depth - 1;
+    else
+      Scratch.SetIdx(NextEdge, B, I + 1);
+      const Child: int64 := Blocks[B].Edges[I].Target;
+      if (Child >= 0) and (Child < N) and (Scratch.GetIdx(NextEdge, Child) < 0) then
+        Scratch.SetIdx(NextEdge, Child, 0);
+        Depth := Depth + 1;
+        Scratch.SetIdx(Path, Depth, Child);
+      end if;
+    end if;
+  end while;
+
+  const Total: int64 := Count;
+  return array.Generate(
+    Total,
+    function(I: int64): int64 begin
+      return Scratch.GetIdx(Post, Total - 1 - I);
+    end function
+  );
+end function;
+
+function Intersect(A: int64; B: int64; Parent: Mem.Address; Rank: Mem.Address): int64;
+begin
+  var Left: int64 := A;
+  var Right: int64 := B;
+  while Left <> Right do
+    if Scratch.GetIdx(Rank, Left) > Scratch.GetIdx(Rank, Right) then
+      Left := Scratch.GetIdx(Parent, Left);
+    else
+      Right := Scratch.GetIdx(Parent, Right);
+    end if;
+  end while;
+
+  return Left;
+end function;
+
+// Compute the immediate dominators, tree preorder and subtree intervals of Blocks.
+public function ComputeDominators(Blocks: array of Ssa.Block): Dominators;
+requires Blocks.Length() > 0;
+begin
+  const N: int64 := Blocks.Length();
+  if N = 1 then
+    return Dominators(Preorder := [0], Parent := [0], Tin := [0], Tout := [1]);
+  end if;
+
+  if (N = 2) and (Blocks[0].Edges.Length() = 1) and (Blocks[0].Edges[0].Target = 1) then
+    return Dominators(Preorder := [0, 1], Parent := [0, 0], Tin := [0, 1], Tout := [2, 2]);
+  end if;
+
+  const Order: array of int64 := ReversePostorder(Blocks);
+  using const Storage: Scratch.Region := Scratch.Reserve(10 * N);
+  const Rank: Mem.Address := Storage.Base;
+  const Parent: Mem.Address := Scratch.Slice(Storage, N, N);
+  const Heads: Mem.Address := Scratch.Slice(Storage, 2 * N, N);
+  const Links: Mem.Address := Scratch.Slice(Storage, 3 * N, 2 * N);
+  IndexPredecessors(Blocks, Heads, Links);
+  for I: int64 := 0 to Order.Length() - 1 do
+    Scratch.SetIdx(Rank, Order[I], I);
+  end for;
+
+  Scratch.SetIdx(Parent, 0, 0);
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for I: int64 := 1 to Order.Length() - 1 do
+      const B: int64 := Order[I];
+      var Link: int64 := Scratch.GetIdx(Heads, B);
+      var Common: int64 := -1;
+      while Link >= 0 do
+        const Pred: int64 := Link div 2;
+        if Scratch.GetIdx(Parent, Pred) >= 0 then
+          if Common < 0 then
+            Common := Pred;
+          else
+            Common := Intersect(Common, Pred, Parent, Rank);
+          end if;
+        end if;
+
+        Link := Scratch.GetIdx(Links, Link);
+      end while;
+
+      if Scratch.GetIdx(Parent, B) <> Common then
+        Scratch.SetIdx(Parent, B, Common);
+        Changed := true;
+      end if;
+    end for;
+  end while;
+
+  // Insert children in descending order so that the first child has the smallest ID.
+  const Child: Mem.Address := Scratch.Slice(Storage, 5 * N, N);
+  const Sibling: Mem.Address := Scratch.Slice(Storage, 6 * N, N);
+  for B: int64 := N - 1 downto 1 do
+    const P: int64 := Scratch.GetIdx(Parent, B);
+    if P >= 0 then
+      Scratch.SetIdx(Sibling, B, Scratch.GetIdx(Child, P));
+      Scratch.SetIdx(Child, P, B);
+    end if;
+  end for;
+
+  // The parent links double as the return path. Record each block only on entry.
+  const Preorder: Mem.Address := Scratch.Slice(Storage, 7 * N, N);
+  const Tin: Mem.Address := Scratch.Slice(Storage, 8 * N, N);
+  const Tout: Mem.Address := Scratch.Slice(Storage, 9 * N, N);
+  var Current: int64 := 0;
+  var Count: int64 := 0;
+  while Current >= 0 do
+    Scratch.SetIdx(Preorder, Count, Current);
+    Scratch.SetIdx(Tin, Current, Count);
+    Count := Count + 1;
+    const First: int64 := Scratch.GetIdx(Child, Current);
+    if First >= 0 then
+      Current := First;
+      continue;
+    end if;
+
+    while true do
+      Scratch.SetIdx(Tout, Current, Count);
+      const Next: int64 := Scratch.GetIdx(Sibling, Current);
+      if (Next >= 0) or (Current = 0) then
+        Current := Next;
+        break;
+      end if;
+
+      Current := Scratch.GetIdx(Parent, Current);
+    end while;
+  end while;
+
+  return Dominators(
+    Preorder := Scratch.IdxToArray(Preorder, Count),
+    Parent := Scratch.IdxToArray(Parent, N),
+    Tin := Scratch.IdxToArray(Tin, N),
+    Tout := Scratch.IdxToArray(Tout, N)
+  );
+end function;
+
+// Report whether block A dominates block B in Tree.
+public function Dominates(Tree: Dominators; A: int64; B: int64): boolean;
+begin
+  if (A < 0) or (B < 0) or (A >= Tree.Tin.Length()) or (B >= Tree.Tin.Length()) then
+    return false;
+  end if;
+
+  if (Tree.Tin[A] < 0) or (Tree.Tin[B] < 0) then
+    return false;
+  end if;
+
+  return (Tree.Tin[A] <= Tree.Tin[B]) and (Tree.Tout[B] <= Tree.Tout[A]);
+end function;
+
+// Scratch-backed mapping from SSA value ID to its defining block and operation index.
+public type DefTable = record
+  // Defining block index for each SSA value ID, or -1 for block parameters.
+  public Block: Mem.Address;
+  // Defining instruction index within Block, or -1 for block parameters.
+  public Pos: Mem.Address;
+end record;
+
+// Build a scratch-backed value-definition table for Graph. Release it with FreeDefs.
+public function BuildDefs(Graph: Ssa.Graph): DefTable;
+begin
+  const N: int64 := Graph.ValueTypes.Length();
+  const Block: Mem.Address := Scratch.NewIdx(N);
+  const Pos: Mem.Address := Scratch.NewIdx(N);
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Ops: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    for I: int64 := 0 to Ops.Length() - 1 do
+      const Dest: int64 := Ops[I].Destination;
+      if Dest >= 0 then
+        Scratch.SetIdx(Block, Dest, B);
+        Scratch.SetIdx(Pos, Dest, I);
+      end if;
+    end for;
+  end for;
+
+  return DefTable(Block := Block, Pos := Pos);
+end function;
+
+// Release the scratch memory owned by Defs.
+public procedure FreeDefs(Defs: DefTable);
+begin
+  Scratch.Free(Defs.Block);
+  Scratch.Free(Defs.Pos);
+end procedure;
+
+// Report whether SSA value Id is defined by an instruction in Defs.
+public function HasDef(Defs: DefTable; Id: int64): boolean;
+begin
+  return (Id >= 0) and (Scratch.GetIdx(Defs.Block, Id) >= 0);
+end function;
+
+// Return the instruction in Graph that defines SSA value Id.
+public function GetDef(Graph: Ssa.Graph; Defs: DefTable; Id: int64): Ssa.Instruction;
+begin
+  return Graph.Blocks[Scratch.GetIdx(Defs.Block, Id)].Operations[Scratch.GetIdx(Defs.Pos, Id)];
+end function;
+
+// Follow Op.CopyValue chains in Graph starting at Id and return the underlying SSA value ID.
+public function Origin(Graph: Ssa.Graph; Defs: DefTable; Id: int64): int64;
+begin
+  var Root: int64 := Id;
+  while HasDef(Defs, Root) do
+    const Step: Ssa.Instruction := GetDef(Graph, Defs, Root);
+    if Step.Kind <> Op.CopyValue then
+      break;
+    end if;
+
+    Root := Step.Inputs[0];
+  end while;
+
+  return Root;
+end function;
+
+// Count all instructions across every basic block of Graph.
+public function TotalOps(Graph: Ssa.Graph): int64;
+begin
+  var Total: int64 := 0;
+  for Body: Ssa.Block in Graph.Blocks do
+    Total := Total + Body.Operations.Length();
+  end for;
+
+  return Total;
+end function;
+
+// Return Inputs without its leading element, or an empty array when fewer than two elements exist.
+public function DropFirst(Inputs: array of int64): array of int64;
+begin
+  if Inputs.Length() <= 1 then
+    return [];
+  end if;
+
+  return Arrays.Slice(Inputs, 1, Inputs.Length() - 1);
+end function;
+
+end unit;
+

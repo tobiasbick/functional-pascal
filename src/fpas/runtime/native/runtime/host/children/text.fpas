@@ -1,0 +1,146 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.Text;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Text as RawText;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+#endif
+@Rt.Routine
+function Valid(Data: Mem.Address; Size: uint64): boolean;
+begin
+  return Size = cast 0 as uint64 or (Data <> Mem.NullAddress
+    and not RawText.HasNul(Data, Size) and Utf8.Valid(Data, Size));
+end function;
+
+// Read a packed span from the environment or argument table.
+@Rt.Routine
+public function Span(Table: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(Table, Index * cast 16 as uint64);
+end function;
+
+// Return launch argument Index. Zero selects the executable.
+@Rt.Routine
+public function Argument(Request: Mem.Address; Index: uint64): Mem.Address;
+begin
+  if Index = cast 0 as uint64 then
+    return Addressing.At(Request, Layout.HostReqText);
+  end if;
+
+  return Span(Mem.LoadAddress(Request, Layout.HostReqArguments), Index - cast 1 as uint64);
+end function;
+
+// Check the directory and all environment spans before starting native operations.
+@Rt.Routine
+public function Options(Request: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const Directory: Mem.Address := Addressing.At(Request, Layout.HostReqDirectory);
+  const Count: uint64 := Mem.LoadU64(Request, Layout.HostReqEnvironment + Layout.HostSpanLength);
+  const Table: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqEnvironment);
+  if not Valid(
+    Mem.LoadAddress(Directory, cast 0 as uint64),
+    Mem.LoadU64(Directory, Layout.HostSpanLength)
+  )
+    or (Count <> cast 0 as uint64 and Table = Mem.NullAddress)
+  then
+    Faults.Local(Reply, cast 10 as uint64);
+    return false;
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Entry: Mem.Address := Span(Table, Index);
+    const Size: uint64 := Mem.LoadU64(Entry, Layout.HostSpanLength);
+    const Data: Mem.Address := Mem.LoadAddress(Entry, cast 0 as uint64);
+    if Size = cast 0 as uint64 or not Valid(Data, Size) or Mem.LoadU8(
+      Data,
+      cast 0 as uint64
+    ) = cast 61 as uint8
+    then
+      Faults.Local(Reply, cast 10 as uint64);
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+// Copy a launch span to owned NUL-terminated native text. Preserve empty arguments.
+@Rt.Routine
+public function Copy(Part: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Size: uint64 := Mem.LoadU64(Part, Layout.HostSpanLength);
+  const Data: Mem.Address := Mem.LoadAddress(Part, cast 0 as uint64);
+#if target.os = 'windows'
+  if Size > cast 2147483647 as uint64 or not Valid(Data, Size) then
+    Faults.Local(Reply, cast 10 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  if Size <> cast 0 as uint64 then
+    const Wide: Mem.Address := Paths.Copy(Part, Reply);
+    if Wide = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+    end if;
+
+    return Wide;
+  end if;
+  const Empty: Mem.Address := Mem.Allocate(cast 2 as uint64);
+  if Empty = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+  else
+    Mem.Zero(Empty, cast 2 as uint64);
+  end if;
+
+  return Empty;
+#else
+  if Size = cast $ffffffffffffffff as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  if not Valid(Data, Size) then
+    Faults.Local(Reply, cast 10 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Bytes: Mem.Address := Mem.Allocate(Size + cast 1 as uint64);
+  if Bytes = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Bytes;
+  end if;
+
+  if Size <> cast 0 as uint64 then
+    Mem.Copy(Bytes, Data, Size);
+  end if;
+
+  Mem.StoreU8(Bytes, Size, cast 0 as uint8);
+  return Bytes;
+#endif
+end function;
+
+// Free Count owned text pointers, then free their table.
+@Rt.Routine
+public procedure FreeTable(Table: Mem.Address; Count: uint64);
+begin
+  if Table = Mem.NullAddress then
+    return;
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    Mem.Free(Mem.LoadAddress(Table, Index * cast 8 as uint64));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Mem.Free(Table);
+end procedure;
+
+end unit;
+

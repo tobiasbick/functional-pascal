@@ -1,0 +1,132 @@
+// [Documentation](../../../../docs/pascal/std/collections/sequences.md)
+
+unit Std.Collections.Sequences;
+
+uses Std.Collections.Iterators as Iterators;
+
+// An element of type T paired with an element of type U.
+public type Pair of (T, U) = record
+  // Item from the left cursor.
+  public Left: T;
+  // Item from the right cursor.
+  public Right: U;
+end record;
+
+type BoundState of T = record
+  Input: Iterators.Cursor of T;
+  Remaining: int64;
+end record;
+
+type ZipState of (T, U) = record
+  Left: Iterators.Cursor of T;
+  Right: Iterators.Cursor of U;
+end record;
+
+type DistinctState of T where T: Equatable = record
+  Input: Iterators.Cursor of T;
+  Seen: dict of T to boolean := [:];
+end record;
+
+// Read at most Count elements of type T from a copy of Source.
+public function Take of T(Source: Iterators.Cursor of T; Count: int64): Iterators.Cursor of T;
+requires Count >= 0;
+begin
+  return Iterators.Cursor.Start(
+    BoundState(Input := Source, Remaining := Count),
+    function(var State: BoundState of T): option of T begin
+      if State.Remaining = 0 then
+        return None;
+      end if;
+
+      State.Remaining := State.Remaining - 1;
+      return Iterators.Cursor.Next(var State.Input);
+    end function
+  );
+end function;
+
+// Read a copy of Source of type T after skipping its first Count elements.
+public function Skip of T(Source: Iterators.Cursor of T; Count: int64): Iterators.Cursor of T;
+requires Count >= 0;
+begin
+  return Iterators.Cursor.Start(
+    BoundState(Input := Source, Remaining := Count),
+    function(var State: BoundState of T): option of T begin
+      while State.Remaining > 0 do
+        if Iterators.Cursor.Next(var State.Input) is None then
+          return None;
+        end if;
+
+        State.Remaining := State.Remaining - 1;
+      end while;
+
+      return Iterators.Cursor.Next(var State.Input);
+    end function
+  );
+end function;
+
+// Pair T and U values from copies of Left and Right. End at the shorter input.
+public function Zip of (T, U)(
+  Left: Iterators.Cursor of T;
+  Right: Iterators.Cursor of U
+): Iterators.Cursor of Pair of (T, U);
+begin
+  return Iterators.Cursor.Start(
+    ZipState(Left := Left, Right := Right),
+    function(var State: ZipState of (T, U)): option of Pair of (T, U) begin
+      const A: T := try Iterators.Cursor.Next(var State.Left);
+      const B: U := try Iterators.Cursor.Next(var State.Right);
+      return Some(Pair(Left := A, Right := B));
+    end function
+  );
+end function;
+
+// Read each distinct Equatable T value from a copy of Source, in first occurrence order.
+public function Distinct of T(Source: Iterators.Cursor of T): Iterators.Cursor of T;
+where T: Equatable;
+begin
+  return Iterators.Cursor.Start(
+    DistinctState(Input := Source),
+    function(var State: DistinctState of T): option of T begin
+      while true do
+        const Item: T := try Iterators.Cursor.Next(var State.Input);
+        if not (Item in State.Seen) then
+          State.Seen[Item] := true;
+          return Some(Item);
+        end if;
+      end while;
+    end function
+  );
+end function;
+
+procedure Append of T(var Items: array of T; Item: T);
+begin
+  Items := Items + [Item];
+end procedure;
+
+// Group a copy of Source by the Equatable K that KeyOf returns for each T.
+// Return groups in first key order and group members in input order.
+public function GroupBy of (T, K)(
+  Source: Iterators.Cursor of T;
+  KeyOf: function(Item: T): K
+): dict of K to array of T;
+where K: Equatable;
+begin
+  var Pending: Iterators.Cursor of T := Source;
+  var Groups: dict of K to array of T := [:];
+  while true do
+    case Iterators.Cursor.Next(var Pending) of
+      when Some(const Item: T):
+        const Key: K := KeyOf(Item);
+        if Key in Groups then
+          Append(var Groups[Key], Item);
+        else
+          Groups[Key] := [Item];
+        end if;
+      when None:
+        return Groups;
+    end case;
+  end while;
+end function;
+
+end unit;
+

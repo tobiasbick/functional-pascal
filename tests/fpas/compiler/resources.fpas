@@ -1,0 +1,211 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program Resources;
+
+var Log: array of int64 := [];
+
+type Handle = record
+  public Id: int64;
+
+  public static function Open(Id: int64): Handle;
+  begin
+    return Handle(Id := Id);
+  end function;
+
+  public function Read(Self: Handle): int64;
+  begin
+    return Self.Id;
+  end function;
+
+  release procedure Close(Self: Handle);
+  begin
+    Log := Log + [Self.Id];
+  end procedure;
+end record;
+
+type Wrapper = record
+  public First: Handle;
+  public Second: Handle;
+end record;
+
+// `release` remains usable as an ordinary field name.
+type VersionInfo = record
+  public Release: int64 := 42;
+end record;
+
+function Inspect(Item: Handle): int64;
+begin
+  return Item.Read() + Item.Id;
+end function;
+
+function TryOpen(Id: int64; Fail: boolean): result of (Handle, string);
+begin
+  if Fail then
+    return Error('open failed');
+  end if;
+
+  return Ok(Handle.Open(Id));
+end function;
+
+function AcquireWithTry(FailSecond: boolean): result of (int64, string);
+begin
+  using const First: Handle := try TryOpen(10, false);
+  using const Second: Handle := try TryOpen(20, FailSecond);
+  return Ok(First.Read() + Second.Read());
+end function;
+
+procedure TestScopesAndLoops();
+begin
+  Log := [];
+  begin
+    using const A: Handle := Handle.Open(1);
+    using const B: Handle := Handle.Open(2);
+    if (Inspect(A) <> 2) or (B.Read() <> 2) then
+      panic('resource borrow read failed');
+    end if;
+  end;
+
+  if (Log.Length() <> 2) or (Log[0] <> 2) or (Log[1] <> 1) then
+    panic('block cleanup order failed');
+  end if;
+
+  // Loops with continue and break release per-iteration resources.
+  Log := [];
+  for I: int64 := 1 to 4 do
+    using const Item: Handle := Handle.Open(I);
+    if I = 2 then
+      continue;
+    end if;
+
+    if I = 3 then
+      break;
+    end if;
+
+    if Item.Read() <> I then
+      panic('loop item mismatch');
+    end if;
+  end for;
+
+  if (Log.Length() <> 3) or (Log[0] <> 1) or (Log[1] <> 2) or (Log[2] <> 3) then
+    panic('loop cleanup failed');
+  end if;
+end procedure;
+
+procedure TestTemporariesAndTry();
+begin
+  Log := [];
+  discard Handle.Open(7);
+  const FromMethod: int64 := Handle.Open(8).Read();
+  const FromField: int64 := Handle.Open(9).Id;
+  if (FromMethod <> 8) or (FromField <> 9) then
+    panic('temporary resource access failed');
+  end if;
+
+  if (Log.Length() <> 3) or (Log[0] <> 7) or (Log[1] <> 8) or (Log[2] <> 9) then
+    panic('temporary cleanup failed');
+  end if;
+
+  Log := [];
+  if not (AcquireWithTry(false) is Ok(30)) then
+    panic('try acquire ok failed');
+  end if;
+
+  if (Log.Length() <> 2) or (Log[0] <> 20) or (Log[1] <> 10) then
+    panic('try acquire ok cleanup failed');
+  end if;
+
+  Log := [];
+  if not (AcquireWithTry(true) is Error('open failed')) then
+    panic('try acquire error failed');
+  end if;
+
+  if (Log.Length() <> 1) or (Log[0] <> 10) then
+    panic('try acquire error cleanup failed');
+  end if;
+
+  // Compound owner releases nested resource fields.
+  Log := [];
+  begin
+    using const Pair: Wrapper := Wrapper(First := Handle.Open(31), Second := Handle.Open(32));
+    discard Pair;
+  end;
+
+  if Log.Length() <> 2 then
+    panic('compound owner cleanup failed');
+  end if;
+
+  if VersionInfo().Release <> 42 then
+    panic('contextual release field failed');
+  end if;
+end procedure;
+
+procedure TestMatchingAndUnwrap();
+begin
+  Log := [];
+  begin
+    using const Reply: result of (Handle, string) := TryOpen(11, false);
+    case Reply of
+      when Ok(_):
+        null;
+      when Error(_):
+        panic('case on a scoped resource matched the wrong arm');
+    end case;
+
+    if Log.Length() <> 0 then
+      panic('matching released a scoped resource');
+    end if;
+  end;
+
+  while true do
+    case TryOpen(12, false) of
+      when Ok(_):
+        break;
+      when Error(_):
+        panic('case on a temporary resource matched the wrong arm');
+    end case;
+  end while;
+
+  if TryOpen(13, false) is Error(_) then
+    panic('is on a temporary resource matched the wrong pattern');
+  end if;
+
+  if Log <> [11, 12, 13] then
+    panic('matching did not release temporary resources in order');
+  end if;
+
+  begin
+    using const Opened: Handle := TryOpen(14, false).Unwrap();
+    if (Opened.Id <> 14) or (Log.Length() <> 3) then
+      panic('Unwrap did not transfer the owned success payload');
+    end if;
+  end;
+
+  if Log <> [11, 12, 13, 14] then
+    panic('the unwrapped resource was not released exactly once');
+  end if;
+
+  const Count: int64 := [Handle.Open(15)].Length();
+  if (Count <> 1) or (Log <> [11, 12, 13, 14, 15]) then
+    panic('taking the length did not release the temporary resource');
+  end if;
+
+  begin
+    using const Picked: Handle := Some(Handle.Open(16)).Unwrap();
+    if (Picked.Id <> 16) or (Log.Length() <> 5) then
+      panic('Unwrap did not transfer the owned option payload');
+    end if;
+  end;
+
+  if Log <> [11, 12, 13, 14, 15, 16] then
+    panic('the unwrapped option resource was not released exactly once');
+  end if;
+end procedure;
+
+begin
+  TestScopesAndLoops();
+  TestTemporariesAndTry();
+  TestMatchingAndUnwrap();
+end;
+
+end program;
+

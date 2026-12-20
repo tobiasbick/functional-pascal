@@ -1,0 +1,154 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.Globals;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Trace as Trace;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Machine.Counts as Counts;
+uses Compiler.Backend.X64.PcTable as PcTable;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Offset of the slot count in the global root frame.
+const FrameCount: uint64 := 24;
+
+function SlotOffset(Index: uint64): uint64;
+begin
+  return Encoding.FrameSize + Index * cast 8 as uint64;
+end function;
+
+// Reserve the global frame, its slots, and its reference flags in Writable at image address Base.
+public procedure Place(State: Mem.Address; Writable: Mem.Address; Base: uint64);
+begin
+  const Prog: Program.Module := Code.Program();
+  const Count: uint64 := Code.Get(State, Code.GlobalCount);
+  if Count = cast 0 as uint64 then
+    return;
+  end if;
+  const Flags: uint64 := SlotOffset(Count);
+  Buffer.Align(Writable, cast 8 as uint64);
+  const Origin: uint64 := Buffer.Reserve(Writable, Flags + Count);
+  if Buffer.Failed(Writable) then
+    return;
+  end if;
+
+  Code.Put(State, Code.GlobalData, Base + Origin);
+  for Index: int64 := 0 to Prog.Globals.Length() - 1 do
+    const Slot: uint64 := Code.Slot(State, Code.GlobalSlots, cast Index as uint64);
+    if Slot <> Code.Missing then
+      const Item: Program.Global := Prog.Globals[Index];
+      const Bits: uint64 := (if Counts.CountedGlobal(State, cast Index as uint64) then
+        Layout.FrameDirect
+      elsif Types.Managed(Prog, Item.TypeId) then
+        cast 1 as uint64
+      else
+        cast 0 as uint64
+      end if)
+        or (if Item.Mutable then
+        cast 2 as uint64
+      else
+        cast 0 as uint64
+      end if);
+      Mem.StoreU8(Buffer.Data(Writable), Origin + Flags + Slot, cast Bits as uint8);
+    end if;
+  end for;
+end procedure;
+
+procedure SlotWord(State: Mem.Address; Opcode: uint64; Index: uint64);
+begin
+  Code.Emit(State, cast $48 as uint64);
+  Code.Emit(State, Opcode);
+  Code.Emit(State, cast $05 as uint64);
+  Code.Relative(State, Code.TargetGlobalData, SlotOffset(Index));
+end procedure;
+
+// Register the global frame and run the initializers in declaration order.
+public procedure Start(State: Mem.Address);
+begin
+  const Prog: Program.Module := Code.Program();
+  const Count: uint64 := Code.Get(State, Code.GlobalCount);
+  if Count = cast 0 as uint64 then
+    return;
+  end if;
+
+  Encoding.Address(State, Encoding.Arg0, Code.TargetGlobalData, cast 0 as uint64);
+  Encoding.Address(State, Encoding.Arg1, Code.TargetGlobalData, SlotOffset(cast 0 as uint64));
+  Encoding.Address(State, Encoding.Arg2, Code.TargetGlobalData, SlotOffset(Count));
+  Encoding.CallImport(State, Imports.FpnGlobalStart);
+  for Index: int64 := 0 to Prog.Globals.Length() - 1 do
+    const Slot: uint64 := Code.Slot(State, Code.GlobalSlots, cast Index as uint64);
+    if Slot <> Code.Missing then
+      const Item: Program.Global := Prog.Globals[Index];
+      Trace.ImageName(Prog, Item.Name, 'global');
+      Encoding.Zero(State, Encoding.Arg0);
+      Encoding.Zero(State, Encoding.Arg1);
+      Code.Emit(State, cast $e8 as uint64);
+      Code.Relative(State, Code.TargetFunction, Item.Initializer);
+      if Counts.CountedGlobal(State, cast Index as uint64) then
+        Counts.Retain(State, false);
+      end if;
+
+      SlotWord(State, cast $89 as uint64, Slot);
+      Code.Emit(State, cast $b8 as uint64);
+      Code.Emit32(State, Slot + cast 1 as uint64);
+      Code.EmitBytes(State, [$89, $05]);
+      Code.Relative(State, Code.TargetGlobalData, FrameCount);
+    end if;
+  end for;
+end procedure;
+
+// Trap when a parallel program reaches a mutable global from a task. The frontend proves that each
+// global is initialized before its first use.
+procedure Check(State: Mem.Address; IsMutable: boolean);
+begin
+  if (Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64) and IsMutable then
+    Encoding.CallImport(State, Imports.FpnInTask);
+    Code.EmitBytes(State, [$84, $c0, $0f, $85]);
+    PcTable.JumpTrap(State, Code.Get(State, Code.GlobalConcurrent));
+  end if;
+end procedure;
+
+// Put the address of an accessible global slot in Arg0. Return false if Index has no slot.
+public function Address(State: Mem.Address; Index: uint64): boolean;
+begin
+  const Slot: uint64 := Code.Slot(State, Code.GlobalSlots, Index);
+  if Slot = Code.Missing then
+    return false;
+  end if;
+
+  Check(State, Code.Program().Globals[cast Index as int64].Mutable);
+  Encoding.Address(State, Encoding.Arg0, Code.TargetGlobalData, SlotOffset(Slot));
+  return true;
+end function;
+
+// Check task access for global Index at Slot in State.
+// Proven skips only the root conflict check.
+public procedure PrepareAccess(State: Mem.Address; Index: uint64; Slot: uint64; Proven: boolean);
+begin
+  const IsMutable: boolean := Code.Program().Globals[cast Index as int64].Mutable;
+  Check(State, IsMutable);
+  if not Proven and (Code.Get(State, Code.GlobalPlaces) <> cast 0 as uint64) and IsMutable then
+    Encoding.Address(State, Encoding.Arg0, Code.TargetGlobalData, SlotOffset(Slot));
+    Encoding.CallImport(State, Imports.FpnCheckRoot);
+  end if;
+end procedure;
+
+// Load global Slot into RAX.
+public procedure LoadSlot(State: Mem.Address; Slot: uint64);
+begin
+  SlotWord(State, cast $8b as uint64, Slot);
+end procedure;
+
+// Store RAX into global Slot.
+public procedure StoreSlot(State: Mem.Address; Slot: uint64);
+begin
+  SlotWord(State, cast $89 as uint64, Slot);
+end procedure;
+
+end unit;
+

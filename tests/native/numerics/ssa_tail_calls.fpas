@@ -1,0 +1,310 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#machine-code-stage)
+
+program TailCalls;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+type Parcel = record
+  // Managed value carried across a tail call.
+  public Text: string;
+  // Scalar value carried across a tail call.
+  public Count: int64;
+end record;
+
+function Even(Count: int64): boolean;
+begin
+  if Count = 0 then
+    return true;
+  end if;
+
+  return Odd(Count - 1);
+end function;
+
+function Odd(Count: int64): boolean;
+begin
+  if Count = 0 then
+    return false;
+  end if;
+
+  return Even(Count - 1);
+end function;
+
+function Narrow(Count: int64; Label: string): string;
+begin
+  if Count = 0 then
+    return Label;
+  end if;
+
+  return Wide(
+    Count, Label, Count + 1, Count + 2, Count + 3, Count + 4,
+    Count + 5, Count + 6, Count + 7, Count + 8
+  );
+end function;
+
+function Wide(
+  Count: int64;
+  Label: string;
+  A: int64;
+  B: int64;
+  C: int64;
+  D: int64;
+  E: int64;
+  F: int64;
+  G: int64;
+  H: int64
+): string;
+begin
+  if (A <> Count + 1) or (B <> Count + 2) or (C <> Count + 3) or (D <> Count + 4)
+    or (E <> Count + 5) or (F <> Count + 6) or (G <> Count + 7) or (H <> Count + 8)
+  then
+    panic('Wrong arguments after widening tail call');
+  end if;
+
+  return Narrow(Count - 1, Label);
+end function;
+
+// The last argument starts at offset 128 and needs a full x64 displacement.
+procedure CheckWindow(
+  A: int64;
+  B: int64;
+  C: int64;
+  D: int64;
+  E: int64;
+  F: int64;
+  G: int64;
+  H: int64;
+  I: int64;
+  J: int64;
+  K: int64;
+  L: int64;
+  M: int64;
+  N: int64;
+  O: int64;
+  P: int64;
+  Box: Parcel
+);
+begin
+  const Text: string := Box.Text + '!';
+  if (A + B + C + D + E + F + G + H + I + J + K + L + M + N + O + P <> Box.Count)
+    or (Text <> 'wide!')
+  then
+    panic('Wrong tail arguments across displacement boundary');
+  end if;
+end procedure;
+
+procedure WidenFromZero();
+begin
+  CheckWindow(
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    Parcel(Text := 'wide', Count := 136)
+  );
+end procedure;
+
+function FinishTag(): string;
+begin
+  return 'done';
+end function;
+
+function TagDone(Label: string): string;
+begin
+  if Label = 'zero' then
+    return FinishTag();
+  end if;
+
+  return Label;
+end function;
+
+function TagOdd(Label: string; Count: int64): string;
+begin
+  if Count = 0 then
+    return TagDone(Label);
+  end if;
+
+  return TagEven(Count - 1, Label);
+end function;
+
+function TagEven(Count: int64; Label: string): string;
+begin
+  if Count = 0 then
+    return TagDone('zero');
+  end if;
+
+  return TagOdd(Label, Count - 1);
+end function;
+
+function DispatchIndirect(
+  Target: function(Count: int64; Text: string; Flag: boolean; Copy: string; Check: int64): string;
+  Count: int64;
+  Text: string
+): string;
+begin
+  return Target(Count, Text, Count mod 2 = 0, Text, Count + 17);
+end function;
+
+function IndirectOdd(Count: int64; Text: string; Flag: boolean; Copy: string; Check: int64): string;
+begin
+  if (Text <> Copy) or (Check <> Count + 17) then
+    panic('Wrong indirect arguments');
+  end if;
+
+  if Count = 0 then
+    return Text + '-odd';
+  end if;
+
+  const Next: function(
+    Count: int64;
+    Text: string;
+    Flag: boolean;
+    Copy: string;
+    Check: int64
+  ): string := if Flag then
+    IndirectEven
+  else
+    IndirectOdd
+  end if;
+  return DispatchIndirect(Next, Count - 1, Text);
+end function;
+
+function IndirectEven(
+  Count: int64;
+  Text: string;
+  Flag: boolean;
+  Copy: string;
+  Check: int64
+): string;
+begin
+  if (Text <> Copy) or (Check <> Count + 17) then
+    panic('Wrong indirect arguments');
+  end if;
+
+  if Count = 0 then
+    return Text;
+  end if;
+
+  const Next: function(
+    Count: int64;
+    Text: string;
+    Flag: boolean;
+    Copy: string;
+    Check: int64
+  ): string := if Flag then
+    IndirectOdd
+  else
+    IndirectEven
+  end if;
+  return DispatchIndirect(Next, Count - 1, Text);
+end function;
+
+function ReadBox(Box: Parcel): int64;
+begin
+  return Box.Text.Length() + Box.Count;
+end function;
+
+function FrameTailCaller(Seed: string): int64;
+begin
+  const Box: Parcel := Parcel(Text := Seed + 'x', Count := 40);
+  return ReadBox(Box);
+end function;
+
+function ResumeThunk(Seed: int64; Delta: int64): int64;
+begin
+  if Delta <> 1 then
+    panic('Wrong closure argument');
+  end if;
+
+  return MakeThunk(Seed - Delta)();
+end function;
+
+function MakeThunk(Seed: int64): function(): int64;
+begin
+  return function(): int64 begin
+    if Seed = 0 then
+      return 99;
+    end if;
+
+    return ResumeThunk(Seed, 1);
+  end function;
+end function;
+
+function Checked(Count: int64): boolean;
+ensures (Accepted: boolean): Accepted;
+begin
+  return Odd(Count);
+end function;
+
+function Increment(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+function Apply(Callback: function(Value: int64): int64; Value: int64): int64;
+begin
+  return Callback(Value);
+end function;
+
+function Pick(Value: int64): int64;
+begin
+  if Value < 0 then
+    return -Value;
+  end if;
+
+  return Value div 2 + 11;
+end function;
+
+function CallSpecialized(Value: int64): int64;
+begin
+  const Chosen: int64 := Pick(Value);
+  return Apply(Increment, Chosen);
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() > 0) and (Args[0] = 'contract') then
+    discard Checked(2);
+  end if;
+
+  const Depth: int64 := if (Args.Length() > 0) and (Args[0] = 'arc') then
+    201
+  else
+    500001
+  end if;
+  WidenFromZero();
+  if Even(Depth) or not Odd(Depth) then
+    panic('Wrong tail call result');
+  end if;
+
+  if Narrow(Depth, 'wide') <> 'wide' then
+    panic('Wrong result after widening tail call');
+  end if;
+
+  if (TagEven(Depth, 'odd') <> 'odd') or (TagEven(Depth - 1, 'odd') <> 'done') then
+    panic('Wrong result from mixed-signature managed tail calls');
+  end if;
+
+  if IndirectEven(Depth, 'indirect', true, 'indirect', Depth + 17) <> 'indirect-odd' then
+    panic('Wrong result from indirect tail calls');
+  end if;
+
+  if FrameTailCaller('ab') <> 43 then
+    panic('Wrong result from frame object passed to tail-position call');
+  end if;
+
+  const ThunkDepth: int64 := if (Args.Length() > 0) and (Args[0] = 'arc') then
+    30
+  else
+    50000
+  end if;
+  if MakeThunk(ThunkDepth)() <> 99 then
+    panic('Wrong result from zero-argument closure tail call');
+  end if;
+
+  if (CallSpecialized(10) <> 17) or (CallSpecialized(-9) <> 10) then
+    panic('Wrong result from specialized routine');
+  end if;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

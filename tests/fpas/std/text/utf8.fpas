@@ -1,0 +1,41 @@
+// [Documentation](../../../../docs/pascal/std/text/utf8.md)
+
+unit Tests.Fpas.Std.Text.Utf8;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+@Test.Fact
+procedure ReportsTheFirstInvalidScalarRelativeToTheSlice();
+begin
+  const Input: array of uint8 := [0, 195, 164, 240, 159, 152, 128, 237, 160, 128];
+  const Face: Utf8.Scalar := Utf8.DecodeAt(Input, 3).Unwrap();
+  Assert.Equal(128512, Face.CodePoint);
+  Assert.Equal(7, Face.NextOffset);
+  Assert.IsTrue(Utf8.DecodeAt(Input, 7) is Error(Utf8.DecodeError.InvalidScalar(7)));
+  Assert.IsTrue(Utf8.DecodeSlice(Input, 1, 9) is Error(Utf8.DecodeError.InvalidScalar(6)));
+
+  // Bytes outside the slice cannot complete a truncated scalar.
+  Assert.IsTrue(Utf8.DecodeSlice(Input, 1, 5) is Error(Utf8.DecodeError.InvalidSequence(2)));
+  Assert.IsTrue(Utf8.DecodeSlice(Input, 1, 8) is Error(Utf8.DecodeError.InvalidSequence(6)));
+  Assert.IsTrue(Utf8.DecodeAt(Input, -1) is Error(Utf8.DecodeError.InvalidSequence(-1)));
+  Assert.Equal('ä😀', Utf8.DecodeSlice(Input, 1, 6).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidLeadersAndNonScalarValues();
+begin
+  Assert.IsTrue(Utf8.DecodeAt([$C0, $80], 0) is Error(Utf8.DecodeError.InvalidSequence(0)));
+  Assert.IsTrue(Utf8.DecodeAt([$C2, $41], 0) is Error(Utf8.DecodeError.InvalidSequence(0)));
+  Assert.Equal($80, Utf8.DecodeAt([$C2, $80], 0).Unwrap().CodePoint);
+  Assert.IsTrue(Utf8.Decode([$E0, $80, $80]) is Error(Utf8.DecodeError.InvalidScalar(0)));
+  Assert.Equal($800, Utf8.DecodeAt([$E0, $A0, $80], 0).Unwrap().CodePoint);
+  Assert.IsTrue(Utf8.Decode([$F0, $8F, $BF, $BF]) is Error(Utf8.DecodeError.InvalidScalar(0)));
+  Assert.Equal($10000, Utf8.DecodeAt([$F0, $90, $80, $80], 0).Unwrap().CodePoint);
+  Assert.IsTrue(Utf8.Decode([$F4, $90, $80, $80]) is Error(Utf8.DecodeError.InvalidScalar(0)));
+  Assert.Equal(1114111, Utf8.DecodeAt([$F4, $8F, $BF, $BF], 0).Unwrap().CodePoint);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,117 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Comparison.TwoWay;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Find the maximal suffix in either byte order and store its period.
+// Both offsets point to the first byte of a suffix, including offset zero.
+@Rt.Routine
+function MaximalSuffix(
+  Needle: Mem.Address;
+  Width: uint64;
+  Reverse: boolean;
+  OutPeriod: Mem.Address
+): uint64;
+begin
+  var Best: uint64 := 0;
+  var Next: uint64 := 1;
+  var Matched: uint64 := 0;
+  var Period: uint64 := 1;
+  while Matched < Width - Next do
+    const A: uint8 := Mem.LoadU8(Needle, Best + Matched);
+    const B: uint8 := Mem.LoadU8(Needle, Next + Matched);
+    if A = B then
+      Matched := Matched + 1;
+      if Matched = Period then
+        Next := Next + Period;
+        Matched := 0;
+      end if;
+    elsif (B < A) <> Reverse then
+      Next := Next + Matched + 1;
+      Matched := 0;
+      Period := Next - Best;
+    else
+      Best := Next;
+      Next := Next + 1;
+      Matched := 0;
+      Period := 1;
+    end if;
+  end while;
+
+  Mem.StoreU64(OutPeriod, 0, Period);
+  return Best;
+end function;
+
+// Search Length bytes at Text for Width bytes at Needle, with 1 <= Width <= Length.
+// A critical split lets each mismatch skip starts that cannot match.
+@Rt.Routine
+public function Contains(
+  Text: Mem.Address;
+  Length: uint64;
+  Needle: Mem.Address;
+  Width: uint64
+): boolean;
+begin
+  const Output: Mem.Address := Mem.Stack(8);
+  var Split: uint64 := MaximalSuffix(Needle, Width, false, Output);
+  var Period: uint64 := Mem.LoadU64(Output, 0);
+  const Other: uint64 := MaximalSuffix(Needle, Width, true, Output);
+  if Other > Split then
+    Split := Other;
+    Period := Mem.LoadU64(Output, 0);
+  end if;
+
+  // The right half repeats after Period. Only retain the overlap if the left half agrees.
+  var Overlap: uint64 := 0;
+  var Prefix: uint64 := 0;
+  while (Prefix < Split) and (Prefix < Width - Period)
+    and (Mem.LoadU8(Needle, Prefix) = Mem.LoadU8(Needle, Period + Prefix)) do
+    Prefix := Prefix + 1;
+  end while;
+
+  if Prefix = Split then
+    Overlap := Width - Period;
+  elsif Split > Width - Split then
+    Period := Split;
+  else
+    Period := Width - Split + 1;
+  end if;
+
+  var Start: uint64 := 0;
+  var Known: uint64 := 0;
+  while Start <= Length - Width do
+    var At: uint64 := Split;
+    if Known > At then
+      At := Known;
+    end if;
+
+    while (At < Width) and (Mem.LoadU8(Needle, At) = Mem.LoadU8(Text, Start + At)) do
+      At := At + 1;
+    end while;
+
+    if At < Width then
+      Start := Start + (At - Split) + 1;
+      Known := 0;
+      continue;
+    end if;
+
+    At := Split;
+    while (At > Known) and (Mem.LoadU8(Needle, At - 1) = Mem.LoadU8(Text, Start + At - 1)) do
+      At := At - 1;
+    end while;
+
+    if At <= Known then
+      return true;
+    end if;
+
+    Start := Start + Period;
+    Known := Overlap;
+  end while;
+
+  return false;
+end function;
+
+end unit;
+

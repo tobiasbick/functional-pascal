@@ -1,0 +1,151 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program Numerics;
+
+procedure AssertTrue(Flag: boolean; Label: string);
+begin
+  if not Flag then
+    panic(Label);
+  end if;
+end procedure;
+
+function AddFloat128(A: float128; B: float128): float128;
+begin
+  return A + B;
+end function;
+
+function MakeDecimal(Base: decimal; TaxRate: decimal): decimal;
+begin
+  return Base + Base * TaxRate;
+end function;
+
+begin
+  // Signed integer boundaries and arithmetic.
+  const I8Min: int8 := -128;
+  const I8Max: int8 := 127;
+  AssertTrue(I8Min + I8Max = -1, 'int8 min + max');
+  AssertTrue(I8Min mod (-1) = 0, 'int8 min mod -1');
+
+  const I16Min: int16 := -32768;
+  const I16Max: int16 := 32767;
+  AssertTrue(I16Max - 1 = 32766, 'int16 sub');
+  AssertTrue(I16Min < I16Max, 'int16 order');
+
+  const I32Min: int32 := -2_147_483_648;
+  const I32Max: int32 := 2_147_483_647;
+  AssertTrue(I32Min + I32Max = -1, 'int32 min + max');
+
+  const I64Min: int64 := -9223372036854775808;
+  const I64Max: int64 := 9223372036854775807;
+  AssertTrue(I64Min + I64Max = -1, 'int64 min + max');
+
+  const I128Min: int128 := -170141183460469231731687303715884105728;
+  const I128Max: int128 := 170141183460469231731687303715884105727;
+  AssertTrue(I128Min + I128Max = -1, 'int128 min + max');
+  AssertTrue(
+    -170141183460469231731687303715884105728 = I128Min,
+    'negative literal takes the right operand type'
+  );
+
+  // Unsigned integer boundaries and hex literals.
+  const U8Max: uint8 := 255;
+  const U16Max: uint16 := 65535;
+  const U32Max: uint32 := 4_294_967_295;
+  const U64Max: uint64 := 18_446_744_073_709_551_615;
+  const U128Max: uint128 := 340282366920938463463374607431768211455;
+  AssertTrue(U8Max = $FF, 'uint8 hex');
+  AssertTrue(U16Max = $FFFF, 'uint16 hex');
+  AssertTrue(U32Max = $FFFF_FFFF, 'uint32 hex');
+  AssertTrue(U64Max = $FFFF_FFFF_FFFF_FFFF, 'uint64 hex');
+  AssertTrue(U128Max = $FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF, 'uint128 hex');
+  AssertTrue((U128Max div 2) * 2 + 1 = U128Max, 'uint128 div/mul');
+  AssertTrue((18_446_744_073_709_551_615) = U64Max, 'grouped uint64 on the left');
+  AssertTrue($FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF in [U128Max], 'uint128 membership');
+  const Flags: dict of uint64 to boolean := [U64Max: true];
+  AssertTrue(18_446_744_073_709_551_615 in Flags, 'uint64 dictionary key');
+  AssertTrue(18_446_744_073_709_551_615 - U64Max = 0, 'uint64 subtraction');
+
+  // Binary floating-point formats, scientific notation, subnormals and signed zero.
+  const F16: float16 := 1.5;
+  const F16Sub: float16 := 5.960464477539063e-8;
+  AssertTrue(F16 + 0.5 = 2.0, 'float16 add');
+  AssertTrue(F16 / 3 = 0.5, 'float16 div');
+  AssertTrue(F16Sub > 0.0, 'float16 min subnormal');
+  AssertTrue(F16Sub + F16Sub = 1.1920928955078125e-7, 'float16 subnormal add');
+
+  const F32: float32 := 1 / 2;
+  const F32NegZero: float32 := -0.0;
+  AssertTrue(F32 = 0.5, 'float32 typed slash');
+  AssertTrue(0.5 = F32, 'float32 literal retype on left');
+  AssertTrue(F32NegZero = 0.0, 'float32 signed zero equal');
+  AssertTrue(-F32 = -0.5, 'float32 unary neg');
+
+  const F64: float64 := 1.25e2;
+  const Grouped: float64 := 1_2.3_7_5e+0_1;
+  AssertTrue(Grouped = 123.75, 'grouped fraction and exponent');
+  AssertTrue($a_B_c_D = 43981, 'mixed-case grouped hexadecimal');
+  const F64Mix: float64 := 1 + 0.5;
+  const F64Mix2: float64 := 0.5 + 1;
+  AssertTrue(F64 = 125.0, 'float64 scientific');
+  AssertTrue(F64Mix = 1.5, 'untyped int + frac literal');
+  AssertTrue(F64Mix2 = 1.5, 'untyped frac + int literal');
+  AssertTrue(1 < 1.5, 'untyped int < frac');
+  AssertTrue(1.5 > 1, 'untyped frac > int');
+
+  const F64Sub: float64 := 5.0e-324;
+  AssertTrue(F64Sub > 0.0, 'float64 min subnormal');
+
+  const F128A: float128 := 1.000000000000000000000000000000001;
+  const F128B: float128 := 2.0;
+  AssertTrue(AddFloat128(F128A, F128B) > 3.0, 'float128 precision');
+  const F128Big: float128 := 1.0e4000;
+  AssertTrue(F128Big / 1.0e4000 = 1.0, 'float128 huge exponent');
+  AssertTrue(1.0e4000 = F128Big, 'float128 literal on the left');
+
+  // Decimal128 exact arithmetic and 34-digit precision.
+  const D1: decimal := 0.1 + 0.2;
+  AssertTrue(D1 = 0.3, 'decimal 0.1 + 0.2 = 0.3');
+  AssertTrue(MakeDecimal(100.00, 0.19) = 119.0, 'decimal arithmetic');
+  const D34: decimal := 1234567890123456789012345678901234;
+  AssertTrue(D34 - 1234567890123456789012345678901230 = 4, 'decimal 34 digits');
+  const DSmall: decimal := 1.0e-6000;
+  AssertTrue(DSmall > 0.0, 'decimal tiny exponent');
+  AssertTrue(1.0e-6000 = DSmall, 'decimal literal on the left');
+  const DSubnormal: decimal := 1.0000000000000000000000000000000051e-6144;
+  AssertTrue(
+    DSubnormal = 1.00000000000000000000000000000001e-6144,
+    'decimal subnormal rounds once'
+  );
+  const DBig: decimal := 9.0e6000;
+  AssertTrue(DBig / 3 = 3.0e6000, 'decimal huge exponent');
+
+  // Exact literal conversions and checked runtime conversions.
+  AssertTrue(cast 1.0 as int64 = 1, 'exact literal float-to-int');
+  AssertTrue(
+    cast 0.1 as decimal + cast 0.2 as decimal = cast 0.3 as decimal,
+    'exact literal decimal'
+  );
+  AssertTrue(cast (F64Mix + 0.5) as int8 = 2, 'runtime float64 to int8');
+  AssertTrue(cast U64Max as int128 > 0, 'uint64 to int128');
+  AssertTrue(cast I32Max as float64 = 2147483647.0, 'int32 to float64');
+  AssertTrue(cast I16Min as decimal = -32768.0, 'int16 to decimal');
+
+  // Narrow integer counted for loop and case matching.
+  var Sum8: int8 := 0;
+  for K: int8 := -2 to 4 do
+    Sum8 := Sum8 + K;
+  end for;
+
+  AssertTrue(Sum8 = 7, 'int8 counted for');
+
+  const KindCode: int8 := -1;
+  const Matched: int64 := case KindCode of
+    when -128..-1: 1;
+    when 0: 2;
+    else 3;
+  end case;
+  AssertTrue(Matched = 1, 'int8 case range');
+end;
+
+end program;
+

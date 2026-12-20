@@ -1,0 +1,345 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Direct;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Net.Http.Duplex as Duplex;
+uses Std.Net.Http.Headers as Headers;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Proxy as Proxy;
+uses Std.Net.Http.Response.Body as Body;
+uses Std.Net.Http.Response.Head as Head;
+uses Std.Net.Http.Session as Session;
+uses Std.Net.Http.Target as Target;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Upload as Upload;
+uses Std.Net.Http.Wire as Wire;
+uses Std.Net.Sockets as Net;
+uses Std.Net.Tls as Tls;
+
+// Prepared one-shot exchange plan for a single hop.
+public type Plan = record
+  public At: Target.Destination;
+  public Via: Proxy.Route;
+  public Method: string;
+  public Frame: Model.BodyMode;
+  public HeadBytes: array of uint8;
+  public Limits: Model.Options;
+  public Clock: Transport.Deadline;
+end record;
+
+function Conversation of (T, A, B)(
+  Link: T;
+  Ops: Transport.Operations of T;
+  Spec: Plan;
+  Source: A;
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): Session.HopOutcome;
+begin
+  if Upload.HasBody(Spec.Frame) and not (Hooks.Consume is None) then
+    const Outcome: result of (Session.HopOutcome, Model.HttpError) := Tasks.Run(
+      function(Scope: Tasks.Scope): result of (Session.HopOutcome, Model.HttpError) begin
+        return Ok(Transfer(Some(Scope), Link, Ops, Spec, Source, Destination, Hooks));
+      end function, 2
+    );
+    return Outcome.Unwrap();
+  end if;
+
+  return Transfer(None, Link, Ops, Spec, Source, Destination, Hooks);
+end function;
+
+function Transfer of (T, A, B)(
+  Within: option of Tasks.Scope;
+  Link: T;
+  Ops: Transport.Operations of T;
+  Spec: Plan;
+  Source: A;
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): Session.HopOutcome;
+begin
+  var Clock: Transport.Deadline := Spec.Clock;
+  case Transport.Advance(var Clock) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Model.HttpError):
+      return Session.HopOutcome.Failed(Cause, false, false, false);
+  end case;
+
+  Clock.During := Model.Stage.Upload;
+  var Written: uint64 := 0;
+  case Wire.WriteAll(Link, Ops, var Clock, Spec.HeadBytes) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Model.HttpError):
+      return Session.HopOutcome.Failed(Cause, false, false, false);
+  end case;
+
+  var Complete: boolean := false;
+  var Input: Wire.Input := Wire.Input();
+  var Message: Head.Message := Head.Message(
+    Info := Model.ResponseHead(Url := Spec.At.Url, Status := 0, Reason := '', Headers := []),
+    Frame := Head.Framing.NoBody,
+    KeepAlive := false
+  );
+  case Duplex.Receive(
+    Within, None,
+    Link,
+    Ops,
+    var Clock,
+    Spec.Frame,
+    Source,
+    Hooks,
+    Spec.Method,
+    Spec.At.Url,
+    var Input,
+    var Written,
+    var Complete
+  ) of
+    when Ok(const Parsed: Head.Message):
+      Message := Parsed;
+    when Error(const Cause: Model.HttpError):
+      return Session.HopOutcome.Failed(Cause, Written > 0, false, false);
+  end case;
+
+  if (Spec.Limits.MaxRedirects <> 0) and Head.CanRedirect(Message.Info.Status) then
+    const Locations: array of string := Headers.Values(Message.Info.Headers, 'location');
+    if Locations.Length() > 1 then
+      return Session.HopOutcome.Failed(Model.HttpError.InvalidRedirect, Written > 0, false, false);
+    elsif Locations.Length() = 1 then
+      return Session.HopOutcome.Redirected(Locations[0], Message.Info.Status);
+    end if;
+  end if;
+
+  Clock.During := Model.Stage.Body;
+  var Delivered: boolean := false;
+  var Final: Model.Response := Model.Response(Head := Message.Info, Body := []);
+  case Body.Read(
+    Link, Ops, var Clock, var Input, Message, Spec.Limits, Destination, Hooks, var Delivered
+  ) of
+    when Ok(const Answer: Model.Response):
+      Final := Answer;
+    when Error(const Cause: Model.HttpError):
+      return Session.HopOutcome.Failed(Cause, Written > 0, Delivered, false);
+  end case;
+
+  case Transport.Remaining(Clock) of
+    when Ok(_):
+      return Session.HopOutcome.Completed(Final, Delivered);
+    when Error(const Cause: Model.HttpError):
+      return Session.HopOutcome.Failed(Cause, Written > 0, Delivered, false);
+  end case;
+end function;
+
+function PlainAttempt of (A, B)(
+  At: Net.Endpoint;
+  Wait: Transport.Window;
+  Spec: Plan;
+  Source: A;
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): result of (Session.HopOutcome, Net.SocketError);
+begin
+  using const Link: Net.TcpStream := try Net.ConnectTcp(At, Wait.Milliseconds);
+  return Ok(Conversation(Link, Transport.Plain(), Spec, Source, Destination, Hooks));
+end function;
+
+function SecureAttempt of (A, B)(
+  At: Net.Endpoint;
+  Wait: Transport.Window;
+  Spec: Plan;
+  Source: A;
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): result of (Session.HopOutcome, Tls.TlsError);
+begin
+  using const Link: Tls.TlsStream := try Tls.Connect(At, Spec.At.Host, Wait.Milliseconds);
+  return Ok(Conversation(Link, Transport.Secure(), Spec, Source, Destination, Hooks));
+end function;
+
+function UpgradeAttempt of (A, B)(
+  Raw: Net.TcpStream;
+  TimeoutMs: uint64;
+  Spec: Plan;
+  Source: A;
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): result of (Session.HopOutcome, Tls.TlsError);
+begin
+  using const Link: Tls.TlsStream := try Tls.Upgrade(Raw, Spec.At.Host, TimeoutMs);
+  return Ok(Conversation(Link, Transport.Secure(), Spec, Source, Destination, Hooks));
+end function;
+
+function TunnelAttempt of (A, B)(
+  At: Net.Endpoint;
+  Auth: option of string;
+  Wait: Transport.Window;
+  Spec: Plan;
+  Source: A;
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): result of (Session.HopOutcome, Net.SocketError);
+begin
+  using const Raw: Net.TcpStream := try Net.ConnectTcp(At, Wait.Milliseconds);
+  var Clock: Transport.Deadline := Spec.Clock;
+  case Proxy.EstablishTunnel(Raw, Spec.At, Auth, Spec.Limits.MaxHeaderBytes, var Clock) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Model.HttpError):
+      return Ok(Session.HopOutcome.Failed(Cause, false, false, false));
+  end case;
+  const UpgradeRes: result of (Transport.Window, Model.HttpError) := Transport.Remaining(Clock);
+  if not UpgradeRes.IsOk() then
+    case UpgradeRes of
+      when Error(const Cause: Model.HttpError):
+        return Ok(Session.HopOutcome.Failed(Cause, false, false, false));
+      when Ok(_):
+        null;
+    end case;
+  end if;
+  const UpgradeWait: Transport.Window := UpgradeRes.Unwrap();
+  var NextSpec: Plan := Spec;
+  NextSpec.Clock := Clock;
+  case UpgradeAttempt(Raw, UpgradeWait.Milliseconds, NextSpec, Source, Destination, Hooks) of
+    when Ok(const Answer: Session.HopOutcome):
+      return Ok(Answer);
+    when Error(const Failure: Tls.TlsError):
+      if Failure = Tls.TlsError.Certificate then
+        return Ok(Session.HopOutcome.Failed(Model.HttpError.Certificate, false, false, false));
+      elsif Failure = Tls.TlsError.InvalidName then
+        return Ok(Session.HopOutcome.Failed(Model.HttpError.InvalidUrl, false, false, false));
+      elsif Failure = Tls.TlsError.Timeout then
+        return Ok(Session.HopOutcome.Failed(UpgradeWait.Failure, false, false, false));
+      end if;
+
+      return Ok(Session.HopOutcome.Failed(Model.HttpError.Tls, false, false, false));
+  end case;
+end function;
+
+// Execute one non-pooled hop using direct TCP, direct TLS, HTTP proxy, or HTTPS CONNECT tunnel.
+public function ExecuteHop of (A, B)(
+  Spec: Plan;
+  Source: A;
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): Session.HopOutcome;
+begin
+  const DialTarget: Target.Destination := case Spec.Via of
+    when Proxy.Route.Direct: Spec.At;
+    when Proxy.Route.HttpProxy(const P: Target.Destination, _): P;
+    when Proxy.Route.HttpsTunnel(const P: Target.Destination, _): P;
+  end case;
+  var Attempt: Plan := Spec;
+  const LookupRes: result of (Transport.Window, Model.HttpError) := Transport.Remaining(Spec.Clock);
+  if not LookupRes.IsOk() then
+    case LookupRes of
+      when Error(const Cause: Model.HttpError):
+        return Session.HopOutcome.Failed(Cause, false, false, false);
+      when Ok(_):
+        null;
+    end case;
+  end if;
+  const Lookup: Transport.Window := LookupRes.Unwrap();
+  const AddrRes: result of (array of string, Model.HttpError) := Target.Addresses(
+    DialTarget,
+    Lookup
+  );
+  if not AddrRes.IsOk() then
+    case AddrRes of
+      when Error(const Cause: Model.HttpError):
+        return Session.HopOutcome.Failed(Cause, false, false, false);
+      when Ok(_):
+        null;
+    end case;
+  end if;
+  const Addresses: array of string := AddrRes.Unwrap();
+  case Transport.Remaining(Spec.Clock) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Model.HttpError):
+      return Session.HopOutcome.Failed(Cause, false, false, false);
+  end case;
+
+  Attempt.Clock.During := if Spec.At.Secure then
+    Model.Stage.SecureConnect
+  else
+    Model.Stage.Connect
+  end if;
+  var Last: Model.HttpError := if Spec.Via is Proxy.Route.Direct then
+    Model.HttpError.Connect
+  else
+    Model.HttpError.ProxyConnect
+  end if;
+  for Address: string in Addresses do
+    const WaitRes: result of (Transport.Window, Model.HttpError) := Transport.Remaining(
+      Attempt.Clock
+    );
+    if not WaitRes.IsOk() then
+      case WaitRes of
+        when Error(const Cause: Model.HttpError):
+          return Session.HopOutcome.Failed(Cause, false, false, false);
+        when Ok(_):
+          null;
+      end case;
+    end if;
+    const Wait: Transport.Window := WaitRes.Unwrap();
+    const At: Net.Endpoint := Net.Endpoint(Address := Address, Port := DialTarget.Port);
+    case Spec.Via of
+      when Proxy.Route.Direct:
+        if Spec.At.Secure then
+          case SecureAttempt(At, Wait, Attempt, Source, Destination, Hooks) of
+            when Ok(const Answer: Session.HopOutcome):
+              return Answer;
+            when Error(const Failure: Tls.TlsError):
+              if Failure = Tls.TlsError.Certificate then
+                return Session.HopOutcome.Failed(Model.HttpError.Certificate, false, false, false);
+              elsif Failure = Tls.TlsError.InvalidName then
+                return Session.HopOutcome.Failed(Model.HttpError.InvalidUrl, false, false, false);
+              elsif Failure = Tls.TlsError.Timeout then
+                return Session.HopOutcome.Failed(Wait.Failure, false, false, false);
+              elsif Failure <> Tls.TlsError.Transport then
+                Last := Model.HttpError.Tls;
+              end if;
+          end case;
+        else
+          case PlainAttempt(At, Wait, Attempt, Source, Destination, Hooks) of
+            when Ok(const Answer: Session.HopOutcome):
+              return Answer;
+            when Error(const Failure: Net.SocketError):
+              if Failure = Net.SocketError.Timeout then
+                return Session.HopOutcome.Failed(Wait.Failure, false, false, false);
+              end if;
+          end case;
+        end if;
+      when Proxy.Route.HttpProxy(_, _):
+        case PlainAttempt(At, Wait, Attempt, Source, Destination, Hooks) of
+          when Ok(const Answer: Session.HopOutcome):
+            return Answer;
+          when Error(const Failure: Net.SocketError):
+            if Failure = Net.SocketError.Timeout then
+              return Session.HopOutcome.Failed(Wait.Failure, false, false, false);
+            end if;
+        end case;
+      when Proxy.Route.HttpsTunnel(_, const Auth: option of string):
+        case TunnelAttempt(At, Auth, Wait, Attempt, Source, Destination, Hooks) of
+          when Ok(const Answer: Session.HopOutcome):
+            return Answer;
+          when Error(const Failure: Net.SocketError):
+            if Failure = Net.SocketError.Timeout then
+              return Session.HopOutcome.Failed(Wait.Failure, false, false, false);
+            end if;
+        end case;
+    end case;
+  end for;
+
+  case Transport.Remaining(Attempt.Clock) of
+    when Ok(_):
+      return Session.HopOutcome.Failed(Last, false, false, false);
+    when Error(const Cause: Model.HttpError):
+      return Session.HopOutcome.Failed(Cause, false, false, false);
+  end case;
+end function;
+
+end unit;
+

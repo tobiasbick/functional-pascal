@@ -1,0 +1,154 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Support.Chrome;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Ui.Gui.Desktop as Desktop;
+uses Std.Ui.Gui.Feedback as Feedback;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Layout as LayoutUi;
+uses Std.Ui.Gui.Selection as Choices;
+uses Std.Ui.Gui.Views as Views;
+
+uses App.Host as AppHost;
+uses App.State as Model;
+uses App.View as Scene;
+uses Pages.Desktop.State as Desk;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Steps as Steps;
+
+type Frame = Host.Presentation;
+
+type Input = Gui.Input;
+
+type Msg = Model.Message;
+
+// Hold the host reply across a page transition. No system window or clipboard command runs.
+public procedure Commands(var D: Gui.Driver; Start: Frame);
+begin
+  const Tree: Frame := Steps.Click(var D, Start, 'terrain');
+  Assert.Equal('terrain', Tree.After.Desktop.Object);
+  const Title: Frame := Steps.Reveal(var D, Tree, 'desktop-title-main/title-search');
+  const Search: Frame := Steps.Click(var D, Title, 'desktop-title-main/title-search');
+  Assert.Equal(
+    [Msg.Desktop(Desk.Message.Edit(Desktop.Event.Invoke('title-search')))],
+    Search.Shot.Messages
+  );
+  Assert.IsTrue(Scene.Subscribe(Search.After).WindowCommand is None);
+  const Bar: Frame := Steps.Reveal(var D, Search, 'desktop-placement');
+  const Read: Frame := Steps.Click(var D, Bar, 'desktop-placement');
+  const Request: Desktop.Command of Msg := Scene.Subscribe(Read.After).WindowCommand.Unwrap();
+  Assert.Equal(Desktop.Request.ReadPlacement, Request.Operation);
+  const Value: Msg := Request.Complete(Desktop.Reply.Placement(12, 14, 900, 600, 1, true));
+  const Done: Model.State := AppHost.Dispatch(Read.After, Value).Model;
+  Assert.Equal('Maximized, normal size 900 x 600 at 12, 14', Done.Desktop.Placement);
+  Assert.IsTrue(Scene.Subscribe(Done).WindowCommand is None);
+  const Ready: Frame := Host.Present(var D, Done, []);
+  const Paste: Frame := Steps.Reveal(var D, Ready, 'desktop-paste-text');
+  const Asked: Frame := Steps.Click(var D, Paste, 'desktop-paste-text');
+  const Op: Desktop.Command of Msg := Scene.Subscribe(Asked.After).WindowCommand.Unwrap();
+  Assert.Equal(Desktop.Request.Paste, Op.Operation);
+  const Unavailable: Model.State := AppHost.Dispatch(
+    Asked.After,
+    Op.Complete(Desktop.Reply.Unavailable)
+  ).Model;
+  Assert.Equal('Clipboard unavailable', Unavailable.Desktop.Pasted);
+  const Retry: Frame := Host.Present(var D, Unavailable, []);
+  const Again: Frame := Steps.Click(var D, Retry, 'desktop-paste-text');
+  const Deferred: Desktop.Command of Msg := Scene.Subscribe(Again.After).WindowCommand.Unwrap();
+  const Away: Frame := Steps.Click(var D, Again, 'page-0');
+  Assert.Equal(0, Away.After.Page);
+  Assert.IsTrue(Scene.Subscribe(Away.After).WindowCommand is None);
+  const Late: Model.State := AppHost.Dispatch(
+    Away.After,
+    Deferred.Complete(Desktop.Reply.Clipboard('late'))
+  ).Model;
+  Assert.Equal(Away.After.Fields, Late.Fields);
+  Assert.Equal('Clipboard unavailable', Late.Desktop.Pasted);
+  Assert.Equal(Done.Desktop.Placement, Late.Desktop.Placement);
+  Assert.Equal(0, Late.Page);
+  Assert.IsTrue(Scene.Subscribe(Late).WindowCommand is None);
+end procedure;
+
+procedure Reject(var D: Gui.Driver; Tree: Views.View of Msg; Reason: string);
+begin
+  const Invalid: Gui.Snapshot of Msg := Gui.Step(var D, Tree, [], 0.016);
+  Assert.ContainsText(Reason, Invalid.Failure.Unwrap());
+  Assert.Empty(Invalid.Messages);
+end procedure;
+
+// Verify direction, hit identity, invalid lookup and recovery in a later frame.
+public procedure Layout(var D: Gui.Driver; Start: Frame);
+begin
+  const Left: Gui.Bounds := Gui.Find(Start.Shot, 'ltr-start').Unwrap().Area;
+  const Right: Gui.Bounds := Gui.Find(Start.Shot, 'rtl-start').Unwrap().Area;
+  Assert.IsTrue(Left.X + Left.Width < Gui.Find(Start.Shot, 'ltr-end').Unwrap().Area.X);
+  Assert.IsTrue(Right.X > Gui.Find(Start.Shot, 'rtl-end').Unwrap().Area.X);
+  Assert.IsTrue(Right.X + Right.Width <= Start.Shot.Width);
+  case Gui.Find(Start.Shot, 'missing-layout-control') of
+    when Ok(_):
+      panic('An absent control was addressable');
+    when Error(Gui.Problem.Invalid(const Reason: string)):
+      Assert.ContainsText('missing-layout-control', Reason);
+      Assert.ContainsText('0 matches', Reason);
+  end case;
+
+  Reject(var D, Views.View.AvatarGroup([], 3, 24.0), 'needs names');
+  Reject(var D, Views.View.ProgressRing('ratio', 1.1, 0.0), 'between zero and one');
+  Reject(var D, Views.View.ProgressRing('ratio', 0.5, -1.0), 'negative');
+  Reject(var D, Views.View.Meter('size', -1.0, 20.0, 'GB'), 'positive total');
+  Reject(var D, Views.View.Meter('size', 1.0, -1.0, 'GB'), 'positive total');
+  Reject(var D, Views.View.Progress(1.1, Feedback.ProgressStyle()), 'between zero and one');
+  Reject(var D, Views.View.Stepper(['Only'], 2), 'current step');
+  Reject(
+    var D, Views.View.Pagination(
+      'invalid', 12, 12, function(Index: int64): Msg begin
+        return Msg.SelectPage(Index);
+      end function
+    ), 'valid page index'
+  );
+  Reject(
+    var D, Views.View.RangeSlider(
+      'invalid', 'Price', 0.0, 1.0, Choices.Interval(Low := 1.0, High := 0.0),
+      function(Value: Choices.Interval): Msg begin
+        return Msg.Preview;
+      end function
+    ), 'ordered'
+  );
+  Reject(var D, Views.View.Meter('size', 1.0, 0.0, 'GB'), 'positive total');
+  Reject(var D, Views.View.Progress(-0.1, Feedback.ProgressStyle()), 'between zero and one');
+  Reject(var D, Views.View.Skeleton(LayoutUi.Extent.Fill, -1.0), 'negative');
+  Reject(var D, Views.View.Stepper(['Start'], -1), 'current step');
+  Reject(var D, Views.View.Popover('filters', -1.0, Views.View.Empty), 'popover width');
+  Reject(
+    var D, Views.View.DatePicker(
+      'day', Fields.Date(Year := 2026, Month := 2, Day := 29), '',
+      function(Value: Fields.Date): Msg begin
+        return Msg.Preview;
+      end function
+    ), 'calendar day'
+  );
+  const Recovered: Frame := Steps.Send(var D, Start, []);
+  Assert.Empty(Recovered.Shot.Messages);
+  const First: Frame := Steps.Click(var D, Recovered, 'ltr-start');
+  Assert.Equal([Msg.Preview], First.Shot.Messages);
+  const Waiting: Frame := Steps.Send(var D, First, [Steps.Move(First, 'rtl-end', 0.5, 0.5)]);
+  const Held: Frame := Steps.Send(var D, Waiting, [Input.Button(0, true)]);
+  const Blocked: Frame := Steps.Send(var D, Held, [Input.DisableFrame, Input.Button(0, false)]);
+  Assert.Empty(Blocked.Shot.Messages);
+  Assert.IsTrue(Gui.Find(Blocked.Shot, 'rtl-end') is Error(_));
+  const Enabled: Frame := Steps.Send(var D, Blocked, []);
+  Assert.Empty(Enabled.Shot.Messages);
+  const Second: Frame := Steps.Click(var D, Enabled, 'rtl-end');
+  Assert.Equal([Msg.Preview], Second.Shot.Messages);
+  Assert.Equal(Start.After.Page, Second.After.Page);
+  const Previous: Frame := Steps.Send(var D, Second, [Input.WindowFocus(false)]);
+  Assert.IsFalse(Previous.Shot.WindowFocused);
+  const Restored: Frame := Steps.Send(var D, Previous, [Input.WindowFocus(true)]);
+  Assert.IsTrue(Restored.Shot.WindowFocused);
+  Assert.Empty(Restored.Shot.Messages);
+end procedure;
+
+end unit;
+

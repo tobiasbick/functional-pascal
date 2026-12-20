@@ -1,0 +1,181 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.NavigationEvents;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Headless as Head;
+
+uses Gallery.App.State as G;
+uses Gallery.Shared.Catalog as Catalog;
+uses Tests.Driver as H;
+
+type Key = Console.Key;
+
+procedure VisibleFocus(S: H.Session; Id: string);
+begin
+  Assert.Equal(Id, H.Focus(S));
+  const Frame: Frames.Frame of G.Msg := Head.Snapshot(S).Picture;
+  var Count: int64 := 0;
+  for Target: Frames.Control of G.Msg in Frames.Controls(Frame) do
+    if Target.Focused then
+      Assert.Equal(Id, Target.Id);
+      Assert.IsTrue(Target.Enabled);
+      const Position: Console.Cell := Console.Cell(
+        Column := Target.Area.Column,
+        Row := Target.Area.Row
+      );
+      Assert.Equal(Some(Id), Frames.Hit(Frame, Position));
+      Assert.IsTrue(Frames.CellAt(Frame, Position).Unwrap().Appearance.Inverse);
+      Count := Count + 1;
+    end if;
+  end for;
+
+  Assert.Equal(1, Count);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80, 56)
+@Test.InlineData(56, 80)
+procedure EveryPageHasAVisibleReversibleTabCycle(Columns: int64; Other: int64);
+begin
+  for Name: string in Catalog.Pages do
+    var S: H.Session := H.Start(Columns, Name);
+    VisibleFocus(S, Name);
+    const Groups: int64 := case Name of
+      when 'Layout', 'Visualization': 1;
+      when 'Data', 'Feedback': 2;
+      when 'Text', 'Actions', 'Dialogs': 3;
+      when 'Inputs', 'Selection', 'Navigation': 4;
+      else 0;
+    end case;
+    Assert.IsTrue(Groups > 0);
+    var Order: array of string := [Name];
+    for I: int64 := 1 to Groups do
+      H.Press(var S, Key.Tab);
+      const Id: string := H.Focus(S);
+      Assert.IsFalse(Id in Order);
+      VisibleFocus(S, Id);
+      Order := Order + [Id];
+    end for;
+
+    H.Press(var S, Key.Tab);
+    VisibleFocus(S, Name);
+    H.Resize(var S, Other);
+    for I: int64 := Groups downto 0 do
+      H.Shift(var S, Key.Tab);
+      VisibleFocus(S, Order[I]);
+    end for;
+
+    Assert.Equal(Name, H.Model(S).Page);
+    H.Close(var S);
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure ReportTabsKeepSelectionSeparateFromFocus(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Navigation');
+  H.Press(var S, Key.Right);
+  H.Press(var S, Key.Tab);
+  Assert.Equal('tab-1', H.Focus(S));
+  H.Expect(S, '● Overview');
+  H.Text(var S, ' ');
+  H.Expect(S, '● Tests');
+  H.Expect(S, 'Skipped        2');
+  H.SwitchWidth(var S);
+  Assert.Equal('tab-1', H.Focus(S));
+  H.Click(var S, 'tab-2');
+  H.Expect(S, 'app.zip');
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('tab-1', H.Focus(S));
+  H.Expect(S, '● Artifacts');
+  H.Press(var S, Key.Enter);
+  Assert.Equal(1, H.Model(S).Tab);
+  H.Click(var S, 'first');
+  H.Expect(S, 'Build 104');
+  H.Click(var S, 'tab-1');
+  H.Click(var S, 'find');
+  H.Expect(S, 'Find a page');
+  H.Press(var S, Key.Escape);
+  H.Expect(S, '● Tests');
+  Assert.Equal('find', H.Focus(S));
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure SearchConsumesShortcutsAndRecoversFromEmptyResults(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Text');
+  H.Click(var S, 'accent');
+  H.Ctrl(var S, 'k');
+  H.Text(var S, 'q');
+  H.Expect(S, 'No matching pages');
+  Assert.Equal('', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  H.Press(var S, Key.Tab);
+  Assert.Equal('palette', H.Model(S).Overlay);
+  H.Press(var S, Key.Backspace);
+  H.Text(var S, 'da');
+  Assert.Equal('Data', H.Focus(S));
+  H.SwitchWidth(var S);
+  H.Press(var S, Key.Escape);
+  Assert.Equal('Text', H.Model(S).Page);
+  Assert.Equal('accent', H.Focus(S));
+  H.Ctrl(var S, 'k');
+  H.Text(var S, 'tion');
+  Assert.Equal('Actions', H.Focus(S));
+  H.Press(var S, Key.Down);
+  Assert.Equal('Selection', H.Focus(S));
+  H.Press(var S, Key.PageDown);
+  Assert.Equal('Visualization', H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('Navigation', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  H.Expect(S, 'Show report');
+  H.Ctrl(var S, 'k');
+  H.Click(var S, 'Text');
+  H.Expect(S, 'Accent: Green');
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure SidebarKeepsItsPageWhenTheWindowWidens(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Selection');
+  if Columns = 80 then
+    H.Resize(var S, 56);
+  end if;
+
+  H.Expect(S, '‹ Menu');
+  H.Press(var S, Key.Enter);
+  H.Press(var S, Key.Down);
+  Assert.Equal('Navigation', H.Focus(S));
+  H.Press(var S, Key.Escape);
+  H.Expect(S, 'Digest frequency');
+  H.Resize(var S, 80);
+  Assert.Equal('Selection', H.Focus(S));
+  H.Press(var S, Key.Down);
+  H.Expect(S, 'Build report');
+  H.Press(var S, Key.EndKey);
+  H.Expect(S, 'Builds per day');
+  H.Press(var S, Key.Home);
+  H.Expect(S, 'Build pipeline');
+  H.Resize(var S, 56);
+  H.Press(var S, Key.Left);
+  H.Press(var S, Key.PageDown);
+  H.Press(var S, Key.Right);
+  H.Expect(S, 'Build report');
+  H.Close(var S);
+end procedure;
+
+end unit;
+

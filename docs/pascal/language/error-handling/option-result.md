@@ -1,0 +1,100 @@
+# `option`, `result`, `try`, and `panic`
+
+## `option of T`
+
+- `Some(Value)` or `Some(Value := Expr)` constructs a present value (infers `T`
+  from `Value` or uses the expected `option of T` type).
+- `None` constructs absence (no parentheses; requires an expected `option of T`
+  type).
+- Without parentheses, `Some` is a callable value when an expected
+  `function(Value: T): option of T` signature is present.
+- `Opt.Unwrap(): T` returns the `Some` payload. For `None`, it panics with
+  `FP5103` and reports `Cannot unwrap None`.
+
+## `result of (T, E)`
+
+Use exactly two type arguments. The first is the success type and the second is the error type.
+You can use a concrete type such as `string` for the error value.
+If `E` is a type parameter, declare [`where E: Error`](../types/generics.md#type-constraints).
+Only error families satisfy that constraint.
+
+- `Ok(Value)` and `Error(Err)` (or named `Value := ...`) construct success or
+  failure from an expected `result of (T, E)` type.
+- Without parentheses, `Ok` and `Error` are callable values when an expected
+  callable signature matches the payload and result types.
+- Built-in methods on `result of (T, E)`:
+  - `Res.IsOk(): boolean` — returns `true` for `Ok`, `false` for `Error`.
+  - `Res.Unwrap(): T` — returns the `Ok` payload or aborts with `panic` (`FP5103`)
+    on `Error`. The diagnostic shows a bounded preview of the error value.
+    For an I/O error, the preview includes the variant and any OS error code.
+- For typed error domains, declare an `error ... end error` family; see
+  [enums and error families](../types/enums.md#error-families).
+
+## Propagation with `try`
+
+`try Expr` evaluates `Expr` once:
+
+- On `result of (T, E)`: yields `T` for `Ok(T)`, or returns `Error(E)` from the
+  enclosing function (which must return `result of (U, E)` with the same `E`).
+- On `option of T`: yields `T` for `Some(T)`, or returns `None` from the
+  enclosing function (which must return `option of U`).
+- Returning from `try` runs active `using const` resource cleanups and `ensures`
+  postconditions.
+- `try` is not valid in procedures, program main blocks, contract clauses, or
+  directly inside a `parallel` initializer.
+
+## `panic`
+
+`panic(Message)` (where `Message: string`) aborts execution immediately with
+runtime diagnostic `FP5103` after running active resource cleanups in reverse
+acquisition order. There is no catch mechanism for panics or runtime traps.
+
+The [result example](../../../../tests/fpas/compiler/result_cases.fpas) matches success and failure. See [error handling](README.md) for cleanup on return.
+
+## Report a missing value
+
+Translate absence into a domain error once. Then use `try` to skip the greeting on failure.
+
+```pascal run
+program Welcome;
+
+uses Std.Console as Console;
+
+type InputError = error
+  Missing;
+end error;
+
+function RequireName(Name: option of string): result of (string, InputError);
+begin
+  case Name of
+    when Some(const Value: string):
+      return Ok(Value);
+    when None:
+      return Error(InputError.Missing);
+  end case;
+end function;
+
+function Greet(Name: option of string): result of (string, InputError);
+begin
+  const Value: string := try RequireName(Name);
+  return Ok('Hello ' + Value);
+end function;
+
+begin
+  Console.WriteLn(Greet(Some('Ada')).Unwrap());
+  case Greet(None) of
+    when Error(InputError.Missing):
+      Console.WriteLn('name required');
+    when Ok(const Text: string):
+      Console.WriteLn(Text);
+  end case;
+end;
+
+end program;
+
+```
+
+```text stdout
+Hello Ada
+name required
+```

@@ -1,0 +1,303 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Refactor.Plan;
+
+uses Std.Io.Fs as Fs;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Listings as Listings;
+
+// The source context and coordinates needed to recompute a rename.
+public type Request = record
+  // Program, project, or workspace path used to resolve the rename.
+  public Context: string;
+  // File containing the identifier selected for renaming.
+  public SourceFile: string;
+  // One-based source line of the selected identifier.
+  public Line: int64;
+  // One-based UTF-8 byte column of the selected identifier.
+  public Column: int64;
+  // Requested replacement identifier.
+  public Name: string;
+end record;
+
+// Fingerprints used to distinguish original and already-applied inputs.
+public type Revision = record
+  // Fingerprint of the file before the rename.
+  public Before: string;
+  // Fingerprint expected after the rename, equal to Before for unchanged inputs.
+  public After: string;
+end record;
+
+// One checked edit together with its target file.
+public type Change = record
+  // Path of the file containing the edit.
+  public FilePath: string;
+  // Byte range, expected text, and replacement for this edit.
+  public Edit: Edits.Edit;
+end record;
+
+// Reconstructible checked rename recipe, input fingerprints, and proposed edits.
+public type Plan = record
+  // Request used to rebuild and validate the plan before publishing it.
+  public Recipe: Request;
+  // Fingerprints of all captured inputs, indexed by path.
+  public Inputs: dict of string to Revision;
+  // Checked edits in report order.
+  public Changes: array of Change;
+end record;
+
+// Relationship between live files and the plan's before and after snapshots.
+public type InputState = enum
+  Original;
+  Applied;
+  Stale;
+end enum;
+
+// Build a saved Plan for Recipe by fingerprinting all Files and collecting edits and corrected
+// fingerprints from the per-path Plans.
+public function Create(
+  Recipe: Request;
+  Files: dict of string to array of uint8;
+  Plans: dict of string to Edits.FilePlan
+): Plan;
+begin
+  var Revisions: dict of string to Revision := [:];
+  for Path: string in Files do
+    const Before: string := Fingerprints.Bytes(Files[Path]);
+    const After: string := if Path in Plans then
+      Fingerprints.Bytes(Plans[Path].Corrected)
+    else
+      Before
+    end if;
+    Revisions[OutputPaths.Absolute(Path)] := Revision(Before := Before, After := After);
+  end for;
+  var Changes: array of Change := [];
+  for Path: string in Plans do
+    const Full: string := OutputPaths.Absolute(Path);
+    for Item: Edits.Edit in Plans[Path].Edits do
+      Changes := Changes + [Change(FilePath := Full, Edit := Item)];
+    end for;
+  end for;
+
+  return Plan(Recipe := Recipe, Inputs := Revisions, Changes := Changes);
+end function;
+
+// Compare live files with Revisions. Return Original if all match their prior state, Applied if
+// all match their after state, or Stale otherwise.
+public function StateOf(Revisions: dict of string to Revision): InputState;
+begin
+  var Before: boolean := true;
+  var After: boolean := true;
+  for Path: string in Revisions do
+    case Listings.Live(Path) of
+      when Some(const Content: array of uint8):
+        const Stamp: string := Fingerprints.Bytes(Content);
+        Before := Before and (Stamp = Revisions[Path].Before);
+        After := After and (Stamp = Revisions[Path].After);
+        if not Before and not After then
+          return InputState.Stale;
+        end if;
+      when None:
+        return InputState.Stale;
+    end case;
+  end for;
+
+  if Before then
+    return InputState.Original;
+  end if;
+
+  return if After then
+    InputState.Applied
+  else
+    InputState.Stale
+  end if;
+end function;
+
+// Encode Saved as the JSON plan fields embedded in a successful rename preview.
+public function Metadata(Saved: Plan): string;
+begin
+  const Recipe: Request := Saved.Recipe;
+  var Text: Builder.Buffer := Builder.Empty();
+  Builder.Append(
+    var Text, '{"operation":"rename","context":' + Json.Quote(Recipe.Context) +
+      ',"file":' + Json.Quote(
+      Recipe.SourceFile
+    ) + ',"line":' + Diagnostics.FormatDecimal(Recipe.Line) +
+      ',"column":' + Diagnostics.FormatDecimal(Recipe.Column) + ',"inputs":{'
+  );
+  var First: boolean := true;
+  for Path: string in Saved.Inputs do
+    if not First then
+      Builder.Append(var Text, ',');
+    end if;
+    const Stamp: Revision := Saved.Inputs[Path];
+    Builder.Append(
+      var Text, Json.Quote(Path) + ':{"before":' + Json.Quote(Stamp.Before) +
+        ',"after":' + Json.Quote(Stamp.After) + '}'
+    );
+    First := false;
+  end for;
+
+  Builder.Append(var Text, '}}');
+  return Builder.Finish(Text);
+end function;
+
+function StringMember(Doc: Json.JsonDocument; ObjectNode: int64; Name: string): string;
+begin
+  const Node: int64 := Fields.Field(Doc, ObjectNode, Name);
+  if Node >= 0 then
+    case Doc.GetNode(Node).Value of
+      when Json.JsonValue.StringValue(const Value: string):
+        return Value;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        null;
+    end case;
+  end if;
+
+  return '';
+end function;
+
+function NumberMember(Doc: Json.JsonDocument; ObjectNode: int64; Name: string): int64;
+begin
+  const Node: int64 := Fields.Field(Doc, ObjectNode, Name);
+  if Node >= 0 then
+    case Json.TryToInt64(Doc.GetNode(Node).Value) of
+      when Some(const Value: int64):
+        return Value;
+      when None:
+        null;
+    end case;
+  end if;
+
+  return -1;
+end function;
+
+function ReadInputs(
+  Doc: Json.JsonDocument;
+  Node: int64
+): result of (dict of string to Revision, string);
+begin
+  if Node >= 0 then
+    case Doc.GetNode(Node).Value of
+      when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64) if Keys.Length() >
+        0:
+        var Found: dict of string to Revision := [:];
+        for Index: int64 := 0 to Keys.Length() - 1 do
+          const Path: string := Keys[Index];
+          const Before: string := StringMember(Doc, Values[Index], 'before');
+          const After: string := StringMember(Doc, Values[Index], 'after');
+          if (Path = '') or (Before = '') or (After = '') then
+            return Error('An input revision is missing its path or fingerprints.');
+          end if;
+
+          Found[OutputPaths.Absolute(Path)] := Revision(Before := Before, After := After);
+        end for;
+
+        return Ok(Found);
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        null;
+    end case;
+  end if;
+
+  return Error('The plan is missing its checked inputs.');
+end function;
+
+function ReadEdits(Doc: Json.JsonDocument): result of (array of Change, string);
+begin
+  const Node: int64 := Fields.Field(Doc, Doc.Root, 'edits');
+  if Node >= 0 then
+    case Doc.GetNode(Node).Value of
+      when Json.JsonValue.ArrayValue(const Items: array of int64):
+        var Found: array of Change := [];
+        for Entry: int64 in Items do
+          const Path: string := StringMember(Doc, Entry, 'file');
+          const First: int64 := NumberMember(Doc, Entry, 'startByte');
+          const Last: int64 := NumberMember(Doc, Entry, 'endByte');
+          const Expected: string := StringMember(Doc, Entry, 'expectedText');
+          const Replacement: string := StringMember(Doc, Entry, 'newText');
+          if (Path = '') or (First < 0) or (Last <= First) or (Expected = '') or (Replacement =
+            '')
+          then
+            return Error('The plan has an invalid byte edit.');
+          end if;
+
+          Found := Found + [
+            Change(
+              FilePath := OutputPaths.Absolute(Path), Edit := Edits.Edit(
+                StartByte := First, EndByte := Last,
+                Expected := Expected, Replacement := Replacement
+              )
+            )
+          ];
+        end for;
+
+        return Ok(Found);
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+        null;
+    end case;
+  end if;
+
+  return Error('The plan is missing its edits.');
+end function;
+
+// Read and validate the plan envelope at Path. Return its recipe, revisions, and edits, or an
+// error message for an unusable file.
+public function Load(Path: string): result of (Plan, string);
+begin
+  case Fs.ReadBytes(Path) of
+    when Ok(const Data: array of uint8):
+      case Json.Parse(Data) of
+        when Ok(const Doc: Json.JsonDocument):
+          return ReadPlan(Doc);
+        when Error(_):
+          return Error('Expected one JSON rename plan.');
+      end case;
+    when Error(_):
+      return Error('Cannot read the plan file ' + Path + '.');
+  end case;
+end function;
+
+function ReadPlan(Doc: Json.JsonDocument): result of (Plan, string);
+begin
+  const Node: int64 := Fields.Field(Doc, Doc.Root, 'plan');
+  if (NumberMember(
+    Doc,
+    Doc.Root,
+    'version'
+  ) <> 1) or (StringMember(Doc, Doc.Root, 'status') <> 'ok')
+    or (StringMember(
+    Doc,
+    Doc.Root,
+    'positionEncoding'
+  ) <> 'utf-8') or (StringMember(Doc, Node, 'operation') <> 'rename')
+  then
+    return Error('Expected a successful rename preview containing a version 1 plan.');
+  end if;
+  const Recipe: Request := Request(
+    Context := OutputPaths.Absolute(StringMember(Doc, Node, 'context')),
+    SourceFile := OutputPaths.Absolute(StringMember(Doc, Node, 'file')),
+    Line := NumberMember(Doc, Node, 'line'), Column := NumberMember(Doc, Node, 'column'),
+    Name := StringMember(Doc, Doc.Root, 'newName')
+  );
+  if (Recipe.Context = '') or (Recipe.SourceFile = '') or (Recipe.Line < 1) or (Recipe.Column < 1)
+    or (Recipe.Name = '')
+  then
+    return Error('The plan is missing its rename selection.');
+  end if;
+  const Revisions: dict of string to Revision := try ReadInputs(
+    Doc,
+    Fields.Field(Doc, Node, 'inputs')
+  );
+  const Changes: array of Change := try ReadEdits(Doc);
+  return Ok(Plan(Recipe := Recipe, Inputs := Revisions, Changes := Changes));
+end function;
+
+end unit;
+

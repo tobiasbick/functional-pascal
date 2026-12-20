@@ -1,0 +1,34 @@
+// [Documentation](../../../README.md#data-display)
+
+unit Pages.Display.Update;
+
+uses Std.Ui.Gui.Data as D;
+
+uses Pages.Display.State as Local;
+
+// Apply Input without changing other committed values in Model.
+public function Update(Model: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := Model;
+  case Input of
+    when Local.Message.SortBy(const Value: D.Sort):
+      Next.Sort := Value;
+    when Local.Message.SelectPerson(const Index: int64):
+      Next.Person := Index;
+    when Local.Message.Expand(const Index: int64, const Value: boolean):
+      Next.Branches[Index] := Value;
+    when Local.Message.SelectFile(const Index: int64):
+      Next.FileIndex := Index;
+    when Local.Message.Reordered(const Order: array of int32):
+      Next.Tasks := Order;
+    when Local.Message.Answer(const Index: int64, const Value: boolean):
+      Next.Questions[Index] := Value;
+    when Local.Message.Preview:
+      return Model;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

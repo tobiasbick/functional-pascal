@@ -1,0 +1,192 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.SocketIntrinsics;
+
+uses Compiler.Image.HostImports as Imports;
+uses Compiler.Image.Types as Types;
+uses Compiler.Lowering.Expressions.Intrinsics.HostCalls as Calls;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Emit the verified socket host call with the resource borrow modes of Member.
+public procedure Emit(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Member: string;
+  Position: int64
+);
+begin
+  const UInt: int64 := Wire.UInt64Type;
+  const Listener: int64 := Imports.HostResourceType('TcpListener', 'tcp.release_listener');
+  const Stream: int64 := Imports.HostResourceType('TcpStream', 'tcp.release_stream');
+  const Socket: int64 := Imports.HostResourceType('UdpSocket', 'udp.release');
+  var Operation: string := '';
+  var Payload: int64 := UInt;
+  var Parameters: array of int64 := [];
+  var Modes: array of int64 := [];
+  case Member of
+    when 'ShareListener':
+      Operation := 'tcp.share_listener';
+      Parameters := [Listener];
+      Modes := [Wire.ModeResource];
+    when 'SharedAccept':
+      Operation := 'tcp.shared_accept';
+      Payload := Stream;
+      Parameters := [UInt, UInt];
+      Modes := [Wire.ModeValue, Wire.ModeValue];
+    when 'ShareTcp':
+      Operation := 'tcp.share';
+      Parameters := [Stream];
+      Modes := [Wire.ModeResource];
+    when 'ShareUdp':
+      Operation := 'udp.share';
+      Parameters := [Socket];
+      Modes := [Wire.ModeResource];
+    when 'SharedRead', 'SharedReceive':
+      Operation := if Member = 'SharedRead' then
+        'tcp.shared_read'
+      else
+        'udp.shared_receive'
+      end if;
+      Payload := Wire.BytesType;
+      Parameters := [UInt, UInt, UInt];
+      Modes := [Wire.ModeValue, Wire.ModeValue, Wire.ModeValue];
+    when 'SharedWrite':
+      Operation := 'tcp.shared_write';
+      Parameters := [UInt, Wire.BytesType, UInt];
+      Modes := [Wire.ModeValue, Wire.ModeValue, Wire.ModeValue];
+    when 'SharedShutdown':
+      Operation := 'tcp.shared_shutdown';
+      Payload := Wire.BooleanType;
+      Parameters := [UInt];
+      Modes := [Wire.ModeValue];
+    when 'SharedSend':
+      Operation := 'udp.shared_send';
+      Parameters := [UInt, Wire.StringType, UInt, Wire.BytesType, UInt];
+      Modes := [Wire.ModeValue, Wire.ModeValue, Wire.ModeValue, Wire.ModeValue, Wire.ModeValue];
+    when 'ListenTcp':
+      Operation := 'tcp.listen';
+      Payload := Listener;
+      Parameters := [Wire.StringType, UInt];
+      Modes := [Wire.ModeValue, Wire.ModeValue];
+    when 'ConnectTcp':
+      Operation := 'tcp.connect';
+      Payload := Stream;
+      Parameters := [Wire.StringType, UInt, UInt];
+      Modes := [Wire.ModeValue, Wire.ModeValue, Wire.ModeValue];
+    when 'Accept':
+      Operation := 'tcp.accept';
+      Payload := Stream;
+      Parameters := [Listener, UInt];
+      Modes := [Wire.ModeResource, Wire.ModeValue];
+    when 'ReadBytes':
+      Operation := 'tcp.read';
+      Payload := Wire.BytesType;
+      Parameters := [Stream, UInt, UInt];
+      Modes := [Wire.ModeResource, Wire.ModeValue, Wire.ModeValue];
+    when 'WriteBytes':
+      Operation := 'tcp.write';
+      Parameters := [Stream, Wire.BytesType, UInt];
+      Modes := [Wire.ModeResource, Wire.ModeValue, Wire.ModeValue];
+    when 'ShutdownWrite':
+      Operation := 'tcp.shutdown_write';
+      Payload := Wire.BooleanType;
+      Parameters := [Stream];
+      Modes := [Wire.ModeResource];
+    when 'LocalPort':
+      Operation := 'tcp.local_port';
+      Parameters := [Listener];
+      Modes := [Wire.ModeResource];
+    when 'BindUdp':
+      Operation := 'udp.bind';
+      Payload := Socket;
+      Parameters := [Wire.StringType, UInt];
+      Modes := [Wire.ModeValue, Wire.ModeValue];
+    when 'UdpLocalPort':
+      Operation := 'udp.local_port';
+      Parameters := [Socket];
+      Modes := [Wire.ModeResource];
+    when 'SendTo':
+      Operation := 'udp.send';
+      Parameters := [Socket, Wire.StringType, UInt, Wire.BytesType, UInt];
+      Modes := [Wire.ModeResource, Wire.ModeValue, Wire.ModeValue, Wire.ModeValue, Wire.ModeValue];
+    when 'ReceiveFrom':
+      Operation := 'udp.receive';
+      Payload := Wire.BytesType;
+      Parameters := [Socket, UInt, UInt];
+      Modes := [Wire.ModeResource, Wire.ModeValue, Wire.ModeValue];
+    else
+      Origin.FailAt(Position, 'Unknown native socket routine ' + Member);
+  end case;
+  const Returned: int64 := Types.InternType(Wire.KindResult, Payload, Wire.SocketErrorType);
+  const Signature: int64 := Types.SignatureWithModes(Returned, Parameters, Modes);
+  const Import: int64 := Imports.HostImportWithSignature(Operation, Signature, false);
+  Calls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+end procedure;
+
+// Emit a TLS host call at Position with the parameter modes for Member.
+public procedure EmitTls(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Member: string;
+  Position: int64
+);
+begin
+  const UInt: int64 := Wire.UInt64Type;
+  const Stream: int64 := Imports.HostResourceType('TlsStream', 'tls.release');
+  var Operation: string := '';
+  var Payload: int64 := UInt;
+  var Parameters: array of int64 := [];
+  var Modes: array of int64 := [];
+  case Member of
+    when 'ShareTls':
+      Operation := 'tls.share';
+      Parameters := [Stream];
+      Modes := [Wire.ModeResource];
+    when 'SharedRead':
+      Operation := 'tls.shared_read';
+      Payload := Wire.BytesType;
+      Parameters := [UInt, UInt, UInt];
+      Modes := [Wire.ModeValue, Wire.ModeValue, Wire.ModeValue];
+    when 'SharedWrite':
+      Operation := 'tls.shared_write';
+      Parameters := [UInt, Wire.BytesType, UInt];
+      Modes := [Wire.ModeValue, Wire.ModeValue, Wire.ModeValue];
+    when 'ConnectTls':
+      Operation := 'tls.connect';
+      Payload := Stream;
+      Parameters := [Wire.StringType, UInt, Wire.StringType, UInt];
+      Modes := [Wire.ModeValue, Wire.ModeValue, Wire.ModeValue, Wire.ModeValue];
+    when 'UpgradeTls', 'AcceptTls':
+      const TcpStream: int64 := Imports.HostResourceType('TcpStream', 'tcp.release_stream');
+      Operation := if Member = 'AcceptTls' then
+        'tls.accept'
+      else
+        'tls.upgrade'
+      end if;
+      Payload := Stream;
+      Parameters := [TcpStream, Wire.StringType, UInt];
+      Modes := [Wire.ModeResource, Wire.ModeValue, Wire.ModeValue];
+    when 'ReadBytes':
+      Operation := 'tls.read';
+      Payload := Wire.BytesType;
+      Parameters := [Stream, UInt, UInt];
+      Modes := [Wire.ModeResource, Wire.ModeValue, Wire.ModeValue];
+    when 'WriteBytes':
+      Operation := 'tls.write';
+      Parameters := [Stream, Wire.BytesType, UInt];
+      Modes := [Wire.ModeResource, Wire.ModeValue, Wire.ModeValue];
+    else
+      Origin.FailAt(Position, 'Unknown native TLS routine ' + Member);
+  end case;
+  const Returned: int64 := Types.InternType(Wire.KindResult, Payload, Wire.TlsErrorType);
+  const Signature: int64 := Types.SignatureWithModes(Returned, Parameters, Modes);
+  const Import: int64 := Imports.HostImportWithSignature(Operation, Signature, false);
+  Calls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+end procedure;
+
+end unit;
+

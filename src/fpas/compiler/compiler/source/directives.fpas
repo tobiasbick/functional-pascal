@@ -1,0 +1,440 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Directives;
+
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives.Conditions as Conditions;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Target as Target;
+
+// Half-open byte range of a directive line or inactive source.
+public type HiddenRange = record
+  // First byte in the range.
+  public First: int64;
+  // First byte after the range.
+  public Past: int64;
+end record;
+
+// Source and its target-specific lexical view. Both views use the original byte offsets.
+public type Document = record
+  // Path of the original source.
+  public Path: string;
+  // Original source bytes.
+  public Text: array of uint8;
+  // Source with directive lines and inactive branches blanked out.
+  public Tokens: array of uint8;
+  // First active interpolated string, or -1.
+  public Interpolation: int64 := -1;
+  // Directives and inactive ranges in source order.
+  public Hidden: array of HiddenRange := [];
+  // First encoding or directive failure, if present.
+  public Failure: option of Diagnostics.Diagnostic := None;
+end record;
+
+// Target properties used to select source.
+public type Platform = Conditions.Platform;
+
+// Source selected with a particular pair of target properties.
+public type View = record
+  // Properties used to select the source.
+  public Platform: Platform;
+  // Original source with the selection applied.
+  public Document: Document;
+end record;
+
+type Branch = record
+  public Opening: int64;
+  public ParentActive: boolean;
+  public Active: boolean;
+  public Taken: boolean;
+  public SawElse: boolean := false;
+end record;
+
+type Selection = record
+  public Frames: array of Branch := [];
+  public Depth: int64 := 0;
+  public Failure: option of Diagnostics.Diagnostic := None;
+end record;
+
+function Active(State: Selection): boolean;
+begin
+  return (State.Depth = 0) or State.Frames[State.Depth - 1].Active;
+end function;
+
+procedure OpenBranch(var State: Selection; At: int64; Chosen: boolean);
+begin
+  const ParentActive: boolean := Active(State);
+  const Frame: Branch := Branch(
+    Opening := At,
+    ParentActive := ParentActive,
+    Active := ParentActive and Chosen,
+    Taken := Chosen
+  );
+  if State.Depth = State.Frames.Length() then
+    State.Frames := State.Frames + [Frame];
+  else
+    State.Frames[State.Depth] := Frame;
+  end if;
+
+  State.Depth := State.Depth + 1;
+end procedure;
+
+procedure NextBranch(
+  var State: Selection;
+  var Input: Conditions.Cursor;
+  At: int64;
+  Name: string;
+  Selected: Platform
+);
+begin
+  if State.Depth = 0 then
+    Conditions.SetFailure(var Input, At, '#' + Name + ' has no matching #if');
+    return;
+  end if;
+  const Index: int64 := State.Depth - 1;
+  var Frame: Branch := State.Frames[Index];
+  if Frame.SawElse then
+    Conditions.SetFailure(var Input, At, '#' + Name + ' cannot follow #else');
+    return;
+  end if;
+  var Chosen: boolean := true;
+  if Name = 'else' then
+    Conditions.ExpectEnd(var Input);
+    Frame.SawElse := true;
+  else
+    Chosen := Conditions.ReadCondition(var Input, Selected);
+  end if;
+
+  Frame.Active := Frame.ParentActive and not Frame.Taken and Chosen;
+  Frame.Taken := Frame.Taken or Chosen;
+  State.Frames[Index] := Frame;
+end procedure;
+
+procedure SelectLine(
+  var State: Selection;
+  var Input: Conditions.Cursor;
+  At: int64;
+  Selected: Platform
+);
+begin
+  const Name: string := Conditions.ReadName(var Input);
+  case Name of
+    when 'if':
+      const Chosen: boolean := Conditions.ReadCondition(var Input, Selected);
+      OpenBranch(var State, At, Chosen);
+    when 'elsif', 'else':
+      NextBranch(var State, var Input, At, Name, Selected);
+    when 'endif':
+      Conditions.ExpectEnd(var Input);
+      if State.Depth = 0 then
+        Conditions.SetFailure(var Input, At, '#endif has no matching #if');
+        return;
+      end if;
+
+      State.Depth := State.Depth - 1;
+    when 'error':
+      const Message: string := Conditions.ReadString(var Input);
+      Conditions.ExpectEnd(var Input);
+      if Active(State) and (State.Failure = None) then
+        State.Failure := Some(
+          Diagnostics.AtRange(
+            Input.Path,
+            Input.Text,
+            At,
+            Input.Past,
+            Message,
+            Codes.ActiveError,
+            'lex'
+          )
+        );
+      end if;
+    else
+      Conditions.SetFailure(var Input, At, 'Unknown compiler directive #' + Name);
+  end case;
+end procedure;
+
+function QuotedAfter(
+  Text: array of uint8;
+  First: int64;
+  Past: int64;
+  Open: boolean;
+  var Interpolation: int64
+): boolean;
+begin
+  var Quoted: boolean := Open;
+  var At: int64 := First;
+  while At < Past do
+    if not Quoted and (Text[At] = 36) and (At + 1 < Past) and (Text[At + 1] = 34) then
+      if Interpolation < 0 then
+        Interpolation := At;
+      end if;
+
+      At := Lexeme.InterpolationEnd(Text, At);
+    elsif Text[At] = 39 then
+      Quoted := not Quoted;
+    elsif not Quoted and (Text[At] = 47) and (At + 1 < Past) and (Text[At + 1] = 47) then
+      return false;
+    end if;
+
+    At := At + 1;
+  end while;
+
+  return Quoted;
+end function;
+
+function LinePast(Text: array of uint8; First: int64): int64;
+begin
+  var At: int64 := First;
+  while (At < Text.Length()) and (Text[At] <> 10) and (Text[At] <> 13) do
+    At := At + 1;
+  end while;
+
+  return At;
+end function;
+
+function AfterLine(Text: array of uint8; Past: int64): int64;
+begin
+  if Past = Text.Length() then
+    return Past;
+  end if;
+
+  if (Text[Past] = 13) and (Past + 1 < Text.Length()) and (Text[Past + 1] = 10) then
+    return Past + 2;
+  end if;
+
+  return Past + 1;
+end function;
+
+procedure Hide(var Hidden: array of HiddenRange; First: int64; Past: int64);
+begin
+  const Last: int64 := Hidden.Length() - 1;
+  if (Last >= 0) and (Hidden[Last].Past = First) then
+    Hidden[Last].Past := Past;
+  else
+    Hidden := Hidden + [HiddenRange(First := First, Past := Past)];
+  end if;
+end procedure;
+
+// Return the end of the hidden range containing At, or At if it is visible.
+public function HiddenPast(Hidden: array of HiddenRange; At: int64): int64;
+begin
+  var First: int64 := 0;
+  var Past: int64 := Hidden.Length();
+  while First < Past do
+    const Middle: int64 := First + (Past - First) div 2;
+    if Hidden[Middle].Past <= At then
+      First := Middle + 1;
+    else
+      Past := Middle;
+    end if;
+  end while;
+
+  return if (First < Hidden.Length()) and (Hidden[First].First <= At) then
+    Hidden[First].Past
+  else
+    At
+  end if;
+end function;
+
+function MaskRange(Text: array of uint8; Range: HiddenRange): array of uint8;
+begin
+  return array.Generate(
+    Range.Past - Range.First, function(Index: int64): uint8 begin
+      const Byte: uint8 := Text[Range.First + Index];
+      if (Byte = 10) or (Byte = 13) then
+        return Byte;
+      end if;
+
+      return cast 32 as uint8;
+    end function
+  );
+end function;
+
+// Copy visible spans in bulk. Split at the middle range to bound concatenation costs.
+function MaskBetween(
+  Text: array of uint8;
+  Hidden: array of HiddenRange;
+  First: int64;
+  Past: int64;
+  Left: int64;
+  Right: int64
+): array of uint8;
+begin
+  if Left = Right then
+    return Arrays.Slice(Text, First, Past - First);
+  end if;
+
+  const Middle: int64 := Left + (Right - Left) div 2;
+  const Range: HiddenRange := Hidden[Middle];
+  return MaskBetween(Text, Hidden, First, Range.First, Left, Middle) + MaskRange(Text, Range) +
+    MaskBetween(Text, Hidden, Range.Past, Past, Middle + 1, Right);
+end function;
+
+function MaskHidden(Text: array of uint8; Hidden: array of HiddenRange): array of uint8;
+begin
+  if Hidden.Length() = 0 then
+    return Text;
+  end if;
+
+  return MaskBetween(Text, Hidden, 0, Text.Length(), 0, Hidden.Length());
+end function;
+
+function ReadSelected(
+  Path: string;
+  Text: array of uint8;
+  Selected: Platform;
+  var Choices: option of Conditions.Values
+): Document;
+begin
+  case Lexeme.Validate(Text, Path) of
+    when Ok(true):
+      null;
+    when Ok(false):
+      return Document(Path := Path, Text := Text, Tokens := Text);
+    when Error(const Issue: Diagnostics.Diagnostic):
+      return Document(Path := Path, Text := Text, Tokens := Text, Failure := Some(Issue));
+  end case;
+
+  var State: Selection := Selection();
+  var Hidden: array of HiddenRange := [];
+  var Quoted: boolean := false;
+  var Interpolation: int64 := -1;
+  var LineStart: int64 := if (Text.Length() >= 3) and (Text[
+    0
+  ] = 239) and (Text[1] = 187) and (Text[2] = 191)
+  then
+    3
+  else
+    0
+  end if;
+  while LineStart < Text.Length() do
+    const Past: int64 := LinePast(Text, LineStart);
+    const Next: int64 := AfterLine(Text, Past);
+    var At: int64 := LineStart;
+    while (At < Past) and ((Text[At] = 9) or (Text[At] = 32)) do
+      At := At + 1;
+    end while;
+
+    if not Quoted and (At + 1 < Past) and (Text[At] = 35) and Lexeme.IsNameStart(
+      cast Text[At + 1] as int64
+    )
+    then
+      var Input: Conditions.Cursor := Conditions.Cursor(
+        Text := Text,
+        Path := Path,
+        At := At + 1,
+        Past := Past,
+        Choices := Choices
+      );
+      SelectLine(var State, var Input, At, Selected);
+      Choices := Input.Choices;
+      if Input.Failure <> None then
+        return Document(Path := Path, Text := Text, Tokens := Text, Failure := Input.Failure);
+      end if;
+
+      Hide(var Hidden, LineStart, Next);
+    elsif Active(State) then
+      Quoted := QuotedAfter(Text, At, Past, Quoted, var Interpolation);
+    else
+      Hide(var Hidden, LineStart, Next);
+    end if;
+
+    LineStart := Next;
+  end while;
+
+  if State.Depth > 0 then
+    const At: int64 := State.Frames[State.Depth - 1].Opening;
+    var Input: Conditions.Cursor := Conditions.Cursor(
+      Text := Text,
+      Path := Path,
+      At := At,
+      Past := LinePast(Text, At)
+    );
+    Conditions.SetFailure(var Input, At, 'Missing #endif for compiler directive');
+    return Document(Path := Path, Text := Text, Tokens := Text, Failure := Input.Failure);
+  end if;
+
+  return Document(
+    Path := Path,
+    Text := Text,
+    Interpolation := Interpolation,
+    Tokens := MaskHidden(Text, Hidden),
+    Hidden := Hidden,
+    Failure := State.Failure
+  );
+end function;
+
+// Select source bytes from Path with the given target properties and return source diagnostics.
+public function ReadTarget(Path: string; Text: array of uint8; Selected: Platform): Document;
+begin
+  var Choices: option of Conditions.Values := None;
+  return ReadSelected(Path, Text, Selected, var Choices);
+end function;
+
+// Select the active source for the native target and return encoding and directive diagnostics.
+public function Read(Path: string; Text: array of uint8): Document;
+begin
+  return ReadTarget(
+    Path, Text, Conditions.Platform(Os := Target.OperatingSystem(), Arch := Target.Architecture)
+  );
+end function;
+
+function Other(Names: array of string): string;
+begin
+  var Name: string := '';
+  while Name in Names do
+    Name := Name + '_';
+  end while;
+
+  return Name;
+end function;
+
+// Return the source selections for formatting the UTF-8 bytes from Path.
+// Each mentioned value and one unmatched value cover all comparisons for each property.
+public function FormattingViews(Path: string; Text: array of uint8): array of View;
+begin
+  // Use a fixed discovery target and consider comparisons in source order on every host.
+  const Initial: Conditions.Platform := Conditions.Platform(Os := 'windows', Arch := 'x86_64');
+  var Found: option of Conditions.Values := Some(Conditions.Values());
+  const First: Document := ReadSelected(Path, Text, Initial, var Found);
+  case First.Failure of
+    when Some(const Issue: Diagnostics.Diagnostic) if Issue.Code <> Codes.ActiveError:
+      return [View(Platform := Initial, Document := First)];
+    when Some(_), None:
+      null;
+  end case;
+  const Names: Conditions.Values := Found.Unwrap();
+  if (Names.Systems.Length() = 0) and (Names.Architectures.Length() = 0) then
+    return [View(Platform := Initial, Document := First)];
+  end if;
+
+  var Views: array of View := [];
+  for Os: string in Names.Systems + [Other(Names.Systems)] do
+    for Arch: string in Names.Architectures + [Other(Names.Architectures)] do
+      const TargetPair: Platform := Platform(Os := Os, Arch := Arch);
+      const Selected: Document := ReadTarget(Path, Text, TargetPair);
+      Views := Views + [View(Platform := TargetPair, Document := Selected)];
+    end for;
+  end for;
+
+  return Views;
+end function;
+
+// Prepare Text from Path for compilation. Report invalid encoding or directives immediately.
+// Keep an active #error in the returned document for the compiler to report with source context.
+public function Prepare(Path: string; Text: array of uint8): Document;
+begin
+  const Prepared: Document := Read(Path, Text);
+  case Prepared.Failure of
+    when Some(const Issue: Diagnostics.Diagnostic) if Issue.Code <> Codes.ActiveError:
+      panic(Diagnostics.Report(Issue));
+    when Some(_), None:
+      return Prepared;
+  end case;
+end function;
+
+end unit;
+

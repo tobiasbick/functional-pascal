@@ -1,0 +1,91 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+unit Example.Api;
+
+uses Std.Reflection as Reflect;
+
+// Route metadata retained for type, field, and method reflection tests.
+@Reflect.Retention(Reflect.RetentionPolicy.Runtime)
+@Reflect.Target(
+  [Reflect.ElementType.TypeDeclaration, Reflect.ElementType.Field, Reflect.ElementType.Method]
+)
+public type Route = annotation
+  Value: string;
+  Verb: string := 'GET';
+  Priority: int64 := 0;
+  Enabled: boolean := true;
+end annotation;
+
+// Metadata that exists only in source and is omitted from reflection.
+@Reflect.Retention(Reflect.RetentionPolicy.Source)
+public type Internal = annotation
+  Value: string := 'source-only-annotation-metadata';
+end annotation;
+
+// Carries annotated record members for the reflection fixture.
+@Route(Value := '/api', Verb := 'POST', Priority := -42, Enabled := false)
+public type Users = record
+  // Visible record field with a route annotation.
+  @Route('/id')
+  public Id: int64 := 0;
+  @Route('private-field-annotation-metadata')
+  Hidden: int64 := 0;
+
+  // Returns the fixture text identifying the users collection.
+  @Internal
+  @Route('/users')
+  public static function List(): string;
+  begin
+    return 'users';
+  end function;
+
+  // Returns `Prefix` and exposes the receiver `Self` in the method
+  // signature for reflection checks.
+  public function ById(Self: Users; Prefix: string): string;
+  begin
+    return Prefix;
+  end function;
+
+  static function HiddenMethod(): int64;
+  begin
+    return 0;
+  end function;
+end record;
+
+// Holds a value of type `T` for generic member reflection checks.
+public type Box of T = record
+  // Generic field with a route annotation.
+  @Route('/box/value')
+  public Value: T;
+end record;
+
+// Repeatable runtime label for reflected routines.
+@Reflect.Retention(Reflect.RetentionPolicy.Runtime)
+@Reflect.Target([Reflect.ElementType.Routine])
+@Reflect.Repeatable
+public type Tag = annotation
+  Name: string;
+end annotation;
+
+// Captures arguments for invoking a reflected routine.
+@Reflect.Retention(Reflect.RetentionPolicy.Runtime)
+@Reflect.Target([Reflect.ElementType.Routine])
+@Reflect.Repeatable
+@Reflect.BindArguments
+public type CallWith = annotation
+end annotation;
+
+// Last value recorded by the reflected routine.
+public var Saved: int64 := 0;
+
+@Tag('first')
+@Tag(Name := 'second')
+@CallWith((2 + 3))
+@CallWith(Value := 42)
+procedure Save(Value: int64);
+begin
+  Saved := Value;
+end procedure;
+
+end unit;
+

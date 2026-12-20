@@ -1,0 +1,7 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Trailing;
+begin
+end;
+end program;
+null;

@@ -1,0 +1,358 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Developer.Rows;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Developer as D;
+
+uses Tests.Reference.Developer.Native as N;
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+library Memory
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+// Copy Size bytes including the terminator from Value into Address and return Address.
+public function Copy(
+  Address: N.Text;
+  Value: string;
+  Size: C.Size
+): N.Text external Memory name 'memcpy';
+
+// Reserve space for Count values of T through the end of Ui's frame.
+public function Space of T(Ui: Raw.Context; Count: int64): cpointer of T;
+begin
+  using const Element: C.Block of T := C.Allocate(1);
+  return C.Assume(
+    Raw.FrameAlloc(
+      Ui, C.ToSize(
+        (if Count = 0 then
+          1
+        else
+          Count
+        end if) * Element.ElementSize()
+      )
+    ).Unwrap()
+  );
+end function;
+
+function Text(Ui: Raw.Context; Value: string): N.Text;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+function Optional(Ui: Raw.Context; Value: string): option of N.Text;
+begin
+  if Value = '' then
+    return None;
+  end if;
+
+  return Some(Text(Ui, Value));
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Texts(Ui: Raw.Context; Values: array of string): cpointer of N.Text;
+begin
+  const Data: cpointer of N.Text := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: string := Values[J];
+    C.Store(C.Offset(Data, J), Text(Ui, V));
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Lanes(Ui: Raw.Context; Values: array of D.Lane): cpointer of N.Lane;
+begin
+  const Data: cpointer of N.Lane := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Lane := Values[J];
+    C.Store(C.Offset(Data, J), N.Lane(Name := Text(Ui, V.Name), Collapsed := V.Collapsed));
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Spans(Ui: Raw.Context; Values: array of D.Span): cpointer of N.Span;
+begin
+  const Data: cpointer of N.Span := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Span := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      N.Span(
+        Name := Text(Ui, V.Name),
+        Start := V.Start,
+        Finish := V.Finish,
+        Track := V.Track,
+        Depth := V.Depth
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Markers(Ui: Raw.Context; Values: array of D.Marker): cpointer of N.Marker;
+begin
+  const Data: cpointer of N.Marker := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Marker := Values[J];
+    C.Store(C.Offset(Data, J), N.Marker(Name := Text(Ui, V.Name), Time := V.Time, Tone := V.Tone));
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Requests(Ui: Raw.Context; Values: array of D.Request): cpointer of N.Request;
+begin
+  const Data: cpointer of N.Request := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Request := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      N.Request(
+        Name := Text(Ui, V.Name),
+        Method := Text(Ui, V.Method),
+        Status := V.Status,
+        Kind := Text(Ui, V.Kind),
+        Bytes := V.Bytes,
+        Start := V.Start,
+        Queued := V.Timing[0],
+        Dns := V.Timing[1],
+        Connect := V.Timing[2],
+        Tls := V.Timing[3],
+        Wait := V.Timing[4],
+        Download := V.Timing[5]
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Nodes(Ui: Raw.Context; Values: array of D.Vertex): cpointer of N.Vertex;
+begin
+  const Data: cpointer of N.Vertex := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Vertex := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      N.Vertex(Label := Text(Ui, V.Label), Detail := Optional(Ui, V.Detail), Tone := V.Tone)
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Edges(Ui: Raw.Context; Values: array of D.Edge): cpointer of N.Edge;
+begin
+  const Data: cpointer of N.Edge := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Edge := Values[J];
+    C.Store(C.Offset(Data, J), N.Edge(Source := V.Source, Target := V.Target));
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Commits(Ui: Raw.Context; Values: array of D.Commit): cpointer of N.Commit;
+begin
+  const Data: cpointer of N.Commit := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Commit := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      N.Commit(
+        Hash := Text(Ui, V.Hash),
+        Message := Text(Ui, V.Message),
+        Author := Text(Ui, V.Author),
+        Date := Text(Ui, V.Date),
+        Refs := Optional(Ui, V.Refs),
+        Parent := V.Parent,
+        Merge := V.Merge
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Jobs(Ui: Raw.Context; Values: array of D.Job): cpointer of N.Job;
+begin
+  const Data: cpointer of N.Job := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Job := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      N.Job(
+        Name := Text(Ui, V.Name),
+        Stage := V.Stage,
+        Status := V.Status,
+        Duration := V.Duration,
+        Optional := V.Optional
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Diagnostics(
+  Ui: Raw.Context;
+  Values: array of D.Diagnostic
+): cpointer of N.Diagnostic;
+begin
+  const Data: cpointer of N.Diagnostic := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Diagnostic := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      N.Diagnostic(
+        Severity := V.Severity,
+        Message := Text(Ui, V.Message),
+        Path := Text(Ui, V.Path),
+        Line := V.Line,
+        Column := V.Column,
+        Source := Text(Ui, V.Source),
+        Code := Text(Ui, V.Code)
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Bindings(Ui: Raw.Context; Values: array of D.Binding): cpointer of N.Binding;
+begin
+  const Data: cpointer of N.Binding := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Binding := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      N.Binding(Mods := V.Mods, Key := V.Key, Action := Text(Ui, V.Action), Category := V.Category)
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Values into Ui's frame. Return the first address.
+public function Fields(Ui: Raw.Context; Values: array of D.Field): cpointer of N.Field;
+begin
+  const Data: cpointer of N.Field := Space(Ui, Values.Length());
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Field := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      N.Field(
+        Name := Text(Ui, V.Name),
+        Kind := V.Kind,
+        Choices := Some(Texts(Ui, V.Choices)),
+        Count := cast V.Choices.Length() as int32
+      )
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Return the inline value buffer in Row.
+public function RuleText(Row: cpointer of N.Rule): N.Text;
+begin
+  const P: cpointer of uint8 := C.Assume(C.Erase(Row));
+  return C.Assume(C.Erase(C.Offset(P, 16)));
+end function;
+
+// Copy Values into Ui's frame with room for Capacity rows. Return the first address.
+public function Rules(
+  Ui: Raw.Context;
+  Values: array of D.Rule;
+  Capacity: int32
+): cpointer of N.Rule;
+begin
+  const Data: cpointer of N.Rule := Space(Ui, cast Capacity as int64);
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Rule := Values[J];
+    C.Store(
+      C.Offset(Data, J),
+      N.Rule(Depth := V.Depth, Group := V.Group, Any := V.Any, Field := V.Field, Op := V.Op)
+    );
+    discard Copy(
+      RuleText(C.Offset(Data, J)),
+      V.Value,
+      C.ToSize(V.Value.ToUtf8Bytes().Length() + 1)
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Locate a text field at Offset bytes in Data.
+public function AtByte(Data: cpointer of uint8; Offset: int64): N.Text;
+begin
+  return C.Assume(C.Erase(C.Offset(Data, Offset)));
+end function;
+
+// Copy Values into Ui's frame and reserve Capacity header rows. Return the first address.
+public function Pairs(Ui: Raw.Context; Values: array of D.Pair; Capacity: int32): cpointer of uint8;
+begin
+  const Data: cpointer of uint8 := Space(Ui, (cast Capacity as int64) * 322);
+  for J: int64 := 0 to Values.Length() - 1 do
+    const V: D.Pair := Values[J];
+    const P: cpointer of uint8 := C.Offset(Data, J * 322);
+    discard Copy(AtByte(P, 0), V.Key, C.ToSize(V.Key.ToUtf8Bytes().Length() + 1));
+    discard Copy(AtByte(P, 64), V.Value, C.ToSize(V.Value.ToUtf8Bytes().Length() + 1));
+    C.Store(
+      C.Offset(P, 320), if V.Enabled then
+        1
+      else
+        0
+      end if
+    );
+    C.Store(
+      C.Offset(P, 321), if V.Secret then
+        1
+      else
+        0
+      end if
+    );
+  end for;
+
+  return Data;
+end function;
+
+// Copy Count inline pairs from Data into managed rows.
+public function ReadPairs(Data: cpointer of uint8; Count: int32): array of D.Pair;
+begin
+  var Next: array of D.Pair := [];
+  for J: int64 := 0 to (cast Count as int64) - 1 do
+    const P: cpointer of uint8 := C.Offset(Data, J * 322);
+    Next := Next + [
+      D.Pair(
+        Key := C.CopyText(AtByte(P, 0)),
+        Value := C.CopyText(AtByte(P, 64)),
+        Enabled := C.Load(C.Offset(P, 320)) <> 0,
+        Secret := C.Load(C.Offset(P, 321)) <> 0
+      )
+    ];
+  end for;
+
+  return Next;
+end function;
+
+end unit;
+

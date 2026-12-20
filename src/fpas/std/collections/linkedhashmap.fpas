@@ -1,0 +1,358 @@
+// [Documentation](../../../../docs/pascal/std/collections/linkedhashmap.md)
+
+unit Std.Collections.LinkedHashMap;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.LinkedHashMap.Hashing as Hashing;
+uses Std.Collections.LinkedHashMap.Order as Order;
+
+const Vacant: int64 := -1;
+const Deleted: int64 := -2;
+const LeafBits: int64 := 5;
+const RootShift: int64 := 11;
+const SlotLeafSize: int64 := 1 shl LeafBits;
+const SlotMidSize: int64 := 1 shl (RootShift - LeafBits);
+const SlotRootSpan: int64 := 1 shl RootShift;
+const BlankSlotLeaf: array of int64 := array.CreateFilled(SlotLeafSize, Vacant);
+const BlankSlotMid: array of array of int64 := array.CreateFilled(SlotMidSize, BlankSlotLeaf);
+
+// One Equatable key of type K and its associated value of type V.
+public type Entry of (K, V) where K: Equatable = record
+  // Key that identifies this entry.
+  public Key: K;
+  // Value stored for the key.
+  public Value: V;
+end record;
+
+// An insertion-ordered map from Equatable K to non-owning V.
+public type Table of (K, V) where K: Equatable = record is Iterators.Iterable of Entry of (K, V)
+  // Stable hash function for keys of type K.
+  public HashKey: function(Key: K): uint64;
+  // Custom key equivalence, or None for built-in equality.
+  public EqualKey: option of function(Left: K; Right: K): boolean := None;
+  // Paged slots containing insertion indices or markers for vacant and deleted entries.
+  public SlotPages: array of array of array of int64 := [];
+  // Number of addressable slots, zero or a power of two.
+  public Capacity: int64 := 0;
+  // Entries in insertion order. A removed entry leaves a hole until the next rebuild.
+  public OrderEntries: ArrayList.Buffer of option of Entry of (K, V) := ArrayList.Empty();
+  // Number of live entries.
+  public Count: int64 := 0;
+  // Number of slots that hold a live entry or a deletion marker.
+  public Used: int64 := 0;
+
+  // Read the live entries of this snapshot in insertion order.
+  public function Iterate(Self: Table of (K, V)): Iterators.Cursor of Entry of (K, V);
+  begin
+    return Order.Iterate(Self.OrderEntries);
+  end function;
+end record;
+
+// Return an empty K-to-V table. Hash must give equal K keys the same stable hash.
+public function Empty of (K, V)(Hash: escaping function(Key: K): uint64): Table of (K, V);
+where K: Equatable;
+begin
+  return Table(HashKey := Hash);
+end function;
+
+// Return an empty K-to-V table with a custom key equivalence relation.
+// Equal and Hash must be stable. Equal keys must have the same hash.
+public function EmptyWithEquality of (K, V)(
+  Hash: escaping function(Key: K): uint64;
+  Equal: escaping function(Left: K; Right: K): boolean
+): Table of (K, V);
+where K: Equatable;
+begin
+  return Table(HashKey := Hash, EqualKey := Some(Equal));
+end function;
+
+// Return the number of key-value pairs in Items. K is the key type and V is the value type.
+public function Length of (K, V)(Items: Table of (K, V)): int64;
+where K: Equatable;
+begin
+  return Items.Count;
+end function;
+
+// Return a hash of the UTF-8 bytes of Key, including embedded zero bytes.
+public function HashText(Key: string): uint64;
+begin
+  return Hashing.HashText(Key);
+end function;
+
+// Return a hash of the bits of the int64 Key.
+public function HashInt64(Key: int64): uint64;
+begin
+  return Hashing.HashInt64(Key);
+end function;
+
+// Split a slot address into a root index, a page index and an offset within the page.
+function Root(At: int64): int64;
+begin
+  return At shr RootShift;
+end function;
+
+function Page(At: int64): int64;
+begin
+  return (At shr LeafBits) and (SlotMidSize - 1);
+end function;
+
+function Offset(At: int64): int64;
+begin
+  return At and (SlotLeafSize - 1);
+end function;
+
+function ReadSlot(SlotPages: array of array of array of int64; At: int64): int64;
+begin
+  return SlotPages[Root(At)][Page(At)][Offset(At)];
+end function;
+
+// Successive steps of 1, 2, 3, ... visit every slot in a power-of-two table.
+procedure Rebuild of (K, V)(var Items: Table of (K, V); Capacity: int64);
+where K: Equatable;
+begin
+  const Mask: int64 := Capacity - 1;
+  const OldCount: int64 := ArrayList.Length(Items.OrderEntries);
+  const Compact: boolean := OldCount > Items.Count;
+  var OrderEntries: ArrayList.Buffer of option of Entry of (K, V) := if Compact then
+    ArrayList.Empty()
+  else
+    Items.OrderEntries
+  end if;
+
+  var SlotPages: array of array of array of int64 := if Capacity <= SlotRootSpan then
+    [array.CreateFilled((Capacity + SlotLeafSize - 1) shr LeafBits, BlankSlotLeaf)]
+  else
+    array.CreateFilled((Capacity + SlotRootSpan - 1) shr RootShift, BlankSlotMid)
+  end if;
+  for Index: int64 := 0 to OldCount - 1 do
+    const Existing: option of Entry of (K, V) := ArrayList.Get(Items.OrderEntries, Index);
+    case Existing of
+      when Some(const Row: Entry of (K, V)):
+        var SlotIndex: int64 := Index;
+        if Compact then
+          SlotIndex := ArrayList.Length(OrderEntries);
+          ArrayList.Append(var OrderEntries, Existing);
+        end if;
+        var At: int64 := cast (Items.HashKey(Row.Key) and (cast Mask as uint64)) as int64;
+        var Step: int64 := 1;
+        while ReadSlot(SlotPages, At) <> Vacant do
+          At := (At + Step) and Mask;
+          Step := Step + 1;
+        end while;
+
+        SlotPages[Root(At)][Page(At)][Offset(At)] := SlotIndex;
+      when None:
+        null;
+    end case;
+  end for;
+
+  Items := Items with
+    SlotPages := SlotPages;
+    Capacity := Capacity;
+    OrderEntries := OrderEntries;
+    Used := Items.Count;
+  end with;
+end procedure;
+
+// Return the slot of Key, or the bitwise complement of the first reusable slot on a miss.
+// Probe past deleted slots to find an existing equal key before reusing a hole.
+function Locate of (K, V)(Items: Table of (K, V); Key: K): int64;
+where K: Equatable;
+begin
+  if Items.Capacity = 0 then
+    return Vacant;
+  end if;
+
+  const Mask: int64 := Items.Capacity - 1;
+  var At: int64 := cast (Items.HashKey(Key) and (cast Mask as uint64)) as int64;
+  var Step: int64 := 1;
+  var FirstDeleted: int64 := Vacant;
+  while true do
+    const Index: int64 := ReadSlot(Items.SlotPages, At);
+    if Index = Vacant then
+      return not (if FirstDeleted = Vacant then
+        At
+      else
+        FirstDeleted
+      end if);
+    elsif Index = Deleted then
+      if FirstDeleted = Vacant then
+        FirstDeleted := At;
+      end if;
+    else
+      const Stored: K := ArrayList.Get(Items.OrderEntries, Index).Unwrap().Key;
+      const Same: boolean := case Items.EqualKey of
+        when None: Stored = Key;
+        when Some(const Equal: function(Left: K; Right: K): boolean): Equal(Stored, Key);
+      end case;
+      if Same then
+        return At;
+      end if;
+    end if;
+
+    At := (At + Step) and Mask;
+    Step := Step + 1;
+  end while;
+end function;
+
+// Return the value of type V for Key of type K, or None when Key is absent.
+public function TryGet of (K, V)(Items: Table of (K, V); Key: K): option of V;
+where K: Equatable;
+begin
+  if Items.Count = 0 then
+    return None;
+  end if;
+
+  // Fetch the value at the matching probe. Looking up its insertion index again needs
+  // a second page walk for each successful read.
+  const Mask: int64 := Items.Capacity - 1;
+  var At: int64 := cast (Items.HashKey(Key) and (cast Mask as uint64)) as int64;
+  var Step: int64 := 1;
+  while true do
+    const Index: int64 := ReadSlot(Items.SlotPages, At);
+    if Index = Vacant then
+      return None;
+    elsif Index >= 0 then
+      const Row: Entry of (K, V) := ArrayList.Get(Items.OrderEntries, Index).Unwrap();
+      const Same: boolean := case Items.EqualKey of
+        when None: Row.Key = Key;
+        when Some(const Equal: function(Left: K; Right: K): boolean): Equal(Row.Key, Key);
+      end case;
+      if Same then
+        return Some(Row.Value);
+      end if;
+    end if;
+
+    At := (At + Step) and Mask;
+    Step := Step + 1;
+  end while;
+end function;
+
+// Return whether the Equatable Key occurs in Items with value type V.
+public function Contains of (K, V)(Items: Table of (K, V); Key: K): boolean;
+where K: Equatable;
+begin
+  return Locate(Items, Key) >= 0;
+end function;
+
+// Available is the first reusable slot from Locate. A rebuild invalidates it.
+procedure Insert of (K, V)(var Items: Table of (K, V); Key: K; Value: V; Available: int64);
+where K: Equatable;
+begin
+  var At: int64 := Available;
+  const Capacity: int64 := Items.Capacity;
+  var Index: int64 := ArrayList.Length(Items.OrderEntries);
+  if (Items.Used >= Capacity - (Capacity shr 2))
+    or (Index >= Items.Count * 2 + 64) or (Index = ArrayList.MaxLength)
+  then
+    const Next: int64 := if Capacity = 0 then
+      16
+    elsif Items.Count >= (Capacity shr 1) then
+      Capacity * 2
+    else
+      Capacity
+    end if;
+    if Next > ArrayList.MaxLength then
+      panic('Hash map capacity exceeded');
+    end if;
+
+    Rebuild(var Items, Next);
+    At := not Locate(Items, Key);
+    Index := Items.Count;
+  end if;
+
+  if (Items.Used = Items.Count) or (ReadSlot(Items.SlotPages, At) = Vacant) then
+    Items.Used := Items.Used + 1;
+  end if;
+
+  Items.SlotPages[Root(At)][Page(At)][Offset(At)] := Index;
+  ArrayList.Append(var Items.OrderEntries, Some(Entry(Key := Key, Value := Value)));
+  Items.Count := Items.Count + 1;
+end procedure;
+
+// Associate Key of type K with Value of type V. An existing key keeps its position.
+public procedure Set of (K, V)(var Items: Table of (K, V); Key: K; Value: V);
+where K: Equatable;
+begin
+  const Slot: int64 := Locate(Items, Key);
+  if Slot < 0 then
+    Insert(var Items, Key, Value, not Slot);
+    return;
+  end if;
+
+  const Index: int64 := ReadSlot(Items.SlotPages, Slot);
+  const Stored: K := ArrayList.Get(Items.OrderEntries, Index).Unwrap().Key;
+  ArrayList.Set(var Items.OrderEntries, Index, Some(Entry(Key := Stored, Value := Value)));
+end procedure;
+
+// Insert Key and Value in the K-to-V table when the key is absent.
+// Return the existing value, or None when inserted.
+public function PutIfAbsent of (K, V)(var Items: Table of (K, V); Key: K; Value: V): option of V;
+where K: Equatable;
+begin
+  const Slot: int64 := Locate(Items, Key);
+  if Slot < 0 then
+    Insert(var Items, Key, Value, not Slot);
+    return None;
+  end if;
+
+  const Index: int64 := ReadSlot(Items.SlotPages, Slot);
+  return Some(ArrayList.Get(Items.OrderEntries, Index).Unwrap().Value);
+end function;
+
+// Return the value for Key. Call Compute and insert its result when the key is absent.
+public function ComputeIfAbsent of (K, V)(
+  var Items: Table of (K, V);
+  Key: K;
+  Compute: function(Key: K): V
+): V;
+where K: Equatable;
+begin
+  case TryGet(Items, Key) of
+    when Some(const Value: V):
+      return Value;
+    when None:
+      const Value: V := Compute(Key);
+      Set(var Items, Key, Value);
+      return Value;
+  end case;
+end function;
+
+// Remove Key of type K and its value of type V from Items. Return true when removed.
+public function Remove of (K, V)(var Items: Table of (K, V); Key: K): boolean;
+where K: Equatable;
+begin
+  const Slot: int64 := Locate(Items, Key);
+  if Slot < 0 then
+    return false;
+  end if;
+
+  const Index: int64 := ReadSlot(Items.SlotPages, Slot);
+  Items.SlotPages[Root(Slot)][Page(Slot)][Offset(Slot)] := Deleted;
+  ArrayList.Set(var Items.OrderEntries, Index, None);
+  Items.Count := Items.Count - 1;
+  return true;
+end function;
+
+// Return the K-to-V pairs in Items in insertion order.
+public function Entries of (K, V)(Items: Table of (K, V)): array of Entry of (K, V);
+where K: Equatable;
+begin
+  return Order.Entries(Items.OrderEntries, Items.Count);
+end function;
+
+// Fold the live K-to-V entries in insertion order. Combine updates A, starting at Initial.
+// Return Initial when Items is empty.
+public function Fold of (K, V, A)(
+  Items: Table of (K, V);
+  Initial: A;
+  Combine: function(State: A; Item: Entry of (K, V)): A
+): A;
+where K: Equatable;
+begin
+  return Order.Fold(Items.OrderEntries, Initial, Combine);
+end function;
+
+end unit;
+

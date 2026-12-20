@@ -1,0 +1,384 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.Specialize;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Format as Format;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.Verify as SsaVerify;
+uses Runtime.Memory as Mem;
+
+const MaxCalleeOps: int64 := 400;
+const MaxCalleeBlocks: int64 := 48;
+const MaxSpecializations: int64 := 128;
+const MaxSpecParams: int64 := 16;
+
+// Module-wide specialization output, appending cloned routines after the original routines.
+public type Module = record
+  public Graphs: array of Ssa.Graph := [];
+  public HasGraph: array of boolean := [];
+  public OriginalRoutine: array of uint64 := [];
+  public CallCounts: array of int64 := [];
+  public SpecCount: int64 := 0;
+end record;
+
+type CalleeInfo = record
+  public CallMask: uint64;
+  public OnlyCalledMask: uint64;
+  public ParamVals: array of int64;
+end record;
+
+function AnalyzeCallee(Graph: Ssa.Graph): CalleeInfo;
+begin
+  if Graph.Runtime or Graph.Debugging or (Graph.CaptureCount <> 0)
+    or (Graph.ParameterCount <= 0) or (Graph.ParameterCount > MaxSpecParams)
+    or (Graph.Blocks.Length() = 0) or (Graph.Blocks.Length() > MaxCalleeBlocks)
+    or (Flow.TotalOps(Graph) > MaxCalleeOps)
+  then
+    return CalleeInfo(CallMask := 0, OnlyCalledMask := 0, ParamVals := []);
+  end if;
+
+  const PCount: int64 := Graph.ParameterCount;
+  var ParamVals: array of int64 := array.CreateFilled(PCount, -1);
+  var EntryCursor: int64 := 0;
+  for P: int64 := 0 to PCount - 1 do
+    if Graph.EntrySlots[P] < 0 then
+      ParamVals[P] := Graph.Blocks[0].Parameters[EntryCursor];
+      EntryCursor := EntryCursor + 1;
+    end if;
+  end for;
+
+  const N: int64 := Graph.ValueTypes.Length();
+  const ValToParam: Mem.Address := Scratch.NewIdx(N);
+  for P: int64 := 0 to PCount - 1 do
+    if ParamVals[P] >= 0 then
+      Scratch.SetIdx(ValToParam, ParamVals[P], P);
+    end if;
+  end for;
+
+  var TotalUses: array of int64 := array.CreateFilled(PCount, 0);
+  var CallUses: array of int64 := array.CreateFilled(PCount, 0);
+  for Body: Ssa.Block in Graph.Blocks do
+    if Body.Operand >= 0 then
+      const P: int64 := Scratch.GetIdx(ValToParam, Body.Operand);
+      if P >= 0 then
+        TotalUses[P] := TotalUses[P] + 1;
+      end if;
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      for Arg: int64 in Edge.Arguments do
+        const P: int64 := Scratch.GetIdx(ValToParam, Arg);
+        if P >= 0 then
+          TotalUses[P] := TotalUses[P] + 1;
+        end if;
+      end for;
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.CallValue) and (Step.Inputs.Length() >= 1) then
+        const CalleeP: int64 := Scratch.GetIdx(ValToParam, Step.Inputs[0]);
+        if CalleeP >= 0 then
+          TotalUses[CalleeP] := TotalUses[CalleeP] + 1;
+          CallUses[CalleeP] := CallUses[CalleeP] + 1;
+        end if;
+
+        for K: int64 := 1 to Step.Inputs.Length() - 1 do
+          const ArgP: int64 := Scratch.GetIdx(ValToParam, Step.Inputs[K]);
+          if ArgP >= 0 then
+            TotalUses[ArgP] := TotalUses[ArgP] + 1;
+          end if;
+        end for;
+      else
+        for Id: int64 in Step.Inputs do
+          const P: int64 := Scratch.GetIdx(ValToParam, Id);
+          if P >= 0 then
+            TotalUses[P] := TotalUses[P] + 1;
+          end if;
+        end for;
+      end if;
+    end for;
+  end for;
+
+  Scratch.Free(ValToParam);
+  var CallMask: uint64 := 0;
+  var OnlyCalledMask: uint64 := 0;
+  for P: int64 := 0 to PCount - 1 do
+    if CallUses[P] > 0 then
+      const Bit: uint64 := cast 1 as uint64 shl cast P as uint64;
+      CallMask := CallMask or Bit;
+      if CallUses[P] = TotalUses[P] then
+        OnlyCalledMask := OnlyCalledMask or Bit;
+      end if;
+    end if;
+  end for;
+
+  return CalleeInfo(CallMask := CallMask, OnlyCalledMask := OnlyCalledMask, ParamVals := ParamVals);
+end function;
+
+function CloneSpecialized(Source: Ssa.Graph; Info: CalleeInfo; Targets: array of int64): Ssa.Graph;
+begin
+  const N: int64 := Source.ValueTypes.Length();
+  const ValTarget: Mem.Address := Scratch.NewIdx(N);
+  for P: int64 := 0 to Targets.Length() - 1 do
+    if (Targets[P] >= 0) and (Info.ParamVals[P] >= 0) then
+      Scratch.SetIdx(ValTarget, Info.ParamVals[P], Targets[P]);
+    end if;
+  end for;
+
+  var Out: Ssa.Graph := Source;
+  for B: int64 := 0 to Out.Blocks.Length() - 1 do
+    var Body: Ssa.Block := Out.Blocks[B];
+    var ChangedBlock: boolean := false;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if (Step.Kind = Op.CallValue) and (Step.Inputs.Length() >= 1) then
+        const TargetFn: int64 := Scratch.GetIdx(ValTarget, Step.Inputs[0]);
+        if TargetFn >= 0 then
+          Body.Operations[I] := Ssa.Instruction(
+            Kind := Op.Call,
+            Destination := Step.Destination,
+            Inputs := Flow.DropFirst(Step.Inputs),
+            Aux0 := cast TargetFn as uint64,
+            Pc := Step.Pc
+          );
+          ChangedBlock := true;
+        end if;
+      end if;
+    end for;
+
+    if ChangedBlock then
+      Out.Blocks[B] := Body;
+    end if;
+  end for;
+
+  Scratch.Free(ValTarget);
+
+  var NewTypes: array of uint64 := [];
+  var NewRoles: array of uint64 := [];
+  var NewSlots: array of int64 := [];
+  var NewParams: array of int64 := [];
+  var EntryCursor: int64 := 0;
+  for P: int64 := 0 to Source.ParameterCount - 1 do
+    const Bit: uint64 := cast 1 as uint64 shl cast P as uint64;
+    const Drop: boolean := (Targets[
+      P
+    ] >= 0) and ((Info.OnlyCalledMask and Bit) <> cast 0 as uint64);
+    if Source.EntrySlots[P] < 0 then
+      const ParamId: int64 := Source.Blocks[0].Parameters[EntryCursor];
+      EntryCursor := EntryCursor + 1;
+      if not Drop then
+        NewTypes := NewTypes + [Source.EntryTypes[P]];
+        NewRoles := NewRoles + [Source.EntryRoles[P]];
+        NewSlots := NewSlots + [Source.EntrySlots[P]];
+        NewParams := NewParams + [ParamId];
+      end if;
+    elsif not Drop then
+      NewTypes := NewTypes + [Source.EntryTypes[P]];
+      NewRoles := NewRoles + [Source.EntryRoles[P]];
+      NewSlots := NewSlots + [Source.EntrySlots[P]];
+    end if;
+  end for;
+
+  Out.ParameterCount := NewTypes.Length();
+  Out.EntryTypes := NewTypes;
+  Out.EntryRoles := NewRoles;
+  Out.EntrySlots := NewSlots;
+  var EntryBlock: Ssa.Block := Out.Blocks[0];
+  EntryBlock.Parameters := NewParams;
+  Out.Blocks[0] := EntryBlock;
+  return Dce.Optimize(Out);
+end function;
+
+function BuildKey(CalleeId: int64; Targets: array of int64): string;
+begin
+  var Key: string := Format.Int64(CalleeId, Format.Radix.Decimal);
+  for P: int64 := 0 to Targets.Length() - 1 do
+    if Targets[P] >= 0 then
+      Key := Key + ':' + Format.Int64(P, Format.Radix.Decimal) + '=' + Format.Int64(
+        Targets[P],
+        Format.Radix.Decimal
+      );
+    end if;
+  end for;
+
+  return Key;
+end function;
+
+// Specialize higher-order routines at call sites passing known zero-capture closures.
+// Cloned routines are appended after index FnCount - 1 with their OriginalRoutine preserved.
+public function Optimize(
+  EntryId: uint64;
+  Graphs: array of Ssa.Graph;
+  HasGraph: array of boolean;
+  CallCounts: array of int64
+): Module;
+begin
+  const FnCount: int64 := Graphs.Length();
+  var InfoVec: ArrayList.Buffer of CalleeInfo := ArrayList.Empty();
+  var AnyCandidate: boolean := false;
+  for I: int64 := 0 to FnCount - 1 do
+    if HasGraph[I] and (cast I as uint64 <> EntryId) then
+      const Info: CalleeInfo := AnalyzeCallee(Graphs[I]);
+      if Info.CallMask <> cast 0 as uint64 then
+        AnyCandidate := true;
+      end if;
+
+      ArrayList.Append(var InfoVec, Info);
+    else
+      ArrayList.Append(
+        var InfoVec,
+        CalleeInfo(CallMask := 0, OnlyCalledMask := 0, ParamVals := [])
+      );
+    end if;
+  end for;
+
+  var OrigVec: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  for I: int64 := 0 to FnCount - 1 do
+    ArrayList.Append(var OrigVec, cast I as uint64);
+  end for;
+
+  if not AnyCandidate then
+    return Module(
+      Graphs := Graphs,
+      HasGraph := HasGraph,
+      OriginalRoutine := ArrayList.Finish(OrigVec),
+      CallCounts := CallCounts,
+      SpecCount := 0
+    );
+  end if;
+
+  const Infos: array of CalleeInfo := ArrayList.Finish(InfoVec);
+  var OutGraphs: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
+  var OutHas: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var OutCounts: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for I: int64 := 0 to FnCount - 1 do
+    ArrayList.Append(var OutGraphs, Graphs[I]);
+    ArrayList.Append(var OutHas, HasGraph[I]);
+    ArrayList.Append(var OutCounts, CallCounts[I]);
+  end for;
+
+  var Cache: dict of string to int64 := [:];
+  var SpecCount: int64 := 0;
+  for C: int64 := 0 to FnCount - 1 do
+    if not HasGraph[C] or Graphs[C].Runtime or Graphs[C].Debugging then
+      continue;
+    end if;
+    var Caller: Ssa.Graph := ArrayList.Get(OutGraphs, C);
+    const D: Flow.DefTable := Flow.BuildDefs(Caller);
+    var CallerChanged: boolean := false;
+    for B: int64 := 0 to Caller.Blocks.Length() - 1 do
+      var Body: Ssa.Block := Caller.Blocks[B];
+      var BlockChanged: boolean := false;
+      for I: int64 := 0 to Body.Operations.Length() - 1 do
+        const Step: Ssa.Instruction := Body.Operations[I];
+        if Step.Kind <> Op.Call then
+          continue;
+        end if;
+        const CalleeId: int64 := cast Step.Aux0 as int64;
+        if (CalleeId < 0) or (CalleeId >= FnCount) then
+          continue;
+        end if;
+        const Info: CalleeInfo := Infos[CalleeId];
+        if (Info.CallMask = cast 0 as uint64)
+          or (Step.Inputs.Length() <> Graphs[CalleeId].ParameterCount)
+        then
+          continue;
+        end if;
+
+        var Targets: array of int64 := array.CreateFilled(Step.Inputs.Length(), -1);
+        var BoundCount: int64 := 0;
+        for P: int64 := 0 to Step.Inputs.Length() - 1 do
+          const Bit: uint64 := cast 1 as uint64 shl cast P as uint64;
+          if (Info.CallMask and Bit) = cast 0 as uint64 then
+            continue;
+          end if;
+          const ArgId: int64 := Flow.Origin(Caller, D, Step.Inputs[P]);
+          if (ArgId < 0) or not Flow.HasDef(D, ArgId) then
+            continue;
+          end if;
+          const Def: Ssa.Instruction := Flow.GetDef(Caller, D, ArgId);
+          if (Def.Kind = Op.MakeClosure) and (Def.Inputs.Length() = 0)
+            and (cast Def.Aux0 as int64 <> CalleeId)
+          then
+            Targets[P] := cast Def.Aux0 as int64;
+            BoundCount := BoundCount + 1;
+          end if;
+        end for;
+
+        if BoundCount = 0 then
+          continue;
+        end if;
+
+        const Key: string := BuildKey(CalleeId, Targets);
+        var SpecId: int64 := -1;
+        if Key in Cache then
+          SpecId := Cache[Key];
+        elsif SpecCount < MaxSpecializations then
+          const Cloned: Ssa.Graph := CloneSpecialized(Graphs[CalleeId], Info, Targets);
+          if SsaVerify.Check(Cloned) = '' then
+            SpecId := FnCount + SpecCount;
+            SpecCount := SpecCount + 1;
+            Cache[Key] := SpecId;
+            ArrayList.Append(var OutGraphs, Cloned);
+            ArrayList.Append(var OutHas, true);
+            ArrayList.Append(var OrigVec, cast CalleeId as uint64);
+            for P: int64 := 0 to Targets.Length() - 1 do
+              if (Targets[P] >= 0) and (Targets[P] < FnCount) then
+                const Bumped: int64 := ArrayList.Get(OutCounts, Targets[P]) + 2;
+                ArrayList.Set(var OutCounts, Targets[P], Bumped);
+              end if;
+            end for;
+          end if;
+        end if;
+
+        if SpecId >= 0 then
+          var NewInputs: array of int64 := [];
+          for P: int64 := 0 to Step.Inputs.Length() - 1 do
+            const Bit: uint64 := cast 1 as uint64 shl cast P as uint64;
+            const Dropped: boolean := (Targets[P] >= 0)
+              and ((Info.OnlyCalledMask and Bit) <> cast 0 as uint64);
+            if not Dropped then
+              NewInputs := NewInputs + [Step.Inputs[P]];
+            end if;
+          end for;
+
+          Body.Operations[I] := Ssa.Instruction(
+            Kind := Op.Call,
+            Destination := Step.Destination,
+            Inputs := NewInputs,
+            Aux0 := cast SpecId as uint64,
+            Pc := Step.Pc
+          );
+          BlockChanged := true;
+          CallerChanged := true;
+        end if;
+      end for;
+
+      if BlockChanged then
+        Caller.Blocks[B] := Body;
+      end if;
+    end for;
+
+    Flow.FreeDefs(D);
+    if CallerChanged then
+      ArrayList.Set(var OutGraphs, C, Dce.Optimize(Caller));
+    end if;
+  end for;
+
+  return Module(
+    Graphs := ArrayList.Finish(OutGraphs),
+    HasGraph := ArrayList.Finish(OutHas),
+    OriginalRoutine := ArrayList.Finish(OrigVec),
+    CallCounts := ArrayList.Finish(OutCounts),
+    SpecCount := SpecCount
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,469 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Query.DiagnosticCodes;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as S;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Registry: string := 'src/fpas/compiler/compiler/source/diagnosticcodes.fpas';
+const Messages: string := 'src/fpas/runtime/native/runtime/diagnostics/messages.fpas';
+const Header: string := 'src/bootstrap/diagnostic_codes.h';
+
+type Catalog = record
+  public Names: dict of string to string := [:];
+  public Codes: dict of string to string := [:];
+  public Used: dict of string to boolean := [:];
+  public Help: dict of string to boolean := [:];
+  public Documented: dict of string to boolean := [:];
+  public Tested: dict of string to boolean := [:];
+end record;
+
+function Read(Path: string): string;
+begin
+  return File.ReadText(Harness.Join(Harness.Repository(), Path)).Unwrap();
+end function;
+
+function IsCode(Value: string): boolean;
+begin
+  if Value.Length() <> 6 then
+    return false;
+  end if;
+  const Start: int64 := if S.StartsWith(Value, 'CLI') then
+    3
+  else
+    2
+  end if;
+  if (Start = 2) and not S.StartsWith(Value, 'FP') then
+    return false;
+  end if;
+
+  for I: int64 := Start to 5 do
+    if (Value[I] < '0') or (Value[I] > '9') then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Definitions(): Catalog;
+begin
+  var Data: Catalog := Catalog();
+  for Line: string in S.Split(S.Replace(Read(Registry), #13, ''), #10) do
+    if not S.StartsWith(Line, 'public const ') then
+      continue;
+    end if;
+    const Parts: array of string := S.Split(Line, ' ');
+    const Name: string := S.TrimCharacters(Parts[2], ':');
+    const Value: string := S.TrimCharacters(Parts[5], ''';');
+    if Name in Data.Names then
+      Assert.Fail('Duplicate constant ' + Name);
+    end if;
+
+    if Parts[3] = 'int64' then
+      const Base: string := S.Slice(Name, 0, Name.Length() - 6);
+      if not S.EndsWith(
+        Name,
+        'Number'
+      ) or not (Base in Data.Names) or (Data.Names[Base] <> 'FP' + Value)
+      then
+        Assert.Fail('Native number differs from its diagnostic code: ' + Name);
+      end if;
+
+      Data.Names[Name] := 'FP' + Value;
+    else
+      if not IsCode(Value) or (Value in Data.Codes) then
+        Assert.Fail('Invalid or duplicate diagnostic code: ' + Value);
+      end if;
+
+      Data.Names[Name] := Value;
+      Data.Codes[Value] := Name;
+    end if;
+  end for;
+
+  return Data;
+end function;
+
+procedure CheckTable(var Data: Catalog; Page: string; Prefix: string);
+begin
+  for Line: string in S.Split(Read('docs/pascal/program-structure/' + Page), #10) do
+    if S.StartsWith(Line, '| `' + Prefix) then
+      const Code: string := S.Split(Line, '`')[1];
+      if not (Code in Data.Codes) or (Code in Data.Documented) then
+        Assert.Fail(Page + ': unknown or duplicate code ' + Code);
+      end if;
+
+      Data.Documented[Code] := true;
+    end if;
+  end for;
+end procedure;
+
+procedure CheckLiteral(var Data: Catalog; Path: string; Value: string);
+begin
+  if not ('FP' in Value) and not ('CLI' in Value) then
+    return;
+  end if;
+
+  for I: int64 := 0 to Value.Length() - 6 do
+    if (Value[I] <> 'F') and (Value[I] <> 'C') then
+      continue;
+    end if;
+    const Code: string := S.Slice(Value, I, 6);
+    if not IsCode(Code) then
+      continue;
+    end if;
+
+    if not (Code in Data.Codes) then
+      Assert.Fail(Path + ': undefined code ' + Code);
+    end if;
+
+    if Path = Messages then
+      Data.Used[Code] := true;
+    elsif Path <> Header then
+      Assert.Fail(Path + ': replace ' + Code + ' with Codes.' + Data.Codes[Code]);
+    end if;
+  end for;
+end procedure;
+
+// The scanner skips comments. Only a constant reference outside the help catalog counts as use.
+procedure Inspect(var Data: Catalog; Path: string; Text: string);
+begin
+  if not ('FP' in Text) and not ('CLI' in Text) and not ('DiagnosticCodes' in Text) then
+    return;
+  end if;
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Doc: Directives.Document := Directives.Document(
+    Path := Path,
+    Text := Bytes,
+    Tokens := Bytes
+  );
+  const InHelp: boolean := '/cli/docs/' in Path;
+  const ImportsCodes: boolean := 'uses Compiler.Source.DiagnosticCodes as Codes;' in Text;
+  var At: int64 := 0;
+  var Prior: string := '';
+  while At < Bytes.Length() do
+    const Item: Tokens.Token := Tokens.Read(Doc, At);
+    if Item.Past <= At then
+      Assert.Fail('Cannot scan ' + Path);
+    end if;
+
+    At := Item.Past;
+    if Item.Tag = Tokens.Kind.Text then
+      CheckLiteral(var Data, Path, Utf8.DecodeSlice(Bytes, Item.At, Item.Past - Item.At).Unwrap());
+    elsif ImportsCodes and (Item.Word = 'Codes') then
+      const Dot: Tokens.Token := Tokens.Read(Doc, At);
+      if Dot.Word = '.' then
+        const Member: Tokens.Token := Tokens.Read(Doc, Dot.Past);
+        if not (Member.Word in Data.Names) then
+          Assert.Fail(Path + ': unknown code ' + Member.Word);
+        end if;
+        const Code: string := Data.Names[Member.Word];
+        if not InHelp then
+          Data.Used[Code] := true;
+        elsif Prior = 'when' then
+          if Code in Data.Help then
+            Assert.Fail('Duplicate help for ' + Code);
+          end if;
+
+          Data.Help[Code] := true;
+        end if;
+      end if;
+    end if;
+
+    Prior := Item.Word;
+  end while;
+end procedure;
+
+// Recognize diagnostic expectations, including CLI labels, JSON fields and runtime prefixes.
+function ExpectedCode(Literal: string): string;
+begin
+  for Prefix: string in ['''', '''error[', '''"code":"', '''"usageCode":"', '''fpas-native: '] do
+    const Start: int64 := Prefix.Length();
+    if S.StartsWith(Literal, Prefix) and (Literal.Length() > Start + 6) then
+      const Code: string := S.Slice(Literal, Start, 6);
+      if IsCode(Code) and (S.Slice(Literal, Start + 6, 1) in ['''', ':', ']', '"']) then
+        return Code;
+      end if;
+    end if;
+  end for;
+
+  for Piece: string in S.Split(Literal, ': ') do
+    if IsCode(Piece) then
+      return Piece;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+// Only inspect expectation arguments. Source strings, help examples and comments are not tests.
+function ExpectedArgument(Name: string): int64;
+begin
+  return case Name of
+    when 'Equal', 'ContainsText': 1;
+    when 'RejectSource', 'RejectFixture', 'RejectStatements', 'RejectDeclarations', 'ExpectText', 'ExpectReport': 2;
+    when 'Reject', 'ExpectCode': 3;
+    when 'CompileAndRun', 'RunSource': 4;
+    when 'Run': 6;
+    else 0;
+  end case;
+end function;
+
+procedure InspectTests(var Data: Catalog; Path: string; Text: string);
+begin
+  if not ('FP' in Text) and not ('CLI' in Text) then
+    return;
+  end if;
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Doc: Directives.Document := Directives.Document(
+    Path := Path,
+    Text := Bytes,
+    Tokens := Bytes
+  );
+  var At: int64 := 0;
+  var Prior: string := '';
+  var InTest: boolean := false;
+  var Rows: dict of int64 to array of string := [:];
+  var Parameters: dict of string to int64 := [:];
+  var Signature: boolean := false;
+  var Qualifier: string := '';
+  var Depth: int64 := 0;
+  var Argument: int64 := 1;
+  var Expected: int64 := 0;
+  var Inline: boolean := false;
+  while At < Bytes.Length() do
+    const Item: Tokens.Token := Tokens.Read(Doc, At);
+    if Item.Past <= At then
+      Assert.Fail('Cannot scan ' + Path);
+    end if;
+
+    At := Item.Past;
+    const Word: string := Item.Word;
+    if Word = '@' then
+      const Alias: Tokens.Token := Tokens.Read(Doc, At);
+      const Dot: Tokens.Token := Tokens.Read(Doc, Alias.Past);
+      const Marker: Tokens.Token := Tokens.Read(Doc, Dot.Past);
+      if (Alias.Word = 'Test') and (Dot.Word = '.') and (Marker.Word in ['Fact', 'Theory']) then
+        InTest := true;
+        Rows := [:];
+        Parameters := [:];
+      end if;
+    elsif (Prior = 'end') and (Word = 'procedure') then
+      InTest := false;
+    elsif InTest then
+      if (Word = 'procedure') and (Depth = 0) then
+        Signature := true;
+      elsif Signature and (Word = ')') and (Depth = 1) then
+        Signature := false;
+      elsif Signature and (Word = ':') and (Depth = 1) then
+        Parameters[Prior] := Argument;
+      end if;
+
+      if (Word = '(') or (Word = '[') then
+        if Depth = 0 then
+          Expected := ExpectedArgument(Prior);
+          if (Qualifier = 'Stress') and (Prior = 'Run') then
+            Expected := 5;
+          end if;
+
+          Inline := Prior = 'InlineData';
+          Argument := 1;
+        end if;
+
+        Depth := Depth + 1;
+      elsif (Word = ')') or (Word = ']') then
+        Depth := Depth - 1;
+      elsif (Depth = 1) and ((Word = ',') or (Signature and (Word = ';'))) then
+        Argument := Argument + 1;
+      elsif (Depth > 0) and ((Expected = Argument) or (Inline and (Argument > 1))) then
+        if Item.Tag = Tokens.Kind.Text then
+          const Code: string := ExpectedCode(
+            Utf8.DecodeSlice(Bytes, Item.At, Item.Past - Item.At).Unwrap()
+          );
+          if Code <> '' then
+            if Inline then
+              if not (Argument in Rows) then
+                Rows[Argument] := [];
+              end if;
+
+              Rows[Argument] := Rows[Argument] + [Code];
+            else
+              Data.Tested[Code] := true;
+            end if;
+          end if;
+        elsif not Inline and (Word in Parameters) and (Parameters[Word] in Rows) then
+          for Row: string in Rows[Parameters[Word]] do
+            Data.Tested[Row] := true;
+          end for;
+        end if;
+      end if;
+    end if;
+
+    if Word = '.' then
+      Qualifier := Prior;
+    elsif Prior <> '.' then
+      Qualifier := '';
+    end if;
+
+    Prior := Word;
+  end while;
+end procedure;
+
+@Test.Fact
+procedure EveryCodeHasANegativeTest();
+begin
+  var Data: Catalog := Definitions();
+  Scan(var Data, 'tests/fpas/compiler/conformance');
+  Scan(var Data, 'tests/native');
+  var Missing: string := '';
+  for Code: string in Data.Codes do
+    if not (Code in Data.Tested) then
+      Missing := Missing + ' ' + Code;
+    end if;
+  end for;
+
+  if Missing <> '' then
+    Assert.Fail(
+      'Missing negative tests for:' + Missing +
+      '. Assert the emitted code in a rejection or runtime test.'
+    );
+  end if;
+end procedure;
+
+@Test.Fact
+procedure OnlyDiagnosticExpectationsCount();
+begin
+  var Data: Catalog := Catalog();
+  InspectTests(
+    var Data, 'example.fpas',
+    'procedure Helper(); begin Harness.RejectSource(S, [''FP9000'']); end procedure;'#10
+    '@Test.Fact procedure A(); begin'#10
+    '// Harness.RejectSource(S, [''FP9001'']);'#10
+    'Harness.RejectSource(''FP9002'', [''FP9003: expected'']);'#10
+    'Assert.DoesNotContainText(''FP9004'', Output); end procedure;'#10
+    '@Test.Theory @Test.InlineData(''source'', ''FP9005'', ''FP9006'')'#10
+    'procedure B(Input: string; Expected: string; Unused: string); begin'#10
+    'Harness.RejectSource(Input, [Expected]); end procedure;'
+  );
+
+  Assert.Equal(2, Data.Tested.Length());
+  Assert.IsTrue('FP9003' in Data.Tested);
+  Assert.IsTrue('FP9005' in Data.Tested);
+end procedure;
+
+procedure Scan(var Data: Catalog; Root: string);
+begin
+  using const Listing: Dir.Cursor := Dir.OpenTree(
+    Harness.Join(Harness.Repository(), Root)
+  ).Unwrap();
+  while true do
+    case Dir.Next(Listing).Unwrap() of
+      when None:
+        break;
+      when Some(const Entry: Dir.Entry):
+        if Entry.Kind <> Fs.EntryKind.RegularFile then
+          continue;
+        end if;
+        const Path: string := Root + '/' + S.Replace(Entry.RelativePath, #92, '/');
+        if S.EndsWith(Path, '.fpas') and (Path <> Registry) then
+          if S.StartsWith(Root, 'tests/') then
+            if not ('/query/doc' in Path) and not S.EndsWith(
+              Path,
+              '/query/diagnosticcodes.fpas'
+            )
+            then
+              InspectTests(var Data, Path, File.ReadText(Entry.Path).Unwrap());
+            end if;
+          else
+            Inspect(var Data, Path, File.ReadText(Entry.Path).Unwrap());
+          end if;
+        elsif S.EndsWith(Path, '.c') or S.EndsWith(Path, '.h') then
+          for Line: string in S.Split(File.ReadText(Entry.Path).Unwrap(), #10) do
+            if '"' in Line then
+              CheckLiteral(var Data, Path, Line);
+            end if;
+          end for;
+        end if;
+    end case;
+  end while;
+end procedure;
+
+@Test.Fact
+procedure HelpAndCommentsAreNotProductionUses();
+begin
+  var Data: Catalog := Definitions();
+  const Body: string := 'uses Compiler.Source.DiagnosticCodes as Codes;'#10 +
+    '// Codes.Panic'#10'when Codes.ContractFailure: null;';
+  Inspect(var Data, 'compiler/cli/docs/example.fpas', Body);
+  Assert.IsTrue(Codes.ContractFailure in Data.Help);
+  Assert.IsTrue(Data.Used.Length() = 0);
+  Inspect(var Data, 'compiler/example.fpas', Body);
+  Assert.IsTrue(Codes.ContractFailure in Data.Used);
+  Assert.IsTrue(not (Codes.Panic in Data.Used));
+end procedure;
+
+procedure CheckNumber(Code: string; Name: string);
+begin
+  Assert.ContainsText(Name + ' = ' + S.Slice(Code, 2, 4), Read('src/bootstrap/ir/program.h'));
+end procedure;
+
+@Test.Fact
+procedure NativeNumbersMatch();
+begin
+  CheckNumber(Codes.InvalidValue, 'FPAS_NUMERIC_FAILURE');
+  CheckNumber(Codes.NativeBorrow, 'FPAS_BORROW_CONFLICT');
+  CheckNumber(Codes.Panic, 'FPAS_PANIC');
+  CheckNumber(Codes.ContractFailure, 'FPAS_CONTRACT_FAILURE');
+  CheckNumber(Codes.AssertionFailure, 'FPAS_ASSERTION_FAILURE');
+  CheckNumber(Codes.LoadLibrary, 'FPAS_UNAVAILABLE_HOST');
+  CheckNumber(Codes.NativeValue, 'FPAS_INVALID_VALUE');
+  const Data: Catalog := Definitions();
+  const Source: string := S.Replace(Read(Messages), #13, '');
+  for Code: string in [Codes.Panic, Codes.AssertionFailure, Codes.StackOverflow] do
+    Assert.ContainsText(
+      Data.Codes[Code] + 'Number(): uint64;'#10'begin'#10'  return cast ' + S.Slice(
+        Code,
+        2,
+        4
+      ) + ' as uint64;',
+      Source
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CodesAgreeAcrossSourcesAndGuides();
+begin
+  var Data: Catalog := Definitions();
+  CheckTable(var Data, 'diagnostics.md', 'FP');
+  CheckTable(var Data, 'cli.md', 'CLI');
+  Scan(var Data, 'src/fpas/compiler');
+  Scan(var Data, 'src/fpas/runtime');
+  Scan(var Data, 'src/bootstrap');
+  for Code: string in Data.Codes do
+    if not (Code in Data.Used) then
+      Assert.Fail('Unused diagnostic: ' + Code);
+    end if;
+
+    if not (Code in Data.Documented) then
+      Assert.Fail('Missing handbook entry: ' + Code);
+    end if;
+
+    if S.StartsWith(Code, 'FP') and not (Code in Data.Help) then
+      Assert.Fail('Missing offline help: ' + Code);
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

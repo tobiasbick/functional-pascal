@@ -1,0 +1,103 @@
+// [Documentation](../README.md#dialogs)
+
+unit Tests.Dialogs;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Gallery.Pages.Dialogs.State as D;
+uses Gallery.Pages.Dialogs.Update as Dialogs;
+
+const Plain: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+
+function Send(S: D.State; Input: Console.Event): D.State;
+begin
+  const Action: D.Message := Dialogs.InputFor(S, Dialogs.Focus(S), Input).Unwrap();
+  return Dialogs.Update(S, Action);
+end function;
+
+function Press(S: D.State; Key: Console.Key): D.State;
+begin
+  return Send(S, Console.Event.KeyPressed(Key, Plain));
+end function;
+
+@Test.Fact
+procedure CancelAndReopenIgnoreLateFolderReads();
+begin
+  const Browse: D.Message := D.Message.Show(D.Kind.Browse);
+  const First: D.State := Dialogs.Update(D.State(), Browse);
+  const Late: D.Message := D.Message.Loaded(First.Request, 'old', '.', Some(['old.txt']));
+  const Cancelled: D.State := Press(First, Console.Key.Escape);
+  Assert.IsFalse(Dialogs.IsEditing(Cancelled));
+  Assert.Equal('choose', Dialogs.Focus(Cancelled));
+  Assert.Equal(Cancelled, Dialogs.Update(Cancelled, Late));
+
+  const Reopened: D.State := Dialogs.Update(Cancelled, Browse);
+  Assert.IsTrue(Reopened.Request > First.Request);
+  Assert.Equal(Reopened, Dialogs.Update(Reopened, Late));
+  const Failed: D.State := Dialogs.Update(
+    Reopened,
+    D.Message.Loaded(Reopened.Request, 'failed', '.', None)
+  );
+  Assert.IsTrue(Failed.Failed);
+  Assert.Equal(Failed, Press(Failed, Console.Key.F2));
+
+  const Parent: D.State := Press(Failed, Console.Key.Backspace);
+  Assert.IsTrue(Parent.Loading);
+  Assert.Equal('.', Parent.Folder);
+  const Empty: D.State := Dialogs.Update(
+    Parent,
+    D.Message.Loaded(Parent.Request, 'empty', '.', Some([]))
+  );
+  Assert.Equal('empty', Press(Empty, Console.Key.F2).Chosen);
+end procedure;
+
+@Test.Fact
+procedure OpenFolderAndSelectFile();
+begin
+  const Browser: D.State := Dialogs.Update(D.State(), D.Message.Show(D.Kind.Browse));
+  const Root: D.State := Dialogs.Update(
+    Browser,
+    D.Message.Loaded(Browser.Request, 'demo', '.', Some(['one.txt', 'src/']))
+  );
+  const Selected: D.State := Press(Root, Console.Key.Down);
+  const Child: D.State := Dialogs.Update(Selected, D.Message.Activate(Selected.Index));
+  Assert.Equal(Paths.Join('demo', 'src', Paths.NativeStyle()), Child.Folder);
+  Assert.IsTrue(Child.Loading);
+  Assert.Equal(0, Child.Index);
+  const Files: D.State := Dialogs.Update(
+    Child,
+    D.Message.Loaded(Child.Request, Child.Folder, Root.Folder, Some(['code.fpas', 'main.fpas']))
+  );
+  const Match: D.State := Send(Files, Console.Event.TextEntered('M', Plain));
+  const Done: D.State := Dialogs.Update(Match, D.Message.Activate(Match.Index));
+  Assert.IsFalse(Dialogs.IsEditing(Done));
+  Assert.Equal(Paths.Join(Child.Folder, 'main.fpas', Paths.NativeStyle()), Done.Chosen);
+end procedure;
+
+@Test.Fact
+procedure ValidateNameAndKeepItUntilConfirmed();
+begin
+  const Rename: D.Message := D.Message.Show(D.Kind.Rename);
+  const Draft: D.State := Dialogs.Update(D.State(), Rename);
+  const Empty: D.State := Press(Draft, Console.Key.Enter);
+  Assert.IsTrue(Dialogs.IsEditing(Empty));
+  Assert.Equal('Enter a name.', Empty.Notice);
+  const Typed: D.State := Send(Empty, Console.Event.TextEntered('q', Plain));
+  const Edited: D.State := Send(Typed, Console.Event.TextEntered('界', Plain));
+  const Saved: D.State := Press(Edited, Console.Key.Enter);
+  Assert.Equal('q界', Saved.Name);
+  Assert.Equal('rename', Dialogs.Focus(Saved));
+  const Cancelled: D.State := Press(Dialogs.Update(Saved, Rename), Console.Key.Escape);
+  Assert.Equal(Saved.Name, Cancelled.Name);
+
+  const Confirm: D.State := Dialogs.Update(Cancelled, D.Message.Show(D.Kind.Confirm));
+  Assert.Equal('cancel', Dialogs.Focus(Confirm));
+  Assert.Equal(Saved.Name, Press(Confirm, Console.Key.Escape).Name);
+  Assert.Equal(D.State().Name, Dialogs.Update(Confirm, D.Message.Reset).Name);
+end procedure;
+
+end unit;
+

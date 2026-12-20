@@ -1,0 +1,69 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#stack-maps)
+
+unit Tests.Native.Numerics.EarlyReturn;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Numerics.CallProfile as CallProfile;
+
+@Test.Fact
+procedure IntegerReturnsPreserveEffectsTracesAndProfileCounts();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(), 'tests/native/numerics/ssa_early_return.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'returns.exe');
+  Harness.Run(Work.Directory, 'returns.exe', [], 0, 'ok'#10, []);
+  Harness.Run(
+    Work.Directory, 'returns.exe', ['overflow'], 1, '',
+    [
+      'FP5101: Integer overflow',
+      'at Grow (',
+      'ssa_early_return.fpas:46)',
+      'at Grow (',
+      'ssa_early_return.fpas:46)'
+    ]
+  );
+  Harness.Run(
+    Work.Directory, 'returns.exe', ['stack'], 1, '',
+    [
+      'FP5108: Stack overflow',
+      'at Series (',
+      'ssa_early_return.fpas:56)',
+      'at Series (',
+      'ssa_early_return.fpas:56)',
+      '... more FPAS frames'
+    ]
+  );
+
+  Harness.Run(
+    Work.Directory, 'returns.exe', ['subtract'], 1, '',
+    ['FP5101: Integer overflow', 'at Descend (', 'at Descend (']
+  );
+  Harness.Run(
+    Work.Directory, 'returns.exe', ['add'], 1, '',
+    ['FP5101: Integer overflow', 'at Ascend (', 'at Ascend (']
+  );
+  Harness.Run(
+    Work.Directory, 'returns.exe', ['combine'], 1, '',
+    ['FP5101: Integer overflow', 'at Combine (', 'at Combine (']
+  );
+
+  const Report: Json.JsonDocument := CallProfile.Run(Work.Directory, 'returns.exe');
+
+  // Width visits 1, 1, 6 and 64 frames. Count visits 1 and 5 frames.
+  Assert.Equal(72, CallProfile.Calls(Report, 'Width'));
+  Assert.Equal(6, CallProfile.Calls(Report, 'Count'));
+  Assert.Equal(4, CallProfile.Calls(Report, 'Series'));
+  Assert.Equal(67, CallProfile.Calls(Report, 'Branches'));
+  Assert.Equal(3, CallProfile.Calls(Report, 'Descend'));
+  Assert.Equal(2, CallProfile.Calls(Report, 'Ascend'));
+  Assert.Equal(9, CallProfile.Calls(Report, 'Rise'));
+end procedure;
+
+end unit;
+

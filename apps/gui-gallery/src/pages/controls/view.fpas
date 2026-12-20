@@ -1,0 +1,141 @@
+// [Documentation](../../../README.md#controls)
+
+unit Pages.Controls.View;
+
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+
+uses Pages.Controls.State as Local;
+uses Pages.Controls.Update as Changes;
+
+type View = Views.View of Local.Msg;
+
+procedure Notify(Model: Local.State; Request: Mvu.HostRequest of boolean);
+begin
+end procedure;
+
+function Describe(S: Local.State): View;
+  function Name(Value: string): Local.Msg;
+  begin
+    return Local.Msg.Rename(Value);
+  end function;
+
+  function Query(Value: string): Local.Msg;
+  begin
+    return Local.Msg.Search(Value);
+  end function;
+
+  function Notes(Value: string): Local.Msg;
+  begin
+    return Local.Msg.Edit(Value);
+  end function;
+
+  function Mail(Value: boolean): Local.Msg;
+  begin
+    return Local.Msg.Email(Value);
+  end function;
+
+  function Sync(Value: boolean): Local.Msg;
+  begin
+    return Local.Msg.Synchronize(Value);
+  end function;
+
+  function Volume(Value: float64): Local.Msg;
+  begin
+    return Local.Msg.Level(Value);
+  end function;
+
+  function Ratio(Value: float32): Local.Msg;
+  begin
+    return Local.Msg.Resize(Value);
+  end function;
+
+  function Tab(Value: int64): Local.Msg;
+  begin
+    return Local.Msg.SelectTab(Value);
+  end function;
+
+begin
+  const Left: View := View.Container(
+    Layout.BoxOptions(Width := Layout.Extent.Fill, Padding := 16.0, Gap := 12.0),
+    [
+      View.Heading('Workspace', 2), View.Text('Full name'), View.TextInput('name', S.Name, Name),
+      View.Text('Search projects'), View.SearchInput('search', S.Search, Query),
+      View.Text('Notes'), View.TextArea('notes', S.Notes, Notes),
+      View.Row(
+        [
+          View.Button('review', 'Review', Local.Msg.Review(true), true),
+          View.Gap(8.0), View.Button('publish', 'Publish', Local.Msg.Review(true), false)
+        ]
+      )
+    ]
+  );
+  const Right: View := View.Container(
+    Layout.BoxOptions(Width := Layout.Extent.Fill, Padding := 16.0, Gap := 16.0),
+    [
+      View.Heading('Preferences', 2),
+      View.CardSurface(
+        Layout.CardOptions(Width := Layout.Extent.Fill, Padding := 16.0, Gap := 12.0),
+        [
+          View.Checkbox('mail', 'Email notifications', S.Mail, Mail),
+          View.Switch('sync', 'Background sync', S.Sync, Sync),
+          View.Text('Alert volume'), View.Slider('volume', 0.0, 100.0, S.Volume, Volume)
+        ], None
+      ),
+      View.Tabs(
+        'tabs', ['Summary', 'Notes'], S.Tab, Tab,
+        View.Card(
+          if S.Tab = 0 then
+            'Owner'
+          else
+            'Notes'
+          end if,
+          View.Text(
+            if S.Tab = 0 then
+              S.Name
+            else
+              S.Notes
+            end if
+          )
+        )
+      ),
+      View.Badge('Draft', Nav.Size.Medium)
+    ]
+  );
+  return View.Appearance(
+    Nav.Theme.Light, Nav.Accent.Blue, View.Group(
+      [
+        View.Split(
+          'panes', Layout.SplitOptions(MinFirst := 280.0, MinSecond := 260.0),
+          S.Ratio, Ratio, [View.Scroll('editor', Left)], [View.Scroll('settings', Right)]
+        ),
+        View.Dialog(
+          'summary', 'Review workspace', S.Dialog, View.Column(
+            [
+              View.Text(S.Name),
+              View.Text(S.Notes),
+              View.Button('done', 'Done', Local.Msg.Review(false), true)
+            ]
+          ), Local.Msg.Review(false)
+        )
+      ]
+    )
+  );
+end function;
+
+// Open the interactive controls scene at Width points. ShowDialog opens the review on entry.
+public procedure Run(Width: int32; ShowDialog: boolean);
+requires Width >= 600;
+ensures true;
+begin
+  discard Gui.Run(
+    Local.State(Dialog := ShowDialog), Changes.Update, Describe, Notify,
+    Gui.Options(Title := 'Workspace', Width := Width, Height := 540, MinWidth := 600)
+  ).Unwrap();
+end procedure;
+
+end unit;
+

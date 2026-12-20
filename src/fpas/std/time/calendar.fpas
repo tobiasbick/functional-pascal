@@ -1,0 +1,422 @@
+// [Documentation](../../../../docs/pascal/std/time/calendar.md)
+
+unit Std.Time.Calendar;
+
+uses Std.Math.Integer as Int;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+uses Std.Time.Arithmetic as Math;
+uses Std.Time.Iso as Iso;
+
+// Reasons for rejecting a civil date or clock time.
+public type CalendarError = error
+  // Year, month, day, or ISO week does not form a supported date.
+  InvalidDate = 'Expected a Gregorian date in years 0001..9999';
+  // Hour, minute, second, or nanosecond is outside its range.
+  InvalidTime = 'Expected a time between 00:00:00 and 23:59:59.999999999';
+  // Text does not match the supported ISO 8601 form.
+  InvalidFormat = 'Expected ISO 8601 extended date or clock time';
+  // The result falls outside the supported years.
+  OutOfRange = 'Calendar result falls outside years 0001..9999';
+end error;
+
+// Date in the proleptic Gregorian calendar, independent of any time zone.
+public type Date = record
+  public DayIndex: int64;
+end record;
+
+// Civil time between midnight and the end of one day.
+public type TimeOfDay = record
+  public Nanos: int64;
+end record;
+
+// A date with a civil clock time. A time zone can map it to an instant.
+public type LocalDateTime = record
+  // Gregorian date.
+  public Day: Date;
+  // Clock reading on Day.
+  public Clock: TimeOfDay;
+end record;
+
+// Decomposed Gregorian date.
+public type DateParts = record
+  // Year in 1..9999.
+  public Year: int64;
+  // Month in 1..12.
+  public Month: int64;
+  // Day in 1..31, subject to the month length.
+  public Day: int64;
+end record;
+
+// Decomposed civil time.
+public type ClockParts = record
+  // Hour from 0 to 23.
+  public Hour: int64;
+  // Minute from 0 to 59.
+  public Minute: int64;
+  // Second from 0 to 59.
+  public Second: int64;
+  // Nanosecond fraction from 0 to 999999999.
+  public Nanosecond: int64;
+end record;
+
+// Weekday in ISO order starting with Monday.
+public type Weekday = enum
+  Monday;
+  Tuesday;
+  Wednesday;
+  Thursday;
+  Friday;
+  Saturday;
+  Sunday;
+end enum;
+
+// ISO week-based date. The week year can differ from the Gregorian year.
+public type WeekDate = record
+  // Year containing the Thursday of this week.
+  public Year: int64;
+  // Week number in 1..53, subject to the week year.
+  public Week: int64;
+  // Day of the week.
+  public Day: Weekday;
+end record;
+
+const DaysBeforeEpoch: int64 := 719162;
+const FirstDay: int64 := -DaysBeforeEpoch;
+const LastDay: int64 := 2932896;
+const Nano: int64 := Math.NanosecondsPerSecond;
+
+// Return whether Year is a Gregorian leap year using the four-century rule.
+public function IsLeapYear(Year: int64): boolean;
+begin
+  return (Year mod 4 = 0) and ((Year mod 100 <> 0) or (Year mod 400 = 0));
+end function;
+
+function MonthLength(Year: int64; Month: int64): int64;
+begin
+  return case Month of
+    when 2: if IsLeapYear(Year) then
+        29
+      else
+        28
+      end if;
+    when 4, 6, 9, 11: 30;
+    else 31;
+  end case;
+end function;
+
+// Return the number of days in Month of a supported Year.
+public function DaysInMonth(Year: int64; Month: int64): result of (int64, CalendarError);
+begin
+  if (Year < 1) or (Year > 9999) or (Month < 1) or (Month > 12) then
+    return Error(CalendarError.InvalidDate);
+  end if;
+
+  return Ok(MonthLength(Year, Month));
+end function;
+
+function StartOfYear(Year: int64): int64;
+begin
+  const Previous: int64 := Year - 1;
+  return Previous * 365 + Previous div 4 - Previous div 100 + Previous div 400 - DaysBeforeEpoch;
+end function;
+
+// Construct the Gregorian date from Year, Month, and Day, or return InvalidDate.
+public function MakeDate(Year: int64; Month: int64; Day: int64): result of (Date, CalendarError);
+begin
+  const Count: int64 := try DaysInMonth(Year, Month);
+  if (Day < 1) or (Day > Count) then
+    return Error(CalendarError.InvalidDate);
+  end if;
+  var Number: int64 := StartOfYear(Year) + Day - 1;
+  for Index: int64 := 1 to Month - 1 do
+    Number := Number + MonthLength(Year, Index);
+  end for;
+
+  return Ok(Date(DayIndex := Number));
+end function;
+
+// Return the number of calendar days since 1970-01-01. Earlier dates are negative.
+public function DayNumber(Value: Date): int64;
+begin
+  return Value.DayIndex;
+end function;
+
+// Construct a Gregorian date from signed calendar days since 1970-01-01.
+public function FromDayNumber(Number: int64): result of (Date, CalendarError);
+begin
+  if (Number < FirstDay) or (Number > LastDay) then
+    return Error(CalendarError.OutOfRange);
+  end if;
+
+  return Ok(Date(DayIndex := Number));
+end function;
+
+// Read the year, month, and day of Value.
+public function Parts(Value: Date): DateParts;
+begin
+  var Low: int64 := 1;
+  var High: int64 := 10000;
+  while High - Low > 1 do
+    const Middle: int64 := (Low + High) div 2;
+    if Value.DayIndex < StartOfYear(Middle) then
+      High := Middle;
+    else
+      Low := Middle;
+    end if;
+  end while;
+  var Remaining: int64 := Value.DayIndex - StartOfYear(Low);
+  var Month: int64 := 1;
+  while Remaining >= MonthLength(Low, Month) do
+    Remaining := Remaining - MonthLength(Low, Month);
+    Month := Month + 1;
+  end while;
+
+  return DateParts(Year := Low, Month := Month, Day := Remaining + 1);
+end function;
+
+// Shift Value by Count calendar days, or return OutOfRange.
+public function AddDays(Value: Date; Count: int64): result of (Date, CalendarError);
+begin
+  if (Count < FirstDay - Value.DayIndex) or (Count > LastDay - Value.DayIndex) then
+    return Error(CalendarError.OutOfRange);
+  end if;
+
+  return Ok(Date(DayIndex := Value.DayIndex + Count));
+end function;
+
+// Return the signed number of calendar days from First to Last.
+public function DaysBetween(First: Date; Last: Date): int64;
+begin
+  return Last.DayIndex - First.DayIndex;
+end function;
+
+// Shift Value by Count months and clamp the day to the end of a shorter month.
+public function AddMonths(Value: Date; Count: int64): result of (Date, CalendarError);
+begin
+  const Split: DateParts := Parts(Value);
+  const Current: int64 := (Split.Year - 1) * 12 + Split.Month - 1;
+  if (Count < -Current) or (Count >= 9999 * 12 - Current) then
+    return Error(CalendarError.OutOfRange);
+  end if;
+  const Next: int64 := Current + Count;
+  const Year: int64 := Next div 12 + 1;
+  const Month: int64 := Next mod 12 + 1;
+  return MakeDate(Year, Month, Int.Min(Split.Day, MonthLength(Year, Month)));
+end function;
+
+// Shift Value by Count Gregorian years, clamping February 29 when necessary.
+public function AddYears(Value: Date; Count: int64): result of (Date, CalendarError);
+begin
+  if (Count < -9998) or (Count > 9998) then
+    return Error(CalendarError.OutOfRange);
+  end if;
+
+  return AddMonths(Value, Count * 12);
+end function;
+
+function WeekIndex(Number: int64): int64;
+begin
+  return Math.FloorMod(Number + 3, 7);
+end function;
+
+const Weekdays: array of Weekday := [
+  Weekday.Monday, Weekday.Tuesday, Weekday.Wednesday,
+  Weekday.Thursday, Weekday.Friday, Weekday.Saturday, Weekday.Sunday
+];
+
+// Return the day of the week for Value.
+public function DayOfWeek(Value: Date): Weekday;
+begin
+  return Weekdays[WeekIndex(Value.DayIndex)];
+end function;
+
+// Return the ordinal day of Value in its year, from 1 to 366.
+public function DayOfYear(Value: Date): int64;
+begin
+  return Value.DayIndex - StartOfYear(Parts(Value).Year) + 1;
+end function;
+
+function StartOfIsoYear(Year: int64): int64;
+begin
+  const Fourth: int64 := StartOfYear(Year) + 3;
+  return Fourth - WeekIndex(Fourth);
+end function;
+
+// Convert Value to its ISO week year, week number, and weekday.
+public function IsoWeek(Value: Date): WeekDate;
+begin
+  const Index: int64 := WeekIndex(Value.DayIndex);
+  const Thursday: Date := Date(DayIndex := Value.DayIndex + 3 - Index);
+  const Year: int64 := Parts(Thursday).Year;
+  return WeekDate(
+    Year := Year, Week := (Value.DayIndex - StartOfIsoYear(Year)) div 7 + 1,
+    Day := Weekdays[Index]
+  );
+end function;
+
+// Convert an ISO week date to Gregorian Date. Reject invalid or out-of-range weeks.
+public function FromIsoWeek(
+  Year: int64;
+  Week: int64;
+  Day: Weekday
+): result of (Date, CalendarError);
+begin
+  if (Year < 1) or (Year > 9999) or (Week < 1) or (Week > 53) then
+    return Error(CalendarError.InvalidDate);
+  end if;
+  const Start: int64 := StartOfIsoYear(Year) + (Week - 1) * 7;
+  if Start >= StartOfIsoYear(Year + 1) then
+    return Error(CalendarError.InvalidDate);
+  end if;
+
+  for Index: int64 := 0 to 6 do
+    if Weekdays[Index] = Day then
+      return FromDayNumber(Start + Index);
+    end if;
+  end for;
+
+  return Error(CalendarError.InvalidDate);
+end function;
+
+// Construct a valid civil TimeOfDay with a nanosecond fraction.
+public function MakeTime(
+  Hour: int64;
+  Minute: int64;
+  Second: int64;
+  Nanosecond: int64
+): result of (TimeOfDay, CalendarError);
+begin
+  if (Hour < 0) or (Hour >= 24) or (Minute < 0) or (Minute >= 60) or (Second < 0)
+    or (Second >= 60) or (Nanosecond < 0) or (Nanosecond >= Nano)
+  then
+    return Error(CalendarError.InvalidTime);
+  end if;
+
+  return Ok(TimeOfDay(Nanos := (Hour * 3600 + Minute * 60 + Second) * Nano + Nanosecond));
+end function;
+
+// Read the hour, minute, second, and nanosecond of Value.
+public function Clock(Value: TimeOfDay): ClockParts;
+begin
+  const Seconds: int64 := Value.Nanos div Nano;
+  return ClockParts(
+    Hour := Seconds div 3600, Minute := (Seconds div 60) mod 60,
+    Second := Seconds mod 60, Nanosecond := Value.Nanos mod Nano
+  );
+end function;
+
+// Read Value as UTC civil date and time. Report civil dates outside the supported years.
+public function FromUtc(Value: Time.Instant): result of (LocalDateTime, CalendarError);
+begin
+  const Unix: Time.UnixParts := Time.ToUnix(Value);
+  const Day: Date := try FromDayNumber(Math.FloorDiv(Unix.Seconds, Math.SecondsPerDay));
+  const Seconds: int64 := Math.FloorMod(Unix.Seconds, Math.SecondsPerDay);
+  return Ok(
+    LocalDateTime(Day := Day, Clock := TimeOfDay(Nanos := Seconds * Nano + Unix.Nanosecond))
+  );
+end function;
+
+// Interpret Value as a UTC date and time and return its absolute instant.
+public function ToUtc(Value: LocalDateTime): Time.Instant;
+begin
+  return Time.FromUnix(
+    Value.Day.DayIndex * Math.SecondsPerDay + Value.Clock.Nanos div Nano,
+    Value.Clock.Nanos mod Nano
+  ).Unwrap();
+end function;
+
+// Format Value as the ISO 8601 extended date YYYY-MM-DD.
+public function FormatDate(Value: Date): string;
+begin
+  const Split: DateParts := Parts(Value);
+  return Iso.Pad(Split.Year, 4) + '-' + Iso.Pad(Split.Month, 2) + '-' + Iso.Pad(Split.Day, 2);
+end function;
+
+// Parse exactly YYYY-MM-DD as a supported Gregorian date.
+public function ParseDate(Text: string): result of (Date, CalendarError);
+begin
+  if (Text.Length() <> 10) or (Text[4] <> '-') or (Text[7] <> '-') then
+    return Error(CalendarError.InvalidFormat);
+  end if;
+  const Year: int64 := Iso.Digits(Text, 0, 4);
+  const Month: int64 := Iso.Digits(Text, 5, 2);
+  const Day: int64 := Iso.Digits(Text, 8, 2);
+  if (Year < 0) or (Month < 0) or (Day < 0) then
+    return Error(CalendarError.InvalidFormat);
+  end if;
+
+  return MakeDate(Year, Month, Day);
+end function;
+
+// Format Value as hh:mm:ss with a fractional part when needed.
+public function FormatTime(Value: TimeOfDay): string;
+begin
+  const Split: ClockParts := Clock(Value);
+  const Base: string := Iso.Pad(
+    Split.Hour,
+    2
+  ) + ':' + Iso.Pad(Split.Minute, 2) + ':' + Iso.Pad(Split.Second, 2);
+  if Split.Nanosecond = 0 then
+    return Base;
+  end if;
+  const Fraction: string := Iso.Pad(Split.Nanosecond, 9);
+  var Count: int64 := 9;
+  while Fraction[Count - 1] = '0' do
+    Count := Count - 1;
+  end while;
+
+  return Base + '.' + Strings.Slice(Fraction, 0, Count);
+end function;
+
+// Parse hh:mm:ss with an optional fraction of one to nine decimal digits.
+public function ParseTime(Text: string): result of (TimeOfDay, CalendarError);
+begin
+  const Length: int64 := Text.Length();
+  if (Length < 8) or (Length > 18) or (Length = 9) or (Text[2] <> ':') or (Text[5] <> ':') then
+    return Error(CalendarError.InvalidFormat);
+  end if;
+  var Fraction: int64 := 0;
+  if Length > 8 then
+    if Text[8] <> '.' then
+      return Error(CalendarError.InvalidFormat);
+    end if;
+
+    Fraction := Iso.Digits(Text, 9, Length - 9);
+    if Fraction < 0 then
+      return Error(CalendarError.InvalidFormat);
+    end if;
+
+    for Index: int64 := Length to 17 do
+      Fraction := Fraction * 10;
+    end for;
+  end if;
+  const Hour: int64 := Iso.Digits(Text, 0, 2);
+  const Minute: int64 := Iso.Digits(Text, 3, 2);
+  const Second: int64 := Iso.Digits(Text, 6, 2);
+  if (Hour < 0) or (Minute < 0) or (Second < 0) then
+    return Error(CalendarError.InvalidFormat);
+  end if;
+
+  return MakeTime(Hour, Minute, Second, Fraction);
+end function;
+
+// Format Value as a date and time separated by T, with no offset.
+public function FormatLocal(Value: LocalDateTime): string;
+begin
+  return FormatDate(Value.Day) + 'T' + FormatTime(Value.Clock);
+end function;
+
+// Parse an ISO date and time separated by T, with no offset.
+public function ParseLocal(Text: string): result of (LocalDateTime, CalendarError);
+begin
+  if (Text.Length() < 19) or (Text.Length() > 29) or (Text[10] <> 'T') then
+    return Error(CalendarError.InvalidFormat);
+  end if;
+  const Day: Date := try ParseDate(Strings.Slice(Text, 0, 10));
+  const Reading: TimeOfDay := try ParseTime(Strings.Slice(Text, 11, Text.Length() - 11));
+  return Ok(LocalDateTime(Day := Day, Clock := Reading));
+end function;
+
+end unit;
+

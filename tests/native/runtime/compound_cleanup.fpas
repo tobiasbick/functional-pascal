@@ -1,0 +1,83 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program CompoundCleanup;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Test.Assert as Assert;
+
+var ReportId: int64 := 6;
+var NestedReport: array of int64 := [8, 0];
+
+type Resource = record
+  // Identifier used to record the cleanup order.
+  public Id: int64;
+
+  release procedure Close(Self: Resource);
+  begin
+    const PrintedId: int64 := if Self.Id = 5 then
+      ReportId
+    elsif Self.Id = 6 then
+      NestedReport[0]
+    else
+      Self.Id
+    end if;
+    Console.WriteLn(string.FromCodePoint(48 + PrintedId));
+    if Self.Id = 4 then
+      panic('nested release failed');
+    end if;
+  end procedure;
+end record;
+
+type Pair = record
+  // First owned resource in the pair.
+  public First: Resource;
+  // Second owned resource in the pair.
+  public Second: Resource;
+end record;
+
+// Return a key that matches the first entry at run time.
+function SameKey(): int64;
+begin
+  return 1;
+end function;
+
+procedure FailWithBorrows(var Value: int64; var Nested: int64; var Sibling: int64);
+begin
+  Value := Value + 1;
+  Nested := Nested + 1;
+  Sibling := 1;
+  panic('borrow interrupted');
+end procedure;
+
+// Unwind two borrows in this frame before running its release routine.
+procedure Interrupt(var Value: int64);
+begin
+  using const NestedResource: Resource := Resource(Id := 6);
+  FailWithBorrows(var Value, var NestedReport[0], var NestedReport[1]);
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+
+  if Args.Length() = 0 then
+    using const Values: dict of int64 to Resource := [
+      1: Resource(Id := 1),
+      2: Resource(Id := 2),
+      SameKey(): Resource(Id := 3)
+    ];
+    Console.WriteLn('ready');
+  elsif Args[0] = 'assert' then
+    using const AssertionResource: Resource := Resource(Id := 2);
+    Assert.Equal('expected', 'actual');
+  elsif Args[0] = 'borrow' then
+    using const BorrowResource: Resource := Resource(Id := 5);
+    Interrupt(var ReportId);
+  else
+    using const Outer: Resource := Resource(Id := 2);
+    using const Nested: Pair := Pair(First := Resource(Id := 3), Second := Resource(Id := 4));
+  end if;
+end;
+
+end program;
+

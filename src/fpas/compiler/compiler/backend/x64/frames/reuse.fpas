@@ -1,0 +1,122 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-ownership.md#constructor-reuse)
+
+unit Compiler.Backend.X64.Frames.Reuse;
+
+uses Compiler.Backend.Types as Types;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Program as Program;
+
+// The constructor consumes the saved reference. Nonnegative entries identify the donor.
+public const Take: int64 := -2;
+// Detach the donor before this first recursive call, after staging its arguments.
+public const Split: int64 := -3;
+
+// Operations between the last read and its constructor cannot expose a weak observation,
+// invoke a callback or cross a branch. Keep the token out of loops and argument windows.
+function Transparent(Step: Ssa.Instruction): boolean;
+begin
+  return (Step.Kind in [
+    Op.ConstBits, Op.CopyValue, Op.Share, Op.GetField, Op.GetIndex,
+    Op.GetTag, Op.Length, Op.ProvenElementRead, Op.Add, Op.Sub, Op.Mul, Op.Neg, Op.BitAnd,
+    Op.BitOr, Op.BitXor, Op.BitNot, Op.ShiftLeft, Op.ShiftRight, Op.Convert
+  ])
+    or ((Step.Kind = Op.LoadConst) and Step.HasBits);
+end function;
+
+function Compatible(Prog: Program.Module; Source: uint64; Target: uint64): boolean;
+begin
+  const Kind: uint64 := Types.Kind(Prog, Source);
+  if Kind <> Types.Kind(Prog, Target) then
+    return false;
+  elsif Kind = Types.KindRecord then
+    return (Types.ReleaseIndex(Prog, Source) = cast 0 as uint64)
+      and (Types.ReleaseIndex(Prog, Target) = cast 0 as uint64)
+      and (Types.Desc(
+      Prog,
+      Source
+    ).FieldTypes.Length() = Types.Desc(Prog, Target).FieldTypes.Length());
+  end if;
+
+  // The actual payload size of a variant or array is known only at run time.
+  return (Source = Target) and (Kind in [
+    Types.KindArray, Types.KindEnum, Types.KindOption,
+    Types.KindResult, Types.KindCallable
+  ]);
+end function;
+
+// Pair a final read in Graph with the next compatible constructor under the verified Plan.
+// Direct selects owned locations. Objects excludes frame storage. Recursive permits
+// direct self calls inside a verified recursive constructor. Return one action per
+// destination, or an empty array when Prog needs no token slot for this routine.
+public function Pair(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Plan: Arc.Plan;
+  Direct: array of boolean;
+  Objects: array of int64;
+  Recursive: boolean
+): array of int64;
+begin
+  var Actions: array of int64 := [];
+  if (Direct.Length() = 0) or Graph.Debugging then
+    return Actions;
+  end if;
+
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Steps: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    var First: int64 := 0;
+    for I: int64 := 0 to Steps.Length() - 1 do
+      const Make: Ssa.Instruction := Steps[I];
+      const D: int64 := Make.Destination;
+      if (Make.Kind in [Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure])
+        and (D >= 0) and Direct[D] and (Make.Inputs.Length() > 0)
+        and ((Objects.Length() = 0) or (Objects[D] < 0))
+      then
+        var SplitAt: int64 := -1;
+        for J: int64 := I - 1 downto First do
+          const Read: Ssa.Instruction := Steps[J];
+          if Read.Kind = Op.Call then
+            SplitAt := Read.Destination;
+            continue;
+          end if;
+
+          if (Read.Destination < 0) or not (Read.Kind in [
+            Op.GetField, Op.GetIndex,
+            Op.ProvenElementRead, Op.GetTag, Op.Length
+          ])
+          then
+            continue;
+          end if;
+          const Id: int64 := Read.Inputs[0];
+          if Direct[Id] and (Id in Plan.Blocks[B].Operations[J].Ends)
+            and ((Objects.Length() = 0) or (Objects[Id] < 0))
+            and Compatible(Prog, Graph.ValueTypes[Id], Graph.ValueTypes[D])
+          then
+            if Actions.Length() = 0 then
+              Actions := array.CreateFilled(Direct.Length(), -1);
+            end if;
+
+            if SplitAt >= 0 then
+              Actions[SplitAt] := Split;
+            end if;
+
+            Actions[Read.Destination] := Id;
+            Actions[D] := Take;
+            break;
+          end if;
+        end for;
+      end if;
+
+      if not Transparent(Make) and not (Recursive and (Make.Kind = Op.Call)) then
+        First := I + 1;
+      end if;
+    end for;
+  end for;
+
+  return Actions;
+end function;
+
+end unit;
+

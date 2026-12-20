@@ -1,0 +1,94 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/testing.md#isolated-regressions)
+
+unit Gui.Diagnostics;
+
+uses Std.Test as Test;
+
+uses Gui.Pilots as Cases;
+
+@Test.Fact
+procedure Search042Space();
+begin
+  Cases.SearchSpace();
+end procedure;
+
+@Test.Fact
+procedure Search042Focus();
+begin
+  Cases.ClearSearchFocus();
+end procedure;
+
+@Test.Fact
+procedure RestoreTriggerAfterEscape();
+begin
+  Cases.EscapeFocus();
+end procedure;
+
+@Test.Fact
+procedure ControlSpace();
+begin
+  Cases.Menu(false, false, false, 6);
+end procedure;
+
+@Test.Fact
+procedure ControlEnter();
+begin
+  Cases.Menu(false, false, false, 2);
+end procedure;
+
+@Test.Fact
+procedure ControlComposer();
+begin
+  Cases.Menu(true, false, false, 2);
+end procedure;
+
+@Test.Fact
+procedure Menu043Enter();
+begin
+  Cases.Menu(false, true, false, 2);
+end procedure;
+
+@Test.Fact
+procedure Menu043Space();
+begin
+  Cases.Menu(false, true, false, 6);
+end procedure;
+
+@Test.Fact
+procedure Menu043Disabled();
+begin
+  Cases.Menu(false, false, true, 2);
+end procedure;
+
+@Test.Fact
+procedure Menu043Composer();
+begin
+  Cases.Menu(true, true, false, 2);
+end procedure;
+
+@Test.Fact
+procedure Menu043ComposerDisabled();
+begin
+  Cases.Menu(true, false, true, 2);
+end procedure;
+
+@Test.Fact
+procedure ControlHover();
+begin
+  Cases.Hover(false, false);
+end procedure;
+
+@Test.Fact
+procedure Hover051Idle();
+begin
+  Cases.Hover(false, true);
+end procedure;
+
+@Test.Fact
+procedure Hover051Timer();
+begin
+  Cases.Hover(true, true);
+end procedure;
+
+end unit;
+

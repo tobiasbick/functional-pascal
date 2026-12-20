@@ -1,0 +1,335 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Threads;
+
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.Tasks.Threads.Platform as Platform;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Key(): Mem.Address;
+begin
+  return Mem.StaticStorage(16);
+end function;
+
+// Return the CPU limit for a graph. Zero Percent selects the process default.
+@Rt.Routine
+public function Limit(Percent: uint64): uint64;
+begin
+  const Available: uint64 := Platform.Available();
+  if Available <= cast 2 as uint64 then
+    return cast 1 as uint64;
+  end if;
+
+  const Default: uint64 := Available - cast 1 as uint64;
+  if Percent = cast 0 as uint64 then
+    return Default;
+  end if;
+
+  const Requested: uint64 := Available * Percent div cast 100 as uint64;
+  return if Requested = cast 0 as uint64 then
+    cast 1 as uint64
+  elsif Requested < Default then
+    Requested
+  else
+    Default
+  end if;
+end function;
+
+// Set up a group gate and shared thread-local key. Serial admits one managed thread at a time.
+// Independent gates share a CPU budget among nested groups.
+// Return null on failure.
+@Rt.Routine
+public function Open(Serial: boolean; Independent: boolean): Mem.Address;
+begin
+  const Gate: Mem.Address := Mem.Allocate(Layout.CpuGateSize);
+  if Gate = Mem.NullAddress then
+    return Gate;
+  end if;
+
+  const Lock: Mem.Address := Sync.Open(cast 1 as uint64);
+  if Lock = Mem.NullAddress then
+    Mem.Free(Gate);
+    return Mem.NullAddress;
+  end if;
+
+  if not Platform.Open(Key()) then
+    Sync.Close(Lock, cast 1 as uint64);
+    Mem.Free(Gate);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Zero(Gate, Layout.CpuGateSize);
+  Mem.StoreAddress(Gate, Layout.CpuGateLock, Lock);
+  if Serial then
+    Mem.StoreU8(Gate, Layout.CpuGateSerial, cast 1 as uint8);
+  end if;
+
+  if Independent then
+    Mem.StoreU8(Gate, Layout.CpuGateIndependent, cast 1 as uint8);
+  end if;
+
+  Mem.StoreU64(Key(), cast 8 as uint64, cast 1 as uint64);
+  return Gate;
+end function;
+
+// Dispose the gate after joining every worker.
+@Rt.Routine
+public procedure Close(Gate: Mem.Address);
+begin
+  Mem.StoreU64(Key(), cast 8 as uint64, cast 0 as uint64);
+  Platform.Close(cast Mem.LoadU64(Key(), cast 0 as uint64) as uint32);
+  Sync.Close(Mem.LoadAddress(Gate, Layout.CpuGateLock), cast 1 as uint64);
+  Mem.Free(Gate);
+end procedure;
+
+// Serialize the first field change in a batch without leaving the running set.
+// An unlinked callback result can be in a register between its return and the store.
+// Return the scheduler lock, or null when the calling thread already has exclusive access.
+@Rt.Routine
+public function LockFields(): Mem.Address;
+begin
+  const Worker: Mem.Address := Current();
+  if (Worker = Mem.NullAddress) or (Mem.LoadU64(
+    Worker,
+    Layout.CpuWorkerExclusive
+  ) <> cast 0 as uint64)
+  then
+    return Mem.NullAddress;
+  end if;
+
+  const Lock: Mem.Address := Mem.LoadAddress(
+    Mem.LoadAddress(Worker, Layout.CpuWorkerGate),
+    Layout.CpuGateLock
+  );
+  Sync.Lock(Lock);
+  return Lock;
+end function;
+
+// Release the Lock returned by LockFields before any allocation or safepoint.
+@Rt.Routine
+public procedure UnlockFields(Lock: Mem.Address);
+begin
+  if Lock <> Mem.NullAddress then
+    Sync.Unlock(Lock);
+  end if;
+end procedure;
+
+// Return the calling thread's worker storage or null outside CPU work.
+@Rt.Routine
+public function Current(): Mem.Address;
+begin
+  const State: Mem.Address := Key();
+  if Mem.LoadU64(State, cast 8 as uint64) = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  return Platform.Get(cast Mem.LoadU64(State, cast 0 as uint64) as uint32);
+end function;
+
+// Return the independent scope's gate on the calling thread, or null outside such a scope.
+@Rt.Routine
+public function IndependentGate(): Mem.Address;
+begin
+  const Worker: Mem.Address := Current();
+  if Worker <> Mem.NullAddress then
+    const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
+    if Mem.LoadU8(Gate, Layout.CpuGateIndependent) <> cast 0 as uint8 then
+      return Gate;
+    end if;
+  end if;
+
+  return Mem.NullAddress;
+end function;
+
+// Read the unreserved CPU width of an independent gate. The caller holds it exclusively.
+@Rt.Routine
+public function RemainingBudget(Gate: Mem.Address): uint64;
+begin
+  const Maximum: uint64 := Limit(cast 0 as uint64);
+  const Used: uint64 := Mem.LoadU64(Gate, Layout.CpuGateBudget);
+  return if Used < Maximum then
+    Maximum - Used
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+// Reserve or release Width CPU slots while holding Gate exclusively.
+@Rt.Routine
+public procedure Budget(Gate: Mem.Address; Width: uint64; Reserve: boolean);
+begin
+  const Used: uint64 := Mem.LoadU64(Gate, Layout.CpuGateBudget);
+  Mem.StoreU64(
+    Gate, Layout.CpuGateBudget, if Reserve then
+      Used + Width
+    else
+      Used - Width
+    end if
+  );
+end procedure;
+
+@Rt.Routine
+procedure Arrival(Gate: Mem.Address; Lock: Mem.Address);
+begin
+  while (Mem.LoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64)
+    or ((Mem.LoadU8(Gate, Layout.CpuGateSerial) <> cast 0 as uint8)
+    and (Mem.LoadU64(Gate, Layout.CpuGateRunning) <> cast 0 as uint64)) do
+    Sync.Wait(Lock, cast 0 as uint64);
+  end while;
+
+  Mem.StoreU64(
+    Gate,
+    Layout.CpuGateRunning,
+    Mem.LoadU64(Gate, Layout.CpuGateRunning) + cast 1 as uint64
+  );
+end procedure;
+
+@Rt.Routine
+procedure Departure(Gate: Mem.Address; Lock: Mem.Address);
+begin
+  Mem.StoreU64(
+    Gate,
+    Layout.CpuGateRunning,
+    Mem.LoadU64(Gate, Layout.CpuGateRunning) - cast 1 as uint64
+  );
+  Sync.Notify(Lock, cast 0 as uint64);
+end procedure;
+
+// Install Worker in thread-local storage for the lifetime of its thread.
+@Rt.Routine
+public function Bind(Worker: Mem.Address): boolean;
+begin
+  return Platform.Set(cast Mem.LoadU64(Key(), cast 0 as uint64) as uint32, Worker);
+end function;
+
+// Register Worker before running a task slice and wait for an active ARC commit.
+@Rt.Routine
+public procedure Enter(Worker: Mem.Address);
+begin
+  const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
+  const Lock: Mem.Address := Mem.LoadAddress(Gate, Layout.CpuGateLock);
+  Sync.Lock(Lock);
+  Arrival(Gate, Lock);
+  Sync.Unlock(Lock);
+end procedure;
+
+// Deregister Worker after it leaves its managed stack, including during failure unwind.
+@Rt.Routine
+public procedure Leave(Worker: Mem.Address);
+begin
+  const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
+  const Lock: Mem.Address := Mem.LoadAddress(Gate, Layout.CpuGateLock);
+  Sync.Lock(Lock);
+  if Mem.LoadU64(Worker, Layout.CpuWorkerExclusive) <> cast 0 as uint64 then
+    Mem.StoreU64(Worker, Layout.CpuWorkerExclusive, cast 0 as uint64);
+    Mem.StoreU64(Gate, Layout.CpuGateExclusive, cast 0 as uint64);
+    Sync.Notify(Lock, cast 0 as uint64);
+  else
+    Departure(Gate, Lock);
+  end if;
+
+  Sync.Unlock(Lock);
+end procedure;
+
+// Pause for ARC at a generated safepoint. The flag is one aligned word on x86-64.
+@Rt.Routine
+public procedure Safepoint(Worker: Mem.Address);
+begin
+  const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
+  if (Mem.LoadU64(Gate, Layout.CpuGateExclusive) = cast 0 as uint64)
+    or (Mem.LoadU64(Worker, Layout.CpuWorkerExclusive) <> cast 0 as uint64)
+  then
+    return;
+  end if;
+
+  const Lock: Mem.Address := Mem.LoadAddress(Gate, Layout.CpuGateLock);
+  Sync.Lock(Lock);
+  Departure(Gate, Lock);
+  Arrival(Gate, Lock);
+  Sync.Unlock(Lock);
+end procedure;
+
+// Pause the other workers before changing shared heap or interning state.
+// Return the calling worker so Resume can release the gate.
+@Rt.Routine
+public function Pause(): Mem.Address;
+begin
+  const Worker: Mem.Address := Current();
+  if Worker = Mem.NullAddress then
+    return Worker;
+  end if;
+
+  const Depth: uint64 := Mem.LoadU64(Worker, Layout.CpuWorkerExclusive);
+  Mem.StoreU64(Worker, Layout.CpuWorkerExclusive, Depth + cast 1 as uint64);
+  if Depth = cast 0 as uint64 then
+    const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
+    const Lock: Mem.Address := Mem.LoadAddress(Gate, Layout.CpuGateLock);
+    Sync.Lock(Lock);
+    Departure(Gate, Lock);
+    while Mem.LoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64 do
+      Sync.Wait(Lock, cast 0 as uint64);
+    end while;
+
+    Mem.StoreU64(Gate, Layout.CpuGateExclusive, cast 1 as uint64);
+    while Mem.LoadU64(Gate, Layout.CpuGateRunning) <> cast 0 as uint64 do
+      Sync.Wait(Lock, cast 0 as uint64);
+    end while;
+
+    Sync.Unlock(Lock);
+  end if;
+
+  return Worker;
+end function;
+
+// Release the exclusive section previously entered by Pause.
+@Rt.Routine
+public procedure Resume(Worker: Mem.Address);
+begin
+  if Worker = Mem.NullAddress then
+    return;
+  end if;
+
+  const Depth: uint64 := Mem.LoadU64(Worker, Layout.CpuWorkerExclusive) - cast 1 as uint64;
+  Mem.StoreU64(Worker, Layout.CpuWorkerExclusive, Depth);
+  if Depth = cast 0 as uint64 then
+    const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
+    const Lock: Mem.Address := Mem.LoadAddress(Gate, Layout.CpuGateLock);
+    Sync.Lock(Lock);
+    Mem.StoreU64(Gate, Layout.CpuGateExclusive, cast 0 as uint64);
+    Arrival(Gate, Lock);
+    Sync.Notify(Lock, cast 0 as uint64);
+    Sync.Unlock(Lock);
+  end if;
+end procedure;
+
+// Drop all exclusive sections while a task stack is suspended. Return their depth.
+@Rt.Routine
+public function Suspend(Worker: Mem.Address): uint64;
+begin
+  if Worker = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+  const Depth: uint64 := Mem.LoadU64(Worker, Layout.CpuWorkerExclusive);
+  if Depth <> cast 0 as uint64 then
+    Mem.StoreU64(Worker, Layout.CpuWorkerExclusive, cast 1 as uint64);
+    Resume(Worker);
+  end if;
+
+  return Depth;
+end function;
+
+// Restore the exclusive sections of the resumed stack before it touches shared state.
+@Rt.Routine
+public procedure Restore(Worker: Mem.Address; Depth: uint64);
+begin
+  if Depth <> cast 0 as uint64 then
+    discard Pause();
+    Mem.StoreU64(Worker, Layout.CpuWorkerExclusive, Depth);
+  end if;
+end procedure;
+
+end unit;
+

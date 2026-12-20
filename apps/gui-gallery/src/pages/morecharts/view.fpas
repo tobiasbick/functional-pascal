@@ -1,0 +1,272 @@
+// [Documentation](../../../README.md#more-charts)
+
+unit Pages.MoreCharts.View;
+
+uses Std.Ui.Gui.Charts as V;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.MoreCharts.State as D;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of D.Message;
+
+const Row: L.BoxOptions := L.BoxOptions(
+  Flow := L.Flow.Row,
+  Gap := 24.0,
+  Align := L.Alignment.Start,
+  Width := L.Extent.Fill
+);
+const Card: L.CardOptions := L.CardOptions(Padding := 18.0, Width := L.Extent.Fill);
+
+function Fig(Id: string; Plot: V.Plot): View;
+begin
+  return View.Visualization(V.Figure(Id := Id, Plot := Plot));
+end function;
+
+function Dials(): View;
+begin
+  return View.CardSurface(
+    L.CardOptions(
+      Padding := 18.0,
+      Width := L.Extent.Fill,
+      Flow := L.Flow.Row,
+      Wrap := true,
+      Gap := 24.0,
+      Align := L.Alignment.Center
+    ),
+    [
+      Fig(
+        'cpu',
+        V.Plot.RadialGauge(
+          V.Dial(
+            Value := 64.0,
+            Minimum := 0.0,
+            Maximum := 100.0,
+            Units := '%',
+            Label := 'CPU',
+            Bands := [
+              V.Band(Limit := 60.0, Tone := F.Tone.Success, Name := 'Normal'),
+              V.Band(Limit := 85.0, Tone := F.Tone.Warning, Name := 'Busy'),
+              V.Band(Limit := 100.0, Tone := F.Tone.Danger, Name := 'Overloaded')
+            ],
+            Size := 180.0
+          )
+        )
+      ),
+      Fig(
+        'temp',
+        V.Plot.RadialGauge(
+          V.Dial(
+            Value := 71.0,
+            Minimum := 20.0,
+            Maximum := 100.0,
+            Units := 'C',
+            Label := 'GPU temperature',
+            Target := Some(85.0),
+            Size := 180.0
+          )
+        )
+      ),
+      Fig(
+        'mem',
+        V.Plot.RadialGauge(
+          V.Dial(
+            Value := 19.84,
+            Minimum := 0.0,
+            Maximum := 32.0,
+            Units := 'GB',
+            Label := 'Memory',
+            Format := V.NumberStyle.Tenths,
+            Style := V.DialStyle.Ring,
+            Detail := 'of 32 GB',
+            Size := 150.0
+          )
+        )
+      )
+    ],
+    None
+  );
+end function;
+
+// Build the More charts sections with the retained Values.
+public function Sections(Values: D.Data): array of View;
+begin
+  const S: D.Data := D.Ready(Values);
+  return [
+    View.Container(
+      Row,
+      [
+        View.Container(
+          L.BoxOptions(Width := L.Extent.Grow(1.0), Gap := 10.0),
+          [
+            SectionsUi.Section('Heatmap', 'Requests by weekday and hour.'),
+            View.CardSurface(
+              Card,
+              [
+                Fig(
+                  'traffic',
+                  V.Plot.Heatmap(
+                    V.Matrix(
+                      Rows := 7,
+                      Columns := 24,
+                      Values := S.Traffic,
+                      RowLabels := D.Week,
+                      ColumnLabels := D.Hours,
+                      Format := V.NumberStyle.Requests
+                    )
+                  )
+                )
+              ],
+              None
+            )
+          ]
+        )
+      ]
+    ),
+    SectionsUi.Section('Calendar heatmap', 'A year of activity, one square a day.'),
+    View.CardSurface(
+      L.CardOptions(Padding := 18.0),
+      [
+        Fig(
+          'activity',
+          V.Plot.CalendarHeatmap(
+            V.Calendar(First := S.First, Values := S.Days, Units := 'contributions')
+          )
+        )
+      ],
+      None
+    ),
+    View.Container(
+      Row,
+      [
+        View.Container(
+          L.BoxOptions(Width := L.Extent.Grow(1.3), Gap := 10.0),
+          [
+            SectionsUi.Section('Treemap', 'Bundle size by module.'),
+            Fig(
+              'bundle',
+              V.Plot.Treemap(
+                V.Tree(Items := D.Modules, Height := 280.0, Format := V.NumberStyle.Kilobytes)
+              )
+            )
+          ]
+        ),
+        View.Container(
+          L.BoxOptions(Width := L.Extent.Grow(1.0), Gap := 10.0, Align := L.Alignment.Center),
+          [
+            SectionsUi.Section('Radar', 'Two releases across six qualities.'),
+            Fig(
+              'radar',
+              V.Plot.Radar(
+                V.Web(Series := D.Scores, Axes := D.Axes, Size := 220.0, Maximum := 100.0)
+              )
+            )
+          ]
+        )
+      ]
+    ),
+    View.Container(
+      Row,
+      [
+        View.Container(
+          L.BoxOptions(Width := L.Extent.Grow(1.0), Gap := 10.0),
+          [
+            SectionsUi.Section('Funnel', 'Sign up conversion.'),
+            Fig('funnel', V.Plot.Funnel(V.Stages(Items := D.Stages)))
+          ]
+        ),
+        View.Container(
+          L.BoxOptions(Width := L.Extent.Grow(1.0), Gap := 10.0),
+          [
+            SectionsUi.Section('Split bar', 'Where the time goes.'),
+            Fig(
+              'split',
+              V.Plot.SplitBar(V.Split(Items := D.Times, Format := V.NumberStyle.Milliseconds))
+            ),
+            View.Gap(18.0),
+            SectionsUi.Section('Waffle', 'Platforms of the last 100 installs.'),
+            Fig('waffle', V.Plot.Waffle(V.Squares(Items := D.Platforms, Cell := 14.0)))
+          ]
+        )
+      ]
+    ),
+    SectionsUi.Section('Sankey', 'Where sign ups come from and where they end up.'),
+    View.CardSurface(
+      Card,
+      [Fig('flow', V.Plot.Sankey(V.Flow(Nodes := D.Nodes, Links := D.Links, Height := 280.0)))],
+      None
+    ),
+    View.Container(
+      Row,
+      [
+        View.Container(
+          L.BoxOptions(Width := L.Extent.Grow(1.4), Gap := 10.0),
+          [
+            SectionsUi.Section(
+              'Bar list',
+              'Ranked, keyed by label: press Shuffle and the rows slide to their new rank.'
+            ),
+            Fig('pages', V.Plot.BarList(V.Ranking(Items := S.Ranking))),
+            View.StyledButton(
+              'shuffle',
+              'Shuffle',
+              Nav.ButtonStyle(
+                Size := Nav.Size.Small,
+                Icon := Icons.Shuffle,
+                Variant := Nav.ButtonVariant.Outline
+              ),
+              D.Message.Shuffle
+            )
+          ]
+        ),
+        View.Container(
+          L.BoxOptions(Width := L.Extent.Grow(1.0), Gap := 10.0, Align := L.Alignment.Center),
+          [
+            SectionsUi.Section('Activity rings', 'Past one, a ring keeps winding.'),
+            Fig(
+              'rings',
+              V.Plot.ActivityRings(
+                V.Rings(Items := D.Goals, Size := 170.0, Center := '82%', Caption := 'of goal')
+              )
+            )
+          ]
+        )
+      ]
+    ),
+    SectionsUi.Section('Scatter', 'Frame time against node count, sized by draw calls.'),
+    View.CardSurface(
+      Card,
+      [
+        Fig(
+          'scatter',
+          V.Plot.Scatter(
+            V.ScatterPlot(
+              Series := S.Clouds,
+              Height := 300.0,
+              XLabel := 'Nodes',
+              YLabel := 'Frame time (ms)',
+              YFormat := V.NumberStyle.Hundredths
+            )
+          )
+        )
+      ],
+      None
+    ),
+    Dials(),
+    View.CardSurface(
+      L.CardOptions(Padding := 18.0, Width := L.Extent.Fill, Gap := 10.0),
+      [
+        View.Text('Price, 2,000 periods'),
+        Fig('price', V.Plot.Candlestick(V.Prices(Candles := S.Prices, Height := 280.0)))
+      ],
+      None
+    )
+  ];
+end function;
+
+end unit;
+

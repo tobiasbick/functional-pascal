@@ -1,0 +1,204 @@
+// [Documentation](../../../../../docs/pascal/std/text/parse.md#source)
+
+unit Std.Text.Parse.Input;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+// A failure to read a complete scalar value.
+public type ParseError = error
+  // Invalid syntax at a zero-based byte offset.
+  Invalid(Offset: int64; Message: string);
+  // A nonzero value outside the destination's finite range, including underflow to zero.
+  Range;
+  // A real spelling with more than 20000 coefficient digits.
+  Limit;
+end error;
+
+// A decimal coefficient and scale before rounding.
+public type Spelling = record
+  // ASCII digits without leading zeros. Empty represents zero.
+  public Digits: array of uint8;
+  // The power of ten that scales the coefficient.
+  public Exponent: int64;
+  // The original sign, including for zero.
+  public Negative: boolean;
+end record;
+
+// Return the decimal digit at Offset, or -1 outside the bytes or digit range.
+public function Digit(Bytes: array of uint8; Offset: int64): int64;
+begin
+  if Offset = Bytes.Length() then
+    return -1;
+  end if;
+  const Code: int64 := cast Bytes[Offset] as int64;
+  return if (Code >= 48) and (Code <= 57) then
+    Code - 48
+  else
+    -1
+  end if;
+end function;
+
+procedure ReadDigits(
+  Bytes: array of uint8;
+  var Offset: int64;
+  var Output: ArrayList.Buffer of uint8
+);
+begin
+  while Digit(Bytes, Offset) >= 0 do
+    if (ArrayList.Length(Output) > 0) or (Bytes[Offset] <> 48) then
+      ArrayList.Append(var Output, Bytes[Offset]);
+    end if;
+
+    Offset := Offset + 1;
+  end while;
+end procedure;
+
+// Read an optionally signed decimal with a fraction or scientific exponent.
+public function Real(Text: string): result of (Spelling, ParseError);
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Length: int64 := Bytes.Length();
+  var At: int64 := 0;
+  var Negative: boolean := false;
+  if (Length > 0) and ((Bytes[0] = 45) or (Bytes[0] = 43)) then
+    Negative := Bytes[0] = 45;
+    At := 1;
+  end if;
+
+  const Start: int64 := At;
+  var Digits: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  ReadDigits(Bytes, var At, var Digits);
+  const WholeDigits: int64 := At - Start;
+  var Fraction: int64 := 0;
+  if (At < Length) and (Bytes[At] = 46) then
+    At := At + 1;
+    const First: int64 := At;
+    ReadDigits(Bytes, var At, var Digits);
+    Fraction := At - First;
+  end if;
+
+  if WholeDigits + Fraction = 0 then
+    return Error(ParseError.Invalid(Start, 'Expected a decimal digit'));
+  end if;
+
+  if WholeDigits + Fraction > 20000 then
+    return Error(ParseError.Limit);
+  end if;
+
+  var Exponent: int64 := 0;
+  if (At < Length) and ((Bytes[At] = 69) or (Bytes[At] = 101)) then
+    At := At + 1;
+    var Reverse: boolean := false;
+    if (At < Length) and ((Bytes[At] = 45) or (Bytes[At] = 43)) then
+      Reverse := Bytes[At] = 45;
+      At := At + 1;
+    end if;
+
+    if Digit(Bytes, At) < 0 then
+      return Error(ParseError.Invalid(At, 'Expected an exponent digit'));
+    end if;
+
+    while Digit(Bytes, At) >= 0 do
+      if Exponent < 100000 then
+        Exponent := Exponent * 10 + Digit(Bytes, At);
+      end if;
+
+      At := At + 1;
+    end while;
+
+    if Reverse then
+      Exponent := -Exponent;
+    end if;
+  end if;
+
+  if At <> Length then
+    return Error(ParseError.Invalid(At, 'Unexpected character after number'));
+  end if;
+
+  while (ArrayList.Length(Digits) > 0) and (ArrayList.Get(
+    Digits,
+    ArrayList.Length(Digits) - 1
+  ) = 48) do
+    discard ArrayList.Pop(var Digits);
+    Exponent := Exponent + 1;
+  end while;
+
+  return Ok(
+    Spelling(
+      Digits := ArrayList.Finish(Digits), Exponent := Exponent - Fraction, Negative := Negative
+    )
+  );
+end function;
+
+function DigitValue(Code: uint8): int64;
+begin
+  if (Code >= 48) and (Code <= 57) then
+    return cast Code as int64 - 48;
+  elsif (Code >= 65) and (Code <= 70) then
+    return cast Code as int64 - 55;
+  elsif (Code >= 97) and (Code <= 102) then
+    return cast Code as int64 - 87;
+  end if;
+
+  return -1;
+end function;
+
+// An integer separated into sign and unsigned magnitude.
+public type WholeNumber = record
+  // The validated magnitude.
+  public Magnitude: uint128;
+  // The source has a leading minus.
+  public Negative: boolean;
+end record;
+
+// Read a whole number in Base, honoring the positive and negative magnitude limits.
+public function Whole(
+  Text: string;
+  Base: uint128;
+  PositiveLimit: uint128;
+  NegativeLimit: uint128
+): result of (WholeNumber, ParseError);
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Length: int64 := Bytes.Length();
+  var Start: int64 := 0;
+  var Negative: boolean := false;
+  if (Length > 0) and ((Bytes[0] = 45) or (Bytes[0] = 43)) then
+    Negative := Bytes[0] = 45;
+    Start := 1;
+  end if;
+
+  if Start = Length then
+    return Error(ParseError.Invalid(Start, 'Expected a digit'));
+  end if;
+
+  if Negative and (NegativeLimit = 0) then
+    return Error(ParseError.Invalid(0, 'Unsigned numbers cannot have a minus sign'));
+  end if;
+
+  const Bound: uint128 := if Negative then
+    NegativeLimit
+  else
+    PositiveLimit
+  end if;
+  const Quotient: uint128 := Bound div Base;
+  const Remainder: uint128 := Bound mod Base;
+  var Value: uint128 := 0;
+  for At: int64 := Start to Length - 1 do
+    const Part: int64 := DigitValue(Bytes[At]);
+    if (Part < 0) or (cast Part as uint128 >= Base) then
+      return Error(ParseError.Invalid(At, 'Invalid digit for this base'));
+    end if;
+    const PartValue: uint128 := cast Part as uint128;
+    if (Value > Quotient) or ((Value = Quotient) and (PartValue > Remainder)) then
+      return Error(ParseError.Range);
+    end if;
+
+    Value := Value * Base + PartValue;
+  end for;
+
+  return Ok(WholeNumber(Magnitude := Value, Negative := Negative));
+end function;
+
+end unit;
+

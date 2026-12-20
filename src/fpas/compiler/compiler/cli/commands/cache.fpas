@@ -1,0 +1,486 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.Cache;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Commands.CacheOutput as Output;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Cache.Gc as Gc;
+uses Compiler.Workspace.Cache.Inventory as Inventory;
+uses Compiler.Workspace.Cache.Policy as Policy;
+uses Compiler.Workspace.ProjectModel as Model;
+
+type TargetSelection = record
+  public TargetPath: string := '';
+  public DirSource: string := 'default';
+  public Directories: array of string := [];
+end record;
+
+procedure Fail(
+  CommandName: string;
+  Status: string;
+  Message: string;
+  ExitCode: uint8;
+  JsonMode: boolean
+);
+begin
+  if JsonMode then
+    Paging.PrintError(Status, Message, ExitCode);
+  else
+    Console.WriteErrorLn('fpas cache ' + CommandName + ': ' + Message);
+    Process.SetExitCode(ExitCode);
+  end if;
+end procedure;
+
+function StringLess(Left: string; Right: string): boolean;
+begin
+  return Left < Right;
+end function;
+
+function ScanRecursiveCaches(
+  CleanRoot: string;
+  Style: Paths.Style
+): result of (array of string, Fs.IoError);
+begin
+  using const Cursor: Native.DirectoryCursor := try Directory.OpenTree(CleanRoot);
+  var Found: array of string := [];
+  while true do
+    case try Directory.Next(Cursor) of
+      when Some(const Item: Directory.Entry):
+        if Item.Kind = Fs.EntryKind.Directory then
+          if Item.Name = Model.DefaultCacheName then
+            Found := Found + [Paths.Normalize(Item.Path, Style)];
+            discard Directory.SkipDescendants(Cursor);
+          elsif Item.Name in ['.git', '.hg', '.svn', 'node_modules'] then
+            discard Directory.SkipDescendants(Cursor);
+          end if;
+        end if;
+      when None:
+        break;
+    end case;
+  end while;
+
+  return Ok(Found);
+end function;
+
+function FindRecursiveCaches(RootDir: string): array of string;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const CleanRoot: string := Paths.Normalize(RootDir, Style);
+  if Paths.Name(CleanRoot, Style) = Model.DefaultCacheName then
+    return [CleanRoot];
+  end if;
+
+  case ScanRecursiveCaches(CleanRoot, Style) of
+    when Ok(const Found: array of string):
+      return Arrays.SortBy(Found, StringLess);
+    when Error(_):
+      return [];
+  end case;
+end function;
+
+function NormalizeDirectory(Path: string): result of (string, string);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  case Paths.Absolute(Path) of
+    when Ok(const Full: string):
+      return Ok(Paths.Normalize(Full, Style));
+    when Error(_):
+      return Error('Cannot resolve path ' + Path + '.');
+  end case;
+end function;
+
+function ResolveTarget(
+  CommandName: string;
+  InputPath: string;
+  Recursive: boolean;
+  JsonMode: boolean
+): option of TargetSelection;
+begin
+  const Raw: string := if InputPath = '' then
+    '.'
+  else
+    InputPath
+  end if;
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Config: Policy.Settings := Policy.Current();
+
+  if Recursive then
+    if Config.DirSource = Policy.Source.Cli then
+      Fail(
+        CommandName,
+        'invalid',
+        'Cannot combine --recursive with --cache-dir. Omit one of them.',
+        2,
+        JsonMode
+      );
+      return None;
+    end if;
+
+    case Fs.Stat(Raw) of
+      when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.Directory:
+        case NormalizeDirectory(Raw) of
+          when Ok(const Root: string):
+            return Some(
+              TargetSelection(
+                TargetPath := Root, DirSource := 'recursive',
+                Directories := FindRecursiveCaches(Root)
+              )
+            );
+          when Error(const Message: string):
+            Fail(CommandName, 'unavailable', Message, 1, JsonMode);
+            return None;
+        end case;
+      when Ok(_):
+        Fail(
+          CommandName,
+          'invalid',
+          '--recursive requires a directory path. For example: fpas cache ' + CommandName +
+          ' --recursive .',
+          2,
+          JsonMode
+        );
+        return None;
+      when Error(Fs.IoError.NotFound):
+        Fail(CommandName, 'not_found', 'Directory does not exist: ' + Raw, 1, JsonMode);
+        return None;
+      when Error(_):
+        Fail(CommandName, 'unavailable', 'Cannot inspect directory: ' + Raw, 1, JsonMode);
+        return None;
+    end case;
+  end if;
+
+  if Config.DirOverride <> '' then
+    return Some(
+      TargetSelection(
+        TargetPath := Config.DirOverride, DirSource := Policy.SourceName(Config.DirSource),
+        Directories := [Config.DirOverride]
+      )
+    );
+  end if;
+
+  const Extension: string := Paths.Extension(Raw, Style);
+  if Extension = '.workspace' then
+    const Workspace: Model.WorkspaceSpec := Manifest.ReadWorkspace(Raw);
+    const Dir: string := Cache.Absolute(Workspace.CacheDir);
+    const Origin: string := if Manifest.HasExplicitCacheDir(Raw) then
+      'manifest'
+    else
+      'default'
+    end if;
+    return Some(TargetSelection(TargetPath := Dir, DirSource := Origin, Directories := [Dir]));
+  elsif Extension = '.fpasproj' then
+    const Dir: string := Cache.Absolute(Manifest.ReadProjectCacheDirectory(Raw));
+    const Origin: string := if Manifest.HasExplicitCacheDir(Raw) then
+      'manifest'
+    else
+      'default'
+    end if;
+    return Some(TargetSelection(TargetPath := Dir, DirSource := Origin, Directories := [Dir]));
+  elsif Extension = '.fpas' then
+    const Dir: string := Cache.Absolute(Cache.DefaultDirectory(Raw));
+    return Some(TargetSelection(TargetPath := Dir, DirSource := 'default', Directories := [Dir]));
+  end if;
+
+  case Fs.Stat(Raw) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind <> Fs.EntryKind.Directory:
+      Fail(
+        CommandName,
+        'invalid',
+        'Expected a directory, .fpas source, .fpasproj project, or .workspace file.',
+        2,
+        JsonMode
+      );
+      return None;
+    when Ok(_), Error(Fs.IoError.NotFound):
+      case NormalizeDirectory(Raw) of
+        when Ok(const Full: string):
+          const Dir: string := if Paths.Name(Full, Style) = Model.DefaultCacheName then
+            Full
+          else
+            Paths.Join(Full, Model.DefaultCacheName, Style)
+          end if;
+          return Some(
+            TargetSelection(TargetPath := Dir, DirSource := 'default', Directories := [Dir])
+          );
+        when Error(const Message: string):
+          Fail(CommandName, 'unavailable', Message, 1, JsonMode);
+          return None;
+      end case;
+    when Error(_):
+      Fail(CommandName, 'unavailable', 'Cannot inspect path: ' + Raw, 1, JsonMode);
+      return None;
+  end case;
+end function;
+
+function SortBySize(Left: Inventory.EntryRecord; Right: Inventory.EntryRecord): boolean;
+begin
+  if Left.Bytes <> Right.Bytes then
+    return Left.Bytes > Right.Bytes;
+  end if;
+
+  if Left.ModifiedSeconds <> Right.ModifiedSeconds then
+    return Left.ModifiedSeconds > Right.ModifiedSeconds;
+  end if;
+
+  return Left.Path < Right.Path;
+end function;
+
+function SortByAge(Left: Inventory.EntryRecord; Right: Inventory.EntryRecord): boolean;
+begin
+  if Left.AgeSeconds <> Right.AgeSeconds then
+    return Left.AgeSeconds > Right.AgeSeconds;
+  end if;
+
+  if Left.Bytes <> Right.Bytes then
+    return Left.Bytes > Right.Bytes;
+  end if;
+
+  return Left.Path < Right.Path;
+end function;
+
+function SortByName(Left: Inventory.EntryRecord; Right: Inventory.EntryRecord): boolean;
+begin
+  if Left.Name <> Right.Name then
+    return Left.Name < Right.Name;
+  end if;
+
+  return Left.Path < Right.Path;
+end function;
+
+function SummarizeKinds(Entries: array of Inventory.EntryRecord): array of Output.KindSummary;
+begin
+  const Order: array of string := [
+    'build',
+    'run',
+    'tests',
+    'debug',
+    'profile',
+    'check',
+    'index',
+    'unit',
+    'lock',
+    'temp'
+  ];
+  var Counts: dict of string to int64 := [:];
+  var Sizes: dict of string to int64 := [:];
+  for Item: Inventory.EntryRecord in Entries do
+    const Label: string := Policy.KindName(Item.Kind);
+    if Label in Counts then
+      Counts[Label] := Counts[Label] + 1;
+      Sizes[Label] := Sizes[Label] + Item.Bytes;
+    else
+      Counts[Label] := 1;
+      Sizes[Label] := Item.Bytes;
+    end if;
+  end for;
+  var Rows: array of Output.KindSummary := [];
+  for Label: string in Order do
+    if Label in Counts then
+      Rows := Rows + [
+        Output.KindSummary(Kind := Label, Count := Counts[Label], Bytes := Sizes[Label])
+      ];
+    end if;
+  end for;
+
+  return Rows;
+end function;
+
+function SnapshotEntries(Entries: array of Inventory.EntryRecord): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  for Item: Inventory.EntryRecord in Entries do
+    Builder.Append(
+      var Out, Json.Quote(Item.Path) + ':' + Diagnostics.FormatDecimal(Item.Bytes) + ':' +
+        Diagnostics.FormatDecimal(Item.ModifiedSeconds) + ','
+    );
+  end for;
+
+  return Fingerprints.Bytes(Builder.Finish(Out).ToUtf8Bytes());
+end function;
+
+// Inspect one local cache (or all .build caches below InputPath when Recursive is true).
+public procedure Show(
+  InputPath: string;
+  Recursive: boolean;
+  KindFilter: string;
+  SortKey: string;
+  Limit: int64;
+  Cursor: option of string;
+  JsonMode: boolean
+);
+begin
+  if not Paging.ValidLimit(Limit) then
+    Fail('show', 'invalid', Paging.LimitMessage, 2, JsonMode);
+    return;
+  end if;
+
+  if (not JsonMode) and (Cursor <> None) then
+    Fail('show', 'invalid', '--cursor requires --json.', 2, JsonMode);
+    return;
+  end if;
+
+  var Target: TargetSelection := TargetSelection();
+  case ResolveTarget('show', InputPath, Recursive, JsonMode) of
+    when Some(const Found: TargetSelection):
+      Target := Found;
+    when None:
+      return;
+  end case;
+  var PageSpec: Paging.Page := Paging.Page();
+  case Paging.Prepare(
+    [
+      'cache-show', Target.TargetPath, if Recursive then
+        '1'
+      else
+        '0'
+      end if,
+      KindFilter, SortKey
+    ], Limit, Cursor
+  ) of
+    when Some(const Prepared: Paging.Page):
+      PageSpec := Prepared;
+    when None:
+      Fail('show', 'invalid', Paging.InvalidMessage, 2, JsonMode);
+      return;
+  end case;
+
+  const Now: int64 := Policy.WallClockSeconds();
+  var ModelData: Output.ShowModel := Output.ShowModel(
+    Settings := Policy.Current(), DirSource := Target.DirSource,
+    Recursive := Recursive, TargetPath := Target.TargetPath, NowSeconds := Now,
+    KindFilter := KindFilter, SortKey := SortKey
+  );
+  var AllEntries: array of Inventory.EntryRecord := [];
+  var Filtered: array of Inventory.EntryRecord := [];
+
+  var Index: int64 := 0;
+  const Total: int64 := Target.Directories.Length();
+  for DirPath: string in Target.Directories do
+    Index := Index + 1;
+    Progress.Activity('phase.started', 'Scan', DirPath, Index, Total);
+    const DirReport: Inventory.DirectoryReport := Inventory.InspectDirectory(DirPath, Now);
+    ModelData.Directories := ModelData.Directories + [DirReport];
+    ModelData.TotalBytes := ModelData.TotalBytes + DirReport.TotalBytes;
+    ModelData.EntryCount := ModelData.EntryCount + DirReport.EntryCount;
+    ModelData.OrphanLockCount := ModelData.OrphanLockCount + DirReport.OrphanLockCount;
+    ModelData.TempCount := ModelData.TempCount + DirReport.TempCount;
+    ModelData.UntouchedCount := ModelData.UntouchedCount + DirReport.UntouchedCount;
+    if DirReport.LastGcSeconds > ModelData.LastGcSeconds then
+      ModelData.LastGcSeconds := DirReport.LastGcSeconds;
+    end if;
+
+    for Item: Inventory.EntryRecord in DirReport.Entries do
+      const ActiveCompanionLock: boolean := (Item.Kind = Policy.ArtifactKind.Lock)
+        and (not Item.Orphan);
+      if (not ActiveCompanionLock) or (KindFilter = 'lock') then
+        AllEntries := AllEntries + [Item];
+      end if;
+
+      if (KindFilter = 'all') and (not ActiveCompanionLock) then
+        Filtered := Filtered + [Item];
+      elsif (KindFilter <> 'all') and (Policy.KindName(Item.Kind) = KindFilter) then
+        Filtered := Filtered + [Item];
+      end if;
+    end for;
+  end for;
+
+  ModelData.ByKind := SummarizeKinds(AllEntries);
+  ModelData.Entries := case SortKey of
+    when 'age': Arrays.SortBy(Filtered, SortByAge);
+    when 'name': Arrays.SortBy(Filtered, SortByName);
+    else Arrays.SortBy(Filtered, SortBySize);
+  end case;
+
+  const Snapshot: string := SnapshotEntries(ModelData.Entries);
+  if (PageSpec.ExpectedSnapshot <> '') and (PageSpec.ExpectedSnapshot <> Snapshot) then
+    Fail('show', 'stale_cursor', Paging.StaleMessage, 1, JsonMode);
+    return;
+  end if;
+
+  if JsonMode then
+    Console.WriteLn(Output.RenderShowJson(ModelData, PageSpec, Snapshot));
+  else
+    Console.Write(Output.RenderShowText(ModelData, PageSpec));
+  end if;
+end procedure;
+
+// Clear or expire cache entries in one local cache (or recursively below InputPath).
+public procedure Clear(
+  InputPath: string;
+  Recursive: boolean;
+  KindFilter: string;
+  ExpiredOnly: boolean;
+  DryRun: boolean;
+  JsonMode: boolean
+);
+begin
+  if ExpiredOnly and (KindFilter <> 'all') then
+    Fail(
+      'clear',
+      'invalid',
+      'Cannot combine --expired with --kind. Omit one of them.',
+      2,
+      JsonMode
+    );
+    return;
+  end if;
+
+  var Target: TargetSelection := TargetSelection();
+  case ResolveTarget('clear', InputPath, Recursive, JsonMode) of
+    when Some(const Found: TargetSelection):
+      Target := Found;
+    when None:
+      return;
+  end case;
+
+  const Now: int64 := Policy.WallClockSeconds();
+  const Mode: string := if ExpiredOnly then
+    'expired'
+  elsif KindFilter = 'all' then
+    'all'
+  else
+    'kind:' + KindFilter
+  end if;
+  var Totals: Gc.ClearResult := Gc.ClearResult();
+  var Index: int64 := 0;
+  const Total: int64 := Target.Directories.Length();
+  for DirPath: string in Target.Directories do
+    Index := Index + 1;
+    Progress.Activity('phase.started', 'Clear', DirPath, Index, Total);
+    const Step: Gc.ClearResult := Gc.ClearDirectory(DirPath, KindFilter, ExpiredOnly, DryRun, Now);
+    Totals.RemovedEntries := Totals.RemovedEntries + Step.RemovedEntries;
+    Totals.RemovedTemps := Totals.RemovedTemps + Step.RemovedTemps;
+    Totals.FreedBytes := Totals.FreedBytes + Step.FreedBytes;
+    Totals.SkippedCount := Totals.SkippedCount + Step.SkippedCount;
+    Totals.RemainingEntries := Totals.RemainingEntries + Step.RemainingEntries;
+    Totals.RemainingBytes := Totals.RemainingBytes + Step.RemainingBytes;
+  end for;
+
+  const Report: Output.ClearModel := Output.ClearModel(
+    DryRun := DryRun, Recursive := Recursive, Mode := Mode,
+    TargetPath := Target.TargetPath, Directories := Target.Directories, Totals := Totals
+  );
+  if JsonMode then
+    Console.WriteLn(Output.RenderClearJson(Report));
+  else
+    Console.Write(Output.RenderClearText(Report));
+  end if;
+end procedure;
+
+end unit;
+

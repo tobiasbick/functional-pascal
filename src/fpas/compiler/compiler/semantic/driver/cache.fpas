@@ -1,0 +1,149 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+
+unit Compiler.Semantic.Driver.Cache;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Driver.Cache.Body as Body;
+uses Compiler.Semantic.Driver.Cache.Identities as Ids;
+uses Compiler.Semantic.Driver.Cache.Surface as Surface;
+uses Compiler.Semantic.Driver.Cache.Syntax as Tree;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Wire.Stream as Wire;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+const DigestLength: int64 := 40;
+
+// Decode cached unit payload Data for SourceDigest into its reusable sections, or return a miss
+// record when Data is malformed.
+public function DecodePayload(Data: array of uint8; SourceDigest: array of uint8): Model.RecordData;
+begin
+  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  const InterfaceDigest: array of uint8 := Wire.ReadFrame(var Input);
+  const Dependencies: array of uint8 := Wire.ReadFrame(var Input);
+  const SyntaxBytes: array of uint8 := Wire.ReadFrame(var Input);
+  const CheckedBytes: array of uint8 := Wire.ReadFrame(var Input);
+  if Wire.Done(Input) and (InterfaceDigest.Length() = DigestLength)
+    and (Dependencies.Length() = DigestLength)
+    and (CheckedBytes.Length() > 0)
+  then
+    return Model.RecordData(
+      SourceDigest := SourceDigest,
+      InterfaceDigest := InterfaceDigest,
+      Dependencies := Dependencies,
+      SyntaxBytes := SyntaxBytes,
+      CheckedBytes := CheckedBytes
+    );
+  end if;
+
+  return Model.RecordData(SourceDigest := SourceDigest);
+end function;
+
+// Encode checked unit Item from State into a cache payload using Saved syntax bytes when present,
+// Own interface digest, and Dependencies digest.
+public function EncodePayload(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  Saved: Model.RecordData;
+  Own: array of uint8;
+  Dependencies: array of uint8;
+  IncludeSyntax: boolean
+): array of uint8;
+requires (Own.Length() = DigestLength) and (Dependencies.Length() = DigestLength);
+ensures (Out: array of uint8): Out.Length() > 0;
+begin
+  const SyntaxBytes: array of uint8 := if Saved.SyntaxBytes.Length() > 0 then
+    Saved.SyntaxBytes
+  elsif not IncludeSyntax then
+    []
+  else
+    Tree.Encode(Item.Source)
+  end if;
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Frame(var Output, Own);
+  Wire.Frame(var Output, Dependencies);
+  Wire.Frame(var Output, SyntaxBytes);
+  Wire.Frame(var Output, Body.Encode(State, Item));
+  return Wire.Finish(Output);
+end function;
+
+// Restore a cached syntax tree over Document and Heading.
+public function DecodeSyntax(
+  Bytes: array of uint8;
+  Document: Directives.Document;
+  Heading: Pool.Header
+): option of Pool.SyntaxFile;
+begin
+  return Tree.Decode(Bytes, Document, Heading);
+end function;
+
+// Compute the public interface fingerprint of Source.
+public function SurfaceDigest(Source: Pool.SyntaxFile): array of uint8;
+begin
+  return Surface.Digest(Source);
+end function;
+
+// Index all declared symbols in State by their cache identity keys.
+public function BuildRegistry(State: Model.WorkspaceSemantics): Maps.Table of (string, int64);
+begin
+  var Registry: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+  for Id: int64 := 0 to State.SymbolCount - 1 do
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    Maps.Set(var Registry, Ids.Key(State, Entry), Id);
+  end for;
+
+  return Registry;
+end function;
+
+// Restore a checked unit body from Bytes using Registry to rebind symbol identities.
+public function RestoreBody(
+  Bytes: array of uint8;
+  Registry: Maps.Table of (string, int64);
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics
+): boolean;
+begin
+  return Body.Restore(Bytes, Registry, var State, var Item);
+end function;
+
+// Compute the dependency fingerprint of Item from its project flags and imported interfaces.
+public function DependencyStamp(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  InterfacesByUnit: ArrayList.Buffer of array of uint8
+): array of uint8;
+begin
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Text(var Output, Item.Project);
+  Wire.Text(var Output, Item.ProjectName);
+  Wire.Flag(var Output, Item.InternalOnly);
+  Wire.Flag(var Output, Item.Standard);
+  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+    Wire.Text(var Output, Use.Alias);
+    if Use.Alias in Item.Imports then
+      const Target: int64 := Item.Imports[Use.Alias];
+      Wire.Text(var Output, State.Units[Target].Source.Document.Path);
+      Wire.Text(var Output, State.Units[Target].Project);
+      Wire.Frame(var Output, ArrayList.Get(InterfacesByUnit, Target));
+    else
+      Wire.Text(var Output, '');
+      const Name: string := Use.UnitName;
+      Wire.Text(
+        var Output, if Name in Item.RejectedImports then
+          Item.RejectedImports[Name]
+        else
+          ''
+        end if
+      );
+    end if;
+  end for;
+
+  return Fingerprints.ContentDigest(Wire.Finish(Output));
+end function;
+
+end unit;
+

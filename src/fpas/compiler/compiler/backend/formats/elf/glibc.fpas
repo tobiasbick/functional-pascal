@@ -1,0 +1,270 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#elf-linking)
+
+unit Compiler.Backend.Formats.Elf.Glibc;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Code.Platform as Platform;
+uses Compiler.Backend.Formats.Elf.Headers as Headers;
+uses Compiler.Backend.Trace as Trace;
+uses Runtime.Memory as Mem;
+
+// ELF interpreter path for x86-64 glibc.
+public const Interpreter: string := '/lib64/ld-linux-x86-64.so.2';
+// System V value in EI_OSABI.
+public const OsAbi: uint8 := 0;
+
+// String table offsets of the needed libraries and the run path.
+const LibcName: uint64 := 1;
+const LibmName: uint64 := 11;
+const RunPath: uint64 := 21;
+const Version23Name: uint64 := 29;
+const Version232Name: uint64 := 39;
+const LibSslName: uint64 := 51;
+const LibCryptoName: uint64 := 63;
+// ELF hashes of GLIBC_2.3 and GLIBC_2.3.2.
+const Version23Hash: uint64 := $0d696913;
+const Version232Hash: uint64 := $09691972;
+// R_X86_64_GLOB_DAT.
+const GlobalData: uint64 := 6;
+
+function Spelled(Name: Mem.Address; Length: uint64; Expected: string): boolean;
+begin
+  const Encoded: array of uint8 := Expected.ToUtf8Bytes();
+  if Length <> cast Encoded.Length() as uint64 then
+    return false;
+  end if;
+  var Index: int64 := 0;
+  while Index < Encoded.Length() do
+    if Mem.LoadU8(Name, cast Index as uint64) <> Encoded[Index] then
+      return false;
+    end if;
+
+    Index := Index + 1;
+  end while;
+
+  return true;
+end function;
+
+// Report whether each platform binding names a library loaded by the glibc executable.
+public function SupportsBindings(Machine: Mem.Address): boolean;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Platform.Count(Machine) do
+    const Name: Mem.Address := Mem.AddressFromBits(
+      Platform.Field(Machine, Index, cast 0 as uint64)
+    );
+    const Length: uint64 := Platform.Field(Machine, Index, cast 1 as uint64);
+    if not Spelled(Name, Length, 'libc.so.6') and not Spelled(Name, Length, 'libm.so.6')
+      and not Spelled(Name, Length, 'libssl.so.3') and not Spelled(Name, Length, 'libcrypto.so.3')
+    then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+procedure Relocation(Rows: Mem.Address; Offset: uint64; Info: uint64; Addend: uint64);
+begin
+  Buffer.U64(Rows, Offset);
+  Buffer.U64(Rows, Info);
+  Buffer.U64(Rows, Addend);
+end procedure;
+
+// Append the dynamic symbol of the Length bytes at Name, its version, and its GOT relocation at Slot.
+procedure Import(
+  Output: Mem.Address;
+  Strings: uint64;
+  Parts: array of Mem.Address;
+  Name: Mem.Address;
+  Length: uint64;
+  Version: uint64;
+  Slot: uint64
+);
+begin
+  Trace.Symbol('import', Name, Length);
+  const Number: uint64 := Buffer.Length(Parts[0]) div cast 24 as uint64;
+  // st_name, st_info = STB_GLOBAL << 4, st_other, st_shndx, st_value, st_size.
+  Buffer.U32(Parts[0], Buffer.Length(Output) - Strings);
+  Buffer.U32(Parts[0], cast $10 as uint64);
+  Buffer.U64(Parts[0], cast 0 as uint64);
+  Buffer.U64(Parts[0], cast 0 as uint64);
+  discard Buffer.AppendFrom(Output, Name, Length);
+  Buffer.Byte(Output, cast 0 as uint64);
+  Buffer.U16(Parts[1], Version);
+  Relocation(
+    Parts[2],
+    cast Headers.ImageBase as uint64 + Slot,
+    (Number shl cast 32 as uint64) or GlobalData,
+    cast 0 as uint64
+  );
+end procedure;
+
+procedure Entry(Dynamic: Mem.Address; Tag: uint64; Value: uint64);
+begin
+  Buffer.U64(Dynamic, Tag);
+  Buffer.U64(Dynamic, Value);
+end procedure;
+
+function SymbolVersion(Name: Mem.Address; Length: uint64): uint64;
+begin
+  // The GLIBC_2.2.5 compatibility realpath rejects a null output buffer.
+  if Spelled(Name, Length, 'realpath') then
+    return cast 2 as uint64;
+  end if;
+
+  // The GLIBC_2.2.5 compatibility pthread_cond_* shims do not support NPTL condattr clocks.
+  if Spelled(Name, Length, 'pthread_cond_init')
+    or Spelled(Name, Length, 'pthread_cond_destroy')
+    or Spelled(Name, Length, 'pthread_cond_wait')
+    or Spelled(Name, Length, 'pthread_cond_timedwait')
+    or Spelled(Name, Length, 'pthread_cond_signal')
+    or Spelled(Name, Length, 'pthread_cond_broadcast')
+  then
+    return cast 3 as uint64;
+  end if;
+
+  return cast 1 as uint64;
+end function;
+
+// Append the string, symbol, hash, relocation, and version tables to the output. Parts holds the symbol,
+// version, and relocation buffers. Write the dynamic table entries to Dynamic.
+function Write(Machine: Mem.Address; Parts: array of Mem.Address; Dynamic: Mem.Address): boolean;
+begin
+  const Output: Mem.Address := Code.Output(Machine);
+  const Strings: uint64 := Buffer.Length(Output);
+  const Fixed: array of uint8 := (#0'libc.so.6'#0'libm.so.6'#0'$ORIGIN'#0'GLIBC_2.3'#0'GLIBC_2.3.2'#0'libssl.so.3'#0'libcrypto.so.3'#0).ToUtf8Bytes();
+  var Index: int64 := 0;
+  while Index < Fixed.Length() do
+    Buffer.Byte(Output, cast Fixed[Index] as uint64);
+    Index := Index + 1;
+  end while;
+
+  // The null symbol and its version.
+  discard Buffer.Reserve(Parts[0], cast 24 as uint64);
+  Buffer.U16(Parts[1], cast 0 as uint64);
+
+  var Binding: uint64 := cast 0 as uint64;
+  var NeedsLibm: boolean := false;
+  var NeedsSsl: boolean := false;
+  var NeedsCrypto: boolean := false;
+  while Binding < Platform.Count(Machine) do
+    const Library: Mem.Address := Mem.AddressFromBits(
+      Platform.Field(Machine, Binding, cast 0 as uint64)
+    );
+    const LibraryLength: uint64 := Platform.Field(Machine, Binding, cast 1 as uint64);
+    NeedsLibm := NeedsLibm or Spelled(Library, LibraryLength, 'libm.so.6');
+    NeedsSsl := NeedsSsl or Spelled(Library, LibraryLength, 'libssl.so.3');
+    NeedsCrypto := NeedsCrypto or Spelled(Library, LibraryLength, 'libcrypto.so.3');
+    const Name: Mem.Address := Mem.AddressFromBits(
+      Platform.Field(Machine, Binding, cast 2 as uint64)
+    );
+    const Length: uint64 := Platform.Field(Machine, Binding, cast 3 as uint64);
+    const Version: uint64 := SymbolVersion(Name, Length);
+    Import(
+      Output,
+      Strings,
+      Parts,
+      Name,
+      Length,
+      Version,
+      Platform.Field(Machine, Binding, cast 4 as uint64)
+    );
+    Binding := Binding + cast 1 as uint64;
+  end while;
+  const Count: uint64 := Buffer.Length(Parts[0]) div cast 24 as uint64;
+
+  const StringSize: uint64 := Buffer.Length(Output) - Strings;
+  Buffer.Align(Output, cast 8 as uint64);
+  const Symbols: uint64 := Buffer.AppendFrom(
+    Output,
+    Buffer.Data(Parts[0]),
+    Buffer.Length(Parts[0])
+  );
+  // One bucket that is empty, so the table exports nothing.
+  const Hash: uint64 := Buffer.Length(Output);
+  Buffer.U32(Output, cast 1 as uint64);
+  Buffer.U32(Output, Count);
+  discard Buffer.Reserve(Output, cast 4 as uint64 + Count * cast 4 as uint64);
+  Buffer.Align(Output, cast 8 as uint64);
+  const RelocationSize: uint64 := Buffer.Length(Parts[2]);
+  const Relocations: uint64 := Buffer.AppendFrom(Output, Buffer.Data(Parts[2]), RelocationSize);
+  const Versions: uint64 := Buffer.AppendFrom(
+    Output,
+    Buffer.Data(Parts[1]),
+    Buffer.Length(Parts[1])
+  );
+  Buffer.Align(Output, cast 4 as uint64);
+  // Elf64_Verneed for libc.so.6 with Elf64_Vernaux entries for GLIBC_2.3 (2) and GLIBC_2.3.2 (3).
+  const Needed: uint64 := Buffer.Length(Output);
+  Buffer.U16(Output, cast 1 as uint64);
+  Buffer.U16(Output, cast 2 as uint64);
+  Buffer.U32(Output, LibcName);
+  Buffer.U32(Output, cast 16 as uint64);
+  Buffer.U32(Output, cast 0 as uint64);
+  Buffer.U32(Output, Version23Hash);
+  Buffer.U16(Output, cast 0 as uint64);
+  Buffer.U16(Output, cast 2 as uint64);
+  Buffer.U32(Output, Version23Name);
+  Buffer.U32(Output, cast 16 as uint64);
+  Buffer.U32(Output, Version232Hash);
+  Buffer.U16(Output, cast 0 as uint64);
+  Buffer.U16(Output, cast 3 as uint64);
+  Buffer.U32(Output, Version232Name);
+  Buffer.U32(Output, cast 0 as uint64);
+
+  // DT_NEEDED, DT_RUNPATH, DT_HASH, DT_STRTAB, DT_STRSZ, DT_SYMTAB, DT_SYMENT, DT_RELA, DT_RELASZ,
+  // DT_RELAENT, DT_VERSYM, DT_VERNEED, DT_VERNEEDNUM, and DT_NULL.
+  Entry(Dynamic, cast 1 as uint64, LibcName);
+  if NeedsLibm then
+    Entry(Dynamic, cast 1 as uint64, LibmName);
+  end if;
+
+  if NeedsSsl then
+    Entry(Dynamic, cast 1 as uint64, LibSslName);
+  end if;
+
+  if NeedsCrypto then
+    Entry(Dynamic, cast 1 as uint64, LibCryptoName);
+  end if;
+
+  Entry(Dynamic, cast 29 as uint64, RunPath);
+  Entry(Dynamic, cast 4 as uint64, cast Headers.ImageBase as uint64 + Hash);
+  Entry(Dynamic, cast 5 as uint64, cast Headers.ImageBase as uint64 + Strings);
+  Entry(Dynamic, cast 10 as uint64, StringSize);
+  Entry(Dynamic, cast 6 as uint64, cast Headers.ImageBase as uint64 + Symbols);
+  Entry(Dynamic, cast 11 as uint64, cast 24 as uint64);
+  Entry(Dynamic, cast 7 as uint64, cast Headers.ImageBase as uint64 + Relocations);
+  Entry(Dynamic, cast 8 as uint64, RelocationSize);
+  Entry(Dynamic, cast 9 as uint64, cast 24 as uint64);
+  Entry(Dynamic, cast $6ffffff0 as uint64, cast Headers.ImageBase as uint64 + Versions);
+  Entry(Dynamic, cast $6ffffffe as uint64, cast Headers.ImageBase as uint64 + Needed);
+  Entry(Dynamic, cast $6fffffff as uint64, cast 1 as uint64);
+  Entry(Dynamic, cast 0 as uint64, cast 0 as uint64);
+  return not Buffer.Failed(Output) and not Buffer.Failed(Dynamic);
+end function;
+
+// Write the loader tables for Machine's platform bindings and the entries in Dynamic.
+public function Tables(Machine: Mem.Address; Dynamic: Mem.Address): boolean;
+begin
+  const Parts: array of Mem.Address := [Buffer.Create(), Buffer.Create(), Buffer.Create()];
+  var Written: boolean := false;
+  if (Parts[
+    0
+  ] <> Mem.NullAddress) and (Parts[1] <> Mem.NullAddress) and (Parts[2] <> Mem.NullAddress)
+  then
+    Written := Write(Machine, Parts, Dynamic) and not Buffer.Failed(Parts[0])
+      and not Buffer.Failed(Parts[1]) and not Buffer.Failed(Parts[2]);
+  end if;
+
+  Buffer.Release(Parts[0]);
+  Buffer.Release(Parts[1]);
+  Buffer.Release(Parts[2]);
+  return Written;
+end function;
+
+end unit;
+

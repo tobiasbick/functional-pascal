@@ -1,0 +1,289 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Canvas.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Canvas as D;
+uses Std.Ui.Gui.Feedback as F;
+
+uses Tests.Reference.Host.Cui as R;
+
+library Cui 'cui';
+
+// UTF-8 text held until the frame ends.
+public type Text = cpointer of C.Char;
+
+// ABI of cui_node_editor_opts.
+@C.Layout
+public type GraphStyle = record
+  public Reserved: int32 := 0;
+  public Width: R.Extent := R.Extent();
+  public Height: R.Extent;
+  public Minimum: float32 := 0.0;
+  public Maximum: float32 := 0.0;
+  public NoGrid: boolean;
+  public Map: boolean := false;
+  public Plain: boolean := false;
+end record;
+
+// ABI of cui_node_opts.
+@C.Layout
+public type NodeStyle = record
+  public Reserved: int32 := 0;
+  public Width: float32;
+  public Icon: option of Text := None;
+end record;
+
+// ABI of cui_pin_opts.
+@C.Layout
+public type PinStyle = record
+  public Reserved: int32 := 0;
+  public Kind: int32 := 1;
+end record;
+
+// ABI of cui_live_user.
+@C.Layout
+public type Person = record
+  public Name: Text;
+  public Color: R.Color := R.Color();
+  public Tone: F.Tone;
+  public X: float32;
+  public Y: float32;
+  public Says: option of Text;
+  public Speaking: boolean;
+  public Away: boolean := false;
+  public Avatar: uint64 := 0;
+end record;
+
+// ABI of cui_live_cursors_opts.
+@C.Layout
+public type Cursors = record
+  public Reserved: int32 := 0;
+  public View: cpointer of D.Camera;
+  public NoGlide: boolean := false;
+end record;
+
+// ABI of cui_selection_ring_opts.
+@C.Layout
+public type Ring = record
+  public Reserved: int32 := 0;
+  public Name: Text;
+  public Radius: float32 := 0.0;
+end record;
+
+// ABI of cui_canvas_toggle.
+@C.Layout
+public type Toggle = record
+  public Icon: Text;
+  public Label: Text;
+  public Flag: cpointer of boolean;
+end record;
+
+// ABI of cui_canvas_controls_opts.
+@C.Layout
+public type Controls = record
+  public Reserved: int32 := 0;
+  public Steps: option of cpointer of float32 := None;
+  public Count: int32 := 0;
+  public Content: D.Bounds;
+  public Toggles: option of cpointer of Toggle := None;
+  public Length: int32 := 0;
+  public NoFit: boolean := false;
+  public Start: boolean := false;
+end record;
+
+// ABI of cui_board_opts.
+@C.Layout
+public type BoardStyle = record
+  public Reserved: int32 := 0;
+  public Width: R.Extent := R.Extent();
+  public Height: R.Extent;
+  public Minimum: float32 := 0.0;
+  public Maximum: float32 := 0.0;
+  public Snap: float32 := 0.0;
+  public NoGrid: boolean := false;
+  public Map: boolean := false;
+  public DragSelects: boolean := false;
+  public ReadOnly: boolean := false;
+  public NoConnect: boolean := false;
+end record;
+
+// ABI of cui_board_item_opts.
+@C.Layout
+public type CardStyle = record
+  public Reserved: int32 := 0;
+  public Fill: R.Color := R.Color();
+  public Tone: F.Tone;
+  public Border: R.Color := R.Color();
+  public Stroke: float32 := 0.0;
+  public Radius: float32 := 0.0;
+  public Pad: float32 := 0.0;
+  public MinWidth: float32 := 0.0;
+  public MinHeight: float32 := 0.0;
+  public Fixed: boolean := false;
+  public Locked: boolean := false;
+end record;
+
+// ABI of cui_board_link_opts.
+@C.Layout
+public type LinkStyle = record
+  public Reserved: int32 := 0;
+  public Path: int32 := 0;
+  public Dash: int32 := 0;
+  public StartCap: int32 := 0;
+  public EndCap: int32 := 1;
+  public Label: option of Text := None;
+  public Edit: Text;
+  public Capacity: C.Size;
+  public Width: float32 := 0.0;
+  public Color: R.Color := R.Color();
+  public Tone: F.Tone;
+end record;
+
+// ABI of cui_board_target.
+@C.Layout
+public type Target = record
+  public Item: int32 := -1;
+  public Link: int32 := -1;
+  public X: float32 := 0.0;
+  public Y: float32 := 0.0;
+end record;
+
+// Start the graph and update its camera. End only on success.
+public function Graph(
+  Ui: R.Context;
+  Id: Text;
+  View: cpointer of D.Camera;
+  var Style: GraphStyle
+): boolean external Cui name 'cui_node_editor_begin_ex';
+
+// Finish the open graph.
+public procedure EndGraph(Ui: R.Context) external Cui name 'cui_node_editor_end';
+
+// Submit a node and update its position.
+public function Node(
+  Ui: R.Context;
+  Id: int32;
+  var X: float32;
+  var Y: float32;
+  Title: Text;
+  var Style: NodeStyle
+): boolean external Cui name 'cui_node_begin_ex';
+
+// Finish the open node.
+public procedure EndNode(Ui: R.Context) external Cui name 'cui_node_end';
+
+// Submit an input socket.
+public function Input(
+  Ui: R.Context;
+  Id: int32;
+  Label: Text;
+  var Style: PinStyle
+): boolean external Cui name 'cui_node_input_ex';
+
+// Submit an output socket.
+public function Output(
+  Ui: R.Context;
+  Id: int32;
+  Label: Text;
+  var Style: PinStyle
+): boolean external Cui name 'cui_node_output_ex';
+
+// Open the node content row.
+public procedure Content(Ui: R.Context) external Cui name 'cui_node_content_begin';
+
+// Close the node content row.
+public procedure EndContent(Ui: R.Context) external Cui name 'cui_node_content_end';
+
+// Draw a connection and report selection.
+public function Wire(
+  Ui: R.Context;
+  Id: int32;
+  Source: int32;
+  Dest: int32
+): boolean external Cui name 'cui_node_link';
+
+// Mark the preceding node.
+public procedure SelectNode(
+  Ui: R.Context;
+  Color: R.Color;
+  var Style: Ring
+) external Cui name 'cui_selection_ring_ex';
+
+// Draw the zoom rail and update its camera and switches.
+public function Rail(
+  Ui: R.Context;
+  Id: Text;
+  View: cpointer of D.Camera;
+  var Style: Controls
+): int32 external Cui name 'cui_canvas_controls_ex';
+
+// Draw Count pointers.
+public procedure Live(
+  Ui: R.Context;
+  Id: Text;
+  People: cpointer of Person;
+  Count: int32;
+  var Style: Cursors
+) external Cui name 'cui_live_cursors_ex';
+
+// Draw Count avatars.
+public procedure Presence(
+  Ui: R.Context;
+  Id: Text;
+  People: cpointer of Person;
+  Count: int32;
+  Style: option of cpointer of C.Untyped
+) external Cui name 'cui_presence_pill_ex';
+
+// Start the board. End only on success.
+public function Board(
+  Ui: R.Context;
+  Id: Text;
+  View: cpointer of D.Camera;
+  var Style: BoardStyle
+): boolean external Cui name 'cui_board_begin_ex';
+
+// Finish board input and layout.
+public procedure EndBoard(Ui: R.Context) external Cui name 'cui_board_end';
+
+// Update the card rectangle and report whether to submit its content.
+public function Card(
+  Ui: R.Context;
+  Id: int32;
+  var Area: D.Bounds;
+  var Style: CardStyle
+): boolean external Cui name 'cui_board_item_begin_ex';
+
+// Close a visible card.
+public procedure EndCard(Ui: R.Context) external Cui name 'cui_board_item_end';
+
+// Submit an editable connection.
+public function Link(
+  Ui: R.Context;
+  Id: int32;
+  Source: int32;
+  Dest: int32;
+  var Style: LinkStyle
+): boolean external Cui name 'cui_board_link_ex';
+
+// Read one double click.
+public function Activated(
+  Ui: R.Context;
+  var Id: int32;
+  var X: float32;
+  var Y: float32
+): boolean external Cui name 'cui_board_activated';
+
+// Open the context menu and identify the target.
+public function Menu(
+  Ui: R.Context;
+  Id: Text;
+  var Value: Target
+): boolean external Cui name 'cui_board_menu_begin';
+
+// End the context menu.
+public procedure EndMenu(Ui: R.Context) external Cui name 'cui_board_menu_end';
+
+end unit;
+

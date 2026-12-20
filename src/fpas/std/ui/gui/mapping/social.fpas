@@ -1,0 +1,53 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/social.md)
+
+unit Std.Ui.Gui.Mapping.Social;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Ui.Gui.Mapping.Handlers as H;
+uses Std.Ui.Gui.Social as S;
+
+// Translate the children of Input with Draw and messages with Lift.
+public function Convert of (A, B, X, Y)(
+  Input: S.Item of (A, X);
+  Draw: function(V: X): Y;
+  Lift: escaping function(M: A): B
+): S.Item of (B, Y);
+begin
+  case Input of
+    when S.Item.ChatDivider(const Label: string):
+      return S.Item.ChatDivider(Label);
+    when S.Item.ChatMessage(const Style: S.Bubble):
+      return S.Item.ChatMessage(Style);
+    when S.Item.TypingIndicator(const Name: string):
+      return S.Item.TypingIndicator(Name);
+    when S.Item.Comment(const Style: S.Post, const Change: function(Value: S.Reaction): A):
+      return S.Item.Comment(Style, H.Map(Change, Lift));
+    when S.Item.Presence(const Id: string, const Users: array of S.Person, const Maximum: int32, const Size: float32):
+      return S.Item.Presence(Id, Users, Maximum, Size);
+    when S.Item.Counter(const Id: string, const Value: float64, const Style: S.NumberStyle):
+      return S.Item.Counter(Id, Value, Style);
+    when S.Item.Ticker(const Id: string, const Figures: array of S.Figure, const Speed: float32, const Height: float32):
+      return S.Item.Ticker(Id, Figures, Speed, Height);
+    when S.Item.Carousel(const Style: S.Tour, const Slides: array of X, const Change: function(
+      Value: int32
+    ): A):
+      return S.Item.Carousel(Style, Arrays.Map(Slides, Draw), H.Map(Change, Lift));
+    when S.Item.CardStack(const Style: S.Deck, const Cards: array of X, const Change: function(
+      Value: int32
+    ): A):
+      return S.Item.CardStack(Style, Arrays.Map(Cards, Draw), H.Map(Change, Lift));
+    when S.Item.ImageCanvas(const Id: string, const Pic: S.Image, const Start: option of S.Point, const Area: boolean, const Change: function(
+      Value: S.Gesture
+    ): A):
+      return S.Item.ImageCanvas(Id, Pic, Start, Area, H.Map(Change, Lift));
+    when S.Item.ImageViewer(const Style: S.Viewer, const Change: function(Value: S.Camera): A):
+      return S.Item.ImageViewer(Style, H.Map(Change, Lift));
+    when S.Item.Cropper(const Style: S.Crop, const Change: function(Value: S.Region): A):
+      return S.Item.Cropper(Style, H.Map(Change, Lift));
+    when S.Item.ImageCompare(const Style: S.Comparison, const Change: function(Value: float32): A):
+      return S.Item.ImageCompare(Style, H.Map(Change, Lift));
+  end case;
+end function;
+
+end unit;
+

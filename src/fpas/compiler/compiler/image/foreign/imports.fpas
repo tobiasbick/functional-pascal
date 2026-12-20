@@ -1,0 +1,85 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.Foreign.Imports;
+
+uses Compiler.Image.Constants as ImageConstants;
+
+// Image metadata for a C library and its platform-specific filenames.
+public type LibraryEntry = record
+  // String table index of the library name.
+  public NameIndex: int64;
+  // Pairs of platform tag and filename string index, in search order.
+  public Files: array of int64;
+end record;
+
+// Image metadata for one imported C symbol.
+public type Entry = record
+  // C library table index.
+  public LibraryIndex: int64;
+  // String table index of the C symbol name.
+  public NameIndex: int64;
+  // Callable type table index of the import.
+  public Signature: int64;
+  // True when the call stub saves errno or GetLastError immediately after the call.
+  public SaveError: boolean := false;
+end record;
+
+// Saved C libraries and imports.
+type Snapshot = record
+  public Libraries: array of LibraryEntry := [];
+  public Entries: array of Entry := [];
+end record;
+
+var State: Snapshot := Snapshot();
+
+// Append library NameBytes with Files as pairs of platform tag and filename string index.
+// Return the library table index.
+public function AddCLibrary(NameBytes: array of uint8; Files: array of int64): int64;
+begin
+  State.Libraries := State.Libraries + [
+    LibraryEntry(NameIndex := ImageConstants.AddString(NameBytes), Files := Files)
+  ];
+  return State.Libraries.Length() - 1;
+end function;
+
+// Append SymbolBytes from LibraryIndex with callable Signature and SaveError flag, and return the
+// C import index.
+public function AddCImport(
+  LibraryIndex: int64;
+  SymbolBytes: array of uint8;
+  Signature: int64;
+  SaveError: boolean
+): int64;
+begin
+  const NameIndex: int64 := ImageConstants.AddString(SymbolBytes);
+  State.Entries := State.Entries + [
+    Entry(
+      LibraryIndex := LibraryIndex,
+      NameIndex := NameIndex,
+      Signature := Signature,
+      SaveError := SaveError
+    )
+  ];
+  return State.Entries.Length() - 1;
+end function;
+
+// Return C libraries in slot order.
+public function Libraries(): array of LibraryEntry;
+begin
+  return State.Libraries;
+end function;
+
+// Return C imports in slot order.
+public function Entries(): array of Entry;
+begin
+  return State.Entries;
+end function;
+
+// Clear the C libraries and imports.
+public procedure Reset();
+begin
+  State := Snapshot();
+end procedure;
+
+end unit;
+

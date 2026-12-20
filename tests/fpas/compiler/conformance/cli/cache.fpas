@@ -1,0 +1,498 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.Cache;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const HelloProgram: string := 'program Hello; uses Std.Console as Console; begin Console.WriteLn(''hi''); end; end program;';
+const HelloProgramV2: string := 'program Hello; uses Std.Console as Console; begin Console.WriteLn(''hi2''); end; end program;';
+
+function PaddingBytes(Size: int64): array of uint8;
+begin
+  var Chunk: array of uint8 := [];
+  for I: int64 := 1 to 1024 do
+    Chunk := Chunk + [cast 65 as uint8];
+  end for;
+  var Out: array of uint8 := [];
+  var Remaining: int64 := Size;
+  while Remaining >= 1024 do
+    Out := Out + Chunk;
+    Remaining := Remaining - 1024;
+  end while;
+
+  return Out;
+end function;
+
+@Test.Fact
+procedure CacheHelpListsSubcommandsAndExamples();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: Harness.Execution := Harness.Compiler(Work.Directory, ['cache'], 0);
+  Assert.Equal('', Root.Diagnostic);
+  Harness.ExpectText(
+    Root.Output,
+    ['Usage: fpas cache', 'show', 'clear', 'Examples:', 'See fpas --help for global options.']
+  );
+
+  const WithGlobal: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--cache-max-mb', '128', 'cache'],
+    0
+  );
+  Assert.Equal('', WithGlobal.Diagnostic);
+  Harness.ExpectText(WithGlobal.Output, ['Usage: fpas cache', 'show', 'clear']);
+
+  const ShowHelp: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'show', '--help'],
+    0
+  );
+  Harness.ExpectText(
+    ShowHelp.Output,
+    [
+      'Usage: fpas cache show',
+      '--recursive',
+      '--kind',
+      '--sort',
+      '--limit',
+      '--cursor',
+      'Examples:'
+    ]
+  );
+
+  const ClearHelp: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'clear', '--help'],
+    0
+  );
+  Harness.ExpectText(
+    ClearHelp.Output,
+    ['Usage: fpas cache clear', '--recursive', '--expired', '--dry-run', 'Examples:']
+  );
+end procedure;
+
+@Test.Fact
+procedure BuildReceiptIsCompactAndReusedUntilSourceChanges();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'hello.fpas', HelloProgram);
+  const OutName: string := 'hello.out';
+
+  const First: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', 'hello.fpas', OutName],
+    0
+  );
+  Harness.ExpectText(First.Output, ['"status":"built"']);
+  const Second: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', 'hello.fpas', OutName],
+    0
+  );
+  Harness.ExpectText(Second.Output, ['"status":"reused"']);
+
+  const Show: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'show', '--kind', 'build', '--json', 'hello.fpas'],
+    0
+  );
+  Harness.ExpectText(
+    Show.Output, [
+      '"format":"fpas-cache-show"',
+      '"status":"ok"',
+      '"kind":"build","count":1',
+      '"totalCount":1'
+    ]
+  );
+
+  const ShowLocks: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'show', '--kind', 'lock', '--json', 'hello.fpas'],
+    0
+  );
+  Harness.ExpectText(ShowLocks.Output, ['"kind":"lock"', '"totalCount":1']);
+
+  const CacheDir: string := Harness.Join(Work.Directory, '.build');
+  const Names: array of string := Dir.List(CacheDir).Unwrap();
+  var CheckedBuild: boolean := false;
+  for Name: string in Names do
+    if '.build' in Name then
+      if not ('.lock' in Name) then
+        const Info: Fs.EntryInfo := Fs.Stat(Harness.Join(CacheDir, Name)).Unwrap();
+        Assert.IsTrue(Info.Size < cast 65536 as uint64);
+        CheckedBuild := true;
+      end if;
+    end if;
+  end for;
+
+  Assert.IsTrue(CheckedBuild);
+
+  Harness.Write(Work.Directory, 'hello.fpas', HelloProgramV2);
+  const Third: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', 'hello.fpas', OutName],
+    0
+  );
+  Harness.ExpectText(Third.Output, ['"status":"built"']);
+end procedure;
+
+@Test.Fact
+procedure CliOverridesEnvironmentAndDefaults();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const CleanEnv: array of string := [
+    'FPAS_CACHE_MAX_MB',
+    'FPAS_CACHE_MAX_AGE_DAYS',
+    'FPAS_CACHE_GC',
+    'FPAS_CACHE_DIR'
+  ];
+  const DefaultShow: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    ['cache', 'show', '--json'],
+    [:],
+    CleanEnv,
+    0
+  );
+  Harness.ExpectText(
+    DefaultShow.Output, [
+      '"maxMb":512', '"maxMbSource":"default"', '"maxAgeDays":14', '"maxAgeDaysSource":"default"',
+      '"gc":"on"', '"gcSource":"default"', '"dirSource":"default"'
+    ]
+  );
+
+  const CustomDir: string := Harness.Join(Work.Directory, 'env-cache');
+  const FromEnv: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['cache', 'show', '--json'],
+    [
+      'FPAS_CACHE_MAX_MB': '256',
+      'FPAS_CACHE_MAX_AGE_DAYS': '7',
+      'FPAS_CACHE_GC': 'off',
+      'FPAS_CACHE_DIR': CustomDir
+    ],
+    [], 0
+  );
+  Harness.ExpectText(
+    FromEnv.Output, [
+      '"maxMb":256', '"maxMbSource":"env"', '"maxAgeDays":7', '"maxAgeDaysSource":"env"',
+      '"gc":"off"', '"gcSource":"env"', '"dirSource":"env"'
+    ]
+  );
+
+  const CliDir: string := Harness.Join(Work.Directory, 'cli-cache');
+  const CliWins: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    [
+      '--cache-max-mb',
+      '128',
+      '--cache-max-age-days',
+      '3',
+      '--cache-gc',
+      'on',
+      '--cache-dir',
+      CliDir,
+      'cache',
+      'show',
+      '--json'
+    ],
+    [
+      'FPAS_CACHE_MAX_MB': 'bogus',
+      'FPAS_CACHE_MAX_AGE_DAYS': 'bad',
+      'FPAS_CACHE_GC': 'off',
+      'FPAS_CACHE_DIR': CustomDir
+    ],
+    [], 0
+  );
+  Harness.ExpectText(
+    CliWins.Output, [
+      '"maxMb":128', '"maxMbSource":"cli"', '"maxAgeDays":3', '"maxAgeDaysSource":"cli"',
+      '"gc":"on"', '"gcSource":"cli"', '"dirSource":"cli"'
+    ]
+  );
+
+  const BadEnv: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['cache', 'show', '--json'],
+    ['FPAS_CACHE_MAX_MB': 'notanumber'], CleanEnv, 2
+  );
+  Harness.ExpectText(BadEnv.Output, ['FPAS_CACHE_MAX_MB']);
+
+  Harness.Write(Work.Directory, 'hello.fpas', HelloProgram);
+  const Disabled: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    ['--cache-max-mb', '0', 'build', '--json', 'hello.fpas', 'hello.out'],
+    [:],
+    CleanEnv,
+    0
+  );
+  Harness.ExpectText(Disabled.Output, ['"status":"built"']);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, '.build')).Unwrap());
+
+  Harness.Write(Work.Directory, 'cache-file', 'keep');
+  const DisabledAgain: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    [
+      '--cache-max-mb', '0', '--cache-dir', 'cache-file', 'build', '--json',
+      'hello.fpas', 'hello.out'
+    ],
+    [:],
+    CleanEnv,
+    0
+  );
+  Harness.ExpectText(DisabledAgain.Output, ['"status":"built"']);
+  Assert.Equal('keep', File.ReadText(Harness.Join(Work.Directory, 'cache-file')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure ClearPreservesForeignFilesSupportsDryRunRecursiveAndExpiry();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const RootCache: string := Harness.Join(Work.Directory, '.build');
+  const SubDir: string := Harness.Join(Work.Directory, 'nested');
+  const SubCache: string := Harness.Join(SubDir, '.build');
+  discard Dir.CreateAll(RootCache).Unwrap();
+  discard Dir.CreateAll(SubCache).Unwrap();
+
+  const OldFile: string := Harness.Join(RootCache, '0123456789abcdef.build');
+  const FreshFile: string := Harness.Join(RootCache, 'fedcba9876543210.build');
+  const OrphanLock: string := Harness.Join(RootCache, 'aaaaaaaaaaaaaaaa.build.lock');
+  const ForeignFile: string := Harness.Join(RootCache, 'keep-me.txt');
+  const NestedFile: string := Harness.Join(SubCache, '1111111111111111.debug');
+
+  discard File.WriteText(OldFile, 'old').Unwrap();
+  discard File.WriteText(FreshFile, 'fresh').Unwrap();
+  discard File.WriteText(OrphanLock, '').Unwrap();
+  discard File.WriteText(ForeignFile, 'user-data').Unwrap();
+  discard File.WriteText(NestedFile, 'nested').Unwrap();
+
+  // Backdate OldFile far into the past so --expired evicts it while keeping FreshFile.
+  discard Fs.SetTime(
+    OldFile,
+    Fs.TimeField.Modified,
+    Fs.FileTime(Seconds := 946684800, Nanoseconds := 0),
+    false
+  ).Unwrap();
+
+  const ShowRec: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'show', '--recursive', '--json'],
+    0
+  );
+  Harness.ExpectText(
+    ShowRec.Output,
+    [
+      '"recursive":true',
+      '"directoryCount":2',
+      '"entryCount":3',
+      '"orphanLockCount":1',
+      '"untouchedCount":1'
+    ]
+  );
+
+  const Page1: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'show', '--recursive', '--json', '--limit', '1'],
+    0
+  );
+  Harness.ExpectText(Page1.Output, ['"truncated":true', '"nextCursor":"']);
+  const Cursor: string := Harness.TextBetween(Page1.Output, '"nextCursor":"', '"');
+  const Page2: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'show', '--recursive', '--json', '--limit', '1', '--cursor', Cursor],
+    0
+  );
+  Harness.ExpectText(Page2.Output, ['"status":"ok"']);
+
+  const DryRun: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'clear', '--dry-run', '--json'],
+    0
+  );
+  Harness.ExpectText(DryRun.Output, ['"dryRun":true', '"removedEntries":2', '"removedLocks":0']);
+  Assert.IsTrue(Fs.Exists(OldFile).Unwrap());
+
+  const Expired: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'clear', '--expired', '--json'],
+    0
+  );
+  Harness.ExpectText(
+    Expired.Output,
+    ['"mode":"expired"', '"removedEntries":1', '"removedLocks":0', '"remainingEntries":1']
+  );
+  Assert.IsFalse(Fs.Exists(OldFile).Unwrap());
+  Assert.IsTrue(Fs.Exists(OrphanLock).Unwrap());
+  Assert.IsTrue(Fs.Exists(FreshFile).Unwrap());
+  Assert.Equal('user-data', File.ReadText(ForeignFile).Unwrap());
+
+  const Cleared: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'clear', '--recursive', '--json'],
+    0
+  );
+  Harness.ExpectText(
+    Cleared.Output,
+    ['"recursive":true', '"removedEntries":2', '"remainingEntries":0']
+  );
+  Assert.IsFalse(Fs.Exists(FreshFile).Unwrap());
+  Assert.IsFalse(Fs.Exists(NestedFile).Unwrap());
+  Assert.Equal('user-data', File.ReadText(ForeignFile).Unwrap());
+
+  // Idempotent second clear.
+  const Again: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'clear', '--recursive', '--json'],
+    0
+  );
+  Harness.ExpectText(Again.Output, ['"status":"ok"', '"removedEntries":0', '"freedBytes":0']);
+end procedure;
+
+@Test.Fact
+procedure KeepTheReceiptAndLockOfAnActiveBuild();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const CacheDir: string := Harness.Join(Work.Directory, '.build');
+  discard Dir.Create(CacheDir).Unwrap();
+  const Receipt: string := Harness.Join(CacheDir, '0123456789abcdef.build');
+  const LockPath: string := Receipt + '.lock';
+  discard File.WriteText(Receipt, 'receipt').Unwrap();
+  discard Fs.SetTime(
+    Receipt,
+    Fs.TimeField.Modified,
+    Fs.FileTime(Seconds := 946684800, Nanoseconds := 0),
+    false
+  ).Unwrap();
+
+  begin
+    using const Held: Native.FileLock := File.TryLock(LockPath).Unwrap();
+    const Clear: array of string := ['cache', 'clear', '--json'];
+    const Busy: array of string := ['"removedEntries":0', '"skippedCount":1'];
+    Harness.ExpectText(Harness.Compiler(Work.Directory, Clear, 0).Output, Busy);
+    Harness.ExpectText(Harness.Compiler(Work.Directory, Clear + ['--expired'], 0).Output, Busy);
+    Assert.IsTrue(Fs.Exists(Receipt).Unwrap());
+    Assert.IsTrue(Fs.Exists(LockPath).Unwrap());
+  end;
+
+  Harness.ExpectText(
+    Harness.Compiler(Work.Directory, ['cache', 'clear', '--json'], 0).Output,
+    ['"removedEntries":1']
+  );
+  Assert.IsFalse(Fs.Exists(Receipt).Unwrap());
+  Assert.IsTrue(Fs.Exists(LockPath).Unwrap());
+  Assert.IsTrue(Fs.Exists(Harness.Join(CacheDir, '.gc.lock')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure AutomaticGcEvictsOldestEntriesWhenOverBudget();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'hello.fpas', HelloProgram);
+  const CacheDir: string := Harness.Join(Work.Directory, '.build');
+  discard Dir.CreateAll(CacheDir).Unwrap();
+
+  const Blob: array of uint8 := PaddingBytes(700000);
+  const FirstOld: string := Harness.Join(CacheDir, '1000000000000001.debug');
+  const SecondOld: string := Harness.Join(CacheDir, '1000000000000002.debug');
+  const OrphanLock: string := Harness.Join(CacheDir, '2000000000000002.build.lock');
+  discard File.WriteBytes(FirstOld, Blob).Unwrap();
+  discard File.WriteBytes(SecondOld, Blob).Unwrap();
+  discard File.WriteText(OrphanLock, '').Unwrap();
+  discard Fs.SetTime(
+    FirstOld,
+    Fs.TimeField.Modified,
+    Fs.FileTime(Seconds := 1700000000, Nanoseconds := 0),
+    false
+  ).Unwrap();
+  discard Fs.SetTime(
+    SecondOld,
+    Fs.TimeField.Modified,
+    Fs.FileTime(Seconds := 1700000100, Nanoseconds := 0),
+    false
+  ).Unwrap();
+
+  // Total is ~1.4 MB > 1 MB budget: automatic GC trims down to <= 768 KB (75% low-water mark).
+  discard Harness.Compiler(
+    Work.Directory,
+    ['--cache-max-mb', '1', '--cache-max-age-days', '0', 'build', 'hello.fpas', 'hello.out'], 0
+  );
+
+  Assert.IsFalse(Fs.Exists(FirstOld).Unwrap());
+  Assert.IsTrue(Fs.Exists(SecondOld).Unwrap());
+  Assert.IsTrue(Fs.Exists(OrphanLock).Unwrap());
+  Assert.IsTrue(Fs.Exists(Harness.Join(CacheDir, '.gc-stamp')).Unwrap());
+
+  // Clear resets the sweep stamp and retains the reusable lock file.
+  discard Harness.Compiler(Work.Directory, ['cache', 'clear'], 0);
+  Assert.IsFalse(Fs.Exists(Harness.Join(CacheDir, '.gc-stamp')).Unwrap());
+  Assert.IsTrue(Fs.Exists(Harness.Join(CacheDir, '.gc.lock')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure DeadBuildTargetIsPrunedAndPublicProcessAndTimeApisWork();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'probe.fpas',
+    'program Probe;'#10 +
+    'uses Std.Console as Console; uses Std.Io.Fs as Fs; uses Std.Process as Process; uses Std.Time as Time;'#10 +
+    'begin'#10 +
+    '  const Value: string := Process.Environment(''FPAS_PROBE_VALUE'').Unwrap();'#10 +
+    '  const Missing: boolean := Process.Environment(''FPAS_PROBE_MISSING'') is Error(Fs.IoError.NotFound);'#10 +
+    '  const Now: uint64 := Time.UnixSeconds().Unwrap();'#10 +
+    '  const Mono: uint64 := Time.MonotonicMilliseconds().Unwrap();'#10 +
+    '  if Missing and (Now > 1700000000) and (Time.MonotonicMilliseconds().Unwrap() >= Mono) then'#10 +
+    '    Console.WriteLn(Value);'#10 +
+    '  end if;'#10 +
+    'end; end program;'#10
+  );
+
+  const Target: string := 'probe.out';
+  discard Harness.Compiler(Work.Directory, ['build', 'probe.fpas', Target], 0);
+  const Run: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    ['doc', 'Std.Time'],
+    [:],
+    [],
+    0
+  );
+  Harness.ExpectText(Run.Output, ['Std.Time', 'UnixSeconds', 'MonotonicMilliseconds']);
+  const EnvDoc: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['doc', 'Std.Process.Environment'],
+    0
+  );
+  Harness.ExpectText(
+    EnvDoc.Output,
+    ['Std.Process.Environment', 'result of (string, Std.Io.Fs.IoError)']
+  );
+
+  // Execute the compiled program using public Std.Process.Environment and Std.Time.
+  const ProgramRun: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, Target, [], ['FPAS_PROBE_VALUE': 'ok-env'],
+    ['FPAS_PROBE_MISSING'], 0, 'ok-env'#10
+  );
+  discard ProgramRun;
+
+  // Delete the executable and verify --expired prunes its dead .build receipt immediately.
+  discard File.Delete(Harness.Join(Work.Directory, Target)).Unwrap();
+  const Pruned: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'clear', '--expired', '--json'],
+    0
+  );
+  Harness.ExpectText(Pruned.Output, ['"mode":"expired"', '"removedEntries":1']);
+  const Builds: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'show', '--kind', 'build', '--json'],
+    0
+  );
+  Assert.ContainsText('"totalCount":0', Builds.Output);
+end procedure;
+
+end unit;
+

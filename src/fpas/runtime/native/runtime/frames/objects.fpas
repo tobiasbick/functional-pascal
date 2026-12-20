@@ -1,0 +1,40 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-layout.md#frame-objects)
+
+unit Native.Runtime.Frames.Objects;
+
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Resolve Value to an object header in Frame or an active ancestor frame.
+// Return NullAddress when Value is not the start of a frame object.
+@Rt.Routine
+public function Find(Frame: Mem.Address; Value: uint64): Mem.Address;
+begin
+  var Current: Mem.Address := Frame;
+  while Current <> Mem.NullAddress do
+    const Count: uint64 := Mem.LoadU64(Current, Layout.FrameCount) and cast $ffffffff as uint64;
+    const First: uint64 := Mem.LoadU64(Current, Layout.FrameSlots);
+    if Value >= First then
+      const Offset: uint64 := Value - First;
+      if (Offset < Count * Layout.WordSize) and (Offset mod Layout.WordSize = cast 0 as uint64) then
+        const Flags: Mem.Address := Mem.LoadAddress(Current, Layout.FrameReferences);
+        const Slot: uint64 := Offset div Layout.WordSize;
+        if (Mem.LoadU8(
+          Flags,
+          Slot
+        ) and cast Layout.FrameObjectStart as uint8) <> cast 0 as uint8
+        then
+          return Mem.AddressFromBits(Value);
+        end if;
+      end if;
+    end if;
+
+    Current := Mem.LoadAddress(Current, Layout.FramePrevious);
+  end while;
+
+  return Mem.NullAddress;
+end function;
+
+end unit;
+

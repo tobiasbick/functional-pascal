@@ -1,0 +1,83 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-archive.md)
+
+unit Compiler.Image.Routines.RuntimeArchive;
+
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Image.Constants as Constants;
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Types as Types;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+
+// Routine slots for explicit imports of SDK units, indexed by qualified name.
+var Symbols: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+
+// Reserve the leading slots in the program image for the selected archive's ABI declarations.
+public procedure DeclareMembers();
+begin
+  Symbols := Maps.Empty(Maps.HashText);
+  for Item: Archive.Member in Archive.Selected.Members do
+    const Slot: int64 := Routines.ReserveFunction();
+    Routines.MarkRuntime(Slot);
+    const Signature: int64 := Types.SignatureType(Item.Returned, Item.Parameters);
+    Routines.StoreFunction(
+      Slot, Routines.CompiledFunction(
+        NameIndex := Constants.AddString(Item.Name),
+        Signature := Signature, Runtime := true, RuntimeDefault := true, Entry := Item.Entry
+      )
+    );
+  end for;
+end procedure;
+
+// Resolve the declaration at Position against the archived raw signature of Name.
+public function Resolve(
+  Name: string;
+  Returned: int64;
+  Params: array of int64;
+  Modes: array of int64;
+  Raw: boolean;
+  Position: int64
+): int64;
+begin
+  // Only explicit runtime imports need a name index. Archive slots are reserved first.
+  if Raw and (Maps.Length(Symbols) = 0) then
+    for Index: int64 := 0 to Archive.Selected.Members.Length() - 1 do
+      Maps.Set(var Symbols, Utf8.Decode(Archive.Selected.Members[Index].Name).Unwrap(), Index);
+    end for;
+  end if;
+
+  const Slot: int64 := case Maps.TryGet(Symbols, Name) of
+    when Some(const Found: int64): Found;
+    when None: -1;
+  end case;
+  if Raw and (Slot >= 0) then
+    const Item: Archive.Member := Archive.Selected.Members[Slot];
+    if (Returned = Item.Returned) and (Params = Item.Parameters) then
+      for Mode: int64 in Modes do
+        if Mode <> 0 then
+          Origin.FailAt(Position, 'Runtime parameter mode differs from the archive: ' + Name);
+        end if;
+      end for;
+
+      return Slot;
+    end if;
+  end if;
+
+  Origin.FailAt(
+    Position,
+    'Runtime declaration differs from the archive: ' + Name + '. Run fpas runtime build --force.'
+  );
+end function;
+
+// Append the archive string pool after the application's strings.
+public procedure AddTexts();
+begin
+  for Text: array of uint8 in Archive.Selected.Texts do
+    discard Constants.AddString(Text);
+  end for;
+end procedure;
+
+end unit;
+

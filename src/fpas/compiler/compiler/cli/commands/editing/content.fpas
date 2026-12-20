@@ -1,0 +1,159 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/editing.md#source)
+
+unit Compiler.Cli.Commands.Editing.Content;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as S;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Source.Text as Text;
+
+// Snapshot of a UTF-8 input with a sentinel offset after its last line.
+public type Source = record
+  // Absolute target.
+  public Path: string;
+  // Unmodified file bytes.
+  public Data: array of uint8;
+  // Zero-based line boundaries, including the end of the file.
+  public Starts: array of int64;
+  // First observed line ending, or LF.
+  public Ending: string;
+end record;
+
+// Read a regular UTF-8 file at Path and index complete lines.
+public function Read(Path: string): result of (Source, string);
+begin
+  if (Path = '') or (#0 in Path) then
+    return Error('Expected a file path.');
+  end if;
+
+  if not OutputPaths.LocalTarget(Path) then
+    return Error(
+      'Choose a regular file under the working directory outside .git without links or parent traversal.'
+    );
+  end if;
+  const Resolved: result of (string, Fs.IoError) := Paths.Absolute(Path);
+  if Resolved is Error(_) then
+    return Error('Cannot resolve ' + Path);
+  end if;
+  const Full: string := Paths.Normalize(Resolved.Unwrap(), Paths.NativeStyle());
+  case Fs.Stat(Full) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+      null;
+    when Ok(_), Error(_):
+      return Error('Expected an existing regular file: ' + Full);
+  end case;
+
+  case Fs.ReadBytes(Full) of
+    when Error(_):
+      return Error('Cannot read ' + Full);
+    when Ok(const Bytes: array of uint8):
+      if (cast 0 as uint8 in Bytes) or (Utf8.Decode(Bytes) is Error(_)) then
+        return Error('Expected UTF-8 text in ' + Full);
+      end if;
+      var Starts: List.Buffer of int64 := List.Empty();
+      var At: int64 := 0;
+      var Ending: string := #10;
+      while At < Bytes.Length() do
+        List.Append(var Starts, At);
+        const Past: int64 := Text.LinePast(Bytes, At);
+        if Past = Bytes.Length() then
+          break;
+        end if;
+        const Next: int64 := if (Bytes[Past] = 13) and (Past + 1 < Bytes.Length()) and (Bytes[
+          Past + 1
+        ] = 10)
+        then
+          Past + 2
+        else
+          Past + 1
+        end if;
+        if At = 0 then
+          Ending := Text.Decode(Bytes, Past, Next);
+        end if;
+
+        At := Next;
+      end while;
+
+      List.Append(var Starts, Bytes.Length());
+      return Ok(
+        Source(Path := Full, Data := Bytes, Starts := List.Finish(Starts), Ending := Ending)
+      );
+  end case;
+end function;
+
+// Replace Count lines starting at zero-based First in File with Replacement.
+public function Change(File: Source; First: int64; Count: int64; Replacement: string): Edits.Edit;
+begin
+  const Start: int64 := File.Starts[First];
+  const Past: int64 := File.Starts[First + Count];
+  return Edits.Edit(
+    StartByte := Start,
+    EndByte := Past,
+    Expected := Text.Decode(File.Data, Start, Past),
+    Replacement := Replacement
+  );
+end function;
+
+// Interpret Selection as an inclusive line range in File and adapt Value to its line ending.
+public function Lines(
+  File: Source;
+  Selection: string;
+  Value: string
+): result of (Edits.Edit, string);
+begin
+  const Parts: array of string := S.Split(Selection, ':');
+  if Parts.Length() <> 2 then
+    return Error('Expected --lines FIRST:LAST.');
+  end if;
+  const First: int64 := Options.Coordinate(Parts[0]);
+  const Last: int64 := Options.Coordinate(Parts[1]);
+  if (First < 1) or (Last < First) or (Last >= File.Starts.Length()) then
+    return Error('Invalid or out-of-bounds line range: ' + Selection);
+  end if;
+  var Body: string := S.Replace(S.Replace(Value, #13#10, #10), #13, #10);
+  const Tail: int64 := File.Starts[Last] - 1;
+  if (Body <> '') and not S.EndsWith(
+    Body,
+    #10
+  ) and ((File.Data[Tail] = 10) or (File.Data[Tail] = 13))
+  then
+    Body := Body + #10;
+  end if;
+
+  return Ok(Change(File, First - 1, Last - First + 1, S.Replace(Body, #10, File.Ending)));
+end function;
+
+// Locate the only occurrence of Needle in File, including overlapping candidates. Replace it with Value.
+public function Exact(File: Source; Needle: string; Value: string): result of (Edits.Edit, string);
+begin
+  if Needle = '' then
+    return Error('Use nonempty text with --replace.');
+  end if;
+  const Body: string := Utf8.Decode(File.Data).Unwrap();
+  case S.IndexOf(Body, Needle) of
+    when None:
+      return Error('No exact match in ' + File.Path);
+    when Some(const At: int64):
+      if S.IndexOf(S.Slice(Body, At + 1, Body.Length() - At - 1), Needle) <> None then
+        return Error('Ambiguous match. Include more text or use --lines.');
+      end if;
+      const Start: int64 := S.Slice(Body, 0, At).ToUtf8Bytes().Length();
+      return Ok(
+        Edits.Edit(
+          StartByte := Start,
+          EndByte := Start + Needle.ToUtf8Bytes().Length(),
+          Expected := Needle,
+          Replacement := Value
+        )
+      );
+  end case;
+end function;
+
+end unit;
+

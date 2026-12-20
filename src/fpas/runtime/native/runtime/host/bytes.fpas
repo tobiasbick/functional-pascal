@@ -1,0 +1,22 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Bytes;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Copy Count bytes from Source to Destination. Unpack indicates a host reply.
+@Rt.Entry('host_bytes')
+@Rt.Routine
+public procedure Transfer(
+  Destination: Mem.Address;
+  Source: Mem.Address;
+  Count: uint64;
+  Unpack: boolean
+);
+begin
+  Mem.Copy(Destination, Source, Count);
+end procedure;
+
+end unit;
+

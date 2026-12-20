@@ -1,0 +1,30 @@
+// [Documentation](../../../README.md#feedback)
+
+unit Pages.Feedback.State;
+
+uses Std.Ui.Gui.Feedback as F;
+
+// Values retained while the Feedback page is hidden.
+public type State = record
+  // Keep the storage alert hidden after dismissal.
+  public StorageWarning: boolean := true;
+  // State of the simulated upload.
+  public Upload: F.Status := F.Status.Idle;
+  // Alternate each completed upload between success and failure.
+  public NextSuccess: boolean := true;
+end record;
+
+// Events from the Feedback controls.
+public type Message = enum
+  // Remove the storage alert.
+  DismissStorage;
+  // Start the two-second upload unless already busy.
+  StartUpload;
+  // Resolve the current upload on the first timer event.
+  FinishUpload;
+  // Acknowledge a visual example without changing state.
+  Preview;
+end enum;
+
+end unit;
+

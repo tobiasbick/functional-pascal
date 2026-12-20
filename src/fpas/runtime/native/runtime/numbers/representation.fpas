@@ -1,0 +1,106 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-numerics.md)
+
+unit Native.Runtime.Numbers.Representation;
+
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.WideBits as Words;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the storage width of the primitive integer Format.
+@Rt.Routine
+public function IntegerWidth(Format: uint64): uint64;
+begin
+  const Base: uint64 := if Format <= Layout.TypeInt128 then
+    Layout.TypeInt8
+  else
+    Layout.TypeUInt8
+  end if;
+  return cast 8 as uint64 shl (Format - Base);
+end function;
+
+// Return a mask of the lowest Width bits of one word.
+@Rt.Routine
+public function Mask(Width: uint64): uint64;
+begin
+  if Width = cast 64 as uint64 then
+    return cast 18446744073709551615 as uint64;
+  end if;
+
+  return (cast 1 as uint64 shl Width) - cast 1 as uint64;
+end function;
+
+// Resolve Value in Heap and check that its cell holds the declared Format.
+@Rt.Routine
+public function Cell(Heap: Mem.Address; Format: uint64; Value: uint64): Mem.Address;
+begin
+  const Found: Mem.Address := Objects.Get(Heap, Value);
+  if Mem.LoadU64(
+    Found,
+    Layout.ObjectKind
+  ) <> (Layout.KindNumber or (Format shl cast 32 as uint64))
+  then
+    Objects.Fail(cast 38 as uint64);
+  end if;
+
+  return Found;
+end function;
+
+// Box the two exact words in a leaf tagged with Format.
+@Rt.Entry('box_number')
+@Rt.Routine
+public function Box(Format: uint64; Low: uint64; High: uint64): uint64;
+begin
+  const Value: Mem.Address := Mem.AddressFromBits(
+    Mem.Service(cast 1 as uint64, Layout.KindNumber, cast 2 as uint64, cast 16 as uint64)
+  );
+  Mem.StoreU64(Value, Layout.ObjectKind, Layout.KindNumber or (Format shl cast 32 as uint64));
+  Mem.StoreU64(Value, Layout.ObjectFields, Low);
+  Mem.StoreU64(Value, Layout.ObjectFields + cast 8 as uint64, High);
+  return Mem.AddressBits(Value);
+end function;
+
+// Store the exact encoded bits of Value from Heap in the two words at Out.
+@Rt.Routine
+public procedure Decode(Heap: Mem.Address; Format: uint64; Value: uint64; Out: Mem.Address);
+begin
+  if (Format = Layout.TypeInt128) or (Format = Layout.TypeUInt128)
+    or (Format = Layout.TypeFloat128) or (Format = Layout.TypeDecimal)
+  then
+    const Number: Mem.Address := Cell(Heap, Format, Value);
+    Words.Put(
+      Out,
+      Mem.LoadU64(Number, Layout.ObjectFields),
+      Mem.LoadU64(Number, Layout.ObjectFields + cast 8 as uint64)
+    );
+  elsif Format >= Layout.TypeFloat16 then
+    Words.Put(Out, Value, cast 0 as uint64);
+  else
+    Words.Put(Out, Value and Mask(IntegerWidth(Format)), cast 0 as uint64);
+  end if;
+end procedure;
+
+// Publish the bits at Pair with Format's boxing or sign extension rules.
+@Rt.Routine
+public function Encode(Format: uint64; Pair: Mem.Address): uint64;
+begin
+  const Low: uint64 := Mem.LoadU64(Pair, cast 0 as uint64);
+  if (Format = Layout.TypeInt128) or (Format = Layout.TypeUInt128)
+    or (Format = Layout.TypeFloat128) or (Format = Layout.TypeDecimal)
+  then
+    return Box(Format, Low, Mem.LoadU64(Pair, cast 8 as uint64));
+  end if;
+
+  if Format < Layout.TypeInt128 then
+    const Bits: uint64 := IntegerWidth(Format);
+    if (Low and (cast 1 as uint64 shl (Bits - cast 1 as uint64))) <> cast 0 as uint64 then
+      return Low or not Mask(Bits);
+    end if;
+  end if;
+
+  return Low;
+end function;
+
+end unit;
+

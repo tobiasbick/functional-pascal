@@ -1,0 +1,242 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Rules.Literals;
+
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Numerics.BinaryFloat as BinaryEncoding;
+uses Compiler.Numerics.Decimal as DecimalEncoding;
+uses Compiler.Numerics.Integer as NumInteger;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Rules.Model as Rules;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+uses Compiler.Source.Numerics.Magnitudes as Magnitudes;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+type Spelling = record
+  public Number: NumLiteral.LiteralSpec;
+  public Literal: int64;
+end record;
+
+function ReadNumber(
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  Negative: boolean
+): option of Spelling;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag <> Nodes.Kind.Literal then
+    return None;
+  end if;
+  const Token: Tokens.Token := Tokens.Read(UnitData.Source.Document, Node.StartByte);
+  if Token.Tag <> Tokens.Kind.Number then
+    return None;
+  end if;
+  const Bytes: array of uint8 := UnitData.Source.Document.Tokens;
+  const Path: string := UnitData.Source.Document.Path;
+  const Scanned: Lexeme.NumberScan := if Bytes[Token.At] = 36 then
+    Lexeme.ScanNumber(Bytes, Path, Token.At + 1, 16, Token.At, true)
+  else
+    Lexeme.ScanNumber(Bytes, Path, Token.At, 10, Token.At, true)
+  end if;
+  if Scanned.Failure <> None then
+    return None;
+  end if;
+  const Number: NumLiteral.LiteralSpec := NumLiteral.MakeLiteral(
+    Scanned.Digits, Scanned.Exponent, Scanned.Hex, Scanned.Fraction, Negative
+  );
+  return Some(Spelling(Number := Number, Literal := Id));
+end function;
+
+// Return the image type id of the numeric type Name, or the void type for another name.
+public function NumberLayout(Name: string): int64;
+begin
+  return case Name of
+    when 'int8': ImageWire.Int8Type;
+    when 'int16': ImageWire.Int16Type;
+    when 'int32': ImageWire.Int32Type;
+    when 'int64': ImageWire.Int64Type;
+    when 'int128': ImageWire.Int128Type;
+    when 'uint8': ImageWire.UInt8Type;
+    when 'uint16': ImageWire.UInt16Type;
+    when 'uint32': ImageWire.UInt32Type;
+    when 'uint64': ImageWire.UInt64Type;
+    when 'uint128': ImageWire.UInt128Type;
+    when 'float16': ImageWire.Float16Type;
+    when 'float32': ImageWire.Float32Type;
+    when 'float64': ImageWire.Float64Type;
+    when 'float128': ImageWire.Float128Type;
+    when 'decimal': ImageWire.DecimalType;
+    else ImageWire.VoidType;
+  end case;
+end function;
+
+function InSubrange(Number: NumLiteral.LiteralSpec; Shape: Types.TypeInfo; Whole: boolean): boolean;
+begin
+  return case NumInteger.EncodeInteger(Number, ImageWire.Int64Type, Whole) of
+    when Some(const Bytes: array of uint8): (NumInteger.DecodeSigned64(Bytes) >= Shape.Lowest)
+      and (NumInteger.DecodeSigned64(Bytes) <= Shape.Highest);
+    when None: false;
+  end case;
+end function;
+
+// Return why Number has no exact place in the type Target, or an empty string. Whole permits an
+// integral value that is spelled with a fraction.
+function Flaw(
+  Table: Types.Table;
+  Number: NumLiteral.LiteralSpec;
+  Target: int64;
+  Whole: boolean
+): string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(Table, Target);
+  if Shape.Tag = Types.Kind.SubrangeValue then
+    return if Shape.HasBounds and not InSubrange(Number, Shape, Whole) then
+      'Integer literal outside subrange bounds'
+    else
+      ''
+    end if;
+  end if;
+  const Encoding: int64 := NumberLayout(Shape.Name);
+  if Encoding = ImageWire.VoidType then
+    return '';
+  end if;
+
+  if Shape.Tag = Types.Kind.IntegerValue then
+    return if NumInteger.EncodeInteger(Number, Encoding, Whole) = None then
+      'Integer literal out of range'
+    else
+      ''
+    end if;
+  end if;
+
+  if Shape.Tag <> Types.Kind.FractionValue then
+    return '';
+  end if;
+  const Encoded: option of array of uint8 := if Encoding = ImageWire.DecimalType then
+    DecimalEncoding.EncodeDecimal(Number)
+  else
+    BinaryEncoding.EncodeBinaryFloat(Number, Encoding)
+  end if;
+  return if Encoded = None then
+    'Numeric literal out of range'
+  else
+    ''
+  end if;
+end function;
+
+function Signed(UnitData: Model.UnitSemantics; Id: int64): option of Spelling;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if (Node.Tag = Nodes.Kind.Unary) and (Node.Name = '-') then
+    return ReadNumber(UnitData, Node.FirstChild, true);
+  end if;
+
+  return ReadNumber(UnitData, Id, false);
+end function;
+
+// Return the numeric literal or the negated numeric literal at node Id in UnitData that its
+// recorded type cannot hold. Return None for every other node.
+public function CheckLiteral(
+  Table: Types.Table;
+  UnitData: Model.UnitSemantics;
+  Id: int64
+): option of Rules.Finding;
+begin
+  case Signed(UnitData, Id) of
+    when Some(const Found: Spelling):
+      const Target: int64 := Model.ExpressionAt(UnitData, Found.Literal).TypeId;
+      const Message: string := Flaw(Table, Found.Number, Target, false);
+      return if Message = '' then
+        None
+      else
+        Rules.AtNode(UnitData, Id, Message)
+      end if;
+    when None:
+      return None;
+  end case;
+end function;
+
+// Return whether the conversion Node in UnitData converts a numeric literal at compile time.
+public function ConvertsLiteral(
+  Table: Types.Table;
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node
+): boolean;
+begin
+  const Target: int64 := Model.ExpressionAt(UnitData, Node.LastChild).TypeId;
+  return (Types.Read(Table, Target).Tag in [
+    Types.Kind.IntegerValue,
+    Types.Kind.FractionValue,
+    Types.Kind.SubrangeValue
+  ]) and (Signed(UnitData, Operand(UnitData, Node)) <> None);
+end function;
+
+function Operand(UnitData: Model.UnitSemantics; Node: Nodes.Node): int64;
+begin
+  var Id: int64 := Node.FirstChild;
+  while Model.NodeAt(UnitData, Id).Tag = Nodes.Kind.Group do
+    Id := Model.NodeAt(UnitData, Id).FirstChild;
+  end while;
+
+  return Id;
+end function;
+
+// Return the literal operand of the conversion Node in UnitData when the target type cannot hold it.
+public function CheckConversion(
+  Table: Types.Table;
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node
+): option of Rules.Finding;
+begin
+  const Target: int64 := Model.ExpressionAt(UnitData, Node.LastChild).TypeId;
+  case Signed(UnitData, Operand(UnitData, Node)) of
+    when Some(const Found: Spelling):
+      const Message: string := Flaw(Table, Found.Number, Target, true);
+      return if Message = '' then
+        None
+      else
+        Rules.AtNode(UnitData, Node.FirstChild, Message)
+      end if;
+    when None:
+      return None;
+  end case;
+end function;
+
+// Return the literal value of the assignment Node in UnitData when it does not fit the bit slice
+// that the assignment writes.
+public function CheckBits(
+  Table: Types.Table;
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node
+): option of Rules.Finding;
+begin
+  const Target: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+  if Target.Tag <> Nodes.Kind.Slice then
+    return None;
+  end if;
+  const LowId: int64 := Model.NodeAt(UnitData, Target.FirstChild).NextSibling;
+  const Low: option of int64 := Constants.Ordinal(UnitData, LowId);
+  const High: option of int64 := Constants.Ordinal(UnitData, Target.LastChild);
+  const Value: option of Constants.IntegerValue := Constants.LiteralValue(UnitData, Node.LastChild);
+  if (Low = None) or (High = None) or (Value = None) then
+    return None;
+  end if;
+  const Width: int64 := High.Unwrap() - Low.Unwrap() + 1;
+  if Width >= Constants.TypeWidth(Table, Model.ExpressionAt(UnitData, Node.FirstChild).TypeId) then
+    return None;
+  end if;
+  const Number: Constants.IntegerValue := Value.Unwrap();
+  const Limit: array of int64 := Magnitudes.BigShiftLeft([1], Width);
+  if not Number.Negative and (Magnitudes.BigCompare(Number.Limbs, Limit) < 0) then
+    return None;
+  end if;
+
+  return Rules.AtNode(UnitData, Node.LastChild, 'Value does not fit the selected bits');
+end function;
+
+end unit;
+

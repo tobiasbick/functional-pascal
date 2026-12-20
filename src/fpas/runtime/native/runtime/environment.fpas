@@ -1,0 +1,186 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-debugger.md)
+
+unit Native.Runtime.Environment;
+
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function EnvironmentSize(
+  Name: Mem.Address;
+  Buffer: Mem.Address;
+  Count: uint32
+): uint32 external Kernel32 name 'GetEnvironmentVariableA';
+
+@Rt.Routine
+function GetEnvironmentVariable(
+  Name: Mem.Address;
+  Buffer: Mem.Address;
+  Count: uint32
+): uint32 external Kernel32 name 'GetEnvironmentVariableW';
+
+// Check whether the ASCII environment name Key is set, including an empty value.
+@Rt.Routine
+public function Has(Key: Mem.Address): boolean;
+begin
+  return EnvironmentSize(Key, Mem.NullAddress, cast 0 as uint32) <> cast 0 as uint32;
+end function;
+
+// Copy the value of the ASCII environment name Key and a NUL byte into Buffer of Capacity bytes.
+// Return the value length, zero for an unset or empty value, or Capacity when the value does not fit.
+@Rt.Routine
+public function ReadAscii(Key: Mem.Address; Buffer: Mem.Address; Capacity: uint64): uint64;
+begin
+  const Size: uint32 := EnvironmentSize(Key, Buffer, cast Capacity as uint32);
+  if cast Size as uint64 >= Capacity then
+    return Capacity;
+  end if;
+
+  return cast Size as uint64;
+end function;
+
+@Rt.Routine
+function SetEnvironmentVariable(
+  Name: Mem.Address;
+  Value: Mem.Address
+): int32 external Kernel32 name 'SetEnvironmentVariableW';
+
+@Rt.Routine
+function WideName(Key: Mem.Address): Mem.Address;
+begin
+  const Length: uint64 := Text.TextLength(Key);
+  const Wide: Mem.Address := Mem.Allocate((Length + cast 1 as uint64) * cast 2 as uint64);
+  if Wide = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Zero(Wide, (Length + cast 1 as uint64) * cast 2 as uint64);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Length do
+    Mem.StoreU8(Wide, Index * cast 2 as uint64, Mem.LoadU8(Key, Index));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Wide;
+end function;
+
+// Remove the environment variable with the ASCII name Key.
+@Rt.Routine
+public procedure Remove(Key: Mem.Address);
+begin
+  const Wide: Mem.Address := WideName(Key);
+  if Wide = Mem.NullAddress then
+    return;
+  end if;
+
+  discard SetEnvironmentVariable(Wide, Mem.NullAddress);
+  Mem.Free(Wide);
+end procedure;
+
+// Read a nonempty path from the ASCII environment name Key. If Consume is true, remove the variable.
+// Return an owned UTF-16 block, or NullAddress if no path is available.
+@Rt.Routine
+public function Read(Key: Mem.Address; Consume: boolean): Mem.Address;
+begin
+  if EnvironmentSize(Key, Mem.NullAddress, cast 0 as uint32) <= cast 1 as uint32 then
+    return Mem.NullAddress;
+  end if;
+  const Wide: Mem.Address := WideName(Key);
+  if Wide = Mem.NullAddress then
+    return Wide;
+  end if;
+
+  const Needed: uint32 := GetEnvironmentVariable(Wide, Mem.NullAddress, cast 0 as uint32);
+  var Value: Mem.Address := Mem.NullAddress;
+  if Needed > cast 1 as uint32 then
+    Value := Mem.Allocate(cast Needed as uint64 * cast 2 as uint64);
+    if Value <> Mem.NullAddress then
+      const Written: uint32 := GetEnvironmentVariable(Wide, Value, Needed);
+      if (Written = cast 0 as uint32) or (Written >= Needed) then
+        Mem.Free(Value);
+        Value := Mem.NullAddress;
+      elsif Consume then
+        discard SetEnvironmentVariable(Wide, Mem.NullAddress);
+      end if;
+    end if;
+  end if;
+
+  Mem.Free(Wide);
+  return Value;
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function GetEnv(Name: Mem.Address): Mem.Address external LibC name 'getenv';
+
+@Rt.Routine
+function UnsetEnv(Name: Mem.Address): int32 external LibC name 'unsetenv';
+
+// Check whether the environment name Key is set, including an empty value.
+@Rt.Routine
+public function Has(Key: Mem.Address): boolean;
+begin
+  return GetEnv(Key) <> Mem.NullAddress;
+end function;
+
+// Copy the value of the environment name Key and a NUL byte into Buffer of Capacity bytes.
+// Return the value length, zero for an unset or empty value, or Capacity when the value does not fit.
+@Rt.Routine
+public function ReadAscii(Key: Mem.Address; Buffer: Mem.Address; Capacity: uint64): uint64;
+begin
+  const Value: Mem.Address := GetEnv(Key);
+  if Value = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+  const Length: uint64 := Text.TextLength(Value);
+  if Length >= Capacity then
+    return Capacity;
+  end if;
+
+  Mem.Copy(Buffer, Value, Length + cast 1 as uint64);
+  return Length;
+end function;
+
+// Remove the environment variable with the ASCII name Key.
+@Rt.Routine
+public procedure Remove(Key: Mem.Address);
+begin
+  discard UnsetEnv(Key);
+end procedure;
+
+// Read a nonempty path from the environment name Key. If Consume is true, remove the variable.
+// Return an owned native path, or NullAddress if no path is available.
+@Rt.Routine
+public function Read(Key: Mem.Address; Consume: boolean): Mem.Address;
+begin
+  const Value: Mem.Address := GetEnv(Key);
+  if (Value = Mem.NullAddress) or (Mem.LoadU8(Value, cast 0 as uint64) = cast 0 as uint8) then
+    return Mem.NullAddress;
+  end if;
+
+  const Bytes: uint64 := Text.TextLength(Value) + cast 1 as uint64;
+  const Copy: Mem.Address := Mem.Allocate(Bytes);
+  if Copy = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Copy(Copy, Value, Bytes);
+  if Consume then
+    discard UnsetEnv(Key);
+  end if;
+
+  return Copy;
+end function;
+#endif
+
+end unit;
+

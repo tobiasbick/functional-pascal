@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "compiler-output",
+  "kind": "units",
+  "namespaces": ["Compiler.Output"],
+  "exports": [
+    "Compiler.Output.BuildEvents",
+    "Compiler.Output.Cache.Session",
+    "Compiler.Output.Cache.TestBuild",
+    "Compiler.Output.Commands",
+    "Compiler.Output.Incremental",
+    "Compiler.Output.Native",
+    "Compiler.Output.RuntimeArchive"
+  ],
+  "references": [
+    "compiler-analysis.fpasproj",
+    "compiler-backend.fpasproj",
+    "compiler-ssa.fpasproj",
+    "compiler-lowering.fpasproj",
+    "compiler-semantic.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-workspace.fpasproj"
+  ]
+}

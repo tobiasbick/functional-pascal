@@ -1,0 +1,280 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+
+unit Compiler.Semantic.Driver.Cache.Symbols;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Semantic.Driver.Cache.Identities as Ids;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Wire.Stream as Wire;
+uses Compiler.Syntax.Nodes as Nodes;
+
+const Kinds: array of Model.SymbolKind := [
+  Model.SymbolKind.SourceUnit,
+  Model.SymbolKind.UsesAlias,
+  Model.SymbolKind.TypeName,
+  Model.SymbolKind.RecordField,
+  Model.SymbolKind.EnumVariant,
+  Model.SymbolKind.Routine,
+  Model.SymbolKind.Method,
+  Model.SymbolKind.Parameter,
+  Model.SymbolKind.LocalBinding,
+  Model.SymbolKind.Constant,
+  Model.SymbolKind.GlobalVar,
+  Model.SymbolKind.CImport,
+  Model.SymbolKind.Annotation,
+  Model.SymbolKind.TypeParam,
+  Model.SymbolKind.LibraryName
+];
+
+function SymbolKindCode(Tag: Model.SymbolKind): int64;
+begin
+  return case Tag of
+    when Model.SymbolKind.SourceUnit: 0;
+    when Model.SymbolKind.UsesAlias: 1;
+    when Model.SymbolKind.TypeName: 2;
+    when Model.SymbolKind.RecordField: 3;
+    when Model.SymbolKind.EnumVariant: 4;
+    when Model.SymbolKind.Routine: 5;
+    when Model.SymbolKind.Method: 6;
+    when Model.SymbolKind.Parameter: 7;
+    when Model.SymbolKind.LocalBinding: 8;
+    when Model.SymbolKind.Constant: 9;
+    when Model.SymbolKind.GlobalVar: 10;
+    when Model.SymbolKind.CImport: 11;
+    when Model.SymbolKind.Annotation: 12;
+    when Model.SymbolKind.TypeParam: 13;
+    when Model.SymbolKind.LibraryName: 14;
+  end case;
+end function;
+
+const Exports: array of Model.ExportKind := [
+  Model.ExportKind.NoExport,
+  Model.ExportKind.UnitExport,
+  Model.ExportKind.MethodExport,
+  Model.ExportKind.ConstantExport
+];
+
+function ExportKindCode(Tag: Model.ExportKind): int64;
+begin
+  return case Tag of
+    when Model.ExportKind.NoExport: 0;
+    when Model.ExportKind.UnitExport: 1;
+    when Model.ExportKind.MethodExport: 2;
+    when Model.ExportKind.ConstantExport: 3;
+  end case;
+end function;
+
+// Write a half-open byte span.
+public procedure Span(var Output: Wire.Writer; Site: Nodes.Span);
+begin
+  Wire.Number(var Output, Site.StartByte);
+  Wire.Number(var Output, Site.EndByte);
+end procedure;
+
+// Read the bounds of a source span.
+public function ReadSpan(var Input: Wire.Reader): Nodes.Span;
+begin
+  const First: int64 := Wire.ReadNumber(var Input);
+  const Past: int64 := Wire.ReadNumber(var Input);
+  return Nodes.Span(StartByte := First, EndByte := Past);
+end function;
+
+// Encode a sequence of symbol references.
+public procedure Sequence(
+  var Output: Wire.Writer;
+  var Plan: Ids.Packed;
+  State: Model.WorkspaceSemantics;
+  Items: array of int64
+);
+begin
+  Wire.Number(var Output, Items.Length());
+  for Id: int64 in Items do
+    Wire.Number(var Output, Ids.Symbol(var Plan, State, Id));
+  end for;
+end procedure;
+
+// Restore a sequence of required symbol references.
+public function ReadSequence(var Input: Wire.Reader; Plan: Ids.Bound): array of int64;
+begin
+  var Items: array of int64 := [];
+  const Count: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to Count do
+    const Id: int64 := Ids.ReadSymbol(var Input, Plan);
+    if Id < 0 then
+      Input.Valid := false;
+    end if;
+
+    if not Input.Valid then
+      return [];
+    end if;
+
+    Items := Items + [Id];
+  end for;
+
+  return Items;
+end function;
+
+// Encode one declaration, its members, and its checked type.
+public procedure Write(
+  var Output: Wire.Writer;
+  var Plan: Ids.Packed;
+  State: Model.WorkspaceSemantics;
+  Item: Model.Symbol
+);
+begin
+  Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.EnclosingSymbol));
+  Wire.Number(var Output, SymbolKindCode(Item.Kind));
+  Wire.Text(var Output, Item.Name);
+  Wire.Text(var Output, Item.QualifiedName);
+  Wire.Flag(var Output, Item.Access = Model.Visibility.PublicName);
+  Wire.Number(var Output, ExportKindCode(Item.Export));
+  Span(var Output, Item.NameSpan);
+  Span(var Output, Item.SignatureSpan);
+  Span(var Output, Item.FullSpan);
+  Wire.Number(var Output, Item.NodeId);
+  Wire.Number(var Output, Ids.Layout(var Plan, State, Item.TypeId));
+  Wire.Flag(var Output, Item.IsMutable);
+  Wire.Flag(var Output, Item.IsOwned);
+  Wire.Flag(var Output, Item.IsBorrowed);
+  Wire.Flag(var Output, Item.HasCallable);
+  Wire.Flag(var Output, Item.HasPayload);
+  Wire.Number(var Output, Item.Members.Length());
+  for Name: string in Item.Members do
+    Wire.Text(var Output, Name);
+    Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.Members[Name]));
+  end for;
+
+  Sequence(var Output, var Plan, State, Item.Parameters);
+  Sequence(var Output, var Plan, State, Item.TypeParameters);
+  Wire.Number(var Output, Item.Conformances.Length());
+  for Required: int64 in Item.Conformances do
+    Wire.Number(var Output, Ids.Layout(var Plan, State, Required));
+  end for;
+
+  Wire.Number(var Output, Item.Captures.Length());
+  for Requirement: Model.CapturedBinding in Item.Captures do
+    Wire.Number(var Output, Ids.Symbol(var Plan, State, Requirement.Binding));
+    Span(var Output, Requirement.Site);
+  end for;
+
+  Wire.Text(var Output, Item.Modifier);
+  Wire.Flag(var Output, Item.EnumBacking <> None);
+  case Item.EnumBacking of
+    when Some(const Ordinal: int64):
+      Wire.Wide(var Output, Ordinal);
+    when None:
+      null;
+  end case;
+end procedure;
+
+function ReadCaptures(var Input: Wire.Reader; Plan: Ids.Bound): array of Model.CapturedBinding;
+begin
+  const Count: int64 := Wire.Count(var Input);
+  if Count = 0 then
+    return [];
+  end if;
+  var Bindings: ArrayList.Buffer of Model.CapturedBinding := ArrayList.Empty();
+  for Slot: int64 := 1 to Count do
+    const Binding: int64 := Ids.ReadSymbol(var Input, Plan);
+    const Site: Nodes.Span := ReadSpan(var Input);
+    if Binding < 0 then
+      Input.Valid := false;
+    end if;
+
+    if not Input.Valid then
+      return [];
+    end if;
+
+    ArrayList.Append(var Bindings, Model.CapturedBinding(Binding := Binding, Site := Site));
+  end for;
+
+  return ArrayList.Finish(Bindings);
+end function;
+
+// Restore one declaration under its assigned Id and owner unit.
+public function Read(
+  var Input: Wire.Reader;
+  Plan: Ids.Bound;
+  Id: int64;
+  Owner: int64
+): Model.Symbol;
+begin
+  const Parent: int64 := Ids.ReadSymbol(var Input, Plan);
+  const Kind: Model.SymbolKind := Kinds[Wire.Index(var Input, Kinds.Length())];
+  const Name: string := Wire.ReadText(var Input);
+  const Qualified: string := Wire.ReadText(var Input);
+  const Access: Model.Visibility := if Wire.ReadFlag(var Input) then
+    Model.Visibility.PublicName
+  else
+    Model.Visibility.PrivateName
+  end if;
+  const Export: Model.ExportKind := Exports[Wire.Index(var Input, Exports.Length())];
+  const NameSpan: Nodes.Span := ReadSpan(var Input);
+  const SignatureSpan: Nodes.Span := ReadSpan(var Input);
+  const BodySpan: Nodes.Span := ReadSpan(var Input);
+  const NodeId: int64 := Wire.ReadNumber(var Input);
+  const Layout: int64 := Ids.ReadLayout(var Input, Plan);
+  const Mutable: boolean := Wire.ReadFlag(var Input);
+  const Owned: boolean := Wire.ReadFlag(var Input);
+  const Borrowed: boolean := Wire.ReadFlag(var Input);
+  const HasCallable: boolean := Wire.ReadFlag(var Input);
+  const HasPayload: boolean := Wire.ReadFlag(var Input);
+  var Members: dict of string to int64 := [:];
+  const Count: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to Count do
+    const Member: string := Wire.ReadText(var Input);
+    const SymbolId: int64 := Ids.ReadSymbol(var Input, Plan);
+    if (SymbolId < 0) or (Member in Members) then
+      Input.Valid := false;
+      break;
+    end if;
+
+    Members[Member] := SymbolId;
+  end for;
+  const Parameters: array of int64 := ReadSequence(var Input, Plan);
+  const TypeParameters: array of int64 := ReadSequence(var Input, Plan);
+  var Conformances: array of int64 := [];
+  const ConformanceCount: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to ConformanceCount do
+    Conformances := Conformances + [Ids.ReadLayout(var Input, Plan)];
+  end for;
+  const Captured: array of Model.CapturedBinding := ReadCaptures(var Input, Plan);
+  const Modifier: string := Wire.ReadText(var Input);
+  const HasBacking: boolean := Wire.ReadFlag(var Input);
+  const Backing: option of int64 := if HasBacking then
+    Some(Wire.ReadWide(var Input))
+  else
+    None
+  end if;
+  return Model.Symbol(
+    Id := Id,
+    OwnerUnit := Owner,
+    EnclosingSymbol := Parent,
+    Kind := Kind,
+    Name := Name,
+    QualifiedName := Qualified,
+    Access := Access,
+    Export := Export,
+    NameSpan := NameSpan,
+    SignatureSpan := SignatureSpan,
+    FullSpan := BodySpan,
+    NodeId := NodeId,
+    TypeId := Layout,
+    IsMutable := Mutable,
+    IsOwned := Owned,
+    IsBorrowed := Borrowed,
+    HasCallable := HasCallable,
+    HasPayload := HasPayload,
+    Members := Members,
+    Parameters := Parameters,
+    TypeParameters := TypeParameters,
+    Conformances := Conformances,
+    Captures := Captured,
+    Modifier := Modifier,
+    EnumBacking := Backing
+  );
+end function;
+
+end unit;
+

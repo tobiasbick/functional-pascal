@@ -1,0 +1,115 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.AiInput;
+
+uses Std.Interop.C as C;
+
+uses Pages.Ai.State as MM;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure InputText(Ui: Raw.Context; Value: cpointer of C.Char) external Cui name 'cui_input_text';
+
+// Apply Action to Ui at Tick.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Tick = 5 then
+    case Action of
+      when 'thought':
+        FramesUi.Window(Ui, 378.0, 284.0);
+      when 'search':
+        FramesUi.Window(Ui, 710.0, 330.0);
+      when 'citation':
+        FramesUi.Window(Ui, 370.0, 554.0);
+      when 'source':
+        FramesUi.Window(Ui, 368.0, 608.0);
+      when 'context':
+        FramesUi.Window(Ui, 685.0, 686.0);
+      when 'up':
+        FramesUi.Window(Ui, 365.0, 686.0);
+      when 'down':
+        FramesUi.Window(Ui, 398.0, 686.0);
+      when 'remove':
+        FramesUi.Window(Ui, 456.0, 743.0);
+      when 'attach':
+        FramesUi.Window(Ui, 304.0, 819.0);
+      when 'suggest':
+        FramesUi.Window(Ui, 874.0, 687.0);
+      when 'pick', 'model':
+        FramesUi.Window(Ui, 395.0, 819.0);
+      when 'send':
+        FramesUi.Window(Ui, 338.0, 778.0);
+      when 'newline':
+        FramesUi.Window(Ui, 339.0, 778.0);
+      when 'regenerate':
+        FramesUi.Window(Ui, 332.0, 686.0);
+      when 'timeout':
+        FramesUi.Window(Ui, 332.0, 686.0);
+      when 'stop':
+        FramesUi.Window(Ui, 332.0, 686.0);
+      else
+        null;
+    end case;
+  elsif not (Action in ['', 'citation', 'source', 'context']) then
+    if Tick in [8, 14] then
+      Mouse(Ui, 0, Tick = 8);
+    elsif (Action in ['send', 'newline']) and (Tick = 16) then
+      using const Input: C.Block of C.Char := C.TextBlock('Why?');
+      InputText(Ui, Input.Address());
+    elsif (Action in ['send', 'newline']) and (Tick in [19, 20]) then
+      Key(
+        Ui, 2, Tick = 19, if Action = 'newline' then
+          1
+        else
+          0
+        end if
+      );
+    elsif (Action = 'pick') and (Tick = 21) then
+      FramesUi.Window(Ui, 414.0, 707.0);
+    elsif (Action = 'pick') and (Tick in [23, 25]) then
+      Mouse(Ui, 0, Tick = 23);
+    elsif (Action = 'stop') and (Tick = 26) then
+      FramesUi.Window(Ui, 705.0, 959.0);
+    elsif (Action = 'stop') and (Tick in [28, 30]) then
+      Mouse(Ui, 0, Tick = 28);
+    end if;
+  end if;
+end procedure;
+
+// Verify the committed state S after Action.
+public procedure Verify(Action: string; S: MM.State);
+begin
+  const Matches: boolean := case Action of
+    when 'up': S.Vote = 1;
+    when 'down': S.Vote = -1;
+    when 'remove': S.Files = ['metrics.csv'];
+    when 'suggest': S.Draft = 'Analyze a dataset: ';
+    when 'regenerate': S.Busy;
+    when 'pick': S.Selected = 1;
+    when 'send': S.Busy and (S.Draft = '');
+    when 'newline': (not S.Busy) and (S.Draft = 'Why?'#10);
+    when 'timeout', 'stop': not S.Busy;
+    else true;
+  end case;
+  if not Matches then
+    panic('Unexpected AI state after ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

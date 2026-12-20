@@ -1,0 +1,28 @@
+// [Documentation](../../../docs/pascal/std/console.md#terminal-examples)
+
+program TerminalScreen;
+
+uses Std.Console as Console;
+uses Std.Ui.Tui as Tui;
+
+begin
+  using const Session: Console.Terminal := Console.OpenTerminal().Unwrap();
+  const Lines: array of string := [
+    'Terminal screen',
+    'Draw each row at an explicit position.',
+    '界 e'#769
+  ];
+  const Accent: Tui.Style := Tui.Style(
+    Foreground := Some(Tui.Rgb(Red := 0, Green := 200, Blue := 220))
+  );
+
+  discard Tui.Clear(Session).Unwrap();
+  for Row: int64 := 0 to Lines.Length() - 1 do
+    discard Tui.Draw(Session, Console.Cell(Column := 0, Row := Row), Lines[Row], Accent);
+  end for;
+
+  discard Console.ReadEvent(Session, 3000).Unwrap();
+end;
+
+end program;
+

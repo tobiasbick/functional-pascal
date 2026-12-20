@@ -1,0 +1,60 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Io.WholeFiles;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData(0)
+@Test.InlineData(4096)
+@Test.InlineData(4097)
+@Test.InlineData(65536)
+@Test.InlineData(65537)
+@Test.InlineData(196621)
+procedure WholeFileIoPreservesBytesAtBufferBoundaries(Count: int64);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'Grüße');
+  const Payload: array of uint8 := array.CreateFilled(Count, cast 192 as uint8);
+  Assert.Equal(cast Count as uint64, Fs.WriteBytes(Path, Payload).Unwrap());
+  Assert.Equal(Payload, Fs.ReadBytes(Path).Unwrap());
+  Assert.Equal(cast Count as uint64, Fs.Stat(Path).Unwrap().Size);
+
+  Assert.Equal(cast 2 as uint64, File.AppendBytes(Path, [0, 42]).Unwrap());
+  Assert.Equal(Payload + [cast 0 as uint8, cast 42 as uint8], Fs.ReadBytes(Path).Unwrap());
+  Assert.Equal(cast 0 as uint64, Fs.WriteBytes(Path, []).Unwrap());
+  Assert.Equal(cast 0 as uint64, Fs.Stat(Path).Unwrap().Size);
+end procedure;
+
+#if target.os = 'linux'
+@Test.Fact
+procedure ReadsVirtualFilePastReportedSize();
+begin
+  const Path: string := '/proc/self/statm';
+  Assert.Equal(cast 0 as uint64, Fs.Stat(Path).Unwrap().Size);
+  Assert.IsTrue(Fs.ReadBytes(Path).Unwrap().Length() > 0);
+end procedure;
+#endif
+@Test.Fact
+procedure WholeFileIoReportsInvalidPathsAndEntryTypes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Missing: string := Harness.Join(Work.Directory, 'missing');
+  const Invalid: string := Work.Directory + #0 + 'ignored';
+  Assert.IsTrue(Fs.ReadBytes(Missing) is Error(Fs.IoError.NotFound));
+  Assert.IsTrue(Fs.Stat(Missing) is Error(Fs.IoError.NotFound));
+  Assert.IsTrue(Fs.ReadBytes(Work.Directory) is Error(Fs.IoError.WrongType));
+  Assert.IsTrue(Fs.WriteBytes(Work.Directory, []) is Error(Fs.IoError.WrongType));
+  Assert.IsTrue(File.AppendBytes(Work.Directory, []) is Error(Fs.IoError.WrongType));
+  Assert.IsTrue(Fs.ReadBytes(Invalid) is Error(Fs.IoError.InvalidPath));
+  Assert.IsTrue(Fs.WriteBytes(Invalid, []) is Error(Fs.IoError.InvalidPath));
+  Assert.IsTrue(Fs.Stat(Invalid) is Error(Fs.IoError.InvalidPath));
+end procedure;
+
+end unit;
+

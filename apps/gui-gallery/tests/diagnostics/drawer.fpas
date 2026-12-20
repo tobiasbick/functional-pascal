@@ -1,0 +1,39 @@
+// [Documentation](../../docs/behavior.md#run-strict-diagnostics)
+
+unit Tests.Diagnostics.Drawer;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses Shared.Catalog as Catalog;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Steps as S;
+
+type Frame = Host.Presentation;
+
+function Drawer(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 0);
+  const Trigger: Frame := S.Click(var D, Start, 'components');
+  const Opened: Frame := S.Send(var D, Trigger, []);
+  var Count: int64 := 0;
+  for Control: Gui.Control in Opened.Shot.Controls do
+    if 'drawer/accent-' in Control.Name then
+      Assert.IsTrue((Control.Visible.Width > 0.0) and (Control.Visible.Height > 0.0));
+      Count := Count + 1;
+    end if;
+  end for;
+
+  Assert.Equal(Catalog.Accents.Length(), Count);
+  return true;
+end function;
+
+@Test.Fact
+procedure DrawerKeepsAccentsVisible();
+begin
+  Assert.IsTrue(Gui.Run(740.0, 820.0, Drawer));
+end procedure;
+
+end unit;
+

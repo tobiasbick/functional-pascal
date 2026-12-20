@@ -1,0 +1,60 @@
+// [Documentation](../../../docs/pascal/std/console.md#terminal-examples)
+
+program TerminalMouse;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+uses Std.Ui.Tui as Tui;
+
+function Coordinates(At: Console.Cell): string;
+begin
+  return Format.Int64(
+    At.Column,
+    Format.Radix.Decimal
+  ) + ',' + Format.Int64(At.Row, Format.Radix.Decimal);
+end function;
+
+procedure Draw(Session: Console.Terminal; Status: string);
+begin
+  const Line: string := Status + ' | click, scroll, q quits';
+  discard Tui.Clear(Session).Unwrap();
+  discard Tui.Draw(Session, Console.Cell(Column := 0, Row := 0), Line, Tui.Style());
+end procedure;
+
+begin
+  using const Session: Console.Terminal := Console.OpenTerminal().Unwrap();
+  var Status: string := 'Mouse ready';
+
+  Draw(Session, Status);
+  while true do
+    case Console.ReadEvent(Session, 1000).Unwrap() of
+      when Some(const Input: Console.Event):
+        case Input of
+          when Console.Event.MouseDown(Console.Button.Left, const At: Console.Cell, _):
+            Status := 'Clicked ' + Coordinates(At);
+            Draw(Session, Status);
+          when Console.Event.MouseWheel(const Delta: int64, const At: Console.Cell, _):
+            Status := 'Wheel ' + Format.Int64(
+              Delta,
+              Format.Radix.Decimal
+            ) + ' at ' + Coordinates(At);
+            Draw(Session, Status);
+          when Console.Event.Resized(_):
+            Draw(Session, Status);
+          when Console.Event.KeyPressed(Console.Key.Escape, _), Console.Event.InputClosed:
+            break;
+          when Console.Event.TextEntered(InputText := const Key: string, Held := const Held: Console.Modifiers):
+            if (Key = 'q') or ((Key = 'c') and Held.Ctrl) then
+              break;
+            end if;
+          when Console.Event.KeyPressed(_, _), Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _):
+            null;
+        end case;
+      when None:
+        null;
+    end case;
+  end while;
+end;
+
+end program;
+

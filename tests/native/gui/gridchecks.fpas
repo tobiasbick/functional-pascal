@@ -1,0 +1,320 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/grid.md)
+
+unit Gui.GridChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Grid as G;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Data.Native as Table;
+uses Gui.Grid.Native as Native;
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+function Left(Value: int64): int64;
+begin
+  return Value + 100;
+end function;
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Key(
+  Ui: Raw.Context;
+  Code: int32;
+  Down: boolean;
+  Mods: int32
+) external Cui name 'cui_input_key';
+
+function Change(S: G.State): int64;
+begin
+  return if false in S.Selected then
+    20
+  else
+    10
+  end if;
+end function;
+
+function Text(Value: string): int64;
+begin
+  return 40;
+end function;
+
+function Filter(Value: G.Filters): int64;
+begin
+  return 50;
+end function;
+
+function Build(Index: int64): array of View;
+begin
+  Assert.IsTrue(Index < 60);
+  return [View.Text('Item')];
+end function;
+
+function Grid(Selected: boolean): View;
+begin
+  return View.DataGrid(
+    G.Options(
+      Id := 'list',
+      Columns := [G.Column(Title := 'Name')],
+      Height := L.Extent.Fixed(180.0),
+      Count := 2000,
+      Value := G.State(Selected := array.CreateFilled(2000, Selected))
+    ),
+    Build,
+    Change
+  );
+end function;
+
+procedure Input(Ui: Raw.Context; Tick: int64);
+begin
+  if Tick in [4, 5, 8, 9] then
+    Key(Ui, 15, Tick in [4, 8], 2);
+  elsif Tick in [6, 7] then
+    Key(Ui, 3, Tick = 6, 0);
+  end if;
+end procedure;
+
+function Direct(Ui: Raw.Context; Tick: int64; Selected: boolean): array of int64;
+begin
+  Input(Ui, Tick);
+  BeginFrame(Ui, 0.05);
+  using const Col: C.Block of Native.Column := C.Allocate(1);
+  Col.Store(
+    0,
+    Native.Column(
+      Title := Raw.FrameText(Ui, 'Name').Unwrap(),
+      Width := 0.0,
+      Align := 3,
+      Sortable := false,
+      Fixed := false,
+      Priority := 0,
+      DescendingFirst := false
+    )
+  );
+  using const Order: C.Block of Table.Sort := C.Allocate(1);
+  Order.Store(0, Table.Sort(Column := -1, Descending := false));
+  using const Flags: C.Block of boolean := C.Allocate(2000);
+  for I: int64 := 0 to 1999 do
+    Flags.Store(I, Selected);
+  end for;
+
+  using const Style: C.Block of Native.Settings := C.Allocate(1);
+  Style.Store(
+    0,
+    Native.Settings(
+      Width := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0),
+      Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 180.0),
+      RowHeight := 0.0,
+      Selected := Some(Flags.Address()),
+      Sort := Order.Address()
+    )
+  );
+  var First: int32 := 0;
+  var Last: int32 := 0;
+  if Native.Start(
+    Ui,
+    Raw.FrameText(Ui, 'list').Unwrap(),
+    Col.Address(),
+    1,
+    2000,
+    var First,
+    var Last,
+    Style.Address()
+  )
+  then
+    for I: int64 := cast First as int64 to (cast Last as int64) - 1 do
+      discard Native.Row(Ui, cast I as int32);
+      Native.Cell(Ui);
+    end for;
+
+    Native.Finish(Ui);
+    if Tick = 2 then
+      Raw.Focus(Ui, Raw.LastId(Ui));
+    end if;
+  end if;
+
+  EndFrame(Ui);
+
+  const Value: boolean := Flags.Load(0);
+  Assert.Equal(Value, Flags.Load(1999));
+  if Selected = Value then
+    return [];
+  end if;
+
+  return if Value then
+    [11]
+  else
+    [21]
+  end if;
+end function;
+
+procedure Keyboard(Live: boolean);
+begin
+  const Reference: Raw.Context := Create(None).Unwrap();
+  Size(Reference, 800.0, 720.0, 1.0);
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  var Selected: boolean := false;
+  var Events: array of int64 := [];
+  for Tick: int64 := 1 to 10 do
+    const Expected: array of int64 := Direct(Reference, Tick, Selected);
+    Input(Ui, Tick);
+
+    BeginFrame(Ui, 0.05);
+    const Root: View := View.Group(
+      [Mapping.MapView(Grid(false), Left, 'left'), Mapping.MapView(Grid(Selected), Lift, 'right')]
+    );
+    const Changes: array of int64 := Render.Paint(
+      Ui, Root, var Buffers, Tick, if Tick = 2 then
+        Some('right/list')
+      else
+        None
+      end if, Live and (Tick >= 4), None, []
+    ).Unwrap();
+    EndFrame(Ui);
+    if not Live then
+      Assert.Equal(Expected, Changes);
+    end if;
+
+    if Changes.Length() > 0 then
+      Selected := Changes[0] = 11;
+    end if;
+
+    Events := Events + Changes;
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Reference);
+  Destroy(Ui);
+  if Live then
+    Assert.IsTrue(Events.Length() = 0);
+  else
+    Assert.Equal([11, 21, 11], Events);
+  end if;
+end procedure;
+
+// Test invalid dimensions and masks, scoped keyboard selection, repeat activation and live resize.
+public procedure Run();
+begin
+  const Col: G.Column := G.Column(Title := 'Name');
+  const Options: G.Options := G.Options(Id := 'list', Columns := [Col], Count := 2);
+  Reject(
+    View.DataGrid(
+      Options with
+        Count := -1;
+      end with, Build, Change
+    )
+  );
+  Reject(
+    View.DataGrid(
+      Options with
+        Columns := [];
+      end with, Build, Change
+    )
+  );
+  Reject(
+    View.DataGrid(
+      Options with
+        Columns := array.CreateFilled(33, Col);
+      end with, Build, Change
+    )
+  );
+  Reject(
+    View.DataGrid(
+      Options with
+        Columns := [Col, Col];
+      end with, Build, Change
+    )
+  );
+  Reject(
+    View.DataGrid(
+      Options with
+        Value := G.State(Selected := [true]);
+      end with, Build, Change
+    )
+  );
+  Reject(View.GridEdit(G.Editor(Id := 'name', Value := 'outside'), Text));
+  const Bar: G.Bar := G.Bar(
+    Id := 'filters',
+    Fields := [G.Field(Name := 'Team', Values := ['Docs'])],
+    Value := G.Filters(Masks := [0])
+  );
+  Reject(
+    View.FilterBar(
+      Bar with
+        Value := G.Filters(Masks := [2]);
+      end with, Filter
+    )
+  );
+  Reject(
+    View.FilterBar(
+      Bar with
+        Value := G.Filters(Masks := []);
+      end with, Filter
+    )
+  );
+  Reject(
+    View.FilterBar(
+      Bar with
+        Value := G.Filters(Masks := [0], Search := 'abc');
+        Capacity := 3;
+      end with, Filter
+    )
+  );
+  Keyboard(false);
+  Keyboard(true);
+end procedure;
+
+end unit;
+

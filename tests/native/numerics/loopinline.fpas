@@ -1,0 +1,31 @@
+// [Documentation](../../../docs/pascal/program-structure/native-inlining.md#tests)
+
+unit Tests.Native.Numerics.LoopInline;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Numerics.CallProfile as CallProfile;
+
+@Test.Fact
+procedure LoopCallsPreserveEffectsAndCopyOnWrite();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(), 'tests/native/numerics/ssa_loop_inline.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'loops.exe');
+  Harness.Run(Work.Directory, 'loops.exe', [], 0, 'ok'#10, []);
+
+  // The global table needs eight reads. Both calls before the loop also remain.
+  const Report: Json.JsonDocument := CallProfile.Run(Work.Directory, 'loops.exe');
+  Assert.Equal(1, CallProfile.Calls(Report, 'Pair'));
+  Assert.Equal(9, CallProfile.Calls(Report, 'ReadOffset'));
+  Assert.Equal(18, CallProfile.Calls(Report, 'Visit'));
+  Assert.Equal(8, CallProfile.Calls(Report, 'SetItem'));
+end procedure;
+
+end unit;
+

@@ -1,0 +1,137 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-ir.md#escape-analysis)
+
+unit Tests.Fpas.Compiler.Unit.SsaLoopSlots;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Escape as Escape;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.Verify as Verify;
+uses Runtime.Memory as Mem;
+
+// Each iteration reads the previous object, allocates value 4 and replaces the slot
+// on both branches. The back edge returns to the start of the allocation block.
+function LoopGraph(): Ssa.Graph;
+begin
+  const R: uint64 := Op.TypeString;
+  const B: uint64 := Op.TypeBoolean;
+  const W: uint64 := Op.TypeInt64;
+  const Store: Ssa.Instruction := Ssa.Instruction(Kind := Op.SlotStore, Inputs := [4]);
+  return Ssa.Graph(
+    ParameterCount := 2, EntryTypes := [B, R], EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1], ResultType := W,
+    ValueTypes := [B, R, R, W, R], ValueRoles := array.CreateFilled(5, Op.RoleValue),
+    ValueTraced := [false, true, true, false, true],
+    Slots := [Ssa.Slot(TypeId := R, Role := Op.RoleValue, Traced := true)],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [Ssa.Instruction(Kind := Op.SlotStore, Inputs := [1])],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 2),
+          Ssa.Instruction(Kind := Op.Length, Destination := 3, Inputs := [2]),
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 4, Inputs := [1])
+        ],
+        Terminator := Op.TermBranch, Operand := 0,
+        Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(Operations := [Store], Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 4)]),
+      Ssa.Block(Operations := [Store], Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 4)]),
+      Ssa.Block(
+        Terminator := Op.TermBranch, Operand := 0,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 5)]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 3)
+    ]
+  );
+end function;
+
+function Overlaps(Graph: Ssa.Graph; Index: int64): boolean;
+begin
+  Assert.Equal('', Verify.Check(Graph));
+  const Live: Liveness.Intervals := Liveness.Compute(Program.Module(), Graph, false, true);
+  return Escape.OverlapsSelf(
+    Graph,
+    Escape.Analyze(Program.Module(), Graph, true),
+    1,
+    Index,
+    4,
+    Live.LiveOut,
+    Live.LiveOutWords
+  );
+end function;
+
+@Test.Fact
+procedure ReuseRequiresTheOldSlotToBeDeadOnEveryPath();
+begin
+  var Graph: Ssa.Graph := LoopGraph();
+  Assert.IsFalse(Overlaps(Graph, 2));
+  Graph.Blocks[3].Operations := [];
+  Assert.IsTrue(Overlaps(Graph, 2));
+
+  const Share: Ssa.Instruction := Ssa.Instruction(Kind := Op.Share, Aux1 := 1);
+  const Store: Ssa.Instruction := Graph.Blocks[2].Operations[0];
+  Graph.Blocks[3].Operations := [Share, Store];
+  Assert.IsTrue(Overlaps(Graph, 2));
+  Graph.Blocks[3].Operations := [Ssa.Instruction(Kind := Op.SlotClear), Share, Store];
+  Assert.IsFalse(Overlaps(Graph, 2));
+end procedure;
+
+@Test.Fact
+procedure ALoadedAliasCanOutliveItsSlot();
+begin
+  var Graph: Ssa.Graph := LoopGraph();
+  const Ops: array of Ssa.Instruction := Graph.Blocks[1].Operations;
+  Graph.Blocks[1].Operations := [Ops[0], Ops[2], Ops[1]];
+  Assert.IsTrue(Overlaps(Graph, 1));
+end procedure;
+
+@Test.Fact
+procedure AnExposedSlotStillForcesHeapStorage();
+begin
+  var Graph: Ssa.Graph := LoopGraph();
+  Graph.Slots[0].Addressed := true;
+  Graph.ValueTypes := Graph.ValueTypes + [Op.TypeString];
+  Graph.ValueRoles := Graph.ValueRoles + [Op.RolePlace];
+  Graph.ValueTraced := Graph.ValueTraced + [true];
+  Graph.Blocks[2].Operations := Graph.Blocks[2].Operations + [
+    Ssa.Instruction(Kind := Op.LocalPlace, Destination := 5)
+  ];
+  Assert.Equal('', Verify.Check(Graph));
+
+  const Flags: Mem.Address := Scratch.NewBool(Graph.ValueTypes.Length() + Graph.Slots.Length());
+  Escape.MarkValues(Graph, Escape.Analyze(Program.Module(), Graph, true), [], Flags);
+  const Escapes: boolean := Scratch.GetBool(Flags, 4);
+  Scratch.Free(Flags);
+  Assert.IsTrue(Escapes);
+end procedure;
+
+@Test.Fact
+procedure FollowCopiesThroughAnotherSlot();
+begin
+  var Graph: Ssa.Graph := LoopGraph();
+  Graph.Slots := array.CreateFilled(65, Graph.Slots[0]);
+  Graph.ValueTypes := Graph.ValueTypes + [Op.TypeString];
+  Graph.ValueRoles := Graph.ValueRoles + [Op.RoleValue];
+  Graph.ValueTraced := Graph.ValueTraced + [true];
+  Graph.Blocks[2].Operations := [
+    Ssa.Instruction(Kind := Op.SlotStore, Inputs := [4], Aux0 := 64),
+    Ssa.Instruction(Kind := Op.SlotLoad, Destination := 5, Aux0 := 64),
+    Ssa.Instruction(Kind := Op.SlotStore, Inputs := [5])
+  ];
+  Graph.Blocks[3].Operations := [Ssa.Instruction(Kind := Op.SlotStore, Inputs := [1])];
+  Assert.IsFalse(Overlaps(Graph, 2));
+  Graph.Blocks[3].Operations := [];
+  Assert.IsTrue(Overlaps(Graph, 2));
+end procedure;
+
+end unit;
+

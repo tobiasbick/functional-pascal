@@ -1,0 +1,212 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.HostImports;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.TypeTable as Table;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+
+// Image metadata and effect classification for one host import.
+public type Entry = record
+  // Host bridge operation name.
+  public Name: string;
+  // String table index of the operation name.
+  public NameIndex: int64;
+  // Callable type table index of the import.
+  public Signature: int64;
+  // Whether calls to the import leave host state unchanged.
+  public ReadOnly: boolean;
+end record;
+
+// Saved host imports registered after the three built-ins.
+type Snapshot = record
+  public ExtraImports: array of Entry := [];
+end record;
+
+var State: Snapshot := Snapshot();
+
+const BuiltinCount: int64 := 3;
+const ConsoleSignature: int64 := ImageWire.FirstDescriptor;
+const FsReadSignature: int64 := ImageWire.ReadSignatureType;
+const FsWriteSignature: int64 := ImageWire.WriteSignatureType;
+
+const ConsoleWrite: string := 'console.write';
+const FsRead: string := 'fs.read';
+const FsWrite: string := 'fs.write';
+
+// UTF-8 identifier of the built-in console write import.
+public const ConsoleWriteName: array of uint8 := ConsoleWrite.ToUtf8Bytes();
+// UTF-8 identifier of the built-in file read import.
+public const FsReadName: array of uint8 := FsRead.ToUtf8Bytes();
+// UTF-8 identifier of the built-in file write import.
+public const FsWriteName: array of uint8 := FsWrite.ToUtf8Bytes();
+
+// Find an additional host import by Name, returning its slot or -1.
+public function FindHostImport(Name: string): int64;
+begin
+  for I: int64 := 0 to State.ExtraImports.Length() - 1 do
+    if State.ExtraImports[I].Name = Name then
+      return I + BuiltinCount;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Return the slot that will be allocated to the next additional host import.
+public function NextHostImport(): int64;
+begin
+  return State.ExtraImports.Length() + BuiltinCount;
+end function;
+
+// Return the callable type index of additional host import Index.
+public function HostSignature(Index: int64): int64;
+begin
+  return State.ExtraImports[Index - BuiltinCount].Signature;
+end function;
+
+// Reuse or add host import Name with callable Signature and its ReadOnly effect classification.
+// Return its slot.
+public function HostImportWithSignature(Name: string; Signature: int64; ReadOnly: boolean): int64;
+begin
+  const Existing: int64 := FindHostImport(Name);
+  if Existing >= 0 then
+    return Existing;
+  end if;
+  const Identifier: int64 := ImageConstants.AddString(Name.ToUtf8Bytes());
+  State.ExtraImports := State.ExtraImports + [
+    Entry(
+      Name := Name, NameIndex := Identifier,
+      Signature := Signature, ReadOnly := ReadOnly
+    )
+  ];
+  return State.ExtraImports.Length() + BuiltinCount - 1;
+end function;
+
+// Return the owned host resource Name. Register Release as its unique cleanup import on first use.
+public function HostResourceType(Name: string; Release: string): int64;
+begin
+  const Existing: int64 := FindHostImport(Release);
+  if Existing >= 0 then
+    return ImageTypes.CallableOf(HostSignature(Existing)).ParamTypes[0];
+  end if;
+
+  const Identifier: int64 := ImageConstants.AddString(Name.ToUtf8Bytes());
+  const Handle: int64 := Table.AddHostResource(Identifier, NextHostImport());
+  const Signature: int64 := ImageTypes.SignatureWithModes(
+    ImageWire.VoidType,
+    [Handle],
+    [ImageWire.ModeHostOwner]
+  );
+  discard HostImportWithSignature(Release, Signature, false);
+  return Handle;
+end function;
+
+// Return the owned directory watch type and register its cleanup import.
+public function DirectoryWatchType(): int64;
+begin
+  return HostResourceType('DirectoryWatch', 'fs.watch_release');
+end function;
+
+// Return the owned local pipe type and register its cleanup import.
+public function PipeType(): int64;
+begin
+  return HostResourceType('Pipe', 'pipe.release');
+end function;
+
+// Return the owned file lock type and register its cleanup import on first use.
+public function FileLockType(): int64;
+begin
+  return HostResourceType('FileLock', 'fs.lock_release');
+end function;
+
+// Return the owned file reader type and register its cleanup import on first use.
+public function FileReaderType(): int64;
+begin
+  return HostResourceType('FileReader', 'fs.read_release');
+end function;
+
+// Return the owned temporary entry type and register its cleanup import on first use.
+public function TemporaryEntryType(): int64;
+begin
+  return HostResourceType('TemporaryEntry', 'fs.temp_release');
+end function;
+
+// Return the owned directory cursor type and register its cleanup import on first use.
+public function DirectoryCursorType(): int64;
+begin
+  return HostResourceType('DirectoryCursor', 'fs.dir_release');
+end function;
+
+// Return the owned terminal session type and register its cleanup import.
+public function TerminalType(): int64;
+begin
+  return HostResourceType('Terminal', 'console.release');
+end function;
+
+// Reuse or add host import Name using result type Returned and value-parameter types Parameters.
+// Store ReadOnly for effect analysis and return its slot.
+public function HostImport(
+  Name: string;
+  Returned: int64;
+  Parameters: array of int64;
+  ReadOnly: boolean
+): int64;
+begin
+  const Existing: int64 := FindHostImport(Name);
+  if Existing >= 0 then
+    return Existing;
+  end if;
+
+  return HostImportWithSignature(Name, ImageTypes.SignatureType(Returned, Parameters), ReadOnly);
+end function;
+
+// Return the name of effectful host import Index, or an empty string for a read-only import.
+public function HostWriteEffect(Index: int64): string;
+begin
+  if Index = ImageWire.ConsoleImport then
+    return ConsoleWrite;
+  elsif Index = ImageWire.WriteImport then
+    return FsWrite;
+  elsif (Index >= BuiltinCount) and not State.ExtraImports[Index - BuiltinCount].ReadOnly then
+    return State.ExtraImports[Index - BuiltinCount].Name;
+  end if;
+
+  return '';
+end function;
+
+// Return the built-in and registered imports in slot order.
+public function Entries(): array of Entry;
+begin
+  return [
+    Entry(
+      Name := ConsoleWrite,
+      NameIndex := ImageWire.ConsoleImport,
+      Signature := ConsoleSignature,
+      ReadOnly := false
+    ),
+    Entry(
+      Name := FsRead,
+      NameIndex := ImageWire.ReadImport,
+      Signature := FsReadSignature,
+      ReadOnly := true
+    ),
+    Entry(
+      Name := FsWrite,
+      NameIndex := ImageWire.WriteImport,
+      Signature := FsWriteSignature,
+      ReadOnly := false
+    )
+  ] +
+    State.ExtraImports;
+end function;
+
+// Clear the additional host imports.
+public procedure Reset();
+begin
+  State := Snapshot();
+end procedure;
+
+end unit;
+

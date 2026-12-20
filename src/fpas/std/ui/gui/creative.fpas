@@ -1,0 +1,122 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/widgets/creative.md)
+
+unit Std.Ui.Gui.Creative;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Canvas as Board;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Inputs as Inputs;
+
+// Standard status icons and colors.
+@C.Enum
+public type Status = enum
+  // Waiting for work.
+  Pending;
+  // Work has started.
+  InProgress;
+  // Sent for approval.
+  Submitted;
+  // Under review.
+  InReview;
+  // Completed successfully.
+  Success;
+  // Could not complete.
+  Failed;
+  // No longer active.
+  Expired;
+end enum;
+
+// Built-in slider tracks.
+@C.Enum
+public type Track = enum
+  // Color wheel.
+  Hue;
+  // White balance.
+  Temperature;
+  // Fade a color in.
+  Opacity;
+end enum;
+
+// Optional trailing button and value caption.
+public type Tool = record
+  // Icon glyph. Empty hides the button.
+  public Icon: string := '';
+  // Accessible action name.
+  public Hint: string := '';
+  // Show the pressed state.
+  public Active: boolean := false;
+  // Override the value at the right of the label.
+  public Caption: string := '';
+end record;
+
+// Swatches with individual locks and deterministic shuffle state.
+public type Palette = record
+  // One to sixteen RGBA colors.
+  public Colors: array of Inputs.Color;
+  // One lock per color.
+  public Locked: array of boolean;
+  // State for the next shuffle.
+  public Seed: uint32;
+end record;
+
+// Controls with application-owned values.
+public type Item = enum
+  // Edit a canvas or operate its supporting bars.
+  Canvas(Value: Board.Item);
+  // Display a status or allow dismissal of the small tag.
+  Tag(State: Status; Small: boolean; Removable: boolean);
+  // Divide a whole between the label and Second.
+  Ratio(Second: string; Share: float32; Tone: F.Tone);
+  // Slide between bounds with the selected track and optional tool.
+  Gradient(
+    Kind: Track;
+    Value: float32;
+    Low: float32;
+    High: float32;
+    Step: float32;
+    Color: Inputs.Color;
+    Swatch: boolean;
+    Action: Tool
+  );
+  // Choose an integer stop or press the optional tool.
+  Steps(Value: int32; Low: int32; High: int32; Action: Tool);
+  // Lock or shuffle colors.
+  Strip(Value: Palette; Caption: string);
+  // Pick a standard aspect ratio or the optional custom entry.
+  Aspect(Index: int32; Custom: boolean);
+  // Choose an option or run its action.
+  Options(Labels: array of string; Index: int32; Action: Tool);
+  // Roll or lock an unsigned seed.
+  Seed(Value: uint32; Locked: boolean; Caption: string);
+end enum;
+
+// Values proposed by one control, including simultaneous tool clicks.
+public type Event = enum
+  // Forward a single canvas proposal.
+  Canvas(Value: Board.Event);
+  // Remove a tag.
+  Removed;
+  // Ratio or gradient value.
+  Adjusted(Value: float32; Action: boolean);
+  // Step value or zero-based selection.
+  Chosen(Value: int32; Action: boolean);
+  // Updated colors, locks and random state.
+  Recolored(Value: Palette; Shuffled: boolean);
+  // Updated seed or lock.
+  Seeded(Value: uint32; Locked: boolean; Rolled: boolean);
+end enum;
+
+// A labeled control that emits messages of type M.
+public type Scene of M = record
+  // Stable identity within the current scope.
+  public Id: string;
+  // Visible label.
+  public Label: string;
+  // Current value and configuration.
+  public Content: Item;
+  // Translate a proposed edit to an application message.
+  public Changed: function(Value: Event): M;
+end record;
+
+end unit;
+

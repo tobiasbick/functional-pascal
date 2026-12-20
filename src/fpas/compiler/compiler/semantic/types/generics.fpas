@@ -1,0 +1,336 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.Generics;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Type arguments inferred for a callable or supplied for a record instance.
+public type Arguments = record
+  // Maps each declared parameter type ID to its argument.
+  public TypesByParameter: dict of int64 to int64 := [:];
+  // First parameter that received incompatible arguments or violated its constraint.
+  public Failure: int64 := -1;
+end record;
+
+// Infer type arguments from Actual by matching a structural Formal type.
+public procedure Infer(
+  State: Model.WorkspaceSemantics;
+  Formal: int64;
+  Actual: int64;
+  var Bound: Arguments
+);
+begin
+  if (Formal = Types.Pending) or (Actual = Types.Pending) or (Bound.Failure >= 0) then
+    return;
+  end if;
+  const Store: Types.Table := State.TypeTable;
+  const Pattern: Types.TypeInfo := Types.Read(Store, Formal);
+  if Pattern.Tag = Types.Kind.TypeParameter then
+    var Meets: boolean := Pattern.Bound = Types.Constraint.Unconstrained;
+    if not Meets then
+      const ActualShape: Types.TypeInfo := Types.Read(Store, Actual);
+      if (Pattern.Bound in [Types.Constraint.EqualValue, Types.Constraint.PrintValue])
+        and (ActualShape.Tag in [
+        Types.Kind.BoolValue,
+        Types.Kind.TextValue,
+        Types.Kind.IntegerValue,
+        Types.Kind.FractionValue,
+        Types.Kind.DistinctValue,
+        Types.Kind.SubrangeValue,
+        Types.Kind.AddressValue,
+        Types.Kind.ForeignPointer
+      ])
+      then
+        Meets := true;
+      else
+        Meets := Ownership.Satisfies(State, Actual, Pattern.Bound);
+      end if;
+    end if;
+
+    if not Meets then
+      Bound.Failure := Pattern.Declaration;
+    elsif Formal in Bound.TypesByParameter then
+      const Earlier: int64 := Bound.TypesByParameter[Formal];
+      if not Types.Compatible(Store, Earlier, Actual) then
+        Bound.Failure := Pattern.Declaration;
+      elsif Types.Open(Store, Earlier) and not Types.Open(Store, Actual) then
+        Bound.TypesByParameter[Formal] := Actual;
+      end if;
+    else
+      Bound.TypesByParameter[Formal] := Actual;
+    end if;
+
+    return;
+  end if;
+
+  if Pattern.Parts.Length() = 0 then
+    return;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(Store, Actual);
+  if (Pattern.Tag <> Shape.Tag) or (Pattern.Parts.Length() <> Shape.Parts.Length()) then
+    return;
+  end if;
+
+  for Slot: int64 := 0 to Pattern.Parts.Length() - 1 do
+    Infer(State, Pattern.Parts[Slot], Shape.Parts[Slot], var Bound);
+  end for;
+end procedure;
+
+// Bind a generic record's formal type parameters from an instantiated receiver.
+public function Receiver(State: Model.WorkspaceSemantics; ReceiverType: int64): Arguments;
+begin
+  var Bound: Arguments := Arguments();
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, ReceiverType);
+  if (Shape.Tag <> Types.Kind.Instance) or (Shape.Declaration < 0) then
+    return Bound;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  for Slot: int64 := 0 to Entry.TypeParameters.Length() - 1 do
+    if Slot >= Shape.Parts.Length() then
+      break;
+    end if;
+    const Formal: Model.Symbol := Model.SymbolAt(State, Entry.TypeParameters[Slot]);
+    Bound.TypesByParameter[Formal.TypeId] := Shape.Parts[Slot];
+  end for;
+
+  return Bound;
+end function;
+
+// Substitute inferred type arguments through nested type components without emitting specializations.
+public function Substitute(var State: Model.WorkspaceSemantics; Id: int64; Bound: Arguments): int64;
+begin
+  if Id in Bound.TypesByParameter then
+    return Bound.TypesByParameter[Id];
+  end if;
+
+  if Bound.TypesByParameter.Length() = 0 then
+    return Id;
+  end if;
+  var Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Parts.Length() = 0 then
+    return Id;
+  end if;
+  var Children: array of int64 := [];
+  for Part: int64 in Shape.Parts do
+    const Resolved: int64 := Substitute(var State, Part, Bound);
+    Children := Children + [Resolved];
+  end for;
+
+  if Children = Shape.Parts then
+    return Id;
+  end if;
+
+  Shape.Parts := Children;
+  return Model.Intern(var State, Shape);
+end function;
+
+// Bind every formal parameter of TargetId and its owner that Bound does not cover to an unresolved
+// type. The formals of the callee then stay out of a type that describes the caller's expression.
+public procedure Release(State: Model.WorkspaceSemantics; TargetId: int64; var Bound: Arguments);
+begin
+  if TargetId < 0 then
+    return;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, TargetId);
+  var Formals: array of int64 := Entry.TypeParameters;
+  if (Entry.EnclosingSymbol >= 0)
+    and (Entry.Kind in [Model.SymbolKind.Method, Model.SymbolKind.EnumVariant])
+  then
+    Formals := Formals + Model.SymbolAt(State, Entry.EnclosingSymbol).TypeParameters;
+  end if;
+
+  for Id: int64 in Formals do
+    const Formal: int64 := Model.SymbolAt(State, Id).TypeId;
+    if not (Formal in Bound.TypesByParameter) then
+      Bound.TypesByParameter[Formal] := Types.Pending;
+    end if;
+  end for;
+end procedure;
+
+// Return Bound's substitutions as workspace type ID pairs.
+public function Substitutions(Bound: Arguments): array of Model.TypeSubstitution;
+begin
+  var Items: ArrayList.Buffer of Model.TypeSubstitution := ArrayList.Empty();
+  for Id: int64 in Bound.TypesByParameter do
+    ArrayList.Append(
+      var Items,
+      Model.TypeSubstitution(ParameterType := Id, ArgumentType := Bound.TypesByParameter[Id])
+    );
+  end for;
+
+  return ArrayList.Finish(Items);
+end function;
+
+// Specialize a generic callable value from its expected signature.
+public function CallableValue(
+  var State: Model.WorkspaceSemantics;
+  Value: Model.Expression;
+  Expected: int64
+): Model.Expression;
+begin
+  if (Value.SymbolId < 0) or (Expected = Types.Pending) then
+    return Value;
+  end if;
+  const Table: Types.Table := State.TypeTable;
+  if (Types.Read(Table, Expected).Tag <> Types.Kind.Callable)
+    or (Types.Read(Table, Value.TypeId).Tag <> Types.Kind.Callable)
+  then
+    return Value;
+  end if;
+  const Target: Model.Symbol := Model.SymbolAt(State, Value.SymbolId);
+  if not (Target.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.Method]) then
+    return Value;
+  end if;
+  var IsGeneric: boolean := Target.TypeParameters.Length() > 0;
+  if (Target.Kind = Model.SymbolKind.Method) and (Target.EnclosingSymbol >= 0) then
+    IsGeneric := IsGeneric or (Model.SymbolAt(
+      State,
+      Target.EnclosingSymbol
+    ).TypeParameters.Length() > 0);
+  end if;
+
+  if not IsGeneric then
+    return Value;
+  end if;
+  var Bound: Arguments := Receiver(State, Value.ReceiverType);
+  Infer(State, Value.TypeId, Expected, var Bound);
+  if Bound.Failure >= 0 then
+    return Value;
+  end if;
+  const Described: int64 := Substitute(var State, Value.TypeId, Bound);
+  return Value with
+    TypeId := Described;
+    Substitutions := Substitutions(Bound);
+  end with;
+end function;
+
+// Return the first type parameter of TargetId and its owner that Items leaves unresolved, or an
+// empty name.
+public function Unresolved(
+  State: Model.WorkspaceSemantics;
+  TargetId: int64;
+  Items: array of Model.TypeSubstitution
+): string;
+begin
+  const Entry: Model.Symbol := Model.SymbolAt(State, TargetId);
+  var Formals: array of int64 := [];
+  if (Entry.EnclosingSymbol >= 0)
+    and (Entry.Kind in [Model.SymbolKind.Method, Model.SymbolKind.EnumVariant])
+  then
+    const Owner: Model.Symbol := Model.SymbolAt(State, Entry.EnclosingSymbol);
+    // The receiver of a constraint method already fixes the type arguments of the constraint.
+    if Types.Read(State.TypeTable, Owner.TypeId).Tag <> Types.Kind.ConstraintValue then
+      Formals := Owner.TypeParameters;
+    end if;
+  end if;
+
+  for Id: int64 in Formals + Entry.TypeParameters do
+    const Formal: Model.Symbol := Model.SymbolAt(State, Id);
+    var Found: boolean := false;
+    for Item: Model.TypeSubstitution in Items do
+      if Item.ParameterType = Formal.TypeId then
+        Found := not Types.Open(State.TypeTable, Item.ArgumentType);
+        break;
+      end if;
+    end for;
+
+    if not Found then
+      return Formal.Name;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+// Report the routine or enum variant Value at Node when it needs a payload or when Expected does not
+// determine its type arguments.
+public procedure CheckValue(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  Value: Model.Expression;
+  Expected: int64
+);
+begin
+  if not (Node.Tag in [Nodes.Kind.Name, Nodes.Kind.Member]) or (Value.SymbolId < 0) then
+    return;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Value.SymbolId);
+  if not (Entry.Kind in [
+    Model.SymbolKind.Routine,
+    Model.SymbolKind.Method,
+    Model.SymbolKind.EnumVariant
+  ])
+  then
+    return;
+  end if;
+  const IsVariant: boolean := Entry.Kind = Model.SymbolKind.EnumVariant;
+  if IsVariant and (Entry.Parameters.Length() > 0) then
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(Node),
+      Codes.MissingArgument,
+      'Missing payload fields'
+    );
+    return;
+  end if;
+  const Name: string := Unresolved(State, Value.SymbolId, Value.Substitutions);
+  if Name = '' then
+    return;
+  end if;
+
+  if IsVariant then
+    Model.TokenProblem(
+      Codes.TypeInference,
+      var UnitData,
+      Node.StartByte,
+      'Cannot infer type argument for ' + Name
+    );
+    return;
+  end if;
+  const Message: string := if Types.Read(
+    State.TypeTable,
+    Expected
+  ).Tag = Types.Kind.Callable
+  then
+    'Cannot infer type argument for ' + Name
+  else
+    'A generic routine value needs an expected callable type'
+  end if;
+  Model.Problem(var UnitData, Model.NameRange(Node), Codes.TypeInference, Message);
+end procedure;
+
+// Give a fieldless variant of a generic enum the `Expected` instance of that enum. Return `Value`
+// unchanged for any other expression or when `Expected` names a different type.
+public function VariantValue(
+  State: Model.WorkspaceSemantics;
+  Value: Model.Expression;
+  Expected: int64
+): Model.Expression;
+begin
+  if (Value.SymbolId < 0) or (Expected = Types.Pending) or (Value.TypeId = Expected) then
+    return Value;
+  end if;
+  const Variant: Model.Symbol := Model.SymbolAt(State, Value.SymbolId);
+  if (Variant.Kind <> Model.SymbolKind.EnumVariant) or (Variant.Parameters.Length() > 0) then
+    return Value;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Expected);
+  if (Shape.Tag <> Types.Kind.Instance) or (Shape.Declaration <> Variant.EnclosingSymbol) then
+    return Value;
+  end if;
+
+  return Value with
+    TypeId := Expected;
+    Substitutions := Substitutions(Receiver(State, Expected));
+  end with;
+end function;
+
+end unit;
+

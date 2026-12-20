@@ -1,0 +1,95 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#example)
+
+program StreamCopy;
+
+uses Std.Console as Console;
+uses Std.Interop.C as C;
+
+library StreamLibrary
+  windows 'fpas-ffi-stream.dll';
+  linux 'libfpas-ffi-stream.so';
+end library;
+
+type State = opaque;
+
+@C.Layout
+type FfiStream = record
+  // Pointer to the next input byte.
+  public NextIn: option of cpointer of uint8;
+  // Number of input bytes available.
+  public AvailIn: uint32;
+  TotalIn: C.ULong;
+  // Pointer to the next available output byte.
+  public NextOut: option of cpointer of uint8;
+  // Number of output bytes available.
+  public AvailOut: uint32;
+  // Number of output bytes written.
+  public TotalOut: C.ULong;
+  Message: option of cpointer of C.Char;
+  Internal: option of cpointer of State;
+  // Stream marker supplied by C.
+  public Tag: array of uint8 length 3;
+  Mode: int32;
+end record;
+
+@C.Enum
+type Flush = enum
+  Partial = 0;
+  Finish = 1;
+end enum;
+
+function Init(
+  Stream: cpointer of FfiStream;
+  Mode: int32;
+  Size: C.Size
+): int32 external StreamLibrary name 'ffi_stream_init';
+
+function Run(
+  Stream: cpointer of FfiStream;
+  Mode: Flush
+): int32 external StreamLibrary name 'ffi_stream_run';
+
+function Close(Stream: cpointer of FfiStream): int32 external StreamLibrary name 'ffi_stream_end';
+
+begin
+  using const Input: C.Block of uint8 := C.Allocate(64);
+  using const Output: C.Block of uint8 := C.Allocate(64);
+  using const Stream: C.Block of FfiStream := C.Allocate(1);
+
+  for Index: int64 := 0 to Input.Count() - 1 do
+    Input.Store(Index, cast (Index mod 26 + 97) as uint8);
+  end for;
+
+  if Init(Stream.Address(), 1, C.ToSize(Stream.ElementSize())) <> 0 then
+    panic('ffi_stream_init failed');
+  end if;
+
+  Stream.Store(
+    0, Stream.Load(0) with
+      NextIn := Some(Input.Address());
+      AvailIn := cast Input.Count() as uint32;
+      NextOut := Some(Output.Address());
+      AvailOut := cast Output.Count() as uint32;
+    end with
+  );
+
+  if Run(Stream.Address(), Flush.Finish) <> 1 then
+    panic('ffi_stream_run did not finish');
+  end if;
+
+  const Final: FfiStream := Stream.Load(0);
+  discard Close(Stream.Address());
+  if (C.FromULong(Final.TotalOut) <> 64) or (Final.Tag <> [70, 70, 73]) then
+    panic('unexpected stream state');
+  end if;
+
+  var Text: string := '';
+  for Index: int64 := 0 to 25 do
+    Text := Text + string.FromCodePoint(cast Output.Load(Index) as int64);
+  end for;
+
+  Console.WriteLn(Text);
+end;
+
+end program;
+

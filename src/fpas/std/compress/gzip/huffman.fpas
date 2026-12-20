@@ -1,0 +1,165 @@
+// [Documentation](../../../../../docs/pascal/std/compress/gzip.md#source)
+
+unit Std.Compress.Gzip.Huffman;
+
+// Canonical Huffman decoding table with up to 15-bit codes.
+public type Table = record
+  // Number of symbols for each bit length 0..15.
+  public Counts: array of int64 := [];
+  // Symbols ordered by code length, then symbol value.
+  public Symbols: array of int64 := [];
+  // Maximum non-zero code length in this table.
+  public MaxBits: int64 := 0;
+end record;
+
+// Build a canonical Huffman table from Lengths[0..Count-1].
+// AllowIncomplete permits an empty table or a single one-bit code. Return None for invalid lengths.
+public function Build(
+  Lengths: array of int64;
+  Count: int64;
+  AllowIncomplete: boolean
+): option of Table;
+requires (Count >= 0) and (Count <= Lengths.Length());
+begin
+  var Counts: array of int64 := array.CreateFilled(16, 0);
+  var MaxBits: int64 := 0;
+  var Used: int64 := 0;
+  for Index: int64 := 0 to Count - 1 do
+    const Bits: int64 := Lengths[Index];
+    if (Bits < 0) or (Bits > 15) then
+      return None;
+    end if;
+
+    if Bits > 0 then
+      Counts[Bits] := Counts[Bits] + 1;
+      Used := Used + 1;
+      if Bits > MaxBits then
+        MaxBits := Bits;
+      end if;
+    end if;
+  end for;
+
+  if Used = 0 then
+    if AllowIncomplete then
+      return Some(Table(Counts := Counts, Symbols := [], MaxBits := 0));
+    end if;
+
+    return None;
+  end if;
+
+  // Verify the code is neither over-subscribed nor illegally incomplete.
+  var Left: int64 := 1;
+  for Bits: int64 := 1 to 15 do
+    Left := Left * 2 - Counts[Bits];
+    if Left < 0 then
+      return None;
+    end if;
+  end for;
+
+  if (Left > 0) and (not AllowIncomplete or (MaxBits <> 1)) then
+    return None;
+  end if;
+
+  var Offsets: array of int64 := array.CreateFilled(16, 0);
+  var Total: int64 := 0;
+  for Bits: int64 := 1 to 15 do
+    Offsets[Bits] := Total;
+    Total := Total + Counts[Bits];
+  end for;
+
+  var Symbols: array of int64 := array.CreateFilled(Used, 0);
+  for Symbol: int64 := 0 to Count - 1 do
+    const Bits: int64 := Lengths[Symbol];
+    if Bits > 0 then
+      const Slot: int64 := Offsets[Bits];
+      Symbols[Slot] := Symbol;
+      Offsets[Bits] := Slot + 1;
+    end if;
+  end for;
+
+  return Some(Table(Counts := Counts, Symbols := Symbols, MaxBits := MaxBits));
+end function;
+
+// Fixed literal/length Huffman table defined by RFC 1951 section 3.2.6.
+public function FixedLitLen(): Table;
+begin
+  const Lengths: array of int64 := array.Generate(
+    288, function(Index: int64): int64 begin
+      if Index <= 143 then
+        return 8;
+      elsif Index <= 255 then
+        return 9;
+      elsif Index <= 279 then
+        return 7;
+      end if;
+
+      return 8;
+    end function
+  );
+  return Build(Lengths, 288, false).Unwrap();
+end function;
+
+// Fixed distance Huffman table defined by RFC 1951 section 3.2.6.
+public function FixedDist(): Table;
+begin
+  const Lengths: array of int64 := array.CreateFilled(32, 5);
+  return Build(Lengths, 32, false).Unwrap();
+end function;
+
+const LengthsByCode: array of int64 := [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83,
+  99, 115, 131, 163, 195, 227, 258
+];
+
+// Base match length for literal/length symbol 257..285.
+public function LengthBase(Code: int64): int64;
+requires (Code >= 257) and (Code <= 285);
+begin
+  return LengthsByCode[Code - 257];
+end function;
+
+// Extra bit count for literal/length symbol 257..285.
+public function LengthExtra(Code: int64): int64;
+begin
+  if (Code <= 264) or (Code = 285) then
+    return 0;
+  end if;
+
+  return (Code - 261) div 4;
+end function;
+
+const Distances: array of int64 := [
+  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513,
+  769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+];
+
+// Base match distance for distance symbol 0..29.
+public function DistBase(Code: int64): int64;
+requires (Code >= 0) and (Code <= 29);
+begin
+  return Distances[Code];
+end function;
+
+// Extra bit count for distance symbol 0..29.
+public function DistExtra(Code: int64): int64;
+begin
+  if Code <= 3 then
+    return 0;
+  end if;
+
+  return (Code - 2) div 2;
+end function;
+
+const CodeLengths: array of int64 := [
+  16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+];
+
+// Order of code-length alphabet symbols in a dynamic Huffman block header.
+public function CodeLenOrder(Index: int64): int64;
+requires (Index >= 0) and (Index < CodeLengths.Length());
+begin
+  return CodeLengths[Index];
+end function;
+
+end unit;
+

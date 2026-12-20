@@ -1,0 +1,163 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/inputs.md)
+
+unit Std.Ui.Gui.Inputs;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+// Native text editor type.
+public type Kind = enum
+  // Single-line text.
+  Line;
+  // Search with a clear action.
+  Search;
+  // Wrapping text area.
+  Multiline;
+end enum;
+
+// Options for a labeled text editor.
+public type FieldStyle = record
+  // Fixed text before the editable value.
+  public Prefix: string := '';
+  // Fixed text after the editable value.
+  public Suffix: string := '';
+  // Requested field width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Editor to present.
+  public Mode: Kind := Kind.Line;
+  // Caption above the editor.
+  public Label: string := '';
+  // Text shown when empty.
+  public Placeholder: string := '';
+  // Optional leading glyph.
+  public Icon: string := '';
+  // Supporting text below the editor.
+  public Hint: string := '';
+  // Validation message below the editor.
+  public Validation: string := '';
+  // Mask a single-line value and show the reveal button.
+  public Password: boolean := false;
+  // Text area height in points. Zero uses the default.
+  public Height: float32 := 0.0;
+  // Total UTF-8 buffer size including the terminator. Zero uses the growable buffer.
+  public Capacity: int64 := 0;
+end record;
+
+// Options for a list of choices.
+public type SelectStyle = record
+  // Caption above the trigger.
+  public Label: string := '';
+  // Hint for a selection of minus one.
+  public Placeholder: string := '';
+  // Enable filtering in the popup.
+  public Searchable: boolean := false;
+end record;
+
+// Gregorian day for a date picker. The all-zero value means no selection.
+@C.Layout
+public type Date = record
+  // Calendar year.
+  public Year: int32 := 0;
+  // Month from 1 to 12.
+  public Month: int32 := 0;
+  // Day of the month.
+  public Day: int32 := 0;
+end record;
+
+// Explicit color channels for a color picker.
+@C.Layout
+public type Color = record
+  // Red channel.
+  public Red: uint8;
+  // Green channel.
+  public Green: uint8;
+  // Blue channel.
+  public Blue: uint8;
+  // Opacity from 0 to 255.
+  public Alpha: uint8 := 255;
+end record;
+
+// In-place editor appearance.
+public type InlineStyle = record
+  // Input capacity in bytes including the terminator. CUI backs up at most 512 bytes.
+  public Capacity: int64 := 512;
+  // Display and editing font.
+  public Font: Nav.Font := Nav.Font.Medium;
+  // Text size in points. Zero uses the body size.
+  public Points: float32 := 0.0;
+  // Empty caption. An empty string selects the native default.
+  public Placeholder: string := '';
+end record;
+
+// Range and presentation of a draggable number.
+public type ScrubStyle = record
+  // Caption before the number.
+  public Label: string;
+  // Inclusive lower bound.
+  public Minimum: float32 := 0.0;
+  // Inclusive upper bound.
+  public Maximum: float32 := 100.0;
+  // Increment per pixel. Zero uses one percent of the range.
+  public Step: float32 := 0.0;
+  // Display one decimal digit instead of a whole number.
+  public Tenths: boolean := false;
+  // Unit after the number.
+  public Suffix: string := '';
+  // Requested width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+end record;
+
+// Currency presentation.
+public type MoneyStyle = record
+  // Field label.
+  public Label: string := '';
+  // Leading currency symbol. Empty selects the dollar sign.
+  public Symbol: string := '';
+  // Trailing currency code.
+  public Code: string := '';
+  // Fractional digits. Zero uses two and -1 omits the fraction.
+  public Decimals: int32 := 0;
+  // Supporting text.
+  public Hint: string := '';
+end record;
+
+// A CUI shortcut. Key zero means no binding.
+@C.Layout
+public type Combo = record
+  // Shift, Ctrl, Alt and Super have mask values 1, 2, 4 and 8.
+  public Modifiers: int32 := 0;
+  // Key number from cui_key.
+  public Key: int32 := 0;
+end record;
+
+// Persistent picker settings.
+public type EmojiState = record
+  // UTF-8 emoji separated by spaces, newest first.
+  public Recent: string := '';
+  // Skin tone from zero (default) to five.
+  public Tone: int32 := 0;
+end record;
+
+// A picker event.
+public type EmojiChange = record
+  // Settings after the interaction.
+  public State: EmojiState;
+  // Selected emoji or an empty string on a tone change.
+  public Selected: string;
+end record;
+
+// Options for a standalone or anchored picker.
+public type EmojiStyle = record
+  // Height of the grid in points.
+  public Height: float32 := 0.0;
+  // Optional ID of a popup toggled by the preceding button.
+  public Popup: string := '';
+  // Popup width in points.
+  public Width: float32 := 340.0;
+  // Available bytes for appending the selection. A negative value means unlimited.
+  public Remaining: int64 := -1;
+end record;
+
+end unit;
+

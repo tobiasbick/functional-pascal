@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "compiler-lowering",
+  "kind": "units",
+  "namespaces": [
+    "Compiler.Image",
+    "Compiler.Lowering"
+  ],
+  "exports": ["Compiler.Lowering.Lower"],
+  "references": [
+    "compiler-ssa.fpasproj",
+    "compiler-numerics.fpasproj",
+    "compiler-semantic.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-syntax.fpasproj"
+  ]
+}

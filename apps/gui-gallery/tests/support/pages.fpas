@@ -1,0 +1,115 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Support.Pages;
+
+uses Std.Test.Gui as Gui;
+
+uses App.Host as AppHost;
+uses Tests.Support.Chrome as Chrome;
+uses Tests.Support.Display as Display;
+uses Tests.Support.Editing as Editing;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Inspection as Details;
+uses Tests.Support.Interaction as Interaction;
+uses Tests.Support.Media as Media;
+uses Tests.Support.Steps as Steps;
+
+// Run one isolated page in either driver.
+public function Exercise(Index: int64; Windowed: boolean): int64;
+  function Inspect(var D: Gui.Driver): int64;
+  begin
+    const Start: Host.Presentation := Steps.Open(var D, Index);
+    case Index of
+      when 0:
+        Interaction.Overview(var D, Start);
+      when 1:
+        Interaction.Actions(var D, Start);
+        const Buttons: Host.Presentation := Steps.Open(var D, 1);
+        Details.Segments(var D, Buttons);
+      when 3:
+        Interaction.Selection(var D, Start);
+      when 4:
+        Interaction.Navigate(var D, Start);
+      when 5:
+        Interaction.Overlays(var D, Start);
+      when 9:
+        Interaction.Save(var D, Start);
+        Details.Dial(var D, Start);
+      when 2:
+        Editing.Inputs(var D, Start);
+        Details.Pickers(var D, Start);
+      when 7:
+        Editing.Tree(var D, Start);
+      when 10:
+        Editing.SmartFields(var D, Start);
+      when 11:
+        Editing.Pickers(var D, Start);
+      when 15:
+        Editing.Rows(var D, Start);
+      when 18:
+        Editing.Planning(var D, Start);
+      when 28:
+        Editing.Canvas(var D, Start);
+      when 6:
+        Media.Upload(var D, Start);
+      when 12:
+        Media.Browse(var D, Start);
+      when 13:
+        Media.Billing(var D, Start);
+        const Billing: Host.Presentation := Steps.Open(var D, 13);
+        Details.Disclosure(var D, Billing);
+      when 17:
+        Media.Sale(var D, Start);
+      when 20:
+        Media.Replay(var D, Start);
+      when 21:
+        Media.Conversation(var D, Start);
+      when 22:
+        Media.Mixer(var D, Start);
+        const Mixer: Host.Presentation := Steps.Open(var D, 22);
+        Details.Tour(var D, Mixer);
+      when 23:
+        Media.Dialog(var D, Start);
+      when 29:
+        Media.Clip(var D, Start);
+      when 8:
+        Display.Charts(var D, Start);
+      when 14:
+        Display.Reader(var D, Start);
+      when 16:
+        Display.Source(var D, Start);
+      when 19:
+        Display.Ranking(var D, Start);
+      when 24:
+        Display.Network(var D, Start);
+      when 25:
+        Display.Expression(var D, Start);
+      when 26:
+        Display.Coffee(var D, Start);
+      when 27:
+        Display.Design(var D, Start);
+      when 32:
+        Display.Palette(var D, Start);
+      when 33:
+        Display.Playback(var D, Start);
+      when 30:
+        Chrome.Commands(var D, Start);
+      when 31:
+        Chrome.Layout(var D, Start);
+      else
+        panic('No journey for page');
+    end case;
+
+    return Start.After.Page;
+  end function;
+
+begin
+  if Windowed then
+    return Gui.RunWindow(AppHost.Settings('Page journeys', 1240, 900), Inspect);
+  end if;
+
+  return Gui.Run(1240.0, 900.0, Inspect);
+end function;
+
+end unit;
+

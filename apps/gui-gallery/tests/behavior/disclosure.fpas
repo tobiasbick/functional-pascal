@@ -1,0 +1,16 @@
+// [Documentation](../../docs/behavior.md#hover-card)
+
+unit Tests.Behavior.Disclosure;
+
+uses Std.Test as Test;
+
+uses Tests.Support.Hover as Hover;
+
+@Test.Fact
+procedure HoldCrossDismissAndReenter();
+begin
+  Hover.Check(false, false);
+end procedure;
+
+end unit;
+

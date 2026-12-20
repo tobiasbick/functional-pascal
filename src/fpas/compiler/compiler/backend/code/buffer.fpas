@@ -1,0 +1,241 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#byte-buffers)
+
+unit Compiler.Backend.Code.Buffer;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Largest buffer in bytes. Larger output marks the buffer as failed.
+public const Limit: uint64 := 268435456;
+
+// Return a new empty buffer, or the null address if the header cannot be allocated.
+@Rt.Routine
+public function Create(): Mem.Address;
+begin
+  const Buffer: Mem.Address := Mem.Allocate(cast 32 as uint64);
+  if Buffer <> Mem.NullAddress then
+    Mem.Zero(Buffer, cast 32 as uint64);
+  end if;
+
+  return Buffer;
+end function;
+
+// Release the buffer and its bytes.
+@Rt.Routine
+public procedure Release(Buffer: Mem.Address);
+begin
+  if Buffer = Mem.NullAddress then
+    return;
+  end if;
+
+  Mem.Free(Mem.LoadAddress(Buffer, cast 0 as uint64));
+  Mem.Free(Buffer);
+end procedure;
+
+// Return the address of the first byte. Appending can move the bytes.
+@Rt.Routine
+public function Data(Buffer: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Buffer, cast 0 as uint64);
+end function;
+
+// Return the number of bytes written.
+@Rt.Routine
+public function Length(Buffer: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Buffer, cast 8 as uint64);
+end function;
+
+// Report whether an append exceeded the limit or could not allocate.
+@Rt.Routine
+public function Failed(Buffer: Mem.Address): boolean;
+begin
+  return Mem.LoadU64(Buffer, cast 24 as uint64) <> cast 0 as uint64;
+end function;
+
+// Mark the buffer as failed.
+@Rt.Routine
+public procedure Fail(Buffer: Mem.Address);
+begin
+  Mem.StoreU64(Buffer, cast 24 as uint64, cast 1 as uint64);
+  Mem.StoreU64(Buffer, cast 16 as uint64, cast 0 as uint64);
+end procedure;
+
+// Reserve Count zeroed bytes and return their offset. A failed buffer keeps its length.
+@Rt.Routine
+public function Reserve(Buffer: Mem.Address; Count: uint64): uint64;
+begin
+  const Start: uint64 := Mem.LoadU64(Buffer, cast 8 as uint64);
+  if (Mem.LoadU64(
+    Buffer,
+    cast 24 as uint64
+  ) <> cast 0 as uint64) or (Count > cast 268435456 as uint64 - Start)
+  then
+    Fail(Buffer);
+    return Start;
+  end if;
+  const Finish: uint64 := Start + Count;
+  const Capacity: uint64 := Mem.LoadU64(Buffer, cast 16 as uint64);
+  if Finish > Capacity then
+    var Next: uint64 := if Capacity = cast 0 as uint64 then
+      cast 4096 as uint64
+    else
+      Capacity * cast 2 as uint64
+    end if;
+    if Next < Finish then
+      Next := Finish;
+    end if;
+
+    if Next > cast 268435456 as uint64 then
+      Next := cast 268435456 as uint64;
+    end if;
+    // Spare bytes support full-word reads and appends at the end of the buffer.
+    const Bytes: Mem.Address := Mem.Allocate(Next + cast 8 as uint64);
+    if Bytes = Mem.NullAddress then
+      Fail(Buffer);
+      return Start;
+    end if;
+    const Previous: Mem.Address := Mem.LoadAddress(Buffer, cast 0 as uint64);
+    if Start <> cast 0 as uint64 then
+      Mem.Copy(Bytes, Previous, Start);
+    end if;
+
+    Mem.Free(Previous);
+    Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+    Mem.StoreU64(Buffer, cast 16 as uint64, Next);
+  end if;
+
+  if Count <> cast 0 as uint64 then
+    Mem.Zero(
+      Mem.AddressFromBits(Mem.AddressBits(Mem.LoadAddress(Buffer, cast 0 as uint64)) + Start),
+      Count
+    );
+  end if;
+
+  Mem.StoreU64(Buffer, cast 8 as uint64, Finish);
+  return Start;
+end function;
+
+// Shorten the buffer to Count bytes. Count is at most the current length.
+@Rt.Routine
+public procedure Truncate(Buffer: Mem.Address; Count: uint64);
+begin
+  if Count <= Mem.LoadU64(Buffer, cast 8 as uint64) then
+    Mem.StoreU64(Buffer, cast 8 as uint64, Count);
+  end if;
+end procedure;
+
+// Append Count bytes from Source and return their offset.
+@Rt.Routine
+public function AppendFrom(Buffer: Mem.Address; Source: Mem.Address; Count: uint64): uint64;
+begin
+  const Start: uint64 := Reserve(Buffer, Count);
+  if (Count <> cast 0 as uint64) and not Failed(Buffer) then
+    Mem.Copy(Mem.AddressFromBits(Mem.AddressBits(Data(Buffer)) + Start), Source, Count);
+  end if;
+
+  return Start;
+end function;
+
+// Append the low byte of Value.
+@Rt.Routine
+public procedure Byte(Buffer: Mem.Address; Value: uint64);
+begin
+  const Used: uint64 := Mem.LoadU64(Buffer, cast 8 as uint64);
+  if Used < Mem.LoadU64(Buffer, cast 16 as uint64) then
+    Mem.StoreU64(Buffer, cast 8 as uint64, Used + cast 1 as uint64);
+  else
+    discard Reserve(Buffer, cast 1 as uint64);
+    if Failed(Buffer) then
+      return;
+    end if;
+  end if;
+
+  Mem.StoreU8(
+    Mem.LoadAddress(Buffer, cast 0 as uint64),
+    Used,
+    cast (Value and cast 255 as uint64) as uint8
+  );
+end procedure;
+
+// A narrow append may write zeros into the spare bytes after the new end.
+@Rt.Routine
+procedure AppendWord(Buffer: Mem.Address; Value: uint64; Width: uint64);
+begin
+  const Used: uint64 := Mem.LoadU64(Buffer, cast 8 as uint64);
+  const Finish: uint64 := Used + Width;
+  if Finish <= Mem.LoadU64(Buffer, cast 16 as uint64) then
+    Mem.StoreU64(Buffer, cast 8 as uint64, Finish);
+  else
+    discard Reserve(Buffer, Width);
+    if Failed(Buffer) then
+      return;
+    end if;
+  end if;
+
+  Mem.StoreU64(Mem.LoadAddress(Buffer, cast 0 as uint64), Used, Value);
+end procedure;
+
+// Append the low 16 bits of Value in little-endian order.
+@Rt.Routine
+public procedure U16(Buffer: Mem.Address; Value: uint64);
+begin
+  AppendWord(Buffer, Value and cast $ffff as uint64, cast 2 as uint64);
+end procedure;
+
+// Append the low 32 bits of Value in little-endian order.
+@Rt.Routine
+public procedure U32(Buffer: Mem.Address; Value: uint64);
+begin
+  AppendWord(Buffer, Value and cast $ffffffff as uint64, cast 4 as uint64);
+end procedure;
+
+// Append Value in little-endian order.
+@Rt.Routine
+public procedure U64(Buffer: Mem.Address; Value: uint64);
+begin
+  AppendWord(Buffer, Value, cast 8 as uint64);
+end procedure;
+
+// Extend the buffer with zeros to a multiple of Alignment.
+@Rt.Routine
+public procedure Align(Buffer: Mem.Address; Alignment: uint64);
+begin
+  const Remainder: uint64 := Length(Buffer) mod Alignment;
+  if Remainder <> cast 0 as uint64 then
+    discard Reserve(Buffer, Alignment - Remainder);
+  end if;
+end procedure;
+
+// Return the byte at Offset. The caller keeps Offset below the length.
+@Rt.Routine
+public function At(Buffer: Mem.Address; Offset: uint64): uint64;
+begin
+  return cast Mem.LoadU8(Data(Buffer), Offset) as uint64;
+end function;
+
+// Overwrite the low 32 bits of Value at Offset. The caller keeps four bytes in range.
+@Rt.Routine
+public procedure Put32(Buffer: Mem.Address; Offset: uint64; Value: uint64);
+begin
+  const Bytes: Mem.Address := Data(Buffer);
+  Mem.StoreU8(Bytes, Offset, cast (Value and cast 255 as uint64) as uint8);
+  Mem.StoreU8(
+    Bytes,
+    Offset + cast 1 as uint64,
+    cast ((Value shr cast 8 as uint64) and cast 255 as uint64) as uint8
+  );
+  Mem.StoreU8(
+    Bytes,
+    Offset + cast 2 as uint64,
+    cast ((Value shr cast 16 as uint64) and cast 255 as uint64) as uint8
+  );
+  Mem.StoreU8(
+    Bytes,
+    Offset + cast 3 as uint64,
+    cast ((Value shr cast 24 as uint64) and cast 255 as uint64) as uint8
+  );
+end procedure;
+
+end unit;
+

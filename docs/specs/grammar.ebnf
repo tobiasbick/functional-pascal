@@ -1,0 +1,790 @@
+(* ================================================================ *)
+(* Functional Pascal — Formal Grammar
+
+   FPAS uses ISO/IEC 14977-style EBNF notation.
+   Part 1 operates on Unicode scalars. Part 2 operates on lexer tokens.
+   Start parsing at source_file. *)
+(* ================================================================ *)
+
+(* ================================================================ *)
+(* PART 1 — LEXICAL GRAMMAR                                        *)
+(* ================================================================ *)
+
+(* ---- Characters ------------------------------------------------ *)
+
+letter          = 'A' .. 'Z' | 'a' .. 'z' | '_' ;
+digit           = '0' .. '9' ;
+hex_digit       = digit | 'A' .. 'F' | 'a' .. 'f' ;
+trivia          = ' ' | ? horizontal tab, carriage return or line feed ?
+                | line_comment ;
+
+(* ---- Identifiers ----------------------------------------------- *)
+
+identifier      = ( letter { letter | digit } ) - '_' ;
+
+(* Case-sensitive: Foo, foo, and FOO name distinct symbols.     *)
+(* No maximum length.                                               *)
+
+(* ---- Number Literals ------------------------------------------- *)
+
+decimal_digits  = digit { [ '_' ] digit } ;
+hex_digits      = hex_digit { [ '_' ] hex_digit } ;
+
+integer_literal = decimal_digits
+                | '$' hex_digits ;
+
+fractional_literal = decimal_digits '.' decimal_digits [ exponent ] ;
+exponent        = ( 'e' | 'E' ) [ '+' | '-' ] decimal_digits ;
+
+(* A fractional literal requires digits on both sides of '.'. *)
+(* A single '_' may separate adjacent digits. *)
+(* For literal typing, range checks and rounding, see docs/pascal/language/basics/primitive-types.md. *)
+(* A leading UTF-8 BOM (U+FEFF) is skipped as trivia, like whitespace. *)
+(* Identifiers are ASCII only (see `letter` / `identifier` above).  *)
+
+(* ---- String Literals ------------------------------------------- *)
+
+string_literal  = string_element { string_element } ;
+interpolated_string = '$"' { interpolation_char | '""' | '{{' | '}}' | interpolation_field } '"' ;
+interpolation_char  = ? Unicode scalar other than double quote, braces, CR or LF ? ;
+interpolation_field = '{' expression [ ',' [ '-' ] digit { digit } ]
+                      [ ':' letter { digit } ] '}' ;
+string_element  = quoted_string | char_code ;
+
+quoted_string   = "'" { string_char | "''" } "'" ;
+string_char     = ? Unicode scalar other than apostrophe ? ;
+
+char_code       = '#' decimal_digits ;
+
+(* Strings may span multiple lines.                                 *)
+(* Doubled apostrophe is the escape for a literal quote: 'It''s'.   *)
+(* Char codes denote Unicode scalars in 0..1114111, excluding      *)
+(* 55296..57343. Invalid scalars and numeric overflow are lexical errors. *)
+(* Decimal digit separators apply: #8_364 = '€', #128512 = '😀'.   *)
+(* #65 = 'A'; #13#10 = CR+LF. Each code denotes one scalar.        *)
+(* Adjacent elements auto-concatenate: 'Hello'#13#10'World'.        *)
+(* No maximum length.                                               *)
+
+(* ---- Comments (discarded by lexer) ----------------------------- *)
+
+line_comment    = '//' { ? Unicode scalar other than CR or LF ? } ;
+
+(* A line comment ends at LF, CRLF, bare CR, or end of input.        *)
+(* Brace and parenthesis-star forms are not comment syntax.          *)
+(* A `{` immediately followed by `$` (`{$...}`) is invalid too:     *)
+(* the lexer reports a compiler-directive error for that sequence.   *)
+(* A contiguous standalone comment block immediately before a       *)
+(* declaration is Markdown documentation; this is a tooling rule.    *)
+
+(* ---- Target directives ------------------------------------------ *)
+
+(* Directives start after optional horizontal whitespace on a line. *)
+(* They select source before tokenization. Operators, properties and *)
+(* directive names must be lowercase. String values retain case.    *)
+target_directive = '#' ( ( 'if' | 'elsif' ) target_condition
+                        | 'else' | 'endif' | 'error' directive_string )
+                   [ line_comment ] ;
+target_condition = target_and { 'or' target_and } ;
+target_and       = target_term { 'and' target_term } ;
+target_term      = 'not' target_term | '(' target_condition ')' | target_comparison ;
+target_comparison = 'target' '.' ( 'os' | 'arch' ) ( '=' | '<>' ) directive_string ;
+directive_string = "'" { ? Unicode scalar other than apostrophe, CR or LF ? | "''" } "'" ;
+
+(* Each #if closes with #endif. At most one #else follows all #elsif *)
+(* branches. The first true branch is active if its enclosing branch *)
+(* is active. Otherwise an available #else is active. #error reports *)
+(* a diagnostic in an active branch.                               *)
+
+(* ---- Keywords (case-sensitive) ------------------------------- *)
+
+keyword         = 'program'   | 'unit'      | 'uses'      | 'const'
+                | 'var'   | 'function'  | 'procedure'
+                | 'begin'     | 'end'       | 'return'    | 'if'
+                | 'then'      | 'else'      | 'case'      | 'of'
+                | 'for'       | 'to'        | 'downto'    | 'in'
+                | 'do'        | 'while'     | 'repeat'    | 'until'
+                | 'and'       | 'or'        | 'not'       | 'xor'
+                | 'div'       | 'mod'       | 'shl'       | 'shr'
+                | 'true'      | 'false'     | 'type'      | 'record'
+                | 'enum'      | 'array'     | 'union'     | 'panic'
+                | 'break'     | 'continue'  | 'result'    | 'option'
+                | 'Ok'        | 'Error'     | 'Some'      | 'None' | 'error'
+                | 'try'       | 'cast'      | 'public'    | 'discard'
+                | 'parallel'  | 'dict'      | 'with'      | 'static'
+                | 'Equatable' | 'Comparable' | 'Numeric'  | 'Printable' | 'Self'
+                | 'elsif'     | 'when'      | 'null'      | 'is'
+                | 'distinct' | 'opaque' | 'cpointer' | 'requires' | 'ensures'
+                | 'using'     | 'library'   | 'external'  | 'constraint' | 'where' ;
+
+(* ---- Symbols --------------------------------------------------- *)
+
+symbol          = ':=' | '..' | '...' | '<>' | '<=' | '>='
+                | ':'  | ';'  | ','  | '.'  | '('  | ')'  | '['  | ']'
+                | '+'  | '-'  | '*'  | '/'  | '='  | '<'  | '>'  | '_'  | '@' | '%' ;
+
+(* ---- Token ----------------------------------------------------- *)
+
+token           = keyword | identifier | integer_literal
+                | fractional_literal | string_literal | interpolated_string | symbol ;
+
+(* Keywords take priority over identifiers.                         *)
+(* ':=' takes priority over ':' followed by '='.                    *)
+(* '..' takes priority over '.' followed by '.'.                    *)
+(* '<=' and '>=' take priority over '<'/'>' followed by '='.        *)
+(* '<>' takes priority over '<' followed by '>'.                    *)
+
+(* ================================================================ *)
+(* PART 2 — SYNTACTIC GRAMMAR                                      *)
+(* ================================================================ *)
+
+(* Every statement ends with ';', including named control endings. *)
+(* A final ';' is required before 'end', 'elsif', 'when', 'else', or 'until'. *)
+
+(* ---- 2.1 Program / Unit Structure ------------------------------ *)
+
+source_file         = compilation_unit ? end of input ? ;
+compilation_unit    = program | unit ;
+
+program             = program_heading
+                      { uses_clause }
+                      { program_declaration }
+                      main_block ';' 'end' 'program' ';' ;
+
+program_heading     = 'program' qualified_id ';' ;
+
+unit                = unit_heading
+                      { uses_clause }
+                      { unit_declaration } 'end' 'unit' ';' ;
+
+unit_heading        = 'unit' qualified_id ';' ;
+
+(* A program's main block closes with 'end;' before 'end program;'. *)
+(* Units have no main block. They contain declarations only.        *)
+
+(* uses_clause: each import_entry requires an explicit alias. Imported public symbols use
+   Alias.Name and user enum variants use Alias.Type.Variant; no imported short names or original
+   unit paths are exposed. Local user enum variants use Type.Variant. Some/None/Ok/Error retain
+   their reserved language forms. Each unit occurs at most
+   once per file's direct imports, comparing names exactly. `as` is contextual immediately
+   after the imported unit name and a cast operand. The SDK owns the `Std` namespace. Intrinsic units such as
+   `Std.Console` are built into the compiler. Source units such as `Std.Process.CommandLine`
+   resolve under the installed SDK's `bin/std/` directory or the directory selected with `--std-root`. See the handbook's standard
+   library index for the application-facing units. *)
+
+uses_clause         = 'uses' import_entry ';' ;
+import_entry        = qualified_id 'as' identifier ;
+
+main_block          = 'begin' statement_list 'end' ;
+
+(* ---- 2.2 Declarations ----------------------------------------- *)
+
+program_declaration = { annotation_use } declaration ;
+unit_declaration    = { annotation_use } [ public_modifier ] declaration ;
+declaration         = const_declaration
+                    | var_declaration
+                    | type_declaration
+                    | function_decl
+                    | procedure_decl
+                    | c_library_decl
+                    | c_function_decl
+                    | c_data_decl
+                    | c_procedure_decl ;
+
+annotation_use      = '@' identifier [ '.' identifier ]
+                      [ '(' annotation_argument { ',' annotation_argument } ')' ] ;
+annotation_argument = [ identifier ':=' ] expression ;
+annotation_type     = 'annotation' { annotation_element } 'end' 'annotation' ;
+annotation_element  = identifier ':' type_expr [ ':=' expression ] ';' ;
+
+(* Ordinary annotation elements and arguments are string, boolean or int64
+   literals. BindArguments checks arguments against a routine signature. *)
+
+(* ---- C libraries and bindings --------------------------------- *)
+
+c_library_decl      = 'library' identifier
+                      ( string_literal ';'
+                      | c_library_files { c_library_files } 'end' 'library' ';' ) ;
+c_library_files     = c_os string_literal { ',' string_literal } ';' ;
+c_os                = 'windows' | 'linux' | 'macos' ;
+c_function_decl     = 'function' identifier '(' c_param_list ')' ':' type_expr c_external ;
+c_procedure_decl    = 'procedure' identifier '(' c_param_list ')' c_external ;
+c_param_list        = [ param_list [ ';' '...' ] ] ;
+c_data_decl         = 'const' identifier ':' 'cpointer' 'of' type_expr c_external ;
+c_external          = 'external' identifier 'name' string_literal ';' ;
+
+(* A one-string library names a base following the platform convention: *)
+(* `base.dll`, `libbase.so` and `libbase.dylib`. The runtime tries the files  *)
+(* listed for its own OS in order at the first call. `windows`, `linux`, *)
+(* `macos` and `name` are contextual words. A library is private to its  *)
+(* program or unit and cannot be `public`; units can export bindings. Bindings    *)
+(* take value parameters of fixed-width integer, float32, float64 or     *)
+(* string type and return such a scalar or nothing.                      *)
+
+public_modifier     = 'public' ;
+
+(* Unit declarations are private unless marked `public`. Record members *)
+(* are private by default in both units and programs. A top-level *)
+(* `public` declaration in a program has no importing unit. `private` *)
+(* is an ordinary identifier. *)
+
+(* Each declaration repeats its keyword; `public` applies to one     *)
+(* declaration only. Local statement bindings repeat `var`   *)
+(* in full. Local const bindings are allowed; local types are not.  *)
+
+(* Named free/member/nested routine signatures are visible throughout *)
+(* their lexical scope, including mutually recursive siblings.       *)
+(* Outside parallel blocks, values initialize in source order. Calls,
+   captures and construction require initialized direct and transitive
+   dependencies. Unsafe or unprovable uses are compile-time errors (FP3041). *)
+
+(* -- Constants -- *)
+const_declaration       = 'const' const_def ;
+const_def           = identifier ':' type_expr ':=' expression ';' ;
+
+(* A const binding is immutable and permits a runtime initializer.   *)
+(* Ordinary local initialization occurs when its declaration is reached. *)
+(* Calls and computed dependencies remain computed independently of *)
+(* optimization; static forms require compile-time-known operands.   *)
+
+(* -- Mutable variables -- *)
+var_declaration         = 'var' var_def ;
+var_def             = identifier ':' type_expr ':=' expression ';' ;
+
+(* -- Type definitions -- *)
+type_declaration        = 'type' type_def ;
+type_def            = identifier '=' type_body ';'
+                    | identifier type_params { where_clause } '=' (record_type | enum_type | error_type
+                                                  | constraint_type) ';' ;
+type_body           = record_type
+                    | constraint_type
+                    | union_type
+                    | annotation_type
+                    | enum_type
+                    | error_type
+                    | distinct_type
+                    | 'opaque'
+                    | subrange_type
+                    | type_expr ;
+
+(* The base resolves to int64. Both bounds are inclusive compile-time constants. *)
+subrange_type       = qualified_id 'range' expression '..' expression ;
+
+(* A distinct type has its own identity over a numeric type, string, *)
+(* or boolean (directly or through an alias). `type X = type Y` is    *)
+(* rejected. *)
+distinct_type       = 'distinct' type_expr ;
+
+type_params         = 'of' type_param
+                    | 'of' '(' type_param ',' type_param { ',' type_param } ')' ;
+(* Use one where clause per constrained parameter. List each constraint once. *)
+(* Operator requirements count as their built-in constraint family. *)
+type_param          = identifier ;
+where_clause        = 'where' identifier ':' type_constraint { ',' type_constraint } ;
+type_constraint     = constraint_name | constraint_ref | 'operator' constraint_op ;
+constraint_op       = '+' | '-' | '*' | 'div' | 'mod' | 'and' | 'or' | 'xor' | 'shl' | 'shr'
+                    | '=' | '<>' | '<' | '<=' | '>' | '>=' ;
+constraint_name     = 'Equatable' | 'Comparable' | 'Numeric' | 'Integral' | 'Printable' | 'Error' ;
+
+(* A constraint reference names a constraint declaration. Its        *)
+(* arguments can name other parameters of the same type_params list. *)
+constraint_ref      = qualified_id [ data_type_arguments ] ;
+
+(* Instance signatures start with Self. Static signatures have no receiver. *)
+constraint_type     = 'constraint' { constraint_method } 'end' 'constraint' ;
+constraint_method   = ( 'function' identifier '(' instance_param_list ')' ':' type_expr
+                      | 'procedure' identifier '(' instance_param_list ')'
+                      | 'static' 'function' identifier '(' [ param_list ] ')' ':' type_expr
+                      | 'static' 'procedure' identifier '(' [ param_list ] ')' ) ';' ;
+
+(* ---- 2.3 Type Expressions ------------------------------------- *)
+
+(* Built-in scalar type names are resolved through qualified_id.
+
+   int8, int16, int32, int64 and int128 are signed integer types. An N-bit
+   signed integer ranges from -2^(N-1) through 2^(N-1)-1.
+   uint8, uint16, uint32, uint64 and uint128 are unsigned integer types.
+   An N-bit unsigned integer ranges from 0 through 2^N-1.
+
+   float16, float32, float64 and float128 are the finite values of the
+   corresponding IEEE 754 binary16, binary32, binary64 and binary128 formats.
+   decimal uses finite IEEE 754 decimal128 values with 34 significant digits.
+
+   boolean has the values true and false. char holds one Unicode scalar.
+   string represents immutable text. A text literal in a char context must
+   contain exactly one Unicode scalar. *)
+
+type_expr           = 'array' 'of' type_expr [ 'length' additive_expr ] (* array type *)
+                    | 'cpointer' 'of' ( c_variadic_type | type_expr ) (* C pointer type *)
+                    | 'dict' 'of' type_expr 'to' type_expr (* dict type    *)
+                    | 'result' 'of' '(' type_expr ',' type_expr ')' (* result type *)
+                    | 'option' 'of' type_expr            (* option type    *)
+                    | function_type                      (* function type  *)
+                    | procedure_type                     (* procedure type *)
+                    | qualified_id [ data_type_arguments ] ;
+
+data_type_arguments = 'of' type_expr
+                      | 'of' '(' type_expr ',' type_expr { ',' type_expr } ')' ;
+
+(* `length` is contextual and remains available as an identifier. A   *)
+(* `length` clause belongs to the nearest `array of` without one, so   *)
+(* `array of array of uint8 length 4 length 2` has two rows of four    *)
+(* bytes. The length must be a positive int64 constant expression.     *)
+(* Only a flexible C array member or a cpointer target can use zero.   *)
+(* The length has no comparison or logical operator, so `in` ends it:  *)
+(* `for Row: array of uint8 length 4 in Rows do`. Parenthesize other  *)
+(* operators.                                                         *)
+
+(* Record constructors use ordinary type names and named fields.    *)
+(* Enum constructors use ordinary variant names and positional or   *)
+(* fully named payloads.                                            *)
+(* Explicit constructor type applications are rejected; arguments   *)
+(* belong in annotations and aliases, not constructor expressions. *)
+
+function_type       = 'function' '(' [ formal_type_list ] ')' ':' type_expr ;
+procedure_type      = 'procedure' '(' [ formal_type_list ] ')' ;
+c_variadic_type     = 'function' '(' formal_type_list ';' '...' ')' ':' type_expr
+                    | 'procedure' '(' formal_type_list ';' '...' ')' ;
+
+formal_type_list    = formal_type_param { ';' formal_type_param } ;
+formal_type_param   = 'var' identifier ':' type_expr | identifier ':' [ 'escaping' ] type_expr ;
+
+(* ---- 2.4 Record & Enum Types ---------------------------------- *)
+
+record_type         = 'record' [ 'is' constraint_ref { ',' constraint_ref } ]
+                      { record_member }
+                      'end' 'record' ;
+union_type          = 'union' record_member { record_member } 'end' 'union' ;
+record_member       = { annotation_use } [ public_modifier ]
+                      ( field_def | record_method ) ;
+field_def           = identifier ':' type_expr [ ':=' expression ] ';' ;
+
+(* ':= expression' is an optional default value for the field.      *)
+(* When a record construction omits a field that has a default,    *)
+(* the compiler substitutes the default automatically.  Fields      *)
+(* without a default must be supplied in every construction.        *)
+
+record_method       = static_record_method | instance_record_method ;
+static_record_method = 'static' ( function_decl | procedure_decl ) ;
+instance_record_method = instance_function_decl | [ 'release' ] instance_procedure_decl ;
+instance_function_decl = instance_function_heading ';'
+                         { where_clause ';' }
+                         { requires_clause }
+                         { ensures_clause }
+                         { nested_decl } 'begin' statement_list 'end' 'function' ';' ;
+instance_function_heading = 'function' identifier [ type_params ]
+                            '(' [ instance_param_list ] ')' ':' type_expr ;
+instance_procedure_decl = instance_procedure_heading ';'
+                          { where_clause ';' }
+                          { requires_clause }
+                          { ensures_clause }
+                          { nested_decl } 'begin' statement_list 'end' 'procedure' ';' ;
+instance_procedure_heading = 'procedure' identifier [ type_params ]
+                             '(' [ instance_param_list ] ')' ;
+instance_param_list = instance_first_param { ';' param_group } ;
+instance_first_param = ( 'Self' | identifier ) ':' type_expr ;
+
+(* In both programs and units, write the visibility modifier before *)
+(* each public field or method. *)
+
+(* Instance record methods must declare Self as the first parameter, *)
+(* typed as the enclosing record. Callers use value dot notation;    *)
+(* A.DistanceTo(B) passes A as Self and B as Other. Instance methods  *)
+(* cannot be called through the type name.                          *)
+(*                                                                   *)
+(* `static function` has no Self parameter and is called through the *)
+(* type: Point.Create(X, Y). Static procedures likewise have no Self *)
+(* parameter and are called as statements through the type.          *)
+(* Static and instance names share one case-sensitive name set.    *)
+(* Record methods may declare their own type_params via the shared   *)
+(* function_decl / procedure_decl grammar.                           *)
+(* A release procedure identifies the record's resource cleanup. It  *)
+(* has only Self, cannot be static or generic, and occurs at most   *)
+(* once per record.                                                 *)
+(* `release` is contextual and remains available as an identifier. *)
+
+enum_type           = 'enum' enum_member { enum_member } 'end' 'enum' ;
+enum_member         = identifier [ enum_fields | '=' integer_literal ] ';' ;
+enum_fields         = '(' enum_field { ';' enum_field } ')' ;
+enum_field          = identifier ':' type_expr ;
+
+error_type          = 'error' error_member { error_member } 'end' 'error' ;
+error_member        = identifier [ enum_fields ] [ '=' string_literal ] ';' ;
+(* Error messages require one nonempty quoted element. Cause requires *)
+(* a native error family or Error-constrained parameter; other fields *)
+(* require Printable. Error is not a storable root type.              *)
+
+(* Parentheses require at least one field, and ';' separates fields. *)
+(* Empty field lists and trailing field separators are invalid.     *)
+(* All explicit and implicit backing values in a simple enum must  *)
+(* be unique, including nonadjacent collisions (FP3044). If any      *)
+(* variant has associated data, no variant in that enum may declare *)
+(* an explicit backing value (FP3045). Fieldless variants remain    *)
+(* valid and are constructed without parentheses: Shape.Point.      *)
+
+(* ---- 2.5 Functions & Procedures -------------------------------- *)
+
+function_decl       = function_heading ';'
+                      { where_clause ';' }
+                      { requires_clause }
+                      { ensures_clause }
+                      { nested_decl } 'begin' statement_list 'end' 'function' ';' ;
+
+function_heading    = 'function' identifier [ type_params ]
+                      '(' [ param_list ] ')' ':' type_expr ;
+
+procedure_decl      = procedure_heading ';'
+                      { where_clause ';' }
+                      { requires_clause }
+                      { ensures_clause }
+                      { nested_decl } 'begin' statement_list 'end' 'procedure' ';' ;
+
+procedure_heading   = 'procedure' identifier [ type_params ]
+                      '(' [ param_list ] ')' ;
+
+requires_clause     = 'requires' expression ';' ;
+ensures_clause      = 'ensures' [ '(' identifier ':' type_expr ')' ':' ] expression ';' ;
+(* Clauses require Boolean, restricted read-only expressions. Entry clauses precede *)
+(* return clauses. The written result type matches the function result. *)
+(* A parenthesized Boolean expression has no result name. *)
+(* Procedures cannot name a return value. *)
+
+param_list          = param_group { ';' param_group } ;
+(* `var` declares a parameter that changes the caller's variable.     *)
+(* See docs/pascal/language/functions/var-parameters.md for exclusive borrowing. *)
+param_group         = 'var' identifier ':' type_expr | identifier ':' [ 'escaping' ] type_expr ;
+
+nested_decl         = function_decl
+                    | procedure_decl ;
+
+(* ---- 2.6 Statements ------------------------------------------- *)
+
+statement_list      = { statement } ;
+
+statement           = ( simple_statement | if_stmt | for_stmt
+                      | for_in_stmt | while_stmt ) ';' ;
+
+(* Branch and loop bodies are nonempty scoped statement lists. *)
+control_body        = statement { statement } ;
+
+simple_statement    = block
+                    | null_stmt
+                    | const_stmt
+                    | using_stmt
+                    | var_stmt
+                    | return_stmt
+                    | discard_stmt
+                    | panic_stmt
+                    | case_stmt
+                    | repeat_stmt
+                    | break_stmt
+                    | continue_stmt
+                    | parallel_stmt
+                    | access_stmt ;
+
+block               = 'begin' statement_list 'end' ;
+null_stmt           = 'null' ;
+
+(* Plain blocks retain a nested scope and may be empty. A branch or *)
+(* loop body that does nothing is written as 'null;'. Conditions and *)
+(* loop bounds use the enclosing scope; body locals do not escape.  *)
+
+(* -- Inline binding declarations -- *)
+const_stmt          = 'const' identifier ':' type_expr ':=' expression ;
+using_stmt          = 'using' const_stmt ;
+(* using declares a resource local released when its lexical block  *)
+(* exits. See docs/pascal/language/error-handling/resources.md for ownership and cleanup. *)
+var_stmt            = 'var' identifier ':' type_expr ':=' expression ;
+
+(* -- Return -- *)
+return_stmt         = 'return' [ expression ] ;
+
+(* In functions, 'return expr' sets the return value and exits.     *)
+(* In procedures, bare 'return' exits without a value.              *)
+
+(* -- Discard -- *)
+discard_stmt        = 'discard' expression ;
+
+(* -- Panic -- *)
+panic_stmt          = 'panic' '(' expression ')' ;
+
+(* -- If / Then / Else -- *)
+if_stmt             = 'if' expression 'then' control_body
+                      { 'elsif' expression 'then' control_body }
+                      [ 'else' control_body ] 'end' 'if' ;
+
+(* 'elsif' continues this conditional. 'else if' starts a nested    *)
+(* conditional with a separate 'end if;'. Named endings determine  *)
+(* branch ownership without nearest-unmatched-if inference.        *)
+
+(* -- Case / Of -- *)
+case_stmt           = 'case' expression 'of'
+                      case_arm { case_arm }
+                      [ 'else' control_body ]
+                      'end' 'case' ;
+
+case_arm            = 'when' case_label_list [ 'if' expression ] ':' control_body ;
+case_label_list     = case_label { ',' case_label } ;
+case_label          = pattern [ '..' pattern ] ;
+(* Range endpoints must resolve to constant values. *)
+
+destructure_pattern = ( 'Ok' | 'Error' | 'Some' ) '(' payload_pattern ')'
+                    | 'None' ;
+
+name_pattern        = qualified_id [ '(' pattern_list ')' ] ;
+pattern_list        = pattern { ',' pattern }
+                    | named_pattern { ',' named_pattern } ;
+named_pattern       = identifier ':=' pattern ;
+payload_pattern     = pattern | identifier ':=' pattern ;
+(* The named field of a built-in payload pattern is Value. *)
+(* Labels are case-sensitive; each field is present exactly once. *)
+(* Each nested list independently uses positional or named fields.  *)
+
+pattern             = 'const' identifier ':' type_expr   (* binding        *)
+                    | '_'                                (* ignored value  *)
+                    | destructure_pattern
+                    | name_pattern
+                    | pattern_literal
+                    | '(' expression ')' ;
+pattern_literal     = [ '-' ] integer_literal | string_literal | 'true' | 'false' ;
+
+(* Resolve names in patterns as constants, enum variants, or distinct types.
+   A distinct type pattern takes one constant argument.
+   Parenthesize a compound constant expression. Use '_' in payload patterns. *)
+(* Patterns can nest, as in `Ok(Some(const User: string))`.
+   A payload can bind with `const Name: Type`, ignore with `_`, or match a
+   literal, named compile-time constant, or enum member. The written binding
+   type must match the matched value's type. Use a guard for other constraints,
+   as in `when Shape.Circle(const R: float64) if R > 10.0:`. *)
+(*                                                                  *)
+(* Value labels must be compile-time constants: integer,           *)
+(* char, string, boolean, or enum literals. Ranges use '..'.        *)
+(* Both range endpoints must be compile-time constants as well.    *)
+(* Calls, variables, and computed const dependencies are rejected. *)
+(* Put dynamic conditions in guards; enum/Option/Result patterns   *)
+(* retain their binding rules.                                    *)
+(*                                                                  *)
+(* A `when const Name: Type if <boolean>:` arm binds the              *)
+(* scrutinee to `Name`. It must be the arm's only label and needs a *)
+(* guard. A bare identifier label is always a value comparison.     *)
+(* Destructure labels bind the inner value of Result/Option.        *)
+(* Enum patterns match every field positionally or by declared name.*)
+(* `Shape.Circle(Radius := const R: float64)` binds Radius to R.     *)
+(*                                                                  *)
+(* Guard clause ('if' expression) on an arm: the arm matches only   *)
+(* when the label matches AND the guard evaluates to true. The      *)
+(* guard expression may reference bindings introduced by the label. *)
+(* Guards do NOT count toward exhaustiveness: a guarded arm for a   *)
+(* variant does not satisfy coverage of that variant.               *)
+(* Each arm, including 'else', has a local scope. Body statements    *)
+(* require ';' and cannot be empty; write 'null;' for no action.     *)
+(* Bindings are visible in the guard and the selected body. Body    *)
+(* locals are not visible in a guard, another arm, or after 'case'.  *)
+(*                                                                  *)
+(* Every case is exhaustive, in statement and expression positions. *)
+(* Enum/Result/Option list every variant; Boolean covers true/false; *)
+(* subranges cover all declared values. These types forbid 'else'.  *)
+(* Integer, char, and string require 'else'. Distinct follows its   *)
+(* base type.                                                       *)
+(* Guards never contribute coverage. Duplicate and fully covered    *)
+(* labels are errors; partial overlaps retain written-order matching. *)
+
+(* -- For Loop -- *)
+for_stmt            = 'for' identifier ':' type_expr ':=' expression
+                      ( 'to' | 'downto' ) expression
+                      'do' control_body 'end' 'for' ;
+
+(* -- For-In Loop -- *)
+(* Arrays yield elements. Dicts yield keys in insertion order. Strings *)
+(* yield Unicode scalars as `char` values. A record can yield items *)
+(* through `Std.Collections.Iterators.Iterable of T`. The loop variable *)
+(* is immutable. *)
+for_in_stmt         = 'for' identifier ':' type_expr 'in' expression
+                      'do' control_body 'end' 'for' ;
+
+(* 'in' is a keyword used by for-in loops and as the membership    *)
+(* comparison operator described in section 4.                     *)
+
+(* The loop variable is declared inline and is immutable within     *)
+(* the loop body.                                                   *)
+
+(* -- While Loop -- *)
+while_stmt          = 'while' expression 'do' control_body 'end' 'while' ;
+
+(* -- Repeat / Until -- *)
+repeat_stmt         = 'repeat' control_body 'until' expression ;
+
+(* -- Break / Continue -- *)
+break_stmt          = 'break' ;
+continue_stmt       = 'continue' ;
+
+(* -- Parallel bindings -- *)
+(* Initializers run according to their dependencies. Successful completion
+   introduces all bindings into the enclosing scope.
+   See docs/pascal/language/concurrency/parallel.md for dependency, effect and completion rules. *)
+parallel_stmt       = 'parallel' [ 'cpu' decimal_digits '%' ]
+                      const_declaration { const_declaration }
+                      'end' 'parallel' ;
+
+(* Assignment and procedure call statements share one postfix parse.
+   Assignment requires a writable location. A statement without ':='
+   must end in a procedure call. Consume function results or use discard.
+   Initial 'if' and 'case' select statements. Parenthesize their value
+   forms to use them as the start of an access statement. *)
+access_stmt         = plain_primary_atom { postfix_suffix } [ ':=' expression ] ;
+
+(* ---- 2.7 Expressions ------------------------------------------ *)
+
+(* Operator precedence (highest → lowest):                          *)
+(*                                                                  *)
+(*   1. call, index, field, with ... end with   postfix              *)
+(*   2. unary -, try, cast                     prefix               *)
+(*   3. *  /  div  mod  shl  shr                multiplicative       *)
+(*   4. +  -                                   additive             *)
+(*   5. =  <>  <  >  <=  >=  in                 non-associative      *)
+(*   6. not                                    prefix               *)
+(*   7. and, or, xor                           same-operator chains *)
+
+expression          = logical_expr ;
+
+(* Boolean operands use the logical form. Integer operands use the     *)
+(* bitwise form. A chain contains one operator kind.                   *)
+(* Parentheses allow mixing.                                            *)
+logical_expr        = not_expr [ and_tail | or_tail | xor_tail ] ;
+and_tail            = 'and' not_expr { 'and' not_expr } ;
+or_tail             = 'or' not_expr { 'or' not_expr } ;
+xor_tail            = 'xor' not_expr { 'xor' not_expr } ;
+not_expr            = 'not' not_expr | comparison_expr ;
+
+comparison_expr     = additive_expr [ comparison_op additive_expr
+                                    | 'is' pattern ] ;
+comparison_op       = '=' | '<>' | '<' | '>' | '<=' | '>=' | 'in' ;
+
+(* `Value is Pattern` is a nonbinding Boolean expression. Use a case arm to
+   introduce a pattern binding. Grouping and logical operators follow the
+   ordinary expression rules. Contracts retain their operand restrictions.
+   Parenthesize compound expressions in patterns. *)
+
+(* `in` tests membership: value in array, key in dict, or substring in string. *)
+
+additive_expr       = mult_expr { additive_op mult_expr } ;
+additive_op         = '+' | '-' ;
+
+mult_expr           = unary_expr { mult_op unary_expr } ;
+mult_op             = '*' | '/' | 'div' | 'mod' | 'shl' | 'shr' ;
+
+unary_expr          = '-' unary_expr
+                    | 'try' unary_expr                   (* error propagation *)
+                    | 'cast' unary_expr 'as' qualified_id
+                    | primary_expr [ record_update ] ;
+
+record_update       = 'with' field_init { field_init } 'end' 'with' ;
+
+(* record_update is a postfix operator that produces a new record   *)
+(* value identical to the base except for the overridden fields.    *)
+(* At least one field_init is required. `Value with end with` is invalid. *)
+(* The base expression must have a record type. Unknown or wrong-   *)
+(* typed field overrides are compile-time errors.                   *)
+(* Example: P with X := 10; end with — produces a copy of P with X = 10 *)
+
+(* Field access, indexing and calls form one left-to-right postfix chain.
+   Resolve the meaning of each operation after parsing. *)
+primary_expr        = primary_atom { postfix_suffix } ;
+
+primary_atom        = plain_primary_atom | if_expression | case_expression ;
+plain_primary_atom  = native_array_factory
+                    | integer_literal
+                    | fractional_literal
+                    | string_literal
+                    | interpolated_string
+                    | 'true'
+                    | 'false'
+                    | payload_constructor
+                    | 'None'
+                    | '(' expression ')'
+                    | array_literal
+                    | dict_literal
+                    | closure_expr
+                    | designator_root ;
+
+(* Value-producing `if`; only reached in expression positions, because *)
+(* a statement that starts with `if` is always if_stmt. Each branch is *)
+(* one expression; `else` is required.                                  *)
+if_expression       = 'if' expression 'then' expression
+                      { 'elsif' expression 'then' expression }
+                      'else' expression 'end' 'if' ;
+
+(* Value-producing `case`; a statement that starts with `case` is     *)
+(* always case_stmt. Each arm is one expression ended by `;`.         *)
+case_expression     = 'case' expression 'of'
+                      case_expression_arm { case_expression_arm }
+                      [ 'else' expression ';' ]
+                      'end' 'case' ;
+case_expression_arm = 'when' case_label_list [ 'if' expression ] ':' expression ';' ;
+
+(* Anonymous function/procedure expression. Parameter and result types are required. *)
+closure_expr        = 'function' '(' [ param_list ] ')' ':' type_expr
+                        [ nested_decl { nested_decl } ] 'begin' statement_list 'end' 'function'
+                    | 'procedure' '(' [ param_list ] ')'
+                        [ nested_decl { nested_decl } ] 'begin' statement_list 'end' 'procedure' ;
+
+(* Expression closers have no terminating ';' of their own. An enclosing *)
+(* statement, declaration, or field_init supplies its terminator.        *)
+(* Arguments end directly before ',' or ')' after their named closer.    *)
+
+(* Names without call_args refer to callable values. Calls supply arguments.
+   Reserved array ownership uses the same rule as ordinary qualified names,
+   including string.FromCodePoint. Sema admits catalog factories, without explicit
+   generic arguments. Payload constructors use a receiving callable signature
+   when referenced without parentheses. None remains a fieldless value. *)
+native_array_factory = 'array' '.' identifier ;
+payload_constructor  = 'Ok' | 'Error' | 'Some' ;
+
+(* On an integer, one index reads a bit and Low '..' High reads an     *)
+(* inclusive slice. Arrays accept inclusive slices as values too.            *)
+postfix_suffix      = '.' identifier
+                    | '[' expression [ '..' expression ] ']'
+                    | call_args ;
+
+(* -- Function call -- *)
+call_args           = '(' [ arg_list ] ')' ;
+
+(* Record construction takes named fields. Every omitted field needs a
+   default. Casts name a numeric type, subrange, or distinct type. Unwrapping a distinct
+   value names its underlying type.
+   See docs/pascal/language/basics/primitive-types.md for conversion rules. A call to Some, Ok or
+   Error takes one positional argument or one named Value argument. *)
+
+(* Field override of a record update.                               *)
+field_init          = identifier ':=' expression ';' ;
+
+arg_list            = argument { ',' argument } ;
+argument            = positional_arg | named_arg ;
+positional_arg      = expression | var_arg ;
+named_arg           = identifier ':=' ( expression | var_arg ) ;
+(* Named arguments use the static signature's labels. Each positional *)
+(* argument fills the first unassigned parameter. A variadic C call's *)
+(* extra arguments are positional. Evaluation follows source order. *)
+(* Callable type compatibility ignores parameter labels. *)
+(* Argument for a `var` parameter: a variable, field, or element.     *)
+var_arg             = 'var' designator ;
+
+(* -- Array literal -- *)
+array_literal       = '[' [ expression { ',' expression } ] ']' ;
+
+(* -- Dict literal -- *)
+dict_literal        = '[' ( ':' ']'                                      (* empty dict [:] *)
+                        | expression ':' expression
+                          { ',' expression ':' expression } ']' ) ;
+
+(* -- Designator (variable, field, or indexed access) -- *)
+(* Arrays and strings use int64 indices. A dictionary index must have
+   its key type. String indexing returns a char. *)
+designator_root     = identifier | 'Self' ;
+designator          = designator_root { '.' identifier | '[' expression ']' } ;
+
+(* -- Qualified identifier (for uses, types — no indexing) -- *)
+qualified_id        = identifier { '.' identifier } ;
+
+(* ================================================================ *)
+(* END OF GRAMMAR                                                   *)
+(* ================================================================ *)

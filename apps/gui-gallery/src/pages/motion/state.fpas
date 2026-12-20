@@ -1,0 +1,107 @@
+// [Documentation](../../../README.md#motion)
+
+unit Pages.Motion.State;
+
+uses Std.Math as Math;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Motion as Mo;
+
+function Sin(X: float32): float32;
+begin
+  return cast Math.Sin(cast X as float64) as float32;
+end function;
+
+// Quick settings in display order.
+public const Labels: array of string := [
+  'Wi-Fi',
+  'Hotspot',
+  'Focus',
+  'AirShare',
+  'Dark appearance'
+];
+// Compact navigation choices.
+public const Tabs: array of Mo.Shortcut := [
+  Mo.Shortcut(Icon := Icons.House, Label := 'Home'),
+  Mo.Shortcut(Icon := Icons.Search, Label := 'Search'),
+  Mo.Shortcut(Icon := Icons.Inbox, Label := 'Inbox', Badge := 4),
+  Mo.Shortcut(Icon := Icons.User, Label := 'Profile')
+];
+// Locations in rotation order.
+public const Words: array of string := ['staging.', 'eu-west.', 'us-east.', 'all regions.'];
+// Spotlight titles.
+public const Titles: array of string := ['Software', 'OpenGL 3.3', 'Your own'];
+// Spotlight descriptions.
+public const Details: array of string := [
+  'Plain C into a pixel buffer. No GPU needed.',
+  'The default on desktop. Deploying now.',
+  'The core emits triangles; bring any GPU API.'
+];
+
+// Values that survive navigation.
+public type State = record
+  // Identity for the two replayable effects.
+  public Replay: int64 := 0;
+  // Tile states in display order.
+  public Enabled: array of boolean := [true, false, true, false, true];
+  // Selected compact tab.
+  public Tab: int64 := 0;
+  // Waveform cursor fraction.
+  public Progress: float32 := 0.36;
+  // Elapsed track seconds.
+  public Position: float32 := 76.0;
+  // Playback flag.
+  public Playing: boolean := true;
+end record;
+
+// Return the state line for tile Index with state Enabled.
+public function Detail(Index: int64; Enabled: boolean): string;
+begin
+  return case Index of
+    when 0: if Enabled then
+        'Home'
+      else
+        'Off'
+      end if;
+    when 2: if Enabled then
+        'Until 6 pm'
+      else
+        'Off'
+      end if;
+    when 3: if Enabled then
+        'Everyone'
+      else
+        'Contacts only'
+      end if;
+    else '';
+  end case;
+end function;
+
+// Return the 96 amplitudes from the CUI gallery.
+public function Peaks(): array of float32;
+begin
+  var Data: array of float32 := array.CreateFilled(96, 0.0);
+  for K: int64 := 0 to 95 do
+    const X: float32 := cast K as float32;
+    const Wave: float32 := Sin(X * 0.37) * Sin(X * 0.11 + 1.3);
+    Data[K] := 0.18 + 0.8 * (if Wave < 0.0 then
+      -Wave
+    else
+      Wave
+    end if);
+  end for;
+
+  return Data;
+end function;
+
+// Gallery actions.
+public type Action = enum
+  // Restart typewriter and reveal.
+  Replay;
+  // Pass Value from tile Index or -1 for other controls.
+  Change(Index: int64; Value: Mo.Event);
+  // The gallery does not change state for this action.
+  Ignore;
+end enum;
+
+end unit;
+

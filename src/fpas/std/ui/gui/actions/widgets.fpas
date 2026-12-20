@@ -1,0 +1,459 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/actions.md)
+
+unit Std.Ui.Gui.Actions.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Actions as A;
+uses Std.Ui.Gui.Actions.Native as Api;
+uses Std.Ui.Gui.Buttons.Menus as Menus;
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu.Composition as Composition;
+
+library Cui 'cui';
+
+function Valid of TMsg(var Frame: Widgets.FrameState of TMsg; Count: int64; Limit: int64): boolean;
+begin
+  if (Count < 1) or (Count > Limit) then
+    Frame.Failure := Some('Invalid action count.');
+    return false;
+  end if;
+
+  return true;
+end function;
+
+procedure Fill of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Items: array of A.Item;
+  Labels: C.Block of cpointer of C.Char;
+  Icons: C.Block of option of cpointer of C.Char
+);
+begin
+  for I: int64 := 0 to Items.Length() - 1 do
+    const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Items[I].Label);
+    if Name is None then
+      return;
+    end if;
+
+    Labels.Store(I, Name.Unwrap());
+    Icons.Store(I, Text.OptionalText(var Frame, Items[I].Icon));
+  end for;
+end procedure;
+
+// Show Caption and Icon with Variant. Send zero or the one-based Items choice to Choose. Draw Id in Frame under Scope.
+public procedure SplitButton of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Caption: string;
+  Icon: string;
+  Variant: Nav.ButtonVariant;
+  Items: array of A.Item;
+  Choose: function(Index: int64): TMsg
+);
+begin
+  const N: int64 := Items.Length();
+  if not Valid(var Frame, N, 2147483646) then
+    return;
+  end if;
+  const Title: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Caption);
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(N);
+  using const Icons: C.Block of option of cpointer of C.Char := C.Allocate(N);
+  Fill(var Frame, Items, Labels, Icons);
+  using const Options: C.Block of Api.SplitOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Api.SplitOptions(
+      Variant := Variant,
+      Icon := Text.OptionalText(var Frame, Icon),
+      ItemIcons := Some(Icons.Address())
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  const Index: int32 := Api.Split(
+    Frame.Ui,
+    Title.Unwrap(),
+    Labels.Address(),
+    cast N as int32,
+    Options.Address()
+  );
+  Widgets.Observe(var Frame, Scope, Id, None, []);
+  if (Index >= 0) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Choose(cast Index as int64)];
+  end if;
+end procedure;
+
+// Show Items with Values. Exclusive keeps one active. IconOnly hides labels. Send the flags to Change. Draw Id in Frame under Scope.
+public procedure ToggleGroup of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Items: array of A.Item;
+  Values: array of boolean;
+  Exclusive: boolean;
+  IconOnly: boolean;
+  Change: function(Value: array of boolean): TMsg
+);
+begin
+  const N: int64 := Items.Length();
+  if not Valid(var Frame, N, 32) then
+    return;
+  end if;
+
+  if Values.Length() <> N then
+    Frame.Failure := Some('Supply one flag per toggle.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(N);
+  using const Icons: C.Block of option of cpointer of C.Char := C.Allocate(N);
+  Fill(var Frame, Items, Labels, Icons);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  using const Flags: C.Block of boolean := C.Allocate(N);
+  for I: int64 := 0 to N - 1 do
+    Flags.Store(I, Values[I]);
+  end for;
+
+  using const Options: C.Block of Api.ToggleOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Api.ToggleOptions(Exclusive := Exclusive, IconOnly := IconOnly, Icons := Some(Icons.Address()))
+  );
+  Widgets.Observe(var Frame, Scope, Id, Key, Values);
+  if Api.Toggle(
+    Frame.Ui,
+    Key.Unwrap(),
+    Labels.Address(),
+    cast N as int32,
+    Flags.Address(),
+    Options.Address()
+  ) and not Frame.Live
+  then
+    var Next: array of boolean := Values;
+    for I: int64 := 0 to N - 1 do
+      Next[I] := Flags.Load(I);
+    end for;
+
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+end procedure;
+
+// Arm Caption with Icon for three seconds. Send Activate on confirmation. Draw Id in Frame under Scope.
+public procedure ConfirmButton of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Caption: string;
+  Icon: string;
+  Activate: TMsg
+);
+begin
+  const Title: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Caption);
+  using const Options: C.Block of Api.ConfirmOptions := C.Allocate(1);
+  Options.Store(0, Api.ConfirmOptions(Icon := Text.OptionalText(var Frame, Icon)));
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  if Api.Confirm(Frame.Ui, Title.Unwrap(), Options.Address()) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Activate];
+  end if;
+
+  Widgets.Focus(var Frame, Scope, Id);
+end procedure;
+
+// Show Caption and Icon for Status with Success on completion. Send Activate when idle. Draw Id in Frame under Scope.
+public procedure StatusButton of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Caption: string;
+  Icon: string;
+  Status: F.Status;
+  Success: string;
+  Activate: TMsg
+);
+begin
+  const Title: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Caption);
+  using const Options: C.Block of Api.StatusOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Api.StatusOptions(
+      Icon := Text.OptionalText(var Frame, Icon),
+      SuccessLabel := Text.OptionalText(var Frame, Success)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  if Api.StatusButton(Frame.Ui, Title.Unwrap(), Status, Options.Address()) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Activate];
+  end if;
+
+  Widgets.Focus(var Frame, Scope, Id);
+end procedure;
+
+// Show Items and send updated counts and flags to Change. Draw Id in Frame under Scope.
+public procedure Reactions of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Items: array of A.Reaction;
+  Change: function(Value: array of A.Reaction): TMsg
+);
+begin
+  const N: int64 := Items.Length();
+  if not Valid(var Frame, N, 2147483647) then
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  using const Data: C.Block of Api.Reaction := C.Allocate(N);
+  for I: int64 := 0 to N - 1 do
+    const Item: A.Reaction := Items[I];
+    if (Item.Count < 0) or ((Item.Count = 2147483647) and not Item.Active) or ((Item.Count = 0)
+      and Item.Active)
+    then
+      Frame.Failure := Some('Invalid reaction count.');
+      return;
+    end if;
+    const Glyph: option of cpointer of C.Char := Widgets.Text(var Frame, Item.Icon);
+    if Glyph is None then
+      return;
+    end if;
+
+    Data.Store(I, Api.Reaction(Icon := Glyph.Unwrap(), Count := Item.Count, Active := Item.Active));
+  end for;
+
+  Widgets.Observe(var Frame, Scope, Id, Key, []);
+  const Index: int64 := cast Api.Reactions(
+    Frame.Ui,
+    Key.Unwrap(),
+    Data.Address(),
+    cast N as int32
+  ) as int64;
+  if (Index >= 0) and not Frame.Live then
+    var Next: array of A.Reaction := Items;
+    Next[Index] := A.Reaction(
+      Icon := Items[Index].Icon,
+      Count := Data.Load(Index).Count,
+      Active := Data.Load(Index).Active
+    );
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+end procedure;
+
+// Offer light, dark and system. Set Mode to -1 for automatic initialization. Send changes to Change. Draw Id in Frame under Scope.
+public procedure ThemeSwitcher of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Mode: int32;
+  Change: function(Value: int32): TMsg
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  using const Value: C.Block of int32 := C.Allocate(1);
+  Value.Store(0, Mode);
+  Raw.PushId(Frame.Ui, Key.Unwrap());
+  if Api.Switcher(Frame.Ui, Value.Address(), true) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Value.Load(0))];
+  end if;
+
+  Widgets.Observe(var Frame, Scope, Id, None, []);
+  Raw.PopId(Frame.Ui);
+end procedure;
+
+// Toggle the current theme and send Activate. Draw Id in Frame under Scope.
+public procedure ThemeToggle of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Activate: TMsg
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  Raw.PushId(Frame.Ui, Key.Unwrap());
+  if Api.Theme(Frame.Ui) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Activate];
+  end if;
+
+  Widgets.Focus(var Frame, Scope, Id);
+  Raw.PopId(Frame.Ui);
+end procedure;
+
+// Show Name, Detail and Status. Send the selected Items index to Choose. Draw Id in Frame under Scope.
+public procedure UserMenu of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Name: string;
+  Detail: string;
+  Status: string;
+  Items: array of Nav.MenuEntry;
+  Choose: function(Index: int64): TMsg
+);
+begin
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Title: option of cpointer of C.Char := Widgets.Text(var Frame, Name);
+  using const Options: C.Block of Api.UserOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Api.UserOptions(
+      Detail := Text.OptionalText(var Frame, Detail),
+      Status := Text.OptionalText(var Frame, Status)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  Raw.PushId(Frame.Ui, Key.Unwrap());
+  const First: int32 := Widgets.Mark(Frame);
+  if Api.BeginUser(Frame.Ui, Title.Unwrap(), Options.Address()) then
+    for I: int64 := 0 to Items.Length() - 1 do
+      if Menus.Row(var Frame, Items[I]) and not Frame.Live then
+        Frame.Messages := Frame.Messages + [Choose(I)];
+      end if;
+    end for;
+
+    Api.EndUser(Frame.Ui);
+  elsif First < 0 then
+    Widgets.Focus(var Frame, Scope, Id);
+  end if;
+
+  Widgets.RecordWidget(var Frame, First, 'user-menu', Composition.ScopeId(Scope, Id), true);
+
+  Raw.PopId(Frame.Ui);
+end procedure;
+
+// Reveal Left or Right behind Child. Send the left index or 100 plus the right index to Choose. Draw Id in Frame under Scope.
+public procedure SwipeItem of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Left: array of A.Swipe;
+  Right: array of A.Swipe;
+  Child: Views.View of TMsg;
+  Choose: function(Index: int64): TMsg
+);
+begin
+  const L: int64 := Left.Length();
+  const R: int64 := Right.Length();
+  if (L > 100) or (R > 2147483548) or (L + R = 0) then
+    Frame.Failure := Some('Invalid swipe actions.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+
+  using const Data: C.Block of Api.Swipe := C.Allocate(L + R + 1);
+  const Items: array of A.Swipe := Left + Right;
+  for I: int64 := 0 to L + R - 1 do
+    const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Items[I].Label);
+    const Glyph: option of cpointer of C.Char := Widgets.Text(var Frame, Items[I].Icon);
+    if Frame.Failure is Some(_) then
+      return;
+    end if;
+
+    Data.Store(I, Api.Swipe(Icon := Glyph.Unwrap(), Label := Name.Unwrap(), Tone := Items[I].Tone));
+  end for;
+
+  Api.BeginSwipe(
+    Frame.Ui,
+    Key.Unwrap(),
+    Data.Address(),
+    cast L as int32,
+    C.Offset(Data.Address(), L),
+    cast R as int32
+  );
+  Draw(var Frame, var Buffers, Scope, Child);
+  const Index: int32 := Api.EndSwipe(Frame.Ui);
+  if (Index >= 0) and not Frame.Live then
+    const Item: A.Swipe := if Index < 100 then
+      Left[cast Index as int64]
+    else
+      Right[(cast Index as int64) - 100]
+    end if;
+    Buttons.Activate(var Frame, Choose(cast Index as int64), Item.Feedback);
+  end if;
+end procedure;
+
+// Fan out Items from a button with Tooltip. Send the selected index to Choose. Draw Id in Frame under Scope.
+public procedure SpeedDial of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Items: array of A.Item;
+  Tooltip: string;
+  Choose: function(Index: int64): TMsg
+);
+begin
+  const N: int64 := Items.Length();
+  if not Valid(var Frame, N, 16) then
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  using const Data: C.Block of Api.Speed := C.Allocate(N);
+  for I: int64 := 0 to N - 1 do
+    const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Items[I].Label);
+    const Glyph: option of cpointer of C.Char := Widgets.Text(var Frame, Items[I].Icon);
+    if Frame.Failure is Some(_) then
+      return;
+    end if;
+
+    Data.Store(I, Api.Speed(Icon := Glyph.Unwrap(), Label := Name.Unwrap()));
+  end for;
+
+  using const Options: C.Block of Api.DialOptions := C.Allocate(1);
+  Options.Store(0, Api.DialOptions(Tooltip := Text.OptionalText(var Frame, Tooltip)));
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  const Index: int32 := Api.Dial(
+    Frame.Ui,
+    Key.Unwrap(),
+    Data.Address(),
+    cast N as int32,
+    Options.Address()
+  );
+  Widgets.Observe(var Frame, Scope, Id, None, []);
+  if (Index >= 0) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Choose(cast Index as int64)];
+  end if;
+end procedure;
+
+end unit;
+

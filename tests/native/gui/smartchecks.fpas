@@ -1,0 +1,126 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/inputs.md)
+
+unit Gui.SmartChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure InputText(Ui: Raw.Context; Value: cpointer of C.Char) external Cui name 'cui_input_text';
+
+procedure Replay(Item: View; Start: int32; Finish: int32; Expected: array of int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Tree: View := View.Group(
+    [Mapping.MapView(Item, Lift, 'left'), Mapping.MapView(Item, Lift, 'right')]
+  );
+  var Received: array of int64 := [];
+  for Tick: int64 := 1 to 12 do
+    if (Tick = 3) or (Tick = 4) then
+      Key(
+        Ui, Start, Tick = 3, if (Start = 15) and (Tick = 3) then
+          2
+        else
+          0
+        end if
+      );
+    elsif (Tick = 5) and (Start = 15) then
+      // Release Ctrl after Ctrl+A. CUI samples modifiers separately from key releases.
+      Key(Ui, 0, false, 0);
+    elsif (Tick = 6) and (Finish <> 0) then
+      using const Ch: C.Block of C.Char := C.TextBlock('42');
+      InputText(Ui, Ch.Address());
+    elsif ((Tick = 9) or (Tick = 10)) and (Finish <> 0) then
+      Key(Ui, Finish, Tick = 9, 0);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    Received := Received + Render.Paint(
+      Ui, Tree, var Buffers, Tick, if Tick = 1 then
+        Some('right/value')
+      else
+        None
+      end if, false, Some(12.0), []
+    ).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Received);
+end procedure;
+
+// Verify scoped keyboard edits and mapped proposals in CUI.
+public procedure Run();
+begin
+  const Title: View := View.InlineEdit(
+    'value', 'old', Inputs.InlineStyle(), function(Value: string): int64 begin
+      Assert.Equal('42', Value);
+      return 10;
+    end function
+  );
+  Replay(Title, 2, 3, []);
+  Replay(Title, 2, 2, [11]);
+  const Radius: View := View.Scrub(
+    'value',
+    11.5,
+    Inputs.ScrubStyle(Label := 'Radius', Maximum := 12.0, Step := 1.0),
+    function(Value: float32): int64 begin
+      Assert.Equal(12.0, Value);
+      return 20;
+    end function
+  );
+  Replay(Radius, 8, 0, [21]);
+  Replay(Radius, 2, 3, []);
+  const Money: View := View.MoneyInput(
+    'value', 12.5, Inputs.MoneyStyle(), function(Value: float64): int64 begin
+      Assert.Equal(42.0, Value);
+      return 30;
+    end function
+  );
+  Replay(Money, 15, 2, [31]);
+end procedure;
+
+end unit;
+

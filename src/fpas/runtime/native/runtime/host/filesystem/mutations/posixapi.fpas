@@ -1,0 +1,160 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem-mutations)
+
+unit Native.Runtime.Host.Filesystem.Mutations.PosixApi;
+
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+// Open Name with native flags. Return the descriptor or -1.
+@Rt.Routine
+public function Open(
+  Name: Mem.Address;
+  Flags: int32;
+  Mode: uint32
+): int32 external LibC name 'open';
+
+// Open Name relative to Parent. Return the descriptor or -1.
+@Rt.Routine
+public function OpenAt(
+  Parent: int32;
+  Name: Mem.Address;
+  Flags: int32;
+  Mode: uint32
+): int32 external LibC name 'openat';
+
+// Close File. Return zero or -1 with errno.
+@Rt.Routine
+public function Close(File: int32): int32 external LibC name 'close';
+
+// Remove Name with unlink. Return zero or -1.
+@Rt.Routine
+public function Unlink(Name: Mem.Address): int32 external LibC name 'unlink';
+
+// Remove Name relative to Parent. Flags select unlink or directory removal.
+@Rt.Routine
+public function UnlinkAt(
+  Parent: int32;
+  Name: Mem.Address;
+  Flags: int32
+): int32 external LibC name 'unlinkat';
+
+// Rename From below Source to Name below Destination. Return zero or -1.
+@Rt.Routine
+public function RenameAt(
+  Source: int32;
+  From: Mem.Address;
+  Destination: int32;
+  Name: Mem.Address
+): int32 external LibC name 'renameat';
+
+// Create the hard link Name for From. Resolve both names relative to the supplied descriptors.
+@Rt.Routine
+public function LinkAt(
+  Source: int32;
+  From: Mem.Address;
+  Destination: int32;
+  Name: Mem.Address;
+  Flags: int32
+): int32 external LibC name 'linkat';
+
+// Set File's permissions to Mode. Return zero or -1.
+@Rt.Routine
+public function Chmod(File: int32; Mode: uint32): int32 external LibC name 'fchmod';
+
+@Rt.Routine
+function Syscall(
+  Number: int64;
+  Source: int32;
+  From: Mem.Address;
+  Destination: int32;
+  Name: Mem.Address;
+  Flags: uint32
+): int64 external LibC name 'syscall';
+
+@Rt.Routine
+function Flush(File: int32): int32 external LibC name 'fsync';
+
+// Attempt an exclusive rename between the supplied descriptors and names.
+@Rt.Routine
+public function RenameExclusive(
+  Source: int32;
+  From: Mem.Address;
+  Destination: int32;
+  Name: Mem.Address
+): boolean;
+begin
+#if target.os = 'linux' and target.arch = 'x86_64'
+  // Linux x86-64 renameat2 with RENAME_NOREPLACE.
+  return Syscall(cast 316 as int64, Source, From, Destination, Name, cast 1 as uint32) = 0;
+#else
+  #error 'Add the exclusive rename binding for this target'
+#endif
+end function;
+
+// Test errno for an unsupported exclusive rename.
+@Rt.Routine
+public function UnsupportedRename(Code: uint64): boolean;
+begin
+  return Code = cast 22 as uint64 or Code = cast 95 as uint64 or Code = cast 38 as uint64;
+end function;
+
+// Sync File. Retry on interruption. Return zero or the OS error code.
+@Rt.Routine
+public function Sync(File: int32): uint64;
+begin
+  while true do
+    if Flush(File) = cast 0 as int32 then
+      return cast 0 as uint64;
+    end if;
+    const Code: uint64 := Faults.Last();
+    if Code <> cast 4 as uint64 then
+      return Code;
+    end if;
+  end while;
+
+  return cast 0 as uint64;
+end function;
+
+// Encode a nonnegative descriptor for the shared native I/O routines.
+@Rt.Routine
+public function FileAddress(File: int32): Mem.Address;
+begin
+  return Mem.AddressFromBits(cast File as uint64 + cast 1 as uint64);
+end function;
+
+// Return the byte offset immediately after the final slash in Name, or zero.
+@Rt.Routine
+public function Leaf(Name: Mem.Address): uint64;
+begin
+  var At: uint64 := Text.TextLength(Name);
+  while At <> cast 0 as uint64 and Mem.LoadU8(Name, At - cast 1 as uint64) <> cast 47 as uint8 do
+    At := At - cast 1 as uint64;
+  end while;
+
+  return At;
+end function;
+
+// Open the parent directory of mutable Name. LeafOffset selects the final component.
+@Rt.Routine
+public function OpenParent(Name: Mem.Address; LeafOffset: uint64): int32;
+begin
+  // O_RDONLY | O_DIRECTORY | O_CLOEXEC.
+  const Flags: int32 := cast 589824 as int32;
+  if LeafOffset = cast 0 as uint64 then
+    return Open(Mem.Text('.'), Flags, cast 0 as uint32);
+  end if;
+  const Byte: uint8 := Mem.LoadU8(Name, LeafOffset);
+  Mem.StoreU8(Name, LeafOffset, cast 0 as uint8);
+  const Parent: int32 := Open(Name, Flags, cast 0 as uint32);
+  Mem.StoreU8(Name, LeafOffset, Byte);
+  return Parent;
+end function;
+
+end unit;
+

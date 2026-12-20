@@ -1,0 +1,214 @@
+// [Documentation](../../../../docs/pascal/std/ui/mvu.md#terminal-timer)
+
+program TerminalTimer;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Process as Process;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Mvu.Runner as Runner;
+
+type Message = enum
+  Start;
+  Cancel;
+  Elapsed;
+end enum;
+
+type Phase = enum
+  Ready;
+  Running;
+  Cancelled;
+  Elapsed;
+end enum;
+
+type Session = Mvu.Session of (Phase, Message, Console.Event, boolean);
+
+type Transition = Mvu.Transition of (Phase, Message, boolean);
+
+type Command = Mvu.Command of (Message, boolean);
+
+type HostEvent = enum
+  Opened;
+  Input(Value: Console.Event);
+  WorkReady;
+end enum;
+
+type Inbox = Mailboxes.Mailbox of HostEvent;
+
+type Task = Tasks.Handle of (boolean, Console.IoError);
+
+function WaitForTimer(): Message;
+begin
+  // Only the deadline or task cancellation can wake this private mailbox.
+  const Timer: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  discard Mailboxes.Receive(Timer, 2000);
+  return Message.Elapsed;
+end function;
+
+function Update(Model: Phase; Value: Message): Transition;
+begin
+  case Value of
+    when Message.Start:
+      const Start: Command := Command.Start('timer', WaitForTimer);
+      return Transition(Model := Phase.Running, Commands := [Start]);
+    when Message.Cancel:
+      if Model = Phase.Running then
+        const Cancel: Command := Command.Cancel('timer');
+        return Transition(Model := Phase.Cancelled, Commands := [Cancel]);
+      end if;
+
+      return Transition(Model := Model);
+    when Message.Elapsed:
+      return Transition(Model := Phase.Elapsed);
+  end case;
+end function;
+
+procedure Notify(Model: Phase; Request: Mvu.HostRequest of boolean);
+begin
+  null;
+end procedure;
+
+procedure Draw(Model: Phase);
+begin
+  const Status: string := case Model of
+    when Phase.Ready: 'Ready';
+    when Phase.Running: 'Timer running';
+    when Phase.Cancelled: 'Timer cancelled';
+    when Phase.Elapsed: 'Time is up';
+  end case;
+  Console.Write(#27'[H'#27'[2J');
+  Console.WriteLn('Two-second timer');
+  Console.WriteLn('s  start or restart    c  cancel    q  quit');
+  Console.WriteLn(Status);
+end procedure;
+
+function ReadInput(Events: Inbox): result of (boolean, Console.IoError);
+begin
+  using const Terminal: Console.Terminal := try Console.OpenTerminal();
+  const Pause: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  discard Mailboxes.Send(Events, HostEvent.Opened);
+  while true do
+    const Next: option of Console.Event := try Console.ReadEvent(Terminal, 0);
+    case Next of
+      when Some(const Value: Console.Event):
+        if (Mailboxes.Send(Events, HostEvent.Input(Value)) = Mailboxes.Admission.Closed)
+          or (Value is Console.Event.InputClosed)
+        then
+          break;
+        end if;
+      when None:
+        // Park this task between polls so the owner can process a timer reply.
+        discard Mailboxes.Receive(Pause, 20);
+    end case;
+  end while;
+
+  return Ok(true);
+end function;
+
+procedure Route(var State: Session; Value: Console.Event);
+begin
+  case Value of
+    when Console.Event.InputClosed:
+      Mvu.Close(var State);
+    when Console.Event.TextEntered(const Key: string, const Held: Console.Modifiers):
+      if (Key = 'q') or ((Key = 'c') and Held.Ctrl) then
+        Mvu.Close(var State);
+      elsif Key = 's' then
+        Mvu.Dispatch(var State, Message.Start);
+      elsif Key = 'c' then
+        Mvu.Dispatch(var State, Message.Cancel);
+      end if;
+    when Console.Event.Resized(_):
+      Draw(Mvu.Model(State));
+    when Console.Event.KeyPressed(_, _), Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _):
+      null;
+  end case;
+end procedure;
+
+procedure Handle(var State: Session; Event: HostEvent);
+begin
+  case Event of
+    when HostEvent.Opened:
+      Draw(Mvu.Model(State));
+    when HostEvent.Input(const Value: Console.Event):
+      Route(var State, Value);
+    when HostEvent.WorkReady:
+      null;
+  end case;
+end procedure;
+
+function WakeFor(Events: Inbox): procedure();
+  procedure Wake();
+  begin
+    discard Mailboxes.Offer(Events, HostEvent.WorkReady);
+  end procedure;
+
+begin
+  return Wake;
+end function;
+
+// Run the terminal until quit or end of input. Return the final session state or the input error.
+function RunTerminal(
+  Within: Tasks.Scope;
+  FrameMs: uint64
+): result of (Mvu.Lifecycle, Console.IoError);
+requires FrameMs > 0;
+ensures (Outcome: result of (Mvu.Lifecycle, Console.IoError)): (Outcome is Error(_)) or (Outcome is
+  Ok(Mvu.Lifecycle.Closed));
+begin
+  const Events: Inbox := Mailboxes.Open(8);
+  const Reader: Task := Tasks.Start(
+    Within, function(): result of (boolean, Console.IoError) begin
+      return ReadInput(Events);
+    end function
+  );
+  var State: Session := Mvu.Start(Phase.Ready, Update, Notify, 1);
+  var Work: Runner.Runner of Message := Runner.Open(Within, 8, Some(WakeFor(Events)));
+
+  repeat
+    const Previous: Phase := Mvu.Model(State);
+    case Mailboxes.Receive(Events, FrameMs) of
+      when Mailboxes.Delivery.Received(const Event: HostEvent):
+        Handle(var State, Event);
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        null;
+    end case;
+
+    if Tasks.Poll(Reader) is Tasks.Status.Finished(Error(_)) then
+      Mvu.Close(var State);
+    end if;
+
+    repeat
+      Runner.Pump(var Work, var State);
+    until Mvu.Advance(var State) is Mvu.Step.Idle;
+
+    if Mvu.Model(State) <> Previous then
+      Draw(Mvu.Model(State));
+    end if;
+  until Mvu.Snapshot(State).State <> Mvu.Lifecycle.Open;
+
+  Runner.Close(var Work, var State);
+  Mailboxes.Close(Events);
+  case Tasks.Poll(Reader) of
+    when Tasks.Status.Finished(Error(const Failure: Console.IoError)):
+      return Error(Failure);
+    when Tasks.Status.Pending, Tasks.Status.Running, Tasks.Status.Cancelled, Tasks.Status.Finished(Ok(_)):
+      return Ok(Mvu.Snapshot(State).State);
+  end case;
+end function;
+
+begin
+  if Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of (Mvu.Lifecycle, Console.IoError) begin
+      return RunTerminal(WithinScope, 25);
+    end function, 2
+  ) is Error(_)
+  then
+    Console.WriteErrorLn('Cannot read the terminal. Run this example in an interactive terminal.');
+    Process.SetExitCode(1);
+  end if;
+end;
+
+end program;
+

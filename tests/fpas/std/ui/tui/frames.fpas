@@ -1,0 +1,309 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui/frames.md#tests)
+
+unit Tests.Fpas.Std.Ui.Tui.Frames;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Views as Views;
+
+type View = Views.View of int64;
+
+type Frame = Frames.Frame of int64;
+
+function At(Value: Frame; X: int64; Y: int64): Frames.Cell;
+begin
+  case Frames.CellAt(Value, Console.Cell(Column := X, Row := Y)) of
+    when Some(const CellValue: Frames.Cell):
+      return CellValue;
+    when None:
+      panic('Expected a visible cell');
+  end case;
+end function;
+
+function Draw(Root: View; Columns: int64; Rows: int64): Frame;
+begin
+  return Frames.Render(Root, Console.Dimensions(Columns := Columns, Rows := Rows), None).Unwrap();
+end function;
+
+@Test.Fact
+procedure LaysOutRowsColumnsAndAlignment();
+begin
+  const Root: View := View.Column(
+    [
+      View.Row(
+        [View.Text('A'#10'B', Tui.Style()), View.Text('C', Tui.Style())],
+        Views.Flow(Gap := 1, Align := Views.Alignment.EndAt)
+      ),
+      View.Text('XYZ', Tui.Style())
+    ], Views.Flow(Gap := 1, Align := Views.Alignment.Center)
+  );
+  const Picture: Frame := Draw(Root, 5, 5);
+  Assert.Equal(Console.Dimensions(Columns := 5, Rows := 5), Frames.Size(Picture));
+  Assert.Equal(Some(' A   '), Frames.Line(Picture, 0));
+  Assert.Equal(Some(' B C '), Frames.Line(Picture, 1));
+  Assert.Equal(Some('     '), Frames.Line(Picture, 2));
+  Assert.Equal(Some(' XYZ '), Frames.Line(Picture, 3));
+  Assert.Equal(Some('     '), Frames.Line(Picture, 4));
+  Assert.IsTrue(Frames.Line(Picture, 5) = None);
+end procedure;
+
+@Test.Fact
+procedure KeepsVisibleGraphemesAndClipsWideGlyphsWhole();
+begin
+  const Root: View := View.Text('界e'#769#27#13#10'👩‍💻!', Tui.Style());
+  const Picture: Frame := Draw(Root, 3, 2);
+  Assert.Equal(Some('界e'#769), Frames.Line(Picture, 0));
+  Assert.Equal(Some('👩‍💻!'), Frames.Line(Picture, 1));
+  Assert.Equal(2, At(Picture, 0, 0).Width);
+  Assert.Equal(0, At(Picture, 1, 0).Width);
+  Assert.Equal('', At(Picture, 1, 0).Text);
+  Assert.Equal('e'#769, At(Picture, 2, 0).Text);
+  Assert.IsTrue(Frames.CellAt(Picture, Console.Cell(Column := -1, Row := 0)) = None);
+  Assert.Equal(Some(' '), Frames.Line(Draw(Root, 1, 1), 0));
+end procedure;
+
+@Test.Fact
+procedure KeepsDecimalDigitsAndOmitsIsolatedNonspacingMarks();
+begin
+  Assert.Equal(0, Tui.Width(#769));
+  Assert.Equal('', Tui.Clip(#769, 2));
+  Assert.Equal(1, Tui.Width(#1633));
+  Assert.Equal(#1633, Tui.Clip(#769#1633'X', 1));
+  Assert.Equal('1'#65039#8419, Tui.Clip('1'#65039#8419'more', 2));
+  Assert.Equal('a'#769, Tui.Clip('a'#769'界', 1));
+  Assert.Equal('🇩🇪', Tui.Clip('🇩🇪🇨🇭', 3));
+  Assert.Equal('👩‍💻', Tui.Clip('👩‍💻界', 2));
+  const Picture: Frame := Draw(View.Text(#769#1633'Z', Tui.Style()), 2, 1);
+  Assert.Equal(Some(#1633'Z'), Frames.Line(Picture, 0));
+end procedure;
+
+@Test.Fact
+procedure ClipsShortPrefixesFromLongLinesAtGraphemeBoundaries();
+begin
+  var Tail: string := 'x';
+  for I: int64 := 1 to 15 do
+    Tail := Tail + Tail;
+  end for;
+
+  Assert.Equal('界xxxxxx', Tui.Clip('界' + Tail, 8));
+  Assert.Equal('e'#769, Tui.Clip('e'#769'界' + Tail, 2));
+  Assert.Equal('a界', Tui.Clip('a'#10'界' + Tail, 3));
+  Assert.Equal('', Tui.Clip('界' + Tail, 1));
+end procedure;
+
+@Test.Fact
+procedure DistributesSpareCellsByWeightAndSharesBoxColors();
+begin
+  const Green: Tui.Rgb := Tui.Rgb(Red := 0, Green := 100, Blue := 0);
+  const Blue: Tui.Rgb := Tui.Rgb(Red := 0, Green := 0, Blue := 100);
+  const Root: View := View.Row(
+    [
+      View.Box(
+        View.Text('a', Tui.Style(Bold := true)),
+        Views.BoxOptions(
+          Columns := Some(1),
+          Grow := 1,
+          Fill := Some(Tui.Style(Background := Some(Green)))
+        )
+      ),
+      View.Box(
+        View.Text('b', Tui.Style()),
+        Views.BoxOptions(
+          Columns := Some(1),
+          Grow := 2,
+          Fill := Some(Tui.Style(Background := Some(Blue)))
+        )
+      )
+    ], Views.Flow(Gap := 1, Align := Views.Alignment.Stretch)
+  );
+  const Picture: Frame := Draw(Root, 9, 2);
+  Assert.Equal(Some('a   b    '), Frames.Line(Picture, 0));
+  Assert.Equal(Some(Green), At(Picture, 0, 0).Appearance.Background);
+  Assert.IsTrue(At(Picture, 0, 0).Appearance.Bold);
+  Assert.Equal(Some(Green), At(Picture, 2, 1).Appearance.Background);
+  Assert.IsTrue(At(Picture, 3, 1).Appearance.Background = None);
+  Assert.Equal(Some(Blue), At(Picture, 8, 1).Appearance.Background);
+end procedure;
+
+@Test.Fact
+procedure ClipsFixedRootAndItsPadding();
+begin
+  const Root: View := View.Box(
+    View.Text('abcdef', Tui.Style()), Views.BoxOptions(
+      Columns := Some(4), Rows := Some(2), Padding := Views.Insets(Top := 1, Left := 1, Right := 1)
+    )
+  );
+  const Picture: Frame := Draw(Root, 8, 4);
+  Assert.Equal(Some('        '), Frames.Line(Picture, 0));
+  Assert.Equal(Some(' ab     '), Frames.Line(Picture, 1));
+  Assert.Equal(Some('        '), Frames.Line(Picture, 2));
+  Assert.Equal(Some(''), Frames.Line(Draw(Root, 0, 2), 0));
+end procedure;
+
+@Test.Fact
+procedure FocusAndHitTestingFollowVisibleEnabledButtons();
+begin
+  const Root: View := View.Column(
+    [
+      View.Button('one', 'A', 1, true),
+      View.Button('disabled', 'D', 2, false),
+      View.Button('two', 'B', 3, true),
+      View.Button('hidden', 'H', 4, true)
+    ], Views.Flow(Align := Views.Alignment.Stretch)
+  );
+  const Picture: Frame := Frames.Render(
+    Root,
+    Console.Dimensions(Columns := 10, Rows := 3),
+    Some('two')
+  ).Unwrap();
+  const Visible: array of Frames.Control of int64 := Frames.Controls(Picture);
+  Assert.Equal(3, Visible.Length());
+  Assert.IsTrue(Visible[2].Focused);
+  Assert.IsTrue(At(Picture, 0, 2).Appearance.Inverse);
+  Assert.IsFalse(At(Picture, 5, 2).Appearance.Inverse);
+  Assert.Equal(Some('one'), Frames.NextFocus(Picture, Some('two'), false));
+  Assert.Equal(Some('two'), Frames.NextFocus(Picture, Some('one'), true));
+  Assert.Equal(Some('two'), Frames.NextFocus(Picture, Some('hidden'), true));
+  Assert.Equal(Some(3), Frames.Activate(Picture, 'two'));
+  Assert.IsTrue(Frames.Activate(Picture, 'disabled') = None);
+  Assert.IsTrue(Frames.Activate(Picture, 'hidden') = None);
+  Assert.IsTrue(Frames.Hit(Picture, Console.Cell(Column := 0, Row := 1)) = None);
+  Assert.IsTrue(Frames.Hit(Picture, Console.Cell(Column := 5, Row := 2)) = None);
+  Assert.Equal(Some('two'), Frames.Hit(Picture, Console.Cell(Column := 4, Row := 2)));
+end procedure;
+
+@Test.Fact
+procedure LinkFocusAndHitAreaStopAtTheClip();
+begin
+  const Root: View := View.Box(
+    View.Link('path', 'A界BC', 17, Tui.Style(Bold := true)),
+    Views.BoxOptions(Columns := Some(3))
+  );
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 6, Rows := 1);
+  const Plain: Frame := Frames.Render(Root, Size, None).Unwrap();
+  const Active: Frame := Frames.Render(Root, Size, Some('path')).Unwrap();
+  Assert.Equal(Some('A界   '), Frames.Line(Active, 0));
+  Assert.IsFalse(At(Plain, 0, 0).Appearance.Inverse);
+  Assert.IsTrue(At(Active, 0, 0).Appearance.Bold);
+  Assert.IsTrue(At(Active, 1, 0).Appearance.Inverse);
+  Assert.IsFalse(At(Active, 3, 0).Appearance.Inverse);
+  Assert.Equal(Some('path'), Frames.Hit(Active, Console.Cell(Column := 2, Row := 0)));
+  Assert.IsTrue(Frames.Hit(Active, Console.Cell(Column := 3, Row := 0)) = None);
+  Assert.Equal(Some(17), Frames.Activate(Active, 'path'));
+end procedure;
+
+@Test.Fact
+procedure LinksRequireAtLeastOneVisibleGrapheme();
+begin
+  for Caption: string in ['', #769, '界'] do
+    const Empty: Frame := Draw(View.Link('empty', Caption, 1, Tui.Style()), 1, 1);
+    Assert.Equal(0, Frames.Controls(Empty).Length());
+    Assert.IsTrue(Frames.NextFocus(Empty, None, false) = None);
+    Assert.IsTrue(Frames.Activate(Empty, 'empty') = None);
+  end for;
+
+  const Clipped: Frame := Draw(View.Link('path', 'A界', 2, Tui.Style()), 2, 1);
+  Assert.Equal(Some('A '), Frames.Line(Clipped, 0));
+  Assert.Equal(Some('path'), Frames.Hit(Clipped, Console.Cell(Column := 0, Row := 0)));
+  Assert.IsTrue(Frames.Hit(Clipped, Console.Cell(Column := 1, Row := 0)) = None);
+
+  const Row: View := View.Row(
+    [View.Link('path', 'A界', 2, Tui.Style()), View.Text('B', Tui.Style())],
+    Views.Flow()
+  );
+  Assert.Equal(Some('A '), Frames.Line(Draw(Row, 2, 1), 0));
+end procedure;
+
+@Test.Fact
+procedure ClipsWideLinksAtTheMaximumFrameWidth();
+begin
+  const Prefix: string := Utf8.Decode(array.CreateFilled(32766, cast 97 as uint8)).Unwrap();
+  const Row: View := View.Row(
+    [View.Link('path', Prefix + '界', 2, Tui.Style()), View.Link('next', 'B', 3, Tui.Style())],
+    Views.Flow()
+  );
+  const Picture: Frame := Draw(Row, 32767, 1);
+  Assert.Equal(' ', At(Picture, 32766, 0).Text);
+  Assert.IsTrue(Frames.Hit(Picture, Console.Cell(Column := 32766, Row := 0)) = None);
+  Assert.Equal(1, Frames.Controls(Picture).Length());
+end procedure;
+
+@Test.Fact
+procedure NestedFillsInheritTheirOwnParentColors();
+begin
+  const Red: Tui.Rgb := Tui.Rgb(Red := 100, Green := 0, Blue := 0);
+  const Blue: Tui.Rgb := Tui.Rgb(Red := 0, Green := 0, Blue := 100);
+  const Child: View := View.Box(
+    View.Text('界', Tui.Style(Bold := true)),
+    Views.BoxOptions(Columns := Some(3), Fill := Some(Tui.Style(Foreground := Some(Red))))
+  );
+  const Root: View := View.Box(
+    View.Row([Child, View.Text('S', Tui.Style())], Views.Flow()),
+    Views.BoxOptions(Fill := Some(Tui.Style(Background := Some(Blue))))
+  );
+  const Picture: Frame := Draw(Root, 5, 2);
+  for X: int64 := 0 to 4 do
+    Assert.Equal(Some(Blue), At(Picture, X, 0).Appearance.Background);
+    Assert.Equal(Some(Blue), At(Picture, X, 1).Appearance.Background);
+    Assert.IsTrue(At(Picture, X, 1).Appearance.Foreground = None);
+    Assert.Equal(X < 3, At(Picture, X, 0).Appearance.Foreground = Some(Red));
+    Assert.Equal(X < 2, At(Picture, X, 0).Appearance.Bold);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidSizesDuplicateIdsAndExcessiveDepth();
+begin
+  const Duplicate: View := View.Column(
+    [View.Button('x', 'A', 1, true), View.Button('x', 'B', 2, true)],
+    Views.Flow()
+  );
+  const Tiny: Console.Dimensions := Console.Dimensions(Columns := 10, Rows := 3);
+  Assert.IsTrue(Frames.Render(Duplicate, Tiny, None) is Error(Frames.RenderError.DuplicateId('x')));
+  Assert.IsTrue(
+    Frames.Render(
+      Duplicate,
+      Console.Dimensions(Columns := 32767, Rows := 32767),
+      None
+    ) is Error(Frames.RenderError.InvalidSize)
+  );
+  Assert.IsTrue(
+    Frames.Render(
+      Duplicate,
+      Console.Dimensions(Columns := -1, Rows := 1),
+      None
+    ) is Error(Frames.RenderError.InvalidSize)
+  );
+  var Deep: View := View.Text('x', Tui.Style());
+  for Index: int64 := 0 to 256 do
+    Deep := View.Box(Deep, Views.BoxOptions());
+  end for;
+
+  Assert.IsTrue(Frames.Render(Deep, Tiny, None) is Error(Frames.RenderError.TooDeep));
+end procedure;
+
+@Test.Fact
+procedure ButtonsUseTheSurroundingPaletteOrUnderline();
+begin
+  const Save: View := View.Button('save', 'Save', 1, true);
+  const Fallback: Frame := Draw(Save, 8, 1);
+  Assert.Equal(Some('  Save  '), Frames.Line(Fallback, 0));
+  Assert.IsTrue(At(Fallback, 2, 0).Appearance.Underlined);
+  const Ink: Tui.Rgb := Tui.Rgb(Red := 200, Green := 100, Blue := 50);
+  const Base: Tui.Rgb := Tui.Rgb(Red := 10, Green := 20, Blue := 30);
+  const Fill: Tui.Style := Tui.Style(Foreground := Some(Ink), Background := Some(Base));
+  const Root: View := View.Box(Save, Views.BoxOptions(Fill := Some(Fill)));
+  const Picture: Frame := Draw(Root, 8, 1);
+  const Face: Tui.Style := At(Picture, 2, 0).Appearance;
+  Assert.Equal(Some(Ink), Face.Foreground);
+  Assert.Equal(Some(Tui.Rgb(Red := 48, Green := 36, Blue := 34)), Face.Background);
+  Assert.IsFalse(Face.Underlined);
+  Assert.Equal(Face, At(Picture, 7, 0).Appearance);
+end procedure;
+
+end unit;
+

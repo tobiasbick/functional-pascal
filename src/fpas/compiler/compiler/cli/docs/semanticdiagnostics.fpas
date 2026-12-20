@@ -1,0 +1,397 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/diagnostics.md#explain-a-diagnostic)
+
+unit Compiler.Cli.Docs.SemanticDiagnostics;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+
+// Use the same sections for every offline diagnostic.
+public function Describe(Title: string; Cause: string; Example: string; Fix: string): string;
+begin
+  return Title + #10#10 + Cause + #10#10 + '## Example'#10#10 + Example + #10#10 +
+    '## How to fix it'#10#10 + Fix + #10;
+end function;
+
+// Return an empty string when the semantic checker has no entry for Code.
+public function Lookup(Code: string): string;
+begin
+  return case Code of
+    when Codes.ImportCycle: Describe(
+      'Circular import',
+      'A chain of imports leads back to the importing unit.',
+      'A uses B and B uses A.',
+      'Move shared declarations into a third unit that imports neither A nor B.'
+    );
+    when Codes.MissingField: Describe(
+      'Missing field',
+      'A record constructor omits a required field.',
+      'For Point with X and Y, Point(X := 1) omits Y.',
+      'Supply both fields, for example Point(X := 1, Y := 2).'
+    );
+    when Codes.UnknownField: Describe(
+      'Unknown field',
+      'The record has no field with this spelling.',
+      'Point(x := 1) cannot initialize X.',
+      'Check the field name and case in the record declaration. Write X := 1.'
+    );
+    when Codes.DuplicateField: Describe(
+      'Duplicate field',
+      'A constructor or update initializes the same field twice.',
+      'Point(X := 1, X := 2) repeats X.',
+      'Supply each field once. Check whether the second field should be Y.'
+    );
+    when Codes.RecordConstruction: Describe(
+      'Invalid record construction',
+      'The target must be a record and each initializer needs a field name.',
+      'Point(1, 2) has no field names.',
+      'Construct a record with named fields, for example Point(X := 1, Y := 2).'
+    );
+    when Codes.PrivateMember: Describe(
+      'Private member',
+      'The current scope cannot access this member.',
+      'Item.Count reads a private field outside its unit.',
+      'Use a public accessor or move the operation into the declaring unit.'
+    );
+    when Codes.MethodReceiver: Describe(
+      'Wrong method receiver',
+      'The receiver is a type where a value is required, or the reverse.',
+      'Point.Move(1) tries to call an instance method on a type.',
+      'Use P.Move(1) for an instance or Point.Create() for a static method.'
+    );
+    when Codes.ArrayGenerator: Describe(
+      'Invalid array generator',
+      'Item must accept one int64 index and return a non-owned element.',
+      'array.Generate(4, ReadPair) cannot call a two-parameter function.',
+      'Pass a function such as function Square(I: int64): int64 with a matching body.'
+    );
+    when Codes.VariantPayload: Describe(
+      'Invalid variant payload',
+      'The payload does not match the constructor.',
+      'Some() has no value.',
+      'Write Some(1) for a value. Refer to a fieldless variant as Phase.Ready.'
+    );
+    when Codes.BuiltinReceiver: Describe(
+      'Invalid built-in receiver',
+      'The receiver type does not support this operation.',
+      '7.Unwrap() applies Unwrap to an integer.',
+      'Check the receiver type. Call Unwrap only on an option or result.'
+    );
+    when Codes.CallParentheses: Describe(
+      'Missing call parentheses', 'A built-in operation requires a call.',
+      'Text.Length omits the argument list.', 'Write Text.Length() for a string value.'
+    );
+    when Codes.TypeArity: Describe(
+      'Wrong number of type arguments',
+      'The type argument count must match the declaration.',
+      'Box of (int64, string) gives two arguments to Box of T.',
+      'Write Box of int64 for one parameter. Omit of for a non-generic type.'
+    );
+    when Codes.ConstraintFailure: Describe(
+      'Unsatisfied type constraint',
+      'An explicit or inferred type lacks a required capability.',
+      'Box of string fails when Box of T requires Numeric.',
+      'Use a matching type such as Box of int64. Check the initializer of an inferred argument.'
+    );
+    when Codes.TypeInference: Describe(
+      'Cannot infer type argument',
+      'The available arguments and expected type leave a type parameter unresolved.',
+      'A generic identity routine has no concrete type when used alone.',
+      'Provide an expected type such as const F: function(X: int64): int64 := Identity;'
+    );
+    when Codes.GenericDepth: Describe(
+      'Generic instantiation depth exceeded',
+      'Nested type substitution exceeded the compiler limit.',
+      'Each level replaces T with array of T.',
+      'Check for recursive expansion. Keep the recursive argument stable or simplify the nesting.'
+    );
+    when Codes.RecursiveType: Describe(
+      'Invalid recursive type',
+      'The type expansion cannot produce a finite value layout.',
+      'A record contains itself directly.',
+      'Break the direct cycle. Use a collection such as Children: array of Node; for child nodes.'
+    );
+    when Codes.ArrayLength: Describe(
+      'Invalid fixed array length',
+      'A fixed array needs a positive constant length and the matching number of elements.',
+      'An array of int64 length 2 cannot hold the literal [1].',
+      'Use a positive int64 constant and supply the exact length, for example [1, 2].'
+    );
+    when Codes.Subrange: Describe(
+      'Invalid subrange', 'A subrange needs an int64 base and ordered constant bounds.',
+      'int64 range 10..2 reverses the bounds.', 'Write type Small = int64 range 2..10;'
+    );
+    when Codes.ConstraintDeclaration: Describe(
+      'Invalid constraint declaration',
+      'A constraint clause must name a constraint and provide the required members.',
+      'where T: int64 names a concrete type.',
+      'Use where T: Numeric to require numeric operations. Check each required method signature.'
+    );
+    when Codes.DictionaryKey: Describe(
+      'Invalid dictionary key',
+      'Keys must be Equatable and cannot contain resources or callable values.',
+      'A function value cannot serve as a dictionary key.',
+      'Use a stable value such as dict of string to int64.'
+    );
+    when Codes.MissingReturn: Describe(
+      'Missing return path',
+      'A function can finish without producing a value.',
+      'Only the true branch returns.',
+      'Return a value on every reachable path. Add a final return after the conditional if appropriate.'
+    );
+    when Codes.ReturnValue: Describe(
+      'Invalid return value',
+      'A function returns a value. A procedure returns without one.',
+      'return; supplies no value in an int64 function.',
+      'Write return 0; in that function or return; in a procedure.'
+    );
+    when Codes.ProcedureValue: Describe(
+      'Procedure used as a value',
+      'A procedure call has no result.',
+      'const N: int64 := Reset(); expects Reset to return a number.',
+      'Call Reset(); as a statement or use a function that returns int64.'
+    );
+    when Codes.ConversionSyntax: Describe(
+      'Invalid conversion syntax',
+      'A type name cannot act as a conversion function.',
+      'int64(Value) uses call syntax.',
+      'Write cast Value as int64 and check the permitted conversion range.'
+    );
+    when Codes.NotCallable: Describe(
+      'Value is not callable',
+      'The expression before the parentheses has no callable type.',
+      'Count() tries to call an integer binding.',
+      'Use Count to read the value or select a function.'
+    );
+    when Codes.LogicalGrouping: Describe(
+      'Mixed logical operators',
+      'Combining different logical operators requires explicit grouping.',
+      'A and B or C leaves the grouping implicit.',
+      'Choose (A and B) or C or write A and (B or C) for the other grouping.'
+    );
+    when Codes.ShiftCount: Describe(
+      'Invalid shift count',
+      'The count must be smaller than the integer width.',
+      'A shift of 8 is outside the width of uint8.',
+      'Use a count from 0 to 7 for uint8 or widen the operand first.'
+    );
+    when Codes.LoopOperand: Describe(
+      'Invalid loop operand',
+      'A counted loop needs an integer or subrange. An iteration needs an iterable value.',
+      'A boolean cannot be a counted loop index.',
+      'Use for I: int64 := 0 to 9 do or iterate over an array with for Item: int64 in Items do.'
+    );
+    when Codes.LoopControl: Describe(
+      'Loop control outside a loop',
+      'There is no enclosing loop for this statement.',
+      'break; inside an isolated if has no loop to exit.',
+      'Use break or continue inside a loop. Use return to leave a routine.'
+    );
+    when Codes.NotWritable: Describe(
+      'Storage is not writable',
+      'An assignment or var argument requires writable storage.',
+      'const N: int64 := 0; cannot be updated with N := 1;',
+      'Use var N: int64 := 0; if the binding must change.'
+    );
+    when Codes.UnusedResult: Describe(
+      'Unused function result',
+      'A function call cannot silently discard its result.',
+      'ReadCount(); ignores a returned value.',
+      'Use the result or write discard ReadCount(); to ignore it explicitly.'
+    );
+    when Codes.CharLiteral: Describe(
+      'Invalid character literal',
+      'A char holds exactly one Unicode scalar.',
+      'The literal ''ab'' has two scalars.',
+      'Use ''a'' for a char or declare a string for multiple scalars.'
+    );
+    when Codes.PatternBinding: Describe(
+      'Invalid pattern binding',
+      'The binding must match its subject and the arm must allow bindings.',
+      'An is test cannot introduce a local binding.',
+      'Bind the payload in a case arm, for example when Some(const N: int64): discard N;'
+    );
+    when Codes.PatternSubject: Describe(
+      'Invalid pattern subject', 'The subject type does not support case or is.',
+      'A record cannot act as the selector.', 'Select a supported field such as an enum or integer.'
+    );
+    when Codes.CoveredLabel: Describe(
+      'Covered case label',
+      'An earlier arm already handles this label.',
+      'Two unguarded arms match the same integer.',
+      'Remove the repeated label or narrow the earlier range.'
+    );
+    when Codes.BranchCoverage: Describe(
+      'Invalid branch coverage',
+      'The branches omit a required path or include an invalid fallback.',
+      'An option case handles Some but omits None.',
+      'List every variant explicitly for a tagged type. Add else only when the selector requires it.'
+    );
+    when Codes.PatternLabel: Describe(
+      'Invalid pattern label',
+      'The label or payload does not match the selector.',
+      'Some is not a result variant.',
+      'Match an option with Some and None. Match a result with Ok and Error.'
+    );
+    when Codes.ResourceVar: Describe(
+      'Resource passed by var',
+      'A writable parameter cannot take ownership of a resource.',
+      'var File: Reader attempts to expose a resource as writable storage.',
+      'Pass a borrowed resource as a value parameter. Keep its owner in scope.'
+    );
+    when Codes.ClosureCapture: Describe(
+      'Invalid closure capture',
+      'A closure captures mutable state or a nonescaping callback can outlive its call.',
+      'A callback reads an outer counter that changes.',
+      'Capture an immutable snapshot or declare a stored callback parameter as escaping.'
+    );
+    when Codes.BorrowConflict: Describe(
+      'Overlapping borrows',
+      'An exclusive argument overlaps a later read or write.',
+      'Update(var Count, Count) reads Count while it is borrowed.',
+      'Save const Old: int64 := Count; before Update(var Count, Old);'
+    );
+    when Codes.ExplicitRelease: Describe(
+      'Explicit release call',
+      'Scope cleanup owns the release operation.',
+      'A direct call to a release procedure would repeat cleanup.',
+      'Use a using const binding and let its scope close the resource.'
+    );
+    when Codes.ResourceCopy: Describe(
+      'Invalid resource copy or move',
+      'The expression copies an owned value or moves a borrowed resource.',
+      'Copying an owned field would create two owners.',
+      'Borrow the resource for a call or construct a fresh value for a new owner.'
+    );
+    when Codes.OwnedPayload: Describe(
+      'Owned pattern payload', 'A pattern cannot copy an owned payload into a binding.',
+      'Binding an owned value in Some would copy it.', 'Use Some(_) when only the variant matters.'
+    );
+    when Codes.ResourceLifetime: Describe(
+      'Invalid resource lifetime',
+      'The binding or transfer violates the lifetime of an owned value.',
+      'A plain local binding does not schedule resource cleanup.',
+      'Use using const for a fresh owner. Keep borrowed values inside the owning scope.'
+    );
+    when Codes.ParallelEffect: Describe(
+      'Forbidden parallel effect',
+      'A worker can reach a restricted operation or mutable global.',
+      'An array.GenerateParallel callback reads a mutable global.',
+      'Pass immutable data to workers. Move restricted operations outside the parallel computation.'
+    );
+    when Codes.IndirectGenerator: Describe(
+      'Indirect parallel generator',
+      'The compiler must inspect the Item callback at the call site.',
+      'Saving array.GenerateParallel in a variable hides the callback.',
+      'Call array.GenerateParallel(Count, Item) directly.'
+    );
+    when Codes.ParallelCycle: Describe(
+      'Parallel dependency cycle', 'The displayed chain of initializers depends on itself.',
+      'A needs B and B needs A.', 'Compute one input independently before the parallel block.'
+    );
+    when Codes.ContractIo: Describe(
+      'Host operation in contract',
+      'A contract must not perform host I/O.',
+      'A precondition reads a file.',
+      'Read the file before the call. Check a value parameter in requires.'
+    );
+    when Codes.ContractResult: Describe(
+      'Procedure result in contract',
+      'A procedure has no return value to bind in ensures.',
+      'A procedure names a result in its postcondition.',
+      'Check a parameter directly or declare a function with a return type.'
+    );
+    when Codes.ParallelCapture: Describe(
+      'Invalid parallel capture',
+      'An initializer captures a mutable binding or resource.',
+      'A worker reads an outer var counter.',
+      'Create an immutable value before the block. Keep resources in the owning scope.'
+    );
+    when Codes.AnnotationArgument: Describe(
+      'Invalid annotation argument',
+      'The argument must be a supported literal of the declared type.',
+      'An integer cannot initialize a string element.',
+      'Use a matching literal such as @Test.Fact(Name := ''Zero is neutral'').'
+    );
+    when Codes.UnknownElement: Describe(
+      'Unknown annotation element',
+      'The annotation has no element with this name.',
+      '@Test.Fact(Nmae := ''Zero'') misspells Name.',
+      'Use @Test.Fact(Name := ''Zero'') and check the declared spelling.'
+    );
+    when Codes.DuplicateAnnotation: Describe(
+      'Duplicate annotation or element',
+      'The declaration or argument list repeats a non-repeatable item.',
+      'A single annotation supplies Name twice.',
+      'Keep one Name argument. Repeat an annotation only if its declaration permits it.'
+    );
+    when Codes.MissingElement: Describe(
+      'Missing annotation element',
+      'A required element has no value or default.',
+      'A marker requires a string field named Label.',
+      'Supply the named literal, for example @Tag(Label := ''Example'').'
+    );
+    when Codes.ArgumentBinding: Describe(
+      'Invalid argument binding target',
+      'BindArguments requires a procedure with value parameters.',
+      'A var parameter cannot receive an inline test argument.',
+      'Use a procedure with parameters such as procedure CheckValue(N: int64);'
+    );
+    when Codes.UnknownAnnotation: Describe(
+      'Unknown annotation type',
+      'The name does not resolve to an annotation declaration.',
+      'A routine name appears after @.',
+      'Check the unit alias and annotation name. For tests use @Test.Fact with uses Std.Test as Test;'
+    );
+    when Codes.RuntimeAnnotation: Describe(
+      'Invalid runtime annotation',
+      'The routine violates a runtime entry or signature rule.',
+      'A nested routine carries @Runtime.Routine.',
+      'Keep runtime routines at the top level and use supported value parameters.'
+    );
+    when Codes.ReflectionArgument: Describe(
+      'Invalid reflection argument',
+      'Reflection requires a compatible type descriptor or type literal.',
+      'An integer value cannot identify an annotation type.',
+      'Check the requested operation and supply the declared annotation or callable type.'
+    );
+    when Codes.AnnotationPolicy: Describe(
+      'Invalid annotation policy or target',
+      'The annotation is misplaced or its target list or retention policy is invalid.',
+      'A policy lists the same target twice.',
+      'Check the permitted targets and list each target once.'
+    );
+    when Codes.Library: Describe(
+      'Invalid C library declaration',
+      'A library name, platform mapping or reference is invalid.',
+      'A routine references a library that its unit did not declare.',
+      'Declare the library in the same unit and check its platform file names.'
+    );
+    when Codes.ExternalRoutine: Describe(
+      'Invalid external routine',
+      'An external declaration has an invalid location or annotation.',
+      'A nested procedure declares an external binding.',
+      'Move the binding to the top level and remove incompatible annotations.'
+    );
+    when Codes.Representation: Describe(
+      'Invalid C representation',
+      'The value cannot cross the declared native boundary in this form.',
+      'A C bit-field cannot supply a field address.',
+      'Check the C declaration. Match its layout, pointer types and passing modes.'
+    );
+    when Codes.NativeOperation: Describe(
+      'Invalid C operation',
+      'The operation requires a library declaration or a specific C operand.',
+      'A unit performs a raw C operation without declaring a library.',
+      'Keep raw operations in the binding unit. Check each operand against its C type.'
+    );
+    when Codes.Callback: Describe(
+      'Invalid C callback',
+      'The callback target must match the expected C function pointer.',
+      'A closure captures local state and cannot serve as a C callback.',
+      'Use a named top-level routine or static record method with the exact signature.'
+    );
+    else '';
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,34 @@
+// [Documentation](../../../README.md#io)
+
+program DirectoryChanges;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Path;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Fs.Watch as Watch;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'watch-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  using const Changes: Watch.Handle := Watch.Open(Root).Unwrap();
+  var Baseline: Watch.TreeState := Watch.Snapshot(Root, false, 16).Unwrap();
+
+  const Added: string := Path.Join(Root, 'notes.txt', Path.NativeStyle());
+  discard File.WriteText(Added, 'New notes').Unwrap();
+  const Detected: array of Watch.Change := Watch.WaitChanges(Changes, var Baseline, 1000).Unwrap();
+
+  for Change: Watch.Change in Detected do
+    Console.WriteLn('Changed: ' + Change.RelativePath);
+  end for;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

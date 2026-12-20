@@ -1,0 +1,191 @@
+// [Documentation](../../../../../docs/pascal/program-structure/documentation-examples.md#widget-coverage)
+
+unit Tests.Fpas.Compiler.Conformance.Documentation.Widgets;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+uses Tests.Fpas.Compiler.Conformance.Documentation.Contexts as Contexts;
+uses Tests.Fpas.Compiler.Conformance.Documentation.Fences as Fences;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Constructors(Host: string): array of string;
+begin
+  const Path: string := Harness.Join(
+    Harness.Repository(),
+    'src/fpas/std/ui/' + Host + '/views.fpas'
+  );
+  const Parsed: Pool.SyntaxFile := Parser.ParseFile(
+    Directives.Read(Path, File.ReadBytes(Path).Unwrap())
+  );
+  Assert.Equal(0, Parsed.ParseDiagnostics.Length());
+  var Names: array of string := [];
+  var Id: int64 := Pool.Read(Parsed.Tree, Parsed.Root).FirstChild;
+  while Id >= 0 do
+    const Decl: Nodes.Node := Pool.Read(Parsed.Tree, Id);
+    if Decl.Exported and (Decl.Tag = Nodes.Kind.EnumType) and (Decl.Name = 'View') then
+      var Member: int64 := Decl.FirstChild;
+      while Member >= 0 do
+        const Part: Nodes.Node := Pool.Read(Parsed.Tree, Member);
+        if Part.Tag = Nodes.Kind.Variant then
+          Names := Names + [Part.Name];
+        end if;
+
+        Member := Part.NextSibling;
+      end while;
+    end if;
+
+    Id := Decl.NextSibling;
+  end while;
+
+  Assert.IsTrue(Names.Length() > 0);
+  return Names;
+end function;
+
+procedure CheckImage(Root: string; Path: string; Page: string);
+begin
+  for Line: string in Strings.Split(Page, #10) do
+    if not Strings.StartsWith(Line, '![') then
+      continue;
+    end if;
+
+    case Strings.SplitOnce(Line, '](../images/') of
+      when Some(const Image: Strings.SplitResult):
+        const Asset: string := Strings.SplitOnce(Image.After, ')').Unwrap().Before;
+        const FileName: string := Harness.Join(Root, 'images/' + Asset);
+        case File.ReadBytes(FileName) of
+          when Ok(const Data: array of uint8) if Data.Length() > 0:
+            return;
+          when Ok(_), Error(_):
+            Assert.Fail(Path + ' needs a nonempty image at ' + FileName);
+        end case;
+      when None:
+        null;
+    end case;
+  end for;
+
+  Assert.Fail(Path + ' needs a widget image');
+end procedure;
+
+procedure CheckPage(Host: string; Name: string; Root: string; Inventory: string; Index: string);
+begin
+  const Link: string := 'widgets/' + Strings.LowerAscii(Name) + '.md';
+  const Path: string := Harness.Join(Root, Link);
+  Assert.ContainsText('[' + Name + '](' + Host + '/' + Link + ')', Inventory);
+  Assert.ContainsText('[' + Name + '](' + Link + ')', Index);
+  const Page: string := File.ReadText(Path).Unwrap();
+  CheckImage(Root, Path, Page);
+  for Block: Fences.Block in Fences.Read(Page.ToUtf8Bytes()).Unwrap() do
+    var Source: string := Block.Source;
+    if Block.LabelText = 'pascal fragment=' + Host + '-view' then
+      Source := Contexts.Prepare(Host + '-view', Source).Unwrap().Source;
+    elsif not (Block.LabelText in ['pascal', 'pascal run', 'pascal test']) then
+      continue;
+    end if;
+
+    const Parsed: Pool.SyntaxFile := Parser.ParseFile(Directives.Read(Path, Source.ToUtf8Bytes()));
+    for Id: int64 := 0 to Parsed.Tree.Count - 1 do
+      const Part: Nodes.Node := Pool.Read(Parsed.Tree, Id);
+      if (Part.Tag = Nodes.Kind.Member) and (Part.Name = Name) and (Part.FirstChild >= 0) then
+        const Owner: Nodes.Node := Pool.Read(Parsed.Tree, Part.FirstChild);
+        if (Owner.Tag = Nodes.Kind.Name) and (Owner.Name = 'View') then
+          return;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  Assert.Fail(Path + ' needs a Pascal example for View.' + Name);
+end procedure;
+
+procedure CheckEvidence(Link: string; Host: string);
+begin
+  Assert.IsTrue(Strings.StartsWith(Link, '['));
+  const Target: Strings.SplitResult := Strings.SplitOnce(Link, '](../../../../').Unwrap();
+  const Routine: string := Strings.Slice(Target.Before, 1, Target.Before.Length() - 1);
+  const Path: string := Strings.SplitOnce(Target.After, ')').Unwrap().Before;
+  const NativeRoot: string := if Host = 'gui' then
+    'tests/native/gui/'
+  else
+    'tests/fpas/std/ui/tui/'
+  end if;
+  Assert.IsTrue(Strings.StartsWith(Path, NativeRoot));
+  Assert.IsTrue(Strings.EndsWith(Path, '.fpas'));
+  const Source: string := File.ReadText(Harness.Join(Harness.Repository(), Path)).Unwrap();
+  Assert.ContainsText('procedure ' + Routine + '(', Source);
+end procedure;
+
+procedure CheckMatrix(Host: string; Names: array of string; Matrix: string);
+begin
+  var Count: int64 := 0;
+  for Line: string in Strings.Split(Matrix, #10) do
+    if not Strings.StartsWith(Line, '| ' + Host + ' | ') then
+      continue;
+    end if;
+
+    const Cells: array of string := Strings.Split(Line, '|');
+    Assert.Equal(9, Cells.Length());
+    const Decision: string := Strings.Trim(Cells[5]);
+    Assert.IsTrue(Strings.Trim(Cells[3]) <> '');
+    Assert.IsTrue(Strings.Trim(Cells[7]) <> '');
+    Assert.IsTrue(Decision in ['Support', 'Adapt', 'Omit']);
+    if Host = 'gui' then
+      CheckEvidence(Strings.Trim(Cells[4]), Host);
+    else
+      Assert.Equal('Support', Decision);
+      Assert.Equal('—', Strings.Trim(Cells[4]));
+    end if;
+
+    if Decision = 'Omit' then
+      Assert.Equal('—', Strings.Trim(Cells[6]));
+    else
+      CheckEvidence(Strings.Trim(Cells[6]), 'tui');
+    end if;
+
+    Count := Count + 1;
+  end for;
+
+  for Name: string in Names do
+    Assert.ContainsText('| ' + Host + ' | ' + Name + ' | ', Matrix);
+  end for;
+
+  Assert.Equal(Names.Length(), Count);
+end procedure;
+
+procedure CheckHost(Host: string);
+begin
+  const Base: string := Harness.Join(Harness.Repository(), 'docs/pascal/std/ui');
+  const Root: string := Harness.Join(Base, Host);
+  const Inventory: string := File.ReadText(Harness.Join(Base, 'inventory.md')).Unwrap();
+  const Index: string := File.ReadText(Harness.Join(Root, 'README.md')).Unwrap();
+  const Names: array of string := Constructors(Host);
+  CheckMatrix(Host, Names, File.ReadText(Harness.Join(Base, 'behavior.md')).Unwrap());
+  for Name: string in Names do
+    CheckPage(Host, Name, Root, Inventory, Index);
+  end for;
+
+  using const Folder: Dir.Cursor := Dir.Open(Harness.Join(Root, 'widgets')).Unwrap();
+  var Count: int64 := 0;
+  while Dir.NextMatching(Folder, '*.md').Unwrap() is Some(_) do
+    Count := Count + 1;
+  end while;
+
+  Assert.Equal(Names.Length(), Count);
+end procedure;
+
+@Test.Fact
+procedure DocumentationCoversPublicWidgetConstructors();
+begin
+  CheckHost('gui');
+  CheckHost('tui');
+end procedure;
+
+end unit;
+

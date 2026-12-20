@@ -1,0 +1,228 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.StrengthReduction;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Math.Bits as Bits;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.BoundsCheckElimination as Bounds;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+const MaxSigned: uint64 := $7fffffffffffffff;
+
+function Literal(Graph: Ssa.Graph; Defs: Flow.DefTable; Id: int64): option of uint64;
+begin
+  const Root: int64 := Flow.Origin(Graph, Defs, Id);
+  if Flow.HasDef(Defs, Root) then
+    const Step: Ssa.Instruction := Flow.GetDef(Graph, Defs, Root);
+    if (Step.Kind = Op.ConstBits) or ((Step.Kind = Op.LoadConst) and Step.HasBits) then
+      return Some(Step.Bits);
+    end if;
+  end if;
+
+  return None;
+end function;
+
+function Nonnegative(
+  Graph: Ssa.Graph;
+  Defs: Flow.DefTable;
+  Id: int64;
+  var Counters: Mem.Address
+): boolean;
+begin
+  const Root: int64 := Flow.Origin(Graph, Defs, Id);
+  if not Flow.HasDef(Defs, Root) then
+    if Counters = Mem.NullAddress then
+      Counters := Bounds.AscendingCounters(Graph, Defs);
+    end if;
+
+    return Scratch.GetBool(Counters, Root);
+  end if;
+
+  const Step: Ssa.Instruction := Flow.GetDef(Graph, Defs, Root);
+  if Step.Kind = Op.Length then
+    return true;
+  elsif (Step.Kind = Op.ConstBits) or ((Step.Kind = Op.LoadConst) and Step.HasBits) then
+    return Step.Bits <= MaxSigned;
+  elsif Step.Kind = Op.Convert then
+    return Graph.ValueTypes[Step.Inputs[0]] in [Op.TypeUInt8, Op.TypeUInt16, Op.TypeUInt32];
+  elsif Step.Kind = Op.ShiftRight then
+    const Shift: option of uint64 := Literal(Graph, Defs, Step.Inputs[1]);
+    return (Shift is Some(_)) and (Shift.Unwrap() >= 1) and (Shift.Unwrap() < 64);
+  elsif Step.Kind = Op.BitAnd then
+    for Input: int64 in Step.Inputs do
+      const Mask: option of uint64 := Literal(Graph, Defs, Input);
+      if (Mask is Some(_)) and (Mask.Unwrap() <= MaxSigned) then
+        return true;
+      end if;
+    end for;
+  end if;
+
+  return false;
+end function;
+
+function EligibleDivisor(
+  Graph: Ssa.Graph;
+  var Defs: Flow.DefTable;
+  var Counters: Mem.Address;
+  Step: Ssa.Instruction
+): uint64;
+begin
+  if not (Step.Kind in [Op.IntegerDivide, Op.Modulo]) then
+    return 0;
+  end if;
+  const T: uint64 := Graph.ValueTypes[Step.Destination];
+  if not (T in [Op.TypeInt64, Op.TypeUInt64]) then
+    return 0;
+  end if;
+
+  if Defs.Block = Mem.NullAddress then
+    Defs := Flow.BuildDefs(Graph);
+  end if;
+  const Right: option of uint64 := Literal(Graph, Defs, Step.Inputs[1]);
+  if Right is None then
+    return 0;
+  end if;
+  const D: uint64 := Right.Unwrap();
+  if (D = 0) or ((D and (D - 1)) <> 0) then
+    return 0;
+  end if;
+
+  if (T = Op.TypeInt64) and (D <> 1) and ((D > MaxSigned) or not Nonnegative(
+    Graph,
+    Defs,
+    Step.Inputs[0],
+    var Counters
+  ))
+  then
+    return 0;
+  end if;
+
+  return D;
+end function;
+
+// Replace division and remainder by positive powers of two in a verified release graph.
+// Only nonnegative dividends have the same rounding and remainder as shifts and masks.
+public function Optimize(Graph: Ssa.Graph): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  var HasDivMod: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.IntegerDivide) or (Step.Kind = Op.Modulo) then
+        HasDivMod := true;
+        break;
+      end if;
+    end for;
+
+    if HasDivMod then
+      break;
+    end if;
+  end for;
+
+  if not HasDivMod then
+    return Graph;
+  end if;
+
+  const EmptyOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  var Output: Ssa.Graph := Graph;
+  var Defs: Flow.DefTable := Flow.DefTable(Block := Mem.NullAddress, Pos := Mem.NullAddress);
+  var Counters: Mem.Address := Mem.NullAddress;
+  var NextId: int64 := Graph.ValueTypes.Length();
+  var ExtraTypes: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var Changed: boolean := false;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Ops: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    var Rewritten: ArrayList.Buffer of Ssa.Instruction := EmptyOps;
+    var BlockChanged: boolean := false;
+    for I: int64 := 0 to Ops.Length() - 1 do
+      var Step: Ssa.Instruction := Ops[I];
+      const D: uint64 := EligibleDivisor(Graph, var Defs, var Counters, Step);
+      if D = 0 then
+        if BlockChanged then
+          ArrayList.Append(var Rewritten, Step);
+        end if;
+
+        continue;
+      end if;
+
+      if not BlockChanged then
+        for J: int64 := 0 to I - 1 do
+          ArrayList.Append(var Rewritten, Ops[J]);
+        end for;
+
+        BlockChanged := true;
+        Changed := true;
+      end if;
+
+      const Divide: boolean := Step.Kind = Op.IntegerDivide;
+      if D = 1 then
+        if Divide then
+          ArrayList.Append(
+            var Rewritten, Ssa.Instruction(
+              Kind := Op.CopyValue, Destination := Step.Destination,
+              Inputs := [Step.Inputs[0]], Pc := Step.Pc
+            )
+          );
+        else
+          ArrayList.Append(
+            var Rewritten, Ssa.Instruction(
+              Kind := Op.ConstBits, Destination := Step.Destination,
+              HasBits := true, Bits := 0, Pc := Step.Pc
+            )
+          );
+        end if;
+
+        continue;
+      end if;
+
+      // A shared divisor can still be used by other instructions.
+      const Id: int64 := NextId;
+      NextId := NextId + 1;
+      ArrayList.Append(var ExtraTypes, Graph.ValueTypes[Step.Destination]);
+      const Operand: Ssa.Instruction := Ssa.Instruction(
+        Kind := Op.ConstBits, Destination := Id, HasBits := true, Pc := Step.Pc,
+        Bits := if Divide then
+          Bits.TrailingZeros(D)
+        else
+          D - 1
+        end if
+      );
+      Step.Kind := if Divide then
+        Op.ShiftRight
+      else
+        Op.BitAnd
+      end if;
+      Step.Inputs[1] := Id;
+      ArrayList.Append(var Rewritten, Operand);
+      ArrayList.Append(var Rewritten, Step);
+    end for;
+
+    if BlockChanged then
+      Output.Blocks[B].Operations := ArrayList.Finish(Rewritten);
+    end if;
+  end for;
+
+  Flow.FreeDefs(Defs);
+  Scratch.Free(Counters);
+  if not Changed then
+    return Graph;
+  end if;
+
+  const Added: int64 := ArrayList.Length(ExtraTypes);
+  if Added > 0 then
+    Output.ValueTypes := Output.ValueTypes + ArrayList.Finish(ExtraTypes);
+    Output.ValueRoles := Output.ValueRoles + array.CreateFilled(Added, Op.RoleValue);
+    Output.ValueTraced := Output.ValueTraced + array.CreateFilled(Added, false);
+  end if;
+
+  return Dce.Optimize(Output);
+end function;
+
+end unit;
+

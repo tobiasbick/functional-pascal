@@ -1,0 +1,195 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/pickers.md)
+
+unit Gui.PickerChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Selection as Selection;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Wheel(Live: boolean; Expected: array of int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Item: View := View.WheelPicker(
+    'value',
+    ['One', 'Two', 'Three'],
+    2,
+    P.WheelStyle(Loop := true),
+    function(Value: int64): int64 begin
+      return Value;
+    end function
+  );
+  const Tree: View := View.Group(
+    [Mapping.MapView(Item, Lift, 'left'), Mapping.MapView(Item, Lift, 'right')]
+  );
+  var Received: array of int64 := [];
+  for Tick: int64 := 1 to 5 do
+    if (Tick = 3) or (Tick = 4) then
+      Key(Ui, 10, Tick = 3, 0);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    Received := Received + Render.Paint(
+      Ui, Tree, var Buffers, Tick, if Tick = 1 then
+        Some('right/value')
+      else
+        None
+      end if, Live and (Tick >= 3), Some(12.0), []
+    ).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Received);
+end procedure;
+
+// Check wrapped keyboard selection, live resize and invalid picker values.
+public procedure Run();
+begin
+  Wheel(false, [1]);
+  Wheel(true, []);
+  Reject(
+    View.MultiSelect(
+      'value', ['A'], [], P.MultiStyle(), function(Value: array of boolean): int64 begin
+        return 0;
+      end function
+    )
+  );
+  Reject(
+    View.DateRangePicker(
+      'value',
+      P.DateRange(First := Inputs.Date(Year := 2026, Month := 2, Day := 29)),
+      P.RangeStyle(),
+      function(Value: P.DateRange): int64 begin
+        return 0;
+      end function
+    )
+  );
+  Reject(
+    View.RangeCalendar(
+      'value', P.DateRange(), 3, function(Value: P.DateRange): int64 begin
+        return 0;
+      end function
+    )
+  );
+  Reject(
+    View.TimePicker(
+      'value', P.Clock(Hour := 24), P.TimeStyle(), function(Value: P.Clock): int64 begin
+        return 0;
+      end function
+    )
+  );
+  Reject(
+    View.WheelPicker(
+      'value', ['A'], 1, P.WheelStyle(), function(Value: int64): int64 begin
+        return 0;
+      end function
+    )
+  );
+  Reject(
+    View.TimeDial(
+      'value', P.Clock(Minute := 60), 232.0, function(Value: P.Clock): int64 begin
+        return 0;
+      end function
+    )
+  );
+  Reject(
+    View.RulerSlider(
+      'value',
+      99.0,
+      P.RulerStyle(Label := 'Height', Minimum := 120.0, Maximum := 220.0),
+      function(Value: float32): int64 begin
+        return 0;
+      end function
+    )
+  );
+  Reject(
+    View.RulerSlider(
+      'fine',
+      1.0,
+      P.RulerStyle(Label := 'Fine', Minimum := 0.0, Maximum := 100.0, Step := 0.000001),
+      function(Value: float32): int64 begin
+        return 0;
+      end function
+    )
+  );
+  Reject(
+    View.HistogramSlider(
+      'value',
+      [1.0],
+      Selection.Interval(Low := 5.0, High := 3.0),
+      P.HistogramStyle(Label := 'Price', Minimum := 0.0, Maximum := 10.0),
+      function(Value: Selection.Interval): int64 begin
+        return 0;
+      end function
+    )
+  );
+end procedure;
+
+end unit;
+

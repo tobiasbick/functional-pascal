@@ -1,0 +1,143 @@
+# Standard library
+
+The native SDK supplies the `Std` namespace. Give each unit a [`uses` alias](../program-structure/units.md),
+such as `uses Std.Console as Console;`. The compiler loads source units from
+`std/` beside `fpas`. Use `--std-root DIR` to select another directory.
+The [namespace policy](../../specs/std-namespaces.md) defines names and placement.
+Return to the [Pascal handbook](../README.md) for language and compiler topics.
+
+## Choose by task
+
+| Task | Start here |
+| --- | --- |
+| Select a collection or traverse a snapshot | [Collections](collections/README.md), [iterators](collections/iterators.md) |
+| Read a file and parse its contents | [File](io/fs/file.md), [JSON](text/json.md), [numeric parsing](text/parse.md) |
+| Connect programs with a pipeline | [Anonymous streams](io/pipes.md#anonymous-streams), [child stream redirection](process/child.md#stream-redirection) |
+| Fetch data from a web server | [HTTP](net/http.md), [URI references](net/uri.md) |
+| Chat with a local model or embed text | [OpenAI-compatible client](ai/openai.md) |
+| Coordinate workers and isolate shared state | [Tasks](execution/tasks.md), [mailboxes](execution/mailboxes.md), [actors](execution/actors.md) |
+| Choose a random generator | [Reproducible samples](math/random.md), [secure bytes](crypto/random.md) |
+| Convert an instant to local time | [Clocks](time.md), [calendar](time/calendar.md), [time zones](time/zones.md) |
+| Build an interactive application | [Terminal events](console.md#interactive-terminal), [UI handbook](ui/README.md) |
+
+## Find a unit
+
+Run `fpas doc Std` to list the public units in your SDK.
+Run `fpas doc Std.Console` to see a unit's public declarations.
+Use `fpas doc --search ReadText` to find a routine across units.
+
+Build and run the [standard library examples](../../../examples/std/README.md). <!-- repository-only -->
+
+| Unit | Purpose |
+| --- | --- |
+| [Std.Ai.OpenAi](ai/openai.md) | List models, stream chat, request tool calls and structured answers, and embed text |
+| [Std.Bytes](bytes.md) | Build a packed byte buffer |
+| [Std.Collections units](collections/README.md) | Select arrays, views, dictionaries, lists, maps, queues, sets, or trees |
+| [Std.Compress.Gzip](compress/gzip.md) | Compress and decompress RFC 1952 gzip streams in chunks |
+| [Std.Console](console.md) | Standard text output and interactive terminal sessions |
+| [Std.Crypto.Hash](crypto/hash.md) | Compute SHA-256 of bytes or a file |
+| [Std.Crypto.Hmac](crypto/hmac.md) | Authenticate bytes with HMAC-SHA-256 |
+| [Std.Crypto.Random](crypto/random.md) | Read cryptographically secure random bytes |
+| [Std.Encoding.Base64](encoding/base64.md) | Encode and decode Base64 in chunks |
+| [Std.Execution.Actors](execution/actors.md) | Isolate mutable state in scoped stackless actors |
+| [Std.Execution.Dispatchers](execution/dispatchers.md) | Run bound actors on an application-controlled thread |
+| [Std.Execution.Mailboxes](execution/mailboxes.md) | Pass values between tasks through bounded queues |
+| [Std.Execution.Tasks](execution/tasks.md) | Start, cancel, and join tasks in a scope |
+| [Std.Execution.Threads](execution/threads.md) | Run scoped work on explicit OS threads |
+| [Std.Execution.Timers](execution/timers.md) | Wait for elapsed time or defer a cancellable timer |
+| [Std.Interop.C](interop-c.md) | Describe C types and use C memory |
+| [Std.Io.Fs](io/fs.md) | Filesystem metadata and the common I/O error type |
+| [Std.Io.Fs.File](io/fs/file.md) | Read, write, copy, move, and delete files |
+| [Std.Io.Fs.Link](io/fs/link.md) | Read symbolic links and create symbolic or hard links |
+| [Std.Io.Fs.Directory](io/fs/directory.md) | Traverse, filter, copy, rename, and delete directory trees |
+| [Std.Io.Fs.Path](io/fs/path.md) | Manipulate POSIX and Windows paths and resolve native paths |
+| [Std.Io.Fs.Resolve](io/fs/resolve.md) | Resolve destinations that do not yet exist |
+| [Std.Io.Fs.Temp](io/fs/temp.md) | Create temporary files and directories with scoped cleanup |
+| [Std.Io.Fs.Watch](io/fs/watch.md) | Watch a directory or compare snapshots of its tree |
+| [Std.Io.Streams](io/streams.md) | Open standard streams and read UTF-8 lines from files or pipes |
+| [Std.Io.Pipes](io/pipes.md) | Transfer bytes between local processes |
+| [Std.Math](math.md) | Calculate with real numbers |
+| [Std.Math.Bits](math/bits.md) | Count, rotate and reverse bits in a 64-bit word |
+| [Std.Math.Complex](math/complex.md) | Complex arithmetic, polar coordinates, powers and trigonometry |
+| [Std.Math.Integer](math/integer.md) | Choose checked or wrapping integer arithmetic |
+| [Std.Math.Random](math/random.md) | Generate reproducible samples from a seed |
+| [Std.Memory](memory.md) | Weak references that do not keep their targets alive |
+| [Std.Net.Dns](net/dns.md) | Resolve host names to IP addresses with the system resolver |
+| [Std.Net.Http](net/http.md) | Send HTTP and HTTPS requests with bounded buffering or streaming |
+| [Std.Net.Http.Multipart](net/http/multipart.md) | Stream form fields and files |
+| [Std.Net.Http.Server](net/http/server.md) | Receive HTTP/1.1 requests and signed callbacks |
+| [Std.Net.Http.Sse](net/http/sse.md) | Decode server-sent events |
+| [Std.Net.WebSocket](net/websocket.md) | Exchange bounded text and binary messages over ws and wss |
+| [Std.Net.Sockets](net/sockets.md) | Exchange TCP bytes and UDP datagrams |
+| [Std.Net.Tls](net/tls.md) | Connect to or accept a TLS peer |
+| [Std.Net.Uri](net/uri.md) | Parse URI references and resolve relative links |
+| [Std.Net.Uri.Paths](net/uri.md#resolve-a-relative-reference) | Merge URI paths and remove dot segments |
+| [Std.Net.Uri.Syntax](net/uri.md#check-a-component) | Validate URI components, schemes and IP literals |
+| [Std.Process](process.md) | Arguments, environment variables, platform, executable path, and exit status |
+| [Std.Process.Child](process/child.md) | Start, stop, observe, and collect child processes |
+| [Std.Process.CommandLine](process/commandline.md) | Command-line parsing and generated help |
+| [Std.Process.Signals](process/signals.md) | Subscribe to the current process's termination requests |
+| [Std.Reflection](reflection.md) | Type and member descriptors, annotation policies and lookup |
+| [Std.Test](test.md) | Test annotations, typed cases, and discovery |
+| [Std.Test.Assert](test/assert.md) | Typed assertions and structured failures |
+| [Std.Test.Gui](ui/gui/testing.md) | Step through a view with or without a window and inspect messages and layout |
+| [Std.Test.Gui.Window](ui/gui/testing.md#os-window-tests) | Check OS input, focus and window events |
+| [Std.Test.Terminal](../program-structure/terminal-testing.md) | Drive a child in a pseudoterminal and assert its screen |
+| [Std.Text.Builder](text/builder.md) | Incremental string assembly |
+| [Std.Text.Format](text/format.md) | Format indexed messages, integers, binary floats, and decimal values |
+| [Std.Text.Json](text/json.md) | Parse, query, and write UTF-8 JSON |
+| [Std.Text.Json.Lines](text/json/lines.md) | Read and write individual JSON records |
+| [Std.Text.Json.Schema](text/json/schema.md) | Parse, compile, and validate JSON Schema Draft 2020-12 documents |
+| [Std.Text.Json.Schema.Builder](text/json/schema.md#building-schemas) | Construct JSON Schema Draft 2020-12 documents from typed builders |
+| [Std.Text.Json.Writer](text/json.md#writing) | Build JSON values and serialize them as compact text |
+| [Std.Text.Parse](text/parse.md) | Parse Boolean and numeric text at all supported widths |
+| [Std.Text.Regex](text/regex.md) | Compile Unicode patterns, capture matches, split, and replace |
+| [Std.Text.Strings](text/strings.md) | Search, split, join, and transform UTF-8 text |
+| [Std.Text.Unicode](text/unicode.md) | Normalize and case-fold text, and identify grapheme boundaries |
+| [Std.Text.Utf8](text/utf8.md) | Checked UTF-8 decoding |
+| [Std.Time](time.md) | Read clocks and calculate absolute instants and elapsed durations |
+| [Std.Time.Calendar](time/calendar.md) | Work with Gregorian dates, civil times, and ISO weeks |
+| [Std.Time.Zones](time/zones.md) | Apply IANA and system time zones and read RFC 3339 timestamps |
+| [Std.Ui.Tui](ui/tui.md) | Draw styled terminal rows and clip by display cells |
+| [Std.Ui.Tui.Views](ui/tui/layout.md) | Describe rows, columns, boxes, text, buttons and links |
+| [Std.Ui.Tui.Editor](ui/tui/editor.md) | Edit one or more lines of text and select complete graphemes |
+| [Std.Ui.Tui.Frames](ui/tui/frames.md) | Render a terminal view, route button input, and present cells |
+| [Std.Ui.Tui.Host](ui/tui/host.md) | Run an interactive MVU terminal application |
+| [Std.Ui.Tui.Headless](ui/tui/host.md#headless-sessions) | Drive an MVU terminal session without a live terminal |
+| [Std.Ui.Mvu](ui/mvu.md) | Drive application updates and deferred work from a host |
+| [Std.Ui.Mvu.Composition](ui/mvu/composition.md) | Connect a child update to a parent session |
+| [Std.Ui.Mvu.Runner](ui/mvu/runner.md) | Execute MVU commands and subscriptions in a task scope |
+| [Std.Ui.Gui](ui/gui/host.md) | Open a CUI window and host a desktop MVU session |
+| [Std.Ui.Gui.Actions](ui/gui/actions.md) | Configure command buttons, reactions and swipe actions |
+| [Std.Ui.Gui.Ai](ui/gui/ai.md) | Describe a conversation, a plan and a message composer |
+| [Std.Ui.Gui.Audio](ui/gui/audio.md) | Configure mixer controls and level meters |
+| [Std.Ui.Gui.Canvas](ui/gui/canvas.md) | Describe toolbars, boards and node graphs |
+| [Std.Ui.Gui.Capture](ui/gui/capture.md) | Accept file drops, profile photos and signatures |
+| [Std.Ui.Gui.Charts](ui/gui/charts.md) | Define chart series, value formats and levels |
+| [Std.Ui.Gui.Code](ui/gui/code.md) | Display source code and inspect JSON trees |
+| [Std.Ui.Gui.Creative](ui/gui/widgets/creative.md) | Edit colors, palettes and output settings |
+| [Std.Ui.Gui.Data](ui/gui/data.md) | Configure tables, trees and lists |
+| [Std.Ui.Gui.Desktop](ui/gui/widgets/desktop.md) | Arrange documents and dock panels, or send window commands |
+| [Std.Ui.Gui.Developer](ui/gui/developer.md) | Inspect traces and graphs, or edit filters and schedules |
+| [Std.Ui.Gui.Disclosure](ui/gui/disclosure.md) | Configure expandable content, images and notifications |
+| [Std.Ui.Gui.Editors](ui/gui/editors.md) | Edit curves, gradients and timelines |
+| [Std.Ui.Gui.Events](ui/gui/subscriptions.md) | Select window events, timers, and close interception |
+| [Std.Ui.Gui.Feedback](ui/gui/feedback.md) | Configure alerts, progress indicators and job states |
+| [Std.Ui.Gui.Files](ui/gui/files.md) | Browse files, edit project trees and enter commands |
+| [Std.Ui.Gui.Grid](ui/gui/grid.md) | Filter and edit rows in a data grid |
+| [Std.Ui.Gui.Icons](ui/gui/navigation.md) | Use glyphs from the desktop host's icon font |
+| [Std.Ui.Gui.Inputs](ui/gui/inputs.md) | Configure labeled editors, lists, dates and colors |
+| [Std.Ui.Gui.Instruments](ui/gui/widgets/instrument.md) | Display measurements, plot samples and edit event times |
+| [Std.Ui.Gui.Layout](ui/gui/layout.md) | Configure CUI containers, scrolling, and split panes |
+| [Std.Ui.Gui.Mapping](ui/gui/views.md#embed-a-child-view) | Translate messages and scope the IDs of a child view |
+| [Std.Ui.Gui.Motion](ui/gui/motion.md) | Configure visual effects and playback controls |
+| [Std.Ui.Gui.Navigation](ui/gui/navigation.md) | Set navigation options, themes, accents, and commands |
+| [Std.Ui.Gui.Pickers](ui/gui/pickers.md) | Select date ranges, times and values on a scale |
+| [Std.Ui.Gui.Planning](ui/gui/planning.md) | Describe boards, schedules and calendars |
+| [Std.Ui.Gui.Selection](ui/gui/selection.md) | Configure checks, radio cards and sliders |
+| [Std.Ui.Gui.Social](ui/gui/social.md) | Display chats, comments and media |
+| [Std.Ui.Gui.Views](ui/gui/views.md) | Describe desktop views and embed child slices |
+
+See [Runtime support](../program-structure/runtime-support.md) for the host implementation.
+
+[Standard workspace](../../../src/fpas/std/std.workspace) · [Core project](../../../src/fpas/std/core.fpasproj)

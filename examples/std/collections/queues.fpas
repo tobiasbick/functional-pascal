@@ -1,0 +1,47 @@
+// [Documentation](../README.md#collections)
+
+program Queues;
+
+uses Std.Collections.ArrayDeque as ArrayDeque;
+uses Std.Collections.PriorityQueue as PriorityQueue;
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+
+function Earlier(Left: int64; Right: int64): boolean;
+begin
+  return Left < Right;
+end function;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  var Requests: ArrayDeque.Queue of string := ArrayDeque.Empty();
+  var Deadlines: PriorityQueue.Queue of int64 := PriorityQueue.Empty(Earlier);
+
+  ArrayDeque.PushBack(var Requests, 'regular request');
+  ArrayDeque.PushFront(var Requests, 'urgent request');
+  PriorityQueue.Push(var Deadlines, 30);
+  PriorityQueue.Push(var Deadlines, 10);
+
+  case ArrayDeque.PopFront(var Requests) of
+    when Some(const Request: string):
+      Console.WriteLn('Next request: ' + Request);
+    when None:
+      Console.WriteLn('No pending requests');
+  end case;
+
+  case PriorityQueue.Pop(var Deadlines) of
+    when Some(const Deadline: int64):
+      Console.WriteLn('Earliest deadline: ' + Format.Int64(Deadline, Format.Radix.Decimal));
+    when None:
+      Console.WriteLn('No deadlines');
+  end case;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

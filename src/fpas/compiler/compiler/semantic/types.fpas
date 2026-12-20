@@ -1,0 +1,440 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types;
+
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Builder as Builder;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Shape of a resolved type. Unknown represents an expression with no established type.
+public type Kind = enum
+  Unknown;
+  VoidValue;
+  BoolValue;
+  TextValue;
+  IntegerValue;
+  FractionValue;
+  ArrayValue;
+  DictionaryValue;
+  OptionValue;
+  ResultValue;
+  ForeignPointer;
+  RecordValue;
+  EnumValue;
+  ErrorValue;
+  DistinctValue;
+  SubrangeValue;
+  OpaqueValue;
+  Callable;
+  TypeParameter;
+  Instance;
+  AddressValue;
+  CharValue;
+  ConstraintValue;
+end enum;
+
+// Constraint required by a generic parameter. Declared names a user-defined constraint that the
+// parameter's symbol lists in its conformances.
+public type Constraint = enum
+  Unconstrained;
+  EqualValue;
+  OrderedValue;
+  NumberValue;
+  PrintValue;
+  ErrorFamily;
+  Declared;
+  IntegralValue;
+end enum;
+
+// An interned type. Type arguments, callable parameter types, and component types use type IDs.
+public type TypeInfo = record
+  // Semantic kind and the canonical scalar name, if applicable.
+  public Tag: Kind;
+  public Name: string := '';
+  // Symbol that declares this type or generic template. -1 means no declaration.
+  public Declaration: int64 := -1;
+  // Component types in declaration order. For a callable, the result is last.
+  public Parts: array of int64 := [];
+  // Declared generic constraint, when this is a type parameter.
+  public Bound: Constraint := Constraint.Unconstrained;
+  // Borrow mode for each callable parameter.
+  public Borrows: array of boolean := [];
+  // Zero-based parameter slots that permit callback storage.
+  public Escaping: array of int64 := [];
+  // Labels visible at a call through this callable type.
+  public ParameterNames: array of string := [];
+  // Constant inclusive subrange bounds, when they can be established.
+  public HasBounds: boolean := false;
+  public Lowest: int64 := 0;
+  public Highest: int64 := 0;
+end record;
+
+// Type IDs are stable within one workspace. ID zero represents an unknown type.
+public type Table = record
+  // Interned shapes in 256-entry pages.
+  public Pages: array of array of TypeInfo := [];
+  public Count: int64 := 0;
+  public Keys: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+  // Scalar IDs follow first-use order within this table.
+  public Scalars: dict of string to int64 := [:];
+end record;
+
+// Unresolved or indeterminate type information.
+public const Pending: int64 := 0;
+
+function Code(Tag: Kind): string;
+begin
+  return case Tag of
+    when Kind.Unknown: '?';
+    when Kind.VoidValue: 'void';
+    when Kind.BoolValue: 'bool';
+    when Kind.TextValue: 'text';
+    when Kind.IntegerValue: 'int';
+    when Kind.FractionValue: 'frac';
+    when Kind.ArrayValue: 'array';
+    when Kind.DictionaryValue: 'dict';
+    when Kind.OptionValue: 'option';
+    when Kind.ResultValue: 'result';
+    when Kind.ForeignPointer: 'pointer';
+    when Kind.RecordValue: 'record';
+    when Kind.EnumValue: 'enum';
+    when Kind.ErrorValue: 'error';
+    when Kind.DistinctValue: 'distinct';
+    when Kind.SubrangeValue: 'range';
+    when Kind.OpaqueValue: 'opaque';
+    when Kind.Callable: 'call';
+    when Kind.TypeParameter: 'parameter';
+    when Kind.Instance: 'instance';
+    when Kind.AddressValue: 'address';
+    when Kind.CharValue: 'char';
+    when Kind.ConstraintValue: 'constraint';
+  end case;
+end function;
+
+function Key(Shape: TypeInfo): string;
+begin
+  const Prefix: string := Code(Shape.Tag) + ':' + Shape.Name + ':' +
+    (if Shape.Declaration >= 0 then
+    Diagnostics.FormatDecimal(Shape.Declaration)
+  else
+    ''
+  end if);
+  if (Shape.Parts.Length() = 0) and (Shape.Borrows.Length() = 0) and not Shape.HasBounds then
+    return Prefix;
+  end if;
+
+  if (Shape.Parts.Length() = 1) and (Shape.Borrows.Length() = 0) and not Shape.HasBounds then
+    return Prefix + ':' + Diagnostics.FormatDecimal(Shape.Parts[0]);
+  end if;
+  var Text: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Text, Prefix);
+  for Part: int64 in Shape.Parts do
+    Builder.Append(var Text, ':' + Diagnostics.FormatDecimal(Part));
+  end for;
+
+  for Mutable: boolean in Shape.Borrows do
+    Builder.Append(
+      var Text, if Mutable then
+        'v'
+      else
+        'c'
+      end if
+    );
+  end for;
+
+  for Slot: int64 in Shape.Escaping do
+    Builder.Append(var Text, 'e' + Diagnostics.FormatDecimal(Slot));
+  end for;
+
+  for Name: string in Shape.ParameterNames do
+    Builder.Append(var Text, ':' + Name);
+  end for;
+
+  if Shape.HasBounds then
+    Builder.Append(var Text, ':bounds');
+  end if;
+
+  return Builder.Finish(Text);
+end function;
+
+// Return the name that marks an `array of T length Count` shape.
+public function FixedLengthName(Count: int64): string;
+begin
+  return Diagnostics.FormatDecimal(Count);
+end function;
+
+// Report whether Shape is an array with an explicit length of zero.
+public function FlexibleArray(Shape: TypeInfo): boolean;
+begin
+  return (Shape.Tag = Kind.ArrayValue) and (Shape.Name = '0');
+end function;
+
+// Return the length of a fixed array shape, or zero for a dynamic array or another shape.
+public function FixedLength(Shape: TypeInfo): int64;
+begin
+  if (Shape.Tag <> Kind.ArrayValue) or (Shape.Name = '') then
+    return 0;
+  end if;
+  var Count: int64 := 0;
+  for Digit: uint8 in Shape.Name.ToUtf8Bytes() do
+    Count := Count * 10 + (cast Digit as int64 - 48);
+  end for;
+
+  return Count;
+end function;
+
+const UnknownType: TypeInfo := TypeInfo(Tag := Kind.Unknown);
+const BlankTypePage: array of TypeInfo := array.CreateFilled(256, UnknownType);
+
+// Return the existing or newly added ID for Shape in Store.
+public function Intern(var Store: Table; Shape: TypeInfo): int64;
+begin
+  const Identity: string := Key(Shape);
+  case Maps.TryGet(Store.Keys, Identity) of
+    when Some(const Existing: int64):
+      return Existing;
+    when None:
+      null;
+  end case;
+  const Id: int64 := Store.Count;
+  const Page: int64 := Id shr 8;
+  if Page >= Store.Pages.Length() then
+    Store.Pages := Store.Pages + [BlankTypePage];
+  end if;
+
+  Store.Pages[Page][Id and 255] := Shape;
+  Store.Count := Id + 1;
+  Maps.Set(var Store.Keys, Identity, Id);
+  return Id;
+end function;
+
+// Return the interned shape for Id. Invalid IDs return the unknown shape.
+public function Read(Store: Table; Id: int64): TypeInfo;
+begin
+  if (Id < 0) or (Id >= Store.Count) then
+    return UnknownType;
+  end if;
+
+  return Store.Pages[Id shr 8][Id and 255];
+end function;
+
+// Return an empty type table with the unknown type registered.
+public function Empty(): Table;
+begin
+  var Store: Table := Table();
+  discard Intern(var Store, TypeInfo(Tag := Kind.Unknown));
+  return Store;
+end function;
+
+// Return whether Id denotes a numeric type or numeric-constrained parameter.
+public function IsNumeric(Store: Table; Id: int64): boolean;
+begin
+  const Shape: TypeInfo := Read(Store, Id);
+  return (Shape.Tag = Kind.IntegerValue) or (Shape.Tag = Kind.FractionValue) or (Shape.Tag =
+    Kind.SubrangeValue)
+    or ((Shape.Tag = Kind.TypeParameter) and (Shape.Bound in [
+    Constraint.NumberValue,
+    Constraint.IntegralValue
+  ]));
+end function;
+
+// Built-in scalar capabilities form an implication chain.
+public function CombineBounds(Left: Constraint; Right: Constraint): Constraint;
+begin
+  for Bound: Constraint in [
+    Constraint.ErrorFamily, Constraint.IntegralValue, Constraint.NumberValue,
+    Constraint.OrderedValue, Constraint.EqualValue, Constraint.PrintValue
+  ] do
+    if (Left = Bound) or (Right = Bound) then
+      return Bound;
+    end if;
+  end for;
+
+  return Left;
+end function;
+
+// Return the constraint spelled Name in a generic signature.
+public function ConstraintNamed(Name: string): Constraint;
+begin
+  return case Name of
+    when 'Equatable': Constraint.EqualValue;
+    when 'Comparable': Constraint.OrderedValue;
+    when 'Numeric': Constraint.NumberValue;
+    when 'Integral': Constraint.IntegralValue;
+    when 'Printable': Constraint.PrintValue;
+    when 'Error': Constraint.ErrorFamily;
+    else Constraint.Unconstrained;
+  end case;
+end function;
+
+// Return whether a known type fulfills the required generic constraint.
+public function Satisfies(Store: Table; Id: int64; Required: Constraint): boolean;
+begin
+  if (Id = Pending) or (Required in [Constraint.Unconstrained, Constraint.Declared]) then
+    return true;
+  end if;
+  const Shape: TypeInfo := Read(Store, Id);
+  if Shape.Tag = Kind.TypeParameter then
+    if (Required = Constraint.NumberValue) and (Shape.Bound = Constraint.IntegralValue) then
+      return true;
+    end if;
+
+    if Shape.Bound = Required then
+      return true;
+    end if;
+
+    if Required = Constraint.EqualValue then
+      return (Shape.Bound = Constraint.OrderedValue) or (Shape.Bound in [
+        Constraint.NumberValue,
+        Constraint.IntegralValue
+      ]);
+    end if;
+
+    if Required = Constraint.OrderedValue then
+      return Shape.Bound in [Constraint.NumberValue, Constraint.IntegralValue];
+    end if;
+
+    return (Required = Constraint.PrintValue)
+      and not (Shape.Bound in [Constraint.Unconstrained, Constraint.Declared]);
+  end if;
+
+  if Required = Constraint.IntegralValue then
+    return Shape.Tag = Kind.IntegerValue;
+  end if;
+
+  if Required = Constraint.NumberValue then
+    return Shape.Tag in [Kind.IntegerValue, Kind.FractionValue];
+  end if;
+
+  if Required = Constraint.ErrorFamily then
+    return Shape.Tag = Kind.ErrorValue;
+  end if;
+
+  if Required = Constraint.OrderedValue then
+    return IsNumeric(
+      Store,
+      Id
+    ) or (Shape.Tag in [
+      Kind.TextValue,
+      Kind.CharValue
+    ]) or (Shape.Tag = Kind.DistinctValue) or (Shape.Tag =
+      Kind.EnumValue);
+  end if;
+
+  return not (Shape.Tag in [Kind.VoidValue, Kind.Callable, Kind.OpaqueValue, Kind.ConstraintValue]);
+end function;
+
+// Compare two shapes. Partial accepts unresolved components.
+function Match(Store: Table; Expected: int64; Actual: int64; Partial: boolean): boolean;
+begin
+  if (Expected = Actual) or (Partial and ((Expected = Pending) or (Actual = Pending))) then
+    return true;
+  end if;
+  const Left: TypeInfo := Read(Store, Expected);
+  const Right: TypeInfo := Read(Store, Actual);
+
+  if (Left.Tag <> Right.Tag) or (Left.Declaration <> Right.Declaration) or (Left.Name <> Right.Name)
+    or (Left.Parts.Length() <> Right.Parts.Length()) or (Left.Borrows <> Right.Borrows)
+    or (Left.Escaping <> Right.Escaping)
+  then
+    return false;
+  end if;
+
+  for Slot: int64 := 0 to Left.Parts.Length() - 1 do
+    if not Match(Store, Left.Parts[Slot], Right.Parts[Slot], Partial) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Test structural type identity. Callable parameter labels do not affect identity.
+public function Same(Store: Table; Expected: int64; Actual: int64): boolean;
+begin
+  return Match(Store, Expected, Actual, false);
+end function;
+
+// Report whether Actual can be used as Expected with the available type information. A whole value
+// converts between int64 and a subrange. A component type must match exactly.
+public function Compatible(Store: Table; Expected: int64; Actual: int64): boolean;
+begin
+  if (Expected = Actual) or (Expected = Pending) or (Actual = Pending) then
+    return true;
+  end if;
+  const Left: TypeInfo := Read(Store, Expected);
+  const Right: TypeInfo := Read(Store, Actual);
+  if (Left.Tag = Kind.SubrangeValue) and (Right.Tag = Kind.IntegerValue) then
+    return Right.Name = 'int64';
+  end if;
+
+  if (Right.Tag = Kind.SubrangeValue) and (Left.Tag = Kind.IntegerValue) then
+    return Left.Name = 'int64';
+  end if;
+
+  return Match(Store, Expected, Actual, true);
+end function;
+
+// Report whether Actual has the type Expected when an unresolved component matches every type.
+public function Unifies(Store: Table; Expected: int64; Actual: int64): boolean;
+begin
+  return Match(Store, Expected, Actual, true);
+end function;
+
+// Report whether Id is unresolved or contains an unresolved component.
+public function Open(Store: Table; Id: int64): boolean;
+begin
+  if Id = Pending then
+    return true;
+  end if;
+
+  for Part: int64 in Read(Store, Id).Parts do
+    if Open(Store, Part) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Report whether Id is a type parameter or contains one.
+public function Generic(Store: Table; Id: int64): boolean;
+begin
+  const Shape: TypeInfo := Read(Store, Id);
+  if Shape.Tag = Kind.TypeParameter then
+    return true;
+  end if;
+
+  for Part: int64 in Shape.Parts do
+    if Generic(Store, Part) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return the structural type kind for syntax Tag, or Unknown for other nodes.
+public function Form(Tag: Nodes.Kind): Kind;
+begin
+  return if Tag = Nodes.Kind.ArrayType then
+    Kind.ArrayValue
+  elsif Tag = Nodes.Kind.DictType then
+    Kind.DictionaryValue
+  elsif Tag = Nodes.Kind.OptionType then
+    Kind.OptionValue
+  elsif Tag = Nodes.Kind.ResultType then
+    Kind.ResultValue
+  elsif Tag = Nodes.Kind.PointerType then
+    Kind.ForeignPointer
+  elsif Tag = Nodes.Kind.CallableType then
+    Kind.Callable
+  else
+    Kind.Unknown
+  end if;
+end function;
+
+end unit;
+

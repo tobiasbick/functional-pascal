@@ -1,0 +1,49 @@
+// [Documentation](../../../../../docs/pascal/std/compress/gzip.md#source)
+
+unit Std.Compress.Gzip.History;
+
+// Up to 32 KiB of plaintext preceding the current DEFLATE chunk.
+public type Window = record
+  // Circular storage of the most recent plaintext bytes.
+  public Data: array of uint8 := [];
+  // Next write position in the circular buffer.
+  public Pos: int64 := 0;
+end record;
+
+// Retain the latest 32 KiB after adding Chunk to Previous.
+public procedure Remember(var Previous: Window; Chunk: array of uint8);
+requires (Previous.Pos >= 0) and (Previous.Pos < 32768) and (Previous.Data.Length() <= 32768);
+ensures (Previous.Pos >= 0) and (Previous.Pos < 32768) and (Previous.Data.Length() <= 32768);
+begin
+  if Chunk.Length() = 0 then
+    return;
+  end if;
+
+  if Chunk.Length() >= 32768 then
+    Previous.Data := Chunk[Chunk.Length() - 32768..Chunk.Length() - 1];
+    Previous.Pos := 0;
+    return;
+  end if;
+
+  if Previous.Data.Length() + Chunk.Length() <= 32768 then
+    Previous.Data := Previous.Data + Chunk;
+    Previous.Pos := Previous.Data.Length() and 32767;
+    return;
+  end if;
+
+  var Pos: int64 := Previous.Pos;
+  for Byte: uint8 in Chunk do
+    if Previous.Data.Length() < 32768 then
+      Previous.Data := Previous.Data + [Byte];
+    else
+      Previous.Data[Pos] := Byte;
+    end if;
+
+    Pos := (Pos + 1) and 32767;
+  end for;
+
+  Previous.Pos := Pos;
+end procedure;
+
+end unit;
+

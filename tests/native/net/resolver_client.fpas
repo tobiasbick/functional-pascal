@@ -1,0 +1,144 @@
+// [Documentation](../../../docs/pascal/program-structure/native-tcp.md#system-resolver)
+
+program ResolverClient;
+
+uses Std.Console as Console;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Net.Dns as Dns;
+uses Std.Net.Http as Http;
+uses Std.Net.Sockets as Net;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+function Lookup(): result of (Http.Response, Http.HttpError);
+begin
+  return Http.Send(Http.Request(Url := 'http://localhost:1/'), [], Http.Options());
+end function;
+
+function CancelLookup(Scope: Tasks.Scope): result of (boolean, Http.HttpError);
+begin
+  const Task: Tasks.Handle of (Http.Response, Http.HttpError) := Tasks.Start(Scope, Lookup);
+  discard Timers.Sleep(Time.FromMilliseconds(100)).Unwrap();
+  if not (Tasks.Poll(Task) is Tasks.Status.Running) then
+    panic('Expected a pending resolver call');
+  end if;
+
+  Tasks.Cancel(Task);
+  return Ok(Tasks.Join(Task) is None);
+end function;
+
+function SlowLookup(): result of (array of string, Dns.DnsError);
+begin
+  return Dns.Resolve('localhost');
+end function;
+
+function SlowWrite(): result of (uint64, Fs.IoError);
+begin
+  return File.WriteText('mixed.txt', 'ok');
+end function;
+
+function Mixed(Scope: Tasks.Scope): result of (boolean, Net.SocketError);
+begin
+  var Pending: array of Tasks.Handle of (array of string, Dns.DnsError) := [];
+  for Index: int64 := 1 to 32 do
+    Pending := Pending + [Tasks.Start(Scope, SlowLookup)];
+  end for;
+  const Writer: Tasks.Handle of (uint64, Fs.IoError) := Tasks.Start(Scope, SlowWrite);
+  discard Timers.Sleep(Time.FromMilliseconds(50)).Unwrap();
+  if not (Tasks.Poll(Writer) is Tasks.Status.Running) then
+    panic('Expected a pending file write');
+  end if;
+
+  if not (Dns.ResolveWithin('localhost', 100) is Error(Dns.DnsError.Limit)) then
+    panic('Expected a full resolver budget');
+  end if;
+
+  const Local: Net.Endpoint := Net.Endpoint(Address := '127.0.0.1', Port := 0);
+  using const Listener: Net.TcpListener := try Net.ListenTcp(Local);
+  const Endpoint: Net.Endpoint := Net.Endpoint(
+    Address := Local.Address,
+    Port := try Net.LocalPort(Listener)
+  );
+  using const Client: Net.TcpStream := try Net.ConnectTcp(Endpoint, 1000);
+  using const Peer: Net.TcpStream := try Net.Accept(Listener, 1000);
+  discard try Net.Write(Client, [7], 1000);
+  if (try Net.Read(Peer, 1, 1000)) <> [cast 7 as uint8] then
+    panic('Missing loopback data');
+  end if;
+
+  if (Tasks.Join(
+    Writer
+  ).Unwrap().Unwrap() <> 2) or (File.ReadText('mixed.txt').Unwrap() <> 'ok')
+  then
+    panic('File work failed during DNS saturation');
+  end if;
+
+  for Job: Tasks.Handle of (array of string, Dns.DnsError) in Pending do
+    Tasks.Cancel(Job);
+    if not (Tasks.Join(Job) is None) then
+      panic('A delayed lookup completed before cancellation');
+    end if;
+  end for;
+
+  // A cancelled lookup still owns its slot until the system call returns.
+  for Attempt: int64 := 1 to 60 do
+    case Dns.ResolveWithin('localhost', 5000) of
+      when Ok(const Addresses: array of string):
+        return Ok(Addresses.Length() > 0);
+      when Error(Dns.DnsError.Limit):
+        discard Timers.Sleep(Time.FromMilliseconds(50)).Unwrap();
+      when Error(_):
+        panic('Fresh lookup failed after cancellation');
+    end case;
+  end for;
+
+  return Ok(false);
+end function;
+
+procedure Check();
+begin
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  const Answer: result of (Http.Response, Http.HttpError) := Http.Send(
+    Http.Request(Url := 'http://localhost:1/'), [], Http.Options(ConnectTimeoutMs := 100)
+  );
+  if Answer <> Error(Http.HttpError.Timeout(Http.Stage.Resolve, Http.Budget.Connect)) then
+    panic('Expected the DNS deadline');
+  end if;
+
+  const LiteralReply: result of (Http.Response, Http.HttpError) := Http.Send(
+    Http.Request(Url := 'http://127.0.0.1:1/'),
+    [],
+    Http.Options(ConnectTimeoutMs := 100, TotalTimeoutMs := Some(300))
+  );
+  if LiteralReply is Error(Http.HttpError.Timeout(Http.Stage.Resolve, _)) then
+    panic('A numeric IPv4 endpoint reached the resolver');
+  end if;
+
+  if not Tasks.Run(CancelLookup, 1).Unwrap() then
+    panic('Expected task cancellation');
+  end if;
+
+  if Time.MonotonicMilliseconds().Unwrap() - Started >= 1500 then
+    panic('Waited for a blocked system lookup');
+  end if;
+
+  Console.WriteLn('ok');
+end procedure;
+
+begin
+  if Process.Arguments().Length() = 0 then
+    Check();
+  else
+    if not Tasks.Run(Mixed, 33).Unwrap() then
+      panic('Resolver slots did not recover');
+    end if;
+
+    Console.WriteLn('ok');
+  end if;
+end;
+
+end program;
+

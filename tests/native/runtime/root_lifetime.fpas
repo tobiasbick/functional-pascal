@@ -1,0 +1,58 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#stack-maps)
+
+program RootLifetime;
+
+type Chunk = record
+  // A managed array reachable via the frame record.
+  public Data: array of uint8;
+end record;
+
+function Inspect(Value: Chunk): int64;
+begin
+  var Total: int64 := 0;
+  for I: int64 := 0 to 3 do
+    const Pad: array of uint8 := array.CreateFilled(1024, cast I as uint8);
+    Total := Total + (cast Value.Data[I] as int64) + (cast Pad[I] as int64);
+  end for;
+
+  return Total;
+end function;
+
+function ReadSlot(var Data: array of uint8): int64;
+begin
+  return cast Data[0] as int64;
+end function;
+
+function Reuse(Flag: boolean; Size: int64): int64;
+begin
+  const Part: Chunk := Chunk(Data := array.CreateFilled(Size, cast 10 as uint8));
+  var Total: int64 := Inspect(Part);
+
+  var Local: array of uint8 := array.CreateFilled(Size, cast 9 as uint8);
+  if Flag then
+    Total := Total + ReadSlot(var Local);
+  else
+    Total := Total - ReadSlot(var Local);
+  end if;
+
+  for I: int64 := 1 to 5 do
+    const Data: array of uint8 := array.CreateFilled(Size, cast I as uint8);
+    Total := Total + (cast Data[I] as int64);
+  end for;
+
+  return Total;
+end function;
+
+begin
+  var Total: int64 := 0;
+  for I: int64 := 1 to 2 do
+    Total := Total + Reuse(I mod 2 = 0, 524288);
+  end for;
+
+  if Total <> 122 then
+    panic('Lost a live array across an ARC commit');
+  end if;
+end;
+
+end program;
+

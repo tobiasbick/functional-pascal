@@ -1,0 +1,493 @@
+// [Documentation](../README.md#tests)
+
+unit Tests.PageUpdates;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Data as D;
+uses Std.Ui.Gui.Desktop as Dsk;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses App.State as Model;
+uses App.Update as AppUpdate;
+uses App.View as Scene;
+uses Pages.Actions.State as ActionsState;
+uses Pages.Buttons.State as ButtonsState;
+uses Pages.Buttons.Update as ButtonsUpdate;
+uses Pages.Capture.State as CaptureState;
+uses Pages.Charts.State as ChartsState;
+uses Pages.Desktop.State as Desk;
+uses Pages.Disclosure.State as DM;
+uses Pages.Display.State as DisplayState;
+uses Pages.Display.View as DataPage;
+uses Pages.Feedback.State as FeedbackState;
+uses Pages.Files.State as Files;
+uses Pages.Inputs.State as InputsState;
+uses Pages.Inputs.View as Inputs;
+uses Pages.Navigation.State as NavigationState;
+uses Pages.Pickers.State as PM;
+uses Pages.Selection.State as SelectionState;
+uses Pages.SmartInputs.State as SmartInputsState;
+uses Shared.People as People;
+
+@Test.Fact
+procedure ButtonEditsStayLocalAndOnlyConfirmationOpensADialog();
+begin
+  const Initial: Model.State := Model.State(Page := 1);
+  const Edit: ButtonsState.Message := ButtonsState.Message.SelectPeriod(2);
+  const Expected: ButtonsState.State := ButtonsUpdate.Update(Initial.Buttons, Edit);
+  const Changed: Model.State := AppUpdate.Update(Initial, Model.Message.Buttons(Edit)).Model;
+  Assert.Equal(Expected, Changed.Buttons);
+  Assert.Equal(Initial.Navigation, Changed.Navigation);
+  Assert.Equal(Initial.Actions, Changed.Actions);
+  Assert.Equal(Model.Overlay.Closed, Changed.Overlay);
+  const Request: Model.Message := Model.Message.Buttons(ButtonsState.Message.ConfirmDelete);
+  const Dialog: Model.State := AppUpdate.Update(Changed, Request).Model;
+  Assert.Equal(Model.Overlay.Confirm, Dialog.Overlay);
+  Assert.Equal(Expected, Dialog.Buttons);
+end procedure;
+
+@Test.Fact
+procedure ButtonStateSurvivesNavigationAndDismissal();
+begin
+  var State: Model.State := Model.State(Page := 1);
+  State := AppUpdate.Update(State, Model.Message.Buttons(ButtonsState.Message.Save(true))).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Buttons(ButtonsState.Message.SelectDisplay(2))
+  ).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Buttons(ButtonsState.Message.SelectPeriod(3))
+  ).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(0)).Model;
+  State := AppUpdate.Update(State, Model.Message.ChooseCommand(1)).Model;
+  Assert.Equal(1, State.Page);
+  Assert.IsTrue(State.Buttons.Saving);
+  Assert.Equal(2, State.Buttons.Display);
+  Assert.Equal(3, State.Buttons.Period);
+  State := AppUpdate.Update(State, Model.Message.Buttons(ButtonsState.Message.Save(false))).Model;
+  Assert.IsFalse(State.Buttons.Saving);
+  State := AppUpdate.Update(State, Model.Message.ConfirmDelete).Model;
+  Assert.IsTrue(State.Overlay = Model.Overlay.Confirm);
+  State := AppUpdate.Update(State, Model.Message.CloseOverlay).Model;
+  Assert.IsTrue(State.Overlay = Model.Overlay.Closed);
+end procedure;
+
+@Test.Fact
+procedure InputEditsSurvivePageChanges();
+begin
+  var State: Model.State := Model.State(Page := 2);
+  Assert.Equal('', Inputs.Validation(''));
+  Assert.Equal('Use 8 or more characters.', Inputs.Validation('1234567'));
+  Assert.Equal('', Inputs.Validation('éééé'));
+  State := AppUpdate.Update(State, Model.Message.Edit(InputsState.Message.Code('418A'))).Model;
+  State := AppUpdate.Update(State, Model.Message.Edit(InputsState.Message.Country(6))).Model;
+  State := AppUpdate.Update(State, Model.Message.Edit(InputsState.Message.Language(8))).Model;
+  State := AppUpdate.Update(State, Model.Message.Edit(InputsState.Message.Seats(0.0))).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(1)).Model;
+  State := AppUpdate.Update(State, Model.Message.ChooseCommand(2)).Model;
+  Assert.Equal(2, State.Page);
+  Assert.Equal('418A', State.Fields.Code);
+  Assert.Equal(6, State.Fields.Country);
+  Assert.Equal(8, State.Fields.Language);
+  Assert.IsTrue(State.Fields.Seats = 0.0);
+end procedure;
+
+@Test.Fact
+procedure SelectionEditsSurvivePageChanges();
+begin
+  var State: Model.State := Model.State(Page := 3);
+  const Original: SelectionState.State := State.Choices;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Choose(SelectionState.Message.Check(1, true))
+  ).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Choose(SelectionState.Message.Check(2, true))
+  ).Model;
+  State := AppUpdate.Update(State, Model.Message.Choose(SelectionState.Message.Frequency(2))).Model;
+  State := AppUpdate.Update(State, Model.Message.Choose(SelectionState.Message.Location(0))).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Choose(SelectionState.Message.Chip(0, false))
+  ).Model;
+  State := AppUpdate.Update(State, Model.Message.Choose(SelectionState.Message.Rate(0))).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(2)).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(3)).Model;
+
+  Assert.IsTrue(Original.Chips[0] and not Original.Checks[1]);
+  Assert.IsTrue(State.Choices.Checks[1] and not State.Choices.Checks[2]);
+  Assert.IsTrue((State.Choices.Plan = 2) and (State.Choices.Place = 0));
+  Assert.IsTrue(not State.Choices.Chips[0] and State.Choices.Chips[2]);
+  Assert.IsTrue(State.Choices.Stars = 0);
+end procedure;
+
+@Test.Fact
+procedure NavigationControlsKeepIndependentValues();
+begin
+  var State: Model.State := Model.State(Page := 4);
+  Assert.Equal(1, State.Navigation.Step);
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Navigation(NavigationState.Message.ChooseTab(1))
+  ).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Navigation(NavigationState.Message.ChoosePill(2))
+  ).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Navigation(NavigationState.Message.ChoosePage(11))
+  ).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Navigation(NavigationState.Message.ChoosePage(12))
+  ).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Navigation(NavigationState.Message.BackStep)
+  ).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Navigation(NavigationState.Message.BackStep)
+  ).Model;
+  Assert.Equal(0, State.Navigation.Step);
+  for Index: int64 := 1 to 4 do
+    State := AppUpdate.Update(
+      State,
+      Model.Message.Navigation(NavigationState.Message.NextStep)
+    ).Model;
+  end for;
+
+  State := AppUpdate.Update(State, Model.Message.SelectPage(0)).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(4)).Model;
+  Assert.Equal(1, State.Navigation.Tab);
+  Assert.Equal(2, State.Navigation.Pill);
+  Assert.Equal(11, State.Navigation.PageIndex);
+  Assert.Equal(3, State.Navigation.Step);
+end procedure;
+
+@Test.Fact
+procedure FeedbackTracksOneUploadAcrossPages();
+begin
+  var State: Model.State := Model.State(Page := 6);
+  Assert.IsTrue(State.Feedback.StorageWarning and (State.Feedback.Upload = F.Status.Idle));
+  Assert.Equal(0, Scene.Subscribe(State).Timers.Length());
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Feedback(FeedbackState.Message.DismissStorage)
+  ).Model;
+  for Expected: F.Status in [F.Status.Success, F.Status.Failed] do
+    State := AppUpdate.Update(
+      State,
+      Model.Message.Feedback(FeedbackState.Message.StartUpload)
+    ).Model;
+    State := AppUpdate.Update(
+      State,
+      Model.Message.Feedback(FeedbackState.Message.StartUpload)
+    ).Model;
+    Assert.IsTrue(State.Feedback.Upload = F.Status.Busy);
+    State := AppUpdate.Update(State, Model.Message.SelectPage(0)).Model;
+    const Timers: array of Events.Timer of Model.Message := Scene.Subscribe(State).Timers;
+    Assert.Equal(1, Timers.Length());
+    Assert.Equal(2000, Timers[0].IntervalMs);
+    State := AppUpdate.Update(State, Timers[0].Tick).Model;
+    State := AppUpdate.Update(State, Timers[0].Tick).Model;
+    State := AppUpdate.Update(State, Model.Message.SelectPage(6)).Model;
+    Assert.IsTrue(State.Feedback.Upload = Expected);
+    Assert.IsFalse(State.Feedback.StorageWarning);
+    Assert.Equal(0, Scene.Subscribe(State).Timers.Length());
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DataDisplayKeepsIdentityAndOrder();
+begin
+  const Original: Model.State := Model.State(Page := 7);
+  const Names: array of int64 := [4, 0, 3, 1, 2];
+  Assert.Equal(Names, DataPage.People(Original.Data.Sort));
+  var State: Model.State := Original;
+  for Change: DisplayState.Message in [
+    DisplayState.Message.SelectPerson(4),
+    DisplayState.Message.SortBy(D.Sort(Column := 2)),
+    DisplayState.Message.Expand(1, false),
+    DisplayState.Message.SelectFile(0),
+    DisplayState.Message.Answer(1, true),
+    DisplayState.Message.Reordered([3, 0, 1, 2, 4])
+  ] do
+    State := AppUpdate.Update(State, Model.Message.DataChanged(Change)).Model;
+  end for;
+
+  State := AppUpdate.Update(State, Model.Message.SelectPage(0)).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(7)).Model;
+  const Roles: array of int64 := [1, 2, 4, 0, 3];
+  Assert.Equal(Roles, DataPage.People(State.Data.Sort));
+  const Statuses: array of int64 := [4, 2, 0, 1, 3];
+  Assert.Equal(Statuses, DataPage.People(D.Sort(Column := 3, Descending := true)));
+  Assert.Equal(4, State.Data.Person);
+  Assert.Equal(0, State.Data.FileIndex);
+  Assert.IsTrue(State.Data.Branches[0] and not State.Data.Branches[1]);
+  Assert.IsTrue(State.Data.Questions[0] and State.Data.Questions[1]);
+  Assert.Equal(3, State.Data.Tasks[0]);
+  Assert.IsTrue(Original.Data.Branches[1] and not Original.Data.Questions[1]);
+  Assert.Equal(0, Original.Data.Tasks[0]);
+end procedure;
+
+@Test.Fact
+procedure StoragePaletteSurvivesNavigation();
+begin
+  var State: Model.State := AppUpdate.Update(Model.State(), Model.Message.ChooseCommand(3)).Model;
+  Assert.IsFalse(State.Charts.Grayscale);
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Charts(ChartsState.Message.SetGrayscale(true))
+  ).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(7)).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(8)).Model;
+  Assert.IsTrue(State.Charts.Grayscale);
+  Assert.IsFalse(
+    AppUpdate.Update(
+      State,
+      Model.Message.Charts(ChartsState.Message.SetGrayscale(false))
+    ).Model.Charts.Grayscale
+  );
+end procedure;
+
+@Test.Fact
+procedure SaveActionsKeepTheirOwnTimer();
+begin
+  var State: Model.State := AppUpdate.Update(Model.State(), Model.Message.SelectPage(9)).Model;
+  State := AppUpdate.Update(State, Model.Message.Actions(ActionsState.Message.BeginSave)).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(6)).Model;
+  State := AppUpdate.Update(State, Model.Message.Feedback(FeedbackState.Message.StartUpload)).Model;
+  Assert.Equal(2, Scene.Subscribe(State).Timers.Length());
+  Assert.Equal(1400, Scene.Subscribe(State).Timers[1].IntervalMs);
+  State := AppUpdate.Update(State, Scene.Subscribe(State).Timers[1].Tick).Model;
+  State := AppUpdate.Update(State, Model.Message.Actions(ActionsState.Message.BeginSave)).Model;
+  Assert.IsTrue(State.Actions.SavePhase = F.Status.Success);
+  Assert.Equal(1600, Scene.Subscribe(State).Timers[1].IntervalMs);
+  State := AppUpdate.Update(State, Scene.Subscribe(State).Timers[1].Tick).Model;
+  Assert.IsTrue(State.Actions.SavePhase = F.Status.Idle);
+  Assert.IsTrue(State.Feedback.Upload = F.Status.Busy);
+  Assert.Equal(1, Scene.Subscribe(State).Timers.Length());
+end procedure;
+
+@Test.Fact
+procedure SmartInputsKeepEditsAndRespectUtf8Capacity();
+begin
+  var S: Model.State := Model.State(Page := 10);
+  S := AppUpdate.Update(S, Model.Message.Smart(SmartInputsState.Message.SetRoadmap('April'))).Model;
+  S := AppUpdate.Update(S, Model.Message.SelectPage(0)).Model;
+  S := AppUpdate.Update(S, Model.Message.SelectPage(10)).Model;
+  Assert.Equal('April', S.Smart.Roadmap);
+  const Pick: Model.Message := Model.Message.Smart(
+    SmartInputsState.Message.SetEmoji(
+      Fields.EmojiChange(State := Fields.EmojiState(Recent := '😀'), Selected := '😀')
+    )
+  );
+  var Text: string := '';
+  for I: int64 := 1 to 155 do
+    Text := Text + 'a';
+  end for;
+
+  S.Smart.ReleaseText := Text + 'b';
+  S := AppUpdate.Update(S, Pick).Model;
+  Assert.Equal(Text + 'b', S.Smart.ReleaseText);
+  Assert.Equal('😀', S.Smart.Emoji.Recent);
+  S.Smart.ReleaseText := Text;
+  Assert.Equal(Text + '😀', AppUpdate.Update(S, Pick).Model.Smart.ReleaseText);
+end procedure;
+
+@Test.Fact
+procedure PickerValuesSurviveNavigation();
+begin
+  var S: Model.State := Model.State(Page := 11);
+  S := AppUpdate.Update(S, Model.Message.Picker(PM.Message.SetStay(S.Pickers.Range))).Model;
+  S := AppUpdate.Update(S, Model.Message.Picker(PM.Message.SetDay(30))).Model;
+  S := AppUpdate.Update(S, Model.Message.SelectPage(0)).Model;
+  S := AppUpdate.Update(S, Model.Message.SelectPage(11)).Model;
+  Assert.Equal(S.Pickers.Range, S.Pickers.Stay);
+  Assert.Equal(30, S.Pickers.Day);
+  Assert.Equal(10, S.Pickers.Month);
+end procedure;
+
+@Test.Fact
+procedure CaptureKeepsOnlyTheMainTargetPath();
+begin
+  var S: Model.State := Model.State(Page := 12);
+  S := AppUpdate.Update(
+    S,
+    Model.Message.Capture(
+      CaptureState.Message.FileAction('files', Cap.Event.Files(['Büro.pdf', 'photo.jpg']))
+    )
+  ).Model;
+  S := AppUpdate.Update(
+    S,
+    Model.Message.Capture(CaptureState.Message.FileAction('files', Cap.Event.Browse))
+  ).Model;
+  S := AppUpdate.Update(
+    S,
+    Model.Message.Capture(CaptureState.Message.FileAction('compact', Cap.Event.Files(['note.txt'])))
+  ).Model;
+  S := AppUpdate.Update(S, Model.Message.SelectPage(0)).Model;
+  S := AppUpdate.Update(S, Model.Message.SelectPage(12)).Model;
+  Assert.Equal('Büro.pdf', S.Capture.LastFile);
+
+  var Path: string := '';
+  for I: int64 := 1 to 254 do
+    Path := Path + 'a';
+  end for;
+
+  S := AppUpdate.Update(
+    S,
+    Model.Message.Capture(
+      CaptureState.Message.FileAction('files', Cap.Event.Files([Path + 'ü.pdf']))
+    )
+  ).Model;
+  Assert.Equal(Path, S.Capture.LastFile);
+end procedure;
+
+@Test.Fact
+procedure DisclosureRetainsIndependentEditsAcrossPages();
+begin
+  const Start: Model.State := Model.State(Page := 13);
+  var S: Model.State := AppUpdate.Update(
+    Start,
+    Model.Message.Disclosure(DM.Message.Banner(false))
+  ).Model;
+  S := AppUpdate.Update(S, Model.Message.Disclosure(DM.Message.Security(true))).Model;
+  S := AppUpdate.Update(S, Model.Message.Disclosure(DM.Message.Key(true))).Model;
+  S := AppUpdate.Update(S, Model.Message.Disclosure(DM.Message.Step(X.StepEvent.Action(1)))).Model;
+  S := AppUpdate.Update(S, Model.Message.SelectPage(0)).Model;
+  S := AppUpdate.Update(S, Model.Message.SelectPage(13)).Model;
+
+  Assert.IsTrue(Start.Disclosure.Banner);
+  Assert.IsFalse(Start.Disclosure.Steps[1].Done);
+  Assert.IsFalse(S.Disclosure.Banner);
+  Assert.IsTrue(S.Disclosure.Billing and S.Disclosure.Security);
+  Assert.IsTrue(S.Disclosure.Key);
+  Assert.IsFalse(S.Disclosure.Photo or S.Disclosure.Spoiler);
+  Assert.IsTrue(S.Disclosure.Steps[1].Done);
+  Assert.IsFalse(S.Disclosure.Steps[2].Done);
+end procedure;
+
+@Test.Fact
+procedure FileTreeRejectsCyclesAndConsoleHandlesLocalCommands();
+begin
+  Assert.Equal(Files.Project, Files.Move(Files.Project, 0, 4));
+  Assert.Equal(Files.Project, Files.Move(Files.Project, -1, 0));
+  Assert.Equal(Files.Project, Files.Move(Files.Project, 2, 1));
+  Assert.Equal('hello' #10, Files.Reply(None, 'echo hello'));
+  Assert.Equal('', Files.Reply(None, 'clear'));
+  const M: Model.State := Model.State();
+  const Reply: Model.State := AppUpdate.Update(
+    M,
+    Model.Message.Files(Files.Action.Listed(Some(['one'])))
+  ).Model;
+  Assert.Equal(M.Files.Output + #27 '[2m> ' #27 '[0mls' #10 'one' #10, Reply.Files.Output);
+end procedure;
+
+@Test.Fact
+procedure DesktopRetainsTabsAndPanelsAcrossPages();
+  function Apply(M: Model.State; E: Dsk.Event): Model.State;
+  begin
+    return AppUpdate.Update(M, Model.Message.Desktop(Desk.Message.Edit(E))).Model;
+  end function;
+
+begin
+  const Initial: Model.State := Model.State();
+  var M: Model.State := AppUpdate.Update(Initial, Model.Message.SelectPage(30)).Model;
+  M := Apply(M, Dsk.Event.Documents(3, 2, 1, 3));
+  Assert.Equal(3, M.Desktop.Tabs.Length());
+  Assert.Equal(2, M.Desktop.Selected);
+  Assert.Equal('tile_cache.c', M.Desktop.Tabs[2].Title);
+  Assert.Equal('tile_cache.c', Initial.Desktop.Tabs[1].Title);
+  M := Apply(M, Dsk.Event.Documents(0, 2, 2, 0));
+  Assert.Equal('README.md', M.Desktop.Tabs[0].Title);
+  M := Apply(M, Dsk.Event.Documents(0, 0, -1, -1));
+  M := Apply(M, Dsk.Event.Documents(0, 0, -1, -1));
+  Assert.Equal(1, M.Desktop.Tabs.Length());
+  M := Apply(M, Dsk.Event.Panel(2, false));
+  M := Apply(M, Dsk.Event.Invoke('bold'));
+  M := Apply(M, Dsk.Event.Invoke('encoding'));
+  M := Apply(M, Dsk.Event.ClearLog);
+  var Groups: array of Dsk.Group := M.Desktop.Properties;
+  Groups[0].Open := false;
+  Groups[1].Rows[3].Current := Dsk.Value.Switch(false);
+  M := Apply(M, Dsk.Event.Properties(Groups));
+  M := AppUpdate.Update(M, Model.Message.SelectPage(0)).Model;
+  M := AppUpdate.Update(M, Model.Message.SelectPage(30)).Model;
+  Assert.IsTrue(not M.Desktop.Panels[2].Open);
+  Assert.IsTrue(not Desk.Active(M.Desktop.Checked, 'bold'));
+  Assert.Equal(1, M.Desktop.Encoding);
+  Assert.IsTrue(M.Desktop.Cleared and not M.Desktop.Properties[0].Open);
+  Assert.IsTrue(M.Desktop.Properties[1].Rows[3].Current is Dsk.Value.Switch(false));
+  M := Apply(M, Dsk.Event.Invoke('reset'));
+  Assert.IsTrue(M.Desktop.Panels[2].Open and M.Desktop.Reset);
+  M := Apply(M, Dsk.Event.ResetDone);
+  Assert.IsTrue(not M.Desktop.Reset);
+  const Small: Events.Viewport := Events.Viewport(Width := 760.0, Height := 820.0);
+  M := AppUpdate.Update(M, Model.Message.ViewportChanged(Small)).Model;
+  Assert.Equal(439.0, M.Desktop.Width);
+  const Drawer: Events.Viewport := Events.Viewport(Width := 759.0, Height := 820.0);
+  M := AppUpdate.Update(M, Model.Message.ViewportChanged(Drawer)).Model;
+  Assert.Equal(727.0, M.Desktop.Width);
+end procedure;
+
+@Test.Fact
+procedure DesktopConsumesWindowReplies();
+begin
+  var M: Model.State := Model.State();
+  const Read: Desk.Message := Desk.Message.Request(Dsk.Request.ReadPlacement);
+  M := AppUpdate.Update(M, Model.Message.Desktop(Read)).Model;
+  const Op: Dsk.Command of Model.Message := Scene.Subscribe(M).WindowCommand.Unwrap();
+  Assert.IsTrue(Op.Operation is Dsk.Request.ReadPlacement);
+  M := AppUpdate.Update(M, Op.Complete(Dsk.Reply.Placement(0, 0, 900, 600, 0, false))).Model;
+  Assert.ContainsText('900 x 600 place chosen by the system', M.Desktop.Placement);
+  Assert.IsTrue(Scene.Subscribe(M).WindowCommand is None);
+  const Paste: Desk.Message := Desk.Message.Request(Dsk.Request.Paste);
+  M := AppUpdate.Update(M, Model.Message.Desktop(Paste)).Model;
+  const ReadText: Dsk.Command of Model.Message := Scene.Subscribe(M).WindowCommand.Unwrap();
+  M := AppUpdate.Update(M, ReadText.Complete(Dsk.Reply.Clipboard('café'))).Model;
+  Assert.Equal('café', M.Desktop.Pasted);
+  Assert.IsTrue(Scene.Subscribe(M).WindowCommand is None);
+end procedure;
+
+@Test.Fact
+procedure DisplaySwatchesStayIndependentOfTheGalleryAccent();
+begin
+  var M: Model.State := Model.State();
+  M := AppUpdate.Update(M, Model.Message.SelectPage(32)).Model;
+  Assert.Equal(Nav.Accent.Neutral, M.Typography.Swatch);
+  M := AppUpdate.Update(M, Model.Message.SelectSwatch(Nav.Accent.Rose)).Model;
+  Assert.Equal(Nav.Accent.Neutral, M.Accent);
+  M := AppUpdate.Update(M, Model.Message.SelectPage(0)).Model;
+  M := AppUpdate.Update(M, Model.Message.SelectAccent(Nav.Accent.Blue)).Model;
+  M := AppUpdate.Update(M, Model.Message.SelectPage(32)).Model;
+  Assert.Equal(Nav.Accent.Rose, M.Typography.Swatch);
+  Assert.Equal(Nav.Accent.Blue, M.Accent);
+end procedure;
+
+@Test.Fact
+procedure TeamSortPreservesNameOrderWithinTeams();
+begin
+  var Data: People.List := People.List(Items := [], Order := []);
+  People.Sort(var Data, 0, false);
+  People.Sort(var Data, 2, true);
+  Assert.Equal(People.Count, Data.Order.Length());
+  for I: int64 := 1 to People.Count - 1 do
+    const A: People.Person := Data.Items[Data.Order[I - 1]];
+    const B: People.Person := Data.Items[Data.Order[I]];
+    Assert.IsTrue(A.Team > B.Team or (A.Team = B.Team and A.Name <= B.Name));
+  end for;
+end procedure;
+
+end unit;
+

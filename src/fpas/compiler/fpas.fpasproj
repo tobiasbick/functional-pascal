@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "fpas",
+  "kind": "program",
+  "entry": "fpas.fpas",
+  "output": "../../../build/compiler/fpas",
+  "namespaces": ["Compiler.Cli.Commands"],
+  "references": [
+    "compiler-analysis.fpasproj",
+    "compiler-cli.fpasproj",
+    "compiler-docs.fpasproj",
+    "compiler-format.fpasproj",
+    "compiler-output.fpasproj",
+    "compiler-refactor.fpasproj",
+    "compiler-run.fpasproj",
+    "compiler-semantic.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-syntax.fpasproj",
+    "compiler-testing.fpasproj",
+    "compiler-workspace.fpasproj"
+  ]
+}

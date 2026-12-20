@@ -1,0 +1,216 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Graph;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Output as Output;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Locate the scheduler state for Index in the node array.
+@Rt.Routine
+public function NodeAt(Nodes: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(Nodes, Index shl cast 5 as uint64);
+end function;
+
+@Rt.Routine
+function DescriptorAt(Graph: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(Graph, Layout.GraphHeaderSize + Index * Layout.GraphNodeSize);
+end function;
+
+@Rt.Routine
+function Relative(Field: Mem.Address): Mem.Address;
+begin
+  const Offset: uint64 := Mem.LoadU64(Field, cast 0 as uint64);
+  const Base: uint64 := Mem.AddressBits(Field);
+  return Mem.AddressFromBits(
+    if Offset < cast 9223372036854775808 as uint64 then
+      Base + Offset
+    else
+      Base - (cast 18446744073709551615 as uint64 - Offset + cast 1 as uint64)
+    end if
+  );
+end function;
+
+@Rt.Routine
+procedure Ready(Group: Mem.Address; Nodes: Mem.Address; Index: uint64);
+begin
+  Mem.StoreU64(NodeAt(Nodes, Index), Layout.NodeNext, Layout.TaskNoNode);
+  if Mem.LoadU64(Group, Layout.GroupReady) = Layout.TaskNoNode then
+    Mem.StoreU64(Group, Layout.GroupReady, Index);
+  else
+    const Tail: uint64 := Mem.LoadU64(Group, Layout.GroupTail);
+    Mem.StoreU64(NodeAt(Nodes, Tail), Layout.NodeNext, Index);
+  end if;
+
+  Mem.StoreU64(Group, Layout.GroupTail, Index);
+end procedure;
+
+// Remove the next ready node from Group. Return NoNode when the queue is empty.
+@Rt.Routine
+public function Pop(Group: Mem.Address; Nodes: Mem.Address): uint64;
+begin
+  const Index: uint64 := Mem.LoadU64(Group, Layout.GroupReady);
+  if Index <> Layout.TaskNoNode then
+    Mem.StoreU64(Group, Layout.GroupReady, Mem.LoadU64(NodeAt(Nodes, Index), Layout.NodeNext));
+  end if;
+
+  return Index;
+end function;
+
+// Build reverse edges and queue nodes whose operands are all caller captures.
+@Rt.Routine
+public procedure Prepare(Group: Mem.Address; Nodes: Mem.Address);
+begin
+  const Graph: Mem.Address := Mem.LoadAddress(Group, Layout.GroupGraph);
+  const Edges: Mem.Address := Mem.LoadAddress(Group, Layout.GroupEdges);
+  const Links: Mem.Address := Mem.LoadAddress(Group, Layout.GroupLinks);
+  const Count: uint64 := Mem.LoadU64(Group, Layout.GroupCount);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    Mem.StoreU64(Nodes, (Index shl cast 5 as uint64) + Layout.NodeDependents, Layout.TaskNoNode);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Index := cast 0 as uint64;
+  while Index < Count do
+    const Node: Mem.Address := NodeAt(Nodes, Index);
+    const Range: uint64 := Mem.LoadU64(DescriptorAt(Graph, Index), Layout.GraphNodeRange);
+    var Edge: uint64 := Range and Layout.TaskLowWord;
+    const Past: uint64 := Edge + (Range shr cast 32 as uint64);
+    var Remaining: uint64 := cast 0 as uint64;
+    while Edge < Past do
+      const Source: uint64 := Mem.LoadU64(Edges, Edge shl cast 3 as uint64);
+      if (Source shr cast 32 as uint64) <> cast 0 as uint64 then
+        const Predecessor: Mem.Address := NodeAt(Nodes, Source and Layout.TaskLowWord);
+        const Link: Mem.Address := Addressing.At(Links, Edge shl cast 4 as uint64);
+        Mem.StoreU64(Link, Layout.DependentDestination, Index);
+        Mem.StoreU64(Link, Layout.DependentNext, Mem.LoadU64(Predecessor, Layout.NodeDependents));
+        Mem.StoreU64(Predecessor, Layout.NodeDependents, Edge);
+        Remaining := Remaining + cast 1 as uint64;
+      end if;
+
+      Edge := Edge + cast 1 as uint64;
+    end while;
+
+    Mem.StoreU64(Node, Layout.NodeRemaining, Remaining);
+    if Remaining = cast 0 as uint64 then
+      Ready(Group, Nodes, Index);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+// Satisfy the outgoing dependencies of a completed node.
+@Rt.Routine
+public procedure Complete(Group: Mem.Address; Nodes: Mem.Address; Node: Mem.Address);
+begin
+  const Links: Mem.Address := Mem.LoadAddress(Group, Layout.GroupLinks);
+  var Edge: uint64 := Mem.LoadU64(Node, Layout.NodeDependents);
+  while Edge <> Layout.TaskNoNode do
+    const Link: Mem.Address := Addressing.At(Links, Edge shl cast 4 as uint64);
+    const Index: uint64 := Mem.LoadU64(Link, Layout.DependentDestination);
+    const Dependent: Mem.Address := NodeAt(Nodes, Index);
+    const Remaining: uint64 := Mem.LoadU64(Dependent, Layout.NodeRemaining) - cast 1 as uint64;
+    Mem.StoreU64(Dependent, Layout.NodeRemaining, Remaining);
+    if Remaining = cast 0 as uint64 then
+      Ready(Group, Nodes, Index);
+    end if;
+
+    Edge := Mem.LoadU64(Link, Layout.DependentNext);
+  end while;
+end procedure;
+
+// Mark nodes transitively blocked by failures, then report them in declaration order.
+@Rt.Routine
+public procedure ReportBlocked(Group: Mem.Address);
+begin
+  const Nodes: Mem.Address := Mem.LoadAddress(Group, Layout.GroupNodes);
+  const Links: Mem.Address := Mem.LoadAddress(Group, Layout.GroupLinks);
+  const Graph: Mem.Address := Mem.LoadAddress(Group, Layout.GroupGraph);
+  const Count: uint64 := Mem.LoadU64(Group, Layout.GroupCount);
+  Mem.StoreU64(Group, Layout.GroupReady, Layout.TaskNoNode);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    if Mem.LoadU64(NodeAt(Nodes, Index), Layout.NodeState) = Layout.TaskStateFailed then
+      Ready(Group, Nodes, Index);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Index := Pop(Group, Nodes);
+  while Index <> Layout.TaskNoNode do
+    var Edge: uint64 := Mem.LoadU64(NodeAt(Nodes, Index), Layout.NodeDependents);
+    while Edge <> Layout.TaskNoNode do
+      const Link: Mem.Address := Addressing.At(Links, Edge shl cast 4 as uint64);
+      const DependentIndex: uint64 := Mem.LoadU64(Link, Layout.DependentDestination);
+      const Dependent: Mem.Address := NodeAt(Nodes, DependentIndex);
+      if Mem.LoadU64(Dependent, Layout.NodeState) = Layout.TaskStatePending then
+        Mem.StoreU64(Dependent, Layout.NodeState, Layout.TaskStateBlocked);
+        Ready(Group, Nodes, DependentIndex);
+      end if;
+
+      Edge := Mem.LoadU64(Link, Layout.DependentNext);
+    end while;
+
+    Index := Pop(Group, Nodes);
+  end while;
+
+  Index := cast 0 as uint64;
+  while Index < Count do
+    if Mem.LoadU64(NodeAt(Nodes, Index), Layout.NodeState) = Layout.TaskStateBlocked then
+      const Descriptor: Mem.Address := DescriptorAt(Graph, Index);
+      const Name: Mem.Address := Relative(Addressing.At(Descriptor, Layout.GraphNodeName));
+      discard Output.WriteError(Mem.Text('Blocked: '), cast 9 as uint64);
+      discard Output.WriteError(Name, Text.TextLength(Name));
+      discard Output.WriteError(Mem.Text(#10), cast 1 as uint64);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+// Fill Task's argument slots and call the machine entry for node Index.
+@Rt.Routine
+public function Run(
+  Task: Mem.Address;
+  Group: Mem.Address;
+  Graph: Mem.Address;
+  Index: uint64
+): uint64;
+begin
+  const Descriptor: Mem.Address := DescriptorAt(Graph, Index);
+  const Range: uint64 := Mem.LoadU64(Descriptor, Layout.GraphNodeRange);
+  const First: uint64 := Range and Layout.TaskLowWord;
+  const Count: uint64 := Range shr cast 32 as uint64;
+  const Edges: Mem.Address := Mem.LoadAddress(Group, Layout.GroupEdges);
+  const Outputs: Mem.Address := Mem.LoadAddress(Group, Layout.GroupOutputs);
+  const Captures: Mem.Address := Mem.LoadAddress(Group, Layout.GroupCaptures);
+  const Args: Mem.Address := Mem.LoadAddress(Task, Layout.TaskArguments);
+  var Argument: uint64 := cast 0 as uint64;
+  while Argument < Count do
+    const Edge: uint64 := Mem.LoadU64(Edges, (First + Argument) shl cast 3 as uint64);
+    const Source: Mem.Address := if (Edge shr cast 32 as uint64) <> cast 0 as uint64 then
+      Outputs
+    else
+      Captures
+    end if;
+    Mem.StoreU64(
+      Args,
+      Argument shl cast 3 as uint64,
+      Mem.LoadU64(Source, (Edge and Layout.TaskLowWord) shl cast 3 as uint64)
+    );
+    Argument := Argument + cast 1 as uint64;
+  end while;
+
+  return Mem.Invoke(Relative(Descriptor), Args, cast 0 as uint64);
+end function;
+
+end unit;
+

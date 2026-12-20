@@ -1,0 +1,254 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/path.md)
+
+program FilesystemPaths;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Resolve as Resolve;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Text.Strings as Strings;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure CheckNativeResolution();
+begin
+  const Rules: Paths.Style := Paths.NativeStyle();
+  const Current: string := Paths.Absolute('.').Unwrap();
+  Check(Paths.IsAbsolute(Current, Rules), 'working directory is absolute');
+  if (Rules = Paths.Style.Windows) and (Current.Length() >= 2) and (Current[1] = ':') then
+    const Drive: string := Strings.Slice(Current, 0, 2);
+    const OnDrive: string := Paths.Absolute(Drive + 'future.txt').Unwrap();
+    Check(
+      Paths.RelativeTo(Current, OnDrive, Rules) = Some('future.txt'),
+      'drive-relative path uses the current directory'
+    );
+    Check(
+      Paths.Absolute(#92'future.txt').Unwrap() = Drive + #92'future.txt',
+      'root-relative path uses the current drive'
+    );
+  end if;
+
+  Check(Paths.Absolute('') is Error(Fs.IoError.InvalidPath), 'absolute rejects an empty path');
+  Check(Paths.Canonical('') is Error(Fs.IoError.InvalidPath), 'canonical rejects an empty path');
+  Check(
+    Paths.Absolute('name'#0'other') is Error(Fs.IoError.InvalidPath),
+    'absolute rejects an embedded NUL'
+  );
+  Check(
+    Paths.Canonical('name'#0'other') is Error(Fs.IoError.InvalidPath),
+    'canonical rejects an embedded NUL'
+  );
+
+  using const Scratch: Native.Temporary := Temp.CreateDirectory('.', 'path-resolution-').Unwrap();
+  const Folder: string := Temp.Path(Scratch).Unwrap();
+  const Future: string := Folder + '/missing/../future-ü.txt';
+  const Planned: string := Paths.Absolute(Future).Unwrap();
+  Check(Paths.IsAbsolute(Planned, Rules), 'absolute works without an existing entry');
+  Check(
+    Paths.RelativeTo(Folder, Planned, Rules) = Some('future-ü.txt'),
+    'absolute folds dot components'
+  );
+  Check(
+    Paths.Canonical(Planned) is Error(Fs.IoError.NotFound),
+    'canonical requires an existing entry'
+  );
+
+  discard File.WriteText(Planned, 'path data').Unwrap();
+  const Resolved: string := Paths.Canonical(Planned).Unwrap();
+  Check(Paths.IsAbsolute(Resolved, Rules), 'canonical returns an absolute native path');
+  Check(
+    File.ReadText(Resolved).Unwrap() = 'path data',
+    'canonical path can be passed to file operations'
+  );
+  const CanonicalFolder: string := Paths.Canonical(Folder).Unwrap();
+  Check(
+    Paths.RelativeTo(CanonicalFolder, Resolved, Rules) = Some('future-ü.txt'),
+    'relative accepts canonical paths'
+  );
+
+  const NameWithColon: string := Folder + '/x:missing';
+  if (Rules = Paths.Style.Posix) or (Paths.Canonical(
+    NameWithColon
+  ) is Error(Fs.IoError.NotFound))
+  then
+    const PlannedWithColon: string := Resolve.Planned(NameWithColon).Unwrap();
+    const Relative: string := if Rules = Paths.Style.Windows then
+      './x:missing'
+    else
+      'x:missing'
+    end if;
+    Check(
+      Paths.RelativeTo(CanonicalFolder, PlannedWithColon, Rules) = Some(Relative),
+      'A planned component containing a colon stays below its resolved parent'
+    );
+  end if;
+end procedure;
+
+procedure CheckDirectoryNames();
+begin
+  using const Scratch: Native.Temporary := Temp.CreateDirectory('.', 'directory-names-').Unwrap();
+  const Folder: string := Temp.Path(Scratch).Unwrap();
+  const Nested: string := Folder + '/Grüße/child/';
+  Check(Dir.List(Folder).Unwrap().Length() = 0, 'an empty directory has no names');
+  Check(Dir.CreateAll(Nested).Unwrap(), 'create a Unicode directory and its parents');
+  Check(Dir.CreateAll(Nested).Unwrap(), 'create-all accepts an existing directory');
+  Check(
+    Dir.Create(Folder + '/Grüße/child') is Error(Fs.IoError.AlreadyExists),
+    'create is exclusive'
+  );
+  Check(Dir.List(Folder).Unwrap() = ['Grüße'], 'listing preserves Unicode and skips dot entries');
+  Check(Dir.List(Nested).Unwrap().Length() = 0, 'listing accepts a trailing separator');
+
+  const Existing: string := Nested + 'file.txt';
+  discard File.WriteText(Existing, 'data').Unwrap();
+  Check(Dir.List(Existing) is Error(Fs.IoError.WrongType), 'a file cannot be listed');
+  Check(
+    Dir.CreateAll(Existing + '/child') is Error(Fs.IoError.WrongType),
+    'a parent must be a directory'
+  );
+  Check(
+    Dir.List(Nested + 'missing') is Error(Fs.IoError.NotFound),
+    'list reports a missing directory'
+  );
+
+  const Digits: string := '0123456789';
+  for Index: int64 := 1 to 40 do
+    const Tens: string := Strings.Slice(Digits, Index div 10, 1);
+    const Ones: string := Strings.Slice(Digits, Index mod 10, 1);
+    discard Dir.Create(Nested + 'listing-entry-' + Tens + Ones).Unwrap();
+  end for;
+  const Names: array of string := Dir.List(Nested).Unwrap();
+  Check(Names.Length() = 41, 'listing grows past the first buffer');
+  Check('listing-entry-40' in Names, 'listing keeps the final name');
+end procedure;
+
+begin
+  const PosixRules: Paths.Style := Paths.Style.Posix;
+  const WindowsRules: Paths.Style := Paths.Style.Windows;
+
+  Check(Paths.Normalize('/a//b/./../c/', PosixRules) = '/a/c', 'POSIX components');
+  Check(Paths.Normalize('/../a', PosixRules) = '/a', 'POSIX root boundary');
+  Check(Paths.Normalize('a/../../b', PosixRules) = '../b', 'relative parent segments');
+  Check(Paths.Normalize('a'#92'b', PosixRules) = 'a'#92'b', 'POSIX backslash in name');
+  Check(Paths.Join('/base', '/child', PosixRules) = '/child', 'absolute POSIX operand');
+  Check(Paths.Parent('/leaf', PosixRules) = '/', 'POSIX root parent');
+  Check(Paths.Parent('leaf', PosixRules) = '', 'relative leaf parent');
+  Check(Paths.Name('', PosixRules) = '', 'empty path name');
+  Check(Paths.Name('/a/über.tar.gz', PosixRules) = 'über.tar.gz', 'Unicode leaf');
+  Check(Paths.Stem('/a/über.tar.gz', PosixRules) = 'über.tar', 'last extension');
+  Check(Paths.Extension('/a/über.tar.gz', PosixRules) = '.gz', 'extension includes dot');
+  Check(
+    Paths.Normalize('/é//東京/./../résumé/', PosixRules) = '/é/résumé',
+    'multibyte dot components'
+  );
+  Check(Paths.Parent('/é/東京/..'#92'📄', PosixRules) = '/é/東京', 'literal POSIX backslash');
+  Check(Paths.Stem('/ä/東京.文書', PosixRules) = '東京', 'multibyte extension boundary');
+  Check(Paths.Extension('/ä/東京.文書', PosixRules) = '.文書', 'multibyte extension');
+  Check(Paths.Extension('/a/.profile', PosixRules) = '', 'leading dot');
+  Check(
+    Paths.RelativeTo('/a/b', '/a/c/d', PosixRules) = Some('../c/d'),
+    'relative POSIX siblings'
+  );
+  Check(Paths.RelativeTo('/a/b', '/a/b/./', PosixRules) = Some('.'), 'same directory');
+  Check(
+    Paths.RelativeTo('a/b', '../c', PosixRules) = Some('../../../c'),
+    'relative inputs share a working directory'
+  );
+  Check(
+    Paths.RelativeTo('../a', 'b', PosixRules) = None,
+    'unknown ancestor has no relative spelling'
+  );
+  Check(Paths.RelativeTo('/a', 'b', PosixRules) = None, 'different root kinds');
+
+  Check(
+    Paths.Normalize('C:'#92'dir'#92'..'#92'file', WindowsRules) = 'C:/file',
+    'Windows separators'
+  );
+  Check(Paths.IsAbsolute('C:'#92'dir', WindowsRules), 'absolute drive path');
+  Check(not Paths.IsAbsolute('C:dir', WindowsRules), 'drive-relative path');
+  Check(not Paths.IsAbsolute(#92'dir', WindowsRules), 'root-relative path');
+  Check(Paths.Parent('D:leaf', WindowsRules) = 'D:', 'drive-relative parent');
+  Check(Paths.Parent('D:/leaf', WindowsRules) = 'D:/', 'drive root parent');
+  Check(Paths.Join('C:', 'leaf', WindowsRules) = 'C:leaf', 'bare drive join');
+  Check(Paths.Join('C:/base', 'c:leaf', WindowsRules) = 'C:/base/leaf', 'same drive join');
+  Check(Paths.Join('C:/base', 'D:leaf', WindowsRules) = 'D:leaf', 'different drive join');
+  Check(Paths.Join('C:/base', '/leaf', WindowsRules) = 'C:/leaf', 'root-relative join');
+  Check(
+    Paths.Join('C:/base', #92#92'höst/東京'#92'leaf', WindowsRules) = '//höst/東京/leaf',
+    'absolute UNC replaces the drive and preserves multibyte names'
+  );
+  Check(
+    Paths.Join('/', 'server/share/leaf', WindowsRules) = '/server/share/leaf',
+    'single root join'
+  );
+  Check(
+    Paths.Normalize(#92#92'host'#92'share'#92'..'#92'leaf', WindowsRules) = '//host/share/leaf',
+    'UNC share root boundary'
+  );
+  Check(Paths.IsAbsolute('//host/share', WindowsRules), 'absolute UNC share');
+  Check(Paths.Parent('//host/share/leaf', WindowsRules) = '//host/share/', 'UNC share parent');
+  Check(Paths.Name('//host/share/', WindowsRules) = '', 'UNC root name');
+  Check(Paths.Join('//host/share/', 'leaf', WindowsRules) = '//host/share/leaf', 'UNC root join');
+  Check(
+    Paths.RelativeTo('C:/base', 'c:/base/sub', WindowsRules) = Some('sub'),
+    'drive letter comparison'
+  );
+  Check(Paths.RelativeTo('C:/base', 'D:/base', WindowsRules) = None, 'different drives');
+  Check(
+    Paths.RelativeTo('C:/Base', 'C:/base/sub', WindowsRules) = Some('../base/sub'),
+    'preserve component case'
+  );
+  Check(
+    Paths.RelativeTo('//host/share/a', '//HOST/SHARE/b', WindowsRules) = Some('../b'),
+    'same UNC share'
+  );
+  Check(
+    Paths.RelativeTo('//host/share/a', '//host/other/b', WindowsRules) = None,
+    'different UNC shares'
+  );
+  Check(
+    Paths.RelativeTo('C:/folder', 'C:/folder/c:stream', WindowsRules) = Some('./c:stream'),
+    'avoid a drive prefix'
+  );
+  Check(
+    Paths.Normalize('//?/UNC/host/share/../leaf', WindowsRules) =
+    #92#92'?'#92'UNC'#92'host'#92'share'#92'leaf', 'verbatim UNC root boundary'
+  );
+  Check(not Paths.IsAbsolute('//?/UNC/host', WindowsRules), 'incomplete verbatim UNC root');
+  Check(not Paths.IsAbsolute('//?/UNC', WindowsRules), 'missing verbatim UNC host');
+  Check(
+    Paths.Parent('//?/UNC/host/share/leaf', WindowsRules) =
+    #92#92'?'#92'UNC'#92'host'#92'share'#92, 'verbatim UNC parent'
+  );
+  Check(
+    Paths.Join('//?/C:/base', '../leaf', WindowsRules) = #92#92'?'#92'C:'#92'leaf',
+    'verbatim join'
+  );
+  Check(
+    Paths.RelativeTo('//host/share/base', '//?/UNC/host/share/base/leaf', WindowsRules) =
+    Some('leaf'), 'verbatim and ordinary UNC paths share a root'
+  );
+  Check(
+    Paths.Normalize('//?/UNC/höst/東京/../résumé', WindowsRules) =
+    #92#92'?'#92'UNC'#92'höst'#92'東京'#92'résumé', 'multibyte verbatim UNC root'
+  );
+  Check(
+    Paths.RelativeTo('//höst/東京/é', '//Höst/東京/é/📄', WindowsRules) = Some('📄'),
+    'volume folding changes ASCII only'
+  );
+  Check(Paths.Name('./C:résumé', WindowsRules) = 'résumé', 'qualified normalized leaf');
+  Check(Paths.Parent('./C:/résumé', WindowsRules) = 'C:/', 'qualified normalized parent');
+  CheckNativeResolution();
+  CheckDirectoryNames();
+end;
+
+end program;
+

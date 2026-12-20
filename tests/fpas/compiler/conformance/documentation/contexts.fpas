@@ -1,0 +1,134 @@
+// [Documentation](../../../../../docs/pascal/program-structure/documentation-examples.md)
+
+unit Tests.Fpas.Compiler.Conformance.Documentation.Contexts;
+
+type Context = record
+  public Imports: string := '';
+  public Declarations: string := '';
+  public Setup: string := '';
+  public Body: boolean := true;
+end record;
+
+const ConsoleImport: string := 'uses Std.Console as Console;'#10#10;
+
+function Lookup(Name: string): option of Context;
+begin
+  return case Name of
+    when 'declarations': Some(Context(Body := false));
+    when 'console-declarations': Some(Context(Imports := ConsoleImport, Body := false));
+    when 'process-declarations': Some(
+      Context(Imports := 'uses Std.Process as Process;'#10#10, Body := false)
+    );
+    when 'body': Some(Context());
+    when 'gui-view': Some(
+      Context(
+        Imports := 'uses Std.Ui.Gui.Actions as A;'#10'uses Std.Ui.Gui.Ai as AI;'#10'uses Std.Ui.Gui.Audio as Au;'#10'uses Std.Ui.Gui.Canvas as Board;'#10'uses Std.Ui.Gui.Capture as Cap;'#10'uses Std.Ui.Gui.Charts as Charts;'#10'uses Std.Ui.Gui.Code as Code;'#10'uses Std.Ui.Gui.Creative as Art;'#10'uses Std.Ui.Gui.Data as D;'#10'uses Std.Ui.Gui.Developer as Dev;'#10'uses Std.Ui.Gui.Disclosure as X;'#10'uses Std.Ui.Gui.Feedback as F;'#10'uses Std.Ui.Gui.Files as Files;'#10'uses Std.Ui.Gui.Grid as G;'#10'uses Std.Ui.Gui.Icons as Icons;'#10'uses Std.Ui.Gui.Inputs as Inputs;'#10
+          'uses Std.Ui.Gui.Instruments as Ins;'#10'uses Std.Ui.Gui.Layout as Layout;'#10'uses Std.Ui.Gui.Motion as Mo;'#10'uses Std.Ui.Gui.Navigation as Nav;'#10
+          'uses Std.Ui.Gui.Pickers as P;'#10'uses Std.Ui.Gui.Planning as Plan;'#10'uses Std.Ui.Gui.Selection as Selection;'#10'uses Std.Ui.Gui.Social as Social;'#10'uses Std.Ui.Gui.Views as Views;'#10#10,
+        Declarations := 'type View = Views.View of string;'#10#10
+      )
+    );
+    when 'tui-view': Some(
+      Context(
+        Imports := 'uses Std.Ui.Tui as Tui;'#10'uses Std.Ui.Tui.Views as Views;'#10#10,
+        Declarations := 'type View = Views.View of string;'#10#10
+      )
+    );
+    when 'score': Some(
+      Context(Imports := ConsoleImport, Setup := '  const Score: int64 := 90;'#10#10)
+    );
+    when 'count': Some(Context(Setup := '  const Count: int64 := 1;'#10#10));
+    when 'total': Some(Context(Setup := '  var Total: int64 := 0;'#10#10));
+    when 'collections': Some(
+      Context(
+        Imports := ConsoleImport,
+        Setup := '  var Total: int64 := 0;'#10'  const Names: array of string := [''Ada''];'#10
+          '  const Scores: dict of string to int64 := [''Ada'': 1];'#10#10
+      )
+    );
+    when 'loop-state': Some(
+      Context(
+        Setup := '  var Remaining: int64 := 2;'#10'  var Step: int64 := 0;'#10
+          '  const Limit: int64 := 3;'#10#10
+      )
+    );
+    when 'parallel-files': Some(
+      Context(
+        Imports := 'uses Std.Io.Fs as Fs;'#10#10,
+        Setup := '  const MapPath: string := ''map.txt'';'#10
+          '  const ConfigPath: string := ''config.txt'';'#10#10
+      )
+    );
+    when 'add': Some(
+      Context(
+        Declarations := 'function Add(Left: int64; Right: int64): int64;'#10
+          'begin'#10'  return Left + Right;'#10'end function;'#10#10
+      )
+    );
+    when 'swap': Some(
+      Context(
+        Declarations := 'procedure Swap(var Left: int64; var Right: int64);'#10
+          'begin'#10'  const Temp: int64 := Left;'#10'  Left := Right;'#10'  Right := Temp;'#10
+          'end procedure;'#10#10,
+        Setup := '  var A: int64 := 1;'#10'  var B: int64 := 2;'#10#10
+      )
+    );
+    when 'packet': Some(
+      Context(
+        Imports := ConsoleImport,
+        Declarations := 'type Packet = enum'#10'  Empty;'#10
+          '  Data(Count: int64; Text: string);'#10'end enum;'#10#10,
+        Setup := '  const PacketValue: Packet := Packet.Empty;'#10#10
+      )
+    );
+    when 'case-code': Some(Context(Setup := '  const Code: int64 := 1;'#10#10));
+    when 'response': Some(
+      Context(
+        Imports := 'uses Std.Console as Console;'#10'uses Std.Io.Fs as Fs;'#10#10,
+        Setup := '  const Response: result of (option of int64, Fs.IoError) := Ok(Some(2));'#10#10
+      )
+    );
+    else None;
+  end case;
+end function;
+
+// A fragment placed inside complete source. LeadingLines counts generated lines before the excerpt.
+public type Example = record
+  // Source supplied to the compiler and formatter.
+  public Source: string;
+  // Number of lines preceding the excerpt.
+  public LeadingLines: int64 := 0;
+end record;
+
+// Wrap a fragment in its named context. Return None if the context name is unknown.
+public function Prepare(Name: string; Source: string): option of Example;
+begin
+  case Lookup(Name) of
+    when None:
+      return None;
+    when Some(const Template: Context):
+      const Heading: string := 'program DocumentationExample;'#10#10 + Template.Imports +
+        Template.Declarations;
+      const Prefix: string := if Template.Body then
+        Heading + 'begin'#10 + Template.Setup
+      else
+        Heading
+      end if;
+      const Suffix: string := if Template.Body then
+        'end;'#10#10'end program;'#10#10
+      else
+        #10'begin'#10'  null;'#10'end;'#10#10'end program;'#10#10
+      end if;
+      var Leading: int64 := 0;
+      for ByteValue: uint8 in Prefix.ToUtf8Bytes() do
+        if ByteValue = 10 then
+          Leading := Leading + 1;
+        end if;
+      end for;
+
+      return Some(Example(Source := Prefix + Source + Suffix, LeadingLines := Leading));
+  end case;
+end function;
+
+end unit;
+

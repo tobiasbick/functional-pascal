@@ -1,0 +1,127 @@
+// [Documentation](../../../../docs/pascal/std/collections/linkedlist.md)
+
+unit Std.Collections.LinkedList;
+
+uses Std.Collections.Iterators as Iterators;
+
+// A list of non-owning values of type T. Copies retain their original links.
+public type List of T = record is Iterators.Iterable of T
+  // First link in the chain, or None when the list is empty.
+  public Head: option of Iterators.Link of T := None;
+  // Number of elements in the chain.
+  public Count: int64 := 0;
+
+  // Read this list from head to tail.
+  public function Iterate(Self: List of T): Iterators.Cursor of T;
+  begin
+    return Iterators.Cursor.Linked(Self.Head);
+  end function;
+end record;
+
+// Return an empty list of values of type T.
+public function Empty of T(): List of T;
+begin
+  return List();
+end function;
+
+// Return the number of values of type T in Items.
+public function Length of T(Items: List of T): int64;
+begin
+  return Items.Count;
+end function;
+
+// Return the first element of type T in Items, or None when empty.
+public function First of T(Items: List of T): option of T;
+begin
+  return case Items.Head of
+    when Some(const Node: Iterators.Link of T): Some(Node.Item);
+    when None: None;
+  end case;
+end function;
+
+// Return the final element of type T in Items, or None when empty.
+public function Last of T(Items: List of T): option of T;
+begin
+  var Pending: option of Iterators.Link of T := Items.Head;
+  while Pending is Some(_) do
+    const Node: Iterators.Link of T := Pending.Unwrap();
+    if Node.Next is None then
+      return Some(Node.Item);
+    end if;
+
+    Pending := Node.Next;
+  end while;
+
+  return None;
+end function;
+
+// Prepend Item of type T to Items.
+public procedure AddFirst of T(var Items: List of T; Item: T);
+begin
+  Items.Head := Some(Iterators.Link(Item := Item, Next := Items.Head));
+  Items.Count := Items.Count + 1;
+end procedure;
+
+// Remove and return the first element of type T, or None when Items is empty.
+public function RemoveFirst of T(var Items: List of T): option of T;
+begin
+  case Items.Head of
+    when Some(const Node: Iterators.Link of T):
+      Items.Head := Node.Next;
+      Items.Count := Items.Count - 1;
+      return Some(Node.Item);
+    when None:
+      return None;
+  end case;
+end function;
+
+// Return the elements of type T in Items in list order.
+public function Values of T(Items: List of T): array of T;
+begin
+  var Output: array of T := [];
+  var Pending: option of Iterators.Link of T := Items.Head;
+  while Pending is Some(_) do
+    const Current: Iterators.Link of T := Pending.Unwrap();
+    Output := Output + [Current.Item];
+    Pending := Current.Next;
+  end while;
+
+  return Output;
+end function;
+
+function Prepend of T(
+  Prefix: array of T;
+  Count: int64;
+  Tail: option of Iterators.Link of T
+): option of Iterators.Link of T;
+begin
+  var Head: option of Iterators.Link of T := Tail;
+  for Index: int64 := Count - 1 downto 0 do
+    Head := Some(Iterators.Link(Item := Prefix[Index], Next := Head));
+  end for;
+
+  return Head;
+end function;
+
+// Append Item of type T to Items. This operation rebuilds the chain.
+public procedure AddLast of T(var Items: List of T; Item: T);
+begin
+  const Prefix: array of T := Values(Items);
+  const Tail: Iterators.Link of T := Iterators.Link(Item := Item, Next := None);
+  Items := List(Head := Prepend(Prefix, Prefix.Length(), Some(Tail)), Count := Prefix.Length() + 1);
+end procedure;
+
+// Remove and return the final element of type T, or None when Items is empty.
+public function RemoveLast of T(var Items: List of T): option of T;
+begin
+  if Items.Count <= 1 then
+    return RemoveFirst(var Items);
+  end if;
+  const Prefix: array of T := Values(Items);
+  const LastIndex: int64 := Prefix.Length() - 1;
+  Items := List(Head := Prepend(Prefix, LastIndex, None), Count := LastIndex);
+  return Some(Prefix[LastIndex]);
+end function;
+
+end unit;
+

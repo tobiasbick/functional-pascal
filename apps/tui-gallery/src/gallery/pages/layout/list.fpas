@@ -1,0 +1,35 @@
+// [Documentation](../../../../README.md#layout)
+
+unit Gallery.Pages.Layout.List;
+
+uses Std.Math.Integer as Int;
+
+// Number of rows inside the scrollable frame.
+public const Visible: int64 := 8;
+
+// Build steps in execution order.
+public const Jobs: array of string := [
+  'Sources', 'Dependencies', 'Formatting', 'Type check', 'Compilation', 'Linking',
+  'Unit tests', 'Integration', 'Examples', 'Manual', 'Packaging', 'Archive'
+];
+
+// Description for each row in Jobs.
+public const Commands: array of string := [
+  'Read source files', 'Resolve packages', 'Check code style', 'Validate types',
+  'Compile modules', 'Link the program', 'Check each unit', 'Test the process',
+  'Build examples', 'Generate reference', 'Collect files', 'Write release'
+];
+
+// Keep First while Row is visible. Otherwise return the smallest scroll that reveals Row.
+public function Reveal(First: int64; Row: int64): int64;
+requires (Row >= 0) and (Row < Jobs.Length());
+ensures (Offset: int64): (Offset >= 0) and (Offset + Visible <= Jobs.Length())
+  and (Offset <= Row) and (Row < Offset + Visible);
+begin
+  const Earliest: int64 := Int.Max(0, Row - Visible + 1);
+  const Latest: int64 := Int.Min(Row, Jobs.Length() - Visible);
+  return Int.Clamp(First, Earliest, Latest);
+end function;
+
+end unit;
+

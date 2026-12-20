@@ -1,0 +1,199 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/voice.md)
+
+unit Std.Ui.Gui.Audio.Voice;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Audio as A;
+uses Std.Ui.Gui.Audio.Native as N;
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Charts.Visualization.Series as S;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Layout.Native as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+function Valid(Data: A.Signal): boolean;
+begin
+  const Count: int64 := Data.Levels.Length();
+  if (Count > 2147483647) or ((Data.Owners.Length() <> 0) and (Data.Owners.Length() <> Count)) then
+    return false;
+  end if;
+
+  for V: float32 in Data.Levels do
+    if not ((V >= -1.0) and (V <= 1.0)) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+procedure Fill(Values: array of float32; Dest: cpointer of float32);
+begin
+  for K: int64 := 0 to Values.Length() - 1 do
+    C.Store(C.Offset(Dest, K), Values[K]);
+  end for;
+end procedure;
+
+function Owners(Values: array of A.Speaker; Dest: cpointer of uint8): option of cpointer of uint8;
+begin
+  if Values.Length() = 0 then
+    return None;
+  end if;
+
+  for K: int64 := 0 to Values.Length() - 1 do
+    C.Store(
+      C.Offset(Dest, K), if Values[K] = A.Speaker.You then
+        0
+      else
+        1
+      end if
+    );
+  end for;
+
+  return Some(Dest);
+end function;
+
+// Draw the strip and propose the new playback fraction on seek.
+public function Wave of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  O: A.Wave
+): option of A.Event;
+begin
+  if not Valid(O.Data) or not S.Nonnegative(O.Pitch) or not S.Nonnegative(O.Step)
+    or ((O.Progress is Some(_)) and (not S.Nonnegative(
+    O.Progress.Unwrap()
+  ) or (O.Progress.Unwrap() > 1.0)))
+  then
+    F.Failure := Some('Invalid voice waveform levels, owners, pitch, step or progress.');
+    return None;
+  end if;
+  const Count: int64 := O.Data.Levels.Length();
+  using const Levels: C.Block of float32 := C.Allocate(Count + 1);
+  using const Who: C.Block of uint8 := C.Allocate(O.Data.Owners.Length() + 1);
+  using const Progress: C.Block of float32 := C.Allocate(1);
+  Fill(O.Data.Levels, Levels.Address());
+  var Style: N.Wave := N.Wave(
+    Clip := O.Clip,
+    Owners := Owners(O.Data.Owners, Who.Address()),
+    Owner := O.Owner,
+    Color := L.Color(O.Color),
+    Pitch := O.Pitch,
+    Step := O.Step,
+    Width := L.Extent(O.Width)
+  );
+  if O.Progress is Some(_) then
+    Progress.Store(0, O.Progress.Unwrap());
+    Style.Progress := Some(Progress.Address());
+  end if;
+
+  if N.DrawWave(F.Ui, Key, Levels.Address(), cast Count as int32, var Style) then
+    return Some(A.Event.Seek(Progress.Load(0)));
+  end if;
+
+  return None;
+end function;
+
+// Return the note's updated playback state when a control changes.
+public function Note of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  O: A.Note
+): option of A.Event;
+begin
+  const P: A.Playback := O.Player;
+  if not Valid(
+    A.Signal(Levels := O.Levels)
+  ) or not S.Nonnegative(
+    O.Duration
+  ) or not S.Nonnegative(P.Position) or (P.Position > O.Duration) or not S.Nonnegative(P.Speed)
+  then
+    F.Failure := Some('Invalid voice note levels, duration, position or speed.');
+    return None;
+  end if;
+
+  using const Levels: C.Block of float32 := C.Allocate(O.Levels.Length() + 1);
+  Fill(O.Levels, Levels.Address());
+  var Value: N.Note := N.Note(
+    Levels := Levels.Address(),
+    Count := cast O.Levels.Length() as int32,
+    Position := P.Position,
+    Duration := O.Duration,
+    Speed := P.Speed,
+    Playing := P.Playing
+  );
+  var Style: N.Bubble := N.Bubble(Mine := O.Mine, Width := L.Extent(O.Width));
+  if N.DrawNote(F.Ui, Key, var Value, var Style) <> 0 then
+    return Some(
+      A.Event.Player(
+        A.Playback(Position := Value.Position, Speed := Value.Speed, Playing := Value.Playing)
+      )
+    );
+  end if;
+
+  return None;
+end function;
+
+// Draw both speakers. Forward mute and end independently in draw order.
+public procedure Call of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  O: A.Session;
+  Scene: A.Scene of M
+);
+begin
+  if not Valid(O.Data) then
+    F.Failure := Some('Invalid call levels or speaker count.');
+    return;
+  end if;
+  const Count: int64 := O.Data.Levels.Length();
+  using const Levels: C.Block of float32 := C.Allocate(Count + 1);
+  using const Who: C.Block of uint8 := C.Allocate(O.Data.Owners.Length() + 1);
+  using const Muted: C.Block of boolean := C.Allocate(1);
+  Fill(O.Data.Levels, Levels.Address());
+  var Style: N.Session := N.Session(
+    Owners := Owners(O.Data.Owners, Who.Address()),
+    Label := Text.OptionalText(var F, O.Label),
+    Transcript := Text.OptionalText(var F, O.Transcript),
+    Upcoming := Text.OptionalText(var F, O.Upcoming),
+    Speaker := O.Talking,
+    You := Text.OptionalText(var F, O.You),
+    Assistant := Text.OptionalText(var F, O.Assistant),
+    NoEnd := O.NoEnd,
+    Width := L.Extent(O.Width)
+  );
+  if F.Failure is Some(_) then
+    return;
+  end if;
+
+  if O.Muted is Some(_) then
+    Muted.Store(0, O.Muted.Unwrap());
+    Style.Muted := Some(Muted.Address());
+  end if;
+  const Bits: int32 := N.DrawSession(
+    F.Ui,
+    Key,
+    O.State,
+    Levels.Address(),
+    cast Count as int32,
+    var Style
+  );
+  if F.Live or (Scene.Changed is None) then
+    return;
+  end if;
+  const Change: function(Value: A.Event): M := Scene.Changed.Unwrap();
+  if (Bits and 1) <> 0 then
+    Buttons.Activate(var F, Change(A.Event.Mute(Muted.Load(0))), Nav.Notice());
+  end if;
+
+  if (Bits and 2) <> 0 then
+    Buttons.Activate(var F, Change(A.Event.EndCall), O.EndNotice);
+  end if;
+end procedure;
+
+end unit;
+

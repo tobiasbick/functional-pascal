@@ -1,0 +1,404 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Requests;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Bytes as Bytes;
+uses Native.Runtime.Host.Resources.Catalog as Catalog;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Borrow the bytes of guest string Value in the span at Destination.
+@Rt.Routine
+public procedure Text(Heap: Mem.Address; Destination: Mem.Address; Value: uint64);
+begin
+  const ObjectAddress: Mem.Address := Objects.Get(Heap, Value);
+  if Objects.Kind(ObjectAddress) <> Layout.KindString then
+    Objects.Fail(cast 15 as uint64);
+  end if;
+
+  Mem.StoreAddress(Destination, cast 0 as uint64, Objects.Fields(ObjectAddress));
+  Mem.StoreU64(Destination, Layout.HostSpanLength, Mem.LoadU64(ObjectAddress, Layout.ObjectLength));
+end procedure;
+
+@Rt.Routine
+function Token(Heap: Mem.Address; Value: uint64): uint64;
+begin
+  const Resource: Mem.Address := Objects.Get(Heap, Value);
+  if (Objects.Kind(Resource) <> Layout.KindFile)
+    or (Mem.LoadAddress(Resource, Layout.ObjectRoutine) = Mem.NullAddress)
+  then
+    Objects.Fail(cast 36 as uint64);
+  end if;
+
+  return Objects.ReadField(Resource, cast 0 as uint64);
+end function;
+
+@Rt.Routine
+function Body(Heap: Mem.Address; Request: Mem.Address; Value: uint64; Maximum: uint64): boolean;
+begin
+  const Source: Mem.Address := Objects.Get(Heap, Value);
+  if Objects.Kind(Source) <> Layout.KindArray then
+    Objects.Fail(cast 9 as uint64);
+  end if;
+  const Length: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
+  const Count: uint64 := if Length < Maximum then
+    Length
+  else
+    Maximum
+  end if;
+  if Count = cast 0 as uint64 then
+    return true;
+  end if;
+  const Buffer: Mem.Address := Mem.Allocate(Count);
+  if Buffer = Mem.NullAddress then
+    return false;
+  end if;
+
+  Bytes.Transfer(Buffer, Objects.Fields(Source), Count, false);
+  Mem.StoreAddress(Request, Layout.HostReqBody, Buffer);
+  Mem.StoreU64(Request, Layout.HostReqBody + Layout.HostSpanLength, Count);
+  return true;
+end function;
+
+@Rt.Routine
+function Strings(Heap: Mem.Address; Destination: Mem.Address; Value: uint64): boolean;
+begin
+  const Source: Mem.Address := Objects.Get(Heap, Value);
+  if Objects.Kind(Source) <> Layout.KindReferenceArray then
+    Objects.Fail(cast 9 as uint64);
+  end if;
+  const Count: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
+  if Count = cast 0 as uint64 then
+    return true;
+  end if;
+
+  if Count > cast 1152921504606846975 as uint64 then
+    return false;
+  end if;
+  const Buffer: Mem.Address := Mem.Allocate(Count shl cast 4 as uint64);
+  if Buffer = Mem.NullAddress then
+    return false;
+  end if;
+
+  Mem.StoreAddress(Destination, cast 0 as uint64, Buffer);
+  Mem.StoreU64(Destination, Layout.HostSpanLength, Count);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    Text(Heap, Addressing.At(Buffer, Index shl cast 4 as uint64), Objects.ReadField(Source, Index));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+// Place the console text and stream selector from Args in Request using Heap.
+@Rt.Routine
+public procedure PrepareConsole(Heap: Mem.Address; Request: Mem.Address; Args: Mem.Address);
+begin
+  Mem.StoreU8(
+    Request, Layout.HostReqStderr,
+    cast (Mem.LoadU64(Args, cast 0 as uint64) and cast 1 as uint64) as uint8
+  );
+  Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 8 as uint64));
+end procedure;
+
+// Project verified guest arguments into the adapter request. Return false on allocation failure.
+@Rt.Routine
+public function Prepare(
+  Heap: Mem.Address;
+  Request: Mem.Address;
+  Id: uint64;
+  Args: Mem.Address
+): boolean;
+begin
+  const Operation: uint64 := Catalog.OwnerOperation(Id);
+  if Operation <> Id then
+    Mem.StoreU8(Request, cast 0 as uint64, cast Operation as uint8);
+    Mem.StoreU64(Request, Layout.HostReqHandle, Mem.LoadU64(Args, cast 0 as uint64));
+  elsif Catalog.Shares(Id) then
+    const Reply: Mem.Address := Addressing.At(Request, Layout.HostCallReply);
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    return true;
+  end if;
+
+  if Operation = Layout.HostOpStreamRead or Operation = Layout.HostOpStreamWrite or Operation =
+    Layout.HostOpProcessOutput
+  then
+    Mem.StoreU64(Request, Layout.HostReqHandle, Mem.LoadU64(Args, cast 0 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqTimeout, Mem.LoadU64(Args, cast 16 as uint64));
+    if Operation = Layout.HostOpStreamWrite then
+      return Body(Heap, Request, Mem.LoadU64(Args, cast 8 as uint64), cast 4096 as uint64);
+    elsif Operation = Layout.HostOpProcessOutput then
+      Mem.StoreU64(Request, Layout.HostReqMode, Mem.LoadU64(Args, cast 8 as uint64));
+      Mem.StoreU64(Request, Layout.HostReqCount, Layout.HostByteChunk);
+    else
+      Mem.StoreU64(Request, Layout.HostReqCount, Mem.LoadU64(Args, cast 8 as uint64));
+    end if;
+  elsif Operation = Layout.HostOpFsShare then
+    Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+  elsif Catalog.Positional(Operation) then
+    Mem.StoreU64(Request, Layout.HostReqHandle, Mem.LoadU64(Args, cast 0 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqOffset, Mem.LoadU64(Args, cast 8 as uint64));
+    if Operation = Layout.HostOpFsWriteAt then
+      return Body(Heap, Request, Mem.LoadU64(Args, cast 16 as uint64), Layout.HostByteChunk);
+    end if;
+
+    Mem.StoreU64(Request, Layout.HostReqCount, Mem.LoadU64(Args, cast 16 as uint64));
+  elsif (Operation = Layout.HostOpFsRead) or (Operation = Layout.HostOpFsDigest)
+    or (Operation = Layout.HostOpFsList) or (Operation = Layout.HostOpFsFileDelete)
+    or (Operation = Layout.HostOpFsReadLink) or (Operation = Layout.HostOpProcessEnv)
+  then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+  elsif Operation = Layout.HostOpDnsResolve then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqTimeout, Mem.LoadU64(Args, cast 8 as uint64));
+  elsif (Operation = Layout.HostOpFsStat) or (Operation = Layout.HostOpFsDirCreate)
+    or (Operation = Layout.HostOpFsDirDelete) or (Operation = Layout.HostOpFsDirOpen)
+    or (Operation = Layout.HostOpFsResolvePath) or (Operation = Layout.HostOpWatchOpen)
+    or (Operation = Layout.HostOpPipeListen)
+  then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+    Mem.StoreU8(
+      Request,
+      Layout.HostReqFlag,
+      cast (Mem.LoadU64(Args, cast 8 as uint64) and cast 1 as uint64) as uint8
+    );
+  elsif Operation = Layout.HostOpConsoleWrite then
+    PrepareConsole(Heap, Request, Args);
+  elsif (Operation = Layout.HostOpFsWrite) then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqMode, Mem.LoadU64(Args, cast 16 as uint64));
+    return Body(
+      Heap,
+      Request,
+      Mem.LoadU64(Args, cast 8 as uint64),
+      cast 18446744073709551615 as uint64
+    );
+  elsif (Operation = Layout.HostOpFsMove) or (Operation = Layout.HostOpFsCopy)
+    or (Operation = Layout.HostOpFsCreateLink) or (Operation = Layout.HostOpFsTempCreate)
+  then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+    Text(
+      Heap,
+      Addressing.At(Request, Layout.HostReqDestination),
+      Mem.LoadU64(Args, cast 8 as uint64)
+    );
+    const Mode: uint64 := Mem.LoadU64(Args, cast 16 as uint64);
+    if Operation = Layout.HostOpFsTempCreate then
+      Mem.StoreU8(Request, Layout.HostReqFlag, cast (Mode and cast 1 as uint64) as uint8);
+    else
+      Mem.StoreU64(Request, Layout.HostReqMode, Mode);
+    end if;
+  elsif (Operation = Layout.HostOpFsOpenRead) then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqMode, Mem.LoadU64(Args, cast 8 as uint64));
+  elsif Operation = Layout.HostOpTlsConnect then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqValue, Mem.LoadU64(Args, cast 8 as uint64));
+    Text(
+      Heap,
+      Addressing.At(Request, Layout.HostReqDestination),
+      Mem.LoadU64(Args, cast 16 as uint64)
+    );
+    Mem.StoreU64(Request, Layout.HostReqTimeout, Mem.LoadU64(Args, cast 24 as uint64));
+  elsif Operation = Layout.HostOpTlsUpgrade or Operation = Layout.HostOpTlsAccept then
+    Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    Text(
+      Heap,
+      Addressing.At(Request, Layout.HostReqDestination),
+      Mem.LoadU64(Args, cast 8 as uint64)
+    );
+    Mem.StoreU64(Request, Layout.HostReqTimeout, Mem.LoadU64(Args, cast 16 as uint64));
+  elsif Operation = Layout.HostOpTcpListen or Operation = Layout.HostOpTcpConnect
+    or Operation = Layout.HostOpUdpBind
+  then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqValue, Mem.LoadU64(Args, cast 8 as uint64));
+    if Operation = Layout.HostOpTcpConnect then
+      Mem.StoreU64(Request, Layout.HostReqTimeout, Mem.LoadU64(Args, cast 16 as uint64));
+    end if;
+  elsif (Operation = Layout.HostOpFsTryLock) or (Operation = Layout.HostOpPipeConnect) then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqTimeout, Mem.LoadU64(Args, cast 8 as uint64));
+  elsif (Operation = Layout.HostOpFsSetMetadata) then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+    Mem.StoreU8(
+      Request,
+      Layout.HostReqFlag,
+      cast (Mem.LoadU64(Args, cast 8 as uint64) and cast 1 as uint64) as uint8
+    );
+    Mem.StoreU64(Request, Layout.HostReqMode, Mem.LoadU64(Args, cast 16 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqOffset, Mem.LoadU64(Args, cast 24 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqValue, Mem.LoadU64(Args, cast 32 as uint64));
+  elsif (Operation = Layout.HostOpFsOpenUnder) or (Operation = Layout.HostOpFsRootStat)
+    or (Operation = Layout.HostOpFsRootList)
+  then
+    Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 8 as uint64));
+    if Operation = Layout.HostOpFsOpenUnder then
+      Mem.StoreU64(Request, Layout.HostReqMode, Mem.LoadU64(Args, cast 16 as uint64));
+    end if;
+  elsif (Operation = Layout.HostOpFsRootChange) or (Operation = Layout.HostOpFsTempPath) then
+    Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    Mem.StoreU64(Request, Layout.HostReqMode, Mem.LoadU64(Args, cast 8 as uint64));
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 16 as uint64));
+    if Operation = Layout.HostOpFsRootChange then
+      Text(
+        Heap,
+        Addressing.At(Request, Layout.HostReqDestination),
+        Mem.LoadU64(Args, cast 24 as uint64)
+      );
+    end if;
+  elsif (Operation = Layout.HostOpFsDirNext) then
+    Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    Mem.StoreU8(
+      Request,
+      Layout.HostReqFlag,
+      cast (Mem.LoadU64(Args, cast 8 as uint64) and cast 1 as uint64) as uint8
+    );
+  elsif (Operation = Layout.HostOpFsReadChunk) or (Operation = Layout.HostOpPipeRead)
+    or (Operation = Layout.HostOpTcpRead) or Operation = Layout.HostOpUdpReceive or Operation =
+    Layout.HostOpTlsRead
+  then
+    if Id = Operation then
+      Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    end if;
+
+    Mem.StoreU64(Request, Layout.HostReqCount, Mem.LoadU64(Args, cast 8 as uint64));
+    if Operation <> Layout.HostOpFsReadChunk then
+      Mem.StoreU64(Request, Layout.HostReqTimeout, Mem.LoadU64(Args, cast 16 as uint64));
+    end if;
+  elsif (Operation = Layout.HostOpFsFileControl) then
+    Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    Mem.StoreU64(Request, Layout.HostReqMode, Mem.LoadU64(Args, cast 8 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqOffset, Mem.LoadU64(Args, cast 16 as uint64));
+  elsif Operation = Layout.HostOpUdpSend then
+    if Id = Operation then
+      Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    end if;
+
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 8 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqValue, Mem.LoadU64(Args, cast 16 as uint64));
+    Mem.StoreU64(Request, Layout.HostReqTimeout, Mem.LoadU64(Args, cast 32 as uint64));
+    return Body(Heap, Request, Mem.LoadU64(Args, cast 24 as uint64), Layout.HostByteChunk);
+  elsif (Operation = Layout.HostOpFsHandleWrite) or (Operation = Layout.HostOpProcessWriteStdin)
+    or (Operation = Layout.HostOpPipeWrite) or (Operation = Layout.HostOpTcpWrite) or Operation =
+    Layout.HostOpTlsWrite
+  then
+    if Id = Operation then
+      Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    end if;
+
+    if Operation <> Layout.HostOpFsHandleWrite then
+      Mem.StoreU64(Request, Layout.HostReqTimeout, Mem.LoadU64(Args, cast 16 as uint64));
+    end if;
+    const Maximum: uint64 := if Operation = Layout.HostOpProcessWriteStdin then
+      Layout.HostStdinChunk
+    else
+      Layout.HostByteChunk
+    end if;
+    return Body(Heap, Request, Mem.LoadU64(Args, cast 8 as uint64), Maximum);
+  elsif Operation = Layout.HostOpProcessStart or Operation = Layout.HostOpProcessStartTerminal
+    or Operation = Layout.HostOpProcessStartRedirected or Operation = Layout.HostOpProcessDetached
+  then
+    Text(Heap, Addressing.At(Request, Layout.HostReqText), Mem.LoadU64(Args, cast 0 as uint64));
+    Text(
+      Heap,
+      Addressing.At(Request, Layout.HostReqDirectory),
+      Mem.LoadU64(Args, cast 16 as uint64)
+    );
+    Mem.StoreU8(
+      Request,
+      Layout.HostReqInherit,
+      cast (Mem.LoadU64(Args, cast 32 as uint64) and cast 1 as uint64) as uint8
+    );
+    Mem.StoreU64(Request, Layout.HostReqStdin, Mem.LoadU64(Args, cast 40 as uint64));
+    if Operation = Layout.HostOpProcessStartTerminal or Operation =
+      Layout.HostOpProcessStartRedirected
+    then
+      Mem.StoreU64(Request, Layout.HostReqMode, Mem.LoadU64(Args, cast 48 as uint64));
+    end if;
+
+    if Operation = Layout.HostOpProcessStartRedirected then
+      Mem.StoreU64(
+        Request,
+        Layout.HostReqHandle,
+        Token(Heap, Mem.LoadU64(Args, cast 56 as uint64))
+      );
+      Mem.StoreU64(Request, Layout.HostReqCount, Token(Heap, Mem.LoadU64(Args, cast 64 as uint64)));
+      Mem.StoreU64(
+        Request,
+        Layout.HostReqOffset,
+        Token(Heap, Mem.LoadU64(Args, cast 72 as uint64))
+      );
+    end if;
+
+    return Strings(
+      Heap,
+      Addressing.At(Request, Layout.HostReqArguments),
+      Mem.LoadU64(Args, cast 8 as uint64)
+    )
+      and Strings(
+      Heap,
+      Addressing.At(Request, Layout.HostReqEnvironment),
+      Mem.LoadU64(Args, cast 24 as uint64)
+    );
+  elsif Operation = Layout.HostOpProcessResizeTerminal or Operation = Layout.HostOpStreamEnd then
+    Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    Mem.StoreU64(Request, Layout.HostReqMode, Mem.LoadU64(Args, cast 8 as uint64));
+  elsif (Operation = Layout.HostOpConsoleRead) or (Operation = Layout.HostOpProcessNext)
+    or Operation = Layout.HostOpSignalWait
+    or (Operation = Layout.HostOpWatchWait) or (Operation = Layout.HostOpPipeAccept)
+    or (Operation = Layout.HostOpPipeCloseWrite) or (Operation = Layout.HostOpTcpAccept)
+  then
+    if Id = Operation then
+      Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    end if;
+
+    Mem.StoreU64(Request, Layout.HostReqTimeout, Mem.LoadU64(Args, cast 8 as uint64));
+  elsif (Operation = Layout.HostOpConsoleSize) or (Operation = Layout.HostOpProcessStop)
+    or (Operation = Layout.HostOpProcessRequestStop) or (Operation = Layout.HostOpProcessCloseStdin)
+    or (Operation = Layout.HostOpTcpPort) or (Operation = Layout.HostOpTcpShutdown)
+    or Operation = Layout.HostOpUdpPort or Operation = Layout.HostOpStreamClose
+  then
+    if Id = Operation then
+      Mem.StoreU64(Request, Layout.HostReqHandle, Token(Heap, Mem.LoadU64(Args, cast 0 as uint64)));
+    end if;
+  elsif (Operation = Layout.HostOpConsoleOpen) or (Operation = Layout.HostOpProcessClock)
+    or (Operation = Layout.HostOpProcessWallClock) or (Operation = Layout.HostOpProcessClockNs)
+    or Operation = Layout.HostOpSignalSubscribe or Operation = Layout.HostOpStreamPair
+    or (Operation = Layout.HostOpTerminalInfo)
+  then
+    null;
+  else
+    return false;
+  end if;
+
+  return true;
+end function;
+
+// Free any request buffers that Prepare acquired, including on partial failure.
+@Rt.Routine
+public procedure Dispose(Request: Mem.Address);
+begin
+  const BodyBuffer: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqBody);
+  const ArgumentBuffer: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqArguments);
+  const EnvironmentBuffer: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqEnvironment);
+  if BodyBuffer <> Mem.NullAddress then
+    Mem.Free(BodyBuffer);
+  end if;
+
+  if ArgumentBuffer <> Mem.NullAddress then
+    Mem.Free(ArgumentBuffer);
+  end if;
+
+  if EnvironmentBuffer <> Mem.NullAddress then
+    Mem.Free(EnvironmentBuffer);
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,345 @@
+// [Documentation](../../../../../docs/pascal/std/net/websocket.md#source)
+
+unit Std.Net.WebSocket.Duplex;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Execution.Mailboxes as Box;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Net.Http.Model as Http;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Wire as Wire;
+uses Std.Net.WebSocket.Frames as Frames;
+uses Std.Net.WebSocket.Model as Model;
+uses Std.Net.WebSocket.Upgrade as Upgrade;
+
+// Bounded transport channels shared with the connection owner.
+public type Channels = record
+  // Selected protocol, published only after verification.
+  public Ready: Box.Mailbox of string;
+  // A coalesced signal for outbound work. The reader closes it on exit.
+  public Wake: Box.Mailbox of boolean;
+  // Validated application messages.
+  public Outgoing: Box.Mailbox of Frames.Packet;
+  // Complete peer messages.
+  public Incoming: Box.Mailbox of Model.Message;
+end record;
+
+// Distinguish invalid upgrades from connection failures.
+public function Failure(Cause: Http.HttpError): Model.Failure;
+begin
+  if Cause in [
+    Http.HttpError.Protocol,
+    Http.HttpError.HeaderLimit,
+    Http.HttpError.InvalidHeader
+  ]
+  then
+    return Model.Failure.Handshake;
+  end if;
+
+  return Model.Failure.Transport(Cause);
+end function;
+
+function Now(): result of (uint64, Model.Failure);
+begin
+  case Transport.Now() of
+    when Ok(const Value: uint64):
+      return Ok(Value);
+    when Error(const Cause: Http.HttpError):
+      return Error(Failure(Cause));
+  end case;
+end function;
+
+function Write of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  Op: uint8;
+  Final: boolean;
+  Payload: array of uint8;
+  TimeoutMs: uint64
+): result of (boolean, Model.Failure);
+begin
+  const Start: uint64 := try Now();
+  var Clock: Transport.Deadline := Transport.Deadline(
+    Started := Start, Progress := Start, During := Http.Stage.Upload,
+    Limits := Http.Options(IdleTimeoutMs := TimeoutMs, TotalTimeoutMs := Some(TimeoutMs))
+  );
+  const Data: array of uint8 := try Frames.Encode(Op, Final, Payload);
+  case Wire.WriteAll(Link, Ops, var Clock, Data) of
+    when Ok(_):
+      return Ok(true);
+    when Error(const Cause: Http.HttpError):
+      if Op = 8 and (Cause is Http.HttpError.Timeout(_, _)) then
+        return Error(Model.Failure.CloseTimeout);
+      end if;
+
+      return Error(Model.Failure.Transport(Cause));
+  end case;
+end function;
+
+function Reply of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  Item: Model.Message;
+  Config: Model.Options
+): result of (boolean, Model.Failure);
+begin
+  const Control: Frames.Packet := try Frames.Prepare(Item, Config);
+  return Write(Link, Ops, Control.Op, true, Control.Data, Config.CloseTimeoutMs);
+end function;
+
+const Forever: uint64 := 18446744073709551615;
+
+type Session = record
+  Link: Transport.Channel;
+  Pipes: Channels;
+  Config: Model.Options;
+  Controls: Box.Mailbox of Model.Message;
+  Closing: Box.Mailbox of boolean;
+end record;
+
+function Listen(State: Session; Initial: Wire.Input): result of (Model.Message, Model.Failure);
+begin
+  var Input: Wire.Input := Initial;
+  var Reader: Frames.Reader := Frames.Reader();
+  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Budget: Transport.Window := Transport.Window(
+    Milliseconds := Forever, Failure := Http.HttpError.Timeout(Http.Stage.Body, Http.Budget.Idle)
+  );
+  repeat
+    if Input.Offset >= Input.Buffered.Length() then
+      case Ops.Pull(State.Link, 16384, Budget) of
+        when Ok(const Chunk: array of uint8):
+          if Chunk.Length() = 0 then
+            return Error(Model.Failure.Transport(Http.HttpError.Truncated));
+          end if;
+
+          Input.Buffered := Chunk;
+          Input.Offset := 0;
+        when Error(const Cause: Http.HttpError):
+          return Error(Model.Failure.Transport(Cause));
+      end case;
+    end if;
+
+    case try Frames.Read(var Reader, Input.Buffered, var Input.Offset, State.Config) of
+      when None:
+        continue;
+      when Some(const Event: Model.Message):
+        if Event is Model.Message.Close(_, _) then
+          return Ok(Event);
+        end if;
+
+        if Box.Receive(State.Closing, 0) is Box.Delivery.Closed then
+          continue;
+        end if;
+
+        case Event of
+          when Model.Message.Ping(const Data: array of uint8):
+            if Box.Offer(State.Controls, Model.Message.Pong(Data)) <> Box.Admission.Accepted then
+              return Error(Model.Failure.Full);
+            end if;
+
+            discard Box.Offer(State.Pipes.Wake, true);
+          when Model.Message.Close(_, _), Model.Message.Text(_), Model.Message.Binary(_), Model.Message.Pong(_):
+            null;
+        end case;
+
+        if Box.Offer(State.Pipes.Incoming, Event) <> Box.Admission.Accepted then
+          return Error(Model.Failure.Full);
+        end if;
+    end case;
+  until false;
+end function;
+
+function Finish(
+  State: Session;
+  Outcome: result of (Model.Message, Model.Failure);
+  Closing: boolean
+): result of (Model.Message, Model.Failure);
+begin
+  if Closing then
+    return Outcome;
+  end if;
+
+  case Outcome of
+    when Ok(const Event: Model.Message):
+      discard try Reply(State.Link, Transport.Shared(), Event, State.Config);
+    when Error(const Cause: Model.Failure):
+      case Cause of
+        when Model.Failure.Protocol(const Code: int64):
+          discard Reply(
+            State.Link,
+            Transport.Shared(),
+            Model.Message.Close(Some(Code), ''),
+            State.Config
+          );
+        when Model.Failure.Full:
+          discard Reply(
+            State.Link,
+            Transport.Shared(),
+            Model.Message.Close(Some(1008), ''),
+            State.Config
+          );
+        when Model.Failure.Invalid, Model.Failure.Handshake, Model.Failure.Transport(_), Model.Failure.Closed, Model.Failure.CloseTimeout, Model.Failure.Random:
+          null;
+      end case;
+  end case;
+
+  return Outcome;
+end function;
+
+function Loop(
+  State: Session;
+  Initial: Wire.Input;
+  Scope: Tasks.Scope
+): result of (Model.Message, Model.Failure);
+begin
+  const Worker: Tasks.Handle of (Model.Message, Model.Failure) := Tasks.Start(
+    Scope, function(): result of (Model.Message, Model.Failure) begin
+      const Outcome: result of (Model.Message, Model.Failure) := Listen(State, Initial);
+      Box.Close(State.Pipes.Outgoing);
+      Box.Close(State.Pipes.Wake);
+      return Outcome;
+    end function
+  );
+  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Link: Transport.Channel := State.Link;
+  const Config: Model.Options := State.Config;
+  const Pipes: Channels := State.Pipes;
+  var Sending: Frames.Packet := Frames.Packet(Op := 0, Data := []);
+  var Sent: int64 := 0;
+  var Closing: boolean := false;
+  var Started: uint64 := 0;
+  repeat
+    var Wait: uint64 := Forever;
+    if Closing then
+      const Age: uint64 := (try Now()) - Started;
+      if Age >= Config.CloseTimeoutMs then
+        return Error(Model.Failure.CloseTimeout);
+      end if;
+
+      Wait := Config.CloseTimeoutMs - Age;
+    else
+      case Tasks.Poll(Worker) of
+        when Tasks.Status.Finished(const Outcome: result of (Model.Message, Model.Failure)):
+          return Finish(State, Outcome, false);
+        when Tasks.Status.Cancelled:
+          return Error(Model.Failure.Closed);
+        when Tasks.Status.Pending, Tasks.Status.Running:
+          null;
+      end case;
+
+      case Box.Receive(State.Controls, 0) of
+        when Box.Delivery.Received(const Control: Model.Message):
+          discard try Reply(Link, Ops, Control, Config);
+          continue;
+        when Box.Delivery.Closed, Box.Delivery.TimedOut:
+          null;
+      end case;
+
+      if Sending.Op = 0 then
+        case Box.Receive(Pipes.Outgoing, 0) of
+          when Box.Delivery.Received(const Next: Frames.Packet):
+            Sending := Next;
+            Sent := 0;
+          when Box.Delivery.Closed, Box.Delivery.TimedOut:
+            null;
+        end case;
+      end if;
+    end if;
+
+    if Sending.Op <> 0 then
+      const Left: int64 := Sending.Data.Length() - Sent;
+      const Count: int64 := if Sending.Op >= 8 or Left < Config.FrameBytes then
+        Left
+      else
+        Config.FrameBytes
+      end if;
+      const Op: uint8 := if Sent = 0 then
+        Sending.Op
+      else
+        cast 0 as uint8
+      end if;
+      if Op = 8 then
+        Closing := true;
+        Started := try Now();
+        Box.Close(State.Closing);
+      end if;
+
+      discard try Write(
+        Link, Ops, Op, Count = Left, if Sent = 0 and Count = Left then
+          Sending.Data
+        else
+          Arrays.Slice(Sending.Data, Sent, Count)
+        end if,
+        if Closing then
+          Config.CloseTimeoutMs
+        else
+          Config.WriteTimeoutMs
+        end if
+      );
+      Sent := Sent + Count;
+      if Count = Left then
+        Sending := Frames.Packet(Op := 0, Data := []);
+      end if;
+
+      continue;
+    end if;
+
+    case Box.Receive(Pipes.Wake, Wait) of
+      when Box.Delivery.Closed:
+        case Tasks.Join(Worker) of
+          when Some(const Last: result of (Model.Message, Model.Failure)):
+            return Finish(State, Last, Closing);
+          when None:
+            return Error(Model.Failure.Closed);
+        end case;
+      when Box.Delivery.TimedOut:
+        return Error(Model.Failure.CloseTimeout);
+      when Box.Delivery.Received(_):
+        null;
+    end case;
+  until false;
+end function;
+
+// Upgrade Link once. Join the reader before returning control to the socket owner.
+public function Run(
+  Link: Transport.Channel;
+  var Clock: Transport.Deadline;
+  Request: array of uint8;
+  Key: string;
+  Pipes: Channels;
+  Config: Model.Options
+): result of (Model.Message, Model.Failure);
+begin
+  var Input: Wire.Input := Wire.Input();
+  case Upgrade.Exchange(
+    Link,
+    Transport.Shared(),
+    var Clock,
+    var Input,
+    Request,
+    Key,
+    Config.Protocols
+  ) of
+    when Error(const Cause: Http.HttpError):
+      return Error(Failure(Cause));
+    when Ok(const Protocol: string):
+      if Box.Offer(Pipes.Ready, Protocol) <> Box.Admission.Accepted then
+        return Error(Model.Failure.Closed);
+      end if;
+  end case;
+
+  const State: Session := Session(
+    Link := Link, Pipes := Pipes, Config := Config,
+    Controls := Box.Open(Config.Capacity), Closing := Box.Open(1)
+  );
+  const Initial: Wire.Input := Input;
+  return Tasks.Run(
+    function(Scope: Tasks.Scope): result of (Model.Message, Model.Failure) begin
+      return Loop(State, Initial, Scope);
+    end function, 1
+  );
+end function;
+
+end unit;
+

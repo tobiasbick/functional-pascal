@@ -1,0 +1,461 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/directory.md)
+
+unit Std.Io.Fs.Directory;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Link as Links;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Path.Roots as Roots;
+uses Std.Io.Fs.Temp as Temp;
+
+// Owned directory cursor. Bind it with `using const` to close it at scope exit.
+public type Cursor = Native.DirectoryCursor;
+
+// A directory entry returned by an enumeration.
+public type Entry = record
+  // Final path component.
+  public Name: string;
+  // Path constructed from the input directory and this entry's relative path.
+  public Path: string;
+  // Path relative to the directory opened by the cursor.
+  public RelativePath: string;
+  // Kind of the entry itself.
+  public Kind: Fs.EntryKind;
+end record;
+
+// Create the directory at `Path` under an existing parent. Return `Ok(true)` on success or an I/O
+// error.
+public function Create(Path: string): result of (boolean, Fs.IoError);
+begin
+  return Native.CreateDirectory(Path, false);
+end function;
+
+// Create the directory at `Path` and any missing parents. An existing directory is a success.
+// Return `Ok(true)` or an I/O error.
+public function CreateAll(Path: string): result of (boolean, Fs.IoError);
+begin
+  return Native.CreateDirectory(Path, true);
+end function;
+
+// Return the immediate entry names of the directory at `Path` in filesystem order, or an I/O error.
+public function List(Path: string): result of (array of string, Fs.IoError);
+begin
+  return Native.ListDirectory(Path);
+end function;
+
+// List immediate names below Base. Pass an empty Relative to list Base itself.
+public function ListAt(Base: File.Root; Relative: string): result of (array of string, Fs.IoError);
+begin
+  return Native.RootList(Base, Relative);
+end function;
+
+// Create one directory below Base. Its parent must exist.
+public function CreateAt(Base: File.Root; Relative: string): result of (boolean, Fs.IoError);
+begin
+  return Native.RootChange(Base, 0, Relative, '');
+end function;
+
+// Remove one empty directory below Base.
+public function DeleteAt(Base: File.Root; Relative: string): result of (boolean, Fs.IoError);
+begin
+  return Native.RootChange(Base, 2, Relative, '');
+end function;
+
+// Open Path for stepwise enumeration of its immediate entries.
+public function Open(Path: string): result of (Cursor, Fs.IoError);
+begin
+  return Native.OpenDirectory(Path, false);
+end function;
+
+// Open a depth-first cursor rooted at Path. Descend into directories in filesystem order.
+public function OpenTree(Path: string): result of (Cursor, Fs.IoError);
+begin
+  return Native.OpenDirectory(Path, true);
+end function;
+
+// Advance Input and return the next entry, None at EOF, or an I/O error.
+public function Next(Input: Cursor): result of (option of Entry, Fs.IoError);
+begin
+  const Fields: array of string := try Native.NextDirectory(Input, false);
+  if Fields.Length() = 0 then
+    return Ok(None);
+  end if;
+  const Kind: Fs.EntryKind := case Fields[0] of
+    when '0': Fs.EntryKind.RegularFile;
+    when '1': Fs.EntryKind.Directory;
+    when '2': Fs.EntryKind.Symlink;
+    else Fs.EntryKind.Other;
+  end case;
+  return Ok(
+    Some(Entry(Kind := Kind, Name := Fields[1], Path := Fields[2], RelativePath := Fields[3]))
+  );
+end function;
+
+// Match a single Name against Pattern. '*' matches zero or more scalars and '?' matches one.
+public function Matches(Name: string; Pattern: string): boolean;
+begin
+  var Current: int64 := 0;
+  var Token: int64 := 0;
+  var Star: int64 := -1;
+  var Retry: int64 := 0;
+  while Current < Name.Length() do
+    if (Token < Pattern.Length()) and (Pattern[Token] = '*') then
+      Star := Token;
+      Retry := Current;
+      Token := Token + 1;
+    elsif (Token < Pattern.Length()) and ((Pattern[
+      Token
+    ] = '?') or (Pattern[Token] = Name[Current]))
+    then
+      Current := Current + 1;
+      Token := Token + 1;
+    elsif Star >= 0 then
+      Retry := Retry + 1;
+      Current := Retry;
+      Token := Star + 1;
+    else
+      return false;
+    end if;
+  end while;
+
+  while (Token < Pattern.Length()) and (Pattern[Token] = '*') do
+    Token := Token + 1;
+  end while;
+
+  return Token = Pattern.Length();
+end function;
+
+// Advance Input to the next entry whose name matches Pattern. Return None at EOF.
+public function NextMatching(
+  Input: Cursor;
+  Pattern: string
+): result of (option of Entry, Fs.IoError);
+begin
+  while true do
+    case try Next(Input) of
+      when None:
+        return Ok(None);
+      when Some(const Found: Entry):
+        if Matches(Found.Name, Pattern) then
+          return Ok(Some(Found));
+        end if;
+    end case;
+  end while;
+end function;
+
+// Skip the descendants of the last returned directory. Succeed as a no-op for other entries.
+public function SkipDescendants(Input: Cursor): result of (boolean, Fs.IoError);
+begin
+  discard try Native.NextDirectory(Input, true);
+  return Ok(true);
+end function;
+
+function PatternParts(Text: string; Windows: boolean): array of string;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  var Parts: array of string := [];
+  var First: int64 := 0;
+  while First < Bytes.Length() do
+    const Past: int64 := Roots.NextSeparator(Bytes, First, Windows);
+    if Past > First then
+      Parts := Parts + [Roots.Slice(Bytes, First, Past)];
+    end if;
+
+    First := Past + 1;
+  end while;
+
+  return Parts;
+end function;
+
+function MatchesParts(Names: array of string; Items: array of string): boolean;
+begin
+  var NameIndex: int64 := 0;
+  var PatternIndex: int64 := 0;
+  var Deep: int64 := -1;
+  var Retry: int64 := 0;
+  while NameIndex < Names.Length() do
+    if (PatternIndex < Items.Length()) and (Items[PatternIndex] = '**') then
+      Deep := PatternIndex;
+      Retry := NameIndex;
+      PatternIndex := PatternIndex + 1;
+    elsif (PatternIndex < Items.Length()) and Matches(Names[NameIndex], Items[PatternIndex]) then
+      NameIndex := NameIndex + 1;
+      PatternIndex := PatternIndex + 1;
+    elsif Deep >= 0 then
+      Retry := Retry + 1;
+      NameIndex := Retry;
+      PatternIndex := Deep + 1;
+    else
+      return false;
+    end if;
+  end while;
+
+  while (PatternIndex < Items.Length()) and (Items[PatternIndex] = '**') do
+    PatternIndex := PatternIndex + 1;
+  end while;
+
+  return PatternIndex = Items.Length();
+end function;
+
+// Match Relative under Rules against the slash-separated Pattern. A complete ** matches any number of components.
+public function MatchesPath(Relative: string; Pattern: string; Rules: Paths.Style): boolean;
+begin
+  return MatchesParts(
+    PatternParts(Relative, Rules = Paths.Style.Windows),
+    PatternParts(Pattern, false)
+  );
+end function;
+
+// Advance to the next entry whose relative path matches Pattern, or return None at EOF.
+public function NextMatchingPath(
+  Input: Cursor;
+  Pattern: string
+): result of (option of Entry, Fs.IoError);
+begin
+  const Windows: boolean := Paths.NativeStyle() = Paths.Style.Windows;
+  const Items: array of string := PatternParts(Pattern, false);
+  while true do
+    case try Next(Input) of
+      when None:
+        return Ok(None);
+      when Some(const Found: Entry):
+        if MatchesParts(PatternParts(Found.RelativePath, Windows), Items) then
+          return Ok(Some(Found));
+        end if;
+    end case;
+  end while;
+end function;
+
+// Rename Source to an unused Destination on the same filesystem.
+public function Move(Source: string; Destination: string): result of (boolean, Fs.IoError);
+begin
+  return Native.MoveEntry(Source, Destination, 2);
+end function;
+
+// Select the metadata and link relationships to preserve when copying a tree.
+public type CopyOptions = record
+  // Recreate symbolic links using their stored targets.
+  public PreserveLinks: boolean := false;
+  // Preserve access and modification time on copied files and directories.
+  public PreserveTimes: boolean := false;
+  // Preserve the execute attribute on platforms that report it.
+  public PreserveExecutable: boolean := false;
+  // Copy access permissions and ACLs for regular files and directories.
+  public PreservePermissions: boolean := false;
+  // Copy the read-only flag and the Windows hidden flag.
+  public PreserveAttributes: boolean := false;
+  // Recreate hard links between entries of this copy that share a source identity.
+  public PreserveHardLinks: boolean := false;
+end record;
+
+function SetCopiedMetadata(
+  Source: string;
+  Target: string;
+  Info: Fs.EntryInfo;
+  Options: CopyOptions
+): result of (boolean, Fs.IoError);
+begin
+  if Options.PreserveTimes then
+    case Info.AccessedAt of
+      when Some(const Time: Fs.FileTime):
+        discard try Fs.SetTime(Target, Fs.TimeField.Accessed, Time, false);
+      when None:
+        null;
+    end case;
+
+    case Info.ModifiedAt of
+      when Some(const Time: Fs.FileTime):
+        discard try Fs.SetTime(Target, Fs.TimeField.Modified, Time, false);
+      when None:
+        null;
+    end case;
+  end if;
+
+  if Options.PreserveExecutable and not Options.PreservePermissions then
+    case Info.Attributes.Executable of
+      when Some(const Enabled: boolean):
+        discard try Fs.SetAttribute(Target, Fs.Attribute.Executable, Enabled, false);
+      when None:
+        null;
+    end case;
+  end if;
+
+  if Options.PreserveAttributes then
+    if Paths.NativeStyle() = Paths.Style.Windows then
+      discard try Fs.SetAttribute(Target, Fs.Attribute.Hidden, Info.Attributes.Hidden, false);
+      discard try Fs.SetAttribute(Target, Fs.Attribute.ReadOnly, Info.Attributes.ReadOnly, false);
+    elsif not Options.PreservePermissions then
+      discard try Fs.SetAttribute(Target, Fs.Attribute.ReadOnly, Info.Attributes.ReadOnly, false);
+    end if;
+  end if;
+
+  if Options.PreservePermissions then
+    // The copied DACL can deny writes to the Windows file attributes.
+    discard try Native.CopyFile(Source, Target, 2);
+  end if;
+
+  return Ok(true);
+end function;
+
+type HardLinkPaths = dict of Fs.FileIdentity to string;
+
+function CopyRegular(
+  Source: string;
+  Target: string;
+  Info: Fs.EntryInfo;
+  Options: CopyOptions;
+  var KnownLinks: HardLinkPaths
+): result of (boolean, Fs.IoError);
+begin
+  if Options.PreserveHardLinks and (Info.LinkCount > 1) then
+    case Info.Identity of
+      when Some(const Identity: Fs.FileIdentity):
+        if Identity in KnownLinks then
+          return Links.CreateHard(Target, KnownLinks[Identity]);
+        end if;
+
+        KnownLinks[Identity] := Target;
+      when None:
+        return Error(Fs.IoError.WrongType);
+    end case;
+  end if;
+
+  discard try File.Copy(Source, Target);
+  return SetCopiedMetadata(Source, Target, Info, Options);
+end function;
+
+function CopyChildren(
+  Source: string;
+  Target: string;
+  StageId: option of Fs.FileIdentity;
+  Options: CopyOptions;
+  Depth: int64;
+  var KnownLinks: HardLinkPaths
+): result of (boolean, Fs.IoError);
+begin
+  if Depth >= 250 then
+    return Error(Fs.IoError.Limit);
+  end if;
+  const Style: Paths.Style := Paths.NativeStyle();
+  using const Items: Native.DirectoryCursor := try Open(Source);
+  while true do
+    case try Next(Items) of
+      when None:
+        return Ok(true);
+      when Some(const Item: Entry):
+        const Destination: string := Paths.Join(Target, Item.Name, Style);
+        const Info: Fs.EntryInfo := try Fs.Stat(Item.Path);
+        case Info.Kind of
+          when Fs.EntryKind.Directory:
+            if (StageId = None) or (Info.Identity <> StageId) then
+              discard try Create(Destination);
+              discard try CopyChildren(
+                Item.Path,
+                Destination,
+                StageId,
+                Options,
+                Depth + 1,
+                var KnownLinks
+              );
+              discard try SetCopiedMetadata(Item.Path, Destination, Info, Options);
+            end if;
+          when Fs.EntryKind.RegularFile:
+            discard try CopyRegular(Item.Path, Destination, Info, Options, var KnownLinks);
+          when Fs.EntryKind.Symlink:
+            if not Options.PreserveLinks then
+              return Error(Fs.IoError.WrongType);
+            end if;
+            const LinkTarget: string := try Links.ReadTarget(Item.Path);
+            const LinkKind: Links.TargetKind := if Info.Attributes.DirectoryLink then
+              Links.TargetKind.Directory
+            else
+              Links.TargetKind.File
+            end if;
+            discard try Links.CreateSymbolic(Destination, LinkTarget, LinkKind);
+          when Fs.EntryKind.Other:
+            return Error(Fs.IoError.WrongType);
+        end case;
+    end case;
+  end while;
+end function;
+
+function DestinationParent(Destination: string; Style: Paths.Style): string;
+begin
+  const Bytes: array of uint8 := Destination.ToUtf8Bytes();
+  const Windows: boolean := Style = Paths.Style.Windows;
+  var Last: int64 := Bytes.Length() - 1;
+  while (Last > 0) and Roots.IsSeparator(Bytes[Last], Windows) do
+    Last := Last - 1;
+  end while;
+
+  while (Last >= 0) and not Roots.IsSeparator(Bytes[Last], Windows) do
+    Last := Last - 1;
+  end while;
+
+  if Last < 0 then
+    if Windows and (Bytes.Length() > 1) and (Bytes[1] = 58) and Roots.IsDriveLetter(Bytes[0]) then
+      return Roots.Slice(Bytes, 0, 2);
+    end if;
+
+    return '.';
+  end if;
+
+  return Roots.Slice(Bytes, 0, Last + 1);
+end function;
+
+// Copy a tree with a bounded traversal. Publish the completed copy at an unused destination.
+public function CopyTreeWith(
+  Source: string;
+  Destination: string;
+  Options: CopyOptions
+): result of (boolean, Fs.IoError);
+begin
+  if try Fs.Exists(Destination) then
+    return Error(Fs.IoError.AlreadyExists);
+  end if;
+  const Original: Fs.EntryInfo := try Fs.Stat(Source);
+  if Original.Kind <> Fs.EntryKind.Directory then
+    return Error(Fs.IoError.WrongType);
+  end if;
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Parent: string := DestinationParent(Destination, Style);
+  // The staging name can make a descendant exceed the legacy Windows path limit.
+  const StageParent: string := if Style = Paths.Style.Windows then
+    (try Paths.Canonical(Parent))
+  else
+    Parent
+  end if;
+  using const Staging: Native.Temporary := try Temp.CreateDirectory(StageParent, '.fpas-copy-');
+  const Stage: string := try Temp.Path(Staging);
+  const Identity: option of Fs.FileIdentity := (try Fs.Stat(Stage)).Identity;
+
+  var KnownLinks: HardLinkPaths := [:];
+  discard try CopyChildren(Source, Stage, Identity, Options, 0, var KnownLinks);
+  discard try SetCopiedMetadata(Source, Stage, Original, Options);
+  discard try Temp.Publish(Staging, Destination);
+  return Ok(true);
+end function;
+
+// Copy a directory tree of regular files to an unused destination.
+public function CopyTree(Source: string; Destination: string): result of (boolean, Fs.IoError);
+begin
+  return CopyTreeWith(Source, Destination, CopyOptions());
+end function;
+
+// Remove the empty directory at `Path`. Return `Ok(true)` on success or an I/O error.
+public function Delete(Path: string): result of (boolean, Fs.IoError);
+begin
+  return Native.DeleteDirectory(Path, false);
+end function;
+
+// Remove the directory tree at `Path`, unlinking symbolic links in the tree. Return `Ok(true)` or
+// an I/O error. A failure can leave partial changes.
+public function DeleteTree(Path: string): result of (boolean, Fs.IoError);
+begin
+  return Native.DeleteDirectory(Path, true);
+end function;
+
+end unit;
+

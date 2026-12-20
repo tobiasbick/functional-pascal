@@ -1,0 +1,332 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.SroaJoins;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// A single scalar parameter can serve all reads of the same field or tag.
+function FindRead(Reads: array of Ssa.Instruction; Step: Ssa.Instruction): int64;
+begin
+  for I: int64 := 0 to Reads.Length() - 1 do
+    if (Reads[I].Kind = Step.Kind) and (Reads[I].Aux0 = Step.Aux0) then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+function SameValueType(Graph: Ssa.Graph; Left: int64; Right: int64): boolean;
+begin
+  return (Graph.ValueRoles[Left] = Op.RoleValue) and (Graph.ValueRoles[Right] = Op.RoleValue)
+    and (Graph.ValueTypes[Left] = Graph.ValueTypes[Right])
+    and (Graph.ValueTraced[Left] = Graph.ValueTraced[Right]);
+end function;
+
+// Reject the entire merge if any use needs the object itself.
+function ReadsOf(Graph: Ssa.Graph; Id: int64): array of Ssa.Instruction;
+begin
+  var Reads: array of Ssa.Instruction := [];
+  for Body: Ssa.Block in Graph.Blocks do
+    if Body.Operand = Id then
+      return [];
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      if Id in Edge.Arguments then
+        return [];
+      end if;
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if not (Id in Step.Inputs) then
+        continue;
+      end if;
+
+      if not (Step.Kind in [Op.GetField, Op.GetTag]) or (Step.Destination < 0)
+        or (Graph.ValueRoles[Step.Destination] <> Op.RoleValue)
+      then
+        return [];
+      end if;
+
+      const Index: int64 := FindRead(Reads, Step);
+      if Index < 0 then
+        Reads := Reads + [Step];
+      elsif not SameValueType(Graph, Reads[Index].Destination, Step.Destination) then
+        return [];
+      end if;
+    end for;
+  end for;
+
+  return Reads;
+end function;
+
+// Resolve a field to its original SSA input. The definition tables only
+// include updates whose base and field index the local pass has verified.
+function FieldInput(
+  Graph: Ssa.Graph;
+  DefBlock: Mem.Address;
+  DefIndex: Mem.Address;
+  Id: int64;
+  Field: uint64
+): int64;
+begin
+  var Current: int64 := Id;
+  while Scratch.GetIdx(DefBlock, Current) >= 0 do
+    const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Current)].Operations[
+      Scratch.GetIdx(DefIndex, Current)
+    ];
+    if Def.Kind = Op.ReplaceField then
+      if Def.Aux0 = Field then
+        return Def.Inputs[1];
+      end if;
+
+      Current := Def.Inputs[0];
+    elsif (Def.Aux1 = cast 1 as uint64) and (Field < cast Def.Inputs.Length() as uint64) then
+      return Def.Inputs[cast Field as int64];
+    else
+      return -1;
+    end if;
+  end while;
+
+  return -1;
+end function;
+
+// An empty variant can supply a zero placeholder only if a tag test prevents
+// every read of that payload. Require the matching arm to have one entry edge.
+function SkipsPayload(Graph: Ssa.Graph; Target: int64; Param: int64; EmptyTag: uint64): boolean;
+begin
+  const Body: Ssa.Block := Graph.Blocks[Target];
+  if Body.Terminator <> Op.TermBranch then
+    return false;
+  end if;
+
+  var TagId: int64 := -1;
+  var TestId: int64 := -1;
+  for Step: Ssa.Instruction in Body.Operations do
+    if (Step.Kind = Op.Compare) and (Step.Destination = Body.Operand)
+      and (Step.Aux0 = cast 0 as uint64)
+    then
+      TagId := Step.Inputs[0];
+      TestId := Step.Inputs[1];
+    end if;
+  end for;
+
+  if (TagId < 0) or (Graph.ValueTypes[TagId] <> Op.TypeInt64)
+    or (Graph.ValueTypes[TestId] <> Op.TypeInt64)
+  then
+    return false;
+  end if;
+  var Matches: boolean := false;
+  var Excludes: boolean := false;
+  for Step: Ssa.Instruction in Body.Operations do
+    if Step.Destination = TagId then
+      Matches := (Step.Kind = Op.GetTag) and (Step.Inputs[0] = Param);
+    elsif Step.Destination = TestId then
+      Excludes := (Step.Kind = Op.ConstBits) and Step.HasBits and (Step.Bits <> EmptyTag);
+    end if;
+  end for;
+
+  if not Matches or not Excludes then
+    return false;
+  end if;
+
+  const Arm: int64 := Body.Edges[0].Target;
+  if (Arm = 0) or (Arm = Target) then
+    return false;
+  end if;
+
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Other: Ssa.Block := Graph.Blocks[B];
+    for E: int64 := 0 to Other.Edges.Length() - 1 do
+      if (Other.Edges[E].Target = Arm) and ((B <> Target) or (E <> 0)) then
+        return false;
+      end if;
+    end for;
+
+    if B <> Arm then
+      for Step: Ssa.Instruction in Other.Operations do
+        if (Step.Kind = Op.GetField) and (Step.Inputs[0] = Param) then
+          return false;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function CanProject(
+  Graph: Ssa.Graph;
+  DefBlock: Mem.Address;
+  DefIndex: Mem.Address;
+  Target: int64;
+  Position: int64;
+  Reads: array of Ssa.Instruction
+): boolean;
+begin
+  const Param: int64 := Graph.Blocks[Target].Parameters[Position];
+  for Body: Ssa.Block in Graph.Blocks do
+    for Edge: Ssa.Edge in Body.Edges do
+      if Edge.Target <> Target then
+        continue;
+      end if;
+      const Id: int64 := Edge.Arguments[Position];
+      const B: int64 := Scratch.GetIdx(DefBlock, Id);
+      if not SameValueType(Graph, Id, Param) then
+        return false;
+      end if;
+
+      const Def: Ssa.Instruction := Graph.Blocks[B].Operations[Scratch.GetIdx(DefIndex, Id)];
+      for Read: Ssa.Instruction in Reads do
+        if Read.Kind = Op.GetTag then
+          if (Def.Kind <> Op.MakeVariant) or Graph.ValueTraced[Read.Destination] then
+            return false;
+          end if;
+        else
+          const Input: int64 := FieldInput(Graph, DefBlock, DefIndex, Id, Read.Aux0);
+          if Input < 0 then
+            if (Def.Kind <> Op.MakeVariant) or (Def.Inputs.Length() <> 0)
+              or not SkipsPayload(Graph, Target, Param, Def.Aux0)
+            then
+              return false;
+            end if;
+          elsif not SameValueType(Graph, Input, Read.Destination) then
+            return false;
+          end if;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+function AddValue(var Output: Ssa.Graph; LikeId: int64): int64;
+begin
+  const Id: int64 := Output.ValueTypes.Length();
+  Output.ValueTypes := Output.ValueTypes + [Output.ValueTypes[LikeId]];
+  Output.ValueRoles := Output.ValueRoles + [Op.RoleValue];
+  Output.ValueTraced := Output.ValueTraced + [Output.ValueTraced[LikeId]];
+  return Id;
+end function;
+
+// Leave the original parameter in place until dead-code elimination removes
+// it and the matching argument on every edge together.
+procedure Split(
+  Graph: Ssa.Graph;
+  DefBlock: Mem.Address;
+  DefIndex: Mem.Address;
+  Target: int64;
+  Position: int64;
+  Reads: array of Ssa.Instruction;
+  var Output: Ssa.Graph
+);
+begin
+  const Param: int64 := Graph.Blocks[Target].Parameters[Position];
+  const First: int64 := Output.ValueTypes.Length();
+  var Params: array of int64 := Output.Blocks[Target].Parameters;
+  for Read: Ssa.Instruction in Reads do
+    Params := Params + [AddValue(var Output, Read.Destination)];
+  end for;
+
+  Output.Blocks[Target].Parameters := Params;
+
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if (Step.Kind in [Op.GetField, Op.GetTag]) and (Step.Inputs[0] = Param) then
+        Output.Blocks[B].Operations[I] := Ssa.Instruction(
+          Kind := Op.CopyValue, Destination := Step.Destination,
+          Inputs := [First + FindRead(Reads, Step)], Pc := Step.Pc
+        );
+      end if;
+    end for;
+
+    for E: int64 := 0 to Body.Edges.Length() - 1 do
+      if Body.Edges[E].Target <> Target then
+        continue;
+      end if;
+      const Id: int64 := Body.Edges[E].Arguments[Position];
+      var Args: array of int64 := Output.Blocks[B].Edges[E].Arguments;
+      const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Id)].Operations[
+        Scratch.GetIdx(DefIndex, Id)
+      ];
+      for Read: Ssa.Instruction in Reads do
+        if (Read.Kind = Op.GetTag) or (Def.Inputs.Length() = 0) then
+          const Literal: int64 := AddValue(var Output, Read.Destination);
+          const Bits: uint64 := if Read.Kind = Op.GetTag then
+            Def.Aux0
+          else
+            cast 0 as uint64
+          end if;
+          Output.Blocks[B].Operations := Output.Blocks[B].Operations + [
+            Ssa.Instruction(
+              Kind := Op.ConstBits, Destination := Literal, Bits := Bits,
+              HasBits := true, Pc := Read.Pc
+            )
+          ];
+          Args := Args + [Literal];
+        else
+          Args := Args + [FieldInput(Graph, DefBlock, DefIndex, Id, Read.Aux0)];
+        end if;
+      end for;
+
+      Output.Blocks[B].Edges[E].Arguments := Args;
+    end for;
+  end for;
+end procedure;
+
+// Return Graph with scalar arguments for locally constructed records and variants.
+// DefBlock and DefIndex locate eligible constructors and updates by value ID.
+// Set Changed if the caller must remove dead parameters and retry local replacement.
+public function Project(
+  Graph: Ssa.Graph;
+  DefBlock: Mem.Address;
+  DefIndex: Mem.Address;
+  var Changed: boolean
+): Ssa.Graph;
+requires (Graph.Blocks.Length() > 0) and (DefBlock <> Mem.NullAddress)
+  and (DefIndex <> Mem.NullAddress);
+begin
+  Changed := false;
+  // -1 means no predecessor yet. One unknown input permanently rules out
+  // the parameter before we spend time finding its reads.
+  const Known: Mem.Address := Scratch.NewIdx(Graph.ValueTypes.Length());
+  for Body: Ssa.Block in Graph.Blocks do
+    for Edge: Ssa.Edge in Body.Edges do
+      for I: int64 := 0 to Edge.Arguments.Length() - 1 do
+        const Param: int64 := Graph.Blocks[Edge.Target].Parameters[I];
+        if Scratch.GetIdx(DefBlock, Edge.Arguments[I]) < 0 then
+          Scratch.SetIdx(Known, Param, 0);
+        elsif Scratch.GetIdx(Known, Param) < 0 then
+          Scratch.SetIdx(Known, Param, 1);
+        end if;
+      end for;
+    end for;
+  end for;
+
+  var Output: Ssa.Graph := Graph;
+  for B: int64 := 1 to Graph.Blocks.Length() - 1 do
+    const Params: array of int64 := Graph.Blocks[B].Parameters;
+    for P: int64 := 0 to Params.Length() - 1 do
+      if Scratch.GetIdx(Known, Params[P]) = 1 then
+        const Reads: array of Ssa.Instruction := ReadsOf(Graph, Params[P]);
+        if (Reads.Length() > 0) and CanProject(Graph, DefBlock, DefIndex, B, P, Reads) then
+          Split(Graph, DefBlock, DefIndex, B, P, Reads, var Output);
+          Changed := true;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  Scratch.Free(Known);
+  return Output;
+end function;
+
+end unit;
+

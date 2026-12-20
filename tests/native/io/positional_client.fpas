@@ -1,0 +1,75 @@
+// [Documentation](../../../docs/pascal/std/io/fs/file.md#positional-access)
+
+program PendingFileTransfers;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+function Exercise(Scope: Tasks.Scope; Mode: string): result of (boolean, Fs.IoError);
+begin
+  var Saved: option of Tasks.Handle of (uint64, Fs.IoError) := None;
+  begin
+    using const Output: File.Writer := try File.OpenWrite(
+      Mode, File.WriteMode.Truncate, File.LinkPolicy.Reject
+    );
+    const View: File.FileChannel := try File.Share(Output);
+    const Pending: Tasks.Handle of (uint64, Fs.IoError) := Tasks.Start(
+      Scope, function(): result of (uint64, Fs.IoError) begin
+        return View.WriteAt(1, [42]);
+      end function
+    );
+
+    Saved := Some(Pending);
+    // The test runtime writes byte zero after acquiring the borrow, then delays byte one.
+    while (try View.ReadAt(0, 1)).Length() = 0 do
+      discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    end while;
+
+    Assert.IsTrue(Tasks.Poll(Pending) is Tasks.Status.Running);
+    Assert.Equal(cast 1 as uint64, try View.WriteAt(2, [7]));
+    Assert.Equal([cast 42 as uint8, 0, 7], try View.ReadAt(0, 3));
+    if Mode = 'cancel' then
+      Tasks.Cancel(Pending);
+      Assert.IsTrue(Tasks.Join(Pending) is None);
+      Assert.Equal([cast 42 as uint8, 42, 7], try View.ReadAt(0, 3));
+      return Ok(true);
+    elsif Mode = 'truncate' then
+      discard try File.SetLength(Output, 1);
+    end if;
+  end;
+
+  // Release must drain the active transfer even when its task has not joined yet.
+  const Bytes: array of uint8 := try File.ReadBytes(Mode);
+  if Mode = 'truncate' then
+    Assert.Equal([cast 42 as uint8], Bytes);
+  else
+    Assert.Equal([cast 42 as uint8, 42, 7], Bytes);
+  end if;
+
+  Assert.Equal(cast 1 as uint64, try Tasks.Join(Saved.Unwrap()).Unwrap());
+  return Ok(true);
+end function;
+
+procedure Run(Mode: string);
+begin
+  Assert.IsTrue(
+    Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Fs.IoError) begin
+        return Exercise(Scope, Mode);
+      end function, 1
+    ).Unwrap()
+  );
+end procedure;
+
+begin
+  Run('cancel');
+  Run('truncate');
+  Run('release');
+end;
+
+end program;
+

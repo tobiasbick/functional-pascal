@@ -1,0 +1,332 @@
+// [Documentation](../../../README.md#motion)
+
+unit Pages.Motion.View;
+
+uses Std.Ui.Gui.Icons as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Motion as Mo;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Motion.State as D;
+uses Shared.People as People;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of D.Action;
+
+const Column: L.BoxOptions := L.BoxOptions(Width := L.Extent.Grow(1.0), Gap := 10.0);
+const Small: L.Extent := L.Extent.Fixed(300.0);
+const Wide: L.Extent := L.Extent.Fixed(360.0);
+
+function Effect(Id: string; Content: Mo.Item): View;
+begin
+  return View.Motion(Mo.Scene(Id := Id, Content := Content));
+end function;
+
+function Input(Id: string; Content: Mo.Item; Index: int64): View;
+  function Change(Value: Mo.Event): D.Action;
+  begin
+    return if Id = 'dock' then
+      D.Action.Ignore
+    else
+      D.Action.Change(Index, Value)
+    end if;
+  end function;
+
+begin
+  return View.Motion(Mo.Scene(Id := Id, Content := Content, Changed := Some(Change)));
+end function;
+
+function TextEffects(Replay: int64): View;
+begin
+  const Id: string := People.Num(Replay);
+  return View.CardSurface(
+    L.CardOptions(Gap := 18.0, Padding := 20.0, Width := L.Extent.Fill), [
+      View.Container(
+        L.BoxOptions(Flow := L.Flow.Row, Gap := 10.0, Align := L.Alignment.Center), [
+          Effect('pending', Mo.Item.Loader(Mo.Shape.Dots, 22.0, L.Color.Default)),
+          Effect(
+            'thinking',
+            Mo.Item.Shimmer('Thinking about your question…', Mo.Effect(Points := 15.0))
+          )
+        ]
+      ),
+      Effect(
+        'tw' + Id,
+        Mo.Item.Typewriter(
+          'CUI draws a full frame in a fraction of a millisecond, so text can stream in as fast as it arrives.',
+          Mo.Effect(Caret := true, Points := 15.0)
+        )
+      ),
+      Effect(
+        'rv' + Id,
+        Mo.Item.Reveal(
+          'The release build finished in 3 minutes 42 seconds.',
+          Mo.Effect(Points := 20.0, Typeface := Nav.Font.Display)
+        )
+      ),
+      View.Container(
+        L.BoxOptions(Flow := L.Flow.Row, Gap := 8.0, Align := L.Alignment.Center), [
+          View.StyledText(
+            'Deploying to',
+            Nav.TextStyle(Typeface := Nav.Font.Display, Points := 26.0)
+          ),
+          Effect(
+            'rot',
+            Mo.Item.Rotate(D.Words, 2.2, Mo.Effect(Typeface := Nav.Font.Display, Points := 26.0))
+          )
+        ]
+      ),
+      View.StyledButton(
+        'replay',
+        'Replay',
+        Nav.ButtonStyle(
+          Size := Nav.Size.Small,
+          Icon := I.RotateCcw,
+          Variant := Nav.ButtonVariant.Outline
+        ),
+        D.Action.Replay
+      )
+    ], None
+  );
+end function;
+
+function Lights(): View;
+begin
+  var Items: array of View := [];
+  for J: int64 := 0 to 2 do
+    Items := Items + [
+      View.Motion(
+        Mo.Scene(
+          Id := 'spot' + People.Num(J),
+          Content := Mo.Item.Spotlight(Mo.Light(Width := L.Extent.Grow(1.0), Beam := J = 1)),
+          Children := [
+            View.StyledText(
+              D.Titles[J],
+              Nav.TextStyle(Typeface := Nav.Font.Medium, Points := 15.0)
+            ),
+            View.StyledText(
+              D.Details[J],
+              Nav.TextStyle(Points := 13.0, Color := L.Color.Theme(L.ColorRole.TextSecondary))
+            )
+          ]
+        )
+      )
+    ];
+  end for;
+
+  return View.Container(
+    L.BoxOptions(
+      Flow := L.Flow.Row,
+      Gap := 14.0,
+      Align := L.Alignment.Stretch,
+      Width := L.Extent.Fill
+    ),
+    Items
+  );
+end function;
+
+function Dock(): View;
+begin
+  const Entries: array of Mo.Launch := [
+    Mo.Launch(
+      Item := Mo.Shortcut(Icon := I.Folder, Label := 'Files'),
+      Color := L.Color.Rgba(59, 130, 246, 255),
+      Running := true,
+      Feedback := Nav.Notice(Title := 'Files')
+    ),
+    Mo.Launch(
+      Item := Mo.Shortcut(Icon := I.Mail, Label := 'Mail', Badge := 3),
+      Color := L.Color.Rgba(14, 165, 233, 255),
+      Running := true
+    ),
+    Mo.Launch(
+      Item := Mo.Shortcut(Icon := I.Calendar, Label := 'Calendar'),
+      Color := L.Color.Rgba(239, 68, 68, 255)
+    ),
+    Mo.Launch(
+      Item := Mo.Shortcut(Icon := I.Music, Label := 'Music'),
+      Color := L.Color.Rgba(236, 72, 153, 255),
+      Running := true
+    ),
+    Mo.Launch(
+      Item := Mo.Shortcut(Icon := I.SquareTerminal, Label := 'Terminal'),
+      Color := L.Color.Rgba(39, 39, 42, 255)
+    ),
+    Mo.Launch(
+      Item := Mo.Shortcut(Icon := I.Palette, Label := 'Design'),
+      Color := L.Color.Rgba(139, 92, 246, 255)
+    ),
+    Mo.Launch(
+      Item := Mo.Shortcut(Icon := I.Settings, Label := 'Settings'),
+      SeparatorBefore := true
+    ),
+    Mo.Launch(Item := Mo.Shortcut(Icon := I.Trash, Label := 'Trash'))
+  ];
+  return View.Container(
+    L.BoxOptions(
+      Flow := L.Flow.Row,
+      Width := L.Extent.Fill,
+      Justify := L.Justification.Center,
+      Height := L.Extent.Fixed(110.0),
+      Align := L.Alignment.EndAt
+    ),
+    [Input('dock', Mo.Item.Dock(Entries, 0.0, 0.0), -1)]
+  );
+end function;
+
+function Tiles(S: D.State): View;
+  function Tile(Index: int64): View;
+  begin
+    const Icons: array of string := [I.Wifi, I.Radio, I.Moon, I.Share, I.Sun];
+    return Input(
+      'tile' + People.Num(Index), Mo.Item.ControlTile(
+        Mo.Tile(
+          Label := D.Labels[Index],
+          On := S.Enabled[Index],
+          Icon := Icons[Index],
+          Detail := D.Detail(Index, S.Enabled[Index]),
+          Wide := Index = 4,
+          Width := if Index = 4 then
+            Small
+          else
+            L.Extent.Fit
+          end if
+        )
+      ), Index
+    );
+  end function;
+
+begin
+  return View.Container(
+    Column,
+    [
+      SectionsUi.Section('Control tiles', 'Big toggles for quick settings.'),
+      View.Container(
+        L.BoxOptions(Flow := L.Flow.Grid, Columns := 2, Gap := 10.0, Width := Small),
+        [Tile(0), Tile(1), Tile(2), Tile(3)]
+      ),
+      Tile(4)
+    ]
+  );
+end function;
+
+function Player(S: D.State): View;
+begin
+  return View.Container(
+    Column, [
+      SectionsUi.Section('Now playing', 'Artwork, a scrubber and transport.'),
+      Input(
+        'np',
+        Mo.Item.NowPlaying(
+          Mo.Track(
+            Title := 'Low Tide',
+            Artist := 'Marlow Avenue',
+            Color := L.Color.Rgba(200, 85, 61, 255),
+            Position := S.Position,
+            Duration := 222.0,
+            Playing := S.Playing,
+            Feedback := Nav.Notice(Title := 'Next track')
+          )
+        ),
+        -1
+      ),
+      SectionsUi.Section('Waveform', 'Click or drag to seek.'),
+      View.CardSurface(
+        L.CardOptions(Padding := 14.0, Gap := 8.0, Width := Wide), [
+          View.Container(
+            L.BoxOptions(
+              Flow := L.Flow.Row,
+              Gap := 12.0,
+              Align := L.Alignment.Center,
+              Width := L.Extent.Fill
+            ),
+            [
+              View.StyledButton(
+                'play',
+                '',
+                Nav.ButtonStyle(
+                  Icon := I.Play,
+                  IconOnly := true,
+                  Size := Nav.Size.Small,
+                  Variant := Nav.ButtonVariant.Secondary
+                ),
+                D.Action.Ignore
+              ),
+              View.Container(
+                L.BoxOptions(Width := L.Extent.Fill),
+                [
+                  Input(
+                    'wave',
+                    Mo.Item.Waveform(
+                      Mo.Signal(Peaks := D.Peaks(), Progress := Some(S.Progress), Height := 34.0)
+                    ),
+                    -1
+                  )
+                ]
+              ),
+              View.StyledText(
+                '0:42',
+                Nav.TextStyle(
+                  Points := 12.0,
+                  Tabular := true,
+                  Color := L.Color.Theme(L.ColorRole.TextMuted)
+                )
+              )
+            ]
+          )
+        ], None
+      ),
+      SectionsUi.Section('Tab bar', 'For compact layouts.'),
+      Input('tabs', Mo.Item.TabBar(D.Tabs, S.Tab, Wide, false), -1)
+    ]
+  );
+end function;
+
+// Build the motion examples for S.
+public function Sections(S: D.State): array of View;
+begin
+  return [
+    SectionsUi.Section(
+      'Text effects',
+      'A shimmer for pending work, a typewriter for streamed text, words that settle into place.'
+    ),
+    TextEffects(S.Replay),
+    SectionsUi.Section(
+      'Gradient text and spotlight cards',
+      'A light follows the pointer across a card and along its edge. A beam marks the one card that is live.'
+    ),
+    Effect(
+      'kiln',
+      Mo.Item.GradientText(
+        'Kiln 2.4',
+        Mo.Gradient(Typeface := Nav.Font.Display, Points := 34.0, Animate := true)
+      )
+    ),
+    Lights(),
+    SectionsUi.Section('Loaders', 'Dots, bars, pulse, orbit and grid.'),
+    View.Container(
+      L.BoxOptions(Flow := L.Flow.Row, Gap := 36.0, Align := L.Alignment.Center), [
+        Effect('Dots', Mo.Item.Loader(Mo.Shape.Dots, 28.0, L.Color.Default)),
+        Effect('Bars', Mo.Item.Loader(Mo.Shape.Bars, 28.0, L.Color.Default)),
+        Effect('Pulse', Mo.Item.Loader(Mo.Shape.Pulse, 28.0, L.Color.Default)),
+        Effect('Orbit', Mo.Item.Loader(Mo.Shape.Orbit, 28.0, L.Color.Default)),
+        Effect('Grid', Mo.Item.Loader(Mo.Shape.Grid, 28.0, L.Color.Default))
+      ]
+    ),
+    SectionsUi.Section('Dock', 'Icons grow as the pointer passes.'),
+    Dock(),
+    View.Container(
+      L.BoxOptions(
+        Flow := L.Flow.Row,
+        Gap := 28.0,
+        Align := L.Alignment.Start,
+        Width := L.Extent.Fill
+      ),
+      [Tiles(S), Player(S)]
+    )
+  ];
+end function;
+
+end unit;
+

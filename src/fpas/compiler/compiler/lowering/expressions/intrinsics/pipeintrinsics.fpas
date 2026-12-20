@@ -1,0 +1,151 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.PipeIntrinsics;
+
+uses Compiler.Image.HostImports as HostImports;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Intrinsics.HostCalls as HostCalls;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Compile the standalone local-pipe intrinsic Member for CallId at Position.
+public procedure PipeIntrinsic(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Member: string;
+  Position: int64
+);
+begin
+  const Handle: int64 := HostImports.PipeType();
+  const UInt: int64 := ImageWire.UInt64Type;
+  var Import: int64 := -1;
+  case Member of
+    when 'SharePipe':
+      const Returned: int64 := ImageTypes.InternType(
+        ImageWire.KindResult,
+        ImageWire.UInt64Type,
+        ImageWire.IoErrorType
+      );
+      const Signature: int64 := ImageTypes.SignatureWithModes(
+        Returned,
+        [Handle],
+        [ImageWire.ModeResource]
+      );
+      Import := HostImports.HostImportWithSignature('pipe.share', Signature, false);
+    when 'SharedRead':
+      const Returned: int64 := ImageTypes.InternType(
+        ImageWire.KindResult,
+        ImageWire.BytesType,
+        ImageWire.IoErrorType
+      );
+      Import := HostImports.HostImport(
+        'pipe.shared_read',
+        Returned,
+        [ImageWire.UInt64Type, ImageWire.UInt64Type, ImageWire.UInt64Type],
+        false
+      );
+    when 'SharedWrite':
+      const Returned: int64 := ImageTypes.InternType(
+        ImageWire.KindResult,
+        ImageWire.UInt64Type,
+        ImageWire.IoErrorType
+      );
+      Import := HostImports.HostImport(
+        'pipe.shared_write',
+        Returned,
+        [ImageWire.UInt64Type, ImageWire.BytesType, ImageWire.UInt64Type],
+        false
+      );
+    when 'SharedClose':
+      const Returned: int64 := ImageTypes.InternType(
+        ImageWire.KindResult,
+        ImageWire.BooleanType,
+        ImageWire.IoErrorType
+      );
+      Import := HostImports.HostImport(
+        'pipe.shared_close',
+        Returned,
+        [ImageWire.UInt64Type, ImageWire.UInt64Type],
+        false
+      );
+    when 'Listen', 'Connect':
+      const Returned: int64 := ImageTypes.InternType(
+        ImageWire.KindResult,
+        Handle,
+        ImageWire.IoErrorType
+      );
+      if Member = 'Listen' then
+        Import := HostImports.HostImport(
+          'pipe.listen',
+          Returned,
+          [ImageWire.StringType, ImageWire.BooleanType],
+          false
+        );
+      else
+        Import := HostImports.HostImport(
+          'pipe.connect',
+          Returned,
+          [ImageWire.StringType, UInt],
+          false
+        );
+      end if;
+    when 'Accept', 'CloseWrite':
+      const Accepting: boolean := Member = 'Accept';
+      const Payload: int64 := if Accepting then
+        Handle
+      else
+        ImageWire.BooleanType
+      end if;
+      const Operation: string := if Accepting then
+        'pipe.accept'
+      else
+        'pipe.close_write'
+      end if;
+      const Returned: int64 := ImageTypes.InternType(
+        ImageWire.KindResult,
+        Payload,
+        ImageWire.IoErrorType
+      );
+      const Signature: int64 := ImageTypes.SignatureWithModes(
+        Returned, [Handle, UInt],
+        [ImageWire.ModeResource, ImageWire.ModeValue]
+      );
+      Import := HostImports.HostImportWithSignature(Operation, Signature, false);
+    when 'ReadBytes', 'WriteBytes':
+      const Reading: boolean := Member = 'ReadBytes';
+      const Payload: int64 := if Reading then
+        ImageWire.BytesType
+      else
+        UInt
+      end if;
+      const Input: int64 := if Reading then
+        UInt
+      else
+        ImageWire.BytesType
+      end if;
+      const Operation: string := if Reading then
+        'pipe.read'
+      else
+        'pipe.write'
+      end if;
+      const Returned: int64 := ImageTypes.InternType(
+        ImageWire.KindResult,
+        Payload,
+        ImageWire.IoErrorType
+      );
+      const Signature: int64 := ImageTypes.SignatureWithModes(
+        Returned, [Handle, Input, UInt],
+        [ImageWire.ModeResource, ImageWire.ModeValue, ImageWire.ModeValue]
+      );
+      Import := HostImports.HostImportWithSignature(Operation, Signature, false);
+    else
+      Origin.FailAt(Position, 'Unknown pipe routine ' + Member);
+  end case;
+
+  HostCalls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+end procedure;
+
+end unit;
+

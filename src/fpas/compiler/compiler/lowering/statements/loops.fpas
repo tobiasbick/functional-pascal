@@ -1,0 +1,472 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Statements.Loops;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions as Expr;
+uses Compiler.Lowering.Expressions.Members as Members;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+type LoopExits = record
+  public Breaks: array of int64;
+  public Continues: array of int64;
+end record;
+
+// Saved loop context used when compiling a nested routine or expression.
+public type LoopState = record
+  // Number of active loop contexts.
+  public Depth: int64;
+  // Unpatched exit jumps for the innermost loop.
+  public Breaks: array of int64;
+  // Unpatched iteration jumps for the innermost loop.
+  public Continues: array of int64;
+  // Cleanup depth to restore before leaving the current iteration.
+  public CleanupMark: int64;
+end record;
+
+// Break and continue jumps and cleanup depth for the innermost loop.
+var LoopDepth: int64 := 0;
+var LoopBreaks: array of int64 := [];
+var LoopContinues: array of int64 := [];
+var LoopCleanupMark: int64 := 0;
+
+// Clear loop contexts and pending exit jumps before compilation.
+public procedure Reset();
+begin
+  LoopDepth := 0;
+  LoopBreaks := [];
+  LoopContinues := [];
+  LoopCleanupMark := 0;
+end procedure;
+
+// Return the active loop context and clear it for a separate code body.
+public function SuspendLoops(): LoopState;
+begin
+  const Saved: LoopState := LoopState(
+    Depth := LoopDepth, Breaks := LoopBreaks,
+    Continues := LoopContinues, CleanupMark := LoopCleanupMark
+  );
+  Reset();
+  return Saved;
+end function;
+
+// Restore the loop context from Saved after compiling a separate body.
+public procedure ResumeLoops(Saved: LoopState);
+begin
+  LoopDepth := Saved.Depth;
+  LoopBreaks := Saved.Breaks;
+  LoopContinues := Saved.Continues;
+  LoopCleanupMark := Saved.CleanupMark;
+end procedure;
+
+const IterableRequired: string := 'for in needs an array, dictionary, string, or Iterable value';
+
+// Loops keep their own break and continue targets and give the body a separate scope.
+function LoopBody(
+  CompileBody: procedure(Tree: Syntax.Pool; BlockId: int64);
+  Tree: Syntax.Pool;
+  BlockId: int64
+): LoopExits;
+begin
+  const OuterBreaks: array of int64 := LoopBreaks;
+  const OuterContinues: array of int64 := LoopContinues;
+  const OuterCleanup: int64 := LoopCleanupMark;
+  LoopBreaks := [];
+  LoopContinues := [];
+  LoopCleanupMark := Ownership.CleanupCount();
+  LoopDepth := LoopDepth + 1;
+
+  CompileBody(Tree, BlockId);
+
+  const Exits: LoopExits := LoopExits(Breaks := LoopBreaks, Continues := LoopContinues);
+  LoopBreaks := OuterBreaks;
+  LoopContinues := OuterContinues;
+  LoopCleanupMark := OuterCleanup;
+  LoopDepth := LoopDepth - 1;
+  return Exits;
+end function;
+
+// Emit cleanup and a pending exit jump for the current loop at Position.
+public procedure BreakStatement(Position: int64);
+begin
+  if LoopDepth = 0 then
+    Origin.FailAt(Position, 'break needs an enclosing loop');
+  end if;
+
+  Ownership.EmitCleanupTo(LoopCleanupMark);
+  LoopBreaks := LoopBreaks + [ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0)];
+end procedure;
+
+// Emit cleanup and a pending jump to the next iteration for the current loop at Position.
+public procedure ContinueStatement(Position: int64);
+begin
+  if LoopDepth = 0 then
+    Origin.FailAt(Position, 'continue needs an enclosing loop');
+  end if;
+
+  Ownership.EmitCleanupTo(LoopCleanupMark);
+  LoopContinues := LoopContinues + [ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0)];
+end procedure;
+
+// Compile precondition loop Item in Tree and invoke CompileBody for the iteration body.
+public procedure WhileStatement(
+  CompileBody: procedure(Tree: Syntax.Pool; BlockId: int64);
+  Tree: Syntax.Pool;
+  Item: Nodes.Node
+);
+begin
+  const Start: int64 := ImageRoutines.Label();
+  Val.Expected := 0;
+  Expr.Emit(Tree, Item.FirstChild);
+  Val.ExpectType(ImageWire.BooleanType, 'while needs a boolean condition');
+  const Branch: int64 := Val.EmitCondition(0);
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  const Exits: LoopExits := LoopBody(CompileBody, Tree, Item.LastChild);
+  Compound.PatchJumpsTo(Exits.Continues, Start);
+  discard ImageRoutines.Emit(ImageWire.OpJump, Start, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+  Compound.PatchJumps(Exits.Breaks);
+end procedure;
+
+// Compile postcondition loop Item in Tree and invoke CompileBody for the iteration body.
+public procedure RepeatStatement(
+  CompileBody: procedure(Tree: Syntax.Pool; BlockId: int64);
+  Tree: Syntax.Pool;
+  Item: Nodes.Node
+);
+begin
+  const Start: int64 := ImageRoutines.Label();
+  const Exits: LoopExits := LoopBody(CompileBody, Tree, Item.FirstChild);
+  Compound.PatchJumps(Exits.Continues);
+  Val.Expected := ImageWire.BooleanType;
+  Expr.Emit(Tree, Item.LastChild);
+  Val.ExpectType(ImageWire.BooleanType, 'until needs a boolean condition');
+  const Branch: int64 := Val.EmitCondition(Start);
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  Compound.PatchJumps(Exits.Breaks);
+end procedure;
+
+procedure CountedFor(
+  CompileBody: procedure(Tree: Syntax.Pool; BlockId: int64);
+  Tree: Syntax.Pool;
+  FirstExprId: int64;
+  LastExprId: int64;
+  BlockId: int64;
+  Name: string;
+  Position: int64;
+  BindingType: int64;
+  Descending: boolean
+);
+begin
+  const IsSub: boolean := TypeSymbols.IsSubrange(BindingType);
+  if not TypeSymbols.IsInteger(BindingType) and not IsSub then
+    Origin.FailAt(Position, 'A counted for needs an integer or subrange counter');
+  end if;
+  var StepType: int64 := BindingType;
+  if IsSub then
+    StepType := ImageWire.Int64Type;
+  end if;
+
+  Val.Expected := BindingType;
+  Expr.Emit(Tree, FirstExprId);
+  Val.CoerceSubrange(BindingType);
+  Val.ExpectType(BindingType, 'The first bound has a different type');
+  var Counter: int64 := 0;
+  if IsSub then
+    Counter := ImageRoutines.AddRegister(ImageWire.Int64Type);
+    discard ImageRoutines.Emit(ImageWire.OpConvert, Counter, Val.ResultRegister, 0, 0);
+  else
+    Counter := Compound.CopyRegister(Val.ResultRegister, BindingType);
+  end if;
+
+  var Predicate: int64 := 3;
+  var Step: int64 := ImageWire.OpAdd;
+  if Descending then
+    Predicate := 5;
+    Step := ImageWire.OpSub;
+  end if;
+
+  Val.Expected := BindingType;
+  Expr.Emit(Tree, LastExprId);
+  Val.CoerceSubrange(BindingType);
+  Val.ExpectType(BindingType, 'The last bound has a different type');
+  var Last: int64 := 0;
+  if IsSub then
+    Last := ImageRoutines.AddRegister(ImageWire.Int64Type);
+    discard ImageRoutines.Emit(ImageWire.OpConvert, Last, Val.ResultRegister, 0, 0);
+  else
+    Last := Compound.CopyRegister(Val.ResultRegister, BindingType);
+  end if;
+
+  const One: int64 := Compound.IntegerRegister(1, StepType);
+  const FirstCheck: int64 := ImageRoutines.Emit(
+    ImageWire.OpBranch,
+    Compound.CompareRegisters(Counter, Last, Predicate),
+    0,
+    0,
+    0
+  );
+  const Start: int64 := ImageRoutines.Label();
+  ImageRoutines.Patch(FirstCheck, 1, Start);
+  const Mark: int64 := Bindings.ScopeMark();
+  var BoundReg: int64 := Counter;
+  if IsSub then
+    BoundReg := ImageRoutines.AddRegister(BindingType);
+    discard ImageRoutines.Emit(ImageWire.OpConvert, BoundReg, Counter, 0, 0);
+  end if;
+
+  Bindings.Declare(Name, Position, Sym.Symbol.Binding(BoundReg, BindingType, false, false));
+  const Exits: LoopExits := LoopBody(CompileBody, Tree, BlockId);
+  Bindings.ScopeClose(Mark);
+
+  // Leave before stepping past the final value, including at an integer limit.
+  Compound.PatchJumps(Exits.Continues);
+  const LastCheck: int64 := ImageRoutines.Emit(
+    ImageWire.OpBranch,
+    Compound.CompareRegisters(Counter, Last, 0),
+    0,
+    0,
+    0
+  );
+  ImageRoutines.Patch(LastCheck, 2, ImageRoutines.CurrentCodeCount);
+  discard ImageRoutines.Emit(Step, Counter, Counter, One, 0);
+  discard ImageRoutines.Emit(ImageWire.OpJump, Start, 0, 0, 0);
+  ImageRoutines.Patch(FirstCheck, 2, ImageRoutines.CurrentCodeCount);
+  ImageRoutines.Patch(LastCheck, 1, ImageRoutines.CurrentCodeCount);
+  Compound.PatchJumps(Exits.Breaks);
+end procedure;
+
+procedure ForCursor(
+  CompileBody: procedure(Tree: Syntax.Pool; BlockId: int64);
+  Tree: Syntax.Pool;
+  BlockId: int64;
+  Name: string;
+  Position: int64;
+  BindingType: int64
+);
+begin
+  const CollectionType: int64 := Val.ResultType;
+  const CursorUnit: string := 'Std.Collections.Iterators';
+  if not ('Iterate' in TypeSymbols.RecordOf(CollectionType).Methods) then
+    Origin.FailAt(Position, IterableRequired);
+  end if;
+  const Iterate: int64 := TypeSymbols.ResolveRecordMethod(
+    CollectionType,
+    'Iterate',
+    Position,
+    true
+  );
+  Payload.EmitWindowCall(Iterate, Val.ResultRegister, 1, Position);
+  const CursorType: int64 := Val.ResultType;
+  if (ImageTypes.TypePart(CursorType, 0) <> ImageWire.KindRecord)
+    or (TypeSymbols.RecordOf(CursorType).UnitName <> CursorUnit)
+  then
+    Origin.FailAt(Position, 'Iterate must return a standard cursor');
+  end if;
+  const Cursor: int64 := Compound.CopyRegister(Val.ResultRegister, CursorType);
+  const Next: int64 := TypeSymbols.ResolveRecordMethod(CursorType, 'Next', Position, false);
+  const Returned: int64 := RoutineSymbols.RoutineOf(Next).ResultType;
+  if ImageTypes.TypePart(Returned, 0) <> ImageWire.KindOption then
+    Origin.FailAt(Position, 'Next must return an option');
+  end if;
+
+  if ImageTypes.TypePart(Returned, 1) <> BindingType then
+    Origin.FailAt(Position, 'The loop variable has a different type');
+  end if;
+
+  if ImageTypes.TypeOwns(Returned) then
+    Origin.FailAt(Position, 'for in cannot copy owned elements from a collection');
+  end if;
+
+  const SomeTag: int64 := Compound.IntegerRegister(1, ImageWire.Int64Type);
+  const Start: int64 := ImageRoutines.Label();
+  const Place: int64 := ImageRoutines.AddRegisterRole(CursorType, ImageWire.RolePlace);
+  const Borrow: int64 := ImageRoutines.AddRegisterRole(CursorType, ImageWire.RoleBorrow);
+  discard ImageRoutines.Emit(ImageWire.OpLocalPlace, Place, Cursor, 0, 0);
+  discard ImageRoutines.Emit(ImageWire.OpBorrow, Borrow, Place, ImageWire.ModeVar, 0);
+  Payload.EmitWindowCall(Next, Borrow, 1, Position);
+  const Item: int64 := Val.ResultRegister;
+  discard ImageRoutines.Emit(ImageWire.OpEndBorrow, Borrow, 0, 0, 0);
+  const Tag: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+  discard ImageRoutines.Emit(ImageWire.OpGetTag, Tag, Item, 0, 0);
+  const Branch: int64 := ImageRoutines.Emit(
+    ImageWire.OpBranch, Compound.CompareRegisters(Tag, SomeTag, 0), 0, 0, 0
+  );
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  const Element: int64 := ImageRoutines.AddRegister(BindingType);
+  discard ImageRoutines.Emit(ImageWire.OpGetField, Element, Item, 0, 0);
+  const Mark: int64 := Bindings.ScopeMark();
+  Bindings.Declare(Name, Position, Sym.Symbol.Binding(Element, BindingType, false, false));
+  const Exits: LoopExits := LoopBody(CompileBody, Tree, BlockId);
+  Bindings.ScopeClose(Mark);
+  Compound.PatchJumpsTo(Exits.Continues, Start);
+  discard ImageRoutines.Emit(ImageWire.OpJump, Start, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+  Compound.PatchJumps(Exits.Breaks);
+end procedure;
+
+procedure ForEach(
+  CompileBody: procedure(Tree: Syntax.Pool; BlockId: int64);
+  Tree: Syntax.Pool;
+  CollectionId: int64;
+  BlockId: int64;
+  Name: string;
+  Position: int64;
+  BindingType: int64
+);
+begin
+  Val.Expected := 0;
+  var SourceId: int64 := CollectionId;
+  while Syntax.Read(Tree, SourceId).Tag = Nodes.Kind.Group do
+    SourceId := Syntax.Read(Tree, SourceId).FirstChild;
+  end while;
+  const CollNode: Nodes.Node := Syntax.Read(Tree, SourceId);
+  const Sliced: boolean := CollNode.Tag = Nodes.Kind.Slice;
+  if Sliced then
+    SourceId := CollNode.FirstChild;
+  end if;
+
+  if Syntax.Read(Tree, SourceId).Tag = Nodes.Kind.ArrayValue then
+    Val.Expected := ImageTypes.InternType(ImageWire.KindArray, BindingType, 0);
+  end if;
+
+  Expr.Emit(Tree, SourceId);
+  const CollectionType: int64 := Val.ResultType;
+  const Kind: int64 := ImageTypes.TypePart(CollectionType, 0);
+  if ImageTypes.TypeOwns(CollectionType) then
+    Origin.FailAt(CollNode.StartByte, 'for in cannot copy owned elements from a collection');
+  end if;
+
+  var ReadMethod: int64 := -1;
+  var SizeMethod: int64 := -1;
+  if Kind = ImageWire.KindRecord then
+    const Info: TypeSymbols.RecordInfo := TypeSymbols.RecordOf(CollectionType);
+    // Only these SDK records guarantee that indexing matches Iterate order.
+    const Accessor: string := case Info.UnitName of
+      when 'Std.Collections.ArrayView': 'Get';
+      when 'Std.Collections.ArrayList', 'Std.Collections.ArrayDeque': 'ItemAt';
+      else '';
+    end case;
+    if (Accessor = '') or not (Accessor in Info.Methods) or not ('Length' in Info.Methods) then
+      ForCursor(CompileBody, Tree, BlockId, Name, Position, BindingType);
+      return;
+    end if;
+
+    ReadMethod := Info.Methods[Accessor].RoutineIndex;
+    SizeMethod := Info.Methods['Length'].RoutineIndex;
+  elsif (Kind <> ImageWire.KindArray) and (Kind <> ImageWire.KindDictionary)
+    and (CollectionType <> ImageWire.StringType)
+  then
+    Origin.FailAt(CollNode.StartByte, IterableRequired);
+  end if;
+
+  const ElementType: int64 := if ReadMethod >= 0 then
+    RoutineSymbols.RoutineOf(ReadMethod).ResultType
+  elsif CollectionType = ImageWire.StringType then
+    ImageWire.CharType
+  else
+    ImageTypes.TypePart(CollectionType, 1)
+  end if;
+  if ElementType <> BindingType then
+    Origin.FailAt(Position, 'The loop variable has a different type');
+  end if;
+  const Collection: int64 := Compound.CopyRegister(Val.ResultRegister, CollectionType);
+
+  var Length: int64 := 0;
+  var Index: int64 := 0;
+  if ReadMethod >= 0 then
+    // Keep the snapshot and index adjacent for the two-argument call.
+    Index := Compound.IntegerRegister(0, ImageWire.Int64Type);
+    Payload.EmitWindowCall(SizeMethod, Collection, 1, Position);
+    Length := Val.ResultRegister;
+  elsif Sliced then
+    const Bounds: Members.SliceRange := Members.ArrayBounds(Expr.Emit, Tree, CollNode, Collection);
+    Index := Bounds.First;
+    Length := Bounds.Past;
+  else
+    Length := ImageRoutines.AddRegister(ImageWire.Int64Type);
+    discard ImageRoutines.Emit(ImageWire.OpLength, Length, Collection, 0, 0);
+    Index := Compound.IntegerRegister(0, ImageWire.Int64Type);
+  end if;
+  const One: int64 := Compound.IntegerRegister(1, ImageWire.Int64Type);
+  const Start: int64 := ImageRoutines.Label();
+  const Branch: int64 := ImageRoutines.Emit(
+    ImageWire.OpBranch,
+    Compound.CompareRegisters(Index, Length, 2),
+    0,
+    0,
+    0
+  );
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  const Element: int64 := ImageRoutines.AddRegister(BindingType);
+  var ReadOp: int64 := ImageWire.OpGetIndex;
+  if Kind = ImageWire.KindDictionary then
+    ReadOp := ImageWire.OpDictKeyAt;
+  end if;
+
+  if ReadMethod >= 0 then
+    discard ImageRoutines.EmitAt(ImageWire.OpCall, Element, ReadMethod, Collection, 2, Position);
+  else
+    discard ImageRoutines.Emit(ReadOp, Element, Collection, Index, 0);
+  end if;
+  const Mark: int64 := Bindings.ScopeMark();
+  Bindings.Declare(Name, Position, Sym.Symbol.Binding(Element, BindingType, false, false));
+  const Exits: LoopExits := LoopBody(CompileBody, Tree, BlockId);
+  Bindings.ScopeClose(Mark);
+
+  Compound.PatchJumps(Exits.Continues);
+  discard ImageRoutines.Emit(ImageWire.OpAdd, Index, Index, One, 0);
+  discard ImageRoutines.Emit(ImageWire.OpJump, Start, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+  Compound.PatchJumps(Exits.Breaks);
+end procedure;
+
+// Compile counted or collection loop Item in Tree using CompileBody for each iteration.
+public procedure ForStatement(
+  CompileBody: procedure(Tree: Syntax.Pool; BlockId: int64);
+  Tree: Syntax.Pool;
+  Item: Nodes.Node
+);
+begin
+  const Position: int64 := Item.NameStart;
+  const Name: string := Item.Name;
+  if Tokens.IsKeyword(Name) then
+    Origin.FailAt(Position, 'Reserved keyword cannot be used as an identifier: ' + Name);
+  end if;
+  const TypeNodeId: int64 := Item.FirstChild;
+  const BindingType: int64 := TypeSyntax.TypeOf(TypeNodeId);
+  const FirstExprId: int64 := Syntax.Read(Tree, TypeNodeId).NextSibling;
+  if Item.Modifier = 'in' then
+    ForEach(CompileBody, Tree, FirstExprId, Item.LastChild, Name, Position, BindingType);
+  else
+    const LastExprId: int64 := Syntax.Read(Tree, FirstExprId).NextSibling;
+    CountedFor(
+      CompileBody,
+      Tree,
+      FirstExprId,
+      LastExprId,
+      Item.LastChild,
+      Name,
+      Position,
+      BindingType,
+      Item.Modifier = 'downto'
+    );
+  end if;
+end procedure;
+
+end unit;
+

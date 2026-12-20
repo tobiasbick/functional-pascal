@@ -1,0 +1,94 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.ActionEvents;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Driver as H;
+
+type Key = Console.Key;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure DisabledButtonsRejectClicksAndLeaveTheTabOrder(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Actions');
+  const Sidebar: string := H.Focus(S);
+  H.Press(var S, Key.Right);
+  H.Press(var S, Key.Enter);
+  H.Expect(S, '4 of 20 slots used');
+  H.Press(var S, Key.Tab);
+  Assert.Equal('take', H.Focus(S));
+  H.Text(var S, ' ');
+  H.Click(var S, 'take');
+  H.Press(var S, Key.Delete);
+  H.Press(var S, Key.Enter);
+  H.Expect(S, '0 of 20 slots used');
+  Assert.Equal('first', H.Focus(S));
+  H.Click(var S, 'take');
+  H.Expect(S, 'Job completed');
+  Assert.Equal('first', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  Assert.Equal('more', H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('first', H.Focus(S));
+  H.Click(var S, 'first');
+  for I: int64 := 2 to 20 do
+    H.Press(var S, Key.Insert);
+    Assert.Equal(I, H.Model(S).Actions.Count);
+  end for;
+
+  H.Expect(S, '100%');
+  H.Click(var S, 'first');
+  H.Expect(S, 'Job added');
+  Assert.Equal('take', H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal(Sidebar, H.Focus(S));
+  H.Press(var S, Key.Tab);
+  Assert.Equal('take', H.Focus(S));
+  H.SwitchWidth(var S);
+  Assert.Equal('take', H.Focus(S));
+  H.Text(var S, ' ');
+  H.Expect(S, '19 of 20 slots used');
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure CommandMenuWrapsFocusAndReturnsToItsButton(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Actions');
+  H.Click(var S, 'more');
+  Assert.Equal('item-0', H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('item-2', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  H.Press(var S, Key.Down);
+  Assert.Equal('item-1', H.Focus(S));
+  H.SwitchWidth(var S);
+  Assert.Equal('item-1', H.Focus(S));
+  H.Press(var S, Key.Escape);
+  Assert.Equal('more', H.Focus(S));
+  Assert.Equal(3, H.Model(S).Actions.Count);
+  H.Press(var S, Key.F3);
+  H.Click(var S, 'item-0');
+  H.Expect(S, '8 of 20 slots used');
+  Assert.Equal('more', H.Focus(S));
+  H.Text(var S, ' ');
+  H.Press(var S, Key.Down);
+  H.Press(var S, Key.Enter);
+  H.Expect(S, '0 of 20 slots used');
+  Assert.Equal('more', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  H.Click(var S, 'item-2');
+  H.Expect(S, '3 of 20 slots used');
+  H.Expect(S, 'Reset example');
+  H.Close(var S);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,181 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Symbols.Scope.Bindings;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Image.DebugBindings as Debug;
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Lowering.Types as Layout;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// Lexical symbol table.
+
+// Report a duplicate declaration if Name is active or deferred in the current unit. At is its
+// source byte offset.
+public procedure CheckDeclaration(Name: string; At: int64);
+begin
+  const Key: string := UnitSymbols.ScopedName(Name);
+  if Key in Sym.DeferredNames then
+    Origin.FailAt(At, 'Duplicate name ' + Name);
+  end if;
+
+  if Sym.SymbolAt(Key) <> Sym.Symbol.Hidden then
+    Origin.FailAt(At, 'Duplicate name ' + Name);
+  end if;
+end procedure;
+
+function Install(Name: string; At: int64; Entry: Sym.Symbol): string;
+begin
+  CheckDeclaration(Name, At);
+  const Key: string := UnitSymbols.ScopedName(Name);
+  Sym.StoreSymbol(Key, Entry);
+  ArrayList.Append(var Sym.Declared, Key);
+  if Debug.Enabled then
+    case Entry of
+      when Sym.Symbol.Binding(const Slot: int64, _, false, _), Sym.Symbol.Borrow(const Slot: int64, _), Sym.Symbol.Owner(const Slot: int64, _), Sym.Symbol.ResourceBorrow(const Slot: int64, _):
+        Debug.Open(Name, Slot, Routines.CurrentCodeCount);
+      when Sym.Symbol.Binding(_, _, true, _), Sym.Symbol.Hidden, Sym.Symbol.Routine(_):
+        null;
+    end case;
+  end if;
+
+  return Key;
+end function;
+
+// Install symbol Entry at Name and byte At.
+public procedure Declare(Name: string; At: int64; Entry: Sym.Symbol);
+begin
+  discard Install(Name, At, Entry);
+end procedure;
+
+// Install capture Cap in Register at byte At.
+public procedure DeclareCapture(Cap: RoutineSymbols.CaptureInfo; At: int64; Register: int64);
+begin
+  if ImageTypes.TypeOwns(Cap.ValueType) then
+    discard Install(Cap.Name, At, Sym.Symbol.ResourceBorrow(Register, Cap.ValueType));
+  else
+    discard Install(Cap.Name, At, Sym.Symbol.Binding(Register, Cap.ValueType, false, false));
+  end if;
+end procedure;
+
+// Resolve the unqualified Name in the current unit and return its symbol. Materialize any
+// deferred binding as needed.
+public function Lookup(Name: string): Sym.Symbol;
+begin
+  const Key: string := UnitSymbols.ScopedName(Name);
+  if Key in Sym.DeferredNames then
+    return Sym.DeferredBinding(Key, Origin.CurrentPosition);
+  end if;
+  const Entry: Sym.Symbol := Sym.SymbolAt(Key);
+  if Entry = Sym.Symbol.Hidden then
+    Origin.FailAt(Origin.CurrentPosition, 'Unknown name ' + Name);
+  end if;
+
+  return Entry;
+end function;
+
+// Return whether scoped Key resolves to a value binding, including deferred bindings.
+public function HasBinding(Key: string): boolean;
+begin
+  if Key in Sym.DeferredNames then
+    return true;
+  end if;
+
+  case Sym.SymbolAt(Key) of
+    when Sym.Symbol.Binding(_, _, _, _), Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _):
+      return true;
+    when Sym.Symbol.Hidden, Sym.Symbol.Routine(_):
+      return false;
+  end case;
+end function;
+
+// Find the image binding that was allocated for checked declaration Id.
+public function CheckedBinding(Id: int64; Position: int64): option of Sym.Symbol;
+begin
+  if Id < 0 then
+    return None;
+  end if;
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const Entry: Model.Symbol := Model.SymbolAt(World, Id);
+  // An external constant has a C symbol address instead of a binding in the image.
+  if ((Entry.Kind = Model.SymbolKind.Constant) and (Entry.Modifier = 'external'))
+    or not (Entry.Kind in [
+    Model.SymbolKind.Parameter, Model.SymbolKind.LocalBinding, Model.SymbolKind.Constant,
+    Model.SymbolKind.GlobalVar, Model.SymbolKind.Routine, Model.SymbolKind.CImport
+  ])
+  then
+    return None;
+  end if;
+  const Key: string := if Entry.OwnerUnit = Context.UnitId() then
+    UnitSymbols.ScopedName(Entry.Name)
+  else
+    Layout.Key(World, Id)
+  end if;
+  if Key in Sym.DeferredNames then
+    return Some(Sym.DeferredBinding(Key, Position));
+  end if;
+  const Bound: Sym.Symbol := Sym.SymbolAt(Key);
+  if Bound = Sym.Symbol.Hidden then
+    return None;
+  end if;
+
+  return Some(Bound);
+end function;
+
+// Return the declaration count used to close a fresh scope later.
+public function ScopeMark(): int64;
+begin
+  return ArrayList.Length(Sym.Declared);
+end function;
+
+// Names declared since `Mark` leave scope. The list keeps them so that later marks stay valid.
+// Use Mark from ScopeMark to close the current lexical block.
+public procedure ScopeClose(Mark: int64);
+begin
+  for I: int64 := Mark to ArrayList.Length(Sym.Declared) - 1 do
+    const Key: string := ArrayList.Get(Sym.Declared, I);
+    if Debug.Enabled then
+      case Sym.SymbolAt(Key) of
+        when Sym.Symbol.Binding(const Slot: int64, _, false, _), Sym.Symbol.Borrow(const Slot: int64, _), Sym.Symbol.Owner(const Slot: int64, _), Sym.Symbol.ResourceBorrow(const Slot: int64, _):
+          Debug.Close(Slot, Routines.CurrentCodeCount);
+        when Sym.Symbol.Binding(_, _, true, _), Sym.Symbol.Hidden, Sym.Symbol.Routine(_):
+          null;
+      end case;
+    end if;
+
+    Sym.StoreSymbol(Key, Sym.Symbol.Hidden);
+  end for;
+end procedure;
+
+// Return the non-global binding for Name, if present. Use Position if deferred resolution
+// reports a diagnostic.
+public function LookupEnclosingLocal(Name: string; Position: int64): option of Sym.Symbol;
+begin
+  const Key: string := UnitSymbols.ScopedName(Name);
+  if Key in Sym.DeferredNames then
+    return Some(Sym.DeferredBinding(Key, Position));
+  end if;
+  const Entry: Sym.Symbol := Sym.SymbolAt(Key);
+  case Entry of
+    when Sym.Symbol.Binding(_, _, const IsGlobal: boolean, _):
+      if IsGlobal then
+        return None;
+      end if;
+
+      return Some(Entry);
+    when Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _):
+      return Some(Entry);
+    when Sym.Symbol.Hidden, Sym.Symbol.Routine(_):
+      return None;
+  end case;
+end function;
+
+end unit;
+

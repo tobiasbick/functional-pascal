@@ -1,0 +1,52 @@
+// [Documentation](../../../docs/pascal/program-structure/native-layout.md#register-arguments)
+
+unit Tests.Native.Numerics.CallProfile;
+
+uses Std.Io.Fs.File as File;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+// Run Executable in Directory with hooks and ARC checks. Return its parsed profile.
+public function Run(Directory: string; Executable: string): Json.JsonDocument;
+requires (Directory <> '') and (Executable <> '');
+ensures (Report: Json.JsonDocument): Report.Root >= 0;
+begin
+  discard Harness.RunWithEnv(
+    Directory, Executable, [],
+    [
+      'FPAS_PROFILE_OUTPUT': 'calls.json',
+      'FPAS_NATIVE_ARC_AUDIT': '1',
+      'FPAS_NATIVE_ARC_STRESS': '1'
+    ],
+    [], 0, 'ok'#10
+  );
+  return Json.Parse(
+    File.ReadBytes(Harness.Join(Directory, 'calls.json')).Unwrap()
+  ).Unwrap();
+end function;
+
+// Return the total calls to the routine with Name in Report.
+public function Calls(Report: Json.JsonDocument; Name: string): int64;
+requires Name <> '';
+ensures (Count: int64): Count >= 0;
+begin
+  const Routines: int64 := Json.Field(Report, Report.Root, 'routines').Unwrap();
+  case Report.GetNode(Routines).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      for Item: int64 in Items do
+        const Key: int64 := Json.Field(Report, Item, 'name').Unwrap();
+        if Report.GetNode(Key).Value = Json.JsonValue.StringValue(Name) then
+          const Total: int64 := Json.Field(Report, Item, 'calls').Unwrap();
+          return Json.TryToInt64(Report.GetNode(Total).Value).Unwrap();
+        end if;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected an array of routines');
+  end case;
+
+  panic('Missing routine ' + Name);
+end function;
+
+end unit;
+

@@ -1,0 +1,74 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchUnicode;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Text.Unicode as Unicode;
+uses Std.Text.Utf8 as Utf8;
+
+function Categories(Quick: boolean): int64;
+begin
+  const Count: int64 := if Quick then
+    1024
+  else
+    131072
+  end if;
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    const Name: string := Unicode.Category((I * 173) mod 1114112);
+    Sum := Sum + (cast Name[0] as int64) * 256 + cast Name[1] as int64;
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if 'unicode-category' in Args then
+    const Total: int64 := Categories('--quick' in Args);
+    Console.WriteLn($"checksum={Total}");
+    return;
+  end if;
+  const Rounds: int64 := if '--quick' in Args then
+    2
+  else
+    128
+  end if;
+  var Text: string := if Args[0] in ['unicode-ascii', 'utf8-ascii'] then
+    'Abc 123 test '
+  else
+    'Straße e'#769'界🙂 '
+  end if;
+  for I: int64 := 1 to 5 do
+    Text := Text + Text;
+  end for;
+
+  var Sum: int64 := 0;
+  if Args[0] in ['utf8-ascii', 'utf8-mixed'] then
+    for I: int64 := 1 to 7 do
+      Text := Text + Text;
+    end for;
+    const Bytes: array of uint8 := Text.ToUtf8Bytes();
+    const Decodes: int64 := if '--quick' in Args then
+      2
+    else
+      1024
+    end if;
+    for I: int64 := 1 to Decodes do
+      Sum := Sum + Utf8.Decode(Bytes).Unwrap().Length();
+    end for;
+  else
+    const Tables: Unicode.Normalizer := Unicode.PrepareNormalizer(Unicode.Form.NFC);
+    for I: int64 := 1 to Rounds do
+      const Normal: string := Unicode.NormalizeWith(Text, Tables);
+      const Folded: string := Unicode.CaseFold(Normal);
+      Sum := Sum + Unicode.GraphemeCount(Folded) + Folded.Length() + (cast Folded[0] as int64);
+    end for;
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

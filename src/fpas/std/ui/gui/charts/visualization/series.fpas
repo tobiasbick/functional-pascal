@@ -1,0 +1,402 @@
+// [Documentation](../../../../../../../docs/pascal/std/ui/gui/visualization.md)
+
+unit Std.Ui.Gui.Charts.Visualization.Series;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Charts as V;
+uses Std.Ui.Gui.Charts.Native as Api;
+uses Std.Ui.Gui.Charts.Visualization.Native as N;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Layout.Native as L;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+// Check a chart coordinate X before passing it to CUI.
+public function Finite(X: float32): boolean;
+begin
+  return (X - X) = 0.0;
+end function;
+
+// Return true for a finite X of at least zero.
+public function Nonnegative(X: float32): boolean;
+begin
+  return Finite(X) and (X >= 0.0);
+end function;
+
+// Store Items in Data for the current frame F. Return false on invalid data.
+public function Marks of M(
+  var F: W.FrameState of M;
+  Items: array of V.Mark;
+  Data: cpointer of N.Mark
+): boolean;
+begin
+  for J: int64 := 0 to Items.Length() - 1 do
+    const A: V.Mark := Items[J];
+    const Label: option of cpointer of C.Char := W.Text(var F, A.Label);
+    if Label is None then
+      return false;
+    end if;
+
+    if not Nonnegative(A.Value) then
+      F.Failure := Some('Invalid mark amount.');
+      return false;
+    end if;
+
+    C.Store(
+      C.Offset(Data, J),
+      N.Mark(Label := Label.Unwrap(), Value := A.Value, Color := L.Color(A.Color))
+    );
+  end for;
+
+  return true;
+end function;
+
+// Convert Format to a safe, fixed C format string in F.
+public function Pattern of M(
+  var F: W.FrameState of M;
+  Format: V.NumberStyle
+): option of cpointer of C.Char;
+begin
+  return case Format of
+    when V.NumberStyle.Compact: None;
+    when V.NumberStyle.Requests: W.Text(var F, '%.0f req');
+    when V.NumberStyle.Kilobytes: W.Text(var F, '%.0f KB');
+    when V.NumberStyle.Milliseconds: W.Text(var F, '%.0f ms');
+    when V.NumberStyle.Tenths: W.Text(var F, '%.1f');
+    when V.NumberStyle.Hundredths: W.Text(var F, '%.2f');
+  end case;
+end function;
+
+// Store Names for Count entries in the frame arena. Return None for omitted labels or an error in F.
+public function Labels of M(
+  var F: W.FrameState of M;
+  Names: array of string;
+  Count: int64
+): option of cpointer of cpointer of C.Char;
+begin
+  if Names.Length() = 0 then
+    return None;
+  end if;
+
+  if Names.Length() <> Count then
+    F.Failure := Some('Expected one label per chart entry.');
+    return None;
+  end if;
+
+  // CUI keeps the heatmap label arrays through painting. Empty slots stay null.
+  const Storage: option of cpointer of C.Untyped := Raw.FrameAlloc(F.Ui, C.ToSize(Count * 8));
+  if Storage is None then
+    F.Failure := Some('Could not allocate chart labels.');
+    return None;
+  end if;
+  const Target: cpointer of cpointer of C.Char := C.Assume(Storage.Unwrap());
+  for J: int64 := 0 to Count - 1 do
+    if Names[J] = '' then
+      continue;
+    end if;
+    const Name: option of cpointer of C.Char := W.Text(var F, Names[J]);
+    if Name is None then
+      return None;
+    end if;
+
+    C.Store(C.Offset(Target, J), Name.Unwrap());
+  end for;
+
+  return Some(Target);
+end function;
+
+function CopySeries of M(
+  var F: W.FrameState of M;
+  Data: array of V.Series;
+  Count: int64;
+  Items: cpointer of Api.Series;
+  Values: cpointer of float32
+): option of cpointer of Api.Series;
+begin
+  if Data.Length() = 0 then
+    return None;
+  end if;
+
+  for J: int64 := 0 to Data.Length() - 1 do
+    const S: V.Series := Data[J];
+    const Name: option of cpointer of C.Char := W.Text(var F, S.Name);
+    if Name is None then
+      return None;
+    end if;
+
+    if S.Values.Length() <> Count then
+      F.Failure := Some('Series lengths must match the chart.');
+      return None;
+    end if;
+    const P: cpointer of float32 := C.Offset(Values, J * Count);
+    for K: int64 := 0 to Count - 1 do
+      if not Finite(S.Values[K]) then
+        F.Failure := Some('Nonfinite chart value.');
+        return None;
+      end if;
+
+      C.Store(C.Offset(P, K), S.Values[K]);
+    end for;
+
+    C.Store(
+      C.Offset(Items, J),
+      Api.Series(
+        Name := Name.Unwrap(),
+        Values := P,
+        Count := cast Count as int32,
+        Color := L.Color(S.Color)
+      )
+    );
+  end for;
+
+  return Some(Items);
+end function;
+
+// Draw Style at Key in F. Return the clicked axis or minus one.
+public function Radar of M(var F: W.FrameState of M; Key: cpointer of C.Char; Style: V.Web): int32;
+begin
+  const Count: int64 := Style.Axes.Length();
+  const Total: int64 := Style.Series.Length();
+  if (Count < 3) or (Total < 1) or (Total > 2147483647 div Count) or not Finite(
+    Style.Size
+  ) or (Style.Size < 0.0) or not Finite(Style.Maximum)
+  then
+    F.Failure := Some('Invalid radar axes or series.');
+    return -1;
+  end if;
+
+  const Axis: option of cpointer of cpointer of C.Char := Labels(
+    var F,
+    Style.Axes,
+    Count
+  );
+  using const Items: C.Block of Api.Series := C.Allocate(Total);
+  using const Values: C.Block of float32 := C.Allocate(Count * Total);
+  const Data: option of cpointer of Api.Series := CopySeries(
+    var F,
+    Style.Series,
+    Count,
+    Items.Address(),
+    Values.Address()
+  );
+  using const O: C.Block of N.Web := C.Allocate(1);
+  O.Store(
+    0,
+    N.Web(
+      Size := Style.Size,
+      Maximum := Style.Maximum,
+      Format := Pattern(var F, Style.Format),
+      NoLegend := Style.NoLegend
+    )
+  );
+  if F.Failure is Some(_) then
+    return -1;
+  end if;
+
+  return N.Radar(
+    F.Ui,
+    Key,
+    Data.Unwrap(),
+    cast Total as int32,
+    Axis.Unwrap(),
+    cast Count as int32,
+    O.Address()
+  );
+end function;
+
+// Draw Style at Key in F. Return a flat point index or minus one.
+public function Scatter of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  Style: V.ScatterPlot
+): int32;
+begin
+  const Count: int64 := Style.Series.Length();
+  if (Count = 0) or not Finite(Style.Height) or (Style.Height < 0.0) then
+    F.Failure := Some('Invalid scatter chart.');
+    return -1;
+  end if;
+  var Total: int64 := 0;
+  for S: V.Cloud in Style.Series do
+    const Length: int64 := S.Points.Length();
+    if (Length = 0) or (Length > 2147483647 - Total) or ((S.Sizes.Length() <> 0)
+      and (S.Sizes.Length() <> Length))
+    then
+      F.Failure := Some('Invalid scatter series length.');
+      return -1;
+    end if;
+
+    Total := Total + Length;
+  end for;
+
+  using const Clouds: C.Block of N.Cloud := C.Allocate(Count);
+  using const Points: C.Block of V.Point := C.Allocate(Total);
+  using const Sizes: C.Block of float32 := C.Allocate(Total);
+  var Offset: int64 := 0;
+  for J: int64 := 0 to Count - 1 do
+    const S: V.Cloud := Style.Series[J];
+    const Name: option of cpointer of C.Char := W.Text(var F, S.Name);
+    if Name is None then
+      return -1;
+    end if;
+    var Weights: option of cpointer of float32 := None;
+    for K: int64 := 0 to S.Points.Length() - 1 do
+      const P: V.Point := S.Points[K];
+      if not Finite(P.X) or not Finite(P.Y) then
+        F.Failure := Some('Invalid scatter point.');
+        return -1;
+      end if;
+
+      Points.Store(Offset + K, P);
+      if S.Sizes.Length() > 0 then
+        if not Finite(S.Sizes[K]) or (S.Sizes[K] < 0.0) then
+          F.Failure := Some('Invalid bubble size.');
+          return -1;
+        end if;
+
+        Sizes.Store(Offset + K, S.Sizes[K]);
+        Weights := Some(C.Offset(Sizes.Address(), Offset));
+      end if;
+    end for;
+
+    Clouds.Store(
+      J,
+      N.Cloud(
+        Name := Name.Unwrap(),
+        Points := C.Offset(Points.Address(), Offset),
+        Sizes := Weights,
+        Count := cast S.Points.Length() as int32,
+        Color := L.Color(S.Color)
+      )
+    );
+    Offset := Offset + S.Points.Length();
+  end for;
+
+  using const O: C.Block of N.ScatterPlot := C.Allocate(1);
+  O.Store(
+    0,
+    N.ScatterPlot(
+      Width := L.Extent(Style.Width),
+      Height := Style.Height,
+      XLabel := Text.OptionalText(var F, Style.XLabel),
+      YLabel := Text.OptionalText(var F, Style.YLabel),
+      XFormat := Pattern(var F, Style.XFormat),
+      YFormat := Pattern(var F, Style.YFormat),
+      NoLegend := Style.NoLegend
+    )
+  );
+  if F.Failure is Some(_) then
+    return -1;
+  end if;
+
+  return N.Scatter(F.Ui, Key, Clouds.Address(), cast Count as int32, O.Address());
+end function;
+
+// Draw Style at Key in F. Return the current crosshair index or minus one.
+public function Prices of M(
+  var F: W.FrameState of M;
+  Key: cpointer of C.Char;
+  Style: V.Prices
+): int32;
+begin
+  const Count: int64 := Style.Candles.Length();
+  const Lines: int64 := Style.Overlays.Length();
+  if (Count = 0) or (Count > 2147483647) or (Lines > 4) or not Finite(
+    Style.Height
+  ) or (Style.Height < 0.0)
+  then
+    F.Failure := Some('Invalid candle count, height or overlays.');
+    return -1;
+  end if;
+
+  using const Items: C.Block of V.Candle := C.Allocate(Count);
+  for J: int64 := 0 to Count - 1 do
+    const P: V.Candle := Style.Candles[J];
+    if not Finite(
+      P.Open
+    ) or not Finite(
+      P.Close
+    ) or not Finite(
+      P.Low
+    ) or not Finite(
+      P.High
+    ) or not Finite(
+      P.Volume
+    ) or (P.Volume < 0.0) or (P.Low > P.Open) or (P.Low > P.Close) or (P.High < P.Open) or (P.High <
+      P.Close)
+    then
+      F.Failure := Some('Invalid candle prices or volume.');
+      return -1;
+    end if;
+
+    Items.Store(J, P);
+  end for;
+
+  using const Series: C.Block of Api.Series := C.Allocate(1 + Lines);
+  using const Values: C.Block of float32 := C.Allocate(1 + Lines * Count);
+  using const O: C.Block of N.Prices := C.Allocate(1);
+  O.Store(
+    0,
+    N.Prices(
+      Width := L.Extent(Style.Width),
+      Height := Style.Height,
+      Labels := Labels(var F, Style.Labels, Count),
+      Format := Pattern(var F, Style.Format),
+      Overlays := CopySeries(var F, Style.Overlays, Count, Series.Address(), Values.Address()),
+      OverlayCount := cast Lines as int32,
+      NoVolume := Style.NoVolume,
+      Ohlc := Style.Ohlc,
+      Up := L.Color(Style.Up),
+      Down := L.Color(Style.Down)
+    )
+  );
+  if F.Failure is Some(_) then
+    return -1;
+  end if;
+
+  return N.Candlestick(F.Ui, Key, Items.Address(), cast Count as int32, O.Address());
+end function;
+
+// Draw A in frame F. A metric has no selectable marks.
+public procedure Metric of M(var F: W.FrameState of M; A: V.Metric);
+begin
+  const Count: int64 := A.Spark.Length();
+  if (Count > 2147483647) or not Finite(A.Delta) then
+    F.Failure := Some('Invalid metric sample count or change.');
+    return;
+  end if;
+  const Label: option of cpointer of C.Char := W.Text(var F, A.Label);
+  const Value: option of cpointer of C.Char := W.Text(var F, A.Value);
+  var O: N.MetricOptions := N.MetricOptions(
+    Delta := A.Delta, DeltaLabel := Text.OptionalText(var F, A.DeltaLabel),
+    Icon := Text.OptionalText(var F, A.Icon), Width := L.Extent(A.Width),
+    LowerIsBetter := A.LowerIsBetter, Color := L.Color(A.Color)
+  );
+  if F.Failure is Some(_) then
+    return;
+  end if;
+
+  if Count < 2 then
+    N.Metric(F.Ui, Label.Unwrap(), Value.Unwrap(), var O);
+    return;
+  end if;
+
+  using const Samples: C.Block of float32 := C.Allocate(Count);
+  for K: int64 := 0 to Count - 1 do
+    if not Finite(A.Spark[K]) then
+      F.Failure := Some('A sparkline needs finite samples.');
+      return;
+    end if;
+
+    Samples.Store(K, A.Spark[K]);
+  end for;
+
+  O.Spark := Some(Samples.Address());
+  O.Count := cast Count as int32;
+  N.Metric(F.Ui, Label.Unwrap(), Value.Unwrap(), var O);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,219 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-ownership.md#transfer-plans)
+
+unit Compiler.Ssa.Ownership.Planner;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Ownership.Rules as Rules;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Work backwards from the continuation. Process transfers before reads so an operand
+// can be both read and handed off at the same commit point.
+procedure Inputs(
+  Values: array of Arc.Class;
+  Names: array of int64;
+  Live: Mem.Address;
+  var Site: Arc.Site
+);
+begin
+  for I: int64 := Names.Length() - 1 downto 0 do
+    if Site.Inputs[I] = Arc.Use.Move then
+      const Id: int64 := Names[I];
+      if Scratch.BitTest(Live, 0, Id) then
+        Site.Inputs[I] := Arc.Use.Retain;
+      end if;
+
+      Scratch.BitSet(Live, 0, Id);
+    end if;
+  end for;
+
+  for Id: int64 in Names do
+    if (Values[Id] <> Arc.Class.Raw) and not Scratch.BitTest(Live, 0, Id) then
+      Site.Ends := Site.Ends + [Id];
+      Scratch.BitSet(Live, 0, Id);
+    end if;
+  end for;
+end procedure;
+
+function Instruction(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Values: array of Arc.Class;
+  Step: Ssa.Instruction;
+  Live: Mem.Address
+): Arc.Site;
+begin
+  var Site: Arc.Site := Arc.Site(
+    Inputs := array.CreateFilled(Step.Inputs.Length(), Arc.Use.Read),
+    Output := Rules.Output(Prog, Graph, Step),
+    Write := Rules.Write(Step),
+    Failure := Rules.Failure(Step)
+  );
+  const D: int64 := Step.Destination;
+  if (D >= 0) and (Values[D] <> Arc.Class.Raw) then
+    if not Scratch.BitTest(Live, 0, D) then
+      Site.Ends := [D];
+    end if;
+
+    Scratch.BitClear(Live, 0, D);
+  end if;
+
+  for I: int64 := 0 to Step.Inputs.Length() - 1 do
+    Site.Inputs[I] := Rules.Input(Step, I, Values[Step.Inputs[I]]);
+  end for;
+
+  Inputs(Values, Step.Inputs, Live, var Site);
+  return Site;
+end function;
+
+function Terminator(Values: array of Arc.Class; Body: Ssa.Block; Live: Mem.Address): Arc.Site;
+begin
+  var Site: Arc.Site := Arc.Site();
+  if Body.Terminator in [Op.TermReturn, Op.TermReturnVoid, Op.TermRaise] then
+    Site.Write := Arc.Storage.Leave;
+    Site.Failure := Arc.Cleanup.ExitFrame;
+  elsif Body.Backward then
+    Site.Failure := Arc.Cleanup.Frame;
+  end if;
+
+  const Id: int64 := Body.Operand;
+  if Id >= 0 then
+    Site.Inputs := [Arc.Use.Read];
+    if (Body.Terminator = Op.TermReturn) and (Values[Id] in [
+      Arc.Class.Strong,
+      Arc.Class.Scoped
+    ])
+    then
+      Site.Inputs := [Arc.Use.Move];
+    end if;
+
+    Inputs(Values, [Id], Live, var Site);
+  end if;
+
+  return Site;
+end function;
+
+// Only the selected edge executes. The target parameters bind simultaneously after the moves.
+function Outgoing(
+  Values: array of Arc.Class;
+  Edge: Ssa.Edge;
+  Live: Mem.Address;
+  LiveIn: Mem.Address;
+  LiveOut: Mem.Address;
+  Base: int64;
+  Words: int64
+): Arc.Site;
+begin
+  var Site: Arc.Site := Arc.Site(
+    Inputs := array.CreateFilled(Edge.Arguments.Length(), Arc.Use.Read)
+  );
+  Scratch.BitCopy(Live, 0, LiveIn, Edge.Target * Words, Words);
+  for I: int64 := 0 to Edge.Arguments.Length() - 1 do
+    if Values[Edge.Arguments[I]] = Arc.Class.Strong then
+      Site.Inputs[I] := Arc.Use.Move;
+    end if;
+  end for;
+
+  Inputs(Values, Edge.Arguments, Live, var Site);
+
+  // Values needed only on another arm die here.
+  var Ends: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for W: int64 := 0 to Words - 1 do
+    var Bits: uint64 := Scratch.GetU64(LiveOut, Base + W) and not Scratch.GetU64(Live, W);
+    var Id: int64 := W * 64;
+    while Bits <> cast 0 as uint64 do
+      if ((Bits and cast 1 as uint64) <> cast 0 as uint64) and (Values[Id] <> Arc.Class.Raw) then
+        ArrayList.Append(var Ends, Id);
+      end if;
+
+      Bits := Bits shr cast 1 as uint64;
+      Id := Id + 1;
+    end while;
+  end for;
+
+  Site.Ends := Site.Ends + ArrayList.Finish(Ends);
+  return Site;
+end function;
+
+function Blocks(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Values: array of Arc.Class
+): array of Arc.Block;
+begin
+  const Words: int64 := (Values.Length() + 63) div 64;
+  const Size: int64 := Graph.Blocks.Length() * Words;
+  const LiveIn: Mem.Address := Scratch.NewU64(Size);
+  const LiveOut: Mem.Address := Scratch.NewU64(Size);
+  const Live: Mem.Address := Scratch.NewU64(Words);
+  Liveness.Solve(Graph, LiveIn, LiveOut, Words);
+
+  var Output: ArrayList.Buffer of Arc.Block := ArrayList.Empty();
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    var Transfers: Arc.Block := Arc.Block(
+      Operations := array.CreateFilled(Body.Operations.Length(), Arc.Site())
+    );
+    for Edge: Ssa.Edge in Body.Edges do
+      Transfers.Edges := Transfers.Edges + [
+        Outgoing(Values, Edge, Live, LiveIn, LiveOut, B * Words, Words)
+      ];
+    end for;
+
+    Scratch.BitCopy(Live, 0, LiveOut, B * Words, Words);
+    Transfers.ExitSite := Terminator(Values, Body, Live);
+    for I: int64 := Body.Operations.Length() - 1 downto 0 do
+      Transfers.Operations[I] := Instruction(Prog, Graph, Values, Body.Operations[I], Live);
+    end for;
+
+    for Id: int64 in Body.Parameters do
+      if (Values[Id] <> Arc.Class.Raw) and not Scratch.BitTest(Live, 0, Id) then
+        Transfers.Unused := Transfers.Unused + [Id];
+      end if;
+    end for;
+
+    ArrayList.Append(var Output, Transfers);
+  end for;
+
+  Scratch.Free(Live);
+  Scratch.Free(LiveOut);
+  Scratch.Free(LiveIn);
+  return ArrayList.Finish(Output);
+end function;
+
+// Build the reference transfers that the backend lowers for the final Graph of Prog.
+public function Build(Prog: Program.Module; Graph: Ssa.Graph): Arc.Plan;
+requires Graph.Blocks.Length() > 0;
+begin
+  if Graph.Runtime then
+    return Arc.Plan();
+  end if;
+
+  var Values: ArrayList.Buffer of Arc.Class := ArrayList.Empty();
+  for I: int64 := 0 to Graph.ValueTypes.Length() - 1 do
+    ArrayList.Append(var Values, Rules.Classify(Prog, Graph.ValueTypes[I], Graph.ValueRoles[I]));
+  end for;
+  var Slots: ArrayList.Buffer of Arc.Class := ArrayList.Empty();
+  for Slot: Ssa.Slot in Graph.Slots do
+    ArrayList.Append(var Slots, Rules.Classify(Prog, Slot.TypeId, Slot.Role));
+  end for;
+  var Entry: ArrayList.Buffer of Arc.Use := ArrayList.Empty();
+  for I: int64 := 0 to Graph.EntryTypes.Length() - 1 do
+    ArrayList.Append(var Entry, Rules.EntryUse(Prog, Graph, I));
+  end for;
+
+  const Classes: array of Arc.Class := ArrayList.Finish(Values);
+  return Arc.Plan(
+    Values := Classes, Slots := ArrayList.Finish(Slots),
+    Entry := ArrayList.Finish(Entry), Blocks := Blocks(Prog, Graph, Classes)
+  );
+end function;
+
+end unit;
+

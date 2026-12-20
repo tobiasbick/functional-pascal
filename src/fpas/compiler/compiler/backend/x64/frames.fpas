@@ -1,0 +1,88 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.Frames;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Emit the frame layout of Routine with its trace points and debugger bindings. Return its file
+// offset. IncludeTraces selects whether legacy Pc trace entries are emitted into the layout.
+public function Layout(
+  State: Mem.Address;
+  Routine: uint64;
+  SlotCount: uint64;
+  Parameters: uint64;
+  IncludeTraces: boolean
+): uint64;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Entry: Program.Routine := Prog.Routines[cast Routine as int64];
+  const TraceCount: uint64 := if IncludeTraces then
+    cast Entry.Traces.Length() as uint64
+  else
+    cast 0 as uint64
+  end if;
+  const BindingCount: uint64 := cast Entry.Bindings.Length() as uint64;
+
+  Buffer.Align(Code.Output(State), cast 8 as uint64);
+  const Offset: uint64 := Code.Here(State);
+  Code.Emit32(State, SlotCount);
+  Code.Emit32(State, Routines.Captures(Prog, Routine));
+  Code.Emit32(State, Parameters);
+  Code.Emit32(State, TraceCount);
+  Code.Relative(State, Code.TargetString, Routines.Name(Prog, Routine));
+  Code.Emit32(State, BindingCount);
+  // The stack map and code-offset PC table metadata are backpatched after routine emission.
+  Code.Emit32(State, cast 0 as uint64);
+  Code.Emit32(State, cast 0 as uint64);
+  Code.Emit32(State, cast 0 as uint64);
+  Code.Emit32(State, cast 0 as uint64);
+  if IncludeTraces then
+    for Point: Program.TracePoint in Entry.Traces do
+      Code.Emit32(State, Point.Pc);
+      Code.Emit32(State, Point.Line);
+      Code.Relative(State, Code.TargetString, Point.Path);
+    end for;
+  end if;
+
+  for Binding: Program.DebugBinding in Entry.Bindings do
+    const Id: uint64 := if Binding.Role = Types.RoleBorrow then
+      Program.Absent
+    else
+      Types.Storage(Prog, Binding.TypeId)
+    end if;
+    Code.Emit32(State, Binding.Slot);
+    Code.Emit32(State, Binding.First);
+    Code.Emit32(State, Binding.Past);
+    Code.Emit32(State, Id);
+    Code.Relative(State, Code.TargetString, Binding.Name);
+  end for;
+
+  return Offset;
+end function;
+
+// Store the routine-local site Pc in the shadow frame and tick the debugger when enabled.
+public procedure Trace(State: Mem.Address; Pc: uint64);
+begin
+  Code.EmitBytes(State, [$c7, $85]);
+  Code.Emit32(
+    State,
+    Code.Bits(
+      cast Encoding.FrameInstruction as int64 - cast Encoding.FrameSize as int64
+    ) and cast $ffffffff as uint64
+  );
+  Code.Emit32(State, Pc);
+  if Code.Program().Debugging then
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg0, -cast Encoding.FrameSize as int64);
+    Encoding.CallImport(State, Imports.FpnDebugTick);
+  end if;
+end procedure;
+
+end unit;
+

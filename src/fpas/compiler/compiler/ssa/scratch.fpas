@@ -1,0 +1,371 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Scratch;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Allocate Bytes of zero-initialized raw memory (minimum 8 bytes).
+public function AllocZero(Bytes: int64): Mem.Address;
+requires Bytes >= 0;
+begin
+  const Size: uint64 := if Bytes < 8 then
+    cast 8 as uint64
+  else
+    cast Bytes as uint64
+  end if;
+  const Ptr: Mem.Address := Mem.Allocate(Size);
+  if Ptr = Mem.NullAddress then
+    panic('SSA scratch allocation failed');
+  end if;
+
+  Mem.Zero(Ptr, Size);
+  return Ptr;
+end function;
+
+// Release a raw-memory scratch buffer allocated by this unit.
+public procedure Free(Ptr: Mem.Address);
+begin
+  if Ptr <> Mem.NullAddress then
+    Mem.Free(Ptr);
+  end if;
+end procedure;
+
+// Own zeroed, untraced words for one SSA pass. Borrows end before the pass returns.
+public type Region = record
+  // Base of the allocation, freed only by Drop.
+  public Base: Mem.Address;
+  // Number of eight-byte words available to slices.
+  public Words: int64;
+
+  // Release all storage owned by Self.
+  release procedure Drop(Self: Region);
+  begin
+    Mem.Free(Self.Base);
+  end procedure;
+end record;
+
+// Reserve Words zeroed integer slots. Bind the result with using in the owning pass.
+public function Reserve(Words: int64): Region;
+requires (Words >= 0) and (Words <= 1152921504606846975);
+ensures (Storage: Region): (Storage.Words = Words) and (Storage.Base <> Mem.NullAddress);
+begin
+  return Region(Base := AllocZero(Words * 8), Words := Words);
+end function;
+
+// Borrow Count words starting at word Offset in Storage. Never free the returned address.
+public function Slice(Storage: Region; Offset: int64; Count: int64): Mem.Address;
+requires (Offset >= 0) and (Count >= 0) and (Offset <= Storage.Words - Count);
+ensures (Data: Mem.Address): Data <> Mem.NullAddress;
+begin
+  return Mem.AddressFromBits(Mem.AddressBits(Storage.Base) + cast (Offset * 8) as uint64);
+end function;
+
+// Allocate Count index slots initialized to -1.
+public function NewIdx(Count: int64): Mem.Address;
+requires Count >= 0;
+begin
+  return AllocZero(Count * 8);
+end function;
+
+// Read index slot I (>= -1) from Base.
+public function GetIdx(Base: Mem.Address; I: int64): int64;
+begin
+  return cast Mem.LoadU64(Base, cast I as uint64 shl cast 3 as uint64) as int64 - 1;
+end function;
+
+// Write index value V (>= -1) to slot I in Base.
+public procedure SetIdx(Base: Mem.Address; I: int64; V: int64);
+begin
+  Mem.StoreU64(Base, cast I as uint64 shl cast 3 as uint64, cast (V + 1) as uint64);
+end procedure;
+
+// Copy Count index slots from Base into a managed array of int64.
+public function IdxToArray(Base: Mem.Address; Count: int64): array of int64;
+requires Count >= 0;
+begin
+  return array.Generate(
+    Count, function(I: int64): int64 begin
+      return GetIdx(Base, I);
+    end function
+  );
+end function;
+
+// Allocate Count uint64 words initialized to 0.
+public function NewU64(Count: int64): Mem.Address;
+requires Count >= 0;
+begin
+  return AllocZero(Count * 8);
+end function;
+
+// Read uint64 word I from Base.
+public function GetU64(Base: Mem.Address; I: int64): uint64;
+begin
+  return Mem.LoadU64(Base, cast I as uint64 shl cast 3 as uint64);
+end function;
+
+// Write uint64 word V to slot I in Base.
+public procedure SetU64(Base: Mem.Address; I: int64; V: uint64);
+begin
+  Mem.StoreU64(Base, cast I as uint64 shl cast 3 as uint64, V);
+end procedure;
+
+// Copy Count uint64 words starting at WordOffset in Base into a managed array of uint64.
+public function U64SliceToArray(
+  Base: Mem.Address;
+  WordOffset: int64;
+  Count: int64
+): array of uint64;
+requires (WordOffset >= 0) and (Count >= 0);
+begin
+  return array.Generate(
+    Count, function(I: int64): uint64 begin
+      return GetU64(Base, WordOffset + I);
+    end function
+  );
+end function;
+
+// Allocate Count boolean bytes initialized to false.
+public function NewBool(Count: int64): Mem.Address;
+requires Count >= 0;
+begin
+  return AllocZero(Count);
+end function;
+
+// Read boolean at index I from Base.
+public function GetBool(Base: Mem.Address; I: int64): boolean;
+begin
+  return Mem.LoadU8(Base, cast I as uint64) <> cast 0 as uint8;
+end function;
+
+// Write boolean V at index I in Base.
+public procedure SetBool(Base: Mem.Address; I: int64; V: boolean);
+begin
+  Mem.StoreU8(
+    Base,
+    cast I as uint64,
+    if V then
+      cast 1 as uint8
+    else
+      cast 0 as uint8
+    end if
+  );
+end procedure;
+
+// Copy Count booleans from Base into a managed array of boolean.
+public function BoolToArray(Base: Mem.Address; Count: int64): array of boolean;
+requires Count >= 0;
+begin
+  return array.Generate(
+    Count, function(I: int64): boolean begin
+      return GetBool(Base, I);
+    end function
+  );
+end function;
+
+// Set Bit in the bitset starting at word offset RowOffset in Base.
+@Rt.Routine
+public procedure BitSet(Base: Mem.Address; RowOffset: int64; Bit: int64);
+begin
+  const ByteOff: uint64 := cast (RowOffset + (Bit shr 6)) as uint64 shl cast 3 as uint64;
+  const Prev: uint64 := Mem.LoadU64(Base, ByteOff);
+  const Mask: uint64 := cast 1 as uint64 shl cast (Bit and 63) as uint64;
+  Mem.StoreU64(Base, ByteOff, Prev or Mask);
+end procedure;
+
+// Clear Bit in the bitset starting at word offset RowOffset in Base.
+@Rt.Routine
+public procedure BitClear(Base: Mem.Address; RowOffset: int64; Bit: int64);
+begin
+  const ByteOff: uint64 := cast (RowOffset + (Bit shr 6)) as uint64 shl cast 3 as uint64;
+  const Prev: uint64 := Mem.LoadU64(Base, ByteOff);
+  const Mask: uint64 := cast 1 as uint64 shl cast (Bit and 63) as uint64;
+  Mem.StoreU64(Base, ByteOff, Prev and not Mask);
+end procedure;
+
+// Test Bit in the bitset starting at word offset RowOffset in Base.
+@Rt.Routine
+public function BitTest(Base: Mem.Address; RowOffset: int64; Bit: int64): boolean;
+begin
+  const ByteOff: uint64 := cast (RowOffset + (Bit shr 6)) as uint64 shl cast 3 as uint64;
+  return (Mem.LoadU64(Base, ByteOff) and (cast 1 as uint64 shl cast (Bit and 63) as uint64)) <>
+    cast 0 as uint64;
+end function;
+
+// Zero Words 64-bit words starting at word offset Off in Base.
+@Rt.Routine
+public procedure BitZero(Base: Mem.Address; Off: int64; Words: int64);
+begin
+  if Words > 0 then
+    Mem.Zero(
+      Mem.AddressFromBits(Mem.AddressBits(Base) + (cast Off as uint64 shl cast 3 as uint64)),
+      cast Words as uint64 shl cast 3 as uint64
+    );
+  end if;
+end procedure;
+
+// Bitwise OR Words words from Src[SrcOff..] into Dst[DstOff..].
+@Rt.Routine
+public procedure BitOr(
+  Dst: Mem.Address;
+  DstOff: int64;
+  Src: Mem.Address;
+  SrcOff: int64;
+  Words: int64
+);
+begin
+  for W: int64 := 0 to Words - 1 do
+    const DOff: uint64 := cast (DstOff + W) as uint64 shl cast 3 as uint64;
+    const SOff: uint64 := cast (SrcOff + W) as uint64 shl cast 3 as uint64;
+    const Next: uint64 := Mem.LoadU64(Dst, DOff) or Mem.LoadU64(Src, SOff);
+    Mem.StoreU64(Dst, DOff, Next);
+  end for;
+end procedure;
+
+// Bitwise AND Words words from Src[SrcOff..] into Dst[DstOff..].
+@Rt.Routine
+public procedure BitAnd(
+  Dst: Mem.Address;
+  DstOff: int64;
+  Src: Mem.Address;
+  SrcOff: int64;
+  Words: int64
+);
+begin
+  for W: int64 := 0 to Words - 1 do
+    const DOff: uint64 := cast (DstOff + W) as uint64 shl cast 3 as uint64;
+    const SOff: uint64 := cast (SrcOff + W) as uint64 shl cast 3 as uint64;
+    const Next: uint64 := Mem.LoadU64(Dst, DOff) and Mem.LoadU64(Src, SOff);
+    Mem.StoreU64(Dst, DOff, Next);
+  end for;
+end procedure;
+
+// Copy Words words from Src[SrcOff..] into Dst[DstOff..].
+@Rt.Routine
+public procedure BitCopy(
+  Dst: Mem.Address;
+  DstOff: int64;
+  Src: Mem.Address;
+  SrcOff: int64;
+  Words: int64
+);
+begin
+  if Words = 1 then
+    Mem.StoreU64(
+      Dst, cast DstOff as uint64 shl cast 3 as uint64,
+      Mem.LoadU64(Src, cast SrcOff as uint64 shl cast 3 as uint64)
+    );
+  elsif Words > 0 then
+    Mem.Copy(
+      Mem.AddressFromBits(Mem.AddressBits(Dst) + (cast DstOff as uint64 shl cast 3 as uint64)),
+      Mem.AddressFromBits(Mem.AddressBits(Src) + (cast SrcOff as uint64 shl cast 3 as uint64)),
+      cast Words as uint64 shl cast 3 as uint64
+    );
+  end if;
+end procedure;
+
+// Copy Words words from Src[SrcOff..] to Dst[DstOff..] and report whether any word changed.
+@Rt.Routine
+public function BitCopyDiff(
+  Dst: Mem.Address;
+  DstOff: int64;
+  Src: Mem.Address;
+  SrcOff: int64;
+  Words: int64
+): boolean;
+begin
+  var Changed: boolean := false;
+  for W: int64 := 0 to Words - 1 do
+    const DOff: uint64 := cast (DstOff + W) as uint64 shl cast 3 as uint64;
+    const SOff: uint64 := cast (SrcOff + W) as uint64 shl cast 3 as uint64;
+    const Val: uint64 := Mem.LoadU64(Src, SOff);
+    if Mem.LoadU64(Dst, DOff) <> Val then
+      Mem.StoreU64(Dst, DOff, Val);
+      Changed := true;
+    end if;
+  end for;
+
+  return Changed;
+end function;
+
+// Create a growable raw-memory IntList header [Base, Count, Cap] with capacity InitCap.
+public function NewList(InitCap: int64): Mem.Address;
+requires InitCap >= 0;
+begin
+  const Cap: int64 := if InitCap < 8 then
+    8
+  else
+    InitCap
+  end if;
+  const Header: Mem.Address := AllocZero(24);
+  Mem.StoreAddress(Header, cast 0 as uint64, AllocZero(Cap * 8));
+  Mem.StoreU64(Header, cast 8 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Header, cast 16 as uint64, cast Cap as uint64);
+  return Header;
+end function;
+
+// Return the raw element buffer of list L.
+public function ListBase(L: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(L, cast 0 as uint64);
+end function;
+
+// Return the number of elements currently stored in list L.
+public function ListCount(L: Mem.Address): int64;
+begin
+  return cast Mem.LoadU64(L, cast 8 as uint64) as int64;
+end function;
+
+// Reset the element count of list L to zero without releasing its buffer.
+public procedure ListClear(L: Mem.Address);
+begin
+  Mem.StoreU64(L, cast 8 as uint64, cast 0 as uint64);
+end procedure;
+
+// Append index value V (>= -1) to raw list L without heap borrows or managed copies.
+public procedure Push(L: Mem.Address; V: int64);
+begin
+  var Base: Mem.Address := Mem.LoadAddress(L, cast 0 as uint64);
+  const Count: int64 := cast Mem.LoadU64(L, cast 8 as uint64) as int64;
+  const Cap: int64 := cast Mem.LoadU64(L, cast 16 as uint64) as int64;
+  if Count >= Cap then
+    const NextCap: int64 := if Cap < 8 then
+      16
+    else
+      Cap * 2
+    end if;
+    const NextBase: Mem.Address := AllocZero(NextCap * 8);
+    if Count > 0 then
+      Mem.Copy(NextBase, Base, cast Count as uint64 shl cast 3 as uint64);
+    end if;
+
+    Free(Base);
+    Base := NextBase;
+    Mem.StoreAddress(L, cast 0 as uint64, Base);
+    Mem.StoreU64(L, cast 16 as uint64, cast NextCap as uint64);
+  end if;
+
+  Mem.StoreU64(Base, cast Count as uint64 shl cast 3 as uint64, cast (V + 1) as uint64);
+  Mem.StoreU64(L, cast 8 as uint64, cast (Count + 1) as uint64);
+end procedure;
+
+// Pop and return the last index value from raw list L.
+public function Pop(L: Mem.Address): int64;
+begin
+  const Count: int64 := cast Mem.LoadU64(L, cast 8 as uint64) as int64 - 1;
+  Mem.StoreU64(L, cast 8 as uint64, cast Count as uint64);
+  const Base: Mem.Address := Mem.LoadAddress(L, cast 0 as uint64);
+  return cast Mem.LoadU64(Base, cast Count as uint64 shl cast 3 as uint64) as int64 - 1;
+end function;
+
+// Release raw list L and its backing buffer.
+public procedure FreeList(L: Mem.Address);
+begin
+  if L <> Mem.NullAddress then
+    Free(Mem.LoadAddress(L, cast 0 as uint64));
+    Free(L);
+  end if;
+end procedure;
+
+end unit;
+

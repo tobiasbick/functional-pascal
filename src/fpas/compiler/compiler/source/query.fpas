@@ -1,0 +1,67 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Query;
+
+// Source query to answer from the semantic model.
+public type Kind = enum
+  TypeAt;
+  DefinitionAt;
+  ReferencesAt;
+  InspectAt;
+  CallersAt;
+  CalleesAt;
+end enum;
+
+// A source range backed by the exact bytes loaded in compilation.
+public type Span = record
+  // Path of the source backing the range.
+  public FilePath: string;
+  // Captured UTF-8 bytes of the full source.
+  public Bytes: array of uint8;
+  // Inclusive starting byte offset of the range.
+  public StartByte: int64;
+  // Exclusive ending byte offset of the range.
+  public EndByte: int64;
+end record;
+
+// Convert one-based WantedLine and WantedColumn in Bytes to an offset, or return -1.
+public function ByteOffset(Bytes: array of uint8; WantedLine: int64; WantedColumn: int64): int64;
+begin
+  var At: int64 := 0;
+  var Line: int64 := 1;
+  var Column: int64 := 1;
+  while At < Bytes.Length() do
+    if (Line = WantedLine) and (Column = WantedColumn) then
+      return At;
+    end if;
+
+    if Bytes[At] = 13 then
+      if (At + 1 < Bytes.Length()) and (Bytes[At + 1] = 10) then
+        At := At + 1;
+      end if;
+
+      Line := Line + 1;
+      Column := 1;
+    elsif Bytes[At] = 10 then
+      Line := Line + 1;
+      Column := 1;
+    else
+      Column := Column + 1;
+    end if;
+
+    if Line > WantedLine then
+      return -1;
+    end if;
+
+    At := At + 1;
+  end while;
+
+  return if (Line = WantedLine) and (Column = WantedColumn) then
+    At
+  else
+    -1
+  end if;
+end function;
+
+end unit;
+

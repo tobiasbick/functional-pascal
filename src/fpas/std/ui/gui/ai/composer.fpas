@@ -1,0 +1,167 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/ai.md)
+
+unit Std.Ui.Gui.Ai.Composer;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Ai as A;
+uses Std.Ui.Gui.Ai.Native as N;
+uses Std.Ui.Gui.Charts.Visualization.Series as S;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Inputs.Buffers as Editing;
+uses Std.Ui.Gui.Layout.Native as L;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+// Render the composer for Id in Scope. Use F and B for frame and editor storage.
+// Return changed text, selections and actions from Style.
+public function Draw of M(
+  var F: W.FrameState of M;
+  var B: Editors.Table;
+  Scope: string;
+  Id: string;
+  Key: cpointer of C.Char;
+  Style: A.Composer
+): option of A.Edit;
+begin
+  const Files: int64 := Style.Attachments.Length();
+  const Count: int64 := Style.Models.Length();
+  const Samples: int64 := Style.Levels.Length();
+  if (Files > 2147483647) or (Count > 2147483647) or (Samples > 2147483647) or (Style.Selected <
+    0) or ((Count > 0) and (Style.Selected >= Count)) or ((Count = 0) and (Style.Selected <> 0))
+    or (Style.MaxLines < 0) or not S.Nonnegative(
+    Style.Seconds
+  )
+  then
+    F.Failure := Some('Invalid composer values.');
+    return None;
+  end if;
+  const Buffer: option of Editors.Buffer := Editing.EditBuffer(
+    var F,
+    var B,
+    Scope,
+    Id,
+    Style.Draft,
+    Style.Capacity,
+    false
+  );
+  if Buffer is None then
+    return None;
+  end if;
+
+  using const Models: C.Block of N.Model := C.Allocate(Count + 1);
+  for J: int64 := 0 to Count - 1 do
+    const Item: A.Model := Style.Models[J];
+    const Name: option of cpointer of C.Char := W.Text(var F, Item.Name);
+    if Name is None then
+      return None;
+    end if;
+
+    Models.Store(
+      J,
+      N.Model(
+        Name := Name.Unwrap(),
+        Detail := Text.OptionalText(var F, Item.Detail),
+        Badge := Text.OptionalText(var F, Item.Badge),
+        Icon := Text.OptionalText(var F, Item.Icon)
+      )
+    );
+  end for;
+
+  using const Names: C.Block of cpointer of C.Char := C.Allocate(Files + 1);
+  for J: int64 := 0 to Files - 1 do
+    const Name: option of cpointer of C.Char := W.Text(var F, Style.Attachments[J]);
+    if Name is None then
+      return None;
+    end if;
+
+    Names.Store(J, Name.Unwrap());
+  end for;
+
+  using const Levels: C.Block of float32 := C.Allocate(Samples + 1);
+  for J: int64 := 0 to Samples - 1 do
+    if not S.Nonnegative(Style.Levels[J]) or (Style.Levels[J] > 1.0) then
+      F.Failure := Some('Recording levels must be between zero and one.');
+      return None;
+    end if;
+
+    Levels.Store(J, Style.Levels[J]);
+  end for;
+
+  using const Selected: C.Block of int32 := C.Allocate(1);
+  using const Removed: C.Block of int32 := C.Allocate(1);
+  Removed.Store(0, -1);
+  Selected.Store(0, cast Style.Selected as int32);
+  using const O: C.Block of N.Composer := C.Allocate(1);
+  O.Store(
+    0, N.Composer(
+      Placeholder := Text.OptionalText(var F, Style.Placeholder),
+      Busy := Style.Busy,
+      Attachments := if Files > 0 then
+        Some(Names.Address())
+      else
+        None
+      end if,
+      AttachmentCount := cast Files as int32,
+      Removed := Some(
+        Removed.Address()
+      ),
+      Models := if Count > 0 then
+        Some(Models.Address())
+      else
+        None
+      end if,
+      ModelCount := cast Count as int32,
+      Selected := Some(
+        Selected.Address()
+      ),
+      Width := L.Extent(Style.Width),
+      MaxLines := Style.MaxLines,
+      Mic := Style.Mic,
+      Recording := Style.Recording,
+      Levels := if Samples > 0 then
+        Some(Levels.Address())
+      else
+        None
+      end if,
+      LevelCount := cast Samples as int32,
+      Seconds := Style.Seconds
+    )
+  );
+  if F.Failure is Some(_) then
+    return None;
+  end if;
+  const Entry: Editors.Buffer := Buffer.Unwrap();
+  const Bits: int32 := N.Compose(F.Ui, Key, Entry.Address, C.ToSize(Entry.Capacity), O.Address());
+  if F.Live then
+    return None;
+  end if;
+  const Value: string := C.CopyText(Entry.Address);
+  if (Bits = 0) and (Value = Style.Draft) then
+    return None;
+  end if;
+
+  return Some(
+    A.Edit(
+      Draft := Value,
+      Selected := cast Selected.Load(0) as int64,
+      Removed := if (Bits and 8) <> 0 then
+        cast Removed.Load(0) as int64
+      else
+        -1
+      end if,
+      Send := (Bits and 1) <> 0,
+      Stop := (Bits and 2) <> 0,
+      Attach := (Bits and 4) <>
+        0,
+      ModelChanged := (Bits and 16) <> 0,
+      RecordAudio := (Bits and 32) <> 0,
+      Cancel := (Bits and 64) <> 0,
+      Voice := (Bits and 128) <> 0
+    )
+  );
+end function;
+
+end unit;
+

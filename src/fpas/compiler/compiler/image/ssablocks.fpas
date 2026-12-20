@@ -1,0 +1,232 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.SsaBlocks;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Image.Constants as Constants;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Open basic block and completed blocks in source order.
+public type Builder = record
+  // Operations after the last terminator.
+  public Operations: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  // Blocks with an inclusive last site in Pc until final numbering.
+  public Closed: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+end record;
+
+// Operations in the open block of the active routine.
+public var Operations: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+
+var Closed: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+
+// Return the open and closed blocks for suspension or final numbering.
+public function Snapshot(): Builder;
+begin
+  return Builder(Operations := Operations, Closed := Closed);
+end function;
+
+// Select the blocks of the saved routine.
+public procedure Restore(Saved: Builder);
+begin
+  Operations := Saved.Operations;
+  Closed := Saved.Closed;
+end procedure;
+
+procedure Close(Body: Ssa.Block);
+begin
+  var Out: Ssa.Block := Body;
+  Out.Operations := ArrayList.Finish(Operations);
+  ArrayList.Append(var Closed, Out);
+  Operations := ArrayList.Empty();
+end procedure;
+
+// End a nonempty block before the label at Site. Its implicit edge goes to the next block.
+public procedure Label(Site: int64);
+begin
+  if ArrayList.Length(Operations) > 0 then
+    Close(Ssa.Block(Pc := Site - 1));
+  end if;
+end procedure;
+
+// Find the block that contains Site, including the open block.
+function Locate(Site: int64): int64;
+begin
+  if Site = 0 then
+    return 0;
+  end if;
+  var First: int64 := 0;
+  var Past: int64 := ArrayList.Length(Closed);
+  while First < Past do
+    const Mid: int64 := First + ((Past - First) shr 1);
+    if ArrayList.Get(Closed, Mid).Pc < Site then
+      First := Mid + 1;
+    else
+      Past := Mid;
+    end if;
+  end while;
+
+  return First;
+end function;
+
+// Verify that Target begins a basic block (either block 0, the open block, or immediately after the
+// previous closed block's last site).
+function LocateTarget(Target: int64): int64;
+begin
+  const Id: int64 := Locate(Target);
+  if Id = 0 then
+    if Target <> 0 then
+      Origin.Fail('Control-flow edge targets the interior of the entry block');
+    end if;
+
+    return 0;
+  end if;
+
+  if ArrayList.Get(Closed, Id - 1).Pc + 1 <> Target then
+    Origin.Fail('Control-flow edge targets the interior of an SSA block');
+  end if;
+
+  return Id;
+end function;
+
+// Emit the terminator at Site. A is the operand or jump label. B and C hold branch labels or the error code.
+public procedure Terminate(Site: int64; Kind: int64; A: int64; B: int64; C: int64);
+begin
+  var Body: Ssa.Block := Ssa.Block(Pc := Site);
+  if Kind = Wire.OpJump then
+    Body.Edges := [Ssa.Edge(Target := LocateTarget(A))];
+  elsif Kind = Wire.OpBranch then
+    Body.Terminator := Op.TermBranch;
+    Body.Operand := A;
+    Body.Edges := [Ssa.Edge(Target := LocateTarget(B)), Ssa.Edge(Target := LocateTarget(C))];
+  elsif Kind = Wire.OpReturn then
+    Body.Terminator := Op.TermReturn;
+    Body.Operand := A;
+  elsif Kind = Wire.OpReturnVoid then
+    Body.Terminator := Op.TermReturnVoid;
+  elsif Kind = Wire.OpRaise then
+    Body.Terminator := Op.TermRaise;
+    Body.Operand := A;
+    Body.Aux := cast B as uint64;
+  else
+    Body.Terminator := Op.TermRawAbort;
+  end if;
+
+  Close(Body);
+end procedure;
+
+function Literal(Old: Ssa.Instruction; Index: int64): Ssa.Instruction;
+begin
+  if Old.Kind <> Op.LoadConst then
+    Origin.Fail('Expected a constant load');
+  end if;
+
+  return Constants.SsaLoad(Index, Old.Destination, Old.Pc);
+end function;
+
+// Resolve a literal index or a jump or branch edge at Site. Next is the next source site.
+public procedure Patch(Site: int64; Field: int64; Target: int64; Next: int64);
+begin
+  const Id: int64 := Locate(Site);
+  if Id = ArrayList.Length(Closed) then
+    const Offset: int64 := ArrayList.Length(Operations) - (Next - Site);
+    const Old: Ssa.Instruction := ArrayList.Get(Operations, Offset);
+    ArrayList.Set(var Operations, Offset, Literal(Old, Target));
+    return;
+  end if;
+
+  var Body: Ssa.Block := ArrayList.Get(Closed, Id);
+  if (Body.Pc = Site) and (Body.Edges.Length() > 0) then
+    if Target = Next then
+      Label(Next);
+    end if;
+    const Edge: int64 := if Field = 0 then
+      0
+    else
+      Field - 1
+    end if;
+    Body.Edges[Edge].Target := LocateTarget(Target);
+  else
+    const Offset: int64 := Site - Body.Operations[0].Pc;
+    Body.Operations[Offset] := Literal(Body.Operations[Offset], Target);
+  end if;
+
+  ArrayList.Set(var Closed, Id, Body);
+end procedure;
+
+procedure Visit(Ids: Mem.Address; Work: Mem.Address; Count: int64; Target: int64);
+begin
+  if (Target < 0) or (Target >= Count) then
+    Origin.Fail('Missing SSA block for reachable control-flow edge');
+  end if;
+
+  if Scratch.GetIdx(Ids, Target) < 0 then
+    Scratch.SetIdx(Ids, Target, 0);
+    Scratch.Push(Work, Target);
+  end if;
+end procedure;
+
+// Keep reachable blocks in emission order, reserving block zero for the ABI entry.
+public function Finish(State: Builder): array of Ssa.Block;
+begin
+  const Blocks: array of Ssa.Block := ArrayList.Finish(State.Closed);
+  const Count: int64 := Blocks.Length();
+  const Ids: Mem.Address := Scratch.NewIdx(Count);
+  const Work: Mem.Address := Scratch.NewList(Count);
+  Visit(Ids, Work, Count, 0);
+  var Cursor: int64 := 0;
+  while Cursor < Scratch.ListCount(Work) do
+    const Index: int64 := Scratch.GetIdx(Scratch.ListBase(Work), Cursor);
+    const Body: Ssa.Block := Blocks[Index];
+    Cursor := Cursor + 1;
+    if (Body.Terminator = Op.TermJump) and (Body.Edges.Length() = 0) then
+      Visit(Ids, Work, Count, Index + 1);
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      Visit(Ids, Work, Count, Edge.Target);
+    end for;
+  end while;
+
+  Scratch.FreeList(Work);
+
+  var Number: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    if Scratch.GetIdx(Ids, I) >= 0 then
+      Number := Number + 1;
+      Scratch.SetIdx(Ids, I, Number);
+    end if;
+  end for;
+
+  var ResultBlocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  ArrayList.Append(var ResultBlocks, Ssa.Block(Edges := [Ssa.Edge(Target := 1)]));
+  for I: int64 := 0 to Count - 1 do
+    if Scratch.GetIdx(Ids, I) < 0 then
+      continue;
+    end if;
+    var Body: Ssa.Block := Blocks[I];
+    if (Body.Terminator = Op.TermJump) and (Body.Edges.Length() = 0) then
+      Body.Pc := -1;
+      Body.Edges := [Ssa.Edge(Target := Scratch.GetIdx(Ids, I + 1))];
+    else
+      for J: int64 := 0 to Body.Edges.Length() - 1 do
+        const Target: int64 := Body.Edges[J].Target;
+        Body.Backward := Body.Backward or (Target <= I);
+        Body.Edges[J].Target := Scratch.GetIdx(Ids, Target);
+      end for;
+    end if;
+
+    ArrayList.Append(var ResultBlocks, Body);
+  end for;
+
+  Scratch.Free(Ids);
+  return ArrayList.Finish(ResultBlocks);
+end function;
+
+end unit;
+

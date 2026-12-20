@@ -1,0 +1,303 @@
+// [Documentation](../../../../docs/pascal/std/process/child.md#independent-streams)
+
+program Duplex;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Pipes as Pipes;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+const Deadline: uint64 := 10000;
+const Blocks: int64 := 64;
+
+procedure Flood();
+begin
+  using const Output: File.Writer := Streams.OpenStdout().Unwrap();
+  using const Errors: File.Writer := Streams.OpenStderr().Unwrap();
+  using const Input: File.Reader := Streams.OpenStdin().Unwrap();
+  const Data: array of uint8 := array.CreateFilled(4096, cast 42 as uint8);
+  const Other: array of uint8 := array.CreateFilled(4096, cast 13 as uint8);
+  for I: int64 := 1 to Blocks do
+    discard File.WriteAll(Output, Data).Unwrap();
+    discard File.WriteAll(Errors, Other).Unwrap();
+  end for;
+  var Received: int64 := 0;
+  while true do
+    const Chunk: array of uint8 := File.ReadChunk(Input, 65536).Unwrap();
+    if Chunk.Length() = 0 then
+      break;
+    end if;
+
+    Assert.Equal(array.CreateFilled(Chunk.Length(), cast 23 as uint8), Chunk);
+    Received := Received + Chunk.Length();
+  end while;
+
+  Assert.Equal(Blocks * 4096, Received);
+  Process.SetExitCode(17);
+end procedure;
+
+function Drain(Channel: Child.ChildChannel; Errors: boolean): result of (int64, Fs.IoError);
+begin
+  var Total: int64 := 0;
+  const Expected: uint8 := if Errors then
+    13
+  else
+    42
+  end if;
+  while true do
+    const Chunk: array of uint8 := if Errors then
+      try Channel.ReadStderr(Deadline)
+    else
+      try Channel.ReadStdout(Deadline)
+    end if;
+    if Chunk.Length() = 0 then
+      break;
+    end if;
+
+    Assert.Equal(array.CreateFilled(Chunk.Length(), Expected), Chunk);
+    Total := Total + Chunk.Length();
+  end while;
+
+  return Ok(Total);
+end function;
+
+function Exchange(Scope: Tasks.Scope): result of (boolean, Fs.IoError);
+begin
+  using const Owner: Child.Handle := try Child.StartWithOptions(
+    Process.ExecutablePath(),
+    ['flood'],
+    Child.StartOptions(InteractiveStdin := true)
+  );
+  const Channel: Child.ChildChannel := try Child.Share(Owner);
+  const Output: Tasks.Handle of (int64, Fs.IoError) := Tasks.Start(
+    Scope, function(): result of (int64, Fs.IoError) begin
+      return Drain(Channel, false);
+    end function
+  );
+  const Errors: Tasks.Handle of (int64, Fs.IoError) := Tasks.Start(
+    Scope, function(): result of (int64, Fs.IoError) begin
+      return Drain(Channel, true);
+    end function
+  );
+  var Left: int64 := Blocks * 4096;
+  while Left > 0 do
+    const Size: int64 := if Left < 4096 then
+      Left
+    else
+      4096
+    end if;
+    const Sent: uint64 := try Channel.WriteStdin(
+      array.CreateFilled(Size, cast 23 as uint8),
+      Deadline
+    );
+    Assert.IsTrue(Sent > 0);
+    Left := Left - cast Sent as int64;
+  end while;
+
+  Assert.IsTrue(try Channel.CloseStdin());
+  Assert.Equal(Blocks * 4096, try Tasks.Join(Output).Unwrap());
+  Assert.Equal(Blocks * 4096, try Tasks.Join(Errors).Unwrap());
+  Assert.Empty(try Channel.ReadStdout(0));
+  Assert.Empty(try Channel.ReadStderr(0));
+  const First: Child.Event := (try Child.WaitNext(Owner, Deadline)).Unwrap();
+  const Second: Child.Event := (try Child.WaitNext(Owner, Deadline)).Unwrap();
+  const Exit: Child.Event := Child.Event.Exited(Child.ExitStatus.Exited(17));
+  Assert.IsTrue(
+    (First = Exit and Second = Child.Event.OutputClosed) or (Second = Exit and First =
+      Child.Event.OutputClosed)
+  );
+  return Ok(true);
+end function;
+
+// The parent's probe can reserve the stream before the reader starts.
+// Retry that conflict only. The parent still has to observe a pending read.
+function StartReader(
+  Scope: Tasks.Scope;
+  Read: escaping function(): result of (array of uint8, Fs.IoError)
+): Tasks.Handle of (array of uint8, Fs.IoError);
+begin
+  return Tasks.Start(
+    Scope, function(): result of (array of uint8, Fs.IoError) begin
+      for Attempt: int64 := 1 to 1000 do
+        const Reply: result of (array of uint8, Fs.IoError) := Read();
+        if not (Reply is Error(Fs.IoError.Busy)) then
+          return Reply;
+        end if;
+
+        discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+      end for;
+
+      return Error(Fs.IoError.Busy);
+    end function
+  );
+end function;
+
+function CancelOutput(Scope: Tasks.Scope): result of (boolean, Fs.IoError);
+begin
+  using const Owner: Child.Handle := try Child.StartWithOptions(
+    Process.ExecutablePath(),
+    ['idle'],
+    Child.StartOptions(InteractiveStdin := true)
+  );
+  const Channel: Child.ChildChannel := try Child.Share(Owner);
+  Assert.IsTrue(Channel.ReadStdout(0) is Error(Fs.IoError.Timeout));
+  const Reader: Tasks.Handle of (array of uint8, Fs.IoError) := StartReader(
+    Scope, function(): result of (array of uint8, Fs.IoError) begin
+      return Channel.ReadStdout(Deadline);
+    end function
+  );
+
+  // Let the first probe and the reader compete for the stream.
+  for I: int64 := 1 to 1000 do
+    const Timeout: uint64 := if I = 1 then
+      10
+    else
+      0
+    end if;
+    if Child.WaitNext(Owner, Timeout) is Error(Fs.IoError.Busy) then
+      Tasks.Cancel(Reader);
+      Assert.IsTrue(Tasks.Join(Reader) is None);
+      Assert.IsTrue(try Channel.CloseStdin());
+      Assert.Empty(try Channel.ReadStdout(Deadline));
+      return Ok(true);
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+  end for;
+
+  panic('Missing pending stdout read');
+end function;
+
+function Pending(
+  Scope: Tasks.Scope
+): result of (Tasks.Handle of (array of uint8, Fs.IoError), Fs.IoError);
+begin
+  using const Owner: Child.Handle := try Child.StartWithOptions(
+    Process.ExecutablePath(), ['idle'], Child.StartOptions(InteractiveStdin := true)
+  );
+  const Channel: Child.ChildChannel := try Child.Share(Owner);
+  const Reader: Tasks.Handle of (array of uint8, Fs.IoError) := StartReader(
+    Scope, function(): result of (array of uint8, Fs.IoError) begin
+      return Channel.ReadStderr(Deadline);
+    end function
+  );
+  for I: int64 := 1 to 1000 do
+    discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    if Child.WaitNext(Owner, 0) is Error(Fs.IoError.Busy) then
+      return Ok(Reader);
+    end if;
+  end for;
+
+  panic('Missing pending stderr read');
+end function;
+
+function Cleanup(Scope: Tasks.Scope): result of (boolean, Fs.IoError);
+begin
+  const Reader: Tasks.Handle of (array of uint8, Fs.IoError) := try Pending(Scope);
+  Assert.IsTrue(Tasks.Join(Reader).Unwrap() is Error(Fs.IoError.WrongType));
+  using const Owner: Child.Handle := try Child.StartWithOptions(
+    Process.ExecutablePath(), ['exit'], Child.StartOptions(InteractiveStdin := true)
+  );
+  const Channel: Child.ChildChannel := try Child.Share(Owner);
+  Assert.Empty(try Channel.ReadStdout(Deadline));
+  Assert.Empty(try Channel.ReadStderr(Deadline));
+  discard try Child.WaitNext(Owner, Deadline);
+  discard try Child.WaitNext(Owner, Deadline);
+  Assert.IsTrue(not Channel.WriteStdin([1], Deadline).IsOk());
+  return Ok(true);
+end function;
+
+function Anonymous(Scope: Tasks.Scope): result of (boolean, Fs.IoError);
+begin
+  using const Pair: Pipes.StreamPipe := try Pipes.OpenStream();
+  const Input: Pipes.StreamChannel := try Pipes.ShareStream(Pair.Read);
+  const Output: Pipes.StreamChannel := try Pipes.ShareStream(Pair.Write);
+  Assert.IsTrue(Input.Write([1], 0) is Error(Fs.IoError.WrongType));
+  Assert.IsTrue(Output.Read(1, 0) is Error(Fs.IoError.WrongType));
+  Assert.IsTrue(Input.Read(1, 0) is Error(Fs.IoError.Timeout));
+  const Reader: Tasks.Handle of (array of uint8, Fs.IoError) := StartReader(
+    Scope, function(): result of (array of uint8, Fs.IoError) begin
+      return Input.Read(1, Deadline);
+    end function
+  );
+  for Attempt: int64 := 1 to 1000 do
+    discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    if Input.Read(1, 0) is Error(Fs.IoError.Busy) then
+      break;
+    end if;
+
+    Assert.IsTrue(Attempt < 1000);
+  end for;
+
+  Tasks.Cancel(Reader);
+  Assert.IsTrue(Tasks.Join(Reader) is None);
+  Assert.Equal(cast 1 as uint64, try Output.Write([77], Deadline));
+  Assert.Equal([cast 77 as uint8], try Input.Read(1, Deadline));
+  discard try Input.Close();
+  Assert.IsTrue(not Output.Write([1], Deadline).IsOk());
+  discard try Output.Close();
+  return Ok(true);
+end function;
+
+function Named(Scope: Tasks.Scope): result of (boolean, Fs.IoError);
+begin
+  using const Directory: Temp.Entry := try Temp.CreateDirectory('', 'duplex-');
+  const Root: string := try Temp.Path(Directory);
+  const Name: string := if Paths.NativeStyle() = Paths.Style.Posix then
+    Root + '/pipe'
+  else
+    Paths.Name(Root, Paths.NativeStyle())
+  end if;
+  using const Server: Pipes.Handle := try Pipes.Listen(Name);
+  const Channel: Pipes.PipeChannel := try Pipes.Share(Server);
+  const Reader: Tasks.Handle of (array of uint8, Fs.IoError) := StartReader(
+    Scope, function(): result of (array of uint8, Fs.IoError) begin
+      return Channel.Read(1, Deadline);
+    end function
+  );
+  for Attempt: int64 := 1 to 1000 do
+    discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+    if Channel.Read(1, 0) is Error(Fs.IoError.Busy) then
+      break;
+    end if;
+
+    Assert.IsTrue(Attempt < 1000);
+  end for;
+
+  using const Peer: Pipes.Handle := try Pipes.Connect(Name, Deadline);
+  Assert.Equal(cast 1 as uint64, try Channel.Write([42], Deadline));
+  discard try Channel.CloseWrite(Deadline);
+  Assert.Equal([cast 42 as uint8], try Pipes.Read(Peer, 1, Deadline));
+  Assert.Empty(try Pipes.Read(Peer, 1, Deadline));
+  discard try Pipes.Write(Peer, [9], Deadline);
+  Assert.Equal([cast 9 as uint8], try Tasks.Join(Reader).Unwrap());
+  return Ok(true);
+end function;
+
+begin
+  if Process.Arguments().Length() = 0 then
+    Assert.IsTrue(Tasks.Run(Anonymous, 1).Unwrap());
+    Assert.IsTrue(Tasks.Run(Named, 1).Unwrap());
+    Assert.IsTrue(Tasks.Run(CancelOutput, 1).Unwrap());
+    Assert.IsTrue(Tasks.Run(Cleanup, 1).Unwrap());
+    Assert.IsTrue(Tasks.Run(Exchange, 2).Unwrap());
+  elsif Process.Arguments()[0] = 'exit' then
+    Process.SetExitCode(7);
+  elsif Process.Arguments()[0] = 'flood' then
+    Flood();
+  else
+    using const Input: File.Reader := Streams.OpenStdin().Unwrap();
+    Assert.Empty(File.ReadChunk(Input, 1).Unwrap());
+  end if;
+end;
+
+end program;
+

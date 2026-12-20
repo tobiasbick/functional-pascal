@@ -1,0 +1,267 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.AnnotationsTests;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsAnnotations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/bootstrap/annotations.fpas'),
+    0,
+    ''
+  );
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure AppliesImportedAnnotation();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'marks.fpas', 'unit Marks;'#10 +
+      'public type Tag = annotation'#10'  Value: string;'#10'end annotation;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
+      'uses Marks as Marks;'#10 +
+      '@Marks.Tag(''ok'')'#10 +
+      'procedure Go();'#10'begin null; end procedure;'#10 +
+      'begin Go(); end; end program;'#10
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RejectsPrivateAnnotation();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'marks.fpas', 'unit Marks;'#10 +
+      'type Hidden = annotation'#10'end annotation;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
+      'uses Marks as Marks;'#10'@Marks.Hidden'#10 +
+      'procedure Go();'#10'begin null; end procedure;'#10 +
+      'begin Go(); end; end program;'#10
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'Type Hidden is not public');
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  '@Missing'#10'type Name = string;',
+  'Annotations require a type declaration with its own identity'
+)
+@Test.InlineData(
+  '@Missing'#10'const Name: string := ''a'';',
+  'Annotations require a type declaration, record member or routine'
+)
+@Test.InlineData('const Value: int64 := @;', 'Expected an expression')
+@Test.InlineData(
+  '@Missing'#10'procedure Go(); begin null; end procedure;',
+  'Unknown annotation Missing'
+)
+@Test.InlineData(
+  'type Item = record'#10'  Name: string;'#10'end record;'#10 +
+  '@Item'#10'procedure Go(); begin null; end procedure;', 'Expected an annotation type'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: string;'#10'end annotation;'#10 +
+  '@Tag(''a'')'#10'@Tag(''b'')'#10'procedure Go(); begin null; end procedure;',
+  'Duplicate annotation Tag'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: string;'#10'end annotation;'#10 +
+  '@Tag'#10'procedure Go(); begin null; end procedure;', 'Missing annotation element Value'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: string;'#10'end annotation;'#10 +
+  '@Tag(1)'#10'procedure Go(); begin null; end procedure;',
+  'Expected an annotation literal of the declared type'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: string;'#10'  Verb: string;'#10'end annotation;'#10 +
+  '@Tag(''a'', ''b'')'#10'procedure Go(); begin null; end procedure;',
+  'The annotation shorthand takes one argument'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: string;'#10'end annotation;'#10 +
+  '@Tag(Other := ''a'')'#10'procedure Go(); begin null; end procedure;',
+  'Unknown annotation element Other'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: string;'#10'end annotation;'#10 +
+  '@Tag(Value := ''a'', Value := ''b'')'#10'procedure Go(); begin null; end procedure;',
+  'Duplicate annotation argument Value'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: int32;'#10'end annotation;',
+  'Annotation elements require string, boolean or int64'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: int64 := 9223372036854775808;'#10'end annotation;',
+  'Annotation integer is outside the int64 range'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: int64 := 18446744073709551616;'#10'end annotation;',
+  'Annotation integer is outside the int64 range'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: int64;'#10'end annotation;'#10 +
+  '@Tag(-18446744073709551616)'#10'procedure Go(); begin null; end procedure;',
+  'Annotation integer is outside the int64 range'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  public Value: string;'#10'end annotation;',
+  'An annotation contains only fields'
+)
+@Test.InlineData(
+  'type Tag of T = annotation'#10'  Value: string;'#10'end annotation;',
+  'Only records, enums and errors may declare type parameters'
+)
+@Test.InlineData(
+  'type Tag = annotation'#10'  Value: string;'#10'end annotation;'#10 +
+  'const Bad: int64 := Tag(Value := ''x'');', 'An annotation type cannot be constructed'
+)
+@Test.InlineData(
+  '@Missing'#10'function Id of T(Value: T): T;'#10'begin return Value; end function;',
+  'Annotations require a non-generic routine'
+)
+@Test.InlineData(
+  'type Item = record'#10'  Name: string;'#10'  @Missing'#10 +
+  '  release procedure Close(Self: Item);'#10'  begin null; end procedure;'#10'end record;',
+  'Release procedures do not support annotations'
+)
+@Test.InlineData(
+  'type Item = record'#10'  @Missing'#10 +
+  '  function Id of T(Self: Item; Value: T): T;'#10'  begin return Value; end function;'#10'end record;',
+  'Annotations require a non-generic method'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10'@Reflect.Repeatable'#10 +
+  'procedure Go(); begin null; end procedure;',
+  'Reflection policies require an annotation declaration'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Retention(Reflect.RetentionPolicy.Both)'#10'type Tag = annotation'#10'end annotation;',
+  'Unknown annotation retention policy'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10'@Reflect.Retention'#10 +
+  'type Tag = annotation'#10'end annotation;', 'Unknown or duplicate annotation policy'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10'@Reflect.Repeatable'#10'@Reflect.Repeatable'#10 +
+  'type Tag = annotation'#10'end annotation;', 'Unknown or duplicate annotation policy'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10'@Reflect.Frozen'#10 +
+  'type Tag = annotation'#10'end annotation;', 'Unknown annotation Std.Reflection.Frozen'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Target(Reflect.ElementType.Routine)'#10'type Tag = annotation'#10'end annotation;',
+  'Expected ['
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Target([Reflect.ElementType.Const])'#10'type Tag = annotation'#10'end annotation;',
+  'Unknown annotation target'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Target([Reflect.ElementType.Field, Reflect.ElementType.Field])'#10 +
+  'type Tag = annotation'#10'end annotation;', 'Duplicate annotation target'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Target([Reflect.ElementType.Field])'#10'type Tag = annotation'#10'  Value: string;'#10 +
+  'end annotation;'#10'@Tag(''a'')'#10'procedure Go(); begin null; end procedure;',
+  'Annotation is not allowed on this declaration'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Target([Reflect.ElementType.Routine])'#10'@Reflect.BindArguments'#10 +
+  'type Tag = annotation'#10'end annotation;',
+  'BindArguments requires a runtime routine annotation without elements'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)'#10 +
+  '@Reflect.Target([Reflect.ElementType.Routine])'#10'@Reflect.BindArguments'#10 +
+  'type Tag = annotation'#10'  Value: string;'#10'end annotation;',
+  'BindArguments requires a runtime routine annotation without elements'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)'#10 +
+  '@Reflect.Target([Reflect.ElementType.Routine])'#10'@Reflect.BindArguments'#10 +
+  'type Case = annotation'#10'end annotation;'#10'@Case(1)'#10 +
+  'function Id(Value: int64): int64;'#10'begin return Value; end function;',
+  'BindArguments requires a procedure'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)'#10 +
+  '@Reflect.Target([Reflect.ElementType.Routine])'#10'@Reflect.BindArguments'#10 +
+  'type Case = annotation'#10'end annotation;'#10'@Case(1)'#10 +
+  'procedure Add(var Value: int64);'#10'begin Value := 1; end procedure;',
+  'BindArguments requires value parameters'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)'#10 +
+  '@Reflect.Target([Reflect.ElementType.Routine])'#10'@Reflect.BindArguments'#10 +
+  'type Case = annotation'#10'end annotation;'#10'@Case(''no'')'#10 +
+  'procedure Add(Value: int64);'#10'begin null; end procedure;', 'Expression type mismatch'
+)
+@Test.InlineData(
+  'uses Std.Reflection as Reflect;'#10 +
+  '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)'#10 +
+  '@Reflect.Target([Reflect.ElementType.Routine])'#10'@Reflect.BindArguments'#10 +
+  'type Case = annotation'#10'end annotation;'#10'@Case'#10 +
+  'procedure Add(Value: int64);'#10'begin null; end procedure;', 'Missing argument 1'
+)
+procedure RejectsAnnotationErrors(Source: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture;'#10 + Source + #10'begin null; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('@Tag()', 'Omit parentheses for an annotation without arguments.')
+@Test.InlineData('@Tag(Name = ''Example'')', 'Use '':='' for named annotation arguments.')
+@Test.InlineData(
+  '@Tag(Name := ''Example'', Rank = 1)',
+  'Use '':='' for named annotation arguments.'
+)
+procedure RejectsNoncanonicalAnnotations(Mark: string; Message: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10
+    'type Tag = annotation Name: string := ''''; Rank: int64 := 0; end annotation;'#10 +
+    Mark + #10'procedure Go(); begin null; end procedure;'#10'begin Go(); end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1300', Message]);
+end procedure;
+
+end unit;
+

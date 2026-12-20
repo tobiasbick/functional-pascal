@@ -1,0 +1,41 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.Build;
+
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+// Build the gallery in Root and return the executable path in Scratch.
+public function BuildGallery(Root: string; Scratch: string): string;
+begin
+  const Image: string := Paths.Join(Scratch, 'tui-gallery.exe', Paths.NativeStyle());
+  const Compiler: string := case Process.Environment('FPAS_APP_TEST_COMPILER') of
+    when Ok(const Configured: string): Configured;
+    when Error(_): 'fpas';
+  end case;
+  const Built: Child.RunOutput := Child.RunWithOptions(
+    Compiler, ['build', '--progress', 'off', 'tui-gallery.fpasproj', Image],
+    Child.StartOptions(WorkingDirectory := Root), Child.RunLimits(TimeoutMs := 120000)
+  ).Unwrap();
+  if not (Built.Status is Child.ExitStatus.Exited(0)) then
+    Assert.Fail(Utf8.Decode(Built.Stderr).Unwrap());
+  end if;
+
+  return Image;
+end function;
+
+// Return the gallery test directory.
+public function ScratchRoot(): string;
+begin
+  const Root: string := Paths.Absolute('..').Unwrap();
+  const TempRoot: string := Paths.Join(Root, '.temp-data', Paths.NativeStyle());
+  discard Directory.CreateAll(TempRoot).Unwrap();
+  return TempRoot;
+end function;
+
+end unit;
+

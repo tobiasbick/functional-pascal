@@ -1,0 +1,143 @@
+// [Documentation](../../README.md#data-grid)
+
+unit Shared.People;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+
+// Number of sample records.
+public const Count: int64 := 2000;
+
+// One sample contributor.
+public type Person = record
+  // Editable display name.
+  public Name: string;
+  // Generated contact label.
+  public Email: string;
+  // Sample group.
+  public Team: string;
+  // Number of commits.
+  public Commits: int64;
+  // Score in tenths.
+  public Points: int64;
+end record;
+
+// Display order and records in insertion order.
+public type List = record
+  // All records.
+  public Items: array of Person;
+  // Zero-based record indices.
+  public Order: array of int64;
+end record;
+
+// Format N as decimal digits.
+public function Num(N: int64): string;
+begin
+  return Format.Int64(N, Format.Radix.Decimal);
+end function;
+
+// Format Points as a score with one fractional digit.
+public function Score(Points: int64): string;
+begin
+  return Num(Points div 10) + '.' + Num(Points mod 10);
+end function;
+
+function Make(Index: int64): Person;
+begin
+  const First: array of string := [
+    'Maya',
+    'Priya',
+    'Jonas',
+    'Lena',
+    'Sam',
+    'Tomas',
+    'Aiko',
+    'Daniel',
+    'Rosa',
+    'Omar',
+    'Elif',
+    'Ben',
+    'Nora',
+    'Kwame',
+    'Hana',
+    'Felix'
+  ];
+  const Last: array of string := [
+    'Okafor',
+    'Nair',
+    'Berg',
+    'Fischer',
+    'Whitfield',
+    'Rivera',
+    'Tanaka',
+    'Mensah',
+    'Delgado',
+    'Haddad',
+    'Kaya',
+    'Carter',
+    'Lindqvist',
+    'Asante',
+    'Novak',
+    'Moreau'
+  ];
+  const Teams: array of string := ['Engine', 'Design', 'Platform', 'Docs', 'Growth'];
+  var H: int64 := (Index * 2654435761) and $FFFFFFFF;
+  H := H xor (H shr 15);
+  // Keep only the low 32 bits of the unsigned product.
+  H := cast (((cast H as uint64) * 2246822519) and $FFFFFFFF) as int64;
+  H := H xor (H shr 13);
+  const A: string := First[H mod 16];
+  const B: string := Last[(H shr 4) mod 16];
+
+  return Person(
+    Name := A + ' ' + B,
+    Email := Strings.LowerAscii(
+      A + '.' + Strings.Slice(B, 0, 1)
+    ) + Num((H shr 8) mod 90 + 10) + '@cui.dev',
+    Team := Teams[(H shr 12) mod 5],
+    Commits := (H shr 16) mod 1400 + 12,
+    Points := (H shr 3) mod 1000
+  );
+end function;
+
+// Sort the current display order by Column. Equal keys keep their previous order.
+public procedure Sort(var Data: List; Column: int32; Descending: boolean);
+begin
+  if Data.Items.Length() = 0 then
+    Data.Items := array.Generate(Count, Make);
+    Data.Order := array.Generate(
+      Count, function(I: int64): int64 begin
+        return I;
+      end function
+    );
+  end if;
+  const Items: array of Person := Data.Items;
+  Data.Order := Arrays.SortBy(
+    Data.Order, function(A: int64; B: int64): boolean begin
+      const X: Person := Items[
+        if Descending then
+          B
+        else
+          A
+        end if
+      ];
+      const Y: Person := Items[
+        if Descending then
+          A
+        else
+          B
+        end if
+      ];
+      return case Column of
+        when 0: X.Name < Y.Name;
+        when 2: X.Team < Y.Team;
+        when 3: X.Commits < Y.Commits;
+        else X.Points < Y.Points;
+      end case;
+    end function
+  );
+end procedure;
+
+end unit;
+

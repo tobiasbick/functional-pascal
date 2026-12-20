@@ -1,0 +1,495 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.Progress;
+
+uses Std.Console as Console;
+uses Std.Process.Native as Native;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Output.BuildEvents as BuildEvents;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.Listings as Listings;
+
+// Active renderer: off, text, jsonl, or a compact workspace summary.
+public var Mode: string := 'off';
+// True when stdout is an interactive terminal.
+public var OutputTerminal: boolean := false;
+
+var Command: string := '';
+var Columns: int64 := 0;
+var Began: uint64 := 0;
+var ActiveKind: string := '';
+var ActiveLabel: string := '';
+var ActivePath: string := '';
+var ActiveIndex: int64 := 0;
+var ActiveTotal: int64 := 0;
+var ActiveSince: uint64 := 0;
+var LastNote: uint64 := 0;
+
+// Select the renderer for Operation. MachineReport requests quiet auto mode.
+// WorkspaceCommand enables concise progress on redirected stderr for text reports.
+public procedure Configure(
+  Choice: string;
+  Operation: string;
+  MachineReport: boolean;
+  WorkspaceCommand: boolean
+);
+begin
+  const Flags: uint64 := Native.TerminalInfo().Unwrap();
+  OutputTerminal := (Flags mod 2) <> 0;
+  Columns := if ((Flags div 4) mod 2) <> 0 then
+    cast (Flags div 256) as int64
+  else
+    0
+  end if;
+  Command := Operation;
+  Mode := if Choice <> 'auto' then
+    Choice
+  elsif (((Flags div 2) mod 2) <> 0) and not MachineReport then
+    'text'
+  elsif WorkspaceCommand and not MachineReport then
+    'summary'
+  else
+    'off'
+  end if;
+  if Mode <> 'off' then
+    Began := Native.Clock().Unwrap();
+  end if;
+
+  Inputs.OnNativeSymbol := if Mode = 'jsonl' then
+    Some(NativeSymbol)
+  else
+    None
+  end if;
+end procedure;
+
+// Return whether the renderer needs per-file and per-test events.
+public function Detailed(): boolean;
+begin
+  return Mode in ['text', 'jsonl'];
+end function;
+
+// Return Value padded to Width columns for ASCII status and counter labels.
+public function Pad(Value: string; Width: int64): string;
+begin
+  var ResultText: string := Value;
+  while ResultText.Length() < Width do
+    ResultText := ResultText + ' ';
+  end while;
+
+  return ResultText;
+end function;
+
+// Render a progress counter with room for the largest index and a trailing separator.
+public function Counter(Index: int64; Total: int64): string;
+begin
+  const Count: string := Diagnostics.FormatDecimal(Total);
+  return Pad(Diagnostics.FormatDecimal(Index) + '/' + Count, 2 * Count.Length() + 1) + ' ';
+end function;
+
+// Indent LF and CRLF continuations with Indent. An empty Indent keeps the field on one line.
+// Escape all other terminal control characters.
+public function Lines(Value: string; Indent: string): string;
+begin
+  const Data: array of uint8 := Value.ToUtf8Bytes();
+  var Out: Builder.Buffer := Builder.Empty();
+  var Offset: int64 := 0;
+  while Offset < Data.Length() do
+    const Scalar: Utf8.Scalar := Utf8.DecodeAt(Data, Offset).Unwrap();
+    const Code: int64 := Scalar.CodePoint;
+    if (Indent <> '') and (Code = 10) then
+      Builder.Append(var Out, #10 + Indent);
+    elsif (Indent <> '') and (Code = 13) and (Scalar.NextOffset < Data.Length())
+      and (Data[Scalar.NextOffset] = 10)
+    then
+      null;
+    elsif (Code < 32) or ((Code >= 127) and (Code <= 159)) then
+      const Hex: string := '0123456789abcdef';
+      Builder.Append(
+        var Out,
+        '\x' + cast Hex[Code div 16] as string + cast Hex[Code mod 16] as string
+      );
+    else
+      Builder.Append(var Out, string.FromCodePoint(Code));
+    end if;
+
+    Offset := Scalar.NextOffset;
+  end while;
+
+  return Builder.Finish(Out);
+end function;
+
+// Escape terminal controls in a single-line field such as a path or test name.
+public function Display(Value: string): string;
+begin
+  return Lines(Value, '');
+end function;
+
+// Format Content in a labeled column. Preserve line breaks and escape terminal controls.
+public function TextBlock(LabelText: string; Content: string): string;
+begin
+  if Content = '' then
+    return '';
+  end if;
+  var Count: int64 := Content.Length();
+  if Strings.EndsWith(Content, #13#10) then
+    Count := Count - 2;
+  elsif Strings.EndsWith(Content, #10) then
+    Count := Count - 1;
+  end if;
+
+  return '  ' + Pad(LabelText, 10) + Lines(Strings.Slice(Content, 0, Count), '            ') + #10;
+end function;
+
+// Color a short status word when stderr supports terminal styling.
+public function Status(LabelText: string): string;
+begin
+  if Columns = 0 then
+    return LabelText;
+  end if;
+  const Color: string := case LabelText of
+    when 'PASS', 'Built', 'Reused', 'Done': '32';
+    when 'FAIL', 'TIMEOUT': '31';
+    when 'RUN', 'STOP': '33';
+    else '36';
+  end case;
+  return #27'[' + Color + 'm' + LabelText + #27'[0m';
+end function;
+
+function PhaseName(LabelText: string): string;
+begin
+  return case LabelText of
+    when 'Read': 'read';
+    when 'Format': 'format';
+    when 'Check': 'check';
+    when 'Reuse': 'reuse';
+    when 'Flow': 'flow';
+    when 'Lower': 'lower';
+    when 'Finish': 'finish';
+    when 'Code': 'code';
+    when 'Fix': 'fix';
+    when 'Recheck': 'recheck';
+    when 'Write': 'write';
+    when 'Scan': 'scan';
+    when 'Layout': 'layout';
+    when 'Cycles': 'cycles';
+    when 'Graph': 'graph';
+    when 'Baseline': 'baseline';
+    when 'Restore': 'restore';
+    when 'Run': 'run';
+    when 'Report': 'report';
+    when 'Clear': 'clear';
+    else 'work';
+  end case;
+end function;
+
+function ActivityFields(
+  LabelText: string;
+  Path: string;
+  Index: int64;
+  Total: int64;
+  ElapsedMs: int64
+): string;
+begin
+  var Fields: string := ',"phase":' + Json.Quote(PhaseName(LabelText));
+  if Path <> '' then
+    Fields := Fields + ',"file":' + Json.Quote(Path);
+  end if;
+
+  if Total > 0 then
+    Fields := Fields + ',"index":' + Diagnostics.FormatDecimal(
+      Index
+    ) + ',"total":' + Diagnostics.FormatDecimal(Total);
+  end if;
+
+  if ElapsedMs >= 0 then
+    Fields := Fields + ',"elapsedMs":' + Diagnostics.FormatDecimal(ElapsedMs);
+  end if;
+
+  return Fields;
+end function;
+
+function ActivityDetail(Path: string; Index: int64; Total: int64; ElapsedSeconds: int64): string;
+begin
+  var Detail: string := if Total > 0 then
+    Counter(Index, Total)
+  else
+    ''
+  end if;
+  Detail := Detail + Display(Path);
+  if ElapsedSeconds >= 0 then
+    const Mark: string := Diagnostics.FormatDecimal(ElapsedSeconds) + ' s';
+    Detail := if Detail = '' then
+      Mark
+    else
+      Detail + '  ' + Mark
+    end if;
+  end if;
+
+  return Detail;
+end function;
+
+// Emit one complete progress record or aligned text line immediately on stderr.
+// JSON Lines records end with `atMs`, the milliseconds since the command started.
+public procedure Event(Kind: string; LabelText: string; Detail: string; Fields: string);
+begin
+  if Mode = 'jsonl' then
+    const At: int64 := cast (Native.Clock().Unwrap() - Began) as int64;
+    Console.WriteErrorLn(
+      '{"version":1,"event":' + Json.Quote(
+        Kind
+      ) + ',"command":' + Json.Quote(Command) + Fields + ',"atMs":' +
+      Diagnostics.FormatDecimal(At) + '}'
+    );
+  elsif (Mode = 'text') or ((Mode = 'summary') and (Kind in [
+    'workspace.started',
+    'project.started',
+    'check.project.blocked',
+    'phase.heartbeat',
+    'command.finished'
+  ]))
+  then
+    Console.WriteErrorLn('  ' + Status(LabelText) + Pad('', 10 - LabelText.Length()) + Detail);
+  end if;
+end procedure;
+
+procedure NativeSymbol(Kind: string; Name: string);
+begin
+  Event('native.' + Kind, '', '', ',"name":' + Json.Quote(Name));
+end procedure;
+
+procedure Note(
+  Kind: string;
+  LabelText: string;
+  Path: string;
+  Index: int64;
+  Total: int64;
+  ElapsedMs: int64
+);
+begin
+  if Mode = 'jsonl' then
+    Event(Kind, LabelText, '', ActivityFields(LabelText, Path, Index, Total, ElapsedMs));
+    return;
+  end if;
+
+  const Seconds: int64 := if ElapsedMs < 0 then
+    -1
+  else
+    ElapsedMs div 1000
+  end if;
+  Event(
+    Kind,
+    LabelText,
+    ActivityDetail(Path, Index, Total, Seconds),
+    ''
+  );
+end procedure;
+
+// Forget the phase currently being timed.
+public procedure ClearActivity();
+begin
+  ActiveKind := '';
+end procedure;
+
+// Repeat the current phase after two seconds without a newer phase.
+public procedure Pulse();
+begin
+  if (Mode = 'off') or (ActiveKind = '') then
+    return;
+  end if;
+  const Now: uint64 := Native.Clock().Unwrap();
+  if Now - LastNote < 2000 then
+    return;
+  end if;
+
+  LastNote := Now;
+  Note(
+    'phase.heartbeat',
+    ActiveLabel,
+    ActivePath,
+    ActiveIndex,
+    ActiveTotal,
+    cast (Now - ActiveSince) as int64
+  );
+end procedure;
+
+// Record Kind at Path and repeat it while the same work continues. Index and Total are a 1-based position.
+public procedure Activity(
+  Kind: string;
+  LabelText: string;
+  Path: string;
+  Index: int64;
+  Total: int64
+);
+begin
+  if Mode = 'off' then
+    return;
+  end if;
+
+  if Mode = 'summary' then
+    if ActiveKind = '' then
+      ActiveKind := 'phase.heartbeat';
+      ActiveLabel := 'Working';
+      ActiveSince := Native.Clock().Unwrap();
+      LastNote := ActiveSince;
+    end if;
+
+    Pulse();
+    return;
+  end if;
+
+  const Full: string := OutputPaths.Absolute(Path);
+  if (Kind = ActiveKind) and (LabelText = ActiveLabel) and (Full = ActivePath)
+    and (Index = ActiveIndex) and (Total = ActiveTotal)
+  then
+    Pulse();
+    return;
+  end if;
+  const Now: uint64 := Native.Clock().Unwrap();
+  ActiveKind := Kind;
+  ActiveLabel := LabelText;
+  ActivePath := Full;
+  ActiveIndex := Index;
+  ActiveTotal := Total;
+  ActiveSince := Now;
+  LastNote := Now;
+  const StartKind: string := if (Kind = 'file.started') or (Kind = 'target.emitting') then
+    Kind
+  else
+    'phase.started'
+  end if;
+  Note(StartKind, LabelText, Full, Index, Total, -1);
+end procedure;
+
+// Report project Path at Index within Total, keeping the path and counter in separate fields.
+public procedure ProjectEvent(
+  Kind: string;
+  LabelText: string;
+  Path: string;
+  Index: int64;
+  Total: int64
+);
+begin
+  if Mode <> 'off' then
+    const Full: string := OutputPaths.Absolute(Path);
+    Event(
+      Kind, LabelText, Counter(Index, Total) + Display(Full), ',"file":' + Json.Quote(Full) +
+        ',"index":' + Diagnostics.FormatDecimal(
+        Index
+      ) + ',"total":' + Diagnostics.FormatDecimal(Total)
+    );
+  end if;
+end procedure;
+
+// Report the actual file Path as the compiler starts reading it.
+public procedure Source(Path: string);
+begin
+  Activity('file.started', 'Read', Path, 0, 0);
+end procedure;
+
+// Report the files validated by an accepted result cache entry.
+public procedure ReuseSources(Files: dict of string to array of uint8);
+begin
+  var Sources: array of string := [];
+  for Path: string in Files do
+    if not Listings.IsListing(Path) then
+      Sources := Sources + [Path];
+    end if;
+  end for;
+
+  const Total: int64 := Sources.Length();
+  var Index: int64 := 0;
+  for Path: string in Sources do
+    Index := Index + 1;
+    Activity('phase.started', 'Reuse', Path, Index, Total);
+  end for;
+end procedure;
+
+// Report a build phase for Path with a stable Kind and readable LabelText.
+public procedure FileEvent(Kind: string; LabelText: string; Path: string);
+begin
+  if Mode <> 'off' then
+    const Full: string := OutputPaths.Absolute(Path);
+    Event(Kind, LabelText, Display(Full), ',"file":' + Json.Quote(Full));
+  end if;
+end procedure;
+
+// Render the build phase at Path. Index and Total identify a completed target.
+public procedure BuildEvent(Phase: BuildEvents.Kind; Path: string; Index: int64; Total: int64);
+begin
+  if Mode = 'off' then
+    return;
+  end if;
+
+  case Phase of
+    when BuildEvents.Kind.ProjectStarted:
+      ProjectEvent('project.started', 'Project', Path, Index, Total);
+    when BuildEvents.Kind.CacheSelected:
+      FileEvent('cache.selected', 'Cache', Path);
+    when BuildEvents.Kind.TargetStarted:
+      FileEvent('target.started', 'Build', Path);
+    when BuildEvents.Kind.TargetEmitting:
+      Activity('target.emitting', 'Code', Path, 0, 0);
+    when BuildEvents.Kind.TargetBuilt, BuildEvents.Kind.TargetReused:
+      const Built: boolean := Phase = BuildEvents.Kind.TargetBuilt;
+      const Full: string := OutputPaths.Absolute(Path);
+      const Position: string := Diagnostics.FormatDecimal(Index);
+      const Count: string := Diagnostics.FormatDecimal(Total);
+      Event(
+        if Built then
+          'target.built'
+        else
+          'target.reused'
+        end if,
+        if Built then
+          'Built'
+        else
+          'Reused'
+        end if, Counter(Index, Total) + Display(Full),
+        ',"file":' + Json.Quote(Full) + ',"index":' + Position + ',"total":' + Count
+      );
+  end case;
+end procedure;
+
+// Finish a check or build of Path. Built and Reused count published executable targets.
+public procedure Finish(Path: string; Built: int64; Reused: int64);
+begin
+  ClearActivity();
+  if Mode = 'off' then
+    return;
+  end if;
+  const Elapsed: string := Diagnostics.FormatDecimal(
+    cast (Native.Clock().Unwrap() - Began) as int64
+  );
+  const Full: string := OutputPaths.Absolute(Path);
+  const Counts: string := Diagnostics.FormatDecimal(
+    Built
+  ) + ' built, ' + Diagnostics.FormatDecimal(Reused) + ' reused';
+  const Detail: string := if Command = 'build' then
+    Counts
+  else
+    Display(Full)
+  end if;
+  Event(
+    'command.finished', 'Done', Detail + '  ' + Elapsed + ' ms',
+    ',"file":' + Json.Quote(Full) + ',"durationMs":' + Elapsed
+  );
+end procedure;
+
+// Width available to the live worker display. Zero selects an append-only log.
+public function LiveColumns(): int64;
+begin
+  return if Mode = 'text' then
+    Columns
+  else
+    0
+  end if;
+end function;
+
+end unit;
+

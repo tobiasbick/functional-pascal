@@ -1,0 +1,78 @@
+// [Documentation](../../../../docs/pascal/std/text/unicode.md#source)
+
+unit Tests.Fpas.Std.Text.Unicode;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Unicode as Unicode;
+
+@Test.Fact('Canonical and compatibility normalization')
+procedure NormalForms();
+begin
+  Assert.Equal('Å', Unicode.Normalize('A'#778, Unicode.Form.NFC));
+  Assert.Equal('A'#778, Unicode.Normalize('Å', Unicode.Form.NFD));
+  Assert.Equal('ffi1', Unicode.Normalize('ﬃ①', Unicode.Form.NFKC));
+  Assert.Equal('ffi1', Unicode.Normalize('ﬃ①', Unicode.Form.NFKD));
+  Assert.Equal('ﬃ①', Unicode.Normalize('ﬃ①', Unicode.Form.NFC));
+  Assert.Equal('a'#807#769, Unicode.Normalize('a'#769#807, Unicode.Form.NFD));
+  Assert.Equal(#44033, Unicode.Normalize(#4352#4449#4520, Unicode.Form.NFC));
+  Assert.Equal(#4352#4449#4520, Unicode.Normalize(#44033, Unicode.Form.NFD));
+end procedure;
+
+@Test.Fact('Full case conversions and Unicode character properties')
+procedure CharacterProperties();
+begin
+  Assert.Equal('17.0.0', Unicode.DataVersion);
+  Assert.Equal('STRASSE', Unicode.Upper('Straße'));
+  Assert.Equal('strasse', Unicode.CaseFold('Straße'));
+  Assert.IsTrue(Unicode.EqualsIgnoreCase('Straße', 'STRASSE'));
+  Assert.Equal('i'#775, Unicode.Lower('İ'));
+  Assert.Equal('ος οσα', Unicode.Lower('ΟΣ ΟΣΑ'));
+  Assert.Equal('σ', Unicode.CaseFold('ς'));
+  Assert.IsTrue(Unicode.IsWhiteSpace(8239));
+  Assert.IsFalse(Unicode.IsWhiteSpace(8203));
+  Assert.Equal('Ll', Unicode.Category(233));
+  Assert.Equal('So', Unicode.Category(128512));
+  Assert.Equal('Cn', Unicode.Category(888));
+end procedure;
+
+@Test.Fact('Extended grapheme boundaries cover marks, emoji, flags, and Indic conjuncts')
+procedure ExtendedClusters();
+begin
+  const Person: string := #128105#127997#8205#128187;
+  const Flag: string := #127465#127466;
+  const Indic: string := #2325#2381#2325;
+  Assert.Equal(
+    [0, 2, 6, 8, 11, 13],
+    Unicode.GraphemeBoundaries('a'#769 + Person + Flag + Indic + #13#10)
+  );
+  Assert.Equal([Person, Flag, 'b'], Unicode.Graphemes(Person + Flag + 'b'));
+  Assert.Equal(2, Unicode.GraphemeCount(Flag + #127465));
+  Assert.Equal(0, Unicode.GraphemeCount(''));
+  Assert.Equal([0], Unicode.GraphemeBoundaries(''));
+  Assert.Equal(3, Unicode.GraphemeCount('a'#0'b'));
+  for Text: string in [
+    '',
+    #13#10,
+    #13#10#10,
+    #127#769,
+    'a'#769,
+    #1536'X',
+    'Aß界🙂',
+    Person + Flag + Indic
+  ] do
+    const Count: int64 := Unicode.GraphemeCount(Text);
+    Assert.Equal(Count + 1, Unicode.GraphemeBoundaries(Text).Length());
+    const Parts: array of string := Unicode.Graphemes(Text);
+    Assert.Equal(Count, Parts.Length());
+    var Joined: string := '';
+    for Part: string in Parts do
+      Joined := Joined + Part;
+    end for;
+
+    Assert.Equal(Text, Joined);
+  end for;
+end procedure;
+
+end unit;
+

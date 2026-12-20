@@ -1,0 +1,325 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Exchange;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Net.Http.Direct as Direct;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Proxy as Proxy;
+uses Std.Net.Http.Retry as Retry;
+uses Std.Net.Http.Session as SessionImpl;
+uses Std.Net.Http.Target as Target;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Upload as Upload;
+uses Std.Text.Strings as Strings;
+
+type AttemptOutcome = record
+  public Answer: result of (Model.Response, Model.HttpError);
+  public Written: boolean;
+  public Delivered: boolean;
+end record;
+
+function WithoutBodyFields(Previous: array of Model.Header): array of Model.Header;
+begin
+  var Fields: ArrayList.Buffer of Model.Header := ArrayList.Empty();
+  for Field: Model.Header in Previous do
+    if not (Strings.LowerAscii(Field.Name) in [
+      'content-type',
+      'content-encoding',
+      'content-language',
+      'content-location',
+      'digest',
+      'content-digest'
+    ])
+    then
+      ArrayList.Append(var Fields, Field);
+    end if;
+  end for;
+
+  return ArrayList.Finish(Fields);
+end function;
+
+function ValidateOptions(
+  Limits: Model.Options;
+  Buffered: boolean
+): result of (boolean, Model.HttpError);
+begin
+  if (Limits.ConnectTimeoutMs = 0) or (Limits.IdleTimeoutMs = 0)
+    or (Limits.TotalTimeoutMs = Some(cast 0 as uint64))
+    or (Limits.MaxHeaderBytes = 0) or (Limits.MaxHeaderBytes > 1048576)
+    or not Retry.Valid(Limits.Retry)
+    or (Buffered and ((Limits.TotalTimeoutMs is None) or (Limits.MaxBodyBytes is None)
+    or (Limits.MaxBodyBytes.Unwrap() > cast Bytes.MaxLength as uint64)))
+  then
+    return Error(Model.HttpError.InvalidOptions);
+  end if;
+
+  return Ok(true);
+end function;
+
+function WireHeadOptions(
+  Via: Proxy.Route;
+  Limits: Model.Options;
+  KeepAlive: boolean
+): Upload.HeadOptions;
+begin
+  return case Via of
+    when Proxy.Route.Direct: Upload.HeadOptions(
+      KeepAlive := KeepAlive,
+      AbsoluteTarget := false,
+      ProxyAuth := None,
+      AdvertiseGzip := Limits.Decompress
+    );
+    when Proxy.Route.HttpProxy(_, const Auth: option of string): Upload.HeadOptions(
+      KeepAlive := KeepAlive,
+      AbsoluteTarget := true,
+      ProxyAuth := Auth,
+      AdvertiseGzip := Limits.Decompress
+    );
+    when Proxy.Route.HttpsTunnel(_, _): Upload.HeadOptions(
+      KeepAlive := KeepAlive,
+      AbsoluteTarget := false,
+      ProxyAuth := None,
+      AdvertiseGzip := Limits.Decompress
+    );
+  end case;
+end function;
+
+function RunAttempt of (A, B)(
+  Pooled: option of SessionImpl.Client;
+  Initial: Model.Request;
+  Limits: Model.Options;
+  InitialFrame: Model.BodyMode;
+  Replayable: boolean;
+  Started: uint64;
+  Source: A;
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): AttemptOutcome;
+begin
+  const InitDest: result of (Target.Destination, Model.HttpError) := Target.Prepare(Initial.Url);
+  if not InitDest.IsOk() then
+    case InitDest of
+      when Error(const Cause: Model.HttpError):
+        return AttemptOutcome(Answer := Error(Cause), Written := false, Delivered := false);
+      when Ok(_):
+        null;
+    end case;
+  end if;
+  var At: Target.Destination := InitDest.Unwrap();
+  var Current: Model.Request := Initial;
+  var Frame: Model.BodyMode := InitialFrame;
+  var Following: uint64 := 0;
+  const KeepAlive: boolean := not (Pooled is None);
+  while true do
+    const ViaRes: result of (Proxy.Route, Model.HttpError) := Proxy.Resolve(At, Limits.Proxy);
+    if not ViaRes.IsOk() then
+      case ViaRes of
+        when Error(const Cause: Model.HttpError):
+          return AttemptOutcome(Answer := Error(Cause), Written := false, Delivered := false);
+        when Ok(_):
+          null;
+      end case;
+    end if;
+    const Via: Proxy.Route := ViaRes.Unwrap();
+    const EncRes: result of (array of uint8, Model.HttpError) := Upload.Head(
+      Current, At, Frame, Limits.MaxHeaderBytes, WireHeadOptions(Via, Limits, KeepAlive)
+    );
+    if not EncRes.IsOk() then
+      case EncRes of
+        when Error(const Cause: Model.HttpError):
+          return AttemptOutcome(Answer := Error(Cause), Written := false, Delivered := false);
+        when Ok(_):
+          null;
+      end case;
+    end if;
+    const Encoded: array of uint8 := EncRes.Unwrap();
+    const Outcome: SessionImpl.HopOutcome := case Pooled of
+      when Some(const Client: SessionImpl.Client): SessionImpl.ExecuteHop(
+        Client, At, Via, Encoded, Current.Method, Frame, Limits, Started,
+        Replayable, Source, Destination, Hooks
+      );
+      when None: Direct.ExecuteHop(
+        Direct.Plan(
+          At := At,
+          Via := Via,
+          Method := Current.Method,
+          Frame := Frame,
+          HeadBytes := Encoded,
+          Limits := Limits,
+          Clock := Transport.Deadline(
+            Started := Started,
+            Progress := case Transport.Now() of
+              when Ok(const Now: uint64): Now;
+              when Error(_): Started;
+            end case,
+            During := Model.Stage.Resolve,
+            Limits := Limits
+          )
+        ),
+        Source,
+        Destination,
+        Hooks
+      );
+    end case;
+    case Outcome of
+      when SessionImpl.HopOutcome.Completed(const Final: Model.Response, const Delivered: boolean):
+        return AttemptOutcome(Answer := Ok(Final), Written := false, Delivered := Delivered);
+      when SessionImpl.HopOutcome.Failed(const Cause: Model.HttpError, const Written: boolean, const Delivered: boolean, _):
+        return AttemptOutcome(Answer := Error(Cause), Written := Written, Delivered := Delivered);
+      when SessionImpl.HopOutcome.Redirected(const Location: string, const Status: uint16):
+        if Following = Limits.MaxRedirects then
+          return AttemptOutcome(
+            Answer := Error(Model.HttpError.RedirectLimit),
+            Written := false,
+            Delivered := false
+          );
+        end if;
+        const NextRes: result of (Target.Destination, Model.HttpError) := Target.Redirect(
+          At,
+          Location
+        );
+        if not NextRes.IsOk() then
+          case NextRes of
+            when Error(const Cause: Model.HttpError):
+              return AttemptOutcome(Answer := Error(Cause), Written := false, Delivered := false);
+            when Ok(_):
+              null;
+          end case;
+        end if;
+        const Next: Target.Destination := NextRes.Unwrap();
+        const Same: boolean := Target.SameOrigin(At, Next);
+        const ChangeMethod: boolean := ((Status = 303) and (Current.Method <> 'HEAD'))
+          or (((Status = 301) or (Status = 302)) and (Current.Method = 'POST'));
+        if not ChangeMethod and Upload.HasBody(Frame) and (not Replayable or not Same) then
+          return AttemptOutcome(
+            Answer := Error(Model.HttpError.RedirectBody),
+            Written := false,
+            Delivered := false
+          );
+        end if;
+
+        if not Same then
+          Current.Headers := [];
+        elsif ChangeMethod then
+          Current.Headers := WithoutBodyFields(Current.Headers);
+        end if;
+
+        if ChangeMethod then
+          Current.Method := 'GET';
+          Frame := Model.BodyMode.NoBody;
+        end if;
+
+        At := Next;
+        Following := Following + 1;
+    end case;
+  end while;
+
+  return AttemptOutcome(
+    Answer := Error(Model.HttpError.Protocol),
+    Written := false,
+    Delivered := false
+  );
+end function;
+
+// Execute an HTTP exchange with redirects and opt-in retries while preserving the total clock.
+public function Run of (A, B)(
+  Pooled: option of SessionImpl.Client;
+  Initial: Model.Request;
+  Limits: Model.Options;
+  InitialFrame: Model.BodyMode;
+  Replayable: boolean;
+  Source: A;
+  ResetSource: option of function(
+    Context: A;
+    Attempt: uint64
+  ): result of (boolean, Model.HttpError);
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): result of (Model.Response, Model.HttpError);
+begin
+  discard try ValidateOptions(Limits, Hooks.Consume is None);
+  const Started: uint64 := try Transport.Now();
+  const CanRetry: boolean := (Limits.Retry.MaxAttempts > 1)
+    and Retry.PermitsMethod(Initial.Method, Limits.Retry)
+    and (not Upload.HasBody(InitialFrame) or Replayable);
+  const MaxTries: uint64 := if CanRetry then
+    Limits.Retry.MaxAttempts
+  else
+    1
+  end if;
+  var Attempt: uint64 := 1;
+  while true do
+    if Attempt > 1 then
+      case ResetSource of
+        when Some(const Reset: function(
+          Context: A;
+          TryIndex: uint64
+        ): result of (boolean, Model.HttpError)):
+          discard try Reset(Source, Attempt);
+        when None:
+          null;
+      end case;
+    end if;
+
+    const Result: AttemptOutcome := RunAttempt(
+      Pooled, Initial, Limits, InitialFrame, Replayable, Started, Source, Destination, Hooks
+    );
+    case Result.Answer of
+      when Ok(const Final: Model.Response):
+        if (Attempt < MaxTries) and not Result.Delivered
+          and Retry.ShouldRetryStatus(Final.Head.Status, Limits.Retry)
+        then
+          const DelayMs: uint64 := Retry.ComputeDelayMs(
+            Attempt,
+            Limits.Retry,
+            Retry.FirstRetryAfter(Final.Head.Headers),
+            Retry.WallSeconds(),
+            Retry.NextJitter()
+          );
+          const Clock: Transport.Deadline := Transport.Deadline(
+            Started := Started,
+            Progress := try Transport.Now(),
+            During := Model.Stage.Headers,
+            Limits := Limits
+          );
+          discard try Retry.WaitBeforeRetry(DelayMs, Clock);
+          Attempt := Attempt + 1;
+        else
+          var Out: Model.Response := Final;
+          Out.Head.Attempts := Attempt;
+          return Ok(Out);
+        end if;
+      when Error(const Cause: Model.HttpError):
+        const Ambiguous: boolean := Result.Written and not Limits.Retry.AllowNonIdempotent
+          and not (Initial.Method in ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE']);
+        if (Attempt < MaxTries)
+          and Retry.ShouldRetryError(
+          Cause,
+          Ambiguous or (Result.Written and not Replayable),
+          Result.Delivered
+        )
+        then
+          const DelayMs: uint64 := Retry.ComputeDelayMs(
+            Attempt, Limits.Retry, None, Retry.WallSeconds(), Retry.NextJitter()
+          );
+          const Clock: Transport.Deadline := Transport.Deadline(
+            Started := Started,
+            Progress := try Transport.Now(),
+            During := Model.Stage.Connect,
+            Limits := Limits
+          );
+          discard try Retry.WaitBeforeRetry(DelayMs, Clock);
+          Attempt := Attempt + 1;
+        else
+          return Error(Cause);
+        end if;
+    end case;
+  end while;
+
+  return Error(Model.HttpError.Protocol);
+end function;
+
+end unit;
+

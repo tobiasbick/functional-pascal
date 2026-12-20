@@ -1,0 +1,270 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-numerics.md#numeric-operations)
+
+unit Native.Runtime.WideBits;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Two consecutive words store the low and high halves.
+@Rt.Routine
+public procedure Put(Pair: Mem.Address; Low: uint64; High: uint64);
+begin
+  Mem.StoreU64(Pair, cast 0 as uint64, Low);
+  Mem.StoreU64(Pair, cast 8 as uint64, High);
+end procedure;
+
+// Return the low word of Left plus Right.
+@Rt.Routine
+public function AddWord(Left: uint64; Right: uint64): uint64;
+begin
+  const Space: uint64 := cast 18446744073709551615 as uint64 - Left;
+  if Right > Space then
+    return Right - Space - cast 1 as uint64;
+  end if;
+
+  return Left + Right;
+end function;
+
+// Return the low word of Left minus Right.
+@Rt.Routine
+public function SubWord(Left: uint64; Right: uint64): uint64;
+begin
+  if Left < Right then
+    return cast 18446744073709551615 as uint64 - (Right - Left) + cast 1 as uint64;
+  end if;
+
+  return Left - Right;
+end function;
+
+// Return whether the unsigned pair LeftLow, LeftHigh is less than RightLow, RightHigh.
+@Rt.Routine
+public function Less(
+  LeftLow: uint64;
+  LeftHigh: uint64;
+  RightLow: uint64;
+  RightHigh: uint64
+): boolean;
+begin
+  return (LeftHigh < RightHigh) or ((LeftHigh = RightHigh) and (LeftLow < RightLow));
+end function;
+
+// Replace the two words in Pair with their two's-complement negation.
+@Rt.Routine
+public procedure Negate(Pair: Mem.Address);
+begin
+  const Low: uint64 := Mem.LoadU64(Pair, cast 0 as uint64);
+  const High: uint64 := Mem.LoadU64(Pair, cast 8 as uint64);
+  const Borrow: uint64 := if Low = cast 0 as uint64 then
+    cast 0 as uint64
+  else
+    cast 1 as uint64
+  end if;
+  Put(Pair, SubWord(cast 0 as uint64, Low), SubWord(SubWord(cast 0 as uint64, High), Borrow));
+end procedure;
+
+// Store Left times Right in Out. Return false if the unsigned result exceeds two words.
+@Rt.Routine
+public function Product(Left: Mem.Address; Right: Mem.Address; Out: Mem.Address): boolean;
+begin
+  const A: uint64 := Mem.LoadU64(Left, cast 0 as uint64);
+  const B: uint64 := Mem.LoadU64(Right, cast 0 as uint64);
+  const AHigh: uint64 := Mem.LoadU64(Left, cast 8 as uint64);
+  const BHigh: uint64 := Mem.LoadU64(Right, cast 8 as uint64);
+  if AHigh <> cast 0 as uint64 and BHigh <> cast 0 as uint64 then
+    return false;
+  end if;
+
+  // Split the low words at 32 bits to keep each partial product and carry in range.
+  const Mask: uint64 := cast $ffffffff as uint64;
+  const Bottom: uint64 := (A and Mask) * (B and Mask);
+  const First: uint64 := (A shr cast 32 as uint64) * (B and Mask);
+  const Second: uint64 := (B shr cast 32 as uint64) * (A and Mask);
+  const Middle: uint64 := (Bottom shr cast 32 as uint64) + (First and Mask) + (Second and Mask);
+  const Low: uint64 := (Bottom and Mask) or (Middle shl cast 32 as uint64);
+  var High: uint64 := (A shr cast 32 as uint64) * (B shr cast 32 as uint64) +
+    (First shr cast 32 as uint64) + (Second shr cast 32 as uint64) + (Middle shr cast 32 as uint64);
+
+  // At most one cross product contributes to the high word.
+  const Factor: uint64 := AHigh or BHigh;
+  if Factor <> cast 0 as uint64 then
+    const Other: uint64 := if AHigh <> cast 0 as uint64 then
+      B
+    else
+      A
+    end if;
+    if Other > (cast $ffffffffffffffff as uint64 - High) div Factor then
+      return false;
+    end if;
+
+    High := High + Factor * Other;
+  end if;
+
+  Put(Out, Low, High);
+  return true;
+end function;
+
+// Shift the pair Low, High by Count bits and store it at Out. Left selects the shift direction.
+@Rt.Routine
+public procedure Shift(Out: Mem.Address; Low: uint64; High: uint64; Count: uint64; Left: boolean);
+begin
+  if Count = cast 0 as uint64 then
+    Put(Out, Low, High);
+  elsif Count >= cast 64 as uint64 then
+    const Rest: uint64 := Count - cast 64 as uint64;
+    if Left then
+      Put(Out, cast 0 as uint64, Low shl Rest);
+    else
+      Put(Out, High shr Rest, cast 0 as uint64);
+    end if;
+  else
+    const Complement: uint64 := cast 64 as uint64 - Count;
+    if Left then
+      Put(Out, Low shl Count, (High shl Count) or (Low shr Complement));
+    else
+      Put(Out, (Low shr Count) or (High shl Complement), High shr Count);
+    end if;
+  end if;
+end procedure;
+
+// Return the position of the highest set bit plus one, or zero for zero.
+@Rt.Routine
+public function WordWidth(Word: uint64): int64;
+begin
+  if Word = cast 0 as uint64 then
+    return 0;
+  end if;
+  var Rest: uint64 := Word;
+  var Width: int64 := 1;
+  if Rest >= cast 4294967296 as uint64 then
+    Rest := Rest shr cast 32 as uint64;
+    Width := Width + 32;
+  end if;
+
+  if Rest >= cast 65536 as uint64 then
+    Rest := Rest shr cast 16 as uint64;
+    Width := Width + 16;
+  end if;
+
+  if Rest >= cast 256 as uint64 then
+    Rest := Rest shr cast 8 as uint64;
+    Width := Width + 8;
+  end if;
+
+  if Rest >= cast 16 as uint64 then
+    Rest := Rest shr cast 4 as uint64;
+    Width := Width + 4;
+  end if;
+
+  if Rest >= cast 4 as uint64 then
+    Rest := Rest shr cast 2 as uint64;
+    Width := Width + 2;
+  end if;
+
+  if Rest >= cast 2 as uint64 then
+    Width := Width + 1;
+  end if;
+
+  return Width;
+end function;
+
+// Return the bit width of the unsigned pair Low and High.
+@Rt.Routine
+public function PairWidth(Low: uint64; High: uint64): int64;
+begin
+  return if High <> cast 0 as uint64 then
+    64 + WordWidth(High)
+  else
+    WordWidth(Low)
+  end if;
+end function;
+
+// For a 32-bit divisor, each remainder and the next 32 bits fit in one word.
+@Rt.Routine
+procedure DivideSmall(
+  Out: Mem.Address;
+  Low: uint64;
+  High: uint64;
+  Divisor: uint64;
+  Remainder: boolean
+);
+begin
+  const Top: uint64 := High div Divisor;
+  const First: uint64 := ((High - Top * Divisor) shl cast 32 as uint64) or (Low shr
+    cast 32 as uint64);
+  const Middle: uint64 := First div Divisor;
+  const Last: uint64 := ((First - Middle * Divisor) shl cast 32 as uint64) or (Low
+    and cast $ffffffff as uint64);
+  if Remainder then
+    Put(Out, Last mod Divisor, cast 0 as uint64);
+  else
+    Put(Out, (Middle shl cast 32 as uint64) or (Last div Divisor), Top);
+  end if;
+end procedure;
+
+// Store the quotient or remainder of Left divided by the nonzero Right in Out.
+@Rt.Routine
+public procedure Divide(
+  Left: Mem.Address;
+  Right: Mem.Address;
+  Out: Mem.Address;
+  Remainder: boolean
+);
+begin
+  var Low: uint64 := Mem.LoadU64(Left, cast 0 as uint64);
+  var High: uint64 := Mem.LoadU64(Left, cast 8 as uint64);
+  const RightLow: uint64 := Mem.LoadU64(Right, cast 0 as uint64);
+  const RightHigh: uint64 := Mem.LoadU64(Right, cast 8 as uint64);
+  if (High or RightHigh) = cast 0 as uint64 then
+    Put(
+      Out, if Remainder then
+        Low mod RightLow
+      else
+        Low div RightLow
+      end if, cast 0 as uint64
+    );
+    return;
+  end if;
+
+  if RightHigh = cast 0 as uint64 and RightLow <= cast $ffffffff as uint64 then
+    DivideSmall(Out, Low, High, RightLow, Remainder);
+    return;
+  end if;
+
+  // Align the leading bits. Only visit positions that can contribute to the quotient.
+  var QuotientLow: uint64 := cast 0 as uint64;
+  var QuotientHigh: uint64 := cast 0 as uint64;
+  if not Less(Low, High, RightLow, RightHigh) then
+    var Bit: int64 := PairWidth(Low, High) - PairWidth(RightLow, RightHigh);
+    Shift(Out, RightLow, RightHigh, cast Bit as uint64, true);
+    var DenLow: uint64 := Mem.LoadU64(Out, cast 0 as uint64);
+    var DenHigh: uint64 := Mem.LoadU64(Out, cast 8 as uint64);
+    while Bit >= 0 do
+      if not Less(Low, High, DenLow, DenHigh) then
+        High := High - DenHigh;
+        if Low < DenLow then
+          High := High - cast 1 as uint64;
+        end if;
+
+        Low := SubWord(Low, DenLow);
+        if Bit >= 64 then
+          QuotientHigh := QuotientHigh or (cast 1 as uint64 shl cast (Bit - 64) as uint64);
+        else
+          QuotientLow := QuotientLow or (cast 1 as uint64 shl cast Bit as uint64);
+        end if;
+      end if;
+
+      DenLow := (DenLow shr cast 1 as uint64) or (DenHigh shl cast 63 as uint64);
+      DenHigh := DenHigh shr cast 1 as uint64;
+      Bit := Bit - 1;
+    end while;
+  end if;
+
+  if Remainder then
+    Put(Out, Low, High);
+  else
+    Put(Out, QuotientLow, QuotientHigh);
+  end if;
+end procedure;
+
+end unit;
+

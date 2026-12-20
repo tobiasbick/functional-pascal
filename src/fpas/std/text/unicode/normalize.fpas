@@ -1,0 +1,212 @@
+// [Documentation](../../../../../docs/pascal/std/text/unicode.md#source)
+
+unit Std.Text.Unicode.Normalize;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Unicode.Data.Normalization as Data;
+uses Std.Text.Unicode.Tables as Tables;
+
+// Predecoded Unicode normalization data for one mode.
+public type Normalizer = record
+  // Index of canonical decompositions.
+  public Canonical: array of uint32;
+  // Scalar values for canonical decompositions.
+  public CanonicalValues: array of uint32;
+  // Index of compatibility decompositions, empty for canonical forms.
+  public Compatible: array of uint32;
+  // Scalar values for compatibility decompositions.
+  public CompatibleValues: array of uint32;
+  // Ranges of canonical combining classes.
+  public Classes: array of uint32;
+  // Composition pairs, empty for decomposed forms.
+  public Pairs: array of uint32;
+  // Combine the ordered decompositions for NFC and NFKC.
+  public ComposeResult: boolean;
+end record;
+
+type Scalar = record
+  // Unicode scalar value.
+  public Point: int64;
+  // Canonical combining class.
+  public Rank: int64;
+end record;
+
+function Hangul(Code: int64): array of int64;
+begin
+  const Index: int64 := Code - 44032;
+  const Lead: int64 := 4352 + Index div 588;
+  const Vowel: int64 := 4449 + (Index mod 588) div 28;
+  const Tail: int64 := Index mod 28;
+  if Tail = 0 then
+    return [Lead, Vowel];
+  end if;
+
+  return [Lead, Vowel, 4519 + Tail];
+end function;
+
+function Expand(DataSet: Normalizer; Code: int64; Prefix: array of Scalar): array of Scalar;
+begin
+  if Code < 128 then
+    return Prefix + [Scalar(Point := Code, Rank := 0)];
+  end if;
+  var Output: array of Scalar := Prefix;
+  if (Code >= 44032) and (Code < 55204) then
+    for Part: int64 in Hangul(Code) do
+      Output := Output + [Scalar(Point := Part, Rank := 0)];
+    end for;
+
+    return Output;
+  end if;
+
+  var Parts: array of int64 := Tables.Mapping(DataSet.Compatible, DataSet.CompatibleValues, Code);
+  if Parts.Length() = 0 then
+    Parts := Tables.Mapping(DataSet.Canonical, DataSet.CanonicalValues, Code);
+  end if;
+
+  if Parts.Length() = 0 then
+    return Output + [Scalar(Point := Code, Rank := Tables.Range(DataSet.Classes, Code))];
+  end if;
+
+  for Part: int64 in Parts do
+    Output := Expand(DataSet, Part, Output);
+  end for;
+
+  return Output;
+end function;
+
+function CanonicalOrder(Expanded: array of Scalar): array of Scalar;
+begin
+  // Only sort runs of combining marks that contain an inversion. Equal ranks keep their order.
+  var Ordered: array of Scalar := Expanded;
+  var At: int64 := 1;
+  while At < Ordered.Length() do
+    if (Ordered[At].Rank = 0) or (Ordered[At - 1].Rank <= Ordered[At].Rank) then
+      At := At + 1;
+      continue;
+    end if;
+
+    var First: int64 := At - 1;
+    while (First > 0) and (Ordered[First - 1].Rank <> 0) do
+      First := First - 1;
+    end while;
+
+    while (At < Ordered.Length()) and (Ordered[At].Rank <> 0) do
+      At := At + 1;
+    end while;
+
+    const Sorted: array of Scalar := Arrays.SortBy(
+      Ordered[First..At - 1],
+      function(Left: Scalar; Right: Scalar): boolean begin
+        return Left.Rank < Right.Rank;
+      end function
+    );
+    for I: int64 := First to At - 1 do
+      Ordered[I] := Sorted[I - First];
+    end for;
+  end while;
+
+  return Ordered;
+end function;
+
+function Composite(Pairs: array of uint32; Lead: int64; Next: int64): int64;
+begin
+  if (Lead < 128) and (Next < 128) then
+    return -1;
+  end if;
+
+  if (Lead >= 4352) and (Lead < 4371) and (Next >= 4449) and (Next < 4470) then
+    return 44032 + ((Lead - 4352) * 21 + Next - 4449) * 28;
+  end if;
+
+  if (Lead >= 44032) and (Lead < 55204) and ((Lead - 44032) mod 28 = 0)
+    and (Next > 4519) and (Next < 4547)
+  then
+    return Lead + Next - 4519;
+  end if;
+
+  return Tables.Pair(Pairs, Lead, Next);
+end function;
+
+function Compose(Ordered: array of Scalar; Pairs: array of uint32): array of int64;
+begin
+  var Output: array of int64 := [];
+  var Starter: int64 := -1;
+  var LastRank: int64 := 0;
+  for Mark: Scalar in Ordered do
+    if (Starter >= 0) and ((LastRank = 0) or (LastRank < Mark.Rank)) then
+      const Merged: int64 := Composite(Pairs, Output[Starter], Mark.Point);
+      if Merged >= 0 then
+        Output[Starter] := Merged;
+        continue;
+      end if;
+    end if;
+
+    if Mark.Rank = 0 then
+      Starter := Output.Length();
+    end if;
+
+    Output := Output + [Mark.Point];
+    LastRank := Mark.Rank;
+  end for;
+
+  return Output;
+end function;
+
+// Load the tables for canonical or compatibility normalization and optional composition.
+public function Prepare(Compatibility: boolean; ComposeResult: boolean): Normalizer;
+begin
+  return Normalizer(
+    Canonical := Data.CanonicalIndexWords,
+    CanonicalValues := Data.CanonicalValuesWords,
+    Compatible := if Compatibility then
+      Data.CompatibleIndexWords
+    else
+      []
+    end if,
+    CompatibleValues := if Compatibility then
+      Data.CompatibleValuesWords
+    else
+      []
+    end if,
+    Classes := Data.CombiningClassesWords,
+    Pairs := if ComposeResult then
+      Data.CompositionsWords
+    else
+      []
+    end if,
+    ComposeResult := ComposeResult
+  );
+end function;
+
+// Normalize Input using already prepared tables.
+public function Apply(Input: string; Lookup: Normalizer): string;
+begin
+  const Points: array of int64 := Tables.Points(Input);
+  if Arrays.All(
+    Points, function(Code: int64): boolean begin
+      return Code < 128;
+    end function
+  )
+  then
+    return Input;
+  end if;
+  var Expanded: array of Scalar := [];
+  for Point: int64 in Points do
+    Expanded := Expand(Lookup, Point, Expanded);
+  end for;
+  const Ordered: array of Scalar := CanonicalOrder(Expanded);
+  if Lookup.ComposeResult then
+    return Tables.Encode(Compose(Ordered, Lookup.Pairs));
+  end if;
+
+  return Tables.Encode(
+    Arrays.Map(
+      Ordered, function(Item: Scalar): int64 begin
+        return Item.Point;
+      end function
+    )
+  );
+end function;
+
+end unit;
+

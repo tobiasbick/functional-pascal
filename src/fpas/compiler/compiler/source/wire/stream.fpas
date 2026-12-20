@@ -1,0 +1,283 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Wire.Stream;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Source.Wire as RawWire;
+
+// Byte buffer for one cache payload.
+public type Writer = record
+  // Buffered payload in write order.
+  Data: array of uint8 := [];
+  // Repeated UTF-8 strings are encoded as references within one payload.
+  TextSlots: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+end record;
+
+// Bounded reader. A failed read invalidates the entire entry.
+public type Reader = record
+  // Cache payload bytes.
+  public Data: array of uint8;
+  // Current read position in Data.
+  public Offset: int64 := 0;
+  // False after the first invalid read.
+  public Valid: boolean := true;
+  // Text definitions already read, in first-use order.
+  public Strings: ArrayList.Buffer of string := ArrayList.Empty();
+end record;
+
+// Append the raw bytes in Data to Output without a length prefix.
+public procedure Append(var Output: Writer; Data: array of uint8);
+begin
+  Output.Data := Output.Data + Data;
+end procedure;
+
+// Return a snapshot of Output in write order.
+public function Finish(Output: Writer): array of uint8;
+begin
+  return Output.Data;
+end function;
+
+// Append a signed 32-bit Value to Output using one, three or five bytes.
+public procedure Number(var Output: Writer; Value: int64);
+begin
+  if (Value >= -1) and (Value <= 252) then
+    Output.Data := Output.Data + [cast (Value + 1) as uint8];
+  elsif (Value >= -32768) and (Value <= 32767) then
+    const Encoded: int64 := Value + 32768;
+    Output.Data := Output.Data + [
+      cast 254 as uint8, cast (Encoded mod 256) as uint8, cast (Encoded div 256) as uint8
+    ];
+  else
+    const Field: array of uint8 := [cast 255 as uint8] + RawWire.U32(Value + 2147483648);
+    Output.Data := Output.Data + Field;
+  end if;
+end procedure;
+
+// Append the signed 64-bit Value to Output in little-endian order.
+public procedure Wide(var Output: Writer; Value: int64);
+begin
+  Append(var Output, RawWire.I64(Value));
+end procedure;
+
+// Append one byte to Output for the Boolean Value.
+public procedure Flag(var Output: Writer; Value: boolean);
+begin
+  const Byte: uint8 := if Value then
+    1
+  else
+    0
+  end if;
+  Output.Data := Output.Data + [Byte];
+end procedure;
+
+// Append the length and bytes of Data to Output.
+public procedure Frame(var Output: Writer; Data: array of uint8);
+begin
+  Number(var Output, Data.Length());
+  Append(var Output, Data);
+end procedure;
+
+// Append a UTF-8 definition of Value to Output or refer to its previous definition.
+public procedure Text(var Output: Writer; Value: string);
+begin
+  if Value = '' then
+    Number(var Output, 0);
+    return;
+  end if;
+
+  case Maps.TryGet(Output.TextSlots, Value) of
+    when Some(const Slot: int64):
+      Number(var Output, Slot);
+    when None:
+      const Next: int64 := Maps.Length(Output.TextSlots) + 1;
+      Maps.Set(var Output.TextSlots, Value, Next);
+      Number(var Output, -1);
+      Frame(var Output, Value.ToUtf8Bytes());
+  end case;
+end procedure;
+
+// Append the count and signed 32-bit Values to Output.
+public procedure Numbers(var Output: Writer; Values: array of int64);
+begin
+  Number(var Output, Values.Length());
+  for Value: int64 in Values do
+    Number(var Output, Value);
+  end for;
+end procedure;
+
+function Fail(var Input: Reader): int64;
+begin
+  Input.Valid := false;
+  return 0;
+end function;
+
+// Return the next signed 32-bit integer in Input. Invalidate Input on a truncated field.
+public function ReadNumber(var Input: Reader): int64;
+begin
+  const At: int64 := Input.Offset;
+  const Limit: int64 := Input.Data.Length();
+  if not Input.Valid or (At >= Limit) then
+    return Fail(var Input);
+  end if;
+  const Marker: int64 := cast Input.Data[At] as int64;
+  if Marker < 254 then
+    Input.Offset := At + 1;
+    return Marker - 1;
+  end if;
+
+  if Marker = 254 then
+    if Limit - At < 3 then
+      return Fail(var Input);
+    end if;
+
+    Input.Offset := At + 3;
+    return cast Input.Data[At + 1] as int64 + cast Input.Data[At + 2] as int64 * 256 - 32768;
+  end if;
+
+  if Limit - At < 5 then
+    return Fail(var Input);
+  end if;
+
+  Input.Offset := At + 5;
+  return RawWire.ReadWord(Input.Data, At + 1) - 2147483648;
+end function;
+
+// Return the next signed 64-bit bound in Input. Invalidate Input on a truncated field.
+public function ReadWide(var Input: Reader): int64;
+begin
+  const At: int64 := Input.Offset;
+  if not Input.Valid or (Input.Data.Length() - At < 8) then
+    Input.Valid := false;
+    return 0;
+  end if;
+
+  Input.Offset := At + 8;
+  const Low: int64 := RawWire.ReadWord(Input.Data, At);
+  const High: int64 := RawWire.ReadWord(Input.Data, At + 4);
+  return (if High >= 2147483648 then
+    High - 4294967296
+  else
+    High
+  end if) * 4294967296 + Low;
+end function;
+
+// Return the next count in Input. Invalidate Input for counts outside the remaining payload.
+public function Count(var Input: Reader): int64;
+begin
+  const Value: int64 := ReadNumber(var Input);
+  if (Value < 0) or (Value > Input.Data.Length() - Input.Offset) then
+    Input.Valid := false;
+    return 0;
+  end if;
+
+  return Value;
+end function;
+
+// Return the next zero-based index in Input. Invalidate Input for indices outside Size.
+public function Index(var Input: Reader; Size: int64): int64;
+begin
+  const Value: int64 := ReadNumber(var Input);
+  if (Value < 0) or (Value >= Size) then
+    Input.Valid := false;
+    return 0;
+  end if;
+
+  return Value;
+end function;
+
+// Return the next Boolean flag in Input. Invalidate Input for bytes other than zero or one.
+public function ReadFlag(var Input: Reader): boolean;
+begin
+  const At: int64 := Input.Offset;
+  if not Input.Valid or (At >= Input.Data.Length()) then
+    Input.Valid := false;
+    return false;
+  end if;
+  const Value: int64 := cast Input.Data[At] as int64;
+  Input.Offset := At + 1;
+  if Value > 1 then
+    Input.Valid := false;
+  end if;
+
+  return Value = 1;
+end function;
+
+// Return the next length-prefixed byte array in Input.
+public function ReadFrame(var Input: Reader): array of uint8;
+begin
+  const Size: int64 := Count(var Input);
+  if Size = 0 then
+    return [];
+  end if;
+  const At: int64 := Input.Offset;
+  Input.Offset := At + Size;
+  return Arrays.Slice(Input.Data, At, Size);
+end function;
+
+// Return the next UTF-8 string definition or resolved reference in Input.
+public function ReadText(var Input: Reader): string;
+begin
+  const Slot: int64 := ReadNumber(var Input);
+  if Slot = 0 then
+    return '';
+  end if;
+
+  if (Slot > 0) and (Slot <= ArrayList.Length(Input.Strings)) then
+    return ArrayList.Get(Input.Strings, Slot - 1);
+  end if;
+
+  if Slot <> -1 then
+    Input.Valid := false;
+    return '';
+  end if;
+
+  const Size: int64 := Count(var Input);
+  if Size = 0 then
+    ArrayList.Append(var Input.Strings, '');
+    return '';
+  end if;
+  const At: int64 := Input.Offset;
+  Input.Offset := At + Size;
+  case Utf8.DecodeSlice(Input.Data, At, Size) of
+    when Ok(const Value: string):
+      ArrayList.Append(var Input.Strings, Value);
+      return Value;
+    when Error(_):
+      Input.Valid := false;
+      return '';
+  end case;
+end function;
+
+// Return the next counted sequence of integers in Input.
+public function ReadNumbers(var Input: Reader): array of int64;
+begin
+  const Length: int64 := Count(var Input);
+  if Length = 0 then
+    return [];
+  end if;
+
+  var Values: array of int64 := array.CreateFilled(Length, 0);
+  for Position: int64 := 0 to Length - 1 do
+    const Value: int64 := ReadNumber(var Input);
+    if not Input.Valid then
+      return [];
+    end if;
+
+    Values[Position] := Value;
+  end for;
+
+  return Values;
+end function;
+
+// Return true if Input ended without errors or trailing bytes.
+public function Done(Input: Reader): boolean;
+begin
+  return Input.Valid and (Input.Offset = Input.Data.Length());
+end function;
+
+end unit;
+

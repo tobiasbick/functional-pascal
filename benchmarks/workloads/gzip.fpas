@@ -1,0 +1,111 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchGzip;
+
+uses Std.Compress.Gzip as Gzip;
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+// The same 7424 bytes as Plain in a dynamic Huffman block from GNU gzip -n -9.
+// Keep the decoder input independent of the FPAS encoder and its match choices.
+function CompressedPayload(): array of uint8;
+begin
+  return [
+    $1F, $8B, $08, $00, $00, $00, $00, $00, $02, $03, $ED, $C9, $A9, $0D, $80, $40,
+    $00, $00, $30, $34, $53, $DC, $08, $FC, $8F, $C4, $9C, $26, $61, $82, $4B, $90,
+    $24, $60, $B1, $6C, $81, $62, $45, $46, $60, $0E, $92, $D6, $36, $CE, $D3, $12,
+    $8E, $74, $6E, $7B, $5A, $43, $51, $56, $75, $D3, $76, $FD, $30, $66, $EF, $73,
+    $5F, $79, $94, $52, $4A, $29, $A5, $94, $52, $4A, $29, $A5, $94, $52, $4A, $29,
+    $A5, $94, $52, $CA, $FF, $E4, $07, $55, $B8, $ED, $7B, $00, $1D, $00, $00
+  ];
+end function;
+
+// Follow a literal-heavy block with cross-block matches and wrap the history twice.
+function Stream(Rounds: int64): int64;
+begin
+  var Chunk: array of uint8 := [];
+  var Seed: uint64 := 1;
+  for I: int64 := 1 to 4096 do
+    Seed := (Seed * 1664525 + 1013904223) and $FFFFFFFF;
+    Chunk := Chunk + [cast (Seed shr 24) as uint8];
+  end for;
+
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    var Enc: Gzip.Encoder := Gzip.StartEncoder();
+    var Dec: Gzip.Decoder := Gzip.StartDecoder(Gzip.DecoderOptions(MaxOutputBytes := Some(69632)));
+    var Data: array of uint8 := [];
+    for Block: int64 := 1 to 17 do
+      const Wire: array of uint8 := Gzip.EncodeChunk(var Enc, Chunk).Unwrap();
+      Data := Data + Gzip.DecodeChunk(var Dec, Wire).Unwrap();
+    end for;
+    const Tail: array of uint8 := Gzip.FinishEncoder(var Enc).Unwrap();
+    Data := Data + Gzip.DecodeChunk(var Dec, Tail).Unwrap();
+    discard Gzip.FinishDecoder(var Dec).Unwrap();
+
+    if Data.Length() <> 69632 then
+      panic('Wrong streamed output length');
+    end if;
+
+    for At: int64 := 0 to Data.Length() - 1 do
+      if Data[At] <> Chunk[At mod 4096] then
+        panic('Corrupt streamed output');
+      end if;
+    end for;
+
+    Sum := Sum + Data.Length();
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args[0] = 'gzip-stream' then
+    const Streams: int64 := if '--quick' in Args then
+      1
+    else
+      4
+    end if;
+    Console.WriteLn($"checksum={Stream(Streams)}");
+    return;
+  end if;
+
+  const Rounds: int64 := if '--quick' in Args then
+    2
+  else
+    32
+  end if;
+  var Plain: array of uint8 := 'FPAS payload 0123456789'#0'🙂'#10.ToUtf8Bytes();
+  for I: int64 := 1 to 8 do
+    Plain := Plain + Plain;
+  end for;
+
+  const Limit: uint64 := cast Plain.Length() as uint64;
+  var Sum: int64 := 0;
+  if Args[0] = 'gzip-encode' then
+    for I: int64 := 1 to Rounds do
+      const Packed: array of uint8 := Gzip.Compress(Plain).Unwrap();
+      if (I = 1) and (Gzip.Decompress(Packed, Limit).Unwrap() <> Plain) then
+        panic('Invalid gzip member');
+      end if;
+
+      Sum := Sum + Packed.Length();
+    end for;
+  else
+    const Packed: array of uint8 := CompressedPayload();
+    for I: int64 := 1 to Rounds do
+      const Data: array of uint8 := Gzip.Decompress(Packed, Limit).Unwrap();
+      if Data <> Plain then
+        panic('Unexpected gzip output');
+      end if;
+
+      Sum := Sum + Data.Length();
+    end for;
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

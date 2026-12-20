@@ -1,0 +1,64 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapLoops;
+
+type Counter = int64;
+
+type Offset = Counter range -2..2;
+
+type Edge = int64 range -9223372036854775808..-9223372036854775807;
+
+type Wide = uint128;
+
+var Bounds: array of int64 := [];
+
+function Bound(Value: int64): int64;
+begin
+  Bounds := Bounds + [Value];
+  return Value;
+end function;
+
+begin
+  var Visited: array of Offset := [];
+  for Index: Offset := Bound(-2) to Bound(2) do
+    if Index = 0 then
+      continue;
+    end if;
+
+    Visited := Visited + [Index];
+    if Index = 1 then
+      break;
+    end if;
+  end for;
+
+  for Empty: Offset := Bound(2) to Bound(-2) do
+    panic('Ascending loop with reversed bounds ran');
+  end for;
+
+  if (Bounds <> [-2, 2, 2, -2]) or (Visited <> [-2, -1, 1]) then
+    panic('Counted bounds or loop control behaved incorrectly');
+  end if;
+
+  var Descending: array of Edge := [];
+  for Low: Edge := -9223372036854775807 downto -9223372036854775808 do
+    Descending := Descending + [Low];
+  end for;
+
+  if Descending <> [-9223372036854775807, -9223372036854775808] then
+    panic('Descending subrange missed its lower limit');
+  end if;
+
+  var Last: Wide := $10000000000000000;
+  var Seen: array of Wide := [];
+  for First: Wide := $FFFFFFFFFFFFFFFF to Last do
+    Last := 0;
+    Seen := Seen + [First];
+  end for;
+
+  if Seen <> [$FFFFFFFFFFFFFFFF, $10000000000000000] then
+    panic('Wide loop must compare both words and preserve its original bound');
+  end if;
+end;
+
+end program;
+

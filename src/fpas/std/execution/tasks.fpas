@@ -1,0 +1,152 @@
+// [Documentation](../../../../docs/pascal/std/execution/tasks.md)
+
+unit Std.Execution.Tasks;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Execution.Native as Native;
+
+// Running task scope that accepts started tasks. It is valid only while its scope runs.
+public type Scope = record
+  public Token: uint64;
+end record;
+
+// Reference to one task that a scope started. It is valid only while that scope runs.
+// `A` is the success type and `E` the expected error type of the task.
+public type Handle of (A, E) where E: Error = record
+  public Token: uint64;
+  public Index: int64;
+  // The callable supplies the outcome type when the handle is read.
+  public Work: function(): result of (A, E);
+end record;
+
+// State of a started task with success type `A` and expected error type `E`.
+public type Status of (A, E) where E: Error = enum
+  // The scope queued the task. It waits for a free slot below the limit.
+  Pending;
+  // The task runs or waits.
+  Running;
+  // The task returned `Outcome`.
+  Finished(Outcome: result of (A, E));
+  // The task stopped after cancellation and finished its cleanup.
+  Cancelled;
+end enum;
+
+// Run `Body` as the first task of a new scope. At most `Limit` started tasks run at once.
+// Started tasks above the limit stay `Pending` in
+// start order. When `Body` returns, the scope cancels unfinished tasks, waits for their cleanup,
+// and returns the result of `Body` with success type `A` and error type `E`.
+public function Run of (A, E)(
+  Body: function(Tasks: Scope): result of (A, E);
+  Limit: int64
+): result of (A, E);
+where E: Error;
+requires Limit > 0;
+begin
+  return Native.Open(
+    function(Token: uint64): result of (A, E) begin
+      return Body(Scope(Token := Token));
+    end function, Limit
+  );
+end function;
+
+// Start `Work` in `Tasks` and return its handle. The task has
+// success type `A` and error type `E`. An expected error stays in the handle. A scope that is
+// ending records the task as cancelled.
+public function Start of (A, E)(
+  Tasks: Scope;
+  Work: escaping function(): result of (A, E)
+): Handle of (A, E);
+where E: Error;
+begin
+  return Handle(Token := Tasks.Token, Index := Native.Start(Tasks.Token, Work), Work := Work);
+end function;
+
+// Run Work with at most Limit active tasks and return successes in input order.
+// The first error stops admission and cancels siblings. Wait for their cleanup.
+public function RunBatch of (A, E)(
+  Work: array of function(): result of (A, E);
+  Limit: int64
+): result of (array of A, E);
+where E: Error;
+requires Limit > 0;
+begin
+  return Native.Batch(Work, Limit);
+end function;
+
+// Request cancellation of `Task` with success type `A` and error type `E`. Return before the task
+// finishes its cleanup. A stopped task stays unchanged.
+public procedure Cancel of (A, E)(Task: Handle of (A, E));
+where E: Error;
+begin
+  discard Native.Cancel(Task.Token, Task.Index);
+end procedure;
+
+function Outcome of (A, E)(Task: Handle of (A, E)): result of (A, E);
+where E: Error;
+begin
+  return Native.Outcome(Task.Token, Task.Index, Task.Work);
+end function;
+
+function StatusOf of (A, E)(Task: Handle of (A, E); State: int64): Status of (A, E);
+where E: Error;
+begin
+  return case State of
+    when 0: Status.Pending;
+    when 1: Status.Running;
+    when 2: Status.Finished(Outcome(Task));
+    else Status.Cancelled;
+  end case;
+end function;
+
+// Return the state of `Task` with success type `A` and error type `E` without waiting.
+public function Poll of (A, E)(Task: Handle of (A, E)): Status of (A, E);
+where E: Error;
+begin
+  return StatusOf(Task, Native.State(Task.Token, Task.Index));
+end function;
+
+// Wait until `Task` with success type `A` and error type `E` stops. Return its outcome, or `None`
+// after cancellation. Cancellation of the waiting task stops the wait.
+public function Join of (A, E)(Task: Handle of (A, E)): option of result of (A, E);
+where E: Error;
+begin
+  if Native.Wait(Task.Token, Task.Index) = 2 then
+    return Some(Outcome(Task));
+  end if;
+
+  return None;
+end function;
+
+// Run Operation once per input with at most Limit active operations and collect successes in
+// input order. An expected error stops admission and cancels siblings. Completed I/O stays visible.
+public function MapBounded of (T, A, E)(
+  Inputs: array of T;
+  Limit: int64;
+  Operation: escaping function(Item: T): result of (A, E)
+): result of (array of A, E);
+where E: Error;
+requires Limit > 0;
+ensures (BatchResult: result of (array of A, E)): not BatchResult.IsOk()
+  or (BatchResult.Unwrap().Length() =
+  Inputs.Length());
+  function Bind(Item: T): function(): result of (A, E);
+    function Execute(): result of (A, E);
+    begin
+      return Operation(Item);
+    end function;
+
+  begin
+    return Execute;
+  end function;
+
+begin
+  var Work: ArrayList.Buffer of function(): result of (A, E) := ArrayList.Empty();
+  for Item: T in Inputs do
+    ArrayList.Append(var Work, Bind(Item));
+  end for;
+
+  return RunBatch(ArrayList.Finish(Work), Limit);
+end function;
+
+end unit;
+

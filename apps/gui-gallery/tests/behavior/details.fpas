@@ -1,0 +1,335 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Behavior.Details;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses App.State as Model;
+uses Pages.Ai.State as Conversation;
+uses Shared.Catalog as Catalog;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Inspection as Inspect;
+uses Tests.Support.Steps as S;
+
+type Frame = Host.Presentation;
+
+type Input = Gui.Input;
+
+function Content(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 4);
+  const Active: Frame := S.Send(var D, Initial, [Input.Focus('tabs', 0)]);
+  Assert.IsTrue(Inspect.Item(Active, 'tabs').Parts[0].Focused);
+  const Right: Frame := S.Key(var D, Active, 8);
+  Assert.Equal(1, Right.After.Navigation.Tab);
+  const Analytics: Frame := S.Send(var D, Right, []);
+  var Matches: int64 := 0;
+  for Label: Gui.Label in Analytics.Shot.Labels do
+    if Label.Text = 'Analytics' then
+      Matches := Matches + 1;
+    end if;
+  end for;
+
+  Assert.Equal(2, Matches);
+  const Back: Gui.Bounds := Inspect.Item(Analytics, 'step-back').Area;
+  Assert.Equal(Back.X + Back.Width + 8.0, Inspect.Item(Analytics, 'step_next').Area.X);
+  const First: Frame := S.Click(var D, Analytics, 'step_next');
+  const Last: Frame := S.Click(var D, First, 'step_next');
+  const Ready: Frame := S.Send(var D, Last, []);
+  Assert.Equal(['Finish'], Inspect.Item(Ready, 'step_next').Texts);
+  Assert.IsTrue(Inspect.Item(Ready, 'step_next').Focused);
+  const Finish: Frame := S.Click(var D, Ready, 'step_next');
+  Assert.Equal(['All set'], Inspect.Layers(Finish, Gui.Layer.Toast)[0].Texts);
+  const Previous: Frame := S.Click(var D, Finish, 'step-back');
+  Assert.Equal(2, Previous.After.Navigation.Step);
+  const Toast: Gui.Overlay := Inspect.Layers(Previous, Gui.Layer.Toast)[0];
+  Assert.Equal(['All set'], Toast.Texts);
+  const Closed: Frame := S.Tap(var D, Previous, Inspect.Point(Toast.Parts[0].Area));
+  Assert.Empty(Inspect.Layers(Closed, Gui.Layer.Toast));
+  return true;
+end function;
+
+function Profile(var D: Gui.Driver): boolean;
+begin
+  const Page: Frame := S.Open(var D, 5);
+  const Open: Frame := S.Click(var D, Page, 'edit-profile');
+  const Dialog: Frame := S.Send(var D, Open, []);
+  const Cancel: Gui.Bounds := Inspect.Item(Dialog, 'profile/cancel-profile').Area;
+  const Save: Gui.Bounds := Inspect.Item(Dialog, 'profile/save-profile').Area;
+  Assert.Equal(Cancel.Y, Save.Y);
+  Assert.IsTrue(Cancel.X + Cancel.Width < Save.X);
+  const Switch: Frame := S.Click(var D, Dialog, 'profile/Public profile');
+  Assert.IsTrue(Switch.After.Choices.Checks[3] <> Page.After.Choices.Checks[3]);
+  const Saved: Frame := S.Click(var D, Switch, 'profile/save-profile');
+  const Done: Frame := S.Send(var D, Saved, []);
+  Assert.Equal(Model.Overlay.Closed, Done.After.Overlay);
+  const Success: array of Gui.Overlay := Inspect.Layers(Done, Gui.Layer.Toast);
+  Assert.Equal(1, Success.Length());
+  Assert.Equal(['Profile updated'], Success[0].Texts);
+  const Again: Frame := S.Click(var D, Done, 'edit-profile');
+  const Reopened: Frame := S.Send(var D, Again, []);
+  const Outside: Frame := S.Tap(var D, Reopened, Input.MoveTo(20.0, 20.0));
+  Assert.Equal(Model.Overlay.Closed, Outside.After.Overlay);
+  Assert.Equal([Model.Message.CloseOverlay], Outside.Shot.Messages);
+  Assert.Equal(1, Inspect.Layers(Outside, Gui.Layer.Toast).Length());
+  return true;
+end function;
+
+function Clocks(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 11);
+  const Visible: Frame := S.Reveal(var D, Start, 'start');
+  Assert.Equal(['09:30'], Inspect.Item(Visible, 'start').Texts);
+  Assert.Equal(['6:45 PM'], Inspect.Item(Visible, 'end').Texts);
+  const Selected: Frame := S.Send(var D, Visible, [Input.Focus('start', -1)]);
+  Assert.IsTrue(Inspect.Item(Selected, 'start').Focused);
+  const Early: Frame := S.Key(var D, Selected, 2);
+  const Times: Gui.Overlay := Inspect.Popup(Early);
+  Assert.IsFalse('PM' in Times.Texts);
+  Assert.IsTrue('05' in Times.Texts);
+  const Hidden: Frame := S.Key(var D, Early, 3);
+  Assert.Empty(Inspect.Layers(Hidden, Gui.Layer.Popup));
+  Assert.IsTrue(Inspect.Item(Hidden, 'start').Focused);
+  const Late: Frame := S.Click(var D, Hidden, 'end');
+  const Choices: Gui.Overlay := Inspect.Popup(Late);
+  for Caption: string in ['AM', 'PM', '00', '15', '30', '45'] do
+    Assert.IsTrue(Caption in Choices.Texts);
+  end for;
+
+  for Choice: Gui.Part in Choices.Parts do
+    if 'AM' in Choice.Texts then
+      const Changed: Frame := S.Tap(var D, Late, Inspect.Point(Choice.Area));
+      Assert.Equal(6, Changed.After.Pickers.EndTime.Hour);
+      Assert.Equal(45, Changed.After.Pickers.EndTime.Minute);
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function Hold(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 1);
+  const Row: Frame := S.Reveal(var D, Start, 'hold');
+  const Hover: Frame := S.Send(var D, Row, [S.Move(Row, 'hold', 0.5, 0.5)]);
+  var Down: Frame := S.Send(var D, Hover, [Input.Button(0, true)]);
+  for I: int64 := 1 to 100 do
+    Down := S.Send(var D, Down, []);
+  end for;
+
+  Assert.Equal(['Deleted'], Inspect.Layers(Down, Gui.Layer.Toast)[0].Texts);
+  const Up: Frame := S.Send(var D, Down, [Input.Button(0, false)]);
+  Assert.Equal(1, Inspect.Layers(Up, Gui.Layer.Toast).Length());
+  return true;
+end function;
+
+function Drawer(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 0);
+  const Trigger: Frame := S.Click(var D, Start, 'components');
+  const Opened: Frame := S.Send(var D, Trigger, []);
+  const Hover: Frame := S.Send(var D, Opened, [Input.MoveTo(125.0, 360.0)]);
+  const Scroll: Frame := S.Send(var D, Hover, [Input.Scroll(0.0, -50.0)]);
+  const Bottom: Frame := S.Send(var D, Scroll, []);
+  var Count: int64 := 0;
+  for Control: Gui.Control in Bottom.Shot.Controls do
+    if 'drawer/accent-' in Control.Name then
+      Assert.IsTrue((Control.Visible.Width > 0.0) and (Control.Visible.Height > 0.0));
+      Count := Count + 1;
+    end if;
+  end for;
+
+  Assert.Equal(Catalog.Accents.Length(), Count);
+  const Pick: Frame := S.Click(var D, Bottom, 'drawer/accent-1');
+  return Pick.After.Accent = Catalog.Accents[1];
+end function;
+
+@Test.Fact
+procedure TabsAndFinishNotice();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Content));
+end procedure;
+
+@Test.Fact
+procedure ProfileSwitchSaveAndDismiss();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Profile));
+end procedure;
+
+@Test.Fact
+procedure TimePickerLabelsAndPeriod();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Clocks));
+end procedure;
+
+@Test.Fact
+procedure HoldConfirmsOnce();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Hold));
+end procedure;
+
+@Test.Fact
+procedure DrawerScrollReachesAccents();
+begin
+  Assert.IsTrue(Gui.Run(740.0, 820.0, Drawer));
+end procedure;
+
+function Trail(var D: Gui.Driver; Key: int32): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 4);
+  const Main: Gui.Control := Inspect.Item(Initial, 'main');
+  var Project: int64 := -1;
+  for I: int64 := 0 to Main.Parts.Length() - 1 do
+    const Captions: array of string := Main.Parts[I].Texts;
+    Assert.IsFalse('Settings' in Captions);
+    if 'Projects' in Captions then
+      Project := I;
+    end if;
+  end for;
+
+  Assert.IsTrue(Project >= 0);
+  var TrailText: array of string := [];
+  const Link: Gui.Bounds := Main.Parts[Project].Area;
+  var Current: Gui.Bounds := Link;
+  for Label: Gui.Label in Initial.Shot.Labels do
+    if (Label.Area.X >= Main.Area.X) and (Label.Area.Y >= Link.Y) and (Label.Area.Y < Link.Y +
+      Link.Height)
+    then
+      TrailText := TrailText + [Label.Text];
+      Current := Label.Area;
+    end if;
+  end for;
+
+  Assert.Equal(['Home', 'Projects', 'CUI', 'Settings'], TrailText);
+  const Inert: Frame := S.Tap(var D, Initial, Inspect.Point(Current));
+  Assert.Empty(Inert.Shot.Messages);
+  Assert.Empty(Inspect.Layers(Inert, Gui.Layer.Toast));
+  const Direct: Frame := S.Send(var D, Inert, [Input.Focus('main', Project)]);
+  Assert.IsTrue(Inspect.Item(Direct, 'main').Parts[Project].Focused);
+  const Open: Frame := S.Key(var D, Direct, Key);
+  Assert.Equal(1, Open.Shot.Messages.Length());
+  discard Inspect.SingleToast(Open, 'Projects');
+  return true;
+end function;
+
+function Dates(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 2);
+  const Visible: Frame := S.Reveal(var D, Initial, 'due');
+  const Focus: Frame := S.Send(var D, Visible, [Input.Focus('due', -1)]);
+  Assert.IsTrue(Inspect.Item(Focus, 'due').Focused);
+  const Open: Frame := S.Key(var D, Focus, 2);
+  const Choices: Gui.Overlay := Inspect.Popup(Open);
+  Assert.IsTrue('14' in Choices.Texts);
+  Assert.IsTrue('17' in Choices.Texts);
+  const Closed: Frame := S.Key(var D, Open, 3);
+  Assert.Empty(Inspect.Layers(Closed, Gui.Layer.Popup));
+  Assert.IsTrue(Inspect.Item(Closed, 'due').Focused);
+  return true;
+end function;
+
+function Fields(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 11);
+  const Focus: Frame := S.Send(var D, Initial, [Input.Focus('range', -1)]);
+  Assert.IsTrue(Inspect.Item(Focus, 'range').Focused);
+  const Open: Frame := S.Key(var D, Focus, 2);
+  discard Inspect.Popup(Open);
+  const Close: Frame := S.Key(var D, Open, 3);
+  Assert.Empty(Inspect.Layers(Close, Gui.Layer.Popup));
+  Assert.IsTrue(Inspect.Item(Close, 'range').Focused);
+  const Ruler: Frame := S.Reveal(var D, Close, 'temp');
+  const Target: Frame := S.Send(var D, Ruler, [Input.Focus('temp', -1)]);
+  Assert.IsTrue(Inspect.Item(Target, 'temp').Focused);
+  const Shift: Frame := S.Send(
+    var D,
+    Target,
+    [Input.Keyboard(8, true, 1), Input.Keyboard(8, false, 0)]
+  );
+  Assert.Equal(Target.After.Pickers.Temperature + 2.0, Shift.After.Pickers.Temperature);
+  return true;
+end function;
+
+@Test.Fact
+procedure BreadcrumbFocusAndFeedback();
+begin
+  for Key: int32 in [cast 2 as int32, cast 6 as int32] do
+    Assert.IsTrue(
+      Gui.Run(
+        1240.0, 900.0, function(var D: Gui.Driver): boolean begin
+          return Trail(var D, Key);
+        end function
+      )
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DateKeyboardAndPopup();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Dates));
+end procedure;
+
+@Test.Fact
+procedure FocusRangeAndRuler();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Fields));
+end procedure;
+
+function CaptionPoint(Current: Frame; Caption: string): Input;
+begin
+  for Label: Gui.Label in Current.Shot.Labels do
+    if Label.Text = Caption then
+      return Inspect.Point(Label.Area);
+    end if;
+  end for;
+
+  panic('Missing visible caption: ' + Caption);
+end function;
+
+function ToolDetails(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 21);
+  Assert.IsFalse(Inspect.Has(Initial, Conversation.Summary));
+  const Reason: Frame := S.Tap(var D, Initial, CaptionPoint(Initial, 'Thought for 8s'));
+  const Open: Frame := S.Send(var D, Reason, []);
+  Assert.IsTrue(Inspect.Has(Open, Conversation.Summary));
+  Assert.IsTrue(Inspect.Has(Open, Conversation.Research));
+  // Tool code is custom paint. Both section headings appear only while expanded.
+  Assert.IsFalse(Inspect.Has(Open, 'Input'));
+  Assert.IsFalse(Inspect.Has(Open, 'Output'));
+  const Tool: Frame := S.Tap(var D, Open, CaptionPoint(Open, 'web_search'));
+  const Payload: Frame := S.Send(var D, Tool, []);
+  Assert.IsTrue(Inspect.Has(Payload, 'Input'));
+  Assert.IsTrue(Inspect.Has(Payload, 'Output'));
+  return true;
+end function;
+
+function ProjectTree(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 23);
+  const Bottom: Frame := S.Reveal(var D, Initial, 'reset');
+  for Name: string in ['src', 'core.c', 'layout.c', 'widgets.c'] do
+    Assert.IsTrue(Inspect.Has(Bottom, Name));
+  end for;
+
+  return true;
+end function;
+
+@Test.Fact
+procedure ReasoningAndToolPayload();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, ToolDetails));
+end procedure;
+
+@Test.Fact
+procedure FilesShowProjectChildren();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, ProjectTree));
+end procedure;
+
+end unit;
+

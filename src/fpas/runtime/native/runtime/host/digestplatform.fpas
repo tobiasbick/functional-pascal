@@ -1,0 +1,240 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-support.md#content-digests)
+
+unit Native.Runtime.Host.DigestPlatform;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// State ends with three words for the provider and hash handles. A zero
+// marker at 1160 selects the software implementation.
+
+#if target.os = 'windows'
+library BCrypt
+  windows 'bcrypt.dll';
+end library;
+
+@Rt.Routine
+function OpenProvider(
+  Provider: Mem.Address;
+  Name: Mem.Address;
+  Engine: Mem.Address;
+  Flags: uint32
+): int32 external BCrypt name 'BCryptOpenAlgorithmProvider';
+
+@Rt.Routine
+function CreateHash(
+  Provider: Mem.Address;
+  Hash: Mem.Address;
+  ObjectBuffer: Mem.Address;
+  ObjectBytes: uint32;
+  Secret: Mem.Address;
+  SecretBytes: uint32;
+  Flags: uint32
+): int32 external BCrypt name 'BCryptCreateHash';
+
+@Rt.Routine
+function HashData(
+  Hash: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Flags: uint32
+): int32 external BCrypt name 'BCryptHashData';
+
+@Rt.Routine
+function FinishHash(
+  Hash: Mem.Address;
+  Out: Mem.Address;
+  Count: uint32;
+  Flags: uint32
+): int32 external BCrypt name 'BCryptFinishHash';
+
+@Rt.Routine
+function DestroyHash(Hash: Mem.Address): int32 external BCrypt name 'BCryptDestroyHash';
+
+@Rt.Routine
+function CloseProvider(
+  Provider: Mem.Address;
+  Flags: uint32
+): int32 external BCrypt name 'BCryptCloseAlgorithmProvider';
+
+// Open a Windows SHA-256 provider. Leave the marker clear if no provider is available.
+@Rt.Routine
+public procedure Open(State: Mem.Address);
+begin
+  Mem.StoreU64(State, cast 1160 as uint64, cast 0 as uint64);
+  const Scratch: Mem.Address := Addressing.At(State, cast 136 as uint64);
+  // UTF-16LE "SHA256" with a terminator.
+  Mem.StoreU64(Scratch, cast 0 as uint64, cast $0032004100480053 as uint64);
+  Mem.StoreU64(Scratch, cast 8 as uint64, cast $0000000000360035 as uint64);
+  const ProviderSlot: Mem.Address := Addressing.At(State, cast 1168 as uint64);
+  if OpenProvider(ProviderSlot, Scratch, Mem.NullAddress, cast 0 as uint32) < cast 0 as int32 then
+    return;
+  end if;
+  const Provider: Mem.Address := Mem.LoadAddress(State, cast 1168 as uint64);
+  const HashSlot: Mem.Address := Addressing.At(State, cast 1176 as uint64);
+  if CreateHash(
+    Provider,
+    HashSlot,
+    Mem.NullAddress,
+    cast 0 as uint32,
+    Mem.NullAddress,
+    cast 0 as uint32,
+    cast 0 as uint32
+  ) < cast 0 as int32
+  then
+    discard CloseProvider(Provider, cast 0 as uint32);
+    return;
+  end if;
+
+  Mem.StoreU64(State, cast 1160 as uint64, cast 1 as uint64);
+end procedure;
+
+// End the active Windows hash session.
+@Rt.Routine
+public procedure Close(State: Mem.Address);
+begin
+  discard DestroyHash(Mem.LoadAddress(State, cast 1176 as uint64));
+  discard CloseProvider(Mem.LoadAddress(State, cast 1168 as uint64), cast 0 as uint32);
+end procedure;
+
+// Hash Count bytes at Data with the active provider. The caller limits Count to one chunk.
+@Rt.Routine
+public function Add(State: Mem.Address; Data: Mem.Address; Count: uint64): boolean;
+begin
+  return HashData(
+    Mem.LoadAddress(State, cast 1176 as uint64),
+    Data,
+    cast Count as uint32,
+    cast 0 as uint32
+  ) >= cast 0 as int32;
+end function;
+
+// Write the 32 digest bytes to Out. The caller closes the provider.
+@Rt.Routine
+public function Finish(State: Mem.Address; Out: Mem.Address): boolean;
+begin
+  return FinishHash(
+    Mem.LoadAddress(State, cast 1176 as uint64),
+    Out,
+    cast 32 as uint32,
+    cast 0 as uint32
+  ) >= cast 0 as int32;
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Socket(
+  Family: int32;
+  SocketType: int32;
+  Protocol: int32
+): int32 external LibC name 'socket';
+
+@Rt.Routine
+function Bind(Fd: int32; Name: Mem.Address; Size: uint32): int32 external LibC name 'bind';
+
+@Rt.Routine
+function Accept(
+  Fd: int32;
+  Address: Mem.Address;
+  Size: Mem.Address;
+  Flags: int32
+): int32 external LibC name 'accept4';
+
+@Rt.Routine
+function CloseFd(Fd: int32): int32 external LibC name 'close';
+
+@Rt.Routine
+function Send(
+  Fd: int32;
+  Data: Mem.Address;
+  Size: uint64;
+  Flags: int32
+): int64 external LibC name 'send';
+
+@Rt.Routine
+function Receive(
+  Fd: int32;
+  Data: Mem.Address;
+  Size: uint64;
+  Flags: int32
+): int64 external LibC name 'recv';
+
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__errno_location';
+
+// Open a Linux SHA-256 socket. Leave the marker clear when the kernel denies AF_ALG.
+@Rt.Routine
+public procedure Open(State: Mem.Address);
+begin
+  Mem.StoreU64(State, cast 1160 as uint64, cast 0 as uint64);
+  // AF_ALG, SOCK_SEQPACKET | SOCK_CLOEXEC.
+  const Family: int32 := cast 38 as int32;
+  const Fd: int32 := Socket(Family, cast 524293 as int32, cast 0 as int32);
+  if Fd < cast 0 as int32 then
+    return;
+  end if;
+
+  // struct sockaddr_alg contains the family, type, flags, and algorithm name.
+  const Name: Mem.Address := Addressing.At(State, cast 136 as uint64);
+  Mem.Zero(Name, cast 88 as uint64);
+  Mem.StoreU8(Name, cast 0 as uint64, cast 38 as uint8);
+  Mem.Copy(Addressing.At(Name, cast 2 as uint64), Mem.Text('hash'), cast 4 as uint64);
+  Mem.Copy(Addressing.At(Name, cast 24 as uint64), Mem.Text('sha256'), cast 6 as uint64);
+  const Bound: boolean := Bind(Fd, Name, cast 88 as uint32) = cast 0 as int32;
+  const Channel: int32 := if Bound then
+    Accept(Fd, Mem.NullAddress, Mem.NullAddress, cast 524288 as int32)
+  else
+    cast -1 as int32
+  end if;
+  discard CloseFd(Fd);
+  if Channel >= cast 0 as int32 then
+    Mem.StoreU64(State, cast 1168 as uint64, cast Channel as uint64);
+    Mem.StoreU64(State, cast 1160 as uint64, cast 1 as uint64);
+  end if;
+end procedure;
+
+// Close the active Linux hash socket.
+@Rt.Routine
+public procedure Close(State: Mem.Address);
+begin
+  discard CloseFd(cast Mem.LoadU64(State, cast 1168 as uint64) as int32);
+end procedure;
+
+// Hash Count bytes at Data. Use MSG_MORE to keep the stream open for additional data.
+@Rt.Routine
+public function Add(State: Mem.Address; Data: Mem.Address; Count: uint64): boolean;
+begin
+  const Fd: int32 := cast Mem.LoadU64(State, cast 1168 as uint64) as int32;
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    const Done: int64 := Send(Fd, Addressing.At(Data, Offset), Count - Offset, cast 32768 as int32);
+    if Done > cast 0 as int64 then
+      Offset := Offset + cast Done as uint64;
+    elsif Done = cast 0 as int64 or Mem.LoadU8(Errno(), cast 0 as uint64) <> cast 4 as uint8 then
+      return false;
+    end if;
+  end while;
+
+  return true;
+end function;
+
+// Finalize the SHA-256 stream and read its digest. The caller closes the socket.
+@Rt.Routine
+public function Finish(State: Mem.Address; Out: Mem.Address): boolean;
+begin
+  const Fd: int32 := cast Mem.LoadU64(State, cast 1168 as uint64) as int32;
+  var Done: int64 := Receive(Fd, Out, cast 32 as uint64, cast 0 as int32);
+  while Done < cast 0 as int64 and Mem.LoadU8(Errno(), cast 0 as uint64) = cast 4 as uint8 do
+    Done := Receive(Fd, Out, cast 32 as uint64, cast 0 as int32);
+  end while;
+
+  return Done = cast 32 as int64;
+end function;
+#endif
+
+end unit;
+

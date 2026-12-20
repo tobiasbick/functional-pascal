@@ -1,0 +1,99 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Values.Contracts;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Metadata.Encoding as ImageWire;
+
+// Whether compilation is inside a routine's requires or ensures clause.
+public var InContract: boolean := false;
+// Whether returns in this frame must branch to postcondition checks.
+public var HasEnsures: boolean := false;
+// Register that receives a return value pending postcondition evaluation.
+public var EnsuresReturnReg: int64 := 0;
+
+var EnsuresJumps: array of int64 := [];
+
+// Saved contract state of a routine frame.
+public type Frame = record
+  public InClause: boolean;
+  public CheckingEnsures: boolean;
+  public ReturnReg: int64;
+  public Jumps: array of int64;
+end record;
+
+// Clear the contract state before compiling a new frame.
+public procedure Reset();
+begin
+  InContract := false;
+  HasEnsures := false;
+  EnsuresReturnReg := 0;
+  EnsuresJumps := [];
+end procedure;
+
+// Save the enclosing frame's contract state and reset it for an inner frame.
+public function Suspend(): Frame;
+begin
+  const Saved: Frame := Frame(
+    InClause := InContract, CheckingEnsures := HasEnsures,
+    ReturnReg := EnsuresReturnReg, Jumps := EnsuresJumps
+  );
+  Reset();
+  return Saved;
+end function;
+
+// Restore the enclosing contract state from Saved.
+public procedure Resume(Saved: Frame);
+begin
+  InContract := Saved.InClause;
+  HasEnsures := Saved.CheckingEnsures;
+  EnsuresReturnReg := Saved.ReturnReg;
+  EnsuresJumps := Saved.Jumps;
+end procedure;
+
+// Route subsequent returns through postconditions. ReturnReg holds the caller-visible result
+// while checks run.
+public procedure BeginEnsures(ReturnReg: int64);
+begin
+  HasEnsures := true;
+  EnsuresReturnReg := ReturnReg;
+  EnsuresJumps := [];
+end procedure;
+
+// Remember Jump as a return's branch to the pending postcondition checks.
+public procedure AddEnsuresJump(Jump: int64);
+begin
+  EnsuresJumps := EnsuresJumps + [Jump];
+end procedure;
+
+// Return and clear all pending return jumps, ending postcondition routing for this frame.
+public function TakeEnsuresJumps(): array of int64;
+begin
+  const Jumps: array of int64 := EnsuresJumps;
+  HasEnsures := false;
+  EnsuresJumps := [];
+  return Jumps;
+end function;
+
+// Emit a branch on the Condition register. On false, drop the optional owner in DropOnFail and
+// raise a contract failure with Message.
+public procedure EmitContractCheck(Condition: int64; Message: string; DropOnFail: option of int64);
+begin
+  const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Condition, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+  case DropOnFail of
+    when Some(const OwnerReg: int64):
+      discard ImageRoutines.Emit(ImageWire.OpDropOwner, OwnerReg, 0, 0, 0);
+    when None:
+      null;
+  end case;
+  const TextReg: int64 := ImageRoutines.AddRegister(ImageWire.StringType);
+  const Entry: int64 := ImageConstants.TextConstant(Message.ToUtf8Bytes());
+  discard ImageRoutines.Emit(ImageWire.OpLoadConst, TextReg, Entry, 0, 0);
+  discard ImageRoutines.Emit(ImageWire.OpRaise, TextReg, ImageWire.ContractFailureCode, 0, 0);
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+end procedure;
+
+end unit;
+

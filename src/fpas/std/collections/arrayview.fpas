@@ -1,0 +1,63 @@
+// [Documentation](../../../../docs/pascal/std/collections/arrayview.md)
+
+unit Std.Collections.ArrayView;
+
+uses Std.Collections.Iterators as Iterators;
+
+// A read-only view of Count elements of type T in an array snapshot.
+public type View of T = record is Iterators.Iterable of T
+  Items: array of T := [];
+  Start: int64 := 0;
+  Count: int64 := 0;
+
+  // Read the elements of this view in index order.
+  public function Iterate(Self: View of T): Iterators.Cursor of T;
+  begin
+    return Iterators.Indexed(
+      Self.Count, function(Index: int64): T begin
+        return Self.Get(Index);
+      end function
+    );
+  end function;
+
+  // Return a view of Count elements of type T from the zero-based Start in Items.
+  // The view retains the backing array without copying its elements.
+  public static function Slice(Items: array of T; Start: int64; Count: int64): View of T;
+  requires (Start >= 0) and (Start <= Items.Length()) and (Count >= 0)
+    and (Count <= Items.Length() - Start);
+  begin
+    return View(Items := Items, Start := Start, Count := Count);
+  end function;
+
+  // Return the number of elements of type T in this view.
+  public function Length(Self: View of T): int64;
+  begin
+    return Self.Count;
+  end function;
+
+  // Return the element of type T at Index, measured from the start of this view.
+  public function Get(Self: View of T; Index: int64): T;
+  requires (Index >= 0) and (Index < Self.Count);
+  begin
+    return Self.Items[Self.Start + Index];
+  end function;
+
+  // Fold elements of type T in order. Combine updates A, starting at Initial.
+  // Return Initial when the view is empty.
+  public function Fold of A(
+    Self: View of T;
+    Initial: A;
+    Combine: function(State: A; Item: T): A
+  ): A;
+  begin
+    var State: A := Initial;
+    for Index: int64 := 0 to Self.Count - 1 do
+      State := Combine(State, Self.Get(Index));
+    end for;
+
+    return State;
+  end function;
+end record;
+
+end unit;
+

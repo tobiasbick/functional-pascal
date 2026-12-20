@@ -1,0 +1,158 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/disclosure.md)
+
+unit Gui.DisclosureChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+function Left(Value: int64): int64;
+begin
+  return Value + 100;
+end function;
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+function Focused(Ui: Raw.Context): uint32 external Cui name 'cui_focused_id';
+
+function Change(Value: boolean): int64;
+begin
+  return if Value then
+    20
+  else
+    30
+  end if;
+end function;
+
+function Steps(Value: X.StepEvent): int64;
+begin
+  return 50;
+end function;
+
+function BrokenPng(): X.Pixels;
+begin
+  return X.Pixels(Width := 1, Height := 1, Data := [1, 2, 3, 4], Encoded := true);
+end function;
+
+function Empty(): X.Pixels;
+begin
+  return X.Pixels(Width := 2, Height := 1, Data := [0, 0, 0, 0]);
+end function;
+
+procedure Activate(Covered: View; Live: boolean; Expected: array of int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Root: View := View.Group(
+    [Mapping.MapView(Covered, Left, 'left'), Mapping.MapView(Covered, Lift, 'right')]
+  );
+  var Events: array of int64 := [];
+  for Tick: int64 := 1 to 7 do
+    if Tick in [4, 5] then
+      Key(Ui, 2, Tick = 4, 0);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    Events := Events + Render.Paint(
+      Ui, Root, var Buffers, Tick, if Tick = 2 then
+        Some('right/veil')
+      else
+        None
+      end if, Live and (Tick >= 4), None, []
+    ).Unwrap();
+    EndFrame(Ui);
+    if Tick = 3 then
+      Assert.IsTrue(Focused(Ui) <> 0);
+    end if;
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Events);
+end procedure;
+
+// Test scoped focus, mapped proposals, live resize and invalid input.
+public procedure Run();
+begin
+  Reject(View.ExpandableText('short', 'Text', X.Excerpt(Lines := -1), 1));
+  Reject(View.HoverCard('hover', X.Hover(Delay := -1.0), View.Text('hint')));
+  Reject(View.Link('', 'name', 1));
+  Reject(View.Countdown('timer', -1.0, X.Clock()));
+  Reject(View.Checklist('list', [], X.ListStyle(), Steps, false));
+  Reject(View.Image('bad', Empty, X.Picture()));
+  Reject(View.Image('broken', BrokenPng, X.Picture()));
+  const Covered: View := View.Veil(
+    'veil',
+    false,
+    X.Veil(Toggle := true),
+    Change,
+    View.Text('Sample')
+  );
+  Activate(Covered, false, [21]);
+  Activate(Covered, true, []);
+  Activate(View.Link('veil', 'Sample', 10), false, [11]);
+  Activate(View.Link('veil', 'Sample', 10), true, []);
+end procedure;
+
+end unit;
+

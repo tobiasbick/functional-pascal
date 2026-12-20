@@ -1,0 +1,52 @@
+// [Documentation](../../../../docs/pascal/std/text/builder.md#verification)
+
+unit Tests.Fpas.Std.Text.Builder;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Builder as Builder;
+
+@Test.Fact
+procedure FinishesShortAndLongBuffersWithoutConsumingThem();
+begin
+  var Text: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Text, '');
+  Assert.Equal('', Builder.Finish(Text));
+
+  const Parts: array of string := ['ä', '🙂', #0, 'e', #769, ' ', 'ab', #10, '東', '終'];
+  var Expected: string := '';
+  for Part: string in Parts do
+    Builder.Append(var Text, Part);
+    Expected := Expected + Part;
+    Assert.Equal(Expected, Builder.Finish(Text));
+    Builder.Append(var Text, '');
+    Assert.Equal(Expected, Builder.Finish(Text));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CopiesKeepTheirOwnSuffixAcrossGrowth();
+begin
+  var Left: Builder.Buffer := Builder.Empty();
+  var Expected: string := 'a'#0'🙂';
+  for I: int64 := 1 to 10 do
+    Expected := Expected + Expected;
+  end for;
+
+  for I: int64 := 1 to 1024 do
+    Builder.Append(var Left, 'a');
+    Builder.Append(var Left, #0);
+    Builder.Append(var Left, '🙂');
+  end for;
+  var Right: Builder.Buffer := Left;
+  const Original: Builder.Buffer := Left;
+  Builder.Append(var Left, 'β');
+  Builder.Append(var Right, '界');
+
+  Assert.Equal(Expected + 'β', Builder.Finish(Left));
+  Assert.Equal(Expected + '界', Builder.Finish(Right));
+  Assert.Equal(Expected, Builder.Finish(Original));
+end procedure;
+
+end unit;
+

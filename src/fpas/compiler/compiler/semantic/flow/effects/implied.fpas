@@ -1,0 +1,368 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects.Implied;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Flow.Effects.Sites as Sites;
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.Diagnostics as Diagnostics;
+
+// An edge between two callables of the effect graph. A callable is a symbol ID, or an ID past the
+// last symbol for one instance of a generic routine.
+public type Link = record
+  public Caller: int64;
+  public Callee: int64;
+end record;
+
+// A call through a value of the concrete type Signature.
+public type Dispatch = record
+  public Caller: int64;
+  public Signature: int64;
+  // Unit and contract position of the call. The position is -1 outside a contract.
+  public UnitId: int64;
+  public ContractAt: int64;
+end record;
+
+// A callable that a contract clause reaches.
+public type ContractLink = record
+  public UnitId: int64;
+  public ContractAt: int64;
+  public Callee: int64;
+end record;
+
+// Calls that only the type arguments, owned values, and omitted fields of a program determine.
+public type Findings = record
+  // Direct calls.
+  public Links: ArrayList.Buffer of Link := ArrayList.Empty();
+  // Calls through callable values in instances of generic routines.
+  public Dispatches: ArrayList.Buffer of Dispatch := ArrayList.Empty();
+  // Callables of generic routines, keyed by their concrete signature.
+  public Targets: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  // Direct calls in contract clauses.
+  public Contracts: ArrayList.Buffer of ContractLink := ArrayList.Empty();
+end record;
+
+// One instance of the generic declaration Root. Bound holds its type arguments.
+type Instance = record
+  public Root: int64;
+  public Key: string;
+  public Bound: Generics.Arguments;
+end record;
+
+type Survey = record
+  public Bodies: Sites.Bodies;
+  public Found: Findings := Findings();
+  // IDs of callables in instances, keyed by symbol and instance.
+  public Nodes: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+  public NextNode: int64;
+  // Instances in discovery order.
+  public Seen: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  public Pending: ArrayList.Buffer of Instance := ArrayList.Empty();
+  // Release procedures of each owned type.
+  public Releases: Maps.Table of (int64, array of Release) := Maps.Empty(Maps.HashInt64);
+end record;
+
+// The release procedure that runs for a value of the type Receiver.
+type Release = record
+  public Method: int64;
+  public Receiver: int64;
+end record;
+
+function IsConcrete(State: Model.WorkspaceSemantics; Id: int64): boolean;
+begin
+  return not Types.Open(State.TypeTable, Id) and not Types.Generic(State.TypeTable, Id);
+end function;
+
+// Return the ID of SymbolId in the instance Active. A symbol outside an instance keeps its ID.
+function NodeOf(var Work: Survey; Active: Instance; SymbolId: int64): int64;
+begin
+  if Active.Key = '' then
+    return SymbolId;
+  end if;
+  const Key: string := Diagnostics.FormatDecimal(SymbolId) + '@' + Active.Key;
+  case Maps.TryGet(Work.Nodes, Key) of
+    when Some(const Known: int64):
+      return Known;
+    when None:
+      null;
+  end case;
+  const Id: int64 := Work.NextNode;
+  Work.NextNode := Id + 1;
+  Maps.Set(var Work.Nodes, Key, Id);
+  // The body effects that do not depend on a type argument belong to the symbol.
+  ArrayList.Append(var Work.Found.Links, Link(Caller := Id, Callee := SymbolId));
+  return Id;
+end function;
+
+// Record that Site in the instance Active calls Callee.
+procedure Connect(var Work: Survey; Active: Instance; Site: Sites.Site; Callee: int64);
+begin
+  if Site.ContractAt >= 0 then
+    ArrayList.Append(
+      var Work.Found.Contracts,
+      ContractLink(UnitId := Site.UnitId, ContractAt := Site.ContractAt, Callee := Callee)
+    );
+  end if;
+  const Caller: int64 := NodeOf(var Work, Active, Site.Owner);
+  ArrayList.Append(var Work.Found.Links, Link(Caller := Caller, Callee := Callee));
+end procedure;
+
+// Return the ID of the declaration SymbolId with the type arguments Bound. Queue a new instance of a
+// generic declaration. Return -1 when a type argument is unknown.
+function Instantiate(
+  State: Model.WorkspaceSemantics;
+  var Work: Survey;
+  Active: Instance;
+  SymbolId: int64;
+  Bound: Generics.Arguments
+): int64;
+begin
+  const Formals: array of int64 := Sites.Formals(State, SymbolId);
+  if Formals.Length() = 0 then
+    // A nested routine belongs to the instance of its enclosing routine.
+    return if Sites.RootOf(Work.Bodies, SymbolId) = Active.Root then
+      NodeOf(var Work, Active, SymbolId)
+    else
+      SymbolId
+    end if;
+  end if;
+  var Key: string := Diagnostics.FormatDecimal(SymbolId);
+  for Formal: int64 in Formals do
+    if not (Formal in Bound.TypesByParameter) then
+      return -1;
+    end if;
+    const Argument: int64 := Bound.TypesByParameter[Formal];
+    if not IsConcrete(State, Argument) then
+      return -1;
+    end if;
+
+    Key := Key + ',' + Diagnostics.FormatDecimal(Argument);
+  end for;
+  const Next: Instance := Instance(Root := SymbolId, Key := Key, Bound := Bound);
+  if not Maps.Contains(Work.Seen, Key) then
+    Maps.Set(var Work.Seen, Key, true);
+    ArrayList.Append(var Work.Pending, Next);
+  end if;
+
+  return NodeOf(var Work, Next, SymbolId);
+end function;
+
+function Applied(
+  var State: Model.WorkspaceSemantics;
+  Items: array of Model.TypeSubstitution;
+  Outer: Generics.Arguments
+): Generics.Arguments;
+begin
+  var Bound: Generics.Arguments := Generics.Arguments();
+  for Item: Model.TypeSubstitution in Items do
+    const Argument: int64 := Generics.Substitute(var State, Item.ArgumentType, Outer);
+    Bound.TypesByParameter[Item.ParameterType] := Argument;
+  end for;
+
+  return Bound;
+end function;
+
+// Collect the release procedures that run when a value of the type Id goes out of scope.
+procedure CollectReleases(
+  var State: Model.WorkspaceSemantics;
+  Id: int64;
+  var Seen: array of int64;
+  var Found: array of Release
+);
+begin
+  if (Id in Seen) or not Ownership.Owns(State, Id) then
+    return;
+  end if;
+
+  Seen := Seen + [Id];
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Declaration < 0 then
+    for Part: int64 in Shape.Parts do
+      CollectReleases(var State, Part, var Seen, var Found);
+    end for;
+
+    return;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  const Bound: Generics.Arguments := Generics.Receiver(State, Id);
+  for Name: string in Entry.Members do
+    const Member: Model.Symbol := Model.SymbolAt(State, Entry.Members[Name]);
+    if (Member.Kind = Model.SymbolKind.Method) and (Member.Modifier = 'release procedure') then
+      Found := Found + [Release(Method := Member.Id, Receiver := Id)];
+    elsif Member.Kind = Model.SymbolKind.RecordField then
+      const Held: int64 := Generics.Substitute(var State, Member.TypeId, Bound);
+      CollectReleases(var State, Held, var Seen, var Found);
+    elsif Member.Kind = Model.SymbolKind.EnumVariant then
+      for Param: int64 in Member.Parameters do
+        const Layout: int64 := Model.SymbolAt(State, Param).TypeId;
+        const Held: int64 := Generics.Substitute(var State, Layout, Bound);
+        CollectReleases(var State, Held, var Seen, var Found);
+      end for;
+    end if;
+  end for;
+end procedure;
+
+function ReleasesOf(
+  var State: Model.WorkspaceSemantics;
+  var Work: Survey;
+  Id: int64
+): array of Release;
+begin
+  case Maps.TryGet(Work.Releases, Id) of
+    when Some(const Known: array of Release):
+      return Known;
+    when None:
+      null;
+  end case;
+  var Seen: array of int64 := [];
+  var Found: array of Release := [];
+  CollectReleases(var State, Id, var Seen, var Found);
+  Maps.Set(var Work.Releases, Id, Found);
+  return Found;
+end function;
+
+// Connect Site to the method Name that the type Receiver declares. Return the method's result type
+// for Receiver, or Pending when Receiver declares no such method.
+function ConnectMethod(
+  var State: Model.WorkspaceSemantics;
+  var Work: Survey;
+  Active: Instance;
+  Site: Sites.Site;
+  Receiver: int64;
+  Name: string
+): int64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Receiver);
+  if not (Shape.Tag in [Types.Kind.RecordValue, Types.Kind.Instance])
+    or (Shape.Declaration < 0)
+  then
+    return Types.Pending;
+  end if;
+  const Owner: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  if not (Name in Owner.Members) then
+    return Types.Pending;
+  end if;
+  const Method: Model.Symbol := Model.SymbolAt(State, Owner.Members[Name]);
+  const Signature: Types.TypeInfo := Types.Read(State.TypeTable, Method.TypeId);
+  if (Method.Kind <> Model.SymbolKind.Method) or (Signature.Tag <> Types.Kind.Callable) then
+    return Types.Pending;
+  end if;
+  const Bound: Generics.Arguments := Generics.Receiver(State, Receiver);
+  const Callee: int64 := Instantiate(State, var Work, Active, Method.Id, Bound);
+  if Callee >= 0 then
+    Connect(var Work, Active, Site, Callee);
+  end if;
+
+  return Generics.Substitute(
+    var State,
+    Signature.Parts[Signature.Parts.Length() - 1],
+    Bound
+  );
+end function;
+
+procedure AddTarget(var Found: Findings; Signature: int64; Callee: int64);
+begin
+  const Known: array of int64 := case Maps.TryGet(Found.Targets, Signature) of
+    when Some(const Earlier: array of int64): Earlier;
+    when None: [];
+  end case;
+  if not (Callee in Known) then
+    Maps.Set(var Found.Targets, Signature, Known + [Callee]);
+  end if;
+end procedure;
+
+// Record the calls that Site implies in the instance Active.
+procedure Expand(
+  var State: Model.WorkspaceSemantics;
+  var Work: Survey;
+  Active: Instance;
+  Site: Sites.Site
+);
+begin
+  case Site.Act of
+    when Sites.Action.Invoke(const SymbolId: int64, const Items: array of Model.TypeSubstitution):
+      const Bound: Generics.Arguments := Applied(var State, Items, Active.Bound);
+      const Callee: int64 := Instantiate(State, var Work, Active, SymbolId, Bound);
+      if (Callee >= 0) and (Callee <> SymbolId) then
+        Connect(var Work, Active, Site, Callee);
+      end if;
+    when Sites.Action.Reference(const SymbolId: int64, const TypeId: int64, const Items: array of Model.TypeSubstitution):
+      const Bound: Generics.Arguments := Applied(var State, Items, Active.Bound);
+      const Signature: int64 := Generics.Substitute(var State, TypeId, Active.Bound);
+      const Callee: int64 := Instantiate(State, var Work, Active, SymbolId, Bound);
+      if (Callee >= 0) and IsConcrete(State, Signature) then
+        AddTarget(var Work.Found, Signature, Callee);
+      end if;
+    when Sites.Action.Method(const Receiver: int64, const Name: string):
+      const Actual: int64 := Generics.Substitute(var State, Receiver, Active.Bound);
+      discard ConnectMethod(var State, var Work, Active, Site, Actual, Name);
+    when Sites.Action.Iterate(const Collection: int64):
+      const Actual: int64 := Generics.Substitute(var State, Collection, Active.Bound);
+      const Cursor: int64 := ConnectMethod(var State, var Work, Active, Site, Actual, 'Iterate');
+      discard ConnectMethod(var State, var Work, Active, Site, Cursor, 'Next');
+    when Sites.Action.Own(const TypeId: int64):
+      const Owned: int64 := Generics.Substitute(var State, TypeId, Active.Bound);
+      const Releases: array of Release := ReleasesOf(var State, var Work, Owned);
+      for Item: Release in Releases do
+        const Bound: Generics.Arguments := Generics.Receiver(State, Item.Receiver);
+        const Callee: int64 := Instantiate(State, var Work, Active, Item.Method, Bound);
+        if Callee >= 0 then
+          Connect(var Work, Active, Site, Callee);
+        end if;
+      end for;
+    when Sites.Action.Default(const FieldId: int64, const Items: array of Model.TypeSubstitution):
+      const Bound: Generics.Arguments := Applied(var State, Items, Active.Bound);
+      const Callee: int64 := Instantiate(State, var Work, Active, FieldId, Bound);
+      if Callee >= 0 then
+        Connect(var Work, Active, Site, Callee);
+      end if;
+    when Sites.Action.Dispatch(const Signature: int64):
+      const Actual: int64 := Generics.Substitute(var State, Signature, Active.Bound);
+      if (Active.Key <> '') and IsConcrete(State, Actual) then
+        const Caller: int64 := NodeOf(var Work, Active, Site.Owner);
+        ArrayList.Append(
+          var Work.Found.Dispatches,
+          Dispatch(
+            Caller := Caller, Signature := Actual,
+            UnitId := Site.UnitId, ContractAt := Site.ContractAt
+          )
+        );
+      end if;
+  end case;
+end procedure;
+
+// Find the calls in State that the source does not spell: release procedures, field defaults, and
+// the calls that depend on the type arguments of an instance. State has no diagnostics.
+public function Collect(var State: Model.WorkspaceSemantics): Findings;
+begin
+  const Bodies: Sites.Bodies := Sites.Collect(State);
+  var Work: Survey := Survey(Bodies := Bodies, NextNode := State.SymbolCount);
+  const Outside: Instance := Instance(Root := -1, Key := '', Bound := Generics.Arguments());
+  for Slot: int64 := 0 to ArrayList.Length(Bodies.Plain) - 1 do
+    Expand(var State, var Work, Outside, ArrayList.Get(Bodies.Plain, Slot));
+  end for;
+  var Position: int64 := 0;
+  while Position < ArrayList.Length(Work.Pending) do
+    const Active: Instance := ArrayList.Get(Work.Pending, Position);
+    Position := Position + 1;
+    case Maps.TryGet(Bodies.Generic, Active.Root) of
+      when Some(const Items: ArrayList.Buffer of Sites.Site):
+        for Slot: int64 := 0 to ArrayList.Length(Items) - 1 do
+          Expand(var State, var Work, Active, ArrayList.Get(Items, Slot));
+        end for;
+      when None:
+        null;
+    end case;
+  end while;
+
+  return Work.Found;
+end function;
+
+end unit;
+

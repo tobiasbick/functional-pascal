@@ -1,0 +1,351 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Groups;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Frames.Roots as Roots;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks as Tasks;
+uses Native.Runtime.Tasks.Background as Background;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Native.Runtime.Tasks.Failures as Failures;
+uses Native.Runtime.Tasks.Lifetime as Lifetime;
+uses Native.Runtime.Tasks.Scopes as Scopes;
+uses Native.Runtime.Tasks.Stack as TaskStack;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Fail(Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+@Rt.Routine
+function Publish(
+  Heap: Mem.Address;
+  Results: Mem.Address;
+  Reference: boolean;
+  Format: uint64;
+  Slot: Mem.Address
+): uint64;
+begin
+  const Count: uint64 := Mem.LoadU64(Results, Layout.ObjectLength);
+  var Output: Mem.Address := Results;
+  if Objects.Stride(Format) < Layout.WordSize then
+    Output := Aggregates.Compact(Count, Format);
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Value: Mem.Address := Objects.Get(Heap, Objects.ReadField(Results, Index));
+    const Item: uint64 := Objects.ReadField(Value, cast 0 as uint64);
+    if Output = Results then
+      Objects.WriteField(Results, Index, Item);
+    else
+      Aggregates.WritePacked(Output, Index, Format, Item);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if Output <> Results then
+    Mem.StoreAddress(Slot, cast 0 as uint64, Output);
+  elsif not Reference then
+    Mem.StoreU64(Results, Layout.ObjectKind, Layout.KindArray);
+  end if;
+  const Success: Mem.Address := Objects.Allocate(
+    Layout.KindVariant,
+    cast 1 as uint64,
+    cast 8 as uint64
+  );
+  Mem.StoreU64(Success, Layout.ObjectReferences, cast 1 as uint64);
+  Objects.WriteField(Success, cast 0 as uint64, Mem.AddressBits(Output));
+  return Mem.AddressBits(Success);
+end function;
+
+@Rt.Routine
+procedure Prepare(Group: Mem.Address; Count: uint64; Width: uint64);
+begin
+  Mem.StoreAddress(Group, Layout.GroupOwner, ExecutionState.Active());
+  Mem.StoreU64(Group, Layout.GroupCount, Count);
+  Mem.StoreU64(Group, Layout.GroupWidth, Width);
+  Mem.StoreU64(Group, Layout.GroupReady, Layout.TaskNoNode);
+  Mem.StoreU64(Group, Layout.GroupFailureIndex, Layout.TaskNoNode);
+  Mem.StoreU64(Group, Layout.GroupErrorIndex, Layout.TaskNoNode);
+end procedure;
+
+@Rt.Routine
+procedure Join(Heap: Mem.Address; Group: Mem.Address; Arguments: Mem.Address; Workers: uint64);
+begin
+  Lifetime.OpenGroup(Group);
+  if Scopes.Independent(Group) then
+    Background.Run(Heap, Group);
+  else
+    Tasks.Schedule(Heap, Group, Workers);
+  end if;
+
+  Lifetime.CloseGroup(Group);
+  Failures.Join(
+    Heap,
+    Group,
+    Mem.LoadAddress(Arguments, cast 8 as uint64),
+    Mem.LoadAddress(Arguments, cast 16 as uint64)
+  );
+end procedure;
+
+@Rt.Routine
+function CpuWidth(Mode: uint64; Count: uint64): uint64;
+begin
+  if (ExecutionState.Monitor() <> Mem.NullAddress)
+    or (Count < cast 2 as uint64)
+  then
+    return cast 1 as uint64;
+  end if;
+  const Gate: Mem.Address := Threads.IndependentGate();
+  if Gate = Mem.NullAddress then
+    if ((Mode and Layout.TaskCpuFlag) = cast 0 as uint64)
+      or (ExecutionState.Active() <> Mem.NullAddress)
+    then
+      return cast 1 as uint64;
+    end if;
+  elsif (Mode and (Layout.TaskCpuFlag or Layout.TaskIndependentCpuFlag)) = cast 0 as uint64 then
+    return cast 1 as uint64;
+  end if;
+  const Requested: uint64 := Threads.Limit(Mode and cast 255 as uint64);
+  const Available: uint64 := if Gate = Mem.NullAddress then
+    Requested
+  else
+    Threads.RemainingBudget(Gate)
+  end if;
+  const Width: uint64 := if Available < Requested then
+    Available
+  else
+    Requested
+  end if;
+  return if Width < cast 2 as uint64 then
+    cast 1 as uint64
+  elsif Width < Count then
+    Width
+  else
+    Count
+  end if;
+end function;
+
+@Rt.Routine
+procedure RunGraph(Heap: Mem.Address; Group: Mem.Address; Arguments: Mem.Address);
+begin
+  const Graph: Mem.Address := Mem.LoadAddress(Arguments, cast 24 as uint64);
+  const Count: uint64 := Objects.ReadU32(Graph, cast 0 as uint64);
+  // Ready nodes all run. A parallel block has one node for each binding.
+  Prepare(Group, Count, Count);
+  Mem.StoreAddress(Group, Layout.GroupGraph, Graph);
+  Mem.StoreAddress(
+    Group,
+    Layout.GroupEdges,
+    Addressing.At(Graph, Layout.GraphHeaderSize + Count * Layout.GraphNodeSize)
+  );
+  Mem.StoreAddress(Group, Layout.GroupCaptures, Mem.LoadAddress(Arguments, cast 32 as uint64));
+  Mem.StoreAddress(Group, Layout.GroupOutputs, Mem.LoadAddress(Arguments, cast 40 as uint64));
+  const Mode: uint64 := Mem.LoadU64(Arguments, cast 48 as uint64);
+  Join(Heap, Group, Arguments, CpuWidth(Mode, Count));
+end procedure;
+
+@Rt.Routine
+function Generate(Heap: Mem.Address; Group: Mem.Address; Arguments: Mem.Address): uint64;
+begin
+  const Closure: uint64 := Mem.LoadU64(Arguments, cast 24 as uint64);
+  const Count: uint64 := Mem.LoadU64(Arguments, cast 32 as uint64);
+  const Mode: uint64 := Mem.LoadU64(Arguments, cast 48 as uint64);
+  if Count > (cast $ffffffffffffffff as uint64 - Layout.ObjectFields) div Layout.WordSize then
+    Fail(Mem.Text('Array size exceeds the allocation limit'));
+    return cast 0 as uint64;
+  end if;
+  const Worker: Mem.Address := Threads.Pause();
+  const Kind: uint64 := if (Mode and cast 1 as uint64) <> cast 0 as uint64 then
+    Layout.KindReferenceArray
+  else
+    Layout.KindArray
+  end if;
+  const Format: uint64 := Mode shr cast 16 as uint64;
+  const Output: Mem.Address := if Objects.Stride(Format) < Layout.WordSize then
+    Aggregates.Compact(Count, Format)
+  else
+    Objects.Allocate(Kind, Count, Count * Layout.WordSize)
+  end if;
+  if Count = cast 0 as uint64 then
+    Threads.Resume(Worker);
+    return Mem.AddressBits(Output);
+  end if;
+  const Slot: Mem.Address := Mem.LoadAddress(Arguments, cast 64 as uint64);
+  const Frame: Mem.Address := Mem.LoadAddress(Arguments, cast 56 as uint64);
+  Mem.StoreAddress(Slot, cast 0 as uint64, Output);
+  Roots.Push(Frame, Slot);
+  const Width: uint64 := CpuWidth(
+    Mode and (Layout.TaskCpuFlag or Layout.TaskIndependentCpuFlag),
+    Count
+  );
+  Prepare(Group, Width, Width);
+  Mem.StoreU8(Group, Layout.GroupGenerating, cast 1 as uint8);
+  Mem.StoreAddress(Group, Layout.GroupOutputs, Output);
+  Mem.StoreU64(Group, Layout.GroupArgument, Closure);
+  Mem.StoreAddress(
+    Group,
+    Layout.GroupCaptures,
+    Mem.LoadAddress(Objects.Get(Heap, Closure), Layout.ObjectRoutine)
+  );
+  if Width = cast 1 as uint64 then
+    Threads.Resume(Worker);
+    TaskStack.GenerateChunk(Group, cast 0 as uint64);
+  else
+    Join(Heap, Group, Arguments, Width);
+    Threads.Resume(Worker);
+  end if;
+
+  Roots.Pop(Frame);
+  return Mem.AddressBits(Output);
+end function;
+
+@Rt.Routine
+function RunBatch(Heap: Mem.Address; Group: Mem.Address; Arguments: Mem.Address): uint64;
+begin
+  const Limit: uint64 := Mem.LoadU64(Arguments, cast 32 as uint64);
+  if (Limit = cast 0 as uint64) or (Limit > cast 9223372036854775807 as uint64) then
+    Fail(Mem.Text('Task batch concurrency must be positive'));
+    return cast 0 as uint64;
+  end if;
+  const Work: Mem.Address := Objects.Get(Heap, Mem.LoadU64(Arguments, cast 24 as uint64));
+  const Count: uint64 := Mem.LoadU64(Work, Layout.ObjectLength);
+  if (Objects.Kind(Work) <> Layout.KindReferenceArray) or (Count >= Layout.TaskNoNode) then
+    Fail(Mem.Text('Invalid task function array'));
+    return cast 0 as uint64;
+  end if;
+  const Mode: uint64 := Mem.LoadU64(Arguments, cast 48 as uint64);
+  const Reference: boolean := (Mode and cast 1 as uint64) <> cast 0 as uint64;
+  const Frame: Mem.Address := Mem.LoadAddress(Arguments, cast 56 as uint64);
+  const Slot: Mem.Address := Mem.LoadAddress(Arguments, cast 64 as uint64);
+  const Results: Mem.Address := Objects.Allocate(
+    Layout.KindReferenceArray,
+    Count,
+    Count * Layout.WordSize
+  );
+  Mem.StoreAddress(Slot, cast 0 as uint64, Results);
+  Roots.Push(Frame, Slot);
+
+  // Admit exactly the caller's limit. A lower internal cap could leave every admitted task
+  // waiting for a sibling that never starts.
+  Prepare(Group, Count, Limit);
+  Mem.StoreAddress(Group, Layout.GroupWork, Work);
+  Mem.StoreAddress(Group, Layout.GroupOutputs, Results);
+  Join(
+    Heap, Group, Arguments,
+    CpuWidth(
+      Mode and (Layout.TaskCpuFlag or Layout.TaskIndependentCpuFlag), if Count < Limit then
+        Count
+      else
+        Limit
+      end if
+    )
+  );
+
+  const FailedIndex: uint64 := Mem.LoadU64(Group, Layout.GroupErrorIndex);
+  const Value: uint64 := if FailedIndex = Layout.TaskNoNode then
+    Publish(Heap, Results, Reference, Mode shr cast 16 as uint64, Slot)
+  else
+    Objects.ReadField(Results, FailedIndex)
+  end if;
+  Roots.Pop(Frame);
+  return Value;
+end function;
+
+// Run a task scope whose body is task 0. Started tasks run at most Limit at once.
+// Return the body outcome after every task stopped.
+@Rt.Routine
+function RunScope(Heap: Mem.Address; Group: Mem.Address; Arguments: Mem.Address): uint64;
+begin
+  const Limit: uint64 := Mem.LoadU64(Arguments, cast 40 as uint64);
+  const Mode: uint64 := Mem.LoadU64(Arguments, cast 48 as uint64);
+  const Independent: boolean := Mode = cast 13 as uint64;
+  if Independent and ((ExecutionState.Active() <> Mem.NullAddress)
+    or (Threads.Current() <> Mem.NullAddress))
+  then
+    Fail(Mem.Text('An independent task scope requires a top-level execution'));
+    return cast 0 as uint64;
+  end if;
+
+  if (Limit = cast 0 as uint64) or (Limit >= cast 9223372036854775807 as uint64) then
+    Fail(Mem.Text('Task scope concurrency must be positive'));
+    return cast 0 as uint64;
+  end if;
+  const Frame: Mem.Address := Mem.LoadAddress(Arguments, cast 56 as uint64);
+  const Slot: Mem.Address := Mem.LoadAddress(Arguments, cast 64 as uint64);
+  const Capacity: uint64 := cast 16 as uint64;
+  const Table: Mem.Address := Objects.Allocate(
+    Layout.KindReferenceArray,
+    Capacity,
+    Capacity * Layout.WordSize
+  );
+  Mem.Zero(Objects.Fields(Table), Capacity * Layout.WordSize);
+  Objects.WriteField(Table, cast 0 as uint64, Mem.LoadU64(Arguments, cast 24 as uint64));
+  Mem.StoreAddress(Slot, cast 0 as uint64, Table);
+  Roots.Push(Frame, Slot);
+
+  // The body does not count against the limit of the tasks it starts.
+  const Serial: uint64 := Scopes.NextSerial();
+  Prepare(Group, cast 1 as uint64, Limit + cast 1 as uint64);
+  Mem.StoreU8(
+    Group, Layout.GroupDynamic, if Independent then
+      cast 2 as uint8
+    else
+      cast 1 as uint8
+    end if
+  );
+  Objects.WriteU32(Group, Layout.GroupSerial, Serial);
+  Mem.StoreAddress(Group, Layout.GroupCaptures, Slot);
+  Mem.StoreU64(Group, Layout.GroupArgument, Serial);
+  Join(Heap, Group, Arguments, CpuWidth(Mode, Limit + cast 1 as uint64));
+
+  const Value: uint64 := Objects.ReadField(Scopes.Table(Group), cast 1 as uint64);
+  Roots.Pop(Frame);
+  return Value;
+end function;
+
+// Run graph, array, batch, or scope work in Heap using the entry's word arguments.
+@Rt.Entry('managed_task')
+@Rt.Routine
+public function Dispatch(Heap: Mem.Address; Operation: uint64; Arguments: Mem.Address): uint64;
+begin
+  ExecutionState.CheckSuspension();
+  const State: Mem.Address := Mem.LoadAddress(Arguments, cast 0 as uint64);
+  if (Operation = cast 1 as uint64) and ((Mem.LoadU64(
+    Arguments,
+    cast 48 as uint64
+  ) and Layout.TaskGenerateFlag) <> cast 0 as uint64)
+  then
+    return Generate(Heap, State, Arguments);
+  end if;
+  const Worker: Mem.Address := Threads.Pause();
+  if Operation = cast 0 as uint64 then
+    RunGraph(Heap, State, Arguments);
+    Threads.Resume(Worker);
+    return cast 0 as uint64;
+  end if;
+
+  const Value: uint64 := if Operation = cast 2 as uint64 then
+    RunScope(Heap, State, Arguments)
+  else
+    RunBatch(Heap, State, Arguments)
+  end if;
+  Threads.Resume(Worker);
+  return Value;
+end function;
+
+end unit;
+

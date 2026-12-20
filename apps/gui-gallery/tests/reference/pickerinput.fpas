@@ -1,0 +1,112 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.PickerInput;
+
+uses Pages.Pickers.State as PM;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+// Replay Action in Ui at Tick with the same coordinates on both paths.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action = '' then
+    return;
+  end if;
+
+  if Tick = 10 then
+    case Action of
+      when 'chips':
+        FramesUi.Window(Ui, 320.0, 261.0);
+      when 'list':
+        FramesUi.Window(Ui, 579.0, 262.0);
+      when 'presets', 'today':
+        FramesUi.Window(Ui, 436.0, 400.0);
+      when 'stay':
+        FramesUi.Window(Ui, 672.0, 397.0);
+      when 'dates':
+        FramesUi.Window(Ui, 495.0, 645.0);
+      when 'next':
+        FramesUi.Window(Ui, 810.0, 469.0);
+      when 'time', 'hour':
+        FramesUi.Window(Ui, 372.0, 833.0);
+      when 'ampm', 'morning':
+        FramesUi.Window(Ui, 548.0, 834.0);
+      when 'wheel':
+        FramesUi.Window(Ui, 429.0, 1101.0);
+      when 'dial':
+        FramesUi.Window(Ui, 835.0, 1129.0);
+      when 'height':
+        FramesUi.Window(Ui, 464.0, 1422.0);
+      when 'temp':
+        FramesUi.Window(Ui, 461.0, 1555.0);
+      when 'price':
+        FramesUi.Window(Ui, 754.0, 1466.0);
+      else
+        panic('Unknown picker action');
+    end case;
+  elsif Tick = 11 then
+    Mouse(Ui, 0, true);
+  elsif Tick = 12 then
+    case Action of
+      when 'wheel':
+        FramesUi.Window(Ui, 429.0, 1038.0);
+      when 'height':
+        FramesUi.Window(Ui, 420.0, 1422.0);
+      when 'temp':
+        FramesUi.Window(Ui, 490.0, 1555.0);
+      when 'price':
+        FramesUi.Window(Ui, 802.0, 1466.0);
+      else
+        Mouse(Ui, 0, false);
+    end case;
+  elsif Tick = 13 then
+    Mouse(Ui, 0, false);
+  elsif Action in ['dates', 'hour', 'morning', 'today'] then
+    if Tick = 18 then
+      case Action of
+        when 'today':
+          FramesUi.Window(Ui, 341.0, 449.0);
+        when 'hour':
+          FramesUi.Window(Ui, 310.0, 1007.0);
+        when 'morning':
+          FramesUi.Window(Ui, 592.0, 937.0);
+        else
+          FramesUi.Window(Ui, 351.0, 608.0);
+      end case;
+    elsif (Tick = 19) or (Tick = 20) then
+      Mouse(Ui, 0, Tick = 19);
+    end if;
+  end if;
+end procedure;
+
+// Verify committed values in S after Action. Popup-only actions use the image check.
+public procedure Verify(S: PM.State; Action: string);
+begin
+  const Changed: boolean := case Action of
+    when 'chips': not S.Languages[0];
+    when 'today': (S.Range.First = S.Range.Last) and (S.Range.First.Year > 0);
+    when 'hour': S.StartTime.Hour = 10;
+    when 'morning': S.EndTime.Hour = 6;
+    when 'dates': (S.Stay.First.Day = 15) and (S.Stay.Last.Day = 26);
+    when 'wheel': S.Month <> 10;
+    when 'dial': S.Dial.Hour = 3;
+    when 'height': S.Height > 172.0;
+    when 'temp': S.Temperature < 21.5;
+    when 'price': S.Price.Low > 40.0;
+    else true;
+  end case;
+  if not Changed then
+    panic('Unexpected picker selection: ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

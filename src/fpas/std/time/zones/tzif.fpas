@@ -1,0 +1,247 @@
+// [Documentation](../../../../../docs/pascal/std/time/zones.md#source)
+
+unit Std.Time.Zones.Tzif;
+
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time.Zones.Posix as Posix;
+uses Std.Time.Zones.Rules as Rules;
+
+// Problems with a TZif data file.
+public type DataError = error
+  // The byte sequence is inconsistent with the supported TZif format.
+  Invalid = 'Invalid TZif data';
+  // The table uses a leap-second-adjusted time scale.
+  LeapSeconds = 'Expected Unix-scale TZif data with no leap-second table';
+end error;
+
+// Largest accepted TZif file, in bytes.
+public const MaxBytes: uint64 := 1048576;
+
+const HeaderSize: int64 := 44;
+
+type Header = record
+  Version: int64;
+  GmtFlags: int64;
+  StandardFlags: int64;
+  Leaps: int64;
+  Times: int64;
+  Types: int64;
+  Labels: int64;
+end record;
+
+// Sign-extend the first byte of a timestamp. Counts use four unsigned bytes.
+function Number(Bytes: array of uint8; Start: int64; Width: int64; Signed: boolean): int64;
+begin
+  var Value: int64 := cast Bytes[Start] as int64;
+  if Signed and (Value >= 128) then
+    Value := Value - 256;
+  end if;
+
+  for Index: int64 := Start + 1 to Start + Width - 1 do
+    Value := Value * 256 + cast Bytes[Index] as int64;
+  end for;
+
+  return Value;
+end function;
+
+function ReadHeader(Bytes: array of uint8; Start: int64): result of (Header, DataError);
+begin
+  if (Start < 0) or (Start > Bytes.Length() - HeaderSize) then
+    return Error(DataError.Invalid);
+  end if;
+
+  if (Bytes[Start] <> cast 84 as uint8) or (Bytes[Start + 1] <> cast 90 as uint8)
+    or (Bytes[Start + 2] <> cast 105 as uint8) or (Bytes[Start + 3] <> cast 102 as uint8)
+  then
+    return Error(DataError.Invalid);
+  end if;
+  const Version: int64 := cast Bytes[Start + 4] as int64;
+  if (Version <> 0) and ((Version < 50) or (Version > 52)) then
+    return Error(DataError.Invalid);
+  end if;
+  const Counts: Header := Header(
+    Version := Version,
+    GmtFlags := Number(Bytes, Start + 20, 4, false),
+    StandardFlags := Number(Bytes, Start + 24, 4, false),
+    Leaps := Number(Bytes, Start + 28, 4, false),
+    Times := Number(Bytes, Start + 32, 4, false),
+    Types := Number(Bytes, Start + 36, 4, false),
+    Labels := Number(Bytes, Start + 40, 4, false)
+  );
+  if (Counts.Types = 0) or (Counts.Types > 256) or (Counts.Labels = 0)
+    or ((Counts.GmtFlags <> 0) and (Counts.GmtFlags <> Counts.Types))
+    or ((Counts.StandardFlags <> 0) and (Counts.StandardFlags <> Counts.Types))
+  then
+    return Error(DataError.Invalid);
+  end if;
+
+  if Counts.Leaps > 0 then
+    return Error(DataError.LeapSeconds);
+  end if;
+
+  return Ok(Counts);
+end function;
+
+function BlockSize(Counts: Header; Width: int64): int64;
+begin
+  return Counts.Times * (Width + 1) + Counts.Types * 6 + Counts.Labels + Counts.StandardFlags +
+    Counts.GmtFlags;
+end function;
+
+function TableTypes(
+  Bytes: array of uint8;
+  Start: int64;
+  Counts: Header
+): result of (array of Rules.ZoneType, DataError);
+begin
+  const Labels: int64 := Start + Counts.Types * 6;
+  const Past: int64 := Labels + Counts.Labels;
+  var Names: dict of int64 to string := [:];
+  var Types: array of Rules.ZoneType := [];
+  for Index: int64 := 0 to Counts.Types - 1 do
+    const Entry: int64 := Start + Index * 6;
+    const Offset: int64 := Number(Bytes, Entry, 4, true);
+    const Daylight: int64 := cast Bytes[Entry + 4] as int64;
+    const First: int64 := Labels + cast Bytes[Entry + 5] as int64;
+    if (Offset <= -86400) or (Offset >= 86400) or (Daylight > 1) or (First >= Past) then
+      return Error(DataError.Invalid);
+    end if;
+
+    // Missing indicators default to wall and local time. UT requires standard time.
+    const Standard: uint8 := if Counts.StandardFlags = 0 then
+      0
+    else
+      Bytes[Past + Index]
+    end if;
+    const Universal: uint8 := if Counts.GmtFlags = 0 then
+      0
+    else
+      Bytes[Past + Counts.StandardFlags + Index]
+    end if;
+    if (Standard > 1) or (Universal > Standard) then
+      return Error(DataError.Invalid);
+    end if;
+
+    if not (First in Names) then
+      var EndAt: int64 := First;
+      while (EndAt < Past) and (Bytes[EndAt] <> cast 0 as uint8) do
+        EndAt := EndAt + 1;
+      end while;
+
+      if EndAt = Past then
+        return Error(DataError.Invalid);
+      end if;
+
+      case Utf8.DecodeSlice(Bytes, First, EndAt - First) of
+        when Ok(const LabelText: string):
+          Names[First] := LabelText;
+        when Error(_):
+          return Error(DataError.Invalid);
+      end case;
+    end if;
+
+    Types := Types + [
+      Rules.ZoneType(Offset := Offset, Abbreviation := Names[First], Daylight := Daylight = 1)
+    ];
+  end for;
+
+  return Ok(Types);
+end function;
+
+function TableChanges(
+  Bytes: array of uint8;
+  Start: int64;
+  Width: int64;
+  Counts: Header
+): result of (array of Rules.Transition, DataError);
+begin
+  const Indices: int64 := Start + Width * Counts.Times;
+  var Previous: int64 := 0;
+  var Changes: array of Rules.Transition := [];
+  for Index: int64 := 0 to Counts.Times - 1 do
+    const At: int64 := Number(Bytes, Start + Width * Index, Width, true);
+    const Slot: int64 := cast Bytes[Indices + Index] as int64;
+    if (Slot >= Counts.Types) or ((Index > 0) and (At <= Previous)) then
+      return Error(DataError.Invalid);
+    end if;
+
+    Changes := Changes + [Rules.Transition(At := At, TypeIndex := Slot)];
+    Previous := At;
+  end for;
+
+  return Ok(Changes);
+end function;
+
+function Tail(
+  Bytes: array of uint8;
+  Start: int64
+): result of (option of Rules.Recurrence, DataError);
+begin
+  const EndAt: int64 := Bytes.Length() - 1;
+  if (EndAt <= Start) or (Bytes[
+    Start
+  ] <> cast 10 as uint8) or (Bytes[EndAt] <> cast 10 as uint8)
+  then
+    return Error(DataError.Invalid);
+  end if;
+
+  if EndAt - Start = 1 then
+    return Ok(None);
+  end if;
+
+  case Utf8.DecodeSlice(Bytes, Start + 1, EndAt - Start - 1) of
+    when Ok(const Text: string):
+      case Posix.Parse(Text) of
+        when Ok(const Spec: Rules.Recurrence):
+          return Ok(Some(Spec));
+        when Error(_):
+          return Error(DataError.Invalid);
+      end case;
+    when Error(_):
+      return Error(DataError.Invalid);
+  end case;
+end function;
+
+// Return Unix-scale rules from TZif Bytes (versions 1 to 4) or a data error.
+public function Decode(Bytes: array of uint8): result of (Rules.Table, DataError);
+ensures (Decoded: result of (Rules.Table, DataError)): (Bytes.Length() <= cast MaxBytes as int64)
+  or (Decoded is Error(DataError.Invalid));
+begin
+  if Bytes.Length() > cast MaxBytes as int64 then
+    return Error(DataError.Invalid);
+  end if;
+  const First: Header := try ReadHeader(Bytes, 0);
+  var Main: Header := First;
+  var Start: int64 := HeaderSize;
+  var Width: int64 := 4;
+  if First.Version <> 0 then
+    const SecondHeader: int64 := HeaderSize + BlockSize(First, 4);
+    Main := try ReadHeader(Bytes, SecondHeader);
+    if Main.Version <> First.Version then
+      return Error(DataError.Invalid);
+    end if;
+
+    Start := SecondHeader + HeaderSize;
+    Width := 8;
+  end if;
+  const EndAt: int64 := Start + BlockSize(Main, Width);
+  if (EndAt > Bytes.Length()) or ((Width = 4) and (EndAt <> Bytes.Length())) then
+    return Error(DataError.Invalid);
+  end if;
+
+  const Changes: array of Rules.Transition := try TableChanges(Bytes, Start, Width, Main);
+  const Types: array of Rules.ZoneType := try TableTypes(
+    Bytes,
+    Start + Main.Times * (Width + 1),
+    Main
+  );
+  var Future: option of Rules.Recurrence := None;
+  if Width = 8 then
+    Future := try Tail(Bytes, EndAt);
+  end if;
+
+  return Ok(Rules.Table(Types := Types, Changes := Changes, Tail := Future));
+end function;
+
+end unit;
+

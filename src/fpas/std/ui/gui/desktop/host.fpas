@@ -1,0 +1,83 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/widgets/desktop.md)
+
+unit Std.Ui.Gui.Desktop.Host;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Host.Cui as R;
+uses Std.Ui.Gui.Host.Editors as Editors;
+
+library Cui 'cui';
+
+@C.Layout
+type Bounds = record
+  public X: int32;
+  public Y: int32;
+  public Width: int32;
+  public Height: int32;
+  public State: int32;
+  public Positioned: boolean;
+end record;
+
+procedure Maximize(Window: R.App) external Cui name 'cui_app_maximize';
+
+procedure Minimize(Window: R.App) external Cui name 'cui_app_minimize';
+
+procedure Restore(Window: R.App) external Cui name 'cui_app_restore';
+
+procedure Move(Window: R.App; X: int32; Y: int32) external Cui name 'cui_app_set_position';
+
+function Placement(
+  Window: R.App;
+  Target: cpointer of Bounds
+): boolean external Cui name 'cui_app_placement';
+
+procedure Write(
+  Ui: R.Context;
+  Value: cpointer of C.Char
+) external Cui name 'cui_set_clipboard_text';
+
+function Read(
+  Ui: R.Context
+): option of cpointer of C.Char external Cui name 'cui_get_clipboard_text';
+
+// Execute Operation on the window thread. Copy borrowed text before returning.
+public function Execute(Window: R.App; Operation: D.Request): D.Reply;
+begin
+  case Operation of
+    when D.Request.Maximize:
+      Maximize(Window);
+    when D.Request.Minimize:
+      Minimize(Window);
+    when D.Request.Restore:
+      Restore(Window);
+    when D.Request.Move(const X: int32, const Y: int32):
+      Move(Window, X, Y);
+    when D.Request.ReadPlacement:
+      using const Target: C.Block of Bounds := C.Allocate(1);
+      if not Placement(Window, Target.Address()) then
+        return D.Reply.Unavailable;
+      end if;
+      const B: Bounds := Target.Load(0);
+      return D.Reply.Placement(B.X, B.Y, B.Width, B.Height, B.State, B.Positioned);
+    when D.Request.Copy(const Value: string):
+      if not Editors.ValidText(Value) then
+        return D.Reply.Unavailable;
+      end if;
+
+      using const Text: C.Block of C.Char := C.TextBlock(Value);
+      Write(R.Ui(Window), Text.Address());
+    when D.Request.Paste:
+      const Value: option of cpointer of C.Char := Read(R.Ui(Window));
+      if Value is None then
+        return D.Reply.Unavailable;
+      end if;
+
+      return D.Reply.Clipboard(C.CopyText(Value.Unwrap()));
+  end case;
+
+  return D.Reply.Done;
+end function;
+
+end unit;
+

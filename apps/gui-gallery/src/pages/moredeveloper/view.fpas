@@ -1,0 +1,77 @@
+// [Documentation](../../../README.md#more-developer-tools)
+
+unit Pages.MoreDeveloper.View;
+
+uses Std.Ui.Gui.Developer as D;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.MoreDeveloper.Samples as Demo;
+uses Pages.MoreDeveloper.State as Data;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of D.Event;
+
+function Control(S: Data.State; I: int64): View;
+begin
+  const Item: D.Item := case I of
+    when 0: D.Item.Tests(Demo.Cases);
+    when 1: D.Item.Stack(
+      Demo.Frames,
+      'TypeError',
+      'Cannot read properties of undefined (reading ''items'')',
+      'js'
+    );
+    when 2: D.Item.Blame(Demo.Lines, Demo.Owners, Demo.Revisions, 'c', 1794211200, 120);
+    when 3: D.Item.Coverage(Demo.Files);
+    when 4: D.Item.Regex(S.Pattern, S.Subject, S.Bits);
+    when 5: D.Item.RequestBar(S.Http, 'params');
+    when 6: D.Item.Api(Data.Endpoints, S.Endpoint);
+    when 7: D.Item.Flags(S.Flags, Data.Environments);
+    when 8: D.Item.Uptime(Data.Services(), 2026, 11, 9);
+    else D.Item.Histogram(1794240000.0, 900.0, Data.Logs(), S.First, S.Last, true);
+  end case;
+  return View.Developer(
+    D.Scene(
+      Id := Demo.Ids[I], Content := Item, Changed := function(Value: D.Event): D.Event begin
+        return Value;
+      end function
+    )
+  );
+end function;
+
+// Build the second developer page with the values from S.
+public function Sections(S: Data.State): array of View;
+begin
+  const Widths: array of float32 := [
+    760.0,
+    760.0,
+    900.0,
+    820.0,
+    760.0,
+    760.0,
+    820.0,
+    860.0,
+    860.0,
+    900.0
+  ];
+  var Items: array of View := [];
+  for I: int64 := 0 to 9 do
+    const Box: L.BoxOptions := L.BoxOptions(
+      Width := L.Extent.Fill, Gap := if I = 5 then
+        12.0
+      else
+        10.0
+      end if, MaxWidth := Widths[I]
+    );
+    Items := Items + [
+      SectionsUi.Section(Demo.Titles[I], Demo.Hints[I]),
+      View.Container(Box, [Control(S, I)])
+    ];
+  end for;
+
+  return Items;
+end function;
+
+end unit;
+

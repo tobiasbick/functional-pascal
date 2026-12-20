@@ -1,0 +1,100 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-terminal-sessions)
+
+unit Native.Runtime.Host.Terminal.Events;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Output as Output;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Pack pointer events and viewport changes into the host reply value.
+@Rt.Routine
+public function Pack(Kind: uint64; Modifiers: uint64; X: uint64; Y: uint64; Detail: uint64): uint64;
+begin
+  return Kind or (Modifiers shl cast 8 as uint64) or (X shl cast 16 as uint64) or (Y shl
+    cast 32 as uint64) or (Detail shl cast 48 as uint64);
+end function;
+
+// Pack a key code or Unicode scalar into the host reply value.
+@Rt.Routine
+public function Character(Kind: uint64; Modifiers: uint64; Code: uint64): uint64;
+begin
+  return Pack(
+    Kind,
+    Modifiers,
+    Code and cast 65535 as uint64,
+    Code shr cast 16 as uint64,
+    cast 0 as uint64
+  );
+end function;
+
+// Map a decoded scalar to a key, text, or control chord.
+@Rt.Routine
+public function Scalar(Code: uint64; Modifiers: uint64): uint64;
+begin
+  case Code of
+    when 8, 127:
+      return Character(Layout.ConsoleEventKey, Modifiers, Layout.ConsoleEventBackspaceKey);
+    when 9:
+      return Character(Layout.ConsoleEventKey, Modifiers, Layout.ConsoleEventTabKey);
+    when 10, 13:
+      return Character(Layout.ConsoleEventKey, Modifiers, Layout.ConsoleEventEnterKey);
+    when 27:
+      return Character(Layout.ConsoleEventKey, Modifiers, Layout.ConsoleEventEscapeKey);
+    else
+      null;
+  end case;
+
+  if Code >= cast 32 as uint64 then
+    return Character(Layout.ConsoleEventText, Modifiers, Code);
+  end if;
+  const Letter: uint64 := if Code = cast 0 as uint64 then
+    cast 32 as uint64
+  elsif Code <= cast 26 as uint64 then
+    Code + cast 96 as uint64
+  else
+    Code + cast 64 as uint64
+  end if;
+  return Character(Layout.ConsoleEventText, Modifiers or Layout.ConsoleEventCtrlKey, Letter);
+end function;
+
+// Clamp an absolute deadline to the range of the monotonic clock.
+@Rt.Routine
+public function Deadline(Now: uint64; Timeout: uint64): uint64;
+begin
+  const Maximum: uint64 := cast $ffffffffffffffff as uint64;
+  return if Timeout > Maximum - Now then
+    Maximum
+  else
+    Now + Timeout
+  end if;
+end function;
+
+// Read a little-endian 16-bit value from an OS record.
+@Rt.Routine
+public function Word(Data: Mem.Address; Offset: uint64): uint64;
+begin
+  return cast Mem.LoadU8(Data, Offset) as uint64 or (cast Mem.LoadU8(
+    Data,
+    Offset + cast 1 as uint64
+  ) as uint64 shl cast 8 as uint64);
+end function;
+
+// Change alternate screen, line wrap, cursor visibility, and pointer reporting.
+@Rt.Routine
+public function Screen(Enter: boolean; Reply: Mem.Address): boolean;
+begin
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if Enter then
+    const Start: Mem.Address := Mem.Text(#27'[?1049h'#27'[?7l'#27'[?25l'#27'[?1003h'#27'[?1006h');
+    return Output.WriteText(Start, cast 35 as uint64, false, Scratch);
+  end if;
+  const Finish: Mem.Address := Mem.Text(
+    #27'[0m'#27'[?1006l'#27'[?1003l'#27'[?7h'#27'[?25h'#27'[?1049l'
+  );
+  return Output.WriteText(Finish, cast 39 as uint64, false, Scratch);
+end function;
+
+end unit;
+

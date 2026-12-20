@@ -1,0 +1,231 @@
+// [Documentation](../../../../docs/pascal/std/io/pipes.md#task-scheduling)
+
+program PipeScheduling;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Pipes as Pipes;
+uses Std.Process as Process;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+const PairCount: int64 := 8;
+const Deadline: uint64 := 8000;
+
+type Pair = record
+  // Address shared by both pipe endpoints.
+  public Address: string;
+  // Notification that the listener is ready.
+  public Listening: Mailboxes.Mailbox of boolean;
+  // Notification that the client has sent its reply.
+  public Reply: Mailboxes.Mailbox of boolean;
+end record;
+
+type Batch = record
+  // Pipe endpoint pairs used by the batch.
+  public Pairs: array of Pair;
+  // Notification that a client has connected.
+  public Connected: Mailboxes.Mailbox of boolean;
+end record;
+
+function AddressAt(Directory: string; Index: int64): string;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Suffix: string := Format.Int64(Index, Format.Radix.Decimal);
+  return if Style = Paths.Style.Posix then
+    Directory + '/pipe-' + Suffix
+  else
+    Paths.Name(Directory, Style) + '-' + Suffix
+  end if;
+end function;
+
+procedure Notify(Queue: Mailboxes.Mailbox of boolean);
+begin
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Send(Queue, true));
+end procedure;
+
+procedure WaitFor(Queue: Mailboxes.Mailbox of boolean);
+begin
+  Assert.Equal(Mailboxes.Delivery.Received(true), Mailboxes.Receive(Queue, Deadline));
+end procedure;
+
+function ServerAt(Index: int64): function(Environment: Batch): result of (boolean, Fs.IoError);
+  function Serve(State: Batch): result of (boolean, Fs.IoError);
+  begin
+    const Entry: Pair := State.Pairs[Index];
+    using const Peer: Pipes.Handle := try Pipes.Listen(Entry.Address);
+    Notify(Entry.Listening);
+    WaitFor(Entry.Reply);
+    Assert.Equal(cast 1 as uint64, try Pipes.Write(Peer, [42], Deadline));
+    return Ok(true);
+  end function;
+
+begin
+  return Serve;
+end function;
+
+function ClientAt(Index: int64): function(Environment: Batch): result of (boolean, Fs.IoError);
+  function Receive(State: Batch): result of (boolean, Fs.IoError);
+  begin
+    const Entry: Pair := State.Pairs[Index];
+    WaitFor(Entry.Listening);
+    using const Peer: Pipes.Handle := try Pipes.Connect(Entry.Address, Deadline);
+    Notify(State.Connected);
+    Assert.Equal([cast 42 as uint8], try Pipes.Read(Peer, 1, Deadline));
+    return Ok(true);
+  end function;
+
+begin
+  return Receive;
+end function;
+
+function ReleaseReplies(State: Batch): result of (boolean, Fs.IoError);
+begin
+  for Index: int64 := 1 to PairCount do
+    WaitFor(State.Connected);
+  end for;
+
+  Assert.IsTrue(Fs.Stat(Process.ExecutablePath()).IsOk());
+  for Entry: Pair in State.Pairs do
+    Notify(Entry.Reply);
+  end for;
+
+  return Ok(true);
+end function;
+
+procedure ManyWaiters(Directory: string);
+  function MakePair(Index: int64): Pair;
+  begin
+    return Pair(
+      Address := AddressAt(Directory, Index), Listening := Mailboxes.Open(1),
+      Reply := Mailboxes.Open(1)
+    );
+  end function;
+
+begin
+  const Coordinator: function(
+    Environment: Batch
+  ): result of (boolean, Fs.IoError) := ReleaseReplies;
+  const Work: array of function(
+    Environment: Batch
+  ): result of (boolean, Fs.IoError) := array.Generate(
+    PairCount,
+    ClientAt
+  ) + array.Generate(PairCount, ServerAt) + [Coordinator];
+  const State: Batch := Batch(
+    Pairs := array.Generate(PairCount, MakePair), Connected := Mailboxes.Open(PairCount)
+  );
+  Assert.Equal(
+    array.CreateFilled(Work.Length(), true),
+    Tasks.MapBounded(
+      Work,
+      Work.Length(),
+      function(
+        TaskBody: function(Input: Batch): result of (boolean, Fs.IoError)
+      ): result of (boolean, Fs.IoError) begin
+        return TaskBody(State);
+      end function
+    ).Unwrap()
+  );
+end procedure;
+
+type CancelCase = record
+  // Address used by the cancelled operation.
+  public Address: string;
+  // Notification that the operation can be cancelled.
+  public Ready: Mailboxes.Mailbox of boolean;
+end record;
+
+// No companion task or timer can wake these waits.
+function IdleDeadlines(Address: string): result of (boolean, Fs.IoError);
+begin
+  using const Listener: Pipes.Handle := try Pipes.Listen(Address);
+  using const First: Pipes.Handle := try Pipes.Connect(Address, Deadline);
+#if target.os = 'linux'
+  // The Unix listener accepts one queued connection plus one backlog entry.
+  using const Second: Pipes.Handle := try Pipes.Connect(Address, Deadline);
+#endif
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  Assert.IsTrue(Pipes.Connect(Address, 30) is Error(Fs.IoError.Timeout));
+  Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() - Started >= 30);
+  discard try Pipes.Write(First, [42], Deadline);
+  Assert.Equal([cast 42 as uint8], try Pipes.Read(Listener, 1, Deadline));
+  Assert.IsTrue(Pipes.Read(Listener, 1, 30) is Error(Fs.IoError.Timeout));
+  discard try Pipes.Write(First, [43], Deadline);
+  Assert.Equal([cast 43 as uint8], try Pipes.Read(Listener, 1, Deadline));
+  return Ok(true);
+end function;
+
+function BlockRead(State: CancelCase): result of (boolean, Fs.IoError);
+begin
+  using const Peer: Pipes.Handle := try Pipes.Connect(State.Address, Deadline);
+  Notify(State.Ready);
+  discard try Pipes.Read(Peer, 1, 20000);
+  return Ok(true);
+end function;
+
+function BlockAccept(State: CancelCase): result of (boolean, Fs.IoError);
+begin
+  using const Entry: Pipes.Listener := try Pipes.ListenMany(State.Address);
+  Notify(State.Ready);
+  using const Peer: Pipes.Handle := try Pipes.Accept(Entry, 20000);
+  return Ok(true);
+end function;
+
+function CancelWaits(Scope: Tasks.Scope; State: CancelCase): result of (boolean, Fs.IoError);
+begin
+  const Acceptor: Tasks.Handle of (boolean, Fs.IoError) := Tasks.Start(
+    Scope, function(): result of (boolean, Fs.IoError) begin
+      return BlockAccept(State);
+    end function
+  );
+  WaitFor(State.Ready);
+  Assert.IsTrue(Tasks.Poll(Acceptor) is Tasks.Status.Running);
+  Tasks.Cancel(Acceptor);
+  Assert.IsTrue(Tasks.Join(Acceptor) is None);
+
+  using const Listener: Pipes.Listener := try Pipes.ListenMany(State.Address);
+  const Reader: Tasks.Handle of (boolean, Fs.IoError) := Tasks.Start(
+    Scope, function(): result of (boolean, Fs.IoError) begin
+      return BlockRead(State);
+    end function
+  );
+  using const Peer: Pipes.Handle := try Pipes.Accept(Listener, Deadline);
+  WaitFor(State.Ready);
+  Assert.IsTrue(Tasks.Poll(Reader) is Tasks.Status.Running);
+  Tasks.Cancel(Reader);
+  Assert.IsTrue(Tasks.Join(Reader) is None);
+  Assert.Equal(0, (try Pipes.Read(Peer, 1, Deadline)).Length());
+  return Ok(true);
+end function;
+
+begin
+  using const Directory: Temp.Entry := Temp.CreateDirectory('', 'pipe-events-').Unwrap();
+  const Root: string := Temp.Path(Directory).Unwrap();
+  ManyWaiters(Root);
+  Assert.IsTrue(
+    Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Fs.IoError) begin
+        return IdleDeadlines(AddressAt(Root, PairCount + 1));
+      end function, 1
+    ).Unwrap()
+  );
+  const State: CancelCase := CancelCase(
+    Address := AddressAt(Root, PairCount),
+    Ready := Mailboxes.Open(1)
+  );
+  Assert.IsTrue(
+    Tasks.Run(
+      function(WithinScope: Tasks.Scope): result of (boolean, Fs.IoError) begin
+        return CancelWaits(WithinScope, State);
+      end function, 2
+    ).Unwrap()
+  );
+end;
+
+end program;
+

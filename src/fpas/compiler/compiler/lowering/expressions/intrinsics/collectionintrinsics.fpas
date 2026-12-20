@@ -1,0 +1,195 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.CollectionIntrinsics;
+
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Routines as Symbols;
+uses Compiler.Lowering.Symbols.Types as Types;
+uses Compiler.Lowering.Symbols.Units as Units;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Lower the two private SDK routines. The managed record exposes only its layout key.
+// The concrete payload register supplies the reference bit for the hidden second word.
+public function EmitCursorState(Heading: Symbols.RoutineHeading; Captures: int64): boolean;
+begin
+  if ((Heading.Name <> 'StoreCursorState') and (Heading.Name <> 'LoadCursorState'))
+    or (Units.ActiveUnit() <> 'Std.Collections.Iterators')
+  then
+    return false;
+  end if;
+
+  if (Captures <> 0) or (Heading.ParamTypes.Length() <> 1)
+    or (Heading.ParamModes[0] <> ImageWire.ModeValue)
+  then
+    Origin.FailAt(Heading.Start, 'Invalid cursor state routine');
+  end if;
+  const Store: boolean := Heading.Name = 'StoreCursorState';
+  const Box: int64 := if Store then
+    Heading.ResultType
+  else
+    Heading.ParamTypes[0]
+  end if;
+  const State: int64 := if Store then
+    Heading.ParamTypes[0]
+  else
+    Heading.ResultType
+  end if;
+  if (ImageTypes.TypePart(Box, 0) <> ImageWire.KindRecord)
+    or (Types.RecordOf(Box).UnitName <> Units.ActiveUnit())
+    or (Types.RecordOf(Box).FieldNames <> ['LayoutKey'])
+    or (Types.RecordOf(Box).FieldTypes <> [ImageWire.Int64Type])
+  then
+    Origin.FailAt(Heading.Start, 'Invalid cursor state layout');
+  end if;
+
+  if (State = ImageWire.VoidType) or ImageTypes.TypeOwns(State) then
+    Origin.FailAt(Heading.Start, 'Cursor state cannot own resources');
+  end if;
+  const Key: int64 := Compound.IntegerRegister(State + 1, ImageWire.Int64Type);
+  if Store then
+    discard Compound.CopyRegister(0, State);
+    const ResultBox: int64 := Routines.AddRegister(Box);
+    discard Routines.Emit(ImageWire.OpMakeAggregate, ResultBox, Key, 2, 0);
+    discard Routines.Emit(ImageWire.OpReturn, ResultBox, 0, 0, 0);
+    return true;
+  end if;
+
+  const Actual: int64 := Routines.AddRegister(ImageWire.Int64Type);
+  discard Routines.Emit(ImageWire.OpGetField, Actual, 0, 0, 0);
+  const Match: int64 := Compound.CompareRegisters(Actual, Key, 0);
+  const Branch: int64 := Routines.Emit(ImageWire.OpBranch, Match, 0, 0, 0);
+  Routines.Patch(Branch, 1, Routines.CurrentCodeCount);
+  const Value: int64 := Routines.AddRegister(State);
+  discard Routines.Emit(ImageWire.OpGetField, Value, 0, 1, 0);
+  discard Routines.Emit(ImageWire.OpReturn, Value, 0, 0, 0);
+  // On mismatch use the SDK routine's panic before reading the payload.
+  Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
+  return false;
+end function;
+
+// Compile the native collection operation identified by Member for CallId at Position.
+// CompileExpression reads each typed argument.
+public procedure Emit(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Member: string;
+  Position: int64
+);
+begin
+  const Op: int64 := case Member of
+    when 'Array_SliceCopy': ImageWire.OpArraySlice;
+    when 'Dictionary_Lookup': ImageWire.OpDictTryGet;
+    when 'Dictionary_Remove': ImageWire.OpDictRemove;
+    when 'String_Hash': ImageWire.OpStringHash;
+    when 'String_FromUtf8', 'String_TryFromUtf8': ImageWire.OpStringFromUtf8;
+    else -1;
+  end case;
+  if Op < 0 then
+    Origin.FailAt(Position, 'Unknown native collection operation');
+  end if;
+
+  if CallId < 0 then
+    Origin.FailAt(Position, 'Expected (');
+  end if;
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if Op = ImageWire.OpStringHash then
+    if ArgNodes.Length() < 1 then
+      Origin.FailAt(Position, 'Too few arguments');
+    elsif ArgNodes.Length() > 1 then
+      Origin.FailAt(Position, 'Too many arguments');
+    end if;
+
+    const Values: array of int64 := Args.ReadValues(
+      CompileExpression, Tree, ArgNodes, [ImageWire.StringType],
+      ['Incorrect argument type for ' + Member]
+    );
+    const Output: int64 := Routines.AddRegister(ImageWire.UInt64Type);
+    discard Routines.Emit(ImageWire.OpStringHash, Output, Values[0], 0, 0);
+    Val.SetResult(Output, ImageWire.UInt64Type);
+    return;
+  end if;
+
+  if Op = ImageWire.OpStringFromUtf8 then
+    if ArgNodes.Length() < 3 then
+      Origin.FailAt(Position, 'Too few arguments');
+    elsif ArgNodes.Length() > 3 then
+      Origin.FailAt(Position, 'Too many arguments');
+    end if;
+
+    const BytesType: int64 := ImageTypes.InternType(ImageWire.KindArray, ImageWire.UInt8Type, 0);
+    const Values: array of int64 := Args.ReadValues(
+      CompileExpression, Tree, ArgNodes, [BytesType, ImageWire.Int64Type, ImageWire.Int64Type],
+      array.CreateFilled(3, 'Incorrect argument type for ' + Member)
+    );
+    const ResultType: int64 := if Member = 'String_TryFromUtf8' then
+      ImageTypes.InternType(ImageWire.KindOption, ImageWire.StringType, 0)
+    else
+      ImageWire.StringType
+    end if;
+    const Output: int64 := Routines.AddRegister(ResultType);
+    discard Routines.Emit(ImageWire.OpStringFromUtf8, Output, Values[0], Values[1], Values[2]);
+    Val.SetResult(Output, ResultType);
+    return;
+  end if;
+  const ExpectedCount: int64 := if Op = ImageWire.OpArraySlice then
+    3
+  else
+    2
+  end if;
+  if ArgNodes.Length() < ExpectedCount then
+    Origin.FailAt(Position, 'Too few arguments');
+  end if;
+
+  if ArgNodes.Length() > ExpectedCount then
+    Origin.FailAt(Position, 'Too many arguments');
+  end if;
+
+  const Layout: int64 := Args.ParameterType(ArgNodes, 0, Position);
+
+  if ImageTypes.TypeOwns(Layout) then
+    Origin.FailAt(Position, 'The collection operation requires non-owning elements');
+  end if;
+  const Kind: int64 := ImageTypes.TypePart(Layout, 0);
+  var Returned: int64 := Layout;
+  var Parameters: array of int64 := [Layout, ImageWire.Int64Type];
+
+  if Op = ImageWire.OpArraySlice then
+    if Kind <> ImageWire.KindArray then
+      Origin.FailAt(Position, 'Slice needs an array');
+    end if;
+
+    Parameters := Parameters + [ImageWire.Int64Type];
+  else
+    if Kind <> ImageWire.KindDictionary then
+      Origin.FailAt(Position, 'Expected a dictionary');
+    end if;
+
+    Parameters[1] := ImageTypes.TypePart(Layout, 1);
+    if Op = ImageWire.OpDictTryGet then
+      Returned := ImageTypes.InternType(ImageWire.KindOption, ImageTypes.TypePart(Layout, 2), 0);
+    end if;
+  end if;
+  const Values: array of int64 := Args.ReadValues(
+    CompileExpression, Tree, ArgNodes, Parameters,
+    array.CreateFilled(Parameters.Length(), 'Incorrect argument type for ' + Member)
+  );
+  const Extra: int64 := if Values.Length() > 2 then
+    Values[2]
+  else
+    0
+  end if;
+
+  const Output: int64 := Routines.AddRegister(Returned);
+  discard Routines.Emit(Op, Output, Values[0], Values[1], Extra);
+  Val.SetResult(Output, Returned);
+end procedure;
+
+end unit;
+

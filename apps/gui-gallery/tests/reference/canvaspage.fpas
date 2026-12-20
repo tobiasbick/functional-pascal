@@ -1,0 +1,433 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.CanvasPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Canvas as D;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Pages.Canvas.State as Demo;
+uses Shared.Landscape as Landscape;
+uses Tests.Reference.Canvas.Bars.Native as B;
+uses Tests.Reference.CanvasEditors as Editors;
+uses Tests.Reference.Developer.Rows as Rows;
+uses Tests.Reference.Disclosure.Native as Images;
+uses Tests.Reference.Host.Cui as R;
+uses Tests.Reference.Navigation.Native as N;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+// Direct CUI state for a single window.
+public type State = record
+  // Input values across frames.
+  public S: Demo.State := Demo.State();
+  // Context-owned picture.
+  public Texture: uint64 := 0;
+end record;
+
+const Fill: R.Extent := R.Extent(Kind := R.SizeKind.Grow, Value := 1.0);
+
+procedure Secondary(Ui: R.Context; Label: string) external Cui name 'cui_secondary';
+
+procedure Muted(Ui: R.Context; Label: string) external Cui name 'cui_muted';
+
+procedure SendKey(
+  Ui: R.Context;
+  Code: int32;
+  Down: boolean;
+  Mods: int32
+) external Cui name 'cui_input_key';
+
+procedure TypeText(Ui: R.Context; Value: string) external Cui name 'cui_input_text';
+
+procedure Mouse(
+  Ui: R.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+function Text(Ui: R.Context; S: string): B.Text;
+begin
+  return R.FrameText(Ui, S).Unwrap();
+end function;
+
+procedure Box(Ui: R.Context; Style: R.BoxOptions);
+begin
+  using const O: C.Block of R.BoxOptions := C.Allocate(1);
+  O.Store(0, Style);
+  discard R.Box(Ui, O.Address());
+end procedure;
+
+procedure Section(Ui: R.Context; Title: string; Note: string);
+begin
+  Box(Ui, R.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  N.Heading(Ui, Text(Ui, Title), 4);
+  Secondary(Ui, Note);
+  R.EndBox(Ui);
+end procedure;
+
+procedure Tool(Ui: R.Context; Icon: string; Style: B.Tool);
+begin
+  var O: B.Tool := Style;
+  discard B.Button(
+    Ui, if Icon = '' then
+      None
+    else
+      R.FrameText(Ui, Icon)
+    end if, var O
+  );
+end procedure;
+
+procedure Toolbar(Ui: R.Context; var S: Demo.State);
+begin
+  var Bar: B.Bar := B.Bar(Style := 1);
+  B.Start(Ui, Text(Ui, 'canvas-tools'), var Bar);
+  B.Group(Ui);
+  Tool(Ui, Icons.Undo, B.Tool(Hint := R.FrameText(Ui, 'Undo'), Keys := R.FrameText(Ui, 'Ctrl Z')));
+  Tool(
+    Ui,
+    Icons.Redo,
+    B.Tool(Hint := R.FrameText(Ui, 'Redo'), Keys := R.FrameText(Ui, 'Ctrl Shift Z'))
+  );
+  B.EndGroup(Ui);
+  B.Group(Ui);
+  using const Values: C.Block of boolean := C.Allocate(3);
+  for K: int64 := 0 to 2 do
+    Values.Store(K, S.Pressed[K]);
+  end for;
+
+  Tool(
+    Ui,
+    '',
+    B.Tool(
+      Label := R.FrameText(Ui, '123'),
+      Hint := R.FrameText(Ui, 'Numbers'),
+      Toggle := Some(Values.Address())
+    )
+  );
+  Tool(
+    Ui,
+    Icons.Bold,
+    B.Tool(Hint := R.FrameText(Ui, 'Bold'), Toggle := Some(C.Offset(Values.Address(), 1)))
+  );
+  Tool(
+    Ui,
+    Icons.Italic,
+    B.Tool(Hint := R.FrameText(Ui, 'Italic'), Toggle := Some(C.Offset(Values.Address(), 2)))
+  );
+  var Modes: B.Radio := B.Radio(Names := Rows.Texts(Ui, ['Move', 'Draw', 'Text']));
+  var Mode: int32 := S.Mode;
+  discard B.Modes(
+    Ui,
+    Text(Ui, 'mode'),
+    Rows.Texts(Ui, [Icons.Move, Icons.SquarePen, Icons.TypeIcon]),
+    3,
+    var Mode,
+    var Modes
+  );
+  S.Mode := Mode;
+  for K: int64 := 0 to 2 do
+    S.Pressed[K] := Values.Load(K);
+  end for;
+
+  B.EndGroup(Ui);
+  var Generate: B.Tool := B.Tool(Hint := R.FrameText(Ui, 'Generate'));
+  discard B.Primary(Ui, Text(Ui, Icons.Sparkles), var Generate);
+  B.Finish(Ui);
+end procedure;
+
+procedure Picture(Ui: R.Context; var Data: State);
+begin
+  if Data.Texture = 0 then
+    const P: X.Pixels := Landscape.Picture();
+    using const Pixels: C.Block of uint8 := C.Allocate(P.Data.Length());
+    var At: int64 := 0;
+    for V: uint8 in P.Data do
+      Pixels.Store(At, V);
+      At := At + 1;
+    end for;
+
+    Data.Texture := Images.CreateImage(Ui, 288, 360, Pixels.Address());
+  end if;
+  var Style: B.ResultStyle := B.ResultStyle(
+    Caption := R.FrameText(
+      Ui,
+      'Minimal illustration, soft gradients and smooth shapes against a clear sky'
+    ),
+    Badge := R.FrameText(Ui, 'Done in 4.2 s'),
+    Width := 288,
+    Height := 360,
+    Size := R.Extent(Kind := R.SizeKind.Fixed, Value := 344.0)
+  );
+  discard B.Picture(
+    Ui,
+    Text(Ui, 'canvas-result'),
+    Data.Texture,
+    Text(Ui, 'Final result'),
+    var Style
+  );
+  var Bar: B.Bar := B.Bar(Style := 2);
+  B.Start(Ui, Text(Ui, 'canvas-result-actions'), var Bar);
+  Tool(Ui, Icons.Maximize, B.Tool(Hint := R.FrameText(Ui, 'Expand')));
+  using const Saved: C.Block of boolean := C.Allocate(1);
+  Saved.Store(0, Data.S.Saved);
+  Tool(
+    Ui,
+    Icons.Bookmark,
+    B.Tool(Hint := R.FrameText(Ui, 'Save'), Toggle := Some(Saved.Address()), Tone := F.Tone.Warning)
+  );
+  Data.S.Saved := Saved.Load(0);
+  Tool(Ui, Icons.Copy, B.Tool(Hint := R.FrameText(Ui, 'Copy')));
+  Tool(Ui, Icons.PanelLeft, B.Tool(Hint := R.FrameText(Ui, 'Compare')));
+  B.Divider(Ui);
+  var Scale: int32 := Data.S.Scale;
+  var Kind: int32 := Data.S.Kind;
+  var O: B.Tool := B.Tool(Hint := R.FrameText(Ui, 'Scale'));
+  discard B.Cycle(Ui, Text(Ui, 'scale'), Rows.Texts(Ui, ['1x', '2x', '4x']), 3, var Scale, var O);
+  O.Hint := R.FrameText(Ui, 'Format');
+  discard B.Cycle(Ui, Text(Ui, 'type'), Rows.Texts(Ui, ['PNG', 'JPG', 'WEBP']), 3, var Kind, var O);
+  Data.S.Scale := Scale;
+  Data.S.Kind := Kind;
+  B.Divider(Ui);
+  Tool(Ui, Icons.Download, B.Tool(Hint := R.FrameText(Ui, 'Download')));
+  B.Finish(Ui);
+end procedure;
+
+function Token(Id: uint8): R.Color;
+begin
+  return R.Color(Red := Id, Green := 197, Blue := 29);
+end function;
+
+procedure Files(Ui: R.Context; var S: Demo.State);
+begin
+  const Names: array of string := [
+    'hero-dark.png',
+    'hero-light.png',
+    'social-card.png',
+    'icon-512.png',
+    'thumb@2x.png'
+  ];
+  const Sizes: array of string := ['2.4 MB', '2.3 MB', '812 KB', '96 KB', '140 KB'];
+  const Key: B.Text := Text(Ui, 'canvas-files');
+  Box(
+    Ui,
+    R.BoxOptions(
+      Id := Some(Key),
+      Width := Fill,
+      MinWidth := 280.0,
+      MaxWidth := 520.0,
+      Padding := 4.0,
+      Gap := 2.0,
+      Background := Token(2),
+      Border := 1.0,
+      Radius := 14.0
+    )
+  );
+  using const O: C.Block of N.TextOptions := C.Allocate(1);
+  O.Store(0, N.TextOptions(Points := 12.0, Color := Token(7), Tabular := true));
+  using const Flags: C.Block of boolean := C.Allocate(5);
+  for K: int64 := 0 to 4 do
+    B.Push(Ui, cast K as int32);
+    var Value: boolean := S.Picked[K];
+    Box(
+      Ui, R.BoxOptions(
+        Flow := L.Flow.Row,
+        Width := Fill,
+        Height := R.Extent(Kind := R.SizeKind.Fixed, Value := 44.0),
+        PadX := 10.0,
+        Gap := 12.0,
+        Align := L.Alignment.Center,
+        Radius := 10.0,
+        Background := if Value then
+          Token(13)
+        else
+          R.Color()
+        end if
+      )
+    );
+    discard R.Checkbox(Ui, Text(Ui, '##pick'), var Value, None);
+    Flags.Store(K, Value);
+    B.Icon(Ui, Text(Ui, Icons.Image), 15.0, N.ResolveColor(Ui, Token(7)));
+    Box(Ui, R.BoxOptions(Width := Fill));
+    R.Label(Ui, Text(Ui, Names[K]));
+    R.EndBox(Ui);
+    N.Text(Ui, Text(Ui, Sizes[K]), O.Address());
+    R.EndBox(Ui);
+    R.PopId(Ui);
+  end for;
+
+  R.EndBox(Ui);
+  using const Actions: C.Block of B.Action := C.Allocate(3);
+  Actions.Store(0, B.Action(Icon := Text(Ui, Icons.Move), Label := Text(Ui, 'Move')));
+  Actions.Store(1, B.Action(Icon := Text(Ui, Icons.Copy), Label := Text(Ui, 'Copy')));
+  Actions.Store(
+    2,
+    B.Action(Icon := Text(Ui, Icons.Trash), Label := Text(Ui, 'Delete'), Tone := F.Tone.Danger)
+  );
+  var Bulk: B.Bulk := B.Bulk(Selected := Flags.Address(), Count := 5, Anchor := R.MakeId(Ui, Key));
+  discard B.Selection(Ui, Text(Ui, 'canvas-bulk'), 0, Actions.Address(), 3, var Bulk);
+  for K: int64 := 0 to 4 do
+    S.Picked[K] := Flags.Load(K);
+  end for;
+end procedure;
+
+// Render the direct CUI scene with persistent Data.
+public procedure Draw(Ui: R.Context; var Data: State);
+begin
+  Box(Ui, R.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  N.Heading(Ui, Text(Ui, 'Canvas and bars'), 2);
+  R.EndBox(Ui);
+  Section(
+    Ui,
+    'Grouped toolbar',
+    'Raised groups in one pill, an inset set of modes and a primary action. Narrow the window and the end folds into the “more” menu.'
+  );
+  Toolbar(Ui, var Data.S);
+  Section(
+    Ui,
+    'Format bar',
+    'Color, bold, underline, link, the text style (each previewed at its size), alignment and lists. Delete asks first.'
+  );
+  var Style: D.Format := Data.S.Format;
+  const Flags: int32 := B.FormatBar(Ui, Text(Ui, 'format'), var Style, None);
+  if (Flags and 2) <> 0 then
+    Style.Link := not Style.Link;
+  end if;
+
+  if (Flags and 4) <> 0 then
+    Data.S.Deleted := Data.S.Deleted + 1;
+  end if;
+
+  Data.S.Format := Style;
+  Muted(Ui, Demo.Caption(Data.S));
+  Section(
+    Ui,
+    'Live cursors and canvas controls',
+    'Three people on one canvas: their pointers glide to where they move, one talks, one has a node selected. The rail zooms in steps; click the percentage to reset.'
+  );
+  Editors.Graph(Ui, var Data.S);
+  Section(
+    Ui,
+    'Board',
+    'Ideas placed freely and joined by lines. Drag an idea to move it, its edges to resize it; drag the empty canvas to pan, Shift and drag to select several. Pull a line from the handles of an idea onto another, or onto empty space for a new idea; double-click empty space for one too. Click a title or a line''s label to edit it (select a line to label it); right-click for a menu, Alt and the arrows walk along the lines, Delete removes the selection.'
+  );
+  using const Button: C.Block of N.ButtonOptions := C.Allocate(1);
+  Button.Store(
+    0,
+    N.ButtonOptions(Variant := Nav.ButtonVariant.Outline, Icon := R.FrameText(Ui, Icons.RotateCcw))
+  );
+  if R.Button(Ui, Text(Ui, 'Start over'), Some(C.Erase(Button.Address()))) then
+    Data.S.Plan := Demo.Trip();
+  end if;
+
+  Editors.Board(Ui, var Data.S);
+  Section(
+    Ui,
+    'Result card and selection bar',
+    'A picture with its status and caption, and its actions in a floating toolbar. Tick files and a bar slides up; Esc clears.'
+  );
+  Box(
+    Ui,
+    R.BoxOptions(
+      Flow := L.Flow.Row,
+      Gap := 28.0,
+      Wrap := true,
+      Align := L.Alignment.Start,
+      Width := Fill,
+      PadBottom := 60.0
+    )
+  );
+  Box(Ui, R.BoxOptions(Gap := 10.0, Align := L.Alignment.Center, MinWidth := 360.0));
+  Picture(Ui, var Data);
+  R.EndBox(Ui);
+  Files(Ui, var Data.S);
+  R.EndBox(Ui);
+end procedure;
+
+// Replay the same pointer sequence on both renderers.
+public procedure Replay(Ui: R.Context; Action: string; Tick: int64);
+begin
+  if Tick = 1 then
+    FramesUi.Content(Ui, 5.0, 5.0);
+  elsif Tick = 5 then
+    case Action of
+      when 'node':
+        FramesUi.Content(Ui, 404.0, 646.0);
+      when 'drag':
+        FramesUi.Content(Ui, 620.0, 1316.0);
+      when 'zoom':
+        FramesUi.Content(Ui, 1005.0, 647.0);
+      when 'rename':
+        FramesUi.Content(Ui, 586.0, 1290.0);
+      when 'clear':
+        FramesUi.Content(Ui, 695.0, 1625.0);
+      when 'create':
+        FramesUi.Content(Ui, 640.0, 1410.0);
+      when 'numbers':
+        FramesUi.Content(Ui, 408.0, 225.0);
+      when 'bold':
+        FramesUi.Content(Ui, 454.0, 225.0);
+      when 'mode':
+        FramesUi.Content(Ui, 566.0, 225.0);
+      when 'format':
+        FramesUi.Content(Ui, 369.0, 379.0);
+      when 'graph':
+        FramesUi.Content(Ui, 1005.0, 794.0);
+      when 'board':
+        FramesUi.Content(Ui, 331.0, 1440.0);
+      when 'save':
+        FramesUi.Content(Ui, 351.0, 2061.0);
+      when 'pick':
+        FramesUi.Content(Ui, 693.0, 1625.0);
+      else
+        null;
+    end case;
+  elsif (Action = 'node') and (Tick = 7) then
+    FramesUi.Content(Ui, 448.0, 688.0);
+  elsif (Action = 'drag') and (Tick = 7) then
+    FramesUi.Content(Ui, 655.0, 1356.0);
+  elsif (Action = 'rename') and (Tick = 11) then
+    TypeText(Ui, 'Train');
+  elsif (Action = 'rename') and (Tick in [14, 15]) then
+    SendKey(Ui, 2, Tick = 14, 0);
+  elsif (Action = 'clear') and (Tick in [11, 12]) then
+    SendKey(Ui, 3, Tick = 11, 0);
+  elsif (Action = 'create') and (Tick in [10, 11]) then
+    Mouse(Ui, 0, Tick = 10);
+  elsif Tick in [6, 8] then
+    Mouse(Ui, 0, Tick = 6);
+  end if;
+end procedure;
+
+// Require a model change for each probe.
+public procedure Verify(Action: string; S: Demo.State);
+begin
+  const Passed: boolean := case Action of
+    when 'node': S.Nodes[0].Area.X > 36.0;
+    when 'drag': S.Plan.Cards[0].Area.X > 250.0;
+    when 'zoom': S.Graph.Zoom > 1.0;
+    when 'rename': S.Plan.Cards[0].Title = 'Train';
+    when 'clear': S.Picked = [false, false, false, false, false];
+    when 'create': S.Plan.Cards.Length() = 6;
+    when 'numbers': not S.Pressed[0];
+    when 'bold': S.Pressed[1];
+    when 'mode': S.Mode = 1;
+    when 'format': not S.Format.Bold;
+    when 'graph': not S.Grid;
+    when 'board': S.Packing[1];
+    when 'save': S.Saved;
+    when 'pick': not S.Picked[0];
+    else true;
+  end case;
+  if not Passed then
+    panic('Missing canvas edit ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

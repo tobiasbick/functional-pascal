@@ -1,0 +1,156 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-child-processes.md#launch)
+
+unit Native.Runtime.Host.Children.LaunchDetail;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Keep the diagnostic bounded and on one line. Never include arguments or environment entries.
+@Rt.Routine
+procedure AppendPath(Buffer: Mem.Address; Name: Mem.Address; Size: uint64);
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Size do
+    const Byte: uint8 := Mem.LoadU8(Name, Index);
+    if Index >= cast 400 as uint64 and (Byte and cast 192 as uint8) <> cast 128 as uint8 then
+      Text.Append(Buffer, Mem.Text('...'));
+      return;
+    end if;
+
+    if Byte < cast 32 as uint8 or Byte = cast 127 as uint8 then
+      Text.AppendByte(Buffer, cast 63 as uint8);
+    else
+      Text.AppendByte(Buffer, Byte);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+@Rt.Routine
+function ExplicitPath(Name: Mem.Address; Size: uint64): boolean;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Size do
+    const Byte: uint8 := Mem.LoadU8(Name, Index);
+    if Byte = cast 47 as uint8 then
+      return true;
+    end if;
+#if target.os = 'windows'
+    if Byte = cast 92 as uint8 or Byte = cast 58 as uint8 then
+      return true;
+    end if;
+#endif
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return false;
+end function;
+
+@Rt.Routine
+procedure Describe(Call: Mem.Address; Buffer: Mem.Address);
+begin
+  const ProgramSpan: Mem.Address := Addressing.At(Call, Layout.HostReqText);
+  const Name: Mem.Address := Mem.LoadAddress(ProgramSpan, cast 0 as uint64);
+  const Size: uint64 := Mem.LoadU64(ProgramSpan, Layout.HostSpanLength);
+  Text.Append(Buffer, Mem.Text(' Requested executable: '));
+  AppendPath(Buffer, Name, Size);
+
+  // The host operation has completed. Use its scratch reply without changing the saved OS error.
+  const Scratch: Mem.Address := Addressing.At(Call, Layout.HostCallWork);
+  const Folder: Mem.Address := Addressing.At(Scratch, Layout.HostReplySize);
+  Mem.Zero(Scratch, Layout.HostReplySize);
+  if Mem.LoadU64(Call, Layout.HostReqDirectory + Layout.HostSpanLength) = cast 0 as uint64 then
+    Mem.StoreAddress(Folder, cast 0 as uint64, Mem.Text('.'));
+    Mem.StoreU64(Folder, Layout.HostSpanLength, cast 1 as uint64);
+  else
+    Mem.Copy(Folder, Addressing.At(Call, Layout.HostReqDirectory), cast 16 as uint64);
+  end if;
+  const Directory: Mem.Address := Paths.Resolve(Folder, Scratch, false);
+  if Directory <> Mem.NullAddress then
+    var Count: uint64 := Text.TextLength(Directory);
+#if target.os = 'linux'
+    if Count > cast 2 as uint64 and Mem.LoadU8(
+      Directory,
+      Count - cast 1 as uint64
+    ) = cast 46 as uint8
+      and Mem.LoadU8(Directory, Count - cast 2 as uint64) = cast 47 as uint8
+    then
+      Count := Count - cast 2 as uint64;
+    end if;
+#endif
+    Text.Append(Buffer, Mem.Text(' | Working directory: '));
+    AppendPath(Buffer, Directory, Count);
+    if ExplicitPath(Name, Size) then
+#if target.os = 'windows'
+      // CreateProcess resolves the executable in the caller, before it sets the child's directory.
+      const Full: Mem.Address := Paths.Resolve(ProgramSpan, Scratch, false);
+      if Full <> Mem.NullAddress then
+        Text.Append(Buffer, Mem.Text(' | Resolved path: '));
+        AppendPath(Buffer, Full, Text.TextLength(Full));
+        Mem.Free(Full);
+      end if;
+#else
+      // posix_spawnp applies the working directory action before executing a relative path.
+      Text.Append(Buffer, Mem.Text(' | Resolved path: '));
+      var Offset: uint64 := cast 0 as uint64;
+      if Mem.LoadU8(Name, Offset) <> cast 47 as uint8 then
+        AppendPath(Buffer, Directory, Count);
+        if Count > cast 0 as uint64 and Mem.LoadU8(
+          Directory,
+          Count - cast 1 as uint64
+        ) <> cast 47 as uint8
+        then
+          Text.AppendByte(Buffer, cast 47 as uint8);
+        end if;
+
+        if Size >= cast 2 as uint64 and Mem.LoadU8(Name, Offset) = cast 46 as uint8
+          and Mem.LoadU8(Name, cast 1 as uint64) = cast 47 as uint8
+        then
+          Offset := cast 2 as uint64;
+        end if;
+      end if;
+
+      AppendPath(Buffer, Addressing.At(Name, Offset), Size - Offset);
+#endif
+    elsif Size <> cast 0 as uint64 then
+      Text.Append(Buffer, Mem.Text(' | Check the executable search path.'));
+    end if;
+
+    Mem.Free(Directory);
+  end if;
+end procedure;
+
+// Return a fieldless NotFound variant for Call with bounded, untraced diagnostic bytes.
+// The caller sets its native code and roots it before the next managed allocation.
+@Rt.Routine
+public function Missing(Call: Mem.Address): Mem.Address;
+begin
+  const Buffer: Mem.Address := Text.New();
+  var Size: uint64 := cast 0 as uint64;
+  if Buffer <> Mem.NullAddress then
+    Describe(Call, Buffer);
+    if not Text.Failed(Buffer) then
+      Size := Text.Length(Buffer);
+    end if;
+  end if;
+
+  const Fault: Mem.Address := Objects.Allocate(Layout.KindVariant, cast 0 as uint64, Size);
+  if Size > cast 0 as uint64 then
+    Mem.Copy(Objects.Fields(Fault), Text.Data(Buffer), Size);
+  end if;
+
+  if Buffer <> Mem.NullAddress then
+    Text.Dispose(Buffer);
+  end if;
+
+  return Fault;
+end function;
+
+end unit;
+

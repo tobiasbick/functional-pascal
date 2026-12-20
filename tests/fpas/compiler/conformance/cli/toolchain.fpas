@@ -1,0 +1,752 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.Toolchain;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Field(Document: Json.JsonDocument; Index: int64; Name: string): int64;
+begin
+  case Document.GetNode(Index).Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      for I: int64 := 0 to Keys.Length() - 1 do
+        if Keys[I] = Name then
+          return Values[I];
+        end if;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      null;
+  end case;
+
+  panic('Missing JSON field ' + Name);
+  return -1;
+end function;
+
+function TextField(Document: Json.JsonDocument; Index: int64; Name: string): string;
+begin
+  case Document.GetNode(Field(Document, Index, Name)).Value of
+    when Json.JsonValue.StringValue(const Text: string):
+      return Text;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected a string for ' + Name);
+      return '';
+  end case;
+end function;
+
+function IntField(Document: Json.JsonDocument; Index: int64; Name: string): int64;
+begin
+  case Json.TryToInt64(Document.GetNode(Field(Document, Index, Name)).Value) of
+    when Some(const Number: int64):
+      return Number;
+    when None:
+      panic('Expected an integer for ' + Name);
+      return 0;
+  end case;
+end function;
+
+function Items(Document: Json.JsonDocument; Index: int64; Name: string): array of int64;
+begin
+  case Document.GetNode(Field(Document, Index, Name)).Value of
+    when Json.JsonValue.ArrayValue(const Values: array of int64):
+      return Values;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected a JSON array for ' + Name);
+      const Empty: array of int64 := [];
+      return Empty;
+  end case;
+end function;
+
+procedure ExpectOneLine(Output: string);
+begin
+  var Newlines: int64 := 0;
+  for I: int64 := 0 to Output.Length() - 1 do
+    if Output[I] = #10 then
+      Newlines := Newlines + 1;
+    end if;
+  end for;
+
+  Assert.Equal(1, Newlines);
+end procedure;
+
+function DocumentOf(Output: string): Json.JsonDocument;
+begin
+  const Bytes: array of uint8 := Output.ToUtf8Bytes();
+  var Past: int64 := Bytes.Length();
+  if (Past > 0) and (Bytes[Past - 1] = 10) then
+    Past := Past - 1;
+  end if;
+  var Trimmed: array of uint8 := [];
+  for I: int64 := 0 to Past - 1 do
+    Trimmed := Trimmed + [Bytes[I]];
+  end for;
+
+  return Json.Parse(Trimmed).Unwrap();
+end function;
+
+function CheckedDocument(ResultRow: Harness.Execution; Count: int64): Json.JsonDocument;
+begin
+  Assert.Equal('', ResultRow.Diagnostic);
+  ExpectOneLine(ResultRow.Output);
+  const Document: Json.JsonDocument := DocumentOf(ResultRow.Output);
+  Assert.Equal(1, IntField(Document, Document.Root, 'version'));
+  Assert.Equal(Count, Items(Document, Document.Root, 'diagnostics').Length());
+  return Document;
+end function;
+
+procedure ExpectAbsent(Directory: string; Name: string);
+begin
+  Assert.IsFalse(Fs.Exists(Harness.Join(Directory, Name)).Unwrap());
+end procedure;
+
+procedure WriteProgram(Directory: string);
+begin
+  Harness.Write(Directory, 'main.fpas', 'program Main;'#10'begin null; end; end program;'#10);
+  Harness.Write(
+    Directory, 'main.fpasproj',
+    '{"version":1,"kind":"program","name":"app","entry":"main.fpas"}'
+  );
+end procedure;
+
+function FirstDiagnostic(Document: Json.JsonDocument): int64;
+begin
+  return Items(Document, Document.Root, 'diagnostics')[0];
+end function;
+
+@Test.Fact
+procedure CheckSucceedsWithoutWritingArtifacts();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProgram(Work.Directory);
+
+  const Text: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 0);
+  Assert.Equal('', Text.Output);
+  Assert.Equal('', Text.Diagnostic);
+  const Project: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json=false', 'main.fpasproj'],
+    0
+  );
+  Assert.Equal('', Project.Output);
+  Assert.Equal('', Project.Diagnostic);
+
+  const ProgramReport: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'main.fpas'],
+    0
+  );
+  discard CheckedDocument(ProgramReport, 0);
+  const ProjectReport: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'main.fpasproj', '--json'],
+    0
+  );
+  discard CheckedDocument(ProjectReport, 0);
+  ExpectAbsent(Work.Directory, 'main.elf');
+  ExpectAbsent(Work.Directory, 'app.elf');
+end procedure;
+
+@Test.Fact
+procedure CheckJsonReportsUsageAndRejectedInput();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Usage: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json'],
+    2
+  );
+  const UsageReport: Json.JsonDocument := CheckedDocument(Usage, 1);
+  Assert.Equal(
+    'Missing argument INPUT'#10'See fpas check --help.',
+    TextField(UsageReport, FirstDiagnostic(UsageReport), 'message')
+  );
+
+  const Rejected: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'input.elf'],
+    2
+  );
+  const RejectedReport: Json.JsonDocument := CheckedDocument(Rejected, 1);
+  Harness.ExpectText(
+    TextField(RejectedReport, FirstDiagnostic(RejectedReport), 'message'),
+    ['Expected a .fpas program, .fpasproj project or .workspace file']
+  );
+
+  const Missing: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'missing Grüße.fpas'],
+    1
+  );
+  const MissingReport: Json.JsonDocument := CheckedDocument(Missing, 1);
+  const Problem: int64 := FirstDiagnostic(MissingReport);
+  Assert.Equal(
+    Harness.Join(Work.Directory, 'missing Grüße.fpas'),
+    TextField(MissingReport, Problem, 'file')
+  );
+  Assert.Equal('input', TextField(MissingReport, Problem, 'phase'));
+  case MissingReport.GetNode(Problem).Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, _):
+      Assert.IsFalse('line' in Keys);
+      Assert.IsFalse('startByte' in Keys);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      panic('Expected an input diagnostic object');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure CheckReportsTheSourcePosition();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProgram(Work.Directory);
+  discard File.Copy(
+    Harness.Fixture('sema/parallel-effect.fpas'),
+    Harness.Join(Work.Directory, 'check-effect.fpas')
+  ).Unwrap();
+  Harness.Write(
+    Work.Directory, 'check-tests.fpasproj',
+    '{"version":1,"kind":"tests","name":"check-tests","entries":["main.fpas","check-effect.fpas"],"outputDir":"check-output"}'
+  );
+  const Fragment: string := 'check-effect.fpas:';
+  const Message: string := 'Parallel initializer Value has a forbidden effect';
+
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'check-effect.fpas'],
+    1
+  );
+  Assert.Equal('', Checked.Output);
+  Harness.ExpectText(Checked.Diagnostic, [Fragment, Message]);
+  const Project: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'check-tests.fpasproj'],
+    1
+  );
+  Harness.ExpectText(Project.Diagnostic, [Fragment, Message]);
+
+  const Report: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'check-tests.fpasproj'],
+    1
+  );
+  const Document: Json.JsonDocument := CheckedDocument(Report, 1);
+  const Problem: int64 := FirstDiagnostic(Document);
+  Assert.Equal(
+    Harness.Join(Work.Directory, 'check-effect.fpas'),
+    TextField(Document, Problem, 'file')
+  );
+  Assert.GreaterThan(IntField(Document, Problem, 'line'), 0);
+  Assert.GreaterThan(IntField(Document, Problem, 'column'), 0);
+  ExpectAbsent(Work.Directory, 'check-output');
+  ExpectAbsent(Work.Directory, 'main.elf');
+end procedure;
+
+@Test.Fact
+procedure CheckWorkspaceReportsErrorsFromIndependentProjects();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProgram(Work.Directory);
+  discard File.Copy(
+    Harness.Fixture('sema/parallel-effect.fpas'),
+    Harness.Join(Work.Directory, 'check-effect.fpas')
+  ).Unwrap();
+  Harness.Write(
+    Work.Directory, 'check-tests.fpasproj',
+    '{"version":1,"kind":"tests","name":"check-tests","entries":["check-effect.fpas"],"outputDir":"check-output"}'
+  );
+  Harness.Write(
+    Work.Directory, 'check-passing.fpasproj',
+    '{"version":1,"kind":"tests","name":"check-passing","entries":["main.fpas"],"outputDir":"check-workspace-output"}'
+  );
+  Harness.Write(
+    Work.Directory,
+    'check.workspace',
+    '{"version":1,"projects":["main.fpasproj","check-passing.fpasproj"]}'
+  );
+  const Passing: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--progress', 'off', 'check.workspace'],
+    0
+  );
+  Assert.Equal('', Passing.Output);
+  Assert.Equal('', Passing.Diagnostic);
+  discard CheckedDocument(
+    Harness.Compiler(Work.Directory, ['check', '--json', 'check.workspace'], 0),
+    0
+  );
+
+  Harness.Write(
+    Work.Directory, 'check-later.fpasproj',
+    '{"version":1,"kind":"program","name":"check-later","entry":"missing-workspace-entry.fpas"}'
+  );
+  Harness.Write(
+    Work.Directory, 'check-first-error.workspace',
+    '{"version":1,"projects":["main.fpasproj","check-tests.fpasproj","check-later.fpasproj"]}'
+  );
+  const Failed: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'check-first-error.workspace'],
+    1
+  );
+  Harness.ExpectText(
+    Failed.Diagnostic, [
+      'check-effect.fpas:', 'Parallel initializer Value has a forbidden effect',
+      'Cannot read program source', 'missing-workspace-entry.fpas'
+    ]
+  );
+  const Document: Json.JsonDocument := CheckedDocument(
+    Harness.Compiler(
+      Work.Directory,
+      ['check', '--json', 'check-first-error.workspace'], 1
+    ), 2
+  );
+  Assert.Equal(
+    Harness.Join(Work.Directory, 'check-effect.fpas'),
+    TextField(Document, FirstDiagnostic(Document), 'file')
+  );
+  const Limited: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', '--max-diagnostics=1', 'check-first-error.workspace'], 1
+  );
+  discard CheckedDocument(Limited, 1);
+  Harness.ExpectText(
+    Limited.Output,
+    [
+      '"project":' + Harness.JsonPath(
+        Work.Directory,
+        'check-later.fpasproj'
+      ) + ',"status":"failed"',
+      '"limitReached":true'
+    ]
+  );
+  Harness.Write(
+    Work.Directory,
+    'missing-workspace-entry.fpas',
+    'program Later; begin null; end; end program;'
+  );
+  const Repaired: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'check-first-error.workspace'], 1
+  );
+  discard CheckedDocument(Repaired, 1);
+  Assert.ContainsText(
+    '"project":' + Harness.JsonPath(
+      Work.Directory,
+      'check-later.fpasproj'
+    ) + ',"status":"ok","source":"checked"',
+    Repaired.Output
+  );
+  ExpectAbsent(Work.Directory, 'check-workspace-output');
+  ExpectAbsent(Work.Directory, 'check-output');
+  ExpectAbsent(Work.Directory, 'main.elf');
+end procedure;
+
+@Test.Fact
+procedure CheckJsonKeepsTheDiagnosticCode();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'check-global.fpas',
+    'program CheckGlobal;'#10'const Early: int64 := ReadLater();'#10'const Later: int64 := 1;'#10 +
+    'function ReadLater(): int64;'#10'begin return Later; end function;'#10'begin end; end program;'#10
+  );
+  const Document: Json.JsonDocument := CheckedDocument(
+    Harness.Compiler(
+      Work.Directory,
+      ['check', '--json', 'check-global.fpas'], 1
+    ), 1
+  );
+  const Problem: int64 := FirstDiagnostic(Document);
+  Assert.Equal('FP3041', TextField(Document, Problem, 'code'));
+  Assert.Equal(
+    'Global initializer Early depends on an uninitialized global Later',
+    TextField(Document, Problem, 'message')
+  );
+end procedure;
+
+@Test.Fact
+procedure CheckJsonUsesAUtf8ByteColumn();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'check-location.fpas',
+    'program CheckLocation;'#10'begin'#10'  const Name: string := ''ä''; @'#10'end; end program;'#10
+  );
+  const Document: Json.JsonDocument := CheckedDocument(
+    Harness.Compiler(
+      Work.Directory,
+      ['check', '--json', 'check-location.fpas'], 1
+    ), 1
+  );
+  const Problem: int64 := FirstDiagnostic(Document);
+  Assert.Equal(3, IntField(Document, Problem, 'line'));
+  Assert.Equal(31, IntField(Document, Problem, 'column'));
+end procedure;
+
+@Test.Fact
+procedure CheckJsonPreservesManifestCharacters();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'check-escapes.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","quote\"slash\\newline\n":0}'
+  );
+  const Document: Json.JsonDocument := CheckedDocument(
+    Harness.Compiler(
+      Work.Directory,
+      ['check', '--json', 'check-escapes.fpasproj'], 1
+    ), 1
+  );
+  Assert.Equal(
+    'Unknown project field quote"slash\newline'#10,
+    TextField(Document, FirstDiagnostic(Document), 'message')
+  );
+end procedure;
+
+procedure WriteSuite(Directory: string);
+begin
+  discard File.Copy(
+    Harness.Fixture('std/test/suite.fpas'),
+    Harness.Join(Directory, 'suite.fpas')
+  ).Unwrap();
+  Harness.Write(
+    Directory,
+    'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"sdk-suite","namespaces":["Suite"]}'
+  );
+end procedure;
+
+function TestReport(ResultRow: Harness.Execution): Json.JsonDocument;
+begin
+  Assert.Equal('', ResultRow.Diagnostic);
+  ExpectOneLine(ResultRow.Output);
+  const Document: Json.JsonDocument := DocumentOf(ResultRow.Output);
+  Assert.Equal(1, IntField(Document, Document.Root, 'version'));
+  return Document;
+end function;
+
+@Test.Fact
+procedure TestListDiscoversEveryRow();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteSuite(Work.Directory);
+  const Document: Json.JsonDocument := TestReport(
+    Harness.Compiler(Work.Directory, ['test', '--list', '--json', 'suite.fpasproj'], 0)
+  );
+  Assert.Equal(8, Items(Document, Document.Root, 'tests').Length());
+  const Named: Json.JsonDocument := TestReport(
+    Harness.Compiler(
+      Work.Directory,
+      ['test', '--list', '--filter', 'ReportsCallableValues', '--json', 'suite.fpasproj'],
+      0
+    )
+  );
+  const Row: int64 := Items(Named, Named.Root, 'tests')[0];
+  Assert.Equal('Callable values', TextField(Named, Row, 'name'));
+  Assert.Equal('Reports the type of a callable', TextField(Named, Row, 'comment'));
+end procedure;
+
+@Test.Fact
+procedure RunsCasesFromATheoryProvider();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteSuite(Work.Directory);
+  const Document: Json.JsonDocument := TestReport(
+    Harness.Compiler(
+      Work.Directory,
+      ['test', '--filter', 'ProviderCases', '--json', 'suite.fpasproj'], 0
+    )
+  );
+  Assert.Equal(2, IntField(Document, Document.Root, 'passed'));
+  Assert.Equal(0, IntField(Document, Document.Root, 'failed'));
+  const First: int64 := Items(Document, Document.Root, 'tests')[0];
+  Assert.Equal('Generated cases(sum)', TextField(Document, First, 'name'));
+end procedure;
+
+function FailedCase(Document: Json.JsonDocument): int64;
+begin
+  var Found: int64 := -1;
+  for Index: int64 in Items(Document, Document.Root, 'tests') do
+    if TextField(Document, Index, 'status') = 'failed' then
+      if Found >= 0 then
+        panic('Expected one failed test');
+      end if;
+
+      Found := Index;
+    end if;
+  end for;
+
+  if Found < 0 then
+    panic('Expected a failed test');
+  end if;
+
+  return Found;
+end function;
+
+@Test.Fact
+procedure TestReportIncludesFailureAndStreams();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteSuite(Work.Directory);
+  const Selection: array of string := [
+    '--filter',
+    'AddReturnsExpected',
+    '--json',
+    'suite.fpasproj'
+  ];
+  for Arguments: array of string in [
+    ['test'] + Selection,
+    ['test', '--no-build', '--verbose'] + Selection
+  ] do
+    const Document: Json.JsonDocument := TestReport(Harness.Compiler(Work.Directory, Arguments, 1));
+    Assert.Equal(3, Items(Document, Document.Root, 'tests').Length());
+    Assert.Equal(2, IntField(Document, Document.Root, 'passed'));
+    Assert.Equal(1, IntField(Document, Document.Root, 'failed'));
+
+    const Failed: int64 := FailedCase(Document);
+    Assert.Equal(Harness.Join(Work.Directory, 'suite.fpas'), TextField(Document, Failed, 'file'));
+    Assert.Equal(1, IntField(Document, Failed, 'exitCode'));
+    Assert.Equal('calculating sum'#10, TextField(Document, Failed, 'stdout'));
+    const Assertion: int64 := Field(Document, Failed, 'assertion');
+    Assert.Equal(
+      Harness.Join(Work.Directory, 'suite.fpas'),
+      TextField(Document, Assertion, 'file')
+    );
+    Assert.Equal(74, IntField(Document, Assertion, 'line'));
+    Assert.Equal(
+      '  Assert.Equal(Expected, Left + Right);',
+      TextField(Document, Assertion, 'source')
+    );
+    Assert.Equal('0', TextField(Document, Assertion, 'expected'));
+    Assert.Equal('-1', TextField(Document, Assertion, 'actual'));
+    const Captured: string := TextField(Document, Failed, 'stderr');
+    if '--verbose' in Arguments then
+      Assert.StartsWith('guest diagnostic'#10'FPAS stack trace:'#10, Captured);
+      Assert.ContainsText('at Suite.AddReturnsExpected (suite.fpas:74)', Captured);
+    else
+      Assert.Equal('guest diagnostic'#10, Captured);
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure TestTimeoutIsReported();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteSuite(Work.Directory);
+  const ResultRow: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--filter', 'WaitsForever', '--timeout-ms', '100', 'suite.fpasproj'],
+    1
+  );
+  Harness.ExpectText(ResultRow.Output, ['0 passed, 1 failed']);
+  Harness.ExpectText(ResultRow.Diagnostic, ['Test exceeded its time limit']);
+end procedure;
+
+@Test.Fact
+procedure TestReportIncludesCallableAssertionFailure();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteSuite(Work.Directory);
+  const Document: Json.JsonDocument := TestReport(
+    Harness.Compiler(
+      Work.Directory,
+      ['test', '--filter', 'ReportsCallableValues', '--json', 'suite.fpasproj'], 1
+    )
+  );
+  const Failed: int64 := FailedCase(Document);
+  Assert.Equal('Callable values', TextField(Document, Failed, 'name'));
+  Assert.Equal(1, IntField(Document, Failed, 'exitCode'));
+  const Assertion: int64 := Field(Document, Failed, 'assertion');
+  Assert.Equal('Value does not satisfy the predicate', TextField(Document, Assertion, 'message'));
+  Assert.Equal(93, IntField(Document, Assertion, 'line'));
+  Assert.Equal('', TextField(Document, Failed, 'stderr'));
+end procedure;
+
+@Test.Fact
+procedure TestRunRemovesItsTemporaryDirectory();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteSuite(Work.Directory);
+  const ResultRow: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--filter', 'AssertionFamilies', 'suite.fpasproj'],
+    0
+  );
+  Harness.ExpectText(ResultRow.Output, ['1 passed, 0 failed']);
+  Assert.Equal('', ResultRow.Diagnostic);
+  for Name: string in Dir.List(Work.Directory).Unwrap() do
+    Assert.IsFalse('.fpas-test-' in Name);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure TestProjectRejectsMismatchedInlineData();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'baddata.fpas',
+    'unit BadData;'#10'uses Std.Test as Test;'#10'@Test.Theory'#10'@Test.InlineData(''wrong'')'#10 +
+    'procedure TakesInteger(Value: int64);'#10'begin null; end procedure;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory,
+    'bad-data.fpasproj',
+    '{"version":1,"kind":"tests","name":"bad-data","namespaces":["BadData"]}'
+  );
+  const ResultRow: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'bad-data.fpasproj'],
+    1
+  );
+  Harness.ExpectText(ResultRow.Diagnostic, ['baddata.fpas:4:', 'Argument has a different type']);
+end procedure;
+
+@Test.Fact
+procedure CompilerPreservesAnExistingOutput();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProgram(Work.Directory);
+  discard Harness.Compiler(Work.Directory, ['build', 'main.fpas', 'out.elf'], 0);
+  const ProgramPath: string := Harness.Join(Work.Directory, 'out.elf');
+  const Original: array of uint8 := File.ReadBytes(ProgramPath).Unwrap();
+  const Repeated: Json.JsonDocument := CheckedDocument(
+    Harness.Compiler(
+      Work.Directory,
+      ['build', '--json', 'main.fpas', 'out.elf'], 0
+    ), 0
+  );
+  Assert.Equal(
+    'reused',
+    TextField(Repeated, Items(Repeated, Repeated.Root, 'targets')[0], 'status')
+  );
+  Assert.Equal(Original, File.ReadBytes(ProgramPath).Unwrap());
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Main; begin panic(''changed''); end; end program;'#10
+  );
+  const Changed: Json.JsonDocument := CheckedDocument(
+    Harness.Compiler(
+      Work.Directory,
+      ['build', '--json', 'main.fpas', 'out.elf'], 0
+    ), 0
+  );
+  Assert.Equal('built', TextField(Changed, Items(Changed, Changed.Root, 'targets')[0], 'status'));
+  Assert.IsFalse(Original = File.ReadBytes(ProgramPath).Unwrap());
+
+  Harness.Write(Work.Directory, 'note.elf', 'unchanged');
+  const Direct: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'main.fpas', 'note.elf'],
+    1
+  );
+  Harness.ExpectText(Direct.Diagnostic, ['FPAS cannot verify']);
+  const Project: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'main.fpasproj', 'note.elf'],
+    1
+  );
+  Harness.ExpectText(Project.Diagnostic, ['FPAS cannot verify']);
+  Assert.Equal('unchanged', File.ReadText(Harness.Join(Work.Directory, 'note.elf')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure DuplicateWorkspaceOutputWritesNothing();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProgram(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'same-output.fpasproj',
+    '{"version":1,"kind":"program","name":"app","entry":"main.fpas"}'
+  );
+  Harness.Write(
+    Work.Directory, 'duplicate-outputs.workspace',
+    '{"version":1,"projects":["main.fpasproj","same-output.fpasproj"]}'
+  );
+  discard Dir.Create(Harness.Join(Work.Directory, 'duplicate-outputs')).Unwrap();
+  const Output: string := if Process.Platform() = 'windows' then
+    'app.exe'
+  else
+    'app'
+  end if;
+
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'duplicate-outputs.workspace', 'duplicate-outputs'],
+    1
+  );
+  Harness.ExpectText(Built.Diagnostic, ['Duplicate workspace output duplicate-outputs/' + Output]);
+  const Document: Json.JsonDocument := CheckedDocument(
+    Harness.Compiler(
+      Work.Directory,
+      ['check', '--json', 'duplicate-outputs.workspace'], 1
+    ), 1
+  );
+  const Problem: int64 := FirstDiagnostic(Document);
+  Assert.Equal('Duplicate workspace output ' + Output, TextField(Document, Problem, 'message'));
+  Assert.Equal(
+    Harness.Join(Work.Directory, 'duplicate-outputs.workspace'),
+    TextField(Document, Problem, 'file')
+  );
+  ExpectAbsent(Work.Directory, 'duplicate-outputs/' + Output);
+  ExpectAbsent(Work.Directory, Output);
+end procedure;
+
+@Test.Fact
+procedure MissingSourceWritesNothing();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ResultRow: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'missing.fpas', 'invalid.elf'],
+    1
+  );
+  Harness.ExpectText(ResultRow.Diagnostic, ['Cannot read program source']);
+  ExpectAbsent(Work.Directory, 'invalid.elf');
+end procedure;
+
+@Test.Fact
+procedure FractionalProjectVersionIsRejected();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'fractional-version.fpasproj', '{'#10'  "version": 1e0'#10'}');
+  const ResultRow: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'fractional-version.fpasproj'],
+    1
+  );
+  Harness.ExpectText(
+    ResultRow.Diagnostic,
+    ['fractional-version.fpasproj:2:14:', 'Expected a JSON integer for version']
+  );
+end procedure;
+
+@Test.Fact
+procedure ProjectFileDoesNotShadowTheStandardLibrary();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.CreateAll(Harness.Join(Work.Directory, 'std/process')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'std/process/commandline.fpas',
+    'This project-local file must never resolve as Std.Process.CommandLine.'#10
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program UsesCommandLine;'#10'uses Std.Process.CommandLine as Cli;'#10 +
+    'begin'#10'  const App: Cli.Application := Cli.Application(Root := Cli.Command(Name := ''usescommandline''));'#10 +
+    '  case Cli.Parse(App, []) of'#10'    when Ok(_): null;'#10'    when Error(_): panic(''parse failed'');'#10 +
+    '  end case;'#10'end;'#10'end program;'#10
+  );
+  const ResultRow: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 0);
+  Assert.Equal('', ResultRow.Output);
+  Assert.Equal('', ResultRow.Diagnostic);
+end procedure;
+
+end unit;
+

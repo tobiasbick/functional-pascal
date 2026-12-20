@@ -1,0 +1,213 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#rule-engine)
+
+unit Compiler.Analysis.Lint.Sources;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Analysis.Lint.Model as Lint;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Paths;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+uses Compiler.Workspace.ProjectModel as Projects;
+uses Compiler.Workspace.Store as Workspace;
+
+// Source layout and syntax failures in manifest discovery order.
+public type Report = record
+  // Sources and their effective owners.
+  public Sources: dict of string to Lint.Source := [:];
+  // Recoverable parse diagnostics.
+  public Problems: array of Diagnostics.Diagnostic := [];
+end record;
+
+function Site(Source: Pool.SyntaxFile; At: int64; Past: int64): Query.Span;
+begin
+  return Query.Span(
+    FilePath := Source.Document.Path,
+    Bytes := Source.Document.Text,
+    StartByte := At,
+    EndByte := Past
+  );
+end function;
+
+procedure NoteUse(
+  var Summary: Lint.Source;
+  Parsed: Pool.SyntaxFile;
+  Alias: string;
+  Node: Nodes.Node
+);
+begin
+  if not (Alias in Summary.Aliases) then
+    return;
+  end if;
+
+  if (Alias in Summary.Used) and (Summary.Used[Alias].StartByte <= Node.NameStart) then
+    return;
+  end if;
+
+  Summary.Used[Alias] := Site(Parsed, Node.NameStart, Node.NamePast);
+end procedure;
+
+procedure QualifiedUse(var Summary: Lint.Source; Parsed: Pool.SyntaxFile; Node: Nodes.Node);
+begin
+  const Bytes: array of uint8 := Node.Name.ToUtf8Bytes();
+  for At: int64 := 0 to Bytes.Length() - 1 do
+    if Bytes[At] = 46 then
+      NoteUse(var Summary, Parsed, Text.Decode(Bytes, 0, At), Node);
+      return;
+    end if;
+  end for;
+end procedure;
+
+procedure Observe(
+  var Summary: Lint.Source;
+  var Controls: ArrayList.Buffer of Lint.ControlSite;
+  Parsed: Pool.SyntaxFile;
+  Node: Nodes.Node
+);
+begin
+  if Node.Tag = Nodes.Kind.Member then
+    const Base: Nodes.Node := Pool.Read(Parsed.Tree, Node.FirstChild);
+    if Base.Tag = Nodes.Kind.Name then
+      NoteUse(var Summary, Parsed, Base.Name, Base);
+    end if;
+  elsif Node.Tag in [Nodes.Kind.NamedType, Nodes.Kind.Annotation, Nodes.Kind.NamePattern] then
+    QualifiedUse(var Summary, Parsed, Node);
+  end if;
+
+  if Node.Depth > 0 then
+    const Width: int64 := if Node.Tag = Nodes.Kind.ForStmt then
+      3
+    else
+      Node.NamePast - Node.StartByte
+    end if;
+    ArrayList.Append(
+      var Controls, Lint.ControlSite(
+        Site := Site(Parsed, Node.StartByte, Node.StartByte + Width),
+        Depth := Node.Depth
+      )
+    );
+  end if;
+end procedure;
+
+function Describe(Parsed: Pool.SyntaxFile; Project: Projects.ProjectSpec): Lint.Source;
+begin
+  const Heading: Pool.Header := Parsed.Heading;
+  var Summary: Lint.Source := Lint.Source(
+    Project := Project.Path, TestOnly := Project.Kind = Projects.ProjectKind.Tests,
+    Header := Site(Parsed, Heading.Range.StartByte, Heading.Range.EndByte),
+    UnitName := if Heading.Kind = Nodes.FileKind.UnitFile then
+      Heading.Name
+    else
+      ''
+    end if
+  );
+  for Imported: Nodes.UsesItem in Heading.UsesItems do
+    if Imported.Implicit then
+      continue;
+    end if;
+
+    Summary.Imports[Imported.Alias] := Imported.UnitName;
+    Summary.Aliases[Imported.Alias] := Site(
+      Parsed,
+      Imported.AliasSpan.StartByte,
+      Imported.AliasSpan.EndByte
+    );
+  end for;
+  var Controls: ArrayList.Buffer of Lint.ControlSite := ArrayList.Empty();
+  for Id: int64 := 0 to Parsed.Tree.Count - 1 do
+    Observe(var Summary, var Controls, Parsed, Pool.Read(Parsed.Tree, Id));
+  end for;
+
+  Summary.Controls := ArrayList.Finish(Controls);
+  return Summary;
+end function;
+
+procedure Include(
+  var SourcesMap: Maps.Table of (string, Lint.Source);
+  var Problems: ArrayList.Buffer of Diagnostics.Diagnostic;
+  var State: Workspace.Snapshot;
+  Path: string;
+  Project: Projects.ProjectSpec
+);
+begin
+  case Workspace.Parse(var State, Path) of
+    when Some(const Parsed: Pool.SyntaxFile):
+      case Parsed.Document.Failure of
+        when Some(const Issue: Diagnostics.Diagnostic):
+          ArrayList.Append(var Problems, Issue);
+        when None:
+          null;
+      end case;
+
+      for Issue: Diagnostics.Diagnostic in Parsed.ParseDiagnostics do
+        ArrayList.Append(var Problems, Issue);
+      end for;
+
+      Maps.Set(var SourcesMap, Path, Describe(Parsed, Project));
+    when None:
+      ArrayList.Append(
+        var Problems, Diagnostics.Diagnostic(
+          Code := Codes.Manifest,
+          Phase := 'project',
+          Source := Diagnostics.Location(FilePath := Path),
+          Message := 'Cannot read source file ' + Path
+        )
+      );
+  end case;
+end procedure;
+
+// Derive source facts from the invocation's syntax trees and select the first production owner.
+public function Collect(var State: Workspace.Snapshot): Report;
+begin
+  var SourcesMap: Maps.Table of (string, Lint.Source) := Maps.Empty(Maps.HashText);
+  var Problems: ArrayList.Buffer of Diagnostics.Diagnostic := ArrayList.Empty();
+  var Owners: Maps.Table of (string, string) := Maps.Empty(Maps.HashText);
+  for Project: Projects.ProjectSpec in State.Projects do
+    const Entries: array of string := if Project.Entry = '' then
+      Project.Entries
+    else
+      Project.Entries + [Project.Entry]
+    end if;
+    for Path: string in Project.Files + Project.InternalFiles + Entries do
+      Inputs.OnPulse();
+      if not (Path in Entries) and Workspace.IsProgram(var State, Path) then
+        continue;
+      end if;
+
+      const Key: string := Paths.Key(Path);
+      case Maps.TryGet(Owners, Key) of
+        when Some(const Previous: string):
+          if Project.Kind <> Projects.ProjectKind.Tests then
+            case Maps.TryGet(SourcesMap, Previous) of
+              when Some(const Found: Lint.Source) if Found.TestOnly:
+                var Updated: Lint.Source := Found;
+                Updated.Project := Project.Path;
+                Updated.TestOnly := false;
+                Maps.Set(var SourcesMap, Previous, Updated);
+              when Some(_), None:
+                null;
+            end case;
+          end if;
+        when None:
+          Maps.Set(var Owners, Key, Path);
+          Inputs.OnSource(Path);
+          Include(var SourcesMap, var Problems, var State, Path, Project);
+      end case;
+    end for;
+  end for;
+  var SourcesDict: dict of string to Lint.Source := [:];
+  for Row: Maps.Entry of (string, Lint.Source) in Maps.Entries(SourcesMap) do
+    SourcesDict[Row.Key] := Row.Value;
+  end for;
+
+  return Report(Sources := SourcesDict, Problems := ArrayList.Finish(Problems));
+end function;
+
+end unit;
+

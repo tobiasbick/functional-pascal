@@ -1,0 +1,281 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#syntax)
+
+unit Compiler.Syntax.Nodes;
+
+// A half-open range in the original UTF-8 source.
+public type Span = record
+  // First byte in the range.
+  public StartByte: int64;
+  // First byte after the range.
+  public EndByte: int64;
+end record;
+
+// The two supported source file headings.
+public type FileKind = enum
+  InvalidFile;
+  UnitFile;
+  ProgramFile;
+end enum;
+
+// One qualified unit name and its local name in a uses clause.
+public type UsesItem = record
+  // Compiler-provided dependencies have no uses clause to edit.
+  public Implicit: boolean := false;
+  // unit name and alias.
+  public UnitName: string;
+  public Alias: string;
+  public UnitSpan: Span;
+  // Range of the alias and range of the complete uses item.
+  public AliasSpan: Span;
+  public Range: Span;
+end record;
+
+// The syntax category of a node. The parser preserves the source form and child order.
+public type Kind = enum
+  Invalid;
+  ConstDecl;
+  VarDecl;
+  TypeAlias;
+  DistinctType;
+  SubrangeType;
+  OpaqueType;
+  RecordType;
+  EnumType;
+  ErrorType;
+  AnnotationType;
+  Routine;
+  Method;
+  CLibrary;
+  LibraryFiles;
+  CImport;
+  Field;
+  Variant;
+  Parameter;
+  TypeParameter;
+  Annotation;
+  Precondition;
+  Postcondition;
+  NamedType;
+  ArrayType;
+  DictType;
+  OptionType;
+  ResultType;
+  PointerType;
+  CallableType;
+  Block;
+  ConstStmt;
+  VarStmt;
+  UsingStmt;
+  Assign;
+  Access;
+  ReturnStmt;
+  DiscardStmt;
+  PanicStmt;
+  NullStmt;
+  BreakStmt;
+  ContinueStmt;
+  ParallelStmt;
+  IfStmt;
+  CaseStmt;
+  ForStmt;
+  WhileStmt;
+  RepeatStmt;
+  Branch;
+  Arm;
+  Name;
+  Literal;
+  Group;
+  Unary;
+  Binary;
+  Call;
+  Member;
+  Index;
+  Slice;
+  NamedArg;
+  VarArg;
+  ArrayValue;
+  DictValue;
+  Pair;
+  Update;
+  FieldInit;
+  IfExpr;
+  CaseExpr;
+  Closure;
+  IsExpr;
+  NamePattern;
+  LiteralPattern;
+  BindPattern;
+  IgnorePattern;
+  ValuePattern;
+  RangePattern;
+  FieldPattern;
+  CastValue;
+  Variadic;
+  ConstraintType;
+  Conformance;
+end enum;
+
+// A flat tree node. -1 denotes an absent child or sibling link.
+public type Node = record
+  // Syntax category and complete source range.
+  public Tag: Kind;
+  public StartByte: int64;
+  public EndByte: int64;
+  // The name, or an operator or modifier for unnamed nodes.
+  public Name: string := '';
+  // Range of the first identifier or operator if present.
+  public NameStart: int64 := -1;
+  public NamePast: int64 := -1;
+  // End of a routine, closure, or annotation heading, or -1 for other nodes.
+  public SignaturePast: int64 := -1;
+  // Whether the declaration uses the public modifier.
+  public Exported: boolean := false;
+  // A contextual modifier such as var, static, release, or downto.
+  public Modifier: string := '';
+  // Control flow nesting depth, or zero for non-control nodes.
+  public Depth: int64 := 0;
+  // Children in source order and the next child of the same parent.
+  public FirstChild: int64 := -1;
+  public LastChild: int64 := -1;
+  public NextSibling: int64 := -1;
+end record;
+
+// Return whether Tag denotes a type expression node.
+public function IsType(Tag: Kind): boolean;
+begin
+  return Tag in [
+    Kind.NamedType,
+    Kind.ArrayType,
+    Kind.DictType,
+    Kind.OptionType,
+    Kind.ResultType,
+    Kind.PointerType,
+    Kind.CallableType
+  ];
+end function;
+
+// Return whether Tag denotes a pattern node.
+public function IsPattern(Tag: Kind): boolean;
+begin
+  return Tag in [
+    Kind.NamePattern,
+    Kind.LiteralPattern,
+    Kind.BindPattern,
+    Kind.IgnorePattern,
+    Kind.ValuePattern,
+    Kind.RangePattern,
+    Kind.FieldPattern
+  ];
+end function;
+
+// All syntax categories in ordinal order matching KindCode.
+public const Kinds: array of Kind := [
+  Kind.Invalid, Kind.ConstDecl, Kind.VarDecl, Kind.TypeAlias, Kind.DistinctType,
+  Kind.SubrangeType, Kind.OpaqueType, Kind.RecordType, Kind.EnumType, Kind.ErrorType,
+  Kind.AnnotationType, Kind.Routine, Kind.Method, Kind.CLibrary, Kind.LibraryFiles,
+  Kind.CImport, Kind.Field, Kind.Variant, Kind.Parameter, Kind.TypeParameter,
+  Kind.Annotation, Kind.Precondition, Kind.Postcondition, Kind.NamedType, Kind.ArrayType,
+  Kind.DictType, Kind.OptionType, Kind.ResultType, Kind.PointerType, Kind.CallableType,
+  Kind.Block, Kind.ConstStmt, Kind.VarStmt, Kind.UsingStmt, Kind.Assign,
+  Kind.Access, Kind.ReturnStmt, Kind.DiscardStmt, Kind.PanicStmt, Kind.NullStmt,
+  Kind.BreakStmt, Kind.ContinueStmt, Kind.ParallelStmt, Kind.IfStmt, Kind.CaseStmt,
+  Kind.ForStmt, Kind.WhileStmt, Kind.RepeatStmt, Kind.Branch, Kind.Arm,
+  Kind.Name, Kind.Literal, Kind.Group, Kind.Unary, Kind.Binary,
+  Kind.Call, Kind.Member, Kind.Index, Kind.Slice, Kind.NamedArg,
+  Kind.VarArg, Kind.ArrayValue, Kind.DictValue, Kind.Pair, Kind.Update,
+  Kind.FieldInit, Kind.IfExpr, Kind.CaseExpr, Kind.Closure, Kind.IsExpr,
+  Kind.NamePattern, Kind.LiteralPattern, Kind.BindPattern, Kind.IgnorePattern,
+  Kind.ValuePattern, Kind.RangePattern, Kind.FieldPattern, Kind.CastValue,
+  Kind.Variadic, Kind.ConstraintType, Kind.Conformance
+];
+
+// Return the zero-based index of Tag in Kinds.
+public function KindCode(Tag: Kind): int64;
+begin
+  return case Tag of
+    when Kind.Invalid: 0;
+    when Kind.ConstDecl: 1;
+    when Kind.VarDecl: 2;
+    when Kind.TypeAlias: 3;
+    when Kind.DistinctType: 4;
+    when Kind.SubrangeType: 5;
+    when Kind.OpaqueType: 6;
+    when Kind.RecordType: 7;
+    when Kind.EnumType: 8;
+    when Kind.ErrorType: 9;
+    when Kind.AnnotationType: 10;
+    when Kind.Routine: 11;
+    when Kind.Method: 12;
+    when Kind.CLibrary: 13;
+    when Kind.LibraryFiles: 14;
+    when Kind.CImport: 15;
+    when Kind.Field: 16;
+    when Kind.Variant: 17;
+    when Kind.Parameter: 18;
+    when Kind.TypeParameter: 19;
+    when Kind.Annotation: 20;
+    when Kind.Precondition: 21;
+    when Kind.Postcondition: 22;
+    when Kind.NamedType: 23;
+    when Kind.ArrayType: 24;
+    when Kind.DictType: 25;
+    when Kind.OptionType: 26;
+    when Kind.ResultType: 27;
+    when Kind.PointerType: 28;
+    when Kind.CallableType: 29;
+    when Kind.Block: 30;
+    when Kind.ConstStmt: 31;
+    when Kind.VarStmt: 32;
+    when Kind.UsingStmt: 33;
+    when Kind.Assign: 34;
+    when Kind.Access: 35;
+    when Kind.ReturnStmt: 36;
+    when Kind.DiscardStmt: 37;
+    when Kind.PanicStmt: 38;
+    when Kind.NullStmt: 39;
+    when Kind.BreakStmt: 40;
+    when Kind.ContinueStmt: 41;
+    when Kind.ParallelStmt: 42;
+    when Kind.IfStmt: 43;
+    when Kind.CaseStmt: 44;
+    when Kind.ForStmt: 45;
+    when Kind.WhileStmt: 46;
+    when Kind.RepeatStmt: 47;
+    when Kind.Branch: 48;
+    when Kind.Arm: 49;
+    when Kind.Name: 50;
+    when Kind.Literal: 51;
+    when Kind.Group: 52;
+    when Kind.Unary: 53;
+    when Kind.Binary: 54;
+    when Kind.Call: 55;
+    when Kind.Member: 56;
+    when Kind.Index: 57;
+    when Kind.Slice: 58;
+    when Kind.NamedArg: 59;
+    when Kind.VarArg: 60;
+    when Kind.ArrayValue: 61;
+    when Kind.DictValue: 62;
+    when Kind.Pair: 63;
+    when Kind.Update: 64;
+    when Kind.FieldInit: 65;
+    when Kind.IfExpr: 66;
+    when Kind.CaseExpr: 67;
+    when Kind.Closure: 68;
+    when Kind.IsExpr: 69;
+    when Kind.NamePattern: 70;
+    when Kind.LiteralPattern: 71;
+    when Kind.BindPattern: 72;
+    when Kind.IgnorePattern: 73;
+    when Kind.ValuePattern: 74;
+    when Kind.RangePattern: 75;
+    when Kind.FieldPattern: 76;
+    when Kind.CastValue: 77;
+    when Kind.Variadic: 78;
+    when Kind.ConstraintType: 79;
+    when Kind.Conformance: 80;
+  end case;
+end function;
+
+end unit;
+

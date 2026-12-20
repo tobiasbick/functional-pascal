@@ -1,0 +1,161 @@
+// [Documentation](../../../docs/app-chrome.md)
+
+unit Pages.Desktop.Update;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Format as F;
+uses Std.Ui.Gui.Desktop as D;
+
+uses Pages.Desktop.State as S;
+
+procedure Documents(var M: S.Model; Selected: int64; Close: int64; Source: int64; Target: int64);
+begin
+  var Remove: int64 := Close;
+  if (Source >= 0) and (Target >= 0) then
+    const Moving: D.Tab := M.Tabs[Source];
+    if Source < Target then
+      for I: int64 := Source to Target - 1 do
+        M.Tabs[I] := M.Tabs[I + 1];
+      end for;
+    else
+      for I: int64 := Source downto Target + 1 do
+        M.Tabs[I] := M.Tabs[I - 1];
+      end for;
+    end if;
+
+    M.Tabs[Target] := Moving;
+    if Close = Source then
+      Remove := Target;
+    elsif (Source < Close) and (Close <= Target) then
+      Remove := Close - 1;
+    elsif (Target <= Close) and (Close < Source) then
+      Remove := Close + 1;
+    end if;
+  end if;
+
+  M.Selected := Selected;
+  const Count: int64 := M.Tabs.Length();
+  if (Remove >= 0) and (Count > 1) then
+    M.Tabs := Arrays.Slice(M.Tabs, 0, Remove) + Arrays.Slice(
+      M.Tabs,
+      Remove + 1,
+      Count - Remove - 1
+    );
+    if (Selected > Remove) or (Selected >= Count - 1) then
+      M.Selected := Selected - 1;
+    end if;
+  end if;
+end procedure;
+
+procedure Invoke(var M: S.Model; Key: string);
+begin
+  case Key of
+    when 'sidebar', 'wrap', 'minimap', 'bold', 'italic', 'underline', 'list':
+      if S.Active(M.Checked, Key) then
+        M.Checked := Arrays.Filter(
+          M.Checked, function(Item: string): boolean begin
+            return Item <> Key;
+          end function
+        );
+      else
+        M.Checked := M.Checked + [Key];
+      end if;
+    when 'spaces':
+      M.Spaces := (M.Spaces + 1) mod 3;
+    when 'encoding':
+      M.Encoding := 1 - M.Encoding;
+    when 'language':
+      M.Language := (M.Language + 1) mod 3;
+    when 'reset':
+      M.Reset := true;
+      for I: int64 := 0 to M.Panels.Length() - 1 do
+        M.Panels[I].Open := true;
+      end for;
+    else
+      for I: int64 := 0 to M.Panels.Length() - 1 do
+        if M.Panels[I].Title = Key then
+          M.Panels[I].Open := not M.Panels[I].Open;
+        end if;
+      end for;
+  end case;
+end procedure;
+
+function Number(Value: int32): string;
+begin
+  return F.Int32(Value, F.Radix.Decimal);
+end function;
+
+// Apply one Change to Current. Preserve inactive editor and panel state.
+public function Update(Current: S.Model; Change: S.Message): S.Model;
+begin
+  var M: S.Model := Current;
+  case Change of
+    when S.Message.Edit(const Event: D.Event):
+      case Event of
+        when D.Event.Invoke(const Key: string):
+          Invoke(var M, Key);
+        when D.Event.Documents(const Selected: int64, const Close: int64, const Source: int64, const Target: int64):
+          Documents(var M, Selected, Close, Source, Target);
+        when D.Event.Panel(const Index: int64, const Open: boolean):
+          M.Panels[Index].Open := Open;
+        when D.Event.Properties(const Groups: array of D.Group):
+          M.Properties := Groups;
+        when D.Event.Flame(_), D.Event.Curve(_), D.Event.Gradient(_), D.Event.Timeline(_, _):
+          null;
+        when D.Event.ClearLog:
+          M.Cleared := true;
+        when D.Event.ResetDone:
+          M.Reset := false;
+      end case;
+    when S.Message.SelectObject(const Key: string):
+      M.Object := Key;
+    when S.Message.Expand(const Index: int64, const Open: boolean):
+      M.Expanded[Index] := Open;
+    when S.Message.SelectAsset(const Key: string):
+      M.Asset := Key;
+    when S.Message.Resize(const Ratio: float32):
+      M.Ratio := Ratio;
+    when S.Message.Request(const Operation: D.Request):
+      M.Pending := Some(Operation);
+    when S.Message.Completed(const ResultValue: D.Reply):
+      if Current.Pending is None then
+        return Current;
+      end if;
+
+      M.Pending := None;
+      case ResultValue of
+        when D.Reply.Placement(const X: int32, const Y: int32, const Width: int32, const Height: int32, const State: int32, const Positioned: boolean):
+          const Mode: string := case State of
+            when 1: 'Maximized';
+            when 2: 'Minimized';
+            else 'Normal';
+          end case;
+          M.Placement := Mode + ', normal size ' + Number(
+            Width
+          ) + ' x ' + Number(Height) + (if Positioned then
+            ' at ' + Number(X) + ', ' + Number(Y)
+          else
+            ' place chosen by the system'
+          end if);
+        when D.Reply.Clipboard(const Value: string):
+          M.Pasted := if Value = '' then
+            'No text pasted'
+          else
+            Value
+          end if;
+        when D.Reply.Unavailable:
+          if Current.Pending is Some(D.Request.ReadPlacement) then
+            M.Placement := 'Placement unavailable';
+          else
+            M.Pasted := 'Clipboard unavailable';
+          end if;
+        when D.Reply.Done:
+          null;
+      end case;
+  end case;
+
+  return M;
+end function;
+
+end unit;
+

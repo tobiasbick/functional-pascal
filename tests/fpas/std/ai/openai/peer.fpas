@@ -1,0 +1,81 @@
+// [Documentation](../../../../../docs/pascal/std/ai/openai.md#verification)
+
+unit Tests.Fpas.Std.Ai.OpenAi.Peer;
+
+uses Std.Ai.OpenAi as Api;
+uses Std.Text.Format as Format;
+
+uses Tests.Fpas.Std.Net.Http.Server as Server;
+
+// Exact unauthenticated request head for a model list under the test API prefix.
+public const Models: string := 'GET /local/v1/models HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10'Connection: close'#13#10'Accept: application/json'#13#10;
+
+// Response head for a close-delimited event stream.
+public const StreamHead: string := 'HTTP/1.1 200 OK'#13#10'Content-Type: text/event-stream'#13#10#13#10;
+
+// The standard request body for a single streaming question.
+public const StreamBody: string := '{"model":"tiny","messages":[{"role":"user","content":"Hi"}],"stream":true}';
+
+// A stream's final event.
+public const Done: string := 'data: [DONE]'#10#10;
+
+// Return the local endpoint with a path prefix at Port.
+public function Client(Port: uint16): Api.Client;
+requires Port <> 0;
+ensures (Endpoint: Api.Client): Endpoint.ApiKey = None;
+begin
+  return Api.Client(BaseUrl := Server.Url(Port, '/local/v1'));
+end function;
+
+// Return the standard chat input for the protocol fixtures.
+public function Question(): Api.ChatRequest;
+ensures (Input: Api.ChatRequest): Input.Messages.Length() = 1;
+begin
+  return Api.ChatRequest(Model := 'tiny', Messages := [Api.Message.User('Hi')]);
+end function;
+
+function Size(Text: string): string;
+begin
+  return Format.Int64(Text.ToUtf8Bytes().Length(), Format.Radix.Decimal);
+end function;
+
+// Build the expected POST request to Path with Body, selecting SSE for Streaming responses.
+public function Post(Path: string; Body: string; Streaming: boolean): string;
+requires (Path <> '') and (Body <> '');
+ensures (Wire: string): Wire.Length() > Body.Length();
+begin
+  const Accept: string := if Streaming then
+    'text/event-stream'
+  else
+    'application/json'
+  end if;
+  return 'POST /local/v1/' + Path + ' HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10 +
+    'Connection: close'#13#10'Accept: ' + Accept + #13#10'Content-Type: application/json'#13#10 +
+    'Content-Length: ' + Size(Body) + #13#10#13#10 + Body;
+end function;
+
+// Return a fixed-length JSON reply for the exact Expected request and response Body.
+public function Reply(Expected: string; Body: string): Server.Step;
+requires Expected <> '';
+ensures (Step: Server.Step): Step.Expected = Expected;
+begin
+  return Server.Step(
+    Expected := Expected, Parts := [
+      'HTTP/1.1 200 OK'#13#10'Content-Type: application/json'#13#10'Content-Length: ' + Size(Body) +
+      #13#10#13#10 + Body
+    ]
+  );
+end function;
+
+// Return one close-delimited stream of Events for the standard chat request.
+public function Stream(Events: string): Server.Step;
+ensures (Step: Server.Step): Step.Parts.Length() = 1;
+begin
+  return Server.Step(
+    Expected := Post('chat/completions', StreamBody, true),
+    Parts := [StreamHead + Events]
+  );
+end function;
+
+end unit;
+

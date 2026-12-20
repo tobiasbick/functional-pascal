@@ -1,0 +1,260 @@
+// [Documentation](../README.md#tests)
+
+unit Tests.NavigationModel;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Canvas as Board;
+uses Std.Ui.Gui.Creative as Art;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Instruments as Ins;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Mvu as Mvu;
+
+uses App.State as Model;
+uses App.Update as AppUpdate;
+uses App.View as Scene;
+uses Pages.Actions.State as Actions;
+uses Pages.Canvas.State as CanvasState;
+uses Pages.Creative.State as CreativeState;
+uses Pages.Inputs.State as InputsState;
+uses Pages.Selection.State as SelectionState;
+uses Shared.Catalog as Pages;
+uses Tests.NavigationCatalog as Catalog;
+
+@Test.Fact
+procedure OverviewSharesTheProfileAndSummaryAcrossPages();
+begin
+  var S: Model.State := Model.State();
+  S := AppUpdate.Update(S, Model.Message.Edit(InputsState.Message.Name('Sam'))).Model;
+  S := AppUpdate.Update(S, Model.Message.Edit(InputsState.Message.Email('sam@example.com'))).Model;
+  S := AppUpdate.Update(S, Model.Message.Choose(SelectionState.Message.Summary(true))).Model;
+  S := AppUpdate.Update(S, Model.Message.SelectPage(3)).Model;
+  S := AppUpdate.Update(S, Model.Message.Choose(SelectionState.Message.Check(2, false))).Model;
+  Assert.IsTrue(S.Choices.Checks[2]);
+  S := AppUpdate.Update(S, Model.Message.SelectPage(2)).Model;
+  Assert.Equal('Sam', S.Fields.Name);
+  S := AppUpdate.Update(S, Model.Message.SelectPage(0)).Model;
+  Assert.Equal('sam@example.com', S.Fields.Email);
+  Assert.IsTrue(S.Choices.Checks[2]);
+end procedure;
+
+@Test.Fact
+procedure CanvasMaintainsConnectionsAndIndependentCameras();
+begin
+  var State: Model.State := Model.State(Page := 28);
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Canvas(
+      CanvasState.Message.Design(
+        'board-trip',
+        Art.Event.Canvas(Board.Event.Create(1, 300.0, 240.0))
+      )
+    )
+  ).Model;
+  Assert.Equal(6, State.Drawing.Plan.Cards.Length());
+  Assert.Equal(5, State.Drawing.Plan.Lines.Length());
+  Assert.IsTrue(State.Drawing.Plan.Cards[5].Tone = F.Tone.Info);
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Canvas(
+      CanvasState.Message.Design('board-trip', Art.Event.Canvas(Board.Event.Named(5, 'Train')))
+    )
+  ).Model;
+  Assert.Equal('Train', State.Drawing.Plan.Lines[4].Label);
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Canvas(
+      CanvasState.Message.Design('board-trip', Art.Event.Canvas(Board.Event.DeleteCard(1)))
+    )
+  ).Model;
+  Assert.Equal(3, State.Drawing.Plan.Lines.Length());
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Canvas(
+      CanvasState.Message.Design(
+        'board-trip',
+        Art.Event.Canvas(Board.Event.Moved(Board.Camera(Zoom := 2.0)))
+      )
+    )
+  ).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(0)).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(28)).Model;
+  Assert.IsTrue(State.Drawing.Board.Zoom = 2.0);
+  Assert.IsTrue(State.Drawing.Graph.Zoom = 1.0);
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Canvas(
+      CanvasState.Message.Design('board-trip', Art.Event.Canvas(Board.Event.DeleteCard(2)))
+    )
+  ).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Canvas(
+      CanvasState.Message.Design('reset', Art.Event.Canvas(Board.Event.Action(0, 0, 0)))
+    )
+  ).Model;
+  Assert.Equal(5, State.Drawing.Plan.Cards.Length());
+  Assert.Equal('Packing', State.Drawing.Plan.Cards[2].Title);
+  Assert.Equal(4, State.Drawing.Plan.Lines.Length());
+end procedure;
+
+@Test.Fact
+procedure CreativeControlsRetainSettingsAndRestoreTags();
+begin
+  var State: Model.State := Model.State(Page := 27);
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Creative(CreativeState.Message.Design('Pending', Art.Event.Removed))
+  ).Model;
+  Assert.IsTrue(State.StudioState.Gone[0]);
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Creative(CreativeState.Message.Design('restore', Art.Event.Removed))
+  ).Model;
+  Assert.IsTrue(not State.StudioState.Gone[0]);
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Creative(CreativeState.Message.Design('Save as', Art.Event.Chosen(1, true)))
+  ).Model;
+  State := AppUpdate.Update(
+    State,
+    Model.Message.Creative(CreativeState.Message.Design('Save as', Art.Event.Chosen(2, false)))
+  ).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(0)).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(27)).Model;
+  Assert.Equal(1, cast State.StudioState.Saved as int64);
+  Assert.Equal(2, cast State.StudioState.FileType as int64);
+end procedure;
+
+@Test.Fact
+procedure InstrumentsKeepSortedQuarterHoursAcrossPages();
+begin
+  var State: Model.State := Model.State();
+  const Add: Model.Message := Model.Message.Coffee(Ins.Event.Activated(0, 9.17, 0.0));
+  State := AppUpdate.Update(State, Add).Model;
+  Assert.Equal([8.0, 9.25, 10.75, 12.25], State.Cups.Times);
+  Assert.Equal(1, cast State.Cups.Selected as int64);
+  for K: int64 := 1 to 5 do
+    State := AppUpdate.Update(State, Add).Model;
+  end for;
+
+  Assert.Equal(8, State.Cups.Times.Length());
+  State := AppUpdate.Update(State, Model.Message.SelectPage(1)).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(26)).Model;
+  Assert.Equal(8, State.Cups.Times.Length());
+  State := AppUpdate.Update(State, Model.Message.Coffee(Ins.Event.Edited(Ins.Timeline()))).Model;
+  Assert.Equal(0, State.Cups.Times.Length());
+end procedure;
+
+@Test.Fact
+procedure AllDestinationsMatchTheReferenceCatalog();
+begin
+  Assert.Equal(Catalog.Items.Length(), Pages.Items.Length());
+  Assert.Equal(Catalog.Extended, Pages.Extended);
+  for Index: int64 := 0 to Catalog.Items.Length() - 1 do
+    Assert.Equal(Catalog.Items[Index].Caption, Pages.Items[Index].Caption);
+    Assert.Equal(Catalog.Items[Index].Icon, Pages.Items[Index].Icon);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure AllDestinationsCloseTheDrawerAndResetScroll();
+begin
+  for Index: int64 := 0 to Pages.Items.Length() - 1 do
+    const Initial: Model.State := Model.State(Drawer := true);
+    const Updated: Model.Transition := AppUpdate.Update(Initial, Model.Message.SelectPage(Index));
+    Assert.Equal(Index, Updated.Model.Page);
+    Assert.IsFalse(Updated.Model.Drawer);
+    Assert.Equal(1, Updated.Commands.Length());
+    Assert.IsTrue(
+      Updated.Commands[
+        0
+      ] is
+      Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Scroll(Mvu.ScrollRequest.To('main', _))))
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DockingClosesTheDrawerAndASecondResizeLeavesItClosed();
+begin
+  const Initial: Model.State := Model.State(Drawer := true, Page := 10);
+  const Narrow: Model.Message := Model.Message.ViewportChanged(
+    Events.Viewport(Width := 759.0, Height := 480.0)
+  );
+  const Wide: Model.Message := Model.Message.ViewportChanged(
+    Events.Viewport(Width := 760.0, Height := 480.0)
+  );
+  Assert.IsTrue(AppUpdate.Update(Initial, Narrow).Model.Drawer);
+  const Docked: Model.State := AppUpdate.Update(Initial, Wide).Model;
+  Assert.IsFalse(Docked.Drawer);
+  Assert.Equal(10, Docked.Page);
+  Assert.IsFalse(AppUpdate.Update(Docked, Narrow).Model.Drawer);
+end procedure;
+
+@Test.Fact
+procedure PaletteCommandsRouteAndChangeAppearance();
+begin
+  const Initial: Model.State := Model.State(Palette := true);
+  const Charts: Model.Transition := AppUpdate.Update(Initial, Model.Message.ChooseCommand(3));
+  Assert.Equal(8, Charts.Model.Page);
+  Assert.IsFalse(Charts.Model.Palette);
+  Assert.Equal(
+    Nav.Theme.Dark,
+    AppUpdate.Update(Initial, Model.Message.ChooseCommand(4)).Model.Theme
+  );
+  Assert.Equal(
+    Nav.Accent.Violet,
+    AppUpdate.Update(Initial, Model.Message.ChooseCommand(5)).Model.Accent
+  );
+  Assert.Equal(
+    Model.Overlay.Profile,
+    AppUpdate.Update(Initial, Model.Message.ChooseCommand(7)).Model.Overlay
+  );
+  Assert.Equal(
+    Model.Overlay.Notifications,
+    AppUpdate.Update(Initial, Model.Message.ChooseCommand(8)).Model.Overlay
+  );
+  const Shortcuts: array of Events.PrimaryShortcut of Model.Message := Scene.Subscribe(
+    Initial
+  ).Shortcuts;
+  Assert.IsTrue(Shortcuts[0].Key = 'K');
+  Assert.IsTrue(Shortcuts[1].Key = 'J');
+  Assert.IsFalse(AppUpdate.Update(Initial, Shortcuts[0].Activate).Model.Palette);
+  const Drawer: Model.State := AppUpdate.Update(Model.State(), Model.Message.OpenDrawer).Model;
+  const Palette: Model.State := AppUpdate.Update(Drawer, Shortcuts[0].Activate).Model;
+  Assert.IsTrue(Palette.Palette and Palette.Drawer);
+  const Restore: Model.State := AppUpdate.Update(Palette, Model.Message.ClosePalette).Model;
+  Assert.IsTrue(Restore.Drawer and not Restore.Palette);
+  Assert.IsFalse(AppUpdate.Update(Restore, Model.Message.CloseDrawer).Model.Drawer);
+  const Dark: Model.State := AppUpdate.Update(Initial, Shortcuts[1].Activate).Model;
+  Assert.Equal(Nav.Theme.Dark, Dark.Theme);
+  Assert.Equal(Initial.Theme, AppUpdate.Update(Dark, Shortcuts[1].Activate).Model.Theme);
+end procedure;
+
+@Test.Fact
+procedure ThemeControlsAgreeAcrossPages();
+begin
+  var State: Model.State := AppUpdate.Update(Model.State(), Model.Message.SelectPage(9)).Model;
+  State := AppUpdate.Update(State, Model.Message.ToggleTheme).Model;
+  Assert.Equal(Nav.Theme.Dark, State.Theme);
+  Assert.Equal(cast 1 as int32, State.Actions.ThemeMode);
+  State := AppUpdate.Update(State, Model.Message.SelectPage(0)).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectTheme(0)).Model;
+  State := AppUpdate.Update(State, Model.Message.SelectPage(9)).Model;
+  Assert.Equal(cast 0 as int32, State.Actions.ThemeMode);
+  State := AppUpdate.Update(State, Model.Message.Actions(Actions.Message.ToggleTheme)).Model;
+  Assert.Equal(Nav.Theme.Dark, State.Theme);
+  Assert.Equal(cast 1 as int32, State.Actions.ThemeMode);
+  State := AppUpdate.Update(State, Model.Message.Actions(Actions.Message.SetMode(2))).Model;
+  Assert.Equal(2, State.Actions.ThemeMode);
+  const Previous: Nav.Theme := State.Theme;
+  State := AppUpdate.Update(State, Model.Message.Actions(Actions.Message.ToggleTheme)).Model;
+  Assert.IsTrue(State.Theme <> Previous);
+  Assert.Equal(Pages.ThemeIndex(State.Theme), State.Actions.ThemeMode);
+end procedure;
+
+end unit;
+

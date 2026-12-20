@@ -1,0 +1,486 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Run.ProfileOutput;
+
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Run.ProfileReport as Model;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Source.Diagnostics as Diagnostics;
+
+function OptionalStringJson(Value: string): string;
+begin
+  return if Value = '' then
+    'null'
+  else
+    Json.Quote(Value)
+  end if;
+end function;
+
+function CountText(Value: int64; Sample: boolean; AsJson: boolean): string;
+begin
+  if not Sample then
+    return Diagnostics.FormatDecimal(Value);
+  end if;
+
+  return if AsJson then
+    'null'
+  else
+    '-'
+  end if;
+end function;
+
+function RoutineJson(Row: Model.RoutineRow; ActiveNs: int64; Sample: boolean): string;
+begin
+  return '{"name":' + Json.Quote(Row.Name) +
+    ',"file":' + OptionalStringJson(Row.FilePath) +
+    ',"line":' + Diagnostics.FormatDecimal(Row.Line) +
+    ',"calls":' + CountText(Row.Calls, Sample, true) +
+    ',"selfMs":' + Model.FormatMs(Row.SelfNs) +
+    ',"inclusiveMs":' + Model.FormatMs(Row.InclusiveNs) +
+    ',"selfPercent":' + Model.FormatPercent(Row.SelfNs, ActiveNs) +
+    ',"inclusivePercent":' + Model.FormatPercent(Row.InclusiveNs, ActiveNs) +
+    ',"hostMs":' + Model.FormatMs(Row.HostNs) +
+    ',"allocations":' + CountText(Row.Allocations, Sample, true) +
+    ',"allocatedBytes":' + CountText(Row.AllocatedBytes, Sample, true) +
+    ',"topCaller":' + OptionalStringJson(Row.TopCaller) + '}';
+end function;
+
+function LineJson(Row: Model.LineRow; ActiveNs: int64; Sample: boolean): string;
+begin
+  return '{"file":' + Json.Quote(Row.FilePath) +
+    ',"line":' + Diagnostics.FormatDecimal(Row.Line) +
+    ',"routine":' + Json.Quote(Row.Routine) +
+    ',"selfMs":' + Model.FormatMs(Row.SelfNs) +
+    ',"selfPercent":' + Model.FormatPercent(Row.SelfNs, ActiveNs) +
+    ',"allocations":' + CountText(Row.Allocations, Sample, true) +
+    ',"allocatedBytes":' + CountText(Row.AllocatedBytes, Sample, true) + '}';
+end function;
+
+function EvidenceJson(Item: Model.EvidenceItem): string;
+begin
+  const Tail: string := if Item.Denominator = '' then
+    ''
+  else
+    ',"denominator":' + Json.Quote(Item.Denominator)
+  end if;
+  return '{"name":' + Json.Quote(Item.Name) + ',"value":' + Item.ValueText +
+    ',"unit":' + Json.Quote(Item.UnitName) + Tail + '}';
+end function;
+
+function FindingJson(Item: Model.Finding): string;
+begin
+  var EvidenceText: Builder.Buffer := Builder.Empty();
+  for I: int64 := 0 to Item.Evidence.Length() - 1 do
+    if I > 0 then
+      Builder.Append(var EvidenceText, ',');
+    end if;
+
+    Builder.Append(var EvidenceText, EvidenceJson(Item.Evidence[I]));
+  end for;
+  var StepsText: Builder.Buffer := Builder.Empty();
+  for I: int64 := 0 to Item.NextSteps.Length() - 1 do
+    if I > 0 then
+      Builder.Append(var StepsText, ',');
+    end if;
+
+    Builder.Append(var StepsText, Json.Quote(Item.NextSteps[I]));
+  end for;
+  const Place: string := case Item.Location of
+    when Some(const Loc: Model.FindingLocation): '{"routine":' + OptionalStringJson(Loc.Routine) +
+      ',"file":' + OptionalStringJson(Loc.FilePath) +
+      ',"line":' + Diagnostics.FormatDecimal(Loc.Line) + '}';
+    when None: 'null';
+  end case;
+  return '{"code":' + Json.Quote(Item.Code) +
+    ',"message":' + Json.Quote(Item.Message) +
+    ',"evidence":[' + Builder.Finish(EvidenceText) + ']' +
+    ',"location":' + Place +
+    ',"nextSteps":[' + Builder.Finish(StepsText) + ']}';
+end function;
+
+function Metrics(Names: array of string; Values: array of int64; AsJson: boolean): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  for I: int64 := 0 to Values.Length() - 1 do
+    if I > 0 then
+      Builder.Append(var Out, ', ');
+    end if;
+
+    if AsJson then
+      Builder.Append(var Out, Json.Quote(Names[I]) + ':');
+    else
+      Builder.Append(var Out, Names[I] + ' ');
+    end if;
+
+    Builder.Append(var Out, Diagnostics.FormatDecimal(Values[I]));
+  end for;
+
+  return Builder.Finish(Out);
+end function;
+
+function Extra(Data: Model.Report; AsJson: boolean): string;
+begin
+  const Phases: array of string := [
+    'parsing',
+    'semantics',
+    'loweringSsa',
+    'optimization',
+    'codegen',
+    'linking'
+  ];
+  const Changes: array of string := [
+    'wallNs',
+    'allocatedBytes',
+    'peakHeapBytes',
+    'peakResidentBytes',
+    'nativeAllocatedBytes',
+    'arcNs'
+  ];
+  var ResultText: string := '';
+  if Data.Phases.Length() > 0 then
+    if AsJson then
+      ResultText := ',"phasesNs":{' + Metrics(Phases, Data.Phases, true) + '}';
+    else
+      ResultText := '  Phases (ns)       ' + Metrics(Phases, Data.Phases, false) + #10;
+    end if;
+  end if;
+
+  if Data.Deltas.Length() > 0 then
+    if AsJson then
+      ResultText := ResultText + ',"delta":{' + Metrics(Changes, Data.Deltas, true) + '}';
+    else
+      ResultText := ResultText + '  Change            ' + Metrics(
+        Changes,
+        Data.Deltas,
+        false
+      ) + #10;
+    end if;
+  end if;
+
+  return ResultText;
+end function;
+
+// Return the signed changes in Data as text or as a JSON object when AsJson is true.
+public function Comparison(Data: Model.Report; AsJson: boolean): string;
+begin
+  if AsJson then
+    return '{"version":1,"format":"fpas-profile-comparison"' + Extra(Data, true) + '}';
+  end if;
+
+  return Extra(Data, false);
+end function;
+
+// Serialize Data as one compact JSON document bounded to TopLimit routine and line rows.
+public function RenderJson(Data: Model.Report; TopLimit: int64): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(
+    var Out,
+    Reports.JsonHeader + ',"format":"fpas-profile","status":' + Json.Quote(Data.Status)
+  );
+  case Data.ExitCode of
+    when Some(const Code: int64):
+      Builder.Append(var Out, ',"exitCode":' + Diagnostics.FormatDecimal(Code));
+    when None:
+      null;
+  end case;
+
+  case Data.Signal of
+    when Some(const Number: int64):
+      Builder.Append(var Out, ',"signal":' + Diagnostics.FormatDecimal(Number));
+    when None:
+      null;
+  end case;
+
+  if Data.Message <> '' then
+    Builder.Append(
+      var Out, ',"message":' + Json.Quote(Data.Message) + Reports.ProblemField(Data.Message, 1)
+    );
+  else
+    Builder.Append(var Out, ',"diagnostics":[]');
+  end if;
+
+  Builder.Append(
+    var Out, ',"target":{"kind":' + Json.Quote(Data.TargetKind) +
+      ',"name":' + Json.Quote(Data.TargetName) +
+      ',"digest":' + Json.Quote(Data.TargetDigest) + '}'
+  );
+  Builder.Append(
+    var Out, ',"summary":{"wallMs":' + Model.FormatMs(Data.WallNs) +
+      ',"activeMs":' + Model.FormatMs(Data.ActiveNs) +
+      ',"arcMs":' + Model.FormatMs(Data.ArcNs) +
+      ',"hostMs":' + Model.FormatMs(Data.HostNs) +
+      ',"calls":' + Diagnostics.FormatDecimal(Data.Calls) +
+      ',"allocations":' + Diagnostics.FormatDecimal(Data.Allocations) +
+      ',"allocatedBytes":' + Diagnostics.FormatDecimal(Data.AllocatedBytes) +
+      ',"peakHeapBytes":' + Diagnostics.FormatDecimal(Data.PeakHeapBytes) +
+      ',"wallNs":' + Diagnostics.FormatDecimal(Data.WallNs) +
+      ',"arcNs":' + Diagnostics.FormatDecimal(Data.ArcNs) +
+      ',"peakResidentBytes":' + Diagnostics.FormatDecimal(Data.PeakResidentBytes) +
+      ',"nativeAllocations":' + Diagnostics.FormatDecimal(Data.NativeAllocations) +
+      ',"nativeAllocatedBytes":' + Diagnostics.FormatDecimal(Data.NativeAllocatedBytes) +
+      ',"arcRecovered":' + Diagnostics.FormatDecimal(Data.ArcRecovered) +
+      ',"arcReused":' + Diagnostics.FormatDecimal(Data.ArcReused) +
+      ',"arcSettles":' + Diagnostics.FormatDecimal(Data.ArcSettles) +
+      ',"arcSettleNs":' + Diagnostics.FormatDecimal(Data.ArcSettleNs) +
+      ',"sampling":' + Diagnostics.FormatDecimal(Data.Sampling) +
+      ',"samples":' + Diagnostics.FormatDecimal(Data.Samples) +
+      ',"droppedEdges":' + Diagnostics.FormatDecimal(Data.DroppedEdges) +
+      ',"heapBeforeCleanupBytes":' + Diagnostics.FormatDecimal(Data.HeapBeforeCleanupBytes) +
+      ',"arcCommits":' + Diagnostics.FormatDecimal(Data.ArcCommits) + '}'
+  );
+  Builder.Append(
+    var Out, ',"counters":{"calls":' + Diagnostics.FormatDecimal(Data.Calls) +
+      ',"allocations":' + Diagnostics.FormatDecimal(Data.Allocations) +
+      ',"allocatedBytes":' + Diagnostics.FormatDecimal(Data.AllocatedBytes) +
+      ',"liveHeapBytes":' + Diagnostics.FormatDecimal(Data.LiveHeapBytes) +
+      ',"peakHeapBytes":' + Diagnostics.FormatDecimal(Data.PeakHeapBytes) +
+      ',"arcCommits":' + Diagnostics.FormatDecimal(Data.ArcCommits) +
+      ',"arcMs":' + Model.FormatMs(Data.ArcNs) +
+      ',"arcPublished":' + Diagnostics.FormatDecimal(Data.ArcPublished) +
+      ',"arcReleased":' + Diagnostics.FormatDecimal(Data.ArcReleased) +
+      ',"hostCalls":' + Diagnostics.FormatDecimal(Data.HostCalls) +
+      ',"hostMs":' + Model.FormatMs(Data.HostNs) +
+      ',"taskSpawns":' + Diagnostics.FormatDecimal(Data.TaskSpawns) +
+      ',"taskYields":' + Diagnostics.FormatDecimal(Data.TaskYields) + '}'
+  );
+
+  Builder.Append(var Out, Extra(Data, true) + ',"callGraph":' + Data.GraphJson);
+  const RoutineShown: int64 := if Data.Routines.Length() < TopLimit then
+    Data.Routines.Length()
+  else
+    TopLimit
+  end if;
+  Builder.Append(
+    var Out, ',"routines":{"total":' + Diagnostics.FormatDecimal(Data.Routines.Length()) +
+      ',"limit":' + Diagnostics.FormatDecimal(TopLimit) + ',"rows":['
+  );
+  for I: int64 := 0 to RoutineShown - 1 do
+    if I > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+
+    Builder.Append(var Out, RoutineJson(Data.Routines[I], Data.ActiveNs, Data.Sampling <> 0));
+  end for;
+
+  const LineShown: int64 := if Data.Lines.Length() < TopLimit then
+    Data.Lines.Length()
+  else
+    TopLimit
+  end if;
+  Builder.Append(
+    var Out, ']},"lines":{"total":' + Diagnostics.FormatDecimal(Data.Lines.Length()) +
+      ',"limit":' + Diagnostics.FormatDecimal(TopLimit) + ',"rows":['
+  );
+  for I: int64 := 0 to LineShown - 1 do
+    if I > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+
+    Builder.Append(var Out, LineJson(Data.Lines[I], Data.ActiveNs, Data.Sampling <> 0));
+  end for;
+
+  const FindingShown: int64 := if Data.Findings.Length() < 8 then
+    Data.Findings.Length()
+  else
+    8
+  end if;
+  Builder.Append(var Out, ']},"findings":[');
+  for I: int64 := 0 to FindingShown - 1 do
+    if I > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+
+    Builder.Append(var Out, FindingJson(Data.Findings[I]));
+  end for;
+
+  Builder.Append(var Out, ']}');
+  return Builder.Finish(Out);
+end function;
+
+function LocationText(FilePath: string; Line: int64): string;
+begin
+  if FilePath = '' then
+    return '';
+  end if;
+
+  if Line > 0 then
+    return Progress.Display(FilePath) + ':' + Diagnostics.FormatDecimal(Line);
+  end if;
+
+  return Progress.Display(FilePath);
+end function;
+
+// Render Data as aligned human-readable text bounded to TopLimit routine and line rows.
+public function RenderText(Data: Model.Report; TopLimit: int64): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(
+    var Out,
+    '  Target            ' + Progress.Display(Data.TargetName) + ' (' + Data.TargetKind + ')'#10
+  );
+  var OutcomeText: string := Data.Status;
+  case Data.ExitCode of
+    when Some(const Code: int64):
+      OutcomeText := OutcomeText + ' (exit ' + Diagnostics.FormatDecimal(Code) + ')';
+    when None:
+      null;
+  end case;
+
+  case Data.Signal of
+    when Some(const Number: int64):
+      OutcomeText := OutcomeText + ' (signal ' + Diagnostics.FormatDecimal(Number) + ')';
+    when None:
+      null;
+  end case;
+
+  Builder.Append(var Out, '  Status            ' + OutcomeText + #10);
+  if Data.Message <> '' then
+    Builder.Append(
+      var Out,
+      '  Message           ' + Progress.Lines(Data.Message, '                    ') + #10
+    );
+  end if;
+
+  Builder.Append(
+    var Out, '  Time              ' + Model.FormatMs(Data.WallNs) + ' ms wall  |  ' +
+      Model.FormatMs(
+      Data.ActiveNs
+    ) + ' ms active  |  ' + Model.FormatMs(Data.ArcNs) + ' ms ARC  |  ' +
+      Model.FormatMs(Data.HostNs) + ' ms host'#10
+  );
+  Builder.Append(
+    var Out, '  Heap              ' + Diagnostics.FormatDecimal(Data.AllocatedBytes) + ' bytes (' +
+      Diagnostics.FormatDecimal(
+      Data.Allocations
+    ) + ' allocs)  |  peak ' + Diagnostics.FormatDecimal(Data.PeakHeapBytes) +
+      ' bytes  |  ' + Diagnostics.FormatDecimal(Data.ArcCommits) + ' ARC commits'#10
+  );
+  Builder.Append(
+    var Out, '  Process           peak RSS ' + Diagnostics.FormatDecimal(Data.PeakResidentBytes) +
+      ' bytes  |  native allocated ' + Diagnostics.FormatDecimal(Data.NativeAllocatedBytes) +
+      ' bytes  |  Recovered unique holds ' + Diagnostics.FormatDecimal(Data.ArcRecovered) + #10
+  );
+  Builder.Append(
+    var Out, '  ARC reuse         ' + Diagnostics.FormatDecimal(Data.ArcReused) +
+      ' constructors  |  ' + Diagnostics.FormatDecimal(Data.ArcSettles) + ' local transfers' + #10
+  );
+  if Data.Sampling <> 0 then
+    Builder.Append(var Out, '  Stack samples     ' + Diagnostics.FormatDecimal(Data.Samples) + #10);
+  end if;
+
+  Builder.Append(var Out, Extra(Data, false));
+  if (Data.HostCalls > 0) or (Data.TaskSpawns > 0) then
+    Builder.Append(
+      var Out, '  Runtime           ' + Diagnostics.FormatDecimal(Data.Calls) + ' calls  |  ' +
+        Diagnostics.FormatDecimal(Data.HostCalls) + ' host calls  |  ' +
+        Diagnostics.FormatDecimal(
+        Data.TaskSpawns
+      ) + ' tasks (' + Diagnostics.FormatDecimal(Data.TaskYields) + ' yields)'#10
+    );
+  end if;
+
+  if Data.Findings.Length() > 0 then
+    Builder.Append(var Out, #10'Findings:'#10);
+    const FindingShown: int64 := if Data.Findings.Length() < 8 then
+      Data.Findings.Length()
+    else
+      8
+    end if;
+    for I: int64 := 0 to FindingShown - 1 do
+      const Item: Model.Finding := Data.Findings[I];
+      Builder.Append(
+        var Out,
+        '  [' + Item.Code + '] ' + Progress.Lines(Item.Message, '    ') + #10
+      );
+      case Item.Location of
+        when Some(const Loc: Model.FindingLocation) if Loc.FilePath <> '':
+          Builder.Append(
+            var Out, '    at ' + LocationText(Loc.FilePath, Loc.Line) +
+              (if Loc.Routine <> '' then
+              ' (' + Progress.Display(Loc.Routine) + ')'
+            else
+              ''
+            end if) + #10
+          );
+        when Some(_), None:
+          null;
+      end case;
+
+      if Item.NextSteps.Length() > 0 then
+        Builder.Append(
+          var Out,
+          '    next: ' + Progress.Lines(Item.NextSteps[0], '          ') + #10
+        );
+      end if;
+    end for;
+  end if;
+
+  if Data.Routines.Length() > 0 then
+    const RoutineShown: int64 := if Data.Routines.Length() < TopLimit then
+      Data.Routines.Length()
+    else
+      TopLimit
+    end if;
+    Builder.Append(
+      var Out, #10'Top routines (' + Diagnostics.FormatDecimal(RoutineShown) + ' of ' +
+        Diagnostics.FormatDecimal(Data.Routines.Length()) + '):'#10
+    );
+    Builder.Append(
+      var Out, '  ' + Progress.Pad('Self ms', 10) + Progress.Pad('Self %', 8) +
+        Progress.Pad(
+        'Incl ms',
+        10
+      ) + Progress.Pad('Calls', 9) + Progress.Pad('Alloc B', 11) + 'Routine'#10
+    );
+    for I: int64 := 0 to RoutineShown - 1 do
+      const Row: Model.RoutineRow := Data.Routines[I];
+      const Place: string := LocationText(Row.FilePath, Row.Line);
+      Builder.Append(
+        var Out, '  ' + Progress.Pad(Model.FormatMs(Row.SelfNs), 10) +
+          Progress.Pad(Model.FormatPercent(Row.SelfNs, Data.ActiveNs) + '%', 8) +
+          Progress.Pad(Model.FormatMs(Row.InclusiveNs), 10) +
+          Progress.Pad(CountText(Row.Calls, Data.Sampling <> 0, false), 9) +
+          Progress.Pad(CountText(Row.AllocatedBytes, Data.Sampling <> 0, false), 11) +
+          Progress.Display(Row.Name) + (if Place <> '' then
+          '  ' + Place
+        else
+          ''
+        end if) + #10
+      );
+    end for;
+  end if;
+
+  if Data.Lines.Length() > 0 then
+    const LineShown: int64 := if Data.Lines.Length() < TopLimit then
+      Data.Lines.Length()
+    else
+      TopLimit
+    end if;
+    Builder.Append(
+      var Out, #10'Top lines (' + Diagnostics.FormatDecimal(LineShown) + ' of ' +
+        Diagnostics.FormatDecimal(Data.Lines.Length()) + '):'#10
+    );
+    Builder.Append(
+      var Out, '  ' + Progress.Pad('Self ms', 10) + Progress.Pad('Self %', 8) +
+        Progress.Pad('Alloc B', 11) + 'Location'#10
+    );
+    for I: int64 := 0 to LineShown - 1 do
+      const Row: Model.LineRow := Data.Lines[I];
+      Builder.Append(
+        var Out, '  ' + Progress.Pad(Model.FormatMs(Row.SelfNs), 10) +
+          Progress.Pad(Model.FormatPercent(Row.SelfNs, Data.ActiveNs) + '%', 8) +
+          Progress.Pad(CountText(Row.AllocatedBytes, Data.Sampling <> 0, false), 11) +
+          LocationText(Row.FilePath, Row.Line) + '  ' + Progress.Display(Row.Routine) + #10
+      );
+    end for;
+  end if;
+
+  return Builder.Finish(Out);
+end function;
+
+end unit;
+

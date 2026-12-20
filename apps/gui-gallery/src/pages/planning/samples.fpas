@@ -1,0 +1,355 @@
+// [Documentation](../../../README.md#planning)
+
+unit Pages.Planning.Samples;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Planning as P;
+
+// Card settings and values.
+public type Card = record
+  // Task name.
+  public Title: string;
+  // Category.
+  public Tag: string;
+  // Assignee.
+  public Who: string;
+  // Category color.
+  public Tone: F.Tone;
+  // Discussion count.
+  public Comments: int64;
+  // Attachment count.
+  public Files: int64;
+  // Completion fraction.
+  public Progress: float32;
+end record;
+
+// Cards in ID order, starting at one.
+public const Cards: array of Card := [
+  Card(
+    Title := 'Audit the color tokens for contrast',
+    Tag := 'Design',
+    Who := 'Maya Okafor',
+    Tone := F.Tone.Violet,
+    Comments := 3,
+    Files := 0,
+    Progress := 0.0
+  ),
+  Card(
+    Title := 'Virtualize the activity feed',
+    Tag := 'Perf',
+    Who := 'Jonas Berg',
+    Tone := F.Tone.Teal,
+    Comments := 1,
+    Files := 2,
+    Progress := 0.0
+  ),
+  Card(
+    Title := 'Dark mode screenshots for docs',
+    Tag := 'Docs',
+    Who := 'Aiko Tanaka',
+    Tone := F.Tone.Rose,
+    Comments := 0,
+    Files := 4,
+    Progress := 0.0
+  ),
+  Card(
+    Title := 'Keyboard nav in the date range picker',
+    Tag := 'A11y',
+    Who := 'Priya Nair',
+    Tone := F.Tone.Info,
+    Comments := 5,
+    Files := 0,
+    Progress := 0.6
+  ),
+  Card(
+    Title := 'IME composition on Windows',
+    Tag := 'Platform',
+    Who := 'Daniel Mensah',
+    Tone := F.Tone.Warning,
+    Comments := 2,
+    Files := 1,
+    Progress := 0.3
+  ),
+  Card(
+    Title := 'Spring presets',
+    Tag := 'Motion',
+    Who := 'Rosa Delgado',
+    Tone := F.Tone.Violet,
+    Comments := 4,
+    Files := 0,
+    Progress := 1.0
+  ),
+  Card(
+    Title := 'Glyph atlas eviction',
+    Tag := 'Perf',
+    Who := 'Lena Fischer',
+    Tone := F.Tone.Teal,
+    Comments := 0,
+    Files := 0,
+    Progress := 1.0
+  ),
+  Card(
+    Title := 'Retina screenshots',
+    Tag := 'Docs',
+    Who := 'Aiko Tanaka',
+    Tone := F.Tone.Rose,
+    Comments := 1,
+    Files := 3,
+    Progress := 1.0
+  )
+];
+
+// Initial column order and limits.
+public const Columns: array of P.Column := [
+  P.Column(
+    Title := 'Backlog',
+    Feedback := Nav.Notice(Title := 'New card', Description := 'Backlog'),
+    Cards := [1, 2, 3],
+    Width := 264.0,
+    Limit := 0,
+    Dot := L.Color.Rgba(148, 163, 184, 255)
+  ),
+  P.Column(
+    Title := 'In progress',
+    Feedback := Nav.Notice(Title := 'New card', Description := 'In progress'),
+    Cards := [4, 5],
+    Width := 264.0,
+    Limit := 3,
+    Dot := L.Color.Rgba(59, 130, 246, 255)
+  ),
+  P.Column(
+    Title := 'Review',
+    Feedback := Nav.Notice(Title := 'New card', Description := 'Review'),
+    Cards := [6],
+    Width := 264.0,
+    Limit := 0,
+    Dot := L.Color.Rgba(245, 158, 11, 255)
+  ),
+  P.Column(
+    Title := 'Done',
+    Feedback := Nav.Notice(Title := 'New card', Description := 'Done'),
+    Cards := [7, 8],
+    Width := 264.0,
+    Limit := 0,
+    Dot := L.Color.Rgba(34, 197, 94, 255)
+  )
+];
+
+// Appointments from Monday through Sunday.
+public const Events: array of P.Event := [
+  P.Event(
+    Title := 'Standup',
+    Detail := 'Zoom',
+    Feedback := Nav.Notice(Title := 'Standup', Description := 'Zoom'),
+    Day := 0,
+    Starts := 9.5,
+    Ends := 9.75,
+    Tone := F.Tone.Info
+  ),
+  P.Event(
+    Title := 'Design review',
+    Detail := 'Room 2',
+    Feedback := Nav.Notice(Title := 'Design review', Description := 'Room 2'),
+    Day := 0,
+    Starts := 11.0,
+    Ends := 12.5,
+    Tone := F.Tone.Violet
+  ),
+  P.Event(
+    Title := 'Lunch with Maya',
+    Detail := '',
+    Feedback := Nav.Notice(Title := 'Lunch with Maya', Description := ''),
+    Day := 1,
+    Starts := 12.5,
+    Ends := 13.5,
+    Tone := F.Tone.Success
+  ),
+  P.Event(
+    Title := 'Standup',
+    Detail := 'Zoom',
+    Feedback := Nav.Notice(Title := 'Standup', Description := 'Zoom'),
+    Day := 1,
+    Starts := 9.5,
+    Ends := 9.75,
+    Tone := F.Tone.Info
+  ),
+  P.Event(
+    Title := 'Release planning',
+    Detail := 'Room 1',
+    Feedback := Nav.Notice(Title := 'Release planning', Description := 'Room 1'),
+    Day := 2,
+    Starts := 10.0,
+    Ends := 11.5,
+    Tone := F.Tone.Warning
+  ),
+  P.Event(
+    Title := '1:1 Jonas',
+    Detail := '',
+    Feedback := Nav.Notice(Title := '1:1 Jonas', Description := ''),
+    Day := 2,
+    Starts := 10.5,
+    Ends := 11.0,
+    Tone := F.Tone.Rose
+  ),
+  P.Event(
+    Title := 'Focus time',
+    Detail := 'No meetings',
+    Feedback := Nav.Notice(Title := 'Focus time', Description := 'No meetings'),
+    Day := 2,
+    Starts := 14.0,
+    Ends := 17.0,
+    Tone := F.Tone.Teal
+  ),
+  P.Event(
+    Title := 'Standup',
+    Detail := 'Zoom',
+    Feedback := Nav.Notice(Title := 'Standup', Description := 'Zoom'),
+    Day := 3,
+    Starts := 9.5,
+    Ends := 9.75,
+    Tone := F.Tone.Info
+  ),
+  P.Event(
+    Title := 'Customer call',
+    Detail := 'Northlight',
+    Feedback := Nav.Notice(Title := 'Customer call', Description := 'Northlight'),
+    Day := 3,
+    Starts := 15.0,
+    Ends := 16.0,
+    Tone := F.Tone.Danger
+  ),
+  P.Event(
+    Title := 'Demo day',
+    Detail := 'All hands',
+    Feedback := Nav.Notice(Title := 'Demo day', Description := 'All hands'),
+    Day := 4,
+    Starts := 16.0,
+    Ends := 17.5,
+    Tone := F.Tone.Violet
+  ),
+  P.Event(
+    Title := 'Gym',
+    Detail := '',
+    Feedback := Nav.Notice(Title := 'Gym', Description := ''),
+    Day := 5,
+    Starts := 10.0,
+    Ends := 11.5,
+    Tone := F.Tone.Success
+  )
+];
+
+// Bars and milestone in dependency order.
+public const Tasks: array of P.Task := [
+  P.Task(
+    Name := 'Research',
+    Owner := 'Maya Okafor',
+    Starts := 0,
+    Ends := 5,
+    Progress := 1.0,
+    DependsOn := -1,
+    Milestone := false
+  ),
+  P.Task(
+    Name := 'Wireframes',
+    Owner := 'Aiko Tanaka',
+    Starts := 4,
+    Ends := 10,
+    Progress := 1.0,
+    DependsOn := 0,
+    Milestone := false
+  ),
+  P.Task(
+    Name := 'Design system',
+    Owner := 'Rosa Delgado',
+    Starts := 8,
+    Ends := 17,
+    Progress := 0.7,
+    DependsOn := 1,
+    Milestone := false
+  ),
+  P.Task(
+    Name := 'Core engine',
+    Owner := 'Jonas Berg',
+    Starts := 6,
+    Ends := 20,
+    Progress := 0.55,
+    DependsOn := 0,
+    Milestone := false
+  ),
+  P.Task(
+    Name := 'Platform backends',
+    Owner := 'Daniel Mensah',
+    Starts := 14,
+    Ends := 26,
+    Progress := 0.2,
+    DependsOn := 3,
+    Milestone := false
+  ),
+  P.Task(
+    Name := 'Beta',
+    Owner := '',
+    Starts := 27,
+    Ends := 27,
+    Progress := 0.0,
+    DependsOn := 4,
+    Milestone := true
+  ),
+  P.Task(
+    Name := 'Docs and launch',
+    Owner := 'Priya Nair',
+    Starts := 28,
+    Ends := 36,
+    Progress := 0.0,
+    DependsOn := 5,
+    Milestone := false
+  )
+];
+
+// Month event labels in CUI order.
+public const Titles: array of string := [
+  'Standup', 'Design review', 'Offsite', '1:1', 'Release', 'Planning',
+  'Customer call', 'Lunch', 'Retro', 'Holiday', 'Demo', 'Board meeting'
+];
+
+// Insert Drop.Card at the post-removal position in Board.
+public function Moved(Board: array of P.Column; Drop: P.Move): array of P.Column;
+begin
+  var Next: array of P.Column := Board;
+  const Source: int64 := cast Drop.Source as int64;
+  const Target: int64 := cast Drop.Target as int64;
+  if (Source < 0) or (Source >= Board.Length()) or (Target < 0) or (Target >= Board.Length()) then
+    return Board;
+  end if;
+  var Keep: array of int32 := [];
+  for Id: int32 in Board[Source].Cards do
+    if Id <> Drop.Card then
+      Keep := Keep + [Id];
+    end if;
+  end for;
+
+  if Keep.Length() = Board[Source].Cards.Length() then
+    return Board;
+  end if;
+
+  Next[Source].Cards := Keep;
+  const Items: array of int32 := Next[Target].Cards;
+  var Index: int64 := cast Drop.Position as int64;
+  if Index < 0 then
+    Index := 0;
+  elsif Index > Items.Length() then
+    Index := Items.Length();
+  end if;
+
+  Next[Target].Cards := Arrays.Slice(Items, 0, Index) + [Drop.Card] + Arrays.Slice(
+    Items,
+    Index,
+    Items.Length() - Index
+  );
+  return Next;
+end function;
+
+end unit;
+

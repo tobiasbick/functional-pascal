@@ -1,0 +1,380 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Driver;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Semantic.Declarations.Interfaces as Interfaces;
+uses Compiler.Semantic.Driver.Sources as Sources;
+uses Compiler.Semantic.Flow.Captures as Captures;
+uses Compiler.Semantic.Flow.Effects.Propagation as Effects;
+uses Compiler.Semantic.Flow.Returns as Flow;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Rules as Rules;
+uses Compiler.Semantic.Rules.Entries as Entries;
+uses Compiler.Semantic.Rules.Instances as Instances;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Statements as Statements;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Signatures as Signatures;
+uses Compiler.Semantic.Types.TypeCheck as TypeCheck;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Paths;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+uses Compiler.Workspace.Store as Workspace;
+
+procedure Order(
+  var State: Model.WorkspaceSemantics;
+  Id: int64;
+  var Marks: ArrayList.Buffer of int64;
+  var Ordered: ArrayList.Buffer of int64;
+  var Cyclic: boolean
+);
+begin
+  if ArrayList.Get(Marks, Id) <> 0 then
+    return;
+  end if;
+
+  ArrayList.Set(var Marks, Id, 1);
+  var Item: Model.UnitSemantics := State.Units[Id];
+  const UsesItems: array of Nodes.UsesItem := Item.Source.Heading.UsesItems;
+  for Use: Nodes.UsesItem in UsesItems do
+    if not (Use.Alias in Item.Imports) then
+      continue;
+    end if;
+    const Target: int64 := Item.Imports[Use.Alias];
+    if ArrayList.Get(Marks, Target) = 1 then
+      Cyclic := true;
+      const Key: Scopes.PathName := Scopes.Split(Use.UnitName);
+      const Site: Nodes.Span := Nodes.Span(
+        StartByte := Use.Range.StartByte,
+        EndByte := Use.Range.StartByte + Key.First.Length()
+      );
+      Model.Problem(var Item, Site, Codes.ImportCycle, 'Circular import of ' + Use.UnitName);
+    else
+      Order(var State, Target, var Marks, var Ordered, var Cyclic);
+    end if;
+  end for;
+
+  ArrayList.Set(var Marks, Id, 2);
+  State.Units[Id] := Item;
+  ArrayList.Append(var Ordered, Id);
+end procedure;
+
+procedure RegisterInterfaces(var State: Model.WorkspaceSemantics);
+begin
+  for Id: int64 := 0 to State.Units.Length() - 1 do
+    var Item: Model.UnitSemantics := State.Units[Id];
+    Interfaces.Register(var State, var Item);
+    State.Units[Id] := Item;
+  end for;
+
+  for Id: int64 := 0 to State.Units.Length() - 1 do
+    var Item: Model.UnitSemantics := State.Units[Id];
+    Interfaces.BindImports(var State, var Item);
+    Model.FlushBuffers(var Item);
+    State.Units[Id] := Item;
+  end for;
+end procedure;
+
+function Checkable(Item: Model.UnitSemantics): boolean;
+begin
+  for Issue: Diagnostics.Diagnostic in Item.Source.ParseDiagnostics do
+    case Issue.Expected of
+      when Some(const Hint: Diagnostics.Expectation) if Hint.Kind = 'binding-type':
+        continue;
+      when Some(_), None:
+        return false;
+    end case;
+  end for;
+
+  return true;
+end function;
+
+// Resolve signatures for Item after its imports have been registered.
+public procedure CheckSignatures(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics
+);
+begin
+  if not Checkable(Item) then
+    return;
+  end if;
+  const Top: dict of string to int64 := Item.TopLevel;
+  const Frame: Scopes.Frame := Scopes.Frame(Owner := Item.HeaderSymbol);
+  var Done: dict of int64 to boolean := [:];
+  for Name: string in Top do
+    Inputs.OnPulse();
+    Signatures.ResolveTop(var State, var Item, Frame, Top[Name], var Done);
+  end for;
+
+  Interfaces.PropagateFlags(var State, Item);
+  for Name: string in Top do
+    Inputs.OnPulse();
+    TypeCheck.ValidateDeclaration(var State, var Item, Top[Name]);
+  end for;
+
+  Model.FlushBuffers(var Item);
+end procedure;
+
+// Check Item and record its expression types, references, and captures.
+public procedure CheckBody(var State: Model.WorkspaceSemantics; var Item: Model.UnitSemantics);
+begin
+  if not Checkable(Item) then
+    return;
+  end if;
+  const Frame: Scopes.Frame := Scopes.Frame(Owner := Item.HeaderSymbol);
+  const Top: dict of string to int64 := Item.TopLevel;
+  for Name: string in Top do
+    Inputs.OnPulse();
+    const Before: int64 := Item.Problems.Length();
+    Statements.Declaration(var State, var Item, Frame, Top[Name]);
+    const Declared: int64 := Model.SymbolAt(State, Top[Name]).NodeId;
+    if (Item.Problems.Length() = Before) and (Declared >= 0) then
+      Rules.Check(State, var Item, Declared);
+    end if;
+  end for;
+  const Main: int64 := Item.Source.ProgramBody;
+  if Main >= 0 then
+    Inputs.OnPulse();
+    const Before: int64 := Item.Problems.Length();
+    const Body: Scopes.Frame := Frame with
+      Returned := Model.Intern(
+        var State,
+        Types.TypeInfo(Tag := Types.Kind.VoidValue, Name := 'void')
+      );
+    end with;
+    Statements.Block(var State, var Item, Body, Main);
+    if Item.Problems.Length() = Before then
+      Rules.Check(State, var Item, Main);
+    end if;
+  end if;
+
+  Model.FlushBuffers(var Item);
+  Captures.Resolve(var State, var Item);
+  Item.Checks := Item.Checks + 1;
+  Item.Checked := true;
+end procedure;
+
+procedure CheckRegistered(
+  var State: Model.WorkspaceSemantics;
+  Ordered: array of int64;
+  Selected: dict of string to boolean
+);
+begin
+  var Position: int64 := 0;
+  const Total: int64 := Ordered.Length();
+  for Id: int64 in Ordered do
+    Position := Position + 1;
+    var Item: Model.UnitSemantics := State.Units[Id];
+    Inputs.OnActivity('phase.started', 'Check', Item.Source.Document.Path, Position, Total);
+    CheckSignatures(var State, var Item);
+    State.Units[Id] := Item;
+  end for;
+
+  for Id: int64 := 0 to State.Units.Length() - 1 do
+    var Item: Model.UnitSemantics := State.Units[Id];
+    if (Selected.Length() > 0) and not (Paths.Key(Item.Source.Document.Path) in Selected) then
+      continue;
+    end if;
+
+    Inputs.OnActivity(
+      'phase.started',
+      'Check',
+      Item.Source.Document.Path,
+      Id + 1,
+      State.Units.Length()
+    );
+    CheckBody(var State, var Item);
+    State.Units[Id] := Item;
+  end for;
+end procedure;
+
+// Load sources into an empty State, register declarations and return cache data by unit ID.
+public function Prepare(
+  var State: Model.WorkspaceSemantics;
+  var Snapshot: Workspace.Snapshot;
+  ReadSource: escaping Sources.Reader;
+  var Cyclic: boolean
+): array of Model.RecordData;
+begin
+  const Payloads: array of Model.RecordData := Sources.Load(var State, var Snapshot, ReadSource);
+  RegisterInterfaces(var State);
+
+  var Ordered: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Marks: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for Id: int64 := 0 to State.Units.Length() - 1 do
+    ArrayList.Append(var Marks, 0);
+  end for;
+
+  Cyclic := false;
+  for Id: int64 := 0 to State.Units.Length() - 1 do
+    Order(var State, Id, var Marks, var Ordered, var Cyclic);
+  end for;
+
+  State.UnitOrder := ArrayList.Finish(Ordered);
+  return Payloads;
+end function;
+
+procedure CheckTestRunner(var State: Model.WorkspaceSemantics; Id: int64);
+begin
+  var Item: Model.UnitSemantics := State.Units[Id];
+  var Site: Nodes.Span := Nodes.Span(StartByte := 0, EndByte := 0);
+  if 'Run' in Item.Surface.Exports then
+    const Entry: Model.Symbol := Model.SymbolAt(State, Item.Surface.Exports['Run']);
+    if (Entry.Kind = Model.SymbolKind.Routine) and (Entry.Modifier = 'procedure')
+      and (Entry.Parameters.Length() = 0) and (Entry.TypeParameters.Length() = 0)
+    then
+      return;
+    end if;
+
+    Site := Entry.NameSpan;
+  end if;
+
+  Model.Problem(var Item, Site, Codes.Compile, 'Std.Test.Run must be a parameterless procedure');
+  State.Units[Id] := Item;
+end procedure;
+
+// Check flow and effects after every required unit body is available.
+public procedure Finish(var State: Model.WorkspaceSemantics);
+begin
+  Inputs.OnActivity('phase.started', 'Flow', '', 0, 0);
+  Instances.Check(var State);
+  Entries.Check(var State);
+  for Id: int64 in State.TestRunners do
+    CheckTestRunner(var State, Id);
+  end for;
+
+  Flow.Validate(var State);
+  Effects.Finish(var State);
+end procedure;
+
+// Check registered units without using cached bodies. Selected restricts body checks when supplied.
+public procedure CheckPrepared(
+  var State: Model.WorkspaceSemantics;
+  Cyclic: boolean;
+  Selected: dict of string to boolean
+);
+begin
+  const Ordered: array of int64 := State.UnitOrder;
+  if Cyclic or (Selected.Length() > 0) then
+    CheckRegistered(var State, Ordered, Selected);
+  else
+    var Position: int64 := 0;
+    const Total: int64 := Ordered.Length();
+    for Id: int64 in Ordered do
+      Position := Position + 1;
+      var Item: Model.UnitSemantics := State.Units[Id];
+      Inputs.OnActivity('phase.started', 'Check', Item.Source.Document.Path, Position, Total);
+      CheckSignatures(var State, var Item);
+      CheckBody(var State, var Item);
+      State.Units[Id] := Item;
+    end for;
+  end if;
+
+  Finish(var State);
+end procedure;
+
+function ReadUncached(
+  var Snapshot: Workspace.Snapshot;
+  Path: string;
+  Runtime: boolean;
+  var Saved: Model.RecordData
+): option of Pool.SyntaxFile;
+begin
+  return Workspace.Parse(var Snapshot, Path);
+end function;
+
+// Analyze interfaces and selected bodies on an in-memory overlay. An empty selection checks every body.
+public function CheckSelected(
+  var Snapshot: Workspace.Snapshot;
+  Selected: dict of string to boolean
+): Model.WorkspaceSemantics;
+begin
+  var State: Model.WorkspaceSemantics := Model.Empty();
+  var Cyclic: boolean := false;
+  discard Prepare(var State, var Snapshot, ReadUncached, var Cyclic);
+  CheckPrepared(var State, Cyclic, Selected);
+  return State;
+end function;
+
+// Analyze each distinct source from Snapshot in dependency order without a persistent cache.
+public function CheckWorkspace(var Snapshot: Workspace.Snapshot): Model.WorkspaceSemantics;
+begin
+  return CheckSelected(var Snapshot, [:]);
+end function;
+
+// Load the context and optional SDK using Readers, then check the stored sources.
+public function CheckContext(
+  Context: string;
+  StandardRoot: string;
+  Readers: Workspace.ManifestReaders
+): Model.WorkspaceSemantics;
+begin
+  var Snapshot: Workspace.Snapshot := Workspace.Open(Context, StandardRoot, Readers);
+  return CheckWorkspace(var Snapshot);
+end function;
+
+// Only the semantic driver can construct a target for code generation.
+public type CheckedTarget = record
+  World: Model.WorkspaceSemantics;
+
+  // Transfer World to a target after rejecting all workspace and source diagnostics.
+  public static function Accept(var World: Model.WorkspaceSemantics): CheckedTarget;
+  begin
+    Diagnostics.Reject(Problems(World, 0).Problems);
+    for Item: Model.UnitSemantics in World.Units do
+      if not Item.Checked then
+        panic('Incomplete semantic analysis before lowering');
+      end if;
+    end for;
+    const Target: CheckedTarget := CheckedTarget(World := World);
+    World := Model.Empty();
+    return Target;
+  end function;
+
+  // Consume Target once and return the checked tables for lowering.
+  public static function Take(var Target: CheckedTarget): Model.WorkspaceSemantics;
+  requires Target.World.Units.Length() > 0;
+  begin
+    const World: Model.WorkspaceSemantics := Target.World;
+    Target.World := Model.Empty();
+    return World;
+  end function;
+end record;
+
+// A diagnostic batch and its truncation state.
+public type Report = record
+  // Diagnostics in source discovery order.
+  public Problems: array of Diagnostics.Diagnostic := [];
+  // True if the specified diagnostic limit omitted later issues.
+  public Limited: boolean := false;
+end record;
+
+// Collect up to Limit diagnostics across all sources and manifest problems.
+public function Problems(World: Model.WorkspaceSemantics; Limit: int64): Report;
+begin
+  var Items: array of Diagnostics.Diagnostic := World.Problems;
+  for Source: Model.UnitSemantics in World.Units do
+    Items := Items + Source.Problems;
+    if (Limit > 0) and (Items.Length() > Limit) then
+      break;
+    end if;
+  end for;
+
+  if (Limit <= 0) or (Items.Length() <= Limit) then
+    return Report(Problems := Items);
+  end if;
+  var First: array of Diagnostics.Diagnostic := [];
+  for Index: int64 := 0 to Limit - 1 do
+    First := First + [Items[Index]];
+  end for;
+
+  return Report(Problems := First, Limited := true);
+end function;
+
+end unit;
+

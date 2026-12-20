@@ -1,0 +1,193 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#worker-pages)
+
+unit Native.Runtime.Heap.Local;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Heap.Counts as Counts;
+uses Native.Runtime.Heap.PageDir as PageDir;
+uses Native.Runtime.Heap.Pages as Pages;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// A CPU worker owns at most one page per size class. An owned page leaves the shared
+// partial and full lists and goes on the owned list of its class at allocator offset
+// 320 + 8 * class. PageOwner (360) holds the address of the worker slot that refers to the
+// page. PageClaimBytes (368) holds the live bytes of the page at the claim. The difference
+// to the current live bytes is not yet part of the heap's live count.
+// Only the owner allocates from an owned page. Claims and releases change shared lists, so
+// the caller must hold exclusive access to the heap.
+
+@Rt.Routine
+function OwnedOffset(ClassId: uint64): uint64;
+begin
+  return cast 320 as uint64 + (ClassId shl cast 3 as uint64);
+end function;
+
+@Rt.Routine
+function WorkerSlot(Worker: Mem.Address; ClassId: uint64): Mem.Address;
+begin
+  return Addressing.At(Worker, Layout.CpuWorkerPages + (ClassId shl cast 3 as uint64));
+end function;
+
+// Report whether Heap admits worker pages. Stress mode and a heap limit need the
+// shared allocator, which checks the policy on each allocation.
+@Rt.Routine
+function Admits(Heap: Mem.Address): boolean;
+begin
+  return (Mem.LoadU8(Heap, Layout.HeapStress) = cast 0 as uint8)
+    and (Mem.LoadU64(Heap, Layout.HeapLimit) = cast 0 as uint64);
+end function;
+
+// Allocate a zeroed object without exclusive access from the page that Worker owns for its
+// size class. Return zero when the object needs the shared allocator: it is large, the
+// worker has no page with a free slot, or the live heap would reach the next transfer threshold.
+@Rt.Routine
+public function Allocate(
+  Worker: Mem.Address;
+  Heap: Mem.Address;
+  Kind: uint64;
+  Length: uint64;
+  Payload: uint64
+): uint64;
+begin
+  if (Payload > cast 4096 as uint64 - Layout.ObjectFields) or not Admits(Heap) then
+    return cast 0 as uint64;
+  end if;
+  const Bytes: uint64 := Layout.ObjectFields + Payload;
+  const ClassId: uint64 := Pages.ClassFor(Bytes);
+  const Page: Mem.Address := Mem.LoadAddress(WorkerSlot(Worker, ClassId), cast 0 as uint64);
+  if Page = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+  const Live: uint64 := Mem.LoadU64(Heap, Layout.HeapLive);
+  const Threshold: uint64 := Mem.LoadU64(Heap, Layout.HeapThreshold);
+  const Pending: uint64 := Mem.LoadU64(Page, cast 64 as uint64) -
+    Mem.LoadU64(Page, cast 368 as uint64) + Bytes;
+  if (Live >= Threshold) or (Pending >= Threshold - Live) then
+    return cast 0 as uint64;
+  end if;
+
+  const Block: Mem.Address := Pages.TakeSlot(Mem.NullAddress, Page, Bytes);
+  if Block = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+
+  Mem.StoreU64(Block, Layout.ObjectKind, Kind);
+  Mem.StoreU64(Block, Layout.ObjectLength, Length);
+  Mem.StoreU64(Block, Layout.ObjectBytes, Bytes);
+  if Mem.LoadAddress(Page, cast 72 as uint64) = Mem.NullAddress then
+    Mem.StoreAddress(Page, cast 80 as uint64, Block);
+  end if;
+
+  Counts.Create(Page, cast 72 as uint64, Block);
+  return Mem.AddressBits(Block);
+end function;
+
+// Return the owned Page to the shared lists, clear its worker slot, and add the bytes
+// allocated since the claim to the live heap.
+@Rt.Routine
+procedure Detach(Heap: Mem.Address; Allocator: Mem.Address; Page: Mem.Address);
+begin
+  const ClassId: uint64 := Mem.LoadU64(Page, cast 16 as uint64);
+  const Owner: Mem.Address := Mem.LoadAddress(Page, cast 360 as uint64);
+  if Owner <> Mem.NullAddress then
+    Mem.StoreAddress(Owner, cast 0 as uint64, Mem.NullAddress);
+  end if;
+
+  const Head: Mem.Address := Mem.LoadAddress(Page, cast 72 as uint64);
+  if Head <> Mem.NullAddress then
+    const Tail: Mem.Address := Mem.LoadAddress(Page, cast 80 as uint64);
+    Mem.StoreAddress(Tail, Layout.ObjectPending, Mem.LoadAddress(Heap, Layout.HeapPending));
+    Mem.StoreAddress(Heap, Layout.HeapPending, Head);
+    Mem.StoreAddress(Page, cast 72 as uint64, Mem.NullAddress);
+    Mem.StoreAddress(Page, cast 80 as uint64, Mem.NullAddress);
+  end if;
+
+  const Live: uint64 := Mem.LoadU64(Heap, Layout.HeapLive) + Mem.LoadU64(Page, cast 64 as uint64) -
+    Mem.LoadU64(Page, cast 368 as uint64);
+  Mem.StoreU64(Heap, Layout.HeapLive, Live);
+  if Live > Mem.LoadU64(Heap, Layout.HeapPeak) then
+    Mem.StoreU64(Heap, Layout.HeapPeak, Live);
+  end if;
+
+  Mem.StoreAddress(Page, cast 360 as uint64, Mem.NullAddress);
+  Mem.StoreU64(Page, cast 368 as uint64, cast 0 as uint64);
+  PageDir.UnlinkPage(Allocator, OwnedOffset(ClassId), Page);
+  if Mem.LoadU64(Page, cast 56 as uint64) = Mem.LoadU64(Page, cast 32 as uint64) then
+    PageDir.LinkPage(Allocator, cast 128 as uint64 + (ClassId shl cast 3 as uint64), Page);
+  else
+    PageDir.LinkPage(Allocator, ClassId shl cast 3 as uint64, Page);
+  end if;
+end procedure;
+
+// Return every owned page in Heap to the shared lists. Commit the local batches before processing deferred drops.
+@Rt.Routine
+public procedure ReleaseAll(Heap: Mem.Address);
+begin
+  const Allocator: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapObjects);
+  if Allocator = Mem.NullAddress then
+    return;
+  end if;
+
+  var ClassId: uint64 := cast 0 as uint64;
+  while ClassId < cast 16 as uint64 do
+    var Page: Mem.Address := Mem.LoadAddress(Allocator, OwnedOffset(ClassId));
+    while Page <> Mem.NullAddress do
+      Detach(Heap, Allocator, Page);
+      Page := Mem.LoadAddress(Allocator, OwnedOffset(ClassId));
+    end while;
+
+    ClassId := ClassId + cast 1 as uint64;
+  end while;
+end procedure;
+
+// Return the page that Worker owns for objects with Payload bytes, if any.
+@Rt.Routine
+public procedure Release(Heap: Mem.Address; Worker: Mem.Address; Payload: uint64);
+begin
+  if Payload > cast 4096 as uint64 - Layout.ObjectFields then
+    return;
+  end if;
+  const ClassId: uint64 := Pages.ClassFor(Layout.ObjectFields + Payload);
+  const Page: Mem.Address := Mem.LoadAddress(WorkerSlot(Worker, ClassId), cast 0 as uint64);
+  if Page <> Mem.NullAddress then
+    Detach(Heap, Mem.LoadAddress(Heap, Layout.HeapObjects), Page);
+  end if;
+end procedure;
+
+// Give Worker a page with a free slot for objects with Payload bytes. Take the head of the
+// shared partial list or a new page. Keep the shared allocator when no page is available.
+@Rt.Routine
+public procedure Claim(Heap: Mem.Address; Worker: Mem.Address; Payload: uint64);
+begin
+  if (Payload > cast 4096 as uint64 - Layout.ObjectFields) or not Admits(Heap)
+    or (Mem.LoadU64(Heap, Layout.HeapLive) >= Mem.LoadU64(Heap, Layout.HeapThreshold))
+  then
+    return;
+  end if;
+  const ClassId: uint64 := Pages.ClassFor(Layout.ObjectFields + Payload);
+  const Slot: Mem.Address := WorkerSlot(Worker, ClassId);
+  if Mem.LoadAddress(Slot, cast 0 as uint64) <> Mem.NullAddress then
+    return;
+  end if;
+  const Allocator: Mem.Address := Pages.EnsureAllocator(Heap);
+  if Allocator = Mem.NullAddress then
+    return;
+  end if;
+
+  const PartialOffset: uint64 := ClassId shl cast 3 as uint64;
+  const Page: Mem.Address := Pages.PartialPage(Allocator, ClassId);
+  if Page = Mem.NullAddress then
+    return;
+  end if;
+
+  PageDir.UnlinkPage(Allocator, PartialOffset, Page);
+  PageDir.LinkPage(Allocator, OwnedOffset(ClassId), Page);
+  Mem.StoreAddress(Page, cast 360 as uint64, Slot);
+  Mem.StoreU64(Page, cast 368 as uint64, Mem.LoadU64(Page, cast 64 as uint64));
+  Mem.StoreAddress(Slot, cast 0 as uint64, Page);
+end procedure;
+
+end unit;
+

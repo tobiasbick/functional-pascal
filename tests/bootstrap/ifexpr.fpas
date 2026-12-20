@@ -1,0 +1,49 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.IfExpr;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsIfExpressionBranches();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/bootstrap/if_expr.fpas'),
+    0,
+    ''
+  );
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'var Number: int64 := 1; var Word: string := ''no''; const Bad: int64 := if true then Number elsif false then Word else Number end if;',
+  'Expression type mismatch'
+)
+@Test.InlineData('const Bad: int64 := if true then 1 elsif false then 2 end if;', 'Expected else')
+@Test.InlineData(
+  'const Bad: int64 := if false then 1 else if true then 2 else 3 end if;',
+  'Expected end'
+)
+@Test.InlineData(
+  'var Number: int64 := 1; const Bad: int64 := if Number then 2 elsif false then 3 else 4 end if;',
+  'Expression type mismatch'
+)
+procedure RejectsInvalidIfExpressions(Body: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture;'#10'begin'#10 + Body + #10'end;'#10'end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+end procedure;
+
+end unit;
+

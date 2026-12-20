@@ -1,0 +1,18 @@
+// [Documentation](../../README.md#text)
+
+program Validation;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+
+begin
+  case Format.TryText('Price: {0:F2}', ['unknown']) of
+    when Ok(const Value: string):
+      Console.WriteLn(Value);
+    when Error(Format.FormatError.Invalid(const Offset: int64, const Message: string)):
+      Console.WriteLn(Format.Text('Byte {0}: {1}', [Offset, Message]));
+  end case;
+end;
+
+end program;
+

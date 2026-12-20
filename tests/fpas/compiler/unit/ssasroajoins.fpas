@@ -1,0 +1,207 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Tests.Fpas.Compiler.Unit.SsaSroaJoins;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Sroa as Sroa;
+uses Compiler.Ssa.Verify as Verify;
+
+const Obj: uint64 := 100;
+
+function Diamond(): Ssa.Graph;
+begin
+  const W: uint64 := Op.TypeInt64;
+  const B: uint64 := Op.TypeBoolean;
+  return Ssa.Graph(
+    ParameterCount := 3, EntryTypes := [B, W, W], EntryRoles := array.CreateFilled(3, Op.RoleValue),
+    EntrySlots := [-1, -1, -1], ResultType := W,
+    ValueTypes := [B, W, W, Obj, Obj, Obj, W, W, W],
+    ValueRoles := array.CreateFilled(9, Op.RoleValue),
+    ValueTraced := [false, false, false, true, true, true, false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Terminator := Op.TermBranch, Operand := 0,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 3, Inputs := [1, 2], Aux1 := 1)
+        ],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 3, Arguments := [3])]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 4, Inputs := [2, 1], Aux1 := 1)
+        ],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 3, Arguments := [4])]
+      ),
+      Ssa.Block(
+        Parameters := [5],
+        Operations := [Ssa.Instruction(Kind := Op.GetField, Destination := 6, Inputs := [5])],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 4)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.GetField, Destination := 7, Inputs := [5]),
+          Ssa.Instruction(Kind := Op.Add, Destination := 8, Inputs := [6, 7])
+        ],
+        Terminator := Op.TermReturn, Operand := 8
+      )
+    ]
+  );
+end function;
+
+function Replaced(Graph: Ssa.Graph): Ssa.Graph;
+begin
+  Assert.Equal('', Verify.Check(Graph));
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Sroa.Optimize(Graph, var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Out));
+  for Body: Ssa.Block in Out.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      Assert.IsFalse(
+        Step.Kind in [
+          Op.MakeAggregate, Op.MakeVariant, Op.GetField, Op.GetTag, Op.ReplaceField
+        ]
+      );
+    end for;
+  end for;
+
+  discard Sroa.Optimize(Out, var Changed);
+  Assert.IsFalse(Changed);
+  return Out;
+end function;
+
+procedure Preserved(Graph: Ssa.Graph);
+begin
+  Assert.Equal('', Verify.Check(Graph));
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Sroa.Optimize(Graph, var Changed);
+  Assert.IsFalse(Changed);
+  Assert.IsTrue(Out = Graph);
+end procedure;
+
+@Test.Fact
+procedure RepeatedFieldReadsShareOneScalarParameter();
+begin
+  const Out: Ssa.Graph := Replaced(Diamond());
+  var Count: int64 := 0;
+  for B: int64 := 1 to Out.Blocks.Length() - 1 do
+    for Id: int64 in Out.Blocks[B].Parameters do
+      Assert.Equal(Op.TypeInt64, Out.ValueTypes[Id]);
+      Assert.IsFalse(Out.ValueTraced[Id]);
+      Count := Count + 1;
+    end for;
+  end for;
+
+  Assert.Equal(1, Count);
+end procedure;
+
+@Test.Fact
+procedure DistinctFieldsAndLocalUpdatesReachTheJoin();
+begin
+  var Graph: Ssa.Graph := Diamond();
+  Graph.Blocks[4].Operations[0].Aux0 := 1;
+  discard Replaced(Graph);
+  Graph.ValueTypes := Graph.ValueTypes + [Obj];
+  Graph.ValueRoles := Graph.ValueRoles + [Op.RoleValue];
+  Graph.ValueTraced := Graph.ValueTraced + [true];
+  Graph.Blocks[1].Operations := Graph.Blocks[1].Operations + [
+    Ssa.Instruction(Kind := Op.ReplaceField, Destination := 9, Inputs := [3, 2])
+  ];
+  Graph.Blocks[1].Edges[0].Arguments := [9];
+  discard Replaced(Graph);
+end procedure;
+
+@Test.Fact
+procedure VariantsKeepSeparateTagsAndPayloads();
+begin
+  var Graph: Ssa.Graph := Diamond();
+  for B: int64 := 1 to 2 do
+    Graph.Blocks[B].Operations[0].Kind := Op.MakeVariant;
+    Graph.Blocks[B].Operations[0].Aux0 := cast B as uint64;
+  end for;
+
+  Graph.Blocks[3].Operations[0].Kind := Op.GetTag;
+  discard Replaced(Graph);
+
+  Graph.Blocks[2].Operations[0].Inputs := [];
+  Preserved(Graph);
+end procedure;
+
+function OptionGraph(): Ssa.Graph;
+begin
+  var Graph: Ssa.Graph := Diamond();
+  Graph.Blocks[1].Operations[0] := Ssa.Instruction(
+    Kind := Op.MakeVariant, Destination := 3, Inputs := [1], Aux0 := 1, Aux1 := 1
+  );
+  Graph.Blocks[2].Operations[0] := Ssa.Instruction(
+    Kind := Op.MakeVariant, Destination := 4, Aux0 := 0, Aux1 := 1
+  );
+  Graph.ValueTypes[8] := Op.TypeBoolean;
+  Graph.Blocks[3] := Ssa.Block(
+    Parameters := [5],
+    Operations := [
+      Ssa.Instruction(Kind := Op.GetTag, Destination := 6, Inputs := [5]),
+      Ssa.Instruction(Kind := Op.ConstBits, Destination := 7, HasBits := true, Bits := 1),
+      Ssa.Instruction(Kind := Op.Compare, Destination := 8, Inputs := [6, 7])
+    ],
+    Terminator := Op.TermBranch, Operand := 8,
+    Edges := [Ssa.Edge(Target := 4), Ssa.Edge(Target := 5)]
+  );
+  Graph.ValueTypes := Graph.ValueTypes + [Op.TypeInt64];
+  Graph.ValueRoles := Graph.ValueRoles + [Op.RoleValue];
+  Graph.ValueTraced := Graph.ValueTraced + [false];
+  Graph.Blocks[4] := Ssa.Block(
+    Operations := [Ssa.Instruction(Kind := Op.GetField, Destination := 9, Inputs := [5])],
+    Terminator := Op.TermReturn, Operand := 9
+  );
+  Graph.Blocks := Graph.Blocks + [Ssa.Block(Terminator := Op.TermReturn, Operand := 2)];
+  return Graph;
+end function;
+
+@Test.Fact
+procedure OnlyTheGuardedArmMayReadAnOptionalPayload();
+begin
+  var Graph: Ssa.Graph := OptionGraph();
+  discard Replaced(Graph);
+
+  Graph.Blocks[3].Operations[1].Bits := 0;
+  Preserved(Graph);
+  Graph := OptionGraph();
+  Graph.Blocks[3].Operations[2].Aux0 := 1;
+  Preserved(Graph);
+  Graph := OptionGraph();
+  Graph.Blocks[5] := Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 4)]);
+  Preserved(Graph);
+end procedure;
+
+@Test.Fact
+procedure DebuggingEscapeAndUnknownSourcesBlockReplacement();
+begin
+  var Graph: Ssa.Graph := Diamond();
+  Graph.Debugging := true;
+  Preserved(Graph);
+  Graph := Diamond();
+  Graph.Blocks[4].Operations := Graph.Blocks[4].Operations + [
+    Ssa.Instruction(Kind := Op.GlobalSet, Inputs := [5])
+  ];
+  Preserved(Graph);
+  Graph := Diamond();
+  Graph.Blocks[2].Operations[0] := Ssa.Instruction(Kind := Op.GlobalGet, Destination := 4);
+  Preserved(Graph);
+  Graph := Diamond();
+  Graph.Blocks[1].Operations[0].Aux1 := 2;
+  Preserved(Graph);
+  Graph := Diamond();
+  Graph.Blocks[1].Operations[0].Inputs := [0, 2];
+  Preserved(Graph);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,285 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#runtime-diagnostics)
+
+unit Native.Runtime.Output;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function GetStdHandle(Kind: uint32): Mem.Address external Kernel32 name 'GetStdHandle';
+
+@Rt.Routine
+function WriteFile(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Written: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'WriteFile';
+
+@Rt.Routine
+function GetConsoleMode(
+  Handle: Mem.Address;
+  Mode: Mem.Address
+): int32 external Kernel32 name 'GetConsoleMode';
+
+@Rt.Routine
+function WriteConsole(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Written: Mem.Address;
+  Reserved: Mem.Address
+): int32 external Kernel32 name 'WriteConsoleW';
+
+@Rt.Routine
+function ToWide(
+  Page: uint32;
+  Flags: uint32;
+  Source: Mem.Address;
+  Count: int32;
+  Target: Mem.Address;
+  Capacity: int32
+): int32 external Kernel32 name 'MultiByteToWideChar';
+
+@Rt.Routine
+function WriteBytes(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Written: Mem.Address
+): uint64;
+begin
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    const Rest: uint64 := Count - Offset;
+    const Chunk: uint64 := if Rest > cast 1073741824 as uint64 then
+      cast 1073741824 as uint64
+    else
+      Rest
+    end if;
+    Mem.StoreU64(Written, cast 0 as uint64, cast 0 as uint64);
+    if WriteFile(
+      Handle,
+      Addressing.At(Data, Offset),
+      cast Chunk as uint32,
+      Written,
+      Mem.NullAddress
+    ) = cast 0 as int32
+    then
+      return Offset;
+    end if;
+    const Done: uint64 := Mem.LoadU64(Written, cast 0 as uint64) and cast 4294967295 as uint64;
+    if Done = cast 0 as uint64 or Done > Chunk then
+      return Offset;
+    end if;
+
+    Offset := Offset + Done;
+  end while;
+
+  return Offset;
+end function;
+
+// Write Count bytes at Data to standard error. Return false when the stream rejects them.
+@Rt.Routine
+public function WriteError(Data: Mem.Address; Count: uint64): boolean;
+begin
+  const Handle: Mem.Address := GetStdHandle(cast 4294967284 as uint32);
+  const Written: Mem.Address := Mem.Allocate(cast 8 as uint64);
+  if Written = Mem.NullAddress then
+    return false;
+  end if;
+  const Accepted: boolean := WriteBytes(Handle, Data, Count, Written) = Count;
+  Mem.Free(Written);
+  return Accepted;
+end function;
+
+@Rt.Routine
+function ConsoleText(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Written: Mem.Address;
+  Wide: Mem.Address
+): boolean;
+begin
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    const Rest: uint64 := Count - Offset;
+    var Chunk: uint64 := if Rest > cast 4096 as uint64 then
+      cast 4096 as uint64
+    else
+      Rest
+    end if;
+    while Chunk <> cast 0 as uint64 and Chunk < Rest
+      and (Mem.LoadU8(Data, Offset + Chunk) and cast 192 as uint8) = cast 128 as uint8 do
+      Chunk := Chunk - cast 1 as uint64;
+    end while;
+
+    if Chunk = cast 0 as uint64 then
+      return false;
+    end if;
+    const Size: int32 := ToWide(
+      cast 65001 as uint32,
+      cast 8 as uint32,
+      Addressing.At(Data, Offset),
+      cast Chunk as int32,
+      Wide,
+      cast 4096 as int32
+    );
+    if Size <= cast 0 as int32 then
+      return false;
+    end if;
+
+    var Position: uint64 := cast 0 as uint64;
+    while Position < cast Size as uint64 do
+      const Left: uint64 := cast Size as uint64 - Position;
+      Mem.StoreU64(Written, cast 0 as uint64, cast 0 as uint64);
+      if WriteConsole(
+        Handle,
+        Addressing.At(Wide, Position * cast 2 as uint64),
+        cast Left as uint32,
+        Written,
+        Mem.NullAddress
+      ) = cast 0 as int32
+      then
+        return false;
+      end if;
+      const Done: uint64 := Mem.LoadU64(Written, cast 0 as uint64) and cast 4294967295 as uint64;
+      if Done = cast 0 as uint64 or Done > Left then
+        return false;
+      end if;
+
+      Position := Position + Done;
+    end while;
+
+    Offset := Offset + Chunk;
+  end while;
+
+  return true;
+end function;
+
+// Write UTF-8 bytes to the selected standard stream. Use Scratch for OS result words.
+@Rt.Routine
+public function WriteText(
+  Data: Mem.Address;
+  Count: uint64;
+  ErrorStream: boolean;
+  Scratch: Mem.Address
+): boolean;
+begin
+  if Count = cast 0 as uint64 then
+    return true;
+  end if;
+  const Id: uint32 := if ErrorStream then
+    cast 4294967284 as uint32
+  else
+    cast 4294967285 as uint32
+  end if;
+  const Handle: Mem.Address := GetStdHandle(Id);
+  if GetConsoleMode(Handle, Scratch) = cast 0 as int32 then
+    return WriteBytes(Handle, Data, Count, Scratch) = Count;
+  end if;
+  const Wide: Mem.Address := Mem.Allocate(cast 8192 as uint64);
+  if Wide = Mem.NullAddress then
+    return false;
+  end if;
+  const Accepted: boolean := ConsoleText(Handle, Data, Count, Scratch, Wide);
+  Mem.Free(Wide);
+  return Accepted;
+end function;
+
+// Write bytes without console conversion. Return the number of bytes accepted.
+// Scratch reserves a word for the result of WriteFile.
+@Rt.Routine
+public function WriteBinary(
+  Data: Mem.Address;
+  Count: uint64;
+  ErrorStream: boolean;
+  Scratch: Mem.Address
+): uint64;
+begin
+  const Id: uint32 := if ErrorStream then
+    cast 4294967284 as uint32
+  else
+    cast 4294967285 as uint32
+  end if;
+  return WriteBytes(GetStdHandle(Id), Data, Count, Scratch);
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Write(
+  Descriptor: int32;
+  Data: Mem.Address;
+  Count: uint64
+): int64 external LibC name 'write';
+
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__errno_location';
+
+@Rt.Routine
+function WriteBytes(Descriptor: int32; Data: Mem.Address; Count: uint64): uint64;
+begin
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    const Done: int64 := Write(Descriptor, Addressing.At(Data, Offset), Count - Offset);
+    if Done > cast 0 as int64 then
+      Offset := Offset + cast Done as uint64;
+    elsif Done = cast 0 as int64 or Mem.LoadU8(Errno(), cast 0 as uint64) <> cast 4 as uint8 then
+      return Offset;
+    end if;
+  end while;
+
+  return Offset;
+end function;
+
+// Write Count bytes at Data to standard error. Return false when the stream rejects them.
+@Rt.Routine
+public function WriteError(Data: Mem.Address; Count: uint64): boolean;
+begin
+  return WriteBytes(cast 2 as int32, Data, Count) = Count;
+end function;
+
+// Write Count bytes to the selected standard stream. Linux does not use Scratch.
+@Rt.Routine
+public function WriteBinary(
+  Data: Mem.Address;
+  Count: uint64;
+  ErrorStream: boolean;
+  Scratch: Mem.Address
+): uint64;
+begin
+  return WriteBytes(
+    if ErrorStream then
+      cast 2 as int32
+    else
+      cast 1 as int32
+    end if, Data, Count
+  );
+end function;
+
+// Write Count UTF-8 bytes to the selected standard stream. Linux does not use Scratch.
+@Rt.Routine
+public function WriteText(
+  Data: Mem.Address;
+  Count: uint64;
+  ErrorStream: boolean;
+  Scratch: Mem.Address
+): boolean;
+begin
+  return WriteBinary(Data, Count, ErrorStream, Scratch) = Count;
+end function;
+#endif
+
+end unit;
+

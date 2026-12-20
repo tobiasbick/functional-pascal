@@ -1,0 +1,485 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/data.md)
+
+unit Gui.DataChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Data as D;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Data.Native as Api;
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+procedure Move(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure Scroll(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_scroll';
+
+function ListRow(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  Options: option of cpointer of C.Untyped
+): boolean external Cui name 'cui_list_item_ex';
+
+type Kind = enum
+  Header;
+  Row;
+  Folder;
+  Leaf;
+  Meeting;
+  Question;
+  Tasks;
+end enum;
+
+type View = Gui.View of int64;
+
+function Sort(Value: D.Sort): int64;
+begin
+  Assert.Equal(0, Value.Column);
+  return if Value.Descending then
+    1
+  else
+    0
+  end if;
+end function;
+
+function SelectRow(Index: int64): int64;
+begin
+  return Index + 1;
+end function;
+
+function Expand(Value: boolean): int64;
+begin
+  return if Value then
+    1
+  else
+    0
+  end if;
+end function;
+
+function Reorder(Value: array of int32): int64;
+begin
+  Assert.IsTrue((Value[0] = 1) and (Value[1] = 0));
+  return 1;
+end function;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 10;
+end function;
+
+function Describe(K: Kind; State: int64): View;
+begin
+  const Active: boolean := State = 1;
+  return case K of
+    when Kind.Header, Kind.Row: View.Table(
+      'table',
+      [D.Column(Title := 'Name', Sortable := true)],
+      D.Sort(Column := 0, Descending := Active),
+      Sort,
+      [[View.Text('Item')]],
+      State - 1,
+      Some(SelectRow)
+    );
+    when Kind.Folder: View.TreeNode('target', 'Target', Active, Expand, [View.Text('Item')]);
+    when Kind.Leaf: View.TreeLeaf('target', 'Target', '', Active, Some(1));
+    when Kind.Meeting: View.StyledListItem('target', 'Target', D.ItemStyle(Selected := Active), 1);
+    when Kind.Question: View.Accordion('target', 'Target', Active, Expand, View.Text('Item'));
+    when Kind.Tasks: View.ReorderList(
+      'tasks', if Active then
+        [1, 0]
+      else
+        [0, 1]
+      end if, [View.Text('A'), View.Text('B')], Reorder, Nav.Notice()
+    );
+  end case;
+end function;
+
+function Direct(Ui: Raw.Context; K: Kind; State: int64): array of int64;
+begin
+  const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Box.Store(0, Raw.BoxOptions(Width := Fill, Height := Fill, Padding := 16.0, Gap := 8.0));
+  discard Raw.Box(Ui, Box.Address());
+  const Label: cpointer of C.Char := Raw.FrameText(Ui, 'Target').Unwrap();
+  const Item: cpointer of C.Char := Raw.FrameText(Ui, 'Item').Unwrap();
+  const Active: boolean := State = 1;
+  var Expected: array of int64 := [];
+  case K of
+    when Kind.Header, Kind.Row:
+      using const Header: C.Block of Api.Column := C.Allocate(1);
+      Header.Store(
+        0,
+        Api.Column(Title := Raw.FrameText(Ui, 'Name').Unwrap(), Width := Fill, Sortable := true)
+      );
+      using const Order: C.Block of Api.Sort := C.Allocate(1);
+      Order.Store(0, Api.Sort(Column := 0, Descending := Active));
+      using const Style: C.Block of Api.Options := C.Allocate(1);
+      Style.Store(0, Api.Options(Sort := Order.Address()));
+      if Api.Table(
+        Ui,
+        Raw.FrameText(Ui, 'table').Unwrap(),
+        Header.Address(),
+        1,
+        Style.Address()
+      )
+      then
+        if Order.Load(0).Descending <> Active then
+          Expected := [11 - State];
+        end if;
+
+        if Api.Row(Ui, Active) then
+          Expected := [11];
+        end if;
+
+        Api.CellText(Ui, Item);
+        Api.EndTable(Ui);
+      end if;
+    when Kind.Folder, Kind.Leaf:
+      using const Options: C.Block of Api.TreeOptions := C.Allocate(1);
+      Options.Store(
+        0,
+        Api.TreeOptions(Leaf := K = Kind.Leaf, Selected := (K = Kind.Leaf) and Active)
+      );
+      using const Open: C.Block of boolean := C.Allocate(1);
+      Open.Store(0, Active);
+      if Api.Tree(Ui, Label, Some(Open.Address()), Options.Address()) then
+        Raw.Label(Ui, Item);
+        Api.EndTree(Ui);
+      end if;
+
+      if Open.Load(0) <> Active then
+        Expected := [11 - State];
+      elsif (K = Kind.Leaf) and Api.Clicked(Ui) then
+        Expected := [11];
+      end if;
+    when Kind.Question:
+      using const Open: C.Block of boolean := C.Allocate(1);
+      Open.Store(0, Active);
+      if Api.Accordion(Ui, Label, Open.Address()) then
+        Raw.Label(Ui, Item);
+        Api.EndAccordion(Ui);
+      end if;
+
+      if Open.Load(0) <> Active then
+        Expected := [11 - State];
+      end if;
+    when Kind.Meeting:
+      if ListRow(Ui, Label, None) then
+        Expected := [11];
+      end if;
+    when Kind.Tasks:
+      using const Order: C.Block of int32 := C.Allocate(2);
+      Order.Store(0, cast State as int32);
+      Order.Store(1, cast (1 - State) as int32);
+      Api.Reorder(Ui, Raw.FrameText(Ui, 'tasks').Unwrap(), Order.Address(), 2);
+      for I: int32 := 0 to 1 do
+        Api.Item(Ui, I);
+        Raw.Label(
+          Ui, Raw.FrameText(
+            Ui, if Order.Load(cast I as int64) = 0 then
+              'A'
+            else
+              'B'
+            end if
+          ).Unwrap()
+        );
+        Api.EndItem(Ui);
+      end for;
+
+      if Api.EndReorder(Ui) then
+        Expected := [11];
+      end if;
+  end case;
+
+  Raw.EndBox(Ui);
+  return Expected;
+end function;
+
+procedure Compare(K: Kind; Y: float32);
+begin
+  const Reference: Raw.Context := Create(None).Unwrap();
+  const Actual: Raw.Context := Create(None).Unwrap();
+  var Buffers: Editors.Table := Editors.Open();
+  var State: int64 := 0;
+  var Count: int64 := 0;
+  for Step: int64 := 0 to 7 do
+    for Ui: Raw.Context in [Reference, Actual] do
+      Size(Ui, 760.0, 480.0, 1.0);
+      if Step = 1 then
+        Move(Ui, 35.0, Y);
+      elsif (Step = 2) or ((Step = 5) and (K <> Kind.Tasks)) then
+        Mouse(Ui, 0, true);
+      elsif (Step = 3) and (K = Kind.Tasks) then
+        Move(Ui, 35.0, Y + 65.0);
+      elsif (Step = 4) or (Step = 6) then
+        Mouse(Ui, 0, false);
+      end if;
+
+      BeginFrame(Ui, 0.016);
+    end for;
+    const Expected: array of int64 := Direct(Reference, K, State);
+    EndFrame(Reference);
+    const Messages: array of int64 := Render.Paint(
+      Actual,
+      Mapping.MapView(Describe(K, State), Lift, 'data'),
+      var Buffers,
+      1,
+      None,
+      false,
+      Some(16.0),
+      []
+    ).Unwrap();
+    EndFrame(Actual);
+    Assert.Equal(Expected, Messages);
+    if Messages.Length() = 1 then
+      State := Messages[0] - 10;
+      Count := Count + 1;
+    end if;
+  end for;
+
+  if K = Kind.Tasks then
+    Assert.Equal(1, Count);
+  else
+    Assert.Equal(2, Count);
+  end if;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Actual);
+  Destroy(Reference);
+end procedure;
+
+procedure Keyboard(K: Kind; Code: int32);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 760.0, 480.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Tree: View := View.Group(
+    [Mapping.MapView(Describe(K, 0), Lift, 'left'), Mapping.MapView(Describe(K, 0), Lift, 'right')]
+  );
+  const Tabs: boolean := K in [Kind.Header, Kind.Row, Kind.Question];
+  const Activate: int64 := if K = Kind.Row then
+    5
+  else
+    3
+  end if;
+  for Step: int64 := 0 to Activate + 1 do
+    if Tabs and (Step < Activate) and (Step mod 2 = 1) then
+      Key(Ui, 1, true, 0);
+    elsif Tabs and (Step < Activate) and (Step > 0) then
+      Key(Ui, 1, false, 0);
+    elsif Step = Activate then
+      Key(Ui, Code, true, 0);
+    elsif Step = Activate + 1 then
+      Key(Ui, Code, false, 0);
+    end if;
+
+    BeginFrame(Ui, 0.016);
+    const Actions: array of int64 := Render.Paint(
+      Ui, Tree, var Buffers, 1, if (Step = 1) and not Tabs then
+        Some('right/target')
+      else
+        None
+      end if, false, Some(16.0), []
+    ).Unwrap();
+    EndFrame(Ui);
+    if Step = Activate then
+      Assert.Equal(1, Actions.Length());
+      Assert.Equal(11, Actions[0]);
+    else
+      Assert.Equal(0, Actions.Length());
+    end if;
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+end procedure;
+
+function Invoices(Counter: cpointer of int64; Start: cpointer of int64): View;
+  function Build(Index: int64): View;
+  begin
+    if C.Load(Counter) = 0 then
+      C.Store(Start, Index);
+    end if;
+
+    Assert.Equal(C.Load(Start) + C.Load(Counter), Index);
+    C.Store(Counter, C.Load(Counter) + 1);
+    return View.Container(
+      Layout.BoxOptions(Height := Layout.Extent.Fixed(36.0)),
+      [View.Text('Invoice')]
+    );
+  end function;
+
+begin
+  return View.VirtualList('invoices', 10000, 36.0, Layout.Extent.Fixed(220.0), Build);
+end function;
+
+procedure VirtualRows();
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 760.0, 480.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const DirectUi: Raw.Context := Create(None).Unwrap();
+  Size(DirectUi, 760.0, 480.0, 1.0);
+  using const First: C.Block of int32 := C.Allocate(1);
+  using const Last: C.Block of int32 := C.Allocate(1);
+  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+  const Height: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 220.0);
+  Box.Store(0, Raw.BoxOptions(Width := Fill, Height := Fill, Padding := 16.0, Gap := 8.0));
+  using const Calls: C.Block of int64 := C.Allocate(1);
+  using const Start: C.Block of int64 := C.Allocate(1);
+  Calls.Store(0, 0);
+  const Tree: View := Mapping.MapView(Invoices(Calls.Address(), Start.Address()), Lift, 'billing');
+  Assert.Equal(0, Calls.Load(0));
+  for Frame: int64 := 0 to 24 do
+    Calls.Store(0, 0);
+    Move(Ui, 90.0, 90.0);
+    Move(DirectUi, 90.0, 90.0);
+    if Frame = 3 then
+      Scroll(Ui, 0.0, -15.0);
+      Scroll(DirectUi, 0.0, -15.0);
+    end if;
+
+    BeginFrame(Ui, 0.016);
+    BeginFrame(DirectUi, 0.016);
+    discard Raw.Box(DirectUi, Box.Address());
+    Api.Virtual(
+      DirectUi,
+      Raw.FrameText(DirectUi, 'invoices').Unwrap(),
+      10000,
+      36.0,
+      Height,
+      First.Address(),
+      Last.Address()
+    );
+    using const Row: C.Block of Raw.BoxOptions := C.Allocate(1);
+    Row.Store(0, Raw.BoxOptions(Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 36.0)));
+    for Index: int32 := First.Load(0) to Last.Load(0) - 1 do
+      discard Raw.Box(DirectUi, Row.Address());
+      Raw.Label(DirectUi, Raw.FrameText(DirectUi, 'Invoice').Unwrap());
+      Raw.EndBox(DirectUi);
+    end for;
+
+    Api.EndVirtual(DirectUi);
+    Raw.EndBox(DirectUi);
+    EndFrame(DirectUi);
+    discard Render.Paint(Ui, Tree, var Buffers, 1, None, false, Some(16.0), []).Unwrap();
+    EndFrame(Ui);
+    Assert.Equal(cast First.Load(0) as int64, Start.Load(0));
+    Assert.Equal(cast Last.Load(0) as int64, Start.Load(0) + Calls.Load(0));
+    Assert.IsTrue((Calls.Load(0) > 0) and (Calls.Load(0) <= 14));
+    if Frame = 0 then
+      Assert.Equal(0, Start.Load(0));
+    end if;
+  end for;
+
+  Assert.IsTrue(Start.Load(0) > 0);
+  Destroy(DirectUi);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+end procedure;
+
+procedure Invalid();
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 760.0, 480.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Broken: array of View := [
+    View.Table(
+      'table',
+      [D.Column(Title := 'Name')],
+      D.Sort(),
+      Sort,
+      [[View.Empty, View.Empty]],
+      -1,
+      Some(SelectRow)
+    ),
+    View.TreeLeaf('bad/id', 'Leaf', '', false, None),
+    View.ReorderList('tasks', [0, 0], [View.Empty, View.Empty], Reorder, Nav.Notice()),
+    View.ReorderList('tasks', [-1], [View.Empty], Reorder, Nav.Notice()),
+    View.VirtualList(
+      'list', 42, 0.0, Layout.Extent.Fill, function(Index: int64): View begin
+        return View.Empty;
+      end function
+    )
+  ];
+  for Tree: View in Broken do
+    BeginFrame(Ui, 0.016);
+    Assert.IsTrue(
+      Render.Paint(
+        Ui,
+        Tree,
+        var Buffers,
+        1,
+        None,
+        false,
+        Some(16.0),
+        []
+      ) is Error(Render.PaintError.Invalid(_))
+    );
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+end procedure;
+
+// Compare pointer input and the next committed frame for each data control.
+public procedure Run();
+begin
+  Compare(Kind.Header, 35.0);
+  Compare(Kind.Row, 76.0);
+  Compare(Kind.Folder, 30.0);
+  Compare(Kind.Leaf, 30.0);
+  Compare(Kind.Meeting, 34.0);
+  Compare(Kind.Question, 38.0);
+  Compare(Kind.Tasks, 36.0);
+  Keyboard(Kind.Header, 2);
+  Keyboard(Kind.Row, 2);
+  Keyboard(Kind.Leaf, 2);
+  Keyboard(Kind.Meeting, 2);
+  Keyboard(Kind.Question, 2);
+  Keyboard(Kind.Folder, 8);
+  VirtualRows();
+  Invalid();
+end procedure;
+
+end unit;
+

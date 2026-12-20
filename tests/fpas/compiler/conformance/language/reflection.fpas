@@ -1,0 +1,92 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.Reflection;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ReadsAnnotationsAndMembersAcrossUnits();
+begin
+  Harness.CompileAndRun('compiler/reflection/main.fpas', 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  '@Label(Other := ''x'') type Example = record end record;',
+  'FP3081: Unknown annotation element Other'
+)
+@Test.InlineData('@Absent type Example = record end record;', 'FP3085')
+@Test.InlineData(
+  '@Label(1) type Example = record end record;',
+  'FP3080: Expected an annotation literal of the declared type'
+)
+@Test.InlineData(
+  '@Label type Example = record end record;',
+  'FP3083: Missing annotation element Value'
+)
+@Test.InlineData(
+  '@Label(''a'') @Label(''b'') type Example = record end record;',
+  'FP3082: Duplicate annotation Label'
+)
+@Test.InlineData(
+  'type Example = record @Label(''field'') Id: int64; end record;',
+  'Annotation is not allowed on this declaration'
+)
+procedure RejectsInvalidAnnotations(Declaration: string; Message: string);
+begin
+  Harness.RejectDeclarations(
+    'uses Std.Reflection as Reflect;'#10
+    '@Reflect.Target([Reflect.ElementType.TypeDeclaration])'#10
+    'type Label = annotation Value: string; end annotation;'#10 + Declaration, [Message]
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsNormalTypesInAnnotationLookup();
+begin
+  Harness.RejectSource(
+    'program Rejected;'#10'uses Std.Reflection as Reflect;'#10
+    'type Example = record end record;'#10
+    'begin discard Example.typeinfo.GetAnnotation(Example.typeinfo); end;'#10'end program;',
+    ['FP3087: GetAnnotation requires an annotation type literal']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresTypeInfoSuffixInAnnotationLookup();
+begin
+  Harness.RejectSource(
+    'program Rejected;'#10'uses Std.Reflection as Reflect;'#10
+    'type Label = annotation end annotation;'#10
+    'begin discard Label.typeinfo.GetAnnotation(Label.class); end;'#10'end program;',
+    ['Expected typeinfo']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsBoundAnnotationOnFunction();
+begin
+  Harness.RejectDeclarations(
+    'uses Std.Reflection as Reflect;'#10
+    '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)'#10
+    '@Reflect.Target([Reflect.ElementType.Routine])'#10
+    '@Reflect.BindArguments type Args = annotation end annotation;'#10
+    '@Args(1) function F(X: int64): int64; begin return X; end function;',
+    ['FP3084: BindArguments requires a procedure']
+  );
+end procedure;
+
+@Test.Fact
+procedure TypeInfoNeedsReflectionInTheCurrentUnit();
+begin
+  Harness.RejectSource(
+    'program MissingImport; type Example = record end record;'#10
+    'begin discard Example.typeinfo; end; end program;',
+    ['FP3000: Import Std.Reflection to use .typeinfo']
+  );
+end procedure;
+
+end unit;
+

@@ -1,0 +1,480 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#test-libraries)
+
+unit Tests.Native.Ffi.Interop;
+
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Ffi.Foreign as Foreign;
+
+// Build the client program tests/native/ffi/Client.fpas next to a copy of the C test library
+// Base. Run it with Argument and check the exit status, standard output, and the start of the
+// diagnostic.
+procedure RunClient(
+  Client: string;
+  Base: string;
+  Argument: string;
+  ExpectedStatus: int64;
+  ExpectedOutput: string;
+  ExpectedDiagnostic: string
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SourcePath: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/ffi/' + Client + '.fpas'
+  );
+  Harness.Compile(Work.Directory, SourcePath, 'client.exe');
+  discard File.Copy(
+    Foreign.Library(Base),
+    Harness.Join(Work.Directory, Foreign.LibraryFileName(Base))
+  ).Unwrap();
+
+  const Args: array of string := if Argument = '' then
+    []
+  else
+    [Argument]
+  end if;
+  var Environment: dict of string to string := if Process.Platform() = 'windows' then
+    [:]
+  else
+    ['LD_LIBRARY_PATH': Work.Directory]
+  end if;
+  if Client in ['callbacks', 'pins', 'aggregate_calls', 'runtime_libraries', 'variadic_calls'] then
+    Environment['FPAS_NATIVE_ARC_STRESS'] := '1';
+  end if;
+  const Options: Child.StartOptions := Child.StartOptions(
+    WorkingDirectory := Work.Directory,
+    Environment := Environment
+  );
+  const Captured: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Work.Directory, 'client.exe'),
+    Args,
+    Options,
+    Child.RunLimits(TimeoutMs := 60000)
+  ).Unwrap();
+  const ErrorText: string := Utf8.Decode(Captured.Stderr).Unwrap();
+
+  if Captured.Status <> Child.ExitStatus.Exited(ExpectedStatus) then
+    Assert.Fail(ErrorText);
+  end if;
+
+  Assert.Equal(ExpectedOutput.ToUtf8Bytes(), Captured.Stdout);
+  if ExpectedDiagnostic <> '' then
+    Assert.StartsWith('fpas-native: ' + ExpectedDiagnostic, ErrorText);
+  else
+    Assert.Equal('', ErrorText);
+  end if;
+end procedure;
+
+@Test.Fact
+procedure LayoutMatchesTheCCompiler();
+begin
+  RunClient(
+    'layout',
+    'fpas-ffi-layout',
+    '',
+    0,
+    'layout-ok'#10'values-ok'#10'pointers-ok'#10'scalars-ok'#10,
+    ''
+  );
+end procedure;
+
+@Test.Fact
+procedure AggregateLayoutMatchesTheCCompiler();
+begin
+  RunClient('aggregates', 'fpas-ffi-aggregates', '', 0, '', '');
+end procedure;
+
+@Test.Fact
+procedure PassesAggregatesByValue();
+begin
+  RunClient('aggregate_calls', 'fpas-ffi-aggregates', '', 0, '', '');
+end procedure;
+
+@Test.Fact
+procedure OpensAndReleasesLibrariesByPath();
+begin
+  RunClient('runtime_libraries', 'fpas-ffi-plugin', '', 0, '', '');
+end procedure;
+
+@Test.Fact
+procedure LocatesOptionalSymbolsAndUsesExportedData();
+begin
+  RunClient('library_features', 'fpas-ffi-features', '', 0, '', '');
+end procedure;
+
+@Test.Theory
+@Test.InlineData('required-call')
+@Test.InlineData('required-data')
+procedure MissingRequiredSymbolsFailAfterAnOptionalLookup(Mode: string);
+begin
+  RunClient('library_features', 'fpas-ffi-features', Mode, 1, '', 'FP5203:');
+end procedure;
+
+@Test.Fact
+procedure PassesVariadicArguments();
+begin
+  RunClient('variadic_calls', 'fpas-ffi-variadic', '', 0, '', '');
+end procedure;
+
+@Test.Fact
+procedure FormatsTheVariadicMarkerAsAParameter();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'draft.fpas', 'program Demo;'#10'library Api ''api'';'#10
+    'function FormatAnExtendedMessageToTheProvidedOutput(Template: string; ...): int32 '#10
+    'external Api name ''format_message_to_the_provided_output'';'#10
+    'begin null; end; end program;'
+  );
+  const Preview: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['fmt', '--stdout', 'draft.fpas'], 0
+  );
+  Harness.ExpectText(Preview.Output, ['  Template: string;'#10'  ...'#10'): int32']);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'procedure Take(...) external Api name ''take'';', 'null;',
+  'A variadic C signature needs at least one fixed parameter'
+)
+@Test.InlineData(
+  'procedure Take(First: int32; ...) external Api name ''take'';', 'Take(0, -3);',
+  'Cast a numeric literal in a variadic C call to its C type'
+)
+@Test.InlineData(
+  'procedure Take(First: int32; ...) external Api name ''take'';', 'Take(0, -(3));',
+  'Cast a numeric literal in a variadic C call to its C type'
+)
+@Test.InlineData(
+  'const Data: int32 external Api name ''data'';', 'null;',
+  'An external constant needs a C data pointer type'
+)
+@Test.InlineData(
+  'var Data: cpointer of int32 external Api name ''data'';', 'null;',
+  'Expected :='
+)
+procedure RejectsInvalidVariadicAndDataDeclarations(
+  Declaration: string;
+  Body: string;
+  Message: string
+);
+begin
+  Harness.RejectSource(
+    'program Rejected;'#10'uses Std.Interop.C as C;'#10'library Api ''api'';'#10 +
+    Declaration + #10'begin '#10 + Body + #10'end;'#10'end program;'#10,
+    [Message]
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsOutOfRangeBitFieldWrites();
+begin
+  RunClient(
+    'aggregates', 'fpas-ffi-aggregates', 'overflow', 1, '',
+    'FP5206: C bit-field value does not fit its width'
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidUnionMemberReads();
+begin
+  RunClient(
+    'aggregates', 'fpas-ffi-aggregates', 'bad-union', 1, '',
+    'FP5206: C supplied a _Bool byte other than 0 or 1'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('function Take(Value: Packet): uint32 external Api name ''take'';')
+@Test.InlineData('function Give(): Packet external Api name ''give'';')
+@Test.InlineData('procedure Take(var Value: Packet) external Api name ''take'';')
+@Test.InlineData('type ReadPacket = cpointer of function(Value: Packet): uint32;')
+@Test.InlineData('type MakePacket = cpointer of function(): Packet;')
+procedure FlexibleRecordsNeedExplicitPointersAtTheBoundary(Declaration: string);
+begin
+  Harness.RejectSource(
+    'program Rejected;'#10'uses Std.Interop.C as C;'#10'library Api ''api'';'#10
+    '@C.Layout type Packet = record Header: uint32; Items: array of uint8 length 0; end record;'#10 +
+    Declaration + #10'begin null; end;'#10'end program;'#10,
+    ['A C signature needs a cpointer for a record with a flexible array member']
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('bad-bool', 'FP5206: C supplied a _Bool byte other than 0 or 1')
+@Test.InlineData('bad-enum', 'FP5206: C supplied an enum value without a variant')
+@Test.InlineData('bad-index', 'Native aggregate index is out of range')
+procedure InvalidValuesFailAtTheBoundary(Argument: string; Diagnostic: string);
+begin
+  RunClient('layout', 'fpas-ffi-layout', Argument, 1, '', Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure StreamExampleCopiesThroughCBuffers();
+begin
+  RunClient(
+    'stream',
+    'fpas-ffi-stream',
+    '',
+    0,
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'#10,
+    ''
+  );
+end procedure;
+
+@Test.Fact
+procedure CallBoundaryValuesPassAndReturnAcrossC();
+begin
+  RunClient(
+    'values',
+    'fpas-ffi-values',
+    '',
+    0,
+    'strings-ok'#10'wide-ok'#10'out-ok'#10'floats-ok'#10'error-ok'#10,
+    ''
+  );
+end procedure;
+
+@Test.Fact
+procedure RetainsCStringFieldsAcrossCalls();
+begin
+  RunClient('text_fields', 'fpas-ffi-values', '', 0, '', '');
+end procedure;
+
+@Test.Fact
+procedure RejectsEmbeddedNulInCStringFields();
+begin
+  RunClient(
+    'text_fields', 'fpas-ffi-values', 'nul-title', 1, '',
+    'FP5103: C string fields cannot contain a NUL character'
+  );
+end procedure;
+
+@Test.Fact
+procedure FunctionPointersUseThePlatformCallBoundary();
+begin
+  RunClient('callback_pointers', 'fpas-ffi-callbacks', '', 0, '', '');
+end procedure;
+
+@Test.Fact
+procedure ManagedCallbacksCanReenterAndCarryPinnedContext();
+begin
+  RunClient('callbacks', 'fpas-ffi-callbacks', '', 0, '', '');
+  RunClient('pins', 'fpas-ffi-callbacks', '', 0, '', '');
+end procedure;
+
+@Test.Theory
+@Test.InlineData('foreign-thread', 'FP5206: A C callback requires a managed thread inside a C call')
+@Test.InlineData('panic', 'FP5103: callback failure')
+@Test.InlineData('suspend', 'FP5206: A C callback cannot suspend its task')
+procedure InvalidCallbackExecutionStopsTheProcess(Argument: string; Diagnostic: string);
+begin
+  RunClient('callbacks', 'fpas-ffi-callbacks', Argument, 1, '', Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('expired')
+@Test.InlineData('wrong-type')
+procedure InvalidContextHandlesFail(Argument: string);
+begin
+  RunClient(
+    'pins', 'fpas-ffi-callbacks', Argument, 1, '',
+    'FP5206: C context handle is expired or has a different type'
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsMismatchedCallbackSignatures();
+begin
+  Harness.RejectSource(
+    'program Mismatch;'#10
+    'uses Std.Interop.C as C;'#10
+    'library Host ''host'';'#10
+    'function Compare(Value: int64): int64; begin return Value; end function;'#10
+    'begin const Order: cpointer of function(): int64 := C.Callback(Compare); end;'#10
+    'end program;'#10,
+    ['The routine must match the C function pointer signature']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsPinningAnOwnedValue();
+begin
+  Harness.RejectSource(
+    'program OwnedPin;'#10
+    'uses Std.Interop.C as C;'#10
+    'begin using const Buffer: C.Block of uint8 := C.Allocate(1);'#10
+    'using const Pin: C.Pinned of C.Block of uint8 := C.Pin(Buffer); end;'#10
+    'end program;'#10,
+    ['C.Pin needs a non-owning value']
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('null-string', 'FP5206: C function returned NULL for a non-null string')
+@Test.InlineData('bad-utf8', 'FP5206: C supplied invalid UTF-8 text')
+@Test.InlineData('bad-opt-utf8', 'FP5206: C supplied invalid UTF-8 text')
+@Test.InlineData('bad-copy-bytes', 'FP5206: C supplied invalid UTF-8 text')
+@Test.InlineData('no-nul-block', 'FP5206: C text block has no terminating NUL')
+@Test.InlineData('nul-opt-in', 'FP5206: Expected a native UTF-8 string without NUL bytes')
+@Test.InlineData('bad-wide', 'FP5206: C supplied invalid UTF-16 text')
+@Test.InlineData('bad-out-bool', 'FP5206: C supplied a _Bool byte other than 0 or 1')
+@Test.InlineData('bad-out-enum', 'FP5206: C supplied an enum value without a variant')
+@Test.InlineData('bad-out-nan', 'FP5206: C function returned a non-finite floating-point value')
+procedure InvalidCallBoundaryValuesFail(Argument: string; Diagnostic: string);
+begin
+  RunClient('values', 'fpas-ffi-values', Argument, 1, '', Diagnostic);
+end procedure;
+
+#if target.os = 'windows'
+@Test.Theory
+@Test.InlineData('null-wstring', 'FP5206: C function returned NULL for a non-null string')
+@Test.InlineData('bad-wstring-high', 'FP5206: C supplied invalid UTF-16 text')
+@Test.InlineData('bad-wstring-low', 'FP5206: C supplied invalid UTF-16 text')
+@Test.InlineData('nul-wstring-in', 'FP5206: Expected a native UTF-8 string without NUL bytes')
+procedure InvalidWideStringsFailOnWindows(Argument: string; Diagnostic: string);
+begin
+  RunClient('values', 'fpas-ffi-values', Argument, 1, '', Diagnostic);
+end procedure;
+#else
+@Test.Fact
+procedure RejectsWideStringsOutsideWindows();
+begin
+  Harness.RejectSource(
+    'program BadWide;'#10
+    'uses Std.Interop.C as C;'#10
+    'library Lib ''lib'';'#10
+    'procedure Take(Text: C.WString) external Lib name ''take'';'#10
+    'begin null; end;'#10
+    'end program;'#10,
+    ['C.WString is supported only on Windows']
+  );
+  Harness.RejectSource(
+    'program BadWideResult;'#10
+    'uses Std.Interop.C as C;'#10
+    'library Lib ''lib'';'#10
+    'function Give(): option of C.WString external Lib name ''give'';'#10
+    'begin null; end;'#10
+    'end program;'#10,
+    ['C.WString is supported only on Windows']
+  );
+end procedure;
+#endif
+@Test.Theory
+@Test.InlineData(
+  '@C.Layout type R = record Name: string; end record;',
+  'A C layout field needs a C-compatible type'
+)
+@Test.InlineData('type U = union B: uint8; end union;', 'A union needs C.Layout')
+@Test.InlineData(
+  '@C.Layout type U = union A: uint8; B: uint32; end union; const Val: U := U(A := 0, B := 0);',
+  'A C union needs exactly one member initializer'
+)
+@Test.InlineData(
+  '@C.Layout @C.Packed(3) type R = record A: uint8; end record;',
+  'C.Packed needs 1, 2, 4, 8, or 16'
+)
+@Test.InlineData(
+  '@C.Layout @C.Packed(32) type R = union @C.Align(64) A: uint16; B: uint8; end union;',
+  'C.Packed needs 1, 2, 4, 8, or 16'
+)
+@Test.InlineData(
+  '@C.Layout type R = record @C.Align(8192) A: uint8; end record;',
+  'C.Align needs a power of two from 1 to 4096'
+)
+@Test.InlineData(
+  '@C.Packed(2) type R = record A: uint8; end record;',
+  'C.Packed applies only to a C layout record'
+)
+@Test.InlineData('@C.Layout type E = enum A; end enum;', 'C.Layout applies only to a record')
+@Test.InlineData(
+  '@C.Layout type R of T = record A: T; end record;',
+  'A C layout record cannot have type parameters'
+)
+@Test.InlineData(
+  '@C.Layout type R = record A: uint8; release procedure Close(Self: R); begin null; end procedure; end record;',
+  'A C layout record cannot have a release procedure'
+)
+@Test.InlineData(
+  '@C.Layout type R = record P: cpointer of uint8; end record; const Value: R := R();',
+  'Missing field P'
+)
+@Test.InlineData('type A = array of uint8 length 0;', 'A fixed array length must be positive')
+@Test.InlineData(
+  '@C.Layout type R = record Header: uint32; Payload: array of uint8 length 0; Trailer: uint16; end record;',
+  'A C flexible array must be the last field'
+)
+@Test.InlineData(
+  '@C.Layout type R = record @C.Bits(9) Value: uint8; end record;',
+  'C.Bits width must be from 1 to 8'
+)
+@Test.InlineData(
+  '@C.Layout type R = record @C.Bits(1) Value: float32; end record;',
+  'C.Bits needs an integer, boolean, or C enum field'
+)
+@Test.InlineData(
+  'library Lib ''lib''; @C.Layout type R = record @C.Bits(3) Value: uint8; end record; function F(P: cpointer of R): cpointer of uint8; begin return P.Value; end function;',
+  'A C bit-field has no address'
+)
+@Test.InlineData(
+  'type A = array of string length 2;',
+  'A fixed array needs a C-compatible element type'
+)
+@Test.InlineData(
+  'const Items: array of uint8 length 3 := [1, 2];',
+  'An array literal of a fixed array needs exactly 3 elements'
+)
+@Test.InlineData(
+  '@C.Enum type E = enum A(Value: int32); end enum;',
+  'A C enum variant cannot have fields'
+)
+@Test.InlineData(
+  '@C.Enum type E = enum A = 5000000000; end enum;',
+  'A C enum value must fit in int32'
+)
+@Test.InlineData(
+  'function F(P: cpointer of uint8): uint8; begin return C.Load(P); end function;',
+  'Raw C operations need a program or unit that declares a library'
+)
+@Test.InlineData(
+  'function F(P: cpointer of C.Char): string; begin return C.CopyText(P); end function;',
+  'Raw C operations need a program or unit that declares a library'
+)
+@Test.InlineData(
+  'function F(P: cpointer of C.Char): string; begin return C.CopyTextBytes(P, 4); end function;',
+  'Raw C operations need a program or unit that declares a library'
+)
+@Test.InlineData(
+  'function F(P: cpointer of C.WChar): string; begin return C.CopyWideText(P); end function;',
+  'Raw C operations need a program or unit that declares a library'
+)
+@Test.InlineData(
+  'procedure P(); begin using const B: C.Block of uint8 := C.Allocate(1); discard B.Text(); end procedure;',
+  'Block.Text requires C.Block of C.Char'
+)
+@Test.InlineData(
+  '@C.SaveError procedure P(); begin null; end procedure;',
+  'C.SaveError applies only to a C import'
+)
+@Test.InlineData(
+  'procedure P(); begin using const B: C.Block of string := C.Allocate(1); end procedure;',
+  'C.Block needs a C-compatible element type'
+)
+procedure InvalidCDeclarationsAreRejected(Declarations: string; Message: string);
+begin
+  Harness.RejectSource(
+    'program Rejected;'#10'uses Std.Interop.C as C;'#10 + Declarations + #10 +
+    'begin'#10'  null;'#10'end;'#10'end program;'#10,
+    [Message]
+  );
+end procedure;
+
+end unit;
+

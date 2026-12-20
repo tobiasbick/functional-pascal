@@ -1,0 +1,121 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/browsing.md#source)
+
+unit Compiler.Cli.Commands.Browse.Spec;
+
+uses Std.Process.CommandLine as Cli;
+
+uses Compiler.Cli.Shared.Options as Options;
+
+function Value(Name: string; Hint: string; Description: string): Cli.OptionSpec;
+begin
+  return Cli.OptionSpec(
+    Name := Name,
+    Kind := Cli.OptionKind.Text,
+    ValueName := Hint,
+    Description := Description
+  );
+end function;
+
+// Build browsing commands with the shared Limit and Cursor options for each page.
+public function Commands(Limit: Cli.OptionSpec; Cursor: Cli.OptionSpec): array of Cli.Command;
+begin
+  const Page: array of Cli.OptionSpec := [Limit, Cursor, Options.ByteLimit()];
+  const Filters: array of Cli.OptionSpec := Page + [
+    Value('--glob', 'PATTERN', 'Match file names or slash-separated relative paths.'),
+    Value('--project', 'FILE', 'Select the sources of a .fpasproj or .workspace.'),
+    Cli.OptionSpec(Name := '--tests', Description := 'Select test directories and test file names.')
+  ];
+  const Context: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--context',
+    Kind := Cli.OptionKind.Integer,
+    ValueName := 'N',
+    Description := 'Lines before and after each match or position (0 to 100).'
+  );
+  const FileArg: Cli.ArgumentSpec := Cli.ArgumentSpec(
+    Name := 'FILE',
+    Description := 'UTF-8 source file.'
+  );
+  return [
+    Cli.Command(
+      Name := 'files', Description := 'List files in a directory or project.',
+      Arguments := [
+        Cli.ArgumentSpec(
+          Name := 'PATH',
+          Required := false,
+          Description := 'File or directory. Defaults to the current directory.'
+        )
+      ],
+      Options := Filters + [
+        Cli.OptionSpec(Name := '--tree', Description := 'Group file names by directory.')
+      ],
+      Examples := ['fpas files --tree', 'fpas files tests --glob "*.fpas"']
+    ),
+    Cli.Command(
+      Name := 'search', Description := 'Search UTF-8 files for matching lines.',
+      Arguments := [
+        Cli.ArgumentSpec(
+          Name := 'TEXT',
+          Description := 'Case-sensitive text or regular expression.'
+        )
+      ],
+      Options := Filters + [
+        Value('--path', 'PATH', 'Search a file or directory.'), Context,
+        Cli.OptionSpec(Name := '--regex', Description := 'Interpret TEXT as a regular expression.'),
+        Cli.OptionSpec(
+          Name := '--kind',
+          Kind := Cli.OptionKind.Text,
+          ValueName := 'KIND',
+          Choices := ['comment', 'string', 'parameter'],
+          Description := 'Search only within FPAS comments, string literals or parameter names.'
+        )
+      ],
+      Examples := [
+        'fpas search "Duplicate name" --path src --context 3',
+        'fpas search "^Test" --regex --kind parameter'
+      ]
+    ),
+    Cli.Command(
+      Name := 'read', Description := 'Read numbered lines or a declaration from a UTF-8 file.',
+      Arguments := [FileArg], Options := Page + [
+        Value('--lines', 'FIRST:LAST', 'Inclusive one-based range.'),
+        Value('--symbol', 'NAME', 'Read a short or qualified declaration name.'),
+        Cli.OptionSpec(
+          Name := '--around',
+          Kind := Cli.OptionKind.Integer,
+          ValueName := 'N',
+          Description := 'Read around line N. The default context is 5.'
+        ),
+        Context
+      ],
+      Examples := ['fpas read main.fpas --lines 2:10', 'fpas read main.fpas --symbol Main.Run']
+    ),
+    Cli.Command(
+      Name := 'dependencies', Parent := ['query'],
+      Description := 'List imports and transitive consumers of a source file.',
+      Arguments := [
+        Cli.ArgumentSpec(Name := 'CONTEXT', Description := 'Program, project or workspace.')
+      ],
+      Options := Page + [
+        Cli.OptionSpec(
+          Name := '--file',
+          Kind := Cli.OptionKind.Text,
+          Required := true,
+          ValueName := 'PATH',
+          Description := 'Source file in the selected context.'
+        )
+      ],
+      Examples := ['fpas query dependencies suite.workspace --file math.fpas --json']
+    ),
+    Cli.Command(
+      Name := 'outline',
+      Parent := ['query'],
+      Description := 'List declarations, signatures and nested routines, including partial results after syntax errors.',
+      Arguments := [FileArg],
+      Options := Page,
+      Examples := ['fpas query outline main.fpas --json']
+    )
+  ];
+end function;
+
+end unit;
+

@@ -1,0 +1,224 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/feedback.md)
+
+unit Std.Ui.Gui.Feedback.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI alert options in native field order.
+@C.Layout
+public type AlertOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Optional detail line.
+  public Description: option of cpointer of C.Char := None;
+  // Semantic color.
+  public Tone: F.Tone := F.Tone.Neutral;
+  // Optional glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Draw a close button.
+  public Dismissible: boolean := false;
+end record;
+
+// CUI progress options in native field order.
+@C.Layout
+public type ProgressOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Move a segment along the track.
+  public Indeterminate: boolean := false;
+  // Semantic color.
+  public Tone: F.Tone := F.Tone.Neutral;
+  // Track thickness in points.
+  public Height: float32 := 0.0;
+  // Optional caption.
+  public Label: option of cpointer of C.Char := None;
+  // Display the percentage.
+  public ShowValue: boolean := false;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Draw the dot pattern.
+  public Dither: boolean := false;
+end record;
+
+// CUI spinner options in native field order.
+@C.Layout
+public type SpinnerOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Animation pattern.
+  public Style: F.SpinnerStyle := F.SpinnerStyle.Arc;
+  // Foreground color.
+  public Color: Raw.Color := Raw.Color();
+  // Track color.
+  public Track: Raw.Color := Raw.Color();
+end record;
+
+// CUI group options in native field order.
+@C.Layout
+public type GroupOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Draw the dot pattern.
+  public Dither: boolean := false;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Space between children.
+  public Gap: float32 := 0.0;
+end record;
+
+// CUI status options in native field order.
+@C.Layout
+public type StatusOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Diameter in points.
+  public Size: float32 := 0.0;
+  // Foreground color.
+  public Color: Raw.Color := Raw.Color();
+  // Retain the result icon.
+  public Keep: boolean := false;
+end record;
+
+// CUI timeline options in native field order.
+@C.Layout
+public type TimelineOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Activity time.
+  public Time: option of cpointer of C.Char := None;
+  // Optional detail line.
+  public Description: option of cpointer of C.Char := None;
+  // Optional glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Semantic color.
+  public Tone: F.Tone := F.Tone.Neutral;
+  // Omit the connector.
+  public Last: boolean := false;
+end record;
+
+// CUI avatar options in native field order.
+@C.Layout
+public type AvatarOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Diameter in points.
+  public Size: float32 := 0.0;
+  // Optional texture handle.
+  public Image: uint64 := 0;
+  // Presence text.
+  public Status: option of cpointer of C.Char := None;
+  // Use a rounded square.
+  public Square: boolean := false;
+end record;
+
+// CUI empty options in native field order.
+@C.Layout
+public type EmptyOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Optional glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Optional detail line.
+  public Description: option of cpointer of C.Char := None;
+  // undefined.
+  public Action: option of cpointer of C.Char := None;
+end record;
+
+// Return false when the user has dismissed Title.
+public function Alert(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  Options: cpointer of AlertOptions
+): boolean external Cui name 'cui_alert_ex';
+
+// Draw the fraction Value with Options.
+public procedure Progress(
+  Ui: Raw.Context;
+  Value: float32;
+  Options: cpointer of ProgressOptions
+) external Cui name 'cui_progress_ex';
+
+// Draw Used relative to Total with Label and Units.
+public procedure Meter(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Used: float32;
+  Total: float32;
+  Units: cpointer of C.Char
+) external Cui name 'cui_meter';
+
+// Draw the spinner at Points with Options.
+public procedure Spinner(
+  Ui: Raw.Context;
+  Points: float32;
+  Options: cpointer of SpinnerOptions
+) external Cui name 'cui_spinner_ex';
+
+// Reserve a placeholder with Width and Height.
+public procedure Skeleton(
+  Ui: Raw.Context;
+  Width: Raw.Extent;
+  Height: float32
+) external Cui name 'cui_skeleton';
+
+// Begin a shared animation with Options.
+public procedure BeginGroup(
+  Ui: Raw.Context;
+  Options: cpointer of GroupOptions
+) external Cui name 'cui_skeleton_group_begin_ex';
+
+// Close the current skeleton group on Ui.
+public procedure EndGroup(Ui: Raw.Context) external Cui name 'cui_skeleton_group_end';
+
+// Return whether the indicator for Id remains visible at Status.
+public function StatusSpinner(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Status: F.Status;
+  Options: cpointer of StatusOptions
+): boolean external Cui name 'cui_status_spinner_ex';
+
+// Draw an activity Title with Options.
+public procedure TimelineItem(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  Options: cpointer of TimelineOptions
+) external Cui name 'cui_timeline_item_ex';
+
+// Draw Value in a ring of Points with Caption.
+public procedure Ring(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  Value: float32;
+  Points: float32
+) external Cui name 'cui_progress_ring';
+
+// Draw the initials of Name with Options.
+public procedure Avatar(
+  Ui: Raw.Context;
+  Name: cpointer of C.Char;
+  Options: cpointer of AvatarOptions
+) external Cui name 'cui_avatar_ex';
+
+// Show up to Limit of the Count Names at Points.
+public procedure AvatarGroup(
+  Ui: Raw.Context;
+  Names: cpointer of cpointer of C.Char;
+  Count: int32;
+  Limit: int32;
+  Points: float32
+) external Cui name 'cui_avatar_group';
+
+// Return whether the user activated the action for Title.
+public function EmptyState(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  Options: cpointer of EmptyOptions
+): boolean external Cui name 'cui_empty_state_ex';
+
+end unit;
+

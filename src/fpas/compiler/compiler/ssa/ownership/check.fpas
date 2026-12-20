@@ -1,0 +1,501 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-ownership.md#verification)
+
+unit Compiler.Ssa.Ownership.Check;
+
+uses Std.Text.Format as Format;
+
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Ownership.Rules as Rules;
+uses Compiler.Ssa.Passes.BorrowOrigins as Origins;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+type State = record
+  public Live: Mem.Address;
+  public Origins: Mem.Address;
+  public Last: Mem.Address;
+  public Through: Mem.Address;
+  public Base: int64;
+end record;
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function EndNames(Values: array of Arc.Class; Live: Mem.Address; Names: array of int64): string;
+begin
+  for Id: int64 in Names do
+    if (Id < 0) or (Id >= Values.Length()) or (Values[Id] = Arc.Class.Raw) then
+      return 'invalid lifetime end';
+    elsif not Scratch.BitTest(Live, 0, Id) then
+      return 'second drop or stale borrow ' + Number(Id);
+    end if;
+
+    Scratch.BitClear(Live, 0, Id);
+  end for;
+
+  return '';
+end function;
+
+// A name can be moved at most once per commit, even in a parallel assignment.
+// Check every read and retain against the state before any move.
+function Commit(
+  Values: array of Arc.Class;
+  Live: Mem.Address;
+  Names: array of int64;
+  D: int64;
+  Site: Arc.Site
+): string;
+begin
+  for Id: int64 in Names do
+    if (Values[Id] <> Arc.Class.Raw) and not Scratch.BitTest(Live, 0, Id) then
+      if Values[Id] in [Arc.Class.Borrowed, Arc.Class.ResourceView] then
+        return 'stale borrow ' + Number(Id);
+      end if;
+
+      return 'use after transfer ' + Number(Id);
+    end if;
+  end for;
+
+  for I: int64 := 0 to Names.Length() - 1 do
+    if Site.Inputs[I] = Arc.Use.Move then
+      const Id: int64 := Names[I];
+      if not Scratch.BitTest(Live, 0, Id) then
+        return 'duplicate move ' + Number(Id);
+      end if;
+
+      Scratch.BitClear(Live, 0, Id);
+    end if;
+  end for;
+
+  if (D >= 0) and (Values[D] <> Arc.Class.Raw) then
+    if Scratch.BitTest(Live, 0, D) then
+      return 'overwritten live result';
+    end if;
+
+    Scratch.BitSet(Live, 0, D);
+  end if;
+
+  return EndNames(Values, Live, Site.Ends);
+end function;
+
+function StillOwed(S: State; Id: int64; Position: int64): boolean;
+begin
+  return (Id >= 0) and (Scratch.GetIdx(S.Last, Id) = Position)
+    and not Scratch.BitTest(S.Through, S.Base, Id) and Scratch.BitTest(S.Live, 0, Id);
+end function;
+
+function Accepts(Required: Arc.Use; Actual: Arc.Use): boolean;
+begin
+  return (Required = Actual) or ((Required = Arc.Use.Move) and (Actual = Arc.Use.Retain));
+end function;
+
+// Resolve copies and block parameters with a single known borrow authority.
+function BorrowIds(Graph: Ssa.Graph): Mem.Address;
+begin
+  if not (Op.RoleBorrow in Graph.ValueRoles) then
+    return Mem.NullAddress;
+  end if;
+  const Ids: Mem.Address := Scratch.NewIdx(Graph.ValueRoles.Length());
+  const Entries: int64 := Origins.Entries(
+    Graph,
+    array.CreateFilled(Graph.ParameterCount, cast 1 as uint64),
+    Ids
+  );
+  var Count: int64 := Entries;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.Borrow) and (Step.Aux0 <> cast 2 as uint64) then
+        Count := Count + 1;
+      end if;
+    end for;
+  end for;
+
+  Origins.Resolve(Graph, Ids, Entries, Count);
+  return Ids;
+end function;
+
+function AliveAfterUnlink(S: State; Graph: Ssa.Graph; Id: int64): boolean;
+begin
+  if (Graph.ValueRoles[Id] <> Op.RoleBorrow) or Scratch.BitTest(S.Live, 0, Id) then
+    return true;
+  end if;
+  const Authority: int64 := Scratch.GetIdx(S.Origins, Id);
+  if Authority >= 0 then
+    for Other: int64 := 0 to Graph.ValueRoles.Length() - 1 do
+      if Scratch.BitTest(S.Live, 0, Other) and (Scratch.GetIdx(S.Origins, Other) = Authority) then
+        return true;
+      end if;
+    end for;
+  end if;
+
+  return false;
+end function;
+
+function Operation(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Plan: Arc.Plan;
+  Step: Ssa.Instruction;
+  Site: Arc.Site;
+  S: State;
+  Position: int64
+): string;
+begin
+  if (Site.Inputs.Length() <> Step.Inputs.Length()) or (Site.Output <> Rules.Output(
+    Prog,
+    Graph,
+    Step
+  ))
+  then
+    return 'invalid operand or result ownership';
+  elsif Site.Write <> Rules.Write(Step) then
+    return 'invalid storage transfer';
+  elsif Site.Failure <> Rules.Failure(Step) then
+    return 'missing or invalid cleanup';
+  elsif (Step.Kind = Op.SlotLoad) and (Plan.Values[Step.Destination] <>
+    Plan.Slots[cast Step.Aux0 as int64])
+  then
+    return 'invalid slot load class';
+  elsif (Step.Kind = Op.SlotStore) and (Plan.Values[Step.Inputs[0]] <>
+    Plan.Slots[cast Step.Aux0 as int64])
+  then
+    return 'invalid slot store class';
+  elsif (Step.Kind = Op.CopyValue) and (Plan.Values[Step.Inputs[0]] in [
+    Arc.Class.Borrowed,
+    Arc.Class.ResourceView
+  ])
+    and (Plan.Values[Step.Destination] <> Plan.Values[Step.Inputs[0]])
+  then
+    return 'escaping borrow ' + Number(Step.Inputs[0]);
+  end if;
+
+  for I: int64 := 0 to Step.Inputs.Length() - 1 do
+    const Id: int64 := Step.Inputs[I];
+    const Mode: Arc.Class := Plan.Values[Id];
+    if not Accepts(Rules.Input(Step, I, Mode), Site.Inputs[I]) then
+      return 'invalid transfer of operand ' + Number(I);
+    elsif (Mode in [Arc.Class.Borrowed, Arc.Class.ResourceView]) and Rules.Consumes(Step, I)
+      and (Site.Inputs[I] <> Arc.Use.Lend)
+      and not (Step.Kind in [Op.CopyValue, Op.Call, Op.CallValue, Op.SlotStore])
+    then
+      return 'escaping borrow ' + Number(Id);
+    end if;
+  end for;
+
+  const D: int64 := Step.Destination;
+  const Issue: string := Commit(Plan.Values, S.Live, Step.Inputs, D, Site);
+  if Issue <> '' then
+    return Issue;
+  end if;
+
+  for Id: int64 in Step.Inputs do
+    if (Step.Kind = Op.EndBorrow) and AliveAfterUnlink(S, Graph, Id) then
+      return 'stale borrow ' + Number(Id);
+    elsif StillOwed(S, Id, Position) then
+      return 'missing drop of operand ' + Number(Id);
+    end if;
+  end for;
+
+  if StillOwed(S, D, Position) then
+    return 'missing drop of result ' + Number(D);
+  end if;
+
+  return '';
+end function;
+
+function ExitBlock(Body: Ssa.Block; Plan: Arc.Plan; Site: Arc.Site; Live: Mem.Address): string;
+begin
+  var Write: Arc.Storage := Arc.Storage.Unchanged;
+  var Failure: Arc.Cleanup := Arc.Cleanup.Infallible;
+  if Body.Terminator in [Op.TermReturn, Op.TermReturnVoid, Op.TermRaise] then
+    Write := Arc.Storage.Leave;
+    Failure := Arc.Cleanup.ExitFrame;
+  elsif Body.Backward then
+    Failure := Arc.Cleanup.Frame;
+  end if;
+
+  if (Site.Write <> Write) or (Site.Failure <> Failure) or (Site.Output <> Arc.ResultKind.Raw) then
+    return 'invalid exit cleanup';
+  end if;
+
+  const Id: int64 := Body.Operand;
+  if Id < 0 then
+    if Site.Inputs.Length() <> 0 then
+      return 'unexpected exit input';
+    end if;
+
+    return EndNames(Plan.Values, Live, Site.Ends);
+  end if;
+  var Action: Arc.Use := Arc.Use.Read;
+  if Body.Terminator = Op.TermReturn then
+    if Plan.Values[Id] in [Arc.Class.Borrowed, Arc.Class.ResourceView] then
+      return 'escaping borrow ' + Number(Id);
+    elsif Plan.Values[Id] <> Arc.Class.Raw then
+      Action := Arc.Use.Move;
+    end if;
+  end if;
+
+  if (Site.Inputs.Length() <> 1) or (Site.Inputs[0] <> Action) then
+    return 'invalid return transfer';
+  end if;
+
+  return Commit(Plan.Values, Live, [Id], -1, Site);
+end function;
+
+function CheckEdge(
+  Graph: Ssa.Graph;
+  Plan: Arc.Plan;
+  Edge: Ssa.Edge;
+  Site: Arc.Site;
+  Live: Mem.Address;
+  Incoming: Mem.Address;
+  Words: int64
+): string;
+begin
+  if (Site.Inputs.Length() <> Edge.Arguments.Length()) or (Site.Output <> Arc.ResultKind.Raw)
+    or (Site.Write <> Arc.Storage.Unchanged) or (Site.Failure <> Arc.Cleanup.Infallible)
+  then
+    return 'invalid edge transfer';
+  end if;
+
+  const Params: array of int64 := Graph.Blocks[Edge.Target].Parameters;
+  for I: int64 := 0 to Edge.Arguments.Length() - 1 do
+    const Mode: Arc.Class := Plan.Values[Edge.Arguments[I]];
+    const Action: Arc.Use := if Mode = Arc.Class.Strong then
+      Arc.Use.Move
+    else
+      Arc.Use.Read
+    end if;
+    if (Mode <> Plan.Values[Params[I]]) or not Accepts(Action, Site.Inputs[I]) then
+      return 'invalid parameter transfer ' + Number(I);
+    end if;
+  end for;
+  const Issue: string := Commit(Plan.Values, Live, Edge.Arguments, -1, Site);
+  if Issue <> '' then
+    return Issue;
+  end if;
+
+  // New parameters are independent of their old names, including on self edges.
+  for W: int64 := 0 to Words - 1 do
+    if Scratch.GetU64(Live, W) <> Scratch.GetU64(Incoming, Edge.Target * Words + W) then
+      return 'unbalanced branch to block ' + Number(Edge.Target);
+    end if;
+  end for;
+
+  return '';
+end function;
+
+// Compute last local occurrences in source order. The planner walks in the other direction.
+procedure LastUses(Body: Ssa.Block; Last: Mem.Address);
+begin
+  for Id: int64 in Body.Parameters do
+    Scratch.SetIdx(Last, Id, -1);
+  end for;
+
+  for I: int64 := 0 to Body.Operations.Length() - 1 do
+    const Step: Ssa.Instruction := Body.Operations[I];
+    if Step.Destination >= 0 then
+      Scratch.SetIdx(Last, Step.Destination, I);
+    end if;
+
+    for Id: int64 in Step.Inputs do
+      Scratch.SetIdx(Last, Id, I);
+    end for;
+  end for;
+
+  if Body.Operand >= 0 then
+    Scratch.SetIdx(Last, Body.Operand, Body.Operations.Length());
+  end if;
+end procedure;
+
+function CheckBlock(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Plan: Arc.Plan;
+  B: int64;
+  S: State;
+  Incoming: Mem.Address;
+  Branch: Mem.Address;
+  Words: int64
+): string;
+begin
+  const Body: Ssa.Block := Graph.Blocks[B];
+  const Transfers: Arc.Block := Plan.Blocks[B];
+  if (Transfers.Operations.Length() <> Body.Operations.Length())
+    or (Transfers.Edges.Length() <> Body.Edges.Length())
+  then
+    return 'wrong operation or edge count';
+  end if;
+
+  LastUses(Body, S.Last);
+  Scratch.BitCopy(S.Live, 0, Incoming, S.Base, Words);
+  for Id: int64 in Body.Parameters do
+    if Plan.Values[Id] <> Arc.Class.Raw then
+      Scratch.BitSet(S.Live, 0, Id);
+    end if;
+  end for;
+
+  const EntryIssue: string := EndNames(Plan.Values, S.Live, Transfers.Unused);
+  if EntryIssue <> '' then
+    return 'entry: ' + EntryIssue;
+  end if;
+
+  for Id: int64 in Body.Parameters do
+    if StillOwed(S, Id, -1) then
+      return 'entry: missing drop of parameter ' + Number(Id);
+    end if;
+  end for;
+
+  for I: int64 := 0 to Body.Operations.Length() - 1 do
+    const Issue: string := Operation(
+      Prog,
+      Graph,
+      Plan,
+      Body.Operations[I],
+      Transfers.Operations[I],
+      S,
+      I
+    );
+    if Issue <> '' then
+      return 'operation ' + Number(I) + ': ' + Issue;
+    end if;
+  end for;
+
+  const ExitIssue: string := ExitBlock(Body, Plan, Transfers.ExitSite, S.Live);
+  if ExitIssue <> '' then
+    return 'terminator: ' + ExitIssue;
+  end if;
+
+  if Body.Edges.Length() = 0 then
+    for W: int64 := 0 to Words - 1 do
+      if Scratch.GetU64(S.Live, W) <> cast 0 as uint64 then
+        return 'terminator: live obligation at exit';
+      end if;
+    end for;
+  end if;
+
+  for I: int64 := 0 to Body.Edges.Length() - 1 do
+    Scratch.BitCopy(Branch, 0, S.Live, 0, Words);
+    const Issue: string := CheckEdge(
+      Graph,
+      Plan,
+      Body.Edges[I],
+      Transfers.Edges[I],
+      Branch,
+      Incoming,
+      Words
+    );
+    if Issue <> '' then
+      return 'edge ' + Number(I) + ': ' + Issue;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+function Shape(Prog: Program.Module; Graph: Ssa.Graph; Plan: Arc.Plan): string;
+begin
+  if (Plan.Values.Length() <> Graph.ValueTypes.Length()) or (Plan.Slots.Length() <>
+    Graph.Slots.Length())
+    or (Plan.Entry.Length() <> Graph.EntryTypes.Length()) or (Plan.Blocks.Length() <>
+    Graph.Blocks.Length())
+  then
+    return 'wrong plan dimensions';
+  end if;
+
+  for I: int64 := 0 to Plan.Values.Length() - 1 do
+    if Plan.Values[I] <> Rules.Classify(Prog, Graph.ValueTypes[I], Graph.ValueRoles[I]) then
+      return 'invalid value class ' + Number(I);
+    end if;
+  end for;
+
+  for I: int64 := 0 to Plan.Slots.Length() - 1 do
+    const Slot: Ssa.Slot := Graph.Slots[I];
+    if Plan.Slots[I] <> Rules.Classify(Prog, Slot.TypeId, Slot.Role) then
+      return 'invalid slot class ' + Number(I);
+    end if;
+  end for;
+
+  for I: int64 := 0 to Plan.Entry.Length() - 1 do
+    if Plan.Entry[I] <> Rules.EntryUse(Prog, Graph, I) then
+      return 'invalid entry transfer ' + Number(I);
+    elsif (Graph.EntrySlots[I] >= 0) and (Plan.Slots[Graph.EntrySlots[I]] <>
+      Rules.Classify(Prog, Graph.EntryTypes[I], Graph.EntryRoles[I]))
+    then
+      return 'invalid entry slot ' + Number(I);
+    end if;
+  end for;
+
+  return '';
+end function;
+
+// Replay Plan on the verified Graph of Prog. Return the first ownership failure or an empty string.
+public function Replay(Prog: Program.Module; Graph: Ssa.Graph; Plan: Arc.Plan): string;
+requires Graph.Blocks.Length() > 0;
+begin
+  if Graph.Runtime then
+    if (Plan.Values.Length() + Plan.Slots.Length() + Plan.Entry.Length() + Plan.Blocks.Length()) <>
+      0
+    then
+      return 'implicit ownership in a raw runtime body';
+    end if;
+
+    return '';
+  end if;
+  const Issue: string := Shape(Prog, Graph, Plan);
+  if Issue <> '' then
+    return Issue;
+  end if;
+  const Words: int64 := (Plan.Values.Length() + 63) div 64;
+  const Size: int64 := Words * Graph.Blocks.Length();
+  const Incoming: Mem.Address := Scratch.NewU64(Size);
+  const Through: Mem.Address := Scratch.NewU64(Size);
+  const Tracked: Mem.Address := Scratch.NewU64(Words);
+  const Live: Mem.Address := Scratch.NewU64(Words);
+  const Branch: Mem.Address := Scratch.NewU64(Words);
+  const Last: Mem.Address := Scratch.NewIdx(Plan.Values.Length());
+  const Ids: Mem.Address := BorrowIds(Graph);
+  Liveness.Solve(Graph, Incoming, Through, Words);
+  for I: int64 := 0 to Plan.Values.Length() - 1 do
+    if Plan.Values[I] <> Arc.Class.Raw then
+      Scratch.BitSet(Tracked, 0, I);
+    end if;
+  end for;
+
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    Scratch.BitAnd(Incoming, B * Words, Tracked, 0, Words);
+  end for;
+  var Failure: string := '';
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const S: State := State(
+      Live := Live,
+      Origins := Ids,
+      Last := Last,
+      Through := Through,
+      Base := B * Words
+    );
+    const Problem: string := CheckBlock(Prog, Graph, Plan, B, S, Incoming, Branch, Words);
+    if Problem <> '' then
+      Failure := 'block ' + Number(B) + ' ' + Problem;
+      break;
+    end if;
+  end for;
+
+  Scratch.Free(Ids);
+  Scratch.Free(Last);
+  Scratch.Free(Branch);
+  Scratch.Free(Live);
+  Scratch.Free(Tracked);
+  Scratch.Free(Through);
+  Scratch.Free(Incoming);
+  return Failure;
+end function;
+
+end unit;
+

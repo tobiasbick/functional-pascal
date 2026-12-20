@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "bench-lifetimes-serial",
+  "kind": "program",
+  "entry": "lifetimes-serial.fpas",
+  "output": "../../build/benchmarks/bench-lifetimes-serial",
+  "references": ["lifetimes-units.fpasproj"]
+}

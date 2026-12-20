@@ -1,0 +1,140 @@
+// [Documentation](../../../../../docs/pascal/std/ui/mvu/composition.md)
+
+unit Std.Ui.Mvu.Composition;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Ui.Mvu as Mvu;
+
+// Qualify a local ID. An empty scope leaves it at the root.
+public function ScopeId(Scope: string; Id: string): string;
+requires Id <> '';
+begin
+  return if Scope = '' then
+    Id
+  else
+    Scope + '/' + Id
+  end if;
+end function;
+
+function MapStream of (TChild, TParent)(
+  Work: escaping function(Emit: procedure(Value: TChild)): option of TChild;
+  Messages: escaping function(Value: TChild): TParent
+): function(Emit: procedure(Value: TParent)): option of TParent;
+  function Execute(Emit: procedure(Value: TParent)): option of TParent;
+  begin
+    case Work(
+      procedure(Value: TChild) begin
+        Emit(Messages(Value));
+      end procedure
+    ) of
+      when Some(const Value: TChild):
+        return Some(Messages(Value));
+      when None:
+        return None;
+    end case;
+  end function;
+
+begin
+  return Execute;
+end function;
+
+// Translate subscriptions alongside the child model and commands.
+public function MapSubscriptions of (TChild, TParent)(
+  Sources: array of Mvu.Subscription of TChild;
+  Messages: escaping function(Value: TChild): TParent;
+  Scope: string
+): array of Mvu.Subscription of TParent;
+  function Translate(Source: Mvu.Subscription of TChild): Mvu.Subscription of TParent;
+  begin
+    return Mvu.Subscription(
+      Id := ScopeId(Scope, Source.Id),
+      Work := MapStream(Source.Work, Messages)
+    );
+  end function;
+
+begin
+  return Arrays.Map(Sources, Translate);
+end function;
+
+// Translate a child Command with Messages and Requests for the parent session.
+// Scope prefixes the child's job, focus, and scroll IDs.
+public function MapCommand of (TChild, TParent, HChild, HParent)(
+  Value: Mvu.Command of (TChild, HChild);
+  Messages: escaping function(Value: TChild): TParent;
+  Requests: escaping function(Value: HChild): HParent;
+  Scope: string
+): Mvu.Command of (TParent, HParent);
+  function MapWork(Work: escaping function(): TChild): function(): TParent;
+    function Execute(): TParent;
+    begin
+      return Messages(Work());
+    end function;
+
+  begin
+    return Execute;
+  end function;
+
+begin
+  case Value of
+    when Mvu.Command.Start(const Id: string, const Work: function(): TChild):
+      const Execute: function(): TParent := MapWork(Work);
+      const Mapped: Mvu.Command of (TParent, HParent) := Mvu.Command.Start(
+        ScopeId(Scope, Id),
+        Execute
+      );
+      return Mapped;
+    when Mvu.Command.StartStream(const Id: string, const Work: function(
+      Emit: procedure(Value: TChild)
+    ): option of TChild):
+      return Mvu.Command.StartStream(ScopeId(Scope, Id), MapStream(Work, Messages));
+    when Mvu.Command.Cancel(const Id: string):
+      return Mvu.Command.Cancel(ScopeId(Scope, Id));
+    when Mvu.Command.Host(const Request: Mvu.HostRequest of HChild):
+      case Request of
+        when Mvu.HostRequest.Control(Mvu.HostAction.Focus(const Id: string)):
+          const Mapped: Mvu.HostRequest of HParent := Mvu.HostRequest.Control(
+            Mvu.HostAction.Focus(ScopeId(Scope, Id))
+          );
+          return Mvu.Command.Host(Mapped);
+        when Mvu.HostRequest.Control(Mvu.HostAction.Scroll(const Item: Mvu.ScrollRequest)):
+          const Scroll: Mvu.ScrollRequest := case Item of
+            when Mvu.ScrollRequest.To(const Id: string, const Offset: float32): Mvu.ScrollRequest.To(
+              ScopeId(Scope, Id),
+              Offset
+            );
+            when Mvu.ScrollRequest.Reveal(const Id: string, const Target: string): Mvu.ScrollRequest.Reveal(
+              ScopeId(Scope, Id),
+              ScopeId(Scope, Target)
+            );
+          end case;
+          return Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Scroll(Scroll)));
+        when Mvu.HostRequest.Control(Mvu.HostAction.Close):
+          const Mapped: Mvu.HostRequest of HParent := Mvu.HostRequest.Control(Mvu.HostAction.Close);
+          return Mvu.Command.Host(Mapped);
+        when Mvu.HostRequest.Custom(const Payload: HChild):
+          const Data: HParent := Requests(Payload);
+          const Mapped: Mvu.HostRequest of HParent := Mvu.HostRequest.Custom(Data);
+          return Mvu.Command.Host(Mapped);
+      end case;
+  end case;
+end function;
+
+// Keep the child model and translate its commands in order with Messages and Requests.
+// Apply Scope to job, focus, and scroll IDs in the transition.
+public function MapTransition of (TModel, TChild, TParent, HChild, HParent)(
+  Value: Mvu.Transition of (TModel, TChild, HChild);
+  Messages: escaping function(Value: TChild): TParent;
+  Requests: escaping function(Value: HChild): HParent;
+  Scope: string
+): Mvu.Transition of (TModel, TParent, HParent);
+  function Translate(Command: Mvu.Command of (TChild, HChild)): Mvu.Command of (TParent, HParent);
+  begin
+    return MapCommand(Command, Messages, Requests, Scope);
+  end function;
+
+begin
+  return Mvu.Transition(Model := Value.Model, Commands := Arrays.Map(Value.Commands, Translate));
+end function;
+
+end unit;
+

@@ -1,0 +1,241 @@
+// [Documentation](../../../docs/app-chrome.md)
+
+unit Pages.Desktop.Workspace;
+
+uses Std.Ui.Gui.Data as Data;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Desktop.Editor as Editor;
+uses Pages.Desktop.State as S;
+
+type Node = Gui.View of S.Message;
+
+function Tree(M: S.Model): Node;
+  function Leaf(Id: string; Title: string): Node;
+  begin
+    return Node.TreeLeaf(Id, Title, #57441, M.Object = Id, Some(S.Message.SelectObject(Id)));
+  end function;
+
+  function Branch(Id: string; Title: string; Index: int64; Kids: array of Node): Node;
+  begin
+    return Node.TreeNode(
+      Id, Title, M.Expanded[Index], function(Open: boolean): S.Message begin
+        return S.Message.Expand(Index, Open);
+      end function, Kids
+    );
+  end function;
+
+begin
+  return Branch(
+    'harbor', 'harbor_town', 0, [
+      Leaf('terrain', 'Terrain'),
+      Branch(
+        'pier',
+        'Pier',
+        1,
+        [
+          Leaf('pier-1', 'pier_01'),
+          Leaf('pier-2', 'pier_02'),
+          Leaf('crate-1', 'crate_large_01'),
+          Leaf('crate-2', 'crate_large_02')
+        ]
+      ),
+      Branch('lights', 'Lights', 2, [Leaf('sun', 'Sun'), Leaf('lamp', 'Point light')])
+    ]
+  );
+end function;
+
+function Assets(M: S.Model): Node;
+begin
+  const Names: array of string := [
+    'barrel_d.png',
+    'crate_large.obj',
+    'dock_planks.mat',
+    'gull_call.ogg',
+    'harbor_town.scene',
+    'water_surface.frag'
+  ];
+  const Sizes: array of string := ['16.0 MB', '412 KB', '3 KB', '88 KB', '1.2 MB', '6 KB'];
+  var Rows: array of Node := [];
+  for I: int64 := 0 to Names.Length() - 1 do
+    Rows := Rows + [
+      Node.StyledListItem(
+        'asset-' + Names[I],
+        Names[I],
+        Data.ItemStyle(Trailing := Sizes[I], Selected := M.Asset = Names[I]),
+        S.Message.SelectAsset(Names[I])
+      )
+    ];
+  end for;
+
+  return Node.ScrollArea(L.ScrollOptions(Width := L.Extent.Fill), Rows);
+end function;
+
+// Rasterize the static perspective grid once when the viewport texture loads.
+function Grid(): X.Pixels;
+  function Channel(Index: int64): uint8;
+  begin
+    const Y: int64 := Index div (320 * 4);
+    if Y < 58 then
+      return 0;
+    end if;
+    const XPos: int64 := (Index div 4) mod 320;
+    const Component: int64 := Index mod 4;
+    if (XPos >= 95) and (XPos <= 141) and (Y >= 101) and (Y <= 146) then
+      return case Component of
+        when 0: 99;
+        when 1: 110;
+        when 2: 242;
+        else 240;
+      end case;
+    end if;
+    const Step: int64 := 14 * 132 + (Y - 58) * 106;
+    const Delta: int64 := if XPos < 130 then
+      130 - XPos
+    else
+      XPos - 130
+    end if;
+    if ((Delta * 132) mod Step < 132) or (Y in [58, 62, 73, 91, 117, 150]) then
+      return if Component = 3 then
+        96
+      else
+        128
+      end if;
+    end if;
+
+    return 0;
+  end function;
+
+begin
+  return X.Pixels(Width := 320, Height := 154, Data := array.Generate(320 * 154 * 4, Channel));
+end function;
+
+function Log(M: S.Model): Node;
+begin
+  const Lines: array of D.Line := [
+    D.Line(Level := 2, Time := 50527.120, Text := 'Loading project harbor_town (412 assets)'),
+    D.Line(Level := 1, Time := 50527.203, Text := 'Asset cache hit rate 91.4% (376 of 412)'),
+    D.Line(Level := 0, Time := 50527.564, Text := 'vfs: mounted /content/packs/base.pak (218 MB)'),
+    D.Line(Level := 2, Time := 50528.203, Text := 'Compiling shaders: 64 variants on 8 threads'),
+    D.Line(
+      Level := 1,
+      Time := 50528.937,
+      Text := 'terrain_blend.frag: 3 permutations, 1.8 ms each'
+    ),
+    D.Line(
+      Level := 3,
+      Time := 50529.949,
+      Text := 'water_surface.frag:118: implicit float to half conversion'
+    ),
+    D.Line(Level := 2, Time := 50530.154, Text := 'Shaders compiled in 2.41 s'),
+    D.Line(Level := 0, Time := 50530.454, Text := 'gpu: uploaded 37 textures, 148.2 MB resident'),
+    D.Line(Level := 2, Time := 50531.032, Text := 'Baking navmesh for 3 regions'),
+    D.Line(
+      Level := 1,
+      Time := 50531.888,
+      Text := 'navmesh: harbor 18,204 polys, market 9,377 polys'
+    ),
+    D.Line(
+      Level := 3,
+      Time := 50532.839,
+      Text := 'Texture props/barrel_d.png is 4096x4096; streaming budget is 2048'
+    ),
+    D.Line(Level := 2, Time := 50532.983, Text := 'Lightmaps: 12 of 12 atlases up to date'),
+    D.Line(
+      Level := 4,
+      Time := 50533.405,
+      Text := 'Missing material ''dock_planks_wet'' on mesh pier_03.obj (using fallback)'
+    ),
+    D.Line(Level := 1, Time := 50533.922, Text := 'audio: 96 voices, 48 kHz, latency 10.7 ms'),
+    D.Line(Level := 2, Time := 50534.717, Text := 'Entering play mode'),
+    D.Line(
+      Level := 0,
+      Time := 50535.790,
+      Text := 'frame 1: 14.2 ms (update 3.1, render 9.8, present 1.3)'
+    ),
+    D.Line(Level := 2, Time := 50535.873, Text := 'Spawned 214 entities in harbor'),
+    D.Line(
+      Level := 3,
+      Time := 50536.234,
+      Text := 'Physics step took 21.4 ms (budget 16.6 ms) after the crane collision'
+    ),
+    D.Line(Level := 1, Time := 50536.873, Text := 'Streaming in market district, 31 cells'),
+    D.Line(Level := 2, Time := 50537.607, Text := 'Autosave written to saves/slot_2.sav (1.2 MB)')
+  ];
+  return Editor.Strip(
+    'dock-log', D.Item.Log(
+      if M.Cleared then
+        []
+      else
+        Lines
+      end if
+    )
+  );
+end function;
+
+// Compose the panel controls and their initial dock layout from M.
+public function View(M: S.Model): Node;
+begin
+  var Tools: array of D.Action := [];
+  for Panel: D.Tab in M.Panels do
+    Tools := Tools + [
+      D.Action(
+        Key := Panel.Title,
+        Label := Panel.Title,
+        Icon := Panel.Icon,
+        Toggle := Some(Panel.Open)
+      )
+    ];
+  end for;
+
+  Tools := Tools + [
+    D.Action(Spacer := true),
+    D.Action(Key := 'reset', Label := 'Reset layout', Icon := #57672)
+  ];
+  const Compact: boolean := M.Width < 620.0;
+  const Initial: string := if Compact then
+    'dock1 v0.56([*Viewport,Scene tree,Assets],[*Inspector,Log])'
+  else
+    'dock1 h0.22([*Scene tree,Assets],h0.6(v0.62([*Viewport],[*Log]),[*Inspector]))'
+  end if;
+  const Viewport: Node := Node.Container(
+    L.BoxOptions(Width := L.Extent.Fill, Padding := 10.0, Gap := 6.0), [
+      Node.Text('Perspective'),
+      Node.Image(
+        'dock-viewport',
+        Grid,
+        X.Picture(Width := L.Extent.Fill, Height := L.Extent.Fixed(154.0))
+      ),
+      Node.Text('1280 x 720  16.4 ms')
+    ]
+  );
+  const Inspector: Node := Node.ScrollArea(
+    L.ScrollOptions(Width := L.Extent.Fill, Padding := 12.0),
+    [Editor.Strip('dock-inspector', D.Item.Inspector(M.Properties))]
+  );
+  return Node.Container(
+    L.BoxOptions(Width := L.Extent.Fill, Background := L.Color.Theme(L.ColorRole.Surface)), [
+      Editor.Strip('dock-tools', D.Item.Tools(Tools)),
+      Node.Desktop(
+        D.Scene(
+          Id := if Compact then
+            'workspace-compact'
+          else
+            'workspace'
+          end if,
+          Content := D.Item.Workspace(M.Panels, Initial, 456.0, M.Reset),
+          Children := [Tree(M), Assets(M), Viewport, Log(M), Inspector],
+          Changed := function(Value: D.Event): S.Message begin
+            return S.Message.Edit(Value);
+          end function
+        )
+      )
+    ]
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,266 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.InitProject;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Shared.Diagnostics as Diagnostics;
+uses Compiler.Cli.Shared.OutputPaths as Paths;
+uses Compiler.Source.Scanner as Scan;
+uses Compiler.Source.Target as Target;
+
+function Template(Name: string; Summary: string; Example: string): Cli.Command;
+begin
+  return Cli.Command(
+    Name := Name, Parent := ['init'], Description := Summary,
+    Options := [Cli.OptionSpec(Name := '--dry-run', Description := 'Preview the project paths.')],
+    Arguments := [
+      Cli.ArgumentSpec(
+        Name := 'NAME',
+        Description := 'One FPAS identifier for the project and its new directory.'
+      )
+    ],
+    Examples := ['fpas init ' + Name + ' Demo', 'fpas ' + Example + ' Demo/Demo.fpasproj']
+  );
+end function;
+
+// Return the starter project commands and their usage examples.
+public function Commands(): array of Cli.Command;
+begin
+  return [
+    Cli.Command(
+      Name := 'init', Description := 'Create an FPAS starter project.',
+      Examples := [
+        'fpas init project Hallo', 'fpas init library Logic', 'fpas init tests Tests',
+        'fpas init gui Preferences', 'fpas init tui Inbox'
+      ]
+    ),
+    Template('project', 'Create a runnable console program in a new directory.', 'build'),
+    Template('library', 'Create a library with one exported unit.', 'check'),
+    Template('tests', 'Create a test project with one annotated test.', 'test'),
+    Template('gui', 'Create a desktop application with an interactive button.', 'run'),
+    Template('tui', 'Create a terminal application with an interactive button.', 'run')
+  ];
+end function;
+
+procedure Fail(TemplateName: string; Status: uint8; Message: string; JsonMode: boolean);
+begin
+  if JsonMode then
+    Diagnostics.CommandError(Message, Status);
+  else
+    Console.WriteErrorLn(
+      Diagnostics.StyledError('fpas init ' + TemplateName + ': ' + Message)
+    );
+  end if;
+
+  Process.SetExitCode(Status);
+end procedure;
+
+function InterfaceSource(Name: string; Desktop: boolean): string;
+begin
+  var Imports: string := 'uses Std.Ui.Gui as Gui;'#10'uses Std.Ui.Gui.Views as Views;'#10
+    'uses Std.Ui.Mvu as Mvu;'#10;
+  var Size: string := '';
+  var Options: string := '';
+  var Notify: string := 'procedure Notify(Model: boolean; Request: Mvu.HostRequest of boolean);'#10
+    'begin'#10'end procedure;'#10#10;
+  var Run: string := '  discard Gui.Run(false, Update, Screen, Notify, Gui.Options(Title := ''Preferences'')).Unwrap();';
+  if not Desktop then
+    Imports := 'uses Std.Console as Console;'#10'uses Std.Ui.Mvu as Mvu;'#10
+      'uses Std.Ui.Tui.Headless as Headless;'#10'uses Std.Ui.Tui.Host as Host;'#10
+      'uses Std.Ui.Tui.Views as Views;'#10;
+    Size := '; Size: Console.Dimensions';
+    Options := 'type Options = Headless.Options of (boolean, boolean);'#10#10;
+    Notify := '';
+    Run := '  discard Host.Run(false, Update, Screen, Options(CloseOnQ := true)).Unwrap();';
+  end if;
+
+  return 'program ' + Name + ';'#10#10 + Imports + #10 +
+    'type View = Views.View of boolean;'#10#10
+    'type Transition = Mvu.Transition of (boolean, boolean, boolean);'#10#10 + Options +
+    'function Update(Model: boolean; Message: boolean): Transition;'#10
+    'begin'#10'  return Transition(Model := Message);'#10'end function;'#10#10
+    'function Screen(Enabled: boolean' + Size + '): View;'#10
+    'begin'#10'  const Caption: string := if Enabled then'#10'    ''Disable notifications'''#10
+    '  else'#10'    ''Enable notifications'''#10'  end if;'#10
+    '  return View.Button(''mail'', Caption, not Enabled, true);'#10'end function;'#10#10 +
+    Notify + 'begin'#10 + Run + #10'end;'#10#10'end program;'#10#10;
+end function;
+
+function Source(TemplateName: string; Name: string): string;
+begin
+  return case TemplateName of
+    when 'library': 'unit ' + Name + ';'#10#10
+      '// Return the greeting for the caller.'#10'public function Greeting(): string;'#10
+      'ensures (Text: string): Text <> '''';'#10
+      'begin'#10'  return ''Hello from FPAS'';'#10'end function;'#10#10'end unit;'#10#10;
+    when 'tests': 'unit ' + Name + ';'#10#10'uses Std.Test as Test;'#10
+      'uses Std.Test.Assert as Assert;'#10#10'@Test.Fact'#10
+      'procedure Example();'#10'begin'#10'  Assert.Equal(4, 2 + 2);'#10'end procedure;'#10#10'end unit;'#10#10;
+    when 'gui', 'tui': InterfaceSource(Name, TemplateName = 'gui');
+    else 'program ' + Name + ';'#10#10'uses Std.Console as Console;'#10#10
+      'begin'#10'  Console.WriteLn(''Hello from FPAS'');'#10'end;'#10#10'end program;'#10#10;
+  end case;
+end function;
+
+function ManifestText(TemplateName: string; Name: string): string;
+begin
+  const Units: string := '[' + Json.Quote(Name) + ']';
+  const Body: string := case TemplateName of
+    when 'library': '  "kind": "units",'#10'  "namespaces": ' + Units + ','#10'  "exports": ' +
+      Units;
+    when 'tests': '  "kind": "tests",'#10'  "namespaces": ' + Units;
+    else '  "kind": "program",'#10'  "entry": "main.fpas"';
+  end case;
+  return '{'#10'  "version": 1,'#10'  "name": ' + Json.Quote(Name) + ','#10 + Body + #10'}'#10;
+end function;
+
+function WriteFiles(
+  TemplateName: string;
+  Name: string;
+  Entry: string;
+  Manifest: string
+): result of (boolean, string);
+begin
+  const ProjectText: string := ManifestText(TemplateName, Name);
+  const SourceBytes: array of uint8 := Source(TemplateName, Name).ToUtf8Bytes();
+
+  case File.CreateBytes(Entry, SourceBytes) of
+    when Ok(_):
+      null;
+    when Error(_):
+      return Error('Cannot create ' + Entry + '.');
+  end case;
+
+  case File.CreateBytes(Manifest, ProjectText.ToUtf8Bytes()) of
+    when Ok(_):
+      return Ok(true);
+    when Error(_):
+      // Clean up only the source created by this invocation.
+      case Fs.ReadBytes(Entry) of
+        when Ok(const Current: array of uint8) if Current = SourceBytes:
+          discard File.Delete(Entry);
+        when Ok(_), Error(_):
+          null;
+      end case;
+
+      return Error('Cannot create ' + Manifest + '.');
+  end case;
+end function;
+
+// Create TemplateName under the new directory Name. Preview only reports paths.
+// JsonMode selects structured output. Report invalid names and filesystem errors through the CLI.
+public procedure Create(TemplateName: string; Name: string; JsonMode: boolean; Preview: boolean);
+requires TemplateName in ['project', 'tests', 'library', 'gui', 'tui'];
+begin
+  if not Scan.IsIdentifier(Name) then
+    Fail(
+      TemplateName,
+      2,
+      'NAME must be a single FPAS identifier. Try fpas init ' + TemplateName + ' Hallo.',
+      JsonMode
+    );
+    return;
+  end if;
+  const IsUnit: boolean := TemplateName in ['library', 'tests'];
+  if IsUnit and (Strings.LowerAscii(Name) = 'std') then
+    Fail(TemplateName, 2, 'The Std namespace belongs to the SDK. Choose another name.', JsonMode);
+    return;
+  end if;
+  const Entry: string := Name + '/' + (if IsUnit then
+    Strings.LowerAscii(Name)
+  else
+    'main'
+  end if) + '.fpas';
+  const Manifest: string := Name + '/' + Name + '.fpasproj';
+
+  if Preview then
+    if not (Fs.Stat(Name) is Error(Fs.IoError.NotFound)) then
+      Fail(TemplateName, 1, 'Target already exists or is inaccessible.', JsonMode);
+    elsif JsonMode then
+      Console.WriteLn(
+        Diagnostics.JsonHeader + ',"command":"init","status":"preview","project":' + Json.Quote(
+          Paths.Absolute(Manifest)
+        ) + ',"entry":' + Json.Quote(Paths.Absolute(Entry)) + ',"diagnostics":[]}'
+      );
+    else
+      const Color: boolean := Diagnostics.OutputColorEnabled();
+      Console.WriteLn(
+        Diagnostics.Paint(Color, '36', 'Would create ') + Manifest + ' and ' + Entry
+      );
+    end if;
+
+    return;
+  end if;
+
+  case Dir.Create(Name) of
+    when Ok(true):
+      null;
+    when Ok(false), Error(Fs.IoError.AlreadyExists):
+      Fail(
+        TemplateName,
+        1,
+        'Target ' + Name + ' already exists. Choose a new project name.',
+        JsonMode
+      );
+      return;
+    when Error(_):
+      Fail(TemplateName, 1, 'Cannot create directory ' + Name + '.', JsonMode);
+      return;
+  end case;
+
+  case WriteFiles(TemplateName, Name, Entry, Manifest) of
+    when Ok(_) if JsonMode:
+      Console.WriteLn(
+        Diagnostics.Header('created') + ',"project":' + Json.Quote(Paths.Absolute(Manifest)) +
+        ',"entry":' + Json.Quote(Paths.Absolute(Entry)) + ',"diagnostics":[]}'
+      );
+    when Ok(_):
+      const Color: boolean := Diagnostics.OutputColorEnabled();
+      Console.WriteLn(Diagnostics.Paint(Color, '32', 'Created ') + Manifest);
+      Console.WriteLn(Diagnostics.Paint(Color, '32', 'Created ') + Entry);
+      if TemplateName <> 'project' then
+        const Action: string := case TemplateName of
+          when 'library': 'check';
+          when 'tests': 'test';
+          else 'run';
+        end case;
+        Console.WriteLn(Diagnostics.Paint(Color, '32', 'fpas ' + Action + ' ' + Manifest));
+        return;
+      end if;
+
+      Console.WriteLn(Diagnostics.Paint(Color, '32', 'fpas build ' + Manifest));
+      const Separator: string := if Process.Platform() = 'windows' then
+        #92
+      else
+        '/'
+      end if;
+      Console.WriteLn(
+        Diagnostics.Paint(
+          Color,
+          '36',
+          '.' + Separator + Name + Separator + Target.ExecutableName(Name)
+        )
+      );
+    when Error(const Message: string):
+      var Details: string := Message;
+      case Dir.Delete(Name) of
+        when Ok(true), Error(Fs.IoError.NotFound):
+          null;
+        when Ok(false), Error(_):
+          Details := Message + ' Could not remove the incomplete directory ' + Name + '.';
+      end case;
+
+      Fail(TemplateName, 1, Details, JsonMode);
+  end case;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,124 @@
+// [Documentation](../../../../../docs/pascal/std/text/regex.md#source)
+
+unit Std.Text.Regex.Compiler;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Regex.Model as Model;
+uses Std.Text.Regex.Parser as Parser;
+
+type State = record
+  public Tree: Parser.Tree;
+  public Code: ArrayList.Buffer of Model.Instruction := ArrayList.Empty();
+end record;
+
+function Emit(var Output: State; Operation: Model.Instruction): result of (int64, Model.RegexError);
+begin
+  const Address: int64 := ArrayList.Length(Output.Code);
+  if Address >= 16384 then
+    return Error(Model.RegexError.Limit(0, 'Compiled pattern exceeds 16384 instructions'));
+  end if;
+
+  ArrayList.Append(var Output.Code, Operation);
+  return Ok(Address);
+end function;
+
+function Branch(First: int64; Second: int64; Greedy: boolean): Model.Instruction;
+begin
+  if Greedy then
+    return Model.Instruction.Split(First, Second);
+  end if;
+
+  return Model.Instruction.Split(Second, First);
+end function;
+
+function RepeatNode(
+  var Output: State;
+  Child: int64;
+  Next: int64;
+  Minimum: int64;
+  Maximum: int64;
+  Greedy: boolean
+): result of (int64, Model.RegexError);
+begin
+  var Entry: int64 := Next;
+  if Maximum < 0 then
+    const Loop: int64 := try Emit(var Output, Model.Instruction.Accept);
+    const Body: int64 := try CompileNode(var Output, Child, Loop);
+    ArrayList.Set(var Output.Code, Loop, Branch(Body, Next, Greedy));
+    Entry := Loop;
+  else
+    for Index: int64 := Minimum + 1 to Maximum do
+      const Body: int64 := try CompileNode(var Output, Child, Entry);
+      if Body = Entry then
+        break;
+      end if;
+
+      Entry := try Emit(var Output, Branch(Body, Next, Greedy));
+    end for;
+  end if;
+
+  for Index: int64 := 1 to Minimum do
+    const Body: int64 := try CompileNode(var Output, Child, Entry);
+    if Body = Entry then
+      break;
+    end if;
+
+    Entry := Body;
+  end for;
+
+  return Ok(Entry);
+end function;
+
+function CompileNode(
+  var Output: State;
+  Index: int64;
+  Next: int64
+): result of (int64, Model.RegexError);
+begin
+  case Output.Tree.Nodes[Index] of
+    when Model.Node.Empty:
+      return Ok(Next);
+    when Model.Node.Consume(const Allowed: Model.CharacterSet):
+      return Emit(var Output, Model.Instruction.Consume(Allowed, Next));
+    when Model.Node.AssertAt(const Rule: Model.Assertion):
+      return Emit(var Output, Model.Instruction.AssertAt(Rule, Next));
+    when Model.Node.Sequence(const First: int64, const Second: int64):
+      const Tail: int64 := try CompileNode(var Output, Second, Next);
+      return CompileNode(var Output, First, Tail);
+    when Model.Node.Alternate(const First: int64, const Second: int64):
+      const Left: int64 := try CompileNode(var Output, First, Next);
+      const Right: int64 := try CompileNode(var Output, Second, Next);
+      return Emit(var Output, Model.Instruction.Split(Left, Right));
+    when Model.Node.Capture(const Group: int64, const Child: int64):
+      const Leave: int64 := try Emit(var Output, Model.Instruction.Save(Group * 2 + 1, Next));
+      const Body: int64 := try CompileNode(var Output, Child, Leave);
+      return Emit(var Output, Model.Instruction.Save(Group * 2, Body));
+    when Model.Node.Repeat(const Child: int64, const Minimum: int64, const Maximum: int64, const Greedy: boolean):
+      return RepeatNode(var Output, Child, Next, Minimum, Maximum, Greedy);
+  end case;
+end function;
+
+// Compile Pattern to a bounded Thompson program with prioritized branches.
+public function Compile(
+  Pattern: string;
+  Rules: Model.Options
+): result of (Model.Program, Model.RegexError);
+begin
+  const Tree: Parser.Tree := try Parser.Read(Pattern, Rules);
+  var Output: State := State(Tree := Tree);
+  const Accept: int64 := try Emit(var Output, Model.Instruction.Accept);
+  const Leave: int64 := try Emit(var Output, Model.Instruction.Save(1, Accept));
+  const Body: int64 := try CompileNode(var Output, Tree.Root, Leave);
+  const Entry: int64 := try Emit(var Output, Model.Instruction.Save(0, Body));
+  return Ok(
+    Model.Program(
+      Code := ArrayList.Finish(Output.Code),
+      Entry := Entry,
+      Names := Tree.Names,
+      Rules := Rules
+    )
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,178 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-archive.md)
+
+unit Compiler.Source.Files.RuntimeArchive;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.RuntimeContracts as Contracts;
+uses Compiler.Source.Target as Target;
+uses Compiler.Source.Wire.Stream as Stream;
+
+// One independently linkable routine and its raw ABI signature.
+public type Member = record
+  // UTF-8 qualified routine name.
+  public Name: array of uint8;
+  // Overridable runtime entry ID, or zero.
+  public Entry: int64;
+  // Primitive result type ID.
+  public Returned: int64;
+  // Primitive parameter type IDs in call order.
+  public Parameters: array of int64;
+  // Encoded instructions with local branches resolved.
+  public Code: array of uint8;
+  // Bytes of aligned writable storage owned by this member.
+  public Storage: int64;
+  // Fixups in groups of four words: site, kind, target, and auxiliary index.
+  public Links: array of int64;
+end record;
+
+// Target-specific runtime code and its archive-local symbol tables.
+public type Contents = record
+  // Paths of runtime implementation units, relative to the runtime source tree.
+  public Units: dict of string to string := [:];
+  // UTF-8 literals, platform library names, and imported symbol names.
+  public Texts: array of array of uint8 := [];
+  // Members in deterministic symbol order.
+  public Members: array of Member := [];
+end record;
+
+// Runtime archive used by the active native build.
+public var Selected: Contents := Contents();
+
+// Root used to identify an SDK unit explicitly imported by the application.
+public var SourceRoot: string := '';
+
+// Return whether Name and Path identify the same unit that supplied the archived routines.
+public function SharedUnit(Name: string; Path: string): boolean;
+begin
+  return (Name in Selected.Units) and (Identity.Key(Path) =
+    Identity.Key(Paths.Join(SourceRoot, Selected.Units[Name], Paths.NativeStyle())));
+end function;
+
+function Magic(): string;
+begin
+  return 'FPAS ARC archive 1 ' + Target.HostTarget();
+end function;
+
+function Checksum(Data: array of uint8; Start: int64): int64;
+begin
+  var Value: int64 := 2166136261;
+  for Index: int64 := Start to Data.Length() - 1 do
+    Value := ((Value xor cast Data[Index] as int64) * 16777619) mod 4294967296;
+  end for;
+
+  return Value;
+end function;
+
+// Encode LibraryData for this toolchain ABI and target, with a content digest.
+public function Encode(LibraryData: Contents): array of uint8;
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Text(var Out, Magic());
+  Stream.Number(var Out, LibraryData.Units.Length());
+  for UnitName: string in LibraryData.Units do
+    Stream.Text(var Out, UnitName);
+    Stream.Text(var Out, LibraryData.Units[UnitName]);
+  end for;
+
+  Stream.Number(var Out, LibraryData.Texts.Length());
+  for Bytes: array of uint8 in LibraryData.Texts do
+    Stream.Frame(var Out, Bytes);
+  end for;
+
+  Stream.Number(var Out, LibraryData.Members.Length());
+  for Item: Member in LibraryData.Members do
+    Stream.Frame(var Out, Item.Name);
+    Stream.Number(var Out, Item.Entry);
+    Stream.Number(var Out, Item.Returned);
+    Stream.Numbers(var Out, Item.Parameters);
+    Stream.Number(var Out, Item.Storage);
+    Stream.Frame(var Out, Item.Code);
+    Stream.Numbers(var Out, Item.Links);
+  end for;
+  const Payload: array of uint8 := Stream.Finish(Out);
+  var File: Stream.Writer := Stream.Writer();
+  Stream.Wide(var File, Checksum(Payload, 0));
+  Stream.Append(var File, Payload);
+  return Stream.Finish(File);
+end function;
+
+// Read Data after checking its target, format, digest, and member boundaries.
+public function Decode(Data: array of uint8): result of (Contents, string);
+begin
+  var Inp: Stream.Reader := Stream.Reader(Data := Data);
+  const Digest: int64 := Stream.ReadWide(var Inp);
+  if not Inp.Valid then
+    return Error('invalid runtime archive header');
+  end if;
+
+  if Checksum(Data, Inp.Offset) <> Digest then
+    return Error('invalid runtime archive digest');
+  end if;
+
+  if Stream.ReadText(var Inp) <> Magic() then
+    return Error('incompatible runtime archive for ' + Target.HostTarget());
+  end if;
+
+  var Units: dict of string to string := [:];
+  const UnitCount: int64 := Stream.Count(var Inp);
+  for Index: int64 := 1 to UnitCount do
+    const Name: string := Stream.ReadText(var Inp);
+    const Path: string := Stream.ReadText(var Inp);
+    if Name = '' or Path = '' or Name in Units then
+      return Error('invalid runtime unit');
+    end if;
+
+    Units[Name] := Path;
+  end for;
+  var Texts: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  const Count: int64 := Stream.Count(var Inp);
+  for Index: int64 := 1 to Count do
+    ArrayList.Append(var Texts, Stream.ReadFrame(var Inp));
+    if not Inp.Valid then
+      return Error('invalid runtime archive string');
+    end if;
+  end for;
+  var Members: ArrayList.Buffer of Member := ArrayList.Empty();
+  const Total: int64 := Stream.Count(var Inp);
+  for Index: int64 := 1 to Total do
+    const Name: array of uint8 := Stream.ReadFrame(var Inp);
+    const Entry: int64 := Stream.Index(var Inp, Contracts.RuntimeEntryResolveObject + 1);
+    const Returned: int64 := Stream.Index(var Inp, 19);
+    const Params: array of int64 := Stream.ReadNumbers(var Inp);
+    const Storage: int64 := Stream.ReadNumber(var Inp);
+    const Code: array of uint8 := Stream.ReadFrame(var Inp);
+    const Links: array of int64 := Stream.ReadNumbers(var Inp);
+    if not Inp.Valid or Name.Length() = 0 or Code.Length() = 0 or Storage < 0
+      or Storage > 16777216 or Storage mod 8 <> 0 or Links.Length() mod 4 <> 0
+    then
+      return Error('invalid runtime archive member');
+    end if;
+
+    for Param: int64 in Params do
+      if Param < 1 or Param > 18 then
+        return Error('invalid runtime parameter type');
+      end if;
+    end for;
+
+    ArrayList.Append(
+      var Members, Member(
+        Name := Name, Entry := Entry, Returned := Returned,
+        Parameters := Params, Storage := Storage, Code := Code, Links := Links
+      )
+    );
+  end for;
+
+  if not Stream.Done(Inp) or Total = 0 then
+    return Error('incomplete runtime archive');
+  end if;
+
+  return Ok(
+    Contents(Units := Units, Texts := ArrayList.Finish(Texts), Members := ArrayList.Finish(Members))
+  );
+end function;
+
+end unit;
+

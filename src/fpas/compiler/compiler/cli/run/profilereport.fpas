@@ -1,0 +1,495 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Run.ProfileReport;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Io.Fs as Fs;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+
+// Aggregated profile metrics for one routine.
+public type RoutineRow = record
+  // Routine name from runtime metadata.
+  public Name: string := '';
+  // Display path of the routine's first source statement, or empty when unknown.
+  public FilePath: string := '';
+  // One-based line of the routine's first statement, or zero when unknown.
+  public Line: int64 := 0;
+  // Total entries into this routine.
+  public Calls: int64 := 0;
+  // Nanoseconds attributed directly to this routine.
+  public SelfNs: int64 := 0;
+  // Nanoseconds spent in this routine and its callees.
+  public InclusiveNs: int64 := 0;
+  // Nanoseconds spent inside host operations called directly by this routine.
+  public HostNs: int64 := 0;
+  // Managed allocations performed directly by this routine.
+  public Allocations: int64 := 0;
+  // Managed bytes allocated directly by this routine.
+  public AllocatedBytes: int64 := 0;
+  // Most frequent direct caller of this routine, or empty when none.
+  public TopCaller: string := '';
+end record;
+
+// Aggregated profile metrics for one source line.
+public type LineRow = record
+  // Display path of the source file.
+  public FilePath: string := '';
+  // One-based line number.
+  public Line: int64 := 0;
+  // Enclosing routine name.
+  public Routine: string := '';
+  // Nanoseconds attributed to this line.
+  public SelfNs: int64 := 0;
+  // Managed allocations performed on this line.
+  public Allocations: int64 := 0;
+  // Managed bytes allocated on this line.
+  public AllocatedBytes: int64 := 0;
+end record;
+
+// One quantitative measurement supporting a profiler finding.
+public type EvidenceItem = record
+  // Stable metric name.
+  public Name: string;
+  // Preformatted JSON numeric value.
+  public ValueText: string;
+  // Measurement unit such as ms, percent, bytes, or count.
+  public UnitName: string;
+  // Optional denominator metric name for percentages or ratios.
+  public Denominator: string := '';
+end record;
+
+// Optional source location highlighted by a finding.
+public type FindingLocation = record
+  // Routine name, or empty when unavailable.
+  public Routine: string := '';
+  // Display file path, or empty when unavailable.
+  public FilePath: string := '';
+  // One-based line number, or zero when unavailable.
+  public Line: int64 := 0;
+end record;
+
+// One structured observation derived from profile counters and hotspots.
+public type Finding = record
+  // Stable machine-readable finding code.
+  public Code: string;
+  // Concise observation sentence.
+  public Message: string;
+  // Supporting measurements with explicit units.
+  public Evidence: array of EvidenceItem;
+  // Optional primary location for the finding.
+  public Location: option of FindingLocation := None;
+  // Suggested follow-up actions.
+  public NextSteps: array of string;
+end record;
+
+// Complete normalized profile report ready for JSON or text output.
+public type Report = record
+  // Outcome status: ok, error, or timeout.
+  public Status: string := 'ok';
+  // Process exit status when exited normally.
+  public ExitCode: option of int64 := None;
+  // Terminating signal number when killed by a signal.
+  public Signal: option of int64 := None;
+  // Optional failure or timeout explanation.
+  public Message: string := '';
+  // Target kind: source or project.
+  public TargetKind: string := 'source';
+  // Relative display name of the profiled target.
+  public TargetName: string := '';
+  // Deterministic fingerprint of the compiled IR image.
+  public TargetDigest: string := '';
+  // Wall-clock time measured by the runtime in nanoseconds.
+  public WallNs: int64 := 0;
+  // Active FPAS execution time in nanoseconds, excluding ARC pauses.
+  public ActiveNs: int64 := 0;
+  // Time spent on ARC commits in nanoseconds.
+  public ArcNs: int64 := 0;
+  // Time spent in host operations in nanoseconds.
+  public HostNs: int64 := 0;
+  // Total routine calls observed.
+  public Calls: int64 := 0;
+  // Total managed object allocations observed.
+  public Allocations: int64 := 0;
+  // Total managed bytes allocated.
+  public AllocatedBytes: int64 := 0;
+  // Live managed heap bytes at process shutdown.
+  public LiveHeapBytes: int64 := 0;
+  // Peak live managed heap bytes observed.
+  public PeakHeapBytes: int64 := 0;
+  // Completed ARC commits.
+  public ArcCommits: int64 := 0;
+  // Objects with newly published or replaced fields, counted once per commit.
+  public ArcPublished: int64 := 0;
+  // Objects freed across all ARC commits.
+  public ArcReleased: int64 := 0;
+  // Logical host operations invoked.
+  public HostCalls: int64 := 0;
+  // Cooperative tasks admitted by parallel blocks or task batches.
+  public TaskSpawns: int64 := 0;
+  // Cooperative task yields performed.
+  public TaskYields: int64 := 0;
+  // Runtime counter for peakResidentBytes.
+  public PeakResidentBytes: int64 := 0;
+  // Runtime counter for nativeAllocations.
+  public NativeAllocations: int64 := 0;
+  // Runtime counter for nativeAllocatedBytes.
+  public NativeAllocatedBytes: int64 := 0;
+  // Previously shared objects that regained a unique hold.
+  public ArcRecovered: int64 := 0;
+  // Constructors that reused a final input's allocation.
+  public ArcReused: int64 := 0;
+  // Local transfers and their share of total ARC time.
+  public ArcSettles: int64 := 0;
+  public ArcSettleNs: int64 := 0;
+  // Runtime counter for sampling.
+  public Sampling: int64 := 0;
+  // Runtime counter for samples.
+  public Samples: int64 := 0;
+  // Runtime counter for droppedEdges.
+  public DroppedEdges: int64 := 0;
+  // Runtime counter for heapBeforeCleanupBytes.
+  public HeapBeforeCleanupBytes: int64 := 0;
+  // Complete dynamic caller edges, independent of the display limit.
+  public GraphJson: string := '[]';
+  // Compiler phase durations in nanoseconds.
+  public Phases: array of int64 := [];
+  // Signed differences from the selected baseline.
+  public Deltas: array of int64 := [];
+  // Ranked routine rows.
+  public Routines: array of RoutineRow := [];
+  // Ranked source line rows.
+  public Lines: array of LineRow := [];
+  // Structured findings derived from counters and hotspots.
+  public Findings: array of Finding := [];
+end record;
+
+// Format nanoseconds as a JSON decimal string in milliseconds with microsecond precision.
+public function FormatMs(Nanos: int64): string;
+begin
+  const Safe: int64 := if Nanos < 0 then
+    0
+  else
+    Nanos
+  end if;
+  const Micros: int64 := (Safe + 500) div 1000;
+  const Whole: int64 := Micros div 1000;
+  const Frac: int64 := Micros mod 1000;
+  const Prefix: string := if Frac < 10 then
+    '00'
+  elsif Frac < 100 then
+    '0'
+  else
+    ''
+  end if;
+  return Diagnostics.FormatDecimal(Whole) + '.' + Prefix + Diagnostics.FormatDecimal(Frac);
+end function;
+
+// Format Part / Total as a percentage with one decimal digit, clamped to 100.0.
+public function FormatPercent(Part: int64; Total: int64): string;
+begin
+  if (Total <= 0) or (Part <= 0) then
+    return '0.0';
+  end if;
+  const Raw: int64 := (Part * 1000 + Total div 2) div Total;
+  const Tenths: int64 := if Raw > 1000 then
+    1000
+  else
+    Raw
+  end if;
+  return Diagnostics.FormatDecimal(Tenths div 10) + '.' + Diagnostics.FormatDecimal(Tenths mod 10);
+end function;
+
+function IntField(Doc: Json.JsonDocument; Node: int64; Key: string): int64;
+begin
+  const At: int64 := Fields.Field(Doc, Node, Key);
+  if At < 0 then
+    return 0;
+  end if;
+
+  return case Json.TryToInt64(Doc.GetNode(At).Value) of
+    when Some(const Number: int64): Number;
+    when None: 0;
+  end case;
+end function;
+
+function StringField(Doc: Json.JsonDocument; Node: int64; Key: string): string;
+begin
+  const At: int64 := Fields.Field(Doc, Node, Key);
+  if At < 0 then
+    return '';
+  end if;
+
+  return case Doc.GetNode(At).Value of
+    when Json.JsonValue.StringValue(const Text: string): Text;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _): '';
+  end case;
+end function;
+
+function RoutineBefore(Left: RoutineRow; Right: RoutineRow): boolean;
+begin
+  if Left.SelfNs <> Right.SelfNs then
+    return Left.SelfNs > Right.SelfNs;
+  end if;
+
+  if Left.InclusiveNs <> Right.InclusiveNs then
+    return Left.InclusiveNs > Right.InclusiveNs;
+  end if;
+
+  if Left.AllocatedBytes <> Right.AllocatedBytes then
+    return Left.AllocatedBytes > Right.AllocatedBytes;
+  end if;
+
+  if Left.Calls <> Right.Calls then
+    return Left.Calls > Right.Calls;
+  end if;
+
+  return Left.Name < Right.Name;
+end function;
+
+function LineBefore(Left: LineRow; Right: LineRow): boolean;
+begin
+  if Left.SelfNs <> Right.SelfNs then
+    return Left.SelfNs > Right.SelfNs;
+  end if;
+
+  if Left.AllocatedBytes <> Right.AllocatedBytes then
+    return Left.AllocatedBytes > Right.AllocatedBytes;
+  end if;
+
+  if Left.FilePath <> Right.FilePath then
+    return Left.FilePath < Right.FilePath;
+  end if;
+
+  return Left.Line < Right.Line;
+end function;
+
+function SourcePath(var Paths: Maps.Table of (string, string); Path: string): string;
+begin
+  case Maps.TryGet(Paths, Path) of
+    when Some(const Found: string):
+      return Found;
+    when None:
+      const Absolute: string := OutputPaths.Absolute(Path);
+      Maps.Set(var Paths, Path, Absolute);
+      return Absolute;
+  end case;
+end function;
+
+// Parse raw runtime profile JSON bytes into a sorted Report.
+public function ParseRaw(RawBytes: array of uint8; Base: Report): option of Report;
+begin
+  const Parsed: result of (Json.JsonDocument, Json.ParseError) := Json.Parse(RawBytes);
+  case Parsed of
+    when Error(_):
+      return None;
+    when Ok(const Doc: Json.JsonDocument):
+      var Paths: Maps.Table of (string, string) := Maps.Empty(Maps.HashText);
+      var Routines: ArrayList.Buffer of RoutineRow := ArrayList.Empty();
+      const RoutinesNode: int64 := Fields.Field(Doc, Doc.Root, 'routines');
+      if RoutinesNode >= 0 then
+        case Doc.GetNode(RoutinesNode).Value of
+          when Json.JsonValue.ArrayValue(const Rows: array of int64):
+            for Row: int64 in Rows do
+              ArrayList.Append(
+                var Routines,
+                RoutineRow(
+                  Name := StringField(Doc, Row, 'name'),
+                  FilePath := SourcePath(var Paths, StringField(Doc, Row, 'file')),
+                  Line := IntField(Doc, Row, 'line'),
+                  Calls := IntField(Doc, Row, 'calls'),
+                  SelfNs := IntField(Doc, Row, 'selfNs'),
+                  InclusiveNs := IntField(Doc, Row, 'inclusiveNs'),
+                  HostNs := IntField(Doc, Row, 'hostNs'),
+                  Allocations := IntField(Doc, Row, 'allocations'),
+                  AllocatedBytes := IntField(Doc, Row, 'allocatedBytes'),
+                  TopCaller := StringField(Doc, Row, 'topCaller')
+                )
+              );
+            end for;
+          when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+            null;
+        end case;
+      end if;
+
+      var Lines: ArrayList.Buffer of LineRow := ArrayList.Empty();
+      const LinesNode: int64 := Fields.Field(Doc, Doc.Root, 'lines');
+      if LinesNode >= 0 then
+        case Doc.GetNode(LinesNode).Value of
+          when Json.JsonValue.ArrayValue(const Rows: array of int64):
+            for Row: int64 in Rows do
+              ArrayList.Append(
+                var Lines,
+                LineRow(
+                  FilePath := SourcePath(var Paths, StringField(Doc, Row, 'file')),
+                  Line := IntField(Doc, Row, 'line'),
+                  Routine := StringField(Doc, Row, 'routine'),
+                  SelfNs := IntField(Doc, Row, 'selfNs'),
+                  Allocations := IntField(Doc, Row, 'allocations'),
+                  AllocatedBytes := IntField(Doc, Row, 'allocatedBytes')
+                )
+              );
+            end for;
+          when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+            null;
+        end case;
+      end if;
+
+      const Graph: int64 := Fields.Field(Doc, Doc.Root, 'callGraph');
+      if (Graph < 0) or (RoutinesNode < 0) or (LinesNode < 0)
+        or (Fields.Field(Doc, Doc.Root, 'wallNs') < 0)
+      then
+        return None;
+      end if;
+      const Complete: Report := Base with
+        WallNs := IntField(Doc, Doc.Root, 'wallNs');
+        ActiveNs := IntField(Doc, Doc.Root, 'activeNs');
+        ArcNs := IntField(Doc, Doc.Root, 'arcNs');
+        HostNs := IntField(Doc, Doc.Root, 'hostNs');
+        Calls := IntField(Doc, Doc.Root, 'calls');
+        Allocations := IntField(Doc, Doc.Root, 'allocations');
+        AllocatedBytes := IntField(Doc, Doc.Root, 'allocatedBytes');
+        LiveHeapBytes := IntField(Doc, Doc.Root, 'liveHeapBytes');
+        PeakHeapBytes := IntField(Doc, Doc.Root, 'peakHeapBytes');
+        PeakResidentBytes := IntField(Doc, Doc.Root, 'peakResidentBytes');
+        NativeAllocations := IntField(Doc, Doc.Root, 'nativeAllocations');
+        NativeAllocatedBytes := IntField(Doc, Doc.Root, 'nativeAllocatedBytes');
+        ArcRecovered := IntField(Doc, Doc.Root, 'arcRecovered');
+        ArcReused := IntField(Doc, Doc.Root, 'arcReused');
+        ArcSettles := IntField(Doc, Doc.Root, 'arcSettles');
+        ArcSettleNs := IntField(Doc, Doc.Root, 'arcSettleNs');
+        Sampling := IntField(Doc, Doc.Root, 'sampling');
+        Samples := IntField(Doc, Doc.Root, 'samples');
+        DroppedEdges := IntField(Doc, Doc.Root, 'droppedEdges');
+        HeapBeforeCleanupBytes := IntField(Doc, Doc.Root, 'heapBeforeCleanupBytes');
+        GraphJson := if Graph >= 0 then
+          Fields.Render(Doc, Graph)
+        else
+          '[]'
+        end if;
+        ArcCommits := IntField(Doc, Doc.Root, 'arcCommits');
+        ArcPublished := IntField(Doc, Doc.Root, 'arcPublished');
+        ArcReleased := IntField(Doc, Doc.Root, 'arcReleased');
+        HostCalls := IntField(Doc, Doc.Root, 'hostCalls');
+        TaskSpawns := IntField(Doc, Doc.Root, 'taskSpawns');
+        TaskYields := IntField(Doc, Doc.Root, 'taskYields');
+        Routines := Arrays.SortBy(ArrayList.Finish(Routines), RoutineBefore);
+        Lines := Arrays.SortBy(ArrayList.Finish(Lines), LineBefore);
+      end with;
+      return Some(Complete);
+  end case;
+end function;
+
+// Return a JSON document from Path or None for unreadable or malformed data.
+function ReadDocument(Path: string): option of Json.JsonDocument;
+begin
+  case Fs.ReadBytes(Path) of
+    when Ok(const Content: array of uint8):
+      case Json.Parse(Content) of
+        when Ok(const Doc: Json.JsonDocument):
+          return Some(Doc);
+        when Error(_):
+          return None;
+      end case;
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Return Data with measured build intervals from Path, or an error if they are missing.
+public function ReadPhases(Data: Report; Path: string): Report;
+begin
+  case ReadDocument(Path) of
+    when Some(const Doc: Json.JsonDocument):
+      return Data with
+        Phases := [
+          IntField(Doc, Doc.Root, 'parsing'), IntField(Doc, Doc.Root, 'semantics'),
+          IntField(Doc, Doc.Root, 'loweringSsa'), IntField(Doc, Doc.Root, 'optimization'),
+          IntField(Doc, Doc.Root, 'codegen'), IntField(Doc, Doc.Root, 'linking')
+        ];
+      end with;
+    when None:
+      return Data with
+        Status := 'error';
+        Message := 'Missing compiler phase data';
+      end with;
+  end case;
+end function;
+
+// Read the validated summary from a successful profile at Path. Return None on failure.
+public function Saved(Path: string): option of Report;
+begin
+  case ReadDocument(Path) of
+    when None:
+      return None;
+    when Some(const Doc: Json.JsonDocument):
+      const Target: int64 := Fields.Field(Doc, Doc.Root, 'target');
+      const Summary: int64 := Fields.Field(Doc, Doc.Root, 'summary');
+      if (Target < 0) or (Summary < 0) or (StringField(Doc, Doc.Root, 'format') <> 'fpas-profile')
+        or (StringField(Doc, Doc.Root, 'status') <> 'ok')
+        or (StringField(Doc, Target, 'name') = '')
+        or (StringField(Doc, Target, 'kind') = '')
+        or (IntField(Doc, Doc.Root, 'version') <> 1)
+        or (IntField(Doc, Summary, 'sampling') > 1)
+      then
+        return None;
+      end if;
+
+      for Key: string in [
+        'wallNs', 'arcNs', 'allocatedBytes', 'peakHeapBytes', 'peakResidentBytes',
+        'nativeAllocatedBytes', 'sampling'
+      ] do
+        const At: int64 := Fields.Field(Doc, Summary, Key);
+        if (At < 0) or (Json.TryToInt64(Doc.GetNode(At).Value) = None)
+          or (IntField(Doc, Summary, Key) < 0)
+        then
+          return None;
+        end if;
+      end for;
+
+      return Some(
+        Report(
+          TargetName := StringField(Doc, Target, 'name'),
+          TargetKind := StringField(Doc, Target, 'kind'),
+          Sampling := IntField(Doc, Summary, 'sampling'),
+          WallNs := IntField(Doc, Summary, 'wallNs'),
+          AllocatedBytes := IntField(Doc, Summary, 'allocatedBytes'),
+          PeakHeapBytes := IntField(Doc, Summary, 'peakHeapBytes'),
+          PeakResidentBytes := IntField(Doc, Summary, 'peakResidentBytes'),
+          NativeAllocatedBytes := IntField(Doc, Summary, 'nativeAllocatedBytes'),
+          ArcNs := IntField(Doc, Summary, 'arcNs')
+        )
+      );
+  end case;
+end function;
+
+// Return Data with signed changes from Path, or None for incompatible reports.
+public function CompareWith(Data: Report; Path: string): option of Report;
+begin
+  case Saved(Path) of
+    when Some(const Base: Report) if (Base.TargetName = Data.TargetName)
+      and (Base.TargetKind = Data.TargetKind) and (Base.Sampling = Data.Sampling):
+      return Some(
+        Data with
+          Deltas := [
+            Data.WallNs - Base.WallNs,
+            Data.AllocatedBytes - Base.AllocatedBytes,
+            Data.PeakHeapBytes - Base.PeakHeapBytes,
+            Data.PeakResidentBytes - Base.PeakResidentBytes,
+            Data.NativeAllocatedBytes - Base.NativeAllocatedBytes,
+            Data.ArcNs - Base.ArcNs
+          ];
+        end with
+      );
+    when Some(_), None:
+      return None;
+  end case;
+end function;
+
+end unit;
+

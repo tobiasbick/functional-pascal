@@ -1,0 +1,76 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-ownership.md#worker-reachability)
+
+unit Compiler.Ssa.Passes.Workers;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+procedure Add(Marked: Mem.Address; Queue: Mem.Address; Count: int64; Target: uint64);
+begin
+  if (Target < cast Count as uint64) and not Scratch.GetBool(Marked, cast Target as int64) then
+    Scratch.SetBool(Marked, cast Target as int64, true);
+    Scratch.Push(Queue, cast Target as int64);
+  end if;
+end procedure;
+
+// Return the routines in Graphs that can run in a task or worker of Prog.
+// Include every indirect entry and follow direct calls after specialization, before inlining.
+public function Reachable(Prog: Program.Module; Graphs: array of Ssa.Graph): array of boolean;
+requires Graphs.Length() >= Prog.Routines.Length();
+ensures (Flags: array of boolean): Flags.Length() = Graphs.Length();
+begin
+  const Count: int64 := Graphs.Length();
+  const Marked: Mem.Address := Scratch.NewBool(Count);
+  const Queue: Mem.Address := Scratch.NewList(Count);
+  for Work: Program.Graph in Prog.Graphs do
+    for Node: Program.GraphNode in Work.Nodes do
+      Add(Marked, Queue, Count, Node.Target);
+    end for;
+  end for;
+
+  for Item: Program.Global in Prog.Globals do
+    Add(Marked, Queue, Count, Item.Initializer);
+  end for;
+
+  for Desc: Program.TypeDesc in Prog.Types do
+    if (Desc.Kind = Program.KindRecord) and (Desc.Second <> Program.Absent) then
+      Add(Marked, Queue, Count, Desc.Second);
+    end if;
+  end for;
+
+  // An indirect call can use any compatible closure. Its origin need not be
+  // visible at the call site. Include owned closures and native callbacks.
+  for Graph: Ssa.Graph in Graphs do
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if Step.Kind in [Op.MakeClosure, Op.CCallback, Op.RuntimeCallback] then
+          Add(Marked, Queue, Count, Step.Aux0);
+        elsif (Step.Kind = Op.MakeOwnedObject) and (Step.Aux0 = Op.MakeClosure) then
+          Add(Marked, Queue, Count, Step.Aux1);
+        end if;
+      end for;
+    end for;
+  end for;
+
+  while Scratch.ListCount(Queue) > 0 do
+    const Id: int64 := Scratch.Pop(Queue);
+    for Body: Ssa.Block in Graphs[Id].Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if Step.Kind = Op.Call then
+          Add(Marked, Queue, Count, Step.Aux0);
+        end if;
+      end for;
+    end for;
+  end while;
+
+  const Flags: array of boolean := Scratch.BoolToArray(Marked, Count);
+  Scratch.FreeList(Queue);
+  Scratch.Free(Marked);
+  return Flags;
+end function;
+
+end unit;
+

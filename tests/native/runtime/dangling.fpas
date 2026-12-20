@@ -1,0 +1,16 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program Dangling;
+
+function Bad(var Value: int64): function(): int64;
+begin
+  return function(): int64 begin
+    return Value;
+  end function;
+end function;
+
+begin
+end;
+
+end program;
+

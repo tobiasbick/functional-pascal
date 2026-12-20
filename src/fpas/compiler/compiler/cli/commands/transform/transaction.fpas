@@ -1,0 +1,352 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/transformations.md#source)
+
+unit Compiler.Cli.Commands.Transform.Transaction;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Process as Process;
+uses Std.Process.Native as Native;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Cli.Commands.Transform.Changes as Changes;
+uses Compiler.Cli.Format.Variants as Format;
+uses Compiler.Cli.Refactor.RenameOutput as Output;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.PlanFormat as PlanFormat;
+uses Compiler.Cli.Shared.Publish as Publish;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Compiler.Source.Files.Fingerprints as Hash;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Text as Text;
+
+// Report an error Message under Status with the supplied ExitCode.
+public procedure Reject(Status: string; Message: string; ExitCode: uint8);
+begin
+  Console.WriteLn(
+    Output.Header + Json.Quote(Status) + ',"message":' + Json.Quote(Message) + Reports.ProblemField(
+      Message,
+      ExitCode
+    ) + '}'
+  );
+  Process.SetExitCode(ExitCode);
+end procedure;
+
+// End the command with diagnostics Problems against the proposed source. Limited indicates truncation.
+public procedure Failure(Problems: array of Diag.Diagnostic; Limited: boolean);
+begin
+  Native.FailWithReport(
+    Output.Header + '"validation_failed","diagnostics":' + Reports.JsonDiagnostics(
+      Problems
+    ) + (if Limited then
+      ',"limitReached":true'
+    else
+      ''
+    end if) + '}'
+  );
+end procedure;
+
+// Check Context with Overlay and keep the full input set for publication.
+public function Check(
+  Context: string;
+  Overlay: dict of string to array of uint8
+): Analysis.Snapshot;
+begin
+  Diag.BeginCompilation(8);
+  Diag.OnError := Failure;
+  const Checked: Analysis.Snapshot := Analysis.Check(Context, Overlay);
+  const Issues: Core.Report := Core.Problems(Checked.World, 8);
+  if Issues.Problems.Length() > 0 then
+    Failure(Issues.Problems, Issues.Limited);
+  end if;
+
+  return Checked;
+end function;
+
+// Merge verified companion edits from Extra with Work for sources in World and Original.
+public function Merge(
+  var Work: Changes.Batch;
+  World: Model.WorkspaceSemantics;
+  Original: Inputs.Snapshot;
+  Extra: array of Edits.FilePlan
+): string;
+begin
+  for Entry: Edits.FilePlan in Extra do
+    const Id: int64 := Locations.File(World, Entry.Path);
+    if Id < 0 then
+      return 'File outside the selected context: ' + Entry.Path;
+    end if;
+    const Path: string := World.Units[Id].Source.Document.Path;
+    if not (Path in Original.Editable) or (Original.Files[Path] <> Entry.Original) then
+      return 'File is read-only or changed: ' + Path;
+    end if;
+
+    if not (Path in Work) then
+      Work[Path] := [];
+    end if;
+
+    Work[Path] := Work[Path] + Entry.Edits;
+  end for;
+
+  return '';
+end function;
+
+function Prepare(
+  Work: Changes.Batch;
+  Original: Inputs.Snapshot;
+  Reformat: boolean
+): result of (array of Edits.FilePlan, string);
+begin
+  var Entries: array of Edits.FilePlan := [];
+  var Paths: array of string := [];
+  for Path: string in Work do
+    Paths := Paths + [Path];
+  end for;
+
+  for Path: string in Arrays.Sort(Paths) do
+    if not (Path in Original.Editable) then
+      return Error('Cannot change ' + Path);
+    end if;
+    const Before: array of uint8 := Original.Files[Path];
+    var Plan: Edits.FilePlan := try Edits.Prepare(Path, Before, Work[Path]);
+    if Reformat then
+      case Format.Plan(Path, Plan.Corrected) of
+        when Error(const Problems: array of Diag.Diagnostic):
+          Failure(Problems, false);
+        when Ok(const Formatted: Format.Formatted):
+          if Formatted.Content.ToUtf8Bytes() <> Plan.Corrected then
+            const Edit: Edits.Edit := Edits.Edit(
+              StartByte := 0,
+              EndByte := Before.Length(),
+              Expected := Text.Decode(Before, 0, Before.Length()),
+              Replacement := Formatted.Content
+            );
+            Plan := try Edits.Prepare(Path, Before, [Edit]);
+          end if;
+      end case;
+    end if;
+
+    if Plan.Corrected <> Before then
+      Entries := Entries + [Plan];
+    end if;
+  end for;
+
+  if Entries.Length() = 0 then
+    return Error('The operation makes no changes.');
+  end if;
+
+  return Ok(Entries);
+end function;
+
+function Snapshot(Files: dict of string to array of uint8): string;
+begin
+  var Keys: array of string := [];
+  for Path: string in Files do
+    Keys := Keys + [Path];
+  end for;
+  var Ordered: dict of string to array of uint8 := [:];
+  for Path: string in Arrays.Sort(Keys) do
+    Ordered[Path] := Files[Path];
+  end for;
+
+  return Hash.SnapshotId(Ordered, []);
+end function;
+
+// Validate Work in Context, optionally Reformat it, and preview or publish against Saved.
+// Original contains the inputs captured before any edits. DryRun skips writing when Saved is set.
+public procedure Validate(
+  Context: string;
+  Original: Inputs.Snapshot;
+  Work: Changes.Batch;
+  Reformat: boolean;
+  Saved: string;
+  DryRun: boolean
+);
+begin
+  const Prepared: result of (array of Edits.FilePlan, string) := Prepare(Work, Original, Reformat);
+  case Prepared of
+    when Error(const Message: string):
+      Reject('validation_failed', Message, 1);
+      return;
+    when Ok(_):
+      null;
+  end case;
+  const Entries: array of Edits.FilePlan := Prepared.Unwrap();
+  var Overlay: dict of string to array of uint8 := [:];
+  var Targets: dict of string to Edits.FilePlan := [:];
+  for Entry: Edits.FilePlan in Entries do
+    Overlay[Entry.Path] := Entry.Corrected;
+    Targets[Entry.Path] := Entry;
+  end for;
+  const Proposed: Analysis.Snapshot := Check(Context, Overlay);
+  const After: Inputs.Snapshot := Analysis.Observed(Proposed);
+  var Files: dict of string to array of uint8 := Original.Files;
+  for Path: string in After.Files do
+    if not (Path in Files) then
+      Files[Path] := After.Files[Path];
+    end if;
+  end for;
+
+  for Entry: Edits.FilePlan in Entries do
+    if not (Entry.Path in After.Editable) or (After.Files[Entry.Path] <> Entry.Corrected) then
+      Reject('validation_failed', 'The context did not check the proposed file: ' + Entry.Path, 1);
+      return;
+    end if;
+  end for;
+  const Report: string := Output.Header + '"preview","command":"refactor","context":' + Json.Quote(
+    Context
+  ) + ',"snapshotId":' + Json.Quote(
+    Snapshot(Files)
+  ) + ',"preview":' + PlanFormat.EncodePreview(Entries) + '}';
+  if Saved <> '' then
+    if Report <> Saved then
+      Reject('stale_plan', 'Inputs or edits changed. Create a fresh preview.', 1);
+      return;
+    end if;
+
+    if DryRun then
+      Console.WriteLn(Report);
+    else
+      Output.PrintPublication(Publish.Apply(Targets, Files));
+    end if;
+
+    return;
+  end if;
+
+  for Path: string in Files do
+    if not Edits.Current(Path, Files[Path]) then
+      Reject('source_changed', 'Input changed: ' + Path, 1);
+      return;
+    end if;
+  end for;
+
+  Console.WriteLn(Report);
+end procedure;
+
+procedure PrintAlreadyApplied(Paths: array of string);
+begin
+  var FilesJson: string := '';
+  for Index: int64 := 0 to Paths.Length() - 1 do
+    if Index > 0 then
+      FilesJson := FilesJson + ',';
+    end if;
+
+    FilesJson := FilesJson + '{"file":' + Json.Quote(Paths[Index]) +
+      ',"status":"already_applied"}';
+  end for;
+
+  Console.WriteLn(
+    Output.Header +
+    '"already_applied","message":"The saved after-state matches the files on disk.","files":[' +
+    FilesJson + ']}'
+  );
+end procedure;
+
+procedure Replay(Doc: Json.JsonDocument; Payload: int64; Context: string; DryRun: boolean);
+begin
+  case Json.Parse(Fields.Render(Doc, Payload).ToUtf8Bytes()) of
+    when Error(_):
+      Reject('invalid_plan', 'Invalid edit payload.', 1);
+    when Ok(const Nested: Json.JsonDocument):
+      const Loaded: PlanFormat.Loaded := PlanFormat.LoadDocument(Nested, false, true);
+      case Loaded.State of
+        when PlanFormat.PlanState.AlreadyApplied:
+          PrintAlreadyApplied(Loaded.Paths);
+        when PlanFormat.PlanState.Stale(const Message: string):
+          Reject('stale_plan', Message, 1);
+        when PlanFormat.PlanState.Invalid(const Message: string):
+          Reject('invalid_plan', Message, 1);
+        when PlanFormat.PlanState.Original:
+          const Checked: Analysis.Snapshot := Check(Context, [:]);
+          const Original: Inputs.Snapshot := Analysis.Observed(Checked);
+          var Work: Changes.Batch := [:];
+          const Problem: string := Merge(var Work, Checked.World, Original, Loaded.Plans);
+          if Problem <> '' then
+            Reject('invalid_plan', Problem, 1);
+            return;
+          end if;
+
+          Validate(Context, Original, Work, false, Json.Serialize(Doc), DryRun);
+      end case;
+  end case;
+end procedure;
+
+procedure ApplyUnified(Doc: Json.JsonDocument; DryRun: boolean);
+begin
+  const Loaded: PlanFormat.Loaded := PlanFormat.LoadDocument(Doc, false, true);
+  case Loaded.State of
+    when PlanFormat.PlanState.AlreadyApplied:
+      PrintAlreadyApplied(Loaded.Paths);
+    when PlanFormat.PlanState.Stale(const Message: string):
+      Reject('stale_plan', Message, 1);
+    when PlanFormat.PlanState.Invalid(const Message: string):
+      Reject('invalid_plan', Message, 1);
+    when PlanFormat.PlanState.Original:
+      if DryRun then
+        Console.WriteLn(PlanFormat.EncodePreview(Loaded.Plans));
+        return;
+      end if;
+
+      var Targets: dict of string to Edits.FilePlan := [:];
+      var Originals: dict of string to array of uint8 := [:];
+      for Entry: Edits.FilePlan in Loaded.Plans do
+        Originals[Entry.Path] := Entry.Original;
+        if Entry.Original <> Entry.Corrected then
+          Targets[Entry.Path] := Entry;
+        end if;
+      end for;
+
+      Output.PrintPublication(Publish.Apply(Targets, Originals));
+  end case;
+end procedure;
+
+// Revalidate and apply a transform or unified edit plan at Path. Return false for rename plans.
+public function TryApply(Path: string; DryRun: boolean): boolean;
+begin
+  case Fs.ReadBytes(Path) of
+    when Error(_):
+      return false;
+    when Ok(const Data: array of uint8):
+      case Json.Parse(Data) of
+        when Error(_):
+          return false;
+        when Ok(const Doc: Json.JsonDocument):
+          const PlanNode: int64 := Fields.Field(Doc, Doc.Root, 'plan');
+          if PlanNode >= 0 then
+            return false;
+          end if;
+          const Payload: int64 := Fields.Field(Doc, Doc.Root, 'preview');
+          if Payload >= 0 then
+            const Index: int64 := Fields.Field(Doc, Doc.Root, 'context');
+            if Index >= 0 then
+              case Doc.GetNode(Index).Value of
+                when Json.JsonValue.StringValue(const Context: string):
+                  Replay(Doc, Payload, Context, DryRun);
+                  return true;
+                when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+                  null;
+              end case;
+            end if;
+
+            Reject('invalid_plan', 'Expected a refactor context.', 1);
+            return true;
+          end if;
+
+          if PlanFormat.LocateContainer(Doc) >= 0 then
+            ApplyUnified(Doc, DryRun);
+            return true;
+          end if;
+
+          return false;
+      end case;
+  end case;
+end function;
+
+end unit;
+

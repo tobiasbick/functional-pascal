@@ -1,0 +1,311 @@
+// [Documentation](../../../../../docs/pascal/program-structure/cli.md#running-a-program)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.Run;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as Files;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Terminal as Terminal;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RelaysArgumentsStreamsAndExitStatusAndReusesTheImage();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Scratch: string := Harness.Join(Work.Directory, 'scratch with spaces');
+  discard Dir.Create(Scratch).Unwrap();
+  const Environment: dict of string to string := [
+    'TMPDIR': Scratch,
+    'TEMP': Scratch,
+    'TMP': Scratch
+  ];
+  Harness.Write(
+    Work.Directory,
+    'echo.fpas',
+    'program Echo; uses Std.Console as Console; uses Std.Process as Process;'#10 +
+    'begin'#10 +
+    '  if Process.Arguments() <> [''two words'', '''', ''--json'', ''--''] then'#10 +
+    '    panic(''wrong arguments'');'#10 +
+    '  end if;'#10 +
+    '  Console.Write(''stdout''); Console.WriteError(''stderr''); Process.SetExitCode(37);'#10 +
+    'end; end program;'
+  );
+  const Arguments: array of string := [
+    'run', '--progress', 'jsonl', '--cache-dir', 'cache', 'echo.fpas', '--',
+    'two words', '', '--json', '--'
+  ];
+  const First: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    Arguments,
+    Environment,
+    [],
+    37
+  );
+  Assert.Equal('stdout', First.Output);
+  Harness.ExpectText(First.Diagnostic, ['"event":"target.built"', 'stderr']);
+  Assert.Empty(Dir.List(Scratch).Unwrap());
+
+  const Second: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    Arguments,
+    Environment,
+    [],
+    37
+  );
+  Assert.Equal('stdout', Second.Output);
+  Harness.ExpectText(Second.Diagnostic, ['"event":"target.reused"', 'stderr']);
+  Assert.Empty(Dir.List(Scratch).Unwrap());
+
+  const Cached: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['cache', 'show', '--kind', 'run', '--cache-dir', 'cache', '--json'],
+    0
+  );
+  Assert.ContainsText('"kind":"run"', Cached.Output);
+  Harness.Write(Work.Directory, 'echo.fpas', 'program Echo; begin null; end; end program;');
+  const Changed: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    Arguments,
+    Environment,
+    [],
+    0
+  );
+  Assert.Equal('', Changed.Output);
+  Assert.ContainsText('"event":"target.built"', Changed.Diagnostic);
+  Assert.Empty(Dir.List(Scratch).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RunsProgramProjectsInTheCallersDirectoryWithoutPublishingTheManifestOutput();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'app')).Unwrap();
+  Harness.Write(Work.Directory, 'caller.txt', 'from caller');
+  Harness.Write(
+    Work.Directory, 'app/main.fpas',
+    'program Demo; uses Std.Console as Console; uses Std.Io.Fs.File as Files;'#10 +
+    'begin Console.Write(Files.ReadText(''caller.txt'').Unwrap()); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'app/demo.fpasproj',
+    '{"version":1,"name":"demo","kind":"program","entry":"main.fpas","output":"demo.exe"}'
+  );
+  const Completed: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['run', '--progress', 'off', 'app/demo.fpasproj'], 0
+  );
+  Assert.Equal('from caller', Completed.Output);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'app/demo.exe')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure PassesStdinAndBinaryOutputDirectly();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'bytes.fpas',
+    'program Bytes; uses Std.Io.Fs.File as Files; uses Std.Io.Streams as Streams;'#10 +
+    'begin using const Input: Files.Reader := Streams.OpenStdin().Unwrap();'#10 +
+    'using const Output: Files.Writer := Streams.OpenStdout().Unwrap();'#10 +
+    'discard Files.WriteAll(Output, Files.ReadChunk(Input, 32).Unwrap()).Unwrap();'#10 +
+    'end; end program;'
+  );
+  const Bytes: array of uint8 := [0, 255, 13, 10];
+  Harness.WriteBytes(Work.Directory, 'input.bin', Bytes);
+  const OutputPath: string := Harness.Join(Work.Directory, 'out.bin');
+  const ErrorPath: string := Harness.Join(Work.Directory, 'err.bin');
+  using const Input: Files.Reader := Files.OpenRead(
+    Harness.Join(Work.Directory, 'input.bin')
+  ).Unwrap();
+  using const Output: Files.Writer := Files.OpenWrite(
+    OutputPath,
+    Files.WriteMode.Truncate,
+    Files.LinkPolicy.Reject
+  ).Unwrap();
+  using const Errors: Files.Writer := Files.OpenWrite(
+    ErrorPath,
+    Files.WriteMode.Truncate,
+    Files.LinkPolicy.Reject
+  ).Unwrap();
+  using const Running: Child.Handle := Child.StartWithStreams(
+    Harness.CompilerPath(), ['run', '--progress', 'off', 'bytes.fpas'],
+    Child.StartOptions(WorkingDirectory := Work.Directory), Input, Output, Errors
+  ).Unwrap();
+  while true do
+    case Child.WaitNext(Running, 15000).Unwrap() of
+      when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
+        Assert.Equal(Child.ExitStatus.Exited(0), Status);
+        break;
+      when Some(_):
+        null;
+      when None:
+        Assert.Fail('Timed out waiting for fpas run');
+    end case;
+  end while;
+
+  Assert.Equal(Bytes, Files.ReadBytes(OutputPath).Unwrap());
+  Assert.Empty(Files.ReadBytes(ErrorPath).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure AcceptsInputFromTheCallersTerminal();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'examples/std/console/keyboard.fpas');
+  var State: Terminal.Observation := Terminal.Observe(80, 24, 15000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Harness.CompilerPath(), ['run', '--progress', 'off', Source],
+    Child.StartOptions(
+      WorkingDirectory := Work.Directory,
+      Environment := ['FPAS_CACHE_DIR': 'cache']
+    ),
+    State
+  ).Unwrap();
+
+  Terminal.ExpectLine(Session, var State, 0, 'Column 0 | arrows move, q quits');
+  Terminal.TypeText(Session, var State, 'q');
+  Terminal.ExpectExit(Session, var State, 0);
+end procedure;
+
+@Test.Fact
+procedure RendersDuringTerminalInput();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'examples/std/console/renderer.fpas');
+  var State: Terminal.Observation := Terminal.Observe(80, 24, 20000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Harness.CompilerPath(), ['run', '--progress', 'off', Source],
+    Child.StartOptions(
+      WorkingDirectory := Work.Directory,
+      Environment := ['FPAS_CACHE_DIR': 'cache']
+    ),
+    State
+  ).Unwrap();
+  Terminal.ExpectLine(Session, var State, 0, 'Ready | q quits');
+#if target.os = 'linux'
+  const Held: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+  Terminal.Click(
+    Session,
+    var State,
+    Console.Button.Left,
+    Console.Cell(Column := 2, Row := 1),
+    Held
+  );
+  Terminal.ExpectLine(Session, var State, 0, 'Click | q quits');
+#endif
+  Terminal.Resize(Session, var State, Console.Dimensions(Columns := 60, Rows := 15));
+  Terminal.ExpectLine(Session, var State, 0, 'Width 60 | q quits');
+  Terminal.TypeText(Session, var State, 'q');
+  Terminal.ExpectExit(Session, var State, 0);
+end procedure;
+
+@Test.Fact
+procedure FindsTheSdkSharedLibraryWithoutOpeningAWindow();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'loader.fpas',
+    'program Loader; uses Std.Interop.C as C; library Cui ''cui'';'#10 +
+    'type CuiApp = opaque;'#10 +
+    'procedure Wake(App: cpointer of CuiApp) external Cui name ''cui_app_wake'';'#10 +
+    'begin if not C.Available(Wake) then panic(''missing SDK library''); end if; end; end program;'
+  );
+  const Completed: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['run', '--progress', 'off', 'loader.fpas'], [:], ['LD_LIBRARY_PATH'], 0
+  );
+  Assert.Equal('', Completed.Output);
+  Assert.Equal('', Completed.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure CompileFailureKeepsDiagnosticsAndRemovesTheTemporaryDirectory();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Scratch: string := Harness.Join(Work.Directory, 'scratch');
+  discard Dir.Create(Scratch).Unwrap();
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin Missing(); end; end program;');
+  const Completed: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['run', '--json', 'bad.fpas'],
+    ['TMPDIR': Scratch, 'TEMP': Scratch, 'TMP': Scratch], [], 1
+  );
+  Assert.ContainsText('"diagnostics":', Completed.Output);
+  Assert.ContainsText('Missing', Completed.Output);
+  Assert.Empty(Dir.List(Scratch).Unwrap());
+end procedure;
+
+#if target.os = 'linux'
+@Test.Fact
+procedure InterruptionRemovesTheTemporaryExecutable();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Scratch: string := Harness.Join(Work.Directory, 'scratch');
+  discard Dir.Create(Scratch).Unwrap();
+  Harness.Write(
+    Work.Directory, 'waiting.fpas',
+    'program Waiting; uses Std.Console as Console; uses Std.Io.Fs.File as Files;'#10 +
+    'uses Std.Io.Streams as Streams;'#10 +
+    'begin using const Input: Files.Reader := Streams.OpenStdin().Unwrap();'#10 +
+    'Console.WriteLn(''ready''); discard Files.ReadChunk(Input, 1).Unwrap();'#10 +
+    'end; end program;'
+  );
+  using const Running: Child.Handle := Child.StartWithOptions(
+    Harness.CompilerPath(), ['run', '--progress', 'off', 'waiting.fpas'],
+    Child.StartOptions(
+      WorkingDirectory := Work.Directory, InteractiveStdin := true,
+      Environment := ['TMPDIR': Scratch]
+    )
+  ).Unwrap();
+  case Child.WaitNext(Running, 15000).Unwrap() of
+    when Some(Child.Event.Stdout(const Data: array of uint8)):
+      Assert.IsTrue(Data.Length() > 0);
+    when Some(_), None:
+      Assert.Fail('The program did not start');
+  end case;
+
+  discard Child.RequestStop(Running).Unwrap();
+  while true do
+    case Child.WaitNext(Running, 15000).Unwrap() of
+      when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
+        Assert.Equal(Child.ExitStatus.Exited(143), Status);
+        break;
+      when Some(_):
+        null;
+      when None:
+        Assert.Fail('Timed out waiting for interruption');
+    end case;
+  end while;
+
+  Assert.Empty(Dir.List(Scratch).Unwrap());
+end procedure;
+#endif
+@Test.Fact
+procedure RejectsWorkspacesAndNonProgramProjects();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Missing: Harness.Execution := Harness.Compiler(Work.Directory, ['run'], 2);
+  Assert.ContainsText('Missing argument INPUT', Missing.Diagnostic);
+  const Rejected: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['run', 'app.workspace'],
+    2
+  );
+  Assert.ContainsText('Expected a .fpas source file or a program project.', Rejected.Diagnostic);
+  Harness.Write(Work.Directory, 'library.fpas', 'unit Library; end unit;');
+  Harness.Write(
+    Work.Directory, 'library.fpasproj',
+    '{"version":1,"name":"library","kind":"units","namespaces":["Library"],"exports":["Library"]}'
+  );
+  const Units: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['run', 'library.fpasproj'],
+    2
+  );
+  Assert.ContainsText('Expected a .fpasproj with kind "program".', Units.Diagnostic);
+end procedure;
+
+end unit;
+

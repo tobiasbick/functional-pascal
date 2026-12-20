@@ -1,0 +1,132 @@
+// [Documentation](../../../../../docs/pascal/program-structure/affected-tests.md#source)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.Affected;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as S;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Suite: string := 'my suite.fpasproj';
+const Changed: array of string := ['test', Suite, '--affected', '--changed'];
+const Preview: array of string := ['test', Suite, '--affected', '--plan', 'edits.json', '--list'];
+const Shared: string := 'unit Shared;'#13#10'// Grüße'#13#10'public const Value: int64 := 7;'#13#10'end unit;'#13#10;
+
+function Run(Root: string; Args: array of string): string;
+begin
+  return Harness.Compiler(Root, Args, 0).Output;
+end function;
+
+procedure Setup(Root: string);
+begin
+  Harness.Write(
+    Root,
+    Suite,
+    '{"version":1,"kind":"tests","name":"suite","namespaces":["Shared","Bridge","Direct","Indirect","Other"]}'
+  );
+  Harness.Write(Root, 'my.workspace', '{"version":1,"projects":["my suite.fpasproj"]}');
+  Harness.Write(Root, 'shared.fpas', Shared);
+  Harness.Write(
+    Root,
+    'bridge.fpas',
+    'unit Bridge;'#10'uses Shared as S;'#10'public function Read(): int64; begin return S.Value; end function;'#10'end unit;'
+  );
+  Harness.Write(
+    Root,
+    'direct.fpas',
+    'unit Direct;'#10'uses Std.Test as Test;'#10'uses Shared as S;'#10'@Test.Fact'#10'procedure First(); begin discard S.Value; end procedure;'#10'end unit;'
+  );
+  Harness.Write(
+    Root,
+    'indirect.fpas',
+    'unit Indirect;'#10'uses Std.Test as Test;'#10'uses Bridge as B;'#10'@Test.Fact'#10'procedure Second(); begin discard B.Read(); end procedure;'#10'end unit;'
+  );
+  Harness.Write(
+    Root,
+    'other.fpas',
+    'unit Other;'#10'uses Std.Test as Test;'#10'@Test.Fact'#10'procedure Third(); begin null; end procedure;'#10'end unit;'
+  );
+end procedure;
+
+@Test.Fact
+procedure ShowBothDirectionsAndCheckSelectionAgainstFullRun();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Setup(Root);
+  const Query: array of string := ['query', 'dependencies', 'my.workspace', '--file'];
+  Harness.ExpectText(
+    Run(Root, Query + ['bridge.fpas']),
+    ['import Bridge -> Shared', 'consumer Indirect -> Bridge']
+  );
+  Harness.ExpectText(
+    Run(Root, Query + ['shared.fpas', '--json', '--limit', '1']),
+    ['"relation":"consumer"', '"nextCursor":"']
+  );
+  Harness.Write(Root, 'shared.fpas', S.Replace(Shared, '7', '8'));
+  const Selected: string := Run(
+    Root,
+    ['test', 'my.workspace', '--affected', '--changed', 'shared.fpas', '--json']
+  );
+  Harness.ExpectText(
+    Selected,
+    [
+      'Direct.First',
+      'Indirect.Second',
+      '"selectionReason":"changed: Indirect -> Bridge -> Shared"',
+      '"passed":2,"failed":0'
+    ]
+  );
+  Assert.DoesNotContainText('Other.Third', Selected);
+  const AllTests: string := Run(Root, ['test', Suite]);
+  Harness.ExpectText(
+    AllTests,
+    ['Direct.First', 'Indirect.Second', 'Other.Third', '3 passed, 0 failed']
+  );
+  const Two: string := Run(Root, Changed + ['bridge.fpas', '--changed', 'other.fpas', '--list']);
+  Harness.ExpectText(Two, ['Indirect.Second', 'Other.Third']);
+  Assert.DoesNotContainText('Direct.First', Two);
+end procedure;
+
+@Test.Fact
+procedure UnknownInputsAndManifestsIncludeEveryTest();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Setup(Root);
+  for Name: string in [Suite, 'missing.fpas'] do
+    Harness.ExpectText(
+      Run(Root, Changed + [Name, '--list']),
+      ['Direct.First', 'full suite:', 'Indirect.Second', 'Other.Third']
+    );
+  end for;
+
+  Harness.ExpectText(Run(Root, Preview), ['full suite:', 'Other.Third']);
+  discard Harness.Compiler(Root, ['test', Suite, '--affected'], 2);
+end procedure;
+
+@Test.Fact
+procedure UseEditDiffBeforeAndAfterApplication();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Setup(Root);
+  const Plan: string := Run(
+    Root,
+    ['edit', 'shared.fpas', '--replace', '7', '--with', '8', '--dry-run', '--json']
+  );
+  Harness.Write(Root, 'edits.json', Plan);
+  const Before: string := Run(Root, Preview);
+  Assert.DoesNotContainText('Other.Third', Before);
+  Harness.ExpectText(Before, ['Direct.First', 'Indirect.Second']);
+  const Checked: string := Run(Root, ['refactor', 'validate', Suite, '--edits', 'edits.json']);
+  Harness.Write(Root, 'edits.json', Checked);
+  discard Run(Root, ['refactor', 'apply', '--plan', 'edits.json']);
+  Assert.Equal(Before, Run(Root, Preview));
+  Harness.Write(Root, 'shared.fpas', Shared + #10);
+  Harness.ExpectText(Run(Root, Preview), ['Stale edit plan', 'Other.Third']);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,190 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Diagnostics.Json;
+
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Source.Diagnostics as SourceDiagnostics;
+
+// Return Content encoded as a quoted JSON string.
+public function JsonString(Content: string): string;
+begin
+  return Json.Quote(Content);
+end function;
+
+function SourceFields(
+  Place: SourceDiagnostics.Location;
+  PathFor: function(Path: string): string
+): string;
+begin
+  var Fields: string := '';
+  if Place.FilePath <> '' then
+    Fields := Fields + ',"file":' + JsonString(PathFor(Place.FilePath));
+  end if;
+
+  if Place.Line > 0 then
+    Fields := Fields + ',"line":' + SourceDiagnostics.FormatDecimal(Place.Line) +
+      ',"column":' + SourceDiagnostics.FormatDecimal(Place.Column);
+  end if;
+
+  return Fields;
+end function;
+
+// Serialize Items as a JSON array of strings.
+public function JsonArray(Items: array of string): string;
+begin
+  var Text: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Text, '[');
+  for Index: int64 := 0 to Items.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Text, ',');
+    end if;
+
+    Builder.Append(var Text, JsonString(Items[Index]));
+  end for;
+
+  Builder.Append(var Text, ']');
+  return Builder.Finish(Text);
+end function;
+
+function ByteFields(Issue: SourceDiagnostics.Diagnostic): string;
+begin
+  return ',"startByte":' + SourceDiagnostics.FormatDecimal(Issue.StartByte) +
+    ',"endByte":' + SourceDiagnostics.FormatDecimal(Issue.EndByte);
+end function;
+
+function EncodeDiagnostic(
+  Issue: SourceDiagnostics.Diagnostic;
+  PathFor: function(Path: string): string
+): string;
+begin
+  var Fields: string := '"severity":"error","code":' + JsonString(
+    Issue.Code
+  ) + ',"phase":' + JsonString(Issue.Phase) +
+    ',"message":' + JsonString(Issue.Message) + SourceFields(Issue.Source, PathFor);
+  if Issue.StartByte >= 0 then
+    Fields := Fields + ByteFields(Issue) + ',"endLine":' + SourceDiagnostics.FormatDecimal(
+      Issue.EndSource.Line
+    ) +
+      ',"endColumn":' + SourceDiagnostics.FormatDecimal(Issue.EndSource.Column);
+  end if;
+
+  if Issue.Help <> '' then
+    Fields := Fields + ',"help":' + JsonString(Issue.Help);
+  end if;
+
+  case Issue.Expected of
+    when Some(const Shape: SourceDiagnostics.Expectation):
+      Fields := Fields + ',"expectation":{"kind":' + JsonString(
+        Shape.Kind
+      ) + ',"expected":' + JsonArray(Shape.Expected) +
+        ',"found":' + JsonString(Shape.Found) + '}';
+    when None:
+      null;
+  end case;
+
+  case Issue.Argument of
+    when Some(const Arg: SourceDiagnostics.ArgumentInfo):
+      Fields := Fields + ',"argument":{"index":' + SourceDiagnostics.FormatDecimal(Arg.Index) +
+        ',"parameter":' + JsonString(Arg.Parameter) + ',"mode":' + JsonString(Arg.Mode) + '}';
+    when None:
+      null;
+  end case;
+
+  case Issue.Call of
+    when Some(const Info: SourceDiagnostics.CallInfo):
+      Fields := Fields + ',"call":{"signature":' + JsonString(Info.Signature) +
+        ',"provided":' + JsonArray(Info.Provided) + ',"missing":' + JsonArray(Info.Missing) + '}';
+    when None:
+      null;
+  end case;
+
+  if Issue.Related.Length() > 0 then
+    Fields := Fields + ',"related":[';
+    for Index: int64 := 0 to Issue.Related.Length() - 1 do
+      if Index > 0 then
+        Fields := Fields + ',';
+      end if;
+      const Note: SourceDiagnostics.RelatedLocation := Issue.Related[Index];
+      Fields := Fields + '{"message":' + JsonString(Note.Message) + SourceFields(
+        Note.Source,
+        PathFor
+      ) + '}';
+    end for;
+
+    Fields := Fields + ']';
+  end if;
+
+  case Issue.Fix of
+    when Some(const Edit: SourceDiagnostics.LocalFix) if Issue.StartByte >= 0:
+      Fields := Fields + ',"fixes":[{"title":' + JsonString(Edit.Title) +
+        ',"applicability":"machine-applicable","edits":[{"file":' + JsonString(
+        PathFor(Issue.Source.FilePath)
+      ) +
+        ByteFields(Issue) + ',"expectedText":' + JsonString(
+        Edit.ExpectedText
+      ) + ',"newText":' + JsonString(Edit.NewText) + '}]}]';
+    when Some(_), None:
+      null;
+  end case;
+
+  case Issue.Expected of
+    when Some(const Shape: SourceDiagnostics.Expectation) if Shape.Kind = 'identifier':
+      Fields := Fields + ',"suggestions":' + JsonArray(Shape.Expected);
+    when Some(_), None:
+      null;
+  end case;
+
+  if Issue.Excerpt.Length() > 0 then
+    case Utf8.Decode(Issue.Excerpt) of
+      when Ok(const Line: string):
+        Fields := Fields + ',"excerpt":' + JsonString(
+          Line
+        ) + ',"excerptStartByte":' + SourceDiagnostics.FormatDecimal(
+          Issue.ExcerptStart
+        );
+      when Error(_):
+        null;
+    end case;
+  end if;
+
+  if (Issue.StartByte >= 0) and (Issue.Code <> '') then
+    Fields := Fields + ',"docs":' + JsonString('fpas doc ' + Issue.Code);
+  end if;
+
+  return '{' + Fields + '}';
+end function;
+
+function OriginalPath(Path: string): string;
+begin
+  return Path;
+end function;
+
+// Serialize a compiler diagnostic with its original source paths.
+public function JsonDiagnostic(Issue: SourceDiagnostics.Diagnostic): string;
+begin
+  return EncodeDiagnostic(Issue, OriginalPath);
+end function;
+
+// Serialize Problems as a JSON array with location paths selected by PathFor.
+public function JsonDiagnostics(
+  Problems: array of SourceDiagnostics.Diagnostic;
+  PathFor: function(Path: string): string
+): string;
+begin
+  var Text: string := '[';
+  for Index: int64 := 0 to Problems.Length() - 1 do
+    if Index > 0 then
+      Text := Text + ',';
+    end if;
+
+    Text := Text + EncodeDiagnostic(Problems[Index], PathFor);
+  end for;
+
+  return Text + ']';
+end function;
+
+end unit;
+

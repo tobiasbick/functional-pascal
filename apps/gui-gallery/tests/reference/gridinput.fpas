@@ -1,0 +1,127 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.GridInput;
+
+uses Std.Interop.C as C;
+
+uses Pages.DataGrid.State as GM;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure Wheel(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_scroll';
+
+procedure InputText(Ui: Raw.Context; Value: cpointer of C.Char) external Cui name 'cui_input_text';
+
+// Supply Action at Tick to both renderers in Ui.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action = '' then
+    return;
+  end if;
+
+  if Tick = 5 then
+    case Action of
+      when 'search':
+        FramesUi.Window(Ui, 365.0, 234.0);
+      when 'clear':
+        FramesUi.Window(Ui, 804.0, 234.0);
+      when 'chip':
+        FramesUi.Window(Ui, 554.0, 234.0);
+      when 'sort':
+        FramesUi.Window(Ui, 370.0, 370.0);
+      when 'resize':
+        FramesUi.Window(Ui, 525.0, 371.0);
+      when 'folder':
+        FramesUi.Window(Ui, 306.0, 974.0);
+      when 'branch':
+        FramesUi.Window(Ui, 325.0, 1020.0);
+      else
+        FramesUi.Window(Ui, 390.0, 411.0);
+    end case;
+  elsif Action = 'scroll' then
+    if Tick = 7 then
+      Wheel(Ui, 0.0, -12.0);
+    end if;
+  elsif Tick = 7 then
+    Mouse(Ui, 0, true);
+  elsif (Tick = 8) and (Action = 'resize') then
+    FramesUi.Window(Ui, 490.0, 371.0);
+  elsif (Tick = 8) or ((Tick = 9) and (Action = 'resize')) then
+    Mouse(Ui, 0, false);
+  elsif Action in ['ctrl-click', 'shift-click'] then
+    if Tick = 12 then
+      FramesUi.Window(Ui, 390.0, 491.0);
+      Key(
+        Ui, 0, false, if Action = 'ctrl-click' then
+          2
+        else
+          1
+        end if
+      );
+    elsif Tick in [14, 15] then
+      Mouse(Ui, 0, Tick = 14);
+    elsif Tick = 16 then
+      Key(Ui, 0, false, 0);
+    end if;
+  elsif (Tick in [10, 11]) and (Action in ['edit', 'cancel']) then
+    Mouse(Ui, 0, Tick = 10);
+  elsif (Tick = 14) and (Action in ['edit', 'cancel', 'search']) then
+    InputText(Ui, Raw.FrameText(Ui, 'Ada').Unwrap());
+  elsif (Tick in [16, 17]) and (Action in ['edit', 'cancel']) then
+    Key(
+      Ui, if Action = 'edit' then
+        2
+      else
+        3
+      end if, Tick = 16, 0
+    );
+  elsif (Tick in [13, 14]) and (Action in ['all', 'escape']) then
+    Key(Ui, 15, Tick = 13, 2);
+  elsif (Tick in [18, 19]) and (Action = 'escape') then
+    Key(Ui, 3, Tick = 18, 0);
+  elsif (Tick in [13, 14]) and (Action = 'range') then
+    Key(Ui, 10, Tick = 13, 1);
+  end if;
+end procedure;
+
+// Check the committed model S for Action.
+public procedure Verify(Action: string; S: GM.State);
+begin
+  const Valid: boolean := case Action of
+    when 'search': S.Filters.Search = 'Ada';
+    when 'clear': S.Filters.Masks[0] = 0;
+    when 'sort': S.Grid.Sort.Column = 0;
+    when 'row': S.Grid.Selected[0] and not S.Grid.Selected[1];
+    when 'ctrl-click': S.Grid.Selected[0] and not S.Grid.Selected[1] and S.Grid.Selected[2];
+    when 'shift-click': S.Grid.Selected[0] and S.Grid.Selected[1] and S.Grid.Selected[2];
+    when 'range': S.Grid.Selected[0] and S.Grid.Selected[1] and not S.Grid.Selected[2];
+    when 'all': not (false in S.Grid.Selected);
+    when 'escape': not (true in S.Grid.Selected);
+    when 'edit': S.PeopleList.Items[S.PeopleList.Order[0]].Name = 'Ada';
+    when 'cancel': S.PeopleList.Items[S.PeopleList.Order[0]].Name <> 'Ada';
+    when 'folder': not S.Source;
+    when 'branch': S.Ui;
+    else true;
+  end case;
+  if not Valid then
+    panic('Unexpected grid state after ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

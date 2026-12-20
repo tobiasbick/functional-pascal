@@ -1,0 +1,270 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-locks)
+
+unit Native.Runtime.Host.Filesystem.Locks;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Platform as Clock;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsApi as Os;
+#else
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
+#endif
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function LockRange(
+  File: Mem.Address;
+  Flags: uint32;
+  Reserved: uint32;
+  Low: uint32;
+  High: uint32;
+  Range: Mem.Address
+): int32 external Kernel32 name 'LockFileEx';
+
+@Rt.Routine
+function UnlockRange(
+  File: Mem.Address;
+  Reserved: uint32;
+  Low: uint32;
+  High: uint32;
+  Range: Mem.Address
+): int32 external Kernel32 name 'UnlockFileEx';
+
+@Rt.Routine
+function Attributes(Name: Mem.Address): uint32 external Kernel32 name 'GetFileAttributesW';
+
+@Rt.Routine
+procedure SleepMs(Delay: uint32) external Kernel32 name 'Sleep';
+
+@Rt.Routine
+procedure Pause(Scratch: Mem.Address; Delay: uint64);
+begin
+  SleepMs(cast Delay as uint32);
+end procedure;
+
+@Rt.Routine
+function Attempt(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  // GENERIC_READ | GENERIC_WRITE, OPEN_ALWAYS, no final reparse traversal.
+  const File: Mem.Address := Os.Open(
+    Name,
+    Reply,
+    cast $c0000000 as uint32,
+    cast 3 as uint32,
+    cast 4 as uint32,
+    cast $02200000 as uint32
+  );
+  if File = Mem.NullAddress then
+    if Mem.LoadU64(Reply, Layout.HostReplyCode) = cast 5 as uint64 then
+      const Info: uint32 := Attributes(Name);
+      if Info <> cast 4294967295 as uint32 and (Info and cast 16 as uint32) <> cast 0 as uint32 then
+        Faults.Native(Reply, cast 267 as uint64);
+      end if;
+    end if;
+
+    return File;
+  end if;
+
+  if Os.FileType(File) <> cast 1 as uint32 then
+    Faults.Local(Reply, cast 7 as uint64);
+  else
+    const Info: uint64 := Os.EntryInfo(File, Reply);
+    if not Faults.Failed(Reply) then
+      if (Info and cast 16 as uint64) <> cast 0 as uint64 or Os.IsLink(Info) then
+        Faults.Local(Reply, cast 7 as uint64);
+      else
+        const Range: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+        Mem.Zero(Range, cast 32 as uint64); // OVERLAPPED with byte offset zero.
+        if LockRange(
+          File,
+          cast 3 as uint32,
+          cast 0 as uint32,
+          cast 1 as uint32,
+          cast 0 as uint32,
+          Range
+        ) <> cast 0 as int32
+        then
+          return File;
+        end if;
+
+        Faults.Native(Reply, Faults.Last());
+      end if;
+    end if;
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+  return Mem.NullAddress;
+end function;
+
+// Release the owned native lock. Report unlock or close failures in Reply.
+@Rt.Routine
+public procedure Release(File: Mem.Address; Reply: Mem.Address);
+begin
+  const Range: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  Mem.Zero(Range, cast 32 as uint64);
+  if UnlockRange(
+    File,
+    cast 0 as uint32,
+    cast 1 as uint32,
+    cast 0 as uint32,
+    Range
+  ) = cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Lock(File: int32; Operation: int32): int32 external LibC name 'flock';
+
+@Rt.Routine
+function SleepTime(
+  Duration: Mem.Address;
+  Remaining: Mem.Address
+): int32 external LibC name 'nanosleep';
+
+@Rt.Routine
+procedure Pause(Scratch: Mem.Address; Delay: uint64);
+begin
+  Mem.StoreU64(Scratch, cast 0 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Scratch, cast 8 as uint64, Delay * cast 1000000 as uint64);
+  discard SleepTime(Scratch, Mem.NullAddress);
+end procedure;
+
+@Rt.Routine
+function Attempt(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  // O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY, octal 0600.
+  const File: int32 := Os.Open(Name, cast 657730 as int32, cast 384 as uint32);
+  if File < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return Mem.NullAddress;
+  end if;
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if LinuxStat.File(File, Info) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  elsif LinuxStat.Kind(Info) <> cast 32768 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+  else
+    while true do
+      if Lock(File, cast 6 as int32) = cast 0 as int32 then
+        return Os.FileAddress(File);
+      end if; // LOCK_EX | LOCK_NB.
+      const Code: uint64 := Faults.Last();
+      if Code <> cast 4 as uint64 then
+        if Code = cast 11 as uint64 then
+          Faults.Local(Reply, cast 11 as uint64); // EWOULDBLOCK.
+        else
+          Faults.Native(Reply, Code);
+        end if;
+
+        break;
+      end if;
+    end while;
+  end if;
+
+  discard Os.Close(File);
+  return Mem.NullAddress;
+end function;
+
+// Release the owned native lock by closing its descriptor. Report failure in Reply.
+@Rt.Routine
+public procedure Release(File: Mem.Address; Reply: Mem.Address);
+begin
+  const Descriptor: int32 := cast (Mem.AddressBits(File) - cast 1 as uint64) as int32;
+  if Os.Close(Descriptor) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+#endif
+@Rt.Routine
+function Wait(
+  Name: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Timeout: uint64
+): Mem.Address;
+begin
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if Timeout <> cast 0 as uint64 and not Clock.Clock(Scratch, false) then
+    Faults.Local(Reply, cast 4 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Started: uint64 := if Timeout = cast 0 as uint64 then
+    cast 0 as uint64
+  else
+    Mem.LoadU64(Scratch, cast 0 as uint64)
+  end if;
+  while not Workers.Requested(Cancel) do
+    Faults.Reset(Reply);
+    const File: Mem.Address := Attempt(Name, Reply);
+    if File <> Mem.NullAddress or Timeout = cast 0 as uint64 or Mem.LoadU64(
+      Reply,
+      cast 0 as uint64
+    ) shr cast 32 as uint64 <> cast 11 as uint64
+    then
+      return File;
+    end if;
+
+    if not Clock.Clock(Scratch, false) then
+      Faults.Local(Reply, cast 3 as uint64);
+      return Mem.NullAddress;
+    end if;
+    const Now: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64);
+    if Now < Started or Now - Started >= Timeout then
+      Faults.Local(Reply, cast 3 as uint64);
+      return Mem.NullAddress;
+    end if;
+    const Remaining: uint64 := Timeout - (Now - Started);
+    Pause(
+      Scratch, if Remaining < cast 10 as uint64 then
+        Remaining
+      else
+        cast 10 as uint64
+      end if
+    );
+  end while;
+
+  Faults.Local(Reply, cast 4 as uint64);
+  return Mem.NullAddress;
+end function;
+
+// Acquire an exclusive native lock on the regular file at Path, creating it if needed.
+// Timeout is the wait in milliseconds. Stop if Cancel reports cancellation.
+// Return the owned lock handle or report a failure in Reply.
+@Rt.Routine
+public function Acquire(
+  Path: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Timeout: uint64
+): Mem.Address;
+begin
+  const Name: Mem.Address := Paths.Copy(Path, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  const File: Mem.Address := Wait(Name, Reply, Cancel, Timeout);
+  Mem.Free(Name);
+  return File;
+end function;
+
+end unit;
+

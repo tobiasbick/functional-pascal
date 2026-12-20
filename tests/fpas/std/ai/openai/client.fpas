@@ -1,0 +1,172 @@
+// [Documentation](../../../../../docs/pascal/std/ai/openai.md#verification)
+
+unit Tests.Fpas.Std.Ai.OpenAi.Client;
+
+uses Std.Ai.OpenAi as Api;
+uses Std.Net.Http as Http;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Ai.OpenAi.Peer as Peer;
+uses Tests.Fpas.Std.Net.Http.Server as Server;
+
+@Test.Fact
+procedure ListsModelsWithAnOptionalBearerToken();
+begin
+  Server.Execute(
+    [
+      Peer.Reply(Peer.Models + #13#10, '{"object":"list","data":[{"id":"local/ä"},{"id":"b"}]}'),
+      Peer.Reply(Peer.Models + 'Authorization: Bearer synthetic'#13#10#13#10, '{"data":[]}')
+    ],
+    procedure(Port: uint16) begin
+      const Anonymous: Api.Client := Peer.Client(Port);
+      Assert.Equal(['local/ä', 'b'], Api.ListModels(Anonymous).Unwrap());
+      const WithKey: Api.Client := Api.Client(
+        BaseUrl := Anonymous.BaseUrl + '/', ApiKey := Some('synthetic')
+      );
+      Assert.Equal(0, Api.ListModels(WithKey).Unwrap().Length());
+    end procedure
+  );
+end procedure;
+
+@Test.Fact
+procedure OrdersEmbeddingVectorsByInputIndex();
+begin
+  const Body: string := '{"model":"encoder","input":["a","é\""],"encoding_format":"float"}';
+  const Reply: string := '{"data":[{"index":1,"embedding":[-0.5,2e0]},{"index":0,"embedding":[0,1]}]}';
+  Server.Execute(
+    [Peer.Reply(Peer.Post('embeddings', Body, false), Reply)],
+    procedure(Port: uint16) begin
+      const Vectors: array of array of float64 := Api.Embeddings(
+        Peer.Client(Port),
+        'encoder',
+        ['a', 'é"']
+      ).Unwrap();
+      Assert.Equal(2, Vectors.Length());
+      Assert.Equal([0.0, 1.0], Vectors[0]);
+      Assert.Equal([-0.5, 2.0], Vectors[1]);
+    end procedure
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidEmbeddingInputsAndResponseShapes();
+begin
+  const Invalid: Api.Client := Api.Client(BaseUrl := 'http://127.0.0.1:1/v1');
+  Assert.IsTrue(Api.Embeddings(Invalid, '', ['a']) is Error(Api.ApiError.InvalidRequest));
+  Assert.IsTrue(Api.Embeddings(Invalid, 'e', []) is Error(Api.ApiError.InvalidRequest));
+  Assert.IsTrue(Api.Embeddings(Invalid, 'e', ['a', '']) is Error(Api.ApiError.InvalidRequest));
+
+  const Post: string := Peer.Post(
+    'embeddings',
+    '{"model":"e","input":["a","b"],"encoding_format":"float"}',
+    false
+  );
+  const First: string := '{"index":0,"embedding":[1,2]}';
+  var Steps: array of Server.Step := [Peer.Reply(Post, '{"data":[' + First + ']}')];
+  for Last: string in [
+    First, '{"index":2,"embedding":[1,2]}', '{"index":-1,"embedding":[1,2]}',
+    '{"index":1,"embedding":[]}', '{"index":1,"embedding":[1]}',
+    '{"index":1,"embedding":[1,"2"]}', '{"index":1,"embedding":[1,1e9999]}',
+    '{"index":1}', '{"embedding":[1,2]}'
+  ] do
+    Steps := Steps + [Peer.Reply(Post, '{"data":[' + First + ',' + Last + ']}')];
+  end for;
+
+  const Count: int64 := Steps.Length();
+  Server.Execute(
+    Steps,
+    procedure(Port: uint16) begin
+      for Index: int64 := 1 to Count do
+        Assert.IsTrue(
+          Api.Embeddings(Peer.Client(Port), 'e', ['a', 'b']) is Error(Api.ApiError.InvalidResponse)
+        );
+      end for;
+    end procedure
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidSettingsBeforeConnecting();
+begin
+  for Url: string in [
+    '/',
+    'ftp://invalid',
+    'http://user@invalid/v1',
+    'http://invalid/?id=1',
+    'http://invalid/#x'
+  ] do
+    Assert.IsTrue(Api.ListModels(Api.Client(BaseUrl := Url)) is Error(Api.ApiError.InvalidClient));
+  end for;
+  const Local: string := 'http://127.0.0.1:1/v1';
+  for Key: string in ['', 'a b', 'a'#13#10'b', 'a'#9'b'] do
+    Assert.IsTrue(
+      Api.ListModels(
+        Api.Client(BaseUrl := Local, ApiKey := Some(Key))
+      ) is Error(Api.ApiError.InvalidClient)
+    );
+  end for;
+
+  Assert.IsTrue(
+    Api.ListModels(
+      Api.Client(BaseUrl := Local, TimeoutMs := 0)
+    ) is Error(Api.ApiError.InvalidClient)
+  );
+  Assert.IsTrue(
+    Api.ListModels(
+      Api.Client(BaseUrl := Local, IdleTimeoutMs := 0)
+    ) is Error(Api.ApiError.InvalidClient)
+  );
+  Assert.IsTrue(
+    Api.ListModels(
+      Api.Client(BaseUrl := Local, MaxResponseBytes := 0)
+    ) is Error(Api.ApiError.InvalidClient)
+  );
+end procedure;
+
+@Test.Fact
+procedure ReportsStatusRedirectAndByteLimit();
+begin
+  const Get: string := Peer.Models + #13#10;
+  Server.Execute(
+    [
+      Server.Step(
+        Expected := Get,
+        Parts := ['HTTP/1.1 401 Unauthorized'#13#10#13#10'private response']
+      ),
+      Server.Step(
+        Expected := Get,
+        Parts := ['HTTP/1.1 307 Redirect'#13#10'Location: /other'#13#10#13#10]
+      ),
+      Peer.Reply(Get, '{"data":[]}'), Peer.Reply(Get, '{"data":[]}'),
+      Peer.Reply(Get, '{"error":{"message":"private response"}}'),
+      Peer.Reply(Get, '{"data":[{}]}'), Peer.Reply(Get, '{')
+    ],
+    procedure(Port: uint16) begin
+      const Endpoint: Api.Client := Peer.Client(Port);
+      Assert.IsTrue(Api.ListModels(Endpoint) is Error(Api.ApiError.Status(401)));
+      Assert.IsTrue(Api.ListModels(Endpoint) is Error(Api.ApiError.Status(307)));
+      Assert.IsTrue(
+        Api.ListModels(
+          Endpoint with
+            MaxResponseBytes := 11;
+          end with
+        ).IsOk()
+      );
+      Assert.IsTrue(
+        Api.ListModels(
+          Endpoint with
+            MaxResponseBytes := 10;
+          end with
+        ) is
+        Error(Api.ApiError.Transport(Http.HttpError.BodyLimit))
+      );
+      Assert.IsTrue(Api.ListModels(Endpoint) is Error(Api.ApiError.ServerError));
+      Assert.IsTrue(Api.ListModels(Endpoint) is Error(Api.ApiError.InvalidResponse));
+      Assert.IsTrue(Api.ListModels(Endpoint) is Error(Api.ApiError.InvalidResponse));
+    end procedure
+  );
+end procedure;
+
+end unit;
+

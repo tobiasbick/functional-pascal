@@ -1,0 +1,265 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/actions.md)
+
+unit Gui.ActionChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Actions as A;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+procedure Move(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+function Choose(Index: int64): int64;
+begin
+  return Index + 10;
+end function;
+
+function Flags(Value: array of boolean): int64;
+begin
+  return if Value = [true, true] then
+    20
+  else
+    21
+  end if;
+end function;
+
+function React(Value: array of A.Reaction): int64;
+begin
+  return if Value[0].Active and (Value[0].Count = 5) then
+    30
+  else
+    31
+  end if;
+end function;
+
+function Mode(Value: int32): int64;
+begin
+  return cast Value as int64;
+end function;
+
+procedure Replay(
+  Item: View;
+  Keys: array of int32;
+  Expected: array of int64;
+  Target: option of string
+);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Tree: View := Mapping.MapView(Item, Lift, 'sample');
+  var Received: array of int64 := [];
+  for Tick: int64 := 0 to 4 + 2 * Keys.Length() do
+    if (Tick >= 2) and (Tick < 2 + 2 * Keys.Length()) then
+      const Code: int32 := Keys[(Tick - 2) div 2];
+      if Code <> 0 then
+        Key(Ui, Code, Tick mod 2 = 0, 0);
+      end if;
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    Received := Received + Render.Paint(
+      Ui, Tree, var Buffers, Tick + 1, if Tick = 0 then
+        Target
+      else
+        None
+      end if, false, Some(12.0), []
+    ).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Received);
+end procedure;
+
+procedure Drag(Start: float32; Finish: float32; Expected: int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Left: array of A.Swipe := [
+    A.Swipe(Icon := Icons.Check, Label := 'Done', Tone := F.Tone.Success)
+  ];
+  const Right: array of A.Swipe := [
+    A.Swipe(Icon := Icons.Archive, Label := 'Archive', Tone := F.Tone.Info)
+  ];
+  const Item: View := View.SwipeItem('row', Left, Right, View.Text('Task'), Choose);
+  const Tree: View := Mapping.MapView(Item, Lift, 'tasks');
+  var Actions: array of int64 := [];
+  for Tick: int64 := 1 to 12 do
+    case Tick of
+      when 3:
+        Move(Ui, Start, 25.0);
+      when 4:
+        Mouse(Ui, 0, true);
+      when 5:
+        Move(Ui, Finish, 25.0);
+      when 6:
+        Mouse(Ui, 0, false);
+      else
+        null;
+    end case;
+
+    BeginFrame(Ui, 0.05);
+    Actions := Actions + Render.Paint(
+      Ui,
+      Tree,
+      var Buffers,
+      Tick,
+      None,
+      false,
+      Some(12.0),
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal([Expected], Actions);
+end procedure;
+
+procedure RejectInvalid();
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Item: A.Item := A.Item(Label := 'New', Icon := Icons.FileText);
+  const Invalid: array of View := [
+    View.SplitButton('save', 'Save', '', Nav.ButtonVariant.Default, [], Choose),
+    View.ToggleGroup('group', [Item], [], false, false, Flags),
+    View.ToggleGroup(
+      'group',
+      array.CreateFilled(33, Item),
+      array.CreateFilled(33, false),
+      false,
+      false,
+      Flags
+    ),
+    View.Reactions('bad', [A.Reaction(Icon := Icons.Heart, Count := -1)], React),
+    View.SwipeItem('row', [], [], View.Empty, Choose),
+    View.SpeedDial('dial', array.CreateFilled(17, Item), '', Choose)
+  ];
+  for Node: View in Invalid do
+    BeginFrame(Ui, 0.016);
+    Assert.IsTrue(
+      Render.Paint(
+        Ui,
+        Node,
+        var Buffers,
+        1,
+        None,
+        false,
+        Some(12.0),
+        []
+      ) is Error(Render.PaintError.Invalid(_))
+    );
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+end procedure;
+
+// Test keyboard activation, cancellation and scoped delivery with native CUI frames.
+public procedure Run();
+begin
+  const Items: array of A.Item := [
+    A.Item(Label := 'Bold', Icon := Icons.Bold),
+    A.Item(Label := 'Italic', Icon := Icons.Italic)
+  ];
+  const Confirm: View := View.ConfirmButton('remove', 'Remove', Icons.Trash, 41);
+  const Reaction: View := View.Reactions(
+    'heart',
+    [A.Reaction(Icon := Icons.Heart, Count := 4)],
+    React
+  );
+  const Save: View := View.SplitButton(
+    'split',
+    'Save',
+    Icons.Save,
+    Nav.ButtonVariant.Default,
+    Items,
+    Choose
+  );
+  const Grouped: View := View.ToggleGroup('format', Items, [true, false], false, true, Flags);
+  const Switcher: View := View.ThemeSwitcher('theme', 0, Mode);
+  Replay(Confirm, [2, 3, 2], [], Some('sample/remove'));
+  Replay(Confirm, [2, 2], [42], Some('sample/remove'));
+  Replay(View.StatusButton('status', 'Save', '', F.Status.Busy, 'Saved', 43), [1, 2], [], None);
+  Replay(View.StatusButton('status', 'Save', '', F.Status.Idle, 'Saved', 43), [1, 2], [44], None);
+  Replay(Reaction, [1, 2], [31], None);
+  Replay(Save, [1, 2], [11], None);
+  Replay(Grouped, [1, 8, 2], [21], None);
+  Replay(Switcher, [1, 8], [2], None);
+  Replay(View.ThemeToggle('night', 11), [1, 2], [12], None);
+  const First: View := View.ConfirmButton('remove', 'Remove', Icons.Trash, 43);
+  const Pair: View := View.Group([View.Scope('one', First), View.Scope('two', Confirm)]);
+  Replay(Pair, [2, 2], [42], Some('sample/two/remove'));
+  Replay(Confirm, [2] + array.CreateFilled(34, cast 0 as int32) + [2], [], Some('sample/remove'));
+  const Account: View := View.UserMenu(
+    'account',
+    'Maya',
+    'Design',
+    'online',
+    [Nav.MenuEntry.Item('Profile', Icons.User, '', false, false)],
+    Choose
+  );
+  Replay(Account, [1, 2, 10, 2], [11], None);
+  Replay(Account, [1, 2, 3], [], None);
+  Replay(View.SpeedDial('dial', Items, 'Create', Choose), [1, 2, 3], [], None);
+  Drag(75.0, 710.0, 11);
+  Drag(710.0, 75.0, 111);
+  RejectInvalid();
+end procedure;
+
+end unit;
+

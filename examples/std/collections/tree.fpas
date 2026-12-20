@@ -1,0 +1,28 @@
+// [Documentation](../README.md#collections)
+
+program MenuTree;
+
+uses Std.Collections.Tree as Tree;
+uses Std.Console as Console;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  var Menu: Tree.Arena of string := Tree.Empty();
+  const OpenItem: Tree.NodeId := Tree.Leaf(var Menu, 'Open');
+  const SaveItem: Tree.NodeId := Tree.Leaf(var Menu, 'Save');
+
+  const Root: Tree.NodeId := Tree.Append(var Menu, 'File', Some(OpenItem), Some(SaveItem));
+
+  for Label: string in Tree.PreOrder(Menu, Root) do
+    Console.WriteLn(Label);
+  end for;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

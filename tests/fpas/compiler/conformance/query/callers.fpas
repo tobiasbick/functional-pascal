@@ -1,0 +1,327 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Query.Callers;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Callers(
+  Directory: string;
+  Context: string;
+  SourceFile: string;
+  Line: string;
+  Column: string;
+  Options: array of string;
+  Status: int64
+): string;
+begin
+  const Row: Harness.Execution := Harness.Compiler(
+    Directory,
+    [
+      'query',
+      'callers',
+      Context,
+      '--file',
+      SourceFile,
+      '--line',
+      Line,
+      '--column',
+      Column
+    ] + Options,
+    Status
+  );
+  Assert.Equal('', Row.Diagnostic);
+  discard Json.Parse(Row.Output.ToUtf8Bytes()).Unwrap();
+  return Row.Output;
+end function;
+
+@Test.Fact
+procedure UsesTheBoundRoutineAndCountsIndirectCallsWithoutGuessingTheirTargets();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'demo/left.fpas', 'unit Demo.Left;'#10
+    'public function Read(): int64;'#10'begin return 1; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'demo/right.fpas', 'unit Demo.Right;'#10
+    'public function Read(): int64;'#10'begin return 2; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'demo/bridge.fpas', 'unit Demo.Bridge;'#10'uses Demo.Right as R;'#10
+    'public function Relay(): int64;'#10'begin return R.Read(); end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Demo"],"exports":["Demo.Left","Demo.Right","Demo.Bridge"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#10
+    'uses Demo.Left as Left; uses Demo.Right as Right; uses Demo.Bridge as Bridge;'#10
+    'procedure Run();'#10'  function Nested(): int64;'#10'  begin return Right.Read(); end function;'#10
+    'begin discard Nested(); end procedure;'#10'begin'#10'  const Held: function(): int64 := Right.Read;'#10
+    '  discard Held();'#10'  discard Left.Read();'#10'  discard Bridge.Relay();'#10'  Run();'#10'end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+
+  const Report: string := Callers(Work.Directory, 'app.fpasproj', 'main.fpas', '8', '42', [], 0);
+  Harness.ExpectText(
+    Report, [
+      '"status":"ok"',
+      '"definition":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/right.fpas'
+      ) + ',"line":2,"column":17',
+      '"calls":[{"range":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/bridge.fpas'
+      ) + ',"line":4,"column":16',
+      '"caller":{"kind":"routine","qualifiedName":"Demo.Bridge.Relay","declaration":{"file":' +
+      Harness.JsonPath(
+        Work.Directory,
+        'demo/bridge.fpas'
+      ) + ',"line":3,"column":17',
+      '{"range":{"file":' + Harness.JsonPath(Work.Directory, 'main.fpas') + ',"line":5,"column":22',
+      '"caller":{"kind":"routine","qualifiedName":"Run.Nested","declaration":{"file":' +
+      Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":4,"column":12',
+      '"totalCount":2,"truncated":false',
+      '"coverage":{"scope":"loaded_sources"',
+      '"unresolvedDynamicCallCount":1'
+    ]
+  );
+
+  const Limited: string := Callers(
+    Work.Directory,
+    'app.fpasproj',
+    'demo/right.fpas',
+    '2',
+    '17',
+    ['--limit', '1'],
+    0
+  );
+  Assert.ContainsText('"totalCount":2,"truncated":true', Limited);
+  Assert.DoesNotContainText('"qualifiedName":"Run.Nested"', Limited);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'app.elf')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure IdentifiesOwnersOfCallsAndCountsGenericSourceOnce();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#10
+    'function Target(): int64;'#10'begin return 1; end function;'#10
+    'function Echo of T(Value: T): T;'#10'begin discard Target(); return Value; end function;'#10
+    'type Box = record'#10'  Item: int64 := Target();'#10'  public function Read(Self: Box): int64;'#10
+    '  begin return Target(); end function;'#10'end record;'#10'const Initial: int64 := Target();'#10
+    'begin'#10'  const Handler: function(): int64 := function(): int64'#10'  begin return Target(); end function;'#10
+    '  const Current: Box := Box();'#10'  discard Echo(1);'#10'  discard Echo(''text'');'#10
+    '  discard Current.Read();'#10'  discard Target();'#10'end; end program;'#10
+  );
+
+  const Report: string := Callers(Work.Directory, 'main.fpas', 'main.fpas', '2', '10', [], 0);
+  Harness.ExpectText(
+    Report, [
+      '"caller":{"kind":"field_initializer","qualifiedName":"Box.Item","declaration":{"file":' +
+      Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":7,"column":3',
+      '"caller":{"kind":"routine","qualifiedName":"Box.Read","declaration":{"file":' +
+      Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":8,"column":19',
+      '"caller":{"kind":"global_initializer","qualifiedName":"Initial","declaration":{"file":' +
+      Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":11,"column":7',
+      '"caller":{"kind":"closure","qualifiedName":null,"declaration":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":13,"column":39',
+      '"caller":{"kind":"program","qualifiedName":"Sample","declaration":{"file":' +
+      Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":1,"column":9',
+      '"caller":{"kind":"routine","qualifiedName":"Echo","declaration":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":4,"column":10',
+      '"totalCount":6,"truncated":false', '"unresolvedDynamicCallCount":0'
+    ]
+  );
+
+  const Method: string := Callers(Work.Directory, 'main.fpas', 'main.fpas', '8', '19', [], 0);
+  Harness.ExpectText(
+    Method,
+    [
+      '"calls":[{"range":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":18,"column":19',
+      '"totalCount":1'
+    ]
+  );
+  const Generic: string := Callers(Work.Directory, 'main.fpas', 'main.fpas', '4', '10', [], 0);
+  Harness.ExpectText(
+    Generic, [
+      '"calls":[{"range":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":16,"column":11',
+      '{"range":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":17,"column":11',
+      '"totalCount":2'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure NamesGenericMethodOwnersWithinTheirUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'demo/generic.fpas', 'unit Demo.Generic;'#10
+    'function Target(): int64;'#10'begin return 1; end function;'#10'public type Box = record'#10
+    '  public function Read of T(Self: Box; Value: T): int64;'#10'  begin return Target(); end function;'#10
+    'end record;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory,
+    'unit.fpasproj',
+    '{"version":1,"name":"demo","kind":"units","namespaces":["Demo"],"exports":["Demo.Generic"]}'
+  );
+
+  const Report: string := Callers(
+    Work.Directory,
+    'unit.fpasproj',
+    'demo/generic.fpas',
+    '2',
+    '10',
+    [],
+    0
+  );
+  Harness.ExpectText(
+    Report, [
+      '"caller":{"kind":"routine","qualifiedName":"Demo.Generic.Box.Read"',
+      '"declaration":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/generic.fpas'
+      ) + ',"line":5,"column":19',
+      '"totalCount":1'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure ReportsEmptyCallSetsAndRejectsNonRoutineSelections();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#10
+    'function Idle(): int64;'#10'begin return 0; end function;'#10
+    'begin const Local: int64 := 1; end; end program;'#10
+  );
+
+  const Empty: string := Callers(Work.Directory, 'main.fpas', 'main.fpas', '2', '10', [], 0);
+  Harness.ExpectText(
+    Empty,
+    [
+      '"status":"ok"',
+      '"calls":[],"totalCount":0,"truncated":false',
+      '"unresolvedDynamicCallCount":0'
+    ]
+  );
+  Assert.ContainsText(
+    '"status":"not_callable_target"',
+    Callers(Work.Directory, 'main.fpas', 'main.fpas', '4', '13', [], 1)
+  );
+  Assert.ContainsText(
+    '"status":"usage_error"',
+    Callers(Work.Directory, 'main.fpas', 'main.fpas', '2', '10', ['--limit', '0'], 2)
+  );
+
+  Harness.Write(
+    Work.Directory,
+    'broken.fpas',
+    'program Broken; begin Missing(); end; end program;'
+  );
+  const Failure: string := Callers(Work.Directory, 'broken.fpas', 'broken.fpas', '1', '23', [], 1);
+  Harness.ExpectText(Failure, ['"status":"failed"', '"diagnostics":[', 'Unknown name Missing']);
+end procedure;
+
+@Test.Fact
+procedure FindsWorkspaceCallersBySymbolAndRejectsBindings();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'demo/math.fpas', 'unit Demo.Math;'#10
+    'public function Read(): int64;'#10'begin return 1; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory,
+    'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Demo"],"exports":["Demo.Math"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'first.fpas', 'program First;'#10'uses Demo.Math as Math;'#10
+    'begin const Local: int64 := Math.Read(); discard Local; end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'first.fpasproj',
+    '{"version":1,"name":"first","kind":"program","entry":"first.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'second.fpas', 'program Second;'#10'uses Demo.Math as Math;'#10
+    'begin discard Math.Read(); end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'second.fpasproj',
+    '{"version":1,"name":"second","kind":"program","entry":"second.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'suite.workspace',
+    '{"version":1,"projects":["lib.fpasproj","first.fpasproj","second.fpasproj"]}'
+  );
+
+  const Found: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['query', 'callers', 'suite.workspace', '--symbol', 'Demo.Math.Read'],
+    0
+  );
+  Harness.ExpectText(
+    Found.Output, [
+      '"status":"ok"', '"qualifiedName":"First"', '"qualifiedName":"Second"',
+      '"totalCount":2,"truncated":false'
+    ]
+  );
+
+  const Binding: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['query', 'callers', 'suite.workspace', '--symbol', 'Local'],
+    1
+  );
+  Assert.ContainsText('"status":"not_callable_target"', Binding.Output);
+end procedure;
+
+end unit;
+

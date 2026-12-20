@@ -1,0 +1,208 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Statements.Bindings;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions as Expr;
+uses Compiler.Lowering.Expressions.Bits as Bits;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Places as Places;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Targets.Context as Checked;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+function Load(Current: int64; Part: Places.Selection): int64;
+begin
+  const Child: int64 := ImageRoutines.AddRegister(Part.Layout);
+  const Read: int64 := if Part.IsField then
+    ImageWire.OpGetField
+  else
+    ImageWire.OpGetIndex
+  end if;
+  discard ImageRoutines.Emit(Read, Child, Current, Part.Operand, 0);
+  return Child;
+end function;
+
+// Store Replacement at the selected Parts of the value in register Original.
+procedure StoreSelection(Original: int64; Parts: array of Places.Selection; Replacement: int64);
+begin
+  var Parents: array of int64 := [Original];
+  for I: int64 := 0 to Parts.Length() - 2 do
+    Parents := Parents + [Load(Parents[I], Parts[I])];
+  end for;
+
+  var Updated: int64 := Replacement;
+  for I: int64 := Parts.Length() - 1 downto 0 do
+    const Parent: int64 := Parents[I];
+    const Replace: int64 := if Parts[I].IsField then
+      ImageWire.OpReplaceField
+    else
+      ImageWire.OpReplaceIndex
+    end if;
+    discard ImageRoutines.Emit(Replace, Parent, Parent, Parts[I].Operand, Updated);
+    Updated := Parent;
+  end for;
+end procedure;
+
+function LoadRoot(Target: Places.Storage): int64;
+begin
+  if not (Target.IsGlobal or Target.IsBorrow) then
+    return Target.Slot;
+  end if;
+  const Register: int64 := ImageRoutines.AddRegister(Target.Layout);
+  const Read: int64 := if Target.IsGlobal then
+    ImageWire.OpGlobalGet
+  else
+    ImageWire.OpLoadBorrow
+  end if;
+  discard ImageRoutines.Emit(Read, Register, Target.Slot, 0, 0);
+  return Register;
+end function;
+
+procedure StoreRoot(Target: Places.Storage; Register: int64);
+begin
+  const Write: int64 := if Target.IsGlobal then
+    ImageWire.OpGlobalSet
+  elsif Target.IsBorrow then
+    ImageWire.OpStoreBorrow
+  else
+    ImageWire.OpCopy
+  end if;
+  if Target.IsGlobal or (Register <> Target.Slot) then
+    discard ImageRoutines.Emit(Write, Target.Slot, Register, 0, 0);
+  end if;
+end procedure;
+
+procedure Assign(Tree: Syntax.Pool; AssignNode: Nodes.Node);
+begin
+  const Place: Model.Place := Checked.Place(AssignNode.FirstChild);
+  const Target: Places.Storage := Places.Root(Place, AssignNode.StartByte);
+  var Layout: int64 := Target.Layout;
+  var Parts: array of Places.Selection := [];
+  var Bitwise: array of int64 := [];
+  for Step: Model.PlaceStep in Place.Steps do
+    if Step.Kind = Model.PlaceKind.BitStep then
+      Bitwise := Bitwise + [Step.NodeId];
+      continue;
+    end if;
+    const Part: Places.Selection := Places.Select(Expr.Emit, Tree, Step, Layout);
+    const Operand: int64 := if Part.IsField then
+      Part.Operand
+    else
+      Compound.CopyRegister(Part.Operand, Val.ResultType)
+    end if;
+    Parts := Parts + [
+      Part with
+        Operand := Operand;
+      end with
+    ];
+    Layout := Part.Layout;
+  end for;
+
+  var Original: int64 := -1;
+  if Bitwise.Length() > 0 then
+    Original := LoadRoot(Target);
+    var Current: int64 := Original;
+    for Part: Places.Selection in Parts do
+      Current := Load(Current, Part);
+    end for;
+
+    Val.SetResult(
+      Bits.Update(Expr.Emit, Tree, Bitwise, AssignNode.LastChild, Current, Layout),
+      Layout
+    );
+  else
+    Args.Typed(
+      Expr.Emit,
+      Tree,
+      AssignNode.LastChild,
+      Layout,
+      'Assigned value has a different type'
+    );
+  end if;
+  const Replacement: int64 := Val.ResultRegister;
+
+  if Parts.Length() = 0 then
+    StoreRoot(Target, Replacement);
+    return;
+  end if;
+
+  if Original < 0 then
+    Original := LoadRoot(Target);
+  end if;
+
+  StoreSelection(Original, Parts, Replacement);
+  StoreRoot(Target, Original);
+end procedure;
+
+// Emit a checked assignment or call statement Item in Tree.
+public procedure Access(Tree: Syntax.Pool; Item: Nodes.Node);
+begin
+  if Item.Tag = Nodes.Kind.Assign then
+    Assign(Tree, Item);
+    return;
+  end if;
+
+  Expr.EmitPrimary(Tree, Item.FirstChild, true);
+  if Val.ResultType <> ImageWire.VoidType then
+    Origin.FailAt(Item.StartByte, 'Function results must be used; write discard to ignore one');
+  end if;
+end procedure;
+
+// Emit the initialized binding Item in Tree and register cleanup for an owned value.
+public procedure Declaration(Tree: Syntax.Pool; Item: Nodes.Node);
+begin
+  const Owns: boolean := Item.Tag = Nodes.Kind.UsingStmt;
+  const Mutable: boolean := Item.Tag = Nodes.Kind.VarStmt;
+  const Name: string := Item.Name;
+  if Tokens.IsKeyword(Name) then
+    Origin.FailAt(Item.NameStart, 'Reserved keyword cannot be used as an identifier: ' + Name);
+  end if;
+  const BindingType: int64 := TypeSyntax.TypeOf(Item.FirstChild);
+  Val.Expected := BindingType;
+  Expr.Emit(Tree, Item.LastChild);
+  Val.CoerceSubrange(BindingType);
+  Val.ExpectType(BindingType, 'Initializer has a different type');
+
+  if Owns then
+    if not ImageTypes.TypeOwns(BindingType) then
+      Origin.FailAt(Item.NameStart, 'using requires a resource value');
+    end if;
+
+    Ownership.RequireOwnedValue(Val.ResultBorrowed, 'Cannot acquire a borrowed or scoped resource');
+    const Register: int64 := ImageRoutines.AddRegisterRole(BindingType, ImageWire.RoleOwner);
+    discard ImageRoutines.Emit(ImageWire.OpMoveOwned, Register, Val.ResultRegister, 0, 0);
+    discard ImageRoutines.Emit(ImageWire.OpCleanupPush, Register, 0, 0, 0);
+    Ownership.PushCleanup();
+    Bindings.Declare(Name, Item.NameStart, Sym.Symbol.Owner(Register, BindingType));
+  else
+    if ImageTypes.TypeOwns(BindingType) then
+      Origin.FailAt(Item.NameStart, 'A resource requires a using const binding');
+    end if;
+    // A fresh register keeps later assignments separate from the initializer.
+    const Register: int64 := Compound.CopyRegister(Val.ResultRegister, BindingType);
+    if not Mutable then
+      ImageRoutines.SetCallableOrigin(Register, ImageRoutines.CallableOrigin(Val.ResultRegister));
+    end if;
+
+    Bindings.Declare(
+      Name,
+      Item.NameStart,
+      Sym.Symbol.Binding(Register, BindingType, false, Mutable)
+    );
+  end if;
+end procedure;
+
+end unit;
+

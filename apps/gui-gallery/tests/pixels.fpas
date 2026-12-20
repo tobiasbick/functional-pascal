@@ -1,0 +1,477 @@
+// [Documentation](../README.md#pixel-test)
+
+unit Tests.Pixels;
+
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+uses Tests.PixelComparison as DiffMap;
+
+function InDirectory(Root: string; Name: string): string;
+begin
+  return Paths.Join(Root, Name, Paths.NativeStyle());
+end function;
+
+type CaptureCase = record
+  public Scene: string;
+  public Width: int64;
+  public Height: int64 := 320;
+  public Probe: string := '';
+end record;
+
+const FixedPages: array of string := [
+  'charts', 'actions', 'smart', 'pickers', 'capture', 'disclosure', 'reader', 'grid', 'code',
+  'social', 'planning', 'more-charts', 'motion', 'ai', 'audio', 'files', 'developer',
+  'more-developer', 'instruments', 'creative', 'canvas', 'voice', 'overview'
+];
+
+procedure Verify(Cases: array of CaptureCase);
+begin
+  const Root: string := Paths.Absolute('..').Unwrap();
+  const TempRoot: string := DiffMap.Evidence(InDirectory(Root, '.temp-data'));
+  discard Directory.CreateAll(TempRoot).Unwrap();
+  using const Scratch: Temp.Entry := Temp.CreateDirectory(TempRoot, 'build-').Unwrap();
+  const Work: string := Temp.Path(Scratch).Unwrap();
+  const ReferenceImage: string := DiffMap.BuildImage(
+    'tests/reference.fpasproj',
+    InDirectory(Work, 'cui-reference.exe'),
+    Root
+  );
+  const ActualImage: string := DiffMap.BuildImage(
+    'gui-gallery.fpasproj',
+    InDirectory(Work, 'gui-gallery.exe'),
+    Root
+  );
+  var Rest: array of uint8 := [];
+  for CaseValue: CaptureCase in Cases do
+    const Scene: string := CaseValue.Scene;
+    const Probe: string := CaseValue.Probe;
+    const Width: int64 := CaseValue.Width;
+    const Height: int64 := CaseValue.Height;
+    const Size: string := Format.Int64(Width, Format.Radix.Decimal);
+    const Prefix: string := 'pixels-' + Scene + '-' + Size + '-';
+    using const Captures: Temp.Entry := Temp.CreateDirectory(TempRoot, Prefix).Unwrap();
+    const Dir: string := Temp.Keep(Captures).Unwrap();
+    const ReferencePng: string := InDirectory(Dir, 'reference.png');
+    const ActualPng: string := InDirectory(Dir, 'actual.png');
+    // The week calendar reads the local clock once per minute.
+    const Minute: int64 := Time.ToUnix(Time.Now().Unwrap()).Seconds div 60;
+    DiffMap.Capture(ReferenceImage, ReferencePng, Scene, Width, Probe);
+    if Scene in FixedPages then
+      DiffMap.Capture(ReferenceImage, ActualPng, Scene + '-view', Width, Probe);
+      if (Scene = 'planning') and ((Time.ToUnix(Time.Now().Unwrap()).Seconds div 60) <> Minute) then
+        DiffMap.Capture(ReferenceImage, ReferencePng, Scene, Width, Probe);
+        DiffMap.Capture(ReferenceImage, ActualPng, Scene + '-view', Width, Probe);
+      end if;
+    elsif (Scene = 'data') and (Width = 760) then
+      DiffMap.Capture(ReferenceImage, ActualPng, 'data-view', Width, Probe);
+    elsif Scene = 'feedback' then
+      DiffMap.Capture(ReferenceImage, ActualPng, 'feedback-view', Width, Probe);
+    else
+      DiffMap.Capture(ActualImage, ActualPng, Scene, Width, Probe);
+    end if;
+
+    const Reference: array of uint8 := DiffMap.LoadPixels(
+      ReferencePng, InDirectory(Dir, 'reference.rgba'), Width, Height
+    );
+    const Actual: array of uint8 := DiffMap.LoadPixels(
+      ActualPng, InDirectory(Dir, 'actual.rgba'), Width, Height
+    );
+    if (Scene in FixedPages) and (Width = 1080) then
+      if Probe = '' then
+        Rest := Reference;
+      elsif Rest = Reference then
+        Assert.Fail('No visual change for ' + Probe);
+      end if;
+    end if;
+    const Diff: string := InDirectory(Dir, 'difference.pgm');
+    const Differences: int64 := DiffMap.Compare(Reference, Actual, Diff, Width, Height);
+    if Differences > 0 then
+      const Count: string := Format.Int64(Differences, Format.Radix.Decimal);
+      Assert.Fail(Count + ' pixels differ for ' + Scene + ' ' + Probe + ' in ' + Dir);
+    end if;
+
+    discard Directory.DeleteTree(Dir).Unwrap();
+  end for;
+end procedure;
+
+procedure Replay(Scene: string; Height: int64; Docked: int64; Probes: array of string);
+begin
+  var Cases: array of CaptureCase := [
+    CaptureCase(Scene := Scene, Width := 759, Height := Height),
+    CaptureCase(Scene := Scene, Width := 760, Height := Docked),
+    CaptureCase(Scene := Scene, Width := 1080, Height := Height)
+  ];
+  for Probe: string in Probes do
+    Cases := Cases + [CaptureCase(Scene := Scene, Width := 1080, Height := Height, Probe := Probe)];
+  end for;
+
+  Verify(Cases);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure EmptyWindowMatchesCuiPixelForPixel();
+begin
+  Verify([CaptureCase(Scene := 'empty', Width := 480)]);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure ResponsiveGridMatchesCuiPixelForPixel();
+begin
+  const Small: CaptureCase := CaptureCase(Scene := 'layout', Width := 480);
+  Verify([Small, CaptureCase(Scene := 'layout', Width := 720)]);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure SelectionMatchesCuiPixelForPixel();
+begin
+  Replay('selection', 1480, 1880, []);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure NavigationPageMatchesCuiPixelForPixel();
+begin
+  Replay('navigation-page', 980, 980, []);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure OverviewMatchesCuiPixelForPixel();
+begin
+  Replay('overview', 960, 1520, ['browse', 'palette', 'name', 'email', 'summary', 'create']);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure NavigationMatchesCuiPixelForPixel();
+begin
+  Verify(
+    [
+      CaptureCase(Scene := 'navigation', Width := 759, Height := 480),
+      CaptureCase(Scene := 'navigation', Width := 760, Height := 480),
+      CaptureCase(Scene := 'drawer', Width := 759, Height := 480),
+      CaptureCase(Scene := 'dark', Width := 760, Height := 480),
+      CaptureCase(Scene := 'buttons', Width := 1080, Height := 1480),
+      CaptureCase(Scene := 'buttons', Width := 759, Height := 1480),
+      CaptureCase(Scene := 'inputs', Width := 1080, Height := 1480),
+      CaptureCase(Scene := 'inputs', Width := 760, Height := 1480),
+      CaptureCase(Scene := 'inputs', Width := 759, Height := 1480),
+      CaptureCase(Scene := 'buttons-confirm', Width := 960, Height := 480)
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure OverlaysMatchCuiPixelForPixel();
+begin
+  Verify(
+    [
+      CaptureCase(Scene := 'overlays', Width := 1080, Height := 1160),
+      CaptureCase(Scene := 'overlays', Width := 760, Height := 1160),
+      CaptureCase(Scene := 'overlays', Width := 759, Height := 1160),
+      CaptureCase(Scene := 'profile', Width := 1080, Height := 1160),
+      CaptureCase(Scene := 'notifications', Width := 1080, Height := 1160)
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure FeedbackMatchesCuiPixelForPixel();
+begin
+  Replay('feedback', 2280, 3100, []);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure DataMatchesCuiPixelForPixel();
+begin
+  Replay('data', 2040, 2400, []);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure ChartsMatchCuiPixelForPixel();
+begin
+  const Plots: array of string := ['line', 'bars', 'donut', 'area', 'runs'];
+  Replay('charts', 2120, 2600, Plots + ['meter', 'legend', 'gray', 'keys']);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure ActionsMatchCuiPixelForPixel();
+begin
+  Replay(
+    'actions', 1580, 1580, [
+      'save', 'split', 'format', 'align', 'arm', 'confirm', 'busy', 'heart',
+      'dark', 'account', 'swipe', 'dial', 'moon', 'draft', 'note', 'system'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure SmartInputsMatchCuiPixelForPixel();
+begin
+  Replay(
+    'smart', 1320, 1320, [
+      'edit', 'commit', 'radius', 'money', 'url', 'weight', 'record',
+      'clear', 'emoji', 'pick', 'search', 'group', 'tone'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure PickersMatchCuiPixelForPixel();
+begin
+  Replay(
+    'pickers', 1660, 1660, [
+      'chips', 'list', 'presets', 'stay', 'dates', 'next', 'time',
+      'ampm', 'wheel', 'dial', 'height', 'temp', 'price', 'hour', 'morning', 'today'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure CaptureMatchesCuiPixelForPixel();
+begin
+  Replay(
+    'capture', 1120, 1120, [
+      'files', 'reject', 'compact', 'images', 'drag', 'hover',
+      'browse', 'camera', 'photo', 'replace', 'combined', 'sign', 'clear'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure DisclosureMatchesCuiPixelForPixel();
+begin
+  Replay(
+    'disclosure', 2320, 2320, [
+      'notes', 'dismiss', 'hover', 'open', 'confirm', 'cancel', 'more',
+      'billing', 'security', 'step', 'connect',
+      'archive', 'photo', 'key',
+      'spoiler'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure ReaderMatchesCuiPixelForPixel();
+begin
+  Replay('reader', 800, 800, ['nested', 'last', 'back', 'wheel', 'keyboard']);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure DataGridMatchesCuiPixelForPixel();
+begin
+  Replay(
+    'grid', 1240, 1240, [
+      'row', 'sort', 'scroll', 'search', 'clear', 'chip', 'folder', 'branch',
+      'range', 'ctrl-click', 'shift-click',
+      'all', 'escape', 'edit', 'cancel', 'resize'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure CodeMatchesCuiPixelForPixel();
+begin
+  Replay(
+    'code', 1500, 1500, ['name', 'root', 'platforms', 'linux', 'author', 'scroll', 'copy-hover']
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure SocialMatchesCuiPixelForPixel();
+begin
+  Replay(
+    'social', 2000, 2500, [
+      'like', 'unlike', 'reply', 'presence', 'sale', 'ticker', 'dot', 'arrow',
+      'keys', 'zoom', 'crop', 'move', 'split', 'save', 'skip'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure PlanningMatchesCuiPixelForPixel();
+begin
+  Replay(
+    'planning', 2600, 2600, [
+      'card', 'add', 'lane', 'reorder', 'event', 'shift', 'resize',
+      'task', 'move', 'startbar', 'endbar', 'month', 'day', 'keys'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure MoreChartsMatchCuiPixelForPixel();
+begin
+  Replay(
+    'more-charts', 3760, 3760, [
+      'traffic', 'calendar', 'tree', 'radar', 'funnel', 'split', 'waffle', 'flow',
+      'list', 'rings', 'shuffle', 'scatter', 'price', 'pan', 'zoom', 'keys'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure MotionMatchesCuiPixelForPixel();
+begin
+  Replay(
+    'motion', 1760, 1760, [
+      'replay', 'light', 'dock', 'files', 'wifi', 'hotspot', 'focus', 'share', 'dark',
+      'pause', 'previous', 'next', 'scrub', 'wave', 'keys', 'tab', 'arrow', 'rotate'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure AiMatchesCuiPixelForPixel();
+begin
+  Replay(
+    'ai',
+    1120,
+    1120,
+    [
+      'thought', 'search', 'citation', 'source', 'context', 'up', 'down', 'remove', 'attach',
+      'suggest', 'model', 'send', 'newline', 'regenerate', 'timeout', 'stop', 'pick'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure AudioMatchesCuiPixelForPixel();
+begin
+  Replay(
+    'audio', 920, 920, [
+      'cutoff', 'fine', 'reset', 'attack', 'pan', 'kick', 'bass', 'wheel',
+      'tour', 'levels', 'faders', 'back', 'done', 'skip'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure FilesMatchCuiPixelForPixel();
+begin
+  Replay(
+    'files', 1660, 1660, [
+      'select', 'open', 'save', 'expand', 'row', 'menu', 'reset', 'help',
+      'folder', 'drag', 'accept', 'cancel'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure DeveloperToolsMatchCuiPixelForPixel();
+begin
+  Replay(
+    'developer',
+    4020,
+    4320,
+    [
+      'fold', 'request', 'node', 'commit', 'job', 'severity', 'enabled',
+      'lock', 'group', 'schedule', 'mods', 'add', 'rule'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure MoreDeveloperToolsMatchCuiPixelForPixel();
+begin
+  Replay(
+    'more-developer',
+    4400,
+    4400,
+    ['suite', 'frame', 'library', 'blame', 'sort', 'regex', 'param', 'api', 'flag', 'day', 'range']
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure InstrumentsMatchCuiPixelForPixel();
+begin
+  Replay('instruments', 900, 900, ['add', 'drag', 'remove']);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure CreativeControlsMatchCuiPixelForPixel();
+begin
+  const Sliders: array of string := ['remove', 'ratio', 'hue', 'pick', 'generate'];
+  const Output: array of string := ['lock', 'shuffle', 'aspect', 'format', 'save', 'fixed', 'roll'];
+  Replay('creative', 1440, 1720, Sliders + Output);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure CanvasMatchesCuiPixelForPixel();
+begin
+  const Bars: array of string := ['numbers', 'bold', 'mode', 'format', 'save', 'pick', 'clear'];
+  const Editors: array of string := ['graph', 'board', 'node', 'drag', 'zoom', 'rename', 'create'];
+  Replay('canvas', 2200, 2600, Editors + Bars);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure VoiceMatchesCuiPixelForPixel();
+begin
+  const Notes: array of string := ['play', 'speed', 'seek', 'draft', 'record', 'send'];
+  Replay('voice', 1320, 1320, Notes + ['mute', 'end', 'clip', 'thinking', 'speaking']);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure DesktopMatchesReviewedLinuxFrame();
+begin
+  DiffMap.ReviewedFrame('desktop', 1920);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure LayoutMatchesReviewedLinuxFrame();
+begin
+  DiffMap.ReviewedFrame('layout-page', 960);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure DisplayMatchesReviewedLinuxFrame();
+begin
+  DiffMap.ReviewedFrame('display', 1080);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure EditingMatchesReviewedLinuxFrame();
+begin
+  DiffMap.ReviewedFrame('editing', 2360);
+end procedure;
+
+end unit;
+

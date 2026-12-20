@@ -1,0 +1,122 @@
+// [Documentation](../../../../../docs/pascal/std/ai/openai.md#connections-and-limits)
+
+unit Std.Ai.OpenAi.Transport;
+
+uses Std.Ai.OpenAi.Model as Model;
+uses Std.Bytes as Bytes;
+uses Std.Net.Http as Http;
+uses Std.Net.Uri as Uri;
+uses Std.Text.Strings as Strings;
+
+function ValidRoot(Url: string): boolean;
+begin
+  case Uri.Parse(Url) of
+    when Error(_):
+      return false;
+    when Ok(const Root: Uri.Reference):
+      if (Root.Scheme = None) or (Root.Origin = None) or (Root.Query <> None)
+        or (Root.Fragment <> None)
+      then
+        return false;
+      end if;
+      const Origin: Uri.Authority := Root.Origin.Unwrap();
+      return (Origin.Host <> '') and (Origin.UserInfo = None)
+        and (Strings.LowerAscii(Root.Scheme.Unwrap()) in ['http', 'https']);
+  end case;
+end function;
+
+// Join Path to Client's API root. Set the request Method and select JSON or Streaming events.
+public function Request(
+  Client: Model.Client;
+  Path: string;
+  Method: string;
+  Streaming: boolean
+): result of (Http.Request, Model.ApiError);
+requires (Path <> '') and (Method in ['POST', 'GET']);
+ensures (Answer: result of (Http.Request, Model.ApiError)): not Answer.IsOk()
+  or (Answer.Unwrap().Method = Method);
+begin
+  if not ValidRoot(Client.BaseUrl) or (Client.TimeoutMs = 0) or (Client.IdleTimeoutMs = 0)
+    or (Client.MaxResponseBytes = 0) or (Client.MaxResponseBytes > cast Bytes.MaxLength as uint64)
+  then
+    return Error(Model.ApiError.InvalidClient);
+  end if;
+
+  const Separator: string := if Strings.EndsWith(Client.BaseUrl, '/') then
+    ''
+  else
+    '/'
+  end if;
+  const Accept: string := if Streaming then
+    'text/event-stream'
+  else
+    'application/json'
+  end if;
+  var Headers: array of Http.Header := [Http.Header(Name := 'Accept', Value := Accept)];
+  if Method = 'POST' then
+    Headers := Headers + [Http.Header(Name := 'Content-Type', Value := 'application/json')];
+  end if;
+
+  case Client.ApiKey of
+    when Some(const Key: string):
+      if Key = '' then
+        return Error(Model.ApiError.InvalidClient);
+      end if;
+
+      for C: char in Key do
+        if (cast C as int64 < 33) or (cast C as int64 > 126) then
+          return Error(Model.ApiError.InvalidClient);
+        end if;
+      end for;
+
+      Headers := Headers + [Http.Header(Name := 'Authorization', Value := 'Bearer ' + Key)];
+    when None:
+      null;
+  end case;
+
+  return Ok(
+    Http.Request(Url := Client.BaseUrl + Separator + Path, Method := Method, Headers := Headers)
+  );
+end function;
+
+// Use Client's exchange budgets. Never forward a prompt or credential through a redirect.
+public function Limits(Client: Model.Client): Http.Options;
+ensures (Options: Http.Options): (Options.MaxRedirects = 0)
+  and (Options.MaxBodyBytes = Some(Client.MaxResponseBytes));
+begin
+  return Http.Options(
+    IdleTimeoutMs := Client.IdleTimeoutMs, TotalTimeoutMs := Some(Client.TimeoutMs),
+    MaxBodyBytes := Some(Client.MaxResponseBytes), MaxRedirects := 0
+  );
+end function;
+
+// Send Body to Path under Client's limits. An empty Body selects GET. Return only successful bytes.
+public function Fetch(
+  Client: Model.Client;
+  Path: string;
+  Body: array of uint8
+): result of (array of uint8, Model.ApiError);
+requires Path <> '';
+ensures (Answer: result of (array of uint8, Model.ApiError)): not Answer.IsOk()
+  or (cast Answer.Unwrap().Length() as uint64 <= Client.MaxResponseBytes);
+begin
+  const Method: string := if Body.Length() = 0 then
+    'GET'
+  else
+    'POST'
+  end if;
+  const Metadata: Http.Request := try Request(Client, Path, Method, false);
+  case Http.Send(Metadata, Body, Limits(Client)) of
+    when Error(const Cause: Http.HttpError):
+      return Error(Model.ApiError.Transport(Cause));
+    when Ok(const Response: Http.Response):
+      if (Response.Head.Status < 200) or (Response.Head.Status >= 300) then
+        return Error(Model.ApiError.Status(Response.Head.Status));
+      end if;
+
+      return Ok(Response.Body);
+  end case;
+end function;
+
+end unit;
+

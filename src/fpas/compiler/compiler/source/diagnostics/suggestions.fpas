@@ -1,0 +1,271 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Diagnostics.Suggestions;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+
+type Ranked = record
+  public Name: string;
+  public Cost: int64;
+end record;
+
+const MaxSuggestions: int64 := 5;
+const MaxListedNames: int64 := 40;
+
+function Folded(Name: string): array of uint8;
+begin
+  var Codes: array of uint8 := Name.ToUtf8Bytes();
+  for Index: int64 := 0 to Codes.Length() - 1 do
+    const Code: uint8 := Codes[Index];
+    if (Code >= 65) and (Code <= 90) then
+      Codes[Index] := Code + 32;
+    end if;
+  end for;
+
+  return Codes;
+end function;
+
+function Smallest(A: int64; B: int64; C: int64): int64;
+begin
+  const Pair: int64 := if A < B then
+    A
+  else
+    B
+  end if;
+  return if Pair < C then
+    Pair
+  else
+    C
+  end if;
+end function;
+
+function Distance(Left: array of uint8; Right: array of uint8): int64;
+begin
+  // A single adjacent transposition is a common typing error.
+  if Left.Length() = Right.Length() then
+    var At: int64 := 0;
+    while (At < Left.Length()) and (Left[At] = Right[At]) do
+      At := At + 1;
+    end while;
+
+    if (At + 1 < Left.Length()) and (Left[At] = Right[At + 1]) and (Left[At + 1] = Right[At]) then
+      At := At + 2;
+      while (At < Left.Length()) and (Left[At] = Right[At]) do
+        At := At + 1;
+      end while;
+
+      if At = Left.Length() then
+        return 1;
+      end if;
+    end if;
+  end if;
+  var Costs: array of int64 := array.Generate(
+    Right.Length() + 1, function(Index: int64): int64 begin
+      return Index;
+    end function
+  );
+  for Row: int64 := 1 to Left.Length() do
+    var Diagonal: int64 := Costs[0];
+    Costs[0] := Row;
+    for Column: int64 := 1 to Right.Length() do
+      const Change: int64 := if Left[Row - 1] = Right[Column - 1] then
+        0
+      else
+        1
+      end if;
+      const Above: int64 := Costs[Column];
+      Costs[Column] := Smallest(Above + 1, Costs[Column - 1] + 1, Diagonal + Change);
+      Diagonal := Above;
+    end for;
+  end for;
+
+  return Costs[Right.Length()];
+end function;
+
+function StartsWith(Codes: array of uint8; Prefix: array of uint8): boolean;
+begin
+  if Prefix.Length() > Codes.Length() then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Prefix.Length() - 1 do
+    if Codes[Index] <> Prefix[Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Before(Left: Ranked; Right: Ranked): boolean;
+begin
+  return (Left.Cost < Right.Cost) or ((Left.Cost = Right.Cost) and (Left.Name < Right.Name));
+end function;
+
+// Return up to five `Candidates` that look like a misspelling of `Name`, closest first.
+// `Name` and `Candidates` compare case-insensitively. A candidate qualifies when its edit
+// distance is at most a third of the name length (at least one), or when it starts with a
+// `Name` of three or more characters. Different spellings remain distinct.
+public function Closest(Name: string; Candidates: array of string): array of string;
+begin
+  const Wanted: array of uint8 := Folded(Name);
+  const Budget: int64 := if Wanted.Length() < 6 then
+    1
+  else
+    Wanted.Length() div 3
+  end if;
+  var Matches: array of Ranked := [];
+
+  for Candidate: string in Candidates do
+    if Candidate = Name then
+      continue;
+    end if;
+    const Codes: array of uint8 := Folded(Candidate);
+    const Difference: int64 := Codes.Length() - Wanted.Length();
+    const Prefixed: boolean := (Wanted.Length() >= 3) and StartsWith(Codes, Wanted);
+    if not Prefixed and ((Difference > Budget) or (Difference < -Budget)) then
+      continue;
+    end if;
+    const Cost: int64 := if Prefixed then
+      Difference
+    else
+      Distance(Wanted, Codes)
+    end if;
+    if not Prefixed and (Cost > Budget) then
+      continue;
+    end if;
+    const Entry: Ranked := Ranked(Name := Candidate, Cost := Cost);
+    var Index: int64 := 0;
+    while (Index < Matches.Length()) and Before(Matches[Index], Entry) do
+      Index := Index + 1;
+    end while;
+
+    if (Index = MaxSuggestions) or ((Index < Matches.Length()) and (Matches[
+      Index
+    ].Name = Candidate))
+    then
+      continue;
+    end if;
+
+    if Matches.Length() < MaxSuggestions then
+      Matches := Matches + [Entry];
+    end if;
+
+    for Slot: int64 := Matches.Length() - 1 downto Index + 1 do
+      Matches[Slot] := Matches[Slot - 1];
+    end for;
+
+    Matches[Index] := Entry;
+  end for;
+
+  var Names: array of string := [];
+  for Item: Ranked in Matches do
+    Names := Names + [Item.Name];
+  end for;
+
+  return Names;
+end function;
+
+// Join `Names` as `A, B or C`, using `Last` (`or` or `and`) before the final name.
+public function Join(Names: array of string; Last: string): string;
+begin
+  if Names.Length() < 2 then
+    return Strings.Join(Names, ', ');
+  end if;
+
+  const Final: int64 := Names.Length() - 1;
+  return Strings.Join(Arrays.Slice(Names, 0, Final), ', ') + ' ' + Last + ' ' + Names[Final];
+end function;
+
+// Return `Did you mean A or B?` for nonempty `Names`, or an empty string.
+public function DidYouMean(Names: array of string): string;
+begin
+  if Names.Length() = 0 then
+    return '';
+  end if;
+
+  return 'Did you mean ' + Join(Names, 'or') + '?';
+end function;
+
+// List at most forty of `Names`, separated by commas, and count the omitted rest.
+public function ListNames(Names: array of string): string;
+begin
+  if Names.Length() <= MaxListedNames then
+    return Strings.Join(Names, ', ');
+  end if;
+
+  return Strings.Join(Arrays.Slice(Names, 0, MaxListedNames), ', ') +
+    ' and ' + Diagnostics.FormatDecimal(Names.Length() - MaxListedNames) + ' more';
+end function;
+
+// Suggest visible names without authorizing an automatic rename.
+public function Suggest(
+  Issue: Diagnostics.Diagnostic;
+  Written: string;
+  Choices: array of string
+): Diagnostics.Diagnostic;
+begin
+  if Choices.Length() = 0 then
+    return Issue;
+  end if;
+
+  return Issue with
+    Help := DidYouMean(Choices);
+    Expected := Some(
+      Diagnostics.Expectation(Kind := 'identifier', Expected := Choices, Found := Written)
+    );
+  end with;
+end function;
+
+// Enrich Issue for Spelling with available Members and the optional Hint.
+// A single close member also yields a machine-applicable replacement.
+public function UnknownMember(
+  Issue: Diagnostics.Diagnostic;
+  Spelling: string;
+  Members: array of string;
+  Hint: string
+): Diagnostics.Diagnostic;
+begin
+  const Choices: array of string := Closest(Spelling, Members);
+
+  var Help: string := DidYouMean(Choices);
+  if Members.Length() > 0 then
+    Help := Help + (if Help = '' then
+      ''
+    else
+      ' '
+    end if) + 'Available: ' + ListNames(Members) + '.';
+  end if;
+
+  if Hint <> '' then
+    Help := Help + (if Help = '' then
+      ''
+    else
+      ' '
+    end if) + Hint;
+  end if;
+
+  const Suggested: Diagnostics.Diagnostic := Suggest(Issue, Spelling, Choices);
+  if Choices.Length() = 1 then
+    return Suggested with
+      Help := Help;
+      Fix := Some(
+        Diagnostics.LocalFix(
+          Title := 'Use ' + Choices[0],
+          ExpectedText := Spelling,
+          NewText := Choices[0]
+        )
+      );
+    end with;
+  end if;
+
+  return Suggested with
+    Help := Help;
+  end with;
+end function;
+
+end unit;
+

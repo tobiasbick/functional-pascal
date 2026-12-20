@@ -1,0 +1,117 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.AudioInput;
+
+uses Pages.Audio.State as MM;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure Wheel(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_scroll';
+
+// Replay Action in Ui at Tick before drawing.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action = '' then
+    return;
+  end if;
+
+  if Tick = 4 then
+    case Action of
+      when 'cutoff', 'reset':
+        FramesUi.Window(Ui, 334.0, 278.0);
+      when 'fine':
+        FramesUi.Window(Ui, 406.0, 278.0);
+      when 'attack':
+        FramesUi.Window(Ui, 476.0, 278.0);
+      when 'pan':
+        FramesUi.Window(Ui, 542.0, 278.0);
+      when 'kick':
+        FramesUi.Window(Ui, 348.0, 506.0);
+      when 'bass':
+        FramesUi.Window(Ui, 479.0, 494.0);
+      when 'wheel':
+        FramesUi.Window(Ui, 600.0, 512.0);
+      else
+        FramesUi.Window(Ui, 340.0, 152.0);
+    end case;
+  elsif Tick in [6, 10] then
+    Mouse(Ui, 0, Tick = 6);
+  elsif (Tick = 7) and (Action = 'fine') then
+    Key(Ui, 0, true, 1);
+  elsif (Tick = 8) and (Action = 'fine') then
+    FramesUi.Window(Ui, 406.0, 238.0);
+  elsif (Tick = 8) and (Action = 'cutoff') then
+    FramesUi.Window(Ui, 334.0, 238.0);
+  elsif (Tick = 8) and (Action = 'kick') then
+    FramesUi.Window(Ui, 348.0, 580.0);
+  elsif (Tick = 14) and (Action = 'wheel') then
+    Wheel(Ui, 0.0, 3.0);
+  elsif Tick in [14, 15] then
+    case Action of
+      when 'reset':
+        Key(Ui, 5, Tick = 14, 0);
+      when 'attack':
+        Key(Ui, 12, Tick = 14, 0);
+      when 'pan':
+        Key(Ui, 7, Tick = 14, 1);
+      when 'bass':
+        Key(Ui, 10, Tick = 14, 0);
+      when 'skip':
+        Key(Ui, 3, Tick = 14, 0);
+      when 'levels', 'faders', 'back', 'done':
+        Key(Ui, 8, Tick = 14, 0);
+      else
+        null;
+    end case;
+  elsif (Tick in [20, 21]) and (Action in ['faders', 'back', 'done']) then
+    Key(
+      Ui, if Action = 'back' then
+        7
+      else
+        8
+      end if, Tick = 20, 0
+    );
+  elsif (Tick in [26, 27]) and (Action = 'done') then
+    Key(Ui, 8, Tick = 26, 0);
+  end if;
+end procedure;
+
+// Verify committed state S after Action.
+public procedure Verify(Action: string; S: MM.State);
+begin
+  const Matches: boolean := case Action of
+    when 'cutoff': S.Values[0] > 7000.0;
+    when 'fine': (S.Values[1] > 0.31) and (S.Values[1] < 0.33);
+    when 'reset': (S.Values[0] > 999.0) and (S.Values[0] < 1001.0);
+    when 'attack': S.Values[2] > 1999.0;
+    when 'pan': S.Values[3] < 0.0;
+    when 'kick': S.Values[4] < -20.0;
+    when 'bass': S.Values[6] < -0.5;
+    when 'wheel': S.Values[8] > -5.0;
+    when 'tour', 'back': S.Tour = 0;
+    when 'levels': S.Tour = 1;
+    when 'faders': S.Tour = 2;
+    else S.Tour = -1;
+  end case;
+  if not Matches or (S.Tick <> 65) then
+    panic('Unexpected audio state after ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

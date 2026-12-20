@@ -1,0 +1,95 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-profiler)
+
+program ProfileFixture;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Process.Native as Clock;
+
+function Compute(Seed: int64): int64;
+begin
+  var Total: int64 := Seed;
+  for I: int64 := 1 to 2000 do
+    Total := Total + (I mod 7);
+  end for;
+
+  return Total;
+end function;
+
+function Churn(Rounds: int64): int64;
+begin
+  var BytesTotal: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    const Seed: string := '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const Pair: string := Seed + Seed;
+    const Quad: string := Pair + Pair;
+    const Block: string := Quad + Quad;
+    BytesTotal := BytesTotal + Block.Length();
+  end for;
+
+  return BytesTotal;
+end function;
+
+function BranchWork(Seed: int64): int64;
+begin
+  var Total: int64 := Seed;
+  for I: int64 := 1 to 5000 do
+    Total := Total + ((I * 3) mod 11);
+  end for;
+
+  return Total;
+end function;
+
+procedure Spin(LimitMs: uint64);
+begin
+  const Started: uint64 := Clock.Clock().Unwrap();
+  while Clock.Clock().Unwrap() - Started < LimitMs do
+    discard Compute(1);
+  end while;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Mode: string := if Args.Length() > 0 then
+    Args[0]
+  else
+    'ok'
+  end if;
+  case Mode of
+    when 'ok':
+      var Sum: int64 := 0;
+      for I: int64 := 1 to 5 do
+        Sum := Sum + Compute(I);
+      end for;
+
+      Console.WriteLn('profile-stdout');
+      Console.WriteErrorLn('profile-stderr');
+      if Sum < 0 then
+        panic('unreachable');
+      end if;
+    when 'alloc':
+      const Total: int64 := Churn(180);
+      if Total <= 0 then
+        panic('unreachable');
+      end if;
+    when 'parallel':
+      parallel
+        const Left: int64 := BranchWork(1);
+        const Right: int64 := BranchWork(2);
+      end parallel;
+
+      if Left + Right <= 0 then
+        panic('unreachable');
+      end if;
+    when 'fail':
+      discard Compute(7);
+      panic('expected profiler failure');
+    when 'slow':
+      Spin(10000);
+    else
+      panic('unknown mode');
+  end case;
+end;
+
+end program;
+

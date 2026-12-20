@@ -1,0 +1,69 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/profiling.md)
+
+unit Compiler.Cli.Run.ProfileFiles;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as Files;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+
+uses Compiler.Source.Files.PathIdentity as Identity;
+
+// Publish Content at Destination and return success or the file error.
+public function WriteFileAtomic(
+  Destination: string;
+  Content: string
+): result of (boolean, Fs.IoError);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Parent: string := Paths.Parent(Destination, Style);
+  const OutputDir: string := if Parent = '' then
+    '.'
+  else
+    Parent
+  end if;
+  discard try Directory.CreateAll(OutputDir);
+  using const Staging: Native.Temporary := try Temp.CreateDirectory(
+    OutputDir,
+    '.fpas-profile-out-'
+  );
+  const Staged: string := Paths.Join(try Temp.Path(Staging), Paths.Name(Destination, Style), Style);
+  discard try Files.CreateBytes(Staged, (Content + #10).ToUtf8Bytes());
+  case Fs.Stat(Destination) of
+    when Error(Fs.IoError.NotFound):
+      discard try Files.Move(Staged, Destination);
+    when Ok(_):
+      discard try Files.MoveReplacing(Staged, Destination);
+    when Error(const Reason: Fs.IoError):
+      return Error(Reason);
+  end case;
+
+  return Ok(true);
+end function;
+
+function CanonicalKey(Path: string): string;
+begin
+  return case Paths.Canonical(Path) of
+    when Ok(const Resolved: string): Identity.Key(Resolved);
+    when Error(_): '';
+  end case;
+end function;
+
+// Return true if Destination resolves to a path in BuildInputs.
+public function ReplacesInput(Destination: string; BuildInputs: array of string): boolean;
+begin
+  const Key: string := Identity.Key(Destination);
+  const Canonical: string := CanonicalKey(Destination);
+  for Path: string in BuildInputs do
+    if (Identity.Key(Path) = Key) or ((Canonical <> '') and (CanonicalKey(Path) = Canonical)) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+end unit;
+

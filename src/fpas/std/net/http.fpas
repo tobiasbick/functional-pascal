@@ -1,0 +1,237 @@
+// [Documentation](../../../../docs/pascal/std/net/http.md)
+
+unit Std.Net.Http;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Net.Http.Exchange as ExchangeImpl;
+uses Std.Net.Http.Headers as Headers;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Retry as Retry;
+uses Std.Net.Http.Session as SessionImpl;
+
+// An HTTP field with case-insensitive name and a byte-preserving value.
+public type Header = Model.Header;
+
+// Absolute URL, method, and application fields.
+public type Request = Model.Request;
+
+// Explicit HTTP proxy settings with optional credentials and host bypass rules.
+public type ProxyConfig = Model.ProxyConfig;
+
+// Opt-in retry policy for repeatable HTTP requests.
+public type RetryPolicy = Model.RetryPolicy;
+
+// Bounds for a persistent HTTP connection-pooling session.
+public type SessionOptions = Model.SessionOptions;
+
+// Persistent HTTP session owning idle connections in a task scope.
+public type Session = SessionImpl.Client;
+
+// Time, metadata, payload, proxy, retry, content-decoding, and redirect limits.
+public type Options = Model.Options;
+
+// Operation that was active at timeout.
+public type Stage = Model.Stage;
+
+// Clock that expired first.
+public type Budget = Model.Budget;
+
+// Request framing for the streaming API.
+public type BodyMode = Model.BodyMode;
+
+// Final status, URL, reason phrase, fields, and attempt count.
+public type ResponseHead = Model.ResponseHead;
+
+// Final response metadata and decoded message body.
+public type Response = Model.Response;
+
+// Failure to prepare, exchange, or consume an HTTP message.
+public type HttpError = Model.HttpError;
+
+function FromBytes(
+  Data: array of uint8;
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, HttpError);
+begin
+  return Ok(Arrays.Slice(Data, cast Offset as int64, cast Limit as int64));
+end function;
+
+// Send Metadata and Data under Limits on a fresh connection. Return a bounded buffered response.
+public function Send(
+  Metadata: Request;
+  Data: array of uint8;
+  Limits: Options
+): result of (Response, HttpError);
+ensures (Answer: result of (Response, HttpError)): not Answer.IsOk()
+  or (cast Answer.Unwrap().Body.Length() as uint64 <= Limits.MaxBodyBytes.Unwrap());
+begin
+  const Frame: BodyMode := if Data.Length() = 0 then
+    BodyMode.NoBody
+  else
+    BodyMode.Fixed(cast Data.Length() as uint64)
+  end if;
+  const Hooks: Model.Callbacks of (array of uint8, boolean) := Model.Callbacks(
+    Produce := FromBytes,
+    Consume := None
+  );
+  return ExchangeImpl.Run(None, Metadata, Limits, Frame, true, Data, None, false, Hooks);
+end function;
+
+// Send Metadata with Frame under Limits on a fresh connection and return the final head.
+// Produce supplies bytes from Source of type A at Offset.
+// Consume receives final-response chunks and returns true to continue.
+public function Exchange of (A, B)(
+  Metadata: Request;
+  Frame: BodyMode;
+  Source: A;
+  Produce: escaping function(
+    Context: A;
+    Offset: uint64;
+    Limit: uint64
+  ): result of (array of uint8, HttpError);
+  Destination: B;
+  Consume: escaping function(
+    Context: B;
+    Info: ResponseHead;
+    Data: array of uint8
+  ): result of (boolean, HttpError);
+  Limits: Options
+): result of (ResponseHead, HttpError);
+begin
+  const Hooks: Model.Callbacks of (A, B) := Model.Callbacks(
+    Produce := Produce,
+    Consume := Some(Consume)
+  );
+  const Answer: Response := try ExchangeImpl.Run(
+    None, Metadata, Limits, Frame, false, Source, None, Destination, Hooks
+  );
+  return Ok(Answer.Head);
+end function;
+
+// Send Metadata with a replayable streaming upload. ResetSource prepares Source before each retry.
+public function ExchangeRetryable of (A, B)(
+  Metadata: Request;
+  Frame: BodyMode;
+  Source: A;
+  ResetSource: escaping function(Context: A; Attempt: uint64): result of (boolean, HttpError);
+  Produce: escaping function(
+    Context: A;
+    Offset: uint64;
+    Limit: uint64
+  ): result of (array of uint8, HttpError);
+  Destination: B;
+  Consume: escaping function(
+    Context: B;
+    Info: ResponseHead;
+    Data: array of uint8
+  ): result of (boolean, HttpError);
+  Limits: Options
+): result of (ResponseHead, HttpError);
+begin
+  const Hooks: Model.Callbacks of (A, B) := Model.Callbacks(
+    Produce := Produce,
+    Consume := Some(Consume)
+  );
+  const Answer: Response := try ExchangeImpl.Run(
+    None, Metadata, Limits, Frame, true, Source, Some(ResetSource), Destination, Hooks
+  );
+  return Ok(Answer.Head);
+end function;
+
+// Open a persistent HTTP session owning idle connections in task scope Within.
+public function OpenSession(
+  Within: Tasks.Scope;
+  Config: SessionOptions
+): result of (Session, HttpError);
+begin
+  return SessionImpl.Open(Within, Config);
+end function;
+
+// Stop admission, reject queued requests, close idle connections, wait for active work, and stop.
+public procedure DrainSession(Client: Session);
+begin
+  SessionImpl.Drain(Client);
+end procedure;
+
+// Stop admission, reject queued requests, close idle connections, cancel active work, and stop.
+public procedure CancelSession(Client: Session);
+begin
+  SessionImpl.Cancel(Client);
+end procedure;
+
+// Send Metadata and Data through a persistent Session, reusing idle connections when permitted.
+public function SessionSend(
+  Client: Session;
+  Metadata: Request;
+  Data: array of uint8;
+  Limits: Options
+): result of (Response, HttpError);
+ensures (Answer: result of (Response, HttpError)): not Answer.IsOk()
+  or (cast Answer.Unwrap().Body.Length() as uint64 <= Limits.MaxBodyBytes.Unwrap());
+begin
+  const Frame: BodyMode := if Data.Length() = 0 then
+    BodyMode.NoBody
+  else
+    BodyMode.Fixed(cast Data.Length() as uint64)
+  end if;
+  const Hooks: Model.Callbacks of (array of uint8, boolean) := Model.Callbacks(
+    Produce := FromBytes,
+    Consume := None
+  );
+  return ExchangeImpl.Run(Some(Client), Metadata, Limits, Frame, true, Data, None, false, Hooks);
+end function;
+
+// Stream Metadata and Frame through a persistent Session and return the final head.
+public function SessionExchange of (A, B)(
+  Client: Session;
+  Metadata: Request;
+  Frame: BodyMode;
+  Source: A;
+  Produce: escaping function(
+    Context: A;
+    Offset: uint64;
+    Limit: uint64
+  ): result of (array of uint8, HttpError);
+  Destination: B;
+  Consume: escaping function(
+    Context: B;
+    Info: ResponseHead;
+    Data: array of uint8
+  ): result of (boolean, HttpError);
+  Limits: Options
+): result of (ResponseHead, HttpError);
+begin
+  const Hooks: Model.Callbacks of (A, B) := Model.Callbacks(
+    Produce := Produce,
+    Consume := Some(Consume)
+  );
+  const Answer: Response := try ExchangeImpl.Run(
+    Some(Client), Metadata, Limits, Frame, false, Source, None, Destination, Hooks
+  );
+  return Ok(Answer.Head);
+end function;
+
+// Return all values named Name in Fields without combining repeated fields.
+public function HeaderValues(Fields: array of Header; Name: string): array of string;
+begin
+  return Headers.Values(Fields, Name);
+end function;
+
+// Compute the bounded retry delay in milliseconds for Attempt using a controlled clock and jitter.
+public function RetryDelayMs(
+  Attempt: uint64;
+  Policy: RetryPolicy;
+  RetryAfter: option of string;
+  NowUnixSeconds: int64;
+  JitterUnit: float64
+): uint64;
+requires Attempt >= 1;
+ensures (Delay: uint64): Delay <= Policy.MaxDelayMs;
+begin
+  return Retry.ComputeDelayMs(Attempt, Policy, RetryAfter, NowUnixSeconds, JitterUnit);
+end function;
+
+end unit;
+

@@ -1,0 +1,280 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Statements.ParallelBlocks;
+
+uses Compiler.Image.Graphs as Graphs;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions as Expr;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Statements.Loops as Loops;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as SourceOrigin;
+uses Compiler.Source.Numerics.Digits as Digits;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+type Declaration = record
+  public Spelling: string;
+  public Position: int64;
+  public Layout: int64;
+  public InitializerId: int64;
+  public Slot: int64;
+end record;
+
+type Input = record
+  public Layout: int64;
+  public Index: int64;
+  public Kind: int64;
+  public Origin: int64 := ImageWire.UnknownCallable;
+end record;
+
+type NodeScope = record
+  public Candidates: dict of string to Input := [:];
+  public Resolved: dict of string to Sym.Symbol := [:];
+  public Parameters: array of int64 := [];
+  public Arguments: array of Graphs.GraphArgument := [];
+end record;
+
+var ActiveNode: NodeScope := NodeScope();
+
+// Resolve a captured value or graph dependency named Key at source byte Position. Return its
+// compiler symbol and allocate an input when first used.
+public function ResolveBinding(Key: string; Position: int64): Sym.Symbol;
+begin
+  if Key in ActiveNode.Resolved then
+    return ActiveNode.Resolved[Key];
+  end if;
+  const Candidate: Input := ActiveNode.Candidates[Key];
+  if Candidate.Layout = ImageWire.VoidType then
+    SourceOrigin.FailAt(
+      Position,
+      'A parallel initializer cannot capture a mutable or resource binding'
+    );
+  end if;
+
+  const Register: int64 := ActiveNode.Parameters.Length();
+  ImageRoutines.RetypeRegister(Register, Candidate.Layout);
+  ImageRoutines.SetCallableOrigin(Register, Candidate.Origin);
+  const Entry: Sym.Symbol := Sym.Symbol.Binding(Register, Candidate.Layout, false, false);
+  ActiveNode.Parameters := ActiveNode.Parameters + [Candidate.Layout];
+  ActiveNode.Arguments := ActiveNode.Arguments + [
+    Graphs.GraphArgument(Kind := Candidate.Kind, Index := Candidate.Index)
+  ];
+  ActiveNode.Resolved[Key] := Entry;
+  return Entry;
+end function;
+
+function ReadDeclarations(Tree: Syntax.Pool; BlockNode: Nodes.Node): array of Declaration;
+begin
+  var Entries: array of Declaration := [];
+  var Names: dict of string to boolean := [:];
+  var Child: int64 := BlockNode.FirstChild;
+  if Child < 0 then
+    SourceOrigin.FailAt(BlockNode.StartByte, 'Expected const');
+  end if;
+
+  while Child >= 0 do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Item.NextSibling;
+    const Position: int64 := Item.NameStart;
+    const Spelling: string := Item.Name;
+    if Tokens.IsKeyword(Spelling) then
+      SourceOrigin.FailAt(
+        Position,
+        'Reserved keyword cannot be used as an identifier: ' + Spelling
+      );
+    end if;
+
+    Bindings.CheckDeclaration(Spelling, Position);
+    if Spelling in Names then
+      SourceOrigin.FailAt(Position, 'Duplicate name ' + Spelling);
+    end if;
+
+    Names[Spelling] := true;
+
+    const Layout: int64 := TypeSyntax.TypeOf(Item.FirstChild);
+    if ImageTypes.TypeOwns(Layout) then
+      SourceOrigin.FailAt(Position, 'Parallel bindings cannot hold resource values');
+    end if;
+
+    Entries := Entries + [
+      Declaration(
+        Spelling := Spelling, Position := Position, Layout := Layout,
+        InitializerId := Item.LastChild, Slot := ImageRoutines.ReserveFunction()
+      )
+    ];
+  end while;
+
+  return Entries;
+end function;
+
+function CompileNode(
+  Tree: Syntax.Pool;
+  Entry: Declaration;
+  Candidates: dict of string to Input;
+  Names: dict of string to boolean
+): Graphs.GraphNode;
+begin
+  const SavedCode: ImageRoutines.FunctionBuffer := ImageRoutines.SuspendFunction();
+  const SavedFrame: Val.FrameState := Val.SuspendFrame();
+  const SavedLoops: Loops.LoopState := Loops.SuspendLoops();
+  const SavedScope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
+  const SavedNode: NodeScope := ActiveNode;
+
+  ActiveNode := NodeScope(Candidates := Candidates);
+  Sym.DeferredNames := Names;
+  ImageRoutines.CurrentResult := Entry.Layout;
+  Val.InParallel := true;
+
+  // The runtime puts graph parameters first. Assign these slots as names are resolved.
+  // Unused slots are ordinary, uninitialized registers and add no graph edges.
+  for Key: string in Candidates do
+    discard ImageRoutines.AddRegister(ImageWire.BooleanType);
+  end for;
+
+  Val.Expected := Entry.Layout;
+  Expr.Emit(Tree, Entry.InitializerId);
+  Val.CoerceSubrange(Entry.Layout);
+  Val.ExpectType(Entry.Layout, 'Parallel initializer has a different type');
+  discard ImageRoutines.Emit(ImageWire.OpReturn, Val.ResultRegister, 0, 0, 0);
+  const Signature: int64 := ImageTypes.SignatureType(Entry.Layout, ActiveNode.Parameters);
+  ImageRoutines.FinishFunctionAt(
+    Entry.Slot,
+    UnitSymbols.ScopedName('parallel.' + Entry.Spelling).ToUtf8Bytes(),
+    Signature,
+    0
+  );
+  const Arguments: array of Graphs.GraphArgument := ActiveNode.Arguments;
+
+  ActiveNode := SavedNode;
+  Sym.ResumeFrameScope(SavedScope);
+  Loops.ResumeLoops(SavedLoops);
+  Val.ResumeFrame(SavedFrame);
+  ImageRoutines.ResumeFunction(SavedCode);
+  return Graphs.GraphNode(Spelling := Entry.Spelling, Target := Entry.Slot, Arguments := Arguments);
+end function;
+
+// Compile parallel block BlockNode in Tree as a graph, validate dependencies, and expose the
+// graph results as local bindings.
+public procedure CompileBlock(Tree: Syntax.Pool; BlockNode: Nodes.Node);
+begin
+  const BlockPosition: int64 := BlockNode.StartByte;
+  const Entries: array of Declaration := ReadDeclarations(Tree, BlockNode);
+  var Candidates: dict of string to Input := [:];
+  var Names: dict of string to boolean := [:];
+  var CaptureRegisters: array of int64 := [];
+  var CaptureTypes: array of int64 := [];
+  for Key: string in Sym.ActiveLocalKeys() do
+    if Key in Names then
+      continue;
+    end if;
+
+    case Sym.SymbolAt(Key) of
+      when Sym.Symbol.Binding(const Slot: int64, const Layout: int64, false, false):
+        if ImageTypes.TypeOwns(Layout) then
+          Candidates[Key] := Input(
+            Layout := ImageWire.VoidType,
+            Index := 0,
+            Kind := ImageWire.GraphCapture
+          );
+          Names[Key] := true;
+        else
+          Candidates[Key] := Input(
+            Layout := Layout, Index := CaptureTypes.Length(), Kind := ImageWire.GraphCapture,
+            Origin := ImageRoutines.CallableOrigin(Slot)
+          );
+          Names[Key] := true;
+          CaptureRegisters := CaptureRegisters + [Slot];
+          CaptureTypes := CaptureTypes + [Layout];
+        end if;
+      when Sym.Symbol.Binding(_, _, false, true), Sym.Symbol.Borrow(_, _), Sym.Symbol.ResourceBorrow(_, _), Sym.Symbol.Owner(_, _):
+        Candidates[Key] := Input(
+          Layout := ImageWire.VoidType,
+          Index := 0,
+          Kind := ImageWire.GraphCapture
+        );
+        Names[Key] := true;
+      when Sym.Symbol.Binding(_, _, true, _), Sym.Symbol.Hidden, Sym.Symbol.Routine(_):
+        null;
+    end case;
+  end for;
+
+  for Index: int64 := 0 to Entries.Length() - 1 do
+    const Entry: Declaration := Entries[Index];
+    const Key: string := UnitSymbols.ScopedName(Entry.Spelling);
+    Candidates[Key] := Input(
+      Layout := Entry.Layout,
+      Index := Index,
+      Kind := ImageWire.GraphNodeResult
+    );
+    Names[Key] := true;
+  end for;
+
+  var GraphNodes: array of Graphs.GraphNode := [];
+  for Entry: Declaration in Entries do
+    GraphNodes := GraphNodes + [CompileNode(Tree, Entry, Candidates, Names)];
+  end for;
+
+  var UsedCaptures: dict of int64 to int64 := [:];
+  var UsedRegisters: array of int64 := [];
+  var UsedTypes: array of int64 := [];
+  for Index: int64 := 0 to GraphNodes.Length() - 1 do
+    const Node: Graphs.GraphNode := GraphNodes[Index];
+    var Arguments: array of Graphs.GraphArgument := Node.Arguments;
+    for Param: int64 := 0 to Arguments.Length() - 1 do
+      const Arg: Graphs.GraphArgument := Arguments[Param];
+      if Arg.Kind = ImageWire.GraphCapture then
+        if not (Arg.Index in UsedCaptures) then
+          UsedCaptures[Arg.Index] := UsedTypes.Length();
+          UsedTypes := UsedTypes + [CaptureTypes[Arg.Index]];
+          UsedRegisters := UsedRegisters + [CaptureRegisters[Arg.Index]];
+        end if;
+
+        Arguments[Param] := Graphs.GraphArgument(
+          Kind := ImageWire.GraphCapture,
+          Index := UsedCaptures[Arg.Index]
+        );
+      end if;
+    end for;
+
+    GraphNodes[Index] := Node with
+      Arguments := Arguments;
+    end with;
+  end for;
+
+  const GraphIndex: int64 := Graphs.AddGraph(UsedTypes, GraphNodes);
+  const CaptureBase: int64 := Compound.MakeWindow(UsedRegisters, UsedTypes);
+  var ResultBase: int64 := 0;
+  for Index: int64 := 0 to Entries.Length() - 1 do
+    const Entry: Declaration := Entries[Index];
+    const Register: int64 := ImageRoutines.AddRegister(Entry.Layout);
+    if Index = 0 then
+      ResultBase := Register;
+    end if;
+
+    Bindings.Declare(
+      Entry.Spelling,
+      Entry.Position,
+      Sym.Symbol.Binding(Register, Entry.Layout, false, false)
+    );
+  end for;
+
+  discard ImageRoutines.EmitAt(
+    ImageWire.OpRunGraph,
+    GraphIndex,
+    CaptureBase,
+    ResultBase,
+    Digits.CpuPercent(BlockNode.Modifier),
+    BlockPosition
+  );
+end procedure;
+
+end unit;
+

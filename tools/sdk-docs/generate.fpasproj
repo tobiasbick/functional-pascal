@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "name": "sdk-docs-generator",
+  "kind": "program",
+  "entry": "generate.fpas"
+}

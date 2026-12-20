@@ -1,0 +1,227 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.InputEvents;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Driver as H;
+
+type Key = Console.Key;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure MovesBetweenFieldLabelsInBothDirections(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Inputs');
+  const Navigation: string := H.Focus(S);
+  for Id: string in ['first', 'seats', 'search', 'notes'] do
+    H.Press(var S, Key.Tab);
+    Assert.Equal(Id, H.Focus(S));
+  end for;
+
+  H.Press(var S, Key.Tab);
+  Assert.Equal(Navigation, H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('notes', H.Focus(S));
+
+  for Id: string in ['search', 'seats', 'first', Navigation] do
+    H.Shift(var S, Key.Tab);
+    Assert.Equal(Id, H.Focus(S));
+  end for;
+
+  H.Press(var S, Key.Right);
+  H.Press(var S, Key.Enter);
+  H.Expect(S, 'Maya Okafor_');
+  H.Press(var S, Key.Tab);
+  H.Shift(var S, Key.Tab);
+  H.Ctrl(var S, 'k');
+  H.Ctrl(var S, 't');
+  Assert.Equal('', H.Model(S).Overlay);
+  Assert.IsFalse(H.Model(S).Light);
+  Assert.Equal('first', H.Focus(S));
+  H.Press(var S, Key.Escape);
+  Assert.Equal('', H.Model(S).Inputs.Editing);
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure ClickingAValueOrBlankRowActivatesOnlyItsField(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Inputs');
+  const Left: int64 := if Columns = 80 then
+    22
+  else
+    2
+  end if;
+  const Top: int64 := if Columns = 80 then
+    1
+  else
+    3
+  end if;
+  H.At(var S, Left + 3, Top + 3);
+  Assert.Equal('first', H.Focus(S));
+  H.Expect(S, 'Maya Okafor_');
+  H.At(var S, Left, Top + 6);
+  Assert.Equal('seats', H.Focus(S));
+  H.Expect(S, '3_');
+  H.At(var S, Left + 8, Top + 10);
+  Assert.Equal('search', H.Focus(S));
+  Assert.Equal('search', H.Model(S).Inputs.Editing);
+  for Row: int64 := 14 to 16 do
+    H.At(var S, Left + 10, Top + Row);
+    Assert.Equal('notes', H.Focus(S));
+    H.Expect(S, 'Check the keyboard shortcuts._');
+    H.Press(var S, Key.Escape);
+  end for;
+
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('search', H.Focus(S));
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure EditsWholeGraphemesAndDiscardsAnUnfinishedName(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Inputs');
+  H.Click(var S, 'first');
+  H.Ctrl(var S, 'a');
+  H.Text(var S, 'q界é');
+  H.Press(var S, Key.Left);
+  H.Expect(S, 'q界_é');
+  H.Shift(var S, Key.Left);
+  H.SwitchWidth(var S);
+  Assert.Equal('first', H.Focus(S));
+  H.Text(var S, 'ü');
+  H.Expect(S, 'qü_é');
+  H.Press(var S, Key.Delete);
+  H.Expect(S, 'qü_');
+  Assert.Equal('Maya Okafor', H.Model(S).Inputs.Name);
+  H.Press(var S, Key.Enter);
+  Assert.Equal('qü', H.Model(S).Inputs.Name);
+  H.Text(var S, ' ');
+  H.Press(var S, Key.Home);
+  H.Text(var S, 'draft');
+  H.Click(var S, 'seats');
+  Assert.Equal('seats', H.Focus(S));
+  Assert.Equal('seats', H.Model(S).Inputs.Editing);
+  Assert.Equal('qü', H.Model(S).Inputs.Name);
+  H.Press(var S, Key.Escape);
+  H.Click(var S, 'first');
+  H.Expect(S, 'qü_');
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure ValidatesSeatsAndClampsBothStepSizes(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Inputs');
+  H.Click(var S, 'seats');
+  H.Text(var S, '100');
+  H.Press(var S, Key.Enter);
+  H.Expect(S, '100_');
+  H.Expect(S, 'Enter a whole number from 0 to 99.');
+  Assert.Equal(3, H.Model(S).Inputs.Seats);
+  Assert.Equal('seats', H.Model(S).Inputs.Editing);
+  H.Press(var S, Key.Backspace);
+  H.Shift(var S, Key.Up);
+  H.Press(var S, Key.Down);
+  H.Expect(S, '19_');
+  H.SwitchWidth(var S);
+  H.Press(var S, Key.F2);
+  Assert.Equal('seats', H.Focus(S));
+  Assert.Equal(19, H.Model(S).Inputs.Seats);
+  H.Shift(var S, Key.Down);
+  Assert.Equal(9, H.Model(S).Inputs.Seats);
+  H.Shift(var S, Key.Down);
+  H.Press(var S, Key.Down);
+  Assert.Equal(0, H.Model(S).Inputs.Seats);
+  H.Click(var S, 'seats');
+  H.Text(var S, '98');
+  H.Shift(var S, Key.Up);
+  H.Press(var S, Key.Up);
+  H.Expect(S, '99_');
+  H.Press(var S, Key.Escape);
+  Assert.Equal(0, H.Model(S).Inputs.Seats);
+  H.Press(var S, Key.Enter);
+  H.Press(var S, Key.Delete);
+  H.Press(var S, Key.F2);
+  H.Expect(S, 'Enter a whole number');
+  H.Text(var S, '-1');
+  H.Press(var S, Key.Enter);
+  Assert.Equal('seats', H.Model(S).Inputs.Editing);
+  H.Press(var S, Key.Escape);
+  Assert.Equal(0, H.Model(S).Inputs.Seats);
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure PreviewsMatchesAndRestoresTheSavedSearch(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Inputs');
+  H.Click(var S, 'search');
+  H.Expect(S, 'Matches: Atlas  ·  Beacon  ·  Cedar  ·  Delta');
+  H.Text(var S, 'EAC');
+  H.Expect(S, 'Matches: Beacon');
+  H.Press(var S, Key.Enter);
+  Assert.Equal('EAC', H.Model(S).Inputs.Search);
+  H.Click(var S, 'search');
+  H.Text(var S, 'q');
+  H.Expect(S, 'No matching projects');
+  H.SwitchWidth(var S);
+  H.Expect(S, 'EACq_');
+  H.Press(var S, Key.Escape);
+  Assert.Equal('search', H.Focus(S));
+  Assert.Equal('EAC', H.Model(S).Inputs.Search);
+  H.Expect(S, 'Matches: Beacon');
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure ScrollsNotesAndSavesOnlyOnF2(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Inputs');
+  H.Click(var S, 'notes');
+  H.Ctrl(var S, 'a');
+  H.Text(var S, 'Zero');
+  for Line: string in ['One', 'Two', 'Three'] do
+    H.Press(var S, Key.Enter);
+    H.Text(var S, Line);
+  end for;
+
+  H.Expect(S, 'Three_');
+  H.Press(var S, Key.Up);
+  H.Press(var S, Key.Home);
+  H.Expect(S, '_Two');
+  H.Expect(S, 'Zero');
+  H.SwitchWidth(var S);
+  H.Press(var S, Key.Down);
+  H.Shift(var S, Key.EndKey);
+  H.Text(var S, '三');
+  H.Expect(S, '三_');
+  H.Press(var S, Key.F2);
+  Assert.Equal('Zero'#10'One'#10'Two'#10'三', H.Model(S).Inputs.Notes);
+  Assert.Equal('notes', H.Focus(S));
+  H.Press(var S, Key.Enter);
+  H.Ctrl(var S, 'a');
+  H.Text(var S, 'temporary');
+  H.Press(var S, Key.Escape);
+  H.Expect(S, 'Zero');
+  Assert.Equal('Zero'#10'One'#10'Two'#10'三', H.Model(S).Inputs.Notes);
+  H.Close(var S);
+end procedure;
+
+end unit;
+

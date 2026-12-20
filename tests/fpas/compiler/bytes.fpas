@@ -1,0 +1,87 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+program Bytes;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+
+var Log: array of uint8 := [];
+var Counts: dict of string to int64 := [:];
+
+// Integer literals take the expected uint8 type of the array.
+function Pair(First: uint8; Second: uint8): array of uint8;
+begin
+  return [First, Second];
+end function;
+
+procedure Store(Value: uint8);
+begin
+  Log := Log + [Value];
+  if 'records' in Counts then
+    Counts['records'] := Counts['records'] + 1;
+  else
+    Counts['records'] := 1;
+  end if;
+end procedure;
+
+function Sum(Data: array of uint8): int64;
+begin
+  var Total: int64 := 0;
+  var I: int64 := 0;
+  while I < Data.Length() do
+    Total := Total + cast Data[I] as int64;
+    I := I + 1;
+  end while;
+
+  return Total;
+end function;
+
+begin
+  var Data: array of uint8 := Pair(70, 81) + [65, 83];
+  if (Data.Length() <> 4) or (Data[0] <> 70) or (Sum(Data) <> 299) then
+    panic('array values');
+  end if;
+
+  Data[1] := cast (Sum([1, 2]) + 77) as uint8;
+  if not (cast 80 as uint8 in Data) or not (cast 65 as uint8 in Data) then
+    panic('membership');
+  end if;
+
+  Store(1);
+  Store(2);
+  Log[0] := 9;
+  if (Log <> [9, 2]) or (Counts['records'] <> 2) or (Counts.Length() <> 1) then
+    panic('global collections');
+  end if;
+
+  const Names: dict of int64 to string := [1: 'one', 2: 'two'];
+  const Text: string := Names[1] + ' ' + Names[2];
+  if (Text <> 'one two') or not ('e t' in Text) or (Text.Length() <> 7) then
+    panic('strings');
+  end if;
+  const Encoded: array of uint8 := ('A' + string.FromCodePoint(228) + '€😀'#0'Z').ToUtf8Bytes();
+  const ExpectedBytes: array of uint8 := [65, 195, 164, 226, 130, 172, 240, 159, 152, 128, 0, 90];
+  if Encoded <> ExpectedBytes then
+    panic('UTF-8 bytes');
+  end if;
+
+  if ''.ToUtf8Bytes().Length() <> 0 then
+    panic('empty UTF-8 bytes');
+  end if;
+
+  const Written: uint64 := Fs.WriteBytes('data.bin', Data).Unwrap();
+  const Read: array of uint8 := Fs.ReadBytes('data.bin').Unwrap();
+  if (Written <> 4) or (Read <> Data) or (Read <> [70, 80, 65, 83]) then
+    panic('file round trip');
+  end if;
+
+  discard Fs.WriteBytes('empty.bin', []);
+  if Fs.ReadBytes('empty.bin').Unwrap().Length() <> 0 then
+    panic('empty file');
+  end if;
+
+  Console.WriteLn('bytes ' + Names[2] + ' ok');
+end;
+
+end program;
+

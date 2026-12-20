@@ -1,0 +1,18 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program ParallelUnknownEffect;
+
+function Compute(Callback: function(): int64): int64;
+begin
+  parallel
+    const Answer: int64 := Callback();
+  end parallel;
+
+  return Answer;
+end function;
+
+begin
+end;
+
+end program;
+

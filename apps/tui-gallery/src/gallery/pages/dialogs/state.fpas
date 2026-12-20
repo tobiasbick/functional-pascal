@@ -1,0 +1,76 @@
+// [Documentation](../../../../README.md#dialogs)
+
+unit Gallery.Pages.Dialogs.State;
+
+uses Std.Console as Console;
+uses Std.Ui.Tui.Editor as Editor;
+
+// Number of entries in one page of the file list.
+public const Rows: int64 := 10;
+
+// Commands that open a dialog.
+public type Kind = enum
+  // Ask before resetting the name.
+  Confirm;
+  // Enter a new project name.
+  Rename;
+  // Select an existing file or the current folder.
+  Browse;
+end enum;
+
+// Committed choices, the active dialog and its draft.
+public type State = record
+  // Replace the page with a dialog while open.
+  public Open: boolean := false;
+  // Remember the trigger even after closing the dialog.
+  public Dialog: Kind := Kind.Confirm;
+  // Name accepted by the user.
+  public Name: string := 'Workshop';
+  // Uncommitted text and selection.
+  public Draft: Editor.State := Editor.State();
+  // Last accepted file or folder.
+  public Chosen: string := '';
+  // Outcome of the last action or validation error.
+  public Notice: string := '';
+  // Increment to request a directory read from the application.
+  public Request: int64 := 0;
+  // Directory to read or the location of the current list.
+  public Folder: string := '.';
+  // Parent of the current directory.
+  public Parent: string := '.';
+  // A directory read is in progress.
+  public Loading: boolean := false;
+  // The directory could not be read.
+  public Failed: boolean := false;
+  // Sorted names with a trailing slash for folders.
+  public Entries: array of string := [];
+  // Highlighted row, or zero when there are no entries.
+  public Index: int64 := 0;
+end record;
+
+// User actions and asynchronous replies.
+public type Message = enum
+  // Open the dialog for Action.
+  Show(Action: Kind);
+  // Discard the draft and restore focus.
+  Cancel;
+  // Confirm the reset.
+  Reset;
+  // Save the draft name.
+  Save;
+  // Place the caret at the end of the name.
+  EndOfName;
+  // Handle a text or navigation event.
+  Input(Event: Console.Event);
+  // Open the entry at Index.
+  Activate(Index: int64);
+  // Choose the current directory.
+  UseFolder;
+  // Read the parent of the current directory.
+  Up;
+  // Receive the names for Folder and its Parent, or None on a failed read.
+  Loaded(Request: int64; Folder: string; Parent: string; Entries: option of array of string);
+end enum;
+
+end unit;
+

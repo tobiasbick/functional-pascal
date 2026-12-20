@@ -1,0 +1,420 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Aggregates;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.TypeTable as Table;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Marshal as Marshal;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure PackArgument(Layout: int64; Position: int64);
+begin
+  const Names: array of string := TypeSymbols.EnumOf(Layout).VariantNames;
+  for Tag: int64 := 0 to Names.Length() - 1 do
+    const Fields: array of int64 := Table.EnumFieldTypes(Layout, Tag);
+    if (Fields.Length() = 2) and (Names[Tag] = 'ComplexValue') and TypeSymbols.IsComplex(
+      Val.ResultType
+    )
+    then
+      const Base: int64 := ImageRoutines.AddRegister(ImageWire.Float64Type);
+      const Imaginary: int64 := ImageRoutines.AddRegister(ImageWire.Float64Type);
+      discard ImageRoutines.Emit(ImageWire.OpGetField, Base, Val.ResultRegister, 0, 0);
+      discard ImageRoutines.Emit(ImageWire.OpGetField, Imaginary, Val.ResultRegister, 1, 0);
+      const Packed: int64 := ImageRoutines.AddRegister(Layout);
+      discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Packed, Tag, Base, 2);
+      Val.SetResult(Packed, Layout);
+      return;
+    end if;
+
+    if (Fields.Length() = 1) and (Fields[0] = Val.ResultType) then
+      const Output: int64 := ImageRoutines.AddRegister(Layout);
+      discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Output, Tag, Val.ResultRegister, 1);
+      Val.SetResult(Output, Layout);
+      return;
+    end if;
+  end for;
+
+  Origin.FailAt(Position, 'Expected a primitive format argument or Std.Math.Complex.Value');
+end procedure;
+
+// Emit the array or dictionary expression Item in Tree. CompileExpression emits each entry.
+// Empty literals use the expected layout.
+public procedure CollectionLiteral(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Item: Nodes.Node
+);
+begin
+  const Described: int64 := Val.Expected;
+  const Kind: int64 := ImageTypes.TypePart(Described, 0);
+  const Pairs: boolean := Item.Tag = Nodes.Kind.DictValue;
+  if Item.FirstChild < 0 then
+    if not Pairs and (Kind <> ImageWire.KindArray) then
+      Origin.FailAt(Item.StartByte, 'An empty array literal needs an expected array type');
+    elsif Pairs and (Kind <> ImageWire.KindDictionary) then
+      Origin.FailAt(
+        Item.StartByte,
+        'An empty dictionary literal needs an expected dictionary type'
+      );
+    end if;
+    const Empty: int64 := ImageRoutines.AddValueOrOwner(Described);
+    discard ImageRoutines.Emit(ImageWire.OpMakeAggregate, Empty, 0, 0, 0);
+    Val.SetResult(Empty, Described);
+    return;
+  end if;
+
+  // The expected layout provides the first hint. The first entry fixes the element types.
+  var First: int64 := if Kind in [ImageWire.KindArray, ImageWire.KindDictionary] then
+    ImageTypes.TypePart(Described, 1)
+  else
+    0
+  end if;
+  var Second: int64 := if Kind = ImageWire.KindDictionary then
+    ImageTypes.TypePart(Described, 2)
+  else
+    0
+  end if;
+  const Stride: int64 := if Pairs then
+    2
+  else
+    1
+  end if;
+  var Count: int64 := 0;
+  const Formatting: boolean := not Pairs and (First <> 0)
+    and (TypeSymbols.LookupNamedType('Std.Text.Format.Argument') = Some(First));
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    Count := Count + 1;
+    Child := Syntax.Read(Tree, Child).NextSibling;
+  end while;
+  var Values: array of int64 := array.CreateFilled(Count * Stride, 0);
+  var ValueTypes: array of int64 := array.CreateFilled(Count * Stride, 0);
+  const Mark: int64 := Ownership.CleanupCount();
+  Child := Item.FirstChild;
+  for Index: int64 := 0 to Count - 1 do
+    const Entry: Nodes.Node := Syntax.Read(Tree, Child);
+    const LeftId: int64 := if Pairs then
+      Entry.FirstChild
+    else
+      Child
+    end if;
+    Val.Expected := if Formatting then
+      0
+    else
+      First
+    end if;
+    CompileExpression(Tree, LeftId);
+    if Formatting and (Val.ResultType <> First) then
+      PackArgument(First, Entry.StartByte);
+    end if;
+
+    if First <> 0 then
+      Val.CoerceSubrange(First);
+    end if;
+
+    if Index = 0 then
+      First := Val.ResultType;
+    else
+      Val.ExpectType(First, 'Literal entries need one type');
+    end if;
+
+    if ImageTypes.TypeOwns(First) then
+      Ownership.RequireOwnedValue(Val.ResultBorrowed, 'Cannot move a scoped or borrowed resource');
+      Ownership.TrackTemporary(Val.ResultRegister);
+    end if;
+
+    Values[Index * Stride] := Val.ResultRegister;
+    ValueTypes[Index * Stride] := First;
+    if Pairs then
+      if ImageTypes.TypeOwns(First) or ImageTypes.TypeHasCallable(First) then
+        Origin.FailAt(
+          Entry.StartByte,
+          'Dictionary keys cannot contain resources or callable values'
+        );
+      end if;
+
+      Val.Expected := Second;
+      CompileExpression(Tree, Entry.LastChild);
+      if Second <> 0 then
+        Val.CoerceSubrange(Second);
+      end if;
+
+      if Index = 0 then
+        Second := Val.ResultType;
+      else
+        Val.ExpectType(Second, 'Literal entries need one type');
+      end if;
+
+      if ImageTypes.TypeOwns(Second) then
+        Ownership.RequireOwnedValue(
+          Val.ResultBorrowed,
+          'Cannot move a scoped or borrowed resource'
+        );
+        Ownership.TrackTemporary(Val.ResultRegister);
+      end if;
+
+      Values[Index * Stride + 1] := Val.ResultRegister;
+      ValueTypes[Index * Stride + 1] := Second;
+    end if;
+
+    Child := Entry.NextSibling;
+  end for;
+
+  EmitCollection(Values, ValueTypes, Pairs, First, Second, Described);
+  Ownership.TransferToAggregate(Mark);
+end procedure;
+
+// Build a record of layout Described from call node CallId in Tree. CompileExpression emits each
+// explicit field initializer.
+public procedure ConstructRecord(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Described: int64
+);
+begin
+  const Info: TypeSymbols.RecordInfo := TypeSymbols.RecordOf(Described);
+  const Position: int64 := Syntax.Read(Tree, CallId).EndByte;
+  const Arguments: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  const IsUnion: boolean := CLayout.IsUnion(Described);
+  if IsUnion and (Arguments.Length() <> 1) then
+    Origin.FailAt(Position, 'A C union needs exactly one member initializer');
+  end if;
+  var Values: array of int64 := array.CreateFilled(Info.FieldNames.Length(), -1);
+  const Mark: int64 := Ownership.CleanupCount();
+  for ArgId: int64 in Arguments do
+    const Unwrapped: Args.LabeledArg := Args.UnwrapLabel(Tree, ArgId);
+    var Member: string := '';
+    case Unwrapped.Label of
+      when Some(const Name: string):
+        Member := Name;
+      when None:
+        Origin.FailAt(Unwrapped.Start, 'Expected a field initializer');
+    end case;
+    const Field: int64 := TypeSymbols.RecordField(Described, Member, Unwrapped.Start);
+    if Values[Field] <> -1 then
+      Origin.FailAt(Unwrapped.Start, 'Duplicate field ' + Member);
+    end if;
+    const FieldType: int64 := Info.FieldTypes[Field];
+    Args.Typed(
+      CompileExpression,
+      Tree,
+      Unwrapped.ValueId,
+      FieldType,
+      'Field initializer has a different type'
+    );
+    if IsUnion then
+      const Temp: int64 := Marshal.AllocateTemp(Described, Position);
+      Marshal.Write(Temp, 0, Val.ResultRegister, FieldType, Position);
+      const Result: int64 := Marshal.Read(Temp, 0, Described, Position);
+      discard ImageRoutines.Emit(ImageWire.OpCFree, Temp, 0, 0, 0);
+      Val.SetResult(Result, Described);
+      return;
+    end if;
+
+    Values[Field] := Payload.CaptureElement(FieldType);
+  end for;
+
+  EmitRecord(Described, Values, Position);
+  Ownership.TransferToAggregate(Mark);
+end procedure;
+
+type UnionWrite = record
+  Register: int64;
+  Layout: int64;
+  Position: int64;
+end record;
+
+// Emit the field replacements of Item in Tree. CompileExpression emits each new value.
+public procedure RecordUpdate(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Item: Nodes.Node
+);
+begin
+  const Described: int64 := Val.ResultType;
+  if ImageTypes.TypePart(Described, 0) <> ImageWire.KindRecord then
+    Origin.FailAt(Item.StartByte, 'with needs a record');
+  end if;
+
+  if ImageTypes.TypeOwns(Described) then
+    Origin.FailAt(Item.StartByte, 'with cannot copy a resource record');
+  end if;
+  const Info: TypeSymbols.RecordInfo := TypeSymbols.RecordOf(Described);
+  const Update: int64 := Compound.CopyRegister(Val.ResultRegister, Described);
+  const IsUnion: boolean := CLayout.IsUnion(Described);
+  var Writes: array of UnionWrite := [];
+  var Child: int64 := Syntax.Read(Tree, Item.FirstChild).NextSibling;
+  while Child >= 0 do
+    const Init: Nodes.Node := Syntax.Read(Tree, Child);
+    const Field: int64 := TypeSymbols.RecordField(Described, Init.Name, Init.NameStart);
+    Args.Typed(
+      CompileExpression,
+      Tree,
+      Init.FirstChild,
+      Info.FieldTypes[Field],
+      'Field override has a different type'
+    );
+    if IsUnion then
+      Writes := Writes + [
+        UnionWrite(
+          Register := Val.ResultRegister,
+          Layout := Info.FieldTypes[Field],
+          Position := Init.NameStart
+        )
+      ];
+    else
+      discard ImageRoutines.Emit(
+        ImageWire.OpReplaceField,
+        Update,
+        Update,
+        Field,
+        Val.ResultRegister
+      );
+    end if;
+
+    Child := Init.NextSibling;
+  end while;
+
+  if IsUnion then
+    // An initializer can return early through try. Allocate only after all have completed.
+    const Temp: int64 := Marshal.AllocateTemp(Described, Item.StartByte);
+    Marshal.Write(Temp, 0, Update, Described, Item.StartByte);
+    for Write: UnionWrite in Writes do
+      Marshal.Write(Temp, 0, Write.Register, Write.Layout, Write.Position);
+    end for;
+
+    const Result: int64 := Marshal.Read(Temp, 0, Described, Item.StartByte);
+    discard ImageRoutines.Emit(ImageWire.OpCFree, Temp, 0, 0, 0);
+    Val.SetResult(Result, Described);
+  else
+    Val.SetResult(Update, Described);
+  end if;
+end procedure;
+
+procedure EmitCollection(
+  Values: array of int64;
+  ValueTypes: array of int64;
+  Pairs: boolean;
+  First: int64;
+  Second: int64;
+  Expected: int64
+);
+begin
+  var Described: int64 := 0;
+  if Pairs then
+    Described := ImageTypes.InternType(ImageWire.KindDictionary, First, Second);
+  elsif (CLayout.FixedLength(Expected) = Values.Length())
+    and (ImageTypes.TypePart(Expected, 1) = First)
+  then
+    Described := Expected;
+  else
+    Described := ImageTypes.InternType(ImageWire.KindArray, First, 0);
+  end if;
+  const Base: int64 := Compound.MakeWindow(Values, ValueTypes);
+  const Register: int64 := ImageRoutines.AddValueOrOwner(Described);
+  discard ImageRoutines.Emit(ImageWire.OpMakeAggregate, Register, Base, Values.Length(), 0);
+  Val.SetResult(Register, Described);
+end procedure;
+
+// Return a register with the zero value of the C-compatible type Described: zero numbers, false,
+// None, the variant with backing value 0, and zeroed fixed arrays and C records. A type without a
+// zero value reports the missing field Name at Position.
+function ZeroValue(Described: int64; Name: string; Position: int64): int64;
+begin
+  const Kind: int64 := ImageTypes.TypePart(Described, 0);
+  const Register: int64 := ImageRoutines.AddValueOrOwner(Described);
+  if Described = ImageWire.BooleanType then
+    discard ImageRoutines.Emit(
+      ImageWire.OpLoadConst,
+      Register,
+      ImageConstants.BoolConstant(false),
+      0,
+      0
+    );
+  elsif Kind = ImageWire.KindOption then
+    discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Register, 0, 0, 0);
+  elsif (Kind = ImageWire.KindEnum) and CLayout.IsEnum(Described) then
+    const Backings: array of int64 := TypeSymbols.EnumOf(Described).Backings;
+    var Tag: int64 := -1;
+    for Index: int64 := 0 to Backings.Length() - 1 do
+      if Backings[Index] = 0 then
+        Tag := Index;
+      end if;
+    end for;
+
+    if Tag < 0 then
+      Origin.FailAt(Position, 'Missing field ' + Name);
+    end if;
+
+    discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Register, Tag, 0, 0);
+  elsif CLayout.IsUnion(Described) then
+    const Temp: int64 := Marshal.AllocateTemp(Described, Position);
+    const Empty: int64 := Marshal.Read(Temp, 0, Described, Position);
+    discard ImageRoutines.Emit(ImageWire.OpCFree, Temp, 0, 0, 0);
+    return Empty;
+  elsif (Kind = ImageWire.KindArray) or (Kind = ImageWire.KindRecord) then
+    const Types: array of int64 := if Kind = ImageWire.KindRecord then
+      CLayout.FieldTypes(Described)
+    else
+      array.CreateFilled(CLayout.FixedLength(Described), ImageTypes.TypePart(Described, 1))
+    end if;
+    var Values: array of int64 := [];
+    for Member: int64 in Types do
+      Values := Values + [ZeroValue(Member, Name, Position)];
+    end for;
+    const Base: int64 := Compound.MakeWindow(Values, Types);
+    discard ImageRoutines.Emit(ImageWire.OpMakeAggregate, Register, Base, Values.Length(), 0);
+  elsif Kind = ImageWire.KindCPointer then
+    Origin.FailAt(Position, 'Missing field ' + Name);
+  else
+    discard ImageRoutines.Emit(
+      ImageWire.OpLoadConst,
+      Register,
+      ImageTypes.NumberConstant(0, Described),
+      0,
+      0
+    );
+  end if;
+
+  return Register;
+end function;
+
+procedure EmitRecord(Described: int64; Provided: array of int64; Position: int64);
+begin
+  const Info: TypeSymbols.RecordInfo := TypeSymbols.RecordOf(Described);
+  var Values: array of int64 := Provided;
+  for I: int64 := 0 to Info.FieldNames.Length() - 1 do
+    if (Values[I] = -1) and (Info.Defaults[I] = -1) and CLayout.IsRecord(Described) then
+      Values[I] := ZeroValue(Info.FieldTypes[I], Info.FieldNames[I], Position);
+    end if;
+
+    if Values[I] = -1 then
+      if Info.Defaults[I] = -1 then
+        Origin.FailAt(Position, 'Missing field ' + Info.FieldNames[I]);
+      end if;
+      const Value: int64 := ImageRoutines.AddValueOrOwner(Info.FieldTypes[I]);
+      discard ImageRoutines.Emit(ImageWire.OpCall, Value, Info.Defaults[I], 0, 0);
+      Values[I] := Value;
+    end if;
+  end for;
+  const Base: int64 := Compound.MakeWindow(Values, Info.FieldTypes);
+  const Register: int64 := ImageRoutines.AddValueOrOwner(Described);
+  discard ImageRoutines.Emit(ImageWire.OpMakeAggregate, Register, Base, Values.Length(), 0);
+  Val.SetResult(Register, Described);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,364 @@
+// [Documentation](../../../README.md#overlays)
+
+unit Pages.Overlays.View;
+
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Selection as Controls;
+uses Std.Ui.Gui.Views as Gui;
+
+uses App.State as Model;
+uses Pages.Inputs.State as Inputs;
+uses Pages.Selection.State as Selection;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Model.Message;
+
+function OptionRow(
+  State: Selection.State;
+  Index: int64;
+  Caption: string;
+  Hint: string;
+  Switcher: boolean
+): View;
+begin
+  return View.CheckRow(
+    Caption, Caption, State.Checks[Index],
+    Controls.CheckStyle(Description := Hint, Switcher := Switcher),
+    function(Value: boolean): Model.Message begin
+      return Model.Message.Choose(Selection.Message.Check(Index, Value));
+    end function
+  );
+end function;
+
+function Label(Title: string): View;
+begin
+  return View.StyledText(Title, Nav.TextStyle(Typeface := Nav.Font.Medium, LineHeight := 1.35));
+end function;
+
+// Edit the shared fields and public switch from State.
+public function Profile(
+  State: Selection.State;
+  ProfileFields: Inputs.State;
+  Visible: boolean
+): View;
+begin
+  return View.StyledDialog(
+    'profile', 'Edit profile',
+    Nav.DialogStyle(
+      Description := 'Changes are visible to your team.',
+      Draggable := true,
+      Resizable := true
+    ),
+    Visible,
+    View.Group(
+      [
+        View.Field(
+          'dlg-name', ProfileFields.Name, Fields.FieldStyle(Label := 'Name', Capacity := 64),
+          function(Value: string): Model.Message begin
+            return Model.Message.Edit(Inputs.Message.Name(Value));
+          end function
+        ),
+        View.Field(
+          'dlg-email',
+          ProfileFields.Email,
+          Fields.FieldStyle(Label := 'Email', Icon := Icons.Mail, Capacity := 96),
+          function(Value: string): Model.Message begin
+            return Model.Message.Edit(Inputs.Message.Email(Value));
+          end function
+        ),
+        OptionRow(State, 3, 'Public profile', '', true),
+        View.DialogFooter(
+          [
+            View.Button('cancel-profile', 'Cancel', Model.Message.CloseOverlay, true),
+            View.StyledButton(
+              'save-profile', 'Save changes', Nav.ButtonStyle(
+                Variant := Nav.ButtonVariant.Primary,
+                Feedback := Nav.Notice(Title := 'Profile updated', Success := true)
+              ), Model.Message.CloseOverlay
+            )
+          ]
+        )
+      ]
+    ), Model.Message.CloseOverlay
+  );
+end function;
+
+// Show the sheet with notification settings from State and the recent activity.
+public function Notifications(State: Selection.State; Visible: boolean): View;
+begin
+  return View.Sheet(
+    'notifications',
+    'Notifications',
+    Nav.SheetStyle(Description := 'Choose what we tell you about.'),
+    Visible,
+    View.Group(
+      [
+        OptionRow(State, 0, 'Comments', 'When someone replies to you.', true),
+        OptionRow(State, 3, 'Mentions', 'When someone mentions you.', true),
+        OptionRow(State, 4, 'Weekly digest', 'A summary every Monday.', true),
+        View.Separator, Label('Recent'),
+        View.ListItem(
+          'jonas',
+          'Jonas commented on Release 1.0',
+          '2 minutes ago',
+          'Jonas Berg',
+          Model.Message.Preview
+        ),
+        View.ListItem(
+          'priya',
+          'Priya invited you to Engines',
+          '1 hour ago',
+          'Priya Nair',
+          Model.Message.Preview
+        )
+      ]
+    ),
+    Model.Message.CloseOverlay
+  );
+end function;
+
+function Dialogs(): View;
+begin
+  return View.CardSurface(
+    Layout.CardOptions(), [
+      SectionsUi.Line(
+        [
+          View.StyledButton(
+            'edit-profile',
+            'Edit profile',
+            Nav.ButtonStyle(Icon := Icons.Pencil),
+            Model.Message.ShowOverlay(Model.Overlay.Profile)
+          ),
+          View.StyledButton(
+            'open-sheet',
+            'Open sheet',
+            Nav.ButtonStyle(Icon := Icons.PanelLeft),
+            Model.Message.ShowOverlay(Model.Overlay.Notifications)
+          ),
+          View.StyledButton(
+            'delete-project',
+            'Delete project',
+            Nav.ButtonStyle(Icon := Icons.Trash, Variant := Nav.ButtonVariant.Danger),
+            Model.Message.ConfirmDelete
+          ),
+          View.StyledButton(
+            'open-palette',
+            'Command palette',
+            Nav.ButtonStyle(
+              Icon := Icons.Command,
+              Variant := Nav.ButtonVariant.Outline,
+              Tooltip := 'Search everything',
+              Shortcut := 'Ctrl K'
+            ),
+            Model.Message.TogglePalette
+          )
+        ], 8.0
+      )
+    ], None
+  );
+end function;
+
+function Filters(State: Selection.State): View;
+begin
+  return View.Popover(
+    'filters', 280.0, View.Group(
+      [
+        Label('Filter results'),
+        OptionRow(State, 0, 'Only active', '', false),
+        OptionRow(State, 1, 'Include archived', '', false),
+        View.ValueSlider(
+          'score',
+          0.0,
+          100.0,
+          State.Brightness,
+          Controls.SliderStyle(Label := 'Minimum score'),
+          function(Value: float64): Model.Message begin
+            return Model.Message.Choose(Selection.Message.Brightness(Value));
+          end function
+        ),
+        View.Container(
+          Layout.BoxOptions(
+            Flow := Layout.Flow.Row,
+            Gap := 8.0,
+            Justify := Layout.Justification.EndAt
+          ),
+          [
+            View.StyledButton(
+              'apply', 'Apply', Nav.ButtonStyle(
+                Variant := Nav.ButtonVariant.Primary,
+                Size := Nav.Size.Small, Popup := Nav.PopupAction.Close('filters')
+              ), Model.Message.Preview
+            )
+          ]
+        )
+      ]
+    )
+  );
+end function;
+
+function Popups(State: Selection.State): View;
+begin
+  return View.CardSurface(
+    Layout.CardOptions(Gap := 16.0), [
+      SectionsUi.Line(
+        [
+          View.StyledButton(
+            'filter-button',
+            'Filters',
+            Nav.ButtonStyle(Icon := Icons.Filter, Popup := Nav.PopupAction.Toggle('filters')),
+            Model.Message.Preview
+          ),
+          Filters(State)
+        ], 8.0
+      ),
+      View.CardSurface(
+        Layout.CardOptions(
+          Id := Some('ctx-area'),
+          Muted := true,
+          Padding := 28.0,
+          Align := Layout.Alignment.Center,
+          Hoverable := true
+        ),
+        [
+          View.Icon(Icons.Ellipsis, 18.0, Layout.Color.Theme(Layout.ColorRole.TextMuted)),
+          View.StyledText(
+            'Right click this area',
+            Nav.TextStyle(
+              Color := Layout.Color.Theme(Layout.ColorRole.TextSecondary),
+              Center := true
+            )
+          )
+        ],
+        None
+      ),
+      View.ContextMenu(
+        'ctx', [
+          Nav.MenuEntry.Item('Cut', Icons.Scissors, 'Ctrl X', false, false),
+          Nav.MenuEntry.Item('Copy', Icons.Copy, 'Ctrl C', false, false),
+          Nav.MenuEntry.Item('Paste', Icons.Clipboard, 'Ctrl V', false, false),
+          Nav.MenuEntry.Separator, Nav.MenuEntry.Item('Delete', Icons.Trash, '', true, false)
+        ], function(Index: int64): Model.Message begin
+          return Model.Message.Preview;
+        end function
+      )
+    ], None
+  );
+end function;
+
+function Toast(Title: string; Feedback: Nav.Notice): View;
+begin
+  return View.StyledButton(
+    Title,
+    Title,
+    Nav.ButtonStyle(Feedback := Feedback),
+    Model.Message.Preview
+  );
+end function;
+
+function Tool(Title: string; Glyph: string; Shortcut: string): View;
+begin
+  return View.StyledButton(
+    Title,
+    Title,
+    Nav.ButtonStyle(IconOnly := true, Icon := Glyph, Shortcut := Shortcut),
+    Model.Message.Preview
+  );
+end function;
+
+// Build the four sections of page_overlays with shared filter values from State.
+public function Sections(State: Selection.State): array of View;
+begin
+  return [
+    SectionsUi.Section(
+      'Dialogs and sheets',
+      'Esc or a click outside closes them. Focus stays inside.'
+    ),
+    Dialogs(),
+    SectionsUi.Section('Popover and context menu', ''),
+    Popups(State),
+    SectionsUi.Section('Toasts', 'They stack, expand on hover and pause while you read.'),
+    View.CardSurface(
+      Layout.CardOptions(), [
+        SectionsUi.Line(
+          [
+            Toast(
+              'Save profile',
+              Nav.Notice(
+                Title := 'Changes saved',
+                Description := 'Your profile is up to date.',
+                Success := true
+              )
+            ),
+            Toast(
+              'Upload a 30 MB file',
+              Nav.Notice(
+                Title := 'Upload failed',
+                Description := 'The file is larger than 25 MB.',
+                Danger := true
+              )
+            ),
+            Toast('Archive a message', Nav.Notice(Title := 'Message archived', Action := 'Undo')),
+            Toast(
+              'Check for updates',
+              Nav.Notice(
+                Title := 'Update available',
+                Description := 'Version 1.1 is ready to install.',
+                Info := true
+              )
+            )
+          ], 8.0
+        )
+      ], None
+    ),
+    SectionsUi.Section('Tooltips', ''),
+    View.CardSurface(
+      Layout.CardOptions(), [
+        SectionsUi.Line(
+          [
+            Tool('Bold', Icons.Bold, 'Ctrl B'),
+            Tool('Italic', Icons.Italic, 'Ctrl I'),
+            Tool('Underline', Icons.Underline, 'Ctrl U'),
+            View.Separator,
+            Tool(
+              'Align left',
+              Icons.AlignLeft,
+              ''
+            ),
+            Tool('Bulleted list', Icons.List, ''),
+            Tool('Insert link', Icons.Link, '')
+          ], 4.0
+        )
+      ], None
+    )
+  ];
+end function;
+
+// Show the gallery confirmation when the project menu requests deletion.
+public function Confirmation(Visible: boolean): View;
+begin
+  return View.StyledDialog(
+    'confirm', 'Delete this project?',
+    Nav.DialogStyle(
+      Description := 'This removes the project and its history for everyone. You cannot undo this.',
+      Width := 400.0
+    ),
+    Visible,
+    View.DialogFooter(
+      [
+        View.Button('cancel', 'Cancel', Model.Message.CloseOverlay, true),
+        View.StyledButton(
+          'delete', 'Delete project', Nav.ButtonStyle(
+            Variant := Nav.ButtonVariant.Danger,
+            Feedback := Nav.Notice(Title := 'Project deleted', Danger := true, Action := 'Undo')
+          ), Model.Message.CloseOverlay
+        )
+      ]
+    ), Model.Message.CloseOverlay
+  );
+end function;
+
+end unit;
+

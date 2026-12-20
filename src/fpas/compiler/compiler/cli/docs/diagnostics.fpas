@@ -1,0 +1,291 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/diagnostics.md#explain-a-diagnostic)
+
+unit Compiler.Cli.Docs.Diagnostics;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Docs.Output as Output;
+uses Compiler.Cli.Docs.SemanticDiagnostics as Semantic;
+uses Compiler.Source.DiagnosticCodes as Codes;
+
+function Body(Code: string): string;
+begin
+  return case Code of
+    when Codes.Usage: Semantic.Describe(
+      'Invalid command arguments',
+      'The command could not parse the arguments or accept the selected options together.',
+      '`fpas check --unknown main.fpas` passes an option that check does not recognize.',
+      'Read the usage message and run `fpas check --help` for the supported options.'
+    );
+    when Codes.Command: Semantic.Describe(
+      'Command failed',
+      'A command failed without a more specific source diagnostic. Its message describes the operation.',
+      '`fpas doc NoSuchSdkRoutine` reports a failed documentation lookup.',
+      'Read the report message and any hint to correct the input or command.'
+    );
+    when Codes.Input: Semantic.Describe(
+      'Input or SDK file unavailable',
+      'FPAS could not read an input or locate a required SDK file.',
+      '`fpas check missing.fpas` refers to a source file that does not exist.',
+      'Verify the path and read permissions. For SDK files, use `fpas env` to check the selected roots.'
+    );
+    when Codes.InvalidUtf8: Semantic.Describe(
+      'Invalid UTF-8 source',
+      'The source contains bytes that do not encode valid UTF-8.',
+      'A file saved in Windows-1252 can contain a lone byte E9 in a comment.',
+      'Save the source as UTF-8, then run the check again.'
+    );
+    when Codes.UnclosedString: Semantic.Describe(
+      'Unterminated quoted string',
+      'The lexer reached the end of a string without a closing quote.',
+      '`const Name: string := ''Example;` leaves the string open.',
+      'Close the string with a single quote. Use two consecutive single quotes for a literal quote.'
+    );
+    when Codes.InvalidToken: Semantic.Describe(
+      'Invalid source character or token',
+      'A character, operator, or compiler directive is invalid at the reported position.',
+      'An emoji outside a string or comment is not a valid token.',
+      'Replace the token with documented syntax. For a directive, check its spelling.'
+    );
+    when Codes.InvalidLiteral: Semantic.Describe(
+      'Invalid numeric or character literal',
+      'The lexer cannot read the literal in the chosen format.',
+      '`$G` has no valid hexadecimal digit after `$`.',
+      'Use digits that are valid for the literal base. For hexadecimal, use 0 through 9 and A through F.'
+    );
+    when Codes.Directive: Semantic.Describe(
+      'Invalid compiler directive',
+      'A compiler directive has an invalid condition or is misplaced.',
+      '`#else` without a preceding `#if` has no conditional branch to follow.',
+      'Check the directive syntax and balance every `#if` with its `#endif`.'
+    );
+    when Codes.ActiveError: Semantic.Describe(
+      'Active error directive',
+      'An active source branch contains a `#error` directive. The diagnostic includes its message.',
+      'An active target branch with `#error Unsupported target` rejects that build.',
+      'Read the directive message and select a supported configuration or update the target-specific code.'
+    );
+    when Codes.Manifest: Semantic.Describe(
+      'Invalid project or workspace',
+      'A manifest, project reference graph, or workspace selection is invalid.',
+      'A tests project lists annotated units in `sources` or `entry`.',
+      'Use `namespaces` and `root` for annotated units. Reserve `entry` for programs and `entries` for standalone test programs. Run fpas doc projects for all fields and references.'
+    );
+    when Codes.Syntax: Semantic.Describe(
+      'Invalid source syntax',
+      'The parser found a token that cannot start or continue the current construct.',
+      'A procedure declaration appears inside a statement block.',
+      'Read the message at the highlighted token and check the surrounding declaration or statement.'
+    );
+    when Codes.SavedTests: Semantic.Describe(
+      'Saved test build unavailable',
+      '`fpas test --no-build` could not restore a saved build for the current inputs.',
+      'Editing a test unit after a run invalidates its saved executable.',
+      'Run `fpas test PROJECT` with the same compiler, SDK and cache directory to refresh the build.'
+    );
+    when Codes.ExpectedSyntax: Semantic.Describe(
+      'Expected syntax',
+      'A required token or closing construct is missing.',
+      '`WriteLn(''hello'';` has no closing parenthesis.',
+      'Insert the token named in the message and check the balance of delimiters around it.'
+    );
+    when Codes.Compile: Semantic.Describe(
+      'Compile-time failure',
+      'The compiler cannot accept a construct. Read the message at the highlighted source range.',
+      'A unit named Lib.Base is stored in a file with the wrong name.',
+      'Check the reported rule. For this example, put the unit in `lib/base.fpas` under the source root.'
+    );
+    when Codes.NameConflict: Semantic.Describe(
+      'Name conflict',
+      'A declaration duplicates a name or hides a visible declaration. Top-level routines are visible throughout the unit.',
+      'A parameter named `Start` conflicts with a top-level procedure named `Start`. The binding `var Response: Response` hides the type.',
+      'Follow the note to the other declaration. Rename one declaration and update its references. For example, use `StartIndex` for the parameter.'
+    );
+    when Codes.UnknownUnit: Semantic.Describe(
+      'Unresolved unit import',
+      'The compiler cannot find the requested unit or the project does not make it available.',
+      'In `uses Std.Consol as Console;`, the unit name lacks the final e.',
+      'Check the unit spelling, source path, project references and exports. For this example use `uses Std.Console as Console;`.'
+    );
+    when Codes.UnknownName: Semantic.Describe(
+      'Unknown name', 'No visible declaration has this exact name.',
+      'With `const Count: int64 := 3;`, `discard Coutn;` refers to an unknown name.',
+      'Check the spelling, letter case and scope. Use `discard Count;` here. Qualify imported declarations with their unit alias.'
+    );
+    when Codes.UnknownType: Semantic.Describe(
+      'Unknown type', 'The name does not identify a visible type.',
+      'In `const Size: int46 := 3;`, the digits are reversed.',
+      'Use `int64` here. For an imported type, check the alias and the public type name.'
+    );
+    when Codes.UnknownMember: Semantic.Describe(
+      'Unknown member', 'The record, type or unit does not expose this member.',
+      '`Console.WriteLnn` misspells `Console.WriteLn`.',
+      'Check the receiver type and the spelling. Run `fpas doc Std.Console` for the console API.'
+    );
+    when Codes.GlobalInitialization: Semantic.Describe(
+      'Unsafe global initialization',
+      'A global initializer reads an uninitialized global or depends on a value the compiler cannot prove safe to read.',
+      '`const A: int64 := B;` reads global `B` before its initializer runs.',
+      'Initialize the dependency first, or move the computation after global initialization.'
+    );
+    when Codes.TypeMismatch: Semantic.Describe(
+      'Value type mismatch',
+      'The type of an expression does not match the type required at this position.',
+      '`const Count: int64 := ''3'';` supplies a string where the declaration requires an integer.',
+      'Check the expected and found types. Use `fpas query type` on the expression. For this example write `const Count: int64 := 3;`.'
+    );
+    when Codes.ArgumentType: Semantic.Describe(
+      'Argument type mismatch',
+      'An argument has a different type from the parameter that receives it.',
+      '`Increment(''one'')` passes a string to an `int64` parameter.',
+      'Pass a value of the parameter type. Use an explicit conversion when that conversion is valid.'
+    );
+    when Codes.MissingArgument: Semantic.Describe(
+      'Missing arguments',
+      'The call leaves one or more required parameters unbound.',
+      '`Combine(1)` omits `Right` in `Combine(Left: int64; Right: int64)`.',
+      'Supply the missing value, for example `Combine(1, Right := 2)`.'
+    );
+    when Codes.ExtraArgument: Semantic.Describe(
+      'Extra arguments',
+      'The highlighted argument has no corresponding parameter.',
+      '`Combine(1, 2, 3)` supplies three values to a two-parameter function.',
+      'Compare the call with the signature. Remove extra arguments or select the intended routine.'
+    );
+    when Codes.DuplicateArgument: Semantic.Describe(
+      'Duplicate argument',
+      'Two arguments bind the same parameter.',
+      '`Combine(1, Left := 2)` binds the first parameter `Left` twice.',
+      'Pass each parameter once, for example `Combine(1, Right := 2)`.'
+    );
+    when Codes.PassingMode: Semantic.Describe(
+      'Argument passing mode mismatch',
+      'A call supplies the wrong passing mode for a parameter.',
+      '`Increment(Value)` omits `var` when `Increment` takes a writable parameter.',
+      'Pass a writable binding as `Increment(var Value)` for a `var` parameter.'
+    );
+    when Codes.UnknownParameter: Semantic.Describe(
+      'Unknown named argument',
+      'A named argument does not correspond to a parameter in the selected signature.',
+      '`Combine(1, Rgiht := 2)` misspells the parameter `Right`.',
+      'Use the exact parameter name from the declaration.'
+    );
+    when Codes.Output: Semantic.Describe(
+      'Executable output failed',
+      'FPAS could not write or publish the executable.',
+      'Building to a path inside a read-only directory prevents publication.',
+      'Check the output path and available space. On Windows, close any running copy before replacing it.'
+    );
+    when Codes.Correction: Semantic.Describe(
+      'Diagnostic correction failed',
+      'FPAS could not verify or safely apply a selected source correction.',
+      'An editor changed the source after the correction was computed.',
+      'Check the current source again and preview the edits with `fpas check --fix --dry-run`.'
+    );
+    when Codes.FormatRequired: Semantic.Describe(
+      'Formatting changes required',
+      'A source file differs from the canonical formatting.',
+      '`fpas fmt --check main.fpas` reports indentation that the formatter would change.',
+      'Review the proposed changes with `fpas fmt --diff main.fpas` and apply them with `fpas fmt main.fpas`.'
+    );
+    when Codes.UnsafeFormat: Semantic.Describe(
+      'Unsafe formatting change',
+      'The formatter detected a change to syntax, tokens, comments, or target regions.',
+      'A proposed rewrite would change which target branch contains a token.',
+      'Keep the original file and use the diagnostic location to identify the construct the formatter could not preserve.'
+    );
+    when Codes.FormatWrite: Semantic.Describe(
+      'Formatted source could not be published',
+      'The formatter could not safely replace the source file.',
+      'The target file changed between reading it and publishing the formatted version.',
+      'Check file permissions and retry against the current source.'
+    );
+    when Codes.InvalidValue: Semantic.Describe(
+      'Invalid runtime value',
+      'A runtime operation rejected a value. Typical cases include integer overflow, division by zero, and an inexact or out-of-range conversion.',
+      '`cast Value as int64` fails when a runtime `float64` value is `1.5`.',
+      'Validate the value before the operation. For a float-to-integer conversion, supply an exact integer in the destination range.'
+    );
+    when Codes.NativeBorrow: Semantic.Describe(
+      'Native borrow conflict',
+      'The runtime detected incompatible access to a value that was already borrowed.',
+      'A second writable borrow overlaps a live borrow of the same storage.',
+      'End the first borrow before requesting incompatible access, or use distinct storage.'
+    );
+    when Codes.Panic: Semantic.Describe(
+      'Program panic',
+      'The program called panic or tried to unwrap a missing value or an error result.',
+      'Starting ./app.exe from tests/ returns Error(NotFound) when the executable is in the parent directory.',
+      'Inspect the error before Unwrap. Handle expected failures with case. For a test process check the working directory and executable path with fpas doc terminal-testing.'
+    );
+    when Codes.ContractFailure: Semantic.Describe(
+      'Contract failed',
+      'A precondition or postcondition evaluated to false.',
+      'A caller passes an empty string to a routine that requires a nonempty name.',
+      'Check the arguments against requires and the returned value against ensures. Inspect the first failed condition. See fpas doc language --section Contracts.'
+    );
+    when Codes.AssertionFailure: Semantic.Describe(
+      'Assertion failed',
+      'A test assertion found a different value or condition than expected.',
+      'Assert.Equal(2, 3) expects 2 and receives 3.',
+      'Compare the expected and actual values at the reported assertion. Check the inputs and the implementation.'
+    );
+    when Codes.StackOverflow: Semantic.Describe(
+      'Stack overflow',
+      'The native execution exceeded its stack space.',
+      'A recursive routine keeps calling itself without reaching its base case.',
+      'Check recursion depth and termination. Use iteration for an unbounded traversal.'
+    );
+    when Codes.LoadLibrary: Semantic.Describe(
+      'C library or symbol could not be loaded',
+      'The host loader could not open the declared library or find the imported symbol.',
+      'An import names a symbol that the installed library version does not export.',
+      'Check the platform file, its dependencies, and the exact exported symbol name.'
+    );
+    when Codes.NativeValue: Semantic.Describe(
+      'Invalid native value or operation',
+      'A native boundary rejected a value or operation. Typical causes include invalid text, a null pointer where a value is required, a callback that suspends, and a math result outside its domain.',
+      '`Math.Sqrt(Value)` fails when the runtime value of `Value` is negative.',
+      'Read the runtime message for the specific contract. Validate the argument or use a binding that represents the returned value.'
+    );
+    when Codes.InternalError: Semantic.Describe(
+      'Internal compiler error',
+      'The semantic check accepted code that the compiler cannot build.',
+      'Native lowering finds a type that the semantic check should have rejected.',
+      'Report the source that causes the error as a compiler defect.'
+    );
+    else Semantic.Lookup(Code);
+  end case;
+end function;
+
+// Print the explanation for a diagnostic code in Name. Return false for a different lookup.
+// AsJson uses the SDK documentation report with a Markdown document on success.
+public function TryShow(Name: string; AsJson: boolean): boolean;
+begin
+  const Text: string := Strings.LowerAscii(Name);
+  if (Text.Length() <> 6) or not Strings.StartsWith(Text, 'fp') then
+    return false;
+  end if;
+
+  for Index: int64 := 2 to 5 do
+    if (Text[Index] < '0') or (Text[Index] > '9') then
+      return false;
+    end if;
+  end for;
+
+  const Code: string := 'FP' + Strings.Slice(Text, 2, 4);
+  const Content: string := Body(Code);
+  const Answer: Output.Outcome := if Content = '' then
+    Output.Outcome(
+      Status := 'not_found', Message := 'Unknown diagnostic code ' + Code + '.',
+      Hint := 'Copy the code from the compiler or runtime error, such as ' + Codes.Compile + '.'
+    )
+  else
+    Output.Outcome(Document := Some('# ' + Code + ' ' + Content))
+  end if;
+  Output.Print(Code, Answer, AsJson);
+  return true;
+end function;
+
+end unit;
+

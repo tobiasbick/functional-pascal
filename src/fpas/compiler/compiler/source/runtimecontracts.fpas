@@ -1,0 +1,185 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-ownership.md#runtime-entries)
+
+unit Compiler.Source.RuntimeContracts;
+
+// Runtime entry ids. They match the native flag constants.
+public const RuntimeEntryAllocate: int64 := 1;
+public const RuntimeEntryFree: int64 := 2;
+public const RuntimeEntryExit: int64 := 3;
+public const RuntimeEntryOwnerAttach: int64 := 4;
+public const RuntimeEntryOwnerDetach: int64 := 5;
+public const RuntimeEntryOwnerStartRelease: int64 := 6;
+public const RuntimeEntryOwnerNextRelease: int64 := 7;
+public const RuntimeEntryValueInitialize: int64 := 8;
+public const RuntimeEntryValueJoin: int64 := 9;
+public const RuntimeEntryStringLength: int64 := 10;
+public const RuntimeEntryStringSpan: int64 := 11;
+public const RuntimeEntryHostBytes: int64 := 12;
+public const RuntimeEntryTaskCancelled: int64 := 13;
+public const RuntimeEntryForeignFloat: int64 := 14;
+public const RuntimeEntryBoxNumber: int64 := 15;
+// Runtime entry id for the exclusive borrow conflict check.
+public const RuntimeEntryBorrowConflicts: int64 := 16;
+// Runtime entry id for unlinking a borrow at the end of its lifetime.
+public const RuntimeEntryBorrowEnd: int64 := 17;
+// Runtime entry id for unlinking the borrows of a departing frame.
+public const RuntimeEntryBorrowUnwind: int64 := 18;
+// Runtime entry id for initializing and registering a borrow.
+public const RuntimeEntryBorrowRegister: int64 := 19;
+public const RuntimeEntryManagedValue: int64 := 20;
+public const RuntimeEntryManagedDictionary: int64 := 21;
+public const RuntimeEntryManagedPlace: int64 := 22;
+public const RuntimeEntryManagedIntern: int64 := 23;
+public const RuntimeEntryManagedScope: int64 := 24;
+public const RuntimeEntryManagedFrame: int64 := 25;
+public const RuntimeEntryManagedRead: int64 := 26;
+public const RuntimeEntryManagedHost: int64 := 27;
+public const RuntimeEntryManagedTask: int64 := 28;
+public const RuntimeEntryTaskPoll: int64 := 29;
+public const RuntimeEntryManagedNumber: int64 := 30;
+public const RuntimeEntryCString: int64 := 31;
+public const RuntimeEntryCFloatArgument: int64 := 32;
+public const RuntimeEntryCPointerArgument: int64 := 33;
+public const RuntimeEntryCPointerResult: int64 := 34;
+// Resolve a dynamic C symbol using the process library state.
+public const RuntimeEntryCSymbol: int64 := 35;
+// Release the loaded C libraries and their process state.
+public const RuntimeEntryCLibrariesClose: int64 := 36;
+// Open, advance, or close a debug session in a debug image.
+public const RuntimeEntryDebugSession: int64 := 37;
+// Set up or finish the native process and read its startup arguments.
+public const RuntimeEntryProcess: int64 := 38;
+// Resolve an object with the heap's address cache and report an invalid address.
+public const RuntimeEntryResolveObject: int64 := 39;
+
+// A runtime ABI position specifies both its physical type and its ownership.
+public type Part = enum
+  // No return value.
+  Void;
+  // A scalar boolean.
+  Flag;
+  // A scalar exit code.
+  ByteValue;
+  // Unmanaged integer bits.
+  Word;
+  // Unmanaged storage or execution context.
+  Address;
+  // An address borrowed from an existing object or slot.
+  View;
+  // A borrowed managed value or interior pointer encoded as a word.
+  BorrowBits;
+  // A managed result encoded as a word. Failure returns no reference.
+  NewBits;
+  // Transfer the active cleanup obligation, including during unwind.
+  Resource;
+  // Initialize the destination. On failure release only the initialized prefix.
+  Output;
+  // Acquire the reference fields selected by the accompanying layout.
+  Fields;
+  // Keep the argument window valid through the selected operation.
+  Window;
+  // The selector determines the scalar, borrowed or owned result and rollback rule.
+  Selected;
+end enum;
+
+// Return the result followed by the inputs of runtime entry Id. Unknown IDs have no contract.
+// The C bootstrap reads these same rows at configure time.
+public function Entry(Id: int64): array of Part;
+begin
+  return case Id of
+    // raw_allocate
+    when 1: [Part.Address, Part.Word];
+    // raw_free
+    when 2: [Part.Void, Part.Address];
+    // set_exit_code
+    when 3: [Part.Void, Part.ByteValue];
+    // owner_attach
+    when 4: [Part.Void, Part.Address, Part.Resource];
+    // owner_detach
+    when 5: [Part.Void, Part.Resource];
+    // owner_start_release
+    when 6: [Part.Resource, Part.Address, Part.Resource];
+    // owner_next_release
+    when 7: [Part.Resource, Part.Address];
+    // value_initialize
+    when 8: [Part.Void, Part.Output, Part.Fields, Part.Word, Part.Address];
+    // value_join
+    when 9: [Part.Void, Part.Output, Part.View, Part.View, Part.Word];
+    // string_length
+    when 10: [Part.Word, Part.View];
+    // string_span
+    when 11: [Part.Word, Part.View, Part.Word, Part.Output];
+    // host_bytes
+    when 12: [Part.Void, Part.Output, Part.Address, Part.Word, Part.Flag];
+    // task_cancelled
+    when 13: [Part.Flag, Part.Address];
+    // foreign_float
+    when 14: [Part.Word, Part.Word, Part.Word];
+    // box_number
+    when 15: [Part.NewBits, Part.Word, Part.Word, Part.Word];
+    // borrow_conflicts
+    when 16: [Part.Flag, Part.View, Part.View];
+    // borrow_end
+    when 17: [Part.Flag, Part.Address, Part.View];
+    // borrow_unwind
+    when 18: [Part.Void, Part.Address, Part.Address];
+    // borrow_register
+    when 19: [Part.Void, Part.Address, Part.Output, Part.View, Part.Address];
+    // managed_value
+    when 20: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // managed_dictionary
+    when 21: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // managed_place
+    when 22: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // managed_intern
+    when 23: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // managed_scope
+    when 24: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // managed_frame
+    when 25: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // managed_read
+    when 26: [Part.Selected, Part.View, Part.Word, Part.Word];
+    // managed_host
+    when 27: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // managed_task
+    when 28: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // task_poll
+    when 29: [Part.Void, Part.Address, Part.Flag];
+    // managed_number
+    when 30: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // cstr
+    when 31: [Part.BorrowBits, Part.BorrowBits];
+    // c_float_argument
+    when 32: [Part.Word, Part.Word];
+    // c_pointer_argument
+    when 33: [Part.Word, Part.BorrowBits];
+    // c_pointer_result
+    when 34: [Part.Selected, Part.Word, Part.Flag];
+    // c_symbol
+    when 35: [Part.Address, Part.Address, Part.Address, Part.Address];
+    // c_libraries_close
+    when 36: [Part.Flag, Part.Address];
+    // debug_session
+    when 37: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // process
+    when 38: [Part.Selected, Part.Address, Part.Word, Part.Window];
+    // resolve_object
+    when 39: [Part.View, Part.Address, Part.BorrowBits];
+    else [];
+  end case;
+end function;
+
+// Return the compiler wire type of Position, including managed words in raw signatures.
+public function WireType(Position: Part): int64;
+begin
+  return case Position of
+    when Part.Void: 0;
+    when Part.Flag: 1;
+    when Part.ByteValue: 7;
+    when Part.Word, Part.BorrowBits, Part.NewBits, Part.Selected: 10;
+    when Part.Address, Part.View, Part.Resource, Part.Output, Part.Fields, Part.Window: 18;
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,157 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.Events as Events;
+uses Native.Runtime.Host.Children.Signals as Signals;
+uses Native.Runtime.Host.Children.State as State;
+uses Native.Runtime.Host.Children.Text as Text;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Children.Windows.Io as Os;
+uses Native.Runtime.Host.Children.Windows.Launch as Launch;
+#else
+uses Native.Runtime.Host.Children.Posix.Io as Os;
+uses Native.Runtime.Host.Children.Posix.Launch as Launch;
+#endif
+@Rt.Routine
+function ValidSize(Size: uint64): boolean;
+begin
+  const Columns: uint64 := Size mod cast 65536 as uint64;
+  const Rows: uint64 := Size div cast 65536 as uint64;
+  return Columns > cast 0 as uint64 and Columns <= cast 32767 as uint64
+    and Rows > cast 0 as uint64 and Rows <= cast 32767 as uint64;
+end function;
+
+@Rt.Routine
+function Resize(Child: Mem.Address; Size: uint64; Reply: Mem.Address): boolean;
+begin
+  if not State.IsTerminal(Child) then
+    Faults.Local(Reply, cast 7 as uint64);
+    return false;
+  end if;
+
+  if not ValidSize(Size) then
+    Faults.Local(Reply, cast 10 as uint64);
+    return false;
+  end if;
+
+  return Os.Resize(Child, Size, Reply);
+end function;
+
+@Rt.Routine
+function Start(Request: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  if not Text.Options(Request, Reply) then
+    return Mem.NullAddress;
+  end if;
+
+  if Mem.LoadU64(Request, Layout.HostReqText + Layout.HostSpanLength) = cast 0 as uint64 then
+    Faults.Local(Reply, cast 0 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  if cast Mem.LoadU8(Request, cast 0 as uint64) as uint64 = Layout.HostOpProcessStartTerminal
+    and (not ValidSize(Mem.LoadU64(Request, Layout.HostReqMode))
+    or Mem.LoadU64(Request, Layout.HostReqStdin) <> cast 0 as uint64)
+  then
+    Faults.Local(Reply, cast 10 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  if cast Mem.LoadU8(Request, cast 0 as uint64) as uint64 = Layout.HostOpProcessDetached then
+    if Mem.LoadU64(Request, Layout.HostReqStdin) <> cast 0 as uint64 then
+      Faults.Local(Reply, cast 7 as uint64);
+    else
+      discard Launch.Start(Request, Reply);
+    end if;
+
+    return Mem.NullAddress;
+  end if;
+  const Child: Mem.Address := Launch.Start(Request, Reply);
+  if Child <> Mem.NullAddress then
+    State.SetInitialEof(Child);
+  end if;
+
+  return Child;
+end function;
+
+// Dispatch a verified child process request. The host retains the resource token.
+@Rt.Routine
+public procedure Run(
+  Operation: uint64;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Child: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  const Gate: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqValue);
+  const Timeout: uint64 := Mem.LoadU64(Request, Layout.HostReqTimeout);
+  const Value: uint64 := Layout.HostReplyPayload;
+  if Operation = Layout.HostOpSignalSubscribe then
+    Signals.Open(Reply);
+  elsif Operation = Layout.HostOpSignalWait then
+    Signals.Wait(Timeout, Reply, Cancel);
+  elsif Operation = Layout.HostOpSignalRelease then
+    Signals.Close(Child);
+  elsif Operation = Layout.HostOpProcessDetached then
+    discard Start(Request, Reply);
+  elsif Operation = Layout.HostOpProcessStart or Operation = Layout.HostOpProcessStartTerminal
+    or Operation = Layout.HostOpProcessStartRedirected
+  then
+    Mem.StoreAddress(Reply, Value, Start(Request, Reply));
+  elsif Operation = Layout.HostOpProcessResizeTerminal then
+    if Resize(Child, Mem.LoadU64(Request, Layout.HostReqMode), Reply) then
+      Mem.StoreU8(Reply, Value, cast 1 as uint8);
+    end if;
+  elsif Operation = Layout.HostOpProcessNext then
+    Events.Next(Child, cast 2 as uint64, Timeout, Reply, Buffer, Cancel, Gate);
+  elsif Operation = Layout.HostOpProcessOutput then
+    Events.Next(
+      Child,
+      Mem.LoadU64(Request, Layout.HostReqMode),
+      Timeout,
+      Reply,
+      Buffer,
+      Cancel,
+      Gate
+    );
+  elsif Operation = Layout.HostOpProcessWriteStdin then
+    Events.Write(Child, Addressing.At(Request, Layout.HostReqBody), Timeout, Reply, Cancel, Gate);
+  elsif Operation = Layout.HostOpProcessCloseStdin then
+    Mem.StoreU8(
+      Reply, Value, if Os.CloseInput(Child, Reply) then
+        cast 1 as uint8
+      else
+        cast 0 as uint8
+      end if
+    );
+  elsif Operation = Layout.HostOpProcessRequestStop then
+    Mem.StoreU8(
+      Reply, Value, if Os.RequestStop(Child, Reply) then
+        cast 1 as uint8
+      else
+        cast 0 as uint8
+      end if
+    );
+  elsif Operation = Layout.HostOpProcessStop then
+    Mem.StoreU8(
+      Reply, Value, if Os.Stop(Child, Reply) then
+        cast 1 as uint8
+      else
+        cast 0 as uint8
+      end if
+    );
+  elsif Operation = Layout.HostOpProcessRelease then
+    Os.Close(Child, Reply);
+  end if;
+end procedure;
+
+end unit;
+

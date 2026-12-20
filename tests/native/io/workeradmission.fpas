@@ -1,0 +1,56 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-io-workers)
+
+unit Tests.Native.Io.WorkerAdmission;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure ReleasedFileSlotWakesAdmissionAfterCompletion();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Join(Work.Directory, 'runtime');
+  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/runtime'), Root).Unwrap();
+  const Path: string := Harness.Join(Root, 'native/runtime/host/workers.fpas');
+  const Original: string := File.ReadText(Path).Unwrap();
+  const Limit: string := 'Count < cast 32 as uint64';
+  const Poll: string := 'Collect(Pool, Slot, Reply);';
+  Assert.ContainsText(Limit, Original);
+  Assert.ContainsText(Poll, Original);
+
+  // Use one slot. Let the worker publish its completion before another request checks admission.
+  // The collector must change the ticket again when it releases the slot.
+  const Check: string := 'Lock(Pool); WaitForSlot(Pool, Slot); Unlock(Pool);'#10
+    'const Full: boolean := not AdmissionAvailable(Pool, true);'#10
+    'const Ticket: uint64 := Wakeup.Snapshot();'#10 +
+    Poll + #10 +
+    'if not Full or (Wakeup.Snapshot() = Ticket) or not AdmissionAvailable(Pool, true) then'#10
+    '  Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);'#10
+    'end if;';
+  const Limited: string := Strings.Replace(Original, Limit, 'Count < cast 1 as uint64');
+  discard File.WriteText(Path, Strings.Replace(Limited, Poll, Check)).Unwrap();
+  Harness.Write(
+    Work.Directory, 'write.fpas',
+    'program Write; uses Std.Execution.Tasks as Tasks; uses Std.Io.Fs as Fs;'#10
+    'function Run(Scope: Tasks.Scope): result of (boolean, Fs.IoError);'#10
+    'begin discard try Fs.WriteBytes(''output'', []);'#10
+    '  discard try Fs.WriteBytes(''output'', [1]); return Ok(true); end function;'#10
+    'begin discard Tasks.Run(Run, 1).Unwrap(); end; end program;'
+  );
+  discard Harness.Compiler(
+    Work.Directory,
+    ['build', '--runtime-root=runtime', '--runtime-cache-dir=cache', 'write.fpas', 'write.exe'],
+    0
+  );
+  Harness.Run(Work.Directory, 'write.exe', [], 0, '', []);
+  Assert.Equal([cast 1 as uint8], File.ReadBytes(Harness.Join(Work.Directory, 'output')).Unwrap());
+end procedure;
+
+end unit;
+

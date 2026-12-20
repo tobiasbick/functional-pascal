@@ -1,0 +1,132 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/api-lookup.md#search-the-sdk)
+
+unit Compiler.Cli.Docs.Sections;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Text.Builder as Text;
+uses Std.Text.Strings as Strings;
+
+// A matching guide heading and its first matching line.
+public type Match = record
+  // Guide name for fpas doc.
+  public Topic: string;
+  // Section title without Markdown heading marks.
+  public Heading: string;
+  // Matching line, or an empty string for a title match.
+  public Excerpt: string;
+end record;
+
+type Section = record
+  public Level: int64;
+  public Title: string;
+  public Content: string;
+end record;
+
+function Parse(Markdown: string): array of Section;
+begin
+  var Result: List.Buffer of Section := List.Empty();
+  var Block: Text.Buffer := Text.Empty();
+  var Level: int64 := 0;
+  var Title: string := '';
+  var InCode: boolean := false;
+  for Line: string in Strings.Split(Strings.Replace(Markdown, #13#10, #10), #10) do
+    if Strings.StartsWith(Line, '```') then
+      InCode := not InCode;
+    end if;
+
+    if not InCode and Strings.StartsWith(Line, '#') then
+      var Count: int64 := 1;
+      while (Count < Line.Length()) and (Line[Count] = '#') do
+        Count := Count + 1;
+      end while;
+
+      if (Count < Line.Length()) and (Line[Count] = ' ') and (Count <= 6) then
+        if Level > 0 then
+          List.Append(
+            var Result,
+            Section(Level := Level, Title := Title, Content := Text.Finish(Block))
+          );
+        end if;
+
+        Level := Count;
+        Title := Strings.Trim(
+          Strings.Replace(Strings.Slice(Line, Count, Line.Length() - Count), '`', '')
+        );
+        Block := Text.Empty();
+      end if;
+    end if;
+
+    Text.Append(var Block, Line + #10);
+  end for;
+
+  if Level > 0 then
+    List.Append(var Result, Section(Level := Level, Title := Title, Content := Text.Finish(Block)));
+  end if;
+
+  return List.Finish(Result);
+end function;
+
+// Return the heading Title from Markdown with all subheadings, or the available titles on failure.
+public function SelectSection(Markdown: string; Title: string): result of (string, string);
+requires Title <> '';
+begin
+  const Key: string := Strings.LowerAscii(Strings.Trim(Title));
+  var Depth: int64 := 0;
+  var Output: Text.Buffer := Text.Empty();
+  var Titles: array of string := [];
+  for Item: Section in Parse(Markdown) do
+    if Depth = 0 then
+      if Strings.LowerAscii(Item.Title) <> Key then
+        Titles := Titles + [Item.Title];
+        continue;
+      end if;
+
+      Depth := Item.Level;
+    elsif Item.Level <= Depth then
+      break;
+    end if;
+
+    Text.Append(var Output, Item.Content);
+  end for;
+
+  if Depth = 0 then
+    return Error(Strings.Join(Titles, ', '));
+  end if;
+
+  return Ok(Strings.TrimEnd(Text.Finish(Output)) + #10);
+end function;
+
+// Find Query in the headings and text of Topic's Markdown. Return one match per section.
+public function Find(Topic: string; Markdown: string; Query: string): array of Match;
+requires (Topic <> '') and (Query <> '');
+begin
+  const Key: string := Strings.LowerAscii(Query);
+  var Matches: List.Buffer of Match := List.Empty();
+  for Item: Section in Parse(Markdown) do
+    if (Key in Strings.LowerAscii(Item.Title)) or ((Item.Level = 1) and (Key = Topic)) then
+      List.Append(var Matches, Match(Topic := Topic, Heading := Item.Title, Excerpt := ''));
+    elsif Key in Strings.LowerAscii(Item.Content) then
+      for Line: string in Strings.Split(Item.Content, #10) do
+        if Key in Strings.LowerAscii(Line) then
+          const Preview: string := Strings.Trim(Line);
+          List.Append(
+            var Matches, Match(
+              Topic := Topic, Heading := Item.Title,
+              Excerpt := if Preview.Length() > 160 then
+                Strings.Slice(Preview, 0, 157) + '...'
+              else
+                Preview
+              end if
+            )
+          );
+          break;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  return List.Finish(Matches);
+end function;
+
+end unit;
+

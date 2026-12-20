@@ -1,0 +1,286 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-task-scopes)
+
+unit Native.Runtime.Tasks.Scopes;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Process as Process;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// A task scope stores the callable of task I in field 2 * I
+// and its outcome in field 2 * I + 1. A cleared callable without an outcome
+// marks a cancelled task. GroupCaptures holds the root slot that keeps the table alive.
+
+// Task states reported to Std.Execution.Tasks: 0 pending, 1 running, 2 finished, 3 cancelled.
+
+@Rt.Routine
+procedure Fail(Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+// Return a new scope token. Tokens are never reused while the process runs.
+@Rt.Routine
+public function NextSerial(): uint64;
+begin
+  const Counter: Mem.Address := Mem.StaticStorage(8);
+  const Serial: uint64 := Mem.LoadU64(Counter, cast 0 as uint64) + cast 1 as uint64;
+  if Serial > cast $ffffffff as uint64 then
+    Fail(Mem.Text('Too many task scopes'));
+  end if;
+
+  Mem.StoreU64(Counter, cast 0 as uint64, Serial);
+  return Serial;
+end function;
+
+// Return the table object of a dynamic Group.
+@Rt.Routine
+public function Table(Group: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Mem.LoadAddress(Group, Layout.GroupCaptures), cast 0 as uint64);
+end function;
+
+// Return whether Group is a task scope.
+@Rt.Routine
+public function Dynamic(Group: Mem.Address): boolean;
+begin
+  return Mem.LoadU8(Group, Layout.GroupDynamic) <> cast 0 as uint8;
+end function;
+
+// Check whether Group has a dispatcher on a separate thread.
+@Rt.Routine
+public function Independent(Group: Mem.Address): boolean;
+begin
+  return Mem.LoadU8(Group, Layout.GroupDynamic) = cast 2 as uint8;
+end function;
+
+// Return the closure of task Index, or zero after it stopped or was cancelled.
+@Rt.Routine
+public function WorkAt(Group: Mem.Address; Index: uint64): uint64;
+begin
+  return Objects.ReadField(Table(Group), Index * cast 2 as uint64);
+end function;
+
+// Record that task Index stopped with outcome Value. Zero marks cancellation. The body ends the scope.
+@Rt.Routine
+public procedure Finish(Group: Mem.Address; Index: uint64; Value: uint64);
+begin
+  const Items: Mem.Address := Table(Group);
+  Objects.WriteField(Items, Index * cast 2 as uint64, cast 0 as uint64);
+  Objects.WriteField(Items, Index * cast 2 as uint64 + cast 1 as uint64, Value);
+  if Index = cast 0 as uint64 then
+    Mem.StoreU8(Group, Layout.GroupStopping, cast 1 as uint8);
+  end if;
+end procedure;
+
+// Find the scope with Token among the groups that enclose the active task.
+@Rt.Routine
+function Find(Token: uint64): Mem.Address;
+begin
+  var Task: Mem.Address := ExecutionState.Active();
+  while Task <> Mem.NullAddress do
+    const Group: Mem.Address := Mem.LoadAddress(Task, Layout.TaskGroup);
+    if Dynamic(Group) and (Objects.ReadU32(Group, Layout.GroupSerial) = Token) then
+      return Group;
+    end if;
+
+    Task := Mem.LoadAddress(Group, Layout.GroupOwner);
+  end while;
+
+  Fail(Mem.Text('The task scope has ended or does not enclose this task'));
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+function Checked(Group: Mem.Address; Index: uint64): uint64;
+begin
+  if Index >= Mem.LoadU64(Group, Layout.GroupCount) then
+    Fail(Mem.Text('Invalid task handle'));
+  end if;
+
+  return Index;
+end function;
+
+@Rt.Routine
+function StateOf(Group: Mem.Address; Index: uint64): uint64;
+begin
+  const Items: Mem.Address := Table(Group);
+  if Objects.ReadField(Items, Index * cast 2 as uint64 + cast 1 as uint64) <> cast 0 as uint64 then
+    return cast 2 as uint64;
+  end if;
+
+  if Objects.ReadField(Items, Index * cast 2 as uint64) = cast 0 as uint64 then
+    return cast 3 as uint64;
+  end if;
+
+  return if Index < Mem.LoadU64(Group, Layout.GroupNextTask) then
+    cast 1 as uint64
+  elsif Mem.LoadU8(Group, Layout.GroupStopping) <> cast 0 as uint8 then
+    cast 3 as uint64
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+// Grow the table of Group so that it holds at least Count tasks.
+@Rt.Routine
+procedure Reserve(Group: Mem.Address; Count: uint64);
+begin
+  const Slot: Mem.Address := Mem.LoadAddress(Group, Layout.GroupCaptures);
+  const Items: Mem.Address := Mem.LoadAddress(Slot, cast 0 as uint64);
+  const Fields: uint64 := Mem.LoadU64(Items, Layout.ObjectLength);
+  if Count * cast 2 as uint64 <= Fields then
+    return;
+  end if;
+  const Wider: uint64 := Fields * cast 2 as uint64;
+  const Grown: Mem.Address := Objects.Allocate(
+    Layout.KindReferenceArray,
+    Wider,
+    Wider * Layout.WordSize
+  );
+  Mem.Copy(Objects.Fields(Grown), Objects.Fields(Items), Fields * Layout.WordSize);
+  Mem.Zero(
+    Addressing.At(Objects.Fields(Grown), Fields * Layout.WordSize),
+    Fields * Layout.WordSize
+  );
+  Mem.StoreAddress(Slot, cast 0 as uint64, Grown);
+end procedure;
+
+// Add Work to the scope with Token and return its task index. A stopping scope cancels it.
+@Rt.Routine
+public function Start(Token: uint64; Work: uint64): uint64;
+begin
+  const Group: Mem.Address := Find(Token);
+  const Index: uint64 := Mem.LoadU64(Group, Layout.GroupCount);
+  if Index >= Layout.TaskNoNode - cast 1 as uint64 then
+    Fail(Mem.Text('Too many tasks in one scope'));
+  end if;
+
+  Reserve(Group, Index + cast 1 as uint64);
+  if Mem.LoadU8(Group, Layout.GroupStopping) = cast 0 as uint8 then
+    Objects.WriteField(Table(Group), Index * cast 2 as uint64, Work);
+  end if;
+
+  Mem.StoreU64(Group, Layout.GroupCount, Index + cast 1 as uint64);
+  ExecutionState.Advance();
+  return Index;
+end function;
+
+// Return the state of task Index in the scope with Token.
+@Rt.Routine
+public function State(Token: uint64; Index: uint64): uint64;
+begin
+  const Group: Mem.Address := Find(Token);
+  return StateOf(Group, Checked(Group, Index));
+end function;
+
+// Return the outcome bits of finished task Index in the scope with Token.
+@Rt.Routine
+public function Outcome(Token: uint64; Index: uint64): uint64;
+begin
+  const Group: Mem.Address := Find(Token);
+  const Bits: uint64 := Objects.ReadField(
+    Table(Group),
+    Checked(Group, Index) * cast 2 as uint64 + cast 1 as uint64
+  );
+  if Bits = cast 0 as uint64 then
+    Fail(Mem.Text('The task has no outcome'));
+  end if;
+
+  return Bits;
+end function;
+
+// Return the running task with Index in Group, or NullAddress if it is not running.
+@Rt.Routine
+function RunningTask(Group: Mem.Address; Index: uint64): Mem.Address;
+begin
+  // The execution list includes both running and suspended tasks on every worker.
+  var Execution: Mem.Address := Mem.LoadAddress(ExecutionState.Root(), Layout.ExecutionNext);
+  while Execution <> Mem.NullAddress do
+    const Task: Mem.Address := Mem.AddressFromBits(
+      Mem.AddressBits(Execution) - Layout.TaskExecution
+    );
+    if (Mem.LoadAddress(Task, Layout.TaskGroup) = Group)
+      and (Mem.LoadU64(Task, Layout.TaskIndex) = Index)
+    then
+      return Task;
+    end if;
+
+    Execution := Mem.LoadAddress(Execution, Layout.ExecutionNext);
+  end while;
+
+  return Mem.NullAddress;
+end function;
+
+// Request cancellation of task Index in the scope with Token and return its state.
+// A pending task never starts. A running task sees the request at its next cancellation check.
+@Rt.Routine
+public function Cancel(Token: uint64; Index: uint64): uint64;
+begin
+  const Group: Mem.Address := Find(Token);
+  const Current: uint64 := StateOf(Group, Checked(Group, Index));
+  // A cancelled task can leave a blocked wait.
+  ExecutionState.Advance();
+  if Current = cast 0 as uint64 then
+    Objects.WriteField(Table(Group), Index * cast 2 as uint64, cast 0 as uint64);
+    return cast 3 as uint64;
+  end if;
+
+  if Current = cast 1 as uint64 then
+    const Task: Mem.Address := RunningTask(Group, Index);
+    if Task <> Mem.NullAddress then
+      const Flag: Mem.Address := Addressing.At(Task, Layout.TaskStopRequested);
+      Mem.StoreU8(Flag, cast 0 as uint64, cast 1 as uint8);
+      Mem.StoreAddress(
+        Addressing.At(Task, Layout.TaskCancellation),
+        Layout.CancelStopping,
+        Flag
+      );
+    end if;
+  end if;
+
+  return Current;
+end function;
+
+// Wait until task Index in the scope with Token stops and return its final state.
+// Cancellation of the waiting task unwinds it.
+@Rt.Routine
+public function Wait(Heap: Mem.Address; Token: uint64; Index: uint64): uint64;
+begin
+  while true do
+    const Group: Mem.Address := Find(Token);
+    const Current: uint64 := StateOf(Group, Checked(Group, Index));
+    if Current >= cast 2 as uint64 then
+      return Current;
+    end if;
+    const Waiter: Mem.Address := ExecutionState.Active();
+    if (Mem.LoadAddress(Waiter, Layout.TaskGroup) = Group)
+      and (Mem.LoadU64(Waiter, Layout.TaskIndex) = Index)
+    then
+      Fail(Mem.Text('A task cannot join itself'));
+    end if;
+
+    if ExecutionState.Cancelled() then
+      Process.Cancel(Heap);
+    end if;
+
+    if ExecutionState.TakeDeadlock() then
+      Fail(Mem.Text('Deadlock: every task waits in Send or Join'));
+    end if;
+
+    ExecutionState.Block();
+  end while;
+
+  return cast 3 as uint64;
+end function;
+
+end unit;
+

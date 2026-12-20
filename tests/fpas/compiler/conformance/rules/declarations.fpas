@@ -1,0 +1,261 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#language-rules)
+
+unit Tests.Fpas.Compiler.Conformance.Rules.Declarations;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
+
+@Test.Fact
+procedure CallbackBorrowsUntilReturn();
+begin
+  Harness.RunSource(
+    'program Probe; uses Std.Console as Console;' +
+    'type Res = record public Id: int64;' +
+    'release procedure Drop(Self: Res); begin Console.WriteLn(''drop''); end procedure; end record;' +
+    'procedure Invoke(Action: procedure()); begin Action(); end procedure;' +
+    'procedure Read(R: Res); begin const Call: procedure(Action: procedure()) := Invoke;' +
+    'Call(Action := procedure() begin Console.WriteLn(R.Id); end procedure); end procedure;' +
+    'begin using const R: Res := Res(Id := 42); Read(R);' +
+    'Invoke(procedure() begin Console.WriteLn(R.Id); end procedure); end; end program;',
+    0, '42'#10'42'#10'drop'#10, []
+  );
+end procedure;
+
+@Test.Fact
+procedure CallbackLifetimes();
+begin
+  Sample.Accept(
+    'procedure Invoke(Action: procedure()); begin Action(); end procedure;' +
+    'procedure Forward(Action: procedure()); begin Invoke(Action); end procedure;' +
+    'function Keep(Action: escaping procedure()): procedure(); begin return Action; end function;',
+    'using const R: Res := MakeRes(); Forward(procedure() begin discard R.Id; end procedure);' +
+    'const Later: procedure() := Keep(Proc); Later();'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'procedure Save(Action: escaping procedure()); begin null; end procedure;',
+  'const Call: procedure(Action: procedure()) := Save;',
+  'Initializer has a different type'
+)
+@Test.InlineData(
+  'procedure Store(Action: procedure()); begin const Copy: procedure() := Action; end procedure;',
+  'null;', 'Callback may escape'
+)
+@Test.InlineData(
+  'procedure Leak(Action: procedure()); begin const Later: procedure() := procedure() begin Action(); end procedure; end procedure;',
+  'null;', 'Callback may escape'
+)
+@Test.InlineData(
+  'procedure Save(Action: escaping procedure()); begin null; end procedure;',
+  'const Indirect: procedure(Action: escaping procedure()) := Save;' +
+  'using const R: Res := MakeRes(); Indirect(procedure() begin discard R.Id; end procedure);',
+  'Closures cannot capture resource bindings'
+)
+@Test.InlineData(
+  'function Leak(Action: procedure()): procedure(); begin return Action; end function;',
+  'null;', 'Callback may escape'
+)
+@Test.InlineData(
+  'procedure Save(Action: escaping procedure()); begin null; end procedure;' +
+  'procedure Leak(Action: procedure()); begin Save(Action); end procedure;',
+  'null;', 'Callback may escape'
+)
+@Test.InlineData(
+  'procedure Save(Action: escaping procedure()); begin null; end procedure;',
+  'using const R: Res := MakeRes(); Save(procedure() begin discard R.Id; end procedure);',
+  'Closures cannot capture resource bindings'
+)
+@Test.InlineData(
+  'procedure Invalid(Value: escaping int64); begin null; end procedure;',
+  'null;', 'escaping requires a callback parameter'
+)
+@Test.InlineData(
+  'function ReadId(Item: Res): int64; begin return Item.Id; end function;',
+  'using const A: array of Res := [MakeRes()]; const Later: function(): int64 := function(): int64 begin return ReadId(A[0]); end function;',
+  'Closures cannot capture resource bindings'
+)
+@Test.InlineData(
+  'procedure ReadAll(A: array of Res); begin null; end procedure;',
+  'using const A: array of Res := [MakeRes()]; ReadAll(A[0..0]);',
+  'FP3100: Cannot slice an array of owned elements'
+)
+@Test.InlineData(
+  'procedure Copy(A: array of Res); begin using const B: Res := A[0]; end procedure;',
+  'null;',
+  'FP3064'
+)
+@Test.InlineData(
+  'function Leak(A: array of Res): Res; begin return A[0]; end function;',
+  'null;',
+  'FP3064'
+)
+@Test.InlineData(
+  'type H = record public R: Res; end record; procedure Move(A: array of Res); begin discard H(R := A[0]); end procedure;',
+  'null;',
+  'FP3064'
+)
+@Test.InlineData(
+  'procedure ReadOne(X: Res); begin null; end procedure;',
+  'ReadOne([MakeRes()][0]);',
+  'FP3064'
+)
+@Test.InlineData(
+  'procedure Change(var A: array of Res; Item: Res); begin null; end procedure;',
+  'null;',
+  'A resource cannot be passed as a var parameter'
+)
+@Test.InlineData(
+  'function F of T(X: T): T; where T: int64; begin return X; end function;',
+  'null;',
+  'FP3027: Expected a constraint'
+)
+@Test.InlineData(
+  'library Lib ''demo'';',
+  'discard C.Callback(Fn);',
+  'FP3094: C.Callback needs an expected C function pointer type'
+)
+@Test.InlineData(
+  'function F of T(X: T): T; begin return F([X])[0]; end function;',
+  'discard F(1);',
+  'Generic routine instantiation depth limit exceeded'
+)
+@Test.InlineData(
+  'type G of T = record public V: T; end record;',
+  'const X: G of string := G(V := 1);',
+  'Field initializer has a different type'
+)
+@Test.InlineData(
+  'type H = record public R: Res; end record;',
+  'discard H(R := MakeRes()).R;',
+  'FP3064: Cannot copy an owned field from a resource'
+)
+@Test.InlineData('var A: Res := MakeRes();', 'null;', 'FP3066: Globals cannot hold resource values')
+@Test.InlineData(
+  'type H = record public R: Res; end record; function ReadId(Item: Res): int64; begin return Item.Id; end function;',
+  'using const Box: H := H(R := MakeRes()); const ReadLater: function(): int64 := function(): int64 begin return ReadId(Box.R); end function;',
+  'Closures cannot capture resource bindings'
+)
+@Test.InlineData(
+  'type H = record public R: Res; end record;',
+  'using const Box: H := H(R := MakeRes()); using const Copy: Res := Box.R;',
+  'FP3064: Cannot copy an owned field from a resource'
+)
+@Test.InlineData(
+  'type H = record public R: Res; end record; function Leak(Box: H): Res; begin return Box.R; end function;',
+  'null;',
+  'FP3064: Cannot copy an owned field from a resource'
+)
+@Test.InlineData(
+  'type H = record public R: Res; end record;',
+  'using const Box: H := H(R := MakeRes()); discard H(R := Box.R);',
+  'Cannot move a scoped or borrowed resource'
+)
+@Test.InlineData(
+  'function Bf(var V: int64): boolean; begin return V = 1; end function; procedure Q(var V: int64); requires Bf(var V); begin null; end procedure;',
+  'null;',
+  'var arguments are not allowed in a contract clause'
+)
+@Test.InlineData(
+  'function T1(): result of (int64, Bad); begin try Rs(); return Ok(1); end function;',
+  'null;',
+  'Function results must be used; write discard to ignore one'
+)
+@Test.InlineData(
+  'function T1(X: int64): int64; ensures X > 0; requires X > 0; begin return X; end function;',
+  'null;',
+  'requires clauses must precede ensures clauses'
+)
+@Test.InlineData(
+  'function F of T(X: T): T; begin return X.Unwrap(); end function;',
+  'discard F(1);',
+  'Unwrap needs an option or result'
+)
+@Test.InlineData(
+  'function F of T(X: T): T; begin return X[0]; end function;',
+  'discard F(1);',
+  'Only strings, arrays and dictionaries can be indexed'
+)
+@Test.InlineData(
+  'function F of T(X: T): T; begin return not X; end function;',
+  'discard F(''a'');',
+  'not requires a boolean or an integer'
+)
+@Test.InlineData(
+  'function F of T(X: T): string; begin return cast X as string; end function;',
+  'discard F(1);',
+  'A conversion needs a numeric value'
+)
+@Test.InlineData('procedure Q(Fn: int64); begin null; end procedure;', 'null;', 'Duplicate name Fn')
+@Test.InlineData(
+  'type E2 = enum A = 1.5; end enum;',
+  'null;',
+  'Expected an integer literal for the enum backing value'
+)
+@Test.InlineData('type E2 = enum A = 1; B = 1; end enum;', 'null;', 'Duplicate enum backing value')
+@Test.InlineData(
+  'type E2 = enum A = 9223372036854775807; B; end enum;',
+  'null;',
+  'Enum backing value out of range'
+)
+@Test.InlineData(
+  'type E2 = enum A(X: int64) = 1; B; end enum;',
+  'null;',
+  'An enum with payloads cannot specify backing values'
+)
+@Test.InlineData('type E2 = error A = ''''; end error;', 'null;', 'Error message cannot be empty')
+@Test.InlineData(
+  'type E2 = error A = ''a''#10; end error;',
+  'null;',
+  'Error message must be a single quoted string literal'
+)
+@Test.InlineData(
+  'type E2 = error A = 5; end error;',
+  'null;',
+  'Expected a string literal for the error message'
+)
+@Test.InlineData(
+  'type R2 = record public A: int64; procedure D1(); begin null; end procedure; end record;',
+  'null;',
+  'An instance method needs Self as its first parameter'
+)
+@Test.InlineData(
+  'type R2 = record public A: int64; procedure D1(Self: Rec); begin null; end procedure; end record;',
+  'null;',
+  'Self must have the enclosing record type'
+)
+@Test.InlineData(
+  'type R2 = record public A: int64; procedure D1(var Self: R2); begin null; end procedure; end record;',
+  'null;',
+  'Self cannot be a var parameter'
+)
+@Test.InlineData(
+  'type R2 = record public A: int64; release function D1(Self: R2): int64; begin return 1; end function; end record;',
+  'null;',
+  'A release method must be a procedure'
+)
+@Test.InlineData(
+  'type R2 = record public A: int64; release procedure D1 of T(Self: R2); begin null; end procedure; end record;',
+  'null;',
+  'Release procedures cannot declare type parameters'
+)
+@Test.InlineData(
+  'type R2 = record public A: int64; release procedure D1(Self: R2); begin null; end procedure; release procedure D2(Self: R2); begin null; end procedure; end record;',
+  'null;',
+  'A record can declare at most one release procedure'
+)
+@Test.InlineData(
+  'type R2 = record public A: int64; release procedure D1(Self: R2; X: int64); begin null; end procedure; end record;',
+  'null;',
+  'A release procedure takes only Self'
+)
+procedure RejectsDeclaration(Declarations: string; Statements: string; Message: string);
+begin
+  Sample.Reject(Declarations, Statements, Message);
+end procedure;
+
+end unit;
+

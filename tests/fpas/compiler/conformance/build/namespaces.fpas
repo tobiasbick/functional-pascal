@@ -1,0 +1,165 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Build.Namespaces;
+
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const MainSource: string := 'program App; uses Lib.Api as Api; uses Std.Console as Console; '
+  'begin Console.WriteLn(Api.Text()); end; end program;';
+
+// Write a library that claims Lib and a program that calls it.
+procedure WriteProjects(Folder: string);
+begin
+  discard Directory.CreateAll(Harness.Join(Folder, 'lib/inner')).Unwrap();
+  Harness.Write(
+    Folder, 'lib/api.fpas',
+    'unit Lib.Api; public function Text(): string; begin return ''ok''; end function; end unit;'
+  );
+  Harness.Write(
+    Folder, 'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Lib"],"exports":["Lib.Api"]}'
+  );
+  Harness.Write(Folder, 'main.fpas', MainSource);
+  Harness.Write(
+    Folder, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","output":"app.exe","references":["lib.fpasproj"]}'
+  );
+end procedure;
+
+@Test.Fact
+procedure CheckFindsAddedAndRemovedSources();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProjects(Work.Directory);
+  const Check: array of string := ['check', 'lib.fpasproj'];
+  discard Harness.Compiler(Work.Directory, Check, 0);
+
+  Harness.Write(Work.Directory, 'lib.fpas', 'unit Lib; const Value: int64 := Missing; end unit;');
+  const Sibling: Harness.Execution := Harness.Compiler(Work.Directory, Check, 1);
+  Harness.ExpectText(Sibling.Diagnostic, ['lib.fpas:1:', 'Missing']);
+  Assert.Equal(Sibling.Diagnostic, Harness.Compiler(Work.Directory, Check, 1).Diagnostic);
+
+  discard File.Delete(Harness.Join(Work.Directory, 'lib.fpas')).Unwrap();
+  discard Harness.Compiler(Work.Directory, Check, 0);
+
+  Harness.Write(
+    Work.Directory, 'lib/inner/extra.fpas',
+    'unit Lib.Inner.Extra; const Value: int64 := Missing; end unit;'
+  );
+  const Added: Harness.Execution := Harness.Compiler(Work.Directory, Check, 1);
+  Harness.ExpectText(Added.Diagnostic, ['extra.fpas:1:', 'Missing']);
+
+  discard File.Delete(Harness.Join(Work.Directory, 'lib/inner/extra.fpas')).Unwrap();
+  discard Harness.Compiler(Work.Directory, Check, 0);
+
+  discard File.Delete(Harness.Join(Work.Directory, 'lib/api.fpas')).Unwrap();
+  const Removed: Harness.Execution := Harness.Compiler(Work.Directory, Check, 1);
+  Harness.ExpectText(Removed.Diagnostic, ['Namespace Lib has no source files in ']);
+end procedure;
+
+@Test.Fact
+procedure BuildUsesAddedSourceWithoutManifestChange();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProjects(Work.Directory);
+  const Build: array of string := ['build', 'app.fpasproj'];
+  discard Harness.Compiler(Work.Directory, Build, 0);
+  Harness.Run(Work.Directory, 'app.exe', [], 0, 'ok'#10, []);
+
+  Harness.Write(
+    Work.Directory, 'lib/inner/words.fpas',
+    'unit Lib.Inner.Words; public const Reply: string := ''added''; end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'lib/api.fpas',
+    'unit Lib.Api; uses Lib.Inner.Words as Words; '
+    'public function Text(): string; begin return Words.Reply; end function; end unit;'
+  );
+  discard Harness.Compiler(Work.Directory, Build, 0);
+  Harness.Run(Work.Directory, 'app.exe', [], 0, 'added'#10, []);
+end procedure;
+
+@Test.Fact
+procedure UnexportedUnitIsInternalWithoutDeclaration();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProjects(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'lib/inner/words.fpas',
+    'unit Lib.Inner.Words; public const Reply: string := ''hidden''; end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program App; uses Lib.Inner.Words as Words; begin discard Words.Reply; end; end program;'
+  );
+  const Report: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'app.fpasproj'], 1);
+  Harness.ExpectText(Report.Diagnostic, ['Unit Lib.Inner.Words is internal to project lib']);
+end procedure;
+
+@Test.Fact
+procedure ProgramBelowNamespaceIsNotAUnit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProjects(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'lib/inner/demo.fpas',
+    'program Demo; begin discard Missing; end; end program;'
+  );
+  discard Harness.Compiler(Work.Directory, ['check', 'lib.fpasproj'], 0);
+  discard Harness.Compiler(Work.Directory, ['build', 'app.fpasproj'], 0);
+end procedure;
+
+@Test.Fact
+procedure SavedTestBuildIsStaleAfterSourceIsAdded();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Directory.Create(Harness.Join(Work.Directory, 'cases')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'cases/first.fpas',
+    'unit Cases.First; uses Std.Test as Test; @Test.Fact procedure Passes(); begin null; end procedure; end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"name":"suite","kind":"tests","namespaces":["Cases"]}'
+  );
+  discard Harness.Compiler(Work.Directory, ['test', 'suite.fpasproj'], 0);
+  discard Harness.Compiler(Work.Directory, ['test', '--no-build', 'suite.fpasproj'], 0);
+
+  Harness.Write(
+    Work.Directory, 'cases/second.fpas',
+    'unit Cases.Second; uses Std.Test as Test; @Test.Fact procedure AlsoPasses(); begin null; end procedure; end unit;'
+  );
+  const Stale: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--no-build', '--json', 'suite.fpasproj'], 1
+  );
+  Harness.ExpectText(Stale.Output, ['"code":"FP1301"', 'out of date: ']);
+  const Fresh: Harness.Execution := Harness.Compiler(Work.Directory, ['test', 'suite.fpasproj'], 0);
+  Assert.ContainsText('PASS Cases.Second.AlsoPasses', Fresh.Output);
+end procedure;
+
+@Test.Fact
+procedure RejectsNestedClaimOfAnotherProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteProjects(Work.Directory);
+  Harness.Write(Work.Directory, 'lib/inner/words.fpas', 'unit Lib.Inner.Words; end unit;');
+  Harness.Write(
+    Work.Directory, 'inner.fpasproj',
+    '{"version":1,"name":"inner","kind":"units","namespaces":["Lib.Inner"],"exports":["Lib.Inner.Words"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["lib.fpasproj","inner.fpasproj"]}'
+  );
+  const Report: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'app.fpasproj'], 1);
+  Harness.ExpectText(Report.Diagnostic, ['FP1201', ' overlaps ', 'Lib.Inner']);
+end procedure;
+
+end unit;
+

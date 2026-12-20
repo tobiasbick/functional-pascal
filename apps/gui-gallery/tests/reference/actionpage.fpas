@@ -1,0 +1,446 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.ActionPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.Reference.Actions.Native as Api;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
+begin
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure SetLabels(
+  Ui: Raw.Context;
+  Target: cpointer of cpointer of C.Char;
+  Names: array of string
+);
+begin
+  for I: int64 := 0 to Names.Length() - 1 do
+    C.Store(C.Offset(Target, I), Text(Ui, Names[I]));
+  end for;
+end procedure;
+
+procedure DrawIcon(
+  Ui: Raw.Context;
+  Glyph: cpointer of C.Char;
+  Points: float32;
+  Color: Raw.Color
+) external Cui name 'cui_icon';
+
+const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+const Muted: Raw.Color := Raw.Color(Red := 7, Green := 197, Blue := 29);
+
+// Keep the direct CUI choices across input frames.
+@C.Layout
+public type State = record
+  // Current Choice state.
+  public Choice: int32 := -1;
+  // Current Dial state.
+  public Dial: int32 := -1;
+  // Current Mode state.
+  public Mode: int32 := -1;
+  // Current Dark state.
+  public Dark: boolean := false;
+  // Current Deleted state.
+  public Deleted: boolean := false;
+  // Current Save state.
+  public Save: F.Status := F.Status.Idle;
+  // Current Bold state.
+  public Bold: boolean := true;
+  // Current Italic state.
+  public Italic: boolean := false;
+  // Current Underline state.
+  public Underline: boolean := false;
+  // Current Code state.
+  public Code: boolean := false;
+  // Current Left state.
+  public Left: boolean := true;
+  // Current Center state.
+  public Center: boolean := false;
+  // Current Right state.
+  public Right: boolean := false;
+  // Current Up state.
+  public Up: boolean := true;
+  // Current Heart state.
+  public Heart: boolean := false;
+  // Current Rocket state.
+  public Rocket: boolean := false;
+  // Current Smile state.
+  public Smile: boolean := false;
+end record;
+
+procedure MutedLabel(Ui: Raw.Context; Value: cpointer of C.Char) external Cui name 'cui_muted';
+
+procedure Split(Ui: Raw.Context; var S: State);
+begin
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(3);
+  using const Glyphs: C.Block of option of cpointer of C.Char := C.Allocate(3);
+  using const Options: C.Block of Api.SplitOptions := C.Allocate(1);
+  SetLabels(Ui, Labels.Address(), ['Save as draft', 'Save and publish', 'Schedule…']);
+  Glyphs.Store(0, Some(Text(Ui, Icons.FileText)));
+  Glyphs.Store(1, Some(Text(Ui, Icons.Send)));
+  Glyphs.Store(2, Some(Text(Ui, Icons.Clock)));
+  Options.Store(
+    0,
+    Api.SplitOptions(Icon := Some(Text(Ui, Icons.Save)), ItemIcons := Some(Glyphs.Address()))
+  );
+  const Index: int32 := Api.Split(Ui, Text(Ui, 'Save'), Labels.Address(), 3, Options.Address());
+  if Index >= 0 then
+    S.Choice := Index;
+  end if;
+
+  Options.Store(
+    0,
+    Api.SplitOptions(Icon := Some(Text(Ui, Icons.Download)), Variant := Nav.ButtonVariant.Outline)
+  );
+  discard Api.Split(Ui, Text(Ui, 'Export'), Labels.Address(), 3, Options.Address());
+  if S.Choice = 0 then
+    MutedLabel(Ui, Text(Ui, 'Saved'));
+  elsif S.Choice > 0 then
+    MutedLabel(Ui, Labels.Load((cast S.Choice as int64) - 1));
+  end if;
+end procedure;
+
+procedure Toggles(Ui: Raw.Context; var S: State);
+begin
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(4);
+  using const Glyphs: C.Block of option of cpointer of C.Char := C.Allocate(4);
+  using const Flags: C.Block of boolean := C.Allocate(4);
+  using const Options: C.Block of Api.ToggleOptions := C.Allocate(1);
+  SetLabels(Ui, Labels.Address(), ['Bold', 'Italic', 'Underline', 'Code']);
+  Glyphs.Store(0, Some(Text(Ui, Icons.Bold)));
+  Flags.Store(0, S.Bold);
+  Glyphs.Store(1, Some(Text(Ui, Icons.Italic)));
+  Flags.Store(1, S.Italic);
+  Glyphs.Store(2, Some(Text(Ui, Icons.Underline)));
+  Flags.Store(2, S.Underline);
+  Glyphs.Store(3, Some(Text(Ui, Icons.Code)));
+  Flags.Store(3, S.Code);
+  Options.Store(
+    0,
+    Api.ToggleOptions(Icons := Some(Glyphs.Address()), Exclusive := false, IconOnly := true)
+  );
+  discard Api.Toggle(
+    Ui,
+    Text(Ui, 'format'),
+    Labels.Address(),
+    4,
+    Flags.Address(),
+    Options.Address()
+  );
+  S.Bold := Flags.Load(0);
+  S.Italic := Flags.Load(1);
+  S.Underline := Flags.Load(2);
+  S.Code := Flags.Load(3);
+  SetLabels(Ui, Labels.Address(), ['Left', 'Center', 'Right']);
+  Glyphs.Store(0, Some(Text(Ui, Icons.AlignLeft)));
+  Flags.Store(0, S.Left);
+  Glyphs.Store(1, Some(Text(Ui, Icons.List)));
+  Flags.Store(1, S.Center);
+  Glyphs.Store(2, Some(Text(Ui, Icons.Menu)));
+  Flags.Store(2, S.Right);
+  Options.Store(
+    0,
+    Api.ToggleOptions(Icons := Some(Glyphs.Address()), Exclusive := true, IconOnly := false)
+  );
+  discard Api.Toggle(
+    Ui,
+    Text(Ui, 'align'),
+    Labels.Address(),
+    3,
+    Flags.Address(),
+    Options.Address()
+  );
+  S.Left := Flags.Load(0);
+  S.Center := Flags.Load(1);
+  S.Right := Flags.Load(2);
+end procedure;
+
+procedure Morph(Ui: Raw.Context; var S: State);
+begin
+  using const Delete: C.Block of Api.ConfirmOptions := C.Allocate(1);
+  using const Save: C.Block of Api.StatusOptions := C.Allocate(1);
+  Delete.Store(0, Api.ConfirmOptions(Icon := Some(Text(Ui, Icons.Trash))));
+  Save.Store(
+    0,
+    Api.StatusOptions(Icon := Some(Text(Ui, Icons.Save)), SuccessLabel := Some(Text(Ui, 'Saved')))
+  );
+  if Api.Confirm(Ui, Text(Ui, 'Delete project'), Delete.Address()) then
+    S.Deleted := true;
+  end if;
+
+  if Api.StatusButton(Ui, Text(Ui, 'Save changes'), S.Save, Save.Address()) then
+    S.Save := F.Status.Busy;
+  end if;
+
+  if S.Deleted then
+    MutedLabel(Ui, Text(Ui, 'Project deleted'));
+  end if;
+end procedure;
+
+procedure Pills(Ui: Raw.Context; var S: State);
+begin
+  using const Data: C.Block of Api.Reaction := C.Allocate(4);
+  Data.Store(
+    0, Api.Reaction(
+      Icon := Text(Ui, Icons.ThumbsUp), Active := S.Up, Count := if S.Up then
+        12
+      else
+        11
+      end if
+    )
+  );
+  Data.Store(
+    1, Api.Reaction(
+      Icon := Text(Ui, Icons.Heart), Active := S.Heart, Count := if S.Heart then
+        5
+      else
+        4
+      end if
+    )
+  );
+  Data.Store(
+    2, Api.Reaction(
+      Icon := Text(Ui, Icons.Rocket), Active := S.Rocket, Count := if S.Rocket then
+        8
+      else
+        7
+      end if
+    )
+  );
+  Data.Store(
+    3, Api.Reaction(
+      Icon := Text(Ui, Icons.Smile), Active := S.Smile, Count := if S.Smile then
+        3
+      else
+        2
+      end if
+    )
+  );
+  discard Api.Reactions(Ui, Text(Ui, 'reactions'), Data.Address(), 4);
+  S.Up := Data.Load(0).Active;
+  S.Heart := Data.Load(1).Active;
+  S.Rocket := Data.Load(2).Active;
+  S.Smile := Data.Load(3).Active;
+end procedure;
+
+procedure Account(Ui: Raw.Context);
+begin
+  using const Options: C.Block of Api.UserOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Api.UserOptions(
+      Detail := Some(Text(Ui, 'maya@fieldwork.studio')),
+      Status := Some(Text(Ui, 'online'))
+    )
+  );
+  if Api.BeginUser(Ui, Text(Ui, 'Maya Okafor'), Options.Address()) then
+    using const Item: C.Block of Native.MenuItemOptions := C.Allocate(1);
+    Item.Store(
+      0,
+      Native.MenuItemOptions(
+        Icon := Some(Text(Ui, Icons.User)),
+        Shortcut := Some(Text(Ui, 'Ctrl P'))
+      )
+    );
+    discard Native.MenuItem(Ui, Text(Ui, 'Profile'), Item.Address());
+    Item.Store(0, Native.MenuItemOptions(Icon := Some(Text(Ui, Icons.CreditCard))));
+    discard Native.MenuItem(Ui, Text(Ui, 'Billing'), Item.Address());
+    Item.Store(
+      0,
+      Native.MenuItemOptions(
+        Icon := Some(Text(Ui, Icons.Settings)),
+        Shortcut := Some(Text(Ui, 'Ctrl ,'))
+      )
+    );
+    discard Native.MenuItem(Ui, Text(Ui, 'Settings'), Item.Address());
+    Native.MenuSeparator(Ui);
+    Item.Store(0, Native.MenuItemOptions(Icon := Some(Text(Ui, Icons.LogOut))));
+    discard Native.MenuItem(Ui, Text(Ui, 'Log out'), Item.Address());
+    Api.EndUser(Ui);
+  end if;
+end procedure;
+
+procedure Tasks(Ui: Raw.Context);
+begin
+  using const Left: C.Block of Api.Swipe := C.Allocate(1);
+  using const Right: C.Block of Api.Swipe := C.Allocate(2);
+  using const Style: C.Block of Native.TextOptions := C.Allocate(1);
+  using const Toast: C.Block of Native.ToastOptions := C.Allocate(1);
+  Left.Store(
+    0,
+    Api.Swipe(Icon := Text(Ui, Icons.Check), Label := Text(Ui, 'Done'), Tone := F.Tone.Success)
+  );
+  Right.Store(
+    0,
+    Api.Swipe(Icon := Text(Ui, Icons.Archive), Label := Text(Ui, 'Archive'), Tone := F.Tone.Info)
+  );
+  Right.Store(
+    1,
+    Api.Swipe(Icon := Text(Ui, Icons.Trash), Label := Text(Ui, 'Delete'), Tone := F.Tone.Danger)
+  );
+  Card(Ui, Raw.CardOptions(Padding := 6.0, Gap := 6.0));
+  for Title: string in [
+    'Review the design tokens',
+    'Reply to Jonas about the release',
+    'Book the offsite venue'
+  ] do
+    Raw.PushId(Ui, Text(Ui, Title));
+    Api.BeginSwipe(Ui, Text(Ui, 'row'), Left.Address(), 1, Right.Address(), 2);
+    DrawIcon(Ui, Text(Ui, Icons.Circle), 16.0, Muted);
+    Style.Store(0, Native.TextOptions(Width := Fill, NoWrap := true));
+    Native.Text(Ui, Text(Ui, Title), Style.Address());
+    Style.Store(0, Native.TextOptions(Points := 12.0, Color := Muted));
+    Native.Text(Ui, Text(Ui, 'Today'), Style.Address());
+    const Index: int32 := Api.EndSwipe(Ui);
+    if Index >= 0 then
+      Toast.Store(
+        0, Native.ToastOptions(
+          Tone := if Index = 101 then
+            4
+          else
+            2
+          end if
+        )
+      );
+      discard Native.Toast(
+        Ui, Text(
+          Ui, if Index = 0 then
+            'Marked as done'
+          elsif Index = 100 then
+            'Archived'
+          else
+            'Deleted'
+          end if
+        ), Toast.Address()
+      );
+    end if;
+
+    Raw.PopId(Ui);
+  end for;
+
+  Raw.EndCard(Ui);
+end procedure;
+
+procedure Dial(Ui: Raw.Context; var S: State);
+begin
+  using const Data: C.Block of Api.Speed := C.Allocate(3);
+  Data.Store(0, Api.Speed(Icon := Text(Ui, Icons.FileText), Label := Text(Ui, 'New note')));
+  Data.Store(1, Api.Speed(Icon := Text(Ui, Icons.Image), Label := Text(Ui, 'Upload image')));
+  Data.Store(2, Api.Speed(Icon := Text(Ui, Icons.Mic), Label := Text(Ui, 'Record memo')));
+  using const Options: C.Block of Api.DialOptions := C.Allocate(1);
+  Options.Store(0, Api.DialOptions(Tooltip := Some(Text(Ui, 'Create'))));
+  const Index: int32 := Api.Dial(Ui, Text(Ui, 'dial'), Data.Address(), 3, Options.Address());
+  if Index >= 0 then
+    S.Dial := Index;
+  end if;
+
+  if S.Dial >= 0 then
+    MutedLabel(Ui, Data.Load(cast S.Dial as int64).Label);
+  end if;
+end procedure;
+
+// Render page_actions on Ui and retain its direct CUI state in S.
+public procedure Draw(Ui: Raw.Context; var S: State);
+begin
+  const Row: Raw.BoxOptions := Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Wrap := true);
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Actions'), 2);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Split button', 'A main action with related actions one click away.');
+  Box(Ui, Row);
+  Split(Ui, var S);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Toggle group', 'Independent toggles for toolbars, or exclusive like radio buttons.');
+  Box(Ui, Row);
+  Toggles(Ui, var S);
+  Raw.EndBox(Ui);
+  Section(
+    Ui,
+    'Morphing buttons',
+    'Confirm before destroying, and show the result of work in place.'
+  );
+  Box(Ui, Row);
+  Morph(Ui, var S);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Reactions', 'Counts roll when they change.');
+  Pills(Ui, var S);
+  Section(Ui, 'Theme', 'A compact switcher and a single toggle that morphs between sun and moon.');
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 16.0, Wrap := true));
+  using const Mode: C.Block of int32 := C.Allocate(1);
+  Mode.Store(0, S.Mode);
+  if Api.Switcher(Ui, Mode.Address(), true) and (Mode.Load(0) <> 2) then
+    S.Dark := Mode.Load(0) = 1;
+  end if;
+
+  S.Mode := Mode.Load(0);
+  if Api.Theme(Ui) then
+    S.Dark := not S.Dark;
+    // The gallery binds both controls to the same appearance.
+    S.Mode := if S.Dark then
+      1
+    else
+      0
+    end if;
+  end if;
+
+  Raw.EndBox(Ui);
+  Section(Ui, 'User menu', 'Account trigger for sidebars and headers.');
+  Box(Ui, Raw.BoxOptions(Width := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 260.0)));
+  Account(Ui);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Swipe actions', 'Drag a row sideways or swipe with two fingers.');
+  Tasks(Ui);
+  Section(Ui, 'Speed dial', 'A floating action button that fans out related actions.');
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 16.0,
+      Align := Layout.Alignment.Center,
+      Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 80.0)
+    )
+  );
+  Dial(Ui, var S);
+  Raw.EndBox(Ui);
+end procedure;
+
+end unit;
+

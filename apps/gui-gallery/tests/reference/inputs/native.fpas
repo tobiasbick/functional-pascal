@@ -1,0 +1,312 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Inputs.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// Layout of cui_input_opts. Text pointers live until the frame ends.
+@C.Layout
+public type FieldOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Caption above the editor.
+  public Label: option of cpointer of C.Char := None;
+  // Empty editor hint.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Leading glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Help text below the editor.
+  public Hint: option of cpointer of C.Char := None;
+  // Error text below the editor.
+  public Validation: option of cpointer of C.Char := None;
+  // Mask a password.
+  public Password: boolean := false;
+  // Suppress input.
+  public Disabled: boolean := false;
+  // Show a clear action.
+  public Clearable: boolean := false;
+  // Focus on creation.
+  public AutoFocus: boolean := false;
+  // Prevent edits.
+  public ReadOnly: boolean := false;
+  // Control size.
+  public Size: Nav.Size := Nav.Size.Medium;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Text area height in points.
+  public Height: float32 := 0.0;
+  // Leading text.
+  public Prefix: option of cpointer of C.Char := None;
+  // Trailing text.
+  public Suffix: option of cpointer of C.Char := None;
+end record;
+
+// Layout of cui_tag_opts.
+@C.Layout
+public type TagOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Field caption.
+  public Label: option of cpointer of C.Char := None;
+  // Empty input hint.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Optional tag limit.
+  public MaxTags: int32 := 0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Layout of cui_select_opts.
+@C.Layout
+public type SelectOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Trigger caption.
+  public Label: option of cpointer of C.Char := None;
+  // Unselected hint.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Optional native glyph array.
+  public Icons: option of cpointer of cpointer of C.Char := None;
+  // Allow filtering.
+  public Searchable: boolean := false;
+  // Suppress interaction.
+  public Disabled: boolean := false;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Layout of cui_date_opts.
+@C.Layout
+public type DateOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Field caption.
+  public Label: option of cpointer of C.Char := None;
+  // Empty date hint.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Layout of cui_number_opts.
+@C.Layout
+public type NumberOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Field caption.
+  public Label: option of cpointer of C.Char := None;
+  // Increment size.
+  public Step: float64 := 0.0;
+  // Display precision.
+  public Decimals: int32 := 0;
+  // Suppress interaction.
+  public Disabled: boolean := false;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+  // Unit text.
+  public Suffix: option of cpointer of C.Char := None;
+end record;
+
+// Edit the comma-separated Buffer within Capacity bytes. Return true on change.
+public function Tags(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Buffer: cpointer of C.Char;
+  Capacity: C.Size;
+  Options: cpointer of TagOptions
+): boolean external Cui name 'cui_tag_input_ex';
+
+// Update Code in a buffer of at least Count + 1 bytes. Return true on completion.
+public function CodeInput(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Code: cpointer of C.Char;
+  Count: int32
+): boolean external Cui name 'cui_otp_input';
+
+// Draw the native meter and return the CUI score.
+public function Strength(
+  Ui: Raw.Context;
+  Value: cpointer of C.Char
+): int32 external Cui name 'cui_password_strength';
+
+// Return true when the selected index changes.
+public function SelectItem(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of cpointer of C.Char;
+  Count: int32;
+  var Index: int32;
+  Options: cpointer of SelectOptions
+): boolean external Cui name 'cui_select_ex';
+
+// Return true when the user selects a new day.
+public function DatePicker(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Value: Inputs.Date;
+  Options: cpointer of DateOptions
+): boolean external Cui name 'cui_date_picker_ex';
+
+// Return true when the user selects a different color.
+public function ColorPicker(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Value: Inputs.Color
+): boolean external Cui name 'cui_color_picker';
+
+// Return true for a changed value within the supplied bounds.
+public function NumberInput(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Value: float64;
+  Minimum: float64;
+  Maximum: float64;
+  Options: cpointer of NumberOptions
+): boolean external Cui name 'cui_number_ex';
+
+// Native InlineOptions layout.
+@C.Layout
+public type InlineOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Native Font field.
+  public Font: Nav.Font := Nav.Font.Body;
+  // Native Points field.
+  public Points: float32 := 0.0;
+  // Native Placeholder field.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Native ScrubOptions layout.
+@C.Layout
+public type ScrubOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Native Step field.
+  public Step: float32 := 0.0;
+  // Native Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Native Suffix field.
+  public Suffix: option of cpointer of C.Char := None;
+  // Native Icon field.
+  public Icon: option of cpointer of C.Char := None;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Native MoneyOptions layout.
+@C.Layout
+public type MoneyOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Native Label field.
+  public Label: option of cpointer of C.Char := None;
+  // Native Symbol field.
+  public Symbol: option of cpointer of C.Char := None;
+  // Native Code field.
+  public Code: option of cpointer of C.Char := None;
+  // Native Decimals field.
+  public Decimals: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Native Hint field.
+  public Hint: option of cpointer of C.Char := None;
+end record;
+
+// Native RecorderOptions layout.
+@C.Layout
+public type RecorderOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Native Placeholder field.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Native EmojiOptions layout.
+@C.Layout
+public type EmojiOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Native Height field.
+  public Height: float32 := 0.0;
+  // Native Points field.
+  public Points: float32 := 0.0;
+  // Native Recent field.
+  public Recent: option of cpointer of C.Char := None;
+  // Native Capacity field.
+  public Capacity: C.Size;
+  // Native Tone field.
+  public Tone: option of cpointer of int32 := None;
+  // Native Placeholder field.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Native EmptyText field.
+  public EmptyText: option of cpointer of C.Char := None;
+  // Native Hint field.
+  public Hint: option of cpointer of C.Char := None;
+  // Native Groups field.
+  public Groups: option of cpointer of cpointer of C.Char := None;
+  // Native NoSearch field.
+  public NoSearch: boolean := false;
+  // Native NoPreview field.
+  public NoPreview: boolean := false;
+  // Native NoTone field.
+  public NoTone: boolean := false;
+end record;
+
+// Return the edit flags after drawing Buffer of Capacity bytes under Id in Ui with Options.
+public function InlineEdit(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Buffer: cpointer of C.Char;
+  Capacity: C.Size;
+  Options: cpointer of InlineOptions
+): int32 external Cui name 'cui_inline_edit_ex';
+
+// Return whether Caption changed Value in Ui between Minimum and Maximum using Options.
+public function Scrub(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  var Value: float32;
+  Minimum: float32;
+  Maximum: float32;
+  Options: cpointer of ScrubOptions
+): boolean external Cui name 'cui_scrub_ex';
+
+// Return whether Id changed Value in Ui using Options.
+public function Money(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Value: float64;
+  Options: cpointer of MoneyOptions
+): boolean external Cui name 'cui_money_input_ex';
+
+// Return whether Id recorded a new Value in Ui with Options.
+public function RecordKey(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Value: Inputs.Combo;
+  Options: cpointer of RecorderOptions
+): boolean external Cui name 'cui_shortcut_recorder_ex';
+
+// Return the frame-owned emoji chosen in Ui at Id with Options, or None.
+public function Emoji(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Options: cpointer of EmojiOptions
+): option of cpointer of C.Char external Cui name 'cui_emoji_picker_ex';
+
+end unit;
+

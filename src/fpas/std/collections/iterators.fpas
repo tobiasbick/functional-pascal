@@ -1,0 +1,212 @@
+// [Documentation](../../../../docs/pascal/std/collections/iterators.md)
+
+unit Std.Collections.Iterators;
+
+// The native compiler adds the typed payload after the key. Zero selects the
+// bootstrap reader, which carries its state in an immutable closure.
+type CursorState = record
+  public LayoutKey: int64 := 0;
+end record;
+
+function StoreCursorState of S(Value: S): CursorState;
+begin
+  discard Value;
+  return CursorState();
+end function;
+
+function LoadCursorState of S(Storage: CursorState): S;
+begin
+  discard Storage;
+  panic('Cursor state type mismatch');
+end function;
+
+// Values that a for in loop and generic code read as a sequence of T.
+public type Iterable of T = constraint
+  // Return a cursor over a snapshot of this value, starting at its first item.
+  function Iterate(Self: Iterable of T): Cursor of T;
+end constraint;
+
+// One immutable step in a linked traversal, shared by lists and their cursor copies.
+public type Link of T = record
+  // Value at this step.
+  public Item: T;
+  // Remaining chain.
+  public Next: option of Link of T;
+end record;
+
+// A cursor over values of type T.
+// Copy a cursor to save its position and snapshot.
+public type Cursor of T = record is Iterable of T
+  Storage: CursorState := CursorState();
+  Read: option of function(var Source: Cursor of T): option of T := None;
+  Step: option of function(var At: int64): option of T := None;
+  Position: int64 := 0;
+  Head: option of Link of T := None;
+  Done: boolean := false;
+
+  // Return a copy of this cursor at its current position.
+  public function Iterate(Self: Cursor of T): Cursor of T;
+  begin
+    return Self;
+  end function;
+
+  // Read an existing chain without materializing its contents.
+  public static function Linked(First: option of Link of T): Cursor of T;
+  begin
+    return Cursor(Head := First);
+  end function;
+
+  // Keep the position in the cursor so copies advance independently with one shared reader.
+  public static function Positioned(
+    Initial: int64;
+    Advance: escaping function(var At: int64): option of T
+  ): Cursor of T;
+  begin
+    return Cursor(Step := Some(Advance), Position := Initial);
+  end function;
+
+  // Start with Initial state of type S. ReadNext advances the state and returns a T or None.
+  public static function Start of S(
+    Initial: S;
+    ReadNext: escaping function(var State: S): option of T
+  ): Cursor of T;
+  begin
+    const Packed: CursorState := StoreCursorState(Initial);
+    if Packed.LayoutKey = 0 then
+      return Cursor(Read := Some(Cursor.Bind(Initial, ReadNext)));
+    end if;
+
+    return Cursor(
+      Storage := Packed,
+      Read := Some(
+        function(var Source: Cursor of T): option of T begin
+          var State: S := LoadCursorState(Source.Storage);
+          const Item: option of T := ReadNext(var State);
+          if Item is Some(_) then
+            Source.Storage := StoreCursorState(State);
+          end if;
+
+          return Item;
+        end function
+      )
+    );
+  end function;
+
+  static function Bind of S(
+    Initial: S;
+    ReadNext: escaping function(var State: S): option of T
+  ): function(var Source: Cursor of T): option of T;
+  begin
+    return function(var Source: Cursor of T): option of T begin
+      var State: S := Initial;
+      const Item: option of T := ReadNext(var State);
+      if Item is Some(_) then
+        Source.Read := Some(Cursor.Bind(State, ReadNext));
+      end if;
+
+      return Item;
+    end function;
+  end function;
+
+  // Advance Source and return its next T. None marks the end of the sequence.
+  public static function Next(var Source: Cursor of T): option of T;
+  begin
+    if Source.Done then
+      return None;
+    end if;
+
+    const Item: option of T := case Source.Step of
+      when Some(const Advance: function(var At: int64): option of T): Advance(var Source.Position);
+      when None: case Source.Read of
+        when Some(const Reader: function(
+          var Current: Cursor of T
+        ): option of T): Reader(var Source);
+        when None: Cursor.AdvanceLink(var Source);
+      end case;
+    end case;
+    if Item is None then
+      Source.Done := true;
+    end if;
+
+    return Item;
+  end function;
+
+  static function AdvanceLink(var Source: Cursor of T): option of T;
+  begin
+    case Source.Head of
+      when Some(const Node: Link of T):
+        Source.Head := Node.Next;
+        return Some(Node.Item);
+      when None:
+        return None;
+    end case;
+  end function;
+
+  // Map a snapshot, preserving the position of an indexed reader.
+  public function Mapped of U(
+    Self: Cursor of T;
+    Transform: escaping function(Item: T): U
+  ): Cursor of U;
+  begin
+    case Self.Step of
+      when Some(const Advance: function(var At: int64): option of T):
+        if not Self.Done then
+          return Cursor.Positioned(
+            Self.Position, function(var At: int64): option of U begin
+              const Item: T := try Advance(var At);
+              return Some(Transform(Item));
+            end function
+          );
+        end if;
+      when None:
+        null;
+    end case;
+
+    return Cursor.Start(
+      Self, function(var Pending: Cursor of T): option of U begin
+        const Item: T := try Cursor.Next(var Pending);
+        return Some(Transform(Item));
+      end function
+    );
+  end function;
+end record;
+
+// Read Count elements of type T by zero-based index with ReadAt.
+// Call ReadAt only when the cursor advances to an element.
+public function Indexed of T(Count: int64; ReadAt: escaping function(Index: int64): T): Cursor of T;
+requires Count >= 0;
+begin
+  return Cursor.Positioned(
+    0, function(var Index: int64): option of T begin
+      if Index >= Count then
+        return None;
+      end if;
+
+      const Item: T := ReadAt(Index);
+      Index := Index + 1;
+      return Some(Item);
+    end function
+  );
+end function;
+
+// Read the elements of type T in an array snapshot in index order.
+public function FromArray of T(Items: array of T): Cursor of T;
+begin
+  return Indexed(
+    Items.Length(), function(Index: int64): T begin
+      return Items[Index];
+    end function
+  );
+end function;
+
+// Read a copy of Source. Transform each T it yields to U.
+public function Map of (T, U)(
+  Source: Cursor of T;
+  Transform: escaping function(Item: T): U
+): Cursor of U;
+begin
+  return Source.Mapped(Transform);
+end function;
+
+end unit;
+

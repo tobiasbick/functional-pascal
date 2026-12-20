@@ -1,0 +1,299 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#allocation)
+
+unit Native.Runtime.Heap.Pages;
+
+uses Native.Runtime.Heap.LargeObjects as LargeObjects;
+uses Native.Runtime.Heap.PageDir as PageDir;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Size-class page header layout (384 bytes, 64 KiB aligned):
+//   0: PageNext, 8: PagePrev, 16: PageClass, 24: PageSlotSize, 32: PageCapacity,
+//   40: PageBump, 48: PageFreeHead, 56: PageLiveCount, 64: PageLiveBytes,
+//   72: head of worker allocations, 80: last worker allocation,
+//   96..223: PageAllocBitmap (16 x uint64),
+//   352: PageFreshZeroed, 360: PageOwner, 368: PageClaimBytes, 376: PageSlotInverse,
+//   384..65535: object slots (up to 1,018 slots for the 64-byte class).
+// Small objects have Bytes <= 4096 across 16 size classes.
+
+@Rt.Routine
+function SlotSizeForClass(ClassId: uint64): uint64;
+begin
+  if ClassId < cast 5 as uint64 then
+    return cast 64 as uint64 + (ClassId shl cast 4 as uint64);
+  elsif ClassId = cast 5 as uint64 then
+    return cast 160 as uint64;
+  elsif ClassId = cast 6 as uint64 then
+    return cast 192 as uint64;
+  elsif ClassId = cast 7 as uint64 then
+    return cast 256 as uint64;
+  elsif ClassId = cast 8 as uint64 then
+    return cast 320 as uint64;
+  elsif ClassId = cast 9 as uint64 then
+    return cast 384 as uint64;
+  elsif ClassId = cast 10 as uint64 then
+    return cast 512 as uint64;
+  elsif ClassId = cast 11 as uint64 then
+    return cast 768 as uint64;
+  elsif ClassId = cast 12 as uint64 then
+    return cast 1024 as uint64;
+  elsif ClassId = cast 13 as uint64 then
+    return cast 1536 as uint64;
+  elsif ClassId = cast 14 as uint64 then
+    return cast 2048 as uint64;
+  end if;
+
+  return cast 4096 as uint64;
+end function;
+
+// Return the size class for an object of Bytes, which must not exceed 4,096.
+@Rt.Routine
+public function ClassFor(Bytes: uint64): uint64;
+begin
+  if Bytes <= cast 128 as uint64 then
+    return if Bytes <= cast 64 as uint64 then
+      cast 0 as uint64
+    else
+      (Bytes - cast 49 as uint64) shr cast 4 as uint64
+    end if;
+  elsif Bytes <= cast 320 as uint64 then
+    return if Bytes <= cast 160 as uint64 then
+      cast 5 as uint64
+    elsif Bytes <= cast 192 as uint64 then
+      cast 6 as uint64
+    elsif Bytes <= cast 256 as uint64 then
+      cast 7 as uint64
+    else
+      cast 8 as uint64
+    end if;
+  elsif Bytes <= cast 1024 as uint64 then
+    return if Bytes <= cast 384 as uint64 then
+      cast 9 as uint64
+    elsif Bytes <= cast 512 as uint64 then
+      cast 10 as uint64
+    elsif Bytes <= cast 768 as uint64 then
+      cast 11 as uint64
+    else
+      cast 12 as uint64
+    end if;
+  elsif Bytes <= cast 2048 as uint64 then
+    return if Bytes <= cast 1536 as uint64 then
+      cast 13 as uint64
+    else
+      cast 14 as uint64
+    end if;
+  end if;
+
+  return cast 15 as uint64;
+end function;
+
+// Return the slot number of the object at ObjectAddress in Page.
+@Rt.Routine
+public function SlotOf(Page: Mem.Address; ObjectAddress: Mem.Address): uint64;
+begin
+  const Offset: uint64 := Mem.AddressBits(ObjectAddress) - Mem.AddressBits(Page) -
+    cast 384 as uint64;
+  return (Offset * Mem.LoadU64(Page, cast 376 as uint64)) shr cast 32 as uint64;
+end function;
+
+// Return Heap's page allocator, allocating and storing it lazily on first use.
+@Rt.Routine
+public function EnsureAllocator(Heap: Mem.Address): Mem.Address;
+begin
+  var Allocator: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapObjects);
+  if Allocator <> Mem.NullAddress then
+    return Allocator;
+  end if;
+
+  const AllocSize: uint64 := cast 448 as uint64;
+  Allocator := Mem.Allocate(AllocSize);
+  if Allocator = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Zero(Allocator, AllocSize);
+  Mem.StoreAddress(Heap, Layout.HeapObjects, Allocator);
+  return Allocator;
+end function;
+
+// Return the head of the large-object list in Allocator.
+@Rt.Routine
+public function LargeHead(Allocator: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Allocator, cast 256 as uint64);
+end function;
+
+// Update the head of the large-object list in Allocator.
+@Rt.Routine
+public procedure SetLargeHead(Allocator: Mem.Address; Head: Mem.Address);
+begin
+  Mem.StoreAddress(Allocator, cast 256 as uint64, Head);
+end procedure;
+
+// Return a partial page of ClassId in Allocator, or the null address on allocation failure.
+@Rt.Routine
+public function PartialPage(Allocator: Mem.Address; ClassId: uint64): Mem.Address;
+begin
+  const Head: uint64 := ClassId shl cast 3 as uint64;
+  const Partial: Mem.Address := Mem.LoadAddress(Allocator, Head);
+  if Partial <> Mem.NullAddress then
+    return Partial;
+  end if;
+  const PageDataOffset: uint64 := cast 384 as uint64;
+  var Page: Mem.Address := PageDir.PopCachedPage(Allocator);
+  var FreshZeroed: boolean := false;
+  if Page = Mem.NullAddress then
+    Page := PageDir.AllocatePage();
+    if Page = Mem.NullAddress then
+      return Mem.NullAddress;
+    end if;
+
+    FreshZeroed := PageDir.FreshPagesZeroed();
+  end if;
+
+  if not PageDir.Add(Allocator, Page) then
+    PageDir.ReleasePage(Allocator, Page);
+    return Mem.NullAddress;
+  end if;
+
+  if not FreshZeroed then
+    Mem.Zero(Page, PageDataOffset);
+  end if;
+
+  const SlotSize: uint64 := SlotSizeForClass(ClassId);
+  const Capacity: uint64 := (cast 65536 as uint64 - PageDataOffset) div SlotSize;
+  Mem.StoreU64(Page, cast 16 as uint64, ClassId);
+  Mem.StoreU64(Page, cast 24 as uint64, SlotSize);
+  Mem.StoreU64(Page, cast 32 as uint64, Capacity);
+  // Multiplying an object offset by this rounded-up 32-bit fraction yields its slot number.
+  Mem.StoreU64(Page, cast 376 as uint64, cast 4294967296 as uint64 div SlotSize + cast 1 as uint64);
+  Mem.StoreU64(Page, cast 48 as uint64, cast 65535 as uint64);
+  if FreshZeroed then
+    Mem.StoreU64(Page, cast 352 as uint64, cast 1 as uint64);
+  end if;
+
+  PageDir.LinkPage(Allocator, Head, Page);
+  return Page;
+end function;
+
+// Take a zeroed slot of Bytes from Page, or return the null address if Page is full.
+// A null Allocator leaves a worker's page on the owned list until handoff.
+@Rt.Routine
+public function TakeSlot(Allocator: Mem.Address; Page: Mem.Address; Bytes: uint64): Mem.Address;
+begin
+  const Capacity: uint64 := Mem.LoadU64(Page, cast 32 as uint64);
+  const Bump: uint64 := Mem.LoadU64(Page, cast 40 as uint64);
+  const Fresh: boolean := Bump < Capacity;
+  const Slot: uint64 := if Fresh then
+    Bump
+  else
+    Mem.LoadU64(Page, cast 48 as uint64)
+  end if;
+  if Slot = cast 65535 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  const SlotSize: uint64 := Mem.LoadU64(Page, cast 24 as uint64);
+  const Block: Mem.Address := Mem.AddressFromBits(
+    Mem.AddressBits(Page) + cast 384 as uint64 + Slot * SlotSize
+  );
+  if Fresh then
+    Mem.StoreU64(Page, cast 40 as uint64, Bump + cast 1 as uint64);
+  else
+    Mem.StoreU64(Page, cast 48 as uint64, Mem.LoadU64(Block, Layout.ObjectAux));
+  end if;
+
+  const WordOffset: uint64 := cast 96 as uint64 + ((Slot shr cast 6 as uint64) shl
+    cast 3 as uint64);
+  const Bit: uint64 := cast 1 as uint64 shl (Slot and cast 63 as uint64);
+  Mem.StoreU64(Page, WordOffset, Mem.LoadU64(Page, WordOffset) or Bit);
+  const NewLive: uint64 := Mem.LoadU64(Page, cast 56 as uint64) + cast 1 as uint64;
+  Mem.StoreU64(Page, cast 56 as uint64, NewLive);
+  Mem.StoreU64(Page, cast 64 as uint64, Mem.LoadU64(Page, cast 64 as uint64) + Bytes);
+  if (NewLive = Capacity) and (Allocator <> Mem.NullAddress) then
+    const Partial: uint64 := Mem.LoadU64(Page, cast 16 as uint64) shl cast 3 as uint64;
+    PageDir.UnlinkPage(Allocator, Partial, Page);
+    PageDir.LinkPage(Allocator, cast 128 as uint64 + Partial, Page);
+  end if;
+
+  if not Fresh or (Mem.LoadU64(Page, cast 352 as uint64) = cast 0 as uint64) then
+    Mem.Zero(Block, Bytes);
+  end if;
+
+  return Block;
+end function;
+
+// Return a dead Block of Bytes to its size class in Allocator. Workers have released their pages.
+@Rt.Routine
+public procedure ReleaseSmall(Allocator: Mem.Address; Block: Mem.Address; Bytes: uint64);
+begin
+  const Page: Mem.Address := Mem.AddressFromBits(
+    Mem.AddressBits(Block) and cast $ffffffffffff0000 as uint64
+  );
+  const Slot: uint64 := SlotOf(Page, Block);
+  const Used: uint64 := Mem.LoadU64(Page, cast 56 as uint64);
+  const Partial: uint64 := Mem.LoadU64(Page, cast 16 as uint64) shl cast 3 as uint64;
+  if Used = cast 1 as uint64 then
+    PageDir.UnlinkPage(Allocator, Partial, Page);
+    PageDir.Remove(Allocator, Page);
+    PageDir.ReleasePage(Allocator, Page);
+    return;
+  end if;
+
+  if Used = Mem.LoadU64(Page, cast 32 as uint64) then
+    PageDir.UnlinkPage(Allocator, cast 128 as uint64 + Partial, Page);
+    PageDir.LinkPage(Allocator, Partial, Page);
+  end if;
+
+  const Offset: uint64 := cast 96 as uint64 + ((Slot shr cast 6 as uint64) shl cast 3 as uint64);
+  const Bit: uint64 := cast 1 as uint64 shl (Slot and cast 63 as uint64);
+  Mem.StoreU64(Page, Offset, Mem.LoadU64(Page, Offset) and not Bit);
+  Mem.StoreU64(Page, cast 56 as uint64, Used - cast 1 as uint64);
+  Mem.StoreU64(Page, cast 64 as uint64, Mem.LoadU64(Page, cast 64 as uint64) - Bytes);
+  Mem.StoreU64(Block, Layout.ObjectAux, Mem.LoadU64(Page, cast 48 as uint64));
+  Mem.StoreU64(Page, cast 48 as uint64, Slot);
+end procedure;
+
+@Rt.Routine
+procedure FreePageList(Head: Mem.Address);
+begin
+  var Page: Mem.Address := Head;
+  while Page <> Mem.NullAddress do
+    const Next: Mem.Address := Mem.LoadAddress(Page, cast 0 as uint64);
+    PageDir.FreePage(Page);
+    Page := Next;
+  end while;
+end procedure;
+
+// Release all size-class pages, cached pages, large objects, and the allocator state.
+@Rt.Routine
+public procedure DisposeAllocator(Heap: Mem.Address);
+begin
+  const Allocator: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapObjects);
+  if Allocator = Mem.NullAddress then
+    return;
+  end if;
+
+  var ClassId: uint64 := cast 0 as uint64;
+  while ClassId < cast 16 as uint64 do
+    const PartialOffset: uint64 := ClassId shl cast 3 as uint64;
+    FreePageList(Mem.LoadAddress(Allocator, PartialOffset));
+    FreePageList(Mem.LoadAddress(Allocator, cast 128 as uint64 + PartialOffset));
+    ClassId := ClassId + cast 1 as uint64;
+  end while;
+
+  var Large: Mem.Address := LargeHead(Allocator);
+  while Large <> Mem.NullAddress do
+    const Next: Mem.Address := LargeObjects.Next(Large);
+    LargeObjects.Release(Large);
+    Large := Next;
+  end while;
+
+  PageDir.DisposeDirectory(Allocator);
+  Mem.Free(Allocator);
+  Mem.StoreAddress(Heap, Layout.HeapObjects, Mem.NullAddress);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,302 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects.Sites;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// What a source position can call. The types can contain type parameters.
+public type Action = enum
+  // Call the routine SymbolId with the type arguments Items.
+  Invoke(SymbolId: int64; Items: array of Model.TypeSubstitution);
+  // Use the routine SymbolId as a value of the callable type TypeId.
+  Reference(SymbolId: int64; TypeId: int64; Items: array of Model.TypeSubstitution);
+  // Call the method Name of a value of the type Receiver through a constraint.
+  Method(Receiver: int64; Name: string);
+  // Iterate a value of the type Collection.
+  Iterate(Collection: int64);
+  // Create a value of the type TypeId that owns resources.
+  Own(TypeId: int64);
+  // Evaluate the default of the omitted field FieldId.
+  Default(FieldId: int64; Items: array of Model.TypeSubstitution);
+  // Call a value of the callable type Signature.
+  Dispatch(Signature: int64);
+end enum;
+
+// An action in the declaration Owner.
+public type Site = record
+  public Owner: int64;
+  public UnitId: int64;
+  // Start of the enclosing contract clause, or -1.
+  public ContractAt: int64;
+  public Act: Action;
+end record;
+
+// The sites of a workspace.
+public type Bodies = record
+  // Sites that no type parameter affects.
+  public Plain: ArrayList.Buffer of Site := ArrayList.Empty();
+  // Sites in each generic routine, method, or field default.
+  public Generic: Maps.Table of (int64, ArrayList.Buffer of Site) := Maps.Empty(Maps.HashInt64);
+  // Enclosing generic declaration of each nested routine and closure.
+  public Roots: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+end record;
+
+// The declaration and the contract clause that enclose a syntax node.
+type Place = record
+  public Owner: int64;
+  public Root: int64;
+  public ContractAt: int64;
+end record;
+
+// Return the type parameters that the declaration SymbolId and its enclosing type declare.
+public function Formals(State: Model.WorkspaceSemantics; SymbolId: int64): array of int64;
+begin
+  const Entry: Model.Symbol := Model.SymbolAt(State, SymbolId);
+  var Declared: array of int64 := [];
+  if (Entry.Kind in [Model.SymbolKind.Method, Model.SymbolKind.RecordField])
+    and (Entry.EnclosingSymbol >= 0)
+  then
+    Declared := Model.SymbolAt(State, Entry.EnclosingSymbol).TypeParameters;
+  end if;
+  var Found: array of int64 := [];
+  for Id: int64 in Declared + Entry.TypeParameters do
+    Found := Found + [Model.SymbolAt(State, Id).TypeId];
+  end for;
+
+  return Found;
+end function;
+
+// Return the generic declaration that encloses SymbolId, or -2 when no generic declaration does.
+public function RootOf(Found: Bodies; SymbolId: int64): int64;
+begin
+  return case Maps.TryGet(Found.Roots, SymbolId) of
+    when Some(const Root: int64): Root;
+    when None: -2;
+  end case;
+end function;
+
+procedure Add(var Found: Bodies; At: Place; UnitId: int64; Act: Action);
+begin
+  const Item: Site := Site(
+    Owner := At.Owner, UnitId := UnitId,
+    ContractAt := At.ContractAt, Act := Act
+  );
+  if At.Root < 0 then
+    ArrayList.Append(var Found.Plain, Item);
+    return;
+  end if;
+  var Items: ArrayList.Buffer of Site := case Maps.TryGet(Found.Generic, At.Root) of
+    when Some(const Earlier: ArrayList.Buffer of Site): Earlier;
+    when None: ArrayList.Empty();
+  end case;
+  ArrayList.Append(var Items, Item);
+  Maps.Set(var Found.Generic, At.Root, Items);
+end procedure;
+
+// Return the place inside the declaration or contract clause at node Id. Parallel holds the bindings
+// of the parallel blocks in the unit.
+function Enter(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Parallel: dict of int64 to boolean;
+  Outer: Place;
+  Id: int64;
+  Node: Nodes.Node;
+  var Found: Bodies
+): Place;
+begin
+  if Node.Tag in [Nodes.Kind.Precondition, Nodes.Kind.Postcondition] then
+    return Outer with
+      ContractAt := Model.NodeAt(UnitData, Node.LastChild).StartByte;
+    end with;
+  end if;
+
+  const SymbolId: int64 := Model.DeclarationAt(UnitData, Id);
+  if (SymbolId < 0) or ((Node.Tag = Nodes.Kind.ConstStmt)
+    and not (SymbolId in Parallel))
+  then
+    return Outer;
+  end if;
+  const Root: int64 := if Outer.Root >= 0 then
+    Outer.Root
+  elsif Formals(State, SymbolId).Length() > 0 then
+    SymbolId
+  else
+    -1
+  end if;
+  if Root >= 0 then
+    Maps.Set(var Found.Roots, SymbolId, Root);
+  end if;
+
+  return Place(Owner := SymbolId, Root := Root, ContractAt := -1);
+end function;
+
+// Record the defaults of the fields that the construction Node of the record Info omits.
+procedure AddDefaults(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  At: Place;
+  Node: Nodes.Node;
+  Info: Model.Expression;
+  var Found: Bodies
+);
+begin
+  const Entry: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+  var Given: array of string := [];
+  var Child: int64 := Model.NodeAt(UnitData, Node.FirstChild).NextSibling;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    Given := Given + [Item.Name];
+    Child := Item.NextSibling;
+  end while;
+
+  for Name: string in Entry.Members do
+    const Member: Model.Symbol := Model.SymbolAt(State, Entry.Members[Name]);
+    if (Member.Kind = Model.SymbolKind.RecordField) and not (Name in Given) then
+      Add(
+        var Found,
+        At,
+        UnitData.UnitId,
+        Action.Default(Member.Id, Info.Substitutions)
+      );
+    end if;
+  end for;
+end procedure;
+
+procedure AddCall(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  At: Place;
+  Node: Nodes.Node;
+  Info: Model.Expression;
+  var Found: Bodies
+);
+begin
+  if (At.Root >= 0) or Ownership.Owns(State, Info.TypeId) then
+    Add(var Found, At, UnitData.UnitId, Action.Own(Info.TypeId));
+  end if;
+
+  if Info.SymbolId < 0 then
+    return;
+  end if;
+  const Target: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+  if Target.Kind = Model.SymbolKind.TypeName then
+    if Model.ExpressionAt(UnitData, Node.FirstChild).TypeValue then
+      AddDefaults(State, UnitData, At, Node, Info, var Found);
+    end if;
+  elsif Target.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.Method] then
+    if (Target.EnclosingSymbol >= 0) and (Types.Read(
+      State.TypeTable,
+      Model.SymbolAt(State, Target.EnclosingSymbol).TypeId
+    ).Tag = Types.Kind.ConstraintValue)
+    then
+      const Receiver: int64 := Model.ExpressionAt(UnitData, Node.FirstChild).ReceiverType;
+      Add(var Found, At, UnitData.UnitId, Action.Method(Receiver, Target.Name));
+    elsif (At.Root >= 0) or (Info.Substitutions.Length() > 0) then
+      Add(var Found, At, UnitData.UnitId, Action.Invoke(Target.Id, Info.Substitutions));
+    end if;
+  end if;
+end procedure;
+
+// Record the sites below Id and return its next sibling. Called marks the callee of a call.
+function Walk(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Parallel: dict of int64 to boolean;
+  Outer: Place;
+  Id: int64;
+  Called: boolean;
+  var Found: Bodies
+): int64;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if (Node.Tag = Nodes.Kind.Literal) or Nodes.IsType(Node.Tag) then
+    return Node.NextSibling;
+  end if;
+  const At: Place := if (Node.Tag in [
+    Nodes.Kind.Precondition, Nodes.Kind.Postcondition, Nodes.Kind.Routine, Nodes.Kind.Method,
+    Nodes.Kind.Closure, Nodes.Kind.Field, Nodes.Kind.ConstDecl, Nodes.Kind.VarDecl
+  ]) or ((Node.Tag = Nodes.Kind.ConstStmt) and (Parallel.Length() > 0))
+  then
+    Enter(State, UnitData, Parallel, Outer, Id, Node, var Found)
+  else
+    Outer
+  end if;
+  if Node.Tag = Nodes.Kind.Closure then
+    if At.Root >= 0 then
+      const TypeId: int64 := Model.SymbolAt(State, At.Owner).TypeId;
+      Add(var Found, At, UnitData.UnitId, Action.Reference(At.Owner, TypeId, []));
+    end if;
+  elsif Node.Tag = Nodes.Kind.Call then
+    AddCall(State, UnitData, At, Node, Model.ExpressionAt(UnitData, Id), var Found);
+  elsif not Called and (Node.Tag in [Nodes.Kind.Name, Nodes.Kind.Member]) then
+    const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+    if (Info.SymbolId >= 0) and ((At.Root >= 0)
+      or (Info.Substitutions.Length() > 0))
+      and (Model.SymbolAt(State, Info.SymbolId).Kind in [
+      Model.SymbolKind.Routine,
+      Model.SymbolKind.Method
+    ])
+    then
+      Add(
+        var Found,
+        At,
+        UnitData.UnitId,
+        Action.Reference(Info.SymbolId, Info.TypeId, Info.Substitutions)
+      );
+    end if;
+  end if;
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    if (Node.Tag = Nodes.Kind.ForStmt) and (Child <> Node.LastChild) then
+      const Collection: int64 := Model.ExpressionAt(UnitData, Child).TypeId;
+      if Types.Read(State.TypeTable, Collection).Tag in [
+        Types.Kind.TypeParameter,
+        Types.Kind.Instance
+      ]
+      then
+        Add(var Found, At, UnitData.UnitId, Action.Iterate(Collection));
+      end if;
+    end if;
+    const IsCallee: boolean := (Node.Tag = Nodes.Kind.Call) and (Child = Node.FirstChild);
+    Child := Walk(State, UnitData, Parallel, At, Child, IsCallee, var Found);
+  end while;
+
+  return Node.NextSibling;
+end function;
+
+// Collect the sites of each unit in State.
+public function Collect(State: Model.WorkspaceSemantics): Bodies;
+begin
+  var Found: Bodies := Bodies();
+  for UnitData: Model.UnitSemantics in State.Units do
+    Inputs.OnPulse();
+    var Parallel: dict of int64 to boolean := [:];
+    for Group: array of int64 in UnitData.ParallelGroups do
+      for Id: int64 in Group do
+        Parallel[Id] := true;
+      end for;
+    end for;
+    const Top: Place := Place(Owner := UnitData.HeaderSymbol, Root := -1, ContractAt := -1);
+    discard Walk(State, UnitData, Parallel, Top, UnitData.Source.Root, false, var Found);
+    for Use: Model.IndirectCall in UnitData.IndirectCalls do
+      const Root: int64 := RootOf(Found, Use.Owner);
+      if Root >= 0 then
+        const At: Place := Place(Owner := Use.Owner, Root := Root, ContractAt := Use.ContractAt);
+        Add(var Found, At, UnitData.UnitId, Action.Dispatch(Use.Signature));
+      end if;
+    end for;
+  end for;
+
+  return Found;
+end function;
+
+end unit;
+

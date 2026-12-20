@@ -1,0 +1,127 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Zone;
+
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function DynamicZone(
+  Output: Mem.Address
+): uint32 external Kernel32 name 'GetDynamicTimeZoneInformation';
+
+@Rt.Routine
+function ZoneForYear(
+  Year: uint16;
+  Zone: Mem.Address;
+  Output: Mem.Address
+): int32 external Kernel32 name 'GetTimeZoneInformationForYear';
+
+@Rt.Routine
+function ToSystem(
+  Input: Mem.Address;
+  Output: Mem.Address
+): int32 external Kernel32 name 'FileTimeToSystemTime';
+
+@Rt.Routine
+function FromSystem(
+  Input: Mem.Address;
+  Output: Mem.Address
+): int32 external Kernel32 name 'SystemTimeToFileTime';
+
+@Rt.Routine
+function LocalTime(
+  Zone: Mem.Address;
+  Utc: Mem.Address;
+  Local: Mem.Address
+): int32 external Kernel32 name 'SystemTimeToTzSpecificLocalTimeEx';
+
+@Rt.Routine
+function Signed32(Base: Mem.Address; Offset: uint64): int64;
+begin
+  const Value: int64 := cast Objects.ReadU32(Base, Offset) as int64;
+  if Value >= 2147483648 then
+    return Value - 4294967296;
+  end if;
+
+  return Value;
+end function;
+
+@Rt.Routine
+function Pack(Offset: int64): uint64;
+begin
+  return cast (Offset + 86400) as uint64;
+end function;
+
+@Rt.Routine
+function Read(SecondsSince1601: uint64; Call: Mem.Address): boolean;
+begin
+  if SecondsSince1601 >= cast 265046774400 as uint64 then
+    return false;
+  end if;
+  const FileTime: Mem.Address := Mem.Stack(8);
+  const Utc: Mem.Address := Mem.Stack(16);
+  const Local: Mem.Address := Mem.Stack(16);
+  const Dynamic: Mem.Address := Mem.Stack(432);
+  const Annual: Mem.Address := Mem.Stack(176);
+  const Scale: uint64 := cast 10000000 as uint64;
+  Mem.StoreU64(FileTime, cast 0 as uint64, SecondsSince1601 * Scale);
+  if (ToSystem(FileTime, Utc) = cast 0 as int32)
+    or (DynamicZone(Dynamic) = cast 4294967295 as uint32)
+    or (LocalTime(Dynamic, Utc, Local) = cast 0 as int32)
+    or (FromSystem(Local, FileTime) = cast 0 as int32)
+  then
+    return false;
+  end if;
+
+  const Year: uint16 := cast ((cast Mem.LoadU8(Local, cast 0 as uint64) as uint64) +
+    (cast Mem.LoadU8(Local, cast 1 as uint64) as uint64) * cast 256 as uint64) as uint16;
+  if ZoneForYear(Year, Dynamic, Annual) = cast 0 as int32 then
+    return false;
+  end if;
+  const Actual: int64 := cast (Mem.LoadU64(FileTime, cast 0 as uint64) div Scale) as int64 -
+    cast SecondsSince1601 as int64;
+  const Bias: int64 := Signed32(Annual, cast 0 as uint64);
+  const Standard: int64 := - (Bias + Signed32(Annual, cast 84 as uint64)) * 60;
+  const Seasonal: int64 := - (Bias + Signed32(Annual, cast 168 as uint64)) * 60;
+  if (Actual <= -86400) or (Actual >= 86400) or (Standard <= -86400) or (Standard >= 86400)
+    or (Seasonal <= -86400) or (Seasonal >= 86400)
+  then
+    return false;
+  end if;
+  const Daylight: uint64 := if (Actual = Seasonal) and (Actual <> Standard) then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  // Three signed offsets in 18-bit fields and a daylight flag.
+  const Packed: uint64 := Pack(Actual) or (Pack(Standard) shl cast 18 as uint64)
+    or (Pack(Seasonal) shl cast 36 as uint64) or (Daylight shl cast 54 as uint64);
+  Mem.StoreU64(Call, Layout.HostCallReply + Layout.HostReplyPayload, Packed);
+  return true;
+end function;
+#endif
+// Read the Windows system zone at the passed whole second since 1601.
+@Rt.Routine
+public procedure Lookup(Call: Mem.Address; Values: Mem.Address);
+begin
+#if target.os = 'windows'
+  if Read(Mem.LoadU64(Values, cast 0 as uint64), Call) then
+    return;
+  end if;
+#endif
+  Mem.StoreU64(
+    Call, Layout.HostCallReply,
+    Layout.HostStatusIoError or (cast 4 as uint64 shl cast 32 as uint64)
+  );
+end procedure;
+
+end unit;
+

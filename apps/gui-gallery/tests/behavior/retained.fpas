@@ -1,0 +1,174 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Behavior.Retained;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Feedback as Status;
+uses Std.Ui.Mvu as Mvu;
+
+uses App.Host as AppHost;
+uses App.State as Model;
+uses App.View as Scene;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Steps as Steps;
+
+type Input = Gui.Input;
+
+type Frame = Host.Presentation;
+
+function Tags(var Driver: Gui.Driver): boolean;
+begin
+  const Initial: Frame := Steps.Open(var Driver, 2);
+  // The tag entry ends one field gap above the verification label.
+  const Code: Gui.Bounds := Gui.Find(Initial.Shot, 'otp').Unwrap().Area;
+  const Focus: Frame := Steps.Tap(var Driver, Initial, Input.MoveTo(Code.X + 375.0, Code.Y - 62.0));
+  const Added: Frame := Steps.Send(var Driver, Focus, [Input.EnterText('Café,')]);
+  Assert.IsTrue(Strings.EndsWith(Added.After.Fields.Topics, 'Café'));
+  const Draft: Frame := Steps.Send(var Driver, Added, [Input.EnterText('東京')]);
+  Assert.Equal(Added.After.Fields.Topics, Draft.After.Fields.Topics);
+  const Enter: Frame := Steps.Key(var Driver, Draft, 2);
+  Assert.IsTrue(Strings.EndsWith(Enter.After.Fields.Topics, '東京'));
+  const Remove: Frame := Steps.Key(var Driver, Enter, 4);
+  Assert.Equal(Added.After.Fields.Topics, Remove.After.Fields.Topics);
+  Assert.Equal(Initial.After.Fields.Code, Remove.After.Fields.Code);
+  return true;
+end function;
+
+@Test.Fact
+procedure TagDraftCommitsAtCommaOrEnter();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Tags));
+end procedure;
+
+function NumberField(var Driver: Gui.Driver): boolean;
+begin
+  const Initial: Frame := Steps.Open(var Driver, 2);
+  const Visible: Frame := Steps.Reveal(var Driver, Initial, 'qty');
+  const Focus: Frame := Steps.Tap(var Driver, Visible, Steps.Move(Visible, 'qty', 0.3, 0.5));
+  const EndKey: Frame := Steps.Key(var Driver, Focus, 12);
+  const Clear: Frame := Steps.Key(var Driver, EndKey, 4);
+  const NanText: Frame := Steps.Send(var Driver, Clear, [Input.EnterText('nan')]);
+  const Enter: Frame := Steps.Key(var Driver, NanText, 2);
+  Assert.Equal(3.0, Enter.After.Fields.Seats);
+  Assert.Empty(NanText.Shot.Messages);
+  Assert.Empty(Enter.Shot.Messages);
+  return true;
+end function;
+
+@Test.Fact
+procedure SeatsRejectNonfiniteText();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, NumberField));
+end procedure;
+
+function Confirm(var Driver: Gui.Driver): boolean;
+begin
+  const Initial: Frame := Steps.Open(var Driver, 9);
+  const Armed: Frame := Steps.Click(var Driver, Initial, 'delete');
+  const Away: Frame := Steps.Click(var Driver, Armed, 'page-0');
+  const Other: Frame := Steps.Send(var Driver, Away, []);
+  const Back: Frame := Steps.Click(var Driver, Other, 'page-9');
+  const Visible: Frame := Steps.Send(var Driver, Back, []);
+  const First: Frame := Steps.Click(var Driver, Visible, 'delete');
+  Assert.Empty(First.Shot.Messages);
+  Assert.IsFalse(First.After.Actions.Deleted);
+  const Again: Frame := Steps.Click(var Driver, First, 'delete');
+  Assert.IsTrue(Again.After.Actions.Deleted);
+  return true;
+end function;
+
+@Test.Fact
+procedure LeavingActionsDisarmsDelete();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Confirm));
+end procedure;
+
+function Hold(var Driver: Gui.Driver): boolean;
+begin
+  const Initial: Frame := Steps.Open(var Driver, 9);
+  const Saving: Frame := Steps.Click(var Driver, Initial, 'saving');
+  const Done: Model.State := AppHost.Dispatch(
+    Saving.After,
+    Scene.Subscribe(Saving.After).Timers[0].Tick
+  ).Model;
+  const Success: Frame := Host.Present(var Driver, Done, []);
+  const Retry: Frame := Steps.Tap(var Driver, Success, Steps.Move(Initial, 'saving', 0.5, 0.5));
+  Assert.Equal(Status.Status.Success, Retry.After.Actions.SavePhase);
+  Assert.Empty(Retry.Shot.Messages);
+  Assert.Equal('saved', Scene.Subscribe(Retry.After).Timers[0].Id);
+  return true;
+end function;
+
+@Test.Fact
+procedure SuccessRejectsActivationUntilReset();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Hold));
+end procedure;
+
+function Drawer(var Driver: Gui.Driver): boolean;
+begin
+  const Initial: Frame := Steps.Open(var Driver, 0);
+  const Trigger: Frame := Steps.Click(var Driver, Initial, 'components');
+  const Opened: Frame := Steps.Send(var Driver, Trigger, []);
+  Assert.IsTrue(Opened.After.Drawer);
+  // A click on the visible part of Invite must dismiss the drawer without activating Invite.
+  const Outside: Frame := Steps.Tap(var Driver, Opened, Steps.Move(Initial, 'invite', 0.5, 0.5));
+  Assert.Equal(0, Outside.After.Page);
+  Assert.IsFalse(Outside.After.Drawer);
+  const Idle: Frame := Steps.Send(var Driver, Outside, []);
+  Assert.IsTrue(Gui.Find(Idle.Shot, 'drawer/page-0') is Error(_));
+  Assert.Equal(Model.Overlay.Closed, Idle.After.Overlay);
+  return true;
+end function;
+
+@Test.Fact
+procedure DrawerConsumesOutsideClick();
+begin
+  Assert.IsTrue(Gui.Run(740.0, 820.0, Drawer));
+end procedure;
+
+procedure CheckTop(Transition: Model.Transition);
+begin
+  Assert.Equal(1, Transition.Commands.Length());
+  const Request: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(
+    Mvu.HostAction.Scroll(Mvu.ScrollRequest.To('main', 0.0))
+  );
+  case Transition.Commands[0] of
+    when Mvu.Command.Host(const Actual: Mvu.HostRequest of boolean):
+      Assert.Equal(Request, Actual);
+    when Mvu.Command.Start(_, _), Mvu.Command.StartStream(_, _), Mvu.Command.Cancel(_):
+      panic('Expected a host request');
+  end case;
+end procedure;
+
+function ResetScroll(var Driver: Gui.Driver): boolean;
+begin
+  const Initial: Frame := Steps.Open(var Driver, 1);
+  Assert.IsTrue(Gui.Find(Initial.Shot, 'Primary') is Ok(_));
+  const Bottom: Frame := Steps.Bottom(var Driver, Initial);
+  Assert.IsTrue(Gui.Find(Bottom.Shot, 'Primary') is Error(_));
+  const Selected: Frame := Steps.Click(var Driver, Bottom, 'page-1');
+  Assert.Equal([Model.Message.SelectPage(1)], Selected.Shot.Messages);
+  // Gui.Step returns messages and leaves execution of host commands to the application.
+  const Reselect: Model.Transition := AppHost.Dispatch(Bottom.After, Selected.Shot.Messages[0]);
+  CheckTop(Reselect);
+  const Other: Frame := Steps.Click(var Driver, Selected, 'page-0');
+  const Overview: Frame := Steps.Send(var Driver, Other, []);
+  const Back: Frame := Steps.Click(var Driver, Overview, 'page-1');
+  Assert.Equal([Model.Message.SelectPage(1)], Back.Shot.Messages);
+  const Restore: Model.Transition := AppHost.Dispatch(Overview.After, Back.Shot.Messages[0]);
+  CheckTop(Restore);
+  return true;
+end function;
+
+@Test.Fact
+procedure ReselectAndReturnRequestTheTop();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 820.0, ResetScroll));
+end procedure;
+
+end unit;
+

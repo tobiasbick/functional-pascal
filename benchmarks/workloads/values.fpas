@@ -1,0 +1,195 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#collection-values)
+
+program BenchValues;
+
+uses Std.Collections.ArrayView as Views;
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+const Size: int64 := 256;
+const Width: int64 := 16;
+const Writes: int64 := 16;
+
+function Key(Round: int64; Step: int64): int64;
+begin
+  return (Round * 31 + Step * 17) mod Size;
+end function;
+
+function Arrays(Source: array of int64; Mode: string; Rounds: int64; Count: int64): int64;
+begin
+  var Sum: int64 := 0;
+  for Round: int64 := 1 to Rounds do
+    var Items: array of int64 := Source;
+    if Mode = 'array-copy' then
+      Items := Source[0..Size - 1];
+    end if;
+    var History: array of array of int64 := [];
+    for Step: int64 := 1 to Count do
+      if Mode = 'array-history' then
+        History := History + [Items];
+      end if;
+      const At: int64 := Key(Round, Step);
+      Items[At] := Round + Step;
+      Sum := Sum + Items[At];
+    end for;
+
+    for Step: int64 := 1 to History.Length() do
+      Sum := Sum + History[Step - 1][Key(Round, Step)];
+    end for;
+
+    Sum := Sum + Items[Key(Round, Count)];
+  end for;
+
+  return Sum;
+end function;
+
+function Dictionaries(Mode: string; Rounds: int64; Count: int64): int64;
+begin
+  var Source: dict of int64 to int64 := [:];
+  for I: int64 := 0 to Size - 1 do
+    Source[I] := I;
+  end for;
+  var Sum: int64 := 0;
+  for Round: int64 := 1 to Rounds do
+    var Items: dict of int64 to int64 := Source;
+    if Mode = 'dict-copy' then
+      Items := [:];
+      for K: int64 in Source do
+        Items[K] := Source[K];
+      end for;
+    end if;
+    var History: array of dict of int64 to int64 := [];
+    for Step: int64 := 1 to Count do
+      if Mode = 'dict-history' then
+        History := History + [Items];
+      end if;
+      const At: int64 := Key(Round, Step);
+      Items[At] := Round + Step;
+      Sum := Sum + Items[At];
+    end for;
+
+    for Step: int64 := 1 to History.Length() do
+      Sum := Sum + History[Step - 1][Key(Round, Step)];
+    end for;
+
+    Sum := Sum + Items[Key(Round, Count)];
+  end for;
+
+  return Sum;
+end function;
+
+// A persistent two-level table for dense keys. Return a new root and one changed page.
+function Replace(Pages: array of array of int64; At: int64; Number: int64): array of array of int64;
+begin
+  var Updated: array of array of int64 := Pages;
+  Updated[At div Width][At mod Width] := Number;
+  return Updated;
+end function;
+
+function Read(Pages: array of array of int64; At: int64): int64;
+begin
+  return Pages[At div Width][At mod Width];
+end function;
+
+function Paged(Source: array of int64; Mode: string; Rounds: int64; Count: int64): int64;
+begin
+  var Root: array of array of int64 := [];
+  for I: int64 := 0 to Size div Width - 1 do
+    Root := Root + [Source[I * Width..(I + 1) * Width - 1]];
+  end for;
+  var Sum: int64 := 0;
+  for Round: int64 := 1 to Rounds do
+    var Items: array of array of int64 := Root;
+    var History: array of array of array of int64 := [];
+    for Step: int64 := 1 to Count do
+      if Mode = 'pages-history' then
+        History := History + [Items];
+      end if;
+      const At: int64 := Key(Round, Step);
+      Items := Replace(Items, At, Round + Step);
+      Sum := Sum + Read(Items, At);
+    end for;
+
+    for Step: int64 := 1 to History.Length() do
+      Sum := Sum + Read(History[Step - 1], Key(Round, Step));
+    end for;
+
+    Sum := Sum + Read(Items, Key(Round, Count));
+  end for;
+
+  return Sum;
+end function;
+
+function Scan(Items: array of int64; Mode: string; Rounds: int64): int64;
+begin
+  var Sum: int64 := 0;
+  for Round: int64 := 1 to Rounds do
+    const First: int64 := Round mod 128;
+    const Last: int64 := First + 127;
+    case Mode of
+      when 'range-index':
+        for I: int64 := First to Last do
+          Sum := Sum + Items[I];
+        end for;
+      when 'slice-loop':
+        for N: int64 in Items[First..Last] do
+          Sum := Sum + N;
+        end for;
+      when 'slice-copy':
+        const Part: array of int64 := Items[First..Last];
+        for N: int64 in Part do
+          Sum := Sum + N;
+        end for;
+      when 'view-get':
+        const Window: Views.View of int64 := Views.View.Slice(Items, First, 128);
+        for I: int64 := 0 to 127 do
+          Sum := Sum + Window.Get(I);
+        end for;
+      when 'view-loop':
+        for N: int64 in Views.View.Slice(Items, First, 128) do
+          Sum := Sum + N;
+        end for;
+      else
+        panic('Unknown values workload');
+    end case;
+  end for;
+
+  return Sum;
+end function;
+
+function Run(Mode: string; Rounds: int64): int64;
+begin
+  const Source: array of int64 := array.Generate(
+    Size, function(I: int64): int64 begin
+      return I;
+    end function
+  );
+  const Count: int64 := case Mode of
+    when 'array-assign', 'dict-assign', 'array-copy', 'dict-copy': 0;
+    when 'array-once', 'dict-once', 'pages-once': 1;
+    else Writes;
+  end case;
+  case Mode of
+    when 'array-assign', 'array-copy', 'array-once', 'array-batch', 'array-history':
+      return Arrays(Source, Mode, Rounds, Count);
+    when 'dict-assign', 'dict-copy', 'dict-once', 'dict-batch', 'dict-history':
+      return Dictionaries(Mode, Rounds, Count);
+    when 'pages-once', 'pages-batch', 'pages-history':
+      return Paged(Source, Mode, Rounds, Count);
+    else
+      return Scan(Source, Mode, Rounds);
+  end case;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Rounds: int64 := if '--quick' in Args then
+    8
+  else
+    4096
+  end if;
+  Console.WriteLn($"checksum={Run(Args[0], Rounds)}");
+end;
+
+end program;
+

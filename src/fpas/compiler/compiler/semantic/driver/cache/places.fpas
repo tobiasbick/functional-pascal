@@ -1,0 +1,93 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+
+unit Compiler.Semantic.Driver.Cache.Places;
+
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Driver.Cache.Identities as Ids;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Wire.Stream as Wire;
+
+// Write the checked places of Source in State. Plan maps the symbol and type IDs.
+public procedure Write(
+  var Output: Wire.Writer;
+  var Plan: Ids.Packed;
+  State: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics
+);
+begin
+  Wire.Number(var Output, Maps.Length(Source.Places));
+  for Item: Maps.Entry of (int64, Model.Place) in Maps.Entries(Source.Places) do
+    Wire.Number(var Output, Item.Key);
+    Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.Value.Root));
+    Wire.Number(var Output, Ids.Layout(var Plan, State, Item.Value.TypeId));
+    Wire.Number(var Output, Item.Value.Steps.Length());
+    for Step: Model.PlaceStep in Item.Value.Steps do
+      Wire.Number(var Output, Step.NodeId);
+      Wire.Number(
+        var Output, case Step.Kind of
+          when Model.PlaceKind.FieldStep: 0;
+          when Model.PlaceKind.ElementStep: 1;
+          when Model.PlaceKind.BitStep: 2;
+        end case
+      );
+      Wire.Text(var Output, Step.Name);
+    end for;
+  end for;
+end procedure;
+
+function ReadStep(var Input: Wire.Reader; NodeCount: int64): Model.PlaceStep;
+begin
+  const NodeId: int64 := Wire.ReadNumber(var Input);
+  const Kind: int64 := Wire.ReadNumber(var Input);
+  if (NodeId < 0) or (NodeId >= NodeCount) or (Kind < 0) or (Kind > 2) then
+    Input.Valid := false;
+  end if;
+
+  return Model.PlaceStep(
+    NodeId := NodeId,
+    Kind := if Kind = 0 then
+      Model.PlaceKind.FieldStep
+    elsif Kind = 1 then
+      Model.PlaceKind.ElementStep
+    else
+      Model.PlaceKind.BitStep
+    end if,
+    Name := Wire.ReadText(var Input)
+  );
+end function;
+
+// Read the checked places of Source and rebind their symbol and type IDs with Plan.
+public procedure Read(var Input: Wire.Reader; Plan: Ids.Bound; var Source: Model.UnitSemantics);
+begin
+  const NodeCount: int64 := Source.Source.Tree.Count;
+  const Count: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to Count do
+    const NodeId: int64 := Wire.ReadNumber(var Input);
+    const Root: int64 := Ids.ReadSymbol(var Input, Plan);
+    const Layout: int64 := Ids.ReadLayout(var Input, Plan);
+    var Steps: array of Model.PlaceStep := [];
+    const StepCount: int64 := Wire.Count(var Input);
+    for Index: int64 := 1 to StepCount do
+      const Step: Model.PlaceStep := ReadStep(var Input, NodeCount);
+      if not Input.Valid then
+        return;
+      end if;
+
+      Steps := Steps + [Step];
+    end for;
+
+    if (NodeId < 0) or (NodeId >= NodeCount) or (Root < 0) then
+      Input.Valid := false;
+    end if;
+
+    if not Input.Valid then
+      return;
+    end if;
+
+    Model.SetPlace(var Source, NodeId, Model.Place(Root := Root, Steps := Steps, TypeId := Layout));
+  end for;
+end procedure;
+
+end unit;
+

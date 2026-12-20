@@ -1,0 +1,488 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/developer.md)
+
+unit Gui.DevChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Canvas as Board;
+uses Std.Ui.Gui.Creative as Art;
+uses Std.Ui.Gui.Desktop as Desk;
+uses Std.Ui.Gui.Developer as A;
+uses Std.Ui.Gui.Editors as Ed;
+uses Std.Ui.Gui.Instruments as Ins;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.DevData as D;
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Key(
+  Ui: Raw.Context;
+  Code: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure Move(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+function Event(E: A.Event): int64;
+begin
+  return case E of
+    when A.Event.SelectRow(const Index: int32, _): cast Index as int64;
+    when A.Event.OpenProblem(const Index: int32): 100 + (cast Index as int64);
+    when A.Event.Pairs(const Rows: array of A.Pair): if Rows[0].Enabled then
+        10
+      else
+        11
+      end if;
+    when A.Event.TestAction(_, _, true): 200;
+    when A.Event.RevisionClicked(const I: int32): 300 + (cast I as int64);
+    when A.Event.FrameClicked(const I: int32): 400 + (cast I as int64);
+    when A.Event.Requested(_, true, _): 500;
+    when A.Event.Requested(_, false, true): 510;
+    when A.Event.FileOpened(const FileIndex: int32): 600 + (cast FileIndex as int64);
+    when A.Event.TestAction(_, _, false), A.Event.Requested(_, false, false), A.Event.Matched(_, _, _, _, _, _), A.Event.EndpointChanged(_, _), A.Event.FlagChanged(_, _, _, _), A.Event.DayHovered(_, _), A.Event.RangeChanged(_, _): -2;
+    when A.Event.Inspect(_), A.Event.Rules(_), A.Event.Scheduled(_, _, _), A.Event.Keys(_, _, _): -1;
+  end case;
+end function;
+
+function Node(Item: A.Item): View;
+begin
+  return View.Developer(A.Scene(Id := 'sample', Content := Item, Changed := Event));
+end function;
+
+procedure ExerciseView(
+  Item: View;
+  X: float32;
+  Y: float32;
+  Enter: boolean;
+  Live: boolean;
+  Expected: array of int64
+);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  var Received: array of int64 := [];
+  for Tick: int64 := 1 to 14 do
+    if Tick = 4 then
+      Move(Ui, X, Y);
+    elsif Tick in [6, 8] then
+      Mouse(Ui, 0, Tick = 6);
+    elsif Enter and (Tick in [11, 12]) then
+      Key(Ui, 2, Tick = 11, 0);
+    end if;
+    const Root: View := Mapping.MapView(Item, Lift, 'scope');
+    BeginFrame(Ui, 0.05);
+    Received := Received + Render.Paint(Ui, Root, var Buffers, Tick, None, Live, None, []).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  if Live then
+    Assert.Equal(0, Received.Length());
+  else
+    Assert.Equal(Expected, Received);
+  end if;
+end procedure;
+
+procedure Exercise(
+  Item: A.Item;
+  X: float32;
+  Y: float32;
+  Enter: boolean;
+  Live: boolean;
+  Expected: array of int64
+);
+begin
+  ExerciseView(Node(Item), X, Y, Enter, Live, Expected);
+end procedure;
+
+function Change(Value: Ins.Event): int64;
+begin
+  return case Value of
+    when Ins.Event.Activated(const Index: int32, _, _): cast Index as int64;
+    when Ins.Event.Edited(const Current: Ins.Timeline): 10 + Current.Times.Length();
+  end case;
+end function;
+
+procedure ScopedEnter(Track: View; Expected: int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Tree: View := View.Group(
+    [
+      Mapping.MapView(Track, Lift, 'first'), Mapping.MapView(
+        Track, function(V: int64): int64 begin
+          return V + 2;
+        end function, 'second'
+      )
+    ]
+  );
+  var Received: array of int64 := [];
+  for Tick: int64 := 1 to 8 do
+    if Tick in [5, 6] then
+      Key(Ui, 2, Tick = 5, 0);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    const Target: option of string := if Tick = 1 then
+      Some('second/cups')
+    else
+      None
+    end if;
+    Received := Received + Render.Paint(
+      Ui,
+      Tree,
+      var Buffers,
+      Tick,
+      Target,
+      false,
+      None,
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal([Expected], Received);
+end procedure;
+
+procedure Instruments();
+begin
+  const Axis: Ins.Axis := Ins.Axis(First := 0.0, Last := 24.0);
+  Reject(
+    View.Instrument(
+      'bad',
+      Ins.Item.EventTrack(Axis, Ins.Timeline(Times := [8.0, 7.0]), 3, 0.25),
+      Change
+    )
+  );
+  Reject(
+    View.Instrument(
+      'bad',
+      Ins.Item.DotChart(Axis, [Ins.Series(Values := [1.0])], 2, 10.0, 100.0, '', []),
+      Change
+    )
+  );
+  const Track: View := View.Instrument(
+    'cups',
+    Ins.Item.EventTrack(Axis, Ins.Timeline(), 8, 0.25),
+    Change
+  );
+  ScopedEnter(Track, 13);
+  ExerciseView(Track, 100.0, 12.0, false, false, [12]);
+  ExerciseView(Track, 100.0, 12.0, false, true, []);
+  const Chart: View := View.Instrument(
+    'chart',
+    Ins.Item.DotChart(Axis, [], 3, 100.0, 240.0, '', []),
+    Change
+  );
+  ExerciseView(Chart, 400.0, 100.0, false, false, [2]);
+end procedure;
+
+function Control(Item: Art.Item): View;
+  function Changed(Value: Art.Event): int64;
+  begin
+    return if Value is Art.Event.Removed then
+      40
+    else
+      0
+    end if;
+  end function;
+
+begin
+  return View.Creative(
+    Art.Scene(Id := 'cups', Label := 'Pending', Content := Item, Changed := Changed)
+  );
+end function;
+
+procedure Creative();
+begin
+  Reject(Control(Art.Item.Canvas(Board.Item.Toolbar([[]], false))));
+  Reject(Control(Art.Item.Canvas(Board.Item.Formatting(Board.Format(Style := 4)))));
+  Reject(
+    Control(Art.Item.Canvas(Board.Item.Graph(Board.Camera(), 360.0, [], [], [], true, false)))
+  );
+  const Bar: View := Control(Art.Item.Canvas(Board.Item.Formatting(Board.Format())));
+  ExerciseView(Bar, 87.0, 22.0, false, false, [1]);
+  ExerciseView(Bar, 87.0, 22.0, false, true, []);
+  Reject(Control(Art.Item.Steps(1, 1, 1, Art.Tool())));
+  Reject(Control(Art.Item.Aspect(6, false)));
+  Reject(Control(Art.Item.Options(['a', 'b'], 2, Art.Tool())));
+  Reject(Control(Art.Item.Seed(0, false, 'bad'#0'label')));
+  Reject(Control(Art.Item.Strip(Art.Palette(Colors := [], Locked := [true], Seed := 7), '')));
+  const Tag: View := Control(Art.Item.Tag(Art.Status.Pending, true, true));
+  ScopedEnter(Tag, 42);
+  ExerciseView(Tag, 25.0, 12.0, false, false, [41]);
+  ExerciseView(Tag, 25.0, 12.0, false, true, []);
+end procedure;
+
+// Check tab selection, mapped messages, invalid workspaces and live resize.
+procedure Desktop();
+  function ChangeTab(Value: Desk.Event): int64;
+  begin
+    return case Value of
+      when Desk.Event.Documents(const Selected: int64, _, _, _): Selected;
+      when Desk.Event.Flame(const Profile: Ed.Profile): if Profile.Utc and (Profile.ClockEpoch =
+          1735732800.0)
+        then
+          cast Profile.Selected as int64
+        else
+          -1
+        end if;
+      when Desk.Event.Invoke(_), Desk.Event.Panel(_, _), Desk.Event.ResetDone, Desk.Event.Properties(_), Desk.Event.ClearLog, Desk.Event.Curve(_), Desk.Event.Gradient(_), Desk.Event.Timeline(_, _): -1;
+    end case;
+  end function;
+
+begin
+  const Capture: Desk.Item := Desk.Item.Flame(
+    [Ed.Span(Name := 'Frame', Start := 0.0, Finish := 1.0, Depth := 0)],
+    Ed.Profile(Finish := 1.0, ClockEpoch := 1735732800.0, Utc := true)
+  );
+  const Graph: View := View.Desktop(
+    Desk.Scene(Id := 'graph', Content := Capture, Changed := ChangeTab)
+  );
+  ExerciseView(Graph, 60.0, 35.0, false, false, [1]);
+  ExerciseView(Graph, 60.0, 35.0, false, true, []);
+  const Ramp: Desk.Item := Desk.Item.Gradient(Ed.Gradient(Stops := []));
+  Reject(View.Desktop(Desk.Scene(Id := 'bad', Content := Ramp, Changed := ChangeTab)));
+  const Ease: Desk.Item := Desk.Item.Curve(Ed.Curve(Keys := [], Capacity := 2, Selected := 0));
+  Reject(View.Desktop(Desk.Scene(Id := 'bad', Content := Ease, Changed := ChangeTab)));
+  const Shot: Desk.Item := Desk.Item.Timeline(
+    Ed.Timeline(Tracks := [Ed.Track(Name := 'Bad', Selected := [0])], Finish := 1.0, LoopEnd := 1.0)
+  );
+  Reject(View.Desktop(Desk.Scene(Id := 'bad', Content := Shot, Changed := ChangeTab)));
+  const Title: Desk.Property := Desk.Property(
+    Label := 'Name',
+    Current := Desk.Value.Text('café', 6)
+  );
+  const Fields: Desk.Item := Desk.Item.Inspector([Desk.Group(Title := 'Text', Rows := [Title])]);
+  ExerciseView(
+    View.Desktop(Desk.Scene(Id := 'utf8', Content := Fields, Changed := ChangeTab)),
+    790.0,
+    690.0,
+    false,
+    false,
+    []
+  );
+  const Invalid: Desk.Property := Desk.Property(
+    Label := 'Position',
+    Current := Desk.Value.Vector([1.0])
+  );
+  const Inspector: Desk.Item := Desk.Item.Inspector(
+    [Desk.Group(Title := 'Transform', Rows := [Invalid])]
+  );
+  Reject(View.Desktop(Desk.Scene(Id := 'bad', Content := Inspector, Changed := ChangeTab)));
+  const Log: Desk.Item := Desk.Item.Log([Desk.Line(Level := 5, Time := 1.0, Text := 'invalid')]);
+  Reject(View.Desktop(Desk.Scene(Id := 'bad', Content := Log, Changed := ChangeTab)));
+  const Tabs: array of Desk.Tab := [Desk.Tab(Title := 'First'), Desk.Tab(Title := 'Second')];
+  const Strip: View := View.Desktop(
+    Desk.Scene(Id := 'docs', Content := Desk.Item.Documents(Tabs, 1), Changed := ChangeTab)
+  );
+  ExerciseView(Strip, 16.0, 14.0, false, false, [1]);
+  ExerciseView(Strip, 16.0, 14.0, false, true, []);
+  Reject(
+    View.Desktop(
+      Desk.Scene(Id := 'bad', Content := Desk.Item.Documents(Tabs, 2), Changed := ChangeTab)
+    )
+  );
+  Reject(
+    View.Desktop(
+      Desk.Scene(
+        Id := 'bad',
+        Content := Desk.Item.Workspace(Tabs, '', 200.0, false),
+        Changed := ChangeTab
+      )
+    )
+  );
+end procedure;
+
+// Test invalid data, mapped commit selection and live resize suppression.
+public procedure Run();
+begin
+  Instruments();
+  Creative();
+  Desktop();
+  Reject(Node(A.Item.Trace(A.Timeline(Lanes := []), [], [])));
+  Reject(
+    Node(
+      A.Item.Waterfall(
+        [
+          A.Request(
+            Name := 'a',
+            Method := 'GET',
+            Status := 200,
+            Kind := 'text',
+            Bytes := 2.0,
+            Start := 0.0,
+            Timing := [1.0]
+          )
+        ],
+        0,
+        0.0,
+        0.0
+      )
+    )
+  );
+  Reject(Node(A.Item.Graph([A.Vertex(Label := 'a')], [A.Edge(Source := 0, Target := 1)], 0)));
+  Reject(Node(A.Item.Graph([A.Vertex(Label := 'invalid tone', Tone := 9)], [], 0)));
+  Reject(Node(A.Item.Schedule('30 9 * * 1-5', 1794211200, true, 11)));
+  Reject(Node(A.Item.History(D.Commits, 10)));
+  Reject(Node(A.Item.Pipeline(['one'], [A.Job(Name := 'build', Stage := 1, Status := 0)], 0)));
+  Reject(Node(A.Item.Problems([])));
+  Reject(Node(A.Item.Headers([A.Pair(Key := 'bad'#0)], 1, false)));
+  Reject(
+    Node(
+      A.Item.Query(
+        [A.Field(Name := 'Field', Kind := 0)],
+        [A.Rule(Group := true), A.Rule(Depth := 2)],
+        16,
+        false,
+        true
+      )
+    )
+  );
+  Reject(Node(A.Item.Schedule('bad'#0, 0, true, 3)));
+  Reject(
+    Node(
+      A.Item.Keymap(['File'], [A.Binding(Mods := 0, Key := 66, Action := 'Step', Category := 2)], 2)
+    )
+  );
+  Reject(Node(A.Item.Tests([A.TestCase(Name := 'a', Depth := 1)])));
+  Reject(Node(A.Item.Stack([], '', '', '')));
+  Reject(Node(A.Item.Blame(['a'], [5], D.Revisions, 'c', 0, 1)));
+  Reject(
+    Node(
+      A.Item.Coverage(
+        [
+          A.FileStats(
+            Path := 'a',
+            Lines := 1,
+            LinesHit := 2,
+            Branches := 0,
+            BranchesHit := 0,
+            Routines := 0,
+            RoutinesHit := 0
+          )
+        ]
+      )
+    )
+  );
+  Reject(Node(A.Item.Regex('a'#0, '', 0)));
+  Reject(Node(A.Item.RequestBar(D.Http, '')));
+  Reject(
+    Node(
+      A.Item.Api([A.Endpoint(Method := 'GET', Path := '/', Summary := 'Home', Tag := 'Test')], 8)
+    )
+  );
+  Reject(
+    Node(
+      A.Item.Flags(
+        [A.Flag(Key := 'feature', Detail := '', Enabled := [true, false], Share := [0, 0])],
+        ['Dev']
+      )
+    )
+  );
+  Reject(Node(A.Item.Uptime([A.Service(Name := 'host', Days := [1.0])], 2026, 13, 9)));
+  Reject(
+    Node(
+      A.Item.Histogram(
+        0.0,
+        0.0,
+        [A.Series(Name := 'one', Counts := [1.0], Tone := 0)],
+        0.0,
+        0.0,
+        true
+      )
+    )
+  );
+  const Cases: A.Item := A.Item.Tests(D.Cases);
+  Exercise(Cases, 40.0, 15.0, false, false, [201]);
+  Exercise(Cases, 40.0, 15.0, false, true, []);
+  Exercise(
+    A.Item.Blame(D.Lines, D.Owners, D.Revisions, 'c', 1794211200, 120),
+    59.0,
+    90.0,
+    false,
+    false,
+    [303]
+  );
+  Exercise(A.Item.Coverage(D.Files), 124.0, 136.0, true, false, [603]);
+  const Request: A.Item := A.Item.RequestBar(D.Http, 'params');
+  Exercise(Request, 760.0, 16.0, false, false, [501]);
+  Exercise(Request, 335.0, 16.0, true, false, [501]);
+  Exercise(Request, 335.0, 16.0, true, true, []);
+  const Sending: A.Http := D.Http with
+    Loading := true;
+  end with;
+  Exercise(A.Item.RequestBar(Sending, 'params'), 760.0, 16.0, false, false, [511]);
+  Exercise(A.Item.History(D.Commits, 1), 80.0, 75.0, false, false, [3]);
+  Exercise(A.Item.History(D.Commits, 1), 80.0, 75.0, false, true, []);
+  Exercise(A.Item.Problems(D.Problems), 75.0, 79.0, true, false, [101]);
+  Exercise(A.Item.Headers(D.Headers, 12, false), 9.0, 11.0, false, false, [12]);
+  Exercise(A.Item.Headers(D.Headers, 12, true), 9.0, 11.0, false, false, []);
+  Exercise(A.Item.Headers(D.Headers, 12, false), 9.0, 11.0, false, true, []);
+end procedure;
+
+end unit;
+

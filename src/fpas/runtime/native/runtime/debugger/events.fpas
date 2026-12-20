@@ -1,0 +1,71 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-debugger.md)
+
+unit Native.Runtime.Debugger.Events;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Debugger.Streams as Streams;
+uses Native.Runtime.Json as Json;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Send(Session: Mem.Address; Out: Mem.Address);
+begin
+  if Text.Failed(Out) or not Streams.Write(
+    Mem.LoadAddress(Session, Layout.DebugEvents), Text.Data(Out), Text.Length(Out),
+    Addressing.At(Session, Layout.DebugScratch)
+  )
+  then
+    discard Mem.Service(
+      cast 29 as uint64,
+      cast 0 as uint64,
+      Mem.AddressBits(Mem.Text('Cannot write debugger event')),
+      cast 0 as uint64
+    );
+  end if;
+
+  Text.Clear(Out);
+end procedure;
+
+// Finish the event in Out and publish it as one JSON line. Reuse Out for the next event.
+@Rt.Routine
+public procedure Emit(Session: Mem.Address; Out: Mem.Address);
+begin
+  Text.AppendByte(Out, cast 10 as uint8);
+  Send(Session, Out);
+  const Count: uint64 := Mem.LoadU64(Session, Layout.DebugEventCount) + cast 1 as uint64;
+  Mem.StoreU64(Session, Layout.DebugEventCount, Count);
+  if Count = cast 256 as uint64 then
+    Text.Append(Out, Mem.Text('{"event":"error","message":"Debugger event limit reached"}'#10));
+    Send(Session, Out);
+  end if;
+end procedure;
+
+// Write an error event for Message in Session.
+@Rt.Routine
+public procedure ErrorEvent(Session: Mem.Address; Message: Mem.Address);
+begin
+  const Out: Mem.Address := Mem.LoadAddress(Session, Layout.DebugOutput);
+  Text.Append(Out, Mem.Text('{"event":"error","message":'));
+  Json.Quote(Out, Message, Addressing.At(Session, Layout.DebugScratch));
+  Text.AppendByte(Out, cast 125 as uint8);
+  Emit(Session, Out);
+end procedure;
+
+// Add the file, line, and routine fields of Location to the output object.
+@Rt.Routine
+public procedure LocationFields(Out: Mem.Address; Location: Mem.Address; Scratch: Mem.Address);
+begin
+  Text.Append(Out, Mem.Text('"file":'));
+  Json.Quote(Out, Mem.LoadAddress(Location, Layout.TraceFramePath), Scratch);
+  Text.Append(Out, Mem.Text(',"line":'));
+  Text.AppendDecimal(Out, Objects.ReadU32(Location, Layout.TraceFrameLine));
+  Text.Append(Out, Mem.Text(',"routine":'));
+  Json.Quote(Out, Mem.LoadAddress(Location, Layout.TraceFrameRoutine), Scratch);
+end procedure;
+
+end unit;
+

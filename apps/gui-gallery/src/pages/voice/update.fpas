@@ -1,0 +1,149 @@
+// [Documentation](../../../README.md#voice)
+
+unit Pages.Voice.Update;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Ui.Gui.Ai as AI;
+uses Std.Ui.Gui.Audio as A;
+
+uses Pages.Voice.State as Local;
+
+procedure Sample(var S: Local.State);
+begin
+  const T: float32 := cast ((cast S.Tick as float64) / 20.0) as float32;
+  if S.Recording and (S.Take.Length() < 600) then
+    S.Take := S.Take + [0.85 * Local.Level(T * 1.1, 1.7)];
+  end if;
+  var Offset: int64 := 0;
+  const K: int64 := Local.Turn(S, var Offset);
+  const IsLocal: boolean := K in [0, 3];
+  const V: float32 := if Local.Script[K] = '' then
+    -1.0
+  elsif not IsLocal then
+    Local.Level(T * 1.4, 5.0)
+  elsif S.Muted then
+    0.0
+  else
+    0.8 * Local.Level(T * 1.3, 2.0)
+  end if;
+  if S.Call.Levels.Length() = 240 then
+    S.Call.Levels := Arrays.Slice(S.Call.Levels, 1, 239);
+    S.Call.Owners := Arrays.Slice(S.Call.Owners, 1, 239);
+  end if;
+
+  S.Call.Levels := S.Call.Levels + [V];
+  S.Call.Owners := S.Call.Owners + [
+    if IsLocal then
+      A.Speaker.You
+    else
+      A.Speaker.Reply
+    end if
+  ];
+end procedure;
+
+procedure Advance(var S: Local.State);
+begin
+  if (S.Tick = 0) and (S.Call.Levels.Length() = 0) then
+    Sample(var S);
+  end if;
+
+  S.Tick := S.Tick + 1;
+  Sample(var S);
+  for K: int64 := 0 to S.Notes.Length() - 1 do
+    var Player: A.Playback := S.Notes[K].Player;
+    if Player.Playing then
+      Player.Position := Player.Position + 0.05 * Player.Speed;
+      if Player.Position >= S.Notes[K].Duration then
+        Player.Position := 0.0;
+        Player.Playing := false;
+      end if;
+
+      S.Notes[K].Player := Player;
+    end if;
+  end for;
+end procedure;
+
+function Resample(Take: array of float32): array of float32;
+  function Peak(K: int64): float32;
+  begin
+    const Count: int64 := Take.Length();
+    const Start: int64 := K * Count div 64;
+    const Stop: int64 := (K + 1) * Count div 64;
+    var V: float32 := -1.0;
+    for I: int64 := Start to (if Stop > Start then
+      Stop - 1
+    else
+      Start
+    end if) do
+      if (I < Count) and (Take[I] > V) then
+        V := Take[I];
+      end if;
+    end for;
+
+    return V;
+  end function;
+
+begin
+  return array.Generate(64, Peak);
+end function;
+
+procedure Send(var S: Local.State);
+begin
+  if S.Notes.Length() = 8 then
+    S.Notes := [S.Notes[0]] + Arrays.Slice(S.Notes, 2, 6);
+  end if;
+  const Saved: A.Note := A.Note(
+    Levels := Resample(S.Take),
+    Duration := (cast S.Take.Length() as float32) / 20.0,
+    Mine := true
+  );
+  S.Notes := S.Notes + [Saved];
+end procedure;
+
+procedure Compose(var S: Local.State; E: AI.Edit);
+begin
+  S.Draft := if E.Send then
+    ''
+  else
+    E.Draft
+  end if;
+  if E.RecordAudio then
+    S.Recording := true;
+    S.Take := [];
+  elsif E.Cancel or E.Voice then
+    if E.Voice then
+      Send(var S);
+    end if;
+
+    S.Recording := false;
+    S.Take := [];
+  end if;
+end procedure;
+
+// Commit one input and return the new page state.
+public function Update(S: Local.State; Input: Local.Action): Local.State;
+begin
+  var N: Local.State := S;
+  case Input of
+    when Local.Action.Tick:
+      Advance(var N);
+    when Local.Action.Compose(AI.Event.Compose(const Edit: AI.Edit)):
+      Compose(var N, Edit);
+    when Local.Action.Audio(const K: int64, A.Event.Player(const Value: A.Playback)):
+      N.Notes[K].Player := Value;
+    when Local.Action.Audio(_, A.Event.Mute(const Muted: boolean)):
+      N.Muted := Muted;
+    when Local.Action.Audio(_, A.Event.EndCall):
+      N.Start := S.Tick;
+      N.Call := A.Signal();
+    when Local.Action.Audio(_, A.Event.Seek(const Progress: float32)):
+      N.Progress := Progress;
+    when Local.Action.Audio(_, _), Local.Action.Compose(_):
+      null;
+  end case;
+
+  return N;
+end function;
+
+end unit;
+

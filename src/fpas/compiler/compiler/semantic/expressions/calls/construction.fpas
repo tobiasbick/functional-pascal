@@ -1,0 +1,287 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Calls.Construction;
+
+uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Expressions.Constructors as Constructors;
+uses Compiler.Semantic.Expressions.Settle as Settle;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Return whether Id is a record type or an instance of a generic record.
+public function IsRecord(State: Model.WorkspaceSemantics; Id: int64): boolean;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Declaration < 0 then
+    return Shape.Tag = Types.Kind.RecordValue;
+  end if;
+
+  return (Shape.Tag in [Types.Kind.RecordValue, Types.Kind.Instance])
+    and (Types.Read(
+    State.TypeTable,
+    Model.SymbolAt(State, Shape.Declaration).TypeId
+  ).Tag = Types.Kind.RecordValue);
+end function;
+
+// Return whether the record type Id declares the field Name.
+public function HasField(State: Model.WorkspaceSemantics; Id: int64; Name: string): boolean;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Declaration < 0 then
+    return false;
+  end if;
+  const Owner: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  return (Name in Owner.Members)
+    and (Model.SymbolAt(State, Owner.Members[Name]).Kind = Model.SymbolKind.RecordField);
+end function;
+
+function HasDefault(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Field: Model.Symbol
+): boolean;
+begin
+  const Source: Model.UnitSemantics := if Field.OwnerUnit = UnitData.UnitId then
+    UnitData
+  else
+    State.Units[Field.OwnerUnit]
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(Source, Field.NodeId);
+  return (Node.LastChild >= 0) and not Nodes.IsType(Model.NodeAt(Source, Node.LastChild).Tag);
+end function;
+
+// Return whether a C layout record can fill a field of the type Id with zero bytes.
+function HasZero(State: Model.WorkspaceSemantics; Id: int64): boolean;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Tag = Types.Kind.ForeignPointer then
+    return false;
+  end if;
+
+  if (Shape.Tag = Types.Kind.ArrayValue) and (Types.FixedLength(Shape) > 0) then
+    return HasZero(State, Shape.Parts[0]);
+  end if;
+
+  if (Shape.Declaration < 0) or Interop.UnionType(State, Id) then
+    return true;
+  end if;
+  const Owner: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  if Shape.Tag = Types.Kind.EnumValue then
+    for Name: string in Owner.Members do
+      if Model.SymbolAt(State, Owner.Members[Name]).EnumBacking = Some(0) then
+        return true;
+      end if;
+    end for;
+
+    return false;
+  end if;
+
+  if Shape.Tag = Types.Kind.RecordValue then
+    for Name: string in Owner.Members do
+      const Field: Model.Symbol := Model.SymbolAt(State, Owner.Members[Name]);
+      if (Field.Kind = Model.SymbolKind.RecordField) and not HasZero(State, Field.TypeId) then
+        return false;
+      end if;
+    end for;
+  end if;
+
+  return true;
+end function;
+
+procedure CheckMissing(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  CallNode: Nodes.Node;
+  Owner: Model.Symbol;
+  Seen: dict of string to boolean
+);
+begin
+  const Zeroed: boolean := Interop.Annotated(State, Owner.Id, 'Layout');
+  for Name: string in Owner.Members do
+    const Field: Model.Symbol := Model.SymbolAt(State, Owner.Members[Name]);
+    if (Field.Kind <> Model.SymbolKind.RecordField) or (Name in Seen)
+      or HasDefault(State, UnitData, Field) or (Zeroed and HasZero(State, Field.TypeId))
+    then
+      continue;
+    end if;
+
+    Model.Problem(
+      var UnitData, Nodes.Span(StartByte := CallNode.EndByte, EndByte := CallNode.EndByte),
+      Codes.MissingField, 'Missing field ' + Name
+    );
+    return;
+  end for;
+end procedure;
+
+// Check the field initializers Args of the record type Layout at call node CallId.
+public procedure CheckRecord(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  CallId: int64;
+  Layout: int64;
+  Args: array of Binding.Argument
+);
+begin
+  const CallNode: Nodes.Node := Model.NodeAt(UnitData, CallId);
+  if not IsRecord(State, Layout) then
+    Model.TokenProblem(
+      Codes.RecordConstruction,
+      var UnitData,
+      CallNode.StartByte,
+      'Only record types have constructors'
+    );
+    return;
+  end if;
+  const Owner: Model.Symbol := Model.SymbolAt(
+    State,
+    Types.Read(State.TypeTable, Layout).Declaration
+  );
+  const Bound: Generics.Arguments := Generics.Receiver(State, Layout);
+  const Before: int64 := UnitData.Problems.Length();
+  var Seen: dict of string to boolean := [:];
+  for Item: Binding.Argument in Args do
+    const Start: int64 := Model.NodeAt(UnitData, Item.NodeId).StartByte;
+    if Item.Name = '' then
+      Model.TokenProblem(
+        Codes.RecordConstruction,
+        var UnitData,
+        Start,
+        'Expected a field initializer'
+      );
+      continue;
+    end if;
+
+    if not HasField(State, Layout, Item.Name) then
+      Model.TokenProblem(Codes.UnknownField, var UnitData, Start, 'Unknown field ' + Item.Name);
+      continue;
+    end if;
+
+    if Item.Name in Seen then
+      Model.TokenProblem(Codes.DuplicateField, var UnitData, Start, 'Duplicate field ' + Item.Name);
+      continue;
+    end if;
+
+    Seen[Item.Name] := true;
+    const Field: Model.Symbol := Model.SymbolAt(State, Owner.Members[Item.Name]);
+    const Wanted: int64 := Generics.Substitute(var State, Field.TypeId, Bound);
+    Settle.Apply(var State, var UnitData, Item.NodeId, Wanted);
+    const Actual: int64 := Model.ExpressionAt(UnitData, Item.ValueNodeId).TypeId;
+    if Item.Borrowed or not Types.Compatible(State.TypeTable, Wanted, Actual) then
+      const Value: Nodes.Node := Model.NodeAt(UnitData, Item.ValueNodeId);
+      Model.TypeProblem(
+        var UnitData,
+        Value.StartByte,
+        'Field initializer has a different type'
+      );
+    end if;
+  end for;
+
+  if (UnitData.Problems.Length() = Before) and not Interop.UnionType(State, Layout) then
+    CheckMissing(State, var UnitData, CallNode, Owner, Seen);
+  end if;
+end procedure;
+
+// Check the arguments Args of the array factory Name at call node CallId. Called is the callee.
+public procedure CheckFactory(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  CallId: int64;
+  Called: Nodes.Node;
+  Name: string;
+  Args: array of Binding.Argument
+);
+begin
+  if not (Name in ['CreateFilled', 'Generate', 'GenerateParallel']) then
+    Model.TokenProblem(
+      Codes.UnknownMember,
+      var UnitData,
+      Called.NameStart,
+      'Unknown array factory ' + Name
+    );
+    return;
+  end if;
+  const Before: int64 := UnitData.Problems.Length();
+  for Item: Binding.Argument in Args do
+    const Start: int64 := Model.NodeAt(UnitData, Item.NodeId).StartByte;
+    if Item.Slot > 1 then
+      Model.TokenProblem(Codes.ExtraArgument, var UnitData, Start, 'Too many arguments');
+      return;
+    end if;
+
+    if Item.Slot < 0 then
+      return;
+    end if;
+    const ValueStart: int64 := Model.NodeAt(UnitData, Item.ValueNodeId).StartByte;
+    if Item.Slot = 0 then
+      const IndexType: int64 := Builtins.Scalar(var State, 'int64');
+      if not Types.Compatible(State.TypeTable, IndexType, Item.Value.TypeId) then
+        Model.TokenProblem(Codes.TypeMismatch, var UnitData, ValueStart, 'Count must be an int64');
+      end if;
+    elsif (Name <> 'CreateFilled') and (Item.Value.TypeId <> Types.Pending) then
+      const Reason: string := Constructors.CallbackReason(State, Item.Value.TypeId);
+      if Reason <> '' then
+        Model.TokenProblem(Codes.ArrayGenerator, var UnitData, ValueStart, Reason);
+      end if;
+    end if;
+  end for;
+
+  if (Args.Length() < 2) and (UnitData.Problems.Length() = Before) then
+    const Past: int64 := Model.NodeAt(UnitData, CallId).EndByte;
+    Model.Problem(
+      var UnitData,
+      Nodes.Span(StartByte := Past, EndByte := Past),
+      Codes.MissingArgument,
+      'Too few arguments'
+    );
+  end if;
+end procedure;
+
+// Check the argument of the built-in payload constructor Name at the callee Called. Output is the
+// expected result type.
+public procedure CheckPayload(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Called: Nodes.Node;
+  Name: string;
+  Args: array of Binding.Argument;
+  Output: int64
+);
+begin
+  if Args.Length() <> 1 then
+    Model.TokenProblem(
+      Codes.VariantPayload,
+      var UnitData,
+      Called.StartByte,
+      'Expected one payload argument'
+    );
+    return;
+  end if;
+  const Item: Binding.Argument := Args[0];
+  if not (Item.Name in ['', 'Value']) or Item.Borrowed then
+    const Start: int64 := Model.NodeAt(UnitData, Item.NodeId).StartByte;
+    Model.TokenProblem(Codes.VariantPayload, var UnitData, Start, 'The payload field is Value');
+    return;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Output);
+  if (Name <> 'Some') and (Shape.Tag = Types.Kind.ResultValue) then
+    const Wanted: int64 := Shape.Parts[
+      if Name = 'Ok' then
+        0
+      else
+        1
+      end if
+    ];
+    if not Types.Compatible(State.TypeTable, Wanted, Item.Value.TypeId) then
+      const Start: int64 := Model.NodeAt(UnitData, Item.ValueNodeId).StartByte;
+      Model.TypeProblem(var UnitData, Start, 'Result payload has a different type');
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

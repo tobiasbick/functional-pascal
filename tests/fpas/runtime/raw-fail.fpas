@@ -1,0 +1,18 @@
+// [Documentation](../../../docs/pascal/program-structure/runtime-bindings.md#routine-contract)
+
+program RawFail;
+
+uses Runtime as Rt;
+
+@Rt.Routine
+function Step(Value: uint64): uint64;
+begin
+  return Value + cast 1 as uint64;
+end function;
+
+begin
+  discard Step(cast 18446744073709551615 as uint64);
+end;
+
+end program;
+

@@ -1,0 +1,106 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#runner-source)
+
+unit Benchmarks.Runner.Profile;
+
+uses Std.Text.Json as Json;
+
+uses Benchmarks.Runner.Model as Model;
+
+function FindField(Doc: Json.JsonDocument; NodeIndex: int64; Key: string): int64;
+begin
+  case Doc.GetNode(NodeIndex).Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      for Index: int64 := 0 to Keys.Length() - 1 do
+        if Keys[Index] = Key then
+          return Values[Index];
+        end if;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      null;
+  end case;
+
+  return -1;
+end function;
+
+function ReadIntField(
+  Doc: Json.JsonDocument;
+  NodeIndex: int64;
+  Key: string
+): result of (int64, Model.BenchError);
+begin
+  const FieldNode: int64 := FindField(Doc, NodeIndex, Key);
+  if FieldNode < 0 then
+    return Error(Model.BenchError.Failed('Profile report is missing "' + Key + '"'));
+  end if;
+
+  case Json.TryToInt64(Doc.GetNode(FieldNode).Value) of
+    when Some(const Value: int64):
+      return Ok(Value);
+    when None:
+      return Error(Model.BenchError.Failed('Profile report field "' + Key + '" is not an integer'));
+  end case;
+end function;
+
+function ReadStats(Doc: Json.JsonDocument): result of (Model.ProfileStats, Model.BenchError);
+begin
+  const WallNs: int64 := try ReadIntField(Doc, Doc.Root, 'wallNs');
+  const ActiveNs: int64 := try ReadIntField(Doc, Doc.Root, 'activeNs');
+  const ArcNs: int64 := try ReadIntField(Doc, Doc.Root, 'arcNs');
+  const Calls: int64 := try ReadIntField(Doc, Doc.Root, 'calls');
+  const Allocations: int64 := try ReadIntField(Doc, Doc.Root, 'allocations');
+  const AllocatedBytes: int64 := try ReadIntField(Doc, Doc.Root, 'allocatedBytes');
+  const PeakHeapBytes: int64 := try ReadIntField(Doc, Doc.Root, 'peakHeapBytes');
+  const ArcCommits: int64 := try ReadIntField(Doc, Doc.Root, 'arcCommits');
+  // A baseline compiler without direct constructor reuse reports no such events.
+  const Direct: boolean := FindField(Doc, Doc.Root, 'arcReused') >= 0;
+
+  return Ok(
+    Model.ProfileStats(
+      Available := true,
+      WallNs := WallNs,
+      ActiveNs := ActiveNs,
+      ArcNs := ArcNs,
+      Calls := Calls,
+      Allocations := Allocations,
+      AllocatedBytes := AllocatedBytes,
+      PeakHeapBytes := PeakHeapBytes,
+      PeakResidentBytes := try ReadIntField(Doc, Doc.Root, 'peakResidentBytes'),
+      NativeAllocations := try ReadIntField(Doc, Doc.Root, 'nativeAllocations'),
+      NativeAllocatedBytes := try ReadIntField(Doc, Doc.Root, 'nativeAllocatedBytes'),
+      ArcCommits := ArcCommits,
+      ArcRecovered := try ReadIntField(Doc, Doc.Root, 'arcRecovered'),
+      ArcReused := if Direct then
+        try ReadIntField(Doc, Doc.Root, 'arcReused')
+      else
+        0
+      end if,
+      ArcSettles := if Direct then
+        try ReadIntField(Doc, Doc.Root, 'arcSettles')
+      else
+        0
+      end if,
+      ArcSettleNs := if Direct then
+        try ReadIntField(Doc, Doc.Root, 'arcSettleNs')
+      else
+        0
+      end if
+    )
+  );
+end function;
+
+// Parse raw `FPAS_PROFILE_OUTPUT` UTF-8 JSON `Bytes` into `ProfileStats`.
+public function ParseProfile(
+  Bytes: array of uint8
+): result of (Model.ProfileStats, Model.BenchError);
+requires Bytes.Length() > 0;
+begin
+  case Json.Parse(Bytes) of
+    when Ok(const Parsed: Json.JsonDocument):
+      return ReadStats(Parsed);
+    when Error(_):
+      return Error(Model.BenchError.Failed('Cannot parse profile JSON output'));
+  end case;
+end function;
+
+end unit;
+

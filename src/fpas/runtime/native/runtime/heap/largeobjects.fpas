@@ -1,0 +1,71 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#allocation)
+
+unit Native.Runtime.Heap.LargeObjects;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// A 16-byte prefix in front of each large object holds both links in the large-object list.
+@Rt.Routine
+function Prefix(ObjectAddress: Mem.Address): Mem.Address;
+begin
+  return Mem.AddressFromBits(Mem.AddressBits(ObjectAddress) - cast 16 as uint64);
+end function;
+
+// Allocate a zeroed large object of Bytes. Return NullAddress on failure.
+@Rt.Routine
+public function Allocate(Bytes: uint64): Mem.Address;
+begin
+  if Bytes > cast 18446744073709551599 as uint64 then
+    return Mem.NullAddress;
+  end if;
+  const Block: Mem.Address := Mem.Allocate(Bytes + cast 16 as uint64);
+  if Block = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Zero(Block, Bytes + cast 16 as uint64);
+  return Addressing.At(Block, cast 16 as uint64);
+end function;
+
+// Return the object after ObjectAddress in the large-object list.
+@Rt.Routine
+public function Next(ObjectAddress: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Prefix(ObjectAddress), cast 0 as uint64);
+end function;
+
+// Return the object before ObjectAddress, or null for the head of the list.
+@Rt.Routine
+public function Previous(ObjectAddress: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Prefix(ObjectAddress), cast 8 as uint64);
+end function;
+
+// Link ObjectAddress back to Preceding, ignoring an empty tail.
+@Rt.Routine
+public procedure SetPrevious(ObjectAddress: Mem.Address; Preceding: Mem.Address);
+begin
+  if ObjectAddress <> Mem.NullAddress then
+    Mem.StoreAddress(Prefix(ObjectAddress), cast 8 as uint64, Preceding);
+  end if;
+end procedure;
+
+// Link ObjectAddress to Following in the large-object list.
+@Rt.Routine
+public procedure SetNext(ObjectAddress: Mem.Address; Following: Mem.Address);
+begin
+  Mem.StoreAddress(Prefix(ObjectAddress), cast 0 as uint64, Following);
+  SetPrevious(Following, ObjectAddress);
+end procedure;
+
+// Return the memory of the unlinked large object ObjectAddress to the system.
+@Rt.Routine
+public procedure Release(ObjectAddress: Mem.Address);
+begin
+  Mem.Free(Prefix(ObjectAddress));
+end procedure;
+
+end unit;
+

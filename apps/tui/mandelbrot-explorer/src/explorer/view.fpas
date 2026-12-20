@@ -1,0 +1,249 @@
+// [Documentation](../../README.md)
+
+unit Explorer.View;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Text.Builder as Text;
+uses Std.Text.Format as Format;
+uses Std.Ui.Tui as Tui;
+
+uses Explorer.Model as Model;
+
+const Interior: int64 := 256;
+const HalfBlock: string := '▀';
+const StatusStyle: Tui.Style := Tui.Style(
+  Foreground := Some(Tui.Rgb(Red := 232, Green := 232, Blue := 240)),
+  Background := Some(Tui.Rgb(Red := 16, Green := 16, Blue := 28))
+);
+
+// Choose the iteration limit from the current magnification.
+function Depth(Span: float64): int64;
+begin
+  var Limit: int64 := 80;
+  var Width: float64 := Span;
+  while Width < 3.3 do
+    Width := Width * 1.8;
+    Limit := Limit + 32;
+    if Limit >= 960 then
+      return 960;
+    end if;
+  end while;
+
+  return Limit;
+end function;
+
+// Report whether Cre and Cim lie in the main cardioid or the period-2 bulb.
+function Inside(Cre: float64; Cim: float64): boolean;
+begin
+  const Shifted: float64 := Cre - 0.25;
+  const Dist: float64 := Shifted * Shifted + Cim * Cim;
+  if Dist * (Dist + Shifted) <= 0.25 * Cim * Cim then
+    return true;
+  end if;
+
+  const Bulb: float64 := Cre + 1.0;
+  return Bulb * Bulb + Cim * Cim <= 0.0625;
+end function;
+
+// Turn an escaped point into a fractional iteration count.
+function Smooth(Real: float64; Imag: float64; Count: int64): float64;
+begin
+  const Radius: float64 := Math.Hypot(Real, Imag);
+  const Power: float64 := if Radius > 2.0 then
+    Math.Log2(Radius)
+  else
+    1.0
+  end if;
+  if Power <= 1.0 then
+    return cast Count as float64;
+  end if;
+
+  return Math.Max(0.0, (cast Count as float64) + 1.0 - Math.Log2(Power));
+end function;
+
+// Count iterations until Cre and Cim escape. None means the point stays in the set.
+function Dwell(Cre: float64; Cim: float64; Limit: int64): option of float64;
+begin
+  if Inside(Cre, Cim) then
+    return None;
+  end if;
+
+  var Real: float64 := 0.0;
+  var Imag: float64 := 0.0;
+  var Count: int64 := 0;
+  while Count < Limit do
+    if (Real > 2.0) or (Real < -2.0) or (Imag > 2.0) or (Imag < -2.0) then
+      return Some(Smooth(Real, Imag, Count));
+    end if;
+
+    const Real2: float64 := Real * Real;
+    const Imag2: float64 := Imag * Imag;
+    Imag := 2.0 * Real * Imag + Cim;
+    Real := Real2 - Imag2 + Cre;
+    Count := Count + 1;
+  end while;
+
+  return None;
+end function;
+
+// Return one channel of a cosine palette in 0..255.
+function Wave(Turn: float64; Phase: float64): uint8;
+begin
+  const Unit: float64 := Math.Clamp(0.55 + 0.45 * Math.Cos(Math.Tau * Turn + Phase), 0.0, 1.0);
+  return cast Math.Floor(Unit * 255.0) as uint8;
+end function;
+
+// Build a smooth palette and the black interior.
+public function PreparePalette(): array of Tui.Rgb;
+requires true;
+ensures (Colors: array of Tui.Rgb): Colors.Length() = Interior + 1;
+begin
+  const Black: Tui.Rgb := Tui.Rgb(Red := 0, Green := 0, Blue := 0);
+  var Palette: array of Tui.Rgb := array.CreateFilled(Interior + 1, Black);
+  for Index: int64 := 0 to Interior - 1 do
+    const Turn: float64 := (cast Index as float64) / (cast Interior as float64);
+    Palette[Index] := Tui.Rgb(
+      Red := Wave(Turn, 0.0),
+      Green := Wave(Turn, 2.0943951023931953),
+      Blue := Wave(Turn, 4.1887902047863905)
+    );
+  end for;
+
+  return Palette;
+end function;
+
+// Map a fractional iteration count onto the palette. The interior uses the last entry.
+function Shade(Sample: option of float64): int64;
+begin
+  case Sample of
+    when None:
+      return Interior;
+    when Some(const Value: float64):
+      const Level: float64 := Math.Modulo(Math.Max(0.0, Value) * 8.0, cast Interior as float64);
+      return cast Math.Floor(Level) as int64;
+  end case;
+end function;
+
+// Format Value with enough decimal places to show a move at the current scale.
+function Compact(Value: float64; Places: int64): string;
+begin
+  const Magnitude: float64 := Math.Abs(Value);
+  if (Places = 4) and (Magnitude <> 0.0) and ((Magnitude < 0.001) or (Magnitude >= 1000.0)) then
+    return Format.Float64(Value, Format.RealStyle.Scientific(3));
+  end if;
+
+  return Format.Float64(Value, Format.RealStyle.Fixed(Places));
+end function;
+
+// Fit Label into Width cells, clipping the end or padding with spaces.
+function Fit(Label: string; Width: int64): string;
+begin
+  const Clipped: string := Tui.Clip(Label, Width);
+  const Padding: int64 := Width - Tui.Width(Clipped);
+  var Padded: Text.Buffer := Text.Empty();
+  Text.Append(var Padded, Clipped);
+  for Index: int64 := 1 to Padding do
+    Text.Append(var Padded, ' ');
+  end for;
+
+  return Text.Finish(Padded);
+end function;
+
+// Address each row in the output batch. The terminal session disables wrapping.
+function RowStart(Row: int64): string;
+begin
+  return #27'[' + Format.Int64(Row + 1, Format.Radix.Decimal) + ';1H';
+end function;
+
+// Render one picture row with two pixels per cell and a style change per color run.
+function RenderRow(
+  Current: Model.Plane;
+  Row: int64;
+  Columns: int64;
+  Limit: int64;
+  Palette: array of Tui.Rgb
+): string;
+begin
+  var Frame: Text.Buffer := Text.Empty();
+  const TopImag: float64 := Current.Top - Current.StepY * (cast (Row * 2) as float64);
+  const BottomImag: float64 := Current.Top - Current.StepY * (cast (Row * 2 + 1) as float64);
+  var PreviousTop: int64 := -1;
+  var PreviousBottom: int64 := -1;
+  Text.Append(var Frame, RowStart(Row));
+  for Column: int64 := 0 to Columns - 1 do
+    const Real: float64 := Current.Left + Current.StepX * (cast Column as float64);
+    const Top: int64 := Shade(Dwell(Real, TopImag, Limit));
+    const Bottom: int64 := Shade(Dwell(Real, BottomImag, Limit));
+    if (Top <> PreviousTop) or (Bottom <> PreviousBottom) then
+      const Appearance: Tui.Style := Tui.Style(
+        Foreground := Some(Palette[Top]), Background := Some(Palette[Bottom])
+      );
+      Text.Append(var Frame, Tui.EncodeStyle(Appearance));
+      PreviousTop := Top;
+      PreviousBottom := Bottom;
+    end if;
+
+    Text.Append(var Frame, HalfBlock);
+  end for;
+
+  return Text.Finish(Frame);
+end function;
+
+// Return a frame for the current Scene and Area with the prepared Palette. Clear erases the screen.
+public function Render(
+  Scene: Model.View;
+  Area: Console.Dimensions;
+  Palette: array of Tui.Rgb;
+  Clear: boolean
+): string;
+requires Palette.Length() = Interior + 1;
+ensures (Output: string): Output <> '';
+begin
+  var Frame: Text.Buffer := Text.Empty();
+  const Reset: string := Tui.EncodeStyle(Tui.Style());
+  Text.Append(var Frame, Reset);
+  if Clear then
+    Text.Append(var Frame, #27'[2J');
+  end if;
+
+  if (Area.Columns < 1) or (Area.Rows < 1) then
+    return Text.Finish(Frame);
+  end if;
+
+  if not Model.Usable(Area) then
+    Text.Append(var Frame, RowStart(0));
+    Text.Append(var Frame, Fit('Terminal zu klein', Area.Columns));
+    return Text.Finish(Frame);
+  end if;
+
+  const Current: Model.Plane := Model.Measure(Scene, Area);
+  const Limit: int64 := Depth(Scene.Span);
+  const PlotRows: int64 := Area.Rows - 1;
+  const Rows: array of string := array.GenerateParallel(
+    PlotRows, function(Row: int64): string begin
+      return RenderRow(Current, Row, Area.Columns, Limit, Palette);
+    end function
+  );
+  for Line: string in Rows do
+    Text.Append(var Frame, Line);
+  end for;
+
+  const Places: int64 := cast Math.Clamp(
+    Math.Ceiling(-Math.Log10(Current.StepX)),
+    4.0,
+    17.0
+  ) as int64;
+  const Caption: string := 're ' + Compact(Scene.CenterReal, Places) + '  im ' +
+    Compact(Scene.CenterImag, Places) + '  Breite ' + Compact(Scene.Span, 4) + '  n ' +
+    Format.Int64(Limit, Format.Radix.Decimal) +
+    '   Rad zoomt   Klick zentriert   r Start   q/esc Ende';
+  Text.Append(var Frame, RowStart(PlotRows));
+  Text.Append(var Frame, Tui.EncodeStyle(StatusStyle));
+  Text.Append(var Frame, Fit(Caption, Area.Columns));
+  Text.Append(var Frame, Reset);
+  return Text.Finish(Frame);
+end function;
+
+end unit;
+

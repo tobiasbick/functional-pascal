@@ -1,0 +1,65 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Handlers;
+
+uses Native.Runtime.Host.Resources.Catalog as Catalog;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Table(): Mem.Address;
+begin
+  return Mem.StaticStorage(992);
+end function;
+
+// Register the selected worker before submitting a request. Each slot is written once by the dispatcher.
+@Rt.Routine
+public procedure Register(Operation: uint64; Handler: Mem.Address);
+begin
+  if Operation = Layout.HostOpUnknown or Operation > Layout.HostOpDigestStep then
+    return;
+  end if;
+  const Slots: Mem.Address := Table();
+  const Index: uint64 := Operation * cast 8 as uint64;
+  if Mem.LoadAddress(Slots, Index) = Mem.NullAddress then
+    Mem.StoreAddress(Slots, Index, Handler);
+  end if;
+
+  if Catalog.Acquires(Operation) then
+    const Release: uint64 := Catalog.ResultRelease(Operation) * cast 8 as uint64;
+    if Mem.LoadAddress(Slots, Release) = Mem.NullAddress then
+      Mem.StoreAddress(Slots, Release, Handler);
+    end if;
+  end if;
+end procedure;
+
+// Invoke the registered worker with Request, Reply, Buffer, and the cancellation state.
+@Rt.Routine
+public procedure Dispatch(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  if Operation > Layout.HostOpDigestStep then
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);
+    return;
+  end if;
+  const Handler: Mem.Address := Mem.LoadAddress(Table(), Operation * cast 8 as uint64);
+  if Handler = Mem.NullAddress then
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);
+    return;
+  end if;
+  const Words: Mem.Address := Mem.Stack(32);
+  Mem.StoreAddress(Words, cast 0 as uint64, Request);
+  Mem.StoreAddress(Words, cast 8 as uint64, Reply);
+  Mem.StoreAddress(Words, cast 16 as uint64, Buffer);
+  Mem.StoreAddress(Words, cast 24 as uint64, Cancel);
+  discard Mem.Invoke(Handler, Words, cast 0 as uint64);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,347 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Ffi.Foreign;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+// Return the shared library file name of the test library Base on this platform.
+public function LibraryFileName(Base: string): string;
+begin
+  return if Process.Platform() = 'windows' then
+    Base + '.dll'
+  else
+    'lib' + Base + '.so'
+  end if;
+end function;
+
+function LatestFixture(Root: string; Platform: string; Name: string): string;
+begin
+  var Selected: string := '';
+  var Latest: Fs.FileTime := Fs.FileTime(Seconds := 0, Nanoseconds := 0);
+  for Directory: string in [
+    '.bootstrap/verify/' + Platform + '/runtime/Release',
+    '.bootstrap/verify/wsl/runtime/Release',
+    '.bootstrap/runtime/Release',
+    '.bootstrap/runtime/Debug'
+  ] do
+    const Candidate: string := Harness.Join(Root, Directory + '/' + Name);
+    case Fs.Stat(Candidate) of
+      when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+        case Info.ModifiedAt of
+          when Some(const Time: Fs.FileTime):
+            if (Selected = '') or (Time.Seconds > Latest.Seconds)
+              or ((Time.Seconds = Latest.Seconds) and (Time.Nanoseconds > Latest.Nanoseconds))
+            then
+              Selected := Candidate;
+              Latest := Time;
+            end if;
+          when None:
+            if Selected = '' then
+              Selected := Candidate;
+            end if;
+        end case;
+      when Ok(_), Error(_):
+        null;
+    end case;
+  end for;
+
+  return Selected;
+end function;
+
+// Return the path of the C test library Base. `FPAS_TEST_FOREIGN_FIXTURE` names the fixture
+// library, and the other test libraries sit in its directory. Without it, select the newest build
+// under `.bootstrap`.
+public function Library(Base: string): string;
+begin
+  const Name: string := LibraryFileName(Base);
+  case Process.Environment('FPAS_TEST_FOREIGN_FIXTURE') of
+    when Ok(const Explicit: string):
+      if Paths.IsAbsolute(Explicit, Paths.NativeStyle()) then
+        const Candidate: string := Paths.Join(
+          Paths.Parent(Explicit, Paths.NativeStyle()),
+          Name,
+          Paths.NativeStyle()
+        );
+        case Fs.Stat(Candidate) of
+          when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+            return Candidate;
+          when Ok(_), Error(_):
+            null;
+        end case;
+      end if;
+
+      panic('FPAS_TEST_FOREIGN_FIXTURE must name an absolute path next to ' + Name);
+    when Error(Fs.IoError.NotFound):
+      null;
+    when Error(_):
+      panic('Cannot read FPAS_TEST_FOREIGN_FIXTURE');
+  end case;
+
+  const Selected: string := LatestFixture(Harness.Repository(), Process.Platform(), Name);
+  if Selected <> '' then
+    return Selected;
+  end if;
+
+  panic('Build ' + Base + ' in .bootstrap before running the C test library tests');
+end function;
+
+function ParseCount(Text: string; Label: string): int64;
+begin
+  case Json.TryToInt64(Json.JsonValue.NumberValue(Text)) of
+    when Some(const Value: int64):
+      return Value;
+    when None:
+      Assert.Fail('Invalid ' + Label + ': ' + Text);
+      return 0;
+  end case;
+end function;
+
+function RunFixtureClient(
+  RelativeSource: string;
+  Argument: string;
+  ExpectedStatus: int64;
+  ExpectedOutput: string;
+  ExpectedDiagnostic: string;
+  PeakLimit: int64
+): string;
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SourcePath: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/' + RelativeSource + '.fpas'
+  );
+  Harness.Compile(Work.Directory, SourcePath, 'client.exe');
+  discard File.Copy(
+    Library('fpas-native-fixture'),
+    Harness.Join(Work.Directory, LibraryFileName('fpas-native-fixture'))
+  ).Unwrap();
+
+  const Args: array of string := if Argument = '' then
+    []
+  else
+    [Argument]
+  end if;
+  const Environment: dict of string to string := if Process.Platform() = 'windows' then
+    ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_STATS': '1']
+  else
+    [
+      'FPAS_NATIVE_ARC_STRESS': '1',
+      'FPAS_NATIVE_ARC_STATS': '1',
+      'LD_LIBRARY_PATH': Work.Directory
+    ]
+  end if;
+  const Options: Child.StartOptions := Child.StartOptions(
+    WorkingDirectory := Work.Directory,
+    Environment := Environment
+  );
+  const Captured: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Work.Directory, 'client.exe'),
+    Args,
+    Options,
+    Child.RunLimits(TimeoutMs := 60000)
+  ).Unwrap();
+  const ErrorText: string := Utf8.Decode(Captured.Stderr).Unwrap();
+
+  if Captured.Status <> Child.ExitStatus.Exited(ExpectedStatus) then
+    Assert.Fail(ErrorText);
+  end if;
+
+  Assert.Equal(ExpectedOutput.ToUtf8Bytes(), Captured.Stdout);
+  if ExpectedDiagnostic <> '' then
+    Assert.StartsWith('fpas-native: ' + ExpectedDiagnostic, ErrorText);
+  else
+    Assert.StartsWith('native-arc commits=', ErrorText);
+  end if;
+
+  Assert.DoesNotContainText('Sanitizer', ErrorText);
+  Assert.DoesNotContainText('runtime error:', ErrorText);
+  Assert.ContainsText(' heap=fpas'#10, ErrorText);
+
+  const PeakText: string := Harness.TextBetween(ErrorText, ' live=0 peak=', ' root-visits=');
+  const Peak: int64 := ParseCount(PeakText, 'ARC peak');
+  if PeakLimit > 0 then
+    Assert.InRange(Peak, 0, PeakLimit);
+  end if;
+
+  return ErrorText;
+end function;
+
+function Lines(Items: array of string): string;
+begin
+  const Separator: string := if Process.Platform() = 'windows' then
+    #13#10
+  else
+    #10
+  end if;
+  var Combined: string := '';
+  for Item: string in Items do
+    Combined := Combined + Item + Separator;
+  end for;
+
+  return Combined;
+end function;
+
+@Test.Fact
+procedure ForeignLifetimesReleaseUnderArcStress();
+begin
+  const ErrorText: string := RunFixtureClient(
+    'runtime/lifetimes',
+    '',
+    0,
+    Lines(['release=2', 'release=1', 'release=3', 'release=3', 'native-ok']),
+    '',
+    8192
+  );
+  const Commits: int64 := ParseCount(
+    Harness.TextBetween(ErrorText, 'native-arc commits=', ' live='),
+    'ARC commit count'
+  );
+  Assert.IsTrue(Commits >= 1000);
+end procedure;
+
+@Test.Fact
+procedure ForeignTryCleanupReleasesInReverseOrder();
+begin
+  discard RunFixtureClient(
+    'runtime/try_cleanup',
+    '',
+    0,
+    Lines(['release=2', 'release=1']),
+    '',
+    4096
+  );
+end procedure;
+
+@Test.Fact
+procedure ForeignPanicCleanupReleasesInReverseOrder();
+begin
+  discard RunFixtureClient(
+    'runtime/panic_cleanup',
+    '',
+    1,
+    Lines(['release=2', 'release=1']),
+    'FP5103: intentional native failure',
+    4096
+  );
+end procedure;
+
+@Test.Fact
+procedure IndependentTasksProgressDuringForeignCall();
+begin
+  discard RunFixtureClient('ffi/independent_tasks', '42', 0, '', '', 0);
+end procedure;
+
+@Test.Fact
+procedure IndependentTasksKeepRunningWhileASiblingBlocksInC();
+begin
+  discard RunFixtureClient('ffi/independent_scaling', '', 0, '', '', 0);
+end procedure;
+
+function PrepareIndependent(Directory: string): dict of string to string;
+begin
+  discard File.Copy(
+    Harness.Join(Harness.Repository(), 'tests/native/ffi/independent_tasks.fpas'),
+    Harness.Join(Directory, 'independent_tasks.fpas')
+  ).Unwrap();
+  discard File.Copy(
+    Library('fpas-native-fixture'),
+    Harness.Join(Directory, LibraryFileName('fpas-native-fixture'))
+  ).Unwrap();
+  return if Process.Platform() = 'windows' then
+    ['PATH': Directory + ';' + Process.Environment('PATH').Unwrap()]
+  else
+    ['LD_LIBRARY_PATH': Directory]
+  end if;
+end function;
+
+@Test.Fact
+procedure IndependentTasksCanBeDebuggedWhileTheCallerWaitsInC();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Environment: dict of string to string := PrepareIndependent(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'commands.txt',
+    'break independent_tasks.fpas:37'#10'continue'#10'stack'#10'locals'#10 +
+    'next'#10'locals'#10'clear'#10'break independent_tasks.fpas:58'#10'continue'#10'locals'#10'detach'#10
+  );
+  const Session: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    [
+      'debug',
+      '--progress',
+      'off',
+      'independent_tasks.fpas',
+      '--commands',
+      'commands.txt',
+      '--',
+      '42'
+    ],
+    Environment, [], 0
+  );
+  Assert.Equal('', Session.Diagnostic);
+  Harness.ExpectText(
+    Session.Output, [
+      '"reason":"breakpoint"', '"line":37,"routine":"Respond"', '"event":"stack"',
+      '"name":"ReplyPath","kind":"string","value":"reply-42"',
+      '"reason":"step"', '"line":38,"routine":"Respond"',
+      '"line":58,"routine":"Exchange"', '"name":"Suffix","kind":"string","value":"42"',
+      '"event":"exited","exitCode":0'
+    ]
+  );
+  Assert.DoesNotContainText('"event":"error"', Session.Output);
+end procedure;
+
+@Test.Fact
+procedure IndependentTasksAppearInProfilesWhileTheCallerWaitsInC();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Environment: dict of string to string := PrepareIndependent(Work.Directory);
+  const Session: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, [
+      'profile', '--json', '--top', '200', '--progress', 'off',
+      'independent_tasks.fpas', '--', '42'
+    ], Environment, [], 0
+  );
+  Assert.Equal('', Session.Diagnostic);
+  discard Json.Parse(Session.Output.ToUtf8Bytes()).Unwrap();
+  Harness.ExpectText(Session.Output, ['"status":"ok"', '"taskSpawns":6', '"routine":"Respond"']);
+  for Name: string in ['Exchange', 'Respond'] do
+    const Routine: string := Harness.TextBetween(Session.Output, '"name":' + Json.Quote(Name), '}');
+    Assert.ContainsText('"calls":2,', Routine);
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('', 0, '')
+@Test.InlineData('infinity', 1, 'FP5206:')
+@Test.InlineData('nan', 1, 'FP5206:')
+@Test.InlineData('missing-symbol', 1, 'FP5203:')
+@Test.InlineData('missing-file', 1, 'FP5203: C library has no')
+procedure ForeignCallingConventionAndBoundaries(
+  Argument: string;
+  ExpectedStatus: int64;
+  ExpectedDiagnostic: string
+);
+begin
+  discard RunFixtureClient(
+    'ffi/calling_convention',
+    Argument,
+    ExpectedStatus,
+    '',
+    ExpectedDiagnostic,
+    4096
+  );
+end procedure;
+
+end unit;
+

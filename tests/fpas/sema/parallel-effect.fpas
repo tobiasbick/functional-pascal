@@ -1,0 +1,20 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program ParallelEffect;
+
+var Shared: int64 := 0;
+
+function Touch(): int64;
+begin
+  Shared := 1;
+  return 1;
+end function;
+
+begin
+  parallel
+    const Value: int64 := Touch();
+  end parallel;
+end;
+
+end program;
+

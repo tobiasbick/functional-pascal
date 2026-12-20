@@ -1,0 +1,99 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/selection.md)
+
+unit Std.Ui.Gui.Selection.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// Native cui_check_opts shared by checkbox, switch and radio.
+@C.Layout
+public type CheckOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Optional frame text.
+  public Description: option of cpointer of C.Char := None;
+  // Block changes.
+  public Disabled: boolean := false;
+  // Draw a mixed state.
+  public Indeterminate: boolean := false;
+end record;
+
+// Native cui_slider_opts.
+@C.Layout
+public type SliderOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Quantization interval.
+  public Step: float32 := 0.0;
+  // Display the current value.
+  public ShowValue: boolean := true;
+  // Library-owned format string.
+  public Format: option of cpointer of C.Char := None;
+  // Block changes.
+  public Disabled: boolean := false;
+  // Track width.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Native cui_choice with frame-local strings.
+@C.Layout
+public type Choice = record
+  // Required title.
+  public Title: cpointer of C.Char;
+  // Help text.
+  public Description: option of cpointer of C.Char := None;
+  // Leading glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Highlighted label.
+  public Badge: option of cpointer of C.Char := None;
+end record;
+
+// Select Item and return whether the integer value changed.
+public function Radio(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  var Value: int32;
+  Item: int32;
+  Options: cpointer of CheckOptions
+): boolean external Cui name 'cui_radio_ex';
+
+// Draw Count choices and report a change to the zero-based index.
+public function Cards(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Choice;
+  Count: int32;
+  var Value: int32;
+  Options: option of cpointer of C.Untyped
+): boolean external Cui name 'cui_radio_cards_ex';
+
+// Update the two handles within the supplied bounds.
+public function RangeSlider(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  var Low: float32;
+  var High: float32;
+  Minimum: float32;
+  Maximum: float32
+): boolean external Cui name 'cui_range_slider';
+
+// Toggle a chip and report a change.
+public function Chip(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  var Value: boolean;
+  Options: option of cpointer of C.Untyped
+): boolean external Cui name 'cui_chip_ex';
+
+// Select or clear a star and report a change.
+public function Rating(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Value: int32;
+  Maximum: int32
+): boolean external Cui name 'cui_rating';
+
+end unit;
+

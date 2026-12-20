@@ -1,0 +1,54 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program ResourceCleanup;
+
+var Trace: int64 := 0;
+
+type Resource = record
+  // Digit appended to the cleanup trace.
+  public Id: int64;
+
+  release procedure Close(Self: Resource);
+  begin
+    Trace := Trace * 10 + Self.Id;
+  end procedure;
+end record;
+
+type Holder = record
+  public Item: Resource;
+end record;
+
+function ReadId(Item: Resource): int64;
+begin
+  return Item.Id;
+end function;
+
+procedure Inspect(Box: Holder);
+begin
+  if ReadId(Item := Box.Item) <> 2 then
+    panic('borrowed parameter field');
+  end if;
+end procedure;
+
+procedure UseResources();
+begin
+  using const Outer: Resource := Resource(Id := 1);
+  using const Inner: Holder := Holder(Item := Resource(Id := 2));
+  Inspect(Inner);
+  if (ReadId(Inner.Item) <> 2) or (Trace <> 0) then
+    panic('borrow released the owner');
+  end if;
+
+  return;
+end procedure;
+
+begin
+  UseResources();
+
+  if Trace <> 21 then
+    panic('cleanup order');
+  end if;
+end;
+
+end program;
+

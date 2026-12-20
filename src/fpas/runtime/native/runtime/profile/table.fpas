@@ -1,0 +1,196 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-profiling.md)
+
+unit Native.Runtime.Profile.Table;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Keep profiler table storage outside the measured native allocator.
+library CRT
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Allocate(Bytes: uint64): Mem.Address external CRT name 'malloc';
+
+@Rt.Routine
+procedure Release(Base: Mem.Address) external CRT name 'free';
+
+// Table words hold the row base, capacity, occupied count, and last row address.
+
+// Return the capacity of Table, including empty rows.
+@Rt.Routine
+public function Capacity(Table: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Table, cast 8 as uint64);
+end function;
+
+// Return the raw row at Index of Table. Width is the size of one row in bytes.
+@Rt.Routine
+public function Row(Table: Mem.Address; Index: uint64; Width: uint64): Mem.Address;
+begin
+  return Addressing.At(Mem.LoadAddress(Table, cast 0 as uint64), Index * Width);
+end function;
+
+// Release the rows owned by Table.
+@Rt.Routine
+public procedure Dispose(Table: Mem.Address);
+begin
+  Release(Mem.LoadAddress(Table, cast 0 as uint64));
+end procedure;
+
+@Rt.Routine
+function Probe(
+  Rows: Mem.Address;
+  Count: uint64;
+  Width: uint64;
+  Id: Mem.Address;
+  Path: Mem.Address;
+  Number: uint64
+): Mem.Address;
+begin
+  const Bits: uint64 := Mem.AddressBits(Id);
+  const Key: uint64 := (Bits shr cast 3 as uint64) xor (Bits shr cast 19 as uint64)
+    xor (Mem.AddressBits(
+    Path
+  ) shr cast 3 as uint64)
+    xor (Number * cast 2654435761 as uint64);
+  const Mask: uint64 := Count - cast 1 as uint64;
+  var Index: uint64 := Key and Mask;
+  for Attempt: uint64 := cast 1 as uint64 to Count do
+    const Entry: Mem.Address := Addressing.At(Rows, Index * Width);
+    const Existing: Mem.Address := Mem.LoadAddress(Entry, Layout.ProfileRowMetadata);
+    if (Existing = Mem.NullAddress) or ((Existing = Id) and (Mem.LoadAddress(
+      Entry,
+      Layout.ProfileRowFile
+    ) = Path)
+      and (Mem.LoadU64(Entry, Layout.ProfileRowLine) = Number))
+    then
+      return Entry;
+    end if;
+
+    Index := (Index + cast 1 as uint64) and Mask;
+  end for;
+
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+function Grow(Table: Mem.Address; From: uint64; Width: uint64): boolean;
+begin
+  if From >= cast 16777216 as uint64 then
+    return false;
+  end if;
+  const Count: uint64 := if From = cast 0 as uint64 then
+    cast 256 as uint64
+  else
+    From * cast 2 as uint64
+  end if;
+  const Rows: Mem.Address := Allocate(Count * Width);
+  if Rows = Mem.NullAddress then
+    return false;
+  end if;
+
+  Mem.Zero(Rows, Count * Width);
+
+  var Index: uint64 := cast 0 as uint64;
+  while Index < From do
+    const Entry: Mem.Address := Row(Table, Index, Width);
+    const Id: Mem.Address := Mem.LoadAddress(Entry, Layout.ProfileRowMetadata);
+    if Id <> Mem.NullAddress then
+      const Target: Mem.Address := Probe(
+        Rows,
+        Count,
+        Width,
+        Id,
+        Mem.LoadAddress(Entry, Layout.ProfileRowFile),
+        Mem.LoadU64(Entry, Layout.ProfileRowLine)
+      );
+      Mem.Copy(Target, Entry, Width);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Dispose(Table);
+  Mem.StoreAddress(Table, cast 0 as uint64, Rows);
+  Mem.StoreU64(Table, cast 8 as uint64, Count);
+  Mem.StoreAddress(Table, cast 24 as uint64, Mem.NullAddress);
+  return true;
+end function;
+
+// Return or insert the row for Id, Path, and Number. Return NullAddress if no row can be stored.
+@Rt.Routine
+public function Find(
+  Table: Mem.Address;
+  Width: uint64;
+  Id: Mem.Address;
+  Path: Mem.Address;
+  Number: uint64
+): Mem.Address;
+begin
+  if Id = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+  const Last: Mem.Address := Mem.LoadAddress(Table, cast 24 as uint64);
+  if (Last <> Mem.NullAddress) and (Mem.LoadAddress(Last, Layout.ProfileRowMetadata) = Id)
+    and (Mem.LoadU64(
+    Last,
+    Layout.ProfileRowLine
+  ) = Number) and (Mem.LoadAddress(Last, Layout.ProfileRowFile) = Path)
+  then
+    return Last;
+  end if;
+
+  if (Capacity(Table) = cast 0 as uint64) and not Grow(Table, cast 0 as uint64, Width) then
+    return Mem.NullAddress;
+  end if;
+
+  const Count: uint64 := Capacity(Table);
+  var Entry: Mem.Address := Probe(
+    Mem.LoadAddress(Table, cast 0 as uint64),
+    Count,
+    Width,
+    Id,
+    Path,
+    Number
+  );
+  if Entry = Mem.NullAddress then
+    return Entry;
+  end if;
+
+  if Mem.LoadAddress(Entry, Layout.ProfileRowMetadata) <> Mem.NullAddress then
+    Mem.StoreAddress(Table, cast 24 as uint64, Entry);
+    return Entry;
+  end if;
+
+  const Taken: uint64 := Mem.LoadU64(Table, cast 16 as uint64);
+  if ((Taken + cast 1 as uint64) * cast 10 as uint64 >= Count * cast 7 as uint64) and Grow(
+    Table,
+    Count,
+    Width
+  )
+  then
+    Entry := Probe(
+      Mem.LoadAddress(Table, cast 0 as uint64),
+      Capacity(Table),
+      Width,
+      Id,
+      Path,
+      Number
+    );
+  end if;
+
+  Mem.StoreAddress(Entry, Layout.ProfileRowMetadata, Id);
+  Mem.StoreAddress(Entry, Layout.ProfileRowFile, Path);
+  Mem.StoreU64(Entry, Layout.ProfileRowLine, Number);
+  Mem.StoreU64(Table, cast 16 as uint64, Taken + cast 1 as uint64);
+  Mem.StoreAddress(Table, cast 24 as uint64, Entry);
+  return Entry;
+end function;
+
+end unit;
+

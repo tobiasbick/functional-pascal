@@ -1,0 +1,162 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Text;
+
+uses Std.Text.Builder as Builder;
+uses Std.Text.Utf8 as Utf8;
+
+// Decoded attached comment text and whether it reached the byte budget.
+public type Comment = record
+  // Comment lines with the comment prefixes removed.
+  public Value: string;
+  // Whether the source supplied more comment bytes than requested.
+  public Truncated: boolean;
+end record;
+
+// Decode the UTF-8 half-open Start to Past byte range of Source for display.
+public function Decode(Source: array of uint8; Start: int64; Past: int64): string;
+begin
+  return Utf8.DecodeSlice(Source, Start, Past - Start).Unwrap();
+end function;
+
+// Return the end of the range Start to Past in Source capped at Limit bytes and aligned to a UTF-8
+// boundary.
+public function BoundedPast(Source: array of uint8; Start: int64; Past: int64; Limit: int64): int64;
+begin
+  if Past - Start <= Limit then
+    return Past;
+  end if;
+  var Edge: int64 := Start + Limit;
+  while (Source[Edge] >= 128) and (Source[Edge] < 192) do
+    Edge := Edge - 1;
+  end while;
+
+  return Edge;
+end function;
+
+function IsLineBreak(Code: uint8): boolean;
+begin
+  return (Code = 10) or (Code = 13);
+end function;
+
+// Return the byte start of the line containing Position in Source.
+public function LineStart(Source: array of uint8; Position: int64): int64;
+begin
+  var First: int64 := Position;
+  while (First > 0) and not IsLineBreak(Source[First - 1]) do
+    First := First - 1;
+  end while;
+
+  return First;
+end function;
+
+// Return the exclusive text end of the line containing Position in Source.
+public function LinePast(Source: array of uint8; Position: int64): int64;
+begin
+  var Past: int64 := Position;
+  while (Past < Source.Length()) and not IsLineBreak(Source[Past]) do
+    Past := Past + 1;
+  end while;
+
+  return Past;
+end function;
+
+// Return one-based Number from Source, without its CR, LF, or CRLF terminator.
+public function LineByNumber(Source: array of uint8; Number: int64): option of string;
+begin
+  var First: int64 := 0;
+  var Current: int64 := 1;
+  while (Current <= Number) and (First <= Source.Length()) do
+    const Past: int64 := LinePast(Source, First);
+    if Current = Number then
+      case Utf8.DecodeSlice(Source, First, Past - First) of
+        when Ok(const Text: string):
+          return Some(Text);
+        when Error(_):
+          return None;
+      end case;
+    end if;
+
+    First := Past + 1;
+    if (First < Source.Length()) and (Source[Past] = 13) and (Source[First] = 10) then
+      First := First + 1;
+    end if;
+
+    Current := Current + 1;
+  end while;
+
+  return None;
+end function;
+
+function SkipIndent(Source: array of uint8; First: int64; Past: int64): int64;
+begin
+  var At: int64 := First;
+  while (At < Past) and ((Source[At] = 32) or (Source[At] = 9)) do
+    At := At + 1;
+  end while;
+
+  return At;
+end function;
+
+// Return the first byte of adjacent documentation above Position in Source, or Position.
+public function DocumentationStart(Source: array of uint8; Position: int64): int64;
+begin
+  const DeclarationLine: int64 := LineStart(Source, Position);
+  if SkipIndent(Source, DeclarationLine, Position) <> Position then
+    return Position;
+  end if;
+  var Start: int64 := DeclarationLine;
+  while Start > 0 do
+    var Past: int64 := Start - 1;
+    if (Source[Past] = 10) and (Past > 0) and (Source[Past - 1] = 13) then
+      Past := Past - 1;
+    end if;
+    const Previous: int64 := LineStart(Source, Past);
+    const Marker: int64 := SkipIndent(Source, Previous, Past);
+    if (Marker + 1 >= Past) or (Source[Marker] <> 47) or (Source[Marker + 1] <> 47) then
+      break;
+    end if;
+
+    Start := Previous;
+  end while;
+
+  return if Start = DeclarationLine then
+    Position
+  else
+    Start
+  end if;
+end function;
+
+// Read the adjacent line comments before Position in Source. Return their text with comment
+// markers removed and indicate truncation at the Limit byte budget.
+public function AttachedComment(Source: array of uint8; Position: int64; Limit: int64): Comment;
+begin
+  const DeclarationLine: int64 := LineStart(Source, Position);
+  var Start: int64 := DocumentationStart(Source, Position);
+  var Body: Builder.Buffer := Builder.Empty();
+  var Remaining: int64 := Limit;
+  while Start < DeclarationLine do
+    const Past: int64 := LinePast(Source, Start);
+    var First: int64 := SkipIndent(Source, Start, Past) + 2;
+    if (First < Past) and (Source[First] = 32) then
+      First := First + 1;
+    end if;
+    const Edge: int64 := BoundedPast(Source, First, Past, Remaining);
+    Builder.Append(var Body, Decode(Source, First, Edge));
+    if Past - First >= Remaining then
+      return Comment(Value := Builder.Finish(Body), Truncated := true);
+    end if;
+
+    Builder.Append(var Body, #10);
+    Remaining := Remaining - (Past - First + 1);
+    Start := Past + 1;
+    if (Source[Past] = 13) and (Source[Start] = 10) then
+      Start := Start + 1;
+    end if;
+  end while;
+
+  return Comment(Value := Builder.Finish(Body), Truncated := false);
+end function;
+
+end unit;
+

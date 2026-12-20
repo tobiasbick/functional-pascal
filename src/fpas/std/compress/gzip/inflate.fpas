@@ -1,0 +1,454 @@
+// [Documentation](../../../../../docs/pascal/std/compress/gzip.md#source)
+
+unit Std.Compress.Gzip.Inflate;
+
+uses Std.Compress.Gzip.History as History;
+uses Std.Compress.Gzip.Huffman as Huffman;
+
+// Outcome of advancing the incremental DEFLATE decoder.
+public type StepError = enum
+  // The compressed bits do not describe a valid DEFLATE block.
+  InvalidStream;
+  // Decoding another byte would exceed the caller's output limit.
+  OutputLimit;
+end enum;
+
+const FixedLit: Huffman.Table := Huffman.FixedLitLen();
+const FixedDist: Huffman.Table := Huffman.FixedDist();
+
+type Phase = enum
+  BlockHeader;
+  StoredLen;
+  StoredData;
+  DynCounts;
+  DynCodeLens;
+  DynTreeSym;
+  DynTreeExtra;
+  HuffSym;
+  HuffLenExtra;
+  HuffDist;
+  HuffDistExtra;
+  CopyMatch;
+  Done;
+end enum;
+
+// Incremental DEFLATE state with a bounded 32 KiB sliding window.
+public type State = record
+  Step: Phase := Phase.BlockHeader;
+  FinalBlock: boolean := false;
+  BitBuf: uint64 := 0;
+  BitCount: int64 := 0;
+  Window: History.Window := History.Window();
+  StoredLeft: int64 := 0;
+  HLit: int64 := 0;
+  HDist: int64 := 0;
+  HCLen: int64 := 0;
+  DynIndex: int64 := 0;
+  DynLengths: array of int64 := [];
+  DynRepeatSym: int64 := 0;
+  CodeLenTable: Huffman.Table := Huffman.Table();
+  LitTable: Huffman.Table := Huffman.Table();
+  DistTable: Huffman.Table := Huffman.Table();
+  MatchLen: int64 := 0;
+  MatchDist: int64 := 0;
+  PendingCode: int64 := 0;
+end record;
+
+// Create a fresh DEFLATE decoder state for one gzip member.
+public function Start(): State;
+begin
+  return State();
+end function;
+
+// Return true once the final DEFLATE block has completed.
+public function IsDone(S: State): boolean;
+begin
+  return S.Step = Phase.Done;
+end function;
+
+function PullBits(var S: State; Input: array of uint8; var Pos: int64; Needed: int64): boolean;
+begin
+  while S.BitCount < Needed do
+    if Pos >= Input.Length() then
+      return false;
+    end if;
+
+    S.BitBuf := S.BitBuf or ((cast Input[Pos] as uint64) shl (cast S.BitCount as uint64));
+    S.BitCount := S.BitCount + 8;
+    Pos := Pos + 1;
+  end while;
+
+  return true;
+end function;
+
+function TakeBits(var S: State; Count: int64): uint64;
+begin
+  const Mask: uint64 := ((cast 1 as uint64) shl (cast Count as uint64)) - 1;
+  const Value: uint64 := S.BitBuf and Mask;
+  S.BitBuf := S.BitBuf shr (cast Count as uint64);
+  S.BitCount := S.BitCount - Count;
+  return Value;
+end function;
+
+// Incrementally decode one Huffman symbol. Returns >= 0 on symbol, -1 for need more input, -2 for invalid.
+function DecodeHuff(
+  var S: State;
+  Input: array of uint8;
+  var Pos: int64;
+  Table: Huffman.Table
+): int64;
+begin
+  // Commit bits only after a complete symbol. A partial code stays in BitBuf
+  // across calls. Read no bytes beyond the current symbol into the trailer.
+  var Code: int64 := 0;
+  var First: int64 := 0;
+  var Index: int64 := 0;
+  var Bits: uint64 := S.BitBuf;
+  var Available: int64 := S.BitCount;
+  for Width: int64 := 1 to Table.MaxBits do
+    if Width > Available then
+      if Pos = Input.Length() then
+        S.BitBuf := Bits;
+        S.BitCount := Available;
+        return -1;
+      end if;
+
+      Bits := Bits or ((cast Input[Pos] as uint64) shl cast Available as uint64);
+      Available := Available + 8;
+      Pos := Pos + 1;
+    end if;
+
+    Code := Code * 2 + cast ((Bits shr cast (Width - 1) as uint64) and 1) as int64;
+    const Count: int64 := Table.Counts[Width];
+    if Code - First < Count then
+      S.BitBuf := Bits shr cast Width as uint64;
+      S.BitCount := Available - Width;
+      return Table.Symbols[Index + Code - First];
+    end if;
+
+    Index := Index + Count;
+    First := (First + Count) * 2;
+  end for;
+
+  return -2;
+end function;
+
+function FinishDynTrees(var S: State): boolean;
+begin
+  if S.DynLengths[256] = 0 then
+    return false;
+  end if;
+
+  // A block with no payload can use one one-bit end-of-block code.
+  case Huffman.Build(S.DynLengths, S.HLit, true) of
+    when Some(const Lit: Huffman.Table):
+      S.LitTable := Lit;
+    when None:
+      return false;
+  end case;
+  const DistLens: array of int64 := S.DynLengths[S.HLit..S.HLit + S.HDist - 1];
+  case Huffman.Build(DistLens, S.HDist, true) of
+    when Some(const Dist: Huffman.Table):
+      S.DistTable := Dist;
+    when None:
+      return false;
+  end case;
+
+  S.Step := Phase.HuffSym;
+  return true;
+end function;
+
+function Decode(
+  var S: State;
+  Input: array of uint8;
+  var Pos: int64;
+  var Output: array of uint8;
+  Limit: uint64
+): result of (boolean, StepError);
+begin
+  while S.Step <> Phase.Done do
+    case S.Step of
+      when Phase.BlockHeader:
+        if not PullBits(var S, Input, var Pos, 3) then
+          return Ok(false);
+        end if;
+
+        S.FinalBlock := TakeBits(var S, 1) = 1;
+        const BType: uint64 := TakeBits(var S, 2);
+        if BType = 0 then
+          S.BitBuf := 0;
+          S.BitCount := 0;
+          S.Step := Phase.StoredLen;
+        elsif BType = 1 then
+          S.LitTable := FixedLit;
+          S.DistTable := FixedDist;
+          S.Step := Phase.HuffSym;
+        elsif BType = 2 then
+          S.Step := Phase.DynCounts;
+        else
+          return Error(StepError.InvalidStream);
+        end if;
+      when Phase.StoredLen:
+        if not PullBits(var S, Input, var Pos, 32) then
+          return Ok(false);
+        end if;
+        const Len: uint64 := TakeBits(var S, 16);
+        const NLen: uint64 := TakeBits(var S, 16);
+        if (Len xor $FFFF) <> NLen then
+          return Error(StepError.InvalidStream);
+        end if;
+
+        S.StoredLeft := cast Len as int64;
+        if S.StoredLeft = 0 then
+          S.Step := if S.FinalBlock then
+            Phase.Done
+          else
+            Phase.BlockHeader
+          end if;
+        else
+          S.Step := Phase.StoredData;
+        end if;
+      when Phase.StoredData:
+        if Pos >= Input.Length() then
+          return Ok(false);
+        end if;
+
+        const Available: int64 := Input.Length() - Pos;
+        const Count: int64 := if S.StoredLeft < Available then
+          S.StoredLeft
+        else
+          Available
+        end if;
+        if cast Count as uint64 > Limit - cast Output.Length() as uint64 then
+          return Error(StepError.OutputLimit);
+        end if;
+
+        Output := Output + Input[Pos..Pos + Count - 1];
+        Pos := Pos + Count;
+        S.StoredLeft := S.StoredLeft - Count;
+
+        if S.StoredLeft = 0 then
+          S.Step := if S.FinalBlock then
+            Phase.Done
+          else
+            Phase.BlockHeader
+          end if;
+        end if;
+      when Phase.DynCounts:
+        if not PullBits(var S, Input, var Pos, 14) then
+          return Ok(false);
+        end if;
+
+        S.HLit := cast TakeBits(var S, 5) as int64 + 257;
+        S.HDist := cast TakeBits(var S, 5) as int64 + 1;
+        S.HCLen := cast TakeBits(var S, 4) as int64 + 4;
+        if (S.HLit > 286) or (S.HDist > 30) then
+          return Error(StepError.InvalidStream);
+        end if;
+
+        S.DynLengths := array.CreateFilled(19, 0);
+        S.DynIndex := 0;
+        S.Step := Phase.DynCodeLens;
+      when Phase.DynCodeLens:
+        while S.DynIndex < S.HCLen do
+          if not PullBits(var S, Input, var Pos, 3) then
+            return Ok(false);
+          end if;
+
+          S.DynLengths[Huffman.CodeLenOrder(S.DynIndex)] := cast TakeBits(var S, 3) as int64;
+          S.DynIndex := S.DynIndex + 1;
+        end while;
+
+        case Huffman.Build(S.DynLengths, 19, false) of
+          when Some(const Table: Huffman.Table):
+            S.CodeLenTable := Table;
+          when None:
+            return Error(StepError.InvalidStream);
+        end case;
+
+        S.DynLengths := array.CreateFilled(S.HLit + S.HDist, 0);
+        S.DynIndex := 0;
+        S.Step := Phase.DynTreeSym;
+      when Phase.DynTreeSym:
+        const CodeTbl: Huffman.Table := S.CodeLenTable;
+        const Sym: int64 := DecodeHuff(var S, Input, var Pos, CodeTbl);
+        if Sym = -1 then
+          return Ok(false);
+        elsif Sym < 0 then
+          return Error(StepError.InvalidStream);
+        end if;
+
+        if Sym < 16 then
+          S.DynLengths[S.DynIndex] := Sym;
+          S.DynIndex := S.DynIndex + 1;
+          if S.DynIndex = S.HLit + S.HDist then
+            if not FinishDynTrees(var S) then
+              return Error(StepError.InvalidStream);
+            end if;
+          end if;
+        else
+          S.DynRepeatSym := Sym;
+          S.Step := Phase.DynTreeExtra;
+        end if;
+      when Phase.DynTreeExtra:
+        const ExtraBits: int64 := if S.DynRepeatSym = 16 then
+          2
+        elsif S.DynRepeatSym = 17 then
+          3
+        else
+          7
+        end if;
+        if not PullBits(var S, Input, var Pos, ExtraBits) then
+          return Ok(false);
+        end if;
+        const Raw: int64 := cast TakeBits(var S, ExtraBits) as int64;
+        var Repeat: int64 := 0;
+        var Value: int64 := 0;
+        if S.DynRepeatSym = 16 then
+          if S.DynIndex = 0 then
+            return Error(StepError.InvalidStream);
+          end if;
+
+          Value := S.DynLengths[S.DynIndex - 1];
+          Repeat := 3 + Raw;
+        elsif S.DynRepeatSym = 17 then
+          Value := 0;
+          Repeat := 3 + Raw;
+        else
+          Value := 0;
+          Repeat := 11 + Raw;
+        end if;
+
+        if S.DynIndex + Repeat > S.HLit + S.HDist then
+          return Error(StepError.InvalidStream);
+        end if;
+
+        for Step: int64 := 1 to Repeat do
+          S.DynLengths[S.DynIndex] := Value;
+          S.DynIndex := S.DynIndex + 1;
+        end for;
+
+        if S.DynIndex = S.HLit + S.HDist then
+          if not FinishDynTrees(var S) then
+            return Error(StepError.InvalidStream);
+          end if;
+        else
+          S.Step := Phase.DynTreeSym;
+        end if;
+      when Phase.HuffSym:
+        const LitTbl: Huffman.Table := S.LitTable;
+        const Sym: int64 := DecodeHuff(var S, Input, var Pos, LitTbl);
+        if Sym = -1 then
+          return Ok(false);
+        elsif (Sym < 0) or (Sym > 285) then
+          return Error(StepError.InvalidStream);
+        end if;
+
+        if Sym < 256 then
+          if cast Output.Length() as uint64 >= Limit then
+            return Error(StepError.OutputLimit);
+          end if;
+
+          Output := Output + [cast Sym as uint8];
+        elsif Sym = 256 then
+          if S.FinalBlock then
+            S.BitBuf := 0;
+            S.BitCount := 0;
+            S.Step := Phase.Done;
+          else
+            S.Step := Phase.BlockHeader;
+          end if;
+        else
+          S.PendingCode := Sym;
+          S.Step := Phase.HuffLenExtra;
+        end if;
+      when Phase.HuffLenExtra:
+        const Extra: int64 := Huffman.LengthExtra(S.PendingCode);
+        if (Extra > 0) and not PullBits(var S, Input, var Pos, Extra) then
+          return Ok(false);
+        end if;
+        const Add: int64 := if Extra > 0 then
+          cast TakeBits(var S, Extra) as int64
+        else
+          0
+        end if;
+        S.MatchLen := Huffman.LengthBase(S.PendingCode) + Add;
+        S.Step := Phase.HuffDist;
+      when Phase.HuffDist:
+        const DistTbl: Huffman.Table := S.DistTable;
+        const DistSym: int64 := DecodeHuff(var S, Input, var Pos, DistTbl);
+        if DistSym = -1 then
+          return Ok(false);
+        elsif (DistSym < 0) or (DistSym > 29) then
+          return Error(StepError.InvalidStream);
+        end if;
+
+        S.PendingCode := DistSym;
+        S.Step := Phase.HuffDistExtra;
+      when Phase.HuffDistExtra:
+        const Extra: int64 := Huffman.DistExtra(S.PendingCode);
+        if (Extra > 0) and not PullBits(var S, Input, var Pos, Extra) then
+          return Ok(false);
+        end if;
+        const Add: int64 := if Extra > 0 then
+          cast TakeBits(var S, Extra) as int64
+        else
+          0
+        end if;
+        S.MatchDist := Huffman.DistBase(S.PendingCode) + Add;
+        if (S.MatchDist <= 0) or (S.MatchDist > S.Window.Data.Length() + Output.Length()) then
+          return Error(StepError.InvalidStream);
+        end if;
+
+        S.Step := Phase.CopyMatch;
+      when Phase.CopyMatch:
+        if cast S.MatchLen as uint64 > Limit - cast Output.Length() as uint64 then
+          return Error(StepError.OutputLimit);
+        end if;
+
+        // Negative positions refer to the previous chunk. Reading the growing
+        // output also handles overlaps, including a distance of one byte.
+        var Source: int64 := Output.Length() - S.MatchDist;
+        const Past: int64 := Source + S.MatchLen;
+        while (Source < 0) and (Source < Past) do
+          Output := Output + [S.Window.Data[(S.Window.Pos + Source + 32768) and 32767]];
+          Source := Source + 1;
+        end while;
+
+        while Source < Past do
+          const Byte: uint8 := Output[Source];
+          Output := Output + [Byte];
+          Source := Source + 1;
+        end while;
+
+        S.Step := Phase.HuffSym;
+      when Phase.Done:
+        null;
+    end case;
+  end while;
+
+  return Ok(true);
+end function;
+
+// Decode Input from Pos into an empty Output. Limit caps the bytes for this call.
+// Advance Pos and return true when S reaches the last block of this member.
+public function Feed(
+  var S: State;
+  Input: array of uint8;
+  var Pos: int64;
+  var Output: array of uint8;
+  Limit: uint64
+): result of (boolean, StepError);
+requires (Pos >= 0) and (Pos <= Input.Length()) and (Output.Length() = 0);
+ensures (Pos <= Input.Length()) and (cast Output.Length() as uint64 <= Limit);
+begin
+  const Complete: boolean := try Decode(var S, Input, var Pos, var Output, Limit);
+  if not Complete then
+    History.Remember(var S.Window, Output);
+  end if;
+
+  return Ok(Complete);
+end function;
+
+end unit;
+

@@ -1,0 +1,257 @@
+// [Documentation](../../../README.md#gallery-navigation)
+
+unit Gallery.App.Keys;
+
+uses Std.Console as Console;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+uses Gallery.Pages.Actions.State as A;
+uses Gallery.Pages.DataGrid.State as TableState;
+uses Gallery.Pages.DataGrid.Update as Table;
+uses Gallery.Pages.Dialogs.State as D;
+uses Gallery.Pages.Dialogs.Update as Dialogs;
+uses Gallery.Pages.Inputs.State as Fields;
+uses Gallery.Pages.Inputs.Update as Inputs;
+uses Gallery.Pages.Layout.List as List;
+uses Gallery.Pages.Selection.State as Choices;
+uses Gallery.Pages.Selection.Update as Selection;
+uses Gallery.Shared.Catalog as Catalog;
+
+type Msg = G.Msg;
+
+type Key = Console.Key;
+
+function Movement(Code: Key): boolean;
+begin
+  return Code in [Key.Up, Key.Down, Key.Home, Key.EndKey, Key.PageUp, Key.PageDown];
+end function;
+
+function SidebarKey(S: G.State; Id: string; Code: Key): option of Msg;
+begin
+  const Items: array of int64 := Views.Matches(
+    Catalog.Pages, if S.Overlay = 'palette' then
+      S.Query.Text
+    else
+      ''
+    end if
+  );
+  for I: int64 := 0 to Items.Length() - 1 do
+    if Catalog.Pages[Items[I]] = Id then
+      const Next: int64 := Views.Move(I, Items.Length(), 5, Code);
+      const Name: string := Catalog.Pages[Items[Next]];
+      return Some(
+        if S.Overlay = '' then
+          Msg.OpenPage(Name)
+        else
+          Msg.Highlight(Name)
+        end if
+      );
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function ActionKey(S: A.State; Id: string; Code: Key): option of Msg;
+begin
+  if (Code = Key.F3) or (S.Menu and (Code in [Key.Left, Key.Escape])) then
+    return Some(Msg.Command(A.Message.Toggle));
+  elsif S.Menu then
+    if Movement(Code) then
+      for I: int64 := 0 to A.Items.Length() - 1 do
+        if Id = 'item-' + G.Num(I) then
+          return Some(Msg.Highlight('item-' + G.Num(Views.Move(I, A.Items.Length(), 3, Code))));
+        end if;
+      end for;
+    end if;
+  elsif Code = Key.Insert then
+    return Some(Msg.Command(A.Message.Add));
+  elsif Code = Key.Delete then
+    return Some(Msg.Command(A.Message.Take));
+  end if;
+
+  return None;
+end function;
+
+function Cycle(Stops: array of string; Id: string; Back: boolean): option of Msg;
+begin
+  for I: int64 := 0 to Stops.Length() - 1 do
+    if Stops[I] = Id then
+      const Step: int64 := if Back then
+        Stops.Length() - 1
+      else
+        1
+      end if;
+      return Some(Msg.FocusAt(Stops[(I + Step) mod Stops.Length()]));
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Keep the sidebar and each group of related click targets at one Tab stop.
+function GroupTab(S: G.State; Id: string; Back: boolean): option of Msg;
+begin
+  const Stops: array of string := case S.Page of
+    when 'Layout', 'Visualization': [S.Page, 'first'];
+    when 'Inputs': [S.Page, 'first', 'seats', 'search', 'notes'];
+    when 'Data': [S.Page, 'first', 'tree'];
+    when 'Selection': [S.Page, 'first', 'frequency', 'language', 'teams'];
+    when 'Text': [S.Page, 'first', 'theme', 'accent'];
+    when 'Navigation': [S.Page, 'first', 'tab-1', 'tab-2', 'find'];
+    when 'Dialogs': [S.Page, 'first', 'rename', 'choose'];
+    when 'Feedback': [S.Page, 'first', 'warning'];
+    when 'Actions': if S.Actions.Count = 20 then
+        [S.Page, 'take', 'more']
+      elsif S.Actions.Count = 0 then
+        [S.Page, 'first', 'more']
+      else
+        [S.Page, 'first', 'take', 'more']
+      end if;
+    else [];
+  end case;
+  return Cycle(Stops, Id, Back);
+end function;
+
+// Route Input to the active editor or focused page in S. Size selects compact navigation.
+// Return None for the host's default action on Focus.
+public function KeyInput(
+  S: G.State;
+  Focus: option of string;
+  Size: Console.Dimensions;
+  Input: Console.Event
+): option of Msg;
+begin
+  if S.Grid then
+    return None;
+  end if;
+  const Id: string := if Focus = None then
+    ''
+  else
+    Focus.Unwrap()
+  end if;
+  if S.Overlay = '' then
+    case S.Page of
+      when 'Dialogs':
+        if S.Dialogs.Open then
+          case Dialogs.InputFor(S.Dialogs, Id, Input) of
+            when Some(const Action: D.Message):
+              return Some(Msg.Dialogs(Action));
+            when None:
+              null;
+          end case;
+        end if;
+      when 'Inputs':
+        case Inputs.InputFor(S.Inputs, Id, Input) of
+          when Some(const Action: Fields.Message):
+            return Some(Msg.Inputs(Action));
+          when None:
+            null;
+        end case;
+      when 'Selection':
+        case Selection.InputFor(S.Selection, Id, Input) of
+          when Some(const Action: Choices.Message):
+            return Some(Msg.Selection(Action));
+          when None:
+            null;
+        end case;
+      when 'Data':
+        case Table.InputFor(S.Table, Id, Input) of
+          when Some(const Action: TableState.Message):
+            return Some(Msg.Table(Action));
+          when None:
+            null;
+        end case;
+      else
+        null;
+    end case;
+  end if;
+
+  case Input of
+    when Console.Event.KeyPressed(const Code: Key, const Held: Console.Modifiers):
+      if S.Dialogs.Open then
+        if (S.Dialogs.Entries.Length() > 0) and (Code = Key.Tab) and not Held.Ctrl
+          and not Held.Alt
+        then
+          return Cycle(['browser', 'folder', 'cancel'], Id, Held.Shift);
+        end if;
+
+        return None;
+      elsif S.Actions.Menu then
+        return ActionKey(S.Actions, Id, Code);
+      elsif (Code = Key.Escape) and (S.Overlay <> '') then
+        return Some(
+          Msg.FocusAt(
+            if S.Overlay = 'palette' then
+              S.ReturnFocus
+            else
+              S.Page
+            end if
+          )
+        );
+      elsif S.Overlay = 'palette' then
+        if Code in [Key.Up, Key.Down, Key.PageUp, Key.PageDown] then
+          return SidebarKey(S, Id, Code);
+        elsif not (Code in [Key.Tab, Key.Enter]) then
+          return Some(Msg.Search(Editor.Apply(S.Query, Input)));
+        end if;
+
+        return None;
+      elsif S.Overlay = 'menu' then
+        if (Code = Key.Right) and (Id in Catalog.Pages) then
+          return Some(Msg.OpenPage(Id));
+        elsif Code = Key.Left then
+          return Some(Msg.FocusAt(S.Page));
+        elsif Movement(Code) then
+          return SidebarKey(S, Id, Code);
+        end if;
+
+        return None;
+      elsif (Code = Key.Tab) and not Held.Ctrl and not Held.Alt then
+        return GroupTab(S, Id, Held.Shift);
+      elsif Code in [Key.Left, Key.Escape] then
+        return Some(
+          if Size.Columns < G.Wide then
+            Msg.Menu
+          else
+            Msg.FocusAt(S.Page)
+          end if
+        );
+      elsif (Code = Key.Right) and (Id = S.Page) then
+        return GroupTab(S, Id, false);
+      elsif Movement(Code) and (Id in Catalog.Pages) then
+        return SidebarKey(S, Id, Code);
+      elsif (S.Page = 'Layout') and (Id = 'first') and Movement(Code) then
+        return Some(Msg.MoveRow(Views.Move(S.Row, List.Jobs.Length(), List.Visible, Code)));
+      elsif (S.Page = 'Actions') and (S.Overlay = '') then
+        return ActionKey(S.Actions, Id, Code);
+      end if;
+    when Console.Event.TextEntered(const Ch: string, const Held: Console.Modifiers):
+      if S.Overlay = 'palette' then
+        return Some(Msg.Search(Editor.Apply(S.Query, Input)));
+      elsif Held.Ctrl and not S.Actions.Menu and not S.Dialogs.Open then
+        if Ch = 'k' then
+          return Some(
+            Msg.OpenSearch(
+              if S.Overlay = 'menu' then
+                S.Page
+              else
+                Id
+              end if
+            )
+          );
+        elsif Ch = 't' then
+          return Some(Msg.Theme);
+        end if;
+      end if;
+    when Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _), Console.Event.Resized(_), Console.Event.InputClosed:
+      null;
+  end case;
+
+  return None;
+end function;
+
+end unit;
+

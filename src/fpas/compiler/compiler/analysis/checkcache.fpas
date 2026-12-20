@@ -1,0 +1,321 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+
+unit Compiler.Analysis.CheckCache;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Process as Process;
+
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Driver.Cache as SemanticCache;
+uses Compiler.Semantic.Driver.Sources as Discovery;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Target as Target;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+uses Compiler.Workspace.Cache as Artifacts;
+uses Compiler.Workspace.Cache.Policy as Policy;
+uses Compiler.Workspace.Files as SourceFiles;
+uses Compiler.Workspace.Store as Workspace;
+
+// Filename suffix and storage version for one checked source unit.
+public const Suffix: string := '.unit-1';
+
+const PayloadVersion: string := '12';
+
+// Persistent settings and tool identity for this analysis invocation.
+public type Session = record
+  // Directory resolved through the shared cache policy.
+  public Directory: string := '';
+  // Compiler identity, cache format, and runtime context when present.
+  public Tool: string := '';
+  // Filename qualifier for one runtime context, or empty for a project unit cache.
+  Qualifier: string := '';
+end record;
+
+// Read the compiler identity once when persistent caching is enabled.
+function Open(Directory: string): Session;
+begin
+  if (Directory = '') or (Policy.Current().MaxMb = 0) then
+    return Session();
+  end if;
+
+  case Fingerprints.FileDigest(Process.ExecutablePath()) of
+    when Ok(const Digest: array of uint8):
+      return Session(
+        Directory := Directory,
+        Tool := Suffix + ':' + PayloadVersion + ':' + Fingerprints.Text(Digest)
+      );
+    when Error(_):
+      return Session();
+  end case;
+end function;
+
+function Location(Cache: Session; Path: string): string;
+begin
+  return Artifacts.LocationFor(Cache.Directory, Path, Cache.Qualifier + Suffix);
+end function;
+
+// Load the syntax and semantic payload for an unchanged source from its cache file.
+function Load(Cache: Session; Path: string; SourceDigest: array of uint8): Model.RecordData;
+begin
+  const Miss: Model.RecordData := Model.RecordData(SourceDigest := SourceDigest);
+  if Cache.Directory = '' then
+    return Miss;
+  end if;
+
+  case Artifacts.Load(Location(Cache, Path)) of
+    when Some(const Entry: Artifacts.Entry):
+      if (Entry.Owner <> Path) or (Entry.Context <> Cache.Tool) or not (Path in Entry.Files) then
+        return Miss;
+      end if;
+
+      if (Entry.Files[Path] <> SourceDigest) or (Entry.Target <> Fingerprints.Bytes(
+        Entry.Image
+      ))
+      then
+        return Miss;
+      end if;
+
+      return SemanticCache.DecodePayload(Entry.Image, SourceDigest);
+    when None:
+      null;
+  end case;
+
+  return Miss;
+end function;
+
+// Load a source and reuse its recorded syntax when the source and tool fingerprints match.
+function Source(
+  var Snapshot: Workspace.Snapshot;
+  Cache: Session;
+  Path: string;
+  var Saved: Model.RecordData
+): option of Pool.SyntaxFile;
+begin
+  if Cache.Directory = '' then
+    return Workspace.Parse(var Snapshot, Path);
+  end if;
+  var Sources: SourceFiles.Cache := Snapshot.Sources;
+  case SourceFiles.Header(var Sources, Path, true) of
+    when Some(const Found: SourceFiles.Entry):
+      case Found.Document of
+        when Some(const Document: Directives.Document):
+          const Digest: array of uint8 := Fingerprints.ContentDigest(Found.Bytes);
+          Saved := Load(Cache, Path, Digest);
+          if (Saved.SyntaxBytes.Length() > 0) and (Document.Failure = None) then
+            const Heading: Pool.Header := Parser.ParseHeader(Document, true);
+            if Heading.Problems.Length() = 0 then
+              case SemanticCache.DecodeSyntax(Saved.SyntaxBytes, Document, Heading) of
+                when Some(const Parsed: Pool.SyntaxFile):
+                  SourceFiles.RememberSyntax(var Sources, Path, Found, Parsed);
+                  Snapshot.Sources := Sources;
+                  return Some(Parsed);
+                when None:
+                  null;
+              end case;
+            end if;
+
+            Saved := Model.RecordData(SourceDigest := Digest);
+          end if;
+        when None:
+          null;
+      end case;
+    when None:
+      null;
+  end case;
+
+  Snapshot.Sources := Sources;
+  return Workspace.Parse(var Snapshot, Path);
+end function;
+
+// Reuse the saved public surface fingerprint after verifying its source. Hash fresh syntax on a miss.
+function Interface(Item: Model.UnitSemantics; Saved: Model.RecordData): array of uint8;
+begin
+  if Saved.InterfaceDigest.Length() <> 0 then
+    return Saved.InterfaceDigest;
+  end if;
+
+  if (Item.Source.ParseDiagnostics.Length() > 0) or (Item.Source.Document.Failure <> None) then
+    return Saved.SourceDigest;
+  end if;
+
+  return SemanticCache.SurfaceDigest(Item.Source);
+end function;
+
+// Write a checked unit through the shared atomic artifact writer and garbage collector.
+procedure Save(
+  Cache: Session;
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  Saved: Model.RecordData;
+  Own: array of uint8;
+  Dependencies: array of uint8
+);
+begin
+  const Path: string := Item.Source.Document.Path;
+  const Destination: string := Location(Cache, Path);
+  if not Artifacts.EnsureDirectory(Destination) then
+    return;
+  end if;
+  const Payload: array of uint8 := SemanticCache.EncodePayload(
+    State,
+    Item,
+    Saved,
+    Own,
+    Dependencies,
+    (Cache.Qualifier <> '') or not Inputs.CapturesBuild()
+  );
+
+  discard Artifacts.Save(
+    Destination, Artifacts.Entry(
+      Owner := Path, Context := Cache.Tool, Target := Fingerprints.Bytes(Payload),
+      Files := [Path: Saved.SourceDigest], Image := Payload
+    )
+  );
+end procedure;
+
+function CheckUnits(
+  var Snapshot: Workspace.Snapshot;
+  ProjectCache: Session;
+  RuntimeCache: Session
+): Model.WorkspaceSemantics;
+begin
+  if (ProjectCache.Directory = '') and (RuntimeCache.Directory = '') then
+    return Driver.CheckWorkspace(var Snapshot);
+  end if;
+
+  const ReadSource: Discovery.Reader := function(
+    var Input: Workspace.Snapshot;
+    Path: string;
+    Runtime: boolean;
+    var Saved: Model.RecordData
+  ): option of Pool.SyntaxFile begin
+    const Cache: Session := if Runtime then
+      RuntimeCache
+    else
+      ProjectCache
+    end if;
+    return Source(var Input, Cache, Path, var Saved);
+  end function;
+
+  var State: Model.WorkspaceSemantics := Model.Empty();
+  var Cyclic: boolean := false;
+  var Payloads: array of Model.RecordData := Driver.Prepare(
+    var State,
+    var Snapshot,
+    ReadSource,
+    var Cyclic
+  );
+  if Cyclic then
+    Driver.CheckPrepared(var State, Cyclic, [:]);
+    return State;
+  end if;
+  var NeedRegistry: boolean := false;
+  var InterfacesByUnit: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  const EmptyDigest: array of uint8 := [];
+  for Payload: Model.RecordData in Payloads do
+    NeedRegistry := NeedRegistry or (Payload.CheckedBytes.Length() > 0);
+    ArrayList.Append(var InterfacesByUnit, EmptyDigest);
+  end for;
+  const Registry: Maps.Table of (string, int64) := if NeedRegistry then
+    SemanticCache.BuildRegistry(State)
+  else
+    Maps.Empty(Maps.HashText)
+  end if;
+  var Position: int64 := 0;
+  const Total: int64 := State.UnitOrder.Length();
+  for Id: int64 in State.UnitOrder do
+    Position := Position + 1;
+    var Item: Model.UnitSemantics := State.Units[Id];
+    const Cache: Session := if Item.Project = State.RuntimeSource and State.RuntimeSource <> '' then
+      RuntimeCache
+    else
+      ProjectCache
+    end if;
+    const Saved: Model.RecordData := Payloads[Id];
+    Payloads[Id] := Model.RecordData();
+    const Own: array of uint8 := Interface(Item, Saved);
+    const Dependencies: array of uint8 := SemanticCache.DependencyStamp(
+      State,
+      Item,
+      InterfacesByUnit
+    );
+    ArrayList.Set(var InterfacesByUnit, Id, Fingerprints.ContentDigest(Own + Dependencies));
+    const Path: string := Item.Source.Document.Path;
+    // Cached syntax omits parser diagnostics. Restoring a body also replaces the
+    // diagnostics from source discovery and declaration registration.
+    const Cacheable: boolean := (Cache.Directory <> '') and (Item.Problems.Length() = 0);
+    if Cacheable and (Saved.Dependencies = Dependencies) and SemanticCache.RestoreBody(
+      Saved.CheckedBytes,
+      Registry,
+      var State,
+      var Item
+    )
+    then
+      Inputs.OnActivity('phase.started', 'Reuse', Path, Position, Total);
+    else
+      Inputs.OnActivity('phase.started', 'Check', Path, Position, Total);
+      Driver.CheckSignatures(var State, var Item);
+      Driver.CheckBody(var State, var Item);
+      if Cacheable and Item.Checked then
+        Save(Cache, State, Item, Saved, Own, Dependencies);
+      end if;
+    end if;
+
+    State.Units[Id] := Item;
+  end for;
+
+  Driver.Finish(var State);
+  return State;
+end function;
+
+// Open the unit cache for Snapshot using its manifest settings or the source directory.
+public function OpenProject(Snapshot: Workspace.Snapshot): Session;
+begin
+  const Directory: string := if Snapshot.CacheDir <> '' then
+    Snapshot.CacheDir
+  else
+    Artifacts.DefaultDirectory(Snapshot.Context)
+  end if;
+  return Open(Directory);
+end function;
+
+// Analyze Snapshot and reuse checked units from Cache when their source and imports match.
+public function Check(var Snapshot: Workspace.Snapshot; Cache: Session): Model.WorkspaceSemantics;
+begin
+  return CheckUnits(var Snapshot, Cache, Session());
+end function;
+
+// Analyze Snapshot using its project or workspace cache.
+public function CheckProject(var Snapshot: Workspace.Snapshot): Model.WorkspaceSemantics;
+begin
+  const Cache: Session := OpenProject(Snapshot);
+  return Check(var Snapshot, Cache);
+end function;
+
+// Analyze Snapshot and reuse only SDK runtime units in Directory.
+public function CheckRuntime(
+  var Snapshot: Workspace.Snapshot;
+  Directory: string
+): Model.WorkspaceSemantics;
+begin
+  const Cache: Session := Open(Directory);
+  if Cache.Directory = '' then
+    return Driver.CheckWorkspace(var Snapshot);
+  end if;
+
+  const Context: string := Cache.Tool + #0 + Target.HostTarget() + #0 + Snapshot.RuntimeSource;
+  const Digest: array of uint8 := Fingerprints.ContentDigest(Context.ToUtf8Bytes());
+  const RuntimeCache: Session := Cache with
+    Tool := Context;
+    Qualifier := '.' + Fingerprints.Text(Digest[8..15]);
+  end with;
+  return CheckUnits(var Snapshot, Session(), RuntimeCache);
+end function;
+
+end unit;
+

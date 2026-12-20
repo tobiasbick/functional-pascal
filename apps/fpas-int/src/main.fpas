@@ -1,0 +1,27 @@
+// [Documentation](../README.md)
+
+program FpasInt;
+
+uses Std.Process as Process;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Mvu as Mvu;
+
+uses Fractal.State as S;
+uses Fractal.Window as Window;
+
+procedure Notify(M: S.Model; Request: Mvu.HostRequest of boolean);
+begin
+end procedure;
+
+begin
+  discard Gui.RunWithSubscriptions(
+    S.Model(), S.Update, Window.View, Notify,
+    Gui.Options(
+      Title := 'FPAS Int', Width := 1200, Height := 692, MinWidth := 740, MinHeight := 480,
+      CustomTitleBar := Process.Platform() = 'windows', ContentPadding := None
+    ), Window.Subscribe
+  ).Unwrap();
+end;
+
+end program;
+

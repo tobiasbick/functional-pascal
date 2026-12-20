@@ -1,0 +1,61 @@
+// [Documentation](../README.md#cui-reference)
+
+unit Tests.NavigationCatalog;
+
+public type Page = record
+  // Caption visible in the reference sidebar.
+  public Caption: string;
+  // Code point in the reference icon font.
+  public Icon: string;
+end record;
+
+// Index of the first extended page in the original gallery.
+public const Extended: int64 := 9;
+
+// Destinations from the reference gallery in sidebar order.
+public const Items: array of Page := [
+  Page(Caption := 'Overview', Icon := #57793),
+  Page(Caption := 'Buttons', Icon := #57780),
+  Page(Caption := 'Inputs', Icon := #57752),
+  Page(Caption := 'Selection', Icon := #58010),
+  Page(Caption := 'Navigation', Icon := #57499),
+  Page(Caption := 'Overlays', Icon := #58665),
+  Page(Caption := 'Feedback', Icon := #57433),
+  Page(Caption := 'Data display', Icon := #57517),
+  Page(Caption := 'Charts', Icon := #58021),
+  Page(Caption := 'Actions', Icon := #57498),
+  Page(Caption := 'Smart inputs', Icon := #57714),
+  Page(Caption := 'Pickers', Icon := #57443),
+  Page(Caption := 'Capture', Icon := #57758),
+  Page(Caption := 'Disclosure', Icon := #58665),
+  Page(Caption := 'Reader', Icon := #57548),
+  Page(Caption := 'Data grid', Icon := #57577),
+  Page(Caption := 'Code', Icon := #57491),
+  Page(Caption := 'Social and media', Icon := #57623),
+  Page(Caption := 'Planning', Icon := #57808),
+  Page(Caption := 'More charts', Icon := #57451),
+  Page(Caption := 'Motion', Icon := #57400),
+  Page(Caption := 'AI', Icon := #57623),
+  Page(Caption := 'Audio', Icon := #58714),
+  Page(Caption := 'Files', Icon := #57559),
+  Page(Caption := 'Developer tools', Icon := #57866),
+  Page(Caption := 'More developer tools', Icon := #57868),
+  Page(Caption := 'Instruments', Icon := #58021),
+  Page(Caption := 'Creative controls', Icon := #57821),
+  Page(Caption := 'Canvas and bars', Icon := #58665),
+  Page(Caption := 'Voice', Icon := #57624),
+  Page(Caption := 'App chrome', Icon := #57866),
+  Page(Caption := 'Layout', Icon := #58665),
+  Page(Caption := 'Text and display', Icon := #57752),
+  Page(Caption := 'Editing tools', Icon := #57866)
+];
+
+// Menu glyph used in the compact header.
+public const Menu: string := #57621;
+// Glyph for the light theme.
+public const Sun: string := #57720;
+// Glyph for the dark theme.
+public const Moon: string := #57630;
+
+end unit;
+

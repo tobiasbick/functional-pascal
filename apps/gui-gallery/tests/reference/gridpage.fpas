@@ -1,0 +1,315 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.GridPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as L;
+
+uses Shared.People as P;
+uses Tests.Reference.Data.Native as Table;
+uses Tests.Reference.Feedback.Native as Feedback;
+uses Tests.Reference.Grid.Native as Grid;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Host.Editors as Editors;
+uses Tests.Reference.Layout.Native as Layout;
+uses Tests.Reference.Navigation.Native as Native;
+
+library Cui 'cui';
+
+// Direct CUI values between captures.
+public type State = record
+  // Unfiltered sample records.
+  public Data: P.List := P.List(Items := [], Order := []);
+  // Active header.
+  public Sort: Table.Sort := Table.Sort(Column := 3, Descending := true);
+  // Row selection.
+  public Flags: array of boolean := [];
+  // Filter chips.
+  public Masks: array of uint32 := [5, 0, 0];
+  // Filter text.
+  public Search: string := '';
+  // Folder states.
+  public Folders: array of boolean := [true, false];
+end record;
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+procedure Muted(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_muted';
+
+procedure CellText(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char
+) external Cui name 'cui_data_grid_cell_text';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+function Px(Value: float32): Raw.Extent;
+begin
+  return Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := Value);
+end function;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Box.Store(0, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  discard Raw.Box(Ui, Box.Address());
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  Secondary(Ui, Text(Ui, Hint));
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Filters(Ui: Raw.Context; var S: State);
+begin
+  const Names: array of string := ['Team', 'Status', 'Role'];
+  const Icons: array of string := [#57764, #58181, #58531];
+  const Groups: array of array of string := [
+    ['Engine', 'Design', 'Platform', 'Docs', 'Growth'],
+    ['Active', 'Away', 'Invited'],
+    ['Owner', 'Admin', 'Member']
+  ];
+  using const Values: C.Block of cpointer of C.Char := C.Allocate(15);
+  using const Fields: C.Block of Grid.Field := C.Allocate(3);
+  using const Masks: C.Block of uint32 := C.Allocate(3);
+  for I: int64 := 0 to 2 do
+    for J: int64 := 0 to Groups[I].Length() - 1 do
+      Values.Store(I * 5 + J, Text(Ui, Groups[I][J]));
+    end for;
+
+    Fields.Store(
+      I,
+      Grid.Field(
+        Name := Text(Ui, Names[I]),
+        Icon := Some(Text(Ui, Icons[I])),
+        Values := C.Offset(Values.Address(), I * 5),
+        Count := cast Groups[I].Length() as int32
+      )
+    );
+    Masks.Store(I, S.Masks[I]);
+  end for;
+  const Buffer: Editors.Buffer := Editors.Preview(Ui, S.Search, 64).Unwrap();
+  discard Grid.Filter(
+    Ui,
+    Text(Ui, 'filters'),
+    Fields.Address(),
+    3,
+    Masks.Address(),
+    Some(Buffer.Address),
+    C.ToSize(64)
+  );
+  S.Search := C.CopyText(Buffer.Address);
+  for I: int64 := 0 to 2 do
+    S.Masks[I] := Masks.Load(I);
+  end for;
+end procedure;
+
+procedure Row(Ui: Raw.Context; I: int32; var Item: P.Person);
+begin
+  discard Grid.Row(Ui, I);
+  Grid.Cell(Ui);
+  using const Face: C.Block of Feedback.AvatarOptions := C.Allocate(1);
+  Face.Store(0, Feedback.AvatarOptions(Size := 24.0));
+  Feedback.Avatar(Ui, Text(Ui, Item.Name), Face.Address());
+  const Buffer: Editors.Buffer := Editors.Preview(Ui, Item.Name, 48).Unwrap();
+  discard Grid.Edit(Ui, Buffer.Address, C.ToSize(48));
+  Item.Name := C.CopyText(Buffer.Address);
+  CellText(Ui, Text(Ui, Item.Email));
+  Grid.Cell(Ui);
+  using const Tag: C.Block of Native.BadgeOptions := C.Allocate(1);
+  Tag.Store(0, Native.BadgeOptions());
+  Native.Badge(Ui, Text(Ui, Item.Team), Tag.Address());
+  CellText(Ui, Text(Ui, P.Num(Item.Commits)));
+  Grid.Cell(Ui);
+  using const Track: C.Block of Feedback.ProgressOptions := C.Allocate(1);
+  Track.Store(0, Feedback.ProgressOptions(Width := Px(70.0), Height := 5.0));
+  Feedback.Progress(Ui, (cast Item.Points as float32) / 10.0 / 100.0, Track.Address());
+  using const Label: C.Block of Native.TextOptions := C.Allocate(1);
+  Label.Store(
+    0,
+    Native.TextOptions(
+      Tabular := true,
+      Points := 13.0,
+      Color := Layout.Color(L.Color.Theme(L.ColorRole.TextSecondary))
+    )
+  );
+  Native.Text(Ui, Text(Ui, P.Score(Item.Points)), Label.Address());
+end procedure;
+
+procedure People(Ui: Raw.Context; var S: State);
+begin
+  if S.Data.Order.Length() = 0 then
+    P.Sort(var S.Data, 3, true);
+    S.Flags := array.Generate(
+      P.Count, function(I: int64): boolean begin
+        return false;
+      end function
+    );
+  end if;
+  const Names: array of string := ['Name', 'Email', 'Team', 'Commits', 'Score'];
+  const Widths: array of float32 := [200.0, 196.0, 110.0, 96.0, 130.0];
+  using const Columns: C.Block of Grid.Column := C.Allocate(5);
+  for I: int64 := 0 to 4 do
+    Columns.Store(
+      I, Grid.Column(
+        Title := Text(Ui, Names[I]), Width := Widths[I], Align := if I > 2 then
+          2
+        else
+          3
+        end if, Sortable := I <> 1, Fixed := false, Priority := 0, DescendingFirst := false
+      )
+    );
+  end for;
+
+  using const Flags: C.Block of boolean := C.Allocate(P.Count);
+  for I: int64 := 0 to P.Count - 1 do
+    Flags.Store(I, S.Flags[I]);
+  end for;
+
+  using const Order: C.Block of Table.Sort := C.Allocate(1);
+  Order.Store(0, S.Sort);
+  using const Options: C.Block of Grid.Settings := C.Allocate(1);
+  Options.Store(
+    0,
+    Grid.Settings(
+      Width := Raw.Extent(),
+      Height := Px(420.0),
+      RowHeight := 0.0,
+      Selected := Some(Flags.Address()),
+      Sort := Order.Address()
+    )
+  );
+  var First: int32 := 0;
+  var Last: int32 := 0;
+  if Grid.Start(
+    Ui,
+    Text(Ui, 'people'),
+    Columns.Address(),
+    5,
+    2000,
+    var First,
+    var Last,
+    Options.Address()
+  )
+  then
+    for I: int64 := cast First as int64 to (cast Last as int64) - 1 do
+      const Index: int64 := S.Data.Order[I];
+      var Item: P.Person := S.Data.Items[Index];
+      Row(Ui, cast I as int32, var Item);
+      if Item.Name <> S.Data.Items[Index].Name then
+        S.Data.Items[Index] := Item;
+      end if;
+    end for;
+
+    Grid.Finish(Ui);
+  end if;
+
+  Muted(
+    Ui, Text(
+      Ui, if true in S.Flags then
+        'Rows selected. Press Esc to clear.'
+      else
+        'Click a row, Shift+click to select a range, Ctrl+A for all.'
+      end if
+    )
+  );
+  for I: int64 := 0 to P.Count - 1 do
+    if S.Flags[I] <> Flags.Load(I) then
+      S.Flags[I] := Flags.Load(I);
+    end if;
+  end for;
+
+  if S.Sort <> Order.Load(0) then
+    S.Sort := Order.Load(0);
+    const Sort: Table.Sort := S.Sort;
+    P.Sort(var S.Data, Sort.Column, Sort.Descending);
+  end if;
+end procedure;
+
+procedure Files(Ui: Raw.Context; var S: State);
+  procedure FileRow(
+    var Folders: array of boolean;
+    Label: string;
+    Depth: int32;
+    Branch: boolean;
+    Icon: string;
+    Count: string;
+    Size: string
+  );
+  begin
+    discard Table.Row(Ui, false);
+    Table.Cell(Ui);
+    using const Value: C.Block of boolean := C.Allocate(1);
+    if Branch then
+      Value.Store(0, Folders[cast Depth as int64]);
+    end if;
+
+    discard Grid.Tree(
+      Ui, Text(Ui, Label), Depth, Branch, if Branch then
+        Some(Value.Address())
+      else
+        None
+      end if, Some(Text(Ui, Icon))
+    );
+    if Branch then
+      Folders[cast Depth as int64] := Value.Load(0);
+    end if;
+
+    Table.CellText(Ui, Text(Ui, Count));
+    Table.CellText(Ui, Text(Ui, Size));
+  end procedure;
+
+begin
+  using const Columns: C.Block of Table.Column := C.Allocate(3);
+  Columns.Store(
+    0,
+    Table.Column(
+      Title := Text(Ui, 'Name'),
+      Width := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0)
+    )
+  );
+  Columns.Store(1, Table.Column(Title := Text(Ui, 'Files'), Width := Px(80.0), Align := 2));
+  Columns.Store(2, Table.Column(Title := Text(Ui, 'Size'), Width := Px(100.0), Align := 2));
+  using const Order: C.Block of Table.Sort := C.Allocate(1);
+  Order.Store(0, Table.Sort(Column := -1, Descending := false));
+  using const Style: C.Block of Table.Options := C.Allocate(1);
+  Style.Store(0, Table.Options(Sort := Order.Address(), Selectable := false));
+  if Table.Table(Ui, Text(Ui, 'tree'), Columns.Address(), 3, Style.Address()) then
+    FileRow(var S.Folders, 'src', 0, true, #57559, '42', '1.2 MB');
+    if S.Folders[0] then
+      FileRow(var S.Folders, 'ui', 1, true, #57559, '18', '640 KB');
+      if S.Folders[1] then
+        FileRow(var S.Folders, 'button.c', 2, false, #57536, '1', '24 KB');
+      end if;
+
+      FileRow(var S.Folders, 'main.c', 1, false, #57536, '1', '8 KB');
+    end if;
+
+    FileRow(var S.Folders, 'README.md', 0, false, #57548, '1', '12 KB');
+    Table.EndTable(Ui);
+  end if;
+end procedure;
+
+// Render the native grid example for Ui and update S.
+public procedure Draw(Ui: Raw.Context; var S: State);
+begin
+  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Box.Store(0, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  discard Raw.Box(Ui, Box.Address());
+  Native.Heading(Ui, Text(Ui, 'Data grid'), 2);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Filter bar', 'Chips for active filters, values in a list, and a search.');
+  Filters(Ui, var S);
+  Section(
+    Ui,
+    'Data grid',
+    '2,000 rows, virtualized. Sort, resize columns, select with Shift and Ctrl, edit names with a double click.'
+  );
+  People(Ui, var S);
+  Section(Ui, 'Tree table', 'Tree cells inside a table: disclosure, indentation, totals.');
+  Files(Ui, var S);
+end procedure;
+
+end unit;
+

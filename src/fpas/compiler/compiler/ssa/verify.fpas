@@ -1,0 +1,462 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Verify;
+
+uses Std.Text.Format as Format;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Check as Ownership;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+function InBlock(B: int64; Message: string): string;
+begin
+  return 'SSA block ' + Format.Int64(B, Format.Radix.Decimal) + ': ' + Message;
+end function;
+
+function ValueError(Id: int64; Message: string): string;
+begin
+  if Id < 0 then
+    return 'missing value ID';
+  end if;
+
+  return 'value ' + Format.Int64(Id, Format.Radix.Decimal) + ' ' + Message;
+end function;
+
+function Define(
+  SiteOwner: Mem.Address;
+  SitePos: Mem.Address;
+  N: int64;
+  B: int64;
+  Position: int64;
+  Id: int64
+): string;
+begin
+  if (Id < 0) or (Id >= N) then
+    return ValueError(Id, 'is outside the value table');
+  end if;
+
+  if Scratch.GetIdx(SiteOwner, Id) >= 0 then
+    return ValueError(Id, 'has multiple definitions');
+  end if;
+
+  Scratch.SetIdx(SiteOwner, Id, B);
+  Scratch.SetIdx(SitePos, Id, Position);
+  return '';
+end function;
+
+function UseValue(
+  SiteOwner: Mem.Address;
+  SitePos: Mem.Address;
+  N: int64;
+  Tree: Flow.Dominators;
+  B: int64;
+  Position: int64;
+  Id: int64
+): string;
+begin
+  if (Id < 0) or (Id >= N) then
+    return ValueError(Id, 'is outside the value table');
+  end if;
+  const Owner: int64 := Scratch.GetIdx(SiteOwner, Id);
+  if Owner < 0 then
+    return ValueError(Id, 'has no definition');
+  end if;
+
+  if Owner = B then
+    if Scratch.GetIdx(SitePos, Id) >= Position then
+      return ValueError(Id, 'is read before its definition');
+    end if;
+  elsif not Flow.Dominates(Tree, Owner, B) then
+    return ValueError(Id, 'does not dominate its use');
+  end if;
+
+  return '';
+end function;
+
+function CheckSlot(Graph: Ssa.Graph; SlotIndex: uint64): boolean;
+begin
+  return SlotIndex < cast Graph.Slots.Length() as uint64;
+end function;
+
+function CheckInstruction(
+  Graph: Ssa.Graph;
+  SiteOwner: Mem.Address;
+  SitePos: Mem.Address;
+  N: int64;
+  Tree: Flow.Dominators;
+  B: int64;
+  Position: int64;
+  Step: Ssa.Instruction
+): string;
+begin
+  if not Op.IsKnown(Step.Kind) then
+    return 'unknown SSA opcode ' + Format.Int64(cast Step.Kind as int64, Format.Radix.Decimal);
+  end if;
+
+  if Op.RequiresNoDest(Step.Kind) then
+    if Step.Destination <> -1 then
+      return 'effect-only instruction must not define a value';
+    end if;
+  elsif (Step.Destination < 0) and not Op.AllowsNoDest(Step.Kind) then
+    return 'instruction requires a destination value';
+  end if;
+
+  if Step.Kind in [
+    Op.SlotLoad,
+    Op.SlotStore,
+    Op.SlotClear,
+    Op.LocalPlace,
+    Op.CleanupPush,
+    Op.DropOwner
+  ]
+  then
+    if not CheckSlot(Graph, Step.Aux0) then
+      return 'slot index out of range';
+    end if;
+  elsif (Step.Kind = Op.MoveOwned) or (Step.Kind = Op.AppendOwned) then
+    if not CheckSlot(Graph, Step.Aux0) or not CheckSlot(Graph, Step.Aux1) then
+      return 'slot index out of range';
+    end if;
+  end if;
+
+  case Step.Kind of
+    when Op.ConstBits, Op.SlotLoad, Op.SlotClear, Op.LocalPlace, Op.CleanupPush, Op.DropOwner, Op.MoveOwned, Op.AppendOwned, Op.CLastError:
+      if Step.Inputs.Length() <> 0 then
+        return 'has the wrong operand count';
+      end if;
+    when Op.CopyValue, Op.BoolNot, Op.InMask, Op.Neg, Op.BitNot, Op.Convert, Op.GetField, Op.GetTag, Op.Length, Op.EnumOrdinal, Op.StringChr, Op.StringUtf8Bytes, Op.StringHash, Op.ValueText, Op.FieldPlace, Op.Borrow, Op.LoadBorrow, Op.TakeField, Op.Alloc, Op.AllocArray, Op.CTextRead, Op.CFloatBits:
+      if Step.Inputs.Length() <> 1 then
+        return ValueError(Step.Destination, 'has the wrong operand count');
+      end if;
+    when Op.EndBorrow, Op.Free, Op.GlobalSet, Op.SetExitCode, Op.SlotStore, Op.CFree:
+      if Step.Inputs.Length() <> 1 then
+        return 'has the wrong operand count';
+      end if;
+    when Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.IntegerDivide, Op.Modulo, Op.Compare, Op.BitAnd, Op.BitOr, Op.BitXor, Op.ShiftLeft, Op.ShiftRight, Op.GetIndex, Op.ProvenElementRead, Op.ReplaceField, Op.DictKeyAt, Op.Contains, Op.Concat, Op.IndexPlace, Op.DictTryGet, Op.DictRemove, Op.LoadU64, Op.LoadU8, Op.LoadAddress, Op.Sse32, Op.TaskCall, Op.RunBatch, Op.GenerateParallel, Op.CLoad, Op.COffset, Op.CAllocate, Op.CTextSlice:
+      if Step.Inputs.Length() <> 2 then
+        return ValueError(Step.Destination, 'has the wrong operand count');
+      end if;
+
+      if (Step.Kind = Op.TaskCall) and (Step.Aux0 > cast 13 as uint64) then
+        return ValueError(Step.Destination, 'has an unknown task call operation');
+      end if;
+    when Op.StoreBorrow, Op.ZeroMemory, Op.CTextWrite:
+      if Step.Inputs.Length() <> 2 then
+        return 'has the wrong operand count';
+      end if;
+    when Op.ReplaceIndex, Op.BytesSlice, Op.ArraySlice, Op.StringFromUtf8, Op.InvokeNative:
+      if Step.Inputs.Length() <> 3 then
+        return ValueError(Step.Destination, 'has the wrong operand count');
+      end if;
+    when Op.StoreU64, Op.StoreU8, Op.StoreAddress, Op.CopyMemory, Op.InitElement, Op.CStore:
+      if Step.Inputs.Length() <> 3 then
+        return 'has the wrong operand count';
+      end if;
+    when Op.Share:
+      if (Step.Inputs.Length() > 2) or ((Step.Inputs.Length() = 0)
+        and ((Step.Aux1 <> cast 1 as uint64) or not CheckSlot(Graph, Step.Aux0)))
+      then
+        return 'has the wrong operand count';
+      end if;
+    else
+      null;
+  end case;
+
+  for Id: int64 in Step.Inputs do
+    const Failure: string := UseValue(SiteOwner, SitePos, N, Tree, B, Position, Id);
+    if Failure <> '' then
+      return Failure;
+    end if;
+  end for;
+
+  if Step.Kind = Op.InMask then
+    const Input: uint64 := Graph.ValueTypes[Step.Inputs[0]];
+    if (Graph.ValueTypes[Step.Destination] <> Op.TypeBoolean)
+      or not (Op.IsMachineInt(Input) or (Input = Op.TypeChar) or (Input = Op.TypeBoolean))
+    then
+      return ValueError(Step.Destination, 'invalid mask test types');
+    end if;
+  end if;
+
+  return '';
+end function;
+
+function CheckTerminator(
+  Graph: Ssa.Graph;
+  SiteOwner: Mem.Address;
+  SitePos: Mem.Address;
+  N: int64;
+  Tree: Flow.Dominators;
+  B: int64;
+  Body: Ssa.Block
+): string;
+begin
+  if not Op.IsTerminator(Body.Terminator) then
+    return 'invalid terminator kind';
+  end if;
+
+  const Position: int64 := Body.Operations.Length();
+  const Count: int64 := Body.Edges.Length();
+  case Body.Terminator of
+    when Op.TermJump:
+      if (Count <> 1) or (Body.Operand <> -1) then
+        return 'jump requires one edge and no operand';
+      end if;
+    when Op.TermBranch:
+      if Count <> 2 then
+        return 'branch requires two edges';
+      end if;
+      const Failure: string := UseValue(SiteOwner, SitePos, N, Tree, B, Position, Body.Operand);
+      if Failure <> '' then
+        return Failure;
+      end if;
+
+      if Graph.ValueTypes[Body.Operand] <> Op.TypeBoolean then
+        return ValueError(Body.Operand, 'has the wrong type');
+      end if;
+    when Op.TermReturn:
+      if Count <> 0 then
+        return 'return must have no edges';
+      end if;
+      const Failure: string := UseValue(SiteOwner, SitePos, N, Tree, B, Position, Body.Operand);
+      if Failure <> '' then
+        return Failure;
+      end if;
+
+      if Graph.ValueTypes[Body.Operand] <> Graph.ResultType then
+        return ValueError(Body.Operand, 'has the wrong type');
+      end if;
+    when Op.TermReturnVoid, Op.TermRawAbort:
+      if (Count <> 0) or (Body.Operand <> -1) then
+        return 'void terminator must have no edges or operand';
+      end if;
+
+      if (Body.Terminator = Op.TermReturnVoid) and (Graph.ResultType <> Op.TypeVoid) then
+        return 'missing return value';
+      end if;
+    when Op.TermRaise:
+      if Count <> 0 then
+        return 'raise must have no edges';
+      end if;
+      const Failure: string := UseValue(SiteOwner, SitePos, N, Tree, B, Position, Body.Operand);
+      if Failure <> '' then
+        return Failure;
+      end if;
+    else
+      return 'invalid terminator kind';
+  end case;
+
+  for Edge: Ssa.Edge in Body.Edges do
+    const Params: array of int64 := Graph.Blocks[Edge.Target].Parameters;
+    if Params.Length() <> Edge.Arguments.Length() then
+      return 'wrong argument count on edge to block ' + Format.Int64(
+        Edge.Target,
+        Format.Radix.Decimal
+      );
+    end if;
+
+    for I: int64 := 0 to Params.Length() - 1 do
+      const Arg: int64 := Edge.Arguments[I];
+      const Failure: string := UseValue(SiteOwner, SitePos, N, Tree, B, Position, Arg);
+      if Failure <> '' then
+        return Failure + ' on edge to block ' + Format.Int64(Edge.Target, Format.Radix.Decimal);
+      end if;
+
+      if (Graph.ValueTypes[Arg] <> Graph.ValueTypes[Params[I]])
+        or (Graph.ValueRoles[Arg] <> Graph.ValueRoles[Params[I]])
+      then
+        return ValueError(Arg, 'has the wrong type') + ' on edge to block ' +
+          Format.Int64(Edge.Target, Format.Radix.Decimal);
+      end if;
+    end for;
+  end for;
+
+  return '';
+end function;
+
+// Check blocks, entry metadata, definitions, types, roles, and dominance of Graph.
+// Return an empty string on success or the first verifier diagnostic.
+public function Check(Graph: Ssa.Graph): string;
+begin
+  const N: int64 := Graph.ValueTypes.Length();
+  if (Graph.Blocks.Length() = 0) or (Graph.ValueRoles.Length() <> N)
+    or (Graph.ValueTraced.Length() <> N)
+  then
+    return 'invalid SSA function';
+  end if;
+
+  const EntryCount: int64 := Graph.EntryTypes.Length();
+  if (Graph.CaptureCount < 0) or (Graph.CaptureCount > EntryCount)
+    or (Graph.ParameterCount <> EntryCount - Graph.CaptureCount)
+    or (Graph.EntryRoles.Length() <> EntryCount)
+    or (Graph.EntrySlots.Length() <> EntryCount)
+  then
+    return 'invalid SSA entry signature';
+  end if;
+
+  const SiteOwner: Mem.Address := Scratch.NewIdx(N);
+  const SitePos: Mem.Address := Scratch.NewIdx(N);
+  var Issue: string := '';
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    if Body.Edges.Length() > 2 then
+      Issue := InBlock(B, 'invalid terminator');
+      break;
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      if Edge.Target < 0 then
+        Issue := InBlock(B, 'missing edge target');
+        break;
+      end if;
+
+      if (Edge.Target <= 0) or (Edge.Target >= Graph.Blocks.Length()) then
+        Issue := InBlock(
+          B,
+          'invalid edge target ' + Format.Int64(Edge.Target, Format.Radix.Decimal)
+        );
+        break;
+      end if;
+    end for;
+
+    if Issue <> '' then
+      break;
+    end if;
+
+    for Id: int64 in Body.Parameters do
+      const Failure: string := Define(SiteOwner, SitePos, N, B, -1, Id);
+      if Failure <> '' then
+        Issue := InBlock(B, Failure);
+        break;
+      end if;
+    end for;
+
+    if Issue <> '' then
+      break;
+    end if;
+
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if Step.Destination >= 0 then
+        const Failure: string := Define(SiteOwner, SitePos, N, B, I, Step.Destination);
+        if Failure <> '' then
+          Issue := InBlock(B, Failure);
+          break;
+        end if;
+      end if;
+    end for;
+
+    if Issue <> '' then
+      break;
+    end if;
+  end for;
+
+  if Issue = '' then
+    for Id: int64 := 0 to N - 1 do
+      if Scratch.GetIdx(SiteOwner, Id) < 0 then
+        Issue := ValueError(Id, 'has no definition');
+        break;
+      end if;
+    end for;
+  end if;
+
+  if Issue = '' then
+    const EntryParams: array of int64 := Graph.Blocks[0].Parameters;
+    var ParamIndex: int64 := 0;
+    for I: int64 := 0 to EntryCount - 1 do
+      const Slot: int64 := Graph.EntrySlots[I];
+      if Slot = -1 then
+        if ParamIndex >= EntryParams.Length() then
+          Issue := InBlock(0, 'incorrect entry parameter count');
+          break;
+        end if;
+        const Id: int64 := EntryParams[ParamIndex];
+        if (Graph.ValueTypes[Id] <> Graph.EntryTypes[I])
+          or (Graph.ValueRoles[Id] <> Graph.EntryRoles[I])
+        then
+          Issue := InBlock(0, ValueError(Id, 'differs from the signature'));
+          break;
+        end if;
+
+        ParamIndex := ParamIndex + 1;
+      elsif (Slot < 0) or (Slot >= Graph.Slots.Length()) then
+        Issue := InBlock(0, 'entry slot index out of range');
+        break;
+      elsif (Graph.Slots[Slot].TypeId <> Graph.EntryTypes[I])
+        or (Graph.Slots[Slot].Role <> Graph.EntryRoles[I])
+      then
+        Issue := InBlock(0, 'entry slot differs from the signature');
+        break;
+      end if;
+    end for;
+
+    if (Issue = '') and (ParamIndex <> EntryParams.Length()) then
+      Issue := InBlock(0, 'incorrect entry parameter count');
+    end if;
+  end if;
+
+  if Issue = '' then
+    const Tree: Flow.Dominators := Flow.ComputeDominators(Graph.Blocks);
+    for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+      if Tree.Tin[B] < 0 then
+        Issue := InBlock(B, 'unreachable block');
+        break;
+      end if;
+      const Body: Ssa.Block := Graph.Blocks[B];
+      for I: int64 := 0 to Body.Operations.Length() - 1 do
+        const Failure: string := CheckInstruction(
+          Graph, SiteOwner, SitePos, N, Tree, B, I, Body.Operations[I]
+        );
+        if Failure <> '' then
+          Issue := InBlock(
+            B,
+            'instruction ' + Format.Int64(
+              Body.Operations[I].Pc,
+              Format.Radix.Decimal
+            ) + ': ' + Failure
+          );
+          break;
+        end if;
+      end for;
+
+      if Issue <> '' then
+        break;
+      end if;
+
+      const Failure: string := CheckTerminator(Graph, SiteOwner, SitePos, N, Tree, B, Body);
+      if Failure <> '' then
+        Issue := InBlock(B, Failure);
+        break;
+      end if;
+    end for;
+  end if;
+
+  Scratch.Free(SiteOwner);
+  Scratch.Free(SitePos);
+  return Issue;
+end function;
+
+// Check Plan against the final structural Graph of Routine in Prog. Return the first failure.
+public function CheckOwnership(
+  Prog: Program.Module;
+  Routine: uint64;
+  Graph: Ssa.Graph;
+  Plan: Arc.Plan
+): string;
+requires Graph.Blocks.Length() > 0;
+begin
+  const Issue: string := Ownership.Replay(Prog, Graph, Plan);
+  if Issue <> '' then
+    return 'ownership in routine ' + Format.UInt64(Routine, Format.Radix.Decimal) + ' ' + Issue;
+  end if;
+
+  return '';
+end function;
+
+end unit;
+

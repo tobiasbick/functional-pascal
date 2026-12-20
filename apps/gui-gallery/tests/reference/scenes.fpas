@@ -1,0 +1,307 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.Scenes;
+
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+
+library Cui 'cui';
+
+// Use absolute screen coordinates for dialogs centered in the whole window.
+public procedure MousePosition(
+  Ui: Raw.Context;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_mouse_move';
+
+// CUI reserves 40 points for the custom Windows caption. All other frames start at zero.
+const CaptionHeight: float32 := 40.0;
+
+// Replay X and Y measured from the top of the content.
+public procedure Content(Ui: Raw.Context; X: float32; Y: float32);
+begin
+  if Process.Platform() = 'windows' then
+    MousePosition(Ui, X, Y + CaptionHeight);
+  else
+    MousePosition(Ui, X, Y);
+  end if;
+end procedure;
+
+// Translate drop and pointer positions recorded with the Windows caption.
+public function WindowY(Y: float32): float32;
+begin
+  if Process.Platform() = 'windows' then
+    return Y;
+  end if;
+
+  return Y - CaptionHeight;
+end function;
+
+// Replay X and Y recorded in a window with the custom caption.
+public procedure Window(Ui: Raw.Context; X: float32; Y: float32);
+begin
+  MousePosition(Ui, X, WindowY(Y));
+end procedure;
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+// Draw the Windows caption in Ui. Side hides the controls. ShowTitle includes the gallery name.
+public procedure Caption(Ui: Raw.Context; Side: boolean; ShowTitle: boolean);
+begin
+  if Process.Platform() = 'windows' then
+    using const Bar: C.Block of Native.TitleBarOptions := C.Allocate(1);
+    var Options: Native.TitleBarOptions := Native.TitleBarOptions(
+      NoBorder := Side,
+      NoWindowButtons := Side
+    );
+    if ShowTitle then
+      Options.Icon := Some(Text(Ui, #57793));
+      Options.Title := Some(Text(Ui, 'FPas GUI Gallery'));
+    end if;
+
+    Bar.Store(0, Options);
+    Native.BeginTitleBar(
+      Ui, Text(
+        Ui, if Side then
+          '###side'
+        else
+          '###caption'
+        end if
+      ), Bar.Address()
+    );
+    Native.EndTitleBar(Ui);
+  end if;
+end procedure;
+
+// Return the navigation index for the requested Mode.
+public function PageFor(Mode: string): int64;
+begin
+  return if Mode in ['buttons', 'buttons-confirm'] then
+    1
+  elsif Mode = 'layout-page-view' then
+    31
+  elsif Mode in ['voice', 'voice-view'] then
+    29
+  elsif Mode in ['canvas', 'canvas-view'] then
+    28
+  elsif Mode in ['creative', 'creative-view'] then
+    27
+  elsif Mode in ['instruments', 'instruments-view'] then
+    26
+  elsif Mode in ['more-developer', 'more-developer-view'] then
+    25
+  elsif Mode in ['developer', 'developer-view'] then
+    24
+  elsif Mode in ['files', 'files-view'] then
+    23
+  elsif Mode in ['audio', 'audio-view'] then
+    22
+  elsif Mode in ['ai', 'ai-view'] then
+    21
+  elsif Mode in ['motion', 'motion-view'] then
+    20
+  elsif Mode in ['more-charts', 'more-charts-view'] then
+    19
+  elsif Mode in ['planning', 'planning-view'] then
+    18
+  elsif Mode in ['social', 'social-view'] then
+    17
+  elsif Mode in ['code', 'code-view'] then
+    16
+  elsif Mode in ['grid', 'grid-view'] then
+    15
+  elsif Mode in ['reader', 'reader-view'] then
+    14
+  elsif Mode in ['disclosure', 'disclosure-view'] then
+    13
+  elsif Mode in ['capture', 'capture-view'] then
+    12
+  elsif Mode in ['pickers', 'pickers-view'] then
+    11
+  elsif Mode in ['smart', 'smart-view'] then
+    10
+  elsif Mode in ['actions', 'actions-view'] then
+    9
+  elsif Mode in ['charts', 'charts-view'] then
+    8
+  elsif Mode in ['data', 'data-view'] then
+    7
+  elsif Mode in ['feedback', 'feedback-view'] then
+    6
+  elsif Mode = 'navigation-page' then
+    4
+  elsif Mode in ['overlays', 'profile', 'notifications'] then
+    5
+  elsif Mode = 'selection' then
+    3
+  elsif Mode = 'inputs' then
+    2
+  else
+    0
+  end if;
+end function;
+
+// Return true if Mode requests the FPAS view instead of the native reference.
+public function IsView(Mode: string): boolean;
+begin
+  return Mode in [
+    'overview-view', 'feedback-view', 'layout-page-view',
+    'data-view',
+    'charts-view',
+    'actions-view',
+    'smart-view',
+    'pickers-view',
+    'capture-view',
+    'disclosure-view',
+    'reader-view',
+    'grid-view',
+    'code-view',
+    'social-view',
+    'planning-view',
+    'more-charts-view',
+    'motion-view',
+    'ai-view',
+    'audio-view',
+    'files-view',
+    'developer-view',
+    'more-developer-view',
+    'instruments-view', 'creative-view', 'canvas-view', 'voice-view'
+  ];
+end function;
+
+// Return true if Mode at Width needs fixed frame timing.
+public function ReplayMode(Mode: string; Width: int32): boolean;
+begin
+  return IsView(Mode) or (Mode in [
+    'feedback',
+    'charts',
+    'actions',
+    'smart',
+    'pickers',
+    'capture',
+    'disclosure',
+    'reader',
+    'grid',
+    'code',
+    'social',
+    'planning',
+    'more-charts',
+    'motion',
+    'ai',
+    'audio',
+    'files',
+    'developer',
+    'more-developer',
+    'instruments',
+    'creative', 'canvas', 'voice', 'overview'
+  ]) or ((Mode = 'data') and (Width = 760));
+end function;
+
+// Return the capture height for Mode at Width.
+public function HeightFor(Mode: string; Width: int32): int32;
+begin
+  return if Mode = 'layout-page-view' then
+    960
+  elsif Mode in ['overview', 'overview-view'] then
+    if Width = 760 then
+      1520
+    else
+      960
+    end if
+  elsif Mode in ['voice', 'voice-view'] then
+    1320
+  elsif Mode in ['canvas', 'canvas-view'] then
+    if Width = 760 then
+      2600
+    else
+      2200
+    end if
+  elsif Mode in ['creative', 'creative-view'] then
+    if Width = 760 then
+      1720
+    else
+      1440
+    end if
+  elsif Mode in ['instruments', 'instruments-view'] then
+    900
+  elsif Mode in ['more-developer', 'more-developer-view'] then
+    4400
+  elsif Mode in ['developer', 'developer-view'] then
+    if Width = 760 then
+      4320
+    else
+      4020
+    end if
+  elsif Mode in ['files', 'files-view'] then
+    1660
+  elsif Mode in ['audio', 'audio-view'] then
+    920
+  elsif Mode in ['ai', 'ai-view'] then
+    1120
+  elsif Mode in ['motion', 'motion-view'] then
+    1760
+  elsif Mode in ['more-charts', 'more-charts-view'] then
+    3760
+  elsif Mode in ['planning', 'planning-view'] then
+    2600
+  elsif Mode in ['social', 'social-view'] then
+    if (Width >= 760) and (Width < 856) then
+      2500
+    else
+      2000
+    end if
+  elsif Mode in ['code', 'code-view'] then
+    1500
+  elsif Mode in ['grid', 'grid-view'] then
+    1240
+  elsif Mode in ['reader', 'reader-view'] then
+    800
+  elsif Mode in ['disclosure', 'disclosure-view'] then
+    2320
+  elsif Mode in ['capture', 'capture-view'] then
+    1120
+  elsif Mode in ['pickers', 'pickers-view'] then
+    1660
+  elsif Mode in ['smart', 'smart-view'] then
+    1320
+  elsif Mode in ['actions', 'actions-view'] then
+    1580
+  elsif Mode in ['charts', 'charts-view'] then
+    if (Width >= 760) and (Width < 856) then
+      2600
+    else
+      2120
+    end if
+  elsif (Mode = 'selection') and (Width >= 760) and (Width < 856) then
+    1880
+  elsif Mode in ['overlays', 'profile', 'notifications'] then
+    1160
+  elsif Mode in ['data', 'data-view'] then
+    if (Width >= 760) and (Width < 856) then
+      2400
+    else
+      2040
+    end if
+  elsif Mode in ['feedback', 'feedback-view'] then
+    if (Width >= 760) and (Width < 856) then
+      3100
+    else
+      2280
+    end if
+  elsif Mode = 'navigation-page' then
+    980
+  elsif Mode in ['buttons', 'inputs', 'selection'] then
+    1480
+  else
+    480
+  end if;
+end function;
+
+end unit;
+

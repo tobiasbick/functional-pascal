@@ -1,0 +1,478 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.FileIntrinsics;
+
+uses Compiler.Image.HostImports as HostImports;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Intrinsics.HostCalls as HostCalls;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure EmitHostCall(
+  Import: int64;
+  Returned: int64;
+  Values: array of int64;
+  ValueTypes: array of int64
+);
+begin
+  const Base: int64 := Compound.MakeWindow(Values, ValueTypes);
+  const Register: int64 := ImageRoutines.AddRegister(Returned);
+  discard ImageRoutines.Emit(ImageWire.OpHostCall, Register, Import, Base, Values.Length());
+  Val.SetResult(Register, Returned);
+end procedure;
+
+// Lower SliceBytes for CallId at Position using CompileExpression for its three operands.
+public procedure SliceBytes(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Position: int64
+);
+begin
+  if CallId < 0 then
+    Origin.FailAt(Position, 'Expected (');
+  end if;
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if ArgNodes.Length() <> 3 then
+    Origin.FailAt(Position, 'SliceBytes needs bytes, offset, and count');
+  end if;
+
+  const Values: array of int64 := Args.ReadValues(
+    CompileExpression,
+    Tree,
+    ArgNodes,
+    [ImageWire.BytesType, ImageWire.Int64Type, ImageWire.Int64Type],
+    [
+      'SliceBytes needs an array of uint8', 'SliceBytes needs an int64 offset',
+      'SliceBytes needs an int64 count'
+    ]
+  );
+
+  const Output: int64 := ImageRoutines.AddRegister(ImageWire.BytesType);
+  discard ImageRoutines.Emit(ImageWire.OpBytesSlice, Output, Values[0], Values[1], Values[2]);
+  Val.SetResult(Output, ImageWire.BytesType);
+end procedure;
+
+// Compile the native filesystem intrinsic Member for CallId at Position.
+public procedure FileIntrinsic(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Member: string;
+  Position: int64
+);
+begin
+  var Operation: string := '';
+  var Payload: int64 := ImageWire.BooleanType;
+  var Parameters: array of int64 := [ImageWire.StringType];
+  var ReadOnly: boolean := false;
+  var WriteMode: int64 := -1;
+  case Member of
+    when 'SliceBytes':
+      SliceBytes(CompileExpression, Tree, CallId, Position);
+      return;
+    when 'OpenDirectory', 'NextDirectory':
+      const Cursor: int64 := HostImports.DirectoryCursorType();
+      var Import: int64 := -1;
+      if Member = 'OpenDirectory' then
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Cursor,
+          ImageWire.IoErrorType
+        );
+        Import := HostImports.HostImport(
+          'fs.dir_open',
+          Returned,
+          [ImageWire.StringType, ImageWire.BooleanType],
+          false
+        );
+      else
+        const Fields: int64 := ImageTypes.InternType(ImageWire.KindArray, ImageWire.StringType, 0);
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Fields,
+          ImageWire.IoErrorType
+        );
+        const Signature: int64 := ImageTypes.SignatureWithModes(
+          Returned, [Cursor, ImageWire.BooleanType],
+          [ImageWire.ModeResource, ImageWire.ModeValue]
+        );
+        Import := HostImports.HostImportWithSignature('fs.dir_next', Signature, false);
+      end if;
+
+      HostCalls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+      return;
+    when 'CreateTemporary', 'TemporaryManage':
+      const Entry: int64 := HostImports.TemporaryEntryType();
+      var Import: int64 := -1;
+      if Member = 'CreateTemporary' then
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Entry,
+          ImageWire.IoErrorType
+        );
+        Import := HostImports.HostImport(
+          'fs.temp_create', Returned,
+          [ImageWire.StringType, ImageWire.StringType, ImageWire.BooleanType], false
+        );
+      else
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          ImageWire.StringType,
+          ImageWire.IoErrorType
+        );
+        const Signature: int64 := ImageTypes.SignatureWithModes(
+          Returned, [Entry, ImageWire.UInt64Type, ImageWire.StringType],
+          [ImageWire.ModeResource, ImageWire.ModeValue, ImageWire.ModeValue]
+        );
+        Import := HostImports.HostImportWithSignature('fs.temp_manage', Signature, false);
+      end if;
+
+      HostCalls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+      return;
+    when 'WatchOpen', 'WatchWait':
+      const Watch: int64 := HostImports.DirectoryWatchType();
+      var Import: int64 := -1;
+      if Member = 'WatchOpen' then
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Watch,
+          ImageWire.IoErrorType
+        );
+        Import := HostImports.HostImport(
+          'fs.watch_open', Returned,
+          [ImageWire.StringType, ImageWire.BooleanType], false
+        );
+      else
+        const Events: int64 := ImageTypes.InternType(ImageWire.KindArray, ImageWire.StringType, 0);
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Events,
+          ImageWire.IoErrorType
+        );
+        const Signature: int64 := ImageTypes.SignatureWithModes(
+          Returned, [Watch, ImageWire.UInt64Type],
+          [ImageWire.ModeResource, ImageWire.ModeValue]
+        );
+        Import := HostImports.HostImportWithSignature('fs.watch_wait', Signature, false);
+      end if;
+
+      HostCalls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+      return;
+    when 'TryLock':
+      const Returned: int64 := ImageTypes.InternType(
+        ImageWire.KindResult,
+        HostImports.FileLockType(),
+        ImageWire.IoErrorType
+      );
+      const Import: int64 := HostImports.HostImport(
+        'fs.try_lock',
+        Returned,
+        [ImageWire.StringType, ImageWire.UInt64Type],
+        false
+      );
+      HostCalls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+      return;
+    when 'StreamWrite':
+      Operation := 'fs.stream_write';
+      Payload := ImageWire.UInt64Type;
+      Parameters := [ImageWire.UInt64Type, ImageWire.BytesType, ImageWire.UInt64Type];
+    when 'StreamSharedClose':
+      Operation := 'fs.stream_shared_close';
+      Payload := ImageWire.BooleanType;
+      Parameters := [ImageWire.UInt64Type];
+    when 'StreamRead', 'ReadAt':
+      Operation := if Member = 'StreamRead' then
+        'fs.stream_read'
+      else
+        'fs.read_at'
+      end if;
+      Payload := ImageWire.BytesType;
+      Parameters := [ImageWire.UInt64Type, ImageWire.UInt64Type, ImageWire.UInt64Type];
+    when 'WriteAt':
+      Operation := 'fs.write_at';
+      Payload := ImageWire.UInt64Type;
+      Parameters := [ImageWire.UInt64Type, ImageWire.UInt64Type, ImageWire.BytesType];
+    when 'ShareStream', 'ShareFile', 'StreamPair', 'StreamEnd', 'StreamClose', 'OpenFile', 'OpenUnder', 'ReadChunk', 'FileControl', 'HandleWrite':
+      const Reader: int64 := HostImports.FileReaderType();
+      var Import: int64 := -1;
+      if Member = 'StreamPair' then
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Reader,
+          ImageWire.IoErrorType
+        );
+        Import := HostImports.HostImport('fs.stream_pair', Returned, [], false);
+      elsif Member = 'StreamEnd' then
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Reader,
+          ImageWire.IoErrorType
+        );
+        const Signature: int64 := ImageTypes.SignatureWithModes(
+          Returned,
+          [Reader, ImageWire.UInt64Type],
+          [ImageWire.ModeResource, ImageWire.ModeValue]
+        );
+        Import := HostImports.HostImportWithSignature('fs.stream_end', Signature, false);
+      elsif Member = 'StreamClose' then
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          ImageWire.BooleanType,
+          ImageWire.IoErrorType
+        );
+        const Signature: int64 := ImageTypes.SignatureWithModes(
+          Returned,
+          [Reader],
+          [ImageWire.ModeResource]
+        );
+        Import := HostImports.HostImportWithSignature('fs.stream_close', Signature, false);
+      elsif Member = 'OpenFile' then
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Reader,
+          ImageWire.IoErrorType
+        );
+        Import := HostImports.HostImport(
+          'fs.file_open',
+          Returned,
+          [ImageWire.StringType, ImageWire.UInt64Type],
+          false
+        );
+      elsif Member = 'OpenUnder' then
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Reader,
+          ImageWire.IoErrorType
+        );
+        const Signature: int64 := ImageTypes.SignatureWithModes(
+          Returned, [Reader, ImageWire.StringType, ImageWire.UInt64Type],
+          [ImageWire.ModeResource, ImageWire.ModeValue, ImageWire.ModeValue]
+        );
+        Import := HostImports.HostImportWithSignature('fs.file_open_under', Signature, false);
+      elsif Member = 'ReadChunk' then
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          ImageWire.BytesType,
+          ImageWire.IoErrorType
+        );
+        const Signature: int64 := ImageTypes.SignatureWithModes(
+          Returned, [Reader, ImageWire.UInt64Type],
+          [ImageWire.ModeResource, ImageWire.ModeValue]
+        );
+        Import := HostImports.HostImportWithSignature('fs.read_chunk', Signature, false);
+      else
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          ImageWire.UInt64Type,
+          ImageWire.IoErrorType
+        );
+        if Member = 'ShareFile' or Member = 'ShareStream' then
+          const Signature: int64 := ImageTypes.SignatureWithModes(
+            Returned, [Reader], [ImageWire.ModeResource]
+          );
+          Import := HostImports.HostImportWithSignature(
+            if Member = 'ShareFile' then
+              'fs.share'
+            else
+              'fs.stream_share'
+            end if, Signature, false
+          );
+        elsif Member = 'FileControl' then
+          const Signature: int64 := ImageTypes.SignatureWithModes(
+            Returned, [Reader, ImageWire.UInt64Type, ImageWire.UInt64Type],
+            [ImageWire.ModeResource, ImageWire.ModeValue, ImageWire.ModeValue]
+          );
+          Import := HostImports.HostImportWithSignature('fs.file_control', Signature, false);
+        else
+          const Signature: int64 := ImageTypes.SignatureWithModes(
+            Returned, [Reader, ImageWire.BytesType],
+            [ImageWire.ModeResource, ImageWire.ModeValue]
+          );
+          Import := HostImports.HostImportWithSignature('fs.handle_write', Signature, false);
+        end if;
+      end if;
+
+      HostCalls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+      return;
+    when 'RootStat', 'RootList', 'RootChange':
+      const Root: int64 := HostImports.FileReaderType();
+      var Import: int64 := -1;
+      if Member = 'RootChange' then
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          ImageWire.BooleanType,
+          ImageWire.IoErrorType
+        );
+        const Signature: int64 := ImageTypes.SignatureWithModes(
+          Returned,
+          [Root, ImageWire.UInt64Type, ImageWire.StringType, ImageWire.StringType],
+          [ImageWire.ModeResource, ImageWire.ModeValue, ImageWire.ModeValue, ImageWire.ModeValue]
+        );
+        Import := HostImports.HostImportWithSignature('fs.root_change', Signature, false);
+      else
+        const Element: int64 := if Member = 'RootStat' then
+          ImageWire.UInt64Type
+        else
+          ImageWire.StringType
+        end if;
+        const Packed: int64 := ImageTypes.InternType(ImageWire.KindArray, Element, 0);
+        const Returned: int64 := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Packed,
+          ImageWire.IoErrorType
+        );
+        const Signature: int64 := ImageTypes.SignatureWithModes(
+          Returned, [Root, ImageWire.StringType],
+          [ImageWire.ModeResource, ImageWire.ModeValue]
+        );
+        const Name: string := if Member = 'RootStat' then
+          'fs.root_stat'
+        else
+          'fs.root_list'
+        end if;
+        Import := HostImports.HostImportWithSignature(Name, Signature, false);
+      end if;
+
+      HostCalls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+      return;
+    when 'ErrorCode':
+      const Returned: int64 := ImageTypes.InternType(
+        ImageWire.KindResult,
+        ImageWire.UInt64Type,
+        ImageWire.IoErrorType
+      );
+      const Import: int64 := HostImports.HostImport(
+        'io.error_code',
+        Returned,
+        [ImageWire.IoErrorType],
+        true
+      );
+      HostCalls.Emit(CompileExpression, Tree, CallId, Position, Import, Member);
+      return;
+    when 'ReadBytes':
+      Operation := 'fs.read';
+      Payload := ImageWire.BytesType;
+      ReadOnly := true;
+    when 'DigestStep':
+      Operation := 'bytes.digest_step';
+      Parameters := [ImageWire.BytesType, ImageWire.BytesType, ImageWire.BooleanType];
+      Payload := ImageWire.BytesType;
+      ReadOnly := true;
+    when 'Digest', 'DigestBytes':
+      if Member = 'Digest' then
+        Operation := 'fs.digest';
+      else
+        Operation := 'bytes.digest';
+        Parameters := [ImageWire.BytesType];
+      end if;
+
+      Payload := ImageWire.BytesType;
+      ReadOnly := true;
+    when 'WriteBytes', 'CreateBytes', 'AppendBytes', 'ReplaceBytes', 'CreateBytesDurable', 'ReplaceBytesDurable':
+      Operation := 'fs.write';
+      WriteMode := case Member of
+        when 'WriteBytes': 0;
+        when 'CreateBytes': 1;
+        when 'AppendBytes': 2;
+        when 'ReplaceBytes': 3;
+        when 'CreateBytesDurable': 4;
+        else 5;
+      end case;
+      Payload := ImageWire.UInt64Type;
+      Parameters := Parameters + [ImageWire.BytesType];
+    when 'CopyFile':
+      Operation := 'fs.copy';
+      Parameters := Parameters + [ImageWire.StringType, ImageWire.UInt64Type];
+    when 'MoveEntry':
+      Operation := 'fs.move';
+      Parameters := Parameters + [ImageWire.StringType, ImageWire.UInt64Type];
+    when 'CreateLink':
+      Operation := 'fs.create_link';
+      Parameters := Parameters + [ImageWire.StringType, ImageWire.UInt64Type];
+    when 'ReadLink':
+      Operation := 'fs.read_link';
+      Payload := ImageWire.StringType;
+      ReadOnly := true;
+    when 'ResolvePath':
+      Operation := 'fs.resolve_path';
+      Payload := ImageWire.StringType;
+      Parameters := Parameters + [ImageWire.BooleanType];
+      ReadOnly := true;
+    when 'DeleteFile':
+      Operation := 'fs.file_delete';
+    when 'SetMetadata':
+      Operation := 'fs.set_metadata';
+      Parameters := Parameters + [
+        ImageWire.BooleanType,
+        ImageWire.UInt64Type,
+        ImageWire.UInt64Type,
+        ImageWire.UInt64Type
+      ];
+    when 'Stat':
+      Operation := 'fs.stat';
+      Payload := ImageTypes.InternType(ImageWire.KindArray, ImageWire.UInt64Type, 0);
+      Parameters := Parameters + [ImageWire.BooleanType];
+      ReadOnly := true;
+    when 'CreateDirectory', 'DeleteDirectory':
+      Operation := if Member = 'CreateDirectory' then
+        'fs.dir_create'
+      else
+        'fs.dir_delete'
+      end if;
+      Parameters := Parameters + [ImageWire.BooleanType];
+    when 'ListDirectory':
+      Operation := 'fs.list';
+      Payload := ImageTypes.InternType(ImageWire.KindArray, ImageWire.StringType, 0);
+      ReadOnly := true;
+    else
+      Origin.FailAt(Position, 'Unknown routine ' + Member);
+  end case;
+
+  if CallId < 0 then
+    Origin.FailAt(Position, 'Expected (');
+  end if;
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if ArgNodes.Length() < Parameters.Length() then
+    Origin.FailAt(Position, 'Too few arguments');
+  end if;
+
+  if ArgNodes.Length() > Parameters.Length() then
+    Origin.FailAt(Position, 'Too many arguments');
+  end if;
+  var Registers: array of int64 := Args.ReadValues(
+    CompileExpression, Tree, ArgNodes, Parameters,
+    array.CreateFilled(Parameters.Length(), 'Incorrect argument type for ' + Member)
+  );
+
+  if WriteMode >= 0 then
+    const ModeRegister: int64 := ImageRoutines.AddRegister(ImageWire.UInt64Type);
+    discard ImageRoutines.Emit(
+      ImageWire.OpLoadConst, ModeRegister,
+      ImageTypes.NumberConstant(WriteMode, ImageWire.UInt64Type), 0, 0
+    );
+    Registers := Registers + [ModeRegister];
+    Parameters := Parameters + [ImageWire.UInt64Type];
+  end if;
+  const Returned: int64 := ImageTypes.InternType(
+    ImageWire.KindResult,
+    Payload,
+    ImageWire.IoErrorType
+  );
+  var Import: int64 := ImageWire.ReadImport;
+  if Operation = 'fs.write' then
+    Import := ImageWire.WriteImport;
+  elsif Operation <> 'fs.read' then
+    Import := HostImports.HostImport(Operation, Returned, Parameters, ReadOnly);
+  end if;
+
+  EmitHostCall(Import, Returned, Registers, Parameters);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,232 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Contents;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Digest as Digest;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Platform as Platform;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Smaller(A: uint64; B: uint64): uint64;
+begin
+  return if A < B then
+    A
+  else
+    B
+  end if;
+end function;
+
+@Rt.Routine
+function ReadAll(
+  File: Mem.Address;
+  Limit: uint64;
+  Reply: Mem.Address;
+  Cancel: Mem.Address
+): Mem.Address;
+begin
+  const Maximum: uint64 := if Limit = cast 0 as uint64 then
+    cast 9223372036854775807 as uint64
+  else
+    Smaller(Limit, cast 9223372036854775807 as uint64)
+  end if;
+  // Use the size at open as a hint. A growing or virtual file can report a different size.
+  const Reported: uint64 := Platform.OpenLength(Reply);
+  const Initial: uint64 := Smaller(Maximum, cast 4096 as uint64);
+  var Capacity: uint64 := if Reported > Initial then
+    Smaller(Reported, Smaller(Maximum, cast 67108864 as uint64))
+  else
+    Initial
+  end if;
+  var Bytes: Mem.Address := Mem.Allocate(Capacity);
+  if Bytes = Mem.NullAddress and Capacity > Initial then
+    Capacity := Initial;
+    Bytes := Mem.Allocate(Capacity);
+  end if;
+
+  if Bytes = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Bytes;
+  end if;
+
+  // Keep the probe away from the first word of the OS scratch, used by ReadFile.
+  const Probe: Mem.Address := Addressing.At(Reply, Layout.HostReplySize + cast 8 as uint64);
+  var Used: uint64 := cast 0 as uint64;
+  while true do
+    if Workers.Requested(Cancel) then
+      Faults.Local(Reply, cast 4 as uint64);
+      break;
+    end if;
+
+    if Used = Capacity then
+      // Probe EOF before growing the buffer or rejecting a file at the byte limit.
+      const Extra: int64 := Platform.Read(File, Probe, cast 1 as uint64, Reply);
+      if Extra <= 0 then
+        break;
+      end if;
+
+      if Capacity = Maximum then
+        Faults.Local(Reply, cast 2 as uint64);
+        break;
+      end if;
+
+      Capacity := if Capacity <= Maximum div cast 2 as uint64 then
+        Capacity * cast 2 as uint64
+      else
+        Maximum
+      end if;
+      const Grown: Mem.Address := Mem.Allocate(Capacity);
+      if Grown = Mem.NullAddress then
+        Faults.Local(Reply, cast 2 as uint64);
+        break;
+      end if;
+
+      Mem.Copy(Grown, Bytes, Used);
+      Mem.Free(Bytes);
+      Bytes := Grown;
+      Mem.StoreU8(Bytes, Used, Mem.LoadU8(Probe, cast 0 as uint64));
+      Used := Used + cast 1 as uint64;
+    else
+      const Count: uint64 := Smaller(Capacity - Used, Layout.HostByteChunk);
+      const ReadCount: int64 := Platform.Read(File, Addressing.At(Bytes, Used), Count, Reply);
+      if ReadCount <= 0 then
+        break;
+      end if;
+
+      Used := Used + cast ReadCount as uint64;
+    end if;
+  end while;
+
+  if Used = cast 0 as uint64 or Faults.Failed(Reply) then
+    Mem.Free(Bytes);
+    Bytes := Mem.NullAddress;
+  end if;
+
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Used);
+  return Bytes;
+end function;
+
+@Rt.Routine
+procedure HashBlocks(
+  File: Mem.Address;
+  State: Mem.Address;
+  Chunk: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  while true do
+    if Workers.Requested(Cancel) then
+      Faults.Local(Reply, cast 4 as uint64);
+      return;
+    end if;
+    const ReadCount: int64 := Platform.Read(File, Chunk, Layout.HostByteChunk, Reply);
+    if ReadCount <= 0 then
+      return;
+    end if;
+
+    if not Digest.Step(State, Chunk, cast ReadCount as uint64, Mem.NullAddress) then
+      Faults.Local(Reply, cast 2 as uint64);
+      return;
+    end if;
+  end while;
+end procedure;
+
+@Rt.Routine
+function Hash(File: Mem.Address; Reply: Mem.Address; Cancel: Mem.Address): Mem.Address;
+begin
+  const Scratch: Mem.Address := Mem.Allocate(Digest.StateSize() + Layout.HostByteChunk);
+  if Scratch = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Scratch;
+  end if;
+  const Chunk: Mem.Address := Addressing.At(Scratch, Digest.StateSize());
+  discard Digest.Step(Scratch, Mem.NullAddress, cast 0 as uint64, Mem.NullAddress);
+  HashBlocks(File, Scratch, Chunk, Reply, Cancel);
+
+  var Bytes: Mem.Address := Mem.NullAddress;
+  if not Faults.Failed(Reply) then
+    Bytes := Mem.Allocate(cast 40 as uint64);
+    if Bytes = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+    end if;
+  end if;
+
+  if Bytes = Mem.NullAddress then
+    discard Digest.Step(Scratch, Mem.NullAddress, cast 1 as uint64, Mem.NullAddress);
+  elsif not Digest.Step(Scratch, Mem.NullAddress, cast 0 as uint64, Bytes) then
+    Faults.Local(Reply, cast 4 as uint64);
+    Mem.Free(Bytes);
+    Bytes := Mem.NullAddress;
+  end if;
+
+  Mem.Free(Scratch);
+  Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, cast 40 as uint64);
+  return Bytes;
+end function;
+
+@Rt.Routine
+procedure Finish(File: Mem.Address; Bytes: Mem.Address; Reply: Mem.Address; Buffer: Mem.Address);
+begin
+  const Code: uint64 := Platform.Close(File);
+  if Code <> cast 0 as uint64 and not Faults.Failed(Reply) then
+    Mem.Free(Bytes);
+    Faults.Native(Reply, Code);
+    return;
+  end if;
+
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Bytes);
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+end procedure;
+
+// Read the file in Request into Buffer. Check Cancel between blocks and report the result in Reply.
+@Rt.Routine
+public procedure fpn_worker_fs_read(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const File: Mem.Address := Platform.Open(
+    Addressing.At(Request, Layout.HostReqText),
+    Reply,
+    false
+  );
+  if File <> Mem.NullAddress then
+    const Bytes: Mem.Address := ReadAll(
+      File,
+      Mem.LoadU64(Request, Layout.HostReqLimit),
+      Reply,
+      Cancel
+    );
+    Finish(File, Bytes, Reply, Buffer);
+  end if;
+end procedure;
+
+// Hash the file in Request. Check Cancel between blocks and publish the digest through Reply and Buffer.
+@Rt.Routine
+public procedure fpn_worker_fs_digest(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Limit: uint64 := Mem.LoadU64(Request, Layout.HostReqLimit);
+  if Limit <> cast 0 as uint64 and Limit < cast 40 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const File: Mem.Address := Platform.Open(Addressing.At(Request, Layout.HostReqText), Reply, true);
+  if File <> Mem.NullAddress then
+    Finish(File, Hash(File, Reply, Cancel), Reply, Buffer);
+  end if;
+end procedure;
+
+end unit;
+

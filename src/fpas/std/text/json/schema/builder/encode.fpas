@@ -1,0 +1,105 @@
+// [Documentation](../../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Builder.Encode;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Writer as Writer;
+
+// An immutable JSON Schema builder value (either a boolean schema or an ordered object schema).
+public type Node = record
+  public IsBool: boolean := false;
+  public BoolValue: boolean := true;
+  public Fields: array of Writer.Field := [];
+end record;
+
+// Replace an existing field with the same Name or append it in order.
+public function PutField(Base: Node; Name: string; Item: Writer.Value): Node;
+begin
+  var Out: ArrayList.Buffer of Writer.Field := ArrayList.Empty();
+  var Replaced: boolean := false;
+  for Entry: Writer.Field in Base.Fields do
+    if Entry.Name = Name then
+      ArrayList.Append(var Out, Writer.Field(Name := Name, Item := Item));
+      Replaced := true;
+    else
+      ArrayList.Append(var Out, Entry);
+    end if;
+  end for;
+
+  if not Replaced then
+    ArrayList.Append(var Out, Writer.Field(Name := Name, Item := Item));
+  end if;
+
+  return Node(IsBool := false, BoolValue := true, Fields := ArrayList.Finish(Out));
+end function;
+
+public function StringArrayValue(Items: array of string): Writer.Value;
+begin
+  var Values: ArrayList.Buffer of Writer.Value := ArrayList.Empty();
+  for Item: string in Items do
+    ArrayList.Append(var Values, Writer.String(Item));
+  end for;
+
+  return Writer.Array(ArrayList.Finish(Values)).Unwrap();
+end function;
+
+public function NodeToWriter(Item: Node): result of (Writer.Value, Writer.WriteError);
+begin
+  if Item.IsBool then
+    return Ok(Writer.Boolean(Item.BoolValue));
+  end if;
+
+  return Writer.Object(Item.Fields);
+end function;
+
+public function NodeArrayValue(Items: array of Node): Writer.Value;
+begin
+  var Values: ArrayList.Buffer of Writer.Value := ArrayList.Empty();
+  for Item: Node in Items do
+    ArrayList.Append(var Values, NodeToWriter(Item).Unwrap());
+  end for;
+
+  return Writer.Array(ArrayList.Finish(Values)).Unwrap();
+end function;
+
+public function AppendObjectEntry(
+  Base: Node;
+  ContainerKey: string;
+  EntryName: string;
+  EntryVal: Writer.Value
+): Node;
+begin
+  var Existing: array of Writer.Field := [];
+  for F: Writer.Field in Base.Fields do
+    if F.Name = ContainerKey then
+      case Json.Parse(F.Item.Encoded.ToUtf8Bytes()) of
+        when Ok(const Doc: Json.JsonDocument):
+          case Doc.GetNode(Doc.Root).Value of
+            when Json.JsonValue.ObjectValue(const Keys: array of string, const Vals: array of int64):
+              for I: int64 := 0 to Keys.Length() - 1 do
+                if Keys[I] <> EntryName then
+                  const SubText: string := Json.SerializeAt(Doc, Vals[I]);
+                  Existing := Existing + [
+                    Writer.Field(
+                      Name := Keys[I],
+                      Item := Writer.Document(Json.Parse(SubText.ToUtf8Bytes()).Unwrap())
+                    )
+                  ];
+                end if;
+              end for;
+            when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+              null;
+          end case;
+        when Error(_):
+          null;
+      end case;
+    end if;
+  end for;
+
+  Existing := Existing + [Writer.Field(Name := EntryName, Item := EntryVal)];
+  return PutField(Base, ContainerKey, Writer.Object(Existing).Unwrap());
+end function;
+
+end unit;
+

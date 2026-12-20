@@ -1,0 +1,112 @@
+// [Documentation](../../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Compiler.State;
+
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Model as Model;
+uses Std.Text.Json.Schema.Pointer as Pointer;
+uses Std.Text.Json.Schema.Resolve as Resolve;
+
+public type BuildState = record
+  public Options: Model.CompileOptions;
+  public Documents: array of Json.JsonDocument := [];
+  public Nodes: array of Model.CompiledNode := [];
+  public Resources: array of Model.ResourceEntry := [];
+end record;
+
+public type IdScope = record
+  public BaseUri: string;
+  public ResIndex: int64;
+end record;
+
+public function DefaultRootUri(Options: Model.CompileOptions): string;
+begin
+  return case Options.BaseUri of
+    when Some(const Uri: string): Pointer.Split(Uri).Base;
+    when None: 'urn:fpas:schema:root';
+  end case;
+end function;
+
+public function AddOrUpdateResource(
+  var State: BuildState;
+  BaseUri: string;
+  DocIndex: int64;
+  RootJsonNode: int64;
+  RootSchemaNode: int64
+): int64;
+begin
+  case Resolve.FindResource(State.Resources, BaseUri) of
+    when Some(const Existing: int64):
+      return Existing;
+    when None:
+      const Idx: int64 := State.Resources.Length();
+      State.Resources := State.Resources + [
+        Model.ResourceEntry(
+          BaseUri := BaseUri,
+          DocIndex := DocIndex,
+          RootJsonNode := RootJsonNode,
+          RootSchemaNode := RootSchemaNode
+        )
+      ];
+      return Idx;
+  end case;
+end function;
+
+// Process an optional $id keyword on an object schema and return the active base URI and resource.
+public function ResolveObjectId(
+  var State: BuildState;
+  Doc: Json.JsonDocument;
+  DocIndex: int64;
+  JsonIdx: int64;
+  NodeIdx: int64;
+  ParentBaseUri: string;
+  ParentResIndex: int64;
+  Location: string
+): result of (IdScope, Model.SchemaError);
+begin
+  case Json.Field(Doc, JsonIdx, '$id') of
+    when None:
+      return Ok(IdScope(BaseUri := ParentBaseUri, ResIndex := ParentResIndex));
+    when Some(const IdField: int64):
+      case Doc.GetNode(IdField).Value of
+        when Json.JsonValue.StringValue(const IdText: string):
+          const SplitId: Pointer.SplitUri := Pointer.Split(IdText);
+          case SplitId.Fragment of
+            when Some(const Frag: string) if Frag <> '':
+              return Error(
+                Model.SchemaError.InvalidSchema(
+                  Location,
+                  '$id',
+                  '$id must not contain a non-empty fragment'
+                )
+              );
+            when Some(_), None:
+              null;
+          end case;
+
+          var ResolvedId: string := '';
+          case Pointer.ResolveUri(ParentBaseUri, SplitId.Base) of
+            when Some(const Full: string):
+              ResolvedId := Pointer.Split(Full).Base;
+            when None:
+              return Error(
+                Model.SchemaError.InvalidSchema(Location, '$id', '$id is not a valid URI reference')
+              );
+          end case;
+
+          const NewRes: int64 := AddOrUpdateResource(
+            var State,
+            ResolvedId,
+            DocIndex,
+            JsonIdx,
+            NodeIdx
+          );
+          return Ok(IdScope(BaseUri := ResolvedId, ResIndex := NewRes));
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+          return Error(Model.SchemaError.InvalidSchema(Location, '$id', '$id must be a string'));
+      end case;
+  end case;
+end function;
+
+end unit;
+

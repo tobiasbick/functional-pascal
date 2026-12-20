@@ -1,0 +1,104 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#language-rules)
+
+unit Tests.Fpas.Compiler.Conformance.Rules.Statements;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
+
+@Test.Theory
+@Test.InlineData(
+  'const Letter: char := ''ab'';',
+  'FP3042: A char literal must contain exactly one Unicode scalar'
+)
+@Test.InlineData('const Items: array of int64 length 2 := [1];', 'FP3025')
+@Test.InlineData('1;', 'Function results must be used; write discard to ignore one')
+@Test.InlineData('5 := 3;', 'Only var bindings can be assigned')
+@Test.InlineData('Bump(var 5);', 'Only var bindings can be passed as var arguments')
+@Test.InlineData(
+  'const F: function(): option of int64 := Some;',
+  'Payload constructor expects a single value parameter'
+)
+@Test.InlineData(
+  'const F: function(N: int64): array of string := array.CreateFilled;',
+  'Array factory needs two value parameters and an array result'
+)
+@Test.InlineData(
+  'const F: function(N: int64; V: int64): array of string := array.CreateFilled;',
+  'Array factory element type does not match its result'
+)
+@Test.InlineData(
+  'const F: function(V: Res): option of Res := Some;',
+  'Cannot use a resource payload constructor as a callable value'
+)
+@Test.InlineData(
+  'const F: function(V: int64): int64 := Ok;',
+  'Result constructor callable needs a result return type'
+)
+@Test.InlineData(
+  'const F: function(V: int64): int64 := Some;',
+  'Some callable needs an option return type'
+)
+@Test.InlineData(
+  'const F: function(V: int64): option of string := Some;',
+  'Payload constructor parameter type does not match its return type'
+)
+@Test.InlineData('const X: int64 := if 1 then 1 else 2 end if;', 'if needs a boolean condition')
+@Test.InlineData('const X: int64 := if true then 1 end if;', 'Expected else')
+@Test.InlineData(
+  'const X: result of (int64, Bad) := Ok(''a'');',
+  'Result payload has a different type'
+)
+@Test.InlineData(
+  'using const R: Res := MakeRes(); discard R with Id := 1; end with;',
+  'with cannot copy a resource record'
+)
+@Test.InlineData('var X: int64 := 1; X.Foo := 2;', 'Unknown member Foo')
+@Test.InlineData('var X: uint8 := 1; X[4..7] := 99;', 'Value does not fit the selected bits')
+@Test.InlineData('const X: float32 := 1.0e99;', 'Numeric literal out of range')
+@Test.InlineData('const X: int64 := 5; discard X.ToUtf8Bytes();', 'ToUtf8Bytes needs a string')
+@Test.InlineData('const X: int8 := 128;', 'Integer literal out of range')
+@Test.InlineData('panic(1);', 'panic needs a string')
+@Test.InlineData('return 1;', 'A procedure cannot return a value')
+@Test.InlineData(
+  'using const R: Res := MakeRes(); using const Q: Res := R;',
+  'Cannot acquire a borrowed or scoped resource'
+)
+@Test.InlineData('using const R: int64 := 1;', 'using requires a resource value')
+@Test.InlineData('var R: Res := MakeRes();', 'A resource requires a using const binding')
+@Test.InlineData(
+  'using const A: array of Res := [MakeRes()]; discard A[0];',
+  'Cannot copy an owned element from a collection'
+)
+@Test.InlineData('Rec;', 'A type name is not a value')
+@Test.InlineData(
+  'parallel const A: Res := MakeRes(); end parallel;',
+  'Parallel bindings cannot hold resource values'
+)
+@Test.InlineData(
+  'var V: int64 := 1; parallel const A: int64 := V; const B: int64 := 2; end parallel;',
+  'A parallel initializer cannot capture a mutable or resource binding'
+)
+@Test.InlineData(
+  'var X: Rng := 1; Bump(var X);',
+  'Argument has a different type for parameter V (var int64), found Rng.'
+)
+@Test.InlineData(
+  'using const R: Res := Gen(MakeRes());',
+  'Cannot instantiate Gen with a resource type: Cannot return a scoped or borrowed resource'
+)
+@Test.InlineData(
+  'const X: option of int64 := Some;',
+  'Payload constructor value needs an expected callable type'
+)
+@Test.InlineData(
+  'using const B: C.Block of int64 := C.AllocateTrailing(3);',
+  'C.AllocateTrailing needs a record with a flexible array'
+)
+procedure RejectsStatement(Statements: string; Message: string);
+begin
+  Sample.Reject('', Statements, Message);
+end procedure;
+
+end unit;
+

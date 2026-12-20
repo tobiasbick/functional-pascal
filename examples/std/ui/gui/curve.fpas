@@ -1,0 +1,56 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/editors.md#curves-and-gradients)
+
+program CurveExample;
+
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Editors as E;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+
+type Transition = Mvu.Transition of (E.Curve, D.Event, boolean);
+
+function Update(Model: E.Curve; Message: D.Event): Transition;
+begin
+  case Message of
+    when D.Event.Curve(const Edited: E.Curve):
+      return Transition(Model := Edited);
+    when D.Event.Invoke(_), D.Event.Panel(_, _), D.Event.Documents(_, _, _, _), D.Event.ResetDone, D.Event.Properties(_), D.Event.ClearLog, D.Event.Flame(_), D.Event.Gradient(_), D.Event.Timeline(_, _):
+      return Transition(Model := Model);
+  end case;
+end function;
+
+function Describe(Model: E.Curve): Views.View of D.Event;
+begin
+  return Views.View.Desktop(
+    D.Scene(
+      Id := 'ease',
+      Content := D.Item.Curve(Model),
+      Changed := function(Value: D.Event): D.Event begin
+        return Value;
+      end function
+    )
+  );
+end function;
+
+procedure Notify(Model: E.Curve; Request: Mvu.HostRequest of boolean);
+begin
+  null;
+end procedure;
+
+begin
+  const Initial: E.Curve := E.Curve(
+    Keys := [E.Key(X := 0.0, Y := 0.0), E.Key(X := 1.0, Y := 1.0)],
+    Selected := 0, Capacity := 4, XLabel := 'Time', YLabel := 'Value'
+  );
+  discard Gui.Run(
+    Initial,
+    Update,
+    Describe,
+    Notify,
+    Gui.Options(Title := 'Curve editor', Width := 620, Height := 360)
+  ).Unwrap();
+end;
+
+end program;
+

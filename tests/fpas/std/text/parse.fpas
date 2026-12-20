@@ -1,0 +1,117 @@
+// [Documentation](../../../../docs/pascal/std/text/parse.md#source)
+
+unit Tests.Fpas.Std.Text.Parse;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+
+const Base: Format.Radix := Format.Radix.Decimal;
+const RoundTrip: Format.RealStyle := Format.RealStyle.RoundTrip;
+
+@Test.Fact('Parse signed and unsigned boundaries in every integer width')
+procedure Integers();
+begin
+  Assert.Equal(-128, Parse.Int8('-128', Base).Unwrap());
+  Assert.Equal(-32768, Parse.Int16('-32768', Base).Unwrap());
+  Assert.Equal(-2147483648, Parse.Int32('-2147483648', Base).Unwrap());
+  Assert.Equal(-9223372036854775808, Parse.Int64('-9223372036854775808', Base).Unwrap());
+  Assert.Equal(
+    -170141183460469231731687303715884105728,
+    Parse.Int128('-170141183460469231731687303715884105728', Base).Unwrap()
+  );
+  Assert.Equal(255, Parse.UInt8('11111111', Format.Radix.Binary).Unwrap());
+  Assert.Equal(65535, Parse.UInt16('177777', Format.Radix.Octal).Unwrap());
+  Assert.Equal(4294967295, Parse.UInt32('4294967295', Base).Unwrap());
+  Assert.Equal(
+    18446744073709551615,
+    Parse.UInt64('FFFFFFFFFFFFFFFF', Format.Radix.Hexadecimal).Unwrap()
+  );
+  Assert.Equal(
+    340282366920938463463374607431768211455,
+    Parse.UInt128('340282366920938463463374607431768211455', Base).Unwrap()
+  );
+  Assert.Equal(16, Parse.Int8('+010', Format.Radix.Hexadecimal).Unwrap());
+
+  Assert.IsError(Parse.Int8('128', Base));
+  Assert.IsError(Parse.Int16('-32769', Base));
+  Assert.IsError(Parse.Int32('2147483648', Base));
+  Assert.IsError(Parse.Int64('9223372036854775808', Base));
+  Assert.IsError(Parse.Int128('-170141183460469231731687303715884105729', Base));
+  Assert.IsError(Parse.UInt8('-0', Base));
+  Assert.IsError(Parse.UInt16('65536', Base));
+  Assert.IsError(Parse.UInt32('4294967296', Base));
+  Assert.IsError(Parse.UInt64('18446744073709551616', Base));
+  Assert.IsError(Parse.UInt128('340282366920938463463374607431768211456', Base));
+end procedure;
+
+@Test.Fact('Parse scalar syntax and report byte offsets')
+procedure InvalidSyntax();
+begin
+  Assert.IsTrue(Parse.Boolean('true').Unwrap());
+  Assert.IsFalse(Parse.Boolean('false').Unwrap());
+  Assert.IsError(Parse.Boolean('True'));
+  Assert.IsError(Parse.Int32('+', Base));
+  Assert.IsError(Parse.Int32(' 7', Base));
+  Assert.IsError(Parse.UInt8('102', Format.Radix.Binary));
+  Assert.IsError(Parse.Float64('Infinity'));
+  Assert.IsError(Parse.Float64('1e+'));
+  Assert.IsError(Parse.Float64('.'));
+  Assert.IsError(Parse.Float64('1.0 e2'));
+  case Parse.Int32('12é', Base) of
+    when Error(Parse.ParseError.Invalid(const At: int64, _)):
+      Assert.Equal(2, At);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected an invalid digit at byte two');
+  end case;
+end procedure;
+
+@Test.Fact('Round real values directly in the requested precision')
+procedure Reals();
+begin
+  Assert.Equal(0.5, Parse.Float16('.5').Unwrap());
+  Assert.Equal(1.0, Parse.Float16('1.00048828125').Unwrap());
+  Assert.Equal(1.0009765625, Parse.Float16('1.000488281250000000000001').Unwrap());
+  Assert.Equal(1.0, Parse.Float32('1.000000059604644775390625').Unwrap());
+  Assert.Equal(1.00000011920928955078125, Parse.Float32('1.000000059604644775390626').Unwrap());
+  Assert.Equal(
+    1.0,
+    Parse.Float64('1.00000000000000011102230246251565404236316680908203125').Unwrap()
+  );
+  Assert.Equal(1.25, Parse.Float128('125e-2').Unwrap());
+  Assert.Equal(
+    1.234567890123456789012345678901234,
+    Parse.Decimal('1.2345678901234567890123456789012345').Unwrap()
+  );
+  Assert.Equal(
+    1.234567890123456789012345678901236,
+    Parse.Decimal('1.2345678901234567890123456789012355').Unwrap()
+  );
+  Assert.Equal(1.0e-6176, Parse.Decimal('0.51e-6176').Unwrap());
+  Assert.Equal(1.0e6144, Parse.Decimal('1e6144').Unwrap());
+  Assert.IsError(Parse.Float16('65520'));
+  Assert.IsError(Parse.Float32('1e-100'));
+  Assert.IsError(Parse.Float64('1e1000'));
+  Assert.IsError(Parse.Float128('1e-6000'));
+  Assert.IsError(Parse.Decimal('5e-6177'));
+  Assert.IsError(Parse.Decimal('9.9999999999999999999999999999999995e6144'));
+end procedure;
+
+@Test.Fact('Read format round trips, signed zero, and subnormals')
+procedure Formats();
+begin
+  const Small16: float16 := 5.9604644775390625e-8;
+  const Small32: float32 := 1.401298464324817e-45;
+  const Small64: float64 := 4.9406564584124654e-324;
+  const Small128: float128 := 6.47517511943802511092443895822764655e-4966;
+  Assert.Equal(Small16, Parse.Float16(Format.Float16(Small16, RoundTrip)).Unwrap());
+  Assert.Equal(Small32, Parse.Float32(Format.Float32(Small32, RoundTrip)).Unwrap());
+  Assert.Equal(Small64, Parse.Float64(Format.Float64(Small64, RoundTrip)).Unwrap());
+  Assert.Equal(Small128, Parse.Float128(Format.Float128(Small128, RoundTrip)).Unwrap());
+  Assert.Equal('-0.0', Format.Float16(Parse.Float16('-0e9999999999').Unwrap(), RoundTrip));
+  Assert.Equal('-0.0', Format.Decimal(Parse.Decimal('-0.').Unwrap(), RoundTrip));
+end procedure;
+
+end unit;
+

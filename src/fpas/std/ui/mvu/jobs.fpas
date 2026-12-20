@@ -1,0 +1,142 @@
+// [Documentation](../../../../../docs/pascal/std/ui/mvu.md#deferred-work)
+
+unit Std.Ui.Mvu.Jobs;
+
+uses Std.Collections.Arrays as Arrays;
+
+// Lifecycle of a scheduled generation.
+public type WorkPhase = enum
+  Pending;
+  Running;
+  Cancelled;
+  Completed;
+end enum;
+
+// A deferred callable for messages of type TMsg.
+public type Body of TMsg = enum
+  Once(Execute: function(): TMsg);
+  Streaming(Execute: function(Emit: procedure(Value: TMsg)): option of TMsg);
+end enum;
+
+// Snapshot of a generation without the deferred callable.
+public type WorkState = record
+  public Id: string;
+  public Generation: int64;
+  public Phase: WorkPhase;
+  public Replies: int64;
+end record;
+
+// Track one generation and its admitted replies.
+public type WorkRun of TMsg = record
+  public Id: string;
+  public Generation: int64;
+  public Execute: Body of TMsg;
+  // True for subscriptions, which use their own ID namespace.
+  public Source: boolean;
+  public Phase: WorkPhase := WorkPhase.Pending;
+  public Replies: int64 := 0;
+end record;
+
+// Remove the tracked generation at Index.
+public procedure Remove of TMsg(var Runs: array of WorkRun of TMsg; Index: int64);
+begin
+  Runs := Arrays.Slice(Runs, 0, Index) + Arrays.Slice(Runs, Index + 1, Runs.Length() - Index - 1);
+end procedure;
+
+// Find the tracked generation or return -1.
+public function Find of TMsg(Runs: array of WorkRun of TMsg; Generation: int64): int64;
+begin
+  for Index: int64 := 0 to Runs.Length() - 1 do
+    if Runs[Index].Generation = Generation then
+      return Index;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Invalidate the current generation for Id and Source.
+public procedure Invalidate of TMsg(
+  var Runs: array of WorkRun of TMsg;
+  Id: string;
+  Source: boolean
+);
+begin
+  for Index: int64 := 0 to Runs.Length() - 1 do
+    const Current: WorkRun of TMsg := Runs[Index];
+    if (Current.Id = Id) and (Current.Source = Source) and (Current.Phase <>
+      WorkPhase.Cancelled)
+    then
+      if Current.Phase = WorkPhase.Running then
+        Runs[Index] := Current with
+          Phase := WorkPhase.Cancelled;
+          Replies := 0;
+        end with;
+      else
+        Remove(var Runs, Index);
+      end if;
+
+      return;
+    end if;
+  end for;
+end procedure;
+
+// Replace work for Id and Source with a new pending generation.
+public procedure Schedule of TMsg(
+  var Runs: array of WorkRun of TMsg;
+  var Last: int64;
+  Id: string;
+  Execute: Body of TMsg;
+  Source: boolean
+);
+requires Id <> '';
+begin
+  Invalidate(var Runs, Id, Source);
+  Last := Last + 1;
+  Runs := Runs + [WorkRun(Id := Id, Generation := Last, Execute := Execute, Source := Source)];
+end procedure;
+
+// Claim the oldest pending generation. Return None if every job is claimed or settled.
+public function Claim of TMsg(var Runs: array of WorkRun of TMsg): option of WorkRun of TMsg;
+begin
+  for Index: int64 := 0 to Runs.Length() - 1 do
+    const Current: WorkRun of TMsg := Runs[Index];
+    if Current.Phase = WorkPhase.Pending then
+      Runs[Index] := Current with
+        Phase := WorkPhase.Running;
+      end with;
+      return Some(Runs[Index]);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Retain only claimed work and invalidate it for shutdown.
+public procedure CancelClaimed of TMsg(var Runs: array of WorkRun of TMsg);
+begin
+  var Claimed: array of WorkRun of TMsg := [];
+  for Item: WorkRun of TMsg in Runs do
+    if (Item.Phase = WorkPhase.Running) or (Item.Phase = WorkPhase.Cancelled) then
+      Claimed := Claimed + [
+        Item with
+          Phase := WorkPhase.Cancelled;
+          Replies := 0;
+        end with
+      ];
+    end if;
+  end for;
+
+  Runs := Claimed;
+end procedure;
+
+// Describe a generation without its callable.
+public function Describe of TMsg(Item: WorkRun of TMsg): WorkState;
+begin
+  return WorkState(
+    Id := Item.Id, Generation := Item.Generation, Phase := Item.Phase, Replies := Item.Replies
+  );
+end function;
+
+end unit;
+

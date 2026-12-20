@@ -1,0 +1,462 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/social.md)
+
+unit Std.Ui.Gui.Social.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Disclosure.Images as Images;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Layout.Native as L;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+uses Std.Ui.Gui.Social as S;
+uses Std.Ui.Gui.Social.Native as N;
+uses Std.Ui.Gui.Social.Surface as Surface;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu.Composition as Composition;
+
+function Picture of M(
+  var F: W.FrameState of M;
+  var B: Editors.Table;
+  Scope: string;
+  Spec: option of S.Image
+): uint64;
+begin
+  if Spec is None then
+    return 0;
+  end if;
+  const P: S.Image := Spec.Unwrap();
+  if (P.Width <= 0) or (P.Height <= 0) or (W.IdText(var F, P.Id) is None) then
+    F.Failure := Some('Invalid image source.');
+    return 0;
+  end if;
+
+  return Images.Texture(var F, var B, Scope, P.Id, P.Load, P.Width, P.Height, P.Revision);
+end function;
+
+// The CUI end calls report the container ID. Focus the viewport or top card within it.
+procedure FocusChild of M(var F: W.FrameState of M; Scope: string; Id: string; Salt: uint32);
+begin
+  if not F.Live and (F.Focus = Some(Composition.ScopeId(Scope, Id))) then
+    Raw.Focus(F.Ui, Raw.LastId(F.Ui) xor Salt);
+    Raw.Redraw(F.Ui);
+    F.Focus := None;
+  end if;
+end procedure;
+
+// Draw Content in F and Scope. Use B for image storage and Draw for slide or card children.
+public procedure Paint of M(
+  var F: W.FrameState of M;
+  var B: Editors.Table;
+  Scope: string;
+  Content: S.Item of (M, Views.View of M);
+  Draw: procedure(
+    var State: W.FrameState of M;
+    var Table: Editors.Table;
+    Path: string;
+    Node: Views.View of M
+  )
+);
+begin
+  case Content of
+    when S.Item.ChatDivider(const Label: string):
+
+      const A: option of cpointer of C.Char := W.Text(var F, Label);
+      if A is Some(_) then
+        N.Divider(F.Ui, A.Unwrap());
+      end if;
+    when S.Item.TypingIndicator(const Name: string):
+
+      const A: option of cpointer of C.Char := W.Text(var F, Name);
+      if A is Some(_) then
+        N.Typing(F.Ui, A.Unwrap());
+      end if;
+    when S.Item.ChatMessage(const Style: S.Bubble):
+
+      const Body: option of cpointer of C.Char := W.Text(var F, Style.Body);
+      using const Opt: C.Block of N.Chat := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Chat(
+          Mine := Style.Mine,
+          Author := Text.OptionalText(var F, Style.Author),
+          Time := Text.OptionalText(var F, Style.Time),
+          Status := Text.OptionalText(var F, Style.Status),
+          Grouped := Style.Grouped,
+          Last := Style.Last,
+          Avatar := Picture(var F, var B, Scope, Style.Avatar),
+          Markdown := Style.Markdown
+        )
+      );
+      if F.Failure is None then
+        N.Bubble(F.Ui, Body.Unwrap(), Opt.Address());
+      end if;
+    when S.Item.Comment(const Style: S.Post, const Change: function(Value: S.Reaction): M):
+
+      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Author: option of cpointer of C.Char := W.Text(var F, Style.Author);
+      const Body: option of cpointer of C.Char := W.Text(var F, Style.Body);
+      if (Style.Depth < 0) or (Style.Value.Likes < 0) or (Style.Value.Liked and (Style.Value.Likes =
+        0)) or (Style.Value.Likes = 2147483647)
+      then
+        F.Failure := Some('Invalid comment depth or count.');
+        return;
+      end if;
+
+      using const Likes: C.Block of int32 := C.Allocate(1);
+      using const Liked: C.Block of boolean := C.Allocate(1);
+      Likes.Store(0, Style.Value.Likes);
+      Liked.Store(0, Style.Value.Liked);
+      using const Opt: C.Block of N.CommentOptions := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.CommentOptions(
+          Time := Text.OptionalText(var F, Style.Time),
+          Depth := Style.Depth,
+          Likes := Likes.Address(),
+          Liked := Liked.Address(),
+          Edited := Style.Edited,
+          Badge := Text.OptionalText(var F, Style.Badge)
+        )
+      );
+      if F.Failure is Some(_) then
+        return;
+      end if;
+      const Flags: int32 := N.Comment(
+        F.Ui,
+        Key.Unwrap(),
+        Author.Unwrap(),
+        Body.Unwrap(),
+        Opt.Address()
+      );
+      if not F.Live and (Flags <> 0) then
+        F.Messages := F.Messages + [
+          Change(S.Reaction(Likes := Likes.Load(0), Liked := Liked.Load(0), Reply := Flags >= 2))
+        ];
+      end if;
+    when S.Item.Presence(const Id: string, const Users: array of S.Person, const Maximum: int32, const Size: float32):
+
+      const Key: option of cpointer of C.Char := W.IdText(var F, Id);
+      if (Users.Length() < 1) or (Users.Length() > 2147483647) or (Maximum < 0) or (Size < 0.0) then
+        F.Failure := Some('Invalid presence list.');
+        return;
+      end if;
+
+      using const People: C.Block of N.Person := C.Allocate(Users.Length());
+      for I: int64 := 0 to Users.Length() - 1 do
+        const P: S.Person := Users[I];
+        const Name: option of cpointer of C.Char := W.Text(var F, P.Name);
+        if Name is None then
+          return;
+        end if;
+
+        People.Store(
+          I,
+          N.Person(
+            Name := Name.Unwrap(),
+            Color := L.Color(P.Color),
+            Avatar := Picture(var F, var B, Scope, P.Avatar),
+            Idle := P.Idle
+          )
+        );
+      end for;
+
+      if F.Failure is None then
+        N.Presence(
+          F.Ui,
+          Key.Unwrap(),
+          People.Address(),
+          cast Users.Length() as int32,
+          Maximum,
+          Size
+        );
+      end if;
+    when S.Item.Counter(const Id: string, const Value: float64, const Style: S.NumberStyle):
+
+      const Key: option of cpointer of C.Char := W.IdText(var F, Id);
+      if ('%' in Style.Prefix) or (Style.Points < 0.0) then
+        F.Failure := Some('Invalid counter prefix or size.');
+        return;
+      end if;
+      const Pattern: option of cpointer of C.Char := W.Text(var F, Style.Prefix + '%.0f');
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      using const Opt: C.Block of N.NumberOptions := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.NumberOptions(
+          Pattern := Pattern.Unwrap(),
+          Points := Style.Points,
+          Color := L.Color(Style.Color),
+          Typeface := Style.Typeface,
+          GroupThousands := Style.GroupThousands
+        )
+      );
+      N.Counter(F.Ui, Key.Unwrap(), Value, Opt.Address());
+    when S.Item.Ticker(const Id: string, const Figures: array of S.Figure, const Speed: float32, const Height: float32):
+
+      const Key: option of cpointer of C.Char := W.IdText(var F, Id);
+      if (Figures.Length() < 1) or (Figures.Length() > 2147483647) or (Speed < 0.0) or (Height <
+        0.0)
+      then
+        F.Failure := Some('Invalid ticker settings.');
+        return;
+      end if;
+
+      using const List: C.Block of N.Metric := C.Allocate(Figures.Length());
+      for I: int64 := 0 to Figures.Length() - 1 do
+        const P: S.Figure := Figures[I];
+        const Label: option of cpointer of C.Char := W.Text(var F, P.Label);
+        if Label is None then
+          return;
+        end if;
+
+        List.Store(
+          I,
+          N.Metric(
+            Label := Label.Unwrap(),
+            Value := Text.OptionalText(var F, P.Value),
+            Delta := P.Delta,
+            Lower := P.LowerIsBetter
+          )
+        );
+      end for;
+
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Strip := C.Allocate(1);
+      Opt.Store(0, N.Strip(Speed := Speed, Height := Height));
+      N.Ticker(F.Ui, Key.Unwrap(), List.Address(), cast Figures.Length() as int32, Opt.Address());
+    when S.Item.Carousel(const Style: S.Tour, const Slides: array of Views.View of M, const Change: function(
+      Value: int32
+    ): M):
+
+      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      if Key is None then
+        return;
+      end if;
+
+      if (Slides.Length() > 2147483647) or (Style.Index < 0) or ((cast Style.Index as int64) >=
+        Slides.Length()) or (Style.Height < 0.0) or (Style.Advance < 0.0) or (Style.Gap < 0.0)
+      then
+        F.Failure := Some('Invalid carousel settings.');
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Tour := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Tour(
+          Height := Style.Height,
+          Advance := Style.Advance,
+          Gap := Style.Gap,
+          NoArrows := Style.NoArrows,
+          NoDots := Style.NoDots,
+          Loop := Style.Loop
+        )
+      );
+      using const Current: C.Block of int32 := C.Allocate(1);
+      Current.Store(0, Style.Index);
+      if N.Carousel(
+        F.Ui,
+        Key.Unwrap(),
+        cast Slides.Length() as int32,
+        Current.Address(),
+        Opt.Address()
+      )
+      then
+        for Child: Views.View of M in Slides do
+          N.Slide(F.Ui);
+          Draw(var F, var B, Scope, Child);
+          N.EndSlide(F.Ui);
+        end for;
+
+        N.EndCarousel(F.Ui);
+        FocusChild(var F, Scope, Style.Id, $71E3);
+        if not F.Live and (Current.Load(0) <> Style.Index) then
+          F.Messages := F.Messages + [Change(Current.Load(0))];
+        end if;
+      end if;
+    when S.Item.CardStack(const Style: S.Deck, const Cards: array of Views.View of M, const Change: function(
+      Value: int32
+    ): M):
+
+      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      if Key is None then
+        return;
+      end if;
+
+      if (Cards.Length() < 1) or (Cards.Length() > 2147483647) or (Style.Visible < 0)
+        or (Style.Height < 0.0)
+      then
+        F.Failure := Some('Invalid card stack settings.');
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Stack := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Stack(Width := L.Extent(Style.Width), Height := Style.Height, Visible := Style.Visible)
+      );
+      N.Deck(F.Ui, Key.Unwrap(), cast Cards.Length() as int32, Opt.Address());
+      for I: int64 := 0 to Cards.Length() - 1 do
+        N.Card(F.Ui, cast I as int32);
+        Draw(var F, var B, Scope, Cards[I]);
+        N.EndCard(F.Ui);
+      end for;
+      const Direction: int32 := N.EndDeck(F.Ui);
+      FocusChild(var F, Scope, Style.Id, $70B);
+      if not F.Live and (Direction <> 0) then
+        Buttons.Activate(
+          var F, Change(Direction), if Direction > 0 then
+            Style.Right
+          else
+            Style.Left
+          end if
+        );
+      end if;
+    when S.Item.ImageCanvas(const Id: string, const Pic: S.Image, const Start: option of S.Point, const Area: boolean, const Change: function(
+      Value: S.Gesture
+    ): M):
+      const Key: option of cpointer of C.Char := W.IdText(var F, Id);
+      const Handle: uint64 := Picture(var F, var B, Scope, Some(Pic));
+      if (Key is Some(_)) and (Handle <> 0) then
+        Surface.Draw(var F, Key.Unwrap(), Pic, Handle, Start, Area, Change);
+      end if;
+    when S.Item.ImageViewer(const Style: S.Viewer, const Change: function(Value: S.Camera): M):
+
+      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      if Key is None then
+        return;
+      end if;
+
+      if (Style.MaxZoom < 0.0) or (Style.Value.Zoom < 0.0) then
+        F.Failure := Some('Invalid Viewer settings.');
+        return;
+      end if;
+      const Handle: uint64 := Picture(var F, var B, Scope, Some(Style.Picture));
+      if Handle = 0 then
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Viewer := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Viewer(
+          Width := L.Extent(Style.Width),
+          Height := L.Extent(Style.Height),
+          MaxZoom := Style.MaxZoom,
+          NoToolbar := Style.NoToolbar,
+          Checkerboard := Style.Checkerboard
+        )
+      );
+      using const Current: C.Block of S.Camera := C.Allocate(1);
+      Current.Store(0, Style.Value);
+      discard N.Inspect(
+        F.Ui,
+        Key.Unwrap(),
+        Handle,
+        Style.Picture.Width,
+        Style.Picture.Height,
+        Current.Address(),
+        Opt.Address()
+      );
+      W.Focus(var F, Scope, Style.Id);
+      if not F.Live and (Current.Load(0) <> Style.Value) then
+        F.Messages := F.Messages + [Change(Current.Load(0))];
+      end if;
+    when S.Item.Cropper(const Style: S.Crop, const Change: function(Value: S.Region): M):
+
+      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      if Key is None then
+        return;
+      end if;
+
+      if (Style.Aspect < 0.0) or (Style.Minimum < 0.0) or (Style.Value.Width < 0.0)
+        or (Style.Value.Height < 0.0)
+      then
+        F.Failure := Some('Invalid Crop settings.');
+        return;
+      end if;
+      const Handle: uint64 := Picture(var F, var B, Scope, Some(Style.Picture));
+      if Handle = 0 then
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Crop := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Crop(
+          Width := L.Extent(Style.Width),
+          Height := L.Extent(Style.Height),
+          Aspect := Style.Aspect,
+          RoundMask := Style.RoundMask,
+          Minimum := Style.Minimum
+        )
+      );
+      using const Current: C.Block of S.Region := C.Allocate(1);
+      Current.Store(0, Style.Value);
+      discard N.SelectCrop(
+        F.Ui,
+        Key.Unwrap(),
+        Handle,
+        Style.Picture.Width,
+        Style.Picture.Height,
+        Current.Address(),
+        Opt.Address()
+      );
+      W.Focus(var F, Scope, Style.Id);
+      if not F.Live and (Current.Load(0) <> Style.Value) then
+        F.Messages := F.Messages + [Change(Current.Load(0))];
+      end if;
+    when S.Item.ImageCompare(const Style: S.Comparison, const Change: function(Value: float32): M):
+
+      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      if Key is None then
+        return;
+      end if;
+
+      if (Style.Position < 0.0) or (Style.Position > 1.0) or (Style.Aspect < 0.0) or (Style.Height <
+        0.0)
+      then
+        F.Failure := Some('Invalid comparison settings.');
+        return;
+      end if;
+      const A: uint64 := Picture(var F, var B, Scope, Some(Style.Before));
+      const D: uint64 := Picture(var F, var B, Scope, Some(Style.After));
+      if (A = 0) or (D = 0) then
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Comparison := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Comparison(
+          Width := L.Extent(Style.Width),
+          Height := Style.Height,
+          Aspect := Style.Aspect,
+          BeforeLabel := Text.OptionalText(var F, Style.BeforeLabel),
+          AfterLabel := Text.OptionalText(var F, Style.AfterLabel)
+        )
+      );
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      using const Current: C.Block of float32 := C.Allocate(1);
+      Current.Store(0, Style.Position);
+      discard N.Compare(F.Ui, Key.Unwrap(), A, D, Current.Address(), Opt.Address());
+      W.Focus(var F, Scope, Style.Id);
+      if not F.Live and (Current.Load(0) <> Style.Position) then
+        F.Messages := F.Messages + [Change(Current.Load(0))];
+      end if;
+  end case;
+end procedure;
+
+end unit;
+

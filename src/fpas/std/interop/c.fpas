@@ -1,0 +1,437 @@
+// [Documentation](../../../../docs/pascal/std/interop-c.md)
+
+unit Std.Interop.C;
+
+uses Std.Interop.C.Libraries as Libraries;
+uses Std.Interop.C.Native as Native;
+uses Std.Reflection as Reflect;
+
+#if target.os = 'windows'
+// C `long`.
+public type Long = distinct int32;
+
+// C `unsigned long`.
+public type ULong = distinct uint32;
+
+// C `wchar_t`.
+public type WChar = distinct uint16;
+#else
+// C `long`.
+public type Long = distinct int64;
+
+// C `unsigned long`.
+public type ULong = distinct uint64;
+
+// C `wchar_t`.
+public type WChar = distinct int32;
+#endif
+// C `char`.
+public type Char = distinct int8;
+
+// C `size_t`.
+public type Size = distinct uint64;
+
+// C `ptrdiff_t`.
+public type PtrDiff = distinct int64;
+
+// C `void` as a pointer target.
+public type Untyped = Libraries.Untyped;
+
+// A scoped reference to a dynamically opened C library.
+public type Library = Libraries.Library;
+
+// Failure to open a C library or find an exported symbol.
+public type LoadError = Libraries.LoadError;
+
+// Open the library at Path and return its owner or a load error.
+public const Open: function(Path: string): result of (Library, LoadError) := Libraries.Open;
+
+// UTF-16 C wide string passed to or returned from Windows C imports.
+public type WString = distinct string;
+
+// Raw IEEE 754 binary32 bits for a C `float`, including NaN and infinity.
+public type Float32Bits = distinct uint32;
+
+// Raw IEEE 754 binary64 bits for a C `double`, including NaN and infinity.
+public type Float64Bits = distinct uint64;
+
+// Give a record C struct layout. Unlisted fields take the zero value of their type.
+@Reflect.Target([Reflect.ElementType.TypeDeclaration])
+public type Layout = annotation
+end annotation;
+
+// Limit the member alignment of a C layout record to `Value`, like `#pragma pack(Value)`.
+@Reflect.Target([Reflect.ElementType.TypeDeclaration])
+public type Packed = annotation
+  // Maximum alignment in bytes.
+  Value: int64;
+end annotation;
+
+// Raise the alignment of a C layout record or one of its fields to at least `Value`, like
+// `alignas(Value)`.
+@Reflect.Target([Reflect.ElementType.TypeDeclaration, Reflect.ElementType.Field])
+public type Align = annotation
+  // Minimum alignment in bytes.
+  Value: int64;
+end annotation;
+
+// Store an integer, Boolean, or C enum field in `Width` bits of a C layout record.
+@Reflect.Target([Reflect.ElementType.Field])
+public type Bits = annotation
+  // Number of bits in the field.
+  Width: int64;
+end annotation;
+
+// Pass a fieldless enum to C as an `int` with the backing value of each variant.
+@Reflect.Target([Reflect.ElementType.TypeDeclaration])
+public type Enum = annotation
+end annotation;
+
+// Save `errno` on Linux or `GetLastError` on Windows right after a C import returns so
+// `C.LastError()` can read it.
+@Reflect.Target([Reflect.ElementType.Routine])
+public type SaveError = annotation
+end annotation;
+
+// Return `Value` as a C `long`. `Value` must fit the target `long`.
+public function ToLong(Value: int64): Long;
+#if target.os = 'windows'
+requires (Value >= -2147483648) and (Value <= 2147483647);
+begin
+  return cast (cast Value as int32) as Long;
+end function;
+#else
+begin
+  return cast Value as Long;
+end function;
+#endif
+// Return the C `long` `Value` as an `int64`.
+public function FromLong(Value: Long): int64;
+begin
+#if target.os = 'windows'
+  return cast (cast Value as int32) as int64;
+#else
+  return cast Value as int64;
+#endif
+end function;
+
+// Return `Value` as a C `unsigned long`. `Value` must fit the target `unsigned long`.
+public function ToULong(Value: int64): ULong;
+#if target.os = 'windows'
+requires (Value >= 0) and (Value <= 4294967295);
+begin
+  return cast (cast Value as uint32) as ULong;
+end function;
+#else
+requires Value >= 0;
+begin
+  return cast (cast Value as uint64) as ULong;
+end function;
+#endif
+// Return the C `unsigned long` `Value` as an `int64`. `Value` must fit `int64`.
+public function FromULong(Value: ULong): int64;
+#if target.os = 'windows'
+ensures (Converted: int64): Converted >= 0;
+begin
+  return cast (cast Value as uint32) as int64;
+end function;
+#else
+requires cast Value as uint64 <= 9223372036854775807;
+ensures (Converted: int64): Converted >= 0;
+begin
+  return cast (cast Value as uint64) as int64;
+end function;
+#endif
+// Return `Value` as a C `wchar_t`. `Value` must fit the target `wchar_t`.
+public function ToWChar(Value: int64): WChar;
+#if target.os = 'windows'
+requires (Value >= 0) and (Value <= 65535);
+begin
+  return cast (cast Value as uint16) as WChar;
+end function;
+#else
+requires (Value >= -2147483648) and (Value <= 2147483647);
+begin
+  return cast (cast Value as int32) as WChar;
+end function;
+#endif
+// Return the C `wchar_t` `Value` as an `int64`.
+public function FromWChar(Value: WChar): int64;
+begin
+#if target.os = 'windows'
+  return cast (cast Value as uint16) as int64;
+#else
+  return cast (cast Value as int32) as int64;
+#endif
+end function;
+
+// Return `Value` as a C `char`. `Value` must fit `int8`.
+public function ToChar(Value: int64): Char;
+requires (Value >= -128) and (Value <= 127);
+begin
+  return cast (cast Value as int8) as Char;
+end function;
+
+// Return the C `char` `Value` as an `int64`.
+public function FromChar(Value: Char): int64;
+ensures (Converted: int64): (Converted >= -128) and (Converted <= 127);
+begin
+  return cast (cast Value as int8) as int64;
+end function;
+
+// Return the nonnegative `Value` as a C `size_t`.
+public function ToSize(Value: int64): Size;
+requires Value >= 0;
+begin
+  return cast (cast Value as uint64) as Size;
+end function;
+
+// Return the C `size_t` `Value` as an `int64`. `Value` must fit `int64`.
+public function FromSize(Value: Size): int64;
+requires cast Value as uint64 <= 9223372036854775807;
+ensures (Converted: int64): Converted >= 0;
+begin
+  return cast (cast Value as uint64) as int64;
+end function;
+
+// Return `Value` as a C `ptrdiff_t`.
+public function ToPtrDiff(Value: int64): PtrDiff;
+begin
+  return cast Value as PtrDiff;
+end function;
+
+// Return the C `ptrdiff_t` `Value` as an `int64`.
+public function FromPtrDiff(Value: PtrDiff): int64;
+begin
+  return cast Value as int64;
+end function;
+
+// Convert raw IEEE 754 binary32 bits to a finite `float32`, or return `None` for NaN or infinity.
+public function ToFloat32(Value: Float32Bits): option of float32;
+begin
+  const Raw: uint32 := cast Value as uint32;
+  if (Raw and cast $7f800000 as uint32) = cast $7f800000 as uint32 then
+    return None;
+  end if;
+
+  const Converted: float32 := Native.Float32FromBits(Raw);
+  return Some(Converted);
+end function;
+
+// Return the raw IEEE 754 binary32 bits of `Value`.
+public function FromFloat32(Value: float32): Float32Bits;
+begin
+  return cast Native.Float32Bits(Value) as Float32Bits;
+end function;
+
+// Convert raw IEEE 754 binary64 bits to a finite `float64`, or return `None` for NaN or infinity.
+public function ToFloat64(Value: Float64Bits): option of float64;
+begin
+  const Raw: uint64 := cast Value as uint64;
+  if (Raw and cast $7ff0000000000000 as uint64) = cast $7ff0000000000000 as uint64 then
+    return None;
+  end if;
+
+  const Converted: float64 := Native.Float64FromBits(Raw);
+  return Some(Converted);
+end function;
+
+// Return the raw IEEE 754 binary64 bits of `Value`.
+public function FromFloat64(Value: float64): Float64Bits;
+begin
+  return cast Native.Float64Bits(Value) as Float64Bits;
+end function;
+
+// Return a quiet IEEE 754 binary64 NaN value.
+public function NaN64(): Float64Bits;
+begin
+  return cast (cast $7ff8000000000000 as uint64) as Float64Bits;
+end function;
+
+// Return positive or negative IEEE 754 binary64 infinity.
+public function Infinity64(Negative: boolean): Float64Bits;
+begin
+  return if Negative then
+    cast (cast $fff0000000000000 as uint64) as Float64Bits
+  else
+    cast (cast $7ff0000000000000 as uint64) as Float64Bits
+  end if;
+end function;
+
+// Return the error code saved by the most recent `@C.SaveError` C import call on the current thread.
+public function LastError(): int32;
+begin
+  return Native.LastError();
+end function;
+
+// Copy the value of type `T` at `Pointer` into FPAS. The call does no bounds, lifetime, or
+// alignment check. Only a program or unit that declares a `library` can call it.
+public function Load of T(Pointer: cpointer of T): T;
+begin
+  return Native.Load(Pointer, 0);
+end function;
+
+// Copy `Value` of type `T` to `Pointer`. The call does no bounds, lifetime, or alignment check.
+// Only a program or unit that declares a `library` can call it.
+public procedure Store of T(Pointer: cpointer of T; Value: T);
+begin
+  Native.Store(Pointer, 0, Value);
+end procedure;
+
+// Return `Pointer` moved by `Count` elements of type `T`. Only a program or unit that declares a
+// `library` can call it.
+public function Offset of T(Pointer: cpointer of T; Count: int64): cpointer of T;
+begin
+  return Native.Offset(Pointer, Count);
+end function;
+
+// Return `Pointer` as the C `void *` form. Only a program or unit that declares a `library` can
+// call it.
+public function Erase of T(Pointer: cpointer of T): cpointer of Untyped;
+begin
+  return Native.Retype(Pointer);
+end function;
+
+// Return the C `void *` `Pointer` as a pointer to `T`. Only a program or unit that declares a
+// `library` can call it.
+public function Assume of T(Pointer: cpointer of Untyped): cpointer of T;
+begin
+  return Native.Retype(Pointer);
+end function;
+
+// Copy NUL-terminated UTF-8 text from `Text` into an FPAS string. Invalid UTF-8 fails with
+// `FP5206`. Only a program or unit that declares a `library` can call it.
+public function CopyText(Text: cpointer of Char): string;
+begin
+  return Native.CopyText(Text);
+end function;
+
+// Copy `Bytes` bytes of UTF-8 text from `Text` into an FPAS string. The bytes may contain NUL.
+// Invalid UTF-8 fails with `FP5206`. Only a program or unit that declares a `library` can call it.
+public function CopyTextBytes(Text: cpointer of Char; Bytes: int64): string;
+requires Bytes >= 0;
+begin
+  return Native.CopyTextBytes(Text, Bytes);
+end function;
+
+// Copy NUL-terminated wide text from `Text` and convert it to UTF-8. Invalid encoding fails with
+// `FP5206`. Only a program or unit that declares a `library` can call it.
+public function CopyWideText(Text: cpointer of WChar): string;
+begin
+  return Native.CopyWideText(Text);
+end function;
+
+// Zeroed C memory for `Count` elements of type `T` with the alignment of `T`. Bind a block with
+// `using const`. The release procedure frees the memory.
+public type Block of T = record
+  // Address of the first element in the owned allocation.
+  public Base: cpointer of T;
+  // Number of accessible elements of type T.
+  public Elements: int64;
+
+  // Return the element count of `Self`.
+  public function Count(Self: Block of T): int64;
+  ensures (Elements: int64): Elements > 0;
+  begin
+    return Self.Elements;
+  end function;
+
+  // Return the C `sizeof` of `T`.
+  public function ElementSize(Self: Block of T): int64;
+  ensures (Bytes: int64): Bytes > 0;
+  begin
+    return Native.Size(Self.Base);
+  end function;
+
+  // Return the address of element 0 of `Self`.
+  public function Address(Self: Block of T): cpointer of T;
+  begin
+    return Self.Base;
+  end function;
+
+  // Return element `Index` of `Self`. `Index` must be inside the block.
+  public function Load(Self: Block of T; Index: int64): T;
+  requires (Index >= 0) and (Index < Self.Elements);
+  begin
+    return Native.Load(Self.Base, Index);
+  end function;
+
+  // Write `Value` to element `Index` of `Self`. `Index` must be inside the block.
+  public procedure Store(Self: Block of T; Index: int64; Value: T);
+  requires (Index >= 0) and (Index < Self.Elements);
+  begin
+    Native.Store(Self.Base, Index, Value);
+  end procedure;
+
+  // Copy the UTF-8 text of a `C.Block of C.Char` up to the first NUL byte. A block without NUL or
+  // with invalid UTF-8 fails with `FP5206`.
+  public function Text(Self: Block of T): string;
+  begin
+    return Native.CopyBlockText(Self.Base, Self.Elements);
+  end function;
+
+  release procedure Release(Self: Block of T);
+  begin
+    Native.Free(Self.Base);
+  end procedure;
+end record;
+
+// Allocate a block of `Count` zeroed elements of type `T`. `Count` must be positive.
+public function Allocate of T(Count: int64): Block of T;
+requires Count > 0;
+begin
+  const Base: cpointer of T := Native.Allocate(Count);
+  return Block(Base := Base, Elements := Count);
+end function;
+
+// Allocate one C record of type T with storage for Count elements in its flexible array member.
+public function AllocateTrailing of T(Count: int64): Block of T;
+requires Count >= 0;
+begin
+  const Base: cpointer of T := Native.AllocateTrailing(Count);
+  return Block(Base := Base, Elements := 1);
+end function;
+
+// Allocate a writable `C.Block of C.Char` holding the UTF-8 bytes of `Text` and a terminating NUL.
+public function TextBlock(Text: string): Block of Char;
+begin
+  const Bytes: int64 := Native.TextLength(Text);
+  const Count: int64 := Bytes + 1;
+  const Base: cpointer of Char := Native.Allocate(Count);
+  Native.WriteText(Base, Text);
+  return Block(Base := Base, Elements := Count);
+end function;
+
+// A registered root of non-owning type T with an opaque context handle for C.
+public type Pinned of T = record
+  // Opaque handle for the registered value.
+  public Context: cpointer of Untyped;
+
+  // Return the context handle. It remains valid until this resource is released.
+  public function Handle(Self: Pinned of T): cpointer of Untyped;
+  begin
+    return Self.Context;
+  end function;
+
+  release procedure Release(Self: Pinned of T);
+  begin
+    Native.Unpin(Self.Context);
+  end procedure;
+end record;
+
+// Keep non-owning Value of type T alive until the returned resource is released.
+public function Pin of T(Value: T): Pinned of T;
+begin
+  const Context: cpointer of Untyped := Native.Pin(Value);
+  return Pinned(Context := Context);
+end function;
+
+// Return the value held by live Handle with the expected type T. An invalid or mismatched
+// handle fails with FP5206.
+public function Recall of T(Handle: cpointer of Untyped): T;
+begin
+  return Native.Recall(Handle);
+end function;
+
+end unit;
+

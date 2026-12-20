@@ -1,0 +1,318 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#tests)
+
+unit Tests.Fpas.Std.Net.Http.Streaming;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Net.Http as Http;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Net.Http.Server as Server;
+
+function Head(Path: string; Method: string): string;
+begin
+  return Method + ' ' + Path +
+    ' HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10'Connection: close'#13#10;
+end function;
+
+function Pull(
+  Source: File.Reader;
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, Http.HttpError);
+begin
+  Assert.Equal(Offset, File.Position(Source).Unwrap());
+  Assert.IsTrue(Limit >= 3);
+  return Ok(File.ReadChunk(Source, 3).Unwrap());
+end function;
+
+function Push(
+  Destination: File.Writer;
+  Info: Http.ResponseHead;
+  Data: array of uint8
+): result of (boolean, Http.HttpError);
+begin
+  Assert.Equal(cast 200 as uint16, Info.Status);
+  Assert.Equal(cast Data.Length() as uint64, File.WriteAll(Destination, Data).Unwrap());
+  return Ok(true);
+end function;
+
+procedure ExchangeFiles(Port: uint16; Upload: string; Download: string);
+begin
+  using const Source: File.Reader := File.OpenRead(Upload).Unwrap();
+  using const Destination: File.Writer := File.OpenWrite(
+    Download, File.WriteMode.CreateNew, File.LinkPolicy.Reject
+  ).Unwrap();
+  const Info: Http.ResponseHead := Http.Exchange(
+    Http.Request(Url := Server.Url(Port, '/'), Method := 'POST'), Http.BodyMode.Chunked,
+    Source, Pull, Destination, Push, Http.Options()
+  ).Unwrap();
+  Assert.Equal(cast 200 as uint16, Info.Status);
+end procedure;
+
+@Test.Fact
+procedure StreamsChunkedBodiesWithOwnedFileCallbacks();
+begin
+  Server.Execute(
+    [
+      Server.Step(
+        Expected := Head('/', 'POST') + 'Transfer-Encoding: chunked'#13#10#13#10 +
+          '3'#13#10'abc'#13#10'2'#13#10'de'#13#10'0'#13#10#13#10,
+        Fragmented := true, Parts := [
+          'HTTP/1.1 200 OK'#13#10'Transfer-Encoding: Chunked'#13#10#13#10'2;part="a',
+          'b"'#13#10'h',
+          'i'#13#10'3'#13#10'you'#13#10'0'#13#10'X-Sent: 5'#13#10#13#10
+        ]
+      )
+    ],
+    procedure(Port: uint16) begin
+      using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'http-test-').Unwrap();
+      const Folder: string := Temp.Path(Scratch).Unwrap();
+      const Upload: string := Folder + '/upload';
+      const Download: string := Folder + '/download';
+      discard Fs.WriteBytes(Upload, 'abcde'.ToUtf8Bytes()).Unwrap();
+      ExchangeFiles(Port, Upload, Download);
+      Assert.Equal('hiyou'.ToUtf8Bytes(), Fs.ReadBytes(Download).Unwrap());
+    end procedure
+  );
+end procedure;
+
+function OneByte(
+  Source: string;
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, Http.HttpError);
+begin
+  const Data: array of uint8 := Source.ToUtf8Bytes();
+  if Offset = cast Data.Length() as uint64 then
+    return Ok([]);
+  end if;
+
+  Assert.IsTrue(Limit > 0);
+  return Ok(Arrays.Slice(Data, cast Offset as int64, 1));
+end function;
+
+function Stop(
+  Answer: boolean;
+  Info: Http.ResponseHead;
+  Data: array of uint8
+): result of (boolean, Http.HttpError);
+begin
+  Assert.Equal(cast 200 as uint16, Info.Status);
+  Assert.IsTrue(Data.Length() > 0);
+  return Ok(Answer);
+end function;
+
+function Collect(
+  Received: Mailboxes.Mailbox of array of uint8;
+  Info: Http.ResponseHead;
+  Data: array of uint8
+): result of (boolean, Http.HttpError);
+begin
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(Received, Data));
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure LimitsWireBytesBeforeStreamingUncompressedResponses();
+begin
+  const Request: string := Head('/', 'GET') + #13#10;
+  const Status: string := 'HTTP/1.1 200 OK'#13#10;
+  Server.Execute(
+    [
+      Server.Step(Expected := Request, Parts := [Status + 'Content-Length: 2'#13#10#13#10]),
+      Server.Step(
+        Expected := Request,
+        Parts := [Status + 'Transfer-Encoding: chunked'#13#10#13#10'2'#13#10]
+      ),
+      Server.Step(Expected := Request, Parts := [Status + #13#10'ab'])
+    ],
+    procedure(Port: uint16) begin
+      const Received: Mailboxes.Mailbox of array of uint8 := Mailboxes.Open(1);
+      const Get: Http.Request := Http.Request(Url := Server.Url(Port, '/'));
+      const Limits: Http.Options := Http.Options(MaxBodyBytes := None, MaxWireBytes := Some(1));
+      for I: int64 := 1 to 3 do
+        Assert.IsTrue(
+          Http.Exchange(Get, Http.BodyMode.NoBody, '', OneByte, Received, Collect, Limits) is
+          Error(Http.HttpError.BodyLimit)
+        );
+      end for;
+
+      Assert.Equal(Mailboxes.Delivery.Received('a'.ToUtf8Bytes()), Mailboxes.Receive(Received, 0));
+    end procedure
+  );
+end procedure;
+
+function StreamGet(
+  Port: uint16;
+  Pooled: boolean;
+  Received: Mailboxes.Mailbox of array of uint8
+): Http.ResponseHead;
+begin
+  const Request: Http.Request := Http.Request(Url := Server.Url(Port, '/'));
+  const Limits: Http.Options := Http.Options(Retry := Http.RetryPolicy(MaxAttempts := 3));
+  if not Pooled then
+    return Http.Exchange(
+      Request, Http.BodyMode.NoBody, '', OneByte, Received, Collect, Limits
+    ).Unwrap();
+  end if;
+
+  return Tasks.Run(
+    function(Within: Tasks.Scope): result of (Http.ResponseHead, Http.HttpError) begin
+      const Session: Http.Session := try Http.OpenSession(Within, Http.SessionOptions());
+      const Answer: result of (Http.ResponseHead, Http.HttpError) := Http.SessionExchange(
+        Session, Request, Http.BodyMode.NoBody, '', OneByte, Received, Collect, Limits
+      );
+      Http.DrainSession(Session);
+      return Answer;
+    end function, 8
+  ).Unwrap();
+end function;
+
+@Test.Theory
+@Test.InlineData(false)
+@Test.InlineData(true)
+procedure StopsStatusRetryAfterStreamingData(Pooled: boolean);
+begin
+  const Mode: string := if Pooled then
+    'keep-alive'
+  else
+    'close'
+  end if;
+  const Request: string := 'GET / HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10'Connection: ' +
+    Mode + #13#10#13#10;
+  const Busy: string := 'HTTP/1.1 503 Busy'#13#10'Connection: close'#13#10'Retry-After: 0'#13#10;
+  Server.Execute(
+    [
+      Server.Step(Expected := Request, Parts := [Busy + 'Content-Length: 0'#13#10#13#10]),
+      Server.Step(Expected := Request, Parts := [Busy + 'Content-Length: 1'#13#10#13#10'b']),
+      Server.Step(
+        Expected := Request,
+        Parts := [
+          'HTTP/1.1 200 OK'#13#10'Connection: close'#13#10'Content-Length: 1'#13#10#13#10'k'
+        ]
+      )
+    ],
+    procedure(Port: uint16) begin
+      const Received: Mailboxes.Mailbox of array of uint8 := Mailboxes.Open(2);
+      const Info: Http.ResponseHead := StreamGet(Port, Pooled, Received);
+      Assert.Equal(cast 503 as uint16, Info.Status);
+      Assert.Equal(cast 2 as uint64, Info.Attempts);
+      Assert.Equal(Mailboxes.Delivery.Received('b'.ToUtf8Bytes()), Mailboxes.Receive(Received, 0));
+      Assert.IsTrue(Mailboxes.Receive(Received, 0) is Mailboxes.Delivery.TimedOut);
+
+      const Next: Http.ResponseHead := StreamGet(Port, Pooled, Received);
+      Assert.Equal(cast 200 as uint16, Next.Status);
+      Assert.Equal(cast 1 as uint64, Next.Attempts);
+      Assert.Equal(Mailboxes.Delivery.Received('k'.ToUtf8Bytes()), Mailboxes.Receive(Received, 0));
+    end procedure
+  );
+end procedure;
+
+@Test.Fact
+procedure SessionRequestsChunksInOrderAndChecksFixedLength();
+begin
+  const Start: string := 'POST / HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10'Connection: keep-alive'#13#10;
+  const Reply: string := 'HTTP/1.1 200 OK'#13#10'Connection: close'#13#10'Content-Length: 1'#13#10#13#10'x';
+  Server.Execute(
+    [
+      Server.Step(
+        Expected := Start + 'Transfer-Encoding: chunked'#13#10#13#10 +
+          '1'#13#10'a'#13#10'1'#13#10'b'#13#10'0'#13#10#13#10, Parts := [Reply]
+      ),
+      Server.Step(Expected := Start + 'Content-Length: 2'#13#10#13#10'ab', Parts := [Reply]),
+      Server.Step(Expected := Start + 'Content-Length: 2'#13#10#13#10'a', Parts := [], Hold := true)
+    ],
+    procedure(Port: uint16) begin
+      discard Tasks.Run(
+        function(Within: Tasks.Scope): result of (boolean, Http.HttpError) begin
+          const Session: Http.Session := try Http.OpenSession(Within, Http.SessionOptions());
+          const Request: Http.Request := Http.Request(
+            Url := Server.Url(Port, '/'),
+            Method := 'POST'
+          );
+          const Info: Http.ResponseHead := try Http.SessionExchange(
+            Session, Request, Http.BodyMode.Chunked, 'ab', OneByte, true, Stop, Http.Options()
+          );
+          Assert.Equal(cast 200 as uint16, Info.Status);
+          const Buffered: Http.Response := try Http.SessionSend(
+            Session,
+            Request,
+            'ab'.ToUtf8Bytes(),
+            Http.Options()
+          );
+          Assert.Equal('x'.ToUtf8Bytes(), Buffered.Body);
+          Assert.IsTrue(
+            Http.SessionExchange(
+              Session, Request, Http.BodyMode.Fixed(2), 'a', OneByte, true, Stop, Http.Options()
+            ) is Error(Http.HttpError.UploadLength)
+          );
+          Http.DrainSession(Session);
+          return Ok(true);
+        end function, 8
+      ).Unwrap();
+    end procedure
+  );
+end procedure;
+
+@Test.Fact
+procedure ReportsFixedUploadUnderflowAndConsumerStop();
+begin
+  Server.Execute(
+    [
+      Server.Step(
+        Expected := Head('/short', 'POST') + 'Content-Length: 2'#13#10#13#10'x',
+        Parts := []
+      ),
+      Server.Step(
+        Expected := Head('/complete', 'POST') + 'Content-Length: 2'#13#10#13#10'ab',
+        Parts := ['HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10#13#10'ok']
+      )
+    ],
+    procedure(Port: uint16) begin
+      const Short: result of (Http.ResponseHead, Http.HttpError) := Http.Exchange(
+        Http.Request(Url := Server.Url(Port, '/short'), Method := 'POST'), Http.BodyMode.Fixed(2),
+        'x', OneByte, true, Stop, Http.Options()
+      );
+      Assert.IsTrue(Short is Error(Http.HttpError.UploadLength));
+      const Cancelled: result of (Http.ResponseHead, Http.HttpError) := Http.Exchange(
+        Http.Request(Url := Server.Url(Port, '/complete'), Method := 'POST'),
+        Http.BodyMode.Fixed(2),
+        'ab',
+        OneByte,
+        false,
+        Stop,
+        Http.Options()
+      );
+      Assert.IsTrue(Cancelled is Error(Http.HttpError.ConsumerStopped));
+    end procedure
+  );
+end procedure;
+
+@Test.Fact
+procedure DoesNotReplayStreamingRequestBodies();
+begin
+  Server.Execute(
+    [
+      Server.Step(
+        Expected := Head('/before', 'PUT') + 'Content-Length: 1'#13#10#13#10'x',
+        Parts := ['HTTP/1.1 307 Temporary Redirect'#13#10'Location: /after'#13#10#13#10]
+      )
+    ],
+    procedure(Port: uint16) begin
+      const Answer: result of (Http.ResponseHead, Http.HttpError) := Http.Exchange(
+        Http.Request(Url := Server.Url(Port, '/before'), Method := 'PUT'), Http.BodyMode.Fixed(1),
+        'x', OneByte, true, Stop, Http.Options()
+      );
+      Assert.IsTrue(Answer is Error(Http.HttpError.RedirectBody));
+    end procedure
+  );
+end procedure;
+
+end unit;
+

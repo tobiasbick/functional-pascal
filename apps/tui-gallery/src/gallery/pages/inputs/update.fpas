@@ -1,0 +1,132 @@
+// [Documentation](../../../../README.md#inputs)
+
+unit Gallery.Pages.Inputs.Update;
+
+uses Std.Console as Console;
+uses Std.Math.Integer as Int;
+uses Std.Text.Format as Format;
+uses Std.Ui.Tui.Editor as Editor;
+
+uses Gallery.Pages.Inputs.State as Local;
+
+// Return whether a field in S owns the keyboard.
+public function IsEditing(S: Local.State): boolean;
+begin
+  return S.Editing <> '';
+end function;
+
+// Route Input for Focus in S. During editing, consume all keys before gallery shortcuts.
+// Return None for navigation keys that the gallery should handle.
+public function InputFor(
+  S: Local.State;
+  Focus: string;
+  Input: Console.Event
+): option of Local.Message;
+begin
+  if (S.Editing = 'seats') or ((Focus = 'seats') and not IsEditing(S)) then
+    case Input of
+      when Console.Event.KeyPressed(const Code: Console.Key, const Held: Console.Modifiers):
+        if not Held.Alt and not Held.Ctrl then
+          const Step: int64 := if Held.Shift then
+            10
+          else
+            1
+          end if;
+          if Code = Console.Key.Up then
+            return Some(Local.Message.Step(Step));
+          elsif Code = Console.Key.Down then
+            return Some(Local.Message.Step(-Step));
+          end if;
+        end if;
+      when Console.Event.TextEntered(_, _), Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _), Console.Event.Resized(_), Console.Event.InputClosed:
+        null;
+    end case;
+  end if;
+
+  if IsEditing(S) then
+    return Some(Local.Message.Change(Input));
+  end if;
+
+  return None;
+end function;
+
+function Finish(S: Local.State; Save: boolean): Local.State;
+begin
+  var N: Local.State := S with
+    Editing := '';
+    Draft := Editor.State();
+  end with;
+  if Save then
+    case S.Editing of
+      when 'first':
+        N.Name := S.Draft.Text;
+      when 'seats':
+        case Local.SeatCount(S.Draft.Text) of
+          when Some(const Count: int64):
+            N.Seats := Count;
+          when None:
+            return S;
+        end case;
+      when 'search':
+        N.Search := S.Draft.Text;
+      when 'notes':
+        N.Notes := S.Draft.Text;
+      else
+        null;
+    end case;
+  end if;
+
+  return N;
+end function;
+
+function Adjust(S: Local.State; Delta: int64): Local.State;
+begin
+  if S.Editing = 'seats' then
+    var Value: int64 := S.Seats;
+    case Local.SeatCount(S.Draft.Text) of
+      when Some(const Current: int64):
+        Value := Current;
+      when None:
+        null;
+    end case;
+    const Next: int64 := Int.Clamp(Value + Delta, 0, 99);
+    return S with
+      Draft := Editor.Start(Format.Int64(Next, Format.Radix.Decimal));
+    end with;
+  end if;
+
+  return S with
+    Seats := Int.Clamp(S.Seats + Delta, 0, 99);
+  end with;
+end function;
+
+// Apply Input to S and return the new page. Save on Enter or F2 and discard on Escape.
+public function Update(S: Local.State; Input: Local.Message): Local.State;
+requires (S.Seats >= 0) and (S.Seats <= 99);
+ensures (Next: Local.State): (Next.Seats >= 0) and (Next.Seats <= 99);
+begin
+  case Input of
+    when Local.Message.Edit(const Id: string):
+      return S with
+        Editing := Id;
+        Draft := Local.Field(S, Id);
+      end with;
+    when Local.Message.Step(const Delta: int64):
+      return Adjust(S, Int.Clamp(Delta, -10, 10));
+    when Local.Message.Change(const Event: Console.Event):
+      if Event is Console.Event.KeyPressed(Console.Key.Escape, _) then
+        return Finish(S, false);
+      elsif (Event is Console.Event.KeyPressed(Console.Key.F2, _))
+        or ((S.Editing <> 'notes') and (Event is Console.Event.KeyPressed(Console.Key.Enter, _)))
+      then
+        return Finish(S, true);
+      end if;
+
+      return S with
+        Draft := Editor.Apply(S.Draft, Event);
+      end with;
+  end case;
+end function;
+
+end unit;
+

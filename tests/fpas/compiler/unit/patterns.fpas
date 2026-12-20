@@ -1,0 +1,115 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Tests.Fpas.Compiler.Unit.Patterns;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure OrdersOrdinals();
+begin
+  Harness.RejectStatements(
+    '  case 5 of when 10..1: null; else null; end case;',
+    ['Inverted case range']
+  );
+  Harness.RejectStatements(
+    '  case 5 of when 1..10: null; when 5: null; else null; end case;',
+    ['Case label is already covered']
+  );
+end procedure;
+
+@Test.Fact
+procedure CombinesAdjacentRanges();
+begin
+  Harness.RejectStatements(
+    '  case 5 of when 1..5: null; when 6..10: null; when 1..10: null; else null; end case;',
+    ['Case label is already covered']
+  );
+  Harness.RejectDeclarations(
+    'type Small = int64 range 1..10;'#10
+    'procedure Check(Value: Small);'#10
+    'begin case Value of when 1..5: null; end case; end procedure;',
+    ['Subrange case must cover every value']
+  );
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10
+    'uses Std.Console as Console;'#10
+    'type Small = int64 range 1..10;'#10
+    'function Pick(Value: Small): int64;'#10
+    'begin return case Value of when 1..5: 1; when 6..10: 2; end case; end function;'#10
+    'begin'#10
+    '  if (Pick(2) = 1) and (Pick(6) = 2) then Console.WriteLn(''ok''); end if;'#10
+    'end;'#10
+    'end program;'
+  );
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'fixture.exe');
+  Harness.Run(Work.Directory, 'fixture.exe', [], 0, 'ok'#10, []);
+end procedure;
+
+@Test.Fact
+procedure ValidatesVariantRangesAndConstantExpressions();
+begin
+  Harness.RejectStatements(
+    '  const X: option of int64 := Some(1);'#10
+    '  case X of when Some(1)..Some(2): null; when Some(_): null; when None: null; end case;',
+    ['Case ranges require a scalar or fieldless enum']
+  );
+  Harness.RejectStatements(
+    '  case 1 of when (1 div 0): null; else null; end case;',
+    ['out of range']
+  );
+  Harness.RejectStatements(
+    '  const K: int64 := 3;'#10
+    '  case 3 of when K(1): null; else null; end case;',
+    ['compile-time constant']
+  );
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'negconst.fpas',
+    'program NegConst;'#10
+    'uses Std.Console as Console;'#10
+    'const K: int64 := 4;'#10
+    'begin'#10
+    '  const X: int64 := -4;'#10
+    '  case X of'#10
+    '    when (-K): Console.WriteLn(''neg-k'');'#10
+    '    when (-(1 + 2)): Console.WriteLn(''neg-sum'');'#10
+    '    else Console.WriteLn(''other'');'#10
+    '  end case;'#10
+    'end;'#10
+    'end program;'
+  );
+  Harness.Compile(Work.Directory, 'negconst.fpas', 'negconst.exe');
+  Harness.Run(Work.Directory, 'negconst.exe', [], 0, 'neg-k'#10, []);
+end procedure;
+
+@Test.Fact
+procedure OrdersTextPatterns();
+begin
+  Harness.RejectStatements(
+    '  case ''alpha'' of when ''alpha'': null; when ''alpha'': null; else null; end case;',
+    ['Case label is already covered']
+  );
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10
+    'uses Std.Console as Console;'#10
+    'begin'#10
+    '  case ''beta'' of'#10
+    '    when ''alpha'': Console.WriteLn(''a'');'#10
+    '    when ''beta'': Console.WriteLn(''b'');'#10
+    '    else Console.WriteLn(''other'');'#10
+    '  end case;'#10
+    'end;'#10
+    'end program;'
+  );
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'fixture.exe');
+  Harness.Run(Work.Directory, 'fixture.exe', [], 0, 'b'#10, []);
+end procedure;
+
+end unit;
+

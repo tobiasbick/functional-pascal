@@ -1,0 +1,377 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem-mutations)
+
+unit Native.Runtime.Host.Filesystem.Mutations.WindowsPublication;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Metadata as Metadata;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsApi as Os;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsPermissions as Permissions;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Filesystem.Platform as Platform;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function Reopen(
+  File: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Flags: uint32
+): Mem.Address external Kernel32 name 'ReOpenFile';
+
+@Rt.Routine
+function Prefix(Name: Mem.Address): uint64;
+begin
+  var EndIndex: uint64 := Paths.WideLength(Name);
+  while EndIndex <> cast 0 as uint64 do
+    const Code: uint64 := Paths.ReadUnit(Name, EndIndex - cast 1 as uint64);
+    if Paths.Separator(Code) or Code = cast 58 as uint64 then
+      break;
+    end if;
+
+    EndIndex := EndIndex - cast 1 as uint64;
+  end while;
+
+  return EndIndex;
+end function;
+
+@Rt.Routine
+procedure WriteLabel(Name: Mem.Address; Start: uint64);
+begin
+  const LabelText: Mem.Address := Mem.Text('.fpas-file-');
+  var Index: uint64 := cast 0 as uint64;
+  while Index < cast 11 as uint64 do
+    Paths.WriteUnit(Name, Start + Index, cast Mem.LoadU8(LabelText, Index) as uint64);
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+@Rt.Routine
+function CreateStage(
+  Name: Mem.Address;
+  Target: Mem.Address;
+  Reply: Mem.Address;
+  Durable: boolean
+): Mem.Address;
+begin
+  const Start: uint64 := Prefix(Name);
+  const Staged: Mem.Address := Mem.Allocate((Start + cast 28 as uint64) * cast 2 as uint64);
+  if Staged = Mem.NullAddress then
+    Faults.Native(Reply, cast 8 as uint64);
+    return Staged;
+  end if;
+
+  Mem.Copy(Staged, Name, Start * cast 2 as uint64);
+  WriteLabel(Staged, Start);
+
+  // GENERIC_WRITE | DELETE, with WRITE_DAC when preserving permissions.
+  const Access: uint32 := if Target = Mem.NullAddress then
+    cast $40010000 as uint32
+  else
+    cast $40050000 as uint32
+  end if;
+  const Flags: uint32 := if Durable then
+    cast $80000080 as uint32
+  else
+    cast 128 as uint32
+  end if;
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  var Attempt: uint64 := cast 0 as uint64;
+  var File: Mem.Address := Mem.NullAddress;
+  while Attempt < cast 32 as uint64 do
+    if not Os.RandomSuffix(Staged, Start + cast 11 as uint64, Scratch, cast 8 as uint32) then
+      Faults.Local(Reply, cast 4 as uint64);
+      break;
+    end if;
+
+    Faults.Reset(Reply);
+    File := Os.Open(Staged, Reply, Access, cast 0 as uint32, cast 1 as uint32, Flags); // CREATE_NEW.
+    if File <> Mem.NullAddress then
+      break;
+    end if;
+    const Code: uint64 := Mem.LoadU64(Reply, Layout.HostReplyCode);
+    if Code <> cast 80 as uint64 and Code <> cast 183 as uint64 then
+      break;
+    end if;
+
+    Attempt := Attempt + cast 1 as uint64;
+  end while;
+
+  Mem.Free(Staged);
+  return File;
+end function;
+
+@Rt.Routine
+procedure CheckRegular(File: Mem.Address; Reply: Mem.Address; Update: boolean);
+begin
+  if Os.FileType(File) <> cast 1 as uint32 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+  const Info: uint64 := Os.EntryInfo(File, Reply);
+  if Faults.Failed(Reply) then
+    return;
+  end if;
+
+  if (Info and cast 1040 as uint64) <> cast 0 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64); // Reparse point or directory.
+  elsif Update and (Info and cast 1 as uint64) <> cast 0 as uint64 then
+    Faults.Local(Reply, cast 1 as uint64);
+  end if;
+end procedure;
+
+@Rt.Routine
+function OpenTarget(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  // FILE_WRITE_DATA | READ_CONTROL, allow readers while the target remains pinned.
+  const File: Mem.Address := Os.OpenEntry(Name, Reply, cast $20002 as uint32, cast 1 as uint32);
+  if File = Mem.NullAddress then
+    return File;
+  end if;
+
+  CheckRegular(File, Reply, true);
+  if not Faults.Failed(Reply) then
+    return File;
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+procedure Publish(File: Mem.Address; Name: Mem.Address; Reply: Mem.Address; Replace: boolean);
+begin
+  if not Faults.Failed(Reply) then
+    Os.Rename(File, Name, Reply, Replace);
+  end if;
+
+  if Faults.Failed(Reply) then
+    // Keep the original error while removing the failed stage.
+    const Status: uint64 := Mem.LoadU64(Reply, cast 0 as uint64);
+    const Code: uint64 := Mem.LoadU64(Reply, Layout.HostReplyCode);
+    Os.Remove(File, Reply, false);
+    Mem.StoreU64(Reply, cast 0 as uint64, Status);
+    Mem.StoreU64(Reply, Layout.HostReplyCode, Code);
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+@Rt.Routine
+procedure WriteStage(
+  Name: Mem.Address;
+  Body: Mem.Address;
+  Target: Mem.Address;
+  Reply: Mem.Address;
+  Durable: boolean
+);
+begin
+  const File: Mem.Address := CreateStage(Name, Target, Reply, Durable);
+  if File = Mem.NullAddress then
+    if Target <> Mem.NullAddress then
+      Paths.CloseMetadata(Target, Reply);
+    end if;
+
+    return;
+  end if;
+  const Bytes: Mem.Address := Mem.LoadAddress(Body, cast 0 as uint64);
+  const Count: uint64 := Mem.LoadU64(Body, Layout.HostSpanLength);
+  const Written: uint64 := Platform.WriteBytes(File, Bytes, Count, Reply);
+  if Target <> Mem.NullAddress and not Faults.Failed(Reply) then
+    Permissions.Copy(File, Target, Reply);
+  end if;
+
+  if Durable and not Faults.Failed(Reply) then
+    Os.Flush(File, Reply);
+  end if;
+
+  if Target <> Mem.NullAddress then
+    Paths.CloseMetadata(Target, Reply);
+  end if;
+
+  Publish(File, Name, Reply, Target <> Mem.NullAddress);
+  Mem.StoreU64(Reply, Layout.HostReplyPayload, Written);
+end procedure;
+
+// Write Body to a sibling stage and publish it at Path. Replace requires an existing regular file.
+// Durable flushes the stage before publication. Report the byte count or error in Reply.
+@Rt.Routine
+public procedure Write(
+  Path: Mem.Address;
+  Body: Mem.Address;
+  Reply: Mem.Address;
+  Replace: boolean;
+  Durable: boolean
+);
+begin
+  const Name: Mem.Address := Paths.Copy(Path, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+  const Target: Mem.Address := if Replace then
+    OpenTarget(Name, Reply)
+  else
+    Mem.NullAddress
+  end if;
+  if not Faults.Failed(Reply) then
+    WriteStage(Name, Body, Target, Reply, Durable);
+  end if;
+
+  Mem.Free(Name);
+end procedure;
+
+@Rt.Routine
+procedure CopyStage(
+  File: Mem.Address;
+  Destination: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Replace: boolean
+);
+begin
+  const Target: Mem.Address := Paths.Copy(Destination, Reply);
+  if Target = Mem.NullAddress then
+    return;
+  end if;
+  const Staged: Mem.Address := CreateStage(Target, Mem.NullAddress, Reply, false);
+  if Staged <> Mem.NullAddress then
+    Platform.CopyBytes(File, Staged, Reply, Cancel);
+    Publish(Staged, Target, Reply, Replace);
+  end if;
+
+  Mem.Free(Target);
+end procedure;
+
+// Copy a regular file from Source to Destination. Replace permits overwriting the destination.
+// Check Cancel between blocks. Report failures in Reply.
+@Rt.Routine
+public procedure Copy(
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Replace: boolean
+);
+begin
+  const From: Mem.Address := Paths.Copy(Source, Reply);
+  if From = Mem.NullAddress then
+    return;
+  end if;
+
+  discard Paths.Trim(From, Paths.WideLength(From));
+  const File: Mem.Address := Os.OpenEntry(From, Reply, cast $80000000 as uint32, cast 7 as uint32); // GENERIC_READ.
+  Mem.Free(From);
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  CheckRegular(File, Reply, false);
+  if not Faults.Failed(Reply) then
+    CopyStage(File, Destination, Reply, Cancel, Replace);
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+@Rt.Routine
+procedure VerifyStage(Source: Mem.Address; Expected: Mem.Address; Reply: Mem.Address);
+begin
+  const Name: Mem.Address := Paths.Copy(Source, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+
+  discard Paths.Trim(Name, Paths.WideLength(Name));
+  const File: Mem.Address := Os.OpenEntry(Name, Reply, cast 0 as uint32, cast 7 as uint32);
+  Mem.Free(Name);
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  if not Metadata.Matches(File, Expected, Reply) then
+    Faults.Local(Reply, cast 0 as uint64);
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+@Rt.Routine
+procedure CommitPinned(
+  Source: Mem.Address;
+  Name: Mem.Address;
+  Pin: Mem.Address;
+  Expected: Mem.Address;
+  Target: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  // GENERIC_WRITE | DELETE | WRITE_DAC, WRITE_THROUGH | OPEN_REPARSE_POINT.
+  const File: Mem.Address := Reopen(
+    Mem.LoadAddress(Pin, cast 0 as uint64),
+    cast $40050000 as uint32,
+    cast 3 as uint32,
+    cast $80200000 as uint32
+  );
+  if Mem.AddressBits(File) = cast 18446744073709551615 as uint64 then
+    Faults.Native(Reply, Faults.Last());
+    Paths.CloseMetadata(Target, Reply);
+    return;
+  end if;
+
+  Permissions.Copy(File, Target, Reply);
+  if not Faults.Failed(Reply) then
+    VerifyStage(Source, Expected, Reply);
+  end if;
+
+  if not Faults.Failed(Reply) then
+    Os.Flush(File, Reply);
+  end if;
+
+  Paths.CloseMetadata(Target, Reply);
+  if not Faults.Failed(Reply) then
+    Os.Rename(File, Name, Reply, true);
+    if not Faults.Failed(Reply) then
+      Mem.StoreU8(Reply, Layout.HostReplyPayload, cast 1 as uint8);
+      Os.Flush(File, Reply);
+    end if;
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+// Durably replace Destination with the pinned file at Source. Expected identifies the stage.
+// Reply records success of the rename even if a later flush fails.
+@Rt.Routine
+public procedure ReplaceTemporary(
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Pin: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const Name: Mem.Address := Paths.Copy(Destination, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+  const Target: Mem.Address := OpenTarget(Name, Reply);
+  if Target <> Mem.NullAddress then
+    if Metadata.Matches(Target, Expected, Reply) then
+      Faults.Local(Reply, cast 5 as uint64);
+      Paths.CloseMetadata(Target, Reply);
+    else
+      CommitPinned(Source, Name, Pin, Expected, Target, Reply);
+    end if;
+  end if;
+
+  Mem.Free(Name);
+end procedure;
+
+end unit;
+

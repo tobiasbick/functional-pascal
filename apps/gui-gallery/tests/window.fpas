@@ -1,0 +1,101 @@
+// [Documentation](../docs/behavior.md#real-window)
+
+program GalleryWindow;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+
+uses App.Host as Host;
+uses App.State as Model;
+uses Shared.Catalog as Catalog;
+uses Tests.Support.Evidence as Evidence;
+uses Tests.Support.Host as Frames;
+uses Tests.Support.Hover as Hover;
+uses Tests.Support.Journeys as Journeys;
+uses Tests.Support.Menus as Menus;
+uses Tests.Support.Pages as Pages;
+uses Tests.Support.Selection as Selection;
+
+function Probe(var Driver: Gui.Driver): float32;
+begin
+  const Frame: Frames.Presentation := Frames.Present(var Driver, Host.InitialState(), []);
+  Assert.Equal(None, Frame.Shot.Failure);
+  return Frame.Shot.Scale;
+end function;
+
+procedure Exercise(Name: string);
+begin
+  const Label: string := if Parse.Int64(Name, Format.Radix.Decimal) is Ok(_) then
+    'page ' + Name
+  else
+    Name
+  end if;
+  Console.WriteLn('RUN ' + Label);
+  Evidence.Scenario(Label);
+  case Name of
+    when 'desktop':
+      Assert.Equal(1240.0, Gui.RunWindow(Host.Settings('Desktop', 1240, 820), Journeys.Edit));
+    when 'drawer':
+      Assert.Equal(740.0, Gui.RunWindow(Host.Settings('Drawer', 740, 820), Journeys.Edit));
+    when 'browse':
+      Assert.Equal(
+        Model.Overlay.Closed,
+        Gui.RunWindow(Host.Settings('Browse', 1080, 900), Journeys.Browse)
+      );
+    when 'selection':
+      Selection.RemoveOneLanguage();
+    when 'rust':
+      Menus.Rust(false);
+    when 'model':
+      Menus.Activate(true, false, false, 2);
+    when 'reopen':
+      Menus.Activate(true, true, false, 2);
+    when 'language':
+      Menus.Activate(false, false, false, 2);
+    when 'hover':
+      Hover.Check(false, false);
+    else
+      const Page: int64 := Parse.Int64(Name, Format.Radix.Decimal).Unwrap();
+      Assert.Equal(Page, Pages.Exercise(Page, true));
+  end case;
+
+  Evidence.Checked('completed ' + Name);
+  Console.WriteLn('PASS ' + Label);
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args = ['probe'] then
+    const Scale: float32 := Gui.RunWindow(Host.Settings('Probe', 740, 820), Probe);
+    Console.WriteLn(Format.Float32(Scale, Format.RealStyle.RoundTrip));
+    return;
+  end if;
+
+  if Args = ['headless'] then
+    Assert.Equal(1.0, Gui.Run(740.0, 820.0, Probe));
+    return;
+  end if;
+
+  if Args.Length() > 0 then
+    for Name: string in Args do
+      Exercise(Name);
+    end for;
+
+    return;
+  end if;
+
+  Console.WriteLn('TOTAL ' + Format.Int64(3 + Catalog.Items.Length(), Format.Radix.Decimal));
+  Exercise('desktop');
+  Exercise('drawer');
+  Exercise('browse');
+  for Index: int64 := 0 to Catalog.Items.Length() - 1 do
+    Exercise(Format.Int64(Index, Format.Radix.Decimal));
+  end for;
+end;
+
+end program;
+

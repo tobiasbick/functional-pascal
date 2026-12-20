@@ -1,0 +1,43 @@
+// [Documentation](../../../README.md#disclosure)
+
+unit Pages.Disclosure.Update;
+
+uses Std.Ui.Gui.Disclosure as X;
+
+uses Pages.Disclosure.State as Local;
+
+// Return the new state after Input on S.
+public function Update(S: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := S;
+  case Input of
+    when Local.Message.Handled:
+      null;
+    when Local.Message.DeleteBranch:
+      Next.Deleted := true;
+    when Local.Message.Banner(const V: boolean):
+      Next.Banner := V;
+    when Local.Message.Billing(const V: boolean):
+      Next.Billing := V;
+    when Local.Message.Security(const V: boolean):
+      Next.Security := V;
+    when Local.Message.Photo(const V: boolean):
+      Next.Photo := V;
+    when Local.Message.Key(const V: boolean):
+      Next.Key := V;
+    when Local.Message.Spoiler(const V: boolean):
+      Next.Spoiler := V;
+    when Local.Message.Step(const E: X.StepEvent):
+      case E of
+        when X.StepEvent.Toggle(const I: int64, const V: boolean):
+          Next.Steps[I].Done := V;
+        when X.StepEvent.Action(const I: int64):
+          Next.Steps[I].Done := true;
+      end case;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

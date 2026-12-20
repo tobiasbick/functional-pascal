@@ -1,0 +1,246 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-numerics.md)
+
+unit Native.Runtime.Numbers.Display;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Numbers.Conversion as Casts;
+uses Native.Runtime.Numbers.DecimalCast as DecimalCast;
+uses Native.Runtime.Numbers.Limbs as Big;
+uses Native.Runtime.Numbers.Representation as Storage;
+uses Native.Runtime.Numbers.Rounding as Round;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Precision(Format: uint64): int64;
+begin
+  case Format of
+    when 12:
+      return 5;
+    when 13:
+      return 9;
+    when 14:
+      return 17;
+    when 15:
+      return 36;
+    else
+      return 34;
+  end case;
+end function;
+
+@Rt.Routine
+function Put(Output: Mem.Address; Offset: uint64; Byte: uint8): uint64;
+begin
+  Mem.StoreU8(Output, Offset, Byte);
+  return Offset + cast 1 as uint64;
+end function;
+
+@Rt.Routine
+function Natural(Output: Mem.Address; Offset: uint64; Value: uint64): uint64;
+begin
+  var Divisor: uint64 := cast 1 as uint64;
+  while (Value div Divisor) >= cast 10 as uint64 do
+    Divisor := Divisor * cast 10 as uint64;
+  end while;
+  var Index: uint64 := Offset;
+  while Divisor <> cast 0 as uint64 do
+    Index := Put(
+      Output,
+      Index,
+      cast (cast 48 as uint64 + (Value div Divisor) mod cast 10 as uint64) as uint8
+    );
+    Divisor := Divisor div cast 10 as uint64;
+  end while;
+
+  return Index;
+end function;
+
+@Rt.Routine
+function Scientific(
+  Output: Mem.Address;
+  Offset: uint64;
+  Digits: Mem.Address;
+  Count: uint64;
+  Scale: int64
+): uint64;
+begin
+  const Adjusted: int64 := Scale + cast Count as int64 - 1;
+  var Index: uint64 := Put(Output, Offset, Mem.LoadU8(Digits, Count - cast 1 as uint64));
+  if Count > cast 1 as uint64 then
+    Index := Put(Output, Index, cast 46 as uint8);
+  end if;
+  var Left: uint64 := Count - cast 1 as uint64;
+  while Left <> cast 0 as uint64 do
+    Left := Left - cast 1 as uint64;
+    Index := Put(Output, Index, Mem.LoadU8(Digits, Left));
+  end while;
+
+  Index := Put(Output, Index, cast 69 as uint8);
+  Index := Put(
+    Output, Index, if Adjusted < 0 then
+      cast 45 as uint8
+    else
+      cast 43 as uint8
+    end if
+  );
+  return Natural(
+    Output, Index, cast if Adjusted < 0 then
+      -Adjusted
+    else
+      Adjusted
+    end if as uint64
+  );
+end function;
+
+@Rt.Routine
+function Fixed(
+  Output: Mem.Address;
+  Offset: uint64;
+  Digits: Mem.Address;
+  Count: uint64;
+  Scale: int64
+): uint64;
+begin
+  var Index: uint64 := Offset;
+  var Point: int64 := cast Count as int64 + Scale;
+  if Point <= 0 then
+    Index := Put(Output, Index, cast 48 as uint8);
+    Index := Put(Output, Index, cast 46 as uint8);
+    while Point < 0 do
+      Index := Put(Output, Index, cast 48 as uint8);
+      Point := Point + 1;
+    end while;
+  end if;
+  var Seen: int64 := 0;
+  var Left: uint64 := Count;
+  while Left <> cast 0 as uint64 do
+    Left := Left - cast 1 as uint64;
+    Index := Put(Output, Index, Mem.LoadU8(Digits, Left));
+    Seen := Seen + 1;
+    if Seen = Point and Left <> cast 0 as uint64 then
+      Index := Put(Output, Index, cast 46 as uint8);
+    end if;
+  end while;
+
+  return Index;
+end function;
+
+@Rt.Routine
+function DigitsToText(
+  Value: Mem.Address;
+  Output: Mem.Address;
+  Digits: Mem.Address;
+  Scale: int64;
+  Neg: boolean
+): uint64;
+begin
+  var Count: uint64 := cast 0 as uint64;
+  repeat
+    const Digit: uint8 := cast (cast 48 as uint64 + Big.DivideSmall(
+      Value,
+      cast 10 as uint64
+    )) as uint8;
+    Count := Put(Digits, Count, Digit);
+  until Big.Count(Value) = cast 0 as uint64;
+  const Offset: uint64 := if Neg then
+    Put(Output, cast 0 as uint64, cast 45 as uint8)
+  else
+    cast 0 as uint64
+  end if;
+  const Length: uint64 := if Scale <= 0 and Scale + cast Count as int64 - 1 >= -6 then
+    Fixed(Output, Offset, Digits, Count, Scale)
+  else
+    Scientific(Output, Offset, Digits, Count, Scale)
+  end if;
+  Mem.StoreU8(Output, Length, cast 0 as uint8);
+  return Length;
+end function;
+
+// Render the primitive Format encoded at Pair into the 48-byte Output.
+// Return the byte count without the terminator. Pair is caller scratch.
+@Rt.Routine
+public function Write(Format: uint64; Pair: Mem.Address; Output: Mem.Address): uint64;
+begin
+  const IsInteger: boolean := Format < Layout.TypeFloat16;
+  if IsInteger then
+    Mem.StoreU64(
+      Pair, cast 0 as uint64, Mem.LoadU64(Pair, cast 0 as uint64) and Storage.Mask(
+        if Storage.IntegerWidth(Format) < cast 64 as uint64 then
+          Storage.IntegerWidth(Format)
+        else
+          cast 64 as uint64
+        end if
+      )
+    );
+  end if;
+  const Neg: boolean := Casts.Negative(Format, Pair);
+  const Scale: int64 := Casts.Unpack(Format, Pair, Neg);
+  if (Mem.LoadU64(
+    Pair,
+    cast 0 as uint64
+  ) or Mem.LoadU64(Pair, cast 8 as uint64)) = cast 0 as uint64
+  then
+    const Offset: uint64 := if Neg then
+      Put(Output, cast 0 as uint64, cast 45 as uint8)
+    else
+      cast 0 as uint64
+    end if;
+    Mem.StoreU8(Output, Offset, cast 48 as uint8);
+    Mem.StoreU8(Output, Offset + cast 1 as uint64, cast 0 as uint8);
+    return Offset + cast 1 as uint64;
+  end if;
+  const Radix: uint64 := if IsInteger or Format = Layout.TypeDecimal then
+    cast 10 as uint64
+  else
+    cast 2 as uint64
+  end if;
+  const Rebase: boolean := Radix = cast 2 as uint64;
+  const Stride: uint64 := DecimalCast.ScratchStride(
+    Radix, if Rebase then
+      Scale
+    else
+      0
+    end if
+  );
+  const Workspace: Mem.Address := Mem.Allocate(Stride * cast 3 as uint64 + cast 40 as uint64);
+  if Workspace = Mem.NullAddress then
+    Mem.Copy(Output, Mem.Text('<number unavailable>'), cast 21 as uint64);
+    return cast 20 as uint64;
+  end if;
+
+  const Numerator: Mem.Address := Workspace;
+  const Denominator: Mem.Address := Addressing.At(Workspace, Stride);
+  const Coefficient: Mem.Address := Addressing.At(Workspace, Stride * cast 2 as uint64);
+  var Exponent: int64 := Scale;
+  if Rebase then
+    DecimalCast.Ratio(Numerator, Denominator, Pair, Radix, Scale);
+    Exponent := Round.Nearest(
+      Numerator,
+      Denominator,
+      Coefficient,
+      cast 10 as uint64,
+      Precision(Format),
+      -20000,
+      0
+    );
+  else
+    Big.Load(Coefficient, Pair);
+  end if;
+
+  if not IsInteger then
+    Exponent := Round.StripZeros(Coefficient, Numerator, Exponent, 20000);
+  end if;
+  const Length: uint64 := DigitsToText(
+    Coefficient,
+    Output,
+    Addressing.At(Workspace, Stride * cast 3 as uint64),
+    Exponent,
+    Neg
+  );
+  Mem.Free(Workspace);
+  return Length;
+end function;
+
+end unit;
+

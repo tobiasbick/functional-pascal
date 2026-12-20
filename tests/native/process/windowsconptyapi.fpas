@@ -1,0 +1,448 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Process.WindowsConPtyApi;
+
+#if target.os = 'windows'
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+uses Tests.Native.Process.PtyBytes as Raw;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function CreatePipe(
+  ReadEnd: Mem.Address;
+  WriteEnd: Mem.Address;
+  Security: Mem.Address;
+  Size: uint32
+): int32 external Kernel32 name 'CreatePipe';
+
+@Rt.Routine
+function CreatePseudoConsole(
+  Size: uint32;
+  Input: Mem.Address;
+  Output: Mem.Address;
+  Flags: uint32;
+  HandleOut: Mem.Address
+): int32 external Kernel32 name 'CreatePseudoConsole';
+
+@Rt.Routine
+function ResizePseudoConsole(
+  Handle: Mem.Address;
+  Size: uint32
+): int32 external Kernel32 name 'ResizePseudoConsole';
+
+@Rt.Routine
+procedure ClosePseudoConsole(Handle: Mem.Address) external Kernel32 name 'ClosePseudoConsole';
+
+@Rt.Routine
+function InitAttributes(
+  Attributes: Mem.Address;
+  Count: uint32;
+  Flags: uint32;
+  Size: Mem.Address
+): int32 external Kernel32 name 'InitializeProcThreadAttributeList';
+
+@Rt.Routine
+function UpdateAttribute(
+  Attributes: Mem.Address;
+  Flags: uint32;
+  Key: uint64;
+  Value: Mem.Address;
+  Size: uint64;
+  Old: Mem.Address;
+  Used: Mem.Address
+): int32 external Kernel32 name 'UpdateProcThreadAttribute';
+
+@Rt.Routine
+procedure FreeAttributes(
+  Attributes: Mem.Address
+) external Kernel32 name 'DeleteProcThreadAttributeList';
+
+@Rt.Routine
+function CreateProcessW(
+  Application: Mem.Address;
+  CommandLine: Mem.Address;
+  ProcessSecurity: Mem.Address;
+  ThreadSecurity: Mem.Address;
+  InheritHandles: int32;
+  CreationFlags: uint32;
+  Environment: Mem.Address;
+  Directory: Mem.Address;
+  StartupInfo: Mem.Address;
+  ProcessInfo: Mem.Address
+): int32 external Kernel32 name 'CreateProcessW';
+
+@Rt.Routine
+function PeekNamedPipe(
+  Pipe: Mem.Address;
+  Buffer: Mem.Address;
+  BufferSize: uint32;
+  BytesRead: Mem.Address;
+  TotalAvailable: Mem.Address;
+  BytesLeft: Mem.Address
+): int32 external Kernel32 name 'PeekNamedPipe';
+
+@Rt.Routine
+function ReadFile(
+  Handle: Mem.Address;
+  Buffer: Mem.Address;
+  Count: uint32;
+  ReadOut: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'ReadFile';
+
+@Rt.Routine
+function WriteFile(
+  Handle: Mem.Address;
+  Buffer: Mem.Address;
+  Count: uint32;
+  WrittenOut: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'WriteFile';
+
+@Rt.Routine
+function WaitForSingleObject(
+  Handle: Mem.Address;
+  Millis: uint32
+): uint32 external Kernel32 name 'WaitForSingleObject';
+
+@Rt.Routine
+function GetExitCodeProcess(
+  Process: Mem.Address;
+  CodeOut: Mem.Address
+): int32 external Kernel32 name 'GetExitCodeProcess';
+
+@Rt.Routine
+function TerminateProcess(
+  Process: Mem.Address;
+  Code: uint32
+): int32 external Kernel32 name 'TerminateProcess';
+
+@Rt.Routine
+function CloseHandle(Handle: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+@Rt.Routine
+procedure SleepNative(Millis: uint32) external Kernel32 name 'Sleep';
+
+@Rt.Routine
+function MultiByteToWideChar(
+  CodePage: uint32;
+  Flags: uint32;
+  Source: Mem.Address;
+  SourceLength: int32;
+  Target: Mem.Address;
+  TargetLength: int32
+): int32 external Kernel32 name 'MultiByteToWideChar';
+
+@Rt.Routine
+function PackCoord(Columns: uint64; Rows: uint64): uint32;
+begin
+  return cast ((Columns and cast 65535 as uint64)
+    or ((Rows and cast 65535 as uint64) shl cast 16 as uint64)) as uint32;
+end function;
+
+// Pause the calling thread for Millis milliseconds.
+@Rt.Routine
+public procedure Pause(Millis: uint32);
+begin
+  SleepNative(Millis);
+end procedure;
+
+// Resize the ConPTY handle stored in State to Columns by Rows cells.
+@Rt.Routine
+public function ResizeHandle(State: Mem.Address; Columns: uint64; Rows: uint64): boolean;
+begin
+  return ResizePseudoConsole(
+    Mem.LoadAddress(State, cast 0 as uint64),
+    PackCoord(Columns, Rows)
+  ) = cast 0 as int32;
+end function;
+
+// State layout (48 bytes):
+// 0: HPCON, 8: InWrite, 16: OutRead, 24: Process, 32: Exited (u64), 40: ExitCode (u64).
+@Rt.Routine
+public procedure ReleaseState(State: Mem.Address);
+begin
+  if State = Mem.NullAddress then
+    return;
+  end if;
+
+  const Console: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
+  const InWrite: Mem.Address := Mem.LoadAddress(State, cast 8 as uint64);
+  const OutRead: Mem.Address := Mem.LoadAddress(State, cast 16 as uint64);
+  const Process: Mem.Address := Mem.LoadAddress(State, cast 24 as uint64);
+  if Process <> Mem.NullAddress and Mem.LoadU64(State, cast 32 as uint64) = cast 0 as uint64 then
+    if WaitForSingleObject(Process, cast 0 as uint32) <> cast 0 as uint32 then
+      discard TerminateProcess(Process, cast 1 as uint32);
+      discard WaitForSingleObject(Process, cast 5000 as uint32);
+    end if;
+  end if;
+
+  if InWrite <> Mem.NullAddress then
+    discard CloseHandle(InWrite);
+  end if;
+
+  if OutRead <> Mem.NullAddress then
+    discard CloseHandle(OutRead);
+  end if;
+
+  // Close the pipe before waiting for older pseudoconsoles to shut down.
+  if Console <> Mem.NullAddress then
+    ClosePseudoConsole(Console);
+  end if;
+
+  if Process <> Mem.NullAddress then
+    discard CloseHandle(Process);
+  end if;
+
+  Mem.Free(State);
+end procedure;
+
+// Convert a UTF-8 buffer to a NUL-terminated UTF-16LE command line.
+@Rt.Routine
+public function ToWideCommand(Utf8: Mem.Address; Length: uint64): Mem.Address;
+begin
+  const Needed: int32 := MultiByteToWideChar(
+    cast 65001 as uint32,
+    cast 0 as uint32,
+    Utf8,
+    cast Length as int32,
+    Mem.NullAddress,
+    cast 0 as int32
+  );
+  if Needed <= cast 0 as int32 then
+    return Mem.NullAddress;
+  end if;
+
+  const Wide: Mem.Address := Mem.Allocate(
+    (cast Needed as uint64 + cast 1 as uint64) * cast 2 as uint64
+  );
+  if Wide = Mem.NullAddress then
+    return Wide;
+  end if;
+
+  if MultiByteToWideChar(
+    cast 65001 as uint32,
+    cast 0 as uint32,
+    Utf8,
+    cast Length as int32,
+    Wide,
+    Needed
+  ) <> Needed
+  then
+    Mem.Free(Wide);
+    return Mem.NullAddress;
+  end if;
+
+  Raw.WriteU16(Wide, cast Needed as uint64 * cast 2 as uint64, cast 0 as uint64);
+  return Wide;
+end function;
+
+// Create a ConPTY of Columns by Rows cells and launch CommandWide attached to it.
+@Rt.Routine
+public function SpawnInConPty(CommandWide: Mem.Address; Columns: uint64; Rows: uint64): Mem.Address;
+begin
+  const State: Mem.Address := Mem.Allocate(cast 48 as uint64);
+  if State = Mem.NullAddress then
+    return State;
+  end if;
+
+  Mem.Zero(State, cast 48 as uint64);
+  const Handles: Mem.Address := Mem.Stack(32);
+  Mem.Zero(Handles, cast 32 as uint64);
+  if CreatePipe(
+    Handles,
+    Mem.AddressFromBits(Mem.AddressBits(Handles) + cast 8 as uint64),
+    Mem.NullAddress,
+    cast 0 as uint32
+  ) = cast 0 as int32
+  then
+    Mem.Free(State);
+    return Mem.NullAddress;
+  end if;
+
+  const InRead: Mem.Address := Mem.LoadAddress(Handles, cast 0 as uint64);
+  Mem.StoreAddress(State, cast 8 as uint64, Mem.LoadAddress(Handles, cast 8 as uint64));
+  if CreatePipe(
+    Mem.AddressFromBits(Mem.AddressBits(Handles) + cast 16 as uint64),
+    Mem.AddressFromBits(Mem.AddressBits(Handles) + cast 24 as uint64),
+    Mem.NullAddress,
+    cast 0 as uint32
+  ) = cast 0 as int32
+  then
+    discard CloseHandle(InRead);
+    ReleaseState(State);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreAddress(State, cast 16 as uint64, Mem.LoadAddress(Handles, cast 16 as uint64));
+  const OutWrite: Mem.Address := Mem.LoadAddress(Handles, cast 24 as uint64);
+  const Hr: int32 := CreatePseudoConsole(
+    PackCoord(Columns, Rows),
+    InRead,
+    OutWrite,
+    cast 0 as uint32,
+    State
+  );
+  discard CloseHandle(InRead);
+  discard CloseHandle(OutWrite);
+  if Hr <> cast 0 as int32 then
+    ReleaseState(State);
+    return Mem.NullAddress;
+  end if;
+
+  const SizeBox: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(SizeBox, cast 0 as uint64, cast 0 as uint64);
+  discard InitAttributes(Mem.NullAddress, cast 1 as uint32, cast 0 as uint32, SizeBox);
+  const AttrList: Mem.Address := Mem.Allocate(Mem.LoadU64(SizeBox, cast 0 as uint64));
+  if AttrList = Mem.NullAddress then
+    ReleaseState(State);
+    return Mem.NullAddress;
+  end if;
+
+  const Startup: Mem.Address := Mem.Stack(112);
+  const ProcInfo: Mem.Address := Mem.Stack(24);
+  Mem.Zero(Startup, cast 112 as uint64);
+  Mem.Zero(ProcInfo, cast 24 as uint64);
+  Raw.WriteU32(Startup, cast 0 as uint64, cast 112 as uint64);
+  Raw.WriteU32(Startup, cast 60 as uint64, cast $100 as uint64);
+  Mem.StoreAddress(Startup, cast 104 as uint64, AttrList);
+  const InitOk: boolean := InitAttributes(
+    AttrList,
+    cast 1 as uint32,
+    cast 0 as uint32,
+    SizeBox
+  ) <> cast 0 as int32;
+  const Started: boolean := InitOk
+    and UpdateAttribute(
+    AttrList,
+    cast 0 as uint32,
+    cast $20016 as uint64,
+    Mem.LoadAddress(State, cast 0 as uint64),
+    cast 8 as uint64,
+    Mem.NullAddress,
+    Mem.NullAddress
+  ) <> cast 0 as int32
+    and CreateProcessW(
+    Mem.NullAddress,
+    CommandWide,
+    Mem.NullAddress,
+    Mem.NullAddress,
+    cast 0 as int32,
+    cast $80000 as uint32,
+    Mem.NullAddress,
+    Mem.NullAddress,
+    Startup,
+    ProcInfo
+  ) <> cast 0 as int32;
+  if InitOk then
+    FreeAttributes(AttrList);
+  end if;
+
+  Mem.Free(AttrList);
+  if not Started then
+    ReleaseState(State);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreAddress(State, cast 24 as uint64, Mem.LoadAddress(ProcInfo, cast 0 as uint64));
+  discard CloseHandle(Mem.LoadAddress(ProcInfo, cast 8 as uint64));
+  return State;
+end function;
+
+// Read currently buffered ConPTY output bytes without blocking.
+@Rt.Routine
+public function TryReadOutput(State: Mem.Address; Buffer: Mem.Address; Capacity: uint64): int64;
+begin
+  const OutRead: Mem.Address := Mem.LoadAddress(State, cast 16 as uint64);
+  const AvailableBox: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(AvailableBox, cast 0 as uint64, cast 0 as uint64);
+  if PeekNamedPipe(
+    OutRead,
+    Mem.NullAddress,
+    cast 0 as uint32,
+    Mem.NullAddress,
+    AvailableBox,
+    Mem.NullAddress
+  ) = cast 0 as int32
+  then
+    return cast -1 as int64;
+  end if;
+
+  const Available: uint64 := Raw.ReadU32(AvailableBox, cast 0 as uint64);
+  if Available = cast 0 as uint64 then
+    return cast 0 as int64;
+  end if;
+
+  const Want: uint64 := if Available > Capacity then
+    Capacity
+  else
+    Available
+  end if;
+  const DoneBox: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(DoneBox, cast 0 as uint64, cast 0 as uint64);
+  if ReadFile(OutRead, Buffer, cast Want as uint32, DoneBox, Mem.NullAddress) = cast 0 as int32 then
+    return cast -1 as int64;
+  end if;
+
+  return cast Raw.ReadU32(DoneBox, cast 0 as uint64) as int64;
+end function;
+
+// Write Count bytes to the ConPTY input pipe.
+@Rt.Routine
+public function WriteAllInput(State: Mem.Address; Buffer: Mem.Address; Count: uint64): boolean;
+begin
+  const InWrite: Mem.Address := Mem.LoadAddress(State, cast 8 as uint64);
+  const DoneBox: Mem.Address := Mem.Stack(8);
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    Mem.StoreU64(DoneBox, cast 0 as uint64, cast 0 as uint64);
+    if WriteFile(
+      InWrite,
+      Mem.AddressFromBits(Mem.AddressBits(Buffer) + Offset),
+      cast (Count - Offset) as uint32,
+      DoneBox,
+      Mem.NullAddress
+    ) = cast 0 as int32
+    then
+      return false;
+    end if;
+
+    const Done: uint64 := Raw.ReadU32(DoneBox, cast 0 as uint64);
+    if Done = cast 0 as uint64 then
+      return false;
+    end if;
+
+    Offset := Offset + Done;
+  end while;
+
+  return true;
+end function;
+
+// Poll whether the child process has terminated and record its exit code.
+@Rt.Routine
+public function CheckExited(State: Mem.Address): boolean;
+begin
+  if Mem.LoadU64(State, cast 32 as uint64) <> cast 0 as uint64 then
+    return true;
+  end if;
+
+  const Process: Mem.Address := Mem.LoadAddress(State, cast 24 as uint64);
+  if WaitForSingleObject(Process, cast 0 as uint32) <> cast 0 as uint32 then
+    return false;
+  end if;
+
+  const CodeBox: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(CodeBox, cast 0 as uint64, cast 0 as uint64);
+  discard GetExitCodeProcess(Process, CodeBox);
+  Mem.StoreU64(State, cast 32 as uint64, cast 1 as uint64);
+  Mem.StoreU64(State, cast 40 as uint64, Raw.ReadU32(CodeBox, cast 0 as uint64));
+  return true;
+end function;
+#endif
+
+end unit;
+

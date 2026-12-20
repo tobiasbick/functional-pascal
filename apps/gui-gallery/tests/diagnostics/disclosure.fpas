@@ -1,0 +1,22 @@
+// [Documentation](../../docs/behavior.md#hover-card)
+
+unit Tests.Diagnostics.Disclosure;
+
+uses Std.Test as Test;
+
+uses Tests.Support.Hover as Hover;
+
+@Test.Fact
+procedure HoldAllowsIdle();
+begin
+  Hover.Check(false, true);
+end procedure;
+
+@Test.Fact
+procedure HoldPreservesTimer();
+begin
+  Hover.Check(true, true);
+end procedure;
+
+end unit;
+

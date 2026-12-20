@@ -1,0 +1,357 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Support.Inspection;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses App.State as Model;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Steps as S;
+
+type Frame = Host.Presentation;
+
+type Input = Gui.Input;
+
+// Read the current control after each layout.
+public function Item(Current: Frame; Id: string): Gui.Control;
+begin
+  return Gui.Find(Current.Shot, Id).Unwrap();
+end function;
+
+// Resolve the current child hit area instead of estimating pixels from another control.
+public function Point(Area: Gui.Bounds): Input;
+begin
+  Assert.IsTrue((Area.Width > 0.0) and (Area.Height > 0.0));
+  return Input.MoveTo(Area.X + Area.Width / 2.0, Area.Y + Area.Height / 2.0);
+end function;
+
+// A specific kind excludes closing animations.
+public function Layers(Current: Frame; Kind: Gui.Layer): array of Gui.Overlay;
+begin
+  var Items: array of Gui.Overlay := [];
+  for Surface: Gui.Overlay in Current.Shot.Overlays do
+    if Surface.Kind = Kind then
+      Items := Items + [Surface];
+    end if;
+  end for;
+
+  return Items;
+end function;
+
+// Require one open menu or picker.
+public function Popup(Current: Frame): Gui.Overlay;
+begin
+  const Items: array of Gui.Overlay := Layers(Current, Gui.Layer.Popup);
+  Assert.Equal(1, Items.Length());
+  return Items[0];
+end function;
+
+// Locate exact text in the clipped layout.
+public function Has(Current: Frame; Text: string): boolean;
+begin
+  for Label: Gui.Label in Current.Shot.Labels do
+    if Label.Text = Text then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Focus and change two independent strips. Stop at the final tab.
+public procedure Segments(var D: Gui.Driver; Start: Frame);
+begin
+  const Row: Frame := S.Reveal(var D, Start, 'view');
+  Assert.Equal(['List', 'Board', 'Timeline'], Item(Row, 'view').Texts);
+  const List: Frame := S.Send(var D, Row, [Input.Focus('view', 0)]);
+  Assert.IsTrue(Item(List, 'view').Parts[0].Focused);
+  const Board: Frame := S.Key(var D, List, 8);
+  Assert.Equal(1, Board.After.Buttons.Display);
+  Assert.IsTrue(Item(Board, 'view').Parts[1].Focused);
+  const Timeline: Frame := S.Key(var D, Board, 8);
+  const Last: Frame := S.Key(var D, Timeline, 8);
+  Assert.Empty(Last.Shot.Messages);
+  Assert.Equal(2, Last.After.Buttons.Display);
+  Assert.IsTrue(Item(Last, 'view').Parts[2].Focused);
+  const Second: Frame := S.Reveal(var D, Last, 'range');
+  Assert.Equal(['Day', 'Week', 'Month', 'Year'], Item(Second, 'range').Texts);
+  const Day: Frame := S.Send(var D, Second, [Input.Focus('range', 0)]);
+  Assert.IsTrue(Item(Day, 'range').Parts[0].Focused);
+  const Week: Frame := S.Key(var D, Day, 8);
+  Assert.Equal(2, Week.After.Buttons.Display);
+  Assert.Equal(1, Week.After.Buttons.Period);
+end procedure;
+
+// Test the dropdown without activating its first entry on open.
+public procedure Dropdown(var D: Gui.Driver; Row: Frame);
+begin
+  const Trigger: Frame := S.Send(var D, Row, [Input.Focus('options', -1)]);
+  Assert.IsTrue(Item(Trigger, 'options').Focused);
+  const Opened: Frame := S.Key(var D, Trigger, 10);
+  Assert.Empty(Opened.Shot.Messages);
+  const Menu: Gui.Overlay := Popup(Opened);
+  for Caption: string in ['Project', 'Rename', 'Duplicate', 'Share', 'Delete'] do
+    Assert.IsTrue(Caption in Menu.Texts);
+  end for;
+  const Dismiss: Frame := S.Key(var D, Opened, 3);
+  Assert.Empty(Dismiss.Shot.Messages);
+  Assert.Empty(Layers(Dismiss, Gui.Layer.Popup));
+end procedure;
+
+// Use the actual toggle children, including keyboard navigation and a rejected re-selection.
+public procedure Toggles(var D: Gui.Driver; Start: Frame);
+begin
+  const Ready: Frame := S.Send(var D, Start, [Input.Focus('format', 1)]);
+  const Toolbar: Gui.Control := Item(Ready, 'format');
+  Assert.Equal(4, Toolbar.Parts.Length());
+  Assert.IsTrue(Toolbar.Parts[1].Focused);
+  Assert.Equal(Toolbar.Parts[1].Area.Width, Toolbar.Parts[1].Area.Height);
+  const Left: Frame := S.Key(var D, Ready, 7);
+  Assert.IsTrue(Item(Left, 'format').Parts[0].Focused);
+  Assert.Empty(Left.Shot.Messages);
+  const Right: Frame := S.Key(var D, Left, 8);
+  Assert.IsTrue(Item(Right, 'format').Parts[1].Focused);
+  Assert.Empty(Right.Shot.Messages);
+  const Both: Frame := S.Key(var D, Right, 6);
+  Assert.Equal([true, true, false, false], Both.After.Actions.Formatting);
+  const Bold: Frame := S.Key(var D, Both, 6);
+  Assert.Equal(Start.After.Actions.Formatting, Bold.After.Actions.Formatting);
+  const Same: Frame := S.Tap(var D, Bold, Point(Item(Bold, 'align').Parts[0].Area));
+  // CUI reports the selected choice again. Its model value must remain unchanged.
+  Assert.Equal(Start.After.Actions.Aligned, Same.After.Actions.Aligned);
+  Assert.Equal([true, false, false], Item(Same, 'align').Selection);
+  const Middle: Frame := S.Send(var D, Same, [Input.Focus('align', 1)]);
+  const Center: Frame := S.Key(var D, Middle, 2);
+  Assert.Equal([false, true, false], Center.After.Actions.Aligned);
+  const Restore: Frame := S.Tap(var D, Center, Point(Item(Center, 'align').Parts[0].Area));
+  Assert.Equal(Start.After.Actions.Aligned, Restore.After.Actions.Aligned);
+end procedure;
+
+// Select the second choice and verify separate ownership of the trigger and the popup.
+public procedure Split(var D: Gui.Driver; Start: Frame);
+begin
+  const Trigger: Frame := S.Send(var D, Start, [Input.Focus('save', 1)]);
+  Assert.IsTrue(Item(Trigger, 'save').Parts[1].Focused);
+  const Opened: Frame := S.Key(var D, Trigger, 10);
+  Assert.Equal(Some('save'), Popup(Opened).Anchor);
+  Assert.Empty(Opened.Shot.Messages);
+  const First: Frame := S.Key(var D, Opened, 10);
+  const Second: Frame := S.Key(var D, First, 10);
+  Assert.Empty(First.Shot.Messages);
+  Assert.Empty(Second.Shot.Messages);
+  const Chosen: Frame := S.Key(var D, Second, 2);
+  Assert.Equal(2, Chosen.After.Actions.SplitChoice);
+  Assert.Equal(1, Chosen.Shot.Messages.Length());
+  const Done: Frame := S.Send(var D, Chosen, []);
+  Assert.Empty(Layers(Done, Gui.Layer.Popup));
+  Assert.IsTrue(Has(Done, 'Save and publish'));
+  Assert.IsTrue(Item(Done, 'save').Parts[1].Focused);
+  const Again: Frame := S.Key(var D, Done, 2);
+  Assert.Equal(Some('save'), Popup(Again).Anchor);
+  const Escaped: Frame := S.Key(var D, Again, 3);
+  Assert.Empty(Layers(Escaped, Gui.Layer.Popup));
+  Assert.IsTrue(Item(Escaped, 'save').Parts[1].Focused);
+end procedure;
+
+// Check pointer placement, actual commands, cancellation and dispatch.
+public procedure Context(var D: Gui.Driver; Start: Frame);
+begin
+  const Card: Gui.Control := Item(Start, 'ctx-area');
+  Assert.IsTrue('Right click this area' in Card.Texts);
+  const Here: Input := Input.MoveTo(Card.Area.X + 12.0, Card.Area.Y + 12.0);
+  const Hover: Frame := S.Send(var D, Start, [Here]);
+  const Open: Frame := S.Send(var D, Hover, [Input.Button(1, true)]);
+  const Menu: Frame := S.Send(var D, Open, [Input.Button(1, false)]);
+  const Panel: Gui.Overlay := Popup(Menu);
+  Assert.Equal(Some('ctx-area'), Panel.Anchor);
+  // CUI snaps floating roots to a device pixel.
+  Assert.IsTrue((Panel.Area.X > Card.Area.X + 11.0) and (Panel.Area.X < Card.Area.X + 13.0));
+  Assert.IsTrue((Panel.Area.Y > Card.Area.Y + 11.0) and (Panel.Area.Y < Card.Area.Y + 13.0));
+  for Caption: string in ['Cut', 'Copy', 'Paste', 'Delete'] do
+    Assert.IsTrue(Caption in Panel.Texts);
+  end for;
+  const Cut: Frame := S.Key(var D, Menu, 10);
+  const Copy: Frame := S.Key(var D, Cut, 10);
+  const Chosen: Frame := S.Key(var D, Copy, 2);
+  Assert.Equal([Model.Message.Preview], Chosen.Shot.Messages);
+  const Rest: Frame := S.Send(var D, Chosen, [Input.MoveTo(270.0, 100.0)]);
+  Assert.Empty(Rest.Shot.Messages);
+  Assert.Empty(Layers(Rest, Gui.Layer.Popup));
+  Assert.Equal(Card.Area, Item(Rest, 'ctx-area').Area);
+  const Back: Frame := S.Send(var D, Rest, [Here]);
+  const Right: Frame := S.Send(var D, Back, [Input.Button(1, true)]);
+  const Again: Frame := S.Send(var D, Right, [Input.Button(1, false)]);
+  discard Popup(Again);
+  const Closed: Frame := S.Tap(var D, Again, Input.MoveTo(270.0, 100.0));
+  Assert.Empty(Layers(Closed, Gui.Layer.Popup));
+  Assert.Empty(Closed.Shot.Messages);
+end procedure;
+
+// Navigate a floating action group and keep the original trigger on Escape.
+public procedure Dial(var D: Gui.Driver; Start: Frame);
+begin
+  const Mode: Frame := S.Reveal(var D, Start, 'mode');
+  const Selector: Gui.Control := Item(Mode, 'mode');
+  const Toggle: Gui.Control := Item(Mode, 'toggle');
+  Assert.IsTrue(
+    (Toggle.Area.Y < Selector.Area.Y + Selector.Area.Height) and (Toggle.Area.X > Selector.Area.X)
+  );
+  const Light: Frame := S.Tap(var D, Mode, Point(Selector.Parts[0].Area));
+  const Dark: Frame := S.Key(var D, Light, 8);
+  Assert.Equal(1, Dark.After.Actions.ThemeMode);
+  Assert.IsTrue(Item(Dark, 'mode').Parts[1].Focused);
+  Assert.IsTrue(Dark.After.Theme <> Light.After.Theme);
+  const SystemMode: Frame := S.Key(var D, Dark, 8);
+  Assert.Equal(2, SystemMode.After.Actions.ThemeMode);
+  const Last: Frame := S.Key(var D, SystemMode, 8);
+  Assert.Empty(Last.Shot.Messages);
+  Assert.IsTrue(Item(Last, 'mode').Parts[2].Focused);
+  const Row: Frame := S.Reveal(var D, Last, 'dial');
+  const Focus: Frame := S.Send(var D, Row, [Input.Focus('dial', -1)]);
+  Assert.IsTrue(Item(Focus, 'dial').Focused);
+  const Open: Frame := S.Key(var D, Focus, 2);
+  const Panels: array of Gui.Overlay := Layers(Open, Gui.Layer.Floating);
+  Assert.Equal(1, Panels.Length());
+  Assert.Equal(Some('dial'), Panels[0].Anchor);
+  Assert.Equal(3, Panels[0].Parts.Length());
+  Assert.IsTrue('Upload image' in Panels[0].Texts);
+  const Close: Frame := S.Key(var D, Open, 3);
+  Assert.Empty(Layers(Close, Gui.Layer.Floating));
+  Assert.IsTrue(Item(Close, 'dial').Focused);
+  Assert.Empty(Close.Shot.Messages);
+end procedure;
+
+function TourCard(Current: Frame; Title: string): Gui.Overlay;
+begin
+  for Panel: Gui.Overlay in Layers(Current, Gui.Layer.Floating) do
+    if Title in Panel.Texts then
+      return Panel;
+    end if;
+  end for;
+
+  panic('Missing tour step: ' + Title);
+end function;
+
+function TourAction(var D: Gui.Driver; Before: Frame; Panel: Gui.Overlay; Caption: string): Frame;
+begin
+  for Button: Gui.Part in Panel.Parts do
+    if Caption in Button.Texts then
+      const Action: Frame := S.Tap(var D, Before, Point(Button.Area));
+      // The level meter also sends a sample every frame.
+      Assert.Equal(2, Action.Shot.Messages.Length());
+      return S.Send(var D, Action, []);
+    end if;
+  end for;
+
+  panic('Missing tour action: ' + Caption);
+end function;
+
+// The tour owns its floating card. Navigate by the actual command labels.
+public procedure Tour(var D: Gui.Driver; Start: Frame);
+begin
+  const Ready: Frame := S.Reveal(var D, Start, 'tour');
+  const Open: Frame := S.Tap(var D, Ready, Point(Item(Ready, 'tour').Area));
+  const First: Frame := S.Send(var D, Open, []);
+  Assert.Equal(0, First.After.Mixer.Tour);
+  const Knob: Gui.Overlay := TourCard(First, 'Turn a knob');
+  Assert.IsTrue(
+    'Drag up and down. Hold Shift for fine steps, double-click to reset.' in Knob.Texts
+  );
+  Assert.Equal(2, Knob.Parts.Length());
+  const Second: Frame := TourAction(var D, First, Knob, 'Next');
+  Assert.Equal(1, Second.After.Mixer.Tour);
+  const Back: Frame := TourAction(var D, Second, TourCard(Second, 'Watch the levels'), 'Back');
+  Assert.Equal(0, Back.After.Mixer.Tour);
+  const RepeatStep: Frame := TourAction(var D, Back, TourCard(Back, 'Turn a knob'), 'Next');
+  const Third: Frame := TourAction(
+    var D,
+    RepeatStep,
+    TourCard(RepeatStep, 'Watch the levels'),
+    'Next'
+  );
+  Assert.Equal(2, Third.After.Mixer.Tour);
+  const Done: Frame := TourAction(var D, Third, TourCard(Third, 'Ride the faders'), 'Done');
+  Assert.Equal(-1, Done.After.Mixer.Tour);
+  Assert.Empty(Layers(Done, Gui.Layer.Floating));
+  const Reopen: Frame := S.Tap(var D, Done, Point(Item(Done, 'tour').Area));
+  const Again: Frame := S.Send(var D, Reopen, []);
+  const Close: Frame := S.Tap(var D, Again, Point(TourCard(Again, 'Turn a knob').Parts[0].Area));
+  Assert.Equal(-1, Close.After.Mixer.Tour);
+  const Removed: Frame := S.Send(var D, Close, []);
+  Assert.Empty(Layers(Removed, Gui.Layer.Floating));
+end procedure;
+
+// Test plain selects and the independent color popup.
+public procedure Pickers(var D: Gui.Driver; Start: Frame);
+begin
+  const Row: Frame := S.Reveal(var D, Start, 'country');
+  const Country: Frame := S.Send(var D, Row, [Input.Focus('country', -1)]);
+  const Open: Frame := S.Key(var D, Country, 6);
+  Assert.IsTrue('Germany' in Popup(Open).Texts);
+  const Previous: Frame := S.Key(var D, Open, 9);
+  const Denmark: Frame := S.Key(var D, Previous, 2);
+  Assert.Equal(1, Denmark.After.Fields.Country);
+  const Idle: Frame := S.Send(var D, Denmark, []);
+  Assert.Empty(Layers(Idle, Gui.Layer.Popup));
+  Assert.IsTrue(Item(Idle, 'country').Focused);
+  const Again: Frame := S.Click(var D, Idle, 'country');
+  const Germany: Frame := S.Tap(var D, Again, Point(Popup(Again).Parts[2].Area));
+  const Done: Frame := S.Send(var D, Germany, []);
+  Assert.Equal(2, Done.After.Fields.Country);
+  Assert.Empty(Layers(Done, Gui.Layer.Popup));
+
+  const Brand: Frame := S.Reveal(var D, Done, 'brand');
+  const Focus: Frame := S.Send(var D, Brand, [Input.Focus('brand', -1)]);
+  Assert.IsTrue(Item(Focus, 'brand').Focused);
+  const Palette: Frame := S.Click(var D, Focus, 'brand');
+  Assert.IsTrue(Popup(Palette).Parts.Length() >= 2);
+  const Close: Frame := S.Key(var D, Palette, 3);
+  Assert.Empty(Layers(Close, Gui.Layer.Popup));
+  Assert.IsTrue(Item(Close, 'brand').Focused);
+end procedure;
+
+// Require exactly one card with the expected title.
+public function SingleToast(Current: Frame; Caption: string): Gui.Overlay;
+begin
+  const Cards: array of Gui.Overlay := Layers(Current, Gui.Layer.Toast);
+  Assert.Equal(1, Cards.Length());
+  Assert.IsTrue(Caption in Cards[0].Texts);
+  return Cards[0];
+end function;
+
+// Use the card action and ensure no follow-up notification appears.
+public procedure DismissWithUndo(var D: Gui.Driver; Current: Frame; Caption: string);
+begin
+  const Card: Gui.Overlay := SingleToast(Current, Caption);
+  Assert.IsTrue('Undo' in Card.Texts);
+  Assert.Equal(2, Card.Parts.Length());
+  const Clicked: Frame := S.Tap(var D, Current, Point(Card.Parts[0].Area));
+  Assert.Empty(Clicked.Shot.Messages);
+  const Finished: Frame := S.Send(var D, Clicked, []);
+  Assert.Empty(Layers(Finished, Gui.Layer.Toast));
+end procedure;
+
+// Exercise Disclosure with its textures in a software window.
+public procedure Disclosure(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.IsTrue(Has(Start, 'Hover card'));
+  Assert.IsTrue(Has(Start, 'Confirm popover'));
+  const Row: Frame := S.Reveal(var D, Start, 'delete');
+  const Focus: Frame := S.Send(var D, Row, [Input.Focus('delete', -1)]);
+  Assert.IsTrue(Item(Focus, 'delete').Focused);
+  const Open: Frame := S.Key(var D, Focus, 2);
+  const Menu: Gui.Overlay := Popup(Open);
+  Assert.IsTrue('Delete feature/grid?' in Menu.Texts);
+  Assert.Equal(Focus.After.Disclosure, Open.After.Disclosure);
+  const Cancel: Frame := S.Key(var D, Open, 3);
+  Assert.Empty(Layers(Cancel, Gui.Layer.Popup));
+  Assert.Equal(Focus.After.Disclosure, Cancel.After.Disclosure);
+  const Bottom: Frame := S.Reveal(var D, Cancel, 'archive');
+  Assert.IsTrue(Has(Bottom, 'Undo toast'));
+  const Done: Frame := S.Click(var D, Bottom, 'archive');
+  DismissWithUndo(var D, Done, '3 conversations archived');
+end procedure;
+
+end unit;
+

@@ -1,0 +1,278 @@
+// [Documentation](../../../../docs/pascal/std/encoding/base64.md)
+
+unit Std.Encoding.Base64;
+
+uses Std.Bytes as Bytes;
+
+// Select the last two characters of the RFC 4648 alphabet.
+public type Alphabet = enum
+  // Use plus and slash.
+  Standard;
+  // Use minus and underscore.
+  UrlSafe;
+end enum;
+
+// Select the representation of a partial final group.
+public type Padding = enum
+  // Supply exactly the required equals signs.
+  Required;
+  // Omit all equals signs.
+  Omitted;
+end enum;
+
+// Stream error with a zero-based input byte position.
+public type CodecError = error
+  // Invalid alphabet character.
+  CharacterAt(Position: int64);
+  // Unexpected or missing padding.
+  PaddingAt(Position: int64);
+  // Nonzero unused bits or an incomplete group.
+  TailAt(Position: int64);
+  // Output cannot fit in a byte buffer.
+  LimitAt(Position: int64);
+  // The caller already finished the stream.
+  ClosedAt(Position: int64);
+end error;
+
+// State for one transformation. Keep fields unchanged between calls.
+public type State = record
+  // True for encoded input.
+  public Decoding: boolean;
+  // Selected alphabet.
+  public Style: Alphabet;
+  // Final group policy.
+  public Policy: Padding;
+  // Input bytes consumed.
+  Offset: int64 := 0;
+  // Residual bits.
+  Tail: int64 := 0;
+  // Residual bit count.
+  Bits: int64 := 0;
+  // Number of padding bytes.
+  Pads: int64 := 0;
+  // End of input received.
+  Done: boolean := false;
+end record;
+
+// Start a stream for the selected alphabet and padding. Set Decoding for Base64 input.
+public function Start(Decoding: boolean; Style: Alphabet; Policy: Padding): State;
+ensures (S: State): S.Offset = 0;
+begin
+  return State(Decoding := Decoding, Style := Style, Policy := Policy);
+end function;
+
+function Digit(N: int64; Style: Alphabet): int64;
+begin
+  if N < 26 then
+    return N + 65;
+  end if;
+
+  if N < 52 then
+    return N + 71;
+  end if;
+
+  if N < 62 then
+    return N - 4;
+  end if;
+
+  if Style = Alphabet.Standard then
+    if N = 62 then
+      return 43;
+    end if;
+
+    return 47;
+  end if;
+
+  if N = 62 then
+    return 45;
+  end if;
+
+  return 95;
+end function;
+
+function Value(N: int64; Style: Alphabet): int64;
+begin
+  if (N >= 65) and (N <= 90) then
+    return N - 65;
+  end if;
+
+  if (N >= 97) and (N <= 122) then
+    return N - 71;
+  end if;
+
+  if (N >= 48) and (N <= 57) then
+    return N + 4;
+  end if;
+
+  if N = Digit(62, Style) then
+    return 62;
+  end if;
+
+  if N = Digit(63, Style) then
+    return 63;
+  end if;
+
+  return -1;
+end function;
+
+// Consume Input and return complete output bytes. Discard S after an error.
+public function Feed(var S: State; Input: array of uint8): result of (array of uint8, CodecError);
+ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() <=
+  Bytes.MaxLength);
+begin
+  if S.Done then
+    return Error(CodecError.ClosedAt(S.Offset));
+  end if;
+
+  const Decoding: boolean := S.Decoding;
+  const FromBits: int64 := if Decoding then
+    6
+  else
+    8
+  end if;
+  const ToBits: int64 := if Decoding then
+    8
+  else
+    6
+  end if;
+  const Offset: int64 := S.Offset;
+  var Bits: int64 := S.Bits;
+  var Tail: int64 := S.Tail;
+  var Pads: int64 := S.Pads;
+
+  // Trailing padding produces no bytes. Validate it in order so errors retain their positions.
+  var Count: int64 := Input.Length();
+  if Decoding then
+    while (Count > 0) and (Count > Input.Length() - 2) and (Input[Count - 1] = 61) do
+      Count := Count - 1;
+    end while;
+  end if;
+
+  if (Input.Length() > 9223372036854775807 - Offset)
+    or (Count > (Bytes.MaxLength * ToBits + ToBits - 1 - Bits) div FromBits)
+  then
+    return Error(CodecError.LimitAt(Offset));
+  end if;
+
+  const Style: Alphabet := S.Style;
+  var Output: array of uint8 := array.CreateFilled((Count * FromBits + Bits) div ToBits, 0);
+  var Written: int64 := 0;
+  for Index: int64 := 0 to Input.Length() - 1 do
+    var N: int64 := cast Input[Index] as int64;
+    if Decoding then
+      if N = 61 then
+        if (S.Policy = Padding.Omitted) or (Bits = 6) or (Pads >= Bits div 2) then
+          return Error(CodecError.PaddingAt(Offset + Index));
+        end if;
+
+        Pads := Pads + 1;
+        continue;
+      end if;
+
+      if Pads <> 0 then
+        return Error(CodecError.PaddingAt(Offset + Index));
+      end if;
+
+      N := Value(N, Style);
+      if N < 0 then
+        return Error(CodecError.CharacterAt(Offset + Index));
+      end if;
+    end if;
+
+    Tail := (Tail shl FromBits) or N;
+    Bits := Bits + FromBits;
+    while Bits >= ToBits do
+      Bits := Bits - ToBits;
+      const Item: int64 := Tail shr Bits;
+      Output[Written] := cast (if Decoding then
+        Item
+      else
+        Digit(Item, Style)
+      end if) as uint8;
+      Written := Written + 1;
+      Tail := Tail and ((1 shl Bits) - 1);
+    end while;
+  end for;
+
+  S.Tail := Tail;
+  S.Bits := Bits;
+  S.Pads := Pads;
+  S.Offset := Offset + Input.Length();
+  return Ok(Output);
+end function;
+
+// Finish S once. Return the final encoded bytes or validate the decoded tail.
+public function Finish(var S: State): result of (array of uint8, CodecError);
+ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() <= 3);
+begin
+  if S.Done then
+    return Error(CodecError.ClosedAt(S.Offset));
+  end if;
+
+  S.Done := true;
+  if S.Decoding then
+    if (S.Bits = 6) or (S.Tail <> 0) then
+      return Error(CodecError.TailAt(S.Offset - S.Pads - 1));
+    end if;
+
+    if (S.Policy = Padding.Required) and (S.Pads <> S.Bits div 2) then
+      return Error(CodecError.PaddingAt(S.Offset));
+    end if;
+
+    return Ok([]);
+  end if;
+
+  if S.Bits = 0 then
+    return Ok([]);
+  end if;
+  const Last: uint8 := cast Digit(S.Tail shl (6 - S.Bits), S.Style) as uint8;
+  if S.Policy = Padding.Omitted then
+    return Ok([Last]);
+  end if;
+
+  if S.Bits = 2 then
+    return Ok([Last, 61, 61]);
+  end if;
+
+  return Ok([Last, 61]);
+end function;
+
+// Encode Input with Style and Policy. Return ASCII bytes.
+public function Encode(
+  Input: array of uint8;
+  Style: Alphabet;
+  Policy: Padding
+): result of (array of uint8, CodecError);
+ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() >=
+  Input.Length());
+begin
+  if Input.Length() > (Bytes.MaxLength div 4) * 3 then
+    return Error(CodecError.LimitAt(0));
+  end if;
+  var S: State := Start(false, Style, Policy);
+  const Main: array of uint8 := try Feed(var S, Input);
+  const Last: array of uint8 := try Finish(var S);
+  if Last.Length() = 0 then
+    return Ok(Main);
+  end if;
+
+  return Ok(Main + Last);
+end function;
+
+// Decode Input with Style and Policy. Reject noncanonical input.
+public function Decode(
+  Input: array of uint8;
+  Style: Alphabet;
+  Policy: Padding
+): result of (array of uint8, CodecError);
+ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() <=
+  Input.Length());
+begin
+  var S: State := Start(true, Style, Policy);
+  const Main: array of uint8 := try Feed(var S, Input);
+  discard try Finish(var S);
+  return Ok(Main);
+end function;
+
+end unit;
+

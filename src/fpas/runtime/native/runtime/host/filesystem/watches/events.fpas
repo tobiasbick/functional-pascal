@@ -1,0 +1,23 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-directory-watches)
+
+unit Native.Runtime.Host.Filesystem.Watches.Events;
+
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Append one packed watch event with Tag and NUL-terminated Path to Names. Report allocation failure in Reply.
+@Rt.Routine
+public procedure Append(Names: Mem.Address; Tag: uint8; Path: Mem.Address; Reply: Mem.Address);
+begin
+  Text.AppendByte(Names, Tag);
+  Text.AppendByte(Names, cast 0 as uint8);
+  Text.AppendBytes(Names, Path, Text.TextLength(Path) + cast 1 as uint64);
+  if Text.Failed(Names) then
+    Faults.Local(Reply, cast 2 as uint64);
+  end if;
+end procedure;
+
+end unit;
+

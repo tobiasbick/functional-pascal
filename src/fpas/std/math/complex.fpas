@@ -1,0 +1,248 @@
+// [Documentation](../../../../docs/pascal/std/math/complex.md)
+
+unit Std.Math.Complex;
+
+uses Std.Math as Math;
+
+// A finite complex number in Cartesian coordinates.
+public type Value = record
+  // Component on the real axis.
+  public Real: float64;
+  // Coefficient of the imaginary unit.
+  public Imaginary: float64;
+end record;
+
+// Construct Real + Imaginary * i.
+public function Create(Real: float64; Imaginary: float64): Value;
+begin
+  return Value(Real := Real, Imaginary := Imaginary);
+end function;
+
+// Convert a nonnegative radius and an angle in radians to Cartesian coordinates.
+public function FromPolar(Radius: float64; Angle: float64): Value;
+requires Radius >= 0.0;
+begin
+  return Create(Radius * Math.Cos(Angle), Radius * Math.Sin(Angle));
+end function;
+
+// Return the distance from the origin.
+public function Magnitude(Z: Value): float64;
+begin
+  return Math.Hypot(Z.Real, Z.Imaginary);
+end function;
+
+// Return the squared distance, useful for escape tests.
+public function MagnitudeSquared(Z: Value): float64;
+begin
+  return Z.Real * Z.Real + Z.Imaginary * Z.Imaginary;
+end function;
+
+// Return the principal angle in radians, including the sign of a zero imaginary part.
+public function Phase(Z: Value): float64;
+begin
+  return Math.Atan2(Z.Imaginary, Z.Real);
+end function;
+
+// Reflect Z across the real axis.
+public function Conjugate(Z: Value): Value;
+begin
+  return Create(Z.Real, -Z.Imaginary);
+end function;
+
+// Multiply both components by a real factor.
+public function Scale(Z: Value; Factor: float64): Value;
+begin
+  return Create(Z.Real * Factor, Z.Imaginary * Factor);
+end function;
+
+// Return -Z.
+public function Negate(Z: Value): Value;
+begin
+  return Create(-Z.Real, -Z.Imaginary);
+end function;
+
+// Return Left + Right.
+public function Add(Left: Value; Right: Value): Value;
+begin
+  return Create(Left.Real + Right.Real, Left.Imaginary + Right.Imaginary);
+end function;
+
+// Return Left - Right.
+public function Subtract(Left: Value; Right: Value): Value;
+begin
+  return Create(Left.Real - Right.Real, Left.Imaginary - Right.Imaginary);
+end function;
+
+// Return Left * Right.
+public function Multiply(Left: Value; Right: Value): Value;
+begin
+  return Create(
+    Left.Real * Right.Real - Left.Imaginary * Right.Imaginary,
+    Left.Real * Right.Imaginary + Left.Imaginary * Right.Real
+  );
+end function;
+
+function Largest(Z: Value): float64;
+begin
+  return Math.Max(Math.Abs(Z.Real), Math.Abs(Z.Imaginary));
+end function;
+
+// In this range the products and their sums fit without scaling.
+function Ordinary(X: float64): boolean;
+begin
+  const Size: float64 := Math.Abs(X);
+  return (Size = 0.0) or ((Size >= 1.0e-150) and (Size <= 1.0e150));
+end function;
+
+// Align the two products in one component before dividing by the scaled norm.
+// The other component can have a very different exponent.
+function Component(
+  X: float64;
+  XPower: int32;
+  Y: float64;
+  YPower: int32;
+  Norm: float64;
+  Power: int32
+): float64;
+begin
+  const Common: int32 := if (X = 0.0) or ((Y <> 0.0) and (YPower > XPower)) then
+    YPower
+  else
+    XPower
+  end if;
+  const Sum: float64 := Math.ScaleByPowerOfTwo(X, XPower - Common) +
+    Math.ScaleByPowerOfTwo(Y, YPower - Common);
+  return Math.ScaleByPowerOfTwo(Sum / Norm, Common - Power);
+end function;
+
+// Return Left / Right. Normalize before squaring to avoid overflow and underflow.
+public function Divide(Left: Value; Right: Value): Value;
+requires (Right.Real <> 0.0) or (Right.Imaginary <> 0.0);
+begin
+  if Right.Imaginary = 0.0 then
+    return Create(Left.Real / Right.Real, Left.Imaginary / Right.Real);
+  end if;
+
+  if Right.Real = 0.0 then
+    return Create(Left.Imaginary / Right.Imaginary, -Left.Real / Right.Imaginary);
+  end if;
+
+  if (Left.Real = 0.0) and (Left.Imaginary = 0.0) then
+    return Left;
+  end if;
+
+  if Ordinary(Left.Real) and Ordinary(Left.Imaginary)
+    and Ordinary(Right.Real) and Ordinary(Right.Imaginary)
+  then
+    const Product: Value := Multiply(Left, Conjugate(Right));
+    const Squared: float64 := MagnitudeSquared(Right);
+    return Create(Product.Real / Squared, Product.Imaginary / Squared);
+  end if;
+
+  const A: Math.BinaryParts := Math.Decompose(Left.Real);
+  const B: Math.BinaryParts := Math.Decompose(Left.Imaginary);
+  const C: Math.BinaryParts := Math.Decompose(Right.Real);
+  const D: Math.BinaryParts := Math.Decompose(Right.Imaginary);
+  const Power: int32 := if C.Exponent > D.Exponent then
+    C.Exponent
+  else
+    D.Exponent
+  end if;
+  const X: float64 := Math.ScaleByPowerOfTwo(Right.Real, -Power);
+  const Y: float64 := Math.ScaleByPowerOfTwo(Right.Imaginary, -Power);
+  const Norm: float64 := X * X + Y * Y;
+  return Create(
+    Component(
+      A.Fraction * C.Fraction, A.Exponent + C.Exponent,
+      B.Fraction * D.Fraction, B.Exponent + D.Exponent, Norm, 2 * Power
+    ),
+    Component(
+      B.Fraction * C.Fraction, B.Exponent + C.Exponent,
+      -A.Fraction * D.Fraction, A.Exponent + D.Exponent, Norm, 2 * Power
+    )
+  );
+end function;
+
+// Return 1 / Z.
+public function Reciprocal(Z: Value): Value;
+requires (Z.Real <> 0.0) or (Z.Imaginary <> 0.0);
+begin
+  return Divide(Create(1.0, 0.0), Z);
+end function;
+
+// Return the principal square root with a nonnegative real part.
+public function Sqrt(Z: Value): Value;
+begin
+  const Size: float64 := Largest(Z);
+  if Size = 0.0 then
+    return Create(0.0, Z.Imaginary);
+  end if;
+  const X: float64 := Math.Abs(Z.Real) / Size;
+  const Y: float64 := Z.Imaginary / Size;
+  const Part: float64 := Math.Sqrt(Size) * Math.Sqrt((Math.Hypot(X, Y) + X) / 2.0);
+  if Z.Real >= 0.0 then
+    return Create(Part, Z.Imaginary / (2.0 * Part));
+  end if;
+
+  return Create(Math.Abs(Z.Imaginary) / (2.0 * Part), Math.CopySign(Part, Z.Imaginary));
+end function;
+
+// Return e raised to Z.
+public function Exp(Z: Value): Value;
+begin
+  return FromPolar(Math.Exp(Z.Real), Z.Imaginary);
+end function;
+
+// Return the principal natural logarithm.
+public function Log(Z: Value): Value;
+requires (Z.Real <> 0.0) or (Z.Imaginary <> 0.0);
+begin
+  const Size: float64 := Largest(Z);
+  const Ratio: float64 := Math.Min(Math.Abs(Z.Real), Math.Abs(Z.Imaginary)) / Size;
+  return Create(Math.Log(Size) + Math.Log1p(Ratio * Ratio) / 2.0, Phase(Z));
+end function;
+
+// Return the principal power. A zero base permits real nonnegative exponents.
+public function Pow(Base: Value; Exponent: Value): Value;
+requires (Base.Real <> 0.0) or (Base.Imaginary <> 0.0)
+  or ((Exponent.Imaginary = 0.0) and (Exponent.Real >= 0.0));
+begin
+  if (Exponent.Real = 0.0) and (Exponent.Imaginary = 0.0) then
+    return Create(1.0, 0.0);
+  end if;
+
+  if (Base.Real = 0.0) and (Base.Imaginary = 0.0) then
+    return Create(0.0, 0.0);
+  end if;
+
+  return Exp(Multiply(Exponent, Log(Base)));
+end function;
+
+// Return the complex sine in radians.
+public function Sin(Z: Value): Value;
+begin
+  return Create(
+    Math.Sin(Z.Real) * Math.Cosh(Z.Imaginary),
+    Math.Cos(Z.Real) * Math.Sinh(Z.Imaginary)
+  );
+end function;
+
+// Return the complex cosine in radians.
+public function Cos(Z: Value): Value;
+begin
+  return Create(
+    Math.Cos(Z.Real) * Math.Cosh(Z.Imaginary),
+    -Math.Sin(Z.Real) * Math.Sinh(Z.Imaginary)
+  );
+end function;
+
+// Return the complex tangent without expanding large hyperbolic values.
+public function Tan(Z: Value): Value;
+begin
+  const X: float64 := Math.Tan(Z.Real);
+  const Y: float64 := Math.Tanh(Z.Imaginary);
+  return Divide(Create(X, Y), Create(1.0, -X * Y));
+end function;
+
+end unit;
+

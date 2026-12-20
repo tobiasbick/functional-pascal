@@ -1,0 +1,462 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem-mutations)
+
+unit Native.Runtime.Host.Filesystem.Mutations.PosixPublication;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixPermissions as Permissions;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Filesystem.Platform as Platform;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function MakeStage(Name: Mem.Address; Flags: int32): int32 external LibC name 'mkostemp';
+
+@Rt.Routine
+function StageName(Name: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Parent: uint64 := Os.Leaf(Name);
+  const Template: Mem.Address := Mem.Text('.fpas-file-XXXXXX');
+  const Bytes: uint64 := cast 18 as uint64;
+  if Parent > cast 18446744073709551615 as uint64 - Bytes then
+    Faults.Native(Reply, cast 12 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Staged: Mem.Address := Mem.Allocate(Parent + Bytes);
+  if Staged = Mem.NullAddress then
+    Faults.Native(Reply, cast 12 as uint64);
+    return Staged;
+  end if;
+
+  Mem.Copy(Staged, Name, Parent);
+  Mem.Copy(Addressing.At(Staged, Parent), Template, Bytes);
+  return Staged;
+end function;
+
+@Rt.Routine
+procedure Flush(File: int32; Reply: Mem.Address);
+begin
+  const Code: uint64 := Os.Sync(File);
+  if Code <> cast 0 as uint64 then
+    Faults.Native(Reply, Code);
+  end if;
+end procedure;
+
+@Rt.Routine
+function Install(
+  Staged: Mem.Address;
+  Name: Mem.Address;
+  Reply: Mem.Address;
+  Replace: boolean
+): boolean;
+begin
+  const Cwd: int32 := cast -100 as int32; // AT_FDCWD.
+  if Replace then
+    if Os.RenameAt(Cwd, Staged, Cwd, Name) = cast 0 as int32 then
+      return true;
+    end if;
+  else
+    if Os.RenameExclusive(Cwd, Staged, Cwd, Name) then
+      return true;
+    end if;
+    const Code: uint64 := Faults.Last();
+    if Os.UnsupportedRename(Code) then
+      if Os.LinkAt(Cwd, Staged, Cwd, Name, cast 0 as int32) = cast 0 as int32 then
+        return false;
+      end if;
+    else
+      Faults.Native(Reply, Code);
+      return false;
+    end if;
+  end if;
+
+  Faults.Native(Reply, Faults.Last());
+  return false;
+end function;
+
+@Rt.Routine
+procedure Publish(
+  File: int32;
+  Staged: Mem.Address;
+  Name: Mem.Address;
+  Reply: Mem.Address;
+  Replace: boolean;
+  Durable: boolean
+);
+begin
+  if Os.Close(File) <> cast 0 as int32 and not Faults.Failed(Reply) then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+  var Parent: int32 := cast -1 as int32;
+  if Durable and not Faults.Failed(Reply) then
+    Parent := Os.OpenParent(Staged, Os.Leaf(Staged));
+    if Parent < cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+  end if;
+
+  var Renamed: boolean := false;
+  if not Faults.Failed(Reply) then
+    Renamed := Install(Staged, Name, Reply, Replace);
+  end if;
+
+  if not Renamed and Os.Unlink(Staged) <> cast 0 as int32 and not Faults.Failed(Reply) then
+    // The link fallback may already have published the destination.
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  if Parent >= cast 0 as int32 then
+    if not Faults.Failed(Reply) then
+      Flush(Parent, Reply);
+    end if;
+
+    discard Os.Close(Parent);
+  end if;
+end procedure;
+
+@Rt.Routine
+function SameTarget(Original: Mem.Address; Current: Mem.Address): boolean;
+begin
+  return LinuxStat.Device(Original) = LinuxStat.Device(Current)
+    and LinuxStat.Inode(Original) = LinuxStat.Inode(Current)
+    and LinuxStat.Length(Original) = LinuxStat.Length(Current)
+    and LinuxStat.Mode(Original) = LinuxStat.Mode(Current)
+    and LinuxStat.User(Original) = LinuxStat.User(Current)
+    and LinuxStat.Group(Original) = LinuxStat.Group(Current)
+    and LinuxStat.Seconds(Original, cast 2 as uint64) = LinuxStat.Seconds(Current, cast 2 as uint64)
+    and LinuxStat.Nanoseconds(
+    Original,
+    cast 2 as uint64
+  ) = LinuxStat.Nanoseconds(Current, cast 2 as uint64);
+end function;
+
+@Rt.Routine
+function OpenTarget(Name: Mem.Address; Original: Mem.Address; Reply: Mem.Address): int32;
+begin
+  if LinuxStat.Link(Name, Original) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return cast -1 as int32;
+  end if;
+
+  if LinuxStat.Kind(Original) <> cast 32768 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return cast -1 as int32;
+  end if;
+  // O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY.
+  const Target: int32 := Os.Open(Name, cast 657665 as int32, cast 0 as uint32);
+  if Target < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return Target;
+  end if;
+
+  if LinuxStat.File(Target, Original) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  elsif LinuxStat.Kind(Original) <> cast 32768 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+  end if;
+
+  if not Faults.Failed(Reply) then
+    return Target;
+  end if;
+
+  discard Os.Close(Target);
+  return cast -1 as int32;
+end function;
+
+@Rt.Routine
+procedure WriteStage(
+  Name: Mem.Address;
+  Body: Mem.Address;
+  Reply: Mem.Address;
+  Target: int32;
+  Original: Mem.Address;
+  Durable: boolean
+);
+begin
+  const Staged: Mem.Address := StageName(Name, Reply);
+  if Staged = Mem.NullAddress then
+    return;
+  end if;
+  const File: int32 := MakeStage(Staged, cast 524288 as int32); // O_CLOEXEC.
+  if File < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    Mem.Free(Staged);
+    return;
+  end if;
+
+  const Bytes: Mem.Address := Mem.LoadAddress(Body, cast 0 as uint64);
+  const Count: uint64 := Mem.LoadU64(Body, Layout.HostSpanLength);
+  const Written: uint64 := Platform.WriteBytes(Os.FileAddress(File), Bytes, Count, Reply);
+  if not Faults.Failed(Reply) and Target >= cast 0 as int32 then
+    Permissions.Copy(File, Target, Original, Reply, true);
+  end if;
+
+  if Durable and not Faults.Failed(Reply) then
+    Flush(File, Reply);
+  end if;
+
+  if Target >= cast 0 as int32 and not Faults.Failed(Reply) then
+    const Current: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+    if LinuxStat.Link(Name, Current) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    elsif not SameTarget(Original, Current) then
+      Faults.Local(Reply, cast 11 as uint64);
+    end if;
+  end if;
+
+  Publish(File, Staged, Name, Reply, Target >= cast 0 as int32, Durable);
+  Mem.StoreU64(Reply, Layout.HostReplyPayload, Written);
+  Mem.Free(Staged);
+end procedure;
+
+// Write Body to a sibling stage and publish it at Path. Replace requires an existing regular file.
+// Durable syncs the contents and parent directory. Report the byte count or error in Reply.
+@Rt.Routine
+public procedure Write(
+  Path: Mem.Address;
+  Body: Mem.Address;
+  Reply: Mem.Address;
+  Replace: boolean;
+  Durable: boolean
+);
+begin
+  const Name: Mem.Address := Paths.Copy(Path, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+
+  if Replace then
+    const Original: Mem.Address := Mem.Allocate(LinuxStat.BufferSize());
+    if Original = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+    else
+      const Target: int32 := OpenTarget(Name, Original, Reply);
+      if Target >= cast 0 as int32 then
+        WriteStage(Name, Body, Reply, Target, Original, Durable);
+        discard Os.Close(Target);
+      end if;
+
+      Mem.Free(Original);
+    end if;
+  else
+    WriteStage(Name, Body, Reply, cast -1 as int32, Mem.NullAddress, Durable);
+  end if;
+
+  Mem.Free(Name);
+end procedure;
+
+@Rt.Routine
+procedure CopyStage(
+  File: int32;
+  Name: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Replace: boolean
+);
+begin
+  const Staged: Mem.Address := StageName(Name, Reply);
+  if Staged = Mem.NullAddress then
+    return;
+  end if;
+  const Output: int32 := MakeStage(Staged, cast 524288 as int32);
+  if Output < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  else
+    Platform.CopyBytes(Os.FileAddress(File), Os.FileAddress(Output), Reply, Cancel);
+    Publish(Output, Staged, Name, Reply, Replace, false);
+  end if;
+
+  Mem.Free(Staged);
+end procedure;
+
+// Copy a regular file from Source to Destination. Replace permits overwriting the destination.
+// Check Cancel between blocks. Report failures in Reply.
+@Rt.Routine
+public procedure Copy(
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Replace: boolean
+);
+begin
+  const From: Mem.Address := Paths.Copy(Source, Reply);
+  if From = Mem.NullAddress then
+    return;
+  end if;
+  const File: int32 := Os.Open(From, cast 657664 as int32, cast 0 as uint32);
+  if File < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Mem.Free(From);
+  if File < cast 0 as int32 then
+    return;
+  end if;
+
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if LinuxStat.File(File, Info) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  elsif LinuxStat.Kind(Info) <> cast 32768 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+  else
+    const Name: Mem.Address := Paths.Copy(Destination, Reply);
+    if Name <> Mem.NullAddress then
+      CopyStage(File, Name, Reply, Cancel, Replace);
+      Mem.Free(Name);
+    end if;
+  end if;
+
+  discard Os.Close(File);
+end procedure;
+
+@Rt.Routine
+procedure PublishPinnedNames(
+  Pin: int32;
+  From: int32;
+  Staged: Mem.Address;
+  TargetDir: int32;
+  Name: Mem.Address;
+  Original: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const Current: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  Flush(Pin, Reply);
+  if Faults.Failed(Reply) then
+    return;
+  end if;
+  const NoFollow: int32 := cast 256 as int32; // AT_SYMLINK_NOFOLLOW.
+  if LinuxStat.At(TargetDir, Name, Current, NoFollow) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  elsif not SameTarget(Original, Current) then
+    Faults.Local(Reply, cast 11 as uint64);
+  elsif LinuxStat.At(From, Staged, Current, NoFollow) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  elsif LinuxStat.Kind(Current) <> cast 32768 as uint64 or not LinuxStat.Matches(
+    Current,
+    Expected
+  )
+  then
+    Faults.Local(Reply, cast 0 as uint64);
+  elsif Os.RenameAt(From, Staged, TargetDir, Name) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  else
+    Mem.StoreU8(Reply, Layout.HostReplyPayload, cast 1 as uint8); // Keep the new name even if sync fails.
+    const FromCode: uint64 := Os.Sync(From);
+    const ToCode: uint64 := Os.Sync(TargetDir);
+    const Code: uint64 := if FromCode <> cast 0 as uint64 then
+      FromCode
+    else
+      ToCode
+    end if;
+    if Code <> cast 0 as uint64 then
+      Faults.Native(Reply, Code);
+    end if;
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure PublishPinned(
+  Pin: int32;
+  Staged: Mem.Address;
+  Name: Mem.Address;
+  Original: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const SourceLeaf: uint64 := Os.Leaf(Staged);
+  const From: int32 := Os.OpenParent(Staged, SourceLeaf);
+  if From < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+  const TargetLeaf: uint64 := Os.Leaf(Name);
+  const TargetDir: int32 := Os.OpenParent(Name, TargetLeaf);
+  if TargetDir < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  else
+    PublishPinnedNames(
+      Pin, From, Addressing.At(Staged, SourceLeaf), TargetDir, Addressing.At(Name, TargetLeaf),
+      Original, Expected, Reply
+    );
+    discard Os.Close(TargetDir);
+  end if;
+
+  discard Os.Close(From);
+end procedure;
+
+@Rt.Routine
+procedure ReplacePinned(
+  Pin: int32;
+  Staged: Mem.Address;
+  Name: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const Original: Mem.Address := Mem.Allocate(LinuxStat.BufferSize());
+  if Original = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Target: int32 := OpenTarget(Name, Original, Reply);
+  if Target >= cast 0 as int32 then
+    if LinuxStat.Matches(Original, Expected) then
+      Faults.Local(Reply, cast 5 as uint64);
+    else
+      Permissions.Copy(Pin, Target, Original, Reply, true);
+      if not Faults.Failed(Reply) then
+        PublishPinned(Pin, Staged, Name, Original, Expected, Reply);
+      end if;
+    end if;
+
+    discard Os.Close(Target);
+  end if;
+
+  Mem.Free(Original);
+end procedure;
+
+// Durably replace Destination with the pinned file at Source. Expected identifies the stage.
+// Reply records success of the rename even if a later sync fails.
+@Rt.Routine
+public procedure ReplaceTemporary(
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Pin: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const Staged: Mem.Address := Paths.Copy(Source, Reply);
+  if Staged = Mem.NullAddress then
+    return;
+  end if;
+  const Name: Mem.Address := Paths.Copy(Destination, Reply);
+  if Name <> Mem.NullAddress then
+    ReplacePinned(
+      cast Objects.ReadU32(Pin, cast 0 as uint64) as int32,
+      Staged,
+      Name,
+      Expected,
+      Reply
+    );
+    Mem.Free(Name);
+  end if;
+
+  Mem.Free(Staged);
+end procedure;
+
+end unit;
+

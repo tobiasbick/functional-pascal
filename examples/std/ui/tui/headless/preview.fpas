@@ -1,0 +1,61 @@
+// [Documentation](../../../README.md#ui)
+
+program HeadlessPreview;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Headless as Headless;
+uses Std.Ui.Tui.Views as Views;
+
+type View = Views.View of int64;
+
+type Transition = Mvu.Transition of (int64, int64, string);
+
+type Options = Headless.Options of (int64, string);
+
+function Update(Model: int64; Amount: int64): Transition;
+begin
+  return Transition(Model := Model + Amount);
+end function;
+
+function Screen(Model: int64; Size: Console.Dimensions): View;
+begin
+  return View.Button('add', 'Count: ' + Format.Int64(Model, Format.Radix.Decimal), 1, true);
+end function;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 24, Rows := 1);
+  var State: Headless.Session of (int64, int64, string) := Headless.Start(
+    0, Update, Screen, Size, Options()
+  ).Unwrap();
+
+  const Keys: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+  const Enter: Console.Event := Console.Event.KeyPressed(Console.Key.Enter, Keys);
+  if Headless.Send(var State, Enter) <> Mvu.Admission.Accepted then
+    panic('The session did not accept the key');
+  end if;
+
+  discard Headless.Step(var State).Unwrap();
+  const Frame: Frames.Frame of int64 := Headless.Snapshot(State).Picture;
+
+  case Frames.Line(Frame, 0) of
+    when Some(const Row: string):
+      Console.WriteLn(Row);
+    when None:
+      panic('Expected a rendered row');
+  end case;
+
+  Headless.Close(var State);
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

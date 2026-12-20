@@ -1,0 +1,253 @@
+// [Documentation](../../../../../../docs/pascal/std/io/fs/path.md)
+
+unit Std.Io.Fs.Path.Roots;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Utf8 as Utf8;
+
+// Parsed prefix of a lexical path.
+public type Root = record
+  // Drive or share name with forward slashes, or an empty string.
+  public Volume: string := '';
+  // True if parent components cannot cross the root.
+  public IsRooted: boolean := false;
+  // Byte index of the first component after the root.
+  public First: int64 := 0;
+  // True for Windows device paths that use backslashes on output.
+  public Verbatim: boolean := false;
+end record;
+
+// First byte to compare in a volume name and whether the name denotes a UNC share.
+type VolumeSpan = record
+  First: int64 := 0;
+  Unc: boolean := false;
+end record;
+
+// Decode the UTF-8 bytes from First up to but excluding Past in Bytes.
+public function Slice(Bytes: array of uint8; First: int64; Past: int64): string;
+requires (First >= 0) and (Past >= First) and (Past <= Bytes.Length());
+begin
+  return Utf8.DecodeSlice(Bytes, First, Past - First).Unwrap();
+end function;
+
+function ReplaceSeparator(
+  Bytes: array of uint8;
+  Past: int64;
+  Original: uint8;
+  Replacement: uint8
+): string;
+begin
+  var Volume: array of uint8 := Arrays.Slice(Bytes, 0, Past);
+  for Index: int64 := 0 to Past - 1 do
+    if Volume[Index] = Original then
+      Volume[Index] := Replacement;
+    end if;
+  end for;
+
+  return Utf8.Decode(Volume).Unwrap();
+end function;
+
+// Test Byte for a slash or, when Windows is true, a backslash.
+public function IsSeparator(Byte: uint8; Windows: boolean): boolean;
+begin
+  return (Byte = cast 47 as uint8) or (Windows and (Byte = cast 92 as uint8));
+end function;
+
+// Find the first separator in Bytes at or after Start under Windows or POSIX rules.
+// Return the byte count if no separator follows.
+public function NextSeparator(Bytes: array of uint8; Start: int64; Windows: boolean): int64;
+requires (Start >= 0) and (Start <= Bytes.Length());
+ensures (Stop: int64): (Stop >= Start) and (Stop <= Bytes.Length());
+begin
+  var Index: int64 := Start;
+  const Count: int64 := Bytes.Length();
+  while Index < Count do
+    const Byte: uint8 := Bytes[Index];
+    if (Byte = cast 47 as uint8) or (Windows and (Byte = cast 92 as uint8)) then
+      break;
+    end if;
+
+    Index := Index + 1;
+  end while;
+
+  return Index;
+end function;
+
+function LowerAscii(Byte: uint8): uint8;
+begin
+  return if (Byte >= cast 65 as uint8) and (Byte <= cast 90 as uint8) then
+    Byte + cast 32 as uint8
+  else
+    Byte
+  end if;
+end function;
+
+// Return whether Byte is an ASCII drive letter.
+public function IsDriveLetter(Byte: uint8): boolean;
+begin
+  const Lower: uint8 := LowerAscii(Byte);
+  return (Lower >= cast 97 as uint8) and (Lower <= cast 122 as uint8);
+end function;
+
+function ReadShare(Bytes: array of uint8; Start: int64; Verbatim: boolean): Root;
+begin
+  if Start >= Bytes.Length() then
+    return Root();
+  end if;
+
+  const HostEnd: int64 := NextSeparator(Bytes, Start, true);
+  if (HostEnd = Start) or (HostEnd + 1 >= Bytes.Length()) then
+    return Root();
+  end if;
+  const ShareEnd: int64 := NextSeparator(Bytes, HostEnd + 1, true);
+  if ShareEnd = HostEnd + 1 then
+    return Root();
+  end if;
+  const First: int64 := if ShareEnd < Bytes.Length() then
+    ShareEnd + 1
+  else
+    ShareEnd
+  end if;
+  return Root(
+    Volume := ReplaceSeparator(Bytes, ShareEnd, 92, 47),
+    IsRooted := true, First := First, Verbatim := Verbatim
+  );
+end function;
+
+function DevicePrefix(Bytes: array of uint8): boolean;
+begin
+  return (Bytes.Length() >= 4) and ((Bytes[2] = 63) or (Bytes[2] = 46))
+    and IsSeparator(Bytes[3], true);
+end function;
+
+function UncMarker(Bytes: array of uint8): boolean;
+begin
+  return (LowerAscii(Bytes[4]) = 117) and (LowerAscii(Bytes[5]) = 110)
+    and (LowerAscii(Bytes[6]) = 99);
+end function;
+
+// Parse the prefix in Bytes with Windows rules when Windows is true, or POSIX rules otherwise.
+public function ReadRoot(Bytes: array of uint8; Windows: boolean): Root;
+ensures (Prefix: Root): (Prefix.First >= 0) and (Prefix.First <= Bytes.Length());
+begin
+  const Count: int64 := Bytes.Length();
+  if Windows then
+    if (Count >= 2) and (Bytes[1] = cast 58 as uint8) and IsDriveLetter(Bytes[0]) then
+      const Drive: string := Slice(Bytes, 0, 2);
+      if (Count >= 3) and IsSeparator(Bytes[2], Windows) then
+        return Root(Volume := Drive, IsRooted := true, First := 3);
+      end if;
+
+      return Root(Volume := Drive, First := 2);
+    end if;
+
+    if (Count >= 3) and IsSeparator(Bytes[0], Windows) and IsSeparator(Bytes[1], Windows) then
+      if DevicePrefix(Bytes) then
+        const EndOfVolume: int64 := NextSeparator(Bytes, 4, Windows);
+        if EndOfVolume = 4 then
+          return Root();
+        end if;
+
+        if (EndOfVolume = 7) and UncMarker(Bytes) then
+          return ReadShare(Bytes, EndOfVolume + 1, true);
+        end if;
+        const First: int64 := if EndOfVolume < Count then
+          EndOfVolume + 1
+        else
+          EndOfVolume
+        end if;
+        return Root(
+          Volume := ReplaceSeparator(Bytes, EndOfVolume, 92, 47),
+          IsRooted := true, First := First, Verbatim := true
+        );
+      end if;
+      const Share: Root := ReadShare(Bytes, 2, false);
+      if Share.IsRooted then
+        return Share;
+      end if;
+    end if;
+  end if;
+
+  if (Count > 0) and IsSeparator(Bytes[0], Windows) then
+    return Root(IsRooted := true, First := 1);
+  end if;
+
+  return Root();
+end function;
+
+function MatchesPrefix(Bytes: array of uint8; Prefix: array of uint8): boolean;
+begin
+  if Bytes.Length() < Prefix.Length() then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Prefix.Length() - 1 do
+    if LowerAscii(Bytes[Index]) <> Prefix[Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function KeySpan(Bytes: array of uint8): VolumeSpan;
+begin
+  const Count: int64 := Bytes.Length();
+  if (Count > 8) and MatchesPrefix(Bytes, '//?/unc/'.ToUtf8Bytes()) then
+    return VolumeSpan(First := 8, Unc := true);
+  end if;
+
+  if (Count = 6) and MatchesPrefix(Bytes, '//?/'.ToUtf8Bytes())
+    and IsDriveLetter(Bytes[4]) and (Bytes[5] = cast 58 as uint8)
+  then
+    return VolumeSpan(First := 4);
+  end if;
+
+  if (Count >= 2) and (Bytes[0] = cast 47 as uint8) and (Bytes[1] = cast 47 as uint8) then
+    return VolumeSpan(First := 2, Unc := true);
+  end if;
+
+  return VolumeSpan();
+end function;
+
+// Compare Left and Right as volume names with ASCII case folding.
+public function SameVolume(Left: string; Right: string): boolean;
+begin
+  if Left = Right then
+    return true;
+  end if;
+  const LeftBytes: array of uint8 := Left.ToUtf8Bytes();
+  const RightBytes: array of uint8 := Right.ToUtf8Bytes();
+  const A: VolumeSpan := KeySpan(LeftBytes);
+  const B: VolumeSpan := KeySpan(RightBytes);
+  const Size: int64 := LeftBytes.Length() - A.First;
+  if (A.Unc <> B.Unc) or (Size <> RightBytes.Length() - B.First) then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Size - 1 do
+    if LowerAscii(LeftBytes[A.First + Index]) <> LowerAscii(RightBytes[B.First + Index]) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return the normalized spelling of Prefix.
+public function RootText(Prefix: Root): string;
+begin
+  if Prefix.Verbatim then
+    const Bytes: array of uint8 := Prefix.Volume.ToUtf8Bytes();
+    return ReplaceSeparator(Bytes, Bytes.Length(), 47, 92) + #92;
+  end if;
+
+  return if Prefix.IsRooted then
+    Prefix.Volume + '/'
+  else
+    Prefix.Volume
+  end if;
+end function;
+
+end unit;
+

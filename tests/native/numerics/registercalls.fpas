@@ -1,0 +1,31 @@
+// [Documentation](../../../docs/pascal/program-structure/native-layout.md#register-arguments)
+
+unit Tests.Native.Numerics.RegisterCalls;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Numerics.CallProfile as CallProfile;
+
+@Test.Fact
+procedure DirectAndIndirectCallsAgreeAcrossRegisterAndArrayEntries();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(), 'tests/native/numerics/ssa_register_calls.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'registers.exe');
+  Harness.Run(Work.Directory, 'registers.exe', ['deep'], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'registers.exe', ['reverse'], 0, 'ok'#10, []);
+
+  // Hooks disable tail jumps. Exercise the same calls at a bounded depth.
+  const Report: Json.JsonDocument := CallProfile.Run(Work.Directory, 'registers.exe');
+  Assert.Equal(14, CallProfile.Calls(Report, 'Four'));
+  Assert.Equal(12, CallProfile.Calls(Report, 'Six'));
+  Assert.Equal(6, CallProfile.Calls(Report, 'Keep'));
+end procedure;
+
+end unit;
+

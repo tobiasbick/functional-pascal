@@ -1,0 +1,75 @@
+// [Documentation](../../../../docs/pascal/std/ui/tui/frames.md#terminal-example)
+
+program TerminalLayout;
+
+uses Std.Console as Console;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Headless as Headless;
+uses Std.Ui.Tui.Host as Host;
+uses Std.Ui.Tui.Views as Views;
+
+type Message = enum
+  Toggle;
+  Reset;
+end enum;
+
+type View = Views.View of Message;
+
+type UpdateResult = Mvu.Transition of (boolean, Message, boolean);
+
+function Update(Active: boolean; Action: Message): UpdateResult;
+begin
+  return UpdateResult(Model := (Action = Message.Toggle) and not Active);
+end function;
+
+function Screen(Active: boolean; Viewport: Console.Dimensions): View;
+begin
+  const Panel: Tui.Style := Tui.Style(
+    Background := Some(Tui.Rgb(Red := 23, Green := 42, Blue := 56))
+  );
+  const Sidebar: View := View.Box(
+    View.Text('Workspace'#10'Layout'#10'界 e'#769, Tui.Style()),
+    Views.BoxOptions(Columns := Some(14), Padding := Views.Insets(Left := 1), Fill := Some(Panel))
+  );
+  const Main: View := View.Box(
+    View.Column(
+      [
+        View.Text(
+          if Active then
+            'Layout active'
+          else
+            'Layout ready'
+          end if, Tui.Style(Bold := Active)
+        ),
+        View.Row(
+          [
+            View.Button('toggle', 'Toggle', Message.Toggle, true),
+            View.Button('reset', 'Reset', Message.Reset, true)
+          ],
+          Views.Flow(Gap := 1)
+        )
+      ], Views.Flow()
+    ), Views.BoxOptions(Grow := 1)
+  );
+  const Body: View := if Viewport.Columns >= 40 then
+    View.Row([Sidebar, Main], Views.Flow(Gap := 2))
+  else
+    View.Column([Sidebar, Main], Views.Flow(Gap := 1))
+  end if;
+  return View.Column(
+    [
+      View.Text('Terminal layout', Tui.Style(Bold := true)),
+      Body,
+      View.Text('Tab focus | Enter activate | q quit', Tui.Style())
+    ], Views.Flow(Gap := 1, Align := Views.Alignment.Stretch)
+  );
+end function;
+
+begin
+  const Settings: Headless.Options of (boolean, boolean) := Headless.Options(CloseOnQ := true);
+  discard Host.Run(false, Update, Screen, Settings).Unwrap();
+end;
+
+end program;
+

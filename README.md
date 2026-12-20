@@ -1,0 +1,58 @@
+# Functional Pascal
+
+FPAS compiles Pascal programs to native executables for x86-64 Linux and Windows.
+The compiler and standard library are written in FPAS. A C11 compiler builds the first stage.
+
+> **⚠️ Disclaimer** — This is a small hobby project, entirely vibe-coded. I have no idea where it will end up.
+>
+> I started with a Rust bytecode VM. Builds took too long and used too much disk space.
+> I switched to the CLR for the tooling and the NuGet ecosystem.
+> In this third version, a C bootstrap compiler builds the first FPAS compiler, which then compiles itself.
+>
+> I kept the Rust and CLR versions in backup branches. I like this version.
+
+## Use a release archive
+
+Choose `fpas-win-x64.zip` for Windows or `fpas-linux-x64.tar.gz` for Linux and WSL with glibc.
+Extract the archive into an empty directory. Keep the compiler, libraries and guides together.
+Add the directory containing `fpas.exe` or `fpas` to your `PATH`.
+Run `fpas env` to check the target and SDK paths. Run `fpas doc --topics` for the offline guides.
+
+## Build from source
+
+Install CMake 3.20 or later and a C11 toolchain.
+On Windows, use MSVC. On Linux and WSL, install the [X11 and OpenSSL prerequisites](docs/pascal/program-structure/bootstrap.md).
+Run the command for your platform from the repository root.
+
+| Platform | Build and check the workspace | Read the language guide |
+| --- | --- | --- |
+| Linux or WSL | `sh ./verify quick` | `bin/fpas doc language` |
+| Windows PowerShell | `.\verify.cmd quick` | `.\bin\fpas.exe doc language` |
+
+After the build, add the repository's `bin/` directory to your `PATH`.
+
+See [Contributing](CONTRIBUTING.md) to work on FPAS or [Distribution](docs/pascal/program-structure/distribution.md) to build a release archive.
+
+## Write a program
+
+With `fpas` on your `PATH`, run these commands in a directory where `Hello` does not yet exist.
+
+```sh
+fpas init project Hello
+fpas run Hello/Hello.fpasproj
+```
+
+The command creates `Hello/Hello.fpasproj` and `Hello/main.fpas`.
+The program prints `Hello from FPAS`.
+To build a standalone executable from a single source file, follow [Hello world](docs/pascal/getting-started/hello-world.md).
+
+| Task | Start here |
+| --- | --- |
+| Learn the language | [Handbook](docs/pascal/README.md) · [Examples by task](docs/pascal/examples/README.md) |
+| Run examples and applications | [Standard library examples](examples/std/README.md) · [Applications](apps/README.md) |
+| Find a library routine | [Standard library](docs/pascal/std/README.md) · [Offline lookup](docs/pascal/program-structure/api-lookup.md) |
+| Write FPAS with an agent | [Agent reference](docs/pascal/agents/README.md) |
+| Work on the compiler | [Architecture](docs/architecture/README.md) · [Tests](docs/pascal/program-structure/compiler-tests.md) |
+| Check platform support | [Targets](docs/pascal/program-structure/native-targets.md) · [Limits](docs/limits.md) |
+
+[Documentation index](docs/README.md) · [BSD 3-Clause license](LICENSE.md) · [Third-party notices](third-party/README.md)

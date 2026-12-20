@@ -1,0 +1,46 @@
+// [Documentation](../../../../docs/pascal/std/time/calendar.md#source)
+
+unit Std.Time.Iso;
+
+uses Std.Text.Format as Format;
+
+// Read Count ASCII decimal digits at Start, or return -1 for invalid input.
+public function Digits(Value: string; Start: int64; Count: int64): int64;
+requires (Start >= 0) and (Count >= 1) and (Count <= 9);
+begin
+  if (Start > Value.Length()) or (Count > Value.Length() - Start) then
+    return -1;
+  end if;
+  var Answer: int64 := 0;
+  for Index: int64 := Start to Start + Count - 1 do
+    const Digit: int64 := (cast Value[Index] as int64) - 48;
+    if (Digit < 0) or (Digit > 9) then
+      return -1;
+    end if;
+
+    Answer := Answer * 10 + Digit;
+  end for;
+
+  return Answer;
+end function;
+
+const Padding: array of string := [
+  '', '0', '00', '000', '0000', '00000', '000000', '0000000', '00000000'
+];
+
+// Format nonnegative Value with at least Width decimal digits.
+public function Pad(Value: int64; Width: int64): string;
+requires (Value >= 0) and (Width >= 0) and (Width <= 9);
+ensures (Padded: string): Padded.Length() >= Width;
+begin
+  const Text: string := Format.Int64(Value, Format.Radix.Decimal);
+  const Zeros: int64 := Width - Text.Length();
+  if Zeros > 0 then
+    return Padding[Zeros] + Text;
+  end if;
+
+  return Text;
+end function;
+
+end unit;
+

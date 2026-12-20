@@ -1,0 +1,281 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-process.md#termination-requests)
+
+unit Native.Runtime.Termination.Platform;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Events as Events;
+uses Native.Runtime.Termination as Termination;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Tasks.Wakeup as Wakeup;
+uses Runtime.Layout as Layout;
+#endif
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+library CRT
+  windows 'ucrtbase.dll';
+end library;
+
+@Rt.Routine
+procedure Exit(Status: int32) external CRT name 'exit';
+
+@Rt.Routine
+function SetHandler(
+  Handler: Mem.Address;
+  Add: int32
+): int32 external Kernel32 name 'SetConsoleCtrlHandler';
+
+@Rt.Routine
+function CurrentThreadId(): uint32 external Kernel32 name 'GetCurrentThreadId';
+
+@Rt.Routine
+function OpenThread(
+  Access: uint32;
+  Inherit: int32;
+  ThreadId: uint32
+): Mem.Address external Kernel32 name 'OpenThread';
+
+@Rt.Routine
+function CancelIo(Thread: Mem.Address): int32 external Kernel32 name 'CancelSynchronousIo';
+
+@Rt.Routine
+procedure Sleep(Milliseconds: uint32) external Kernel32 name 'Sleep';
+
+@Rt.Routine
+function CurrentProcess(): Mem.Address external Kernel32 name 'GetCurrentProcess';
+
+@Rt.Routine
+function Terminate(
+  Process: Mem.Address;
+  Status: uint32
+): int32 external Kernel32 name 'TerminateProcess';
+
+@Rt.Routine
+function SetMode(Handle: Mem.Address; Mode: uint32): int32 external Kernel32 name 'SetConsoleMode';
+
+@Rt.Routine
+function WriteFile(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Written: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'WriteFile';
+
+// Return the cell that holds a handle to the main thread with THREAD_TERMINATE access.
+@Rt.Routine
+function MainThread(): Mem.Address;
+begin
+  return Mem.StaticStorage(8);
+end function;
+
+// Leave the alternate screen and restore the console modes that the open terminal session changed.
+@Rt.Routine
+procedure RestoreTerminal();
+begin
+  const Cells: Mem.Address := Termination.Terminal();
+  const Flags: uint8 := Mem.LoadU8(Cells, cast 0 as uint64);
+  if Flags = cast 0 as uint8 then
+    return;
+  end if;
+  const Modes: Mem.Address := Addressing.At(Cells, cast 8 as uint64);
+
+  if (Flags and cast 4 as uint8) <> cast 0 as uint8 then
+    const Finish: Mem.Address := Mem.Text(
+      #27'[0m'#27'[?1006l'#27'[?1003l'#27'[?7h'#27'[?25h'#27'[?1049l'
+    );
+    discard WriteFile(
+      Mem.LoadAddress(Modes, cast 8 as uint64),
+      Finish,
+      cast 39 as uint32,
+      Mem.Stack(8),
+      Mem.NullAddress
+    );
+  end if;
+
+  if (Flags and cast 1 as uint8) <> cast 0 as uint8 then
+    discard SetMode(
+      Mem.LoadAddress(Modes, cast 0 as uint64),
+      cast Objects.ReadU32(Modes, cast 16 as uint64) as uint32
+    );
+  end if;
+
+  if (Flags and cast 2 as uint8) <> cast 0 as uint8 then
+    discard SetMode(
+      Mem.LoadAddress(Modes, cast 8 as uint64),
+      cast Objects.ReadU32(Modes, cast 20 as uint64) as uint32
+    );
+  end if;
+end procedure;
+
+// Cancel blocking I/O on the main thread for up to 500 ms or until the root execution starts cleanup.
+@Rt.Routine
+procedure Interrupt();
+begin
+  const Thread: Mem.Address := Mem.LoadAddress(MainThread(), cast 0 as uint64);
+  if Thread = Mem.NullAddress then
+    return;
+  end if;
+  const Root: Mem.Address := RuntimeState.Root();
+
+  var Attempt: uint64 := cast 0 as uint64;
+  while (Attempt < cast 25 as uint64)
+    and (Mem.LoadU8(Root, Layout.ExecutionCancelled) = cast 0 as uint8)
+    and (Mem.LoadU8(Root, Layout.ExecutionFailed) = cast 0 as uint8) do
+    discard CancelIo(Thread);
+    Sleep(cast 20 as uint32);
+    Attempt := Attempt + cast 1 as uint64;
+  end while;
+end procedure;
+
+// Record a console control event on the handler thread. A repeated event restores the console and ends the process.
+@Rt.Routine
+function OnEvent(Kind: uint32): int32;
+begin
+  if Termination.Record(cast Kind as uint64) then
+    Wakeup.Notify();
+    Events.Signal();
+    if not Termination.Subscribed() then
+      Interrupt();
+    end if;
+
+    // The system ends the process when a close, logoff, or shutdown handler returns.
+    if Kind >= cast 2 as uint32 then
+      Sleep(cast $ffffffff as uint32);
+    end if;
+
+    return cast 1 as int32;
+  end if;
+
+  RestoreTerminal();
+  discard Terminate(CurrentProcess(), cast 3221225786 as uint32); // STATUS_CONTROL_C_EXIT.
+  return cast 1 as int32;
+end function;
+
+// Receive console control events and keep a main-thread handle to interrupt blocking I/O.
+@Rt.Routine
+public procedure Install();
+begin
+  const Thread: Mem.Address := OpenThread(cast 1 as uint32, cast 0 as int32, CurrentThreadId());
+  Mem.StoreAddress(MainThread(), cast 0 as uint64, Thread);
+  discard SetHandler(Mem.Callback(OnEvent), cast 1 as int32);
+end procedure;
+
+// End the process with STATUS_CONTROL_C_EXIT after cleanup for a termination request.
+@Rt.Routine
+public procedure Conclude();
+begin
+  if Termination.DefaultRequested() then
+    Exit(cast -1073741510 as int32);
+  end if;
+end procedure;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function SetAction(
+  Kind: int32;
+  Action: Mem.Address;
+  Previous: Mem.Address
+): int32 external LibC name 'sigaction';
+
+@Rt.Routine
+function Raise(Kind: int32): int32 external LibC name 'raise';
+
+@Rt.Routine
+function SetMode(File: int32; When: int32; Mode: Mem.Address): int32 external LibC name 'tcsetattr';
+
+@Rt.Routine
+function Write(File: int32; Data: Mem.Address; Count: uint64): int64 external LibC name 'write';
+
+// Leave the alternate screen and restore the saved terminal modes with async-signal-safe calls.
+@Rt.Routine
+procedure RestoreTerminal();
+begin
+  const Cells: Mem.Address := Termination.Terminal();
+  if Mem.LoadU8(Cells, cast 0 as uint64) = cast 0 as uint8 then
+    return;
+  end if;
+
+  const Finish: Mem.Address := Mem.Text(
+    #27'[0m'#27'[?1006l'#27'[?1003l'#27'[?7h'#27'[?25h'#27'[?1049l'
+  );
+  discard Write(cast 1 as int32, Finish, cast 39 as uint64);
+  discard SetMode(cast 0 as int32, cast 0 as int32, Addressing.At(Cells, cast 8 as uint64));
+end procedure;
+
+// Restore the default action for Kind and send Kind to the process.
+@Rt.Routine
+procedure Resend(Kind: int32);
+begin
+  const Action: Mem.Address := Mem.Stack(152);
+  Mem.Zero(Action, cast 152 as uint64);
+  discard SetAction(Kind, Action, Mem.NullAddress);
+  discard Raise(Kind);
+end procedure;
+
+// Record a termination signal. A repeated signal restores the terminal and ends the process.
+// Inside the handler the signal stays blocked, so the resent signal arrives after the handler returns.
+@Rt.Routine
+procedure OnSignal(Kind: int32);
+begin
+  if Termination.Record(cast Kind as uint64) then
+    Events.Signal();
+    return;
+  end if;
+
+  RestoreTerminal();
+  Resend(Kind);
+end procedure;
+
+// Catch Kind unless the process inherited SIG_IGN for it. Action supplies 152 bytes of scratch.
+@Rt.Routine
+procedure Catch(Kind: int32; Action: Mem.Address);
+begin
+  if SetAction(Kind, Mem.NullAddress, Action) <> cast 0 as int32 then
+    return;
+  end if;
+
+  if Mem.AddressBits(Mem.LoadAddress(Action, cast 0 as uint64)) = cast 1 as uint64 then
+    return;
+  end if;
+
+  Mem.Zero(Action, cast 152 as uint64);
+  Mem.StoreAddress(Action, cast 0 as uint64, Mem.Callback(OnSignal));
+  Mem.StoreU64(Action, cast 8 as uint64, cast $4003 as uint64); // Block SIGHUP, SIGINT, and SIGTERM.
+  // SA_ONSTACK without SA_RESTART lets a blocking call on the main thread return EINTR.
+  Mem.StoreU64(Action, cast 136 as uint64, cast $08000000 as uint64);
+  discard SetAction(Kind, Action, Mem.NullAddress);
+end procedure;
+
+// Catch SIGHUP, SIGINT, and SIGTERM.
+@Rt.Routine
+public procedure Install();
+begin
+  const Action: Mem.Address := Mem.Stack(152);
+  Catch(cast 1 as int32, Action);
+  Catch(cast 2 as int32, Action);
+  Catch(cast 15 as int32, Action);
+end procedure;
+
+// End the process with the first termination signal after cleanup.
+@Rt.Routine
+public procedure Conclude();
+begin
+  if Termination.DefaultRequested() then
+    Resend(cast Termination.First() as int32);
+  end if;
+end procedure;
+#endif
+
+end unit;
+

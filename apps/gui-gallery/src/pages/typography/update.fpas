@@ -1,0 +1,16 @@
+// [Documentation](../../../docs/text-and-display.md)
+
+unit Pages.Typography.Update;
+
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Pages.Typography.State as Local;
+
+// Select the swatch reported by the canvas.
+public function Update(Selected: Nav.Accent): Local.Model;
+begin
+  return Local.Model(Swatch := Selected);
+end function;
+
+end unit;
+

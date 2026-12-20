@@ -1,0 +1,469 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Tests.Fpas.Compiler.Unit.SsaBorrows;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.BorrowCheckElimination as BorrowChecks;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Verify as Verify;
+
+@Test.Fact
+procedure StripsSlotChecksOutsideActiveBorrowAndMarksProvenCallBorrows();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    Slots := [
+      Ssa.Slot(TypeId := W, Role := Op.RoleValue, Addressed := true),
+      Ssa.Slot(TypeId := W, Role := Op.RoleValue, Addressed := true)
+    ],
+    ValueTypes := [W, W, W, W, W, W, W, W, W],
+    ValueRoles := [
+      Op.RoleValue,
+      Op.RolePlace,
+      Op.RoleBorrow,
+      Op.RoleValue,
+      Op.RoleValue,
+      Op.RolePlace,
+      Op.RoleBorrow,
+      Op.RoleValue,
+      Op.RoleValue
+    ],
+    ValueTraced := [false, true, true, false, false, true, true, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.SlotStore,
+            Destination := -1,
+            Inputs := [0],
+            Aux0 := 0,
+            Aux1 := 1,
+            Pc := 1
+          ),
+          Ssa.Instruction(Kind := Op.LocalPlace, Destination := 1, Aux0 := 0, Pc := 2),
+          Ssa.Instruction(
+            Kind := Op.Borrow,
+            Destination := 2,
+            Inputs := [1],
+            Aux0 := 1,
+            Pc := 3
+          ),
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 3, Aux0 := 0, Aux1 := 1, Pc := 4),
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 4, Aux0 := 1, Aux1 := 1, Pc := 5),
+          Ssa.Instruction(Kind := Op.LocalPlace, Destination := 5, Aux0 := 1, Pc := 6),
+          Ssa.Instruction(
+            Kind := Op.Borrow,
+            Destination := 6,
+            Inputs := [5],
+            Aux0 := 1,
+            Pc := 7
+          ),
+          Ssa.Instruction(
+            Kind := Op.Call,
+            Destination := 7,
+            Inputs := [2, 6],
+            Aux0 := 1,
+            Pc := 8
+          ),
+          Ssa.Instruction(Kind := Op.EndBorrow, Destination := -1, Inputs := [6], Pc := 9),
+          Ssa.Instruction(Kind := Op.EndBorrow, Destination := -1, Inputs := [2], Pc := 10),
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 8, Aux0 := 0, Aux1 := 1, Pc := 11)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 8
+      )
+    ]
+  );
+
+  Assert.Equal('', Verify.Check(Graph));
+
+  const Out: Ssa.Graph := BorrowChecks.Optimize(Graph);
+  Assert.Equal('', Verify.Check(Out));
+
+  const Ops: array of Ssa.Instruction := Out.Blocks[0].Operations;
+  Assert.Equal(cast 0 as uint64, Ops[0].Aux1);
+  Assert.Equal(cast 1 as uint64, Ops[3].Aux1);
+  Assert.Equal(cast 0 as uint64, Ops[4].Aux1);
+  Assert.Equal(cast 3 as uint64, Ops[7].Bits);
+  Assert.Equal(cast 0 as uint64, Ops[10].Aux1);
+end procedure;
+
+@Test.Fact
+procedure KeepsChecksWhenChildReborrowIsActiveOrBorrowSurvivesOnOneBranch();
+begin
+  const B: uint64 := Op.TypeBoolean;
+  const W: uint64 := Op.TypeInt64;
+  const Ref: uint64 := Op.TypeString;
+  const ChildGraph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 0,
+    ResultType := W,
+    Slots := [Ssa.Slot(TypeId := Ref, Role := Op.RoleValue, Addressed := true, Traced := true)],
+    ValueTypes := [Ref, Ref, Ref, Ref, W],
+    ValueRoles := [Op.RolePlace, Op.RoleBorrow, Op.RolePlace, Op.RoleBorrow, Op.RoleValue],
+    ValueTraced := [true, true, true, true, false],
+    Blocks := [
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.LocalPlace, Destination := 0, Aux0 := 0, Pc := 1),
+          Ssa.Instruction(
+            Kind := Op.Borrow,
+            Destination := 1,
+            Inputs := [0],
+            Aux0 := 1,
+            Pc := 2
+          ),
+          Ssa.Instruction(
+            Kind := Op.FieldPlace,
+            Destination := 2,
+            Inputs := [1],
+            Aux0 := 0,
+            Pc := 3
+          ),
+          Ssa.Instruction(
+            Kind := Op.Borrow,
+            Destination := 3,
+            Inputs := [2],
+            Aux0 := 1,
+            Pc := 4
+          ),
+          Ssa.Instruction(
+            Kind := Op.Call,
+            Destination := 4,
+            Inputs := [1, 3],
+            Aux0 := 1,
+            Pc := 5
+          ),
+          Ssa.Instruction(Kind := Op.EndBorrow, Destination := -1, Inputs := [3], Pc := 6),
+          Ssa.Instruction(Kind := Op.EndBorrow, Destination := -1, Inputs := [1], Pc := 7)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 4
+      )
+    ]
+  );
+  const BranchGraph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [B],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    Slots := [Ssa.Slot(TypeId := W, Role := Op.RoleValue, Addressed := true)],
+    ValueTypes := [B, W, W, W],
+    ValueRoles := [Op.RoleValue, Op.RolePlace, Op.RoleBorrow, Op.RoleValue],
+    ValueTraced := [false, true, true, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Terminator := Op.TermBranch,
+        Operand := 0,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.LocalPlace, Destination := 1, Aux0 := 0, Pc := 1),
+          Ssa.Instruction(
+            Kind := Op.Borrow,
+            Destination := 2,
+            Inputs := [1],
+            Aux0 := 1,
+            Pc := 2
+          )
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 3, Aux0 := 0, Aux1 := 1, Pc := 3)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 3
+      )
+    ]
+  );
+
+  Assert.Equal('', Verify.Check(ChildGraph));
+  Assert.Equal('', Verify.Check(BranchGraph));
+
+  const ChildOut: Ssa.Graph := BorrowChecks.Optimize(ChildGraph);
+  const BranchOut: Ssa.Graph := BorrowChecks.Optimize(BranchGraph);
+  Assert.Equal('', Verify.Check(ChildOut));
+  Assert.Equal('', Verify.Check(BranchOut));
+
+  // Bit 0 (parent borrow) must keep its runtime check; bit 1 (child borrow) is proven.
+  Assert.Equal(cast 2 as uint64, ChildOut.Blocks[0].Operations[4].Bits);
+  // Slot 0 may still be borrowed along Block 1 -> Block 2, so Aux1 must stay 1.
+  Assert.Equal(cast 1 as uint64, BranchOut.Blocks[2].Operations[0].Aux1);
+end procedure;
+
+@Test.Fact
+procedure KeepsResourceBorrowCallCheckAndClearsSlotChecksWithoutPlaceBorrows();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Ref: uint64 := Op.TypeString;
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [Ref],
+    EntryRoles := [Op.RoleOwner],
+    EntrySlots := [-1],
+    ResultType := W,
+    Slots := [Ssa.Slot(TypeId := W, Role := Op.RoleValue, Addressed := true)],
+    ValueTypes := [Ref, Ref, W, W],
+    ValueRoles := [Op.RoleOwner, Op.RoleBorrow, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [true, true, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.Borrow,
+            Destination := 1,
+            Inputs := [0],
+            Aux0 := 2,
+            Pc := 1
+          ),
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 2, Aux0 := 0, Aux1 := 1, Pc := 2),
+          Ssa.Instruction(
+            Kind := Op.Call,
+            Destination := 3,
+            Inputs := [1],
+            Aux0 := 1,
+            Pc := 3
+          ),
+          Ssa.Instruction(Kind := Op.EndBorrow, Destination := -1, Inputs := [1], Pc := 4)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 2
+      )
+    ]
+  );
+
+  Assert.Equal('', Verify.Check(Graph));
+
+  const Out: Ssa.Graph := BorrowChecks.Optimize(Graph);
+  Assert.Equal('', Verify.Check(Out));
+
+  Assert.Equal(cast 0 as uint64, Out.Blocks[0].Operations[1].Aux1);
+  Assert.Equal(cast 0 as uint64, Out.Blocks[0].Operations[2].Bits);
+end procedure;
+
+@Test.Fact
+procedure GlobalRootsRespectActiveBorrowsAndTransitiveCalls();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Caller: Ssa.Graph := Ssa.Graph(
+    ResultType := W,
+    ValueTypes := [W, W, W, W, W, W, W],
+    ValueRoles := [
+      Op.RoleValue, Op.RolePlace, Op.RoleBorrow, Op.RoleValue,
+      Op.RoleValue, Op.RoleValue, Op.RoleValue
+    ],
+    ValueTraced := [false, true, true, false, false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.GlobalGet, Destination := 0),
+          Ssa.Instruction(Kind := Op.GlobalPlace, Destination := 1),
+          Ssa.Instruction(Kind := Op.Borrow, Destination := 2, Inputs := [1], Aux0 := 1),
+          Ssa.Instruction(Kind := Op.GlobalGet, Destination := 3),
+          Ssa.Instruction(Kind := Op.GlobalSet, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.GlobalGet, Destination := 4, Aux0 := 1),
+          Ssa.Instruction(Kind := Op.Call, Destination := 5, Aux0 := 1),
+          Ssa.Instruction(Kind := Op.EndBorrow, Inputs := [2]),
+          Ssa.Instruction(Kind := Op.GlobalSet, Inputs := [5]),
+          Ssa.Instruction(Kind := Op.GlobalGet, Destination := 6),
+          Ssa.Instruction(Kind := Op.Call, Aux0 := 3)
+        ], Terminator := Op.TermReturn, Operand := 6
+      )
+    ]
+  );
+  const Relay: Ssa.Graph := Ssa.Graph(
+    ResultType := W,
+    ValueTypes := [Op.TypeString, W],
+    ValueRoles := [Op.RoleValue, Op.RoleValue],
+    ValueTraced := [true, false],
+    Blocks := [
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeClosure, Destination := 0, Aux0 := 2),
+          Ssa.Instruction(Kind := Op.CallValue, Destination := 1, Inputs := [0])
+        ], Terminator := Op.TermReturn, Operand := 1
+      )
+    ]
+  );
+  const Reader: Ssa.Graph := Ssa.Graph(
+    ResultType := W,
+    ValueTypes := [W, W],
+    ValueRoles := [Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false],
+    Blocks := [
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.GlobalGet, Destination := 0),
+          Ssa.Instruction(Kind := Op.GlobalGet, Destination := 1, Aux0 := 1)
+        ], Terminator := Op.TermReturn, Operand := 0
+      )
+    ]
+  );
+  const Prog: Program.Module := Program.Module(
+    Globals := [
+      Program.Global(TypeId := W, Mutable := true), Program.Global(TypeId := W, Mutable := true)
+    ]
+  );
+  const Graphs: array of Ssa.Graph := [Caller, Relay, Reader, Reader];
+  for Graph: Ssa.Graph in Graphs do
+    Assert.Equal('', Verify.Check(Graph));
+  end for;
+
+  const Out: array of Ssa.Graph := BorrowChecks.OptimizeModule(Prog, Graphs, [0, 1, 2, 3], true);
+  const Ops: array of Ssa.Instruction := Out[0].Blocks[0].Operations;
+  Assert.Equal(cast 1 as uint64, Ops[0].Aux1);
+  Assert.Equal(cast 0 as uint64, Ops[3].Aux1);
+  Assert.Equal(cast 0 as uint64, Ops[4].Aux1);
+  Assert.Equal(cast 1 as uint64, Ops[5].Aux1);
+  Assert.Equal(cast 1 as uint64, Ops[8].Aux1);
+  Assert.Equal(cast 1 as uint64, Ops[9].Aux1);
+  Assert.Equal(cast 0 as uint64, Out[2].Blocks[0].Operations[0].Aux1);
+  Assert.Equal(cast 1 as uint64, Out[2].Blocks[0].Operations[1].Aux1);
+  Assert.Equal(cast 1 as uint64, Out[3].Blocks[0].Operations[0].Aux1);
+  Assert.Equal(cast 0 as uint64, BorrowChecks.Optimize(Reader).Blocks[0].Operations[0].Aux1);
+end procedure;
+
+@Test.Fact
+procedure ForwardedVarHandlesRespectReborrowsAndParameterModes();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1, EntryTypes := [W], EntryRoles := [Op.RoleBorrow], EntrySlots := [-1],
+    ResultType := W, ValueTypes := [W, W, W, W, W, W, W],
+    ValueRoles := [
+      Op.RoleBorrow, Op.RoleBorrow, Op.RolePlace, Op.RoleBorrow,
+      Op.RoleValue, Op.RoleValue, Op.RoleValue
+    ],
+    ValueTraced := [true, true, true, true, false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0], Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [0])]
+      ),
+      Ssa.Block(
+        Parameters := [1], Operations := [
+          Ssa.Instruction(Kind := Op.FieldPlace, Destination := 2, Inputs := [1]),
+          Ssa.Instruction(Kind := Op.Borrow, Destination := 3, Inputs := [2], Aux0 := 1),
+          Ssa.Instruction(Kind := Op.Call, Destination := 4, Inputs := [1, 3]),
+          Ssa.Instruction(Kind := Op.EndBorrow, Inputs := [3]),
+          Ssa.Instruction(Kind := Op.CallValue, Destination := 5, Inputs := [4, 1]),
+          Ssa.Instruction(Kind := Op.CallCPointer, Destination := 6, Inputs := [4, 1])
+        ], Terminator := Op.TermReturn, Operand := 6
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  var Prog: Program.Module := Program.Module(
+    Routines := [Program.Routine(Signature := Program.FirstDescriptor)],
+    Types := [Program.TypeDesc(Kind := Program.KindCallable, ParamModes := [1])]
+  );
+  const Out: Ssa.Graph := BorrowChecks.OptimizeModule(Prog, [Graph], [0], false)[0];
+  Assert.Equal('', Verify.Check(Out));
+  Assert.Equal(cast 2 as uint64, Out.Blocks[1].Operations[2].Bits);
+  Assert.Equal(cast 2 as uint64, Out.Blocks[1].Operations[4].Bits);
+  Assert.Equal(cast 2 as uint64, Out.Blocks[1].Operations[5].Bits);
+  Prog.Types[0].ParamModes := [2];
+  const Resource: Ssa.Graph := BorrowChecks.OptimizeModule(Prog, [Graph], [0], false)[0];
+  Assert.Equal(cast 0 as uint64, Resource.Blocks[1].Operations[4].Bits);
+  Assert.Equal(cast 0 as uint64, Resource.Blocks[1].Operations[5].Bits);
+end procedure;
+
+@Test.Fact
+procedure DifferentIncomingHandlesKeepTheCheck();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const B: uint64 := Op.TypeBoolean;
+  const Prog: Program.Module := Program.Module(
+    Routines := [Program.Routine(Signature := Program.FirstDescriptor)],
+    Types := [Program.TypeDesc(Kind := Program.KindCallable, ParamModes := [1, 1, 0])]
+  );
+  var Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 3, EntryTypes := [W, W, B],
+    EntryRoles := [Op.RoleBorrow, Op.RoleBorrow, Op.RoleValue], EntrySlots := [-1, -1, -1],
+    ResultType := W, ValueTypes := [W, W, B, W, W],
+    ValueRoles := [Op.RoleBorrow, Op.RoleBorrow, Op.RoleValue, Op.RoleBorrow, Op.RoleValue],
+    ValueTraced := [true, true, false, true, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Terminator := Op.TermBranch, Operand := 2,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [0]), Ssa.Edge(Target := 1, Arguments := [1])]
+      ),
+      Ssa.Block(
+        Parameters := [3], Operations := [
+          Ssa.Instruction(Kind := Op.Call, Destination := 4, Inputs := [3])
+        ], Terminator := Op.TermReturn, Operand := 4
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  const Mixed: Ssa.Graph := BorrowChecks.OptimizeModule(Prog, [Graph], [0], false)[0];
+  Assert.Equal(cast 0 as uint64, Mixed.Blocks[1].Operations[0].Bits);
+  Graph.Blocks[0].Edges[1].Arguments := [0];
+  const Same: Ssa.Graph := BorrowChecks.OptimizeModule(Prog, [Graph], [0], false)[0];
+  Assert.Equal(cast 1 as uint64, Same.Blocks[1].Operations[0].Bits);
+end procedure;
+
+@Test.Fact
+procedure GlobalRowsSpanMultipleWordsAfterLocalSlots();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Prog: Program.Module := Program.Module(
+    Globals := array.CreateFilled(65, Program.Global(TypeId := W, Mutable := true))
+  );
+  var Caller: Ssa.Graph := Ssa.Graph(
+    ResultType := W, Slots := [Ssa.Slot(TypeId := W)],
+    ValueTypes := array.CreateFilled(67, W),
+    ValueRoles := array.CreateFilled(65, Op.RolePlace) + [Op.RoleBorrow, Op.RoleValue],
+    ValueTraced := array.CreateFilled(66, true) + [false],
+    Blocks := [Ssa.Block(Terminator := Op.TermReturn, Operand := 66)]
+  );
+  Caller.Blocks[0].Operations := array.Generate(
+    65, function(I: int64): Ssa.Instruction begin
+      return Ssa.Instruction(Kind := Op.GlobalPlace, Destination := I, Aux0 := cast I as uint64);
+    end function
+  ) + [
+    Ssa.Instruction(Kind := Op.Borrow, Destination := 65, Inputs := [64], Aux0 := 1),
+    Ssa.Instruction(Kind := Op.Call, Destination := 66, Aux0 := 1),
+    Ssa.Instruction(Kind := Op.EndBorrow, Inputs := [65])
+  ];
+  const Reader: Ssa.Graph := Ssa.Graph(
+    ResultType := W, ValueTypes := [W, W], ValueRoles := [Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false], Blocks := [
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.GlobalGet, Destination := 0, Aux0 := 0),
+          Ssa.Instruction(Kind := Op.GlobalGet, Destination := 1, Aux0 := 64)
+        ], Terminator := Op.TermReturn, Operand := 1
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Caller));
+  Assert.Equal('', Verify.Check(Reader));
+  const Out: array of Ssa.Graph := BorrowChecks.OptimizeModule(
+    Prog,
+    [Caller, Reader],
+    [0, 1],
+    true
+  );
+  Assert.Equal(cast 1 as uint64, Out[1].Blocks[0].Operations[0].Aux1);
+  Assert.Equal(cast 0 as uint64, Out[1].Blocks[0].Operations[1].Aux1);
+end procedure;
+
+end unit;
+

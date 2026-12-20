@@ -1,0 +1,7 @@
+.build/
+.fpas-test-*/
+.temp-data/
+/tui-gallery
+/tui-gallery.exe
+/capture
+/capture.exe

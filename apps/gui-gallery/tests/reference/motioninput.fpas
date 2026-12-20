@@ -1,0 +1,104 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.MotionInput;
+
+uses Pages.Motion.State as MM;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+// Apply the requested Action to Ui at Tick.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Tick = 5 then
+    case Action of
+      when 'replay':
+        FramesUi.Window(Ui, 342.0, 435.0);
+      when 'light':
+        FramesUi.Window(Ui, 567.0, 668.0);
+      when 'dock':
+        FramesUi.Window(Ui, 519.0, 1042.0);
+      when 'files':
+        FramesUi.Window(Ui, 465.0, 1040.0);
+      when 'wifi':
+        FramesUi.Window(Ui, 354.0, 1254.0);
+      when 'hotspot':
+        FramesUi.Window(Ui, 495.0, 1241.0);
+      when 'focus':
+        FramesUi.Window(Ui, 340.0, 1354.0);
+      when 'share':
+        FramesUi.Window(Ui, 511.0, 1365.0);
+      when 'dark':
+        FramesUi.Window(Ui, 413.0, 1464.0);
+      when 'pause':
+        FramesUi.Window(Ui, 955.0, 1237.0);
+      when 'previous':
+        FramesUi.Window(Ui, 909.0, 1237.0);
+      when 'next':
+        FramesUi.Window(Ui, 1003.0, 1237.0);
+      when 'scrub':
+        FramesUi.Window(Ui, 781.0, 1290.0);
+      when 'wave':
+        FramesUi.Window(Ui, 802.0, 1430.0);
+      when 'keys':
+        FramesUi.Window(Ui, 802.0, 1430.0);
+      when 'tab':
+        FramesUi.Window(Ui, 899.0, 1571.0);
+      when 'arrow':
+        FramesUi.Window(Ui, 810.0, 1571.0);
+      else
+        null;
+    end case;
+  elsif not (Action in ['', 'light', 'dock', 'rotate']) then
+    if Tick = 8 then
+      Mouse(Ui, 0, true);
+    elsif (Tick = 11) and (Action = 'scrub') then
+      FramesUi.Window(Ui, 943.0, 1290.0);
+    elsif (Tick = 11) and (Action = 'wave') then
+      FramesUi.Window(Ui, 934.0, 1430.0);
+    elsif Tick = 14 then
+      Mouse(Ui, 0, false);
+    elsif (Action in ['keys', 'arrow']) and (Tick in [19, 20]) then
+      Key(Ui, 8, Tick = 19, 0);
+    end if;
+  end if;
+end procedure;
+
+// Check the committed motion state S for Action.
+public procedure Verify(Action: string; S: MM.State);
+begin
+  const Matches: boolean := case Action of
+    when 'replay': S.Replay = 1;
+    when 'wifi': not S.Enabled[0];
+    when 'hotspot': S.Enabled[1];
+    when 'focus': not S.Enabled[2];
+    when 'share': S.Enabled[3];
+    when 'dark': not S.Enabled[4];
+    when 'pause': not S.Playing;
+    when 'scrub': (S.Position > 180.0);
+    when 'wave': S.Progress > 0.75;
+    when 'keys': (S.Progress > 0.29) and (S.Progress < 0.35);
+    when 'tab', 'arrow': S.Tab = 2;
+    else S.Position > 77.0;
+  end case;
+  if not Matches then
+    panic('Unexpected motion result for ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,130 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program WideIntegers;
+
+uses Std.Process as Process;
+
+type WideId = distinct uint128;
+
+type SmallRange = int64 range -3..3;
+
+const Top: uint128 := $FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;
+const Bottom: int128 := -170141183460469231731687303715884105728;
+
+var Retained: uint128 := cast 1 as uint128 shl 100;
+
+procedure CheckUnsigned(Maximum: uint128; Shifted: uint128);
+begin
+  if (((Maximum div 2) * 2 + 1) <> Maximum) or ((Maximum mod 17) <> 0)
+    or ((Shifted shr 100) <> 1) or ((not Maximum) <> 0)
+    or ((Maximum xor Shifted) >= Maximum) or (cast (Maximum shr 64) as uint64 <> $FFFFFFFFFFFFFFFF)
+    or (((Maximum shr 64) + 1) <> (cast 1 as uint128 shl 64))
+  then
+    panic('native uint128 arithmetic');
+  end if;
+  const Values: array of uint128 := [Maximum, Shifted];
+  const Keys: dict of uint128 to int64 := [Maximum: 1, Shifted: 2];
+  if (Values <> [Top, Retained]) or (not (Retained in Values))
+    or (Keys[Retained] <> 2) or (cast cast 255 as uint8 as uint128 <> 255)
+    or (cast cast Maximum as WideId as uint128 <> Maximum) or (cast Shifted as WideId >=
+    cast Maximum as WideId)
+  then
+    panic('native uint128 value storage');
+  end if;
+end procedure;
+
+procedure CheckSigned(Minimum: int128; Negative: int128; Small: int8);
+begin
+  if (Minimum >= Negative) or ((Minimum mod -1) <> 0)
+    or ((Negative shr 120) <> 255) or (cast cast Small as int128 as int8 <> Small)
+    or ((Small + 1) <> -1) or ((not Small) <> 1) or ((-Negative) <> 1)
+  then
+    panic('native signed integer arithmetic');
+  end if;
+end procedure;
+
+procedure CheckWordBoundaries(Maximum: uint128; Minimum: int128);
+begin
+  const Word: uint128 := Maximum shr 64;
+  const Base: uint128 := Word + 1;
+  if (Base - 1 <> Word) or (Word * Word <> $FFFFFFFFFFFFFFFE0000000000000001)
+    or (Word * (Base + 1) <> Maximum) or ((Base + 1) * Word <> Maximum)
+    or (Minimum - Minimum <> 0) or (-1 - Minimum <> 170141183460469231731687303715884105727)
+    or (Minimum * 1 <> Minimum) or (Minimum * 0 <> 0)
+  then
+    panic('native wide carry, borrow or product');
+  end if;
+
+  const Divisors: array of uint128 := [1, $FFFFFFFF, $100000000, Word, Base, Base + 1, Maximum];
+  for Divisor: uint128 in Divisors do
+    const Quotient: uint128 := Maximum div Divisor;
+    const Rest: uint128 := Maximum mod Divisor;
+    if (Rest >= Divisor) or (Quotient * Divisor + Rest <> Maximum)
+      or ((Divisor - 1) div Divisor <> 0) or ((Divisor - 1) mod Divisor <> Divisor - 1)
+    then
+      panic('native wide quotient or remainder');
+    end if;
+  end for;
+end procedure;
+
+function AddOne(Value: uint128): uint128;
+begin
+  return Value + 1;
+end function;
+
+function IncrementSigned(Value: int128): int128;
+begin
+  return Value + 1;
+end function;
+
+function Narrow(Value: uint128): uint64;
+begin
+  return cast Value as uint64;
+end function;
+
+function Divide(Value: int128; Divisor: int128): int128;
+begin
+  return Value div Divisor;
+end function;
+
+function AddWithin(Value: SmallRange; Step: SmallRange): SmallRange;
+begin
+  return Value + Step;
+end function;
+
+begin
+  const Words: array of string := Process.Arguments();
+  if 'overflow' in Words then
+    discard AddOne(Top);
+  elsif 'signed-add-overflow' in Words then
+    discard IncrementSigned(170141183460469231731687303715884105727);
+  elsif 'unsigned-subtract' in Words then
+    discard Retained - Top;
+  elsif 'signed-subtract' in Words then
+    discard Divide(Bottom, 1) - 1;
+  elsif 'cross-product' in Words then
+    discard ((Retained shr 36) + 2) * $FFFFFFFFFFFFFFFF;
+  elsif 'high-product' in Words then
+    discard Retained * Retained;
+  elsif 'signed-product' in Words then
+    discard Divide(Bottom, 1) * -1;
+  elsif 'narrow' in Words then
+    discard Narrow(Retained);
+  elsif 'division' in Words then
+    discard Divide(Bottom, 0);
+  elsif 'signed-overflow' in Words then
+    discard Divide(Bottom, -1);
+  elsif 'range-overflow' in Words then
+    discard AddWithin(3, 1);
+  else
+    CheckUnsigned(Top, Retained);
+    CheckWordBoundaries(Top, Bottom);
+    CheckSigned(Bottom, -1, -2);
+    if AddWithin(-2, 1) <> -1 then
+      panic('native subrange arithmetic');
+    end if;
+  end if;
+end;
+
+end program;
+

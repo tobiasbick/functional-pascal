@@ -1,0 +1,23 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Diagnostics.JsonFields;
+
+uses Std.Text.Json as Json;
+
+// Find Name at object node Index. Return its node index or -1 when missing.
+public function Field(Document: Json.JsonDocument; Index: int64; Name: string): int64;
+begin
+  return case Json.Field(Document, Index, Name) of
+    when Some(const Found: int64): Found;
+    when None: -1;
+  end case;
+end function;
+
+// Serialize node Index of Document while preserving number spellings.
+public function Render(Document: Json.JsonDocument; Index: int64): string;
+begin
+  return Json.SerializeAt(Document, Index);
+end function;
+
+end unit;
+

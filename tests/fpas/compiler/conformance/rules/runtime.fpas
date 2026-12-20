@@ -1,0 +1,102 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#language-rules)
+
+unit Tests.Fpas.Compiler.Conformance.Rules.Runtime;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
+
+// Top-level scalar bindings use managed slots. Local constants and layout values are raw.
+@Test.Fact
+procedure RuntimeUsesLocalLayoutValues();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'raw.fpas',
+    'program Raw; uses Runtime as Rt; uses Runtime.Layout as Layout;'#10 +
+    '@Rt.Routine function Offset(): uint64; begin const Value: uint64 := Layout.ObjectHeader; return Value; end function;'#10 +
+    'begin discard Offset(); end; end program;'
+  );
+  Harness.Compile(Work.Directory, 'raw.fpas', 'raw.exe');
+  Harness.Run(Work.Directory, 'raw.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'const Offset: uint64 := 56; @Rt.Routine function K(): uint64; begin return Offset; end function;',
+  'null;',
+  'A runtime routine cannot access a global binding'
+)
+@Test.InlineData(
+  'var Offset: uint64 := 56; @Rt.Routine procedure K(); begin Offset := cast 8 as uint64; end procedure;',
+  'null;',
+  'A runtime routine cannot access a global binding'
+)
+@Test.InlineData(
+  '@Rt.Routine procedure K(var X: int64); begin null; end procedure;',
+  'null;',
+  'FP3086: A runtime routine requires value parameters'
+)
+@Test.InlineData(
+  '@Rt.Routine @Rt.Entry procedure K(); begin null; end procedure;',
+  'null;',
+  'Runtime.Entry requires an import name'
+)
+@Test.InlineData(
+  '@Rt.Routine procedure K(); begin Proc(); end procedure;',
+  'null;',
+  'A runtime routine cannot call an ordinary routine'
+)
+@Test.InlineData(
+  '@Rt.Routine procedure K(); begin discard Mem.Address; end procedure;',
+  'null;',
+  'A type name is not a value'
+)
+@Test.InlineData(
+  '@Rt.Routine procedure K(); begin discard Mem.NullAddress(); end procedure;',
+  'null;',
+  'Only callable values can be called'
+)
+@Test.InlineData(
+  '@Rt.Routine procedure K(); begin discard Mem.Text(''''); end procedure;',
+  'null;',
+  'Text needs a nonempty string literal without NUL'
+)
+@Test.InlineData(
+  '@Rt.Routine procedure K(); begin panic(''x''); end procedure;',
+  'null;',
+  'A runtime routine requires an untraced integer, boolean or address'
+)
+@Test.InlineData(
+  '@Rt.Routine procedure K(); begin parallel const A: int64 := 1; end parallel; end procedure;',
+  'null;',
+  'A runtime routine cannot use a managed operation'
+)
+@Test.InlineData(
+  '@Rt.Routine @Rt.Entry(''missing'') procedure K(); begin null; end procedure;',
+  'null;',
+  'Unknown runtime entry'
+)
+@Test.InlineData(
+  '@Rt.Routine @Rt.Entry(''raw_free'') procedure K(); begin null; end procedure;',
+  'null;',
+  'Runtime.Entry does not match the import signature'
+)
+@Test.InlineData(
+  '@Rt.Routine @Rt.Entry(''raw_free'') procedure K(B: Mem.Address); begin null; end procedure; @Rt.Routine @Rt.Entry(''raw_free'') procedure J(B: Mem.Address); begin null; end procedure;',
+  'null;',
+  'A runtime entry is bound more than once'
+)
+@Test.InlineData(
+  '@Rt.Routine procedure K(); begin discard Mem.Bindings(); end procedure;',
+  'K();',
+  'Runtime services require the bundled runtime image'
+)
+procedure RejectsRuntimeRoutine(Declarations: string; Statements: string; Message: string);
+begin
+  Sample.Reject(Declarations, Statements, Message);
+end procedure;
+
+end unit;
+

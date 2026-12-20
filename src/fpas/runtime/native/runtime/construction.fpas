@@ -1,0 +1,125 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Construction;
+
+uses Native.Runtime.Dictionaries as Dictionaries;
+uses Native.Runtime.Dictionaries.Storage as DictionaryStorage;
+uses Native.Runtime.Interning as Interning;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Owners as Owners;
+uses Native.Runtime.Scopes as Scopes;
+uses Native.Runtime.Values as Values;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Allocate(Kind: uint64; Count: uint64; Owned: boolean): Mem.Address;
+begin
+  if Kind = Layout.KindDict then
+    return DictionaryStorage.Allocate(Count, Owned);
+  end if;
+  const Extra: uint64 := if Owned then
+    Layout.OwnerSize
+  else
+    cast 0 as uint64
+  end if;
+  if Count > (cast 18446744073709551615 as uint64 - Extra) div Layout.WordSize then
+    Objects.Fail(cast 33 as uint64);
+  end if;
+  const ObjectAddress: Mem.Address := Objects.Allocate(
+    Kind,
+    Count,
+    Count * Layout.WordSize + Extra
+  );
+  if Owned then
+    Mem.StoreU8(ObjectAddress, Layout.ObjectOwned, cast 1 as uint8);
+  end if;
+
+  return ObjectAddress;
+end function;
+
+@Rt.Routine
+procedure Adopt(
+  Heap: Mem.Address;
+  ObjectAddress: Mem.Address;
+  Count: uint64;
+  Arguments: Mem.Address;
+  Displaced: uint64
+);
+begin
+  const State: Mem.Address := Owners.Owner(ObjectAddress);
+  Mem.StoreU64(State, Layout.OwnerFields, Mem.LoadU64(Arguments, cast 48 as uint64));
+  const Fields: Mem.Address := Mem.LoadAddress(Arguments, cast 16 as uint64);
+  var Field: uint64 := cast 0 as uint64;
+  while Field < Count do
+    if Owners.OwnsField(ObjectAddress, State, Field) then
+      const Offset: uint64 := Field * Layout.WordSize;
+      Owners.Detach(Objects.Get(Heap, Mem.LoadU64(Fields, Offset)));
+      Mem.StoreU64(Fields, Offset, cast 0 as uint64);
+    end if;
+
+    Field := Field + cast 1 as uint64;
+  end while;
+  const Frame: Mem.Address := Mem.LoadAddress(Arguments, cast 56 as uint64);
+  Owners.Attach(Frame, ObjectAddress);
+  if Displaced <> cast 0 as uint64 then
+    Mem.StoreU64(Frame, Layout.FrameDiscarded, Displaced);
+    Scopes.Discarded(Frame);
+  end if;
+end procedure;
+
+// Construct a managed aggregate from the rooted argument rows.
+@Rt.Routine
+public function Make(Heap: Mem.Address; Arguments: Mem.Address): uint64;
+begin
+  const Kind: uint64 := Mem.LoadU64(Arguments, cast 0 as uint64);
+  const Count: uint64 := Mem.LoadU64(Arguments, cast 8 as uint64);
+  const Shape: uint64 := Mem.LoadU64(Arguments, cast 40 as uint64);
+  const References: uint64 := Mem.LoadU64(Arguments, cast 24 as uint64);
+  const Routine: Mem.Address := Mem.LoadAddress(Arguments, cast 32 as uint64);
+  const Owned: boolean := (Shape and cast 4294967296 as uint64) <> cast 0 as uint64;
+  const Tag: uint64 := Shape and cast 4294967295 as uint64;
+  const Spans: Mem.Address := Mem.LoadAddress(Arguments, cast 64 as uint64);
+  if Count > cast 2305843009213693951 as uint64 then
+    Objects.Fail(cast 35 as uint64);
+  end if;
+
+  if (Spans <> Mem.NullAddress) and (Count = cast 0 as uint64) and not Owned and (References =
+    cast 0 as uint64)
+    and (Routine = Mem.NullAddress)
+    and ((Kind = Layout.KindVariant) or (Kind = Layout.KindArray) or (Kind =
+    Layout.KindReferenceArray))
+  then
+    return Interning.Empty(Spans, Kind, Tag);
+  end if;
+  const ResultObject: Mem.Address := Allocate(Kind, Count, Owned);
+  Objects.SetTag(ResultObject, Tag);
+  var Displaced: uint64 := cast 0 as uint64;
+  if Kind = Layout.KindDict then
+    Mem.StoreU64(ResultObject, Layout.ObjectReferences, References);
+    Displaced := Dictionaries.Build(
+      Heap,
+      ResultObject,
+      Mem.LoadAddress(Arguments, cast 16 as uint64),
+      Count
+    );
+    Mem.StoreAddress(ResultObject, Layout.ObjectRoutine, Routine);
+  else
+    Values.Initialize(
+      ResultObject,
+      Mem.LoadAddress(Arguments, cast 16 as uint64),
+      References,
+      Routine
+    );
+  end if;
+
+  if Owned then
+    Adopt(Heap, ResultObject, Count, Arguments, Displaced);
+  end if;
+
+  return Mem.AddressBits(ResultObject);
+end function;
+
+end unit;
+

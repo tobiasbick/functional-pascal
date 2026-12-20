@@ -1,0 +1,228 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-numerics.md#c-value-conversion)
+
+unit Native.Runtime.Foreign.Text;
+
+uses Native.Runtime.Abi.Raw as Raw;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as RawText;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure StoreU16(Base: Mem.Address; Offset: uint64; Value: uint64);
+begin
+  Mem.StoreU8(Base, Offset, cast (Value and cast 255 as uint64) as uint8);
+  Mem.StoreU8(
+    Base,
+    Offset + cast 1 as uint64,
+    cast ((Value shr cast 8 as uint64) and cast 255 as uint64) as uint8
+  );
+end procedure;
+
+@Rt.Routine
+function LoadU16(Base: Mem.Address; Offset: uint64): uint64;
+begin
+  return cast Mem.LoadU8(Base, Offset) as uint64
+    or (cast Mem.LoadU8(Base, Offset + cast 1 as uint64) as uint64 shl cast 8 as uint64);
+end function;
+
+@Rt.Routine
+procedure AppendUtf8Scalar(Buffer: Mem.Address; Scalar: uint64);
+begin
+  if Scalar < cast 128 as uint64 then
+    RawText.AppendByte(Buffer, cast Scalar as uint8);
+  elsif Scalar < cast 2048 as uint64 then
+    RawText.AppendByte(Buffer, cast (cast 192 as uint64 or (Scalar shr cast 6 as uint64)) as uint8);
+    RawText.AppendByte(
+      Buffer,
+      cast (cast 128 as uint64 or (Scalar and cast 63 as uint64)) as uint8
+    );
+  elsif Scalar < cast 65536 as uint64 then
+    RawText.AppendByte(
+      Buffer,
+      cast (cast 224 as uint64 or (Scalar shr cast 12 as uint64)) as uint8
+    );
+    RawText.AppendByte(
+      Buffer,
+      cast (cast 128 as uint64 or ((Scalar shr cast 6 as uint64) and cast 63 as uint64)) as uint8
+    );
+    RawText.AppendByte(
+      Buffer,
+      cast (cast 128 as uint64 or (Scalar and cast 63 as uint64)) as uint8
+    );
+  else
+    RawText.AppendByte(
+      Buffer,
+      cast (cast 240 as uint64 or (Scalar shr cast 18 as uint64)) as uint8
+    );
+    RawText.AppendByte(
+      Buffer,
+      cast (cast 128 as uint64 or ((Scalar shr cast 12 as uint64) and cast 63 as uint64)) as uint8
+    );
+    RawText.AppendByte(
+      Buffer,
+      cast (cast 128 as uint64 or ((Scalar shr cast 6 as uint64) and cast 63 as uint64)) as uint8
+    );
+    RawText.AppendByte(
+      Buffer,
+      cast (cast 128 as uint64 or (Scalar and cast 63 as uint64)) as uint8
+    );
+  end if;
+end procedure;
+
+// Encode Length bytes of valid UTF-8 without NUL at Bytes into a NUL-terminated UTF-16 buffer
+// allocated with fpn_c_allocate.
+@Rt.Routine
+public function EncodeUtf16(Bytes: Mem.Address; Length: uint64): Mem.Address;
+begin
+  var Units: uint64 := cast 0 as uint64;
+  var Pos: uint64 := cast 0 as uint64;
+  while Pos < Length do
+    const Lead: uint64 := cast Mem.LoadU8(Bytes, Pos) as uint64;
+    if Lead < cast 128 as uint64 then
+      Pos := Pos + cast 1 as uint64;
+      Units := Units + cast 1 as uint64;
+    elsif Lead < cast 224 as uint64 then
+      Pos := Pos + cast 2 as uint64;
+      Units := Units + cast 1 as uint64;
+    elsif Lead < cast 240 as uint64 then
+      Pos := Pos + cast 3 as uint64;
+      Units := Units + cast 1 as uint64;
+    else
+      Pos := Pos + cast 4 as uint64;
+      Units := Units + cast 2 as uint64;
+    end if;
+  end while;
+
+  const Wide: Mem.Address := Raw.fpn_c_allocate(
+    (Units + cast 1 as uint64) * cast 2 as uint64,
+    cast 2 as uint64
+  );
+  if Wide = Mem.NullAddress then
+    Objects.Fail(cast 41 as uint64);
+  end if;
+
+  var Out: uint64 := cast 0 as uint64;
+  Pos := cast 0 as uint64;
+  while Pos < Length do
+    const Lead: uint64 := cast Mem.LoadU8(Bytes, Pos) as uint64;
+    var Scalar: uint64 := Lead;
+    if Lead < cast 128 as uint64 then
+      Pos := Pos + cast 1 as uint64;
+    elsif Lead < cast 224 as uint64 then
+      const B1: uint64 := cast Mem.LoadU8(Bytes, Pos + cast 1 as uint64) as uint64;
+      Scalar := ((Lead and cast 31 as uint64) shl cast 6 as uint64) or (B1 and cast 63 as uint64);
+      Pos := Pos + cast 2 as uint64;
+    elsif Lead < cast 240 as uint64 then
+      const B1: uint64 := cast Mem.LoadU8(Bytes, Pos + cast 1 as uint64) as uint64;
+      const B2: uint64 := cast Mem.LoadU8(Bytes, Pos + cast 2 as uint64) as uint64;
+      Scalar := ((Lead and cast 15 as uint64) shl cast 12 as uint64)
+        or ((B1 and cast 63 as uint64) shl cast 6 as uint64)
+        or (B2 and cast 63 as uint64);
+      Pos := Pos + cast 3 as uint64;
+    else
+      const B1: uint64 := cast Mem.LoadU8(Bytes, Pos + cast 1 as uint64) as uint64;
+      const B2: uint64 := cast Mem.LoadU8(Bytes, Pos + cast 2 as uint64) as uint64;
+      const B3: uint64 := cast Mem.LoadU8(Bytes, Pos + cast 3 as uint64) as uint64;
+      Scalar := ((Lead and cast 7 as uint64) shl cast 18 as uint64)
+        or ((B1 and cast 63 as uint64) shl cast 12 as uint64)
+        or ((B2 and cast 63 as uint64) shl cast 6 as uint64)
+        or (B3 and cast 63 as uint64);
+      Pos := Pos + cast 4 as uint64;
+    end if;
+
+    if Scalar <= cast 65535 as uint64 then
+      StoreU16(Wide, Out, Scalar);
+      Out := Out + cast 2 as uint64;
+    else
+      const Adjusted: uint64 := Scalar - cast 65536 as uint64;
+      StoreU16(Wide, Out, cast 55296 as uint64 + (Adjusted shr cast 10 as uint64));
+      StoreU16(
+        Wide,
+        Out + cast 2 as uint64,
+        cast 56320 as uint64 + (Adjusted and cast 1023 as uint64)
+      );
+      Out := Out + cast 4 as uint64;
+    end if;
+  end while;
+
+  return Wide;
+end function;
+
+// Decode a NUL-terminated C wide string at Source into a managed UTF-8 string.
+// Windows decodes UTF-16 code units; Linux decodes 32-bit wchar_t Unicode scalars.
+@Rt.Routine
+public function DecodeWide(Source: Mem.Address): uint64;
+begin
+  if Source = Mem.NullAddress then
+    Objects.Fail(cast 50 as uint64);
+  end if;
+
+  const Buffer: Mem.Address := RawText.New();
+  if Buffer = Mem.NullAddress then
+    Objects.Fail(cast 41 as uint64);
+  end if;
+
+  var Offset: uint64 := cast 0 as uint64;
+#if target.os = 'windows'
+  while true do
+    const Unit: uint64 := LoadU16(Source, Offset);
+    if Unit = cast 0 as uint64 then
+      break;
+    end if;
+
+    Offset := Offset + cast 2 as uint64;
+    if (Unit >= cast 55296 as uint64) and (Unit <= cast 56319 as uint64) then
+      const Low: uint64 := LoadU16(Source, Offset);
+      if (Low < cast 56320 as uint64) or (Low > cast 57343 as uint64) then
+        RawText.Dispose(Buffer);
+        Objects.Fail(cast 51 as uint64);
+      end if;
+
+      Offset := Offset + cast 2 as uint64;
+      const Scalar: uint64 := cast 65536 as uint64 +
+        ((Unit - cast 55296 as uint64) shl cast 10 as uint64) +
+        (Low - cast 56320 as uint64);
+      AppendUtf8Scalar(Buffer, Scalar);
+    elsif (Unit >= cast 56320 as uint64) and (Unit <= cast 57343 as uint64) then
+      RawText.Dispose(Buffer);
+      Objects.Fail(cast 51 as uint64);
+    else
+      AppendUtf8Scalar(Buffer, Unit);
+    end if;
+  end while;
+#else
+  while true do
+    const Scalar: uint64 := Objects.ReadU32(Source, Offset);
+    if Scalar = cast 0 as uint64 then
+      break;
+    end if;
+
+    Offset := Offset + cast 4 as uint64;
+    if (Scalar > cast 1114111 as uint64)
+      or ((Scalar >= cast 55296 as uint64) and (Scalar <= cast 57343 as uint64))
+    then
+      RawText.Dispose(Buffer);
+      Objects.Fail(cast 51 as uint64);
+    end if;
+
+    AppendUtf8Scalar(Buffer, Scalar);
+  end while;
+#endif
+  if RawText.Failed(Buffer) then
+    RawText.Dispose(Buffer);
+    Objects.Fail(cast 41 as uint64);
+  end if;
+
+  const Result: uint64 := Mem.Service(
+    cast 4 as uint64,
+    Mem.AddressBits(RawText.Data(Buffer)),
+    RawText.Length(Buffer),
+    cast 0 as uint64
+  );
+  RawText.Dispose(Buffer);
+  return Result;
+end function;
+
+end unit;
+

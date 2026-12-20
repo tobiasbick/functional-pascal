@@ -1,0 +1,16 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Addressing;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Return the address Offset bytes after Base.
+@Rt.Routine
+public function At(Base: Mem.Address; Offset: uint64): Mem.Address;
+begin
+  return Mem.AddressFromBits(Mem.AddressBits(Base) + Offset);
+end function;
+
+end unit;
+

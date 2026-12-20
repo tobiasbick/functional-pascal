@@ -1,0 +1,493 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Scanner.Lexeme;
+
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Scanner.Characters as Characters;
+
+// Digits and flags from one numeric literal, with the byte offset after it.
+public type NumberScan = record
+  // Decimal digit text, without separators or a radix prefix.
+  public Digits: string := '';
+  // Base-10 exponent after the fractional digits are accounted for.
+  public Exponent: int64 := 0;
+  // True when the literal used hexadecimal digits.
+  public Hex: boolean := false;
+  // True when the literal contains a fraction or an exponent.
+  public Fraction: boolean := false;
+  // Byte offset of the first character after the literal.
+  public Past: int64;
+  // Diagnostic attached to a malformed literal.
+  public Failure: option of Diagnostics.Diagnostic := None;
+end record;
+
+// UTF-8 bytes of one text literal and the byte offset after its last piece.
+public type TextScan = record
+  // UTF-8 bytes of the decoded literal.
+  public Bytes: array of uint8 := [];
+  // True when the literal is one single-quoted string.
+  public SingleQuoted: boolean := false;
+  // Byte offset of the first character after the last adjacent piece.
+  public Past: int64;
+  // Diagnostic attached to a malformed literal.
+  public Failure: option of Diagnostics.Diagnostic := None;
+end record;
+
+function Issue(
+  Source: array of uint8;
+  Path: string;
+  At: int64;
+  Past: int64;
+  Message: string;
+  Code: string
+): option of Diagnostics.Diagnostic;
+begin
+  return Some(Diagnostics.AtRange(Path, Source, At, Past, Message, Code, 'lex'));
+end function;
+
+// Report a literal failure to the compiler when present.
+public procedure ReportFailure(Failure: option of Diagnostics.Diagnostic);
+begin
+  case Failure of
+    when Some(const Problem: Diagnostics.Diagnostic):
+      panic(Diagnostics.Report(Problem));
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Report whether Code is an ASCII digit.
+public function IsDigit(Code: int64): boolean;
+begin
+  return (Code >= 48) and (Code <= 57);
+end function;
+
+// Report whether Code can start an FPAS name.
+public function IsNameStart(Code: int64): boolean;
+begin
+  return ((Code >= 65) and (Code <= 90)) or ((Code >= 97) and (Code <= 122)) or (Code = 95);
+end function;
+
+// Return the digit value of Code in Base, or -1 when Code is not a digit of that base.
+public function DigitValue(Code: int64; Base: int64): int64;
+begin
+  if IsDigit(Code) then
+    return Code - 48;
+  end if;
+
+  if Base = 16 then
+    if (Code >= 65) and (Code <= 70) then
+      return Code - 55;
+    elsif (Code >= 97) and (Code <= 102) then
+      return Code - 87;
+    end if;
+  end if;
+
+  return -1;
+end function;
+
+function InvalidEncoding(
+  Path: string;
+  Source: array of uint8;
+  At: int64;
+  Width: int64
+): Diagnostics.Diagnostic;
+begin
+  return Diagnostics.AtRange(
+    Path,
+    Source,
+    At,
+    At + Width,
+    'Invalid UTF-8 source encoding',
+    Codes.InvalidUtf8,
+    'lex'
+  );
+end function;
+
+// Check Source from Path for valid UTF-8. Return whether directives or interpolation need a line scan,
+// or return the diagnostic for the first invalid sequence.
+public function Validate(
+  Source: array of uint8;
+  Path: string
+): result of (boolean, Diagnostics.Diagnostic);
+begin
+  const Size: int64 := Source.Length();
+  var At: int64 := 0;
+  var NeedsLineScan: boolean := false;
+  while At < Size do
+    const Lead: int64 := cast Source[At] as int64;
+    if Lead < 128 then
+      if (Lead = 36) and (At + 1 < Size) and (Source[At + 1] = 34) then
+        NeedsLineScan := true;
+      end if;
+
+      if (Lead = 35) and (At + 1 < Size) then
+        const Next: int64 := cast Source[At + 1] as int64;
+        if ((Next >= 65) and (Next <= 90)) or ((Next >= 97) and (Next <= 122)) or (Next = 95) then
+          NeedsLineScan := true;
+        end if;
+      end if;
+
+      At := At + 1;
+      continue;
+    end if;
+
+    var Width: int64 := 0;
+    var Minimum: int64 := 128;
+    var Maximum: int64 := 191;
+    if (Lead >= 194) and (Lead <= 223) then
+      Width := 2;
+    elsif (Lead >= 224) and (Lead <= 239) then
+      Width := 3;
+      if Lead = 224 then
+        Minimum := 160;
+      elsif Lead = 237 then
+        Maximum := 159;
+      end if;
+    elsif (Lead >= 240) and (Lead <= 244) then
+      Width := 4;
+      if Lead = 240 then
+        Minimum := 144;
+      elsif Lead = 244 then
+        Maximum := 143;
+      end if;
+    end if;
+
+    if (Width = 0) or (Width > Size - At) then
+      return Error(InvalidEncoding(Path, Source, At, 1));
+    end if;
+    const Second: int64 := cast Source[At + 1] as int64;
+    if (Second < Minimum) or (Second > Maximum) then
+      return Error(InvalidEncoding(Path, Source, At, Width));
+    end if;
+
+    for Offset: int64 := 2 to Width - 1 do
+      const Trail: int64 := cast Source[At + Offset] as int64;
+      if (Trail < 128) or (Trail > 191) then
+        return Error(InvalidEncoding(Path, Source, At, Width));
+      end if;
+    end for;
+
+    At := At + Width;
+  end while;
+
+  return Ok(NeedsLineScan);
+end function;
+
+// Skip blanks and line comments in Source from Start and return the next token offset.
+public function SkipBlanks(Source: array of uint8; Start: int64): int64;
+begin
+  const Size: int64 := Source.Length();
+  var At: int64 := Start;
+  if (At = 0) and (Size >= 3) and (Source[0] = 239) and (Source[1] = 187) and (Source[2] = 191) then
+    At := 3;
+  end if;
+
+  while At < Size do
+    const Code: int64 := cast Source[At] as int64;
+    if Code > 47 then
+      return At;
+    elsif (Code = 32) or (Code = 9) or (Code = 10) or (Code = 13) then
+      At := At + 1;
+    elsif (Code = 47) and (At + 1 < Size) and (Source[At + 1] = 47) then
+      At := At + 2;
+      while (At < Size) and (Source[At] <> 10) and (Source[At] <> 13) do
+        At := At + 1;
+      end while;
+    else
+      return At;
+    end if;
+  end while;
+
+  return At;
+end function;
+
+// Read one integer or fractional literal from Source at Start. TokenAt is the start of the token,
+// including a hexadecimal prefix. Base is 10 or 16. Path names the source in diagnostics.
+// Decode controls whether to construct the digit text.
+public function ScanNumber(
+  Source: array of uint8;
+  Path: string;
+  Start: int64;
+  Base: int64;
+  TokenAt: int64;
+  Decode: boolean
+): NumberScan;
+begin
+  const Size: int64 := Source.Length();
+  if (Start >= Size) or (DigitValue(cast Source[Start] as int64, Base) < 0) then
+    return NumberScan(
+      Past := Start,
+      Failure := Issue(
+        Source,
+        Path,
+        TokenAt,
+        Start,
+        'Expected hexadecimal digits after $',
+        Codes.InvalidLiteral
+      )
+    );
+  end if;
+  var At: int64 := Start;
+  var WholeLen: int64 := 0;
+  var Digits: string := '';
+  while At < Size do
+    const Code: int64 := cast Source[At] as int64;
+    if DigitValue(Code, Base) < 0 then
+      break;
+    end if;
+
+    WholeLen := WholeLen + 1;
+
+    At := At + 1;
+    if (At + 1 < Size) and (Source[At] = 95) and (DigitValue(
+      cast Source[At + 1] as int64,
+      Base
+    ) >= 0)
+    then
+      At := At + 1;
+    end if;
+  end while;
+
+  if Decode then
+    Digits := Characters.ReadDigits(Source, Start, At, WholeLen);
+  end if;
+
+  if (Base = 10) and (At + 1 < Size) and (Source[At] = 46) and IsDigit(
+    cast Source[At + 1] as int64
+  )
+  then
+    At := At + 1;
+    const FracStart: int64 := At;
+    var FracLen: int64 := 0;
+    while (At < Size) and IsDigit(cast Source[At] as int64) do
+      FracLen := FracLen + 1;
+      At := At + 1;
+      if (At + 1 < Size) and (Source[At] = 95) and IsDigit(cast Source[At + 1] as int64) then
+        At := At + 1;
+      end if;
+    end while;
+
+    if Decode then
+      Digits := Digits + Characters.ReadDigits(Source, FracStart, At, FracLen);
+    end if;
+
+    var ExpSign: int64 := 1;
+    var ExpMag: int64 := 0;
+    if (At < Size) and ((Source[At] = 69) or (Source[At] = 101)) then
+      At := At + 1;
+      if (At < Size) and ((Source[At] = 43) or (Source[At] = 45)) then
+        if Source[At] = 45 then
+          ExpSign := -1;
+        end if;
+
+        At := At + 1;
+      end if;
+
+      if (At >= Size) or not IsDigit(cast Source[At] as int64) then
+        return NumberScan(
+          Past := At,
+          Failure := Issue(
+            Source,
+            Path,
+            TokenAt,
+            At,
+            'Expected exponent digits',
+            Codes.InvalidLiteral
+          )
+        );
+      end if;
+
+      while (At < Size) and IsDigit(cast Source[At] as int64) do
+        if ExpMag < 1000000 then
+          ExpMag := ExpMag * 10 + (cast Source[At] as int64 - 48);
+        end if;
+
+        At := At + 1;
+        if (At + 1 < Size) and (Source[At] = 95) and IsDigit(cast Source[At + 1] as int64) then
+          At := At + 1;
+        end if;
+      end while;
+    end if;
+
+    return NumberScan(
+      Digits := Digits, Exponent := ExpSign * ExpMag - FracLen, Hex := false,
+      Fraction := true, Past := At
+    );
+  end if;
+
+  return NumberScan(
+    Digits := Digits,
+    Exponent := 0,
+    Hex := Base = 16,
+    Fraction := false,
+    Past := At
+  );
+end function;
+
+// Read one token from adjacent quoted strings and decimal character codes in Source at Start.
+// Path names the source in diagnostics. Decode controls whether to construct the UTF-8 bytes.
+public function ScanText(
+  Source: array of uint8;
+  Path: string;
+  Start: int64;
+  Decode: boolean
+): TextScan;
+begin
+  const Size: int64 := Source.Length();
+  var At: int64 := Start;
+  var Bytes: array of uint8 := [];
+  var Elements: int64 := 0;
+
+  while true do
+    Elements := Elements + 1;
+    const ElementStart: int64 := At;
+    At := At + 1;
+    if Source[ElementStart] = 39 then
+      var Open: boolean := true;
+      while Open do
+        const RunStart: int64 := At;
+        while (At < Size) and (Source[At] <> 39) do
+          At := At + 1;
+        end while;
+
+        if At >= Size then
+          return TextScan(
+            Past := At,
+            Failure := Issue(
+              Source,
+              Path,
+              ElementStart,
+              At,
+              'Unterminated string literal',
+              Codes.UnclosedString
+            )
+          );
+        end if;
+
+        if Decode and (At > RunStart) then
+          const Piece: array of uint8 := Arrays.Slice(Source, RunStart, At - RunStart);
+          Bytes := if Bytes.Length() = 0 then
+            Piece
+          else
+            Bytes + Piece
+          end if;
+        end if;
+
+        if (At + 1 < Size) and (Source[At + 1] = 39) then
+          if Decode then
+            Bytes := Bytes + [cast 39 as uint8];
+          end if;
+
+          At := At + 2;
+        else
+          At := At + 1;
+          Open := false;
+        end if;
+      end while;
+    else
+      if (At >= Size) or not IsDigit(cast Source[At] as int64) then
+        return TextScan(
+          Past := At,
+          Failure := Issue(
+            Source,
+            Path,
+            ElementStart,
+            At,
+            'Expected decimal digits after #',
+            Codes.InvalidLiteral
+          )
+        );
+      end if;
+      var Scalar: int64 := 0;
+      while (At < Size) and IsDigit(cast Source[At] as int64) do
+        Scalar := Scalar * 10 + (cast Source[At] as int64 - 48);
+        if Scalar > 1114111 then
+          return TextScan(
+            Past := At + 1,
+            Failure := Issue(
+              Source,
+              Path,
+              ElementStart,
+              At + 1,
+              'Character code out of range',
+              Codes.InvalidLiteral
+            )
+          );
+        end if;
+
+        At := At + 1;
+        if (At + 1 < Size) and (Source[At] = 95) and IsDigit(cast Source[At + 1] as int64) then
+          At := At + 1;
+        end if;
+      end while;
+
+      if (Scalar >= 55296) and (Scalar <= 57343) then
+        return TextScan(
+          Past := At,
+          Failure := Issue(
+            Source,
+            Path,
+            ElementStart,
+            At,
+            'Character code is not a Unicode scalar',
+            Codes.InvalidLiteral
+          )
+        );
+      end if;
+
+      if Decode then
+        const Encoded: array of uint8 := string.FromCodePoint(Scalar).ToUtf8Bytes();
+        Bytes := if Bytes.Length() = 0 then
+          Encoded
+        else
+          Bytes + Encoded
+        end if;
+      end if;
+    end if;
+
+    const Following: int64 := SkipBlanks(Source, At);
+    if (Following >= Size) or ((Source[Following] <> 39) and (Source[Following] <> 35)) then
+      return TextScan(
+        Bytes := Bytes, SingleQuoted := (Elements = 1) and (Source[Start] = 39),
+        Past := At
+      );
+    end if;
+
+    At := Following;
+  end while;
+end function;
+
+// Find the closing quote, line break or EOF of a single-line interpolated string.
+public function InterpolationEnd(Bytes: array of uint8; Start: int64): int64;
+begin
+  var At: int64 := Start + 2;
+  var Field: boolean := false;
+  var Quoted: boolean := false;
+  while (At < Bytes.Length()) and (Bytes[At] <> 10) and (Bytes[At] <> 13) do
+    const Ch: uint8 := Bytes[At];
+    if Field and (Ch = 39) then
+      Quoted := not Quoted;
+    elsif not Quoted and ((Ch = 34) or (Ch = 123)) then
+      if (At + 1 < Bytes.Length()) and (Bytes[At + 1] = Ch) then
+        At := At + 1;
+      elsif Ch = 34 then
+        break;
+      else
+        Field := true;
+      end if;
+    elsif not Quoted and (Ch = 125) then
+      Field := false;
+    end if;
+
+    At := At + 1;
+  end while;
+
+  return At;
+end function;
+
+end unit;
+

@@ -1,0 +1,228 @@
+// [Documentation](../../../README.md#selection)
+
+unit Pages.Selection.View;
+
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Selection as Controls;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Selection.State as Local;
+
+type View = Gui.View of Local.Message;
+
+function Section(Title: string; Hint: string): View;
+begin
+  var Items: array of View := [View.Heading(Title, 4)];
+  if Hint <> '' then
+    Items := Items + [
+      View.StyledText(
+        Hint,
+        Nav.TextStyle(Color := Layout.Color.Theme(Layout.ColorRole.TextSecondary))
+      )
+    ];
+  end if;
+
+  return View.Container(Layout.BoxOptions(Gap := 4.0, PadTop := 18.0), Items);
+end function;
+
+function Card(Gap: float32; Items: array of View): View;
+begin
+  return View.CardSurface(Layout.CardOptions(Gap := Gap), Items, None);
+end function;
+
+function Toggle(S: Local.State; Index: int64; Title: string; Help: string): View;
+begin
+  const Style: Controls.CheckStyle := Controls.CheckStyle(
+    Description := Help,
+    Disabled := Index = 2,
+    Switcher := Index >= 3
+  );
+  return View.CheckRow(
+    Title, Title, S.Checks[Index], Style, function(Value: boolean): Local.Message begin
+      return Local.Message.Check(Index, Value);
+    end function
+  );
+end function;
+
+function Toggles(S: Local.State): View;
+begin
+  const Column: Layout.BoxOptions := Layout.BoxOptions(Gap := 12.0);
+  const Checks: View := View.Container(
+    Column, [
+      Section('Checkbox', ''), Card(
+        14.0, [
+          Toggle(S, 0, 'Email notifications', 'Product news, at most once a month.'),
+          Toggle(S, 1, 'Marketing', 'Offers from our partners.'),
+          Toggle(S, 2, 'Disabled option', '')
+        ]
+      )
+    ]
+  );
+  const Switches: View := View.Container(
+    Column, [
+      Section('Switch', ''), Card(
+        14.0, [
+          Toggle(S, 3, 'Wi-Fi', ''), Toggle(S, 4, 'Bluetooth', ''),
+          Toggle(S, 5, 'Airplane mode', 'Turns off all radios.')
+        ]
+      )
+    ]
+  );
+  return View.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0),
+    [Checks, Switches]
+  );
+end function;
+
+function Frequency(Value: int32): Local.Message;
+begin
+  return Local.Message.Frequency(Value);
+end function;
+
+function Places(S: Local.State): View;
+begin
+  const Items: array of Controls.Choice := [
+    Controls.Choice(
+      Title := 'This computer',
+      Description := 'Saved next to the project. Nothing leaves the machine.',
+      Icon := Icons.Monitor
+    ),
+    Controls.Choice(
+      Title := 'Team server',
+      Description := 'Synced to your company server every few minutes.',
+      Icon := Icons.Server,
+      Badge := 'Default'
+    ),
+    Controls.Choice(
+      Title := 'Both',
+      Description := 'A local copy, uploaded to the server every night.',
+      Icon := Icons.Layers
+    )
+  ];
+  return View.RadioCards(
+    'places', Items, S.Place, function(Value: int32): Local.Message begin
+      return Local.Message.Location(Value);
+    end function
+  );
+end function;
+
+function Sliders(S: Local.State): View;
+begin
+  return Card(
+    20.0, [
+      View.ValueSlider(
+        'volume',
+        0.0,
+        100.0,
+        S.Volume,
+        Controls.SliderStyle(Label := 'Volume'),
+        function(Value: float64): Local.Message begin
+          return Local.Message.Volume(Value);
+        end function
+      ),
+      View.ValueSlider(
+        'brightness',
+        0.0,
+        100.0,
+        S.Brightness,
+        Controls.SliderStyle(Label := 'Brightness', Step := 10.0, Percent := true),
+        function(Value: float64): Local.Message begin
+          return Local.Message.Brightness(Value);
+        end function
+      ),
+      View.RangeSlider(
+        'price',
+        'Price range',
+        0.0,
+        100.0,
+        S.Price,
+        function(Value: Controls.Interval): Local.Message begin
+          return Local.Message.Price(Value);
+        end function
+      )
+    ]
+  );
+end function;
+
+function Chip(S: Local.State; Index: int64; Title: string): View;
+begin
+  return View.Chip(
+    'chip-' + Title, Title, S.Chips[Index], function(Value: boolean): Local.Message begin
+      return Local.Message.Chip(Index, Value);
+    end function
+  );
+end function;
+
+function Departments(S: Local.State): View;
+begin
+  const Names: array of string := [
+    'Design',
+    'Engineering',
+    'Marketing',
+    'Sales',
+    'Support',
+    'Finance'
+  ];
+  var Items: array of View := [];
+  for Index: int64 := 0 to Names.Length() - 1 do
+    Items := Items + [Chip(S, Index, Names[Index])];
+  end for;
+
+  return Card(
+    16.0, [
+      View.Container(Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 8.0, Wrap := true), Items),
+      View.Rating(
+        'rating', S.Stars, 5, function(Value: int32): Local.Message begin
+          return Local.Message.Rate(Value);
+        end function
+      )
+    ]
+  );
+end function;
+
+// Build the six CUI sections from the current values.
+public function Describe(S: Local.State): View;
+begin
+  return View.Group(
+    [
+      Toggles(S),
+      Section('Radio group', ''),
+      Card(
+        12.0, [
+          View.Radio(
+            'every',
+            'Every change',
+            S.Plan,
+            0,
+            'Save as you type. Uses the most disk.',
+            Frequency
+          ),
+          View.Radio(
+            'minutes',
+            'Every 5 minutes',
+            S.Plan,
+            1,
+            'A good balance for most projects.',
+            Frequency
+          ),
+          View.Radio(
+            'manual',
+            'Only when I save',
+            S.Plan,
+            2,
+            'Nothing is written until you press Ctrl S.',
+            Frequency
+          )
+        ]
+      ),
+      Section('Radio cards', 'For choices that need a sentence of explanation.'), Places(S),
+      Section('Sliders', 'Drag past either end: the track stretches like rubber.'), Sliders(S),
+      Section('Chips and rating', ''), Departments(S)
+    ]
+  );
+end function;
+
+end unit;
+

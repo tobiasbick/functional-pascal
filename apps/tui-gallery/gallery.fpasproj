@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "gallery",
+  "kind": "units",
+  "root": "src",
+  "namespaces": ["Gallery", "Shared"],
+  "exports": [
+    "Gallery.App.Keys",
+    "Gallery.App.State",
+    "Gallery.App.Update",
+    "Gallery.App.View",
+    "Gallery.Pages.DataGrid.State",
+    "Gallery.Pages.DataGrid.Update",
+    "Gallery.Pages.Dialogs.State",
+    "Gallery.Pages.Dialogs.Update",
+    "Gallery.Pages.Feedback.State",
+    "Gallery.Pages.Inputs.State",
+    "Gallery.Pages.Inputs.Update",
+    "Gallery.Pages.Selection.State",
+    "Gallery.Pages.Selection.Update",
+    "Gallery.Shared.Catalog",
+    "Shared.People"
+  ]
+}

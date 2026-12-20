@@ -1,0 +1,136 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.OutputPaths;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Test.Native as Bytes;
+uses Std.Text.Strings as S;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.Json as DiagnosticJson;
+
+// The virtual source path for input received on the standard input stream.
+public const Stdin: string := '<stdin>';
+
+// Render absolute filesystem paths, preserving stdin and expanding SDK paths from images.
+public function Absolute(Path: string): string;
+begin
+  if Path in ['', Stdin] then
+    return Path;
+  end if;
+  const Style: Paths.Style := Paths.NativeStyle();
+  if Paths.IsAbsolute(Path, Style) then
+    return if Style = Paths.Style.Windows then
+      Paths.Normalize(Path, Style)
+    else
+      Path
+    end if;
+  end if;
+
+  const Prefix: string := '<sdk>/std/';
+  const Data: array of uint8 := Path.ToUtf8Bytes();
+  if (Data.Length() > Prefix.Length())
+    and (Bytes.SliceBytes(Data, 0, Prefix.Length()) = Prefix.ToUtf8Bytes())
+  then
+    const Root: string := Analysis.StandardLibraryRoot();
+    if Root <> '' then
+      const Tail: string := Utf8.Decode(
+        Bytes.SliceBytes(Data, Prefix.Length(), Data.Length() - Prefix.Length())
+      ).Unwrap();
+      return Paths.Join(Root, Tail, Style);
+    end if;
+
+    return Path;
+  end if;
+
+  return case Paths.Absolute(Path) of
+    when Ok(const Full: string): Paths.Normalize(Full, Style);
+    when Error(_): Path;
+  end case;
+end function;
+
+// Render Place as an absolute source position for human output.
+public function Location(Place: Diagnostics.Location): string;
+begin
+  return Diagnostics.FormatLocation(
+    Place with
+      FilePath := Absolute(Place.FilePath);
+    end with
+  );
+end function;
+
+// Render Items as a JSON array of absolute paths.
+public function JsonArray(Items: array of string): string;
+begin
+  var Full: array of string := array.CreateFilled(Items.Length(), '');
+  for Index: int64 := 0 to Items.Length() - 1 do
+    Full[Index] := Absolute(Items[Index]);
+  end for;
+
+  return DiagnosticJson.JsonArray(Full);
+end function;
+
+// Validate a local write before opening the destination or creating parents.
+public function LocalTarget(Path: string): boolean;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  if (Path = '') or (#0 in Path) or ('..' in S.Split(S.Replace(Path, #92, '/'), '/')) then
+    return false;
+  end if;
+  const Root: result of (string, Fs.IoError) := Paths.Absolute('.');
+  const Full: result of (string, Fs.IoError) := Paths.Absolute(Path);
+  if (Root is Error(_)) or (Full is Error(_)) then
+    return false;
+  end if;
+  const Relative: option of string := Paths.RelativeTo(Root.Unwrap(), Full.Unwrap(), Style);
+  if Relative = None then
+    return false;
+  end if;
+  const Parts: array of string := S.Split(
+    if Style = Paths.Style.Windows then
+      S.Replace(Relative.Unwrap(), #92, '/')
+    else
+      Relative.Unwrap()
+    end if, '/'
+  );
+  var Folder: string := Root.Unwrap();
+  for I: int64 := 0 to Parts.Length() - 1 do
+    const PartName: string := Parts[I];
+    if (S.LowerAscii(PartName) in [
+      '.git',
+      '..',
+      '.',
+      ''
+    ]) or ((Style = Paths.Style.Windows) and ((':' in PartName) or S.EndsWith(
+      PartName,
+      '.'
+    ) or S.EndsWith(PartName, ' ')))
+    then
+      return false;
+    end if;
+
+    Folder := Paths.Join(Folder, PartName, Style);
+    case Fs.Stat(Folder) of
+      when Ok(const Info: Fs.EntryInfo):
+        if (I + 1 = Parts.Length()) then
+          return Info.Kind = Fs.EntryKind.RegularFile;
+        end if;
+
+        if Info.Kind <> Fs.EntryKind.Directory then
+          return false;
+        end if;
+      when Error(Fs.IoError.NotFound):
+        null;
+      when Error(_):
+        return false;
+    end case;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

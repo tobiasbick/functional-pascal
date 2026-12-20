@@ -1,0 +1,22 @@
+// [Documentation](../../../README.md#code)
+
+unit Pages.Code.Update;
+
+uses Std.Ui.Gui.Code as Code;
+
+uses Pages.Code.State as Local;
+
+// Apply Input to the current page Model.
+public function Update(Model: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := Model;
+  case Input of
+    when Local.Message.Inspect(const Index: int64, const Value: Code.Inspection):
+      Next.Documents[Index] := Value;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

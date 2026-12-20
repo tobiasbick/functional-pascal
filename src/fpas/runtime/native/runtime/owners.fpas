@@ -1,0 +1,125 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Owners;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Heap as Storage;
+uses Native.Runtime.State as RuntimeState;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the owner state at the end of an owned object.
+@Rt.Routine
+public function Owner(ObjectAddress: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(
+    ObjectAddress,
+    Mem.LoadU64(ObjectAddress, Layout.ObjectBytes) - Layout.OwnerSize
+  );
+end function;
+
+// Attach ObjectAddress to the independent owner list in Frame.
+@Rt.Entry('owner_attach')
+@Rt.Routine
+public procedure Attach(Frame: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  const State: Mem.Address := Owner(ObjectAddress);
+  const Head: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameOwners);
+  Mem.StoreAddress(State, Layout.OwnerOlder, Head);
+  if Head <> Mem.NullAddress then
+    Mem.StoreAddress(Owner(Head), Layout.OwnerLink, Addressing.At(State, Layout.OwnerOlder));
+  end if;
+
+  Mem.StoreAddress(State, Layout.OwnerLink, Addressing.At(Frame, Layout.FrameOwners));
+  Mem.StoreAddress(Frame, Layout.FrameOwners, ObjectAddress);
+end procedure;
+
+// Remove ObjectAddress from its current independent owner list.
+@Rt.Entry('owner_detach')
+@Rt.Routine
+public procedure Detach(ObjectAddress: Mem.Address);
+begin
+  const State: Mem.Address := Owner(ObjectAddress);
+  const Link: Mem.Address := Mem.LoadAddress(State, Layout.OwnerLink);
+  const Older: Mem.Address := Mem.LoadAddress(State, Layout.OwnerOlder);
+  Mem.StoreAddress(Link, cast 0 as uint64, Older);
+  if Older <> Mem.NullAddress then
+    Mem.StoreAddress(Owner(Older), Layout.OwnerLink, Link);
+  end if;
+
+  Mem.StoreAddress(State, Layout.OwnerLink, Mem.NullAddress);
+  Mem.StoreAddress(State, Layout.OwnerOlder, Mem.NullAddress);
+end procedure;
+
+// Root ObjectAddress on the release path of Frame and return its release routine.
+@Rt.Entry('owner_start_release')
+@Rt.Routine
+public function StartRelease(Frame: Mem.Address; ObjectAddress: Mem.Address): Mem.Address;
+begin
+  const State: Mem.Address := Owner(ObjectAddress);
+  Mem.StoreAddress(State, Layout.OwnerReleaseParent, Mem.LoadAddress(Frame, Layout.FrameReleasing));
+  Mem.StoreU64(State, Layout.OwnerReleaseFields, Mem.LoadU64(ObjectAddress, Layout.ObjectLength));
+  Mem.StoreAddress(Frame, Layout.FrameReleasing, ObjectAddress);
+  const ReleaseRoutine: Mem.Address := Mem.LoadAddress(ObjectAddress, Layout.ObjectRoutine);
+  Mem.StoreAddress(ObjectAddress, Layout.ObjectRoutine, Mem.NullAddress);
+  return ReleaseRoutine;
+end function;
+
+// Check the owner layout of Field in ObjectAddress using its state record.
+@Rt.Routine
+public function OwnsField(ObjectAddress: Mem.Address; State: Mem.Address; Field: uint64): boolean;
+begin
+  if Mem.LoadU8(ObjectAddress, Layout.ObjectOwned) = cast 0 as uint8 then
+    return false;
+  end if;
+  const Kind: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectKind) and cast 4294967295 as uint64;
+  if Kind = Layout.KindReferenceArray then
+    return true;
+  end if;
+
+  if Kind = Layout.KindDict then
+    return (Field and cast 1 as uint64) <> cast 0 as uint64;
+  end if;
+
+  return (Field < cast 64 as uint64) and ((Mem.LoadU64(
+    State,
+    Layout.OwnerFields
+  ) shr Field) and cast 1 as uint64) <> cast 0 as uint64;
+end function;
+
+// Return the next owner on the release path of Frame, or null when the path is empty.
+@Rt.Entry('owner_next_release')
+@Rt.Routine
+public function NextRelease(Frame: Mem.Address): Mem.Address;
+begin
+  var Current: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameReleasing);
+  while Current <> Mem.NullAddress do
+    const State: Mem.Address := Owner(Current);
+    const Remaining: uint64 := Mem.LoadU64(State, Layout.OwnerReleaseFields);
+    if Remaining = cast 0 as uint64 then
+      const Parent: Mem.Address := Mem.LoadAddress(State, Layout.OwnerReleaseParent);
+      Mem.StoreAddress(Frame, Layout.FrameReleasing, Parent);
+      Mem.StoreAddress(State, Layout.OwnerReleaseParent, Mem.NullAddress);
+      Mem.StoreU8(Current, Layout.ObjectOwned, cast 0 as uint8);
+      Current := Parent;
+    else
+      const Field: uint64 := Remaining - cast 1 as uint64;
+      Mem.StoreU64(State, Layout.OwnerReleaseFields, Field);
+      if OwnsField(Current, State, Field) then
+        const Offset: uint64 := Layout.ObjectFields + Field * Layout.WordSize;
+        const Child: Mem.Address := Mem.LoadAddress(Current, Offset);
+        if Child <> Mem.NullAddress then
+          Storage.Changing(RuntimeState.Heap(), Current);
+          Mem.StoreAddress(Current, Offset, Mem.NullAddress);
+          return Child;
+        end if;
+      end if;
+    end if;
+  end while;
+
+  return Mem.NullAddress;
+end function;
+
+end unit;
+

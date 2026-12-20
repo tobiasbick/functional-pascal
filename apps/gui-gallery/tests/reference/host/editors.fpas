@@ -1,0 +1,49 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Host.Editors;
+
+uses Std.Interop.C as C;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Memory
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+function Copy(
+  Address: cpointer of C.Char;
+  Text: string;
+  Size: C.Size
+): cpointer of C.Char external Memory name 'memcpy';
+
+// One editable UTF-8 buffer and the last frame in which it was used.
+public type Buffer = record
+  public Address: cpointer of C.Char;
+  public Capacity: int64;
+  public Seen: int64;
+  // The committed value associated with an inline draft.
+  public Original: option of string := None;
+end record;
+
+// Copy committed text for a live resize. Reserve at least Minimum bytes for fixed-size editors.
+public function Preview(Ui: Raw.Context; Value: string; Minimum: int64): option of Buffer;
+begin
+  const Bytes: int64 := Value.ToUtf8Bytes().Length();
+  const Capacity: int64 := if Minimum > Bytes + 1 then
+    Minimum
+  else
+    Bytes + 1
+  end if;
+  case Raw.FrameAlloc(Ui, C.ToSize(Capacity)) of
+    when None:
+      return None;
+    when Some(const Base: cpointer of C.Untyped):
+      const Address: cpointer of C.Char := C.Assume(Base);
+      discard Copy(Address, Value, C.ToSize(Bytes + 1));
+      return Some(Buffer(Address := Address, Capacity := Capacity, Seen := 0));
+  end case;
+end function;
+
+end unit;
+

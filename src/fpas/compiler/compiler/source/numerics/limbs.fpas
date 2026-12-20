@@ -1,0 +1,129 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#numerics)
+
+unit Compiler.Source.Numerics.Limbs;
+
+uses Compiler.Source.Numerics.Digits as TextDigits;
+
+// Radix of the four little-endian limbs used to represent 128-bit words.
+public const Base32: int64 := 4294967296;
+
+// Compare the four-limb magnitudes Left and Right. Return -1, 0, or 1 according to their
+// unsigned order.
+public function CompareLimbs4(Left: array of int64; Right: array of int64): int64;
+begin
+  for I: int64 := 3 downto 0 do
+    if Left[I] < Right[I] then
+      return -1;
+    elsif Left[I] > Right[I] then
+      return 1;
+    end if;
+  end for;
+
+  return 0;
+end function;
+
+// Return whether all four words in the little-endian Limbs array are zero.
+public function IsZeroLimbs4(Limbs: array of int64): boolean;
+begin
+  return (Limbs[0] = 0) and (Limbs[1] = 0) and (Limbs[2] = 0) and (Limbs[3] = 0);
+end function;
+
+// Return the incremented four-limb word Limbs, discarding any carry beyond bit 127.
+public function AddOneLimbs4(Limbs: array of int64): array of int64;
+begin
+  var Out: array of int64 := Limbs;
+  var Carry: int64 := 1;
+  for I: int64 := 0 to 3 do
+    const Sum: int64 := Out[I] + Carry;
+    Out[I] := Sum mod Base32;
+    Carry := Sum div Base32;
+  end for;
+
+  return Out;
+end function;
+
+// Return the two's-complement negation of Limbs modulo two to the power of 128.
+public function NegateLimbs4(Limbs: array of int64): array of int64;
+begin
+  var Out: array of int64 := [0, 0, 0, 0];
+  var Borrow: int64 := 0;
+  for I: int64 := 0 to 3 do
+    const Diff: int64 := 0 - Limbs[I] - Borrow;
+    if Diff < 0 then
+      Out[I] := Diff + Base32;
+      Borrow := 1;
+    else
+      Out[I] := Diff;
+      Borrow := 0;
+    end if;
+  end for;
+
+  return Out;
+end function;
+
+// Shift the four-limb word Limbs right by one bit and return the zero-extended result.
+public function ShiftRight1Limbs4(Limbs: array of int64): array of int64;
+begin
+  var Out: array of int64 := [0, 0, 0, 0];
+  var Carry: int64 := 0;
+  for I: int64 := 3 downto 0 do
+    const Value: int64 := Carry * Base32 + Limbs[I];
+    Out[I] := Value div 2;
+    Carry := Value mod 2;
+  end for;
+
+  return Out;
+end function;
+
+// Return Limbs with its previously clear Bit set. Bit is a zero-based index from 0 to 127.
+public function SetBitLimbs4(Limbs: array of int64; Bit: int64): array of int64;
+begin
+  var Out: array of int64 := Limbs;
+  const Word: int64 := Bit div 32;
+  const Offset: int64 := Bit mod 32;
+  Out[Word] := Out[Word] + TextDigits.Pow2(Offset);
+  return Out;
+end function;
+
+// Convert validated Digits in Base 10 or 16 to four little-endian limbs. Return None if the
+// unsigned magnitude exceeds 128 bits.
+public function ParseLimbs4(Digits: string; Base: int64): option of array of int64;
+begin
+  var Limbs: array of int64 := [0, 0, 0, 0];
+  for I: int64 := 0 to Digits.Length() - 1 do
+    var Carry: int64 := TextDigits.DigitOf(Digits[I]);
+    for J: int64 := 0 to 3 do
+      const Value: int64 := Limbs[J] * Base + Carry;
+      Limbs[J] := Value mod Base32;
+      Carry := Value div Base32;
+    end for;
+
+    if Carry <> 0 then
+      return None;
+    end if;
+  end for;
+
+  return Some(Limbs);
+end function;
+
+// Serialize the least significant ByteCount bytes of the four-limb word Limbs in little-endian
+// order. ByteCount is at most 16.
+public function LimbsToBytes(Limbs: array of int64; ByteCount: int64): array of uint8;
+begin
+  var Out: array of uint8 := [];
+  for I: int64 := 0 to ByteCount - 1 do
+    const Word: int64 := Limbs[I div 4];
+    const Shift: int64 := I mod 4;
+    var Shifted: int64 := Word;
+    for S: int64 := 1 to Shift do
+      Shifted := Shifted div 256;
+    end for;
+
+    Out := Out + [cast (Shifted mod 256) as uint8];
+  end for;
+
+  return Out;
+end function;
+
+end unit;
+

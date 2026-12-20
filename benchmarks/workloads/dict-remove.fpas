@@ -1,0 +1,37 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchDictRemove;
+
+uses Std.Collections.Dictionaries as Dictionaries;
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+begin
+  const Count: int64 := if '--quick' in Process.Arguments() then
+    128
+  else
+    2048
+  end if;
+  var Items: dict of int64 to int64 := [:];
+  for I: int64 := 0 to Count - 1 do
+    Items[I] := I + 1;
+  end for;
+
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    const Key: int64 := (I * 7919) mod Count;
+    Sum := Sum + Items[Key] * (I + 1);
+    if not Dictionaries.Remove(var Items, Key) then
+      panic('Missing dictionary key');
+    end if;
+  end for;
+
+  if Items.Length() <> 0 then
+    panic('Dictionary is not empty');
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

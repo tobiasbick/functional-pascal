@@ -1,0 +1,33 @@
+// [Documentation](../../../../docs/pascal/std/crypto/hash.md)
+
+unit Std.Crypto.Hash;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+
+// Failure to compute the digest of a byte array.
+public type HashError = error
+  Failed = 'Unable to compute the SHA-256 digest';
+end error;
+
+// Compute SHA-256 and return the 32 digest bytes in standard order.
+public function Sha256(Data: array of uint8): result of (array of uint8, HashError);
+begin
+  case Native.DigestBytes(Data) of
+    when Ok(const Digest: array of uint8):
+      return Ok(Arrays.Slice(Digest, 8, 32));
+    when Error(_):
+      return Error(HashError.Failed);
+  end case;
+end function;
+
+// Compute SHA-256 of a regular file in blocks and return the 32 digest bytes.
+public function Sha256File(Path: string): result of (array of uint8, Fs.IoError);
+begin
+  const Digest: array of uint8 := try Native.Digest(Path);
+  return Ok(Arrays.Slice(Digest, 8, 32));
+end function;
+
+end unit;
+

@@ -1,0 +1,69 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Layout.Native;
+
+uses Std.Ui.Gui.Layout as Layout;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+function Token(Role: Layout.ColorRole): uint8;
+begin
+  return case Role of
+    when Layout.ColorRole.Background: 1;
+    when Layout.ColorRole.Surface: 2;
+    when Layout.ColorRole.SurfaceRaised: 3;
+    when Layout.ColorRole.SurfaceMuted: 4;
+    when Layout.ColorRole.Foreground: 5;
+    when Layout.ColorRole.TextSecondary: 6;
+    when Layout.ColorRole.TextMuted: 7;
+    when Layout.ColorRole.Border: 8;
+    when Layout.ColorRole.BorderSubtle: 9;
+    when Layout.ColorRole.BorderStrong: 10;
+    when Layout.ColorRole.Accent: 11;
+    when Layout.ColorRole.AccentStrong: 12;
+    when Layout.ColorRole.AccentSubtle: 13;
+    when Layout.ColorRole.AccentForeground: 14;
+    when Layout.ColorRole.Success: 15;
+    when Layout.ColorRole.Warning: 16;
+    when Layout.ColorRole.Danger: 17;
+    when Layout.ColorRole.Info: 18;
+    when Layout.ColorRole.ControlOn: 19;
+    when Layout.ColorRole.ControlGlyph: 20;
+    when Layout.ColorRole.ControlTrack: 21;
+    when Layout.ColorRole.ControlTrackHover: 22;
+    when Layout.ColorRole.ControlThumb: 23;
+    when Layout.ColorRole.ControlThumbOn: 24;
+    when Layout.ColorRole.Hover: 25;
+    when Layout.ColorRole.Active: 26;
+    when Layout.ColorRole.Scrim: 27;
+    when Layout.ColorRole.FocusRing: 28;
+    when Layout.ColorRole.Series1: 29;
+    when Layout.ColorRole.Series2: 30;
+    when Layout.ColorRole.Series3: 31;
+    when Layout.ColorRole.Series4: 32;
+    when Layout.ColorRole.Series5: 33;
+    when Layout.ColorRole.Series6: 34;
+  end case;
+end function;
+
+// Encode Value as a native theme token or RGBA color.
+public function Color(Value: Layout.Color): Raw.Color;
+begin
+  return case Value of
+    when Layout.Color.Default: Raw.Color();
+    when Layout.Color.Rgba(const Red: uint8, const Green: uint8, const Blue: uint8, const Alpha: uint8): Raw.Color(
+      Red := Red,
+      Green := Green,
+      Blue := Blue,
+      Alpha := Alpha
+    );
+    when Layout.Color.Theme(const Role: Layout.ColorRole): Raw.Color(
+      Red := Token(Role),
+      Green := 197,
+      Blue := 29
+    );
+  end case;
+end function;
+
+end unit;
+

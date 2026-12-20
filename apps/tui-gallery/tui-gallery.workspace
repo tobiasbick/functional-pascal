@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "projects": [
+    "gallery.fpasproj",
+    "tui-gallery.fpasproj",
+    "tests/tui-gallery-tests.fpasproj"
+  ]
+}

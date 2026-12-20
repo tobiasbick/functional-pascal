@@ -1,0 +1,91 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-ownership.md#borrowed-reads)
+
+unit Compiler.Backend.X64.Frames.ReadHolds;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+
+// Follow a short projection through the arms of a tag test. The parent's hold must
+// outlive the last read on every path. Do not extend the lifetime of either name.
+function Covered(
+  Graph: Ssa.Graph;
+  Plan: Arc.Plan;
+  B: int64;
+  Start: int64;
+  Parent: int64;
+  Child: int64;
+  Budget: int64
+): boolean;
+begin
+  const Body: Ssa.Block := Graph.Blocks[B];
+  const Block: Arc.Block := Plan.Blocks[B];
+  for I: int64 := Start to Body.Operations.Length() - 1 do
+    const Step: Ssa.Instruction := Body.Operations[I];
+    if not (Step.Kind in [
+      Op.GetTag, Op.GetField, Op.GetIndex, Op.ProvenElementRead, Op.Length, Op.EnumOrdinal,
+      Op.ConstBits, Op.Compare, Op.BoolNot, Op.Add, Op.Sub, Op.Mul, Op.InMask
+    ])
+    then
+      return false;
+    end if;
+    const Ends: array of int64 := Block.Operations[I].Ends;
+    if Child in Ends then
+      return true;
+    elsif Parent in Ends then
+      return false;
+    end if;
+  end for;
+
+  if (Budget = 0) or Body.Backward or (Body.Edges.Length() = 0)
+    or (Body.Operand = Child) or (Parent in Block.ExitSite.Ends)
+  then
+    return false;
+  end if;
+
+  for E: int64 := 0 to Body.Edges.Length() - 1 do
+    const Edge: Ssa.Edge := Body.Edges[E];
+    if Child in Edge.Arguments then
+      return false;
+    elsif Child in Block.Edges[E].Ends then
+      continue;
+    elsif (Parent in Edge.Arguments) or (Parent in Block.Edges[E].Ends)
+      or not Covered(Graph, Plan, Edge.Target, 0, Parent, Child, Budget - 1)
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Remove local holds from Direct for read-only projections in Graph. Plan supplies
+// the verified last uses. Keep all transfers, calls, mutations and loop edges counted.
+public procedure Borrow(Graph: Ssa.Graph; Plan: Arc.Plan; var Direct: array of boolean);
+requires Direct.Length() = Graph.ValueTypes.Length();
+ensures Direct.Length() = Graph.ValueTypes.Length();
+begin
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Steps: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    for I: int64 := 0 to Steps.Length() - 1 do
+      const Step: Ssa.Instruction := Steps[I];
+      const D: int64 := Step.Destination;
+      if (D < 0) or not Direct[D] or not (Step.Kind in [
+        Op.GetIndex, Op.ProvenElementRead, Op.GetField
+      ])
+      then
+        continue;
+      end if;
+      const Parent: int64 := Step.Inputs[0];
+      const Ends: array of int64 := Plan.Blocks[B].Operations[I].Ends;
+      if Direct[Parent] and ((D in Ends) or (not (Parent in Ends)
+        and Covered(Graph, Plan, B, I + 1, Parent, D, 3)))
+      then
+        Direct[D] := false;
+      end if;
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

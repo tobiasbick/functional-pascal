@@ -1,0 +1,244 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/browsing.md#source)
+
+unit Compiler.Cli.Commands.Browse.Search;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Text.Json as Json;
+uses Std.Text.Regex as Regex;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Browse.Report as Report;
+uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.LineIndex as Lines;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+
+// A compiled line search with an optional source category.
+public type Request = record
+  // UTF-8 literal pattern for fast file rejection.
+  public Literal: array of uint8;
+  // Minimum safe skip by trailing byte.
+  public Skip: array of int64;
+  // Compiled expression if requested.
+  public Expression: option of Regex.Pattern := None;
+  // Empty, comment, string, or parameter.
+  public Kind: string;
+  // Number of adjacent lines to include.
+  public Context: int64;
+end record;
+
+// Compile Needle once for all files using Regular, Kind and Context.
+public function Prepare(
+  Needle: string;
+  Regular: boolean;
+  Kind: string;
+  Context: int64
+): result of (Request, string);
+begin
+  if (Needle = '') or (#10 in Needle) or (#13 in Needle) then
+    return Error('Supply nonempty search text on one line.');
+  end if;
+  const Data: array of uint8 := Needle.ToUtf8Bytes();
+  var Shift: array of int64 := array.CreateFilled(256, Data.Length());
+  for I: int64 := 0 to Data.Length() - 2 do
+    Shift[cast Data[I] as int64] := Data.Length() - 1 - I;
+  end for;
+  var Query: Request := Request(Literal := Data, Skip := Shift, Kind := Kind, Context := Context);
+  if Regular then
+    case Regex.Compile(Needle) of
+      when Error(_):
+        return Error('Invalid regular expression: ' + Needle);
+      when Ok(const Compiled: Regex.Pattern):
+        Query.Expression := Some(Compiled);
+    end case;
+  end if;
+
+  return Ok(Query);
+end function;
+
+function Locate(Bytes: array of uint8; Query: Request; First: int64; Past: int64): int64;
+begin
+  const Size: int64 := Query.Literal.Length();
+  var At: int64 := First;
+  while At <= Past - Size do
+    var I: int64 := Size - 1;
+    while (I >= 0) and (Bytes[At + I] = Query.Literal[I]) do
+      I := I - 1;
+    end while;
+
+    if I < 0 then
+      return At;
+    end if;
+
+    At := At + Query.Skip[cast Bytes[At + Size - 1] as int64];
+  end while;
+
+  return -1;
+end function;
+
+// Return whether Bytes can match Query before decoding or parsing the file.
+public function Candidate(Bytes: array of uint8; Query: Request): boolean;
+begin
+  return (Query.Expression <> None) or (Locate(Bytes, Query, 0, Bytes.Length()) >= 0);
+end function;
+
+function Regions(Path: string; Bytes: array of uint8; Kind: string): array of Nodes.Span;
+begin
+  if Kind = '' then
+    return [Nodes.Span(StartByte := 0, EndByte := Bytes.Length())];
+  end if;
+  const Doc: Directives.Document := Directives.Read(Path, Bytes);
+  var Spans: List.Buffer of Nodes.Span := List.Empty();
+  if Kind = 'parameter' then
+    const File: Pool.SyntaxFile := Parser.ParseFile(Doc);
+    for Id: int64 := 0 to File.Tree.Count - 1 do
+      const Node: Nodes.Node := Pool.Read(File.Tree, Id);
+      if (Node.Tag = Nodes.Kind.Parameter) and (Node.NameStart >= 0) and (Node.NamePast >
+        Node.NameStart)
+      then
+        List.Append(var Spans, Nodes.Span(StartByte := Node.NameStart, EndByte := Node.NamePast));
+      end if;
+    end for;
+  else
+    var At: int64 := 0;
+    while At < Bytes.Length() do
+      const Token: Tokens.Token := Tokens.Read(Doc, At);
+      if Kind = 'comment' then
+        while At < Token.At do
+          if Doc.Tokens[At] = 47 then
+            const Past: int64 := Text.LinePast(Bytes, At);
+            List.Append(var Spans, Nodes.Span(StartByte := At, EndByte := Past));
+            At := Past;
+          else
+            At := At + 1;
+          end if;
+        end while;
+      elsif Token.Tag = Tokens.Kind.Text then
+        List.Append(var Spans, Nodes.Span(StartByte := Token.At, EndByte := Token.Past));
+      end if;
+
+      if Token.Past <= At then
+        break;
+      end if;
+
+      At := Token.Past;
+    end while;
+  end if;
+
+  return List.Finish(Spans);
+end function;
+
+procedure Emit(
+  Path: string;
+  Bytes: array of uint8;
+  Offset: int64;
+  Context: int64;
+  var Previous: int64;
+  var Out: Report.Output
+);
+begin
+  const Where: Diag.Location := Lines.PositionAt(Path, Bytes, Offset);
+  if Previous = Where.Line then
+    return;
+  end if;
+
+  Previous := Where.Line;
+  if not Report.Wanted(Out) then
+    Out.Total := Out.Total + 1;
+    return;
+  end if;
+  const Number: string := Diag.FormatDecimal(Where.Line);
+  const Column: string := Diag.FormatDecimal(Where.Column);
+  const Row: string := Text.Decode(
+    Bytes,
+    Text.LineStart(Bytes, Offset),
+    Text.LinePast(Bytes, Offset)
+  );
+  var Plain: string := Path + ':' + Number + ':' + Column + ': ' + Row;
+  var Nearby: array of string := [];
+  if Context > 0 then
+    var Rows: array of string := [];
+    for N: int64 := Where.Line - Context to Where.Line + Context do
+      if N = Where.Line then
+        Rows := Rows + [Plain];
+      elsif N > 0 then
+        case Text.LineByNumber(Bytes, N) of
+          when Some(const Line: string):
+            Rows := Rows + ['  ' + Diag.FormatDecimal(N) + ' | ' + Line];
+            Nearby := Nearby + [
+              '{"line":' + Diag.FormatDecimal(N) + ',"text":' + Json.Quote(Line) + '}'
+            ];
+          when None:
+            break;
+        end case;
+      end if;
+    end for;
+
+    Plain := S.Join(Rows, #10);
+  end if;
+
+  Report.Add(
+    var Out,
+    Plain,
+    '{"file":' + Json.Quote(
+      Path
+    ) + ',"line":' + Number + ',"column":' + Column + ',"text":' + Json.Quote(
+      Row
+    ) + ',"context":[' + S.Join(
+      Nearby,
+      ','
+    ) + ']}'
+  );
+end procedure;
+
+// Find matching lines within Bytes from Path for Query and append them to Out.
+public procedure Find(Path: string; Bytes: array of uint8; Query: Request; var Out: Report.Output);
+begin
+  var Previous: int64 := 0;
+  for Span: Nodes.Span in Regions(Path, Bytes, Query.Kind) do
+    var At: int64 := Span.StartByte;
+    while At < Span.EndByte do
+      case Query.Expression of
+        when None:
+          const Offset: int64 := Locate(Bytes, Query, At, Span.EndByte);
+          if Offset < 0 then
+            break;
+          end if;
+
+          Emit(Path, Bytes, Offset, Query.Context, var Previous, var Out);
+          At := Text.LinePast(Bytes, Offset) + 1;
+        when Some(const Compiled: Regex.Pattern):
+          var Past: int64 := Text.LinePast(Bytes, At);
+          if Past > Span.EndByte then
+            Past := Span.EndByte;
+          end if;
+          const Row: string := Text.Decode(Bytes, At, Past);
+          case Regex.Find(Compiled, Row) of
+            when Some(const Hit: Regex.Match):
+              Emit(
+                Path,
+                Bytes,
+                At + S.Slice(Row, 0, Hit.Whole.Start).ToUtf8Bytes().Length(),
+                Query.Context,
+                var Previous,
+                var Out
+              );
+            when None:
+              null;
+          end case;
+
+          At := Past + 1;
+          if (Past + 1 < Span.EndByte) and (Bytes[Past] = 13) and (Bytes[Past + 1] = 10) then
+            At := At + 1;
+          end if;
+      end case;
+    end while;
+  end for;
+end procedure;
+
+end unit;
+

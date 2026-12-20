@@ -1,0 +1,231 @@
+// [Documentation](../../../../docs/pascal/std/net/sockets.md#tests)
+
+unit Tests.Fpas.Std.Net.Duplex;
+
+uses Std.Execution.Mailboxes as Box;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Net.Sockets as Net;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+const Deadline: uint64 := 5000;
+
+function Local(Port: uint16): Net.Endpoint;
+begin
+  return Net.Endpoint(Address := '127.0.0.1', Port := Port);
+end function;
+
+procedure YieldOnce();
+begin
+  discard Timers.Sleep(Time.FromMilliseconds(1)).Unwrap();
+end procedure;
+
+function StartRead(
+  Scope: Tasks.Scope;
+  View: Net.TcpChannel
+): Tasks.Handle of (array of uint8, Net.SocketError);
+begin
+  const Reader: Tasks.Handle of (array of uint8, Net.SocketError) := Tasks.Start(
+    Scope, function(): result of (array of uint8, Net.SocketError) begin
+      return View.Read(1, Deadline);
+    end function
+  );
+  for Attempt: int64 := 1 to 1000 do
+    if View.Read(1, 0) is Error(Net.SocketError.Busy) then
+      return Reader;
+    end if;
+
+    YieldOnce();
+  end for;
+
+  panic('The reader never acquired the read direction');
+end function;
+
+function Exchange(Scope: Tasks.Scope): result of (boolean, Net.SocketError);
+begin
+  using const Server: Net.TcpListener := try Net.ListenTcp(Local(0));
+  using const Client: Net.TcpStream := try Net.ConnectTcp(
+    Local(try Net.LocalPort(Server)),
+    Deadline
+  );
+  using const Peer: Net.TcpStream := try Net.Accept(Server, Deadline);
+  const View: Net.TcpChannel := try Net.ShareTcp(Client);
+  Assert.IsTrue(View.Read(1, 10) is Error(Net.SocketError.Timeout));
+  const Reader: Tasks.Handle of (array of uint8, Net.SocketError) := StartRead(Scope, View);
+  Assert.IsTrue(Net.Read(Client, 1, 0) is Error(Net.SocketError.Busy));
+  Assert.Equal(cast 1 as uint64, try View.Write([17], Deadline));
+  Assert.IsTrue(try View.ShutdownWrite());
+  Assert.Equal([cast 17 as uint8], try Net.Read(Peer, 1, Deadline));
+  Assert.Equal(0, (try Net.Read(Peer, 1, Deadline)).Length());
+  discard try Net.Write(Peer, [42], Deadline);
+  Assert.Equal([cast 42 as uint8], Tasks.Join(Reader).Unwrap().Unwrap());
+  Assert.IsTrue(View.Write([1], 0) is Error(Net.SocketError.ConnectionClosed));
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure ReplyAfterRequestAndHalfClose();
+begin
+  Assert.IsTrue(Tasks.Run(Exchange, 2).Unwrap());
+end procedure;
+
+function Backpressure(
+  Scope: Tasks.Scope;
+  CancelRead: boolean
+): result of (boolean, Net.SocketError);
+begin
+  using const Server: Net.TcpListener := try Net.ListenTcp(Local(0));
+  using const Client: Net.TcpStream := try Net.ConnectTcp(
+    Local(try Net.LocalPort(Server)),
+    Deadline
+  );
+  using const Peer: Net.TcpStream := try Net.Accept(Server, Deadline);
+  const View: Net.TcpChannel := try Net.ShareTcp(Client);
+  const Reader: Tasks.Handle of (array of uint8, Net.SocketError) := StartRead(Scope, View);
+  const Block: array of uint8 := array.CreateFilled(65536, cast 1 as uint8);
+  const Finish: Box.Mailbox of boolean := Box.Open(1);
+  const Writer: Tasks.Handle of (boolean, Net.SocketError) := Tasks.Start(
+    Scope, function(): result of (boolean, Net.SocketError) begin
+      for Chunk: int64 := 1 to 1024 do
+        discard try View.Write(Block, Deadline);
+        if Box.Receive(Finish, 0) = Box.Delivery.Received(true) then
+          return View.ShutdownWrite();
+        end if;
+      end for;
+
+      return Ok(false);
+    end function
+  );
+  for Attempt: int64 := 1 to 1000 do
+    YieldOnce();
+    if Net.Write(Client, [], 0) is Error(Net.SocketError.Busy) then
+      break;
+    end if;
+  end for;
+
+  Assert.IsTrue(View.ShutdownWrite() is Error(Net.SocketError.Busy));
+  if CancelRead then
+    Tasks.Cancel(Reader);
+    Assert.IsTrue(Tasks.Join(Reader) is None);
+    Assert.IsTrue(View.Read(1, 10) is Error(Net.SocketError.Timeout));
+    Assert.IsTrue(View.Write([], 0) is Error(Net.SocketError.Busy));
+    discard try Net.Write(Peer, [99], Deadline);
+    Assert.Equal([cast 99 as uint8], try View.Read(1, Deadline));
+  else
+    Tasks.Cancel(Writer);
+    Assert.IsTrue(Tasks.Join(Writer) is None);
+    Assert.IsTrue(View.Read(1, 0) is Error(Net.SocketError.Busy));
+    discard try Net.Write(Peer, [99], Deadline);
+    Assert.Equal([cast 99 as uint8], Tasks.Join(Reader).Unwrap().Unwrap());
+    Assert.IsTrue(try Net.ShutdownWrite(Client));
+    return Ok(true);
+  end if;
+
+  Assert.Equal(Box.Admission.Accepted, Box.Send(Finish, true));
+  while (try Net.Read(Peer, 65536, Deadline)).Length() > 0 do
+    null;
+  end while;
+
+  Assert.IsTrue(Tasks.Join(Writer).Unwrap().Unwrap());
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure CancellationKeepsTheOppositeWait();
+begin
+  for Attempt: int64 := 1 to 4 do
+    const CancelRead: boolean := Attempt mod 2 = 0;
+    Assert.IsTrue(
+      Tasks.Run(
+        function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+          return Backpressure(Scope, CancelRead);
+        end function, 2
+      ).Unwrap()
+    );
+  end for;
+end procedure;
+
+function Receive(
+  Scope: Tasks.Scope;
+  View: Net.UdpChannel
+): Tasks.Handle of (Net.Datagram, Net.SocketError);
+begin
+  const Reader: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
+    Scope, function(): result of (Net.Datagram, Net.SocketError) begin
+      return View.ReceiveFrom(1, Deadline);
+    end function
+  );
+  for Attempt: int64 := 1 to 1000 do
+    if View.ReceiveFrom(1, 0) is Error(Net.SocketError.Busy) then
+      return Reader;
+    end if;
+
+    YieldOnce();
+  end for;
+
+  panic('The receiver never acquired the read direction');
+end function;
+
+function Packets(Scope: Tasks.Scope): result of (boolean, Net.SocketError);
+begin
+  using const Client: Net.UdpSocket := try Net.BindUdp(Local(0));
+  using const Server: Net.UdpSocket := try Net.BindUdp(Local(0));
+  const View: Net.UdpChannel := try Net.ShareUdp(Client);
+  const Destination: Net.Endpoint := Local(try Net.UdpLocalPort(Server));
+  const Origin: Net.Endpoint := Local(try Net.UdpLocalPort(Client));
+  const Reader: Tasks.Handle of (Net.Datagram, Net.SocketError) := Receive(Scope, View);
+  Assert.Equal(cast 0 as uint64, try View.SendTo(Destination, [], Deadline));
+  const Request: Net.Datagram := try Net.ReceiveFrom(Server, 1, Deadline);
+  Assert.Equal(Origin, Request.Sender);
+  Assert.Equal(0, Request.Data.Length());
+  discard try Net.SendTo(Server, Request.Sender, [], Deadline);
+  discard try Net.SendTo(Server, Request.Sender, [1, 2], Deadline);
+  const Reply: Net.Datagram := Tasks.Join(Reader).Unwrap().Unwrap();
+  Assert.Equal(Destination, Reply.Sender);
+  Assert.IsFalse(Reply.Truncated);
+  Assert.Equal(0, Reply.Data.Length());
+  const Next: Net.Datagram := try View.ReceiveFrom(1, Deadline);
+  Assert.Equal([cast 1 as uint8], Next.Data);
+  Assert.IsTrue(Next.Truncated);
+  Assert.IsTrue(View.ReceiveFrom(1, 10) is Error(Net.SocketError.Timeout));
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure EmptyDatagramsKeepTheirSenderAndBoundary();
+begin
+  Assert.IsTrue(Tasks.Run(Packets, 2).Unwrap());
+end procedure;
+
+type Borrow = record
+  public View: Net.UdpChannel;
+  public Reader: Tasks.Handle of (Net.Datagram, Net.SocketError);
+end record;
+
+function LeavePending(Scope: Tasks.Scope): result of (Borrow, Net.SocketError);
+begin
+  using const Owner: Net.UdpSocket := try Net.BindUdp(Local(0));
+  const View: Net.UdpChannel := try Net.ShareUdp(Owner);
+  return Ok(Borrow(View := View, Reader := Receive(Scope, View)));
+end function;
+
+function ClosePending(Scope: Tasks.Scope): result of (boolean, Net.SocketError);
+begin
+  const Previous: Borrow := try LeavePending(Scope);
+  using const Replacement: Net.UdpSocket := try Net.BindUdp(Local(0));
+  Assert.IsTrue(Tasks.Join(Previous.Reader).Unwrap() is Error(Net.SocketError.ConnectionClosed));
+  Assert.IsTrue(Previous.View.ReceiveFrom(1, 0) is Error(Net.SocketError.ConnectionClosed));
+  Assert.IsTrue(Net.ReceiveFrom(Replacement, 1, 0) is Error(Net.SocketError.Timeout));
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure OwnerCloseInvalidatesPendingAndStaleViews();
+begin
+  Assert.IsTrue(Tasks.Run(ClosePending, 2).Unwrap());
+end procedure;
+
+end unit;
+

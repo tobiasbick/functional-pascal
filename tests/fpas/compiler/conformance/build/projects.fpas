@@ -1,0 +1,500 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Build.Projects;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const CompilerProject: string := 'src/fpas/compiler/fpas.fpasproj';
+const LibraryProject: string := 'src/fpas/compiler/compiler-source.fpasproj';
+const TestProject: string := 'tests/fpas/compiler/unit/compiler-tests.fpasproj';
+
+function Executable(Name: string): string;
+begin
+  return if Process.Platform() = 'windows' then
+    Name + '.exe'
+  else
+    Name
+  end if;
+end function;
+
+procedure ExpectCompiler(
+  Directory: string;
+  Arguments: array of string;
+  Code: int64;
+  Fragments: array of string
+);
+begin
+  const ResultRow: Harness.Execution := Harness.Compiler(Directory, Arguments, Code);
+  Harness.ExpectText(ResultRow.Diagnostic, Fragments);
+end procedure;
+
+procedure RunBuiltCompiler(Directory: string; Image: string);
+begin
+  const Output: string := Harness.Join(Directory, 'hello.elf');
+  const SourceFile: string := Harness.Fixture('compiler/hello.fpas');
+  const Checked: Child.RunOutput := Child.Run(Image, ['--help'], Child.RunLimits()).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Checked.Status);
+  Harness.ExpectText(Utf8.Decode(Checked.Stdout).Unwrap(), ['Usage: fpas']);
+  Harness.Compile(Directory, SourceFile, Output);
+  Harness.Run(Directory, Output, [], 0, 'Hello, FPAS'#10'It''s bootstrapped'#10, []);
+end procedure;
+
+@Test.Fact
+procedure BuildsAndRunsCompilerFromProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Repo: string := Harness.Repository();
+  const Image: string := Harness.Join(Work.Directory, 'fpas.elf');
+  const BuildTimeoutMs: uint64 := 480000;
+
+  const LibraryBuild: Harness.Execution := Harness.CompilerWithTimeout(
+    Repo,
+    ['build', Harness.Join(Repo, LibraryProject)],
+    0,
+    BuildTimeoutMs
+  );
+  Harness.ExpectText(LibraryBuild.Diagnostic, []);
+  const CompilerBuild: Harness.Execution := Harness.CompilerWithTimeout(
+    Repo,
+    ['build', Harness.Join(Repo, CompilerProject), Image],
+    0,
+    BuildTimeoutMs
+  );
+  Harness.ExpectText(CompilerBuild.Diagnostic, []);
+  RunBuiltCompiler(Work.Directory, Image);
+end procedure;
+
+@Test.Fact
+procedure ProjectBuildEmitsTestSuiteImage();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Repo: string := Harness.Repository();
+  const Built: Harness.Execution := Harness.CompilerWithTimeout(
+    Repo,
+    ['build', Harness.Join(Repo, TestProject), Work.Directory],
+    0,
+    300000
+  );
+  Harness.ExpectText(Built.Diagnostic, []);
+  const Entry: Fs.EntryInfo := Fs.Stat(
+    Harness.Join(Work.Directory, Executable('compiler-tests'))
+  ).Unwrap();
+  Assert.Equal(Fs.EntryKind.RegularFile, Entry.Kind);
+end procedure;
+
+@Test.Fact
+procedure WorkspaceBuildEmitsCompilerAndTestSuite();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Repo: string := Harness.Repository();
+
+  const Built: Harness.Execution := Harness.CompilerWithTimeout(
+    Repo,
+    ['--progress=off', 'build', Harness.Join(Repo, 'fpas.workspace'), Work.Directory],
+    0,
+    600000
+  );
+  Harness.ExpectText(Built.Diagnostic, []);
+  const Compiler: string := Harness.Join(Work.Directory, Executable('fpas'));
+  const ResultRow: Child.RunOutput := Child.Run(Compiler, ['--help'], Child.RunLimits()).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), ResultRow.Status);
+  Harness.ExpectText(Utf8.Decode(ResultRow.Stdout).Unwrap(), ['Usage: fpas']);
+  Assert.Equal(0, ResultRow.Stderr.Length());
+
+  const Entry: Fs.EntryInfo := Fs.Stat(
+    Harness.Join(Work.Directory, Executable('compiler-tests'))
+  ).Unwrap();
+  Assert.Equal(Fs.EntryKind.RegularFile, Entry.Kind);
+end procedure;
+
+procedure CreateProjects(Directory: string);
+begin
+  for Folder: string in ['libb', 'liba', 'app', 'out'] do
+    discard Dir.Create(Harness.Join(Directory, Folder)).Unwrap();
+  end for;
+
+  Harness.Write(
+    Directory, 'libb/base.fpas',
+    'unit Libb.Base;'#10'public function Value(): int64; begin return 40; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Directory, 'libb/unlisted.fpas',
+    'unit Libb.Unlisted;'#10'public function Value(): int64; begin return 1; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Directory, 'libb/libb.fpasproj',
+    '{"version":1,"name":"libb","kind":"units","root":"..","namespaces":["Libb"],"exports":["Libb.Base"]}'
+  );
+  Harness.Write(
+    Directory, 'liba/wrap.fpas',
+    'unit Liba.Wrap;'#10'uses Libb.Base as Base;'#10'public function Answer(): int64; begin return Base.Value() + 2; end function;'#10'end unit;'
+  );
+  Harness.Write(
+    Directory, 'liba/liba.fpasproj',
+    '{"version":1,"name":"liba","kind":"units","root":"..","namespaces":["Liba"],"exports":["Liba.Wrap"],"references":["../libb/libb.fpasproj"]}'
+  );
+  Harness.Write(
+    Directory, 'app/main.fpas',
+    'program App;'#10'uses Std.Console as Console; uses Liba.Wrap as Wrap;'#10 +
+    'begin if Wrap.Answer() <> 42 then panic(''bad''); end if; Console.WriteLn(''ok''); end; end program;'
+  );
+  Harness.Write(
+    Directory, 'app/app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","output":"../out/app.elf","references":["../liba/liba.fpasproj"]}'
+  );
+end procedure;
+
+@Test.Fact
+procedure ChecksAndBuildsProjectsWithDirectReferences();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  ExpectCompiler(Work.Directory, ['check', 'liba/liba.fpasproj'], 0, []);
+  ExpectCompiler(Work.Directory, ['check', 'app/app.fpasproj'], 0, []);
+  Assert.IsTrue(
+    Fs.Stat(Harness.Join(Work.Directory, 'out/app.elf')) is Error(Fs.IoError.NotFound)
+  );
+
+  ExpectCompiler(Work.Directory, ['build', 'app/app.fpasproj'], 0, []);
+  Harness.Run(Work.Directory, 'out/app.elf', [], 0, 'ok'#10, []);
+end procedure;
+
+procedure WriteTransitive(Directory: string; Clauses: string);
+begin
+  Harness.Write(
+    Directory, 'app/transitive.fpas',
+    'program Transitive;'#10 + Clauses + #10'begin discard Base.Value(); end; end program;'
+  );
+  Harness.Write(
+    Directory, 'app/transitive.fpasproj',
+    '{"version":1,"name":"transitive","kind":"program","entry":"transitive.fpas","references":["../liba/liba.fpasproj"]}'
+  );
+end procedure;
+
+@Test.Fact
+procedure BuildAndCheckRejectTransitiveImport();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  WriteTransitive(Work.Directory, 'uses Libb.Base as Base;');
+  const Fragments: array of string := [
+    'Unit Libb.Base does not belong to project transitive or its references'
+  ];
+
+  ExpectCompiler(Work.Directory, ['build', 'app/transitive.fpasproj', 'out/t.elf'], 1, Fragments);
+  ExpectCompiler(Work.Directory, ['check', 'app/transitive.fpasproj'], 1, Fragments);
+end procedure;
+
+@Test.Fact
+procedure LoadedDependencyIsStillPrivateToItsOwner();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  WriteTransitive(Work.Directory, 'uses Liba.Wrap as Wrap;'#10'uses Libb.Base as Base;');
+  ExpectCompiler(
+    Work.Directory, ['build', 'app/transitive.fpasproj', 'out/t.elf'], 1,
+    ['Unit Libb.Base does not belong to project transitive or its references']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsCircularProjectReferences();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'cycle1.fpasproj',
+    '{"version":1,"name":"c1","kind":"units","namespaces":["Libb"],"exports":["Libb.Base"],"references":["cycle2.fpasproj"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'cycle2.fpasproj',
+    '{"version":1,"name":"c2","kind":"units","namespaces":["Libb"],"exports":["Libb.Unlisted"],"references":["cycle1.fpasproj"]}'
+  );
+  ExpectCompiler(Work.Directory, ['build', 'cycle1.fpasproj'], 1, ['Circular project reference']);
+end procedure;
+
+@Test.Fact
+procedure RejectsReferenceToProgramProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'bad_ref.fpasproj',
+    '{"version":1,"name":"badref","kind":"program","entry":"app/main.fpas","references":["app/app.fpasproj"]}'
+  );
+  ExpectCompiler(
+    Work.Directory,
+    ['build', 'bad_ref.fpasproj'],
+    1,
+    ['Only units projects can be referenced']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsOverlappingNamespacesInOneGraph();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  Harness.Write(
+    Work.Directory,
+    'dup_lib.fpasproj',
+    '{"version":1,"name":"duplib","kind":"units","namespaces":["Libb"],"exports":["Libb.Base"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'dup_app.fpasproj',
+    '{"version":1,"name":"dupapp","kind":"program","entry":"app/main.fpas","references":["libb/libb.fpasproj","dup_lib.fpasproj"]}'
+  );
+  ExpectCompiler(
+    Work.Directory,
+    ['check', 'dup_app.fpasproj'],
+    1,
+    ['FP1201', 'Namespace Libb of ']
+  );
+  ExpectCompiler(Work.Directory, ['build', 'dup_app.fpasproj'], 1, ['Namespace Libb of ']);
+
+  Harness.Write(
+    Work.Directory,
+    'shared.workspace',
+    '{"version":1,"projects":["libb/libb.fpasproj","dup_lib.fpasproj"]}'
+  );
+  ExpectCompiler(Work.Directory, ['--progress=off', 'check', 'shared.workspace'], 0, []);
+
+  Harness.Write(
+    Work.Directory, 'transitive_app.fpasproj',
+    '{"version":1,"name":"transitive","kind":"program","entry":"app/main.fpas","references":["liba/liba.fpasproj","dup_lib.fpasproj"]}'
+  );
+  ExpectCompiler(
+    Work.Directory,
+    ['check', 'transitive_app.fpasproj'],
+    1,
+    ['FP1201', 'Namespace Libb of ']
+  );
+  ExpectCompiler(
+    Work.Directory,
+    ['build', 'transitive_app.fpasproj'],
+    1,
+    ['FP1201', 'Namespace Libb of ']
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"units","namespaces":["Libb"],"exports":["Libb.Base","Libb.Base"]}',
+  'Duplicate name in exports: Libb.Base'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"units","namespaces":["Libb",1],"exports":["Libb.Base"]}',
+  'Expected a JSON string for namespaces entry'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"units","namespaces":["Libb"],"exports":["Libb.Base"],"extra":1}',
+  'Unknown project field extra'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","name":"again","kind":"units","namespaces":["Libb"],"exports":["Libb.Base"]}',
+  'Duplicate JSON key name'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"units","namespaces":["Libb"],"exports":["Libb.Base"],"entry":"app/main.fpas"}',
+  'Field entry is not valid for a units project'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"units","namespaces":["Libb","Libb.Base"],"exports":["Libb.Base"]}',
+  'Namespace Libb already contains Libb.Base'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"units","namespaces":["Libb/base.fpas"],"exports":["Libb.Base"]}',
+  'Expected a qualified name in namespaces'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"units","exports":["Libb.Base"]}',
+  'A units project requires at least one namespace in namespaces'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"units","namespaces":["Libb"]}',
+  'A units project requires at least one unit in exports'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"units","namespaces":["Libb"],"exports":["Liba.Wrap"]}',
+  'Exported unit Liba.Wrap is outside the namespaces of the project'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"units","namespaces":["Libb"],"exports":["Libb.Absent"]}',
+  'Cannot find exported unit Libb.Absent'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"tests"}',
+  'A tests project requires namespaces with test units or program entries'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"program","entry":"app/main.fpas","namespaces":["Libb"],"exports":["Libb.Base"]}',
+  'Field exports is not valid for a program project'
+)
+@Test.InlineData(
+  '{"version":1,"name":"bad","kind":"program","entry":"app/main.fpas","standard":true}',
+  'Field standard is not valid for a program project'
+)
+procedure RejectsInvalidProjectManifest(Content: string; Message: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  Harness.Write(Work.Directory, 'bad.fpasproj', Content);
+  ExpectCompiler(Work.Directory, ['build', 'bad.fpasproj'], 1, [Message]);
+end procedure;
+
+@Test.Fact
+procedure InternalUnitsStayPrivateToTheirOwningLibrary();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Directory: string := Work.Directory;
+  for Folder: string in ['lib', 'app', 'out'] do
+    discard Dir.Create(Harness.Join(Directory, Folder)).Unwrap();
+  end for;
+
+  Harness.Write(
+    Directory, 'lib/secret.fpas',
+    'unit Lib.Secret;'#10'public function Hidden(): int64; begin return 40; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Directory, 'lib/api.fpas',
+    'unit Lib.Api;'#10'uses Lib.Secret as Secret;'#10 +
+    'public function Answer(): int64; begin return Secret.Hidden() + 2; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Directory, 'lib/lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","root":"..","namespaces":["Lib"],"exports":["Lib.Api"]}'
+  );
+  Harness.Write(
+    Directory, 'app/main.fpas',
+    'program App;'#10'uses Std.Console as Console; uses Lib.Api as Api;'#10 +
+    'begin if Api.Answer() <> 42 then panic(''bad''); end if; Console.WriteLn(''ok''); end; end program;'#10
+  );
+  Harness.Write(
+    Directory, 'app/app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","output":"../out/app.elf","references":["../lib/lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Directory, 'app/leak.fpas',
+    'program Leak;'#10'uses Lib.Secret as Secret;'#10'begin discard Secret.Hidden(); end; end program;'#10
+  );
+  Harness.Write(
+    Directory, 'app/leak.fpasproj',
+    '{"version":1,"name":"leak","kind":"program","entry":"leak.fpas","references":["../lib/lib.fpasproj"]}'
+  );
+
+  ExpectCompiler(Directory, ['check', 'lib/lib.fpasproj'], 0, []);
+  ExpectCompiler(Directory, ['build', 'app/app.fpasproj'], 0, []);
+  Harness.Run(Directory, 'out/app.elf', [], 0, 'ok'#10, []);
+  ExpectCompiler(
+    Directory,
+    ['check', 'app/leak.fpasproj'],
+    1,
+    ['Unit Lib.Secret is internal to project lib']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDirectReferenceToStandardLibraryProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Directory: string := Work.Directory;
+  for Folder: string in ['fake', 'app'] do
+    discard Dir.Create(Harness.Join(Directory, Folder)).Unwrap();
+  end for;
+
+  Harness.Write(
+    Directory, 'fake/custom.fpas',
+    'unit Std.Custom;'#10'public function Value(): int64; begin return 1; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Directory, 'fake/custom.fpasproj',
+    '{"version":1,"name":"fake-std","kind":"units","standard":true,"namespaces":["Std.Custom"],"exports":["Std.Custom"]}'
+  );
+  Harness.Write(
+    Directory, 'app/main.fpas',
+    'program App;'#10'begin end; end program;'#10
+  );
+  Harness.Write(
+    Directory, 'app/app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["../fake/custom.fpasproj"]}'
+  );
+
+  ExpectCompiler(
+    Directory,
+    ['check', 'app/app.fpasproj'],
+    1,
+    ['Standard library projects cannot be referenced directly']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownWorkspaceField();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  CreateProjects(Work.Directory);
+  Harness.Write(
+    Work.Directory,
+    'bad.workspace',
+    '{"version":1,"projects":["app/app.fpasproj"],"extra":[]}'
+  );
+  ExpectCompiler(Work.Directory, ['build', 'bad.workspace'], 1, ['Unknown workspace field extra']);
+end procedure;
+
+@Test.Fact
+procedure CheckRejectsNamespaceWithoutSources();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'main.fpas', 'program App; begin null; end; end program;');
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","namespaces":["Missing"]}'
+  );
+  ExpectCompiler(
+    Work.Directory,
+    ['check', 'app.fpasproj'],
+    1,
+    ['Namespace Missing has no source files in ']
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('Std.Collections.Native', 'Use the public Std.Collections units')
+@Test.InlineData(
+  'Std.Execution.Native',
+  'Use Std.Execution.Tasks, Std.Execution.Threads, or Std.Execution.Mailboxes'
+)
+procedure RejectsPrivateIntrinsicImportsDuringAnalysis(UnitName: string; Message: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'private.fpas',
+    'program IntrinsicAccess; uses ' + UnitName + ' as Native; begin null; end; end program;'
+  );
+
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', '--max-diagnostics=1', 'private.fpas'],
+    1
+  );
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', '--max-diagnostics=1', 'private.fpas', 'private.elf'],
+    1
+  );
+  Harness.ExpectSameDiagnostics(Checked.Output, Built.Output);
+  Assert.ContainsText(Message, Checked.Output);
+  Assert.IsTrue(
+    Fs.Stat(Harness.Join(Work.Directory, 'private.elf')) is Error(Fs.IoError.NotFound)
+  );
+end procedure;
+
+end unit;
+

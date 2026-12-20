@@ -1,0 +1,369 @@
+// [Documentation](../../../../docs/pascal/std/collections/arraylist.md)
+
+unit Std.Collections.ArrayList;
+
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.Native as Native;
+
+const LeafShift: int64 := 5;
+const InitialShift: int64 := 9;
+const LeafSize: int64 := 1 shl LeafShift;
+
+// Maximum number of elements in one buffer.
+public const MaxLength: int64 := 1073741824;
+
+// A growable indexed sequence of non-owning values of type T.
+// Copy a buffer to take a snapshot of its contents.
+public type Buffer of T = record is Iterators.Iterable of T
+  // Number of elements, including the tail.
+  public Count: int64 := 0;
+  // Planned capacity rounded up to a leaf boundary.
+  public Reserved: int64 := 0;
+  // Number of elements in complete leaves under Pages.
+  public FullCount: int64 := 0;
+  // Last zero to 32 elements, in index order.
+  public Tail: array of T := [];
+  // Number of index bits within each page. The page size doubles as the list grows.
+  public PageShift: int64 := InitialShift;
+  // Groups of complete leaves. Snapshots share unmodified groups.
+  public Pages: array of array of array of T := [];
+
+  function Length(Self: Buffer of T): int64;
+  begin
+    return Self.Count;
+  end function;
+
+  function ItemAt(Self: Buffer of T; Index: int64): T;
+  begin
+    return Get(Self, Index);
+  end function;
+
+  // Read values of type T from this snapshot in index order.
+  public function Iterate(Self: Buffer of T): Iterators.Cursor of T;
+  begin
+    return Iterators.Indexed(
+      Self.Count, function(Index: int64): T begin
+        return Get(Self, Index);
+      end function
+    );
+  end function;
+end record;
+
+// Return an empty buffer of values of type T.
+public function Empty of T(): Buffer of T;
+begin
+  return Buffer();
+end function;
+
+// Return the number of elements stored in Values of type T.
+public function Length of T(Values: Buffer of T): int64;
+begin
+  return Values.Count;
+end function;
+
+// Return the planned capacity in Values of type T.
+public function Capacity of T(Values: Buffer of T): int64;
+begin
+  return Values.Reserved;
+end function;
+
+// Set the planned capacity of Values to at least Count elements of type T.
+public procedure Reserve of T(var Values: Buffer of T; Count: int64);
+requires (Count >= 0) and (Count <= MaxLength);
+begin
+  if Count <= Values.Reserved then
+    return;
+  end if;
+
+  Values.Reserved := ((Count + LeafSize - 1) div LeafSize) * LeafSize;
+end procedure;
+
+// Balance the cost of copying the page index and one page during a shared write.
+// Double the page size when the index has twice as many entries as a full page.
+function PageLimit(Shift: int64): int64;
+begin
+  return 1 shl (Shift - LeafShift + 1);
+end function;
+
+function ShiftFor(Count: int64): int64;
+begin
+  var Shift: int64 := InitialShift;
+  while Count > (PageLimit(Shift) shl Shift) do
+    Shift := Shift + 1;
+  end while;
+
+  return Shift;
+end function;
+
+// Merge pairs of full pages without copying any of their elements.
+procedure GrowPages of T(var Values: Buffer of T);
+begin
+  const Previous: array of array of array of T := Values.Pages;
+  Values.Pages := array.Generate(
+    Previous.Length() div 2,
+    function(I: int64): array of array of T begin
+      return Previous[I * 2] + Previous[I * 2 + 1];
+    end function
+  );
+  Values.PageShift := Values.PageShift + 1;
+end procedure;
+
+// Append Item of type T to Values after the existing elements.
+public procedure Append of T(var Values: Buffer of T; Item: T);
+requires Values.Count < MaxLength;
+begin
+  const Index: int64 := Values.Count;
+  Values.Count := Index + 1;
+  // Capacity and complete pages change only at leaf boundaries.
+  if (Index and (LeafSize - 1)) <> 0 then
+    Values.Tail := Values.Tail + [Item];
+    return;
+  end if;
+
+  if Index = Values.Reserved then
+    Values.Reserved := Index + LeafSize;
+  end if;
+
+  if Index = Values.FullCount then
+    Values.Tail := [Item];
+    return;
+  end if;
+
+  const Offset: int64 := Values.FullCount;
+  if (Offset and ((1 shl Values.PageShift) - 1)) = 0 then
+    if Values.Pages.Length() >= PageLimit(Values.PageShift) then
+      GrowPages(var Values);
+    end if;
+
+    Values.Pages := Values.Pages + [[Values.Tail]];
+  else
+    const Root: int64 := Offset shr Values.PageShift;
+    Values.Pages[Root] := Values.Pages[Root] + [Values.Tail];
+  end if;
+
+  Values.FullCount := Offset + LeafSize;
+  Values.Tail := [Item];
+end procedure;
+
+// Return the value of type T at the zero-based Index in Values.
+public function Get of T(Values: Buffer of T; Index: int64): T;
+requires (Index >= 0) and (Index < Values.Count);
+begin
+  if Index >= Values.FullCount then
+    return Values.Tail[Index - Values.FullCount];
+  end if;
+  const Shift: int64 := Values.PageShift;
+  const Root: int64 := Index shr Shift;
+  const Mid: int64 := (Index and ((1 shl Shift) - 1)) shr LeafShift;
+  return Values.Pages[Root][Mid][Index and (LeafSize - 1)];
+end function;
+
+// Replace the value at Index in Values with Item of type T.
+public procedure Set of T(var Values: Buffer of T; Index: int64; Item: T);
+requires (Index >= 0) and (Index < Values.Count);
+begin
+  if Index >= Values.FullCount then
+    Values.Tail[Index - Values.FullCount] := Item;
+    return;
+  end if;
+  const Shift: int64 := Values.PageShift;
+  const Root: int64 := Index shr Shift;
+  const Mid: int64 := (Index and ((1 shl Shift) - 1)) shr LeafShift;
+  Values.Pages[Root][Mid][Index and (LeafSize - 1)] := Item;
+end procedure;
+
+// Remove and return the last value of type T from Values, or return None when empty.
+public function Pop of T(var Values: Buffer of T): option of T;
+begin
+  if Values.Count = 0 then
+    return None;
+  end if;
+
+  Values.Count := Values.Count - 1;
+  if Values.Tail.Length() = 0 then
+    const FullCount: int64 := Values.FullCount - LeafSize;
+    Values.FullCount := FullCount;
+    const Shift: int64 := Values.PageShift;
+    const Root: int64 := FullCount shr Shift;
+    const Mid: int64 := (FullCount and ((1 shl Shift) - 1)) shr LeafShift;
+    Values.Tail := Values.Pages[Root][Mid];
+    if Mid = 0 then
+      Values.Pages := Native.Array_SliceCopy(Values.Pages, 0, Root);
+    else
+      Values.Pages[Root] := Native.Array_SliceCopy(Values.Pages[Root], 0, Mid);
+    end if;
+  end if;
+  const Last: int64 := Values.Tail.Length() - 1;
+  const Item: T := Values.Tail[Last];
+  Values.Tail := Native.Array_SliceCopy(Values.Tail, 0, Last);
+  return Some(Item);
+end function;
+
+// Copy the elements of Values of type T to an array in index order.
+public function Finish of T(Values: Buffer of T): array of T;
+begin
+  if Values.Count = 0 then
+    return [];
+  end if;
+
+  if Values.FullCount = 0 then
+    return Values.Tail;
+  end if;
+
+  // Fill the result once instead of merging pairs of pages into temporary arrays.
+  return array.Generate(
+    Values.Count, function(Index: int64): T begin
+      return Get(Values, Index);
+    end function
+  );
+end function;
+
+procedure ReplaceRange of T(
+  var Values: Buffer of T;
+  Start: int64;
+  Count: int64;
+  Replacement: array of T
+);
+begin
+  const Previous: Buffer of T := Values;
+  const Size: int64 := Previous.Count - Count + Replacement.Length();
+  const Full: int64 := Size - (Size mod LeafSize);
+  const EndIndex: int64 := Start + Replacement.Length();
+
+  const Shift: int64 := ShiftFor(Full);
+  const RootSpan: int64 := 1 shl Shift;
+  const Chunk: function(
+    Offset: int64;
+    Width: int64
+  ): array of T := function(Offset: int64; Width: int64): array of T begin
+    if Width = 0 then
+      return [];
+    end if;
+
+    if (Width = LeafSize) and (Offset + Width <= Start) then
+      const Mid: int64 := (Offset and ((1 shl Previous.PageShift) - 1)) shr LeafShift;
+      return Previous.Pages[Offset shr Previous.PageShift][Mid];
+    end if;
+
+    if (Offset >= Start) and (Offset + Width <= EndIndex) then
+      return Native.Array_SliceCopy(Replacement, Offset - Start, Width);
+    end if;
+
+    return array.Generate(
+      Width, function(I: int64): T begin
+        const Index: int64 := Offset + I;
+        if Index < Start then
+          return Get(Previous, Index);
+        elsif Index < EndIndex then
+          return Replacement[Index - Start];
+        end if;
+
+        return Get(Previous, Index - Replacement.Length() + Count);
+      end function
+    );
+  end function;
+
+  const Pages: array of array of array of T := array.Generate(
+    (Full + RootSpan - 1) div RootSpan, function(Root: int64): array of array of T begin
+      const Offset: int64 := Root * RootSpan;
+      if (Previous.PageShift = Shift) and (Offset + RootSpan <= Start) then
+        return Previous.Pages[Root];
+      end if;
+      const Leaves: int64 := if Full - Offset >= RootSpan then
+        RootSpan shr LeafShift
+      else
+        (Full - Offset) div LeafSize
+      end if;
+      return array.Generate(
+        Leaves, function(Mid: int64): array of T begin
+          return Chunk(Offset + Mid * LeafSize, LeafSize);
+        end function
+      );
+    end function
+  );
+  Values := Buffer(
+    Count := Size, Reserved := Previous.Reserved, FullCount := Full,
+    PageShift := Shift, Pages := Pages, Tail := Chunk(Full, Size - Full)
+  );
+  Reserve(var Values, Size);
+end procedure;
+
+// Insert the values of type T from Items before Index, or append at Length(Values).
+public procedure InsertAll of T(var Values: Buffer of T; Index: int64; Items: array of T);
+requires (Index >= 0) and (Index <= Values.Count) and (Items.Length() <= MaxLength - Values.Count);
+begin
+  if Index = Values.Count then
+    const Needed: int64 := Values.Count + Items.Length();
+    Reserve(var Values, Needed);
+    for Item: T in Items do
+      Append(var Values, Item);
+    end for;
+  elsif Items.Length() > 0 then
+    ReplaceRange(var Values, Index, 0, Items);
+  end if;
+end procedure;
+
+// Insert Item of type T before Index, or append at Length(Values).
+public procedure Insert of T(var Values: Buffer of T; Index: int64; Item: T);
+requires (Index >= 0) and (Index <= Values.Count) and (Values.Count < MaxLength);
+begin
+  InsertAll(var Values, Index, [Item]);
+end procedure;
+
+// Remove Count elements of type T from the zero-based Start.
+public procedure RemoveRange of T(var Values: Buffer of T; Start: int64; Count: int64);
+requires (Start >= 0) and (Start <= Values.Count) and (Count >= 0) and (Count <= Values.Count -
+  Start);
+begin
+  if Count > 0 then
+    ReplaceRange(var Values, Start, Count, []);
+  end if;
+end procedure;
+
+// Remove and return the element of type T at the zero-based Index.
+public function RemoveAt of T(var Values: Buffer of T; Index: int64): T;
+requires (Index >= 0) and (Index < Values.Count);
+begin
+  const Item: T := Get(Values, Index);
+  if Index = Values.Count - 1 then
+    discard Pop(var Values);
+  else
+    RemoveRange(var Values, Index, 1);
+  end if;
+
+  return Item;
+end function;
+
+// Remove every element of type T and retain planned capacity.
+public procedure Clear of T(var Values: Buffer of T);
+ensures Values.Count = 0;
+begin
+  Values := Buffer(Reserved := Values.Reserved);
+end procedure;
+
+// Fold Values in index order. Combine each T with the accumulated A, starting at Initial.
+// Return Initial when Values is empty.
+public function Fold of (T, A)(
+  Values: Buffer of T;
+  Initial: A;
+  Combine: function(State: A; Item: T): A
+): A;
+begin
+  var State: A := Initial;
+  for MidPages: array of array of T in Values.Pages do
+    for Leaf: array of T in MidPages do
+      for Item: T in Leaf do
+        State := Combine(State, Item);
+      end for;
+    end for;
+  end for;
+
+  for Item: T in Values.Tail do
+    State := Combine(State, Item);
+  end for;
+
+  return State;
+end function;
+
+end unit;
+

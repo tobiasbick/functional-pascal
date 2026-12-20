@@ -1,0 +1,10 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program IntegerSlash;
+
+begin
+  discard 1 / 2;
+end;
+
+end program;
+

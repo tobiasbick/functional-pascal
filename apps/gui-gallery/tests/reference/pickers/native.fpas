@@ -1,0 +1,186 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Pickers.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Pickers as P;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// Native Multi options for one frame.
+@C.Layout
+public type MultiOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Label field.
+  public Label: option of cpointer of C.Char := None;
+  // Native Placeholder field.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Native Icons field.
+  public Icons: option of cpointer of cpointer of C.Char := None;
+  // Native Searchable field.
+  public Searchable: boolean := false;
+  // Native MaxChips field.
+  public MaxChips: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Native Range options for one frame.
+@C.Layout
+public type RangeOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Label field.
+  public Label: option of cpointer of C.Char := None;
+  // Native Placeholder field.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Native NoPresets field.
+  public NoPresets: boolean := false;
+end record;
+
+// Native Time options for one frame.
+@C.Layout
+public type TimeOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Label field.
+  public Label: option of cpointer of C.Char := None;
+  // Native TwelveHour field.
+  public TwelveHour: boolean := false;
+  // Native MinuteStep field.
+  public MinuteStep: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Native Wheel options for one frame.
+@C.Layout
+public type WheelOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Rows field.
+  public Rows: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Native Loop field.
+  public Loop: boolean := false;
+  // Native JoinLeft field.
+  public JoinLeft: boolean := false;
+  // Native JoinRight field.
+  public JoinRight: boolean := false;
+end record;
+
+// Native Ruler options for one frame.
+@C.Layout
+public type RulerOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Step field.
+  public Step: float32 := 0.0;
+  // Native MajorEvery field.
+  public MajorEvery: int32 := 0;
+  // Native Spacing field.
+  public Spacing: float32 := 0.0;
+  // Native Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Native Suffix field.
+  public Suffix: option of cpointer of C.Char := None;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Native Histogram options for one frame.
+@C.Layout
+public type HistogramOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Height field.
+  public Height: float32 := 0.0;
+  // Native Format field.
+  public Format: option of cpointer of C.Char := None;
+end record;
+
+// Draw MultiSelect at Id in Ui with Items, Count, Flags, Options. Return true on change.
+public function MultiSelect(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of cpointer of C.Char;
+  Count: int32;
+  Flags: cpointer of boolean;
+  Options: cpointer of MultiOptions
+): boolean external Cui name 'cui_multi_select_ex';
+
+// Draw DateRangePicker at Id in Ui with Value, Options. Return true on change.
+public function DateRangePicker(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Value: P.DateRange;
+  Options: cpointer of RangeOptions
+): boolean external Cui name 'cui_date_range_picker_ex';
+
+// Draw RangeCalendar at Id in Ui with Value, Months. Return true on change.
+public function RangeCalendar(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Value: P.DateRange;
+  Months: int32
+): boolean external Cui name 'cui_range_calendar';
+
+// Draw TimePicker at Id in Ui with Hour, Minute, Options. Return true on change.
+public function TimePicker(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Hour: int32;
+  var Minute: int32;
+  Options: cpointer of TimeOptions
+): boolean external Cui name 'cui_time_picker_ex';
+
+// Draw WheelPicker at Id in Ui with Items, Count, Index, Options. Return true on change.
+public function WheelPicker(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of cpointer of C.Char;
+  Count: int32;
+  var Index: int32;
+  Options: cpointer of WheelOptions
+): boolean external Cui name 'cui_wheel_picker_ex';
+
+// Draw TimeDial at Id in Ui with Hour, Minute, Size. Return true on change.
+public function TimeDial(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Hour: int32;
+  var Minute: int32;
+  Size: float32
+): boolean external Cui name 'cui_time_dial';
+
+// Draw RulerSlider at Id in Ui with Value, Minimum, Maximum, Options. Return true on change.
+public function RulerSlider(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Value: float32;
+  Minimum: float32;
+  Maximum: float32;
+  Options: cpointer of RulerOptions
+): boolean external Cui name 'cui_ruler_slider_ex';
+
+// Draw HistogramSlider at Id in Ui with Bins, Count, Low, High, Minimum, Maximum, Options. Return true on change.
+public function HistogramSlider(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Bins: cpointer of float32;
+  Count: int32;
+  var Low: float32;
+  var High: float32;
+  Minimum: float32;
+  Maximum: float32;
+  Options: cpointer of HistogramOptions
+): boolean external Cui name 'cui_histogram_slider_ex';
+
+end unit;
+

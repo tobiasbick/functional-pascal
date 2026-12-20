@@ -1,0 +1,486 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#syntax)
+
+unit Compiler.Syntax.Expressions;
+
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Cursor as Cursor;
+uses Compiler.Syntax.Interpolation as Interpolation;
+uses Compiler.Syntax.Links as Links;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Patterns as Patterns;
+uses Compiler.Syntax.Types as Types;
+
+function Rank(Spelling: string): int64;
+begin
+  return case Spelling of
+    when 'and', 'or', 'xor': 1;
+    when '=', '<>', '<', '>', '<=', '>=', 'in', 'is': 3;
+    when '+', '-': 4;
+    when '*', '/', 'div', 'mod', 'shl', 'shr': 5;
+    else 0;
+  end case;
+end function;
+
+function ArgumentValue(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  AllowVar: boolean
+): int64;
+begin
+  if Input.Word <> 'var' then
+    return Read(var Input, Body);
+  end if;
+
+  if not AllowVar then
+    Cursor.Problem(var Input, 'Expected an expression, found var.');
+  end if;
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.VarArg);
+  Cursor.Advance(var Input);
+  const ValueNode: int64 := Postfix(var Input, Body);
+  Links.Attach(Input.Edges, Id, ValueNode);
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+function ReadBinding(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Tag: Nodes.Kind;
+  AllowVar: boolean
+): int64;
+begin
+  const Ident: Tokens.Token := Cursor.Name(var Input, false);
+  const Id: int64 := Links.Open(Input.Edges, Tag, Ident.At);
+  Cursor.LabelNode(var Input, Id, Ident, Ident.Word);
+  const Word: string := Input.Word;
+  if (Tag = Nodes.Kind.FieldInit) and (Word <> ':=') then
+    Cursor.Problem(var Input, 'Expected := in a record update.');
+  end if;
+
+  Cursor.SetModifier(var Input, Id, Word);
+  Cursor.Advance(var Input);
+  const Child: int64 := ArgumentValue(var Input, Body, AllowVar);
+  Links.Attach(Input.Edges, Id, Child);
+  while Input.Word = ':=' do
+    Cursor.Problem(var Input, 'Unexpected := after a binding value.');
+    Cursor.Advance(var Input);
+    const Extra: int64 := ArgumentValue(var Input, Body, AllowVar);
+    Links.Attach(Input.Edges, Id, Extra);
+  end while;
+
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+function Argument(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Annotation: boolean
+): int64;
+begin
+  if (Input.Tag = Tokens.Kind.Identifier) and (Input.Word <> 'var') then
+    const Ahead: string := Cursor.PeekWord(Input);
+    if Annotation and (Ahead = '=') then
+      Cursor.Problem(var Input, 'Use '':='' for named annotation arguments.');
+    end if;
+
+    if (Ahead = ':=') or (Annotation and (Ahead = '=')) then
+      return ReadBinding(var Input, Body, Nodes.Kind.NamedArg, not Annotation);
+    end if;
+  end if;
+
+  return ArgumentValue(var Input, Body, not Annotation);
+end function;
+
+// Parse parenthesized arguments and append them to Parent.
+public procedure Arguments(
+  var Input: Cursor.State;
+  Parent: int64;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Annotation: boolean
+);
+begin
+  Cursor.Expect(var Input, '(');
+  if Annotation and Cursor.At(Input, ')') then
+    Cursor.Problem(var Input, 'Omit parentheses for an annotation without arguments.');
+  elsif not Cursor.At(Input, ')') then
+    repeat
+      if Cursor.At(Input, ')') then
+        Cursor.Problem(var Input, 'Expected an argument');
+        break;
+      end if;
+      const Arg: int64 := Argument(var Input, Body, Annotation);
+      Links.Attach(Input.Edges, Parent, Arg);
+    until not Cursor.Accept(var Input, ',');
+  end if;
+
+  Cursor.Expect(var Input, ')');
+end procedure;
+
+function Collection(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.ArrayValue);
+  Cursor.Expect(var Input, '[');
+  var AsDict: boolean := Cursor.Accept(var Input, ':');
+  if AsDict and not Cursor.At(Input, ']') then
+    Cursor.Problem(
+      var Input,
+      'Use [:] for an empty dictionary. Remove the leading colon for entries, as in [1: 2].'
+    );
+  end if;
+
+  if not Cursor.At(Input, ']') then
+    repeat
+      var Child: int64 := Read(var Input, Body);
+      if AsDict or Cursor.At(Input, ':') then
+        AsDict := true;
+        Cursor.Expect(var Input, ':');
+        const Pair: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Pair, Child);
+        const Right: int64 := Read(var Input, Body);
+        Links.Attach(Input.Edges, Pair, Right);
+        Links.Close(Input.Edges, Pair);
+        Child := Pair;
+      end if;
+
+      Links.Attach(Input.Edges, Id, Child);
+    until not Cursor.Accept(var Input, ',');
+  end if;
+
+  Cursor.Expect(var Input, ']');
+  if AsDict then
+    Links.SetTag(Input.Edges, Id, Nodes.Kind.DictValue);
+  end if;
+
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+function Conditional(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.IfExpr);
+  Cursor.Enter(var Input, Id);
+  repeat
+    const Marker: string := Input.Word;
+    const Branch: int64 := Cursor.TakeNode(var Input, Nodes.Kind.Branch, -1);
+    if Marker <> 'else' then
+      const Test: int64 := Read(var Input, Body);
+      Links.Attach(Input.Edges, Branch, Test);
+      Cursor.Expect(var Input, 'then');
+    end if;
+    const ValueNode: int64 := Read(var Input, Body);
+    Links.Attach(Input.Edges, Branch, ValueNode);
+    Links.Close(Input.Edges, Branch);
+    Links.Attach(Input.Edges, Id, Branch);
+    if Marker = 'else' then
+      break;
+    end if;
+  until not (Input.Word in ['elsif', 'else']);
+
+  Cursor.Expect(var Input, 'end');
+  Cursor.Expect(var Input, 'if');
+  Cursor.Leave(var Input);
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+function SelectValue(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.CaseExpr);
+  Cursor.Enter(var Input, Id);
+  Cursor.Advance(var Input);
+  const Subject: int64 := Read(var Input, Body);
+  Links.Attach(Input.Edges, Id, Subject);
+  Cursor.Expect(var Input, 'of');
+  var Previous: string := '';
+  while Patterns.NextArm(var Input, var Previous) do
+    const Marker: string := Input.Word;
+    const Arm: int64 := Cursor.TakeNode(var Input, Nodes.Kind.Arm, -1);
+    if Marker = 'when' then
+      Patterns.Labels(var Input, Arm, Read, ReadTerm, Body);
+      if Cursor.Accept(var Input, 'if') then
+        const Guard: int64 := Read(var Input, Body);
+        Links.Attach(Input.Edges, Arm, Guard);
+      end if;
+
+      Cursor.Expect(var Input, ':');
+    end if;
+    const ValueNode: int64 := Read(var Input, Body);
+    Links.Attach(Input.Edges, Arm, ValueNode);
+    Cursor.Expect(var Input, ';');
+    Links.Close(Input.Edges, Arm);
+    Links.Attach(Input.Edges, Id, Arm);
+  end while;
+
+  Cursor.Expect(var Input, 'end');
+  Cursor.Expect(var Input, 'case');
+  Cursor.Leave(var Input);
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+function Closure(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  const Head: string := Input.Word;
+  const Id: int64 := Cursor.TakeNode(var Input, Nodes.Kind.Closure, -1);
+  Types.Formals(var Input, Id, ReadTerm, Body);
+  if Head = 'function' then
+    Cursor.Expect(var Input, ':');
+    const ReturnType: int64 := Types.Read(var Input, true, ReadTerm, Body);
+    Links.Attach(Input.Edges, Id, ReturnType);
+  end if;
+
+  if Links.HasChild(Input.Edges, Id, Nodes.Kind.Variadic) then
+    Cursor.Problem(var Input, 'Variadic declarations need an external C binding');
+  end if;
+
+  const SigPast: int64 := Cursor.Past(Input);
+  Links.SetSignaturePast(Input.Edges, Id, SigPast);
+  const Block: int64 := Body(var Input, Head);
+  Links.Attach(Input.Edges, Id, Block);
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+function Atom(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  const Head: string := Input.Word;
+  if (Input.Tag = Tokens.Kind.Text) and (Input.Document.Tokens[Cursor.First(Input)] = 36) then
+    return Interpolation.Parse(var Input, Body, Read);
+  end if;
+
+  case Head of
+    when '[':
+      return Collection(var Input, Body);
+    when 'if':
+      return Conditional(var Input, Body);
+    when 'case':
+      return SelectValue(var Input, Body);
+    when 'function', 'procedure':
+      return Closure(var Input, Body);
+    when '(':
+      const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Group);
+      Cursor.Advance(var Input);
+      const Child: int64 := Read(var Input, Body);
+      Links.Attach(Input.Edges, Id, Child);
+      Cursor.Expect(var Input, ')');
+      Links.Close(Input.Edges, Id);
+      return Id;
+    else
+      null;
+  end case;
+  var Tag: Nodes.Kind := Nodes.Kind.Invalid;
+  if (Input.Tag in [
+    Tokens.Kind.Number,
+    Tokens.Kind.Text
+  ]) or (Head in ['true', 'false', 'None'])
+  then
+    Tag := Nodes.Kind.Literal;
+  elsif Input.Tag = Tokens.Kind.Identifier then
+    Tag := Nodes.Kind.Name;
+  end if;
+
+  if Tag <> Nodes.Kind.Invalid then
+    return Cursor.TakeNode(var Input, Tag, -1);
+  end if;
+
+  const Leaf: int64 := Links.BeginNode(Input.Edges, Tag);
+  Cursor.MissingExpression(var Input);
+  Links.Close(Input.Edges, Leaf);
+  return Leaf;
+end function;
+
+function Indexing(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Left: int64
+): int64;
+begin
+  const Id: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Index, Left);
+  Cursor.Advance(var Input);
+  const IndexNode: int64 := Read(var Input, Body);
+  Links.Attach(Input.Edges, Id, IndexNode);
+  if Cursor.Accept(var Input, '..') then
+    Links.SetTag(Input.Edges, Id, Nodes.Kind.Slice);
+    const Bound: int64 := Read(var Input, Body);
+    Links.Attach(Input.Edges, Id, Bound);
+  end if;
+
+  Cursor.Expect(var Input, ']');
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+function Postfix(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  var Left: int64 := Atom(var Input, Body);
+  while true do
+    case Input.Word of
+      when '.':
+        const Field: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Member, Left);
+        Cursor.Advance(var Input);
+        const Selector: Tokens.Token := Cursor.Name(var Input, false);
+        Cursor.LabelNode(var Input, Field, Selector, Selector.Word);
+        Links.Close(Input.Edges, Field);
+        Left := Field;
+      when '[':
+        Left := Indexing(var Input, Body, Left);
+      when '(':
+        const Opening: Tokens.Token := Cursor.Current(Input);
+        const Call: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Call, Left);
+        Cursor.LabelNode(var Input, Call, Opening, '');
+        Arguments(var Input, Call, Body, false);
+        Links.Close(Input.Edges, Call);
+        Left := Call;
+      else
+        break;
+    end case;
+  end while;
+
+  return Left;
+end function;
+
+function Prefix(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  AllowNot: boolean
+): int64;
+begin
+  const Head: string := Input.Word;
+  if Head = 'cast' then
+    const Id: int64 := Cursor.TakeNode(var Input, Nodes.Kind.CastValue, -1);
+    const Operand: int64 := ReadRank(var Input, Body, 6);
+    Links.Attach(Input.Edges, Id, Operand);
+    Cursor.Expect(var Input, 'as');
+    const Target: int64 := Types.ReadCastTarget(var Input);
+    Links.Attach(Input.Edges, Id, Target);
+    Links.Close(Input.Edges, Id);
+    return Id;
+  end if;
+
+  if (Head = 'not') and not AllowNot then
+    Cursor.Problem(var Input, 'Reserved keyword cannot be used as an identifier: not');
+    return Postfix(var Input, Body);
+  end if;
+
+  if Head in ['not', '-', 'try'] then
+    const Id: int64 := Cursor.TakeNode(var Input, Nodes.Kind.Unary, -1);
+    const Operand: int64 := ReadRank(
+      var Input, Body, if Head = 'not' then
+        3
+      else
+        6
+      end if
+    );
+    Links.Attach(Input.Edges, Id, Operand);
+    Links.Close(Input.Edges, Id);
+    return Id;
+  end if;
+  const Left: int64 := Postfix(var Input, Body);
+  if not Cursor.Accept(var Input, 'with') then
+    return Left;
+  end if;
+  const Id: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Update, Left);
+  if Cursor.At(Input, 'end') then
+    Cursor.Problem(
+      var Input, 'A record update needs a field assignment. Use the original value directly.'
+    );
+  end if;
+
+  while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
+    const Before: int64 := Cursor.First(Input);
+    const Field: int64 := ReadBinding(var Input, Body, Nodes.Kind.FieldInit, false);
+    Cursor.Expect(var Input, ';');
+    Links.Close(Input.Edges, Field);
+    Links.Attach(Input.Edges, Id, Field);
+    Cursor.Recover(var Input, Before);
+  end while;
+
+  Cursor.Expect(var Input, 'end');
+  Cursor.Expect(var Input, 'with');
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+function ReadRank(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Minimum: int64
+): int64;
+begin
+  var Maximum: int64 := if Input.Word = 'not' then
+    2
+  else
+    5
+  end if;
+  var Left: int64 := Prefix(var Input, Body, Minimum <= 3);
+  while true do
+    const Operator: string := Input.Word;
+    const Priority: int64 := Rank(Operator);
+    if (Priority < Minimum) or (Priority > Maximum) then
+      break;
+    end if;
+
+    Maximum := if Priority = 3 then
+      2
+    else
+      Priority
+    end if;
+    const Tag: Nodes.Kind := if Operator = 'is' then
+      Nodes.Kind.IsExpr
+    else
+      Nodes.Kind.Binary
+    end if;
+    const Id: int64 := Cursor.TakeNode(var Input, Tag, Left);
+    const Right: int64 := if Operator = 'is' then
+      Patterns.Read(var Input, Read, ReadTerm, Body)
+    else
+      ReadRank(var Input, Body, Priority + 1)
+    end if;
+    Links.Attach(Input.Edges, Id, Right);
+    Links.Close(Input.Edges, Id);
+    Left := Id;
+  end while;
+
+  return Left;
+end function;
+
+// Read an expression using Body to parse anonymous routine bodies. Return the root node ID.
+public function Read(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  return ReadRank(var Input, Body, 1);
+end function;
+
+// Read an additive expression, without comparison or logical operators, using Body to parse
+// anonymous routine bodies. Fixed array lengths use this form, so `in` after a type ends the
+// type. Return the root node ID.
+public function ReadTerm(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  return ReadRank(var Input, Body, 4);
+end function;
+
+end unit;
+

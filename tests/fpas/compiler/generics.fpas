@@ -1,0 +1,382 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program Generics;
+
+type Box of T = record
+  public Value: T;
+  public Count: int64 := 1;
+
+  public static function MakeDefault(Input: T): Box of T;
+  begin
+    return Box(Value := Input);
+  end function;
+
+  public static function Create of U(Input: T; Marker: U): Box of T;
+  begin
+    return Box(Value := Input);
+  end function;
+
+  public function Read(Self: Box of T): T;
+  begin
+    return Self.Value;
+  end function;
+
+  public function Map of U(Self: Box of T; Transform: function(Input: T): U): Box of U;
+  begin
+    return Box(Value := Transform(Self.Value));
+  end function;
+end record;
+
+type Pair of (K, V) = record
+  public First: K;
+  public Second: V;
+end record;
+
+type IntTextPair = Pair of (int64, string);
+
+type Bounds of T = record
+  public Lower: T;
+  public Upper: T;
+end record;
+
+type Counted = distinct int64;
+
+type Priority = enum
+  Low;
+  High;
+end enum;
+
+type Either of (L, R) = enum
+  Left(Value: L);
+  Right(Value: R);
+end enum;
+
+type Wrapped of T = enum
+  Item(Value: T);
+end enum;
+
+type Slot of T = enum
+  Empty;
+  Filled(Value: T);
+end enum;
+
+type SlotHolder = record
+  public Current: Slot of int64;
+end record;
+
+type SourceError = error
+  Missing = 'missing';
+end error;
+
+type DomainError of E where E: Error = error
+  WrappedError(Cause: E) = 'wrapped';
+  Empty = 'empty';
+end error;
+
+type DomainResult = result of (int64, DomainError of SourceError);
+
+type Resource of T = record
+  public Payload: T;
+
+  release procedure Drop(Self: Resource of T);
+  begin
+    if false then
+      panic('unreachable cleanup');
+    end if;
+  end procedure;
+end record;
+
+type Factory = record
+  public static function Make of T(Input: T): Box of T;
+  begin
+    return Box(Value := Input);
+  end function;
+end record;
+
+function Identity of T(Item: T): T;
+begin
+  return Item;
+end function;
+
+procedure Swap of T(var Left: T; var Right: T);
+begin
+  const Saved: T := Left;
+  Left := Right;
+  Right := Saved;
+end procedure;
+
+function FirstOf of T(Items: array of T): option of T;
+begin
+  if Items.Length() = 0 then
+    return None;
+  end if;
+
+  return Some(Items[0]);
+end function;
+
+function ContainsValue of T(Items: array of T; Target: T): boolean;
+where T: Equatable;
+begin
+  return Target in Items;
+end function;
+
+function MaxOf of T(L: T; R: T): T;
+where T: Comparable;
+begin
+  return if L > R then
+    L
+  else
+    R
+  end if;
+end function;
+
+function Add of T(L: T; R: T): T;
+where T: Numeric;
+begin
+  return L + R;
+end function;
+
+function Sum of T(A: T; B: T): T;
+where T: Numeric;
+  function AddBoth(): T;
+  begin
+    return Add(A, B);
+  end function;
+
+begin
+  return AddBoth();
+end function;
+
+function EmptyArray of T(): array of T;
+begin
+  return [];
+end function;
+
+function WithContract of T(Input: T): T;
+where T: Equatable;
+requires Input = Input;
+ensures (Returned: T): Returned = Input;
+begin
+  return Input;
+end function;
+
+function MapArray of (T, U)(Items: array of T; Transform: function(Input: T): U): array of U;
+begin
+  var Mapped: array of U := [];
+  for Item: T in Items do
+    Mapped := Mapped + [Transform(Item)];
+  end for;
+
+  return Mapped;
+end function;
+
+function Describe(N: int64): string;
+begin
+  if N = 42 then
+    return 'answer';
+  end if;
+
+  return '';
+end function;
+
+function SlotOf(Ready: boolean): Slot of int64;
+begin
+  if Ready then
+    return Slot.Filled(1);
+  end if;
+
+  return Slot.Empty;
+end function;
+
+function IsEmpty(Item: Slot of int64): boolean;
+begin
+  return Item is Slot.Empty;
+end function;
+
+function Fail(): DomainResult;
+begin
+  return Error(DomainError.WrappedError(SourceError.Missing));
+end function;
+
+function Propagate(): DomainResult;
+begin
+  const Value: int64 := try Fail();
+  return Ok(Value);
+end function;
+
+function NestedIdentity(): int64;
+  function LocalIdentity of T(Item: T): T;
+  begin
+    return Item;
+  end function;
+
+  procedure Exchange of T(var Target: T; Replacement: T);
+  begin
+    Target := Replacement;
+  end procedure;
+
+begin
+  const Word: string := LocalIdentity('nested');
+  const ByReference: function(X: int64): int64 := LocalIdentity;
+  var Value: int64 := LocalIdentity(36);
+  Exchange(var Value, 42);
+  if Word <> 'nested' then
+    panic('nested generic identity');
+  end if;
+
+  return ByReference(Value);
+end function;
+
+function NestedCapture(Offset: int64): int64;
+  function Bridge(): int64;
+  begin
+    return ReadOffset('ignored');
+  end function;
+
+  function ReadOffset of T(Item: T): int64;
+  begin
+    discard Item;
+    return Offset;
+  end function;
+
+  function RecurA of T(Item: T; CountDown: int64): int64;
+  begin
+    if CountDown = 0 then
+      return RecurB(Item, CountDown);
+    end if;
+
+    return RecurB(Item, CountDown - 1);
+  end function;
+
+  function RecurB of U(Item: U; CountDown: int64): int64;
+  begin
+    if CountDown = 0 then
+      return Offset;
+    end if;
+
+    return RecurA(Item, CountDown - 1);
+  end function;
+
+begin
+  const Reader: function(X: int64): int64 := ReadOffset;
+  return Bridge() + Reader(1) + RecurA('ignored', 4);
+end function;
+
+function NestedPair of T(Initial: T): Pair of (T, string);
+  function MakePair of U(Other: U): Pair of (T, U);
+  begin
+    return Pair(First := Initial, Second := Other);
+  end function;
+
+begin
+  return MakePair('nested');
+end function;
+
+function InClosure(BaseValue: int64): function(): int64;
+begin
+  return function(): int64
+    function Inner of T(Unused: T): int64;
+    begin
+      discard Unused;
+      return BaseValue;
+    end function;
+
+  begin
+    return Inner(0);
+  end function;
+end function;
+
+begin
+  const IntBox: Box of int64 := Box(Value := 42);
+  const StrBox: Box of string := Box(Value := 'default');
+  const Mapped: Box of string := IntBox.Map(Describe);
+  const Changed: Box of string := StrBox with
+    Value := 'changed';
+  end with;
+  const NestedBox: Box of Pair of (int64, string) := Box(
+    Value := Pair(First := 42, Second := 'answer')
+  );
+  const P: IntTextPair := NestedBox.Value;
+  const Tagged: Wrapped of int64 := Wrapped.Item(42);
+  var Assigned: Slot of string := Slot.Filled('full');
+  Assigned := Slot.Empty;
+  const Slots: array of Slot of int64 := [Slot.Empty, SlotOf(true)];
+  const Held: SlotHolder := SlotHolder(Current := Slot.Empty);
+  const E: Either of (int64, string) := Either.Left(IntBox.Read());
+  const ByName: function(X: int64): int64 := Identity;
+  const Values: array of string := EmptyArray();
+  const Built: Box of int64 := Factory.Make(42);
+  const StaticBuilt: Box of int64 := Box.MakeDefault(42);
+  const Combined: Box of int64 := Box.Create(42, 'marker');
+  const CombinedPair: Pair of (int64, string) := NestedPair(42);
+  const NestedReader: function(): int64 := InClosure(42);
+  const Descriptions: array of string := MapArray([42], Describe);
+  const ClosureResult: array of string := MapArray(
+    [42], function(N: int64): string begin
+      return Describe(N);
+    end function
+  );
+  const Returned: result of (int64, DomainError of SourceError) := Propagate();
+  using const Guard: Resource of int64 := Resource(Payload := 8);
+  var First: uint8 := 3;
+  var Second: uint8 := 5;
+
+  Swap(var First, var Second);
+  if (NestedIdentity() <> 42) or (NestedCapture(14) <> 42)
+    or (CombinedPair.First <> 42) or (CombinedPair.Second <> 'nested') or (NestedReader() <> 42)
+  then
+    panic('nested generic routines');
+  end if;
+  const ByteBounds: Bounds of uint8 := Bounds(Lower := 1, Upper := First);
+  const FloatBounds: Bounds of float64 := Bounds(Lower := 1, Upper := 2.5);
+  if (ByteBounds.Lower <> cast 1 as uint8) or (ByteBounds.Upper <> First)
+    or (FloatBounds.Lower <> 1.0) or (FloatBounds.Upper <> 2.5)
+    or (Sum(1, 2.5) <> 3.5) or (Sum(2.5, 1) <> 3.5)
+    or (MaxOf(cast 1 as Counted, cast 2 as Counted) <> cast 2 as Counted)
+    or (MaxOf(Priority.Low, Priority.High) <> Priority.High)
+  then
+    panic('generic constructor inference and ordered types');
+  end if;
+
+  if (First <> 5) or (Second <> 3) or (MaxOf(R := First, L := 1) <> First) then
+    panic('generic var parameters or literal inference');
+  end if;
+
+  if (Sum(20, 22) <> 42) or (Sum(cast 20 as float64, cast 22 as float64) <> cast 42 as float64)
+    or (Sum(
+    cast 20 as decimal,
+    cast 22 as decimal
+  ) <> cast 42 as decimal) or (MaxOf('a', 'b') <> 'b')
+  then
+    panic('generic constraint operators');
+  end if;
+
+  if (IntBox.Count <> 1) or (Mapped.Value <> 'answer') or (Changed.Value <> 'changed')
+    or (P.First <> 42) or (P.Second <> 'answer') or (Built.Value <> 42) or (Guard.Payload <> 8)
+    or (StaticBuilt.Value <> 42) or (Combined.Value <> 42)
+  then
+    panic('generic records and methods');
+  end if;
+
+  if (Descriptions[0] <> 'answer') or (ClosureResult[0] <> 'answer')
+    or (Values.Length() <> 0) or not (FirstOf([42]) is Some(42)) or not ContainsValue([42], 42)
+    or (ByName(42) <> 42) or (Identity(42) <> 42) or (WithContract('ok') <> 'ok')
+  then
+    panic('generic routines');
+  end if;
+
+  if not (Tagged is Wrapped.Item(42)) or not (E is Either.Left(42))
+    or not (Returned is Error(DomainError.WrappedError(SourceError.Missing)))
+  then
+    panic('generic enum and error patterns');
+  end if;
+
+  if not IsEmpty(SlotOf(false)) or not IsEmpty(Slot.Empty) or not (Assigned is Slot.Empty)
+    or not IsEmpty(Slots[0]) or IsEmpty(Slots[1]) or not IsEmpty(Held.Current)
+  then
+    panic('fieldless variants of generic enums');
+  end if;
+end;
+
+end program;
+

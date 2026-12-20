@@ -1,0 +1,189 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/formatting.md#command-line)
+
+unit Compiler.Cli.Format.Command;
+
+uses Std.Process.CommandLine as Cli;
+
+uses Compiler.Cli.Format.Check as FormatCheck;
+uses Compiler.Cli.Format.Sources as FormatSources;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Source.Diagnostics as SourceDiagnostics;
+
+// Return the command specification for the source formatter.
+public function Spec(): Cli.Command;
+begin
+  return Cli.Command(
+    Name := 'fmt',
+    Description := 'Format selected FPAS sources in place, or check or preview formatting.',
+    Options := [
+      Options.ByteLimit(),
+      Cli.OptionSpec(
+        Name := '--check', Aliases := ['--dry-run'],
+        Description := 'Check formatting. Returns 3 if changes are needed.'
+      ),
+      Cli.OptionSpec(
+        Name := '--list',
+        Description := 'With --check, list changed absolute paths on stdout.'
+      ),
+      Cli.OptionSpec(
+        Name := '--stdout',
+        Description := 'Print exactly one selected source to stdout.'
+      ),
+      Cli.OptionSpec(
+        Name := '--diff',
+        Description := 'Write a unified diff without changing files. Returns 3 for changes.'
+      ),
+      Cli.OptionSpec(
+        Name := '--recursive',
+        Description := 'Include subdirectories when formatting a directory in place.'
+      ),
+      Cli.OptionSpec(
+        Name := '--exclude', Kind := Cli.OptionKind.Text, ValueName := 'GLOB',
+        Repeatable := true, Description := 'Skip selected sources matching a name or path glob.'
+      ),
+      Cli.OptionSpec(
+        Name := '--stdin', Description := 'Read UTF-8 source or a fragment and print its format.'
+      )
+    ],
+    Arguments := [
+      Cli.ArgumentSpec(
+        Name := 'PATH', Required := false, Repeatable := true,
+        Description := 'Source file, directory, project, workspace, or pattern with * or ?.'
+      )
+    ],
+    Examples := [
+      'fpas fmt app.fpasproj',
+      'fpas fmt src/*.fpas',
+      'fpas fmt --recursive src',
+      'fpas fmt --check --list src/fpas/compiler',
+      'fpas fmt --check --json fpas.workspace',
+      'fpas fmt --check --recursive --exclude "**/invalid/**" .',
+      'fpas fmt --stdin < generated.fpas',
+      'fpas fmt --diff main.fpas',
+      'fpas fmt --stdout main.fpas > formatted.fpas'
+    ]
+  );
+end function;
+
+// Format the sources selected by the parsed CLI invocation.
+public procedure Execute(Call: Cli.Invocation; JsonMode: boolean);
+begin
+  const Checked: boolean := Call.IsSupplied('--check');
+  const Diffing: boolean := Call.IsSupplied('--diff');
+  if not Options.Budget(Call, Diffing, JsonMode) then
+    return;
+  end if;
+  const Preview: boolean := Call.IsSupplied('--stdout');
+  const Listed: boolean := Call.IsSupplied('--list');
+  const StdinInput: boolean := Call.IsSupplied('--stdin');
+  if StdinInput and ((Call.Arguments.Length() <> 0) or Call.IsSupplied('--recursive')
+    or Call.IsSupplied('--exclude') or Listed or (JsonMode and not Checked))
+  then
+    Options.UsageError(
+      Call.CommandPath,
+      '--stdin accepts no paths, --recursive, --exclude or --list. Use --check with --json.',
+      JsonMode
+    );
+    return;
+  end if;
+
+  if Checked and Preview then
+    Options.UsageError(Call.CommandPath, 'Choose either --check or --stdout.', JsonMode);
+    return;
+  end if;
+
+  if Diffing and (Preview or Listed or JsonMode) then
+    Options.UsageError(
+      Call.CommandPath,
+      'Choose a single format output mode. --diff can be combined with --check.',
+      JsonMode
+    );
+    return;
+  end if;
+
+  if not Checked and Listed then
+    Options.UsageError(Call.CommandPath, '--list requires --check.', JsonMode);
+    return;
+  end if;
+
+  if JsonMode and (Listed or Preview) then
+    Options.UsageError(
+      Call.CommandPath,
+      'Choose a single mode from --list, --stdout and --json.',
+      JsonMode
+    );
+    return;
+  end if;
+
+  if JsonMode then
+    SourceDiagnostics.OnError := FormatCheck.ReportFailure;
+  else
+    SourceDiagnostics.OnError := CliDiagnostics.ReportTextFailure;
+  end if;
+  const OutputMode: FormatCheck.Mode := if Preview then
+    FormatCheck.Mode.Preview
+  elsif Diffing then
+    FormatCheck.Mode.Diff
+  elsif Listed then
+    FormatCheck.Mode.ListChanged
+  elsif JsonMode and Checked then
+    FormatCheck.Mode.CheckJson
+  elsif JsonMode then
+    FormatCheck.Mode.WriteJson
+  elsif Checked then
+    FormatCheck.Mode.CheckText
+  elsif StdinInput then
+    FormatCheck.Mode.Preview
+  else
+    FormatCheck.Mode.Write
+  end if;
+  if StdinInput then
+    FormatCheck.RunStdin(OutputMode);
+    return;
+  end if;
+
+  if Call.Arguments.Length() = 0 then
+    Options.UsageError(
+      Call.CommandPath,
+      'Missing argument INPUT. Pass a path or use --stdin.',
+      JsonMode
+    );
+    return;
+  end if;
+
+  var Excludes: array of string := [];
+  for Value: Cli.Value in Call.GetValues('--exclude') do
+    case Value of
+      when Cli.Value.Text(const Pattern: string):
+        if Pattern = '' then
+          Options.UsageError(Call.CommandPath, '--exclude requires a nonempty pattern.', JsonMode);
+          return;
+        end if;
+
+        Excludes := Excludes + [Pattern];
+      when Cli.Value.Integer(_), Cli.Value.Flag(_):
+        null;
+    end case;
+  end for;
+  const Recursive: boolean := Call.IsSupplied(
+    '--recursive'
+  ) or not (OutputMode in [FormatCheck.Mode.Write, FormatCheck.Mode.WriteJson]);
+  case FormatSources.Collect(Call.Arguments, Recursive, Excludes) of
+    when Ok(const Sources: array of string):
+      if Preview and (Sources.Length() <> 1) then
+        Options.UsageError(
+          Call.CommandPath,
+          '--stdout requires exactly one selected .fpas source.',
+          JsonMode
+        );
+      else
+        FormatCheck.Run(Sources, OutputMode);
+      end if;
+    when Error(const Message: string):
+      Options.UsageError(Call.CommandPath, Message, JsonMode);
+  end case;
+end procedure;
+
+end unit;
+

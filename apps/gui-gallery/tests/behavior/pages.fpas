@@ -1,0 +1,47 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Behavior.Pages;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Support.Pages as Pages;
+
+// Full scenes with textures run only in the window suite.
+@Test.Theory
+@Test.InlineData(0)
+@Test.InlineData(1)
+@Test.InlineData(2)
+@Test.InlineData(3)
+@Test.InlineData(4)
+@Test.InlineData(5)
+@Test.InlineData(6)
+@Test.InlineData(7)
+@Test.InlineData(8)
+@Test.InlineData(9)
+@Test.InlineData(10)
+@Test.InlineData(11)
+@Test.InlineData(12)
+@Test.InlineData(14)
+@Test.InlineData(15)
+@Test.InlineData(16)
+@Test.InlineData(18)
+@Test.InlineData(19)
+@Test.InlineData(20)
+@Test.InlineData(21)
+@Test.InlineData(22)
+@Test.InlineData(23)
+@Test.InlineData(24)
+@Test.InlineData(25)
+@Test.InlineData(26)
+@Test.InlineData(27)
+@Test.InlineData(29)
+@Test.InlineData(31)
+@Test.InlineData(33)
+procedure ExercisePage(Index: int64);
+begin
+  Assert.Equal(Index, Pages.Exercise(Index, false));
+end procedure;
+
+end unit;
+

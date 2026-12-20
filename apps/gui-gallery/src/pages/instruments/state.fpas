@@ -1,0 +1,86 @@
+// [Documentation](../../../README.md#instruments)
+
+unit Pages.Instruments.State;
+
+uses Std.Math as Math;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Instruments as I;
+
+// The original gallery starts with the third cup selected.
+public const Initial: I.Timeline := I.Timeline(Times := [8.0, 10.75, 12.25], Selected := 2);
+
+// Measurements for the 24 hours starting at 06:00.
+public type Report = record
+  // One layer per cup.
+  public Layers: array of I.Series := [];
+  // Stacked values in milligrams at quarter-hour intervals.
+  public Total: array of float64 := array.CreateFilled(97, 0.0);
+  // Highest sample.
+  public Peak: float64 := 0.0;
+  // Time of the first maximum.
+  public At: float64 := 6.0;
+  // Remaining dose at 23:00.
+  public Bed: float64 := 0.0;
+end record;
+
+function Dose(T: float64): float32;
+begin
+  if T <= 0.0 then
+    return 0.0;
+  end if;
+  const Ke: float64 := Math.Log(2.0) / 5.0;
+  const Ka: float64 := Math.Log(2.0) / 0.25;
+  return cast (95.0 * Ka / (Ka - Ke) * (Math.Exp(-Ke * T) - Math.Exp(-Ka * T))) as float32;
+end function;
+
+// Calculate the plotted samples and readouts for Cups.
+public function Measure(Cups: I.Timeline): Report;
+requires Cups.Times.Length() <= 8;
+ensures (Outcome: Report): Outcome.Layers.Length() = Cups.Times.Length();
+begin
+  var R: Report := Report();
+  for J: int64 := 0 to Cups.Times.Length() - 1 do
+    var Values: array of float32 := array.CreateFilled(97, 0.0);
+    for K: int64 := 0 to 96 do
+      Values[K] := Dose(6.0 + (cast K as float64) / 4.0 - Cups.Times[J]);
+      R.Total[K] := R.Total[K] + (cast Values[K] as float64);
+    end for;
+
+    R.Layers := R.Layers + [I.Series(Values := Values, Accent := J = cast Cups.Selected as int64)];
+  end for;
+
+  for K: int64 := 0 to 96 do
+    if R.Total[K] > R.Peak then
+      R.Peak := R.Total[K];
+      R.At := 6.0 + (cast K as float64) / 4.0;
+    end if;
+  end for;
+
+  R.Bed := R.Total[68];
+  return R;
+end function;
+
+// Format a whole number for a readout.
+public function Number(Value: float64): string;
+begin
+  return Format.Int64(cast Math.Round(Value) as int64, Format.Radix.Decimal);
+end function;
+
+function Two(Value: int64): string;
+begin
+  return (if Value < 10 then
+    '0'
+  else
+    ''
+  end if) + Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+// Format quarter hours as HH:MM.
+public function Clock(Value: float64): string;
+begin
+  const Q: int64 := cast Math.Round(Value * 4.0) as int64;
+  return Two(Q div 4) + ':' + Two((Q mod 4) * 15);
+end function;
+
+end unit;
+

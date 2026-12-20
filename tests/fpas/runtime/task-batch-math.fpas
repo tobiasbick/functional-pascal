@@ -1,0 +1,40 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+program TaskBatchMath;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Math as Math;
+uses Std.Text.Format as Format;
+
+type Fault = error
+  Unexpected;
+end error;
+
+function Work(Base: float64; Index: int64): function(): result of (int64, Fault);
+begin
+  return function(): result of (int64, Fault) begin
+    const Magnitude: float64 := Math.Hypot(Math.Pow(Base, cast Index as float64), 0.0);
+    const Bucket: float64 := Math.Modulo(Math.Floor(Math.Log2(Magnitude)), 8.0);
+    return Ok(cast Bucket as int64);
+  end function;
+end function;
+
+begin
+  const Jobs: array of function(): result of (int64, Fault) := [
+    Work(2.0, 7),
+    Work(2.0, 3),
+    Work(2.0, 12),
+    Work(2.0, 0)
+  ];
+  const Ordered: array of int64 := Tasks.RunBatch(Jobs, 4).Unwrap();
+  if Ordered <> [7, 3, 4, 0] then
+    panic('Scalar math results must keep input order');
+  end if;
+
+  if Format.Float64(-0.0, Format.RealStyle.Fixed(1)) <> '-0.0' then
+    panic('Formatting must retain the sign of zero');
+  end if;
+end;
+
+end program;
+

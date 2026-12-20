@@ -1,0 +1,166 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Values.Ownership;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// A later operand can propagate a failure before a call or aggregate consumes its inputs.
+type Cleanup = enum
+  Scoped;
+  Borrow(Register: int64);
+  Temporary(Register: int64);
+end enum;
+
+var Pending: array of Cleanup := [];
+var CleanupDepth: int64 := 0;
+
+// Saved borrow and resource cleanup state of a routine frame.
+public type Frame = record
+  Actions: array of Cleanup;
+  Depth: int64;
+end record;
+
+// Clear the borrow list and cleanup depth before compiling a new frame.
+public procedure Reset();
+begin
+  Pending := [];
+  CleanupDepth := 0;
+end procedure;
+
+// Save the enclosing frame's borrows and cleanup depth and reset them for an inner frame.
+public function Suspend(): Frame;
+begin
+  const Saved: Frame := Frame(Actions := Pending, Depth := CleanupDepth);
+  Reset();
+  return Saved;
+end function;
+
+// Restore the enclosing frame's borrows and cleanup depth from Saved.
+public procedure Resume(Saved: Frame);
+begin
+  Pending := Saved.Actions;
+  CleanupDepth := Saved.Depth;
+end procedure;
+
+// Return the current cleanup mark for a scope, call or aggregate.
+public function CleanupCount(): int64;
+begin
+  return CleanupDepth;
+end function;
+
+procedure Push(Action: Cleanup);
+begin
+  if CleanupDepth = Pending.Length() then
+    Pending := Pending + [Action];
+  else
+    Pending[CleanupDepth] := Action;
+  end if;
+
+  CleanupDepth := CleanupDepth + 1;
+end procedure;
+
+// Record one owner cleanup that the caller has emitted.
+public procedure PushCleanup();
+begin
+  Push(Cleanup.Scoped);
+end procedure;
+
+// Keep Register live until its aggregate takes ownership or a later operand returns early.
+public procedure TrackTemporary(Register: int64);
+begin
+  Push(Cleanup.Temporary(Register));
+end procedure;
+
+// Pass Source in argument Register using Mode. Borrowed resources retain their original owner.
+public procedure Pass(Register: int64; Source: int64; Mode: int64; Borrowed: boolean);
+begin
+  if Mode = ImageWire.ModeValue then
+    discard ImageRoutines.Emit(ImageWire.OpCopy, Register, Source, 0, 0);
+    return;
+  end if;
+
+  discard ImageRoutines.Emit(ImageWire.OpBorrow, Register, Source, Mode, 0);
+  if (Mode = ImageWire.ModeResource) and not Borrowed then
+    TrackTemporary(Source);
+  end if;
+
+  Push(Cleanup.Borrow(Register));
+end procedure;
+
+// End borrows after Mark before any release procedure can run. Keep other paths unchanged.
+public procedure EndBorrowsTo(Mark: int64);
+begin
+  for I: int64 := CleanupDepth - 1 downto Mark do
+    case Pending[I] of
+      when Cleanup.Borrow(const Register: int64):
+        discard ImageRoutines.Emit(ImageWire.OpEndBorrow, Register, 0, 0, 0);
+      when Cleanup.Scoped, Cleanup.Temporary(_):
+        null;
+    end case;
+  end for;
+end procedure;
+
+// Emit cleanups after Mark in reverse acquisition order. Keep the stack for other paths.
+public procedure EmitCleanupTo(Mark: int64);
+begin
+  if CleanupDepth = Mark then
+    return;
+  end if;
+
+  EndBorrowsTo(Mark);
+  var Scopes: int64 := 0;
+  for I: int64 := CleanupDepth - 1 downto Mark do
+    case Pending[I] of
+      when Cleanup.Scoped:
+        Scopes := Scopes + 1;
+      when Cleanup.Temporary(const Register: int64):
+        if Scopes > 0 then
+          discard ImageRoutines.Emit(ImageWire.OpCleanupPop, Scopes, 0, 0, 0);
+          Scopes := 0;
+        end if;
+
+        discard ImageRoutines.Emit(ImageWire.OpDropOwner, Register, 0, 0, 0);
+      when Cleanup.Borrow(_):
+        null;
+    end case;
+  end for;
+
+  if Scopes > 0 then
+    discard ImageRoutines.Emit(ImageWire.OpCleanupPop, Scopes, 0, 0, 0);
+  end if;
+end procedure;
+
+// Stop tracking the temporaries after Mark once their aggregate owns them.
+public procedure TransferToAggregate(Mark: int64);
+begin
+  CleanupDepth := Mark;
+end procedure;
+
+// Emit cleanups back to Mark and restore the tracked depth to that mark.
+public procedure PopCleanupsTo(Mark: int64);
+begin
+  EmitCleanupTo(Mark);
+  CleanupDepth := Mark;
+end procedure;
+
+// Report Message if the result is Borrowed and the caller requires ownership.
+public procedure RequireOwnedValue(Borrowed: boolean; Message: string);
+begin
+  if Borrowed then
+    Origin.Fail(Message);
+  end if;
+end procedure;
+
+// Emit a drop for Register when Described owns resources and the result is not Borrowed.
+public procedure DropTemporaryIfOwned(Register: int64; Described: int64; Borrowed: boolean);
+begin
+  if ImageTypes.TypeOwns(Described) and not Borrowed then
+    discard ImageRoutines.Emit(ImageWire.OpDropOwner, Register, 0, 0, 0);
+  end if;
+end procedure;
+
+end unit;
+

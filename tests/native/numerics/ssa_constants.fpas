@@ -1,0 +1,106 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program ScalarConstants;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+function Joined(Flag: boolean): int64;
+begin
+  var Value: int64 := 0;
+  if Flag then
+    Value := 3;
+  else
+    Value := 3;
+  end if;
+
+  const Sum: int64 := Value + 4;
+  if Sum < 8 then
+    return Sum;
+  end if;
+
+  return 99;
+end function;
+
+function Upper(Flag: boolean): int64;
+begin
+  const Limit: int64 := 9223372036854775807;
+  const Step: int64 := 1;
+  if Flag then
+    discard Limit + Step;
+  end if;
+
+  return 17;
+end function;
+
+function Lower(Flag: boolean): int64;
+begin
+  const Limit: int64 := -9223372036854775808;
+  const Step: int64 := -1;
+  if Flag then
+    discard Limit + Step;
+  end if;
+
+  return 31;
+end function;
+
+function Different(Flag: boolean): int64;
+begin
+  var Value: int64 := 3;
+  if Flag then
+    Value := 9;
+  end if;
+
+  const Sum: int64 := Value + 4;
+  if Sum < 8 then
+    return Sum;
+  end if;
+
+  return 99;
+end function;
+
+procedure CheckPowers(Value: int64; Unsigned: uint64);
+begin
+  const Top: uint64 := 9223372036854775808;
+  if (Value div 8 <> -2) or (Value mod 8 <> -3)
+    or (Value div 1 <> Value) or (Value mod 1 <> 0)
+    or ((Value and 255) div 8 <> 29) or ((Value and 255) mod 8 <> 5)
+    or (Unsigned div Top <> 1) or (Unsigned mod Top <> Top - 1)
+    or (Unsigned div 16 <> 1152921504606846975) or (Unsigned mod 16 <> 15)
+  then
+    panic('Incorrect division by a power of two');
+  end if;
+
+  var Total: int64 := 0;
+  for I: int64 := 0 to 31 do
+    Total := Total + (I div 8) * 8 + (I mod 8);
+  end for;
+
+  if Total <> 496 then
+    panic('Incorrect loop counter division');
+  end if;
+end procedure;
+
+begin
+  CheckPowers(-19, 18446744073709551615);
+  if 'upper' in Process.Arguments() then
+    discard Upper(true);
+  elsif 'lower' in Process.Arguments() then
+    discard Lower(true);
+  elsif 'zero' in Process.Arguments() then
+    const Zero: int64 := 0;
+    discard 7 mod Zero;
+  end if;
+
+  if (Joined(true) <> 7) or (Joined(false) <> 7)
+    or (Upper(false) <> 17) or (Lower(false) <> 31)
+    or (Different(false) <> 7) or (Different(true) <> 99)
+  then
+    panic('Incorrect propagated value');
+  end if;
+
+  Console.WriteLn('7 7 17 31');
+end;
+
+end program;
+

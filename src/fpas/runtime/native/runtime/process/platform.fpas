@@ -1,0 +1,266 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-process.md)
+
+unit Native.Runtime.Process.Platform;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Fail(Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+library Shell32
+  windows 'shell32.dll';
+end library;
+
+library CRT
+  windows 'ucrtbase.dll';
+end library;
+
+@Rt.Routine
+function SetMode(Descriptor: int32; Mode: int32): int32 external CRT name '_setmode';
+
+// Keep standard streams in binary mode so byte output keeps its exact representation.
+@Rt.Routine
+public procedure ConfigureStreams();
+begin
+  const Binary: int32 := cast 32768 as int32;
+  discard SetMode(cast 0 as int32, Binary);
+  discard SetMode(cast 1 as int32, Binary);
+  discard SetMode(cast 2 as int32, Binary);
+end procedure;
+
+@Rt.Routine
+function CommandLine(): Mem.Address external Kernel32 name 'GetCommandLineW';
+
+@Rt.Routine
+function SplitArguments(
+  Line: Mem.Address;
+  Count: Mem.Address
+): Mem.Address external Shell32 name 'CommandLineToArgvW';
+
+@Rt.Routine
+function ReleaseArguments(Arguments: Mem.Address): Mem.Address external Kernel32 name 'LocalFree';
+
+@Rt.Routine
+function ModulePath(
+  ModuleHandle: Mem.Address;
+  Buffer: Mem.Address;
+  Capacity: uint32
+): uint32 external Kernel32 name 'GetModuleFileNameW';
+
+@Rt.Routine
+function WideToUtf8(
+  Page: uint32;
+  Flags: uint32;
+  Source: Mem.Address;
+  Count: int32;
+  Target: Mem.Address;
+  Capacity: int32;
+  DefaultByte: Mem.Address;
+  UsedDefault: Mem.Address
+): int32 external Kernel32 name 'WideCharToMultiByte';
+
+// Convert a NUL-terminated UTF-16 Source to an owned UTF-8 byte block.
+// Return NullAddress on allocation or conversion failure.
+@Rt.Routine
+public function ToUtf8(Source: Mem.Address): Mem.Address;
+begin
+  const Page: uint32 := cast 65001 as uint32;
+  const Strict: uint32 := cast 128 as uint32;
+  const Size: int32 := WideToUtf8(
+    Page,
+    Strict,
+    Source,
+    cast -1 as int32,
+    Mem.NullAddress,
+    cast 0 as int32,
+    Mem.NullAddress,
+    Mem.NullAddress
+  );
+  if Size <= cast 0 as int32 then
+    return Mem.NullAddress;
+  end if;
+  const Bytes: Mem.Address := Mem.Allocate(cast Size as uint64);
+  if Bytes = Mem.NullAddress then
+    return Bytes;
+  end if;
+
+  if WideToUtf8(
+    Page,
+    Strict,
+    Source,
+    cast -1 as int32,
+    Bytes,
+    Size,
+    Mem.NullAddress,
+    Mem.NullAddress
+  ) <> Size
+  then
+    Mem.Free(Bytes);
+    return Mem.NullAddress;
+  end if;
+
+  return Bytes;
+end function;
+
+// Read and convert the process command line into UTF-8 arguments in State.
+// Windows obtains the vector from the OS. Count and Values are the unused entry operands.
+@Rt.Routine
+public procedure OpenArguments(State: Mem.Address; Count: uint64; Values: Mem.Address);
+begin
+  const Wide: Mem.Address := SplitArguments(
+    CommandLine(),
+    Addressing.At(State, Layout.ProcessArgumentCount)
+  );
+  if Wide = Mem.NullAddress then
+    Mem.StoreU64(State, Layout.ProcessArgumentCount, cast 0 as uint64);
+    Fail(Mem.Text('Could not read native process arguments'));
+    return;
+  end if;
+  const Size: uint64 := Mem.LoadU64(State, Layout.ProcessArgumentCount);
+  Mem.StoreU64(State, Layout.ProcessArgumentCount, cast 0 as uint64);
+  if Size <= cast 1 as uint64 then
+    discard ReleaseArguments(Wide);
+    return;
+  end if;
+
+  const Bytes: Mem.Address := Mem.Allocate((Size - cast 1 as uint64) * Layout.WordSize);
+  if Bytes = Mem.NullAddress then
+    discard ReleaseArguments(Wide);
+    Fail(Mem.Text('Could not allocate native process arguments'));
+    return;
+  end if;
+
+  Mem.StoreAddress(State, Layout.ProcessArguments, Bytes);
+  var Index: uint64 := cast 1 as uint64;
+  while Index < Size do
+    const Argument: Mem.Address := ToUtf8(Mem.LoadAddress(Wide, Index * Layout.WordSize));
+    if Argument = Mem.NullAddress then
+      discard ReleaseArguments(Wide);
+      Fail(Mem.Text('Program arguments must be valid UTF-8'));
+      return;
+    end if;
+
+    Mem.StoreAddress(Bytes, (Index - cast 1 as uint64) * Layout.WordSize, Argument);
+    Mem.StoreU64(State, Layout.ProcessArgumentCount, Index);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  discard ReleaseArguments(Wide);
+end procedure;
+
+// Release the UTF-8 vector in State after the last application frame has exited.
+@Rt.Routine
+public procedure CloseArguments(State: Mem.Address);
+begin
+  const Values: Mem.Address := Mem.LoadAddress(State, Layout.ProcessArguments);
+  const Count: uint64 := Mem.LoadU64(State, Layout.ProcessArgumentCount);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    Mem.Free(Mem.LoadAddress(Values, Index * Layout.WordSize));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Mem.Free(Values);
+  Mem.StoreAddress(State, Layout.ProcessArguments, Mem.NullAddress);
+  Mem.StoreU64(State, Layout.ProcessArgumentCount, cast 0 as uint64);
+end procedure;
+
+// Return the executable path in owned UTF-8 bytes, or NullAddress when unavailable.
+@Rt.Routine
+public function ExecutablePath(): Mem.Address;
+begin
+  var Capacity: uint32 := cast 260 as uint32;
+  while Capacity <= cast 65536 as uint32 do
+    const Wide: Mem.Address := Mem.Allocate(cast Capacity as uint64 * cast 2 as uint64);
+    if Wide = Mem.NullAddress then
+      return Wide;
+    end if;
+    const Size: uint32 := ModulePath(Mem.NullAddress, Wide, Capacity);
+    if (Size <> cast 0 as uint32) and (Size < Capacity) then
+      const Bytes: Mem.Address := ToUtf8(Wide);
+      Mem.Free(Wide);
+      return Bytes;
+    end if;
+
+    Mem.Free(Wide);
+    if Size = cast 0 as uint32 then
+      return Mem.NullAddress;
+    end if;
+
+    Capacity := Capacity * cast 2 as uint32;
+  end while;
+
+  return Mem.NullAddress;
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Signal(Kind: int32; Callback: Mem.Address): Mem.Address external LibC name 'signal';
+
+@Rt.Routine
+function ReadLink(
+  Path: Mem.Address;
+  Buffer: Mem.Address;
+  Capacity: uint64
+): int64 external LibC name 'readlink';
+
+// Retain the Linux startup vector in State without the executable name.
+@Rt.Routine
+public procedure OpenArguments(State: Mem.Address; Count: uint64; Values: Mem.Address);
+begin
+  if Count <> cast 0 as uint64 then
+    Mem.StoreAddress(State, Layout.ProcessArguments, Addressing.At(Values, Layout.WordSize));
+    Mem.StoreU64(State, Layout.ProcessArgumentCount, Count - cast 1 as uint64);
+  end if;
+  // SIGPIPE is 13. SIG_IGN is the reserved callback address 1.
+  const Old: Mem.Address := Signal(cast 13 as int32, Mem.AddressFromBits(cast 1 as uint64));
+  if Mem.AddressBits(Old) = cast 18446744073709551615 as uint64 then
+    Fail(Mem.Text('Could not configure binary stream writes'));
+  end if;
+end procedure;
+
+// Return the executable path in owned UTF-8 bytes, or NullAddress when unavailable.
+@Rt.Routine
+public function ExecutablePath(): Mem.Address;
+begin
+  const Path: Mem.Address := Mem.Allocate(cast 4096 as uint64);
+  if Path = Mem.NullAddress then
+    return Path;
+  end if;
+  const Size: int64 := ReadLink(Mem.Text('/proc/self/exe'), Path, cast 4096 as uint64);
+  if (Size <= cast 0 as int64) or (Size >= cast 4096 as int64) or not Utf8.Valid(
+    Path,
+    cast Size as uint64
+  )
+  then
+    Mem.Free(Path);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU8(Path, cast Size as uint64, cast 0 as uint8);
+  return Path;
+end function;
+#endif
+
+end unit;
+

@@ -1,0 +1,310 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Scanner.Tokens;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.Hints as Hints;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Characters as Characters;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+
+// Lexical categories used before syntax and name resolution.
+public type Kind = enum
+  Eof;
+  Identifier;
+  Symbol;
+  Number;
+  Text;
+  Invalid;
+end enum;
+
+// One token and its half-open byte range.
+public type Token = record
+  // Category, with keywords represented as identifiers.
+  public Tag: Kind;
+  // Identifier or symbol. Literals use their original byte ranges.
+  public Word: string := '';
+  // First byte and first byte after the token.
+  public At: int64;
+  public Past: int64;
+  // Lexical diagnostic for a malformed token.
+  public Failure: option of Diagnostics.Diagnostic := None;
+end record;
+
+const Keywords: dict of string to boolean := [
+  'program': true,
+  'unit': true,
+  'uses': true,
+  'const': true,
+  'var': true,
+  'function': true,
+  'procedure': true,
+  'begin': true,
+  'end': true,
+  'return': true,
+  'if': true,
+  'then': true,
+  'else': true,
+  'case': true,
+  'of': true,
+  'for': true,
+  'to': true,
+  'downto': true,
+  'in': true,
+  'do': true,
+  'while': true,
+  'repeat': true,
+  'until': true,
+  'and': true,
+  'or': true,
+  'not': true,
+  'xor': true,
+  'div': true,
+  'mod': true,
+  'shl': true,
+  'shr': true,
+  'true': true,
+  'false': true,
+  'type': true,
+  'record': true,
+  'union': true,
+  'enum': true,
+  'array': true,
+  'panic': true,
+  'break': true,
+  'continue': true,
+  'result': true,
+  'option': true,
+  'Ok': true,
+  'Error': true,
+  'error': true,
+  'Some': true,
+  'None': true,
+  'try': true,
+  'cast': true,
+  'public': true,
+  'discard': true,
+  'parallel': true,
+  'dict': true,
+  'with': true,
+  'static': true,
+  'Equatable': true,
+  'Comparable': true,
+  'Numeric': true,
+  'Printable': true,
+  'Self': true,
+  'elsif': true,
+  'when': true,
+  'null': true,
+  'is': true,
+  'distinct': true,
+  'opaque': true,
+  'cpointer': true,
+  'where': true,
+  'requires': true,
+  'ensures': true,
+  'using': true,
+  'library': true,
+  'external': true,
+  'constraint': true
+];
+
+// Report whether Word is reserved syntax.
+public function IsKeyword(Word: string): boolean;
+begin
+  return Word in Keywords;
+end function;
+
+// Read from Start, skipping trivia in the target-prepared view of Document.
+public function Read(Document: Directives.Document; Start: int64): Token;
+begin
+  const Bytes: array of uint8 := Document.Tokens;
+  const At: int64 := Lexeme.SkipBlanks(Bytes, Start);
+  const Size: int64 := Bytes.Length();
+  if At = Size then
+    return Token(Tag := Kind.Eof, At := At, Past := At);
+  end if;
+  const First: int64 := cast Bytes[At] as int64;
+  if (First = 36) and (At + 1 < Size) and (Bytes[At + 1] = 34) then
+    const Past: int64 := Lexeme.InterpolationEnd(Bytes, At);
+    if (Past < Size) and (Bytes[Past] = 34) then
+      return Token(Tag := Kind.Text, At := At, Past := Past + 1);
+    end if;
+
+    return Token(
+      Tag := Kind.Invalid, At := At, Past := Past,
+      Failure := Some(
+        Diagnostics.AtRange(
+          Document.Path, Bytes, At, Past,
+          'Expected closing " for interpolated string', Codes.InvalidToken, 'lex'
+        )
+      )
+    );
+  end if;
+
+  if ((First >= 97) and (First <= 122)) or ((First >= 65) and (First <= 90)) or (First = 95) then
+    const EndAt: int64 := Characters.IdentifierEnd(Bytes, At);
+    const Word: string := Characters.ReadIdent(Bytes, At, EndAt);
+    return Token(
+      Tag := if Word = '_' then
+        Kind.Symbol
+      else
+        Kind.Identifier
+      end if, Word := Word, At := At, Past := EndAt
+    );
+  end if;
+
+  if ((First >= 48) and (First <= 57)) or (First = 36) then
+    const NumberToken: Lexeme.NumberScan := if First = 36 then
+      Lexeme.ScanNumber(Bytes, Document.Path, At + 1, 16, At, false)
+    else
+      Lexeme.ScanNumber(Bytes, Document.Path, At, 10, At, false)
+    end if;
+    return Token(
+      Tag := Kind.Number,
+      At := At,
+      Past := NumberToken.Past,
+      Failure := NumberToken.Failure
+    );
+  end if;
+
+  if (First = 39) or (First = 35) then
+    const Quoted: Lexeme.TextScan := Lexeme.ScanText(Bytes, Document.Path, At, false);
+    return Token(Tag := Kind.Text, At := At, Past := Quoted.Past, Failure := Quoted.Failure);
+  end if;
+
+  case First of
+    when 58:
+      if (At + 1 < Size) and (Bytes[At + 1] = 61) then
+        return Token(Tag := Kind.Symbol, Word := ':=', At := At, Past := At + 2);
+      end if;
+
+      return Token(Tag := Kind.Symbol, Word := ':', At := At, Past := At + 1);
+    when 46:
+      if (At + 2 < Size) and (Bytes[At + 1] = 46) and (Bytes[At + 2] = 46) then
+        return Token(Tag := Kind.Symbol, Word := '...', At := At, Past := At + 3);
+      end if;
+
+      if (At + 1 < Size) and (Bytes[At + 1] = 46) then
+        return Token(Tag := Kind.Symbol, Word := '..', At := At, Past := At + 2);
+      end if;
+
+      return Token(Tag := Kind.Symbol, Word := '.', At := At, Past := At + 1);
+    when 60:
+      if At + 1 < Size then
+        const Second: uint8 := Bytes[At + 1];
+        if Second = 62 then
+          return Token(Tag := Kind.Symbol, Word := '<>', At := At, Past := At + 2);
+        end if;
+
+        if Second = 61 then
+          return Token(Tag := Kind.Symbol, Word := '<=', At := At, Past := At + 2);
+        end if;
+      end if;
+
+      return Token(Tag := Kind.Symbol, Word := '<', At := At, Past := At + 1);
+    when 62:
+      if (At + 1 < Size) and (Bytes[At + 1] = 61) then
+        return Token(Tag := Kind.Symbol, Word := '>=', At := At, Past := At + 2);
+      end if;
+
+      return Token(Tag := Kind.Symbol, Word := '>', At := At, Past := At + 1);
+    when 59, 44, 40, 41, 91, 93, 43, 45, 42, 47, 61, 64, 37:
+      return Token(Tag := Kind.Symbol, Word := Characters.Ascii[First], At := At, Past := At + 1);
+    else
+      null;
+  end case;
+
+  if (First = 33) and (At + 1 < Size) and (Bytes[At + 1] = 61)
+    and ((At + 2 = Size) or (Bytes[At + 2] <> 61)) and ((At = 0) or (Bytes[At - 1] <> 33))
+  then
+    var Issue: Diagnostics.Diagnostic := Hints.ExpectedInput(
+      Diagnostics.AtRange(
+        Document.Path, Document.Text, At, At + 2,
+        'Unexpected operator ''!=''.', Codes.InvalidToken, 'lex'
+      ), '<>', '!='
+    );
+    Issue.Help := 'Use ''<>'' for inequality, for example ''A <> B''.';
+    Issue.Fix := Some(
+      Diagnostics.LocalFix(Title := 'Write ''<>''', ExpectedText := '!=', NewText := '<>')
+    );
+    return Token(
+      Tag := Kind.Symbol,
+      Word := '<>',
+      At := At,
+      Past := At + 2,
+      Failure := Some(Issue)
+    );
+  end if;
+
+  if (First in [38, 124]) and (At + 1 < Size) and (Bytes[At + 1] = Bytes[At])
+    and ((At = 0) or (Bytes[
+    At - 1
+  ] <> Bytes[At])) and ((At + 2 = Size) or (Bytes[At + 2] <> Bytes[At]))
+  then
+    const Found: string := if First = 38 then
+      '&&'
+    else
+      '||'
+    end if;
+    const Word: string := if First = 38 then
+      'and'
+    else
+      'or'
+    end if;
+    const Issue: Diagnostics.Diagnostic := Diagnostics.AtRange(
+      Document.Path,
+      Document.Text,
+      At,
+      At + 2,
+      'Unexpected operator ''' + Found + '''.',
+      Codes.InvalidToken,
+      'lex'
+    );
+    const Left: string := if (At > 0) and (Lexeme.IsNameStart(
+      cast Bytes[At - 1] as int64
+    ) or Lexeme.IsDigit(cast Bytes[At - 1] as int64))
+    then
+      ' '
+    else
+      ''
+    end if;
+    const Right: string := if (At + 2 < Size) and (Lexeme.IsNameStart(
+      cast Bytes[At + 2] as int64
+    ) or Lexeme.IsDigit(cast Bytes[At + 2] as int64))
+    then
+      ' '
+    else
+      ''
+    end if;
+    return Token(
+      Tag := Kind.Identifier, Word := Word, At := At, Past := At + 2,
+      Failure := Some(Hints.BooleanOperator(Issue, Left, Right, Found, Word))
+    );
+  end if;
+  var EndAt: int64 := At + 1;
+  while (EndAt < Size) and (Bytes[EndAt] >= 128) and (Bytes[EndAt] <= 191) do
+    EndAt := EndAt + 1;
+  end while;
+  const Message: string := if (First = 123) and (At + 1 < Size) and (Bytes[At + 1] = 36) then
+    'Compiler directives are not supported'
+  elsif First = 123 then
+    'Brace comments are not supported; use //'
+  else
+    'Unexpected character'
+  end if;
+  const Issue: Diagnostics.Diagnostic := Diagnostics.AtRange(
+    Document.Path,
+    Document.Text,
+    At,
+    EndAt,
+    Message,
+    Codes.InvalidToken,
+    'lex'
+  );
+  return Token(Tag := Kind.Invalid, At := At, Past := EndAt, Failure := Some(Issue));
+end function;
+
+end unit;
+

@@ -1,0 +1,78 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.Graphs;
+
+uses Compiler.Image.Constants as ImageConstants;
+
+// Graph input encoded as a source kind and index.
+public type GraphArgument = record
+  // Whether the argument is an enclosing capture or another node's result.
+  public Kind: int64;
+  // Position in the captures or nodes selected by Kind.
+  public Index: int64;
+end record;
+
+// Compiled work node with the inputs needed to invoke it.
+public type GraphNode = record
+  // Source name to intern for this node.
+  public Spelling: string;
+  // Function slot containing the node's instructions.
+  public Target: int64;
+  // Inputs in the node function's parameter order.
+  public Arguments: array of GraphArgument;
+end record;
+
+// Image metadata for a compiled node.
+public type NodeEntry = record
+  // String table index of the node name.
+  public NameIndex: int64;
+  // Function slot containing the node's instructions.
+  public Target: int64;
+  // Inputs in the node function's parameter order.
+  public Arguments: array of GraphArgument;
+end record;
+
+// Image metadata for a dependency graph.
+public type Entry = record
+  // Type table indices of the enclosing captures.
+  public CaptureTypes: array of int64;
+  // Compiled nodes in graph slot order.
+  public Nodes: array of NodeEntry;
+end record;
+
+// Saved graphs.
+type Snapshot = record
+  public Entries: array of Entry := [];
+end record;
+
+var State: Snapshot := Snapshot();
+
+// Register a dependency graph with CaptureTypes and its ordered Nodes. Return its table slot.
+public function AddGraph(CaptureTypes: array of int64; Nodes: array of GraphNode): int64;
+begin
+  var Compiled: array of NodeEntry := [];
+  for Node: GraphNode in Nodes do
+    const Name: int64 := ImageConstants.AddString(Node.Spelling.ToUtf8Bytes());
+    Compiled := Compiled + [
+      NodeEntry(NameIndex := Name, Target := Node.Target, Arguments := Node.Arguments)
+    ];
+  end for;
+
+  State.Entries := State.Entries + [Entry(CaptureTypes := CaptureTypes, Nodes := Compiled)];
+  return State.Entries.Length() - 1;
+end function;
+
+// Return dependency graph entries in slot order.
+public function Entries(): array of Entry;
+begin
+  return State.Entries;
+end function;
+
+// Clear the graphs and metadata.
+public procedure Reset();
+begin
+  State := Snapshot();
+end procedure;
+
+end unit;
+

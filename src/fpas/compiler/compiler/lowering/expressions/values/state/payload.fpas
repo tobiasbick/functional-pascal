@@ -1,0 +1,146 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Values.State.Payload;
+
+uses Compiler.Image.Globals as Globals;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Values.Contracts as Contracts;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+
+// Shared operator and payload-label helpers.
+
+// Load Slot of layout SlotType and set the current result. IsGlobal selects a global slot. For
+// a Mutable local, copy the value before compiling later operands.
+public procedure LoadBinding(Slot: int64; SlotType: int64; IsGlobal: boolean; Mutable: boolean);
+begin
+  if not IsGlobal then
+    // A later operand or argument can write to a mutable local.
+    if Mutable then
+      Val.SetResult(Compound.CopyRegister(Slot, SlotType), SlotType);
+    else
+      Val.SetResult(Slot, SlotType);
+    end if;
+
+    return;
+  end if;
+  const Register: int64 := ImageRoutines.AddRegister(SlotType);
+  discard ImageRoutines.Emit(ImageWire.OpGlobalGet, Register, Slot, 0, 0);
+  ImageRoutines.SetCallableOrigin(Register, Globals.GlobalCallableOrigin(Slot));
+  Val.SetResult(Register, SlotType);
+end procedure;
+
+// Load the value of type SlotType from borrow register Slot into a new expression register.
+public procedure LoadBorrow(Slot: int64; SlotType: int64);
+begin
+  const Register: int64 := ImageRoutines.AddRegister(SlotType);
+  discard ImageRoutines.Emit(ImageWire.OpLoadBorrow, Register, Slot, 0, 0);
+  Val.SetResult(Register, SlotType);
+end procedure;
+
+// Emit a call to routine Index with Count arguments starting at Base and publish its result.
+// Position identifies the call in source, including calls with multiline arguments.
+public procedure EmitWindowCall(Index: int64; Base: int64; Count: int64; Position: int64);
+begin
+  const Returned: int64 := RoutineSymbols.RoutineOf(Index).ResultType;
+  var Target: int64 := ImageWire.NoTarget;
+  if Returned <> ImageWire.VoidType then
+    Target := ImageRoutines.AddValueOrOwner(Returned);
+  end if;
+
+  discard ImageRoutines.EmitAt(ImageWire.OpCall, Target, Index, Base, Count, Position);
+  Val.SetResult(Target, Returned);
+end procedure;
+
+// Invoke CallableReg with Count arguments starting at Base and publish the result of type
+// Returned.
+// Position identifies the source location of the invocation.
+public procedure EmitCallValue(
+  CallableReg: int64;
+  Returned: int64;
+  Base: int64;
+  Count: int64;
+  Position: int64
+);
+begin
+  var Target: int64 := ImageWire.NoTarget;
+  if Returned <> ImageWire.VoidType then
+    Target := ImageRoutines.AddValueOrOwner(Returned);
+  end if;
+
+  discard ImageRoutines.EmitAt(ImageWire.OpCallValue, Target, CallableReg, Base, Count, Position);
+  Val.SetResult(Target, Returned);
+end procedure;
+
+// Create and publish a closure for FnIndex and callable layout SigType with CaptureRegs in
+// CaptureTypes order.
+public procedure EmitMakeClosure(
+  FnIndex: int64;
+  SigType: int64;
+  CaptureRegs: array of int64;
+  CaptureTypes: array of int64
+);
+begin
+  var Base: int64 := 0;
+  // A capture borrows a resource for the call. Its owner retains the release obligation.
+  for I: int64 := 0 to CaptureRegs.Length() - 1 do
+    const Target: int64 := ImageRoutines.AddRegister(CaptureTypes[I]);
+    discard ImageRoutines.Emit(ImageWire.OpCopy, Target, CaptureRegs[I], 0, 0);
+    if I = 0 then
+      Base := Target;
+    end if;
+  end for;
+  const Register: int64 := ImageRoutines.AddRegister(SigType);
+  discard ImageRoutines.Emit(
+    ImageWire.OpMakeClosure,
+    Register,
+    FnIndex,
+    Base,
+    CaptureRegs.Length()
+  );
+  Val.SetResult(Register, SigType);
+end procedure;
+
+// Emit a return of Register with type Returned. If a postcondition applies, save the value and
+// branch to its checks after cleanup.
+public procedure EmitReturnValue(Register: int64; Returned: int64);
+begin
+  if Contracts.HasEnsures then
+    if ImageTypes.TypeOwns(Returned) then
+      discard ImageRoutines.Emit(ImageWire.OpMoveOwned, Contracts.EnsuresReturnReg, Register, 0, 0);
+    else
+      discard ImageRoutines.Emit(ImageWire.OpCopy, Contracts.EnsuresReturnReg, Register, 0, 0);
+    end if;
+
+    Ownership.EmitCleanupTo(0);
+    Contracts.AddEnsuresJump(ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0));
+    return;
+  end if;
+
+  // A direct return unwinds all owners in the runtime after the borrows end.
+  Ownership.EndBorrowsTo(0);
+  discard ImageRoutines.Emit(ImageWire.OpReturn, Register, 0, 0, 0);
+end procedure;
+
+// Copy or move the current expression result into a fresh register of ValueType and return that
+// register.
+public function CaptureElement(ValueType: int64): int64;
+begin
+  const Register: int64 := ImageRoutines.AddValueOrOwner(ValueType);
+  if ImageTypes.TypeOwns(ValueType) then
+    Ownership.RequireOwnedValue(Val.ResultBorrowed, 'Cannot move a scoped or borrowed resource');
+    discard ImageRoutines.Emit(ImageWire.OpMoveOwned, Register, Val.ResultRegister, 0, 0);
+    Ownership.TrackTemporary(Register);
+  else
+    discard ImageRoutines.Emit(ImageWire.OpCopy, Register, Val.ResultRegister, 0, 0);
+  end if;
+
+  return Register;
+end function;
+
+end unit;
+

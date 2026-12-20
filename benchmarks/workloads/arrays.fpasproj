@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-arrays",
+  "kind": "program",
+  "entry": "arrays.fpas",
+  "output": "../../build/benchmarks/bench-arrays"
+}

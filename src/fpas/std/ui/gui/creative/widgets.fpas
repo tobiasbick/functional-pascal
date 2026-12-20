@@ -1,0 +1,351 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/widgets/creative.md)
+
+unit Std.Ui.Gui.Creative.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Canvas as Board;
+uses Std.Ui.Gui.Canvas.Bars.Native as Native;
+uses Std.Ui.Gui.Canvas.Bars.Widgets as Bars;
+uses Std.Ui.Gui.Canvas.Validation as Validation;
+uses Std.Ui.Gui.Canvas.Widgets as Drawings;
+uses Std.Ui.Gui.Creative as D;
+uses Std.Ui.Gui.Creative.Native as N;
+uses Std.Ui.Gui.Developer.Rows as Rows;
+uses Std.Ui.Gui.Disclosure as Images;
+uses Std.Ui.Gui.Disclosure.Images as Textures;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+function ValidTool(T: D.Tool): boolean;
+begin
+  return Editors.ValidText(T.Caption) and Editors.ValidText(T.Hint) and Editors.ValidText(T.Icon);
+end function;
+
+function Valid(Item: D.Item): boolean;
+begin
+  case Item of
+    when D.Item.Canvas(const Control: Board.Item):
+      return Validation.Valid(Control);
+    when D.Item.Tag(_, _, _):
+      return true;
+    when D.Item.Ratio(const Other: string, const Share: float32, _):
+      return Editors.ValidText(Other) and (Share >= 0.0) and (Share <= 1.0);
+    when D.Item.Gradient(_, const V: float32, const Low: float32, const High: float32, const Step: float32, _, _, const Tool: D.Tool):
+      return ValidTool(Tool) and (Low >= -1.0e30) and (High <= 1.0e30) and (High > Low)
+        and (V >= Low) and (V <= High) and (Step >= 0.0) and (Step <= 1.0e30);
+    when D.Item.Steps(const V: int32, const Low: int32, const High: int32, const Tool: D.Tool):
+      return ValidTool(Tool) and (High > Low) and (V >= Low) and (V <= High)
+        and ((cast High as int64) - (cast Low as int64) < 2147483647);
+    when D.Item.Strip(const P: D.Palette, const Caption: string):
+      return (P.Colors.Length() >= 1) and (P.Colors.Length() <= 16)
+        and (P.Colors.Length() = P.Locked.Length()) and Editors.ValidText(Caption);
+    when D.Item.Aspect(const Index: int32, const Custom: boolean):
+      return (Index >= 0) and ((Index < 6) or (Custom and (Index = 6)));
+    when D.Item.Options(const Items: array of string, const Index: int32, const Tool: D.Tool):
+      for Name: string in Items do
+        if not Editors.ValidText(Name) then
+          return false;
+        end if;
+      end for;
+
+      return (Index >= 0) and (cast Index as int64 < Items.Length()) and (Items.Length() <=
+        2147483647) and ValidTool(
+        Tool
+      );
+    when D.Item.Seed(_, _, const Caption: string):
+      return Editors.ValidText(Caption);
+  end case;
+end function;
+
+function Optional(Ui: Raw.Context; Value: string): option of N.Text;
+begin
+  if Value = '' then
+    return None;
+  end if;
+
+  return Raw.FrameText(Ui, Value);
+end function;
+
+function Color(V: Inputs.Color): Raw.Color;
+begin
+  return Raw.Color(Red := V.Red, Green := V.Green, Blue := V.Blue, Alpha := V.Alpha);
+end function;
+
+function Strip(Ui: Raw.Context; Label: N.Text; P: D.Palette; Caption: string): option of D.Event;
+begin
+  const Count: int64 := P.Colors.Length();
+  using const Colors: C.Block of Raw.Color := C.Allocate(Count);
+  using const Locked: C.Block of boolean := C.Allocate(Count);
+  using const Seed: C.Block of uint32 := C.Allocate(1);
+  using const Style: C.Block of N.StripStyle := C.Allocate(1);
+  for K: int64 := 0 to Count - 1 do
+    Colors.Store(K, Color(P.Colors[K]));
+    Locked.Store(K, P.Locked[K]);
+  end for;
+
+  Seed.Store(0, P.Seed);
+  Style.Store(0, N.StripStyle(Seed := Seed.Address(), Caption := Optional(Ui, Caption)));
+  const Flags: int32 := N.Strip(
+    Ui,
+    Label,
+    Colors.Address(),
+    Locked.Address(),
+    cast Count as int32,
+    Style.Address()
+  );
+  if Flags = 0 then
+    return None;
+  end if;
+  var Next: D.Palette := P;
+  Next.Seed := Seed.Load(0);
+  for K: int64 := 0 to Count - 1 do
+    const V: Raw.Color := Colors.Load(K);
+    Next.Colors[K] := Inputs.Color(
+      Red := V.Red,
+      Green := V.Green,
+      Blue := V.Blue,
+      Alpha := V.Alpha
+    );
+    Next.Locked[K] := Locked.Load(K);
+  end for;
+
+  return Some(D.Event.Recolored(Next, Flags >= 2));
+end function;
+
+function Draw(
+  Ui: Raw.Context;
+  Label: N.Text;
+  Item: D.Item;
+  var Canvas: option of Board.Item
+): option of D.Event;
+begin
+  case Item of
+    when D.Item.Canvas(const Editor: Board.Item):
+      Canvas := Some(Editor);
+      return None;
+    when D.Item.Tag(const State: D.Status, const Small: boolean, const Remove: boolean):
+      using const O: C.Block of N.TagStyle := C.Allocate(1);
+      O.Store(
+        0, N.TagStyle(
+          Size := if Small then
+            1
+          else
+            0
+          end if, Removable := Remove
+        )
+      );
+      if N.Tag(Ui, Label, State, O.Address()) then
+        return Some(D.Event.Removed);
+      end if;
+    when D.Item.Ratio(const Other: string, const Share: float32, const Tone: F.Tone):
+      using const O: C.Block of N.RatioStyle := C.Allocate(1);
+      using const V: C.Block of float32 := C.Allocate(1);
+      O.Store(0, N.RatioStyle(Tone := Tone));
+      V.Store(0, Share);
+      if N.Ratio(Ui, Label, Raw.FrameText(Ui, Other).Unwrap(), V.Address(), O.Address()) then
+        return Some(D.Event.Adjusted(V.Load(0), false));
+      end if;
+    when D.Item.Gradient(const Kind: D.Track, const Value: float32, const Low: float32, const High: float32, const Step: float32, const Tint: Inputs.Color, const Swatch: boolean, const T: D.Tool):
+      using const O: C.Block of N.GradientStyle := C.Allocate(1);
+      using const V: C.Block of float32 := C.Allocate(1);
+      O.Store(
+        0, N.GradientStyle(
+          Kind := Kind,
+          Step := Step,
+          Color := Color(Tint),
+          Swatch := Swatch,
+          Icon := Optional(Ui, T.Icon),
+          Hint := Optional(Ui, T.Hint),
+          Active := T.Active,
+          Caption := Optional(Ui, T.Caption)
+        )
+      );
+      V.Store(0, Value);
+      const Flags: int32 := N.Gradient(Ui, Label, V.Address(), Low, High, O.Address());
+      if Flags <> 0 then
+        return Some(D.Event.Adjusted(V.Load(0), Flags >= 2));
+      end if;
+    when D.Item.Steps(const Value: int32, const Low: int32, const High: int32, const T: D.Tool):
+      using const O: C.Block of N.StepsStyle := C.Allocate(1);
+      using const V: C.Block of int32 := C.Allocate(1);
+      O.Store(
+        0,
+        N.StepsStyle(
+          Icon := Optional(Ui, T.Icon),
+          Hint := Optional(Ui, T.Hint),
+          Active := T.Active,
+          Caption := Optional(Ui, T.Caption)
+        )
+      );
+      V.Store(0, Value);
+      const Flags: int32 := N.Steps(Ui, Label, V.Address(), Low, High, O.Address());
+      if Flags <> 0 then
+        return Some(D.Event.Chosen(V.Load(0), Flags >= 2));
+      end if;
+    when D.Item.Strip(const P: D.Palette, const Caption: string):
+      return Strip(Ui, Label, P, Caption);
+    when D.Item.Aspect(const Index: int32, const Custom: boolean):
+      using const O: C.Block of N.AspectStyle := C.Allocate(1);
+      using const V: C.Block of int32 := C.Allocate(1);
+      O.Store(0, N.AspectStyle(Custom := Custom));
+      V.Store(0, Index);
+      if N.Aspect(Ui, Label, V.Address(), O.Address()) then
+        return Some(D.Event.Chosen(V.Load(0), false));
+      end if;
+    when D.Item.Options(const Items: array of string, const Index: int32, const T: D.Tool):
+      using const O: C.Block of N.OptionsStyle := C.Allocate(1);
+      using const V: C.Block of int32 := C.Allocate(1);
+      O.Store(
+        0,
+        N.OptionsStyle(
+          Hint := Optional(Ui, T.Hint),
+          Active := T.Active,
+          Caption := Optional(Ui, T.Caption)
+        )
+      );
+      V.Store(0, Index);
+      const Flags: int32 := N.Options(
+        Ui,
+        Label,
+        Rows.Texts(Ui, Items),
+        cast Items.Length() as int32,
+        V.Address(),
+        Raw.FrameText(Ui, T.Icon).Unwrap(),
+        O.Address()
+      );
+      if Flags <> 0 then
+        return Some(D.Event.Chosen(V.Load(0), Flags >= 2));
+      end if;
+    when D.Item.Seed(const Number: uint32, const Fixed: boolean, const Caption: string):
+      using const O: C.Block of N.SeedStyle := C.Allocate(1);
+      using const V: C.Block of uint32 := C.Allocate(1);
+      using const Locked: C.Block of boolean := C.Allocate(1);
+      O.Store(0, N.SeedStyle(Caption := Optional(Ui, Caption)));
+      V.Store(0, Number);
+      Locked.Store(0, Fixed);
+      const Flags: int32 := N.Seed(Ui, Label, V.Address(), Locked.Address(), O.Address());
+      if Flags <> 0 then
+        return Some(D.Event.Seeded(V.Load(0), Locked.Load(0), Flags >= 2));
+      end if;
+  end case;
+
+  return None;
+end function;
+
+function CanvasEvents of M(
+  var Frame: W.FrameState of M;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Id: string;
+  Item: Board.Item
+): array of Board.Event;
+begin
+  const Ui: Raw.Context := Frame.Ui;
+  case Item of
+    when Board.Item.Toolbar(const Groups: array of array of Board.Tool, const Floating: boolean):
+      return Bars.Toolbar(Ui, Id, Groups, Floating);
+    when Board.Item.Formatting(const Value: Board.Format):
+      var Next: Board.Format := Value;
+      const Flags: int32 := Native.FormatBar(Ui, Raw.FrameText(Ui, Id).Unwrap(), var Next, None);
+      if Flags <> 0 then
+        return [Board.Event.Formatted(Next, Flags)];
+      end if;
+    when Board.Item.Graph(const View: Board.Camera, const Height: float32, const Nodes: array of Board.Node, const Lines: array of Board.Line, const Users: array of Board.User, const Grid: boolean, const Layers: boolean):
+      return Drawings.Graph(Ui, Id, View, Height, Nodes, Lines, Users, Grid, Layers);
+    when Board.Item.Board(const View: Board.Camera, const Height: float32, const Cards: array of Board.Card, const Lines: array of Board.Line):
+      return Drawings.Board(Ui, Id, View, Height, Cards, Lines);
+    when Board.Item.Result(const Load: function(): Images.Pixels, const Width: int32, const Height: int32, const Title: string, const Caption: string, const Badge: string):
+      const Texture: uint64 := Textures.Texture(
+        var Frame,
+        var Buffers,
+        Scope,
+        Id,
+        Load,
+        Width,
+        Height, 0
+      );
+      var Style: Native.ResultStyle := Native.ResultStyle(
+        Caption := Optional(Ui, Caption),
+        Badge := Optional(Ui, Badge),
+        Width := Width,
+        Height := Height,
+        Size := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 344.0)
+      );
+      if Native.Picture(
+        Ui,
+        Raw.FrameText(Ui, Id).Unwrap(),
+        Texture,
+        Raw.FrameText(Ui, Title).Unwrap(),
+        var Style
+      )
+      then
+        return [Board.Event.Open];
+      end if;
+    when Board.Item.Files(const Files: array of Board.FileRow):
+      return Bars.Files(Ui, Id, Files);
+  end case;
+
+  return [];
+end function;
+
+// Draw Scene in the current Scope and submit its proposed message to Frame.
+public procedure Paint of M(
+  var Frame: W.FrameState of M;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Scene: D.Scene of M
+);
+begin
+  const Key: option of N.Text := W.IdText(var Frame, Scene.Id);
+  const Label: option of N.Text := W.Text(var Frame, Scene.Label);
+  if (Key is None) or (Label is None) then
+    return;
+  end if;
+
+  if not Valid(Scene.Content) then
+    Frame.Failure := Some('Invalid creative control data.');
+    return;
+  end if;
+
+  Raw.PushId(Frame.Ui, Key.Unwrap());
+  var Canvas: option of Board.Item := None;
+  const Event: option of D.Event := Draw(Frame.Ui, Label.Unwrap(), Scene.Content, var Canvas);
+  case Canvas of
+    when Some(const Item: Board.Item):
+      const Changes: array of Board.Event := CanvasEvents(
+        var Frame,
+        var Buffers,
+        Scope,
+        Scene.Id,
+        Item
+      );
+      Raw.PopId(Frame.Ui);
+      W.Focus(var Frame, Scope, Scene.Id);
+      if not Frame.Live then
+        for Proposed: Board.Event in Changes do
+          Frame.Messages := Frame.Messages + [Scene.Changed(D.Event.Canvas(Proposed))];
+        end for;
+      end if;
+
+      return;
+    when None:
+      null;
+  end case;
+
+  Raw.PopId(Frame.Ui);
+  if not (Scene.Content is D.Item.Tag(_, _, false)) then
+    W.Focus(var Frame, Scope, Scene.Id);
+  end if;
+
+  if not Frame.Live and (Event is Some(_)) then
+    Frame.Messages := Frame.Messages + [Scene.Changed(Event.Unwrap())];
+  end if;
+end procedure;
+
+end unit;
+

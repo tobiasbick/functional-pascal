@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "compiler-refactor",
+  "kind": "units",
+  "namespaces": ["Compiler.Cli.Refactor"],
+  "exports": [
+    "Compiler.Cli.Refactor.Complete",
+    "Compiler.Cli.Refactor.Query",
+    "Compiler.Cli.Refactor.Rename",
+    "Compiler.Cli.Refactor.RenameOutput",
+    "Compiler.Cli.Refactor.Targets"
+  ],
+  "references": [
+    "compiler-analysis.fpasproj",
+    "compiler-cli.fpasproj",
+    "compiler-semantic.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-syntax.fpasproj",
+    "compiler-workspace.fpasproj"
+  ]
+}

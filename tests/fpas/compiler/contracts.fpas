@@ -1,0 +1,69 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Contracts;
+
+var Counter: int64 := 0;
+
+function IsPositive(Value: int64): boolean;
+begin
+  return Value > 0;
+end function;
+
+function Clamp(Value: int64; Low: int64; High: int64): int64;
+requires Low <= High;
+ensures (Returned: int64): (Returned >= Low) and (Returned <= High);
+begin
+  if Value < Low then
+    return Low;
+  elsif Value > High then
+    return High;
+  end if;
+
+  return Value;
+end function;
+
+procedure Bump(var Target: int64; Delta: int64);
+requires IsPositive(Delta);
+ensures (Target > 0);
+begin
+  Target := Target + Delta;
+  Counter := Counter + 1;
+end procedure;
+
+function SafeDiv(A: int64; B: int64): result of (int64, string);
+requires A >= 0;
+ensures (Out: result of (int64, string)): (Out is Ok(_)) or (B = 0);
+begin
+  if B = 0 then
+    return Error('zero');
+  end if;
+
+  return Ok(A div B);
+end function;
+
+begin
+  if Clamp(5, 0, 10) <> 5 then
+    panic('clamp middle');
+  end if;
+
+  if Clamp(-3, 0, 10) <> 0 then
+    panic('clamp low');
+  end if;
+
+  if Clamp(99, 0, 10) <> 10 then
+    panic('clamp high');
+  end if;
+
+  var Value: int64 := 1;
+  Bump(var Value, 4);
+  if (Value <> 5) or (Counter <> 1) then
+    panic('bump contract');
+  end if;
+
+  if not (SafeDiv(10, 2) is Ok(5)) or not (SafeDiv(10, 0) is Error('zero')) then
+    panic('safediv contract');
+  end if;
+end;
+
+end program;
+

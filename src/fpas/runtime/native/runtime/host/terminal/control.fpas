@@ -1,0 +1,206 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-terminal-sessions)
+
+unit Native.Runtime.Host.Terminal.Control;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Terminal.Events as Event;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Verify terminal access for both standard streams and report which attachment is missing.
+@Rt.Routine
+public function Attachments(Reply: Mem.Address; InputReady: boolean; OutputReady: boolean): boolean;
+begin
+  if InputReady and OutputReady then
+    return true;
+  end if;
+  const Tag: uint64 := if InputReady then
+    Layout.HostTerminalOutputRequired
+  elsif OutputReady then
+    Layout.HostTerminalInputRequired
+  else
+    Layout.HostTerminalInputAndOutputRequired
+  end if;
+  Faults.Local(Reply, Tag);
+  return false;
+end function;
+
+// Store up to three sixteen-bit fields and their count in one word. Return zero for invalid input.
+@Rt.Routine
+function Fields(Data: Mem.Address; Length: uint64; Limit: uint64): uint64;
+begin
+  if Length = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  var Count: uint64 := cast 0 as uint64;
+  var Number: uint64 := cast 0 as uint64;
+  var Packed: uint64 := cast 0 as uint64;
+  while Index < Length do
+    const ByteValue: uint64 := cast Mem.LoadU8(Data, Index) as uint64;
+    if ByteValue = cast 59 as uint64 then
+      if Count + cast 1 as uint64 >= Limit then
+        return cast 0 as uint64;
+      end if;
+
+      Packed := Packed or (Number shl (Count * cast 16 as uint64));
+      Count := Count + cast 1 as uint64;
+      Number := cast 0 as uint64;
+    elsif ByteValue >= cast 48 as uint64 and ByteValue <= cast 57 as uint64 then
+      Number := Number * cast 10 as uint64 + ByteValue - cast 48 as uint64;
+      if Number > cast 65535 as uint64 then
+        return cast 0 as uint64;
+      end if;
+    else
+      return cast 0 as uint64;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Packed or (Number shl (Count * cast 16 as uint64)) or ((Count + cast 1 as uint64) shl
+    cast 48 as uint64);
+end function;
+
+@Rt.Routine
+function Mouse(Data: Mem.Address; Length: uint64; Final: uint64): uint64;
+begin
+  if Length = cast 0 as uint64 or Mem.LoadU8(
+    Data,
+    cast 0 as uint64
+  ) = cast 59 as uint8 or (Final <> cast 77 as uint64 and Final <> cast 109 as uint64)
+  then
+    return cast 0 as uint64;
+  end if;
+  const Packed: uint64 := Fields(Data, Length, cast 3 as uint64);
+  const Flags: uint64 := Packed and cast 65535 as uint64;
+  const X: uint64 := (Packed shr cast 16 as uint64) and cast 65535 as uint64;
+  const Y: uint64 := (Packed shr cast 32 as uint64) and cast 65535 as uint64;
+  if (Packed shr cast 48 as uint64) <> cast 3 as uint64 or Flags > cast 127 as uint64 or X =
+    cast 0 as uint64 or Y = cast 0 as uint64
+  then
+    return cast 0 as uint64;
+  end if;
+  const Button: uint64 := (Flags and cast 3 as uint64) + cast 1 as uint64;
+  const Modifiers: uint64 := (Flags shr cast 2 as uint64) and cast 7 as uint64;
+  const Column: uint64 := X - cast 1 as uint64;
+  const Row: uint64 := Y - cast 1 as uint64;
+  if (Flags and cast 64 as uint64) <> cast 0 as uint64 then
+    if Final <> cast 77 as uint64 or Button > cast 2 as uint64 then
+      return cast 0 as uint64;
+    end if;
+
+    return Event.Pack(
+      Layout.ConsoleEventWheel, Modifiers, Column, Row, if Button = cast 1 as uint64 then
+        cast 120 as uint64
+      else
+        cast 65416 as uint64
+      end if
+    );
+  end if;
+
+  if (Flags and cast 32 as uint64) <> cast 0 as uint64 then
+    return Event.Pack(Layout.ConsoleEventMove, Modifiers, Column, Row, cast 0 as uint64);
+  end if;
+
+  if Button > cast 3 as uint64 then
+    return cast 0 as uint64;
+  end if;
+
+  return Event.Pack(
+    if Final = cast 77 as uint64 then
+      Layout.ConsoleEventDown
+    else
+      Layout.ConsoleEventUp
+    end if, Modifiers, Column, Row, Button
+  );
+end function;
+
+@Rt.Routine
+function Tilde(Number: uint64): uint64;
+begin
+  case Number of
+    when 1, 7:
+      return Layout.ConsoleEventHomeKey;
+    when 2:
+      return Layout.ConsoleEventInsertKey;
+    when 3:
+      return Layout.ConsoleEventDeleteKey;
+    when 4, 8:
+      return Layout.ConsoleEventEndKey;
+    when 5:
+      return Layout.ConsoleEventPageUpKey;
+    when 6:
+      return Layout.ConsoleEventPageDownKey;
+    when 11, 12, 13, 14, 15:
+      return Layout.ConsoleEventF1Key + Number - cast 11 as uint64;
+    when 17, 18, 19, 20, 21:
+      return Layout.ConsoleEventF1Key + Number - cast 12 as uint64;
+    when 23, 24:
+      return Layout.ConsoleEventF1Key + Number - cast 13 as uint64;
+    else
+      return cast 0 as uint64;
+  end case;
+end function;
+
+@Rt.Routine
+function Key(Final: uint64; Number: uint64): uint64;
+begin
+  case Final of
+    when 65:
+      return Layout.ConsoleEventUpKey;
+    when 66:
+      return Layout.ConsoleEventDownKey;
+    when 67:
+      return Layout.ConsoleEventRightKey;
+    when 68:
+      return Layout.ConsoleEventLeftKey;
+    when 70:
+      return Layout.ConsoleEventEndKey;
+    when 72:
+      return Layout.ConsoleEventHomeKey;
+    when 80, 81, 82, 83:
+      return Layout.ConsoleEventF1Key + Final - cast 80 as uint64;
+    when 90:
+      return Layout.ConsoleEventTabKey;
+    when 126:
+      return Tilde(Number);
+    else
+      return cast 0 as uint64;
+  end case;
+end function;
+
+// Decode a completed CSI or SS3 sequence with its leading escape and introducer removed.
+@Rt.Routine
+public function Decode(Data: Mem.Address; Length: uint64; Final: uint64): uint64;
+begin
+  if Length <> cast 0 as uint64 and Mem.LoadU8(Data, cast 0 as uint64) = cast 60 as uint8 then
+    return Mouse(Addressing.At(Data, cast 1 as uint64), Length - cast 1 as uint64, Final);
+  end if;
+  const Packed: uint64 := Fields(Data, Length, cast 2 as uint64);
+  if Length <> cast 0 as uint64 and Packed = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+  const Code: uint64 := Key(Final, Packed and cast 65535 as uint64);
+  if Code = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+  const Word: uint64 := (Packed shr cast 16 as uint64) and cast 65535 as uint64;
+  var Modifiers: uint64 := if (Packed shr cast 48 as uint64) = cast 2 as uint64 and Word >=
+    cast 1 as uint64 and Word <= cast 8 as uint64
+  then
+    Word - cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  if Final = cast 90 as uint64 then
+    Modifiers := Modifiers or Layout.ConsoleEventShiftKey;
+  end if;
+
+  return Event.Character(Layout.ConsoleEventKey, Modifiers, Code);
+end function;
+
+end unit;
+

@@ -1,0 +1,65 @@
+// [Documentation](../../../../docs/pascal/std/execution/timers.md#tests)
+
+unit Tests.Fpas.Std.Time.Timers;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+@Test.Fact
+procedure WaitsForNonnegativeElapsedTime();
+begin
+  Assert.IsTrue(Timers.Sleep(Time.FromSeconds(-1)) is Error(Timers.TimerError.NegativeDelay));
+  Assert.IsTrue(
+    Timers.Sleep(Time.FromSeconds(9223372036854775807)) is Error(Timers.TimerError.OutOfRange)
+  );
+  const Largest: Time.Duration := Time.Duration(Total := 170141183460469231731687303715884105727);
+  Assert.IsTrue(Timers.Sleep(Largest) is Error(Timers.TimerError.OutOfRange));
+  Assert.IsTrue(Timers.Sleep(Time.FromSeconds(0)).Unwrap());
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  Assert.IsTrue(Timers.Sleep(Time.FromMilliseconds(20)).Unwrap());
+  Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() - Started >= 20);
+end procedure;
+
+function WaitLong(Ready: Mailboxes.Mailbox of boolean): result of (boolean, Timers.TimerError);
+begin
+  discard Mailboxes.Send(Ready, true);
+  return Timers.Sleep(Time.FromSeconds(300));
+end function;
+
+function CancelWait(
+  Scope: Tasks.Scope;
+  Ready: Mailboxes.Mailbox of boolean
+): result of (boolean, Timers.TimerError);
+begin
+  const Waiting: Tasks.Handle of (boolean, Timers.TimerError) := Tasks.Start(
+    Scope, function(): result of (boolean, Timers.TimerError) begin
+      return WaitLong(Ready);
+    end function
+  );
+  Assert.IsTrue(Mailboxes.Receive(Ready, 2000) is Mailboxes.Delivery.Received(true));
+  Assert.IsTrue(Tasks.Poll(Waiting) is Tasks.Status.Running);
+  Tasks.Cancel(Waiting);
+  Assert.IsTrue(Tasks.Join(Waiting) is None);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure CancelsSleepingTask();
+begin
+  const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  Assert.IsTrue(
+    Tasks.Run(
+      function(WithinScope: Tasks.Scope): result of (boolean, Timers.TimerError) begin
+        return CancelWait(WithinScope, Ready);
+      end function, 2
+    ).Unwrap()
+  );
+  Mailboxes.Close(Ready);
+end procedure;
+
+end unit;
+

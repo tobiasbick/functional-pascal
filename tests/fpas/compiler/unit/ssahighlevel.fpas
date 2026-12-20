@@ -1,0 +1,427 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Tests.Fpas.Compiler.Unit.SsaHighLevel;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Inline as SsaInline;
+uses Compiler.Ssa.Passes.Mem2Reg as Mem2Reg;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Passes.Sroa as Sroa;
+uses Compiler.Ssa.Passes.TailCalls as TailCalls;
+uses Compiler.Ssa.Pipeline as Pipeline;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Verify as Verify;
+
+function ValueGraph(
+  EntryTypes: array of uint64;
+  ResultType: uint64;
+  ValueTypes: array of uint64;
+  Blocks: array of Ssa.Block
+): Ssa.Graph;
+begin
+  return Ssa.Graph(
+    ParameterCount := EntryTypes.Length(),
+    EntryTypes := EntryTypes,
+    EntryRoles := array.CreateFilled(EntryTypes.Length(), Op.RoleValue),
+    EntrySlots := array.CreateFilled(EntryTypes.Length(), -1),
+    ResultType := ResultType,
+    ValueTypes := ValueTypes,
+    ValueRoles := array.CreateFilled(ValueTypes.Length(), Op.RoleValue),
+    ValueTraced := array.CreateFilled(ValueTypes.Length(), false),
+    Blocks := Blocks
+  );
+end function;
+
+@Test.Fact
+procedure TailCallsLowersSelfRecursionToBackwardLoopEdge();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const B: uint64 := Op.TypeBoolean;
+  const Graph: Ssa.Graph := ValueGraph(
+    [W], W, [W, W, B, W, W],
+    [
+      Ssa.Block(Parameters := [0], Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.ConstBits,
+            Destination := 1,
+            Bits := 0,
+            HasBits := true,
+            Pc := 1
+          ),
+          Ssa.Instruction(
+            Kind := Op.Compare,
+            Destination := 2,
+            Inputs := [0, 1],
+            Aux0 := 3,
+            Pc := 2
+          )
+        ],
+        Terminator := Op.TermBranch,
+        Operand := 2,
+        Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 0),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.Sub, Destination := 3, Inputs := [0, 1], Pc := 3),
+          Ssa.Instruction(Kind := Op.Call, Destination := 4, Inputs := [3], Aux0 := 7, Pc := 4)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 4
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  const Out: Ssa.Graph := TailCalls.Optimize(Graph, cast 7 as uint64);
+  Assert.Equal('', Verify.Check(Out));
+  Assert.Equal(Op.TermJump, Out.Blocks[3].Terminator);
+  Assert.IsTrue(Out.Blocks[3].Backward);
+  Assert.Equal(1, Out.Blocks[3].Edges[0].Target);
+  Assert.Equal(1, Out.Blocks[1].Parameters.Length());
+end procedure;
+
+@Test.Fact
+procedure InlineElidesLocalBorrowAndRejectsLoopsAndNonLeafCallees();
+begin
+  const W: uint64 := Op.TypeInt64;
+  // Callee: procedure Inc(var X: int64) -> X := X + 1
+  const Callee: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleBorrow],
+    EntrySlots := [-1],
+    ResultType := Op.TypeVoid,
+    ValueTypes := [W, W, W, W],
+    ValueRoles := [Op.RoleBorrow, Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [true, false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.LoadBorrow, Destination := 1, Inputs := [0], Pc := 1),
+          Ssa.Instruction(
+            Kind := Op.ConstBits,
+            Destination := 2,
+            Bits := 1,
+            HasBits := true,
+            Pc := 2
+          ),
+          Ssa.Instruction(Kind := Op.Add, Destination := 3, Inputs := [1, 2], Pc := 3),
+          Ssa.Instruction(Kind := Op.StoreBorrow, Destination := -1, Inputs := [0, 3], Pc := 4)
+        ],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Callee));
+  Assert.IsTrue(SsaInline.CanInline(Callee));
+
+  // A loop-bearing callee must not be inlineable (preserves profiler visibility and avoids bloat).
+  var LoopCallee: Ssa.Graph := Callee;
+  LoopCallee.Blocks[0].Backward := true;
+  Assert.IsFalse(SsaInline.CanInline(LoopCallee));
+
+  // Caller: slot 0 := X; Inc(var slot 0); return slot 0
+  const Caller: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    ValueTypes := [W, W, W, W],
+    ValueRoles := [Op.RoleValue, Op.RolePlace, Op.RoleBorrow, Op.RoleValue],
+    ValueTraced := [false, true, true, false],
+    Slots := [Ssa.Slot(TypeId := W, Role := Op.RoleValue, Addressed := true, Traced := false)],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.SlotStore,
+            Destination := -1,
+            Inputs := [0],
+            Aux0 := 0,
+            Aux1 := 1,
+            Pc := 1
+          ),
+          Ssa.Instruction(Kind := Op.LocalPlace, Destination := 1, Aux0 := 0, Pc := 2),
+          Ssa.Instruction(Kind := Op.Borrow, Destination := 2, Inputs := [1], Aux0 := 1, Pc := 3),
+          Ssa.Instruction(Kind := Op.Call, Destination := -1, Inputs := [2], Aux0 := 1, Pc := 4),
+          Ssa.Instruction(Kind := Op.EndBorrow, Destination := -1, Inputs := [2], Pc := 5),
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 3, Aux0 := 0, Aux1 := 1, Pc := 6)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 3
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Caller));
+
+  var Changed: boolean := false;
+  const Inlined: Ssa.Graph := SsaInline.Optimize(
+    cast 2 as uint64,
+    cast 0 as uint64,
+    Caller,
+    [Ssa.Graph(), Callee, Caller],
+    [false, true, false],
+    [0, 3, 1],
+    var Changed
+  );
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Inlined));
+
+  // After Simplify + Mem2Reg, the local slot is promoted to direct SSA with zero Borrow/SlotLoad ops.
+  var MemChanged: boolean := false;
+  const Simplified: Ssa.Graph := Simplify.Optimize(Inlined);
+  const Promoted: Ssa.Graph := Mem2Reg.Optimize(Simplified, var MemChanged);
+  Assert.IsTrue(MemChanged);
+  Assert.Equal('', Verify.Check(Promoted));
+  Assert.IsFalse(Promoted.Slots[0].Addressed);
+  for Body: Ssa.Block in Promoted.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      Assert.IsTrue(Step.Kind <> Op.Call);
+      Assert.IsTrue(Step.Kind <> Op.Borrow);
+      Assert.IsTrue(Step.Kind <> Op.SlotLoad);
+      Assert.IsTrue(Step.Kind <> Op.SlotStore);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure SroaEliminatesNonEscapingAggregateAndVariantAllocations();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Obj: uint64 := cast 100 as uint64;
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    ValueTypes := [W, Obj, Obj, W, W, W],
+    ValueRoles := array.CreateFilled(6, Op.RoleValue),
+    ValueTraced := [false, true, true, false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.MakeAggregate,
+            Destination := 1,
+            Inputs := [0],
+            Aux0 := 10,
+            Aux1 := 1,
+            Pc := 1
+          ),
+          Ssa.Instruction(
+            Kind := Op.MakeVariant,
+            Destination := 2,
+            Inputs := [1],
+            Aux0 := 2,
+            Aux1 := 1,
+            Pc := 2
+          ),
+          Ssa.Instruction(Kind := Op.GetTag, Destination := 3, Inputs := [2], Pc := 3),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 4, Inputs := [1], Aux0 := 0, Pc := 4),
+          Ssa.Instruction(Kind := Op.Add, Destination := 5, Inputs := [3, 4], Pc := 5)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 5
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Sroa.Optimize(Graph, var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Out));
+  var TagFound: boolean := false;
+  var FieldFound: boolean := false;
+  for Step: Ssa.Instruction in Out.Blocks[0].Operations do
+    Assert.IsTrue(not (Step.Kind in [Op.MakeAggregate, Op.MakeVariant, Op.GetField, Op.GetTag]));
+    if Step.Pc = 3 then
+      Assert.Equal(Op.ConstBits, Step.Kind);
+      Assert.Equal(cast 2 as uint64, Step.Bits);
+      TagFound := true;
+    elsif Step.Pc = 4 then
+      Assert.Equal(Op.CopyValue, Step.Kind);
+      Assert.Equal([0], Step.Inputs);
+      FieldFound := true;
+    end if;
+  end for;
+
+  Assert.IsTrue(TagFound and FieldFound);
+end procedure;
+
+@Test.Fact
+procedure SroaFollowsNestedPayloadsAcrossBlocks();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Obj: uint64 := cast 100 as uint64;
+  const Graph: Ssa.Graph := ValueGraph(
+    [W], W, [W, Obj, Obj, Obj, Obj, Obj, W], [
+      Ssa.Block(
+        Parameters := [0], Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 1, Inputs := [0], Aux1 := 1),
+          Ssa.Instruction(Kind := Op.MakeVariant, Destination := 2, Inputs := [1], Aux1 := 1),
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 3, Inputs := [2], Aux1 := 1)
+        ], Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.GetField, Destination := 4, Inputs := [3]),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 5, Inputs := [4]),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 6, Inputs := [5])
+        ], Terminator := Op.TermReturn, Operand := 6
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Sroa.Optimize(Graph, var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Out));
+  for Body: Ssa.Block in Out.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      Assert.IsTrue(not (Step.Kind in [Op.MakeAggregate, Op.MakeVariant, Op.GetField]));
+    end for;
+  end for;
+
+  discard Sroa.Optimize(Out, var Changed);
+  Assert.IsTrue(not Changed);
+end procedure;
+
+@Test.Fact
+procedure SroaPreservesOldAndUpdatedFields();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Obj: uint64 := cast 100 as uint64;
+  const Graph: Ssa.Graph := ValueGraph(
+    [W, W, W], W, [W, W, W, Obj, Obj, Obj, W, W, W, W, W], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 3, Inputs := [0, 1], Aux1 := 1),
+          Ssa.Instruction(Kind := Op.ReplaceField, Destination := 4, Inputs := [3, 2]),
+          Ssa.Instruction(Kind := Op.ReplaceField, Destination := 5, Inputs := [4, 0], Aux0 := 1),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 6, Inputs := [3]),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 7, Inputs := [4], Aux0 := 1),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 8, Inputs := [5]),
+          Ssa.Instruction(Kind := Op.Add, Destination := 9, Inputs := [6, 7]),
+          Ssa.Instruction(Kind := Op.Add, Destination := 10, Inputs := [9, 8])
+        ], Terminator := Op.TermReturn, Operand := 10
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Sroa.Optimize(Graph, var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Out));
+  const Body: Ssa.Block := Simplify.Optimize(Out).Blocks[0];
+  const Count: int64 := Body.Operations.Length();
+  Assert.Equal([0, 1], Body.Operations[Count - 2].Inputs);
+  Assert.Equal(2, Body.Operations[Count - 1].Inputs[1]);
+  for Step: Ssa.Instruction in Body.Operations do
+    Assert.IsTrue(not (Step.Kind in [Op.MakeAggregate, Op.ReplaceField, Op.GetField]));
+  end for;
+
+  const Debug: Ssa.Graph := Graph with
+    Debugging := true;
+  end with;
+  discard Sroa.Optimize(Debug, var Changed);
+  Assert.IsTrue(not Changed);
+end procedure;
+
+@Test.Fact
+procedure SroaKeepsEscapingUpdatesAndUnknownReceivers();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Obj: uint64 := cast 100 as uint64;
+  const Graph: Ssa.Graph := ValueGraph(
+    [W, Obj], Obj, [W, Obj, Obj, Obj, Obj, W], [
+      Ssa.Block(
+        Parameters := [0, 1], Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 2, Inputs := [0], Aux1 := 1),
+          Ssa.Instruction(Kind := Op.ReplaceField, Destination := 3, Inputs := [2, 0]),
+          Ssa.Instruction(Kind := Op.ReplaceField, Destination := 4, Inputs := [1, 0]),
+          Ssa.Instruction(Kind := Op.GetField, Destination := 5, Inputs := [4])
+        ], Terminator := Op.TermReturn, Operand := 3
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  var Changed: boolean := false;
+  discard Sroa.Optimize(Graph, var Changed);
+  Assert.IsTrue(not Changed);
+end procedure;
+
+function MembershipGraph(First: uint64; Last: uint64; Middle: int64): Ssa.Graph;
+begin
+  const W: uint64 := Op.TypeInt64;
+  return ValueGraph(
+    [W], Op.TypeBoolean, [W, W, W, W, cast 100 as uint64, Op.TypeBoolean], [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 1, HasBits := true, Bits := First),
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 2, HasBits := true, Bits := 9),
+          Ssa.Instruction(Kind := Op.ConstBits, Destination := 3, HasBits := true, Bits := Last),
+          Ssa.Instruction(
+            Kind := Op.MakeAggregate,
+            Destination := 4,
+            Inputs := [1, Middle, 3, 1],
+            Aux1 := 2
+          ),
+          Ssa.Instruction(Kind := Op.Contains, Destination := 5, Inputs := [4, 0])
+        ],
+        Terminator := Op.TermReturn, Operand := 5
+      )
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure MembershipUsesTheLowestValueAsTheMaskBase();
+begin
+  const Input: Ssa.Graph := MembershipGraph(70, 7, 2);
+  const Output: Ssa.Graph := Pipeline.RunEarly(Program.Module(), Input, 0);
+  Assert.Equal('', Verify.Check(Output));
+  const Ops: array of Ssa.Instruction := Output.Blocks[0].Operations;
+  const Check: Ssa.Instruction := Ops[Ops.Length() - 1];
+  Assert.Equal(Op.InMask, Check.Kind);
+  Assert.Equal([0], Check.Inputs);
+  Assert.Equal(cast 7 as uint64, Check.Aux0);
+  Assert.Equal(cast $8000000000000005 as uint64, Check.Aux1);
+
+  var Changed: boolean := false;
+  const Reduced: Ssa.Graph := Sroa.Optimize(Output, var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Reduced));
+  for Step: Ssa.Instruction in Reduced.Blocks[0].Operations do
+    Assert.IsTrue(Step.Kind <> Op.MakeAggregate);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure MembershipRejectsDynamicElementsAndBothDirectionsOfOverflow();
+begin
+  for Input: Ssa.Graph in [
+    MembershipGraph(70, 7, 0),
+    MembershipGraph(71, 7, 2),
+    MembershipGraph(7, 71, 2)
+  ] do
+    const Output: Ssa.Graph := Pipeline.RunEarly(Program.Module(), Input, 0);
+    Assert.Equal('', Verify.Check(Output));
+    const Ops: array of Ssa.Instruction := Output.Blocks[0].Operations;
+    Assert.Equal(Op.Contains, Ops[Ops.Length() - 1].Kind);
+  end for;
+end procedure;
+
+end unit;
+

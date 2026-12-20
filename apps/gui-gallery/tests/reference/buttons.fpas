@@ -1,0 +1,242 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.Buttons;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Row(Ui: Raw.Context; Gap: float32);
+begin
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := Gap, Wrap := true));
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string; Gap: float32);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Raw.CardOptions(Gap := Gap));
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure Button(Ui: Raw.Context; Caption: string; Value: Native.ButtonOptions);
+begin
+  using const Data: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Button(Ui, Text(Ui, Caption), Some(C.Erase(Data.Address())));
+end procedure;
+
+procedure Icon(Ui: Raw.Context; Glyph: string; Value: Native.ButtonOptions);
+begin
+  using const Data: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Native.IconButton(Ui, Text(Ui, Glyph), Data.Address());
+end procedure;
+
+procedure Actions(Ui: Raw.Context);
+begin
+  Section(
+    Ui,
+    'Groups, copy and hold to confirm',
+    'Hold the button until it fills to confirm a destructive action.',
+    0.0
+  );
+  Row(Ui, 12.0);
+  Native.BeginGroup(Ui);
+  Button(Ui, 'Bold##group', Native.ButtonOptions(Icon := Some(Text(Ui, #57437))));
+  Button(Ui, 'Italic##group', Native.ButtonOptions(Icon := Some(Text(Ui, #57595))));
+  Button(Ui, 'Underline##group', Native.ButtonOptions(Icon := Some(Text(Ui, #57754))));
+  Native.EndGroup(Ui);
+  Box(
+    Ui, Raw.BoxOptions(
+      Flow := Layout.Flow.Row, Gap := 6.0,
+      Background := Raw.Color(Red := 4, Green := 197, Blue := 29), Radius := 18.0,
+      PadLeft := 14.0, PadRight := 4.0, PadY := 2.0
+    )
+  );
+  using const Style: C.Block of Native.TextOptions := C.Allocate(1);
+  Style.Store(0, Native.TextOptions(Typeface := Nav.Font.Mono, NoWrap := true));
+  Native.Text(Ui, Text(Ui, 'npm i cui'), Style.Address());
+  discard Native.CopyButton(Ui, Text(Ui, 'install'), Some(Text(Ui, 'npm i cui')));
+  Raw.EndBox(Ui);
+  using const Hold: C.Block of Native.HoldOptions := C.Allocate(1);
+  Hold.Store(0, Native.HoldOptions(Icon := Some(Text(Ui, #57742))));
+  discard Native.Hold(Ui, Text(Ui, 'Hold to delete'), Hold.Address());
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+procedure Segments(
+  Ui: Raw.Context;
+  Name: string;
+  Items: array of string;
+  Glyphs: array of string;
+  Size: Nav.Size
+);
+begin
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(Items.Length());
+  using const Icons: C.Block of option of cpointer of C.Char := C.Allocate(Items.Length());
+  for I: int64 := 0 to Items.Length() - 1 do
+    Labels.Store(I, Text(Ui, Items[I]));
+    if I < Glyphs.Length() then
+      Icons.Store(I, Some(Text(Ui, Glyphs[I])));
+    else
+      Icons.Store(I, None);
+    end if;
+  end for;
+
+  using const Data: C.Block of Native.SegmentOptions := C.Allocate(1);
+  Data.Store(0, Native.SegmentOptions(Size := Size, FullWidth := false, Icons := Icons.Address()));
+  var Index: int32 := 0;
+  discard Native.Segmented(
+    Ui,
+    Text(Ui, Name),
+    Labels.Address(),
+    cast Items.Length() as int32,
+    var Index,
+    Data.Address()
+  );
+end procedure;
+
+// Render the initial page_buttons state from examples/gallery_ui.c.
+public procedure Draw(Ui: Raw.Context);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Buttons'), 2);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Variants', 'One primary action per view. Secondary for everything else.', 0.0);
+  Row(Ui, 8.0);
+  Button(Ui, 'Primary', Native.ButtonOptions(Variant := Nav.ButtonVariant.Primary));
+  Button(Ui, 'Secondary', Native.ButtonOptions());
+  Button(Ui, 'Outline', Native.ButtonOptions(Variant := Nav.ButtonVariant.Outline));
+  Button(Ui, 'Ghost', Native.ButtonOptions(Variant := Nav.ButtonVariant.Ghost));
+  Button(Ui, 'Danger', Native.ButtonOptions(Variant := Nav.ButtonVariant.Danger));
+  Button(Ui, 'Link', Native.ButtonOptions(Variant := Nav.ButtonVariant.Link));
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+  Section(Ui, 'Sizes and icons', '', 16.0);
+  Row(Ui, 8.0);
+  Button(Ui, 'Small', Native.ButtonOptions(Size := Nav.Size.Small));
+  Button(Ui, 'Medium', Native.ButtonOptions());
+  Button(Ui, 'Large', Native.ButtonOptions(Size := Nav.Size.Large));
+  Raw.EndBox(Ui);
+  Row(Ui, 8.0);
+  Button(
+    Ui,
+    'New project',
+    Native.ButtonOptions(Variant := Nav.ButtonVariant.Primary, Icon := Some(Text(Ui, #57661)))
+  );
+  Button(Ui, 'Download', Native.ButtonOptions(Icon := Some(Text(Ui, #57522))));
+  Button(
+    Ui,
+    'Continue',
+    Native.ButtonOptions(Variant := Nav.ButtonVariant.Outline, IconRight := Some(Text(Ui, #57417)))
+  );
+  Icon(
+    Ui,
+    #57502,
+    Native.ButtonOptions(Tooltip := Some(Text(Ui, 'Copy')), Shortcut := Some(Text(Ui, 'Ctrl C')))
+  );
+  Icon(Ui, #57686, Native.ButtonOptions(Tooltip := Some(Text(Ui, 'Share'))));
+  Icon(
+    Ui,
+    #57586,
+    Native.ButtonOptions(Tooltip := Some(Text(Ui, 'Like')), Variant := Nav.ButtonVariant.Outline)
+  );
+  Icon(
+    Ui,
+    #57742,
+    Native.ButtonOptions(
+      Tooltip := Some(Text(Ui, 'Delete')),
+      Variant := Nav.ButtonVariant.Secondary
+    )
+  );
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+  Section(Ui, 'States', 'Loading keeps the label so the layout does not jump.', 0.0);
+  Row(Ui, 8.0);
+  Button(Ui, 'Save changes', Native.ButtonOptions(Variant := Nav.ButtonVariant.Primary));
+  Button(Ui, 'Reset##loading', Native.ButtonOptions());
+  Button(Ui, 'Disabled', Native.ButtonOptions(Disabled := true));
+  Button(
+    Ui,
+    'Selected',
+    Native.ButtonOptions(
+      Variant := Nav.ButtonVariant.Ghost,
+      Selected := true,
+      Icon := Some(Text(Ui, #57452))
+    )
+  );
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+  Actions(Ui);
+  Section(Ui, 'Segmented control', 'A highlight glides to the selected option.', 16.0);
+  Segments(Ui, 'view', ['List', 'Board', 'Timeline'], [#57606, #57793, #57845], Nav.Size.Medium);
+  Segments(Ui, 'range', ['Day', 'Week', 'Month', 'Year'], [], Nav.Size.Small);
+  Raw.EndCard(Ui);
+  Section(Ui, 'Dropdown menu', '', 0.0);
+  Row(Ui, 8.0);
+  using const Menu: C.Block of Native.MenuOptions := C.Allocate(1);
+  Menu.Store(0, Native.MenuOptions(Icon := Some(Text(Ui, #57684))));
+  if Native.BeginMenu(Ui, Text(Ui, 'Options'), Menu.Address()) then
+    Native.EndMenu(Ui);
+  end if;
+
+  Menu.Store(0, Native.MenuOptions(IconOnly := true, Icon := Some(Text(Ui, #57526))));
+  if Native.BeginMenu(Ui, Text(Ui, 'More actions'), Menu.Address()) then
+    Native.EndMenu(Ui);
+  end if;
+
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+// Draw the open confirmation from the CUI gallery overlays.
+public procedure Confirmation(Ui: Raw.Context);
+begin
+  using const Data: C.Block of Native.DialogOptions := C.Allocate(1);
+  Data.Store(
+    0, Native.DialogOptions(
+      Description := Some(
+        Text(Ui, 'This removes the project and its history for everyone. You cannot undo this.')
+      ),
+      Width := 400.0
+    )
+  );
+  var Open: boolean := true;
+  if Raw.Dialog(Ui, Text(Ui, 'Delete this project?'), var Open, Some(C.Erase(Data.Address()))) then
+    Native.BeginFooter(Ui);
+    Button(Ui, 'Cancel##confirm', Native.ButtonOptions());
+    Button(Ui, 'Delete project', Native.ButtonOptions(Variant := Nav.ButtonVariant.Danger));
+    Native.EndFooter(Ui);
+    Raw.EndDialog(Ui);
+  end if;
+end procedure;
+
+end unit;
+

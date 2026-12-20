@@ -1,0 +1,195 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#stack-maps)
+
+unit Tests.Fpas.Compiler.Unit.SsaStackMaps;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
+uses Compiler.Ssa.Allocation.StackMaps as Maps;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Ownership.Planner as Planner;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.Verify as Verify;
+uses Runtime.Memory as Mem;
+
+function Roots(Points: Maps.Safepoints; Id: int64): array of int64;
+begin
+  Assert.IsTrue(Id >= 0);
+  if Id = 0 then
+    return [];
+  end if;
+
+  return Points.Maps[Id - 1];
+end function;
+
+function Compute(Graph: Ssa.Graph; Fields: array of Maps.FieldRoot): Maps.Safepoints;
+begin
+  Assert.Equal('', Verify.Check(Graph));
+  const Prog: Program.Module := Program.Module(
+    Types := [Program.TypeDesc(Kind := Program.KindRecord)]
+  );
+  const Plan: Arc.Plan := Planner.Build(Prog, Graph);
+  Assert.Equal('', Verify.CheckOwnership(Prog, 0, Graph, Plan));
+  const Live: Liveness.Intervals := Liveness.Compute(Prog, Graph, true, true);
+  const Base: int64 := Live.LiveOutWords * 64;
+  const Slots: Mem.Address := Scratch.NewIdx(Base + Graph.Slots.Length());
+  Scratch.SetIdx(Slots, 0, 0);
+  if Graph.Slots.Length() > 0 then
+    Scratch.SetIdx(Slots, Base + 64, 5);
+    Scratch.SetIdx(Slots, 2, 8);
+  end if;
+
+  const Points: Maps.Safepoints := Maps.Compute(
+    Prog, Graph, Plan, true, true, Live.LiveOut, Live.LiveOutWords,
+    Slots, Graph.Slots.Length() > 0, Fields, true
+  );
+  Scratch.Free(Slots);
+  return Points;
+end function;
+
+function LocalGraph(): Ssa.Graph;
+begin
+  const R: uint64 := Op.TypeString;
+  const B: uint64 := Op.TypeBoolean;
+  return Ssa.Graph(
+    ParameterCount := 2, EntryTypes := [R, B], EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1], ValueTypes := [R, B, R],
+    ValueRoles := array.CreateFilled(3, Op.RoleValue), ValueTraced := [true, false, true],
+    Slots := array.CreateFilled(65, Ssa.Slot(TypeId := R, Role := Op.RoleValue, Traced := true)),
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Call),
+          Ssa.Instruction(Kind := Op.SlotStore, Aux0 := 64, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.Call)
+        ],
+        Terminator := Op.TermBranch, Operand := 1,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 64, Destination := 2),
+          Ssa.Instruction(Kind := Op.Call, Inputs := [2]),
+          Ssa.Instruction(Kind := Op.Call)
+        ],
+        Terminator := Op.TermReturnVoid
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotClear, Aux0 := 64),
+          Ssa.Instruction(Kind := Op.Call)
+        ],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure EntryLocalAndSpillHaveSeparateLifetimes();
+begin
+  const Points: Maps.Safepoints := Compute(LocalGraph(), []);
+  Assert.Equal([0], Roots(Points, Points.Entry));
+  Assert.Equal(Points.Entry, Points.Operations[0][0]);
+  Assert.Equal([5], Roots(Points, Points.Operations[0][2]));
+  Assert.Equal([8], Roots(Points, Points.Operations[1][1]));
+  Assert.Equal(0, Points.Operations[1][2]);
+  Assert.Equal(0, Points.Operations[2][1]);
+end procedure;
+
+@Test.Fact
+procedure RevisitsPredecessorsAfterALateSlotRead();
+begin
+  var Graph: Ssa.Graph := LocalGraph();
+  Graph.Blocks[0].Edges[0].Target := 3;
+  Graph.Blocks := Graph.Blocks + [
+    Ssa.Block(Operations := [Ssa.Instruction(Kind := Op.Call)], Edges := [Ssa.Edge(Target := 4)]),
+    Ssa.Block(Edges := [Ssa.Edge(Target := 1)])
+  ];
+
+  // The slot read in block 1 must reach the call in block 3 through block 4.
+  const Points: Maps.Safepoints := Compute(Graph, []);
+  Assert.Equal([5], Roots(Points, Points.Operations[3][0]));
+  Assert.Equal([5], Roots(Points, Points.Operations[0][2]));
+  Assert.Equal(0, Points.Operations[2][1]);
+end procedure;
+
+@Test.Fact
+procedure BackEdgeKeepsTheSlotUntilClear();
+begin
+  var Graph: Ssa.Graph := LocalGraph();
+  Graph.Blocks[1].Terminator := Op.TermBranch;
+  Graph.Blocks[1].Backward := true;
+  Graph.Blocks[1].Operand := 1;
+  Graph.Blocks[1].Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)];
+  const Points: Maps.Safepoints := Compute(Graph, []);
+  Assert.Equal([5, 8], Roots(Points, Points.Operations[1][1]));
+  Assert.Equal([5], Roots(Points, Points.Operations[1][2]));
+  Assert.Equal([5], Roots(Points, Points.Terminators[1]));
+  Assert.Equal(0, Points.Operations[2][1]);
+end procedure;
+
+@Test.Fact
+procedure DirectFrameFieldsRemainRootsDuringTheLastCall();
+begin
+  const R: uint64 := Op.TypeString;
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1, EntryTypes := [R], EntryRoles := [Op.RoleValue], EntrySlots := [-1],
+    ValueTypes := [R, Program.FirstDescriptor], ValueRoles := [Op.RoleValue, Op.RoleValue],
+    ValueTraced := [true, true], Blocks := [
+      Ssa.Block(
+        Parameters := [0], Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Inputs := [0, 0], Destination := 1, Aux1 := 1),
+          Ssa.Instruction(Kind := Op.Call),
+          Ssa.Instruction(Kind := Op.Call, Inputs := [1]),
+          Ssa.Instruction(Kind := Op.Call)
+        ], Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  const Points: Maps.Safepoints := Compute(
+    Graph, [
+      Maps.FieldRoot(Value := 1, Slot := 10), Maps.FieldRoot(Value := 1, Slot := 9)
+    ]
+  );
+  Assert.Equal([0], Roots(Points, Points.Operations[0][0]));
+  Assert.Equal([9, 10], Roots(Points, Points.Operations[0][1]));
+  Assert.Equal(Points.Operations[0][1], Points.Operations[0][2]);
+  Assert.Equal(0, Points.Operations[0][3]);
+end procedure;
+
+@Test.Fact
+procedure ResultFieldsAreRootsDuringTheProducingCall();
+begin
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [Op.TypeString],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ValueTypes := [Op.TypeString, Program.FirstDescriptor],
+    ValueRoles := [Op.RoleValue, Op.RoleValue],
+    ValueTraced := [true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0], Operations := [
+          Ssa.Instruction(Kind := Op.Call, Inputs := [0], Destination := 1),
+          Ssa.Instruction(Kind := Op.Call, Inputs := [1]),
+          Ssa.Instruction(Kind := Op.Call)
+        ], Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  const Points: Maps.Safepoints := Compute(Graph, [Maps.FieldRoot(Value := 1, Slot := 7)]);
+  Assert.Equal([0], Roots(Points, Points.Entry));
+  Assert.Equal([0, 7], Roots(Points, Points.Operations[0][0]));
+  Assert.Equal([7], Roots(Points, Points.Operations[0][1]));
+  Assert.Equal(0, Points.Operations[0][2]);
+end procedure;
+
+end unit;
+

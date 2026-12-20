@@ -1,0 +1,220 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Planning.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Planning as P;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// Lane settings and values.
+@C.Layout
+public type Lane = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Dot field.
+  public Dot: Raw.Color;
+  // Limit field.
+  public Limit: int32;
+  // Width field.
+  public Width: float32;
+end record;
+
+// Event settings and values.
+@C.Layout
+public type Event = record
+  // Title field.
+  public Title: cpointer of C.Char;
+  // Detail field.
+  public Detail: option of cpointer of C.Char;
+  // Day field.
+  public Day: int32;
+  // Starts field.
+  public Starts: float32;
+  // Ends field.
+  public Ends: float32;
+  // Tone field.
+  public Tone: F.Tone;
+end record;
+
+// Week settings and values.
+@C.Layout
+public type Week = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // StartHour field.
+  public StartHour: float32;
+  // EndHour field.
+  public EndHour: float32;
+  // HourHeight field.
+  public HourHeight: float32;
+  // Height field.
+  public Height: Raw.Extent;
+  // ReadOnly field.
+  public ReadOnly: boolean := false;
+  // Plain field.
+  public Plain: boolean := false;
+end record;
+
+// Task settings and values.
+@C.Layout
+public type Task = record
+  // Name field.
+  public Name: cpointer of C.Char;
+  // Owner field.
+  public Owner: option of cpointer of C.Char;
+  // Starts field.
+  public Starts: int32;
+  // Ends field.
+  public Ends: int32;
+  // Progress field.
+  public Progress: float32;
+  // Tone field.
+  public Tone: F.Tone;
+  // DependsOn field.
+  public DependsOn: int32;
+  // Milestone field.
+  public Milestone: boolean;
+  // State field.
+  public State: P.Status;
+end record;
+
+// Schedule settings and values.
+@C.Layout
+public type Schedule = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // DayWidth field.
+  public DayWidth: float32;
+  // RowHeight field.
+  public RowHeight: float32;
+  // Height field.
+  public Height: Raw.Extent;
+  // Today field.
+  public Today: int32;
+  // ReadOnly field.
+  public ReadOnly: boolean := false;
+  // Plain field.
+  public Plain: boolean := false;
+end record;
+
+// Appointment settings and values.
+@C.Layout
+public type Appointment = record
+  // Title field.
+  public Title: cpointer of C.Char;
+  // First field.
+  public First: I.Date;
+  // Last field.
+  public Last: I.Date;
+  // Hour field.
+  public Hour: float32;
+  // AllDay field.
+  public AllDay: boolean;
+  // Tone field.
+  public Tone: F.Tone;
+end record;
+
+// Month settings and values.
+@C.Layout
+public type Month = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Selected field.
+  public Selected: cpointer of I.Date;
+  // FirstWeekday field.
+  public FirstWeekday: int32 := 0;
+  // CellHeight field.
+  public CellHeight: float32 := 0.0;
+  // Months field.
+  public Months: option of cpointer of C.Untyped := None;
+  // Days field.
+  public Days: option of cpointer of C.Untyped := None;
+  // Hour12 field.
+  public Hour12: boolean := false;
+  // Today field.
+  public Today: I.Date := I.Date();
+end record;
+
+// Response settings and values.
+@C.Layout
+public type Response = record
+  // Index field.
+  public Index: int32;
+  // Clicked field.
+  public Clicked: boolean;
+  // Activated field.
+  public Activated: boolean;
+  // Changed field.
+  public Changed: boolean;
+end record;
+
+// Call cui_kanban_begin for Ui with the supplied frame data.
+public procedure BeginBoard(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char
+) external Cui name 'cui_kanban_begin';
+
+// Call cui_kanban_column_begin_ex for Ui with the supplied frame data and return its interaction result.
+public function BeginColumn(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  Count: int32;
+  Options: cpointer of Lane
+): boolean external Cui name 'cui_kanban_column_begin_ex';
+
+// Call cui_kanban_card_begin for Ui with the supplied frame data and return its interaction result.
+public function BeginCard(
+  Ui: Raw.Context;
+  Id: int32
+): boolean external Cui name 'cui_kanban_card_begin';
+
+// Call cui_kanban_card_end for Ui.
+public procedure EndCard(Ui: Raw.Context) external Cui name 'cui_kanban_card_end';
+
+// Call cui_kanban_column_end for Ui.
+public procedure EndColumn(Ui: Raw.Context) external Cui name 'cui_kanban_column_end';
+
+// Call cui_kanban_end for Ui with the supplied frame data and return its interaction result.
+public function EndBoard(
+  Ui: Raw.Context;
+  Drop: cpointer of P.Move
+): boolean external Cui name 'cui_kanban_end';
+
+// Call cui_week_calendar_ex for Ui with the supplied frame data and return its interaction result.
+public function Calendar(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  First: I.Date;
+  Events: cpointer of Event;
+  Count: int32;
+  Options: cpointer of Week
+): int32 external Cui name 'cui_week_calendar_ex';
+
+// Call cui_gantt_ex for Ui with the supplied frame data and return its interaction result.
+public function Gantt(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Tasks: cpointer of Task;
+  Count: int32;
+  Origin: I.Date;
+  Days: int32;
+  Options: cpointer of Schedule
+): int32 external Cui name 'cui_gantt_ex';
+
+// Call cui_month_calendar_ex for Ui with the supplied frame data and return its interaction result.
+public function MonthCalendar(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Visible: cpointer of I.Date;
+  Events: cpointer of Appointment;
+  Count: int32;
+  Options: cpointer of Month
+): Response external Cui name 'cui_month_calendar_ex';
+
+end unit;
+

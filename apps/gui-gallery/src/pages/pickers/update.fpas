@@ -1,0 +1,45 @@
+// [Documentation](../../../README.md#pickers)
+
+unit Pages.Pickers.Update;
+
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Selection as Sel;
+
+uses Pages.Pickers.State as Local;
+
+// Return S with the selection proposed by Input.
+public function Update(S: Local.State; Input: Local.Message): Local.State;
+begin
+  var N: Local.State := S;
+  case Input of
+    when Local.Message.SetLanguages(const Value: array of boolean):
+      N.Languages := Value;
+    when Local.Message.SetRange(const Value: P.DateRange):
+      N.Range := Value;
+    when Local.Message.SetStay(const Value: P.DateRange):
+      N.Stay := Value;
+    when Local.Message.SetStartTime(const Value: P.Clock):
+      N.StartTime := Value;
+    when Local.Message.SetEndTime(const Value: P.Clock):
+      N.EndTime := Value;
+    when Local.Message.SetDay(const Value: int64):
+      N.Day := Value;
+    when Local.Message.SetMonth(const Value: int64):
+      N.Month := Value;
+    when Local.Message.SetYear(const Value: int64):
+      N.Year := Value;
+    when Local.Message.SetDial(const Value: P.Clock):
+      N.Dial := Value;
+    when Local.Message.SetHeight(const Value: float32):
+      N.Height := Value;
+    when Local.Message.SetTemperature(const Value: float32):
+      N.Temperature := Value;
+    when Local.Message.SetPrice(const Value: Sel.Interval):
+      N.Price := Value;
+  end case;
+
+  return N;
+end function;
+
+end unit;
+

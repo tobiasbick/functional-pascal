@@ -1,0 +1,80 @@
+// [Documentation](../../../docs/editing-tools.md)
+
+unit Pages.Editing.Update;
+
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Editors as E;
+
+uses Pages.Editing.State as S;
+
+// Apply Input at monotonic time Now in milliseconds. Preserve the previous model.
+public function Update(M: S.Model; Input: S.Message; Now: uint64): S.Model;
+begin
+  var Next: S.Model := M;
+  case Input of
+    when S.Message.Edit(const Event: D.Event):
+      case Event of
+        when D.Event.Properties(const Groups: array of D.Group):
+          Next.Inspector := Groups;
+        when D.Event.Flame(const View: E.Profile):
+          Next.Profile := View;
+        when D.Event.Gradient(const Data: E.Gradient):
+          Next.Ramp := Data;
+        when D.Event.Curve(const Data: E.Curve):
+          Next.Ease := Data;
+        when D.Event.Timeline(const Data: E.Timeline, const Toggle: boolean):
+          Next.Shot := Data;
+          Next.Playing := M.Playing <> Toggle;
+          if Toggle or (Data.Time <> M.Shot.Time) then
+            Next.Last := Now;
+          end if;
+        when D.Event.Invoke(_), D.Event.Documents(_, _, _, _), D.Event.Panel(_, _), D.Event.ResetDone, D.Event.ClearLog:
+          null;
+      end case;
+    when S.Message.Track(const Index: int64, const Value: D.Event):
+      if (Index >= 0) and (Index = (cast M.Shot.TrackIndex as int64)) and (Index <
+        M.Shot.Tracks.Length()) and not M.Shot.Tracks[
+        Index
+      ].Locked
+      then
+        case Value of
+          when D.Event.Curve(const Data: E.Curve):
+            if (Data.Selected <> M.Shot.KeyIndex) or (Data.Keys.Length() <> M.Shot.Tracks[
+              Index
+            ].Keys.Length())
+            then
+              for I: int64 := 0 to Next.Shot.Tracks.Length() - 1 do
+                Next.Shot.Tracks[I].Selected := [];
+              end for;
+            end if;
+
+            Next.Shot.Tracks[Index].Keys := Data.Keys;
+            Next.Shot.Tracks[Index].Selected := if Data.Selected < 0 then
+              []
+            else
+              [Data.Selected]
+            end if;
+            Next.Shot.KeyIndex := Data.Selected;
+          when D.Event.Invoke(_), D.Event.Documents(_, _, _, _), D.Event.Panel(_, _), D.Event.ResetDone, D.Event.ClearLog, D.Event.Properties(_), D.Event.Flame(_), D.Event.Gradient(_), D.Event.Timeline(_, _):
+            null;
+        end case;
+      end if;
+    when S.Message.Play:
+      Next.Playing := not M.Playing;
+      Next.Last := Now;
+    when S.Message.Tick:
+      if M.Playing and (Now >= M.Last) then
+        Next.Shot.Time := M.Shot.Time + (cast (Now - M.Last) as float32) / 1000.0;
+        if (Next.Shot.Time >= M.Shot.LoopEnd) or (Next.Shot.Time < M.Shot.LoopStart) then
+          Next.Shot.Time := M.Shot.LoopStart;
+        end if;
+
+        Next.Last := Now;
+      end if;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

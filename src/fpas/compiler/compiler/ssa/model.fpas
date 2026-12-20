@@ -1,0 +1,104 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Model;
+
+uses Compiler.Ssa.Opcodes as Op;
+
+// One frame-pinned storage slot (addressed local, owner, RunGraph window, or debug binding).
+public type Slot = record
+  // Compiler type table ID of this slot.
+  public TypeId: uint64 := 0;
+  // Register role (RoleValue, RoleOwner, RolePlace, RoleBorrow).
+  public Role: uint64 := 0;
+  // Original register index from lowering, or -1 for synthetic slots.
+  public OriginalRegister: int64 := -1;
+  // True when LocalPlace addresses this slot (direct accesses check active borrows).
+  public Addressed: boolean := false;
+  // True when the runtime holds this slot as a managed reference, place, or borrow handle.
+  public Traced: boolean := false;
+end record;
+
+// One SSA operation with ordered value inputs, optional destination, and metadata.
+public type Instruction = record
+  // Operation code from Compiler.Ssa.Opcodes.
+  public Kind: uint64 := 0;
+  // SSA value ID defined by this instruction, or -1 for a void or effect-only operation.
+  public Destination: int64 := -1;
+  // Ordered SSA value IDs read before defining Destination.
+  public Inputs: array of int64 := [];
+  // Primary immediate or table index (constant, routine, global, field, tag, compare mode, slot).
+  public Aux0: uint64 := 0;
+  // Secondary immediate or flag (borrow mode, size, service ID, array-element kind, sub-opcode).
+  public Aux1: uint64 := 0;
+  // Additional immediate for operations with four operands.
+  public Aux2: uint64 := 0;
+  // Inline 64-bit payload for scalar constants or secondary indices.
+  public Bits: uint64 := 0;
+  // True when Bits holds a scalar constant bit pattern for constant folding and CSE.
+  public HasBits: boolean := false;
+  // Source instruction position within the routine, or -1 for synthetic instructions.
+  public Pc: int64 := -1;
+end record;
+
+// A control-flow edge and its simultaneous assignment to the target block's parameters.
+public type Edge = record
+  // Index of the target block in Graph.Blocks.
+  public Target: int64 := -1;
+  // Values passed in target parameter order.
+  public Arguments: array of int64 := [];
+end record;
+
+// A basic block ending with one explicit terminator from Compiler.Ssa.Opcodes.
+public type Block = record
+  // SSA value IDs defined on entry, in argument order.
+  public Parameters: array of int64 := [];
+  // Instructions in execution order.
+  public Operations: array of Instruction := [];
+  // Terminator kind (TermJump, TermBranch, TermReturn, TermReturnVoid, TermRaise, TermRawAbort).
+  public Terminator: uint64 := Op.TermJump;
+  // Branch condition, return value, or raised error value; -1 when unused.
+  public Operand: int64 := -1;
+  // Terminator metadata (owner-return flag for TermReturn, failure code for TermRaise).
+  public Aux: uint64 := 0;
+  // Outgoing edges: 0 for return/raise/abort, 1 for jump, 2 for branch (true, false).
+  public Edges: array of Edge := [];
+  // Original terminator source position, or -1 for a synthetic jump.
+  public Pc: int64 := -1;
+  // True when the original control transfer requires a scheduler poll.
+  public Backward: boolean := false;
+end record;
+
+// Complete typed SSA representation of one routine.
+public type Graph = record
+  // Number of leading closure capture inputs.
+  public CaptureCount: int64 := 0;
+  // Number of formal parameter inputs following captures.
+  public ParameterCount: int64 := 0;
+  // Type IDs of the CaptureCount + ParameterCount entry ABI slots in order.
+  public EntryTypes: array of uint64 := [];
+  // Roles of the CaptureCount + ParameterCount entry ABI slots in order.
+  public EntryRoles: array of uint64 := [];
+  // For each entry ABI slot: pinned Slot index (>= 0) or -1 if passed as an entry SSA parameter.
+  public EntrySlots: array of int64 := [];
+  // Function result type ID (TypeVoid for procedures).
+  public ResultType: uint64 := 0;
+  // True for raw @Runtime.Routine functions without a managed shadow frame.
+  public Runtime: boolean := false;
+  // True for debug builds that keep original register slots and disable optimizations.
+  public Debugging: boolean := false;
+  // Explicit frame-pinned slots (addressed locals, owners, RunGraph windows, debug bindings).
+  public Slots: array of Slot := [];
+  // Total RuntimeStack scratch bytes reserved in this routine.
+  public RuntimeStackBytes: uint64 := 0;
+  // Type ID of each register before SSA construction, or each SSA value ID after construction.
+  public ValueTypes: array of uint64 := [];
+  // Role of each register before SSA construction, or each SSA value ID after construction.
+  public ValueRoles: array of uint64 := [];
+  // Reference flag of each register before SSA construction, or each SSA value ID after construction.
+  public ValueTraced: array of boolean := [];
+  // Reachable basic blocks, with entry at index 0.
+  public Blocks: array of Block := [];
+end record;
+
+end unit;
+

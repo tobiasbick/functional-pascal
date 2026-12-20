@@ -1,0 +1,199 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Declarations.Annotations.Policies;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Policies that Std.Reflection markers declare for an annotation type.
+public type Policy = record
+  // Retention member name, or empty when no Retention marker appeared.
+  public Retention: string := '';
+  // ElementType member names that the Target marker allows; empty allows the default targets.
+  public Targets: array of string := [];
+  // Whether the Repeatable marker appeared.
+  public Repeatable: boolean := false;
+  // Whether the BindArguments marker appeared.
+  public Binds: boolean := false;
+end record;
+
+// Report whether Alias imports Std.Reflection in UnitData.
+public function IsReflection(UnitData: Model.UnitSemantics; Alias: string): boolean;
+begin
+  for Import: Nodes.UsesItem in UnitData.Source.Heading.UsesItems do
+    if (Import.Alias = Alias) and (Import.UnitName = 'Std.Reflection') then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function PolicyValue(UnitData: Model.UnitSemantics; Id: int64; Family: string): string;
+begin
+  if Id < 0 then
+    return '';
+  end if;
+  const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Item.Tag <> Nodes.Kind.Member then
+    return '';
+  end if;
+  const EnumType: Nodes.Node := Model.NodeAt(UnitData, Item.FirstChild);
+  if (EnumType.Tag <> Nodes.Kind.Member) or (EnumType.Name <> Family) then
+    return '';
+  end if;
+  const Namespace: Nodes.Node := Model.NodeAt(UnitData, EnumType.FirstChild);
+  return if (Namespace.Tag = Nodes.Kind.Name) and IsReflection(UnitData, Namespace.Name) then
+    Item.Name
+  else
+    ''
+  end if;
+end function;
+
+// Read the Std.Reflection policy marker Name on Marker into Settings, and report unknown, duplicate,
+// or malformed markers in UnitData.
+public procedure ReadPolicy(
+  var UnitData: Model.UnitSemantics;
+  var Settings: Policy;
+  Marker: Nodes.Node;
+  Name: string
+);
+begin
+  if (Name = 'Repeatable') and not Settings.Repeatable then
+    Settings.Repeatable := true;
+  elsif (Name = 'BindArguments') and not Settings.Binds then
+    Settings.Binds := true;
+  elsif (Name = 'Retention') and (Settings.Retention = '') and (Marker.FirstChild >= 0) then
+    const Selected: string := PolicyValue(UnitData, Marker.FirstChild, 'RetentionPolicy');
+    if Selected in ['Runtime', 'Source'] then
+      Settings.Retention := Selected;
+    else
+      const Argument: Nodes.Node := Model.NodeAt(UnitData, Marker.FirstChild);
+      Model.TokenProblem(
+        Codes.AnnotationPolicy,
+        var UnitData,
+        Argument.EndByte,
+        'Unknown annotation retention policy'
+      );
+    end if;
+  elsif (Name = 'Target') and (Settings.Targets.Length() = 0) and (Marker.FirstChild >= 0) then
+    const List: Nodes.Node := Model.NodeAt(UnitData, Marker.FirstChild);
+    if List.Tag <> Nodes.Kind.ArrayValue then
+      Model.TokenProblem(Codes.AnnotationPolicy, var UnitData, List.StartByte, 'Expected [');
+      return;
+    end if;
+
+    if List.FirstChild < 0 then
+      Model.TokenProblem(
+        Codes.AnnotationPolicy,
+        var UnitData,
+        List.StartByte,
+        'Expected a list of annotation targets'
+      );
+      return;
+    end if;
+    var Id: int64 := List.FirstChild;
+    while Id >= 0 do
+      const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+      const Selected: string := PolicyValue(UnitData, Id, 'ElementType');
+      if not (Selected in ['TypeDeclaration', 'Field', 'Method', 'Routine']) then
+        Model.TokenProblem(
+          Codes.AnnotationPolicy,
+          var UnitData,
+          Item.EndByte,
+          'Unknown annotation target'
+        );
+      elsif Selected in Settings.Targets then
+        Model.TokenProblem(
+          Codes.AnnotationPolicy,
+          var UnitData,
+          Item.EndByte,
+          'Duplicate annotation target'
+        );
+      else
+        Settings.Targets := Settings.Targets + [Selected];
+      end if;
+
+      Id := Item.NextSibling;
+    end while;
+  else
+    Model.TokenProblem(
+      Codes.AnnotationPolicy,
+      var UnitData,
+      Marker.NameStart,
+      'Unknown or duplicate annotation policy'
+    );
+  end if;
+end procedure;
+
+// Read the policy markers on the annotation type declaration Owner.
+public function ReadDefinition(State: Model.WorkspaceSemantics; Owner: Model.Symbol): Policy;
+begin
+  var Source: Model.UnitSemantics := State.Units[Owner.OwnerUnit];
+  const Declaration: Nodes.Node := Model.NodeAt(Source, Owner.NodeId);
+  var Settings: Policy := Policy();
+  var Id: int64 := Declaration.FirstChild;
+  while Id >= 0 do
+    const Marker: Nodes.Node := Model.NodeAt(Source, Id);
+    if Marker.Tag <> Nodes.Kind.Annotation then
+      break;
+    end if;
+    const Name: Scopes.PathName := Scopes.Split(Marker.Name);
+    if IsReflection(Source, Name.First) then
+      ReadPolicy(var Source, var Settings, Marker, Name.Rest);
+    end if;
+
+    Id := Marker.NextSibling;
+  end while;
+
+  return Settings;
+end function;
+
+function IsGeneric(UnitData: Model.UnitSemantics; Declared: Nodes.Node): boolean;
+begin
+  var Id: int64 := Declared.FirstChild;
+  while Id >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    if Item.Tag = Nodes.Kind.TypeParameter then
+      return true;
+    end if;
+
+    Id := Item.NextSibling;
+  end while;
+
+  return false;
+end function;
+
+// Return why the declaration Declared cannot have annotations, or an empty string.
+public function PlacementFlaw(UnitData: Model.UnitSemantics; Declared: Nodes.Node): string;
+begin
+  if Declared.Tag = Nodes.Kind.OpaqueType then
+    return 'An opaque C type cannot have annotations';
+  elsif Declared.Tag = Nodes.Kind.TypeAlias then
+    return 'Annotations require a type declaration with its own identity';
+  elsif Declared.Tag in [
+    Nodes.Kind.ConstDecl,
+    Nodes.Kind.VarDecl,
+    Nodes.Kind.CLibrary
+  ]
+  then
+    return 'Annotations require a type declaration, record member or routine';
+  end if;
+
+  if not IsGeneric(UnitData, Declared) then
+    return '';
+  end if;
+
+  return if Declared.Tag = Nodes.Kind.Routine then
+    'Annotations require a non-generic routine'
+  elsif Declared.Tag = Nodes.Kind.Method then
+    'Annotations require a non-generic method'
+  else
+    'Annotate members of a generic record or a concrete type declaration'
+  end if;
+end function;
+
+end unit;
+

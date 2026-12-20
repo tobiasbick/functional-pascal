@@ -1,0 +1,222 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.CodePage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Code as Code;
+uses Std.Ui.Gui.Layout as L;
+
+uses Pages.Code.Samples as Samples;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+@C.Layout
+type Listing = record
+  // CUI initialization field.
+  public Reserved: int32 := 0;
+  // Highlighter name.
+  public Language: option of cpointer of C.Char;
+  // File name.
+  public Title: option of cpointer of C.Char;
+  // Gutter visibility.
+  public Numbers: boolean;
+  // Start of the highlighted range.
+  public First: int32;
+  // End of the highlighted range.
+  public Last: int32;
+  // Height limit.
+  public Height: float32;
+  // Font size.
+  public Size: float32;
+  // Header visibility override.
+  public Hidden: boolean;
+end record;
+
+@C.Layout
+type Tree = record
+  // CUI initialization field.
+  public Reserved: int32 := 0;
+  // Initially open levels.
+  public Depth: int32;
+  // Height limit.
+  public Height: float32;
+  // Node limit.
+  public Limit: int32;
+  // Suppress decoration.
+  public Plain: boolean;
+end record;
+
+procedure Block(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Source: cpointer of C.Char;
+  Options: cpointer of Listing
+) external Cui name 'cui_code_block_ex';
+
+function Json(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Source: cpointer of C.Char;
+  Options: cpointer of Tree
+): boolean external Cui name 'cui_json_view_ex';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Wheel(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_scroll';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Box.Store(0, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  discard Raw.Box(Ui, Box.Address());
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  Secondary(Ui, Text(Ui, Hint));
+  Raw.EndBox(Ui);
+end procedure;
+
+// Draw the Code page with direct calls on Ui.
+public procedure Draw(Ui: Raw.Context);
+begin
+  const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Box.Store(0, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  discard Raw.Box(Ui, Box.Address());
+  Native.Heading(Ui, Text(Ui, 'Code'), 2);
+  Raw.EndBox(Ui);
+
+  using const Opt: C.Block of Listing := C.Allocate(1);
+  Section(
+    Ui,
+    'Code block',
+    'Highlighting for C, C++, JavaScript, TypeScript, Python, Rust, Go, JSON and shell.'
+  );
+  Opt.Store(
+    0,
+    Listing(
+      Language := Some(Text(Ui, 'c')),
+      Title := Some(Text(Ui, 'counter.c')),
+      Numbers := true,
+      First := 7,
+      Last := 0,
+      Height := 0.0,
+      Size := 0.0,
+      Hidden := false
+    )
+  );
+  Block(Ui, Text(Ui, 'c-sample'), Text(Ui, Samples.Counter), Opt.Address());
+  Box.Store(
+    0,
+    Raw.BoxOptions(Flow := L.Flow.Row, Gap := 16.0, Align := L.Alignment.Start, Width := Fill)
+  );
+  discard Raw.Box(Ui, Box.Address());
+  Box.Store(0, Raw.BoxOptions(Width := Fill));
+  discard Raw.Box(Ui, Box.Address());
+  Opt.Store(
+    0,
+    Listing(
+      Language := Some(Text(Ui, 'python')),
+      Title := Some(Text(Ui, 'fib.py')),
+      Numbers := false,
+      First := 0,
+      Last := 0,
+      Height := 0.0,
+      Size := 0.0,
+      Hidden := false
+    )
+  );
+  Block(Ui, Text(Ui, 'py'), Text(Ui, Samples.Python), Opt.Address());
+  Raw.EndBox(Ui);
+  discard Raw.Box(Ui, Box.Address());
+  Opt.Store(
+    0,
+    Listing(
+      Language := Some(Text(Ui, 'shell')),
+      Title := None,
+      Numbers := false,
+      First := 0,
+      Last := 0,
+      Height := 0.0,
+      Size := 0.0,
+      Hidden := false
+    )
+  );
+  Block(Ui, Text(Ui, 'sh'), Text(Ui, Samples.Shell), Opt.Address());
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  Section(Ui, 'JSON viewer', 'Collapsible, with counts. Click a brace to fold it.');
+  using const Options: C.Block of Tree := C.Allocate(1);
+  Options.Store(0, Tree(Depth := 2, Height := 0.0, Limit := 0, Plain := false));
+  discard Json(Ui, Text(Ui, 'json'), Text(Ui, Samples.Json), Options.Address());
+  Options.Store(0, Tree(Depth := 0, Height := 0.0, Limit := 0, Plain := false));
+  discard Json(Ui, Text(Ui, 'broken'), Text(Ui, Samples.Broken), Options.Address());
+end procedure;
+
+// Supply Action to Ui at frame Tick.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Tick = 6 then
+    case Action of
+      when 'copy-hover':
+        FramesUi.Window(Ui, 1015.0, 239.0);
+      when 'scroll':
+        FramesUi.Window(Ui, 800.0, 586.0);
+      when 'name':
+        FramesUi.Window(Ui, 390.0, 885.0);
+      when 'platforms':
+        FramesUi.Window(Ui, 320.0, 982.0);
+      when 'linux':
+        FramesUi.Window(Ui, 370.0, 1054.0);
+      when 'author':
+        FramesUi.Window(Ui, 335.0, 1270.0);
+      when 'root':
+        FramesUi.Window(Ui, 304.0, 862.0);
+      else
+        null;
+    end case;
+  elsif Action = 'scroll' then
+    if Tick = 8 then
+      Wheel(Ui, -3.0, 0.0);
+    end if;
+  elsif Action in ['name', 'platforms', 'linux', 'author', 'root'] then
+    if Tick in [8, 9] then
+      Mouse(Ui, 0, Tick = 8);
+    end if;
+  end if;
+end procedure;
+
+// Check both Documents after Action.
+public procedure Verify(Action: string; Documents: array of Code.Inspection);
+begin
+  if not Documents[0].Valid or Documents[1].Valid then
+    panic('Unexpected JSON validity');
+  end if;
+  const Selected: option of Code.Node := Documents[0].Selected;
+  const Matches: boolean := case Action of
+    when 'name': Selected = Some(Code.Node(Path := 'name', Value := 'cui'));
+    when 'linux': Selected = Some(Code.Node(Path := 'platforms[2]', Value := 'linux'));
+    when 'root': Selected.Unwrap().Path = '';
+    when 'platforms': Selected.Unwrap().Path = 'platforms';
+    when 'author': Selected.Unwrap().Path = 'authors[0]';
+    else Selected is None;
+  end case;
+  if not Matches then
+    panic('Unexpected JSON selection after ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,14 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+program Hello;
+
+uses Std.Console as Console;
+
+begin
+  Console.WriteLn('Hello, FPAS');
+  Console.Write('It''s ');
+  Console.WriteLn('bootstrapped');
+end;
+
+end program;
+

@@ -1,0 +1,365 @@
+// [Documentation](../../../docs/pascal/program-structure/api-lookup.md#sdk-guides)
+
+unit Tests.Native.Toolchain.OfflineGuides;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+const Topics: array of string := [
+  'language', 'projects', 'testing', 'gui', 'gui-testing', 'tui', 'terminal-testing', 'mvu',
+  'patterns', 'common-errors'
+];
+
+function Folder(Root: string; Name: string): string;
+begin
+  const Path: string := Harness.Join(Root, Name);
+  discard Dir.Create(Path).Unwrap();
+  return Path;
+end function;
+
+function After(Content: string; Marker: string): string;
+begin
+  case Strings.SplitOnce(Content, Marker) of
+    when Some(const Parts: Strings.SplitResult):
+      return Parts.After;
+    when None:
+      panic('Missing example marker ' + Marker);
+  end case;
+end function;
+
+procedure Save(Project: string; Guide: string; Name: string; LabelText: string);
+begin
+  const Section: string := After(Guide, '`' + Name + '`');
+  Harness.Write(Project, Name, Fixture.Example(Section, LabelText));
+end procedure;
+
+function Arguments(Command: string): array of string;
+begin
+  var Args: array of string := [];
+  var Quoted: boolean := false;
+  for Part: string in Strings.Split(After(Command, 'fpas '), '"') do
+    if Quoted then
+      Args := Args + [Part];
+    elsif Strings.Trim(Part) <> '' then
+      Args := Args + Strings.Split(Strings.Trim(Part), ' ');
+    end if;
+
+    Quoted := not Quoted;
+  end for;
+
+  Assert.IsTrue(Quoted);
+  return Args;
+end function;
+
+procedure CheckLinks(Markdown: string; var Commands: dict of string to boolean);
+begin
+  var Anchors: array of string := [];
+  var Targets: array of string := [];
+  for Line: string in Strings.Split(Markdown, #10) do
+    if Strings.StartsWith(Line, '#') then
+      const Heading: string := Strings.LowerAscii(After(Line, ' '));
+      const Title: string := Strings.Replace(Strings.Replace(Heading, ',', ''), '`', '');
+      Anchors := Anchors + ['#' + Strings.Replace(Title, ' ', '-')];
+    end if;
+
+    if Strings.StartsWith(Line, 'fpas doc ') then
+      Commands[Line] := true;
+    end if;
+    const Parts: array of string := Strings.Split(Line, '`');
+    for I: int64 := 1 to Parts.Length() - 1 do
+      if (I mod 2 = 1) and Strings.StartsWith(
+        Parts[I],
+        'fpas doc '
+      ) and (Parts[I] <> 'fpas doc NAME')
+      then
+        // The shell handles output redirection when saving a copy of the reference.
+        Commands[Strings.Split(Parts[I], ' > ')[0]] := true;
+      end if;
+    end for;
+    const Links: array of string := Strings.Split(Line, '](');
+    for I: int64 := 1 to Links.Length() - 1 do
+      Targets := Targets + [Strings.SplitOnce(Links[I], ')').Unwrap().Before];
+    end for;
+  end for;
+
+  for Link: string in Targets do
+    if not (Link in Anchors) then
+      Assert.Fail('Unresolved link in offline guide: ' + Link);
+    end if;
+  end for;
+end procedure;
+
+// Each task needs a destination that a reader can reach from the installed SDK.
+procedure CheckTaskLinks(Markdown: string);
+begin
+  const Section: string := After(Markdown, '## Read for the task');
+  const Table: string := After(Section, '| --- | --- |');
+  const Rows: string := Strings.SplitOnce(Strings.TrimStart(Table), #10#10).Unwrap().Before;
+  for Row: string in Strings.Split(Rows, #10) do
+    if not ('](#' in Row) and not ('`fpas doc ' in Row) then
+      Assert.Fail('Missing offline destination for ' + Row);
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure EveryGuideIsDiscoverableAndItsLookupsResolve();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.Install(Work.Directory);
+  const Project: string := Folder(Work.Directory, 'read');
+  const List: string := Fixture.Run(Compiler, Project, ['doc', '--topics'], 0);
+  const Report: string := Fixture.Run(Compiler, Project, ['doc', '--topics', '--json'], 0);
+  const Index: Json.JsonDocument := Json.Parse(Report.ToUtf8Bytes()).Unwrap();
+  const Items: int64 := Json.Field(Index, Index.Root, 'topics').Unwrap();
+  Assert.IsTrue(Json.Item(Index, Items, Topics.Length()) is None);
+  var Commands: dict of string to boolean := [:];
+  for Topic: string in Topics do
+    Assert.ContainsText('fpas doc ' + Topic + ' ', List);
+    Assert.ContainsText('"name":"' + Topic + '","summary":', Report);
+    const Guide: string := Fixture.Run(
+      Compiler,
+      Project,
+      ['doc', Topic, '--std-root', 'missing'],
+      0
+    );
+    Assert.IsTrue(Strings.StartsWith(Guide, '# '));
+    Assert.DoesNotContainText('repository-only', Guide);
+    Assert.DoesNotContainText('bin/fpas', Guide);
+    Assert.DoesNotContainText('docs/pascal/', Guide);
+    CheckLinks(Guide, var Commands);
+    if Topic = 'language' then
+      CheckTaskLinks(Guide);
+    end if;
+
+    const Document: string := Fixture.Run(Compiler, Project, ['doc', Topic, '--json'], 0);
+    discard Json.Parse(Document.ToUtf8Bytes()).Unwrap();
+    Assert.ContainsText('"format":"markdown","content":' + Json.Quote(Guide), Document);
+  end for;
+
+  for Command: string in Commands do
+    const Output: string := Fixture.Run(Compiler, Project, Arguments(Command), 0);
+    Assert.IsTrue(Output <> '');
+    Assert.DoesNotContainText('No SDK results match', Output);
+  end for;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure ProjectsGuideBuildsAnEntireWorkspaceAndSelectsMembers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.Install(Work.Directory);
+  const Project: string := Folder(Work.Directory, 'demo');
+  discard Folder(Project, 'app');
+  discard Folder(Project, 'tests');
+  const Guide: string := Fixture.Run(
+    Compiler,
+    Project,
+    ['doc', 'projects', '--section', 'Examples'],
+    0
+  );
+  Save(Project, Guide, 'app/logic.fpasproj', 'json');
+  Save(Project, Guide, 'app/logic.fpas', 'pascal');
+  Save(Project, Guide, 'demo.fpasproj', 'json');
+  Save(Project, Guide, 'main.fpas', 'pascal run');
+  Save(Project, Guide, 'tests/tests.fpasproj', 'json');
+  Save(Project, Guide, 'tests/logic.fpas', 'pascal test');
+  Save(Project, Guide, 'demo.workspace', 'json');
+  const Commands: string := Fixture.Example(Guide, 'sh');
+  for Command: string in Strings.Split(Strings.Trim(Commands), #10) do
+    const Output: string := Fixture.Run(Compiler, Project, Arguments(Command), 0);
+    if Strings.StartsWith(Command, 'fpas test ') then
+      Harness.ExpectText(
+        Output,
+        ['PASS ', 'tests.fpasproj :: Tests.Logic.GreetsByName', '1 passed, 0 failed']
+      );
+    elsif Strings.StartsWith(Command, 'fpas run ') then
+      Assert.Equal('Hello, Ada'#10, Output);
+    end if;
+  end for;
+
+  const Schema: string := Fixture.Run(Compiler, Project, ['doc', 'projects', '--json'], 0);
+  Harness.ExpectText(Schema, ['"schemas":{"project":{"oneOf":[', '"workspace":{"type":"object"']);
+  discard Fixture.Run(Compiler, Project, ['check', 'app/logic.fpasproj'], 0);
+  discard Fixture.Run(Compiler, Project, ['build', 'demo.fpasproj'], 0);
+  discard Fixture.Run(Compiler, Project, ['test', 'tests/tests.fpasproj'], 0);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure LanguageGuideAloneIsEnoughToShareCodeAndTestIt();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.Install(Work.Directory);
+  const Project: string := Folder(Work.Directory, 'timer');
+  const Reference: string := Fixture.Run(Compiler, Project, ['doc', 'language'], 0);
+  Harness.ExpectText(
+    Reference, [
+      '## Basics', '## Functions, parameters and captures', '## Types and units',
+      '## Patterns, errors and resources', '## Parallel blocks', '## Tooling and CLI',
+      '### Project and workspace manifests', '### Create a test project'
+    ]
+  );
+  const Smoke: string := Folder(Work.Directory, 'smoke');
+  discard Folder(Smoke, 'tests');
+  Save(Smoke, After(Reference, '### Create a test project'), 'tests/tests.fpasproj', 'json');
+  discard Fixture.Run(
+    Compiler,
+    Smoke,
+    ['new', 'test', 'Tests.Smoke', '--project', 'tests/tests.fpasproj'],
+    0
+  );
+  Assert.ContainsText(
+    'PASS Tests.Smoke.Example',
+    Fixture.Run(Compiler, Smoke, ['test', 'tests/tests.fpasproj'], 0)
+  );
+
+  const Guide: string := After(Reference, '### Share application logic with tests');
+  discard Folder(Project, 'app');
+  discard Folder(Project, 'tests');
+  Save(Project, Guide, 'app/logic.fpasproj', 'json');
+  Save(Project, Guide, 'app/timer.fpas', 'pascal');
+  Save(Project, Guide, 'tests/tests.fpasproj', 'json');
+  Save(Project, Guide, 'tests/timer.fpas', 'pascal test');
+  Save(Project, Guide, 'timer.fpasproj', 'json');
+  Save(Project, Guide, 'main.fpas', 'pascal');
+  Save(Project, Guide, 'timer.workspace', 'json');
+  discard Fixture.Run(Compiler, Project, ['check', 'timer.workspace'], 0);
+  const Tests: string := Fixture.Run(
+    Compiler,
+    Project,
+    ['test', '--project', 'timer-tests', 'timer.workspace'],
+    0
+  );
+  Harness.ExpectText(
+    Tests,
+    ['PASS ', 'tests.fpasproj :: Tests.Timer.DeadlineExpires', '1 passed, 0 failed']
+  );
+  discard Fixture.Run(Compiler, Project, ['build', 'timer.fpasproj', './timer.exe'], 0);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure BothInterfacesBuildAndTheirHeadlessTestsRun();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.Install(Work.Directory);
+  for Name: string in ['gui', 'tui'] do
+    const Project: string := Folder(Work.Directory, Name);
+    const Guide: string := Fixture.Run(Compiler, Project, ['doc', Name], 0);
+    Harness.Write(Project, 'main.fpas', Fixture.Example(Guide, 'pascal'));
+    discard Fixture.Run(Compiler, Project, ['build', 'main.fpas', './app.exe'], 0);
+    const Tests: string := if Name = 'gui' then
+      Fixture.Run(Compiler, Project, ['doc', 'gui-testing'], 0)
+    else
+      Guide
+    end if;
+    const UnitName: string := if Name = 'gui' then
+      'buttons'
+    else
+      'focus'
+    end if;
+    Harness.Write(Project, UnitName + '.fpasproj', Fixture.Example(Tests, 'json'));
+    Harness.Write(Project, UnitName + '.fpas', Fixture.Example(Tests, 'pascal test'));
+    const Tested: string := Fixture.Run(Compiler, Project, ['test', UnitName + '.fpasproj'], 0);
+    Assert.ContainsText(
+      if Name = 'gui' then
+        'PASS Buttons.SaveSendsOneMessage'
+      else
+        'PASS Focus.EnterChangesTheModel'
+      end if, Tested
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure PatternsAndSessionExamplesRunWithPublishedInputs();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.Install(Work.Directory);
+  const Project: string := Folder(Work.Directory, 'examples');
+  for Topic: string in ['patterns', 'mvu'] do
+    const Guide: string := Fixture.Run(Compiler, Project, ['doc', Topic], 0);
+    const Cases: array of string := Strings.Split(Guide, '```pascal run'#10);
+    Assert.IsTrue(Cases.Length() > 1);
+    for I: int64 := 1 to Cases.Length() - 1 do
+      const Source: string := Strings.SplitOnce(Cases[I], '```').Unwrap().Before;
+      const Expected: string := Fixture.Example(Cases[I], 'text stdout');
+      Harness.Write(Project, 'main.fpas', Source);
+      Assert.Equal(Expected, Fixture.Run(Compiler, Project, ['run', 'main.fpas'], 0));
+    end for;
+  end for;
+
+  const Testing: string := Fixture.Run(Compiler, Project, ['doc', 'testing'], 0);
+  discard Folder(Project, 'tests');
+  Save(Project, Testing, 'tests/math-tests.fpasproj', 'json');
+  Save(Project, Testing, 'tests/math.fpas', 'pascal test');
+  const Listed: string := Fixture.Run(
+    Compiler,
+    Project,
+    ['test', '--list', 'tests/math-tests.fpasproj'],
+    0
+  );
+  Assert.ContainsText('Zero', Listed);
+  const Tested: string := Fixture.Run(
+    Compiler,
+    Project,
+    ['test', '--filter', 'Zero', 'tests/math-tests.fpasproj'],
+    0
+  );
+  Assert.ContainsText('1 passed, 0 failed', Tested);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure StartersPreviewCreateValidateAndRejectOccupiedTargets();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.Install(Work.Directory);
+  const Root: string := Folder(Work.Directory, 'starters');
+  for Kind: string in ['project', 'library', 'tests', 'gui', 'tui'] do
+    const Name: string := 'Demo' + Kind;
+    const Args: array of string := ['init', Kind, Name, '--json'];
+    const Manifest: string := Name + '/' + Name + '.fpasproj';
+    const Preview: string := Fixture.Run(Compiler, Root, Args + ['--dry-run'], 0);
+    Harness.ExpectText(
+      Preview,
+      ['"status":"preview"', '"project":' + Harness.JsonPath(Root, Manifest)]
+    );
+    Assert.IsFalse(Fs.Exists(Harness.Join(Root, Name)).Unwrap());
+    const Created: string := Fixture.Run(Compiler, Root, Args, 0);
+    Assert.ContainsText('"status":"created"', Created);
+    discard Json.Parse(Created.ToUtf8Bytes()).Unwrap();
+    discard Fixture.Run(Compiler, Root, Args, 1);
+    discard Fixture.Run(Compiler, Root, ['fmt', '--check', Manifest], 0);
+    discard Fixture.Run(Compiler, Root, ['check', Manifest], 0);
+    if Kind = 'tests' then
+      Assert.ContainsText(
+        'PASS ' + Name + '.Example',
+        Fixture.Run(Compiler, Root, ['test', Manifest], 0)
+      );
+    elsif Kind = 'project' then
+      Assert.Equal('Hello from FPAS'#10, Fixture.Run(Compiler, Root, ['run', Manifest], 0));
+    elsif Kind <> 'library' then
+      discard Fixture.Run(Compiler, Root, ['build', Manifest], 0);
+    end if;
+  end for;
+
+  for Kind: string in ['tests', 'library'] do
+    const Denied: string := Fixture.Run(Compiler, Root, ['init', Kind, 'Std', '--json'], 2);
+    Assert.ContainsText('Std namespace', Denied);
+  end for;
+end procedure;
+
+end unit;
+

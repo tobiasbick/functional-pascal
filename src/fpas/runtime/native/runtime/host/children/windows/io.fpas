@@ -1,0 +1,409 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.Windows.Io;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.State as State;
+uses Native.Runtime.Host.Children.Windows.Terminal as Terminal;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function CloseHandle(Handle: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+@Rt.Routine
+function ReadFile(
+  Handle: Mem.Address;
+  Bytes: Mem.Address;
+  Count: uint32;
+  Used: Mem.Address;
+  Overlap: Mem.Address
+): int32 external Kernel32 name 'ReadFile';
+
+@Rt.Routine
+function WriteFile(
+  Handle: Mem.Address;
+  Bytes: Mem.Address;
+  Count: uint32;
+  Used: Mem.Address;
+  Overlap: Mem.Address
+): int32 external Kernel32 name 'WriteFile';
+
+@Rt.Routine
+function Peek(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Copied: Mem.Address;
+  Available: Mem.Address;
+  Left: Mem.Address
+): int32 external Kernel32 name 'PeekNamedPipe';
+
+@Rt.Routine
+function Wait(
+  Handle: Mem.Address;
+  Millis: uint32
+): uint32 external Kernel32 name 'WaitForSingleObject';
+
+@Rt.Routine
+function ExitCode(
+  Handle: Mem.Address;
+  Code: Mem.Address
+): int32 external Kernel32 name 'GetExitCodeProcess';
+
+@Rt.Routine
+procedure Sleep(Millis: uint32) external Kernel32 name 'Sleep';
+
+@Rt.Routine
+function ProcessId(Handle: Mem.Address): uint32 external Kernel32 name 'GetProcessId';
+
+@Rt.Routine
+function ConsoleProcesses(
+  Members: Mem.Address;
+  Count: uint32
+): uint32 external Kernel32 name 'GetConsoleProcessList';
+
+@Rt.Routine
+function ControlEvent(
+  Kind: uint32;
+  Group: uint32
+): int32 external Kernel32 name 'GenerateConsoleCtrlEvent';
+
+@Rt.Routine
+function JobInfo(
+  Job: Mem.Address;
+  Kind: int32;
+  Data: Mem.Address;
+  Size: uint32;
+  Used: Mem.Address
+): int32 external Kernel32 name 'QueryInformationJobObject';
+
+@Rt.Routine
+function TerminateJob(
+  Job: Mem.Address;
+  Code: uint32
+): int32 external Kernel32 name 'TerminateJobObject';
+
+// Child state stores the initial process handle at 32 and the job at 40.
+@Rt.Routine
+function Process(Child: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Child, cast 32 as uint64);
+end function;
+
+// Close a usable Win32 handle. Null and INVALID_HANDLE_VALUE denote unopened handles.
+@Rt.Routine
+public function CloseNative(Handle: Mem.Address): boolean;
+begin
+  return Handle = Mem.NullAddress or Mem.AddressBits(
+    Handle
+  ) = cast $ffffffffffffffff as uint64 or CloseHandle(Handle) <> cast 0 as int32;
+end function;
+
+@Rt.Routine
+procedure OutputError(Child: Mem.Address; Stream: uint64; Reply: Mem.Address);
+begin
+  if Faults.Last() = cast 109 as uint64 then
+    State.Finish(Child, Stream); // ERROR_BROKEN_PIPE.
+  else
+    Faults.Local(Reply, cast 4 as uint64);
+  end if;
+end procedure;
+
+// Read available output without blocking. Mark the stream at EOF.
+@Rt.Routine
+public function Drain(
+  Child: Mem.Address;
+  Stream: uint64;
+  Bytes: Mem.Address;
+  Capacity: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  if State.Eof(Child, Stream) then
+    return cast 0 as uint64;
+  end if;
+  const Handle: Mem.Address := State.Output(Child, Stream);
+  const Count: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if Peek(
+    Handle,
+    Mem.NullAddress,
+    cast 0 as uint32,
+    Mem.NullAddress,
+    Count,
+    Mem.NullAddress
+  ) = cast 0 as int32
+  then
+    OutputError(Child, Stream, Reply);
+    return cast 0 as uint64;
+  end if;
+  const Available: uint64 := Objects.ReadU32(Count, cast 0 as uint64);
+  const Wanted: uint64 := if Available < Capacity then
+    Available
+  else
+    Capacity
+  end if;
+  if Wanted = cast 0 as uint64 then
+    return Wanted;
+  end if;
+
+  if ReadFile(Handle, Bytes, cast Wanted as uint32, Count, Mem.NullAddress) = cast 0 as int32 then
+    OutputError(Child, Stream, Reply);
+    return cast 0 as uint64;
+  end if;
+
+  return Objects.ReadU32(Count, cast 0 as uint64);
+end function;
+
+// Check for exit and write the exit code to the event reply when available.
+@Rt.Routine
+public function Observe(Child: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const Handle: Mem.Address := Process(Child);
+  const WaitStatus: uint32 := Wait(Handle, cast 0 as uint32);
+  if WaitStatus = cast 258 as uint32 then
+    return false;
+  end if;
+  const Code: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if WaitStatus <> cast 0 as uint32 or ExitCode(Handle, Code) = cast 0 as int32 then
+    Faults.Local(Reply, cast 4 as uint64);
+    return false;
+  end if;
+
+  Mem.StoreU64(
+    Reply,
+    Layout.HostReplyPayload + Layout.HostEventCode,
+    Objects.ReadU32(Code, cast 0 as uint64)
+  );
+  return Terminal.EndSession(Child, Reply);
+end function;
+
+// Wait for process activity or a poll delay. The caller checks cancellation between waits.
+@Rt.Routine
+public procedure Pause(Child: Mem.Address; Millis: uint64; Selection: uint64; Reply: Mem.Address);
+begin
+  const Handle: Mem.Address := Process(Child);
+  if Selection = cast 3 as uint64 then
+    const Current: uint32 := Wait(Handle, cast 0 as uint32);
+    if Current = cast 0 as uint32 then
+      Sleep(cast Millis as uint32);
+      return;
+    end if;
+
+    if Current <> cast 258 as uint32 then
+      Faults.Local(Reply, cast 4 as uint64);
+      return;
+    end if;
+  elsif State.Has(Child, cast 4 as uint64) then
+    Sleep(cast Millis as uint32);
+    return;
+  end if;
+  const Waited: uint32 := Wait(Handle, cast Millis as uint32);
+  if Waited <> cast 0 as uint32 and Waited <> cast 258 as uint32 then
+    Faults.Local(Reply, cast 4 as uint64);
+  end if;
+end procedure;
+
+// Attempt a nonblocking stdin write. Return the number of bytes accepted.
+@Rt.Routine
+public function Write(
+  Child: Mem.Address;
+  Bytes: Mem.Address;
+  Size: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  const Handle: Mem.Address := State.Input(Child);
+  if Handle = Mem.NullAddress then
+    Faults.Local(Reply, cast 4 as uint64);
+    return cast 0 as uint64;
+  end if;
+
+  if Size = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+  const Chunk: uint32 := if Size <= cast $ffffffff as uint64 then
+    cast Size as uint32
+  else
+    cast $ffffffff as uint32
+  end if;
+  const Count: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if WriteFile(Handle, Bytes, Chunk, Count, Mem.NullAddress) = cast 0 as int32 then
+    Faults.Local(Reply, cast 4 as uint64);
+    return cast 0 as uint64;
+  end if;
+
+  return Objects.ReadU32(Count, cast 0 as uint64);
+end function;
+
+// Close stdin. Return true when stdin was open and its handle closed successfully.
+@Rt.Routine
+public function CloseInput(Child: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  if State.IsTerminal(Child) then
+    Faults.Local(Reply, cast 7 as uint64);
+    return false;
+  end if;
+  const Handle: Mem.Address := State.TakeInput(Child);
+  if Handle = Mem.NullAddress then
+    return false;
+  end if;
+
+  if CloseNative(Handle) then
+    return true;
+  end if;
+
+  Faults.Local(Reply, cast 4 as uint64);
+  return false;
+end function;
+
+@Rt.Routine
+function Contains(Members: Mem.Address; Count: uint32; Group: uint32): boolean;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while Index < cast Count as uint64 do
+    if Objects.ReadU32(Members, Index * cast 4 as uint64) = cast Group as uint64 then
+      return true;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return false;
+end function;
+
+@Rt.Routine
+function SharesConsole(Group: uint32; Scratch: Mem.Address): boolean;
+begin
+  const Listed: uint32 := ConsoleProcesses(Scratch, cast 16 as uint32);
+  if Listed <= cast 16 as uint32 then
+    return Contains(Scratch, Listed, Group);
+  end if;
+  const Members: Mem.Address := Mem.Allocate(cast Listed as uint64 * cast 4 as uint64);
+  if Members = Mem.NullAddress then
+    return false;
+  end if;
+  const Count: uint32 := ConsoleProcesses(Members, Listed);
+  const Found: boolean := Count <= Listed and Contains(Members, Count, Group);
+  Mem.Free(Members);
+  return Found;
+end function;
+
+// Resize the ConPTY associated with Child.
+@Rt.Routine
+public function Resize(Child: Mem.Address; Size: uint64; Reply: Mem.Address): boolean;
+begin
+  return Terminal.Resize(Child, Size, Reply);
+end function;
+
+// Send CTRL_BREAK_EVENT on a shared console, write Ctrl+C to a ConPTY, or close stdin.
+@Rt.Routine
+public function RequestStop(Child: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const Handle: Mem.Address := Process(Child);
+  const Waited: uint32 := Wait(Handle, cast 0 as uint32);
+  if Waited = cast 0 as uint32 then
+    return false;
+  end if;
+
+  if Waited <> cast 258 as uint32 then
+    Faults.Local(Reply, cast 4 as uint64);
+    return false;
+  end if;
+
+  if State.IsTerminal(Child) then
+    const Input: Mem.Address := Mem.Stack(8);
+    Mem.StoreU8(Input, cast 0 as uint64, cast 3 as uint8);
+    return Write(Child, Input, cast 1 as uint64, Reply) = cast 1 as uint64;
+  end if;
+  const Group: uint32 := ProcessId(Handle);
+  if Group <> cast 0 as uint32 and SharesConsole(Group, Addressing.At(Reply, Layout.HostReplySize))
+    and ControlEvent(cast 1 as uint32, Group) <> cast 0 as int32
+  then
+    return true;
+  end if;
+
+  if CloseInput(Child, Reply) then
+    return true;
+  end if;
+
+  Faults.Local(Reply, cast 4 as uint64);
+  return false;
+end function;
+
+@Rt.Routine
+function Active(Job: Mem.Address; Reply: Mem.Address): uint64;
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if JobInfo(Job, cast 1 as int32, Info, cast 48 as uint32, Mem.NullAddress) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return cast 0 as uint64;
+  end if;
+
+  return Objects.ReadU32(Info, cast 40 as uint64);
+end function;
+
+// Terminate the job and wait for the initial process. Return whether it was still running.
+@Rt.Routine
+public function Stop(Child: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const Handle: Mem.Address := Process(Child);
+  const Waited: uint32 := Wait(Handle, cast 0 as uint32);
+  if Waited <> cast 0 as uint32 and Waited <> cast 258 as uint32 then
+    Faults.Native(Reply, Faults.Last());
+    return false;
+  end if;
+  const WasRunning: boolean := Waited = cast 258 as uint32;
+  const Job: Mem.Address := Mem.LoadAddress(Child, cast 40 as uint64);
+  const Members: uint64 := Active(Job, Reply);
+  if Faults.Failed(Reply) then
+    return false;
+  end if;
+
+  if Members <> cast 0 as uint64 and TerminateJob(Job, cast 1 as uint32) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return false;
+  end if;
+
+  // Job accounting can reach zero before Windows signals the process after kernel cleanup.
+  if WasRunning and Wait(Handle, cast $ffffffff as uint32) <> cast 0 as uint32 then
+    Faults.Native(Reply, Faults.Last());
+    return false;
+  end if;
+
+  // Descendants can outlive the initial process, even when it had already exited on entry.
+  if Members <> cast 0 as uint64 then
+    while Active(Job, Reply) <> cast 0 as uint64 do
+      Sleep(cast 1 as uint32);
+    end while;
+  end if;
+
+  return WasRunning and not Faults.Failed(Reply);
+end function;
+
+// Stop the job and release the child state. Closing the job also terminates surviving members.
+@Rt.Routine
+public procedure Close(Child: Mem.Address; Reply: Mem.Address);
+begin
+  if Process(Child) <> Mem.NullAddress then
+    discard Stop(Child, Reply);
+  end if;
+
+  discard CloseNative(State.TakeInput(Child));
+  discard CloseNative(Mem.LoadAddress(Child, cast 40 as uint64));
+  discard CloseNative(Process(Child));
+  discard CloseNative(State.Output(Child, cast 0 as uint64));
+  discard CloseNative(State.Output(Child, cast 1 as uint64));
+  Terminal.Close(Child);
+  Mem.Free(Child);
+end procedure;
+
+end unit;
+

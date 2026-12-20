@@ -1,0 +1,324 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Format.Writer;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Format.Structure as Structure;
+uses Compiler.Cli.Format.Text as Source;
+uses Compiler.Source.Scanner as Scan;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+
+// Position of a token in the provisional output.
+public type Position = record
+  // Zero-based line, display column, and structural indentation.
+  public Line: int64;
+  public Column: int64;
+  public Indent: int64;
+end record;
+
+// Formatted text and the measurements used to plan wraps.
+public type Output = record
+  // Formatted bytes as UTF-8 text.
+  public Content: string;
+  // Locations for the active tokens, including EOF.
+  public Locations: array of Position;
+  // Width of the code on each output line.
+  public Widths: array of int64;
+end record;
+
+type Writer = record
+  public Content: Builder.Buffer := Builder.Empty();
+  public Locations: ArrayList.Buffer of Position := ArrayList.Empty();
+  public Widths: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public Line: int64 := 0;
+  public Column: int64 := 0;
+  public CodeWidth: int64 := 0;
+  public Endings: int64 := 0;
+  public HasContent: boolean := false;
+end record;
+
+procedure NextLine(var State: Writer);
+begin
+  const Width: int64 := State.CodeWidth;
+  ArrayList.Append(var State.Widths, Width);
+  State.Line := State.Line + 1;
+  State.Column := 0;
+  State.CodeWidth := 0;
+  State.Endings := State.Endings + 1;
+end procedure;
+
+procedure BreakLines(var State: Writer; Ending: string; Count: int64);
+begin
+  if not State.HasContent then
+    return;
+  end if;
+
+  while State.Endings < Count do
+    Builder.Append(var State.Content, Ending);
+    NextLine(var State);
+  end while;
+end procedure;
+
+function Cells(Code: int64; Column: int64): int64;
+begin
+  if Code = 9 then
+    return 4 - Column mod 4;
+  end if;
+
+  if ((Code >= $0300) and (Code <= $036f)) or ((Code >= $1ab0) and (Code <= $1aff))
+    or ((Code >= $1dc0) and (Code <= $1dff)) or ((Code >= $200b) and (Code <= $200f))
+    or ((Code >= $20d0) and (Code <= $20ff)) or ((Code >= $fe00) and (Code <= $fe0f))
+    or ((Code >= $fe20) and (Code <= $fe2f))
+  then
+    return 0;
+  end if;
+
+  if ((Code >= $1100) and (Code <= $115f)) or ((Code >= $2329) and (Code <= $232a))
+    or ((Code >= $2e80) and (Code <= $a4cf)) or ((Code >= $ac00) and (Code <= $d7a3))
+    or ((Code >= $f900) and (Code <= $faff)) or ((Code >= $fe10) and (Code <= $fe19))
+    or ((Code >= $fe30) and (Code <= $fe6f)) or ((Code >= $ff00) and (Code <= $ff60))
+    or ((Code >= $ffe0) and (Code <= $ffe6)) or ((Code >= $1f000) and (Code <= $1faff))
+    or ((Code >= $20000) and (Code <= $3fffd))
+  then
+    return 2;
+  end if;
+
+  return 1;
+end function;
+
+procedure WriteRange(
+  var State: Writer;
+  Data: array of uint8;
+  First: int64;
+  Past: int64;
+  Code: boolean
+);
+begin
+  Builder.Append(var State.Content, Text.Decode(Data, First, Past));
+  var Offset: int64 := First;
+  while Offset < Past do
+    const Byte: uint8 := Data[Offset];
+    if (Byte = 13) or (Byte = 10) then
+      NextLine(var State);
+      if (Byte = 13) and (Offset + 1 < Past) and (Data[Offset + 1] = 10) then
+        Offset := Offset + 1;
+      end if;
+
+      Offset := Offset + 1;
+      continue;
+    end if;
+
+    if Byte < 128 then
+      State.Column := State.Column + Cells(cast Byte as int64, State.Column);
+      Offset := Offset + 1;
+    else
+      const Scalar: Utf8.Scalar := Utf8.DecodeAt(Data, Offset).Unwrap();
+      State.Column := State.Column + Cells(Scalar.CodePoint, State.Column);
+      Offset := Scalar.NextOffset;
+    end if;
+
+    if Code then
+      State.CodeWidth := State.Column;
+    end if;
+
+    State.Endings := 0;
+  end while;
+
+  State.HasContent := State.HasContent or (Past > First);
+end procedure;
+
+procedure Pad(var State: Writer; Width: int64);
+begin
+  if Width <= 0 then
+    return;
+  end if;
+  const Spaces: string := Utf8.Decode(array.CreateFilled(Width, cast 32 as uint8)).Unwrap();
+  Builder.Append(var State.Content, Spaces);
+  State.Column := State.Column + Width;
+end procedure;
+
+function BlankBefore(Word: string): boolean;
+begin
+  return not (Word in ['end', 'elsif', 'else', 'when', 'until', ')', ']']);
+end function;
+
+procedure WriteGap(
+  var State: Writer;
+  Input: Source.Source;
+  Index: int64;
+  Edge: Structure.Placement;
+  Indent: int64
+);
+begin
+  const Trivia: Source.Gap := Input.Gaps[Index];
+  if Trivia.Pieces.Length() = 0 then
+    const Lines: int64 := if (Edge.Lines = 1) and (Trivia.Lines > 1) and BlankBefore(
+      Input.Words[Index].Word
+    )
+    then
+      2
+    else
+      Edge.Lines
+    end if;
+    BreakLines(var State, Input.Ending, Lines);
+    return;
+  end if;
+
+  const CompilationEnd: boolean := Index = Input.Words.Length() - 4;
+  const AtEnd: boolean := Input.Words[Index].Tag = Tokens.Kind.Eof;
+  var Requested: int64 := if CompilationEnd then
+    0
+  else
+    Edge.Lines
+  end if;
+  var PreviousHidden: boolean := false;
+  for Piece: Source.Piece in Trivia.Pieces do
+    const Authored: int64 := if Piece.Lines > 1 then
+      2
+    else
+      1
+    end if;
+    if Piece.Hidden then
+      // An active blank line between two target spans keeps the spans distinct.
+      const Fence: int64 := if (AtEnd and (Requested = 2))
+        or (PreviousHidden and (Piece.Lines > 0))
+      then
+        2
+      else
+        Authored
+      end if;
+      BreakLines(var State, Input.Ending, Fence);
+      WriteRange(var State, Input.Document.Text, Piece.First, Piece.Past, false);
+      Requested := 0;
+    else
+      if (Piece.Lines > 0) or (State.Column = 0) then
+        BreakLines(
+          var State, Input.Ending, if Requested > Authored then
+            Requested
+          else
+            Authored
+          end if
+        );
+        Pad(var State, Indent + Edge.ClosingComments * 2);
+        Requested := 0;
+      else
+        Pad(var State, 1);
+      end if;
+
+      WriteRange(var State, Input.Document.Text, Piece.First, Piece.Past, false);
+    end if;
+
+    PreviousHidden := Piece.Hidden;
+  end for;
+
+  if AtEnd and PreviousHidden then
+    return;
+  end if;
+
+  const Tail: int64 := if CompilationEnd or ((Trivia.Lines > 1) and not AtEnd) then
+    2
+  else
+    1
+  end if;
+  BreakLines(
+    var State, Input.Ending, if Requested > Tail then
+      Requested
+    else
+      Tail
+    end if
+  );
+end procedure;
+
+function SpaceBefore(
+  Left: Tokens.Token;
+  Right: Tokens.Token;
+  Signs: Maps.Table of (int64, boolean)
+): boolean;
+begin
+  if (Right.Word in [
+    ';',
+    ',',
+    '%',
+    ':',
+    '.',
+    '..',
+    ')',
+    ']'
+  ]) or (Left.Word in ['.', '..', '(', '[', '@'])
+  then
+    return false;
+  end if;
+
+  if Right.Word in ['(', '['] then
+    if Left.Word in [
+      ')', ']', 'function', 'procedure', 'Ok', 'Error', 'Some', 'panic',
+      'Equatable', 'Comparable', 'Numeric', 'Printable'
+    ]
+    then
+      return false;
+    end if;
+
+    return (Left.Tag <> Tokens.Kind.Identifier) or Scan.IsKeyword(
+      Left.Word
+    ) or (Left.Word in ['as', 'range']);
+  end if;
+
+  return (Left.Word <> '-') or not Maps.Contains(Signs, Left.At);
+end function;
+
+// Render the structural and wrap decisions in Layout. Keep all original token and comment spans.
+public function Render(Input: Source.Source; Layout: Structure.Shape): Output;
+begin
+  var State: Writer := Writer();
+  Builder.Append(var State.Content, Text.Decode(Input.Document.Text, 0, Input.Prefix));
+  var Depth: int64 := 0;
+  for Index: int64 := 0 to Input.Words.Length() - 1 do
+    const Word: Tokens.Token := Input.Words[Index];
+    const Edge: Structure.Placement := Structure.At(Layout.Positions, Index);
+    Depth := Depth + Edge.Depth;
+    const Structural: int64 := Depth * 2;
+    var Indent: int64 := Structural;
+    if Edge.Anchor >= 0 then
+      const Anchor: Position := ArrayList.Get(State.Locations, Edge.Anchor);
+      const Continuation: int64 := if Anchor.Column = Anchor.Indent then
+        Anchor.Column
+      else
+        Anchor.Indent + 2
+      end if;
+      if Continuation > Indent then
+        Indent := Continuation;
+      end if;
+    end if;
+
+    WriteGap(var State, Input, Index, Edge, Indent);
+    if Word.Tag <> Tokens.Kind.Eof then
+      if State.Column = 0 then
+        Pad(var State, Indent);
+      elsif (Index > 0) and SpaceBefore(Input.Words[Index - 1], Word, Layout.Signs) then
+        Pad(var State, 1);
+      end if;
+    end if;
+    const Place: Position := Position(
+      Line := State.Line,
+      Column := State.Column,
+      Indent := Structural
+    );
+    ArrayList.Append(var State.Locations, Place);
+    WriteRange(var State, Input.Document.Text, Word.At, Word.Past, true);
+  end for;
+
+  const Width: int64 := State.CodeWidth;
+  ArrayList.Append(var State.Widths, Width);
+  return Output(
+    Content := Builder.Finish(State.Content), Locations := ArrayList.Finish(State.Locations),
+    Widths := ArrayList.Finish(State.Widths)
+  );
+end function;
+
+end unit;
+

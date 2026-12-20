@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "gallery-fast",
+  "kind": "tests",
+  "root": "..",
+  "namespaces": [
+    "Tests.Support",
+    "Tests.Behavior",
+    "Tests.Voice",
+    "Tests.Editing",
+    "Tests.NavigationCatalog",
+    "Tests.NavigationModel",
+    "Tests.PageUpdates",
+    "Tests.Verification",
+    "Tests.VerificationChecks"
+  ],
+  "references": ["../navigation.fpasproj"]
+}

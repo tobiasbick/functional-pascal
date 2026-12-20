@@ -1,0 +1,109 @@
+// [Documentation](../../../docs/pascal/program-structure/native-process.md#termination-requests)
+
+program Termination;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+uses Std.Time as Time;
+#if target.os = 'windows'
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function SetHandler(
+  Handler: Mem.Address;
+  Add: int32
+): int32 external Kernel32 name 'SetConsoleCtrlHandler';
+
+// Restore Ctrl+C processing. The test runner starts tests in a new process group, which disables it for descendants.
+@Rt.Routine
+procedure EnableInterrupts();
+begin
+  discard SetHandler(Mem.NullAddress, cast 0 as int32);
+end procedure;
+#endif
+// Writes `Label` when the owning scope releases it.
+type Cleanup = record
+  // Text emitted when the process releases the resource.
+  public Label: string;
+
+  release procedure Close(Self: Cleanup);
+  begin
+    Console.WriteLn(Self.Label);
+  end procedure;
+end record;
+
+// Count to `Limit` without host calls.
+function Spin(Limit: int64): int64;
+begin
+  var Count: int64 := 0;
+  while Count < Limit do
+    Count := Count + 1;
+  end while;
+
+  return Count;
+end function;
+
+// Call the host clock for at most 30 seconds.
+procedure Wait();
+begin
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  while Time.MonotonicMilliseconds().Unwrap() - Started < 30000 do
+    null;
+  end while;
+end procedure;
+
+// Block in a read from standard input.
+procedure Block();
+begin
+  using const Input: Native.Reader := Streams.OpenStdin().Unwrap();
+  discard File.ReadChunk(Input, 16).Unwrap();
+end procedure;
+
+// Spin in a parallel block until a termination request cancels it.
+procedure Parallel();
+begin
+  parallel
+    const Count: int64 := Spin(9223372036854775807);
+  end parallel;
+
+  if Count > 0 then
+    Console.WriteLn('TERM_COUNTED');
+  end if;
+end procedure;
+
+begin
+#if target.os = 'windows'
+  EnableInterrupts();
+#endif
+  const Arguments: array of string := Process.Arguments();
+  const Mode: string := if Arguments.Length() = 0 then
+    'wait'
+  else
+    Arguments[0]
+  end if;
+  using const Guard: Cleanup := Cleanup(Label := 'TERM_CLEANUP');
+
+  Console.WriteLn('TERM_READY');
+  if Mode = 'block' then
+    Block();
+  elsif Mode = 'task' then
+    Parallel();
+  elsif Mode = 'spin' then
+    discard Spin(9223372036854775807);
+  else
+    Wait();
+  end if;
+
+  Console.WriteLn('TERM_FINISHED');
+end;
+
+end program;
+

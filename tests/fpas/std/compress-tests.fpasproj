@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-compress-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-compress-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Compress"]
+}

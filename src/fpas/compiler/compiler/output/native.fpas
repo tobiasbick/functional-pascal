@@ -1,0 +1,128 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#output)
+
+unit Compiler.Output.Native;
+
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Backend.Executable as Executable;
+uses Compiler.Lowering.Lower as Lower;
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Source.Phases as Phases;
+uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Workspace.Store as Workspace;
+
+function CheckProgram(Path: string; Project: option of Workspace.Snapshot): Driver.CheckedTarget;
+begin
+  var World: Model.WorkspaceSemantics := Analysis.CheckNativeTarget(Path, Project);
+  return Driver.CheckedTarget.Accept(var World);
+end function;
+
+function CompileProgram(
+  Path: string;
+  Project: option of Workspace.Snapshot;
+  DebugInfo: boolean
+): SsaProgram.Module;
+begin
+  discard Phases.Switch('semantics');
+  var Target: Driver.CheckedTarget := CheckProgram(Path, Project);
+  const Owner: string := case Project of
+    when Some(const Graph: Workspace.Snapshot): Graph.Roots[0];
+    when None: Path;
+  end case;
+  discard Phases.Switch('lowering');
+  const Module: SsaProgram.Module := Lower.Program(
+    var Target,
+    Analysis.StandardLibraryRoot(),
+    Owner,
+    DebugInfo
+  );
+  discard Phases.Switch('');
+  return Module;
+end function;
+
+// Check and lower Path directly to an in-memory typed SSA program. Project supplies unit
+// resolution when present.
+public function CompileNativeProgram(
+  Path: string;
+  Project: option of Workspace.Snapshot
+): SsaProgram.Module;
+requires Path <> '';
+ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
+begin
+  return CompileProgram(Path, Project, false);
+end function;
+
+// Check and lower Path directly to an in-memory typed SSA program with named debug slots and
+// debugger hooks. Project supplies unit resolution when present.
+public function CompileDebugProgram(
+  Path: string;
+  Project: option of Workspace.Snapshot
+): SsaProgram.Module;
+requires Path <> '';
+ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
+begin
+  return CompileProgram(Path, Project, true);
+end function;
+
+// Check and lower the annotated tests in Graph directly to an in-memory typed SSA program.
+// DebugInfo retains debugger instrumentation.
+public function CompileTestSuite(Graph: Workspace.Snapshot; DebugInfo: boolean): SsaProgram.Module;
+requires Graph.Roots.Length() > 0;
+ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
+begin
+  var World: Model.WorkspaceSemantics := Analysis.CheckNativeTarget('', Some(Graph));
+  var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
+  return Lower.TestSuite(var Target, Analysis.StandardLibraryRoot(), Graph.Roots[0], DebugInfo);
+end function;
+
+// Compile the selected runtime source tree into a relocatable target archive.
+public function BuildArchive(): result of (array of uint8, string);
+requires Analysis.RuntimeSource() <> '';
+begin
+  Archive.Selected := Archive.Contents();
+  var World: Model.WorkspaceSemantics := Analysis.CheckRuntime();
+  var Units: dict of string to string := [:];
+  for UnitData: Model.UnitSemantics in World.Units do
+    if World.RuntimeSource in UnitData.ProjectOwners then
+      case Paths.RelativeTo(
+        Archive.SourceRoot,
+        UnitData.Source.Document.Path,
+        Paths.NativeStyle()
+      ) of
+        when Some(const Path: string):
+          Units[UnitData.Source.Heading.Name] := Path;
+        when None:
+          return Error('Cannot locate runtime unit relative to its source tree.');
+      end case;
+    end if;
+  end for;
+
+  var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
+  const RuntimeProg: SsaProgram.Module := Lower.Program(
+    var Target,
+    Analysis.StandardLibraryRoot(),
+    Analysis.RuntimeSource(),
+    false
+  );
+  return Executable.BuildArchive(RuntimeProg, Units);
+end function;
+
+// Consume Program and write it and the reachable runtime archive members to executable Path.
+public procedure WriteExecutable(Path: string; var Program: SsaProgram.Module);
+requires Path <> '';
+begin
+  const Failure: string := Executable.Write(var Program, Path);
+  if Failure <> '' then
+    Diagnostics.FailOutput(
+      Path, 'Cannot emit the native executable: ' + Failure + '.',
+      'Choose a new writable executable path.'
+    );
+  end if;
+end procedure;
+
+end unit;
+

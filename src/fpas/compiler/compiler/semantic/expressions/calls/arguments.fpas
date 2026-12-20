@@ -1,0 +1,371 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Calls.Arguments;
+
+uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Expressions.Calls.Borrows as Borrows;
+uses Compiler.Semantic.Expressions.Calls.Construction as Construction;
+uses Compiler.Semantic.Expressions.Calls.Diagnostics as Arguments;
+uses Compiler.Semantic.Expressions.Calls.Intrinsics as Intrinsics;
+uses Compiler.Semantic.Expressions.Settle as Settle;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Constraints as Constraints;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Return whether the argument Item fits a parameter of the type Wanted. A var argument shares its
+// storage with the parameter, so its type must match exactly.
+function Accepts(Table: Types.Table; Wanted: int64; Item: Binding.Argument): boolean;
+begin
+  if Item.Borrowed then
+    return Types.Unifies(Table, Wanted, Item.Value.TypeId);
+  end if;
+
+  if Types.Compatible(Table, Wanted, Item.Value.TypeId) then
+    return true;
+  end if;
+
+  return Item.NumericLiteral and (Types.Read(Table, Wanted).Tag in [
+    Types.Kind.IntegerValue, Types.Kind.SubrangeValue, Types.Kind.FractionValue
+  ]) and (not Item.Fractional or (Types.Read(Table, Wanted).Tag = Types.Kind.FractionValue));
+end function;
+
+procedure CheckArguments(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  CallNode: int64;
+  Target: Model.Expression;
+  Shape: Types.TypeInfo;
+  Args: array of Binding.Argument;
+  Bound: Generics.Arguments
+);
+begin
+  const Kind: Model.SymbolKind := if Target.SymbolId >= 0 then
+    Model.SymbolAt(State, Target.SymbolId).Kind
+  else
+    Model.SymbolKind.SourceUnit
+  end if;
+  const Variant: boolean := Kind = Model.SymbolKind.EnumVariant;
+  const Labels: array of string := Binding.Names(State, Target);
+  const Offset: int64 := Binding.ReceiverOffset(State, Target);
+  const Count: int64 := Shape.Parts.Length() - 1;
+  const Variadic: boolean := Shape.Name = '...';
+  var Known: Generics.Arguments := Bound;
+  Generics.Release(State, Target.SymbolId, var Known);
+  var Used: dict of int64 to boolean := [:];
+  var InvalidSlot: boolean := false;
+  for Position: int64 := 0 to Args.Length() - 1 do
+    const Item: Binding.Argument := Args[Position];
+    const Index: int64 := Item.Slot;
+    const ArgumentNode: Nodes.Node := Model.NodeAt(UnitData, Item.NodeId);
+    const Where: Nodes.Span := Model.NameRange(ArgumentNode);
+    if Index < 0 then
+      Arguments.Unknown(var UnitData, Item.Name, Where, Labels, Offset);
+      return;
+    end if;
+
+    if Index >= Count then
+      if Variadic then
+        Interop.CheckVariadicArgument(
+          State, var UnitData, ArgumentNode, Item.Value.TypeId,
+          Item.Borrowed, Item.NumericLiteral
+        );
+        continue;
+      end if;
+
+      if InvalidSlot then
+        continue;
+      end if;
+
+      InvalidSlot := true;
+      Model.Problem(
+        var UnitData,
+        Nodes.Span(StartByte := ArgumentNode.StartByte, EndByte := ArgumentNode.EndByte),
+        Codes.ExtraArgument,
+        'Too many arguments'
+      );
+      continue;
+    end if;
+
+    if Index in Used then
+      const Message: string := if Variant then
+        'Duplicate payload field ' + Item.Name
+      elsif Item.Name <> '' then
+        'Duplicate argument ' + Item.Name
+      else
+        'Duplicate argument value'
+      end if;
+      InvalidSlot := true;
+      Model.Problem(var UnitData, Where, Codes.DuplicateArgument, Message);
+      continue;
+    end if;
+
+    Used[Index] := true;
+    const Checked: Model.Expression := Model.ExpressionAt(UnitData, Item.NodeId);
+    if Checked.ParameterSlot <> Index then
+      Model.SetExpression(
+        var UnitData, Item.NodeId, Checked with
+          ParameterSlot := Index;
+        end with
+      );
+    end if;
+    const ByVar: boolean := (Index < Shape.Borrows.Length()) and Shape.Borrows[Index];
+    const Predicted: int64 := Generics.Substitute(var State, Shape.Parts[Index], Known);
+    const FormalName: string := if Index < Labels.Length() then
+      Labels[Index]
+    else
+      ''
+    end if;
+    const Formal: Arguments.Parameter := Arguments.Parameter(
+      Index := Position + 1, Name := FormalName,
+      Mode := if ByVar then
+        'var'
+      else
+        'value'
+      end if, TypeId := Predicted
+    );
+    const ValueNode: Nodes.Node := if ArgumentNode.Tag = Nodes.Kind.NamedArg then
+      Model.NodeAt(UnitData, ArgumentNode.FirstChild)
+    else
+      ArgumentNode
+    end if;
+    if ByVar <> Item.Borrowed then
+      Arguments.Mode(var UnitData, State, Formal, ValueNode, Item.Borrowed);
+    elsif Accepts(State.TypeTable, Predicted, Item) then
+      Settle.Apply(var State, var UnitData, Item.NodeId, Predicted);
+    else
+      Arguments.Mismatch(var UnitData, State, Formal, ValueNode, Item.Value.TypeId);
+    end if;
+  end for;
+
+  if not InvalidSlot and (Used.Length() < Count - Offset) then
+    const Site: Nodes.Node := Model.NodeAt(UnitData, CallNode);
+    const Message: string := if Variant then
+      'Missing payload fields'
+    else
+      'Too few arguments'
+    end if;
+    Model.Problem(
+      var UnitData,
+      Nodes.Span(StartByte := Site.EndByte - 1, EndByte := Site.EndByte),
+      Codes.MissingArgument,
+      Message
+    );
+  end if;
+end procedure;
+
+// Link a failed type parameter only to an argument that binds that parameter directly.
+procedure LinkInitializer(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Shape: Types.TypeInfo;
+  Args: array of Binding.Argument;
+  Formal: Model.Symbol
+);
+begin
+  const Last: int64 := UnitData.Problems.Length() - 1;
+  for Item: Binding.Argument in Args do
+    if (Item.Slot < 0) or (Item.Slot >= Shape.Parts.Length() - 1) or (Shape.Parts[
+      Item.Slot
+    ] <> Formal.TypeId)
+      or (Item.Value.SymbolId < 0) or (Item.ValueNodeId < 0) or (Model.NodeAt(
+      UnitData,
+      Item.ValueNodeId
+    ).Tag <> Nodes.Kind.Name)
+    then
+      continue;
+    end if;
+    const Entry: Model.Symbol := Model.SymbolAt(State, Item.Value.SymbolId);
+    if (Entry.Kind <> Model.SymbolKind.LocalBinding) or (Entry.OwnerUnit <> UnitData.UnitId)
+      or (Entry.NodeId < 0)
+    then
+      continue;
+    end if;
+    const Declaration: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+    if Declaration.LastChild < 0 then
+      continue;
+    end if;
+    const Expr: Nodes.Node := Model.NodeAt(UnitData, Declaration.LastChild);
+    for Index: int64 := 0 to Last - 1 do
+      const Issue: Diag.Diagnostic := UnitData.Problems[Index];
+      if (Issue.Code = Codes.TypeMismatch) and (Issue.StartByte = Expr.StartByte)
+        and (Issue.EndByte =
+        Expr.EndByte) and (Issue.Expected <> None)
+      then
+        UnitData.Problems[Last].Related := [
+          Diag.RelatedLocation(
+            Source := Issue.Source,
+            Message := 'Check ' + Codes.TypeMismatch + ' in the initializer of ' + Entry.Name +
+              ' first.'
+          )
+        ];
+        return;
+      end if;
+    end for;
+  end for;
+end procedure;
+
+// Validate CallNode and return its result type, declaration, and inferred type arguments.
+public function Resolve(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  CallNode: int64;
+  Target: Model.Expression;
+  Args: array of Binding.Argument;
+  OutputType: int64
+): Model.Expression;
+begin
+  Borrows.Verify(State, var UnitData, Args);
+  if Target.TypeValue then
+    if Target.TypeId = Types.Pending then
+      return Model.Expression();
+    end if;
+    const Shape: Types.Kind := Types.Read(State.TypeTable, Target.TypeId).Tag;
+    if Shape in [
+      Types.Kind.IntegerValue, Types.Kind.FractionValue, Types.Kind.SubrangeValue,
+      Types.Kind.DistinctValue, Types.Kind.TextValue, Types.Kind.BoolValue
+    ]
+    then
+      const Site: Nodes.Node := Model.NodeAt(UnitData, CallNode);
+      Model.Problem(
+        var UnitData,
+        Model.NameRange(Site),
+        Codes.ConversionSyntax,
+        'Use cast value as Type for an explicit conversion'
+      );
+      return Model.Expression(TypeId := Target.TypeId);
+    end if;
+
+    if Interop.UnionType(State, Target.TypeId) and (Args.Length() <> 1) then
+      const Site: Nodes.Span := Model.NameRange(Model.NodeAt(UnitData, CallNode));
+      Model.Problem(
+        var UnitData, Site,
+        Codes.Compile, 'A C union needs exactly one member initializer'
+      );
+    end if;
+    const Layout: int64 := Binding.Constructor(var State, Target, Args, OutputType);
+    Construction.CheckRecord(var State, var UnitData, CallNode, Layout, Args);
+    const Bound: Generics.Arguments := Generics.Receiver(State, Layout);
+    return Model.Expression(
+      TypeId := Layout, SymbolId := Target.SymbolId,
+      Substitutions := Generics.Substitutions(Bound)
+    );
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Target.TypeId);
+  if Shape.Tag <> Types.Kind.Callable then
+    if Target.BuiltinName <> '' then
+      Intrinsics.Check(var State, var UnitData, CallNode, Target, Args, OutputType);
+      return Model.Expression(
+        TypeId := Intrinsics.ResultType(var State, Target, Args, OutputType),
+        SymbolId := Target.SymbolId
+      );
+    end if;
+
+    if Target.TypeId <> Types.Pending then
+      const Site: Nodes.Node := Model.NodeAt(UnitData, CallNode);
+      if (Target.SymbolId >= 0)
+        and (Model.SymbolAt(State, Target.SymbolId).Kind = Model.SymbolKind.EnumVariant)
+      then
+        const Callee: Nodes.Node := Model.NodeAt(UnitData, Site.FirstChild);
+        Model.TokenProblem(
+          Codes.VariantPayload,
+          var UnitData,
+          Callee.NameStart,
+          'A fieldless variant takes no payload'
+        );
+      else
+        Model.TokenProblem(
+          Codes.NotCallable,
+          var UnitData,
+          Site.StartByte,
+          'Only callable values can be called'
+        );
+      end if;
+    end if;
+
+    return Model.Expression(SymbolId := Target.SymbolId);
+  end if;
+  const Returned: int64 := Shape.Parts[Shape.Parts.Length() - 1];
+  const IsVariant: boolean := (Target.SymbolId >= 0)
+    and (Model.SymbolAt(State, Target.SymbolId).Kind = Model.SymbolKind.EnumVariant);
+  const VariantResult: boolean := Binding.VariantContext(State, Target, Returned, OutputType);
+  var Bound: Generics.Arguments := Generics.Receiver(
+    State, if VariantResult then
+      OutputType
+    else
+      Target.ReceiverType
+    end if
+  );
+  const Table: Types.Table := State.TypeTable;
+  for Pass: int64 := 0 to 2 do
+    for Position: int64 := 0 to Args.Length() - 1 do
+      const Item: Binding.Argument := Args[Position];
+      const Order: int64 := if not Item.NumericLiteral then
+        0
+      elsif Item.Fractional then
+        1
+      else
+        2
+      end if;
+      if Order <> Pass then
+        continue;
+      end if;
+      const Index: int64 := Item.Slot;
+      if (Index >= 0) and (Index < Shape.Parts.Length() - 1) then
+        Binding.InferArgument(State, Shape.Parts[Index], Item, var Bound);
+      end if;
+    end for;
+  end for;
+
+  Constraints.Complete(var State, Target.SymbolId, var Bound);
+  const CallSite: Nodes.Node := Model.NodeAt(UnitData, CallNode);
+  const Where: Nodes.Span := if CallSite.Tag = Nodes.Kind.Annotation then
+    Model.NameRange(CallSite)
+  else
+    Model.NameRange(Model.NodeAt(UnitData, CallSite.FirstChild))
+  end if;
+  if Bound.Failure >= 0 then
+    const Formal: Model.Symbol := Model.SymbolAt(State, Bound.Failure);
+    Model.Problem(
+      var UnitData,
+      Where,
+      Codes.ConstraintFailure,
+      'Type argument does not satisfy the constraint on ' + Formal.Name
+    );
+    LinkInitializer(State, var UnitData, Shape, Args, Formal);
+  else
+    const FirstIssue: int64 := UnitData.Problems.Length();
+    CheckArguments(var State, var UnitData, CallNode, Target, Shape, Args, Bound);
+    if UnitData.Problems.Length() > FirstIssue then
+      Arguments.Context(State, var UnitData, Target, Shape, Args, FirstIssue);
+    end if;
+  end if;
+
+  Generics.Infer(State, Returned, OutputType, var Bound);
+  var Layout: int64 := if VariantResult then
+    OutputType
+  else
+    Generics.Substitute(var State, Returned, Bound)
+  end if;
+  if IsVariant and not VariantResult then
+    const Owner: Model.Symbol := Model.SymbolAt(
+      State,
+      Model.SymbolAt(State, Target.SymbolId).EnclosingSymbol
+    );
+    if Owner.TypeParameters.Length() > 0 then
+      Layout := Binding.Instance(var State, Owner, Bound);
+    end if;
+  end if;
+
+  return Model.Expression(
+    TypeId := Layout, SymbolId := Target.SymbolId,
+    Substitutions := Generics.Substitutions(Bound)
+  );
+end function;
+
+end unit;
+

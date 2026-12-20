@@ -1,0 +1,276 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Opcodes;
+
+// Primitive type IDs matching the compiler type table.
+public const TypeVoid: uint64 := 0;
+public const TypeBoolean: uint64 := 1;
+public const TypeInt8: uint64 := 2;
+public const TypeInt16: uint64 := 3;
+public const TypeInt32: uint64 := 4;
+public const TypeInt64: uint64 := 5;
+public const TypeInt128: uint64 := 6;
+public const TypeUInt8: uint64 := 7;
+public const TypeUInt16: uint64 := 8;
+public const TypeUInt32: uint64 := 9;
+public const TypeUInt64: uint64 := 10;
+public const TypeUInt128: uint64 := 11;
+public const TypeFloat16: uint64 := 12;
+public const TypeFloat32: uint64 := 13;
+public const TypeFloat64: uint64 := 14;
+public const TypeFloat128: uint64 := 15;
+public const TypeDecimal: uint64 := 16;
+public const TypeString: uint64 := 17;
+public const TypeAddress: uint64 := 18;
+// Unicode scalar.
+public const TypeChar: uint64 := 19;
+
+// Register and SSA value ownership roles.
+public const RoleValue: uint64 := 0;
+public const RoleOwner: uint64 := 1;
+public const RolePlace: uint64 := 2;
+public const RoleBorrow: uint64 := 3;
+
+// Block terminator kinds.
+public const TermJump: uint64 := 1;
+public const TermBranch: uint64 := 2;
+public const TermReturn: uint64 := 3;
+public const TermReturnVoid: uint64 := 4;
+public const TermRaise: uint64 := 5;
+public const TermRawAbort: uint64 := 6;
+
+// Unified SSA instruction opcodes (1..100 match the native IR opcodes).
+public const LoadConst: uint64 := 1;
+public const Add: uint64 := 2;
+public const CopyValue: uint64 := 4;
+public const Call: uint64 := 8;
+public const CallValue: uint64 := 9;
+public const HostCall: uint64 := 10;
+public const GenerateParallel: uint64 := 12;
+public const Neg: uint64 := 16;
+public const Sub: uint64 := 17;
+public const Mul: uint64 := 18;
+public const Divide: uint64 := 19;
+public const IntegerDivide: uint64 := 20;
+public const Modulo: uint64 := 21;
+public const Convert: uint64 := 22;
+public const Compare: uint64 := 23;
+public const BoolNot: uint64 := 24;
+public const MakeAggregate: uint64 := 32;
+public const MakeVariant: uint64 := 33;
+public const GetField: uint64 := 34;
+public const ReplaceField: uint64 := 35;
+public const GetIndex: uint64 := 36;
+public const ReplaceIndex: uint64 := 37;
+public const GetTag: uint64 := 38;
+public const Length: uint64 := 39;
+public const DictKeyAt: uint64 := 40;
+public const Contains: uint64 := 41;
+public const MakeClosure: uint64 := 42;
+public const GlobalGet: uint64 := 43;
+public const GlobalSet: uint64 := 44;
+public const EnumOrdinal: uint64 := 45;
+public const StringChr: uint64 := 46;
+public const Concat: uint64 := 47;
+public const LocalPlace: uint64 := 48;
+public const GlobalPlace: uint64 := 49;
+public const FieldPlace: uint64 := 50;
+public const IndexPlace: uint64 := 51;
+public const Borrow: uint64 := 52;
+public const LoadBorrow: uint64 := 53;
+public const StoreBorrow: uint64 := 54;
+public const EndBorrow: uint64 := 55;
+public const MoveOwned: uint64 := 56;
+public const CleanupPush: uint64 := 57;
+public const CleanupPop: uint64 := 58;
+public const DropOwner: uint64 := 59;
+public const TakeField: uint64 := 61;
+public const StringUtf8Bytes: uint64 := 62;
+public const Arguments: uint64 := 63;
+public const RunGraph: uint64 := 64;
+public const AppendOwned: uint64 := 65;
+public const CallC: uint64 := 66;
+public const Platform: uint64 := 67;
+public const ExecutablePath: uint64 := 68;
+public const SetExitCode: uint64 := 69;
+public const BytesSlice: uint64 := 70;
+public const RunBatch: uint64 := 71;
+public const BitAnd: uint64 := 72;
+public const BitOr: uint64 := 73;
+public const BitXor: uint64 := 74;
+public const BitNot: uint64 := 75;
+public const ShiftLeft: uint64 := 76;
+public const ShiftRight: uint64 := 77;
+public const DictTryGet: uint64 := 79;
+public const DictRemove: uint64 := 80;
+public const ArraySlice: uint64 := 81;
+public const Alloc: uint64 := 82;
+public const Free: uint64 := 83;
+public const LoadU64: uint64 := 84;
+public const StoreU64: uint64 := 85;
+public const LoadU8: uint64 := 87;
+public const StoreU8: uint64 := 88;
+public const LoadAddress: uint64 := 89;
+public const StoreAddress: uint64 := 90;
+public const ZeroMemory: uint64 := 91;
+public const CopyMemory: uint64 := 92;
+public const RuntimeService: uint64 := 93;
+public const StaticText: uint64 := 94;
+public const RuntimeCallback: uint64 := 95;
+public const Sse32: uint64 := 96;
+public const InvokeNative: uint64 := 97;
+public const RuntimeStack: uint64 := 98;
+public const RuntimeImage: uint64 := 99;
+public const TaskCall: uint64 := 100;
+
+// SSA-native opcodes for explicit frame slots, inline constants, and proven accesses.
+public const SlotLoad: uint64 := 101;
+public const SlotStore: uint64 := 102;
+public const SlotClear: uint64 := 103;
+public const ProvenElementRead: uint64 := 104;
+public const ConstBits: uint64 := 105;
+public const MakeOwnedObject: uint64 := 106;
+public const AllocArray: uint64 := 107;
+public const InitElement: uint64 := 108;
+// C memory access with the scalar image type in Aux0, and C address arithmetic.
+public const CLoad: uint64 := 109;
+public const CStore: uint64 := 110;
+public const COffset: uint64 := 111;
+public const CAllocate: uint64 := 112;
+public const CFree: uint64 := 113;
+public const CLastError: uint64 := 114;
+public const CTextRead: uint64 := 115;
+public const CTextSlice: uint64 := 116;
+public const CTextWrite: uint64 := 117;
+public const CFloatBits: uint64 := 118;
+public const CallCPointer: uint64 := 119;
+public const CPin: uint64 := 120;
+public const CRecall: uint64 := 121;
+public const CUnpin: uint64 := 122;
+public const CCallback: uint64 := 123;
+public const CLibraryHandle: uint64 := 124;
+public const CSymbol: uint64 := 125;
+public const StringHash: uint64 := 126;
+public const StringFromUtf8: uint64 := 127;
+// End exclusive use of the object in Inputs[0], or in slot Aux0 when Aux1 is one.
+public const Share: uint64 := 128;
+// Render the input as a managed string.
+public const ValueText: uint64 := 129;
+// Test the bit in Aux1 at the unsigned distance from Aux0. Distances of 64 or more miss.
+public const InMask: uint64 := 130;
+
+// Uniform opcode effect flags.
+public const FlagPure: uint64 := 1;
+public const FlagMayTrap: uint64 := 2;
+public const FlagReadsMemory: uint64 := 4;
+public const FlagWritesMemory: uint64 := 8;
+public const FlagSafepoint: uint64 := 16;
+public const FlagOptionalDest: uint64 := 32;
+public const FlagNoDest: uint64 := 64;
+public const FlagCommutative: uint64 := 128;
+
+// Report whether Id is a signed machine integer type (int8..int64).
+public function IsSignedInt(Id: uint64): boolean;
+begin
+  return (Id >= TypeInt8) and (Id <= TypeInt64);
+end function;
+
+// Report whether Id is an unsigned machine integer type (uint8..uint64).
+public function IsUnsignedInt(Id: uint64): boolean;
+begin
+  return (Id >= TypeUInt8) and (Id <= TypeUInt64);
+end function;
+
+const MachineIntMask: uint64 := $07BC;
+const UnboxedScalarMask: uint64 := $C47BE;
+
+// Report whether Id is a machine integer type up to 64 bits.
+public function IsMachineInt(Id: uint64): boolean;
+begin
+  return (Id <= TypeUInt64) and (((cast 1 as uint64 shl Id) and MachineIntMask) <>
+    cast 0 as uint64);
+end function;
+
+// Report whether Id is an unboxed primitive scalar (machine int, boolean, float64, or address).
+public function IsUnboxedScalar(Id: uint64): boolean;
+begin
+  return (Id <= TypeChar) and (((cast 1 as uint64 shl Id) and UnboxedScalarMask) <>
+    cast 0 as uint64);
+end function;
+
+// Return the effect and destination flags for SSA opcode Kind, or zero if unknown.
+public function Flags(Kind: uint64): uint64;
+begin
+  case Kind of
+    when ConstBits, CopyValue, BoolNot, InMask, StaticText, RuntimeCallback, CCallback, COffset:
+      return FlagPure;
+    when BitAnd, BitOr, BitXor:
+      return FlagPure or FlagCommutative;
+    when BitNot:
+      return FlagPure;
+    when LoadConst:
+      return FlagSafepoint;
+    when Add, Mul:
+      return FlagMayTrap or FlagSafepoint or FlagCommutative;
+    when Neg, Sub, Divide, IntegerDivide, Modulo, Convert, ShiftLeft, ShiftRight, CFloatBits:
+      return FlagMayTrap or FlagSafepoint;
+    when Compare, StringHash:
+      return FlagPure or FlagSafepoint;
+    when Call, CallValue, HostCall, CallC, CallCPointer, CLibraryHandle, CSymbol:
+      return FlagMayTrap or FlagReadsMemory or FlagWritesMemory or FlagSafepoint
+        or FlagOptionalDest;
+    when MakeAggregate, MakeVariant, MakeClosure, MakeOwnedObject, AllocArray:
+      return FlagMayTrap or FlagReadsMemory or FlagWritesMemory or FlagSafepoint;
+    when InitElement:
+      return FlagReadsMemory or FlagWritesMemory or FlagNoDest;
+    when GetField, GetIndex, ProvenElementRead, GetTag, Length, DictKeyAt, Contains, EnumOrdinal, StringChr, Concat, StringUtf8Bytes, StringFromUtf8, ValueText, DictTryGet, DictRemove, BytesSlice, ArraySlice, ReplaceField, ReplaceIndex, TakeField, Arguments, Platform, ExecutablePath:
+      return FlagMayTrap or FlagReadsMemory or FlagSafepoint;
+    when GlobalGet:
+      return FlagMayTrap or FlagReadsMemory or FlagSafepoint;
+    when GlobalSet, StoreBorrow, EndBorrow, MoveOwned, CleanupPush, CleanupPop, DropOwner, RunGraph, SetExitCode, Free, StoreU64, StoreU8, StoreAddress, ZeroMemory, CopyMemory, SlotStore, SlotClear, CStore, CFree, CTextWrite, CUnpin:
+      return FlagMayTrap or FlagReadsMemory or FlagWritesMemory or FlagSafepoint or FlagNoDest;
+    when LocalPlace, GlobalPlace, FieldPlace, IndexPlace, Borrow, LoadBorrow, AppendOwned, RunBatch, GenerateParallel, TaskCall, Alloc, RuntimeService, InvokeNative, RuntimeImage, CLoad, CAllocate, CLastError, CTextRead, CTextSlice, CPin, CRecall:
+      return FlagMayTrap or FlagReadsMemory or FlagWritesMemory or FlagSafepoint;
+    when LoadU64, LoadU8, LoadAddress, SlotLoad:
+      return FlagMayTrap or FlagReadsMemory or FlagSafepoint;
+    when Share:
+      return FlagReadsMemory or FlagNoDest;
+    when Sse32, RuntimeStack:
+      return FlagReadsMemory or FlagWritesMemory;
+    else
+      return cast 0 as uint64;
+  end case;
+end function;
+
+// Report whether Kind is a defined SSA instruction opcode.
+public function IsKnown(Kind: uint64): boolean;
+begin
+  return Flags(Kind) <> cast 0 as uint64;
+end function;
+
+// Report whether Kind is a valid block terminator.
+public function IsTerminator(Kind: uint64): boolean;
+begin
+  return (Kind >= TermJump) and (Kind <= TermRawAbort);
+end function;
+
+// Report whether Kind must have no destination (Destination = -1).
+public function RequiresNoDest(Kind: uint64): boolean;
+begin
+  return (Flags(Kind) and FlagNoDest) <> cast 0 as uint64;
+end function;
+
+// Report whether Kind permits Destination = -1.
+public function AllowsNoDest(Kind: uint64): boolean;
+begin
+  return (Flags(Kind) and (FlagNoDest or FlagOptionalDest)) <> cast 0 as uint64;
+end function;
+
+// Report whether Kind is commutative on its two inputs.
+public function IsCommutative(Kind: uint64): boolean;
+begin
+  return (Flags(Kind) and FlagCommutative) <> cast 0 as uint64;
+end function;
+
+end unit;
+

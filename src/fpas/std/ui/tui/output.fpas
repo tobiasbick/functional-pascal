@@ -1,0 +1,101 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui/frames.md#terminal-output)
+
+unit Std.Ui.Tui.Output;
+
+uses Std.Console as Console;
+uses Std.Math.Integer as Int;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Ui.Tui as Tui;
+
+// A text cell or the continuation of a wide grapheme.
+public type Cell = record
+  // Grapheme or blank. A continuation has empty text.
+  public Text: string := ' ';
+  // Width of the grapheme, or zero for a continuation.
+  public Width: int64 := 1;
+  // Colors and attributes of this cell.
+  public Appearance: Tui.Style := Tui.Style();
+end record;
+
+// Retain the last grid for one terminal, independent of the application's messages.
+public type Buffer = record
+  Window: option of Console.Dimensions := None;
+  Area: Console.Dimensions := Console.Dimensions(Columns := 0, Rows := 0);
+  Grid: array of Cell := [];
+end record;
+
+// A wide grapheme clipped at the right edge leaves a styled blank.
+function Visible(Item: Cell; Remaining: int64): Cell;
+begin
+  if (Remaining = 1) and (Item.Width = 2) then
+    return Cell(Appearance := Item.Appearance);
+  end if;
+
+  return Item;
+end function;
+
+function Position(X: int64; Y: int64): string;
+begin
+  return #27'[' + Format.Int64(Y + 1, Format.Radix.Decimal) + ';' +
+    Format.Int64(X + 1, Format.Radix.Decimal) + 'H';
+end function;
+
+// Return the ANSI changes from Front to Grid in row order. Area gives the grid size.
+// Clip both grids to Window and retain Grid as the next front buffer.
+public function Encode(
+  var Front: Buffer;
+  Grid: array of Cell;
+  Area: Console.Dimensions;
+  Window: Console.Dimensions
+): string;
+requires (Area.Columns >= 0) and (Area.Rows >= 0) and (Grid.Length() = Area.Columns * Area.Rows);
+requires (Window.Columns >= 0) and (Window.Rows >= 0);
+ensures (Front.Window = Some(Window)) and (Front.Area = Area);
+begin
+  const Full: boolean := (Front.Window <> Some(Window)) or (Front.Area <> Area);
+  const Columns: int64 := Int.Min(Window.Columns, Area.Columns);
+  const Rows: int64 := Int.Min(Window.Rows, Area.Rows);
+  var Output: Builder.Buffer := Builder.Empty();
+  var Appearance: Tui.Style := Tui.Style();
+  if Full then
+    Builder.Append(var Output, #27'[0m'#27'[2J');
+  end if;
+
+  for Y: int64 := 0 to Rows - 1 do
+    const Start: int64 := Y * Area.Columns;
+    var InRun: boolean := false;
+    var X: int64 := 0;
+    while X < Columns do
+      const Item: Cell := Visible(Grid[Start + X], Columns - X);
+      if Full or (Item <> Visible(Front.Grid[Start + X], Columns - X)) then
+        if not InRun then
+          Builder.Append(var Output, Position(X, Y));
+        end if;
+
+        if Item.Appearance <> Appearance then
+          Appearance := Item.Appearance;
+          Builder.Append(var Output, Tui.EncodeStyle(Appearance));
+        end if;
+
+        Builder.Append(var Output, Item.Text);
+        InRun := true;
+      else
+        InRun := false;
+      end if;
+
+      X := X + Int.Max(Item.Width, 1);
+    end while;
+  end for;
+
+  if Appearance <> Tui.Style() then
+    Builder.Append(var Output, #27'[0m');
+  end if;
+
+  const Text: string := Builder.Finish(Output);
+  Front := Buffer(Window := Some(Window), Area := Area, Grid := Grid);
+  return Text;
+end function;
+
+end unit;
+

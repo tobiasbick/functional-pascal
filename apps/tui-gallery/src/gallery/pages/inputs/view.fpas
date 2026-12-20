@@ -1,0 +1,105 @@
+// [Documentation](../../../../README.md#inputs)
+
+unit Gallery.Pages.Inputs.View;
+
+uses Std.Math.Integer as Int;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+uses Gallery.Pages.Inputs.State as Local;
+
+type View = Views.View of G.Msg;
+
+function Results(Query: string): string;
+begin
+  const Projects: array of string := ['Atlas', 'Beacon', 'Cedar', 'Delta'];
+  var Names: array of string := [];
+  for Index: int64 in Views.Matches(Projects, Query) do
+    Names := Names + [Projects[Index]];
+  end for;
+
+  return if Names.Length() = 0 then
+    'No matching projects'
+  else
+    'Matches: ' + Strings.Join(Names, '  ·  ')
+  end if;
+end function;
+
+// Draw S in Width cells. Use Ink for the heading, live search result and key hints.
+public function Content(S: Local.State; Width: int64; Ink: Tui.Style): View;
+  function Field(Id: string; Label: string; Columns: int64; Rows: int64): View;
+  begin
+    const Draft: Editor.State := Local.Field(S, Id);
+    const Edit: G.Msg := G.Msg.Inputs(Local.Message.Edit(Id));
+    if S.Editing = Id then
+      return Editor.Field(Id, Label, Draft, true, Columns, Rows, Edit);
+    end if;
+
+    // Clicks on any value row start the editor. Only the label is a Tab stop.
+    const Lines: array of string := Strings.Split(Draft.Text, #10);
+    var Items: array of View := [View.Link(Id, Label, Edit, Tui.Style(Bold := true))];
+    for I: int64 := 0 to Rows - 1 do
+      const Line: string := if I < Lines.Length() then
+        Lines[I]
+      else
+        ''
+      end if;
+      Items := Items + [
+        View.Link(
+          Id + '/' + G.Num(I), Views.Cell(Line, Columns), Edit,
+          Tui.Style(Underlined := Rows = 1)
+        )
+      ];
+    end for;
+
+    return View.Column(Items, Views.Flow());
+  end function;
+
+begin
+  const Columns: int64 := Int.Max(1, Width);
+  const Search: string := Local.Field(S, 'search').Text;
+  const Seats: string := if (S.Editing = 'seats') and (Local.SeatCount(S.Draft.Text) = None) then
+    'Enter a whole number from 0 to 99.'
+  else
+    '↑↓ Adjust by 1   Shift+↑↓ Adjust by 10'
+  end if;
+  const Help: string := if S.Editing = '' then
+    'Tab Next field   Enter Edit'
+  elsif S.Editing = 'notes' then
+    'Enter New line   F2 Save   Esc Cancel'
+  else
+    'Enter Save   Esc Cancel'
+  end if;
+  const Tips: string := if S.Editing = '' then
+    'Esc Return to navigation'
+  else
+    'Shift+arrows Select   Ctrl+A Select all'
+  end if;
+
+  return View.Column(
+    [
+      View.Text('Workspace', Ink),
+      Field('first', 'Name', Columns, 1),
+      View.Column(
+        [
+          Field('seats', 'Seats (0–99)', Int.Min(Columns, 16), 1),
+          View.Text(Seats, Tui.Style())
+        ], Views.Flow()
+      ),
+      View.Column(
+        [
+          Field('search', 'Search projects', Columns, 1),
+          View.Text(Results(Search), Ink)
+        ], Views.Flow()
+      ),
+      Field('notes', 'Notes', Columns, 3),
+      View.Column([View.Text(Help, Ink), View.Text(Tips, Tui.Style())], Views.Flow())
+    ], Views.Flow(Gap := 1)
+  );
+end function;
+
+end unit;
+

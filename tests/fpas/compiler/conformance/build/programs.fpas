@@ -1,0 +1,433 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md)
+
+unit Tests.Fpas.Compiler.Conformance.Build.Programs;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsControl();
+begin
+  Harness.CompileAndRun(
+    'compiler/control.fpas', 0, 'loop ok'#10
+    'logic ok'#10
+    'scope ok'#10
+    '', []
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsLoops();
+begin
+  Harness.CompileAndRun('compiler/loops.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsCoreFeatures();
+begin
+  Harness.CompileAndRun('compiler/core_features.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsBorrows();
+begin
+  Harness.CompileAndRun('compiler/borrows.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsDynamicBorrowOverlap();
+begin
+  Harness.CompileAndRun('runtime/dynamic-borrow-overlap.fpas', 1, '', ['FP5102']);
+end procedure;
+
+@Test.Fact
+procedure RejectsOverlappingBorrow();
+begin
+  Harness.RejectFixture(
+    'sema/overlapping-borrow.fpas',
+    ['Statically overlapping exclusive borrows']
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsEvaluationOrder();
+begin
+  Harness.CompileAndRun('runtime/evaluation-order.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure ComparesSharedValues();
+begin
+  Harness.CompileAndRun('runtime/value-equality.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure SearchesScalarArrays();
+begin
+  Harness.CompileAndRun('runtime/array-membership.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure KeepsDictionaryKeysOnReplacement();
+begin
+  Harness.CompileAndRun('runtime/dictionary-keys.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsResources();
+begin
+  Harness.CompileAndRun('compiler/resources.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsResourceCleanup();
+begin
+  Harness.CompileAndRun('runtime/resource-cleanup.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsResourceCleanupFailure();
+begin
+  Harness.CompileAndRun('runtime/resource-cleanup-failure.fpas', 1, '', ['primary failure']);
+end procedure;
+
+@Test.Fact
+procedure RejectsResourceEscape();
+begin
+  Harness.RejectFixture(
+    'sema/resource-escape.fpas',
+    ['Cannot return a scoped or borrowed resource']
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsContracts();
+begin
+  Harness.CompileAndRun('compiler/contracts.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsContractOrder();
+begin
+  Harness.CompileAndRun('runtime/contract-order.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsClosures();
+begin
+  Harness.CompileAndRun('compiler/closures.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsParallelGraph();
+begin
+  Harness.CompileAndRun('sema/parallel-graph.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelCycle();
+begin
+  Harness.RejectFixture(
+    'sema/parallel-cycle.fpas',
+    ['Parallel dependency cycle', 'First', 'Second']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelEffect();
+begin
+  Harness.RejectFixture(
+    'sema/parallel-effect.fpas',
+    ['Parallel initializer Value has a forbidden effect', 'mutable global']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelUnknownEffect();
+begin
+  Harness.RejectFixture('sema/parallel-unknown-effect.fpas', ['unresolved indirect call']);
+end procedure;
+
+@Test.Fact
+procedure RunsParallelFailure();
+begin
+  Harness.CompileAndRun(
+    'runtime/parallel-failure.fpas',
+    1,
+    '',
+    ['failed initializer', 'Blocked: ', 'Dependent']
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsParallel();
+begin
+  Harness.CompileAndRun('compiler/parallel.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsGenerics();
+begin
+  Harness.CompileAndRun('compiler/generics.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsGenericsUnitMain();
+begin
+  Harness.CompileAndRun('compiler/generics-unit/main.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsLanguageCompletion();
+begin
+  Harness.CompileAndRun('compiler/language_completion.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsArrayFactories();
+begin
+  Harness.CompileAndRun('compiler/array_factories.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsOwnedArrayFactories();
+begin
+  Harness.CompileAndRun('compiler/owned_array_factories.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsOwnedArrayGenerateFailure();
+begin
+  Harness.CompileAndRun(
+    'runtime/owned-array-generate-failure.fpas', 1, 'release 1'#10
+    'release 0'#10
+    '', ['generator failed']
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsSyntaxEdgeCases();
+begin
+  Harness.CompileAndRun('compiler/syntax_edge_cases.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsPostfix();
+begin
+  Harness.CompileAndRun('parser/postfix.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsNumerics();
+begin
+  Harness.CompileAndRun('compiler/numerics.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsNumericBoundaries();
+begin
+  Harness.CompileAndRun('sema/numeric-boundaries.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RejectsLiteralRange();
+begin
+  Harness.RejectFixture('sema/literal-range.fpas', ['Integer literal out of range']);
+end procedure;
+
+@Test.Fact
+procedure RejectsMixedNumeric();
+begin
+  Harness.RejectFixture('sema/mixed-numeric.fpas', ['Arithmetic requires operands of one type']);
+end procedure;
+
+@Test.Fact
+procedure RejectsIntegerSlash();
+begin
+  Harness.RejectFixture('sema/integer-slash.fpas', ['Use div to divide integers']);
+end procedure;
+
+@Test.Fact
+procedure RunsArithmeticOverflow();
+begin
+  Harness.CompileAndRun('runtime/arithmetic-overflow.fpas', 1, '', ['FP5101']);
+end procedure;
+
+@Test.Fact
+procedure RunsBits();
+begin
+  Harness.CompileAndRun('compiler/bits.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsBitShiftFailure();
+begin
+  Harness.CompileAndRun('runtime/bit-shift.fpas', 1, '', ['FP5101']);
+end procedure;
+
+@Test.Fact
+procedure RunsBitIndexFailure();
+begin
+  Harness.CompileAndRun('runtime/bit-index.fpas', 1, '', ['FP5101']);
+end procedure;
+
+@Test.Fact
+procedure RunsBitSliceFailure();
+begin
+  Harness.CompileAndRun('runtime/bit-slice.fpas', 1, '', ['FP5101']);
+end procedure;
+
+@Test.Fact
+procedure RunsBitNegativeShiftFailure();
+begin
+  Harness.CompileAndRun('runtime/bit-negative-shift.fpas', 1, '', ['FP5101']);
+end procedure;
+
+@Test.Fact
+procedure RunsInexactIntegerConversion();
+begin
+  Harness.CompileAndRun('runtime/inexact-integer-conversion.fpas', 1, '', ['FP5101']);
+end procedure;
+
+@Test.Fact
+procedure RunsTypesExtra();
+begin
+  Harness.CompileAndRun('compiler/types_extra.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsRecords();
+begin
+  Harness.CompileAndRun('compiler/records.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsRecordMethodsMain();
+begin
+  Harness.CompileAndRun('compiler/record-methods/main.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsCases();
+begin
+  Harness.CompileAndRun('compiler/cases.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsResultCases();
+begin
+  Harness.CompileAndRun('compiler/result_cases.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsOptionCases();
+begin
+  Harness.CompileAndRun('compiler/option_cases.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsEnums();
+begin
+  Harness.CompileAndRun('compiler/enums.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsPayloadEnumValues();
+begin
+  Harness.CompileAndRun('compiler/payload_enum_values.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsPayloadCases();
+begin
+  Harness.CompileAndRun('compiler/payload_cases.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsModulesMain();
+begin
+  Harness.CompileAndRun('compiler/modules/main.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsRoutines();
+begin
+  Harness.CompileAndRun(
+    'compiler/routines.fpas', 0, 'report'#10
+    'routines ok'#10
+    '', []
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsGlobals();
+begin
+  Harness.CompileAndRun(
+    'compiler/globals.fpas', 0, 'globals ok'#10
+    '', []
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsBytes();
+begin
+  Harness.CompileAndRun(
+    'compiler/bytes.fpas', 0, 'bytes two ok'#10
+    '', []
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsText();
+begin
+  Harness.CompileAndRun('lexer/text.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnterminatedString();
+begin
+  Harness.RejectFixture('lexer/unterminated-string.fpas', ['Unterminated string literal']);
+end procedure;
+
+@Test.Fact
+procedure RunsPatterns();
+begin
+  Harness.CompileAndRun('parser/patterns.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RejectsReservedUnderscore();
+begin
+  Harness.RejectFixture('parser/reserved-underscore.fpas', ['Expected identifier']);
+end procedure;
+
+@Test.Fact
+procedure RejectsMissingProgramCloser();
+begin
+  Harness.RejectFixture('parser/missing-program-closer.fpas', ['Expected end']);
+end procedure;
+
+@Test.Fact
+procedure RejectsOldProgramCloser();
+begin
+  Harness.RejectFixture('parser/old-program-closer.fpas', ['Expected ;']);
+end procedure;
+
+@Test.Fact
+procedure RejectsTrailingToken();
+begin
+  Harness.RejectFixture('parser/trailing-token.fpas', ['Unexpected text after the file ending']);
+end procedure;
+
+@Test.Fact
+procedure RunsArguments();
+begin
+  Harness.CompileAndRun(
+    'compiler/arguments.fpas', 0, 'no arguments'#10
+    '', []
+  );
+end procedure;
+
+end unit;
+

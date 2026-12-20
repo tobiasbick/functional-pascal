@@ -1,0 +1,499 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/views.md)
+
+unit Std.Ui.Gui.Mapping;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Ui.Gui.Actions as A;
+uses Std.Ui.Gui.Ai as AI;
+uses Std.Ui.Gui.Audio as Au;
+uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Charts as Charts;
+uses Std.Ui.Gui.Code as C;
+uses Std.Ui.Gui.Creative as Art;
+uses Std.Ui.Gui.Data as D;
+uses Std.Ui.Gui.Desktop as Desk;
+uses Std.Ui.Gui.Developer as Dev;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Files as Fs;
+uses Std.Ui.Gui.Grid as G;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Instruments as Ins;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Mapping.Handlers as Msg;
+uses Std.Ui.Gui.Mapping.Planning as QM;
+uses Std.Ui.Gui.Mapping.Scenes as Scenes;
+uses Std.Ui.Gui.Mapping.Social as SM;
+uses Std.Ui.Gui.Motion as Mo;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Planning as Q;
+uses Std.Ui.Gui.Selection as Selection;
+uses Std.Ui.Gui.Social as S;
+uses Std.Ui.Gui.Views as Views;
+
+// Embed Child in the parent and translate every message through LiftMsg.
+// Pass the same Scope as to Mvu.Composition. An empty scope adds no boundary.
+public function MapView of (TChild, TParent)(
+  Child: Views.View of TChild;
+  LiftMsg: escaping function(Value: TChild): TParent;
+  Scope: string
+): Views.View of TParent;
+  function Translate(Node: Views.View of TChild): Views.View of TParent;
+  begin
+    case Node of
+      when Views.View.Desktop(const Content: Desk.Scene of (TChild, Views.View of TChild)):
+        return Views.View.Desktop(Scenes.Desktop(Content, Translate, LiftMsg));
+      when Views.View.Creative(const Content: Art.Scene of TChild):
+        return Views.View.Creative(Scenes.Creative(Content, LiftMsg));
+      when Views.View.Instrument(const Id: string, const It: Ins.Item, const Set: function(
+        V: Ins.Event
+      ): TChild):
+        return Views.View.Instrument(Id, It, Msg.Map(Set, LiftMsg));
+      when Views.View.Developer(const Content: Dev.Scene of TChild):
+        return Views.View.Developer(Scenes.DevScene(Content, LiftMsg));
+      when Views.View.Files(const Content: Fs.Scene of TChild):
+        return Views.View.Files(Scenes.FileScene(Content, LiftMsg));
+      when Views.View.Audio(const Content: Au.Scene of TChild):
+        return Views.View.Audio(Scenes.AudioScene(Content, LiftMsg));
+      when Views.View.Ai(const Content: AI.Scene of (TChild, Views.View of TChild)):
+        return Views.View.Ai(Scenes.AiScene(Content, Translate, LiftMsg));
+      when Views.View.Motion(const Content: Mo.Scene of (TChild, Views.View of TChild)):
+        return Views.View.Motion(Scenes.MotionScene(Content, Translate, LiftMsg));
+      when Views.View.Social(const Content: S.Item of (TChild, Views.View of TChild)):
+        return Views.View.Social(SM.Convert(Content, Translate, LiftMsg));
+      when Views.View.Planning(const Content: Q.Item of (TChild, Views.View of TChild)):
+        return Views.View.Planning(QM.Convert(Content, Translate, LiftMsg));
+      when Views.View.CodeBlock(const Id: string, const Source: string, const Style: C.Block):
+        return Views.View.CodeBlock(Id, Source, Style);
+      when Views.View.JsonView(const Doc: C.Document, const Set: function(V: C.Inspection): TChild):
+        return Views.View.JsonView(Doc, Msg.Map(Set, LiftMsg));
+      when Views.View.FilterBar(const Style: G.Bar, const Change: function(V: G.Filters): TChild):
+        return Views.View.FilterBar(Style, Msg.Map(Change, LiftMsg));
+      when Views.View.DataGrid(const Style: G.Options, const Build: function(
+        Index: int64
+      ): array of Views.View of TChild, const Change: function(
+        V: G.State
+      ): TChild):
+        return Views.View.DataGrid(Style, Msg.Rows(Build, Translate), Msg.Map(Change, LiftMsg));
+      when Views.View.GridEdit(const Style: G.Editor, const Change: function(V: string): TChild):
+        return Views.View.GridEdit(Style, Msg.Map(Change, LiftMsg));
+      when Views.View.TreeCell(const Style: G.Node, const Change: function(V: boolean): TChild):
+        return Views.View.TreeCell(Style, Msg.Map(Change, LiftMsg));
+      when Views.View.TocAnchor(const Id: string):
+        return Views.View.TocAnchor(Id);
+      when Views.View.Toc(const Id: string, const Items: array of Nav.TocItem, const Active: int64, const Change: function(
+        V: int64
+      ): TChild):
+        return Views.View.Toc(Id, Items, Active, Msg.Map(Change, LiftMsg));
+      when Views.View.Banner(const Text: string, const Open: boolean, const Style: X.Banner, const Dismiss: TChild, const Activate: TChild, const Feedback: Nav.Notice):
+        return Views.View.Banner(Text, Open, Style, LiftMsg(Dismiss), LiftMsg(Activate), Feedback);
+      when Views.View.Link(const Id: string, const Text: string, const Activate: TChild):
+        return Views.View.Link(Id, Text, LiftMsg(Activate));
+      when Views.View.HoverCard(const Id: string, const Style: X.Hover, const Item: Views.View of TChild):
+        return Views.View.HoverCard(Id, Style, Translate(Item));
+      when Views.View.ConfirmPopover(const Id: string, const Style: X.Question, const Confirm: TChild):
+        return Views.View.ConfirmPopover(Id, Style, LiftMsg(Confirm));
+      when Views.View.ExpandableText(const Id: string, const Text: string, const Style: X.Excerpt, const Toggle: TChild):
+        return Views.View.ExpandableText(Id, Text, Style, LiftMsg(Toggle));
+      when Views.View.ExpandableCard(const Title: string, const Open: boolean, const Style: X.Card, const Change: function(
+        Value: boolean
+      ): TChild, const Item: Views.View of TChild):
+        return Views.View.ExpandableCard(
+          Title, Open, Style, Msg.Map(Change, LiftMsg), Translate(Item)
+        );
+      when Views.View.Countdown(const Id: string, const Seconds: float64, const Style: X.Clock):
+        return Views.View.Countdown(Id, Seconds, Style);
+      when Views.View.Checklist(const Id: string, const Steps: array of X.Step, const Style: X.ListStyle, const Change: function(
+        Value: X.StepEvent
+      ): TChild, const Celebrate: boolean):
+        return Views.View.Checklist(Id, Steps, Style, Msg.Map(Change, LiftMsg), Celebrate);
+      when Views.View.Veil(const Id: string, const Shown: boolean, const Style: X.Veil, const Change: function(
+        Value: boolean
+      ): TChild, const Item: Views.View of TChild):
+        return Views.View.Veil(Id, Shown, Style, Msg.Map(Change, LiftMsg), Translate(Item));
+      when Views.View.Image(const Id: string, const Load: function(): X.Pixels, const Style: X.Picture):
+        return Views.View.Image(Id, Load, Style);
+      when Views.View.Dropzone(const Id: string, const Style: Cap.Drop, const Change: function(
+        E: Cap.Event
+      ): TChild):
+        return Views.View.Dropzone(Id, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.AvatarUpload(const Id: string, const Style: Cap.Photo, const Change: function(
+        E: Cap.Event
+      ): TChild):
+        return Views.View.AvatarUpload(Id, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.SignaturePad(const Id: string, const Style: Cap.Pad, const Change: function(
+        E: Cap.Ink
+      ): TChild):
+        return Views.View.SignaturePad(Id, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.MultiSelect(const Id: string, const Items: array of string, const Value: array of boolean, const Style: P.MultiStyle, const Change: function(
+        Value: array of boolean
+      ): TChild):
+        return Views.View.MultiSelect(Id, Items, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.DateRangePicker(const Id: string, const Value: P.DateRange, const Style: P.RangeStyle, const Change: function(
+        Value: P.DateRange
+      ): TChild):
+        return Views.View.DateRangePicker(Id, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.RangeCalendar(const Id: string, const Value: P.DateRange, const Style: int32, const Change: function(
+        Value: P.DateRange
+      ): TChild):
+        return Views.View.RangeCalendar(Id, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.TimePicker(const Id: string, const Value: P.Clock, const Style: P.TimeStyle, const Change: function(
+        Value: P.Clock
+      ): TChild):
+        return Views.View.TimePicker(Id, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.WheelPicker(const Id: string, const Items: array of string, const Value: int64, const Style: P.WheelStyle, const Change: function(
+        Value: int64
+      ): TChild):
+        return Views.View.WheelPicker(Id, Items, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.TimeDial(const Id: string, const Value: P.Clock, const Style: float32, const Change: function(
+        Value: P.Clock
+      ): TChild):
+        return Views.View.TimeDial(Id, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.RulerSlider(const Id: string, const Value: float32, const Style: P.RulerStyle, const Change: function(
+        Value: float32
+      ): TChild):
+        return Views.View.RulerSlider(Id, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.HistogramSlider(const Id: string, const Bins: array of float32, const Value: Selection.Interval, const Style: P.HistogramStyle, const Change: function(
+        Value: Selection.Interval
+      ): TChild):
+        return Views.View.HistogramSlider(Id, Bins, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.InlineEdit(const Id: string, const Value: string, const Style: Inputs.InlineStyle, const Change: function(
+        Value: string
+      ): TChild):
+        return Views.View.InlineEdit(Id, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.Scrub(const Id: string, const Value: float32, const Style: Inputs.ScrubStyle, const Change: function(
+        Value: float32
+      ): TChild):
+        return Views.View.Scrub(Id, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.MoneyInput(const Id: string, const Value: float64, const Style: Inputs.MoneyStyle, const Change: function(
+        Value: float64
+      ): TChild):
+        return Views.View.MoneyInput(Id, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.ShortcutRecorder(const Id: string, const Value: Inputs.Combo, const Placeholder: string, const Change: function(
+        Value: Inputs.Combo
+      ): TChild):
+        return Views.View.ShortcutRecorder(Id, Value, Placeholder, Msg.Map(Change, LiftMsg));
+      when Views.View.EmojiPicker(const Id: string, const Value: Inputs.EmojiState, const Style: Inputs.EmojiStyle, const Change: function(
+        Value: Inputs.EmojiChange
+      ): TChild):
+        return Views.View.EmojiPicker(Id, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.SplitButton(const Id: string, const Text: string, const Icon: string, const Variant: Nav.ButtonVariant, const Items: array of A.Item, const Choose: function(
+        Index: int64
+      ): TChild):
+        return Views.View.SplitButton(Id, Text, Icon, Variant, Items, Msg.Choice(Choose, LiftMsg));
+      when Views.View.ToggleGroup(const Id: string, const Items: array of A.Item, const Values: array of boolean, const Exclusive: boolean, const IconOnly: boolean, const Change: function(
+        Value: array of boolean
+      ): TChild):
+        return Views.View.ToggleGroup(
+          Id, Items, Values, Exclusive, IconOnly,
+          Msg.Map(Change, LiftMsg)
+        );
+      when Views.View.ConfirmButton(const Id: string, const Caption: string, const Icon: string, const Activate: TChild):
+        return Views.View.ConfirmButton(Id, Caption, Icon, LiftMsg(Activate));
+      when Views.View.StatusButton(const Id: string, const Caption: string, const Icon: string, const Status: F.Status, const Success: string, const Activate: TChild):
+        return Views.View.StatusButton(Id, Caption, Icon, Status, Success, LiftMsg(Activate));
+      when Views.View.Reactions(const Id: string, const Items: array of A.Reaction, const Change: function(
+        Value: array of A.Reaction
+      ): TChild):
+        return Views.View.Reactions(Id, Items, Msg.Map(Change, LiftMsg));
+      when Views.View.ThemeSwitcher(const Id: string, const Mode: int32, const Change: function(
+        Value: int32
+      ): TChild):
+        return Views.View.ThemeSwitcher(Id, Mode, Msg.Map(Change, LiftMsg));
+      when Views.View.ThemeToggle(const Id: string, const Activate: TChild):
+        return Views.View.ThemeToggle(Id, LiftMsg(Activate));
+      when Views.View.UserMenu(const Id: string, const Name: string, const Detail: string, const Status: string, const Items: array of Nav.MenuEntry, const Choose: function(
+        Index: int64
+      ): TChild):
+        return Views.View.UserMenu(Id, Name, Detail, Status, Items, Msg.Choice(Choose, LiftMsg));
+      when Views.View.SwipeItem(const Id: string, const Left: array of A.Swipe, const Right: array of A.Swipe, const Body: Views.View of TChild, const Choose: function(
+        Index: int64
+      ): TChild):
+        return Views.View.SwipeItem(Id, Left, Right, Translate(Body), Msg.Choice(Choose, LiftMsg));
+      when Views.View.SpeedDial(const Id: string, const Items: array of A.Item, const Tooltip: string, const Choose: function(
+        Index: int64
+      ): TChild):
+        return Views.View.SpeedDial(Id, Items, Tooltip, Msg.Choice(Choose, LiftMsg));
+      when Views.View.Visualization(const Chart: Charts.Figure of TChild):
+        return Views.View.Visualization(Scenes.Figure(Chart, LiftMsg));
+      when Views.View.LineChart(const Id: string, const Series: array of Charts.Series, const Style: Charts.Style):
+        return Views.View.LineChart(Id, Series, Style);
+      when Views.View.BarChart(const Id: string, const Series: array of Charts.Series, const Style: Charts.Style):
+        return Views.View.BarChart(Id, Series, Style);
+      when Views.View.DonutChart(const Id: string, const Values: array of float32, const Labels: array of string, const Height: float32, const Format: Charts.ValueFormat):
+        return Views.View.DonutChart(Id, Values, Labels, Height, Format);
+      when Views.View.PatternMeter(const Id: string, const Parts: array of Charts.Part, const Style: Charts.MeterStyle):
+        return Views.View.PatternMeter(Id, Parts, Style);
+      when Views.View.Gauge(const Caption: string, const Value: float32, const Points: float32):
+        return Views.View.Gauge(Caption, Value, Points);
+      when Views.View.Table(const Id: string, const Columns: array of D.Column, const Sort: D.Sort, const OnSort: function(
+        Value: D.Sort
+      ): TChild, const Rows: array of array of Views.View of TChild, const Selected: int64, const Choose: option of function(
+        Index: int64
+      ): TChild):
+        return Views.View.Table(
+          Id, Columns, Sort, Msg.Map(OnSort, LiftMsg),
+          Msg.Matrix(Rows, Translate),
+          Selected,
+          Msg.SelectRow(Choose, LiftMsg)
+        );
+      when Views.View.TreeNode(const Id: string, const Title: string, const Open: boolean, const Change: function(
+        Value: boolean
+      ): TChild, const Children: array of Views.View of TChild):
+        const Kids: array of Views.View of TParent := Arrays.Map(Children, Translate);
+        return Views.View.TreeNode(Id, Title, Open, Msg.Map(Change, LiftMsg), Kids);
+      when Views.View.TreeLeaf(const Id: string, const Title: string, const Icon: string, const Selected: boolean, const Activate: option of TChild):
+        return Views.View.TreeLeaf(Id, Title, Icon, Selected, Msg.MapOptional(Activate, LiftMsg));
+      when Views.View.StyledListItem(const Id: string, const Title: string, const Style: D.ItemStyle, const Activate: TChild):
+        return Views.View.StyledListItem(Id, Title, Style, LiftMsg(Activate));
+      when Views.View.ReorderList(const Id: string, const Order: array of int32, const Items: array of Views.View of TChild, const Change: function(
+        Value: array of int32
+      ): TChild, const Feedback: Nav.Notice):
+        const Rows: array of Views.View of TParent := Arrays.Map(Items, Translate);
+        return Views.View.ReorderList(Id, Order, Rows, Msg.Map(Change, LiftMsg), Feedback);
+      when Views.View.Accordion(const Id: string, const Title: string, const Open: boolean, const Change: function(
+        Value: boolean
+      ): TChild, const Contents: Views.View of TChild):
+        return Views.View.Accordion(Id, Title, Open, Msg.Map(Change, LiftMsg), Translate(Contents));
+      when Views.View.VirtualList(const Id: string, const Count: int32, const RowHeight: float32, const Height: Layout.Extent, const Build: function(
+        Index: int64
+      ): Views.View of TChild):
+        return Views.View.VirtualList(Id, Count, RowHeight, Height, Msg.Map(Build, Translate));
+      when Views.View.Alert(const Id: string, const Title: string, const Style: F.AlertStyle, const Dismiss: option of TChild):
+        return Views.View.Alert(Id, Title, Style, Msg.MapOptional(Dismiss, LiftMsg));
+      when Views.View.Progress(const Value: float32, const Style: F.ProgressStyle):
+        return Views.View.Progress(Value, Style);
+      when Views.View.Meter(const Caption: string, const Used: float32, const Total: float32, const Units: string):
+        return Views.View.Meter(Caption, Used, Total, Units);
+      when Views.View.Spinner(const Points: float32, const Style: F.SpinnerStyle, const Color: Layout.Color):
+        return Views.View.Spinner(Points, Style, Color);
+      when Views.View.Skeleton(const Width: Layout.Extent, const Height: float32):
+        return Views.View.Skeleton(Width, Height);
+      when Views.View.SkeletonGroup(const Dither: boolean, const Gap: float32, const Contents: Views.View of TChild):
+        return Views.View.SkeletonGroup(Dither, Gap, Translate(Contents));
+      when Views.View.StatusSpinner(const Id: string, const Status: F.Status, const Points: float32):
+        return Views.View.StatusSpinner(Id, Status, Points);
+      when Views.View.TimelineItem(const Title: string, const Style: F.TimelineStyle):
+        return Views.View.TimelineItem(Title, Style);
+      when Views.View.ProgressRing(const Caption: string, const Value: float32, const Points: float32):
+        return Views.View.ProgressRing(Caption, Value, Points);
+      when Views.View.StyledBadge(const Caption: string, const Style: F.BadgeStyle):
+        return Views.View.StyledBadge(Caption, Style);
+      when Views.View.Avatar(const Name: string, const Style: F.AvatarStyle):
+        return Views.View.Avatar(Name, Style);
+      when Views.View.AvatarGroup(const Names: array of string, const Limit: int32, const Points: float32):
+        return Views.View.AvatarGroup(Names, Limit, Points);
+      when Views.View.EmptyState(const Id: string, const Title: string, const Style: F.EmptyStyle, const Activate: TChild):
+        return Views.View.EmptyState(Id, Title, Style, LiftMsg(Activate));
+      when Views.View.Column(const Children: array of Views.View of TChild):
+        return Views.View.Column(Arrays.Map(Children, Translate));
+      when Views.View.Row(const Children: array of Views.View of TChild):
+        return Views.View.Row(Arrays.Map(Children, Translate));
+      when Views.View.Box(const Item: Views.View of TChild):
+        return Views.View.Box(Translate(Item));
+      when Views.View.Scroll(const Id: string, const Item: Views.View of TChild):
+        return Views.View.Scroll(Id, Translate(Item));
+      when Views.View.Card(const Title: string, const Item: Views.View of TChild):
+        return Views.View.Card(Title, Translate(Item));
+      when Views.View.Container(const Options: Layout.BoxOptions, const Children: array of Views.View of TChild):
+        return Views.View.Container(Options, Arrays.Map(Children, Translate));
+      when Views.View.ScrollArea(const Options: Layout.ScrollOptions, const Children: array of Views.View of TChild):
+        return Views.View.ScrollArea(Options, Arrays.Map(Children, Translate));
+      when Views.View.CardSurface(const Options: Layout.CardOptions, const Children: array of Views.View of TChild, const Click: option of TChild):
+        const Items: array of Views.View of TParent := Arrays.Map(Children, Translate);
+        return Views.View.CardSurface(Options, Items, Msg.MapOptional(Click, LiftMsg));
+      when Views.View.Split(const Id: string, const Options: Layout.SplitOptions, const Ratio: float32, const Change: function(
+        Value: float32
+      ): TChild, const First: array of Views.View of TChild, const Second: array of Views.View of TChild):
+        const Left: array of Views.View of TParent := Arrays.Map(First, Translate);
+        const Right: array of Views.View of TParent := Arrays.Map(Second, Translate);
+        return Views.View.Split(Id, Options, Ratio, Msg.Map(Change, LiftMsg), Left, Right);
+      when Views.View.Spacer:
+        return Views.View.Spacer;
+      when Views.View.Gap(const Points: float32):
+        return Views.View.Gap(Points);
+      when Views.View.Separator:
+        return Views.View.Separator;
+      when Views.View.Dialog(const Id: string, const Title: string, const Open: boolean, const Item: Views.View of TChild, const Dismiss: TChild):
+        return Views.View.Dialog(Id, Title, Open, Translate(Item), LiftMsg(Dismiss));
+      when Views.View.StyledDialog(const Id: string, const Title: string, const Style: Nav.DialogStyle, const Open: boolean, const Item: Views.View of TChild, const Dismiss: TChild):
+        return Views.View.StyledDialog(Id, Title, Style, Open, Translate(Item), LiftMsg(Dismiss));
+      when Views.View.Text(const Content: string):
+        return Views.View.Text(Content);
+      when Views.View.Button(const Id: string, const Caption: string, const Message: TChild, const Enabled: boolean):
+        return Views.View.Button(Id, Caption, LiftMsg(Message), Enabled);
+      when Views.View.StyledButton(const Id: string, const Caption: string, const Style: Nav.ButtonStyle, const Message: TChild):
+        return Views.View.StyledButton(Id, Caption, Style, LiftMsg(Message));
+      when Views.View.ButtonGroup(const Children: array of Views.View of TChild):
+        return Views.View.ButtonGroup(Arrays.Map(Children, Translate));
+      when Views.View.CopyButton(const Id: string, const Value: string, const Message: TChild):
+        return Views.View.CopyButton(Id, Value, LiftMsg(Message));
+      when Views.View.HoldButton(const Id: string, const Caption: string, const Style: Nav.HoldStyle, const Message: TChild):
+        return Views.View.HoldButton(Id, Caption, Style, LiftMsg(Message));
+      when Views.View.Menu(const Id: string, const Caption: string, const Icon: string, const IconOnly: boolean, const Items: array of Nav.MenuEntry, const Choose: function(
+        Index: int64
+      ): TChild):
+        return Views.View.Menu(Id, Caption, Icon, IconOnly, Items, Msg.Choice(Choose, LiftMsg));
+      when Views.View.Popover(const Id: string, const Width: float32, const Item: Views.View of TChild):
+        return Views.View.Popover(Id, Width, Translate(Item));
+      when Views.View.ContextMenu(const Id: string, const Items: array of Nav.MenuEntry, const Choose: function(
+        Index: int64
+      ): TChild):
+        return Views.View.ContextMenu(Id, Items, Msg.Choice(Choose, LiftMsg));
+      when Views.View.Icon(const Glyph: string, const Points: float32, const Color: Layout.Color):
+        return Views.View.Icon(Glyph, Points, Color);
+      when Views.View.ListItem(const Id: string, const Title: string, const Subtitle: string, const Avatar: string, const Activate: TChild):
+        return Views.View.ListItem(Id, Title, Subtitle, Avatar, LiftMsg(Activate));
+      when Views.View.DialogFooter(const Children: array of Views.View of TChild):
+        return Views.View.DialogFooter(Arrays.Map(Children, Translate));
+      when Views.View.Checkbox(const Id: string, const Caption: string, const Checked: boolean, const Change: function(
+        Value: boolean
+      ): TChild):
+        return Views.View.Checkbox(Id, Caption, Checked, Msg.Map(Change, LiftMsg));
+      when Views.View.Switch(const Id: string, const Caption: string, const Checked: boolean, const Change: function(
+        Value: boolean
+      ): TChild):
+        return Views.View.Switch(Id, Caption, Checked, Msg.Map(Change, LiftMsg));
+      when Views.View.Slider(const Id: string, const Minimum: float64, const Maximum: float64, const Value: float64, const Change: function(
+        Value: float64
+      ): TChild):
+        return Views.View.Slider(Id, Minimum, Maximum, Value, Msg.Map(Change, LiftMsg));
+      when Views.View.CheckRow(const Id: string, const Caption: string, const Checked: boolean, const Style: Selection.CheckStyle, const Change: function(
+        Value: boolean
+      ): TChild):
+        return Views.View.CheckRow(Id, Caption, Checked, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.Radio(const Id: string, const Caption: string, const Selected: int32, const Item: int32, const Description: string, const Change: function(
+        Value: int32
+      ): TChild):
+        return Views.View.Radio(Id, Caption, Selected, Item, Description, Msg.Map(Change, LiftMsg));
+      when Views.View.RadioCards(const Id: string, const Items: array of Selection.Choice, const Selected: int32, const Change: function(
+        Value: int32
+      ): TChild):
+        return Views.View.RadioCards(Id, Items, Selected, Msg.Map(Change, LiftMsg));
+      when Views.View.ValueSlider(const Id: string, const Minimum: float64, const Maximum: float64, const Value: float64, const Style: Selection.SliderStyle, const Change: function(
+        Value: float64
+      ): TChild):
+        return Views.View.ValueSlider(Id, Minimum, Maximum, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.RangeSlider(const Id: string, const Caption: string, const Min: float32, const Max: float32, const Value: Selection.Interval, const Change: function(
+        Value: Selection.Interval
+      ): TChild):
+        return Views.View.RangeSlider(Id, Caption, Min, Max, Value, Msg.Map(Change, LiftMsg));
+      when Views.View.Chip(const Id: string, const Caption: string, const Checked: boolean, const Change: function(
+        Value: boolean
+      ): TChild):
+        return Views.View.Chip(Id, Caption, Checked, Msg.Map(Change, LiftMsg));
+      when Views.View.Rating(const Id: string, const Value: int32, const Maximum: int32, const Change: function(
+        Value: int32
+      ): TChild):
+        return Views.View.Rating(Id, Value, Maximum, Msg.Map(Change, LiftMsg));
+      when Views.View.TextInput(const Id: string, const Value: string, const Change: function(
+        Value: string
+      ): TChild):
+        return Views.View.TextInput(Id, Value, Msg.Map(Change, LiftMsg));
+      when Views.View.TextArea(const Id: string, const Value: string, const Change: function(
+        Value: string
+      ): TChild):
+        return Views.View.TextArea(Id, Value, Msg.Map(Change, LiftMsg));
+      when Views.View.SearchInput(const Id: string, const Value: string, const Change: function(
+        Value: string
+      ): TChild):
+        return Views.View.SearchInput(Id, Value, Msg.Map(Change, LiftMsg));
+      when Views.View.Field(const Id: string, const Value: string, const Style: Inputs.FieldStyle, const Change: function(
+        Value: string
+      ): TChild):
+        return Views.View.Field(Id, Value, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.TagInput(const Id: string, const Value: string, const Label: string, const Hint: string, const Capacity: int64, const Change: function(
+        Value: string
+      ): TChild):
+        return Views.View.TagInput(Id, Value, Label, Hint, Capacity, Msg.Map(Change, LiftMsg));
+      when Views.View.CodeInput(const Id: string, const Value: string, const Count: int32, const Success: string, const Change: function(
+        Value: string
+      ): TChild):
+        return Views.View.CodeInput(Id, Value, Count, Success, Msg.Map(Change, LiftMsg));
+      when Views.View.PasswordStrength(const Value: string):
+        return Views.View.PasswordStrength(Value);
+      when Views.View.Select(const Id: string, const Items: array of string, const Selected: int64, const Style: Inputs.SelectStyle, const Change: function(
+        Value: int64
+      ): TChild):
+        return Views.View.Select(Id, Items, Selected, Style, Msg.Map(Change, LiftMsg));
+      when Views.View.DatePicker(const Id: string, const Value: Inputs.Date, const Label: string, const Change: function(
+        Value: Inputs.Date
+      ): TChild):
+        return Views.View.DatePicker(Id, Value, Label, Msg.Map(Change, LiftMsg));
+      when Views.View.NumberInput(const Id: string, const Value: float64, const Minimum: float64, const Maximum: float64, const Label: string, const Change: function(
+        Value: float64
+      ): TChild):
+        return Views.View.NumberInput(Id, Value, Minimum, Maximum, Label, Msg.Map(Change, LiftMsg));
+      when Views.View.ColorPicker(const Id: string, const Value: Inputs.Color, const Change: function(
+        Value: Inputs.Color
+      ): TChild):
+        return Views.View.ColorPicker(Id, Value, Msg.Map(Change, LiftMsg));
+      when Views.View.PillTabs(const Id: string, const Items: array of Nav.Segment, const Selected: int64, const Change: function(
+        Value: int64
+      ): TChild):
+        return Views.View.PillTabs(Id, Items, Selected, Msg.Map(Change, LiftMsg));
+      when Views.View.Breadcrumb(const Items: array of string, const Feedback: boolean, const Change: function(
+        Value: int64
+      ): TChild):
+        return Views.View.Breadcrumb(Items, Feedback, Msg.Map(Change, LiftMsg));
+      when Views.View.Pagination(const Id: string, const Page: int64, const Count: int64, const Change: function(
+        Value: int64
+      ): TChild):
+        return Views.View.Pagination(Id, Page, Count, Msg.Map(Change, LiftMsg));
+      when Views.View.Stepper(const Items: array of string, const Current: int64):
+        return Views.View.Stepper(Items, Current);
+      when Views.View.Tabs(const Id: string, const Labels: array of string, const Selected: int64, const Pick: function(
+        Value: int64
+      ): TChild, const Content: Views.View of TChild):
+        return Views.View.Tabs(Id, Labels, Selected, Msg.Map(Pick, LiftMsg), Translate(Content));
+      when Views.View.Scope(const Id: string, const Item: Views.View of TChild):
+        return Views.View.Scope(Id, Translate(Item));
+      when Views.View.Empty:
+        return Views.View.Empty;
+      when Views.View.Group(const Children: array of Views.View of TChild):
+        return Views.View.Group(Arrays.Map(Children, Translate));
+      when Views.View.Responsive(const Threshold: float32, const Narrow: Views.View of TChild, const Wide: Views.View of TChild):
+        return Views.View.Responsive(Threshold, Translate(Narrow), Translate(Wide));
+      when Views.View.Appearance(const Theme: Nav.Theme, const Accent: Nav.Accent, const Item: Views.View of TChild):
+        return Views.View.Appearance(Theme, Accent, Translate(Item));
+      when Views.View.TitleBar(const Id: string, const Children: array of Views.View of TChild, const Style: Nav.TitleBarStyle):
+        return Views.View.TitleBar(Id, Arrays.Map(Children, Translate), Style);
+      when Views.View.StyledText(const Content: string, const Style: Nav.TextStyle):
+        return Views.View.StyledText(Content, Style);
+      when Views.View.Heading(const Content: string, const Level: int32):
+        return Views.View.Heading(Content, Level);
+      when Views.View.Badge(const Content: string, const Size: Nav.Size):
+        return Views.View.Badge(Content, Size);
+      when Views.View.NavSection(const Title: string):
+        return Views.View.NavSection(Title);
+      when Views.View.NavItem(const Id: string, const Caption: string, const Icon: string, const Highlight: string, const Selected: boolean, const Activate: TChild):
+        return Views.View.NavItem(Id, Caption, Icon, Highlight, Selected, LiftMsg(Activate));
+      when Views.View.IconButton(const Id: string, const Icon: string, const Tooltip: string, const Activate: TChild):
+        return Views.View.IconButton(Id, Icon, Tooltip, LiftMsg(Activate));
+      when Views.View.Segmented(const Id: string, const Items: array of Nav.Segment, const Selected: int64, const Size: Nav.Size, const FullWidth: boolean, const Change: function(
+        Value: int64
+      ): TChild):
+        return Views.View.Segmented(Id, Items, Selected, Size, FullWidth, Msg.Map(Change, LiftMsg));
+      when Views.View.AccentSwatch(const Id: string, const Accent: Nav.Accent, const Selected: boolean, const Activate: TChild):
+        return Views.View.AccentSwatch(Id, Accent, Selected, LiftMsg(Activate));
+      when Views.View.Sheet(const Id: string, const Title: string, const Style: Nav.SheetStyle, const Open: boolean, const Item: Views.View of TChild, const Dismiss: TChild):
+        return Views.View.Sheet(Id, Title, Style, Open, Translate(Item), LiftMsg(Dismiss));
+      when Views.View.CommandPalette(const Id: string, const Open: boolean, const Commands: array of Nav.Command, const Choose: function(
+        Index: int64
+      ): TChild, const Dismiss: TChild):
+        const Pick: function(Index: int64): TParent := Msg.Choice(Choose, LiftMsg);
+        return Views.View.CommandPalette(Id, Open, Commands, Pick, LiftMsg(Dismiss));
+    end case;
+  end function;
+
+begin
+  return if Scope = '' then
+    Translate(Child)
+  else
+    Views.View.Scope(Scope, Translate(Child))
+  end if;
+end function;
+
+end unit;
+

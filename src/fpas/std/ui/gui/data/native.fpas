@@ -1,0 +1,146 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/data.md)
+
+unit Std.Ui.Gui.Data.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI Column layout.
+@C.Layout
+public type Column = record
+  // Native Title field.
+  public Title: cpointer of C.Char;
+  // Native Width field.
+  public Width: Raw.Extent;
+  // Native Align field.
+  public Align: int32 := 3;
+  // Native Sortable field.
+  public Sortable: boolean := false;
+  // Native DescendingFirst field.
+  public DescendingFirst: boolean := false;
+end record;
+
+// CUI Sort layout.
+@C.Layout
+public type Sort = record
+  // Native Column field.
+  public Column: int32;
+  // Native Descending field.
+  public Descending: boolean;
+end record;
+
+// CUI Options layout.
+@C.Layout
+public type Options = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Sort field.
+  public Sort: cpointer of Sort;
+  // Native Height field.
+  public Height: Raw.Extent := Raw.Extent();
+  // Native Striped field.
+  public Striped: boolean := false;
+  // Native Compact field.
+  public Compact: boolean := false;
+  // Native Selectable field.
+  public Selectable: boolean := true;
+  // Native Plain field.
+  public Plain: boolean := false;
+end record;
+
+// CUI TreeOptions layout.
+@C.Layout
+public type TreeOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Icon field.
+  public Icon: option of cpointer of C.Char := None;
+  // Native Leaf field.
+  public Leaf: boolean := false;
+  // Native Selected field.
+  public Selected: boolean := false;
+end record;
+
+// Begin the table for Id with Count Columns and Settings. Return whether to draw rows.
+public function Table(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Columns: cpointer of Column;
+  Count: int32;
+  Settings: cpointer of Options
+): boolean external Cui name 'cui_table_begin_ex';
+
+// Begin a row with Selected state and return whether it was chosen.
+public function Row(Ui: Raw.Context; Selected: boolean): boolean external Cui name 'cui_table_row';
+
+// Begin a component cell on Ui.
+public procedure Cell(Ui: Raw.Context) external Cui name 'cui_table_cell';
+
+// Draw Value in the next cell.
+public procedure CellText(
+  Ui: Raw.Context;
+  Value: cpointer of C.Char
+) external Cui name 'cui_table_cell_text';
+
+// Close the table on Ui.
+public procedure EndTable(Ui: Raw.Context) external Cui name 'cui_table_end';
+
+// Draw Label with Settings. Update Open and return whether to draw children.
+public function Tree(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Open: option of cpointer of boolean;
+  Settings: cpointer of TreeOptions
+): boolean external Cui name 'cui_tree_begin';
+
+// Return whether the last tree node on Ui was clicked.
+public function Clicked(Ui: Raw.Context): boolean external Cui name 'cui_tree_clicked';
+
+// Close the tree branch on Ui.
+public procedure EndTree(Ui: Raw.Context) external Cui name 'cui_tree_end';
+
+// Draw Title and update Open. Return whether to draw the body.
+public function Accordion(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  Open: cpointer of boolean
+): boolean external Cui name 'cui_accordion_begin';
+
+// Close the accordion on Ui.
+public procedure EndAccordion(Ui: Raw.Context) external Cui name 'cui_accordion_end';
+
+// Begin a list with Id and a mutable Order of Count entries.
+public procedure Reorder(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Order: cpointer of int32;
+  Count: int32
+) external Cui name 'cui_reorder_begin';
+
+// Begin the row at Position.
+public procedure Item(Ui: Raw.Context; Position: int32) external Cui name 'cui_reorder_item_begin';
+
+// Close the current list row.
+public procedure EndItem(Ui: Raw.Context) external Cui name 'cui_reorder_item_end';
+
+// Close the list on Ui and return whether the order changed.
+public function EndReorder(Ui: Raw.Context): boolean external Cui name 'cui_reorder_end';
+
+// Compute First and exclusive Last for Id from Count, RowHeight and Height.
+public procedure Virtual(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Count: int32;
+  RowHeight: float32;
+  Height: Raw.Extent;
+  First: cpointer of int32;
+  Last: cpointer of int32
+) external Cui name 'cui_virtual_list_begin';
+
+// Close the virtual list on Ui.
+public procedure EndVirtual(Ui: Raw.Context) external Cui name 'cui_virtual_list_end';
+
+end unit;
+

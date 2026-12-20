@@ -1,0 +1,263 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Symbols.Types;
+
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Numerics.Integer as NumInteger;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Units.Builtins as BuiltinUnits;
+
+// Routine entry and access constraints for a record method.
+public type RecordMethod = record
+  // Concrete function slot or negative template index for a generic method.
+  public RoutineIndex: int64;
+  // Whether the method is called through its type.
+  public StaticCall: boolean;
+  // Whether the method is accessible outside the declaring unit.
+  public Exported: boolean;
+  // Whether the method is reserved for resource cleanup.
+  public IsRelease: boolean := false;
+end record;
+
+// Compiler metadata for a record layout and its members.
+public type RecordInfo = record
+  // Field names in declaration order.
+  public FieldNames: array of string := [];
+  // Field type layouts in declaration order.
+  public FieldTypes: array of int64 := [];
+  // Initializer function indices by field, with -1 for no default.
+  public Defaults: array of int64 := [];
+  // Declaring unit of the record.
+  public UnitName: string := '';
+  // Visibility flags in field order.
+  public PublicFields: array of boolean := [];
+  // Method metadata keyed by member name.
+  public Methods: dict of string to RecordMethod := [:];
+end record;
+
+// Names and payload metadata for an enum or error layout.
+public type EnumInfo = record
+  // Member names in declaration order, indexed by variant tag.
+  public VariantNames: array of string := [];
+  // Integer backing values for fieldless enum members.
+  public Backings: array of int64 := [];
+  // Payload field names for each variant when present.
+  public FieldNames: array of array of string := [];
+end record;
+
+var NamedTypes: dict of string to int64 := [:];
+var Records: dict of int64 to RecordInfo := [:];
+var Enums: dict of int64 to EnumInfo := [:];
+
+// Clear type symbols for a compilation and register standard I/O error variants.
+public procedure Reset();
+begin
+  NamedTypes := [:];
+  Records := [:];
+  Enums := [:];
+  Enums[ImageWire.IoErrorType] := EnumInfo(VariantNames := BuiltinUnits.IoErrorNames);
+  Enums[ImageWire.SocketErrorType] := EnumInfo(VariantNames := ImageWire.SocketErrorNames);
+  Enums[ImageWire.TlsErrorType] := EnumInfo(VariantNames := ImageWire.TlsErrorNames);
+end procedure;
+
+// Return whether Candidate is a primitive signed or unsigned integer type ID.
+public function IsInteger(Candidate: int64): boolean;
+begin
+  return (Candidate >= ImageWire.Int8Type) and (Candidate <= ImageWire.UInt128Type);
+end function;
+
+// Return whether Candidate is a primitive binary float or decimal type ID.
+public function IsFloatOrDecimal(Candidate: int64): boolean;
+begin
+  return (Candidate >= ImageWire.Float16Type) and (Candidate <= ImageWire.DecimalType);
+end function;
+
+// Return whether primitive numeric Candidate supports negative values.
+public function IsSigned(Candidate: int64): boolean;
+begin
+  return NumInteger.IsSignedInteger(Candidate) or IsFloatOrDecimal(Candidate);
+end function;
+
+// Return whether Candidate is the layout of a distinct type.
+public function IsDistinct(Candidate: int64): boolean;
+begin
+  return ImageTypes.TypePart(Candidate, 0) = ImageWire.KindDistinct;
+end function;
+
+// Return whether Candidate is the layout of a subrange type.
+public function IsSubrange(Candidate: int64): boolean;
+begin
+  return ImageTypes.TypePart(Candidate, 0) = ImageWire.KindSubrange;
+end function;
+
+// Associate scoped name Key with the existing type layout Described.
+public procedure RegisterTypeAlias(Key: string; Described: int64);
+begin
+  NamedTypes[Key] := Described;
+end procedure;
+
+// Return the primitive numeric type ID for Name, or None if it is not recognized.
+public function NumericTypeByName(Name: string): option of int64;
+begin
+  case Name of
+    when 'int8':
+      return Some(ImageWire.Int8Type);
+    when 'int16':
+      return Some(ImageWire.Int16Type);
+    when 'int32':
+      return Some(ImageWire.Int32Type);
+    when 'int64':
+      return Some(ImageWire.Int64Type);
+    when 'int128':
+      return Some(ImageWire.Int128Type);
+    when 'uint8':
+      return Some(ImageWire.UInt8Type);
+    when 'uint16':
+      return Some(ImageWire.UInt16Type);
+    when 'uint32':
+      return Some(ImageWire.UInt32Type);
+    when 'uint64':
+      return Some(ImageWire.UInt64Type);
+    when 'uint128':
+      return Some(ImageWire.UInt128Type);
+    when 'float16':
+      return Some(ImageWire.Float16Type);
+    when 'float32':
+      return Some(ImageWire.Float32Type);
+    when 'float64':
+      return Some(ImageWire.Float64Type);
+    when 'float128':
+      return Some(ImageWire.Float128Type);
+    when 'decimal':
+      return Some(ImageWire.DecimalType);
+    else
+      return None;
+  end case;
+end function;
+
+// Return the type layout registered under scoped Key, or None if absent.
+public function LookupNamedType(Key: string): option of int64;
+begin
+  if Key in NamedTypes then
+    return Some(NamedTypes[Key]);
+  end if;
+
+  return None;
+end function;
+
+// Recognize the standard complex layout without treating other records as numeric.
+public function IsComplex(Layout: int64): boolean;
+begin
+  return (ImageTypes.TypePart(
+    Layout,
+    0
+  ) = ImageWire.KindRecord) and (LookupNamedType('Std.Math.Complex.Value') = Some(Layout));
+end function;
+
+// Retrieve the image descriptor reserved for Key before lowering its fields.
+public function ReservedType(Key: string; Position: int64): int64;
+begin
+  case LookupNamedType(Key) of
+    when Some(const Id: int64):
+      return Id;
+    when None:
+      Origin.FailAt(Position, 'Missing descriptor for ' + Key);
+  end case;
+end function;
+
+// Register scoped Key for type layout Described and store its member table Entry.
+public procedure RegisterRecord(Key: string; Described: int64; Entry: RecordInfo);
+begin
+  NamedTypes[Key] := Described;
+  Records[Described] := Entry;
+end procedure;
+
+// Set field initializer slots Defaults and named Methods on record layout Described.
+public procedure SetRecordRoutines(
+  Described: int64;
+  Defaults: array of int64;
+  Methods: dict of string to RecordMethod
+);
+begin
+  Records[Described] := Records[Described] with
+    Defaults := Defaults;
+    Methods := Methods;
+  end with;
+end procedure;
+
+// Return member metadata of registered record layout Described.
+public function RecordOf(Described: int64): RecordInfo;
+begin
+  return Records[Described];
+end function;
+
+// Return the index of checked Member in record layout Described. Report lookup errors at
+// Position.
+public function RecordField(Described: int64; Member: string; Position: int64): int64;
+begin
+  const Entry: RecordInfo := Records[Described];
+  for I: int64 := 0 to Entry.FieldNames.Length() - 1 do
+    if Entry.FieldNames[I] = Member then
+      return I;
+    end if;
+  end for;
+
+  Origin.FailAt(Position, 'Unknown field ' + Member);
+end function;
+
+// Return the routine index for Member in record layout Described. HasReceiver selects instance
+// or static lookup. Report errors at Position.
+public function ResolveRecordMethod(
+  Described: int64;
+  Member: string;
+  Position: int64;
+  HasReceiver: boolean
+): int64;
+begin
+  const Entry: RecordInfo := Records[Described];
+  if not (Member in Entry.Methods) then
+    Origin.FailAt(Position, 'Unknown method ' + Member);
+  end if;
+  const Method: RecordMethod := Entry.Methods[Member];
+  if Method.IsRelease then
+    Origin.FailAt(Position, 'Only scope cleanup can call a release procedure');
+  end if;
+
+  if Method.StaticCall and HasReceiver then
+    Origin.FailAt(Position, 'Call a static method through its record type');
+  elsif not Method.StaticCall and not HasReceiver then
+    Origin.FailAt(Position, 'An instance method needs a record value');
+  end if;
+
+  return Method.RoutineIndex;
+end function;
+
+// Register scoped Key for layout Described with enum metadata Entry.
+public procedure RegisterEnum(Key: string; Described: int64; Entry: EnumInfo);
+begin
+  NamedTypes[Key] := Described;
+  Enums[Described] := Entry;
+end procedure;
+
+// Return the metadata for a registered enum or error layout Described.
+public function EnumOf(Described: int64): EnumInfo;
+begin
+  return Enums[Described];
+end function;
+
+// Return the tag of Member in enum layout Described, with Position used for lookup diagnostics.
+public function EnumVariant(Described: int64; Member: string; Position: int64): int64;
+begin
+  const Members: array of string := Enums[Described].VariantNames;
+  for I: int64 := 0 to Members.Length() - 1 do
+    if Members[I] = Member then
+      return I;
+    end if;
+  end for;
+
+  Origin.FailAt(Position, 'Unknown enum variant ' + Member);
+end function;
+
+end unit;
+

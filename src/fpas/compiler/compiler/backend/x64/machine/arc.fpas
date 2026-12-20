@@ -1,0 +1,446 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-ownership.md#direct-reference-operations)
+
+unit Compiler.Backend.X64.Machine.Arc;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Frames.Reuse as Reuse;
+uses Compiler.Backend.X64.Machine.Counts as Counts;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Ownership;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Report whether the physical slot of Id owns a strong reference in F.
+public function Direct(F: Frame.Layout; Id: int64): boolean;
+begin
+  return (Id >= 0) and (F.Direct.Length() > 0) and F.Direct[Id];
+end function;
+
+// Retire the last reads and moves on the tail jump from block B. Keep their bits intact
+// until the next routine has copied Inputs. No safepoint separates the two frames.
+public procedure Tail(F: Frame.Layout; Inputs: array of int64; B: int64);
+begin
+  if F.Direct.Length() = 0 then
+    return;
+  end if;
+  const Block: Ownership.Block := F.Ownership.Blocks[B];
+  const Site: Ownership.Site := Block.Operations[Block.Operations.Length() - 1];
+  for I: int64 := 0 to Inputs.Length() - 1 do
+    if Direct(F, Inputs[I]) and (Site.Inputs[I] = Ownership.Use.Move) then
+      Frame.LoadValue(F, Encoding.Rax, Inputs[I]);
+      Counts.Drop(F);
+    end if;
+  end for;
+
+  for Id: int64 in Site.Ends do
+    if Direct(F, Id) and (Id in Inputs) then
+      Frame.LoadValue(F, Encoding.Rax, Id);
+      Counts.Drop(F);
+    end if;
+  end for;
+end procedure;
+
+// Acquire the direct parameters and captures in F before entering its first hook.
+public procedure Enter(F: Frame.Layout);
+begin
+  if F.Consumes then
+    return;
+  end if;
+
+  for I: int64 := 0 to F.EntryCount - 1 do
+    if F.Bitmap[I] = cast Layout.FrameDirect as uint8 then
+      if F.Inline then
+        Encoding.FrameOp(F.State, cast $8b as uint64, Encoding.Rax, Frame.FrameOffset(F, I));
+      elsif I < F.Captures then
+        Encoding.IndirectOp(
+          F.State, cast $8b as uint64, Encoding.Rax, Encoding.Arg1,
+          Layout.ObjectFields + cast I as uint64 * Layout.WordSize
+        );
+      else
+        Encoding.IndirectOp(
+          F.State, cast $8b as uint64, Encoding.Rax, Encoding.Arg0,
+          cast (I - F.Captures) as uint64 * Layout.WordSize
+        );
+      end if;
+
+      Counts.Retain(F.State, F.Atomic);
+    end if;
+  end for;
+end procedure;
+
+// A slot, callback, container or handoff outside the counted domain may retain RAX.
+// Clear the precision bit without changing the existing permission to update in place.
+procedure Expose(State: Mem.Address);
+begin
+  const Flag: uint8 := cast Layout.ObjectExclusive as uint8;
+  Code.EmitBytes(State, [$48, $85, $c0, $74, 10, $f6, $40, Flag, 2, $74, 4, $80, $60, Flag, 1]);
+end procedure;
+
+// Keep the return value in RAX protected until its receiver has acquired the result from F.
+public procedure Returned(F: Frame.Layout);
+begin
+  if not F.Consumes then
+    Expose(F.State);
+    Counts.Drop(F);
+  end if;
+end procedure;
+
+function Transfers(F: Frame.Layout; Step: Machine.Instruction): boolean;
+begin
+  return (Step.Kind = Op.Call) and (Step.Aux0 < cast F.Transfers.Length() as uint64)
+    and F.Transfers[cast Step.Aux0 as int64];
+end function;
+
+// Report whether the ordinary constructor Step in Graph hands F one initialized hold.
+public function Constructor(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  Step: Machine.Instruction
+): boolean;
+begin
+  if Step.Kind = Op.AllocArray then
+    const Module: Program.Module := Code.Program();
+    return Types.Managed(Module, Types.Desc(Module, Graph.RegisterTypes[Step.Destination]).First);
+  end if;
+
+  if not (Step.Kind in [Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure])
+    or (Step.Inputs.Length() = 0) or not Direct(F, Step.Destination)
+  then
+    return false;
+  end if;
+  const Prog: Program.Module := Code.Program();
+  const Id: uint64 := Graph.RegisterTypes[Step.Destination];
+  const Kind: uint64 := Types.Kind(Prog, Id);
+  return (Kind <> Types.KindDictionary)
+    and ((Kind <> Types.KindEnum) or (Types.Desc(Prog, Id).First <> cast 0 as uint64))
+    and ((Kind <> Types.KindRecord) or (Types.ReleaseIndex(Prog, Id) = cast 0 as uint64));
+end function;
+
+// Can the new object take all its strong fields from the moves at Site?
+// F excludes worker calls, frame results and ordinary tokens. Graph supplies the types of Step.
+public function Adopts(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  Step: Machine.Instruction;
+  Site: Ownership.Site
+): boolean;
+begin
+  if F.Atomic or (F.ResultSlot >= 0) or (Step.Kind = Op.AllocArray) or not Constructor(
+    F,
+    Graph,
+    Step
+  )
+    or ((F.Objects.Length() > 0) and (F.Objects[Step.Destination] >= 0))
+    or ((F.ReuseSlot >= 0) and (F.ReuseActions[Step.Destination] = Reuse.Take)
+    and not (F.Consumes and (Step.Kind = Op.MakeVariant)))
+  then
+    return false;
+  end if;
+  const Prog: Program.Module := Code.Program();
+  const ResultType: uint64 := Graph.RegisterTypes[Step.Destination];
+  if (Types.Kind(Prog, ResultType) = Types.KindArray)
+    and not Types.Managed(Prog, Types.Desc(Prog, ResultType).First)
+  then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Step.Inputs.Length() - 1 do
+    const Id: int64 := Step.Inputs[I];
+    if Types.Managed(Prog, Graph.RegisterTypes[Id])
+      and (not Direct(F, Id) or (Site.Inputs[I] <> Ownership.Use.Move)
+      or ((F.Objects.Length() > 0) and (F.Objects[Id] >= 0)))
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Mark inputs before Step at block B, instruction Index in Graph can publish them
+// outside the direct slots in F.
+// Read-only operations and direct copies preserve the proof. Only the element escapes
+// when a consuming update mutates an array or a record.
+public procedure Before(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  Step: Machine.Instruction;
+  B: int64;
+  Index: int64
+);
+begin
+  if (F.Direct.Length() = 0) or (Step.Inputs.Length() = 0)
+    or (Step.Kind in [
+    Op.GetField, Op.GetIndex, Op.GetTag, Op.Length, Op.ProvenElementRead,
+    Op.Compare, Op.Share, Op.EnumOrdinal
+  ])
+    or Transfers(F, Step)
+    or ((Step.Kind = Op.CopyValue) and Direct(F, Step.Destination))
+    or ((Step.Kind = Op.GlobalSet) and Counts.CountedGlobal(F.State, Step.Aux0))
+  then
+    return;
+  end if;
+
+  const Site: Ownership.Site := F.Ownership.Blocks[B].Operations[Index];
+  if Step.Kind = Op.InitElement then
+    const Item: int64 := Step.Inputs[2];
+    if Types.Managed(Code.Program(), Graph.RegisterTypes[Item])
+      and (not Direct(F, Item) or (Site.Inputs[2] <> Ownership.Use.Move))
+    then
+      Frame.LoadValue(F, Encoding.Rax, Item);
+      Counts.Retain(F.State, F.Atomic);
+    end if;
+
+    return;
+  end if;
+
+  if Adopts(F, Graph, Step, Site) then
+    return;
+  end if;
+
+  // The direct constructor acquires each field before the source names end.
+  // A frame object or optional caller buffer still has implicit field roots.
+  if (Step.Kind = Op.MakeAggregate) and (F.ResultSlot < 0)
+    and ((F.Objects.Length() = 0) or (F.Objects[Step.Destination] < 0))
+    and Constructor(F, Graph, Step)
+  then
+    return;
+  end if;
+
+  for I: int64 := 0 to Step.Inputs.Length() - 1 do
+    const Id: int64 := Step.Inputs[I];
+    // A surviving caller reference protects the whole managed call. The callee
+    // must expose any copy it keeps in a place, a callback or native storage.
+    if not Direct(F, Id) or ((I = 0) and (Step.Kind in [
+      Op.ReplaceField, Op.ReplaceIndex,
+      Op.Concat
+    ]))
+      or ((Step.Kind = Op.Call)
+      and (F.Ownership.Blocks[B].Operations[Index].Inputs[I] = Ownership.Use.Retain))
+    then
+      continue;
+    end if;
+    const Kind: uint64 := Types.Kind(
+      Code.Program(),
+      Types.Storage(Code.Program(), Graph.RegisterTypes[Id])
+    );
+    if Kind in [
+      Types.KindRecord, Types.KindArray, Types.KindEnum, Types.KindOption,
+      Types.KindResult, Types.KindCallable
+    ]
+    then
+      Frame.LoadValue(F, Encoding.Rax, Id);
+      Expose(F.State);
+    end if;
+  end for;
+end procedure;
+
+procedure Clear(F: Frame.Layout; Id: int64);
+begin
+  Encoding.FrameOp(F.State, cast $c7 as uint64, cast 0 as uint64, Frame.ValueOffset(F, Id));
+  Code.Emit32(F.State, cast 0 as uint64);
+end procedure;
+
+// End the live direct names in Ids. Empty physical slots are safe during a later unwind.
+public procedure Ends(F: Frame.Layout; Ids: array of int64);
+begin
+  for Id: int64 in Ids do
+    if Direct(F, Id) then
+      Frame.LoadValue(F, Encoding.Rax, Id);
+      Counts.Drop(F);
+      Clear(F, Id);
+    end if;
+  end for;
+end procedure;
+
+// Release the transferred holds of Inputs at Site after the receiver has acquired its values.
+// A moved copy transfers its existing hold without an increment or decrement.
+procedure Moves(F: Frame.Layout; Inputs: array of int64; Site: Ownership.Site; Copy: boolean);
+begin
+  for I: int64 := 0 to Inputs.Length() - 1 do
+    const Id: int64 := Inputs[I];
+    if Direct(F, Id) and (Site.Inputs[I] = Ownership.Use.Move) then
+      if not Copy then
+        Frame.LoadValue(F, Encoding.Rax, Id);
+        Counts.Drop(F);
+      end if;
+
+      Clear(F, Id);
+    end if;
+  end for;
+end procedure;
+
+// Transfer the staged arguments of Step in Graph and F at block B, instruction I.
+// Recursive builders receive moves directly. Acquire all extra copies before clearing moves.
+public procedure HandOff(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  Step: Machine.Instruction;
+  B: int64;
+  I: int64
+);
+begin
+  if F.Direct.Length() = 0 then
+    return;
+  end if;
+
+  const Site: Ownership.Site := F.Ownership.Blocks[B].Operations[I];
+  const Forward: boolean := Transfers(F, Step);
+  if Forward then
+    for J: int64 := 0 to Step.Inputs.Length() - 1 do
+      const Id: int64 := Step.Inputs[J];
+      if Types.Managed(Code.Program(), Graph.RegisterTypes[Id])
+        and (not Direct(F, Id) or (Site.Inputs[J] <> Ownership.Use.Move))
+      then
+        Frame.LoadValue(F, Encoding.Rax, Id);
+        Counts.Retain(F.State, F.Atomic);
+      end if;
+    end for;
+  end if;
+
+  Moves(F, Step.Inputs, Site, Forward);
+  if Forward and (F.ReuseSlot >= 0) and (F.ReuseActions[Step.Destination] = Reuse.Split) then
+    // The argument window already protects the children. This helper cannot
+    // allocate, poll or fail before the callee links its parameter slots.
+    const Offset: int64 := Frame.FrameOffset(F, F.ReuseSlot);
+    Encoding.FrameOp(F.State, cast $8b as uint64, Encoding.Arg0, Offset);
+    Encoding.CallImport(F.State, Imports.FpnArcSplit);
+    Encoding.FrameOp(F.State, cast $89 as uint64, Encoding.Rax, Offset);
+  end if;
+end procedure;
+
+// Establish the output of Step in Graph and F before retiring the inputs at block B, instruction I.
+public procedure Finish(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  Step: Machine.Instruction;
+  B: int64;
+  I: int64
+);
+begin
+  if F.Direct.Length() = 0 then
+    return;
+  end if;
+  const Site: Ownership.Site := F.Ownership.Blocks[B].Operations[I];
+  const D: int64 := Step.Destination;
+  const Copy: boolean := (Step.Kind = Op.CopyValue) and Direct(F, D)
+    and Direct(F, Step.Inputs[0]) and (Site.Inputs[0] = Ownership.Use.Move);
+  if Direct(F, D) and not Copy and not Transfers(F, Step) and not Constructor(F, Graph, Step) then
+    Frame.LoadValue(F, Encoding.Rax, D);
+    Counts.Retain(F.State, F.Atomic);
+  end if;
+
+  const Adopt: boolean := (Step.Kind in [Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure])
+    and Adopts(F, Graph, Step, Site);
+  if not (Step.Kind in [Op.Call, Op.CallValue]) then
+    Moves(F, Step.Inputs, Site, Copy or (Step.Kind = Op.InitElement) or Adopt);
+  end if;
+  const Action: int64 := if (F.ReuseSlot >= 0) and (D >= 0) then
+    F.ReuseActions[D]
+  else
+    -1
+  end if;
+  if Action >= 0 then
+    Frame.LoadValue(F, Encoding.Rax, Action);
+    Encoding.FrameOp(F.State, cast $89 as uint64, Encoding.Rax, Frame.FrameOffset(F, F.ReuseSlot));
+    Clear(F, Action);
+    for Id: int64 in Site.Ends do
+      if Id <> Action then
+        Ends(F, [Id]);
+      end if;
+    end for;
+  else
+    if Action = Reuse.Take then
+      const Offset: int64 := Frame.FrameOffset(F, F.ReuseSlot);
+      // A recursive constructor that takes its fields also takes the token.
+      if not Adopt then
+        Encoding.FrameOp(F.State, cast $8b as uint64, Encoding.Rax, Offset);
+        Counts.Drop(F);
+      end if;
+
+      Encoding.FrameOp(F.State, cast $c7 as uint64, cast 0 as uint64, Offset);
+      Code.Emit32(F.State, cast 0 as uint64);
+    end if;
+
+    Ends(F, Site.Ends);
+  end if;
+end procedure;
+
+// Report whether a transfer of Edge at Site needs work even if its moves were coalesced.
+public function HasWork(F: Frame.Layout; Edge: Machine.Edge; Site: Ownership.Site): boolean;
+begin
+  if F.Direct.Length() = 0 then
+    return false;
+  end if;
+
+  for Id: int64 in Site.Ends do
+    if Direct(F, Id) then
+      return true;
+    end if;
+  end for;
+
+  for I: int64 := 0 to Edge.Moves.Length() - 1 do
+    const M: Machine.Move := Edge.Moves[I];
+    if Direct(F, M.Destination) and (not Direct(F, M.Source)
+      or (Site.Inputs[I] = Ownership.Use.Retain))
+    then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Acquire duplicate arguments before the parallel assignment of Edge at Site.
+public procedure BeforeEdge(F: Frame.Layout; Edge: Machine.Edge; Site: Ownership.Site);
+begin
+  if F.Direct.Length() = 0 then
+    return;
+  end if;
+
+  for I: int64 := 0 to Edge.Moves.Length() - 1 do
+    const M: Machine.Move := Edge.Moves[I];
+    if Direct(F, M.Destination) and (not Direct(F, M.Source)
+      or (Site.Inputs[I] = Ownership.Use.Retain))
+    then
+      Frame.LoadValue(F, Encoding.Rax, M.Source);
+      Counts.Retain(F.State, F.Atomic);
+    end if;
+  end for;
+
+  Ends(F, Site.Ends);
+end procedure;
+
+// Remove old records of moved arguments at Site, except locations filled by Edge itself.
+public procedure AfterEdge(F: Frame.Layout; Edge: Machine.Edge; Site: Ownership.Site);
+begin
+  if F.Direct.Length() = 0 then
+    return;
+  end if;
+
+  for I: int64 := 0 to Edge.Moves.Length() - 1 do
+    const Id: int64 := Edge.Moves[I].Source;
+    if Direct(F, Id) and (Site.Inputs[I] = Ownership.Use.Move) then
+      var Used: boolean := false;
+      for M: Machine.Move in Edge.Moves do
+        if Direct(F, M.Destination) and (F.ValueFrame[Id] = F.ValueFrame[M.Destination]) then
+          Used := true;
+          break;
+        end if;
+      end for;
+
+      if not Used then
+        Clear(F, Id);
+      end if;
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

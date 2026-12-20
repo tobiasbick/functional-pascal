@@ -1,0 +1,91 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#output)
+
+unit Compiler.Output.Commands;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Output.BuildEvents as Events;
+uses Compiler.Output.Incremental as Incremental;
+uses Compiler.Project.Build as Build;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Workspace.Store as Workspace;
+
+function PrepareProject(
+  Exe: string;
+  Graph: Workspace.Snapshot;
+  Plan: Build.ProjectPlan;
+  OnBuild: Events.Observer
+): array of Incremental.Plan;
+begin
+  if Plan.Targets.Length() = 0 then
+    const World: Model.WorkspaceSemantics := Analysis.CheckTarget('', Some(Graph));
+    Diagnostics.Reject(Analysis.Problems(World, 0).Problems);
+    return [];
+  end if;
+
+  Inputs.BeginBuildCapture();
+  Workspace.ObserveManifests(Graph);
+  const Seed: Inputs.Snapshot := Inputs.EndCapture();
+  var Artifacts: array of Incremental.Plan := [];
+  for Item: Build.Executable in Plan.Targets do
+    Artifacts := Artifacts + [
+      Incremental.Prepare(
+        Exe, Plan.Root.Path, Item.Entry, Item.Output, Graph.CacheDir,
+        Some(Graph), Seed, OnBuild
+      )
+    ];
+  end for;
+
+  return Artifacts;
+end function;
+
+// Build Context or its selected Member. Override redirects the planned outputs.
+public function Process(
+  Context: string;
+  Member: option of Workspace.Snapshot;
+  Override: option of string;
+  Exe: string;
+  OnBuild: Events.Observer
+): array of Incremental.TargetResult;
+begin
+  Inputs.BeginBuildCapture();
+  const Loaded: Workspace.Snapshot := case Member of
+    when Some(const Selected: Workspace.Snapshot): Selected;
+    when None: Analysis.Open(Context, [:]);
+  end case;
+  if Member is Some(_) then
+    Workspace.ObserveSelection(Loaded);
+  end if;
+  const ManifestInputs: Inputs.Snapshot := Inputs.EndCapture();
+  OnBuild(Events.Kind.CacheSelected, Loaded.CacheDir, 0, 0);
+
+  const Planned: Build.BuildPlan := Build.Plan(Loaded, Override);
+  case Planned.Problem of
+    when Some(const Issue: Diagnostics.Diagnostic):
+      panic(Diagnostics.Report(Issue));
+    when None:
+      null;
+  end case;
+
+  var Artifacts: array of Incremental.Plan := [];
+  const Total: int64 := Planned.Projects.Length();
+  for Index: int64 := 0 to Total - 1 do
+    const Plan: Build.ProjectPlan := Planned.Projects[Index];
+    OnBuild(Events.Kind.ProjectStarted, Plan.Root.Path, Index + 1, Total);
+    const Project: Workspace.Snapshot := Workspace.SelectProject(Loaded, Plan.Root.Path);
+    Artifacts := Artifacts + PrepareProject(Exe, Project, Plan, OnBuild);
+  end for;
+
+  if not Inputs.MatchesAll(ManifestInputs.Files) then
+    panic(Diagnostics.ReportProject(
+      Context,
+      'A manifest changed during the build. Rerun fpas build.'
+    ));
+  end if;
+
+  return Incremental.Publish(Exe, Artifacts, OnBuild);
+end function;
+
+end unit;
+

@@ -1,0 +1,42 @@
+// [Documentation](../../../README.md#selection)
+
+unit Pages.Selection.Update;
+
+uses Std.Ui.Gui.Selection as Controls;
+
+uses Pages.Selection.State as Local;
+
+// Return the new state after one control changes.
+public function Update(S: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := S;
+  case Input of
+    when Local.Message.Summary(const Enabled: boolean):
+      Next.Checks[2] := Enabled;
+    when Local.Message.Check(const Index: int64, const Value: boolean):
+      if (Index >= 0) and (Index < S.Checks.Length()) and (Index <> 2) then
+        Next.Checks[Index] := Value;
+      end if;
+    when Local.Message.Frequency(const Value: int32):
+      Next.Plan := Value;
+    when Local.Message.Location(const Value: int32):
+      Next.Place := Value;
+    when Local.Message.Volume(const Value: float64):
+      Next.Volume := Value;
+    when Local.Message.Brightness(const Value: float64):
+      Next.Brightness := Value;
+    when Local.Message.Price(const Value: Controls.Interval):
+      Next.Price := Value;
+    when Local.Message.Chip(const Index: int64, const Value: boolean):
+      if (Index >= 0) and (Index < S.Chips.Length()) then
+        Next.Chips[Index] := Value;
+      end if;
+    when Local.Message.Rate(const Value: int32):
+      Next.Stars := Value;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

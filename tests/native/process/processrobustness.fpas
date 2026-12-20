@@ -1,0 +1,483 @@
+// [Documentation](../../../docs/pascal/program-structure/native-child-processes.md#verification)
+
+unit Tests.Native.Process.ProcessRobustness;
+
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Pipes as Pipes;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Process.PtyBytes as Raw;
+
+function Build(Directory: string; Fixture: string): string;
+begin
+  Harness.Compile(
+    Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/process/' + Fixture),
+    'fixture.exe'
+  );
+  return Harness.Join(Directory, 'fixture.exe');
+end function;
+
+procedure Capture(
+  Running: Child.Handle;
+  Marker: string;
+  var Output: array of uint8;
+  var ErrorOutput: array of uint8;
+  var Status: option of Child.ExitStatus
+);
+begin
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  var Closed: boolean := false;
+  while Time.MonotonicMilliseconds().Unwrap() - Started < 10000 do
+    case Child.WaitNext(Running, 100).Unwrap() of
+      when Some(Child.Event.Stdout(const Bytes: array of uint8)):
+        Output := Output + Bytes;
+      when Some(Child.Event.Stderr(const Bytes: array of uint8)):
+        ErrorOutput := ErrorOutput + Bytes;
+      when Some(Child.Event.Exited(const Exit: Child.ExitStatus)):
+        Status := Some(Exit);
+      when Some(Child.Event.OutputClosed):
+        Closed := true;
+      when None:
+        null;
+    end case;
+
+    if Closed and (Status <> None) then
+      break;
+    end if;
+
+    if (Marker <> '') and Raw.Contains(Output, Marker.ToUtf8Bytes()) then
+      return;
+    end if;
+  end while;
+
+  if Marker <> '' then
+    Assert.IsTrue(Raw.Contains(Output, Marker.ToUtf8Bytes()));
+  else
+    Assert.IsTrue(Closed and (Status <> None));
+  end if;
+end procedure;
+
+#if target.os = 'windows'
+@Test.Fact
+procedure WindowsCountsQuotedUtf16Arguments();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Build(Work.Directory, 'windows_arguments.fpas');
+  Harness.Run(Work.Directory, 'fixture.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure StopWaitsForSlowWindowsProcessExit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Build(Work.Directory, 'windows_slow_exit.fpas');
+  Harness.Run(Work.Directory, 'fixture.exe', [], 0, '', []);
+end procedure;
+#endif
+#if target.os = 'linux'
+@Test.Theory
+@Test.InlineData('do', 'CLI001', 2)
+@Test.InlineData('check', 'FP3003', 1)
+procedure DiagnosticColorFollowsTheErrorTerminalAndNoColor(
+  Command: string;
+  Code: string;
+  ExitCode: int64
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Demo; begin discard Missing; end; end program;'
+  );
+  const Args: array of string := if Command = 'check' then
+    ['check', 'main.fpas', '--progress', 'off']
+  else
+    [Command]
+  end if;
+  for Enabled: boolean in [true, false] do
+    var Settings: dict of string to string := ['TERM': 'xterm', 'FPAS_OUTPUT': 'text'];
+    if not Enabled then
+      Settings['NO_COLOR'] := '1';
+    end if;
+
+    using const Running: Child.Handle := Child.StartTerminal(
+      Harness.CompilerPath(),
+      Args,
+      Child.StartOptions(
+        WorkingDirectory := Work.Directory,
+        Environment := Settings,
+        UnsetEnvironment := ['NO_COLOR']
+      ),
+      100,
+      24
+    ).Unwrap();
+    var Output: array of uint8 := [];
+    var Errors: array of uint8 := [];
+    var Status: option of Child.ExitStatus := None;
+    Capture(Running, '', var Output, var Errors, var Status);
+    Assert.Equal(Some(Child.ExitStatus.Exited(ExitCode)), Status);
+    Assert.IsTrue(Raw.Contains(Output, Code.ToUtf8Bytes()));
+    Assert.Equal(Enabled, Raw.Contains(Output, #27'[1;31m'.ToUtf8Bytes()));
+  end for;
+end procedure;
+#endif
+procedure InputText(Running: Child.Handle; Text: string);
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  Assert.Equal(cast Bytes.Length() as uint64, Child.WriteStdin(Running, Bytes, 5000).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure TerminalProvidesInteractiveInputAndResize();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ProgramPath: string := Build(Work.Directory, 'interactive_console.fpas');
+  using const Running: Child.Handle := Child.StartTerminal(
+    ProgramPath, [], Child.StartOptions(), 80, 24
+  ).Unwrap();
+  Assert.IsTrue(Child.CloseStdin(Running) is Error(Child.IoError.WrongType));
+
+  var Output: array of uint8 := [];
+  var ErrorOutput: array of uint8 := [];
+  var Status: option of Child.ExitStatus := None;
+  Capture(Running, 'CON_READY', var Output, var ErrorOutput, var Status);
+  InputText(Running, 'aü'#3#27'[A'#13#127);
+#if target.os = 'linux'
+  InputText(Running, #27'[Z'#27'[15~'#27'[<0;5;3M'#27'[<32;6;4M'#27'[<0;5;3m'#27'[<64;5;3M');
+#endif
+  Capture(Running, 'CON_RESIZE', var Output, var ErrorOutput, var Status);
+  Assert.IsTrue(Child.ResizeTerminal(Running, 100, 30).Unwrap());
+  Capture(Running, '', var Output, var ErrorOutput, var Status);
+  Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
+  Assert.IsTrue(Raw.Contains(Output, 'CON_DONE'.ToUtf8Bytes()));
+  Assert.Empty(ErrorOutput);
+end procedure;
+
+@Test.Fact
+procedure FileStreamsSurviveOwnerScopeAndPreserveBytes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ProgramPath: string := Build(Work.Directory, 'standard_input.fpas');
+  const InputPath: string := Harness.Join(Work.Directory, 'input.bin');
+  const OutputPath: string := Harness.Join(Work.Directory, 'output.bin');
+  const ErrorPath: string := Harness.Join(Work.Directory, 'error.bin');
+  const Content: array of uint8 := ('Grüße'#0#10'診断').ToUtf8Bytes();
+  discard File.WriteBytes(InputPath, Content).Unwrap();
+  using const Running: Child.Handle := StartFiles(ProgramPath, InputPath, OutputPath, ErrorPath);
+
+  var Output: array of uint8 := [];
+  var ErrorOutput: array of uint8 := [];
+  var Status: option of Child.ExitStatus := None;
+  Capture(Running, '', var Output, var ErrorOutput, var Status);
+  Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
+  Assert.Empty(Output);
+  Assert.Empty(ErrorOutput);
+  Assert.Equal(Content, File.ReadBytes(OutputPath).Unwrap());
+  Assert.Equal([cast 0 as uint8, cast 255 as uint8], File.ReadBytes(ErrorPath).Unwrap());
+end procedure;
+
+function StartFiles(
+  ProgramPath: string;
+  InputPath: string;
+  OutputPath: string;
+  ErrorPath: string
+): Child.Handle;
+begin
+  using const Input: File.Reader := File.OpenRead(InputPath).Unwrap();
+  using const Output: File.Writer := File.OpenWrite(
+    OutputPath,
+    File.WriteMode.Truncate,
+    File.LinkPolicy.Reject
+  ).Unwrap();
+  using const ErrorOutput: File.Writer := File.OpenWrite(
+    ErrorPath,
+    File.WriteMode.Truncate,
+    File.LinkPolicy.Reject
+  ).Unwrap();
+  return Child.StartWithStreams(
+    ProgramPath,
+    [],
+    Child.StartOptions(),
+    Input,
+    Output,
+    ErrorOutput
+  ).Unwrap();
+end function;
+
+@Test.Fact
+procedure SingleRedirectionKeepsOtherStreamsAndChecksAccess();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ProgramPath: string := Build(Work.Directory, 'standard_input.fpas');
+  const OutputPath: string := Harness.Join(Work.Directory, 'output.bin');
+  using const OutputFile: File.Writer := File.OpenWrite(
+    OutputPath,
+    File.WriteMode.Truncate,
+    File.LinkPolicy.Reject
+  ).Unwrap();
+  begin
+    using const ReadOnly: File.Reader := File.OpenRead(OutputPath).Unwrap();
+    Assert.IsTrue(
+      Child.StartWithStream(ProgramPath, [], Child.StartOptions(), Child.Stream.Stdout, ReadOnly) is
+      Error(Child.IoError.WrongType)
+    );
+  end;
+
+  using const Running: Child.Handle := Child.StartWithStream(
+    ProgramPath, [], Child.StartOptions(InteractiveStdin := true), Child.Stream.Stdout, OutputFile
+  ).Unwrap();
+  Assert.IsTrue(Child.ResizeTerminal(Running, 20, 10) is Error(Child.IoError.WrongType));
+  InputText(Running, 'redirected');
+  Assert.IsTrue(Child.CloseStdin(Running).Unwrap());
+
+  var Output: array of uint8 := [];
+  var ErrorOutput: array of uint8 := [];
+  var Status: option of Child.ExitStatus := None;
+  Capture(Running, '', var Output, var ErrorOutput, var Status);
+  Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
+  Assert.Empty(Output);
+  Assert.Equal([cast 0 as uint8, cast 255 as uint8], ErrorOutput);
+  Assert.Equal('redirected'.ToUtf8Bytes(), File.ReadBytes(OutputPath).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure OutputsCanShareOneOpenFile();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ProgramPath: string := Build(Work.Directory, 'standard_input.fpas');
+  const Path: string := Harness.Join(Work.Directory, 'both.bin');
+  using const Both: File.Writer := File.OpenWrite(
+    Path, File.WriteMode.Truncate, File.LinkPolicy.Reject
+  ).Unwrap();
+  using const Running: Child.Handle := Child.StartWithOutputs(
+    ProgramPath, [], Child.StartOptions(InteractiveStdin := true), Both, Both
+  ).Unwrap();
+  InputText(Running, 'first');
+  Assert.IsTrue(Child.CloseStdin(Running).Unwrap());
+
+  var Output: array of uint8 := [];
+  var ErrorOutput: array of uint8 := [];
+  var Status: option of Child.ExitStatus := None;
+  Capture(Running, '', var Output, var ErrorOutput, var Status);
+  Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
+  Assert.Empty(Output);
+  Assert.Empty(ErrorOutput);
+  Assert.Equal(
+    ('first'.ToUtf8Bytes() + [cast 0 as uint8, cast 255 as uint8]),
+    File.ReadBytes(Path).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+procedure TerminalRejectsInvalidSizesAndStdinSettings();
+begin
+  Assert.IsTrue(
+    Child.StartTerminal('unused', [], Child.StartOptions(), 0, 24) is Error(Child.IoError.Limit)
+  );
+  Assert.IsTrue(
+    Child.StartTerminal('unused', [], Child.StartOptions(), 80, 32768) is Error(Child.IoError.Limit)
+  );
+  Assert.IsTrue(
+    Child.StartTerminal('unused', [], Child.StartOptions(InheritStdin := true), 80, 24) is
+    Error(Child.IoError.WrongType)
+  );
+end procedure;
+
+@Test.Fact
+procedure SignalWaitDeliversTheFirstRequestAndAllowsNormalExit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ProgramPath: string := Build(Work.Directory, 'signal_subscription.fpas');
+  using const Running: Child.Handle := Child.StartTerminal(
+    ProgramPath, ['interrupt'], Child.StartOptions(), 80, 24
+  ).Unwrap();
+
+  var Output: array of uint8 := [];
+  var ErrorOutput: array of uint8 := [];
+  var Status: option of Child.ExitStatus := None;
+  Capture(Running, 'SUB_READY', var Output, var ErrorOutput, var Status);
+  InputText(Running, #3);
+  Capture(Running, '', var Output, var ErrorOutput, var Status);
+  Assert.Equal(Some(Child.ExitStatus.Exited(37)), Status);
+  Assert.IsTrue(Raw.Contains(Output, 'SUB_RECEIVED'.ToUtf8Bytes()));
+  Assert.Empty(ErrorOutput);
+end procedure;
+
+#if target.os = 'linux'
+@Test.Theory
+@Test.InlineData('terminate')
+@Test.InlineData('abandon')
+procedure LinuxSignalIsDeliveredOrRestoresDefaultHandling(Mode: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ProgramPath: string := Build(Work.Directory, 'signal_subscription.fpas');
+  using const Running: Child.Handle := Child.StartWithOptions(
+    ProgramPath, [Mode], Child.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+  var Output: array of uint8 := [];
+  var ErrorOutput: array of uint8 := [];
+  var Status: option of Child.ExitStatus := None;
+  Capture(Running, 'SUB_READY', var Output, var ErrorOutput, var Status);
+  Assert.IsTrue(Child.RequestStop(Running).Unwrap());
+  if Mode = 'abandon' then
+    InputText(Running, 'x');
+  end if;
+
+  Capture(Running, '', var Output, var ErrorOutput, var Status);
+  if Mode = 'abandon' then
+    Assert.Equal(Some(Child.ExitStatus.Signaled(15)), Status);
+  else
+    Assert.Equal(Some(Child.ExitStatus.Exited(37)), Status);
+    Assert.IsTrue(Raw.Contains(ErrorOutput, 'SUB_RECEIVED'.ToUtf8Bytes()));
+  end if;
+end procedure;
+#endif
+@Test.Fact
+procedure CancellingATaskReleasesItsPendingSignalWait();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ProgramPath: string := Build(Work.Directory, 'signal_subscription.fpas');
+  const Output: Child.RunOutput := Child.Run(
+    ProgramPath,
+    ['cancel'],
+    Child.RunLimits(TimeoutMs := 5000)
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Output.Status);
+  Assert.Equal('SUB_CANCELLED'.ToUtf8Bytes(), Output.Stdout);
+  Assert.Empty(Output.Stderr);
+end procedure;
+
+@Test.Fact
+procedure AnonymousPipeConnectsChildrenAndDeliversEof();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ProgramPath: string := Build(Work.Directory, 'standard_input.fpas');
+  using const Pair: Pipes.StreamPipe := Pipes.OpenStream().Unwrap();
+  using const Producer: Child.Handle := Child.StartWithStream(
+    ProgramPath,
+    [],
+    Child.StartOptions(InteractiveStdin := true),
+    Child.Stream.Stdout,
+    Pair.Write
+  ).Unwrap();
+  discard Pipes.CloseStream(Pair.Write).Unwrap();
+  discard Pipes.CloseStream(Pair.Write).Unwrap();
+  using const Consumer: Child.Handle := Child.StartWithStream(
+    ProgramPath,
+    [],
+    Child.StartOptions(),
+    Child.Stream.Stdin,
+    Pair.Read
+  ).Unwrap();
+  discard Pipes.CloseStream(Pair.Read).Unwrap();
+  const Content: string := 'payload'#0'ä';
+  InputText(Producer, Content);
+  discard Child.CloseStdin(Producer).Unwrap();
+  var Output: array of uint8 := [];
+  var Errors: array of uint8 := [];
+  var Status: option of Child.ExitStatus := None;
+  Capture(Producer, '', var Output, var Errors, var Status);
+  Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
+  Assert.Empty(Output);
+  Status := None;
+  Capture(Consumer, '', var Output, var Errors, var Status);
+  Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
+  Assert.Equal(Content.ToUtf8Bytes(), Output);
+  Assert.Equal([cast 0 as uint8, cast 255 as uint8, cast 0 as uint8, cast 255 as uint8], Errors);
+end procedure;
+
+@Test.Fact
+procedure ClosedReaderReturnsAWriteError();
+begin
+  using const Pair: Pipes.StreamPipe := Pipes.OpenStream().Unwrap();
+  discard Pipes.CloseStream(Pair.Read).Unwrap();
+  Assert.IsTrue(File.WriteChunk(Pair.Write, [cast 1 as uint8]) is Error(_));
+end procedure;
+
+@Test.Fact
+procedure PipeEndsHaveIndependentLifetimes();
+begin
+  using const Pair: Pipes.StreamPipe := Pipes.OpenStream().Unwrap();
+  discard File.WriteAll(Pair.Write, 'abc'.ToUtf8Bytes()).Unwrap();
+  discard Pipes.CloseStream(Pair.Write).Unwrap();
+  Assert.IsTrue(File.WriteAll(Pair.Write, 'x'.ToUtf8Bytes()) is Error(Child.IoError.WrongType));
+  Assert.Equal('abc'.ToUtf8Bytes(), File.ReadChunk(Pair.Read, 8).Unwrap());
+  Assert.Empty(File.ReadChunk(Pair.Read, 8).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure DetachedLaunchValidatesOptionsAndReportsSpawnErrors();
+begin
+  Assert.IsTrue(
+    Child.StartDetached(
+      'missing',
+      [],
+      Child.StartOptions(InheritStdin := true)
+    ) is Error(Child.IoError.WrongType)
+  );
+  Assert.IsTrue(
+    Child.StartDetached(
+      'missing',
+      [],
+      Child.StartOptions(InteractiveStdin := true)
+    ) is Error(Child.IoError.WrongType)
+  );
+  Assert.IsTrue(
+    Child.StartDetached(
+      'missing',
+      [],
+      Child.StartOptions(UnsetEnvironment := ['a=b'])
+    ) is Error(Child.IoError.InvalidText)
+  );
+
+  // An inaccessible directory on PATH can turn a failed search into a permission error.
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Assert.IsTrue(
+    Child.StartDetached(
+      Harness.Join(Work.Directory, 'missing.exe'),
+      [],
+      Child.StartOptions()
+    ) is Error(Child.IoError.NotFound)
+  );
+end procedure;
+
+@Test.Fact
+procedure DetachedWorkerSurvivesItsLauncher();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ProgramPath: string := Build(Work.Directory, 'detached.fpas');
+  const Output: Child.RunOutput := Child.Run(
+    ProgramPath,
+    ['launch', Work.Directory],
+    Child.RunLimits(TimeoutMs := 4000)
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Output.Status);
+  Assert.Empty(Output.Stderr);
+#if target.os = 'windows'
+  if Output.Stdout = 'job denied'.ToUtf8Bytes() then
+    return;
+  end if;
+#endif
+  Assert.Empty(Output.Stdout);
+  discard File.WriteText(Harness.Join(Work.Directory, 'go'), 'start').Unwrap();
+  const Path: string := Harness.Join(Work.Directory, 'done');
+  for Attempt: int64 := 1 to 500 do
+    if File.ReadText(Path) is Ok('oktwo words') then
+      return;
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(10)).Unwrap();
+  end for;
+
+  Assert.Equal('oktwo words', File.ReadText(Path).Unwrap());
+end procedure;
+
+end unit;
+

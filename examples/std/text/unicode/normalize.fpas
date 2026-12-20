@@ -1,0 +1,21 @@
+// [Documentation](../../README.md#text)
+
+program UnicodeDemo;
+
+uses Std.Console as Console;
+uses Std.Text.Unicode as Unicode;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  Console.WriteLn(Unicode.Normalize('A'#778, Unicode.Form.NFC));
+  Console.WriteLn(Unicode.CaseFold('Straße'));
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

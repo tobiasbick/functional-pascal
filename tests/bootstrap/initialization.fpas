@@ -1,0 +1,81 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.Initialization;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('const A: int64 := A;', 'A')
+@Test.InlineData('const A: int64 := B; const B: int64 := 42;', 'B')
+@Test.InlineData(
+  'const A: int64 := Read(); const B: int64 := 42;'#10
+  'function Read(): int64; begin return Again(); end function;'#10
+  'function Again(): int64; begin return B; end function;', 'B'
+)
+@Test.InlineData(
+  'const Reader: function(): int64 := Read;'#10
+  'const A: int64 := Reader(); const B: int64 := 42;'#10
+  'function Read(): int64; begin return B; end function;', 'B'
+)
+@Test.InlineData(
+  'const A: int64 := Call(Read); const B: int64 := 42;'#10
+  'function Call(F: function(): int64): int64; begin return F(); end function;'#10
+  'function Read(): int64; begin return B; end function;', 'B'
+)
+@Test.InlineData(
+  'const A: int64 := Read(); const B: int64 := 42;'#10
+  'function Read(): int64; begin parallel const Item: int64 := B; end parallel;'#10
+  'return Item; end function;', 'B'
+)
+@Test.InlineData(
+  'const A: int64 := Change(); var B: int64 := 42;'#10
+  'function Change(): int64; begin B := 1; return 0; end function;', 'B'
+)
+@Test.InlineData(
+  'const A: int64 := Read(var B); var B: int64 := 42;'#10
+  'function Read(var Item: int64): int64; begin return Item; end function;', 'B'
+)
+@Test.InlineData(
+  'const A: int64 := Open(); const B: int64 := 42;'#10
+  'type Handle = record release procedure Close(Self: Handle);'#10
+  'begin discard B; end procedure; end record;'#10
+  'function Open(): int64; begin using const Item: Handle := Handle(); return 0; end function;', 'B'
+)
+procedure RejectsPrematureAccess(Declarations: string; Name: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Declarations + #10'begin null; end; end program;'
+  );
+  const Message: string := 'FP3041: Global initializer A depends on an uninitialized global ' +
+    Name;
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', [Message]);
+end procedure;
+
+@Test.Fact
+procedure DelaysReadsUntilInvocation();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10
+    'const Reader: function(): int64 := Read;'#10
+    'const B: int64 := 42;'#10
+    'const A: int64 := Reader();'#10
+    'const C: int64 := Read();'#10
+    'function Read(): int64; begin return B; end function;'#10
+    'begin if (A <> 42) or (C <> 42) then panic(''Unexpected result''); end if; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'native.exe');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+end procedure;
+
+end unit;
+

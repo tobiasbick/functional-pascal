@@ -1,0 +1,22 @@
+// [Documentation](../../README.md#text)
+
+program ParseDemo;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const Value: int32 := Parse.Int32('7f', Format.Radix.Hexadecimal).Unwrap();
+  Console.WriteLn(Format.Int32(Value, Format.Radix.Decimal));
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

@@ -1,0 +1,469 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#workspace)
+
+unit Compiler.Workspace.Store;
+
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Syntax.Pool as Syntax;
+uses Compiler.Workspace.Files as Files;
+uses Compiler.Workspace.Members as Membership;
+uses Compiler.Workspace.ProjectChecks as Checks;
+uses Compiler.Workspace.ProjectModel as Projects;
+uses Compiler.Workspace.UnitIndex as Units;
+
+// Decode manifest bytes without loading any additional sources.
+public type ManifestReaders = record
+  // Project manifest decoder.
+  public Project: function(Path: string; Bytes: array of uint8): Projects.ProjectSpec;
+  // Workspace manifest decoder.
+  public Workspace: function(Path: string; Bytes: array of uint8): Projects.WorkspaceSpec;
+end record;
+
+// Manifest scope required by the command.
+public type Selection = enum
+  AllProjects;
+  Tests;
+  TestManifests;
+end enum;
+
+// An invocation's manifest graph and lazy syntax store.
+public type Snapshot = record
+  // Path of the source file, project, or workspace that the caller opened.
+  public Context: string := '';
+  // Explicit project roots in command-line or workspace order.
+  public Roots: array of string := [];
+  // Explicitly selected workspace member, or empty for the full input scope.
+  public SelectedRoot: string := '';
+  // Base for recursive imports when a standalone source was selected.
+  public SourceDirectory: string := '';
+  // Source entry of the runtime to include in a native build.
+  public RuntimeSource: string := '';
+  // True when the root is a source file without a project manifest.
+  public Standalone: boolean := false;
+  // Manifest traversal in root and reference discovery order.
+  public Projects: array of Projects.ProjectSpec := [];
+  // SDK manifest traversal when an SDK root was requested.
+  public StandardProjects: array of Projects.ProjectSpec := [];
+  // Projects that export units directly from the SDK workspace.
+  public StandardRoots: array of string := [];
+  // SDK workspace manifest, when an SDK root was requested.
+  public StandardManifest: string := '';
+  // Configured cache directory of the invoked manifest, or empty for a standalone source.
+  public CacheDir: string := '';
+  // Files, directive results, and parsed syntax that the invocation has accessed.
+  public Sources: Files.Cache := Files.Cache();
+end record;
+
+function CanonicalPaths(Declared: array of string; Seen: dict of string to string): array of string;
+begin
+  var Selected: array of string := [];
+  for Path: string in Declared do
+    const Canonical: string := Seen[Identity.Key(Path)];
+    if not (Canonical in Selected) then
+      Selected := Selected + [Canonical];
+    end if;
+  end for;
+
+  return Selected;
+end function;
+
+function ReadProject(
+  Path: string;
+  Readers: ManifestReaders;
+  var Sources: Files.Cache;
+  Capture: boolean
+): Projects.ProjectSpec;
+begin
+  case Files.Bytes(var Sources, Path, Capture) of
+    when Some(const Raw: array of uint8):
+      const Decode: function(
+        Path: string;
+        Bytes: array of uint8
+      ): Projects.ProjectSpec := Readers.Project;
+      return Decode(Path, Raw);
+    when None:
+      panic(Diagnostics.ReportProject(Path, 'Cannot read project file ' + Path));
+  end case;
+end function;
+
+function Expand(
+  Project: Projects.ProjectSpec;
+  var Sources: Files.Cache;
+  Capture: boolean
+): Projects.ProjectSpec;
+begin
+  var Contents: array of option of array of uint8 := [];
+  for Path: string in Membership.ListingPaths(Project) do
+    Contents := Contents + [Files.Bytes(var Sources, Path, Capture)];
+  end for;
+
+  return Membership.Resolve(Project, Contents);
+end function;
+
+function Discover(
+  var Roots: array of string;
+  Readers: ManifestReaders;
+  var Sources: Files.Cache;
+  Capture: boolean;
+  OnlyTests: boolean;
+  FollowReferences: boolean
+): array of Projects.ProjectSpec;
+begin
+  var Pending: array of string := Roots;
+  var Known: dict of string to Projects.ProjectSpec := [:];
+  if OnlyTests then
+    Pending := [];
+    for Path: string in Roots do
+      const Key: string := Identity.Key(Path);
+      if Key in Known then
+        continue;
+      end if;
+      const Spec: Projects.ProjectSpec := ReadProject(Path, Readers, var Sources, Capture);
+      Known[Key] := Spec;
+      if Spec.Kind = Projects.ProjectKind.Tests then
+        Pending := Pending + [Path];
+      end if;
+    end for;
+
+    Roots := Pending;
+  end if;
+  var Seen: dict of string to string := [:];
+  var Found: array of Projects.ProjectSpec := [];
+  var Slot: int64 := 0;
+  while Slot < Pending.Length() do
+    const Path: string := Pending[Slot];
+    Slot := Slot + 1;
+    const Key: string := Identity.Key(Path);
+    if Key in Seen then
+      continue;
+    end if;
+    const Project: Projects.ProjectSpec := if Key in Known then
+      Known[Key]
+    else
+      ReadProject(Path, Readers, var Sources, Capture)
+    end if;
+    Seen[Key] := Project.Path;
+    if FollowReferences then
+      Pending := Pending + Project.References;
+    end if;
+
+    Found := Found + [Expand(Project, var Sources, Capture)];
+  end while;
+
+  Roots := CanonicalPaths(Roots, Seen);
+  if FollowReferences then
+    for Index: int64 := 0 to Found.Length() - 1 do
+      Found[Index].References := CanonicalPaths(Found[Index].References, Seen);
+    end for;
+  end if;
+
+  return Found;
+end function;
+
+// Open the project graph from known root manifests and captured input bytes.
+// StandardRoot is empty when the caller only needs project sources. Mode selects the workspace roots
+// and whether to load references. A direct project is always retained for command validation.
+public function Load(
+  Roots: array of string;
+  StandardRoot: string;
+  Captured: dict of string to array of uint8;
+  Readers: ManifestReaders;
+  Mode: Selection;
+  FromWorkspace: boolean
+): Snapshot;
+begin
+  var Sources: Files.Cache := Files.FromSnapshot(Captured);
+  var LocalRoots: array of string := Roots;
+  const FollowReferences: boolean := Mode <> Selection.TestManifests;
+  const Local: array of Projects.ProjectSpec := Discover(
+    var LocalRoots, Readers, var Sources, true,
+    FromWorkspace and (Mode <> Selection.AllProjects), FollowReferences
+  );
+  var StandardRoots: array of string := [];
+  var StandardProjects: array of Projects.ProjectSpec := [];
+  var StandardManifest: string := '';
+  if (StandardRoot <> '') and FollowReferences and ((Mode = Selection.AllProjects)
+    or (LocalRoots.Length() > 0))
+  then
+    StandardManifest := Paths.Join(StandardRoot, 'std.workspace', Paths.NativeStyle());
+    const Capture: boolean := Inputs.CapturesBuild();
+    case Files.Bytes(var Sources, StandardManifest, Capture) of
+      when Some(const CapturedStd: array of uint8):
+        const DecodeWorkspace: function(
+          Path: string;
+          Bytes: array of uint8
+        ): Projects.WorkspaceSpec := Readers.Workspace;
+        const Standard: Projects.WorkspaceSpec := DecodeWorkspace(StandardManifest, CapturedStd);
+        StandardRoots := Standard.Projects;
+        StandardProjects := Discover(var StandardRoots, Readers, var Sources, Capture, false, true);
+      when None:
+        null;
+    end case;
+  end if;
+
+  return Snapshot(
+    Roots := LocalRoots, Projects := Local, StandardRoots := StandardRoots,
+    StandardProjects := StandardProjects, StandardManifest := StandardManifest, Sources := Sources
+  );
+end function;
+
+function FindMember(
+  Context: string;
+  Members: array of string;
+  Name: string;
+  Readers: ManifestReaders;
+  Mode: Selection;
+  var Sources: Files.Cache
+): result of (string, string);
+begin
+  var Match: option of Projects.ProjectSpec := None;
+  for Path: string in Members do
+    const Spec: Projects.ProjectSpec := ReadProject(Path, Readers, var Sources, true);
+    if Spec.Name <> Name then
+      continue;
+    end if;
+
+    if Match is Some(_) then
+      return Error(
+        'Project name "' + Name + '" is ambiguous in ' + Context + '. Use a project file path.'
+      );
+    end if;
+
+    Match := Some(Spec);
+  end for;
+
+  case Match of
+    when Some(const Spec: Projects.ProjectSpec):
+      if (Mode <> Selection.AllProjects) and (Spec.Kind <> Projects.ProjectKind.Tests) then
+        return Error('Workspace project "' + Name + '" is not a test project.');
+      end if;
+
+      return Ok(Spec.Path);
+    when None:
+      return Error(
+        'No workspace project named "' + Name + '" in ' + Context + '. Use its manifest name.'
+      );
+  end case;
+end function;
+
+function OpenContext(
+  Context: string;
+  StandardRoot: string;
+  Readers: ManifestReaders;
+  Captured: dict of string to array of uint8;
+  Mode: Selection;
+  Name: string
+): result of (Snapshot, string);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Extension: string := Paths.Extension(Context, Style);
+  if (Name <> '') and (Extension <> '.workspace') then
+    return Error('A project name requires a .workspace input.');
+  end if;
+
+  if Extension = '.fpasproj' then
+    var Direct: Snapshot := Load([Context], StandardRoot, Captured, Readers, Mode, false);
+    Direct.CacheDir := Direct.Projects[0].CacheDir;
+    Direct.Context := Context;
+    return Ok(Direct);
+  end if;
+
+  if Extension <> '.workspace' then
+    var Direct: Snapshot := Load([], StandardRoot, Captured, Readers, Mode, false);
+    const Folder: string := Paths.Parent(Context, Style);
+    Direct.Standalone := true;
+    Direct.Context := Context;
+    Direct.SourceDirectory := Folder;
+    Direct.Roots := [Context];
+    Direct.Projects := [
+      Projects.ProjectSpec(
+        Path := Context, Directory := Folder, Name := Paths.Stem(Context, Style),
+        Kind := Projects.ProjectKind.ProgramProject, Entry := Context
+      )
+    ];
+    return Ok(Direct);
+  end if;
+  var ManifestFiles: Files.Cache := Files.FromSnapshot(Captured);
+  case Files.Bytes(var ManifestFiles, Context, true) of
+    when Some(const Raw: array of uint8):
+      const DecodeWorkspace: function(
+        Path: string;
+        Bytes: array of uint8
+      ): Projects.WorkspaceSpec := Readers.Workspace;
+      const Workspace: Projects.WorkspaceSpec := DecodeWorkspace(Context, Raw);
+      const Selected: string := if Name = '' then
+        ''
+      else
+        try FindMember(Context, Workspace.Projects, Name, Readers, Mode, var ManifestFiles)
+      end if;
+      var Loaded: Snapshot := Load(
+        if Selected = '' then
+          Workspace.Projects
+        else
+          [Selected]
+        end if,
+        StandardRoot,
+        Files.Observed(ManifestFiles),
+        Readers,
+        Mode,
+        true
+      );
+      Loaded.CacheDir := Workspace.CacheDir;
+      Loaded.Context := Context;
+      Loaded.SelectedRoot := Selected;
+      return Ok(Loaded);
+    when None:
+      panic(Diagnostics.ReportProject(Context, 'Cannot read workspace file ' + Context));
+  end case;
+end function;
+
+// Open the context with a captured or edited input snapshot, reading additional files as needed.
+public function OpenOverlay(
+  Context: string;
+  StandardRoot: string;
+  Readers: ManifestReaders;
+  Captured: dict of string to array of uint8;
+  Mode: Selection
+): Snapshot;
+begin
+  return OpenContext(Context, StandardRoot, Readers, Captured, Mode, '').Unwrap();
+end function;
+
+// Open the workspace member named Name and its references using Mode. Retain the workspace cache.
+// Return a selection error for an unknown or ambiguous name or an incompatible project kind.
+public function OpenSelected(
+  Context: string;
+  StandardRoot: string;
+  Readers: ManifestReaders;
+  Mode: Selection;
+  Name: string
+): result of (Snapshot, string);
+requires Name <> '';
+begin
+  return OpenContext(Context, StandardRoot, Readers, [:], Mode, Name);
+end function;
+
+// Capture the workspace and every member manifest read to resolve the selected name.
+public procedure ObserveSelection(State: Snapshot);
+begin
+  var Sources: Files.Cache := State.Sources;
+  discard Files.Bytes(var Sources, State.Context, true);
+  const Observed: dict of string to array of uint8 := Files.Observed(Sources);
+  for Path: string in Observed do
+    Inputs.Observe(Path, Observed[Path]);
+  end for;
+end procedure;
+
+// Open a standalone source, project manifest, or workspace with its references and optional SDK.
+public function Open(Context: string; StandardRoot: string; Readers: ManifestReaders): Snapshot;
+begin
+  return OpenOverlay(Context, StandardRoot, Readers, [:], Selection.AllProjects);
+end function;
+
+// Return the selected project roots in invocation order.
+public function RootProjects(State: Snapshot): array of Projects.ProjectSpec;
+begin
+  var Roots: array of Projects.ProjectSpec := [];
+  for Spec: Projects.ProjectSpec in State.Projects do
+    if Spec.Path in State.Roots then
+      Roots := Roots + [Spec];
+    end if;
+  end for;
+
+  return Roots;
+end function;
+
+// Select Root and its reachable projects from an already loaded graph.
+public function SelectProject(State: Snapshot; Root: string): Snapshot;
+requires Root in State.Roots;
+begin
+  if State.Roots.Length() = 1 then
+    return State;
+  end if;
+  var Specs: dict of string to Projects.ProjectSpec := [:];
+  for Spec: Projects.ProjectSpec in State.Projects do
+    Specs[Spec.Path] := Spec;
+  end for;
+  var Pending: array of string := [Root];
+  var Seen: dict of string to boolean := [Root: true];
+  var Selected: array of Projects.ProjectSpec := [];
+  var Index: int64 := 0;
+  while Index < Pending.Length() do
+    const Spec: Projects.ProjectSpec := Specs[Pending[Index]];
+    Index := Index + 1;
+    Selected := Selected + [Spec];
+    for Reference: string in Spec.References do
+      if Reference in Seen then
+        continue;
+      end if;
+
+      Seen[Reference] := true;
+      Pending := Pending + [Reference];
+    end for;
+  end while;
+
+  return State with
+    Roots := [Root];
+    Projects := Selected;
+  end with;
+end function;
+
+// Add the selected project and SDK manifests and their source listings to an active build capture using the loaded bytes.
+public procedure ObserveManifests(State: Snapshot);
+begin
+  var Sources: Files.Cache := State.Sources;
+  if State.StandardManifest <> '' then
+    discard Files.Bytes(var Sources, State.StandardManifest, true);
+  end if;
+
+  for Spec: Projects.ProjectSpec in State.Projects + State.StandardProjects do
+    discard Files.Bytes(var Sources, Spec.Path, true);
+    for Listing: string in Membership.ListingPaths(Spec) do
+      discard Files.Bytes(var Sources, Listing, true);
+    end for;
+  end for;
+end procedure;
+
+// Report whether the source at Path declares a program.
+public function IsProgram(var State: Snapshot; Path: string): boolean;
+begin
+  var Sources: Files.Cache := State.Sources;
+  const Found: option of Files.Entry := Files.Header(var Sources, Path, true);
+  State.Sources := Sources;
+  return Files.IsProgram(Found);
+end function;
+
+// Return the syntax at Path. The result is shared among all project owners in State.
+public function Parse(var State: Snapshot; Path: string): option of Syntax.SyntaxFile;
+begin
+  var Sources: Files.Cache := State.Sources;
+  const Parsed: option of Syntax.SyntaxFile := Files.Syntax(var Sources, Path, true);
+  State.Sources := Sources;
+  return Parsed;
+end function;
+
+// Resolve SDK unit headings and validate their manifests within State.
+public function StandardIndex(var State: Snapshot): Units.Index;
+begin
+  var Sources: Files.Cache := State.Sources;
+  var Catalog: Units.Index := Units.Read(
+    var Sources,
+    State.StandardProjects,
+    Inputs.CapturesBuild()
+  );
+  State.Sources := Sources;
+  Catalog.Problems := Checks.Validate(State.StandardRoots, State.StandardProjects, Catalog, true);
+  return Catalog;
+end function;
+
+// Return whether a unit declared by Owner belongs to the public SDK.
+public function StandardExport(State: Snapshot; Owner: string; InternalOnly: boolean): boolean;
+begin
+  return not InternalOnly and (Owner in State.StandardRoots);
+end function;
+
+end unit;
+

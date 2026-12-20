@@ -1,0 +1,89 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Toolchain.Elf;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Native as Bytes;
+uses Std.Text.Utf8 as Utf8;
+
+function Word(Data: array of uint8; Offset: int64; Width: int64): int64;
+begin
+  var Value: int64 := 0;
+  for I: int64 := 0 to Width - 1 do
+    Value := Value * 256 + cast Data[Offset + Width - 1 - I] as int64;
+  end for;
+
+  return Value;
+end function;
+
+// Read the DT_NEEDED names in loader order from the ELF64 little-endian executable at Path.
+public function Dependencies(Path: string): array of string;
+begin
+  const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal([cast 127 as uint8, 69, 76, 70, 2, 1], Bytes.SliceBytes(Data, 0, 6));
+  const Headers: int64 := Word(Data, 32, 8);
+  const EntrySize: int64 := Word(Data, 54, 2);
+  const Count: int64 := Word(Data, 56, 2);
+  var DynamicStart: int64 := -1;
+  var DynamicSize: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    const Header: int64 := Headers + I * EntrySize;
+    if Word(Data, Header, 4) = 2 then
+      DynamicStart := Word(Data, Header + 8, 8);
+      DynamicSize := Word(Data, Header + 32, 8);
+    end if;
+  end for;
+
+  Assert.InRange(DynamicStart, 0, Data.Length() - DynamicSize);
+
+  var Needed: array of int64 := [];
+  var StringsAddress: int64 := -1;
+  for I: int64 := 0 to DynamicSize div 16 - 1 do
+    const Entry: int64 := DynamicStart + I * 16;
+    const Tag: int64 := Word(Data, Entry, 8);
+    if Tag = 0 then
+      break;
+    end if;
+
+    if Tag = 1 then
+      Needed := Needed + [Word(Data, Entry + 8, 8)];
+    end if;
+
+    if Tag = 5 then
+      StringsAddress := Word(Data, Entry + 8, 8);
+    end if;
+  end for;
+
+  var StringsOffset: int64 := -1;
+  for I: int64 := 0 to Count - 1 do
+    const Header: int64 := Headers + I * EntrySize;
+    if Word(Data, Header, 4) = 1 then
+      const Address: int64 := Word(Data, Header + 16, 8);
+      const Relative: int64 := StringsAddress - Address;
+      if (Relative >= 0) and (Relative < Word(Data, Header + 32, 8)) then
+        StringsOffset := Word(Data, Header + 8, 8) + Relative;
+        break;
+      end if;
+    end if;
+  end for;
+
+  Assert.InRange(StringsOffset, 0, Data.Length() - 1);
+
+  var Names: array of string := [];
+  for Offset: int64 in Needed do
+    const Start: int64 := StringsOffset + Offset;
+    var Past: int64 := Start;
+    while (Past < Data.Length()) and (Data[Past] <> 0) do
+      Past := Past + 1;
+    end while;
+
+    Assert.InRange(Past, Start, Data.Length() - 1);
+    Names := Names + [Utf8.Decode(Bytes.SliceBytes(Data, Start, Past - Start)).Unwrap()];
+  end for;
+
+  return Names;
+end function;
+
+end unit;
+

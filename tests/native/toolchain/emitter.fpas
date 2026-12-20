@@ -1,0 +1,63 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#byte-buffers)
+
+unit Tests.Native.Toolchain.Emitter;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure EmitterChecksBufferLimitsAndSsaModule();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const CompilerUnits: string := Harness.Join(Harness.Repository(), 'src/fpas/compiler');
+  discard Dir.Create(Harness.Join(Work.Directory, 'compiler')).Unwrap();
+  for Topic: string in ['compiler/source', 'compiler/backend', 'compiler/ssa'] do
+    discard Dir.CopyTree(
+      Harness.Join(CompilerUnits, Topic), Harness.Join(Work.Directory, Topic)
+    ).Unwrap();
+  end for;
+
+  discard File.Copy(
+    Harness.Join(Harness.Repository(), 'tests/native/toolchain/emitter_probe.fpas'),
+    Harness.Join(Work.Directory, 'ir-probe.fpas')
+  ).Unwrap();
+  Harness.Compile(Work.Directory, 'ir-probe.fpas', 'probe.exe');
+  Harness.Run(Work.Directory, 'probe.exe', [], 0, '', []);
+  Harness.Run(
+    Work.Directory, 'probe.exe', ['known', 'rejected.exe'],
+    1, '', ['missing runtime ABI entry fpn_start']
+  );
+  Harness.Run(
+    Work.Directory, 'probe.exe', ['unknown', 'rejected.exe'],
+    1, '', ['invalid runtime service operation']
+  );
+  Harness.Run(
+    Work.Directory, 'probe.exe', ['valid', 'rejected.exe'],
+    1, '', ['missing runtime ABI entry fpn_start']
+  );
+  Harness.Run(
+    Work.Directory,
+    'probe.exe',
+    ['bad-entry', 'rejected.exe'],
+    1,
+    '',
+    ['invalid entry routine']
+  );
+  Harness.Run(
+    Work.Directory,
+    'probe.exe',
+    ['empty-body', 'rejected.exe'],
+    1,
+    '',
+    ['empty routine body']
+  );
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'rejected.exe')).Unwrap());
+end procedure;
+
+end unit;
+

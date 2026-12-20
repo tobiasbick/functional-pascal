@@ -1,0 +1,322 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-mailboxes)
+
+unit Native.Runtime.Tasks.Mailboxes;
+
+uses Native.Runtime.Frames.Roots as Roots;
+uses Native.Runtime.Heap.Cycles as Cycles;
+uses Native.Runtime.Host.Adapter as Adapter;
+uses Native.Runtime.Host.Platform as Platform;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Process as Process;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Tasks.Wakeup as Wakeup;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// A mailbox is a reference array. Field 0 holds a raw array of four words: the ring head, the
+// value count, the capacity, and the closed flag. Fields 1 and 2 hold the replies for a timeout
+// and for a closed mailbox. The ring of queued values starts at field 3.
+
+// Admission codes reported to Std.Execution.Mailboxes: 0 accepted, 1 full, 2 closed.
+
+@Rt.Routine
+procedure Fail(Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+@Rt.Routine
+function Counters(Box: Mem.Address): Mem.Address;
+begin
+  return Mem.AddressFromBits(Objects.ReadField(Box, cast 0 as uint64));
+end function;
+
+@Rt.Routine
+function Word(Box: Mem.Address; Index: uint64): uint64;
+begin
+  return Mem.LoadU64(Objects.Fields(Counters(Box)), Index * Layout.WordSize);
+end function;
+
+@Rt.Routine
+procedure SetWord(Box: Mem.Address; Index: uint64; Value: uint64);
+begin
+  Mem.StoreU64(Objects.Fields(Counters(Box)), Index * Layout.WordSize, Value);
+end procedure;
+
+@Rt.Routine
+function Closed(Box: Mem.Address): boolean;
+begin
+  return Word(Box, cast 3 as uint64) <> cast 0 as uint64;
+end function;
+
+// Return a mailbox for Capacity values. Replies holds the timeout reply and the closed reply.
+@Rt.Routine
+public function Open(Capacity: uint64; Replies: uint64): uint64;
+begin
+  if (Capacity = cast 0 as uint64) or (Capacity > cast $7fffffff as uint64) then
+    Fail(Mem.Text('Mailbox capacity must be from 1 to 2147483647'));
+  end if;
+  const Fields: uint64 := Capacity + cast 3 as uint64;
+  const Frame: Mem.Address := Mem.Stack(104);
+  const Slot: Mem.Address := Mem.Stack(8);
+  const Box: Mem.Address := Objects.Allocate(
+    Layout.KindReferenceArray,
+    Fields,
+    Fields * Layout.WordSize
+  );
+  Mem.Zero(Objects.Fields(Box), Fields * Layout.WordSize);
+  Mem.StoreAddress(Slot, cast 0 as uint64, Box);
+  Roots.Push(Frame, Slot);
+
+  const Words: Mem.Address := Objects.Allocate(
+    Layout.KindArray,
+    cast 4 as uint64,
+    cast 4 as uint64 * Layout.WordSize
+  );
+  Mem.Zero(Objects.Fields(Words), cast 4 as uint64 * Layout.WordSize);
+  Mem.StoreU64(Objects.Fields(Words), cast 2 as uint64 * Layout.WordSize, Capacity);
+  const Sentinels: Mem.Address := Mem.AddressFromBits(Replies);
+  Objects.WriteField(Box, cast 0 as uint64, Mem.AddressBits(Words));
+  Objects.WriteField(Box, cast 1 as uint64, Objects.ReadField(Sentinels, cast 0 as uint64));
+  Objects.WriteField(Box, cast 2 as uint64, Objects.ReadField(Sentinels, cast 1 as uint64));
+  Roots.Pop(Frame);
+  return Mem.AddressBits(Box);
+end function;
+
+@Rt.Routine
+procedure Enqueue(
+  Heap: Mem.Address;
+  Box: Mem.Address;
+  Value: uint64;
+  Count: uint64;
+  Capacity: uint64
+);
+begin
+  const Tail: uint64 := (Word(Box, cast 0 as uint64) + Count) mod Capacity;
+  Objects.WriteField(Box, cast 3 as uint64 + Tail, Value);
+  SetWord(Box, cast 1 as uint64, Count + cast 1 as uint64);
+  if Count = cast 0 as uint64 then
+    Cycles.Register(Heap, Box);
+  end if;
+end procedure;
+
+@Rt.Routine
+function Dequeue(Box: Mem.Address; Count: uint64; Capacity: uint64): uint64;
+begin
+  const Head: uint64 := Word(Box, cast 0 as uint64);
+  const Value: uint64 := Objects.ReadField(Box, cast 3 as uint64 + Head);
+  Objects.WriteField(Box, cast 3 as uint64 + Head, cast 0 as uint64);
+  SetWord(Box, cast 0 as uint64, (Head + cast 1 as uint64) mod Capacity);
+  SetWord(Box, cast 1 as uint64, Count - cast 1 as uint64);
+  if Count = cast 1 as uint64 then
+    Cycles.Remove(Box);
+  end if;
+
+  return Value;
+end function;
+
+// Try a send (7), offer (8), or receive (9) on mailbox Boxed in Heap. Value is the
+// message or the receive timeout. On success write the admission code or reply to Output.
+// Return false before any change if the caller needs the scheduler's exclusive path.
+@Rt.Routine
+public function TryTransfer(
+  Heap: Mem.Address;
+  Operation: uint64;
+  Boxed: uint64;
+  Value: uint64;
+  Output: Mem.Address
+): boolean;
+begin
+  while true do
+    const Lock: Mem.Address := Threads.LockFields();
+    if Lock = Mem.NullAddress then
+      return false;
+    end if;
+
+    // A published ring needs its old references saved before the first write.
+    // Never call the field barrier recursively while holding the scheduler lock.
+    const Box: Mem.Address := Mem.AddressFromBits(Boxed);
+    if Mem.LoadU8(Box, Layout.ObjectState) <> cast 2 as uint8 then
+      Threads.UnlockFields(Lock);
+      return false;
+    end if;
+
+    const Count: uint64 := Word(Box, cast 1 as uint64);
+    const Capacity: uint64 := Word(Box, cast 2 as uint64);
+    var Changed: boolean := false;
+    var Done: boolean := true;
+    if Operation = cast 9 as uint64 then
+      if Count <> cast 0 as uint64 then
+        Mem.StoreU64(Output, cast 0 as uint64, Dequeue(Box, Count, Capacity));
+        Changed := true;
+      elsif Closed(Box) then
+        Mem.StoreU64(Output, cast 0 as uint64, Objects.ReadField(Box, cast 2 as uint64));
+      elsif Value = cast 0 as uint64 then
+        Mem.StoreU64(Output, cast 0 as uint64, Objects.ReadField(Box, cast 1 as uint64));
+      else
+        Done := false;
+      end if;
+    elsif Closed(Box) then
+      Mem.StoreU64(Output, cast 0 as uint64, cast 2 as uint64);
+    elsif Count < Capacity then
+      Enqueue(Heap, Box, Value, Count, Capacity);
+      Mem.StoreU64(Output, cast 0 as uint64, cast 0 as uint64);
+      Changed := true;
+    elsif Operation = cast 8 as uint64 then
+      Mem.StoreU64(Output, cast 0 as uint64, cast 1 as uint64);
+    else
+      const Seen: uint64 := ExecutionState.Progress();
+      Threads.UnlockFields(Lock);
+      if not ExecutionState.WaitToSend(Seen) then
+        return false;
+      end if;
+
+      continue;
+    end if;
+
+    if Changed then
+      ExecutionState.RecordProgress();
+    end if;
+
+    Threads.UnlockFields(Lock);
+    if Changed then
+      Wakeup.Notify();
+    end if;
+
+    return Done;
+  end while;
+
+  return false;
+end function;
+
+// Add Value to Box. Wait for space when Waiting is true. Return the admission code.
+// Cancellation of the waiting task unwinds it.
+@Rt.Routine
+public function Send(Heap: Mem.Address; Boxed: uint64; Value: uint64; Waiting: boolean): uint64;
+begin
+  const Box: Mem.Address := Mem.AddressFromBits(Boxed);
+  const Capacity: uint64 := Word(Box, cast 2 as uint64);
+  while true do
+    if Closed(Box) then
+      return cast 2 as uint64;
+    end if;
+    const Count: uint64 := Word(Box, cast 1 as uint64);
+    if Count < Capacity then
+      Enqueue(Heap, Box, Value, Count, Capacity);
+
+      ExecutionState.Advance();
+      return cast 0 as uint64;
+    end if;
+
+    if not Waiting then
+      return cast 1 as uint64;
+    end if;
+
+    if ExecutionState.Cancelled() then
+      Process.Cancel(Heap);
+    end if;
+
+    // Outside a task no other code can free space.
+    if ExecutionState.Active() = Mem.NullAddress then
+      Fail(Mem.Text('Deadlock: Send waits for a full mailbox outside a task'));
+    end if;
+
+    if ExecutionState.TakeDeadlock() then
+      Fail(Mem.Text('Deadlock: every task waits in Send or Join'));
+    end if;
+
+    ExecutionState.Block();
+  end while;
+
+  return cast 2 as uint64;
+end function;
+
+@Rt.Routine
+function Now(): uint64;
+begin
+  const Value: Mem.Address := Mem.Stack(8);
+  if not Platform.Clock(Value, false) then
+    Fail(Mem.Text('The monotonic clock is unavailable'));
+  end if;
+
+  return Mem.LoadU64(Value, cast 0 as uint64);
+end function;
+
+// Remove the next value of Box and return it, or return the timeout or closed reply.
+// Wait at most TimeoutMs. Cancellation of the waiting task unwinds it.
+@Rt.Routine
+public function Receive(Heap: Mem.Address; Boxed: uint64; TimeoutMs: uint64): uint64;
+begin
+  const Box: Mem.Address := Mem.AddressFromBits(Boxed);
+  const Capacity: uint64 := Word(Box, cast 2 as uint64);
+  const Started: uint64 := if TimeoutMs = cast 0 as uint64 then
+    cast 0 as uint64
+  else
+    Now()
+  end if;
+  const Deadline: uint64 := if TimeoutMs = cast 0 as uint64 then
+    cast 0 as uint64
+  elsif TimeoutMs > cast $ffffffffffffffff as uint64 - Started then
+    cast $ffffffffffffffff as uint64
+  else
+    Started + TimeoutMs
+  end if;
+  while true do
+    const Ticket: uint64 := Wakeup.Snapshot();
+    const Count: uint64 := Word(Box, cast 1 as uint64);
+    if Count <> cast 0 as uint64 then
+      const Value: uint64 := Dequeue(Box, Count, Capacity);
+
+      ExecutionState.Advance();
+      return Value;
+    end if;
+
+    if Closed(Box) then
+      return Objects.ReadField(Box, cast 2 as uint64);
+    end if;
+    const Elapsed: uint64 := if TimeoutMs = cast 0 as uint64 then
+      cast 0 as uint64
+    else
+      Now() - Started
+    end if;
+    if Elapsed >= TimeoutMs then
+      return Objects.ReadField(Box, cast 1 as uint64);
+    end if;
+
+    if ExecutionState.Cancelled() then
+      Process.Cancel(Heap);
+    end if;
+
+    if ExecutionState.Active() = Mem.NullAddress then
+      Adapter.Await(Ticket, Deadline);
+    else
+      ExecutionState.ParkUntil(Deadline);
+    end if;
+  end while;
+
+  return Objects.ReadField(Box, cast 1 as uint64);
+end function;
+
+// Stop admission to Box. Queued values stay available. Return the admission code before.
+@Rt.Routine
+public function Close(Boxed: uint64): uint64;
+begin
+  const Box: Mem.Address := Mem.AddressFromBits(Boxed);
+  if Closed(Box) then
+    return cast 2 as uint64;
+  end if;
+
+  SetWord(Box, cast 3 as uint64, cast 1 as uint64);
+  ExecutionState.Advance();
+  return cast 0 as uint64;
+end function;
+
+end unit;
+

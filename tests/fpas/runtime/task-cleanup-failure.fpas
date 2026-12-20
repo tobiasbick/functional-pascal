@@ -1,0 +1,57 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program TaskCleanupFailure;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+
+type Problem = error
+  Rejected;
+end error;
+
+type Gates = record
+  // Notification that the worker has started.
+  public Ready: Mailboxes.Mailbox of int64;
+  // Mailbox where the worker waits for cancellation.
+  public Idle: Mailboxes.Mailbox of int64;
+end record;
+
+type Guard = record
+  release procedure Release(Self: Guard);
+  begin
+    panic('task cleanup failed');
+  end procedure;
+end record;
+
+function Wait(Environment: Gates): result of (int64, Problem);
+begin
+  using const Resource: Guard := Guard();
+  discard Mailboxes.Send(Environment.Ready, 0);
+  discard Mailboxes.Receive(Environment.Idle, 10000);
+  return Ok(0);
+end function;
+
+function Reject(Environment: Gates): result of (int64, Problem);
+begin
+  if Mailboxes.Receive(Environment.Ready, 5000) <> Mailboxes.Delivery.Received(0) then
+    panic('The sibling did not acquire its guard');
+  end if;
+
+  return Error(Problem.Rejected);
+end function;
+
+begin
+  const Gate: Gates := Gates(Ready := Mailboxes.Open(1), Idle := Mailboxes.Open(1));
+  discard Tasks.MapBounded(
+    [Wait, Reject],
+    4,
+    function(
+      Work: function(Input: Gates): result of (int64, Problem)
+    ): result of (int64, Problem) begin
+      return Work(Gate);
+    end function
+  );
+end;
+
+end program;
+

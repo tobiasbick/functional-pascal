@@ -1,0 +1,227 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/selection.md)
+
+unit Std.Ui.Gui.Selection.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Selection as Selection;
+uses Std.Ui.Gui.Selection.Native as Native;
+
+library Cui 'cui';
+
+// Show a checkbox or switch with optional help text. Send Change on edits.
+public procedure CheckRow of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Caption: string;
+  Checked: boolean;
+  Style: Selection.CheckStyle;
+  Change: function(Value: boolean): TMsg
+);
+begin
+  const Name: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Caption);
+  if Name is None then
+    return;
+  end if;
+
+  const Help: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Description);
+  using const Options: C.Block of Native.CheckOptions := C.Allocate(1);
+  Options.Store(0, Native.CheckOptions(Description := Help, Disabled := Style.Disabled));
+  const Data: option of cpointer of C.Untyped := Some(C.Erase(Options.Address()));
+  var Current: boolean := Checked;
+  const Changed: boolean := if Style.Switcher then
+    Raw.Switch(Frame.Ui, Name.Unwrap(), var Current, Data)
+  else
+    Raw.Checkbox(Frame.Ui, Name.Unwrap(), var Current, Data)
+  end if;
+  if Style.Disabled then
+    return;
+  end if;
+
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Current)];
+  end if;
+end procedure;
+
+// Select Item in a group that shares Selected. Send Change on edits.
+public procedure Radio of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Caption: string;
+  Selected: int32;
+  Item: int32;
+  Description: string;
+  Change: function(Value: int32): TMsg
+);
+begin
+  const Name: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Caption);
+  if Name is None then
+    return;
+  end if;
+
+  const Help: option of cpointer of C.Char := Text.OptionalText(var Frame, Description);
+  using const Options: C.Block of Native.CheckOptions := C.Allocate(1);
+  Options.Store(0, Native.CheckOptions(Description := Help));
+  var Current: int32 := Selected;
+  const Changed: boolean := Native.Radio(
+    Frame.Ui,
+    Name.Unwrap(),
+    var Current,
+    Item,
+    Options.Address()
+  );
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Current)];
+  end if;
+end procedure;
+
+// Choose a zero-based index from Items. Send Change on edits.
+public procedure RadioCards of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Id: string;
+  Items: array of Selection.Choice;
+  Selected: int32;
+  Change: function(Value: int32): TMsg
+);
+begin
+  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Name is None then
+    return;
+  end if;
+
+  const Count: int64 := Items.Length();
+  if (Count > 2147483647) or (Selected < 0) or ((cast Selected as int64) >= Count) then
+    Frame.Failure := Some('Radio cards need a valid selected index.');
+    return;
+  end if;
+
+  using const Data: C.Block of Native.Choice := C.Allocate(Count);
+  for Index: int64 := 0 to Count - 1 do
+    const Item: Selection.Choice := Items[Index];
+    const Title: option of cpointer of C.Char := Widgets.Text(var Frame, Item.Title);
+    const Help: option of cpointer of C.Char := Text.OptionalText(var Frame, Item.Description);
+    const Icon: option of cpointer of C.Char := Text.OptionalText(var Frame, Item.Icon);
+    const Badge: option of cpointer of C.Char := Text.OptionalText(var Frame, Item.Badge);
+    if Frame.Failure is Some(_) then
+      return;
+    end if;
+
+    Data.Store(
+      Index,
+      Native.Choice(Title := Title.Unwrap(), Description := Help, Icon := Icon, Badge := Badge)
+    );
+  end for;
+
+  var Current: int32 := Selected;
+  const Changed: boolean := Native.Cards(
+    Frame.Ui,
+    Name.Unwrap(),
+    Data.Address(),
+    cast Count as int32,
+    var Current,
+    None
+  );
+  // CUI assigns keyboard focus to individual cards, not the grid.
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Current)];
+  end if;
+end procedure;
+
+// Move the two handles of an interval within the bounds. Send Change on edits.
+public procedure RangeSlider of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Caption: string;
+  Minimum: float32;
+  Maximum: float32;
+  Value: Selection.Interval;
+  Change: function(Value: Selection.Interval): TMsg
+);
+begin
+  const Name: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Caption);
+  if Name is None then
+    return;
+  end if;
+
+  if not ((Minimum < Maximum) and (Maximum - Minimum <= 3.4028234663852886e38) and (Minimum <=
+    Value.Low) and (Value.Low <= Value.High) and (Value.High <= Maximum))
+  then
+    Frame.Failure := Some('Range slider handles must be ordered and within finite bounds.');
+    return;
+  end if;
+  var Low: float32 := Value.Low;
+  var High: float32 := Value.High;
+  const Changed: boolean := Native.RangeSlider(
+    Frame.Ui,
+    Name.Unwrap(),
+    var Low,
+    var High,
+    Minimum,
+    Maximum
+  );
+  const Current: Selection.Interval := Selection.Interval(Low := Low, High := High);
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Current)];
+  end if;
+end procedure;
+
+// Toggle a labeled chip. Send Change on edits.
+public procedure Chip of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Caption: string;
+  Checked: boolean;
+  Change: function(Value: boolean): TMsg
+);
+begin
+  const Name: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Caption);
+  if Name is None then
+    return;
+  end if;
+
+  var Current: boolean := Checked;
+  const Changed: boolean := Native.Chip(Frame.Ui, Name.Unwrap(), var Current, None);
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Current)];
+  end if;
+end procedure;
+
+// Choose a star or clear the current rating. Send Change on edits.
+public procedure Rating of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Id: string;
+  Value: int32;
+  Maximum: int32;
+  Change: function(Value: int32): TMsg
+);
+begin
+  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Name is None then
+    return;
+  end if;
+
+  if (Maximum < 1) or (Maximum > 16) or (Value < 0) or (Value > Maximum) then
+    Frame.Failure := Some(
+      'A rating requires 1 to 16 stars and a value from zero to the star count.'
+    );
+    return;
+  end if;
+  var Current: int32 := Value;
+  const Changed: boolean := Native.Rating(Frame.Ui, Name.Unwrap(), var Current, Maximum);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Current)];
+  end if;
+end procedure;
+
+end unit;
+

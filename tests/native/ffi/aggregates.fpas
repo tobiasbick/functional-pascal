@@ -1,0 +1,317 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#test-libraries)
+
+program AggregateClient;
+
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+
+library Aggregates 'fpas-ffi-aggregates';
+
+@C.Layout
+@C.Packed(4)
+type PackedWide = record
+  Tag: uint8;
+  // Measure the offset after one byte under four-byte packing.
+  @C.Align(8)
+  public Value: uint64;
+end record;
+
+@C.Layout
+type PackedWideSlot = record
+  Lead: uint8;
+  Entry: PackedWide;
+end record;
+
+@C.Layout
+@C.Packed(4)
+type PackedNarrow = record
+  Prefix: array of uint8 length 8;
+  // Measure the alignment and trailing padding under four-byte packing.
+  @C.Align(8)
+  public Value: uint16;
+end record;
+
+@C.Layout
+type PackedNarrowSlot = record
+  Lead: uint8;
+  Entry: PackedNarrow;
+end record;
+
+@C.Layout
+@C.Packed(4)
+type PackedAligned = record
+  Tag: uint8;
+  // Field with explicit alignment inside the packed struct.
+  @C.Align(8)
+  public Value: uint16;
+end record;
+
+@C.Layout
+type PackedAlignedSlot = record
+  Lead: uint8;
+  Entry: PackedAligned;
+end record;
+
+@C.Layout
+type Number = union
+  // Shared bytes read as one unsigned integer.
+  public Word: uint64;
+  // Shared storage read as individual bytes.
+  public Bytes: array of uint8 length 8;
+  // C boolean stored in the first byte.
+  public Flag: boolean;
+end union;
+
+@C.Layout
+@C.Packed(4)
+type PackedNumber = union
+  @C.Align(8)
+  Half: uint16;
+  Byte: uint8;
+end union;
+
+@C.Layout
+type PackedNumberSlot = record
+  Lead: uint8;
+  Entry: PackedNumber;
+end record;
+
+function NumberSize(): C.Size external Aggregates name 'ffi_aggregates_number_size';
+
+function PackedNumberSize(): C.Size external Aggregates name 'ffi_aggregates_packed_number_size';
+
+function PackedNumberAlignment(): C.Size external Aggregates name 'ffi_aggregates_packed_number_alignment';
+
+procedure FillNumber(
+  Dest: cpointer of Number;
+  Value: uint64
+) external Aggregates name 'ffi_aggregates_fill_number';
+
+function WideSize(): C.Size external Aggregates name 'ffi_aggregates_packed_wide_size';
+
+function WideAlignment(): C.Size external Aggregates name 'ffi_aggregates_packed_wide_alignment';
+
+function WideValueOffset(): C.Size external Aggregates name 'ffi_aggregates_packed_wide_value_offset';
+
+function NarrowSize(): C.Size external Aggregates name 'ffi_aggregates_packed_narrow_size';
+
+function NarrowAlignment(): C.Size external Aggregates name 'ffi_aggregates_packed_narrow_alignment';
+
+function NarrowValueOffset(): C.Size external Aggregates name 'ffi_aggregates_packed_narrow_value_offset';
+
+function PackedSize(): C.Size external Aggregates name 'ffi_aggregates_packed_aligned_size';
+
+function PackedAlignment(): C.Size external Aggregates name 'ffi_aggregates_packed_aligned_alignment';
+
+function PackedValueOffset(): C.Size external Aggregates name 'ffi_aggregates_packed_aligned_value_offset';
+
+@C.Layout
+type Packet = record
+  // Tag in the packet header.
+  public Tag: uint8;
+  // Number of trailing elements.
+  public Length: uint32;
+  // Flexible array after the packet header.
+  public Payload: array of uint16 length 0;
+end record;
+
+@C.Layout
+type Flags = record
+  // Byte before the bit fields.
+  public Tag: uint8;
+  // Boolean bit field.
+  @C.Bits(1)
+  public Ready: boolean;
+  // Unsigned bit field.
+  @C.Bits(25)
+  public Level: uint32;
+  // Signed bit field.
+  @C.Bits(7)
+  public Kind: int16;
+  // Byte after the bit fields.
+  public Tail: uint8;
+end record;
+
+@C.Layout
+type FlagsSlot = record
+  Lead: uint8;
+  Entry: Flags;
+end record;
+
+function PayloadOffset(): C.Size external Aggregates name 'ffi_aggregates_packet_offset';
+
+procedure Fill(
+  Target: cpointer of Packet;
+  Count: uint32
+) external Aggregates name 'ffi_aggregates_fill_packet';
+
+function FlagsSize(): C.Size external Aggregates name 'ffi_aggregates_flags_size';
+
+function FlagsAlignment(): C.Size external Aggregates name 'ffi_aggregates_flags_alignment';
+
+function FlagsTailOffset(): C.Size external Aggregates name 'ffi_aggregates_flags_tail_offset';
+
+procedure FillFlags(Target: cpointer of Flags) external Aggregates name 'ffi_aggregates_fill_flags';
+
+function FlagsMatch(
+  Target: cpointer of Flags
+): boolean external Aggregates name 'ffi_aggregates_flags_match';
+
+procedure VerifyPackedWide();
+begin
+  using const Storage: C.Block of PackedWide := C.Allocate(1);
+  using const Slot: C.Block of PackedWideSlot := C.Allocate(1);
+  const Address: cpointer of PackedWide := Storage.Address();
+  const Base: cpointer of uint8 := C.Assume(C.Erase(Address));
+
+  if (Storage.ElementSize() <> C.FromSize(WideSize()))
+    or (Slot.ElementSize() - Storage.ElementSize() <> C.FromSize(WideAlignment()))
+    or (C.Erase(C.Offset(Base, C.FromSize(WideValueOffset()))) <> C.Erase(Address.Value))
+  then
+    panic('PackedWide layout did not match C');
+  end if;
+end procedure;
+
+procedure VerifyPackedNarrow();
+begin
+  using const Storage: C.Block of PackedNarrow := C.Allocate(1);
+  using const Slot: C.Block of PackedNarrowSlot := C.Allocate(1);
+  const Address: cpointer of PackedNarrow := Storage.Address();
+  const Base: cpointer of uint8 := C.Assume(C.Erase(Address));
+
+  if (Storage.ElementSize() <> C.FromSize(NarrowSize()))
+    or (Slot.ElementSize() - Storage.ElementSize() <> C.FromSize(NarrowAlignment()))
+    or (C.Erase(C.Offset(Base, C.FromSize(NarrowValueOffset()))) <> C.Erase(Address.Value))
+  then
+    panic('PackedNarrow layout did not match C');
+  end if;
+end procedure;
+
+procedure VerifyPackedAlignment();
+begin
+  using const Storage: C.Block of PackedAligned := C.Allocate(1);
+  using const Slot: C.Block of PackedAlignedSlot := C.Allocate(1);
+  const Address: cpointer of PackedAligned := Storage.Address();
+  const Base: cpointer of uint8 := C.Assume(C.Erase(Address));
+  if (Storage.ElementSize() <> C.FromSize(PackedSize()))
+    or (Slot.ElementSize() - Storage.ElementSize() <> C.FromSize(PackedAlignment()))
+    or (C.Erase(C.Offset(Base, C.FromSize(PackedValueOffset()))) <> C.Erase(Address.Value))
+  then
+    panic('The packed record with an explicitly aligned field did not match C');
+  end if;
+end procedure;
+
+procedure VerifyUnion();
+begin
+  using const Storage: C.Block of Number := C.Allocate(1);
+  using const Packed: C.Block of PackedNumber := C.Allocate(1);
+  using const Slot: C.Block of PackedNumberSlot := C.Allocate(1);
+  const Address: cpointer of Number := Storage.Address();
+  if (Storage.ElementSize() <> C.FromSize(NumberSize()))
+    or (Packed.ElementSize() <> C.FromSize(PackedNumberSize()))
+    or (Slot.ElementSize() - Packed.ElementSize() <> C.FromSize(PackedNumberAlignment()))
+    or (C.Erase(Address.Word) <> C.Erase(Address.Bytes))
+  then
+    panic('The union layout did not match C');
+  end if;
+
+  FillNumber(Address, $0a09080706050403);
+  const Original: Number := Storage.Load(0);
+  if (Original.Bytes[0] <> 3) or (Original.Bytes[7] <> 10) then
+    panic('Reading a union member did not use the shared bytes');
+  end if;
+
+  const Updated: Number := Original with
+    Flag := true;
+  end with;
+  if (Updated.Word <> $0a09080706050401) or (Original.Word <> $0a09080706050403)
+    or (Number(Flag := true).Word <> 1)
+  then
+    panic('Constructing or updating a union member changed unrelated bytes');
+  end if;
+end procedure;
+
+procedure VerifyPacket();
+begin
+  using const Storage: C.Block of Packet := C.AllocateTrailing(3);
+  const Address: cpointer of Packet := Storage.Address();
+  Fill(Address, 3);
+
+  const First: cpointer of uint16 := C.Element(Address.Payload, 0);
+  const Third: cpointer of uint16 := C.Element(Index := 2, Pointer := Address.Payload);
+  if (C.Load(Address.Tag) <> 11) or (C.Load(Address.Length) <> 3)
+    or (C.Load(First) <> 22) or (C.Load(Third) <> 24)
+  then
+    panic('The C header or trailing element did not match');
+  end if;
+
+  const Base: cpointer of uint8 := C.Assume(C.Erase(Address));
+  const Offset: cpointer of uint8 := C.Offset(Base, C.FromSize(PayloadOffset()));
+  if C.Erase(Offset) <> C.Erase(First) then
+    panic('The trailing member offset did not match C');
+  end if;
+
+  C.Store(Third, 300);
+  Storage.Store(0, Packet(Tag := 8, Length := 3));
+  if (C.Load(
+    Third
+  ) <> 300) or (Storage.Load(0).Tag <> 8) or (Storage.Load(0).Payload.Length() <> 0)
+  then
+    panic('Writing the header changed the trailing elements');
+  end if;
+end procedure;
+
+procedure VerifyFlags();
+begin
+  using const Storage: C.Block of Flags := C.Allocate(1);
+  using const Slot: C.Block of FlagsSlot := C.Allocate(1);
+  const Address: cpointer of Flags := Storage.Address();
+  if (Storage.ElementSize() <> C.FromSize(FlagsSize()))
+    or (Slot.ElementSize() - Storage.ElementSize() <> C.FromSize(FlagsAlignment()))
+  then
+    panic('The bit-field record size or alignment did not match C');
+  end if;
+
+  const Base: cpointer of uint8 := C.Assume(C.Erase(Address));
+  if C.Offset(Base, C.FromSize(FlagsTailOffset())) <> Address.Tail then
+    panic('The offset of the field after the bit-fields did not match C');
+  end if;
+
+  FillFlags(Address);
+  const Expected: Flags := Flags(
+    Tag := 11,
+    Ready := true,
+    Level := 1234567,
+    Kind := -17,
+    Tail := 42
+  );
+  if Storage.Load(0) <> Expected then
+    panic('The FPAS values did not match the C bit-fields');
+  end if;
+
+  Storage.Store(0, Flags());
+  Storage.Store(0, Expected);
+  if not FlagsMatch(Address) then
+    panic('The FPAS bytes did not match the C bit-fields');
+  end if;
+end procedure;
+
+begin
+  if 'overflow' in Process.Arguments() then
+    using const Storage: C.Block of Flags := C.Allocate(1);
+    Storage.Store(0, Flags(Kind := -65));
+  elsif 'bad-union' in Process.Arguments() then
+    const Invalid: Number := Number(Word := 2);
+    discard Invalid.Flag;
+  else
+    VerifyPackedWide();
+    VerifyPackedNarrow();
+    VerifyPackedAlignment();
+    VerifyUnion();
+    VerifyPacket();
+    VerifyFlags();
+  end if;
+end;
+
+end program;
+

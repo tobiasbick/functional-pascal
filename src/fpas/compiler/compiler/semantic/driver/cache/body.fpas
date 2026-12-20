@@ -1,0 +1,422 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+
+unit Compiler.Semantic.Driver.Cache.Body;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Driver.Cache.Identities as Ids;
+uses Compiler.Semantic.Driver.Cache.Places as Places;
+uses Compiler.Semantic.Driver.Cache.Symbols as Symbols;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Wire.Diagnostics as Problems;
+uses Compiler.Source.Wire.Stream as Wire;
+
+procedure WriteExpressions(
+  var Output: Wire.Writer;
+  var Plan: Ids.Packed;
+  State: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics
+);
+begin
+  Wire.Number(var Output, Source.Expressions.Length());
+  const Empty: Model.Expression := Model.Expression();
+  for Page: array of Model.Expression in Source.Expressions do
+    Wire.Number(var Output, Page.Length());
+    for Item: Model.Expression in Page do
+      if Item = Empty then
+        Wire.Number(var Output, 0);
+        continue;
+      end if;
+      // The leading bit marks a populated row. The next bit holds TypeValue.
+      // The remaining bits mark optional values in their write order.
+      var Flags: int64 := 1;
+      Flags[1] := Item.TypeValue;
+      Flags[2] := Item.Alias <> '';
+      Flags[3] := Item.ReceiverType <> Types.Pending;
+      Flags[4] := (Item.BuiltinUnit <> '') or (Item.BuiltinName <> '');
+      Flags[5] := Item.ParameterSlot >= 0;
+      Flags[6] := Item.Substitutions.Length() > 0;
+      Wire.Number(var Output, Flags);
+      Wire.Number(var Output, Ids.Layout(var Plan, State, Item.TypeId));
+      Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.SymbolId));
+      if Flags[2] then
+        Wire.Text(var Output, Item.Alias);
+      end if;
+
+      if Flags[3] then
+        Wire.Number(var Output, Ids.Layout(var Plan, State, Item.ReceiverType));
+      end if;
+
+      if Flags[4] then
+        Wire.Text(var Output, Item.BuiltinUnit);
+        Wire.Text(var Output, Item.BuiltinName);
+      end if;
+
+      if Flags[5] then
+        Wire.Number(var Output, Item.ParameterSlot);
+      end if;
+
+      if Flags[6] then
+        Wire.Number(var Output, Item.Substitutions.Length());
+        for ItemType: Model.TypeSubstitution in Item.Substitutions do
+          Wire.Number(var Output, Ids.Layout(var Plan, State, ItemType.ParameterType));
+          Wire.Number(var Output, Ids.Layout(var Plan, State, ItemType.ArgumentType));
+        end for;
+      end if;
+    end for;
+  end for;
+end procedure;
+
+function ReadSubstitutions(
+  var Input: Wire.Reader;
+  Plan: Ids.Bound
+): array of Model.TypeSubstitution;
+begin
+  var Items: ArrayList.Buffer of Model.TypeSubstitution := ArrayList.Empty();
+  const Count: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to Count do
+    const Formal: int64 := Ids.ReadLayout(var Input, Plan);
+    const Argument: int64 := Ids.ReadLayout(var Input, Plan);
+    if not Input.Valid then
+      return [];
+    end if;
+
+    ArrayList.Append(
+      var Items,
+      Model.TypeSubstitution(ParameterType := Formal, ArgumentType := Argument)
+    );
+  end for;
+
+  return ArrayList.Finish(Items);
+end function;
+
+procedure ReadExpressions(var Input: Wire.Reader; Plan: Ids.Bound; var Source: Model.UnitSemantics);
+begin
+  const Pages: int64 := Wire.Count(var Input);
+  const Nodes: int64 := Source.Source.Tree.Count;
+  if Pages > (Nodes + Model.PageSize - 1) div Model.PageSize then
+    Input.Valid := false;
+    return;
+  end if;
+  var AllPages: ArrayList.Buffer of array of Model.Expression := ArrayList.Empty();
+  for PageId: int64 := 0 to Pages - 1 do
+    const Count: int64 := Wire.Count(var Input);
+    if Count > Model.PageSize then
+      Input.Valid := false;
+      return;
+    end if;
+    var Page: array of Model.Expression := array.CreateFilled(Count, Model.Expression());
+    for Slot: int64 := 0 to Count - 1 do
+      const Flags: int64 := Wire.ReadNumber(var Input);
+      if not Input.Valid then
+        return;
+      end if;
+
+      if Flags = 0 then
+        continue;
+      end if;
+
+      if (Flags < 0) or (Flags > 127) or not Flags[0] then
+        Input.Valid := false;
+        return;
+      end if;
+      const Layout: int64 := Ids.ReadLayout(var Input, Plan);
+      const Target: int64 := Ids.ReadSymbol(var Input, Plan);
+      const Alias: string := if Flags[2] then
+        Wire.ReadText(var Input)
+      else
+        ''
+      end if;
+      const Receiver: int64 := if Flags[3] then
+        Ids.ReadLayout(var Input, Plan)
+      else
+        Types.Pending
+      end if;
+      const BuiltinUnit: string := if Flags[4] then
+        Wire.ReadText(var Input)
+      else
+        ''
+      end if;
+      const BuiltinName: string := if Flags[4] then
+        Wire.ReadText(var Input)
+      else
+        ''
+      end if;
+      const Parameter: int64 := if Flags[5] then
+        Wire.ReadNumber(var Input)
+      else
+        -1
+      end if;
+      const Substitutions: array of Model.TypeSubstitution := if Flags[6] then
+        ReadSubstitutions(var Input, Plan)
+      else
+        []
+      end if;
+      if not Input.Valid or (Flags[5] and (Parameter < 0)) then
+        Input.Valid := false;
+        return;
+      end if;
+
+      Page[Slot] := Model.Expression(
+        TypeId := Layout,
+        SymbolId := Target,
+        TypeValue := Flags[1],
+        Alias := Alias,
+        ReceiverType := Receiver,
+        BuiltinUnit := BuiltinUnit,
+        BuiltinName := BuiltinName,
+        ParameterSlot := Parameter,
+        Substitutions := Substitutions
+      );
+    end for;
+
+    ArrayList.Append(var AllPages, Page);
+  end for;
+
+  Source.Expressions := ArrayList.Finish(AllPages);
+end procedure;
+
+procedure WriteUses(
+  var Output: Wire.Writer;
+  var Plan: Ids.Packed;
+  State: Model.WorkspaceSemantics;
+  Items: array of Model.EffectUse
+);
+begin
+  Wire.Number(var Output, Items.Length());
+  for Item: Model.EffectUse in Items do
+    Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.Owner));
+    Symbols.Span(var Output, Item.Site);
+    Wire.Text(var Output, Item.Restriction);
+  end for;
+end procedure;
+
+function ReadUses(var Input: Wire.Reader; Plan: Ids.Bound): array of Model.EffectUse;
+begin
+  var Items: ArrayList.Buffer of Model.EffectUse := ArrayList.Empty();
+  const Count: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to Count do
+    const Item: Model.EffectUse := Model.EffectUse(
+      Owner := Ids.ReadSymbol(var Input, Plan), Site := Symbols.ReadSpan(var Input),
+      Restriction := Wire.ReadText(var Input)
+    );
+    if not Input.Valid then
+      return [];
+    end if;
+
+    ArrayList.Append(var Items, Item);
+  end for;
+
+  return ArrayList.Finish(Items);
+end function;
+
+procedure WriteReferences(
+  var Output: Wire.Writer;
+  var Plan: Ids.Packed;
+  State: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics
+);
+begin
+  Wire.Number(var Output, Source.References.Length());
+  for Page: array of Model.RefRecord in Source.References do
+    Wire.Number(var Output, Page.Length());
+    for Item: Model.RefRecord in Page do
+      Symbols.Span(var Output, Item.UseSpan);
+      Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.TargetSymbol));
+      Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.EnclosingSymbol));
+      Wire.Flag(var Output, Item.IsCall);
+    end for;
+  end for;
+end procedure;
+
+procedure ReadReferences(var Input: Wire.Reader; Plan: Ids.Bound; var Source: Model.UnitSemantics);
+begin
+  const Pages: int64 := Wire.Count(var Input);
+  var AllPages: ArrayList.Buffer of array of Model.RefRecord := ArrayList.Empty();
+  const Empty: Model.RefRecord := Model.RefRecord(
+    SourceUnit := Source.UnitId,
+    UseSpan := Source.Source.Heading.Range,
+    TargetSymbol := -1
+  );
+  for PageId: int64 := 1 to Pages do
+    const Count: int64 := Wire.Count(var Input);
+    if (Count < 1) or (Count > Model.PageSize) then
+      Input.Valid := false;
+      return;
+    end if;
+    var Page: array of Model.RefRecord := array.CreateFilled(Count, Empty);
+    for Slot: int64 := 0 to Count - 1 do
+      const Item: Model.RefRecord := Model.RefRecord(
+        SourceUnit := Source.UnitId,
+        UseSpan := Symbols.ReadSpan(var Input),
+        TargetSymbol := Ids.ReadSymbol(var Input, Plan),
+        EnclosingSymbol := Ids.ReadSymbol(var Input, Plan),
+        IsCall := Wire.ReadFlag(var Input)
+      );
+      if Item.TargetSymbol < 0 then
+        Input.Valid := false;
+      end if;
+
+      if not Input.Valid then
+        return;
+      end if;
+
+      Page[Slot] := Item;
+    end for;
+
+    ArrayList.Append(var AllPages, Page);
+  end for;
+
+  Source.References := ArrayList.Finish(AllPages);
+end procedure;
+
+// Encode the checked unit before workspace-wide diagnostics are calculated.
+public function Encode(
+  State: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics
+): array of uint8;
+begin
+  var Plan: Ids.Packed := Ids.StartPacking(Source);
+  var Data: Wire.Writer := Wire.Writer();
+  for Id: int64 in Source.Symbols do
+    Symbols.Write(var Data, var Plan, State, Model.SymbolAt(State, Id));
+  end for;
+
+  WriteExpressions(var Data, var Plan, State, Source);
+  Places.Write(var Data, var Plan, State, Source);
+  WriteReferences(var Data, var Plan, State, Source);
+  WriteUses(var Data, var Plan, State, Source.HostEffects);
+  WriteUses(var Data, var Plan, State, Source.ContractCalls);
+  Symbols.Sequence(var Data, var Plan, State, Source.Closures);
+  Wire.Number(var Data, Source.IndirectCalls.Length());
+  for Item: Model.IndirectCall in Source.IndirectCalls do
+    Wire.Number(var Data, Ids.Symbol(var Plan, State, Item.Owner));
+    Wire.Number(var Data, Ids.Layout(var Plan, State, Item.Signature));
+    Wire.Number(var Data, Item.CalleeNode);
+    Wire.Number(var Data, Item.ContractAt);
+    Wire.Flag(var Data, Item.CpuOnly);
+  end for;
+
+  Wire.Number(var Data, Source.ParallelGroups.Length());
+  for Group: array of int64 in Source.ParallelGroups do
+    Symbols.Sequence(var Data, var Plan, State, Group);
+  end for;
+
+  Problems.Write(var Data, Source.Problems);
+
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Number(var Output, Source.Symbols.Length());
+  Ids.WriteTable(var Output, Plan);
+  Wire.Frame(var Output, Wire.Finish(Data));
+  return Wire.Finish(Output);
+end function;
+
+procedure ReadBody(var Input: Wire.Reader; Plan: Ids.Bound; var Source: Model.UnitSemantics);
+begin
+  ReadExpressions(var Input, Plan, var Source);
+  Places.Read(var Input, Plan, var Source);
+  ReadReferences(var Input, Plan, var Source);
+  Source.HostEffects := ReadUses(var Input, Plan);
+  Source.ContractCalls := ReadUses(var Input, Plan);
+  Source.Closures := Symbols.ReadSequence(var Input, Plan);
+  var Indirect: ArrayList.Buffer of Model.IndirectCall := ArrayList.Empty();
+  const Calls: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to Calls do
+    const Item: Model.IndirectCall := Model.IndirectCall(
+      Owner := Ids.ReadSymbol(var Input, Plan),
+      Signature := Ids.ReadLayout(var Input, Plan),
+      CalleeNode := Wire.ReadNumber(var Input),
+      ContractAt := Wire.ReadNumber(var Input),
+      CpuOnly := Wire.ReadFlag(var Input)
+    );
+    if (Item.CalleeNode < 0) or (Item.CalleeNode >= Source.Source.Tree.Count) then
+      Input.Valid := false;
+    end if;
+
+    if not Input.Valid then
+      return;
+    end if;
+
+    ArrayList.Append(var Indirect, Item);
+  end for;
+
+  Source.IndirectCalls := ArrayList.Finish(Indirect);
+  var Groups: ArrayList.Buffer of array of int64 := ArrayList.Empty();
+  const GroupCount: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to GroupCount do
+    const Members: array of int64 := Symbols.ReadSequence(var Input, Plan);
+    if not Input.Valid then
+      return;
+    end if;
+
+    ArrayList.Append(var Groups, Members);
+  end for;
+
+  Source.ParallelGroups := ArrayList.Finish(Groups);
+  Source.Problems := Problems.Read(var Input);
+end procedure;
+
+// Attempt to restore a checked unit and rebind its IDs. Failed decoding keeps the caller's model unchanged.
+public function Restore(
+  Data: array of uint8;
+  Registry: Maps.Table of (string, int64);
+  var State: Model.WorkspaceSemantics;
+  var Source: Model.UnitSemantics
+): boolean;
+begin
+  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  const Count: int64 := Wire.Count(var Input);
+  if (Count < Source.Symbols.Length()) or (Count > Data.Length() div 16) then
+    return false;
+  end if;
+  var Rebound: Model.WorkspaceSemantics := State;
+  var ModelSource: Model.UnitSemantics := Source;
+  const Owner: int64 := Source.UnitId;
+  for Slot: int64 := ModelSource.Symbols.Length() to Count - 1 do
+    const Id: int64 := Model.AddSymbol(
+      var Rebound, Model.Symbol(
+        OwnerUnit := Owner, Kind := Model.SymbolKind.LocalBinding,
+        Name := '', QualifiedName := '', NameSpan := Source.Source.Heading.Range,
+        SignatureSpan := Source.Source.Heading.Range, FullSpan := Source.Source.Heading.Range
+      )
+    );
+    Model.RecordUnitSymbol(var ModelSource, Id);
+  end for;
+
+  Model.FlushBuffers(var ModelSource);
+  const Plan: Ids.Bound := Ids.ReadTable(var Input, var Rebound, ModelSource.Symbols, Registry);
+  if not Input.Valid then
+    return false;
+  end if;
+  const Payload: array of uint8 := Wire.ReadFrame(var Input);
+  if not Wire.Done(Input) then
+    return false;
+  end if;
+  var RowInput: Wire.Reader := Wire.Reader(Data := Payload);
+  for Id: int64 in ModelSource.Symbols do
+    const Item: Model.Symbol := Symbols.Read(var RowInput, Plan, Id, Owner);
+    if not RowInput.Valid or (Item.NodeId < -1) or (Item.NodeId >= Source.Source.Tree.Count) then
+      return false;
+    end if;
+
+    Model.SaveSymbol(var Rebound, Item);
+    if Item.NodeId >= 0 then
+      Model.SetDeclaration(var ModelSource, Item.NodeId, Id);
+    end if;
+  end for;
+
+  ReadBody(var RowInput, Plan, var ModelSource);
+  if not Wire.Done(RowInput) then
+    return false;
+  end if;
+
+  ModelSource.Checked := true;
+  State := Rebound;
+  Source := ModelSource;
+  return true;
+end function;
+
+end unit;
+

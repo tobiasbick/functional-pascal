@@ -1,0 +1,103 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/affected-tests.md#source)
+
+unit Compiler.Cli.Shared.Dependencies;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Files.PathIdentity as Identity;
+
+// Resolved source relationships indexed by host path identity.
+public type Graph = record
+  // Display paths for each key.
+  public Paths: dict of string to string := [:];
+  // Declared names for explanations.
+  public Names: dict of string to string := [:];
+  // Direct imports of each source.
+  public Imports: dict of string to array of string := [:];
+  // Direct consumers of each source.
+  public Consumers: dict of string to array of string := [:];
+  // Built-in imports without a source path.
+  public Builtins: dict of string to array of string := [:];
+  // Standard units can also enter a program through compiler-generated calls.
+  public Standard: dict of string to boolean := [:];
+  // False if a source or import has no unique resolution.
+  public Complete: boolean := true;
+end record;
+
+// Build both directions of the import graph from World.
+public function Build(World: Model.WorkspaceSemantics): Graph;
+begin
+  var Data: Graph := Graph();
+  var Keys: array of string := [];
+  for Item: Model.UnitSemantics in World.Units do
+    const Path: string := Item.Source.Document.Path;
+    const Key: string := Identity.Key(Path);
+    Keys := Keys + [Key];
+    if (Key in Data.Paths) or (Path = '') or (Item.RejectedImports.Length() > 0) then
+      Data.Complete := false;
+    end if;
+
+    Data.Paths[Key] := Path;
+    Data.Names[Key] := Item.Source.Heading.Name;
+    Data.Imports[Key] := [];
+    Data.Consumers[Key] := [];
+    Data.Builtins[Key] := [];
+    if Item.Standard then
+      Data.Standard[Key] := true;
+    end if;
+  end for;
+
+  for Index: int64 := 0 to Keys.Length() - 1 do
+    const Source: Model.UnitSemantics := World.Units[Index];
+    const FromKey: string := Keys[Index];
+    for Alias: string in Source.Imports do
+      const Id: int64 := Source.Imports[Alias];
+      if (Id < 0) or (Id >= Keys.Length()) then
+        Data.Complete := false;
+        continue;
+      end if;
+      const ToKey: string := Keys[Id];
+      Data.Imports[FromKey] := Data.Imports[FromKey] + [ToKey];
+      Data.Consumers[ToKey] := Data.Consumers[ToKey] + [FromKey];
+    end for;
+
+    for Builtin: string in Source.BuiltinImports do
+      Data.Builtins[FromKey] := Data.Builtins[FromKey] + [Source.BuiltinImports[Builtin]];
+    end for;
+
+    if Source.Source.Heading.UsesItems.Length() > Source.Imports.Length() +
+      Source.BuiltinImports.Length()
+    then
+      Data.Complete := false;
+    end if;
+  end for;
+
+  return Data;
+end function;
+
+// Return a shortest import chain to a changed source for each reachable consumer in Data.
+// Seeds contains normalized source keys. Visit each key once even for cyclic imports.
+public function Chains(Data: Graph; Seeds: array of string): dict of string to string;
+begin
+  var Found: dict of string to string := [:];
+  var Queue: array of string := Seeds;
+  for Key: string in Seeds do
+    Found[Key] := Data.Names[Key];
+  end for;
+
+  var Index: int64 := 0;
+  while Index < Queue.Length() do
+    const Key: string := Queue[Index];
+    Index := Index + 1;
+    for Consumer: string in Data.Consumers[Key] do
+      if not (Consumer in Found) then
+        Found[Consumer] := Data.Names[Consumer] + ' -> ' + Found[Key];
+        Queue := Queue + [Consumer];
+      end if;
+    end for;
+  end while;
+
+  return Found;
+end function;
+
+end unit;
+

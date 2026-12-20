@@ -1,0 +1,146 @@
+// [Documentation](../../../../../docs/pascal/std/ai/openai.md#streaming)
+
+unit Std.Ai.OpenAi.Stream;
+
+uses Std.Ai.OpenAi.Answers as Answers;
+uses Std.Ai.OpenAi.Choices as Choices;
+uses Std.Ai.OpenAi.Model as Model;
+uses Std.Ai.OpenAi.Requests as Requests;
+uses Std.Ai.OpenAi.Responses as Responses;
+uses Std.Ai.OpenAi.Transport as Transport;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Net.Http as Http;
+uses Std.Net.Http.Sse as Sse;
+uses Std.Text.Json as Json;
+
+type Progress = record
+  Reader: Sse.Reader := Sse.Reader();
+  Answer: Answers.State := Answers.State();
+  Failure: option of Model.ApiError := None;
+  Done: boolean := false;
+end record;
+
+// HTTP invokes callbacks serially with a value context. One slot carries the parser between calls.
+type Sink = record
+  Slot: Boxes.Mailbox of Progress;
+  Consume: function(Change: Model.Delta): boolean;
+end record;
+
+function Take(Target: Sink): Progress;
+begin
+  case Boxes.Receive(Target.Slot, 0) of
+    when Boxes.Delivery.Received(const Current: Progress):
+      return Current;
+    when Boxes.Delivery.Closed, Boxes.Delivery.TimedOut:
+      panic('Missing API stream state');
+  end case;
+end function;
+
+function Produce(
+  Body: array of uint8;
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, Http.HttpError);
+begin
+  return Ok(Arrays.Slice(Body, cast Offset as int64, cast Limit as int64));
+end function;
+
+function Feed(
+  var Current: Progress;
+  Target: Sink;
+  Data: array of uint8
+): result of (boolean, Model.ApiError);
+begin
+  var Cursor: int64 := 0;
+  while Cursor < Data.Length() do
+    case Sse.Feed(var Current.Reader, Data, var Cursor) of
+      when Error(const Cause: Sse.StreamError):
+        return Error(Model.ApiError.Event(Cause));
+      when Ok(None):
+        null;
+      when Ok(Some(const Event: Sse.Event)):
+        if Event.Name = 'error' then
+          return Error(Model.ApiError.ServerError);
+        end if;
+
+        if Event.Data = '[DONE]' then
+          return Ok(false);
+        end if;
+
+        const Doc: Json.JsonDocument := try Responses.Parse(Event.Data.ToUtf8Bytes());
+        const Part: Choices.Choice := try Choices.Decode(Doc, true);
+        discard try Answers.Add(var Current.Answer, Part, Target.Consume);
+    end case;
+  end while;
+
+  return Ok(true);
+end function;
+
+function Receive(
+  Target: Sink;
+  Head: Http.ResponseHead;
+  Data: array of uint8
+): result of (boolean, Http.HttpError);
+begin
+  var Current: Progress := Take(Target);
+  if (Head.Status < 200) or (Head.Status >= 300) then
+    Current.Failure := Some(Model.ApiError.Status(Head.Status));
+  else
+    case Feed(var Current, Target, Data) of
+      when Ok(const More: boolean):
+        Current.Done := not More;
+      when Error(const Failure: Model.ApiError):
+        Current.Failure := Some(Failure);
+    end case;
+  end if;
+
+  const ContinueReading: boolean := not Current.Done and (Current.Failure = None);
+  discard Boxes.Offer(Target.Slot, Current);
+  return Ok(ContinueReading);
+end function;
+
+// Stream the prepared Request at Endpoint. Deliver deltas to Consume and check the final Format.
+public function Run(
+  Endpoint: Model.Client;
+  Request: Requests.Prepared;
+  Format: Model.ResponseFormat;
+  Consume: escaping function(Change: Model.Delta): boolean
+): result of (Model.Completion, Model.ApiError);
+requires Request.Body.Length() > 0;
+ensures (Answer: result of (Model.Completion, Model.ApiError)): not Answer.IsOk()
+  or (Answer.Unwrap().FinishReason <> '');
+begin
+  const Metadata: Http.Request := try Transport.Request(Endpoint, 'chat/completions', 'POST', true);
+  const Target: Sink := Sink(Slot := Boxes.Open(1), Consume := Consume);
+  discard Boxes.Offer(Target.Slot, Progress());
+  const Frame: Http.BodyMode := Http.BodyMode.Fixed(cast Request.Body.Length() as uint64);
+  const Outcome: result of (Http.ResponseHead, Http.HttpError) := Http.Exchange(
+    Metadata, Frame, Request.Body, Produce, Target, Receive, Transport.Limits(Endpoint)
+  );
+  var Final: Progress := Take(Target);
+  if Final.Failure <> None then
+    return Error(Final.Failure.Unwrap());
+  end if;
+
+  case Outcome of
+    when Error(Http.HttpError.ConsumerStopped) if Final.Done:
+      return Answers.Finish(Final.Answer, Format, Request.Validator);
+    when Error(const Cause: Http.HttpError):
+      return Error(Model.ApiError.Transport(Cause));
+    when Ok(const Head: Http.ResponseHead):
+      if (Head.Status < 200) or (Head.Status >= 300) then
+        return Error(Model.ApiError.Status(Head.Status));
+      end if;
+
+      case Sse.Finish(var Final.Reader) of
+        when Error(const Cause: Sse.StreamError):
+          return Error(Model.ApiError.Event(Cause));
+        when Ok(_):
+          return Error(Model.ApiError.IncompleteStream);
+      end case;
+  end case;
+end function;
+
+end unit;
+

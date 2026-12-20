@@ -1,0 +1,172 @@
+// [Documentation](../../docs/behavior.md#hover-card)
+
+unit Tests.Support.Hover;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses App.State as Model;
+uses App.Update as Update;
+uses Pages.Disclosure.State as Disclosure;
+uses Pages.Disclosure.View as PageView;
+uses Tests.Support.Evidence as Evidence;
+
+type Input = Gui.Input;
+
+type Shot = Gui.Snapshot of Disclosure.Message;
+
+function Exercise(var Driver: Gui.Driver; Timer: boolean): array of Shot;
+  function Frame(var Device: Gui.Driver; var Page: Model.State; Events: array of Input): Shot;
+  begin
+    // Exclude the page's countdowns and animated veils from the timer observation.
+    const Path: string := Evidence.Target();
+    Evidence.Stimulus(Path, Events);
+    const Current: Shot := Gui.Step(var Device, PageView.Person(), Events, 1.0 / 60.0);
+    var Messages: string := '';
+    for Value: Disclosure.Message in Current.Messages do
+      Messages := Messages + ' Disclosure';
+    end for;
+
+    Evidence.Frame(Path, Current, Page, Messages);
+    if Current.Failure is Some(_) then
+      Assert.Fail(Current.Failure.Unwrap());
+    end if;
+
+    for Item: Disclosure.Message in Current.Messages do
+      const Next: Model.State := Update.Update(Page, Model.Message.Disclosure(Item)).Model;
+      Assert.Equal(Page.Disclosure, Next.Disclosure);
+      Assert.Equal(13, Next.Page);
+      Page := Next;
+    end for;
+
+    Evidence.Checked('hover frame and dispatch');
+    return Current;
+  end function;
+
+  function Advance(
+    var Device: Gui.Driver;
+    var Page: Model.State;
+    Events: array of Input;
+    Frames: int64
+  ): Shot;
+  begin
+    var Current: Shot := Frame(var Device, var Page, Events);
+    Assert.Empty(Current.Messages);
+    for I: int64 := 2 to Frames do
+      Current := Frame(var Device, var Page, []);
+      Assert.Empty(Current.Messages);
+    end for;
+
+    return Current;
+  end function;
+
+begin
+  var State: Model.State := Update.Update(Model.State(), Model.Message.SelectPage(13)).Model;
+  const Initial: Shot := Advance(var Driver, var State, [], 2);
+  const Area: Gui.Bounds := Gui.Find(Initial, 'jonas').Unwrap().Area;
+  const Anchor: Input := Input.MoveTo(Area.X + 6.0, Area.Y + 6.0);
+  const Away: Input := Input.MoveTo(5.0, 5.0);
+  const Wait: Shot := Advance(var Driver, var State, [Anchor], 2);
+  Assert.Empty(Wait.HoverCards);
+  Assert.IsTrue(Wait.NextWakeup > 0.0);
+  var Held: array of Shot := [];
+  for I: int64 := 1 to 41 do
+    var Events: array of Input := [];
+    if I = 1 then
+      Events := [Input.Button(0, true)];
+    end if;
+
+    if Timer then
+      Events := Events + [Input.WakeAfter(1.0 - (cast I as float32) / 60.0)];
+    end if;
+    const Current: Shot := Advance(var Driver, var State, Events, 1);
+    Assert.Empty(Current.HoverCards);
+    if I >= 40 then
+      Held := Held + [Current];
+    end if;
+  end for;
+  const Released: Shot := Frame(var Driver, var State, [Input.Button(0, false)]);
+  Assert.Equal([Disclosure.Message.Handled], Released.Messages);
+  const Visible: Shot := Advance(var Driver, var State, [], 1);
+  Assert.Equal(['grace-card'], Visible.HoverCards);
+  const Inside: Input := Input.MoveTo(Area.X + 36.0, Area.Y + Area.Height + 30.0);
+  const Crossing: Shot := Advance(var Driver, var State, [Inside], 20);
+  Assert.Equal(['grace-card'], Crossing.HoverCards);
+  var Avatar: boolean := false;
+  for Item: Gui.Control in Crossing.Controls do
+    if Item.Role = 'avatar' then
+      Assert.Equal(44.0, Item.Area.Width);
+      Avatar := true;
+    end if;
+  end for;
+
+  Assert.IsTrue(Avatar);
+  var Detail: boolean := false;
+  for Label: Gui.Label in Crossing.Labels do
+    Detail := Detail or (Label.Text = 'Usually replies within an hour');
+  end for;
+
+  Assert.IsTrue(Detail);
+  const Grace: Shot := Advance(var Driver, var State, [Away], 6);
+  Assert.Equal(['grace-card'], Grace.HoverCards);
+  const Closed: Shot := Advance(var Driver, var State, [], 15);
+  Assert.Empty(Closed.HoverCards);
+  const Again: Shot := Advance(var Driver, var State, [Anchor], 32);
+  Assert.Equal(['grace-card'], Again.HoverCards);
+  const Escape: Shot := Advance(
+    var Driver,
+    var State,
+    [Input.Keyboard(3, true, 0), Input.Keyboard(3, false, 0)],
+    32
+  );
+  Assert.Empty(Escape.HoverCards);
+  discard Advance(var Driver, var State, [Away], 3);
+  const Reentered: Shot := Advance(var Driver, var State, [Anchor], 32);
+  Assert.Equal(['grace-card'], Reentered.HoverCards);
+  discard Advance(var Driver, var State, [Away], 32);
+  const Focus: Shot := Frame(var Driver, var State, [Input.Focus('jonas', -1)]);
+  Assert.IsTrue(Gui.Find(Focus, 'jonas').Unwrap().Focused);
+  const Enter: Shot := Frame(
+    var Driver,
+    var State,
+    [Input.Keyboard(2, true, 0), Input.Keyboard(2, false, 0)]
+  );
+  Assert.Equal([Disclosure.Message.Handled], Enter.Messages);
+  discard Advance(var Driver, var State, [], 2);
+  return Held;
+end function;
+
+// Measure the pending timers before another input event reaches the gallery.
+public procedure Check(Timer: boolean; Deadline: boolean);
+begin
+  Evidence.Scenario(
+    if Timer then
+      'HoldPreservesTimer'
+    elsif Deadline then
+      'HoldAllowsIdle'
+    else
+      'HoldCrossDismissAndReenter'
+    end if
+  );
+  const Held: array of Shot := Gui.Run(
+    1080.0, 1100.0, function(var Driver: Gui.Driver): array of Shot begin
+      return Exercise(var Driver, Timer);
+    end function
+  );
+  Assert.Equal(2, Held.Length());
+  Evidence.Checked('two held frames');
+  if Deadline then
+    for I: int64 := 0 to 1 do
+      Assert.IsFalse(Held[I].NeedsRedraw);
+      if Timer then
+        const Expected: float32 := 1.0 - (cast (40 + I) as float32) / 60.0;
+        Assert.Equal(Expected, Held[I].NextWakeup);
+      else
+        Assert.IsTrue(Held[I].NextWakeup < 0.0);
+      end if;
+    end for;
+  end if;
+end procedure;
+
+end unit;
+

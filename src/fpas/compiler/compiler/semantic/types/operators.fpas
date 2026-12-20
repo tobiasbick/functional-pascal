@@ -1,0 +1,290 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.Operators;
+
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Only the standard Cartesian record has built-in arithmetic.
+public function IsComplex(State: Model.WorkspaceSemantics; Shape: Types.TypeInfo): boolean;
+begin
+  return (Shape.Tag = Types.Kind.RecordValue) and (Shape.Declaration >= 0) and (Model.SymbolAt(
+    State,
+    Shape.Declaration
+  ).QualifiedName = 'Std.Math.Complex.Value');
+end function;
+
+function Reason(
+  State: Model.WorkspaceSemantics;
+  Operator: string;
+  Left: int64;
+  Right: int64
+): string;
+begin
+  if (Left = Types.Pending) or (Right = Types.Pending) then
+    return '';
+  end if;
+  const Table: Types.Table := State.TypeTable;
+  const LeftShape: Types.TypeInfo := Types.Read(Table, Left);
+  const Storage: int64 := if (LeftShape.Tag = Types.Kind.DistinctValue)
+    and (LeftShape.Parts.Length() > 0)
+  then
+    LeftShape.Parts[0]
+  else
+    Left
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(Table, Storage);
+  if Operator in ['=', '<>', '<', '>', '<=', '>='] then
+    if not Types.Compatible(Table, Left, Right) then
+      return 'Comparison requires operands of the same type';
+    end if;
+
+    if Shape.Tag in [
+      Types.Kind.IntegerValue,
+      Types.Kind.FractionValue,
+      Types.Kind.TextValue,
+      Types.Kind.CharValue,
+      Types.Kind.SubrangeValue
+    ]
+    then
+      return '';
+    end if;
+
+    if (Operator in ['=', '<>']) and (Shape.Tag in [
+      Types.Kind.BoolValue,
+      Types.Kind.AddressValue,
+      Types.Kind.ForeignPointer
+    ])
+    then
+      return '';
+    end if;
+
+    if Operator in ['=', '<>'] then
+      if not Ownership.Satisfies(State, Left, Types.Constraint.EqualValue) then
+        return 'Equality requires operands of an Equatable type';
+      end if;
+    elsif not Ownership.Satisfies(State, Left, Types.Constraint.OrderedValue) then
+      return 'Only numbers, strings, chars and fieldless enums are ordered';
+    end if;
+
+    return '';
+  end if;
+
+  if Operator in ['and', 'or', 'xor', 'in', 'is'] then
+    return '';
+  end if;
+
+  if not Types.Compatible(Table, Left, Right) then
+    return 'Arithmetic requires operands of one type';
+  end if;
+
+  if Shape.Tag = Types.Kind.TypeParameter then
+    if (Shape.Bound = Types.Constraint.IntegralValue) and (Operator in [
+      'div',
+      'mod',
+      'shl',
+      'shr'
+    ])
+    then
+      return '';
+    end if;
+
+    if Operator in ['/', 'div', 'mod'] then
+      return 'Division and modulo require a concrete numeric type in a generic body';
+    end if;
+
+    if Operator in ['shl', 'shr'] then
+      return 'shl and shr require a concrete integer type';
+    end if;
+  end if;
+
+  if (Operator = '/') and (Shape.Tag in [Types.Kind.IntegerValue, Types.Kind.SubrangeValue]) then
+    return 'Use div to divide integers';
+  end if;
+
+  if (Operator in ['div', 'mod']) and (Shape.Tag <> Types.Kind.IntegerValue) then
+    return 'div and mod require integer operands';
+  end if;
+
+  if (Operator = '+') and (Types.FixedLength(LeftShape) > 0) then
+    return 'A fixed array has a constant length and cannot be concatenated';
+  end if;
+
+  if (Operator = '+') and (LeftShape.Tag in [Types.Kind.ArrayValue, Types.Kind.TextValue]) then
+    return '';
+  end if;
+
+  if (Operator in ['+', '-', '*', '/']) and IsComplex(State, LeftShape) then
+    return '';
+  end if;
+
+  if not Types.IsNumeric(Table, Storage) then
+    return 'Arithmetic requires numeric operands';
+  end if;
+
+  return '';
+end function;
+
+function MembershipReason(State: Model.WorkspaceSemantics; Left: int64; Right: int64): string;
+begin
+  const Table: Types.Table := State.TypeTable;
+  const Container: Types.TypeInfo := Types.Read(Table, Right);
+  if not (Container.Tag in [
+    Types.Kind.TextValue, Types.Kind.ArrayValue, Types.Kind.DictionaryValue
+  ])
+  then
+    return 'in needs a string, array or dictionary';
+  end if;
+  const Element: int64 := if Container.Tag = Types.Kind.TextValue then
+    Right
+  else
+    Container.Parts[0]
+  end if;
+  if not Types.Compatible(Table, Element, Left) then
+    return 'Membership candidate has a different type';
+  end if;
+
+  if not Ownership.Satisfies(State, Element, Types.Constraint.EqualValue) then
+    return 'Membership requires an Equatable element type';
+  end if;
+
+  return '';
+end function;
+
+// Return the reason why the operator word Operator does not accept operands of the types Left and
+// Right, or an empty string. The words are and, or, xor, shl, shr, and in.
+public function WordReason(
+  State: Model.WorkspaceSemantics;
+  Operator: string;
+  Left: int64;
+  Right: int64
+): string;
+begin
+  if (Left = Types.Pending) or (Right = Types.Pending) then
+    return '';
+  end if;
+
+  if Operator = 'in' then
+    return MembershipReason(State, Left, Right);
+  end if;
+  const Table: Types.Table := State.TypeTable;
+  const Written: Types.TypeInfo := Types.Read(Table, Left);
+  const Shape: Types.TypeInfo := if (Written.Tag = Types.Kind.DistinctValue)
+    and (Written.Parts.Length() > 0)
+  then
+    Types.Read(Table, Written.Parts[0])
+  else
+    Written
+  end if;
+  const IsInteger: boolean := (Shape.Tag = Types.Kind.IntegerValue) or (Shape.Bound =
+    Types.Constraint.IntegralValue);
+  if Operator in ['and', 'or', 'xor'] then
+    if IsInteger then
+      return if Left = Right then
+        ''
+      else
+        'Bitwise operators require operands of the same integer type'
+      end if;
+    end if;
+
+    return if (Shape.Tag = Types.Kind.BoolValue) and (Written.Tag = Types.Kind.BoolValue)
+      and (Left = Right)
+    then
+      ''
+    else
+      'Logical operators require booleans'
+    end if;
+  end if;
+
+  if (Operator in ['shl', 'shr']) and not IsInteger and (Shape.Tag <> Types.Kind.TypeParameter) then
+    return 'shl and shr require integer operands';
+  end if;
+
+  return '';
+end function;
+
+// Check known operands and report failures at the token after the right operand.
+public procedure Verify(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Operator: string;
+  Left: int64;
+  Right: int64;
+  At: int64
+);
+begin
+  const Message: string := Reason(State, Operator, Left, Right);
+  if Message = '' then
+    return;
+  end if;
+
+  Model.TypeProblem(var UnitData, At, Message);
+end procedure;
+
+// Report an expression error at the next token after byte Past.
+public procedure AfterExpression(var UnitData: Model.UnitSemantics; Past: int64; Message: string);
+begin
+  const Token: Tokens.Token := Tokens.Read(UnitData.Source.Document, Past);
+  Model.Problem(
+    var UnitData,
+    Nodes.Span(StartByte := Token.At, EndByte := Token.Past),
+    Codes.Compile,
+    Message
+  );
+end procedure;
+
+// Check a cast from Source to Target and report a type mismatch at Site.
+public procedure VerifyConversion(
+  Table: Types.Table;
+  var UnitData: Model.UnitSemantics;
+  Source: int64;
+  Target: int64;
+  Site: Nodes.Span
+);
+begin
+  const From: Types.TypeInfo := Types.Read(Table, Source);
+  const Into: Types.TypeInfo := Types.Read(Table, Target);
+  if (From.Tag = Types.Kind.Unknown) or (Into.Tag = Types.Kind.Unknown) then
+    return;
+  end if;
+  const Message: string := if (From.Tag = Types.Kind.CharValue) or (Into.Tag =
+    Types.Kind.CharValue)
+  then
+    if ((From.Tag = Types.Kind.CharValue) and (Into.Tag in [
+      Types.Kind.TextValue,
+      Types.Kind.CharValue
+    ] or (Into.Name = 'int64')))
+      or ((From.Name = 'int64') and (Into.Tag = Types.Kind.CharValue))
+    then
+      ''
+    else
+      'Use int64 for the code point of a char'
+    end if
+  elsif Into.Tag = Types.Kind.DistinctValue then
+    if Source = Into.Parts[0] then
+      ''
+    else
+      'Distinct conversion requires the declared underlying type'
+    end if
+  elsif From.Tag = Types.Kind.DistinctValue then
+    if Target = From.Parts[0] then
+      ''
+    else
+      'Distinct conversion requires the declared underlying type'
+    end if
+  elsif Types.IsNumeric(Table, Source) and Types.IsNumeric(Table, Target) then
+    ''
+  else
+    'A conversion needs a numeric value'
+  end if;
+  if Message <> '' then
+    Model.Problem(var UnitData, Site, Codes.TypeMismatch, Message);
+  end if;
+end procedure;
+
+end unit;
+

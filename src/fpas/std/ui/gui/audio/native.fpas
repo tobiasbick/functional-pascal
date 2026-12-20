@@ -1,0 +1,279 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/audio.md)
+
+unit Std.Ui.Gui.Audio.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Audio as A;
+uses Std.Ui.Gui.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI Knob layout.
+@C.Layout
+public type Knob = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Label field.
+  public Label: option of cpointer of C.Char := None;
+  // Native Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Native Suffix field.
+  public Suffix: option of cpointer of C.Char := None;
+  // Native Size field.
+  public Size: float32 := 0.0;
+  // Native Step field.
+  public Step: float32 := 0.0;
+  // Native Reset field.
+  public Reset: float32 := 0.0;
+  // Native Bipolar field.
+  public Bipolar: boolean := false;
+  // Native LogScale field.
+  public LogScale: boolean := false;
+  // Native HideValue field.
+  public HideValue: boolean := false;
+  // Native Disabled field.
+  public Disabled: boolean := false;
+  // Native Color field.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// CUI Fader layout.
+@C.Layout
+public type Fader = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Label field.
+  public Label: option of cpointer of C.Char := None;
+  // Native Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Native Suffix field.
+  public Suffix: option of cpointer of C.Char := None;
+  // Native Length field.
+  public Length: float32 := 0.0;
+  // Native Horizontal field.
+  public Horizontal: boolean := false;
+  // Native Step field.
+  public Step: float32 := 0.0;
+  // Native Reset field.
+  public Reset: float32 := 0.0;
+  // Native Ticks field.
+  public Ticks: option of cpointer of float32 := None;
+  // Native Count field.
+  public Count: int32 := 0;
+  // Native Levels field.
+  public Levels: option of cpointer of float32 := None;
+  // Native Channels field.
+  public Channels: int32 := 0;
+  // Native HideValue field.
+  public HideValue: boolean := false;
+  // Native Disabled field.
+  public Disabled: boolean := false;
+end record;
+
+// CUI Meter layout.
+@C.Layout
+public type Meter = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Minimum field.
+  public Minimum: float32 := 0.0;
+  // Native Maximum field.
+  public Maximum: float32 := 0.0;
+  // Native Length field.
+  public Length: float32 := 0.0;
+  // Native Thickness field.
+  public Thickness: float32 := 0.0;
+  // Native Horizontal field.
+  public Horizontal: boolean := false;
+  // Native Scale field.
+  public Scale: boolean := false;
+  // Native Segmented field.
+  public Segmented: boolean := false;
+  // Native Hold field.
+  public Hold: float32 := 0.0;
+  // Native Decay field.
+  public Decay: float32 := 0.0;
+end record;
+
+// CUI Step layout.
+@C.Layout
+public type Step = record
+  // Native Target field.
+  public Target: uint32 := 0;
+  // Native Title field.
+  public Title: option of cpointer of C.Char := None;
+  // Native Body field.
+  public Body: option of cpointer of C.Char := None;
+  // Native Side field.
+  public Side: A.Placement := A.Placement.BottomStart;
+end record;
+
+// CUI Guide layout.
+@C.Layout
+public type Guide = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Width field.
+  public Width: float32 := 0.0;
+  // Native Padding field.
+  public Padding: float32 := 0.0;
+  // Native BlockTarget field.
+  public BlockTarget: boolean := false;
+  // Native NextLabel field.
+  public NextLabel: option of cpointer of C.Char := None;
+  // Native BackLabel field.
+  public BackLabel: option of cpointer of C.Char := None;
+  // Native DoneLabel field.
+  public DoneLabel: option of cpointer of C.Char := None;
+  // Native CountFormat field.
+  public CountFormat: option of cpointer of C.Char := None;
+end record;
+
+// Draw the Knob in Ui at Id with Options. Update Value within Minimum and Maximum.
+// Return true on change.
+public function DrawKnob(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Value: cpointer of float32;
+  Minimum: float32;
+  Maximum: float32;
+  Options: cpointer of Knob
+): boolean external Cui name 'cui_knob_ex';
+
+// Draw the Fader in Ui at Id with Options. Update Value within Minimum and Maximum.
+// Return true on change.
+public function DrawFader(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Value: cpointer of float32;
+  Minimum: float32;
+  Maximum: float32;
+  Options: cpointer of Fader
+): boolean external Cui name 'cui_fader_ex';
+
+// Draw Channels entries from Levels in Ui at Id with Options. Return true on clip reset.
+public function DrawMeter(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Levels: cpointer of float32;
+  Channels: int32;
+  Options: cpointer of Meter
+): boolean external Cui name 'cui_level_meter_ex';
+
+// Draw Count Steps in Ui at Id with Options. Update Index and return the CUI tour action.
+public function Tour(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Steps: cpointer of Step;
+  Count: int32;
+  Index: cpointer of int32;
+  Options: cpointer of Guide
+): int32 external Cui name 'cui_tour_ex';
+
+// CUI voice waveform options.
+@C.Layout
+public type Wave = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Fit the entire recording.
+  public Clip: boolean := false;
+  // Optional writable playhead fraction.
+  public Progress: option of cpointer of float32 := None;
+  // Optional speaker byte per sample.
+  public Owners: option of cpointer of uint8 := None;
+  // Speaker for a single-color strip.
+  public Owner: A.Speaker := A.Speaker.You;
+  // Override the default speaker color.
+  public Color: Raw.Color := Raw.Color();
+  // Dot spacing in points.
+  public Pitch: float32 := 0.0;
+  // Arrow key increment as a fraction.
+  public Step: float32 := 0.0;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// CUI note with borrowed samples and writable playback fields.
+@C.Layout
+public type Note = record
+  // Borrowed sample buffer.
+  public Levels: cpointer of float32;
+  // Number of samples.
+  public Count: int32;
+  // Playback position in seconds.
+  public Position: float32;
+  // Length in seconds.
+  public Duration: float32;
+  // Playback rate multiplier.
+  public Speed: float32;
+  // True while playing.
+  public Playing: boolean;
+end record;
+
+// CUI voice bubble options.
+@C.Layout
+public type Bubble = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Align outgoing messages to the right.
+  public Mine: boolean;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// CUI session options. The mute flag belongs to the caller.
+@C.Layout
+public type Session = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Optional speaker byte per sample.
+  public Owners: option of cpointer of uint8 := None;
+  // Override the activity caption.
+  public Label: option of cpointer of C.Char := None;
+  // Words already spoken.
+  public Transcript: option of cpointer of C.Char := None;
+  // Remaining words to dim.
+  public Upcoming: option of cpointer of C.Char := None;
+  // Participant speaking the transcript.
+  public Speaker: A.Speaker := A.Speaker.You;
+  // Local participant name.
+  public You: option of cpointer of C.Char := None;
+  // Remote participant name.
+  public Assistant: option of cpointer of C.Char := None;
+  // Optional writable mute toggle.
+  public Muted: option of cpointer of boolean := None;
+  // Hide the End button.
+  public NoEnd: boolean := false;
+  // Horizontal extent.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Draw Count levels and return true when the user seeks.
+public function DrawWave(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Levels: cpointer of float32;
+  Count: int32;
+  var Options: Wave
+): boolean external Cui name 'cui_voice_wave_ex';
+
+// Draw Value and return the CUI player flags.
+public function DrawNote(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Value: Note;
+  var Options: Bubble
+): int32 external Cui name 'cui_voice_note_ex';
+
+// Draw the conversation and return mute and end flags.
+public function DrawSession(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  State: A.VoiceState;
+  Levels: cpointer of float32;
+  Count: int32;
+  var Options: Session
+): int32 external Cui name 'cui_voice_session_ex';
+
+end unit;
+

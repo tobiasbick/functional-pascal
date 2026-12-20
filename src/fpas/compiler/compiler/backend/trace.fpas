@@ -1,0 +1,46 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#native-symbol-trace)
+
+unit Compiler.Backend.Trace;
+
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Report one symbol identified by Kind and the Bytes UTF-8 bytes at Name.
+public procedure Symbol(Kind: string; Name: Mem.Address; Bytes: uint64);
+begin
+  case Inputs.OnNativeSymbol of
+    when Some(const Report: procedure(Kind: string; Name: string)):
+      var Text: array of uint8 := [];
+      for Index: int64 := 0 to cast Bytes as int64 - 1 do
+        Text := Text + [Mem.LoadU8(Name, cast Index as uint64)];
+      end for;
+
+      Report(Kind, Utf8.Decode(Text).Unwrap());
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Report string Name from the verified Prog with the event suffix Kind.
+public procedure ImageName(Prog: Program.Module; Name: uint64; Kind: string);
+begin
+  case Inputs.OnNativeSymbol of
+    when Some(const Report: procedure(Kind: string; Name: string)):
+      Report(Kind, Utf8.Decode(Prog.Strings[cast Name as int64]).Unwrap());
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Report the routine at Index in the verified Prog with the event suffix Kind.
+public procedure Routine(Prog: Program.Module; Index: uint64; Kind: string);
+begin
+  ImageName(Prog, Routines.Name(Prog, Index), Kind);
+end procedure;
+
+end unit;
+

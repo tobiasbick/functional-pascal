@@ -1,0 +1,122 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchDictionary;
+
+uses Std.Collections.Dictionaries as Dictionaries;
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+// Retain versions of a dictionary with managed keys and values through repeated updates.
+function RetainedVersions(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    1
+  else
+    128
+  end if;
+  var Keys: array of string := [];
+  var Source: dict of string to string := [:];
+  for I: int64 := 0 to 511 do
+    const Key: string := $"item-{I}";
+    Keys := Keys + [Key];
+    Source[Key] := Key;
+  end for;
+
+  var Sum: int64 := 0;
+  for Round: int64 := 1 to Rounds do
+    var Current: dict of string to string := Source;
+    var Versions: array of dict of string to string := [];
+    for I: int64 := 0 to 63 do
+      const At: int64 := (I * 173 + Round) mod Keys.Length();
+      Versions := Versions + [Current];
+      Current[Keys[At]] := Keys[511 - At];
+    end for;
+
+    for I: int64 := 0 to 63 do
+      const At: int64 := (I * 173 + Round) mod Keys.Length();
+      if (Versions[I][Keys[At]] <> Keys[At]) or (Current[Keys[At]] <> Keys[511 - At]) then
+        panic('Incorrect dictionary version');
+      end if;
+
+      Sum := Sum + At;
+    end for;
+  end for;
+
+  return Sum;
+end function;
+
+function Unchanged(Data: dict of int64 to int64; Key: int64): dict of int64 to int64;
+begin
+  var Copy: dict of int64 to int64 := Data;
+  Copy[Key] := Key + 17;
+  return Copy;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if 'dict-versions' in Args then
+    const Total: int64 := RetainedVersions('--quick' in Args);
+    Console.WriteLn($"checksum={Total}");
+    return;
+  end if;
+  const Count: int64 := if '--quick' in Args then
+    256
+  else
+    4096
+  end if;
+  const Factor: int64 := if Args[0] = 'dict-paired' then
+    4294967297
+  else
+    1
+  end if;
+  var Items: dict of int64 to int64 := [:];
+  for I: int64 := 0 to Count - 1 do
+    Items[I * Factor] := I + 17;
+  end for;
+
+  var Sum: int64 := 0;
+  case Args[0] of
+    when 'dict-paired':
+      const Reads: int64 := if '--quick' in Args then
+        Count
+      else
+        Count * 64
+      end if;
+      for I: int64 := 0 to Reads - 1 do
+        Sum := Sum + Items[(I mod Count) * Factor];
+      end for;
+    when 'dict-same':
+      const Writes: int64 := if '--quick' in Args then
+        32
+      else
+        65536
+      end if;
+      for I: int64 := 0 to Writes - 1 do
+        const Key: int64 := I mod Count;
+        Sum := Sum + Unchanged(Items, Key)[Key];
+      end for;
+    when 'dict-keys', 'dict-values':
+      const Rounds: int64 := if '--quick' in Args then
+        32
+      else
+        192
+      end if;
+      for I: int64 := 1 to Rounds do
+        const Output: array of int64 := if Args[0] = 'dict-keys' then
+          Dictionaries.Keys(Items)
+        else
+          Dictionaries.Values(Items)
+        end if;
+        for J: int64 := 0 to Output.Length() - 1 do
+          Sum := Sum + (J + 1) * Output[J];
+        end for;
+      end for;
+    else
+      panic('Unknown dictionary case');
+  end case;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

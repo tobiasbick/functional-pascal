@@ -1,0 +1,410 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Format.Wrap;
+
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Cli.Format.Structure as Structure;
+uses Compiler.Cli.Format.Text as Source;
+uses Compiler.Cli.Format.Writer as Writer;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+const TargetWidth: int64 := 100;
+
+type ListShape = record
+  public OpenAt: int64;
+  public CloseAt: int64;
+  public Items: array of int64;
+  public Header: int64 := -1;
+end record;
+
+type Operator = record
+  public Index: int64;
+  public RightAt: int64;
+  public Anchor: int64;
+  public WrapAt: int64;
+end record;
+
+type Candidates = record
+  public Lists: array of ListShape := [];
+  public Operators: array of Operator := [];
+end record;
+
+function IndexAt(Input: Source.Source; Offset: int64): int64;
+begin
+  return Source.AtOffset(Input.Words, Offset);
+end function;
+
+function FormalList(Input: Source.Source; Tree: Pool.Pool; Item: Nodes.Node): option of ListShape;
+begin
+  var Child: int64 := Item.FirstChild;
+  var Items: array of int64 := [];
+  var Closing: int64 := -1;
+  var Clause: int64 := -1;
+  while Child >= 0 do
+    const Param: Nodes.Node := Pool.Read(Tree, Child);
+    if Param.Tag in [Nodes.Kind.Parameter, Nodes.Kind.Variadic] then
+      Items := Items + [IndexAt(Input, Param.StartByte)];
+      Closing := IndexAt(Input, Param.EndByte);
+    elsif (Param.Tag = Nodes.Kind.Conformance) and (Clause < 0) then
+      Clause := IndexAt(Input, Param.StartByte);
+    end if;
+
+    Child := Param.NextSibling;
+  end while;
+
+  if Items.Length() = 0 then
+    return None;
+  end if;
+  // A where clause starts a new line and does not contribute to the heading width.
+  const Header: int64 := if Clause >= 0 then
+    Clause - 1
+  elsif Item.SignaturePast < 0 then
+    Closing
+  else
+    IndexAt(Input, Item.SignaturePast) - 1
+  end if;
+  return Some(
+    ListShape(OpenAt := Items[0] - 1, CloseAt := Closing, Items := Items, Header := Header)
+  );
+end function;
+
+function ExpressionList(
+  Input: Source.Source;
+  Tree: Pool.Pool;
+  Item: Nodes.Node
+): option of ListShape;
+begin
+  var Child: int64 := Item.FirstChild;
+  var Opening: int64 := IndexAt(Input, Item.StartByte);
+  if Item.Tag in [Nodes.Kind.Call, Nodes.Kind.Index, Nodes.Kind.Slice] then
+    const Receiver: Nodes.Node := Pool.Read(Tree, Child);
+    Opening := IndexAt(Input, Receiver.EndByte);
+    Child := Receiver.NextSibling;
+  elsif Item.Tag = Nodes.Kind.Annotation then
+    if Item.SignaturePast < 0 then
+      return None;
+    end if;
+
+    Opening := IndexAt(Input, Item.SignaturePast);
+  end if;
+  var Items: array of int64 := [];
+  while Child >= 0 do
+    const ValueNode: Nodes.Node := Pool.Read(Tree, Child);
+    Items := Items + [IndexAt(Input, ValueNode.StartByte)];
+    if Item.Tag = Nodes.Kind.Slice then
+      break;
+    end if;
+
+    Child := ValueNode.NextSibling;
+  end while;
+
+  if Items.Length() = 0 then
+    return None;
+  end if;
+
+  return Some(
+    ListShape(OpenAt := Opening, CloseAt := IndexAt(Input, Item.EndByte) - 1, Items := Items)
+  );
+end function;
+
+function Collect(Input: Source.Source; Tree: Pool.Pool): Candidates;
+begin
+  var Lists: array of ListShape := [];
+  var Operators: array of Operator := [];
+  for Page: array of Nodes.Node in Tree.Pages do
+    for Item: Nodes.Node in Page do
+      if Source.InInterpolation(Input, Item.StartByte, Item.EndByte) then
+        continue;
+      end if;
+      var Group: option of ListShape := None;
+      if Item.Tag in [
+        Nodes.Kind.Routine, Nodes.Kind.Method, Nodes.Kind.CImport, Nodes.Kind.Closure,
+        Nodes.Kind.CallableType, Nodes.Kind.Variant
+      ]
+      then
+        Group := FormalList(Input, Tree, Item);
+      elsif Item.Tag in [
+        Nodes.Kind.Call, Nodes.Kind.Index, Nodes.Kind.Slice,
+        Nodes.Kind.ArrayValue, Nodes.Kind.DictValue, Nodes.Kind.Annotation
+      ]
+      then
+        Group := ExpressionList(Input, Tree, Item);
+      end if;
+
+      case Group of
+        when Some(const Row: ListShape):
+          Lists := Lists + [Row];
+        when None:
+          null;
+      end case;
+
+      if Item.Tag in [Nodes.Kind.Binary, Nodes.Kind.IsExpr] then
+        const Index: int64 := IndexAt(Input, Item.NameStart);
+        const RightAt: int64 := IndexAt(Input, Pool.Read(Tree, Item.LastChild).StartByte);
+        const WrapAt: int64 := if Item.Name in ['and', 'or', 'xor'] then
+          Index
+        else
+          RightAt
+        end if;
+        Operators := Operators + [
+          Operator(
+            Index := Index, RightAt := RightAt, Anchor := IndexAt(Input, Item.StartByte),
+            WrapAt := WrapAt
+          )
+        ];
+      end if;
+    end for;
+  end for;
+
+  return Candidates(Lists := Lists, Operators := Operators);
+end function;
+
+procedure BreakOperator(var Positions: Structure.Marks; Item: Operator);
+begin
+  var Edge: Structure.Placement := Structure.At(Positions, Item.WrapAt);
+  if (Edge.Anchor < 0) or (Item.Anchor < Edge.Anchor) then
+    Edge.Anchor := Item.Anchor;
+  end if;
+
+  if Edge.Lines = 0 then
+    Edge.Lines := 1;
+  end if;
+
+  Maps.Set(var Positions, Item.WrapAt, Edge);
+end procedure;
+
+function CompactBranch(Input: Source.Source; Group: ListShape): boolean;
+begin
+  for Index: int64 := Group.OpenAt + 1 to Group.CloseAt do
+    const Trivia: Source.Gap := Input.Gaps[Index];
+    if (Trivia.Pieces.Length() > 0) or (Trivia.Lines > 1) then
+      return false;
+    end if;
+
+    if (Index <> Group.Items[0]) and (Index <> Group.CloseAt) and (Trivia.Lines > 0) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function AuthoredWrap(Input: Source.Source; Group: ListShape): boolean;
+begin
+  for Index: int64 := Group.OpenAt + 1 to Group.CloseAt do
+    if not Source.HasBreak(Input, Index) then
+      continue;
+    end if;
+
+    if (Group.Header < 0) or (Input.Gaps[Index].Pieces.Length() > 0)
+      or ((Index <> Group.CloseAt) and not (Index in Group.Items))
+    then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+procedure Expand(
+  var Positions: Structure.Marks;
+  var Expanded: Maps.Table of (int64, boolean);
+  Input: Source.Source;
+  Group: ListShape;
+  AllItems: boolean
+);
+begin
+  if not Maps.Contains(Expanded, Group.OpenAt) then
+    Structure.Body(var Positions, Group.Items[0], Group.CloseAt);
+    Maps.Set(var Expanded, Group.OpenAt, true);
+  end if;
+
+  for Item: int64 in Group.Items do
+    if AllItems or (Group.Header >= 0) or Source.HasBreak(Input, Item) then
+      Structure.BreakBefore(var Positions, Item, 1);
+    end if;
+  end for;
+end procedure;
+
+function CanWrapGroup(
+  Group: ListShape;
+  Layout: Structure.Shape;
+  Expanded: Maps.Table of (int64, boolean);
+  Rendered: Writer.Output;
+  Row: int64
+): boolean;
+begin
+  if Maps.Contains(Expanded, Group.OpenAt) then
+    for Index: int64 := 1 to Group.Items.Length() - 1 do
+      const Item: int64 := Group.Items[Index];
+      if (Rendered.Locations[Item].Line = Row) and (Structure.At(
+        Layout.Positions,
+        Item
+      ).Lines = 0)
+      then
+        return true;
+      end if;
+    end for;
+
+    return false;
+  end if;
+
+  if Rendered.Locations[Group.OpenAt].Line <> Row then
+    return false;
+  end if;
+
+  if Group.Header >= 0 then
+    return Rendered.Locations[Group.Header].Line = Row;
+  end if;
+
+  return Rendered.Locations[Group.CloseAt].Line = Row;
+end function;
+
+function ExpandRow(
+  var Layout: Structure.Shape;
+  var Expanded: Maps.Table of (int64, boolean);
+  Input: Source.Source;
+  Shapes: Candidates;
+  Rendered: Writer.Output;
+  Row: int64
+): boolean;
+begin
+  var Best: int64 := -1;
+  var Span: int64 := -1;
+  for Index: int64 := 0 to Shapes.Lists.Length() - 1 do
+    const Group: ListShape := Shapes.Lists[Index];
+    if (Group.CloseAt - Group.OpenAt > Span) and CanWrapGroup(
+      Group,
+      Layout,
+      Expanded,
+      Rendered,
+      Row
+    )
+    then
+      Best := Index;
+      Span := Group.CloseAt - Group.OpenAt;
+    end if;
+  end for;
+
+  if Best >= 0 then
+    Expand(var Layout.Positions, var Expanded, Input, Shapes.Lists[Best], true);
+    return true;
+  end if;
+
+  var Pick: int64 := -1;
+  var Column: int64 := -1;
+  for Index: int64 := 0 to Shapes.Operators.Length() - 1 do
+    const Item: Operator := Shapes.Operators[Index];
+    const Place: Writer.Position := Rendered.Locations[Item.Index];
+    if (Place.Line <> Row) or (Place.Column <= Place.Indent)
+      or (Structure.At(Layout.Positions, Item.WrapAt).Lines > 0)
+    then
+      continue;
+    end if;
+    const Earlier: boolean := (Column >= TargetWidth) and (Place.Column < Column);
+    const Later: boolean := (Place.Column < TargetWidth) and (Place.Column > Column);
+    if (Pick < 0) or Earlier or Later then
+      Pick := Index;
+      Column := Place.Column;
+    end if;
+  end for;
+
+  if Pick < 0 then
+    return false;
+  end if;
+
+  BreakOperator(var Layout.Positions, Shapes.Operators[Pick]);
+  return true;
+end function;
+
+function Propagate(
+  var Layout: Structure.Shape;
+  var Expanded: Maps.Table of (int64, boolean);
+  Input: Source.Source;
+  Shapes: Candidates;
+  Rendered: Writer.Output
+): boolean;
+begin
+  var Changed: boolean := false;
+  for Group: ListShape in Shapes.Lists do
+    if not Maps.Contains(
+      Expanded,
+      Group.OpenAt
+    ) and (Rendered.Locations[Group.OpenAt].Line <> Rendered.Locations[Group.CloseAt].Line)
+    then
+      Expand(var Layout.Positions, var Expanded, Input, Group, false);
+      Changed := true;
+    end if;
+  end for;
+
+  for Entry: Structure.Condition in Layout.Conditions do
+    if (Rendered.Locations[Entry.First - 1].Line <> Rendered.Locations[Entry.ThenAt].Line)
+      and (Structure.At(Layout.Positions, Entry.ThenAt).Lines = 0)
+    then
+      Structure.BreakBefore(var Layout.Positions, Entry.ThenAt, 1);
+      Changed := true;
+    end if;
+  end for;
+
+  return Changed;
+end function;
+
+// Wrap supported syntax near the width target and return its formatted text.
+public function Render(
+  Input: Source.Source;
+  Syntax: Pool.SyntaxFile;
+  Layout: Structure.Shape
+): string;
+begin
+  var Planned: Structure.Shape := Layout;
+  var Expanded: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  const Shapes: Candidates := Collect(Input, Syntax.Tree);
+  for Item: Operator in Shapes.Operators do
+    if Source.HasBreak(Input, Item.Index) or Source.HasBreak(Input, Item.RightAt) then
+      BreakOperator(var Planned.Positions, Item);
+    end if;
+  end for;
+
+  for Group: ListShape in Shapes.Lists do
+    if AuthoredWrap(Input, Group)
+      and (not Maps.Contains(
+      Planned.CompactArrays,
+      Group.OpenAt
+    ) or not CompactBranch(Input, Group))
+    then
+      Expand(var Planned.Positions, var Expanded, Input, Group, false);
+    end if;
+  end for;
+
+  repeat
+    const Rendered: Writer.Output := Writer.Render(Input, Planned);
+    if Propagate(var Planned, var Expanded, Input, Shapes, Rendered) then
+      continue;
+    end if;
+    var Changed: boolean := false;
+    for Row: int64 := 0 to Rendered.Widths.Length() - 1 do
+      if (Rendered.Widths[Row] > TargetWidth) and ExpandRow(
+        var Planned,
+        var Expanded,
+        Input,
+        Shapes,
+        Rendered,
+        Row
+      )
+      then
+        Changed := true;
+      end if;
+    end for;
+
+    if not Changed then
+      return Rendered.Content;
+    end if;
+  until false;
+
+  return '';
+end function;
+
+end unit;
+

@@ -1,0 +1,157 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-layout.md#partial-inlining)
+
+unit Compiler.Ssa.Passes.RecursiveInline;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ConstantEvaluation as Eval;
+
+// Bound the work to evaluate one recursive block per routine.
+const MaxOperations: int64 := 16;
+
+// A single adjacent input for which one inlining step resolves all calls.
+public type Boundary = record
+  // Branch index of the base case, or -1 without a proof.
+  public Side: int64 := -1;
+  // True if smaller inputs take the base case.
+  public Lower: boolean := false;
+  // First input on the recursive side of the comparison.
+  public Input: uint64 := 0;
+  // Result for Input after checked constant folding.
+  public Output: uint64 := 0;
+end record;
+
+// Only a literal can be discarded with the block that defines it.
+function Literal(Step: Ssa.Instruction; Id: int64): boolean;
+begin
+  return (Step.Destination = Id) and (Step.Kind in [Op.ConstBits, Op.LoadConst]);
+end function;
+
+// Try one layer of inlining in a closed integer recursion. Graph belongs to
+// Routine. Constant and Bits identify literals. Reject any unknown or trapping
+// operation, including a call that needs another recursive step.
+public function Analyze(
+  Graph: Ssa.Graph;
+  Routine: uint64;
+  Constant: array of boolean;
+  Bits: array of uint64
+): Boundary;
+requires (Graph.Blocks.Length() > 0) and (Constant.Length() = Graph.ValueTypes.Length())
+  and (Bits.Length() = Constant.Length());
+ensures (Result: Boundary): (Result.Side >= -1) and (Result.Side <= 1);
+begin
+  const Entry: Ssa.Block := Graph.Blocks[0];
+  const Kind: uint64 := Graph.ResultType;
+  if Graph.Runtime or Graph.Debugging or (Graph.Slots.Length() <> 0) or (Graph.CaptureCount <> 0)
+    or (Graph.Blocks.Length() <> 3) or (Graph.ParameterCount <> 1)
+    or (Entry.Parameters.Length() <> 1) or (Entry.Operations.Length() <> 2)
+    or (Entry.Terminator <> Op.TermBranch) or not (Kind in [Op.TypeInt64, Op.TypeUInt64])
+    or (Entry.Edges[0].Arguments.Length() <> 0) or (Entry.Edges[1].Arguments.Length() <> 0)
+  then
+    return Boundary();
+  end if;
+
+  const Test: Ssa.Instruction := Entry.Operations[1];
+  const Arg: int64 := Entry.Parameters[0];
+  if (Test.Kind <> Op.Compare) or (Test.Destination <> Entry.Operand)
+    or (Test.Aux0 < 2) or (Test.Aux0 > 5) or (Test.Inputs[0] <> Arg)
+    or not Literal(Entry.Operations[0], Test.Inputs[1]) or not Constant[Test.Inputs[1]]
+    or (Graph.ValueTypes[Arg] <> Kind) or (Graph.ValueTypes[Test.Inputs[1]] <> Kind)
+  then
+    return Boundary();
+  end if;
+
+  const Side: int64 := if Graph.Blocks[Entry.Edges[0].Target].Operations.Length() <= 1 then
+    0
+  else
+    1
+  end if;
+  const Base: Ssa.Block := Graph.Blocks[Entry.Edges[Side].Target];
+  const Body: Ssa.Block := Graph.Blocks[Entry.Edges[1 - Side].Target];
+  if (Base.Terminator <> Op.TermReturn) or (Base.Aux <> 0) or (Base.Operations.Length() > 1)
+    or ((Base.Operations.Length() = 1) and not Literal(Base.Operations[0], Base.Operand))
+    or ((Base.Operand <> Arg) and not Constant[Base.Operand])
+    or (Body.Terminator <> Op.TermReturn) or (Body.Aux <> 0)
+    or (Body.Operations.Length() > MaxOperations)
+  then
+    return Boundary();
+  end if;
+
+  const Lower: boolean := (Test.Aux0 <= 3) = (Side = 0);
+  const Inclusive: boolean := ((Test.Aux0 = 3) or (Test.Aux0 = 5)) = (Side = 0);
+  const Limit: uint64 := Bits[Test.Inputs[1]];
+  var Input: uint64 := Limit;
+  if Inclusive then
+    const Next: Eval.Fact := Eval.Binary(
+      if Lower then
+        Op.Add
+      else
+        Op.Sub
+      end if, Kind, Limit, 1
+    );
+    if Next.Kind <> Eval.FactKnown then
+      return Boundary();
+    end if;
+
+    Input := Next.Bits;
+  end if;
+
+  var Known: array of boolean := Constant;
+  var Values: array of uint64 := Bits;
+  Known[Arg] := true;
+  Values[Arg] := Input;
+  var Calls: int64 := 0;
+  for Step: Ssa.Instruction in Body.Operations do
+    const Id: int64 := Step.Destination;
+    if (Id < 0) or (Graph.ValueTypes[Id] <> Kind) then
+      return Boundary();
+    end if;
+
+    if Known[Id] and Literal(Step, Id) then
+      continue;
+    end if;
+
+    for Source: int64 in Step.Inputs do
+      if not Known[Source] or (Graph.ValueTypes[Source] <> Kind) then
+        return Boundary();
+      end if;
+    end for;
+
+    if (Step.Kind = Op.Call) and (Step.Aux0 = Routine) and (Step.Inputs.Length() = 1) then
+      const Actual: uint64 := Values[Step.Inputs[0]];
+      const Taken: Eval.Fact := Eval.Compare(Test.Aux0, Kind, Actual, Limit);
+      if (Taken.Kind <> Eval.FactKnown) or ((Taken.Bits <> 0) <> (Side = 0)) then
+        return Boundary();
+      end if;
+
+      Values[Id] := if Base.Operand = Arg then
+        Actual
+      else
+        Values[Base.Operand]
+      end if;
+      Calls := Calls + 1;
+    elsif Eval.IsBinary(Step.Kind) then
+      const Value: Eval.Fact := Eval.Binary(
+        Step.Kind, Kind, Values[Step.Inputs[0]], Values[Step.Inputs[1]]
+      );
+      if Value.Kind <> Eval.FactKnown then
+        return Boundary();
+      end if;
+
+      Values[Id] := Value.Bits;
+    else
+      return Boundary();
+    end if;
+
+    Known[Id] := true;
+  end for;
+
+  if (Calls < 2) or not Known[Body.Operand] then
+    return Boundary();
+  end if;
+
+  return Boundary(Side := Side, Lower := Lower, Input := Input, Output := Values[Body.Operand]);
+end function;
+
+end unit;
+

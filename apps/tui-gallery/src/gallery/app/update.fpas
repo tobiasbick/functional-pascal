@@ -1,0 +1,183 @@
+// [Documentation](../../../README.md#gallery-navigation)
+
+unit Gallery.App.Update;
+
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+uses Gallery.Pages.Actions.State as A;
+uses Gallery.Pages.Actions.Update as Actions;
+uses Gallery.Pages.DataGrid.State as TableState;
+uses Gallery.Pages.DataGrid.Update as Table;
+uses Gallery.Pages.Dialogs.Load as Load;
+uses Gallery.Pages.Dialogs.State as D;
+uses Gallery.Pages.Dialogs.Update as Dialogs;
+uses Gallery.Pages.Feedback.State as F;
+uses Gallery.Pages.Feedback.Update as Feedback;
+uses Gallery.Pages.Inputs.State as Fields;
+uses Gallery.Pages.Inputs.Update as Inputs;
+uses Gallery.Pages.Layout.List as List;
+uses Gallery.Pages.Selection.State as Choices;
+uses Gallery.Pages.Selection.Update as Selection;
+uses Gallery.Shared.Catalog as Catalog;
+
+type Msg = G.Msg;
+
+type Transition = G.Transition;
+
+function Focused(S: G.State; Id: string): Transition;
+begin
+  const Focus: Mvu.HostAction := Mvu.HostAction.Focus(Id);
+  return Transition(Model := S, Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Focus))]);
+end function;
+
+// A mouse click can leave a draft without sending Escape first.
+function EndEdit(S: G.State): G.State;
+begin
+  var N: G.State := S;
+  N.Selection.Active := Choices.Picker.Closed;
+  N.Inputs.Editing := '';
+  N.Inputs.Draft := Editor.State();
+  if Table.IsEditing(S.Table) then
+    N.Table := TableState.Ready(S.Table);
+  end if;
+
+  return N;
+end function;
+
+function ApplyDialog(S: G.State; Input: D.Message): Transition;
+begin
+  const Next: D.State := Dialogs.Update(S.Dialogs, Input);
+  const N: G.State := S with
+    Dialogs := Next;
+  end with;
+  var Step: Transition := Transition(Model := N);
+  if S.Dialogs.Open <> Next.Open then
+    Step := Focused(N, Dialogs.Focus(Next));
+  elsif (Input is D.Message.Save) and Next.Open then
+    return Focused(N, 'draft');
+  end if;
+
+  if S.Dialogs.Loading and not Next.Open then
+    Step.Commands := Step.Commands + [Mvu.Command.Cancel('gallery.files')];
+  elsif S.Dialogs.Request <> Next.Request then
+    const Folder: string := Next.Folder;
+    const Request: int64 := Next.Request;
+    const Read: Mvu.Command of (Msg, boolean) := Mvu.Command.Start(
+      'gallery.files', function(): Msg begin
+        return Msg.Dialogs(Load.Snapshot(Folder, Request));
+      end function
+    );
+    Step.Commands := Step.Commands + [Read];
+  end if;
+
+  return Step;
+end function;
+
+// Apply Input to S and request focus or background work where needed.
+public function Update(S: G.State; Input: Msg): Transition;
+begin
+  var N: G.State := S;
+  case Input of
+    when Msg.OpenPage(const Name: string):
+      N := EndEdit(S);
+      N.Page := Name;
+      N.Overlay := '';
+      if (Name = 'Data') and (N.Table.Data.Items.Length() = 0) then
+        N.Table := TableState.Ready(S.Table);
+      end if;
+
+      return Focused(N, Name);
+    when Msg.Highlight(const Id: string):
+      return Focused(S, Id);
+    when Msg.FocusAt(const Id: string):
+      N.Overlay := '';
+      return Focused(N, Id);
+    when Msg.Menu:
+      N := EndEdit(S);
+      N.Overlay := 'menu';
+      return Focused(N, S.Page);
+    when Msg.OpenSearch(const Id: string):
+      N.Overlay := 'palette';
+      N.ReturnFocus := Id;
+      N.Query := Editor.State();
+      return Focused(N, Catalog.Pages[0]);
+    when Msg.Search(const Query: Editor.State):
+      N.Query := Query;
+      if S.Query.Text <> Query.Text then
+        const Results: array of int64 := Views.Matches(Catalog.Pages, Query.Text);
+        if Results.Length() > 0 then
+          return Focused(N, Catalog.Pages[Results[0]]);
+        end if;
+      end if;
+    when Msg.Theme:
+      N.Light := not S.Light;
+    when Msg.Accent:
+      N.Color := (S.Color + 1) mod Catalog.Accents.Length();
+    when Msg.MoveRow(const Index: int64):
+      N.Row := Index;
+      N.FirstStep := List.Reveal(S.FirstStep, Index);
+      return Focused(N, 'first');
+    when Msg.OpenRow:
+      N.Opened := S.Row;
+    when Msg.Wrap:
+      N.Compact := not S.Compact;
+    when Msg.Command(const Value: A.Message):
+      N.Actions := Actions.Update(S.Actions, Value);
+      if N.Actions.Menu then
+        return Focused(N, 'item-0');
+      elsif S.Actions.Menu then
+        return Focused(N, 'more');
+      elsif (N.Actions.Count = 20) or (N.Actions.Count = 0) then
+        return Focused(
+          N, if N.Actions.Count = 20 then
+            'take'
+          else
+            'first'
+          end if
+        );
+      end if;
+    when Msg.Inputs(const Value: Fields.Message):
+      N.Inputs := Inputs.Update(S.Inputs, Value);
+      if Value is Fields.Message.Edit(_) then
+        return Focused(N, N.Inputs.Editing);
+      end if;
+    when Msg.Selection(const Value: Choices.Message):
+      N.Selection := Selection.Update(S.Selection, Value);
+      if Value is Choices.Message.Frequency(_) then
+        return Focused(N, 'frequency');
+      elsif Value is Choices.Message.Pick(_) then
+        return Focused(
+          N, if S.Selection.Active = Choices.Picker.Teams then
+            'teams'
+          else
+            'language'
+          end if
+        );
+      end if;
+    when Msg.ChooseTab(const Index: int64):
+      N.Tab := Index;
+    when Msg.Table(const Value: TableState.Message):
+      N.Table := Table.Update(S.Table, Value);
+      if (Value is TableState.Message.Point(_, _)) or (Value is TableState.Message.SortBy(_))
+        or (Value is TableState.Message.Find)
+      then
+        return Focused(N, 'first');
+      elsif Value is TableState.Message.PointTree(_) then
+        return Focused(N, 'tree');
+      end if;
+    when Msg.Dialogs(const Value: D.Message):
+      return ApplyDialog(S, Value);
+    when Msg.Feedback(const Value: F.Message):
+      return Feedback.Update(S, Value);
+    when Msg.NextDay:
+      N.Day := (S.Day + 1) mod 7;
+  end case;
+
+  return Transition(Model := N);
+end function;
+
+end unit;
+

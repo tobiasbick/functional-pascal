@@ -1,0 +1,447 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-support.md#content-digests)
+
+unit Native.Runtime.Host.Digest;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.DigestPlatform as Platform;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// The caller supplies 1184 aligned bytes: byte count, eight state words,
+// a partial block, a 64-word schedule, 64 round constants, and provider state.
+
+// Return the bytes of aligned storage required by Step.
+@Rt.Routine
+public function StateSize(): uint64;
+begin
+  return cast 1184 as uint64;
+end function;
+
+@Rt.Routine
+procedure Start(State: Mem.Address);
+begin
+  Mem.StoreU64(State, cast 8 as uint64, cast $6a09e667 as uint64);
+  Mem.StoreU64(State, cast 16 as uint64, cast $bb67ae85 as uint64);
+  Mem.StoreU64(State, cast 24 as uint64, cast $3c6ef372 as uint64);
+  Mem.StoreU64(State, cast 32 as uint64, cast $a54ff53a as uint64);
+  Mem.StoreU64(State, cast 40 as uint64, cast $510e527f as uint64);
+  Mem.StoreU64(State, cast 48 as uint64, cast $9b05688c as uint64);
+  Mem.StoreU64(State, cast 56 as uint64, cast $1f83d9ab as uint64);
+  Mem.StoreU64(State, cast 64 as uint64, cast $5be0cd19 as uint64);
+  Mem.StoreU64(State, cast 648 as uint64, cast $428a2f98 as uint64);
+  Mem.StoreU64(State, cast 656 as uint64, cast $71374491 as uint64);
+  Mem.StoreU64(State, cast 664 as uint64, cast $b5c0fbcf as uint64);
+  Mem.StoreU64(State, cast 672 as uint64, cast $e9b5dba5 as uint64);
+  Mem.StoreU64(State, cast 680 as uint64, cast $3956c25b as uint64);
+  Mem.StoreU64(State, cast 688 as uint64, cast $59f111f1 as uint64);
+  Mem.StoreU64(State, cast 696 as uint64, cast $923f82a4 as uint64);
+  Mem.StoreU64(State, cast 704 as uint64, cast $ab1c5ed5 as uint64);
+  Mem.StoreU64(State, cast 712 as uint64, cast $d807aa98 as uint64);
+  Mem.StoreU64(State, cast 720 as uint64, cast $12835b01 as uint64);
+  Mem.StoreU64(State, cast 728 as uint64, cast $243185be as uint64);
+  Mem.StoreU64(State, cast 736 as uint64, cast $550c7dc3 as uint64);
+  Mem.StoreU64(State, cast 744 as uint64, cast $72be5d74 as uint64);
+  Mem.StoreU64(State, cast 752 as uint64, cast $80deb1fe as uint64);
+  Mem.StoreU64(State, cast 760 as uint64, cast $9bdc06a7 as uint64);
+  Mem.StoreU64(State, cast 768 as uint64, cast $c19bf174 as uint64);
+  Mem.StoreU64(State, cast 776 as uint64, cast $e49b69c1 as uint64);
+  Mem.StoreU64(State, cast 784 as uint64, cast $efbe4786 as uint64);
+  Mem.StoreU64(State, cast 792 as uint64, cast $0fc19dc6 as uint64);
+  Mem.StoreU64(State, cast 800 as uint64, cast $240ca1cc as uint64);
+  Mem.StoreU64(State, cast 808 as uint64, cast $2de92c6f as uint64);
+  Mem.StoreU64(State, cast 816 as uint64, cast $4a7484aa as uint64);
+  Mem.StoreU64(State, cast 824 as uint64, cast $5cb0a9dc as uint64);
+  Mem.StoreU64(State, cast 832 as uint64, cast $76f988da as uint64);
+  Mem.StoreU64(State, cast 840 as uint64, cast $983e5152 as uint64);
+  Mem.StoreU64(State, cast 848 as uint64, cast $a831c66d as uint64);
+  Mem.StoreU64(State, cast 856 as uint64, cast $b00327c8 as uint64);
+  Mem.StoreU64(State, cast 864 as uint64, cast $bf597fc7 as uint64);
+  Mem.StoreU64(State, cast 872 as uint64, cast $c6e00bf3 as uint64);
+  Mem.StoreU64(State, cast 880 as uint64, cast $d5a79147 as uint64);
+  Mem.StoreU64(State, cast 888 as uint64, cast $06ca6351 as uint64);
+  Mem.StoreU64(State, cast 896 as uint64, cast $14292967 as uint64);
+  Mem.StoreU64(State, cast 904 as uint64, cast $27b70a85 as uint64);
+  Mem.StoreU64(State, cast 912 as uint64, cast $2e1b2138 as uint64);
+  Mem.StoreU64(State, cast 920 as uint64, cast $4d2c6dfc as uint64);
+  Mem.StoreU64(State, cast 928 as uint64, cast $53380d13 as uint64);
+  Mem.StoreU64(State, cast 936 as uint64, cast $650a7354 as uint64);
+  Mem.StoreU64(State, cast 944 as uint64, cast $766a0abb as uint64);
+  Mem.StoreU64(State, cast 952 as uint64, cast $81c2c92e as uint64);
+  Mem.StoreU64(State, cast 960 as uint64, cast $92722c85 as uint64);
+  Mem.StoreU64(State, cast 968 as uint64, cast $a2bfe8a1 as uint64);
+  Mem.StoreU64(State, cast 976 as uint64, cast $a81a664b as uint64);
+  Mem.StoreU64(State, cast 984 as uint64, cast $c24b8b70 as uint64);
+  Mem.StoreU64(State, cast 992 as uint64, cast $c76c51a3 as uint64);
+  Mem.StoreU64(State, cast 1000 as uint64, cast $d192e819 as uint64);
+  Mem.StoreU64(State, cast 1008 as uint64, cast $d6990624 as uint64);
+  Mem.StoreU64(State, cast 1016 as uint64, cast $f40e3585 as uint64);
+  Mem.StoreU64(State, cast 1024 as uint64, cast $106aa070 as uint64);
+  Mem.StoreU64(State, cast 1032 as uint64, cast $19a4c116 as uint64);
+  Mem.StoreU64(State, cast 1040 as uint64, cast $1e376c08 as uint64);
+  Mem.StoreU64(State, cast 1048 as uint64, cast $2748774c as uint64);
+  Mem.StoreU64(State, cast 1056 as uint64, cast $34b0bcb5 as uint64);
+  Mem.StoreU64(State, cast 1064 as uint64, cast $391c0cb3 as uint64);
+  Mem.StoreU64(State, cast 1072 as uint64, cast $4ed8aa4a as uint64);
+  Mem.StoreU64(State, cast 1080 as uint64, cast $5b9cca4f as uint64);
+  Mem.StoreU64(State, cast 1088 as uint64, cast $682e6ff3 as uint64);
+  Mem.StoreU64(State, cast 1096 as uint64, cast $748f82ee as uint64);
+  Mem.StoreU64(State, cast 1104 as uint64, cast $78a5636f as uint64);
+  Mem.StoreU64(State, cast 1112 as uint64, cast $84c87814 as uint64);
+  Mem.StoreU64(State, cast 1120 as uint64, cast $8cc70208 as uint64);
+  Mem.StoreU64(State, cast 1128 as uint64, cast $90befffa as uint64);
+  Mem.StoreU64(State, cast 1136 as uint64, cast $a4506ceb as uint64);
+  Mem.StoreU64(State, cast 1144 as uint64, cast $bef9a3f7 as uint64);
+  Mem.StoreU64(State, cast 1152 as uint64, cast $c67178f2 as uint64);
+end procedure;
+
+@Rt.Routine
+procedure ScheduleWords(Schedule: Mem.Address; Block: Mem.Address);
+begin
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < cast 64 as uint64 do
+    const Pair: uint64 := Mem.LoadU64(Block, Offset);
+    const Low: uint64 := Pair and cast $ffffffff as uint64;
+    const LowPairs: uint64 := ((Low and cast $00ff00ff as uint64) shl cast 8 as uint64)
+      or ((Low shr cast 8 as uint64) and cast $00ff00ff as uint64);
+    const High: uint64 := Pair shr cast 32 as uint64;
+    const HighPairs: uint64 := ((High and cast $00ff00ff as uint64) shl cast 8 as uint64)
+      or ((High shr cast 8 as uint64) and cast $00ff00ff as uint64);
+    const Dest: uint64 := Offset shl cast 1 as uint64;
+    Mem.StoreU64(
+      Schedule,
+      Dest,
+      ((LowPairs and cast $ffff as uint64) shl cast 16 as uint64) or (LowPairs shr
+        cast 16 as uint64)
+    );
+    Mem.StoreU64(
+      Schedule,
+      Dest + cast 8 as uint64,
+      ((HighPairs and cast $ffff as uint64) shl cast 16 as uint64)
+      or (HighPairs shr cast 16 as uint64)
+    );
+    Offset := Offset + cast 8 as uint64;
+  end while;
+
+  Offset := cast 128 as uint64;
+  while Offset < cast 512 as uint64 do
+    const X: uint64 := Mem.LoadU64(Schedule, Offset - cast 120 as uint64);
+    const Y: uint64 := Mem.LoadU64(Schedule, Offset - cast 16 as uint64);
+    const First: uint64 := ((X shl cast 25 as uint64) or (X shr cast 7 as uint64))
+      xor ((X shl cast 14 as uint64) or (X shr cast 18 as uint64))
+      xor (X shr cast 3 as uint64);
+    const Last: uint64 := ((Y shl cast 15 as uint64) or (Y shr cast 17 as uint64))
+      xor ((Y shl cast 13 as uint64) or (Y shr cast 19 as uint64))
+      xor (Y shr cast 10 as uint64);
+    const Next: uint64 := Mem.LoadU64(Schedule, Offset - cast 128 as uint64) + First +
+      Mem.LoadU64(Schedule, Offset - cast 56 as uint64) + Last;
+    Mem.StoreU64(Schedule, Offset, Next and cast $ffffffff as uint64);
+    Offset := Offset + cast 8 as uint64;
+  end while;
+end procedure;
+
+@Rt.Routine
+procedure Compress(State: Mem.Address; Block: Mem.Address);
+begin
+  const Schedule: Mem.Address := Addressing.At(State, cast 136 as uint64);
+  const Constants: Mem.Address := Addressing.At(State, cast 648 as uint64);
+  ScheduleWords(Schedule, Block);
+  var A: uint64 := Mem.LoadU64(State, cast 8 as uint64);
+  var B: uint64 := Mem.LoadU64(State, cast 16 as uint64);
+  var C: uint64 := Mem.LoadU64(State, cast 24 as uint64);
+  var D: uint64 := Mem.LoadU64(State, cast 32 as uint64);
+  var E: uint64 := Mem.LoadU64(State, cast 40 as uint64);
+  var F: uint64 := Mem.LoadU64(State, cast 48 as uint64);
+  var G: uint64 := Mem.LoadU64(State, cast 56 as uint64);
+  var H: uint64 := Mem.LoadU64(State, cast 64 as uint64);
+
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < cast 512 as uint64 do
+    const UpperA: uint64 := ((A shl cast 30 as uint64) or (A shr cast 2 as uint64))
+      xor ((A shl cast 19 as uint64) or (A shr cast 13 as uint64))
+      xor ((A shl cast 10 as uint64) or (A shr cast 22 as uint64));
+    const UpperE: uint64 := ((E shl cast 26 as uint64) or (E shr cast 6 as uint64))
+      xor ((E shl cast 21 as uint64) or (E shr cast 11 as uint64))
+      xor ((E shl cast 7 as uint64) or (E shr cast 25 as uint64));
+    const Choose: uint64 := (E and F) xor ((not E) and G);
+    const Majority: uint64 := (A and B) xor (A and C) xor (B and C);
+    const First: uint64 := H + UpperE + Choose + Mem.LoadU64(
+      Constants,
+      Offset
+    ) + Mem.LoadU64(Schedule, Offset);
+    H := G;
+    G := F;
+    F := E;
+    E := (D + First) and cast $ffffffff as uint64;
+    D := C;
+    C := B;
+    B := A;
+    A := (First + UpperA + Majority) and cast $ffffffff as uint64;
+    Offset := Offset + cast 8 as uint64;
+  end while;
+
+  Mem.StoreU64(
+    State,
+    cast 8 as uint64,
+    (Mem.LoadU64(State, cast 8 as uint64) + A) and cast $ffffffff as uint64
+  );
+  Mem.StoreU64(
+    State,
+    cast 16 as uint64,
+    (Mem.LoadU64(State, cast 16 as uint64) + B) and cast $ffffffff as uint64
+  );
+  Mem.StoreU64(
+    State,
+    cast 24 as uint64,
+    (Mem.LoadU64(State, cast 24 as uint64) + C) and cast $ffffffff as uint64
+  );
+  Mem.StoreU64(
+    State,
+    cast 32 as uint64,
+    (Mem.LoadU64(State, cast 32 as uint64) + D) and cast $ffffffff as uint64
+  );
+  Mem.StoreU64(
+    State,
+    cast 40 as uint64,
+    (Mem.LoadU64(State, cast 40 as uint64) + E) and cast $ffffffff as uint64
+  );
+  Mem.StoreU64(
+    State,
+    cast 48 as uint64,
+    (Mem.LoadU64(State, cast 48 as uint64) + F) and cast $ffffffff as uint64
+  );
+  Mem.StoreU64(
+    State,
+    cast 56 as uint64,
+    (Mem.LoadU64(State, cast 56 as uint64) + G) and cast $ffffffff as uint64
+  );
+  Mem.StoreU64(
+    State,
+    cast 64 as uint64,
+    (Mem.LoadU64(State, cast 64 as uint64) + H) and cast $ffffffff as uint64
+  );
+end procedure;
+
+@Rt.Routine
+function Update(State: Mem.Address; Data: Mem.Address; Count: uint64): boolean;
+begin
+  const Total: uint64 := Mem.LoadU64(State, cast 0 as uint64);
+  if Count > cast 2305843009213693951 as uint64 - Total then
+    return false;
+  end if;
+
+  Mem.StoreU64(State, cast 0 as uint64, Total + Count);
+  if Mem.LoadU64(State, cast 1160 as uint64) <> cast 0 as uint64 then
+    return Platform.Add(State, Data, Count);
+  end if;
+  const Buffer: Mem.Address := Addressing.At(State, cast 72 as uint64);
+  const Buffered: uint64 := Total and cast 63 as uint64;
+  var Offset: uint64 := cast 0 as uint64;
+  if Buffered <> cast 0 as uint64 then
+    const FreeBytes: uint64 := cast 64 as uint64 - Buffered;
+    const Copied: uint64 := if Count < FreeBytes then
+      Count
+    else
+      FreeBytes
+    end if;
+    Mem.Copy(Addressing.At(Buffer, Buffered), Data, Copied);
+    if Copied < FreeBytes then
+      return true;
+    end if;
+
+    Compress(State, Buffer);
+    Offset := Copied;
+  end if;
+
+  while Count - Offset >= cast 64 as uint64 do
+    Compress(State, Addressing.At(Data, Offset));
+    Offset := Offset + cast 64 as uint64;
+  end while;
+
+  if Offset < Count then
+    Mem.Copy(Buffer, Addressing.At(Data, Offset), Count - Offset);
+  end if;
+
+  return true;
+end function;
+
+@Rt.Routine
+procedure Finish(State: Mem.Address; Out: Mem.Address);
+begin
+  const Total: uint64 := Mem.LoadU64(State, cast 0 as uint64);
+  const Buffered: uint64 := Total and cast 63 as uint64;
+  const Buffer: Mem.Address := Addressing.At(State, cast 72 as uint64);
+  Mem.StoreU8(Buffer, Buffered, cast 128 as uint8);
+  const Used: uint64 := Buffered + cast 1 as uint64;
+  Mem.Zero(Addressing.At(Buffer, Used), cast 64 as uint64 - Used);
+  if Used > cast 56 as uint64 then
+    Compress(State, Buffer);
+    Mem.Zero(Buffer, cast 64 as uint64);
+  end if;
+
+  Mem.StoreU64(Out, cast 0 as uint64, Total);
+  const Bits: uint64 := Total shl cast 3 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < cast 8 as uint64 do
+    Mem.StoreU8(
+      Buffer,
+      cast 63 as uint64 - Index,
+      cast ((Bits shr (Index * cast 8 as uint64)) and cast 255 as uint64) as uint8
+    );
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Compress(State, Buffer);
+
+  Index := cast 0 as uint64;
+  while Index < cast 32 as uint64 do
+    const Word: uint64 := Mem.LoadU64(
+      State,
+      cast 8 as uint64 + ((Index shr cast 2 as uint64) shl cast 3 as uint64)
+    );
+    const Shift: uint64 := (cast 3 as uint64 - (Index and cast 3 as uint64)) shl cast 3 as uint64;
+    Mem.StoreU8(
+      Out,
+      cast 8 as uint64 + Index,
+      cast ((Word shr Shift) and cast 255 as uint64) as uint8
+    );
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+// Initialize State when Data and Out are null and Count is zero. With
+// nonzero Count and both addresses null, cancel the digest. Otherwise add
+// bytes at Data or finalize to the 40-byte Out. Return false on failure.
+@Rt.Routine
+public function Step(
+  State: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Out: Mem.Address
+): boolean;
+begin
+  if Out <> Mem.NullAddress then
+    if Mem.LoadU64(State, cast 1160 as uint64) = cast 0 as uint64 then
+      Finish(State, Out);
+    else
+      Mem.StoreU64(Out, cast 0 as uint64, Mem.LoadU64(State, cast 0 as uint64));
+      const Completed: boolean := Platform.Finish(State, Addressing.At(Out, cast 8 as uint64));
+      Platform.Close(State);
+      return Completed;
+    end if;
+  elsif Data <> Mem.NullAddress then
+    return Update(State, Data, Count);
+  elsif Count = cast 0 as uint64 then
+    Mem.StoreU64(State, cast 0 as uint64, cast 0 as uint64);
+    Platform.Open(State);
+    if Mem.LoadU64(State, cast 1160 as uint64) = cast 0 as uint64 then
+      Start(State);
+    end if;
+  elsif Mem.LoadU64(State, cast 1160 as uint64) <> cast 0 as uint64 then
+    Platform.Close(State);
+  end if;
+
+  return true;
+end function;
+
+// Hash Count guest bytes and write their digest to the 40-byte Out.
+@Rt.Routine
+public function GuestBytes(Fields: Mem.Address; Count: uint64; Out: Mem.Address): boolean;
+begin
+  if Count > cast 2305843009213693951 as uint64 then
+    return false;
+  end if;
+  const State: Mem.Address := Mem.Allocate(StateSize());
+  if State = Mem.NullAddress then
+    return false;
+  end if;
+
+  discard Step(State, Mem.NullAddress, cast 0 as uint64, Mem.NullAddress);
+  // The Windows provider accepts a 32-bit byte count.
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    const Remaining: uint64 := Count - Offset;
+    const Chunk: uint64 := if Remaining > cast $ffffffff as uint64 then
+      cast $ffffffff as uint64
+    else
+      Remaining
+    end if;
+    if not Update(State, Addressing.At(Fields, Offset), Chunk) then
+      discard Step(State, Mem.NullAddress, cast 1 as uint64, Mem.NullAddress);
+      Mem.Free(State);
+      return false;
+    end if;
+
+    Offset := Offset + Chunk;
+  end while;
+  const Completed: boolean := Step(State, Mem.NullAddress, cast 0 as uint64, Out);
+  Mem.Free(State);
+  return Completed;
+end function;
+
+// Continue SHA-256 from a pointer-free snapshot. The reply holds the byte count,
+// eight 32-bit chaining words and up to 63 pending bytes, or a final digest.
+@Rt.Routine
+public function ContinueDigest(
+  Data: Mem.Address;
+  Count: uint64;
+  Previous: Mem.Address;
+  Size: uint64;
+  Final: boolean;
+  Out: Mem.Address
+): uint64;
+begin
+  const State: Mem.Address := Mem.Stack(1184);
+  Mem.Zero(State, StateSize());
+  Start(State);
+  const Buffer: Mem.Address := Addressing.At(State, cast 72 as uint64);
+  if Size <> cast 0 as uint64 then
+    if Size <> cast 104 as uint64 then
+      return cast 0 as uint64;
+    end if;
+    const Total: uint64 := Mem.LoadU64(Previous, cast 0 as uint64);
+    if Total > cast 2305843009213693951 as uint64 then
+      return cast 0 as uint64;
+    end if;
+
+    Mem.StoreU64(State, cast 0 as uint64, Total);
+    var I: uint64 := cast 8 as uint64;
+    while I < cast 40 as uint64 do
+      Mem.Copy(
+        Addressing.At(State, I * cast 2 as uint64 - cast 8 as uint64),
+        Addressing.At(Previous, I),
+        cast 4 as uint64
+      );
+      I := I + cast 4 as uint64;
+    end while;
+
+    Mem.Copy(Buffer, Addressing.At(Previous, cast 40 as uint64), Total and cast 63 as uint64);
+  end if;
+
+  if not Update(State, Data, Count) then
+    return cast 0 as uint64;
+  end if;
+
+  if Final then
+    Finish(State, Out);
+    return cast 40 as uint64;
+  end if;
+
+  Mem.Zero(Out, cast 104 as uint64);
+  const Length: uint64 := Mem.LoadU64(State, cast 0 as uint64);
+  Mem.StoreU64(Out, cast 0 as uint64, Length);
+  var At: uint64 := cast 8 as uint64;
+  while At < cast 40 as uint64 do
+    Mem.Copy(
+      Addressing.At(Out, At),
+      Addressing.At(State, At * cast 2 as uint64 - cast 8 as uint64),
+      cast 4 as uint64
+    );
+    At := At + cast 4 as uint64;
+  end while;
+
+  Mem.Copy(Addressing.At(Out, cast 40 as uint64), Buffer, Length and cast 63 as uint64);
+  return cast 104 as uint64;
+end function;
+
+end unit;
+

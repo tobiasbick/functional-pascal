@@ -1,0 +1,426 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Execution;
+
+uses Native.Runtime.Abi.Raw as Raw;
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Tasks.Context.Platform as Platform;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Tasks.Threads.Platform as ThreadPlatform;
+uses Native.Runtime.Tasks.Wakeup as Wakeup;
+uses Native.Runtime.Termination as Termination;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the cells that generated frames read: the current execution, the active task, and the entry hooks.
+@Rt.Routine
+public function State(): Mem.Address;
+begin
+  const Worker: Mem.Address := Threads.Current();
+  return if Worker = Mem.NullAddress then
+    Mem.ExecutionCells()
+  else
+    Worker
+  end if;
+end function;
+
+// Select the root execution before the process enters its first managed frame.
+@Rt.Routine
+public procedure Initialize();
+begin
+  Mem.StoreAddress(State(), Layout.TaskStateCurrent, RuntimeState.Root());
+  Mem.StoreU64(State(), Layout.TaskStateThread, ThreadPlatform.Identity());
+end procedure;
+
+// Return whether a managed C callback is on the current thread's stack.
+@Rt.Routine
+public function InCallback(): boolean;
+begin
+  return Mem.LoadU64(State(), Layout.TaskStateCallbackDepth) <> cast 0 as uint64;
+end function;
+
+// Stop if a caller attempts to suspend a managed C callback.
+@Rt.Routine
+public procedure CheckSuspension();
+begin
+  if InCallback() then
+    Raw.Fatal(Messages.CallbackSuspended());
+  end if;
+end procedure;
+
+// Make generated frames call the runtime entry and exit paths while Enabled is true.
+@Rt.Routine
+public procedure SetHooks(Enabled: boolean);
+begin
+  Mem.StoreU64(
+    State(), Layout.TaskStateHooks, if Enabled then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if
+  );
+end procedure;
+
+// Return the task on the current stack, or NullAddress for the process root.
+@Rt.Routine
+public function Active(): Mem.Address;
+begin
+  return Mem.LoadAddress(State(), Layout.TaskStateActive);
+end function;
+
+// Return the execution on the current stack.
+@Rt.Routine
+public function Current(): Mem.Address;
+begin
+  return Mem.LoadAddress(State(), Layout.TaskStateCurrent);
+end function;
+
+// Return the root execution, which heads the list of live executions.
+@Rt.Routine
+public function Root(): Mem.Address;
+begin
+  return RuntimeState.Root();
+end function;
+
+// Return the process profiler, or NullAddress if profiling is off.
+@Rt.Routine
+public function Monitor(): Mem.Address;
+begin
+  return RuntimeState.Monitor();
+end function;
+
+// Consult the bound cancellation routine for the active task.
+@Rt.Routine
+public function Cancelled(): boolean;
+begin
+  return Mem.Service(
+    cast 19 as uint64,
+    cast 0 as uint64,
+    cast 0 as uint64,
+    cast 0 as uint64
+  ) <> cast 0 as uint64;
+end function;
+
+// Test for a termination request that the root execution has not started to handle.
+// Cleanup after a failure or cancellation of the root execution ignores the request.
+@Rt.Routine
+public function Terminating(): boolean;
+begin
+  if not Termination.DefaultRequested() then
+    return false;
+  end if;
+  const Execution: Mem.Address := Root();
+  return (Mem.LoadU8(Execution, Layout.ExecutionCancelled) = cast 0 as uint8)
+    and (Mem.LoadU8(Execution, Layout.ExecutionFailed) = cast 0 as uint8)
+    and (Mem.LoadU8(Execution, Layout.ExecutionDraining) = cast 0 as uint8);
+end function;
+
+// Return the process heap address to a newly entered task stack.
+@Rt.Routine
+public function Heap(): Mem.Address;
+begin
+  return RuntimeState.Heap();
+end function;
+
+@Rt.Routine
+procedure SelectTask(Cells: Mem.Address; Task: Mem.Address; Entering: boolean);
+begin
+  const Next: Mem.Address := if Task = Mem.NullAddress then
+    Root()
+  else
+    Addressing.At(Task, Layout.TaskExecution)
+  end if;
+  const Report: Mem.Address := Monitor();
+  if Report <> Mem.NullAddress then
+    // The dispatcher shares the root execution with a thread that can be waiting in C.
+    const Previous: Mem.Address := if Entering and (Threads.Current() <> Mem.NullAddress)
+      and (Mem.LoadAddress(Cells, Layout.TaskStateActive) = Mem.NullAddress)
+    then
+      Mem.NullAddress
+    else
+      Mem.LoadAddress(Cells, Layout.TaskStateCurrent)
+    end if;
+    Profile.Switch(Report, Previous, Next, Entering);
+  end if;
+
+  Mem.StoreAddress(Cells, Layout.TaskStateActive, Task);
+  Mem.StoreAddress(Cells, Layout.TaskStateCurrent, Next);
+end procedure;
+
+@Rt.Routine
+function Dispatcher(Group: Mem.Address; Task: Mem.Address; Worker: Mem.Address): Mem.Address;
+begin
+  if Worker <> Mem.NullAddress and ((Mem.LoadAddress(Worker, Layout.CpuWorkerTask) = Task)
+    or ((Mem.LoadU8(Group, Layout.GroupDynamic) = cast 2 as uint8)
+    and (Mem.LoadU64(Task, Layout.TaskIndex) <> cast 0 as uint64)))
+  then
+    return Mem.LoadAddress(Worker, Layout.CpuWorkerDispatch);
+  end if;
+
+  return Mem.LoadAddress(Group, Layout.GroupDispatch);
+end function;
+
+// Append Task to the ready queue of Group.
+@Rt.Routine
+public procedure Enqueue(Group: Mem.Address; Task: Mem.Address);
+begin
+  Mem.StoreAddress(Task, Layout.TaskNext, Mem.NullAddress);
+  const Last: Mem.Address := Mem.LoadAddress(Group, Layout.GroupLast);
+  if Last = Mem.NullAddress then
+    Mem.StoreAddress(Group, Layout.GroupFirst, Task);
+  else
+    Mem.StoreAddress(Last, Layout.TaskNext, Task);
+  end if;
+
+  Mem.StoreAddress(Group, Layout.GroupLast, Task);
+end procedure;
+
+// Remove the first task from a nonempty ready queue in Group.
+@Rt.Routine
+public function Dequeue(Group: Mem.Address): Mem.Address;
+begin
+  const Task: Mem.Address := Mem.LoadAddress(Group, Layout.GroupFirst);
+  const Next: Mem.Address := Mem.LoadAddress(Task, Layout.TaskNext);
+  Mem.StoreAddress(Group, Layout.GroupFirst, Next);
+  if Next = Mem.NullAddress then
+    Mem.StoreAddress(Group, Layout.GroupLast, Mem.NullAddress);
+  end if;
+
+  return Task;
+end function;
+
+// Resume Task from its dispatcher until the task yields.
+@Rt.Routine
+public procedure Resume(Group: Mem.Address; Task: Mem.Address);
+begin
+  SelectTask(State(), Task, true);
+  const Worker: Mem.Address := Threads.Current();
+  const Depth: uint64 := Threads.Suspend(Worker);
+  Platform.Switch(
+    Dispatcher(Group, Task, Worker),
+    Mem.LoadAddress(Task, Layout.TaskContext)
+  );
+  Threads.Restore(Worker, Depth);
+end procedure;
+
+// Resume a CPU task from its worker thread's dispatcher.
+@Rt.Routine
+public procedure ResumeWorker(Worker: Mem.Address; Task: Mem.Address);
+begin
+  SelectTask(Worker, Task, true);
+  Platform.Switch(
+    Mem.LoadAddress(Worker, Layout.CpuWorkerDispatch),
+    Mem.LoadAddress(Task, Layout.TaskContext)
+  );
+end procedure;
+
+// Yield the active task to its group. On the root stack this operation returns immediately.
+@Rt.Routine
+public procedure Yield();
+begin
+  CheckSuspension();
+  const Cells: Mem.Address := State();
+  const Task: Mem.Address := Mem.LoadAddress(Cells, Layout.TaskStateActive);
+  if Task = Mem.NullAddress then
+    return;
+  end if;
+  const Group: Mem.Address := Mem.LoadAddress(Task, Layout.TaskGroup);
+  SelectTask(Cells, Mem.LoadAddress(Group, Layout.GroupOwner), false);
+  const Worker: Mem.Address := Threads.Current();
+  const Dispatch: Mem.Address := Dispatcher(Group, Task, Worker);
+  const Depth: uint64 := Threads.Suspend(Worker);
+  Platform.Switch(
+    Mem.LoadAddress(Task, Layout.TaskContext),
+    Dispatch
+  );
+  Threads.Restore(Worker, Depth);
+end procedure;
+
+// Give other admitted tasks a turn before this task claims another I/O worker.
+@Rt.Routine
+public procedure YieldBeforeIo();
+begin
+  const Worker: Mem.Address := Threads.Current();
+  if Worker = Mem.NullAddress then
+    return;
+  end if;
+  const Task: Mem.Address := Active();
+  if Mem.LoadAddress(Worker, Layout.CpuWorkerTask) <> Task then
+    return;
+  end if;
+
+  const Group: Mem.Address := Mem.LoadAddress(Task, Layout.TaskGroup);
+  const Pool: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerPool);
+  if Pool <> Mem.NullAddress
+    and (Mem.LoadU64(Group, Layout.GroupAdmitted) > Mem.LoadU64(Pool, Layout.CpuPoolWidth))
+  then
+    Yield();
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure Wait(Kind: uint8; UntilMs: uint64; Seen: uint64);
+begin
+  const Task: Mem.Address := Active();
+  if Task = Mem.NullAddress then
+    return;
+  end if;
+
+  Mem.StoreU8(Task, Layout.TaskWaiting, Kind);
+  Mem.StoreU64(Task, Layout.TaskWaitProgress, Seen);
+  Mem.StoreU64(Task, Layout.TaskDeadline, UntilMs);
+  Yield();
+  Mem.StoreU8(Task, Layout.TaskWaiting, cast 0 as uint8);
+  Mem.StoreU64(Task, Layout.TaskDeadline, cast 0 as uint64);
+end procedure;
+
+// Yield the active task while it waits for an I/O worker or an event without a deadline.
+@Rt.Routine
+public procedure Park();
+begin
+  Wait(cast 1 as uint8, cast 0 as uint64, Progress());
+end procedure;
+
+// Yield the active task until an event or monotonic UntilMs (ms, 0 = none).
+@Rt.Routine
+public procedure ParkUntil(UntilMs: uint64);
+begin
+  Wait(cast 1 as uint8, UntilMs, Progress());
+end procedure;
+
+// Yield the active task while only another task can end its wait, as in Send and Join. A
+// top-level group whose tasks all block without progress reports a deadlock. On the root stack
+// this operation returns immediately.
+@Rt.Routine
+public procedure Block();
+begin
+  Wait(cast 2 as uint8, cast 0 as uint64, Progress());
+end procedure;
+
+// Return whether Task parked or blocked at its last yield and has not resumed since.
+@Rt.Routine
+public function Parked(Task: Mem.Address): boolean;
+begin
+  return Mem.LoadU8(Task, Layout.TaskWaiting) <> cast 0 as uint8;
+end function;
+
+// Return whether Task blocked at its last yield and has not resumed since.
+@Rt.Routine
+public function Blocked(Task: Mem.Address): boolean;
+begin
+  return Mem.LoadU8(Task, Layout.TaskWaiting) = cast 2 as uint8;
+end function;
+
+// Return the monotonic millisecond deadline of Task, or 0 when none is armed.
+@Rt.Routine
+public function Deadline(Task: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Task, Layout.TaskDeadline);
+end function;
+
+// Return the earlier nonzero monotonic deadline, or 0 when neither is armed.
+@Rt.Routine
+public function EarlierDeadline(Best: uint64; Candidate: uint64): uint64;
+begin
+  if (Candidate <> cast 0 as uint64) and ((Best = cast 0 as uint64) or (Candidate < Best)) then
+    return Candidate;
+  end if;
+
+  return Best;
+end function;
+
+@Rt.Routine
+function ProgressCell(): Mem.Address;
+begin
+  return Mem.StaticStorage(8);
+end function;
+
+@Rt.Routine
+function DeadlockCell(): Mem.Address;
+begin
+  return Mem.StaticStorage(8);
+end function;
+
+// Report that every task of the top-level group blocks without progress.
+@Rt.Routine
+public procedure SignalDeadlock();
+begin
+  Mem.StoreU64(DeadlockCell(), cast 0 as uint64, cast 1 as uint64);
+end procedure;
+
+// Return whether the scheduler signalled a deadlock, and clear the signal. The blocked wait that
+// takes it fails, so that the group cancels and cleans up its other tasks.
+@Rt.Routine
+public function TakeDeadlock(): boolean;
+begin
+  const Cell: Mem.Address := DeadlockCell();
+  const Signalled: boolean := Mem.LoadU64(Cell, cast 0 as uint64) <> cast 0 as uint64;
+  Mem.StoreU64(Cell, cast 0 as uint64, cast 0 as uint64);
+  return Signalled;
+end function;
+
+// Park the current independent child on a full mailbox. Seen is the progress
+// counter at the failed send, read under the scheduler lock. Return false when
+// the exclusive path must handle cancellation, deadlock or another scheduler.
+@Rt.Routine
+public function WaitToSend(Seen: uint64): boolean;
+begin
+  const Worker: Mem.Address := Threads.Current();
+  const Task: Mem.Address := Active();
+  if (Worker = Mem.NullAddress) or (Task = Mem.NullAddress)
+    or (Mem.LoadAddress(Worker, Layout.CpuWorkerTask) <> Task)
+    or (Mem.LoadU8(Mem.LoadAddress(Task, Layout.TaskGroup), Layout.GroupDynamic) <> cast 2 as uint8)
+    or (Mem.LoadU64(DeadlockCell(), cast 0 as uint64) <> cast 0 as uint64)
+    or Cancelled()
+  then
+    return false;
+  end if;
+
+  Wait(cast 2 as uint8, cast 0 as uint64, Seen);
+  return true;
+end function;
+
+// Record a change under the scheduler lock. The caller must notify waiters after unlocking.
+@Rt.Routine
+public procedure RecordProgress();
+begin
+  const Cell: Mem.Address := ProgressCell();
+  Mem.StoreU64(Cell, cast 0 as uint64, Mem.LoadU64(Cell, cast 0 as uint64) + cast 1 as uint64);
+end procedure;
+
+// Record a change that can end a blocked wait, such as a mailbox update or a finished task.
+@Rt.Routine
+public procedure Advance();
+begin
+  RecordProgress();
+  Wakeup.Notify();
+end procedure;
+
+// Return the number of recorded changes. Equal counts mean no change in between.
+@Rt.Routine
+public function Progress(): uint64;
+begin
+  return Mem.LoadU64(ProgressCell(), cast 0 as uint64);
+end function;
+
+// Mark the active task as finished and return control to the group for disposal.
+@Rt.Routine
+public procedure Complete();
+begin
+  const Task: Mem.Address := Active();
+  if Mem.LoadU8(Current(), Layout.ExecutionFailed) <> cast 0 as uint8 then
+    const Worker: Mem.Address := Threads.Pause();
+    Mem.StoreU8(Mem.LoadAddress(Task, Layout.TaskGroup), Layout.GroupStopping, cast 1 as uint8);
+    Threads.Resume(Worker);
+  end if;
+
+  Mem.StoreU8(Task, Layout.TaskFinished, cast 1 as uint8);
+  Yield();
+end procedure;
+
+end unit;
+

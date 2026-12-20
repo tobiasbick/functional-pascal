@@ -1,0 +1,338 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui/host.md#headless-sessions)
+
+unit Std.Ui.Tui.Headless;
+
+uses Std.Console as Console;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Views as Views;
+
+// Mailbox and callback options for model type TModel and host request type THost.
+public type Options of (TModel, THost) = record
+  // Maximum number of queued inputs, messages and replies.
+  public Capacity: int64 := 32;
+  // Treat plain q as a quit shortcut.
+  public CloseOnQ: boolean := false;
+  // Optional observer for the committed model and each MVU host request.
+  public NotifyHost: option of procedure(Model: TModel; Request: Mvu.HostRequest of THost) := None;
+end record;
+
+type Presentation of TMsg = record
+  // Last successfully rendered frame.
+  public Picture: Frames.Frame of TMsg;
+  // Control with focus in Picture, or None when no control can receive focus.
+  public FocusId: option of string;
+end record;
+
+// Map a key or text event to an application message. Return None for host handling.
+public type KeyHandler of (TModel, TMsg) = record
+  // Inspect the committed model, focus ID, viewport and keyboard input.
+  public MapKey: function(
+    Model: TModel;
+    Focus: option of string;
+    Size: Console.Dimensions;
+    Input: Console.Event
+  ): option of TMsg;
+end record;
+
+// A manually driven terminal session. TModel and TMsg are application values.
+// THost is the application's custom host request type.
+public type Session of (TModel, TMsg, THost) = record
+  // Application model, mailbox and deferred work.
+  public Runtime: Mvu.Session of (TModel, TMsg, Console.Event, THost);
+  // Describe Model for the given terminal Size.
+  public View: function(Model: TModel; Size: Console.Dimensions): Views.View of TMsg;
+  // Current terminal dimensions in cells.
+  public Viewport: Console.Dimensions;
+  // Last frame and its focus, retained if the next render fails.
+  public Display: Presentation of TMsg;
+  // Optional application shortcuts evaluated before the default key bindings.
+  public OnKey: option of KeyHandler of (TModel, TMsg) := None;
+  // Whether plain q closes the session when no shortcut handles it.
+  public CloseOnQ: boolean;
+end record;
+
+// Detached view of the committed TModel and the last frame for TMsg.
+public type SessionSnapshot of (TModel, TMsg) = record
+  // Last committed application model.
+  public Model: TModel;
+  // Last successfully rendered frame.
+  public Picture: Frames.Frame of TMsg;
+  // Focus displayed in Picture.
+  public FocusId: option of string;
+  // Admission, queued items and deferred work.
+  public MvuState: Mvu.SessionState;
+end record;
+
+// Outcome of processing at most one queued item.
+public type StepResult = enum
+  // No queued input, message or completion.
+  Idle;
+  // An item was consumed without rendering a new frame.
+  Unchanged;
+  // A new frame is available for presentation.
+  Rendered;
+  // The host stopped accepting input.
+  Closed;
+end enum;
+
+function CanFocus of TMsg(Picture: Frames.Frame of TMsg; Id: option of string): boolean;
+begin
+  case Id of
+    when Some(const Value: string):
+      return Frames.Activate(Picture, Value) is Some(_);
+    when None:
+      return false;
+  end case;
+end function;
+
+function Draw of TMsg(
+  Root: Views.View of TMsg;
+  Viewport: Console.Dimensions;
+  Requested: option of string;
+  Previous: option of string
+): result of (Presentation of TMsg, Frames.RenderError);
+begin
+  const Wanted: option of string := if Requested = None then
+    Previous
+  else
+    Requested
+  end if;
+  const Picture: Frames.Frame of TMsg := try Frames.Render(Root, Viewport, Wanted);
+  if CanFocus(Picture, Wanted) then
+    return Ok(Presentation(Picture := Picture, FocusId := Wanted));
+  end if;
+  const Next: option of string := if CanFocus(Picture, Previous) then
+    Previous
+  else
+    Frames.NextFocus(Picture, None, false)
+  end if;
+  if Next = None then
+    return Ok(Presentation(Picture := Picture, FocusId := None));
+  end if;
+
+  const Corrected: Frames.Frame of TMsg := try Frames.Render(Root, Viewport, Next);
+  return Ok(Presentation(Picture := Corrected, FocusId := Next));
+end function;
+
+// Open a headless session and render InitialModel at Viewport. Update computes MVU transitions.
+// View describes the model at the current size. Settings configures the mailbox and observer.
+public function Start of (TModel, TMsg, THost)(
+  InitialModel: TModel;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
+  View: escaping function(Model: TModel; Size: Console.Dimensions): Views.View of TMsg;
+  Viewport: Console.Dimensions;
+  Settings: Options of (TModel, THost)
+): result of (Session of (TModel, TMsg, THost), Frames.RenderError);
+requires Settings.Capacity > 0;
+  procedure Notify(Committed: TModel; Request: Mvu.HostRequest of THost);
+  begin
+    case Settings.NotifyHost of
+      when Some(const Observe: procedure(Model: TModel; Request: Mvu.HostRequest of THost)):
+        Observe(Committed, Request);
+      when None:
+        null;
+    end case;
+  end procedure;
+
+begin
+  const Display: Presentation of TMsg := try Draw(
+    View(InitialModel, Viewport),
+    Viewport,
+    None,
+    None
+  );
+  return Ok(
+    Session(
+      Runtime := Mvu.Start(InitialModel, Update, Notify, Settings.Capacity),
+      View := View, Viewport := Viewport, Display := Display, CloseOnQ := Settings.CloseOnQ
+    )
+  );
+end function;
+
+// Enqueue raw terminal input on the owner. Retry on Full after stepping State.
+public function Send of (TModel, TMsg, THost)(
+  var State: Session of (TModel, TMsg, THost);
+  Value: Console.Event
+): Mvu.Admission;
+begin
+  return Mvu.Send(var State.Runtime, Value);
+end function;
+
+// Enqueue an application message in the same FIFO as raw input.
+public function Post of (TModel, TMsg, THost)(
+  var State: Session of (TModel, TMsg, THost);
+  Value: TMsg
+): Mvu.Admission;
+begin
+  return Mvu.Post(var State.Runtime, Value);
+end function;
+
+// Stop admission and invalidate work. Call Complete after a claimed job finishes cleanup.
+public procedure Close of (TModel, TMsg, THost)(var State: Session of (TModel, TMsg, THost));
+begin
+  Mvu.Close(var State.Runtime);
+end procedure;
+
+function Activate of (TModel, TMsg, THost)(
+  var State: Session of (TModel, TMsg, THost);
+  Id: option of string
+): boolean;
+begin
+  case Id of
+    when Some(const Key: string):
+      case Frames.Activate(State.Display.Picture, Key) of
+        when Some(const Value: TMsg):
+          Mvu.Dispatch(var State.Runtime, Value);
+          return true;
+        when None:
+          return false;
+      end case;
+    when None:
+      return false;
+  end case;
+end function;
+
+function Route of (TModel, TMsg, THost)(
+  var State: Session of (TModel, TMsg, THost);
+  Input: Console.Event;
+  var Requested: option of string
+): boolean;
+begin
+  if (Input is Console.Event.KeyPressed(_, _)) or (Input is Console.Event.TextEntered(_, _)) then
+    case State.OnKey of
+      when Some(const Handle: KeyHandler of (TModel, TMsg)):
+        const MapKey: function(
+          Model: TModel;
+          Focus: option of string;
+          Size: Console.Dimensions;
+          Input: Console.Event
+        ): option of TMsg := Handle.MapKey;
+        case MapKey(Mvu.Model(State.Runtime), State.Display.FocusId, State.Viewport, Input) of
+          when Some(const Value: TMsg):
+            Mvu.Dispatch(var State.Runtime, Value);
+            return true;
+          when None:
+            null;
+        end case;
+      when None:
+        null;
+    end case;
+  end if;
+
+  case Input of
+    when Console.Event.KeyPressed(Console.Key.Escape, _), Console.Event.InputClosed:
+      Close(var State);
+      return false;
+    when Console.Event.KeyPressed(Console.Key.Tab, const Held: Console.Modifiers):
+      if Held.Ctrl or Held.Alt then
+        return false;
+      end if;
+
+      Requested := Frames.NextFocus(State.Display.Picture, State.Display.FocusId, Held.Shift);
+      return Requested <> State.Display.FocusId;
+    when Console.Event.KeyPressed(Console.Key.Enter, const Held: Console.Modifiers):
+      const Current: option of string := State.Display.FocusId;
+      return not Held.Ctrl and not Held.Alt and Activate(var State, Current);
+    when Console.Event.TextEntered(const Key: string, const Held: Console.Modifiers):
+      if not Held.Alt and (((Key = 'c') and Held.Ctrl) or (State.CloseOnQ and (Key = 'q')
+        and not Held.Ctrl))
+      then
+        Close(var State);
+        return false;
+      end if;
+      const Current: option of string := State.Display.FocusId;
+      return (Key = ' ') and not Held.Ctrl and not Held.Alt and Activate(var State, Current);
+    when Console.Event.MouseDown(Console.Button.Left, const Position: Console.Cell, _):
+      const Chosen: option of string := Frames.Hit(State.Display.Picture, Position);
+      Requested := Chosen;
+      return Activate(var State, Chosen);
+    when Console.Event.Resized(const Changed: Console.Dimensions):
+      if Changed = State.Viewport then
+        return false;
+      end if;
+
+      State.Viewport := Changed;
+      return true;
+    when Console.Event.KeyPressed(_, _), Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _):
+      return false;
+  end case;
+end function;
+
+// Process one queued item and render any resulting change. A render error stops admission.
+public function Step of (TModel, TMsg, THost)(
+  var State: Session of (TModel, TMsg, THost)
+): result of (StepResult, Frames.RenderError);
+begin
+  if not State.Runtime.Open then
+    return Ok(StepResult.Closed);
+  end if;
+  var Requested: option of string := None;
+  var Changed: boolean := true;
+  case Mvu.Advance(var State.Runtime) of
+    when Mvu.Step.Idle:
+      return Ok(StepResult.Idle);
+    when Mvu.Step.Stale:
+      return Ok(StepResult.Unchanged);
+    when Mvu.Step.Updated:
+      null;
+    when Mvu.Step.Input(const Input: Console.Event):
+      Changed := Route(var State, Input, var Requested);
+  end case;
+
+  if not State.Runtime.Open then
+    return Ok(StepResult.Closed);
+  end if;
+
+  if not Changed then
+    return Ok(StepResult.Unchanged);
+  end if;
+
+  discard Mvu.TakeScroll(var State.Runtime);
+  const CommandFocus: option of string := Mvu.TakeFocus(var State.Runtime);
+  if CommandFocus <> None then
+    Requested := CommandFocus;
+  end if;
+  const View: function(Model: TModel; Size: Console.Dimensions): Views.View of TMsg := State.View;
+  const Root: Views.View of TMsg := View(Mvu.Model(State.Runtime), State.Viewport);
+  case Draw(Root, State.Viewport, Requested, State.Display.FocusId) of
+    when Ok(const Display: Presentation of TMsg):
+      State.Display := Display;
+      return Ok(StepResult.Rendered);
+    when Error(const Failure: Frames.RenderError):
+      Close(var State);
+      return Error(Failure);
+  end case;
+end function;
+
+// Read the last good frame, committed model and session status without advancing the FIFO.
+public function Snapshot of (TModel, TMsg, THost)(
+  State: Session of (TModel, TMsg, THost)
+): SessionSnapshot of (TModel, TMsg);
+begin
+  return SessionSnapshot(
+    Model := Mvu.Model(State.Runtime), Picture := State.Display.Picture,
+    FocusId := State.Display.FocusId, MvuState := Mvu.Snapshot(State.Runtime)
+  );
+end function;
+
+// Claim one deferred job for the session owner's executor, or return None.
+public function TakeWork of (TModel, TMsg, THost)(
+  var State: Session of (TModel, TMsg, THost)
+): option of Mvu.Job of TMsg;
+begin
+  return Mvu.TakeWork(var State.Runtime);
+end function;
+
+// Acknowledge a claimed job and optionally enqueue its final message. Retry on Full.
+public function Complete of (TModel, TMsg, THost)(
+  var State: Session of (TModel, TMsg, THost);
+  Job: Mvu.Job of TMsg;
+  Value: option of TMsg
+): Mvu.Admission;
+begin
+  return Mvu.Complete(var State.Runtime, Job, Value);
+end function;
+
+end unit;
+

@@ -1,0 +1,369 @@
+// [Documentation](../../../../docs/pascal/std/time/zones.md#tests)
+
+unit Tests.Fpas.Std.Time.Zones;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Path;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+uses Std.Time.Calendar as Calendar;
+uses Std.Time.Zones as Zone;
+
+function Epoch(Text: string): int64;
+begin
+  return Time.ToUnix(Calendar.ToUtc(Calendar.ParseLocal(Text).Unwrap())).Seconds;
+end function;
+
+function AtUtc(Value: Zone.TimeZone; Text: string): Zone.ZonedDateTime;
+begin
+  return Zone.At(Value, Calendar.ToUtc(Calendar.ParseLocal(Text).Unwrap())).Unwrap();
+end function;
+
+function BigEndian(Value: int64; Width: int64): array of uint8;
+begin
+  var Bytes: array of uint8 := array.CreateFilled(Width, cast 0 as uint8);
+  var Remaining: int128 := cast Value as int128;
+  if Value < 0 then
+    Remaining := Remaining + (if Width = 4 then
+      cast 4294967296 as int128
+    else
+      18446744073709551616
+    end if);
+  end if;
+
+  for Index: int64 := 1 to Width do
+    Bytes[Width - Index] := cast (Remaining mod 256) as uint8;
+    Remaining := Remaining div 256;
+  end for;
+
+  return Bytes;
+end function;
+
+function Header(Version: string; Count: int64): array of uint8;
+begin
+  return ('TZif' + Version).ToUtf8Bytes() + array.CreateFilled(15, cast 0 as uint8) +
+    BigEndian(0, 4) + BigEndian(0, 4) + BigEndian(0, 4) +
+    BigEndian(Count, 4) + BigEndian(2, 4) + BigEndian(9, 4);
+end function;
+
+function Block(Width: int64; Times: array of int64): array of uint8;
+begin
+  var Bytes: array of uint8 := [];
+  for Value: int64 in Times do
+    Bytes := Bytes + BigEndian(Value, Width);
+  end for;
+
+  if Times.Length() = 3 then
+    Bytes := Bytes + [cast 0 as uint8, cast 1 as uint8, cast 0 as uint8];
+  end if;
+
+  return Bytes + BigEndian(3600, 4) + [cast 0 as uint8, cast 0 as uint8] +
+    BigEndian(7200, 4) + [cast 1 as uint8, cast 4 as uint8] + 'CET'#0'CEST'#0.ToUtf8Bytes();
+end function;
+
+function WithTail(Footer: string; Times: array of int64): array of uint8;
+begin
+  return Header('2', 0) + Block(4, []) + Header('2', Times.Length()) + Block(8, Times) +
+    (#10 + Footer + #10).ToUtf8Bytes();
+end function;
+
+function BerlinBytes(): array of uint8;
+begin
+  return WithTail(
+    'CET-1CEST,M3.5.0,M10.5.0/3', [
+      Epoch('1901-12-01T10:00:00'),
+      Epoch('2026-03-29T01:00:00'), Epoch('2026-10-25T01:00:00')
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure UsesExplicitTransitionsAndFutureRecurrence();
+begin
+  const Berlin: Zone.TimeZone := Zone.FromTzif('Europe/Berlin', BerlinBytes()).Unwrap();
+  Assert.Equal('CET', AtUtc(Berlin, '1900-10-25T00:00:00').Abbreviation);
+  Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(Berlin, '2026-03-29T00:59:59').Offset));
+  const After: Zone.ZonedDateTime := AtUtc(Berlin, '2026-03-29T01:00:00');
+  Assert.Equal('2026-03-29T03:00:00', Calendar.FormatLocal(After.Civil));
+  Assert.Equal('CEST', After.Abbreviation);
+  Assert.IsTrue(After.Daylight);
+  Assert.Equal(7200, Zone.OffsetSeconds(AtUtc(Berlin, '2050-06-01T00:00:00').Offset));
+  Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(Berlin, '2050-12-01T00:00:00').Offset));
+end procedure;
+
+@Test.Fact
+procedure ReportsSkippedAndRepeatedLocalTimes();
+begin
+  const Berlin: Zone.TimeZone := Zone.FromTzif('Europe/Berlin', BerlinBytes()).Unwrap();
+  const Missing: Calendar.LocalDateTime := Calendar.ParseLocal('2026-03-29T02:30:00').Unwrap();
+  Assert.IsTrue(Zone.Resolve(Berlin, Missing) is Error(Zone.ZoneError.NonexistentLocalTime));
+  const Repeated: Calendar.LocalDateTime := Calendar.ParseLocal('2026-10-25T02:30:00.2').Unwrap();
+  case Zone.Resolve(Berlin, Repeated) of
+    when Error(Zone.ZoneError.AmbiguousLocalTime(const Earlier: Time.Instant, const Later: Time.Instant)):
+      Assert.Equal(
+        Time.UnixParts(Seconds := Epoch('2026-10-25T00:30:00'), Nanosecond := 200000000),
+        Time.ToUnix(Earlier)
+      );
+      Assert.Equal(
+        Time.UnixParts(Seconds := Epoch('2026-10-25T01:30:00'), Nanosecond := 200000000),
+        Time.ToUnix(Later)
+      );
+      Assert.Equal(Repeated, Zone.At(Berlin, Earlier).Unwrap().Civil);
+      Assert.Equal(Repeated, Zone.At(Berlin, Later).Unwrap().Civil);
+    when Error(_), Ok(_):
+      panic('Expected two distinct UTC instants');
+  end case;
+  const Unique: Calendar.LocalDateTime := Calendar.ParseLocal('2026-10-25T03:00:00').Unwrap();
+  Assert.Equal(
+    Epoch('2026-10-25T02:00:00'),
+    Time.ToUnix(Zone.Resolve(Berlin, Unique).Unwrap().Moment).Seconds
+  );
+end procedure;
+
+@Test.Fact
+procedure HandlesSouthernAndNonHourDaylightRules();
+begin
+  const Data: array of uint8 := WithTail('<+1030>-10:30<+11>-11,M10.1.0,M4.1.0', []);
+  const Island: Zone.TimeZone := Zone.FromTzif('Australia/Lord_Howe', Data).Unwrap();
+  Assert.Equal(39600, Zone.OffsetSeconds(AtUtc(Island, '0001-01-08T00:00:00').Offset));
+  Assert.Equal(39600, Zone.OffsetSeconds(AtUtc(Island, '2050-01-08T00:00:00').Offset));
+  Assert.Equal(37800, Zone.OffsetSeconds(AtUtc(Island, '2050-07-08T00:00:00').Offset));
+  const Julian: Zone.TimeZone := Zone.FromTzif(
+    'Rule',
+    WithTail('STD0DST,J60/0u,J61/25u', [])
+  ).Unwrap();
+  Assert.Equal(0, Zone.OffsetSeconds(AtUtc(Julian, '2024-02-29T23:59:59').Offset));
+  Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(Julian, '2024-03-01T00:00:00').Offset));
+  Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(Julian, '2024-03-03T00:59:59').Offset));
+  Assert.Equal(0, Zone.OffsetSeconds(AtUtc(Julian, '2024-03-03T01:00:00').Offset));
+end procedure;
+
+@Test.Fact
+procedure RulesThatCrossNewYearUseTheMostRecentTransition();
+begin
+  const Late: Zone.TimeZone := Zone.FromTzif(
+    'Late', WithTail('STD0DST,J365/27u,J365/26u', [])
+  ).Unwrap();
+  Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(Late, '2025-12-31T23:59:59').Offset));
+  Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(Late, '2026-01-01T01:59:59').Offset));
+  Assert.Equal(0, Zone.OffsetSeconds(AtUtc(Late, '2026-01-01T02:00:00').Offset));
+  Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(Late, '2026-01-01T03:00:00').Offset));
+
+  const Early: Zone.TimeZone := Zone.FromTzif(
+    'Early', WithTail('STD0DST,J1/-2u,J1/-1u', [])
+  ).Unwrap();
+  Assert.Equal(0, Zone.OffsetSeconds(AtUtc(Early, '2025-12-31T21:59:59').Offset));
+  Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(Early, '2025-12-31T22:00:00').Offset));
+  Assert.Equal(0, Zone.OffsetSeconds(AtUtc(Early, '2025-12-31T23:00:00').Offset));
+end procedure;
+
+@Test.Fact
+procedure SimultaneousTransitionsKeepDaylightTimeAllYear();
+begin
+  for Rule: string in ['EST5EDT,0/0,J365/25', 'XXX3EDT4,0/0,J365/23'] do
+    const Value: Zone.TimeZone := Zone.FromTzif('Continuous', WithTail(Rule, [])).Unwrap();
+    Assert.IsTrue(AtUtc(Value, '2024-01-01T04:59:59').Daylight);
+    Assert.IsTrue(AtUtc(Value, '2024-01-01T05:00:00').Daylight);
+    Assert.Equal(-14400, Zone.OffsetSeconds(AtUtc(Value, '2026-07-01T00:00:00').Offset));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DecodesSignedTransitionTimesAtBothWidths();
+begin
+  const Narrow: Zone.TimeZone := Zone.FromTzif(
+    'Narrow', Header(#0, 3) + Block(4, [-2147483648, -1, 2147483647])
+  ).Unwrap();
+  const Wide: Zone.TimeZone := Zone.FromTzif(
+    'Wide', WithTail('', [-9223372036854775808, -1, 9223372036854775807])
+  ).Unwrap();
+  for Value: Zone.TimeZone in [Narrow, Wide] do
+    Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(Value, '1969-12-31T23:59:58').Offset));
+    Assert.Equal(7200, Zone.OffsetSeconds(AtUtc(Value, '1969-12-31T23:59:59').Offset));
+  end for;
+
+  Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(Narrow, '2038-01-19T03:14:07').Offset));
+  Assert.Equal(7200, Zone.OffsetSeconds(AtUtc(Wide, '2038-01-19T03:14:07').Offset));
+end procedure;
+
+@Test.Fact
+procedure RecurringZonesRoundTripAtTheCivilYearLimits();
+begin
+  const East: Zone.TimeZone := Zone.FromTzif(
+    'East',
+    WithTail('STD-1DST,M3.5.0,M10.5.0', [])
+  ).Unwrap();
+  const West: Zone.TimeZone := Zone.FromTzif(
+    'West',
+    WithTail('STD1DST,M3.5.0,M10.5.0', [])
+  ).Unwrap();
+  const First: Calendar.LocalDateTime := Calendar.ParseLocal('0001-01-01T00:00:00').Unwrap();
+  const Last: Calendar.LocalDateTime := Calendar.ParseLocal(
+    '9999-12-31T23:59:59.999999999'
+  ).Unwrap();
+
+  const Start: Zone.ZonedDateTime := Zone.Resolve(East, First).Unwrap();
+  const Finish: Zone.ZonedDateTime := Zone.Resolve(West, Last).Unwrap();
+  Assert.Equal(3600, Zone.OffsetSeconds(Start.Offset));
+  Assert.Equal(-3600, Zone.OffsetSeconds(Finish.Offset));
+  Assert.Equal(First, Zone.At(East, Start.Moment).Unwrap().Civil);
+  Assert.Equal(Last, Zone.At(West, Finish.Moment).Unwrap().Civil);
+  Assert.IsTrue(Zone.At(West, Start.Moment) is Error(Zone.ZoneError.OutOfRange));
+  Assert.IsTrue(Zone.At(East, Finish.Moment) is Error(Zone.ZoneError.OutOfRange));
+end procedure;
+
+@Test.Fact
+procedure RejectsCivilFieldsOutsideTheCalendar();
+begin
+  var Civil: Calendar.LocalDateTime := Calendar.ParseLocal('2025-01-01T00:00:00').Unwrap();
+  Civil.Clock.Nanos := 86400000000000;
+  Assert.IsTrue(Zone.Resolve(Zone.Utc(), Civil) is Error(Zone.ZoneError.OutOfRange));
+  Civil.Clock.Nanos := -1;
+  Assert.IsTrue(Zone.Resolve(Zone.Utc(), Civil) is Error(Zone.ZoneError.OutOfRange));
+  Civil.Clock.Nanos := 0;
+  Civil.Day.DayIndex := 9223372036854775807;
+  Assert.IsTrue(Zone.Resolve(Zone.Utc(), Civil) is Error(Zone.ZoneError.OutOfRange));
+end procedure;
+
+@Test.Fact
+procedure ChecksTzifTransitionIndicators();
+begin
+  var Data: array of uint8 := Header(#0, 0) + Block(4, []) + [cast 0 as uint8, 1, 0, 1];
+  Data[23] := 2;
+  Data[27] := 2;
+  const Flags: int64 := Data.Length() - 4;
+  Assert.IsOk(Zone.FromTzif('Standard', Data));
+
+  var Invalid: array of uint8 := Data;
+  Invalid[Flags + 1] := 0;
+  Assert.IsTrue(Zone.FromTzif('UniversalWall', Invalid) is Error(Zone.ZoneError.InvalidData));
+  Invalid := Data;
+  Invalid[Flags] := 2;
+  Assert.IsTrue(Zone.FromTzif('StandardFlag', Invalid) is Error(Zone.ZoneError.InvalidData));
+  Invalid := Data;
+  Invalid[Flags + 3] := 2;
+  Assert.IsTrue(Zone.FromTzif('UniversalFlag', Invalid) is Error(Zone.ZoneError.InvalidData));
+
+  var UniversalOnly: array of uint8 := Header(#0, 0) + Block(4, []) + [cast 0 as uint8, 0];
+  UniversalOnly[23] := 2;
+  Assert.IsOk(Zone.FromTzif('Local', UniversalOnly));
+  UniversalOnly[UniversalOnly.Length() - 1] := 1;
+  Assert.IsTrue(Zone.FromTzif('NoStandard', UniversalOnly) is Error(Zone.ZoneError.InvalidData));
+end procedure;
+
+@Test.Fact
+procedure SharedAbbreviationsKeepDistinctOffsets();
+begin
+  var Data: array of uint8 := Header(#0, 3) + Block(4, [0, 10, 20]);
+  // Both types refer to the first abbreviation after the transition and type tables.
+  Data[44 + 3 * 5 + 6 + 5] := cast 0 as uint8;
+  const Shared: Zone.TimeZone := Zone.FromTzif('Shared', Data).Unwrap();
+  const Winter: Zone.ZonedDateTime := AtUtc(Shared, '1970-01-01T00:00:00');
+  const Summer: Zone.ZonedDateTime := AtUtc(Shared, '1970-01-01T00:00:10');
+
+  Assert.Equal('CET', Winter.Abbreviation);
+  Assert.Equal('CET', Summer.Abbreviation);
+  Assert.Equal(3600, Zone.OffsetSeconds(Winter.Offset));
+  Assert.Equal(7200, Zone.OffsetSeconds(Summer.Offset));
+end procedure;
+
+@Test.Fact
+procedure AcceptsVersionOneAndRejectsBrokenTables();
+begin
+  const Original: array of uint8 := BerlinBytes();
+  const V1: Zone.TimeZone := Zone.FromTzif('CET', Header(#0, 0) + Block(4, [])).Unwrap();
+  Assert.Equal(3600, Zone.OffsetSeconds(AtUtc(V1, '1970-01-01T00:00:00').Offset));
+  for Length: int64 := 0 to Original.Length() - 1 do
+    Assert.IsTrue(
+      Zone.FromTzif(
+        'Truncated',
+        Arrays.Slice(Original, 0, Length)
+      ) is Error(Zone.ZoneError.InvalidData)
+    );
+  end for;
+  var Broken: array of uint8 := Original;
+  Broken[28] := cast 1 as uint8;
+  Assert.IsTrue(Zone.FromTzif('LeapSeconds', Broken) is Error(Zone.ZoneError.InvalidData));
+  Assert.IsTrue(
+    Zone.FromTzif('Unordered', WithTail('CET-1', [3, 2, 1])) is Error(Zone.ZoneError.InvalidData)
+  );
+  Assert.IsTrue(
+    Zone.FromTzif(
+      'BadRule',
+      WithTail('STD0DST,M13.1.0,M4.1.0', [])
+    ) is Error(Zone.ZoneError.InvalidData)
+  );
+  Assert.IsTrue(Zone.Open('../Europe/Berlin') is Error(Zone.ZoneError.InvalidName));
+  Assert.IsTrue(Zone.Open('Europe//Berlin') is Error(Zone.ZoneError.InvalidName));
+end procedure;
+
+@Test.Fact
+procedure ParsesAndFormatsRfc3339OffsetsAndFractions();
+begin
+  const Input: string := '2026-03-29T06:45:00.123456789+05:45';
+  const Parsed: Zone.OffsetDateTime := Zone.ParseRfc3339(Input).Unwrap();
+  Assert.Equal(
+    Time.UnixParts(Seconds := Epoch('2026-03-29T01:00:00'), Nanosecond := 123456789),
+    Time.ToUnix(Parsed.Moment)
+  );
+  Assert.Equal(Input, Zone.FormatRfc3339(Parsed).Unwrap());
+  const Unknown: Zone.OffsetDateTime := Zone.ParseRfc3339('1970-01-01t00:00:00-00:00').Unwrap();
+  Assert.IsTrue(Unknown.Offset = None);
+  Assert.Equal('1970-01-01T00:00:00-00:00', Zone.FormatRfc3339(Unknown).Unwrap());
+  Assert.Equal(
+    '1970-01-01T00:00:00Z',
+    Zone.FormatRfc3339(Zone.ParseRfc3339('1970-01-01t00:00:00z').Unwrap()).Unwrap()
+  );
+  Assert.IsTrue(
+    Zone.ParseRfc3339('1970-01-01T00:00:00+24:00') is Error(Zone.ZoneError.InvalidTimestamp)
+  );
+  Assert.IsTrue(Zone.ParseRfc3339('1970-01-01T00:00:00') is Error(Zone.ZoneError.InvalidTimestamp));
+  const Odd: Zone.UtcOffset := Zone.MakeOffset(1172).Unwrap();
+  Assert.IsTrue(
+    Zone.FormatRfc3339(
+      Zone.OffsetDateTime(Moment := Parsed.Moment, Offset := Some(Odd))
+    ) is Error(Zone.ZoneError.OffsetHasSeconds)
+  );
+end procedure;
+
+@Test.Fact
+procedure FixesOffsetWithoutReadingTheHostZone();
+begin
+  const East: Zone.TimeZone := Zone.Fixed('Fixed east', Zone.MakeOffset(20700).Unwrap());
+  const Value: Zone.ZonedDateTime := AtUtc(East, '1970-01-01T00:00:00');
+  Assert.Equal('1970-01-01T05:45:00', Calendar.FormatLocal(Value.Civil));
+  Assert.Equal(Value.Moment, Zone.Resolve(East, Value.Civil).Unwrap().Moment);
+  Assert.Equal('Fixed east', Zone.Id(East));
+  Assert.IsTrue(Zone.MakeOffset(-86400) is Error(Zone.ZoneError.InvalidOffset));
+end procedure;
+
+@Test.Fact
+procedure LoadsNamedRulesFromAnExplicitDirectory();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'fpas-tzif-').Unwrap();
+  const Directory: string := Temp.Path(Scratch).Unwrap();
+  const Filename: string := Path.Join(Directory, 'Berlin', Path.NativeStyle());
+  discard File.WriteBytes(Filename, BerlinBytes()).Unwrap();
+  const Berlin: Zone.TimeZone := Zone.OpenFrom(Directory, 'Berlin').Unwrap();
+  Assert.Equal(7200, Zone.OffsetSeconds(AtUtc(Berlin, '2050-06-01T00:00:00').Offset));
+  Assert.IsTrue(
+    Zone.OpenFrom(Directory, 'Missing') is Error(Zone.ZoneError.UnknownZone('Missing'))
+  );
+end procedure;
+
+@Test.Fact
+procedure MapsTheCurrentTimeInTheSystemZone();
+begin
+  const Local: Zone.TimeZone := Zone.System().Unwrap();
+  const Now: Time.Instant := Time.Now().Unwrap();
+  const Zoned: Zone.ZonedDateTime := Zone.At(Local, Now).Unwrap();
+  Assert.Equal(Now, Zoned.Moment);
+  const Offset: int64 := Zone.OffsetSeconds(Zoned.Offset);
+  Assert.Equal(Calendar.ToUtc(Zoned.Civil), Time.Add(Now, Time.FromSeconds(Offset)).Unwrap());
+end procedure;
+
+end unit;
+

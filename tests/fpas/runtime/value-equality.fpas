@@ -1,0 +1,132 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#runtime-collections)
+
+program ValueEquality;
+
+type Tree = enum
+  Leaf(Number: float64; Bits: uint64);
+  Fork(Left: Tree; Right: Tree);
+  Link(Next: Tree; Code: int64);
+end enum;
+
+type Grid = array of array of array of array of array of int64;
+
+function Fill(Value: int64): Grid;
+begin
+  const Row: array of int64 := [Value];
+  const Rows: array of array of int64 := array.CreateFilled(64, Row);
+  const Sheets: array of array of array of int64 := array.CreateFilled(64, Rows);
+  const Stack: array of array of array of array of int64 := array.CreateFilled(64, Sheets);
+  return array.CreateFilled(64, Stack);
+end function;
+
+function Grow(Seed: Tree; Levels: int64; Shared: boolean): Tree;
+begin
+  var Current: Tree := Seed;
+  for Level: int64 := 1 to Levels do
+    const Other: Tree := if Shared then
+      Current
+    else
+      Seed
+    end if;
+    Current := Tree.Fork(Current, Other);
+  end for;
+
+  return Current;
+end function;
+
+function Chain(Seed: Tree; Count: int64; Change: int64): Tree;
+begin
+  var Current: Tree := Seed;
+  for I: int64 := 1 to Count do
+    Current := Tree.Link(
+      Current, if I = Change then
+        1
+      else
+        0
+      end if
+    );
+  end for;
+
+  return Current;
+end function;
+
+procedure WordBoundaries();
+begin
+  const Sign: uint64 := cast $8000000000000000 as uint64;
+  for Size: int64 := 1 to 33 do
+    const Empty: array of uint8 := array.CreateFilled(Size, 0);
+    for At: int64 := 0 to Size - 1 do
+      var Bytes: array of uint8 := Empty;
+      Bytes[At] := 1;
+      if Bytes = Empty then
+        panic('missed byte');
+      end if;
+
+      Bytes[At] := 0;
+      if Bytes <> Empty then
+        panic('equal byte spans');
+      end if;
+    end for;
+  end for;
+
+  const Zeros: array of float64 := [0.0, 0.0, 0.0];
+  const Words: array of uint64 := [0, 0, 0];
+  if (Zeros <> [0.0, 0.0, -0.0]) or (Zeros = [-0.0, 0.0, 1.0])
+    or (Words = [0, 0, Sign]) or (Words = [0, Sign, 0])
+  then
+    panic('signed zeros and integer sign bits');
+  end if;
+end procedure;
+
+begin
+  WordBoundaries();
+
+  // The number and the integer can both carry the sign bit. Only floating zeros compare equal.
+  const Positive: Tree := Tree.Leaf(0.0, 0);
+  const Negative: Tree := Tree.Leaf(-0.0, 0);
+  const Different: Tree := Tree.Leaf(0.0, cast $8000000000000000 as uint64);
+
+  // Compare both the leaf and the fields after a link across the recursion limit.
+  const Depths: array of int64 := [23, 24, 25, 48, 600];
+  for Count: int64 in Depths do
+    const Head: Tree := Chain(Positive, Count, 0);
+    if (Head <> Chain(Negative, Count, 0)) or (Head = Chain(Negative, Count, 1))
+      or (Head = Chain(Negative, Count, Count)) or (Head = Chain(Different, Count, 0))
+    then
+      panic('chain comparison');
+    end if;
+  end for;
+
+  const Left: Tree := Grow(Positive, 40, true);
+  const Right: Tree := Grow(Negative, 40, true);
+  const Other: Tree := Grow(Different, 40, true);
+
+  if (Left <> Right) or (Left = Other) or not (Left in [Right]) then
+    panic('shared subtree comparison');
+  end if;
+
+  // Do not skip a repeated left subtree when its right counterpart changed.
+  if Tree.Fork(Left, Left) = Tree.Fork(Right, Other) then
+    panic('a second subtree differs');
+  end if;
+  const Lookup: dict of Tree to int64 := [Left: 1, Other: 2];
+  if (Lookup[Right] <> 1) or (Lookup[Other] <> 2) then
+    panic('shared dictionary keys');
+  end if;
+
+  // A resumed parent must compare its next child from the first field.
+  if Grow(Tree.Fork(Left, Positive), 8, false) = Grow(Tree.Fork(Right, Different), 8, false) then
+    panic('skipped field after a shared subtree');
+  end if;
+  const Shared: Grid := Fill(1);
+  if (Shared <> Fill(1)) or (Shared = Fill(2)) then
+    panic('shared array comparison');
+  end if;
+
+  if Grow(Positive, 600, false) <> Grow(Negative, 600, false) then
+    panic('deep tree comparison');
+  end if;
+end;
+
+end program;
+

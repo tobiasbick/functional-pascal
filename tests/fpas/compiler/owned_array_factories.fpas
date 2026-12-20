@@ -1,0 +1,108 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program OwnedArrayFactories;
+
+var Released: array of int64 := [];
+var Opened: array of int64 := [];
+
+type Handle = record
+  // Identifier recorded when the handle is released.
+  public Id: int64;
+
+  release procedure Close(Self: Handle);
+  begin
+    Released := Released + [Self.Id];
+  end procedure;
+end record;
+
+type Inputs = record
+  // Handles that the caller owns.
+  public Items: array of Handle;
+end record;
+
+function ReadItem(Item: Handle; Fail: boolean): option of int64;
+begin
+  if Fail then
+    return None;
+  end if;
+
+  return Some(Item.Id);
+end function;
+
+function ReadAt(Items: array of Handle; Index: int64): option of int64;
+begin
+  return ReadItem(Items[Index], false);
+end function;
+
+function FailedRead(Box: Inputs; Index: int64): option of int64;
+begin
+  return ReadItem(Box.Items[Index], true);
+end function;
+
+function OpenHandle(Index: int64): Handle;
+begin
+  Opened := Opened + [Index];
+  return Handle(Id := Index);
+end function;
+
+function BuildItems of T(Quantity: int64; Callback: function(Index: int64): T): array of T;
+begin
+  return array.Generate(Quantity, Callback);
+end function;
+
+begin
+  begin
+    using const Handles: array of Handle := array.Generate(3, OpenHandle);
+    using const Empty: array of Handle := array.Generate(0, OpenHandle);
+    if not (ReadAt(Handles, 2) is Some(2)) or not (ReadAt(Handles, 0) is Some(0)) then
+      panic('wrong borrowed element');
+    end if;
+
+    if (Handles.Length() <> 3) or (Empty.Length() <> 0)
+      or (Opened <> [0, 1, 2]) or (Released.Length() <> 0)
+    then
+      panic('owned array contents or lifetime');
+    end if;
+  end;
+
+  if Released <> [2, 1, 0] then
+    panic('owned array release order');
+  end if;
+
+  Released := [];
+  begin
+    using const Box: Inputs := Inputs(Items := array.Generate(2, OpenHandle));
+    if not (FailedRead(Box, 1) is None) or (Released.Length() <> 0)
+      or not (ReadAt(Box.Items, 1) is Some(1))
+    then
+      panic('failed read changed the owner');
+    end if;
+  end;
+
+  if Released <> [1, 0] then
+    panic('failed read cleanup');
+  end if;
+
+  Released := [];
+  Opened := [];
+  const GenerateHandles: function(
+    Count: int64;
+    Item: function(Index: int64): Handle
+  ): array of Handle := array.Generate;
+  begin
+    using const Wrapped: array of Handle := GenerateHandles(2, OpenHandle);
+    using const Specialized: array of Handle := BuildItems(3, OpenHandle);
+    if (Wrapped.Length() <> 2) or (Specialized.Length() <> 3)
+      or (Opened <> [0, 1, 0, 1, 2]) or (Released.Length() <> 0)
+    then
+      panic('owned array callable or specialization');
+    end if;
+  end;
+
+  if Released <> [2, 1, 0, 1, 0] then
+    panic('owned array callable or specialization cleanup order');
+  end if;
+end;
+
+end program;
+

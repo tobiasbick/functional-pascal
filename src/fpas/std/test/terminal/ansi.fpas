@@ -1,0 +1,211 @@
+// [Documentation](../../../../../docs/pascal/program-structure/terminal-testing.md#screen-model)
+
+unit Std.Test.Terminal.Ansi;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Test.Terminal.Screen as View;
+uses Std.Test.Terminal.Style as Sgr;
+uses Std.Text.Utf8 as Utf8;
+
+// Screen and trailing bytes from an incomplete output sequence.
+public type Model = record
+  // Visible terminal state.
+  public Screen: View.Model;
+  // Bytes that need a subsequent output chunk.
+  public Pending: array of uint8 := [];
+end record;
+
+function Number(Fields: array of int64; At: int64; Default: int64): int64;
+begin
+  return if (At < Fields.Length()) and (Fields[At] <> 0) then
+    Fields[At]
+  else
+    Default
+  end if;
+end function;
+
+function Parameters(Bytes: array of uint8; Start: int64; Stop: int64): array of int64;
+begin
+  var Fields: array of int64 := [];
+  var Value: int64 := 0;
+  for At: int64 := Start to Stop - 1 do
+    const Code: int64 := cast Bytes[At] as int64;
+    if (Code >= 48) and (Code <= 57) then
+      if Value <= 32767 then
+        Value := Value * 10 + Code - 48;
+      end if;
+    elsif Code = 59 then
+      Fields := Fields + [Value];
+      Value := 0;
+    else
+      return [];
+    end if;
+  end for;
+
+  return Fields + [Value];
+end function;
+
+procedure Control(var Screen: View.Model; Bytes: array of uint8; Start: int64; Stop: int64);
+begin
+  const Private: boolean := (Start < Stop) and (Bytes[Start] = 63);
+  const Command: int64 := cast Bytes[Stop] as int64;
+  if Private then
+    if Command in [104, 108] then
+      for Code: int64 in Parameters(Bytes, Start + 1, Stop) do
+        View.PrivateMode(var Screen, Code, Command = 104);
+      end for;
+    end if;
+
+    return;
+  end if;
+  const Fields: array of int64 := Parameters(Bytes, Start, Stop);
+  const Count: int64 := Number(Fields, 0, 1);
+  case Command of
+    when 65:
+      View.Shift(var Screen, 0, -Count);
+    when 66:
+      View.Shift(var Screen, 0, Count);
+    when 67:
+      View.Shift(var Screen, Count, 0);
+    when 68:
+      View.Shift(var Screen, -Count, 0);
+    when 69, 70:
+      View.Axis(var Screen, 0, false);
+      View.Shift(
+        var Screen, 0, if Command = 69 then
+          Count
+        else
+          -Count
+        end if
+      );
+    when 71, 96:
+      View.Axis(var Screen, Count - 1, false);
+    when 72, 102:
+      View.Move(var Screen, Number(Fields, 1, 1) - 1, Count - 1);
+    when 100:
+      View.Axis(var Screen, Count - 1, true);
+    when 74, 75:
+      View.Erase(var Screen, Number(Fields, 0, 0), Command = 74);
+    when 88:
+      View.EraseCharacters(var Screen, Count);
+    when 109:
+      Sgr.Apply(var Screen.Appearance, Fields);
+    when 115, 117:
+      View.Cursor(var Screen, Command = 115);
+    else
+      null;
+  end case;
+end procedure;
+
+function Escape(var Screen: View.Model; Bytes: array of uint8; At: int64): int64;
+begin
+  if At + 1 >= Bytes.Length() then
+    return At;
+  end if;
+  const Kind: int64 := cast Bytes[At + 1] as int64;
+  if Kind = 91 then
+    for Stop: int64 := At + 2 to Bytes.Length() - 1 do
+      if (Bytes[Stop] >= 64) and (Bytes[Stop] <= 126) then
+        Control(var Screen, Bytes, At + 2, Stop);
+        return Stop + 1;
+      end if;
+    end for;
+
+    return At;
+  end if;
+
+  if Kind in [93, 80, 94, 95] then
+    for Stop: int64 := At + 2 to Bytes.Length() - 1 do
+      if (Kind = 93) and (Bytes[Stop] = 7) then
+        return Stop + 1;
+      elsif (Bytes[Stop] = 27) and (Stop + 1 < Bytes.Length()) and (Bytes[Stop + 1] = 92) then
+        return Stop + 2;
+      end if;
+    end for;
+
+    return At;
+  end if;
+
+  if Kind in [40, 41] then
+    return if At + 2 < Bytes.Length() then
+      At + 3
+    else
+      At
+    end if;
+  end if;
+
+  if Kind in [55, 56] then
+    View.Cursor(var Screen, Kind = 55);
+  end if;
+
+  return At + 2;
+end function;
+
+function Read(var Screen: View.Model; Bytes: array of uint8; At: int64): int64;
+begin
+  const First: uint8 := Bytes[At];
+  case First of
+    when 27:
+      return Escape(var Screen, Bytes, At);
+    when 10, 11, 12:
+      View.Feed(var Screen);
+    when 13:
+      View.Axis(var Screen, 0, false);
+    when 8:
+      View.Shift(var Screen, -1, 0);
+    when 9:
+      View.Tab(var Screen);
+    else
+      if (First >= 32) and (First < 127) then
+        View.Print(var Screen, cast First as int64);
+      elsif First >= 128 then
+        const Length: int64 := if First >= 240 then
+          4
+        elsif First >= 224 then
+          3
+        elsif First >= 194 then
+          2
+        else
+          1
+        end if;
+        if At + Length > Bytes.Length() then
+          return At;
+        end if;
+
+        case Utf8.DecodeAt(Bytes, At) of
+          when Ok(const Scalar: Utf8.Scalar):
+            View.Print(var Screen, Scalar.CodePoint);
+            return Scalar.NextOffset;
+          when Error(_):
+            View.Print(var Screen, 65533);
+        end case;
+      end if;
+  end case;
+
+  return At + 1;
+end function;
+
+// Consume all complete characters and escape sequences in the next output chunk.
+public function Append(var Terminal: Model; Chunk: array of uint8): boolean;
+begin
+  const Bytes: array of uint8 := Terminal.Pending + Chunk;
+  var At: int64 := 0;
+  while At < Bytes.Length() do
+    const Next: int64 := Read(var Terminal.Screen, Bytes, At);
+    if Next = At then
+      break;
+    end if;
+
+    At := Next;
+  end while;
+
+  if Bytes.Length() - At > 65536 then
+    return false;
+  end if;
+
+  Terminal.Pending := Arrays.Slice(Bytes, At, Bytes.Length() - At);
+  return true;
+end function;
+
+end unit;
+

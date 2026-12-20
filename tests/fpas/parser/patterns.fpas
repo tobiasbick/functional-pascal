@@ -1,0 +1,36 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Patterns;
+
+type Id = distinct int64;
+
+type Packet = enum
+  Data(Value: int64);
+end enum;
+
+begin
+  const Key: Id := cast 2 as Id;
+  const Message: Packet := Packet.Data(42);
+
+  case Key of
+    when Id(1)..Id(3):
+      null;
+    else
+      panic('range');
+  end case;
+
+  case Message of
+    when Packet.Data(_):
+      null;
+  end case;
+
+  case 2 of
+    when (1 + 1):
+      null;
+    else
+      panic('constant label');
+  end case;
+end;
+
+end program;
+

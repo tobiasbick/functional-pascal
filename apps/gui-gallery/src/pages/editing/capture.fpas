@@ -1,0 +1,174 @@
+// [Documentation](../../../docs/editing-tools.md)
+
+unit Pages.Editing.Capture;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Ui.Gui.Editors as E;
+
+type Trace = record
+  public Seed: uint64 := 41;
+  public Items: array of E.Span := [];
+end record;
+
+function Random(var T: Trace): float64;
+begin
+  T.Seed := (T.Seed * 1103515245 + 12345) and $FFFFFFFF;
+  return (cast ((T.Seed shr 16) and $7FFF) as float64) / 32767.0;
+end function;
+
+function Add(var T: Trace; Parent: E.Span; Name: string; Start: float64; Finish: float64): E.Span;
+begin
+  const Value: E.Span := E.Span(
+    Name := Name,
+    Start := Start,
+    Finish := Finish,
+    Depth := Parent.Depth + 1
+  );
+  T.Items := T.Items + [Value];
+  return Value;
+end function;
+
+function Sequence(
+  var T: Trace;
+  Parent: E.Span;
+  Names: array of string;
+  Weights: array of float64
+): array of E.Span;
+begin
+  var Total: float64 := 0.0;
+  for Weight: float64 in Weights do
+    Total := Total + Weight;
+  end for;
+  const Gap: float64 := (Parent.Finish - Parent.Start) * 0.012;
+  const Length: float64 := Parent.Finish - Parent.Start - Gap * (cast (Names.Length() +
+    1) as float64);
+  var X: float64 := Parent.Start;
+  var Items: array of E.Span := [];
+  for I: int64 := 0 to Names.Length() - 1 do
+    const Start: float64 := X + Gap;
+    X := Start + Length * Weights[I] / Total;
+    Items := Items + [Add(var T, Parent, Names[I], Start, X)];
+  end for;
+
+  return Items;
+end function;
+
+procedure Split(var T: Trace; Parent: E.Span; Name: string; Count: int64; Fill: float64);
+begin
+  const Slot: float64 := (Parent.Finish - Parent.Start) / (cast Count as float64);
+  for I: int64 := 0 to Count - 1 do
+    const Width: float64 := Slot * Fill * (0.55 + 0.45 * Random(var T));
+    const Start: float64 := Parent.Start + (cast I as float64) * Slot + (Slot - Width) * Random(
+      var T
+    );
+    discard Add(var T, Parent, Name, Start, Start + Width);
+  end for;
+end procedure;
+
+procedure Frame(var T: Trace; Title: string; Start: float64; Duration: float64);
+begin
+  const Root: E.Span := E.Span(
+    Name := Title,
+    Start := Start,
+    Finish := Start + Duration,
+    Depth := 0,
+    Color := 3
+  );
+  T.Items := T.Items + [Root];
+  const Top: array of E.Span := Sequence(
+    var T,
+    Root,
+    ['Update', 'Render', 'Present'],
+    [7.1, 7.6, 1.3]
+  );
+  const U: array of E.Span := Sequence(
+    var T,
+    Top[0],
+    ['Input', 'Animation', 'Physics', 'AI', 'Scripts'],
+    [0.4, 1.5, 3.2, 1.1, 0.9]
+  );
+  Split(var T, U[0], 'Poll devices', 3, 0.7);
+  const A: array of E.Span := Sequence(var T, U[1], ['Blend tree', 'Skinning'], [0.45, 0.55]);
+  Split(var T, A[0], 'Evaluate clip', 9, 0.8);
+  Split(var T, A[1], 'Skin mesh', 24, 0.75);
+  const P: array of E.Span := Sequence(
+    var T,
+    U[2],
+    ['Broadphase', 'Narrowphase', 'Solver'],
+    [0.6, 0.9, 1.5]
+  );
+  Split(var T, P[0], 'Sweep axis', 3, 0.85);
+  Split(var T, P[1], 'Collide pair', 46, 0.7);
+  const Islands: array of E.Span := Sequence(
+    var T, P[2],
+    [
+      'Island 0',
+      'Island 1',
+      'Island 2',
+      'Island 3',
+      'Island 4',
+      'Island 5',
+      'Island 6',
+      'Island 7'
+    ],
+    [1.3, 1.0, 0.8, 1.1, 0.7, 0.9, 1.2, 0.6]
+  );
+  for Island: E.Span in Islands do
+    const Work: array of E.Span := Sequence(var T, Island, ['Contacts', 'Integrate'], [0.6, 0.4]);
+    Split(var T, Work[1], 'Body', 6, 0.8);
+  end for;
+  const AI: array of E.Span := Sequence(var T, U[3], ['Perception', 'Pathfinding'], [0.35, 0.65]);
+  Split(var T, AI[1], 'A* search', 6, 0.85);
+  Split(var T, U[4], 'OnUpdate', 28, 0.7);
+  const R: array of E.Span := Sequence(
+    var T,
+    Top[1],
+    ['Cull', 'Shadow pass', 'GBuffer', 'Lighting', 'Post'],
+    [0.8, 1.9, 2.6, 1.3, 0.8]
+  );
+  Split(var T, R[0], 'Frustum test', 4, 0.8);
+  const Cascades: array of E.Span := Sequence(
+    var T,
+    R[1],
+    ['Cascade 0', 'Cascade 1', 'Cascade 2', 'Cascade 3'],
+    [1.4, 1.1, 0.9, 0.7]
+  );
+  for Cascade: E.Span in Cascades do
+    Split(var T, Cascade, 'Draw', 22, 0.7);
+  end for;
+  const G: array of E.Span := Sequence(var T, R[2], ['Opaque', 'Decals'], [0.8, 0.2]);
+  var Weights: array of float64 := [];
+  var Names: array of string := [];
+  for I: int64 := 0 to 11 do
+    Weights := Weights + [0.6 + Random(var T)];
+    Names := Names + ['Batch'];
+  end for;
+  const Batches: array of E.Span := Sequence(var T, G[0], Names, Weights);
+  for Batch: E.Span in Batches do
+    Split(var T, Batch, 'Draw', 8, 0.75);
+  end for;
+
+  discard Sequence(var T, R[3], ['Light culling', 'Deferred shading'], [0.35, 0.65]);
+  discard Sequence(var T, R[4], ['Bloom', 'Tone map', 'TAA'], [0.4, 0.2, 0.4]);
+  const Present: array of E.Span := Sequence(var T, Top[2], ['Swap buffers'], [1.0]);
+  discard Sequence(var T, Present[0], ['Wait for GPU'], [1.0]);
+end procedure;
+
+function Before(A: E.Span; B: E.Span): boolean;
+begin
+  return (A.Depth < B.Depth) or ((A.Depth = B.Depth) and (A.Start < B.Start));
+end function;
+
+// Build the two sample frames in seconds and order them by depth and time.
+public function Generate(): array of E.Span;
+requires true;
+ensures true;
+begin
+  var T: Trace := Trace();
+  Frame(var T, 'Frame 4812', 0.0, 0.0164);
+  Frame(var T, 'Frame 4813', 0.0166, 0.0169);
+  return Arrays.SortBy(T.Items, Before);
+end function;
+
+end unit;
+

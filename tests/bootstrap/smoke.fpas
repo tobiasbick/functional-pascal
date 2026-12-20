@@ -1,0 +1,12 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap.md)
+
+program BootstrapSmoke;
+
+begin
+  if 6 * 7 <> 42 then
+    panic('Bootstrap arithmetic failed');
+  end if;
+end;
+
+end program;
+

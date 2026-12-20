@@ -1,0 +1,631 @@
+// [Documentation](../../../docs/pascal/program-structure/benchmarks.md#verification)
+
+unit Tests.Native.Benchmarks.Benchmarks;
+
+uses Std.Io.Fs as Fs;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function FindField(Doc: Json.JsonDocument; NodeIndex: int64; Key: string): int64;
+begin
+  case Doc.GetNode(NodeIndex).Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      for Index: int64 := 0 to Keys.Length() - 1 do
+        if Keys[Index] = Key then
+          return Values[Index];
+        end if;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      null;
+  end case;
+
+  return -1;
+end function;
+
+function StringField(Doc: Json.JsonDocument; NodeIndex: int64; Key: string): string;
+begin
+  const At: int64 := FindField(Doc, NodeIndex, Key);
+  Assert.IsTrue(At >= 0);
+  return case Doc.GetNode(At).Value of
+    when Json.JsonValue.StringValue(const Value: string): Value;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _): '';
+  end case;
+end function;
+
+function IntField(Doc: Json.JsonDocument; NodeIndex: int64; Key: string): int64;
+begin
+  const At: int64 := FindField(Doc, NodeIndex, Key);
+  Assert.IsTrue(At >= 0);
+  return case Json.TryToInt64(Doc.GetNode(At).Value) of
+    when Some(const Value: int64): Value;
+    when None: -1;
+  end case;
+end function;
+
+function BoolField(Doc: Json.JsonDocument; NodeIndex: int64; Key: string): boolean;
+begin
+  const At: int64 := FindField(Doc, NodeIndex, Key);
+  Assert.IsTrue(At >= 0);
+  return case Doc.GetNode(At).Value of
+    when Json.JsonValue.BoolValue(const Flag: boolean): Flag;
+    when Json.JsonValue.NullValue, Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _): false;
+  end case;
+end function;
+
+function DurationNs(Doc: Json.JsonDocument; NodeIndex: int64): int64;
+begin
+  Assert.IsTrue(NodeIndex >= 0);
+  case Doc.GetNode(NodeIndex).Value of
+    when Json.JsonValue.NumberValue(const Text: string):
+      const Parts: array of string := Strings.Split(Text, '.');
+      Assert.Equal(2, Parts.Length());
+      Assert.Equal(6, Parts[1].Length());
+      const Milliseconds: int64 := case Json.TryToInt64(Json.JsonValue.NumberValue(Parts[0])) of
+        when Some(const Whole: int64): Whole;
+        when None: -1;
+      end case;
+      const Fraction: int64 := case Json.TryToInt64(Json.JsonValue.NumberValue('1' + Parts[1])) of
+        when Some(const Digits: int64): Digits - 1000000;
+        when None: -1;
+      end case;
+      Assert.IsTrue((Milliseconds >= 0) and (Fraction >= 0));
+      return Milliseconds * 1000000 + Fraction;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      Assert.Fail('Expected a numeric duration in milliseconds');
+      return -1;
+  end case;
+end function;
+
+function ArrayField(Doc: Json.JsonDocument; NodeIndex: int64; Key: string): array of int64;
+begin
+  const At: int64 := FindField(Doc, NodeIndex, Key);
+  Assert.IsTrue(At >= 0);
+  return case Doc.GetNode(At).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64): Items;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _): [];
+  end case;
+end function;
+
+function BuildRunner(Directory: string): string;
+begin
+  const Suffix: string := if Process.Platform() = 'windows' then
+    '.exe'
+  else
+    ''
+  end if;
+  const OutputPath: string := Harness.Join(Directory, 'benchmarks' + Suffix);
+  const Project: string := Harness.Join(Harness.Repository(), 'benchmarks/benchmarks.fpasproj');
+  const Built: Harness.Execution := Harness.Compiler(
+    Directory,
+    ['build', Project, OutputPath],
+    0
+  );
+  Assert.Equal('', Built.Diagnostic);
+  return OutputPath;
+end function;
+
+function RunBench(
+  RunnerPath: string;
+  WorkingDirectory: string;
+  Arguments: array of string;
+  ExpectedExit: int64
+): Harness.Execution;
+begin
+  const ResultRow: Child.RunOutput := Child.RunWithOptions(
+    RunnerPath,
+    Arguments,
+    Child.StartOptions(WorkingDirectory := WorkingDirectory),
+    Child.RunLimits(TimeoutMs := 120000)
+  ).Unwrap();
+  const Output: string := Utf8.Decode(ResultRow.Stdout).Unwrap();
+  const Diagnostic: string := Utf8.Decode(ResultRow.Stderr).Unwrap();
+  if ResultRow.Status <> Child.ExitStatus.Exited(ExpectedExit) then
+    Assert.Fail('Unexpected benchmark runner exit status:' + #10 + Output + Diagnostic);
+  end if;
+
+  return Harness.Execution(Output := Output, Diagnostic := Diagnostic);
+end function;
+
+procedure VerifyWorkloadRow(Doc: Json.JsonDocument; RowNode: int64; ExpectedName: string);
+begin
+  Assert.Equal(ExpectedName, StringField(Doc, RowNode, 'name'));
+  Assert.IsTrue(DurationNs(Doc, FindField(Doc, RowNode, 'buildMs')) > 0);
+  Assert.IsTrue(IntField(Doc, RowNode, 'executableBytes') > 0);
+  Assert.IsTrue(BoolField(Doc, RowNode, 'profiled'));
+  Assert.IsTrue(IntField(Doc, RowNode, 'allocations') > 0);
+  Assert.IsTrue(IntField(Doc, RowNode, 'allocatedBytes') > 1000000);
+  Assert.IsTrue(IntField(Doc, RowNode, 'peakHeapBytes') > 0);
+  Assert.IsTrue(IntField(Doc, RowNode, 'arcCommits') > 0);
+  Assert.IsTrue(IntField(Doc, RowNode, 'arcRecovered') >= 0);
+  Assert.IsTrue(IntField(Doc, RowNode, 'arcReused') >= 0);
+  Assert.IsTrue(IntField(Doc, RowNode, 'arcSettles') >= 0);
+  const LocalTime: int64 := DurationNs(Doc, FindField(Doc, RowNode, 'arcSettleMs'));
+  Assert.InRange(LocalTime, 0, DurationNs(Doc, FindField(Doc, RowNode, 'arcMs')));
+  Assert.NotEqual('', StringField(Doc, RowNode, 'checksum'));
+
+  const RunNode: int64 := FindField(Doc, RowNode, 'runMs');
+  Assert.IsTrue(RunNode >= 0);
+  const Samples: array of int64 := ArrayField(Doc, RunNode, 'samples');
+  Assert.Equal(2, Samples.Length());
+  const First: int64 := DurationNs(Doc, Samples[0]);
+  const Second: int64 := DurationNs(Doc, Samples[1]);
+  Assert.IsTrue(First > 0);
+  Assert.IsTrue(Second > 0);
+  Assert.Equal((First + Second) div 2, DurationNs(Doc, FindField(Doc, RunNode, 'median')));
+  const Min: int64 := DurationNs(Doc, FindField(Doc, RunNode, 'min'));
+  const Max: int64 := DurationNs(Doc, FindField(Doc, RunNode, 'max'));
+  Assert.IsTrue(Min <= Max);
+  Assert.Equal((Max - Min) div 2, DurationNs(Doc, FindField(Doc, RunNode, 'mad')));
+  Assert.IsTrue(DurationNs(Doc, FindField(Doc, RowNode, 'buildCpuMs')) > 0);
+  const CpuNode: int64 := FindField(Doc, RowNode, 'cpuMs');
+  const Cpu: array of int64 := ArrayField(Doc, CpuNode, 'samples');
+  Assert.Equal(2, Cpu.Length());
+  const A: int64 := DurationNs(Doc, Cpu[0]);
+  const B: int64 := DurationNs(Doc, Cpu[1]);
+  Assert.Equal((A + B) div 2, DurationNs(Doc, FindField(Doc, CpuNode, 'median')));
+  Assert.Equal(
+    (if A > B then
+      A - B
+    else
+      B - A
+    end if) div 2, DurationNs(Doc, FindField(Doc, CpuNode, 'mad'))
+  );
+  Assert.IsTrue(((Min = First) and (Max = Second)) or ((Min = Second) and (Max = First)));
+end procedure;
+
+@Test.Fact
+procedure AlternatesUncachedSelfBuildsAndKeepsSeparateSizes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Runner: string := BuildRunner(Work.Directory);
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/benchmarks/order.fpas');
+  Harness.Compile(Work.Directory, Source, 'order.exe');
+  const Probe: string := Harness.Join(Work.Directory, 'order.exe');
+
+  const Run: Harness.Execution := RunBench(
+    Runner, Harness.Repository(),
+    [
+      '--compiler', Probe, '--baseline', Probe, '--only', 'self-build',
+      '--self-build-iterations', '3', '--no-profile', '--report', 'json'
+    ], 0
+  );
+  Assert.Equal('', Run.Diagnostic);
+  const Order: string := Utf8.Decode(Fs.ReadBytes(Probe + '.log').Unwrap()).Unwrap();
+  const Sides: array of string := Strings.Split(Order, #10);
+  Assert.Equal(Sides[0].Length(), Sides[1].Length());
+  Assert.Equal(
+    'baseline'#10'measured'#10'measured'#10'baseline'#10'baseline'#10'measured'#10,
+    Order
+  );
+  const Doc: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  const Row: int64 := ArrayField(Doc, Doc.Root, 'benchmarks')[0];
+  const Reference: int64 := FindField(Doc, Row, 'baseline');
+  Assert.Equal(7, IntField(Doc, Row, 'executableBytes'));
+  Assert.Equal(8, IntField(Doc, Reference, 'executableBytes'));
+  for Side: int64 in [Row, Reference] do
+    const Wall: int64 := FindField(Doc, Side, 'runMs');
+    const Cpu: int64 := FindField(Doc, Side, 'cpuMs');
+    Assert.Equal(3, ArrayField(Doc, Wall, 'samples').Length());
+    Assert.Equal(3, ArrayField(Doc, Cpu, 'samples').Length());
+    Assert.Equal(
+      DurationNs(Doc, FindField(Doc, Wall, 'median')),
+      DurationNs(Doc, FindField(Doc, Side, 'buildMs'))
+    );
+    Assert.Equal(
+      DurationNs(Doc, FindField(Doc, Cpu, 'median')),
+      DurationNs(Doc, FindField(Doc, Side, 'buildCpuMs'))
+    );
+  end for;
+
+  const Profiled: Harness.Execution := RunBench(
+    Runner, Harness.Repository(),
+    [
+      '--compiler', Probe, '--baseline', Probe, '--only', 'self-build',
+      '--self-build-iterations', '1', '--report', 'json'
+    ], 0
+  );
+  Assert.Equal('', Profiled.Diagnostic);
+  const Stats: Json.JsonDocument := Json.Parse(Profiled.Output.ToUtf8Bytes()).Unwrap();
+  const Measured: int64 := ArrayField(Stats, Stats.Root, 'benchmarks')[0];
+  const Saved: int64 := FindField(Stats, Measured, 'baseline');
+  Assert.IsTrue(IntField(Stats, Measured, 'allocatedBytes') > 0);
+  Assert.IsTrue(
+    IntField(Stats, Saved, 'allocatedBytes') > IntField(Stats, Measured, 'allocatedBytes') + 1000000
+  );
+end procedure;
+
+@Test.Fact
+procedure PrintsHelpAndRejectsInvalidOptions();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Runner: string := BuildRunner(Work.Directory);
+
+  const Help: Harness.Execution := RunBench(Runner, Harness.Repository(), ['--help'], 0);
+  Assert.Equal('', Help.Diagnostic);
+  Harness.ExpectText(
+    Help.Output,
+    [
+      'Usage: benchmarks',
+      '--report',
+      '--output',
+      '--only',
+      'owned-append',
+      'pipes',
+      'heap',
+      '--cpu',
+      '--baseline'
+    ]
+  );
+
+  const InvalidCpu: Harness.Execution := RunBench(
+    Runner,
+    Harness.Repository(),
+    ['--cpu', '1024'],
+    2
+  );
+  Assert.ContainsText('--cpu', InvalidCpu.Diagnostic);
+  Assert.Equal('', InvalidCpu.Output);
+  const MissingBaseline: Harness.Execution := RunBench(
+    Runner,
+    Harness.Repository(),
+    ['--baseline', Harness.Join(Work.Directory, 'missing-compiler')],
+    1
+  );
+  Assert.ContainsText('Compiler executable not found', MissingBaseline.Diagnostic);
+
+  const BadIter: Harness.Execution := RunBench(
+    Runner,
+    Harness.Repository(),
+    ['--iterations', '0'],
+    2
+  );
+  Assert.Equal('', BadIter.Output);
+  Assert.ContainsText('--iterations must be between 1 and 50', BadIter.Diagnostic);
+
+  const BadName: Harness.Execution := RunBench(
+    Runner,
+    Harness.Repository(),
+    ['--only', 'unknown'],
+    2
+  );
+  Assert.Equal('', BadName.Output);
+  Assert.ContainsText('benchmarks:', BadName.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure RecordsQuickWorkloadsInJsonAndTextOutput();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Runner: string := BuildRunner(Work.Directory);
+  const ReportFile: string := Harness.Join(Work.Directory, 'out/baseline.json');
+
+  const JsonRun: Harness.Execution := RunBench(
+    Runner,
+    Harness.Repository(),
+    [
+      '--only', 'collections',
+      '--only', 'strings',
+      '--only', 'values',
+      '--iterations', '2',
+      '--warmup', '0',
+      '--quick',
+      '--report', 'json',
+      '--output', ReportFile
+    ],
+    0
+  );
+  Assert.Equal('', JsonRun.Diagnostic);
+  const SavedBytes: array of uint8 := Fs.ReadBytes(ReportFile).Unwrap();
+  Assert.Equal(JsonRun.Output, Utf8.Decode(SavedBytes).Unwrap());
+
+  const Doc: Json.JsonDocument := Json.Parse(SavedBytes).Unwrap();
+  Assert.Equal(1, IntField(Doc, Doc.Root, 'version'));
+  Assert.Equal('fpas-benchmarks', StringField(Doc, Doc.Root, 'format'));
+  Assert.IsTrue(BoolField(Doc, Doc.Root, 'quick'));
+  Assert.IsTrue(BoolField(Doc, Doc.Root, 'profiled'));
+  Assert.Equal(2, IntField(Doc, Doc.Root, 'iterations'));
+  Assert.Equal(0, IntField(Doc, Doc.Root, 'warmup'));
+
+  const Rows: array of int64 := ArrayField(Doc, Doc.Root, 'benchmarks');
+  Assert.Equal(25, Rows.Length());
+  VerifyWorkloadRow(Doc, Rows[0], 'collections');
+  Assert.Equal('tree-map', StringField(Doc, Rows[1], 'name'));
+  Assert.IsTrue(IntField(Doc, Rows[1], 'allocatedBytes') > 0);
+  Assert.Equal('8256', StringField(Doc, Rows[1], 'checksum'));
+  Assert.Equal('list-set', StringField(Doc, Rows[2], 'name'));
+  Assert.Equal('32896', StringField(Doc, Rows[2], 'checksum'));
+  Assert.Equal('list-history', StringField(Doc, Rows[3], 'name'));
+  Assert.Equal('32896', StringField(Doc, Rows[3], 'checksum'));
+  Assert.Equal('priority-queue', StringField(Doc, Rows[4], 'name'));
+  Assert.Equal('8128', StringField(Doc, Rows[4], 'checksum'));
+  Assert.Equal('list-large', StringField(Doc, Rows[5], 'name'));
+  Assert.Equal('1406272', StringField(Doc, Rows[5], 'checksum'));
+  VerifyWorkloadRow(Doc, Rows[6], 'strings');
+  const Names: array of string := [
+    'array-assign', 'dict-assign', 'array-copy', 'dict-copy',
+    'array-once', 'dict-once', 'pages-once',
+    'array-batch', 'dict-batch', 'pages-batch',
+    'array-history', 'dict-history', 'pages-history',
+    'range-index', 'slice-loop', 'slice-copy', 'view-loop', 'view-get'
+  ];
+  const Checksums: array of string := [
+    '1116', '1116', '1116', '1116',
+    '88', '88', '88',
+    '1828', '1828', '1828',
+    '18212', '18212', '18212',
+    '69632', '69632', '69632', '69632', '69632'
+  ];
+  for I: int64 := 0 to Names.Length() - 1 do
+    const Row: int64 := Rows[I + 7];
+    Assert.Equal(Names[I], StringField(Doc, Row, 'name'));
+    Assert.Equal(Checksums[I], StringField(Doc, Row, 'checksum'));
+    Assert.IsTrue(BoolField(Doc, Row, 'profiled'));
+  end for;
+
+  const TextRun: Harness.Execution := RunBench(
+    Runner,
+    Harness.Repository(),
+    [
+      '--only', 'strings',
+      '--iterations', '1',
+      '--warmup', '0',
+      '--quick',
+      '--no-profile'
+    ],
+    0
+  );
+  Assert.Equal('', TextRun.Diagnostic);
+  Harness.ExpectText(
+    TextRun.Output,
+    [
+      'FPAS benchmarks',
+      'Benchmark',
+      'MAD ms',
+      'CPU ms',
+      'Heap peak',
+      'RSS peak',
+      'Native',
+      'strings'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure ProfilesRuntimeAndLibraryCasesWithStableChecksums();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Runner: string := BuildRunner(Work.Directory);
+  const Run: Harness.Execution := RunBench(
+    Runner, Harness.Repository(),
+    [
+      '--only',
+      'unicode',
+      '--only',
+      'tui',
+      '--only',
+      'regex',
+      '--only',
+      'dict-remove',
+      '--only',
+      'owned-append',
+      '--only',
+      'gzip',
+      '--only',
+      'pipes',
+      '--only',
+      'search',
+      '--only',
+      'returns',
+      '--only',
+      'membership',
+      '--only',
+      'arrays',
+      '--only',
+      'dictionary',
+      '--only',
+      'schema',
+      '--only',
+      'heap',
+      '--only',
+      'lifetimes',
+      '--only',
+      'lifetimes-serial',
+      '--quick',
+      '--iterations',
+      '1',
+      '--warmup',
+      '0',
+      '--report',
+      'json'
+    ], 0
+  );
+  Assert.Equal('', Run.Diagnostic);
+  const Doc: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  const Rows: array of int64 := ArrayField(Doc, Doc.Root, 'benchmarks');
+  const Expected: dict of string to string := [
+    'unicode-ascii': '1858',
+    'unicode-mixed': '1766',
+    'utf8-ascii': '106496',
+    'utf8-mixed': '98304',
+    'unicode-category': '19509477',
+    'tui': '162',
+    'tui-clip': '14',
+    'regex': '61376',
+    'regex-miss': '2048',
+    'dict-remove': '537920',
+    'owned-append': '349504',
+    'gzip-encode': '218',
+    'gzip-decode': '14848',
+    'gzip-stream': '69632',
+    'pipes': '8587720',
+    'byte-search': '262656',
+    'string-search': '8256',
+    'string-index': '126976',
+    'string-periodic': '3',
+    'string-replace': '16384',
+    'string-trim': '4194304',
+    'returns': '962500',
+    'membership-enum': '1700',
+    'membership-int': '1700',
+    'array-sort': '357912576',
+    'array-sorted': '357912576',
+    'array-filter': '67543040',
+    'array-same': '2688',
+    'dict-keys': '178954240',
+    'dict-values': '196849664',
+    'dict-paired': '36992',
+    'dict-same': '1040',
+    'dict-versions': '15520',
+    'schema': '36',
+    'schema-unique': '16',
+    'heap': '5470896',
+    'unique-local-4k': '2080',
+    'unique-local-8k': '2080',
+    'unique-expired-4k': '2080',
+    'unique-expired-8k': '2080',
+    'unique-live-4k': '2080',
+    'unique-live-8k': '2080',
+    'shared-ancestor': '2080',
+    'reuse-record': '64',
+    'reuse-array': '67',
+    'map-list': '44',
+    'map-tree': '44',
+    'read-wide': '2112',
+    'release-list': '65792',
+    'release-wide': '65792',
+    'release-repeated': '131072',
+    'traffic-shared-1': '2080',
+    'traffic-shared-4': '2080',
+    'traffic-fresh-1': '2080',
+    'traffic-fresh-4': '2080',
+    'queue-cycles': '16',
+    'weak-promotion': '64',
+    'mvu-headless': '2080',
+    'serial-read-wide': '2112',
+    'serial-release-wide': '65792',
+    'serial-mvu-headless': '2080'
+  ];
+  Assert.Equal(Expected.Length(), Rows.Length());
+  var Index: int64 := 0;
+  for Name: string in Expected do
+    const Row: int64 := Rows[Index];
+    Assert.Equal(Name, StringField(Doc, Row, 'name'));
+    Assert.Equal(Expected[Name], StringField(Doc, Row, 'checksum'));
+    if Name in ['reuse-record', 'reuse-array'] then
+      Assert.IsTrue(IntField(Doc, Row, 'arcReused') >= 60);
+    elsif Name in ['unique-expired-4k', 'unique-expired-8k'] then
+      Assert.Equal(64, IntField(Doc, Row, 'arcRecovered'));
+      Assert.InRange(IntField(Doc, Row, 'arcSettles'), 0, 1);
+    elsif Name in ['unique-live-4k', 'unique-live-8k'] then
+      Assert.Equal(0, IntField(Doc, Row, 'arcRecovered'));
+    end if;
+
+    Assert.IsTrue(BoolField(Doc, Row, 'profiled'));
+    Assert.IsTrue(IntField(Doc, Row, 'peakHeapBytes') > 0);
+    Assert.IsTrue(IntField(Doc, Row, 'peakResidentBytes') > 0);
+    Assert.IsTrue(IntField(Doc, Row, 'nativeAllocations') > 0);
+    Assert.IsTrue(IntField(Doc, Row, 'nativeAllocatedBytes') > 0);
+    Index := Index + 1;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ReportsLifetimeEventsSeparatelyFromChecksums();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(
+    Harness.Repository(),
+    'benchmarks/workloads/lifetimes.fpasproj'
+  );
+  Harness.Compile(Work.Directory, Project, 'lifetimes.exe');
+  const Probe: string := Harness.Join(Work.Directory, 'lifetimes.exe');
+
+  for Name: string in [
+    'mvu-headless',
+    'traffic-fresh-4',
+    'queue-cycles',
+    'release-list',
+    'weak-promotion'
+  ] do
+    const Output: Harness.Execution := RunBench(
+      Probe,
+      Work.Directory,
+      [Name, '--quick', '--details'],
+      0
+    );
+    Assert.Equal('', Output.Diagnostic);
+    if Name = 'weak-promotion' then
+      Assert.ContainsText('attempts=64 promotedAfterAck=', Output.Output);
+      Assert.ContainsText('expired=2 pressureMiB=', Output.Output);
+    else
+      const Count: string := if Name in ['queue-cycles', 'release-list'] then
+        '2'
+      else
+        '64'
+      end if;
+      Assert.ContainsText('events=' + Count + ' p50ns=', Output.Output);
+      Assert.ContainsText(' p95ns=', Output.Output);
+      Assert.ContainsText(' p99ns=', Output.Output);
+      Assert.ContainsText(' maxns=', Output.Output);
+    end if;
+
+    if Name = 'traffic-fresh-4' then
+      Assert.ContainsText('producers=4 full=', Output.Output);
+    elsif Name = 'queue-cycles' then
+      Assert.ContainsText('expired=16 pressureMiB=', Output.Output);
+    end if;
+
+    Assert.ContainsText('checksum=', Output.Output);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ComparesPairedSamplesWithIndependentProfiles();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Runner: string := BuildRunner(Work.Directory);
+  const Compiler: string := Harness.CompilerPath();
+  const Run: Harness.Execution := RunBench(
+    Runner, Harness.Repository(),
+    [
+      '--compiler', Compiler, '--baseline', Compiler, '--only', 'strings', '--quick',
+      '--iterations', '2', '--warmup', '1', '--report', 'json'
+    ], 0
+  );
+  Assert.Equal('', Run.Diagnostic);
+  const Doc: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  Assert.Equal('alternating-baseline-first', StringField(Doc, Doc.Root, 'pairOrder'));
+  Assert.Equal(
+    StringField(Doc, Doc.Root, 'compiler'),
+    StringField(Doc, Doc.Root, 'baselineCompiler')
+  );
+  Assert.IsTrue(Doc.GetNode(FindField(Doc, Doc.Root, 'cpu')).Value is Json.JsonValue.NullValue);
+  const Rows: array of int64 := ArrayField(Doc, Doc.Root, 'benchmarks');
+  Assert.Equal(1, Rows.Length());
+  const Current: int64 := Rows[0];
+  const Reference: int64 := FindField(Doc, Current, 'baseline');
+  VerifyWorkloadRow(Doc, Current, 'strings');
+  VerifyWorkloadRow(Doc, Reference, 'strings');
+  Assert.Equal(StringField(Doc, Current, 'checksum'), StringField(Doc, Reference, 'checksum'));
+  const Measured: array of int64 := ArrayField(Doc, FindField(Doc, Current, 'runMs'), 'samples');
+  const Previous: array of int64 := ArrayField(Doc, FindField(Doc, Reference, 'runMs'), 'samples');
+  var Wins: int64 := 0;
+  for I: int64 := 0 to 1 do
+    if DurationNs(Doc, Measured[I]) < DurationNs(Doc, Previous[I]) then
+      Wins := Wins + 1;
+    end if;
+  end for;
+
+  Assert.Equal(Wins, IntField(Doc, Current, 'fasterPairs'));
+  Assert.IsTrue(FindField(Doc, Current, 'changePercent') >= 0);
+end procedure;
+
+end unit;
+

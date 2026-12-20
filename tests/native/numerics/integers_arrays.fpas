@@ -1,0 +1,66 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program NativeIntegersArrays;
+
+uses Std.Process as Process;
+
+function Quotient(Left: int64; Right: int64): int64;
+begin
+  return Left div Right;
+end function;
+
+function Remainder(Left: int64; Right: int64): int64;
+begin
+  return Left mod Right;
+end function;
+
+function ToByte(Value: int64): uint8;
+begin
+  return cast Value as uint8;
+end function;
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if Arguments.Length() = 1 then
+    const Mode: uint8 := Arguments[0].ToUtf8Bytes()[0];
+    if Mode = 48 then
+      discard Quotient(1, 0);
+    elsif Mode = 49 then
+      discard Quotient(-9223372036854775808, -1);
+    elsif Mode = 50 then
+      discard ToByte(256);
+    elsif Mode = 51 then
+      var Invalid: array of int64 := [1, 2];
+      Invalid[-1] := 3;
+    end if;
+
+    panic('Expected a checked operation to fail');
+  end if;
+
+  if (Quotient(-7, 3) <> -2) or (Quotient(7, -1) <> -7)
+    or (Remainder(-7, 3) <> -1) or (Remainder(-9223372036854775808, -1) <> 0)
+  then
+    panic('Incorrect signed division or remainder');
+  end if;
+
+  if cast ToByte(255) as int64 <> 255 then
+    panic('Incorrect checked conversion');
+  end if;
+
+  const Original: array of uint8 := array.CreateFilled(130, cast 7 as uint8);
+  var Updated: array of uint8 := Original;
+  Updated[129] := ToByte(42);
+  if (Updated.Length() <> 130) or (Original[129] <> 7) or (Updated[129] <> 42) then
+    panic('Array assignment changed an aliased byte array');
+  end if;
+
+  const Words: array of string := array.CreateFilled(70, 'A');
+  var Changed: array of string := Words;
+  Changed[69] := 'Z';
+  if (Words[69].ToUtf8Bytes()[0] <> 65) or (Changed[69].ToUtf8Bytes()[0] <> 90) then
+    panic('Array assignment lost an aliased reference');
+  end if;
+end;
+
+end program;
+

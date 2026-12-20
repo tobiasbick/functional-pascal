@@ -1,0 +1,119 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Declarations.DataTypes;
+
+uses Compiler.Image.Constants as Constants;
+uses Compiler.Image.TypeTable as Table;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Declarations.Templates as Templates;
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Types as Types;
+uses Compiler.Lowering.Symbols.Units as Units;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as SemanticTypes;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+function Kind(Tag: Nodes.Kind): int64;
+begin
+  return if Tag = Nodes.Kind.RecordType then
+    Wire.KindRecord
+  else
+    Wire.KindEnum
+  end if;
+end function;
+
+function Flavor(Tree: Syntax.Pool; Item: Nodes.Node): int64;
+begin
+  if Item.Tag = Nodes.Kind.ErrorType then
+    return 2;
+  end if;
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Member: Nodes.Node := Syntax.Read(Tree, Child);
+    if (Member.Tag = Nodes.Kind.Variant) and (Syntax.ChildOf(
+      Tree,
+      Member,
+      Nodes.Kind.Parameter
+    ) >= 0)
+    then
+      return 1;
+    end if;
+
+    Child := Member.NextSibling;
+  end while;
+
+  return 0;
+end function;
+
+// Reserve the stable descriptor for a named data type before resolving its members.
+public procedure Reserve(
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Key: string;
+  Owns: boolean;
+  HasCallable: boolean;
+  Deferred: boolean
+);
+begin
+  const Name: int64 := Constants.AddString(Key.ToUtf8Bytes());
+  const Id: int64 := Table.Reserve(
+    Name,
+    Kind(Item.Tag),
+    Flavor(Tree, Item),
+    Owns,
+    HasCallable,
+    Deferred
+  );
+  Types.RegisterTypeAlias(Key, Id);
+end procedure;
+
+// Register concrete descriptor indices and generic templates before lowering any unit members.
+public procedure Prepare(Source: Syntax.SyntaxFile);
+begin
+  const Tree: Syntax.Pool := Source.Tree;
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  var Child: int64 := Syntax.Read(Tree, Source.Root).FirstChild;
+  while Child >= 0 do
+    const NodeId: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, NodeId);
+    Child := Item.NextSibling;
+    const Key: string := Units.ScopedName(Item.Name);
+    if Item.Tag = Nodes.Kind.DistinctType then
+      const Base: int64 := TypeSyntax.TypeOf(Item.LastChild);
+      Types.RegisterTypeAlias(Key, ImageTypes.AddDistinct(Key, Base));
+      continue;
+    elsif Item.Tag = Nodes.Kind.SubrangeType then
+      const Entry: Model.Symbol := Model.SymbolAt(World, Context.Declaration(NodeId));
+      const Info: SemanticTypes.TypeInfo := SemanticTypes.Read(World.TypeTable, Entry.TypeId);
+      Types.RegisterTypeAlias(Key, ImageTypes.AddSubrange(Key, Info.Lowest, Info.Highest));
+      continue;
+    elsif Item.Tag = Nodes.Kind.OpaqueType then
+      Types.RegisterTypeAlias(Key, ImageTypes.AddOpaque(Key));
+      continue;
+    elsif not (Item.Tag in [Nodes.Kind.RecordType, Nodes.Kind.EnumType, Nodes.Kind.ErrorType]) then
+      continue;
+    end if;
+
+    if Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) >= 0 then
+      Generics.GenericTypes[Key] := Generics.GenericData(
+        Key := Key,
+        Name := Item.Name,
+        Parameters := Templates.ReadParameters(Tree, Item, []),
+        Kind := Kind(Item.Tag),
+        Definition := Generics.SaveGenericSource(),
+        Tree := Tree,
+        Declaration := Item
+      );
+    else
+      const Entry: Model.Symbol := Model.SymbolAt(World, Context.Declaration(NodeId));
+      Reserve(Tree, Item, Key, Entry.IsOwned, Entry.HasCallable, false);
+    end if;
+  end while;
+end procedure;
+
+end unit;
+

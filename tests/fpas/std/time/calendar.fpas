@@ -1,0 +1,96 @@
+// [Documentation](../../../../docs/pascal/std/time/calendar.md#tests)
+
+unit Tests.Fpas.Std.Time.Calendar;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+uses Std.Time.Calendar as Calendar;
+
+@Test.Fact
+procedure ValidatesGregorianDatesAndClampsMonthAndYearShifts();
+begin
+  Assert.IsTrue(Calendar.IsLeapYear(2000));
+  Assert.IsFalse(Calendar.IsLeapYear(1900));
+  Assert.IsFalse(Calendar.IsLeapYear(2100));
+  Assert.Equal(29, Calendar.DaysInMonth(2024, 2).Unwrap());
+  Assert.IsTrue(Calendar.MakeDate(1900, 2, 29) is Error(Calendar.CalendarError.InvalidDate));
+  Assert.IsTrue(Calendar.MakeDate(2024, 0, 1) is Error(Calendar.CalendarError.InvalidDate));
+  Assert.IsTrue(Calendar.MakeDate(2024, 11, 31) is Error(Calendar.CalendarError.InvalidDate));
+  const January: Calendar.Date := Calendar.MakeDate(2024, 1, 31).Unwrap();
+  const February: Calendar.Date := Calendar.AddMonths(January, 1).Unwrap();
+  Assert.Equal('2024-02-29', Calendar.FormatDate(February));
+  Assert.Equal('2025-02-28', Calendar.FormatDate(Calendar.AddYears(February, 1).Unwrap()));
+  Assert.Equal('2023-12-31', Calendar.FormatDate(Calendar.AddMonths(January, -1).Unwrap()));
+  Assert.Equal('2024-03-01', Calendar.FormatDate(Calendar.AddDays(February, 1).Unwrap()));
+  Assert.Equal(60, Calendar.DayOfYear(February));
+end procedure;
+
+@Test.Fact
+procedure RoundTripsOrdinalDatesAndLimits();
+begin
+  const First: Calendar.Date := Calendar.FromDayNumber(-719162).Unwrap();
+  const Last: Calendar.Date := Calendar.FromDayNumber(2932896).Unwrap();
+  Assert.Equal('0001-01-01', Calendar.FormatDate(First));
+  Assert.Equal('9999-12-31', Calendar.FormatDate(Last));
+  Assert.Equal(Calendar.Weekday.Monday, Calendar.DayOfWeek(First));
+  Assert.Equal(3652058, Calendar.DaysBetween(First, Last));
+  Assert.Equal(0, Calendar.DayNumber(Calendar.ParseDate('1970-01-01').Unwrap()));
+  Assert.IsTrue(Calendar.AddDays(First, -1) is Error(Calendar.CalendarError.OutOfRange));
+  Assert.IsTrue(Calendar.AddMonths(Last, 1) is Error(Calendar.CalendarError.OutOfRange));
+  Assert.IsTrue(
+    Calendar.AddDays(Last, 9223372036854775807) is Error(Calendar.CalendarError.OutOfRange)
+  );
+  Assert.IsTrue(
+    Calendar.AddMonths(First, -9223372036854775807 - 1) is Error(Calendar.CalendarError.OutOfRange)
+  );
+end procedure;
+
+@Test.Fact
+procedure ConvertsIsoWeekAtYearBoundaries();
+begin
+  const Day: Calendar.Date := Calendar.ParseDate('2021-01-01').Unwrap();
+  const Week: Calendar.WeekDate := Calendar.IsoWeek(Day);
+  Assert.Equal(Calendar.WeekDate(Year := 2020, Week := 53, Day := Calendar.Weekday.Friday), Week);
+  Assert.Equal(Day, Calendar.FromIsoWeek(Week.Year, Week.Week, Week.Day).Unwrap());
+  Assert.IsTrue(
+    Calendar.FromIsoWeek(
+      2021,
+      53,
+      Calendar.Weekday.Friday
+    ) is Error(Calendar.CalendarError.InvalidDate)
+  );
+  Assert.Equal(
+    Calendar.WeekDate(Year := 2019, Week := 1, Day := Calendar.Weekday.Monday),
+    Calendar.IsoWeek(Calendar.ParseDate('2018-12-31').Unwrap())
+  );
+end procedure;
+
+@Test.Fact
+procedure ParsesAndFormatsCivilIsoWithExactFractions();
+begin
+  const Value: Calendar.LocalDateTime := Calendar.ParseLocal(
+    '1969-12-31T23:59:59.001234567'
+  ).Unwrap();
+  Assert.Equal('1969-12-31T23:59:59.001234567', Calendar.FormatLocal(Value));
+  Assert.Equal(
+    Time.UnixParts(Seconds := -1, Nanosecond := 1234567),
+    Time.ToUnix(Calendar.ToUtc(Value))
+  );
+  Assert.Equal(Value, Calendar.FromUtc(Calendar.ToUtc(Value)).Unwrap());
+  Assert.Equal('00:00:00.01', Calendar.FormatTime(Calendar.ParseTime('00:00:00.0100').Unwrap()));
+  Assert.IsTrue(Calendar.ParseTime('24:00:00') is Error(Calendar.CalendarError.InvalidTime));
+  Assert.IsTrue(Calendar.ParseTime('23:59:60') is Error(Calendar.CalendarError.InvalidTime));
+  Assert.IsTrue(
+    Calendar.ParseTime('00:00:00.1234567890') is Error(Calendar.CalendarError.InvalidFormat)
+  );
+  Assert.IsTrue(
+    Calendar.ParseDate('２０２６-０１-０１') is Error(Calendar.CalendarError.InvalidFormat)
+  );
+  Assert.IsTrue(
+    Calendar.ParseLocal('2026-03-29T04:30:00Z') is Error(Calendar.CalendarError.InvalidFormat)
+  );
+end procedure;
+
+end unit;
+

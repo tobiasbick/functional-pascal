@@ -1,0 +1,152 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Process.PtyBytes;
+
+uses Std.Time as Time;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Read an unsigned little-endian 32-bit word at Base + Offset.
+@Rt.Routine
+public function ReadU32(Base: Mem.Address; Offset: uint64): uint64;
+begin
+  return cast Mem.LoadU8(Base, Offset) as uint64
+    or (cast Mem.LoadU8(Base, Offset + cast 1 as uint64) as uint64 shl cast 8 as uint64)
+    or (cast Mem.LoadU8(Base, Offset + cast 2 as uint64) as uint64 shl cast 16 as uint64)
+    or (cast Mem.LoadU8(Base, Offset + cast 3 as uint64) as uint64 shl cast 24 as uint64);
+end function;
+
+// Read a signed little-endian 32-bit integer at Base + Offset.
+@Rt.Routine
+public function ReadI32(Base: Mem.Address; Offset: uint64): int32;
+begin
+  return cast ReadU32(Base, Offset) as int32;
+end function;
+
+// Write a little-endian 32-bit word at Base + Offset.
+@Rt.Routine
+public procedure WriteU32(Base: Mem.Address; Offset: uint64; Value: uint64);
+begin
+  Mem.StoreU8(Base, Offset, cast (Value and cast 255 as uint64) as uint8);
+  Mem.StoreU8(
+    Base,
+    Offset + cast 1 as uint64,
+    cast ((Value shr cast 8 as uint64) and cast 255 as uint64) as uint8
+  );
+  Mem.StoreU8(
+    Base,
+    Offset + cast 2 as uint64,
+    cast ((Value shr cast 16 as uint64) and cast 255 as uint64) as uint8
+  );
+  Mem.StoreU8(
+    Base,
+    Offset + cast 3 as uint64,
+    cast ((Value shr cast 24 as uint64) and cast 255 as uint64) as uint8
+  );
+end procedure;
+
+// Write a little-endian 16-bit word at Base + Offset.
+@Rt.Routine
+public procedure WriteU16(Base: Mem.Address; Offset: uint64; Value: uint64);
+begin
+  Mem.StoreU8(Base, Offset, cast (Value and cast 255 as uint64) as uint8);
+  Mem.StoreU8(
+    Base,
+    Offset + cast 1 as uint64,
+    cast ((Value shr cast 8 as uint64) and cast 255 as uint64) as uint8
+  );
+end procedure;
+
+// Copy Text into a newly allocated NUL-terminated UTF-8 buffer.
+public function CopyCString(Text: string): Mem.Address;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Length: uint64 := cast Bytes.Length() as uint64;
+  const Buffer: Mem.Address := Mem.Allocate(Length + cast 1 as uint64);
+  if Buffer = Mem.NullAddress then
+    panic('Cannot allocate native string buffer');
+  end if;
+
+  for Index: int64 := 0 to Bytes.Length() - 1 do
+    Mem.StoreU8(Buffer, cast Index as uint64, Bytes[Index]);
+  end for;
+
+  Mem.StoreU8(Buffer, Length, cast 0 as uint8);
+  return Buffer;
+end function;
+
+// Copy non-empty Bytes into a newly allocated raw buffer.
+public function CopyRaw(Bytes: array of uint8): Mem.Address;
+requires Bytes.Length() > 0;
+begin
+  const Buffer: Mem.Address := Mem.Allocate(cast Bytes.Length() as uint64);
+  if Buffer = Mem.NullAddress then
+    panic('Cannot allocate raw byte buffer');
+  end if;
+
+  for Index: int64 := 0 to Bytes.Length() - 1 do
+    Mem.StoreU8(Buffer, cast Index as uint64, Bytes[Index]);
+  end for;
+
+  return Buffer;
+end function;
+
+// Append Count bytes from Buffer onto Target and return the extended array.
+public function AppendRaw(
+  Target: array of uint8;
+  Buffer: Mem.Address;
+  Count: int64
+): array of uint8;
+requires Count >= 0;
+begin
+  var Combined: array of uint8 := Target;
+  for Index: int64 := 0 to Count - 1 do
+    Combined := Combined + [Mem.LoadU8(Buffer, cast Index as uint64)];
+  end for;
+
+  return Combined;
+end function;
+
+// Test whether Needle appears as a contiguous subsequence in Haystack.
+public function Contains(Haystack: array of uint8; Needle: array of uint8): boolean;
+begin
+  if Needle.Length() = 0 then
+    return true;
+  end if;
+
+  if Needle.Length() > Haystack.Length() then
+    return false;
+  end if;
+
+  for Origin: int64 := 0 to Haystack.Length() - Needle.Length() do
+    var Matched: boolean := true;
+    for Offset: int64 := 0 to Needle.Length() - 1 do
+      if Haystack[Origin + Offset] <> Needle[Offset] then
+        Matched := false;
+        break;
+      end if;
+    end for;
+
+    if Matched then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return the time left in a positive millisecond budget measured from Started.
+public function RemainingMilliseconds(Started: uint64; TimeoutMs: int64): int64;
+requires TimeoutMs > 0;
+begin
+  const Elapsed: uint64 := Time.MonotonicMilliseconds().Unwrap() - Started;
+  return if Elapsed >= cast TimeoutMs as uint64 then
+    0
+  else
+    TimeoutMs - cast Elapsed as int64
+  end if;
+end function;
+
+end unit;
+

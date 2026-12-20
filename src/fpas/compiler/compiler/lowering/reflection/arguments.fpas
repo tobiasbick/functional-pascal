@@ -1,0 +1,260 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Reflection.Arguments;
+
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Types as Types;
+uses Compiler.Lowering.Symbols.Units as Units;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Numerics.Integer as Integer;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Numerics.Literal as Literal;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Target tag for annotations on a type declaration.
+public const OnType: int64 := 1;
+
+// Target tag for annotations on a record field.
+public const OnField: int64 := 2;
+
+// Target tag for annotations on a method.
+public const OnMethod: int64 := 3;
+
+// Target tag for annotations on a free routine.
+public const OnRoutine: int64 := 4;
+
+// A parsed annotation and the source or runtime metadata needed to emit it.
+public type Application = record
+  // Type ID of the applied annotation.
+  public Described: int64;
+  // Encoded constant payloads for ordinary annotation arguments.
+  public Values: array of array of uint8 := [];
+  // Reflection site allocated when the annotation is retained.
+  public Site: int64 := 0;
+  // Syntax node ID of a bound argument annotation, or -1 for an ordinary application.
+  public NodeId: int64 := -1;
+  // Start byte of a bound argument list, or -1 for an ordinary application.
+  public Start: int64 := -1;
+  // Exclusive final byte of the bound arguments.
+  public Past: int64 := 0;
+  // Function index of a generated argument wrapper, or -1 before linking.
+  public Wrapper: int64 := -1;
+  // UTF-8 source text of bound arguments recorded for runtime inspection.
+  public Text: array of uint8 := [];
+  // Source location of the bound argument application.
+  public Source: Origin.SourceLocation := Origin.SourceLocation();
+end record;
+
+// Elements and policies of one declared annotation type.
+public type Definition = record
+  // Element names in declaration order.
+  public Names: array of string;
+  // Image type ID of each element.
+  public ValueTypes: array of int64;
+  // Encoded default of each element, or None when the element is required.
+  public Defaults: array of option of array of uint8;
+  // Whether applications are retained for runtime reflection.
+  public Runtime: boolean;
+  // Declaration kinds the annotation may be applied to.
+  public Targets: array of int64;
+  // Whether the annotation can be applied more than once at one site.
+  public Repeatable: boolean;
+  // Whether applications bind routine arguments for deferred invocation.
+  public BindArguments: boolean;
+end record;
+
+// Read the constant annotation argument at node Id in Tree and encode it as a value of type Element.
+public function ReadConstant(Tree: Syntax.Pool; ValueId: int64; Wanted: int64): array of uint8;
+begin
+  const Item: Nodes.Node := Syntax.Read(Tree, ValueId);
+  if (Wanted = Wire.StringType) and (Item.Tag = Nodes.Kind.Literal) then
+    case Val.DecodeText(Item.StartByte) of
+      when Some(const Bytes: array of uint8):
+        return Bytes;
+      when None:
+        null;
+    end case;
+  elsif (Wanted = Wire.BooleanType) and (Item.Tag = Nodes.Kind.Literal)
+    and (Item.Name in ['true', 'false'])
+  then
+    if Item.Name = 'true' then
+      return [1];
+    end if;
+
+    return [0];
+  elsif Wanted = Wire.Int64Type then
+    var Decoded: option of Literal.LiteralSpec := None;
+    if Item.Tag = Nodes.Kind.Literal then
+      Decoded := Val.DecodeNumber(Item.StartByte, false);
+    elsif (Item.Tag = Nodes.Kind.Unary) and (Item.Name = '-') and (Item.FirstChild >= 0) then
+      const Child: Nodes.Node := Syntax.Read(Tree, Item.FirstChild);
+      if Child.Tag = Nodes.Kind.Literal then
+        Decoded := Val.DecodeNumber(Child.StartByte, true);
+      end if;
+    end if;
+
+    case Decoded of
+      when Some(const Number: Literal.LiteralSpec) if not Number.IsFraction:
+        case Integer.EncodeInteger(Number, Wanted, false) of
+          when Some(const Bytes: array of uint8):
+            return Bytes;
+          when None:
+            Origin.FailAt(Item.StartByte, 'Annotation integer is outside the int64 range');
+        end case;
+      when Some(_), None:
+        null;
+    end case;
+  end if;
+
+  Origin.FailAt(Item.StartByte, 'Expected an annotation literal of the declared type');
+end function;
+
+// Read the application Note of annotation type Described, whose elements Schema declares, and
+// encode its arguments. Bound argument lists are recorded for a generated wrapper instead.
+public function ReadApplication(
+  Tree: Syntax.Pool;
+  NoteId: int64;
+  Note: Nodes.Node;
+  Described: int64;
+  Schema: Definition
+): Application;
+begin
+  if Schema.BindArguments then
+    if Note.SignaturePast <= 0 then
+      Origin.FailAt(Note.StartByte, 'Expected (');
+    end if;
+
+    return Application(
+      Described := Described,
+      NodeId := NoteId,
+      Start := Note.SignaturePast,
+      Past := Note.EndByte
+    );
+  end if;
+
+  var Values: array of option of array of uint8 := Schema.Defaults;
+  var Seen: array of string := [];
+  var Child: int64 := Note.FirstChild;
+  var UsedShorthand: boolean := false;
+  while Child >= 0 do
+    const ArgNode: Nodes.Node := Syntax.Read(Tree, Child);
+    const Start: int64 := ArgNode.StartByte;
+    var Member: string := if Schema.Names.Length() > 0 then
+      Schema.Names[0]
+    else
+      ''
+    end if;
+    var Named: boolean := false;
+    var ValueId: int64 := Child;
+    if ArgNode.Tag = Nodes.Kind.NamedArg then
+      Member := ArgNode.Name;
+      Named := true;
+      ValueId := ArgNode.FirstChild;
+    end if;
+
+    if (not Named and (Seen.Length() > 0)) or UsedShorthand then
+      Origin.FailAt(Start, 'The annotation shorthand takes one argument');
+    end if;
+
+    if not Named then
+      UsedShorthand := true;
+    end if;
+
+    var Index: int64 := -1;
+    for I: int64 := 0 to Schema.Names.Length() - 1 do
+      if Schema.Names[I] = Member then
+        Index := I;
+      end if;
+    end for;
+
+    if Index < 0 then
+      Origin.FailAt(Start, 'Unknown annotation element ' + Member);
+    end if;
+
+    if Member in Seen then
+      Origin.FailAt(Start, 'Duplicate annotation argument ' + Member);
+    end if;
+
+    Seen := Seen + [Member];
+    Values[Index] := Some(ReadConstant(Tree, ValueId, Schema.ValueTypes[Index]));
+    Child := ArgNode.NextSibling;
+  end while;
+
+  var Arguments: array of array of uint8 := [];
+  for I: int64 := 0 to Values.Length() - 1 do
+    case Values[I] of
+      when Some(const Bytes: array of uint8):
+        Arguments := Arguments + [Bytes];
+      when None:
+        Origin.FailAt(Note.StartByte, 'Missing annotation element ' + Schema.Names[I]);
+    end case;
+  end for;
+
+  return Application(Described := Described, Values := Arguments);
+end function;
+
+// Read the member of the Std.Reflection enum Name that the expression ExprId in Tree selects, and
+// return the member name.
+public function ReadPolicy(Tree: Syntax.Pool; ExprId: int64; Name: string): string;
+begin
+  const Item: Nodes.Node := Syntax.Read(Tree, ExprId);
+  if (Item.Tag <> Nodes.Kind.Member) or (Item.FirstChild < 0) then
+    Origin.FailAt(Item.StartByte, 'Expected a Std.Reflection ' + Name + ' value');
+  end if;
+  const Base: Nodes.Node := Syntax.Read(Tree, Item.FirstChild);
+  var Key: string := '';
+  if Base.Tag = Nodes.Kind.Name then
+    Key := Units.ScopedName(Base.Name);
+  elsif (Base.Tag = Nodes.Kind.Member) and (Base.FirstChild >= 0) then
+    const Root: Nodes.Node := Syntax.Read(Tree, Base.FirstChild);
+    if (Root.Tag = Nodes.Kind.Name) and Units.IsUserUnit(Root.Name) then
+      Key := Units.ExportedKey(Root.Name, Base.Name, Base.NameStart);
+    end if;
+  end if;
+
+  if Types.LookupNamedType(Key) <> Types.LookupNamedType('Std.Reflection.' + Name) then
+    Origin.FailAt(Item.StartByte, 'Expected a Std.Reflection ' + Name + ' value');
+  end if;
+
+  return Item.Name;
+end function;
+
+// Read the target tags listed by an annotation Target policy marker.
+public function ReadTargets(Tree: Syntax.Pool; ArgId: int64): array of int64;
+begin
+  const Arr: Nodes.Node := Syntax.Read(Tree, ArgId);
+  if (Arr.Tag <> Nodes.Kind.ArrayValue) or (Arr.FirstChild < 0) then
+    Origin.FailAt(Arr.StartByte, 'Expected a list of annotation targets');
+  end if;
+  var Targets: array of int64 := [];
+  var Child: int64 := Arr.FirstChild;
+  while Child >= 0 do
+    const Entry: Nodes.Node := Syntax.Read(Tree, Child);
+    var Target: int64 := 0;
+    case ReadPolicy(Tree, Child, 'ElementType') of
+      when 'TypeDeclaration':
+        Target := OnType;
+      when 'Field':
+        Target := OnField;
+      when 'Method':
+        Target := OnMethod;
+      when 'Routine':
+        Target := OnRoutine;
+      else
+        Origin.FailAt(Entry.StartByte, 'Unknown annotation target');
+    end case;
+
+    if Target in Targets then
+      Origin.FailAt(Entry.StartByte, 'Duplicate annotation target');
+    end if;
+
+    Targets := Targets + [Target];
+    Child := Entry.NextSibling;
+  end while;
+
+  return Targets;
+end function;
+
+end unit;
+

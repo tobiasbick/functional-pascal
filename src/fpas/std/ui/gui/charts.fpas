@@ -1,0 +1,471 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/charts.md)
+
+unit Std.Ui.Gui.Charts;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Layout as Layout;
+
+// Value labels for chart axes and tooltips.
+public type ValueFormat = enum
+  // Whole numbers.
+  Whole;
+  // Thousands with a k suffix.
+  Thousands;
+  // Thousands of dollars.
+  DollarsThousands;
+  // Values already expressed in percent.
+  Percent;
+end enum;
+
+// A named series with one value per point.
+public type Series = record
+  // Legend and tooltip name.
+  public Name: string;
+  // Points in horizontal order.
+  public Values: array of float32;
+  // Default selects the next palette color.
+  public Color: Layout.Color := Layout.Color.Default;
+end record;
+
+// Shared line and bar chart options.
+public type Style = record
+  // Horizontal axis labels in point order. Leave empty for numeric indices.
+  public Labels: array of string := [];
+  // Plot height in points. Zero uses 220.
+  public Height: float32 := 0.0;
+  // Draw each series on top of the previous one.
+  public Stacked: boolean := false;
+  // Fill below the lines.
+  public Area: boolean := false;
+  // Use curved line segments.
+  public Smooth: boolean := false;
+  // Use dots for the line fill.
+  public Dither: boolean := false;
+  // Axis and hover value format.
+  public Format: ValueFormat := ValueFormat.Whole;
+end record;
+
+// One named share of a pattern meter.
+public type Part = record
+  // Label for the legend and hover readout.
+  public Name: string;
+  // Nonnegative amount in the meter's units.
+  public Value: float32;
+end record;
+
+// Caption and capacity for a pattern meter.
+public type MeterStyle = record
+  // Total capacity. Zero uses the sum of the parts.
+  public Total: float32 := 0.0;
+  // Optional title above the meter.
+  public Label: string := '';
+  // Suffix for each amount.
+  public Units: string := '';
+  // Distinguish parts by density alone.
+  public Grayscale: boolean := false;
+end record;
+
+// Safe numeric formats for visualization labels.
+public type NumberStyle = enum
+  // Use the CUI default.
+  Compact;
+  // Whole requests.
+  Requests;
+  // Whole kilobytes.
+  Kilobytes;
+  // Whole milliseconds.
+  Milliseconds;
+  // One decimal place.
+  Tenths;
+  // Two decimal places.
+  Hundredths;
+end enum;
+
+// Native radial gauge styles.
+@C.Enum
+public type DialStyle = enum
+  // Choose from the supplied bands.
+  Auto;
+  // Open arc.
+  Arc;
+  // Segmented arc.
+  Segments;
+  // Full circle.
+  Ring;
+end enum;
+
+// Mark settings and values.
+public type Mark = record
+  // Stable name.
+  public Label: string;
+  // Amount or fraction of a turn.
+  public Value: float32;
+  // Optional palette override.
+  public Color: Layout.Color := Layout.Color.Default;
+end record;
+
+// Link settings and values.
+@C.Layout
+public type Link = record
+  // Source node index.
+  public Source: int32;
+  // Destination node index.
+  public Target: int32;
+  // Flow amount.
+  public Value: float32;
+end record;
+
+// Point settings and values.
+@C.Layout
+public type Point = record
+  // Horizontal coordinate.
+  public X: float32;
+  // Vertical coordinate.
+  public Y: float32;
+end record;
+
+// Cloud settings and values.
+public type Cloud = record
+  // Legend label.
+  public Name: string;
+  // Samples in source order.
+  public Points: array of Point;
+  // Optional weight per point.
+  public Sizes: array of float32 := [];
+  // Optional palette override.
+  public Color: Layout.Color := Layout.Color.Default;
+end record;
+
+// Band settings and values.
+public type Band = record
+  // Upper bound.
+  public Limit: float32;
+  // Arc color.
+  public Tone: F.Tone;
+  // Optional band label.
+  public Name: string := '';
+end record;
+
+// Candle settings and values.
+@C.Layout
+public type Candle = record
+  // Opening price.
+  public Open: float32;
+  // Highest price.
+  public High: float32;
+  // Lowest price.
+  public Low: float32;
+  // Closing price.
+  public Close: float32;
+  // Traded amount.
+  public Volume: float32 := 0.0;
+end record;
+
+// Matrix settings and values.
+public type Matrix = record
+  // Row count.
+  public Rows: int32;
+  // Column count.
+  public Columns: int32;
+  // Row-major data.
+  public Values: array of float32;
+  // Optional label per row.
+  public RowLabels: array of string := [];
+  // Optional label per column.
+  public ColumnLabels: array of string := [];
+  // Side length in points.
+  public Cell: float32 := 0.0;
+  // Lower bound.
+  public Minimum: float32 := 0.0;
+  // Upper bound.
+  public Maximum: float32 := 0.0;
+  // Optional palette override.
+  public Color: Layout.Color := Layout.Color.Default;
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+  // Horizontal extent.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+end record;
+
+// Calendar settings and values.
+public type Calendar = record
+  // First day.
+  public First: Inputs.Date;
+  // One value per day.
+  public Values: array of float32;
+  // Square size in points.
+  public Cell: float32 := 0.0;
+  // Tooltip suffix.
+  public Units: string := '';
+  // Optional palette override.
+  public Color: Layout.Color := Layout.Color.Default;
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+end record;
+
+// Tree settings and values.
+public type Tree = record
+  // Named amounts.
+  public Items: array of Mark;
+  // Horizontal extent.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+  // Enable selection with an index or minus one for no selection.
+  public Selected: option of int32 := None;
+end record;
+
+// Web settings and values.
+public type Web = record
+  // One value per axis in each series.
+  public Series: array of Series;
+  // Axis names.
+  public Axes: array of string;
+  // Diameter in points.
+  public Size: float32 := 0.0;
+  // Outer ring value.
+  public Maximum: float32 := 0.0;
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+  // Hide the legend.
+  public NoLegend: boolean := false;
+end record;
+
+// Stages settings and values.
+public type Stages = record
+  // Named amounts.
+  public Items: array of Mark;
+  // Horizontal extent.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+  // Optional palette override.
+  public Color: Layout.Color := Layout.Color.Default;
+end record;
+
+// Flow settings and values.
+public type Flow = record
+  // Node captions.
+  public Nodes: array of string;
+  // Directed flows.
+  public Links: array of Link;
+  // Horizontal extent.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+  // Node thickness.
+  public NodeWidth: float32 := 0.0;
+  // Optional color per node.
+  public Colors: array of Layout.Color := [];
+end record;
+
+// Squares settings and values.
+public type Squares = record
+  // Named amounts.
+  public Items: array of Mark;
+  // Side length in points.
+  public Cell: float32 := 0.0;
+  // Grid width up to 60.
+  public Columns: int32 := 0;
+  // Grid height up to 60.
+  public Rows: int32 := 0;
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+end record;
+
+// Split settings and values.
+public type Split = record
+  // Named amounts.
+  public Items: array of Mark;
+  // Horizontal extent.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+  // Hide the legend.
+  public NoLegend: boolean := false;
+end record;
+
+// Ranking settings and values.
+public type Ranking = record
+  // Named amounts.
+  public Items: array of Mark;
+  // Horizontal extent.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+  // Show this many leaders or zero for all.
+  public MaxRows: int32 := 0;
+  // Keep source order.
+  public KeepOrder: boolean := false;
+  // Optional palette override.
+  public Color: Layout.Color := Layout.Color.Default;
+end record;
+
+// Rings settings and values.
+public type Rings = record
+  // Named amounts.
+  public Items: array of Mark;
+  // Diameter in points.
+  public Size: float32 := 0.0;
+  // Ring width.
+  public Thickness: float32 := 0.0;
+  // Center value.
+  public Center: string := '';
+  // Subtitle.
+  public Caption: string := '';
+  // Show shares.
+  public Legend: boolean := false;
+end record;
+
+// ScatterPlot settings and values.
+public type ScatterPlot = record
+  // Point groups.
+  public Series: array of Cloud;
+  // Horizontal extent.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Horizontal caption.
+  public XLabel: string := '';
+  // Vertical caption.
+  public YLabel: string := '';
+  // Horizontal format.
+  public XFormat: NumberStyle := NumberStyle.Compact;
+  // Vertical format.
+  public YFormat: NumberStyle := NumberStyle.Compact;
+  // Hide the legend.
+  public NoLegend: boolean := false;
+end record;
+
+// Dial settings and values.
+public type Dial = record
+  // Current reading.
+  public Value: float32;
+  // Start of scale.
+  public Minimum: float32;
+  // End of scale.
+  public Maximum: float32;
+  // Caption.
+  public Label: string := '';
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+  // Suffix.
+  public Units: string := '';
+  // Diameter in points.
+  public Size: float32 := 0.0;
+  // Arc degrees.
+  public Sweep: float32 := 0.0;
+  // Up to sixteen thresholds.
+  public Bands: array of Band := [];
+  // Minus one hides endpoints.
+  public Ticks: int32 := 0;
+  // Target marker.
+  public Target: option of float32 := None;
+  // Gauge appearance.
+  public Style: DialStyle := DialStyle.Auto;
+  // Supporting text.
+  public Detail: string := '';
+  // Optional palette override.
+  public Color: Layout.Color := Layout.Color.Default;
+end record;
+
+// Prices settings and values.
+public type Prices = record
+  // Periods in chronological order.
+  public Candles: array of Candle;
+  // Horizontal extent.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Optional time label per period.
+  public Labels: array of string := [];
+  // Label format.
+  public Format: NumberStyle := NumberStyle.Compact;
+  // Up to four price lines.
+  public Overlays: array of Series := [];
+  // Hide volume bars.
+  public NoVolume: boolean := false;
+  // Use tick bars.
+  public Ohlc: boolean := false;
+  // Rising price color.
+  public Up: Layout.Color := Layout.Color.Default;
+  // Falling price color.
+  public Down: Layout.Color := Layout.Color.Default;
+end record;
+
+// A metric card with an optional trend and sparkline.
+public type Metric = record
+  // Caption above the value.
+  public Label: string;
+  // Formatted value, including any units.
+  public Value: string;
+  // Signed percentage change. Zero hides the trend.
+  public Delta: float32 := 0.0;
+  // Replace the percentage with this text.
+  public DeltaLabel: string := '';
+  // Samples in display order. Two or more draw the line.
+  public Spark: array of float32 := [];
+  // Optional glyph beside the caption.
+  public Icon: string := '';
+  // Horizontal extent.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Treat a decrease as an improvement.
+  public LowerIsBetter: boolean := false;
+  // Override the value color.
+  public Color: Layout.Color := Layout.Color.Default;
+end record;
+
+// Native visualizations. Each Style carries its data and chart options.
+public type Plot = enum
+  // Display a single metric and its trend.
+  MetricCard(Style: Metric);
+  // Draw a matrix with Style.
+  Heatmap(Style: Matrix);
+  // Draw daily activity with Style.
+  CalendarHeatmap(Style: Calendar);
+  // Draw area shares with Style.
+  Treemap(Style: Tree);
+  // Draw values on shared axes with Style.
+  Radar(Style: Web);
+  // Draw conversion stages with Style.
+  Funnel(Style: Stages);
+  // Draw directed flows with Style.
+  Sankey(Style: Flow);
+  // Draw a grid of shares with Style.
+  Waffle(Style: Squares);
+  // Draw one divided bar with Style.
+  SplitBar(Style: Split);
+  // Draw ranked bars with Style.
+  BarList(Style: Ranking);
+  // Draw progress turns with Style.
+  ActivityRings(Style: Rings);
+  // Draw points or bubbles with Style.
+  Scatter(Style: ScatterPlot);
+  // Draw one reading with Style.
+  RadialGauge(Style: Dial);
+  // Draw price history with Style.
+  Candlestick(Style: Prices);
+end enum;
+
+// Chart with an optional message of type M.
+public type Figure of M = record
+  // Stable identity.
+  public Id: string;
+  // Chart data and appearance.
+  public Plot: Plot;
+  // Map the CUI mark or crosshair index to a message.
+  public Hit: option of function(Index: int64): M := None;
+end record;
+
+end unit;
+

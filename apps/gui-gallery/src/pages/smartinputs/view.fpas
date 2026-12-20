@@ -1,0 +1,227 @@
+// [Documentation](../../../README.md#smart-inputs)
+
+unit Pages.SmartInputs.View;
+
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.SmartInputs.State as Local;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Local.Message;
+
+function Money(S: Local.State): View;
+begin
+  const Box: Layout.BoxOptions := Layout.BoxOptions(Width := Layout.Extent.Fixed(240.0));
+  return View.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Align := Layout.Alignment.Start), [
+      View.Container(
+        Box, [
+          View.MoneyInput(
+            'amount',
+            S.Amount,
+            Fields.MoneyStyle(Label := 'Amount', Code := 'USD'),
+            function(Value: float64): Local.Message begin
+              return Local.Message.SetAmount(Value);
+            end function
+          )
+        ]
+      ),
+      View.Container(
+        Box, [
+          View.MoneyInput(
+            'salary',
+            S.Salary,
+            Fields.MoneyStyle(
+              Label := 'Salary',
+              Symbol := '€',
+              Code := 'EUR',
+              Decimals := -1,
+              Hint := 'Gross per year'
+            ),
+            function(Value: float64): Local.Message begin
+              return Local.Message.SetSalary(Value);
+            end function
+          )
+        ]
+      )
+    ]
+  );
+end function;
+
+function MessageRow(S: Local.State): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 8.0,
+      Align := Layout.Alignment.Center,
+      Width := Layout.Extent.Fill,
+      MaxWidth := 480.0
+    ),
+    [
+      View.Field(
+        'message',
+        S.ReleaseText,
+        Fields.FieldStyle(Capacity := 160, Width := Layout.Extent.Fill),
+        function(Value: string): Local.Message begin
+          return Local.Message.SetReleaseText(Value);
+        end function
+      ),
+      View.StyledButton(
+        'pick',
+        'Emoji',
+        Nav.ButtonStyle(
+          Icon := Icons.Smile,
+          IconOnly := true,
+          Popup := Nav.PopupAction.Toggle('emoji-pop')
+        ),
+        Local.Message.Preview
+      ),
+      View.EmojiPicker(
+        'emoji',
+        S.Emoji,
+        Fields.EmojiStyle(
+          Popup := 'emoji-pop',
+          Height := 260.0,
+          Remaining := 159 - S.ReleaseText.ToUtf8Bytes().Length()
+        ),
+        function(Value: Fields.EmojiChange): Local.Message begin
+          return Local.Message.SetEmoji(Value);
+        end function
+      )
+    ]
+  );
+end function;
+
+// Build the smart input sections from the committed values in S.
+public function Sections(S: Local.State): array of View;
+begin
+  return [
+    SectionsUi.Section(
+      'Inline edit',
+      'Click the text to edit it in place. Enter saves, Esc cancels.'
+    ),
+    View.Container(
+      Layout.BoxOptions(Gap := 6.0), [
+        View.InlineEdit(
+          'title',
+          S.Roadmap,
+          Fields.InlineStyle(Capacity := 128, Font := Nav.Font.Display, Points := 26.0),
+          function(Value: string): Local.Message begin
+            return Local.Message.SetRoadmap(Value);
+          end function
+        ),
+        View.InlineEdit(
+          'owner',
+          S.Owner,
+          Fields.InlineStyle(Capacity := 64, Placeholder := 'Add an owner'),
+          function(Value: string): Local.Message begin
+            return Local.Message.SetOwner(Value);
+          end function
+        )
+      ]
+    ),
+    SectionsUi.Section(
+      'Scrub fields',
+      'Drag sideways to change the value, Shift for fine steps, click to type.'
+    ),
+    SectionsUi.Line(
+      [
+        View.Scrub(
+          'opacity',
+          S.Opacity,
+          Fields.ScrubStyle(Label := 'Opacity', Suffix := '%'),
+          function(Value: float32): Local.Message begin
+            return Local.Message.SetOpacity(Value);
+          end function
+        ),
+        View.Scrub(
+          'radius',
+          S.Radius,
+          Fields.ScrubStyle(
+            Label := 'Radius',
+            Maximum := 48.0,
+            Step := 0.5,
+            Tenths := true,
+            Suffix := 'px'
+          ),
+          function(Value: float32): Local.Message begin
+            return Local.Message.SetRadius(Value);
+          end function
+        ),
+        View.Scrub(
+          'blur',
+          S.Blur,
+          Fields.ScrubStyle(
+            Label := 'Blur',
+            Maximum := 80.0,
+            Suffix := 'px',
+            Width := Layout.Extent.Fixed(140.0)
+          ),
+          function(Value: float32): Local.Message begin
+            return Local.Message.SetBlur(Value);
+          end function
+        )
+      ], 12.0
+    ),
+    SectionsUi.Section('Money', 'Grouped digits at rest, plain digits while typing.'),
+    Money(S),
+    SectionsUi.Section(
+      'Prefix and suffix',
+      'Any text field can carry muted text before and after the value.'
+    ),
+    SectionsUi.Line(
+      [
+        View.Field(
+          'url',
+          S.Url,
+          Fields.FieldStyle(
+            Capacity := 96,
+            Prefix := 'https://',
+            Width := Layout.Extent.Fixed(260.0)
+          ),
+          function(Value: string): Local.Message begin
+            return Local.Message.SetUrl(Value);
+          end function
+        ),
+        View.Field(
+          'weight',
+          S.Weight,
+          Fields.FieldStyle(Capacity := 16, Suffix := 'kg', Width := Layout.Extent.Fixed(120.0)),
+          function(Value: string): Local.Message begin
+            return Local.Message.SetWeight(Value);
+          end function
+        )
+      ], 12.0
+    ),
+    SectionsUi.Section('Shortcut recorder', 'Click, then press a combination. Backspace clears.'),
+    SectionsUi.Line(
+      [
+        View.ShortcutRecorder(
+          'palette-key', S.PaletteKey, '', function(Value: Fields.Combo): Local.Message begin
+            return Local.Message.SetPaletteKey(Value);
+          end function
+        ), View.ShortcutRecorder(
+          'search-key',
+          S.SearchKey,
+          'Record shortcut',
+          function(Value: Fields.Combo): Local.Message begin
+            return Local.Message.SetSearchKey(Value);
+          end function
+        )
+      ], 12.0
+    ),
+    SectionsUi.Section(
+      'Emoji picker',
+      'Search by name, jump by group, pick a skin tone. Recent emoji come first.'
+    ),
+    MessageRow(S)
+  ];
+end function;
+
+end unit;
+

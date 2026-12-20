@@ -1,0 +1,214 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Symbols.Generics;
+
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+// A generic parameter name and its declared constraint.
+public type TypeParameter = record
+  // Name usable in the generic declaration's type expressions.
+  public Name: string;
+  // Compiler tag for the required operations or unconstrained type.
+  public Constraint: int64;
+end record;
+
+// Tag for a generic parameter without an explicit constraint.
+public const Unconstrained: int64 := 0;
+// Tag for a type that supports equality.
+public const EquatableConstraint: int64 := 1;
+// Tag for a type that supports ordering.
+public const ComparableConstraint: int64 := 2;
+// Tag for a type that supports numeric operations.
+public const NumericConstraint: int64 := 3;
+// Tag for a type that can be written by printing intrinsics.
+public const PrintableConstraint: int64 := 4;
+// Tag for a type that may be used as a result or effect error.
+public const ErrorConstraint: int64 := 5;
+// Tag for a user-defined constraint that semantic analysis has checked.
+public const DeclaredConstraint: int64 := 6;
+// Tag for signed and unsigned integer operations.
+public const IntegralConstraint: int64 := 7;
+
+// Source and lookup context saved for compiling a generic declaration later.
+public type GenericSource = record
+  // Checked unit ID owning this declaration.
+  public UnitId: int64 := -1;
+  // Original source document for diagnostics and literal decoding.
+  public Source: Directives.Document;
+  // Active diagnostic byte position at save time.
+  public Position: int64 := 0;
+  // Active line-attribution byte position at save time.
+  public PreviousPast: int64 := 0;
+  // Unit and import context to use when resolving names.
+  public Context: UnitSymbols.UnitContext;
+  // Type parameter bindings available in the saved context.
+  public Bindings: dict of string to int64;
+end record;
+
+// Definition of a parameterized record, enum, or error type.
+public type GenericData = record
+  // Scoped key used to find the type template.
+  public Key: string;
+  // Unqualified declaration name used when naming specializations.
+  public Name: string;
+  // Type parameters in declaration order.
+  public Parameters: array of TypeParameter;
+  // Layout kind of the template.
+  public Kind: int64;
+  // Saved source and lookup context of the declaration.
+  public Definition: GenericSource;
+  // Syntax tree and declaration used by each specialization.
+  public Tree: Syntax.Pool;
+  public Declaration: Nodes.Node;
+end record;
+
+// Registered callable template and the lexical environment of its body.
+public type GenericRoutine = record
+  // Routine name with an optional record qualifier.
+  public Name: string;
+  // Byte offset of the routine name for diagnostics.
+  public NameStart: int64;
+  // Type parameters from the owner and routine, in binding order.
+  public Parameters: array of TypeParameter;
+  // Saved source context for re-reading the heading and body.
+  public Definition: GenericSource;
+  // Checked syntax declaration used to specialize the signature and body.
+  public Declaration: Nodes.Node;
+  // Whether the declaration requires an explicit result type.
+  public IsFunction: boolean;
+  // Whether the first parameter may use the instance receiver name.
+  public AllowSelf: boolean := false;
+  // Generic record owner when the layout depends on the routine's type arguments.
+  public RecordKey: string := '';
+  // Whether the template was declared inside another routine.
+  public IsNested: boolean := false;
+  // Enclosing bindings required by specialized bodies.
+  public Captures: array of RoutineSymbols.CaptureInfo := [];
+  // Nested routine symbols restored when compiling the specialized body.
+  public LocalRoutines: dict of string to int64 := [:];
+end record;
+
+// Template identity and arguments of an instantiated data type.
+public type GenericOrigin = record
+  // Scoped name of the generic declaration.
+  public Key: string;
+  // Concrete layout IDs in type-parameter order.
+  public Arguments: array of int64;
+end record;
+
+// Active type parameter substitutions by name.
+public var TypeBindings: dict of string to int64 := [:];
+// Parameterized data templates by scoped name.
+public var GenericTypes: dict of string to GenericData := [:];
+// Routine templates in registration order. Negative symbol indices select these entries.
+public var GenericRoutines: array of GenericRoutine := [];
+// Generic static-method indices cached by qualified member name.
+public var GenericStaticMethods: dict of string to int64 := [:];
+// Generic template and type arguments for each instantiated data layout.
+public var GenericOrigins: dict of int64 to GenericOrigin := [:];
+
+function UnsetRoutineInstantiation(Index: int64; Arguments: array of int64; Position: int64): int64;
+begin
+  Origin.FailAt(Position, 'Cannot instantiate generic routine');
+end function;
+
+// Callback producing a routine slot for the template Index and concrete Arguments, with
+// Position used for diagnostics.
+public var InstantiateRoutine: function(
+  Index: int64;
+  Arguments: array of int64;
+  Position: int64
+): int64 := UnsetRoutineInstantiation;
+
+function UnsetTypeInstantiation(Key: string; Arguments: array of int64; Position: int64): int64;
+begin
+  Origin.FailAt(Position, 'Cannot instantiate ' + Key);
+end function;
+
+// Callback producing a data layout for template Key and concrete Arguments, with Position used
+// for diagnostics.
+public var InstantiateType: function(
+  Key: string;
+  Arguments: array of int64;
+  Position: int64
+): int64 := UnsetTypeInstantiation;
+
+// Return the active source document, unit context, and type bindings for a declaration or caller.
+public function SaveGenericSource(): GenericSource;
+begin
+  return GenericSource(
+    UnitId := Context.UnitId(),
+    Source := Origin.Document(),
+    Position := Origin.CurrentPosition,
+    PreviousPast := Origin.PreviousPast,
+    Context := UnitSymbols.SaveUnit(),
+    Bindings := TypeBindings
+  );
+end function;
+
+// Restore the source document, unit context, and type bindings in Saved.
+public procedure RestoreGenericSource(Saved: GenericSource);
+begin
+  if Saved.UnitId >= 0 then
+    Context.UseUnit(Saved.UnitId);
+  end if;
+
+  Origin.Use(Saved.Source);
+  Origin.CurrentPosition := Saved.Position;
+  Origin.PreviousPast := Saved.PreviousPast;
+  UnitSymbols.LeaveUnit(Saved.Context);
+  TypeBindings := Saved.Bindings;
+end procedure;
+
+// Return mappings for currently visible nested callable names for reuse when specializing.
+public function SnapshotLocalRoutines(): dict of string to int64;
+begin
+  var LocalRoutines: dict of string to int64 := [:];
+  for Entry: Maps.Entry of (string, Sym.Symbol) in Sym.AllSymbols() do
+    case Entry.Value of
+      when Sym.Symbol.Routine(const Slot: int64):
+        const Nested: boolean := if Slot < 0 then
+          GenericRoutines[0 - Slot - 1].IsNested
+        else
+          RoutineSymbols.RoutineOf(Slot).IsNested
+        end if;
+        if Nested then
+          LocalRoutines[Entry.Key] := Slot;
+        end if;
+      when Sym.Symbol.Hidden, Sym.Symbol.Binding(_, _, _, _), Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _):
+        null;
+    end case;
+  end for;
+
+  return LocalRoutines;
+end function;
+
+// Reinstall the nested routine symbols from LocalRoutines in a specialization scope.
+public procedure InstallLocalRoutines(LocalRoutines: dict of string to int64);
+begin
+  for Key: string in LocalRoutines do
+    Sym.StoreSymbol(Key, Sym.Symbol.Routine(LocalRoutines[Key]));
+  end for;
+end procedure;
+
+// Clear the generic declarations and the current type bindings.
+public procedure Reset();
+begin
+  TypeBindings := [:];
+  GenericTypes := [:];
+  GenericRoutines := [];
+  GenericStaticMethods := [:];
+  GenericOrigins := [:];
+end procedure;
+
+end unit;
+

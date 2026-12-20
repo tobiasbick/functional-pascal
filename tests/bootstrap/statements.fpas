@@ -1,0 +1,122 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.Statements;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('if true then end if;')
+@Test.InlineData('if true then elsif false then null; end if;')
+@Test.InlineData('if true then null; elsif false then else null; end if;')
+@Test.InlineData('if true then null; else end if;')
+@Test.InlineData('while false do end while;')
+@Test.InlineData('repeat until true;')
+@Test.InlineData('for I: int64 := 1 to 2 do end for;')
+@Test.InlineData('for I: int64 in [1] do end for;')
+procedure RejectsEmptyBodies(Body: string);
+begin
+  Bootstrap.RejectBoth('', Body, 'A body needs a statement');
+end procedure;
+
+@Test.Theory
+@Test.InlineData('var X: int64 := 0; X = 1;', 'Function results must be used')
+@Test.InlineData('Number();', 'Function results must be used')
+@Test.InlineData('const F: function(): int64 := Number; F();', 'Function results must be used')
+@Test.InlineData('discard Run();', 'A procedure call has no value')
+@Test.InlineData('const P: procedure() := Run; discard P();', 'A procedure call has no value')
+procedure ChecksStatementResults(Body: string; Diagnostic: string);
+begin
+  Bootstrap.RejectBoth(
+    'procedure Run(); begin end procedure;'#10
+    'function Number(): int64; begin return 3; end function;',
+    Body, Diagnostic
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('discard Point(1, 2);', 'Expected a field initializer')
+@Test.InlineData('discard Point(Y := 2, 1);', 'Expected a field initializer')
+@Test.InlineData('const B: Box of int64 := Box(1);', 'Expected a field initializer')
+@Test.InlineData('discard Point() with X := 1; X := 2; end with;', 'Duplicate field X')
+@Test.InlineData(
+  'discard true = not false;',
+  'Reserved keyword cannot be used as an identifier: not'
+)
+@Test.InlineData('discard 1 + not 2;', 'Reserved keyword cannot be used as an identifier: not')
+procedure ChecksExpressionSyntax(Body: string; Diagnostic: string);
+begin
+  Bootstrap.RejectBoth(
+    'type Point = record X: int64 := 0; Y: int64 := 0; end record;'#10
+    'type Box of T = record Item: T; end record;',
+    Body, Diagnostic
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('var X: int64 := 0; discard X := 1;', ':=')
+@Test.InlineData('discard Point() with X := 1; end with.X;', '.')
+@Test.InlineData('discard Point() with X := 1; end with with X := 2; end with;', 'with')
+procedure RejectsDiscardSuffix(Body: string; Token: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture; type Point = record X: int64 := 0; end record;'#10 +
+    'begin ' + Body + ' end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'Expected '';''');
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['Expected ;, found ' + Token]);
+end procedure;
+
+@Test.Fact
+procedure RejectsFallthroughAfterReturningCallCycle();
+begin
+  Bootstrap.RejectBoth(
+    'procedure First(Stop: boolean); begin Second(Stop); end procedure;'#10
+    'procedure Second(Stop: boolean);'#10
+    'begin if Stop then return; end if; First(true); end procedure;'#10
+    'function Missing(): int64; begin First(false); end function;',
+    'null;', 'Function may exit without returning a value'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('if Stop then panic(''halt''); end if;')
+@Test.InlineData('')
+procedure AcceptsCallCycleWithoutANormalReturn(Exit: string);
+begin
+  Bootstrap.RunBoth(
+    'program Fixture;'#10
+    'procedure First(Stop: boolean); begin Second(Stop); end procedure;'#10
+    'procedure Second(Stop: boolean); begin ' + Exit + ' First(true); end procedure;'#10
+    'function Pick(Flag: boolean): int64;'#10
+    'begin if Flag then return 42; end if; First(false); end function;'#10
+    'begin if Pick(true) <> 42 then panic(''wrong result''); end if; end; end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsScopedStatements();
+begin
+  Bootstrap.RunBoth(
+    'program Fixture;'#10
+    'type Point = record X: int64; Y: int64 := 0; end record;'#10
+    'var Calls: int64 := 0;'#10
+    'function Number(): int64; begin Calls := Calls + 1; return Calls; end function;'#10
+    'procedure Run(); begin discard Number(); end procedure;'#10
+    'begin'#10
+    '  if true then begin end; else null; end if;'#10
+    '  begin const N: procedure() := Run; N(); end;'#10
+    '  begin const N: function(): int64 := Number; discard N(); end;'#10
+    '  const P: Point := Point(X := 3);'#10
+    '  if not not (Calls = 2) and (P with Y := 4; end with).Y = 4 then null;'#10
+    '  else panic(''Unexpected result''); end if;'#10
+    'end; end program;'
+  );
+end procedure;
+
+end unit;
+

@@ -1,0 +1,118 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md#rule-engine)
+
+unit Compiler.Analysis.Lint.Model;
+
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Scanner.LineIndex as Lines;
+
+// Configurable cutoffs inherited from the CLR lint command.
+public type Limits = record
+  // Maximum local cycle size, unit interface width or exports used by one source.
+  public HeldInMind: int64 := 7;
+  // Maximum immediate entries in a directory containing source.
+  public DirectoryEntries: int64 := 15;
+  // Maximum physical lines in a production file.
+  public Lines: int64 := 2000;
+  // Maximum depth within one routine.
+  public Nesting: int64 := 4;
+end record;
+
+// A secondary source range and what it contributes to a finding.
+public type Note = record
+  // Relevant source range.
+  public Site: Query.Span;
+  // Meaning of the range.
+  public Message: string;
+  // Optional concise wording for console output.
+  public ShortMessage: string := '';
+end record;
+
+// One lint finding suitable for display and baseline matching.
+public type Finding = record
+  // Stable rule identifier.
+  public Rule: string;
+  // Stable identity without source line or column.
+  public Key: string;
+  // Explanation of the finding.
+  public Message: string;
+  // Optional concise wording for console output.
+  public ShortMessage: string := '';
+  // Whether the finding leaves the command successful.
+  public Warning: boolean := false;
+  // Manifest that owns the primary location.
+  public Project: string;
+  // Primary source range.
+  public Site: Query.Span;
+  // Secondary source ranges.
+  public Related: array of Note := [];
+  // Stable directed edges for dependency cycle findings.
+  public Edges: array of string := [];
+end record;
+
+// The keyword range and structural depth of one control construct.
+public type ControlSite = record
+  // Range of the control keyword.
+  public Site: Query.Span;
+  // Nesting depth in source.
+  public Depth: int64;
+end record;
+
+// A parsed source file owned by a project in the requested context.
+public type Source = record
+  // Manifest that owns the source.
+  public Project: string;
+  // Whether the source has only test owners.
+  public TestOnly: boolean;
+  // Source header range with the checked source bytes.
+  public Header: Query.Span;
+  // Qualified, unit name. Empty for programs.
+  public UnitName: string := '';
+  // The unit name imported by each alias.
+  public Imports: dict of string to string := [:];
+  // Declaration site of each alias.
+  public Aliases: dict of string to Query.Span := [:];
+  // First qualifying use of each alias in source.
+  public Used: dict of string to Query.Span := [:];
+  // Control constructs in source order.
+  public Controls: array of ControlSite := [];
+end record;
+
+// Return a location for StartByte in Site.
+public function Position(Site: Query.Span): Diagnostics.Location;
+begin
+  return Lines.PositionAt(Site.FilePath, Site.Bytes, Site.StartByte);
+end function;
+
+// Return a portable path for Target relative to BaseDir when possible.
+public function Relative(BaseDir: string; Target: string): string;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  return case Paths.RelativeTo(BaseDir, Target, Style) of
+    when Some(const Path: string): Path;
+    when None: Paths.Name(Target, Style);
+  end case;
+end function;
+
+// Order rows by primary source position and rule for stable reports.
+public function Before(Left: Finding; Right: Finding): boolean;
+begin
+  if Left.Site.FilePath <> Right.Site.FilePath then
+    return Left.Site.FilePath < Right.Site.FilePath;
+  end if;
+
+  if Left.Site.StartByte <> Right.Site.StartByte then
+    return Left.Site.StartByte < Right.Site.StartByte;
+  end if;
+
+  if Left.Rule <> Right.Rule then
+    return Left.Rule < Right.Rule;
+  end if;
+
+  return Left.Key < Right.Key;
+end function;
+
+end unit;
+

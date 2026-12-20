@@ -1,0 +1,302 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#executable-output)
+
+unit Compiler.Backend.Output;
+
+uses Std.Text.Format as Format;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Code.Bytes as Bytes;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function CreateFile(
+  Name: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Security: Mem.Address;
+  Mode: uint32;
+  Flags: uint32;
+  Template: Mem.Address
+): Mem.Address external Kernel32 name 'CreateFileW';
+
+@Rt.Routine
+function WriteFile(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Written: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'WriteFile';
+
+@Rt.Routine
+function CloseHandle(File: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+@Rt.Routine
+function MoveFile(
+  Existing: Mem.Address;
+  Target: Mem.Address;
+  Flags: uint32
+): int32 external Kernel32 name 'MoveFileExW';
+
+@Rt.Routine
+function DeleteFile(Name: Mem.Address): int32 external Kernel32 name 'DeleteFileW';
+
+@Rt.Routine
+function Widen(
+  CodePage: uint32;
+  Flags: uint32;
+  Source: Mem.Address;
+  SourceLength: int32;
+  Target: Mem.Address;
+  TargetLength: int32
+): int32 external Kernel32 name 'MultiByteToWideChar';
+
+@Rt.Routine
+function ProcessId(): uint32 external Kernel32 name 'GetCurrentProcessId';
+
+// Return the path as NUL-terminated UTF-16 in new raw memory, or NullAddress. The caller frees it.
+function WidePath(Path: string): Mem.Address;
+begin
+  const Narrow: Mem.Address := Bytes.Text(Path);
+  if Narrow = Mem.NullAddress then
+    return Narrow;
+  end if;
+  const Units: uint64 := cast Path.ToUtf8Bytes().Length() as uint64 + cast 1 as uint64;
+  const Wide: Mem.Address := Mem.Allocate(Units * cast 2 as uint64 + cast 8 as uint64);
+  if (Wide = Mem.NullAddress) or (Widen(
+    cast 65001 as uint32,
+    cast 0 as uint32,
+    Narrow,
+    cast -1 as int32,
+    Wide,
+    cast Units as int32
+  ) = cast 0 as int32)
+  then
+    Mem.Free(Narrow);
+    if Wide <> Mem.NullAddress then
+      Mem.Free(Wide);
+    end if;
+
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Free(Narrow);
+  return Wide;
+end function;
+
+function WriteAll(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Length: uint64;
+  Written: Mem.Address
+): boolean;
+begin
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Length do
+    Mem.StoreU64(Written, cast 0 as uint64, cast 0 as uint64);
+    if WriteFile(
+      File,
+      Bytes.At(Data, Offset),
+      cast (Length - Offset) as uint32,
+      Written,
+      Mem.NullAddress
+    ) = cast 0 as int32
+    then
+      return false;
+    end if;
+    const Count: uint64 := Mem.LoadU64(Written, cast 0 as uint64) and cast $ffffffff as uint64;
+    if Count = cast 0 as uint64 then
+      return false;
+    end if;
+
+    Offset := Offset + Count;
+  end while;
+
+  return true;
+end function;
+
+function Publish(Staged: Mem.Address; Target: Mem.Address; Image: Mem.Address): string;
+begin
+  // GENERIC_WRITE, no sharing, CREATE_NEW, FILE_ATTRIBUTE_NORMAL.
+  const File: Mem.Address := CreateFile(
+    Staged,
+    cast $40000000 as uint32,
+    cast 0 as uint32,
+    Mem.NullAddress,
+    cast 1 as uint32,
+    cast $80 as uint32,
+    Mem.NullAddress
+  );
+  if Mem.AddressBits(File) = cast $ffffffffffffffff as uint64 then
+    return 'retry';
+  end if;
+  const Written: Mem.Address := Mem.Allocate(cast 8 as uint64);
+  const Complete: boolean := (Written <> Mem.NullAddress) and WriteAll(
+    File,
+    Buffer.Data(Image),
+    Buffer.Length(Image),
+    Written
+  );
+  if Written <> Mem.NullAddress then
+    Mem.Free(Written);
+  end if;
+  const Closed: boolean := CloseHandle(File) <> cast 0 as int32;
+  if not Complete or not Closed then
+    discard DeleteFile(Staged);
+    return 'incomplete executable output';
+  end if;
+
+  if MoveFile(Staged, Target, cast 0 as uint32) = cast 0 as int32 then
+    discard DeleteFile(Staged);
+    return 'cannot publish executable';
+  end if;
+
+  return '';
+end function;
+
+// Write Image to a staged file beside the new Path and move it into place. Return an empty string or a diagnostic.
+public function Write(Path: string; Image: Mem.Address): string;
+begin
+  const Target: Mem.Address := WidePath(Path);
+  if Target = Mem.NullAddress then
+    return 'cannot convert output path';
+  end if;
+  const Process: string := Format.UInt64(cast ProcessId() as uint64, Format.Radix.Decimal);
+  var Attempt: uint64 := cast 0 as uint64;
+  while Attempt < cast 256 as uint64 do
+    const Staged: Mem.Address := WidePath(
+      Path + '.fpas-native-' + Process + '-' + Format.UInt64(Attempt, Format.Radix.Decimal)
+    );
+    if Staged = Mem.NullAddress then
+      Mem.Free(Target);
+      return 'cannot convert output path';
+    end if;
+    const Failure: string := Publish(Staged, Target, Image);
+    Mem.Free(Staged);
+    if Failure <> 'retry' then
+      Mem.Free(Target);
+      return Failure;
+    end if;
+
+    Attempt := Attempt + cast 1 as uint64;
+  end while;
+
+  Mem.Free(Target);
+  return 'cannot create output';
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function OpenFile(Name: Mem.Address; Flags: int32; Mode: uint32): int32 external LibC name 'open';
+
+@Rt.Routine
+function WriteFile(File: int32; Data: Mem.Address; Count: uint64): int64 external LibC name 'write';
+
+@Rt.Routine
+function SetMode(File: int32; Mode: uint32): int32 external LibC name 'fchmod';
+
+@Rt.Routine
+function CloseFile(File: int32): int32 external LibC name 'close';
+
+@Rt.Routine
+function LinkFile(Existing: Mem.Address; Target: Mem.Address): int32 external LibC name 'link';
+
+@Rt.Routine
+function Unlink(Name: Mem.Address): int32 external LibC name 'unlink';
+
+@Rt.Routine
+function ProcessId(): int32 external LibC name 'getpid';
+
+function WriteAll(File: int32; Data: Mem.Address; Length: uint64): boolean;
+begin
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Length do
+    const Count: int64 := WriteFile(File, Bytes.At(Data, Offset), Length - Offset);
+    if Count <= cast 0 as int64 then
+      return false;
+    end if;
+
+    Offset := Offset + cast Count as uint64;
+  end while;
+
+  return true;
+end function;
+
+function Publish(Staged: Mem.Address; Target: Mem.Address; Image: Mem.Address): string;
+begin
+  // O_WRONLY, O_CREAT, O_EXCL, and O_CLOEXEC.
+  const File: int32 := OpenFile(Staged, cast $800c1 as int32, cast 448 as uint32);
+  if File < cast 0 as int32 then
+    return 'retry';
+  end if;
+  const Complete: boolean := WriteAll(
+    File,
+    Buffer.Data(Image),
+    Buffer.Length(Image)
+  ) and (SetMode(File, cast 493 as uint32) = cast 0 as int32);
+  const Closed: boolean := CloseFile(File) = cast 0 as int32;
+  var Failure: string := '';
+  if not Complete or not Closed then
+    Failure := 'incomplete executable output';
+  elsif LinkFile(Staged, Target) <> cast 0 as int32 then
+    Failure := 'cannot publish executable';
+  end if;
+
+  if (Unlink(Staged) <> cast 0 as int32) and (Failure = '') then
+    Failure := 'cannot remove staged output';
+  end if;
+
+  return Failure;
+end function;
+
+// Write Image to a staged file beside the new Path and link it into place. Return an empty string or a diagnostic.
+public function Write(Path: string; Image: Mem.Address): string;
+begin
+  const Target: Mem.Address := Bytes.Text(Path);
+  if Target = Mem.NullAddress then
+    return 'cannot allocate output path';
+  end if;
+  const Process: string := Format.UInt64(cast ProcessId() as uint64, Format.Radix.Decimal);
+  var Attempt: uint64 := cast 0 as uint64;
+  while Attempt < cast 256 as uint64 do
+    const Staged: Mem.Address := Bytes.Text(
+      Path + '.fpas-native-' + Process + '-' + Format.UInt64(Attempt, Format.Radix.Decimal)
+    );
+    if Staged = Mem.NullAddress then
+      Mem.Free(Target);
+      return 'cannot allocate output path';
+    end if;
+    const Failure: string := Publish(Staged, Target, Image);
+    Mem.Free(Staged);
+    if Failure <> 'retry' then
+      Mem.Free(Target);
+      return Failure;
+    end if;
+
+    Attempt := Attempt + cast 1 as uint64;
+  end while;
+
+  Mem.Free(Target);
+  return 'cannot create output';
+end function;
+#endif
+// Append the owner trailer: a tag, the eight owner bytes, and the FNV-1a hash of the file so far.
+public procedure AppendOwner(Image: Mem.Address; Owner: uint64);
+begin
+  // "FPASOUT1" as a little-endian word.
+  Buffer.U64(Image, cast $3154554f53415046 as uint64);
+  Buffer.U64(Image, Owner);
+  Buffer.U32(Image, Bytes.Hash(Buffer.Data(Image), Buffer.Length(Image)));
+end procedure;
+
+end unit;
+

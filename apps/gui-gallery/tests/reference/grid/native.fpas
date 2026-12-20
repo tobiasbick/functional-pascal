@@ -1,0 +1,119 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Grid.Native;
+
+uses Std.Interop.C as C;
+
+uses Tests.Reference.Data.Native as Data;
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI grid field layout.
+@C.Layout
+public type Field = record
+  // Native Name field.
+  public Name: cpointer of C.Char;
+  // Native Icon field.
+  public Icon: option of cpointer of C.Char;
+  // Native Values field.
+  public Values: cpointer of cpointer of C.Char;
+  // Native Count field.
+  public Count: int32;
+end record;
+
+// CUI grid column layout.
+@C.Layout
+public type Column = record
+  // Native Title field.
+  public Title: cpointer of C.Char;
+  // Native Width field.
+  public Width: float32;
+  // Native Align field.
+  public Align: int32;
+  // Native Sortable field.
+  public Sortable: boolean;
+  // Native Fixed field.
+  public Fixed: boolean;
+  // Native Priority field.
+  public Priority: int32;
+  // Native DescendingFirst field.
+  public DescendingFirst: boolean;
+end record;
+
+// CUI grid settings layout.
+@C.Layout
+public type Settings = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent;
+  // Native Height field.
+  public Height: Raw.Extent;
+  // Native RowHeight field.
+  public RowHeight: float32;
+  // Native Selected field.
+  public Selected: option of cpointer of boolean;
+  // Native Sort field.
+  public Sort: cpointer of Data.Sort;
+  // Native Striped field.
+  public Striped: boolean := false;
+  // Native Cursor field.
+  public Cursor: option of cpointer of int32 := None;
+  // Native HideChecks field.
+  public HideChecks: boolean := false;
+  // Native Anchor field.
+  public Anchor: option of cpointer of int32 := None;
+end record;
+
+// Update Masks and Search for Fields under Id in Ui. Count and Capacity bound both arrays.
+public function Filter(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Fields: cpointer of Field;
+  Count: int32;
+  Masks: cpointer of uint32;
+  Search: option of cpointer of C.Char;
+  Capacity: C.Size
+): boolean external Cui name 'cui_filter_bar';
+
+// Return the visible range First through Last exclusive for Rows under Id in Ui. Use Count Columns and Style.
+public function Start(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Columns: cpointer of Column;
+  Count: int32;
+  Rows: int32;
+  var First: int32;
+  var Last: int32;
+  Style: cpointer of Settings
+): boolean external Cui name 'cui_data_grid_begin_ex';
+
+// Begin Index in Ui and report a row click.
+public function Row(Ui: Raw.Context; Index: int32): boolean external Cui name 'cui_data_grid_row';
+
+// Start the next cell in Ui.
+public procedure Cell(Ui: Raw.Context) external Cui name 'cui_data_grid_cell';
+
+// Return true when Ui commits Buffer of Capacity bytes.
+public function Edit(
+  Ui: Raw.Context;
+  Buffer: cpointer of C.Char;
+  Capacity: C.Size
+): boolean external Cui name 'cui_data_grid_edit';
+
+// Close the grid in Ui.
+public procedure Finish(Ui: Raw.Context) external Cui name 'cui_data_grid_end';
+
+// Draw Label and Icon at Depth in Ui. Report changes to Open for a Branch.
+public function Tree(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Depth: int32;
+  Branch: boolean;
+  Open: option of cpointer of boolean;
+  Icon: option of cpointer of C.Char
+): boolean external Cui name 'cui_tree_cell';
+
+end unit;
+

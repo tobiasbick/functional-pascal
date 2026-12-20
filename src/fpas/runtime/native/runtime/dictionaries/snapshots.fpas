@@ -1,0 +1,84 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#runtime-collections)
+
+unit Native.Runtime.Dictionaries.Snapshots;
+
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Flat dictionaries have an even index start. A snapshot stores an odd physical word count
+// instead. Its first word points to a flat dictionary, followed by (value slot, value) pairs.
+// The header length always counts the logical fields in insertion order.
+@Rt.Routine
+public function Words(Source: Mem.Address): uint64;
+begin
+  const Used: uint64 := cast Mem.LoadU8(Source, Layout.ObjectNativeCode) as uint64;
+  return if (Used and cast 1 as uint64) = cast 0 as uint64 then
+    cast 0 as uint64
+  else
+    Used
+  end if;
+end function;
+
+// Return the flat dictionary that stores Source's keys and hash buckets.
+@Rt.Routine
+public function Base(Source: Mem.Address): Mem.Address;
+begin
+  if (Mem.LoadU8(Source, Layout.ObjectNativeCode) and cast 1 as uint8) <> cast 0 as uint8 then
+    return Mem.LoadAddress(Source, Layout.ObjectFields);
+  end if;
+
+  return Source;
+end function;
+
+// Read a logical key or value at Slot in Source. Search recently changed values first.
+@Rt.Routine
+public function Read(Source: Mem.Address; Slot: uint64): uint64;
+begin
+  var EndIndex: uint64 := Words(Source);
+  var Flat: Mem.Address := Source;
+  if EndIndex <> cast 0 as uint64 then
+    if (Slot and cast 1 as uint64) <> cast 0 as uint64 then
+      while EndIndex > cast 1 as uint64 do
+        EndIndex := EndIndex - cast 2 as uint64;
+        const At: uint64 := Layout.ObjectFields + EndIndex * Layout.WordSize;
+        if Mem.LoadU64(Source, At) = Slot then
+          return Mem.LoadU64(Source, At + Layout.WordSize);
+        end if;
+      end while;
+    end if;
+
+    Flat := Mem.LoadAddress(Source, Layout.ObjectFields);
+  end if;
+
+  return Mem.LoadU64(Flat, Layout.ObjectFields + Slot * Layout.WordSize);
+end function;
+
+// Apply Source's value changes to a new flat Target. Removed is the key slot to omit,
+// or the logical field count when all entries survive.
+@Rt.Routine
+public procedure Apply(Target: Mem.Address; Source: Mem.Address; Removed: uint64);
+begin
+  const Count: uint64 := Words(Source);
+  var Index: uint64 := cast 1 as uint64;
+  while Index < Count do
+    const At: uint64 := Layout.ObjectFields + Index * Layout.WordSize;
+    var Slot: uint64 := Mem.LoadU64(Source, At);
+    if Slot <> Removed + cast 1 as uint64 then
+      if Slot > Removed then
+        Slot := Slot - cast 2 as uint64;
+      end if;
+
+      Mem.StoreU64(
+        Target,
+        Layout.ObjectFields + Slot * Layout.WordSize,
+        Mem.LoadU64(Source, At + Layout.WordSize)
+      );
+    end if;
+
+    Index := Index + cast 2 as uint64;
+  end while;
+end procedure;
+
+end unit;
+

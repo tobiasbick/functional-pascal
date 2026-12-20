@@ -1,0 +1,417 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#runtime-imports)
+
+unit Compiler.Backend.Bindings.Imports;
+
+// The x64 emitter uses these indices to select native ABI adapters from Catalog.
+public const FpnEnter: uint64 := 0;
+public const FpnLeave: uint64 := 1;
+public const FpnFinish: uint64 := 2;
+public const FpnString: uint64 := 3;
+public const FpnJoin: uint64 := 4;
+public const FpnMake: uint64 := 5;
+public const FpnGet: uint64 := 6;
+public const FpnTag: uint64 := 7;
+public const FpnClosure: uint64 := 8;
+public const FpnEnumValue: uint64 := 9;
+public const FpnPush: uint64 := 10;
+public const FpnPop: uint64 := 11;
+public const FpnDrop: uint64 := 12;
+public const FpnRaise: uint64 := 13;
+public const FpnError: uint64 := 14;
+public const FpnCstr: uint64 := 15;
+public const FpnSymbol: uint64 := 16;
+public const FpnStart: uint64 := 17;
+public const FpnArguments: uint64 := 18;
+public const FpnLength: uint64 := 19;
+public const FpnUtf8Bytes: uint64 := 20;
+public const FpnBytesSlice: uint64 := 21;
+public const FpnTake: uint64 := 22;
+public const FpnAppendOwned: uint64 := 23;
+public const FpnHostCall: uint64 := 24;
+public const FpnArrayJoin: uint64 := 25;
+public const FpnArrayReplace: uint64 := 26;
+public const FpnGlobalStart: uint64 := 27;
+public const FpnStringChr: uint64 := 28;
+public const FpnStringAt: uint64 := 29;
+public const FpnCompareValues: uint64 := 30;
+public const FpnContains: uint64 := 31;
+public const FpnDictGet: uint64 := 32;
+public const FpnDictKey: uint64 := 33;
+public const FpnDictReplace: uint64 := 34;
+public const FpnFieldReplace: uint64 := 35;
+public const FpnPlaceRoot: uint64 := 36;
+public const FpnPlaceExtend: uint64 := 37;
+public const FpnBorrowBegin: uint64 := 38;
+public const FpnBorrowLoad: uint64 := 39;
+public const FpnBorrowStore: uint64 := 40;
+public const FpnBorrowEnd: uint64 := 41;
+public const FpnCheckRoot: uint64 := 42;
+public const FpnCheckBorrow: uint64 := 43;
+public const FpnPlatform: uint64 := 44;
+public const FpnExecutablePath: uint64 := 45;
+public const FpnSetExitCode: uint64 := 46;
+public const FpnBoxNumber: uint64 := 47;
+public const FpnNumberOp: uint64 := 48;
+public const FpnNumberConvert: uint64 := 49;
+public const FpnNumberCompare: uint64 := 50;
+public const FpnForeignFloat: uint64 := 51;
+public const FpnPoll: uint64 := 52;
+public const FpnInTask: uint64 := 53;
+public const FpnRunGraph: uint64 := 54;
+public const FpnRunBatch: uint64 := 55;
+public const FpnDebugStart: uint64 := 56;
+public const FpnDebugTick: uint64 := 57;
+public const FpnDictTryGet: uint64 := 58;
+public const FpnDictRemove: uint64 := 59;
+public const FpnArraySlice: uint64 := 60;
+public const FpnCPointerArgument: uint64 := 61;
+public const FpnCPointerResult: uint64 := 62;
+public const FpnCFloatArgument: uint64 := 63;
+public const FpnRawAllocate: uint64 := 64;
+public const FpnRawFree: uint64 := 65;
+public const FpnRawFail: uint64 := 66;
+public const FpnRuntimeService: uint64 := 67;
+// Raw allocation inside SDK runtime code uses its native primitives.
+public const FpnRawAllocateDefault: uint64 := 68;
+public const FpnRawFreeDefault: uint64 := 69;
+
+const FpnServiceAllocate: uint64 := 70;
+const FpnServiceString: uint64 := 71;
+const FpnServicePoll: uint64 := 72;
+const FpnServiceCancelled: uint64 := 73;
+const FpnServiceNone: uint64 := 74;
+const FpnServiceFailure: uint64 := 75;
+
+// Console ABI adapter for the default host binding.
+public const FpnHostConsoleWrite: uint64 := 76;
+// Entry adapters and raw handlers for statically resolved host imports.
+public const HostLocal: uint64 := 77;
+public const HostWorker: uint64 := 78;
+
+const WorkerFsOpenUnder: uint64 := 79;
+const WorkerWatchOpen: uint64 := 80;
+const WorkerFsStat: uint64 := 81;
+const WorkerFsSetMetadata: uint64 := 82;
+const WorkerFsResolvePath: uint64 := 83;
+const WorkerFsReadLink: uint64 := 84;
+const WorkerFsCreateLink: uint64 := 85;
+const WorkerFsDirOpen: uint64 := 86;
+const WorkerFsDirCreate: uint64 := 87;
+const WorkerFsList: uint64 := 88;
+const WorkerFsWrite: uint64 := 89;
+const WorkerFsCopy: uint64 := 90;
+const WorkerFsMove: uint64 := 91;
+const WorkerFsFileDelete: uint64 := 92;
+const WorkerFsDirDelete: uint64 := 93;
+const WorkerFsTryLock: uint64 := 94;
+const WorkerFsRead: uint64 := 95;
+const WorkerFsDigest: uint64 := 96;
+const DispatcherPipes: uint64 := 97;
+const WorkerChildren: uint64 := 98;
+const WorkerTerminal: uint64 := 99;
+const WorkerTemporary: uint64 := 100;
+const LocalClock: uint64 := 101;
+const LocalEnv: uint64 := 102;
+const LocalTerminal: uint64 := 103;
+const LocalDigest: uint64 := 104;
+const LocalErrorCode: uint64 := 105;
+
+// Task scope operations used by Std.Execution.Tasks.
+public const FpnTaskCall: uint64 := 106;
+// Private SDK adapter for an array read with verified bounds.
+public const FpnProvenElement: uint64 := 107;
+// Profiler and task poll after a generated routine entered its frame inline.
+public const FpnEnterHook: uint64 := 108;
+
+const LocalRandom: uint64 := 109;
+const DispatcherSockets: uint64 := 110;
+const WorkerDns: uint64 := 111;
+const DispatcherTls: uint64 := 112;
+
+// Publish the calling thread's managed frames while it executes foreign code.
+public const FpnForeignEnter: uint64 := 113;
+// Rejoin managed execution before converting the result of a foreign call.
+public const FpnForeignLeave: uint64 := 114;
+// Allocate zeroed, aligned memory for `C.Block` and release it.
+public const FpnCAllocate: uint64 := 115;
+public const FpnCFree: uint64 := 116;
+// C interop boundary helpers for strings, wide strings, and saved error codes.
+public const FpnCOptionCstr: uint64 := 117;
+public const FpnCWStringArgument: uint64 := 118;
+public const FpnCOptionWStringArgument: uint64 := 119;
+public const FpnCCopyText: uint64 := 120;
+public const FpnCCopyTextBytes: uint64 := 121;
+public const FpnCBlockText: uint64 := 122;
+public const FpnCCopyWideText: uint64 := 123;
+public const FpnCStringLength: uint64 := 124;
+public const FpnCWriteText: uint64 := 125;
+public const FpnCSaveError: uint64 := 126;
+public const FpnCLastError: uint64 := 127;
+// Register, recall, and release a C context handle.
+public const FpnCPin: uint64 := 128;
+public const FpnCRecall: uint64 := 129;
+public const FpnCUnpin: uint64 := 130;
+// Enter and leave managed execution on a C caller's stack.
+public const FpnCCallbackEnter: uint64 := 131;
+public const FpnCCallbackLeave: uint64 := 132;
+// Resolve an optional declared symbol or operate on a scoped native library handle.
+public const FpnFindSymbol: uint64 := 133;
+public const FpnCLibraryOpen: uint64 := 134;
+public const FpnCLibraryFind: uint64 := 135;
+public const FpnCLibraryClose: uint64 := 136;
+public const FpnStringHash: uint64 := 137;
+public const FpnStringFromUtf8: uint64 := 138;
+
+// Update a consumed aggregate in place when the program holds its only reference.
+public const FpnFieldUpdate: uint64 := 139;
+public const FpnArrayUpdate: uint64 := 140;
+public const FpnArrayAppend: uint64 := 141;
+public const FpnDictUpdate: uint64 := 142;
+// Render a printable value using the type selector for compound values.
+public const FpnValueText: uint64 := 143;
+// Append a single element to an array, updating an exclusive array in place.
+public const FpnArrayAppendOne: uint64 := 144;
+// Last direct hold across a native boundary.
+public const FpnArcRetire: uint64 := 145;
+// Ordinary constructor with a last-use token in the final argument.
+public const FpnArcMake: uint64 := 146;
+// Detach a uniquely owned variant before descending into its children.
+public const FpnArcSplit: uint64 := 147;
+// Remove a key from a consumed dictionary, preserving insertion order.
+public const FpnDictErase: uint64 := 148;
+
+// Number of runtime ABI adapters.
+public const Count: uint64 := 149;
+
+// Return the native handler for a built-in host operation or the general host dispatcher.
+public function HostHandler(Id: uint64): uint64;
+begin
+  return case Id of
+    when 2: WorkerFsRead;
+    when 58: WorkerFsDigest;
+    when 3: WorkerFsWrite;
+    when 4: WorkerFsCopy;
+    when 5: WorkerFsMove;
+    when 6: WorkerFsFileDelete;
+    when 7: WorkerFsStat;
+    when 8: WorkerFsDirCreate;
+    when 9: WorkerFsList;
+    when 10: WorkerFsDirDelete;
+    when 11, 12, 14, 15, 16, 17, 18, 61, 62, 63, 64, 65, 66, 88, 114, 115, 116, 117: WorkerChildren;
+    when 13, 57, 60: LocalClock;
+    when 19, 20, 21, 22, 23, 24, 25, 26, 27, 89, 90, 91, 103, 104, 105, 110, 111, 112, 113: WorkerFsOpenUnder;
+    when 28, 29, 30: WorkerTemporary;
+    when 31, 32, 33: WorkerFsDirOpen;
+    when 34: WorkerFsReadLink;
+    when 35: WorkerFsCreateLink;
+    when 36: WorkerFsResolvePath;
+    when 37, 38: WorkerFsTryLock;
+    when 39: WorkerFsSetMetadata;
+    when 40, 41, 42: WorkerWatchOpen;
+    when 43, 44, 45, 46, 47, 48, 49, 106, 107, 108, 109: DispatcherPipes;
+    when 50: LocalErrorCode;
+    when 51: LocalTerminal;
+    when 52, 53, 54, 55, 118, 119: WorkerTerminal;
+    when 56: LocalEnv;
+    when 59, 123: LocalDigest;
+    when 68: LocalRandom;
+    when 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82: DispatcherSockets;
+    when 93, 94, 95, 96, 97, 98, 99, 120, 121: DispatcherSockets;
+    when 83: WorkerDns;
+    when 84, 85, 86, 87, 92, 100, 101, 102, 122: DispatcherTls;
+    else FpnHostCall;
+  end case;
+end function;
+
+// Return the host entry that invokes Handler with its native argument vector.
+public function HostEntry(Handler: uint64): uint64;
+begin
+  return if Handler >= LocalClock and (Handler <> DispatcherSockets) and (Handler <> WorkerDns)
+    and (Handler <> DispatcherTls)
+  then
+    HostLocal
+  else
+    HostWorker
+  end if;
+end function;
+
+// Return the ABI adapter for a known service ID, or the dynamic dispatcher.
+public function Service(Id: uint64): uint64;
+begin
+  return case Id of
+    when 1: FpnServiceAllocate;
+    when 4: FpnServiceString;
+    when 14: FpnServicePoll;
+    when 19: FpnServiceCancelled;
+    when 26: FpnServiceNone;
+    when 29: FpnServiceFailure;
+    else FpnRuntimeService;
+  end case;
+end function;
+
+// Describe one native adapter and its scalar ABI.
+public type Entry = record
+  // Name of the selected runtime routine.
+  public Name: string;
+  // Result then value parameters: v = void, a = address, b = boolean, d = uint32, u = uint64, w = uint8.
+  public Shape: string;
+end record;
+
+// Return the native adapter catalog in import order.
+public function Catalog(): array of Entry;
+begin
+  return [
+    Entry(Name := 'fpn_enter', Shape := 'vaaaau'),
+    Entry(Name := 'fpn_leave', Shape := 'uub'),
+    Entry(Name := 'fpn_finish', Shape := 'vd'),
+    Entry(Name := 'fpn_string', Shape := 'uau'),
+    Entry(Name := 'fpn_join', Shape := 'uuu'),
+    Entry(Name := 'fpn_make', Shape := 'uduauauu'),
+    Entry(Name := 'fpn_get', Shape := 'uuu'),
+    Entry(Name := 'fpn_tag', Shape := 'du'),
+    Entry(Name := 'fpn_closure', Shape := 'au'),
+    Entry(Name := 'fpn_enum_value', Shape := 'udu'),
+    Entry(Name := 'fpn_push', Shape := 'va'),
+    Entry(Name := 'fpn_pop', Shape := 'vu'),
+    Entry(Name := 'fpn_drop', Shape := 'va'),
+    Entry(Name := 'fpn_raise', Shape := 'vudad'),
+    Entry(Name := 'fpn_error', Shape := 'va'),
+    Entry(Name := 'fpn_cstr', Shape := 'uu'),
+    Entry(Name := 'fpn_symbol', Shape := 'aaa'),
+    Entry(Name := 'fpn_start', Shape := 'vua'),
+    Entry(Name := 'fpn_arguments', Shape := 'u'),
+    Entry(Name := 'fpn_length', Shape := 'uu'),
+    Entry(Name := 'fpn_utf8_bytes', Shape := 'uu'),
+    Entry(Name := 'fpn_bytes_slice', Shape := 'uuuu'),
+    Entry(Name := 'fpn_take', Shape := 'uuu'),
+    Entry(Name := 'fpn_append_owned', Shape := 'uaa'),
+    Entry(Name := 'fpn_host_call', Shape := 'udab'),
+    Entry(Name := 'fpn_array_join', Shape := 'uuu'),
+    Entry(Name := 'fpn_array_replace', Shape := 'uuuu'),
+    Entry(Name := 'fpn_global_start', Shape := 'vaaa'),
+    Entry(Name := 'fpn_string_chr', Shape := 'uu'),
+    Entry(Name := 'fpn_string_at', Shape := 'uuu'),
+    Entry(Name := 'fpn_compare_values', Shape := 'buudu'),
+    Entry(Name := 'fpn_contains', Shape := 'buuu'),
+    Entry(Name := 'fpn_dict_get', Shape := 'uuu'),
+    Entry(Name := 'fpn_dict_key', Shape := 'uuu'),
+    Entry(Name := 'fpn_dict_replace', Shape := 'uuuu'),
+    Entry(Name := 'fpn_field_replace', Shape := 'uuuu'),
+    Entry(Name := 'fpn_place_root', Shape := 'ua'),
+    Entry(Name := 'fpn_place_extend', Shape := 'uuudb'),
+    Entry(Name := 'fpn_borrow_begin', Shape := 'uua'),
+    Entry(Name := 'fpn_borrow_load', Shape := 'uu'),
+    Entry(Name := 'fpn_borrow_store', Shape := 'vuu'),
+    Entry(Name := 'fpn_borrow_end', Shape := 'vu'),
+    Entry(Name := 'fpn_check_root', Shape := 'va'),
+    Entry(Name := 'fpn_check_borrow', Shape := 'vu'),
+    Entry(Name := 'fpn_platform', Shape := 'u'),
+    Entry(Name := 'fpn_executable_path', Shape := 'u'),
+    Entry(Name := 'fpn_set_exit_code', Shape := 'vw'),
+    Entry(Name := 'fpn_box_number', Shape := 'uuuu'),
+    Entry(Name := 'fpn_number_op', Shape := 'udduu'),
+    Entry(Name := 'fpn_number_convert', Shape := 'uddu'),
+    Entry(Name := 'fpn_number_compare', Shape := 'udduu'),
+    Entry(Name := 'fpn_foreign_float', Shape := 'uuu'),
+    Entry(Name := 'fpn_poll', Shape := 'v'),
+    Entry(Name := 'fpn_in_task', Shape := 'b'),
+    Entry(Name := 'fpn_run_graph', Shape := 'vaaau'),
+    Entry(Name := 'fpn_run_batch', Shape := 'uuuu'),
+    Entry(Name := 'fpn_debug_start', Shape := 'v'),
+    Entry(Name := 'fpn_debug_tick', Shape := 'va'),
+    Entry(Name := 'fpn_dict_try_get', Shape := 'uuu'),
+    Entry(Name := 'fpn_dict_remove', Shape := 'uuu'),
+    Entry(Name := 'fpn_array_slice', Shape := 'uuuu'),
+    Entry(Name := 'fpn_c_pointer_argument', Shape := 'uu'),
+    Entry(Name := 'fpn_c_pointer_result', Shape := 'uub'),
+    Entry(Name := 'fpn_c_float_argument', Shape := 'uu'),
+    Entry(Name := 'fpn_raw_allocate', Shape := 'au'),
+    Entry(Name := 'fpn_raw_free', Shape := 'va'),
+    Entry(Name := 'fpn_raw_fail', Shape := 'v'),
+    Entry(Name := 'fpn_runtime_service', Shape := 'uuuuu'),
+    Entry(Name := 'fpn_raw_allocate', Shape := 'au'),
+    Entry(Name := 'fpn_raw_free', Shape := 'va'),
+    Entry(Name := 'fpn_service_allocate', Shape := 'uuuu'),
+    Entry(Name := 'fpn_service_string', Shape := 'uuu'),
+    Entry(Name := 'fpn_service_poll', Shape := 'u'),
+    Entry(Name := 'fpn_service_cancelled', Shape := 'u'),
+    Entry(Name := 'fpn_service_none', Shape := 'u'),
+    Entry(Name := 'fpn_service_failure', Shape := 'uuu'),
+    Entry(Name := 'fpn_host_console_write', Shape := 'ua'),
+    Entry(Name := 'fpn_host_local', Shape := 'udaba'),
+    Entry(Name := 'fpn_host_worker', Shape := 'udaba'),
+    Entry(Name := 'fpn_worker_fs_open_under', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_watch_open', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_stat', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_set_metadata', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_resolve_path', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_read_link', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_create_link', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_dir_open', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_dir_create', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_list', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_write', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_copy', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_move', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_file_delete', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_dir_delete', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_try_lock', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_read', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_fs_digest', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_dispatch_pipes', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_children', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_terminal', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_temporary', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_local_clock', Shape := 'vaaa'),
+    Entry(Name := 'fpn_local_env', Shape := 'vaaa'),
+    Entry(Name := 'fpn_local_terminal', Shape := 'vaaa'),
+    Entry(Name := 'fpn_local_digest', Shape := 'vaaa'),
+    Entry(Name := 'fpn_local_error_code', Shape := 'vaaa'),
+    Entry(Name := 'fpn_task_call', Shape := 'uuuu'),
+    Entry(Name := 'fpn_proven_element', Shape := 'uuu'),
+    Entry(Name := 'fpn_enter_hook', Shape := 'v'),
+    Entry(Name := 'fpn_local_random', Shape := 'vaaa'),
+    Entry(Name := 'fpn_dispatch_sockets', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_worker_dns', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_dispatch_tls', Shape := 'vaaaa'),
+    Entry(Name := 'fpn_foreign_enter', Shape := 'u'),
+    Entry(Name := 'fpn_foreign_leave', Shape := 'vu'),
+    Entry(Name := 'fpn_c_allocate', Shape := 'auu'),
+    Entry(Name := 'fpn_c_free', Shape := 'va'),
+    Entry(Name := 'fpn_c_option_cstr', Shape := 'uu'),
+    Entry(Name := 'fpn_c_wstring_argument', Shape := 'au'),
+    Entry(Name := 'fpn_c_option_wstring_argument', Shape := 'au'),
+    Entry(Name := 'fpn_c_copy_text', Shape := 'ua'),
+    Entry(Name := 'fpn_c_copy_text_bytes', Shape := 'uau'),
+    Entry(Name := 'fpn_c_block_text', Shape := 'uau'),
+    Entry(Name := 'fpn_c_copy_wide_text', Shape := 'ua'),
+    Entry(Name := 'fpn_c_string_length', Shape := 'uu'),
+    Entry(Name := 'fpn_c_write_text', Shape := 'vau'),
+    Entry(Name := 'fpn_c_save_error', Shape := 'v'),
+    Entry(Name := 'fpn_c_last_error', Shape := 'u'),
+    Entry(Name := 'fpn_c_pin', Shape := 'auub'),
+    Entry(Name := 'fpn_c_recall', Shape := 'uau'),
+    Entry(Name := 'fpn_c_unpin', Shape := 'va'),
+    Entry(Name := 'fpn_c_callback_enter', Shape := 'v'),
+    Entry(Name := 'fpn_c_callback_leave', Shape := 'v'),
+    Entry(Name := 'fpn_find_symbol', Shape := 'aaa'),
+    Entry(Name := 'fpn_c_library_open', Shape := 'aa'),
+    Entry(Name := 'fpn_c_library_find', Shape := 'aaa'),
+    Entry(Name := 'fpn_c_library_close', Shape := 'ba'),
+    Entry(Name := 'fpn_string_hash', Shape := 'uu'),
+    Entry(Name := 'fpn_string_from_utf8', Shape := 'uuuuu'),
+    Entry(Name := 'fpn_field_update', Shape := 'uuuu'),
+    Entry(Name := 'fpn_array_update', Shape := 'uuuu'),
+    Entry(Name := 'fpn_array_append', Shape := 'uuu'),
+    Entry(Name := 'fpn_dict_update', Shape := 'uuuu'),
+    Entry(Name := 'fpn_value_text', Shape := 'uuua'),
+    Entry(Name := 'fpn_array_append_one', Shape := 'uuub'),
+    Entry(Name := 'fpn_arc_retire', Shape := 'va'),
+    Entry(Name := 'fpn_arc_make', Shape := 'uduauauu'),
+    Entry(Name := 'fpn_arc_split', Shape := 'aa'),
+    Entry(Name := 'fpn_dict_erase', Shape := 'uuu')
+  ];
+end function;
+
+end unit;
+

@@ -1,0 +1,188 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/runtime-archive.md)
+
+unit Compiler.Backend.X64.Archive.Builder;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Code.Platform as Platform;
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Bindings as Bindings;
+uses Compiler.Backend.X64.Generate as Generate;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Passes.RuntimeInline as RuntimeInline;
+uses Compiler.Ssa.Pipeline as Pipeline;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+type Symbols = record
+  public Names: dict of string to int64 := [:];
+  public Texts: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  public Ids: array of int64 := [];
+end record;
+
+function CopyBytes(Source: Mem.Address; Length: uint64): array of uint8;
+begin
+  var Data: array of uint8 := array.CreateFilled(cast Length as int64, cast 0 as uint8);
+  for At: int64 := 0 to Data.Length() - 1 do
+    Data[At] := Mem.LoadU8(Source, cast At as uint64);
+  end for;
+
+  return Data;
+end function;
+
+function InternBytes(var Table: Symbols; Data: array of uint8): int64;
+begin
+  const Key: string := Utf8.Decode(Data).Unwrap();
+  if Key in Table.Names then
+    return Table.Names[Key];
+  end if;
+  const Id: int64 := ArrayList.Length(Table.Texts);
+  Table.Names[Key] := Id;
+  ArrayList.Append(var Table.Texts, Data);
+  return Id;
+end function;
+
+function Intern(var Table: Symbols; Ptr: Mem.Address; Length: uint64): int64;
+begin
+  return InternBytes(var Table, CopyBytes(Ptr, Length));
+end function;
+
+function Capture(
+  State: Mem.Address;
+  Index: uint64;
+  Graph: Ssa.Graph;
+  var Table: Symbols
+): result of (Archive.Member, string);
+begin
+  const Prog: Program.Module := Code.Program();
+  const Signature: uint64 := Routines.Signature(Prog, Index);
+  const Name: uint64 := Routines.Name(Prog, Index);
+  var Params: array of int64 := [];
+  for I: int64 := 0 to cast Types.ParameterCount(Prog, Signature) as int64 - 1 do
+    Params := Params + [cast Types.ParameterType(Prog, Signature, cast I as uint64) as int64];
+  end for;
+
+  const Body: Mem.Address := Code.Output(State);
+  const Fixups: Mem.Address := Code.Table(State, Code.Fixups);
+  Buffer.Truncate(Body, cast 0 as uint64);
+  Buffer.Truncate(Fixups, cast 0 as uint64);
+  Code.Put(State, Code.RuntimeBytes, cast 0 as uint64);
+  const Failure: string := Generate.LowerGraph(State, Index, Graph, true);
+  if Failure <> '' then
+    return Error(Failure);
+  end if;
+
+  var Links: ArrayList.Buffer of int64 := ArrayList.Empty();
+  const Rows: Mem.Address := Buffer.Data(Fixups);
+  var At: uint64 := cast 0 as uint64;
+  while At < Buffer.Length(Fixups) do
+    const Site: uint64 := Mem.LoadU64(Rows, At);
+    const Ref: uint64 := Mem.LoadU64(Rows, At + cast 8 as uint64);
+    const Kind: uint64 := Mem.LoadU64(Rows, At + cast 16 as uint64);
+    At := At + cast 24 as uint64;
+    var Value: int64 := 0;
+    var Extra: int64 := 0;
+    case Kind of
+      when Code.TargetFunction, Code.TargetCallback:
+        Value := Table.Ids[cast Ref as int64];
+        if Value < 0 then
+          return Error('runtime references an application routine');
+        end if;
+      when Code.TargetString:
+        Value := InternBytes(var Table, Prog.Strings[cast Ref as int64]);
+      when Code.TargetPlatformSymbol:
+        Value := Intern(
+          var Table, Mem.AddressFromBits(Platform.Field(State, Ref, cast 0 as uint64)),
+          Platform.Field(State, Ref, cast 1 as uint64)
+        );
+        Extra := Intern(
+          var Table, Mem.AddressFromBits(Platform.Field(State, Ref, cast 2 as uint64)),
+          Platform.Field(State, Ref, cast 3 as uint64)
+        );
+      when Code.TargetRuntimeData, Code.TargetImport, Code.TargetExecutionCells:
+        Value := cast Ref as int64;
+      when Code.TargetData:
+        if (Ref <> Code.RawFailure) and (Ref <> Code.OverrideFlags) then
+          return Error('unsupported runtime data reference');
+        end if;
+
+        Value := cast Ref as int64;
+      else
+        return Error('unsupported runtime relocation');
+    end case;
+
+    ArrayList.Append(var Links, cast Site as int64);
+    ArrayList.Append(var Links, cast Kind as int64);
+    ArrayList.Append(var Links, Value);
+    ArrayList.Append(var Links, Extra);
+  end while;
+
+  return Ok(
+    Archive.Member(
+      Name := Prog.Strings[cast Name as int64],
+      Entry := cast Routines.Entry(Prog, Index) as int64,
+      Returned := cast Types.ResultType(Prog, Signature) as int64,
+      Parameters := Params,
+      Code := CopyBytes(Buffer.Data(Body), Buffer.Length(Body)),
+      Storage := cast Code.Get(State, Code.RuntimeBytes) as int64,
+      Links := ArrayList.Finish(Links)
+    )
+  );
+end function;
+
+// Compile all SDK routines from the verified runtime program in State to independent members.
+public function Build(State: Mem.Address): result of (Archive.Contents, string);
+begin
+  const Failure: string := Bindings.SelectRuntime(State);
+  if Failure <> '' then
+    return Error(Failure);
+  end if;
+
+  const Prog: Program.Module := Code.Program();
+  const Count: int64 := Prog.Routines.Length();
+  var Table: Symbols := Symbols(Ids := array.CreateFilled(Count, -1));
+  var Next: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    if Routines.RuntimeDefault(Prog, cast I as uint64) then
+      Table.Ids[I] := Next;
+      Next := Next + 1;
+    end if;
+  end for;
+
+  Code.Put(State, Code.RawFailure, Code.RawFailure);
+  Code.Put(State, Code.OverrideFlags, Code.OverrideFlags);
+  const Early: array of Ssa.Graph := array.Generate(
+    Count, function(I: int64): Ssa.Graph begin
+      return if Routines.RuntimeDefault(Prog, cast I as uint64) then
+        Pipeline.RunEarly(Prog, Prog.Routines[I].Graph, cast I as uint64)
+      else
+        Ssa.Graph()
+      end if;
+    end function
+  );
+  const Fixed: array of boolean := array.Generate(
+    Count, function(I: int64): boolean begin
+      return Routines.Entry(Prog, cast I as uint64) <> cast 0 as uint64;
+    end function
+  );
+  const Graphs: array of Ssa.Graph := RuntimeInline.Optimize(Early, Fixed);
+  var Members: ArrayList.Buffer of Archive.Member := ArrayList.Empty();
+  for I: int64 := 0 to Count - 1 do
+    if Table.Ids[I] >= 0 then
+      const Item: Archive.Member := try Capture(State, cast I as uint64, Graphs[I], var Table);
+      ArrayList.Append(var Members, Item);
+    end if;
+  end for;
+
+  return Ok(
+    Archive.Contents(Texts := ArrayList.Finish(Table.Texts), Members := ArrayList.Finish(Members))
+  );
+end function;
+
+end unit;
+

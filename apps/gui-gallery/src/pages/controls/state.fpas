@@ -1,0 +1,50 @@
+// [Documentation](../../../README.md#controls)
+
+unit Pages.Controls.State;
+
+// Settings shared by the controls and the review dialog.
+public type State = record
+  // Owner shown on the summary tab.
+  public Name: string := 'Maya Okafor';
+  // Query displayed in the search example.
+  public Search: string := 'Release notes';
+  // Body shared with the notes tab and review dialog.
+  public Notes: string := 'Prepare the release checklist.'#10'Review the build with the team.';
+  // Email notification preference.
+  public Mail: boolean := true;
+  // Background synchronization preference.
+  public Sync: boolean := true;
+  // Alert level from zero to one hundred.
+  public Volume: float64 := 65.0;
+  // Fraction of the split occupied by the editor.
+  public Ratio: float32 := 0.52;
+  // Selected summary or notes tab.
+  public Tab: int64 := 0;
+  // Visibility of the review dialog.
+  public Dialog: boolean := false;
+end record;
+
+// Edits from the controls scene.
+public type Msg = enum
+  // Set the profile name.
+  Rename(Value: string);
+  // Filter the displayed entries.
+  Search(Value: string);
+  // Edit the notes.
+  Edit(Value: string);
+  // Set the email preference.
+  Email(Value: boolean);
+  // Enable background sync.
+  Synchronize(Value: boolean);
+  // Set the volume.
+  Level(Value: float64);
+  // Move the divider.
+  Resize(Value: float32);
+  // Select the active tab.
+  SelectTab(Value: int64);
+  // Show or hide the dialog.
+  Review(Open: boolean);
+end enum;
+
+end unit;
+

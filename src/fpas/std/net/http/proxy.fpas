@@ -1,0 +1,215 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Proxy;
+
+uses Std.Bytes as Bytes;
+uses Std.Crypto.Hash as Hash;
+uses Std.Net.Http.Headers as Headers;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Response.Head as Head;
+uses Std.Net.Http.Target as Target;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Wire as Wire;
+uses Std.Net.Sockets as Net;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+
+// Routing decision for one HTTP or HTTPS hop.
+public type Route = enum
+  // Connect directly to the target origin.
+  Direct;
+  // Send plain HTTP requests in absolute-form to Proxy.
+  HttpProxy(Proxy: Target.Destination; Auth: option of string);
+  // Open an HTTP CONNECT tunnel through Proxy, then upgrade to TLS for the origin.
+  HttpsTunnel(Proxy: Target.Destination; Auth: option of string);
+end enum;
+
+function MatchesBypass(At: Target.Destination; Rule: string): boolean;
+begin
+  const Pattern: string := Strings.LowerAscii(Strings.TrimCharacters(Rule, #9' '));
+  if Pattern = '' then
+    return false;
+  end if;
+
+  if Pattern = '*' then
+    return true;
+  end if;
+
+  const Host: string := Strings.LowerAscii(At.Host);
+  const PortText: string := Format.UInt64(cast At.Port as uint64, Format.Radix.Decimal);
+  if Pattern = Host + ':' + PortText then
+    return true;
+  end if;
+
+  if Strings.StartsWith(Pattern, '.') then
+    const Suffix: string := Strings.Slice(Pattern, 1, Pattern.Length() - 1);
+    return (Host = Suffix) or Strings.EndsWith(Host, Pattern);
+  end if;
+
+  return Host = Pattern;
+end function;
+
+function IsBypassed(At: Target.Destination; Rules: array of string): boolean;
+begin
+  for Rule: string in Rules do
+    if MatchesBypass(At, Rule) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Compute the routing decision for At under Config. Validates proxy URL and authorization syntax.
+public function Resolve(
+  At: Target.Destination;
+  Config: option of Model.ProxyConfig
+): result of (Route, Model.HttpError);
+begin
+  case Config of
+    when None:
+      return Ok(Route.Direct);
+    when Some(const Settings: Model.ProxyConfig):
+      const ProxyRes: result of (Target.Destination, Model.HttpError) := Target.Prepare(
+        Settings.Url
+      );
+      if not ProxyRes.IsOk() then
+        return Error(Model.HttpError.InvalidOptions);
+      end if;
+      const ProxyTarget: Target.Destination := ProxyRes.Unwrap();
+      if ProxyTarget.Secure then
+        return Error(Model.HttpError.InvalidOptions);
+      end if;
+
+      case Settings.Authorization of
+        when Some(const Auth: string):
+          case Headers.EncodeValue(Auth) of
+            when Ok(_):
+              null;
+            when Error(_):
+              return Error(Model.HttpError.InvalidOptions);
+          end case;
+        when None:
+          null;
+      end case;
+
+      if IsBypassed(At, Settings.Bypass) then
+        return Ok(Route.Direct);
+      end if;
+
+      if At.Secure then
+        return Ok(Route.HttpsTunnel(ProxyTarget, Settings.Authorization));
+      end if;
+
+      return Ok(Route.HttpProxy(ProxyTarget, Settings.Authorization));
+  end case;
+end function;
+
+// Build the authority:port string required by HTTP CONNECT.
+public function ConnectAuthority(At: Target.Destination): string;
+begin
+  const HostPart: string := if At.Literal then
+    '[' + At.Host + ']'
+  else
+    At.Host
+  end if;
+  return HostPart + ':' + Format.UInt64(cast At.Port as uint64, Format.Radix.Decimal);
+end function;
+
+// Perform an HTTP CONNECT tunnel handshake on an open TCP connection to the proxy.
+public function EstablishTunnel(
+  Link: Net.TcpStream;
+  At: Target.Destination;
+  Auth: option of string;
+  MaxHeaderBytes: uint64;
+  var Clock: Transport.Deadline
+): result of (boolean, Model.HttpError);
+begin
+  const Authority: string := ConnectAuthority(At);
+  var HeadBuf: Bytes.Buffer := Bytes.Empty();
+  const Start: string := 'CONNECT ' + Authority + ' HTTP/1.1'#13#10 +
+    'Host: ' + Authority + #13#10;
+  Bytes.AppendBytes(var HeadBuf, Start.ToUtf8Bytes());
+  case Auth of
+    when Some(const Credential: string):
+      const AuthBytes: array of uint8 := try Headers.EncodeValue(Credential);
+      Bytes.AppendBytes(var HeadBuf, 'Proxy-Authorization: '.ToUtf8Bytes());
+      Bytes.AppendBytes(var HeadBuf, AuthBytes);
+      Bytes.AppendBytes(var HeadBuf, #13#10.ToUtf8Bytes());
+    when None:
+      null;
+  end case;
+
+  Bytes.AppendBytes(var HeadBuf, #13#10.ToUtf8Bytes());
+  const WireBytes: array of uint8 := Bytes.Finish(HeadBuf);
+  if cast WireBytes.Length() as uint64 > MaxHeaderBytes then
+    return Error(Model.HttpError.HeaderLimit);
+  end if;
+
+  const Ops: Transport.Operations of Net.TcpStream := Transport.Plain();
+  discard try Wire.WriteAll(Link, Ops, var Clock, WireBytes);
+  var Input: Wire.Input := Wire.Input();
+  const Reply: Head.Message := try Head.Read(
+    Link, Ops, var Clock, var Input, MaxHeaderBytes, 'CONNECT', At.Url
+  );
+  if Reply.Info.Status = 407 then
+    return Error(Model.HttpError.ProxyAuth);
+  end if;
+
+  if (Reply.Info.Status < 200) or (Reply.Info.Status >= 300) then
+    return Error(Model.HttpError.ProxyConnect);
+  end if;
+
+  // Reject unconsumed bytes already read past the CONNECT response head before TLS starts.
+  if Input.Offset < Input.Buffered.Length() then
+    return Error(Model.HttpError.Protocol);
+  end if;
+
+  return Ok(true);
+end function;
+
+function AuthTag(Auth: option of string): string;
+begin
+  case Auth of
+    when None:
+      return 'none';
+    when Some(const Value: string):
+      case Hash.Sha256(Value.ToUtf8Bytes()) of
+        when Ok(const Digest: array of uint8):
+          var Hex: string := '';
+          for Byte: uint8 in Digest do
+            Hex := Hex + Format.UInt64(cast Byte as uint64, Format.Radix.Hexadecimal) + '.';
+          end for;
+
+          return Hex;
+        when Error(_):
+          return 'set';
+      end case;
+  end case;
+end function;
+
+// Compute a connection-pool partition key isolating origin, proxy, TLS, and proxy credentials.
+public function PartitionKey(At: Target.Destination; Via: Route): string;
+begin
+  const Origin: string := (if At.Secure then
+    'https://'
+  else
+    'http://'
+  end if) +
+    ConnectAuthority(At);
+  return case Via of
+    when Route.Direct: 'direct|' + Origin;
+    when Route.HttpProxy(const Proxy: Target.Destination, const Auth: option of string): 'http-proxy|' +
+      ConnectAuthority(
+      Proxy
+    ) + '|' + AuthTag(Auth) + '|' + Origin;
+    when Route.HttpsTunnel(const Proxy: Target.Destination, const Auth: option of string): 'https-tunnel|' +
+      ConnectAuthority(
+      Proxy
+    ) + '|' + AuthTag(Auth) + '|' + Origin;
+  end case;
+end function;
+
+end unit;
+

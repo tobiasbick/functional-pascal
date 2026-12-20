@@ -1,0 +1,37 @@
+// [Documentation](../../../docs/pascal/program-structure/native-process.md#stack-overflow)
+
+unit Tests.Native.Runtime.StackOverflow;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('main')
+@Test.InlineData('task')
+procedure StackOverflowReportsTheFpasTrace(Mode: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/runtime/stack_overflow.fpas'),
+    'overflow.exe'
+  );
+  Harness.Run(
+    Work.Directory,
+    'overflow.exe',
+    [Mode],
+    1,
+    '',
+    [
+      'fpas-native: FP5108: Stack overflow',
+      'FPAS stack trace:',
+      'Depth (',
+      'stack_overflow.fpas:14)',
+      '... more FPAS frames'
+    ]
+  );
+end procedure;
+
+end unit;
+

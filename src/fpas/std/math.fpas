@@ -1,0 +1,353 @@
+// [Documentation](../../../docs/pascal/std/math.md)
+
+unit Std.Math;
+
+library PlatformMath
+  windows 'ucrtbase.dll';
+  linux 'libm.so.6';
+end library;
+
+// The ratio of a circle's circumference to its diameter.
+public const Pi: float64 := 3.14159265358979323846;
+// Radians per full turn.
+public const Tau: float64 := 6.28318530717958647693;
+// The base of the natural logarithm.
+public const E: float64 := 2.71828182845904523536;
+// The natural logarithm of two.
+public const Ln2: float64 := 0.69314718055994530942;
+// The natural logarithm of ten.
+public const Ln10: float64 := 2.30258509299404568402;
+// The square root of two.
+public const Sqrt2: float64 := 1.41421356237309504880;
+// The greatest finite float64 value.
+public const MaxFinite: float64 := 1.7976931348623157e308;
+// The least positive normal float64 value.
+public const MinNormal: float64 := 2.2250738585072014e-308;
+// The least positive subnormal float64 value.
+public const MinPositive: float64 := 4.9406564584124654e-324;
+
+// The normalized binary fraction and exponent of a finite value.
+public type BinaryParts = record
+  // The signed fraction in (-1, -0.5] or [0.5, 1). Zero retains its sign.
+  public Fraction: float64;
+  // The power of two that scales Fraction to the original value. Zero uses 0.
+  public Exponent: int32;
+end record;
+
+// Return the square root of nonnegative Value.
+public function Sqrt(Value: float64): float64 external PlatformMath name 'sqrt';
+
+// Return the real cube root of Value.
+public function Cbrt(Value: float64): float64 external PlatformMath name 'cbrt';
+
+// Return Base raised to Exponent. A negative Base requires an integral Exponent.
+public function Pow(Base: float64; Exponent: float64): float64 external PlatformMath name 'pow';
+
+// Return e raised to Value.
+public function Exp(Value: float64): float64 external PlatformMath name 'exp';
+
+// Return two raised to Value.
+public function Exp2(Value: float64): float64 external PlatformMath name 'exp2';
+
+// Return e raised to Value minus one, including for small Value.
+public function Expm1(Value: float64): float64 external PlatformMath name 'expm1';
+
+// Return the natural logarithm of positive Value.
+public function Log(Value: float64): float64 external PlatformMath name 'log';
+
+// Return the base-two logarithm of positive Value.
+public function Log2(Value: float64): float64 external PlatformMath name 'log2';
+
+// Return the base-ten logarithm of positive Value.
+public function Log10(Value: float64): float64 external PlatformMath name 'log10';
+
+// Return the natural logarithm of 1 + Value, including for small Value. Value must exceed -1.
+public function Log1p(Value: float64): float64 external PlatformMath name 'log1p';
+
+// Return the sine of Angle in radians.
+public function Sin(Angle: float64): float64 external PlatformMath name 'sin';
+
+// Return the cosine of Angle in radians.
+public function Cos(Angle: float64): float64 external PlatformMath name 'cos';
+
+// Return the tangent of Angle in radians.
+public function Tan(Angle: float64): float64 external PlatformMath name 'tan';
+
+// Return the principal arcsine of Value in [-1, 1], in radians.
+public function Asin(Value: float64): float64 external PlatformMath name 'asin';
+
+// Return the principal arccosine of Value in [-1, 1], in radians.
+public function Acos(Value: float64): float64 external PlatformMath name 'acos';
+
+// Return the principal arctangent of Value in radians.
+public function Atan(Value: float64): float64 external PlatformMath name 'atan';
+
+// Return the angle in radians from the positive x-axis to (X, Y), in [-Pi, Pi].
+public function Atan2(Y: float64; X: float64): float64 external PlatformMath name 'atan2';
+
+// Return the Euclidean length of (X, Y) without squaring large or small inputs first.
+public function Hypot(X: float64; Y: float64): float64 external PlatformMath name 'hypot';
+
+// Return the hyperbolic sine of Value.
+public function Sinh(Value: float64): float64 external PlatformMath name 'sinh';
+
+// Return the hyperbolic cosine of Value.
+public function Cosh(Value: float64): float64 external PlatformMath name 'cosh';
+
+// Return the hyperbolic tangent of Value.
+public function Tanh(Value: float64): float64 external PlatformMath name 'tanh';
+
+// Return the inverse hyperbolic sine of Value.
+public function Asinh(Value: float64): float64 external PlatformMath name 'asinh';
+
+// Return the inverse hyperbolic cosine of Value, where Value is at least one.
+public function Acosh(Value: float64): float64 external PlatformMath name 'acosh';
+
+// Return the inverse hyperbolic tangent of Value strictly between -1 and 1.
+public function Atanh(Value: float64): float64 external PlatformMath name 'atanh';
+
+// Return the largest integer no greater than Value, as float64.
+public function Floor(Value: float64): float64 external PlatformMath name 'floor';
+
+// Return the smallest integer no less than Value, as float64.
+public function Ceiling(Value: float64): float64 external PlatformMath name 'ceil';
+
+// Return Value rounded toward zero, as float64.
+public function Truncate(Value: float64): float64 external PlatformMath name 'trunc';
+
+// Return Value rounded to the nearest integer, with ties away from zero.
+public function RoundAwayFromZero(Value: float64): float64 external PlatformMath name 'round';
+
+// Return the remainder after dividing Value by nonzero Divisor with the quotient truncated.
+public function Modulo(Value: float64; Divisor: float64): float64 external PlatformMath name 'fmod';
+
+// Return the remainder after dividing Value by nonzero Divisor with the quotient rounded to even.
+public function Remainder(
+  Value: float64;
+  Divisor: float64
+): float64 external PlatformMath name 'remainder';
+
+// Return Left * Right + Addend with one rounding.
+public function FusedMultiplyAdd(
+  Left: float64;
+  Right: float64;
+  Addend: float64
+): float64 external PlatformMath name 'fma';
+
+// Return the adjacent representable number after Value in the direction of Toward.
+// Return Toward when the values compare equal.
+public function NextAfter(
+  Value: float64;
+  Toward: float64
+): float64 external PlatformMath name 'nextafter';
+
+function ExponentOfNonzero(Value: float64): int32 external PlatformMath name 'ilogb';
+
+#if target.os = 'windows'
+// Return Value scaled by two to the power Exponent.
+public function ScaleByPowerOfTwo(
+  Value: float64;
+  Exponent: int32
+): float64 external PlatformMath name '_scalb';
+
+// Return the magnitude of Magnitude with the sign bit of SignSource.
+public function CopySign(
+  Magnitude: float64;
+  SignSource: float64
+): float64 external PlatformMath name '_copysign';
+#else
+// Return Value scaled by two to the power Exponent.
+public function ScaleByPowerOfTwo(
+  Value: float64;
+  Exponent: int32
+): float64 external PlatformMath name 'ldexp';
+
+// Return the magnitude of Magnitude with the sign bit of SignSource.
+public function CopySign(
+  Magnitude: float64;
+  SignSource: float64
+): float64 external PlatformMath name 'copysign';
+#endif
+// Return the error function at Value.
+public function Erf(Value: float64): float64 external PlatformMath name 'erf';
+
+// Return the complementary error function at Value, including when Erf(Value) rounds to one.
+public function Erfc(Value: float64): float64 external PlatformMath name 'erfc';
+
+// Return the gamma function at Value. Zero and negative integers are poles.
+public function Gamma(Value: float64): float64 external PlatformMath name 'tgamma';
+
+// Return the magnitude of Value. Both signed zeroes return positive zero.
+public function Abs(Value: float64): float64;
+ensures (Magnitude: float64): Magnitude >= 0.0;
+begin
+  if Value = 0.0 then
+    return 0.0;
+  end if;
+
+  return if Value < 0.0 then
+    -Value
+  else
+    Value
+  end if;
+end function;
+
+// Return -1 for a negative Value, 1 for a positive Value, and 0 for either signed zero.
+public function Sign(Value: float64): int64;
+ensures (Direction: int64): (Direction >= -1) and (Direction <= 1);
+begin
+  if Value = 0.0 then
+    return 0;
+  end if;
+
+  return if Value < 0.0 then
+    -1
+  else
+    1
+  end if;
+end function;
+
+// Return true if Value has a negative sign bit, including negative zero.
+public function SignBit(Value: float64): boolean;
+begin
+  return CopySign(1.0, Value) < 0.0;
+end function;
+
+// Return the smaller of Left and Right. Return Left if they compare equal.
+public function Min(Left: float64; Right: float64): float64;
+ensures (Smallest: float64): (Smallest <= Left) and (Smallest <= Right);
+begin
+  return if Right < Left then
+    Right
+  else
+    Left
+  end if;
+end function;
+
+// Return the greater of Left and Right. Return Left if they compare equal.
+public function Max(Left: float64; Right: float64): float64;
+ensures (Greatest: float64): (Greatest >= Left) and (Greatest >= Right);
+begin
+  return if Right > Left then
+    Right
+  else
+    Left
+  end if;
+end function;
+
+// Restrict Value to the closed interval [Low, High].
+public function Clamp(Value: float64; Low: float64; High: float64): float64;
+requires Low <= High;
+ensures (Clamped: float64): (Clamped >= Low) and (Clamped <= High);
+begin
+  return Max(Low, Min(High, Value));
+end function;
+
+// Return the base-Base logarithm of positive Value. Base must be positive and differ from one.
+public function LogBase(Value: float64; Base: float64): float64;
+requires (Value > 0.0) and (Base > 0.0) and (Base <> 1.0);
+begin
+  return Log(Value) / Log(Base);
+end function;
+
+// Convert Angle from degrees to radians.
+public function Radians(Angle: float64): float64;
+begin
+  return Angle * (Pi / 180.0);
+end function;
+
+// Convert Angle from radians to degrees.
+public function Degrees(Angle: float64): float64;
+begin
+  return Angle * (180.0 / Pi);
+end function;
+
+// Return Value rounded to the nearest integer, with ties to even.
+public function Round(Value: float64): float64;
+begin
+  const Magnitude: float64 := Abs(Value);
+  // Every representable value with magnitude at least 2^52 is integral.
+  if (Value = 0.0) or (Magnitude >= 4503599627370496.0) then
+    return Value;
+  end if;
+
+  const Below: float64 := Floor(Magnitude);
+  const Fraction: float64 := Magnitude - Below;
+  var Rounded: float64 := Below;
+  if (Fraction > 0.5) or ((Fraction = 0.5) and (((cast Below as int64) mod 2) <> 0)) then
+    Rounded := Below + 1.0;
+  end if;
+
+  return CopySign(Rounded, Value);
+end function;
+
+// Interpolate linearly from Start to Finish with Weight in [0, 1].
+public function Lerp(Start: float64; Finish: float64; Weight: float64): float64;
+requires (Weight >= 0.0) and (Weight <= 1.0);
+begin
+  if Weight = 0.0 then
+    return Start;
+  end if;
+
+  if Weight = 1.0 then
+    return Finish;
+  end if;
+
+  if ((Start < 0.0) and (Finish > 0.0)) or ((Start > 0.0) and (Finish < 0.0)) then
+    return (1.0 - Weight) * Start + Weight * Finish;
+  end if;
+
+  const Difference: float64 := Finish - Start;
+  const Interpolated: float64 := if Weight <= 0.5 then
+    Start + Weight * Difference
+  else
+    Finish - (1.0 - Weight) * Difference
+  end if;
+  return Clamp(Interpolated, Min(Start, Finish), Max(Start, Finish));
+end function;
+
+// Return the floor of log2(abs(Value)) for nonzero Value, including subnormal inputs.
+public function BinaryExponent(Value: float64): int32;
+requires Value <> 0.0;
+ensures (Exponent: int32): (Exponent >= -1074) and (Exponent <= 1023);
+begin
+  return ExponentOfNonzero(Value);
+end function;
+
+// Decompose Value into a signed binary fraction and a power of two.
+public function Decompose(Value: float64): BinaryParts;
+begin
+  if Value = 0.0 then
+    return BinaryParts(Fraction := Value, Exponent := 0);
+  end if;
+  const Exponent: int32 := BinaryExponent(Value) + 1;
+  return BinaryParts(Fraction := ScaleByPowerOfTwo(Value, -Exponent), Exponent := Exponent);
+end function;
+
+// Return true if Value has at least the minimum positive normal magnitude.
+public function IsNormal(Value: float64): boolean;
+begin
+  return Abs(Value) >= MinNormal;
+end function;
+
+// Return true if Value has nonzero magnitude below the minimum positive normal value.
+public function IsSubnormal(Value: float64): boolean;
+begin
+  return (Value <> 0.0) and (Abs(Value) < MinNormal);
+end function;
+
+// Return the spacing to the next greater magnitude of Value.
+// At the maximum finite magnitude, use the spacing to its lower neighbor.
+public function Ulp(Value: float64): float64;
+ensures (Spacing: float64): Spacing > 0.0;
+begin
+  const Magnitude: float64 := Abs(Value);
+  if Magnitude = MaxFinite then
+    return Magnitude - NextAfter(Magnitude, 0.0);
+  end if;
+
+  return NextAfter(Magnitude, MaxFinite) - Magnitude;
+end function;
+
+end unit;
+

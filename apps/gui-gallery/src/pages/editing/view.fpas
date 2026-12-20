@@ -1,0 +1,181 @@
+// [Documentation](../../../docs/editing-tools.md)
+
+unit Pages.Editing.View;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Editors as E;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Editing.State as S;
+uses Shared.Sections as G;
+
+type Node = Gui.View of S.Message;
+
+function Tool(Id: string; Content: D.Item): Node;
+begin
+  return Node.Desktop(
+    D.Scene(
+      Id := Id, Content := Content, Changed := function(Value: D.Event): S.Message begin
+        return S.Message.Edit(Value);
+      end function
+    )
+  );
+end function;
+
+function Column(Width: float32; Gap: float32; Children: array of Node): Node;
+begin
+  return Node.Container(
+    L.BoxOptions(Width := L.Extent.Fill, MaxWidth := Width, Gap := Gap),
+    Children
+  );
+end function;
+
+function Line(Children: array of Node): Node;
+begin
+  return Node.Container(
+    L.BoxOptions(Flow := L.Flow.Row, Align := L.Alignment.Center, Gap := 8.0, Wrap := true),
+    Children
+  );
+end function;
+
+function Label(Value: string): Node;
+begin
+  return Node.StyledText(Value, Nav.TextStyle(Typeface := Nav.Font.Medium, Points := 13.0));
+end function;
+
+function Hint(Value: string; Role: L.ColorRole): Node;
+begin
+  return Node.StyledText(
+    Value,
+    Nav.TextStyle(Points := 13.0, Color := L.Color.Theme(Role), Tabular := true)
+  );
+end function;
+
+function Flame(M: S.Model): Node;
+begin
+  var Caption: Node := Hint('Click a span to select it', L.ColorRole.TextMuted);
+  const Index: int64 := cast M.Profile.Selected as int64;
+  if (Index >= 0) and (Index < M.Spans.Length()) then
+    const Span: E.Span := M.Spans[Index];
+    const Ms: string := Format.Float64(
+      (Span.Finish - Span.Start) * 1000.0,
+      Format.RealStyle.Fixed(2)
+    );
+    Caption := Hint(Span.Name + ', ' + Ms + ' ms', L.ColorRole.TextSecondary);
+  end if;
+
+  return Column(
+    0.0, 10.0, [
+      Line([Label('Frames 4812 to 4813'), Caption]),
+      Tool('capture', D.Item.Flame(M.Spans, M.Profile))
+    ]
+  );
+end function;
+
+function TrackCurve(Shot: E.Timeline): array of Node;
+begin
+  const Index: int64 := cast Shot.TrackIndex as int64;
+  if (Index < 0) or (Index >= Shot.Tracks.Length()) or (Shot.Tracks[Index].Capacity = 0) then
+    return [Hint('Select a key or a track name to edit its curve here.', L.ColorRole.TextMuted)];
+  end if;
+  const Track: E.Track := Shot.Tracks[Index];
+  if Track.Locked then
+    return [Hint('Unlock the track to edit its curve.', L.ColorRole.TextMuted)];
+  end if;
+  const Minimum: array of float32 := [0.0, 0.0, -10.0, -20.0, 0.6, 0.0, 0.0, 0.8, -150.0, 0.0];
+  const Maximum: array of float32 := [1.0, 640.0, 100.0, 20.0, 1.2, 1.0, 1.0, 2.0, 150.0, 1.0];
+  const Units: array of string := [
+    '',
+    'Pixels',
+    'Pixels',
+    'Degrees',
+    'Scale',
+    'Opacity',
+    '',
+    'Zoom',
+    'Pixels',
+    ''
+  ];
+  const Data: E.Curve := E.Curve(
+    Keys := Track.Keys,
+    Selected := Shot.KeyIndex,
+    Capacity := Track.Capacity,
+    Height := 170.0,
+    XMax := Shot.Finish,
+    XLabel := 'Time',
+    YLabel := Units[Index],
+    YMin := Minimum[Index],
+    YMax := Maximum[Index],
+    Playhead := Some(Shot.Time)
+  );
+  return [
+    Label(Track.Name), Node.Desktop(
+      D.Scene(
+        Id := 'track-curve-' + Format.Int64(Index, Format.Radix.Decimal),
+        Content := D.Item.Curve(Data),
+        Changed := function(Value: D.Event): S.Message begin
+          return S.Message.Track(Index, Value);
+        end function
+      )
+    )
+  ];
+end function;
+
+function Timeline(M: S.Model): Node;
+begin
+  const Play: Node := Node.IconButton(
+    'shot-playback', if M.Playing then
+      #57646
+    else
+      Icons.Play
+    end if, if M.Playing then
+      'Pause'
+    else
+      'Play'
+    end if, S.Message.Play
+  );
+  return Column(
+    0.0, 12.0, [
+      Line([Play, Label('Shot 4'), Hint('5 seconds at 24 fps', L.ColorRole.TextSecondary)]),
+      Tool('shot', D.Item.Timeline(M.Shot))
+    ] + TrackCurve(M.Shot)
+  );
+end function;
+
+// Render the five editor samples from initialized page model M.
+public function Sections(M: S.Model): array of Node;
+begin
+  return [
+    G.Section('Property inspector', ''),
+    Node.CardSurface(
+      L.CardOptions(
+        Id := Some('crate-material'),
+        Width := L.Extent.Fill,
+        MaxWidth := 460.0,
+        PadX := 16.0,
+        PadY := 6.0
+      ),
+      [Tool('props', D.Item.Inspector(M.Inspector))],
+      None
+    ),
+    G.Section('Flame graph', ''),
+    Flame(M),
+    G.Section('Curve editor', ''),
+    Column(620.0, 0.0, [Tool('ease', D.Item.Curve(M.Ease))]),
+    G.Section('Gradient editor', ''),
+    Column(
+      560.0,
+      10.0,
+      [Label('Flame color over lifetime'), Tool('flame-ramp', D.Item.Gradient(M.Ramp))]
+    ),
+    G.Section('Timeline editor', ''),
+    Timeline(M)
+  ];
+end function;
+
+end unit;
+

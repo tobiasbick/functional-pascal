@@ -1,0 +1,27 @@
+// [Documentation](../../README.md#process)
+
+program HandleStop;
+
+uses Std.Console as Console;
+uses Std.Process.Signals as Signals;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  using const Subscription: Signals.Subscription := Signals.Subscribe().Unwrap();
+
+  Console.WriteLn('Press Control+C within 30 seconds.');
+  if Signals.Wait(Subscription, 30000).Unwrap() <> None then
+    Console.WriteLn('Stopping');
+  else
+    Console.WriteLn('No signal received');
+  end if;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

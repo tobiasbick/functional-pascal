@@ -1,0 +1,73 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/watch.md)
+
+program WatchPool;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Fs.Watch as Watch;
+
+const Watchers: int64 := 8;
+
+type Observation = Threads.Handle of (boolean, Fs.IoError);
+
+function Observe(
+  Root: string;
+  Ready: Mailboxes.Mailbox of boolean
+): result of (boolean, Fs.IoError);
+begin
+  using const DirectoryWatch: Watch.Handle := try Watch.Open(Root);
+  discard Mailboxes.Send(Ready, true);
+  return Watch.Wait(DirectoryWatch, 5000);
+end function;
+
+function ObserveAll(Root: string): function(Scope: Threads.Scope): result of (boolean, Fs.IoError);
+  function Execute(Scope: Threads.Scope): result of (boolean, Fs.IoError);
+  begin
+    const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(Watchers);
+    var Pending: array of Observation := [];
+    for Index: int64 := 1 to Watchers do
+      Pending := Pending + [
+        Threads.Start(
+          Scope,
+          function(): result of (boolean, Fs.IoError) begin
+            return Observe(Root, Ready);
+          end function,
+          Threads.Options()
+        )
+      ];
+    end for;
+
+    for Index: int64 := 1 to Watchers do
+      if Mailboxes.Receive(Ready, 4000) <> Mailboxes.Delivery.Received(true) then
+        panic('Every watcher must open while other watches wait');
+      end if;
+    end for;
+
+    discard try File.WriteText(Root + '/created', 'wake');
+
+    for Handle: Observation in Pending do
+      if not (Threads.Join(Handle) is Some(Ok(true))) then
+        panic('File writes must progress while several watchers wait');
+      end if;
+    end for;
+
+    return Ok(true);
+  end function;
+
+begin
+  return Execute;
+end function;
+
+begin
+  using const Directory: Temp.Entry := Temp.CreateDirectory('', 'watch-workers-').Unwrap();
+  const Root: string := Temp.Path(Directory).Unwrap();
+  if Threads.Run(ObserveAll(Root), Watchers) <> Ok(true) then
+    panic('Expected every directory watch to finish');
+  end if;
+end;
+
+end program;
+

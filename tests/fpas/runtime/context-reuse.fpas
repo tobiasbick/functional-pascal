@@ -1,0 +1,72 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+program ContextReuse;
+
+uses Std.Execution.Tasks as Tasks;
+
+type Failed = error
+  Invalid;
+end error;
+
+function Work(Offset: int64): function(Environment: int64): result of (int64, Failed);
+  function Run(Input: int64): result of (int64, Failed);
+  begin
+    var Value: int64 := Input + Offset;
+    for Tick: int64 := 1 to 150 do
+      Value := Value + 1;
+    end for;
+
+    return Ok(Value);
+  end function;
+
+begin
+  return Run;
+end function;
+
+begin
+  const Jobs: array of function(
+    Environment: int64
+  ): result of (int64, Failed) := array.Generate(70, Work);
+  const Batch: function(
+    Environment: int64
+  ): result of (array of int64, Failed) := function(
+    BatchInput: int64
+  ): result of (array of int64, Failed) begin
+    return Tasks.MapBounded(
+      Jobs,
+      2,
+      function(
+        TaskBody: function(Input: int64): result of (int64, Failed)
+      ): result of (int64, Failed) begin
+        return TaskBody(BatchInput);
+      end function
+    );
+  end function;
+  const Nested: function(
+    Environment: int64
+  ): result of (array of array of int64, Failed) := function(
+    BatchInput: int64
+  ): result of (array of array of int64, Failed) begin
+    return Tasks.MapBounded(
+      [Batch, Batch],
+      2,
+      function(
+        TaskBody: function(Input: int64): result of (array of int64, Failed)
+      ): result of (array of int64, Failed) begin
+        return TaskBody(BatchInput);
+      end function
+    );
+  end function;
+
+  for Round: int64 := 0 to 2 do
+    const Rows: array of array of int64 := Nested(Round).Unwrap();
+    for Index: int64 := 0 to 69 do
+      if (Rows[0][Index] <> Round + Index + 150) or (Rows[1][Index] <> Round + Index + 150) then
+        panic('A reused context returned the wrong task result');
+      end if;
+    end for;
+  end for;
+end;
+
+end program;
+

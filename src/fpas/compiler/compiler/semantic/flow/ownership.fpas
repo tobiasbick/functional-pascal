@@ -1,0 +1,365 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Ownership;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+
+function BindInstance(
+  State: Model.WorkspaceSemantics;
+  Entry: Model.Symbol;
+  Shape: Types.TypeInfo;
+  Outer: dict of int64 to int64
+): dict of int64 to int64;
+begin
+  var Bound: dict of int64 to int64 := Outer;
+  for Slot: int64 := 0 to Entry.TypeParameters.Length() - 1 do
+    if Slot >= Shape.Parts.Length() then
+      break;
+    end if;
+    const Formal: Model.Symbol := Model.SymbolAt(State, Entry.TypeParameters[Slot]);
+    const Arg: int64 := Shape.Parts[Slot];
+    Bound[Formal.TypeId] := if Arg in Outer then
+      Outer[Arg]
+    else
+      Arg
+    end if;
+  end for;
+
+  return Bound;
+end function;
+
+function HasPropertyBound(
+  State: Model.WorkspaceSemantics;
+  RawId: int64;
+  CheckCallable: boolean;
+  Bound: dict of int64 to int64;
+  Seen: array of int64
+): boolean;
+begin
+  const Id: int64 := if RawId in Bound then
+    Bound[RawId]
+  else
+    RawId
+  end if;
+  if (Id = Types.Pending) or (Id in Seen) then
+    return false;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if CheckCallable then
+    if Shape.Tag = Types.Kind.Callable then
+      return true;
+    end if;
+  elsif Shape.Tag = Types.Kind.OpaqueValue then
+    return Shape.Declaration < 0;
+  end if;
+
+  if Shape.Tag in [Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue] then
+    if Shape.Declaration < 0 then
+      return false;
+    end if;
+    const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+    return if CheckCallable then
+      Entry.HasCallable
+    else
+      Entry.IsOwned
+    end if;
+  end if;
+
+  if Shape.Tag in [
+    Types.Kind.ArrayValue,
+    Types.Kind.DictionaryValue,
+    Types.Kind.OptionValue,
+    Types.Kind.ResultValue
+  ]
+  then
+    const Active: array of int64 := Seen + [Id];
+    for Part: int64 in Shape.Parts do
+      if HasPropertyBound(State, Part, CheckCallable, Bound, Active) then
+        return true;
+      end if;
+    end for;
+
+    return false;
+  end if;
+
+  if (Shape.Tag <> Types.Kind.Instance) or (Shape.Declaration < 0) then
+    return false;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  if (CheckCallable and Entry.HasCallable) or (not CheckCallable and Entry.IsOwned) then
+    return true;
+  end if;
+  const Active: array of int64 := Seen + [Id];
+  var HasMatchingArg: boolean := false;
+  for Part: int64 in Shape.Parts do
+    if HasPropertyBound(State, Part, CheckCallable, Bound, Active) then
+      HasMatchingArg := true;
+      break;
+    end if;
+  end for;
+
+  if not HasMatchingArg then
+    return false;
+  end if;
+  const NextBound: dict of int64 to int64 := BindInstance(State, Entry, Shape, Bound);
+  for Name: string in Entry.Members do
+    const Member: Model.Symbol := Model.SymbolAt(State, Entry.Members[Name]);
+    if (Member.Kind = Model.SymbolKind.RecordField) and HasPropertyBound(
+      State,
+      Member.TypeId,
+      CheckCallable,
+      NextBound,
+      Active
+    )
+    then
+      return true;
+    end if;
+
+    if Member.Kind = Model.SymbolKind.EnumVariant then
+      for Param: int64 in Member.Parameters do
+        if HasPropertyBound(
+          State,
+          Model.SymbolAt(State, Param).TypeId,
+          CheckCallable,
+          NextBound,
+          Active
+        )
+        then
+          return true;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return whether the resolved type Id owns resources after Bound replaces its type parameters.
+public function OwnsWith(
+  State: Model.WorkspaceSemantics;
+  Id: int64;
+  Bound: dict of int64 to int64
+): boolean;
+begin
+  if Id = Types.Pending then
+    return false;
+  end if;
+
+  return HasPropertyBound(State, Id, false, Bound, []);
+end function;
+
+// Return whether the resolved type Id owns resources.
+public function Owns(State: Model.WorkspaceSemantics; Id: int64): boolean;
+begin
+  return OwnsWith(State, Id, [:]);
+end function;
+
+// Return whether the resolved type is callable or contains a callable value.
+public function HasCallable(State: Model.WorkspaceSemantics; Id: int64): boolean;
+begin
+  if Id = Types.Pending then
+    return false;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Tag = Types.Kind.Callable then
+    return true;
+  end if;
+
+  if Shape.Tag in [Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue] then
+    return (Shape.Declaration >= 0) and Model.SymbolAt(State, Shape.Declaration).HasCallable;
+  end if;
+
+  if Shape.Tag in [
+    Types.Kind.ArrayValue,
+    Types.Kind.DictionaryValue,
+    Types.Kind.OptionValue,
+    Types.Kind.ResultValue,
+    Types.Kind.Instance
+  ]
+  then
+    return HasPropertyBound(State, Id, true, [:], []);
+  end if;
+
+  return false;
+end function;
+
+// Return whether the resolved type is a named enumeration whose variants carry no payload fields.
+public function IsFieldlessEnum(State: Model.WorkspaceSemantics; Id: int64): boolean;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if (Shape.Declaration < 0) or not (Shape.Tag in [Types.Kind.EnumValue, Types.Kind.Instance]) then
+    return false;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  return (Types.Read(State.TypeTable, Entry.TypeId).Tag = Types.Kind.EnumValue)
+    and not Entry.HasPayload;
+end function;
+
+function SatisfiesBound(
+  State: Model.WorkspaceSemantics;
+  RawId: int64;
+  Required: Types.Constraint;
+  Bound: dict of int64 to int64;
+  Seen: array of int64
+): boolean;
+begin
+  const Id: int64 := if RawId in Bound then
+    Bound[RawId]
+  else
+    RawId
+  end if;
+  if (Id = Types.Pending) or (Id in Seen) then
+    return true;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Tag = Types.Kind.TypeParameter then
+    return Types.Satisfies(State.TypeTable, Id, Required);
+  end if;
+
+  if Shape.Tag in [
+    Types.Kind.BoolValue,
+    Types.Kind.TextValue,
+    Types.Kind.CharValue,
+    Types.Kind.IntegerValue,
+    Types.Kind.FractionValue,
+    Types.Kind.DistinctValue,
+    Types.Kind.SubrangeValue,
+    Types.Kind.AddressValue,
+    Types.Kind.ForeignPointer
+  ]
+  then
+    return true;
+  end if;
+
+  if Shape.Tag in [
+    Types.Kind.VoidValue,
+    Types.Kind.Callable,
+    Types.Kind.OpaqueValue
+  ]
+  then
+    return false;
+  end if;
+  const Active: array of int64 := Seen + [Id];
+  if Shape.Tag in [
+    Types.Kind.ArrayValue,
+    Types.Kind.DictionaryValue,
+    Types.Kind.OptionValue,
+    Types.Kind.ResultValue
+  ]
+  then
+    for Part: int64 in Shape.Parts do
+      if not SatisfiesBound(State, Part, Required, Bound, Active) then
+        return false;
+      end if;
+    end for;
+
+    return true;
+  end if;
+
+  if Shape.Declaration < 0 then
+    return Shape.Tag in [Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue];
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  if Entry.IsOwned or Entry.HasCallable then
+    return false;
+  end if;
+
+  if (Shape.Tag in [Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue])
+    and (Entry.TypeParameters.Length() = 0)
+  then
+    return true;
+  end if;
+  const NextBound: dict of int64 to int64 := if Shape.Tag = Types.Kind.Instance then
+    BindInstance(State, Entry, Shape, Bound)
+  else
+    Bound
+  end if;
+  for Name: string in Entry.Members do
+    const Member: Model.Symbol := Model.SymbolAt(State, Entry.Members[Name]);
+    if (Member.Kind = Model.SymbolKind.RecordField) and not SatisfiesBound(
+      State,
+      Member.TypeId,
+      Required,
+      NextBound,
+      Active
+    )
+    then
+      return false;
+    end if;
+
+    if Member.Kind = Model.SymbolKind.EnumVariant then
+      for Param: int64 in Member.Parameters do
+        if not SatisfiesBound(
+          State,
+          Model.SymbolAt(State, Param).TypeId,
+          Required,
+          NextBound,
+          Active
+        )
+        then
+          return false;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return whether Id fulfills Required using the workspace's resolved declarations.
+public function Satisfies(
+  State: Model.WorkspaceSemantics;
+  Id: int64;
+  Required: Types.Constraint
+): boolean;
+begin
+  if (Id = Types.Pending) or (Required in [
+    Types.Constraint.Unconstrained,
+    Types.Constraint.Declared
+  ])
+  then
+    return true;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if (Shape.Tag = Types.Kind.TypeParameter) or (Required in [
+    Types.Constraint.NumberValue,
+    Types.Constraint.IntegralValue
+  ])
+  then
+    return Types.Satisfies(State.TypeTable, Id, Required);
+  end if;
+
+  if Required = Types.Constraint.ErrorFamily then
+    if Shape.Tag = Types.Kind.ErrorValue then
+      return true;
+    end if;
+
+    if (Shape.Tag = Types.Kind.Instance) and (Shape.Declaration >= 0) then
+      const Origin: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+      return Types.Read(State.TypeTable, Origin.TypeId).Tag = Types.Kind.ErrorValue;
+    end if;
+
+    return false;
+  end if;
+
+  if Required = Types.Constraint.OrderedValue then
+    const Storage: int64 := if (Shape.Tag = Types.Kind.DistinctValue)
+      and (Shape.Parts.Length() > 0)
+    then
+      Shape.Parts[0]
+    else
+      Id
+    end if;
+    const Base: Types.TypeInfo := Types.Read(State.TypeTable, Storage);
+    return Types.IsNumeric(
+      State.TypeTable,
+      Storage
+    ) or (Base.Tag in [Types.Kind.TextValue, Types.Kind.CharValue]) or IsFieldlessEnum(State, Id);
+  end if;
+
+  return SatisfiesBound(State, Id, Required, [:], []);
+end function;
+
+end unit;
+

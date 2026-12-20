@@ -1,0 +1,117 @@
+// [Documentation](../../docs/pascal/language/types/arrays.md#inclusive-slices)
+
+unit Tests.Bootstrap.Ranges;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('0..9')
+@Test.InlineData('Low + 1 .. High - 1')
+procedure RejectsCountedLoopWithIn(Bounds: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10'begin'#10
+    '  const Low: int64 := 0; const High: int64 := 9;'#10
+    '  for I: int64 in ' + Bounds + ' do null; end for;'#10'end; end program;'
+  );
+  const Reason: string := 'Use := Low to High for a counted loop. Use in for iterables.';
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Reason);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1300', Reason]);
+end procedure;
+
+@Test.Fact
+procedure InclusiveRangesAndSnapshots();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Fixture('compiler/ranges.fpas');
+  Bootstrap.Compile(Work.Directory, Source, 0, '');
+  Harness.Compile(Work.Directory, Source, 'native.exe');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('discard Items[-1..0];')
+@Test.InlineData('discard Items[1..9223372036854775807];')
+@Test.InlineData('for N: int64 in Items[0..2] do break; end for;')
+procedure ChecksRangeBeforeUse(Body: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'bad.fpas',
+    'program Bad; begin const Items: array of int64 := [1, 2]; ' + Body + ' end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'bad.fpas', 0, '');
+  Harness.Compile(Work.Directory, 'bad.fpas', 'native.exe');
+  const Failure: array of string := ['FP5103', 'Array slice is out of range'];
+  Harness.Run(Work.Directory, 'program.exe', [], 1, '', Failure);
+  Harness.Run(Work.Directory, 'native.exe', [], 1, '', Failure);
+end procedure;
+
+@Test.Fact
+procedure RejectsSliceAssignment();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'bad.fpas',
+    'program Bad; begin var Items: array of int64 := [1, 2]; Items[0..1] := [2, 1]; end; end program;'
+  );
+  const Reason: string := 'An array slice is a value';
+  Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, Reason);
+  Harness.Reject(Work.Directory, 'bad.fpas', [Reason]);
+end procedure;
+
+@Test.Fact
+procedure RejectsOwnedArraySlice();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'owned.fpas',
+    'program Owned; type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record;' +
+    ' function Open(Index: int64): Handle; begin return Handle(); end function;' +
+    ' begin using const Handles: array of Handle := array.Generate(1, Open); discard Handles[0..0]; end; end program;'
+  );
+  const Reason: string := 'Cannot slice an array of owned elements';
+  Bootstrap.Compile(Work.Directory, 'owned.fpas', 1, Reason);
+  Harness.Reject(Work.Directory, 'owned.fpas', [Reason]);
+end procedure;
+
+@Test.Fact
+procedure RejectsWritableSliceArgument();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'borrow.fpas',
+    'program Borrow; procedure Update(var Items: array of int64); begin null; end procedure;' +
+    ' begin var Items: array of int64 := [1]; Update(var Items[0..0]); end; end program;'
+  );
+  const Reason: string := 'An array slice is a value';
+  Bootstrap.Compile(Work.Directory, 'borrow.fpas', 1, Reason);
+  Harness.Reject(Work.Directory, 'borrow.fpas', [Reason]);
+end procedure;
+
+@Test.Fact
+procedure DirectSliceNeedsAnArrayEvenWhenTheRecordIsIterable();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'bad.fpas',
+    'program Demo; uses Std.Collections.ArrayView as A; begin ' +
+    'const V: A.View of int64 := A.View.Slice([1, 2], 0, 2); ' +
+    'for N: int64 in V[0..1] do null; end for; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'Only arrays and integers support slices');
+  Harness.Reject(
+    Work.Directory,
+    'bad.fpas',
+    ['Only strings, arrays and dictionaries can be indexed']
+  );
+end procedure;
+
+end unit;
+

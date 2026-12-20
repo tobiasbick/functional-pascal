@@ -1,0 +1,31 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchHeap;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+begin
+  const Count: int64 := if '--quick' in Process.Arguments() then
+    8192
+  else
+    131072
+  end if;
+  var Live: array of array of uint8 := array.CreateFilled(256, [cast 0 as uint8]);
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Count do
+    const Slot: int64 := I mod Live.Length();
+    const Previous: array of uint8 := Live[Slot];
+    Sum := Sum + Previous.Length() + (cast Previous[0] as int64);
+    Live[Slot] := array.CreateFilled(64 + (I mod 31) * 32, cast (I mod 251) as uint8);
+  end for;
+
+  for Item: array of uint8 in Live do
+    Sum := Sum + Item.Length() + (cast Item[0] as int64);
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

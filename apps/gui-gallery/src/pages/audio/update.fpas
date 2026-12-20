@@ -1,0 +1,28 @@
+// [Documentation](../../../README.md#audio)
+
+unit Pages.Audio.Update;
+
+uses Std.Ui.Gui.Audio as A;
+
+uses Pages.Audio.State as Local;
+
+// Apply Input to S and return the new mixer state.
+public function Update(S: Local.State; Input: Local.Action): Local.State;
+begin
+  var N: Local.State := S;
+  case Input.Value of
+    when A.Event.Adjust(const V: float32):
+      N.Values[Input.Index] := V;
+    when A.Event.Player(_), A.Event.Seek(_), A.Event.Mute(_), A.Event.EndCall:
+      null;
+    when A.Event.Sample(_):
+      N.Tick := S.Tick + 1;
+    when A.Event.Navigate(const Index: int64, _):
+      N.Tour := Index;
+  end case;
+
+  return N;
+end function;
+
+end unit;
+

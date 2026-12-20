@@ -1,0 +1,307 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/audio.md)
+
+unit Std.Ui.Gui.Audio;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+
+// Native numeric displays for the value label.
+public type Display = enum
+  // Whole numbers for knobs and tenths for faders.
+  Automatic;
+  // No decimal places.
+  Whole;
+  // One decimal place.
+  Tenths;
+  // Two decimal places.
+  Hundredths;
+  // Two decimal places with an explicit sign.
+  Signed;
+end enum;
+
+// Shared settings for a knob or a fader.
+public type Control = record
+  // Current value in the closed interval.
+  public Value: float32;
+  // Lower bound.
+  public Minimum: float32;
+  // Upper bound.
+  public Maximum: float32;
+  // Label or empty to show the ID.
+  public Label: string := '';
+  // Suffix after the value.
+  public UnitText: string := '';
+  // Number style.
+  public Format: Display := Display.Automatic;
+  // Interval between steps or zero for continuous adjustment.
+  public Step: float32 := 0.0;
+  // Value on double click or Delete. CUI clamps it to the interval.
+  public Reset: float32 := 0.0;
+  // Suppress the value label.
+  public HideValue: boolean := false;
+  // Block input.
+  public Disabled: boolean := false;
+end record;
+
+// Rotary control settings.
+public type Dial = record
+  // Range and value.
+  public Range: Control;
+  // Diameter or zero for 48.
+  public Size: float32 := 0.0;
+  // Draw the arc from the center.
+  public Bipolar: boolean := false;
+  // Use equal turns for equal ratios. Requires a positive minimum.
+  public LogScale: boolean := false;
+  // Arc color.
+  public Color: L.Color := L.Color.Default;
+end record;
+
+// Linear control settings.
+public type Track = record
+  // Range and value.
+  public Range: Control;
+  // Track length or zero for 160.
+  public Length: float32 := 0.0;
+  // Draw from left to right.
+  public Horizontal: boolean := false;
+  // Up to 32 tick labels.
+  public Ticks: array of float32 := [];
+  // Up to eight linear peaks.
+  public Levels: array of float32 := [];
+end record;
+
+// Linear sample peaks and display settings.
+public type Meter = record
+  // One to eight nonnegative peaks. One represents zero dBFS.
+  public Levels: array of float32;
+  // Lower limit in decibels.
+  public Minimum: float32 := -60.0;
+  // Upper limit in decibels.
+  public Maximum: float32 := 6.0;
+  // Bar length or zero for 160.
+  public Length: float32 := 0.0;
+  // Width per channel or zero for six.
+  public Thickness: float32 := 0.0;
+  // Draw from left to right.
+  public Horizontal: boolean := false;
+  // Show decibel labels.
+  public Scale: boolean := false;
+  // Use separate segments.
+  public Segmented: boolean := false;
+  // Peak hold in seconds. Zero selects 1.5 and negative values disable the hold.
+  public Hold: float32 := 0.0;
+  // Fall rate in decibels per second or zero for 20.
+  public Decay: float32 := 0.0;
+end record;
+
+// Tour card position relative to a target.
+@C.Enum
+public type Placement = enum
+  // Below the start.
+  BottomStart;
+  // Below the center.
+  Bottom;
+  // Below the end.
+  BottomEnd;
+  // Above the start.
+  TopStart;
+  // Above the center.
+  Top;
+  // Above the end.
+  TopEnd;
+  // To the right at the top.
+  RightStart;
+  // To the left at the top.
+  LeftStart;
+  // To the right at the center.
+  Right;
+  // To the left at the center.
+  Left;
+end enum;
+
+// One card in an audio tour.
+public type Step = record
+  // Earlier audio control ID in the same scope or empty for a centered card.
+  public Target: string;
+  // Card title.
+  public Title: string;
+  // Instructions.
+  public Description: string;
+  // Side of the target.
+  public Side: Placement := Placement.BottomStart;
+end record;
+
+// Guided tour and current position.
+public type Guide = record
+  // Steps in presentation order.
+  public Steps: array of Step;
+  // Current zero-based step.
+  public Index: int64;
+  // Card width or zero for 300.
+  public Width: float32 := 0.0;
+  // Spotlight padding or zero for six.
+  public Padding: float32 := 0.0;
+  // Block pointer input on the target.
+  public BlockTarget: boolean := false;
+  // Optional Next button caption.
+  public NextLabel: string := '';
+  // Optional Back button caption.
+  public BackLabel: string := '';
+  // Optional Done button caption.
+  public DoneLabel: string := '';
+end record;
+
+// Color and transcript attribution on a voice timeline.
+@C.Enum
+public type Speaker = enum
+  // Local participant.
+  You;
+  // Remote participant.
+  Reply;
+end enum;
+
+// Activity shown above a call waveform.
+@C.Enum
+public type VoiceState = enum
+  // Wait for input.
+  Idle;
+  // Receive local speech.
+  Listening;
+  // Wait for the reply.
+  Thinking;
+  // Receive the reply.
+  Speaking;
+  // Local microphone is off.
+  Muted;
+end enum;
+
+// Amplitudes in time order. A negative level represents silence.
+public type Signal = record
+  // Oldest first. Use zero to one for sound.
+  public Levels: array of float32 := [];
+  // One speaker per level or empty for a single voice.
+  public Owners: array of Speaker := [];
+end record;
+
+// Seekable or scrolling strip.
+public type Wave = record
+  // Samples and optional speaker colors.
+  public Data: Signal;
+  // Fit the whole signal instead of scrolling.
+  public Clip: boolean := false;
+  // A played fraction enables seeking and implies Clip.
+  public Progress: option of float32 := None;
+  // Single voice when Data.Owners is empty.
+  public Owner: Speaker := Speaker.You;
+  // Override the speaker color.
+  public Color: L.Color := L.Color.Default;
+  // Dot spacing in points. Zero uses 3.6.
+  public Pitch: float32 := 0.0;
+  // Fraction to seek per arrow key. Zero uses 0.05.
+  public Step: float32 := 0.0;
+  // Zero configuration fills the available width.
+  public Width: L.Extent := L.Extent.Fit;
+end record;
+
+// Application-owned playback controls.
+public type Playback = record
+  // Seconds played.
+  public Position: float32 := 0.0;
+  // Playback multiplier.
+  public Speed: float32 := 1.0;
+  // Show pause while playing.
+  public Playing: boolean := false;
+end record;
+
+// Recorded voice message. The application supplies the playback clock.
+public type Note = record
+  // Recorded amplitudes.
+  public Levels: array of float32;
+  // Clip length in seconds.
+  public Duration: float32;
+  // Position, speed and play state.
+  public Player: Playback := Playback();
+  // Align a sent note to the end of the row.
+  public Mine: boolean := false;
+  // Fit uses the native 330-point bubble.
+  public Width: L.Extent := L.Extent.Fit;
+end record;
+
+// Two speakers on one live timeline.
+public type Session = record
+  // Current activity.
+  public State: VoiceState;
+  // Local and remote levels.
+  public Data: Signal;
+  // Override the activity caption.
+  public Label: string := '';
+  // Spoken part of the current turn.
+  public Transcript: string := '';
+  // Dimmed remainder of the turn.
+  public Upcoming: string := '';
+  // Owner of the current turn.
+  public Talking: Speaker := Speaker.You;
+  // Local legend name.
+  public You: string := '';
+  // Remote legend name.
+  public Assistant: string := '';
+  // Supply a flag to show the mute button.
+  public Muted: option of boolean := None;
+  // Hide the end button.
+  public NoEnd: boolean := false;
+  // Feedback when the user ends a call.
+  public EndNotice: Nav.Notice := Nav.Notice();
+  // Fit uses the available width.
+  public Width: L.Extent := L.Extent.Fit;
+end record;
+
+// Audio control to draw.
+public type Item = enum
+  // Show a live signal or seek in a clip.
+  VoiceWave(Options: Wave);
+  // Play, pause, seek or change the speed of a message.
+  VoiceNote(Options: Note);
+  // Follow the transcript, mute or end the call.
+  VoiceSession(Options: Session);
+  // Rotate Options.Range.
+  Knob(Options: Dial);
+  // Slide Options.Range.
+  Fader(Options: Track);
+  // Show the channels in Options.
+  LevelMeter(Options: Meter);
+  // Guide the user through Options.Steps.
+  Tour(Options: Guide);
+end enum;
+
+// Events from an audio scene.
+public type Event = enum
+  // New played fraction from the clip strip.
+  Seek(Progress: float32);
+  // Updated note position, speed and play state.
+  Player(Value: Playback);
+  // New microphone state.
+  Mute(Muted: boolean);
+  // Request to end the current session.
+  EndCall;
+  // Proposed Value from a knob or fader.
+  Adjust(Value: float32);
+  // Meter frame. Cleared reports a click on the clip light.
+  Sample(Cleared: boolean);
+  // Updated tour Index or minus one on exit. Skipped distinguishes dismissal.
+  Navigate(Index: int64; Skipped: boolean);
+end enum;
+
+// Audio scene with an optional application message of type M.
+public type Scene of M = record
+  // Local identity.
+  public Id: string;
+  // Control to draw.
+  public Content: Item;
+  // Convert an event to an application message.
+  public Changed: option of function(Value: Event): M := None;
+end record;
+
+end unit;
+

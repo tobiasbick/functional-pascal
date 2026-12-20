@@ -1,0 +1,28 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Postfix;
+
+type Item = record
+  // Value checked after the postfix expression.
+  public Value: int64;
+
+  // Check that Self contains the expected value.
+  public procedure Check(Self: Item);
+  begin
+    if Self.Value <> 42 then
+      panic('wrong receiver');
+    end if;
+  end procedure;
+end record;
+
+function Make(): array of Item;
+begin
+  return [Item(Value := 42)];
+end function;
+
+begin
+  Make()[0].Check();
+end;
+
+end program;
+

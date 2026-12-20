@@ -1,0 +1,112 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Rules.Model;
+
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// What the surrounding syntax does with an expression.
+public type Role = enum
+  // The expression supplies a value.
+  Value;
+  // The expression is the callee of a call.
+  Callee;
+  // The expression is the base of a member access.
+  Base;
+  // The expression names the storage that an assignment or a var argument writes.
+  Target;
+  // The expression is a complete statement.
+  Statement;
+  // The expression is an argument that can name a type for a compiler service.
+  TypeArgument;
+  // An ordinary call can borrow a resource from a live record.
+  Argument;
+end enum;
+
+// The declaration and the type arguments that the rules apply to.
+public type Context = record
+  // Type argument IDs by formal parameter type ID for one instantiation of a generic routine.
+  public Bound: dict of int64 to int64 := [:];
+  // Source range of the innermost callable, or an empty range outside a callable.
+  public Callable: Nodes.Span := Nodes.Span(StartByte := -1, EndByte := -1);
+  // Source range of the enclosing parallel initializer, or an empty range.
+  public Parallel: Nodes.Span := Nodes.Span(StartByte := -1, EndByte := -1);
+end record;
+
+// One broken rule.
+public type Finding = record
+  public Code: string := Codes.Compile;
+  // Source range and explanation of the problem.
+  public Site: Nodes.Span;
+  public Message: string;
+end record;
+
+// Return the finding Message over the token that starts at Position in UnitData.
+public function AtToken(
+  UnitData: Model.UnitSemantics;
+  Position: int64;
+  Message: string
+): option of Finding;
+begin
+  const Token: Tokens.Token := Tokens.Read(UnitData.Source.Document, Position);
+  const Site: Nodes.Span := Nodes.Span(StartByte := Token.At, EndByte := Token.Past);
+  return Some(Finding(Site := Site, Message := Message));
+end function;
+
+// Return the finding Message over the first token of node Id in UnitData.
+public function AtNode(
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  Message: string
+): option of Finding;
+begin
+  return AtToken(UnitData, Model.NodeAt(UnitData, Id).StartByte, Message);
+end function;
+
+// Return the finding Message over the name of Node.
+public function AtName(Node: Nodes.Node; Message: string): option of Finding;
+begin
+  return Some(Finding(Site := Model.NameRange(Node), Message := Message));
+end function;
+
+// Return whether the type Id owns a resource after the substitutions of Scope.
+public function Owns(State: Model.WorkspaceSemantics; Scope: Context; Id: int64): boolean;
+begin
+  return (Id <> Types.Pending) and Ownership.OwnsWith(State, Id, Scope.Bound);
+end function;
+
+// Return whether the expression Id in UnitData has a type that owns a resource.
+public function OwnsValue(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Context;
+  Id: int64
+): boolean;
+begin
+  return Owns(State, Scope, Model.ExpressionAt(UnitData, Id).TypeId);
+end function;
+
+// Return whether the symbol Entry is a local binding or a parameter declared before Range.
+public function IsOuterBinding(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  SymbolId: int64;
+  Range: Nodes.Span
+): boolean;
+begin
+  if (SymbolId < 0) or (Range.StartByte < 0) then
+    return false;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, SymbolId);
+  return (Entry.OwnerUnit = UnitData.UnitId)
+    and (Entry.Kind in [Model.SymbolKind.LocalBinding, Model.SymbolKind.Parameter])
+    and ((Entry.NameSpan.StartByte < Range.StartByte)
+    or (Entry.NameSpan.StartByte >= Range.EndByte));
+end function;
+
+end unit;
+

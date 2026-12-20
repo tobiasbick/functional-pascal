@@ -1,0 +1,72 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/capture.md)
+
+unit Std.Ui.Gui.Capture;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as Layout;
+
+// A file action from a dropzone or profile photo.
+public type Event = enum
+  // The user clicked the target. The application decides how to browse.
+  Browse;
+  // The target accepted Paths in drop order.
+  Files(Paths: array of string);
+end enum;
+
+// Options for a file drop target.
+public type Drop = record
+  // Primary text. Empty uses the native title.
+  public Title: string := '';
+  // Secondary text. Empty uses the native hint.
+  public Description: string := '';
+  // Icon glyph. Empty uses the default icon.
+  public Icon: string := '';
+  // Semicolon-separated extensions. Empty accepts all files.
+  public Accept: string := '';
+  // Height in points. Zero uses the native height.
+  public Height: float32 := 0.0;
+  // Requested width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Show a single row.
+  public Compact: boolean := false;
+end record;
+
+// Profile photo presentation.
+public type Photo = record
+  // Name for the initials before the first image.
+  public Name: string;
+  // Diameter in points. Zero uses 88.
+  public Size: float32 := 0.0;
+end record;
+
+// Options for freehand strokes.
+public type Pad = record
+  // Requested canvas width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Canvas height in points. Zero uses 180.
+  public Height: float32 := 0.0;
+  // Hint on the empty pad.
+  public Placeholder: string := '';
+  // Stroke color. Default uses the theme foreground.
+  public Ink: Layout.Color := Layout.Color.Default;
+end record;
+
+// One sample in the coordinate system of the original pad.
+@C.Layout
+public type Point = record
+  // Horizontal offset in points.
+  public X: float32;
+  // Vertical offset in points.
+  public Y: float32;
+end record;
+
+// Snapshot of the native pad after an edit or Clear.
+public type Ink = record
+  // Samples in drawing order.
+  public Points: array of Point := [];
+  // Exclusive point index at the end of each stroke.
+  public Ends: array of int64 := [];
+end record;
+
+end unit;
+

@@ -1,0 +1,200 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md#stream-redirection)
+
+unit Native.Runtime.Host.Children.Windows.Pipes;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.Streams as Streams;
+uses Native.Runtime.Host.Children.Windows.Io as Io;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function MakePipe(
+  ReadEnd: Mem.Address;
+  WriteEnd: Mem.Address;
+  Security: Mem.Address;
+  Size: uint32
+): int32 external Kernel32 name 'CreatePipe';
+
+@Rt.Routine
+function HandleFlags(
+  Handle: Mem.Address;
+  Mask: uint32;
+  Flags: uint32
+): int32 external Kernel32 name 'SetHandleInformation';
+
+@Rt.Routine
+function PipeMode(
+  Handle: Mem.Address;
+  Mode: Mem.Address;
+  Count: Mem.Address;
+  Timeout: Mem.Address
+): int32 external Kernel32 name 'SetNamedPipeHandleState';
+
+@Rt.Routine
+function StandardHandle(Id: uint32): Mem.Address external Kernel32 name 'GetStdHandle';
+
+@Rt.Routine
+function CurrentProcess(): Mem.Address external Kernel32 name 'GetCurrentProcess';
+
+@Rt.Routine
+function Duplicate(
+  Source: Mem.Address;
+  Handle: Mem.Address;
+  Target: Mem.Address;
+  Copy: Mem.Address;
+  Access: uint32;
+  Inherit: int32;
+  Flags: uint32
+): int32 external Kernel32 name 'DuplicateHandle';
+
+@Rt.Routine
+function OpenFile(
+  Name: Mem.Address;
+  Access: uint32;
+  Sharing: uint32;
+  Security: Mem.Address;
+  Create: uint32;
+  Flags: uint32;
+  Template: Mem.Address
+): Mem.Address external Kernel32 name 'CreateFileW';
+
+// Scratch holds SECURITY_ATTRIBUTES at 0 and a DWORD or short UTF-16 name at 24.
+@Rt.Routine
+function PrepareInput(
+  Child: Mem.Address;
+  Slot: Mem.Address;
+  Request: Mem.Address;
+  Security: Mem.Address
+): boolean;
+begin
+  const Endpoint: Mem.Address := Streams.Endpoint(Request, cast 0 as uint64);
+  if Endpoint <> Mem.NullAddress then
+    Mem.StoreAddress(Slot, cast 0 as uint64, Endpoint);
+    return true;
+  end if;
+  const Mode: uint64 := Mem.LoadU64(Request, Layout.HostReqStdin);
+  const Temp: Mem.Address := Addressing.At(Security, cast 24 as uint64);
+  if Mode = cast 1 as uint64 then
+    const Parent: Mem.Address := Addressing.At(Child, cast 24 as uint64);
+    if MakePipe(Slot, Parent, Security, cast Layout.HostStdinChunk as uint32) = cast 0 as int32 then
+      return false;
+    end if;
+    const Handle: Mem.Address := Mem.LoadAddress(Parent, cast 0 as uint64);
+    Objects.WriteU32(Temp, cast 0 as uint64, cast 1 as uint64); // PIPE_NOWAIT.
+    return HandleFlags(Handle, cast 1 as uint32, cast 0 as uint32) <> cast 0 as int32
+      and PipeMode(Handle, Temp, Mem.NullAddress, Mem.NullAddress) <> cast 0 as int32;
+  end if;
+
+  const Standard: Mem.Address := if Mode = cast 2 as uint64 then
+    StandardHandle(cast 4294967286 as uint32)
+  else
+    Mem.NullAddress
+  end if;
+  if Standard <> Mem.NullAddress and Mem.AddressBits(
+    Standard
+  ) <> cast $ffffffffffffffff as uint64
+  then
+    const LocalProcess: Mem.Address := CurrentProcess();
+    return Duplicate(
+      LocalProcess,
+      Standard,
+      LocalProcess,
+      Slot,
+      cast 0 as uint32,
+      cast 1 as int32,
+      cast 2 as uint32
+    ) <> cast 0 as int32;
+  end if;
+
+  Mem.StoreU64(Temp, cast 0 as uint64, cast $004c0055004e as uint64); // UTF-16 NUL device with a terminator.
+  const Empty: Mem.Address := OpenFile(
+    Temp,
+    cast $80000000 as uint32,
+    cast 3 as uint32,
+    Security,
+    cast 3 as uint32,
+    cast 0 as uint32,
+    Mem.NullAddress
+  );
+  Mem.StoreAddress(Slot, cast 0 as uint64, Empty);
+  return Mem.AddressBits(Empty) <> cast $ffffffffffffffff as uint64;
+end function;
+
+@Rt.Routine
+function PrepareOutput(
+  Child: Mem.Address;
+  Inherited: Mem.Address;
+  Request: Mem.Address;
+  Security: Mem.Address;
+  Index: uint64
+): boolean;
+begin
+  const Offset: uint64 := Index * cast 8 as uint64;
+  const Slot: Mem.Address := Addressing.At(Inherited, Offset);
+  const Endpoint: Mem.Address := Streams.Endpoint(Request, Index);
+  if Endpoint <> Mem.NullAddress then
+    Mem.StoreAddress(Slot, cast 0 as uint64, Endpoint);
+    return true;
+  end if;
+
+  if cast Mem.LoadU8(Request, cast 0 as uint64) as uint64 = Layout.HostOpProcessDetached then
+    const Name: Mem.Address := Addressing.At(Security, cast 24 as uint64);
+    Mem.StoreU64(Name, cast 0 as uint64, cast $004c0055004e as uint64);
+    const Empty: Mem.Address := OpenFile(
+      Name,
+      cast $40000000 as uint32,
+      cast 3 as uint32,
+      Security,
+      cast 3 as uint32,
+      cast 0 as uint32,
+      Mem.NullAddress
+    );
+    Mem.StoreAddress(Slot, cast 0 as uint64, Empty);
+    return Mem.AddressBits(Empty) <> cast $ffffffffffffffff as uint64;
+  end if;
+
+  return MakePipe(Addressing.At(Child, Offset), Slot, Security, cast 0 as uint32) <> cast 0 as int32
+    and HandleFlags(
+    Mem.LoadAddress(Child, Offset),
+    cast 1 as uint32,
+    cast 0 as uint32
+  ) <> cast 0 as int32;
+end function;
+
+// Prepare the inherited handle list and any parent pipe ends for the child.
+@Rt.Routine
+public function Prepare(
+  Child: Mem.Address;
+  Request: Mem.Address;
+  Inherited: Mem.Address;
+  Security: Mem.Address
+): boolean;
+begin
+  Mem.Zero(Security, cast 24 as uint64);
+  Objects.WriteU32(Security, cast 0 as uint64, cast 24 as uint64);
+  Objects.WriteU32(Security, cast 16 as uint64, cast 1 as uint64);
+  return PrepareInput(Child, Inherited, Request, Security)
+    and PrepareOutput(Child, Inherited, Request, Security, cast 1 as uint64)
+    and PrepareOutput(Child, Inherited, Request, Security, cast 2 as uint64);
+end function;
+
+// Close the inherited pipe ends. Redirected handles still belong to the launch request.
+@Rt.Routine
+public procedure Close(Inherited: Mem.Address; Request: Mem.Address);
+begin
+  for Index: uint64 := 0 to 2 do
+    if Streams.Endpoint(Request, Index) = Mem.NullAddress then
+      discard Io.CloseNative(Mem.LoadAddress(Inherited, Index * cast 8 as uint64));
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

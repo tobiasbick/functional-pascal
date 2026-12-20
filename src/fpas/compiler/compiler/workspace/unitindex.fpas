@@ -1,0 +1,113 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#workspace)
+
+unit Compiler.Workspace.UnitIndex;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Workspace.Files as Files;
+uses Compiler.Workspace.Members as Members;
+uses Compiler.Workspace.ProjectModel as Model;
+
+// A source in a project namespace and its owner in the indexed projects.
+public type Candidate = record
+  // Project index in the given manifest array.
+  public Project: int64;
+  // Path of the unit source.
+  public Path: string;
+  // True if only the owning project can import the unit.
+  public InternalOnly: boolean;
+end record;
+
+// Canonical unit names and diagnostics from checking the sources in project namespaces.
+public type Index = record
+  // Valid sources by canonical unit name, in project order.
+  public Units: Maps.Table of (string, array of Candidate) := Maps.Empty(Maps.HashText);
+  // Program sources below a namespace. They are not units of the project.
+  public Programs: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  // Invalid unit declarations.
+  public Problems: array of Diagnostics.Diagnostic := [];
+end record;
+
+// Return the problem with the place of unit Name at Path in Project, or an empty string.
+function Misplaced(Project: Model.ProjectSpec; Name: string; Path: string): string;
+begin
+  if not Arrays.Any(
+    Project.Namespaces,
+    function(Scope: string): boolean begin
+      return Names.Within(Name, Scope);
+    end function
+  )
+  then
+    return 'Unit ' + Name + ' is outside the namespaces of project ' + Project.Name;
+  end if;
+  const Expected: string := Members.UnitFile(Project, Name);
+  return if (Expected = Path) or (Identity.Key(Expected) = Identity.Key(Path)) then
+    ''
+  else
+    'Unit ' + Name + ' must be in ' + Expected
+  end if;
+end function;
+
+// Index the public and internal units in Specs using the shared source store.
+// Capture includes the headings in an active build or test input snapshot.
+public function Read(
+  var Sources: Files.Cache;
+  Specs: array of Model.ProjectSpec;
+  Capture: boolean
+): Index;
+begin
+  var Catalog: Index := Index();
+  for ProjectId: int64 := 0 to Specs.Length() - 1 do
+    const Project: Model.ProjectSpec := Specs[ProjectId];
+    const Paths: array of string := Project.Files + Project.InternalFiles;
+    for FileIndex: int64 := 0 to Paths.Length() - 1 do
+      const Path: string := Paths[FileIndex];
+      const Found: option of Files.Entry := Files.Header(var Sources, Path, Capture);
+      if Files.IsProgram(Found) then
+        Maps.Set(var Catalog.Programs, Path, true);
+        continue;
+      end if;
+      const Heading: Files.UnitHeading := Files.ValidateUnit(Path, Found, Project.Standard);
+      case Heading.Problem of
+        when Some(const Issue: Diagnostics.Diagnostic):
+          if not (Issue in Catalog.Problems) then
+            Catalog.Problems := Catalog.Problems + [Issue];
+          end if;
+        when None:
+          const Name: string := Heading.Name;
+          const Message: string := Misplaced(Project, Name, Path);
+          if Message <> '' then
+            Catalog.Problems := Catalog.Problems + [
+              Diagnostics.Diagnostic(
+                Code := Codes.Manifest, Phase := 'project',
+                Source := Diagnostics.Location(FilePath := Path), Message := Message
+              )
+            ];
+            continue;
+          end if;
+          const Previous: array of Candidate := case Maps.TryGet(Catalog.Units, Name) of
+            when Some(const FoundList: array of Candidate): FoundList;
+            when None: [];
+          end case;
+          Maps.Set(
+            var Catalog.Units, Name, Previous + [
+              Candidate(
+                Project := ProjectId, Path := Path,
+                InternalOnly := FileIndex >= Project.Files.Length()
+              )
+            ]
+          );
+      end case;
+    end for;
+  end for;
+
+  return Catalog;
+end function;
+
+end unit;
+

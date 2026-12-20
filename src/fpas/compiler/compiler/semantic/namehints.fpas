@@ -1,0 +1,156 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.NameHints;
+
+uses Std.Collections.ArrayList as List;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics.Suggestions as Suggestions;
+uses Compiler.Syntax.Nodes as Nodes;
+
+procedure AddNames(
+  State: Model.WorkspaceSemantics;
+  Names: dict of string to int64;
+  TypesOnly: boolean;
+  Prefix: string;
+  var Items: List.Buffer of string
+);
+begin
+  for Key: string in Names do
+    if not TypesOnly or (Model.SymbolAt(State, Names[Key]).Kind in [
+      Model.SymbolKind.TypeName,
+      Model.SymbolKind.TypeParam,
+      Model.SymbolKind.Annotation
+    ])
+    then
+      List.Append(var Items, Prefix + Key);
+    end if;
+  end for;
+end procedure;
+
+procedure Report(
+  var UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  Code: string;
+  Message: string;
+  Items: array of string
+);
+begin
+  Model.Problem(var UnitData, Model.NameRange(Node), Code, Message);
+  const Last: int64 := UnitData.Problems.Length() - 1;
+  UnitData.Problems[Last] := Suggestions.Suggest(
+    UnitData.Problems[Last],
+    Node.Name,
+    Suggestions.Closest(Node.Name, Items)
+  );
+end procedure;
+
+// Restrict suggestions to visible names and the exports of the specified alias.
+public procedure Unknown(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  TypesOnly: boolean
+);
+begin
+  var Items: List.Buffer of string := List.Empty();
+  const Parts: Scopes.PathName := Scopes.Split(Node.Name);
+  if Parts.Rest = '' then
+    AddNames(State, Scope.Names, TypesOnly, '', var Items);
+    AddNames(State, UnitData.TopLevel, TypesOnly, '', var Items);
+    if TypesOnly then
+      for Scalar: string in [
+        'boolean',
+        'string',
+        'char',
+        'int8',
+        'int16',
+        'int32',
+        'int64',
+        'int128',
+        'uint8',
+        'uint16',
+        'uint32',
+        'uint64',
+        'uint128',
+        'float16',
+        'float32',
+        'float64',
+        'float128',
+        'decimal'
+      ] do
+        List.Append(var Items, Scalar);
+      end for;
+    else
+      for Alias: string in UnitData.Imports do
+        List.Append(var Items, Alias);
+      end for;
+
+      for Alias: string in UnitData.BuiltinImports do
+        List.Append(var Items, Alias);
+      end for;
+    end if;
+  elsif Parts.First in UnitData.Imports then
+    AddNames(
+      State,
+      State.Units[UnitData.Imports[Parts.First]].Surface.Exports,
+      true,
+      Parts.First + '.',
+      var Items
+    );
+  end if;
+
+  if TypesOnly then
+    Report(var UnitData, Node, Codes.UnknownType, 'Unknown type ' + Node.Name, List.Finish(Items));
+  else
+    Report(var UnitData, Node, Codes.UnknownName, 'Unknown name ' + Node.Name, List.Finish(Items));
+  end if;
+end procedure;
+
+// Offer public members appropriate for a type or an instance.
+public procedure Member(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Base: Model.Expression;
+  Node: Nodes.Node;
+  Message: string
+);
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Base.TypeId);
+  var Items: array of string := [];
+  if Shape.Declaration >= 0 then
+    const Owner: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+    for Key: string in Owner.Members do
+      const Entry: Model.Symbol := Model.SymbolAt(State, Owner.Members[Key]);
+      const TypeMember: boolean := (Entry.Kind = Model.SymbolKind.EnumVariant) or (Entry.Modifier in
+        [
+        'static function',
+        'static procedure'
+      ]);
+      if (TypeMember = Base.TypeValue) and (Entry.Access = Model.Visibility.PublicName)
+        and (Entry.Modifier <> 'release procedure')
+      then
+        Items := Items + [Key];
+      end if;
+    end for;
+  elsif not Base.TypeValue then
+    if Shape.Tag = Types.Kind.TextValue then
+      Items := ['Length', 'ToUtf8Bytes'];
+    elsif Shape.Tag in [Types.Kind.ArrayValue, Types.Kind.DictionaryValue] then
+      Items := ['Length'];
+    elsif Shape.Tag = Types.Kind.OptionValue then
+      Items := ['Unwrap'];
+    elsif Shape.Tag = Types.Kind.ResultValue then
+      Items := ['Unwrap', 'IsOk'];
+    end if;
+  end if;
+
+  Report(var UnitData, Node, Codes.UnknownMember, Message, Items);
+end procedure;
+
+end unit;
+

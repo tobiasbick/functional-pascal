@@ -1,0 +1,436 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Docs.Output;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Docs.Catalog as Catalog;
+uses Compiler.Cli.Docs.Search as Search;
+uses Compiler.Cli.Docs.Sections as Sections;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+
+// A standard-library unit named in a `fpas doc` result.
+public type UnitRef = record
+  // Documented unit spelling.
+  public Name: string;
+  // True when the compiler implements the unit without SDK source.
+  public Builtin: boolean := false;
+end record;
+
+// The resolved result of one `fpas doc` lookup.
+public type Outcome = record
+  // `ok`, `ambiguous`, `not_found`, `internal`, `unavailable` or `invalid`.
+  public Status: string := 'ok';
+  // Failure or ambiguity description. Empty on success.
+  public Message: string := '';
+  // Source diagnostics from a failed SDK load.
+  public Problems: array of Diagnostics.Diagnostic := [];
+  // The unit shown by a unit lookup.
+  public Listing: option of Catalog.UnitListing := None;
+  // Matching declarations, or the declarations of `Listing`.
+  public Declarations: array of Catalog.Entry := [];
+  // Matching units, or child units of the selected namespace or unit.
+  public Units: array of UnitRef := [];
+  // Qualified names that resemble a missing name, closest first.
+  public Proposals: array of string := [];
+  // Next step for a failed lookup.
+  public Hint: string := '';
+  // Markdown content for a successful guide lookup.
+  public Document: option of string := None;
+  // Additional JSON fields for guide metadata and paged search results.
+  public ExtraFields: string := '';
+end record;
+
+function Compact(Value: string): string;
+begin
+  var Text: string := '';
+  var Pending: boolean := false;
+  for Index: int64 := 0 to Value.Length() - 1 do
+    const Letter: char := Value[Index];
+    if (Letter = ' ') or (Letter = #9) or (Letter = #10) or (Letter = #13) then
+      Pending := Text <> '';
+    else
+      Text := Text + (if Pending then
+        ' '
+      else
+        ''
+      end if) + cast Letter as string;
+      Pending := false;
+    end if;
+  end for;
+
+  return Text;
+end function;
+
+function Origin(Item: Catalog.Entry): string;
+begin
+  case Item.Place of
+    when Some(const Place: Diagnostics.Location):
+      return OutputPaths.Location(Place) + 'declaration';
+    when None:
+      return 'built into the compiler';
+  end case;
+end function;
+
+procedure PrintEntry(Item: Catalog.Entry);
+begin
+  Console.WriteLn(Item.QualifiedName);
+  Console.WriteLn('Import: ' + Item.ImportClause);
+  Console.WriteLn('Signature: ' + Item.Signature);
+  Console.WriteLn('Source: ' + Origin(Item));
+  if Item.Comment <> '' then
+    Console.WriteLn('');
+    Console.Write(Item.Comment);
+  end if;
+end procedure;
+
+procedure PrintGroup(Title: string; Kinds: array of string; Entries: array of Catalog.Entry);
+begin
+  var Printed: boolean := false;
+  for Item: Catalog.Entry in Entries do
+    if Item.Kind in Kinds then
+      if not Printed then
+        Console.WriteLn('');
+        Console.WriteLn(Title + ':');
+        Printed := true;
+      end if;
+      const Heading: string := if Item.Kind in ['function', 'procedure'] then
+        Item.Signature
+      else
+        Catalog.FirstLine(Item.Signature)
+      end if;
+      Console.WriteLn('  ' + Compact(Heading));
+      if Item.Comment <> '' then
+        Console.WriteLn('      ' + Catalog.FirstLine(Item.Comment));
+      end if;
+    end if;
+  end for;
+end procedure;
+
+procedure PrintUnits(Title: string; Units: array of UnitRef);
+begin
+  if Units.Length() = 0 then
+    return;
+  end if;
+
+  Console.WriteLn(Title);
+  for Item: UnitRef in Units do
+    Console.WriteLn(
+      '  ' + Item.Name + (if Item.Builtin then
+        ' (built in)'
+      else
+        ''
+      end if)
+    );
+  end for;
+end procedure;
+
+procedure PrintListing(Listing: Catalog.UnitListing; Units: array of UnitRef);
+begin
+  Console.WriteLn(Listing.Name);
+  Console.WriteLn('Import: ' + Listing.ImportClause);
+  if Listing.Builtin then
+    Console.WriteLn('Source: built into the compiler');
+  end if;
+
+  PrintGroup('Routines', ['function', 'procedure'], Listing.Entries);
+  PrintGroup('Types', ['type'], Listing.Entries);
+  PrintGroup('Constants', ['const'], Listing.Entries);
+  if Units.Length() > 0 then
+    Console.WriteLn('');
+  end if;
+
+  PrintUnits('Units:', Units);
+  if Listing.Entries.Length() > 0 then
+    Console.WriteLn('');
+    Console.WriteLn('Show one declaration with fpas doc ' + Listing.Entries[0].QualifiedName + '.');
+  end if;
+end procedure;
+
+procedure PrintFailure(Answer: Outcome);
+begin
+  Console.WriteErrorLn('fpas doc: ' + Answer.Message);
+  if Answer.Status = 'ambiguous' then
+    var Names: array of string := [];
+    for Item: Catalog.Entry in Answer.Declarations do
+      Names := Names + [Item.QualifiedName];
+    end for;
+
+    for Item: UnitRef in Answer.Units do
+      Names := Names + [Item.Name];
+    end for;
+
+    for Name: string in Arrays.Sort(Names) do
+      Console.WriteErrorLn('  fpas doc ' + Name);
+    end for;
+  end if;
+
+  if Answer.Proposals.Length() > 0 then
+    Console.WriteErrorLn('Did you mean:');
+    for Name: string in Answer.Proposals do
+      Console.WriteErrorLn('  fpas doc ' + Name);
+    end for;
+  end if;
+
+  if Answer.Hint <> '' then
+    Console.WriteErrorLn(Answer.Hint);
+  end if;
+end procedure;
+
+function EntryJson(Item: Catalog.Entry): string;
+begin
+  const Source: string := case Item.Place of
+    when Some(const Place: Diagnostics.Location): '{"file":' + Json.Quote(
+      OutputPaths.Absolute(Place.FilePath)
+    ) + ',"line":' + Diagnostics.FormatDecimal(Place.Line) +
+      ',"column":' + Diagnostics.FormatDecimal(Place.Column) + '}';
+    when None: 'null';
+  end case;
+  return '{"name":' + Json.Quote(Item.QualifiedName) + ',"kind":' + Json.Quote(Item.Kind) +
+    ',"import":' + Json.Quote(Item.ImportClause) + ',"signature":' + Json.Quote(Item.Signature) +
+    ',"documentation":' + Json.Quote(Item.Comment) + ',"source":' + Source + '}';
+end function;
+
+function UnitJson(Item: UnitRef): string;
+begin
+  return '{"name":' + Json.Quote(Item.Name) + ',"builtin":' + (if Item.Builtin then
+    'true'
+  else
+    'false'
+  end if) + '}';
+end function;
+
+// Encode the documentation lookup Answer for Name as one JSON document.
+public function JsonReport(Name: string; Answer: Outcome): string;
+ensures (Report: string): Report <> '';
+begin
+  var Entries: array of Catalog.Entry := Answer.Declarations;
+  var Selected: string := 'null';
+  case Answer.Listing of
+    when Some(const Listing: Catalog.UnitListing):
+      Entries := Listing.Entries;
+      Selected := '{"name":' + Json.Quote(
+        Listing.Name
+      ) + ',"import":' + Json.Quote(Listing.ImportClause) +
+        ',"builtin":' + (if Listing.Builtin then
+        'true'
+      else
+        'false'
+      end if) + '}';
+    when None:
+      null;
+  end case;
+
+  var Declarations: string := '';
+  for Item: Catalog.Entry in Entries do
+    Declarations := Declarations + (if Declarations = '' then
+      ''
+    else
+      ','
+    end if) + EntryJson(Item);
+  end for;
+  var Units: string := '';
+  for Item: UnitRef in Answer.Units do
+    Units := Units + (if Units = '' then
+      ''
+    else
+      ','
+    end if) + UnitJson(Item);
+  end for;
+  var Proposals: string := '';
+  for Item: string in Answer.Proposals do
+    Proposals := Proposals + (if Proposals = '' then
+      ''
+    else
+      ','
+    end if) + Json.Quote(Item);
+  end for;
+
+  const DocumentField: string := case Answer.Document of
+    when Some(const Markdown: string): ',"document":{"format":"markdown","content":' +
+      Json.Quote(Markdown) + '}';
+    when None: '';
+  end case;
+  const Problems: string := if Answer.Status = 'ok' or (Answer.Problems.Length() > 0) then
+    ',"diagnostics":' + Reports.JsonDiagnostics(Answer.Problems)
+  elsif Answer.Status = 'invalid' then
+    Reports.ProblemField(Answer.Message, 2)
+  else
+    Reports.ProblemField(Answer.Message, 1)
+  end if;
+  return Reports.JsonHeader + ',"status":' + Json.Quote(
+    Answer.Status
+  ) + ',"query":' + Json.Quote(Name) +
+    ',"message":' + Json.Quote(
+    Answer.Message
+  ) + ',"unit":' + Selected + ',"declarations":[' + Declarations +
+    '],"units":[' + Units + '],"suggestions":[' + Proposals + '],"hint":' + Json.Quote(
+    Answer.Hint
+  ) + DocumentField + Problems + Answer.ExtraFields + '}';
+end function;
+
+function SectionJson(Item: Sections.Match): string;
+begin
+  return '{"topic":' + Json.Quote(Item.Topic) + ',"heading":' + Json.Quote(Item.Heading) +
+    ',"excerpt":' + Json.Quote(Item.Excerpt) + '}';
+end function;
+
+procedure PrintMatch(Value: Search.Match);
+begin
+  case Value of
+    when Search.Match.Api(const Item: Catalog.Entry):
+      const Signature: string := if Item.Kind = 'type' then
+        Catalog.FirstLine(Item.Signature)
+      else
+        Item.Signature
+      end if;
+      Console.WriteLn(Item.QualifiedName + '  ' + Compact(Signature));
+      if Item.Comment <> '' then
+        Console.WriteLn('  ' + Catalog.FirstLine(Item.Comment));
+      end if;
+    when Search.Match.Guide(const Passage: Sections.Match):
+      Console.WriteLn('fpas doc ' + Passage.Topic + ' --section ' + Json.Quote(Passage.Heading));
+      if Passage.Excerpt <> '' then
+        Console.WriteLn('  ' + Passage.Excerpt);
+      end if;
+  end case;
+end procedure;
+
+// Print the portion of Matches for Name selected by Page. AsJson includes a snapshot-bound cursor.
+public procedure PrintSearch(
+  Name: string;
+  Matches: array of Search.Match;
+  Page: Paging.Page;
+  AsJson: boolean
+);
+requires (Name <> '') and (Page.Limit > 0) and (Page.Offset >= 0);
+begin
+  const Total: int64 := Matches.Length();
+  const Count: int64 := if Page.Offset >= Total then
+    0
+  elsif Total - Page.Offset < Page.Limit then
+    Total - Page.Offset
+  else
+    Page.Limit
+  end if;
+  const Entries: array of Search.Match := if Count = 0 then
+    []
+  else
+    Arrays.Slice(Matches, Page.Offset, Count)
+  end if;
+  if AsJson then
+    var Identity: Builder.Buffer := Builder.Empty();
+    for Value: Search.Match in Matches do
+      case Value of
+        when Search.Match.Api(const Item: Catalog.Entry):
+          Builder.Append(var Identity, EntryJson(Item) + ',');
+        when Search.Match.Guide(const Passage: Sections.Match):
+          Builder.Append(var Identity, SectionJson(Passage) + ',');
+      end case;
+    end for;
+    const Snapshot: string := Fingerprints.Bytes(Builder.Finish(Identity).ToUtf8Bytes());
+    if (Page.ExpectedSnapshot <> '') and (Page.ExpectedSnapshot <> Snapshot) then
+      Paging.PrintError('stale_cursor', Paging.StaleMessage, 1);
+      return;
+    end if;
+
+    var Declarations: array of Catalog.Entry := [];
+    var Guides: array of string := [];
+    for Value: Search.Match in Entries do
+      case Value of
+        when Search.Match.Api(const Item: Catalog.Entry):
+          Declarations := Declarations + [Item];
+        when Search.Match.Guide(const Passage: Sections.Match):
+          Guides := Guides + [SectionJson(Passage)];
+      end case;
+    end for;
+
+    Console.WriteLn(
+      JsonReport(
+        Name, Outcome(
+          Declarations := Declarations,
+          ExtraFields := ',"sections":[' + Strings.Join(Guides, ',') + ']' +
+            Paging.Fields(Page, Snapshot, Total, Count)
+        )
+      )
+    );
+    return;
+  end if;
+
+  if Total = 0 then
+    Console.WriteLn('No SDK results match ' + Reports.Quoted(Name) + '.');
+    return;
+  end if;
+
+  for Value: Search.Match in Entries do
+    PrintMatch(Value);
+  end for;
+
+  if Count < Total then
+    Console.WriteLn(
+      'Showing ' + Diagnostics.FormatDecimal(Count) + ' of ' + Diagnostics.FormatDecimal(Total) +
+      ' results. Use --json to continue with nextCursor.'
+    );
+  end if;
+
+  Console.WriteLn('Use fpas doc NAME for the full guide or declaration.');
+end procedure;
+
+// Print the `fpas doc` result for the query `Name` and set the exit status.
+// `AsJson` writes one JSON document to stdout. Text mode writes successful results to stdout
+// and failures with their suggestions to stderr. Exits with 0 for `ok`, 2 for `invalid`
+// and 1 otherwise.
+public procedure Print(Name: string; Answer: Outcome; AsJson: boolean);
+begin
+  if AsJson then
+    Console.WriteLn(JsonReport(Name, Answer));
+  elsif Answer.Status <> 'ok' then
+    PrintFailure(Answer);
+  elsif Answer.Document is Some(_) then
+    case Answer.Document of
+      when Some(const Markdown: string):
+        Console.Write(Markdown);
+      when None:
+        null;
+    end case;
+  else
+    case Answer.Listing of
+      when Some(const Listing: Catalog.UnitListing):
+        PrintListing(Listing, Answer.Units);
+      when None:
+        if Answer.Declarations.Length() > 0 then
+          for Index: int64 := 0 to Answer.Declarations.Length() - 1 do
+            if Index > 0 then
+              Console.WriteLn('');
+            end if;
+
+            PrintEntry(Answer.Declarations[Index]);
+          end for;
+        else
+          PrintUnits('Standard-library units:', Answer.Units);
+          if Answer.Units.Length() > 0 then
+            Console.WriteLn('');
+            Console.WriteLn('Show a unit with fpas doc ' + Answer.Units[0].Name + '.');
+          end if;
+        end if;
+    end case;
+  end if;
+
+  if Answer.Status = 'invalid' then
+    Process.SetExitCode(2);
+  elsif Answer.Status <> 'ok' then
+    Process.SetExitCode(1);
+  end if;
+end procedure;
+
+end unit;
+

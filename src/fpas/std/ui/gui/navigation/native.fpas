@@ -1,0 +1,484 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/navigation.md#implementation)
+
+unit Std.Ui.Gui.Navigation.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+library Cui 'cui';
+
+// ABI of cui_title_bar_opts.
+@C.Layout
+public type TitleBarOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Optional frame-owned glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Optional frame-owned caption.
+  public Title: option of cpointer of C.Char := None;
+  // Suppress the bottom rule.
+  public NoBorder: boolean := false;
+  // Suppress the system actions on this segment.
+  public NoWindowButtons: boolean := false;
+end record;
+
+// Open a title row with the local Id and Options in Ui.
+public procedure BeginTitleBar(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Options: cpointer of TitleBarOptions
+) external Cui name 'cui_title_bar_begin';
+
+// Finish the title row and append the window controls in Ui.
+public procedure EndTitleBar(Ui: Raw.Context) external Cui name 'cui_title_bar_end';
+
+// Native pair of point coordinates.
+@C.Layout
+public type Vector = record
+  public X: float32;
+  public Y: float32;
+end record;
+
+// Native rectangle in window points.
+@C.Layout
+public type Rect = record
+  public X: float32;
+  public Y: float32;
+  public Width: float32;
+  public Height: float32;
+end record;
+
+// ABI of cui_text_opts.
+@C.Layout
+public type TextOptions = record
+  public Reserved: int32 := 0;
+  public Typeface: Nav.Font := Nav.Font.Body;
+  public Points: float32 := 0.0;
+  public Color: Raw.Color := Raw.Color();
+  public Align: int32 := 0;
+  public NoWrap: boolean := false;
+  public Tabular: boolean := false;
+  public Selectable: boolean := false;
+  public Width: Raw.Extent := Raw.Extent();
+  public LineHeight: float32 := 0.0;
+  public Direction: Layout.Direction := Layout.Direction.Inherit;
+end record;
+
+// ABI of cui_badge_opts.
+@C.Layout
+public type BadgeOptions = record
+  public Reserved: int32 := 0;
+  public Tone: F.Tone := F.Tone.Neutral;
+  public Dot: boolean := false;
+  public Solid: boolean := false;
+  public Icon: option of cpointer of C.Char := None;
+  public Size: Nav.Size := Nav.Size.Medium;
+end record;
+
+// ABI of cui_nav_opts.
+@C.Layout
+public type ItemOptions = record
+  public Reserved: int32 := 0;
+  public Icon: option of cpointer of C.Char := None;
+  public Badge: option of cpointer of C.Char := None;
+  public Selected: boolean := false;
+  public Group: option of cpointer of C.Char := None;
+end record;
+
+// ABI of cui_button_opts.
+@C.Layout
+public type ButtonOptions = record
+  public Reserved: int32 := 0;
+  public Variant: Nav.ButtonVariant := Nav.ButtonVariant.Default;
+  public Size: Nav.Size := Nav.Size.Medium;
+  public Icon: option of cpointer of C.Char := None;
+  public IconRight: option of cpointer of C.Char := None;
+  public Disabled: boolean := false;
+  public Loading: boolean := false;
+  public FullWidth: boolean := false;
+  public Selected: boolean := false;
+  public Tooltip: option of cpointer of C.Char := None;
+  public Shortcut: option of cpointer of C.Char := None;
+  public Width: Raw.Extent := Raw.Extent();
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// ABI of cui_segmented_opts.
+@C.Layout
+public type SegmentOptions = record
+  public Reserved: int32 := 0;
+  public Size: Nav.Size;
+  public FullWidth: boolean;
+  public Icons: cpointer of option of cpointer of C.Char;
+end record;
+
+// ABI of cui_sheet_opts.
+@C.Layout
+public type SheetOptions = record
+  public Reserved: int32 := 0;
+  public Side: Nav.Edge;
+  public Size: float32;
+  public Description: option of cpointer of C.Char := None;
+end record;
+
+// ABI of cui_command.
+@C.Layout
+public type Command = record
+  public Title: cpointer of C.Char;
+  public Icon: option of cpointer of C.Char;
+  public Group: option of cpointer of C.Char;
+  public Shortcut: option of cpointer of C.Char;
+end record;
+
+// Result of building a canvas.
+@C.Layout
+public type CanvasResult = record
+  public Bounds: Rect;
+  public Hovered: boolean;
+  public Pressed: boolean;
+  public Clicked: boolean;
+  public Mouse: Vector;
+end record;
+
+// Painter called after layout with frame-owned Data.
+public type Painter = cpointer of procedure(
+  Ui: Raw.Context;
+  Bounds: Rect;
+  Data: cpointer of C.Untyped
+);
+
+// Return the current viewport dimensions in logical points.
+public function Viewport(Ui: Raw.Context): Vector external Cui name 'cui_viewport_size';
+
+// Return whether a widget is handling keyboard input.
+public function WantsKeyboard(Ui: Raw.Context): boolean external Cui name 'cui_wants_keyboard';
+
+// Check the shortcut defined by native modifier bits and key code.
+public function Shortcut(
+  Ui: Raw.Context;
+  Mods: int32;
+  Key: int32
+): boolean external Cui name 'cui_shortcut';
+
+// Apply Mode to the window.
+public procedure SetTheme(Ui: Raw.Context; Mode: Nav.Theme) external Cui name 'cui_set_theme';
+
+// Apply Palette to the window.
+public procedure SetAccent(Ui: Raw.Context; Palette: Nav.Accent) external Cui name 'cui_set_accent';
+
+// Read the native name of Palette for a tooltip.
+public function AccentName(
+  Palette: Nav.Accent
+): cpointer of C.Char external Cui name 'cui_accent_name';
+
+// Draw a text node using Options.
+public procedure Text(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  Options: cpointer of TextOptions
+) external Cui name 'cui_text_ex';
+
+// Draw a heading at Level.
+public procedure Heading(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  Level: int32
+) external Cui name 'cui_heading';
+
+// Draw a badge using Options.
+public procedure Badge(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  Options: cpointer of BadgeOptions
+) external Cui name 'cui_badge_ex';
+
+// Draw a navigation section heading.
+public procedure Section(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char
+) external Cui name 'cui_nav_section';
+
+// Draw an item with its native focus and highlight. Return true on activation.
+public function Item(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  Options: cpointer of ItemOptions
+): boolean external Cui name 'cui_nav_item_ex';
+
+// Draw an icon button. Return true on activation.
+public function IconButton(
+  Ui: Raw.Context;
+  Icon: cpointer of C.Char;
+  Options: cpointer of ButtonOptions
+): boolean external Cui name 'cui_icon_button_ex';
+
+// Native cui_tabs_opts for a strip of pill tabs.
+@C.Layout
+public type TabOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // CUI_TABS_PILL.
+  public Variant: int32 := 1;
+  // One optional glyph per label.
+  public Icons: cpointer of option of cpointer of C.Char;
+  // Stretch across the row.
+  public FullWidth: boolean := false;
+  // Optional array of badge strings, one per tab.
+  public Badges: option of cpointer of option of cpointer of C.Char := None;
+  // CUI control size. Zero selects medium.
+  public Size: int32 := 0;
+end record;
+
+// Return the activated ancestor index or minus one.
+public function Breadcrumb(
+  Ui: Raw.Context;
+  Labels: cpointer of cpointer of C.Char;
+  Count: int32
+): int32 external Cui name 'cui_breadcrumb';
+
+// Draw Count pages and return whether the zero-based Page changed.
+public function Pagination(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  var Page: int32;
+  Count: int32
+): boolean external Cui name 'cui_pagination';
+
+// Show Current in the list of Count steps.
+public procedure Stepper(
+  Ui: Raw.Context;
+  Labels: cpointer of cpointer of C.Char;
+  Count: int32;
+  Current: int32
+) external Cui name 'cui_stepper';
+
+// Draw choices and return true when Selected changes.
+public function Segmented(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Labels: cpointer of cpointer of C.Char;
+  Count: int32;
+  var Selected: int32;
+  Options: cpointer of SegmentOptions
+): boolean external Cui name 'cui_segmented_ex';
+
+// Begin a sheet and return true when it has a body to draw.
+public function Sheet(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  var Showing: boolean;
+  Options: cpointer of SheetOptions
+): boolean external Cui name 'cui_sheet_begin';
+
+// Close the native drawing scope entered by Sheet.
+public procedure EndSheet(Ui: Raw.Context) external Cui name 'cui_sheet_end';
+
+// Draw the palette and return the chosen row or -1.
+public function Palette(
+  Ui: Raw.Context;
+  var Showing: boolean;
+  Commands: cpointer of Command;
+  Count: int32
+): int32 external Cui name 'cui_command_palette';
+
+// Queue Paint with a copy of Bytes from Data. Return this frame's interaction state.
+public function Canvas(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Width: Raw.Extent;
+  Height: Raw.Extent;
+  Paint: Painter;
+  Data: cpointer of C.Untyped;
+  Bytes: C.Size
+): CanvasResult external Cui name 'cui_canvas';
+
+// Draw a circle at Center using Color.
+public procedure Circle(
+  Ui: Raw.Context;
+  Center: Vector;
+  Radius: float32;
+  Color: Raw.Color
+) external Cui name 'cui_draw_circle';
+
+// Resolve a theme token in this frame.
+public function ResolveColor(
+  Ui: Raw.Context;
+  Color: Raw.Color
+): Raw.Color external Cui name 'cui_color_of';
+
+// Show Text when the most recent control is hovered.
+public procedure Tooltip(Ui: Raw.Context; Text: cpointer of C.Char) external Cui name 'cui_tooltip';
+
+// Layout of cui_dialog_opts.
+@C.Layout
+public type DialogOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Frame-owned supporting text.
+  public Description: option of cpointer of C.Char := None;
+  // Requested width in points.
+  public Width: float32 := 0.0;
+  // Suppress the close control.
+  public NoCloseButton: boolean := false;
+  // Suppress outside dismissal.
+  public Persistent: boolean := false;
+  // Allow dragging.
+  public Draggable: boolean := false;
+  // Allow resizing.
+  public Resizable: boolean := false;
+end record;
+
+// Layout of cui_hold_opts.
+@C.Layout
+public type HoldOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Hold time in seconds.
+  public Duration: float32 := 0.0;
+  // Optional leading glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Button appearance.
+  public Variant: Nav.ButtonVariant := Nav.ButtonVariant.Default;
+end record;
+
+// Layout of cui_menu_opts.
+@C.Layout
+public type MenuOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Trigger glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Trigger appearance.
+  public Variant: Nav.ButtonVariant := Nav.ButtonVariant.Default;
+  // Native popup placement.
+  public Placement: int32 := 0;
+  // Popup width in points.
+  public Width: float32 := 0.0;
+  // Use the caption as a tooltip.
+  public IconOnly: boolean := false;
+end record;
+
+// Layout of cui_menu_item_opts.
+@C.Layout
+public type MenuItemOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Leading glyph.
+  public Icon: option of cpointer of C.Char := None;
+  // Shortcut hint.
+  public Shortcut: option of cpointer of C.Char := None;
+  // Highlight a destructive action.
+  public Danger: boolean := false;
+  // Prevent activation.
+  public Disabled: boolean := false;
+  // Show a trailing check.
+  public Checked: boolean := false;
+  // Label font.
+  public Typeface: Nav.Font := Nav.Font.Body;
+  // Label size in points.
+  public Points: float32 := 0.0;
+end record;
+
+// Layout of cui_toast_opts.
+@C.Layout
+public type ToastOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Secondary text.
+  public Description: option of cpointer of C.Char := None;
+  // Native tone index.
+  public Tone: int32 := 0;
+  // Timeout in seconds.
+  public Duration: float32 := 0.0;
+  // Optional action label.
+  public Action: option of cpointer of C.Char := None;
+  // Display the remaining time.
+  public ShowTimer: boolean := false;
+end record;
+
+// Join adjacent buttons until EndGroup.
+public procedure BeginGroup(Ui: Raw.Context) external Cui name 'cui_button_group_begin';
+
+// Finish the current button group.
+public procedure EndGroup(Ui: Raw.Context) external Cui name 'cui_button_group_end';
+
+// Return true when the user requests a copy of Value.
+public function CopyButton(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Value: option of cpointer of C.Char
+): boolean external Cui name 'cui_copy_button';
+
+// Return true once for a completed hold.
+public function Hold(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  Options: cpointer of HoldOptions
+): boolean external Cui name 'cui_hold_button_ex';
+
+// Open a menu scope only when this returns true.
+public function BeginMenu(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  Options: cpointer of MenuOptions
+): boolean external Cui name 'cui_menu_begin';
+
+// Finish the open popup.
+public procedure EndMenu(Ui: Raw.Context) external Cui name 'cui_menu_end';
+
+// Insert a heading in the menu.
+public procedure MenuLabel(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char
+) external Cui name 'cui_menu_label';
+
+// Separate two sets of menu items.
+public procedure MenuSeparator(Ui: Raw.Context) external Cui name 'cui_menu_separator';
+
+// Return true on activation of the current menu row.
+public function MenuItem(
+  Ui: Raw.Context;
+  Caption: cpointer of C.Char;
+  Options: cpointer of MenuItemOptions
+): boolean external Cui name 'cui_menu_item_ex';
+
+// Queue feedback and return its native handle.
+public function Toast(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  Options: cpointer of ToastOptions
+): int32 external Cui name 'cui_toast_ex';
+
+// Start the right-aligned dialog action row.
+public procedure BeginFooter(Ui: Raw.Context) external Cui name 'cui_dialog_footer_begin';
+
+// Finish the dialog action row.
+public procedure EndFooter(Ui: Raw.Context) external Cui name 'cui_dialog_footer_end';
+
+// Draw Content with the secondary theme color in Ui.
+public procedure Secondary(
+  Ui: Raw.Context;
+  Content: cpointer of C.Char
+) external Cui name 'cui_secondary';
+
+// Draw small muted Content in Ui.
+public procedure Muted(Ui: Raw.Context; Content: cpointer of C.Char) external Cui name 'cui_muted';
+
+// Draw Content as inline code in Ui.
+public procedure Code(Ui: Raw.Context; Content: cpointer of C.Char) external Cui name 'cui_code';
+
+// Draw Keys as a shortcut in Ui.
+public procedure Keycap(Ui: Raw.Context; Keys: cpointer of C.Char) external Cui name 'cui_kbd';
+
+// Draw one Glyph at Size points in Ui.
+public procedure Emoji(
+  Ui: Raw.Context;
+  Glyph: cpointer of C.Char;
+  Size: float32
+) external Cui name 'cui_emoji';
+
+end unit;
+

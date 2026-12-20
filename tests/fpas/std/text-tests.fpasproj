@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-text-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-text-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Text"]
+}

@@ -1,0 +1,95 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.Routines.Compound;
+
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+
+// Allocate adjacent registers matching ValueTypes and passing Modes. Return the first register, or
+// zero for an empty window.
+public function AllocateWindow(ValueTypes: array of int64; Modes: array of int64): int64;
+begin
+  var Base: int64 := 0;
+  for I: int64 := 0 to ValueTypes.Length() - 1 do
+    var Role: int64 := ImageWire.RoleValue;
+    if Modes[I] <> ImageWire.ModeValue then
+      Role := ImageWire.RoleBorrow;
+    end if;
+    const Register: int64 := Routines.AddRegisterRole(ValueTypes[I], Role);
+    if I = 0 then
+      Base := Register;
+    end if;
+  end for;
+
+  return Base;
+end function;
+
+// Copies values or moves owners into consecutive fresh registers and returns the first one.
+// Use Values as source registers and ValueTypes as their types. Return zero when the window is
+// empty.
+public function MakeWindow(Values: array of int64; ValueTypes: array of int64): int64;
+begin
+  var Base: int64 := 0;
+  for I: int64 := 0 to Values.Length() - 1 do
+    const Register: int64 := Routines.AddValueOrOwner(ValueTypes[I]);
+    if ImageTypes.TypeOwns(ValueTypes[I]) then
+      discard Routines.Emit(ImageWire.OpMoveOwned, Register, Values[I], 0, 0);
+    else
+      discard Routines.Emit(ImageWire.OpCopy, Register, Values[I], 0, 0);
+    end if;
+
+    if I = 0 then
+      Base := Register;
+    end if;
+  end for;
+
+  return Base;
+end function;
+
+// Emit a copy of Register to a new value register of ValueType and return the new index.
+public function CopyRegister(Register: int64; ValueType: int64): int64;
+begin
+  const Copy: int64 := Routines.AddRegister(ValueType);
+  discard Routines.Emit(ImageWire.OpCopy, Copy, Register, 0, 0);
+  return Copy;
+end function;
+
+// Emit a load of integer Number with ValueType and return the destination register.
+public function IntegerRegister(Number: int64; ValueType: int64): int64;
+begin
+  const Register: int64 := Routines.AddRegister(ValueType);
+  discard Routines.Emit(
+    ImageWire.OpLoadConst,
+    Register,
+    ImageTypes.NumberConstant(Number, ValueType),
+    0,
+    0
+  );
+  return Register;
+end function;
+
+// Compare Left and Right registers with Predicate. Return the new Boolean result register.
+public function CompareRegisters(Left: int64; Right: int64; Predicate: int64): int64;
+begin
+  const Condition: int64 := Routines.AddRegister(ImageWire.BooleanType);
+  discard Routines.Emit(ImageWire.OpCompare, Condition, Left, Right, Predicate);
+  return Condition;
+end function;
+
+// Set every jump instruction in Jumps to the next instruction position.
+public procedure PatchJumps(Jumps: array of int64);
+begin
+  PatchJumpsTo(Jumps, Routines.CurrentCodeCount);
+end procedure;
+
+// Set every jump instruction in Jumps to the function-local Target.
+public procedure PatchJumpsTo(Jumps: array of int64; Target: int64);
+begin
+  for Jump: int64 in Jumps do
+    Routines.Patch(Jump, 0, Target);
+  end for;
+end procedure;
+
+end unit;
+

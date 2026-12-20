@@ -1,0 +1,71 @@
+// [Documentation](../../../../docs/pascal/std/text/format.md#source)
+
+unit Tests.Fpas.Std.Text.Format;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as F;
+
+@Test.Fact('Reuse mixed arguments and escape literal braces')
+procedure Messages();
+begin
+  const Name: string := 'Ada';
+  const Args: array of F.Argument := [Name, 7, true, cast 65 as char];
+  Assert.Equal('Hello, Ada!', F.Text('Hello, {0}!', [Name]));
+  Assert.Equal('{007} Ada true A 7', F.Text('{{{1:D3}}} {0} {2} {3} {1}', Args));
+  Assert.Equal('{}', F.Text('{{}}', []));
+  Assert.Equal('|  é|é  |', F.Text('|{0,3}|{0,-3}|', ['é']));
+end procedure;
+
+@Test.Fact('Format numeric fields without narrowing the inputs')
+procedure Numbers();
+begin
+  Assert.Equal('Price: 12.50 EUR', F.Text('Price: {0:F2} EUR', [12.5]));
+  Assert.Equal('Color: #0000FF', F.Text('Color: #{0:X6}', [255]));
+  Assert.Equal('-003 ff 101 10', F.Text('{0:D3} {1:x} {2:B} {3:o}', [-3, 255, 5, 8]));
+  Assert.Equal('18446744073709551616', F.Text('{0}', [cast 18446744073709551616 as uint128]));
+  Assert.Equal('1.50', F.Text('{0:F}', [cast 1.5 as float32]));
+  Assert.Equal(
+    '1 2 3 4 5',
+    F.Text(
+      '{0} {1} {2} {3} {4}',
+      [cast 1 as int8, cast 2 as int16, cast 3 as int32, cast 4 as int64, cast 5 as int128]
+    )
+  );
+  Assert.Equal(
+    '1 2 3 4 5',
+    F.Text(
+      '{0} {1} {2} {3} {4}',
+      [cast 1 as uint8, cast 2 as uint16, cast 3 as uint32, cast 4 as uint64, cast 5 as uint128]
+    )
+  );
+  Assert.Equal(
+    '1.5 1.5 1.5',
+    F.Text('{0:F1} {1:F1} {2:F1}', [cast 1.5 as float16, cast 1.5 as float128, cast 1.5 as decimal])
+  );
+  Assert.Equal('42', F.Text('{0}', [F.Argument.Signed64(42)]));
+end procedure;
+
+@Test.Fact('Report invalid patterns with a UTF-8 byte offset')
+procedure InvalidPatterns();
+begin
+  Assert.IsError(F.TryText('{', []));
+  Assert.IsError(F.TryText('{1}', [0]));
+  Assert.IsError(F.TryText('{0:D}', ['abc']));
+  Assert.IsError(F.TryText('{0:F2}', [1]));
+  Assert.IsError(F.TryText('{0:Q}', [1]));
+  Assert.IsError(F.TryText('{0,}', [1]));
+  Assert.IsError(F.TryText('{0,20001}', [1]));
+  Assert.IsError(F.TryText('{0:D20001}', [1]));
+  Assert.IsError(F.TryText('{9223372036854775808}', [1]));
+  case F.TryText('é}', []) of
+    when Error(F.FormatError.Invalid(const Offset: int64, const Message: string)):
+      Assert.Equal(2, Offset);
+      Assert.IsTrue(Message <> '');
+    when Ok(_):
+      panic('Expected an invalid closing brace');
+  end case;
+end procedure;
+
+end unit;
+

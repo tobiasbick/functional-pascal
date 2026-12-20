@@ -1,0 +1,315 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/layout.md)
+
+unit Std.Ui.Gui.Layout;
+
+uses Std.Interop.C as C;
+
+// Choose how CUI determines a dimension.
+public type Extent = enum
+  // Use the content's preferred size.
+  Fit;
+  // Take a share of free space with weight one.
+  Fill;
+  // Take a share of free space with the given weight.
+  Grow(Weight: float32);
+  // Request a fixed number of logical points.
+  Fixed(Points: float32);
+  // Use a percentage of the parent's inner dimension.
+  Percent(Value: float32);
+end enum;
+
+// Arrange the children of a container.
+@C.Enum
+public type Flow = enum
+  // Place children on the vertical axis.
+  Column;
+  // Place children on the horizontal axis.
+  Row;
+  // Place children in the same space in draw order.
+  Stack;
+  // Place children in equally wide columns with content-sized rows.
+  Grid;
+end enum;
+
+// Align children across the container's main axis.
+@C.Enum
+public type Alignment = enum
+  // Use the default for the container's flow.
+  Default;
+  // Place children against the start edge.
+  Start;
+  // Center children.
+  Center;
+  // Place children against the end edge.
+  EndAt;
+  // Stretch children that accept the cross-axis space.
+  Stretch;
+end enum;
+
+// Distribute free space on the main axis.
+@C.Enum
+public type Justification = enum
+  // Keep the free space after the children.
+  Start;
+  // Divide the free space between both edges.
+  Center;
+  // Keep the free space before the children.
+  EndAt;
+  // Put equal amounts of free space between children.
+  Between;
+  // Put half as much free space at each edge as between children.
+  Around;
+end enum;
+
+// Select the reading direction and the start edge.
+@C.Enum
+public type Direction = enum
+  // Take the parent's direction.
+  Inherit;
+  // Use the left edge as the start.
+  LeftToRight;
+  // Use the right edge as the start.
+  RightToLeft;
+  // Infer the direction from the first strong character in descendant text.
+  Auto;
+end enum;
+
+// Choose a shadow depth from the current theme.
+@C.Enum
+public type Elevation = enum
+  // Draw no shadow.
+  Flat;
+  // Draw a resting surface shadow.
+  Resting;
+  // Draw a raised surface shadow.
+  Raised;
+  // Draw a floating surface shadow.
+  Floating;
+end enum;
+
+// Resolve a color against the active CUI theme and accent.
+public type ColorRole = enum
+  // Window background.
+  Background;
+  // Default surface.
+  Surface;
+  // Raised surface.
+  SurfaceRaised;
+  // Muted surface.
+  SurfaceMuted;
+  // Primary foreground.
+  Foreground;
+  // Secondary text.
+  TextSecondary;
+  // Muted text.
+  TextMuted;
+  // Default outline.
+  Border;
+  // Subtle outline.
+  BorderSubtle;
+  // Strong outline.
+  BorderStrong;
+  // Current accent.
+  Accent;
+  // Strong form of the accent.
+  AccentStrong;
+  // Subtle form of the accent.
+  AccentSubtle;
+  // Foreground on the accent.
+  AccentForeground;
+  // Successful outcome.
+  Success;
+  // Warning state.
+  Warning;
+  // Error or destructive action.
+  Danger;
+  // Informational state.
+  Info;
+  // Selected control fill.
+  ControlOn;
+  // Glyph on a control.
+  ControlGlyph;
+  // Default control track.
+  ControlTrack;
+  // Control track under the pointer.
+  ControlTrackHover;
+  // Default control thumb.
+  ControlThumb;
+  // Selected control thumb.
+  ControlThumbOn;
+  // Hover overlay.
+  Hover;
+  // Active overlay.
+  Active;
+  // Overlay behind modal content.
+  Scrim;
+  // Keyboard focus indicator.
+  FocusRing;
+  // First data series.
+  Series1;
+  // Second data series.
+  Series2;
+  // Third data series.
+  Series3;
+  // Fourth data series.
+  Series4;
+  // Fifth data series.
+  Series5;
+  // Sixth data series.
+  Series6;
+end enum;
+
+// Set a paint color or let the container supply its own color.
+public type Color = enum
+  // Use the container's default color for the field.
+  Default;
+  // Supply red, green, blue, and alpha channels from zero to 255.
+  Rgba(Red: uint8; Green: uint8; Blue: uint8; Alpha: uint8);
+  // Resolve the named Role each time CUI renders the view.
+  Theme(Role: ColorRole);
+end enum;
+
+// Options for any CUI box. Measurements use logical points unless stated otherwise.
+public type BoxOptions = record
+  // Optional local ID for scrolling and reveal requests.
+  public Id: option of string := None;
+  // Placement of children.
+  public Flow: Flow := Flow.Column;
+  // Requested horizontal size.
+  public Width: Extent := Extent.Fit;
+  // Requested vertical size.
+  public Height: Extent := Extent.Fit;
+  // Minimum width. Zero leaves the limit unset.
+  public MinWidth: float32 := 0.0;
+  // Maximum width. Zero leaves the limit unset.
+  public MaxWidth: float32 := 0.0;
+  // Minimum height. Zero leaves the limit unset.
+  public MinHeight: float32 := 0.0;
+  // Maximum height. Zero leaves the limit unset.
+  public MaxHeight: float32 := 0.0;
+  // Default inner padding on each edge.
+  public Padding: float32 := 0.0;
+  // Positive override for the horizontal padding.
+  public PadX: float32 := 0.0;
+  // Positive override for the vertical padding.
+  public PadY: float32 := 0.0;
+  // Positive override at the top edge.
+  public PadTop: float32 := 0.0;
+  // Positive override at the end edge, the right edge in left-to-right layout.
+  public PadRight: float32 := 0.0;
+  // Positive override at the bottom edge.
+  public PadBottom: float32 := 0.0;
+  // Positive override at the start edge, the left edge in left-to-right layout.
+  public PadLeft: float32 := 0.0;
+  // Separation between children and wrapped lines.
+  public Gap: float32 := 0.0;
+  // Fixed column count, or maximum count when MinColumnWidth is positive.
+  public Columns: int32 := 0;
+  // Minimum width of a responsive grid column. Zero selects a fixed count.
+  public MinColumnWidth: float32 := 0.0;
+  // Wrap a row when its children do not fit.
+  public Wrap: boolean := false;
+  // Cross-axis alignment.
+  public Align: Alignment := Alignment.Default;
+  // Main-axis distribution.
+  public Justify: Justification := Justification.Start;
+  // Fill color. The default leaves the background transparent.
+  public Background: Color := Color.Default;
+  // Outline color. The default uses the theme border.
+  public BorderColor: Color := Color.Default;
+  // Outline width.
+  public Border: float32 := 0.0;
+  // Default corner radius.
+  public Radius: float32 := 0.0;
+  // Positive override for the top left corner.
+  public RadiusTopLeft: float32 := 0.0;
+  // Positive override for the top right corner.
+  public RadiusTopRight: float32 := 0.0;
+  // Positive override for the bottom right corner.
+  public RadiusBottomRight: float32 := 0.0;
+  // Positive override for the bottom left corner.
+  public RadiusBottomLeft: float32 := 0.0;
+  // Shadow depth.
+  public Elevation: Elevation := Elevation.Flat;
+  // Enable horizontal scrolling in addition to vertical scrolling.
+  public ScrollX: boolean := false;
+  // Make the box vertically scrollable.
+  public ScrollY: boolean := false;
+  // Clip descendants to this box.
+  public Clip: boolean := false;
+  // Opacity factor. CUI treats zero as the default of one.
+  public Opacity: float32 := 0.0;
+  // Reading direction for the contents.
+  public Direction: Direction := Direction.Inherit;
+end record;
+
+// Size, appearance, and overflow behavior for a dedicated scroll area.
+public type ScrollOptions = record
+  // Optional local ID for scroll and reveal requests.
+  public Id: option of string := None;
+  // Requested horizontal size.
+  public Width: Extent := Extent.Fit;
+  // Requested vertical size. CUI uses Fill for Fit.
+  public Height: Extent := Extent.Fit;
+  // Enable horizontal scrolling in addition to vertical scrolling.
+  public Horizontal: boolean := false;
+  // Padding on all edges in points.
+  public Padding: float32 := 0.0;
+  // Separation between children in points.
+  public Gap: float32 := 0.0;
+  // Fade content at an edge with more content beyond it.
+  public FadeEdges: boolean := false;
+  // Fade to this color, or to the nearest opaque ancestor by default.
+  public FadeColor: Color := Color.Default;
+end record;
+
+// Options for a CUI card container.
+public type CardOptions = record
+  // Optional local ID for focus, hover state, and reveal requests.
+  public Id: option of string := None;
+  // Requested horizontal size.
+  public Width: Extent := Extent.Fit;
+  // Requested vertical size.
+  public Height: Extent := Extent.Fit;
+  // Minimum width. Zero leaves the limit unset.
+  public MinWidth: float32 := 0.0;
+  // Maximum width. Zero leaves the limit unset.
+  public MaxWidth: float32 := 0.0;
+  // Default padding on all edges in points.
+  public Padding: float32 := 0.0;
+  // Positive override for the horizontal padding.
+  public PadX: float32 := 0.0;
+  // Positive override for the vertical padding.
+  public PadY: float32 := 0.0;
+  // Separation between children. Zero uses the CUI card default.
+  public Gap: float32 := 0.0;
+  // Placement of children.
+  public Flow: Flow := Flow.Column;
+  // Cross-axis alignment.
+  public Align: Alignment := Alignment.Default;
+  // Wrap children in a row when they do not fit.
+  public Wrap: boolean := false;
+  // Lift the card on hover and accept clicks.
+  public Hoverable: boolean := false;
+  // Use a muted fill instead of the default bordered surface.
+  public Muted: boolean := false;
+  // Use the accent border on a bordered card.
+  public Selected: boolean := false;
+end record;
+
+// Options for a split with two resizable panes.
+public type SplitOptions = record
+  // Place panes top to bottom. The default places panes side by side.
+  public Vertical: boolean := false;
+  // Minimum size of the first pane. Zero uses the native default.
+  public MinFirst: float32 := 0.0;
+  // Minimum size of the second pane. Zero uses the native default.
+  public MinSecond: float32 := 0.0;
+  // Requested horizontal size. CUI uses Fill for Fit.
+  public Width: Extent := Extent.Fit;
+  // Requested vertical size. CUI uses Fill for Fit.
+  public Height: Extent := Extent.Fit;
+end record;
+
+end unit;
+

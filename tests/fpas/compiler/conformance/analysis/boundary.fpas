@@ -1,0 +1,162 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.Boundary;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Violation(Path: string; Text: string): string;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Doc: Directives.Document := Directives.Document(
+    Path := Path,
+    Text := Bytes,
+    Tokens := Bytes
+  );
+  var At: int64 := 0;
+  var Import: string := '';
+  var Reading: boolean := false;
+  var CodeAlias: string := '';
+  var Prior: string := '';
+  while At < Bytes.Length() do
+    const Item: Tokens.Token := Tokens.Read(Doc, At);
+    At := Item.Past;
+    if Item.Word = 'uses' then
+      Reading := true;
+      Import := '';
+    elsif Reading and (Item.Word = 'as') then
+      if (Import in ['Compiler.Source.Diagnostics', 'Compiler.Source.Scanner'])
+        or (Strings.StartsWith(Import, 'Compiler.Source.Diagnostics.')
+        and (Import <> 'Compiler.Source.Diagnostics.Origin'))
+      then
+        return Import;
+      end if;
+
+      if Import = 'Compiler.Source.DiagnosticCodes' then
+        CodeAlias := Tokens.Read(Doc, At).Word;
+      end if;
+
+      Reading := false;
+    elsif Reading then
+      Import := Import + Item.Word;
+    elsif (Prior = '.') and (Item.Word in [
+      'Problem',
+      'NodeProblem',
+      'TokenProblem',
+      'TypeProblem'
+    ])
+    then
+      return Item.Word;
+    elsif (CodeAlias <> '') and (Prior = CodeAlias) and (Item.Word = '.') then
+      const Member: string := Tokens.Read(Doc, At).Word;
+      if not (Member in ['NativeValueNumber', 'InvalidValue']) then
+        return Member;
+      end if;
+    end if;
+
+    Prior := Item.Word;
+  end while;
+
+  return '';
+end function;
+
+@Test.Fact
+procedure CodeGenerationCannotReportLanguageErrors();
+begin
+  Assert.Equal(
+    'Compiler.Source.Diagnostics',
+    Violation('example', 'uses Compiler.Source.Diagnostics as D;')
+  );
+  Assert.Equal('Problem', Violation('example', 'Sem.Problem();'));
+  Assert.Equal(
+    'Compile',
+    Violation('example', 'uses Compiler.Source.DiagnosticCodes as C; C.Compile;')
+  );
+  Assert.Equal(
+    '',
+    Violation('example', '// Sem.Problem()'#10'uses Compiler.Source.Diagnostics.Origin as At;')
+  );
+  for Area: string in ['lowering', 'image', 'ssa', 'backend'] do
+    const Root: string := Harness.Join(Harness.Repository(), 'src/fpas/compiler/compiler/' + Area);
+    using const Listing: Dir.Cursor := Dir.OpenTree(Root).Unwrap();
+    while true do
+      case Dir.Next(Listing).Unwrap() of
+        when None:
+          break;
+        when Some(const Entry: Dir.Entry):
+          if (Entry.Kind = Fs.EntryKind.RegularFile) and Strings.EndsWith(Entry.Path, '.fpas') then
+            const Found: string := Violation(Entry.Path, File.ReadText(Entry.Path).Unwrap());
+            if Found <> '' then
+              Assert.Fail(
+                Entry.Path + ': move language diagnostics to semantic analysis (' + Found + ')'
+              );
+            end if;
+          end if;
+      end case;
+    end while;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidSuiteRunnerBeforeEmission();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Join(Work.Directory, 'sdk');
+  discard Dir.Create(Root).Unwrap();
+  discard Dir.Create(Harness.Join(Work.Directory, 'tests')).Unwrap();
+  Harness.Write(Root, 'std.workspace', '{"version":1,"projects":["core.fpasproj"]}');
+  Harness.Write(
+    Root, 'core.fpasproj',
+    '{"version":1,"kind":"units","name":"local-std","standard":true,"namespaces":["Std.Test"],"exports":["Std.Test"]}'
+  );
+  Harness.Write(
+    Root, 'test.fpas',
+    'unit Std.Test; public procedure Run(X: int64); begin null; end procedure; end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","namespaces":["Tests.Example"]}'
+  );
+  Harness.Write(Work.Directory, 'tests/example.fpas', 'unit Tests.Example; end unit;');
+  const Args: array of string := ['--std-root', 'sdk', 'suite.fpasproj'];
+  const Checked: Harness.Execution := Harness.Compiler(Work.Directory, ['check'] + Args, 1);
+  Harness.ExpectText(
+    Checked.Diagnostic,
+    ['test.fpas:1:33: error FP3000: Std.Test.Run must be a parameterless procedure']
+  );
+  const Cached: Harness.Execution := Harness.Compiler(Work.Directory, ['check'] + Args, 1);
+  const Built: Harness.Execution := Harness.Compiler(Work.Directory, ['build'] + Args, 1);
+  Assert.Equal(Checked.Diagnostic, Cached.Diagnostic);
+  Assert.Equal(Checked.Diagnostic, Built.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure FiniteGenericCallsHaveNoLoweringDepthLimit();
+begin
+  var Source: string := 'program Chain;'#10 +
+    'function Step0 of T(Value: T): T; begin return Value; end function;'#10;
+  for I: int64 := 1 to 50 do
+    Source := Source + 'function Step' + Harness.Digits(cast I as uint64) +
+      ' of T(Value: T): T; begin return Step' + Harness.Digits(cast (I - 1) as uint64) +
+      '(Value); end function;'#10;
+  end for;
+
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'chain.fpas', Source +
+      'begin if Step50(7) <> 7 then panic(''wrong result''); end if; end; end program;'
+  );
+  Harness.Compile(Work.Directory, 'chain.fpas', 'chain.exe');
+  Harness.Run(Work.Directory, 'chain.exe', [], 0, '', []);
+end procedure;
+
+end unit;
+

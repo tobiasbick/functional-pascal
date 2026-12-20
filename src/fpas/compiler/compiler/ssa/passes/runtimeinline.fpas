@@ -1,0 +1,88 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#runtime-inlining)
+
+unit Compiler.Ssa.Passes.RuntimeInline;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Passes.Inline as SsaInline;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Rounds that turn a routine into a leaf after its own callees inline.
+const PromotionRounds: int64 := 4;
+// No routine ID uses this value, so every routine can receive inlined bodies.
+const NoEntry: uint64 := $ffffffffffffffff;
+
+function CountCalls(Graphs: array of Ssa.Graph): array of int64;
+begin
+  const Counts: Mem.Address := Scratch.NewIdx(Graphs.Length());
+  for I: int64 := 0 to Graphs.Length() - 1 do
+    Scratch.SetIdx(Counts, I, 0);
+  end for;
+
+  for Graph: Ssa.Graph in Graphs do
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if Step.Kind = Op.Call then
+          const Target: int64 := cast Step.Aux0 as int64;
+          Scratch.SetIdx(Counts, Target, Scratch.GetIdx(Counts, Target) + 1);
+        end if;
+      end for;
+    end for;
+  end for;
+
+  const Result: array of int64 := Scratch.IdxToArray(Counts, Graphs.Length());
+  Scratch.Free(Counts);
+  return Result;
+end function;
+
+// Inline small raw leaf routines into their callers in the early-optimized runtime Graphs.
+// An empty graph marks a routine that the archive omits. Fixed marks each routine that an
+// application can replace, so calls to it stay calls.
+public function Optimize(Graphs: array of Ssa.Graph; Fixed: array of boolean): array of Ssa.Graph;
+requires Graphs.Length() = Fixed.Length();
+begin
+  const Counts: array of int64 := CountCalls(Graphs);
+  var Current: array of Ssa.Graph := Graphs;
+  for Round: int64 := 1 to PromotionRounds do
+    const Sources: array of Ssa.Graph := Current;
+    const Leaves: array of boolean := array.Generate(
+      Sources.Length(), function(I: int64): boolean begin
+        return not Fixed[I] and SsaInline.CanInlineRuntime(Sources[I]);
+      end function
+    );
+    var Next: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
+    var Progress: boolean := false;
+    for I: int64 := 0 to Sources.Length() - 1 do
+      const Source: Ssa.Graph := Sources[I];
+      if (Source.Blocks.Length() = 0) or Leaves[I] then
+        ArrayList.Append(var Next, Source);
+        continue;
+      end if;
+      var Changed: boolean := false;
+      var Graph: Ssa.Graph := SsaInline.Optimize(
+        cast I as uint64, NoEntry, Source, Sources, Leaves, Counts, var Changed
+      );
+      if Changed then
+        Graph := Dce.Optimize(Simplify.Optimize(Graph));
+        Progress := true;
+      end if;
+
+      ArrayList.Append(var Next, Graph);
+    end for;
+
+    Current := ArrayList.Finish(Next);
+    if not Progress then
+      break;
+    end if;
+  end for;
+
+  return Current;
+end function;
+
+end unit;
+

@@ -1,0 +1,283 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/inputs.md)
+
+unit Std.Ui.Gui.Inputs.Smart;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Inputs.Native as Native;
+uses Std.Ui.Gui.Layout.Native as Layout;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Mvu.Composition as Composition;
+
+library Cui 'cui';
+
+function ValidSize(Value: float32): boolean;
+begin
+  return (Value >= 0.0) and ((Value - Value) = 0.0);
+end function;
+
+// Edit Value in place. Style sets the text and capacity. Send Change on commit. Draw Id in Frame under Scope. Keep the draft in Buffers.
+public procedure InlineEdit of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Id: string;
+  Value: string;
+  Style: Inputs.InlineStyle;
+  Change: function(Value: string): TMsg
+);
+begin
+  if not Editors.ValidText(
+    Value
+  ) or (Style.Capacity < 1) or (Style.Capacity > 512) or (Value.ToUtf8Bytes().Length() >=
+    Style.Capacity) or not ValidSize(
+    Style.Points
+  )
+  then
+    Frame.Failure := Some('Invalid inline text, size or capacity.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Hint: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Placeholder);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  const Path: string := Composition.ScopeId(Scope, Id);
+  const Current: option of Editors.Buffer := if Frame.Live then
+    Editors.Preview(Frame.Ui, Value, Style.Capacity)
+  else
+    Editors.Draft(var Buffers, Path, Value, Frame.Number)
+  end if;
+  if Current is None then
+    Frame.Failure := Some('Could not allocate an inline editor.');
+    return;
+  end if;
+  const Item: Editors.Buffer := Current.Unwrap();
+  using const Options: C.Block of Native.InlineOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.InlineOptions(Font := Style.Font, Points := Style.Points, Placeholder := Hint)
+  );
+  const Flags: int32 := Native.InlineEdit(
+    Frame.Ui,
+    Key.Unwrap(),
+    Item.Address,
+    C.ToSize(Style.Capacity),
+    Options.Address()
+  );
+  Widgets.Focus(var Frame, Scope, Id);
+  if not Frame.Live and ((Flags and 1) <> 0) then
+    Editors.Submitted(var Buffers, Path, Item);
+    Frame.Messages := Frame.Messages + [Change(C.CopyText(Item.Address))];
+  end if;
+end procedure;
+
+// Adjust Value by dragging or typing. Style sets limits and units. Send the proposed value to Change. Draw Id in Frame under Scope.
+public procedure Scrub of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Value: float32;
+  Style: Inputs.ScrubStyle;
+  Change: function(Value: float32): TMsg
+);
+begin
+  if not ((Value >= Style.Minimum) and (Value <= Style.Maximum) and (Style.Minimum <
+    Style.Maximum)) or not ValidSize(
+    Style.Maximum - Style.Minimum
+  ) or not ValidSize(Style.Step)
+  then
+    Frame.Failure := Some('Invalid scrub range, value or step.');
+    return;
+  end if;
+  const Title: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Style.Label);
+  const Units: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Suffix);
+  const Format: option of cpointer of C.Char := if Style.Tenths then
+    Widgets.Text(var Frame, '%.1f')
+  else
+    None
+  end if;
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  using const Options: C.Block of Native.ScrubOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.ScrubOptions(
+      Step := Style.Step,
+      Suffix := Units,
+      Format := Format,
+      Width := Layout.Extent(Style.Width)
+    )
+  );
+  var Next: float32 := Value;
+  if Native.Scrub(
+    Frame.Ui,
+    Title.Unwrap(),
+    var Next,
+    Style.Minimum,
+    Style.Maximum,
+    Options.Address()
+  ) and not Frame.Live
+  then
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+
+  Widgets.Focus(var Frame, Scope, Id);
+end procedure;
+
+// Edit Value as a currency amount with Style. Send the new amount to Change. Draw Id in Frame under Scope.
+public procedure MoneyInput of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Value: float64;
+  Style: Inputs.MoneyStyle;
+  Change: function(Value: float64): TMsg
+);
+begin
+  if not ((Value - Value) = 0.0) or (Style.Decimals < -1) or (Style.Decimals > 61) then
+    Frame.Failure := Some('Invalid money amount or decimal count.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  using const Options: C.Block of Native.MoneyOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.MoneyOptions(
+      Label := Text.OptionalText(var Frame, Style.Label),
+      Symbol := Text.OptionalText(var Frame, Style.Symbol),
+      Code := Text.OptionalText(var Frame, Style.Code),
+      Decimals := Style.Decimals,
+      Hint := Text.OptionalText(var Frame, Style.Hint)
+    )
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  var Next: float64 := Value;
+  if Native.Money(Frame.Ui, Key.Unwrap(), var Next, Options.Address()) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+
+  Widgets.Focus(var Frame, Scope, Id);
+end procedure;
+
+// Record a key and modifiers over Value. Show Placeholder when empty. Send Change on capture or clear. Draw Id in Frame under Scope.
+public procedure ShortcutRecorder of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Value: Inputs.Combo;
+  Placeholder: string;
+  Change: function(Value: Inputs.Combo): TMsg
+);
+begin
+  if (Value.Modifiers < 0) or (Value.Modifiers > 15) or (Value.Key < 0) or (Value.Key > 73) then
+    Frame.Failure := Some('Invalid CUI shortcut.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  using const Options: C.Block of Native.RecorderOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.RecorderOptions(Placeholder := Text.OptionalText(var Frame, Placeholder))
+  );
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+  var Next: Inputs.Combo := Value;
+  if Native.RecordKey(Frame.Ui, Key.Unwrap(), var Next, Options.Address()) and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(Next)];
+  end if;
+
+  Widgets.Focus(var Frame, Scope, Id);
+end procedure;
+
+// Browse emoji with Style and Value. Send a choice or tone change to Change. Draw Id in Frame under Scope.
+public procedure EmojiPicker of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Value: Inputs.EmojiState;
+  Style: Inputs.EmojiStyle;
+  Change: function(Value: Inputs.EmojiChange): TMsg
+);
+begin
+  if (Value.Tone < 0) or (Value.Tone > 5) or not Editors.ValidText(
+    Value.Recent
+  ) or (Value.Recent.ToUtf8Bytes().Length() >= 256) or not ValidSize(
+    Style.Height
+  ) or not ValidSize(Style.Width)
+  then
+    Frame.Failure := Some('Invalid emoji history, tone or size.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Key is None then
+    return;
+  end if;
+  var Popup: option of cpointer of C.Char := None;
+  if Style.Popup <> '' then
+    Popup := Widgets.IdText(var Frame, Style.Popup);
+    if Popup is None then
+      return;
+    end if;
+  end if;
+  const History: option of Editors.Buffer := Editors.Preview(Frame.Ui, Value.Recent, 256);
+  if History is None then
+    Frame.Failure := Some('Could not allocate emoji history.');
+    return;
+  end if;
+
+  if (Popup is Some(_)) and not Buttons.BeginPopover(var Frame, Style.Popup, Style.Width, true) then
+    return;
+  end if;
+
+  using const Tone: C.Block of int32 := C.Allocate(1);
+  Tone.Store(0, Value.Tone);
+  using const Options: C.Block of Native.EmojiOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.EmojiOptions(
+      Height := Style.Height,
+      Recent := Some(History.Unwrap().Address),
+      Capacity := C.ToSize(256),
+      Tone := Some(Tone.Address())
+    )
+  );
+  const Pick: option of cpointer of C.Char := Native.Emoji(
+    Frame.Ui,
+    Key.Unwrap(),
+    Options.Address()
+  );
+  if not Frame.Live and ((Pick is Some(_)) or (Tone.Load(0) <> Value.Tone)) then
+    const Selected: string := case Pick of
+      when Some(const Glyph: cpointer of C.Char): C.CopyText(Glyph);
+      when None: '';
+    end case;
+    const State: Inputs.EmojiState := Inputs.EmojiState(
+      Recent := C.CopyText(History.Unwrap().Address),
+      Tone := Tone.Load(0)
+    );
+    Frame.Messages := Frame.Messages + [
+      Change(Inputs.EmojiChange(State := State, Selected := Selected))
+    ];
+    if (Popup is Some(_)) and (Pick is Some(_)) and ((Style.Remaining < 0)
+      or (Selected.ToUtf8Bytes().Length() <= Style.Remaining))
+    then
+      Buttons.ClosePopup(Frame.Ui, Popup.Unwrap());
+    end if;
+  end if;
+
+  if Popup is Some(_) then
+    Buttons.EndPopover(Frame.Ui);
+  end if;
+end procedure;
+
+end unit;
+

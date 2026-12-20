@@ -1,0 +1,204 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Query.Completion;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Complete(
+  Folder: string;
+  Context: string;
+  Source: string;
+  Row: string;
+  Column: string;
+  Options: array of string;
+  Code: int64
+): string;
+begin
+  const ResultRow: Harness.Execution := Harness.Compiler(
+    Folder, [
+      'query', 'complete', Context, '--file', Source,
+      '--line', Row, '--column', Column
+    ] + Options, Code
+  );
+  Assert.Equal('', ResultRow.Diagnostic);
+  discard Json.Parse(ResultRow.Output.ToUtf8Bytes()).Unwrap();
+  return ResultRow.Output;
+end function;
+
+@Test.Fact
+procedure CompletesAnUnfinishedMemberAndReplacesTheWholePrefixToken();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Prefix: string := 'program Probe;'#10'type Settings = record'#10
+    '  public Port: int64 := 1;'#10'  Mode: string := ''dev'';'#10
+    '  function Read(Self: Settings; Bias: int64): int64; begin return Self.Port + Bias; end function;'#10
+    'end record;'#10'begin'#10'  const Config: Settings := Settings();'#10'  discard Config.';
+  Harness.Write(Work.Directory, 'main.fpas', Prefix);
+  const Bare: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '9', '18', [], 0);
+  Harness.ExpectText(
+    Bare, [
+      '"status":"ok","context":"member","receiver":"Settings"',
+      '"name":"Port","kind":"field","signature":"Port: int64"',
+      '"name":"Mode","kind":"field","signature":"Mode: string"',
+      '"name":"Read","kind":"method","signature":"function Read(Bias: int64): int64;"',
+      '"totalCount":3,"truncated":false'
+    ]
+  );
+  const Limited: string := Complete(
+    Work.Directory,
+    'main.fpas',
+    'main.fpas',
+    '9',
+    '18',
+    ['--limit', '1'],
+    0
+  );
+  Assert.DoesNotContainText('"name":"Mode"', Limited);
+  Assert.ContainsText('"totalCount":3,"truncated":true', Limited);
+
+  Harness.Write(Work.Directory, 'main.fpas', Prefix + 'PoRT;'#10'end; end program;');
+  const Filtered: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '9', '20', [], 0);
+  Harness.ExpectText(
+    Filtered, [
+      '"replace":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":9,"column":18,"endLine":9,"endColumn":22',
+      '"prefix":"Po"', '"name":"Port"', '"totalCount":1'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure CompletesPublicMembersInTheSelectedWorkspaceProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  Harness.Write(
+    Folder, 'config.fpas', 'unit Config;'#10
+    'public type Settings = record'#10'  public Port: int64 := 1;'#10'  Secret: int64 := 2;'#10
+    '  public function Current(Self: Settings): int64; begin return Self.Port; end function;'#10
+    '  function PrivateRead(Self: Settings): int64; begin return Self.Secret; end function;'#10'end record;'#10
+    'public function Wrap of T(Value: T): T; begin return Value; end function;'#10'end unit;'
+  );
+  Harness.Write(
+    Folder,
+    'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Config"],"exports":["Config"]}'
+  );
+  Harness.Write(
+    Folder, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Folder,
+    'broken.fpasproj',
+    '{"version":1,"name":"broken","kind":"program","entry":"missing.fpas"}'
+  );
+  Harness.Write(
+    Folder,
+    'demo.workspace',
+    '{"version":1,"projects":["broken.fpasproj","app.fpasproj","lib.fpasproj"]}'
+  );
+  const Main: string := 'program App; uses Config as Config;'#10'begin'#10;
+  Harness.Write(
+    Folder,
+    'main.fpas',
+    Main +
+    '  const Item: Config.Settings := Config.Settings();'#10'  discard Item.'#10'end; end program;'
+  );
+
+  const Members: string := Complete(Folder, 'demo.workspace', 'main.fpas', '4', '16', [], 0);
+  Harness.ExpectText(
+    Members, [
+      '"name":"Port","kind":"field"',
+      '"name":"Current","kind":"method","signature":"function Current(): int64;"', '"totalCount":2'
+    ]
+  );
+  Assert.DoesNotContainText('"name":"Secret"', Members);
+  Assert.DoesNotContainText('"name":"PrivateRead"', Members);
+
+  Harness.Write(Folder, 'main.fpas', Main + '  discard Config.Wr'#10'end; end program;');
+  const Routine: string := Complete(Folder, 'demo.workspace', 'main.fpas', '3', '20', [], 0);
+  Harness.ExpectText(
+    Routine, [
+      '"receiver":"Config"', '"prefix":"Wr"',
+      '"name":"Wrap","kind":"routine","signature":"function Wrap of T(Value: T): T;"'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure ReportsTheExpectedTypeAtEmptyAndNamedArguments();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Before: string := 'program Probe;'#10
+    'procedure Send(Count: int64; Caption: string); begin null; end procedure;'#10
+    'begin'#10'  const LabelText: string := ''example'';'#10'  const Amount: int64 := 1;'#10;
+  Harness.Write(Work.Directory, 'main.fpas', Before + '  Send(1, );'#10'end; end program;');
+  const Positional: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '6', '11', [], 0);
+  Harness.ExpectText(
+    Positional, [
+      '"context":"argument","receiver":null,"expectedType":"string"',
+      '"argument":{"index":2,"name":"Caption","mode":"value"}',
+      '"name":"LabelText","kind":"binding","signature":"LabelText: string"'
+    ]
+  );
+  Assert.DoesNotContainText('"name":"Amount"', Positional);
+
+  Harness.Write(Work.Directory, 'main.fpas', Before + '  Send(Caption := );'#10'end; end program;');
+  const Named: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '6', '19', [], 0);
+  Harness.ExpectText(Named, ['"expectedType":"string"', '"argument":{"index":2,"name":"Caption"']);
+
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    Before + '  const Target: procedure(Size: int64; Text: string) := Send;'#10
+      '  Target(Text := LabelText, );'#10'end; end program;'
+  );
+  const Mixed: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '7', '29', [], 0);
+  Harness.ExpectText(
+    Mixed, ['"expectedType":"int64"', '"argument":{"index":1,"name":"Size"', '"name":"Amount"']
+  );
+  const Invalid: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '80', '1', [], 2);
+  Assert.ContainsText('"status":"invalid_position"', Invalid);
+end procedure;
+
+@Test.Fact
+procedure CompletesFromStdinWithByteOffsetAndReadyToApplyEdits();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'program Probe;'#10
+    'procedure Bump(var Value: int64); begin Value := Value + 1; end procedure;'#10
+    'begin'#10'  var Count: int64 := 1;'#10'  Bump();'#10'end; end program;';
+  const Offset: int64 := Strings.IndexOf(Source, '  Bump(').Unwrap() + 7;
+  const ViaStdin: Harness.Execution := Harness.CompilerStdin(
+    Work.Directory,
+    ['query', 'complete', '--stdin', '--offset', Format.Int64(Offset, Format.Radix.Decimal)],
+    Source.ToUtf8Bytes(),
+    0
+  );
+  Assert.Equal('', ViaStdin.Diagnostic);
+  discard Json.Parse(ViaStdin.Output.ToUtf8Bytes()).Unwrap();
+  Harness.ExpectText(
+    ViaStdin.Output,
+    [
+      '"status":"ok"',
+      '"context":"argument"',
+      '"mode":"var"',
+      '"beforeHash":',
+      '"expectedText":""',
+      '"edit":{"file":"<stdin>"',
+      '"newText":"var Count"'
+    ]
+  );
+end procedure;
+
+end unit;
+

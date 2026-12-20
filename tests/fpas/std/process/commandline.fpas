@@ -1,0 +1,185 @@
+// [Documentation](../../../../docs/pascal/std/process/commandline.md)
+
+program CommandLineTest;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+
+function Spec(): Cli.Application;
+begin
+  const Build: Cli.Command := Cli.Command(Name := 'build', Description := 'Build an application.');
+  const Run: Cli.Command := Cli.Command(
+    Name := 'run', Parent := ['build'], Description := 'Run the application.',
+    Arguments := [Cli.ArgumentSpec(Name := 'ARGS', Repeatable := true)],
+    Options := [
+      Cli.OptionSpec(
+        Name := '--jobs', Aliases := ['-j'], Kind := Cli.OptionKind.Integer,
+        ValueName := 'N', Required := true
+      ),
+      Cli.OptionSpec(
+        Name := '--mode', Kind := Cli.OptionKind.Text, DefaultValue := Some('fast'),
+        Choices := ['fast', 'slow']
+      ),
+      Cli.OptionSpec(
+        Name := '--tag',
+        Aliases := ['-t'],
+        Kind := Cli.OptionKind.Text,
+        Repeatable := true
+      ),
+      Cli.OptionSpec(Name := '--verbose')
+    ], Examples := ['app build run -j 2 source']
+  );
+  return Cli.Application(
+    Root := Cli.Command(Name := 'app'),
+    Subcommands := [Build, Run],
+    GlobalOptions := [
+      Cli.OptionSpec(
+        Name := '--trace-log', Kind := Cli.OptionKind.Text, ValueName := 'FILE', Repeatable := true
+      )
+    ],
+    Version := '1.0'
+  );
+end function;
+
+procedure CheckInvocation(App: Cli.Application);
+begin
+  case Cli.Parse(
+    App, [
+      '--trace-log',
+      'first',
+      'build',
+      'run',
+      '-j',
+      '-9223372036854775808',
+      '--tag=erst',
+      '-t',
+      'Grüße',
+      '--trace-log=last',
+      '--verbose=false',
+      '--',
+      '--tag',
+      '',
+      '-'
+    ]
+  ) of
+    when Ok(Cli.Outcome.Parsed(const Parsed: Cli.Invocation)):
+      if (Parsed.CommandPath <> 'app build run') or (Parsed.CommandName <> 'run')
+        or (Parsed.Arguments <> ['--tag', '', '-'])
+        or (Parsed.GetValues('--tag') <> [Cli.Value.Text('erst'), Cli.Value.Text('Grüße')])
+        or (Parsed.GetValues('--jobs') <> [Cli.Value.Integer(-9223372036854775808)])
+        or (Parsed.GetValues('--verbose') <> [Cli.Value.Flag(false)])
+        or (Parsed.GetValues('--mode') <> [Cli.Value.Text('fast')])
+        or (Parsed.GetValues('--trace-log') <> [Cli.Value.Text('first'), Cli.Value.Text('last')])
+        or not Parsed.IsSupplied('--verbose') or Parsed.IsSupplied('--mode')
+      then
+        panic('incorrect typed invocation');
+      end if;
+    when Ok(_), Error(_):
+      panic('expected a parsed invocation');
+  end case;
+end procedure;
+
+procedure ExpectError(App: Cli.Application; Words: array of string; Fragment: string);
+begin
+  case Cli.Parse(App, Words) of
+    when Error(Cli.ParseError.Invalid(const Path: string, const Message: string)):
+      if (Path <> 'app build run') or not (Fragment in Message) then
+        panic('unexpected argument error: ' + Path + ' ' + Message);
+      end if;
+    when Ok(_):
+      panic('expected an argument error');
+  end case;
+end procedure;
+
+procedure CheckHelpAndVersion(App: Cli.Application);
+begin
+  case Cli.Parse(App, ['build', 'run', '-h']) of
+    when Ok(Cli.Outcome.Help(const Help: string)):
+      if not ('Usage: app build run' in Help) or not ('--jobs, -j N' in Help)
+        or not ('app build run -j 2 source' in Help)
+        or not ('--trace-log FILE' in Help)
+      then
+        panic('missing command help');
+      end if;
+    when Ok(_), Error(_):
+      panic('expected help without required arguments');
+  end case;
+
+  if not (Cli.Parse(App, ['build', 'run', '--version']) is Ok(Cli.Outcome.Version('1.0'))) then
+    panic('expected version');
+  end if;
+end procedure;
+
+procedure CheckCompactHelp(App: Cli.Application);
+begin
+  const Compact: Cli.Application := App with
+    ShowGlobalOptionsInSubcommandHelp := false;
+  end with;
+  case Cli.Parse(Compact, ['build', 'run', '--help']) of
+    when Ok(Cli.Outcome.Help(const Help: string)):
+      if not ('--jobs, -j N' in Help) or ('--trace-log FILE' in Help)
+        or not ('See app --help for global options.' in Help)
+      then
+        panic('incorrect compact subcommand help');
+      end if;
+    when Ok(_), Error(_):
+      panic('expected compact subcommand help');
+  end case;
+
+  case Cli.Parse(Compact, ['--help']) of
+    when Ok(Cli.Outcome.Help(const Help: string)):
+      if not ('--trace-log FILE' in Help) or ('See app --help for global options.' in Help) then
+        panic('incorrect root help');
+      end if;
+    when Ok(_), Error(_):
+      panic('expected root help');
+  end case;
+
+  CheckInvocation(Compact);
+end procedure;
+
+procedure CheckAmbiguousAliases();
+begin
+  const Duplicate: Cli.Command := Cli.Command(
+    Name := 'run', Parent := ['build'],
+    Options := [
+      Cli.OptionSpec(Name := '--first', Aliases := ['-x']),
+      Cli.OptionSpec(Name := '--second', Aliases := ['-x'])
+    ]
+  );
+  const Bad: Cli.Application := Cli.Application(
+    Root := Cli.Command(Name := 'app'),
+    Subcommands := [Cli.Command(Name := 'build'), Duplicate]
+  );
+  ExpectError(Bad, ['build', 'run', '-x'], 'Duplicate or reserved option -x');
+end procedure;
+
+begin
+  const App: Cli.Application := Spec();
+
+  CheckInvocation(App);
+  CheckHelpAndVersion(App);
+  CheckCompactHelp(App);
+  CheckAmbiguousAliases();
+  ExpectError(App, ['build', 'run', 'source'], 'Missing required option --jobs');
+  ExpectError(App, ['build', 'run', '--jobs=1'], 'Missing argument ARGS');
+  ExpectError(App, ['build', 'run', '--jobs', '--'], 'Missing N');
+  ExpectError(App, ['build', 'run', '--jobs=9223372036854775808'], 'Expected an integer');
+  ExpectError(App, ['build', 'run', '--jobs=-9223372036854775809'], 'Expected an integer');
+  ExpectError(App, ['build', 'run', '--jobs=1', '-j', '2'], 'may only be used once');
+  ExpectError(App, ['build', 'run', '--mode=other'], 'Expected one of fast, slow');
+  ExpectError(App, ['build', 'run', '--bad'], 'Unknown option');
+
+  Process.SetExitCode(37);
+  if '--fail' in Process.Arguments() then
+    panic('requested failure');
+  end if;
+
+  Console.WriteLn('command line ok');
+  Console.WriteError('standard error ');
+  Console.WriteErrorLn('ok');
+end;
+
+end program;
+

@@ -1,0 +1,246 @@
+// [Documentation](../../../docs/pascal/std/test.md)
+
+unit Std.Test;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Reflection as Reflect;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+
+// Register a parameterless procedure as one test. Optional `Name` and `Comment` control its
+// displayed name and description.
+@Reflect.Retention(Reflect.RetentionPolicy.Runtime)
+@Reflect.Target([Reflect.ElementType.Routine])
+public type Fact = annotation
+  Name: string := '';
+  Comment: string := '';
+end annotation;
+
+// Register a procedure with inline rows or a function producing test cases. Optional `Name` and
+// `Comment` describe its cases.
+@Reflect.Retention(Reflect.RetentionPolicy.Runtime)
+@Reflect.Target([Reflect.ElementType.Routine])
+public type Theory = annotation
+  Name: string := '';
+  Comment: string := '';
+end annotation;
+
+// Bind one argument list to a theory procedure. Each application supplies one test case.
+@Reflect.Retention(Reflect.RetentionPolicy.Runtime)
+@Reflect.Target([Reflect.ElementType.Routine])
+@Reflect.Repeatable
+@Reflect.BindArguments
+public type InlineData = annotation
+end annotation;
+
+// Give each case of the routine at least `Milliseconds` to finish. The runner keeps a higher limit.
+// Use it for a case whose work cannot fit the default limit of a project run.
+@Reflect.Retention(Reflect.RetentionPolicy.Runtime)
+@Reflect.Target([Reflect.ElementType.Routine])
+public type TimeLimit = annotation
+  Milliseconds: int64 := 0;
+end annotation;
+
+// Parameterless callable used to run a test case.
+public type Action = procedure();
+
+// A named test action returned by a theory provider.
+public type TestCase = record
+  // Name used to identify the provider's case in its report.
+  public Name: string;
+  // Callable executed for this case.
+  public Run: Action;
+end record;
+
+// Return a test case with display suffix `Name` and action `Invoke`.
+public function MakeCase(Name: string; Invoke: escaping Action): TestCase;
+begin
+  return TestCase(Name := Name, Run := Invoke);
+end function;
+
+type Provider = function(): array of TestCase;
+
+type CaseInfo = record
+  public Name: string;
+  public Comment: string;
+  public Source: Reflect.SourceInfo;
+  public Run: Action;
+  public TimeLimitMs: int64 := 0;
+end record;
+
+function DisplayName(Name: string; Routine: Reflect.RoutineInfo): string;
+begin
+  return if Name = '' then
+    Routine.GetName()
+  else
+    Name
+  end if;
+end function;
+
+function Limited(Cases: array of CaseInfo; Routine: Reflect.RoutineInfo): array of CaseInfo;
+begin
+  case Routine.GetAnnotation(TimeLimit.typeinfo) of
+    when Some(const Mark: TimeLimit):
+      if Mark.Milliseconds <= 0 then
+        panic(Routine.GetName() + ' needs a positive TimeLimit');
+      end if;
+
+      if Cases.Length() = 0 then
+        panic(Routine.GetName() + ' uses TimeLimit without Fact or Theory');
+      end if;
+
+      var Items: array of CaseInfo := Cases;
+      for Index: int64 := 0 to Items.Length() - 1 do
+        Items[Index] := Items[Index] with
+          TimeLimitMs := Mark.Milliseconds;
+        end with;
+      end for;
+
+      return Items;
+    when None:
+      return Cases;
+  end case;
+end function;
+
+function DeclaredCases(Routine: Reflect.RoutineInfo): array of CaseInfo;
+begin
+  const FactMark: option of Fact := Routine.GetAnnotation(Fact.typeinfo);
+  const TheoryMark: option of Theory := Routine.GetAnnotation(Theory.typeinfo);
+  const Rows: array of Reflect.Binding := Routine.GetBindings(InlineData.typeinfo);
+  const Name: string := Routine.GetName();
+
+  case FactMark of
+    when Some(const Mark: Fact):
+      if (TheoryMark <> None) or (Rows.Length() > 0) then
+        panic(Name + ' uses Fact together with Theory or InlineData');
+      end if;
+
+      case Routine.AsCallable(Action.typeinfo) of
+        when Some(const Callable: procedure()):
+          return [
+            CaseInfo(
+              Name := DisplayName(Mark.Name, Routine), Comment := Mark.Comment,
+              Source := Routine.GetSource(), Run := Callable
+            )
+          ];
+        when None:
+          panic(Name + ' must be a parameterless procedure for Fact');
+      end case;
+    when None:
+      null;
+  end case;
+
+  case TheoryMark of
+    when Some(const Mark: Theory):
+      const Title: string := DisplayName(Mark.Name, Routine);
+      var Cases: array of CaseInfo := [];
+      if Rows.Length() > 0 then
+        for Row: Reflect.Binding in Rows do
+          Cases := Cases + [
+            CaseInfo(
+              Name := Title + Row.Text,
+              Comment := Mark.Comment,
+              Source := Row.Source,
+              Run := Row.Run
+            )
+          ];
+        end for;
+
+        return Cases;
+      end if;
+
+      case Routine.AsCallable(Provider.typeinfo) of
+        when Some(const Generate: function(): array of TestCase):
+          for Entry: TestCase in Generate() do
+            Cases := Cases + [
+              CaseInfo(
+                Name := Title + '(' + Entry.Name + ')', Comment := Mark.Comment,
+                Source := Routine.GetSource(), Run := Entry.Run
+              )
+            ];
+          end for;
+
+          if Cases.Length() = 0 then
+            panic(Name + ' produced no test cases');
+          end if;
+
+          return Cases;
+        when None:
+          panic(Name +
+            ' needs InlineData rows or a Theory provider returning an array of TestCase');
+      end case;
+    when None:
+      if Rows.Length() > 0 then
+        panic(Name + ' uses InlineData without Theory');
+      end if;
+
+      return [];
+  end case;
+end function;
+
+function CasesFor(Routine: Reflect.RoutineInfo): array of CaseInfo;
+begin
+  return Limited(DeclaredCases(Routine), Routine);
+end function;
+
+procedure WriteCatalog(Routines: array of Reflect.RoutineInfo);
+begin
+  var First: boolean := true;
+  Console.Write('[');
+  for Index: int64 := 0 to Routines.Length() - 1 do
+    const Routine: Reflect.RoutineInfo := Routines[Index];
+    const Cases: array of CaseInfo := CasesFor(Routine);
+    for Row: int64 := 0 to Cases.Length() - 1 do
+      const Entry: CaseInfo := Cases[Row];
+      const Place: Reflect.SourceInfo := Entry.Source;
+      if not First then
+        Console.Write(',');
+      end if;
+
+      Console.Write(
+        '{"routine":' + Format.Int64(Index, Format.Radix.Decimal) + ',"row":' +
+        Format.Int64(Row, Format.Radix.Decimal) + ',"symbol":' + Json.Quote(Routine.GetName()) +
+        ',"name":' + Json.Quote(Entry.Name) + ',"comment":' + Json.Quote(Entry.Comment) +
+        ',"file":' + Json.Quote(
+          Place.FilePath
+        ) + ',"line":' + Format.Int64(Place.Line, Format.Radix.Decimal) + ',"column":' +
+        Format.Int64(Place.Column, Format.Radix.Decimal) + ',"timeLimitMs":' +
+        Format.Int64(Entry.TimeLimitMs, Format.Radix.Decimal) + '}'
+      );
+      First := false;
+    end for;
+  end for;
+
+  Console.WriteLn(']');
+end procedure;
+
+function CheckedIndex(Text: string; Size: int64): int64;
+begin
+  case Json.TryToInt64(Json.JsonValue.NumberValue(Text)) of
+    when Some(const Index: int64) if (Index >= 0) and (Index < Size):
+      return Index;
+    when Some(_), None:
+      panic('Unknown test case');
+  end case;
+end function;
+
+// Entry point for the generated test program. Write the catalog for `--catalog` or run the case
+// selected by routine and row indices.
+public procedure Run();
+begin
+  const Args: array of string := Process.Arguments();
+  const Routines: array of Reflect.RoutineInfo := Reflect.GetRoutines();
+  if Args = ['--catalog'] then
+    WriteCatalog(Routines);
+  elsif Args.Length() = 2 then
+    const Routine: Reflect.RoutineInfo := Routines[CheckedIndex(Args[0], Routines.Length())];
+    const Cases: array of CaseInfo := CasesFor(Routine);
+    Cases[CheckedIndex(Args[1], Cases.Length())].Run();
+  else
+    panic('Select a test case or request its catalog');
+  end if;
+end procedure;
+
+end unit;
+

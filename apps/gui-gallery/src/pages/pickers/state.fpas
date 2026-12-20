@@ -1,0 +1,72 @@
+// [Documentation](../../../README.md#pickers)
+
+unit Pages.Pickers.State;
+
+uses Std.Ui.Gui.Inputs as D;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Selection as Sel;
+
+// Values retained when the user changes pages.
+public type State = record
+  // Current Languages selection.
+  public Languages: array of boolean := [true, false, true, false, false, true, false, false];
+  // Current Range selection.
+  public Range: P.DateRange := P.DateRange(
+    First := D.Date(Year := 2026, Month := 11, Day := 3),
+    Last := D.Date(Year := 2026, Month := 11, Day := 14)
+  );
+  // Current Stay selection.
+  public Stay: P.DateRange := P.DateRange(
+    First := D.Date(Year := 2026, Month := 12, Day := 18),
+    Last := D.Date(Year := 2026, Month := 12, Day := 27)
+  );
+  // Current StartTime selection.
+  public StartTime: P.Clock := P.Clock(Hour := 9, Minute := 30);
+  // Current EndTime selection.
+  public EndTime: P.Clock := P.Clock(Hour := 18, Minute := 45);
+  // Current Day selection.
+  public Day: int64 := 13;
+  // Current Month selection.
+  public Month: int64 := 10;
+  // Current Year selection.
+  public Year: int64 := 6;
+  // Current Dial selection.
+  public Dial: P.Clock := P.Clock(Hour := 7, Minute := 25);
+  // Current Height selection.
+  public Height: float32 := 172.0;
+  // Current Temperature selection.
+  public Temperature: float32 := 21.5;
+  // Current Price selection.
+  public Price: Sel.Interval := Sel.Interval(Low := 40.0, High := 160.0);
+end record;
+
+// Proposed changes from the picker controls.
+public type Message = enum
+  // Replace Languages with Value.
+  SetLanguages(Value: array of boolean);
+  // Replace Range with Value.
+  SetRange(Value: P.DateRange);
+  // Replace Stay with Value.
+  SetStay(Value: P.DateRange);
+  // Replace StartTime with Value.
+  SetStartTime(Value: P.Clock);
+  // Replace EndTime with Value.
+  SetEndTime(Value: P.Clock);
+  // Replace Day with Value.
+  SetDay(Value: int64);
+  // Replace Month with Value.
+  SetMonth(Value: int64);
+  // Replace Year with Value.
+  SetYear(Value: int64);
+  // Replace Dial with Value.
+  SetDial(Value: P.Clock);
+  // Replace Height with Value.
+  SetHeight(Value: float32);
+  // Replace Temperature with Value.
+  SetTemperature(Value: float32);
+  // Replace Price with Value.
+  SetPrice(Value: Sel.Interval);
+end enum;
+
+end unit;
+

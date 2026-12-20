@@ -1,0 +1,76 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.Builtins.Values;
+
+uses Compiler.Metadata.Encoding as Image;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Source.Target.Layout as LayoutValues;
+uses Compiler.Source.Units.Builtins as Units;
+
+// Return the type of the field Name of the host record Id, or Pending for an unknown field.
+public function HostField(var State: Model.WorkspaceSemantics; Id: int64; Name: string): int64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if (Shape.Tag <> Types.Kind.RecordValue) or (Shape.Name <> 'Std.Process.Native.Event') then
+    return Types.Pending;
+  end if;
+
+  if Name in ['Kind', 'Code'] then
+    return Builtins.Scalar(var State, 'int64');
+  end if;
+
+  if Name <> 'Bytes' then
+    return Types.Pending;
+  end if;
+  const Byte: int64 := Builtins.Scalar(var State, 'uint8');
+  return Model.Intern(var State, Types.TypeInfo(Tag := Types.Kind.ArrayValue, Parts := [Byte]));
+end function;
+
+// Return the variants of the host error type Id in tag order, or an empty array for any other type.
+public function HostVariants(State: Model.WorkspaceSemantics; Id: int64): array of string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if (Shape.Tag <> Types.Kind.ErrorValue) or (Shape.Declaration >= 0) then
+    return [];
+  end if;
+
+  return case Shape.Name of
+    when 'Std.Io.Fs.IoError': Units.IoErrorNames;
+    when 'Std.Net.Sockets.SocketError': Image.SocketErrorNames;
+    when 'Std.Net.Tls.TlsError': Image.TlsErrorNames;
+    else [];
+  end case;
+end function;
+
+// Return the type of a Runtime.Memory value, or Pending when Name is not one.
+public function MemoryValue(
+  var State: Model.WorkspaceSemantics;
+  UnitName: string;
+  Name: string
+): int64;
+begin
+  if (UnitName = 'Runtime.Memory') and (Name = 'NullAddress') then
+    return Builtins.HostType(var State, 'Runtime.Memory', 'Address');
+  end if;
+
+  return Types.Pending;
+end function;
+
+// Return uint64 for a Runtime.Layout constant, or Pending when Name is not one.
+public function LayoutValue(
+  var State: Model.WorkspaceSemantics;
+  UnitName: string;
+  Name: string
+): int64;
+begin
+  if (UnitName = 'Runtime.Layout') and (LayoutValues.Value(Name) >= 0) then
+    return Builtins.Scalar(var State, 'uint64');
+  end if;
+
+  return Types.Pending;
+end function;
+
+end unit;
+

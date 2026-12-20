@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-heap",
+  "kind": "program",
+  "entry": "heap.fpas",
+  "output": "../../build/benchmarks/bench-heap"
+}

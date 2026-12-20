@@ -1,0 +1,63 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Visitor;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+
+// Callback that checks a nested expression for the expression checker units.
+public type Reader = record
+  // Check node `Id` against the type `Expected`. `Invoked` is true for the callee of a call.
+  public Visit: function(
+    var State: Model.WorkspaceSemantics;
+    var UnitData: Model.UnitSemantics;
+    Scope: Scopes.Frame;
+    Id: int64;
+    Expected: int64;
+    Invoked: boolean;
+    Body: Scopes.CodeReader
+  ): Model.Expression;
+end record;
+
+// Check node `Id` with `Nested` and return its expression. `Invoked` is true for the callee of a
+// call. `Body` checks the bodies of anonymous routines.
+public function Visit(
+  Nested: Reader;
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Expected: int64;
+  Invoked: boolean;
+  Body: Scopes.CodeReader
+): Model.Expression;
+begin
+  const Run: function(
+    var State: Model.WorkspaceSemantics;
+    var UnitData: Model.UnitSemantics;
+    Scope: Scopes.Frame;
+    Id: int64;
+    Expected: int64;
+    Invoked: boolean;
+    Body: Scopes.CodeReader
+  ): Model.Expression := Nested.Visit;
+  return Run(var State, var UnitData, Scope, Id, Expected, Invoked, Body);
+end function;
+
+// Check node `Id` as a value of the type `Expected` with `Nested` and return its expression.
+// `Body` checks the bodies of anonymous routines.
+public function Read(
+  Nested: Reader;
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Expected: int64;
+  Body: Scopes.CodeReader
+): Model.Expression;
+begin
+  return Visit(Nested, var State, var UnitData, Scope, Id, Expected, false, Body);
+end function;
+
+end unit;
+

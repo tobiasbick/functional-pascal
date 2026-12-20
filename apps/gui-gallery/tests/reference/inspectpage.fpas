@@ -1,0 +1,288 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.InspectPage;
+
+uses Std.Interop.C as C;
+
+uses Pages.MoreDeveloper.Samples as Demo;
+uses Pages.MoreDeveloper.State as Data;
+uses Tests.Reference.Developer.Api as Pairs;
+uses Tests.Reference.Developer.Inspection.Api as ApiCalls;
+uses Tests.Reference.Developer.Inspection.Native as T;
+uses Tests.Reference.Developer.Inspection.Rows as R;
+uses Tests.Reference.Developer.Native as N;
+uses Tests.Reference.Developer.Rows as B;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Host.Editors as Editors;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: string) external Cui name 'cui_secondary';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Style: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Style.Store(0, Value);
+  discard Raw.Box(Ui, Style.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  Secondary(Ui, Hint);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Tool(Ui: Raw.Context; var S: Data.State; I: int64);
+begin
+  const Key: N.Text := Text(Ui, Demo.Ids[I]);
+  case I of
+    when 0:
+      using const O: C.Block of T.Box := C.Allocate(1);
+      O.Store(0, T.Box(Height := 500.0));
+      discard ApiCalls.Tests(Ui, Key, R.Cases(Ui, Demo.Cases), 15, O.Address());
+    when 1:
+      using const O: C.Block of T.StackOptions := C.Allocate(1);
+      O.Store(
+        0,
+        T.StackOptions(
+          Title := Text(Ui, 'TypeError'),
+          Message := Text(Ui, 'Cannot read properties of undefined (reading ''items'')'),
+          Language := Text(Ui, 'js')
+        )
+      );
+      discard ApiCalls.Stack(Ui, Key, R.Frames(Ui, Demo.Frames), 6, O.Address());
+    when 2:
+      using const O: C.Block of T.BlameOptions := C.Allocate(1);
+      O.Store(
+        0,
+        T.BlameOptions(Height := 320.0, Language := Text(Ui, 'c'), Now := 1794211200, First := 120)
+      );
+      discard ApiCalls.Blame(
+        Ui,
+        Key,
+        B.Texts(Ui, Demo.Lines),
+        R.Numbers(Ui, Demo.Owners),
+        15,
+        R.Revisions(Ui, Demo.Revisions),
+        5,
+        O.Address()
+      );
+    when 3:
+      using const O: C.Block of T.CoverageOptions := C.Allocate(1);
+      O.Store(0, T.CoverageOptions(Height := 372.0));
+      discard ApiCalls.Coverage(Ui, Key, R.Files(Ui, Key, Demo.Files), 8, O.Address());
+    when 4:
+      using const O: C.Block of T.RegexOptions := C.Allocate(1);
+      using const Bits: C.Block of int32 := C.Allocate(1);
+      Bits.Store(0, S.Bits);
+      const Pattern: Editors.Buffer := Editors.Preview(Ui, S.Pattern, 128).Unwrap();
+      const Subject: Editors.Buffer := Editors.Preview(Ui, S.Subject, 1024).Unwrap();
+      O.Store(0, T.RegexOptions(Height := 110.0, Flags := Bits.Address()));
+      discard ApiCalls.Regex(
+        Ui,
+        Key,
+        Pattern.Address,
+        C.ToSize(128),
+        Subject.Address,
+        C.ToSize(1024),
+        O.Address()
+      );
+      S.Pattern := C.CopyText(Pattern.Address);
+      S.Subject := C.CopyText(Subject.Address);
+      S.Bits := Bits.Load(0);
+    when 5:
+      using const O: C.Block of T.RequestOptions := C.Allocate(1);
+      O.Store(0, T.RequestOptions(Loading := false));
+      using const Method: C.Block of int32 := C.Allocate(1);
+      Method.Store(0, S.Http.Method);
+      const Url: Editors.Buffer := Editors.Preview(Ui, S.Http.Url, 256).Unwrap();
+      const E: T.RequestResult := ApiCalls.RequestBar(
+        Ui,
+        Key,
+        Method.Address(),
+        Url.Address,
+        C.ToSize(256),
+        O.Address()
+      );
+      S.Http.Method := Method.Load(0);
+      const Rows: cpointer of uint8 := B.Pairs(Ui, S.Http.Params, 8);
+      using const Size: C.Block of int32 := C.Allocate(1);
+      Size.Store(0, cast S.Http.Params.Length() as int32);
+      if E.Changed then
+        Size.Store(0, ApiCalls.Parse(Url.Address, Rows, 8));
+      end if;
+
+      using const Style: C.Block of N.PairOptions := C.Allocate(1);
+      Style.Store(0, N.PairOptions());
+      if Pairs.Headers(Ui, Text(Ui, 'params'), Rows, Size.Address(), 8, Style.Address()) then
+        discard ApiCalls.WriteUrl(Url.Address, C.ToSize(256), Rows, Size.Load(0));
+      end if;
+
+      S.Http.Url := C.CopyText(Url.Address);
+      S.Http.Params := B.ReadPairs(Rows, Size.Load(0));
+      ApiCalls.Response(Ui, 201, 0.142, 18400.0);
+    when 6:
+      using const O: C.Block of T.ApiOptions := C.Allocate(1);
+      using const Selected: C.Block of int32 := C.Allocate(1);
+      Selected.Store(0, S.Endpoint);
+      O.Store(0, T.ApiOptions(Selected := Selected.Address()));
+      discard ApiCalls.Api(Ui, Key, R.Endpoints(Ui, Data.Endpoints), 8, O.Address());
+      S.Endpoint := Selected.Load(0);
+    when 7:
+      using const O: C.Block of T.Box := C.Allocate(1);
+      O.Store(0, T.Box());
+      const Values: cpointer of T.Flag := R.Flags(Ui, S.Flags);
+      const Change: T.FlagResult := ApiCalls.Flags(
+        Ui,
+        Key,
+        Values,
+        4,
+        B.Texts(Ui, Data.Environments),
+        3,
+        O.Address()
+      );
+      if Change.Index >= 0 then
+        const J: int64 := cast Change.Index as int64;
+        const K: int64 := cast Change.Environment as int64;
+        const P: cpointer of uint8 := C.Assume(C.Erase(C.Offset(Values, J)));
+        const Shares: cpointer of int32 := C.Assume(C.Erase(C.Offset(P, 24)));
+        S.Flags[J].Enabled[K] := C.Load(C.Offset(P, 16 + K)) <> 0;
+        S.Flags[J].Share[K] := C.Load(C.Offset(Shares, K));
+      end if;
+    when 8:
+      using const O: C.Block of T.DayOptions := C.Allocate(1);
+      O.Store(0, T.DayOptions(Year := 2026, Month := 11, Day := 9));
+      discard ApiCalls.Uptime(Ui, Key, R.Services(Ui, Data.Services()), 4, O.Address());
+    else
+      using const O: C.Block of T.TimeOptions := C.Allocate(1);
+      O.Store(0, T.TimeOptions(Height := 150.0, Utc := true));
+      using const First: C.Block of float64 := C.Allocate(1);
+      using const Last: C.Block of float64 := C.Allocate(1);
+      First.Store(0, S.First);
+      Last.Store(0, S.Last);
+      discard ApiCalls.Histogram(
+        Ui,
+        Key,
+        1794240000.0,
+        900.0,
+        96,
+        R.Layers(Ui, Data.Logs()),
+        3,
+        First.Address(),
+        Last.Address(),
+        O.Address()
+      );
+      S.First := First.Load(0);
+      S.Last := Last.Load(0);
+  end case;
+end procedure;
+
+// Render the native page in Ui and retain its edits in S.
+public procedure Draw(Ui: Raw.Context; var S: Data.State);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'More developer tools'), 2);
+  Raw.EndBox(Ui);
+  const Widths: array of float32 := [
+    760.0,
+    760.0,
+    900.0,
+    820.0,
+    760.0,
+    760.0,
+    820.0,
+    860.0,
+    860.0,
+    900.0
+  ];
+  for I: int64 := 0 to 9 do
+    Section(Ui, Demo.Titles[I], Demo.Hints[I]);
+    Box(
+      Ui, Raw.BoxOptions(
+        Gap := if I = 5 then
+          12.0
+        else
+          10.0
+        end if, MaxWidth := Widths[I]
+      )
+    );
+    Tool(Ui, var S, I);
+    Raw.EndBox(Ui);
+  end for;
+end procedure;
+
+// Send the same input to both scenes at Tick for Action.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action = '' then
+    return;
+  end if;
+
+  if Tick = 4 then
+    case Action of
+      when 'suite':
+        FramesUi.Window(Ui, 295.0, 270.0);
+      when 'frame':
+        FramesUi.Window(Ui, 299.0, 1070.0);
+      when 'library':
+        FramesUi.Window(Ui, 299.0, 1099.0);
+      when 'blame':
+        FramesUi.Window(Ui, 348.0, 1340.0);
+      when 'sort':
+        FramesUi.Window(Ui, 849.0, 1687.0);
+      when 'regex':
+        FramesUi.Window(Ui, 957.0, 2165.0);
+      when 'param':
+        FramesUi.Window(Ui, 290.0, 2574.0);
+      when 'api':
+        FramesUi.Window(Ui, 391.0, 2922.0);
+      when 'flag':
+        FramesUi.Window(Ui, 637.0, 3356.0);
+      when 'day':
+        FramesUi.Window(Ui, 546.0, 3683.0);
+      when 'range':
+        FramesUi.Window(Ui, 710.0, 4110.0);
+      else
+        return;
+    end case;
+  elsif (Action = 'range') and (Tick = 7) then
+    FramesUi.Window(Ui, 848.0, 4110.0);
+  elsif (Tick in [6, 8]) and (Action <> 'blame') and (Action <> 'day') then
+    Mouse(Ui, 0, Tick = 6);
+  end if;
+end procedure;
+
+// Check application state S after Action. Native folds and hover use the pixel comparison.
+public procedure Verify(Action: string; S: Data.State);
+begin
+  const Passed: boolean := case Action of
+    when 'regex': S.Bits = 1;
+    when 'param': not S.Http.Params[0].Enabled;
+    when 'api': S.Endpoint = 1;
+    when 'flag': not S.Flags[0].Enabled[0];
+    when 'range': S.First <> Data.State().First;
+    when 'suite', 'frame', 'library', 'blame', 'sort', 'day': S = Data.State();
+    else Action = '';
+  end case;
+  if not Passed then
+    panic('More developer tools input failed: ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

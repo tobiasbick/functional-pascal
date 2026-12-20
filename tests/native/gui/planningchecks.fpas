@@ -1,0 +1,299 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/planning.md)
+
+unit Gui.PlanningChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Planning as S;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+type Part = S.Item of (int64, View);
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Move(
+  Ui: Raw.Context;
+  Horizontal: float32;
+  Vertical: float32
+) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+function Content(Id: int32): View;
+begin
+  return View.Heading('Test', 4);
+end function;
+
+function OnKanban(V: S.BoardAction): int64;
+begin
+  return case V of
+    when S.BoardAction.Open(const Id: int32): cast Id as int64;
+    when S.BoardAction.Add(_), S.BoardAction.Moved(_): 0;
+  end case;
+end function;
+
+function OnWeekCalendar(V: S.WeekChange): int64;
+begin
+  return if V.Activated then
+    1
+  else
+    11
+  end if;
+end function;
+
+function OnGantt(V: S.TaskChange): int64;
+begin
+  return if V.Activated then
+    2
+  else
+    12
+  end if;
+end function;
+
+function OnMonthCalendar(V: S.MonthChange): int64;
+begin
+  return if V.Index = 0 then
+    3
+  elsif V.Activated then
+    4
+  elsif V.Clicked then
+    5
+  else
+    6
+  end if;
+end function;
+
+procedure Exercise(Live: boolean; XPos: float32; Expected: array of int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  var Events: array of int64 := [];
+  const Child: View := View.Planning(
+    Part.Kanban(
+      S.Board(Id := 'board', Columns := [S.Column(Title := 'Lane', Cards := [42])]),
+      Content,
+      OnKanban
+    )
+  );
+  const Root: View := Mapping.MapView(Child, Lift, 'scope');
+  for Tick: int64 := 1 to 7 do
+    Move(Ui, XPos, 68.0);
+    if Tick in [4, 5] then
+      Mouse(Ui, 0, Tick = 4);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    Events := Events + Render.Paint(Ui, Root, var Buffers, Tick, None, Live, None, []).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Events);
+end procedure;
+
+procedure Key(
+  Ui: Raw.Context;
+  Code: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+const First: I.Date := I.Date(Year := 2026, Month := 1, Day := 1);
+
+function Week(ReadOnly: boolean): View;
+begin
+  return View.Planning(
+    Part.WeekCalendar(
+      S.Week(
+        Id := 'week',
+        First := First,
+        ReadOnly := ReadOnly,
+        Events := [S.Event(Title := 'Meeting', Day := 0, Starts := 9.0, Ends := 11.0)]
+      ),
+      OnWeekCalendar
+    )
+  );
+end function;
+
+function Chart(ReadOnly: boolean): View;
+begin
+  return View.Planning(
+    Part.Gantt(
+      S.Schedule(
+        Id := 'chart',
+        Origin := First,
+        Days := 21,
+        ReadOnly := ReadOnly,
+        Tasks := [S.Task(Name := 'Task', Starts := 0, Ends := 6)]
+      ),
+      OnGantt
+    )
+  );
+end function;
+
+function Month(): View;
+begin
+  return View.Planning(
+    Part.MonthCalendar(
+      S.Month(
+        Id := 'month',
+        Visible := I.Date(Year := 2026, Month := 1),
+        Today := First,
+        Events := [S.MonthEvent(Title := 'Review', First := First, Hour := 9.0)]
+      ),
+      OnMonthCalendar
+    )
+  );
+end function;
+
+procedure Gesture(
+  Initial: View;
+  After: View;
+  X: float32;
+  Y: float32;
+  Drag: boolean;
+  Enter: boolean;
+  Expected: array of int64
+);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  var Events: array of int64 := [];
+  for Tick: int64 := 1 to 10 do
+    Move(
+      Ui, if Drag and (Tick >= 5) then
+        X + 110.0
+      else
+        X
+      end if, Y
+    );
+    if Tick in [4, 6] then
+      Mouse(Ui, 0, Tick = 4);
+    end if;
+
+    if Enter and (Tick in [8, 9]) then
+      Key(Ui, 2, Tick = 8, 0);
+    end if;
+    const Child: View := if Tick < 5 then
+      Initial
+    else
+      After
+    end if;
+    const Root: View := Mapping.MapView(Child, Lift, 'scope');
+    BeginFrame(Ui, 0.05);
+    Events := Events + Render.Paint(Ui, Root, var Buffers, Tick, None, false, None, []).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Events);
+end procedure;
+
+// Verify mapped card activation, live suppression and invalid planning data.
+public procedure Run();
+begin
+  Exercise(false, 65.0, [43]);
+  Exercise(true, 65.0, []);
+  Gesture(Week(true), Week(true), 110.0, 175.0, false, false, [2]);
+  Gesture(Week(true), Week(true), 110.0, 175.0, true, false, []);
+  Gesture(Week(false), Week(true), 110.0, 175.0, true, false, []);
+  Gesture(Chart(true), Chart(true), 300.0, 72.0, false, false, [3]);
+  Gesture(Chart(true), Chart(true), 300.0, 72.0, true, false, []);
+  Gesture(Chart(false), Chart(true), 300.0, 72.0, true, false, []);
+  Gesture(Month(), Month(), 400.0, 98.0, false, false, [4]);
+  Gesture(Month(), Month(), 400.0, 165.0, false, true, [6, 5]);
+  Reject(View.Planning(Part.Kanban(S.Board(Id := '', Columns := []), Content, OnKanban)));
+  Reject(
+    View.Planning(
+      Part.WeekCalendar(
+        S.Week(
+          Id := 'week',
+          First := I.Date(Year := 2026, Month := 1, Day := 1),
+          Events := [S.Event(Title := 'Invalid', Day := 7, Starts := 9.0, Ends := 10.0)]
+        ),
+        OnWeekCalendar
+      )
+    )
+  );
+  Reject(
+    View.Planning(
+      Part.Gantt(
+        S.Schedule(
+          Id := 'gantt',
+          Origin := I.Date(Year := 2026, Month := 1, Day := 1),
+          Days := 7,
+          Tasks := [S.Task(Name := 'Invalid', Starts := 3, Ends := 1)]
+        ),
+        OnGantt
+      )
+    )
+  );
+  Reject(
+    View.Planning(
+      Part.MonthCalendar(S.Month(Id := 'month', Events := [], FirstWeekday := 7), OnMonthCalendar)
+    )
+  );
+end procedure;
+
+end unit;
+

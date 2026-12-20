@@ -1,0 +1,391 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/source-queries.md#completing-incomplete-source)
+
+unit Compiler.Analysis.Query.Completion;
+
+uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Analysis.Query.Symbols as Symbols;
+uses Compiler.Analysis.Query.Types as TypeQuery;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Text as Text;
+uses Compiler.Source.Units.Builtins as Builtins;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// A completion item using the existing command's name, category, and signature fields.
+public type Candidate = record
+  // Insertion spelling, category, and display signature.
+  public Name: string;
+  public Kind: string;
+  public Signature: string;
+end record;
+
+// Source context and the filtered completion candidates.
+public type Answer = record
+  // Member or argument context and corresponding resolved type information.
+  public Context: string := '';
+  public Receiver: string := '';
+  public ExpectedType: string := '';
+  // One-based argument position, formal name, and passing mode when applicable.
+  public ArgumentIndex: int64 := 0;
+  public Parameter: string := '';
+  public Mode: string := 'value';
+  // Case-preserving prefix and number of candidates before truncation.
+  public Prefix: string;
+  public Candidates: array of Candidate := [];
+  public TotalCount: int64 := 0;
+  public Maximum: int64;
+end record;
+
+procedure Add(var Results: Answer; Name: string; Kind: string; Signature: string);
+begin
+  if Results.Prefix <> '' then
+    const NameText: array of uint8 := Name.ToUtf8Bytes();
+    if NameText.Length() < Results.Prefix.Length() then
+      return;
+    end if;
+    const Began: string := Text.Decode(NameText, 0, Results.Prefix.Length());
+    if Symbols.NameKey(Began) <> Symbols.NameKey(Results.Prefix) then
+      return;
+    end if;
+  end if;
+
+  Results.TotalCount := Results.TotalCount + 1;
+  if Results.Candidates.Length() < Results.Maximum then
+    Results.Candidates := Results.Candidates + [
+      Candidate(Name := Name, Kind := Kind, Signature := Signature)
+    ];
+  end if;
+end procedure;
+
+function MethodSignature(
+  World: Model.WorkspaceSemantics;
+  Item: Model.Symbol;
+  Instance: boolean
+): string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(World.TypeTable, Item.TypeId);
+  const Returned: string := TypeQuery.TypeName(World, Shape.Parts[Shape.Parts.Length() - 1]);
+  var Parameters: string := '';
+  const First: int64 := if Instance then
+    1
+  else
+    0
+  end if;
+  for Index: int64 := First to Item.Parameters.Length() - 1 do
+    const Formal: Model.Symbol := Model.SymbolAt(World, Item.Parameters[Index]);
+    if Index > First then
+      Parameters := Parameters + '; ';
+    end if;
+
+    if Formal.IsBorrowed then
+      Parameters := Parameters + 'var ';
+    end if;
+
+    Parameters := Parameters + Formal.Name + ': ' + TypeQuery.TypeName(World, Formal.TypeId);
+  end for;
+
+  if Returned in ['', 'void'] then
+    return 'procedure ' + Item.Name + '(' + Parameters + ');';
+  end if;
+
+  return 'function ' + Item.Name + '(' + Parameters + '): ' + Returned + ';';
+end function;
+
+procedure ModuleMembers(
+  var Results: Answer;
+  World: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics
+);
+begin
+  Results.Receiver := UnitData.Source.Heading.Name;
+  for Key: string in UnitData.Surface.Exports do
+    const Id: int64 := UnitData.Surface.Exports[Key];
+    const Item: Model.Symbol := Model.SymbolAt(World, Id);
+    const Site: Query.Span := Locations.Declaration(World, Id);
+    const Spelling: string := Text.Decode(Site.Bytes, Site.StartByte, Site.EndByte);
+    if Symbols.Callable(Item) then
+      const Start: int64 := Item.SignatureSpan.StartByte;
+      const Source: string := Text.Decode(Site.Bytes, Start, Item.SignatureSpan.EndByte);
+      const PrefixSize: int64 := if ('public ' in Source) and (Text.Decode(
+        Site.Bytes,
+        Start,
+        Start + 7
+      ) = 'public ')
+      then
+        7
+      else
+        0
+      end if;
+      Add(
+        var Results,
+        Spelling,
+        'routine',
+        Text.Decode(Site.Bytes, Start + PrefixSize, Item.SignatureSpan.EndByte)
+      );
+    elsif Symbols.Category(Item) = 'binding' then
+      Add(
+        var Results,
+        Spelling,
+        'binding',
+        Spelling + ': ' + TypeQuery.TypeName(World, Item.TypeId)
+      );
+    elsif Item.Kind = Model.SymbolKind.TypeName then
+      Add(var Results, Spelling, 'type', 'type ' + Spelling);
+    end if;
+  end for;
+end procedure;
+
+procedure IntrinsicMethods(
+  var Results: Answer;
+  World: Model.WorkspaceSemantics;
+  Shape: Types.TypeInfo
+);
+begin
+  if Shape.Tag in [Types.Kind.ArrayValue, Types.Kind.DictionaryValue, Types.Kind.TextValue] then
+    Add(var Results, 'Length', 'method', 'function Length(): int64;');
+  end if;
+
+  if Shape.Tag = Types.Kind.TextValue then
+    Add(var Results, 'ToUtf8Bytes', 'method', 'function ToUtf8Bytes(): array of uint8;');
+  elsif Shape.Tag = Types.Kind.ResultValue then
+    Add(var Results, 'IsOk', 'method', 'function IsOk(): boolean;');
+  end if;
+
+  if Shape.Tag in [Types.Kind.OptionValue, Types.Kind.ResultValue] then
+    Add(
+      var Results,
+      'Unwrap',
+      'method',
+      'function Unwrap(): ' + TypeQuery.TypeName(World, Shape.Parts[0]) + ';'
+    );
+  end if;
+end procedure;
+
+procedure Members(
+  var Results: Answer;
+  World: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics;
+  Base: Model.Expression
+);
+begin
+  Results.Context := 'member';
+  if (Base.Alias <> '') and (Base.Alias in Source.Imports) then
+    ModuleMembers(var Results, World, World.Units[Source.Imports[Base.Alias]]);
+    return;
+  end if;
+
+  if (Base.Alias <> '') and (Base.Alias in Source.BuiltinImports) then
+    const UnitName: string := Source.BuiltinImports[Base.Alias];
+    Results.Receiver := UnitName;
+    for Item: Builtins.BuiltinUnit in Builtins.PublicUnits() do
+      if Item.Key <> UnitName then
+        continue;
+      end if;
+
+      for Routine: Builtins.BuiltinRoutine in Item.Routines do
+        Add(var Results, Routine.Name, 'routine', Routine.Signature);
+      end for;
+    end for;
+
+    return;
+  end if;
+
+  if Base.TypeId = Types.Pending then
+    Results.Context := '';
+    return;
+  end if;
+
+  Results.Receiver := TypeQuery.TypeName(World, Base.TypeId);
+  const Shape: Types.TypeInfo := Types.Read(World.TypeTable, Base.TypeId);
+  if Shape.Declaration < 0 then
+    IntrinsicMethods(var Results, World, Shape);
+    return;
+  end if;
+
+  const Owner: Model.Symbol := Model.SymbolAt(World, Shape.Declaration);
+  const Bound: Generics.Arguments := Generics.Receiver(World, Base.TypeId);
+  var State: Model.WorkspaceSemantics := World;
+  for LabelText: string in Owner.Members do
+    const Item: Model.Symbol := Model.SymbolAt(World, Owner.Members[LabelText]);
+    if (Item.OwnerUnit <> Source.UnitId) and (Item.Access <> Model.Visibility.PublicName)
+      and (Item.Kind <> Model.SymbolKind.EnumVariant)
+    then
+      continue;
+    end if;
+
+    if (Item.Kind = Model.SymbolKind.RecordField) and not Base.TypeValue then
+      const Id: int64 := Generics.Substitute(var State, Item.TypeId, Bound);
+      Add(var Results, Item.Name, 'field', Item.Name + ': ' + TypeQuery.TypeName(State, Id));
+    elsif Item.Kind = Model.SymbolKind.Method then
+      const StaticOnly: boolean := 'static ' in Item.Modifier;
+      if (StaticOnly = Base.TypeValue) and not ('release ' in Item.Modifier) then
+        Add(var Results, Item.Name, 'method', MethodSignature(World, Item, not StaticOnly));
+      end if;
+    elsif (Item.Kind = Model.SymbolKind.EnumVariant) and Base.TypeValue then
+      const Detail: string := Results.Receiver + '.' + Item.Name;
+      Add(var Results, Item.Name, 'variant', Detail);
+    end if;
+  end for;
+end procedure;
+
+function ParentNodes(Source: Model.UnitSemantics): array of int64;
+begin
+  var Parents: array of int64 := array.CreateFilled(Source.Source.Tree.Count, -1);
+  for Id: int64 := 0 to Source.Source.Tree.Count - 1 do
+    var Child: int64 := Model.NodeAt(Source, Id).FirstChild;
+    while Child >= 0 do
+      Parents[Child] := Id;
+      Child := Model.NodeAt(Source, Child).NextSibling;
+    end while;
+  end for;
+
+  return Parents;
+end function;
+
+function IsOuter(Parent: array of int64; Node: int64; Ancestor: int64): boolean;
+begin
+  var Id: int64 := Node;
+  while Id >= 0 do
+    if Id = Ancestor then
+      return true;
+    end if;
+
+    Id := Parent[Id];
+  end while;
+
+  return false;
+end function;
+
+procedure VisibleValues(
+  var Results: Answer;
+  World: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics;
+  Parents: array of int64;
+  CallId: int64;
+  Wanted: int64
+);
+begin
+  const Cursor: int64 := Model.NodeAt(Source, CallId).EndByte;
+  for Id: int64 in Source.Symbols do
+    const Item: Model.Symbol := Model.SymbolAt(World, Id);
+    if (Symbols.Category(Item) <> 'binding') or (Item.NodeId < 0)
+      or ((Wanted <> Types.Pending) and (Item.TypeId <> Wanted))
+    then
+      continue;
+    end if;
+
+    if Item.Kind in [Model.SymbolKind.LocalBinding, Model.SymbolKind.Parameter] then
+      const Owner: int64 := Parents[Item.NodeId];
+      if (Item.NameSpan.StartByte > Cursor) or not IsOuter(Parents, CallId, Owner) then
+        continue;
+      end if;
+    end if;
+
+    Add(
+      var Results,
+      Item.Name,
+      'binding',
+      Item.Name + ': ' + TypeQuery.TypeName(World, Item.TypeId)
+    );
+  end for;
+end procedure;
+
+procedure Argument(
+  var Results: Answer;
+  World: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics;
+  Id: int64
+);
+begin
+  const Parents: array of int64 := ParentNodes(Source);
+  var ArgId: int64 := Id;
+  var CallId: int64 := Parents[ArgId];
+  if CallId < 0 then
+    return;
+  end if;
+  var Call: Nodes.Node := Model.NodeAt(Source, CallId);
+  while Call.Tag in [Nodes.Kind.NamedArg, Nodes.Kind.VarArg] do
+    ArgId := CallId;
+    CallId := Parents[ArgId];
+    if CallId < 0 then
+      return;
+    end if;
+
+    Call := Model.NodeAt(Source, CallId);
+  end while;
+
+  if Call.Tag <> Nodes.Kind.Call then
+    return;
+  end if;
+  const Callee: Model.Expression := Model.ExpressionAt(Source, Call.FirstChild);
+  const Pointer: int64 := Interop.PointerSignature(World, Callee.TypeId);
+  const Signature: Types.TypeInfo := Types.Read(
+    World.TypeTable, if Pointer <> Types.Pending then
+      Pointer
+    else
+      Callee.TypeId
+    end if
+  );
+  if Signature.Tag <> Types.Kind.Callable then
+    return;
+  end if;
+  const ArgumentIndex: int64 := Model.ExpressionAt(Source, ArgId).ParameterSlot;
+  if (ArgumentIndex < 0) or (ArgumentIndex >= Signature.Parts.Length() - 1) then
+    return;
+  end if;
+  const Wanted: int64 := Signature.Parts[ArgumentIndex];
+  Results.Context := 'argument';
+  Results.ArgumentIndex := ArgumentIndex + 1;
+  const Labels: array of string := if Signature.ParameterNames.Length() > 0 then
+    Signature.ParameterNames
+  else
+    Builtins.ParameterNames(Callee.BuiltinUnit, Callee.BuiltinName)
+  end if;
+  if ArgumentIndex < Labels.Length() then
+    Results.Parameter := Labels[ArgumentIndex];
+  end if;
+
+  Results.Mode := if Signature.Borrows[ArgumentIndex] then
+    'var'
+  else
+    'value'
+  end if;
+  Results.ExpectedType := TypeQuery.TypeName(World, Wanted);
+  VisibleValues(var Results, World, Source, Parents, CallId, Wanted);
+end procedure;
+
+// Find the inserted cursor marker in Source and collect visible member or argument candidates.
+public function AtProbe(
+  World: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics;
+  At: int64;
+  Prefix: string;
+  Maximum: int64
+): Answer;
+begin
+  var Results: Answer := Answer(Prefix := Prefix, Maximum := Maximum);
+  for Id: int64 := 0 to Source.Source.Tree.Count - 1 do
+    const Node: Nodes.Node := Model.NodeAt(Source, Id);
+    if Node.NameStart <> At then
+      continue;
+    end if;
+
+    if Node.Tag = Nodes.Kind.Member then
+      Members(var Results, World, Source, Model.ExpressionAt(Source, Node.FirstChild));
+      return Results;
+    elsif Node.Tag = Nodes.Kind.Name then
+      Argument(var Results, World, Source, Id);
+      if Results.Context <> '' then
+        return Results;
+      end if;
+    end if;
+  end for;
+
+  return Results;
+end function;
+
+end unit;
+

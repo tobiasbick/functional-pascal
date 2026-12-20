@@ -1,0 +1,217 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.CaptureInput;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Capture as Cap;
+
+uses App.State as Model;
+uses Pages.Capture.State as CaptureState;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Hover(
+  Ui: Raw.Context;
+  Active: boolean;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_file_hover';
+
+procedure Drop(
+  Ui: Raw.Context;
+  Names: cpointer of cpointer of C.Char;
+  Count: int32;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_file_drop';
+
+const Image: string := '../docs/images/pickers.png';
+const Second: string := '../docs/images/smart.png';
+
+procedure FileAt(Ui: Raw.Context; Name: string; X: float32; Y: float32);
+begin
+  using const File: C.Block of C.Char := C.TextBlock(Name);
+  using const Table: C.Block of cpointer of C.Char := C.Allocate(1);
+  Table.Store(0, File.Address());
+  Drop(Ui, Table.Address(), 1, X, FramesUi.WindowY(Y));
+end procedure;
+
+procedure Mixed(Ui: Raw.Context);
+begin
+  using const A: C.Block of C.Char := C.TextBlock('ignored.txt');
+  using const B: C.Block of C.Char := C.TextBlock('Note.PDF');
+  using const D: C.Block of C.Char := C.TextBlock('photo.png');
+  using const Table: C.Block of cpointer of C.Char := C.Allocate(3);
+  Table.Store(0, A.Address());
+  Table.Store(1, B.Address());
+  Table.Store(2, D.Address());
+  Drop(Ui, Table.Address(), 3, 404.0, FramesUi.WindowY(281.0));
+end procedure;
+
+procedure Draw(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  case Tick of
+    when 8:
+      FramesUi.Window(Ui, 339.0, 851.0);
+    when 9:
+      Mouse(Ui, 0, true);
+    when 10:
+      FramesUi.Window(Ui, 380.0, 798.0);
+    when 11:
+      FramesUi.Window(Ui, 412.0, 881.0);
+    when 12:
+      FramesUi.Window(Ui, 456.0, 839.0);
+    when 13:
+      Mouse(Ui, 0, false);
+    when 15:
+      FramesUi.Window(Ui, 486.0, 864.0);
+    when 16:
+      Mouse(Ui, 0, true);
+    when 17:
+      FramesUi.Window(Ui, 610.0, 831.0);
+    when 18:
+      Mouse(Ui, 0, false);
+    when 22:
+      if Action = 'clear' then
+        FramesUi.Window(Ui, 750.0, 789.0);
+      end if;
+    when 23, 24:
+      if Action = 'clear' then
+        Mouse(Ui, 0, Tick = 23);
+      end if;
+    else
+      null;
+  end case;
+end procedure;
+
+// Supply the same Action to Ui at Tick for the two renderers.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action in ['sign', 'clear'] then
+    Draw(Ui, Action, Tick);
+  elsif Tick = 12 then
+    case Action of
+      when 'drag':
+        Hover(Ui, true, 400.0, FramesUi.WindowY(300.0));
+      when 'files':
+        Mixed(Ui);
+      when 'reject':
+        FileAt(Ui, 'report.txt', 400.0, 300.0);
+      when 'compact':
+        FileAt(Ui, 'report.txt', 370.0, 433.0);
+      when 'images':
+        FileAt(Ui, 'photo.jpeg', 734.0, 434.0);
+      when 'hover':
+        FramesUi.Window(Ui, 321.0, 614.0);
+      when 'photo', 'replace':
+        FileAt(Ui, Image, 320.0, 610.0);
+      when 'browse':
+        FramesUi.Window(Ui, 400.0, 300.0);
+      when 'camera', 'combined':
+        FramesUi.Window(Ui, 321.0, 614.0);
+      else
+        null;
+    end case;
+  elsif (Action = 'replace') and (Tick = 21) then
+    FileAt(Ui, Second, 320.0, 610.0);
+  elsif (Action in ['browse', 'camera', 'combined']) and ((Tick = 14) or (Tick = 15)) then
+    Mouse(Ui, 0, Tick = 14);
+    if (Action = 'combined') and (Tick = 15) then
+      FileAt(Ui, Image, 320.0, 610.0);
+    end if;
+  end if;
+end procedure;
+
+// Count and validate the messages from Action on each Tick.
+public procedure Observe(Input: Model.Message; Action: string; Tick: int64; var Count: int64);
+begin
+  if Input is Model.Message.Capture(CaptureState.Message.FileAction(_, _)) then
+    Count := Count + 1;
+    const Matches: boolean := case Action of
+      when 'browse': Input = Model.Message.Capture(
+        CaptureState.Message.FileAction('files', Cap.Event.Browse)
+      );
+      when 'camera', 'combined': Input = Model.Message.Capture(
+        CaptureState.Message.FileAction('avatar', Cap.Event.Browse)
+      );
+      when 'files': Input = Model.Message.Capture(
+        CaptureState.Message.FileAction(
+          'files',
+          Cap.Event.Files(['Note.PDF', 'photo.png'])
+        )
+      );
+      when 'compact': Input = Model.Message.Capture(
+        CaptureState.Message.FileAction('compact', Cap.Event.Files(['report.txt']))
+      );
+      when 'images': Input = Model.Message.Capture(
+        CaptureState.Message.FileAction('images', Cap.Event.Files(['photo.jpeg']))
+      );
+      when 'photo': Input = Model.Message.Capture(
+        CaptureState.Message.FileAction('avatar', Cap.Event.Files([Image]))
+      );
+      when 'replace': Input = Model.Message.Capture(
+        CaptureState.Message.FileAction(
+          'avatar', Cap.Event.Files(
+            [
+              if Count = 1 then
+                Image
+              else
+                Second
+              end if
+            ]
+          )
+        )
+      );
+      else false;
+    end case;
+    const ExpectedTick: int64 := if Action in ['browse', 'camera', 'combined'] then
+      15
+    elsif Count = 2 then
+      21
+    else
+      12
+    end if;
+    if (Tick <> ExpectedTick) or not Matches then
+      panic('Unexpected file selection: ' + Action);
+    end if;
+  elsif Input is Model.Message.Capture(CaptureState.Message.Signed(_)) then
+    Count := Count + 1;
+    if ((Action = 'clear') and (Count = 7)) <> (Input = Model.Message.Capture(
+      CaptureState.Message.Signed(Cap.Ink())
+    ))
+    then
+      panic('Unexpected signature state');
+    end if;
+  end if;
+end procedure;
+
+// Verify message Count and the last accepted path in State for Action.
+public procedure Verify(State: Model.State; Action: string; Count: int64);
+begin
+  const Expected: int64 := case Action of
+    when 'files', 'compact', 'images', 'photo', 'browse', 'camera', 'combined': 1;
+    when 'replace': 2;
+    when 'sign': 6;
+    when 'clear': 7;
+    else 0;
+  end case;
+  if (Count <> Expected) or (State.Capture.LastFile <> (if Action = 'files' then
+    'Note.PDF'
+  else
+    ''
+  end if))
+  then
+    panic('Unexpected Capture result: ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

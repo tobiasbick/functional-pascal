@@ -1,0 +1,65 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Records;
+
+var Sequence: int64 := 0;
+
+type Point = record
+  // Coordinate with a default that records its evaluation.
+  public X: int64 := Remember(1);
+  // Coordinate supplied by the caller.
+  public Y: int64;
+end record;
+
+type Pair = record
+  // Point supplied by the caller.
+  public Left: Point;
+  // Point with a default initializer.
+  public Right: Point := Point(Y := 6);
+end record;
+
+function Remember(Digit: int64): int64;
+begin
+  Sequence := Sequence * 10 + Digit;
+  return Digit;
+end function;
+
+begin
+  const Original: Point := Point(Y := Remember(2));
+  if (Sequence <> 21) or (Original.X <> 1) or (Original.Y <> 2) then
+    panic('explicit fields precede defaults');
+  end if;
+
+  var Both: Pair := Pair(Left := Original);
+  const Changed: Point := Both.Left with
+    Y := 4;
+  end with;
+  Both.Right.X := 9;
+  if (Sequence <> 211) or (Changed.Y <> 4) or (Both.Left.Y <> 2) or (Both.Right.X <> 9) then
+    panic('record value semantics');
+  end if;
+  var Pairs: array of Pair := [Both];
+  Pairs[0].Left.X := 12;
+  if (Pairs[0].Left.X <> 12) or (Both.Left.X <> 1) then
+    panic('mixed field and index assignment');
+  end if;
+  const Start: Point := Point(X := Remember(3), Y := Remember(4));
+  const Moved: Point := Start with
+    X := Remember(5);
+    Y := Remember(6);
+  end with;
+  const Wrapped: option of Pair := Some(Pair(Left := Start, Right := Moved));
+  case Wrapped of
+    when Some(const Points: Pair):
+      if (Points.Left.X <> 3) or (Points.Right.X <> 5) or (Points.Right.Y <> 6)
+        or (Sequence <> 2113456)
+      then
+        panic('nested record update lost a field or changed evaluation order');
+      end if;
+    when None:
+      panic('lost payload');
+  end case;
+end;
+
+end program;
+

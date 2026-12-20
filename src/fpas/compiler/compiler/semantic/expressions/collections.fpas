@@ -1,0 +1,380 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Collections;
+
+uses Compiler.Semantic.Expressions.Visitor as Visitor;
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Semantic.Types.Operators as Operators;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function BitSelection(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  ValueType: int64;
+  BoundType: int64;
+  Body: Scopes.CodeReader;
+  Nested: Visitor.Reader
+): Model.Expression;
+begin
+  const Width: int64 := Constants.BitWidth(Types.Read(State.TypeTable, BoundType).Name);
+  var Slot: int64 := Model.NodeAt(UnitData, Node.FirstChild).NextSibling;
+  var Lower: option of int64 := None;
+  while Slot >= 0 do
+    const BoundNode: Nodes.Node := Model.NodeAt(UnitData, Slot);
+    const Actual: Model.Expression := Visitor.Read(
+      Nested,
+      var State,
+      var UnitData,
+      Scope,
+      Slot,
+      BoundType,
+      Body
+    );
+    const Ordinal: option of int64 := Constants.Ordinal(UnitData, Slot);
+    if not Types.Compatible(State.TypeTable, BoundType, Actual.TypeId) then
+      Model.TypeProblem(var UnitData, BoundNode.EndByte, 'Bit index has a different type');
+    else
+      case Ordinal of
+        when Some(const Number: int64) if (Number < 0) or (Number >= Width):
+          Operators.AfterExpression(
+            var UnitData,
+            BoundNode.EndByte,
+            'Bit index is outside the integer width'
+          );
+        when Some(const Number: int64):
+          case Lower of
+            when Some(const First: int64) if First > Number:
+              Operators.AfterExpression(var UnitData, BoundNode.EndByte, 'Bit range is empty');
+            when Some(_), None:
+              null;
+          end case;
+        when None:
+          null;
+      end case;
+    end if;
+
+    Lower := Ordinal;
+    Slot := BoundNode.NextSibling;
+  end while;
+  const Described: int64 := if Node.Tag = Nodes.Kind.Index then
+    Builtins.Scalar(var State, 'boolean')
+  else
+    ValueType
+  end if;
+  return Model.Expression(TypeId := Described);
+end function;
+
+// Check the index or slice `Node`, including bit selections of integers, and return the element type.
+// `Body` checks the bodies of anonymous routines, and `Nested` checks the base and indices.
+public function Selection(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  Body: Scopes.CodeReader;
+  Nested: Visitor.Reader
+): Model.Expression;
+begin
+  const Base: Model.Expression := Visitor.Read(
+    Nested,
+    var State,
+    var UnitData,
+    Scope,
+    Node.FirstChild,
+    Types.Pending,
+    Body
+  );
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Base.TypeId);
+  const IntegerType: int64 := if Shape.Tag = Types.Kind.SubrangeValue then
+    Builtins.Scalar(var State, 'int64')
+  elsif (Shape.Tag = Types.Kind.DistinctValue) and (Shape.Parts.Length() > 0) then
+    Shape.Parts[0]
+  else
+    Base.TypeId
+  end if;
+  if Types.Read(State.TypeTable, IntegerType).Tag = Types.Kind.IntegerValue then
+    const SliceType: int64 := if Shape.Tag = Types.Kind.SubrangeValue then
+      IntegerType
+    else
+      Base.TypeId
+    end if;
+    return BitSelection(var State, var UnitData, Scope, Node, SliceType, IntegerType, Body, Nested);
+  end if;
+  const KnownCollection: boolean := Shape.Tag in [
+    Types.Kind.ArrayValue, Types.Kind.DictionaryValue, Types.Kind.TextValue
+  ];
+  if KnownCollection and (Shape.Tag <> Types.Kind.ArrayValue) and (Node.Tag = Nodes.Kind.Slice) then
+    Model.TypeProblem(var UnitData, Node.EndByte, 'Only arrays and integers support slices');
+  elsif not KnownCollection and (Shape.Tag <> Types.Kind.Unknown) then
+    const Message: string := if Shape.Tag = Types.Kind.BoolValue then
+      'A bit value cannot be indexed'
+    else
+      'Only strings, arrays and dictionaries can be indexed'
+    end if;
+    Model.TypeProblem(var UnitData, Node.EndByte, Message);
+  end if;
+  const IndexKind: int64 := if (Shape.Tag = Types.Kind.DictionaryValue) and (Shape.Parts.Length() >
+    0)
+  then
+    Shape.Parts[0]
+  else
+    Builtins.Scalar(var State, 'int64')
+  end if;
+  var Slot: int64 := Model.NodeAt(UnitData, Node.FirstChild).NextSibling;
+  while Slot >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Slot);
+    const Index: Model.Expression := Visitor.Read(
+      Nested, var State, var UnitData, Scope, Slot, IndexKind, Body
+    );
+    if KnownCollection and ((Node.Tag = Nodes.Kind.Index) or (Shape.Tag = Types.Kind.ArrayValue))
+      and not Types.Compatible(State.TypeTable, IndexKind, Index.TypeId)
+    then
+      Model.TypeProblem(var UnitData, Item.EndByte, 'Index has a different type');
+    end if;
+
+    Slot := Item.NextSibling;
+  end while;
+
+  if (Shape.Tag = Types.Kind.ArrayValue) and (Shape.Parts.Length() > 0) then
+    if Node.Tag = Nodes.Kind.Slice then
+      if Ownership.Owns(State, Base.TypeId) then
+        Model.TypeProblem(var UnitData, Node.EndByte, 'Cannot slice an array of owned elements');
+      end if;
+
+      return Model.Expression(
+        TypeId := Model.Intern(
+          var State,
+          Types.TypeInfo(Tag := Types.Kind.ArrayValue, Parts := Shape.Parts)
+        )
+      );
+    end if;
+
+    return Model.Expression(TypeId := Shape.Parts[0]);
+  end if;
+
+  if (Shape.Tag = Types.Kind.DictionaryValue) and (Shape.Parts.Length() > 1) then
+    return Model.Expression(TypeId := Shape.Parts[1]);
+  end if;
+
+  if Shape.Tag = Types.Kind.TextValue then
+    return Model.Expression(TypeId := Builtins.Scalar(var State, 'char'));
+  end if;
+
+  return Model.Expression();
+end function;
+
+// Return the element type of a collection literal after the entry at node At. Existing is the type so
+// far, or the type that the context expects for the First entry.
+function EntryType(
+  Table: Types.Table;
+  var UnitData: Model.UnitSemantics;
+  At: int64;
+  Existing: int64;
+  Actual: int64;
+  First: boolean
+): int64;
+begin
+  if Actual = Types.Pending then
+    return Existing;
+  end if;
+  const Known: boolean := (Existing <> Types.Pending) and not Types.Open(Table, Existing);
+  const Fits: boolean := Types.Compatible(Table, Existing, Actual);
+  if not First and not Fits then
+    // Two formal types can denote the same type at a call site.
+    if Types.Generic(Table, Existing) and Types.Generic(Table, Actual) then
+      return Existing;
+    end if;
+    const Item: Nodes.Node := Model.NodeAt(UnitData, At);
+    const Range: Nodes.Span := Nodes.Span(StartByte := Item.StartByte, EndByte := Item.EndByte);
+    Model.Problem(var UnitData, Range, Codes.TypeMismatch, 'Literal entries need one type');
+    return Existing;
+  end if;
+
+  return if Known and Fits then
+    Existing
+  else
+    Actual
+  end if;
+end function;
+
+// Check the array or dictionary literal `Node` against the type `Expected` and return its type.
+// `Body` checks the bodies of anonymous routines, and `Nested` checks the elements.
+public function Collection(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  Expected: int64;
+  Body: Scopes.CodeReader;
+  Nested: Visitor.Reader
+): Model.Expression;
+begin
+  const Wanted: Types.TypeInfo := Types.Read(State.TypeTable, Expected);
+  var FirstType: int64 := if Wanted.Parts.Length() > 0 then
+    Wanted.Parts[0]
+  else
+    Types.Pending
+  end if;
+  const IsDictionary: boolean := Node.Tag = Nodes.Kind.DictValue;
+  const ElementType: Types.TypeInfo := Types.Read(State.TypeTable, FirstType);
+  const Formatting: boolean := not IsDictionary and (ElementType.Tag = Types.Kind.EnumValue)
+    and (ElementType.Declaration >= 0)
+    and (Model.SymbolAt(State, ElementType.Declaration).QualifiedName = 'Std.Text.Format.Argument');
+  var SecondType: int64 := if Wanted.Parts.Length() > 1 then
+    Wanted.Parts[1]
+  else
+    Types.Pending
+  end if;
+  var Id: int64 := Node.FirstChild;
+  while Id >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    const First: boolean := Id = Node.FirstChild;
+    if IsDictionary then
+      const Left: Model.Expression := Visitor.Read(
+        Nested,
+        var State,
+        var UnitData,
+        Scope,
+        Item.FirstChild,
+        FirstType,
+        Body
+      );
+      FirstType := EntryType(
+        State.TypeTable,
+        var UnitData,
+        Item.FirstChild,
+        FirstType,
+        Left.TypeId,
+        First
+      );
+      const RightId: int64 := Model.NodeAt(UnitData, Item.FirstChild).NextSibling;
+      const Right: Model.Expression := Visitor.Read(
+        Nested,
+        var State,
+        var UnitData,
+        Scope,
+        RightId,
+        SecondType,
+        Body
+      );
+      SecondType := EntryType(
+        State.TypeTable,
+        var UnitData,
+        RightId,
+        SecondType,
+        Right.TypeId,
+        First
+      );
+    else
+      const ValueNode: Model.Expression := Visitor.Read(
+        Nested,
+        var State,
+        var UnitData,
+        Scope,
+        Id,
+        if Formatting then
+          Types.Pending
+        else
+          FirstType
+        end if,
+        Body
+      );
+      if Formatting then
+        const Shape: Types.TypeInfo := Types.Read(State.TypeTable, ValueNode.TypeId);
+        if (ValueNode.TypeId <> FirstType) and not Operators.IsComplex(
+          State,
+          Shape
+        ) and not (Shape.Tag in [
+          Types.Kind.Unknown, Types.Kind.TextValue, Types.Kind.CharValue, Types.Kind.BoolValue,
+          Types.Kind.IntegerValue, Types.Kind.FractionValue
+        ])
+        then
+          Model.Problem(
+            var UnitData,
+            Model.NameRange(Item),
+            Codes.TypeMismatch,
+            'Expected a primitive format argument or Std.Math.Complex.Value'
+          );
+        end if;
+      else
+        FirstType := EntryType(
+          State.TypeTable,
+          var UnitData,
+          Id,
+          FirstType,
+          ValueNode.TypeId,
+          First
+        );
+      end if;
+    end if;
+
+    Id := Item.NextSibling;
+  end while;
+
+  if IsDictionary and (Node.FirstChild >= 0) and (FirstType <> Types.Pending)
+    and not Ownership.Satisfies(State, FirstType, Types.Constraint.EqualValue)
+  then
+    Model.Problem(
+      var UnitData,
+      Nodes.Span(StartByte := Node.StartByte, EndByte := Node.EndByte),
+      Codes.DictionaryKey,
+      'Dictionary keys cannot contain resources or callable values'
+    );
+  end if;
+  const Tag: Types.Kind := if IsDictionary then
+    Types.Kind.DictionaryValue
+  else
+    Types.Kind.ArrayValue
+  end if;
+  const Parts: array of int64 := if IsDictionary then
+    [FirstType, SecondType]
+  else
+    [FirstType]
+  end if;
+  const Fixed: int64 := if IsDictionary then
+    0
+  else
+    Types.FixedLength(Wanted)
+  end if;
+  if Fixed > 0 then
+    var Count: int64 := 0;
+    var Element: int64 := Node.FirstChild;
+    while Element >= 0 do
+      Count := Count + 1;
+      Element := Model.NodeAt(UnitData, Element).NextSibling;
+    end while;
+
+    if Count <> Fixed then
+      Model.Problem(
+        var UnitData,
+        Nodes.Span(StartByte := Node.StartByte, EndByte := Node.EndByte),
+        Codes.ArrayLength,
+        'An array literal of a fixed array needs exactly ' + Wanted.Name + ' elements'
+      );
+    end if;
+  end if;
+  const TypeId: int64 := Model.Intern(
+    var State,
+    Types.TypeInfo(
+      Tag := Tag,
+      Name := if Fixed > 0 then
+        Wanted.Name
+      else
+        ''
+      end if,
+      Parts := Parts
+    )
+  );
+  return Model.Expression(TypeId := TypeId);
+end function;
+
+end unit;
+

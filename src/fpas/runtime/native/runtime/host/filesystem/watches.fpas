@@ -1,0 +1,111 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-directory-watches)
+
+unit Native.Runtime.Host.Filesystem.Watches;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Platform as Clock;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Filesystem.Watches.Windows as Os;
+#elsif target.os = 'linux'
+uses Native.Runtime.Host.Filesystem.Watches.Linux as Os;
+#else
+     #error 'Add a directory watch adapter for this target'
+#endif
+@Rt.Routine
+procedure Wait(
+  State: Mem.Address;
+  Timeout: uint64;
+  Names: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Time: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if Timeout <> cast 0 as uint64 and not Clock.Clock(Time, false) then
+    Faults.Local(Reply, cast 4 as uint64);
+    return;
+  end if;
+  const Started: uint64 := if Timeout = cast 0 as uint64 then
+    cast 0 as uint64
+  else
+    Mem.LoadU64(Time, cast 0 as uint64)
+  end if;
+  Os.Prepare(State, Reply);
+  var Slice: uint64 := cast 0 as uint64;
+  while not Faults.Failed(Reply) do
+    if Workers.Requested(Cancel) then
+      Faults.Local(Reply, cast 4 as uint64);
+      return;
+    end if;
+
+    Os.Step(State, cast Slice as uint32, Names, Reply);
+    if Faults.Failed(
+      Reply
+    ) or Text.Length(Names) <> cast 0 as uint64 or Timeout = cast 0 as uint64 or not Clock.Clock(
+      Time,
+      false
+    )
+    then
+      return;
+    end if;
+    const Elapsed: uint64 := Mem.LoadU64(Time, cast 0 as uint64) - Started;
+    if Elapsed >= Timeout then
+      return;
+    end if;
+    const Remaining: uint64 := Timeout - Elapsed;
+    Slice := if Remaining < cast 10 as uint64 then
+      Remaining
+    else
+      cast 10 as uint64
+    end if;
+  end while;
+end procedure;
+
+// Run a watch operation with the borrowed state in Request. An open returns an owned state.
+// A wait transfers packed events through Buffer. Release consumes the state.
+@Rt.Routine
+public procedure Run(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  const State: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  if Operation = Layout.HostOpWatchOpen then
+    const Opened: Mem.Address := Os.Open(
+      Addressing.At(Request, Layout.HostReqText), Reply,
+      Mem.LoadU8(Request, Layout.HostReqFlag) <> cast 0 as uint8
+    );
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Opened);
+  elsif Operation = Layout.HostOpWatchRelease then
+    Os.Close(State, Reply);
+  else
+    const Names: Mem.Address := Text.New();
+    if Names = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+      return;
+    end if;
+
+    Wait(State, Mem.LoadU64(Request, Layout.HostReqTimeout), Names, Reply, Cancel);
+    if Faults.Failed(Reply) then
+      Text.Dispose(Names);
+      return;
+    end if;
+    const Count: uint64 := Text.Length(Names);
+    const Bytes: Mem.Address := Text.Take(Names);
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Bytes);
+    Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Count);
+    Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+  end if;
+end procedure;
+
+end unit;
+

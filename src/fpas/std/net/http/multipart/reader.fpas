@@ -1,0 +1,293 @@
+// [Documentation](../../../../../../docs/pascal/std/net/http/multipart.md)
+
+unit Std.Net.Http.Multipart.Reader;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Net.Http.Multipart.Fields as Fields;
+
+type FormError = Fields.FormError;
+
+// Budgets for one entity.
+public type Limits = record
+  // Maximum part count.
+  public Parts: int64 := 1024;
+  // Maximum header bytes per part including the blank line.
+  public Headers: int64 := 65536;
+  // Maximum payload bytes per part.
+  public Part: int64 := 67108864;
+  // Maximum entity bytes including framing.
+  public Total: int64 := 268435456;
+end record;
+
+// A header starts a new part. Its payload ends at the next header or successful Finish.
+public type Piece = enum
+  // Validated part metadata.
+  Header(Info: Fields.Metadata);
+  // Nonempty content bytes.
+  Data(Value: array of uint8);
+end enum;
+
+// Parser phases.
+type Phase = enum
+  // Initial delimiter.
+  Opening;
+  // Part metadata.
+  Headers;
+  // Binary bytes.
+  Body;
+  // Final delimiter received.
+  Complete;
+  // Finish called.
+  Closed;
+end enum;
+
+// State of an incremental multipart receiver.
+public type State = record
+  // Configured limits.
+  public Budget: Limits;
+  // Initial delimiter bytes.
+  First: array of uint8;
+  // Delimiter with leading CRLF.
+  Marker: array of uint8;
+  // Current parsing phase.
+  Mode: Phase := Phase.Opening;
+  // Total bytes consumed.
+  Offset: int64 := 0;
+  // Headers delivered.
+  Count: int64 := 0;
+  // Current part payload size.
+  Size: int64 := 0;
+  // Unfinished header.
+  Pending: Bytes.Buffer := Bytes.Empty();
+  // Matched delimiter prefix length.
+  Matched: int64 := 0;
+  // True for a potential final delimiter.
+  Closing: boolean := false;
+end record;
+
+// Start a receiver for Token with Budget. Reject invalid limits before consuming input.
+public function Start(Token: string; Budget: Limits): result of (State, FormError);
+ensures (R: result of (State, FormError)): (R is Error(_)) or (R.Unwrap().Offset = 0);
+begin
+  if not Fields.Valid(Token) then
+    return Error(FormError.InvalidBoundary(0));
+  end if;
+
+  if (Budget.Parts < 0) or (Budget.Headers < 0) or (Budget.Headers > Bytes.MaxLength)
+    or (Budget.Part < 0) or (Budget.Total < 0)
+  then
+    return Error(FormError.Limit(0));
+  end if;
+
+  return Ok(
+    State(
+      Budget := Budget, First := ('--' + Token + #13#10).ToUtf8Bytes(),
+      Marker := (#13#10'--' + Token).ToUtf8Bytes()
+    )
+  );
+end function;
+
+function Header(var S: State; B: uint8): result of (option of Piece, FormError);
+begin
+  if S.Count >= S.Budget.Parts then
+    return Error(FormError.Limit(S.Offset - 1));
+  end if;
+
+  if S.Pending.Count >= S.Budget.Headers then
+    return Error(FormError.Limit(S.Offset - 1));
+  end if;
+
+  Bytes.Append(var S.Pending, B);
+  const N: int64 := S.Pending.Count;
+  if (N < 4) or (B <> 10) or (Bytes.Get(S.Pending, N - 2) <> 13)
+    or (Bytes.Get(S.Pending, N - 3) <> 10) or (Bytes.Get(S.Pending, N - 4) <> 13)
+  then
+    return Ok(None);
+  end if;
+
+  for I: int64 := 1 to 4 do
+    discard Bytes.Pop(var S.Pending);
+  end for;
+  const Info: Fields.Metadata := try Fields.Decode(Bytes.Finish(S.Pending), S.Offset - N);
+  S.Pending := Bytes.Empty();
+  S.Mode := Phase.Body;
+  S.Count := S.Count + 1;
+  S.Size := 0;
+  return Ok(Some(Piece.Header(Info)));
+end function;
+
+function Expected(S: State; I: int64): uint8;
+begin
+  if I < S.Marker.Length() then
+    return S.Marker[I];
+  end if;
+  const Extra: int64 := I - S.Marker.Length();
+  if S.Closing and (Extra < 2) then
+    return 45;
+  end if;
+
+  if Extra mod 2 = 0 then
+    return 13;
+  end if;
+
+  return 10;
+end function;
+
+// Scan contiguous payload bytes. A delimiter starts with CRLF followed by two hyphens.
+function PayloadEnd(Input: array of uint8; First: int64; Room: int64): int64;
+begin
+  var Count: int64 := Input.Length() - First;
+  if Count > Room then
+    Count := Room;
+  end if;
+
+  if Count > 16384 then
+    Count := 16384;
+  end if;
+
+  const Past: int64 := First + Count;
+  var At: int64 := First;
+  while At < Past do
+    if (Input[At] = 13) and ((Past - At < 4)
+      or ((Input[At + 1] = 10) and (Input[At + 2] = 45) and (Input[At + 3] = 45)))
+    then
+      break;
+    end if;
+
+    At := At + 1;
+  end while;
+
+  return At;
+end function;
+
+// Keep a possible delimiter across chunks. A mismatch releases its prefix as data.
+function Delimiter(var S: State; B: uint8): result of (option of Piece, FormError);
+begin
+  const N: int64 := S.Marker.Length();
+  if S.Matched = N then
+    S.Closing := B = 45;
+  end if;
+
+  if B = Expected(S, S.Matched) then
+    S.Matched := S.Matched + 1;
+    if (S.Closing and (S.Matched = N + 4)) or (not S.Closing and (S.Matched = N + 2)) then
+      S.Mode := if S.Closing then
+        Phase.Complete
+      else
+        Phase.Headers
+      end if;
+      S.Matched := 0;
+      S.Closing := false;
+    end if;
+
+    return Ok(None);
+  end if;
+
+  // Only CR can start another delimiter after a mismatch.
+  const First: int64 := S.Offset - S.Matched - 1;
+  var Data: array of uint8 := [];
+  for I: int64 := 0 to S.Matched - 1 do
+    Data := Data + [Expected(S, I)];
+  end for;
+
+  S.Closing := false;
+  S.Matched := 0;
+  if B = 13 then
+    S.Matched := 1;
+  else
+    Data := Data + [B];
+  end if;
+
+  if Data.Length() > S.Budget.Part - S.Size then
+    return Error(FormError.Limit(First + (S.Budget.Part - S.Size)));
+  end if;
+
+  S.Size := S.Size + Data.Length();
+  return Ok(Some(Piece.Data(Data)));
+end function;
+
+// Read one piece from Input at Cursor. Advance Cursor and S. None requests more input.
+public function Feed(
+  var S: State;
+  Input: array of uint8;
+  var Cursor: int64
+): result of (option of Piece, FormError);
+requires (Cursor >= 0) and (Cursor <= Input.Length());
+ensures Cursor <= Input.Length();
+begin
+  if S.Mode = Phase.Closed then
+    return Error(FormError.Closed(S.Offset));
+  end if;
+
+  while Cursor < Input.Length() do
+    if S.Offset >= S.Budget.Total then
+      return Error(FormError.Limit(S.Offset));
+    end if;
+
+    if (S.Mode = Phase.Body) and (S.Matched = 0) then
+      const First: int64 := Cursor;
+      Cursor := PayloadEnd(Input, First, S.Budget.Total - S.Offset);
+      const Count: int64 := Cursor - First;
+      const Left: int64 := S.Budget.Part - S.Size;
+      if Count > Left then
+        Cursor := First + Left + 1;
+        return Error(FormError.Limit(S.Offset + Left));
+      end if;
+
+      if Count > 0 then
+        S.Offset := S.Offset + Count;
+        S.Size := S.Size + Count;
+        return Ok(Some(Piece.Data(Arrays.Slice(Input, First, Count))));
+      end if;
+    end if;
+
+    const B: uint8 := Input[Cursor];
+    Cursor := Cursor + 1;
+    S.Offset := S.Offset + 1;
+    case S.Mode of
+      when Phase.Opening:
+        if B <> S.First[S.Offset - 1] then
+          return Error(FormError.Framing(S.Offset - 1));
+        end if;
+
+        if S.Offset = S.First.Length() then
+          S.Mode := Phase.Headers;
+        end if;
+      when Phase.Headers:
+        const Ready: option of Piece := try Header(var S, B);
+        if Ready is Some(_) then
+          return Ok(Ready);
+        end if;
+      when Phase.Body:
+        const Ready: option of Piece := try Delimiter(var S, B);
+        if Ready is Some(_) then
+          return Ok(Ready);
+        end if;
+      when Phase.Complete, Phase.Closed:
+        return Error(FormError.Framing(S.Offset - 1));
+    end case;
+  end while;
+
+  return Ok(None);
+end function;
+
+// Accept a final boundary with or without CRLF and close S.
+public function Finish(var S: State): result of (boolean, FormError);
+ensures S.Mode = Phase.Closed;
+begin
+  if S.Mode = Phase.Closed then
+    return Error(FormError.Closed(S.Offset));
+  end if;
+  const Valid: boolean := (S.Mode = Phase.Complete)
+    or ((S.Mode = Phase.Body) and S.Closing and (S.Matched = S.Marker.Length() + 2));
+  S.Mode := Phase.Closed;
+  if not Valid then
+    return Error(FormError.Framing(S.Offset));
+  end if;
+
+  return Ok(true);
+end function;
+
+end unit;
+

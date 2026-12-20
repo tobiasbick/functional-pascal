@@ -1,0 +1,345 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Query.Paging;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function JsonReport(
+  Directory: string;
+  Arguments: array of string;
+  Status: int64
+): Json.JsonDocument;
+begin
+  const Output: Harness.Execution := Harness.Compiler(Directory, Arguments, Status);
+  Assert.Equal('', Output.Diagnostic);
+  return Json.Parse(Output.Output.ToUtf8Bytes()).Unwrap();
+end function;
+
+function Field(Document: Json.JsonDocument; Name: string): int64;
+begin
+  const Index: int64 := Fields.Field(Document, Document.Root, Name);
+  Assert.IsTrue(Index >= 0);
+  return Index;
+end function;
+
+function TextField(Document: Json.JsonDocument; Name: string): string;
+begin
+  case Document.GetNode(Field(Document, Name)).Value of
+    when Json.JsonValue.StringValue(const Content: string):
+      return Content;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected a string for ' + Name);
+  end case;
+end function;
+
+function Rows(Document: Json.JsonDocument; Name: string): array of string;
+begin
+  case Document.GetNode(Field(Document, Name)).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      var Rendered: array of string := [];
+      for Item: int64 in Items do
+        Rendered := Rendered + [Fields.Render(Document, Item)];
+      end for;
+
+      return Rendered;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected an array for ' + Name);
+  end case;
+end function;
+
+procedure CheckPages(
+  Directory: string;
+  FirstCommand: array of string;
+  LastCommand: array of string;
+  ListName: string
+);
+begin
+  const Complete: Json.JsonDocument := JsonReport(Directory, FirstCommand, 0);
+  const First: Json.JsonDocument := JsonReport(Directory, FirstCommand + ['--limit', '1'], 0);
+  const Cursor: string := TextField(First, 'nextCursor');
+  const Last: Json.JsonDocument := JsonReport(
+    Directory,
+    LastCommand + ['--limit', '2', '--cursor', Cursor],
+    0
+  );
+
+  const AllRows: array of string := Rows(Complete, ListName);
+  const FirstRows: array of string := Rows(First, ListName);
+  const LastRows: array of string := Rows(Last, ListName);
+  Assert.Equal(3, AllRows.Length());
+  Assert.Equal(1, FirstRows.Length());
+  Assert.Equal(2, LastRows.Length());
+  Assert.Equal(AllRows[0], FirstRows[0]);
+  Assert.Equal(AllRows[1], LastRows[0]);
+  Assert.Equal(AllRows[2], LastRows[1]);
+  Assert.Equal(TextField(Complete, 'snapshotId'), TextField(First, 'snapshotId'));
+  Assert.Equal(TextField(First, 'snapshotId'), TextField(Last, 'snapshotId'));
+  Assert.Equal('3', Fields.Render(First, Field(First, 'totalCount')));
+  Assert.Equal('3', Fields.Render(Last, Field(Last, 'totalCount')));
+  Assert.Equal('true', Fields.Render(First, Field(First, 'truncated')));
+  Assert.Equal('false', Fields.Render(Last, Field(Last, 'truncated')));
+  Assert.Equal('null', Fields.Render(Last, Field(Last, 'nextCursor')));
+
+  const EndCursor: string := Harness.TextBetween('[' + Cursor + ']', '[', '.1]') +
+    '.9223372036854775807';
+  const EmptyPage: Json.JsonDocument := JsonReport(
+    Directory, LastCommand + ['--limit', '2', '--cursor', EndCursor], 0
+  );
+  Assert.Empty(Rows(EmptyPage, ListName));
+  Assert.Equal('null', Fields.Render(EmptyPage, Field(EmptyPage, 'nextCursor')));
+end procedure;
+
+@Test.Fact
+procedure ResumesAllCheckedSourceListsInAnalysisOrder();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'program Sample;'#10
+    'function ReadSeed(): int64; begin return 1; end function;'#10
+    'function ReadOther(): int64; begin return 2; end function;'#10
+    'function ReadLast(): int64; begin return 3; end function;'#10
+    'function Run(): int64; begin return ReadSeed() + ReadSeed() + ReadSeed(); end function;'#10
+    'begin discard Run(); end; end program;';
+  Harness.Write(Work.Directory, 'main.fpas', Source);
+
+  const Target: array of string := [
+    'main.fpas',
+    '--file',
+    'main.fpas',
+    '--line',
+    '2',
+    '--column',
+    '10'
+  ];
+  for Command: string in ['refs', 'callers'] do
+    const Arguments: array of string := ['query', Command] + Target;
+    const ListName: string := if Command = 'refs' then
+      'references'
+    else
+      'calls'
+    end if;
+    CheckPages(Work.Directory, Arguments, Arguments, ListName);
+  end for;
+  const Callees: array of string := [
+    'query',
+    'callees',
+    'main.fpas',
+    '--file',
+    'main.fpas',
+    '--line',
+    '5',
+    '--column',
+    '10'
+  ];
+  CheckPages(Work.Directory, Callees, Callees, 'calls');
+  const Find: array of string := [
+    'query',
+    'find',
+    'main.fpas',
+    '--name',
+    'Read',
+    '--match',
+    'prefix'
+  ];
+  CheckPages(Work.Directory, Find, Find, 'matches');
+  const SymbolRefs: array of string := ['query', 'refs', 'main.fpas', '--symbol', 'ReadSeed'];
+  CheckPages(Work.Directory, SymbolRefs, SymbolRefs, 'references');
+  const SymbolCallers: array of string := ['query', 'callers', 'main.fpas', '--symbol', 'ReadSeed'];
+  CheckPages(Work.Directory, SymbolCallers, SymbolCallers, 'calls');
+  const SymbolCallees: array of string := ['query', 'callees', 'main.fpas', '--symbol', 'Run'];
+  CheckPages(Work.Directory, SymbolCallees, SymbolCallees, 'calls');
+end procedure;
+
+@Test.Fact
+procedure ResumesPartialFindResultsUntilTheSourceChanges();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Head: string := 'program Sample;'#10
+    'function ReadFirst(): int64; begin return 1; end function;'#10
+    'function ReadSecond(): int64; begin return 2; end function;'#10;
+  Harness.Write(Work.Directory, 'main.fpas', Head + 'begin Missing(); end; end program;');
+  const Arguments: array of string := [
+    'query',
+    'find',
+    'main.fpas',
+    '--name',
+    'Read',
+    '--match',
+    'prefix',
+    '--limit',
+    '1'
+  ];
+  const First: Json.JsonDocument := JsonReport(Work.Directory, Arguments, 1);
+  Assert.Equal('partial', TextField(First, 'status'));
+  Assert.ContainsText('"name":"ReadFirst"', Rows(First, 'matches')[0]);
+
+  const ContinueArgs: array of string := Arguments + ['--cursor', TextField(First, 'nextCursor')];
+  const Last: Json.JsonDocument := JsonReport(Work.Directory, ContinueArgs, 1);
+  Assert.Equal('partial', TextField(Last, 'status'));
+  Assert.ContainsText('"name":"ReadSecond"', Rows(Last, 'matches')[0]);
+  Assert.Equal(TextField(First, 'snapshotId'), TextField(Last, 'snapshotId'));
+  Assert.Equal('null', Fields.Render(Last, Field(Last, 'nextCursor')));
+
+  Harness.Write(Work.Directory, 'main.fpas', Head + 'begin null; end; end program;');
+  Assert.Equal('stale_cursor', TextField(JsonReport(Work.Directory, ContinueArgs, 1), 'status'));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidSelectorsAndStaleSourceOrProjectInputs();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'unit Value;'#10'public function Read(): int64; begin return 1; end function;'#10'end unit;';
+  const Manifest: string := '{"version":1,"name":"demo","kind":"program","entry":"main.fpas","namespaces":["Value"]}';
+  Harness.Write(Work.Directory, 'value.fpas', Source);
+  Harness.Write(Work.Directory, 'demo.fpasproj', Manifest);
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program Sample; uses Value as Value; begin discard Value.Read(); discard Value.Read(); end; end program;'
+  );
+  const Select: array of string := [
+    'demo.fpasproj',
+    '--file',
+    'value.fpas',
+    '--line',
+    '2',
+    '--column',
+    '17',
+    '--limit',
+    '1'
+  ];
+  const Arguments: array of string := ['query', 'refs'] + Select;
+  const Cursor: string := TextField(JsonReport(Work.Directory, Arguments, 0), 'nextCursor');
+  const ContinueArgs: array of string := ['--cursor', Cursor];
+
+  Assert.Equal(
+    'invalid_cursor',
+    TextField(JsonReport(Work.Directory, ['query', 'callers'] + Select + ContinueArgs, 2), 'status')
+  );
+  Assert.Equal(
+    'invalid_cursor',
+    TextField(JsonReport(Work.Directory, Arguments + ['--cursor='], 2), 'status')
+  );
+  Assert.Equal(
+    'invalid_cursor',
+    TextField(JsonReport(Work.Directory, Arguments + ['--cursor', 'not-a-cursor'], 2), 'status')
+  );
+
+  Harness.Write(Work.Directory, 'value.fpas', Source + #10);
+  Assert.Equal(
+    'stale_cursor',
+    TextField(JsonReport(Work.Directory, Arguments + ContinueArgs, 1), 'status')
+  );
+  Harness.Write(Work.Directory, 'value.fpas', Source);
+  Harness.Write(Work.Directory, 'demo.fpasproj', Manifest + #10);
+  Assert.Equal(
+    'stale_cursor',
+    TextField(JsonReport(Work.Directory, Arguments + ContinueArgs, 1), 'status')
+  );
+
+  Harness.Write(Work.Directory, 'value.fpas', 'missing source declaration');
+  const Broken: Json.JsonDocument := JsonReport(Work.Directory, Arguments + ContinueArgs, 1);
+  Assert.Equal('stale_cursor', TextField(Broken, 'status'));
+  Assert.IsTrue(Rows(Broken, 'diagnostics').Length() > 0);
+end procedure;
+
+@Test.Fact
+procedure ResumesATestCatalogFromItsSavedBuild();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'unit Cases; uses Std.Test as Test;'#10
+    '@Test.Fact(Name := ''MÜNCHEN FIRST'') procedure First(); begin panic(''Listing must not run a case''); end procedure;'#10
+    '@Test.Fact procedure Second(); begin null; end procedure;'#10
+    '@Test.Fact procedure Third(); begin null; end procedure;'#10'end unit;';
+  Harness.Write(Work.Directory, 'cases.fpas', Source);
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"name":"demo","kind":"tests","namespaces":["Cases"]}'
+  );
+  const List: array of string := ['test', '--list', '--json', 'suite.fpasproj'];
+  const Cached: array of string := List + ['--no-build'];
+  CheckPages(Work.Directory, List, Cached, 'tests');
+  const Cursor: string := TextField(
+    JsonReport(Work.Directory, Cached + ['--limit', '1'], 0),
+    'nextCursor'
+  );
+  const ContinueArgs: array of string := ['--cursor', Cursor];
+  Assert.Equal(
+    'invalid_cursor',
+    TextField(
+      JsonReport(Work.Directory, Cached + ['--filter', 'first'] + ContinueArgs, 2),
+      'status'
+    )
+  );
+  Assert.Equal(
+    1,
+    Rows(JsonReport(Work.Directory, Cached + ['--filter', 'mÜnChEn'], 0), 'tests').Length()
+  );
+  Assert.Equal(
+    0,
+    Rows(JsonReport(Work.Directory, Cached + ['--filter', 'münchen'], 0), 'tests').Length()
+  );
+
+  Harness.Write(Work.Directory, 'cases.fpas', Source + #10);
+  Assert.Equal(
+    'stale_cursor',
+    TextField(JsonReport(Work.Directory, Cached + ContinueArgs, 1), 'status')
+  );
+  Assert.Equal(
+    'stale_cursor',
+    TextField(JsonReport(Work.Directory, List + ContinueArgs, 1), 'status')
+  );
+  const Empty: Json.JsonDocument := JsonReport(Work.Directory, List + ['--filter', 'missing'], 0);
+  Assert.Equal(0, Rows(Empty, 'tests').Length());
+  Assert.Equal('null', Fields.Render(Empty, Field(Empty, 'nextCursor')));
+
+  Harness.Write(Work.Directory, 'cases.fpas', 'unit Cases; end unit;');
+  Assert.Equal(
+    'stale_cursor',
+    TextField(JsonReport(Work.Directory, List + ContinueArgs, 1), 'status')
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsACursorWhenTheoryDiscoveryChangesWithTheSameSources();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'cases.fpas',
+    'unit Cases; uses Std.Test as Test; uses Std.Io.Fs.File as File;'#10
+    '@Test.Theory function Cases(): array of Test.TestCase;'#10
+    'begin return [Test.MakeCase(''fixed'', procedure() begin null; end procedure),'#10
+    'Test.MakeCase(File.ReadText(''row.txt'').Unwrap(), procedure() begin null; end procedure)]; end function;'#10
+    'end unit;'
+  );
+  Harness.Write(
+    Work.Directory,
+    'suite.fpasproj',
+    '{"version":1,"name":"demo","kind":"tests","namespaces":["Cases"]}'
+  );
+  Harness.Write(Work.Directory, 'row.txt', 'old');
+  const Arguments: array of string := [
+    'test',
+    '--list',
+    '--json',
+    '--limit',
+    '1',
+    'suite.fpasproj'
+  ];
+  const Cursor: string := TextField(JsonReport(Work.Directory, Arguments, 0), 'nextCursor');
+
+  Harness.Write(Work.Directory, 'row.txt', 'new');
+  const Changed: Json.JsonDocument := JsonReport(
+    Work.Directory,
+    Arguments + ['--no-build', '--cursor', Cursor],
+    1
+  );
+  Assert.Equal('stale_cursor', TextField(Changed, 'status'));
+end procedure;
+
+end unit;
+

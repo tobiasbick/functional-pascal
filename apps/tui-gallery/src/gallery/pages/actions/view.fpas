@@ -1,0 +1,50 @@
+// [Documentation](../../../../README.md#actions)
+
+unit Gallery.Pages.Actions.View;
+
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+uses Gallery.Pages.Actions.State as A;
+
+type View = Views.View of G.Msg;
+
+// Draw the actions for S, using Ink for headings and results.
+public function Content(S: A.State; Ink: Tui.Style): View;
+begin
+  var Items: array of View := [
+    View.Text('Job queue', Ink),
+    View.Text(G.Num(S.Count) + ' of 20 slots used', Tui.Style()),
+    View.Text(Views.Progress(S.Count * 5, 38), Ink)
+  ];
+  if S.Menu then
+    Items := Items + [View.Text(#10'Choose a command', Ink)];
+    for I: int64 := 0 to A.Items.Length() - 1 do
+      Items := Items + [
+        View.Link('item-' + G.Num(I), A.Items[I], G.Msg.Command(A.Message.Run(I)), Tui.Style())
+      ];
+    end for;
+
+    Items := Items + [View.Text(#10'↑↓ Move   Enter Run   Esc Cancel', Ink)];
+  else
+    Items := Items + [
+      View.Text(#10'Actions', Ink),
+      View.Row(
+        [
+          View.Button('first', 'Add job', G.Msg.Command(A.Message.Add), S.Count < 20),
+          View.Button('take', 'Run one', G.Msg.Command(A.Message.Take), S.Count > 0),
+          View.Button('more', 'More…', G.Msg.Command(A.Message.Toggle), true)
+        ], Views.Flow(Gap := 1)
+      ),
+      View.Text(#10'Insert Add   Delete Run   F3 Menu', Tui.Style()),
+      View.Text(#10'Last action', Ink),
+      View.Text(S.Notice, Tui.Style())
+    ];
+  end if;
+
+  return View.Column(Items, Views.Flow());
+end function;
+
+end unit;
+

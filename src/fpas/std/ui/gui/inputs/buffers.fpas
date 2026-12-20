@@ -1,0 +1,129 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+unit Std.Ui.Gui.Inputs.Buffers;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Mvu.Composition as Composition;
+
+library Cui 'cui';
+
+const ChangedOrSubmitted: int32 := 3;
+
+// Reconcile the scoped editor with Value. Fixed-size controls must fit even during live redraws.
+public function EditBuffer of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Id: string;
+  Value: string;
+  Limit: int64;
+  FixedSize: boolean
+): option of Editors.Buffer;
+begin
+  if not Editors.ValidText(Value) then
+    Frame.Failure := Some('GUI editor text cannot contain a NUL character.');
+    return None;
+  end if;
+
+  if (Limit < 0) or ((Limit > 0) and (Value.ToUtf8Bytes().Length() >= Limit)) then
+    Frame.Failure := Some('GUI editor text must fit its UTF-8 capacity.');
+    return None;
+  end if;
+
+  const Current: option of Editors.Buffer := if Frame.Live then
+    Editors.Preview(
+      Frame.Ui, Value, if FixedSize then
+        Limit
+      else
+        0
+      end if
+    )
+  else
+    Editors.Sync(var Buffers, Composition.ScopeId(Scope, Id), Value, Frame.Number)
+  end if;
+  case Current of
+    when None:
+      Frame.Failure := Some('Could not allocate a GUI text buffer.');
+      return None;
+    when Some(const Item: Editors.Buffer):
+      if FixedSize and (Item.Capacity < Limit) then
+        Frame.Failure := Some('The GUI editor buffer is too small for this control.');
+        return None;
+      end if;
+
+      if (Limit > 0) and (Limit < Item.Capacity) then
+        return Some(
+          Item with
+            Capacity := Limit;
+          end with
+        );
+      end if;
+
+      return Current;
+  end case;
+end function;
+
+// Draw an editor of Kind and deliver a message on edit or submission.
+public procedure Editor of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  var Buffers: Editors.Table;
+  Scope: string;
+  Id: string;
+  Value: string;
+  Change: function(Value: string): TMsg;
+  Kind: Inputs.Kind;
+  Options: option of cpointer of C.Untyped;
+  Limit: int64;
+  Password: boolean
+);
+begin
+  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  case Name of
+    when Some(const Pointer: cpointer of C.Char):
+      const Current: option of Editors.Buffer := EditBuffer(
+        var Frame,
+        var Buffers,
+        Scope,
+        Id,
+        Value,
+        Limit,
+        false
+      );
+      case Current of
+        when None:
+          return;
+        when Some(const Item: Editors.Buffer):
+          const Capacity: C.Size := C.ToSize(Item.Capacity);
+          const Flags: int32 := case Kind of
+            when Inputs.Kind.Line: Raw.Input(Frame.Ui, Pointer, Item.Address, Capacity, Options);
+            when Inputs.Kind.Multiline: Raw.TextArea(
+              Frame.Ui,
+              Pointer,
+              Item.Address,
+              Capacity,
+              Options
+            );
+            when Inputs.Kind.Search: Raw.Search(Frame.Ui, Pointer, Item.Address, Capacity, Options);
+          end case;
+          Widgets.Focus(var Frame, Scope, Id);
+          if Frame.Observe and Password then
+            Frame.Controls[Frame.Controls.Length() - 1].Sensitive := true;
+          elsif Frame.Observe then
+            Frame.Controls[Frame.Controls.Length() - 1].Value := Some(C.CopyText(Item.Address));
+          end if;
+
+          if not Frame.Live and ((Flags and ChangedOrSubmitted) <> 0) then
+            Frame.Messages := Frame.Messages + [Change(C.CopyText(Item.Address))];
+          end if;
+      end case;
+    when None:
+      null;
+  end case;
+end procedure;
+
+end unit;
+

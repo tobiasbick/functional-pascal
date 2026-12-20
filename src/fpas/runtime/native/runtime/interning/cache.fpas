@@ -1,0 +1,49 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Interning.Cache;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Span(Table: Mem.Address; Number: uint64; Slots: Mem.Address; Count: uint64): Mem.Address;
+begin
+  const Offset: uint64 := Number * Layout.RootSpanSize;
+  Mem.StoreAddress(Table, Offset + Layout.RootSpanSlots, Slots);
+  Mem.StoreU64(Table, Offset + Layout.RootSpanCount, Count);
+  return Addressing.At(Slots, Count * Layout.WordSize);
+end function;
+
+// Allocate the process cache and its terminated table of strong root spans.
+// Return NullAddress if the process must run without a cache.
+@Rt.Routine
+public function Create(): Mem.Address;
+begin
+  const Header: uint64 := cast 6 as uint64 * Layout.RootSpanSize;
+  const Count: uint64 := cast 1 as uint64 + Layout.InternAsciiCount + Layout.InternStringCount +
+    Layout.InternEnumCount + Layout.InternEmptyCount;
+  const Bytes: uint64 := Header + Count * Layout.WordSize;
+  const Table: Mem.Address := Mem.Allocate(Bytes);
+  if Table = Mem.NullAddress then
+    return Table;
+  end if;
+
+  Mem.Zero(Table, Bytes);
+
+  const Ascii: Mem.Address := Span(
+    Table,
+    cast 0 as uint64,
+    Addressing.At(Table, Header),
+    cast 1 as uint64
+  );
+  const Strings: Mem.Address := Span(Table, cast 1 as uint64, Ascii, Layout.InternAsciiCount);
+  const Enums: Mem.Address := Span(Table, cast 2 as uint64, Strings, Layout.InternStringCount);
+  const EmptyValues: Mem.Address := Span(Table, cast 3 as uint64, Enums, Layout.InternEnumCount);
+  discard Span(Table, cast 4 as uint64, EmptyValues, Layout.InternEmptyCount);
+  return Table;
+end function;
+
+end unit;
+

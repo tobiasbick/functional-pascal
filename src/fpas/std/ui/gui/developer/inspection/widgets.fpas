@@ -1,0 +1,347 @@
+// [Documentation](../../../../../../../docs/pascal/std/ui/gui/inspection.md)
+
+unit Std.Ui.Gui.Developer.Inspection.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Developer as D;
+uses Std.Ui.Gui.Developer.Api as Pairs;
+uses Std.Ui.Gui.Developer.Inspection.Api as ApiCalls;
+uses Std.Ui.Gui.Developer.Inspection.Native as T;
+uses Std.Ui.Gui.Developer.Inspection.Rows as R;
+uses Std.Ui.Gui.Developer.Native as N;
+uses Std.Ui.Gui.Developer.Rows as B;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+
+library Cui 'cui';
+
+// Render Tests under Key in Ui with Rows. Return any user action.
+public function Tests(Ui: Raw.Context; Key: N.Text; Rows: array of D.TestCase): option of D.Event;
+begin
+
+  using const O: C.Block of T.Box := C.Allocate(1);
+  O.Store(0, T.Box(Height := 500.0));
+  const E: T.TestResult := ApiCalls.Tests(
+    Ui,
+    Key,
+    R.Cases(Ui, Rows),
+    cast Rows.Length() as int32,
+    O.Address()
+  );
+  if E.All or (E.Run >= 0) or (E.Activated >= 0) then
+    return Some(D.Event.TestAction(E.Activated, E.Run, E.All));
+  end if;
+
+  return None;
+end function;
+
+// Render Stack under Key in Ui with Frames, Title, Message, Language. Return any user action.
+public function Stack(
+  Ui: Raw.Context;
+  Key: N.Text;
+  Frames: array of D.StackFrame;
+  Title: string;
+  Message: string;
+  Language: string
+): option of D.Event;
+begin
+
+  using const O: C.Block of T.StackOptions := C.Allocate(1);
+  O.Store(
+    0,
+    T.StackOptions(
+      Title := R.Text(Ui, Title),
+      Message := R.Text(Ui, Message),
+      Language := R.Text(Ui, Language)
+    )
+  );
+  const E: T.FrameResult := ApiCalls.Stack(
+    Ui,
+    Key,
+    R.Frames(Ui, Frames),
+    cast Frames.Length() as int32,
+    O.Address()
+  );
+  if E.Clicked >= 0 then
+    return Some(D.Event.FrameClicked(E.Clicked));
+  end if;
+
+  return None;
+end function;
+
+// Render Blame under Key in Ui with Lines, Owners, Revisions, Language, Now, First. Return any user action.
+public function Blame(
+  Ui: Raw.Context;
+  Key: N.Text;
+  Lines: array of string;
+  Owners: array of int32;
+  Revisions: array of D.Revision;
+  Language: string;
+  Now: int64;
+  First: int32
+): option of D.Event;
+begin
+
+  using const O: C.Block of T.BlameOptions := C.Allocate(1);
+  O.Store(
+    0,
+    T.BlameOptions(Height := 320.0, Language := R.Text(Ui, Language), Now := Now, First := First)
+  );
+  const E: T.BlameResult := ApiCalls.Blame(
+    Ui,
+    Key,
+    B.Texts(Ui, Lines),
+    R.Numbers(Ui, Owners),
+    cast Lines.Length() as int32,
+    R.Revisions(Ui, Revisions),
+    cast Revisions.Length() as int32,
+    O.Address()
+  );
+  if E.Clicked >= 0 then
+    return Some(D.Event.RevisionClicked(E.Clicked));
+  end if;
+
+  return None;
+end function;
+
+// Render Coverage under Key in Ui with Files. Return any user action.
+public function Coverage(
+  Ui: Raw.Context;
+  Key: N.Text;
+  Files: array of D.FileStats
+): option of D.Event;
+begin
+
+  using const O: C.Block of T.CoverageOptions := C.Allocate(1);
+  O.Store(0, T.CoverageOptions(Height := 372.0));
+  const E: T.CoverageResult := ApiCalls.Coverage(
+    Ui,
+    Key,
+    R.Files(Ui, Key, Files),
+    cast Files.Length() as int32,
+    O.Address()
+  );
+  if E.Activated >= 0 then
+    return Some(D.Event.FileOpened(E.Activated));
+  end if;
+
+  return None;
+end function;
+
+// Render Regex under Key in Ui with Pattern, Subject, Flags. Return any user action.
+public function Regex(
+  Ui: Raw.Context;
+  Key: N.Text;
+  Pattern: string;
+  Subject: string;
+  Flags: int32
+): option of D.Event;
+begin
+  const P: Editors.Buffer := Editors.Preview(Ui, Pattern, 128).Unwrap();
+  const S: Editors.Buffer := Editors.Preview(Ui, Subject, 1024).Unwrap();
+  using const Bits: C.Block of int32 := C.Allocate(1);
+  Bits.Store(0, Flags);
+  using const O: C.Block of T.RegexOptions := C.Allocate(1);
+  O.Store(0, T.RegexOptions(Height := 110.0, Flags := Bits.Address()));
+  const E: T.RegexResult := ApiCalls.Regex(
+    Ui,
+    Key,
+    P.Address,
+    C.ToSize(128),
+    S.Address,
+    C.ToSize(1024),
+    O.Address()
+  );
+  const Next: string := C.CopyText(P.Address);
+  const Body: string := C.CopyText(S.Address);
+  if (Next <> Pattern) or (Body <> Subject) or (Bits.Load(0) <> Flags) then
+    return Some(
+      D.Event.Matched(
+        Next, Body, Bits.Load(0), E.Valid, E.Matches, if E.ErrorText is None then
+          ''
+        else
+          C.CopyText(E.ErrorText.Unwrap())
+        end if
+      )
+    );
+  end if;
+
+  return None;
+end function;
+
+// Render RequestBar under Key in Ui with Value, ParamsId. Return any user action.
+public function RequestBar(
+  Ui: Raw.Context;
+  Key: N.Text;
+  Value: D.Http;
+  ParamsId: string
+): option of D.Event;
+begin
+  const Url: Editors.Buffer := Editors.Preview(Ui, Value.Url, 256).Unwrap();
+  using const Method: C.Block of int32 := C.Allocate(1);
+  Method.Store(0, Value.Method);
+  using const O: C.Block of T.RequestOptions := C.Allocate(1);
+  O.Store(0, T.RequestOptions(Loading := Value.Loading));
+  const E: T.RequestResult := ApiCalls.RequestBar(
+    Ui,
+    Key,
+    Method.Address(),
+    Url.Address,
+    C.ToSize(256),
+    O.Address()
+  );
+  const P: cpointer of uint8 := B.Pairs(Ui, Value.Params, 8);
+  using const Count: C.Block of int32 := C.Allocate(1);
+  Count.Store(
+    0, if E.Changed then
+      ApiCalls.Parse(Url.Address, P, 8)
+    else
+      cast Value.Params.Length() as int32
+    end if
+  );
+  using const Style: C.Block of N.PairOptions := C.Allocate(1);
+  Style.Store(0, N.PairOptions());
+  const Edited: boolean := Pairs.Headers(
+    Ui,
+    R.Text(Ui, ParamsId),
+    P,
+    Count.Address(),
+    8,
+    Style.Address()
+  );
+  ApiCalls.Response(Ui, Value.Status, Value.Seconds, Value.Bytes);
+  if Edited and not ApiCalls.WriteUrl(Url.Address, C.ToSize(256), P, Count.Load(0)) then
+    return None;
+  end if;
+
+  if E.Send or E.Cancel or E.Changed or Edited then
+    var Next: D.Http := Value;
+    Next.Url := C.CopyText(Url.Address);
+    Next.Method := Method.Load(0);
+    Next.Params := B.ReadPairs(P, Count.Load(0));
+    return Some(D.Event.Requested(Next, E.Send, E.Cancel));
+  end if;
+
+  return None;
+end function;
+
+// Render Api under Key in Ui with Endpoints, Selected. Return any user action.
+public function Api(
+  Ui: Raw.Context;
+  Key: N.Text;
+  Endpoints: array of D.Endpoint;
+  Selected: int32
+): option of D.Event;
+begin
+  using const Choice: C.Block of int32 := C.Allocate(1);
+  Choice.Store(0, Selected);
+  using const O: C.Block of T.ApiOptions := C.Allocate(1);
+  O.Store(0, T.ApiOptions(Selected := Choice.Address()));
+  const E: T.ApiResult := ApiCalls.Api(
+    Ui,
+    Key,
+    R.Endpoints(Ui, Endpoints),
+    cast Endpoints.Length() as int32,
+    O.Address()
+  );
+  if (Choice.Load(0) <> Selected) or (E.TryIt >= 0) then
+    return Some(D.Event.EndpointChanged(Choice.Load(0), E.TryIt));
+  end if;
+
+  return None;
+end function;
+
+// Render Flags under Key in Ui with Features, Environments. Return any user action.
+public function Switches(
+  Ui: Raw.Context;
+  Key: N.Text;
+  Features: array of D.Flag;
+  Environments: array of string
+): option of D.Event;
+begin
+  const Data: cpointer of T.Flag := R.Flags(Ui, Features);
+  using const O: C.Block of T.Box := C.Allocate(1);
+  O.Store(0, T.Box());
+  const E: T.FlagResult := ApiCalls.Flags(
+    Ui,
+    Key,
+    Data,
+    cast Features.Length() as int32,
+    B.Texts(Ui, Environments),
+    cast Environments.Length() as int32,
+    O.Address()
+  );
+  if (E.Index >= 0) and (E.Environment >= 0) then
+    return Some(
+      R.ReadFlag(E.Index, C.Offset(Data, cast E.Index as int64), cast E.Environment as int64)
+    );
+  end if;
+
+  return None;
+end function;
+
+// Render Uptime under Key in Ui with Services, Year, Month, Day. Return any user action.
+public function Uptime(
+  Ui: Raw.Context;
+  Key: N.Text;
+  Services: array of D.Service;
+  Year: int32;
+  Month: int32;
+  Day: int32
+): option of D.Event;
+begin
+
+  using const O: C.Block of T.DayOptions := C.Allocate(1);
+  O.Store(0, T.DayOptions(Year := Year, Month := Month, Day := Day));
+  const E: T.DayResult := ApiCalls.Uptime(
+    Ui,
+    Key,
+    R.Services(Ui, Services),
+    cast Services.Length() as int32,
+    O.Address()
+  );
+  if E.ServiceIndex >= 0 then
+    return Some(D.Event.DayHovered(E.ServiceIndex, E.Day));
+  end if;
+
+  return None;
+end function;
+
+// Render Histogram under Key in Ui with Start, Bucket, Layers, First, Last, Utc. Return any user action.
+public function Histogram(
+  Ui: Raw.Context;
+  Key: N.Text;
+  Start: float64;
+  Bucket: float64;
+  Layers: array of D.Series;
+  First: float64;
+  Last: float64;
+  Utc: boolean
+): option of D.Event;
+begin
+  using const Bounds: C.Block of float64 := C.Allocate(2);
+  Bounds.Store(0, First);
+  Bounds.Store(1, Last);
+  using const O: C.Block of T.TimeOptions := C.Allocate(1);
+  O.Store(0, T.TimeOptions(Height := 150.0, Utc := Utc));
+  const E: T.TimeResult := ApiCalls.Histogram(
+    Ui,
+    Key,
+    Start,
+    Bucket,
+    cast Layers[0].Counts.Length() as int32,
+    R.Layers(Ui, Layers),
+    cast Layers.Length() as int32,
+    Bounds.Address(),
+    C.Offset(Bounds.Address(), 1),
+    O.Address()
+  );
+  if E.Changed then
+    return Some(D.Event.RangeChanged(Bounds.Load(0), Bounds.Load(1)));
+  end if;
+
+  return None;
+end function;
+
+end unit;
+

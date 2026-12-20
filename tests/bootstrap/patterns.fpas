@@ -1,0 +1,117 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapPatterns;
+
+type Span = int64 range -3..4;
+
+type Score = distinct int64;
+
+type Grade = enum
+  Last = 20;
+  First = 1;
+  Middle = 6;
+end enum;
+
+type Packet of T = enum
+  Pair(Left: T; Right: T);
+  Idle;
+end enum;
+
+const IdlePacket: Packet of boolean := Packet.Idle;
+
+var Closed: int64 := 0;
+
+type Tracked = record
+  public Id: int64;
+
+  release procedure Close(Self: Tracked);
+  begin
+    Closed := Closed + Self.Id;
+  end procedure;
+end record;
+
+var Guards: int64 := 0;
+
+function Skip(): boolean;
+begin
+  Guards := Guards + 1;
+  return false;
+end function;
+
+function Acquire(): option of Tracked;
+begin
+  return Some(Tracked(Id := 1));
+end function;
+
+function Label(Item: Packet of boolean): int64;
+begin
+  return case Item of
+    when Packet.Pair(Left := true, Right := _): 1;
+    when Packet.Pair(false, true): 2;
+    when Packet.Pair(false, false): 3;
+    when IdlePacket: 4;
+  end case;
+end function;
+
+begin
+  const Bounded: Span := 3;
+  const Selected: string := case Bounded of
+    when -3..-1: 'negative';
+    when 0..4: 'nonnegative';
+  end case;
+  const Current: Grade := Grade.Middle;
+  const High: Grade := Grade.Middle;
+  const Ordered: boolean := case Current of
+    when Grade.First..High: true;
+    when Grade.Last: false;
+  end case;
+  const Base: uint128 := $10000000000000000;
+  const Wide: uint128 := $10000000000000002;
+  const Extended: boolean := case Wide of
+    when Base..(Base + 4): true;
+    else false;
+  end case;
+  const Signed: int128 := -170141183460469231731687303715884105728;
+  const Limit: boolean := case Signed of
+    when -170141183460469231731687303715884105728..-170141183460469231731687303715884105727: true;
+    else false;
+  end case;
+  const Wrapped: Score := cast 3 as Score;
+  const Nominal: boolean := case Wrapped of
+    when Score(1)..Score(4): true;
+    else false;
+  end case;
+  const Text: string := 'β';
+  const Unicode: boolean := case Text of
+    when 'α'..'γ': true;
+    else false;
+  end case;
+  const Guarded: boolean := case 4 of
+    when 0..4, 4..8 if Skip(): false;
+    else true;
+  end case;
+
+  if (Selected <> 'nonnegative') or not Ordered or not Extended or not Limit
+    or not Nominal or not Unicode or not Guarded or (Guards <> 1)
+    or (Label(Packet.Pair(false, true)) <> 2) or not (Wrapped is Score(3))
+    or not (Some(Packet.Pair(true, false)) is Some(Packet.Pair(true, false)))
+  then
+    panic('Bootstrap pattern matching');
+  end if;
+
+  case Acquire() of
+    when Some(_):
+      if Closed <> 0 then
+        panic('Case released its subject before the arm');
+      end if;
+    when None:
+      panic('Missing case resource');
+  end case;
+
+  if (Closed <> 1) or not (Acquire() is Some(_)) or (Closed <> 2) then
+    panic('Pattern subject cleanup');
+  end if;
+end;
+
+end program;
+

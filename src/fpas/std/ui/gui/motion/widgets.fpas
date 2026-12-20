@@ -1,0 +1,402 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/motion.md)
+
+unit Std.Ui.Gui.Motion.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Charts.Visualization.Series as S;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Layout.Native as L;
+uses Std.Ui.Gui.Motion as Mo;
+uses Std.Ui.Gui.Motion.Native as N;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+uses Std.Ui.Gui.Views as Views;
+
+function Fraction(Value: float32): boolean;
+begin
+  return S.Nonnegative(Value) and (Value <= 1.0);
+end function;
+
+// Draw Scene in F and Scope. Pass spotlight children to Draw with editor buffers B.
+public procedure Paint of M(
+  var F: W.FrameState of M;
+  var B: Editors.Table;
+  Scope: string;
+  Scene: Mo.Scene of (M, Views.View of M);
+  Draw: procedure(
+    var State: W.FrameState of M;
+    var Table: Editors.Table;
+    Path: string;
+    Node: Views.View of M
+  )
+);
+  procedure Send(var State: W.FrameState of M; E: Mo.Event; Note: Nav.Notice);
+  begin
+    if not State.Live and (Scene.Changed is Some(_)) then
+      const Change: function(Value: Mo.Event): M := Scene.Changed.Unwrap();
+      Buttons.Activate(var State, Change(E), Note);
+    end if;
+  end procedure;
+
+  procedure Invalid(var State: W.FrameState of M);
+  begin
+    State.Failure := Some('Invalid motion data or dimensions.');
+  end procedure;
+
+  function Style(var State: W.FrameState of M; A: Mo.Effect): N.Effect;
+  begin
+    if not S.Nonnegative(A.Points) or not S.Nonnegative(A.Speed) or not S.Nonnegative(A.Delay) then
+      Invalid(var State);
+    end if;
+
+    return N.Effect(
+      Typeface := A.Typeface,
+      Points := A.Points,
+      Color := L.Color(A.Color),
+      Width := L.Extent(A.Width),
+      NoWrap := A.NoWrap,
+      Speed := A.Speed,
+      Delay := A.Delay,
+      Caret := A.Caret
+    );
+  end function;
+
+begin
+  const Id: option of cpointer of C.Char := W.IdText(var F, Scene.Id);
+  if Id is None then
+    return;
+  end if;
+  const Key: cpointer of C.Char := Id.Unwrap();
+  if (Scene.Children.Length() > 0) and not (Scene.Content is Mo.Item.Spotlight(_)) then
+    Invalid(var F);
+    return;
+  end if;
+
+  case Scene.Content of
+    when Mo.Item.Shimmer(const Value: string, const A: Mo.Effect):
+      const Label: option of cpointer of C.Char := W.Text(var F, Value);
+      using const O: C.Block of N.Effect := C.Allocate(1);
+      O.Store(0, Style(var F, A));
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      N.Shimmer(F.Ui, Label.Unwrap(), O.Address());
+    when Mo.Item.Typewriter(const Value: string, const A: Mo.Effect):
+      const Label: option of cpointer of C.Char := W.Text(var F, Value);
+      using const O: C.Block of N.Effect := C.Allocate(1);
+      O.Store(0, Style(var F, A));
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      if N.Typewriter(F.Ui, Key, Label.Unwrap(), O.Address()) then
+        Send(var F, Mo.Event.Complete, Nav.Notice());
+      end if;
+    when Mo.Item.Reveal(const Value: string, const A: Mo.Effect):
+      const Label: option of cpointer of C.Char := W.Text(var F, Value);
+      using const O: C.Block of N.Effect := C.Allocate(1);
+      O.Store(0, Style(var F, A));
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      N.Reveal(F.Ui, Key, Label.Unwrap(), O.Address());
+    when Mo.Item.Rotate(const Words: array of string, const Interval: float32, const A: Mo.Effect):
+      const Count: int64 := Words.Length();
+      if (Count < 1) or (Count > 2147483647) or not S.Nonnegative(Interval) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Names: C.Block of cpointer of C.Char := C.Allocate(Count);
+      for J: int64 := 0 to Count - 1 do
+        const Name: option of cpointer of C.Char := W.Text(var F, Words[J]);
+        if Name is None then
+          return;
+        end if;
+
+        Names.Store(J, Name.Unwrap());
+      end for;
+
+      using const O: C.Block of N.Effect := C.Allocate(1);
+      O.Store(0, Style(var F, A));
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      N.Rotate(F.Ui, Key, Names.Address(), cast Count as int32, Interval, O.Address());
+    when Mo.Item.GradientText(const Value: string, const A: Mo.Gradient):
+      if not S.Nonnegative(A.Points) then
+        Invalid(var F);
+        return;
+      end if;
+      const Label: option of cpointer of C.Char := W.Text(var F, Value);
+      if Label is None then
+        return;
+      end if;
+
+      using const O: C.Block of N.Gradient := C.Allocate(1);
+      O.Store(
+        0,
+        N.Gradient(
+          Typeface := A.Typeface,
+          Points := A.Points,
+          Start := L.Color(A.Start),
+          Finish := L.Color(A.Finish),
+          Animate := A.Animate,
+          Width := L.Extent(A.Width)
+        )
+      );
+      N.GradientText(F.Ui, Label.Unwrap(), O.Address());
+    when Mo.Item.Loader(const Form: Mo.Shape, const Size: float32, const Color: Layout.Color):
+      if not S.Nonnegative(Size) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const O: C.Block of N.Loader := C.Allocate(1);
+      O.Store(0, N.Loader(Form := Form, Size := Size, Color := L.Color(Color)));
+      N.Load(F.Ui, O.Address());
+    when Mo.Item.Spotlight(const A: Mo.Light):
+      if not S.Nonnegative(A.Padding) or not S.Nonnegative(A.Gap) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const O: C.Block of N.Light := C.Allocate(1);
+      O.Store(
+        0,
+        N.Light(
+          Width := L.Extent(A.Width),
+          Height := L.Extent(A.Height),
+          Padding := A.Padding,
+          Gap := A.Gap,
+          Color := L.Color(A.Color),
+          Beam := A.Beam
+        )
+      );
+      N.BeginLight(F.Ui, Key, O.Address());
+      for Child: Views.View of M in Scene.Children do
+        Draw(var F, var B, Scope, Child);
+      end for;
+
+      N.EndLight(F.Ui);
+    when Mo.Item.Dock(const Entries: array of Mo.Launch, const Size: float32, const Magnify: float32):
+      if not S.Nonnegative(Size) or not S.Nonnegative(Magnify) or (Entries.Length() = 0) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const O: C.Block of N.Dock := C.Allocate(1);
+      O.Store(0, N.Dock(Size := Size, Magnify := Magnify));
+      using const EntryStyle: C.Block of N.Entry := C.Allocate(1);
+      N.BeginDock(F.Ui, Key, O.Address());
+      for J: int64 := 0 to Entries.Length() - 1 do
+        const Entry: Mo.Launch := Entries[J];
+        const Icon: option of cpointer of C.Char := W.Text(var F, Entry.Item.Icon);
+        const Title: option of cpointer of C.Char := W.Text(var F, Entry.Item.Label);
+        if F.Failure is Some(_) then
+          break;
+        end if;
+
+        if Entry.Item.Badge < 0 then
+          Invalid(var F);
+          break;
+        end if;
+
+        EntryStyle.Store(
+          0,
+          N.Entry(
+            Color := L.Color(Entry.Color),
+            Running := Entry.Running,
+            Badge := Entry.Item.Badge
+          )
+        );
+        if Entry.SeparatorBefore then
+          N.Separator(F.Ui);
+        end if;
+
+        if N.DockItem(F.Ui, Icon.Unwrap(), Title.Unwrap(), EntryStyle.Address()) then
+          Send(var F, Mo.Event.Select(J), Entry.Feedback);
+        end if;
+      end for;
+
+      N.EndDock(F.Ui);
+    when Mo.Item.TabBar(const Tabs: array of Mo.Shortcut, const Selected: int64, const Width: Layout.Extent, const ActiveOnly: boolean):
+      const Count: int64 := Tabs.Length();
+      if (Selected < 0) or (Selected >= Count) or (Count > 2147483647) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Items: C.Block of N.Shortcut := C.Allocate(Count);
+      for J: int64 := 0 to Count - 1 do
+        const Icon: option of cpointer of C.Char := W.Text(var F, Tabs[J].Icon);
+        const Title: option of cpointer of C.Char := W.Text(var F, Tabs[J].Label);
+        if F.Failure is Some(_) then
+          return;
+        end if;
+
+        if Tabs[J].Badge < 0 then
+          Invalid(var F);
+          return;
+        end if;
+
+        Items.Store(
+          J,
+          N.Shortcut(Icon := Icon.Unwrap(), Label := Title.Unwrap(), Badge := Tabs[J].Badge)
+        );
+      end for;
+
+      using const O: C.Block of N.Tabs := C.Allocate(1);
+      O.Store(0, N.Tabs(Width := L.Extent(Width), ActiveOnly := ActiveOnly));
+      using const Index: C.Block of int32 := C.Allocate(1);
+      Index.Store(0, cast Selected as int32);
+      if N.TabBar(
+        F.Ui,
+        Key,
+        Items.Address(),
+        cast Count as int32,
+        Index.Address(),
+        O.Address()
+      )
+      then
+        Send(var F, Mo.Event.Select(cast Index.Load(0) as int64), Nav.Notice());
+      end if;
+    when Mo.Item.ControlTile(const A: Mo.Tile):
+      const Label: option of cpointer of C.Char := W.Caption(var F, Scene.Id, A.Label);
+      using const O: C.Block of N.Tile := C.Allocate(1);
+      O.Store(
+        0,
+        N.Tile(
+          Icon := Text.OptionalText(var F, A.Icon),
+          Detail := Text.OptionalText(var F, A.Detail),
+          Color := L.Color(A.Color),
+          Width := L.Extent(A.Width),
+          Wide := A.Wide
+        )
+      );
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      using const Value: C.Block of boolean := C.Allocate(1);
+      Value.Store(0, A.On);
+      if N.ControlTile(F.Ui, Label.Unwrap(), Value.Address(), O.Address()) then
+        Send(var F, Mo.Event.Switch(Value.Load(0)), Nav.Notice());
+      end if;
+
+      W.Focus(var F, Scope, Scene.Id);
+    when Mo.Item.Waveform(const A: Mo.Signal):
+      const Count: int64 := A.Peaks.Length();
+      if (Count < 1) or (Count > 2147483647) or not S.Nonnegative(
+        A.Height
+      ) or not S.Nonnegative(A.Gap) or not S.Nonnegative(A.Bar)
+      then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Values: C.Block of float32 := C.Allocate(Count);
+      for J: int64 := 0 to Count - 1 do
+        if not Fraction(A.Peaks[J]) then
+          Invalid(var F);
+          return;
+        end if;
+
+        Values.Store(J, A.Peaks[J]);
+      end for;
+
+      using const Progress: C.Block of float32 := C.Allocate(1);
+      var Target: option of cpointer of float32 := None;
+      if A.Progress is Some(_) then
+        if not Fraction(A.Progress.Unwrap()) then
+          Invalid(var F);
+          return;
+        end if;
+
+        Progress.Store(0, A.Progress.Unwrap());
+        Target := Some(Progress.Address());
+      end if;
+
+      using const O: C.Block of N.Signal := C.Allocate(1);
+      O.Store(
+        0,
+        N.Signal(
+          Width := L.Extent(A.Width),
+          Height := A.Height,
+          Bar := A.Bar,
+          Gap := A.Gap,
+          Color := L.Color(A.Color)
+        )
+      );
+      if N.Waveform(F.Ui, Key, Values.Address(), cast Count as int32, Target, O.Address()) then
+        Send(var F, Mo.Event.Seek(Progress.Load(0)), Nav.Notice());
+      end if;
+
+      if Target is Some(_) then
+        W.Focus(var F, Scope, Scene.Id);
+      end if;
+    when Mo.Item.NowPlaying(const A: Mo.Track):
+      if not S.Nonnegative(
+        A.Duration
+      ) or not S.Nonnegative(A.Position) or (A.Position > A.Duration)
+      then
+        Invalid(var F);
+        return;
+      end if;
+      const Title: option of cpointer of C.Char := W.Text(var F, A.Title);
+      const Artist: option of cpointer of C.Char := W.Text(var F, A.Artist);
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      using const Value: C.Block of N.Track := C.Allocate(1);
+      Value.Store(
+        0,
+        N.Track(
+          Title := Title.Unwrap(),
+          Artist := Artist.Unwrap(),
+          Art := A.Art,
+          Color := L.Color(A.Color),
+          Position := A.Position,
+          Duration := A.Duration,
+          Playing := A.Playing
+        )
+      );
+      using const O: C.Block of N.Player := C.Allocate(1);
+      O.Store(0, N.Player(Width := L.Extent(A.Width), Compact := A.Compact));
+      const Bits: int32 := N.NowPlaying(F.Ui, Key, Value.Address(), O.Address());
+      const Track: N.Track := Value.Load(0);
+      if (Bits <> 0) or Track.Playing then
+        const Delta: float32 := N.Delta(F.Ui);
+        Send(
+          var F,
+          Mo.Event.Player(
+            Mo.Transport(
+              Position := Track.Position,
+              Playing := Track.Playing,
+              Elapsed := Delta,
+              Toggle := (Bits and 1) <> 0,
+              Previous := (Bits and 2) <> 0,
+              Next := (Bits and 4) <> 0,
+              Seek := (Bits and 8) <> 0
+            )
+          ),
+          if (Bits and 4) <> 0 then
+            A.Feedback
+          else
+            Nav.Notice()
+          end if
+        );
+      end if;
+  end case;
+end procedure;
+
+end unit;
+

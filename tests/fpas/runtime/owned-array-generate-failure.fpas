@@ -1,0 +1,31 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program OwnedArrayFailure;
+
+uses Std.Console as Console;
+
+type Handle = record
+  // Identifier printed when the handle is released.
+  public Id: int64;
+
+  release procedure Close(Self: Handle);
+  begin
+    Console.WriteLn('release ' + string.FromCodePoint(48 + Self.Id));
+  end procedure;
+end record;
+
+function OpenHandle(Index: int64): Handle;
+begin
+  if Index = 2 then
+    panic('generator failed');
+  end if;
+
+  return Handle(Id := Index);
+end function;
+
+begin
+  using const Handles: array of Handle := array.Generate(4, OpenHandle);
+end;
+
+end program;
+

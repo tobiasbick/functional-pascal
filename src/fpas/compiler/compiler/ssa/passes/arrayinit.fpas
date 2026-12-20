@@ -1,0 +1,501 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.ArrayInit;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+const ArrayAggregateKind: uint64 := 2;
+
+type Analysis = record
+  public OrigN: int64;
+  public DefBlock: Mem.Address;
+  public DefPos: Mem.Address;
+  public ValBlock: Mem.Address;
+  public UseCount: Mem.Address;
+  public IncOff: Mem.Address;
+  public IncPred: Mem.Address;
+  public IncEdge: Mem.Address;
+end record;
+
+function BuildAnalysis(Graph: Ssa.Graph): Analysis;
+begin
+  const N: int64 := Graph.ValueTypes.Length();
+  const BCount: int64 := Graph.Blocks.Length();
+  const DefBlock: Mem.Address := Scratch.NewIdx(N);
+  const DefPos: Mem.Address := Scratch.NewIdx(N);
+  const ValBlock: Mem.Address := Scratch.NewIdx(N);
+  const UseCount: Mem.Address := Scratch.NewIdx(N);
+  const IncCount: Mem.Address := Scratch.NewIdx(BCount);
+  var TotalEdges: int64 := 0;
+  for B: int64 := 0 to BCount - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    for P: int64 in Body.Parameters do
+      Scratch.SetIdx(ValBlock, P, B);
+    end for;
+
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if Step.Destination >= 0 then
+        Scratch.SetIdx(DefBlock, Step.Destination, B);
+        Scratch.SetIdx(DefPos, Step.Destination, I);
+        Scratch.SetIdx(ValBlock, Step.Destination, B);
+      end if;
+
+      for Id: int64 in Step.Inputs do
+        Scratch.SetIdx(UseCount, Id, Scratch.GetIdx(UseCount, Id) + 1);
+      end for;
+    end for;
+
+    if Body.Operand >= 0 then
+      Scratch.SetIdx(UseCount, Body.Operand, Scratch.GetIdx(UseCount, Body.Operand) + 1);
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      Scratch.SetIdx(IncCount, Edge.Target, Scratch.GetIdx(IncCount, Edge.Target) + 1);
+      TotalEdges := TotalEdges + 1;
+      for Arg: int64 in Edge.Arguments do
+        Scratch.SetIdx(UseCount, Arg, Scratch.GetIdx(UseCount, Arg) + 1);
+      end for;
+    end for;
+  end for;
+
+  const IncOff: Mem.Address := Scratch.NewIdx(BCount + 1);
+  const Cur: Mem.Address := Scratch.NewIdx(BCount);
+  var Off: int64 := 0;
+  for B: int64 := 0 to BCount - 1 do
+    Scratch.SetIdx(IncOff, B, Off);
+    Scratch.SetIdx(Cur, B, Off);
+    Off := Off + Scratch.GetIdx(IncCount, B) + 1;
+  end for;
+
+  Scratch.SetIdx(IncOff, BCount, Off);
+  Scratch.Free(IncCount);
+  const IncPred: Mem.Address := Scratch.NewIdx(TotalEdges);
+  const IncEdge: Mem.Address := Scratch.NewIdx(TotalEdges);
+  for B: int64 := 0 to BCount - 1 do
+    const Edges: array of Ssa.Edge := Graph.Blocks[B].Edges;
+    for E: int64 := 0 to Edges.Length() - 1 do
+      const Target: int64 := Edges[E].Target;
+      const Pos: int64 := Scratch.GetIdx(Cur, Target);
+      Scratch.SetIdx(IncPred, Pos, B);
+      Scratch.SetIdx(IncEdge, Pos, E);
+      Scratch.SetIdx(Cur, Target, Pos + 1);
+    end for;
+  end for;
+
+  Scratch.Free(Cur);
+  return Analysis(
+    OrigN := N, DefBlock := DefBlock, DefPos := DefPos, ValBlock := ValBlock,
+    UseCount := UseCount, IncOff := IncOff, IncPred := IncPred, IncEdge := IncEdge
+  );
+end function;
+
+function HasDef(A: Analysis; Id: int64): boolean;
+begin
+  return (Id >= 0) and (Id < A.OrigN) and (Scratch.GetIdx(A.DefBlock, Id) >= 0);
+end function;
+
+function GetDef(Graph: Ssa.Graph; A: Analysis; Id: int64): Ssa.Instruction;
+begin
+  return Graph.Blocks[Scratch.GetIdx(A.DefBlock, Id)].Operations[Scratch.GetIdx(A.DefPos, Id)];
+end function;
+
+function Origin(Graph: Ssa.Graph; A: Analysis; Id: int64): int64;
+begin
+  var Root: int64 := Id;
+  while HasDef(A, Root) do
+    const Step: Ssa.Instruction := GetDef(Graph, A, Root);
+    if Step.Kind <> Op.CopyValue then
+      break;
+    end if;
+
+    Root := Step.Inputs[0];
+  end while;
+
+  return Root;
+end function;
+
+function IsLiteral(Graph: Ssa.Graph; A: Analysis; Id: int64; Bits: uint64): boolean;
+begin
+  return HasDef(A, Id) and (((GetDef(Graph, A, Id).Kind = Op.ConstBits)
+    or (GetDef(Graph, A, Id).Kind = Op.LoadConst))
+    and GetDef(Graph, A, Id).HasBits and (GetDef(Graph, A, Id).Bits = Bits));
+end function;
+
+function IsNonNegative(
+  Graph: Ssa.Graph;
+  A: Analysis;
+  Tree: Flow.Dominators;
+  Limit: int64;
+  AtBlock: int64
+): boolean;
+begin
+  if HasDef(A, Limit) then
+    const Step: Ssa.Instruction := GetDef(Graph, A, Limit);
+    if (Step.Kind = Op.Length) or (((Step.Kind = Op.ConstBits) or (Step.Kind = Op.LoadConst))
+      and Step.HasBits and (Step.Bits < cast $8000000000000000 as uint64))
+    then
+      return true;
+    end if;
+  end if;
+
+  var Cur: int64 := AtBlock;
+  while Cur >= 0 do
+    for Step: Ssa.Instruction in Graph.Blocks[Cur].Operations do
+      if (Step.Kind = Op.Convert) and (Step.Destination >= 0)
+        and (Graph.ValueTypes[Step.Destination] = Op.TypeUInt64)
+        and (Origin(Graph, A, Step.Inputs[0]) = Limit)
+      then
+        return true;
+      end if;
+    end for;
+
+    if (Cur = 0) or (Tree.Parent[Cur] = Cur) then
+      break;
+    end if;
+
+    Cur := Tree.Parent[Cur];
+  end while;
+
+  return false;
+end function;
+
+function CollectLoopBody(
+  Graph: Ssa.Graph;
+  Tree: Flow.Dominators;
+  H: int64;
+  Latch: int64;
+  InBody: Mem.Address
+): boolean;
+begin
+  const BCount: int64 := Graph.Blocks.Length();
+  const BodyEntry: int64 := Graph.Blocks[H].Edges[0].Target;
+  const ExitBlock: int64 := Graph.Blocks[H].Edges[1].Target;
+  if (BodyEntry = H) or (BodyEntry = ExitBlock) or not Flow.Dominates(Tree, H, BodyEntry) then
+    return false;
+  end if;
+
+  const Queue: Mem.Address := Scratch.NewIdx(BCount);
+  Scratch.SetBool(InBody, BodyEntry, true);
+  Scratch.SetIdx(Queue, 0, BodyEntry);
+  var Head: int64 := 0;
+  var Tail: int64 := 1;
+  var Valid: boolean := true;
+  while (Head < Tail) and Valid do
+    const Cur: int64 := Scratch.GetIdx(Queue, Head);
+    Head := Head + 1;
+    const Body: Ssa.Block := Graph.Blocks[Cur];
+    if (Body.Terminator = Op.TermReturn) or (Body.Terminator = Op.TermReturnVoid) then
+      Valid := false;
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      if Edge.Target = H then
+        if Cur <> Latch then
+          Valid := false;
+        end if;
+      elsif (Edge.Target = ExitBlock) or not Flow.Dominates(Tree, H, Edge.Target) then
+        Valid := false;
+      elsif not Scratch.GetBool(InBody, Edge.Target) then
+        Scratch.SetBool(InBody, Edge.Target, true);
+        Scratch.SetIdx(Queue, Tail, Edge.Target);
+        Tail := Tail + 1;
+      end if;
+    end for;
+  end while;
+
+  Scratch.Free(Queue);
+  return Valid and Scratch.GetBool(InBody, Latch);
+end function;
+
+function UsesValue(
+  Graph: Ssa.Graph;
+  A: Analysis;
+  Body: Ssa.Block;
+  Target: int64;
+  SkipOp: int64;
+  SkipEdge: int64
+): boolean;
+begin
+  if (Body.Operand >= 0) and (Origin(Graph, A, Body.Operand) = Target) then
+    return true;
+  end if;
+
+  for I: int64 := 0 to Body.Operations.Length() - 1 do
+    if I <> SkipOp then
+      for Id: int64 in Body.Operations[I].Inputs do
+        if Origin(Graph, A, Id) = Target then
+          return true;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  for E: int64 := 0 to Body.Edges.Length() - 1 do
+    if E <> SkipEdge then
+      for Arg: int64 in Body.Edges[E].Arguments do
+        if Origin(Graph, A, Arg) = Target then
+          return true;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function OutputUsedInLoop(
+  Graph: Ssa.Graph;
+  A: Analysis;
+  H: int64;
+  InBody: Mem.Address;
+  Output: int64;
+  Latch: int64;
+  ConcatPos: int64
+): boolean;
+begin
+  if UsesValue(Graph, A, Graph.Blocks[H], Output, -1, 1) then
+    return true;
+  end if;
+
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    if Scratch.GetBool(InBody, B) then
+      if UsesValue(
+        Graph, A, Graph.Blocks[B], Output, if B = Latch then
+          ConcatPos
+        else
+          -1
+        end if, -1
+      )
+      then
+        return true;
+      end if;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function HasUnitStepIndex(
+  Graph: Ssa.Graph;
+  A: Analysis;
+  Header: Ssa.Block;
+  PreArgs: array of int64;
+  LatchArgs: array of int64;
+  Index: int64
+): boolean;
+begin
+  for P: int64 := 0 to Header.Parameters.Length() - 1 do
+    if Header.Parameters[P] = Index then
+      const InitIdx: int64 := Origin(Graph, A, PreArgs[P]);
+      const NextIdx: int64 := Origin(Graph, A, LatchArgs[P]);
+      if IsLiteral(Graph, A, InitIdx, 0) and HasDef(A, NextIdx) then
+        const AddStep: Ssa.Instruction := GetDef(Graph, A, NextIdx);
+        if (AddStep.Kind = Op.Add) and (Graph.ValueTypes[AddStep.Destination] = Op.TypeInt64) then
+          const L: int64 := Origin(Graph, A, AddStep.Inputs[0]);
+          const R: int64 := Origin(Graph, A, AddStep.Inputs[1]);
+          return ((L = Index) and IsLiteral(Graph, A, R, 1))
+            or ((R = Index) and IsLiteral(Graph, A, L, 1));
+        end if;
+      end if;
+
+      return false;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return Graph with fixed-length append loops replaced by preallocated arrays.
+// Set Changed for a rewrite. Direct permits counted reference stores in serial code.
+public function Optimize(Graph: Ssa.Graph; var Changed: boolean; Direct: boolean): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  Changed := false;
+  const BCount: int64 := Graph.Blocks.Length();
+  if Graph.Debugging or Graph.Runtime or (BCount < 3) then
+    return Graph;
+  end if;
+
+  const A: Analysis := BuildAnalysis(Graph);
+  const Tree: Flow.Dominators := Flow.ComputeDominators(Graph.Blocks);
+  var Out: Ssa.Graph := Graph;
+  const Touched: Mem.Address := Scratch.NewBool(BCount);
+  const InBody: Mem.Address := Scratch.NewBool(BCount);
+  for H: int64 := 1 to BCount - 1 do
+    if Scratch.GetBool(Touched, H) then
+      continue;
+    end if;
+
+    const Start: int64 := Scratch.GetIdx(A.IncOff, H);
+    if Scratch.GetIdx(A.IncOff, H + 1) - Start <> 2 then
+      continue;
+    end if;
+    const P0: int64 := Scratch.GetIdx(A.IncPred, Start);
+    const E0: int64 := Scratch.GetIdx(A.IncEdge, Start);
+    const P1: int64 := Scratch.GetIdx(A.IncPred, Start + 1);
+    const E1: int64 := Scratch.GetIdx(A.IncEdge, Start + 1);
+    const Back0: boolean := Flow.Dominates(Tree, H, P0);
+    if Back0 = Flow.Dominates(Tree, H, P1) then
+      continue;
+    end if;
+    var Pre: int64 := P0;
+    var PreEdgeIdx: int64 := E0;
+    var Latch: int64 := P1;
+    var LatchEdgeIdx: int64 := E1;
+    if Back0 then
+      Pre := P1;
+      PreEdgeIdx := E1;
+      Latch := P0;
+      LatchEdgeIdx := E0;
+    end if;
+
+    if Scratch.GetBool(Touched, Pre) or Scratch.GetBool(Touched, Latch) then
+      continue;
+    end if;
+
+    const Header: Ssa.Block := Out.Blocks[H];
+    if (Out.Blocks[Pre].Terminator <> Op.TermJump) or (Header.Terminator <> Op.TermBranch) then
+      continue;
+    end if;
+    const CondId: int64 := Origin(Out, A, Header.Operand);
+    if not HasDef(A, CondId) then
+      continue;
+    end if;
+    const Cond: Ssa.Instruction := GetDef(Out, A, CondId);
+    if (Cond.Kind <> Op.Compare) or (Cond.Aux0 <> cast 2 as uint64)
+      or (Out.ValueTypes[Cond.Inputs[0]] <> Op.TypeInt64)
+    then
+      continue;
+    end if;
+    const Index: int64 := Origin(Out, A, Cond.Inputs[0]);
+    const Limit: int64 := Origin(Out, A, Cond.Inputs[1]);
+    const LimitBlock: int64 := Scratch.GetIdx(A.ValBlock, Limit);
+    if (LimitBlock < 0) or not Flow.Dominates(Tree, LimitBlock, Pre)
+      or not IsNonNegative(Out, A, Tree, Limit, Pre)
+    then
+      continue;
+    end if;
+
+    const PreArgs: array of int64 := Out.Blocks[Pre].Edges[PreEdgeIdx].Arguments;
+    const LatchArgs: array of int64 := Out.Blocks[Latch].Edges[LatchEdgeIdx].Arguments;
+    if not HasUnitStepIndex(Out, A, Header, PreArgs, LatchArgs, Index) then
+      continue;
+    end if;
+
+    for B: int64 := 0 to BCount - 1 do
+      Scratch.SetBool(InBody, B, false);
+    end for;
+
+    if not CollectLoopBody(Out, Tree, H, Latch, InBody) then
+      continue;
+    end if;
+
+    for P: int64 := 0 to Header.Parameters.Length() - 1 do
+      const Output: int64 := Header.Parameters[P];
+      if (Out.ValueRoles[Output] <> Op.RoleValue) or not Out.ValueTraced[Output] then
+        continue;
+      end if;
+      const InitId: int64 := Origin(Out, A, PreArgs[P]);
+      const NextId: int64 := LatchArgs[P];
+      if not HasDef(A, InitId) or not HasDef(A, NextId) then
+        continue;
+      end if;
+      const InitStep: Ssa.Instruction := GetDef(Out, A, InitId);
+      if (InitStep.Kind <> Op.MakeAggregate) or (InitStep.Inputs.Length() <> 0)
+        or (InitStep.Aux1 <> ArrayAggregateKind)
+        or (Scratch.GetIdx(A.DefBlock, NextId) <> Latch)
+        or (Scratch.GetIdx(A.UseCount, NextId) <> 0)
+      then
+        continue;
+      end if;
+      const ConcatPos: int64 := Scratch.GetIdx(A.DefPos, NextId);
+      const ConcatStep: Ssa.Instruction := Out.Blocks[Latch].Operations[ConcatPos];
+      if (ConcatStep.Kind <> Op.Concat) or (ConcatStep.Inputs[0] <> Output) then
+        continue;
+      end if;
+      const SingleId: int64 := ConcatStep.Inputs[1];
+      if not HasDef(A, SingleId) or (Scratch.GetIdx(A.UseCount, SingleId) <> 0) then
+        continue;
+      end if;
+      const SingleBlock: int64 := Scratch.GetIdx(A.DefBlock, SingleId);
+      const SinglePos: int64 := Scratch.GetIdx(A.DefPos, SingleId);
+      if not Scratch.GetBool(InBody, SingleBlock) then
+        continue;
+      end if;
+      const SingleStep: Ssa.Instruction := Out.Blocks[SingleBlock].Operations[SinglePos];
+      if (SingleStep.Kind <> Op.MakeAggregate) or (SingleStep.Inputs.Length() <> 1)
+        or (SingleStep.Aux1 <> ArrayAggregateKind)
+        or (Out.ValueTraced[SingleStep.Inputs[0]] and (not Direct
+        or (Out.ValueRoles[SingleStep.Inputs[0]] <> Op.RoleValue)))
+        or (Out.ValueTypes[SingleId] <> Out.ValueTypes[Output])
+        or OutputUsedInLoop(Out, A, H, InBody, Output, Latch, ConcatPos)
+      then
+        continue;
+      end if;
+
+      const AllocId: int64 := Out.ValueTypes.Length();
+      Out.ValueTypes := Out.ValueTypes + [Out.ValueTypes[Output]];
+      Out.ValueRoles := Out.ValueRoles + [Op.RoleValue];
+      Out.ValueTraced := Out.ValueTraced + [true];
+      var PreBlock: Ssa.Block := Out.Blocks[Pre];
+      PreBlock.Operations := PreBlock.Operations + [
+        Ssa.Instruction(
+          Kind := Op.AllocArray,
+          Destination := AllocId,
+          Inputs := [Limit],
+          Pc := InitStep.Pc
+        )
+      ];
+      PreBlock.Edges[PreEdgeIdx].Arguments[P] := AllocId;
+      Out.Blocks[Pre] := PreBlock;
+
+      var SingleB: Ssa.Block := Out.Blocks[SingleBlock];
+      SingleB.Operations[SinglePos] := Ssa.Instruction(
+        Kind := Op.ConstBits,
+        Destination := SingleId,
+        Bits := 0,
+        HasBits := true,
+        Pc := SingleStep.Pc
+      );
+      Out.Blocks[SingleBlock] := SingleB;
+
+      var LatchBlock: Ssa.Block := Out.Blocks[Latch];
+      LatchBlock.Operations[ConcatPos] := Ssa.Instruction(
+        Kind := Op.ConstBits, Destination := NextId, Bits := 0, HasBits := true, Pc := ConcatStep.Pc
+      );
+      LatchBlock.Operations := LatchBlock.Operations + [
+        Ssa.Instruction(
+          Kind := Op.InitElement, Destination := -1,
+          Inputs := [Output, Index, SingleStep.Inputs[0]], Pc := ConcatStep.Pc
+        )
+      ];
+      LatchBlock.Edges[LatchEdgeIdx].Arguments[P] := AllocId;
+      Out.Blocks[Latch] := LatchBlock;
+
+      Scratch.SetBool(Touched, H, true);
+      Scratch.SetBool(Touched, Pre, true);
+      Scratch.SetBool(Touched, Latch, true);
+      Changed := true;
+      break;
+    end for;
+  end for;
+
+  Scratch.Free(Touched);
+  Scratch.Free(InBody);
+  Scratch.Free(A.DefBlock);
+  Scratch.Free(A.DefPos);
+  Scratch.Free(A.ValBlock);
+  Scratch.Free(A.UseCount);
+  Scratch.Free(A.IncOff);
+  Scratch.Free(A.IncPred);
+  Scratch.Free(A.IncEdge);
+  return Out;
+end function;
+
+end unit;
+

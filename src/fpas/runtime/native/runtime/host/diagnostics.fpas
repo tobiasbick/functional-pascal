@@ -1,0 +1,241 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Diagnostics;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Name(Operation: uint64): Mem.Address;
+begin
+  return if Operation = Layout.HostOpConsoleWrite then
+    Mem.Text('console.write')
+  elsif Operation = Layout.HostOpFsRead then
+    Mem.Text('fs.read')
+  elsif Operation = Layout.HostOpFsWrite then
+    Mem.Text('fs.write')
+  elsif Operation = Layout.HostOpFsCopy then
+    Mem.Text('fs.copy')
+  elsif Operation = Layout.HostOpFsMove then
+    Mem.Text('fs.move')
+  elsif Operation = Layout.HostOpFsFileDelete then
+    Mem.Text('fs.file_delete')
+  elsif Operation = Layout.HostOpFsStat then
+    Mem.Text('fs.stat')
+  elsif Operation = Layout.HostOpFsDirCreate then
+    Mem.Text('fs.dir_create')
+  elsif Operation = Layout.HostOpFsList then
+    Mem.Text('fs.list')
+  elsif Operation = Layout.HostOpFsDirDelete then
+    Mem.Text('fs.dir_delete')
+  elsif Operation = Layout.HostOpProcessStart then
+    Mem.Text('process.start')
+  elsif Operation = Layout.HostOpProcessNext then
+    Mem.Text('process.next')
+  elsif Operation = Layout.HostOpProcessClock then
+    Mem.Text('process.clock')
+  elsif Operation = Layout.HostOpProcessWriteStdin then
+    Mem.Text('process.write_stdin')
+  elsif Operation = Layout.HostOpProcessCloseStdin then
+    Mem.Text('process.close_stdin')
+  elsif Operation = Layout.HostOpProcessRequestStop then
+    Mem.Text('process.request_stop')
+  elsif Operation = Layout.HostOpProcessStop then
+    Mem.Text('process.stop')
+  elsif Operation = Layout.HostOpProcessRelease then
+    Mem.Text('process.release')
+  elsif Operation = Layout.HostOpFsOpenUnder then
+    Mem.Text('fs.file_open_under')
+  elsif Operation = Layout.HostOpFsOpenRead then
+    Mem.Text('fs.file_open')
+  elsif Operation = Layout.HostOpFsShare then
+    Mem.Text('fs.share')
+  elsif Operation = Layout.HostOpFsReadAt then
+    Mem.Text('fs.read_at')
+  elsif Operation = Layout.HostOpFsWriteAt then
+    Mem.Text('fs.write_at')
+  elsif Operation = Layout.HostOpFsReadChunk then
+    Mem.Text('fs.read_chunk')
+  elsif Operation = Layout.HostOpFsFileControl then
+    Mem.Text('fs.file_control')
+  elsif Operation = Layout.HostOpFsHandleWrite then
+    Mem.Text('fs.handle_write')
+  elsif Operation = Layout.HostOpFsRootStat then
+    Mem.Text('fs.root_stat')
+  elsif Operation = Layout.HostOpFsRootList then
+    Mem.Text('fs.root_list')
+  elsif Operation = Layout.HostOpFsRootChange then
+    Mem.Text('fs.root_change')
+  elsif Operation = Layout.HostOpFsReadRelease then
+    Mem.Text('fs.read_release')
+  elsif Operation = Layout.HostOpFsTempCreate then
+    Mem.Text('fs.temp_create')
+  elsif Operation = Layout.HostOpFsTempPath then
+    Mem.Text('fs.temp_manage')
+  elsif Operation = Layout.HostOpFsTempRelease then
+    Mem.Text('fs.temp_release')
+  elsif Operation = Layout.HostOpFsDirOpen then
+    Mem.Text('fs.dir_open')
+  elsif Operation = Layout.HostOpFsDirNext then
+    Mem.Text('fs.dir_next')
+  elsif Operation = Layout.HostOpFsDirRelease then
+    Mem.Text('fs.dir_release')
+  elsif Operation = Layout.HostOpFsReadLink then
+    Mem.Text('fs.read_link')
+  elsif Operation = Layout.HostOpFsCreateLink then
+    Mem.Text('fs.create_link')
+  elsif Operation = Layout.HostOpFsResolvePath then
+    Mem.Text('fs.resolve_path')
+  elsif Operation = Layout.HostOpFsTryLock then
+    Mem.Text('fs.try_lock')
+  elsif Operation = Layout.HostOpFsLockRelease then
+    Mem.Text('fs.lock_release')
+  elsif Operation = Layout.HostOpFsSetMetadata then
+    Mem.Text('fs.set_metadata')
+  elsif Operation = Layout.HostOpWatchOpen then
+    Mem.Text('fs.watch_open')
+  elsif Operation = Layout.HostOpWatchWait then
+    Mem.Text('fs.watch_wait')
+  elsif Operation = Layout.HostOpWatchRelease then
+    Mem.Text('fs.watch_release')
+  elsif Operation = Layout.HostOpPipeListen then
+    Mem.Text('pipe.listen')
+  elsif Operation = Layout.HostOpPipeConnect then
+    Mem.Text('pipe.connect')
+  elsif Operation = Layout.HostOpPipeAccept then
+    Mem.Text('pipe.accept')
+  elsif Operation = Layout.HostOpPipeRead then
+    Mem.Text('pipe.read')
+  elsif Operation = Layout.HostOpPipeWrite then
+    Mem.Text('pipe.write')
+  elsif Operation = Layout.HostOpPipeCloseWrite then
+    Mem.Text('pipe.close_write')
+  elsif Operation = Layout.HostOpPipeRelease then
+    Mem.Text('pipe.release')
+  elsif Operation = Layout.HostOpIoErrorCode then
+    Mem.Text('io.error_code')
+  elsif Operation = Layout.HostOpTerminalInfo then
+    Mem.Text('process.terminal_info')
+  elsif Operation = Layout.HostOpConsoleOpen then
+    Mem.Text('console.open')
+  elsif Operation = Layout.HostOpConsoleSize then
+    Mem.Text('console.size')
+  elsif Operation = Layout.HostOpConsoleRead then
+    Mem.Text('console.read')
+  elsif Operation = Layout.HostOpConsoleRelease then
+    Mem.Text('console.release')
+  elsif Operation = Layout.HostOpProcessEnv then
+    Mem.Text('process.env')
+  elsif Operation = Layout.HostOpProcessWallClock then
+    Mem.Text('process.wall_clock')
+  elsif Operation = Layout.HostOpFsDigest then
+    Mem.Text('fs.digest')
+  elsif Operation = Layout.HostOpDigestStep then
+    Mem.Text('bytes.digest_step')
+  elsif Operation = Layout.HostOpTlsAccept then
+    Mem.Text('tls.accept')
+  elsif Operation = Layout.HostOpBytesDigest then
+    Mem.Text('bytes.digest')
+  elsif Operation = Layout.HostOpProcessClockNs then
+    Mem.Text('process.clock_ns')
+  elsif Operation = Layout.HostOpSignalSubscribe then
+    Mem.Text('signal.subscribe')
+  elsif Operation = Layout.HostOpSignalWait then
+    Mem.Text('signal.wait')
+  elsif Operation = Layout.HostOpSignalRelease then
+    Mem.Text('signal.release')
+  elsif Operation = Layout.HostOpProcessStartTerminal then
+    Mem.Text('process.start_terminal')
+  elsif Operation = Layout.HostOpProcessResizeTerminal then
+    Mem.Text('process.resize_terminal')
+  elsif Operation = Layout.HostOpProcessStartRedirected then
+    Mem.Text('process.start_redirected')
+  elsif Operation = Layout.HostOpProcessWindowsTimeZone then
+    Mem.Text('process.windows_time_zone')
+  elsif Operation = Layout.HostOpCryptoRandom then
+    Mem.Text('crypto.random')
+  elsif Operation = Layout.HostOpUdpBind then
+    Mem.Text('udp.bind')
+  elsif Operation = Layout.HostOpUdpPort then
+    Mem.Text('udp.local_port')
+  elsif Operation = Layout.HostOpUdpSend then
+    Mem.Text('udp.send')
+  elsif Operation = Layout.HostOpUdpReceive then
+    Mem.Text('udp.receive')
+  elsif Operation = Layout.HostOpUdpRelease then
+    Mem.Text('udp.release')
+  elsif Operation = Layout.HostOpTlsConnect then
+    Mem.Text('tls.connect')
+  elsif Operation = Layout.HostOpTlsRead then
+    Mem.Text('tls.read')
+  elsif Operation = Layout.HostOpTlsWrite then
+    Mem.Text('tls.write')
+  elsif Operation = Layout.HostOpProcessDetached then
+    Mem.Text('process.detached')
+  elsif Operation = Layout.HostOpStreamPair then
+    Mem.Text('fs.stream_pair')
+  elsif Operation = Layout.HostOpStreamEnd then
+    Mem.Text('fs.stream_end')
+  elsif Operation = Layout.HostOpStreamRead then
+    Mem.Text('fs.stream_read')
+  elsif Operation = Layout.HostOpStreamWrite then
+    Mem.Text('fs.stream_write')
+  elsif Operation = Layout.HostOpProcessOutput then
+    Mem.Text('process.output')
+  elsif Operation = Layout.HostOpStreamClose then
+    Mem.Text('fs.stream_close')
+  elsif Operation = Layout.HostOpTlsRelease then
+    Mem.Text('tls.release')
+  elsif Operation = Layout.HostOpTlsUpgrade then
+    Mem.Text('tls.upgrade')
+  elsif Operation = Layout.HostOpDnsResolve then
+    Mem.Text('dns.resolve')
+  elsif Operation = Layout.HostOpTcpListen then
+    Mem.Text('tcp.listen')
+  elsif Operation = Layout.HostOpTcpConnect then
+    Mem.Text('tcp.connect')
+  elsif Operation = Layout.HostOpTcpAccept then
+    Mem.Text('tcp.accept')
+  elsif Operation = Layout.HostOpTcpRead then
+    Mem.Text('tcp.read')
+  elsif Operation = Layout.HostOpTcpWrite then
+    Mem.Text('tcp.write')
+  elsif Operation = Layout.HostOpTcpShutdown then
+    Mem.Text('tcp.shutdown_write')
+  elsif Operation = Layout.HostOpTcpPort then
+    Mem.Text('tcp.local_port')
+  elsif Operation = Layout.HostOpTcpReleaseListener then
+    Mem.Text('tcp.release_listener')
+  elsif Operation = Layout.HostOpTcpReleaseStream then
+    Mem.Text('tcp.release_stream')
+  else
+    Mem.Text('(unknown)')
+  end if;
+end function;
+
+// Report a host failure with the guest import name.
+@Rt.Routine
+public procedure Fail(Operation: uint64);
+begin
+  const Message: Mem.Address := Mem.Stack(120);
+  const Prefix: Mem.Address := Mem.Text('Host operation ');
+  const Suffix: Mem.Address := Mem.Text(' failed');
+  const ImportName: Mem.Address := Name(Operation);
+  const Start: uint64 := Text.TextLength(Prefix);
+  const Finish: uint64 := Start + Text.TextLength(ImportName);
+  Mem.Copy(Message, Prefix, Start);
+  Mem.Copy(Addressing.At(Message, Start), ImportName, Finish - Start);
+  Mem.Copy(Addressing.At(Message, Finish), Suffix, Text.TextLength(Suffix) + cast 1 as uint64);
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+end unit;
+

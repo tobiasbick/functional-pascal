@@ -1,0 +1,120 @@
+// [Documentation](../../README.md)
+
+unit Explorer.Update;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Ui.Mvu as Mvu;
+
+uses Explorer.Model as Model;
+
+// One synchronous change of the explorer's model.
+public type Transition = Mvu.Transition of (Model.State, Console.Event, boolean);
+
+// Return the wheel scale for Delta. Positive Delta zooms in. 120 is one notch.
+function Magnify(Delta: int64): float64;
+begin
+  if Delta = 0 then
+    return 1.0;
+  end if;
+
+  const Steps: float64 := Math.Min(2400.0, Math.Abs(cast Delta as float64));
+  const Factor: float64 := Math.Pow(1.8, Steps / 120.0);
+  return if Delta > 0 then
+    1.0 / Factor
+  else
+    Factor
+  end if;
+end function;
+
+// Zoom Scene toward the cell at Column and Row. The status row zooms about the center.
+function Zoom(
+  Scene: Model.View;
+  Area: Console.Dimensions;
+  Column: int64;
+  Row: int64;
+  Delta: int64
+): Model.View;
+begin
+  const Limit: float64 := Math.Max(8.0, Math.Max(Model.HomeView(Area).Span, Scene.Span));
+  const Next: float64 := Math.Clamp(Scene.Span * Magnify(Delta), 1.0e-14, Limit);
+  if Next = Scene.Span then
+    return Scene;
+  end if;
+
+  const PlotRows: int64 := Area.Rows - 1;
+  if (Row < 0) or (Row >= PlotRows) or (Column < 0)
+    or (Column >= Area.Columns)
+  then
+    return Scene with
+      Span := Next;
+    end with;
+  end if;
+
+  const Current: Model.Plane := Model.Measure(Scene, Area);
+  const AnchorReal: float64 := Current.Left + Current.StepX * (cast Column as float64);
+  const AnchorImag: float64 := Current.Top - Current.StepY * (cast (Row * 2) as float64 + 0.5);
+  const Ratio: float64 := Next / Scene.Span;
+  return Model.View(
+    CenterReal := AnchorReal - (AnchorReal - Scene.CenterReal) * Ratio,
+    CenterImag := AnchorImag - (AnchorImag - Scene.CenterImag) * Ratio, Span := Next
+  );
+end function;
+
+// Move the center of Scene to the cell at Column and Row.
+function Recenter(
+  Scene: Model.View;
+  Area: Console.Dimensions;
+  Column: int64;
+  Row: int64
+): Model.View;
+begin
+  const Current: Model.Plane := Model.Measure(Scene, Area);
+  return Scene with
+    CenterReal := Current.Left + Current.StepX * (cast Column as float64);
+    CenterImag := Current.Top - Current.StepY * (cast (Row * 2) as float64 + 0.5);
+  end with;
+end function;
+
+// Apply the next terminal message to Current without performing I/O.
+public function Update(Current: Model.State; Message: Console.Event): Transition;
+requires Current.Scene.Span > 0.0;
+ensures (Next: Transition): Next.Model.Scene.Span > 0.0;
+begin
+  var Next: Model.State := Current;
+  const Area: Console.Dimensions := Current.Area;
+  case Message of
+    when Console.Event.KeyPressed(Console.Key.Escape, _), Console.Event.InputClosed:
+      Next.Closing := true;
+    when Console.Event.KeyPressed(Console.Key.Home, _):
+      if Model.Usable(Area) then
+        Next.Scene := Model.HomeView(Area);
+      end if;
+    when Console.Event.TextEntered(const InputText: string, const Held: Console.Modifiers):
+      if (InputText in ['q', 'Q']) or (Held.Ctrl and (InputText in ['c', 'C'])) then
+        Next.Closing := true;
+      elsif (InputText in ['r', 'R']) and Model.Usable(Area) then
+        Next.Scene := Model.HomeView(Area);
+      end if;
+    when Console.Event.MouseDown(const Pressed: Console.Button, const At: Console.Cell, _):
+      if (Pressed = Console.Button.Left) and Model.Usable(Area)
+        and (At.Row >= 0) and (At.Row < Area.Rows - 1)
+        and (At.Column >= 0) and (At.Column < Area.Columns)
+      then
+        Next.Scene := Recenter(Current.Scene, Area, At.Column, At.Row);
+      end if;
+    when Console.Event.MouseWheel(const Delta: int64, const At: Console.Cell, _):
+      if Model.Usable(Area) and (Delta <> 0) then
+        Next.Scene := Zoom(Current.Scene, Area, At.Column, At.Row, Delta);
+      end if;
+    when Console.Event.Resized(const Size: Console.Dimensions):
+      Next.Area := Size;
+    when Console.Event.KeyPressed(_, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _):
+      null;
+  end case;
+
+  return Transition(Model := Next);
+end function;
+
+end unit;
+

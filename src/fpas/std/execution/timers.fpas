@@ -1,0 +1,38 @@
+// [Documentation](../../../../docs/pascal/std/execution/timers.md)
+
+unit Std.Execution.Timers;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Time as Time;
+
+// Invalid timer duration.
+public type TimerError = error
+  // Timer delays are nonnegative.
+  NegativeDelay = 'Timer delay must be nonnegative';
+  // The delay does not fit the runtime timer's millisecond counter.
+  OutOfRange = 'Timer delay exceeds the supported millisecond range';
+end error;
+
+// Wait the elapsed Delay on the monotonic clock. The current task can be cancelled while waiting.
+// A positive fraction of a millisecond rounds up. Zero returns immediately.
+public function Sleep(Delay: Time.Duration): result of (boolean, TimerError);
+ensures (Outcome: result of (boolean, TimerError)): not (Outcome is Ok(false));
+begin
+  const Nanos: int128 := Time.TotalNanoseconds(Delay);
+  if Nanos < 0 then
+    return Error(TimerError.NegativeDelay);
+  elsif Nanos = 0 then
+    return Ok(true);
+  end if;
+  const Millis: int128 := (Nanos - 1) div 1000000 + 1;
+  if Millis > 18446744073709551615 then
+    return Error(TimerError.OutOfRange);
+  end if;
+  const Queue: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  discard Mailboxes.Receive(Queue, cast Millis as uint64);
+  Mailboxes.Close(Queue);
+  return Ok(true);
+end function;
+
+end unit;
+

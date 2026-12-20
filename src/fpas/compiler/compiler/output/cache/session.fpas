@@ -1,0 +1,139 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#build-caches)
+
+unit Compiler.Output.Cache.Session;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as Files;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Output.Native as Native;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Store as Workspace;
+
+// Select the compiler and cache namespace for a temporary executable.
+public type Mode = enum
+  Run;
+  Debug;
+  Profile;
+end enum;
+
+// A prepared executable and the files observed when compiling it.
+public type ProgramImage = record
+  // Bytes published at the requested executable path.
+  public Executable: array of uint8;
+  // Source, manifest, and tool paths used by the build.
+  public Inputs: array of string;
+  // Whether compilation was skipped because a fresh cached image was found.
+  public Reused: boolean := false;
+end record;
+
+function Image(
+  Executable: array of uint8;
+  Captured: dict of string to array of uint8
+): ProgramImage;
+begin
+  var Paths: array of string := [];
+  for Path: string in Captured do
+    Paths := Paths + [Path];
+  end for;
+
+  return ProgramImage(Executable := Executable, Inputs := Paths);
+end function;
+
+// Restore verified executable bytes at a new path and make the result runnable.
+public procedure RestoreExecutable(Path: string; Executable: array of uint8);
+begin
+  discard Files.CreateBytes(Path, Executable).Unwrap();
+  const Info: Fs.EntryInfo := Fs.Stat(Path).Unwrap();
+  if Info.Attributes.Executable = Some(false) then
+    discard Fs.SetAttribute(Path, Fs.Attribute.Executable, true, false).Unwrap();
+  end if;
+end procedure;
+
+// Build or restore a native executable at OutputPath. Selection chooses the execution mode.
+// Project and Seed provide unit resolution and observed project inputs.
+public function Prepare(
+  Input: string;
+  Exe: string;
+  Project: option of Workspace.Snapshot;
+  Seed: Inputs.Snapshot;
+  OutputPath: string;
+  Selection: Mode
+): ProgramImage;
+begin
+  const Source: string := case Project of
+    when Some(const Graph: Workspace.Snapshot): Graph.Projects[0].Entry;
+    when None: Input;
+  end case;
+  const Owner: string := Cache.Absolute(Input);
+  const OwnerId: array of uint8 := Identity.PathId(
+    case Project of
+      when Some(const Graph: Workspace.Snapshot): Graph.Roots[0];
+      when None: Source;
+    end case
+  );
+  const Context: string := 'native-1' + Json.Quote(Cache.Absolute('.')) + Json.Quote(Source) +
+    Json.Quote(
+    Analysis.StandardLibraryRoot()
+  ) + Json.Quote(Analysis.RuntimeSource()) + Json.Quote(Analysis.ArchiveId);
+  const CacheDir: string := case Project of
+    when Some(const Graph: Workspace.Snapshot): Graph.Projects[0].CacheDir;
+    when None: Cache.DefaultDirectory(Input);
+  end case;
+  const Suffix: string := case Selection of
+    when Mode.Run: '.run';
+    when Mode.Debug: '.debug';
+    when Mode.Profile: '.profile';
+  end case;
+  const Location: string := Cache.LocationFor(CacheDir, Input, Suffix);
+  case Cache.Load(Location) of
+    when Some(const Saved: Cache.Entry) if (Saved.Owner = Owner) and Seed.Consistent
+      and Inputs.MatchesAll(
+      Seed.Files
+    )
+      and Cache.Fresh(Saved, Context, Exe) and Cache.Owns(Saved.Image, OwnerId):
+      RestoreExecutable(OutputPath, Saved.Image);
+      Inputs.OnReuse(Saved.Files);
+      return Image(Saved.Image, Saved.Files) with
+        Reused := true;
+      end with;
+    when Some(_), None:
+      null;
+  end case;
+
+  Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+  const Tool: array of uint8 := Cache.ToolDigest(Exe);
+  var Compiled: SsaProgram.Module := if Selection = Mode.Debug then
+    Native.CompileDebugProgram(Source, Project)
+  else
+    Native.CompileNativeProgram(Source, Project)
+  end if;
+  const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
+  Diagnostics.FinishCompilation();
+
+  Native.WriteExecutable(OutputPath, var Compiled);
+  const Executable: array of uint8 := Fs.ReadBytes(OutputPath).Unwrap();
+  const Digests: dict of string to array of uint8 := Cache.BuildDigests(Snapshot, Exe, Tool);
+  if (Digests[Exe].Length() > 0) and Seed.Consistent and Snapshot.Consistent
+    and Fingerprints.MatchesDigests(Digests)
+    and Cache.EnsureDirectory(Location)
+  then
+    discard Cache.Save(
+      Location, Cache.Entry(
+        Owner := Owner, Context := Context,
+        Files := Digests, Image := Executable
+      )
+    );
+  end if;
+
+  return Image(Executable, Digests);
+end function;
+
+end unit;
+

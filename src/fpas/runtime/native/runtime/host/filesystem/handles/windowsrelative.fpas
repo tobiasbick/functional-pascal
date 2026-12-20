@@ -1,0 +1,137 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+
+unit Native.Runtime.Host.Filesystem.Handles.WindowsRelative;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library NtDll
+  windows 'ntdll.dll';
+end library;
+
+@Rt.Routine
+function Create(
+  Output: Mem.Address;
+  Access: uint32;
+  Attributes: Mem.Address;
+  Io: Mem.Address;
+  Allocation: Mem.Address;
+  Flags: uint32;
+  Share: uint32;
+  Mode: uint32;
+  Options: uint32;
+  Extended: Mem.Address;
+  ExtendedLength: uint32
+): int32 external NtDll name 'NtCreateFile';
+
+@Rt.Routine
+function SetInformation(
+  File: Mem.Address;
+  Io: Mem.Address;
+  Info: Mem.Address;
+  Size: uint32;
+  Kind: int32
+): int32 external NtDll name 'NtSetInformationFile';
+
+@Rt.Routine
+function ToWin32(Status: int32): uint32 external NtDll name 'RtlNtStatusToDosError';
+
+// Open or create Name relative to Directory. Use the specified access and sharing modes.
+// Return the owned handle or report an I/O failure in Reply.
+@Rt.Routine
+public function Open(
+  Directory: Mem.Address;
+  Name: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Mode: uint32;
+  Options: uint32;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  const Length: uint64 := Paths.WideLength(Name);
+  if Length >= cast 32767 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const Leaf: Mem.Address := Addressing.At(Scratch, cast 8 as uint64);
+  const Attributes: Mem.Address := Addressing.At(Scratch, cast 24 as uint64);
+  const Io: Mem.Address := Addressing.At(Scratch, cast 72 as uint64);
+  const Bytes: uint64 := Length * cast 2 as uint64;
+
+  // UNICODE_STRING, OBJECT_ATTRIBUTES, and IO_STATUS_BLOCK on Windows x86-64.
+  Mem.Zero(Scratch, cast 88 as uint64);
+  Objects.WriteU32(
+    Leaf,
+    cast 0 as uint64,
+    Bytes or ((Bytes + cast 2 as uint64) shl cast 16 as uint64)
+  );
+  Mem.StoreAddress(Leaf, cast 8 as uint64, Name);
+  Objects.WriteU32(Attributes, cast 0 as uint64, cast 48 as uint64);
+  Mem.StoreAddress(Attributes, cast 8 as uint64, Directory);
+  Mem.StoreAddress(Attributes, cast 16 as uint64, Leaf);
+  Objects.WriteU32(Attributes, cast 24 as uint64, cast 64 as uint64); // OBJ_CASE_INSENSITIVE.
+  const Code: int32 := Create(
+    Scratch,
+    Access or cast $100000 as uint32,
+    Attributes,
+    Io,
+    Mem.NullAddress,
+    cast 128 as uint32,
+    Share,
+    Mode,
+    Options or cast $200020 as uint32,
+    Mem.NullAddress,
+    cast 0 as uint32
+  ); // No final reparse traversal, synchronous I/O.
+  if Code < cast 0 as int32 then
+    Faults.Native(Reply, cast ToWin32(Code) as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  return Mem.LoadAddress(Scratch, cast 0 as uint64);
+end function;
+
+// Rename File to the unused Leaf below Directory. Report failures in Reply.
+@Rt.Routine
+public procedure Rename(
+  File: Mem.Address;
+  Directory: Mem.Address;
+  Leaf: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const Length: uint64 := Paths.WideLength(Leaf);
+  if Length >= cast 2147483635 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Bytes: uint64 := Length * cast 2 as uint64;
+  const Count: uint64 := cast 24 as uint64 + Bytes;
+  const Info: Mem.Address := Mem.Allocate(Count);
+  if Info = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  Mem.Zero(Info, Count);
+  Mem.StoreAddress(Info, cast 8 as uint64, Directory);
+  Objects.WriteU32(Info, cast 16 as uint64, Bytes);
+  Mem.Copy(Addressing.At(Info, cast 20 as uint64), Leaf, Bytes + cast 2 as uint64);
+  const Io: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const Code: int32 := SetInformation(File, Io, Info, cast Count as uint32, cast 10 as int32); // FileRenameInformation.
+  if Code < cast 0 as int32 then
+    Faults.Native(Reply, cast ToWin32(Code) as uint64);
+  end if;
+
+  Mem.Free(Info);
+end procedure;
+
+end unit;
+

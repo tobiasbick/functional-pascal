@@ -1,0 +1,22 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program DynamicBorrow;
+
+procedure SetPair(var A: int64; var B: int64);
+begin
+  A := 1;
+  B := 2;
+end procedure;
+
+procedure AliasAt(I: int64; J: int64);
+begin
+  var Items: array of int64 := [0, 0];
+  SetPair(var Items[I], var Items[J]);
+end procedure;
+
+begin
+  AliasAt(0, 0);
+end;
+
+end program;
+

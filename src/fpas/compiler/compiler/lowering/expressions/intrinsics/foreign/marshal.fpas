@@ -1,0 +1,416 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-layout.md#c-layout)
+
+unit Compiler.Lowering.Expressions.Intrinsics.Foreign.Marshal;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Values as CValues;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Target as TargetInfo;
+
+// Return the C size of Described. A type without a C layout fails at Position.
+public function SizeOf(Described: int64; Position: int64): int64;
+begin
+  const Measured: CLayout.Measure := CLayout.Of(Described);
+  if Measured.Size <= 0 then
+    Origin.FailAt(Position, 'The type has no C layout');
+  end if;
+
+  return Measured.Size;
+end function;
+
+// Return the C alignment of Described. A type without a C layout fails at Position.
+public function AlignOf(Described: int64; Position: int64): int64;
+begin
+  discard SizeOf(Described, Position);
+  return CLayout.Of(Described).Align;
+end function;
+
+// Allocate a zeroed temporary C buffer for one value of type Described and return its Address
+// register. Panics if the system cannot reserve the memory.
+public function AllocateTemp(Described: int64; Position: int64): int64;
+begin
+  const Size: int64 := SizeOf(Described, Position);
+  const Bytes: int64 := Compound.IntegerRegister((Size + 7) div 8 * 8, Wire.UInt64Type);
+  const NativeAlign: int64 := AlignOf(Described, Position);
+  const Align: int64 := Compound.IntegerRegister(
+    if NativeAlign < 16 then
+      16
+    else
+      NativeAlign
+    end if, Wire.UInt64Type
+  );
+  const Block: int64 := Routines.AddRegister(Wire.AddressType);
+  discard Routines.Emit(Wire.OpCAllocate, Block, Bytes, Align, 0);
+  const Null: int64 := Compound.IntegerRegister(0, Wire.AddressType);
+  const Branch: int64 := Routines.Emit(
+    Wire.OpBranch,
+    Compound.CompareRegisters(Block, Null, 0),
+    0,
+    0,
+    0
+  );
+  Routines.Patch(Branch, 1, Routines.CurrentCodeCount);
+  const Text: int64 := Routines.AddRegister(Wire.StringType);
+  discard Routines.Emit(
+    Wire.OpLoadConst,
+    Text,
+    ImageConstants.TextConstant('C call cannot reserve output storage'.ToUtf8Bytes()),
+    0,
+    0
+  );
+  discard Routines.Emit(Wire.OpRaise, Text, Wire.PanicCode, 0, 0);
+  Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
+  return Block;
+end function;
+
+// Return a register of type Described converted from register Value.
+function Convert(Value: int64; Described: int64): int64;
+begin
+  const Register: int64 := Routines.AddRegister(Described);
+  discard Routines.Emit(Wire.OpConvert, Register, Value, 0, 0);
+  return Register;
+end function;
+
+function Load(Address: int64; Offset: int64; Described: int64): int64;
+begin
+  const At: int64 := Compound.IntegerRegister(Offset, Wire.Int64Type);
+  const Register: int64 := Routines.AddValueOrOwner(Described);
+  discard Routines.Emit(Wire.OpCLoad, Register, Address, At, Described);
+  return Register;
+end function;
+
+procedure Save(Address: int64; Offset: int64; Value: int64; Described: int64);
+begin
+  const At: int64 := Compound.IntegerRegister(Offset, Wire.Int64Type);
+  discard Routines.Emit(Wire.OpCStore, Address, At, Value, Described);
+end procedure;
+
+function Binary(Op: int64; Left: int64; Right: int64; NumberType: int64): int64;
+begin
+  const Result: int64 := Routines.AddRegister(NumberType);
+  discard Routines.Emit(Op, Result, Left, Right, 0);
+  return Result;
+end function;
+
+function BitWord(Described: int64): int64;
+begin
+  if CLayout.IsEnum(Described) then
+    if TargetInfo.LibraryOs = cast TargetInfo.OsWindows as uint64 then
+      return Wire.Int64Type;
+    end if;
+
+    for Backing: int64 in TypeSymbols.EnumOf(Described).Backings do
+      if Backing < 0 then
+        return Wire.Int64Type;
+      end if;
+    end for;
+  elsif Described in [Wire.Int8Type, Wire.Int16Type, Wire.Int32Type, Wire.Int64Type] then
+    return Wire.Int64Type;
+  end if;
+
+  return Wire.UInt64Type;
+end function;
+
+function ReadBits(Address: int64; Start: int64; Width: int64; Described: int64): int64;
+begin
+  const WordType: int64 := BitWord(Described);
+  var Done: int64 := 0;
+  var Value: int64 := Compound.IntegerRegister(0, WordType);
+  while Done < Width do
+    const At: int64 := Start + Done;
+    const Low: int64 := At mod 8;
+    const Count: int64 := if Width - Done < 8 - Low then
+      Width - Done
+    else
+      8 - Low
+    end if;
+    const Byte: int64 := Convert(Load(Address, At div 8, Wire.UInt8Type), WordType);
+    const Shift: int64 := Binary(
+      Wire.OpShr,
+      Byte,
+      Compound.IntegerRegister(Low, WordType),
+      WordType
+    );
+    const Mask: int64 := Compound.IntegerRegister((1 shl Count) - 1, WordType);
+    var Part: int64 := Binary(Wire.OpBitAnd, Shift, Mask, WordType);
+    if (WordType = Wire.Int64Type) and (Done + Count = Width) then
+      const Sign: int64 := Compound.IntegerRegister(1 shl (Count - 1), WordType);
+      Part := Binary(Wire.OpSub, Binary(Wire.OpBitXor, Part, Sign, WordType), Sign, WordType);
+    end if;
+    const Moved: int64 := Binary(
+      Wire.OpShl,
+      Part,
+      Compound.IntegerRegister(Done, WordType),
+      WordType
+    );
+    Value := Binary(Wire.OpBitOr, Value, Moved, WordType);
+    Done := Done + Count;
+  end while;
+
+  if Described = Wire.BooleanType then
+    return CValues.BooleanFromC(Convert(Value, Wire.UInt8Type));
+  elsif CLayout.IsEnum(Described) then
+    CValues.FailWhen(
+      Compound.CompareRegisters(Value, Compound.IntegerRegister(2147483647, WordType), 4),
+      'C supplied an enum value without a variant'
+    );
+    return CValues.EnumFromC(Convert(Value, Wire.Int32Type), Described);
+  end if;
+
+  return Convert(Value, Described);
+end function;
+
+procedure WriteBits(Address: int64; Start: int64; Width: int64; Value: int64; Described: int64);
+begin
+  const WordType: int64 := BitWord(Described);
+  var Word: int64 := Routines.AddRegister(WordType);
+  if Described = Wire.BooleanType then
+    const Branch: int64 := Routines.Emit(Wire.OpBranch, Value, 0, 0, 0);
+    Routines.Patch(Branch, 1, Routines.CurrentCodeCount);
+    discard Routines.Emit(Wire.OpCopy, Word, Compound.IntegerRegister(1, WordType), 0, 0);
+    const Jump: int64 := Routines.Emit(Wire.OpJump, 0, 0, 0, 0);
+    Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
+    discard Routines.Emit(Wire.OpCopy, Word, Compound.IntegerRegister(0, WordType), 0, 0);
+    Routines.Patch(Jump, 0, Routines.CurrentCodeCount);
+  elsif CLayout.IsEnum(Described) then
+    Word := Convert(CValues.EnumToC(Value, Described), WordType);
+  else
+    Word := Convert(Value, WordType);
+  end if;
+
+  if Width < 64 then
+    const Signed: boolean := WordType = Wire.Int64Type;
+    const Magnitude: int64 := if Signed then
+      Width - 1
+    else
+      Width
+    end if;
+    const Maximum: int64 := if Magnitude = 63 then
+      9223372036854775807
+    else
+      (1 shl Magnitude) - 1
+    end if;
+    const High: int64 := Compound.IntegerRegister(Maximum, WordType);
+    const Message: string := 'C bit-field value does not fit its width';
+    CValues.FailWhen(Compound.CompareRegisters(Word, High, 4), Message);
+    if Signed then
+      const Low: int64 := Compound.IntegerRegister(-Maximum - 1, WordType);
+      CValues.FailWhen(Compound.CompareRegisters(Word, Low, 2), Message);
+    end if;
+  end if;
+
+  var Done: int64 := 0;
+  while Done < Width do
+    const At: int64 := Start + Done;
+    const Low: int64 := At mod 8;
+    const Count: int64 := if Width - Done < 8 - Low then
+      Width - Done
+    else
+      8 - Low
+    end if;
+    const Shifted: int64 := Binary(
+      Wire.OpShr,
+      Word,
+      Compound.IntegerRegister(Done, WordType),
+      WordType
+    );
+    const Mask: int64 := (1 shl Count) - 1;
+    const Part: int64 := Binary(
+      Wire.OpBitAnd,
+      Shifted,
+      Compound.IntegerRegister(Mask, WordType),
+      WordType
+    );
+    const Incoming: int64 := Binary(
+      Wire.OpShl,
+      Part,
+      Compound.IntegerRegister(Low, WordType),
+      WordType
+    );
+    const OldByte: int64 := Convert(Load(Address, At div 8, Wire.UInt8Type), WordType);
+    const Keep: int64 := Compound.IntegerRegister(255 xor (Mask shl Low), WordType);
+    const Other: int64 := Binary(Wire.OpBitAnd, OldByte, Keep, WordType);
+    const Byte: int64 := Binary(Wire.OpBitOr, Other, Incoming, WordType);
+    Save(Address, At div 8, Convert(Byte, Wire.UInt8Type), Wire.UInt8Type);
+    Done := Done + Count;
+  end while;
+end procedure;
+
+// Return the member types and byte offsets of the aggregate C type Described.
+function Members(Described: int64; var Starts: array of int64): array of int64;
+begin
+  if CLayout.KindOf(Described) = Wire.KindRecord then
+    Starts := CLayout.Offsets(Described);
+    return CLayout.FieldTypes(Described);
+  end if;
+  const Element: int64 := ImageTypes.TypePart(Described, 1);
+  const Size: int64 := CLayout.Of(Element).Size;
+  const Count: int64 := CLayout.FixedLength(Described);
+  Starts := [];
+  for Index: int64 := 0 to Count - 1 do
+    Starts := Starts + [Index * Size];
+  end for;
+
+  return array.CreateFilled(Count, Element);
+end function;
+
+function Aggregate(Described: int64): boolean;
+begin
+  const Kind: int64 := CLayout.KindOf(Described);
+  return ((Kind = Wire.KindRecord) and CLayout.IsRecord(Described))
+    or ((Kind = Wire.KindArray) and (CLayout.FixedLength(Described) > 0));
+end function;
+
+function BytesType(): int64;
+begin
+  return ImageTypes.InternType(Wire.KindArray, Wire.UInt8Type, 0);
+end function;
+
+function ReadUnion(Address: int64; Offset: int64; Described: int64; Size: int64): int64;
+begin
+  const Bytes: int64 := BytesType();
+  var Values: array of int64 := array.CreateFilled(Size, 0);
+  for Index: int64 := 0 to Size - 1 do
+    Values[Index] := Load(Address, Offset + Index, Wire.UInt8Type);
+  end for;
+  const Base: int64 := Compound.MakeWindow(Values, array.CreateFilled(Size, Wire.UInt8Type));
+  const Buffer: int64 := Routines.AddRegister(Bytes);
+  discard Routines.Emit(Wire.OpMakeAggregate, Buffer, Base, Size, 0);
+  const Register: int64 := Routines.AddRegister(Described);
+  discard Routines.Emit(Wire.OpMakeAggregate, Register, Buffer, 1, 0);
+  return Register;
+end function;
+
+procedure WriteUnion(Address: int64; Offset: int64; Value: int64; Size: int64);
+begin
+  const Buffer: int64 := Routines.AddRegister(BytesType());
+  discard Routines.Emit(Wire.OpGetField, Buffer, Value, 0, 0);
+  for Index: int64 := 0 to Size - 1 do
+    const Byte: int64 := Routines.AddRegister(Wire.UInt8Type);
+    const At: int64 := Compound.IntegerRegister(Index, Wire.Int64Type);
+    discard Routines.Emit(Wire.OpGetIndex, Byte, Buffer, At, 0);
+    Save(Address, Offset + Index, Byte, Wire.UInt8Type);
+  end for;
+end procedure;
+
+// Emit a read of a value of C-compatible type Described at the C address register Address plus
+// Offset bytes. Return the register with the FPAS value. Position locates diagnostics.
+public function Read(Address: int64; Offset: int64; Described: int64; Position: int64): int64;
+begin
+  if CLayout.IsArray(Described) and (CLayout.FixedLength(Described) = 0) then
+    const Empty: int64 := Routines.AddRegister(Described);
+    discard Routines.Emit(Wire.OpMakeAggregate, Empty, 0, 0, 0);
+    return Empty;
+  end if;
+
+  const Size: int64 := SizeOf(Described, Position);
+  if CLayout.IsUnion(Described) then
+    return ReadUnion(Address, Offset, Described, Size);
+  end if;
+  const Kind: int64 := CLayout.KindOf(Described);
+  if Aggregate(Described) then
+    var Starts: array of int64 := [];
+    const Types: array of int64 := Members(Described, var Starts);
+    var BitStarts: array of int64 := [];
+    const Bits: array of int64 := if Kind = Wire.KindRecord then
+      CLayout.BitFields(Described, var BitStarts)
+    else
+      []
+    end if;
+    var Values: array of int64 := [];
+    for Index: int64 := 0 to Types.Length() - 1 do
+      const Value: int64 := if (Index < Bits.Length()) and (Bits[Index] > 0) then
+        ReadBits(Address, Offset * 8 + BitStarts[Index], Bits[Index], Types[Index])
+      else
+        Read(Address, Offset + Starts[Index], Types[Index], Position)
+      end if;
+      Values := Values + [Value];
+    end for;
+    const Base: int64 := Compound.MakeWindow(Values, Types);
+    const Register: int64 := Routines.AddValueOrOwner(Described);
+    discard Routines.Emit(Wire.OpMakeAggregate, Register, Base, Values.Length(), 0);
+    return Register;
+  elsif Kind = Wire.KindEnum then
+    return CValues.EnumFromC(Load(Address, Offset, Wire.Int32Type), Described);
+  elsif Kind = Wire.KindDistinct then
+    const Base: int64 := ImageTypes.TypePart(Described, 1);
+    return Convert(Read(Address, Offset, Base, Position), Described);
+  elsif Described = Wire.BooleanType then
+    return CValues.BooleanFromC(Load(Address, Offset, Wire.UInt8Type));
+  end if;
+
+  return Load(Address, Offset, Described);
+end function;
+
+// Emit a write of register Value of C-compatible type Described to the C address register
+// Address plus Offset bytes. Position locates diagnostics.
+public procedure Write(
+  Address: int64;
+  Offset: int64;
+  Value: int64;
+  Described: int64;
+  Position: int64
+);
+begin
+  if CLayout.IsArray(Described) and (CLayout.FixedLength(Described) = 0) then
+    return;
+  end if;
+
+  const Size: int64 := SizeOf(Described, Position);
+  if CLayout.IsUnion(Described) then
+    WriteUnion(Address, Offset, Value, Size);
+    return;
+  end if;
+  const Kind: int64 := CLayout.KindOf(Described);
+  if Aggregate(Described) then
+    var Starts: array of int64 := [];
+    const Types: array of int64 := Members(Described, var Starts);
+    var BitStarts: array of int64 := [];
+    const Bits: array of int64 := if Kind = Wire.KindRecord then
+      CLayout.BitFields(Described, var BitStarts)
+    else
+      []
+    end if;
+    for Index: int64 := 0 to Types.Length() - 1 do
+      const Member: int64 := Routines.AddValueOrOwner(Types[Index]);
+      if Kind = Wire.KindRecord then
+        discard Routines.Emit(Wire.OpGetField, Member, Value, Index, 0);
+      else
+        const At: int64 := Compound.IntegerRegister(Index, Wire.Int64Type);
+        discard Routines.Emit(Wire.OpGetIndex, Member, Value, At, 0);
+      end if;
+
+      if (Index < Bits.Length()) and (Bits[Index] > 0) then
+        WriteBits(Address, Offset * 8 + BitStarts[Index], Bits[Index], Member, Types[Index]);
+      else
+        Write(Address, Offset + Starts[Index], Member, Types[Index], Position);
+      end if;
+    end for;
+  elsif Kind = Wire.KindEnum then
+    Save(Address, Offset, CValues.EnumToC(Value, Described), Wire.Int32Type);
+  elsif Kind = Wire.KindDistinct then
+    const Base: int64 := ImageTypes.TypePart(Described, 1);
+    Write(Address, Offset, Convert(Value, Base), Base, Position);
+  else
+    Save(Address, Offset, Value, Described);
+  end if;
+end procedure;
+
+// Read member Field of the C union Value. Validate its bytes as the declared member type.
+public function UnionField(Value: int64; Described: int64; Field: int64; Position: int64): int64;
+begin
+  const Temp: int64 := AllocateTemp(Described, Position);
+  WriteUnion(Temp, 0, Value, SizeOf(Described, Position));
+  const Member: int64 := Read(Temp, 0, CLayout.FieldTypes(Described)[Field], Position);
+  discard Routines.Emit(Wire.OpCFree, Temp, 0, 0, 0);
+  return Member;
+end function;
+
+end unit;
+

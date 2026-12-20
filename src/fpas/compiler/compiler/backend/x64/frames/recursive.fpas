@@ -1,0 +1,134 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-ownership.md#recursive-constructors)
+
+unit Compiler.Backend.X64.Frames.Recursive;
+
+uses Compiler.Backend.Types as Types;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.TailCalls as TailCalls;
+uses Compiler.Ssa.Passes.Workers as Workers;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// A direct recursive builder or map can pass its reference slots between frames.
+// Each successful exit must produce an ordinary heap variant with a direct hold.
+function Builder(Prog: Program.Module; Graph: Ssa.Graph; Id: uint64): boolean;
+begin
+  if Graph.Runtime or Graph.Debugging or (Graph.CaptureCount <> 0) or (Graph.Slots.Length() <> 0)
+    or (Graph.Blocks.Length() = 0) or (Types.Kind(Prog, Graph.ResultType) <> Types.KindEnum)
+    or (Types.Desc(
+    Prog,
+    Graph.ResultType
+  ).First = cast 0 as uint64) or Types.Desc(Prog, Graph.ResultType).Owns
+  then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Graph.ParameterCount - 1 do
+    if (Graph.EntryRoles[I] <> Op.RoleValue) or (Graph.EntrySlots[I] >= 0)
+      or (Types.Managed(Prog, Graph.EntryTypes[I]) and (Graph.EntryTypes[I] <> Graph.ResultType))
+    then
+      return false;
+    end if;
+  end for;
+
+  var SelfCall: boolean := false;
+  var Constructs: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    if Body.Terminator = Op.TermReturn then
+      const Last: int64 := Body.Operations.Length() - 1;
+      if (Last < 0) or (Body.Aux <> cast 0 as uint64) or (Body.Operand < 0)
+        or (Body.Operations[Last].Kind <> Op.MakeVariant)
+        or (Body.Operations[Last].Destination <> Body.Operand)
+        or not Graph.ValueTraced[Body.Operand] or (Graph.ValueRoles[Body.Operand] <> Op.RoleValue)
+      then
+        return false;
+      end if;
+
+      Constructs := true;
+    elsif Body.Terminator = Op.TermReturnVoid then
+      return false;
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind = Op.Call then
+        if Step.Aux0 <> Id then
+          return false;
+        end if;
+
+        SelfCall := true;
+      elsif not (Step.Kind in [
+        Op.GetTag, Op.GetField, Op.LoadConst, Op.ConstBits, Op.CopyValue, Op.Share, Op.Compare,
+        Op.Add, Op.Sub, Op.Mul, Op.Neg, Op.MakeVariant
+      ])
+      then
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return SelfCall and Constructs;
+end function;
+
+// Return the recursive builders in Graphs with only ordinary direct callers in Prog.
+// Concurrent excludes worker and indirect entry points. Serial programs compute those
+// exclusions only when a builder exists. Tail jumps use the standard managed ABI.
+public function Analyze(
+  Prog: Program.Module;
+  Graphs: array of Ssa.Graph;
+  Concurrent: array of boolean
+): array of boolean;
+requires Graphs.Length() >= Prog.Routines.Length();
+requires (Concurrent.Length() = 0) or (Concurrent.Length() = Graphs.Length());
+ensures (Flags: array of boolean): (Flags.Length() = 0) or (Flags.Length() = Graphs.Length());
+begin
+  const Count: int64 := Graphs.Length();
+  var Blocked: array of boolean := Concurrent;
+  var Active: Mem.Address := Mem.NullAddress;
+  for I: int64 := 0 to Count - 1 do
+    if (cast I as uint64 = Prog.Entry) or not Builder(Prog, Graphs[I], cast I as uint64) then
+      continue;
+    end if;
+
+    if Blocked.Length() = 0 then
+      Blocked := Workers.Reachable(Prog, Graphs);
+    end if;
+
+    if not Blocked[I] then
+      if Active = Mem.NullAddress then
+        Active := Scratch.NewBool(Count);
+      end if;
+
+      Scratch.SetBool(Active, I, true);
+    end if;
+  end for;
+
+  if Active = Mem.NullAddress then
+    return [];
+  end if;
+
+  for Graph: Ssa.Graph in Graphs do
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if (Step.Kind = Op.Call) and (Step.Aux0 < cast Count as uint64)
+          and Scratch.GetBool(Active, cast Step.Aux0 as int64)
+          and (Graph.Runtime or Graph.Debugging or (Step.Destination < 0)
+          or not Graph.ValueTraced[
+          Step.Destination
+        ] or (Graph.ValueRoles[Step.Destination] <> Op.RoleValue)
+          or ((Body.Operand = Step.Destination) and (TailCalls.ReturningArity(Body) >= 0)))
+        then
+          Scratch.SetBool(Active, cast Step.Aux0 as int64, false);
+        end if;
+      end for;
+    end for;
+  end for;
+
+  const Flags: array of boolean := Scratch.BoolToArray(Active, Count);
+  Scratch.Free(Active);
+  return Flags;
+end function;
+
+end unit;
+

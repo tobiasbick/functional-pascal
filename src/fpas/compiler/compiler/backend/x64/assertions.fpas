@@ -1,0 +1,111 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.Assertions;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+procedure Fields(
+  State: Mem.Address;
+  StringCount: uint64;
+  FieldNames: array of uint64;
+  FieldTypes: array of uint64
+);
+begin
+  Code.Emit32(State, cast FieldTypes.Length() as uint64);
+  for Index: int64 := 0 to FieldTypes.Length() - 1 do
+    const Name: uint64 := FieldNames[Index];
+    if Name < StringCount then
+      Code.Relative(State, Code.TargetString, Name);
+    else
+      Code.Emit32(State, cast 0 as uint64);
+    end if;
+
+    Code.Emit32(State, FieldTypes[Index]);
+  end for;
+end procedure;
+
+procedure Layout(State: Mem.Address; Id: uint64);
+begin
+  const Prog: Program.Module := Code.Program();
+  const Desc: Program.TypeDesc := Types.Desc(Prog, Id);
+  const Kind: uint64 := Desc.Kind;
+  const StringCount: uint64 := cast Prog.Strings.Length() as uint64;
+  Code.Emit32(State, Kind);
+  if (Kind = Types.KindDistinct) or (Kind = Types.KindArray) or (Kind = Types.KindOption) then
+    Code.Emit32(State, Desc.First);
+  elsif (Kind = Types.KindDictionary) or (Kind = Types.KindResult) then
+    Code.Emit32(State, Desc.First);
+    Code.Emit32(State, Desc.Second);
+  elsif Kind = Types.KindRecord then
+    Fields(State, StringCount, Desc.FieldNames, Desc.FieldTypes);
+  elsif Kind = Types.KindEnum then
+    for Variant: Program.VariantDesc in Desc.Variants do
+      Code.Relative(State, Code.TargetString, Variant.Name);
+      Fields(State, StringCount, Variant.FieldNames, Variant.FieldTypes);
+    end for;
+  end if;
+end procedure;
+
+// Load the selector for compound type Id into Register. The linker resolves the layout address.
+public procedure Selector(State: Mem.Address; Register: uint64; Id: uint64);
+begin
+  Code.Put(State, Code.ComparisonDescriptors, Code.Missing);
+  Encoding.Address(
+    State,
+    Register,
+    Code.TargetTypeSelector,
+    (Id - Program.FirstDescriptor) * cast 8 as uint64
+  );
+end procedure;
+
+// Emit position-independent value layouts requested by assertions or structural comparison.
+public function Layouts(State: Mem.Address): boolean;
+begin
+  const Selectors: boolean := Code.Get(State, Code.ComparisonDescriptors) = Code.Missing;
+  if not Selectors and (Code.Get(State, Code.AssertionLayouts) <> Code.Missing) then
+    return true;
+  end if;
+
+  const Prog: Program.Module := Code.Program();
+  const Count: uint64 := cast Prog.Types.Length() as uint64;
+  const Offsets: Mem.Address := Mem.Allocate(Count * cast 8 as uint64 + cast 8 as uint64);
+  if Offsets = Mem.NullAddress then
+    return false;
+  end if;
+
+  Buffer.Align(Code.Output(State), cast 4 as uint64);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    Mem.StoreU64(Offsets, Index * cast 8 as uint64, Code.Here(State));
+    Layout(State, Index + Program.FirstDescriptor);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Code.Put(State, Code.AssertionLayouts, Code.Here(State));
+  Index := cast 0 as uint64;
+  while Index < Count do
+    Code.Relative(State, Code.TargetData, Mem.LoadU64(Offsets, Index * cast 8 as uint64));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Mem.Free(Offsets);
+  if Selectors then
+    Code.Put(State, Code.ComparisonDescriptors, Code.Here(State));
+    Index := cast 0 as uint64;
+    while Index < Count do
+      Code.Relative(State, Code.TargetData, Code.Get(State, Code.AssertionLayouts));
+      Code.Emit32(State, Index + Program.FirstDescriptor);
+      Index := Index + cast 1 as uint64;
+    end while;
+  end if;
+
+  return not Code.HasFailed(State);
+end function;
+
+end unit;
+

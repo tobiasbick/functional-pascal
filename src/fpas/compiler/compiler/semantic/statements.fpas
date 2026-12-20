@@ -1,0 +1,491 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Statements;
+
+uses Compiler.Semantic.Declarations.Annotations as Annotations;
+uses Compiler.Semantic.Declarations.Annotations.Runtime as RuntimeRoutines;
+uses Compiler.Semantic.Declarations.Interfaces as Interfaces;
+uses Compiler.Semantic.Expressions as Expressions;
+uses Compiler.Semantic.Expressions.Patterns as Patterns;
+uses Compiler.Semantic.Interop.Foreign as Foreign;
+uses Compiler.Semantic.Interop.Validation as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Statements.Contracts as Contracts;
+uses Compiler.Semantic.Statements.Iteration as Iteration;
+uses Compiler.Semantic.Statements.Values as Values;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Signatures as Signatures;
+uses Compiler.Semantic.Types.TypeCheck as TypeCheck;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function Value(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Frame: Scopes.Frame;
+  Id: int64;
+  Expected: int64
+): Model.Expression;
+begin
+  return Expressions.Read(
+    var State,
+    var UnitData,
+    Frame,
+    Id,
+    Expected,
+    Scopes.CodeReader(Check := Block)
+  );
+end function;
+
+procedure Condition(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Frame: Scopes.Frame;
+  Id: int64;
+  Message: string
+);
+begin
+  const Bool: int64 := Builtins.Scalar(var State, 'boolean');
+  const Actual: Model.Expression := Value(var State, var UnitData, Frame, Id, Bool);
+  Values.Demand(State, var UnitData, Bool, Actual.TypeId, Id, Message);
+end procedure;
+
+function Bind(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Frame: Scopes.Frame;
+  NodeId: int64
+): int64;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+  Scopes.CheckDistinct(State, var UnitData, Frame, Node.Name, Model.NameRange(Node));
+  const Id: int64 := Scopes.Declare(
+    var State, var UnitData, NodeId, Frame.Owner, Model.SymbolKind.LocalBinding,
+    Node.Tag = Nodes.Kind.VarStmt
+  );
+  const TypeNode: int64 := Signatures.DirectType(UnitData, Node);
+  var Entry: Model.Symbol := Model.SymbolAt(State, Id);
+  Entry.TypeId := Signatures.ResolveType(var State, var UnitData, Frame, TypeNode);
+  Entry.IsOwned := Node.Tag = Nodes.Kind.UsingStmt;
+  Entry.IsBorrowed := Entry.IsOwned;
+  Model.SaveSymbol(var State, Entry);
+  return Id;
+end function;
+
+procedure Initializer(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Frame: Scopes.Frame;
+  Id: int64;
+  Node: Nodes.Node;
+  Message: string
+);
+begin
+  if Node.LastChild < 0 then
+    return;
+  end if;
+  const Child: Nodes.Node := Model.NodeAt(UnitData, Node.LastChild);
+  if Nodes.IsType(Child.Tag) then
+    return;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+  const Before: int64 := UnitData.Problems.Length();
+  const Actual: Model.Expression := Value(
+    var State,
+    var UnitData,
+    Frame,
+    Node.LastChild,
+    Entry.TypeId
+  );
+  if Entry.Kind = Model.SymbolKind.LocalBinding then
+    if UnitData.Problems.Length() = Before then
+      Values.LocalType(var State, var UnitData, Entry, Node, Actual.TypeId, Message);
+    end if;
+  else
+    Values.Demand(State, var UnitData, Entry.TypeId, Actual.TypeId, Node.LastChild, Message);
+  end if;
+end procedure;
+
+procedure ParallelBindings(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  var Frame: Scopes.Frame;
+  Node: Nodes.Node
+);
+begin
+  var Child: int64 := Node.FirstChild;
+  var Bindings: array of int64 := [];
+  const Before: int64 := UnitData.Problems.Length();
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    const View: Scopes.Frame := Frame;
+    const Id: int64 := Bind(var State, var UnitData, View, Child);
+    Frame.Names[Item.Name] := Id;
+    Bindings := Bindings + [Id];
+    Child := Item.NextSibling;
+  end while;
+
+  if UnitData.Problems.Length() <> Before then
+    return;
+  end if;
+
+  for Id: int64 in Bindings do
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+    var Inner: Scopes.Frame := Frame;
+    Inner.Owner := Id;
+    Inner.ParallelInitializer := true;
+    Initializer(var State, var UnitData, Inner, Id, Item, 'Initializer has a different type');
+  end for;
+
+  UnitData.ParallelGroups := UnitData.ParallelGroups + [Bindings];
+end procedure;
+
+procedure Alternatives(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Frame: Scopes.Frame;
+  Node: Nodes.Node
+);
+begin
+  var Child: int64 := Node.FirstChild;
+  var Subject: int64 := Types.Pending;
+  if Node.Tag = Nodes.Kind.CaseStmt then
+    const Selected: Model.Expression := Value(var State, var UnitData, Frame, Child, Types.Pending);
+    Subject := Selected.TypeId;
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end if;
+
+  while Child >= 0 do
+    const Arm: Nodes.Node := Model.NodeAt(UnitData, Child);
+    const Inner: Scopes.Frame := if Node.Tag = Nodes.Kind.CaseStmt then
+      Patterns.ArmScope(var State, var UnitData, Frame, Arm, Subject)
+    else
+      Frame
+    end if;
+    var Preceding: int64 := Arm.FirstChild;
+    while (Preceding >= 0) and (Preceding <> Arm.LastChild) do
+      const Detail: Nodes.Node := Model.NodeAt(UnitData, Preceding);
+      if not Nodes.IsPattern(Detail.Tag) then
+        const Message: string := if Node.Tag = Nodes.Kind.CaseStmt then
+          'Case guard needs a boolean'
+        else
+          'if needs a boolean condition'
+        end if;
+        Condition(var State, var UnitData, Inner, Preceding, Message);
+      end if;
+
+      Preceding := Detail.NextSibling;
+    end while;
+
+    Block(var State, var UnitData, Inner, Arm.LastChild);
+    Child := Arm.NextSibling;
+  end while;
+
+  if Node.Tag = Nodes.Kind.CaseStmt then
+    Patterns.CheckCoverage(var State, var UnitData, Frame, Node, Subject);
+  end if;
+end procedure;
+
+procedure Loop(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Frame: Scopes.Frame;
+  NodeId: int64;
+  Node: Nodes.Node
+);
+begin
+  var Local: Scopes.Frame := Frame;
+  Local.Loops := Local.Loops + 1;
+  if Node.Tag = Nodes.Kind.RepeatStmt then
+    Block(var State, var UnitData, Local, Node.FirstChild);
+    Condition(var State, var UnitData, Frame, Node.LastChild, 'until needs a boolean condition');
+    return;
+  end if;
+
+  if Node.Tag = Nodes.Kind.WhileStmt then
+    Condition(var State, var UnitData, Frame, Node.FirstChild, 'while needs a boolean condition');
+  else
+    const Id: int64 := Bind(var State, var UnitData, Frame, NodeId);
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    Local.Names[Node.Name] := Id;
+    if Node.Modifier <> 'in' then
+      Iteration.CheckCounter(State, var UnitData, Node, Entry.TypeId);
+    end if;
+    var First: int64 := Node.FirstChild;
+    while First <> Node.LastChild do
+      const Item: Nodes.Node := Model.NodeAt(UnitData, First);
+      if not Nodes.IsType(Item.Tag) then
+        if Node.Modifier = 'in' then
+          const Expected: int64 := if Item.Tag = Nodes.Kind.ArrayValue then
+            Model.Intern(
+              var State,
+              Types.TypeInfo(Tag := Types.Kind.ArrayValue, Parts := [Entry.TypeId])
+            )
+          else
+            Types.Pending
+          end if;
+          const Collection: Model.Expression := Value(
+            var State,
+            var UnitData,
+            Frame,
+            First,
+            Expected
+          );
+          Iteration.Check(
+            var State,
+            var UnitData,
+            Frame,
+            Nodes.Span(StartByte := Item.StartByte, EndByte := Item.EndByte),
+            Collection.TypeId,
+            Entry.TypeId
+          );
+        else
+          const Bound: Model.Expression := Value(
+            var State,
+            var UnitData,
+            Frame,
+            First,
+            Entry.TypeId
+          );
+          const Message: string := if Item.NextSibling = Node.LastChild then
+            'The last bound has a different type'
+          else
+            'The first bound has a different type'
+          end if;
+          Values.Demand(State, var UnitData, Entry.TypeId, Bound.TypeId, First, Message);
+        end if;
+      end if;
+
+      First := Item.NextSibling;
+    end while;
+  end if;
+
+  Block(var State, var UnitData, Local, Node.LastChild);
+end procedure;
+
+procedure CheckStatement(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  var Frame: Scopes.Frame;
+  Id: int64
+);
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  const Scope: Scopes.Frame := Frame;
+  if Node.Tag = Nodes.Kind.Block then
+    Block(var State, var UnitData, Scope, Id);
+  elsif Node.Tag in [Nodes.Kind.ConstStmt, Nodes.Kind.VarStmt, Nodes.Kind.UsingStmt] then
+    const Name: int64 := Bind(var State, var UnitData, Scope, Id);
+    Initializer(var State, var UnitData, Scope, Name, Node, 'Initializer has a different type');
+    Frame.Names[Node.Name] := Name;
+  elsif Node.Tag = Nodes.Kind.ParallelStmt then
+    ParallelBindings(var State, var UnitData, var Frame, Node);
+  elsif Node.Tag in [Nodes.Kind.IfStmt, Nodes.Kind.CaseStmt] then
+    Alternatives(var State, var UnitData, Scope, Node);
+  elsif Node.Tag in [Nodes.Kind.ForStmt, Nodes.Kind.WhileStmt, Nodes.Kind.RepeatStmt] then
+    Loop(var State, var UnitData, Scope, Id, Node);
+  elsif Node.Tag = Nodes.Kind.Assign then
+    Values.CheckAssignment(var State, var UnitData, Scope, Node, Scopes.CodeReader(Check := Block));
+  elsif Node.Tag = Nodes.Kind.ReturnStmt then
+    Values.CheckReturn(var State, var UnitData, Scope, Node, Scopes.CodeReader(Check := Block));
+  elsif Node.Tag = Nodes.Kind.PanicStmt then
+    const Text: int64 := Builtins.Scalar(var State, 'string');
+    const Reason: Model.Expression := Value(var State, var UnitData, Scope, Node.FirstChild, Text);
+    Values.Demand(
+      State, var UnitData, Text, Reason.TypeId, Node.FirstChild,
+      'panic needs a string'
+    );
+  elsif Node.Tag in [Nodes.Kind.DiscardStmt, Nodes.Kind.Access] then
+    discard Value(var State, var UnitData, Scope, Node.FirstChild, Types.Pending);
+  elsif Node.Tag in [Nodes.Kind.BreakStmt, Nodes.Kind.ContinueStmt] then
+    if Scope.Loops = 0 then
+      const Range: Nodes.Span := Model.NameRange(Node);
+      const Word: string := if Node.Tag = Nodes.Kind.BreakStmt then
+        'break'
+      else
+        'continue'
+      end if;
+      Model.Problem(var UnitData, Range, Codes.LoopControl, Word + ' needs an enclosing loop');
+    end if;
+  end if;
+end procedure;
+
+procedure CheckContract(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Frame: Scopes.Frame;
+  Id: int64;
+  Node: Nodes.Node
+);
+begin
+  var Scope: Scopes.Frame := Frame;
+  Scope.ContractAt := Model.NodeAt(UnitData, Node.LastChild).StartByte;
+  Contracts.DeclareResult(var State, var UnitData, var Scope, Id, Node);
+  const Message: string := if Node.Tag = Nodes.Kind.Precondition then
+    'requires clause needs a boolean'
+  else
+    'ensures clause needs a boolean'
+  end if;
+  Condition(var State, var UnitData, Scope, Node.LastChild, Message);
+end procedure;
+
+// Check an already registered declaration, including its body and contract when present.
+public procedure Declaration(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Outer: Scopes.Frame;
+  Id: int64
+);
+begin
+  const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+  if Entry.Kind = Model.SymbolKind.LibraryName then
+    Foreign.CheckLibrary(var UnitData, Entry);
+    return;
+  end if;
+
+  if (Entry.Kind = Model.SymbolKind.CImport) or (Node.Modifier = 'external') then
+    discard Annotations.Check(State, var UnitData, Outer, Entry);
+    Interop.Validate(State, var UnitData, Entry);
+    Foreign.Validate(State, var UnitData, Entry, RuntimeRoutines.IsRuntimeImport(State, Id));
+    return;
+  end if;
+  const Bindings: array of int64 := Annotations.Check(State, var UnitData, Outer, Entry);
+  Interop.Validate(State, var UnitData, Entry);
+  for NoteId: int64 in Bindings do
+    Expressions.CheckBinding(
+      var State,
+      var UnitData,
+      Outer,
+      NoteId,
+      Entry,
+      Scopes.CodeReader(Check := Block)
+    );
+  end for;
+  var Frame: Scopes.Frame := Signatures.ScopeFor(State, Outer, Entry);
+  if Entry.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.Method] then
+    const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
+    Frame.Loops := 0;
+    if Shape.Parts.Length() > 0 then
+      Frame.Returned := Shape.Parts[Shape.Parts.Length() - 1];
+    end if;
+  end if;
+
+  if Entry.Kind in [
+    Model.SymbolKind.Constant,
+    Model.SymbolKind.GlobalVar,
+    Model.SymbolKind.RecordField
+  ]
+  then
+    Initializer(
+      var State, var UnitData, Frame, Id, Node,
+      if Entry.Kind = Model.SymbolKind.RecordField then
+        'Field default has a different type'
+      else
+        'Initializer has a different type'
+      end if
+    );
+    return;
+  end if;
+  var Child: int64 := Node.FirstChild;
+  var SawEnsures: boolean := false;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if Item.Tag in [Nodes.Kind.Precondition, Nodes.Kind.Postcondition] then
+      if SawEnsures and (Item.Tag = Nodes.Kind.Precondition) then
+        Model.NodeProblem(
+          var UnitData,
+          Child,
+          'requires clauses must precede ensures clauses'
+        );
+      end if;
+
+      SawEnsures := Item.Tag = Nodes.Kind.Postcondition;
+      CheckContract(var State, var UnitData, Frame, Child, Item);
+    elsif Item.Tag = Nodes.Kind.Block then
+      Block(var State, var UnitData, Frame, Child);
+    elsif Item.Tag in [Nodes.Kind.Field, Nodes.Kind.Method] then
+      const Member: int64 := Model.DeclarationAt(UnitData, Child);
+      if Member >= 0 then
+        Declaration(var State, var UnitData, Frame, Member);
+      end if;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+end procedure;
+
+// Check a lexical block, including its nested routine signatures.
+public procedure Block(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  BlockId: int64
+);
+begin
+  if BlockId < 0 then
+    return;
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, BlockId);
+  var Frame: Scopes.Frame := Scope;
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if Item.Tag in [Nodes.Kind.Routine, Nodes.Kind.Method] then
+      Scopes.CheckName(
+        State,
+        var UnitData,
+        Scope.Owner,
+        Item.Name,
+        Model.NameRange(Item),
+        'routine'
+      );
+      const Id: int64 := Interfaces.Declare(var State, var UnitData, Child, Scope.Owner);
+      Frame.Names[Item.Name] := Id;
+    elsif Item.Tag = Nodes.Kind.CImport then
+      Model.Problem(
+        var UnitData,
+        Model.NameRange(Item),
+        Codes.ExternalRoutine,
+        'Only top-level routines can be external'
+      );
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  Child := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if Item.Tag in [Nodes.Kind.Routine, Nodes.Kind.Method] then
+      const Id: int64 := Model.DeclarationAt(UnitData, Child);
+      if Id >= 0 then
+        Signatures.Resolve(var State, var UnitData, Frame, Id);
+        TypeCheck.ValidateDeclaration(var State, var UnitData, Id);
+      end if;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  Child := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if Item.Tag in [Nodes.Kind.Routine, Nodes.Kind.Method] then
+      const Id: int64 := Model.DeclarationAt(UnitData, Child);
+      if Id >= 0 then
+        Declaration(var State, var UnitData, Frame, Id);
+      end if;
+    else
+      CheckStatement(var State, var UnitData, var Frame, Child);
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+end procedure;
+
+end unit;
+

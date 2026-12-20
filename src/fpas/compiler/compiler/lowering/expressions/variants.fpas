@@ -1,0 +1,247 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Variants;
+
+uses Std.Text.Format as Format;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payloads;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure LoadPayloadConstructor(Tag: int64; IsOption: boolean; Position: int64);
+begin
+  const Layout: int64 := Val.Expected;
+  if ImageTypes.TypePart(Layout, 0) <> ImageWire.KindCallable then
+    Origin.FailAt(Position, 'Payload constructor value needs an expected callable type');
+  end if;
+  const Signature: ImageTypes.CallableSignature := ImageTypes.CallableOf(Layout);
+  if (Signature.ParamTypes.Length() <> 1) or (Signature.ParamModes[0] = ImageWire.ModeVar) then
+    Origin.FailAt(Position, 'Payload constructor expects a single value parameter');
+  end if;
+  const Returned: int64 := Signature.ResultType;
+  var Part: int64 := Tag + 1;
+  if IsOption then
+    if ImageTypes.TypePart(Returned, 0) <> ImageWire.KindOption then
+      Origin.FailAt(Position, 'Some callable needs an option return type');
+    end if;
+
+    Part := 1;
+  elsif ImageTypes.TypePart(Returned, 0) <> ImageWire.KindResult then
+    Origin.FailAt(Position, 'Result constructor callable needs a result return type');
+  end if;
+  const Payload: int64 := ImageTypes.TypePart(Returned, Part);
+  if Signature.ParamTypes[0] <> Payload then
+    Origin.FailAt(Position, 'Payload constructor parameter type does not match its return type');
+  end if;
+
+  if ImageTypes.TypeOwns(Payload) then
+    Origin.FailAt(Position, 'Cannot use a resource payload constructor as a callable value');
+  end if;
+
+  const Key: string := Format.Int64(
+    Layout,
+    Format.Radix.Decimal
+  ) + ':' + Format.Int64(Tag, Format.Radix.Decimal);
+  var Slot: int64 := -1;
+  if Key in ImageRoutines.ConstructorWrappers then
+    Slot := ImageRoutines.ConstructorWrappers[Key];
+  else
+    const SavedFn: ImageRoutines.FunctionBuffer := ImageRoutines.SuspendFunction();
+    Slot := ImageRoutines.ReserveFunction();
+    const ArgumentReg: int64 := ImageRoutines.AddRegister(Payload);
+    const ValueReg: int64 := ImageRoutines.AddRegister(Returned);
+    discard ImageRoutines.Emit(ImageWire.OpMakeVariant, ValueReg, Tag, ArgumentReg, 1);
+    discard ImageRoutines.Emit(ImageWire.OpReturn, ValueReg, 0, 0, 0);
+    ImageRoutines.FinishFunctionAt(Slot, 'payload-constructor'.ToUtf8Bytes(), Layout, 0);
+    ImageRoutines.ResumeFunction(SavedFn);
+    ImageRoutines.ConstructorWrappers[Key] := Slot;
+  end if;
+
+  Payloads.EmitMakeClosure(Slot, Layout, [], []);
+end procedure;
+
+// Compile a result constructor or callable value using the expected result type. IsOk selects
+// the variant and CompileExpression compiles a supplied payload. CallId is -1 for a callable value.
+public procedure MakeResultVariant(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Position: int64;
+  IsOk: boolean
+);
+begin
+  const Tag: int64 := if IsOk then
+    0
+  else
+    1
+  end if;
+  if CallId < 0 then
+    LoadPayloadConstructor(Tag, false, Position);
+    return;
+  end if;
+
+  const Described: int64 := Val.Expected;
+  if ImageTypes.TypePart(Described, 0) <> ImageWire.KindResult then
+    if IsOk then
+      Origin.FailAt(Position, 'Ok needs an expected result type');
+    else
+      Origin.FailAt(Position, 'Error needs an expected result type');
+    end if;
+  end if;
+  const PayloadType: int64 := ImageTypes.TypePart(Described, Tag + 1);
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if ArgNodes.Length() <> 1 then
+    Origin.FailAt(Position, 'Expected one payload argument');
+  end if;
+  const ValueId: int64 := Args.ReadPayloadField(Tree, ArgNodes[0]);
+  Args.Typed(CompileExpression, Tree, ValueId, PayloadType, 'Result payload has a different type');
+  if ImageTypes.TypeOwns(PayloadType) then
+    Ownership.RequireOwnedValue(Val.ResultBorrowed, 'Cannot move a scoped or borrowed resource');
+  end if;
+
+  const Register: int64 := ImageRoutines.AddValueOrOwner(Described);
+  discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Register, Tag, Val.ResultRegister, 1);
+  Val.SetResult(Register, Described);
+end procedure;
+
+// Compile the Some constructor or callable value. Use CompileExpression to produce a supplied
+// payload. CallId is -1 when loading a callable value.
+public procedure MakeSome(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Position: int64
+);
+begin
+  var Described: int64 := Val.Expected;
+  var PayloadType: int64 := 0;
+  if ImageTypes.TypePart(Described, 0) = ImageWire.KindOption then
+    PayloadType := ImageTypes.TypePart(Described, 1);
+  end if;
+
+  if CallId < 0 then
+    LoadPayloadConstructor(1, true, Position);
+    return;
+  end if;
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if ArgNodes.Length() <> 1 then
+    Origin.FailAt(Position, 'Expected one payload argument');
+  end if;
+  const ValueId: int64 := Args.ReadPayloadField(Tree, ArgNodes[0]);
+  Val.Expected := PayloadType;
+  CompileExpression(Tree, ValueId);
+  if PayloadType = 0 then
+    PayloadType := Val.ResultType;
+    Described := ImageTypes.InternType(ImageWire.KindOption, PayloadType, 0);
+  else
+    Val.CoerceSubrange(PayloadType);
+    Val.ExpectType(PayloadType, 'Some payload has a different type');
+  end if;
+
+  if ImageTypes.TypeOwns(PayloadType) then
+    Ownership.RequireOwnedValue(Val.ResultBorrowed, 'Cannot move a scoped or borrowed resource');
+  end if;
+
+  const Register: int64 := ImageRoutines.AddValueOrOwner(Described);
+  discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Register, 1, Val.ResultRegister, 1);
+  Val.SetResult(Register, Described);
+end procedure;
+
+// Construct Tag in enum layout Described, using CompileExpression for payload fields from CallId.
+// CallId is -1 when no argument list follows the variant name.
+public procedure MakeEnumValue(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Position: int64;
+  Described: int64;
+  Tag: int64
+);
+begin
+  const FieldTypes: array of int64 := ImageTypes.EnumFieldTypes(Described, Tag);
+  if FieldTypes.Length() = 0 then
+    if CallId >= 0 then
+      Origin.FailAt(Position, 'A fieldless variant takes no payload');
+    end if;
+    const Register: int64 := ImageRoutines.AddValueOrOwner(Described);
+    discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Register, Tag, 0, 0);
+    Val.SetResult(Register, Described);
+    return;
+  end if;
+
+  const Names: array of string := TypeSymbols.EnumOf(Described).FieldNames[Tag];
+  var Values: array of int64 := array.CreateFilled(Names.Length(), -1);
+  if CallId < 0 then
+    Origin.FailAt(Position, 'Missing payload fields');
+  end if;
+  var Count: int64 := 0;
+  var Next: int64 := 0;
+  const Mark: int64 := Ownership.CleanupCount();
+  for ArgId: int64 in Args.ArgumentNodes(Tree, CallId) do
+    const Unwrapped: Args.LabeledArg := Args.UnwrapLabel(Tree, ArgId);
+    const ArgPos: int64 := Unwrapped.Start;
+    const Field: int64 := Args.FindSlot(Unwrapped.Label, Names, 0, Next, ArgPos);
+    if Values[Field] <> -1 then
+      Origin.FailAt(ArgPos, 'Duplicate payload field ' + Names[Field]);
+    end if;
+
+    Args.Typed(
+      CompileExpression,
+      Tree,
+      Unwrapped.ValueId,
+      FieldTypes[Field],
+      'Payload field has a different type'
+    );
+    Values[Field] := Payloads.CaptureElement(FieldTypes[Field]);
+    while (Next < Values.Length()) and (Values[Next] >= 0) do
+      Next := Next + 1;
+    end while;
+
+    Count := Count + 1;
+  end for;
+
+  if Count <> Names.Length() then
+    Origin.FailAt(Syntax.Read(Tree, CallId).EndByte, 'Missing payload fields');
+  end if;
+
+  EmitEnumVariant(Described, Tag, Values, FieldTypes);
+  Ownership.TransferToAggregate(Mark);
+end procedure;
+
+// Compile None with the expected option layout and publish the empty result.
+public procedure MakeNone(Position: int64);
+begin
+  const Described: int64 := Val.Expected;
+  if ImageTypes.TypePart(Described, 0) <> ImageWire.KindOption then
+    Origin.FailAt(Position, 'None needs an expected option type');
+  end if;
+  const Register: int64 := ImageRoutines.AddValueOrOwner(Described);
+  discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Register, 0, 0, 0);
+  Val.SetResult(Register, Described);
+end procedure;
+
+// Construct Tag in layout Described using Values and FieldTypes in declaration order, then
+// publish the variant register.
+public procedure EmitEnumVariant(
+  Described: int64;
+  Tag: int64;
+  Values: array of int64;
+  FieldTypes: array of int64
+);
+begin
+  const Base: int64 := Compound.MakeWindow(Values, FieldTypes);
+  const Register: int64 := ImageRoutines.AddValueOrOwner(Described);
+  discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Register, Tag, Base, Values.Length());
+  Val.SetResult(Register, Described);
+end procedure;
+
+end unit;
+

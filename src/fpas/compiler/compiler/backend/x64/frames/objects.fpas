@@ -1,0 +1,410 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#frame-allocation)
+
+unit Compiler.Backend.X64.Frames.Objects;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Frames.Returns as Returns;
+uses Compiler.Ssa.Allocation.StackMaps as StackMaps;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Escape as Escape;
+uses Compiler.Ssa.Passes.TailCalls as TailCalls;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Layout as NativeLayout;
+uses Runtime.Memory as Mem;
+
+function CanAllocate(Graph: Ssa.Graph; Prog: Program.Module; Step: Ssa.Instruction): boolean;
+begin
+  if (Step.Kind <> Op.MakeAggregate) and (Step.Kind <> Op.MakeVariant)
+    and (Step.Kind <> Op.MakeClosure)
+  then
+    return false;
+  end if;
+  const Id: int64 := Step.Destination;
+  if (Id < 0) or not Graph.ValueTraced[Id] or (Graph.ValueRoles[Id] <> Op.RoleValue)
+    or (Step.Inputs.Length() > 64)
+  then
+    return false;
+  end if;
+
+  for Input: int64 in Step.Inputs do
+    if Graph.ValueRoles[Input] <> Op.RoleValue then
+      return false;
+    end if;
+  end for;
+
+  const TypeId: uint64 := Graph.ValueTypes[Id];
+  const Kind: uint64 := Types.Kind(Prog, TypeId);
+  if (Step.Kind = Op.MakeAggregate) and (Kind = Types.KindArray) then
+    // Keep the shared empty array. Bound both the frame and the inline stores.
+    return (Step.Inputs.Length() > 0) and (Step.Inputs.Length() <= 16);
+  end if;
+
+  return (Step.Kind = Op.MakeClosure) or ((Step.Kind = Op.MakeAggregate)
+    and (Kind = Types.KindRecord) and (Types.ReleaseIndex(Prog, TypeId) = cast 0 as uint64))
+    or ((Step.Kind = Op.MakeVariant) and ((Kind <> Types.KindEnum)
+    or (Types.Desc(Prog, TypeId).First <> cast 0 as uint64)));
+end function;
+
+// With no buffer, only report whether a tail transfer can force a heap object.
+function MarkTailInputs(Graph: Ssa.Graph; Flags: Mem.Address): boolean;
+begin
+  if TailCalls.HasFrameObligations(Graph) then
+    return false;
+  end if;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    if TailCalls.ReturningArity(Body) >= 0 then
+      const Step: Ssa.Instruction := Body.Operations[Body.Operations.Length() - 1];
+      for Id: int64 in Step.Inputs do
+        if (Id >= 0) and Graph.ValueTraced[Id] then
+          if Flags = Mem.NullAddress then
+            return true;
+          end if;
+
+          Scratch.SetBool(Flags, Id, true);
+        end if;
+      end for;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return whether Graph can keep its local containers in the frame during summary
+// analysis. Loop liveness and precise tail inputs are available only at allocation.
+public function CanNest(Graph: Ssa.Graph): boolean;
+begin
+  var Found: boolean := false;
+  const Prog: Program.Module := Code.Program();
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    for Edge: Ssa.Edge in Body.Edges do
+      if Edge.Target <= B then
+        return false;
+      end if;
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind in [Op.MakeAggregate, Op.MakeVariant] then
+        if not CanAllocate(Graph, Prog, Step) then
+          return false;
+        end if;
+
+        Found := true;
+      end if;
+    end for;
+  end for;
+
+  return Found and not MarkTailInputs(Graph, Mem.NullAddress);
+end function;
+
+// Place values describe a writable path and cannot be stored in user data.
+// A forwarded path includes the caller's prefix before any local selectors.
+procedure ReservePaths(
+  Graph: Ssa.Graph;
+  Prefixes: array of int64;
+  var Objects: Mem.Address;
+  var Next: int64
+);
+begin
+  if (Prefixes.Length() = 0) and not (Op.RolePlace in Graph.ValueRoles) then
+    return;
+  end if;
+  const Values: int64 := Graph.ValueTypes.Length();
+  const Depth: Mem.Address := Scratch.NewIdx(Values);
+  var Cursor: int64 := 0;
+  for P: int64 := 0 to Prefixes.Length() - 1 do
+    if Graph.EntrySlots[P] < 0 then
+      if Graph.EntryRoles[P] = Op.RoleBorrow then
+        Scratch.SetIdx(Depth, Graph.Blocks[0].Parameters[Cursor], Prefixes[P]);
+      end if;
+
+      Cursor := Cursor + 1;
+    end if;
+  end for;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      const Id: int64 := Step.Destination;
+      if Id < 0 then
+        continue;
+      end if;
+      var Fields: int64 := 0;
+      case Step.Kind of
+        when Op.LocalPlace, Op.GlobalPlace:
+          Fields := 1;
+          Scratch.SetIdx(Depth, Id, 0);
+        when Op.FieldPlace, Op.IndexPlace:
+          Fields := 2;
+          const Parent: int64 := Scratch.GetIdx(Depth, Step.Inputs[0]);
+          if Parent >= 0 then
+            Scratch.SetIdx(Depth, Id, Parent + 1);
+          end if;
+        when Op.Borrow:
+          const Count: int64 := Scratch.GetIdx(Depth, Step.Inputs[0]);
+          if (Step.Aux0 <> cast 2 as uint64) and (Count >= 0) then
+            Fields := cast NativeLayout.BorrowSlots as int64 + Count;
+          end if;
+        else
+          null;
+      end case;
+
+      if Fields > 0 then
+        if Objects = Mem.NullAddress then
+          Objects := Scratch.NewIdx(Values);
+        end if;
+
+        Scratch.SetIdx(Objects, Id, Next);
+        Next := Next + cast NativeLayout.ObjectFields as int64 div 8 + Fields;
+      end if;
+    end for;
+  end for;
+
+  Scratch.Free(Depth);
+end procedure;
+
+// Reserve slots starting at Next for the frame objects of Graph.
+// Summaries describes the escaping arguments of direct calls.
+// Prefixes gives the maximum selector count per entry slot, or -1 for an unknown path.
+// Shapes supplies caller storage layouts for eligible direct calls.
+// LiveOut and LiveOutWords prevent static frame slots from overlapping loop-carried aliases.
+// HeapResults receives a scratch bitmap for calls that can also return heap objects.
+// The caller frees the bitmap after constructing the stack maps. Next advances past all objects.
+// Return header slots by value ID.
+public function Slots(
+  Graph: Ssa.Graph;
+  Summaries: array of array of boolean;
+  Prefixes: array of int64;
+  Shapes: array of Returns.Shape;
+  LiveOut: array of uint64;
+  LiveOutWords: int64;
+  var HeapResults: Mem.Address;
+  var Next: int64
+): array of int64;
+begin
+  if Graph.Runtime or Graph.Debugging or (Summaries.Length() = 0) then
+    return [];
+  end if;
+
+  const Prog: Program.Module := Code.Program();
+  const Values: int64 := Graph.ValueTypes.Length();
+  var Escaped: Mem.Address := Mem.NullAddress;
+  var Data: Escape.Plan := Escape.Plan();
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      const Call: boolean := Returns.Candidate(Step, Shapes);
+      if not Call and not (Step.Kind in [Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure]) then
+        continue;
+      end if;
+
+      if Escaped = Mem.NullAddress then
+        Escaped := Scratch.NewBool(Values + Graph.Slots.Length());
+        Data := Escape.Analyze(Prog, Graph, true);
+        discard MarkTailInputs(Graph, Escaped);
+      end if;
+
+      // A heap object must never contain a reference into a frame.
+      if (Step.Destination >= 0) and ((not Call and not CanAllocate(Graph, Prog, Step))
+        or Escape.OverlapsSelf(Graph, Data, B, I, Step.Destination, LiveOut, LiveOutWords))
+      then
+        Scratch.SetBool(Escaped, Step.Destination, true);
+      end if;
+    end for;
+  end for;
+
+  if Escaped <> Mem.NullAddress then
+    Escape.MarkValues(Graph, Data, Summaries, Escaped);
+  end if;
+  var Objects: Mem.Address := Mem.NullAddress;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      const Call: boolean := Returns.Candidate(Step, Shapes);
+      if (Call or (Step.Kind in [Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure]))
+        and (Step.Destination >= 0) and not Scratch.GetBool(Escaped, Step.Destination)
+      then
+        if Objects = Mem.NullAddress then
+          Objects := Scratch.NewIdx(Values);
+        end if;
+
+        Scratch.SetIdx(Objects, Step.Destination, Next);
+        if Call then
+          const Shape: Returns.Shape := Shapes[cast Step.Aux0 as int64];
+          if Shape.MayReturnHeap then
+            if HeapResults = Mem.NullAddress then
+              HeapResults := Scratch.NewBool(Values);
+            end if;
+
+            Scratch.SetBool(HeapResults, Step.Destination, true);
+          end if;
+
+          Next := Next + Returns.Words(Shape);
+        elsif (Step.Kind = Op.MakeAggregate) and (Types.Kind(
+          Prog,
+          Graph.ValueTypes[Step.Destination]
+        ) = Types.KindArray)
+        then
+          const Element: uint64 := Types.Desc(Prog, Graph.ValueTypes[Step.Destination]).First;
+          const Width: int64 := cast Types.ElementWidth(Types.Storage(Prog, Element)) as int64;
+          Next := Next + cast NativeLayout.ObjectFields as int64 div 8 + (Step.Inputs.Length() *
+            Width + 7) div 8;
+        else
+          Next := Next + cast NativeLayout.ObjectFields as int64 div 8 + Step.Inputs.Length();
+        end if;
+      end if;
+    end for;
+  end for;
+
+  Scratch.Free(Escaped);
+  ReservePaths(Graph, Prefixes, var Objects, var Next);
+  if Objects = Mem.NullAddress then
+    return [];
+  end if;
+
+  const Buffer: Mem.Address := Objects;
+  const Result: array of int64 := array.Generate(
+    Values, function(Id: int64): int64 begin
+      return Scratch.GetIdx(Buffer, Id);
+    end function
+  );
+  Scratch.Free(Objects);
+  return Result;
+end function;
+
+// Return whether a traced Value needs a root for its address. Objects maps frame slots.
+// HeapResults marks calls that can return a heap address even with a reserved frame slot.
+public function NeedsRoot(Objects: array of int64; HeapResults: Mem.Address; Value: int64): boolean;
+begin
+  return (Objects.Length() = 0) or (Objects[Value] < 0)
+    or ((HeapResults <> Mem.NullAddress) and Scratch.GetBool(HeapResults, Value));
+end function;
+
+// A copy, merge, store or enclosing object can outlive the original SSA ID.
+// Keep those payloads pinned even when the original ID is dead at a call.
+function Aliased(Graph: Ssa.Graph): Mem.Address;
+begin
+  const Flags: Mem.Address := Scratch.NewBool(Graph.ValueTypes.Length());
+  for Body: Ssa.Block in Graph.Blocks do
+    for Edge: Ssa.Edge in Body.Edges do
+      for Id: int64 in Edge.Arguments do
+        Scratch.SetBool(Flags, Id, true);
+      end for;
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind in [
+        Op.CopyValue,
+        Op.SlotStore,
+        Op.MakeAggregate,
+        Op.MakeVariant,
+        Op.MakeClosure
+      ]
+      then
+        for Id: int64 in Step.Inputs do
+          Scratch.SetBool(Flags, Id, true);
+        end for;
+      end if;
+    end for;
+  end for;
+
+  return Flags;
+end function;
+
+// Mark headers and permanent roots in Bitmap using the frame offsets in Objects.
+// For a mapped Graph, return the payload roots controlled by a single live SSA ID.
+// Shapes supplies the payload masks of objects returned into this frame.
+// HeapResults identifies nested results that can refer to heap storage.
+public function MarkBitmap(
+  Graph: Ssa.Graph;
+  Objects: array of int64;
+  HeapResults: Mem.Address;
+  Bitmap: Mem.Address;
+  Mapped: boolean;
+  Shapes: array of Returns.Shape
+): array of StackMaps.FieldRoot;
+begin
+  if Objects.Length() = 0 then
+    return [];
+  end if;
+
+  const Pinned: Mem.Address := Aliased(Graph);
+  var Fields: ArrayList.Buffer of StackMaps.FieldRoot := ArrayList.Empty();
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Destination >= 0) and (Objects[Step.Destination] >= 0) then
+        const Header: int64 := Objects[Step.Destination];
+        Mem.StoreU8(Bitmap, cast Header as uint64, cast NativeLayout.FrameObjectStart as uint8);
+        const First: int64 := Header + cast NativeLayout.ObjectFields as int64 div 8;
+        if Step.Kind = Op.Borrow then
+          continue;
+        end if;
+
+        if Step.Kind = Op.Call then
+          const Shape: Returns.Shape := Shapes[cast Step.Aux0 as int64];
+          if Shape.Split then
+            Mem.StoreU8(
+              Bitmap,
+              cast (First + Shape.Width) as uint64,
+              cast NativeLayout.FrameObjectStart as uint8
+            );
+          end if;
+
+          for Index: int64 := 0 to Shape.Width - 1 do
+            if (Shape.References and (cast 1 as uint64 shl cast Index as uint64)) <>
+              cast 0 as uint64
+            then
+              if Mapped and not Scratch.GetBool(Pinned, Step.Destination) then
+                ArrayList.Append(
+                  var Fields,
+                  StackMaps.FieldRoot(Value := Step.Destination, Slot := First + Index)
+                );
+              else
+                Scratch.SetBool(Bitmap, First + Index, true);
+              end if;
+            end if;
+          end for;
+
+          continue;
+        end if;
+
+        const Direct: boolean := Mapped and (Step.Kind in [
+          Op.MakeAggregate,
+          Op.MakeVariant,
+          Op.MakeClosure
+        ])
+          and not Scratch.GetBool(Pinned, Step.Destination);
+        for Index: int64 := 0 to Step.Inputs.Length() - 1 do
+          const Input: int64 := Step.Inputs[Index];
+          // Only a guaranteed frame object can rely on its own pinned fields.
+          if Graph.ValueTraced[Input] and (not Mapped or NeedsRoot(
+            Objects,
+            HeapResults,
+            Input
+          ))
+          then
+            if Direct then
+              ArrayList.Append(
+                var Fields,
+                StackMaps.FieldRoot(Value := Step.Destination, Slot := First + Index)
+              );
+            else
+              Scratch.SetBool(Bitmap, First + Index, true);
+            end if;
+          end if;
+        end for;
+      end if;
+    end for;
+  end for;
+
+  Scratch.Free(Pinned);
+  return ArrayList.Finish(Fields);
+end function;
+
+end unit;
+

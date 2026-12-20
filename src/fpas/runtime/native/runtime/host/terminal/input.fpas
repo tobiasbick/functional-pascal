@@ -1,0 +1,194 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-terminal-sessions)
+
+unit Native.Runtime.Host.Terminal.Input;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Terminal.Control as Control;
+uses Native.Runtime.Host.Terminal.Events as Event;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Encode the consumed byte count in the low eight bits. Remaining bits hold a key or text event.
+@Rt.Routine
+function Utf8(Data: Mem.Address; Length: uint64; Modifiers: uint64; Expire: boolean): uint64;
+begin
+  const First: uint64 := cast Mem.LoadU8(Data, cast 0 as uint64) as uint64;
+  var Code: uint64 := First;
+  var Count: uint64 := cast 1 as uint64;
+  if First >= cast 194 as uint64 and First <= cast 244 as uint64 then
+    Count := if First <= cast 223 as uint64 then
+      cast 2 as uint64
+    elsif First <= cast 239 as uint64 then
+      cast 3 as uint64
+    else
+      cast 4 as uint64
+    end if;
+    Code := Code and (cast 127 as uint64 shr Count);
+    var Index: uint64 := cast 1 as uint64;
+    while Index < Length and Index < Count do
+      const ByteValue: uint64 := cast Mem.LoadU8(Data, Index) as uint64;
+      if (ByteValue and cast 192 as uint64) <> cast 128 as uint64 then
+        return cast 1 as uint64 or (Event.Scalar(
+          cast $fffd as uint64,
+          Modifiers
+        ) shl cast 8 as uint64);
+      end if;
+
+      Code := (Code shl cast 6 as uint64) or (ByteValue and cast 63 as uint64);
+      Index := Index + cast 1 as uint64;
+    end while;
+
+    if Length < Count then
+      if not Expire then
+        return cast 0 as uint64;
+      end if;
+
+      Count := Length;
+      Code := cast $fffd as uint64;
+    elsif (Count = cast 3 as uint64 and Code < cast $800 as uint64) or (Count = cast 4 as uint64
+      and Code < cast $10000 as uint64)
+      or (Code >= cast $d800 as uint64 and Code <= cast $dfff as uint64) or Code >
+      cast $10ffff as uint64
+    then
+      Code := cast $fffd as uint64;
+    end if;
+  elsif First >= cast 128 as uint64 then
+    Code := cast $fffd as uint64;
+  end if;
+
+  return Count or (Event.Scalar(Code, Modifiers) shl cast 8 as uint64);
+end function;
+
+@Rt.Routine
+function Next(Data: Mem.Address; Length: uint64; Consumed: Mem.Address; Expire: boolean): uint64;
+begin
+  if Mem.LoadU8(Data, cast 0 as uint64) <> cast 27 as uint8 then
+    const Decoded: uint64 := Utf8(Data, Length, cast 0 as uint64, Expire);
+    Mem.StoreU64(Consumed, cast 0 as uint64, Decoded and cast 255 as uint64);
+    return Decoded shr cast 8 as uint64;
+  end if;
+
+  if Length = cast 1 as uint64 and not Expire then
+    return cast 0 as uint64;
+  end if;
+
+  if Length = cast 1 as uint64 or Mem.LoadU8(Data, cast 1 as uint64) = cast 27 as uint8 then
+    Mem.StoreU64(Consumed, cast 0 as uint64, cast 1 as uint64);
+    return Event.Scalar(cast 27 as uint64, cast 0 as uint64);
+  end if;
+  const NextByte: uint8 := Mem.LoadU8(Data, cast 1 as uint64);
+  if NextByte = cast 91 as uint8 or NextByte = cast 79 as uint8 then
+    var Index: uint64 := cast 2 as uint64;
+    while Index < Length do
+      const ByteValue: uint64 := cast Mem.LoadU8(Data, Index) as uint64;
+      if ByteValue >= cast 64 as uint64 and ByteValue <= cast 126 as uint64 then
+        Mem.StoreU64(Consumed, cast 0 as uint64, Index + cast 1 as uint64);
+        return Control.Decode(
+          Addressing.At(Data, cast 2 as uint64),
+          Index - cast 2 as uint64,
+          ByteValue
+        );
+      end if;
+
+      if ByteValue < cast 32 as uint64 or ByteValue > cast 63 as uint64 then
+        Mem.StoreU64(Consumed, cast 0 as uint64, Index);
+        return cast 0 as uint64;
+      end if;
+
+      Index := Index + cast 1 as uint64;
+    end while;
+
+    if Expire then
+      Mem.StoreU64(Consumed, cast 0 as uint64, Length);
+    end if;
+
+    return cast 0 as uint64;
+  end if;
+  const Decoded: uint64 := Utf8(
+    Addressing.At(Data, cast 1 as uint64),
+    Length - cast 1 as uint64,
+    Layout.ConsoleEventAltKey,
+    Expire
+  );
+  if Decoded <> cast 0 as uint64 then
+    Mem.StoreU64(Consumed, cast 0 as uint64, (Decoded and cast 255 as uint64) + cast 1 as uint64);
+  end if;
+
+  return Decoded shr cast 8 as uint64;
+end function;
+
+// Consume one complete event. Resolve unfinished UTF-8 and escape sequences after their deadline.
+@Rt.Routine
+public function Take(State: Mem.Address; Now: uint64; Eof: boolean; Scratch: Mem.Address): uint64;
+begin
+  const Expire: boolean := Eof or Now >= Mem.LoadU64(State, Layout.ConsoleInputExpiryOffset);
+  var Count: uint64 := Mem.LoadU64(State, Layout.ConsoleInputCountOffset);
+  while Count <> cast 0 as uint64 do
+    Mem.StoreU64(Scratch, cast 0 as uint64, cast 0 as uint64);
+    const Ready: uint64 := Next(State, Count, Scratch, Expire);
+    const Used: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64);
+    if Used = cast 0 as uint64 then
+      return cast 0 as uint64;
+    end if;
+
+    Count := Count - Used;
+    Mem.Copy(State, Addressing.At(State, Used), Count);
+    Mem.StoreU64(State, Layout.ConsoleInputCountOffset, Count);
+    if Ready <> cast 0 as uint64 then
+      return Ready;
+    end if;
+  end while;
+
+  return cast 0 as uint64;
+end function;
+
+// Append an input byte and give any unfinished sequence fifty milliseconds to complete.
+@Rt.Routine
+public function Feed(
+  State: Mem.Address;
+  ByteValue: uint8;
+  Now: uint64;
+  Scratch: Mem.Address
+): uint64;
+begin
+  const Used: uint64 := Mem.LoadU64(State, Layout.ConsoleInputCountOffset);
+  const Offset: uint64 := if Used < Layout.ConsoleInputCountOffset then
+    Used
+  else
+    cast 0 as uint64
+  end if;
+  Mem.StoreU8(State, Offset, ByteValue);
+  Mem.StoreU64(State, Layout.ConsoleInputCountOffset, Offset + cast 1 as uint64);
+  Mem.StoreU64(State, Layout.ConsoleInputExpiryOffset, Event.Deadline(Now, cast 50 as uint64));
+  return Take(State, Now, false, Scratch);
+end function;
+
+// Poll for at most a hundred milliseconds so viewport changes can be observed while waiting.
+@Rt.Routine
+public function Delay(State: Mem.Address; Now: uint64; Deadline: uint64): uint64;
+begin
+  const Expiry: uint64 := Mem.LoadU64(State, Layout.ConsoleInputExpiryOffset);
+  const WaitEnd: uint64 := if Mem.LoadU64(
+    State,
+    Layout.ConsoleInputCountOffset
+  ) <> cast 0 as uint64 and Expiry < Deadline
+  then
+    Expiry
+  else
+    Deadline
+  end if;
+  const Remaining: uint64 := if WaitEnd > Now then
+    WaitEnd - Now
+  else
+    cast 0 as uint64
+  end if;
+  return if Remaining > cast 100 as uint64 then
+    cast 100 as uint64
+  else
+    Remaining
+  end if;
+end function;
+
+end unit;
+

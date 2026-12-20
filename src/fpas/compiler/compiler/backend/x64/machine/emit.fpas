@@ -1,0 +1,322 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.X64.Machine.Emit;
+
+uses Std.Text.Format as Format;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames as Frames;
+uses Compiler.Backend.X64.Frames.Entry as SsaEntry;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Frames.TailCalls as TailCalls;
+uses Compiler.Backend.X64.Machine.Arc as Arc;
+uses Compiler.Backend.X64.Machine.Arithmetic as Arithmetic;
+uses Compiler.Backend.X64.Machine.Floats as Floats;
+uses Compiler.Backend.X64.Machine.Managed as Managed;
+uses Compiler.Backend.X64.Machine.Objects as Objects;
+uses Compiler.Backend.X64.Machine.RuntimeOps as RuntimeOps;
+uses Compiler.Backend.X64.Machine.Transfers as Transfers;
+uses Compiler.Backend.X64.Machine.Updates as Updates;
+uses Compiler.Backend.X64.PcTable as PcTable;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime.Memory as Mem;
+
+function Dispatch(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  Step: Machine.Instruction;
+  B: int64;
+  I: int64
+): boolean;
+begin
+  case Step.Form of
+    when Machine.Form.Immediate, Machine.Form.Constant, Machine.Form.Move, Machine.Form.BooleanNot, Machine.Form.InMask, Machine.Form.WordArithmetic, Machine.Form.WordBits, Machine.Form.FloatArithmetic, Machine.Form.SingleFloat, Machine.Form.WordCompare, Machine.Form.FloatCompare, Machine.Form.BoxedCompare, Machine.Form.ManagedCompare, Machine.Form.MoveConvert, Machine.Form.WordConvert, Machine.Form.IntToFloat, Machine.Form.FloatToInt, Machine.Form.NumberConvert, Machine.Form.NumberArithmetic:
+      return Arithmetic.Emit(F, Graph, Step);
+    when Machine.Form.BranchCompare:
+      // The branch at the end of the block emits the comparison.
+      return true;
+    when Machine.Form.DirectCall, Machine.Form.TailCall, Machine.Form.IndirectCall, Machine.Form.ForeignCall, Machine.Form.HostCall, Machine.Form.ManagedOperation:
+      return Managed.Emit(F, Graph, Step, B, I);
+    when Machine.Form.UpdateOperation:
+      return Updates.Emit(F, Graph, Step);
+    when Machine.Form.RuntimeOperation:
+      return RuntimeOps.Emit(F, Graph, Step);
+    when Machine.Form.InlineObject, Machine.Form.Unsupported:
+      return false;
+  end case;
+end function;
+
+function ExceedsPackedFields(
+  State: Mem.Address;
+  Graph: Machine.Routine;
+  Step: Machine.Instruction
+): boolean;
+begin
+  const Owned: boolean := Step.Kind = Op.MakeOwnedObject;
+  const Count: uint64 := if Owned then
+    Step.Bits shr cast 32 as uint64
+  else
+    cast Step.Inputs.Length() as uint64
+  end if;
+  if Count <= Managed.PackedFields then
+    return false;
+  end if;
+
+  const Kind: uint64 := if Owned then
+    Step.Aux0
+  else
+    Step.Kind
+  end if;
+  return (Kind in [Op.MakeVariant, Op.MakeClosure]) or ((Kind = Op.MakeAggregate)
+    and (Types.Kind(Code.Program(), Graph.RegisterTypes[Step.Destination]) = Types.KindRecord));
+end function;
+
+// Encode a selected machine routine using its allocated virtual register locations.
+public function Routine(Plan: Frame.Layout; Graph: Machine.Routine): string;
+requires (Plan.State <> Mem.NullAddress) and (Graph.Blocks.Length() > 0);
+begin
+  var F: Frame.Layout := Plan;
+  const State: Mem.Address := F.State;
+  const MetadataRoutine: uint64 := F.MetadataRoutine;
+  if cast -F.Base as uint64 + F.ScratchBytes + Encoding.FrameReserve + cast 15 as uint64 >
+    cast 2147483647 as uint64
+  then
+    return 'SSA frame exceeds the x64 displacement range';
+  end if;
+
+  const HasTraces: boolean := Code.Program().Routines[
+    cast MetadataRoutine as int64
+  ].Traces.Length() > 0;
+  const UsePcTable: boolean := not Graph.Runtime and not Graph.Debugging and HasTraces;
+  var Jumps: array of Transfers.Jump := [];
+  const Metadata: uint64 := SsaEntry.Enter(var F, Graph, not UsePcTable and HasTraces, var Jumps);
+  if UsePcTable then
+    PcTable.Start(
+      State,
+      Metadata,
+      Code.Slot(State, Code.FunctionOffsets, F.Routine),
+      MetadataRoutine
+    );
+  end if;
+
+  const Trace: boolean := not Graph.Runtime and not UsePcTable and HasTraces;
+  var Labels: array of uint64 := [];
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Body: Machine.Block := Graph.Blocks[B];
+    const NextBlock: int64 := if B + 1 < Graph.Blocks.Length() then
+      B + 1
+    else
+      -1
+    end if;
+    Labels := Labels + [Code.Here(State)];
+    if F.Direct.Length() > 0 then
+      Arc.Ends(F, F.Ownership.Blocks[B].Unused);
+    end if;
+    var LastPc: int64 := -1;
+    // The scalar frame starts with the empty map and cannot change it.
+    var Stored: int64 := if F.ScalarRecursive then
+      0
+    else
+      -1
+    end if;
+    var Paired: boolean := false;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      if Paired then
+        Paired := false;
+        continue;
+      end if;
+      const Step: Machine.Instruction := Body.Operations[I];
+      if UsePcTable and (Step.Pc >= 0) then
+        PcTable.Mark(State, Step.Pc);
+      end if;
+
+      if F.Mapped and (I < F.Points.Operations[B].Length())
+        and (F.Points.Operations[B][I] >= 0) and (F.Points.Operations[B][I] <> Stored)
+      then
+        Stored := F.Points.Operations[B][I];
+        SsaEntry.Safepoint(State, Stored);
+      end if;
+
+      if (Step.Form = Machine.Form.FloatArithmetic) and not Graph.Debugging
+        and (I + 1 < Body.Operations.Length())
+        and (not F.Mapped or (I + 1 >= F.Points.Operations[B].Length())
+        or (F.Points.Operations[B][I + 1] < 0) or (F.Points.Operations[B][I + 1] = Stored))
+        and Floats.Pair(F, Step, Body.Operations[I + 1])
+      then
+        Paired := true;
+        continue;
+      end if;
+
+      Arc.Before(F, Graph, Step, B, I);
+      if Step.Form = Machine.Form.InlineObject then
+        if not Objects.Emit(F, Graph, Step, Trace) then
+          PcTable.Abort(State);
+          return 'inline object read emission failed';
+        end if;
+
+        Arc.Finish(F, Graph, Step, B, I);
+        continue;
+      end if;
+
+      if Trace and (Step.Pc >= 0) and (Graph.Debugging or ((Step.Pc <> LastPc)
+        and Step.TraceSite))
+      then
+        Frames.Trace(State, cast Step.Pc as uint64);
+        LastPc := Step.Pc;
+      end if;
+
+      if Step.Form = Machine.Form.TailCall then
+        const Indirect: boolean := Step.Kind = Op.CallValue;
+        const Target: uint64 := if Indirect then
+          cast 0 as uint64
+        else
+          Stubs.SelectedRoutine(State, Step.Aux0)
+        end if;
+        TailCalls.Emit(F, Step.Inputs, Target, Indirect, B);
+      end if;
+
+      if (F.Objects.Length() <> 0) and (Step.Destination >= 0)
+        and (F.Objects[Step.Destination] >= 0)
+        and (Step.Kind in [Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure])
+      then
+        Objects.EmitFrameObject(F, Graph, Step, F.Objects[Step.Destination]);
+        Arc.Finish(F, Graph, Step, B, I);
+        continue;
+      end if;
+
+      var Done: uint64 := 0;
+      if (F.ResultSlot >= 0) and (Body.EndKind = Machine.Transfer.ReturnValue)
+        and (I = Body.Operations.Length() - 1) and (Step.Destination = Body.Operand)
+        and (Step.Kind in [Op.MakeAggregate, Op.MakeVariant])
+      then
+        // The ordinary entry cleared the optional result address.
+        Encoding.FrameOp(
+          State,
+          cast $8b as uint64,
+          Encoding.Rax,
+          Frame.FrameOffset(F, F.ResultSlot)
+        );
+        Code.EmitBytes(State, [$48, $85, $c0, $0f, $84]);
+        const Heap: uint64 := Code.Here(State);
+        Code.Emit32(State, cast 0 as uint64);
+        Objects.EmitFrameObject(F, Graph, Step, -1);
+        Code.Emit(State, cast $e9 as uint64);
+        Done := Code.Here(State);
+        Code.Emit32(State, cast 0 as uint64);
+        if not Code.HasFailed(State) then
+          Buffer.Put32(Code.Output(State), Heap, Code.Here(State) - Heap - cast 4 as uint64);
+        end if;
+      end if;
+
+      if not Dispatch(F, Graph, Step, B, I) then
+        PcTable.Abort(State);
+        if ExceedsPackedFields(State, Graph, Step) then
+          return 'native object construction supports at most 64 record or variant fields or closure captures';
+        elsif Step.Kind = Op.RuntimeService then
+          return 'runtime services require the bundled runtime image';
+        elsif Step.Kind = Op.RuntimeImage then
+          return 'runtime image addresses require the bundled runtime image';
+        elsif (Step.Kind = Op.GlobalGet) or (Step.Kind = Op.GlobalSet)
+          or (Step.Kind = Op.GlobalPlace)
+        then
+          return 'internal compiler error: reachable global binding has no slot';
+        end if;
+
+        return 'unsupported operation ' + Format.Int64(
+          cast Step.Kind as int64,
+          Format.Radix.Decimal
+        ) +
+          ' at instruction ' + Format.Int64(Step.Pc, Format.Radix.Decimal);
+      end if;
+
+      if (Done <> cast 0 as uint64) and not Code.HasFailed(State) then
+        Buffer.Put32(Code.Output(State), Done, Code.Here(State) - Done - cast 4 as uint64);
+      end if;
+
+      Arc.Finish(F, Graph, Step, B, I);
+    end for;
+
+    if UsePcTable and (Body.Pc >= 0) then
+      PcTable.Mark(State, Body.Pc);
+    end if;
+
+    if Trace and (Body.Pc >= 0) and Body.TraceSite and (Graph.Debugging or (Body.Pc <> LastPc)) then
+      Frames.Trace(State, cast Body.Pc as uint64);
+    end if;
+
+    if F.Mapped and (F.Points.Terminators[B] >= 0) and (F.Points.Terminators[B] <> Stored) then
+      SsaEntry.Safepoint(State, F.Points.Terminators[B]);
+    end if;
+
+    if Body.Poll then
+      Encoding.CallImport(State, Imports.FpnPoll);
+    end if;
+
+    case Body.EndKind of
+      when Machine.Transfer.Jump:
+        Transfers.Follow(F, Body.Edges[0], B, 0, NextBlock, var Jumps);
+      when Machine.Transfer.Branch:
+        Transfers.Branch(F, Body, B, NextBlock, var Jumps);
+      when Machine.Transfer.ReturnValue:
+        if Graph.Runtime then
+          Frame.LoadValue(F, Encoding.Rax, Body.Operand);
+          Frame.RestoreCallee(F);
+          Code.EmitBytes(State, [$c9, $c3]);
+        else
+          Frame.LoadValue(F, Encoding.Arg0, Body.Operand);
+          SsaEntry.Leave(F, Body.Aux <> cast 0 as uint64, Arc.Direct(F, Body.Operand));
+        end if;
+      when Machine.Transfer.ReturnVoid:
+        if Graph.Runtime then
+          Encoding.Zero(State, Encoding.Rax);
+          Frame.RestoreCallee(F);
+          Code.EmitBytes(State, [$c9, $c3]);
+        else
+          Encoding.Zero(State, Encoding.Arg0);
+          SsaEntry.Leave(F, false, false);
+        end if;
+      when Machine.Transfer.Raise:
+        Frame.LoadValue(F, Encoding.Arg0, Body.Operand);
+        Encoding.Immediate(State, Encoding.Arg1, Body.Aux);
+        const Id: uint64 := Graph.RegisterTypes[Body.Operand];
+        if Id <> Types.StringType then
+          Code.Put(State, Code.AssertionLayouts, Code.Missing);
+          Encoding.Address(State, Encoding.Arg2, Code.TargetTypeTable, cast 0 as uint64);
+          Encoding.Immediate(State, Encoding.Arg3, Id);
+        else
+          Encoding.Zero(State, Encoding.Arg2);
+          Encoding.Zero(State, Encoding.Arg3);
+        end if;
+
+        Encoding.CallImport(State, Imports.FpnRaise);
+        Code.EmitBytes(State, [$0f, $0b]);
+      when Machine.Transfer.Abort:
+        Encoding.CallImport(State, Imports.FpnRawFail);
+        Code.EmitBytes(State, [$0f, $0b]);
+      when Machine.Transfer.Unsupported:
+        PcTable.Abort(State);
+        return 'invalid machine transfer';
+    end case;
+  end for;
+
+  if Code.HasFailed(State) then
+    PcTable.Abort(State);
+    return 'code generation failed';
+  end if;
+
+  for Fix: Transfers.Jump in Jumps do
+    Transfers.Patch(State, Fix.Site, Labels[Fix.Target]);
+  end for;
+
+  PcTable.Finish(State);
+  return '';
+end function;
+
+end unit;
+

@@ -1,0 +1,85 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/widgets/instrument.md)
+
+unit Std.Ui.Gui.Instruments;
+
+// One layer in a stacked dot chart.
+public type Series = record
+  // Equally spaced samples.
+  public Values: array of float32;
+  // Optional name for the cursor readout.
+  public Name: string := '';
+  // Highlight this layer.
+  public Accent: boolean := false;
+end record;
+
+// A labeled reference line.
+public type Note = record
+  // Coordinate in axis units.
+  public At: float64;
+  // Draw across the value axis instead of marking an X position.
+  public Horizontal: boolean := false;
+  // First line of text.
+  public Label: string;
+  // Optional second line.
+  public Detail: string := '';
+end record;
+
+// Shared horizontal scale.
+public type Axis = record
+  // Lower bound.
+  public First: float64;
+  // Upper bound.
+  public Last: float64;
+  // Show time of day.
+  public Hours: boolean := false;
+  // Distance between labels. Zero selects automatic spacing.
+  public Spacing: float64 := 0.0;
+  // Suppress bottom labels.
+  public Hidden: boolean := false;
+end record;
+
+// A sorted timeline with an optional selection.
+public type Timeline = record
+  // Event positions on the axis.
+  public Times: array of float64 := [];
+  // Zero-based active event or -1.
+  public Selected: int32 := -1;
+end record;
+
+// Instrument configurations.
+public type Item = enum
+  // Labeled measurement. Size is 0 for medium, 1 for small or 2 for large.
+  Readout(
+    Label: string;
+    Value: string;
+    Suffix: string;
+    Detail: string;
+    Size: int32;
+    Accent: boolean
+  );
+  // Stacked samples. A zero maximum selects automatic scaling.
+  DotChart(
+    Scale: Axis;
+    Layers: array of Series;
+    Count: int32;
+    Maximum: float32;
+    Height: float32;
+    Suffix: string;
+    Lines: array of Note
+  );
+  // Editable markers with a capacity and snap interval.
+  EventTrack(Scale: Axis; Current: Timeline; Capacity: int32; Step: float64);
+  // Dot matrix text. Zero pitch selects the native default.
+  DotDisplay(Value: string; Pitch: float32; Accent: boolean; Marquee: boolean);
+end enum;
+
+// Proposed changes from interactive instruments.
+public type Event = enum
+  // Chart activation at a sample.
+  Activated(Index: int32; X: float64; Value: float32);
+  // Edited positions or selection.
+  Edited(Value: Timeline);
+end enum;
+
+end unit;
+

@@ -1,0 +1,350 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.ChartPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as Layout;
+
+uses Tests.Reference.Charts.Native as Api;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+// Drive the chart controls at fixed frame numbers.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Tick = 1 then
+    FramesUi.Window(Ui, 5.0, 5.0);
+  elsif Tick = 18 then
+    case Action of
+      when 'line':
+        FramesUi.Window(Ui, 650.0, 360.0);
+      when 'bars':
+        FramesUi.Window(Ui, 400.0, 750.0);
+      when 'donut':
+        FramesUi.Window(Ui, 745.0, 775.0);
+      when 'area':
+        FramesUi.Window(Ui, 620.0, 1100.0);
+      when 'runs':
+        FramesUi.Window(Ui, 470.0, 1780.0);
+      when 'meter':
+        FramesUi.Window(Ui, 605.0, 1445.0);
+      when 'legend':
+        FramesUi.Window(Ui, 575.0, 1470.0);
+      when 'gray':
+        FramesUi.Window(Ui, 313.0, 1512.0);
+      when 'keys':
+        FramesUi.Window(Ui, 605.0, 1445.0);
+      else
+        return;
+    end case;
+  elsif (Action = 'line') and (Tick = 23) then
+    FramesUi.Window(Ui, 770.0, 360.0);
+  elsif Action in ['gray', 'keys'] then
+    if (Tick = 19) or (Tick = 20) then
+      Mouse(Ui, 0, Tick = 19);
+    elsif Tick = 21 then
+      FramesUi.Window(Ui, 5.0, 5.0);
+    elsif (Action = 'keys') and ((Tick = 22) or (Tick = 23)) then
+      Key(Ui, 8, Tick = 22, 0);
+    end if;
+  end if;
+end procedure;
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
+begin
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure SetLabels(
+  Ui: Raw.Context;
+  Target: cpointer of cpointer of C.Char;
+  Names: array of string
+);
+begin
+  for I: int64 := 0 to Names.Length() - 1 do
+    C.Store(C.Offset(Target, I), Text(Ui, Names[I]));
+  end for;
+end procedure;
+
+procedure SetPoints(Target: cpointer of float32; Values: array of float32);
+begin
+  for I: int64 := 0 to Values.Length() - 1 do
+    C.Store(C.Offset(Target, I), Values[I]);
+  end for;
+end procedure;
+
+procedure Revenue(Ui: Raw.Context);
+begin
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(12);
+  SetLabels(
+    Ui,
+    Labels.Address(),
+    ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  );
+  using const Items: C.Block of Api.Series := C.Allocate(2);
+  using const Values0: C.Block of float32 := C.Allocate(12);
+  SetPoints(
+    Values0.Address(),
+    [18.0, 22.0, 21.0, 27.0, 31.0, 29.0, 36.0, 41.0, 39.0, 46.0, 52.0, 58.0]
+  );
+  Items.Store(0, Api.Series(Name := Text(Ui, 'Revenue'), Values := Values0.Address(), Count := 12));
+  using const Values1: C.Block of float32 := C.Allocate(12);
+  SetPoints(
+    Values1.Address(),
+    [12.0, 13.0, 15.0, 14.0, 18.0, 19.0, 21.0, 22.0, 24.0, 25.0, 27.0, 29.0]
+  );
+  Items.Store(1, Api.Series(Name := Text(Ui, 'Costs'), Values := Values1.Address(), Count := 12));
+  using const Style: C.Block of Api.Options := C.Allocate(1);
+  Style.Store(
+    0,
+    Api.Options(
+      Height := 240.0,
+      Labels := Some(Labels.Address()),
+      LabelCount := 12,
+      Area := true,
+      Smooth := true,
+      Format := Some(Text(Ui, '$%.0fk'))
+    )
+  );
+  Api.Line(Ui, Text(Ui, 'revenue'), Items.Address(), 2, Style.Address());
+end procedure;
+
+procedure Visits(Ui: Raw.Context);
+begin
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(6);
+  SetLabels(Ui, Labels.Address(), ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun']);
+  using const Items: C.Block of Api.Series := C.Allocate(2);
+  using const Values0: C.Block of float32 := C.Allocate(6);
+  SetPoints(Values0.Address(), [42.0, 51.0, 38.0, 64.0, 58.0, 71.0]);
+  Items.Store(0, Api.Series(Name := Text(Ui, 'Desktop'), Values := Values0.Address(), Count := 6));
+  using const Values1: C.Block of float32 := C.Allocate(6);
+  SetPoints(Values1.Address(), [28.0, 33.0, 30.0, 41.0, 46.0, 49.0]);
+  Items.Store(1, Api.Series(Name := Text(Ui, 'Mobile'), Values := Values1.Address(), Count := 6));
+  using const Style: C.Block of Api.Options := C.Allocate(1);
+  Style.Store(0, Api.Options(Height := 200.0, Labels := Some(Labels.Address()), LabelCount := 6));
+  Api.Bars(Ui, Text(Ui, 'visits'), Items.Address(), 2, Style.Address());
+end procedure;
+
+procedure Platforms(Ui: Raw.Context);
+begin
+  using const Names: C.Block of cpointer of C.Char := C.Allocate(4);
+  SetLabels(Ui, Names.Address(), ['Windows', 'macOS', 'Linux', 'Other']);
+  using const Values: C.Block of float32 := C.Allocate(4);
+  SetPoints(Values.Address(), [46.0, 27.0, 17.0, 10.0]);
+  using const Options: C.Block of Api.Options := C.Allocate(1);
+  Options.Store(0, Api.Options(Height := 180.0, Format := Some(Text(Ui, '%.0f%%'))));
+  Api.Donut(Ui, Text(Ui, 'platforms'), Values.Address(), Names.Address(), 4, Options.Address());
+end procedure;
+
+procedure Requests(Ui: Raw.Context);
+begin
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(12);
+  SetLabels(
+    Ui,
+    Labels.Address(),
+    [
+      '00:00',
+      '02:00',
+      '04:00',
+      '06:00',
+      '08:00',
+      '10:00',
+      '12:00',
+      '14:00',
+      '16:00',
+      '18:00',
+      '20:00',
+      '22:00'
+    ]
+  );
+  using const Items: C.Block of Api.Series := C.Allocate(2);
+  using const Values0: C.Block of float32 := C.Allocate(12);
+  SetPoints(
+    Values0.Address(),
+    [22.0, 19.0, 17.0, 21.0, 30.0, 38.0, 41.0, 37.0, 34.0, 39.0, 33.0, 26.0]
+  );
+  Items.Store(
+    0,
+    Api.Series(
+      Name := Text(Ui, 'API'),
+      Values := Values0.Address(),
+      Count := 12,
+      Color := Raw.Color(Red := 32, Green := 197, Blue := 29)
+    )
+  );
+  using const Values1: C.Block of float32 := C.Allocate(12);
+  SetPoints(
+    Values1.Address(),
+    [18.0, 15.0, 13.0, 16.0, 24.0, 33.0, 36.0, 40.0, 38.0, 42.0, 35.0, 28.0]
+  );
+  Items.Store(
+    1,
+    Api.Series(
+      Name := Text(Ui, 'Web'),
+      Values := Values1.Address(),
+      Count := 12,
+      Color := Raw.Color(Red := 29, Green := 197, Blue := 29)
+    )
+  );
+  using const Style: C.Block of Api.Options := C.Allocate(1);
+  Style.Store(
+    0,
+    Api.Options(
+      Height := 220.0,
+      Labels := Some(Labels.Address()),
+      LabelCount := 12,
+      Stacked := true,
+      Dither := true,
+      Smooth := true,
+      Format := Some(Text(Ui, '%.0fk'))
+    )
+  );
+  Api.Line(Ui, Text(Ui, 'requests'), Items.Address(), 2, Style.Address());
+end procedure;
+
+procedure Runs(Ui: Raw.Context);
+begin
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(8);
+  SetLabels(Ui, Labels.Address(), ['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7', 'W8']);
+  using const Items: C.Block of Api.Series := C.Allocate(3);
+  using const Values0: C.Block of float32 := C.Allocate(8);
+  SetPoints(Values0.Address(), [112.0, 124.0, 131.0, 128.0, 140.0, 152.0, 149.0, 161.0]);
+  Items.Store(0, Api.Series(Name := Text(Ui, 'Passed'), Values := Values0.Address(), Count := 8));
+  using const Values1: C.Block of float32 := C.Allocate(8);
+  SetPoints(Values1.Address(), [9.0, 11.0, 8.0, 12.0, 10.0, 9.0, 13.0, 8.0]);
+  Items.Store(1, Api.Series(Name := Text(Ui, 'Retried'), Values := Values1.Address(), Count := 8));
+  using const Values2: C.Block of float32 := C.Allocate(8);
+  SetPoints(Values2.Address(), [4.0, 6.0, 3.0, 5.0, 7.0, 4.0, 6.0, 3.0]);
+  Items.Store(2, Api.Series(Name := Text(Ui, 'Failed'), Values := Values2.Address(), Count := 8));
+  using const Style: C.Block of Api.Options := C.Allocate(1);
+  Style.Store(
+    0,
+    Api.Options(Height := 200.0, Labels := Some(Labels.Address()), LabelCount := 8, Stacked := true)
+  );
+  Api.Bars(Ui, Text(Ui, 'runs'), Items.Address(), 3, Style.Address());
+end procedure;
+
+procedure Storage(Ui: Raw.Context; var Gray: boolean);
+begin
+  using const Parts: C.Block of Api.Part := C.Allocate(4);
+  Parts.Store(0, Api.Part(Name := Text(Ui, 'Photos'), Value := 81.0));
+  Parts.Store(1, Api.Part(Name := Text(Ui, 'Video'), Value := 58.0));
+  Parts.Store(2, Api.Part(Name := Text(Ui, 'Apps'), Value := 41.0));
+  Parts.Store(3, Api.Part(Name := Text(Ui, 'Docs'), Value := 32.0));
+  using const Options: C.Block of Api.MeterOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Api.MeterOptions(
+      Total := 256.0,
+      Label := Some(Text(Ui, 'Storage')),
+      Units := Some(Text(Ui, 'GB')),
+      Grayscale := Gray
+    )
+  );
+  discard Api.Meter(Ui, Text(Ui, 'storage'), Parts.Address(), 4, Options.Address());
+  discard Raw.Checkbox(Ui, Text(Ui, 'Grayscale'), var Gray, None);
+end procedure;
+
+// Render page_charts directly on Ui. Keep the native checkbox state in Gray.
+public procedure Draw(Ui: Raw.Context; var Gray: boolean);
+begin
+  const Grid: Raw.BoxOptions := Raw.BoxOptions(
+    Flow := Layout.Flow.Grid,
+    Columns := 2,
+    MinColumnWidth := 260.0,
+    Gap := 16.0
+  );
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Charts'), 2);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Line chart', 'Hover to inspect values. The crosshair glides between points.');
+  Card(Ui, Raw.CardOptions());
+  Revenue(Ui);
+  Raw.EndCard(Ui);
+  Box(Ui, Grid);
+  Box(Ui, Raw.BoxOptions(Gap := 12.0));
+  Section(Ui, 'Bar chart', '');
+  Card(Ui, Raw.CardOptions());
+  Visits(Ui);
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Gap := 12.0));
+  Section(Ui, 'Donut chart', '');
+  Card(Ui, Raw.CardOptions(Align := Layout.Alignment.Center));
+  Platforms(Ui);
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  Section(
+    Ui,
+    'Dither area chart',
+    'Fills made of dots that thin out toward the base; stacked bands keep their own color.'
+  );
+  Card(Ui, Raw.CardOptions());
+  Requests(Ui);
+  Raw.EndCard(Ui);
+  Section(
+    Ui,
+    'Pattern meter',
+    'Each part has a color and a density, so it reads in grayscale too. Hover a part or a legend entry.'
+  );
+  Card(Ui, Raw.CardOptions(Gap := 24.0));
+  Storage(Ui, var Gray);
+  Raw.EndCard(Ui);
+  Section(Ui, 'Stacked bars and gauges', '');
+  Box(Ui, Grid);
+  Card(Ui, Raw.CardOptions());
+  Runs(Ui);
+  Raw.EndCard(Ui);
+  Card(Ui, Raw.CardOptions(Flow := Layout.Flow.Row, Gap := 24.0, Align := Layout.Alignment.Center));
+  Api.Gauge(Ui, Text(Ui, 'CPU'), 0.42, 130.0);
+  Api.Gauge(Ui, Text(Ui, 'Memory'), 0.81, 130.0);
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+end unit;
+

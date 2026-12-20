@@ -1,0 +1,42 @@
+// [Documentation](../../docs/behavior.md#run-strict-diagnostics)
+
+unit Tests.Diagnostics.Number;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses App.Host as AppHost;
+uses App.State as Model;
+uses Pages.Inputs.State as Fields;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Steps as Steps;
+
+type Input = Gui.Input;
+
+type Frame = Host.Presentation;
+
+function ReplaceDraft(var Driver: Gui.Driver): boolean;
+begin
+  const Initial: Frame := Steps.Open(var Driver, 2);
+  const Visible: Frame := Steps.Reveal(var Driver, Initial, 'qty');
+  const Focus: Frame := Steps.Tap(var Driver, Visible, Steps.Move(Visible, 'qty', 0.3, 0.5));
+  const Change: Model.State := AppHost.Dispatch(
+    Focus.After,
+    Model.Message.Edit(Fields.Message.Seats(7.0))
+  ).Model;
+  const Updated: Frame := Host.Present(var Driver, Change, []);
+  Assert.Equal(7.0, Updated.After.Fields.Seats);
+  const Append: Frame := Steps.Send(var Driver, Updated, [Input.EnterText('1')]);
+  Assert.Equal(71.0, Append.After.Fields.Seats);
+  return true;
+end function;
+
+@Test.Fact
+procedure FocusedNumberAcceptsExternalReplacement();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, ReplaceDraft));
+end procedure;
+
+end unit;
+

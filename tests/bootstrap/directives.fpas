@@ -1,0 +1,37 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapDirectives;
+
+uses Std.Process as Process;
+
+#if target.os = 'no-such-os'
+const Host: string := !!!;
+#elsif target.os = 'windows'
+const Host: string := 'windows';
+#elsif target.os = 'linux'
+const Host: string := 'linux';
+#else
+#error 'Unsupported target'
+#endif
+
+#if not (target.arch <> 'x86_64') and (target.os = 'windows' or target.os = 'linux')
+const Native: boolean := true;
+// #endif
+// #error 'comment'
+#else
+#error 'Unsupported target'
+#endif
+
+#if target.arch = 'aarch64'
+const LineFeed: string := !!!;
+#else
+const LineFeed: string := 'a'#10'b';
+#endif
+begin
+  if (Host <> Process.Platform()) or not Native or (LineFeed <> 'a'#10'b') then
+    panic('Wrong target directive selection');
+  end if;
+end;
+
+end program;
+

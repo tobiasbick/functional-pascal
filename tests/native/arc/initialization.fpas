@@ -1,0 +1,54 @@
+// [Documentation](../../../docs/pascal/program-structure/native-ownership.md#field-transfers)
+
+program ReferenceInitialization;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+type Pair = record
+  // An array held by more than one object.
+  public Shared: array of int64;
+  // A fresh array for each pair.
+  public PrivateItems: array of int64;
+end record;
+
+function Build(Count: int64; Shared: array of int64; Fail: boolean): array of Pair;
+begin
+  return array.Generate(
+    Count, function(I: int64): Pair begin
+      if Fail and (I = 19) then
+        panic('incomplete array');
+      end if;
+
+      return Pair(Shared := Shared, PrivateItems := [I, I + 1]);
+    end function
+  );
+end function;
+
+begin
+  const Seed: array of int64 := [17, 18];
+  const Empty: array of Pair := Build(0, Seed, false);
+  var Items: array of Pair := Build(64, Seed, 'fail' in Process.Arguments());
+  const Earlier: array of Pair := Items;
+
+  Items[3].Shared[0] := 23;
+  Items[3].PrivateItems[0] := 41;
+  if (Empty.Length() <> 0) or (Items[3].Shared[0] <> 23)
+    or (Items[3].PrivateItems[0] <> 41) or (Seed[0] <> 17)
+  then
+    panic('array update');
+  end if;
+
+  for I: int64 := 0 to Earlier.Length() - 1 do
+    if (Earlier[I].Shared[0] <> 17) or (Earlier[I].PrivateItems <> [I, I + 1])
+      or ((I <> 3) and (Items[I].Shared[0] <> 17))
+    then
+      panic('shared field changed');
+    end if;
+  end for;
+
+  Console.WriteLn('initialized');
+end;
+
+end program;
+

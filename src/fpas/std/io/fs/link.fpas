@@ -1,0 +1,42 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/link.md)
+
+unit Std.Io.Fs.Link;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+
+// Expected target type of a symbolic link. Windows uses it even if the target is absent.
+public type TargetKind = enum
+  File;
+  Directory;
+end enum;
+
+// Read the stored target path of the symbolic link at Path.
+public function ReadTarget(Path: string): result of (string, Fs.IoError);
+begin
+  return Native.ReadLink(Path);
+end function;
+
+// Create a symbolic link at Path to Target. Relative targets use the link's parent directory.
+public function CreateSymbolic(
+  Path: string;
+  Target: string;
+  Kind: TargetKind
+): result of (boolean, Fs.IoError);
+begin
+  const Mode: uint64 := if Kind = TargetKind.Directory then
+    1
+  else
+    0
+  end if;
+  return Native.CreateLink(Path, Target, Mode);
+end function;
+
+// Create another name at Path for ExistingFile, a regular file on the same filesystem.
+public function CreateHard(Path: string; ExistingFile: string): result of (boolean, Fs.IoError);
+begin
+  return Native.CreateLink(Path, ExistingFile, 2);
+end function;
+
+end unit;
+

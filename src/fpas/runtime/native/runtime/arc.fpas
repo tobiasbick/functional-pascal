@@ -1,0 +1,339 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-heap.md#frame-holds)
+
+unit Native.Runtime.Arc;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Foreign.Pins as Pins;
+uses Native.Runtime.Frames.Objects as FrameObjects;
+uses Native.Runtime.Heap as Heap;
+uses Native.Runtime.Heap.Audit as Audit;
+uses Native.Runtime.Index as Index;
+uses Native.Runtime.Owners as Owners;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Validate a managed root before changing its count.
+@Rt.Routine
+function VisitValue(State: Mem.Address; Value: uint64): boolean;
+begin
+  if Value = cast 0 as uint64 then
+    return true;
+  end if;
+  const Bucket: uint64 := ((Value shr cast 4 as uint64) xor (Value shr cast 6 as uint64)
+    xor (Value shr cast 16 as uint64))
+    and (Layout.HeapCacheSize - cast 1 as uint64);
+  const Offset: uint64 := Layout.HeapLookupCache + Bucket * Layout.WordSize;
+  var ObjectAddress: Mem.Address := Mem.LoadAddress(State, Offset);
+  if Mem.AddressBits(ObjectAddress) <> Value then
+    ObjectAddress := Index.Lookup(State, Value);
+    if ObjectAddress = Mem.NullAddress then
+      return false;
+    end if;
+
+    Mem.StoreAddress(State, Offset, ObjectAddress);
+  end if;
+
+  Heap.Root(State, ObjectAddress);
+  return true;
+end function;
+
+@Rt.Routine
+function VisitFrameValue(State: Mem.Address; Frame: Mem.Address; Value: uint64): boolean;
+begin
+  // The owning frame counts reference fields through its bitmap or stack map.
+  return VisitValue(State, Value) or (FrameObjects.Find(Frame, Value) <> Mem.NullAddress);
+end function;
+
+// Visit the slots in stack map Safepoint of the routine layout Metadata.
+// The map lists reference slots that are live at the frame's current safepoint.
+@Rt.Routine
+function VisitMap(
+  State: Mem.Address;
+  Frame: Mem.Address;
+  Metadata: Mem.Address;
+  Slots: Mem.Address;
+  Safepoint: uint64
+): boolean;
+begin
+  const Low: uint64 := cast 4294967295 as uint64;
+  const Header: uint64 := Mem.LoadU64(Metadata, Layout.FrameLayoutSafepoints);
+  if Safepoint > (Header and Low) then
+    return false;
+  end if;
+  const Table: uint64 := Header shr cast 32 as uint64;
+  const Entry: uint64 := Mem.LoadU64(
+    Metadata,
+    Table + (Safepoint - cast 1 as uint64) * cast 4 as uint64
+  ) and Low;
+  const Count: uint64 := Mem.LoadU64(Metadata, Entry) and Low;
+  var Item: uint64 := cast 0 as uint64;
+  while Item < Count do
+    Item := Item + cast 1 as uint64;
+    const Slot: uint64 := Mem.LoadU64(Metadata, Entry + Item * cast 4 as uint64) and Low;
+    if not VisitFrameValue(State, Frame, Mem.LoadU64(Slots, Slot shl cast 3 as uint64)) then
+      return false;
+    end if;
+  end while;
+
+  Mem.StoreU64(State, Layout.HeapRootVisits, Mem.LoadU64(State, Layout.HeapRootVisits) + Count);
+  return true;
+end function;
+
+@Rt.Routine
+function VisitSlots(State: Mem.Address; Frame: Mem.Address): boolean;
+begin
+  const Shape: uint64 := Mem.LoadU64(Frame, Layout.FrameCount);
+  const Count: uint64 := Shape and cast 4294967295 as uint64;
+  const Safepoint: uint64 := Shape shr cast 32 as uint64;
+  if (Safepoint <> cast 0 as uint64)
+    and not VisitMap(
+    State,
+    Frame,
+    Mem.LoadAddress(Frame, Layout.FrameLayout),
+    Mem.LoadAddress(Frame, Layout.FrameSlots),
+    Safepoint
+  )
+  then
+    return false;
+  end if;
+
+  const Flags: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameReferences);
+  // Direct slots already own their counts. The independent audit includes them once.
+  const Mask: uint8 := if Mem.LoadU8(State, Layout.HeapRootMode) = cast 2 as uint8 then
+    cast Layout.FrameDirect as uint8 or cast 1 as uint8
+  else
+    cast 1 as uint8
+  end if;
+  const Slots: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameSlots);
+  var Slot: uint64 := cast 0 as uint64;
+  var Traces: uint64 := cast 0 as uint64;
+  while Slot + cast 8 as uint64 <= Count do
+    if Mem.LoadU64(Flags, Slot) = cast 0 as uint64 then
+      Slot := Slot + cast 8 as uint64;
+    else
+      const Limit: uint64 := Slot + cast 8 as uint64;
+      while Slot < Limit do
+        if (Mem.LoadU8(Flags, Slot) and Mask) <> cast 0 as uint8 then
+          Traces := Traces + cast 1 as uint64;
+          if not VisitFrameValue(State, Frame, Mem.LoadU64(Slots, Slot shl cast 3 as uint64)) then
+            return false;
+          end if;
+        end if;
+
+        Slot := Slot + cast 1 as uint64;
+      end while;
+    end if;
+  end while;
+
+  while Slot < Count do
+    if (Mem.LoadU8(Flags, Slot) and Mask) <> cast 0 as uint8 then
+      Traces := Traces + cast 1 as uint64;
+      if not VisitFrameValue(State, Frame, Mem.LoadU64(Slots, Slot shl cast 3 as uint64)) then
+        return false;
+      end if;
+    end if;
+
+    Slot := Slot + cast 1 as uint64;
+  end while;
+
+  Mem.StoreU64(State, Layout.HeapRootVisits, Mem.LoadU64(State, Layout.HeapRootVisits) + Traces);
+  return true;
+end function;
+
+@Rt.Routine
+procedure VisitOwners(State: Mem.Address; Head: Mem.Address; Link: uint64);
+begin
+  var Current: Mem.Address := Head;
+  while Current <> Mem.NullAddress do
+    Heap.Root(State, Current);
+    Current := Mem.LoadAddress(Owners.Owner(Current), Link);
+  end while;
+end procedure;
+
+@Rt.Routine
+function VisitExecution(State: Mem.Address; Execution: Mem.Address): boolean;
+begin
+  if not VisitValue(State, Mem.LoadU64(Execution, Layout.ExecutionFailureValue)) then
+    return false;
+  end if;
+
+  var Frame: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
+  var Borrow: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionBorrows);
+  while Borrow <> Mem.NullAddress do
+    if not VisitFrameValue(State, Frame, Mem.AddressBits(Borrow)) then
+      return false;
+    end if;
+
+    Borrow := Mem.LoadAddress(
+      Borrow,
+      Layout.ObjectFields + Layout.BorrowPrevious * Layout.WordSize
+    );
+  end while;
+
+  while Frame <> Mem.NullAddress do
+    if not VisitSlots(State, Frame) then
+      return false;
+    end if;
+
+    VisitOwners(State, Mem.LoadAddress(Frame, Layout.FrameOwners), Layout.OwnerOlder);
+    VisitOwners(State, Mem.LoadAddress(Frame, Layout.FrameDiscarded), Layout.OwnerScopePrevious);
+    VisitOwners(State, Mem.LoadAddress(Frame, Layout.FrameReleasing), Layout.OwnerReleaseParent);
+    const ResultOwner: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameReturning);
+    if ResultOwner <> Mem.NullAddress then
+      Heap.Root(State, ResultOwner);
+    end if;
+
+    Frame := Mem.LoadAddress(Frame, Layout.FramePrevious);
+  end while;
+
+  return true;
+end function;
+
+@Rt.Routine
+procedure VisitInterned(State: Mem.Address; Spans: Mem.Address);
+begin
+  var Span: Mem.Address := Spans;
+  var Slots: Mem.Address := Mem.LoadAddress(Span, Layout.RootSpanSlots);
+  while Slots <> Mem.NullAddress do
+    const Count: uint64 := Mem.LoadU64(Span, Layout.RootSpanCount);
+    var Slot: uint64 := cast 0 as uint64;
+    while Slot < Count do
+      const ObjectAddress: Mem.Address := Mem.LoadAddress(Slots, Slot * Layout.WordSize);
+      if ObjectAddress <> Mem.NullAddress then
+        Heap.Root(State, ObjectAddress);
+      end if;
+
+      Slot := Slot + cast 1 as uint64;
+    end while;
+
+    Span := Addressing.At(Span, Layout.RootSpanSize);
+    Slots := Mem.LoadAddress(Span, Layout.RootSpanSlots);
+  end while;
+end procedure;
+
+@Rt.Routine
+function VisitRoots(
+  State: Mem.Address;
+  Executions: Mem.Address;
+  Globals: Mem.Address;
+  Interned: Mem.Address
+): boolean;
+begin
+  var Execution: Mem.Address := Executions;
+  while Execution <> Mem.NullAddress do
+    if not VisitExecution(State, Execution) then
+      return false;
+    end if;
+
+    Execution := Mem.LoadAddress(Execution, Layout.ExecutionNext);
+  end while;
+
+  if not VisitSlots(State, Globals) then
+    return false;
+  end if;
+
+  var Pin: Mem.Address := Pins.First();
+  while Pin <> Mem.NullAddress do
+    if not VisitValue(State, Pins.Root(Pin)) then
+      return false;
+    end if;
+
+    Pin := Pins.After(Pin);
+  end while;
+
+  if Mem.LoadU8(State, Layout.HeapRootMode) = cast 2 as uint8 then
+    VisitInterned(State, Interned);
+  end if;
+
+  return true;
+end function;
+
+// Return whether an initialized direct slot in Executions protects Target in State.
+// The task adapter holds the gate. A match proves liveness without publishing worker
+// pages. A miss says nothing about reachability through fields or native roots.
+@Rt.Routine
+public function Protects(State: Mem.Address; Executions: Mem.Address; Target: Mem.Address): boolean;
+begin
+  var Visits: uint64 := Mem.LoadU64(State, Layout.HeapRootVisits);
+  var Execution: Mem.Address := Executions;
+  while Execution <> Mem.NullAddress do
+    var Frame: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
+    while Frame <> Mem.NullAddress do
+      const Count: uint64 := Mem.LoadU64(Frame, Layout.FrameCount) and cast $ffffffff as uint64;
+      const Flags: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameReferences);
+      const Slots: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameSlots);
+      var Slot: uint64 := 0;
+      while Slot < Count do
+        if (Mem.LoadU8(Flags, Slot) and cast Layout.FrameDirect as uint8) <> cast 0 as uint8 then
+          Visits := Visits + cast 1 as uint64;
+          if Mem.LoadAddress(Slots, Slot * Layout.WordSize) = Target then
+            Mem.StoreU64(State, Layout.HeapRootVisits, Visits);
+            return true;
+          end if;
+        end if;
+
+        Slot := Slot + cast 1 as uint64;
+      end while;
+
+      Frame := Mem.LoadAddress(Frame, Layout.FramePrevious);
+    end while;
+
+    Execution := Mem.LoadAddress(Execution, Layout.ExecutionNext);
+  end while;
+
+  Mem.StoreU64(State, Layout.HeapRootVisits, Visits);
+  return false;
+end function;
+
+// Release the counted slots of Spans in State at process shutdown.
+@Rt.Routine
+public procedure CloseInterned(State: Mem.Address; Spans: Mem.Address);
+begin
+  if Spans <> Mem.NullAddress then
+    Mem.StoreU8(State, Layout.HeapRootMode, cast 1 as uint8);
+    VisitInterned(State, Spans);
+  end if;
+end procedure;
+
+// Transfer roots from the last batch to the current Executions, Globals and Interned slots.
+// Return false on an invalid frame or reference. Shared requests a full handoff and audit.
+// The caller either has the only execution or has stopped all workers.
+@Rt.Routine
+public function Commit(
+  State: Mem.Address;
+  Executions: Mem.Address;
+  Globals: Mem.Address;
+  Interned: Mem.Address;
+  Shared: boolean
+): boolean;
+begin
+  Mem.StoreU8(State, Layout.HeapRootMode, cast 0 as uint8);
+  if not VisitRoots(State, Executions, Globals, Interned) then
+    return false;
+  end if;
+
+  Heap.Commit(State, Shared);
+  if Shared and (Mem.LoadU8(State, Layout.HeapAudit) <> cast 0 as uint8) then
+    Mem.StoreU8(State, Layout.HeapRootMode, cast 2 as uint8);
+    if not VisitRoots(State, Executions, Globals, Interned) then
+      return false;
+    end if;
+
+    Audit.Check(State);
+  end if;
+
+  Mem.StoreU8(State, Layout.HeapRootMode, cast 1 as uint8);
+  if Shared then
+    Mem.StoreU64(
+      State,
+      Layout.HeapCommits,
+      Mem.LoadU64(State, Layout.HeapCommits) + cast 1 as uint64
+    );
+  end if;
+
+  return VisitRoots(State, Executions, Globals, Interned);
+end function;
+
+end unit;
+

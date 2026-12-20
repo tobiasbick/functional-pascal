@@ -1,0 +1,175 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Support.Display;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses App.Host as AppHost;
+uses App.State as Model;
+uses App.View as Scene;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Inspection as Inspect;
+uses Tests.Support.Steps as Steps;
+
+type Frame = Host.Presentation;
+
+type Input = Gui.Input;
+
+type Msg = Model.Message;
+
+// Storage and grayscale share a chart but keep independent controls.
+public procedure Charts(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.IsTrue(Gui.Find(Start.Shot, 'grayscale') is Error(_));
+  const Visible: Frame := Steps.Reveal(var D, Start, 'grayscale');
+  const On: Frame := Steps.Click(var D, Visible, 'grayscale');
+  Assert.IsTrue(On.After.Charts.Grayscale);
+  const Painted: Frame := Steps.Send(var D, On, []);
+  const Off: Frame := Steps.Click(var D, Painted, 'grayscale');
+  Assert.Equal(Start.After.Charts, Off.After.Charts);
+end procedure;
+
+// Check both the outline hit and the invisible destination.
+public procedure Reader(var D: Gui.Driver; Start: Frame);
+begin
+  const Main: float32 := Inspect.Item(Start, 'main').ScrollY;
+  const Article: Gui.Control := Inspect.Item(Start, 'reader');
+  Assert.Equal(560.0, Article.Area.Height);
+  const List: Gui.Control := Inspect.Item(Start, 'reader/contents');
+  Assert.Equal(['Install'], List.Parts[1].Texts);
+  const Row: Input := Inspect.Point(List.Parts[1].Area);
+  const Jump: Frame := Steps.Tap(var D, Start, Row);
+  Assert.IsTrue(Jump.After.Reader.ReaderIndex > 0);
+  const Updated: Frame := Steps.Send(var D, Jump, []);
+  Assert.Equal(14, Updated.After.Page);
+  Assert.Equal(Main, Inspect.Item(Updated, 'main').ScrollY);
+  Assert.IsTrue(Inspect.Item(Updated, 'reader').ScrollY > Article.ScrollY);
+  // The outline reads the previous layout's anchor positions.
+  const Settled: Frame := Steps.Send(var D, Updated, []);
+  var Found: boolean := false;
+  for Target: Gui.Control in Settled.Shot.Controls do
+    if (Target.Role = 'anchor') and (Target.Name = 'install') then
+      Assert.Equal(0.0, Target.Area.Height);
+      Assert.IsTrue(Target.Area.Width > 0.0);
+      Assert.IsTrue(
+        (Target.Area.Y > Article.Area.Y + 11.0) and (Target.Area.Y < Article.Area.Y + 13.0)
+      );
+      Found := true;
+    end if;
+  end for;
+
+  Assert.IsTrue(Found);
+  const Selected: Gui.Control := Inspect.Item(Settled, 'reader/contents');
+  Assert.IsTrue(Selected.Parts[1].Focused);
+  Assert.Equal([false, true, false, false, false, false, false, false], Selected.Selection);
+  const Content: Frame := Steps.Send(var D, Settled, [Input.MoveTo(540.0, 400.0)]);
+  const Up: Frame := Steps.Send(var D, Content, [Input.Scroll(0.0, 50.0)]);
+  const Top: Frame := Steps.Send(var D, Up, []);
+  Assert.Equal(0, Top.After.Reader.ReaderIndex);
+  Assert.Equal(0.0, Inspect.Item(Top, 'reader').ScrollY);
+  Assert.Equal(Main, Inspect.Item(Top, 'main').ScrollY);
+end procedure;
+
+// The JSON tree sits above a second, malformed document at the bottom of the page.
+public procedure Source(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.IsTrue(Start.After.Code.Documents[0].Valid);
+  Assert.IsFalse(Start.After.Code.Documents[1].Valid);
+  const Bottom: Frame := Steps.Bottom(var D, Start);
+  const Root: Frame := Steps.Tap(var D, Bottom, Input.MoveTo(412.0, Bottom.Shot.Height - 620.0));
+  Assert.Equal('', Root.After.Code.Documents[0].Selected.Unwrap().Path);
+  Assert.IsTrue(Root.After.Code.Documents[1].Selected is None);
+  Assert.IsFalse(Root.After.Code.Documents[1].Valid);
+end procedure;
+
+// The ranking must be a new permutation after a single click.
+public procedure Ranking(var D: Gui.Driver; Start: Frame);
+begin
+  const Visible: Frame := Steps.Reveal(var D, Start, 'shuffle');
+  const Changed: Frame := Steps.Click(var D, Visible, 'shuffle');
+  Assert.IsTrue(Changed.After.Figures.Ranking <> Start.After.Figures.Ranking);
+  Assert.Equal(Start.After.Figures.Ranking.Length(), Changed.After.Figures.Ranking.Length());
+  const Later: Frame := Steps.Send(var D, Changed, []);
+  Assert.Empty(Later.Shot.Messages);
+  Assert.Equal(Changed.After.Figures.Ranking, Later.After.Figures.Ranking);
+end procedure;
+
+// Network row selection cannot change a different inspector.
+public procedure Network(var D: Gui.Driver; Start: Frame);
+begin
+  const Visible: Frame := Steps.Reveal(var D, Start, 'net');
+  const Selected: Frame := Steps.Tap(var D, Visible, Steps.Move(Visible, 'net', 0.1, 0.42));
+  Assert.Equal(4, Selected.After.Tools.Selected[1]);
+  Assert.Equal(Start.After.Tools.Selected[2], Selected.After.Tools.Selected[2]);
+end procedure;
+
+// Edit the expression after scrolling past the nested source views.
+public procedure Expression(var D: Gui.Driver; Start: Frame);
+begin
+  const Visible: Frame := Steps.Reveal(var D, Start, 'rx');
+  const Pattern: Frame := Steps.Tap(var D, Visible, Steps.Move(Visible, 'rx', 0.3, 0.05));
+  const Edit: Frame := Steps.Send(var D, Pattern, [Input.EnterText('x')]);
+  Assert.Equal(Start.After.More.Pattern.Length() + 1, Edit.After.More.Pattern.Length());
+  Assert.Equal(Start.After.More.Subject, Edit.After.More.Subject);
+  const Undo: Frame := Steps.Key(var D, Edit, 4);
+  Assert.Equal(Start.After.More.Pattern, Undo.After.More.Pattern);
+end procedure;
+
+// A chart click inserts one reading on the nearest quarter hour.
+public procedure Coffee(var D: Gui.Driver; Start: Frame);
+begin
+  const Add: Frame := Steps.Tap(var D, Start, Steps.Move(Start, 'caffeine', 0.5, 0.5));
+  Assert.Equal(Start.After.Cups.Times.Length() + 1, Add.After.Cups.Times.Length());
+  Assert.Equal(18.5, Add.After.Cups.Times[cast Add.After.Cups.Selected as int64]);
+  const Next: Frame := Steps.Send(var D, Add, []);
+  Assert.Equal(Add.After.Cups, Next.After.Cups);
+end procedure;
+
+// Removing one tag moves the remaining controls. Reacquire the slider before dragging.
+public procedure Design(var D: Gui.Driver; Start: Frame);
+begin
+  const Removed: Frame := Steps.Tap(var D, Start, Steps.Move(Start, 'Pending', 0.5, 0.5));
+  Assert.IsTrue(Removed.After.StudioState.Gone[0]);
+  const Moved: Frame := Steps.Send(var D, Removed, []);
+  Assert.IsTrue(Gui.Find(Moved.Shot, 'Pending') is Error(_));
+  const Hue: Frame := Steps.Drag(
+    var D,
+    Moved,
+    Steps.Move(Moved, 'Hue', 0.5, 0.5),
+    Steps.Move(Moved, 'Hue', 0.7, 0.5)
+  );
+  Assert.IsTrue(Hue.After.StudioState.Hue > 220.0);
+  Assert.Equal(Start.After.StudioState.Kelvin, Hue.After.StudioState.Kelvin);
+end procedure;
+
+// Swatches are drawn on a canvas with a fixed 200-point palette at the end of the page.
+public procedure Palette(var D: Gui.Driver; Start: Frame);
+begin
+  const Bottom: Frame := Steps.Bottom(var D, Start);
+  const Violet: Frame := Steps.Tap(var D, Bottom, Input.MoveTo(366.0, Bottom.Shot.Height - 75.0));
+  Assert.Equal([Msg.SelectSwatch(Nav.Accent.Violet)], Violet.Shot.Messages);
+  Assert.Equal(Nav.Accent.Violet, Violet.After.Typography.Swatch);
+  Assert.Equal(Start.After.Accent, Violet.After.Accent);
+end procedure;
+
+// No playback ticks may remain scheduled after navigation.
+public procedure Playback(var D: Gui.Driver; Start: Frame);
+begin
+  const Visible: Frame := Steps.Reveal(var D, Start, 'shot-playback');
+  const Play: Frame := Steps.Tap(var D, Visible, Steps.Move(Visible, 'shot-playback', 0.5, 0.5));
+  Assert.IsTrue(Play.After.Editing.Playing);
+  Assert.Equal('shot-playback', Scene.Subscribe(Play.After).Timers[0].Id);
+  const Tick: Msg := Scene.Subscribe(Play.After).Timers[0].Tick;
+  const Home: Frame := Steps.Tap(var D, Play, Steps.Move(Play, 'page-0', 0.5, 0.5));
+  Assert.Equal(0, Home.After.Page);
+  Assert.IsFalse(Home.After.Editing.Playing);
+  Assert.Empty(Scene.Subscribe(Home.After).Timers);
+  const Late: Model.State := AppHost.Dispatch(Home.After, Tick).Model;
+  Assert.Equal(Home.After.Editing, Late.Editing);
+  Assert.Equal(0, Late.Page);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,379 @@
+// [Documentation](../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Format;
+
+uses Std.Net.Uri as Uri;
+uses Std.Net.Uri.Syntax as UriSyntax;
+uses Std.Text.Json.Schema.Pointer as Pointer;
+uses Std.Text.Regex as Regex;
+uses Std.Text.Strings as Strings;
+
+public type FormatResult = enum
+  Valid;
+  Invalid;
+  Unknown;
+end enum;
+
+function IsDigit(B: uint8): boolean;
+begin
+  return (B >= 48) and (B <= 57);
+end function;
+
+function IsHex(B: uint8): boolean;
+begin
+  return ((B >= 48) and (B <= 57)) or ((B >= 65) and (B <= 70)) or ((B >= 97) and (B <= 102));
+end function;
+
+function ParseDigits(Bytes: array of uint8; Start: int64; Count: int64): option of int64;
+begin
+  if (Start < 0) or (Start + Count > Bytes.Length()) then
+    return None;
+  end if;
+
+  var Value: int64 := 0;
+  for I: int64 := Start to Start + Count - 1 do
+    if not IsDigit(Bytes[I]) then
+      return None;
+    end if;
+
+    Value := Value * 10 + (cast (Bytes[I] - 48) as int64);
+  end for;
+
+  return Some(Value);
+end function;
+
+function IsLeapYear(Year: int64): boolean;
+begin
+  return ((Year mod 4 = 0) and (Year mod 100 <> 0)) or (Year mod 400 = 0);
+end function;
+
+function DaysInMonth(Year: int64; Month: int64): int64;
+begin
+  return case Month of
+    when 1, 3, 5, 7, 8, 10, 12: 31;
+    when 4, 6, 9, 11: 30;
+    when 2: if IsLeapYear(Year) then
+        29
+      else
+        28
+      end if;
+    else 0;
+  end case;
+end function;
+
+function CheckDateBytes(Bytes: array of uint8; Start: int64): boolean;
+begin
+  if Start + 10 > Bytes.Length() then
+    return false;
+  end if;
+
+  if (Bytes[Start + 4] <> 45) or (Bytes[Start + 7] <> 45) then
+    return false;
+  end if;
+
+  var Year: int64 := 0;
+  case ParseDigits(Bytes, Start, 4) of
+    when Some(const V: int64):
+      Year := V;
+    when None:
+      return false;
+  end case;
+  var Month: int64 := 0;
+  case ParseDigits(Bytes, Start + 5, 2) of
+    when Some(const V: int64):
+      Month := V;
+    when None:
+      return false;
+  end case;
+  var Day: int64 := 0;
+  case ParseDigits(Bytes, Start + 8, 2) of
+    when Some(const V: int64):
+      Day := V;
+    when None:
+      return false;
+  end case;
+
+  return (Month >= 1) and (Month <= 12) and (Day >= 1) and (Day <= DaysInMonth(Year, Month));
+end function;
+
+function CheckTimeBytes(Bytes: array of uint8; Start: int64): boolean;
+begin
+  if Start + 9 > Bytes.Length() then
+    return false;
+  end if;
+
+  if (Bytes[Start + 2] <> 58) or (Bytes[Start + 5] <> 58) then
+    return false;
+  end if;
+
+  var Hour: int64 := 0;
+  case ParseDigits(Bytes, Start, 2) of
+    when Some(const V: int64):
+      Hour := V;
+    when None:
+      return false;
+  end case;
+  var Minute: int64 := 0;
+  case ParseDigits(Bytes, Start + 3, 2) of
+    when Some(const V: int64):
+      Minute := V;
+    when None:
+      return false;
+  end case;
+  var Second: int64 := 0;
+  case ParseDigits(Bytes, Start + 6, 2) of
+    when Some(const V: int64):
+      Second := V;
+    when None:
+      return false;
+  end case;
+
+  if (Hour > 23) or (Minute > 59) or (Second > 60) then
+    return false;
+  end if;
+
+  var Pos: int64 := Start + 8;
+  if (Pos < Bytes.Length()) and (Bytes[Pos] = 46) then
+    Pos := Pos + 1;
+    var FracCount: int64 := 0;
+    while (Pos < Bytes.Length()) and IsDigit(Bytes[Pos]) do
+      FracCount := FracCount + 1;
+      Pos := Pos + 1;
+    end while;
+
+    if FracCount = 0 then
+      return false;
+    end if;
+  end if;
+
+  if Pos >= Bytes.Length() then
+    return false;
+  end if;
+
+  if (Bytes[Pos] = 90) or (Bytes[Pos] = 122) then
+    return Pos + 1 = Bytes.Length();
+  end if;
+
+  if ((Bytes[Pos] = 43) or (Bytes[Pos] = 45)) and (Pos + 6 = Bytes.Length())
+    and (Bytes[Pos + 3] = 58)
+  then
+    var OffH: int64 := 0;
+    case ParseDigits(Bytes, Pos + 1, 2) of
+      when Some(const V: int64):
+        OffH := V;
+      when None:
+        return false;
+    end case;
+    var OffM: int64 := 0;
+    case ParseDigits(Bytes, Pos + 4, 2) of
+      when Some(const V: int64):
+        OffM := V;
+      when None:
+        return false;
+    end case;
+
+    return (OffH <= 23) and (OffM <= 59);
+  end if;
+
+  return false;
+end function;
+
+function CheckDateTime(Value: string): boolean;
+begin
+  const Bytes: array of uint8 := Value.ToUtf8Bytes();
+  if Bytes.Length() < 20 then
+    return false;
+  end if;
+
+  if (Bytes[10] <> 84) and (Bytes[10] <> 116) then
+    return false;
+  end if;
+
+  return CheckDateBytes(Bytes, 0) and CheckTimeBytes(Bytes, 11);
+end function;
+
+function CheckUuid(Value: string): boolean;
+begin
+  const Bytes: array of uint8 := Value.ToUtf8Bytes();
+  if Bytes.Length() <> 36 then
+    return false;
+  end if;
+
+  for I: int64 := 0 to 35 do
+    if (I = 8) or (I = 13) or (I = 18) or (I = 23) then
+      if Bytes[I] <> 45 then
+        return false;
+      end if;
+    else
+      if not IsHex(Bytes[I]) then
+        return false;
+      end if;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function CheckIpv4(Value: string): boolean;
+begin
+  const Parts: array of string := Strings.Split(Value, '.');
+  if Parts.Length() <> 4 then
+    return false;
+  end if;
+
+  for Part: string in Parts do
+    const Bytes: array of uint8 := Part.ToUtf8Bytes();
+    if (Bytes.Length() = 0) or (Bytes.Length() > 3) then
+      return false;
+    end if;
+
+    if (Bytes.Length() > 1) and (Bytes[0] = 48) then
+      return false;
+    end if;
+
+    case ParseDigits(Bytes, 0, Bytes.Length()) of
+      when Some(const N: int64):
+        if N > 255 then
+          return false;
+        end if;
+      when None:
+        return false;
+    end case;
+  end for;
+
+  return true;
+end function;
+
+function CheckHostname(Value: string): boolean;
+begin
+  const Bytes: array of uint8 := Value.ToUtf8Bytes();
+  if (Bytes.Length() = 0) or (Bytes.Length() > 253) then
+    return false;
+  end if;
+
+  const Labels: array of string := Strings.Split(Value, '.');
+  for Label: string in Labels do
+    const LBytes: array of uint8 := Label.ToUtf8Bytes();
+    if (LBytes.Length() = 0) or (LBytes.Length() > 63) then
+      return false;
+    end if;
+
+    if (LBytes[0] = 45) or (LBytes[LBytes.Length() - 1] = 45) then
+      return false;
+    end if;
+
+    for B: uint8 in LBytes do
+      const ValidChar: boolean := ((B >= 65) and (B <= 90)) or ((B >= 97) and (B <= 122))
+        or ((B >= 48) and (B <= 57)) or (B = 45);
+      if not ValidChar then
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+function CheckEmail(Value: string): boolean;
+begin
+  case Strings.SplitOnce(Value, '@') of
+    when None:
+      return false;
+    when Some(const Parts: Strings.SplitResult):
+      if (Parts.Before = '') or (Parts.After = '') then
+        return false;
+      end if;
+
+      if Strings.IndexOf(Parts.After, '@') <> None then
+        return false;
+      end if;
+
+      return CheckHostname(Parts.After);
+  end case;
+end function;
+
+// Evaluate a string against a Draft 2020-12 format name when format assertions are enabled.
+public function Check(FormatName: string; Value: string): FormatResult;
+begin
+  if FormatName = 'date' then
+    const Bytes: array of uint8 := Value.ToUtf8Bytes();
+    return if (Bytes.Length() = 10) and CheckDateBytes(Bytes, 0) then
+      FormatResult.Valid
+    else
+      FormatResult.Invalid
+    end if;
+  elsif FormatName = 'time' then
+    return if CheckTimeBytes(Value.ToUtf8Bytes(), 0) then
+      FormatResult.Valid
+    else
+      FormatResult.Invalid
+    end if;
+  elsif FormatName = 'date-time' then
+    return if CheckDateTime(Value) then
+      FormatResult.Valid
+    else
+      FormatResult.Invalid
+    end if;
+  elsif FormatName = 'uri' then
+    case Uri.Parse(Value) of
+      when Ok(const Ref: Uri.Reference):
+        return if Ref.Scheme <> None then
+          FormatResult.Valid
+        else
+          FormatResult.Invalid
+        end if;
+      when Error(_):
+        return FormatResult.Invalid;
+    end case;
+  elsif FormatName = 'uri-reference' then
+    return case Uri.Parse(Value) of
+      when Ok(_): FormatResult.Valid;
+      when Error(_): FormatResult.Invalid;
+    end case;
+  elsif FormatName = 'uuid' then
+    return if CheckUuid(Value) then
+      FormatResult.Valid
+    else
+      FormatResult.Invalid
+    end if;
+  elsif FormatName = 'ipv4' then
+    return if CheckIpv4(Value) then
+      FormatResult.Valid
+    else
+      FormatResult.Invalid
+    end if;
+  elsif FormatName = 'ipv6' then
+    return if UriSyntax.IpLiteral(Value) then
+      FormatResult.Valid
+    else
+      FormatResult.Invalid
+    end if;
+  elsif FormatName = 'hostname' then
+    return if CheckHostname(Value) then
+      FormatResult.Valid
+    else
+      FormatResult.Invalid
+    end if;
+  elsif FormatName = 'email' then
+    return if CheckEmail(Value) then
+      FormatResult.Valid
+    else
+      FormatResult.Invalid
+    end if;
+  elsif FormatName = 'json-pointer' then
+    return case Pointer.ParsePointer(Value) of
+      when Some(_): FormatResult.Valid;
+      when None: FormatResult.Invalid;
+    end case;
+  elsif FormatName = 'regex' then
+    return case Regex.Compile(Value) of
+      when Ok(_): FormatResult.Valid;
+      when Error(_): FormatResult.Invalid;
+    end case;
+  end if;
+
+  return FormatResult.Unknown;
+end function;
+
+end unit;
+

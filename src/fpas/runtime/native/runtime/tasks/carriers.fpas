@@ -1,0 +1,268 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#independent-task-scopes)
+
+unit Native.Runtime.Tasks.Carriers;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.Tasks as Tasks;
+uses Native.Runtime.Tasks.Context.Platform as Platform;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Native.Runtime.Tasks.Stack as Stack;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Tasks.Wakeup as Wakeup;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os <> 'windows'
+uses Native.Runtime.Overflow.Platform as Overflow;
+#endif
+@Rt.Routine
+function Next(Worker: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Worker, Layout.CarrierNext);
+end function;
+
+// Only the top-level group can have independent carriers. The owner arms this
+// flag under exclusive access if at least one child can still make progress.
+@Rt.Routine
+function BlockWatch(): Mem.Address;
+begin
+  return Mem.StaticStorage(8);
+end function;
+
+// A child can enter Send or Join after the owner has checked for deadlock.
+// Request one new check. Do not wake the group on every retry of the wait.
+@Rt.Routine
+procedure ReportBlock();
+begin
+  const Flag: Mem.Address := BlockWatch();
+  if Mem.LoadU64(Flag, cast 0 as uint64) = cast 0 as uint64 then
+    return;
+  end if;
+  const Lock: Mem.Address := Threads.LockFields();
+  const Waiting: boolean := Mem.LoadU64(Flag, cast 0 as uint64) <> cast 0 as uint64;
+  Mem.StoreU64(Flag, cast 0 as uint64, cast 0 as uint64);
+  Threads.UnlockFields(Lock);
+  if Waiting then
+    Wakeup.Notify();
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure Run(Worker: Mem.Address; Group: Mem.Address);
+begin
+  const EntryPoint: Mem.Address := Stack.EntryPoint();
+  while true do
+    const Ticket: uint64 := Wakeup.Snapshot();
+    Threads.Enter(Worker);
+    const Task: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerTask);
+    if Task = Mem.NullAddress then
+      const Stop: boolean := Mem.LoadU8(Group, Layout.GroupStopping) <> cast 0 as uint8;
+      Threads.Leave(Worker);
+      if Stop then
+        return;
+      end if;
+
+      Wakeup.Wait(Ticket);
+      continue;
+    end if;
+
+    if Mem.LoadAddress(Task, Layout.TaskContext) = Mem.NullAddress then
+      const Context: Mem.Address := Platform.Create(EntryPoint);
+      if Context <> Mem.NullAddress then
+        Mem.StoreAddress(Task, Layout.TaskContext, Context);
+      end if;
+    end if;
+
+    const Ready: boolean := Mem.LoadAddress(Task, Layout.TaskContext) <> Mem.NullAddress;
+    if Ready then
+      Execution.ResumeWorker(Worker, Task);
+    end if;
+
+    if not Ready or (Mem.LoadU8(Task, Layout.TaskFinished) <> cast 0 as uint8) then
+      discard Threads.Pause();
+      if Ready then
+        Tasks.Complete(Execution.Heap(), Group, Mem.NullAddress, Task);
+      else
+        Tasks.Reject(Group, Mem.NullAddress, Task);
+      end if;
+
+      Mem.StoreAddress(Worker, Layout.CpuWorkerTask, Mem.NullAddress);
+      Threads.Leave(Worker);
+    else
+      const Idle: boolean := Execution.Parked(Task);
+      const TaskDeadline: uint64 := if Idle then
+        Execution.Deadline(Task)
+      else
+        cast 0 as uint64
+      end if;
+      if Execution.Blocked(Task) then
+        ReportBlock();
+      end if;
+
+      Threads.Leave(Worker);
+      if Idle then
+        Wakeup.WaitUntil(Ticket, TaskDeadline);
+      end if;
+    end if;
+  end while;
+end procedure;
+
+@Rt.Routine
+procedure Enter(Worker: Mem.Address);
+begin
+#if target.os <> 'windows'
+  const SignalStack: Mem.Address := Overflow.OpenWorker();
+  const Bound: boolean := (SignalStack <> Mem.NullAddress) and Threads.Bind(Worker);
+#else
+  const Bound: boolean := Threads.Bind(Worker);
+#endif
+  const Dispatch: Mem.Address := if Bound then
+    Platform.Host()
+  else
+    Mem.NullAddress
+  end if;
+  if Dispatch <> Mem.NullAddress then
+    Execution.Initialize();
+    Execution.SetHooks(Execution.Monitor() <> Mem.NullAddress);
+  end if;
+
+  const Startup: Mem.Address := Mem.LoadAddress(Worker, Layout.CarrierStartup);
+  Sync.Lock(Startup);
+  Mem.StoreAddress(Worker, Layout.CpuWorkerDispatch, Dispatch);
+  Mem.StoreU64(Worker, Layout.CpuWorkerReady, cast 1 as uint64);
+  Sync.Notify(Startup, cast 0 as uint64);
+  Sync.Unlock(Startup);
+  if Dispatch <> Mem.NullAddress then
+    Run(Worker, Mem.LoadAddress(Worker, Layout.CarrierGroup));
+  end if;
+
+  Platform.CloseThread(Dispatch);
+#if target.os <> 'windows'
+  Overflow.CloseWorker(SignalStack);
+#endif
+end procedure;
+
+@Rt.Routine
+#if target.os = 'windows'
+function Callback(Worker: Mem.Address): uint32;
+begin
+  Enter(Worker);
+  return cast 0 as uint32;
+end function;
+#else
+function Callback(Worker: Mem.Address): Mem.Address;
+begin
+  Enter(Worker);
+  return Mem.NullAddress;
+end function;
+#endif
+@Rt.Routine
+function Create(Gate: Mem.Address; Group: Mem.Address; Startup: Mem.Address): Mem.Address;
+begin
+  const Worker: Mem.Address := Mem.Allocate(Layout.CarrierSize);
+  if Worker = Mem.NullAddress then
+    return Worker;
+  end if;
+
+  Mem.Zero(Worker, Layout.CarrierSize);
+  Mem.StoreAddress(Worker, Layout.CpuWorkerGate, Gate);
+  Mem.StoreAddress(Worker, Layout.CarrierGroup, Group);
+  Mem.StoreAddress(Worker, Layout.CarrierStartup, Startup);
+  const Handle: Mem.Address := Addressing.At(Worker, Layout.CpuWorkerHandle);
+  if Sync.Start(Handle, Mem.Callback(Callback), Worker) then
+    Sync.Lock(Startup);
+    while Mem.LoadU64(Worker, Layout.CpuWorkerReady) = cast 0 as uint64 do
+      Sync.Wait(Startup, cast 0 as uint64);
+    end while;
+    const Ready: boolean := Mem.LoadAddress(Worker, Layout.CpuWorkerDispatch) <> Mem.NullAddress;
+    Sync.Unlock(Startup);
+    if Ready then
+      return Worker;
+    end if;
+
+    Sync.Join(Handle);
+  end if;
+
+  Mem.Free(Worker);
+  return Mem.NullAddress;
+end function;
+
+// Assign Task to a free carrier. A live task stack always stays on its original OS thread.
+@Rt.Routine
+public function Submit(
+  List: Mem.Address;
+  Gate: Mem.Address;
+  Group: Mem.Address;
+  Startup: Mem.Address;
+  Task: Mem.Address
+): boolean;
+begin
+  var Worker: Mem.Address := Mem.LoadAddress(List, cast 0 as uint64);
+  while (Worker <> Mem.NullAddress)
+    and (Mem.LoadAddress(Worker, Layout.CpuWorkerTask) <> Mem.NullAddress) do
+    Worker := Next(Worker);
+  end while;
+
+  if Worker = Mem.NullAddress then
+    Worker := Create(Gate, Group, Startup);
+    if Worker = Mem.NullAddress then
+      return false;
+    end if;
+
+    Mem.StoreAddress(Worker, Layout.CarrierNext, Mem.LoadAddress(List, cast 0 as uint64));
+    Mem.StoreAddress(List, cast 0 as uint64, Worker);
+  end if;
+
+  Mem.StoreAddress(Worker, Layout.CpuWorkerTask, Task);
+  Wakeup.Notify();
+  return true;
+end function;
+
+// Return whether every assigned child blocks without progress.
+@Rt.Routine
+public function Blocked(List: Mem.Address): boolean;
+begin
+  const Progress: uint64 := Execution.Progress();
+  var Worker: Mem.Address := Mem.LoadAddress(List, cast 0 as uint64);
+  while Worker <> Mem.NullAddress do
+    const Task: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerTask);
+    if (Task <> Mem.NullAddress) and (not Execution.Blocked(Task)
+      or (Mem.LoadU64(Task, Layout.TaskWaitProgress) <> Progress))
+    then
+      Mem.StoreU64(BlockWatch(), cast 0 as uint64, cast 1 as uint64);
+      return false;
+    end if;
+
+    Worker := Next(Worker);
+  end while;
+
+  return true;
+end function;
+
+// Join carriers once the scope stops and all their assigned tasks have finished.
+@Rt.Routine
+public procedure Join(List: Mem.Address);
+begin
+  Mem.StoreU64(BlockWatch(), cast 0 as uint64, cast 0 as uint64);
+  var Worker: Mem.Address := Mem.LoadAddress(List, cast 0 as uint64);
+  while Worker <> Mem.NullAddress do
+    Sync.Join(Addressing.At(Worker, Layout.CpuWorkerHandle));
+    Worker := Next(Worker);
+  end while;
+end procedure;
+
+// Free the joined carrier storage after releasing all worker pages.
+@Rt.Routine
+public procedure Dispose(List: Mem.Address);
+begin
+  var Worker: Mem.Address := Mem.LoadAddress(List, cast 0 as uint64);
+  while Worker <> Mem.NullAddress do
+    const Following: Mem.Address := Next(Worker);
+    Mem.Free(Worker);
+    Worker := Following;
+  end while;
+end procedure;
+
+end unit;
+

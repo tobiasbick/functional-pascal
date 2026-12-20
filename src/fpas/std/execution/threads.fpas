@@ -1,0 +1,148 @@
+// [Documentation](../../../../docs/pascal/std/execution/threads.md)
+
+unit Std.Execution.Threads;
+
+uses Std.Execution.Native as Native;
+uses Std.Execution.Tasks as Tasks;
+
+// Running thread group that admits each started child on its own OS thread.
+// Valid only while its Run call is active.
+public type Scope = record
+  Inner: Tasks.Scope;
+
+  // Return the underlying Tasks.Scope for Mvu.Runner or Actors.Spawn.
+  public function AsTasks(Self: Scope): Tasks.Scope;
+  begin
+    return Self.Inner;
+  end function;
+
+  // Construct a thread scope from a validated task scope token.
+  public static function FromToken(Token: uint64): Scope;
+  begin
+    return Scope(Inner := Tasks.Scope(Token := Token));
+  end function;
+end record;
+
+// Configuration for starting an OS thread in a thread scope.
+public type Options = record
+  // Optional human-readable label for the thread handle.
+  public Name: string := '';
+end record;
+
+// State of a started thread with success type A and expected error type E.
+public type Status of (A, E) where E: Error = enum
+  // The thread is queued below the group's concurrency limit.
+  Pending;
+  // The thread is running or waiting.
+  Running;
+  // The thread returned Outcome.
+  Finished(Outcome: result of (A, E));
+  // The thread stopped after cancellation and finished its cleanup.
+  Cancelled;
+end enum;
+
+// Handle to one OS thread started in a thread scope. Valid only while that scope runs.
+public type Handle of (A, E) where E: Error = record
+  Inner: Tasks.Handle of (A, E);
+  Label: string;
+
+  // Return the configured thread label.
+  public function ThreadName(Self: Handle of (A, E)): string;
+  begin
+    return Self.Label;
+  end function;
+
+  // Request cancellation of Self without waiting for cleanup.
+  public procedure CancelThread(Self: Handle of (A, E));
+  begin
+    Tasks.Cancel(Self.Inner);
+  end procedure;
+
+  // Return the current status of Self without waiting.
+  public function PollThread(Self: Handle of (A, E)): Status of (A, E);
+  begin
+    return case Tasks.Poll(Self.Inner) of
+      when Tasks.Status.Pending: Status.Pending;
+      when Tasks.Status.Running: Status.Running;
+      when Tasks.Status.Finished(const Outcome: result of (A, E)): Status.Finished(Outcome);
+      when Tasks.Status.Cancelled: Status.Cancelled;
+    end case;
+  end function;
+
+  // Wait until Self stops and return its outcome, or None after cancellation.
+  public function JoinThread(Self: Handle of (A, E)): option of result of (A, E);
+  begin
+    return Tasks.Join(Self.Inner);
+  end function;
+
+  // Wrap a started task handle and its label.
+  public static function Wrap(Inner: Tasks.Handle of (A, E); Label: string): Handle of (A, E);
+  begin
+    return Handle(Inner := Inner, Label := Label);
+  end function;
+end record;
+
+// Run Body on the calling thread and admit each started child on its own OS thread.
+// Limit bounds how many child threads can be active at once. Run it outside other task scopes.
+public function Run of (A, E)(
+  Body: escaping function(Within: Scope): result of (A, E);
+  Limit: int64
+): result of (A, E);
+where E: Error;
+requires Limit > 0;
+  function Enter(Token: uint64): result of (A, E);
+  begin
+    return Body(Scope.FromToken(Token));
+  end function;
+
+begin
+  return Native.OpenIndependent(Enter, Limit);
+end function;
+
+// Expose Within as a Tasks.Scope for libraries such as Std.Execution.Actors or Std.Ui.Mvu.Runner.
+public function TaskScope(Within: Scope): Tasks.Scope;
+begin
+  return Within.AsTasks();
+end function;
+
+// Start Work on an OS thread in Within with Settings and return its handle.
+public function Start of (A, E)(
+  Within: Scope;
+  Work: escaping function(): result of (A, E);
+  Settings: Options
+): Handle of (A, E);
+where E: Error;
+begin
+  return Handle.Wrap(Tasks.Start(Within.AsTasks(), Work), Settings.Name);
+end function;
+
+// Return the configured label of Thread.
+public function Name of (A, E)(Thread: Handle of (A, E)): string;
+where E: Error;
+begin
+  return Thread.ThreadName();
+end function;
+
+// Request cancellation of Thread without waiting for its cleanup.
+public procedure Cancel of (A, E)(Thread: Handle of (A, E));
+where E: Error;
+begin
+  Thread.CancelThread();
+end procedure;
+
+// Return the current status of Thread without waiting.
+public function Poll of (A, E)(Thread: Handle of (A, E)): Status of (A, E);
+where E: Error;
+begin
+  return Thread.PollThread();
+end function;
+
+// Wait until Thread stops and return its outcome, or None after cancellation.
+public function Join of (A, E)(Thread: Handle of (A, E)): option of result of (A, E);
+where E: Error;
+begin
+  return Thread.JoinThread();
+end function;
+
+end unit;
+

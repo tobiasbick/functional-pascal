@@ -1,0 +1,156 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.Paging;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+
+const CursorVersion: string := 'p2';
+
+// Usage message for a page size outside the supported range.
+public const LimitMessage: string := '--limit must be between 1 and 1000.';
+// Usage message for a malformed cursor or one bound to another request.
+public const InvalidMessage: string := 'Use the nextCursor from the same command and selectors, or omit --cursor to start again.';
+// Recovery message for a cursor whose input snapshot has changed.
+public const StaleMessage: string := 'The input snapshot changed. Omit --cursor to start again.';
+
+// A prepared query's page size, starting offset, and cursor identity.
+public type Page = record
+  // Maximum number of matching items to return on this page.
+  public Limit: int64 := 0;
+  // Number of matching items preceding this page.
+  public Offset: int64 := 0;
+  // Fingerprint of the canonical selectors that identify the query.
+  public RequestId: string := '';
+  // Snapshot required by the supplied cursor. Empty on the first page.
+  public ExpectedSnapshot: string := '';
+end record;
+
+// Report whether Limit is an accepted page size from 1 through 1000.
+public function ValidLimit(Limit: int64): boolean;
+begin
+  return (Limit >= 1) and (Limit <= 1000);
+end function;
+
+function IsSnapshotId(Value: string): boolean;
+begin
+  const Bytes: array of uint8 := Value.ToUtf8Bytes();
+  if Bytes.Length() <> Fingerprints.TextWidth then
+    return false;
+  end if;
+
+  return Arrays.All(
+    Bytes,
+    function(Byte: uint8): boolean begin
+      return ((Byte >= 48) and (Byte <= 57)) or ((Byte >= 97) and (Byte <= 102));
+    end function
+  );
+end function;
+
+// Bind the validated Limit to Selectors. Return a first page when Cursor is absent, or None when
+// Cursor is malformed or belongs to a different request.
+public function Prepare(
+  Selectors: array of string;
+  Limit: int64;
+  Cursor: option of string
+): option of Page;
+begin
+  var Request: Builder.Buffer := Builder.Empty();
+  for Selector: string in Selectors do
+    Builder.Append(var Request, Json.Quote(Selector) + ',');
+  end for;
+  const RequestId: string := Fingerprints.Bytes(Builder.Finish(Request).ToUtf8Bytes());
+  case Cursor of
+    when None:
+      return Some(Page(Limit := Limit, RequestId := RequestId));
+    when Some(const Token: string):
+      // Allow two fingerprints, three separators, and up to 19 digits for an int64 offset.
+      if (Token = '') or (Token.Length() > CursorVersion.Length() + 2 * Fingerprints.TextWidth +
+        22)
+      then
+        return None;
+      end if;
+      var Parts: array of string := [];
+      var Part: string := '';
+      for Index: int64 := 0 to Token.Length() - 1 do
+        const Character: char := Token[Index];
+        if Character = '.' then
+          Parts := Parts + [Part];
+          Part := '';
+        else
+          Part := Part + cast Character as string;
+        end if;
+      end for;
+
+      if (Parts.Length() <> 3) or (Parts[
+        0
+      ] <> CursorVersion) or (Parts[1] <> RequestId) or (Parts[2] = '')
+      then
+        return None;
+      end if;
+
+      if not IsSnapshotId(Parts[2]) then
+        return None;
+      end if;
+
+      case Json.TryToInt64(Json.JsonValue.NumberValue(Part)) of
+        when Some(const Offset: int64) if Offset > 0:
+          return Some(
+            Page(
+              Limit := Limit,
+              Offset := Offset,
+              RequestId := RequestId,
+              ExpectedSnapshot := Parts[2]
+            )
+          );
+        when Some(_), None:
+          return None;
+      end case;
+  end case;
+end function;
+
+// Return a cursor after Count items on PageSpec for Snapshot.
+public function NextCursor(PageSpec: Page; Snapshot: string; Count: int64): string;
+begin
+  return CursorVersion + '.' + PageSpec.RequestId + '.' + Snapshot + '.' +
+    Diagnostics.FormatDecimal(PageSpec.Offset + Count);
+end function;
+
+// Encode the page metadata for PageSpec and Snapshot. Total counts all matches and Count counts
+// the returned items. Include a continuation cursor when more matches remain.
+public function Fields(PageSpec: Page; Snapshot: string; Total: int64; Count: int64): string;
+begin
+  const More: boolean := (Count > 0) and (Count < Total - PageSpec.Offset);
+  var Next: string := 'null';
+  if More then
+    Next := Json.Quote(NextCursor(PageSpec, Snapshot, Count));
+  end if;
+
+  return ',"totalCount":' + Diagnostics.FormatDecimal(Total) +
+    ',"truncated":' + (if More then
+    'true'
+  else
+    'false'
+  end if) +
+    ',"snapshotId":' + Json.Quote(Snapshot) + ',"nextCursor":' + Next;
+end function;
+
+// Write one JSON error with Status and Message, then set ExitStatus for the command.
+public procedure PrintError(Status: string; Message: string; ExitStatus: uint8);
+begin
+  Console.WriteLn(
+    Reports.JsonHeader + ',"status":' + Json.Quote(Status) + ',"message":' + Json.Quote(Message) +
+    Reports.ProblemField(Message, ExitStatus) + '}'
+  );
+  Process.SetExitCode(ExitStatus);
+end procedure;
+
+end unit;
+

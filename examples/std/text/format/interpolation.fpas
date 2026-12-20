@@ -1,0 +1,17 @@
+// [Documentation](../../../../docs/pascal/language/basics/interpolation.md)
+
+program InterpolatedMessages;
+
+uses Std.Console as Console;
+
+begin
+  const Name: string := 'Ada';
+  const Price: float64 := 12.5;
+  const Color: int64 := $FF;
+  Console.WriteLn($"Hello, {Name}!");
+  Console.WriteLn($"Price: {Price:F2} EUR");
+  Console.WriteLn($"Color: #{Color:X6}");
+end;
+
+end program;
+

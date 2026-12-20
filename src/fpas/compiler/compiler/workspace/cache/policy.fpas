@@ -1,0 +1,385 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#artifact-cache)
+
+unit Compiler.Workspace.Cache.Policy;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Text.Format as NumberFormat;
+uses Std.Text.Parse as ScalarParse;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Workspace.CacheDirectory as Directory;
+
+// Configuration origin for one cache setting.
+public type Source = enum
+  // Built-in compiler default.
+  DefaultValue;
+  // FPAS_CACHE_* environment variable.
+  Environment;
+  // Global --cache-* command-line option.
+  Cli;
+end enum;
+
+// Classification of one entry inside a cache directory.
+public type ArtifactKind = enum
+  // Incremental build receipt (.build).
+  Build;
+  // Saved executable for fpas run (.run).
+  Run;
+  // Saved test suite build (.tests) or failure selection (.test-history).
+  Tests;
+  // Saved debugger executable (.debug).
+  Debug;
+  // Saved profiler executable (.profile).
+  Profile;
+  // Saved incremental check receipt (.check-*).
+  Check;
+  // Saved query index (.query-index-*).
+  Index;
+  // Saved checked unit and syntax (.unit-1).
+  UnitCheck;
+  // Lock file alongside an artifact (*.lock).
+  Lock;
+  // Abandoned temporary staging directory (.test-* or .fpas-build-*).
+  Temp;
+  // Internal GC timestamp or lock file (.gc-stamp or .gc.lock).
+  Control;
+  // Unrecognized file or directory left untouched by FPAS.
+  Other;
+end enum;
+
+// Effective cache policy for the current compiler invocation.
+public type Settings = record
+  // Maximum size of one cache directory in MiB. Zero disables persistent caching.
+  public MaxMb: int64 := 512;
+  // High-water byte budget derived from MaxMb.
+  public BudgetBytes: int64 := 536870912;
+  // Low-water byte target (75% of BudgetBytes) used when trimming a cache directory.
+  public LowWaterBytes: int64 := 402653184;
+  // Origin of MaxMb.
+  public MaxMbSource: Source := Source.DefaultValue;
+  // Maximum unused age in days before automatic eviction. Zero disables age eviction.
+  public MaxAgeDays: int64 := 14;
+  // Maximum unused age in seconds derived from MaxAgeDays.
+  public MaxAgeSeconds: int64 := 1209600;
+  // Origin of MaxAgeDays.
+  public MaxAgeDaysSource: Source := Source.DefaultValue;
+  // Whether automatic garbage collection runs on cache writes.
+  public GcEnabled: boolean := true;
+  // Origin of GcEnabled.
+  public GcSource: Source := Source.DefaultValue;
+  // Explicit cache directory override, or empty when using project or workspace defaults.
+  public DirOverride: string := '';
+  // Origin of DirOverride.
+  public DirSource: Source := Source.DefaultValue;
+end record;
+
+// Optional command-line overrides that take precedence over environment variables.
+public type CliOverrides = record
+  // Value supplied for --cache-max-mb.
+  public MaxMb: option of int64 := None;
+  // Value supplied for --cache-max-age-days.
+  public MaxAgeDays: option of int64 := None;
+  // Value supplied for --cache-gc ('on' or 'off').
+  public GcMode: option of string := None;
+  // Value supplied for --cache-dir.
+  public CacheDir: option of string := None;
+end record;
+
+// Environment variable name for the size limit in MiB.
+public const EnvMaxMb: string := 'FPAS_CACHE_MAX_MB';
+// Environment variable name for the maximum unused age in days.
+public const EnvMaxAgeDays: string := 'FPAS_CACHE_MAX_AGE_DAYS';
+// Environment variable name for enabling or disabling automatic GC.
+public const EnvGc: string := 'FPAS_CACHE_GC';
+// Environment variable name for overriding the cache directory.
+public const EnvDir: string := 'FPAS_CACHE_DIR';
+
+const BytesPerMiB: int64 := 1048576;
+const SecondsPerDay: int64 := 86400;
+const MaxMbUpperLimit: int64 := 1048576;
+const MaxAgeUpperLimit: int64 := 36500;
+
+var ActiveSettings: Settings := Settings();
+
+// Return the active cache policy for this process.
+public function Current(): Settings;
+begin
+  return ActiveSettings;
+end function;
+
+// Return the human- and JSON-readable origin label for Origin.
+public function SourceName(Origin: Source): string;
+begin
+  return case Origin of
+    when Source.DefaultValue: 'default';
+    when Source.Environment: 'env';
+    when Source.Cli: 'cli';
+  end case;
+end function;
+
+// Read the current wall-clock Unix epoch time in seconds, or zero when unavailable.
+public function WallClockSeconds(): int64;
+begin
+  case Time.UnixSeconds() of
+    when Ok(const Seconds: uint64):
+      return cast Seconds as int64;
+    when Error(_):
+      return 0;
+  end case;
+end function;
+
+function TrimSetting(Text: string): string;
+begin
+  return Strings.TrimCharacters(Text, ' '#9#10#13);
+end function;
+
+function ReadEnv(Name: string): result of (option of string, string);
+begin
+  case Process.Environment(Name) of
+    when Ok(const Value: string):
+      return Ok(Some(Value));
+    when Error(Fs.IoError.NotFound):
+      return Ok(None);
+    when Error(_):
+      return Error(Name + ' contains invalid UTF-8 text.');
+  end case;
+end function;
+
+function ParseNonNegativeInt(Raw: string; Limit: int64; Label: string): result of (int64, string);
+begin
+  const Clean: string := TrimSetting(Raw);
+  if Clean = '' then
+    return Error(
+      Label + ' must be an integer between 0 and ' + Diagnostics.FormatDecimal(Limit) + '.'
+    );
+  end if;
+
+  const SignWidth: int64 := if Clean[0] = '-' then
+    1
+  else
+    0
+  end if;
+  const Canonical: boolean := (Clean[0] <> '+')
+    and ((Clean.Length() <= SignWidth + 1) or (Clean[SignWidth] <> '0'));
+  case ScalarParse.Int64(Clean, NumberFormat.Radix.Decimal) of
+    when Ok(const Number: int64) if Canonical and (Number >= 0) and (Number <= Limit):
+      return Ok(Number);
+    when Ok(_), Error(_):
+      return Error(
+        Label + ' must be an integer between 0 and ' + Diagnostics.FormatDecimal(Limit) + '.'
+      );
+  end case;
+end function;
+
+function ParseGcMode(Raw: string; Label: string): result of (boolean, string);
+begin
+  const Clean: string := Strings.LowerAscii(TrimSetting(Raw));
+  if Clean in ['on', '1', 'true'] then
+    return Ok(true);
+  elsif Clean in ['off', '0', 'false'] then
+    return Ok(false);
+  end if;
+
+  return Error(Label + ' must be on or off.');
+end function;
+
+function ResolveDirPath(Raw: string; Label: string): result of (string, string);
+begin
+  const Clean: string := TrimSetting(Raw);
+  if Clean = '' then
+    return Error(Label + ' requires a directory path.');
+  end if;
+  const Style: Paths.Style := Paths.NativeStyle();
+  case Paths.Absolute(Clean) of
+    when Ok(const Full: string):
+      return Ok(Paths.Normalize(Full, Style));
+    when Error(_):
+      return Error('Cannot resolve ' + Label + ' ' + Clean + '.');
+  end case;
+end function;
+
+// Resolve and activate cache settings using strict CLI > environment > default precedence.
+// Return an actionable error message when an effective setting is invalid.
+public function Configure(Overrides: CliOverrides): result of (Settings, string);
+begin
+  var Next: Settings := Settings();
+
+  case Overrides.MaxMb of
+    when Some(const Value: int64):
+      if (Value < 0) or (Value > MaxMbUpperLimit) then
+        return Error(
+          '--cache-max-mb must be between 0 and ' + Diagnostics.FormatDecimal(MaxMbUpperLimit) + '.'
+        );
+      end if;
+
+      Next.MaxMb := Value;
+      Next.MaxMbSource := Source.Cli;
+    when None:
+      case try ReadEnv(EnvMaxMb) of
+        when Some(const Raw: string) if TrimSetting(Raw) <> '':
+          Next.MaxMb := try ParseNonNegativeInt(Raw, MaxMbUpperLimit, EnvMaxMb);
+          Next.MaxMbSource := Source.Environment;
+        when Some(_), None:
+          null;
+      end case;
+  end case;
+
+  case Overrides.MaxAgeDays of
+    when Some(const Value: int64):
+      if (Value < 0) or (Value > MaxAgeUpperLimit) then
+        return Error(
+          '--cache-max-age-days must be between 0 and ' + Diagnostics.FormatDecimal(
+            MaxAgeUpperLimit
+          ) + '.'
+        );
+      end if;
+
+      Next.MaxAgeDays := Value;
+      Next.MaxAgeDaysSource := Source.Cli;
+    when None:
+      case try ReadEnv(EnvMaxAgeDays) of
+        when Some(const Raw: string) if TrimSetting(Raw) <> '':
+          Next.MaxAgeDays := try ParseNonNegativeInt(Raw, MaxAgeUpperLimit, EnvMaxAgeDays);
+          Next.MaxAgeDaysSource := Source.Environment;
+        when Some(_), None:
+          null;
+      end case;
+  end case;
+
+  case Overrides.GcMode of
+    when Some(const Raw: string):
+      Next.GcEnabled := try ParseGcMode(Raw, '--cache-gc');
+      Next.GcSource := Source.Cli;
+    when None:
+      case try ReadEnv(EnvGc) of
+        when Some(const Raw: string) if TrimSetting(Raw) <> '':
+          Next.GcEnabled := try ParseGcMode(Raw, EnvGc);
+          Next.GcSource := Source.Environment;
+        when Some(_), None:
+          null;
+      end case;
+  end case;
+
+  case Overrides.CacheDir of
+    when Some(const Raw: string):
+      Next.DirOverride := try ResolveDirPath(Raw, '--cache-dir');
+      Next.DirSource := Source.Cli;
+    when None:
+      case try ReadEnv(EnvDir) of
+        when Some(const Raw: string) if TrimSetting(Raw) <> '':
+          Next.DirOverride := try ResolveDirPath(Raw, EnvDir);
+          Next.DirSource := Source.Environment;
+        when Some(_), None:
+          null;
+      end case;
+  end case;
+
+  Next.BudgetBytes := Next.MaxMb * BytesPerMiB;
+  Next.LowWaterBytes := (Next.BudgetBytes * 3) div 4;
+  Next.MaxAgeSeconds := Next.MaxAgeDays * SecondsPerDay;
+  ActiveSettings := Next;
+  Directory.UseOverride(Next.DirOverride);
+  return Ok(Next);
+end function;
+
+function IsHexPrefix(Text: string; Count: int64): boolean;
+begin
+  if Text.Length() < Count then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Count - 1 do
+    const Ch: char := Text[Index];
+    if not (((Ch >= '0') and (Ch <= '9')) or ((Ch >= 'a') and (Ch <= 'f'))) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Classify one immediate directory entry by its FPAS cache naming contract.
+public function Classify(Name: string; EntryKind: Fs.EntryKind): ArtifactKind;
+begin
+  if EntryKind = Fs.EntryKind.Directory then
+    if Strings.StartsWith(Name, '.test-') or Strings.StartsWith(Name, '.fpas-build-') then
+      return ArtifactKind.Temp;
+    end if;
+
+    return ArtifactKind.Other;
+  end if;
+
+  if EntryKind <> Fs.EntryKind.RegularFile then
+    return ArtifactKind.Other;
+  end if;
+
+  if (Name = '.gc-stamp') or (Name = '.gc.lock') then
+    return ArtifactKind.Control;
+  end if;
+
+  if IsHexPrefix(Name, 16) and (Name.Length() > 17) and (Name[16] = '.') then
+    if Strings.EndsWith(Name, '.build') then
+      return ArtifactKind.Build;
+    end if;
+
+    if Strings.EndsWith(Name, '.run') then
+      return ArtifactKind.Run;
+    end if;
+
+    if Strings.EndsWith(Name, '.tests') or Strings.EndsWith(Name, '.test-history') then
+      return ArtifactKind.Tests;
+    end if;
+
+    if Strings.EndsWith(Name, '.debug') then
+      return ArtifactKind.Debug;
+    end if;
+
+    if Strings.EndsWith(Name, '.profile') then
+      return ArtifactKind.Profile;
+    end if;
+
+    if Strings.EndsWith(Name, '.lock') then
+      return ArtifactKind.Lock;
+    end if;
+
+    if Strings.EndsWith(Name, '.unit-1') then
+      return ArtifactKind.UnitCheck;
+    end if;
+
+    if '.check-' in Name then
+      return ArtifactKind.Check;
+    end if;
+
+    if '.query-index-' in Name then
+      return ArtifactKind.Index;
+    end if;
+  end if;
+
+  return ArtifactKind.Other;
+end function;
+
+// Return the canonical CLI and JSON label for Kind.
+public function KindName(Kind: ArtifactKind): string;
+begin
+  return case Kind of
+    when ArtifactKind.Build: 'build';
+    when ArtifactKind.Run: 'run';
+    when ArtifactKind.Tests: 'tests';
+    when ArtifactKind.Debug: 'debug';
+    when ArtifactKind.Profile: 'profile';
+    when ArtifactKind.Check: 'check';
+    when ArtifactKind.Index: 'index';
+    when ArtifactKind.UnitCheck: 'unit';
+    when ArtifactKind.Lock: 'lock';
+    when ArtifactKind.Temp: 'temp';
+    when ArtifactKind.Control: 'control';
+    when ArtifactKind.Other: 'other';
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,236 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.X64.Machine.Transfers;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Arc as Arc;
+uses Compiler.Backend.X64.Machine.Operands as Operands;
+uses Compiler.Ssa.Ownership.Model as Ownership;
+uses Runtime.Memory as Mem;
+
+// A 32-bit displacement that needs the offset of a later block.
+public type Jump = record
+  // Code offset of the displacement.
+  public Site: uint64;
+  // Index of the destination block.
+  public Target: int64;
+end record;
+
+// Move source that a broken cycle keeps in RCX.
+const SavedSource: int64 := -1;
+
+function SameLocation(F: Frame.Layout; A: int64; B: int64): boolean;
+begin
+  if (A = SavedSource) or F.Constant[A] or (F.ValueReg[A] <> F.ValueReg[B]) then
+    return false;
+  end if;
+
+  return (F.ValueReg[A] >= 0) or (F.ValueFrame[A] = F.ValueFrame[B]);
+end function;
+
+function PendingMoves(F: Frame.Layout; Edge: Machine.Edge): array of Machine.Move;
+begin
+  var Pending: array of Machine.Move := [];
+  for Item: Machine.Move in Edge.Moves do
+    if not SameLocation(F, Item.Source, Item.Destination) then
+      Pending := Pending + [Item];
+    end if;
+  end for;
+
+  return Pending;
+end function;
+
+procedure Copy(F: Frame.Layout; Item: Machine.Move);
+begin
+  const Target: int64 := F.ValueReg[Item.Destination];
+  if Target >= 0 then
+    if Item.Source = SavedSource then
+      Encoding.Move(F.State, cast Target as uint64, Encoding.Rcx);
+    else
+      Frame.LoadValue(F, cast Target as uint64, Item.Source);
+    end if;
+
+    return;
+  end if;
+  var Source: uint64 := Encoding.Rax;
+  if Item.Source = SavedSource then
+    Source := Encoding.Rcx;
+  elsif F.ValueReg[Item.Source] >= 0 then
+    Source := cast F.ValueReg[Item.Source] as uint64;
+  else
+    Frame.LoadValue(F, Source, Item.Source);
+  end if;
+
+  Encoding.FrameOp(
+    F.State,
+    cast $89 as uint64,
+    Source,
+    Frame.ValueOffset(F, Item.Destination)
+  );
+end procedure;
+
+// Return the index of a move that overwrites no source of another pending move, or -1.
+function FreeMove(F: Frame.Layout; Pending: array of Machine.Move; Done: array of boolean): int64;
+begin
+  for I: int64 := 0 to Pending.Length() - 1 do
+    if Done[I] then
+      continue;
+    end if;
+    var Free: boolean := true;
+    for J: int64 := 0 to Pending.Length() - 1 do
+      if not Done[J] and (J <> I) and SameLocation(
+        F, Pending[J].Source, Pending[I].Destination
+      )
+      then
+        Free := false;
+        break;
+      end if;
+    end for;
+
+    if Free then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Execute Moves as one parallel assignment. RCX breaks a cycle and RAX copies between slots.
+procedure Assign(F: Frame.Layout; Moves: array of Machine.Move);
+begin
+  var Pending: array of Machine.Move := Moves;
+  var Done: array of boolean := array.CreateFilled(Moves.Length(), false);
+  var Left: int64 := Moves.Length();
+  while Left > 0 do
+    const Next: int64 := FreeMove(F, Pending, Done);
+    if Next >= 0 then
+      Copy(F, Pending[Next]);
+      Done[Next] := true;
+      Left := Left - 1;
+      continue;
+    end if;
+    var First: int64 := 0;
+    while Done[First] do
+      First := First + 1;
+    end while;
+    const Source: int64 := Pending[First].Source;
+    Frame.LoadValue(F, Encoding.Rcx, Source);
+    for I: int64 := First to Pending.Length() - 1 do
+      if not Done[I] and (Pending[I].Source <> SavedSource)
+        and ((Pending[I].Source = Source) or SameLocation(F, Pending[I].Source, Source))
+      then
+        Pending[I].Source := SavedSource;
+      end if;
+    end for;
+  end while;
+end procedure;
+
+procedure JumpTo(F: Frame.Layout; Target: int64; var Jumps: array of Jump);
+begin
+  Jumps := Jumps + [Jump(Site := Code.Here(F.State), Target := Target)];
+  Code.Emit32(F.State, cast 0 as uint64);
+end procedure;
+
+function EdgeSite(F: Frame.Layout; B: int64; Index: int64): Ownership.Site;
+begin
+  return if F.Direct.Length() > 0 then
+    F.Ownership.Blocks[B].Edges[Index]
+  else
+    Ownership.Site()
+  end if;
+end function;
+
+// Perform the moves of Edge at Index in block B and jump unless its target is FallthroughTarget.
+// Append an unresolved displacement to Jumps.
+public procedure Follow(
+  F: Frame.Layout;
+  Edge: Machine.Edge;
+  B: int64;
+  Index: int64;
+  FallthroughTarget: int64;
+  var Jumps: array of Jump
+);
+begin
+  const Transfer: Ownership.Site := EdgeSite(F, B, Index);
+  Arc.BeforeEdge(F, Edge, Transfer);
+  Assign(F, PendingMoves(F, Edge));
+  Arc.AfterEdge(F, Edge, Transfer);
+  if Edge.Target <> FallthroughTarget then
+    Code.Emit(F.State, cast $e9 as uint64);
+    JumpTo(F, Edge.Target, var Jumps);
+  end if;
+end procedure;
+
+// Store the distance from the displacement at Site to the code offset Destination.
+public procedure Patch(State: Mem.Address; Site: uint64; Destination: uint64);
+begin
+  if not Code.HasFailed(State) then
+    Buffer.Put32(
+      Code.Output(State),
+      Site,
+      Code.Bits(cast Destination as int64 - cast Site as int64 - 4)
+    );
+  end if;
+end procedure;
+
+// Set the CPU flags for the condition of Body. Return the second opcode byte of the
+// conditional jump that is taken when the condition holds.
+function Test(F: Frame.Layout; Body: Machine.Block): uint64;
+begin
+  const Last: int64 := Body.Operations.Length() - 1;
+  if (Last >= 0) and (Body.Operations[Last].Form = Machine.Form.BranchCompare) then
+    return Operands.CompareWords(F, Body.Operations[Last]);
+  end if;
+  var Register: uint64 := Encoding.Rax;
+  if F.ValueReg[Body.Operand] >= 0 then
+    Register := cast F.ValueReg[Body.Operand] as uint64;
+  else
+    Frame.LoadValue(F, Register, Body.Operand);
+  end if;
+
+  Encoding.RegisterOp(F.State, cast $85 as uint64, Register, Register);
+  return cast $85 as uint64;
+end function;
+
+// Branch from block B to the true or false edge of Body. NextBlock follows in code order.
+public procedure Branch(
+  F: Frame.Layout;
+  Body: Machine.Block;
+  B: int64;
+  NextBlock: int64;
+  var Jumps: array of Jump
+);
+begin
+  const Taken: uint64 := Test(F, Body);
+  const Opposite: uint64 := Taken xor cast 1 as uint64;
+  const TrueEdge: Machine.Edge := Body.Edges[0];
+  const FalseEdge: Machine.Edge := Body.Edges[1];
+  const TrueDirect: boolean := (PendingMoves(F, TrueEdge).Length() = 0)
+    and not Arc.HasWork(F, TrueEdge, EdgeSite(F, B, 0));
+  const FalseDirect: boolean := (PendingMoves(F, FalseEdge).Length() = 0)
+    and not Arc.HasWork(F, FalseEdge, EdgeSite(F, B, 1));
+  Code.Emit(F.State, cast $0f as uint64);
+  if TrueDirect and (not FalseDirect or (FalseEdge.Target = NextBlock)) then
+    Code.Emit(F.State, Taken);
+    JumpTo(F, TrueEdge.Target, var Jumps);
+    Follow(F, FalseEdge, B, 1, NextBlock, var Jumps);
+  elsif FalseDirect then
+    Code.Emit(F.State, Opposite);
+    JumpTo(F, FalseEdge.Target, var Jumps);
+    Follow(F, TrueEdge, B, 0, NextBlock, var Jumps);
+  else
+    Code.Emit(F.State, Opposite);
+    const Site: uint64 := Code.Here(F.State);
+    Code.Emit32(F.State, cast 0 as uint64);
+    Follow(F, TrueEdge, B, 0, -1, var Jumps);
+    Patch(F.State, Site, Code.Here(F.State));
+    Follow(F, FalseEdge, B, 1, NextBlock, var Jumps);
+  end if;
+end procedure;
+
+end unit;
+

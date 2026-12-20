@@ -1,0 +1,70 @@
+// [Documentation](../../README.md#gallery-navigation)
+
+unit App.Host;
+
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Files as FileControls;
+uses Std.Ui.Mvu as Mvu;
+
+uses App.State as Navigation;
+uses App.Update as AppUpdate;
+uses Pages.Files.Host as FileHost;
+uses Pages.Files.State as FilesState;
+uses Shared.Dates as Dates;
+
+// Start with the local date in both calendar examples.
+public function InitialState(): Navigation.State;
+begin
+  var Initial: Navigation.State := Navigation.State();
+  Initial.Figures.Today := Dates.Today();
+  Initial.Planning.Today := Dates.AsDate(Initial.Figures.Today);
+  return Initial;
+end function;
+
+// Apply the gallery's standard desktop options to the requested title and size.
+public function Settings(Title: string; Width: int32; Height: int32): Gui.Options;
+requires (Width >= 720) and (Height >= 480);
+begin
+  return Gui.Options(
+    Title := Title,
+    CustomTitleBar := Process.Platform() = 'windows',
+    LoadSystemCjk := case Process.Environment('FPAS_GALLERY_CJK') of
+      when Ok(const Setting: string): Setting = '1';
+      when Error(_): false;
+    end case,
+    Width := Width,
+    Height := Height,
+    MinWidth := 720,
+    MinHeight := 480,
+    ContentPadding := None
+  );
+end function;
+
+// The gallery has no custom host requests.
+public procedure Observe(Model: Navigation.State; Request: Mvu.HostRequest of boolean);
+begin
+end procedure;
+
+// Handle file listing and playback timing before applying a gallery message.
+public function Dispatch(Model: Navigation.State; Input: Navigation.Message): Navigation.Transition;
+begin
+  if Input is Navigation.Message.Files(FilesState.Action.Edit(FileControls.Event.Submit('ls'))) then
+    return AppUpdate.Update(
+      Model,
+      Navigation.Message.Files(
+        FilesState.Action.Listed(FileHost.Entries(Model.Files.Browser.Path))
+      )
+    );
+  end if;
+
+  if Input is Navigation.Message.Editing(_) then
+    return AppUpdate.UpdateAt(Model, Input, Time.MonotonicMilliseconds().Unwrap());
+  end if;
+
+  return AppUpdate.Update(Model, Input);
+end function;
+
+end unit;
+

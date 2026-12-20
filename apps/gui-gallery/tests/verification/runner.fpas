@@ -1,0 +1,318 @@
+// [Documentation](../../docs/verification.md)
+
+unit Tests.Verification.Runner;
+
+uses Std.Crypto.Hash as Hash;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+uses Tests.Verification.Report as Report;
+
+// A run owns its output directory and disposable binaries.
+public type Session = record
+  // Permanent report and failed traces for this run.
+  public Root: string;
+  // Temporary directory for this run's binaries.
+  public Bin: string;
+  // Resolve the compiler from PATH once during preflight.
+  public Compiler: string := 'fpas';
+  // Requested DPI multiplier for software windows.
+  public Scale: string := '1';
+end record;
+
+type Outcome = result of (Child.RunOutput, Fs.IoError);
+
+function Join(Base: string; Name: string): string;
+begin
+  return Paths.Join(Base, Name, Paths.NativeStyle());
+end function;
+
+function Env(Name: string): string;
+begin
+  return case Process.Environment(Name) of
+    when Ok(const Value: string): Value;
+    when Error(_): '';
+  end case;
+end function;
+
+function Run(
+  S: Session;
+  Command: string;
+  Args: array of string;
+  Limit: uint64;
+  Trace: string
+): Outcome;
+begin
+  var Values: dict of string to string := [
+    'CUI_RENDERER': 'software', 'CUI_SCALE': S.Scale, 'CUI_THEME': 'light', 'CUI_ACCENT': 'neutral',
+    'FPAS_GALLERY_CJK': '0', 'FPAS_GALLERY_TRACE': Trace, 'FPAS_GALLERY_EVIDENCE': S.Root,
+    'FPAS_GALLERY_BINARY': Join(S.Bin, 'gallery.exe'),
+    'FPAS_GALLERY_REFERENCE': Join(S.Bin, 'reference.exe')
+  ];
+  if S.Compiler <> 'fpas' then
+    const Sdk: string := Paths.Parent(S.Compiler, Paths.NativeStyle());
+    if Process.Platform() = 'windows' then
+      Values['PATH'] := Sdk + ';' + Env('PATH');
+    else
+      Values['LD_LIBRARY_PATH'] := Sdk;
+    end if;
+  end if;
+
+  return Child.RunWithOptions(
+    Command, Args, Child.StartOptions(
+      Environment := Values,
+      UnsetEnvironment := ['CUI_SCREENSHOT', 'CUI_SCREENSHOT_FRAMES', 'FPAS_GALLERY_PROBE']
+    ),
+    Child.RunLimits(TimeoutMs := Limit, MaxOutputBytes := 8388608)
+  );
+end function;
+
+function Passed(Response: Outcome): boolean;
+begin
+  return (Response is Ok(_)) and (Response.Unwrap().Status is Child.ExitStatus.Exited(0));
+end function;
+
+function Status(Response: Outcome): string;
+begin
+  case Response of
+    when Error(const Problem: Fs.IoError):
+      return Fs.ErrorName(Problem);
+    when Ok(const Output: Child.RunOutput):
+      return case Output.Status of
+        when Child.ExitStatus.Exited(const Code: int64): 'exit=' + Report.N(Code);
+        when Child.ExitStatus.Signaled(const Signal: uint64): 'signal=' + Format.UInt64(
+          Signal,
+          Format.Radix.Decimal
+        );
+      end case;
+  end case;
+end function;
+
+function Read(Command: string; Args: array of string; S: Session): string;
+begin
+  const Response: Outcome := Run(S, Command, Args, 15000, '');
+  if Passed(Response) then
+    return Strings.Trim(Utf8.Decode(Response.Unwrap().Stdout).Unwrap());
+  end if;
+
+  return '';
+end function;
+
+// Resolve the compiler on PATH and pin the worker loader to its SDK directory.
+public function Prepare(var S: Session): boolean;
+begin
+  const Data: string := Read('fpas', ['env', '--json'], S);
+  const Parsed: result of (Json.JsonDocument, Json.ParseError) := Json.Parse(Data.ToUtf8Bytes());
+  if Parsed is Error(_) then
+    Report.Note(S.Root, 'blocked: fpas env --json failed');
+    return false;
+  end if;
+  const Doc: Json.JsonDocument := Parsed.Unwrap();
+  S.Compiler := Report.Field(Doc, Doc.Root, 'compiler');
+  if not Paths.IsAbsolute(S.Compiler, Paths.NativeStyle()) then
+    return false;
+  end if;
+  const Revision: string := Read('git', ['rev-parse', 'HEAD'], S);
+  Report.Line(
+    S.Root, 'gallery=' + (if Revision = '' then
+      'unknown'
+    else
+      Revision
+    end if) +
+      ' SDK=' + Read(S.Compiler, ['--version'], S)
+  );
+  const Library: string := if Process.Platform() = 'windows' then
+    'cui.dll'
+  else
+    'libcui.so'
+  end if;
+  const Path: string := Join(Paths.Parent(S.Compiler, Paths.NativeStyle()), Library);
+  const Digest: result of (array of uint8, Fs.IoError) := Hash.Sha256File(Path);
+  if Digest is Error(_) then
+    Report.Note(S.Root, 'blocked: cannot read SDK ' + Library);
+    return false;
+  end if;
+  var Hex: string := '';
+  for Octet: uint8 in Digest.Unwrap() do
+    if Octet < 16 then
+      Hex := Hex + '0';
+    end if;
+
+    Hex := Hex + Format.UInt8(Octet, Format.Radix.Hexadecimal);
+  end for;
+
+  Report.Line(S.Root, Library + ' sha256=' + Strings.LowerAscii(Hex));
+  return true;
+end function;
+
+// Run a build or workspace check without retaining the compiler's private paths.
+public function Compile(S: Session; Args: array of string): boolean;
+begin
+  const Response: Outcome := Run(S, S.Compiler, Args, 240000, '');
+  Report.Note(S.Root, Args[0] + ' ' + Args[1] + ' ' + Status(Response));
+  return Passed(Response);
+end function;
+
+// Probe real CUI contexts before counting scenarios.
+public function Available(S: Session; Mode: string): boolean;
+begin
+  if Mode = 'ffmpeg' then
+    return Passed(Run(S, 'ffmpeg', ['-version'], 10000, ''));
+  end if;
+  const Response: Outcome := Run(S, Join(S.Bin, 'window.exe'), [Mode], 15000, '');
+  Report.Line(S.Root, Mode + ' ' + Status(Response));
+  if not Passed(Response) then
+    if Response is Ok(_) then
+      Report.Note(S.Root, Report.WindowFailure(Response.Unwrap().Stderr));
+    end if;
+
+    return false;
+  end if;
+
+  if Mode = 'headless' then
+    return true;
+  end if;
+  const Actual: string := Strings.Trim(Utf8.Decode(Response.Unwrap().Stdout).Unwrap());
+  Report.Line(S.Root, 'requested scale=' + S.Scale + ' actual=' + Report.Scalar(Actual));
+  return Parse.Float32(Actual) = Parse.Float32(S.Scale);
+end function;
+
+procedure Clean(Path: string);
+begin
+  if File.Delete(Path) is Error(_) then
+    if Fs.Exists(Path).Unwrap() then
+      panic('Could not remove successful trace');
+    end if;
+  end if;
+end procedure;
+
+// Test workers share the display and append to a single trace in execution order.
+public procedure Suite(
+  S: Session;
+  Name: string;
+  Project: string;
+  Filter: string;
+  var Total: Report.Counts
+);
+begin
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  const Path: string := Join(S.Root, Name + '.trace');
+  var Args: array of string := ['test', '--jobs', '1', '--json', Project];
+  if Filter <> '' then
+    Args := Args + ['--filter', Filter];
+  end if;
+
+  Report.Note(S.Root, 'fpas ' + Strings.Join(Args, ' '));
+  const Response: Outcome := Run(S, S.Compiler, Args, 1800000, Path);
+  Report.Line(S.Root, Name + ' ' + Status(Response));
+  var Group: Report.Counts := Report.Counts(Failed := 1);
+  if Response is Ok(_) then
+    Group := Report.Suite(S.Root, Response.Unwrap().Stdout, Project, Process.Platform());
+    if not Passed(Response) and (Group.Failed = 0) then
+      Group.Failed := 1;
+    end if;
+  end if;
+
+  if Group.Failed = 0 then
+    Clean(Path);
+  end if;
+
+  Report.Finish(S.Root, Name, Start, Group, var Total);
+end procedure;
+
+// Reuse the binary, with new model and driver state for each journey.
+public function Windows(
+  S: Session;
+  Name: string;
+  Args: array of string;
+  var Total: Report.Counts
+): boolean;
+begin
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  const Path: string := Join(S.Root, Name + '.trace');
+  Report.Line(
+    S.Root, 'CUI_SCALE=' + S.Scale + ' fpas run tests/window.fpasproj' +
+      (if Args.Length() > 0 then
+      ' -- ' + Strings.Join(Args, ' ')
+    else
+      ''
+    end if)
+  );
+  const Response: Outcome := Run(S, Join(S.Bin, 'window.exe'), Args, 180000, Path);
+  var Group: Report.Counts := Report.Counts();
+  var Expected: int64 := Args.Length();
+  var Last: string := '';
+  if Response is Ok(_) then
+    const Output: Child.RunOutput := Response.Unwrap();
+    for Line: string in Strings.Split(Utf8.Decode(Output.Stdout).Unwrap(), #10) do
+      if Strings.StartsWith(Line, 'TOTAL ') and (Args.Length() = 0) then
+        Expected := Parse.Int64(
+          Strings.Trim(Strings.Slice(Line, 6, Line.Length() - 6)),
+          Format.Radix.Decimal
+        ).Unwrap();
+      elsif Strings.StartsWith(Line, 'RUN ') then
+        Last := Strings.Trim(Strings.Slice(Line, 4, Line.Length() - 4));
+      elsif Strings.Trim(Line) = 'PASS ' + Last then
+        Group.Passed := Group.Passed + 1;
+        Report.Line(S.Root, 'passed ' + Name + ' ' + Last);
+      end if;
+    end for;
+
+    if not Passed(Response) then
+      Report.Note(S.Root, Report.WindowFailure(Output.Stderr));
+    end if;
+    const Errors: string := case Utf8.Decode(Output.Stderr) of
+      when Ok(const Text: string): Text;
+      when Error(_): '';
+    end case;
+    for Raw: string in Strings.Split(Errors, #10) do
+      const Detail: string := Strings.Trim(Raw);
+      for Key: string in ['Expected ', 'Actual '] do
+        if Strings.StartsWith(Detail, Key) then
+          Report.Line(
+            S.Root,
+            Key + Report.Scalar(
+              Strings.Trim(Strings.Slice(Detail, Key.Length(), Detail.Length() - Key.Length()))
+            )
+          );
+        end if;
+      end for;
+    end for;
+  end if;
+
+  if Passed(Response) and (Expected > 0) and (Group.Passed = Expected) then
+    Clean(Path);
+  else
+    Group.Failed := 1;
+    if Expected > Group.Passed then
+      Group.Skipped := Expected - Group.Passed - 1;
+    end if;
+
+    if Last <> '' then
+      Report.Line(
+        S.Root,
+        'Reproduce with fpas run tests/window.fpasproj -- ' + Strings.Replace(Last, 'page ', '')
+      );
+    end if;
+
+    Report.Note(
+      S.Root, 'failed ' + Name + ' ' + Status(Response) + ' last=' + Last +
+        ' see ' + Name + '.trace'
+    );
+  end if;
+
+  Report.Finish(S.Root, Name, Start, Group, var Total);
+  return Group.Failed = 0;
+end function;
+
+end unit;
+

@@ -1,0 +1,259 @@
+// [Documentation](../docs/mandelbrot.md)
+
+unit Tests.Mandelbrot;
+
+uses Std.Execution.Threads as Threads;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Disclosure as Images;
+uses Std.Ui.Gui.Social as Media;
+uses Std.Ui.Mvu as Mvu;
+
+uses Fractal.Mandelbrot.Render as R;
+uses Fractal.Mandelbrot.State as Child;
+uses Fractal.Mandelbrot.View as DocumentView;
+uses Fractal.State as S;
+uses Fractal.Window as Window;
+
+@Test.Fact
+procedure DistinguishesInteriorAndEscapingOrbits();
+begin
+  Assert.Equal(0.0, R.Escape(0.0, 0.0, 128, true));
+  Assert.Equal(0.0, R.Escape(-1.0, 0.0, 128, false));
+  Assert.Equal(3.0, R.Escape(1.0, 0.0, 128, false));
+  Assert.Equal(0.0, R.Escape(1.0, 0.0, 2, false));
+  Assert.IsTrue(R.Escape(1.0, 0.0, 128, true) > 0.0);
+end procedure;
+
+@Test.Fact
+procedure RendersOpaqueRowsSymmetricAboutTheRealAxis();
+begin
+  const Frame: Images.Pixels := R.Draw(R.Parameters());
+  Assert.Equal(320, cast Frame.Width as int64);
+  Assert.Equal(200, cast Frame.Height as int64);
+  Assert.Equal(256000, Frame.Data.Length());
+  for I: int64 := 0 to 31999 do
+    const Mirror: int64 := (199 - I div 320) * 320 + I mod 320;
+    Assert.Equal(255, cast Frame.Data[4 * I + 3] as int64);
+    for Channel: int64 := 0 to 3 do
+      Assert.Equal(Frame.Data[I * 4 + Channel], Frame.Data[Mirror * 4 + Channel]);
+    end for;
+  end for;
+
+  Assert.IsTrue(Frame.Data[0] <> Frame.Data[4 * 32160]);
+end procedure;
+
+function Edit(M: S.Model; Event: D.Event): S.Model;
+begin
+  return S.Update(M, S.Message.Document(0, Child.Message.Desktop(Event))).Model;
+end function;
+
+function Send(M: S.Model; Event: D.Event): S.Model;
+begin
+  return S.Update(M, S.Message.Desktop(Event)).Model;
+end function;
+
+@Test.Fact
+procedure OnlyParameterChangesReloadPixels();
+begin
+  var M: S.Model := S.Model();
+  var Groups: array of D.Group := DocumentView.Groups(M.Docs[0]);
+  Groups[0].Open := false;
+  M := Edit(M, D.Event.Properties(Groups));
+  Assert.Equal(0, M.Docs[0].Revision);
+  Assert.IsFalse(M.Docs[0].Expanded[0]);
+  Groups[1].Rows[0].Current := D.Value.Integer(31);
+  Groups[1].Rows[1].Current := D.Value.Integer(17);
+  Groups[1].Rows[2].Current := D.Value.Integer(64);
+  Groups[1].Rows[3].Current := D.Value.Choice(['Aurora', 'Lagoon', 'Ember'], 2);
+  Groups[1].Rows[4].Current := D.Value.Switch(false);
+  M := Edit(M, D.Event.Properties(Groups));
+  Assert.Equal(1, M.Docs[0].Revision);
+  const P: R.Parameters := M.Docs[0].Params;
+  Assert.Equal(64, cast P.Iterations as int64);
+  Assert.Equal(2, cast P.Palette as int64);
+  Assert.IsFalse(P.Smooth);
+  const Frame: Images.Pixels := R.Draw(P);
+  Assert.Equal(31, cast Frame.Width as int64);
+  Assert.Equal(17, cast Frame.Height as int64);
+  Assert.Equal(2108, Frame.Data.Length());
+  M := Edit(M, D.Event.Invoke('seahorse'));
+  Assert.IsTrue(M.Docs[0].Params.Zoom > 1.0);
+  Assert.Equal(31, cast M.Docs[0].Params.PixelWidth as int64);
+  M := Edit(M, D.Event.Invoke('reset'));
+  Assert.IsTrue(M.Docs[0].Params = R.Parameters());
+end procedure;
+
+@Test.Fact
+procedure WindowsKeepIndependentToolsAndPixels();
+begin
+  var M: S.Model := Send(S.Model(), D.Event.Invoke('new'));
+  Assert.Equal(2, M.Panels.Length());
+  Assert.IsTrue(M.Panels[0].Title <> M.Panels[1].Title);
+  M := Edit(M, D.Event.Invoke('select'));
+  M := Edit(M, D.Event.Invoke('properties'));
+  M := Edit(M, D.Event.Invoke('elephant'));
+  Assert.IsTrue(M.Docs[0].Area and not M.Docs[0].ShowProperties);
+  Assert.IsTrue(M.Docs[1] = Child.Model());
+  M := Send(M, D.Event.Invoke('layout'));
+  Assert.IsTrue(M.ResetLayout);
+  M := Send(M, D.Event.ResetDone);
+  Assert.IsFalse(M.ResetLayout);
+  M := Send(M, D.Event.Panel(0, false));
+  M := Send(M, D.Event.Invoke('new'));
+  Assert.Equal(2, M.Docs.Length());
+  Assert.IsTrue(M.Panels[0].Open and (M.Docs[0].Params = R.Parameters()));
+  Assert.Equal(2, M.Docs[0].Revision);
+end procedure;
+
+function Pointer(M: S.Model; Input: Media.Gesture): S.Model;
+begin
+  return S.Update(M, S.Message.Document(0, Child.Message.Inspect(Input))).Model;
+end function;
+
+@Test.Fact
+procedure WheelKeepsThePointerAnchoredAndPanUsesTheImageAspect();
+begin
+  const At: Media.Point := Media.Point(X := 0.75, Y := 0.25);
+  var M: S.Model := Pointer(S.Model(), Media.Gesture.Wheel(At, 1.0));
+  const P: R.Parameters := M.Docs[0].Params;
+  Assert.IsTrue(P.Zoom = 1.5);
+  Assert.IsTrue((P.RealPart > -0.351) and (P.RealPart < -0.349));
+  Assert.IsTrue((P.Imaginary > 0.187) and (P.Imaginary < 0.188));
+  M := Pointer(M, Media.Gesture.Wheel(At, -1.0));
+  Assert.IsTrue(M.Docs[0].Params.Zoom = 1.0);
+  M := Pointer(M, Media.Gesture.Press(At));
+  M := Pointer(M, Media.Gesture.Release(Media.Point(X := 0.5, Y := 0.5)));
+  Assert.IsTrue((M.Docs[0].Params.RealPart > 0.249) and (M.Docs[0].Params.RealPart < 0.251));
+  Assert.IsTrue((M.Docs[0].Params.Imaginary > 0.562) and (M.Docs[0].Params.Imaginary < 0.563));
+end procedure;
+
+@Test.Fact
+procedure ReverseSelectionFitsBothAxesAndIgnoresClicks();
+begin
+  var M: S.Model := Edit(S.Model(), D.Event.Invoke('select'));
+  const At: Media.Point := Media.Point(X := 0.625, Y := 0.75);
+  M := Pointer(M, Media.Gesture.Press(At));
+  M := Pointer(M, Media.Gesture.Release(At));
+  Assert.Equal(0, M.Docs[0].Revision);
+  M := Pointer(M, Media.Gesture.Press(At));
+  M := Pointer(M, Media.Gesture.Release(Media.Point(X := 0.375, Y := 0.25)));
+  Assert.IsTrue(M.Docs[0].Params.Zoom = 2.0);
+  Assert.IsTrue(M.Docs[0].Params.RealPart = R.Parameters().RealPart);
+  Assert.IsTrue(M.Docs[0].Start is None);
+end procedure;
+
+type RenderFault = error
+  Cancelled;
+end error;
+
+@Test.Fact
+procedure RendersInParallelInsideIndependentThreadScope();
+  function CheckBands(Within: Threads.Scope): result of (boolean, RenderFault);
+  begin
+    const Worker: Threads.Handle of (Images.Pixels, RenderFault) := Threads.Start(
+      Within,
+      function(): result of (Images.Pixels, RenderFault) begin
+        return Ok(R.Draw(R.Parameters()));
+      end function,
+      Threads.Options(Name := 'mandelbrot-render')
+    );
+    const Joined: option of result of (Images.Pixels, RenderFault) := Threads.Join(Worker);
+    var Frame: Images.Pixels := Images.Pixels(Width := 0, Height := 0, Data := []);
+    case Joined of
+      when Some(Ok(const Value: Images.Pixels)):
+        Frame := Value;
+      when Some(Error(const Problem: RenderFault)):
+        return Error(Problem);
+      when None:
+        return Error(RenderFault.Cancelled);
+    end case;
+
+    Assert.Equal(320, cast Frame.Width as int64);
+    Assert.Equal(200, cast Frame.Height as int64);
+    Assert.Equal(256000, Frame.Data.Length());
+    for Row: int64 := 0 to 99 do
+      const MirrorRow: int64 := 199 - Row;
+      for Col: int64 := 0 to 319 do
+        const Left: int64 := 4 * (Row * 320 + Col);
+        const Right: int64 := 4 * (MirrorRow * 320 + Col);
+        Assert.Equal(255, cast Frame.Data[Left + 3] as int64);
+        for Channel: int64 := 0 to 3 do
+          Assert.Equal(Frame.Data[Left + Channel], Frame.Data[Right + Channel]);
+        end for;
+      end for;
+    end for;
+
+    for Height: int32 in [1, 15, 16, 17] do
+      const Small: Images.Pixels := R.Draw(R.Parameters(PixelWidth := 13, PixelHeight := Height));
+      Assert.Equal(13, cast Small.Width as int64);
+      Assert.Equal(cast Height as int64, cast Small.Height as int64);
+      Assert.Equal(13 * (cast Height as int64) * 4, Small.Data.Length());
+    end for;
+
+    return Ok(true);
+  end function;
+
+begin
+  Assert.IsTrue(Threads.Run(CheckBands, 4) = Ok(true));
+end procedure;
+
+@Test.Fact
+procedure SchedulesBackgroundRendersAndDiscardsStaleReplies();
+  procedure Ignore(Value: S.Message);
+  begin
+  end procedure;
+
+begin
+  var M: S.Model := S.Model();
+  const Initial: array of Mvu.Subscription of S.Message := Window.Subscribe(M).Work;
+  Assert.Equal(1, Initial.Length());
+  Assert.Equal('render-0-0', Initial[0].Id);
+  const Run: function(Emit: procedure(Value: S.Message)): option of S.Message := Initial[0].Work;
+  const FirstReply: S.Message := Run(Ignore).Unwrap();
+  M := S.Update(M, FirstReply).Model;
+  Assert.Equal(0, M.Docs[0].RenderedRevision);
+  Assert.IsTrue(M.Docs[0].Pixels is Some(_));
+  Assert.Equal(0, Window.Subscribe(M).Work.Length());
+  M := Edit(M, D.Event.Invoke('seahorse'));
+  const NextWork: array of Mvu.Subscription of S.Message := Window.Subscribe(M).Work;
+  Assert.Equal(1, NextWork.Length());
+  Assert.Equal('render-0-1', NextWork[0].Id);
+  // Stale replies for an older revision must not overwrite the current render state.
+  M := S.Update(M, FirstReply).Model;
+  Assert.Equal(0, M.Docs[0].RenderedRevision);
+  // Closing a panel drops its pending background render subscription.
+  M := Send(M, D.Event.Panel(0, false));
+  Assert.Equal(0, Window.Subscribe(M).Work.Length());
+end procedure;
+
+@Test.Fact
+procedure ClosedSlotsReleasePixelsAndIgnoreLateMessages();
+begin
+  const Frame: Images.Pixels := Images.Pixels(Width := 1, Height := 1, Data := [1, 2, 3, 255]);
+  const Reply: S.Message := S.Message.Document(1, Child.Message.Rendered(0, Frame));
+  var M: S.Model := Send(S.Model(), D.Event.Invoke('new'));
+  M := S.Update(M, Reply).Model;
+  Assert.IsTrue(M.Docs[1].Pixels is Some(_));
+  Assert.IsTrue(M.Docs[0].Pixels is None);
+
+  M := Send(M, D.Event.Panel(1, false));
+  Assert.IsTrue(M.Docs[1].Pixels is None);
+  Assert.IsTrue(S.Update(M, Reply).Model = M);
+  M := Send(M, D.Event.Invoke('new'));
+  Assert.IsTrue(S.Update(M, Reply).Model = M);
+  Assert.Equal(2, Window.Subscribe(M).Work.Length());
+  discard Window.View(M);
+end procedure;
+
+@Test.Fact
+procedure ZeroWheelAndMinimizedWindowPreserveTheView();
+begin
+  const M: S.Model := S.Model();
+  Assert.IsTrue(Pointer(M, Media.Gesture.Wheel(Media.Point(X := 0.3, Y := 0.1), 0.0)) = M);
+  Assert.IsTrue(S.Update(M, S.Message.Resize(0.0)).Model = M);
+end procedure;
+
+end unit;
+

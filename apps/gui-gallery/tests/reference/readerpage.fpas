@@ -1,0 +1,209 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.ReaderPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Layout.Native as Layout;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+@C.Layout
+type Item = record
+  // Visible title.
+  public Title: cpointer of C.Char;
+  // Anchor name.
+  public Anchor: cpointer of C.Char;
+  // Indent level.
+  public Level: int32;
+end record;
+
+procedure Anchor(Ui: Raw.Context; Name: cpointer of C.Char) external Cui name 'cui_toc_anchor';
+
+function Contents(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Item;
+  Count: int32
+): int32 external Cui name 'cui_toc';
+
+procedure Push(Ui: Raw.Context; Index: int32) external Cui name 'cui_push_id_int';
+
+procedure Wheel(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_scroll';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+// Submit the original Reader composition directly to Ui.
+public procedure Draw(Ui: Raw.Context);
+begin
+  const Titles: array of string := [
+    'Introduction',
+    'Install',
+    'With CMake',
+    'Without CMake',
+    'First window',
+    'Immediate mode',
+    'Layout',
+    'Next steps'
+  ];
+  const Anchors: array of string := [
+    'intro',
+    'install',
+    'cmake',
+    'nocmake',
+    'window',
+    'imm',
+    'layout',
+    'next'
+  ];
+  const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+  const Area: cpointer of C.Char := Text(Ui, 'reader');
+  const Para: cpointer of C.Char := Text(
+    Ui,
+    'Components are functions. They draw themselves, handle input and return what happened. Your variables are the source of truth, so there is nothing to keep in sync, and conditional interface is just an if statement. '
+  );
+  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Scroll: C.Block of Raw.ScrollOptions := C.Allocate(1);
+  using const Style: C.Block of Native.TextOptions := C.Allocate(1);
+  using const Rows: C.Block of Item := C.Allocate(8);
+  Box.Store(0, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  discard Raw.Box(Ui, Box.Address());
+  Native.Heading(Ui, Text(Ui, 'Reader'), 2);
+  Raw.EndBox(Ui);
+  Box.Store(
+    0,
+    Raw.BoxOptions(Flow := L.Flow.Row, Gap := 28.0, Align := L.Alignment.Start, Width := Fill)
+  );
+  discard Raw.Box(Ui, Box.Address());
+  Scroll.Store(
+    0,
+    Raw.ScrollOptions(
+      Id := Some(Area),
+      Width := Fill,
+      Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 560.0),
+      Gap := 14.0,
+      FadeEdges := true
+    )
+  );
+  Raw.Scroll(Ui, Scroll.Address());
+  Style.Store(
+    0,
+    Native.TextOptions(Color := Layout.Color(L.Color.Theme(L.ColorRole.TextSecondary)))
+  );
+  for I: int64 := 0 to 7 do
+    const Level: int32 := if I in [2, 3] then
+      1
+    else
+      0
+    end if;
+    const Row: Item := Item(
+      Title := Text(Ui, Titles[I]),
+      Anchor := Text(Ui, Anchors[I]),
+      Level := Level
+    );
+    Rows.Store(I, Row);
+    Anchor(Ui, Row.Anchor);
+    Native.Heading(Ui, Row.Title, 3 + Level);
+    for P: int64 := 0 to 2 do
+      Push(Ui, cast (I * 10 + P) as int32);
+      Native.Text(Ui, Para, Style.Address());
+      Raw.PopId(Ui);
+    end for;
+  end for;
+
+  Raw.Gap(Ui, 200.0);
+  Raw.EndScroll(Ui);
+  Box.Store(
+    0,
+    Raw.BoxOptions(Width := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 200.0), Gap := 10.0)
+  );
+  discard Raw.Box(Ui, Box.Address());
+  Style.Store(
+    0,
+    Native.TextOptions(
+      Points := 12.0,
+      Typeface := Nav.Font.Medium,
+      Color := Layout.Color(L.Color.Theme(L.ColorRole.TextMuted))
+    )
+  );
+  Native.Text(Ui, Text(Ui, 'On this page'), Style.Address());
+  discard Contents(Ui, Area, Rows.Address(), 8);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+// Supply Action at Tick to both renderers.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action = '' then
+    return;
+  end if;
+
+  if Tick = 5 then
+    case Action of
+      when 'wheel':
+        FramesUi.Window(Ui, 400.0, 260.0);
+      when 'last', 'back':
+        FramesUi.Window(Ui, 898.0, 379.0);
+      else
+        FramesUi.Window(Ui, 900.0, 235.0);
+    end case;
+  elsif Action = 'wheel' then
+    if Tick = 6 then
+      Wheel(Ui, 0.0, -9.0);
+    end if;
+  elsif Tick in [7, 8] then
+    Mouse(Ui, 0, Tick = 7);
+  elsif Action = 'back' then
+    if Tick = 18 then
+      FramesUi.Window(Ui, 892.0, 177.0);
+    elsif Tick in [19, 20] then
+      Mouse(Ui, 0, Tick = 19);
+    end if;
+  elsif Action = 'keyboard' then
+    if Tick in [17, 18] then
+      Key(Ui, 1, Tick = 17, 0);
+    elsif Tick in [20, 21] then
+      Key(Ui, 2, Tick = 20, 0);
+    end if;
+  end if;
+end procedure;
+
+// Verify the model follows scroll and keyboard actions.
+public procedure Verify(Action: string; Index: int64);
+begin
+  const Valid: boolean := case Action of
+    when 'wheel': Index > 0;
+    when 'last': Index = 7;
+    when 'nested': Index = 2;
+    when 'keyboard': Index = 3;
+    else Index = 0;
+  end case;
+  if not Valid then
+    panic('Unexpected Reader index after ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

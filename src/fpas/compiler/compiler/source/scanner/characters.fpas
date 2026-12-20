@@ -1,0 +1,77 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Scanner.Characters;
+
+uses Std.Collections.Native as Native;
+uses Std.Text.Builder as Builder;
+
+// Single-character strings for ASCII byte values 0 through 127.
+public const Ascii: array of string := [
+  '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '',
+  '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '',
+  ' ', '!', '"', '#', '$', '%', '&', '''', '(', ')', '*', '+', ',', '-', '.', '/',
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', ';', '<', '=', '>', '?',
+  '@', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O',
+  'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '[', '\', ']', '^', '_',
+  '`', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o',
+  'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', '{', '|', '}', '~', ''
+];
+
+// Return the first byte after the identifier that starts at Start in Source.
+public function IdentifierEnd(Source: array of uint8; Start: int64): int64;
+begin
+  var At: int64 := Start + 1;
+  const Size: int64 := Source.Length();
+  while At < Size do
+    const Code: uint8 := Source[At];
+    if not (((Code >= 65) and (Code <= 90)) or ((Code >= 97) and (Code <= 122))
+      or ((Code >= 48) and (Code <= 57)) or (Code = 95))
+    then
+      break;
+    end if;
+
+    At := At + 1;
+  end while;
+
+  return At;
+end function;
+
+// Return the text of the ASCII identifier or symbol in Source[Start..EndAt).
+public function ReadIdent(Source: array of uint8; Start: int64; EndAt: int64): string;
+begin
+  if EndAt = Start + 1 then
+    return Ascii[cast Source[Start] as int64];
+  end if;
+
+  return Native.String_FromUtf8(Source, Start, EndAt - Start);
+end function;
+
+// Return Count ASCII digits from Source in [Start, Past), skipping validated separators.
+public function ReadDigits(Source: array of uint8; Start: int64; Past: int64; Count: int64): string;
+requires (Start >= 0) and (Start < Past) and (Past <= Source.Length()) and (Count > 0) and (Count <=
+  Past - Start);
+ensures (Output: string): Output <> '';
+begin
+  if Count = 1 then
+    return Ascii[cast Source[Start] as int64];
+  end if;
+
+  if Past - Start = Count then
+    return Native.String_FromUtf8(Source, Start, Count);
+  end if;
+
+  var Digits: Builder.Buffer := Builder.Empty();
+  var Run: int64 := Start;
+  for At: int64 := Start to Past - 1 do
+    if Source[At] = 95 then
+      Builder.Append(var Digits, Native.String_FromUtf8(Source, Run, At - Run));
+      Run := At + 1;
+    end if;
+  end for;
+
+  Builder.Append(var Digits, Native.String_FromUtf8(Source, Run, Past - Run));
+  return Builder.Finish(Digits);
+end function;
+
+end unit;
+

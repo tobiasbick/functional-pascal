@@ -1,0 +1,82 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.GridScreen;
+
+uses Std.Console as Console;
+uses Std.Process.Child as Child;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Terminal as Terminal;
+uses Std.Text.Strings as Strings;
+
+const Rows: int64 := 25;
+
+procedure VerifyCells(
+  Session: Terminal.Handle;
+  var Screen: Terminal.Observation;
+  Columns: int64;
+  Lines: array of string
+);
+begin
+  const Hint: string := 'Press q to quit.';
+  const Footer: string := Strings.Join(array.CreateFilled(Columns - Hint.Length(), ' '), '') + Hint;
+  Terminal.ExpectLine(Session, var Screen, Rows - 1, Footer);
+  for Row: int64 := 0 to Rows - 1 do
+    const Text: string := if Row < Lines.Length() then
+      Lines[Row]
+    elsif Row = Rows - 1 then
+      Footer
+    else
+      ''
+    end if;
+    for Column: int64 := 0 to Columns - 1 do
+      const Glyph: string := if Column < Text.Length() then
+        Strings.Slice(Text, Column, 1)
+      else
+        ' '
+      end if;
+      Assert.Equal(
+        Terminal.Cell(Text := Glyph),
+        Terminal.CellAt(Screen, Console.Cell(Column := Column, Row := Row)).Unwrap()
+      );
+    end for;
+  end for;
+
+  Assert.Equal(Console.Cell(Column := Columns - 1, Row := Rows - 1), Terminal.Cursor(Screen));
+end procedure;
+
+procedure Verify(Image: string; Args: array of string; Columns: int64; Lines: array of string);
+begin
+  var Screen: Terminal.Observation := Terminal.Observe(Columns, Rows, 5000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Image, Args, Child.StartOptions(), Screen
+  ).Unwrap();
+  VerifyCells(Session, var Screen, Columns, Lines);
+  Terminal.TypeText(Session, var Screen, 'q');
+  Terminal.ExpectExit(Session, var Screen, 0);
+end procedure;
+
+// Start Image at both widths and check all cells after each resize.
+public procedure Exercise(Image: string);
+begin
+  const Wide: array of string := [
+    'Responsive grid', ' Navigation                Content                   Inspector'
+  ];
+  const Narrow: array of string := [
+    'Responsive grid', ' Navigation                Content', ' Inspector'
+  ];
+  Verify(Image, ['grid'], 56, Narrow);
+  var Screen: Terminal.Observation := Terminal.Observe(80, Rows, 5000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Image, ['grid'], Child.StartOptions(), Screen
+  ).Unwrap();
+  VerifyCells(Session, var Screen, 80, Wide);
+  Terminal.Resize(Session, var Screen, Console.Dimensions(Columns := 56, Rows := Rows));
+  VerifyCells(Session, var Screen, 56, Narrow);
+  Terminal.Resize(Session, var Screen, Console.Dimensions(Columns := 80, Rows := Rows));
+  VerifyCells(Session, var Screen, 80, Wide);
+  Terminal.TypeText(Session, var Screen, 'q');
+  Terminal.ExpectExit(Session, var Screen, 0);
+end procedure;
+
+end unit;
+

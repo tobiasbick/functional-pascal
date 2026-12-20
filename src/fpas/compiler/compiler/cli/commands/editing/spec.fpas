@@ -1,0 +1,98 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/editing.md#source)
+
+unit Compiler.Cli.Commands.Editing.Spec;
+
+uses Std.Process.CommandLine as Cli;
+
+uses Compiler.Cli.Shared.Options as Options;
+
+function Value(Name: string; Hint: string; Description: string): Cli.OptionSpec;
+begin
+  return Cli.OptionSpec(
+    Name := Name,
+    Kind := Cli.OptionKind.Text,
+    ValueName := Hint,
+    Description := Description
+  );
+end function;
+
+// Declare the edit and new commands, their selectors and preview options.
+public function Commands(): array of Cli.Command;
+begin
+  const Preview: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--dry-run',
+    Description := 'Show the proposed diff without writing. Add --json to capture the plan.'
+  );
+  const Target: array of Cli.ArgumentSpec := [
+    Cli.ArgumentSpec(Name := 'NAME', Description := 'Qualified FPAS unit name.')
+  ];
+  const Creation: array of Cli.OptionSpec := [
+    Value('--project', 'FILE', 'Check namespace ownership and use the .fpasproj source root.'),
+    Value(
+      '--root',
+      'DIR',
+      'Source root without a project manifest. Defaults to the current directory.'
+    ),
+    Preview
+  ];
+  return [
+    Cli.Command(
+      Name := 'new',
+      Description := 'Create a unit or test in an existing source tree.',
+      Examples := ['fpas new unit App.Clock', 'fpas new test Tests.Clock']
+    ),
+    Cli.Command(
+      Name := 'unit',
+      Parent := ['new'],
+      Description := 'Create a unit without overwriting an existing file.',
+      Arguments := Target,
+      Options := Creation,
+      Examples := ['fpas new unit App.Clock --project app.fpasproj --dry-run']
+    ),
+    Cli.Command(
+      Name := 'test',
+      Parent := ['new'],
+      Description := 'Create an annotated test unit.',
+      Arguments := Target,
+      Options := Creation,
+      Examples := ['fpas new test Tests.Clock --project tests.fpasproj']
+    ),
+    Cli.Command(
+      Name := 'edit',
+      Description := 'Edit UTF-8 files by exact match, line range, unified diff or saved preview.',
+      Arguments := [
+        Cli.ArgumentSpec(
+          Name := 'FILE',
+          Required := false,
+          Description := 'Target for --replace or --lines.'
+        )
+      ],
+      Options := [
+        Value('--replace', 'TEXT', 'Replace exactly one literal occurrence.'),
+        Value('--lines', 'FIRST:LAST', 'Replace an inclusive range of complete lines.'),
+        Value('--with', 'TEXT', 'Replacement text. Use empty text to delete.'),
+        Cli.OptionSpec(
+          Name := '--stdin',
+          Description := 'Read replacement text or a unified diff from standard input.'
+        ),
+        Cli.OptionSpec(
+          Name := '--patch',
+          Description := 'Apply a unified diff for existing files. Requires --stdin.'
+        ),
+        Options.ByteLimit(),
+        Value('--expected-hash', 'HASH', 'Require the current file hash from fpas read --json.'),
+        Value('--plan', 'FILE', 'Recheck and apply an edit preview saved with --dry-run --json.'),
+        Preview
+      ],
+      Examples := [
+        'fpas edit main.fpas --replace OldName --with NewName --dry-run',
+        'fpas edit notes.md --lines 2:4 --stdin',
+        'fpas edit --patch --stdin --dry-run --json',
+        'fpas edit --plan changes.json'
+      ]
+    )
+  ];
+end function;
+
+end unit;
+

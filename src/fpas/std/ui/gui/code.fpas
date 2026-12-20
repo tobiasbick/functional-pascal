@@ -1,0 +1,60 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/code.md)
+
+unit Std.Ui.Gui.Code;
+
+// Presentation of a read-only source listing.
+public type Block = record
+  // Syntax name for the native highlighter.
+  public Language: string := '';
+  // Optional file name in the header.
+  public Title: string := '';
+  // Show the line number gutter.
+  public LineNumbers: boolean := false;
+  // First emphasized line, starting at one. Zero disables emphasis.
+  public HighlightFrom: int32 := 0;
+  // Last emphasized line. Zero repeats HighlightFrom.
+  public HighlightTo: int32 := 0;
+  // Scroll above this height in points. Zero fits the content.
+  public MaxHeight: float32 := 0.0;
+  // Font size in points. Zero uses 13.
+  public Points: float32 := 0.0;
+  // Hide the header and copy button.
+  public NoHeader: boolean := false;
+end record;
+
+// Selected JSON node in CUI notation.
+public type Node = record
+  // Dotted property path with array indices. The root path is empty.
+  public Path: string;
+  // Text of the selected value.
+  public Value: string;
+end record;
+
+// Observable result of rendering the document.
+public type Inspection = record
+  // CUI parsed the complete input within its node limit.
+  public Valid: boolean := true;
+  // Current selection or None.
+  public Selected: option of Node := None;
+end record;
+
+// JSON viewer input and last acknowledged result.
+public type Document = record
+  // Stable widget identity.
+  public Id: string;
+  // Source text, including any malformed input to diagnose.
+  public Source: string;
+  // Number of levels to expand initially. Zero uses two.
+  public ExpandDepth: int32 := 0;
+  // Scroll above this height in points. Zero fits all rows.
+  public MaxHeight: float32 := 0.0;
+  // Maximum value count. Zero uses 4096.
+  public MaxNodes: int32 := 0;
+  // Omit the frame and background.
+  public Plain: boolean := false;
+  // Last result stored by the model.
+  public Current: Inspection := Inspection();
+end record;
+
+end unit;
+

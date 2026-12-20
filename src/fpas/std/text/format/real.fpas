@@ -1,0 +1,294 @@
+// [Documentation](../../../../../docs/pascal/std/text/format.md#real-numbers)
+
+unit Std.Text.Format.Real;
+
+uses Std.Text.Format.Integers as Integers;
+uses Std.Text.Utf8 as Utf8;
+
+// A sign and an unsigned decimal coefficient scaled by a power of ten.
+public type Number = record
+  // The coefficient digits in most-significant-first order.
+  public Digits: string;
+  // The power of ten that scales the coefficient.
+  public Scale: int64;
+  // True if the source value has a negative sign, including negative zero.
+  public Negative: boolean;
+end record;
+
+// Return Count copies of the ASCII digit zero.
+public function Zeros(Count: int64): string;
+begin
+  var Pending: int64 := Count;
+  var Block: string := '0';
+  var Text: string := '';
+  while Pending > 0 do
+    if Pending mod 2 = 1 then
+      Text := Text + Block;
+    end if;
+
+    Pending := Pending div 2;
+    if Pending > 0 then
+      Block := Block + Block;
+    end if;
+  end while;
+
+  return Text;
+end function;
+
+function Slice(Text: string; Start: int64; Count: int64): string;
+begin
+  return Utf8.DecodeSlice(Text.ToUtf8Bytes(), Start, Count).Unwrap();
+end function;
+
+function Sign(Value: Number): string;
+begin
+  return if Value.Negative then
+    '-'
+  else
+    ''
+  end if;
+end function;
+
+function Trim(Value: Number): Number;
+begin
+  const Bytes: array of uint8 := Value.Digits.ToUtf8Bytes();
+  var Used: int64 := Bytes.Length();
+  while Used > 1 and Bytes[Used - 1] = 48 do
+    Used := Used - 1;
+  end while;
+
+  if Used = Bytes.Length() then
+    return Value;
+  end if;
+
+  return Number(
+    Digits := Utf8.DecodeSlice(Bytes, 0, Used).Unwrap(),
+    Scale := Value.Scale + Bytes.Length() - Used,
+    Negative := Value.Negative
+  );
+end function;
+
+function RoundsUp(Bytes: array of uint8; Keep: int64): boolean;
+begin
+  const Guard: uint8 := Bytes[Keep];
+  if Guard <> 53 then
+    return Guard > 53;
+  end if;
+
+  for Index: int64 := Keep + 1 to Bytes.Length() - 1 do
+    if Bytes[Index] <> 48 then
+      return true;
+    end if;
+  end for;
+
+  return Keep > 0 and Bytes[Keep - 1] mod 2 = 1;
+end function;
+
+function Cut(Value: Number; Bytes: array of uint8; Keep: int64; Increase: boolean): Number;
+begin
+  const RoundedScale: int64 := Value.Scale + Bytes.Length() - Keep;
+  if not Increase then
+    const Prefix: string := if Keep = 0 then
+      '0'
+    else
+      Utf8.DecodeSlice(Bytes, 0, Keep).Unwrap()
+    end if;
+
+    return Number(Digits := Prefix, Scale := RoundedScale, Negative := Value.Negative);
+  end if;
+
+  var Changed: int64 := Keep - 1;
+  while Changed >= 0 and Bytes[Changed] = 57 do
+    Changed := Changed - 1;
+  end while;
+
+  if Changed < 0 then
+    return Number(Digits := '1', Scale := RoundedScale + Keep, Negative := Value.Negative);
+  end if;
+
+  const Prefix: string := Utf8.DecodeSlice(Bytes, 0, Changed).Unwrap();
+  const Digit: string := string.FromCodePoint(cast Bytes[Changed] as int64 + 1);
+  return Number(
+    Digits := Prefix + Digit + Zeros(Keep - Changed - 1),
+    Scale := RoundedScale,
+    Negative := Value.Negative
+  );
+end function;
+
+// Round the coefficient once. The result retains the input sign if it rounds to zero.
+function Round(Value: Number; Keep: int64): Number;
+begin
+  if Value.Digits = '0' or Keep >= Value.Digits.Length() then
+    return Value;
+  end if;
+
+  if Keep < 0 then
+    return Number(Digits := '0', Scale := 0, Negative := Value.Negative);
+  end if;
+
+  const Bytes: array of uint8 := Value.Digits.ToUtf8Bytes();
+  return Cut(Value, Bytes, Keep, RoundsUp(Bytes, Keep));
+end function;
+
+function FixedText(Value: Number; Places: int64): string;
+begin
+  if Value.Digits = '0' then
+    const Tail: string := if Places = 0 then
+      ''
+    else
+      '.' + Zeros(Places)
+    end if;
+    return Sign(Value) + '0' + Tail;
+  end if;
+
+  const Length: int64 := Value.Digits.Length();
+  const Point: int64 := Length + Value.Scale;
+  if Point <= 0 then
+    return Sign(Value) + '0.' + Zeros(-Point) + Value.Digits + Zeros(Places + Value.Scale);
+  end if;
+
+  if Point >= Length then
+    const Whole: string := Sign(Value) + Value.Digits + Zeros(Value.Scale);
+    if Places = 0 then
+      return Whole;
+    end if;
+
+    return Whole + '.' + Zeros(Places);
+  end if;
+
+  const Whole: string := Slice(Value.Digits, 0, Point);
+  const Fraction: string := Slice(Value.Digits, Point, Length - Point);
+  return Sign(Value) + Whole + '.' + Fraction + Zeros(Places + Value.Scale);
+end function;
+
+function ScientificText(Value: Number; Places: int64): string;
+begin
+  const Length: int64 := Value.Digits.Length();
+  const Exponent: int64 := if Value.Digits = '0' then
+    0
+  else
+    Length + Value.Scale - 1
+  end if;
+  const Head: string := Sign(Value) + cast Value.Digits[0] as string;
+  const Fraction: string := if Places = 0 then
+    ''
+  else
+    '.' + Slice(Value.Digits, 1, Length - 1) + Zeros(Places + 1 - Length)
+  end if;
+  const ExponentSign: string := if Exponent >= 0 then
+    '+'
+  else
+    ''
+  end if;
+  return Head + Fraction + 'e' + ExponentSign + Integers.Signed64(Exponent, 10);
+end function;
+
+// Return Value in fixed notation rounded to Places fractional digits.
+public function Fixed(Value: Number; Places: int64): string;
+begin
+  return FixedText(Round(Value, Value.Digits.Length() + Value.Scale + Places), Places);
+end function;
+
+// Return Value in scientific notation rounded to Places fractional digits.
+public function Scientific(Value: Number; Places: int64): string;
+begin
+  return ScientificText(Trim(Round(Value, Places + 1)), Places);
+end function;
+
+function General(Value: Number; Digits: int64): string;
+begin
+  if Value.Digits = '0' then
+    return Sign(Value) + '0.0';
+  end if;
+
+  const Exponent: int64 := Value.Digits.Length() + Value.Scale - 1;
+  if Exponent < -4 or Exponent >= Digits then
+    // FPAS real literals require a decimal point before an exponent.
+    const Places: int64 := if Value.Digits.Length() = 1 then
+      1
+    else
+      Value.Digits.Length() - 1
+    end if;
+    return ScientificText(Value, Places);
+  end if;
+
+  const Places: int64 := if Value.Scale < 0 then
+    -Value.Scale
+  else
+    0
+  end if;
+  return FixedText(Value, Places);
+end function;
+
+// Use at most Digits significant digits, choosing the notation by decimal exponent.
+public function RoundTrip(Value: Number; Digits: int64): string;
+begin
+  return General(Trim(Round(Value, Digits)), Digits);
+end function;
+
+// Compare positive normalized coefficients by decimal order and then by digits.
+function Compare(Left: Number; Right: Number): int64;
+begin
+  const LeftOrder: int64 := Left.Digits.Length() + Left.Scale;
+  const RightOrder: int64 := Right.Digits.Length() + Right.Scale;
+  if LeftOrder <> RightOrder then
+    return LeftOrder - RightOrder;
+  end if;
+
+  if Left.Digits < Right.Digits then
+    return -1;
+  end if;
+
+  if Left.Digits > Right.Digits then
+    return 1;
+  end if;
+
+  return 0;
+end function;
+
+function InInterval(Value: Number; Lower: Number; Upper: Number; IncludeTies: boolean): boolean;
+begin
+  const Low: int64 := Compare(Value, Lower);
+  const High: int64 := Compare(Value, Upper);
+  return (Low > 0 or (Low = 0 and IncludeTies))
+    and (High < 0 or (High = 0 and IncludeTies));
+end function;
+
+// Return the text with the fewest significant digits in Value's rounding interval.
+// Lower and Upper are the exact midpoints. IncludeTies selects their inclusion.
+// Digits is the maximum precision needed by the source type.
+public function Shortest(
+  Value: Number;
+  Lower: Number;
+  Upper: Number;
+  IncludeTies: boolean;
+  Digits: int64
+): string;
+begin
+  const Exact: Number := Trim(Value);
+  const Low: Number := Trim(Lower);
+  const High: Number := Trim(Upper);
+  const Bytes: array of uint8 := Exact.Digits.ToUtf8Bytes();
+  for Keep: int64 := 1 to Digits - 1 do
+    if Keep >= Bytes.Length() then
+      return General(Exact, Digits);
+    end if;
+
+    const Increase: boolean := RoundsUp(Bytes, Keep);
+    const Nearest: Number := Trim(Cut(Exact, Bytes, Keep, Increase));
+    if InInterval(Nearest, Low, High, IncludeTies) then
+      return General(Nearest, Digits);
+    end if;
+
+    // At a power of two the lower midpoint can be closer than the upper midpoint.
+    const Other: Number := Trim(Cut(Exact, Bytes, Keep, not Increase));
+    if InInterval(Other, Low, High, IncludeTies) then
+      return General(Other, Digits);
+    end if;
+  end for;
+
+  return RoundTrip(Exact, Digits);
+end function;
+
+end unit;
+

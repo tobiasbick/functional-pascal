@@ -1,0 +1,225 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+
+unit Native.Runtime.Abi.Process;
+
+uses Native.Runtime.Abi.Raw as Raw;
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Frames as Frames;
+uses Native.Runtime.Libraries as Libraries;
+uses Native.Runtime.Libraries.Platform as Loader;
+uses Native.Runtime.Process as Process;
+uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// The executable lends its frame and slots until function return.
+@Rt.Routine
+procedure fpn_enter(
+  Frame: Mem.Address;
+  Slots: Mem.Address;
+  Shape: Mem.Address;
+  Arguments: Mem.Address;
+  Closure: uint64
+);
+begin
+  const Words: Mem.Address := Mem.Stack(64);
+  Mem.StoreAddress(Words, cast 0 as uint64, Execution.Current());
+  Mem.StoreAddress(Words, cast 8 as uint64, Frame);
+  Mem.StoreAddress(Words, cast 16 as uint64, Slots);
+  Mem.StoreAddress(Words, cast 24 as uint64, Shape);
+  Mem.StoreAddress(Words, cast 32 as uint64, Arguments);
+  Mem.StoreU64(Words, cast 40 as uint64, Closure);
+  Mem.StoreAddress(Words, cast 48 as uint64, Execution.Monitor());
+  Mem.StoreU64(
+    Words, cast 56 as uint64, (if Execution.Active() <> Mem.NullAddress then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if)
+  );
+  discard Frames.Run(Execution.Heap(), cast 1 as uint64, Words);
+end procedure;
+
+// Report a frame that generated code linked inline to the profiler, and poll inside a task.
+@Rt.Routine
+procedure fpn_enter_hook();
+begin
+  const Current: Mem.Address := Execution.Current();
+  const Monitor: Mem.Address := Execution.Monitor();
+  if Monitor <> Mem.NullAddress then
+    Profile.Enter(Monitor, Current, Mem.LoadAddress(Current, Layout.ExecutionFrames));
+  end if;
+
+  if Execution.Active() <> Mem.NullAddress then
+    discard Mem.Service(cast 14 as uint64, cast 0 as uint64, cast 0 as uint64, cast 0 as uint64);
+  end if;
+end procedure;
+
+@Rt.Routine
+function fpn_leave(Value: uint64; Owned: boolean): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(32);
+  Mem.StoreAddress(Words, cast 0 as uint64, Execution.Current());
+  Mem.StoreU64(Words, cast 8 as uint64, Value);
+  Mem.StoreU64(
+    Words, cast 16 as uint64, (if Owned then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if)
+  );
+  Mem.StoreAddress(Words, cast 24 as uint64, Execution.Monitor());
+  return Frames.Run(Execution.Heap(), cast 2 as uint64, Words);
+end function;
+
+@Rt.Routine
+procedure fpn_global_start(Frame: Mem.Address; Slots: Mem.Address; References: Mem.Address);
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreAddress(Words, cast 0 as uint64, Frame);
+  Mem.StoreAddress(Words, cast 8 as uint64, Slots);
+  Mem.StoreAddress(Words, cast 16 as uint64, References);
+  discard Frames.Run(Execution.Heap(), cast 9 as uint64, Words);
+  Mem.StoreAddress(Process.State(), Layout.ProcessGlobals, Frame);
+end procedure;
+
+@Rt.Routine
+procedure fpn_start(Count: uint64; Values: Mem.Address);
+begin
+  Execution.Initialize();
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Count);
+  Mem.StoreAddress(Words, cast 8 as uint64, Values);
+  discard Process.Run(Execution.Heap(), cast 1 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+function fpn_arguments(): uint64;
+begin
+  const Frame: Mem.Address := Mem.Stack(104);
+  const Root: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Root, cast 0 as uint64, cast 0 as uint64);
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreAddress(Words, cast 0 as uint64, Frame);
+  Mem.StoreAddress(Words, cast 8 as uint64, Root);
+  return Process.Run(Execution.Heap(), cast 2 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_executable_path(): uint64;
+begin
+  return Process.Run(Execution.Heap(), cast 3 as uint64, Mem.NullAddress);
+end function;
+
+@Rt.Routine
+procedure fpn_set_exit_code(Code: uint8);
+begin
+  const Words: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Words, cast 0 as uint64, cast Code as uint64);
+  discard Process.Run(Execution.Heap(), cast 4 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+procedure fpn_finish(Status: uint32);
+begin
+  const Words: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Words, cast 0 as uint64, cast Status as uint64);
+  discard Process.Run(Execution.Heap(), cast 5 as uint64, Words);
+  Raw.Abort();
+end procedure;
+
+// Report the native failure text with an optional prefix and unwind the active execution.
+@Rt.Routine
+public procedure fpn_fail_prefix(Prefix: Mem.Address; Message: Mem.Address);
+begin
+  const Failure: Mem.Address := Mem.Stack(1968);
+  const Scratch: Mem.Address := Mem.Stack(8);
+  Mem.Zero(Failure, Layout.FailureSize);
+  const Words: Mem.Address := Mem.Stack(32);
+  Mem.StoreAddress(Words, cast 0 as uint64, Failure);
+  Mem.StoreAddress(Words, cast 8 as uint64, Scratch);
+  Mem.StoreAddress(Words, cast 16 as uint64, Prefix);
+  Mem.StoreAddress(Words, cast 24 as uint64, Message);
+  discard Process.Run(Execution.Heap(), cast 6 as uint64, Words);
+  Raw.Abort();
+end procedure;
+
+@Rt.Routine
+procedure fpn_error(Message: Mem.Address);
+begin
+  fpn_fail_prefix(Mem.NullAddress, Message);
+end procedure;
+
+@Rt.Routine
+procedure fpn_raise(Value: uint64; Code: uint32; Layouts: Mem.Address; ValueType: uint32);
+begin
+  const Failure: Mem.Address := Mem.Stack(1968);
+  const Scratch: Mem.Address := Mem.Stack(8);
+  Mem.Zero(Failure, Layout.FailureSize);
+  const Words: Mem.Address := Mem.Stack(48);
+  Mem.StoreAddress(Words, cast 0 as uint64, Failure);
+  Mem.StoreAddress(Words, cast 8 as uint64, Scratch);
+  Mem.StoreU64(Words, cast 16 as uint64, Value);
+  Mem.StoreU64(Words, cast 24 as uint64, cast Code as uint64);
+  Mem.StoreAddress(Words, cast 32 as uint64, Layouts);
+  Mem.StoreU64(Words, cast 40 as uint64, cast ValueType as uint64);
+  discard Process.Run(Execution.Heap(), cast 7 as uint64, Words);
+  Raw.Abort();
+end procedure;
+
+@Rt.Routine
+function fpn_symbol(Names: Mem.Address; Symbol: Mem.Address): Mem.Address;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Address: Mem.Address := Libraries.Resolve(
+    Addressing.At(Process.State(), Layout.ProcessLibraries),
+    Names,
+    Symbol
+  );
+  Threads.Resume(Worker);
+  return Address;
+end function;
+
+@Rt.Routine
+function fpn_find_symbol(Names: Mem.Address; Symbol: Mem.Address): Mem.Address;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Address: Mem.Address := Libraries.Find(
+    Addressing.At(Process.State(), Layout.ProcessLibraries), Names, Symbol
+  );
+  Threads.Resume(Worker);
+  return Address;
+end function;
+
+@Rt.Routine
+function fpn_c_library_open(Path: Mem.Address): Mem.Address;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Handle: Mem.Address := Loader.Open(Path);
+  Threads.Resume(Worker);
+  return Handle;
+end function;
+
+@Rt.Routine
+function fpn_c_library_find(Handle: Mem.Address; Symbol: Mem.Address): Mem.Address;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Address: Mem.Address := Loader.Find(Handle, Symbol);
+  Threads.Resume(Worker);
+  return Address;
+end function;
+
+@Rt.Routine
+function fpn_c_library_close(Handle: Mem.Address): boolean;
+begin
+  const Worker: Mem.Address := Threads.Pause();
+  const Closed: boolean := Loader.Close(Handle);
+  Threads.Resume(Worker);
+  return Closed;
+end function;
+
+end unit;
+

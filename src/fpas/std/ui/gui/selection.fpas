@@ -1,0 +1,46 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/selection.md)
+
+unit Std.Ui.Gui.Selection;
+
+// Appearance and availability of a selection row.
+public type CheckStyle = record
+  // Secondary line below the label.
+  public Description: string := '';
+  // Suppress interaction.
+  public Disabled: boolean := false;
+  // Show a switch in place of the check mark.
+  public Switcher: boolean := false;
+end record;
+
+// Content of one radio card.
+public type Choice = record
+  // Main card label.
+  public Title: string;
+  // Help text below the title.
+  public Description: string := '';
+  // Optional leading glyph.
+  public Icon: string := '';
+  // Optional badge beside the title.
+  public Badge: string := '';
+end record;
+
+// Settings for a slider with a visible value.
+public type SliderStyle = record
+  // Caption above the track.
+  public Label: string;
+  // Step in value units. Zero permits continuous movement.
+  public Step: float32 := 0.0;
+  // Append a percent sign without scaling the number.
+  public Percent: boolean := false;
+end record;
+
+// Ordered endpoints of a range slider.
+public type Interval = record
+  // Lower handle.
+  public Low: float32;
+  // Upper handle.
+  public High: float32;
+end record;
+
+end unit;
+

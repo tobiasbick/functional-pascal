@@ -1,0 +1,767 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.Diagnostics;
+
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Compiler.Source.Scanner.LineIndex as Lines;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure LocatesUtf8ByteColumnsAcrossMixedLineEndings();
+begin
+  Lines.Reset();
+  const Source: array of uint8 := ('a'#13#10'é'#10'b'#13'c').ToUtf8Bytes();
+  const ExpectedLines: array of int64 := [1, 1, 2, 2, 2, 2, 3, 3, 4, 4];
+  const ExpectedColumns: array of int64 := [1, 2, 1, 1, 2, 3, 1, 2, 1, 2];
+  for Offset: int64 := Source.Length() downto 0 do
+    const At: Diagnostics.Location := Lines.PositionAt('mixed.fpas', Source, Offset);
+    Assert.Equal(ExpectedLines[Offset], At.Line);
+    Assert.Equal(ExpectedColumns[Offset], At.Column);
+  end for;
+
+  Lines.Reset();
+  const Changed: Diagnostics.Location := Lines.PositionAt('mixed.fpas', 'plain'.ToUtf8Bytes(), 3);
+  Assert.Equal(1, Changed.Line);
+  Assert.Equal(4, Changed.Column);
+end procedure;
+
+@Test.Fact
+procedure ReusesOnlyEarlierPositionsInTheSameSource();
+begin
+  const Text: array of uint8 := ('a'#13#10'é'#10'b'#13'c').ToUtf8Bytes();
+  var Previous: array of Diagnostics.Diagnostic := [];
+  // The first span ends inside CRLF. A later one overlaps the previous span.
+  for Start: int64 in [0, 2, 4, 6, 5, 0, 7, 9] do
+    const Issue: Diagnostics.Diagnostic := Diagnostics.NextRange(
+      Previous, 'mixed.fpas', Text, Start, Start + 2, 'problem', 'FP0001', 'compile'
+    );
+    const Expected: Diagnostics.Diagnostic := Diagnostics.AtRange(
+      'mixed.fpas', Text, Start, Start + 2, 'problem', 'FP0001', 'compile'
+    );
+    Assert.IsTrue(Issue = Expected);
+    Previous := Previous + [Issue];
+  end for;
+
+  const Other: Diagnostics.Diagnostic := Diagnostics.NextRange(
+    Previous, 'other.fpas', '0123456789'.ToUtf8Bytes(), 9, 10, 'problem', 'FP0001', 'compile'
+  );
+  Assert.Equal(1, Other.Source.Line);
+  Assert.Equal(10, Other.Source.Column);
+  Assert.Equal(11, Other.EndSource.Column);
+end procedure;
+
+function Member(Document: Json.JsonDocument; Node: int64; Name: string): int64;
+begin
+  case Document.GetNode(Node).Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      for Index: int64 := 0 to Keys.Length() - 1 do
+        if Keys[Index] = Name then
+          return Values[Index];
+        end if;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      null;
+  end case;
+
+  panic('Missing JSON member ' + Name);
+end function;
+
+function Items(Document: Json.JsonDocument; Node: int64): array of int64;
+begin
+  case Document.GetNode(Node).Value of
+    when Json.JsonValue.ArrayValue(const Rows: array of int64):
+      return Rows;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected a JSON array');
+  end case;
+end function;
+
+function OnlyItem(Document: Json.JsonDocument; Node: int64): int64;
+begin
+  const Rows: array of int64 := Items(Document, Node);
+  Assert.Equal(1, Rows.Length());
+  return Rows[0];
+end function;
+
+function NumberAt(Document: Json.JsonDocument; Node: int64): int64;
+begin
+  case Json.TryToInt64(Document.GetNode(Node).Value) of
+    when Some(const Number: int64):
+      return Number;
+    when None:
+      panic('Expected a JSON integer');
+  end case;
+end function;
+
+function TextAt(Document: Json.JsonDocument; Node: int64): string;
+begin
+  case Document.GetNode(Node).Value of
+    when Json.JsonValue.StringValue(const Content: string):
+      return Content;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected JSON text');
+  end case;
+end function;
+
+function ApplyFixes(Original: array of uint8; Report: Json.JsonDocument): array of uint8;
+begin
+  var Corrected: array of uint8 := [];
+  var Cursor: int64 := 0;
+  for Issue: int64 in Items(Report, Member(Report, Report.Root, 'diagnostics')) do
+    const Suggestion: int64 := OnlyItem(Report, Member(Report, Issue, 'fixes'));
+    const Edit: int64 := OnlyItem(Report, Member(Report, Suggestion, 'edits'));
+    const First: int64 := NumberAt(Report, Member(Report, Edit, 'startByte'));
+    const Last: int64 := NumberAt(Report, Member(Report, Edit, 'endByte'));
+    const Old: array of uint8 := TextAt(Report, Member(Report, Edit, 'expectedText')).ToUtf8Bytes();
+    Assert.Equal('machine-applicable', TextAt(Report, Member(Report, Suggestion, 'applicability')));
+    Assert.IsTrue(First >= Cursor);
+    Assert.IsTrue(Last <= Original.Length());
+    Assert.Equal(Old.Length(), Last - First);
+    for Index: int64 := 0 to Old.Length() - 1 do
+      Assert.Equal(Old[Index], Original[First + Index]);
+    end for;
+
+    for Index: int64 := Cursor to First - 1 do
+      Corrected := Corrected + [Original[Index]];
+    end for;
+
+    Corrected := Corrected + TextAt(Report, Member(Report, Edit, 'newText')).ToUtf8Bytes();
+    Cursor := Last;
+  end for;
+
+  for Index: int64 := Cursor to Original.Length() - 1 do
+    Corrected := Corrected + [Original[Index]];
+  end for;
+
+  return Corrected;
+end function;
+
+procedure CompareFailure(
+  DirectoryPath: string;
+  Input: string;
+  Target: array of string;
+  ExpectedCode: string
+);
+begin
+  const Checked: Harness.Execution := Harness.Compiler(
+    DirectoryPath,
+    ['check', '--json', Input],
+    1
+  );
+  const Built: Harness.Execution := Harness.Compiler(
+    DirectoryPath,
+    ['build', '--json', Input] + Target,
+    1
+  );
+  Assert.Equal('', Checked.Diagnostic);
+  Assert.Equal('', Built.Diagnostic);
+  const Report: Json.JsonDocument := Json.Parse(Checked.Output.ToUtf8Bytes()).Unwrap();
+  const BuildReport: Json.JsonDocument := Json.Parse(Built.Output.ToUtf8Bytes()).Unwrap();
+  case Report.GetNode(Report.Root).Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      var Envelope: string := '{';
+      for Index: int64 := 0 to Keys.Length() - 1 do
+        if Keys[Index] = 'projects' then
+          continue;
+        end if;
+
+        if Envelope <> '{' then
+          Envelope := Envelope + ',';
+        end if;
+
+        Envelope := Envelope + Json.Quote(Keys[Index]) + ':' + Fields.Render(Report, Values[Index]);
+      end for;
+
+      Harness.ExpectSameDiagnostics(Envelope + '}', Fields.Render(BuildReport, BuildReport.Root));
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      panic('Expected a check report object');
+  end case;
+  const Issue: int64 := OnlyItem(Report, Member(Report, Report.Root, 'diagnostics'));
+  Assert.Equal(ExpectedCode, TextAt(Report, Member(Report, Issue, 'code')));
+
+  const CheckText: Harness.Execution := Harness.Compiler(
+    DirectoryPath,
+    ['--progress=off', 'check', Input],
+    1
+  );
+  const BuildText: Harness.Execution := Harness.Compiler(
+    DirectoryPath,
+    ['--progress=off', 'build', Input] + Target,
+    1
+  );
+  Assert.Equal('', CheckText.Output);
+  Assert.Equal('', BuildText.Output);
+  Assert.Equal(CheckText.Diagnostic, BuildText.Diagnostic);
+  Assert.ContainsText('error ' + ExpectedCode, CheckText.Diagnostic);
+  Assert.DoesNotContainText('FP5103', CheckText.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure SharedDiagnosticsForSourceProjectAndWorkspace();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Directory.Create(Harness.Join(Work.Directory, 'example')).Unwrap();
+  Harness.Write(
+    Work.Directory,
+    'program-source',
+    'program Sample;'#10'begin'#10'  null;'#10'end.'#10
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program Sample;'#10'uses Example.Broken as Broken;'#10'begin null; end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'example/broken.fpas',
+    'unit Example.Broken;'#10'const Count: int64 = 1;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'sample.fpasproj',
+    '{"version":1,"kind":"program","name":"sample","entry":"main.fpas","namespaces":["Example"]}'
+  );
+  Harness.Write(Work.Directory, 'good.fpas', 'program Good; begin null; end; end program;');
+  Harness.Write(
+    Work.Directory,
+    'good.fpasproj',
+    '{"version":1,"kind":"program","name":"good","entry":"good.fpas"}'
+  );
+  Harness.Write(Work.Directory, 'good.elf', 'An occupied output from an earlier project');
+  Harness.Write(
+    Work.Directory,
+    'sample.workspace',
+    '{"version":1,"projects":["good.fpasproj","sample.fpasproj"]}'
+  );
+
+  CompareFailure(Work.Directory, 'program-source', ['sample.elf'], 'FP2101');
+  CompareFailure(Work.Directory, 'sample.fpasproj', [], 'FP2101');
+  CompareFailure(Work.Directory, 'sample.workspace', [], 'FP2101');
+  Assert.IsError(File.ReadBytes(Harness.Join(Work.Directory, 'sample.elf')));
+  Assert.Equal(
+    'An occupied output from an earlier project',
+    File.ReadText(Harness.Join(Work.Directory, 'good.elf')).Unwrap()
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('const Count: int64 = 1;', '=', ':=')
+@Test.InlineData('if true&&false then null; end if;', '&&', ' and ')
+@Test.InlineData('null', '', ';')
+@Test.InlineData('parallel const Count: int64 := 1; end parallel', '', ';')
+procedure ReportedEditsApplyToUtf8CrlfSources(Body: string; Before: string; After: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Header: string := 'program Sample;'#13#10'begin'#13#10;
+  const Original: array of uint8 := (Header + '  const Prefix: string := ''ä''; ' + Body +
+    #13#10'end;'#13#10'end program;'#13#10).ToUtf8Bytes();
+  Harness.WriteBytes(Work.Directory, 'broken.fpas', Original);
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'broken.fpas'],
+    1
+  );
+  const Report: Json.JsonDocument := Json.Parse(Checked.Output.ToUtf8Bytes()).Unwrap();
+  const Issue: int64 := OnlyItem(Report, Member(Report, Report.Root, 'diagnostics'));
+  const Suggestion: int64 := OnlyItem(Report, Member(Report, Issue, 'fixes'));
+  const Edit: int64 := OnlyItem(Report, Member(Report, Suggestion, 'edits'));
+  const First: int64 := NumberAt(Report, Member(Report, Edit, 'startByte'));
+
+  Assert.Equal('utf-8', TextAt(Report, Member(Report, Report.Root, 'positionEncoding')));
+  Assert.Equal(Before, TextAt(Report, Member(Report, Edit, 'expectedText')));
+  Assert.Equal(After, TextAt(Report, Member(Report, Edit, 'newText')));
+  Assert.Equal(3, NumberAt(Report, Member(Report, Issue, 'line')));
+  Assert.Equal(
+    First - Header.ToUtf8Bytes().Length() + 1,
+    NumberAt(Report, Member(Report, Issue, 'column'))
+  );
+
+  Harness.WriteBytes(Work.Directory, 'fixed.fpas', ApplyFixes(Original, Report));
+  const Rechecked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'fixed.fpas'],
+    0
+  );
+  Assert.Equal('', Rechecked.Diagnostic);
+  Assert.Equal(Original, File.ReadBytes(Harness.Join(Work.Directory, 'broken.fpas')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure PreviewsAndAppliesSourceFixes();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'broken.fpas');
+  const Header: string := #65279'program Sample;'#13#10'begin'#13#10;
+  const Tail: string := #13#10'end;'#13#10'end program;'#13#10;
+  const Original: string := Header + '  const Text: string = ''Grüße 😀''; null' + Tail;
+  const Expected: string := Header + '  const Text: string := ''Grüße 😀''; null;' + Tail;
+  Harness.WriteBytes(Work.Directory, 'broken.fpas', Original.ToUtf8Bytes());
+
+  const Preview: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--fix', '--dry-run', '--json', 'broken.fpas'],
+    1
+  );
+  const PreviewReport: Json.JsonDocument := Json.Parse(Preview.Output.ToUtf8Bytes()).Unwrap();
+  const Planned: int64 := Member(PreviewReport, PreviewReport.Root, 'fixes');
+  const Edits: array of int64 := Items(PreviewReport, Member(PreviewReport, Planned, 'edits'));
+  Assert.Equal('', Preview.Diagnostic);
+  Assert.Equal('preview', TextAt(PreviewReport, Member(PreviewReport, Planned, 'mode')));
+  Assert.Equal(2, Edits.Length());
+  Assert.Equal(
+    Harness.Join(Work.Directory, 'broken.fpas'),
+    TextAt(PreviewReport, Member(PreviewReport, Edits[0], 'file'))
+  );
+  Assert.Equal(':=', TextAt(PreviewReport, Member(PreviewReport, Edits[0], 'newText')));
+  Assert.Equal(';', TextAt(PreviewReport, Member(PreviewReport, Edits[1], 'newText')));
+  Assert.Equal(Original.ToUtf8Bytes(), File.ReadBytes(Path).Unwrap());
+
+  const Applied: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--fix', '--json', 'broken.fpas'],
+    0
+  );
+  const AppliedReport: Json.JsonDocument := Json.Parse(Applied.Output.ToUtf8Bytes()).Unwrap();
+  const Summary: int64 := Member(AppliedReport, AppliedReport.Root, 'fixes');
+  Assert.Equal('', Applied.Diagnostic);
+  Assert.Equal(
+    0,
+    Items(AppliedReport, Member(AppliedReport, AppliedReport.Root, 'diagnostics')).Length()
+  );
+  Assert.Equal(2, NumberAt(AppliedReport, Member(AppliedReport, Summary, 'applied')));
+  Assert.Equal(
+    Json.JsonValue.BoolValue(true),
+    AppliedReport.GetNode(Member(AppliedReport, Summary, 'rechecked')).Value
+  );
+  Assert.Equal(Expected.ToUtf8Bytes(), File.ReadBytes(Path).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure SuggestsAndFixesMisspelledBuiltinRoutines();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'typo.fpas');
+  const Body: string := 'program Typo;'#10'uses Std.Process as Process;'#10'begin'#10'  Process.';
+  Harness.Write(Work.Directory, 'typo.fpas', Body + 'SetExitCod(0);'#10'end;'#10'end program;'#10);
+
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'typo.fpas'],
+    1
+  );
+  Harness.ExpectText(Checked.Output, ['Unknown routine SetExitCod', 'Did you mean SetExitCode?']);
+
+  const Applied: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--fix', '--json', 'typo.fpas'],
+    0
+  );
+  Assert.Equal('', Applied.Diagnostic);
+  Assert.Equal(Body + 'SetExitCode(0);'#10'end;'#10'end program;'#10, File.ReadText(Path).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure AppliesFixesOnlyToSelectedWorkspaceProjects();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const LibraryText: string := 'unit Value; const Count: int64 = 1; end unit;';
+  Harness.Write(Work.Directory, 'value.fpas', LibraryText);
+  Harness.Write(
+    Work.Directory,
+    'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Value"],"exports":["Value"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program Main; uses Value as Value; begin null end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(Work.Directory, 'app.workspace', '{"version":1,"projects":["app.fpasproj"]}');
+
+  const Command: array of string := ['check', '--fix', '--json', 'app.workspace'];
+  const FirstRun: Harness.Execution := Harness.Compiler(Work.Directory, Command, 1);
+  const FirstReport: Json.JsonDocument := Json.Parse(FirstRun.Output.ToUtf8Bytes()).Unwrap();
+  const Remaining: int64 := OnlyItem(
+    FirstReport,
+    Member(FirstReport, FirstReport.Root, 'diagnostics')
+  );
+  Assert.Equal(
+    Harness.Join(Work.Directory, 'value.fpas'),
+    TextAt(FirstReport, Member(FirstReport, Remaining, 'file'))
+  );
+  Assert.Equal(LibraryText, File.ReadText(Harness.Join(Work.Directory, 'value.fpas')).Unwrap());
+  Assert.Equal(
+    'program Main; uses Value as Value; begin null; end; end program;',
+    File.ReadText(Harness.Join(Work.Directory, 'main.fpas')).Unwrap()
+  );
+
+  Harness.Write(
+    Work.Directory,
+    'app.workspace',
+    '{"version":1,"projects":["app.fpasproj","lib.fpasproj"]}'
+  );
+  const SecondRun: Harness.Execution := Harness.Compiler(Work.Directory, Command, 0);
+  Assert.Equal('', SecondRun.Diagnostic);
+  Assert.Equal(
+    'unit Value; const Count: int64 := 1; end unit;',
+    File.ReadText(Harness.Join(Work.Directory, 'value.fpas')).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+procedure RecoversMissingStatementTerminatorsAndClassicProgramCloser();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Original: string := 'program Sample;'#13#10'begin'#13#10
+    '  const Item: int64 := 1 // note'#13#10'  if true then'#13#10
+    '    null // then'#13#10'  else'#13#10'    null'#13#10'  end if'#13#10'end. // done'#13#10;
+  const ExpectedSource: string := 'program Sample;'#13#10'begin'#13#10
+    '  const Item: int64 := 1; // note'#13#10'  if true then'#13#10
+    '    null; // then'#13#10'  else'#13#10'    null;'#13#10'  end if;'#13#10'end; end program; // done'#13#10;
+  Harness.Write(Work.Directory, 'sample.fpas', Original);
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'sample.fpas'],
+    1
+  );
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', 'sample.fpas', 'sample.elf'],
+    1
+  );
+  Assert.Equal('', Checked.Diagnostic);
+  Assert.Equal('', Built.Diagnostic);
+  Harness.ExpectSameDiagnostics(Checked.Output, Built.Output);
+
+  const Report: Json.JsonDocument := Json.Parse(Checked.Output.ToUtf8Bytes()).Unwrap();
+  const Problems: array of int64 := Items(Report, Member(Report, Report.Root, 'diagnostics'));
+  Assert.Equal(5, Problems.Length());
+  for Issue: int64 in Problems do
+    Assert.Equal('FP2101', TextAt(Report, Member(Report, Issue, 'code')));
+  end for;
+  const Corrected: array of uint8 := ApplyFixes(Original.ToUtf8Bytes(), Report);
+  Assert.Equal(ExpectedSource.ToUtf8Bytes(), Corrected);
+  Assert.IsError(File.ReadBytes(Harness.Join(Work.Directory, 'sample.elf')));
+  Assert.Equal(
+    Original.ToUtf8Bytes(),
+    File.ReadBytes(Harness.Join(Work.Directory, 'sample.fpas')).Unwrap()
+  );
+
+  Harness.WriteBytes(Work.Directory, 'fixed.fpas', Corrected);
+  const Rechecked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'fixed.fpas'],
+    0
+  );
+  Assert.Equal('', Rechecked.Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('null; end. const Trailing: int64 := 1;')
+@Test.InlineData('null value end; end program;')
+procedure DoesNotSuggestEditsAtUncertainBoundaries(Tail: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'sample.fpas', 'program Sample; begin ' + Tail);
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'sample.fpas'],
+    1
+  );
+  const Report: Json.JsonDocument := Json.Parse(Checked.Output.ToUtf8Bytes()).Unwrap();
+  const Issue: int64 := OnlyItem(Report, Member(Report, Report.Root, 'diagnostics'));
+  Assert.Equal('FP2101', TextAt(Report, Member(Report, Issue, 'code')));
+  Assert.DoesNotContainText('"fixes"', Checked.Output);
+end procedure;
+
+@Test.Fact
+procedure DescribesTheFailingCallArgument();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'argument.fpas', 'program Sample;'#10
+    'procedure Send(Count: int8; LabelText: string); begin null; end procedure;'#10
+    'begin Send(''wrong'', ''label''); end; end program;'#10
+  );
+  const ResultRow: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', 'argument.fpas', 'sample.elf'],
+    1
+  );
+  const Report: Json.JsonDocument := Json.Parse(ResultRow.Output.ToUtf8Bytes()).Unwrap();
+  const Issue: int64 := OnlyItem(Report, Member(Report, Report.Root, 'diagnostics'));
+  const Arg: int64 := Member(Report, Issue, 'argument');
+  const Shape: int64 := Member(Report, Issue, 'expectation');
+  Assert.Equal('FP3101', TextAt(Report, Member(Report, Issue, 'code')));
+  Assert.Equal(1, NumberAt(Report, Member(Report, Arg, 'index')));
+  Assert.Equal('Count', TextAt(Report, Member(Report, Arg, 'parameter')));
+  Assert.Equal('value', TextAt(Report, Member(Report, Arg, 'mode')));
+  Assert.Equal('int8', TextAt(Report, OnlyItem(Report, Member(Report, Shape, 'expected'))));
+  Assert.Equal('string', TextAt(Report, Member(Report, Shape, 'found')));
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'procedure Send(Count: int64; LabelText: string); begin null; end procedure;',
+  'Send(',
+  ', LabelText := ''test'')',
+  'Count,LabelText',
+  'Parameter names: ''Count'', ''LabelText''.'
+)
+@Test.InlineData(
+  'function Echo of T(Item: T): T; begin return Item; end function;',
+  'discard Echo(', ')', 'Item', 'Parameter names: ''Item''.'
+)
+@Test.InlineData(
+  'type Gauge = record Reading: int64 := 0; public procedure Reset(Self: Gauge; Level: int64); begin null; end procedure; end record;',
+  'Gauge().Reset(', ')', 'Level', 'Parameter names: ''Level''.'
+)
+@Test.InlineData(
+  'type Gauge = record Reading: int64 := 0; public procedure Reset(Self: Gauge); begin null; end procedure; end record;',
+  'Gauge().Reset(', ')', '', 'The call takes no explicit parameters.'
+)
+@Test.InlineData(
+  '',
+  'discard array.CreateFilled(',
+  ', Value := 2)',
+  'Count,Value',
+  'Parameter names: ''Count'', ''Value''.'
+)
+@Test.InlineData('', 'discard string.FromCodePoint(', ')', 'Code', 'Parameter names: ''Code''.')
+@Test.InlineData(
+  'procedure Wide(A: int64; B: int64; C: int64; D: int64; E: int64; F: int64; G: int64; H: int64; I: int64); begin null; end procedure;',
+  'Wide(', ')', 'A,B,C,D,E,F,G,H', 'See the signature for the remaining names.'
+)
+procedure ListsDeclaredNamesForAnUnknownParameter(
+  Declarations: string;
+  BeforeLabel: string;
+  AfterValue: string;
+  ExpectedNames: string;
+  Hint: string
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Prefix: string := 'program Sample;'#10 + Declarations + #10'begin ' + BeforeLabel;
+  Harness.Write(
+    Work.Directory,
+    'sample.fpas',
+    Prefix + 'Missing := 1' + AfterValue + '; end; end program;'
+  );
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'sample.fpas'],
+    1
+  );
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', 'sample.fpas', 'sample.elf'],
+    1
+  );
+  Harness.ExpectSameDiagnostics(Checked.Output, Built.Output);
+  Assert.Equal('', Checked.Diagnostic);
+  Assert.Equal('', Built.Diagnostic);
+
+  const Report: Json.JsonDocument := Json.Parse(Checked.Output.ToUtf8Bytes()).Unwrap();
+  const Issue: int64 := OnlyItem(Report, Member(Report, Report.Root, 'diagnostics'));
+  const Shape: int64 := Member(Report, Issue, 'expectation');
+  Assert.Equal('FP3108', TextAt(Report, Member(Report, Issue, 'code')));
+  Assert.Equal('parameter-name', TextAt(Report, Member(Report, Shape, 'kind')));
+  Assert.Equal('Missing', TextAt(Report, Member(Report, Shape, 'found')));
+  Assert.ContainsText(Hint, TextAt(Report, Member(Report, Issue, 'help')));
+  Assert.Equal(Prefix.ToUtf8Bytes().Length(), NumberAt(Report, Member(Report, Issue, 'startByte')));
+  Assert.Equal(
+    Prefix.ToUtf8Bytes().Length() + 7,
+    NumberAt(Report, Member(Report, Issue, 'endByte'))
+  );
+  Assert.DoesNotContainText('"fixes"', Checked.Output);
+  Assert.IsError(File.ReadBytes(Harness.Join(Work.Directory, 'sample.elf')));
+
+  var Names: string := '';
+  for NameNode: int64 in Items(Report, Member(Report, Shape, 'expected')) do
+    if Names <> '' then
+      Names := Names + ',';
+    end if;
+
+    Names := Names + TextAt(Report, NameNode);
+  end for;
+
+  Assert.Equal(ExpectedNames, Names);
+  const TextCheck: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'sample.fpas'],
+    1
+  );
+  const TextBuild: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'sample.fpas', 'sample.elf'],
+    1
+  );
+  Assert.Equal(TextCheck.Diagnostic, TextBuild.Diagnostic);
+  Harness.ExpectText(
+    TextCheck.Diagnostic,
+    ['error FP3108: Unknown parameter Missing', 'help: ', Hint]
+  );
+end procedure;
+
+@Test.Fact
+procedure OutputFailureIsReportedAfterAnalysis();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'ok.fpas', 'program Sample; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'protected.elf', 'keep me');
+
+  const Checked: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'ok.fpas'], 0);
+  Assert.Equal('', Checked.Diagnostic);
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', 'ok.fpas', 'protected.elf'],
+    1
+  );
+  const Report: Json.JsonDocument := Json.Parse(Built.Output.ToUtf8Bytes()).Unwrap();
+  const Issue: int64 := OnlyItem(Report, Member(Report, Report.Root, 'diagnostics'));
+  Assert.Equal('', Built.Diagnostic);
+  Assert.Equal('output', TextAt(Report, Member(Report, Issue, 'phase')));
+  Assert.Equal(
+    Harness.Join(Work.Directory, 'protected.elf'),
+    TextAt(Report, Member(Report, Issue, 'file'))
+  );
+  Assert.Equal('keep me', File.ReadText(Harness.Join(Work.Directory, 'protected.elf')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RecoversAcrossDeclarationsAndBodyWithoutDuplicateDiagnostics();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Original: string := 'program Sample;'#10'const Bound: int64 = 3;'#10'type Interval = int64 range 0..Bound;'#10
+    'procedure Example();'#10'begin if true&&false then null; end if; end procedure;'#10
+    'begin'#10'  const Number: Interval = cast 2 as Interval;'#10'end; end program;'#10;
+  Harness.Write(Work.Directory, 'sample.fpas', Original);
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', 'sample.fpas'],
+    1
+  );
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', 'sample.fpas', 'sample.elf'],
+    1
+  );
+  Assert.Equal('', Checked.Diagnostic);
+  Assert.Equal('', Built.Diagnostic);
+  Harness.ExpectSameDiagnostics(Checked.Output, Built.Output);
+
+  const Report: Json.JsonDocument := Json.Parse(Checked.Output.ToUtf8Bytes()).Unwrap();
+  const Problems: array of int64 := Items(Report, Member(Report, Report.Root, 'diagnostics'));
+  Assert.Equal(3, Problems.Length());
+  Assert.Equal(2, NumberAt(Report, Member(Report, Problems[0], 'line')));
+  Assert.Equal(5, NumberAt(Report, Member(Report, Problems[1], 'line')));
+  Assert.Equal(7, NumberAt(Report, Member(Report, Problems[2], 'line')));
+  Assert.Equal('FP2101', TextAt(Report, Member(Report, Problems[0], 'code')));
+  Assert.Equal('FP1103', TextAt(Report, Member(Report, Problems[1], 'code')));
+  Assert.Equal('FP2101', TextAt(Report, Member(Report, Problems[2], 'code')));
+  Assert.Equal(Original, File.ReadText(Harness.Join(Work.Directory, 'sample.fpas')).Unwrap());
+  Assert.IsError(File.ReadBytes(Harness.Join(Work.Directory, 'sample.elf')));
+end procedure;
+
+@Test.Fact
+procedure ReportsWhenRecoveryReachesTheLimit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'sample.fpas',
+    'program Sample; begin const A: int64 = 1; const B: int64 = 2; const C: int64 = 3; end; end program;'
+  );
+
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--json', '--max-diagnostics=2', 'sample.fpas'],
+    1
+  );
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', '--max-diagnostics=2', 'sample.fpas', 'sample.elf'],
+    1
+  );
+  Harness.ExpectSameDiagnostics(Checked.Output, Built.Output);
+  const Report: Json.JsonDocument := Json.Parse(Checked.Output.ToUtf8Bytes()).Unwrap();
+  Assert.Equal(2, Items(Report, Member(Report, Report.Root, 'diagnostics')).Length());
+  Assert.Equal(
+    Json.JsonValue.BoolValue(true),
+    Report.GetNode(Member(Report, Report.Root, 'limitReached')).Value
+  );
+
+  const TextOutput: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--max-diagnostics=1', 'sample.fpas'],
+    1
+  );
+  Harness.ExpectText(TextOutput.Diagnostic, ['error FP2101', 'Stopped at the diagnostic limit.']);
+  const BadOption: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--max-diagnostics=51', 'sample.fpas', 'sample.elf'],
+    2
+  );
+  Assert.ContainsText('--max-diagnostics must be between 1 and 50.', BadOption.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure IncludesFatalDiagnosticAfterARecoverableError();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'sample.fpas',
+    'program Sample; begin const A: int64 = 1; ! const B: int64 = 2; end; end program;'
+  );
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--json', 'sample.fpas', 'sample.elf'],
+    1
+  );
+  const Report: Json.JsonDocument := Json.Parse(Built.Output.ToUtf8Bytes()).Unwrap();
+  const Problems: array of int64 := Items(Report, Member(Report, Report.Root, 'diagnostics'));
+  Assert.Equal(2, Problems.Length());
+  Assert.Equal('FP2101', TextAt(Report, Member(Report, Problems[0], 'code')));
+  Assert.Equal('Unexpected character', TextAt(Report, Member(Report, Problems[1], 'message')));
+  Assert.DoesNotContainText('limitReached', Built.Output);
+end procedure;
+
+@Test.Fact
+procedure WorkspaceWithRecoverableErrorsPublishesNothing();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'early.fpas', 'program Early; begin null; end; end program;');
+  Harness.Write(
+    Work.Directory,
+    'later.fpas',
+    'program Later; begin const A: int64 = 1; end; end program;'
+  );
+  Harness.Write(
+    Work.Directory,
+    'early.fpasproj',
+    '{"version":1,"kind":"program","name":"early","entry":"early.fpas"}'
+  );
+  Harness.Write(
+    Work.Directory,
+    'later.fpasproj',
+    '{"version":1,"kind":"program","name":"later","entry":"later.fpas"}'
+  );
+  Harness.Write(
+    Work.Directory,
+    'sample.workspace',
+    '{"version":1,"projects":["early.fpasproj","later.fpasproj"]}'
+  );
+
+  CompareFailure(Work.Directory, 'sample.workspace', [], 'FP2101');
+  Assert.IsError(File.ReadBytes(Harness.Join(Work.Directory, 'early.elf')));
+  Assert.IsError(File.ReadBytes(Harness.Join(Work.Directory, 'later.elf')));
+end procedure;
+
+end unit;
+

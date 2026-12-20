@@ -1,0 +1,149 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Charts.Native;
+
+uses Std.Interop.C as C;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// Native CUI chart Series layout.
+@C.Layout
+public type Series = record
+  // CUI Name field.
+  public Name: cpointer of C.Char;
+  // CUI Values field.
+  public Values: cpointer of float32;
+  // CUI Count field.
+  public Count: int32;
+  // CUI Color field.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// Native CUI chart Options layout.
+@C.Layout
+public type Options = record
+  // CUI Reserved field.
+  public Reserved: int32 := 0;
+  // CUI Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // CUI Height field.
+  public Height: float32 := 0.0;
+  // CUI Labels field.
+  public Labels: option of cpointer of cpointer of C.Char := None;
+  // CUI LabelCount field.
+  public LabelCount: int32 := 0;
+  // CUI Area field.
+  public Area: boolean := false;
+  // CUI NoGrid field.
+  public NoGrid: boolean := false;
+  // CUI NoLegend field.
+  public NoLegend: boolean := false;
+  // CUI Stacked field.
+  public Stacked: boolean := false;
+  // CUI Smooth field.
+  public Smooth: boolean := false;
+  // CUI Format field.
+  public Format: option of cpointer of C.Char := None;
+  // CUI Minimum field.
+  public Minimum: float32 := 0.0;
+  // CUI Maximum field.
+  public Maximum: float32 := 0.0;
+  // CUI Annotations field.
+  public Annotations: option of cpointer of C.Untyped := None;
+  // CUI AnnotationCount field.
+  public AnnotationCount: int32 := 0;
+  // CUI Dither field.
+  public Dither: boolean := false;
+  // CUI XMin field.
+  public XMin: float64 := 0.0;
+  // CUI XMax field.
+  public XMax: float64 := 0.0;
+end record;
+
+// Native CUI chart Part layout.
+@C.Layout
+public type Part = record
+  // CUI Name field.
+  public Name: cpointer of C.Char;
+  // CUI Value field.
+  public Value: float32;
+  // CUI Color field.
+  public Color: Raw.Color := Raw.Color();
+  // CUI Density field.
+  public Density: float32 := 0.0;
+end record;
+
+// Native CUI chart MeterOptions layout.
+@C.Layout
+public type MeterOptions = record
+  // CUI Reserved field.
+  public Reserved: int32 := 0;
+  // CUI Total field.
+  public Total: float32 := 0.0;
+  // CUI Label field.
+  public Label: option of cpointer of C.Char := None;
+  // CUI Units field.
+  public Units: option of cpointer of C.Char := None;
+  // CUI Format field.
+  public Format: option of cpointer of C.Char := None;
+  // CUI FreeLabel field.
+  public FreeLabel: option of cpointer of C.Char := None;
+  // CUI Grayscale field.
+  public Grayscale: boolean := false;
+  // CUI NoLegend field.
+  public NoLegend: boolean := false;
+  // CUI Height field.
+  public Height: float32 := 0.0;
+  // CUI Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Draw Count Series under Id with Settings on Ui.
+public procedure Line(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Series;
+  Count: int32;
+  Settings: cpointer of Options
+) external Cui name 'cui_line_chart_ex';
+
+// Draw Count bar series under Id with Settings on Ui.
+public procedure Bars(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Series;
+  Count: int32;
+  Settings: cpointer of Options
+) external Cui name 'cui_bar_chart_ex';
+
+// Draw Count Values with Labels under Id using Settings.
+public procedure Donut(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Values: cpointer of float32;
+  Labels: cpointer of cpointer of C.Char;
+  Count: int32;
+  Settings: cpointer of Options
+) external Cui name 'cui_donut_chart_ex';
+
+// Draw Count Parts under Id with Settings. Return the inspected part or -1.
+public function Meter(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Parts: cpointer of Part;
+  Count: int32;
+  Settings: cpointer of MeterOptions
+): int32 external Cui name 'cui_pattern_meter_ex';
+
+// Draw Value with Label at size Points on Ui.
+public procedure Gauge(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Value: float32;
+  Points: float32
+) external Cui name 'cui_gauge';
+
+end unit;
+

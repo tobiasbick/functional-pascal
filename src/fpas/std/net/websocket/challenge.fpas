@@ -1,0 +1,81 @@
+// [Documentation](../../../../../docs/pascal/std/net/websocket.md#source)
+
+unit Std.Net.WebSocket.Challenge;
+
+uses Std.Encoding.Base64 as Base64;
+uses Std.Text.Utf8 as Utf8;
+
+// Encode challenge or digest bytes using standard padded Base64.
+public function Encode(Data: array of uint8): string;
+begin
+  return Utf8.Decode(
+    Base64.Encode(Data, Base64.Alphabet.Standard, Base64.Padding.Required).Unwrap()
+  ).Unwrap();
+end function;
+
+const Mask: uint64 := $ffffffff;
+
+function Rotate(Value: uint64; Count: uint64): uint64;
+begin
+  return ((Value shl Count) and Mask) or (Value shr (32 - Count));
+end function;
+
+// SHA-1 for the fixed 60-byte RFC 6455 handshake input only.
+public function Accept(Key: string): string;
+requires Key.Length() = 24;
+begin
+  const Data: array of uint8 := (Key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').ToUtf8Bytes();
+  var Hash: array of uint64 := [$67452301, $efcdab89, $98badcfe, $10325476, $c3d2e1f0];
+  for Block: int64 := 0 to 1 do
+    var Words: array of uint64 := array.CreateFilled(80, cast 0 as uint64);
+    if Block = 0 then
+      for I: int64 := 0 to 59 do
+        Words[I div 4] := Words[I div 4] * 256 + cast Data[I] as uint64;
+      end for;
+
+      Words[15] := $80000000;
+    else
+      Words[15] := 480;
+    end if;
+
+    for I: int64 := 16 to 79 do
+      Words[I] := Rotate(Words[I - 3] xor Words[I - 8] xor Words[I - 14] xor Words[I - 16], 1);
+    end for;
+
+    var A: uint64 := Hash[0];
+    var B: uint64 := Hash[1];
+    var C: uint64 := Hash[2];
+    var D: uint64 := Hash[3];
+    var E: uint64 := Hash[4];
+    for I: int64 := 0 to 79 do
+      const Mix: uint64 := if I < 20 then
+        ((B and C) or ((B xor Mask) and D)) + $5a827999
+      elsif I < 40 then
+        (B xor C xor D) + $6ed9eba1
+      elsif I < 60 then
+        ((B and C) or (B and D) or (C and D)) + $8f1bbcdc
+      else
+        (B xor C xor D) + $ca62c1d6
+      end if;
+      const Next: uint64 := (Rotate(A, 5) + Mix + E + Words[I]) and Mask;
+      E := D;
+      D := C;
+      C := Rotate(B, 30);
+      B := A;
+      A := Next;
+    end for;
+    const Values: array of uint64 := [A, B, C, D, E];
+    for I: int64 := 0 to 4 do
+      Hash[I] := (Hash[I] + Values[I]) and Mask;
+    end for;
+  end for;
+  var Digest: array of uint8 := array.CreateFilled(20, cast 0 as uint8);
+  for I: int64 := 0 to 19 do
+    Digest[I] := cast ((Hash[I div 4] shr cast (24 - (I mod 4) * 8) as uint64) and 255) as uint8;
+  end for;
+
+  return Encode(Digest);
+end function;
+
+end unit;
+

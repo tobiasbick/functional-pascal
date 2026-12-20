@@ -1,0 +1,183 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui/compositions.md)
+
+unit Tests.Fpas.Std.Ui.Tui.Compositions;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Views as Views;
+
+type View = Views.View of int64;
+
+@Test.Fact
+procedure PanelKeepsSelectionAndAction();
+begin
+  const Row: View := Views.MenuItem('run', 'Run', 6, true, 42, Tui.Style());
+  const Box: View := Views.Panel(Row, 'Go', 8, 1, Tui.Style());
+  const Grid: Frames.Frame of int64 := Frames.Render(
+    Box, Console.Dimensions(Columns := 8, Rows := 3), None
+  ).Unwrap();
+  Assert.Equal(Some('╭Go────╮'), Frames.Line(Grid, 0));
+  Assert.Equal(Some('│› Run │'), Frames.Line(Grid, 1));
+  Assert.Equal(Some('╰──────╯'), Frames.Line(Grid, 2));
+  Assert.Equal(Some('run'), Frames.Hit(Grid, Console.Cell(Column := 2, Row := 1)));
+  Assert.Equal(Some(42), Frames.Activate(Grid, 'run'));
+end procedure;
+
+@Test.Fact
+procedure PanelWithNoContentRowsKeepsBothBorders();
+begin
+  const Row: View := View.Link('run', 'Run', 42, Tui.Style());
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 4, Rows := 2);
+  for Height: int64 in [0, -1] do
+    const Box: View := Views.ScrollPanel(Row, 'Go', 4, Height, Tui.Style(), 9, 2, 0);
+    const Grid: Frames.Frame of int64 := Frames.Render(Box, Size, None).Unwrap();
+    Assert.Equal(Some('╭Go╮'), Frames.Line(Grid, 0));
+    Assert.Equal(Some('╰──╯'), Frames.Line(Grid, 1));
+    Assert.Empty(Frames.Controls(Grid));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ScalesLongRangesAndClampsNegativeWidths();
+begin
+  const Largest: int64 := 9223372036854775807;
+  const Smallest: int64 := -Largest - 1;
+  Assert.Equal('│'#10'│'#10'│'#10'┃', Views.Scrollbar(Largest, 1, Largest, 4));
+  Assert.Equal('│'#10'│'#10'┃'#10'┃', Views.Scrollbar(Largest, Largest div 2 + 1, Largest, 4));
+  Assert.Equal('', Views.Progress(50, Smallest));
+  const Entry: View := Views.MenuItem('id', 'Name', Smallest, false, 1, Tui.Style());
+  const Box: View := Views.Panel(Entry, 'Go', Smallest, 1, Tui.Style());
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 2, Rows := 3);
+  const Grid: Frames.Frame of int64 := Frames.Render(Box, Size, None).Unwrap();
+  Assert.Equal(Some('││'), Frames.Line(Grid, 1));
+end procedure;
+
+@Test.Fact
+procedure HandlesWideCellsAndEditCursor();
+begin
+  Assert.Equal('界…', Views.Cell('界界', 3));
+  Assert.Equal('AB ', Views.Cell('A'#13#10'B', 3));
+  Assert.Equal('', Views.Cell('A', 0));
+  Assert.Equal('界 ', Views.Cell('界', 3));
+  const Root: View := Editor.Field('id', 'Name', Editor.Start('AB界'), true, 4, 1, 12);
+  const Grid: Frames.Frame of int64 := Frames.Render(
+    Root, Console.Dimensions(Columns := 4, Rows := 2), None
+  ).Unwrap();
+  Assert.Equal(Some('B界_'), Frames.Line(Grid, 1));
+  Assert.Equal('[x] Run', Views.Check(true, 'Run'));
+end procedure;
+
+@Test.Fact
+procedure ClipsDraftsAtGraphemeBoundaries();
+begin
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 3, Rows := 2);
+  const Doctor: View := Editor.Field('id', 'Name', Editor.Start('👩‍⚕A'), true, 3, 1, 1);
+  const Draft: View := Editor.Field('id', 'Name', Editor.Start('A'#10'B'), true, 3, 1, 1);
+  Assert.Equal(Some('A_ '), Frames.Line(Frames.Render(Doctor, Size, None).Unwrap(), 1));
+  Assert.Equal(Some('AB_'), Frames.Line(Frames.Render(Draft, Size, None).Unwrap(), 1));
+end procedure;
+
+@Test.Fact
+procedure BuildsLongListsAndRowsInOrder();
+begin
+  const Labels: array of string := array.CreateFilled(100, 'foo');
+  const Indices: array of int64 := Views.Matches(Labels, 'FO');
+  Assert.Equal(100, Indices.Length());
+  for I: int64 := 0 to 99 do
+    Assert.Equal(I, Indices[I]);
+  end for;
+
+  const Columns: array of Views.ColumnValue := array.CreateFilled(
+    100,
+    Views.ColumnValue(Text := 'a')
+  );
+  Assert.Equal(104, Views.TableRow(Columns, false, false).Length());
+  Assert.Equal(100, Views.Sparkline(Indices, 99).Length());
+end procedure;
+
+@Test.Fact
+procedure ClampsAndFilters();
+begin
+  Assert.Equal(0, Views.Move(1, 0, 3, Console.Key.EndKey));
+  Assert.Equal(2, Views.Move(1, 3, 5, Console.Key.PageDown));
+  Assert.Equal(0, Views.Move(1, 3, 2, Console.Key.PageUp));
+  Assert.Equal(1, Views.Move(1, 3, 2, Console.Key.Enter));
+  Assert.Equal([0, 2], Views.Matches(['One', 'Two', 'Only'], 'ON'));
+  Assert.Equal('·▄█', Views.Sparkline([-1, 4, 20], 8));
+  Assert.Equal('', Views.Sparkline([2], 0));
+  Assert.Equal('━━━━  100%', Views.Progress(150, 10));
+  Assert.Equal('0%', Views.Progress(-1, 2));
+  Assert.Equal('━━──  50%', Views.Progress(50, 10));
+  Assert.Equal('', Views.Scrollbar(4, 4, 0, 4));
+  Assert.Equal('┃'#10'┃'#10'│'#10'│', Views.Scrollbar(8, 4, 0, 4));
+  Assert.Equal('│'#10'│'#10'┃'#10'┃', Views.Scrollbar(8, 4, 4, 4));
+  Assert.Equal('▒', Views.Shade(1.0, 4.0));
+  Assert.Equal('━━', Views.HorizontalBar(2.0, 4.0, 4));
+  Assert.Equal(
+    '›[x]AB 5',
+    Views.TableRow(
+      [Views.ColumnValue(Text := 'AB', Width := 3), Views.ColumnValue(Text := '5')],
+      true,
+      true
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure StatusUsesWholeItemsAndDisplayCells();
+begin
+  const Paper: Tui.Style := Tui.Style(
+    Background := Some(Tui.Rgb(Red := 10, Green := 20, Blue := 30))
+  );
+  const Keys: Tui.Style := Tui.Style(Bold := true);
+  const Items: array of Views.StatusItem := [
+    Views.StatusItem(Key := 'q', Label := 'Quit'),
+    Views.StatusItem(Label := '界', Right := true),
+    Views.StatusItem(Key := 'Tab', Label := 'Focus')
+  ];
+  const Body: View := View.Text('Body', Tui.Style());
+  const Bar: View := Views.WithStatus(Body, 14, Items, Paper, Keys);
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 14, Rows := 2);
+  const Grid: Frames.Frame of int64 := Frames.Render(Bar, Size, None).Unwrap();
+  Assert.Equal(Some(' q  Quit    界'), Frames.Line(Grid, 1));
+  Assert.IsTrue(Frames.CellAt(Grid, Console.Cell(Column := 1, Row := 1)).Unwrap().Appearance.Bold);
+  Assert.Equal(
+    Paper,
+    Frames.CellAt(Grid, Console.Cell(Column := 10, Row := 1)).Unwrap().Appearance
+  );
+  const Tiny: View := Views.WithStatus(Body, 3, Items, Paper, Keys);
+  const Small: Frames.Frame of int64 := Frames.Render(
+    Tiny,
+    Console.Dimensions(Columns := 3, Rows := 2),
+    None
+  ).Unwrap();
+  Assert.Equal(Some(' 界'), Frames.Line(Small, 1));
+end procedure;
+
+@Test.Fact
+procedure TabSelectionIsIndependentOfFocus();
+begin
+  const Root: View := View.Row(
+    [
+      Views.Tab('one', 'A', 1, true, Tui.Style()),
+      Views.Tab('two', 'B', 2, false, Tui.Style())
+    ], Views.Flow(Gap := 1)
+  );
+  const Grid: Frames.Frame of int64 := Frames.Render(
+    Root, Console.Dimensions(Columns := 5, Rows := 1), Some('two')
+  ).Unwrap();
+  Assert.Equal(Some('● A B'), Frames.Line(Grid, 0));
+  Assert.IsTrue(
+    Frames.CellAt(Grid, Console.Cell(Column := 2, Row := 0)).Unwrap().Appearance.Underlined
+  );
+  Assert.IsTrue(
+    Frames.CellAt(Grid, Console.Cell(Column := 4, Row := 0)).Unwrap().Appearance.Inverse
+  );
+end procedure;
+
+end unit;
+

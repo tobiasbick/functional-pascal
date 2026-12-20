@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "mandelbrot-explorer",
+  "kind": "program",
+  "references": ["src/explorer.fpasproj"],
+  "entry": "src/main.fpas"
+}

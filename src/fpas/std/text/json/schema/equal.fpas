@@ -1,0 +1,101 @@
+// [Documentation](../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Equal;
+
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Decimal as Decimal;
+
+function EqualNumbers(A: string; B: string): boolean;
+begin
+  case Decimal.Parse(A) of
+    when Some(const NumA: Decimal.Number):
+      case Decimal.Parse(B) of
+        when Some(const NumB: Decimal.Number):
+          return Decimal.Equal(NumA, NumB);
+        when None:
+          return A = B;
+      end case;
+    when None:
+      return A = B;
+  end case;
+end function;
+
+// Compare two JSON values by JSON Schema equality rules:
+// numbers compare by mathematical value, objects ignore key order, and booleans never equal numbers.
+public function JsonEqual(
+  DocA: Json.JsonDocument;
+  NodeA: int64;
+  DocB: Json.JsonDocument;
+  NodeB: int64
+): boolean;
+begin
+  const ValA: Json.JsonValue := DocA.GetNode(NodeA).Value;
+  const ValB: Json.JsonValue := DocB.GetNode(NodeB).Value;
+  case ValA of
+    when Json.JsonValue.NullValue:
+      return ValB is Json.JsonValue.NullValue;
+    when Json.JsonValue.BoolValue(const FlagA: boolean):
+      case ValB of
+        when Json.JsonValue.BoolValue(const FlagB: boolean):
+          return FlagA = FlagB;
+        when Json.JsonValue.NullValue, Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+          return false;
+      end case;
+    when Json.JsonValue.NumberValue(const TextA: string):
+      case ValB of
+        when Json.JsonValue.NumberValue(const TextB: string):
+          return EqualNumbers(TextA, TextB);
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+          return false;
+      end case;
+    when Json.JsonValue.StringValue(const TextA: string):
+      case ValB of
+        when Json.JsonValue.StringValue(const TextB: string):
+          return TextA = TextB;
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+          return false;
+      end case;
+    when Json.JsonValue.ArrayValue(const ItemsA: array of int64):
+      case ValB of
+        when Json.JsonValue.ArrayValue(const ItemsB: array of int64):
+          if ItemsA.Length() <> ItemsB.Length() then
+            return false;
+          end if;
+
+          for I: int64 := 0 to ItemsA.Length() - 1 do
+            if not JsonEqual(DocA, ItemsA[I], DocB, ItemsB[I]) then
+              return false;
+            end if;
+          end for;
+
+          return true;
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+          return false;
+      end case;
+    when Json.JsonValue.ObjectValue(const KeysA: array of string, const ValuesA: array of int64):
+      case ValB of
+        when Json.JsonValue.ObjectValue(const KeysB: array of string, const ValuesB: array of int64):
+          if KeysA.Length() <> KeysB.Length() then
+            return false;
+          end if;
+
+          for I: int64 := 0 to KeysA.Length() - 1 do
+            case Json.Field(DocB, NodeB, KeysA[I]) of
+              when Some(const TargetB: int64):
+                if not JsonEqual(DocA, ValuesA[I], DocB, TargetB) then
+                  return false;
+                end if;
+              when None:
+                return false;
+            end case;
+          end for;
+
+          return true;
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+          return false;
+      end case;
+  end case;
+end function;
+
+end unit;
+

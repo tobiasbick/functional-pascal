@@ -1,0 +1,143 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-channels)
+
+unit Native.Runtime.Host.Pipes.PosixConnection;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Waiting as Wait;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function BeginConnect(
+  File: int32;
+  Name: Mem.Address;
+  Length: uint32
+): int32 external LibC name 'connect';
+
+@Rt.Routine
+function AcceptStream(
+  File: int32;
+  Peer: Mem.Address;
+  Length: Mem.Address;
+  Flags: int32
+): int32 external LibC name 'accept4';
+
+@Rt.Routine
+function SocketOption(
+  File: int32;
+  Level: int32;
+  OptionId: int32;
+  Value: Mem.Address;
+  Size: Mem.Address
+): int32 external LibC name 'getsockopt';
+
+// Test whether EINTR or EAGAIN allows an operation to resume.
+@Rt.Routine
+public function Pending(Code: uint64): boolean;
+begin
+  return Code = cast 4 as uint64 or Code = cast 11 as uint64; // EINTR or EAGAIN.
+end function;
+
+@Rt.Routine
+procedure ConnectionError(Code: uint64; Reply: Mem.Address);
+begin
+  if Code = cast 111 as uint64 then
+    Faults.Local(Reply, cast 0 as uint64);
+  else
+    Faults.Native(Reply, Code);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure CompleteConnect(File: int32; Started: uint64; Timeout: uint64; Reply: Mem.Address);
+begin
+  if not Wait.FileReady(Mem.NullAddress, File, cast 4 as uint64, Started, Timeout, Reply) then
+    return;
+  end if;
+  const Data: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  Mem.StoreU64(Data, cast 0 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Data, cast 8 as uint64, cast 4 as uint64);
+  if SocketOption(
+    File,
+    cast 1 as int32,
+    cast 4 as int32,
+    Data,
+    Addressing.At(Data, cast 8 as uint64)
+  ) <> cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+  else
+    const Code: uint64 := Objects.ReadU32(Data, cast 0 as uint64);
+    if Code <> cast 0 as uint64 then
+      ConnectionError(Code, Reply);
+    end if;
+  end if;
+end procedure;
+
+// Connect File to the Unix address at Native within the operation deadline.
+@Rt.Routine
+public procedure Connect(File: int32; Native: Mem.Address; Timeout: uint64; Reply: Mem.Address);
+begin
+  const Started: uint64 := Wait.Start(Timeout, Reply);
+  while not Faults.Failed(Reply) and not Wait.Stopping(Reply) do
+    if BeginConnect(File, Native, cast 110 as uint32) = cast 0 as int32 then
+      return;
+    end if;
+    const Code: uint64 := Faults.Last();
+    if Code = cast 115 as uint64 or Code = cast 114 as uint64 then
+      CompleteConnect(File, Started, Timeout, Reply);
+      return;
+    end if;
+
+    if not Pending(Code) then
+      ConnectionError(Code, Reply);
+      return;
+    end if;
+
+    if not Wait.Retry(Started, Timeout, Reply) then
+      return;
+    end if;
+  end while;
+end procedure;
+
+// Return the next connected descriptor or record a fault and return -1.
+@Rt.Routine
+public function Accept(
+  Shared: Mem.Address;
+  File: int32;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): int32;
+begin
+  while not Faults.Failed(Reply) and not Wait.Stopping(Reply) do
+    const Accepted: int32 := AcceptStream(
+      File,
+      Mem.NullAddress,
+      Mem.NullAddress,
+      cast $80800 as int32
+    );
+    if Accepted >= cast 0 as int32 then
+      return Accepted;
+    end if;
+    const Code: uint64 := Faults.Last();
+    if not Pending(Code) then
+      Faults.Native(Reply, Code);
+      break;
+    end if;
+
+    discard Wait.FileReady(Shared, File, cast 1 as uint64, Started, Timeout, Reply);
+  end while;
+
+  return cast -1 as int32;
+end function;
+
+end unit;
+

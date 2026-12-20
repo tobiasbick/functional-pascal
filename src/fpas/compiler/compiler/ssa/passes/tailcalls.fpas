@@ -1,0 +1,207 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.TailCalls;
+
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+
+// Return the argument count of a direct or indirect call whose result Body
+// returns unchanged. Return -1 for other blocks, including owned returns.
+public function ReturningArity(Body: Ssa.Block): int64;
+begin
+  const Last: int64 := Body.Operations.Length() - 1;
+  if Last < 0 then
+    return -1;
+  end if;
+  const Step: Ssa.Instruction := Body.Operations[Last];
+  const Returns: boolean := ((Body.Terminator = Op.TermReturn)
+    and (Body.Aux = cast 0 as uint64) and (Step.Destination >= 0)
+    and (Body.Operand = Step.Destination))
+    or ((Body.Terminator = Op.TermReturnVoid) and (Step.Destination < 0));
+  if Returns then
+    if Step.Kind = Op.Call then
+      return Step.Inputs.Length();
+    elsif Step.Kind = Op.CallValue then
+      return Step.Inputs.Length() - 1;
+    end if;
+  end if;
+
+  return -1;
+end function;
+
+function IsTailCallBlock(Body: Ssa.Block; RoutineId: uint64): boolean;
+begin
+  if ReturningArity(Body) < 0 then
+    return false;
+  end if;
+  const Last: Ssa.Instruction := Body.Operations[Body.Operations.Length() - 1];
+  return (Last.Kind = Op.Call) and (Last.Aux0 = RoutineId);
+end function;
+
+// Report whether Graph contains frame obligations (slots, owners, borrows, cleanup, or raw stack)
+// that prevent unlinking the frame inline for a tail transfer.
+public function HasFrameObligations(Graph: Ssa.Graph): boolean;
+requires Graph.Blocks.Length() > 0;
+begin
+  if Graph.Runtime or Graph.Debugging or (Graph.Slots.Length() <> 0) then
+    return true;
+  end if;
+
+  for Role: uint64 in Graph.EntryRoles do
+    if Role <> Op.RoleValue then
+      return true;
+    end if;
+  end for;
+
+  for P: int64 in Graph.Blocks[0].Parameters do
+    if Graph.ValueRoles[P] <> Op.RoleValue then
+      return true;
+    end if;
+  end for;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind in [
+        Op.CleanupPush,
+        Op.CleanupPop,
+        Op.DropOwner,
+        Op.MoveOwned,
+        Op.AppendOwned,
+        Op.Borrow,
+        Op.EndBorrow,
+        Op.LocalPlace,
+        Op.RunGraph,
+        Op.RuntimeStack
+      ]
+      then
+        return true;
+      end if;
+    end for;
+  end for;
+
+  return false;
+end function;
+
+// Report whether Graph contains captures or frame obligations that prevent self tail-call lowering.
+public function HasUnsafeOps(Graph: Ssa.Graph): boolean;
+requires Graph.Blocks.Length() > 0;
+begin
+  return (Graph.CaptureCount <> 0) or HasFrameObligations(Graph);
+end function;
+
+// Lower self-recursive tail calls in RoutineId to loop back-edges targeting block 1.
+// Graph must be freshly constructed with a synthetic entry block 0 jumping to block 1.
+public function Optimize(Graph: Ssa.Graph; RoutineId: uint64): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  if (Graph.Blocks.Length() < 2) or HasUnsafeOps(Graph) then
+    return Graph;
+  end if;
+  const Entry: Ssa.Block := Graph.Blocks[0];
+  if (Entry.Operations.Length() <> 0) or (Entry.Terminator <> Op.TermJump)
+    or (Entry.Edges.Length() <> 1) or (Entry.Edges[0].Target <> 1)
+    or (Entry.Parameters.Length() <> Graph.ParameterCount)
+    or (Graph.Blocks[1].Parameters.Length() <> 0)
+  then
+    return Graph;
+  end if;
+
+  var Found: boolean := false;
+  for B: int64 := 1 to Graph.Blocks.Length() - 1 do
+    if IsTailCallBlock(Graph.Blocks[B], RoutineId) then
+      const Last: Ssa.Instruction := Graph.Blocks[B].Operations[
+        Graph.Blocks[B].Operations.Length() - 1
+      ];
+      if Last.Inputs.Length() = Graph.ParameterCount then
+        Found := true;
+        break;
+      end if;
+    end if;
+  end for;
+
+  if not Found then
+    return Graph;
+  end if;
+
+  var Output: Ssa.Graph := Graph;
+  const EntryParams: array of int64 := Entry.Parameters;
+  const ParamCount: int64 := EntryParams.Length();
+  var Map: array of int64 := array.Generate(
+    Output.ValueTypes.Length(),
+    function(I: int64): int64 begin
+      return I;
+    end function
+  );
+  var LoopParams: array of int64 := array.CreateFilled(ParamCount, 0);
+  for I: int64 := 0 to ParamCount - 1 do
+    const OldId: int64 := EntryParams[I];
+    const NewId: int64 := Output.ValueTypes.Length();
+    Output.ValueTypes := Output.ValueTypes + [Output.ValueTypes[OldId]];
+    Output.ValueRoles := Output.ValueRoles + [Output.ValueRoles[OldId]];
+    Output.ValueTraced := Output.ValueTraced + [Output.ValueTraced[OldId]];
+    LoopParams[I] := NewId;
+    Map[OldId] := NewId;
+  end for;
+
+  // Prepend LoopParams to block 1's parameters and pass EntryParams from block 0.
+  Output.Blocks[1].Parameters := LoopParams + Output.Blocks[1].Parameters;
+  Output.Blocks[0].Edges[0].Arguments := EntryParams + Output.Blocks[0].Edges[0].Arguments;
+
+  // Rewrite uses of EntryParams in blocks 1..N-1 to LoopParams, and pass LoopParams on existing back edges to 1.
+  for B: int64 := 1 to Output.Blocks.Length() - 1 do
+    var Body: Ssa.Block := Output.Blocks[B];
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      var Step: Ssa.Instruction := Body.Operations[I];
+      for J: int64 := 0 to Step.Inputs.Length() - 1 do
+        Step.Inputs[J] := Map[Step.Inputs[J]];
+      end for;
+
+      Body.Operations[I] := Step;
+    end for;
+
+    if Body.Operand >= 0 then
+      Body.Operand := Map[Body.Operand];
+    end if;
+
+    for E: int64 := 0 to Body.Edges.Length() - 1 do
+      var Edge: Ssa.Edge := Body.Edges[E];
+      for A: int64 := 0 to Edge.Arguments.Length() - 1 do
+        Edge.Arguments[A] := Map[Edge.Arguments[A]];
+      end for;
+
+      if Edge.Target = 1 then
+        Edge.Arguments := LoopParams + Edge.Arguments;
+      end if;
+
+      Body.Edges[E] := Edge;
+    end for;
+
+    if IsTailCallBlock(Body, RoutineId) then
+      const LastIdx: int64 := Body.Operations.Length() - 1;
+      const CallStep: Ssa.Instruction := Body.Operations[LastIdx];
+      if CallStep.Inputs.Length() = ParamCount then
+        // Block 1 may have had original parameters only if block 1 already had another predecessor;
+        // only rewrite when block 1 had no pre-existing extra parameters.
+        if Output.Blocks[1].Parameters.Length() = ParamCount then
+          Body.Operations := Arrays.Slice(Body.Operations, 0, LastIdx);
+          Body.Terminator := Op.TermJump;
+          Body.Operand := -1;
+          Body.Aux := 0;
+          Body.Backward := true;
+          Body.Pc := CallStep.Pc;
+          Body.Edges := [Ssa.Edge(Target := 1, Arguments := CallStep.Inputs)];
+        end if;
+      end if;
+    end if;
+
+    Output.Blocks[B] := Body;
+  end for;
+
+  return Simplify.Compact(Output);
+end function;
+
+end unit;
+

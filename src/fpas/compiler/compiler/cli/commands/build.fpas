@@ -1,0 +1,342 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.Build;
+
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as PathOps;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+uses Std.Time as Time;
+
+uses Compiler.Cli.Commands.Editing.Plans as Plans;
+uses Compiler.Cli.Run.DebugOptions as DebugOptions;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Test.Jobs as TestJobs;
+uses Compiler.Cli.Test.Runner as TestRunner;
+uses Compiler.Cli.Test.Workers as TestWorkers;
+uses Compiler.Output.Commands as Projects;
+uses Compiler.Output.Incremental as Incremental;
+uses Compiler.Source.Diagnostics as SourceDiagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Phases as Phases;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Store as Workspace;
+
+var Destination: string := '';
+var Current: string := '';
+var Started: uint64 := 0;
+var Parsing: uint64 := 0;
+var Semantics: uint64 := 0;
+var Lowering: uint64 := 0;
+var Optimization: uint64 := 0;
+var Generation: uint64 := 0;
+var Linking: uint64 := 0;
+
+// Enable phase timing only for a build launched by profile-self.
+procedure StartPhases();
+begin
+  case Process.Environment('FPAS_PROFILE_PHASES') of
+    when Ok(const Path: string):
+      Destination := Path;
+      Phases.Switch := SwitchPhase;
+    when Error(_):
+      null;
+  end case;
+end procedure;
+
+// Charge the previous interval and return its phase name. Next starts a new interval.
+function SwitchPhase(Next: string): string;
+begin
+  if Destination = '' then
+    return '';
+  end if;
+  const Now: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const Delta: uint64 := Now - Started;
+  const Previous: string := Current;
+  case Previous of
+    when 'parsing':
+      Parsing := Parsing + Delta;
+    when 'semantics':
+      Semantics := Semantics + Delta;
+    when 'lowering':
+      Lowering := Lowering + Delta;
+    when 'optimization':
+      Optimization := Optimization + Delta;
+    when 'generation':
+      Generation := Generation + Delta;
+    when 'linking':
+      Linking := Linking + Delta;
+    else
+      null;
+  end case;
+
+  Current := Next;
+  Started := Now;
+  return Previous;
+end function;
+
+// Save disjoint phase durations in nanoseconds to the private build directory.
+procedure FinishPhases();
+begin
+  if Destination = '' then
+    return;
+  end if;
+
+  discard SwitchPhase('');
+  const Body: string := '{"parsing":' + SourceDiagnostics.FormatDecimal(cast Parsing as int64) +
+    ',"semantics":' + SourceDiagnostics.FormatDecimal(cast Semantics as int64) +
+    ',"loweringSsa":' + SourceDiagnostics.FormatDecimal(cast Lowering as int64) +
+    ',"optimization":' + SourceDiagnostics.FormatDecimal(cast Optimization as int64) +
+    ',"codegen":' + SourceDiagnostics.FormatDecimal(cast Generation as int64) +
+    ',"linking":' + SourceDiagnostics.FormatDecimal(cast Linking as int64) + '}';
+  discard File.CreateBytes(Destination, Body.ToUtf8Bytes()).Unwrap();
+end procedure;
+
+// Run Call in Member when selected, using compiler Exe and diagnostic mode JsonMode.
+public procedure RunTests(
+  Call: Cli.Invocation;
+  Member: option of Workspace.Snapshot;
+  Exe: string;
+  JsonMode: boolean
+);
+begin
+  const ProjectPath: string := Call.Arguments[0];
+  const Extension: string := PathOps.Extension(ProjectPath, PathOps.NativeStyle());
+  if (Extension <> '.fpasproj') and (Extension <> '.workspace') then
+    Options.UsageError(
+      Call.CommandPath,
+      'Expected a .fpasproj test project or a .workspace.',
+      JsonMode
+    );
+    return;
+  end if;
+  const Timeout: int64 := if (Extension = '.workspace') and not Call.IsSupplied('--timeout-ms') then
+    600000
+  else
+    Options.IntegerOption(Call, '--timeout-ms')
+  end if;
+  if Timeout < 1 then
+    Options.UsageError(Call.CommandPath, '--timeout-ms must be positive.', JsonMode);
+    return;
+  end if;
+  const Jobs: int64 := case TestJobs.Resolve(Options.TextOption(Call, '--jobs')) of
+    when Some(const Count: int64): Count;
+    when None: 0;
+  end case;
+  if (Jobs < 1) or (Jobs > TestWorkers.MaxJobs) then
+    Options.UsageError(Call.CommandPath, '--jobs must be between 1 and 256 or auto.', JsonMode);
+    return;
+  end if;
+  const Filter: string := case Call.GetValues('--filter')[0] of
+    when Cli.Value.Text(const Fragment: string): Fragment;
+    when Cli.Value.Flag(_), Cli.Value.Integer(_): '';
+  end case;
+  const ListOptions: array of Cli.Value := Call.GetValues('--list');
+  const ListOnly: boolean := (ListOptions.Length() > 0) and (ListOptions[
+    0
+  ] is Cli.Value.Flag(true));
+  const Paged: boolean := ListOnly and JsonMode;
+  const Debug: boolean := Call.IsSupplied('--debug');
+  const NoBuild: boolean := Call.IsSupplied('--no-build');
+  var Session: option of DebugOptions.Session := None;
+  if Debug then
+    if ListOnly or NoBuild then
+      Options.UsageError(
+        Call.CommandPath,
+        '--debug requires a build and execution of one test.',
+        JsonMode
+      );
+      return;
+    end if;
+
+    case DebugOptions.Read(Call, JsonMode) of
+      when Ok(const Read: DebugOptions.Session):
+        Session := Some(Read);
+      when Error(const Message: string):
+        Options.UsageError(Call.CommandPath, Message, JsonMode);
+        return;
+    end case;
+  elsif Call.IsSupplied('--command') or Call.IsSupplied('--commands') then
+    Options.UsageError(Call.CommandPath, '--command and --commands require --debug.', JsonMode);
+    return;
+  end if;
+
+  if not Paged and (Call.IsSupplied('--limit') or Call.IsSupplied('--cursor')) then
+    Options.UsageError(
+      Call.CommandPath,
+      '--limit and --cursor require --list --json.',
+      JsonMode
+    );
+    return;
+  end if;
+  const Limit: int64 := if Paged then
+    Options.IntegerOption(Call, '--limit')
+  else
+    0
+  end if;
+  if Paged and not Paging.ValidLimit(Limit) then
+    Options.UsageError(Call.CommandPath, Paging.LimitMessage, JsonMode);
+    return;
+  end if;
+
+  var Changed: array of string := [];
+  var Fallback: string := '';
+  if Call.IsSupplied('--affected') then
+    if Call.IsSupplied('--changed') = Call.IsSupplied('--plan') then
+      Options.UsageError(
+        Call.CommandPath,
+        'Use --affected with --changed PATH or --plan FILE.',
+        JsonMode
+      );
+      return;
+    end if;
+
+    if Call.IsSupplied('--plan') then
+      case Plans.Affected(Options.TextOption(Call, '--plan')) of
+        when Error(const Problem: string):
+          Fallback := Problem;
+        when Ok(const Paths: array of string):
+          Changed := Paths;
+      end case;
+    else
+      for Value: Cli.Value in Call.GetValues('--changed') do
+        case Value of
+          when Cli.Value.Text(const Path: string):
+            if Path = '' then
+              Options.UsageError(Call.CommandPath, 'Expected a nonempty changed path.', JsonMode);
+              return;
+            end if;
+
+            Changed := Changed + [Path];
+          when Cli.Value.Flag(_), Cli.Value.Integer(_):
+            null;
+        end case;
+      end for;
+    end if;
+
+    if NoBuild then
+      Fallback := 'no dependency analysis with --no-build';
+    end if;
+  elsif Call.IsSupplied('--changed') or Call.IsSupplied('--plan') then
+    Options.UsageError(Call.CommandPath, '--changed and --plan require --affected.', JsonMode);
+    return;
+  end if;
+
+  TestRunner.Execute(
+    ProjectPath, Member, Exe, TestRunner.Options(
+      Changed := Changed, Fallback := Fallback,
+      Filter := Filter, ListOnly := ListOnly, NoBuild := NoBuild,
+      TimeoutMs := cast Timeout as uint64, Jobs := Jobs,
+      Verbose := Call.IsSupplied('--verbose'), JsonMode := JsonMode,
+      Limit := Limit, Cursor := Options.CursorOption(Call),
+      FailFast := Call.IsSupplied('--fail-fast'), RerunFailed := Call.IsSupplied('--rerun-failed'),
+      Debug := Session
+    )
+  );
+end procedure;
+
+// Build the program or project in Call with compiler Exe and diagnostic mode JsonMode.
+public procedure CompileInput(
+  Call: Cli.Invocation;
+  Member: option of Workspace.Snapshot;
+  Exe: string;
+  JsonMode: boolean
+);
+begin
+  StartPhases();
+  const SourcePath: string := Call.Arguments[0];
+  const Style: PathOps.Style := PathOps.NativeStyle();
+  const Extension: string := PathOps.Extension(SourcePath, Style);
+  const Executable: boolean := Call.IsSupplied('--exe');
+  const TargetSpecified: boolean := Call.IsSupplied('--target');
+  const Override: option of string := if Call.Arguments.Length() = 2 then
+    Some(Call.Arguments[1])
+  else
+    None
+  end if;
+  if Extension = '.elf' then
+    Options.UsageError(
+      Call.CommandPath,
+      'Expected a .fpas program, .fpasproj project or .workspace file.',
+      JsonMode
+    );
+    return;
+  end if;
+
+  if Executable and ((Extension = '.fpasproj') or (Extension = '.workspace')) then
+    Options.UsageError(Call.CommandPath, '--exe requires a program source file.', JsonMode);
+    return;
+  end if;
+
+  if TargetSpecified and (Executable or (Extension = '.fpasproj') or (Extension =
+    '.workspace'))
+  then
+    Options.UsageError(
+      Call.CommandPath,
+      '--target requires a program source file and an output path. Omit --exe.',
+      JsonMode
+    );
+    return;
+  end if;
+
+  if TargetSpecified then
+    const RequestedTarget: string := Options.TextOption(Call, '--target');
+    const SupportedTarget: string := TargetInfo.HostTarget();
+    if RequestedTarget <> SupportedTarget then
+      Options.UsageError(
+        Call.CommandPath,
+        'Unsupported --target ' + RequestedTarget + '. This SDK targets ' + SupportedTarget + '.',
+        JsonMode
+      );
+      return;
+    end if;
+  end if;
+  var Results: array of Incremental.TargetResult := [];
+  case Extension of
+    when '.fpasproj', '.workspace':
+      Results := Projects.Process(SourcePath, Member, Override, Exe, Progress.BuildEvent);
+    else
+      case Override of
+        when Some(const OutputPath: string):
+          if PathOps.Normalize(SourcePath, Style) = PathOps.Normalize(OutputPath, Style) then
+            Options.UsageError(Call.CommandPath, 'Source and output paths must differ.', JsonMode);
+            return;
+          end if;
+          const CacheDir: string := Cache.DefaultDirectory(SourcePath);
+          Progress.FileEvent('cache.selected', 'Cache', CacheDir);
+          const Plan: Incremental.Plan := Incremental.Prepare(
+            Exe, SourcePath, SourcePath, OutputPath, CacheDir, None, Inputs.Snapshot(),
+            Progress.BuildEvent
+          );
+          Results := Incremental.Publish(Exe, [Plan], Progress.BuildEvent);
+        when None:
+          Options.UsageError(
+            Call.CommandPath,
+            'Missing argument OUTPUT for a source file.',
+            JsonMode
+          );
+          return;
+      end case;
+  end case;
+
+  SourceDiagnostics.FinishCompilation();
+  var Built: int64 := 0;
+  for Item: Incremental.TargetResult in Results do
+    if Item.Built then
+      Built := Built + 1;
+    end if;
+  end for;
+
+  FinishPhases();
+  Progress.Finish(SourcePath, Built, Results.Length() - Built);
+  if JsonMode then
+    CliDiagnostics.BuildSuccess(Results);
+  end if;
+end procedure;
+
+end unit;
+

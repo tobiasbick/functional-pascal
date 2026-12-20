@@ -1,0 +1,344 @@
+// [Documentation](../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Validate;
+
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Model as Model;
+uses Std.Text.Json.Schema.Pointer as Pointer;
+uses Std.Text.Json.Schema.Resolve as Resolve;
+uses Std.Text.Json.Schema.Validate.Containers as Containers;
+uses Std.Text.Json.Schema.Validate.Scalars as Scalars;
+uses Std.Text.Json.Schema.Validate.State as State;
+
+procedure Fail(
+  var Ctx: State.Context;
+  var Valid: boolean;
+  Path: string;
+  NodeLoc: string;
+  Kw: string;
+  Msg: string
+);
+begin
+  Valid := false;
+  State.AddIssue(var Ctx, Path, Pointer.AppendToken(NodeLoc, Kw), Kw, Msg);
+end procedure;
+
+function EvalNodeStep(
+  Ctx: State.Context;
+  SchemaNodeIdx: int64;
+  InstanceIdx: int64;
+  InstancePath: string
+): Containers.EvalStep;
+begin
+  var LocalCtx: State.Context := Ctx;
+  const Res: State.EvalResult := EvalNode(var LocalCtx, SchemaNodeIdx, InstanceIdx, InstancePath);
+  return Containers.EvalStep(Ctx := LocalCtx, Outcome := Res);
+end function;
+
+function EvalRef(
+  var Ctx: State.Context;
+  TargetNode: int64;
+  InstanceIdx: int64;
+  InstancePath: string
+): State.EvalResult;
+begin
+  if Ctx.RefHops >= Ctx.Schema.Options.Limits.MaxRefHops then
+    State.SetLimit(var Ctx, 'Maximum $ref hop limit exceeded');
+    return State.EvalResult(Valid := false);
+  end if;
+
+  Ctx.RefHops := Ctx.RefHops + 1;
+  const Res: State.EvalResult := EvalNode(var Ctx, TargetNode, InstanceIdx, InstancePath);
+  Ctx.RefHops := Ctx.RefHops - 1;
+  return Res;
+end function;
+
+function EvalComposition(
+  var Ctx: State.Context;
+  Node: Model.CompiledNode;
+  InstanceIdx: int64;
+  InstancePath: string;
+  var Notes: State.Annotations
+): boolean;
+begin
+  var Valid: boolean := true;
+
+  for SubIdx: int64 in Node.AllOf do
+    const Sub: State.EvalResult := EvalNode(var Ctx, SubIdx, InstanceIdx, InstancePath);
+    if Sub.Valid then
+      State.MergeAnnotations(var Notes, Sub.Notes);
+    else
+      Valid := false;
+    end if;
+  end for;
+
+  if Node.AnyOf.Length() > 0 then
+    const SavedRec: boolean := Ctx.RecordIssues;
+    Ctx.RecordIssues := false;
+    var AnyMatch: boolean := false;
+    for SubIdx: int64 in Node.AnyOf do
+      const Sub: State.EvalResult := EvalNode(var Ctx, SubIdx, InstanceIdx, InstancePath);
+      if Sub.Valid then
+        AnyMatch := true;
+        State.MergeAnnotations(var Notes, Sub.Notes);
+      end if;
+    end for;
+
+    Ctx.RecordIssues := SavedRec;
+    if not AnyMatch then
+      Fail(
+        var Ctx,
+        var Valid,
+        InstancePath,
+        Node.Location,
+        'anyOf',
+        'Instance did not match any schema in anyOf'
+      );
+    end if;
+  end if;
+
+  if Node.OneOf.Length() > 0 then
+    const SavedRec: boolean := Ctx.RecordIssues;
+    Ctx.RecordIssues := false;
+    var MatchCount: int64 := 0;
+    var MatchedNotes: State.Annotations := State.Annotations();
+    for SubIdx: int64 in Node.OneOf do
+      const Sub: State.EvalResult := EvalNode(var Ctx, SubIdx, InstanceIdx, InstancePath);
+      if Sub.Valid then
+        MatchCount := MatchCount + 1;
+        MatchedNotes := Sub.Notes;
+      end if;
+    end for;
+
+    Ctx.RecordIssues := SavedRec;
+    if MatchCount = 1 then
+      State.MergeAnnotations(var Notes, MatchedNotes);
+    else
+      Fail(
+        var Ctx,
+        var Valid,
+        InstancePath,
+        Node.Location,
+        'oneOf',
+        'Instance matched ' + Format.Int64(MatchCount, Format.Radix.Decimal) +
+        ' schemas in oneOf (expected 1)'
+      );
+    end if;
+  end if;
+
+  case Node.NotSchema of
+    when Some(const NotIdx: int64):
+      const SavedRec: boolean := Ctx.RecordIssues;
+      Ctx.RecordIssues := false;
+      const Sub: State.EvalResult := EvalNode(var Ctx, NotIdx, InstanceIdx, InstancePath);
+      Ctx.RecordIssues := SavedRec;
+      if Sub.Valid then
+        Fail(
+          var Ctx,
+          var Valid,
+          InstancePath,
+          Node.Location,
+          'not',
+          'Instance matched disallowed schema in not'
+        );
+      end if;
+    when None:
+      null;
+  end case;
+
+  case Node.IfSchema of
+    when Some(const IfIdx: int64):
+      const SavedRec: boolean := Ctx.RecordIssues;
+      Ctx.RecordIssues := false;
+      const Cond: State.EvalResult := EvalNode(var Ctx, IfIdx, InstanceIdx, InstancePath);
+      Ctx.RecordIssues := SavedRec;
+      const BranchOpt: option of int64 := if Cond.Valid then
+        Node.ThenSchema
+      else
+        Node.ElseSchema
+      end if;
+      if Cond.Valid then
+        State.MergeAnnotations(var Notes, Cond.Notes);
+      end if;
+
+      case BranchOpt of
+        when Some(const BranchIdx: int64):
+          const Branch: State.EvalResult := EvalNode(var Ctx, BranchIdx, InstanceIdx, InstancePath);
+          if Branch.Valid then
+            State.MergeAnnotations(var Notes, Branch.Notes);
+          else
+            Valid := false;
+          end if;
+        when None:
+          null;
+      end case;
+    when None:
+      null;
+  end case;
+
+  return Valid;
+end function;
+
+function ApplyRefResult(
+  var Ctx: State.Context;
+  Resolved: result of (Resolve.RefTarget, Model.SchemaError);
+  NodeLoc: string;
+  Keyword: string;
+  RefText: string;
+  InstanceIdx: int64;
+  InstancePath: string;
+  var Notes: State.Annotations
+): boolean;
+begin
+  case Resolved of
+    when Ok(const Target: Resolve.RefTarget):
+      const Sub: State.EvalResult := EvalRef(var Ctx, Target.NodeIndex, InstanceIdx, InstancePath);
+      if Sub.Valid then
+        State.MergeAnnotations(var Notes, Sub.Notes);
+        return true;
+      end if;
+
+      return false;
+    when Error(_):
+      State.AddIssue(
+        var Ctx,
+        InstancePath,
+        Pointer.AppendToken(NodeLoc, Keyword),
+        Keyword,
+        'Unresolved ' + Keyword + ': ' + RefText
+      );
+      return false;
+  end case;
+end function;
+
+function EvalNode(
+  var Ctx: State.Context;
+  SchemaNodeIdx: int64;
+  InstanceIdx: int64;
+  InstancePath: string
+): State.EvalResult;
+begin
+  if Ctx.LimitReached <> None then
+    return State.EvalResult(Valid := false);
+  end if;
+
+  if Ctx.Depth > Ctx.Schema.Options.Limits.MaxDepth then
+    State.SetLimit(var Ctx, 'Maximum validation recursion depth exceeded');
+    return State.EvalResult(Valid := false);
+  end if;
+
+  if State.IsActive(Ctx.Active, SchemaNodeIdx, InstanceIdx) then
+    State.SetLimit(var Ctx, 'Cyclic schema reference without instance progress');
+    return State.EvalResult(Valid := false);
+  end if;
+
+  const Node: Model.CompiledNode := Ctx.Schema.Nodes[SchemaNodeIdx];
+  if Node.Kind = Model.NodeKind.BoolNode then
+    if not Node.BoolAllow then
+      State.AddIssue(
+        var Ctx, InstancePath, Node.Location, 'false', 'Instance rejected by false schema'
+      );
+    end if;
+
+    return State.EvalResult(Valid := Node.BoolAllow);
+  end if;
+
+  Ctx.Depth := Ctx.Depth + 1;
+  Ctx.Active := Ctx.Active + [
+    State.ActivePair(SchemaNode := SchemaNodeIdx, InstanceNode := InstanceIdx)
+  ];
+
+  var PushedScope: boolean := false;
+  if (Ctx.DynamicScope.Length() = 0)
+    or (Ctx.DynamicScope[Ctx.DynamicScope.Length() - 1] <> Node.ResourceIndex)
+  then
+    Ctx.DynamicScope := Ctx.DynamicScope + [Node.ResourceIndex];
+    PushedScope := true;
+  end if;
+
+  var Valid: boolean := true;
+  var Notes: State.Annotations := State.Annotations();
+
+  case Node.RefUri of
+    when Some(const RefText: string):
+      const RefRes: result of (Resolve.RefTarget, Model.SchemaError) := Resolve.StaticRef(
+        Ctx.Schema, SchemaNodeIdx, RefText
+      );
+      if not ApplyRefResult(
+        var Ctx, RefRes, Node.Location, '$ref', RefText, InstanceIdx, InstancePath, var Notes
+      )
+      then
+        Valid := false;
+      end if;
+    when None:
+      null;
+  end case;
+
+  case Node.DynamicRefUri of
+    when Some(const DynText: string):
+      const DynRes: result of (Resolve.RefTarget, Model.SchemaError) := Resolve.DynamicRef(
+        Ctx.Schema, SchemaNodeIdx, Ctx.DynamicScope, DynText, Node.DynamicRefFragment
+      );
+      if not ApplyRefResult(
+        var Ctx, DynRes, Node.Location, '$dynamicRef', DynText, InstanceIdx, InstancePath, var Notes
+      )
+      then
+        Valid := false;
+      end if;
+    when None:
+      null;
+  end case;
+
+  if not Scalars.Check(var Ctx, Node, InstanceIdx, InstancePath) then
+    Valid := false;
+  end if;
+
+  if not EvalComposition(var Ctx, Node, InstanceIdx, InstancePath, var Notes) then
+    Valid := false;
+  end if;
+
+  const EvalCb: Containers.EvalCallback := EvalNodeStep;
+  case Ctx.Instance.GetNode(InstanceIdx).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      if not Containers.EvalArray(var Ctx, EvalCb, Node, Items, InstancePath, var Notes) then
+        Valid := false;
+      end if;
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      if not Containers.EvalObject(
+        var Ctx, EvalCb, Node, InstanceIdx, Keys, Values, InstancePath, var Notes
+      )
+      then
+        Valid := false;
+      end if;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_):
+      null;
+  end case;
+
+  if PushedScope then
+    Ctx.DynamicScope := State.PopScope(Ctx.DynamicScope);
+  end if;
+
+  Ctx.Active := State.PopActive(Ctx.Active);
+  Ctx.Depth := Ctx.Depth - 1;
+  return State.EvalResult(Valid := Valid and (Ctx.LimitReached is None), Notes := Notes);
+end function;
+
+// Validate Instance against a compiled JSON Schema.
+public function Run(
+  Schema: Model.CompiledSchema;
+  Instance: Json.JsonDocument
+): Model.ValidationReport;
+begin
+  var Ctx: State.Context := State.Context(Schema := Schema, Instance := Instance);
+  const Outcome: State.EvalResult := EvalNode(var Ctx, Schema.RootNode, Instance.Root, '');
+  return Model.ValidationReport(
+    Valid := Outcome.Valid and (Ctx.LimitReached is None),
+    Truncated := Ctx.Truncated,
+    LimitReached := Ctx.LimitReached,
+    Issues := Ctx.Issues
+  );
+end function;
+
+end unit;
+

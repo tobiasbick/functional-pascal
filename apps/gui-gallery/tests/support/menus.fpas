@@ -1,0 +1,217 @@
+// [Documentation](../../docs/behavior.md#popup-tests)
+
+unit Tests.Support.Menus;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Ui.Gui.Ai as Ai;
+
+uses App.State as Model;
+uses App.Update as Update;
+uses Pages.Pickers.State as Pickers;
+uses Tests.Support.Evidence as Evidence;
+uses Tests.Support.Host as Host;
+
+type Input = Gui.Input;
+
+type Shot = Gui.Snapshot of Model.Message;
+
+const Original: array of boolean := [true, false, true, false, false, true, false, false];
+const WithoutRust: array of boolean := [true, false, false, false, false, true, false, false];
+
+function Key(Code: int32): array of Input;
+begin
+  return [Input.Keyboard(Code, true, 0), Input.Keyboard(Code, false, 0)];
+end function;
+
+function Send(var Driver: Gui.Driver; var State: Model.State; Events: array of Input): Shot;
+begin
+  const Frame: Host.Presentation := Host.Present(var Driver, State, Events);
+  if Frame.Shot.Failure is Some(_) then
+    Assert.Fail(Frame.Shot.Failure.Unwrap());
+  end if;
+
+  State := Frame.After;
+  return Frame.Shot;
+end function;
+
+procedure Quiet(var Driver: Gui.Driver; var State: Model.State; Events: array of Input);
+begin
+  const Current: Shot := Send(var Driver, var State, Events);
+  Assert.Empty(Current.Messages);
+end procedure;
+
+procedure Idle(var Driver: Gui.Driver; var State: Model.State; Count: int64);
+begin
+  for I: int64 := 1 to Count do
+    Quiet(var Driver, var State, []);
+  end for;
+end procedure;
+
+procedure OpenMenu(var Driver: Gui.Driver; var State: Model.State; Chat: boolean);
+begin
+  const Initial: Shot := Send(var Driver, var State, [Input.ReducedMotion(false)]);
+  Assert.Empty(Initial.Messages);
+  const Target: Gui.Control := Gui.Find(
+    Initial, if Chat then
+      'composer'
+    else
+      'langs'
+    end if
+  ).Unwrap();
+  const Area: Gui.Bounds := Target.Area;
+  var Point: Input := Input.MoveTo(Area.X + Area.Width - 16.0, Area.Y + Area.Height / 2.0);
+  if Chat then
+    Point := Input.MoveTo(Area.X + 75.0, Area.Y + Area.Height - 26.0);
+  else
+    Assert.Equal(Original, Target.Selection);
+  end if;
+
+  Quiet(var Driver, var State, [Point]);
+  Quiet(var Driver, var State, [Input.Button(0, true)]);
+  Quiet(var Driver, var State, [Input.Button(0, false)]);
+  Quiet(var Driver, var State, [Input.MoveTo(5.0, 5.0)]);
+  Idle(var Driver, var State, 29);
+  Quiet(var Driver, var State, Key(10));
+end procedure;
+
+function Toggle(Value: array of boolean): Model.Message;
+begin
+  return Model.Message.Picker(Pickers.Message.SetLanguages(Value));
+end function;
+
+function Filter(var Driver: Gui.Driver): array of Shot;
+begin
+  var State: Model.State := Update.Update(Model.State(), Model.Message.SelectPage(11)).Model;
+  OpenMenu(var Driver, var State, false);
+  Quiet(var Driver, var State, [Input.EnterText('Rust')]);
+  Idle(var Driver, var State, 2);
+  // With only one match, moving down must wrap to that same original row.
+  Quiet(var Driver, var State, Key(10));
+  const Changed: Shot := Send(var Driver, var State, Key(2));
+  Assert.Equal(WithoutRust, State.Pickers.Languages);
+  const Presented: Shot := Send(var Driver, var State, []);
+  // A second Enter must still reach the same filtered row.
+  const Restored: Shot := Send(var Driver, var State, Key(2));
+  Assert.Equal(Original, State.Pickers.Languages);
+  Quiet(var Driver, var State, Key(3));
+  Idle(var Driver, var State, 30);
+  return [Changed, Presented, Restored, Send(var Driver, var State, [])];
+end function;
+
+// Verify the original item index, retained popup and trigger focus separately.
+public procedure Rust(CheckFocus: boolean);
+begin
+  Evidence.Scenario(
+    if CheckFocus then
+      'RestoreTriggerAfterEscape'
+    else
+      'FilterAndToggleRust'
+    end if
+  );
+  const Trace: array of Shot := Gui.Run(1080.0, 1100.0, Filter);
+  Assert.Equal([Toggle(WithoutRust)], Trace[0].Messages);
+  Assert.Empty(Trace[1].Messages);
+  Assert.Equal(WithoutRust, Gui.Find(Trace[1], 'langs').Unwrap().Selection);
+  Assert.Equal([Toggle(Original)], Trace[2].Messages);
+  Assert.Empty(Trace[3].Messages);
+  Evidence.Checked('original selection restored, Escape sent');
+  if CheckFocus then
+    Assert.IsTrue(Gui.Find(Trace[3], 'langs').Unwrap().Focused);
+  end if;
+end procedure;
+
+// Test dismissal with the focus that the actual page retains.
+public procedure Activate(Chat: boolean; Dismiss: boolean; Disable: boolean; Code: int32);
+begin
+  Evidence.Scenario(
+    (if Chat then
+      'composer'
+    else
+      'languages'
+    end if) +
+    (if Dismiss then
+      ' dismissed'
+    elsif Disable then
+      ' disabled'
+    else
+      ' open'
+    end if) +
+    (if Code = 2 then
+      ' Enter'
+    else
+      ' Space'
+    end if)
+  );
+  const Trace: Host.Presentation := Gui.Run(
+    1080.0, 1100.0, function(var Driver: Gui.Driver): Host.Presentation begin
+      const Page: int64 := if Chat then
+        21
+      else
+        11
+      end if;
+      var State: Model.State := Update.Update(Model.State(), Model.Message.SelectPage(Page)).Model;
+      if Chat then
+        State.Conversation.Selected := 1;
+      end if;
+
+      OpenMenu(var Driver, var State, Chat);
+      if Dismiss then
+        Quiet(var Driver, var State, Key(3));
+      end if;
+      var Events: array of Input := [];
+      if Disable then
+        Events := [Input.DisableFrame];
+      end if;
+      const Attempt: Host.Presentation := Host.Present(var Driver, State, Events + Key(Code));
+      State := Attempt.After;
+      Idle(var Driver, var State, 30);
+      Assert.Equal(Attempt.After.Pickers, State.Pickers);
+      Assert.Equal(Attempt.After.Conversation, State.Conversation);
+      if Chat and Dismiss then
+        // Enter on the focused trigger reopens the menu. It must need a new choice.
+        Quiet(var Driver, var State, Key(10));
+        const Fresh: Shot := Send(var Driver, var State, Key(2));
+        Assert.Equal(1, Fresh.Messages.Length());
+        Assert.Equal(0, State.Conversation.Selected);
+      end if;
+
+      return Attempt;
+    end function
+  );
+  Assert.IsTrue(Trace.Shot.Failure is None);
+  Evidence.Checked('menu frame has no driver failure');
+  if Dismiss or Disable then
+    Assert.Empty(Trace.Shot.Messages);
+    Assert.Equal(Original, Trace.After.Pickers.Languages);
+    Assert.Equal(
+      if Chat then
+        1
+      else
+        0
+      end if, Trace.After.Conversation.Selected
+    );
+  elsif Chat then
+    const Edit: Ai.Edit := Ai.Edit(
+      Draft := '',
+      Selected := 0,
+      Removed := -1,
+      Send := false,
+      Stop := false,
+      Attach := false,
+      ModelChanged := true,
+      RecordAudio := false,
+      Cancel := false,
+      Voice := false
+    );
+    Assert.Equal([Model.Message.Conversation(Ai.Event.Compose(Edit))], Trace.Shot.Messages);
+    Assert.Equal(0, Trace.After.Conversation.Selected);
+  else
+    const Remaining: array of boolean := [false, false, true, false, false, true, false, false];
+    Assert.Equal([Toggle(Remaining)], Trace.Shot.Messages);
+    Assert.Equal(Remaining, Trace.After.Pickers.Languages);
+  end if;
+end procedure;
+
+end unit;
+

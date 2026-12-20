@@ -1,0 +1,103 @@
+// [Documentation](../../../../../docs/pascal/std/ui/mvu.md#verification)
+
+unit Tests.Fpas.Std.Ui.Mvu.Fixture;
+
+uses Std.Ui.Mvu as Mvu;
+
+// Messages used by the headless test application.
+public type Message = enum
+  // Increase the model by Amount.
+  Add(Amount: int64);
+  // Run work that returns Add(Amount).
+  Load(Id: string; Amount: int64);
+  // Cancel the current work with Id.
+  Cancel(Id: string);
+  // Deliver Title to the host.
+  Show(Title: string);
+  // Close the session after updating the model.
+  Exit;
+end enum;
+
+// The session used by the test application.
+public type Session = Mvu.Session of (int64, Message, string, string);
+
+type Transition = Mvu.Transition of (int64, Message, string);
+
+type HostRequest = Mvu.HostRequest of string;
+
+type Command = Mvu.Command of (Message, string);
+
+var HostModels: array of int64 := [];
+var Requests: array of HostRequest := [];
+var Executions: int64 := 0;
+
+function Load(Amount: int64): function(): Message;
+  function Execute(): Message;
+  begin
+    Executions := Executions + 1;
+    return Message.Add(Amount);
+  end function;
+
+begin
+  return Execute;
+end function;
+
+function Update(Model: int64; Value: Message): Transition;
+begin
+  case Value of
+    when Message.Add(const Amount: int64):
+      return Transition(Model := Model + Amount);
+    when Message.Load(const Id: string, const Amount: int64):
+      const Work: Command := Command.Start(Id, Load(Amount));
+      return Transition(Model := Model, Commands := [Work]);
+    when Message.Cancel(const Id: string):
+      const Cancel: Command := Command.Cancel(Id);
+      return Transition(Model := Model, Commands := [Cancel]);
+    when Message.Show(const Title: string):
+      const Request: HostRequest := HostRequest.Custom(Title);
+      const Show: Command := Command.Host(Request);
+      return Transition(Model := Model + 1, Commands := [Show]);
+    when Message.Exit:
+      const Request: HostRequest := HostRequest.Control(Mvu.HostAction.Close);
+      const Exit: Command := Command.Host(Request);
+      const Skipped: Command := Command.Start('skipped', Load(9));
+      return Transition(Model := Model + 100, Commands := [Exit, Skipped]);
+  end case;
+end function;
+
+procedure Observe(Model: int64; Request: HostRequest);
+begin
+  HostModels := HostModels + [Model];
+  Requests := Requests + [Request];
+end procedure;
+
+// Start the test application with a mailbox capacity of Capacity and reset its observations.
+public function Open(Capacity: int64): Session;
+requires Capacity > 0;
+begin
+  HostModels := [];
+  Requests := [];
+  Executions := 0;
+  return Mvu.Start(0, Update, Observe, Capacity);
+end function;
+
+// Return the models observed by the host in this test.
+public function Models(): array of int64;
+begin
+  return HostModels;
+end function;
+
+// Return the requests observed by the host in this test.
+public function HostRequests(): array of HostRequest;
+begin
+  return Requests;
+end function;
+
+// Return the number of job executions in this test.
+public function RunCount(): int64;
+begin
+  return Executions;
+end function;
+
+end unit;
+

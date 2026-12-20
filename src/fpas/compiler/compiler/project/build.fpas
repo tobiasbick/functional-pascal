@@ -1,0 +1,142 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#project)
+
+unit Compiler.Project.Build;
+
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Workspace.ProjectChecks as Checks;
+uses Compiler.Workspace.ProjectModel as Model;
+uses Compiler.Workspace.Store as Workspace;
+
+// One executable entry and its final output path.
+public type Executable = record
+  // Program source path, or empty for an annotated test suite.
+  public Entry: string;
+  // Destination of the executable.
+  public Output: string;
+end record;
+
+// Build targets for one selected project.
+public type ProjectPlan = record
+  // Manifest of the selected project.
+  public Root: Model.ProjectSpec;
+  // Executables in manifest order. A units project has no executables.
+  public Targets: array of Executable;
+end record;
+
+// Output plan for a project or workspace invocation.
+public type BuildPlan = record
+  // Selected projects in invocation order.
+  public Projects: array of ProjectPlan := [];
+  // First destination collision, if any.
+  public Problem: option of Diagnostics.Diagnostic := None;
+end record;
+
+// Return the executable entries for Root. An empty path selects its annotated test suite.
+public function Entries(Root: Model.ProjectSpec): array of string;
+begin
+  case Root.Kind of
+    when Model.ProjectKind.Units:
+      return [];
+    when Model.ProjectKind.ProgramProject:
+      return [Root.Entry];
+    when Model.ProjectKind.Tests:
+      if Root.Entries.Length() = 0 then
+        return [''];
+      end if;
+
+      return Root.Entries;
+  end case;
+end function;
+
+function Targets(
+  Root: Model.ProjectSpec;
+  Override: option of string;
+  SharedDirectory: boolean
+): array of Executable;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Name: string := TargetInfo.ExecutableName(Root.Name);
+  case Root.Kind of
+    when Model.ProjectKind.Units:
+      return [];
+    when Model.ProjectKind.ProgramProject:
+      const Output: string := case Override of
+        when Some(const Path: string) if SharedDirectory: Paths.Join(Path, Name, Style);
+        when Some(const Path: string): Path;
+        when None: if Root.Output = '' then
+            Paths.Join(Root.Directory, Name, Style)
+          else
+            Root.Output
+          end if;
+      end case;
+      return [Executable(Entry := Root.Entry, Output := Output)];
+    when Model.ProjectKind.Tests:
+      const Directory: string := case Override of
+        when Some(const Path: string): Path;
+        when None: if Root.OutputDir = '' then
+            Root.Directory
+          else
+            Root.OutputDir
+          end if;
+      end case;
+      const Prefix: string := if SharedDirectory and (Override is Some(_)) then
+        Root.Name + '-'
+      else
+        ''
+      end if;
+      var Planned: array of Executable := [];
+      for Entry: string in Entries(Root) do
+        const Filename: string := if Entry = '' then
+          Name
+        else
+          TargetInfo.ExecutableName(Prefix + Paths.Stem(Entry, Style))
+        end if;
+        Planned := Planned + [
+          Executable(Entry := Entry, Output := Paths.Join(Directory, Filename, Style))
+        ];
+      end for;
+
+      return Planned;
+  end case;
+end function;
+
+// Plan the executable targets in State and check that output paths are distinct.
+// Override specifies a project output or a shared workspace output directory.
+public function Plan(State: Workspace.Snapshot; Override: option of string): BuildPlan;
+begin
+  const FromWorkspace: boolean := Paths.Extension(
+    State.Context,
+    Paths.NativeStyle()
+  ) = '.workspace';
+  const Label: string := if FromWorkspace then
+    'workspace'
+  else
+    'project'
+  end if;
+  var Planned: BuildPlan := BuildPlan();
+  var Seen: dict of string to boolean := [:];
+  for Spec: Model.ProjectSpec in Workspace.RootProjects(State) do
+    const Outputs: array of Executable := Targets(Spec, Override, FromWorkspace);
+    for Item: Executable in Outputs do
+      const Key: string := Identity.Key(Item.Output);
+      if (Key in Seen) and (Planned.Problem = None) then
+        Planned.Problem := Some(
+          Checks.Problem(State.Context, 'Duplicate ' + Label + ' output ' + Item.Output)
+        );
+      end if;
+
+      Seen[Key] := true;
+    end for;
+
+    Planned.Projects := Planned.Projects + [ProjectPlan(Root := Spec, Targets := Outputs)];
+  end for;
+
+  return Planned;
+end function;
+
+end unit;
+

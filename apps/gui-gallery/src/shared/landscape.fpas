@@ -1,0 +1,146 @@
+// [Documentation](../../README.md#disclosure)
+
+unit Shared.Landscape;
+
+uses Std.Math as Math;
+uses Std.Ui.Gui.Disclosure as X;
+
+type RGB = record
+  // R channel.
+  public R: float32;
+  // G channel.
+  public G: float32;
+  // B channel.
+  public B: float32;
+end record;
+
+const SunX: float32 := 288.0 * 0.66;
+const SunY: float32 := 360.0 * 0.32;
+const Glow: float32 := 288.0 * 0.24;
+const Horizon: float32 := 1.04 - 0.26;
+
+function Hill(
+  XPos: float32;
+  YPos: float32;
+  CenterX: float32;
+  CenterY: float32;
+  Width: float32;
+  Height: float32
+): boolean;
+begin
+  const DX: float32 := (XPos - CenterX) / Width;
+  const DY: float32 := (YPos - CenterY) / Height;
+  return DX * DX + DY * DY < 1.0;
+end function;
+
+function Sample(PX: float32; PY: float32): RGB;
+begin
+  const U: float32 := PX / 288.0;
+  const V: float32 := PY / 360.0;
+  if V >= Horizon then
+    if Hill(U, V, 0.5, 1.18, 0.64, 0.28) then
+      return RGB(R := 122.0, G := 63.0, B := 82.0);
+    elsif Hill(U, V, 0.92, 1.08, 0.53, 0.26) then
+      return RGB(R := 184.0, G := 96.0, B := 106.0);
+    elsif Hill(U, V, 0.18, 1.04, 0.54, 0.26) then
+      return RGB(R := 238.0, G := 143.0, B := 120.0);
+    end if;
+  end if;
+  var C: RGB := RGB(R := 0.0, G := 0.0, B := 0.0);
+  if V < 0.48 then
+    const K: float32 := V / 0.48;
+    C := RGB(R := 118.0 + 67.0 * K, G := 169.0 + 43.0 * K, B := 236.0 + 10.0 * K);
+  else
+    const K: float32 := (V - 0.48) / 0.52;
+    C := RGB(R := 185.0 + 57.0 * K, G := 212.0 + 5.0 * K, B := 246.0 - 43.0 * K);
+  end if;
+  const DX: float32 := PX - SunX;
+  const DY: float32 := PY - SunY;
+  if DX * DX + DY * DY > Glow * Glow then
+    return C;
+  end if;
+  const D: float32 := (cast Math.Sqrt(cast (DX * DX + DY * DY) as float64) as float32) / 288.0;
+  const Sun: float32 := if D < 0.08 then
+    1.0
+  elsif D < 0.24 then
+    0.55 * (1.0 - (D - 0.09) / 0.15)
+  else
+    0.0
+  end if;
+  return RGB(
+    R := C.R + (255.0 - C.R) * Sun,
+    G := C.G + (247.0 - C.G) * Sun,
+    B := C.B + (236.0 - C.B) * Sun
+  );
+end function;
+
+type Color = record
+  // Red channel.
+  public Red: uint8;
+  // Green channel.
+  public Green: uint8;
+  // Blue channel.
+  public Blue: uint8;
+end record;
+
+function Pixel(Left: float32; Top: float32): Color;
+begin
+  var R: float32 := 0.0;
+  var G: float32 := 0.0;
+  var B: float32 := 0.0;
+  for I: int64 := 0 to 3 do
+    const P: RGB := Sample(
+      Left + (if I mod 2 = 0 then
+        0.25
+      else
+        0.75
+      end if), Top + (if I < 2 then
+        0.25
+      else
+        0.75
+      end if)
+    );
+    R := R + P.R * 0.25;
+    G := G + P.G * 0.25;
+    B := B + P.B * 0.25;
+  end for;
+
+  return Color(
+    Red := cast Math.Floor(cast R as float64) as uint8,
+    Green := cast Math.Floor(cast G as float64) as uint8,
+    Blue := cast Math.Floor(cast B as float64) as uint8
+  );
+end function;
+
+// Return the CUI canvas landscape with four samples per pixel.
+public function Picture(): X.Pixels;
+begin
+  var Data: array of uint8 := array.CreateFilled(288 * 360 * 4, 0);
+  for Y: int64 := 0 to 359 do
+    const Top: float32 := cast Y as float32;
+    const Hills: boolean := Top + 1.0 >= 360.0 * Horizon;
+    const SunRow: boolean := (Top + 1.0 >= SunY - Glow) and (Top <= SunY + Glow);
+    // The sky gradient depends only on the row outside the sun and hills.
+    const Sky: Color := Pixel(0.0, Top);
+    for Col: int64 := 0 to 287 do
+      const Left: float32 := cast Col as float32;
+      const P: Color := if Hills or (SunRow and (Left + 1.0 >= SunX - Glow) and (Left <= SunX +
+        Glow))
+      then
+        Pixel(Left, Top)
+      else
+        Sky
+      end if;
+      const At: int64 := (Y * 288 + Col) * 4;
+      Data[At] := P.Red;
+      Data[At + 1] := P.Green;
+      Data[At + 2] := P.Blue;
+      Data[At + 3] := 255;
+    end for;
+  end for;
+
+  return X.Pixels(Width := 288, Height := 360, Data := Data);
+end function;
+
+end unit;
+

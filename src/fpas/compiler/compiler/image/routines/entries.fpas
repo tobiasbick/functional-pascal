@@ -1,0 +1,102 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.Routines.Entries;
+
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Metadata.RuntimeEntries as RuntimeEntries;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// True when the runtime entry id is already bound in this image.
+var Bound: dict of int64 to boolean := [:];
+var Defaults: dict of int64 to boolean := [:];
+
+// True while compiling declarations from the SDK runtime project.
+public var FromRuntime: boolean := false;
+
+// Runtime entry id of each bound function slot.
+var Chosen: dict of int64 to int64 := [:];
+
+// Bind Slot to the runtime import in Name when ResultType and Parameters match that import.
+// Name holds the decoded import name. Fail the compilation when the name, signature, or binding is invalid.
+public procedure Bind(
+  Slot: int64;
+  Name: array of uint8;
+  ResultType: int64;
+  Parameters: array of int64
+);
+begin
+  const Id: int64 := RuntimeEntries.IdOf(Utf8.Decode(Name).Unwrap());
+
+  if Id = 0 then
+    Origin.Fail('Unknown runtime entry');
+  end if;
+
+  if (FromRuntime and (Id in Defaults)) or (not FromRuntime and (Id in Bound)) then
+    Origin.Fail('A runtime entry is bound more than once');
+  end if;
+
+  if not RuntimeEntries.Matches(Id, ResultType, Parameters) then
+    Origin.Fail('Runtime.Entry does not match the import signature');
+  end if;
+
+  if FromRuntime then
+    Defaults[Id] := true;
+  else
+    Bound[Id] := true;
+  end if;
+
+  Chosen[Slot] := Id;
+end procedure;
+
+// Return the runtime entry id of Slot, or zero when Slot is not an entry.
+public function EntryOf(Slot: int64): int64;
+begin
+  if Slot in Chosen then
+    return Chosen[Slot];
+  end if;
+
+  return 0;
+end function;
+
+// Report whether RegisterType is an untraced scalar allowed in runtime routines.
+public function RawScalar(RegisterType: int64): boolean;
+begin
+  return (RegisterType = ImageWire.BooleanType) or (RegisterType = ImageWire.AddressType)
+    or ((RegisterType >= ImageWire.Int8Type) and (RegisterType <= ImageWire.Int64Type))
+    or ((RegisterType >= ImageWire.UInt8Type) and (RegisterType <= ImageWire.UInt64Type));
+end function;
+
+// Report whether RegisterType is an untraced integer type up to 64 bits.
+public function RuntimeInteger(RegisterType: int64): boolean;
+begin
+  return ((RegisterType >= ImageWire.Int8Type) and (RegisterType <= ImageWire.Int64Type))
+    or ((RegisterType >= ImageWire.UInt8Type) and (RegisterType <= ImageWire.UInt64Type));
+end function;
+
+// Report whether Op with result type ResultType is legal inside a runtime routine.
+// Direct calls must be checked separately by the caller.
+public function OpAllowed(Op: int64; ResultType: int64): boolean;
+begin
+  case Op of
+    when ImageWire.OpLoadConst, ImageWire.OpCopy, ImageWire.OpJump, ImageWire.OpBranch, ImageWire.OpReturn, ImageWire.OpReturnVoid, ImageWire.OpBoolNot, ImageWire.OpCompare, ImageWire.OpConvert, ImageWire.OpAlloc, ImageWire.OpFree, ImageWire.OpLoadU64, ImageWire.OpStoreU64, ImageWire.OpLoadU8, ImageWire.OpStoreU8, ImageWire.OpLoadAddress, ImageWire.OpStoreAddress, ImageWire.OpZeroMemory, ImageWire.OpCopyMemory, ImageWire.OpRuntimeService, ImageWire.OpRawAbort, ImageWire.OpCallC, ImageWire.OpStaticText, ImageWire.OpRuntimeCallback, ImageWire.OpSse32, ImageWire.OpInvokeNative, ImageWire.OpRuntimeStack, ImageWire.OpRuntimeImage:
+      return true;
+    when ImageWire.OpAdd, ImageWire.OpSub, ImageWire.OpMul, ImageWire.OpNeg, ImageWire.OpIdiv, ImageWire.OpMod, ImageWire.OpBitAnd, ImageWire.OpBitOr, ImageWire.OpBitXor, ImageWire.OpBitNot, ImageWire.OpShl, ImageWire.OpShr:
+      return RuntimeInteger(ResultType);
+    else
+      return false;
+  end case;
+end function;
+
+// Clear the bindings recorded for the current image.
+public procedure Reset();
+begin
+  Bound := [:];
+  Defaults := [:];
+  FromRuntime := false;
+  Chosen := [:];
+end procedure;
+
+end unit;
+

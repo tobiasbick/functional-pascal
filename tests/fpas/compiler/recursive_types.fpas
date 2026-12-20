@@ -1,0 +1,149 @@
+// [Documentation](../../../docs/pascal/language/types/recursive.md)
+
+program RecursiveTypes;
+
+type View of T = enum
+  Leaf(Value: T);
+  Column(Children: array of View of T);
+  Frame(Content: View of T);
+end enum;
+
+type Children = dict of string to Node;
+
+type Node = record
+  public Value: int64;
+  public Next: option of Node;
+  public Branches: Children;
+end record;
+
+type Expr = enum
+  Literal(Value: int64);
+  Scope(Body: Block);
+end enum;
+
+type Block = record
+  public Body: Expr;
+end record;
+
+type Chain of T = record
+  public Value: T;
+  public Rest: option of Link of T;
+end record;
+
+type Link of T = enum
+  Stop;
+  Continue(Value: Chain of T);
+end enum;
+
+type Flip of (A, B) = enum
+  Stop(Value: A);
+  Swap(Next: Flip of (B, A));
+end enum;
+
+var Released: string := '';
+
+type Guard = record
+  public Name: string;
+  public Next: option of Guard;
+
+  release procedure Close(Self: Guard);
+  begin
+    Released := Released + Self.Name;
+  end procedure;
+end record;
+
+procedure ReleaseChain();
+begin
+  using const Root: Guard := Guard(
+    Name := 'root',
+    Next := Some(Guard(Name := 'leaf', Next := None))
+  );
+end procedure;
+
+function Count(Item: View of int64): int64;
+begin
+  case Item of
+    when View.Leaf(const Value: int64):
+      return Value;
+    when View.Column(const Items: array of View of int64):
+      var Sum: int64 := 0;
+      for Entry: View of int64 in Items do
+        Sum := Sum + Count(Entry);
+      end for;
+
+      return Sum;
+    when View.Frame(const Content: View of int64):
+      return Count(Content);
+  end case;
+end function;
+
+function ValueOf(Item: Expr): int64;
+begin
+  case Item of
+    when Expr.Literal(const Value: int64):
+      return Value;
+    when Expr.Scope(const Body: Block):
+      return ValueOf(Body.Body);
+  end case;
+end function;
+
+begin
+  const ViewTree: View of int64 := View.Frame(View.Column([View.Leaf(2), View.Leaf(3)]));
+  if Count(ViewTree) <> 5 then
+    panic('Recursive view');
+  end if;
+
+  const LeafNode: Node := Node(Value := 7, Next := None, Branches := [:]);
+  const RootNode: Node := Node(Value := 0, Next := Some(LeafNode), Branches := ['leaf': LeafNode]);
+  const Pair: Node := Node(Value := 0, Next := Some(LeafNode), Branches := ['leaf': LeafNode]);
+  if (RootNode <> Pair) or (RootNode.Branches['leaf'].Value <> 7) then
+    panic('Recursive record equality');
+  end if;
+
+  var Updated: Node := RootNode;
+  Updated.Next := None;
+  if (RootNode.Next = None) or (Updated.Next <> None) then
+    panic('Recursive record value semantics');
+  end if;
+
+  const Contents: Expr := Expr.Scope(Block(Body := Expr.Literal(9)));
+  if ValueOf(Contents) <> 9 then
+    panic('Mutually recursive record and enum');
+  end if;
+
+  const Tail: Chain of string := Chain(Value := 'tail', Rest := Some(Link.Stop));
+  const Head: Chain of string := Chain(Value := 'head', Rest := Some(Link.Continue(Tail)));
+  case Head.Rest of
+    when Some(Link.Continue(const Item: Chain of string)):
+      if Item.Value <> 'tail' then
+        panic('Mutually recursive generic types');
+      end if;
+    when Some(Link.Stop), None:
+      panic('Missing link');
+  end case;
+
+  const ValueA: View of float64 := View.Frame(View.Leaf(0.0));
+  const ValueB: View of float64 := View.Frame(View.Leaf(-0.0));
+  const Keys: dict of View of float64 to int64 := [ValueA: 42];
+  if (ValueA <> ValueB) or (Keys[ValueB] <> 42) then
+    panic('Recursive float layout');
+  end if;
+
+  const Swapped: Flip of (int64, string) := Flip.Swap(Flip.Stop('text'));
+  case Swapped of
+    when Flip.Swap(Flip.Stop(const Value: string)):
+      if Value <> 'text' then
+        panic('Recursive specialization with swapped arguments');
+      end if;
+    when Flip.Stop(_), Flip.Swap(Flip.Swap(_)):
+      panic('Wrong specialization');
+  end case;
+
+  ReleaseChain();
+  if Released <> 'rootleaf' then
+    panic('Recursive resource cleanup');
+  end if;
+end;
+
+end program;
+

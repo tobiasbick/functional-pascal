@@ -1,0 +1,175 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#runtime-imports)
+
+unit Compiler.Backend.X64.Bindings;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+function Scalar(Id: uint64): uint8;
+begin
+  return case Id of
+    when Types.TypeVoid: cast 118 as uint8;
+    when Types.AddressType: cast 97 as uint8;
+    when Types.TypeBoolean: cast 98 as uint8;
+    when Types.TypeUInt32: cast 100 as uint8;
+    when Types.TypeUInt64: cast 117 as uint8;
+    when Types.TypeUInt8: cast 119 as uint8;
+    else cast 0 as uint8;
+  end case;
+end function;
+
+function Matches(Prog: Program.Module; Routine: uint64; Shape: string): boolean;
+begin
+  const Signature: uint64 := Routines.Signature(Prog, Routine);
+  const Expected: array of uint8 := Shape.ToUtf8Bytes();
+  if (cast Expected.Length() as uint64 <> Types.ParameterCount(Prog, Signature) + cast 1 as uint64)
+    or (Expected[0] <> Scalar(Types.ResultType(Prog, Signature)))
+  then
+    return false;
+  end if;
+
+  for Index: int64 := 1 to Expected.Length() - 1 do
+    const Param: uint64 := cast (Index - 1) as uint64;
+    if (Types.ParameterMode(Prog, Signature, Param) <> cast 0 as uint64)
+      or (Expected[Index] <> Scalar(Types.ParameterType(Prog, Signature, Param)))
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function ExportName(Prog: Program.Module; Routine: uint64; Entries: array of Imports.Entry): uint64;
+begin
+  const Text: array of uint8 := Prog.Strings[cast Routines.Name(Prog, Routine) as int64];
+  const Length: int64 := Text.Length();
+  var Start: int64 := Length;
+  while (Start > 0) and (Text[Start - 1] <> cast 46 as uint8) do
+    Start := Start - 1;
+  end while;
+
+  if (Length - Start < 4) or (Text[Start] <> cast 102 as uint8)
+    or (Text[Start + 1] <> cast 112 as uint8) or (Text[Start + 2] <> cast 110 as uint8)
+    or (Text[Start + 3] <> cast 95 as uint8)
+  then
+    return Code.Missing;
+  end if;
+
+  for Index: int64 := 0 to Entries.Length() - 1 do
+    const Expected: array of uint8 := Entries[Index].Name.ToUtf8Bytes();
+    if Expected.Length() = Length - Start then
+      var Count: int64 := 0;
+      while (Count < Expected.Length()) and (Text[Start + Count] = Expected[Count]) do
+        Count := Count + 1;
+      end while;
+
+      if Count = Expected.Length() then
+        return cast Index as uint64;
+      end if;
+    end if;
+  end for;
+
+  return Code.Missing;
+end function;
+
+// Bind the runtime entries in State. Return a diagnostic for an incompatible ABI.
+public function SelectRuntime(State: Mem.Address): string;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Entries: array of Imports.Entry := Imports.Catalog();
+  for Index: int64 := 0 to Prog.Routines.Length() - 1 do
+    const Routine: uint64 := cast Index as uint64;
+    const Default: boolean := Routines.RuntimeDefault(Prog, Routine);
+    const Binding: uint64 := Routines.Entry(Prog, Routine);
+    if Default and not Routines.Runtime(Prog, Routine) then
+      return 'runtime source routines must use @Runtime.Routine';
+    end if;
+
+    if Binding <> cast 0 as uint64 then
+      if not Default or (Code.Slot(State, Code.EntryRoutines, Binding) = Code.Missing) then
+        Code.SetSlot(State, Code.EntryRoutines, Binding, Routine);
+      end if;
+    elsif Default then
+      const Export: uint64 := ExportName(Prog, Routine, Entries);
+      if Export <> Code.Missing then
+        if Code.Slot(State, Code.ImportRoutines, Export) <> Code.Missing then
+          return 'duplicate runtime ABI entry ' + Entries[cast Export as int64].Name;
+        end if;
+
+        if not Matches(Prog, Routine, Entries[cast Export as int64].Shape) then
+          return 'invalid runtime ABI signature for ' + Entries[cast Export as int64].Name;
+        end if;
+
+        Code.SetSlot(State, Code.ImportRoutines, Export, Routine);
+      end if;
+    end if;
+  end for;
+
+  Code.SetSlot(
+    State,
+    Code.ImportRoutines,
+    Imports.FpnRawAllocateDefault,
+    Code.Slot(State, Code.ImportRoutines, Imports.FpnRawAllocate)
+  );
+  Code.SetSlot(
+    State,
+    Code.ImportRoutines,
+    Imports.FpnRawFreeDefault,
+    Code.Slot(State, Code.ImportRoutines, Imports.FpnRawFree)
+  );
+  var Binding: uint64 := cast 0 as uint64;
+  while Binding <= Routines.EntryMax do
+    const Selected: uint64 := Code.Slot(State, Code.EntryRoutines, Binding);
+    if Selected <> Code.Missing then
+      if not Routines.RuntimeDefault(Prog, Selected) then
+        Code.Put(State, Code.ApplicationEntries, cast 1 as uint64);
+        // An application entry can change object identity, length, or the result of a read.
+        Code.SetSlot(State, Code.ImportRoutines, Imports.FpnProvenElement, Code.Missing);
+      end if;
+      const Import: uint64 := Stubs.EntryImport(Binding);
+      if Import <> Code.Missing then
+        if not Matches(Prog, Selected, Entries[cast Import as int64].Shape) then
+          return 'invalid runtime ABI signature for ' + Entries[cast Import as int64].Name;
+        end if;
+
+        Code.SetSlot(State, Code.ImportRoutines, Import, Selected);
+      end if;
+    end if;
+
+    Binding := Binding + cast 1 as uint64;
+  end while;
+
+  return '';
+end function;
+
+// Emit the read-only override flags for the selected runtime entries.
+public procedure EmitOverrideFlags(State: Mem.Address);
+begin
+  const Prog: Program.Module := Code.Program();
+  Code.Put(State, Code.OverrideFlags, Code.Here(State));
+  var Binding: uint64 := cast 0 as uint64;
+  while Binding <= Routines.EntryMax do
+    const Selected: uint64 := Code.Slot(State, Code.EntryRoutines, Binding);
+    const Custom: boolean := (Selected <> Code.Missing)
+      and not Routines.RuntimeDefault(Prog, Selected);
+    // The bootstrap runtime reads the override byte at offset eight in each binding record.
+    Code.Emit64(State, cast 0 as uint64);
+    Code.Emit64(
+      State, if Custom then
+        cast 1 as uint64
+      else
+        cast 0 as uint64
+      end if
+    );
+    Binding := Binding + cast 1 as uint64;
+  end while;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,32 @@
+// [Documentation](../../../README.md#planning)
+
+unit Pages.Planning.Update;
+
+uses Std.Ui.Gui.Planning as P;
+
+uses Pages.Planning.Samples as D;
+uses Pages.Planning.State as Local;
+
+// Return Current after applying Action.
+public function Update(Current: Local.State; Action: Local.Message): Local.State;
+begin
+  var Next: Local.State := Current;
+  case Action of
+    when Local.Message.Board(P.BoardAction.Moved(const Drop: P.Move)):
+      Next.Columns := D.Moved(Current.Columns, Drop);
+    when Local.Message.Board(_):
+      null;
+    when Local.Message.Week(const E: P.WeekChange):
+      Next.Events[E.Index] := E.Value;
+    when Local.Message.Gantt(const E: P.TaskChange):
+      Next.Tasks[E.Index] := E.Value;
+    when Local.Message.Month(const E: P.MonthChange):
+      Next.Visible := E.Visible;
+      Next.Selected := E.Selected;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

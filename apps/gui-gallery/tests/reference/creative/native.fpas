@@ -1,0 +1,254 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Creative.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Creative as D;
+uses Std.Ui.Gui.Feedback as F;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// Frame-owned UTF-8 string.
+public type Text = cpointer of C.Char;
+
+// Native cui_status_tag_opts.
+@C.Layout
+public type TagStyle = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Size field.
+  public Size: int32 := 0;
+  // Native Removable field.
+  public Removable: boolean := false;
+  // Native Icon field.
+  public Icon: option of Text := None;
+  // Native Tone field.
+  public Tone: F.Tone := F.Tone.Neutral;
+  // Native Id field.
+  public Id: option of Text := None;
+end record;
+
+// Submit the labeled Tag control to Ui and return the CUI interaction result.
+public function Tag(
+  Ui: Raw.Context;
+  Label: Text;
+  State: D.Status;
+  Style: cpointer of TagStyle
+): boolean external Cui name 'cui_status_tag_ex';
+
+// Native cui_ratio_slider_opts.
+@C.Layout
+public type RatioStyle = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Tone field.
+  public Tone: F.Tone := F.Tone.Neutral;
+  // Native Step field.
+  public Step: float32 := 0.0;
+  // Native Height field.
+  public Height: float32 := 0.0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Native Disabled field.
+  public Disabled: boolean := false;
+end record;
+
+// Submit the labeled Ratio control to Ui and return the CUI interaction result.
+public function Ratio(
+  Ui: Raw.Context;
+  Label: Text;
+  Second: Text;
+  Value: cpointer of float32;
+  Style: cpointer of RatioStyle
+): boolean external Cui name 'cui_ratio_slider_ex';
+
+// Native cui_gradient_slider_opts.
+@C.Layout
+public type GradientStyle = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Kind field.
+  public Kind: D.Track := D.Track.Hue;
+  // Native Stops field.
+  public Stops: option of cpointer of C.Untyped := None;
+  // Native Count field.
+  public Count: int32 := 0;
+  // Native Color field.
+  public Color: Raw.Color := Raw.Color();
+  // Native Output field.
+  public Output: option of cpointer of C.Untyped := None;
+  // Native Step field.
+  public Step: float32 := 0.0;
+  // Native Format field.
+  public Format: option of Text := None;
+  // Native Caption field.
+  public Caption: option of Text := None;
+  // Native Swatch field.
+  public Swatch: boolean := false;
+  // Native Icon field.
+  public Icon: option of Text := None;
+  // Native Hint field.
+  public Hint: option of Text := None;
+  // Native Active field.
+  public Active: boolean := false;
+  // Native Plain field.
+  public Plain: boolean := false;
+  // Native Disabled field.
+  public Disabled: boolean := false;
+end record;
+
+// Submit the labeled Gradient control to Ui and return the CUI interaction result.
+public function Gradient(
+  Ui: Raw.Context;
+  Label: Text;
+  Value: cpointer of float32;
+  Low: float32;
+  High: float32;
+  Style: cpointer of GradientStyle
+): int32 external Cui name 'cui_gradient_slider_ex';
+
+// Native cui_step_slider_opts.
+@C.Layout
+public type StepsStyle = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Labels field.
+  public Labels: option of cpointer of C.Untyped := None;
+  // Native Format field.
+  public Format: option of Text := None;
+  // Native Caption field.
+  public Caption: option of Text := None;
+  // Native Icon field.
+  public Icon: option of Text := None;
+  // Native Hint field.
+  public Hint: option of Text := None;
+  // Native Active field.
+  public Active: boolean := false;
+  // Native Plain field.
+  public Plain: boolean := false;
+  // Native Disabled field.
+  public Disabled: boolean := false;
+end record;
+
+// Submit the labeled Steps control to Ui and return the CUI interaction result.
+public function Steps(
+  Ui: Raw.Context;
+  Label: Text;
+  Value: cpointer of int32;
+  Low: int32;
+  High: int32;
+  Style: cpointer of StepsStyle
+): int32 external Cui name 'cui_step_slider_ex';
+
+// Native cui_palette_strip_opts.
+@C.Layout
+public type StripStyle = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Seed field.
+  public Seed: cpointer of uint32;
+  // Native Caption field.
+  public Caption: option of Text := None;
+  // Native NoShuffle field.
+  public NoShuffle: boolean := false;
+  // Native Height field.
+  public Height: float32 := 0.0;
+  // Native Plain field.
+  public Plain: boolean := false;
+end record;
+
+// Submit the labeled Strip control to Ui and return the CUI interaction result.
+public function Strip(
+  Ui: Raw.Context;
+  Label: Text;
+  Colors: cpointer of Raw.Color;
+  Locked: cpointer of boolean;
+  Count: int32;
+  Style: cpointer of StripStyle
+): int32 external Cui name 'cui_palette_strip_ex';
+
+// Native cui_aspect_picker_opts.
+@C.Layout
+public type AspectStyle = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Ratios field.
+  public Ratios: option of cpointer of C.Untyped := None;
+  // Native Count field.
+  public Count: int32 := 0;
+  // Native Custom field.
+  public Custom: boolean := false;
+  // Native CustomLabel field.
+  public CustomLabel: option of Text := None;
+  // Native Base field.
+  public Base: int32 := 0;
+  // Native Caption field.
+  public Caption: option of Text := None;
+  // Native Plain field.
+  public Plain: boolean := false;
+end record;
+
+// Submit the labeled Aspect control to Ui and return the CUI interaction result.
+public function Aspect(
+  Ui: Raw.Context;
+  Label: Text;
+  Index: cpointer of int32;
+  Style: cpointer of AspectStyle
+): boolean external Cui name 'cui_aspect_picker_ex';
+
+// Native cui_option_action_opts.
+@C.Layout
+public type OptionsStyle = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Hint field.
+  public Hint: option of Text := None;
+  // Native Active field.
+  public Active: boolean := false;
+  // Native Disabled field.
+  public Disabled: boolean := false;
+  // Native Caption field.
+  public Caption: option of Text := None;
+  // Native Plain field.
+  public Plain: boolean := false;
+end record;
+
+// Submit the labeled Options control to Ui and return the CUI interaction result.
+public function Options(
+  Ui: Raw.Context;
+  Label: Text;
+  Items: cpointer of Text;
+  Count: int32;
+  Index: cpointer of int32;
+  Icon: Text;
+  Style: cpointer of OptionsStyle
+): int32 external Cui name 'cui_option_action_ex';
+
+// Native cui_seed_field_opts.
+@C.Layout
+public type SeedStyle = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Caption field.
+  public Caption: option of Text := None;
+  // Native RandomText field.
+  public RandomText: option of Text := None;
+  // Native FixedText field.
+  public FixedText: option of Text := None;
+  // Native Plain field.
+  public Plain: boolean := false;
+end record;
+
+// Submit the labeled Seed control to Ui and return the CUI interaction result.
+public function Seed(
+  Ui: Raw.Context;
+  Label: Text;
+  Value: cpointer of uint32;
+  Locked: cpointer of boolean;
+  Style: cpointer of SeedStyle
+): int32 external Cui name 'cui_seed_field_ex';
+
+end unit;
+

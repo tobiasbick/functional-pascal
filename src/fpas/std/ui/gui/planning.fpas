@@ -1,0 +1,248 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/planning.md)
+
+unit Std.Ui.Gui.Planning;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+
+// Column settings and values.
+public type Column = record
+  // Toast on activation.
+  public Feedback: Nav.Notice := Nav.Notice();
+  // Column heading.
+  public Title: string;
+  // Unique card IDs in display order.
+  public Cards: array of int32;
+  // Work in progress limit or zero.
+  public Limit: int32 := 0;
+  // Heading marker.
+  public Dot: L.Color := L.Color.Default;
+  // Column width in points.
+  public Width: float32 := 0.0;
+end record;
+
+// Board settings and values.
+public type Board = record
+  // Optional toast for a card ID.
+  public Opened: option of function(Id: int32): Nav.Notice := None;
+  // Stable control ID.
+  public Id: string;
+  // Lanes from left to right.
+  public Columns: array of Column;
+end record;
+
+// Move settings and values.
+@C.Layout
+public type Move = record
+  // Dragged ID.
+  public Card: int32;
+  // Original column index.
+  public Source: int32;
+  // Destination column index.
+  public Target: int32;
+  // Insertion index after removal.
+  public Position: int32;
+end record;
+
+// User intent on the board.
+public type BoardAction = enum
+  // Request a new card in Column.
+  Add(Column: int32);
+  // Activate Card.
+  Open(Card: int32);
+  // Apply Drop after removal.
+  Moved(Drop: Move);
+end enum;
+
+// Event settings and values.
+public type Event = record
+  // Toast on activation.
+  public Feedback: Nav.Notice := Nav.Notice();
+  // Event caption.
+  public Title: string;
+  // Optional second line.
+  public Detail: string := '';
+  // Day offset from the week start, zero to six.
+  public Day: int32;
+  // First hour, including fractions.
+  public Starts: float32;
+  // Last hour, including fractions.
+  public Ends: float32;
+  // Semantic color.
+  public Tone: F.Tone := F.Tone.Neutral;
+end record;
+
+// Week settings and values.
+public type Week = record
+  // Stable control ID.
+  public Id: string;
+  // First displayed date.
+  public First: I.Date;
+  // Editable appointments.
+  public Events: array of Event;
+  // First visible hour.
+  public StartHour: float32 := 0.0;
+  // Last visible hour.
+  public EndHour: float32 := 0.0;
+  // Points per hour.
+  public HourHeight: float32 := 0.0;
+  // Viewport height.
+  public Height: L.Extent := L.Extent.Fit;
+  // Prevent edits but allow activation.
+  public ReadOnly: boolean := false;
+  // Omit the surface and border.
+  public Plain: boolean := false;
+end record;
+
+// Task appearance in CUI order.
+@C.Enum
+public type Status = enum
+  // Use progress and the current day.
+  Auto;
+  // Completed work.
+  Done;
+  // Work in progress.
+  Active;
+  // Future work.
+  Planned;
+end enum;
+
+// Task settings and values.
+public type Task = record
+  // Toast on activation.
+  public Feedback: Nav.Notice := Nav.Notice();
+  // Task caption.
+  public Name: string;
+  // Name for the avatar.
+  public Owner: string := '';
+  // Inclusive start offset.
+  public Starts: int32;
+  // Exclusive end offset.
+  public Ends: int32;
+  // Completed fraction.
+  public Progress: float32 := 0.0;
+  // Semantic color.
+  public Tone: F.Tone := F.Tone.Neutral;
+  // Predecessor index or minus one.
+  public DependsOn: int32 := -1;
+  // Draw a diamond.
+  public Milestone: boolean := false;
+  // Task appearance.
+  public State: Status := Status.Auto;
+end record;
+
+// Schedule settings and values.
+public type Schedule = record
+  // Stable control ID.
+  public Id: string;
+  // Date at offset zero.
+  public Origin: I.Date;
+  // Chart length.
+  public Days: int32;
+  // Rows in display order.
+  public Tasks: array of Task;
+  // Offset of the current day or zero to hide.
+  public Today: int32 := 0;
+  // Points per day.
+  public DayWidth: float32 := 0.0;
+  // Points per task.
+  public RowHeight: float32 := 0.0;
+  // Viewport height.
+  public Height: L.Extent := L.Extent.Fit;
+  // Prevent edits but allow activation.
+  public ReadOnly: boolean := false;
+  // Omit the surface and border.
+  public Plain: boolean := false;
+end record;
+
+// WeekChange settings and values.
+public type WeekChange = record
+  // Zero-based item index.
+  public Index: int64;
+  // Edited or activated item.
+  public Value: Event;
+  // True for a click instead of a drag.
+  public Activated: boolean := false;
+end record;
+
+// TaskChange settings and values.
+public type TaskChange = record
+  // Zero-based item index.
+  public Index: int64;
+  // Edited or activated item.
+  public Value: Task;
+  // True for a click instead of a drag.
+  public Activated: boolean := false;
+end record;
+
+// MonthEvent settings and values.
+public type MonthEvent = record
+  // Toast on activation.
+  public Feedback: Nav.Notice := Nav.Notice();
+  // Event caption.
+  public Title: string;
+  // First day.
+  public First: I.Date;
+  // Inclusive end date or zero for one day.
+  public Last: I.Date := I.Date();
+  // Time in hours.
+  public Hour: float32 := 0.0;
+  // Draw a bar.
+  public AllDay: boolean := false;
+  // Semantic color.
+  public Tone: F.Tone := F.Tone.Neutral;
+end record;
+
+// Month settings and values.
+public type Month = record
+  // Stable control ID.
+  public Id: string;
+  // Appointments in source order.
+  public Events: array of MonthEvent;
+  // Displayed year and month. CUI ignores the day. Zero selects the current month.
+  public Visible: I.Date := I.Date();
+  // Selected date or zero.
+  public Selected: I.Date := I.Date();
+  // Current date override.
+  public Today: I.Date := I.Date();
+  // Monday is zero.
+  public FirstWeekday: int32 := 0;
+  // Row height in points.
+  public CellHeight: float32 := 0.0;
+  // Use a twelve-hour clock.
+  public Hour12: boolean := false;
+end record;
+
+// MonthChange settings and values.
+public type MonthChange = record
+  // New month.
+  public Visible: I.Date;
+  // New selection.
+  public Selected: I.Date;
+  // Activated event or minus one.
+  public Index: int32 := -1;
+  // Day selection changed.
+  public Clicked: boolean := false;
+  // Day activated.
+  public Activated: boolean := false;
+  // Month changed.
+  public Changed: boolean := false;
+end record;
+
+// Planning views with messages M and card content V.
+public type Item of (M, V) = enum
+  // Display Style with Build for each card ID. Send actions through Change.
+  Kanban(Style: Board; Build: function(Id: int32): V; Change: function(Value: BoardAction): M);
+  // Display Style. Send actions through Change.
+  WeekCalendar(Style: Week; Change: function(Value: WeekChange): M);
+  // Display Style. Send actions through Change.
+  Gantt(Style: Schedule; Change: function(Value: TaskChange): M);
+  // Display Style. Send actions through Change.
+  MonthCalendar(Style: Month; Change: function(Value: MonthChange): M);
+end enum;
+
+end unit;
+

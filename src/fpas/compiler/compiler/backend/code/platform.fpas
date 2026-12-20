@@ -1,0 +1,168 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#platform-symbols)
+
+unit Compiler.Backend.Code.Platform;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Source.Target as Target;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Bytes per platform symbol: file address and length, symbol address and length, loader slot.
+public const RecordSize: uint64 := 40;
+
+function Same(Left: Mem.Address; Right: Mem.Address; Length: uint64): boolean;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Length do
+    if Mem.LoadU8(Left, Index) <> Mem.LoadU8(Right, Index) then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+function SameBytes(Left: Mem.Address; Right: array of uint8): boolean;
+begin
+  for Index: int64 := 0 to Right.Length() - 1 do
+    if Mem.LoadU8(Left, cast Index as uint64) <> Right[Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return the number of load-time C bindings.
+public function Count(State: Mem.Address): uint64;
+begin
+  return Buffer.Length(Code.Table(State, Code.PlatformSymbols)) div RecordSize;
+end function;
+
+// Return word Field (0 to 4) of binding Index.
+public function Field(State: Mem.Address; Index: uint64; Word: uint64): uint64;
+begin
+  return Mem.LoadU64(
+    Buffer.Data(Code.Table(State, Code.PlatformSymbols)),
+    Index * RecordSize + Word * cast 8 as uint64
+  );
+end function;
+
+// Set the image address of the loader slot of binding Index.
+public procedure SetSlot(State: Mem.Address; Index: uint64; Slot: uint64);
+begin
+  Mem.StoreU64(
+    Buffer.Data(Code.Table(State, Code.PlatformSymbols)),
+    Index * RecordSize + cast 32 as uint64,
+    Slot
+  );
+end procedure;
+
+// Find or add the binding of a library file and symbol. The bytes stay live through emission.
+public function Binding(
+  State: Mem.Address;
+  File: Mem.Address;
+  FileLength: uint64;
+  Symbol: Mem.Address;
+  SymbolLength: uint64
+): uint64;
+begin
+  const Records: Mem.Address := Code.Table(State, Code.PlatformSymbols);
+  const Total: uint64 := Count(State);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Total do
+    const Row: Mem.Address := Buffer.Data(Records);
+    const At: uint64 := Index * RecordSize;
+    if (Mem.LoadU64(
+      Row,
+      At + cast 8 as uint64
+    ) = FileLength) and (Mem.LoadU64(Row, At + cast 24 as uint64) = SymbolLength)
+      and Same(Mem.LoadAddress(Row, At), File, FileLength)
+      and Same(Mem.LoadAddress(Row, At + cast 16 as uint64), Symbol, SymbolLength)
+    then
+      return Index;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Buffer.U64(Records, Mem.AddressBits(File));
+  Buffer.U64(Records, FileLength);
+  Buffer.U64(Records, Mem.AddressBits(Symbol));
+  Buffer.U64(Records, SymbolLength);
+  Buffer.U64(Records, cast 0 as uint64);
+  return Total;
+end function;
+
+// Find or add the binding of UTF-8 File and Symbol byte arrays, pinning copies on insertion.
+public function BindingBytes(
+  State: Mem.Address;
+  File: array of uint8;
+  Symbol: array of uint8
+): uint64;
+begin
+  const Records: Mem.Address := Code.Table(State, Code.PlatformSymbols);
+  const Total: uint64 := Count(State);
+  const FileLen: uint64 := cast File.Length() as uint64;
+  const SymLen: uint64 := cast Symbol.Length() as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Total do
+    const Row: Mem.Address := Buffer.Data(Records);
+    const At: uint64 := Index * RecordSize;
+    if (Mem.LoadU64(Row, At + cast 8 as uint64) = FileLen)
+      and (Mem.LoadU64(Row, At + cast 24 as uint64) = SymLen)
+      and SameBytes(Mem.LoadAddress(Row, At), File)
+      and SameBytes(Mem.LoadAddress(Row, At + cast 16 as uint64), Symbol)
+    then
+      return Index;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  const PinnedFile: Mem.Address := Code.PinBytes(State, File);
+  const PinnedSymbol: Mem.Address := Code.PinBytes(State, Symbol);
+  Buffer.U64(Records, Mem.AddressBits(PinnedFile));
+  Buffer.U64(Records, FileLen);
+  Buffer.U64(Records, Mem.AddressBits(PinnedSymbol));
+  Buffer.U64(Records, SymLen);
+  Buffer.U64(Records, cast 0 as uint64);
+  return Total;
+end function;
+
+// Return the library file string index for Import on this target, or Code.Missing.
+public function ImportFile(Prog: Program.Module; Import: uint64): uint64;
+begin
+  const Entry: Program.CImport := Prog.CImports[cast Import as int64];
+  const Lib: Program.CLibrary := Prog.CLibraries[cast Entry.Library as int64];
+  for Index: int64 := 0 to Lib.OsTags.Length() - 1 do
+    if Lib.OsTags[Index] = Target.LibraryOs then
+      return Lib.Files[Index];
+    end if;
+  end for;
+
+  return Code.Missing;
+end function;
+
+// Find or add the binding of C import Import. Return Code.Missing if its library has no file for this system.
+public function ForImport(State: Mem.Address; Import: uint64): uint64;
+begin
+  const Prog: Program.Module := Code.Program();
+  const File: uint64 := ImportFile(Prog, Import);
+  if File = Code.Missing then
+    return Code.Missing;
+  end if;
+
+  const Symbol: uint64 := Prog.CImports[cast Import as int64].Name;
+  return BindingBytes(
+    State,
+    Prog.Strings[cast File as int64],
+    Prog.Strings[cast Symbol as int64]
+  );
+end function;
+
+end unit;
+

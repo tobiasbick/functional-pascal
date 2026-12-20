@@ -1,0 +1,25 @@
+// [Documentation](../../README.md#text)
+
+program JsonExample;
+
+uses Std.Console as Console;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Writer as Writer;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const Count: Writer.Field := Writer.Field(Name := 'count', Item := Writer.Integer(127));
+  const Ready: Writer.Field := Writer.Field(Name := 'ready', Item := Writer.Boolean(true));
+  const Value: Writer.Value := Writer.Object([Count, Ready]).Unwrap();
+  const Doc: Json.JsonDocument := Json.Parse(Writer.Finish(Value).ToUtf8Bytes()).Unwrap();
+  Console.WriteLn(Json.Serialize(Doc));
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

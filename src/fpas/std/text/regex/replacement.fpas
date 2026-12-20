@@ -1,0 +1,122 @@
+// [Documentation](../../../../../docs/pascal/std/text/regex.md#source)
+
+unit Std.Text.Regex.Replacement;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Builder as Text;
+uses Std.Text.Regex.Charset as Set;
+uses Std.Text.Regex.Matcher as Matcher;
+uses Std.Text.Regex.Model as Model;
+uses Std.Text.Unicode.Tables as Tables;
+
+// One portion of a validated replacement template.
+public type Part = enum
+  Literal(Value: string);
+  Group(Index: int64);
+end enum;
+
+// Find the group corresponding to Name in Names.
+public function GroupIndex(Names: array of string; Name: string): option of int64;
+begin
+  if Name <> '' then
+    for Index: int64 := 1 to Names.Length() - 1 do
+      if Names[Index] = Name then
+        return Some(Index);
+      end if;
+    end for;
+  end if;
+
+  return None;
+end function;
+
+function IsDigit(Code: int64): boolean;
+begin
+  return (Code >= 48) and (Code <= 57);
+end function;
+
+function Group(var Input: Set.Cursor; Names: array of string): result of (int64, Model.RegexError);
+begin
+  const Start: int64 := Input.At;
+  const Braced: boolean := Set.Take(var Input, 123);
+  var Index: int64 := -1;
+  if IsDigit(Set.Peek(Input)) then
+    Index := 0;
+    while IsDigit(Set.Peek(Input)) do
+      Index := Index * 10 + Set.Next(var Input) - 48;
+      if Index >= Names.Length() then
+        return Error(Model.RegexError.Replacement(Start, 'Unknown capture number'));
+      end if;
+    end while;
+  elsif Braced then
+    var Name: string := '';
+    while Set.Word(Set.Peek(Input)) do
+      Name := Name + string.FromCodePoint(Set.Next(var Input));
+    end while;
+
+    case GroupIndex(Names, Name) of
+      when Some(const Found: int64):
+        Index := Found;
+      when None:
+        return Error(Model.RegexError.Replacement(Start, 'Unknown capture name'));
+    end case;
+  end if;
+
+  if (Index < 0) or (Braced and not Set.Take(var Input, 125)) then
+    return Error(Model.RegexError.Replacement(Start, 'Expected a capture reference or $$'));
+  end if;
+
+  return Ok(Index);
+end function;
+
+// Parse and validate Template against the pattern capture Names.
+public function Read(
+  Template: string;
+  Names: array of string
+): result of (array of Part, Model.RegexError);
+begin
+  var Input: Set.Cursor := Set.Cursor(Points := Tables.Points(Template));
+  var Parts: ArrayList.Buffer of Part := ArrayList.Empty();
+  var Literal: Text.Buffer := Text.Empty();
+  while Set.Peek(Input) >= 0 do
+    const Code: int64 := Set.Next(var Input);
+    if Code <> 36 then
+      Text.Append(var Literal, string.FromCodePoint(Code));
+    elsif Set.Take(var Input, 36) then
+      Text.Append(var Literal, '$');
+    else
+      ArrayList.Append(var Parts, Part.Literal(Text.Finish(Literal)));
+      Literal := Text.Empty();
+      const Index: int64 := try Group(var Input, Names);
+      ArrayList.Append(var Parts, Part.Group(Index));
+    end if;
+  end while;
+
+  ArrayList.Append(var Parts, Part.Literal(Text.Finish(Literal)));
+  return Ok(ArrayList.Finish(Parts));
+end function;
+
+// Append Parts with capture references resolved against Found in Input.
+public procedure Append(
+  var Output: Text.Buffer;
+  Input: Matcher.Subject;
+  Found: Model.Match;
+  Parts: array of Part
+);
+begin
+  for Item: Part in Parts do
+    case Item of
+      when Part.Literal(const Value: string):
+        Text.Append(var Output, Value);
+      when Part.Group(const Index: int64):
+        case Found.Groups[Index] of
+          when Some(const Span: Model.Span):
+            Text.Append(var Output, Matcher.Slice(Input, Span.Start, Span.Count));
+          when None:
+            null;
+        end case;
+    end case;
+  end for;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,319 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Operators;
+
+uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Expressions.Patterns as Patterns;
+uses Compiler.Semantic.Expressions.Settle as Settle;
+uses Compiler.Semantic.Expressions.Visitor as Visitor;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Semantic.Types.Operators as Operators;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function Propagate(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  Expected: int64;
+  Body: Scopes.CodeReader;
+  Nested: Visitor.Reader
+): Model.Expression;
+begin
+  const Returned: Types.TypeInfo := Types.Read(State.TypeTable, Scope.Returned);
+  const ReturnKind: Types.Kind := Returned.Tag;
+  var Hint: int64 := Types.Pending;
+  if Expected <> Types.Pending then
+    if ReturnKind = Types.Kind.OptionValue then
+      Hint := Model.Intern(var State, Types.TypeInfo(Tag := ReturnKind, Parts := [Expected]));
+    elsif (ReturnKind = Types.Kind.ResultValue) and (Returned.Parts.Length() = 2) then
+      Hint := Model.Intern(
+        var State,
+        Types.TypeInfo(Tag := ReturnKind, Parts := [Expected, Returned.Parts[1]])
+      );
+    end if;
+  end if;
+
+  const Operand: Model.Expression := Visitor.Read(
+    Nested,
+    var State,
+    var UnitData,
+    Scope,
+    Node.FirstChild,
+    Hint,
+    Body
+  );
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Operand.TypeId);
+  const Kind: Types.Kind := Shape.Tag;
+  if Scope.ParallelInitializer then
+    Operators.AfterExpression(
+      var UnitData,
+      Node.EndByte,
+      'try is not allowed directly in a parallel initializer'
+    );
+  elsif Scope.ContractAt >= 0 then
+    Operators.AfterExpression(
+      var UnitData,
+      Node.EndByte,
+      'try is not allowed in a contract clause'
+    );
+  elsif (Kind = Types.Kind.OptionValue) and (ReturnKind <> Types.Kind.OptionValue) then
+    Operators.AfterExpression(
+      var UnitData,
+      Node.EndByte,
+      'try on an option requires a routine returning an option'
+    );
+  elsif (Kind = Types.Kind.ResultValue) and ((ReturnKind <> Types.Kind.ResultValue)
+    or ((Returned.Parts.Length() = 2) and (Shape.Parts.Length() = 2)
+    and not Types.Compatible(State.TypeTable, Returned.Parts[1], Shape.Parts[1])))
+  then
+    Operators.AfterExpression(
+      var UnitData,
+      Node.EndByte,
+      'try on a result requires a routine returning a result with the same error type'
+    );
+  elsif not (Kind in [Types.Kind.OptionValue, Types.Kind.ResultValue, Types.Kind.Unknown]) then
+    Operators.AfterExpression(var UnitData, Node.EndByte, 'try needs an option or result');
+  end if;
+
+  if (Kind in [Types.Kind.OptionValue, Types.Kind.ResultValue]) and (Shape.Parts.Length() > 0) then
+    return Model.Expression(TypeId := Shape.Parts[0]);
+  end if;
+
+  return Model.Expression();
+end function;
+
+function IsTextLiteral(UnitData: Model.UnitSemantics; Id: int64): boolean;
+begin
+  var Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  while Node.Tag = Nodes.Kind.Group do
+    Node := Model.NodeAt(UnitData, Node.FirstChild);
+  end while;
+
+  return (Node.Tag = Nodes.Kind.Literal) and (Tokens.Read(
+    UnitData.Source.Document,
+    Node.StartByte
+  ).Tag = Tokens.Kind.Text);
+end function;
+
+// Give a literal left operand the type that the right operand requires.
+procedure AdaptLeft(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  var Left: Model.Expression;
+  Right: int64
+);
+begin
+  var Wanted: int64 := Right;
+  if Node.Name = 'in' then
+    const Container: Types.TypeInfo := Types.Read(State.TypeTable, Right);
+    if not (Container.Tag in [Types.Kind.ArrayValue, Types.Kind.DictionaryValue]) then
+      return;
+    end if;
+
+    Wanted := Container.Parts[0];
+  end if;
+
+  if Left.TypeId = Wanted then
+    return;
+  end if;
+  const ByNumber: boolean := Types.IsNumeric(State.TypeTable, Wanted)
+    and Binding.IsNumericArgument(UnitData, Node.FirstChild);
+  const ByText: boolean := (Node.Name in ['=', '<>', '<', '>', '<=', '>=', 'in'])
+    and (Types.Read(State.TypeTable, Wanted).Tag = Types.Kind.CharValue)
+    and IsTextLiteral(UnitData, Node.FirstChild);
+  if ByNumber or ByText then
+    Settle.Apply(var State, var UnitData, Node.FirstChild, Wanted);
+    Left.TypeId := Model.ExpressionAt(UnitData, Node.FirstChild).TypeId;
+  end if;
+end procedure;
+
+// Reject a chain of different logical operators without parentheses.
+procedure CheckChain(var UnitData: Model.UnitSemantics; Node: Nodes.Node);
+begin
+  const Words: array of string := ['and', 'or', 'xor'];
+  const Inner: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+  if (Node.Name in Words) and (Inner.Tag = Nodes.Kind.Binary) and (Inner.Name in Words)
+    and (Inner.Name <> Node.Name)
+  then
+    Model.TokenProblem(
+      Codes.LogicalGrouping,
+      var UnitData,
+      Node.NameStart,
+      'Mixed logical operators require parentheses'
+    );
+  end if;
+end procedure;
+
+// Check the types of the operands of a binary operator.
+procedure CheckOperands(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  Left: int64;
+  Right: int64
+);
+begin
+  const RightId: int64 := Node.LastChild;
+  const Word: string := Operators.WordReason(State, Node.Name, Left, Right);
+  if Word <> '' then
+    Model.TypeProblem(var UnitData, Node.NameStart, Word);
+    return;
+  end if;
+  const Before: int64 := UnitData.Problems.Length();
+  const Past: int64 := Model.NodeAt(UnitData, RightId).EndByte;
+  Operators.Verify(State, var UnitData, Node.Name, Left, Right, Past);
+  if UnitData.Problems.Length() > Before then
+    return;
+  end if;
+
+  if (Node.Name in ['shl', 'shr']) and Binding.IsNumericArgument(UnitData, RightId) then
+    const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Left);
+    const Storage: Types.TypeInfo := if Shape.Tag = Types.Kind.DistinctValue then
+      Types.Read(State.TypeTable, Shape.Parts[0])
+    else
+      Shape
+    end if;
+    const Width: int64 := Constants.BitWidth(Storage.Name);
+    const Fits: boolean := case Constants.Ordinal(UnitData, RightId) of
+      when Some(const Count: int64): (Count >= 0) and (Count < Width);
+      when None: false;
+    end case;
+    if not Fits then
+      Model.TokenProblem(
+        Codes.ShiftCount,
+        var UnitData,
+        Node.NameStart,
+        'Shift count is outside the integer width'
+      );
+    end if;
+  end if;
+end procedure;
+
+// Check the operator, `try`, or `is` node `Id` with the parsed `Node` against the type `Expected`.
+// `Body` checks the bodies of anonymous routines, and `Nested` checks the operands.
+public function Operator(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Node: Nodes.Node;
+  Expected: int64;
+  Body: Scopes.CodeReader;
+  Nested: Visitor.Reader
+): Model.Expression;
+begin
+  const Comparison: boolean := Node.Name in ['=', '<>', '<', '>', '<=', '>=', 'in', 'is'];
+  if Node.Name = 'try' then
+    return Propagate(var State, var UnitData, Scope, Node, Expected, Body, Nested);
+  end if;
+  const Context: int64 := if Comparison then
+    Types.Pending
+  else
+    Expected
+  end if;
+  var Left: Model.Expression := Visitor.Read(
+    Nested,
+    var State,
+    var UnitData,
+    Scope,
+    Node.FirstChild,
+    Context,
+    Body
+  );
+  if Node.Tag = Nodes.Kind.Unary then
+    // The sign belongs to a numeric literal. The literal rules check its range.
+    if (Model.NodeAt(UnitData, Node.FirstChild).Tag = Nodes.Kind.Literal)
+      and Binding.IsNumericArgument(UnitData, Id)
+    then
+      return Model.Expression(TypeId := Left.TypeId);
+    end if;
+    const Operand: Types.TypeInfo := Types.Read(State.TypeTable, Left.TypeId);
+    const Storage: Types.TypeInfo := if (Operand.Tag = Types.Kind.DistinctValue)
+      and (Operand.Parts.Length() > 0)
+    then
+      Types.Read(State.TypeTable, Operand.Parts[0])
+    else
+      Operand
+    end if;
+    const IntegerOperand: boolean := Storage.Tag in [
+      Types.Kind.IntegerValue, Types.Kind.SubrangeValue
+    ];
+    const UnsignedOperand: boolean := Storage.Name in [
+      'uint8', 'uint16', 'uint32', 'uint64', 'uint128'
+    ];
+    if (Node.Name = '-') and (Operand.Tag <> Types.Kind.Unknown)
+      and not Operators.IsComplex(State, Operand)
+      and not ((IntegerOperand and not UnsignedOperand) or (Storage.Tag = Types.Kind.FractionValue))
+    then
+      Model.TypeProblem(
+        var UnitData,
+        Node.EndByte,
+        'Unary minus requires a signed numeric type'
+      );
+    elsif (Node.Name = 'not') and not IntegerOperand
+      and (Storage.Bound <> Types.Constraint.IntegralValue)
+      and not (Operand.Tag in [Types.Kind.BoolValue, Types.Kind.Unknown])
+    then
+      Model.TypeProblem(var UnitData, Node.EndByte, 'not requires a boolean or an integer');
+    end if;
+
+    if Operand.Tag = Types.Kind.SubrangeValue then
+      return Model.Expression(TypeId := Builtins.Scalar(var State, 'int64'));
+    end if;
+
+    return Model.Expression(TypeId := Left.TypeId);
+  end if;
+  const RightId: int64 := Model.NodeAt(UnitData, Node.FirstChild).NextSibling;
+  if Node.Tag = Nodes.Kind.IsExpr then
+    const Start: int64 := Node.StartByte;
+    Patterns.CheckTest(var State, var UnitData, Scope, RightId, Start, Left.TypeId);
+  else
+    CheckChain(var UnitData, Node);
+    const Arithmetic: boolean := not Comparison;
+    if Arithmetic and (Types.Read(State.TypeTable, Left.TypeId).Tag = Types.Kind.SubrangeValue) then
+      Left.TypeId := Builtins.Scalar(var State, 'int64');
+    end if;
+    const Hint: int64 := if Node.Name = 'in' then
+      Types.Pending
+    else
+      Left.TypeId
+    end if;
+    var Right: Model.Expression := Visitor.Read(
+      Nested,
+      var State,
+      var UnitData,
+      Scope,
+      RightId,
+      Hint,
+      Body
+    );
+    if Arithmetic and (Types.Read(
+      State.TypeTable,
+      Right.TypeId
+    ).Tag = Types.Kind.SubrangeValue)
+    then
+      Right.TypeId := Builtins.Scalar(var State, 'int64');
+    end if;
+
+    AdaptLeft(var State, var UnitData, Node, var Left, Right.TypeId);
+    CheckOperands(State, var UnitData, Node, Left.TypeId, Right.TypeId);
+  end if;
+
+  if Comparison then
+    const Bool: int64 := Builtins.Scalar(var State, 'boolean');
+    return Model.Expression(TypeId := Bool);
+  end if;
+
+  return Model.Expression(TypeId := Left.TypeId);
+end function;
+
+end unit;
+

@@ -1,0 +1,11 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program ArithmeticOverflow;
+
+begin
+  var Value: int8 := 127;
+  Value := Value + 1;
+end;
+
+end program;
+

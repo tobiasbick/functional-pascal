@@ -1,0 +1,88 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program NativeLifetimes;
+
+library Fixture
+  linux 'libfpas-native-fixture.so';
+  windows 'fpas-native-fixture.dll';
+end library;
+
+function Inspect(
+  Text: string;
+  A: int64;
+  B: int64;
+  C: int64;
+  D: int64;
+  E: int64
+): int64 external Fixture name 'fixture_inspect';
+
+function Acquire(Id: int64): int64 external Fixture name 'fixture_acquire';
+
+procedure Release(Id: int64) external Fixture name 'fixture_release';
+
+procedure CheckReleaseText(Text: string) external Fixture name 'fixture_check_release_text';
+
+procedure Finish() external Fixture name 'fixture_finish';
+
+type Guard = record
+  // Identifier recorded during cleanup.
+  public Id: int64;
+
+  release procedure Drop(Self: Guard);
+  begin
+    CheckReleaseText('re' + 'lease');
+    Release(Self.Id);
+  end procedure;
+end record;
+
+function MakeReader(Seed: int64): function(): int64;
+begin
+  const Values: array of string := ['FP' + 'AS', 'extra'];
+  return function(): int64 begin
+    return Inspect(Values[0], Seed, 2, 3, 4, 5);
+  end function;
+end function;
+
+procedure Churn(Seed: int64);
+begin
+  const Old: function(): int64 := MakeReader(Seed);
+  const Newer: function(): int64 := MakeReader(Seed + 1);
+  if (Old() <> 42) or (Newer() <> 43) then
+    panic('A captured heap value was lost');
+  end if;
+end procedure;
+
+procedure Nested();
+begin
+  using const First: Guard := Guard(Id := Acquire(1));
+  begin
+    using const Second: Guard := Guard(Id := Acquire(2));
+    return;
+  end;
+end procedure;
+
+function ReturnThroughCleanup(): function(): int64;
+begin
+  using const Guarded: Guard := Guard(Id := Acquire(3));
+  return MakeReader(28);
+end function;
+
+begin
+  for Iteration: int64 := 1 to 200 do
+    Churn(28);
+  end for;
+
+  Nested();
+  begin
+    using const Last: Guard := Guard(Id := Acquire(3));
+  end;
+  const Carried: function(): int64 := ReturnThroughCleanup();
+  if Carried() <> 42 then
+    panic('Cleanup collected a pending return value');
+  end if;
+
+  Finish();
+end;
+
+end program;
+

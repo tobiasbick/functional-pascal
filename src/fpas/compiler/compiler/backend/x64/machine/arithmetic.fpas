@@ -1,0 +1,489 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.X64.Machine.Arithmetic;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Comparisons as Comparisons;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Assertions as Layouts;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Floats as Floats;
+uses Compiler.Backend.X64.Machine.Integer as Integer;
+uses Compiler.Backend.X64.Machine.Operands as Operands;
+uses Compiler.Backend.X64.PcTable as PcTable;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+
+procedure Branch(F: Frame.Layout; Divisor: boolean);
+begin
+  PcTable.JumpTrap(F.State, Integer.Trap(F.State, F.MetadataRoutine, Divisor));
+end procedure;
+
+procedure CheckWidth(F: Frame.Layout; Id: uint64);
+begin
+  if (Id <> Types.TypeInt64) and (Id <> Types.TypeUInt64) then
+    Encoding.Move(F.State, Encoding.Rcx, Encoding.Rax);
+    Integer.Normalize(F.State, Id);
+    Code.EmitBytes(F.State, [$48, $39, $c8, $0f, $85]);
+    Branch(F, false);
+  end if;
+end procedure;
+
+procedure SaveChecked(F: Frame.Layout; Graph: Machine.Routine; Dest: int64);
+begin
+  if Dest < 0 then
+    return;
+  end if;
+  const Prog: Program.Module := Code.Program();
+  const Id: uint64 := Graph.RegisterTypes[Dest];
+  if Types.Kind(Prog, Id) = Types.KindSubrange then
+    Encoding.Immediate(F.State, Encoding.Rcx, Types.SubrangeLow(Prog, Id));
+    Code.EmitBytes(F.State, [$48, $39, $c8, $0f, $8c]);
+    Branch(F, false);
+    Encoding.Immediate(F.State, Encoding.Rcx, Types.SubrangeHigh(Prog, Id));
+    Code.EmitBytes(F.State, [$48, $39, $c8, $0f, $8f]);
+    Branch(F, false);
+  end if;
+
+  Frame.SaveValue(F, Dest);
+end procedure;
+
+function ScalarCall(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  Step: Machine.Instruction;
+  Id: uint64
+): boolean;
+begin
+  Encoding.Immediate(F.State, Encoding.Arg0, Step.Kind);
+  Encoding.Immediate(F.State, Encoding.Arg1, Id);
+  Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[0]);
+  if (Step.Kind = Op.Neg) or (Step.Kind = Op.BitNot) then
+    Encoding.Immediate(F.State, Encoding.Arg3, cast 0 as uint64);
+  else
+    Frame.LoadValue(F, Encoding.Arg3, Step.Inputs[1]);
+  end if;
+
+  Encoding.CallImport(F.State, Imports.FpnNumberOp);
+  SaveChecked(F, Graph, Step.Destination);
+  return true;
+end function;
+
+// Divide RAX by RCX, which holds value Right. Place the quotient or the remainder in RAX.
+procedure Division(F: Frame.Layout; Right: int64; Remainder: boolean; Signed: boolean);
+begin
+  const Fixed: boolean := F.Constant[Right] and (F.ConstantBits[Right] <> cast 0 as uint64);
+  if not Fixed then
+    Code.EmitBytes(F.State, [$48, $85, $c9, $0f, $84]);
+    Branch(F, true);
+  end if;
+
+  if not Signed then
+    Code.EmitBytes(F.State, [$31, $d2, $48, $f7, $f1]);
+    if Remainder then
+      Encoding.Move(F.State, Encoding.Rax, Encoding.Rdx);
+    end if;
+
+    return;
+  end if;
+
+  if not Fixed or (F.ConstantBits[Right] = $ffffffffffffffff) then
+    Code.EmitBytes(F.State, [$48, $83, $f9, $ff]);
+    if Remainder then
+      Code.EmitBytes(F.State, [$75, 4, $31, $c0, $eb, 8]);
+    else
+      Code.EmitBytes(F.State, [$75, 11, $48, $f7, $d8, $0f, $80]);
+      Branch(F, false);
+      Code.EmitBytes(F.State, [$eb, 5]);
+    end if;
+  end if;
+
+  Code.EmitBytes(F.State, [$48, $99, $48, $f7, $f9]);
+  if Remainder then
+    Encoding.Move(F.State, Encoding.Rax, Encoding.Rdx);
+  end if;
+end procedure;
+
+function EmitLoadConst(F: Frame.Layout; Step: Machine.Instruction): boolean;
+begin
+  const Prog: Program.Module := Code.Program();
+  if F.Constant[Step.Destination] then
+    return true;
+  elsif Step.Form = Machine.Form.Immediate then
+    const Stored: uint64 := Step.Storage;
+    const Reg: int64 := F.ValueReg[Step.Destination];
+    if (Reg >= 0) and ((Stored = Types.TypeInt64) or (Stored = Types.TypeUInt64)
+      or (Stored = Types.TypeBoolean) or (Stored = Types.AddressType))
+    then
+      if Step.Bits = cast 0 as uint64 then
+        Encoding.Zero(F.State, cast Reg as uint64);
+      else
+        Encoding.Immediate(F.State, cast Reg as uint64, Step.Bits);
+      end if;
+
+      return true;
+    end if;
+
+    Encoding.Immediate(F.State, Encoding.Rax, Step.Bits);
+    if Types.Integer(Stored) then
+      Integer.Normalize(F.State, Stored);
+    end if;
+
+    Frame.SaveValue(F, Step.Destination);
+    return true;
+  end if;
+
+  const ConstItem: Program.Constant := Prog.Constants[cast Step.Aux0 as int64];
+  const Stored: uint64 := Types.Storage(Prog, ConstItem.TypeId);
+  const Low: uint64 := ConstItem.Low;
+  if F.Runtime and ((Stored = Types.StringType) or Types.RuntimeNumber(Stored)
+    or (Stored = Types.TypeFloat64))
+  then
+    return false;
+  end if;
+
+  if Stored = Types.StringType then
+    Encoding.Address(F.State, Encoding.Arg0, Code.TargetString, Low);
+    Encoding.Immediate(
+      F.State,
+      Encoding.Arg1,
+      cast Prog.Strings[cast Low as int64].Length() as uint64
+    );
+    Encoding.CallImport(F.State, Imports.FpnString);
+  elsif Types.Boxed(Stored) then
+    Encoding.Immediate(F.State, Encoding.Arg0, Stored);
+    Encoding.Immediate(F.State, Encoding.Arg1, Low);
+    Encoding.Immediate(F.State, Encoding.Arg2, ConstItem.High);
+    Encoding.CallImport(F.State, Imports.FpnBoxNumber);
+  elsif (Stored = Types.AddressType) or Types.Integer(Stored)
+    or (Stored in [
+    Types.TypeBoolean,
+    Types.CharType,
+    Types.TypeFloat16,
+    Types.TypeFloat32,
+    Types.TypeFloat64
+  ])
+  then
+    Encoding.Immediate(F.State, Encoding.Rax, Low);
+    Integer.Normalize(F.State, Stored);
+  else
+    return false;
+  end if;
+
+  Frame.SaveValue(F, Step.Destination);
+  return true;
+end function;
+
+function EmitCompare(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
+begin
+  const Prog: Program.Module := Code.Program();
+  const LeftId: int64 := Step.Inputs[0];
+  const RightId: int64 := Step.Inputs[1];
+  const Mode: uint64 := Step.Aux0;
+  const Stored: uint64 := Step.Storage;
+  if Step.Form = Machine.Form.FloatCompare then
+    return Floats.Float64(F, Step);
+  end if;
+
+  if Step.Form = Machine.Form.BoxedCompare then
+    Encoding.Immediate(F.State, Encoding.Arg0, Stored);
+    Encoding.Immediate(F.State, Encoding.Arg1, Mode);
+    Frame.LoadValue(F, Encoding.Arg2, LeftId);
+    Frame.LoadValue(F, Encoding.Arg3, RightId);
+    Encoding.CallImport(F.State, Imports.FpnNumberCompare);
+    SaveChecked(F, Graph, Step.Destination);
+    return true;
+  end if;
+
+  if Step.Form = Machine.Form.ManagedCompare then
+    const FloatArray: boolean := (Types.Kind(Prog, Stored) = Types.KindArray)
+      and (Types.Storage(Prog, Types.Desc(Prog, Stored).First) = Types.TypeFloat64);
+    const Ordered: boolean := (Stored = Types.StringType)
+      or ((Types.Kind(Prog, Stored) = Types.KindEnum)
+      and (Types.Desc(Prog, Stored).First = cast 0 as uint64));
+    const CmpMode: uint64 := Comparisons.Classify(F.State, Stored);
+    if (CmpMode = Comparisons.Invalid) or ((Mode > cast 1 as uint64) and not Ordered) then
+      return false;
+    end if;
+
+    Frame.LoadValue(F, Encoding.Arg0, LeftId);
+    Frame.LoadValue(F, Encoding.Arg1, RightId);
+    Encoding.Immediate(F.State, Encoding.Arg2, Mode);
+    if FloatArray then
+      Encoding.Immediate(F.State, Encoding.Arg3, cast 2 as uint64);
+    elsif CmpMode = Comparisons.Typed then
+      Layouts.Selector(F.State, Encoding.Arg3, Stored);
+    elsif Ordered then
+      Encoding.Immediate(F.State, Encoding.Arg3, cast 1 as uint64);
+    else
+      Encoding.Zero(F.State, Encoding.Arg3);
+    end if;
+
+    Encoding.CallImport(F.State, Imports.FpnCompareValues);
+    Code.EmitBytes(F.State, [$0f, $b6, $c0]);
+    Frame.SaveValue(F, Step.Destination);
+    return true;
+  end if;
+
+  if not Types.Integer(Stored) and not (Stored in [
+    Types.TypeBoolean,
+    Types.AddressType,
+    Types.CharType
+  ])
+    and not ((Mode <= cast 1 as uint64) and (Types.Kind(Prog, Stored) = Types.KindCPointer))
+  then
+    return false;
+  end if;
+
+  if ((Stored = Types.AddressType) and (Mode > cast 1 as uint64)) or (Mode > cast 5 as uint64) then
+    return false;
+  end if;
+  const Condition: uint64 := Operands.CompareWords(F, Step);
+  Code.EmitBytes(F.State, [$0f]);
+  Code.Emit(F.State, Condition + cast $10 as uint64);
+  Code.EmitBytes(F.State, [$c0, $0f, $b6, $c0]);
+  SaveChecked(F, Graph, Step.Destination);
+  return true;
+end function;
+
+function EmitConvert(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
+begin
+  const DestId: int64 := Step.Destination;
+  const SrcId: int64 := Step.Inputs[0];
+  if Step.Form = Machine.Form.IntToFloat then
+    Floats.FromInt64(F.State, Frame.ValueOffset(F, DestId), Frame.ValueOffset(F, SrcId));
+    return true;
+  elsif Step.Form = Machine.Form.FloatToInt then
+    Floats.ToInt64(F.State, Frame.ValueOffset(F, DestId), Frame.ValueOffset(F, SrcId));
+    return true;
+  elsif Step.Form = Machine.Form.MoveConvert then
+    Frame.LoadValue(F, Encoding.Rax, SrcId);
+  elsif Step.Form = Machine.Form.NumberConvert then
+    Encoding.Immediate(F.State, Encoding.Arg0, Step.InputStorage);
+    Encoding.Immediate(F.State, Encoding.Arg1, Step.Storage);
+    Frame.LoadValue(F, Encoding.Arg2, SrcId);
+    Encoding.CallImport(F.State, Imports.FpnNumberConvert);
+  elsif Step.Form = Machine.Form.WordConvert then
+    Frame.LoadValue(F, Encoding.Rax, SrcId);
+    if Types.SignedInteger(Step.InputStorage) <> Types.SignedInteger(Step.Storage) then
+      Code.EmitBytes(F.State, [$48, $85, $c0, $0f, $88]);
+      Branch(F, false);
+    end if;
+
+    CheckWidth(F, Step.Storage);
+  else
+    return false;
+  end if;
+
+  SaveChecked(F, Graph, DestId);
+  return true;
+end function;
+
+// Return the register for in-place work on Step: its destination register when the operation
+// needs no width or subrange check and Right does not live there, or RAX.
+function WorkRegister(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): uint64;
+begin
+  if (Step.Destination < 0) or not (Step.Kind in [Op.Add, Op.Sub, Op.BitAnd, Op.BitOr, Op.BitXor])
+    or not (Graph.RegisterTypes[Step.Destination] in [Types.TypeInt64, Types.TypeUInt64])
+  then
+    return Encoding.Rax;
+  end if;
+  const Target: int64 := F.ValueReg[Step.Destination];
+  return if (Target >= 0) and (Target <> F.ValueReg[Step.Inputs[1]]) then
+    cast Target as uint64
+  else
+    Encoding.Rax
+  end if;
+end function;
+
+function EmitBits(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
+begin
+  const Id: uint64 := Step.Storage;
+  const Signed: boolean := Types.SignedInteger(Id);
+  const Register: uint64 := WorkRegister(F, Graph, Step);
+  Frame.LoadValue(F, Register, Step.Inputs[0]);
+  if Step.Kind = Op.BitAnd then
+    Operands.Combine(F, Operands.BitAnd, Register, Step.Inputs[1]);
+  elsif Step.Kind = Op.BitOr then
+    Operands.Combine(F, Operands.BitOr, Register, Step.Inputs[1]);
+  elsif Step.Kind = Op.BitXor then
+    Operands.Combine(F, Operands.BitXor, Register, Step.Inputs[1]);
+  elsif Step.Kind = Op.BitNot then
+    Code.EmitBytes(F.State, [$48, $f7, $d0]);
+  else
+    const WidthIndex: uint64 := Id - (if Signed then
+      Types.TypeInt8
+    else
+      Types.TypeUInt8
+    end if);
+    const Width: uint64 := cast 8 as uint64 shl WidthIndex;
+    const Count: int64 := Step.Inputs[1];
+    const Fixed: boolean := F.Constant[Count] and (F.ConstantBits[Count] < Width);
+    if not Fixed then
+      Frame.LoadValue(F, Encoding.Rcx, Count);
+      Code.EmitBytes(F.State, [$48, $83, $f9]);
+      Code.Emit(F.State, Width);
+      Code.EmitBytes(F.State, [$0f, $83]);
+      Branch(F, false);
+    end if;
+
+    if Signed and (Step.Kind = Op.ShiftRight) then
+      Integer.Normalize(F.State, Types.TypeUInt8 + WidthIndex);
+    end if;
+
+    Code.EmitBytes(
+      F.State, [
+        $48, if Fixed then
+          $c1
+        else
+          $d3
+        end if, if Step.Kind = Op.ShiftLeft then
+          $e0
+        else
+          $e8
+        end if
+      ]
+    );
+    if Fixed then
+      Code.Emit(F.State, F.ConstantBits[Count]);
+    end if;
+  end if;
+
+  if Register <> Encoding.Rax then
+    return true;
+  end if;
+
+  Integer.Normalize(F.State, Id);
+  SaveChecked(F, Graph, Step.Destination);
+  return true;
+end function;
+
+// BT uses only the low six bits of the index. Check the full unsigned distance as well.
+procedure EmitInMask(F: Frame.Layout; Step: Machine.Instruction);
+begin
+  Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+  if Step.Aux0 <> cast 0 as uint64 then
+    Encoding.Immediate(F.State, Encoding.Rdx, Step.Aux0);
+    Code.EmitBytes(F.State, [$48, $29, $d0]); // sub rax, rdx
+  end if;
+
+  Encoding.Immediate(F.State, Encoding.Rdx, Step.Aux1);
+  Code.EmitBytes(F.State, [$48, $0f, $a3, $c2, $0f, $92, $c2]); // bt rdx, rax / setb dl
+  Code.EmitBytes(F.State, [$48, $83, $f8, 64, $0f, $92, $c0]); // cmp rax, 64 / setb al
+  Code.EmitBytes(F.State, [$20, $d0, $0f, $b6, $c0]); // and al, dl / movzx eax, al
+  Frame.SaveValue(F, Step.Destination);
+end procedure;
+
+// Encode the selected arithmetic, constant, comparison, or conversion form.
+public function Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
+begin
+  if Step.Form in [Machine.Form.Immediate, Machine.Form.Constant] then
+    return EmitLoadConst(F, Step);
+  elsif Step.Form = Machine.Form.Move then
+    const DstReg: int64 := F.ValueReg[Step.Destination];
+    if DstReg >= 0 then
+      Frame.LoadValue(F, cast DstReg as uint64, Step.Inputs[0]);
+    else
+      Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+      Frame.SaveValue(F, Step.Destination);
+    end if;
+
+    return true;
+  elsif Step.Form = Machine.Form.InMask then
+    EmitInMask(F, Step);
+    return true;
+  elsif Step.Form = Machine.Form.BooleanNot then
+    Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+    Code.EmitBytes(F.State, [$83, $f0, 1]);
+    Frame.SaveValue(F, Step.Destination);
+    return true;
+  elsif Step.Form in [
+    Machine.Form.WordCompare,
+    Machine.Form.FloatCompare,
+    Machine.Form.BoxedCompare,
+    Machine.Form.ManagedCompare
+  ]
+  then
+    return EmitCompare(F, Graph, Step);
+  elsif Step.Form in [
+    Machine.Form.MoveConvert,
+    Machine.Form.WordConvert,
+    Machine.Form.IntToFloat,
+    Machine.Form.FloatToInt,
+    Machine.Form.NumberConvert
+  ]
+  then
+    return EmitConvert(F, Graph, Step);
+  elsif Step.Form = Machine.Form.SingleFloat then
+    return Floats.Sse32(
+      F.State, Step.Aux0, Frame.ValueOffset(F, Step.Destination),
+      Frame.ValueOffset(F, Step.Inputs[0]), Frame.ValueOffset(F, Step.Inputs[1])
+    );
+  elsif Step.Form = Machine.Form.WordBits then
+    return EmitBits(F, Graph, Step);
+  elsif Step.Form = Machine.Form.FloatArithmetic then
+    return Floats.Float64(F, Step);
+  elsif Step.Form = Machine.Form.NumberArithmetic then
+    return ScalarCall(F, Graph, Step, Step.Storage);
+  elsif Step.Form = Machine.Form.WordArithmetic then
+    return EmitWord(F, Graph, Step);
+  end if;
+
+  return false;
+end function;
+
+function EmitWord(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
+begin
+  const Id: uint64 := Step.Storage;
+  const Signed: boolean := Types.SignedInteger(Id);
+  const Register: uint64 := WorkRegister(F, Graph, Step);
+  Frame.LoadValue(F, Register, Step.Inputs[0]);
+  if Step.Kind in [Op.IntegerDivide, Op.Modulo, Op.Mul] then
+    Frame.LoadValue(F, Encoding.Rcx, Step.Inputs[1]);
+  end if;
+
+  if (Step.Kind = Op.IntegerDivide) or (Step.Kind = Op.Modulo) then
+    Division(F, Step.Inputs[1], Step.Kind = Op.Modulo, Signed);
+    CheckWidth(F, Id);
+    SaveChecked(F, Graph, Step.Destination);
+    return true;
+  elsif Step.Kind = Op.Add then
+    Operands.Combine(F, Operands.Add, Register, Step.Inputs[1]);
+  elsif Step.Kind = Op.Neg then
+    Code.EmitBytes(F.State, [$48, $f7, $d8]);
+  elsif Step.Kind = Op.Sub then
+    Operands.Combine(F, Operands.Subtract, Register, Step.Inputs[1]);
+  elsif Step.Kind = Op.Mul then
+    if Signed then
+      Code.EmitBytes(F.State, [$48, $0f, $af, $c1]);
+    else
+      Code.EmitBytes(F.State, [$48, $f7, $e1]);
+    end if;
+  else
+    return false;
+  end if;
+
+  Code.EmitBytes(
+    F.State, [
+      $0f, if Signed then
+        $80
+      else
+        $82
+      end if
+    ]
+  );
+  Branch(F, false);
+  if Register <> Encoding.Rax then
+    return true;
+  end if;
+
+  CheckWidth(F, Id);
+  SaveChecked(F, Graph, Step.Destination);
+  return true;
+end function;
+
+end unit;
+

@@ -1,0 +1,221 @@
+// [Documentation](../../../../../docs/pascal/std/time/zones.md#source)
+
+unit Std.Time.Zones.Posix;
+
+uses Std.Text.Strings as Strings;
+uses Std.Time.Zones.Rules as Rules;
+
+// Syntax or bounds error in a TZ string.
+public type ParseError = error
+  // Expected a supported TZ string with explicit daylight transition rules.
+  Invalid = 'Invalid time zone rule string';
+end error;
+
+function Peek(Text: string; Index: int64): string;
+begin
+  if Index >= Text.Length() then
+    return '';
+  end if;
+
+  return cast Text[Index] as string;
+end function;
+
+function Consume(Text: string; var Cursor: int64; Token: string): boolean;
+begin
+  if Peek(Text, Cursor) <> Token then
+    return false;
+  end if;
+
+  Cursor := Cursor + 1;
+  return true;
+end function;
+
+function Letter(Symbol: string): boolean;
+begin
+  return ((Symbol >= 'a') and (Symbol <= 'z')) or ((Symbol >= 'A') and (Symbol <= 'Z'));
+end function;
+
+function Digit(Symbol: string): boolean;
+begin
+  return (Symbol >= '0') and (Symbol <= '9');
+end function;
+
+function Number(Text: string; var Cursor: int64; Limit: int64): result of (int64, ParseError);
+begin
+  const Start: int64 := Cursor;
+  var Value: int64 := 0;
+  while Cursor < Text.Length() do
+    const Part: int64 := (cast Text[Cursor] as int64) - 48;
+    if (Part < 0) or (Part > 9) then
+      break;
+    end if;
+
+    Value := Value * 10 + Part;
+    if Value > Limit then
+      return Error(ParseError.Invalid);
+    end if;
+
+    Cursor := Cursor + 1;
+  end while;
+
+  if Start = Cursor then
+    return Error(ParseError.Invalid);
+  end if;
+
+  return Ok(Value);
+end function;
+
+function Abbreviation(Text: string; var Cursor: int64): result of (string, ParseError);
+begin
+  const Quoted: boolean := Consume(Text, var Cursor, '<');
+  const Start: int64 := Cursor;
+  while Cursor < Text.Length() do
+    const Symbol: string := cast Text[Cursor] as string;
+    if not (Letter(Symbol) or (Quoted and (Digit(Symbol) or (Symbol = '+') or (Symbol = '-')))) then
+      break;
+    end if;
+
+    Cursor := Cursor + 1;
+  end while;
+  const Length: int64 := Cursor - Start;
+  if (Length < 3) or (Quoted and not Consume(Text, var Cursor, '>')) then
+    return Error(ParseError.Invalid);
+  end if;
+
+  return Ok(Strings.Slice(Text, Start, Length));
+end function;
+
+function ReadClock(
+  Text: string;
+  var Cursor: int64;
+  MaximumHour: int64
+): result of (int64, ParseError);
+begin
+  const Negative: boolean := Consume(Text, var Cursor, '-');
+  if not Negative then
+    discard Consume(Text, var Cursor, '+');
+  end if;
+  const Hour: int64 := try Number(Text, var Cursor, MaximumHour);
+  var Minute: int64 := 0;
+  var Second: int64 := 0;
+  if Consume(Text, var Cursor, ':') then
+    Minute := try Number(Text, var Cursor, 59);
+    if Consume(Text, var Cursor, ':') then
+      Second := try Number(Text, var Cursor, 59);
+    end if;
+  end if;
+  const Seconds: int64 := Hour * 3600 + Minute * 60 + Second;
+  return Ok(
+    if Negative then
+      -Seconds
+    else
+      Seconds
+    end if
+  );
+end function;
+
+function ReadDay(Text: string; var Cursor: int64): result of (Rules.RuleDay, ParseError);
+begin
+  if Consume(Text, var Cursor, 'M') then
+    const Month: int64 := try Number(Text, var Cursor, 12);
+    if (Month = 0) or not Consume(Text, var Cursor, '.') then
+      return Error(ParseError.Invalid);
+    end if;
+    const Week: int64 := try Number(Text, var Cursor, 5);
+    if (Week = 0) or not Consume(Text, var Cursor, '.') then
+      return Error(ParseError.Invalid);
+    end if;
+    const Weekday: int64 := try Number(Text, var Cursor, 6);
+    return Ok(Rules.RuleDay.MonthWeek(Month, Week, Weekday));
+  end if;
+
+  if Consume(Text, var Cursor, 'J') then
+    const Day: int64 := try Number(Text, var Cursor, 365);
+    if Day = 0 then
+      return Error(ParseError.Invalid);
+    end if;
+
+    return Ok(Rules.RuleDay.Julian(Day));
+  end if;
+  const Day: int64 := try Number(Text, var Cursor, 365);
+  return Ok(Rules.RuleDay.Ordinal(Day));
+end function;
+
+function ReadRule(Text: string; var Cursor: int64): result of (Rules.Rule, ParseError);
+begin
+  const Day: Rules.RuleDay := try ReadDay(Text, var Cursor);
+  var Seconds: int64 := 7200;
+  var Clock: Rules.Basis := Rules.Basis.Wall;
+  if Consume(Text, var Cursor, '/') then
+    Seconds := try ReadClock(Text, var Cursor, 167);
+    case Peek(Text, Cursor) of
+      when 'w':
+        Cursor := Cursor + 1;
+      when 's':
+        Clock := Rules.Basis.Standard;
+        Cursor := Cursor + 1;
+      when 'u', 'g', 'z':
+        Clock := Rules.Basis.Universal;
+        Cursor := Cursor + 1;
+      else
+        null;
+    end case;
+  end if;
+
+  return Ok(Rules.Rule(Day := Day, Seconds := Seconds, Clock := Clock));
+end function;
+
+// Parse a POSIX-style TZ string with optional explicit annual daylight rules.
+public function Parse(Text: string): result of (Rules.Recurrence, ParseError);
+begin
+  if Text.Length() > 1024 then
+    return Error(ParseError.Invalid);
+  end if;
+  var Cursor: int64 := 0;
+  const Name: string := try Abbreviation(Text, var Cursor);
+  const West: int64 := try ReadClock(Text, var Cursor, 24);
+  if (West <= -86400) or (West >= 86400) then
+    return Error(ParseError.Invalid);
+  end if;
+  const StandardType: Rules.ZoneType := Rules.ZoneType(
+    Offset := -West,
+    Abbreviation := Name,
+    Daylight := false
+  );
+  if Cursor = Text.Length() then
+    return Ok(Rules.Recurrence(StandardType := StandardType, Saving := None));
+  end if;
+
+  const SummerName: string := try Abbreviation(Text, var Cursor);
+  var SummerOffset: int64 := -West + 3600;
+  if Peek(Text, Cursor) <> ',' then
+    const SummerWest: int64 := try ReadClock(Text, var Cursor, 24);
+    SummerOffset := -SummerWest;
+  end if;
+
+  if (SummerOffset <= -86400) or (SummerOffset >= 86400) or not Consume(Text, var Cursor, ',') then
+    return Error(ParseError.Invalid);
+  end if;
+  const Start: Rules.Rule := try ReadRule(Text, var Cursor);
+  if not Consume(Text, var Cursor, ',') then
+    return Error(ParseError.Invalid);
+  end if;
+  const Finish: Rules.Rule := try ReadRule(Text, var Cursor);
+  if Cursor <> Text.Length() then
+    return Error(ParseError.Invalid);
+  end if;
+  const Active: Rules.ZoneType := Rules.ZoneType(
+    Offset := SummerOffset,
+    Abbreviation := SummerName,
+    Daylight := true
+  );
+  return Ok(
+    Rules.Recurrence(
+      StandardType := StandardType,
+      Saving := Some(Rules.Seasonal(Active := Active, Start := Start, Finish := Finish))
+    )
+  );
+end function;
+
+end unit;
+

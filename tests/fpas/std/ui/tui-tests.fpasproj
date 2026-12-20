@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-tui-tests",
+  "kind": "tests",
+  "outputDir": "../../../../build/std-tui-tests",
+  "root": "../../../..",
+  "namespaces": ["Tests.Fpas.Std.Ui.Tui"]
+}

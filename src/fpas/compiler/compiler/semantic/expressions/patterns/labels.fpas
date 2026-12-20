@@ -1,0 +1,363 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Patterns.Labels;
+
+uses Compiler.Semantic.Expressions.Patterns.Heads as Heads;
+uses Compiler.Semantic.Expressions.Patterns.Spans as Spans;
+uses Compiler.Semantic.Expressions.Patterns.Values as Values;
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// A binding that a label introduces.
+type Binding = record
+  public Name: string;
+  public TypeId: int64;
+end record;
+
+// Record that the label at node Id has the type TypeId. Lowering evaluates the label with this type.
+procedure SetLabel(var UnitData: Model.UnitSemantics; Id: int64; TypeId: int64);
+begin
+  const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+  Model.SetExpression(
+    var UnitData, Id, Info with
+      TypeId := TypeId;
+    end with
+  );
+end procedure;
+
+function CheckFields(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  Fields: Heads.Payload;
+  var Bound: array of Binding
+): boolean;
+begin
+  var Id: int64 := if Node.Tag = Nodes.Kind.NamePattern then
+    Node.FirstChild
+  else
+    -1
+  end if;
+  if Fields.Names.Length() = 0 then
+    if Id >= 0 then
+      return Heads.Report(
+        var UnitData,
+        Node.StartByte,
+        'A fieldless variant takes no payload pattern'
+      );
+    end if;
+
+    return true;
+  end if;
+  const Named: boolean := (Id >= 0)
+    and (Model.NodeAt(UnitData, Id).Tag = Nodes.Kind.FieldPattern);
+  var Seen: array of int64 := [];
+  while Id >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    const Flaw: string := Heads.FieldFlaw(Fields, Item, Seen, Named);
+    if Flaw <> '' then
+      return Heads.Report(var UnitData, Item.StartByte, Flaw);
+    end if;
+    const Slot: int64 := if Named then
+      Heads.FieldSlot(Fields, Item.Name)
+    else
+      Seen.Length()
+    end if;
+    const ValueId: int64 := if Named then
+      Item.FirstChild
+    else
+      Id
+    end if;
+    const Layout: int64 := Fields.Layouts[Slot];
+    if not CheckPattern(var State, var UnitData, Scope, ValueId, Layout, var Bound) then
+      return false;
+    end if;
+
+    SetLabel(var UnitData, ValueId, Layout);
+
+    Seen := Seen + [Slot];
+    Id := Item.NextSibling;
+  end while;
+
+  if Seen.Length() <> Fields.Names.Length() then
+    return Heads.Report(var UnitData, Node.EndByte, 'Missing payload patterns');
+  end if;
+
+  return true;
+end function;
+
+// Check a label that names a constructor of the tagged type TypeId.
+function CheckTagged(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  TypeId: int64;
+  var Bound: array of Binding
+): boolean;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  const Kind: string := Heads.TaggedKind(State, TypeId);
+  if (Kind = 'Enum') and (Types.Read(State.TypeTable, TypeId).Declaration < 0) then
+    if not Heads.IsHostVariant(var State, UnitData, Scope, Id, TypeId) then
+      return Heads.ReportVariant(State, var UnitData, Scope, Id, TypeId);
+    end if;
+
+    return CheckFields(var State, var UnitData, Scope, Node, Heads.Payload(), var Bound);
+  end if;
+
+  if Kind = 'Enum' then
+    const Found: int64 := Heads.EnumVariant(State, UnitData, Id, TypeId);
+    if Found < 0 then
+      return Heads.ReportVariant(State, var UnitData, Scope, Id, TypeId);
+    end if;
+    const Receiver: Generics.Arguments := Generics.Receiver(State, TypeId);
+    var Fields: Heads.Payload := Heads.Payload();
+    for ParamId: int64 in Model.SymbolAt(State, Found).Parameters do
+      const Param: Model.Symbol := Model.SymbolAt(State, ParamId);
+      const Layout: int64 := Generics.Substitute(var State, Param.TypeId, Receiver);
+      Fields.Names := Fields.Names + [Param.Name];
+      Fields.Layouts := Fields.Layouts + [Layout];
+    end for;
+
+    return CheckFields(var State, var UnitData, Scope, Node, Fields, var Bound);
+  end if;
+  const Names: array of string := if Kind = 'Option' then
+    ['Some', 'None']
+  else
+    ['Ok', 'Error']
+  end if;
+  if (Node.Tag <> Nodes.Kind.NamePattern) or not (Node.Name in Names) then
+    return Heads.Report(var UnitData, Node.StartByte, Heads.WrongHead(Kind));
+  end if;
+
+  if Node.Name = 'None' then
+    return CheckFields(var State, var UnitData, Scope, Node, Heads.Payload(), var Bound);
+  end if;
+  const Parts: array of int64 := Types.Read(State.TypeTable, TypeId).Parts;
+  const Layout: int64 := if Node.Name = 'Error' then
+    Parts[1]
+  else
+    Parts[0]
+  end if;
+  return CheckFields(
+    var State, var UnitData, Scope, Node,
+    Heads.Payload(Names := ['Value'], Layouts := [Layout]), var Bound
+  );
+end function;
+
+function Find(Items: array of Binding; Name: string): int64;
+begin
+  for Slot: int64 := 0 to Items.Length() - 1 do
+    if Items[Slot].Name = Name then
+      return Slot;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Check the pattern at node Id against the type TypeId and collect its bindings. Return false after
+// a report.
+function CheckPattern(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  TypeId: int64;
+  var Bound: array of Binding
+): boolean;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag = Nodes.Kind.IgnorePattern then
+    return true;
+  end if;
+
+  if Node.Tag = Nodes.Kind.BindPattern then
+    if Find(Bound, Node.Name) >= 0 then
+      return Heads.Report(var UnitData, Node.NameStart, 'Duplicate case binding ' + Node.Name);
+    end if;
+    const Before: int64 := UnitData.Problems.Length();
+    Scopes.CheckDistinct(State, var UnitData, Scope, Node.Name, Model.NameRange(Node));
+    Bound := Bound + [Binding(Name := Node.Name, TypeId := TypeId)];
+    return UnitData.Problems.Length() = Before;
+  end if;
+
+  if TypeId = Types.Pending then
+    return true;
+  end if;
+
+  SetLabel(var UnitData, Id, TypeId);
+  if Heads.TaggedKind(State, TypeId) <> '' then
+    return CheckTagged(var State, var UnitData, Scope, Id, TypeId, var Bound);
+  end if;
+  const Item: Values.Reading := Values.Read(State, UnitData, Id, TypeId);
+  if Item.Flaw <> '' then
+    return Heads.Report(var UnitData, Item.At, Item.Flaw);
+  end if;
+
+  return true;
+end function;
+
+function CheckEnumRange(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  TypeId: int64
+): boolean;
+begin
+  if not Ownership.IsFieldlessEnum(State, TypeId) then
+    return Heads.Report(
+      var UnitData,
+      Node.StartByte,
+      'Case ranges require a scalar or fieldless enum'
+    );
+  end if;
+  var Ends: array of option of int64 := [];
+  for Id: int64 in [Node.FirstChild, Node.LastChild] do
+    const Found: int64 := Heads.EnumVariant(State, UnitData, Id, TypeId);
+    if Found < 0 then
+      return Heads.ReportVariant(State, var UnitData, Scope, Id, TypeId);
+    end if;
+
+    SetLabel(var UnitData, Id, TypeId);
+    Ends := Ends + [Model.SymbolAt(State, Found).EnumBacking];
+  end for;
+
+  case Ends[0] of
+    when Some(const Low: int64):
+      case Ends[1] of
+        when Some(const High: int64) if Low > High:
+          return Heads.Report(var UnitData, Node.StartByte, 'Inverted case range');
+        when Some(_), None:
+          return true;
+      end case;
+    when None:
+      return true;
+  end case;
+end function;
+
+function CheckScalarRange(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  TypeId: int64
+): boolean;
+begin
+  const Low: Values.Reading := Values.Read(State, UnitData, Node.FirstChild, TypeId);
+  if Low.Flaw <> '' then
+    return Heads.Report(var UnitData, Low.At, Low.Flaw);
+  end if;
+  const Form: Types.Kind := Values.ScalarKind(State, TypeId);
+  if Form = Types.Kind.BoolValue then
+    return Heads.Report(var UnitData, Node.StartByte, 'Boolean labels do not form ranges');
+  end if;
+  const High: Values.Reading := Values.Read(State, UnitData, Node.LastChild, TypeId);
+  if High.Flaw <> '' then
+    return Heads.Report(var UnitData, High.At, High.Flaw);
+  end if;
+
+  if Spans.Inverted(Spans.Span(Low := Low.Value, High := High.Value), Form) then
+    return Heads.Report(var UnitData, Node.StartByte, 'Inverted case range');
+  end if;
+
+  SetLabel(var UnitData, Node.FirstChild, TypeId);
+  SetLabel(var UnitData, Node.LastChild, TypeId);
+  return true;
+end function;
+
+function SameBindings(Left: array of Binding; Right: array of Binding): boolean;
+begin
+  if Left.Length() <> Right.Length() then
+    return false;
+  end if;
+
+  for Item: Binding in Left do
+    const Slot: int64 := Find(Right, Item.Name);
+    if (Slot < 0) or (Right[Slot].TypeId <> Item.TypeId) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Check every label of the case arm Arm against the subject type Subject. Scope is the frame
+// around the case.
+public procedure CheckArm(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Arm: Nodes.Node;
+  Subject: int64
+);
+begin
+  const Kind: string := Heads.TaggedKind(State, Subject);
+  var Shared: array of Binding := [];
+  var Id: int64 := Arm.FirstChild;
+  while (Id >= 0) and (Id <> Arm.LastChild) do
+    const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+    if not Nodes.IsPattern(Node.Tag) then
+      break;
+    end if;
+    var Bound: array of Binding := [];
+    var Passed: boolean := false;
+    if (Node.Tag = Nodes.Kind.RangePattern) and (Kind <> '') then
+      Passed := CheckEnumRange(State, var UnitData, Scope, Node, Subject);
+    elsif Node.Tag = Nodes.Kind.RangePattern then
+      Passed := CheckScalarRange(State, var UnitData, Node, Subject);
+    elsif Node.Tag = Nodes.Kind.IgnorePattern then
+      const Message: string := if Kind = '' then
+        'Expected a compile-time constant of the case type'
+      else
+        Heads.WrongHead(Kind)
+      end if;
+      Passed := Heads.Report(var UnitData, Node.StartByte, Message);
+    else
+      Passed := CheckPattern(var State, var UnitData, Scope, Id, Subject, var Bound);
+    end if;
+
+    if Id = Arm.FirstChild then
+      Shared := Bound;
+    end if;
+
+    if not Passed then
+      return;
+    end if;
+
+    if not SameBindings(Shared, Bound) then
+      Model.TokenProblem(
+        Codes.PatternLabel,
+        var UnitData,
+        Node.StartByte,
+        Kind + ' alternatives must bind the same payload name and type'
+      );
+      return;
+    end if;
+
+    Id := Node.NextSibling;
+  end while;
+end procedure;
+
+// Check the nonbinding pattern at node Id against the type Subject. Scope is the enclosing frame.
+public procedure CheckTest(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Subject: int64
+);
+begin
+  var Bound: array of Binding := [];
+  discard CheckPattern(var State, var UnitData, Scope, Id, Subject, var Bound);
+end procedure;
+
+end unit;
+

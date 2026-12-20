@@ -1,0 +1,217 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#syntax)
+
+unit Compiler.Syntax.Parser;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.Hints as Hints;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Cursor as Cursor;
+uses Compiler.Syntax.Declarations as Decls;
+uses Compiler.Syntax.Links as Links;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+uses Compiler.Syntax.Statements as Statements;
+
+function ReadUses(var Input: Cursor.State): array of Nodes.UsesItem;
+begin
+  var Imports: array of Nodes.UsesItem := [];
+  while Cursor.Accept(var Input, 'uses') do
+    const Qualified: Cursor.QualifiedName := Cursor.Qualified(var Input, true);
+    const UnitSpan: Nodes.Span := Nodes.Span(
+      StartByte := Qualified.First.At,
+      EndByte := Cursor.Past(Input)
+    );
+    if not Cursor.Accept(var Input, 'as') then
+      const Issue: Diagnostics.Diagnostic := Cursor.Expected(Input, 'as', '');
+      Input.Problems := Input.Problems + [Hints.ImportAlias(Issue, Qualified.Spelling)];
+    end if;
+    const Alias: Tokens.Token := Cursor.Name(var Input, true);
+    Imports := Imports + [
+      Nodes.UsesItem(
+        UnitName := Qualified.Spelling, Alias := Alias.Word,
+        UnitSpan := UnitSpan,
+        AliasSpan := Nodes.Span(StartByte := Alias.At, EndByte := Alias.Past),
+        Range := Nodes.Span(StartByte := Qualified.First.At, EndByte := Cursor.Past(Input))
+      )
+    ];
+    Cursor.Expect(var Input, ';');
+  end while;
+
+  const At: int64 := Input.Document.Interpolation;
+  if At >= 0 then
+    for Item: Nodes.UsesItem in Imports do
+      if Item.UnitName = 'Std.Text.Format' then
+        return Imports;
+      end if;
+    end for;
+    const Range: Nodes.Span := Nodes.Span(StartByte := At, EndByte := At + 2);
+    return Imports + [
+      Nodes.UsesItem(
+        UnitName := 'Std.Text.Format',
+        UnitSpan := Range,
+        Alias := '#Format',
+        Implicit := true,
+        AliasSpan := Range,
+        Range := Range
+      )
+    ];
+  end if;
+
+  return Imports;
+end function;
+
+function ReadHeading(var Input: Cursor.State; WithUses: boolean): Pool.Header;
+begin
+  const Category: Nodes.FileKind := case Input.Word of
+    when 'unit': Nodes.FileKind.UnitFile;
+    when 'program': Nodes.FileKind.ProgramFile;
+    else Nodes.FileKind.InvalidFile;
+  end case;
+  if Category = Nodes.FileKind.InvalidFile then
+    Cursor.Problem(var Input, 'Expected unit or program.');
+    return Pool.Header(Problems := Input.Problems);
+  end if;
+
+  Cursor.Advance(var Input);
+  const First: int64 := Cursor.First(Input);
+  const Qualified: Cursor.QualifiedName := Cursor.Qualified(var Input, true);
+  const EndAt: int64 := Cursor.Past(Input);
+
+  Cursor.Expect(var Input, ';');
+  const Imports: array of Nodes.UsesItem := if WithUses then
+    ReadUses(var Input)
+  else
+    []
+  end if;
+  return Pool.Header(
+    Kind := Category,
+    Name := Qualified.Spelling,
+    Range := Nodes.Span(StartByte := First, EndByte := EndAt),
+    UsesItems := Imports,
+    IncludesUses := WithUses,
+    Past := Cursor.Past(Input),
+    Problems := Input.Problems
+  );
+end function;
+
+// Return the heading of Document. If WithUses is true, include the following uses clauses.
+public function ParseHeader(Document: Directives.Document; WithUses: boolean): Pool.Header;
+begin
+  using const Storage: Links.Storage := Links.Create();
+  var Input: Cursor.State := Cursor.Start(Document, 0, Storage.Header);
+  return ReadHeading(var Input, WithUses);
+end function;
+
+function BeforeLexicalFailure(
+  Problems: array of Diagnostics.Diagnostic
+): array of Diagnostics.Diagnostic;
+begin
+  for Issue: Diagnostics.Diagnostic in Problems do
+    if (Issue.Phase <> 'lex') or (Issue.Fix <> None) then
+      continue;
+    end if;
+    var Earlier: array of Diagnostics.Diagnostic := [];
+    for Prior: Diagnostics.Diagnostic in Problems do
+      if Prior.StartByte < Issue.StartByte then
+        Earlier := Earlier + [Prior];
+      end if;
+    end for;
+
+    return Earlier + [Issue];
+  end for;
+
+  return Problems;
+end function;
+
+function ReadFile(var Input: Cursor.State; Heading: Pool.Header): Pool.SyntaxFile;
+begin
+  if Input.Document.Interpolation >= 0 then
+    for Item: Nodes.UsesItem in Heading.UsesItems do
+      if Item.UnitName = 'Std.Text.Format' then
+        Input.FormatAlias := Item.Alias;
+      end if;
+    end for;
+  end if;
+
+  const Root: int64 := Links.Open(Input.Edges, Nodes.Kind.Block, 0);
+  var Main: int64 := -1;
+  if Heading.Kind <> Nodes.FileKind.InvalidFile then
+    while not Cursor.Ended(Input) and not (Input.Word in ['begin', 'end']) do
+      const Before: int64 := Cursor.First(Input);
+      const Decl: int64 := Decls.Read(var Input, Heading.Kind = Nodes.FileKind.UnitFile);
+      Links.Attach(Input.Edges, Root, Decl);
+      Cursor.Recover(var Input, Before);
+    end while;
+
+    if Heading.Kind = Nodes.FileKind.ProgramFile then
+      Main := Statements.Block(var Input, Decls.Body);
+      Links.Attach(Input.Edges, Root, Main);
+    end if;
+
+    if (Heading.Kind = Nodes.FileKind.ProgramFile) and Cursor.At(Input, '.') then
+      const Issue: Diagnostics.Diagnostic := Cursor.Expected(Input, ';', '');
+      const AtEnd: boolean := Tokens.Read(
+        Input.Document,
+        Cursor.NextPast(Input)
+      ).Tag = Tokens.Kind.Eof;
+      Input.Problems := Input.Problems + [Hints.ProgramCloser(Issue, AtEnd)];
+      Cursor.Advance(var Input);
+    else
+      if Heading.Kind = Nodes.FileKind.ProgramFile then
+        Cursor.Expect(var Input, ';');
+      end if;
+
+      Cursor.Expect(var Input, 'end');
+      Cursor.Expect(
+        var Input, if Heading.Kind = Nodes.FileKind.UnitFile then
+          'unit'
+        else
+          'program'
+        end if
+      );
+      Cursor.Expect(var Input, ';');
+      if not Cursor.Ended(Input) then
+        Cursor.Problem(var Input, 'Unexpected text after the file ending.');
+      end if;
+    end if;
+  end if;
+
+  Links.Close(Input.Edges, Root);
+  const Tree: Pool.Pool := Links.Freeze(
+    Input.Edges, Input.Document.Tokens, Input.Names, Input.Modifiers
+  );
+  return Pool.SyntaxFile(
+    Document := Input.Document, Heading := Heading, Tree := Tree,
+    Root := Root, ProgramBody := Main, ParseDiagnostics := BeforeLexicalFailure(Input.Problems)
+  );
+end function;
+
+// Parse the prepared Document and return its syntax and recoverable diagnostics.
+public function ParseFile(Document: Directives.Document): Pool.SyntaxFile;
+begin
+  using const Storage: Links.Storage := Links.Create();
+  var Input: Cursor.State := Cursor.Start(Document, 0, Storage.Header);
+  const Heading: Pool.Header := ReadHeading(var Input, true);
+  return ReadFile(var Input, Heading);
+end function;
+
+// Return the syntax and diagnostics of Document after resuming from the cached Heading.
+public function Resume(Document: Directives.Document; Heading: Pool.Header): Pool.SyntaxFile;
+begin
+  using const Storage: Links.Storage := Links.Create();
+  var Input: Cursor.State := Cursor.Start(Document, Heading.Past, Storage.Header);
+  Input.Problems := Heading.Problems;
+  var Full: Pool.Header := Heading;
+  if not Full.IncludesUses and (Full.Kind <> Nodes.FileKind.InvalidFile) then
+    Full.UsesItems := ReadUses(var Input);
+    Full.IncludesUses := true;
+    Full.Past := Cursor.Past(Input);
+    Full.Problems := Input.Problems;
+  end if;
+
+  return ReadFile(var Input, Full);
+end function;
+
+end unit;
+

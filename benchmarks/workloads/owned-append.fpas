@@ -1,0 +1,45 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchOwnedAppend;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+var Released: int64 := 0;
+var Sum: int64 := 0;
+
+type Handle = record
+  // Creation index used to check reverse release order.
+  public Index: int64;
+
+  release procedure Close(Self: Handle);
+  begin
+    Released := Released + 1;
+    Sum := Sum + Released * Self.Index;
+  end procedure;
+end record;
+
+function Acquire(Index: int64): Handle;
+begin
+  return Handle(Index := Index);
+end function;
+
+begin
+  const Count: int64 := if '--quick' in Process.Arguments() then
+    128
+  else
+    32768
+  end if;
+  begin
+    using const Owners: array of Handle := array.Generate(Count, Acquire);
+  end;
+
+  if (Released <> Count) or (Sum <> (Count - 1) * Count * (Count + 1) div 6) then
+    panic('Unexpected owner cleanup');
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

@@ -1,0 +1,286 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Run.Debugger;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as Files;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Process.Native as Clock;
+uses Std.Test.Native as Bytes;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Cli.Run.DebugEvents as EventsUi;
+uses Compiler.Cli.Run.DebugOptions as DebugOptions;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Output.Cache.Session as Sessions;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Target as Target;
+uses Compiler.Workspace.ProjectModel as Model;
+uses Compiler.Workspace.Store as Workspace;
+
+procedure ErrorEvent(Message: string; Code: uint8);
+begin
+  Progress.ClearActivity();
+  EventsUi.ReportError(Message, Code);
+  Process.SetExitCode(Code);
+end procedure;
+
+procedure WriteOutput(Stream: string; Data: array of uint8);
+begin
+  const Payload: string := case Utf8.Decode(Data) of
+    when Ok(const Text: string): ',"text":' + Json.Quote(Text);
+    when Error(_): ',"hex":' + Json.Quote(Fingerprints.Text(Data));
+  end case;
+  EventsUi.Publish('{"event":"output","stream":' + Json.Quote(Stream) + Payload + '}');
+end procedure;
+
+procedure ReadEvents(Path: string; var Published: int64; var Failed: boolean);
+begin
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Size <= cast Published as uint64:
+      return;
+    when Ok(_):
+      null;
+    when Error(_):
+      return;
+  end case;
+
+  case Fs.ReadBytes(Path) of
+    when Ok(const Data: array of uint8):
+      for Index: int64 := Published to Data.Length() - 1 do
+        if Data[Index] = 10 then
+          const Text: string := Utf8.Decode(
+            Bytes.SliceBytes(Data, Published, Index - Published)
+          ).Unwrap();
+          EventsUi.Publish(Text);
+          Failed := Failed or ('{"event":"error",' in Text);
+          Published := Index + 1;
+        end if;
+      end for;
+    when Error(_):
+      null;
+  end case;
+end procedure;
+
+procedure WriteExit(Status: Child.ExitStatus; Failed: boolean);
+begin
+  Progress.ClearActivity();
+  case Status of
+    when Child.ExitStatus.Exited(const Code: int64):
+      EventsUi.Publish('{"event":"exited","exitCode":' + Diagnostics.FormatDecimal(Code) + '}');
+      if Failed then
+        Process.SetExitCode(2);
+      elsif (Code >= 0) and (Code <= 255) then
+        Process.SetExitCode(cast Code as uint8);
+      else
+        Process.SetExitCode(1);
+      end if;
+    when Child.ExitStatus.Signaled(const Signal: uint64):
+      EventsUi.Publish(
+        '{"event":"exited","signal":' + Diagnostics.FormatDecimal(cast Signal as int64) + '}'
+      );
+      Process.SetExitCode(1);
+  end case;
+end procedure;
+
+procedure Collect(Running: Child.Handle; Events: string; TimeoutMs: uint64);
+begin
+  const Started: uint64 := Clock.Clock().Unwrap();
+  var Status: option of Child.ExitStatus := None;
+  var Closed: boolean := false;
+  var Published: int64 := 0;
+  var Failed: boolean := false;
+  var OutputBytes: uint64 := 0;
+  Progress.Activity('phase.started', 'Run', '', 0, 0);
+  while (Status = None) or not Closed do
+    Progress.Pulse();
+    if (TimeoutMs > 0) and (Clock.Clock().Unwrap() - Started >= TimeoutMs) then
+      discard Child.Stop(Running);
+      ErrorEvent('Debugger session exceeded --timeout-ms', 124);
+      return;
+    end if;
+    const Observed: result of (option of Child.Event, Child.IoError) := Child.WaitNext(Running, 25);
+    ReadEvents(Events, var Published, var Failed);
+    case Observed of
+      when Ok(Some(Child.Event.Stdout(const Data: array of uint8))):
+        OutputBytes := OutputBytes + cast Data.Length() as uint64;
+        WriteOutput('stdout', Data);
+      when Ok(Some(Child.Event.Stderr(const Data: array of uint8))):
+        OutputBytes := OutputBytes + cast Data.Length() as uint64;
+        WriteOutput('stderr', Data);
+      when Ok(Some(Child.Event.Exited(const Exit: Child.ExitStatus))):
+        Status := Some(Exit);
+      when Ok(Some(Child.Event.OutputClosed)):
+        Closed := true;
+      when Ok(None):
+        null;
+      when Error(_):
+        ErrorEvent('Cannot read debuggee events', 1);
+        return;
+    end case;
+
+    if OutputBytes > 1048576 then
+      discard Child.Stop(Running);
+      ErrorEvent('Debuggee output exceeded 1 MiB', 1);
+      return;
+    end if;
+  end while;
+
+  ReadEvents(Events, var Published, var Failed);
+  case Status of
+    when Some(const Exit: Child.ExitStatus):
+      WriteExit(Exit, Failed);
+    when None:
+      ErrorEvent('The debuggee ended without an exit status', 1);
+  end case;
+end procedure;
+
+function Script(Commands: array of string; CommandFile: string): option of string;
+begin
+  if CommandFile <> '' then
+    case Files.ReadText(CommandFile) of
+      when Ok(const Text: string):
+        return Some(Text);
+      when Error(_):
+        return None;
+    end case;
+  end if;
+
+  if Commands.Length() = 0 then
+    return Some('stack'#10'locals'#10'continue'#10);
+  end if;
+  var Text: Builder.Buffer := Builder.Empty();
+  for Command: string in Commands do
+    if (#10 in Command) or (#13 in Command) then
+      return None;
+    end if;
+
+    Builder.Append(var Text, Command + #10);
+  end for;
+
+  return Some(Builder.Finish(Text));
+end function;
+
+function Launch(
+  ProgramPath: string;
+  Arguments: array of string;
+  Commands: string;
+  Events: string;
+  Work: string;
+  TimeoutMs: uint64
+): result of (boolean, Fs.IoError);
+begin
+  using const Running: Clock.Handle := try Child.StartWithOptions(
+    ProgramPath, Arguments, Child.StartOptions(
+      WorkingDirectory := Work, InheritStdin := true,
+      Environment := ['FPAS_DEBUG_COMMANDS': Commands, 'FPAS_DEBUG_EVENTS': Events]
+    )
+  );
+  Collect(Running, Events, TimeoutMs);
+  return Ok(true);
+end function;
+
+// Debug a prepared image from Work. Input identifies it in progress reports.
+// Settings select the command source. TimeoutMs bounds execution after launch.
+public procedure RunImage(
+  ProgramPath: string;
+  Arguments: array of string;
+  Input: string;
+  Work: string;
+  Settings: DebugOptions.Session;
+  TimeoutMs: uint64
+);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  using const Scratch: Native.Temporary := Temp.CreateDirectory('.', '.fpas-debug-').Unwrap();
+  const Directory: string := Temp.Path(Scratch).Unwrap();
+  const Events: string := Paths.Join(Directory, 'events.jsonl', Style);
+  var Control: string := '-';
+  if Settings.CommandFile <> '-' then
+    case Script(Settings.Commands, Settings.CommandFile) of
+      when Some(const Text: string):
+        const Data: array of uint8 := Text.ToUtf8Bytes();
+        if (Data.Length() > 65536) or (cast 0 as uint8 in Data) then
+          ErrorEvent('Commands must fit in 64 KiB of UTF-8 without NUL bytes', 2);
+          return;
+        end if;
+
+        Control := Paths.Join(Directory, 'commands.txt', Style);
+        discard Files.CreateBytes(Control, Data).Unwrap();
+      when None:
+        ErrorEvent('Cannot read the command file or an inline command contains a newline', 2);
+        return;
+    end case;
+  end if;
+
+  Progress.FileEvent('debug.launching', 'Launch', Input);
+  EventsUi.Publish('{"event":"session","version":1}');
+  case Launch(ProgramPath, Arguments, Control, Events, Work, TimeoutMs) of
+    when Ok(_):
+      null;
+    when Error(_):
+      ErrorEvent('Cannot start the debuggee', 1);
+  end case;
+end procedure;
+
+// Compile and debug a source file or program project. Words contains the input path and guest
+// arguments. Exe locates the toolchain. Settings select the debugger input.
+// TimeoutMs bounds execution after launch.
+public procedure Execute(
+  Words: array of string;
+  Exe: string;
+  Settings: DebugOptions.Session;
+  TimeoutMs: uint64
+);
+begin
+  const Input: string := Words[0];
+  const Style: Paths.Style := Paths.NativeStyle();
+  var Project: option of Workspace.Snapshot := None;
+  var Seed: Inputs.Snapshot := Inputs.Snapshot();
+  if EventsUi.Structured() then
+    Diagnostics.OnError := CliDiagnostics.ReportFailure;
+  end if;
+
+  case Paths.Extension(Input, Style) of
+    when '.fpas':
+      null;
+    when '.fpasproj':
+      Inputs.BeginBuildCapture();
+      const Graph: Workspace.Snapshot := Analysis.Open(Input, [:]);
+      Seed := Inputs.EndCapture();
+      const Root: Model.ProjectSpec := Graph.Projects[0];
+      if Root.Kind <> Model.ProjectKind.ProgramProject then
+        ErrorEvent('Expected a .fpasproj with kind "program"', 2);
+        return;
+      end if;
+
+      Project := Some(Graph);
+    else
+      ErrorEvent('Expected a .fpas source file or a program project. See fpas debug --help.', 2);
+      return;
+  end case;
+
+  using const Scratch: Native.Temporary := Temp.CreateDirectory('.', '.fpas-debug-').Unwrap();
+  const Directory: string := Temp.Path(Scratch).Unwrap();
+  var Arguments: array of string := [];
+  for Index: int64 := 1 to Words.Length() - 1 do
+    Arguments := Arguments + [Words[Index]];
+  end for;
+  const ProgramPath: string := Paths.Join(Directory, Target.ExecutableName('program'), Style);
+  Progress.Activity('target.emitting', 'Code', ProgramPath, 0, 0);
+  discard Sessions.Prepare(Input, Exe, Project, Seed, ProgramPath, Sessions.Mode.Debug);
+  RunImage(ProgramPath, Arguments, Input, '', Settings, TimeoutMs);
+end procedure;
+
+end unit;
+

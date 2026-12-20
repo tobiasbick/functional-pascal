@@ -1,0 +1,110 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+
+unit Native.Runtime.Abi.Services;
+
+uses Native.Runtime.Abi.Process as Process;
+uses Native.Runtime.Abi.Raw as Raw;
+uses Native.Runtime.Abi.Tasks as Tasks;
+uses Native.Runtime.Abi.Values as Values;
+uses Native.Runtime.Heap.Policy as Policy;
+uses Native.Runtime.Interning as Interning;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.State as State;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function fpn_service_none(): uint64;
+begin
+  const Spans: Mem.Address := Mem.LoadAddress(State.Process(), Layout.ProcessInterned);
+  if Spans = Mem.NullAddress then
+    return Mem.AddressBits(
+      Objects.Allocate(Layout.KindVariant, cast 0 as uint64, cast 0 as uint64)
+    );
+  end if;
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreAddress(Words, cast 0 as uint64, Spans);
+  Mem.StoreU64(Words, cast 8 as uint64, Layout.KindVariant);
+  Mem.StoreU64(Words, cast 16 as uint64, cast 0 as uint64);
+  return Interning.Run(State.Heap(), cast 3 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_service_allocate(First: uint64; Second: uint64; Third: uint64): uint64;
+begin
+  return Policy.New(First and cast 4294967295 as uint64, Second, Third);
+end function;
+
+@Rt.Routine
+function fpn_service_string(First: uint64; Second: uint64): uint64;
+begin
+  return Values.fpn_string(Mem.AddressFromBits(First), Second);
+end function;
+
+@Rt.Routine
+function fpn_service_poll(): uint64;
+begin
+  Tasks.fpn_poll();
+  return cast 0 as uint64;
+end function;
+
+@Rt.Routine
+function fpn_service_cancelled(): uint64;
+begin
+  return if Tasks.Cancelled() then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+@Rt.Routine
+function fpn_service_failure(First: uint64; Second: uint64): uint64;
+begin
+  Process.fpn_fail_prefix(Mem.AddressFromBits(First), Mem.AddressFromBits(Second));
+  return cast 0 as uint64;
+end function;
+
+// Call shared runtime operations through the image without creating unit import cycles.
+@Rt.Routine
+function fpn_runtime_service(
+  Operation: uint64;
+  First: uint64;
+  Second: uint64;
+  Third: uint64
+): uint64;
+begin
+  case Operation of
+    when 1:
+      return fpn_service_allocate(First, Second, Third);
+    when 4:
+      return fpn_service_string(First, Second);
+    when 14:
+      return fpn_service_poll();
+    when 19:
+      return fpn_service_cancelled();
+    when 26:
+      return fpn_service_none();
+    when 29:
+      return fpn_service_failure(First, Second);
+    when 30:
+      return Mem.AddressBits(Raw.fpn_c_allocate(First, Second));
+    when 31:
+      Raw.fpn_c_free(Mem.AddressFromBits(First));
+    else
+      Process.fpn_fail_prefix(Mem.NullAddress, Mem.Text('Invalid managed runtime operation'));
+  end case;
+
+  return cast 0 as uint64;
+end function;
+
+// Resolve a managed address on behalf of the bootstrap backend.
+@Rt.Routine
+function fpn_get_object(Value: uint64): Mem.Address;
+begin
+  return Objects.Get(State.Heap(), Value);
+end function;
+
+end unit;
+

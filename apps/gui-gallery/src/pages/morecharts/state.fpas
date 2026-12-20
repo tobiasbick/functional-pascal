@@ -1,0 +1,284 @@
+// [Documentation](../../../README.md#more-charts)
+
+unit Pages.MoreCharts.State;
+
+uses Std.Math as Math;
+uses Std.Math.Random as Random;
+uses Std.Time.Calendar as Cal;
+uses Std.Ui.Gui.Charts as V;
+uses Std.Ui.Gui.Inputs as I;
+
+uses Shared.Dates as Dates;
+
+// Bundle sizes in KB.
+public const Modules: array of V.Mark := [
+  V.Mark(Label := 'Layout', Value := 55.0),
+  V.Mark(Label := 'Text', Value := 42.0),
+  V.Mark(Label := 'Draw', Value := 35.0),
+  V.Mark(Label := 'Controls', Value := 31.0),
+  V.Mark(Label := 'Charts', Value := 23.0),
+  V.Mark(Label := 'Overlays', Value := 19.0),
+  V.Mark(Label := 'Platform', Value := 16.0),
+  V.Mark(Label := 'Theme', Value := 9.0),
+  V.Mark(Label := 'Icons', Value := 7.0),
+  V.Mark(Label := 'Grid', Value := 6.0)
+];
+
+// Conversion counts.
+public const Stages: array of V.Mark := [
+  V.Mark(Label := 'Visited', Value := 12840.0),
+  V.Mark(Label := 'Signed up', Value := 4210.0),
+  V.Mark(Label := 'Activated', Value := 2380.0),
+  V.Mark(Label := 'Subscribed', Value := 860.0)
+];
+
+// Frame durations in milliseconds.
+public const Times: array of V.Mark := [
+  V.Mark(Label := 'Layout', Value := 38.0),
+  V.Mark(Label := 'Text', Value := 24.0),
+  V.Mark(Label := 'Paint', Value := 21.0),
+  V.Mark(Label := 'Input', Value := 9.0),
+  V.Mark(Label := 'Other', Value := 8.0)
+];
+
+// Install counts.
+public const Platforms: array of V.Mark := [
+  V.Mark(Label := 'Windows', Value := 46.0),
+  V.Mark(Label := 'macOS', Value := 31.0),
+  V.Mark(Label := 'Linux', Value := 23.0)
+];
+
+// Initial traffic by path.
+public const Pages: array of V.Mark := [
+  V.Mark(Label := '/docs', Value := 4820.0),
+  V.Mark(Label := '/', Value := 3920.0),
+  V.Mark(Label := '/gallery', Value := 2410.0),
+  V.Mark(Label := '/blog/fast-ui-in-c', Value := 1830.0),
+  V.Mark(Label := '/download', Value := 1210.0),
+  V.Mark(Label := '/pricing', Value := 640.0)
+];
+
+// Daily goal fractions.
+public const Goals: array of V.Mark := [
+  V.Mark(Label := 'Move', Value := 0.82),
+  V.Mark(Label := 'Exercise', Value := 1.24),
+  V.Mark(Label := 'Stand', Value := 0.58)
+];
+
+// Weekday labels in matrix order.
+public const Week: array of string := ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+// Mark every third hour.
+public const Hours: array of string := [
+  '0h',
+  '',
+  '',
+  '3h',
+  '',
+  '',
+  '6h',
+  '',
+  '',
+  '9h',
+  '',
+  '',
+  '12h',
+  '',
+  '',
+  '15h',
+  '',
+  '',
+  '18h',
+  '',
+  '',
+  '21h',
+  '',
+  ''
+];
+
+// Release comparison categories.
+public const Axes: array of string := ['Speed', 'Size', 'Polish', 'Docs', 'Platforms', 'Tests'];
+
+// Release scores out of 100.
+public const Scores: array of V.Series := [
+  V.Series(Name := '1.0', Values := [82.0, 64.0, 90.0, 58.0, 75.0, 88.0]),
+  V.Series(Name := '1.1', Values := [70.0, 85.0, 72.0, 80.0, 60.0, 79.0])
+];
+
+// Acquisition and outcome labels.
+public const Nodes: array of string := [
+  'Search',
+  'Social',
+  'Referral',
+  'Sign up',
+  'Bounced',
+  'Trial',
+  'Paid',
+  'Churned'
+];
+
+// Counts by source and target.
+public const Links: array of V.Link := [
+  V.Link(Source := 0, Target := 3, Value := 420.0),
+  V.Link(Source := 1, Target := 3, Value := 260.0),
+  V.Link(Source := 2, Target := 3, Value := 180.0),
+  V.Link(Source := 0, Target := 4, Value := 300.0),
+  V.Link(Source := 1, Target := 4, Value := 220.0),
+  V.Link(Source := 3, Target := 5, Value := 860.0),
+  V.Link(Source := 5, Target := 6, Value := 580.0),
+  V.Link(Source := 5, Target := 7, Value := 280.0)
+];
+
+// Retain generated data and shuffled values across frames.
+public type Data = record
+  // Local day supplied by the host for the activity heat map.
+  public Today: Cal.Date := Cal.Date(DayIndex := 0);
+  // Hourly request counts by weekday.
+  public Traffic: array of float32 := [];
+  // Start of the activity year.
+  public First: I.Date := I.Date();
+  // Contribution counts.
+  public Days: array of float32 := [];
+  // Bubble groups.
+  public Clouds: array of V.Cloud := [];
+  // Price and volume history.
+  public Prices: array of V.Candle := [];
+  // Current page counts.
+  // Deterministic shuffle sequence for this gallery session.
+  public Generator: Random.Generator := Random.Seed(1);
+  public Ranking: array of V.Mark := Pages;
+end record;
+
+// Return new page counts in the CUI range of 500 to 5499.
+public function Shuffle(var Generator: Random.Generator): array of V.Mark;
+begin
+  var Items: array of V.Mark := Pages;
+  for J: int64 := 0 to Items.Length() - 1 do
+    Items[J].Value := cast (500 + Random.Below(var Generator, 5000)) as float32;
+  end for;
+
+  return Items;
+end function;
+
+function Peak(X: float64): float64;
+begin
+  return Math.Exp(-X * X);
+end function;
+
+procedure Heat(var D: Data);
+begin
+  D.Traffic := array.CreateFilled(168, 0.0);
+  for J: int64 := 0 to 6 do
+    const Work: float64 := if J < 5 then
+      1.0
+    else
+      0.45
+    end if;
+    for H: int64 := 0 to 23 do
+      const Hour: float64 := cast H as float64;
+      const Day: float64 := Peak(
+        (Hour - 13.5) / 4.2
+      ) * 90.0 * Work + Peak((Hour - 20.5) / 2.0) * 35.0;
+      D.Traffic[J * 24 + H] := (cast Day as float32) + (cast ((J * 31 + H * 17) mod 11) as float32);
+    end for;
+  end for;
+
+  const Start: Cal.Date := Cal.AddDays(D.Today, -363).Unwrap();
+  D.First := Dates.AsDate(Start);
+  D.Days := array.CreateFilled(364, 0.0);
+  var Seed: uint64 := 7;
+  for K: int64 := 0 to 363 do
+    Seed := (Seed * 1103515245 + 12345) and $FFFFFFFF;
+    const Wd: int64 := (K + (Cal.DayNumber(Start) mod 7 + 10) mod 7) mod 7;
+    const Scale: float32 := if Wd >= 5 then
+      0.6
+    else
+      3.2
+    end if;
+    const Wave: float32 := cast Math.Sin((cast K as float64) / 40.0) as float32;
+    const Base: float32 := Scale * (0.6 + 0.4 * Wave * Wave);
+    const R: float32 := (cast ((Seed shr 16) mod 1000) as float32) / 1000.0;
+    if R >= 0.18 then
+      D.Days[K] := cast Math.Floor(cast (Base * R * 4.0) as float64) as float32;
+    end if;
+  end for;
+end procedure;
+
+function Groups(): array of V.Cloud;
+begin
+  var A: V.Cloud := V.Cloud(Name := 'Software', Points := []);
+  var B: V.Cloud := V.Cloud(Name := 'OpenGL', Points := []);
+  for K: int64 := 0 to 39 do
+    const N: float32 := 200.0 + (cast K as float32) * 95.0;
+    A.Points := A.Points + [
+      V.Point(X := N, Y := 0.08 + N * 0.00006 + (cast ((K * 37) mod 13) as float32) * 0.004)
+    ];
+    B.Points := B.Points + [
+      V.Point(
+        X := N * 0.9 + 150.0,
+        Y := 0.15 + N * 0.00011 + (cast ((K * 53) mod 17) as float32) * 0.006
+      )
+    ];
+    A.Sizes := A.Sizes + [cast (10 + (K * 7) mod 40) as float32];
+    B.Sizes := B.Sizes + [cast (20 + (K * 11) mod 50) as float32];
+  end for;
+
+  return [A, B];
+end function;
+
+function History(): array of V.Candle;
+begin
+  var Price: float32 := 64.0;
+  var Items: array of V.Candle := array.CreateFilled(
+    2000,
+    V.Candle(Open := 0.0, High := 0.0, Low := 0.0, Close := 0.0)
+  );
+  for K: int64 := 0 to 1999 do
+    const X: float32 := cast K as float32;
+    const A: float32 := cast Math.Sin(cast (X * 0.37) as float64) as float32;
+    const B: float32 := cast Math.Cos(cast (X * 0.043) as float64) as float32;
+    const Close: float32 := Price * (1.0 + A * 0.012 + B * 0.008);
+    const High: float32 := if Price > Close then
+      Price
+    else
+      Close
+    end if;
+    const Low: float32 := if Price < Close then
+      Price
+    else
+      Close
+    end if;
+    Items[K] := V.Candle(
+      Open := Price,
+      High := High * 1.006,
+      Low := Low * 0.994,
+      Close := Close,
+      Volume := 2000.0 + (cast ((K * 7919) mod 900) as float32) * 10.0
+    );
+    Price := Close;
+  end for;
+
+  return Items;
+end function;
+
+// Initialize Current on the first visit and retain later edits.
+public function Ready(Current: Data): Data;
+begin
+  if Current.Prices.Length() > 0 then
+    return Current;
+  end if;
+  var Next: Data := Current;
+  Heat(var Next);
+  Next.Clouds := Groups();
+  Next.Prices := History();
+  return Next;
+end function;
+
+// Request a new sample ranking.
+public type Message = enum
+  // Randomize the bar order.
+  Shuffle;
+end enum;
+
+end unit;
+

@@ -1,0 +1,12 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap.md)
+
+program DuplicateImport;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs as Other;
+
+begin
+end;
+
+end program;
+

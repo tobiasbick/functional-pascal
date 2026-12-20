@@ -1,0 +1,117 @@
+// [Documentation](../../../../docs/pascal/std/net/websocket.md)
+
+unit Std.Net.WebSocket;
+
+uses Std.Execution.Mailboxes as Box;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Net.Http.Model as Http;
+uses Std.Net.WebSocket.Connection as Connection;
+uses Std.Net.WebSocket.Duplex as Duplex;
+uses Std.Net.WebSocket.Frames as Frames;
+uses Std.Net.WebSocket.Model as Model;
+
+// Handshake settings, queue capacity, size and time limits.
+public type Options = Model.Options;
+
+// Text, binary, ping, pong or close.
+public type Message = Model.Message;
+
+// Failure category without application data.
+public type Failure = Model.Failure;
+
+// A scoped connection with one reader and a serialized outbound queue.
+public type Client = record
+  // Selected subprotocol, or the empty string.
+  public Protocol: string;
+  Pipes: Duplex.Channels;
+  Limits: Options;
+  Worker: Tasks.Handle of (Message, Failure);
+end record;
+
+// Connect to Url in Scope with Config. Reserve one available task for the client.
+public function Open(Scope: Tasks.Scope; Url: string; Config: Options): result of (Client, Failure);
+begin
+  if (Config.FrameBytes < 2) or (Config.FrameBytes > 2147483647)
+    or (Config.MessageBytes < 1) or (Config.MessageBytes > 2147483647)
+    or (Config.Capacity < 1) or (Config.Capacity > 65536) or (Config.OpenTimeoutMs = 0)
+    or (Config.CloseTimeoutMs = 0) or (Config.WriteTimeoutMs = 0)
+  then
+    return Error(Failure.Invalid);
+  end if;
+  const Pipes: Duplex.Channels := Duplex.Channels(
+    Ready := Box.Open(1), Wake := Box.Open(1),
+    Incoming := Box.Open(Config.Capacity), Outgoing := Box.Open(Config.Capacity)
+  );
+  const Worker: Tasks.Handle of (Message, Failure) := Tasks.Start(
+    Scope, function(): result of (Message, Failure) begin
+      return Connection.Run(Url, Config, Pipes);
+    end function
+  );
+  case Box.Receive(Pipes.Ready, Config.OpenTimeoutMs) of
+    when Box.Delivery.Received(const Selected: string):
+      return Ok(Client(Protocol := Selected, Pipes := Pipes, Limits := Config, Worker := Worker));
+    when Box.Delivery.TimedOut:
+      Tasks.Cancel(Worker);
+      return Error(
+        Failure.Transport(Http.HttpError.Timeout(Http.Stage.Headers, Http.Budget.Total))
+      );
+    when Box.Delivery.Closed:
+      case Tasks.Join(Worker) of
+        when Some(Error(const Cause: Failure)):
+          return Error(Cause);
+        when Some(Ok(_)), None:
+          return Error(Failure.Closed);
+      end case;
+  end case;
+end function;
+
+// Queue Item for Client without blocking. Full leaves ownership with the caller.
+// A close message ends admission and starts the close exchange after prior messages.
+public function Send(Link: Client; Item: Message): result of (boolean, Failure);
+begin
+  const Packet: Frames.Packet := try Frames.Prepare(Item, Link.Limits);
+  case Box.Offer(Link.Pipes.Outgoing, Packet) of
+    when Box.Admission.Full:
+      return Error(Failure.Full);
+    when Box.Admission.Closed:
+      return Error(Failure.Closed);
+    when Box.Admission.Accepted:
+      discard Box.Offer(Link.Pipes.Wake, true);
+      if Packet.Op = 8 then
+        Box.Close(Link.Pipes.Outgoing);
+      end if;
+
+      return Ok(true);
+  end case;
+end function;
+
+// Wait up to TimeoutMs for a message from Link. None means the wait expired.
+// After queued messages, return the peer close or the terminal failure.
+public function Receive(Link: Client; TimeoutMs: uint64): result of (option of Message, Failure);
+begin
+  case Box.Receive(Link.Pipes.Incoming, TimeoutMs) of
+    when Box.Delivery.Received(const Item: Message):
+      return Ok(Some(Item));
+    when Box.Delivery.TimedOut:
+      return Ok(None);
+    when Box.Delivery.Closed:
+      case Tasks.Join(Link.Worker) of
+        when Some(Ok(const Last: Message)):
+          return Ok(Some(Last));
+        when Some(Error(const Cause: Failure)):
+          return Error(Cause);
+        when None:
+          return Error(Failure.Closed);
+      end case;
+  end case;
+end function;
+
+// Interrupt pending I/O on Link and wait until the owner releases the connection.
+public procedure Cancel(Link: Client);
+begin
+  Tasks.Cancel(Link.Worker);
+  discard Tasks.Join(Link.Worker);
+end procedure;
+
+end unit;
+

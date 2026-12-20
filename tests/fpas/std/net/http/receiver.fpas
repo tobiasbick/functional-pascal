@@ -1,0 +1,336 @@
+// [Documentation](../../../../../docs/pascal/std/net/http/server.md)
+
+unit Tests.Fpas.Std.Net.Http.Receiver;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Crypto.Hmac as Hmac;
+uses Std.Encoding.Base64 as Base64;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Tasks as Tasks;
+#if target.os = 'linux'
+uses Std.Io.Fs.Directory as Dir;
+#endif
+uses Std.Net.Http as Http;
+uses Std.Net.Http.Server as Server;
+uses Std.Net.Sockets as Net;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+type Fixture = record
+  public Ports: Boxes.Mailbox of uint16 := Boxes.Open(1);
+  public Stop: Boxes.Mailbox of boolean := Boxes.Open(1);
+  public Seen: Boxes.Mailbox of array of string := Boxes.Open(1);
+  public Delivered: Boxes.Mailbox of string := Boxes.Open(8);
+  public Reading: Boxes.Mailbox of boolean := Boxes.Open(1);
+  public Now: int64 := 1000;
+end record;
+
+function Sign(Id: string; Stamp: string): Hmac.State;
+begin
+  var State: Hmac.State := Hmac.Start('fixture'.ToUtf8Bytes()).Unwrap();
+  discard Hmac.Update(var State, (Id + '.' + Stamp + '.').ToUtf8Bytes()).Unwrap();
+  return State;
+end function;
+
+function Verify(
+  Context: Fixture;
+  var Message: Server.Request
+): result of (Server.Response, Http.HttpError);
+begin
+  const Deny: Server.Response := Server.Response(Status := 401);
+  const Ids: array of string := Server.Values(Message, 'id');
+  const Times: array of string := Server.Values(Message, 'time');
+  const Tags: array of string := Server.Values(Message, 'signature');
+  if (Ids.Length() <> 1) or (Times.Length() <> 1) or (Tags.Length() <> 1) then
+    return Ok(Deny);
+  end if;
+
+  if Times[0] <> Format.Int64(Context.Now, Format.Radix.Decimal) then
+    return Ok(Deny);
+  end if;
+  var State: Hmac.State := Sign(Ids[0], Times[0]);
+  var Bytes: array of uint8 := [];
+  while true do
+    const Part: array of uint8 := try Server.Read(var Message);
+    if Part.Length() = 0 then
+      break;
+    end if;
+
+    discard Hmac.Update(var State, Part).Unwrap();
+    Bytes := Bytes + Part;
+  end while;
+  const Tag: result of (array of uint8, Base64.CodecError) := Base64.Decode(
+    Tags[0].ToUtf8Bytes(), Base64.Alphabet.Standard, Base64.Padding.Required
+  );
+  if not Tag.IsOk() or not Hmac.Verify(State, Tag.Unwrap()).Unwrap() then
+    return Ok(Deny);
+  end if;
+
+  case Boxes.Receive(Context.Seen, 1000) of
+    when Boxes.Delivery.Received(const Cache: array of string):
+      if (Cache.Length() >= 4) or (Ids[0] in Cache) then
+        discard Boxes.Send(Context.Seen, Cache);
+        return Ok(Deny);
+      end if;
+
+      discard Boxes.Send(Context.Seen, Cache + [Ids[0]]);
+    when Boxes.Delivery.Closed, Boxes.Delivery.TimedOut:
+      return Ok(Deny);
+  end case;
+
+  if Json.Parse(Bytes) is Error(_) then
+    return Ok(Server.Response(Status := 400));
+  end if;
+
+  discard Boxes.Send(Context.Delivered, Ids[0]);
+  return Ok(Server.Response(Status := 204));
+end function;
+
+function Handle(
+  Context: Fixture;
+  var Message: Server.Request
+): result of (Server.Response, Http.HttpError);
+begin
+  if Message.Path = '/hook' then
+    return Verify(Context, var Message);
+  elsif Message.Path = '/fail' then
+    return Error(Http.HttpError.Transport);
+  elsif Message.Path = '/skip' then
+    return Ok(Server.Response(Status := 403));
+  elsif Message.Path = '/bad' then
+    return Ok(Server.Response(Headers := [Http.Header(Name := 'X', Value := #13#10)]));
+  elsif Message.Path = '/wait' then
+    discard Boxes.Send(Context.Reading, true);
+  end if;
+  var Body: array of uint8 := [];
+  while true do
+    const Part: array of uint8 := try Server.Read(var Message);
+    if Part.Length() = 0 then
+      break;
+    end if;
+
+    Body := Body + Part;
+  end while;
+
+  discard Boxes.Send(Context.Delivered, Message.Path);
+  return Ok(
+    Server.Response(
+      Headers := [
+        Http.Header(
+          Name := 'X-Values',
+          Value := Strings.Join(Server.Values(Message, 'x'), ',')
+        )
+      ], Body := Body
+    )
+  );
+end function;
+
+function Listen(Context: Fixture; Policy: Server.Options): result of (boolean, Net.SocketError);
+begin
+  using const Listener: Net.TcpListener := try Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  discard Boxes.Send(Context.Ports, try Net.LocalPort(Listener));
+  return Server.Serve(
+    Listener, Context.Stop,
+    function(var Message: Server.Request): result of (Server.Response, Http.HttpError) begin
+      return Handle(Context, var Message);
+    end function, Policy
+  );
+end function;
+
+function Send(At: Net.Endpoint; Text: string; Split: int64): string;
+begin
+  using const Link: Net.TcpStream := Net.ConnectTcp(At, 2000).Unwrap();
+  const Data: array of uint8 := Text.ToUtf8Bytes();
+  if Split > 0 then
+    discard Net.Write(Link, Arrays.Slice(Data, 0, Split), 2000).Unwrap();
+  end if;
+
+  discard Net.Write(Link, Arrays.Slice(Data, Split, Data.Length() - Split), 2000).Unwrap();
+  discard Net.ShutdownWrite(Link).Unwrap();
+  var Bytes: array of uint8 := [];
+  while true do
+    case Net.Read(Link, 1024, 2000) of
+      when Ok(const Part: array of uint8):
+        if Part.Length() = 0 then
+          break;
+        end if;
+
+        Bytes := Bytes + Part;
+      when Error(const Failure: Net.SocketError):
+        Assert.IsFalse(Failure = Net.SocketError.Timeout);
+        break;
+    end case;
+  end while;
+
+  return Utf8.Decode(Bytes).Unwrap();
+end function;
+
+function Post(Path: string): string;
+begin
+  return 'POST /' + Path + ' HTTP/1.1'#13#10'Host: localhost'#13#10;
+end function;
+
+function Signed(Id: string; Stamp: string; Original: string; Actual: string): string;
+begin
+  const Tag: array of uint8 := Hmac.Sha256(
+    'fixture'.ToUtf8Bytes(),
+    (Id + '.' + Stamp + '.' + Original).ToUtf8Bytes()
+  ).Unwrap();
+  const Signature: string := Utf8.Decode(
+    Base64.Encode(Tag, Base64.Alphabet.Standard, Base64.Padding.Required).Unwrap()
+  ).Unwrap();
+  return Post(
+    'hook'
+  ) + 'Id: ' + Id + #13#10'Time: ' + Stamp + #13#10'Signature: ' + Signature +
+    #13#10'Content-Length: ' +
+    Format.Int64(Actual.ToUtf8Bytes().Length(), Format.Radix.Decimal) + #13#10#13#10 + Actual;
+end function;
+
+procedure SignedRequests(At: Net.Endpoint; Context: Fixture);
+begin
+  const Body: string := '{"a":1}';
+  const Valid: string := Signed('a', '1000', Body, Body);
+  Assert.IsTrue(
+    Strings.StartsWith(Send(At, Signed('a', '1000', Body, '{"a": 1}'), 0), 'HTTP/1.1 401 ')
+  );
+  Assert.IsTrue(
+    Strings.StartsWith(Send(At, Signed('a', '1000', Body, '{"a":2}'), 0), 'HTTP/1.1 401 ')
+  );
+  Assert.IsTrue(Strings.StartsWith(Send(At, Post('hook') + #13#10, 0), 'HTTP/1.1 401 '));
+  Assert.IsTrue(Strings.StartsWith(Send(At, Signed('a', '900', Body, Body), 0), 'HTTP/1.1 401 '));
+  Assert.IsTrue(Boxes.Receive(Context.Delivered, 0) is Boxes.Delivery.TimedOut);
+  Assert.IsTrue(Strings.StartsWith(Send(At, Valid, Valid.Length() - 3), 'HTTP/1.1 204 '));
+  Assert.IsTrue(Boxes.Receive(Context.Delivered, 0) is Boxes.Delivery.Received('a'));
+  Assert.IsTrue(Strings.StartsWith(Send(At, Valid, 0), 'HTTP/1.1 401 '));
+end procedure;
+
+procedure Frames(At: Net.Endpoint; Context: Fixture);
+begin
+  const Start: string := Post('echo') + 'X: a'#13#10'x: b'#13#10;
+  const Chunks: string := Start + 'Transfer-Encoding: chunked'#13#10#13#10;
+  const Packet: string := Chunks +
+    '2;x=y'#13#10'a'#0#13#10'1'#13#10'b'#13#10'0'#13#10'X-End: yes'#13#10#13#10;
+  for I: int64 := 0 to Packet.Length() - 1 do
+    const Response: string := Send(At, Packet, I);
+    Assert.IsTrue(Strings.EndsWith(Response, 'X-Values: a,b'#13#10#13#10'a'#0'b'));
+    Assert.IsTrue(Boxes.Receive(Context.Delivered, 0) is Boxes.Delivery.Received('/echo'));
+  end for;
+  const Length: string := 'Content-Length: 3'#13#10;
+  const Bad: array of string := [
+    Start + Length + Length + #13#10'abc',
+    Start + Length + 'Transfer-Encoding: chunked'#13#10#13#10,
+    Start + 'Content-Length: 18446744073709551616'#13#10#13#10,
+    Start + Length + #13#10'ab',
+    Start + 'Host: other'#13#10#13#10,
+    'GET / HTTP/1.1'#13#10#13#10,
+    'POST / HTTP/1.0'#13#10'Host: x'#13#10#13#10,
+    Start + 'Bad Field: x'#13#10#13#10,
+    Chunks + 'z'#13#10,
+    Chunks + '1'#13#10'aX'#10,
+    Chunks + '0'#13#10'bad'#13#10#13#10,
+    Chunks + '0'#13#10 + Length + #13#10,
+    Chunks + '10000000000000000'#13#10,
+    Chunks + '4'#13#10'abcd'#13#10,
+    Start + 'Content-Length: 4'#13#10#13#10'abcd',
+    Post('bad') + #13#10
+  ];
+  for Item: string in Bad do
+    Assert.Equal('', Send(At, Item, 0));
+  end for;
+
+  Assert.IsTrue(Boxes.Receive(Context.Delivered, 0) is Boxes.Delivery.TimedOut);
+  Assert.IsTrue(Strings.StartsWith(Send(At, Post('skip') + Length + #13#10, 0), 'HTTP/1.1 403 '));
+  Assert.IsTrue(Strings.StartsWith(Send(At, Post('fail') + #13#10, 0), 'HTTP/1.1 500 '));
+end procedure;
+
+// Run one local request scenario in Scope, selected by Mode.
+public function Exercise(Scope: Tasks.Scope; Mode: string): result of (boolean, Net.SocketError);
+begin
+  const Context: Fixture := Fixture();
+  discard Boxes.Send(Context.Seen, []);
+  var Config: Server.Options := Server.Options(Workers := 2, IdleMs := 2000, DrainMs := 100);
+  if Mode = 'frames' then
+    Config.MaxBodyBytes := 3;
+  elsif Mode = 'slow' then
+    Config.IdleMs := 100;
+  elsif Mode = 'limits' then
+    Config.MaxHeaderBytes := cast (Post('ok').Length() + 2) as uint64;
+  end if;
+  const Policy: Server.Options := Config;
+  const Worker: Tasks.Handle of (boolean, Net.SocketError) := Tasks.Start(
+    Scope,
+    function(): result of (boolean, Net.SocketError) begin
+      return Listen(Context, Policy);
+    end function
+  );
+  const Port: uint16 := case Boxes.Receive(Context.Ports, 2000) of
+    when Boxes.Delivery.Received(const Number: uint16): Number;
+    when Boxes.Delivery.Closed, Boxes.Delivery.TimedOut: cast 0 as uint16;
+  end case;
+  const At: Net.Endpoint := Net.Endpoint(Address := '127.0.0.1', Port := Port);
+  using const Slow: Net.TcpStream := try Net.ConnectTcp(At, 2000);
+  discard try Net.Write(Slow, (Post('wait') + 'Content-Length: 1'#13#10#13#10).ToUtf8Bytes(), 2000);
+  if Mode = 'signed' then
+    SignedRequests(At, Context);
+  elsif Mode = 'frames' then
+    Frames(At, Context);
+  elsif Mode = 'limits' then
+    Assert.Equal('', Send(At, Post('one') + #13#10, 0));
+    Assert.IsTrue(Strings.StartsWith(Send(At, Post('ok') + #13#10, 0), 'HTTP/1.1 200 '));
+    Assert.IsTrue(Boxes.Receive(Context.Delivered, 0) is Boxes.Delivery.Received('/ok'));
+  else
+    Assert.IsTrue(Boxes.Receive(Context.Reading, 2000) is Boxes.Delivery.Received(true));
+    if Mode = 'slow' then
+      Assert.Equal(0, Net.Read(Slow, 1, 2000).Unwrap().Length());
+    end if;
+  end if;
+
+  Assert.IsTrue(Boxes.Receive(Context.Delivered, 0) is Boxes.Delivery.TimedOut);
+  const Before: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  Boxes.Close(Context.Stop);
+  Assert.IsTrue(Tasks.Join(Worker).Unwrap().Unwrap());
+  Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() - Before < 1500);
+  return Ok(true);
+end function;
+
+@Test.Theory
+@Test.InlineData('signed')
+@Test.InlineData('frames')
+@Test.InlineData('limits')
+@Test.InlineData('slow')
+@Test.InlineData('drain')
+@Test.TimeLimit(15000)
+procedure ReceiverCase(Mode: string);
+begin
+  Assert.IsTrue(
+    Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+        return Exercise(Scope, Mode);
+      end function, 1
+    ).Unwrap()
+  );
+end procedure;
+
+#if target.os = 'linux'
+@Test.Fact
+procedure RepeatedReceiverShutdown();
+begin
+  ReceiverCase('drain');
+  const Before: int64 := Dir.List('/proc/self/fd').Unwrap().Length();
+  for I: int64 := 1 to 5 do
+    ReceiverCase('drain');
+  end for;
+
+  Assert.IsTrue(Dir.List('/proc/self/fd').Unwrap().Length() <= Before);
+end procedure;
+#endif
+
+end unit;
+

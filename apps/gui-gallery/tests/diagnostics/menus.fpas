@@ -1,0 +1,40 @@
+// [Documentation](../../docs/behavior.md#popup-tests)
+
+unit Tests.Diagnostics.Menus;
+
+uses Std.Test as Test;
+
+uses Tests.Support.Menus as Menus;
+
+@Test.Fact
+procedure RestoreTriggerAfterEscape();
+begin
+  Menus.Rust(true);
+end procedure;
+
+@Test.Fact
+procedure DismissLanguagesEnter();
+begin
+  Menus.Activate(false, true, false, 2);
+end procedure;
+
+@Test.Fact
+procedure DismissLanguagesSpace();
+begin
+  Menus.Activate(false, true, false, 6);
+end procedure;
+
+@Test.Fact
+procedure DisableLanguages();
+begin
+  Menus.Activate(false, false, true, 2);
+end procedure;
+
+@Test.Fact
+procedure DisableComposer();
+begin
+  Menus.Activate(true, false, true, 2);
+end procedure;
+
+end unit;
+

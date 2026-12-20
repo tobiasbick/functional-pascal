@@ -1,0 +1,86 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.Restore;
+
+uses Std.Process as Process;
+uses Std.Process.Native as Clock;
+
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Output.Cache.TestBuild as Cache;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+
+function QuotePath(Path: string): string;
+begin
+  var Quoted: string := #39;
+  const Escaped: string := if Process.Platform() = 'windows' then
+    #39#39
+  else
+    #39#92#39#39
+  end if;
+  for Index: int64 := 0 to Path.Length() - 1 do
+    Quoted := Quoted + (if Path[Index] = #39 then
+      Escaped
+    else
+      cast Path[Index] as string
+    end if);
+  end for;
+
+  return Quoted + #39;
+end function;
+
+// End a stale catalog continuation with any diagnostics from restoring the suite.
+public procedure ReportStalePage(Problems: array of Diagnostics.Diagnostic; LimitReached: boolean);
+begin
+  const Limit: string := if LimitReached then
+    ',"limitReached":true'
+  else
+    ''
+  end if;
+  Clock.FailWithReport(
+    CliDiagnostics.JsonHeader + ',"status":"stale_cursor","message":' + CliDiagnostics.JsonString(
+      Paging.StaleMessage
+    ) +
+    ',"diagnostics":' + CliDiagnostics.JsonDiagnostics(Problems) + Limit + '}'
+  );
+end procedure;
+
+// Restore the verified project executable from Location. Report an input mismatch with recovery instructions.
+public function Load(
+  Context: string;
+  Project: string;
+  Location: string;
+  Exe: string;
+  StandardRoot: string;
+  JsonMode: boolean;
+  Continuing: boolean
+): Cache.Artifacts;
+begin
+  Progress.Activity('phase.started', 'Restore', Project, 0, 0);
+  case Cache.Load(Project, Exe, StandardRoot, Location) of
+    when Ok(const Built: Cache.Artifacts):
+      return Built;
+    when Error(const Message: string):
+      const Issue: Diagnostics.Diagnostic := Diagnostics.Diagnostic(
+        Code := Codes.SavedTests, Phase := 'test',
+        Source := Diagnostics.Location(FilePath := Project), Message := Message,
+        Help := 'Build the suite with fpas test -- ' + QuotePath(
+          Context
+        ) + ', then retry with --no-build.'
+      );
+      if Continuing then
+        ReportStalePage([Issue], false);
+      elsif JsonMode then
+        CliDiagnostics.ReportFailure([Issue], false);
+      else
+        CliDiagnostics.ReportTextFailure([Issue], false);
+      end if;
+
+      panic(Message);
+  end case;
+end function;
+
+end unit;
+

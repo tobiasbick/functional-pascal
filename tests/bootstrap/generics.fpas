@@ -1,0 +1,93 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapGenerics;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Dictionaries as Dictionaries;
+uses Std.Collections.LinkedHashSet as LinkedHashSet;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+
+type Tracked of T = record
+  public Value: T;
+
+  release procedure Release(Self: Tracked of T);
+  begin
+    Released := Released + 1;
+  end procedure;
+end record;
+
+var Released: int64 := 0;
+
+function Identity of T(Value: T): T;
+begin
+  return Value;
+end function;
+
+function Sum of T(Left: T; Right: T): T;
+where T: Numeric;
+begin
+  return Left + Right;
+end function;
+
+function Hash(Value: int64): uint64;
+begin
+  return cast Value as uint64;
+end function;
+
+function WrapError of E(Problem: E): result of (int64, E);
+where E: Error;
+begin
+  return Error(Problem);
+end function;
+
+function Make of T(Value: T): option of Tracked of T;
+begin
+  return Some(Tracked(Value := Value));
+end function;
+
+function Read of T(Resource: Tracked of T): T;
+begin
+  return Resource.Value;
+end function;
+
+function UseTracked of T(Value: T): option of T;
+ensures (Returned: option of T): Returned is Some(_);
+ensures (After: option of T): Released = 1;
+begin
+  using const Resource: Tracked of T := try Make(Value);
+  return Some(Read(Resource));
+end function;
+
+begin
+  var Unique: LinkedHashSet.Set of int64 := LinkedHashSet.Empty(Hash);
+  LinkedHashSet.Add(var Unique, 9);
+  LinkedHashSet.Add(var Unique, 4);
+  LinkedHashSet.Add(var Unique, 9);
+  const Sorted: array of int64 := Arrays.Sort(LinkedHashSet.Values(Unique));
+  const Copy: function(Number: int64): int64 := Identity;
+  const Mapped: array of int64 := Arrays.Map(Sorted, Copy);
+  const Slice: array of int64 := Arrays.Slice(Mapped, 1, 1);
+  const Entries: dict of string to int64 := ['count': Slice[0]];
+  const Found: option of int64 := Dictionaries.TryGet(Entries, 'count');
+  const FromResource: option of string := UseTracked('payload');
+  const Wide: uint128 := Sum(0, $FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF);
+  const Missing: result of (int64, Native.IoError) := WrapError(Fs.IoError.NotFound);
+  const Captured: int64 := Identity(
+    case Found of
+      when Some(Value := const Number: int64): Number;
+      when None: 0;
+    end case
+  );
+
+  if (Mapped <> [4, 9]) or (Captured <> 9) or not (FromResource is Some('payload'))
+    or (Sum(1, 2.5) <> 3.5) or (Sum(1.25, cast 2.75 as decimal) <> cast 4 as decimal)
+    or (Wide <> $FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF)
+    or not (Missing is Error(Fs.IoError.NotFound))
+  then
+    panic('Bootstrap generic SDK, numeric inference or ownership');
+  end if;
+end;
+
+end program;
+

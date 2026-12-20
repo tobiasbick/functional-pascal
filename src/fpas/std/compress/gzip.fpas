@@ -1,0 +1,310 @@
+// [Documentation](../../../../docs/pascal/std/compress/gzip.md)
+
+unit Std.Compress.Gzip;
+
+uses Std.Compress.Gzip.Crc32 as Crc32;
+uses Std.Compress.Gzip.Deflate as Deflate;
+uses Std.Compress.Gzip.Inflate as Inflate;
+
+// Failure to encode or decode a gzip byte stream.
+public type GzipError = error
+  // Member header magic, compression method, flags, or header CRC is invalid.
+  InvalidHeader = 'The gzip member header is invalid';
+  // DEFLATE block framing, Huffman code, or back-reference distance is invalid.
+  InvalidStream = 'The DEFLATE stream is invalid';
+  // Decoded payload CRC-32 does not match the member trailer.
+  InvalidChecksum = 'The gzip CRC-32 checksum does not match';
+  // Decoded payload length mod 2^32 does not match the member trailer.
+  InvalidLength = 'The gzip uncompressed length does not match';
+  // Input ended before the gzip member and trailer were complete.
+  Truncated = 'The gzip stream ended unexpectedly';
+  // Decoded output exceeded the configured byte limit.
+  OutputLimit = 'The decoded gzip output exceeded the configured limit';
+  // The stream was already finished or previously failed.
+  InvalidState = 'The gzip stream is closed or failed';
+end error;
+
+// Limits for incremental gzip decoding.
+public type DecoderOptions = record
+  // Maximum total decoded output bytes across all concatenated members. None disables the limit.
+  public MaxOutputBytes: option of uint64 := Some(16777216);
+end record;
+
+type MemberPhase = enum
+  BetweenMembers;
+  HeaderFixed;
+  ExtraLen;
+  ExtraData;
+  Name;
+  Comment;
+  HeaderCrc;
+  Payload;
+  Trailer;
+  Finished;
+  Failed;
+end enum;
+
+// Incremental gzip decoder state. Keep fields unchanged between calls.
+public type Decoder = record
+  Options: DecoderOptions := DecoderOptions();
+  Phase: MemberPhase := MemberPhase.HeaderFixed;
+  MembersCompleted: uint64 := 0;
+  TotalOut: uint64 := 0;
+  HeaderBuf: array of uint8 := [];
+  HeaderFlags: uint8 := 0;
+  HeaderCrc: uint32 := cast $FFFFFFFF as uint32;
+  ExtraLeft: int64 := 0;
+  MemberCrc: uint32 := cast $FFFFFFFF as uint32;
+  MemberSize: uint32 := 0;
+  TrailerBuf: array of uint8 := [];
+  DeflateState: Inflate.State := Inflate.State();
+end record;
+
+// Incremental gzip encoder state. Keep fields unchanged between calls.
+public type Encoder = record
+  Inner: Deflate.State := Deflate.State();
+  Closed: boolean := false;
+end record;
+
+// Create a fresh incremental gzip decoder under Options.
+public function StartDecoder(Options: DecoderOptions): Decoder;
+begin
+  return Decoder(Options := Options, Phase := MemberPhase.HeaderFixed);
+end function;
+
+// Create a fresh incremental gzip encoder.
+public function StartEncoder(): Encoder;
+begin
+  return Encoder(Inner := Deflate.Start());
+end function;
+
+function Fail(var State: Decoder; Cause: GzipError): result of (array of uint8, GzipError);
+begin
+  State.Phase := MemberPhase.Failed;
+  return Error(Cause);
+end function;
+
+procedure AdvanceHeaderPhase(var State: Decoder);
+begin
+  if (State.HeaderFlags and 4) <> 0 then
+    State.HeaderFlags := State.HeaderFlags and (cast $FB as uint8);
+    State.HeaderBuf := [];
+    State.Phase := MemberPhase.ExtraLen;
+  elsif (State.HeaderFlags and 8) <> 0 then
+    State.HeaderFlags := State.HeaderFlags and (cast $F7 as uint8);
+    State.Phase := MemberPhase.Name;
+  elsif (State.HeaderFlags and 16) <> 0 then
+    State.HeaderFlags := State.HeaderFlags and (cast $EF as uint8);
+    State.Phase := MemberPhase.Comment;
+  elsif (State.HeaderFlags and 2) <> 0 then
+    State.HeaderFlags := State.HeaderFlags and (cast $FD as uint8);
+    State.HeaderBuf := [];
+    State.Phase := MemberPhase.HeaderCrc;
+  else
+    State.MemberCrc := cast $FFFFFFFF as uint32;
+    State.MemberSize := 0;
+    State.DeflateState := Inflate.Start();
+    State.Phase := MemberPhase.Payload;
+  end if;
+end procedure;
+
+function ReadLe32(Data: array of uint8; Offset: int64): uint32;
+begin
+  return (cast Data[Offset] as uint32) or ((cast Data[Offset + 1] as uint32) shl 8)
+    or ((cast Data[Offset + 2] as uint32) shl 16) or ((cast Data[Offset + 3] as uint32) shl 24);
+end function;
+
+// Feed one chunk of gzip bytes and return any decoded plaintext produced so far.
+public function DecodeChunk(
+  var State: Decoder;
+  Input: array of uint8
+): result of (array of uint8, GzipError);
+begin
+  if (State.Phase = MemberPhase.Finished) or (State.Phase = MemberPhase.Failed) then
+    return Error(GzipError.InvalidState);
+  end if;
+
+  var Output: array of uint8 := [];
+  var Pos: int64 := 0;
+  while Pos < Input.Length() do
+    case State.Phase of
+      when MemberPhase.BetweenMembers:
+        State.HeaderBuf := [];
+        State.HeaderCrc := cast $FFFFFFFF as uint32;
+        State.Phase := MemberPhase.HeaderFixed;
+      when MemberPhase.HeaderFixed:
+        const Byte: uint8 := Input[Pos];
+        Pos := Pos + 1;
+        State.HeaderBuf := State.HeaderBuf + [Byte];
+        State.HeaderCrc := Crc32.UpdateByte(State.HeaderCrc, Byte);
+        if State.HeaderBuf.Length() = 10 then
+          if (State.HeaderBuf[0] <> $1F) or (State.HeaderBuf[1] <> $8B) or (State.HeaderBuf[2] <> 8)
+            or ((State.HeaderBuf[3] and $E0) <> 0)
+          then
+            return Fail(var State, GzipError.InvalidHeader);
+          end if;
+
+          State.HeaderFlags := State.HeaderBuf[3];
+          AdvanceHeaderPhase(var State);
+        end if;
+      when MemberPhase.ExtraLen:
+        const Byte: uint8 := Input[Pos];
+        Pos := Pos + 1;
+        State.HeaderBuf := State.HeaderBuf + [Byte];
+        State.HeaderCrc := Crc32.UpdateByte(State.HeaderCrc, Byte);
+        if State.HeaderBuf.Length() = 2 then
+          State.ExtraLeft := (cast State.HeaderBuf[0] as int64) +
+            ((cast State.HeaderBuf[1] as int64) * 256);
+          if State.ExtraLeft = 0 then
+            AdvanceHeaderPhase(var State);
+          else
+            State.Phase := MemberPhase.ExtraData;
+          end if;
+        end if;
+      when MemberPhase.ExtraData:
+        const Byte: uint8 := Input[Pos];
+        Pos := Pos + 1;
+        State.HeaderCrc := Crc32.UpdateByte(State.HeaderCrc, Byte);
+        State.ExtraLeft := State.ExtraLeft - 1;
+        if State.ExtraLeft = 0 then
+          AdvanceHeaderPhase(var State);
+        end if;
+      when MemberPhase.Name, MemberPhase.Comment:
+        const Byte: uint8 := Input[Pos];
+        Pos := Pos + 1;
+        State.HeaderCrc := Crc32.UpdateByte(State.HeaderCrc, Byte);
+        if Byte = 0 then
+          AdvanceHeaderPhase(var State);
+        end if;
+      when MemberPhase.HeaderCrc:
+        const Byte: uint8 := Input[Pos];
+        Pos := Pos + 1;
+        State.HeaderBuf := State.HeaderBuf + [Byte];
+        if State.HeaderBuf.Length() = 2 then
+          const Expected: uint32 := (State.HeaderCrc xor (cast $FFFFFFFF as uint32)) and $FFFF;
+          const Got: uint32 := (cast State.HeaderBuf[0] as uint32)
+            or ((cast State.HeaderBuf[1] as uint32) shl 8);
+          if Got <> Expected then
+            return Fail(var State, GzipError.InvalidHeader);
+          end if;
+
+          AdvanceHeaderPhase(var State);
+        end if;
+      when MemberPhase.Payload:
+        var Plain: array of uint8 := [];
+        const Limit: uint64 := case State.Options.MaxOutputBytes of
+          when Some(const MaxOut: uint64): MaxOut - State.TotalOut;
+          when None: 18446744073709551615;
+        end case;
+        case Inflate.Feed(var State.DeflateState, Input, var Pos, var Plain, Limit) of
+          when Ok(const Completed: boolean):
+            if Plain.Length() > 0 then
+              State.TotalOut := State.TotalOut + cast Plain.Length() as uint64;
+              State.MemberCrc := Crc32.Update(State.MemberCrc, Plain);
+              State.MemberSize := cast ((cast State.MemberSize as uint64 +
+                cast Plain.Length() as uint64) and $FFFFFFFF) as uint32;
+              if Output.Length() = 0 then
+                Output := Plain;
+              else
+                Output := Output + Plain;
+              end if;
+            end if;
+
+            if Completed then
+              State.TrailerBuf := [];
+              State.Phase := MemberPhase.Trailer;
+            end if;
+          when Error(Inflate.StepError.InvalidStream):
+            return Fail(var State, GzipError.InvalidStream);
+          when Error(Inflate.StepError.OutputLimit):
+            return Fail(var State, GzipError.OutputLimit);
+        end case;
+      when MemberPhase.Trailer:
+        const Byte: uint8 := Input[Pos];
+        Pos := Pos + 1;
+        State.TrailerBuf := State.TrailerBuf + [Byte];
+        if State.TrailerBuf.Length() = 8 then
+          const ExpectedCrc: uint32 := State.MemberCrc xor (cast $FFFFFFFF as uint32);
+          if ReadLe32(State.TrailerBuf, 0) <> ExpectedCrc then
+            return Fail(var State, GzipError.InvalidChecksum);
+          end if;
+
+          if ReadLe32(State.TrailerBuf, 4) <> State.MemberSize then
+            return Fail(var State, GzipError.InvalidLength);
+          end if;
+
+          State.MembersCompleted := State.MembersCompleted + 1;
+          State.Phase := MemberPhase.BetweenMembers;
+        end if;
+      when MemberPhase.Finished, MemberPhase.Failed:
+        return Error(GzipError.InvalidState);
+    end case;
+  end while;
+
+  return Ok(Output);
+end function;
+
+// Verify that at least one complete gzip member was decoded and no partial member remains.
+public function FinishDecoder(var State: Decoder): result of (array of uint8, GzipError);
+begin
+  if (State.Phase = MemberPhase.Finished) or (State.Phase = MemberPhase.Failed) then
+    return Error(GzipError.InvalidState);
+  end if;
+
+  if (State.Phase <> MemberPhase.BetweenMembers) or (State.MembersCompleted = 0) then
+    return Fail(var State, GzipError.Truncated);
+  end if;
+
+  State.Phase := MemberPhase.Finished;
+  return Ok([]);
+end function;
+
+// Encode one chunk of plaintext bytes and return the compressed output produced so far.
+public function EncodeChunk(
+  var State: Encoder;
+  Input: array of uint8
+): result of (array of uint8, GzipError);
+begin
+  if State.Closed then
+    return Error(GzipError.InvalidState);
+  end if;
+
+  return Ok(Deflate.Write(var State.Inner, Input));
+end function;
+
+// Finish the gzip member and return the final DEFLATE block and trailer bytes.
+public function FinishEncoder(var State: Encoder): result of (array of uint8, GzipError);
+begin
+  if State.Closed then
+    return Error(GzipError.InvalidState);
+  end if;
+
+  State.Closed := true;
+  return Ok(Deflate.Finish(var State.Inner));
+end function;
+
+// Compress Data into a single RFC 1952 gzip member.
+public function Compress(Data: array of uint8): result of (array of uint8, GzipError);
+begin
+  var Enc: Encoder := StartEncoder();
+  const Head: array of uint8 := try EncodeChunk(var Enc, Data);
+  const Tail: array of uint8 := try FinishEncoder(var Enc);
+  return Ok(Head + Tail);
+end function;
+
+// Decompress Data with a decoded output limit of MaxOutputBytes.
+public function Decompress(
+  Data: array of uint8;
+  MaxOutputBytes: uint64
+): result of (array of uint8, GzipError);
+ensures (Result: result of (array of uint8, GzipError)): not Result.IsOk()
+  or (cast Result.Unwrap().Length() as uint64 <= MaxOutputBytes);
+begin
+  var Dec: Decoder := StartDecoder(DecoderOptions(MaxOutputBytes := Some(MaxOutputBytes)));
+  const Body: array of uint8 := try DecodeChunk(var Dec, Data);
+  discard try FinishDecoder(var Dec);
+  return Ok(Body);
+end function;
+
+end unit;
+

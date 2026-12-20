@@ -1,0 +1,209 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Platform;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+library CRuntime
+  windows 'ucrtbase.dll';
+end library;
+
+@Rt.Routine
+function TickCount(): uint64 external Kernel32 name 'GetTickCount64';
+
+@Rt.Routine
+procedure SystemTime(Out: Mem.Address) external Kernel32 name 'GetSystemTimeAsFileTime';
+
+@Rt.Routine
+function StandardHandle(Id: uint32): Mem.Address external Kernel32 name 'GetStdHandle';
+
+@Rt.Routine
+function ConsoleMode(
+  Handle: Mem.Address;
+  Mode: Mem.Address
+): int32 external Kernel32 name 'GetConsoleMode';
+
+@Rt.Routine
+function SetMode(Handle: Mem.Address; Mode: uint32): int32 external Kernel32 name 'SetConsoleMode';
+
+@Rt.Routine
+function BufferInfo(
+  Handle: Mem.Address;
+  Info: Mem.Address
+): int32 external Kernel32 name 'GetConsoleScreenBufferInfo';
+
+@Rt.Routine
+function GetEnv(Name: Mem.Address): Mem.Address external CRuntime name 'getenv';
+
+// Write one uint64 to Value. Wall selects Unix nanoseconds instead of monotonic milliseconds.
+@Rt.Routine
+public function Clock(Value: Mem.Address; Wall: boolean): boolean;
+begin
+  if Wall then
+    SystemTime(Value);
+    const Ticks: uint64 := Mem.LoadU64(Value, cast 0 as uint64);
+    const Epoch: uint64 := cast 116444736000000000 as uint64;
+    if (Ticks < Epoch) or (Ticks - Epoch > cast 184467440737095516 as uint64) then
+      return false;
+    end if;
+
+    Mem.StoreU64(Value, cast 0 as uint64, (Ticks - Epoch) * cast 100 as uint64);
+  else
+    Mem.StoreU64(Value, cast 0 as uint64, TickCount());
+  end if;
+
+  return true;
+end function;
+
+// Return standard stream terminal flags (bit 0: stdout tty, bit 1: stderr tty, bit 2: stderr color,
+// bit 3: stdout color) and the stderr column count in bits 8+.
+// Scratch reserves at least 32 bytes for Windows console structures.
+@Rt.Routine
+public function Terminal(Scratch: Mem.Address): uint64;
+begin
+  const Out: Mem.Address := StandardHandle(cast 4294967285 as uint32);
+  const Err: Mem.Address := StandardHandle(cast 4294967284 as uint32);
+  const NoColor: boolean := GetEnv(Mem.Text('NO_COLOR')) <> Mem.NullAddress;
+  var Flags: uint64 := cast 0 as uint64;
+  if ConsoleMode(Out, Scratch) <> cast 0 as int32 then
+    Flags := Flags or cast 1 as uint64;
+    if not NoColor then
+      const OutMode: uint32 := cast Objects.ReadU32(Scratch, cast 0 as uint64) as uint32;
+      if ((OutMode and cast 4 as uint32) <> cast 0 as uint32) or (SetMode(
+        Out,
+        OutMode or cast 4 as uint32
+      ) <> cast 0 as int32)
+      then
+        Flags := Flags or cast 8 as uint64;
+      end if;
+    end if;
+  end if;
+
+  if ConsoleMode(Err, Scratch) = cast 0 as int32 then
+    return Flags;
+  end if;
+
+  Flags := Flags or cast 2 as uint64;
+  const Mode: uint32 := cast Objects.ReadU32(Scratch, cast 0 as uint64) as uint32;
+  if NoColor or BufferInfo(Err, Scratch) = cast 0 as int32 then
+    return Flags;
+  end if;
+
+  if (Mode and cast 4 as uint32) = cast 0 as uint32 and SetMode(
+    Err,
+    Mode or cast 4 as uint32
+  ) = cast 0 as int32
+  then
+    return Flags;
+  end if;
+  const Left: uint64 := Mem.LoadU64(Scratch, cast 10 as uint64) and cast 65535 as uint64;
+  const Right: uint64 := Mem.LoadU64(Scratch, cast 14 as uint64) and cast 65535 as uint64;
+  return Flags or cast 4 as uint64 or ((Right - Left + cast 1 as uint64) shl cast 8 as uint64);
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function ClockGet(Id: int32; Value: Mem.Address): int32 external LibC name 'clock_gettime';
+
+@Rt.Routine
+function IsTty(Fd: int32): int32 external LibC name 'isatty';
+
+@Rt.Routine
+function Control(Fd: int32; Request: uint64; Value: Mem.Address): int32 external LibC name 'ioctl';
+
+@Rt.Routine
+function GetEnv(Name: Mem.Address): Mem.Address external LibC name 'getenv';
+
+@Rt.Routine
+function Compare(A: Mem.Address; B: Mem.Address): int32 external LibC name 'strcmp';
+
+// Write one uint64 to Value. Wall selects Unix nanoseconds instead of monotonic milliseconds.
+@Rt.Routine
+public function Clock(Value: Mem.Address; Wall: boolean): boolean;
+begin
+  const Id: int32 := if Wall then
+    cast 0 as int32
+  else
+    cast 1 as int32
+  end if;
+  // A Linux timespec needs two words. The caller only supplies space for the result.
+  const Stamp: Mem.Address := Mem.Stack(16);
+  if ClockGet(Id, Stamp) <> cast 0 as int32 then
+    return false;
+  end if;
+  const Seconds: uint64 := Mem.LoadU64(Stamp, 0);
+  const Nanos: uint64 := Mem.LoadU64(Stamp, 8);
+  const Scale: uint64 := if Wall then
+    1000000000
+  else
+    1000
+  end if;
+  const Fraction: uint64 := if Wall then
+    Nanos
+  else
+    Nanos div 1000000
+  end if;
+  if Nanos >= 1000000000 or Seconds > (cast $ffffffffffffffff as uint64 - Fraction) div Scale then
+    return false;
+  end if;
+
+  Mem.StoreU64(Value, 0, Seconds * Scale + Fraction);
+  return true;
+end function;
+
+// Return standard stream terminal flags (bit 0: stdout tty, bit 1: stderr tty, bit 2: stderr color,
+// bit 3: stdout color) and the stderr column count in bits 8+.
+// Scratch reserves at least eight bytes for the Linux winsize structure.
+@Rt.Routine
+public function Terminal(Scratch: Mem.Address): uint64;
+begin
+  const Term: Mem.Address := GetEnv(Mem.Text('TERM'));
+  const HasColorTerm: boolean := (Term <> Mem.NullAddress)
+    and (Compare(Term, Mem.Text('dumb')) <> cast 0 as int32)
+    and (GetEnv(Mem.Text('NO_COLOR')) = Mem.NullAddress);
+  var Flags: uint64 := cast 0 as uint64;
+  if IsTty(cast 1 as int32) <> cast 0 as int32 then
+    Flags := Flags or cast 1 as uint64;
+    if HasColorTerm then
+      Flags := Flags or cast 8 as uint64;
+    end if;
+  end if;
+
+  if IsTty(cast 2 as int32) = cast 0 as int32 then
+    return Flags;
+  end if;
+
+  if not HasColorTerm or Control(
+    cast 2 as int32,
+    cast 21523 as uint64,
+    Scratch
+  ) <> cast 0 as int32
+  then
+    return Flags or cast 2 as uint64;
+  end if;
+  const Columns: uint64 := (Mem.LoadU64(
+    Scratch,
+    cast 0 as uint64
+  ) shr cast 16 as uint64) and cast 65535 as uint64;
+  return Flags or cast 2 as uint64 or (if Columns = cast 0 as uint64 then
+    cast 0 as uint64
+  else
+    cast 4 as uint64 or (Columns shl cast 8 as uint64)
+  end if);
+end function;
+#endif
+
+end unit;
+

@@ -1,0 +1,114 @@
+// [Documentation](../../../README.md#gallery-navigation)
+
+unit Gallery.App.State;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Tui.Editor as Editor;
+
+uses Gallery.Pages.Actions.State as A;
+uses Gallery.Pages.DataGrid.State as TableState;
+uses Gallery.Pages.Dialogs.State as D;
+uses Gallery.Pages.Feedback.State as F;
+uses Gallery.Pages.Inputs.State as Fields;
+uses Gallery.Pages.Selection.State as Choices;
+uses Gallery.Shared.Catalog as Catalog;
+
+// Minimum width for a persistent sidebar and a 52-cell preview.
+public const Wide: int64 := 76;
+
+// Application shell and page models. Navigation preserves committed values.
+public type State = record
+  // Active destination and sidebar focus ID.
+  public Page: string := Catalog.Pages[0];
+  // Render the standalone responsive grid.
+  public Grid: boolean := false;
+  // Use the light theme.
+  public Light: boolean := false;
+  // Accent index in the shared catalog.
+  public Color: int64 := 2;
+  // Empty for the page, menu for compact navigation or palette for search.
+  public Overlay: string := '';
+  // Command palette filter.
+  public Query: Editor.State := Editor.State();
+  // Control to focus when the user cancels the command palette.
+  public ReturnFocus: string := '';
+  // Current row in the layout example.
+  public Row: int64 := 0;
+  // First visible build step in the scrolling list.
+  public FirstStep: int64 := 0;
+  // Row opened from the scrolling list.
+  public Opened: int64 := -1;
+  // Use a short line length in the wrapping example.
+  public Compact: boolean := false;
+  // Action menu and queue.
+  public Actions: A.State := A.State();
+  // Committed fields and current draft.
+  public Inputs: Fields.State := Fields.State();
+  // Choice controls.
+  public Selection: Choices.State := Choices.State();
+  // Selected tab.
+  public Tab: int64 := 0;
+  // Grid, filter and tree.
+  public Table: TableState.State := TableState.State();
+  // Dialog state and file selection.
+  public Dialogs: D.State := D.State();
+  // Progress and notifications.
+  public Feedback: F.State := F.State();
+  // Index of the selected day in the chart.
+  public Day: int64 := 0;
+end record;
+
+// Messages from the keyboard, pointer and background jobs.
+public type Msg = enum
+  // Visit Name or focus its sidebar entry.
+  OpenPage(Name: string);
+  // Return to the navigation list.
+  Menu;
+  // Open an empty command palette from control Id.
+  OpenSearch(Id: string);
+  // Filter the open command palette with Query.
+  Search(Query: Editor.State);
+  // Move focus to Id.
+  FocusAt(Id: string);
+  // Move focus inside a menu without closing it.
+  Highlight(Id: string);
+  // Switch between light and dark.
+  Theme;
+  // Advance the accent color.
+  Accent;
+  // Select Index in the layout list.
+  MoveRow(Index: int64);
+  // Open the highlighted row.
+  OpenRow;
+  // Toggle the text wrapping width.
+  Wrap;
+  // Apply a queue operation.
+  Command(Value: A.Message);
+  // Apply an editor action.
+  Inputs(Value: Fields.Message);
+  // Change a choice.
+  Selection(Value: Choices.Message);
+  // Select the tab at Index.
+  ChooseTab(Index: int64);
+  // Apply a grid or tree event.
+  Table(Value: TableState.Message);
+  // Route input or a directory snapshot.
+  Dialogs(Value: D.Message);
+  // Report progress or change a notification.
+  Feedback(Value: F.Message);
+  // Advance to the next day.
+  NextDay;
+end enum;
+
+// Result of applying a gallery message.
+public type Transition = Mvu.Transition of (State, Msg, boolean);
+
+// Return Value in decimal notation.
+public function Num(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+end unit;
+

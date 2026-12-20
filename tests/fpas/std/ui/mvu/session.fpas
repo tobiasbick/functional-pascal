@@ -1,0 +1,85 @@
+// [Documentation](../../../../../docs/pascal/std/ui/mvu.md#verification)
+
+unit Tests.Fpas.Std.Ui.Mvu.Session;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Mvu as Mvu;
+
+uses Tests.Fpas.Std.Ui.Mvu.Fixture as App;
+
+@Test.Fact
+procedure InputAndMessagesShareABoundedFifo();
+begin
+  var Session: App.Session := App.Open(3);
+  Assert.IsTrue(Mvu.Advance(var Session) is Mvu.Step.Idle);
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Post(var Session, App.Message.Add(2)));
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Send(var Session, 'click'));
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Post(var Session, App.Message.Add(4)));
+  Assert.Equal(Mvu.Admission.Full, Mvu.Send(var Session, 'second click'));
+  Assert.Equal(Mvu.Admission.Full, Mvu.Post(var Session, App.Message.Add(50)));
+  Assert.Equal(0, Mvu.Model(Session));
+  Assert.Equal(3, Mvu.Snapshot(Session).MailboxCount);
+
+  Assert.IsTrue(Mvu.Advance(var Session) is Mvu.Step.Updated);
+  Assert.Equal(2, Mvu.Model(Session));
+  Assert.IsTrue(Mvu.Advance(var Session) is Mvu.Step.Input('click'));
+  Mvu.Dispatch(var Session, App.Message.Add(3));
+  Assert.Equal(5, Mvu.Model(Session));
+  Assert.IsTrue(Mvu.Advance(var Session) is Mvu.Step.Updated);
+  Assert.Equal(9, Mvu.Model(Session));
+  Assert.IsTrue(Mvu.Advance(var Session) is Mvu.Step.Idle);
+end procedure;
+
+@Test.Fact
+procedure MailboxRetainsOrderAcrossGrowthAndWraparound();
+begin
+  var Session: App.Session := App.Open(97);
+  for Round: int64 := 0 to 4 do
+    for Index: int64 := 0 to 96 do
+      Assert.Equal(Mvu.Admission.Accepted, Mvu.Send(var Session, string.FromCodePoint(65 + Index)));
+    end for;
+
+    Assert.Equal(Mvu.Admission.Full, Mvu.Send(var Session, 'extra'));
+    for Index: int64 := 0 to 96 do
+      const Expected: string := string.FromCodePoint(65 + Index);
+      case Mvu.Advance(var Session) of
+        when Mvu.Step.Input(const Actual: string):
+          Assert.Equal(Expected, Actual);
+        when Mvu.Step.Idle, Mvu.Step.Updated, Mvu.Step.Stale:
+          panic('Expected queued input.');
+      end case;
+    end for;
+  end for;
+
+  Assert.Equal(0, Mvu.Snapshot(Session).MailboxCount);
+  Assert.Equal(97, Mvu.Snapshot(Session).MailboxCapacity);
+end procedure;
+
+@Test.Fact
+procedure CloseCommitsTheModelAndStopsLaterCommands();
+begin
+  var Session: App.Session := App.Open(4);
+  Mvu.Dispatch(var Session, App.Message.Show('ready'));
+  discard Mvu.Post(var Session, App.Message.Exit);
+  discard Mvu.Post(var Session, App.Message.Add(5));
+  Assert.IsTrue(Mvu.Advance(var Session) is Mvu.Step.Updated);
+  Assert.Equal(101, Mvu.Model(Session));
+  Assert.Equal([1, 101], App.Models());
+  Assert.IsTrue(App.HostRequests()[0] is Mvu.HostRequest.Custom('ready'));
+  Assert.IsTrue(App.HostRequests()[1] is Mvu.HostRequest.Control(Mvu.HostAction.Close));
+
+  Assert.Equal(Mvu.Lifecycle.Closed, Mvu.Snapshot(Session).State);
+  Assert.Equal(0, Mvu.Snapshot(Session).MailboxCount);
+  Assert.IsTrue(Mvu.TakeWork(var Session) is None);
+  Assert.Equal(Mvu.Admission.Closed, Mvu.Post(var Session, App.Message.Add(10)));
+  Assert.Equal(Mvu.Admission.Closed, Mvu.Send(var Session, 'click'));
+  Mvu.Dispatch(var Session, App.Message.Add(20));
+  Mvu.Close(var Session);
+  Mvu.Close(var Session);
+  Assert.Equal(101, Mvu.Model(Session));
+  Assert.Equal(2, App.HostRequests().Length());
+end procedure;
+
+end unit;
+

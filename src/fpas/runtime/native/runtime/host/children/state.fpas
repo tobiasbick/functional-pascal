@@ -1,0 +1,83 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.State;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Child state starts with event flags, stdout, stderr, and stdin. A null channel is closed.
+// Bytes 1 and 2 independently record stdout and stderr EOF. Bits 2 and 3 record exit and output-closed delivery.
+// Bit 4 prefers stderr on the next sample. Byte 3 marks a pseudoterminal.
+// Platform state follows at byte 32.
+
+// Test the supplied flag in the child state.
+@Rt.Routine
+public function Has(Child: Mem.Address; Flag: uint64): boolean;
+begin
+  return (cast Mem.LoadU8(Child, cast 0 as uint64) as uint64 and Flag) <> cast 0 as uint64;
+end function;
+
+// Set the supplied flag in the child state.
+@Rt.Routine
+public procedure Mark(Child: Mem.Address; Flag: uint64);
+begin
+  Mem.StoreU8(Child, cast 0 as uint64, Mem.LoadU8(Child, cast 0 as uint64) or cast Flag as uint8);
+end procedure;
+
+// Return whether Child owns a pseudoterminal.
+@Rt.Routine
+public function IsTerminal(Child: Mem.Address): boolean;
+begin
+  return Mem.LoadU8(Child, cast 3 as uint64) <> cast 0 as uint8;
+end function;
+
+// Mark streams that the parent does not capture as already closed.
+@Rt.Routine
+public procedure SetInitialEof(Child: Mem.Address);
+begin
+  for Stream: uint64 := 0 to 1 do
+    if Output(Child, Stream) = Mem.NullAddress then
+      Finish(Child, Stream);
+    end if;
+  end for;
+end procedure;
+
+// Test whether the numbered output stream reached EOF.
+@Rt.Routine
+public function Eof(Child: Mem.Address; Stream: uint64): boolean;
+begin
+  return Mem.LoadU8(Child, cast 1 as uint64 + Stream) <> cast 0 as uint8;
+end function;
+
+// Record EOF for the numbered output stream.
+@Rt.Routine
+public procedure Finish(Child: Mem.Address; Stream: uint64);
+begin
+  Mem.StoreU8(Child, cast 1 as uint64 + Stream, cast 1 as uint8);
+end procedure;
+
+// Return the native state for the numbered output stream.
+@Rt.Routine
+public function Output(Child: Mem.Address; Stream: uint64): Mem.Address;
+begin
+  return Mem.LoadAddress(Child, cast 8 as uint64 + Stream * cast 8 as uint64);
+end function;
+
+// Return native stdin state, or NullAddress if stdin is closed.
+@Rt.Routine
+public function Input(Child: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Child, cast 24 as uint64);
+end function;
+
+// Transfer native stdin state to the caller and mark stdin closed.
+@Rt.Routine
+public function TakeInput(Child: Mem.Address): Mem.Address;
+begin
+  const Value: Mem.Address := Input(Child);
+  Mem.StoreAddress(Child, cast 24 as uint64, Mem.NullAddress);
+  return Value;
+end function;
+
+end unit;
+

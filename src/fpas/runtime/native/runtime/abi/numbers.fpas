@@ -1,0 +1,60 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+
+unit Native.Runtime.Abi.Numbers;
+
+uses Native.Runtime.Numbers as Numbers;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Native.Runtime.Values as Values;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function fpn_number_op(Opcode: uint32; Format: uint32; Left: uint64; Right: uint64): uint64;
+begin
+  const Heap: Mem.Address := Execution.Heap();
+  // Three pairs hold operands and result. Four arrays of 17 words hold real limbs.
+  const Work: Mem.Address := Mem.Stack(592);
+  const Words: Mem.Address := Mem.Stack(40);
+  Mem.StoreU64(Words, cast 0 as uint64, cast Format as uint64);
+  Mem.StoreU64(Words, cast 8 as uint64, cast Opcode as uint64);
+  Mem.StoreU64(Words, cast 16 as uint64, Left);
+  Mem.StoreU64(Words, cast 24 as uint64, Right);
+  Mem.StoreAddress(Words, cast 32 as uint64, Work);
+  return Numbers.Dispatch(Heap, cast 0 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_number_convert(SourceFormat: uint32; TargetFormat: uint32; Value: uint64): uint64;
+begin
+  if cast TargetFormat as uint64 = Layout.TypeChar then
+    if not Values.ValidScalar(Value) then
+      Objects.Fail(cast 29 as uint64);
+    end if;
+
+    return Value;
+  end if;
+
+  const Work: Mem.Address := Mem.Stack(592);
+  const Words: Mem.Address := Mem.Stack(32);
+  Mem.StoreU64(Words, cast 0 as uint64, cast SourceFormat as uint64);
+  Mem.StoreU64(Words, cast 8 as uint64, cast TargetFormat as uint64);
+  Mem.StoreU64(Words, cast 16 as uint64, Value);
+  Mem.StoreAddress(Words, cast 24 as uint64, Work);
+  return Numbers.Dispatch(Execution.Heap(), cast 1 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_number_compare(Format: uint32; Predicate: uint32; Left: uint64; Right: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(32);
+  Mem.StoreU64(Words, cast 0 as uint64, cast Format as uint64);
+  Mem.StoreU64(Words, cast 8 as uint64, cast Predicate as uint64);
+  Mem.StoreU64(Words, cast 16 as uint64, Left);
+  Mem.StoreU64(Words, cast 24 as uint64, Right);
+  return Numbers.Dispatch(Execution.Heap(), cast 2 as uint64, Words);
+end function;
+
+end unit;
+

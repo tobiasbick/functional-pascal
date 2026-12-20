@@ -1,0 +1,97 @@
+// [Documentation](../../../../docs/pascal/std/math/bits.md)
+
+unit Std.Math.Bits;
+
+// Select the low half of each bit pair, nibble or byte.
+const LowBits: uint64 := $5555555555555555;
+const LowPairs: uint64 := $3333333333333333;
+const LowNibbles: uint64 := $0F0F0F0F0F0F0F0F;
+
+// Return the number of set bits in the 64-bit Word.
+public function CountOnes(Word: uint64): uint64;
+ensures (Count: uint64): Count <= 64;
+begin
+  // Count each pair, then add counts in successively wider groups.
+  var Counts: uint64 := Word - ((Word shr 1) and LowBits);
+  Counts := (Counts and LowPairs) + ((Counts shr 2) and LowPairs);
+  Counts := (Counts + (Counts shr 4)) and LowNibbles;
+  Counts := Counts + (Counts shr 8);
+  Counts := Counts + (Counts shr 16);
+  return (Counts + (Counts shr 32)) and 127;
+end function;
+
+// Return the number of bits needed to represent Word. Zero needs zero bits.
+public function Length(Word: uint64): uint64;
+ensures (Count: uint64): Count <= 64;
+begin
+  // Fill all bits below the most significant one.
+  var Filled: uint64 := Word or (Word shr 1);
+  Filled := Filled or (Filled shr 2);
+  Filled := Filled or (Filled shr 4);
+  Filled := Filled or (Filled shr 8);
+  Filled := Filled or (Filled shr 16);
+  return CountOnes(Filled or (Filled shr 32));
+end function;
+
+// Count the leading zero bits of Word. Zero has 64 leading zero bits.
+public function LeadingZeros(Word: uint64): uint64;
+ensures (Count: uint64): Count <= 64;
+begin
+  return 64 - Length(Word);
+end function;
+
+// Count the trailing zero bits of Word. Zero has 64 trailing zero bits.
+public function TrailingZeros(Word: uint64): uint64;
+ensures (Count: uint64): Count <= 64;
+begin
+  if Word = 0 then
+    return 64;
+  end if;
+
+  if (Word and 1) <> 0 then
+    return 0;
+  end if;
+
+  return CountOnes((not Word) and (Word - 1));
+end function;
+
+// Rotate Word left by Distance modulo 64, wrapping the high bits to the low end.
+public function RotateLeft(Word: uint64; Distance: uint64): uint64;
+begin
+  const Shift: uint64 := Distance mod 64;
+  if Shift = 0 then
+    return Word;
+  end if;
+
+  return (Word shl Shift) or (Word shr (64 - Shift));
+end function;
+
+// Rotate Word right by Distance modulo 64, wrapping the low bits to the high end.
+public function RotateRight(Word: uint64; Distance: uint64): uint64;
+begin
+  return RotateLeft(Word, 64 - Distance mod 64);
+end function;
+
+function Swap(Word: uint64; Mask: uint64; Width: uint64): uint64;
+begin
+  return ((Word and Mask) shl Width) or ((Word shr Width) and Mask);
+end function;
+
+// Reverse the order of the eight bytes in Word.
+public function ReverseBytes(Word: uint64): uint64;
+begin
+  const Pairs: uint64 := Swap(Word, $00FF00FF00FF00FF, 8);
+  const Halves: uint64 := Swap(Pairs, $0000FFFF0000FFFF, 16);
+  return (Halves shl 32) or (Halves shr 32);
+end function;
+
+// Reverse the order of all 64 bits in Word.
+public function Reverse(Word: uint64): uint64;
+begin
+  const Pairs: uint64 := Swap(Word, LowBits, 1);
+  const Nibbles: uint64 := Swap(Pairs, LowPairs, 2);
+  return ReverseBytes(Swap(Nibbles, LowNibbles, 4));
+end function;
+
+end unit;
+

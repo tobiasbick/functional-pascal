@@ -1,0 +1,622 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.Generate;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Format as Format;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Reachability as Reachability;
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.Trace as Trace;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.Verify.Entries as Entries;
+uses Compiler.Backend.X64.Archive.Link as ArchiveLink;
+uses Compiler.Backend.X64.Assertions as Assertions;
+uses Compiler.Backend.X64.Bindings as Bindings;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.ErrorStubs as ErrorStubs;
+uses Compiler.Backend.X64.Foreign as Foreign;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Frames.Objects as FrameObjects;
+uses Compiler.Backend.X64.Frames.Recursive as Recursive;
+uses Compiler.Backend.X64.Frames.Registers as Registers;
+uses Compiler.Backend.X64.Frames.Returns as Returns;
+uses Compiler.Backend.X64.Globals as Globals;
+uses Compiler.Backend.X64.Machine.Counts as Counts;
+uses Compiler.Backend.X64.Machine.Emit as MachineEmit;
+uses Compiler.Backend.X64.Machine.Select as SelectMachine;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Backend.X64.Tasks as Tasks;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Phases as Phases;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Ownership.Planner as Ownership;
+uses Compiler.Ssa.Passes.BorrowCheckElimination as BorrowChecks;
+uses Compiler.Ssa.Passes.BorrowPaths as BorrowPaths;
+uses Compiler.Ssa.Passes.Escape as Escape;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
+uses Compiler.Ssa.Passes.Inline as SsaInline;
+uses Compiler.Ssa.Passes.LoopInline as LoopInline;
+uses Compiler.Ssa.Passes.TailCalls as TailCalls;
+uses Compiler.Ssa.Passes.Workers as Workers;
+uses Compiler.Ssa.Pipeline as Pipeline;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Verify as SsaVerify;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+function SupportedType(Prog: Program.Module; Id: uint64): boolean;
+begin
+  const Stored: uint64 := Types.Storage(Prog, Id);
+  if Stored <= Types.CharType then
+    return true;
+  end if;
+  const Kind: uint64 := Types.Kind(Prog, Stored);
+  return (Kind = Types.KindHostResource) or (Kind = Types.KindCPointer) or (Kind = Types.KindArray)
+    or (Kind = Types.KindDictionary) or (Kind = Types.KindRecord) or (Kind = Types.KindCallable)
+    or (Kind = Types.KindOption) or (Kind = Types.KindResult) or (Kind = Types.KindEnum);
+end function;
+
+function CheckRoutineTypes(Prog: Program.Module; Index: uint64): string;
+begin
+  const Graph: Ssa.Graph := Prog.Routines[cast Index as int64].Graph;
+  if not SupportedType(Prog, Graph.ResultType) then
+    return 'unsupported result type';
+  end if;
+
+  for TypeId: uint64 in Graph.EntryTypes do
+    if not SupportedType(Prog, TypeId) then
+      return 'unsupported register type';
+    end if;
+  end for;
+
+  for Slot: Ssa.Slot in Graph.Slots do
+    if not SupportedType(Prog, Slot.TypeId) then
+      return 'unsupported register type';
+    end if;
+  end for;
+
+  for TypeId: uint64 in Graph.ValueTypes do
+    if not SupportedType(Prog, TypeId) then
+      return 'unsupported register type';
+    end if;
+  end for;
+
+  return '';
+end function;
+
+function AllowProvenBounds(State: Mem.Address): boolean;
+begin
+  return (Code.Slot(State, Code.ImportRoutines, Imports.FpnProvenElement) <> Code.Missing)
+    and (Code.Get(State, Code.ApplicationEntries) = cast 0 as uint64);
+end function;
+
+// Finish and emit the early-optimized graph of routine Index. Inlined requests the cleanup
+// passes after inlining. Return an empty string or a diagnostic.
+public function LowerGraph(
+  State: Mem.Address;
+  Index: uint64;
+  Early: Ssa.Graph;
+  Inlined: boolean
+): string;
+begin
+  const AllowProven: boolean := AllowProvenBounds(State);
+  var Graph: Ssa.Graph := Early;
+  if not Graph.Debugging then
+    Graph := Pipeline.RunLate(Graph, Inlined, AllowProven, false);
+    if AllowProven then
+      Graph := BorrowChecks.Optimize(Graph);
+    end if;
+    const OptFailure: string := SsaVerify.Check(Graph);
+    if OptFailure <> '' then
+      return 'after SSA optimization: ' + OptFailure;
+    end if;
+  end if;
+
+  const Polling: boolean := Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64;
+  return EmitGraph(State, Index, Index, Graph, Polling, [], [], [], [], [], []);
+end function;
+
+// Lower one reachable routine through the unified SSA pipeline. Return an empty string or diagnostic.
+public function LowerRoutine(State: Mem.Address; Index: uint64): string;
+begin
+  const Prog: Program.Module := Code.Program();
+  const TypeFailure: string := CheckRoutineTypes(Prog, Index);
+  if TypeFailure <> '' then
+    return TypeFailure;
+  end if;
+
+  const Graph: Ssa.Graph := Prog.Routines[cast Index as int64].Graph;
+  return LowerGraph(
+    State, Index, if Graph.Debugging then
+      Graph
+    else
+      Pipeline.RunEarly(Prog, Graph, Index)
+    end if, false
+  );
+end function;
+
+function EmitGraph(
+  State: Mem.Address;
+  Routine: uint64;
+  Metadata: uint64;
+  Graph: Ssa.Graph;
+  Poll: boolean;
+  Transfers: array of boolean;
+  TailOrigins: array of uint64;
+  Escapes: array of array of boolean;
+  Prefixes: array of int64;
+  Shapes: array of Returns.Shape;
+  RegisterArity: array of int64
+): string;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Plan: Arc.Plan := Ownership.Build(Prog, Graph);
+  const Failure: string := SsaVerify.CheckOwnership(Prog, Routine, Graph, Plan);
+  if Failure <> '' then
+    Origin.Fail(Failure);
+  end if;
+
+  const FramePlan: Frame.Layout := Frame.Prepare(
+    State,
+    Routine,
+    Metadata,
+    Graph,
+    Plan,
+    Poll,
+    Transfers,
+    Escapes,
+    Prefixes,
+    Shapes,
+    RegisterArity
+  );
+  if (FramePlan.RegisterEntry <> cast 0 as uint64)
+    and (not FramePlan.Inline or (FramePlan.ResultSlot >= 0))
+  then
+    return 'invalid register entry layout';
+  end if;
+
+  return MachineEmit.Routine(
+    FramePlan,
+    SelectMachine.Select(
+      Code.Program(),
+      Graph,
+      FramePlan.InlineReads,
+      Poll,
+      if FramePlan.Inline then
+        TailOrigins
+      else
+        []
+      end if,
+      FramePlan.Objects.Length() <> 0,
+      Metadata
+    )
+  );
+end function;
+
+procedure Entry(State: Mem.Address);
+begin
+  const Prog: Program.Module := Code.Program();
+  Code.EmitBytes(State, [$48, $31, $ed]);
+#if target.os = 'windows'
+  Code.EmitBytes(State, [$48, $83, $ec, $28]);
+#endif
+#if target.os = 'windows'
+  Encoding.Zero(State, Encoding.Arg0);
+  Encoding.Zero(State, Encoding.Arg1);
+#else
+  Code.EmitBytes(State, [$48, $8b, $3c, $24, $48, $8d, $74, $24, $08]);
+#endif
+  Encoding.CallImport(State, Imports.FpnStart);
+  if Prog.Debugging then
+    Encoding.CallImport(State, Imports.FpnDebugStart);
+  end if;
+
+  Code.EmitBytes(State, [$68, $80, $1f, 0, 0, $0f, $ae, $14, $24, $58]);
+  Globals.Start(State);
+  Encoding.Zero(State, Encoding.Arg0);
+  Encoding.Zero(State, Encoding.Arg1);
+  Code.Emit(State, cast $e8 as uint64);
+  Code.Relative(State, Code.TargetFunction, Prog.Entry);
+  Encoding.Move(State, Encoding.Arg0, Encoding.Rax);
+  Encoding.CallImport(State, Imports.FpnFinish);
+  Code.EmitBytes(State, [$0f, $0b]);
+end procedure;
+
+function EmitRuntime(State: Mem.Address; Routine: uint64): string;
+begin
+  const Prog: Program.Module := Code.Program();
+  Trace.Routine(Prog, Routine, 'routine');
+  if Routines.RuntimeDefault(Prog, Routine) then
+    Trace.Routine(Prog, Routine, 'routine.runtime');
+    Trace.Routine(Prog, Routine, 'routine.reused');
+    return ArchiveLink.Emit(State, Routine);
+  end if;
+
+  return LowerRoutine(State, Routine);
+end function;
+
+function RuntimeReferences(State: Mem.Address): string;
+begin
+  const Records: Mem.Address := Code.Table(State, Code.Fixups);
+  const Prog: Program.Module := Code.Program();
+  var At: uint64 := cast 0 as uint64;
+  while At < Buffer.Length(Records) do
+    const Rows: Mem.Address := Buffer.Data(Records);
+    const Index: uint64 := Mem.LoadU64(Rows, At + cast 8 as uint64);
+    const Target: uint64 := Mem.LoadU64(Rows, At + cast 16 as uint64);
+    if (Target = Code.TargetImport) and (Code.Slot(
+      State,
+      Code.RuntimeEntries,
+      Index
+    ) = Code.Missing)
+    then
+      const Routine: uint64 := Code.Slot(State, Code.ImportRoutines, Index);
+      if Routine = Code.Missing then
+        return 'missing runtime ABI entry ' + Imports.Catalog()[cast Index as int64].Name;
+      end if;
+
+      Code.SetSlot(State, Code.RuntimeEntries, Index, Stubs.Export(State, Routine));
+    elsif (Target = Code.TargetCallback) and (Code.Slot(
+      State,
+      Code.Callbacks,
+      Index
+    ) = cast 0 as uint64)
+    then
+      Code.SetSlot(State, Code.Callbacks, Index, Stubs.Export(State, Index));
+    elsif ((Target = Code.TargetString) or (Target = Code.TargetStringOffset))
+      and (Code.Slot(State, Code.StringOffsets, Index) = Code.Missing)
+    then
+      const Offset: uint64 := Code.Here(State);
+      Code.EmitBytes(State, Prog.Strings[cast Index as int64]);
+      Code.SetSlot(State, Code.StringOffsets, Index, Offset);
+      Code.Emit(State, cast 0 as uint64);
+    elsif (Target = Code.TargetFunction) and (Code.Slot(
+      State,
+      Code.FunctionOffsets,
+      Index
+    ) = cast 0 as uint64)
+    then
+      const Failure: string := EmitRuntime(State, Index);
+      if Failure <> '' then
+        return Failure + ' in routine ' + Format.Int64(cast Index as int64, Format.Radix.Decimal);
+      end if;
+    end if;
+
+    At := At + cast 24 as uint64;
+    if Code.HasFailed(State) then
+      return 'cannot emit runtime routines: ' + Code.FailureReason(State);
+    end if;
+  end while;
+
+  return '';
+end function;
+
+// Keep the input program and the early graph buffers local to this phase.
+function Prepare(State: Mem.Address; var Mod: Pipeline.ModuleResult): string;
+begin
+  const Runtime: string := Bindings.SelectRuntime(State);
+  if Runtime <> '' then
+    return Runtime;
+  end if;
+
+  const Invalid: string := Entries.CheckAllocators(State);
+  if Invalid <> '' then
+    return Invalid;
+  end if;
+
+  const Prog: Program.Module := Code.Program();
+  const Functions: uint64 := cast Prog.Routines.Length() as uint64;
+  const Marks: Mem.Address := Mem.Allocate(Functions + cast 8 as uint64);
+  if Marks = Mem.NullAddress then
+    return 'cannot allocate routine marks';
+  end if;
+  const Flags: uint64 := Reachability.Find(State, Marks);
+  if Flags = cast 0 as uint64 then
+    Mem.Free(Marks);
+    return 'invalid routine index';
+  end if;
+
+  Code.Put(State, Code.ParallelFlag, (Flags shr cast 1 as uint64) and Reachability.ParallelWork);
+  Code.Put(
+    State,
+    Code.GlobalPlaces,
+    ((Flags shr cast 1 as uint64) and Reachability.GlobalPlaces) shr cast 1 as uint64
+  );
+
+  Entry(State);
+  Counts.Stub(State);
+  Bindings.EmitOverrideFlags(State);
+  ErrorStubs.Emit(State);
+  Foreign.Libraries(State);
+  if not Tasks.Descriptors(State) then
+    Mem.Free(Marks);
+    return 'cannot emit program tables';
+  end if;
+
+  discard Phases.Switch('optimization');
+  const FnCount: int64 := cast Functions as int64;
+  const EntryId: uint64 := Prog.Entry;
+  var GraphsVec: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
+  var HasGraphVec: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var InlineVec: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var CallCountsVec: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for I: int64 := 0 to FnCount - 1 do
+    ArrayList.Append(var CallCountsVec, 0);
+  end for;
+
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Functions do
+    const I: int64 := cast Index as int64;
+    if (Mem.LoadU8(Marks, Index) <> cast 0 as uint8) and not Routines.Runtime(Prog, Index) then
+      const TypeFailure: string := CheckRoutineTypes(Prog, Index);
+      if TypeFailure <> '' then
+        Mem.Free(Marks);
+        return TypeFailure + ' in routine ' + Format.Int64(I, Format.Radix.Decimal);
+      end if;
+
+      var Graph: Ssa.Graph := Prog.Routines[I].Graph;
+      var CanInl: boolean := false;
+      if not Graph.Debugging then
+        Graph := Pipeline.RunEarly(Prog, Graph, Index);
+        for Body: Ssa.Block in Graph.Blocks do
+          for Step: Ssa.Instruction in Body.Operations do
+            if Step.Kind = Op.Call then
+              const Target: int64 := cast Step.Aux0 as int64;
+              if (Target >= 0) and (Target < FnCount) then
+                const NextCount: int64 := ArrayList.Get(CallCountsVec, Target) + 1;
+                ArrayList.Set(var CallCountsVec, Target, NextCount);
+              end if;
+            end if;
+          end for;
+        end for;
+
+        CanInl := (Index <> EntryId) and SsaInline.CanInline(Graph);
+      end if;
+
+      ArrayList.Append(var GraphsVec, Graph);
+      ArrayList.Append(var HasGraphVec, true);
+      ArrayList.Append(var InlineVec, CanInl);
+    else
+      ArrayList.Append(var GraphsVec, Ssa.Graph());
+      ArrayList.Append(var HasGraphVec, false);
+      ArrayList.Append(var InlineVec, false);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Mem.Free(Marks);
+  const HasGraph: array of boolean := ArrayList.Finish(HasGraphVec);
+  Code.ReleaseGraphs(HasGraph);
+  Mod := Pipeline.RunModule(
+    EntryId,
+    ArrayList.Finish(GraphsVec),
+    HasGraph,
+    ArrayList.Finish(InlineVec),
+    ArrayList.Finish(CallCountsVec)
+  );
+  return '';
+end function;
+
+// Drop the pre-inlining graphs before running analyses over the complete optimized program.
+function Optimize(
+  State: Mem.Address;
+  var Mod: Pipeline.ModuleResult;
+  Concurrent: array of boolean;
+  var FinalGraphs: array of Ssa.Graph
+): string;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Functions: uint64 := cast Prog.Routines.Length() as uint64;
+  const EntryId: uint64 := Prog.Entry;
+  const AllowProven: boolean := AllowProvenBounds(State);
+  const TotalFunctions: uint64 := Functions + cast Mod.SpecCount as uint64;
+  const Direct: boolean := Code.Get(State, Code.ArcRetire) <> cast 0 as uint64;
+  const Serial: boolean := Code.Get(State, Code.ParallelFlag) = cast 0 as uint64;
+  if Mod.SpecCount > 0 then
+    Code.GrowFunctionOffsets(State, Functions, TotalFunctions);
+    if Code.HasFailed(State) then
+      return 'cannot grow routine offset table';
+    end if;
+  end if;
+
+  // A global initializer runs once at startup. Keep its loops at the normal inlining budget.
+  var Initializers: array of boolean := array.CreateFilled(Prog.Routines.Length(), false);
+  for Item: Program.Global in Prog.Globals do
+    Initializers[cast Item.Initializer as int64] := true;
+  end for;
+
+  // Inline tail transfers run only in serial programs. Reserve one argument
+  // window after the execution cells, before the runtime archive adds storage.
+  const TailEnabled: boolean := Frame.AllowsTailCalls(State) and not Prog.Debugging;
+  var TailWords: int64 := 0;
+  var FinalGraphsVec: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
+  var Index: uint64 := cast 0 as uint64;
+  while Index < TotalFunctions do
+    const I: int64 := cast Index as int64;
+    if Mod.HasGraph[I] then
+      var Graph: Ssa.Graph := Mod.Graphs[I];
+      if not Graph.Debugging then
+        var Inlined: boolean := false;
+        Graph := SsaInline.Optimize(
+          Index,
+          EntryId,
+          Graph,
+          Mod.Graphs,
+          Mod.Inlineable,
+          Mod.CallCounts,
+          var Inlined
+        );
+        if not Initializers[cast Mod.OriginalRoutine[I] as int64] then
+          Graph := LoopInline.Optimize(Index, EntryId, Graph, Mod.Graphs, var Inlined);
+        end if;
+
+        Graph := Pipeline.RunLate(
+          Graph, Inlined, AllowProven, Direct and (Serial
+            or ((Concurrent.Length() > 0) and not Concurrent[I]))
+        );
+        if TailEnabled then
+          for Body: Ssa.Block in Graph.Blocks do
+            const Arity: int64 := TailCalls.ReturningArity(Body);
+            if Arity > TailWords then
+              TailWords := Arity;
+            end if;
+          end for;
+        end if;
+        const OptFailure: string := SsaVerify.Check(Graph);
+        if OptFailure <> '' then
+          return 'after SSA optimization: ' + OptFailure + ' in routine ' +
+            Format.Int64(I, Format.Radix.Decimal);
+        end if;
+      end if;
+
+      ArrayList.Append(var FinalGraphsVec, Graph);
+    else
+      ArrayList.Append(var FinalGraphsVec, Ssa.Graph());
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if cast TailWords as uint64 > (cast 16777216 as uint64 - Layout.TaskStateSize) div
+    Layout.WordSize
+  then
+    return 'tail argument window exceeds the runtime data limit';
+  end if;
+
+  Code.Put(
+    State,
+    Code.RuntimeBytes,
+    Layout.TaskStateSize + cast TailWords as uint64 * Layout.WordSize
+  );
+
+  FinalGraphs := ArrayList.Finish(FinalGraphsVec);
+  Mod := Pipeline.ModuleResult(HasGraph := Mod.HasGraph, OriginalRoutine := Mod.OriginalRoutine);
+  return '';
+end function;
+
+// Lower the reachable routines of the program to machine code. Return an empty string or a diagnostic.
+public function Generate(State: Mem.Address): string;
+begin
+  var Mod: Pipeline.ModuleResult := Pipeline.ModuleResult();
+  const Invalid: string := Prepare(State, var Mod);
+  if Invalid <> '' then
+    return Invalid;
+  end if;
+  const Prog: Program.Module := Code.Program();
+  const Polling: boolean := Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64;
+  const Concurrent: array of boolean := if Polling and not Prog.Debugging
+    and (Code.Get(State, Code.ApplicationEntries) = cast 0 as uint64)
+  then
+    Workers.Reachable(Prog, Mod.Graphs)
+  else
+    []
+  end if;
+  var FinalGraphs: array of Ssa.Graph := [];
+  const Problem: string := Optimize(State, var Mod, Concurrent, var FinalGraphs);
+  if Problem <> '' then
+    return Problem;
+  end if;
+
+  const Functions: uint64 := cast Prog.Routines.Length() as uint64;
+  const TotalFunctions: uint64 := cast FinalGraphs.Length() as uint64;
+  const TailEnabled: boolean := Frame.AllowsTailCalls(State) and not Prog.Debugging;
+  if AllowProvenBounds(State) and not Prog.Debugging then
+    FinalGraphs := BorrowChecks.OptimizeModule(
+      Prog, FinalGraphs, Mod.OriginalRoutine, Code.Get(State, Code.GlobalPlaces) <> cast 0 as uint64
+    );
+    FinalGraphs := Exclusive.OptimizeModule(Prog, FinalGraphs);
+  end if;
+  const Transfers: array of boolean := if not Prog.Debugging
+    and (Code.Get(State, Code.ArcRetire) <> cast 0 as uint64)
+    and (Code.Slot(State, Code.ImportRoutines, Imports.FpnArcSplit) <> Code.Missing)
+  then
+    Recursive.Analyze(Prog, FinalGraphs, Concurrent)
+  else
+    []
+  end if;
+  const Escapes: array of array of boolean := if Prog.Debugging
+    or (Code.Get(State, Code.ApplicationEntries) <> cast 0 as uint64)
+  then
+    []
+  else
+    Escape.Summarize(Prog, FinalGraphs, FrameObjects.CanNest)
+  end if;
+  const Prefixes: array of array of int64 := if Escapes.Length() > 0 then
+    BorrowPaths.Analyze(Prog, FinalGraphs)
+  else
+    []
+  end if;
+  const Shapes: array of Returns.Shape := if TailEnabled and (Escapes.Length() > 0) then
+    Returns.Analyze(Prog, FinalGraphs)
+  else
+    []
+  end if;
+  const RegisterArity: array of int64 := if TailEnabled then
+    Registers.Analyze(FinalGraphs)
+  else
+    []
+  end if;
+  if (Shapes.Length() > 0) or (RegisterArity.Length() > 0) then
+    // Each body can accept either register arguments or a result buffer.
+    Code.GrowFunctionOffsets(State, TotalFunctions, TotalFunctions * cast 2 as uint64);
+    if Code.HasFailed(State) then
+      return 'cannot reserve alternate entry offsets';
+    end if;
+  end if;
+
+  discard Phases.Switch('generation');
+
+  var Index: uint64 := cast 0 as uint64;
+  while Index < TotalFunctions do
+    const I: int64 := cast Index as int64;
+    if Mod.HasGraph[I] then
+      const Orig: uint64 := Mod.OriginalRoutine[I];
+      if Index < Functions then
+        Trace.Routine(Prog, Index, 'routine');
+      end if;
+
+      const Failure: string := EmitGraph(
+        State,
+        Index,
+        Orig,
+        FinalGraphs[I],
+        Polling and ((Concurrent.Length() = 0) or Concurrent[I]),
+        Transfers,
+        if TailEnabled then
+          Mod.OriginalRoutine
+        else
+          []
+        end if,
+        Escapes,
+        if Prefixes.Length() > 0 then
+          Prefixes[I]
+        else
+          []
+        end if,
+        Shapes,
+        RegisterArity
+      );
+      if Failure <> '' then
+        return Failure + ' in routine ' + Format.Int64(I, Format.Radix.Decimal);
+      end if;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if not Assertions.Layouts(State) then
+    return 'cannot emit type layouts';
+  end if;
+
+  return RuntimeReferences(State);
+end function;
+
+end unit;
+

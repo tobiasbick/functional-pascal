@@ -1,0 +1,121 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+
+unit Native.Runtime.Comparison.Layout;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Read the common type table from the position-independent selector.
+@Rt.Routine
+public function Table(Selector: Mem.Address): Mem.Address;
+begin
+  return Objects.RelativeAddress(Selector, cast 0 as uint64);
+end function;
+
+// Read the root type ID from the selector.
+@Rt.Routine
+public function Root(Selector: Mem.Address): uint64;
+begin
+  return Objects.ReadU32(Selector, cast 4 as uint64);
+end function;
+
+// Return the layout for descriptor Id in Types.
+@Rt.Routine
+public function Shape(Types: Mem.Address; Id: uint64): Mem.Address;
+begin
+  return Objects.RelativeAddress(Types, (Id - Layout.FirstTypeDescriptor) * cast 4 as uint64);
+end function;
+
+// Return the first word of the selected variant in the enum layout Data.
+@Rt.Routine
+public function VariantRow(Data: Mem.Address; Tag: uint64): Mem.Address;
+begin
+  var Position: Mem.Address := Addressing.At(Data, cast 4 as uint64);
+  var Skipped: uint64 := cast 0 as uint64;
+  while Skipped < Tag do
+    Position := Addressing.At(
+      Position,
+      (cast 1 as uint64 + Objects.ReadU32(Position, cast 4 as uint64)) * cast 8 as uint64
+    );
+    Skipped := Skipped + cast 1 as uint64;
+  end while;
+
+  return Position;
+end function;
+
+// Follow distinct wrappers to the storage type. Id zero selects untyped fields.
+@Rt.Routine
+public function Storage(Types: Mem.Address; Id: uint64): uint64;
+begin
+  var Current: uint64 := Id;
+  while Current >= Layout.FirstTypeDescriptor do
+    const Data: Mem.Address := Shape(Types, Current);
+    if Objects.ReadU32(Data, cast 0 as uint64) <> cast 7 as uint64 then
+      break;
+    end if;
+
+    Current := Objects.ReadU32(Data, cast 4 as uint64);
+  end while;
+
+  return Current;
+end function;
+
+// Prepare field type lookup for the active variant. Cursor holds base, index mask, and byte stride.
+@Rt.Routine
+public procedure Fields(Types: Mem.Address; Id: uint64; Tag: uint64; Cursor: Mem.Address);
+begin
+  const Stored: uint64 := Storage(Types, Id);
+  if Stored < Layout.FirstTypeDescriptor then
+    Mem.StoreAddress(Cursor, cast 0 as uint64, Mem.NullAddress);
+    return;
+  end if;
+
+  const Data: Mem.Address := Shape(Types, Stored);
+  const Kind: uint64 := Objects.ReadU32(Data, cast 0 as uint64);
+  var Base: Mem.Address := Addressing.At(Data, cast 4 as uint64);
+  var Mask: uint64 := cast 0 as uint64;
+  var Stride: uint64 := cast 4 as uint64;
+  if Kind = cast 2 as uint64 then // Dictionary keys and values alternate.
+    Mask := cast 1 as uint64;
+  elsif Kind = cast 6 as uint64 then // Result selects one payload type.
+    Base := Addressing.At(Base, Tag * cast 4 as uint64);
+  elsif Kind = cast 3 as uint64 or Kind = cast 4 as uint64 then // Record or enum.
+    if Kind = cast 4 as uint64 then
+      Base := Addressing.At(VariantRow(Data, Tag), cast 4 as uint64);
+    end if;
+
+    if Objects.ReadU32(Base, cast 0 as uint64) = cast 0 as uint64 then
+      Mem.StoreAddress(Cursor, cast 0 as uint64, Mem.NullAddress);
+      return;
+    end if;
+
+    Base := Addressing.At(Base, cast 8 as uint64);
+    Mask := cast $ffffffffffffffff as uint64;
+    Stride := cast 8 as uint64;
+  end if;
+
+  Mem.StoreAddress(Cursor, cast 0 as uint64, Base);
+  Mem.StoreU64(Cursor, cast 8 as uint64, Mask);
+  Mem.StoreU64(Cursor, cast 16 as uint64, Stride);
+end procedure;
+
+// Return the type of Field from a prepared cursor, or zero for an implicit enum ordinal.
+@Rt.Routine
+public function Child(Cursor: Mem.Address; Field: uint64): uint64;
+begin
+  const Base: Mem.Address := Mem.LoadAddress(Cursor, cast 0 as uint64);
+  if Base = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+
+  return Objects.ReadU32(
+    Base,
+    (Field and Mem.LoadU64(Cursor, cast 8 as uint64)) * Mem.LoadU64(Cursor, cast 16 as uint64)
+  );
+end function;
+
+end unit;
+

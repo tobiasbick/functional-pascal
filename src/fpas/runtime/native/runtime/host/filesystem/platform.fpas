@@ -1,0 +1,511 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Platform;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Termination as Termination;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'linux'
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#endif
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function CreateFile(
+  Name: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Security: Mem.Address;
+  Mode: uint32;
+  Flags: uint32;
+  Template: Mem.Address
+): Mem.Address external Kernel32 name 'CreateFileW';
+
+@Rt.Routine
+function Attributes(Name: Mem.Address): uint32 external Kernel32 name 'GetFileAttributesW';
+
+@Rt.Routine
+function FileType(File: Mem.Address): uint32 external Kernel32 name 'GetFileType';
+
+@Rt.Routine
+function Information(
+  File: Mem.Address;
+  Info: Mem.Address
+): int32 external Kernel32 name 'GetFileInformationByHandle';
+
+@Rt.Routine
+function InformationEx(
+  File: Mem.Address;
+  Kind: int32;
+  Info: Mem.Address;
+  Size: uint32
+): int32 external Kernel32 name 'GetFileInformationByHandleEx';
+
+@Rt.Routine
+function CloseHandle(File: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+@Rt.Routine
+procedure Sleep(Milliseconds: uint32) external Kernel32 name 'Sleep';
+
+@Rt.Routine
+public function ReadFile(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Written: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'ReadFile';
+
+@Rt.Routine
+public function WriteFile(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Written: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'WriteFile';
+
+// Close a native handle. Return zero or the last OS error.
+@Rt.Routine
+public function Close(File: Mem.Address): uint64;
+begin
+  return if CloseHandle(File) <> cast 0 as int32 then
+    cast 0 as uint64
+  else
+    Faults.Last()
+  end if;
+end function;
+
+@Rt.Routine
+function Regular(File: Mem.Address; Reply: Mem.Address; CheckTag: boolean): boolean;
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if FileType(File) <> cast 1 as uint32 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return false;
+  end if;
+
+  if Information(File, Info) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return false;
+  end if;
+
+  if (Objects.ReadU32(Info, cast 0 as uint64) and cast 16 as uint64) <> cast 0 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return false;
+  end if;
+
+  if CheckTag then
+    // FileAttributeTagInfo holds the attributes and the reparse tag.
+    if InformationEx(File, cast 9 as int32, Info, cast 8 as uint32) = cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+      return false;
+    end if;
+    const Kind: uint64 := Objects.ReadU32(Info, cast 0 as uint64);
+    const Tag: uint64 := Objects.ReadU32(Info, cast 4 as uint64);
+    if (Kind and cast 1024 as uint64) <> cast 0 as uint64 and (Tag and cast 536870912 as uint64) <>
+      cast 0 as uint64
+    then
+      Faults.Local(Reply, cast 7 as uint64);
+      return false;
+    end if;
+  end if;
+
+  return true;
+end function;
+
+@Rt.Routine
+function OpenRegular(
+  Span: Mem.Address;
+  Reply: Mem.Address;
+  Access: uint32;
+  Disposition: uint32;
+  ForDigest: boolean
+): Mem.Address;
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  // Share all access. Use backup semantics for digest and normal attributes otherwise.
+  const Flags: uint32 := if ForDigest then
+    cast 33554432 as uint32
+  else
+    cast 128 as uint32
+  end if;
+  const File: Mem.Address := CreateFile(
+    Name,
+    Access,
+    cast 7 as uint32,
+    Mem.NullAddress,
+    Disposition,
+    Flags,
+    Mem.NullAddress
+  );
+  if Mem.AddressBits(File) = cast 18446744073709551615 as uint64 then
+    var Code: uint64 := Faults.Last();
+    if not ForDigest and Code = cast 5 as uint64 then
+      const Kind: uint32 := Attributes(Name);
+      if Kind <> cast 4294967295 as uint32 and (Kind and cast 16 as uint32) <> cast 0 as uint32 then
+        Code := cast 267 as uint64;
+      end if;
+    end if;
+
+    Mem.Free(Name);
+    Faults.Native(Reply, Code);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Free(Name);
+  if Regular(File, Reply, ForDigest) then
+    return File;
+  end if;
+
+  discard Close(File);
+  return Mem.NullAddress;
+end function;
+
+// Open a regular file for reading. Follow links and report failures in Reply.
+// ForDigest enables the Windows check for a reparse point on the open handle.
+@Rt.Routine
+public function Open(Span: Mem.Address; Reply: Mem.Address; ForDigest: boolean): Mem.Address;
+begin
+  // GENERIC_READ, OPEN_EXISTING.
+  return OpenRegular(Span, Reply, cast 2147483648 as uint32, cast 3 as uint32, ForDigest);
+end function;
+
+// Open or create a regular file. Append selects append access or truncation.
+// Report failures in Reply and return a null address.
+@Rt.Routine
+public function OpenWrite(Span: Mem.Address; Reply: Mem.Address; Append: boolean): Mem.Address;
+begin
+  // FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, OPEN_ALWAYS or GENERIC_WRITE, CREATE_ALWAYS.
+  return if Append then
+    OpenRegular(Span, Reply, cast 132 as uint32, cast 4 as uint32, false)
+  else
+    OpenRegular(Span, Reply, cast 1073741824 as uint32, cast 2 as uint32, false)
+  end if;
+end function;
+
+// Wait up to 100 ms for the control handler after a read ends without data.
+// Ctrl+C ends a console read before the handler thread records the termination
+// request. The read then reports ERROR_OPERATION_ABORTED or success without bytes.
+@Rt.Routine
+function AwaitInterrupt(File: Mem.Address; Code: uint64): boolean;
+begin
+  if (Code <> cast 995 as uint64) and (FileType(File) <> cast 2 as uint32) then
+    return Termination.DefaultRequested();
+  end if;
+
+  var Attempt: uint64 := cast 0 as uint64;
+  while not Termination.DefaultRequested() and (Attempt < cast 20 as uint64) do
+    Sleep(cast 5 as uint32);
+    Attempt := Attempt + cast 1 as uint64;
+  end while;
+
+  return Termination.DefaultRequested();
+end function;
+
+// Read at most Count bytes. Return -1 and set Reply when the OS read fails.
+@Rt.Routine
+public function Read(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Reply: Mem.Address
+): int64;
+begin
+  const Written: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  Mem.StoreU64(Written, cast 0 as uint64, cast 0 as uint64);
+  const Succeeded: boolean := ReadFile(
+    File,
+    Data,
+    cast Count as uint32,
+    Written,
+    Mem.NullAddress
+  ) <> cast 0 as int32;
+  const ReadCount: int64 := cast Objects.ReadU32(Written, cast 0 as uint64) as int64;
+  if Succeeded and ReadCount <> 0 then
+    return ReadCount;
+  end if;
+  const Code: uint64 := if Succeeded then
+    cast 0 as uint64
+  else
+    Faults.Last()
+  end if;
+  const Interrupted: boolean := AwaitInterrupt(File, Code);
+
+  if Succeeded and not Interrupted then
+    return 0;
+  end if;
+
+  Faults.Native(
+    Reply, if Interrupted then
+      cast 995 as uint64
+    else
+      Code
+    end if
+  );
+  return -1;
+end function;
+
+// Write at most Count bytes from Data. Return -1 and set Reply on failure.
+@Rt.Routine
+public function Write(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Reply: Mem.Address
+): int64;
+begin
+  const Written: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if WriteFile(File, Data, cast Count as uint32, Written, Mem.NullAddress) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return -1;
+  end if;
+  const WriteCount: int64 := cast Objects.ReadU32(Written, cast 0 as uint64) as int64;
+  if WriteCount = 0 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return -1;
+  end if;
+
+  return WriteCount;
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function OpenFile(Name: Mem.Address; Flags: int32; Mode: uint32): int32 external LibC name 'open';
+
+@Rt.Routine
+function CloseFile(Fd: int32): int32 external LibC name 'close';
+
+@Rt.Routine
+function ReadFile(Fd: int32; Data: Mem.Address; Count: uint64): int64 external LibC name 'read';
+
+@Rt.Routine
+function WriteFile(Fd: int32; Data: Mem.Address; Count: uint64): int64 external LibC name 'write';
+
+@Rt.Routine
+function Descriptor(File: Mem.Address): int32;
+begin
+  return cast (Mem.AddressBits(File) - cast 1 as uint64) as int32;
+end function;
+
+// Close a native descriptor. Return zero or the last OS error.
+@Rt.Routine
+public function Close(File: Mem.Address): uint64;
+begin
+  return if CloseFile(Descriptor(File)) = cast 0 as int32 then
+    cast 0 as uint64
+  else
+    Faults.Last()
+  end if;
+end function;
+
+@Rt.Routine
+function OpenRegular(
+  Span: Mem.Address;
+  Reply: Mem.Address;
+  Flags: int32;
+  Permissions: uint32
+): Mem.Address;
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  // Always include O_CLOEXEC | O_NOCTTY | O_NONBLOCK.
+  const Fd: int32 := OpenFile(Name, cast 526592 as int32 or Flags, Permissions);
+  const Code: uint64 := if Fd < cast 0 as int32 then
+    Faults.Last()
+  else
+    cast 0 as uint64
+  end if;
+  Mem.Free(Name);
+  if Fd < cast 0 as int32 then
+    Faults.Native(Reply, Code);
+    return Mem.NullAddress;
+  end if;
+
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if LinuxStat.File(Fd, Info) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  elsif LinuxStat.Kind(Info) = cast 32768 as uint64 then
+    return Mem.AddressFromBits(cast Fd as uint64 + cast 1 as uint64);
+  else
+    Faults.Local(Reply, cast 7 as uint64);
+  end if;
+
+  discard CloseFile(Fd);
+  return Mem.NullAddress;
+end function;
+
+// Open a regular file for reading. Follow links and report failures in Reply.
+// ForDigest has no effect on Linux.
+@Rt.Routine
+public function Open(Span: Mem.Address; Reply: Mem.Address; ForDigest: boolean): Mem.Address;
+begin
+  return OpenRegular(Span, Reply, cast 0 as int32, cast 0 as uint32); // O_RDONLY.
+end function;
+
+// Open or create a regular file. Append selects append access or truncation.
+// Report failures in Reply and return a null address.
+@Rt.Routine
+public function OpenWrite(Span: Mem.Address; Reply: Mem.Address; Append: boolean): Mem.Address;
+begin
+  // O_WRONLY | O_CREAT and either O_APPEND or O_TRUNC. Permissions are octal 0666.
+  const Mode: int32 := if Append then
+    cast 1024 as int32
+  else
+    cast 512 as int32
+  end if;
+  return OpenRegular(Span, Reply, cast 65 as int32 or Mode, cast 438 as uint32);
+end function;
+
+// Read at most Count bytes. Return -1 and set Reply when the OS read fails.
+@Rt.Routine
+public function Read(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Reply: Mem.Address
+): int64;
+begin
+  const Fd: int32 := Descriptor(File);
+  while true do
+    const ReadCount: int64 := ReadFile(Fd, Data, Count);
+    if ReadCount >= 0 then
+      return ReadCount;
+    end if;
+    const Code: uint64 := Faults.Last();
+    // Retry EINTR unless a termination request interrupted the call.
+    if Code <> cast 4 as uint64 or Termination.DefaultRequested() then
+      Faults.Native(Reply, Code);
+      return -1;
+    end if;
+  end while;
+
+  return -1;
+end function;
+
+// Write at most Count bytes from Data. Return -1 and set Reply on failure.
+@Rt.Routine
+public function Write(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Reply: Mem.Address
+): int64;
+begin
+  const Fd: int32 := Descriptor(File);
+  while true do
+    const WriteCount: int64 := WriteFile(Fd, Data, Count);
+    if WriteCount > 0 then
+      return WriteCount;
+    end if;
+    const Code: uint64 := if WriteCount = 0 then
+      cast 28 as uint64
+    else
+      Faults.Last()
+    end if; // ENOSPC for no progress.
+    // Retry EINTR unless a termination request interrupted the call.
+    if Code <> cast 4 as uint64 or Termination.DefaultRequested() then
+      Faults.Native(Reply, Code);
+      return -1;
+    end if;
+  end while;
+
+  return -1;
+end function;
+#endif
+// Read the file size from Reply after Open and before the first Read reuses the scratch space.
+@Rt.Routine
+public function OpenLength(Reply: Mem.Address): uint64;
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+#if target.os = 'windows'
+  // BY_HANDLE_FILE_INFORMATION stores the high half first.
+  return (Objects.ReadU32(Info, cast 32 as uint64) shl cast 32 as uint64)
+    or Objects.ReadU32(Info, cast 36 as uint64);
+#else
+  return LinuxStat.Length(Info);
+#endif
+end function;
+
+// Write Length bytes from Data, or set Reply on failure. Return the number written.
+@Rt.Routine
+public function WriteBytes(
+  File: Mem.Address;
+  Data: Mem.Address;
+  Length: uint64;
+  Reply: Mem.Address
+): uint64;
+begin
+  var Written: uint64 := cast 0 as uint64;
+  while Written < Length do
+    const Remaining: uint64 := Length - Written;
+    const Count: uint64 := if Remaining < Layout.HostByteChunk then
+      Remaining
+    else
+      Layout.HostByteChunk
+    end if;
+    const Used: int64 := Write(File, Addressing.At(Data, Written), Count, Reply);
+    if Used < 0 then
+      break;
+    end if;
+
+    Written := Written + cast Used as uint64;
+  end while;
+
+  return Written;
+end function;
+
+// Copy bytes between borrowed handles. Set Reply on failure or cancellation.
+@Rt.Routine
+public procedure CopyBytes(
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Data: Mem.Address := Mem.Allocate(Layout.HostByteChunk);
+  if Data = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  while true do
+    if Workers.Requested(Cancel) then
+      Faults.Local(Reply, cast 4 as uint64);
+      break;
+    end if;
+    const Count: int64 := Read(Source, Data, Layout.HostByteChunk, Reply);
+    if Count <= 0 then
+      break;
+    end if;
+
+    discard WriteBytes(Destination, Data, cast Count as uint64, Reply);
+    if Faults.Failed(Reply) then
+      break;
+    end if;
+  end while;
+
+  Mem.Free(Data);
+end procedure;
+
+end unit;
+

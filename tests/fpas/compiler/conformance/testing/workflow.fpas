@@ -1,0 +1,304 @@
+// [Documentation](../../../../../docs/pascal/program-structure/testing.md)
+
+unit Tests.Fpas.Compiler.Conformance.Testing.Workflow;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directories;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure ExpectReport(Run: Harness.Execution; Fields: array of string);
+begin
+  discard Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  Harness.ExpectText(Run.Output, Fields);
+end procedure;
+
+// Return the test selection event without its `atMs` timestamp.
+function SelectionEvent(Text: string): string;
+begin
+  for Line: string in Strings.Split(Text, #10) do
+    if '"event":"tests.selected"' in Line then
+      return case Strings.IndexOf(Line, ',"atMs":') of
+        when Some(const At: int64): Strings.Slice(Line, 0, At);
+        when None: Line;
+      end case;
+    end if;
+  end for;
+
+  panic('Test progress did not report the selection');
+end function;
+
+@Test.Fact
+procedure AutomaticJobsIsTheDefaultAndAnExplicitCountOverridesIt();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'one.fpas', 'program One; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'two.fpas', 'program Two; begin null; end; end program;');
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","entries":["one.fpas","two.fpas"]}'
+  );
+  const Args: array of string := ['test', '--json', '--progress=jsonl', 'suite.fpasproj'];
+  const DefaultRun: Harness.Execution := Harness.Compiler(Work.Directory, Args, 0);
+  const Automatic: Harness.Execution := Harness.Compiler(
+    Work.Directory, Args + ['--no-build', '--jobs', 'auto'], 0
+  );
+  const Serial: Harness.Execution := Harness.Compiler(
+    Work.Directory, Args + ['--no-build', '--jobs', '1'], 0
+  );
+  Assert.Equal(SelectionEvent(DefaultRun.Diagnostic), SelectionEvent(Automatic.Diagnostic));
+  Assert.ContainsText('"total":2,"workers":1', SelectionEvent(Serial.Diagnostic));
+end procedure;
+
+@Test.Fact
+procedure RedirectedWorkspaceReportsLongRunningTests();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'slow.fpas',
+    'program Slow; uses Std.Execution.Timers as Timers; uses Std.Time as Time; ' +
+    'begin discard Timers.Sleep(Time.FromSeconds(7)).Unwrap(); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","entries":["slow.fpas"]}'
+  );
+  Harness.Write(Work.Directory, 'slow.workspace', '{"version":1,"projects":["suite.fpasproj"]}');
+
+  const Run: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['test', '--jobs', '1', 'slow.workspace'], 0
+  );
+  Harness.ExpectText(
+    Run.Diagnostic,
+    ['Testing', '0/1', 'passed 0', 'failed 0', 'running 1', 'slow  00:']
+  );
+  Assert.DoesNotContainText('Testing', Run.Output);
+  Assert.ContainsText('1 passed, 0 failed', Run.Output);
+end procedure;
+
+@Test.Fact
+procedure FailFastSkipsLaterCasesAndWorkspaceMembers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fail.fpas',
+    'program Fail; begin panic(''stop here''); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'late.fpas',
+    'program Late; uses Std.Io.Fs.File as Files; begin discard Files.Create(''late-ran'').Unwrap(); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'other.fpas',
+    'program Other; uses Std.Io.Fs.File as Files; begin discard Files.Create(''other-ran'').Unwrap(); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'first.fpasproj',
+    '{"version":1,"kind":"tests","name":"first","entries":["fail.fpas","late.fpas"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'second.fpasproj',
+    '{"version":1,"kind":"tests","name":"second","entries":["other.fpas"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'suites.workspace',
+    '{"version":1,"projects":["first.fpasproj","second.fpasproj"]}'
+  );
+
+  const Stopped: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['test', '--json', '--jobs', '1', '--fail-fast', 'suites.workspace'], 1
+  );
+  ExpectReport(Stopped, ['"name":"fail"', '"passed":0,"failed":1']);
+  Assert.DoesNotContainText('"name":"late"', Stopped.Output);
+  Assert.DoesNotContainText('"name":"other"', Stopped.Output);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'late-ran')).Unwrap());
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'other-ran')).Unwrap());
+
+  const Rerun: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--json', '--no-build', '--rerun-failed', 'suites.workspace'],
+    1
+  );
+  ExpectReport(Rerun, ['"name":"fail"', '"passed":0,"failed":1']);
+  Assert.DoesNotContainText('"name":"late"', Rerun.Output);
+  Assert.DoesNotContainText('"name":"other"', Rerun.Output);
+end procedure;
+
+@Test.Fact
+procedure ParallelFailFastReportsStartedCasesAndLeavesQueuedCasesUnrun();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fail.fpas',
+    'program Fail; uses Std.Io.Fs as Fs; begin '#10 +
+    'while not Fs.Exists(''started'').Unwrap() do null; end while; panic(''stop here''); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'peer.fpas',
+    'program Peer; uses Std.Io.Fs.File as Files; uses Std.Console as Console; '#10 +
+    'begin discard Files.Create(''started'').Unwrap(); Console.WriteLn(''peer finished''); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'late.fpas',
+    'program Late; uses Std.Io.Fs.File as Files; begin discard Files.Create(''late-ran'').Unwrap(); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","entries":["fail.fpas","peer.fpas","late.fpas"]}'
+  );
+  const Stopped: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--json', '--progress=jsonl', '--jobs', '2', '--fail-fast', 'suite.fpasproj'], 1
+  );
+  ExpectReport(
+    Stopped,
+    ['"name":"fail"', '"name":"peer"', 'peer finished', '"passed":1,"failed":1']
+  );
+  Assert.DoesNotContainText('"test":"late"', Stopped.Diagnostic);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'late-ran')).Unwrap());
+end procedure;
+
+procedure WriteTheory(Directory: string; EarlierRow: string; Fixed: boolean);
+begin
+  const Expected: string := if Fixed then
+    '2'
+  else
+    '1'
+  end if;
+  Harness.Write(
+    Directory, 'theory.fpas',
+    'unit Theory; uses Std.Test as Test; uses Std.Test.Assert as Assert;'#10 +
+    '@Test.Theory ' + EarlierRow + '@Test.InlineData(1) @Test.InlineData(2)'#10 +
+    'procedure Value(ValueToCheck: int64); begin Assert.IsTrue(ValueToCheck <= ' + Expected +
+    '); end procedure;'#10'end unit;'
+  );
+end procedure;
+
+@Test.Fact
+procedure RerunFailedTracksTheoryRowsAcrossEditsAndClearsAfterSuccess();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","namespaces":["Theory"]}'
+  );
+  const Args: array of string := ['test', '--json', '--jobs', '1', 'suite.fpasproj'];
+  WriteTheory(Work.Directory, '', false);
+  const Missing: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    Args + ['--rerun-failed'],
+    2
+  );
+  ExpectReport(Missing, ['No failure history is available']);
+
+  const First: Harness.Execution := Harness.Compiler(Work.Directory, Args, 1);
+  ExpectReport(First, ['Value(1)', 'Value(2)', '"passed":1,"failed":1']);
+
+  const Listed: Harness.Execution := Harness.Compiler(
+    Work.Directory, Args + ['--list', '--limit', '10', '--rerun-failed', '--no-build'], 0
+  );
+  ExpectReport(Listed, ['Value(2)', '"totalCount":1']);
+  Assert.DoesNotContainText('Value(1)', Listed.Output);
+
+  WriteTheory(Work.Directory, '@Test.InlineData(0) ', true);
+  const Fixed: Harness.Execution := Harness.Compiler(Work.Directory, Args + ['--rerun-failed'], 0);
+  ExpectReport(Fixed, ['Value(2)', '"passed":1,"failed":0']);
+  Assert.DoesNotContainText('Value(1)', Fixed.Output);
+  Assert.DoesNotContainText('Value(0)', Fixed.Output);
+
+  const Empty: Harness.Execution := Harness.Compiler(
+    Work.Directory, Args + ['--rerun-failed', '--no-build'], 0
+  );
+  ExpectReport(Empty, ['"tests":[]', '"passed":0,"failed":0']);
+end procedure;
+
+@Test.Fact
+procedure DebugExecutesTheSelectedTheoryRowAndStopsInItsSource();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'debug.fpas',
+    'unit Debug;'#10 +
+    'uses Std.Console as Console;'#10 +
+    'uses Std.Test as Test;'#10 +
+    '@Test.Theory @Test.InlineData(4) @Test.InlineData(9)'#10 +
+    'procedure Pick(Value: int64);'#10 +
+    'begin'#10 +
+    '  const Doubled: int64 := Value * 2;'#10 +
+    '  if Doubled <> 18 then panic(''wrong row''); end if;'#10 +
+    '  Console.WriteLn(''selected row'');'#10 +
+    'end procedure;'#10'end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","namespaces":["Debug"]}'
+  );
+  const Args: array of string := ['test', '--debug', '--json', 'suite.fpasproj'];
+  const Ambiguous: Harness.Execution := Harness.Compiler(Work.Directory, Args, 2);
+  ExpectReport(Ambiguous, ['exactly one matching test case']);
+
+  const Session: Harness.Execution := Harness.Compiler(
+    Work.Directory, Args + [
+      '--filter', 'Pick(9)', '--command', 'break debug.fpas:8', '--command', 'continue',
+      '--command', 'locals', '--command', 'continue'
+    ], 0
+  );
+  Harness.ExpectText(
+    Session.Output, [
+      '"event":"session"',
+      '"event":"breakpoint"',
+      '"reason":"breakpoint"',
+      '"line":8',
+      '"event":"locals"',
+      '"name":"Doubled"',
+      'selected row',
+      '"event":"exited","exitCode":0'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure DebugRunsAStandaloneWorkspaceTestInItsProjectDirectory();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Member: string := Harness.Join(Work.Directory, 'member');
+  discard Directories.Create(Member).Unwrap();
+  Harness.Write(
+    Member, 'standalone.fpas',
+    'program Standalone; uses Std.Io.Fs.File as Files; begin discard Files.Create(''debug-ran'').Unwrap(); end; end program;'
+  );
+  Harness.Write(
+    Member, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","entries":["standalone.fpas"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'suites.workspace',
+    '{"version":1,"projects":["member/suite.fpasproj"]}'
+  );
+
+  const Session: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    [
+      'test',
+      '--debug',
+      '--json',
+      '--filter',
+      'standalone',
+      '--command',
+      'continue',
+      'suites.workspace'
+    ],
+    0
+  );
+  Harness.ExpectText(Session.Output, ['"event":"stopped"', '"event":"exited","exitCode":0']);
+  Assert.IsTrue(Fs.Exists(Harness.Join(Member, 'debug-ran')).Unwrap());
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'debug-ran')).Unwrap());
+end procedure;
+
+end unit;
+

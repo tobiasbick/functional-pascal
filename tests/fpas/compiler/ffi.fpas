@@ -1,0 +1,117 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program ForeignCalls;
+
+uses Std.Process as Process;
+
+uses FfiBindings as Bindings;
+
+// The first candidate is missing on every OS, so the runtime falls back to the second.
+library Fixture
+  windows './fpas_ffi_missing_fixture.dll', './fpas_ffi_fixture.dll';
+  linux './libfpas_ffi_missing_fixture.so', './libfpas_ffi_fixture.so';
+  macos './libfpas_ffi_missing_fixture.dylib', './libfpas_ffi_fixture.dylib';
+end library;
+
+library Missing 'fpas_ffi_missing_fixture';
+
+library WindowsOnly
+  windows 'fpas_ffi_fixture.dll';
+end library;
+
+library PosixOnly
+  linux 'libfpas_ffi_fixture.so';
+  macos 'libfpas_ffi_fixture.dylib';
+end library;
+
+function CheckText(Text: string): int32 external Fixture name 'check_text';
+
+procedure SetValue(Value: int16) external Fixture name 'set_value';
+
+function MixValues(
+  Tag: uint8;
+  First: float32;
+  Second: float64;
+  Wide: uint64;
+  Text: string
+): float64 external Fixture name 'mix_values';
+
+function AddSingle(First: float32; Second: float32): float32 external Fixture name 'add_single';
+
+function InvalidNumber(): float64 external Fixture name 'invalid_number';
+
+procedure MissingSymbol() external Fixture name 'missing_symbol';
+
+procedure MissingLibrary() external Missing name 'get_value';
+
+function WindowsValue(): int8 external WindowsOnly name 'get_value';
+
+function PosixValue(): int8 external PosixOnly name 'get_value';
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if Arguments.Length() > 0 then
+    case Arguments[0] of
+      when 'nul':
+        discard CheckText('before'#0'after');
+      when 'symbol':
+        MissingSymbol();
+      when 'library':
+        MissingLibrary();
+      when 'number':
+        discard InvalidNumber();
+      when 'nofile':
+        // Calls the binding that lists no file for the running OS.
+        if Process.Platform() = 'windows' then
+          discard PosixValue();
+        else
+          discard WindowsValue();
+        end if;
+      else
+        if Arguments[0] <> Process.Platform() then
+          panic('Unexpected platform ' + Process.Platform());
+        end if;
+    end case;
+
+    return;
+  end if;
+
+  const Check: function(Text: string): int32 := CheckText;
+  if (Check('Gr'#252#223'e') <> -42) or (CheckText('') <> 0) then
+    panic('C text argument or signed return is wrong');
+  end if;
+
+  SetValue(-32);
+  if Bindings.GetValue() <> -32 then
+    panic('C library state or int8 return is wrong');
+  end if;
+  var Selected: int8 := 0;
+  case Process.Platform() of
+    when 'windows':
+      Selected := WindowsValue();
+    else
+      Selected := PosixValue();
+  end case;
+
+  if Selected <> -32 then
+    panic('Platform-selected C binding is wrong');
+  end if;
+
+  if MixValues(
+    Text := 'ok',
+    Wide := 18446744073709551615,
+    Tag := 255,
+    Second := 2.5,
+    First := 1.25
+  ) <> 3.75
+  then
+    panic('Mixed C arguments are wrong');
+  end if;
+
+  if AddSingle(0.5, 0.75) <> 1.25 then
+    panic('C float return is wrong');
+  end if;
+end;
+
+end program;
+

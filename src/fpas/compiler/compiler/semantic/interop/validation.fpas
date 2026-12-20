@@ -1,0 +1,241 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Interop.Validation;
+
+uses Std.Text.Format as Format;
+
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+procedure Report(var UnitData: Model.UnitSemantics; NodeId: int64; Message: string);
+begin
+  const Item: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+  Model.Problem(
+    var UnitData,
+    Nodes.Span(StartByte := Item.StartByte, EndByte := Item.EndByte),
+    Codes.Compile,
+    Message
+  );
+end procedure;
+
+procedure CheckBits(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Field: Model.Symbol;
+  Bits: int64;
+  Align: int64
+);
+begin
+  if Align >= 0 then
+    Report(var UnitData, Align, 'C.Align cannot apply to a C bit-field');
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Field.TypeId);
+  const Limit: int64 := if Shape.Tag = Types.Kind.BoolValue then
+    1
+  elsif (Shape.Tag = Types.Kind.IntegerValue) and Interop.BoundaryScalar(State, Field.TypeId) then
+    Constants.BitWidth(Shape.Name)
+  elsif (Shape.Tag = Types.Kind.EnumValue) and Interop.Annotated(
+    State,
+    Shape.Declaration,
+    'Enum'
+  )
+  then
+    32
+  else
+    0
+  end if;
+  const Width: int64 := Interop.Argument(UnitData, Bits);
+  if Limit = 0 then
+    Report(var UnitData, Bits, 'C.Bits needs an integer, boolean, or C enum field');
+  elsif (Width < 1) or (Width > Limit) then
+    Report(
+      var UnitData,
+      Bits,
+      'C.Bits width must be from 1 to ' + Format.Int64(Limit, Format.Radix.Decimal)
+    );
+  end if;
+end procedure;
+
+procedure CheckRecord(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol;
+  Node: Nodes.Node
+);
+begin
+  const IsUnion: boolean := Node.Modifier = 'union';
+  if Entry.TypeParameters.Length() > 0 then
+    Report(var UnitData, Entry.NodeId, 'A C layout record cannot have type parameters');
+  end if;
+  var Child: int64 := Node.FirstChild;
+  var FieldCount: int64 := 0;
+  var Flexible: int64 := -1;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    const Member: int64 := Model.DeclarationAt(UnitData, Child);
+    if (Item.Tag = Nodes.Kind.Field) and (Member >= 0) then
+      const Field: Model.Symbol := Model.SymbolAt(State, Member);
+      if Flexible >= 0 then
+        Report(var UnitData, Flexible, 'A C flexible array must be the last field');
+        Flexible := -1;
+      end if;
+
+      if Types.FlexibleArray(Types.Read(State.TypeTable, Field.TypeId)) then
+        if IsUnion then
+          Report(var UnitData, Child, 'A C union cannot have a flexible array member');
+        elsif FieldCount = 0 then
+          Report(var UnitData, Child, 'A C flexible array needs a preceding field');
+        end if;
+
+        Flexible := Child;
+      end if;
+
+      FieldCount := FieldCount + 1;
+      if Interop.FlexibleRecord(State, Field.TypeId) then
+        Report(
+          var UnitData,
+          Child,
+          'A C layout field needs a cpointer to a record with a flexible array member'
+        );
+      elsif not Interop.Compatible(State, Field.TypeId) then
+        Model.Problem(
+          var UnitData,
+          Field.NameSpan,
+          Codes.Compile,
+          'A C layout field needs a C-compatible type'
+        );
+      end if;
+    elsif Item.Tag = Nodes.Kind.Method then
+      if IsUnion and not (Item.Modifier in ['static function', 'static procedure']) then
+        Report(var UnitData, Child, 'A C union accepts only static methods');
+      elsif Item.Modifier = 'release procedure' then
+        Report(var UnitData, Child, 'A C layout record cannot have a release procedure');
+      end if;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  if IsUnion and (FieldCount = 0) then
+    Report(var UnitData, Entry.NodeId, 'A C union needs at least one member');
+  end if;
+end procedure;
+
+procedure CheckEnum(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Node: Nodes.Node
+);
+begin
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    const Member: int64 := Model.DeclarationAt(UnitData, Child);
+    if (Item.Tag = Nodes.Kind.Variant) and (Member >= 0) then
+      const Variant: Model.Symbol := Model.SymbolAt(State, Member);
+      if Variant.Parameters.Length() > 0 then
+        Report(var UnitData, Child, 'A C enum variant cannot have fields');
+      else
+        case Variant.EnumBacking of
+          when Some(const Backing: int64):
+            if (Backing < -2147483648) or (Backing > 2147483647) then
+              Report(var UnitData, Child, 'A C enum value must fit in int32');
+            end if;
+          when None:
+            null;
+        end case;
+      end if;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+end procedure;
+
+// Check the C annotations on Entry and the declaration rules they impose.
+public procedure Validate(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol
+);
+begin
+  if Entry.NodeId < 0 then
+    return;
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+  const Layout: int64 := Interop.Marker(State, UnitData, Entry.NodeId, 'Layout');
+  const Packed: int64 := Interop.Marker(State, UnitData, Entry.NodeId, 'Packed');
+  const Aligned: int64 := Interop.Marker(State, UnitData, Entry.NodeId, 'Align');
+  const Enumerated: int64 := Interop.Marker(State, UnitData, Entry.NodeId, 'Enum');
+  const SaveError: int64 := Interop.Marker(State, UnitData, Entry.NodeId, 'SaveError');
+  const Bits: int64 := Interop.Marker(State, UnitData, Entry.NodeId, 'Bits');
+  const IsRecord: boolean := Node.Tag = Nodes.Kind.RecordType;
+  if (SaveError >= 0) and (Entry.Kind <> Model.SymbolKind.CImport) then
+    Report(var UnitData, SaveError, 'C.SaveError applies only to a C import');
+  end if;
+
+  if Bits >= 0 then
+    if (Entry.Kind = Model.SymbolKind.RecordField)
+      and Interop.Annotated(State, Entry.EnclosingSymbol, 'Layout')
+    then
+      const Owner: int64 := Model.SymbolAt(State, Entry.EnclosingSymbol).TypeId;
+      if Interop.UnionType(State, Owner) then
+        Report(var UnitData, Bits, 'C.Bits applies only to a C layout record field');
+      else
+        CheckBits(State, var UnitData, Entry, Bits, Aligned);
+      end if;
+    else
+      Report(var UnitData, Bits, 'C.Bits applies only to a C layout record field');
+    end if;
+  end if;
+
+  if (Layout >= 0) and not IsRecord then
+    Report(var UnitData, Layout, 'C.Layout applies only to a record');
+  elsif IsRecord and (Node.Modifier = 'union') and (Layout < 0) then
+    Report(var UnitData, Entry.NodeId, 'A union needs C.Layout');
+  end if;
+
+  if (Enumerated >= 0) and (Node.Tag <> Nodes.Kind.EnumType) then
+    Report(var UnitData, Enumerated, 'C.Enum applies only to an enum');
+  end if;
+
+  if Packed >= 0 then
+    if (Entry.Kind = Model.SymbolKind.RecordField) or (Layout < 0) or not IsRecord then
+      Report(var UnitData, Packed, 'C.Packed applies only to a C layout record');
+    end if;
+
+    if not (Interop.Argument(UnitData, Packed) in [1, 2, 4, 8, 16]) then
+      Report(var UnitData, Packed, 'C.Packed needs 1, 2, 4, 8, or 16');
+    end if;
+  end if;
+
+  if Aligned >= 0 then
+    const Owner: boolean := if Entry.Kind = Model.SymbolKind.RecordField then
+      Interop.Annotated(State, Entry.EnclosingSymbol, 'Layout')
+    else
+      (Layout >= 0) and IsRecord
+    end if;
+    if not Owner then
+      Report(var UnitData, Aligned, 'C.Align applies only to a C layout record or its fields');
+    end if;
+
+    const Value: int64 := Interop.Argument(UnitData, Aligned);
+    if (Value < 1) or (Value > 4096) or ((Value and (Value - 1)) <> 0) then
+      Report(var UnitData, Aligned, 'C.Align needs a power of two from 1 to 4096');
+    end if;
+  end if;
+
+  if (Layout >= 0) and IsRecord then
+    CheckRecord(State, var UnitData, Entry, Node);
+  end if;
+
+  if (Enumerated >= 0) and (Node.Tag = Nodes.Kind.EnumType) then
+    CheckEnum(State, var UnitData, Node);
+  end if;
+end procedure;
+
+end unit;
+

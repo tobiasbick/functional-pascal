@@ -1,0 +1,114 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Refactor.RenameOutput;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Refactor.Plan as SavedPlans;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.PlanFormat as PlanFormat;
+uses Compiler.Cli.Shared.Publish as Publication;
+uses Compiler.Cli.Shared.QueryReport as Reports;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Query as Query;
+
+// JSON prefix of every rename report, up to the status value.
+public const Header: string := CliDiagnostics.JsonHeader + ',"status":';
+
+// Print the rechecked rename plan for Definition: its edits, unified plan files, workspace coverage
+// of World, and the metadata of Saved.
+public procedure PrintPlan(
+  World: Model.WorkspaceSemantics;
+  Definition: Query.Span;
+  Saved: SavedPlans.Plan;
+  FilePlans: array of Edits.FilePlan
+);
+begin
+  var Body: Builder.Buffer := Builder.Empty();
+  Builder.Append(
+    var Body, Header + '"ok","definition":' + Reports.RangeJson(Definition) +
+      ',"newName":' + Json.Quote(Saved.Recipe.Name) + ',"rechecked":true,"edits":['
+  );
+  var First: boolean := true;
+  for Item: SavedPlans.Change in Saved.Changes do
+    if not First then
+      Builder.Append(var Body, ',');
+    end if;
+
+    Builder.Append(var Body, Edits.JsonEdit(Item.FilePath, Item.Edit));
+    First := false;
+  end for;
+
+  Builder.Append(var Body, ']');
+  if FilePlans.Length() > 0 then
+    const FilesPayload: string := PlanFormat.FilesJson(FilePlans);
+    Builder.Append(
+      var Body,
+      ',"planId":' + Json.Quote(PlanFormat.PlanId(FilesPayload)) + ',"files":' + FilesPayload
+    );
+  end if;
+
+  Builder.Append(
+    var Body,
+    ',"coverage":' + Reports.CoverageJson(
+      World,
+      false,
+      ''
+    ) + ',"plan":' + SavedPlans.Metadata(Saved) + '}'
+  );
+  Console.WriteLn(Builder.Finish(Body));
+end procedure;
+
+// Print the outcome of publishing a saved rename plan, with one entry for each file in Published.
+public procedure PrintPublication(Published: Publication.Outcome);
+begin
+  var Body: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Body, Header + Json.Quote(Published.Status));
+  if Published.Message <> '' then
+    Builder.Append(
+      var Body, ',"message":' + Json.Quote(Published.Message) +
+        CliDiagnostics.ProblemField(Published.Message, 1)
+    );
+    Process.SetExitCode(1);
+  end if;
+
+  Builder.Append(var Body, ',"files":[');
+  for Index: int64 := 0 to Published.Files.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Body, ',');
+    end if;
+    const Item: Publication.FileOutcome := Published.Files[Index];
+    Builder.Append(
+      var Body,
+      '{"file":' + Json.Quote(
+        OutputPaths.Absolute(Item.Path)
+      ) + ',"status":' + Json.Quote(Item.State)
+    );
+    if Item.RecoveryPath <> '' then
+      Builder.Append(
+        var Body,
+        ',"recoveryPath":' + Json.Quote(OutputPaths.Absolute(Item.RecoveryPath))
+      );
+    end if;
+
+    if Item.StagingDirectory <> '' then
+      Builder.Append(
+        var Body,
+        ',"stagingDirectory":' + Json.Quote(OutputPaths.Absolute(Item.StagingDirectory))
+      );
+    end if;
+
+    Builder.Append(var Body, '}');
+  end for;
+
+  Builder.Append(var Body, ']}');
+  Console.WriteLn(Builder.Finish(Body));
+end procedure;
+
+end unit;
+

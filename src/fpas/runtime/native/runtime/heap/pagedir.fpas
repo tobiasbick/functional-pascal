@@ -1,0 +1,344 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#allocation)
+
+unit Native.Runtime.Heap.PageDir;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function RawVirtualAlloc(
+  Base: Mem.Address;
+  Size: uint64;
+  AllocType: uint32;
+  Protect: uint32
+): Mem.Address external Kernel32 name 'VirtualAlloc';
+
+@Rt.Routine
+function RawVirtualFree(
+  Base: Mem.Address;
+  Size: uint64;
+  FreeType: uint32
+): int32 external Kernel32 name 'VirtualFree';
+#else
+library CRT
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function RawAlignedAllocate(
+  Alignment: uint64;
+  Size: uint64
+): Mem.Address external CRT name 'aligned_alloc';
+
+@Rt.Routine
+procedure RawAlignedFree(Base: Mem.Address) external CRT name 'free';
+#endif
+// Allocator state layout (448 bytes):
+//   0..127: PartialHeads[16], 128..255: FullHeads[16], 256: LargeHead,
+//   264: DirBuckets, 272: DirCapacity, 280: DirCount, 288: DirUsed,
+//   296: CacheHead, 304: CacheCount, 320..447: OwnedHeads[16].
+// Page link layout: 0: PageNext, 8: PagePrev. Page size is 65536 bytes, 64 KiB aligned.
+
+// Allocate one 64 KiB page aligned to 64 KiB, or return NullAddress on failure.
+@Rt.Routine
+public function AllocatePage(): Mem.Address;
+begin
+  const PageSize: uint64 := cast 65536 as uint64;
+  #if target.os = 'windows'
+  return RawVirtualAlloc(Mem.NullAddress, PageSize, cast 12288 as uint32, cast 4 as uint32);
+  #else
+  return RawAlignedAllocate(PageSize, PageSize);
+  #endif
+end function;
+
+// Return whether newly allocated OS pages from AllocatePage are guaranteed zeroed.
+@Rt.Routine
+public function FreshPagesZeroed(): boolean;
+begin
+  #if target.os = 'windows'
+  return true;
+  #else
+  return false;
+  #endif
+end function;
+
+// Release one 64 KiB page allocated by AllocatePage.
+@Rt.Routine
+public procedure FreePage(Page: Mem.Address);
+begin
+  if Page <> Mem.NullAddress then
+    #if target.os = 'windows'
+    discard RawVirtualFree(Page, cast 0 as uint64, cast 32768 as uint32);
+    #else
+    RawAlignedFree(Page);
+    #endif
+  end if;
+end procedure;
+
+@Rt.Routine
+function HashPage(PageBits: uint64; Mask: uint64): uint64;
+begin
+  const Word: uint64 := PageBits shr cast 16 as uint64;
+  return (Word xor (Word shr cast 16 as uint64)) and Mask;
+end function;
+
+@Rt.Routine
+function FindEmpty(Buckets: Mem.Address; Capacity: uint64; Value: uint64): uint64;
+begin
+  const Mask: uint64 := Capacity - cast 1 as uint64;
+  var Bucket: uint64 := HashPage(Value, Mask);
+  while true do
+    const Current: uint64 := Mem.LoadU64(Buckets, Bucket shl cast 3 as uint64);
+    if (Current = cast 0 as uint64) or (Current = Value) then
+      return Bucket;
+    end if;
+
+    Bucket := (Bucket + cast 1 as uint64) and Mask;
+  end while;
+end function;
+
+@Rt.Routine
+function Rebuild(Allocator: Mem.Address; Next: uint64): boolean;
+begin
+  const Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
+  const Live: uint64 := Mem.LoadU64(Allocator, cast 280 as uint64);
+  const Bytes: uint64 := Next shl cast 3 as uint64;
+  const Fresh: Mem.Address := Mem.Allocate(Bytes);
+  if Fresh = Mem.NullAddress then
+    return false;
+  end if;
+
+  Mem.Zero(Fresh, Bytes);
+  const Previous: Mem.Address := Mem.LoadAddress(Allocator, cast 264 as uint64);
+  var Position: uint64 := cast 0 as uint64;
+  while Position < Capacity do
+    const Value: uint64 := Mem.LoadU64(Previous, Position shl cast 3 as uint64);
+    if Value > cast 1 as uint64 then
+      const Bucket: uint64 := FindEmpty(Fresh, Next, Value);
+      Mem.StoreU64(Fresh, Bucket shl cast 3 as uint64, Value);
+    end if;
+
+    Position := Position + cast 1 as uint64;
+  end while;
+
+  Mem.Free(Previous);
+  Mem.StoreAddress(Allocator, cast 264 as uint64, Fresh);
+  Mem.StoreU64(Allocator, cast 272 as uint64, Next);
+  Mem.StoreU64(Allocator, cast 288 as uint64, Live);
+  return true;
+end function;
+
+@Rt.Routine
+function Reserve(Allocator: Mem.Address): boolean;
+begin
+  const Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
+  const Live: uint64 := Mem.LoadU64(Allocator, cast 280 as uint64);
+  var Next: uint64 := if Capacity = cast 0 as uint64 then
+    cast 64 as uint64
+  else
+    Capacity
+  end if;
+  if Live + cast 1 as uint64 >= (Next shr cast 2 as uint64) then
+    if Next > cast 1152921504606846975 as uint64 then
+      return false;
+    end if;
+
+    Next := Next shl cast 1 as uint64;
+  end if;
+
+  return Rebuild(Allocator, Next);
+end function;
+
+// Register an aligned Page base in Allocator's page directory.
+@Rt.Routine
+public function Add(Allocator: Mem.Address; Page: Mem.Address): boolean;
+begin
+  var Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
+  const Used: uint64 := Mem.LoadU64(Allocator, cast 288 as uint64);
+  if (Capacity = cast 0 as uint64) or (Used + cast 1 as uint64 >= (Capacity shr
+    cast 1 as uint64))
+  then
+    if not Reserve(Allocator) then
+      return false;
+    end if;
+
+    Capacity := Mem.LoadU64(Allocator, cast 272 as uint64);
+  end if;
+
+  const Buckets: Mem.Address := Mem.LoadAddress(Allocator, cast 264 as uint64);
+  const Mask: uint64 := Capacity - cast 1 as uint64;
+  const Value: uint64 := Mem.AddressBits(Page);
+  var Bucket: uint64 := HashPage(Value, Mask);
+  var Current: uint64 := Mem.LoadU64(Buckets, Bucket shl cast 3 as uint64);
+  while Current > cast 1 as uint64 do
+    Bucket := (Bucket + cast 1 as uint64) and Mask;
+    Current := Mem.LoadU64(Buckets, Bucket shl cast 3 as uint64);
+  end while;
+
+  Mem.StoreU64(Buckets, Bucket shl cast 3 as uint64, Value);
+  if Current = cast 0 as uint64 then
+    Mem.StoreU64(
+      Allocator,
+      cast 288 as uint64,
+      Mem.LoadU64(Allocator, cast 288 as uint64) + cast 1 as uint64
+    );
+  end if;
+
+  Mem.StoreU64(
+    Allocator,
+    cast 280 as uint64,
+    Mem.LoadU64(Allocator, cast 280 as uint64) + cast 1 as uint64
+  );
+  return true;
+end function;
+
+// Remove Page from Allocator's page directory using backward-shift deletion.
+@Rt.Routine
+public procedure Remove(Allocator: Mem.Address; Page: Mem.Address);
+begin
+  const Capacity: uint64 := Mem.LoadU64(Allocator, cast 272 as uint64);
+  if Capacity = cast 0 as uint64 then
+    return;
+  end if;
+
+  const Buckets: Mem.Address := Mem.LoadAddress(Allocator, cast 264 as uint64);
+  const Mask: uint64 := Capacity - cast 1 as uint64;
+  const Value: uint64 := Mem.AddressBits(Page);
+  var Bucket: uint64 := HashPage(Value, Mask);
+  while true do
+    const Current: uint64 := Mem.LoadU64(Buckets, Bucket shl cast 3 as uint64);
+    if Current = Value then
+      Mem.StoreU64(
+        Allocator,
+        cast 280 as uint64,
+        Mem.LoadU64(Allocator, cast 280 as uint64) - cast 1 as uint64
+      );
+      Mem.StoreU64(
+        Allocator,
+        cast 288 as uint64,
+        Mem.LoadU64(Allocator, cast 288 as uint64) - cast 1 as uint64
+      );
+      var Hole: uint64 := Bucket;
+      var Next: uint64 := (Bucket + cast 1 as uint64) and Mask;
+      while true do
+        const Entry: uint64 := Mem.LoadU64(Buckets, Next shl cast 3 as uint64);
+        if Entry = cast 0 as uint64 then
+          break;
+        end if;
+
+        const Home: uint64 := HashPage(Entry, Mask);
+        if ((Hole + Capacity - Home) and Mask) < ((Next + Capacity - Home) and Mask) then
+          Mem.StoreU64(Buckets, Hole shl cast 3 as uint64, Entry);
+          Hole := Next;
+        end if;
+
+        Next := (Next + cast 1 as uint64) and Mask;
+      end while;
+
+      Mem.StoreU64(Buckets, Hole shl cast 3 as uint64, cast 0 as uint64);
+      return;
+    end if;
+
+    if Current = cast 0 as uint64 then
+      return;
+    end if;
+
+    Bucket := (Bucket + cast 1 as uint64) and Mask;
+  end while;
+end procedure;
+
+// Insert Page at the head of the doubly-linked list stored at HeadOffset in Allocator.
+@Rt.Routine
+public procedure LinkPage(Allocator: Mem.Address; HeadOffset: uint64; Page: Mem.Address);
+begin
+  const OldHead: Mem.Address := Mem.LoadAddress(Allocator, HeadOffset);
+  Mem.StoreAddress(Page, cast 8 as uint64, Mem.NullAddress);
+  Mem.StoreAddress(Page, cast 0 as uint64, OldHead);
+  if OldHead <> Mem.NullAddress then
+    Mem.StoreAddress(OldHead, cast 8 as uint64, Page);
+  end if;
+
+  Mem.StoreAddress(Allocator, HeadOffset, Page);
+end procedure;
+
+// Unlink Page from the doubly-linked list stored at HeadOffset in Allocator.
+@Rt.Routine
+public procedure UnlinkPage(Allocator: Mem.Address; HeadOffset: uint64; Page: Mem.Address);
+begin
+  const Prev: Mem.Address := Mem.LoadAddress(Page, cast 8 as uint64);
+  const Next: Mem.Address := Mem.LoadAddress(Page, cast 0 as uint64);
+  if Prev <> Mem.NullAddress then
+    Mem.StoreAddress(Prev, cast 0 as uint64, Next);
+  else
+    Mem.StoreAddress(Allocator, HeadOffset, Next);
+  end if;
+
+  if Next <> Mem.NullAddress then
+    Mem.StoreAddress(Next, cast 8 as uint64, Prev);
+  end if;
+
+  Mem.StoreAddress(Page, cast 8 as uint64, Mem.NullAddress);
+  Mem.StoreAddress(Page, cast 0 as uint64, Mem.NullAddress);
+end procedure;
+
+// Pop a cached empty page from Allocator, or return NullAddress when the cache is empty.
+@Rt.Routine
+public function PopCachedPage(Allocator: Mem.Address): Mem.Address;
+begin
+  const Cached: Mem.Address := Mem.LoadAddress(Allocator, cast 296 as uint64);
+  if Cached <> Mem.NullAddress then
+    Mem.StoreAddress(Allocator, cast 296 as uint64, Mem.LoadAddress(Cached, cast 0 as uint64));
+    Mem.StoreU64(
+      Allocator,
+      cast 304 as uint64,
+      Mem.LoadU64(Allocator, cast 304 as uint64) - cast 1 as uint64
+    );
+    return Cached;
+  end if;
+
+  return Mem.NullAddress;
+end function;
+
+// Keep up to 8 MiB of empty pages for reuse across ARC commits.
+@Rt.Routine
+public procedure ReleasePage(Allocator: Mem.Address; Page: Mem.Address);
+begin
+  const Count: uint64 := Mem.LoadU64(Allocator, cast 304 as uint64);
+  if Count < cast 128 as uint64 then
+    Mem.StoreAddress(Page, cast 0 as uint64, Mem.LoadAddress(Allocator, cast 296 as uint64));
+    Mem.StoreAddress(Page, cast 8 as uint64, Mem.NullAddress);
+    Mem.StoreAddress(Allocator, cast 296 as uint64, Page);
+    Mem.StoreU64(Allocator, cast 304 as uint64, Count + cast 1 as uint64);
+    return;
+  end if;
+
+  FreePage(Page);
+end procedure;
+
+// Free all cached pages and the page directory table in Allocator.
+@Rt.Routine
+public procedure DisposeDirectory(Allocator: Mem.Address);
+begin
+  var Cached: Mem.Address := Mem.LoadAddress(Allocator, cast 296 as uint64);
+  while Cached <> Mem.NullAddress do
+    const Next: Mem.Address := Mem.LoadAddress(Cached, cast 0 as uint64);
+    FreePage(Cached);
+    Cached := Next;
+  end while;
+
+  Mem.StoreAddress(Allocator, cast 296 as uint64, Mem.NullAddress);
+  Mem.StoreU64(Allocator, cast 304 as uint64, cast 0 as uint64);
+  Mem.Free(Mem.LoadAddress(Allocator, cast 264 as uint64));
+  Mem.StoreAddress(Allocator, cast 264 as uint64, Mem.NullAddress);
+  Mem.StoreU64(Allocator, cast 272 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Allocator, cast 280 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Allocator, cast 288 as uint64, cast 0 as uint64);
+end procedure;
+
+end unit;
+

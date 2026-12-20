@@ -1,0 +1,218 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.Inline;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.InlineSplice as Splice;
+
+const MaxCalleeOps: int64 := 45;
+const MaxCalleeBlocks: int64 := 8;
+const MaxCallerOps: int64 := 280;
+const TinyCalleeOps: int64 := 16;
+const TinyCalleeBlocks: int64 := 4;
+const MaxTinyCallerOps: int64 := 900;
+const MaxInlinedSites: int64 := 8;
+const MaxTinySites: int64 := 24;
+// Runtime images that name one address in every routine: bindings, current fiber, execution cells.
+const SharedImages: array of uint64 := [1, 3, 4];
+
+function CheckInlineable(
+  Callee: Ssa.Graph;
+  AllowCaptures: boolean;
+  AllowCalls: boolean;
+  Runtime: boolean;
+  CallerId: uint64;
+  CalleeId: uint64
+): boolean;
+begin
+  if ((not AllowCaptures) and (Callee.CaptureCount <> 0)) or (Callee.Runtime <> Runtime)
+    or Callee.Debugging
+    or (Callee.Blocks.Length() = 0) or (Callee.Blocks.Length() > MaxCalleeBlocks)
+    or (Callee.Slots.Length() > 4)
+  then
+    return false;
+  end if;
+
+  var BorrowParam: array of boolean := array.CreateFilled(Callee.ValueTypes.Length(), false);
+  for P: int64 in Callee.Blocks[0].Parameters do
+    if Callee.ValueRoles[P] = Op.RoleBorrow then
+      BorrowParam[P] := true;
+    elsif Callee.ValueRoles[P] <> Op.RoleValue then
+      return false;
+    end if;
+  end for;
+
+  for S: int64 in Callee.EntrySlots do
+    if (S >= 0) and (Callee.Slots[S].Role <> Op.RoleValue) then
+      return false;
+    end if;
+  end for;
+
+  var OpCount: int64 := 0;
+  var HasReturn: boolean := false;
+  for Body: Ssa.Block in Callee.Blocks do
+    if Body.Backward or (Body.Terminator = Op.TermRawAbort) then
+      return false;
+    end if;
+
+    if Body.Terminator = Op.TermReturn then
+      if Callee.ValueRoles[Body.Operand] <> Op.RoleValue then
+        return false;
+      end if;
+
+      HasReturn := true;
+    elsif Body.Terminator = Op.TermReturnVoid then
+      HasReturn := true;
+    end if;
+
+    if (Body.Operand >= 0) and BorrowParam[Body.Operand] then
+      return false;
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      for Arg: int64 in Edge.Arguments do
+        if BorrowParam[Arg] then
+          return false;
+        end if;
+      end for;
+    end for;
+
+    OpCount := OpCount + Body.Operations.Length();
+    if OpCount > MaxCalleeOps then
+      return false;
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.Call) or (Step.Kind = Op.CallValue) then
+        if not AllowCalls then
+          return false;
+        elsif (Step.Kind = Op.Call) and ((Step.Aux0 = CallerId) or (Step.Aux0 = CalleeId)) then
+          return false;
+        end if;
+      elsif Step.Kind in [
+        Op.RunGraph, Op.CleanupPush, Op.CleanupPop, Op.DropOwner,
+        Op.MoveOwned, Op.AppendOwned, Op.MakeOwnedObject, Op.RuntimeStack,
+        Op.CallC, Op.CallCPointer, Op.RuntimeService
+      ]
+        or ((Step.Kind = Op.RuntimeImage) and not (Step.Aux0 in SharedImages))
+      then
+        return false;
+      end if;
+
+      if (Step.Kind <> Op.LoadBorrow) and (Step.Kind <> Op.StoreBorrow) then
+        for Id: int64 in Step.Inputs do
+          if BorrowParam[Id] then
+            return false;
+          end if;
+        end for;
+      elsif (Step.Kind = Op.StoreBorrow) and BorrowParam[Step.Inputs[1]] then
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return HasReturn;
+end function;
+
+// Report whether Callee is a small, loop-free leaf routine eligible for direct inlining.
+public function CanInline(Callee: Ssa.Graph): boolean;
+begin
+  return CheckInlineable(Callee, false, false, false, cast 0 as uint64, cast 0 as uint64);
+end function;
+
+// Report whether raw runtime routine Callee is a small, loop-free leaf for direct inlining.
+public function CanInlineRuntime(Callee: Ssa.Graph): boolean;
+begin
+  return CheckInlineable(Callee, false, false, true, cast 0 as uint64, cast 0 as uint64);
+end function;
+
+// Report whether closure Callee is a small, loop-free routine eligible for call-site splicing.
+public function CanInlineClosure(Callee: Ssa.Graph; CallerId: uint64; CalleeId: uint64): boolean;
+begin
+  return CheckInlineable(Callee, true, true, false, CallerId, CalleeId);
+end function;
+
+// Inline eligible hot small leaf callees into Caller. Sets Changed when at least one site inlines.
+public function Optimize(
+  CallerId: uint64;
+  EntryRoutine: uint64;
+  Caller: Ssa.Graph;
+  Graphs: array of Ssa.Graph;
+  Inlineable: array of boolean;
+  CallCounts: array of int64;
+  var Changed: boolean
+): Ssa.Graph;
+requires Caller.Blocks.Length() > 0;
+begin
+  Changed := false;
+  if (CallerId = EntryRoutine) or Caller.Debugging then
+    return Caller;
+  end if;
+
+  var Output: Ssa.Graph := Caller;
+  var OpsCount: int64 := Flow.TotalOps(Output);
+  var InlinedSites: int64 := 0;
+  var B: int64 := 0;
+  while (B < Output.Blocks.Length()) and (InlinedSites < MaxTinySites)
+    and (OpsCount < MaxTinyCallerOps) do
+    const Body: Ssa.Block := Output.Blocks[B];
+    var DidInline: boolean := false;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if Step.Kind <> Op.Call then
+        continue;
+      end if;
+      const CalleeId: int64 := cast Step.Aux0 as int64;
+      if (CalleeId < 0) or (CalleeId >= Inlineable.Length())
+        or (Step.Aux0 = CallerId) or not Inlineable[CalleeId]
+      then
+        continue;
+      end if;
+
+      if (CallCounts[CalleeId] < 2) and not Body.Backward then
+        continue;
+      end if;
+
+      const Callee: Ssa.Graph := Graphs[CalleeId];
+      const CalleeOps: int64 := Flow.TotalOps(Callee);
+      const IsTiny: boolean := (CalleeOps <= TinyCalleeOps)
+        and (Callee.Blocks.Length() <= TinyCalleeBlocks);
+      const SiteCap: int64 := if IsTiny then
+        MaxTinySites
+      else
+        MaxInlinedSites
+      end if;
+      const CallerCap: int64 := if IsTiny then
+        MaxTinyCallerOps
+      else
+        MaxCallerOps
+      end if;
+      if (InlinedSites >= SiteCap) or (OpsCount + CalleeOps > CallerCap) then
+        continue;
+      end if;
+
+      case Splice.SpliceCall(Output, B, I, Callee) of
+        when Some(const Next: Ssa.Graph):
+          Output := Next;
+          OpsCount := OpsCount + CalleeOps;
+          InlinedSites := InlinedSites + 1;
+          Changed := true;
+          DidInline := true;
+          break;
+        when None:
+          null;
+      end case;
+    end for;
+
+    if not DidInline then
+      B := B + 1;
+    end if;
+  end while;
+
+  return Output;
+end function;
+
+end unit;
+

@@ -1,0 +1,34 @@
+// [Documentation](../../../README.md#navigation-page)
+
+unit Pages.Navigation.State;
+
+// Values retained while the Navigation page is hidden.
+public type State = record
+  // Underlined tab.
+  public Tab: int64 := 0;
+  // Independent pill tab.
+  public Pill: int64 := 0;
+  // Zero-based page in the twelve-page example.
+  public PageIndex: int64 := 0;
+  // Current step in the sample workflow.
+  public Step: int64 := 1;
+end record;
+
+// Events from the Navigation controls.
+public type Message = enum
+  // Select an underlined tab by index.
+  ChooseTab(Index: int64);
+  // Select an account tab by index.
+  ChoosePill(Index: int64);
+  // Select a zero-based page in the pager.
+  ChoosePage(Index: int64);
+  // Return to the previous step if available.
+  BackStep;
+  // Advance one step or stay on the final step.
+  NextStep;
+  // Acknowledge a visual example without changing state.
+  Preview;
+end enum;
+
+end unit;
+

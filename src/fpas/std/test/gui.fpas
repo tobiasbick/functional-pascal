@@ -1,0 +1,493 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+unit Std.Test.Gui;
+
+uses Std.Interop.C as C;
+uses Std.Test.Gui.Inspection as Inspect;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Events as Signals;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Navigation.Native as Nav;
+uses Std.Ui.Gui.Rendering.Frame as Frame;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+
+// Retained state for one test context.
+public type Session = record
+  Buffers: Editors.Table;
+
+  // Start with empty editor state.
+  public static function Open(): Session;
+  begin
+    return Session(Buffers := Editors.Open());
+  end function;
+
+  // Draw Tree inside an active CUI frame. Return the messages in dispatch order.
+  public static function Paint of TMsg(
+    var State: Session;
+    Context: cpointer of C.Untyped;
+    Tree: Views.View of TMsg;
+    Number: int64
+  ): array of TMsg;
+  requires Number > 0;
+  begin
+    return Frame.Paint(Context, Tree, var State.Buffers, Number, None, false, None, []).Unwrap();
+  end function;
+
+  // Release editor memory before the caller destroys the context.
+  public static procedure Close(var State: Session);
+  begin
+    Editors.Sweep(var State.Buffers, 0);
+    State := Session.Open();
+  end procedure;
+end record;
+
+library Cui 'cui';
+
+// Geometry, controls and surfaces copied after layout.
+public type Bounds = Inspect.Bounds;
+
+// Report the submitted widget and its interactive descendants.
+public type Control = Inspect.Control;
+
+// Address an interactive descendant by its position in the frame.
+public type Part = Inspect.Part;
+
+// Distinguish active surfaces from closing ones.
+public type Layer = Inspect.Layer;
+
+// Inspect a floating surface independently of its trigger.
+public type Overlay = Inspect.Overlay;
+
+// Read displayed text and its layout bounds.
+public type Label = Inspect.Label;
+
+function Create(
+  Options: option of Raw.Context
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure ResizeWindow(
+  Window: Raw.App;
+  Width: int32;
+  Height: int32
+) external Cui name 'cui_app_set_size';
+
+function Scale(Ui: Raw.Context): float32 external Cui name 'cui_dpi_scale';
+
+function Software(Window: Raw.App): boolean external Cui name 'cui_app_is_software';
+
+procedure BeginFrame(Ui: Raw.Context; Seconds: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+// Send events in order before the next layout. Use logical coordinates and CUI key codes.
+public type Input = enum
+  MoveTo(X: float32; Y: float32);
+  Button(Index: int32; Down: boolean);
+  Scroll(X: float32; Y: float32);
+  Keyboard(Code: int32; Down: boolean; Modifiers: int32);
+  EnterText(Value: string);
+  WindowFocus(Active: boolean);
+  Resize(Width: float32; Height: float32);
+  ReducedMotion(Reduced: boolean);
+  // Target the last layout. Index -1 addresses the control, 0 its first interactive part.
+  Focus(Name: string; Index: int64);
+  // Set the vertical offset of a named scroll area.
+  ScrollTo(Name: string; Offset: float32);
+  // Simulate external file movement and delivery at logical coordinates.
+  FileHoverAt(Active: boolean; X: float32; Y: float32);
+  DropFiles(Paths: array of string; X: float32; Y: float32);
+  ClearFocus;
+  DisableFrame;
+  WakeAfter(Delay: float32);
+end enum;
+
+public type Snapshot of TMsg = record
+  public Number: int64;
+  public Messages: array of TMsg;
+  public Controls: array of Control;
+  // Clipped text nodes and floating surfaces in submission order.
+  public Labels: array of Label;
+  public Overlays: array of Overlay;
+  // Hover card bodies submitted this frame, including any closing animation.
+  public HoverCards: array of string;
+  public HasFocus: boolean;
+  // Window activation is independent of the focused control.
+  public WindowFocused: boolean;
+  // Device pixels per logical point.
+  public Scale: float32;
+  public NeedsRedraw: boolean;
+  public NextWakeup: float32;
+  public Width: float32;
+  public Height: float32;
+  public Failure: option of string;
+end record;
+
+// Borrow this state only inside Run.
+public type Driver = record
+  Ui: Raw.Context;
+  Window: option of Raw.App := None;
+  Padding: option of float32 := None;
+  State: Session;
+  Number: int64 := 0;
+  Previous: array of Control := [];
+  Width: float32;
+  Height: float32;
+end record;
+
+// Compare geometry of two completed frames in the same context.
+public function Geometry(Host: Driver): uint32;
+begin
+  return Inspect.Geometry(Host.Ui);
+end function;
+
+type Owner = record
+  public Ui: Raw.Context;
+  public Window: option of Raw.App := None;
+
+  release procedure Close(Self: Owner);
+  begin
+    case Self.Window of
+      when Some(const App: Raw.App):
+        Raw.Close(App);
+      when None:
+        Destroy(Self.Ui);
+    end case;
+  end procedure;
+end record;
+
+// Return copied evidence from Exercise. Assert on the result after cleanup.
+public function Run of T(
+  Width: float32;
+  Height: float32;
+  Exercise: function(var Host: Driver): T
+): T;
+requires (Width > 0.0) and (Height > 0.0);
+begin
+  using const Context: Owner := Owner(Ui := Create(None).Unwrap());
+  Size(Context.Ui, Width, Height, 1.0);
+  Inspect.Motion(Context.Ui, true);
+  var Host: Driver := Driver(
+    Ui := Context.Ui,
+    State := Session.Open(),
+    Width := Width,
+    Height := Height
+  );
+  const Evidence: T := Exercise(var Host);
+  Session.Close(var Host.State);
+  return Evidence;
+end function;
+
+// Run Exercise on the calling thread in a real software window with the given
+// Settings. Return its copied evidence after releasing the editors and window.
+public function RunWindow of T(Settings: Gui.Options; Exercise: function(var Host: Driver): T): T;
+requires (Settings.Width > 0) and (Settings.Height > 0) and Editors.ValidText(Settings.Title);
+begin
+  using const Title: C.Block of C.Char := C.TextBlock(Settings.Title);
+  using const Options: C.Block of Raw.AppOptions := C.Allocate(1);
+  Options.Store(
+    0, Raw.AppOptions(
+      Title := Title.Address(), Width := Settings.Width, Height := Settings.Height,
+      MinWidth := Settings.MinWidth, MinHeight := Settings.MinHeight,
+      CustomTitleBar := Settings.CustomTitleBar, LoadSystemCjk := Settings.LoadSystemCjk,
+      Continuous := true, RenderMode := Raw.Renderer.Software
+    )
+  );
+  const Opened: option of Raw.App := Raw.Open(Options.Address());
+  if Opened is None then
+    panic('Cannot open a GUI test window. Check the display and software renderer.');
+  end if;
+
+  using const Context: Owner := Owner(Ui := Raw.Ui(Opened.Unwrap()), Window := Opened);
+  if not Software(Opened.Unwrap()) then
+    panic('Expected a software window. Check CUI_RENDERER.');
+  end if;
+
+  Inspect.Motion(Context.Ui, true);
+  var Host: Driver := Driver(
+    Ui := Context.Ui,
+    Window := Opened,
+    Padding := Settings.ContentPadding,
+    State := Session.Open(),
+    Width := cast Settings.Width as float32,
+    Height := cast Settings.Height as float32
+  );
+  const Evidence: T := Exercise(var Host);
+  Session.Close(var Host.State);
+  return Evidence;
+end function;
+
+// Capture one completed layout before the application dispatches any messages.
+// A window advances its own clock. A display-free context advances by Seconds.
+public function Step of TMsg(
+  var Host: Driver;
+  Tree: Views.View of TMsg;
+  Events: array of Input;
+  Seconds: float32
+): Snapshot of TMsg;
+requires Seconds >= 0.0;
+begin
+  return StepWithShortcuts(var Host, Tree, Events, Seconds, []);
+end function;
+
+// Resolve the same primary shortcuts as the window host before drawing the view.
+public function StepWithShortcuts of TMsg(
+  var Host: Driver;
+  Tree: Views.View of TMsg;
+  Events: array of Input;
+  Seconds: float32;
+  Shortcuts: array of Signals.PrimaryShortcut of TMsg
+): Snapshot of TMsg;
+requires Seconds >= 0.0;
+begin
+  const Ui: Raw.Context := Host.Ui;
+  var Disabled: boolean := false;
+  var Timer: option of float32 := None;
+  var Requests: array of Mvu.ScrollRequest := [];
+  var Failure: option of string := None;
+  var Requested: uint32 := 0;
+  for Event: Input in Events do
+    case Event of
+      when Input.ReducedMotion(const Reduced: boolean):
+        Inspect.Motion(Ui, Reduced);
+      when Input.Focus(const Name: string, const Index: int64):
+        Requested := Inspect.Target(Host.Previous, Name, Index);
+        if Requested = 0 then
+          Failure := Some('Expected a unique visible focus target: ' + Name);
+        else
+          Raw.Focus(Ui, Requested);
+        end if;
+      when Input.ScrollTo(const Name: string, const Offset: float32):
+        if Inspect.CanScroll(Host.Previous, Name, Offset) then
+          Requests := Requests + [Mvu.ScrollRequest.To(Name, Offset)];
+        else
+          Failure := Some('Expected a unique scroll area and finite nonnegative offset: ' + Name);
+        end if;
+      when Input.FileHoverAt(const Active: boolean, const X: float32, const Y: float32):
+        Inspect.FileHover(Ui, Active, X, Y);
+      when Input.DropFiles(const Paths: array of string, const X: float32, const Y: float32):
+        if not Inspect.Files(Ui, Paths, X, Y) then
+          Failure := Some('Supply 1 to 64 nonempty file paths without NUL per frame.');
+        end if;
+      when Input.ClearFocus:
+        Requested := 0;
+        Raw.Focus(Ui, 0);
+      when Input.DisableFrame:
+        Disabled := true;
+      when Input.WakeAfter(const Delay: float32):
+        if (Timer is None) or (Delay < Timer.Unwrap()) then
+          Timer := Some(Delay);
+        end if;
+      when Input.MoveTo(const X: float32, const Y: float32):
+        Inspect.Move(Ui, X, Y);
+      when Input.Button(const Index: int32, const Down: boolean):
+        Inspect.Mouse(Ui, Index, Down);
+      when Input.Scroll(const X: float32, const Y: float32):
+        Inspect.Wheel(Ui, X, Y);
+      when Input.Keyboard(const Code: int32, const Down: boolean, const Modifiers: int32):
+        Inspect.Key(Ui, Code, Down, Modifiers);
+      when Input.EnterText(const Value: string):
+        Inspect.Text(Ui, Value);
+      when Input.WindowFocus(const Active: boolean):
+        Inspect.Activate(Ui, Active);
+      when Input.Resize(const Width: float32, const Height: float32):
+        if Host.Window is Some(_) then
+          // The next native frame reports the size accepted by the window manager.
+          ResizeWindow(Host.Window.Unwrap(), cast Width as int32, cast Height as int32);
+        else
+          Host.Width := Width;
+          Host.Height := Height;
+          Size(Ui, Width, Height, 1.0);
+        end if;
+    end case;
+  end for;
+
+  Host.Number := Host.Number + 1;
+  // CUI resolves Tab traversal at frame start. Queue the same inputs before
+  // both begin_frame and app_frame, after the previous layout has ended.
+  case Host.Window of
+    when None:
+      BeginFrame(Ui, Seconds);
+    when Some(const Window: Raw.App):
+      if not Raw.Frame(Window) then
+        panic('GUI test window closed before the next step');
+      end if;
+      const Viewport: Nav.Vector := Nav.Viewport(Ui);
+      Host.Width := Viewport.X;
+      Host.Height := Viewport.Y;
+  end case;
+
+  if Timer is Some(_) then
+    Raw.RequestWakeup(Ui, Timer.Unwrap());
+  end if;
+  var Pass: Widgets.FrameState of TMsg := Widgets.FrameState(
+    Ui := Ui,
+    Number := Host.Number,
+    Focus := None,
+    Live := false,
+    Observe := true,
+    Position := Some(Inspect.Position)
+  );
+  case Gui.ShortcutMessages(Ui, Shortcuts) of
+    when Ok(const Commands: array of TMsg):
+      Pass.Messages := Commands;
+    when Error(_):
+      Failure := Some('Invalid primary shortcut key.');
+  end case;
+
+  Raw.PushDisabled(Ui, Disabled);
+  const Padding: option of float32 := Host.Padding;
+  Frame.Submit(var Pass, Tree, var Host.State.Buffers, Padding, Requests);
+  Raw.PopDisabled(Ui);
+  EndFrame(Ui);
+  Editors.Sweep(var Host.State.Buffers, Pass.Number);
+  const Focus: uint32 := Inspect.Focused(Ui);
+  const Layout: Inspect.Layout := Inspect.Capture(Ui, Pass.Controls, Disabled, Focus);
+  if (Requested <> 0) and (Focus <> Requested) then
+    Raw.Focus(Ui, 0);
+    Failure := Some('The requested control did not receive focus.');
+  end if;
+
+  if Pass.Failure is Some(_) then
+    Failure := Pass.Failure;
+  end if;
+
+  Host.Previous := if Failure is None then
+    Layout.Controls
+  else
+    []
+  end if;
+
+  return Snapshot(
+    Number := Host.Number,
+    Messages := Pass.Messages,
+    Controls := Layout.Controls,
+    Labels := Layout.Labels,
+    Overlays := Layout.Overlays,
+    HoverCards := Pass.HoverCards,
+    HasFocus := Focus <> 0,
+    WindowFocused := Raw.WindowFocused(Ui),
+    Scale := Scale(Ui),
+    NeedsRedraw := Inspect.Redraw(Ui),
+    NextWakeup := Inspect.Wakeup(Ui),
+    Width := Host.Width,
+    Height := Host.Height,
+    Failure := Failure
+  );
+end function;
+
+function DecimalText(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+public type Problem = error
+  Invalid(Detail: string) = 'GUI observation failed';
+end error;
+
+// Reject missing, duplicate, disabled and clipped controls. Never reuse a previous frame.
+public function Find of TMsg(Shot: Snapshot of TMsg; Name: string): result of (Control, Problem);
+begin
+  var Names: string := '';
+  var Matches: array of Control := [];
+  for Item: Control in Shot.Controls do
+    Names := Names + ' ' + Item.Name;
+    if Item.Name = Name then
+      Matches := Matches + [Item];
+    end if;
+  end for;
+  const Prefix: string := 'Frame ' + DecimalText(Shot.Number) + ', target ' + Name + ': ';
+  if Shot.Failure is Some(_) then
+    return Error(Problem.Invalid(Prefix + Shot.Failure.Unwrap()));
+  end if;
+
+  if Matches.Length() <> 1 then
+    return Error(
+      Problem.Invalid(Prefix + DecimalText(Matches.Length()) + ' matches. Candidates:' + Names)
+    );
+  end if;
+  const Area: Bounds := Matches[0].Area;
+  if not Matches[
+    0
+  ].Enabled or (Matches[0].Visible.Width <= 0.0) or (Matches[0].Visible.Height <= 0.0)
+    or (Area.X < 0.0) or (Area.Y < 0.0) or (Area.X + Area.Width > Shot.Width)
+    or (Area.Y + Area.Height > Shot.Height)
+  then
+    return Error(Problem.Invalid(Prefix + 'disabled or outside viewport. Candidates:' + Names));
+  end if;
+
+  return Ok(Matches[0]);
+end function;
+
+// Bound a wait by both the number of frames and simulated elapsed time.
+public function WaitFor of TMsg(
+  var Host: Driver;
+  Tree: Views.View of TMsg;
+  Name: string;
+  Frames: int64;
+  Seconds: float32
+): result of (Control, Problem);
+requires (Frames > 0) and (Seconds > 0.0);
+begin
+  var Elapsed: float32 := 0.0;
+  var Detail: string := Name;
+  for Index: int64 := 1 to Frames do
+    const Delta: float32 := if Seconds - Elapsed < 0.016 then
+      Seconds - Elapsed
+    else
+      0.016
+    end if;
+    const Shot: Snapshot of TMsg := Step(var Host, Tree, [], Delta);
+    if Shot.Messages.Length() <> 0 then
+      return Error(Problem.Invalid('Unexpected input while waiting for ' + Name));
+    end if;
+
+    case Find(Shot, Name) of
+      when Ok(const Target: Control):
+        return Ok(Target);
+      when Error(Problem.Invalid(const Reason: string)):
+        Detail := Reason;
+    end case;
+
+    Elapsed := Elapsed + Delta;
+    if (Elapsed >= Seconds) or (Shot.Failure is Some(_)) then
+      break;
+    end if;
+  end for;
+
+  return Error(Problem.Invalid('Timed out. ' + Detail));
+end function;
+
+// Compare one complete dispatch batch, including order and duplicates.
+public function Mismatch of TMsg(Shot: Snapshot of TMsg; Expected: array of TMsg): option of string;
+where TMsg: Equatable;
+begin
+  if Shot.Failure is Some(_) then
+    return Shot.Failure;
+  end if;
+
+  if Shot.Messages = Expected then
+    return None;
+  end if;
+
+  return Some(
+    'Frame ' + DecimalText(Shot.Number) + ': expected ' +
+    DecimalText(Expected.Length()) + ' messages, received ' + DecimalText(Shot.Messages.Length()) +
+    '. Check payload and order.'
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "gui-gallery-tests",
+  "kind": "tests",
+  "root": "..",
+  "namespaces": [
+    "Tests.Support",
+    "Tests.Behavior",
+    "Tests.Voice",
+    "Tests.Editing",
+    "Tests.NavigationCatalog",
+    "Tests.NavigationModel",
+    "Tests.PageUpdates",
+    "Tests.Verification",
+    "Tests.VerificationChecks",
+    "Tests.PixelComparison",
+    "Tests.Pixels"
+  ],
+  "references": ["../navigation.fpasproj"]
+}

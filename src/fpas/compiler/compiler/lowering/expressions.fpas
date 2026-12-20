@@ -1,0 +1,472 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Aggregates as Aggregates;
+uses Compiler.Lowering.Expressions.Arrays as Arrays;
+uses Compiler.Lowering.Expressions.Branches as Branches;
+uses Compiler.Lowering.Expressions.Members as Members;
+uses Compiler.Lowering.Expressions.Names as Names;
+uses Compiler.Lowering.Expressions.Values.Operators as Operators;
+uses Compiler.Lowering.Expressions.Values.Propagation as Propagation;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Variants as Variants;
+uses Compiler.Lowering.Patterns as Match;
+uses Compiler.Lowering.Symbols.TypeRules as TypeRules;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Targets.Context as LoweringContext;
+uses Compiler.Lowering.Types as Layouts;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Types as SemanticTypes;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure UnsetClosureCompiler(
+  Tree: Syntax.Pool;
+  NodeId: int64;
+  Item: Nodes.Node;
+  IsFunction: boolean
+);
+begin
+  discard Tree;
+  discard NodeId;
+  discard IsFunction;
+  Origin.FailAt(Item.StartByte, 'Closure compiler is not initialized');
+end procedure;
+
+// Callback installed by the declaration compiler to emit a closure body. Its flag distinguishes
+// function and procedure closures.
+public var ClosureCompiler: procedure(
+  Tree: Syntax.Pool;
+  NodeId: int64;
+  Item: Nodes.Node;
+  IsFunction: boolean
+) := UnsetClosureCompiler;
+
+function LeadingValue(Tree: Syntax.Pool; Id: int64): int64;
+begin
+  var Leaf: int64 := Id;
+  var Item: Nodes.Node := Syntax.Read(Tree, Id);
+  while Item.Tag in [
+    Nodes.Kind.Call,
+    Nodes.Kind.Member,
+    Nodes.Kind.Index,
+    Nodes.Kind.Slice,
+    Nodes.Kind.Update
+  ] do
+    Leaf := Item.FirstChild;
+    Item := Syntax.Read(Tree, Leaf);
+  end while;
+
+  return Leaf;
+end function;
+
+procedure EmitNumber(Id: int64; Lit: NumLiteral.LiteralSpec; Position: int64);
+begin
+  const Checked: int64 := LoweringContext.Expression(Id).TypeId;
+  case Layouts.Layout(LoweringContext.Workspace(), Checked, Position) of
+    when Some(const Target: int64):
+      Val.NumericLiteral(Lit, Target, Position);
+    when None:
+      Origin.FailAt(Position, 'The checked numeric literal has no layout');
+  end case;
+end procedure;
+
+procedure EmitLiteral(Id: int64; Item: Nodes.Node);
+begin
+  if Item.Modifier = 'interpolation' then
+    Val.TextLiteral(Item.Name.ToUtf8Bytes());
+    return;
+  end if;
+
+  if Item.Name in ['true', 'false'] then
+    Val.BoolLiteral(Item.Name = 'true');
+  elsif Item.Name = 'None' then
+    Variants.MakeNone(Item.StartByte);
+  else
+    case Val.DecodeText(Item.StartByte) of
+      when Some(const Bytes: array of uint8):
+        const Checked: int64 := LoweringContext.Expression(Id).TypeId;
+        if SemanticTypes.Read(
+          LoweringContext.Workspace().TypeTable,
+          Checked
+        ).Tag = SemanticTypes.Kind.CharValue
+        then
+          Val.CharLiteral(Bytes, Item.StartByte);
+        else
+          Val.TextLiteral(Bytes);
+        end if;
+      when None:
+        case Val.DecodeNumber(Item.StartByte, false) of
+          when Some(const Lit: NumLiteral.LiteralSpec):
+            EmitNumber(Id, Lit, Item.StartByte);
+          when None:
+            Origin.FailAt(Item.StartByte, 'Expected a literal');
+        end case;
+    end case;
+  end if;
+end procedure;
+
+// Emit the primary expression at Id in Tree and its postfix selectors. AsStatement permits a
+// procedure call.
+public procedure EmitPrimary(Tree: Syntax.Pool; Id: int64; AsStatement: boolean);
+begin
+  const Outer: Nodes.Node := Syntax.Read(Tree, Id);
+  const Root: int64 := if Outer.Tag = Nodes.Kind.Update then
+    Outer.FirstChild
+  else
+    Id
+  end if;
+  const Steps: array of int64 := Syntax.Selectors(Tree, Root);
+  var Step: int64 := 0;
+  const Leaf: int64 := LeadingValue(Tree, Root);
+  const Item: Nodes.Node := Syntax.Read(Tree, Leaf);
+  Origin.At(Item.StartByte);
+  if Item.Tag = Nodes.Kind.Literal then
+    EmitLiteral(Leaf, Item);
+  elsif Item.Tag = Nodes.Kind.IfExpr then
+    Branches.IfExpression(Emit, Tree, Item);
+  elsif Item.Tag = Nodes.Kind.CaseExpr then
+    Branches.CaseExpression(Emit, Tree, Item);
+  elsif Item.Tag = Nodes.Kind.Closure then
+    ClosureCompiler(Tree, Leaf, Item, Item.Name = 'function');
+  elsif Item.Tag = Nodes.Kind.Group then
+    Emit(Tree, Item.FirstChild);
+  elsif Item.Tag in [Nodes.Kind.ArrayValue, Nodes.Kind.DictValue] then
+    Aggregates.CollectionLiteral(Emit, Tree, Item);
+  elsif Item.Tag = Nodes.Kind.Name then
+    case Item.Name of
+      when 'Ok', 'Error':
+        var CallId: int64 := -1;
+        if (Step < Steps.Length()) and (Syntax.Read(Tree, Steps[Step]).Tag = Nodes.Kind.Call) then
+          CallId := Steps[Step];
+          Step := Step + 1;
+        end if;
+
+        Variants.MakeResultVariant(Emit, Tree, CallId, Item.StartByte, Item.Name = 'Ok');
+      when 'Some':
+        var CallId: int64 := -1;
+        if (Step < Steps.Length()) and (Syntax.Read(Tree, Steps[Step]).Tag = Nodes.Kind.Call) then
+          CallId := Steps[Step];
+          Step := Step + 1;
+        end if;
+
+        Variants.MakeSome(Emit, Tree, CallId, Item.StartByte);
+      when 'array':
+        if (Step >= Steps.Length()) or (Syntax.Read(
+          Tree,
+          Steps[Step]
+        ).Tag <> Nodes.Kind.Member)
+        then
+          Origin.FailAt(Item.StartByte, 'Expected .');
+        end if;
+        const MemberNode: Nodes.Node := Syntax.Read(Tree, Steps[Step]);
+        Step := Step + 1;
+        var CallId: int64 := -1;
+        if (Step < Steps.Length()) and (Syntax.Read(Tree, Steps[Step]).Tag = Nodes.Kind.Call) then
+          CallId := Steps[Step];
+          Step := Step + 1;
+        end if;
+
+        Arrays.ArrayFactory(Emit, Tree, MemberNode.Name, CallId);
+      else
+        Names.NamedPrimary(Emit, Tree, Leaf, Steps, var Step, AsStatement);
+    end case;
+  else
+    Origin.FailAt(Item.StartByte, 'Expected an expression');
+  end if;
+
+  Members.Postfix(Emit, Tree, Steps, Step, AsStatement);
+end procedure;
+
+function LogicalMode(Operator: string): int64;
+begin
+  return case Operator of
+    when 'and': 1;
+    when 'or': 2;
+    when 'xor': 3;
+    else 0;
+  end case;
+end function;
+
+function IsChain(Item: Nodes.Node; Logical: boolean): boolean;
+begin
+  if Item.Tag <> Nodes.Kind.Binary then
+    return false;
+  end if;
+
+  if Logical then
+    return LogicalMode(Item.Name) <> 0;
+  end if;
+
+  return Operators.ArithmeticOpcode(Item.Name) <> 0;
+end function;
+
+procedure ReadUnary(Tree: Syntax.Pool; Item: Nodes.Node);
+begin
+  Origin.At(Item.StartByte);
+  if Item.Name = 'try' then
+    const Context: int64 := Val.Expected;
+    Val.Expected := 0;
+    if Context <> 0 then
+      const ReturnKind: int64 := ImageTypes.TypePart(ImageRoutines.CurrentResult, 0);
+      if ReturnKind = ImageWire.KindOption then
+        Val.Expected := ImageTypes.InternType(ImageWire.KindOption, Context, 0);
+      elsif ReturnKind = ImageWire.KindResult then
+        Val.Expected := ImageTypes.InternType(
+          ImageWire.KindResult,
+          Context,
+          ImageTypes.TypePart(ImageRoutines.CurrentResult, 2)
+        );
+      end if;
+    end if;
+
+    Emit(Tree, Item.FirstChild);
+    Propagation.EmitTry(Val.ResultRegister, Val.ResultType, Val.ResultBorrowed);
+    return;
+  end if;
+
+  if Item.Name = '-' then
+    const OperandNode: Nodes.Node := Syntax.Read(Tree, Item.FirstChild);
+    if OperandNode.Tag = Nodes.Kind.Literal then
+      case Val.DecodeNumber(OperandNode.StartByte, true) of
+        when Some(const Lit: NumLiteral.LiteralSpec):
+          EmitNumber(Item.FirstChild, Lit, Item.StartByte);
+          return;
+        when None:
+          null;
+      end case;
+    end if;
+  end if;
+
+  Emit(Tree, Item.FirstChild);
+  if Item.Name = '-' then
+    Val.WidenIfSubrange();
+    Operators.EmitUnaryNeg(Val.ResultRegister);
+  elsif TypeSymbols.IsInteger(ImageTypes.StorageType(Val.ResultType)) then
+    Val.WidenIfSubrange();
+    const Register: int64 := ImageRoutines.AddRegister(Val.ResultType);
+    discard ImageRoutines.Emit(ImageWire.OpBitNot, Register, Val.ResultRegister, 0, 0);
+    Val.SetResult(Register, Val.ResultType);
+  elsif Val.ResultType <> ImageWire.BooleanType then
+    Origin.FailAt(Item.StartByte, 'not requires a boolean or an integer');
+  else
+    Operators.EmitBoolNot(Val.ResultRegister);
+  end if;
+end procedure;
+
+procedure Compare(Tree: Syntax.Pool; Item: Nodes.Node);
+begin
+  Emit(Tree, Item.FirstChild);
+  const Left: int64 := Val.ResultRegister;
+  const LeftType: int64 := Val.ResultType;
+  if Item.Tag = Nodes.Kind.IsExpr then
+    const Borrowed: boolean := Val.ResultBorrowed;
+    Match.EmitIsPattern(Tree, Item.LastChild, Left, LeftType, Borrowed);
+    return;
+  end if;
+
+  const Predicate: int64 := Operators.ComparisonPredicate(Item.Name);
+  if Predicate < 0 then
+    Origin.FailAt(Item.NameStart, 'Expected a comparison');
+  end if;
+
+  Val.Expected := if Predicate = 6 then
+    0
+  else
+    LeftType
+  end if;
+  Emit(Tree, Item.LastChild);
+  Origin.At(Item.NameStart);
+  if Predicate = 6 then
+    Operators.EmitContains(Left, LeftType, Val.ResultRegister, Val.ResultType, Val.ResultBorrowed);
+  else
+    Operators.EmitComparison(Predicate, Left, LeftType, Val.ResultRegister, Val.ResultType);
+  end if;
+end procedure;
+
+function EmitCastLiteral(Tree: Syntax.Pool; Operand: Nodes.Node; Target: int64): boolean;
+begin
+  if not (TypeRules.IsNumeric(Target) or TypeSymbols.IsSubrange(Target)) then
+    return false;
+  end if;
+  var Value: Nodes.Node := Operand;
+  while Value.Tag = Nodes.Kind.Group do
+    Value := Syntax.Read(Tree, Value.FirstChild);
+  end while;
+  const Negative: boolean := (Value.Tag = Nodes.Kind.Unary) and (Value.Name = '-');
+  if Negative then
+    Value := Syntax.Read(Tree, Value.FirstChild);
+  end if;
+
+  if Value.Tag <> Nodes.Kind.Literal then
+    return false;
+  end if;
+
+  case Val.DecodeNumber(Value.StartByte, Negative) of
+    when Some(const Lit: NumLiteral.LiteralSpec):
+      Val.EmitLiteralConversion(Lit, Target, Operand.StartByte);
+      return true;
+    when None:
+      return false;
+  end case;
+end function;
+
+procedure ReadCast(Tree: Syntax.Pool; Item: Nodes.Node);
+begin
+  const Target: int64 := TypeSyntax.TypeOf(Item.LastChild);
+  const Operand: Nodes.Node := Syntax.Read(Tree, Item.FirstChild);
+  if not EmitCastLiteral(Tree, Operand, Target) then
+    Val.Expected := if TypeSymbols.IsDistinct(Target) then
+      ImageTypes.TypePart(Target, 1)
+    else
+      0
+    end if;
+    Emit(Tree, Item.FirstChild);
+    Origin.At(Item.StartByte);
+    Val.EmitConversion(Val.ResultRegister, Val.ResultType, Target);
+  end if;
+end procedure;
+
+procedure NumericChain(Tree: Syntax.Pool; Spine: array of Nodes.Node; Bitwise: boolean);
+begin
+  const First: Nodes.Node := Spine[0];
+  const Spelling: string := First.Name;
+  const BitOp: int64 := case Spelling of
+    when 'or': ImageWire.OpBitOr;
+    when 'xor': ImageWire.OpBitXor;
+    else ImageWire.OpBitAnd;
+  end case;
+  for Item: Nodes.Node in Spine do
+    if Bitwise and (Item.Name <> Spelling) then
+      Origin.FailAt(Item.NameStart, 'Mixed logical operators require parentheses');
+    end if;
+
+    Val.WidenIfSubrange();
+    const Left: int64 := Val.ResultRegister;
+    const Described: int64 := Val.ResultType;
+    Val.Expected := Described;
+    Emit(Tree, Item.LastChild);
+    Origin.At(Item.NameStart);
+    Val.WidenIfSubrange();
+
+    if Bitwise then
+      Val.ExpectType(Described, 'Bitwise operators require operands of the same integer type');
+      const Register: int64 := ImageRoutines.AddRegister(Described);
+      discard ImageRoutines.Emit(BitOp, Register, Left, Val.ResultRegister, 0);
+      Val.SetResult(Register, Described);
+    else
+      Val.ExpectType(Described, 'Arithmetic requires operands of one type');
+      Operators.EmitBinaryOp(
+        Operators.ArithmeticOpcode(Item.Name),
+        Left,
+        Val.ResultRegister,
+        Described
+      );
+    end if;
+  end for;
+end procedure;
+
+procedure BooleanChain(Tree: Syntax.Pool; Spine: array of Nodes.Node);
+begin
+  const Spelling: string := Spine[0].Name;
+  const Mode: int64 := LogicalMode(Spelling);
+  Origin.At(Spine[0].NameStart);
+  Val.ExpectType(ImageWire.BooleanType, 'Logical operators require booleans');
+  const ValueReg: int64 := Compound.CopyRegister(Val.ResultRegister, ImageWire.BooleanType);
+  var Pending: array of int64 := array.CreateFilled(Spine.Length(), 0);
+  for At: int64 := 0 to Spine.Length() - 1 do
+    const Item: Nodes.Node := Spine[At];
+    if Item.Name <> Spelling then
+      Origin.FailAt(Item.NameStart, 'Mixed logical operators require parentheses');
+    end if;
+
+    if Mode <> 3 then
+      const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, ValueReg, 0, 0, 0);
+      ImageRoutines.Patch(Branch, Mode, ImageRoutines.CurrentCodeCount);
+      Pending[At] := Branch;
+    end if;
+
+    Val.Expected := ImageWire.BooleanType;
+    Emit(Tree, Item.LastChild);
+    Origin.At(Item.NameStart);
+    Val.ExpectType(ImageWire.BooleanType, 'Logical operators require booleans');
+    if Mode = 3 then
+      discard ImageRoutines.Emit(ImageWire.OpCompare, ValueReg, ValueReg, Val.ResultRegister, 1);
+    else
+      discard ImageRoutines.Emit(ImageWire.OpCopy, ValueReg, Val.ResultRegister, 0, 0);
+    end if;
+  end for;
+
+  if Mode <> 3 then
+    for Branch: int64 in Pending do
+      ImageRoutines.Patch(Branch, 3 - Mode, ImageRoutines.CurrentCodeCount);
+    end for;
+  end if;
+
+  Val.SetResult(ValueReg, ImageWire.BooleanType);
+end procedure;
+
+procedure ReadChain(Tree: Syntax.Pool; Outer: Nodes.Node; Logical: boolean);
+begin
+  var Count: int64 := 0;
+  var Item: Nodes.Node := Outer;
+  var Left: int64 := Outer.FirstChild;
+  while IsChain(Item, Logical) do
+    Count := Count + 1;
+    Left := Item.FirstChild;
+    Item := Syntax.Read(Tree, Left);
+  end while;
+  var Spine: array of Nodes.Node := array.CreateFilled(Count, Outer);
+  Item := Outer;
+  for At: int64 := Count - 1 downto 0 do
+    Spine[At] := Item;
+    Item := Syntax.Read(Tree, Item.FirstChild);
+  end for;
+
+  Emit(Tree, Left);
+  if Logical then
+    Val.WidenIfSubrange();
+  end if;
+
+  if Logical and not TypeSymbols.IsInteger(ImageTypes.StorageType(Val.ResultType)) then
+    BooleanChain(Tree, Spine);
+  else
+    NumericChain(Tree, Spine, Logical);
+  end if;
+end procedure;
+
+// Emit the expression at syntax node Id in Tree and publish its result register.
+public procedure Emit(Tree: Syntax.Pool; Id: int64);
+begin
+  const Item: Nodes.Node := Syntax.Read(Tree, Id);
+  Origin.At(Item.StartByte);
+  if Item.Tag = Nodes.Kind.Unary then
+    ReadUnary(Tree, Item);
+  elsif Item.Tag = Nodes.Kind.CastValue then
+    ReadCast(Tree, Item);
+  elsif Item.Tag = Nodes.Kind.IsExpr then
+    Compare(Tree, Item);
+  elsif Item.Tag = Nodes.Kind.Binary then
+    const Logical: boolean := LogicalMode(Item.Name) <> 0;
+    if Logical or (Operators.ArithmeticOpcode(Item.Name) <> 0) then
+      ReadChain(Tree, Item, Logical);
+    else
+      Compare(Tree, Item);
+    end if;
+  else
+    EmitPrimary(Tree, Id, false);
+    if Item.Tag = Nodes.Kind.Update then
+      Aggregates.RecordUpdate(Emit, Tree, Item);
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

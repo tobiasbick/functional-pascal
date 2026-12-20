@@ -1,0 +1,399 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Toolchain.Toolchain;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Link as Link;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure StdRootSelectsSourcesAndInvalidatesCachedBuilds();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'app.fpas',
+    'program Main; uses Std.Marker as Marker; uses Std.Process as Process; begin Process.SetExitCode(Marker.Value()); end; end program;'
+  );
+  for Name: string in ['first', 'second'] do
+    discard Dir.Create(Harness.Join(Work.Directory, Name)).Unwrap();
+    Harness.Write(
+      Work.Directory,
+      Name + '/std.workspace',
+      '{"version":1,"projects":["core.fpasproj"]}'
+    );
+    Harness.Write(
+      Work.Directory, Name + '/core.fpasproj',
+      '{"version":1,"kind":"units","name":"marker","standard":true,"namespaces":["Std.Marker"],"exports":["Std.Marker"]}'
+    );
+    const Code: string := if Name = 'first' then
+      '11'
+    else
+      '12'
+    end if;
+    Harness.Write(
+      Work.Directory, Name + '/marker.fpas', 'unit Std.Marker;'#10 +
+        '// Return the ' + Name + ' marker.'#10'public function Value(): uint8; begin return ' +
+        Code + '; end function; end unit;'
+    );
+  end for;
+
+  const First: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--std-root', 'first', 'build', 'app.fpas', 'app.exe'],
+    0
+  );
+  Assert.Equal('', First.Diagnostic);
+  Harness.Run(Work.Directory, 'app.exe', [], 11, '', []);
+  const Second: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', '--std-root=second', 'app.fpas', 'app.exe'],
+    0
+  );
+  Assert.Equal('', Second.Diagnostic);
+  Harness.Run(Work.Directory, 'app.exe', [], 12, '', []);
+  const Info: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--std-root', 'second', 'env', '--json'],
+    0
+  );
+  Assert.ContainsText(Harness.Join(Work.Directory, 'second'), Info.Output);
+  const Docs: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['doc', 'Std.Marker.Value', '--std-root', 'second'],
+    0
+  );
+  Assert.ContainsText('Return the second marker.', Docs.Output);
+  const Invalid: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--std-root', 'absent', 'check', '--json', 'app.fpas'],
+    2
+  );
+  Assert.ContainsText('std.workspace', Invalid.Output);
+  Assert.Equal('', Invalid.Diagnostic);
+end procedure;
+
+#if target.os = 'linux'
+@Test.Fact
+procedure EnvAndCheckFollowSdkEntryLinks();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'manifest', '{"version":1,"projects":["core.fpasproj"]}');
+  Harness.Write(
+    Work.Directory, 'core.fpasproj',
+    '{"version":1,"kind":"units","name":"core","standard":true,"namespaces":["Std.Marker"],"exports":["Std.Marker"]}'
+  );
+  Harness.Write(Work.Directory, 'marker.fpas', 'unit Std.Marker; end unit;');
+  Harness.Write(Work.Directory, 'plain.fpas', 'program Plain; begin null; end; end program;');
+  discard Link.CreateSymbolic(
+    Harness.Join(Work.Directory, 'std.workspace'), 'manifest', Link.TargetKind.File
+  ).Unwrap();
+  discard Link.CreateSymbolic(
+    Harness.Join(Work.Directory, 'runtime.fpas'), 'plain.fpas', Link.TargetKind.File
+  ).Unwrap();
+
+  const Roots: array of string := ['--std-root', '.', '--runtime-root', '.', '--json'];
+  const Info: Harness.Execution := Harness.Compiler(Work.Directory, Roots + ['env'], 0);
+  Assert.ContainsText('"diagnostics":[]', Info.Output);
+  discard Harness.Compiler(Work.Directory, Roots + ['check', 'plain.fpas'], 0);
+
+  discard File.Delete(Harness.Join(Work.Directory, 'manifest')).Unwrap();
+  const Missing: Harness.Execution := Harness.Compiler(Work.Directory, Roots + ['env'], 1);
+  Assert.ContainsText('std.workspace', Missing.Output);
+  discard Harness.Compiler(Work.Directory, Roots + ['check', 'plain.fpas'], 2);
+end procedure;
+#endif
+@Test.Fact
+procedure StdRootRejectsDirectoryInPlaceOfManifest();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'std.workspace')).Unwrap();
+  Harness.Write(Work.Directory, 'plain.fpas', 'program Plain; begin null; end; end program;');
+
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--std-root', '.', '--json', 'plain.fpas'],
+    2
+  );
+  Assert.ContainsText('--std-root must contain a std.workspace file', Checked.Output);
+  Assert.Equal('', Checked.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure DocListsSdkHeadingsAndReportsInvalidDeclarationsAsJson();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'std.workspace', '{"version":1,"projects":["core.fpasproj"]}');
+  Harness.Write(
+    Work.Directory, 'core.fpasproj',
+    '{"version":1,"kind":"units","name":"sdk","standard":true,"namespaces":["Std.Marker"],"exports":["Std.Marker"]}'
+  );
+  Harness.Write(
+    Work.Directory,
+    'marker.fpas',
+    'unit Std.Marker; const Broken: int64 := ; end unit;'
+  );
+  const Args: array of string := ['doc', '--std-root', '.', '--json'];
+  const Units: Harness.Execution := Harness.Compiler(Work.Directory, Args + ['Std'], 0);
+  Assert.Equal('', Units.Diagnostic);
+  Harness.ExpectText(Units.Output, ['"status":"ok"', '"name":"Std.Marker","builtin":false']);
+
+  const Invalid: Harness.Execution := Harness.Compiler(Work.Directory, Args + ['Std.Marker'], 1);
+  Assert.Equal('', Invalid.Diagnostic);
+  Harness.ExpectText(
+    Invalid.Output,
+    ['"status":"unavailable"', '"query":"Std.Marker"', 'marker.fpas', 'Expected an expression']
+  );
+end procedure;
+
+@Test.Fact
+procedure WorkspaceRebuildsEachProgramWhenSdkManifestChanges();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'sdk')).Unwrap();
+  for Marker: string in ['11', '12'] do
+    Harness.Write(
+      Work.Directory, 'sdk/core' + Marker + '.fpasproj',
+      '{"version":1,"kind":"units","name":"marker","standard":true,"root":"v' + Marker +
+      '","namespaces":["Std.Marker"],"exports":["Std.Marker"]}'
+    );
+    discard Dir.CreateAll(Harness.Join(Work.Directory, 'sdk/v' + Marker)).Unwrap();
+    Harness.Write(
+      Work.Directory, 'sdk/v' + Marker + '/marker.fpas',
+      'unit Std.Marker; public function Value(): uint8; begin return ' + Marker +
+      '; end function; end unit;'
+    );
+  end for;
+
+  for Name: string in ['one', 'two'] do
+    Harness.Write(
+      Work.Directory, Name + '.fpas',
+      'program Main; uses Std.Marker as Marker; uses Std.Process as Process; begin Process.SetExitCode(Marker.Value()); end; end program;'
+    );
+    Harness.Write(
+      Work.Directory, Name + '.fpasproj',
+      '{"version":1,"kind":"program","name":"' + Name + '","entry":"' + Name + '.fpas","output":"' +
+      Name + '.exe"}'
+    );
+  end for;
+
+  Harness.Write(
+    Work.Directory,
+    'all.workspace',
+    '{"version":1,"projects":["one.fpasproj","two.fpasproj"]}'
+  );
+  const Build: array of string := ['build', '--std-root', 'sdk', 'all.workspace'];
+
+  Harness.Write(
+    Work.Directory,
+    'sdk/std.workspace',
+    '{"version":1,"projects":["core11.fpasproj"]}'
+  );
+  discard Harness.Compiler(Work.Directory, Build, 0);
+  Harness.Run(Work.Directory, 'one.exe', [], 11, '', []);
+  Harness.Run(Work.Directory, 'two.exe', [], 11, '', []);
+
+  Harness.Write(
+    Work.Directory,
+    'sdk/std.workspace',
+    '{"version":1,"projects":["core12.fpasproj"]}'
+  );
+  discard Harness.Compiler(Work.Directory, Build, 0);
+  Harness.Run(Work.Directory, 'one.exe', [], 12, '', []);
+  Harness.Run(Work.Directory, 'two.exe', [], 12, '', []);
+end procedure;
+
+@Test.Fact
+procedure EscapingBorrowLeavesNoExecutable();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Reject(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/runtime/dangling.fpas'),
+    ['Closures cannot capture var parameters']
+  );
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'dangling.exe')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure ProjectOutputNamesUseHostCaseRules();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'variants')).Unwrap();
+  for Source: string in ['app.fpas', 'variants/APP.fpas'] do
+    Harness.Write(Work.Directory, Source, 'program Main; begin null; end; end program;');
+  end for;
+
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"variants","entries":["app.fpas","variants/APP.fpas"]}'
+  );
+
+  const Args: array of string := ['build', '--json', 'suite.fpasproj', 'out'];
+  if Process.Platform() = 'windows' then
+    const Report: Harness.Execution := Harness.Compiler(Work.Directory, Args, 1);
+    Assert.ContainsText('Duplicate project output out/APP.exe', Report.Output);
+    Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'out')).Unwrap());
+  else
+    const Report: Harness.Execution := Harness.Compiler(Work.Directory, Args, 0);
+    Harness.ExpectText(Report.Output, ['"status":"built"', '"status":"built"']);
+    Harness.Run(Work.Directory, 'out/app', [], 0, '', []);
+    Harness.Run(Work.Directory, 'out/APP', [], 0, '', []);
+  end if;
+end procedure;
+
+@Test.Fact
+procedure FailedWorkspaceBuildPreservesTargetsAndReusesUnchangedPrograms();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in ['app', 'other'] do
+    Harness.Write(Work.Directory, Name + '.fpas', 'program Main; begin null; end; end program;');
+    Harness.Write(
+      Work.Directory, Name + '.fpasproj',
+      '{"version":1,"kind":"program","name":"' + Name + '","entry":"' + Name + '.fpas"}'
+    );
+  end for;
+
+  Harness.Write(
+    Work.Directory,
+    'targets.workspace',
+    '{"version":1,"projects":["app.fpasproj","other.fpasproj"]}'
+  );
+  const Cmd: array of string := ['build', '--json', 'targets.workspace', 'out'];
+  const Built: Harness.Execution := Harness.Compiler(Work.Directory, Cmd, 0);
+  Harness.ExpectText(Built.Output, ['"status":"built"', '"status":"built"']);
+  const Name: string := if Process.Platform() = 'windows' then
+    'app.exe'
+  else
+    'app'
+  end if;
+  const ProgramPath: string := Harness.Join(Work.Directory, 'out/' + Name);
+  const Original: array of uint8 := File.ReadBytes(ProgramPath).Unwrap();
+
+  Harness.Write(
+    Work.Directory,
+    'app.fpas',
+    'program Main; begin panic(''updated''); end; end program;'
+  );
+  Harness.Write(Work.Directory, 'other.fpas', 'program Broken; begin Missing; end; end program;');
+  const Rejected: Harness.Execution := Harness.Compiler(Work.Directory, Cmd, 1);
+  Assert.ContainsText('other.fpas', Rejected.Output);
+  Assert.Equal(Original, File.ReadBytes(ProgramPath).Unwrap());
+
+  Harness.Write(Work.Directory, 'other.fpas', 'program Main; begin null; end; end program;');
+  const Changed: Harness.Execution := Harness.Compiler(Work.Directory, Cmd, 0);
+  Harness.ExpectText(Changed.Output, ['"status":"built"', '"status":"reused"']);
+  Assert.NotEqual(Original, File.ReadBytes(ProgramPath).Unwrap());
+  Harness.Write(
+    Work.Directory, 'other.fpasproj',
+    '{"version":1,"kind":"program","name":"other","entry":"other.fpas","cacheDir":"unused"}'
+  );
+  const ManifestChanged: Harness.Execution := Harness.Compiler(Work.Directory, Cmd, 0);
+  Harness.ExpectText(ManifestChanged.Output, ['"status":"reused"', '"status":"built"']);
+  for Item: string in Dir.List(Harness.Join(Work.Directory, 'out')).Unwrap() do
+    Assert.IsFalse('.fpas-native-' in Item);
+    Assert.IsFalse('.fpas-build-' in Item);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure WorkspaceTestReportsAndPagesAcrossProjects();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in ['trace', 'annotated'] do
+    discard Dir.Create(Harness.Join(Work.Directory, Name)).Unwrap();
+  end for;
+
+  Harness.Write(
+    Work.Directory,
+    'trace/suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"trace","entries":["trace-cases.fpas"]}'
+  );
+  Harness.Write(
+    Work.Directory,
+    'annotated/suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"annotated","namespaces":["Suite"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"kind":"program","name":"app","entry":"app.fpas","references":["missing.fpasproj"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'tests.workspace',
+    '{"version":1,"projects":["trace/suite.fpasproj","app.fpasproj","annotated/suite.fpasproj"]}'
+  );
+  discard File.Copy(
+    Harness.Join(Harness.Repository(), 'tests/native/runtime/runtime_trace.fpas'),
+    Harness.Join(Work.Directory, 'trace/trace-cases.fpas')
+  ).Unwrap();
+  discard File.Copy(
+    Harness.Fixture('std/test/suite.fpas'),
+    Harness.Join(Work.Directory, 'annotated/suite.fpas')
+  ).Unwrap();
+  Harness.Compile(Work.Directory, 'trace/trace-cases.fpas', 'trace.exe');
+  const ParentRun: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--jobs', '2', '--filter', 'Generated cases', 'annotated/suite.fpasproj'],
+    0
+  );
+  Assert.ContainsText('2 passed, 0 failed', ParentRun.Output);
+  Assert.Equal('', ParentRun.Diagnostic);
+  const Frames: array of string := [
+    'FPAS stack trace:', 'at Leaf (', 'trace-cases.fpas:7)', 'at Middle (', 'trace-cases.fpas:12)',
+    'at main (', 'trace-cases.fpas:16)'
+  ];
+  Harness.Run(Work.Directory, 'trace.exe', [], 1, '', Frames);
+  const RunArgs: array of string := [
+    'test',
+    '--jobs',
+    '2',
+    '--json',
+    '--filter',
+    'cases',
+    'tests.workspace'
+  ];
+  const Run: Harness.Execution := Harness.Compiler(Work.Directory, RunArgs, 1);
+  Assert.Equal('', Run.Diagnostic);
+  Harness.ExpectText(
+    Run.Output,
+    [
+      'trace/suite.fpasproj',
+      'trace-cases.fpas:7',
+      'annotated/suite.fpasproj',
+      '"passed":2,"failed":1'
+    ]
+  );
+  Assert.DoesNotContainText('FPAS stack trace:', Run.Output);
+  const Verbose: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    RunArgs + ['--verbose', '--no-build'],
+    1
+  );
+  Harness.ExpectText(
+    Verbose.Output,
+    ['trace/suite.fpasproj'] + Frames + ['annotated/suite.fpasproj', '"passed":2,"failed":1']
+  );
+  const List: array of string := ['test', '--list', '--filter', 'cases', '--json'];
+  const First: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    List + ['--limit', '1', 'tests.workspace'],
+    0
+  );
+  Assert.ContainsText('"totalCount":3', First.Output);
+  const Cursor: string := Harness.TextBetween(First.Output, '"nextCursor":"', '"');
+  const Next: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    List + ['--no-build', '--limit', '2', '--cursor', Cursor, 'tests.workspace'],
+    0
+  );
+  Harness.ExpectText(Next.Output, ['annotated/suite.fpasproj', 'annotated/suite.fpasproj']);
+  Assert.DoesNotContainText('trace/suite.fpasproj', Next.Output);
+end procedure;
+
+end unit;
+

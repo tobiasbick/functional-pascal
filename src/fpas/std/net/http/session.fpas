@@ -1,0 +1,379 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Session;
+
+uses Std.Bytes as Bytes;
+uses Std.Execution.Actors as Actors;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Net.Http.Duplex as Duplex;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Proxy as Proxy;
+uses Std.Net.Http.Response.Head as Head;
+uses Std.Net.Http.Session.Pool as Pool;
+uses Std.Net.Http.Session.Worker as Worker;
+uses Std.Net.Http.Target as Target;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Upload as Upload;
+
+// Persistent HTTP session owning idle connections in a caller-supplied task scope.
+public type Client = record
+  Within: Tasks.Scope;
+  Config: Model.SessionOptions;
+  Coordinator: Actors.Actor of (Pool.State, Pool.PoolRequest, boolean, Model.HttpError);
+  Ref: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError);
+end record;
+
+// Outcome of one direct or pooled HTTP hop.
+public type HopOutcome = enum
+  // Value is the final response. Delivered records whether the consumer received body bytes.
+  Completed(Value: Model.Response; Delivered: boolean);
+  // Follow Location according to the redirect Status.
+  Redirected(Location: string; Status: uint16);
+  // Report Cause, request writes, delivery to the consumer and connection reuse.
+  Failed(Cause: Model.HttpError; Written: boolean; Delivered: boolean; Reused: boolean);
+end enum;
+
+// The pool checks each waiting caller's reply mailbox for cancellation.
+type WaiterGuard = record
+  Within: Tasks.Scope;
+  Ref: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError);
+  Key: string;
+  ReplyBox: Mailboxes.Mailbox of Pool.Grant;
+
+  release procedure Close(Self: WaiterGuard);
+  begin
+    Mailboxes.Close(Self.ReplyBox);
+    // Cancellation can race with a grant. Release an unclaimed slot or wake its idle worker.
+    case Mailboxes.Receive(Self.ReplyBox, 0) of
+      when Mailboxes.Delivery.Received(Pool.Grant.DialNew(const ConnId: uint64, _)):
+        Pool.ReleaseSlot(Self.Within, Self.Ref, ConnId, Self.Key);
+      when Mailboxes.Delivery.Received(Pool.Grant.Reuse(_, const Commands: Mailboxes.Mailbox of Pool.Job)):
+        Mailboxes.Close(Commands);
+      when Mailboxes.Delivery.Received(_), Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        null;
+    end case;
+  end procedure;
+end record;
+
+// Guarantees worker channels close if the calling task is cancelled mid-exchange.
+type ChannelGuard = record
+  UploadEvents: option of Mailboxes.Mailbox of Duplex.Event;
+  UpBox: Mailboxes.Mailbox of array of uint8;
+  DownBox: Mailboxes.Mailbox of Pool.DownloadEvent;
+  AckBox: Mailboxes.Mailbox of boolean;
+
+  release procedure Close(Self: ChannelGuard);
+  begin
+    if not (Self.UploadEvents is None) then
+      Mailboxes.Close(Self.UploadEvents.Unwrap());
+    end if;
+
+    Mailboxes.Close(Self.UpBox);
+    Mailboxes.Close(Self.DownBox);
+    Mailboxes.Close(Self.AckBox);
+  end procedure;
+end record;
+
+// Open a new persistent HTTP session inside Within under Config.
+public function Open(
+  Within: Tasks.Scope;
+  Config: Model.SessionOptions
+): result of (Client, Model.HttpError);
+begin
+  if (Config.MaxIdleTimeMs = 0) or (Config.MaxTotalConnections = 0)
+    or (Config.MaxConnectionsPerOrigin = 0)
+    or (Config.MaxConnectionsPerOrigin > Config.MaxTotalConnections)
+  then
+    return Error(Model.HttpError.InvalidOptions);
+  end if;
+
+  const Actor: Actors.Actor of (Pool.State, Pool.PoolRequest, boolean, Model.HttpError) := Actors.Spawn(
+    Within,
+    Pool.State(Config := Config),
+    Pool.Handle,
+    Actors.SpawnOptions(Capacity := 256)
+  );
+  return Ok(
+    Client(
+      Within := Within,
+      Config := Config,
+      Coordinator := Actor,
+      Ref := Actors.Address(Actor)
+    )
+  );
+end function;
+
+procedure Shutdown(Owner: Client; CancelActive: boolean; TimeoutMs: uint64);
+begin
+  const DoneBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  if not Actors.TellWhenReady(Owner.Ref, Pool.PoolRequest.Shutdown(CancelActive, DoneBox)) then
+    return;
+  end if;
+
+  discard Mailboxes.Receive(DoneBox, TimeoutMs);
+  Mailboxes.Close(DoneBox);
+  // Process shutdown requests already admitted for other callers.
+  Actors.Close(Owner.Coordinator);
+  discard Actors.Join(Owner.Coordinator);
+end procedure;
+
+// Stop admission, reject queued requests, close idle connections, wait for active work, and stop.
+public procedure Drain(Owner: Client);
+begin
+  Shutdown(Owner, false, 600000);
+end procedure;
+
+// Stop admission, reject queued requests, close idle connections, cancel active work, and stop.
+public procedure Cancel(Owner: Client);
+begin
+  Shutdown(Owner, true, 60000);
+end procedure;
+
+function AcquireSlot(
+  Owner: Client;
+  Key: string;
+  Clock: Transport.Deadline
+): result of (Pool.Grant, Model.HttpError);
+begin
+  const NowMs: uint64 := try Transport.Now();
+  const ReplyBox: Mailboxes.Mailbox of Pool.Grant := Mailboxes.Open(1);
+  using const Guard: WaiterGuard := WaiterGuard(
+    Within := Owner.Within,
+    Ref := Owner.Ref,
+    Key := Key,
+    ReplyBox := ReplyBox
+  );
+  case Actors.Tell(Owner.Ref, Pool.PoolRequest.Acquire(Key, NowMs, ReplyBox)) of
+    when Mailboxes.Admission.Full:
+      return Error(Model.HttpError.QueueFull);
+    when Mailboxes.Admission.Closed:
+      return Error(Model.HttpError.SessionClosed);
+    when Mailboxes.Admission.Accepted:
+      null;
+  end case;
+
+  const Window: Transport.Window := try Transport.Remaining(Clock);
+  case Mailboxes.Receive(ReplyBox, Window.Milliseconds) of
+    when Mailboxes.Delivery.Received(const Choice: Pool.Grant):
+      return Ok(Choice);
+    when Mailboxes.Delivery.TimedOut:
+      return Error(Window.Failure);
+    when Mailboxes.Delivery.Closed:
+      return Error(Model.HttpError.SessionClosed);
+  end case;
+end function;
+
+function RunOnce of (A, B)(
+  Owner: Client;
+  At: Target.Destination;
+  Via: Proxy.Route;
+  Key: string;
+  HeadBytes: array of uint8;
+  Method: string;
+  Frame: Model.BodyMode;
+  Limits: Model.Options;
+  StartedMs: uint64;
+  Source: A;
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): HopOutcome;
+begin
+  const Clock: Transport.Deadline := Transport.Deadline(
+    Started := StartedMs,
+    Progress := case Transport.Now() of
+      when Ok(const Ticks: uint64): Ticks;
+      when Error(_): StartedMs;
+    end case,
+    During := Model.Stage.Connect,
+    Limits := Limits
+  );
+  var Choice: Pool.Grant := Pool.Grant.Closed;
+  case AcquireSlot(Owner, Key, Clock) of
+    when Ok(const Granted: Pool.Grant):
+      Choice := Granted;
+    when Error(const Cause: Model.HttpError):
+      return HopOutcome.Failed(Cause, false, false, false);
+  end case;
+
+  var CmdBox: option of Mailboxes.Mailbox of Pool.Job := None;
+  var Registration: option of Tasks.Handle of (boolean, Model.HttpError) := None;
+  var Reused: boolean := false;
+  case Choice of
+    when Pool.Grant.Reuse(_, const Box: Mailboxes.Mailbox of Pool.Job):
+      CmdBox := Some(Box);
+      Reused := true;
+    when Pool.Grant.DialNew(const ConnId: uint64, const Box: Mailboxes.Mailbox of Pool.Job):
+      CmdBox := Some(Box);
+      const Ref: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError) := Owner.Ref;
+      const MaxIdle: uint64 := Owner.Config.MaxIdleTimeMs;
+      const Within: Tasks.Scope := Owner.Within;
+      const Handle: Tasks.Handle of (boolean, Model.HttpError) := Tasks.Start(
+        Within, function(): result of (boolean, Model.HttpError) begin
+          return Worker.Run(At, Via, ConnId, Key, Box, MaxIdle, Ref, Within);
+        end function
+      );
+      Registration := Some(Handle);
+    when Pool.Grant.QueueFull:
+      return HopOutcome.Failed(Model.HttpError.QueueFull, false, false, false);
+    when Pool.Grant.Closed:
+      return HopOutcome.Failed(Model.HttpError.SessionClosed, false, false, false);
+  end case;
+
+  const UpBox: Mailboxes.Mailbox of array of uint8 := Mailboxes.Open(1);
+  const DownBox: Mailboxes.Mailbox of Pool.DownloadEvent := Mailboxes.Open(4);
+  const AckBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const ReleasedBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const UploadEvents: option of Mailboxes.Mailbox of Duplex.Event := if Upload.HasBody(
+    Frame
+  ) and not (Hooks.Consume is None)
+  then
+    Some(Duplex.OpenEvents())
+  else
+    None
+  end if;
+  using const Channels: ChannelGuard := ChannelGuard(
+    UploadEvents := UploadEvents,
+    UpBox := UpBox,
+    DownBox := DownBox,
+    AckBox := AckBox
+  );
+
+  const Task: Pool.Job := Pool.Job(
+    HeadBytes := HeadBytes,
+    Method := Method,
+    Url := At.Url,
+    Frame := Frame,
+    UploadEvents := UploadEvents,
+    Limits := Limits,
+    StartedMs := StartedMs,
+    UpBox := UpBox,
+    DownBox := DownBox,
+    AckBox := AckBox,
+    ReleasedBox := ReleasedBox,
+    Worker := Registration
+  );
+  if not (Mailboxes.Send(CmdBox.Unwrap(), Task) is Mailboxes.Admission.Accepted) then
+    return HopOutcome.Failed(Model.HttpError.Transport, false, false, Reused);
+  end if;
+
+  // Only the caller borrows the callback contexts. The worker controls upload framing.
+  var Written: boolean := false;
+  var Info: Model.ResponseHead := Model.ResponseHead(
+    Url := At.Url,
+    Status := 0,
+    Reason := '',
+    Headers := []
+  );
+  var Buffer: Bytes.Buffer := Bytes.Empty();
+  var HeadReceived: boolean := false;
+  var Delivered: boolean := false;
+  while true do
+    case Mailboxes.Receive(DownBox, $ffffffffffffffff) of
+      when Mailboxes.Delivery.Received(const Event: Pool.DownloadEvent):
+        case Event of
+          when Pool.DownloadEvent.Need(const Offset: uint64, const Limit: uint64):
+            case Hooks.Produce(Source, Offset, Limit) of
+              when Ok(const Chunk: array of uint8):
+                if Mailboxes.Send(UpBox, Chunk) is Mailboxes.Admission.Accepted then
+                  Written := Written or (Chunk.Length() > 0);
+                end if;
+              when Error(const Cause: Model.HttpError):
+                // A producer error is not evidence of a stale connection.
+                return HopOutcome.Failed(Cause, Written, false, false);
+            end case;
+          when Pool.DownloadEvent.Redirect(const Location: string, const Status: uint16):
+            return HopOutcome.Redirected(Location, Status);
+          when Pool.DownloadEvent.Head(const Parsed: Model.ResponseHead, _, _):
+            HeadReceived := true;
+            Info := Parsed;
+          when Pool.DownloadEvent.Data(const Chunk: array of uint8):
+            case Hooks.Consume of
+              when Some(const Next: function(
+                Context: B;
+                HeadInfo: Model.ResponseHead;
+                Data: array of uint8
+              ): result of (boolean, Model.HttpError)):
+                Delivered := true;
+                case Next(Destination, Info, Chunk) of
+                  when Ok(const Continue: boolean):
+                    if not Continue then
+                      discard Mailboxes.Offer(AckBox, false);
+                      return HopOutcome.Failed(
+                        Model.HttpError.ConsumerStopped,
+                        Written,
+                        Delivered,
+                        Reused
+                      );
+                    end if;
+                  when Error(const Cause: Model.HttpError):
+                    discard Mailboxes.Offer(AckBox, false);
+                    return HopOutcome.Failed(Cause, Written, Delivered, Reused);
+                end case;
+              when None:
+                Bytes.AppendBytes(var Buffer, Chunk);
+            end case;
+          when Pool.DownloadEvent.Done:
+            discard Mailboxes.Offer(AckBox, true);
+            discard Mailboxes.Receive(ReleasedBox, 5000);
+            Mailboxes.Close(ReleasedBox);
+            return HopOutcome.Completed(
+              Model.Response(Head := Info, Body := Bytes.Finish(Buffer)), Delivered
+            );
+          when Pool.DownloadEvent.Failed(const Cause: Model.HttpError, const WorkerWritten: boolean, const WasReused: boolean):
+            return HopOutcome.Failed(
+              Cause,
+              Written or WorkerWritten,
+              Delivered or HeadReceived,
+              WasReused
+            );
+        end case;
+      when Mailboxes.Delivery.TimedOut:
+        return HopOutcome.Failed(Model.HttpError.Transport, Written, Delivered, Reused);
+      when Mailboxes.Delivery.Closed:
+        return HopOutcome.Failed(Model.HttpError.Transport, Written, Delivered, Reused);
+    end case;
+  end while;
+
+  return HopOutcome.Failed(Model.HttpError.Protocol, Written, Delivered, Reused);
+end function;
+
+// Execute one hop through Owner, automatically re-dialing once if a reused idle connection was stale.
+public function ExecuteHop of (A, B)(
+  Owner: Client;
+  At: Target.Destination;
+  Via: Proxy.Route;
+  HeadBytes: array of uint8;
+  Method: string;
+  Frame: Model.BodyMode;
+  Limits: Model.Options;
+  StartedMs: uint64;
+  Replayable: boolean;
+  Source: A;
+  Destination: B;
+  Hooks: Model.Callbacks of (A, B)
+): HopOutcome;
+begin
+  const Key: string := Proxy.PartitionKey(At, Via);
+  const First: HopOutcome := RunOnce(
+    Owner, At, Via, Key, HeadBytes, Method, Frame, Limits, StartedMs, Source, Destination, Hooks
+  );
+  case First of
+    when HopOutcome.Failed(const Cause: Model.HttpError, const Written: boolean, const Delivered: boolean, const Reused: boolean):
+      if Reused and not Delivered and (not Written or Replayable)
+        and ((Cause is Model.HttpError.Transport) or (Cause is Model.HttpError.Truncated))
+      then
+        return RunOnce(
+          Owner, At, Via, Key, HeadBytes, Method, Frame, Limits, StartedMs,
+          Source, Destination, Hooks
+        );
+      end if;
+
+      return First;
+    when HopOutcome.Completed(_, _), HopOutcome.Redirected(_, _):
+      return First;
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,251 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem-mutations)
+
+unit Native.Runtime.Host.Filesystem.Mutations.WindowsApi;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Random as Random;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+// Store Count random bytes as UTF-16 hexadecimal at Start in Name, followed by NUL.
+// Name must have room for Count times two code units and the terminator. Return false on RNG failure.
+@Rt.Routine
+public function RandomSuffix(
+  Name: Mem.Address;
+  Start: uint64;
+  Scratch: Mem.Address;
+  Count: uint32
+): boolean;
+begin
+  if not Random.Fill(Scratch, cast Count as uint64) then
+    return false;
+  end if;
+  const Digits: Mem.Address := Mem.Text('0123456789abcdef');
+  var Index: uint64 := cast 0 as uint64;
+  while Index < cast Count as uint64 do
+    const Byte: uint64 := cast Mem.LoadU8(Scratch, Index) as uint64;
+    const Offset: uint64 := Start + Index * cast 2 as uint64;
+    Paths.WriteUnit(Name, Offset, cast Mem.LoadU8(Digits, Byte shr cast 4 as uint64) as uint64);
+    Paths.WriteUnit(
+      Name,
+      Offset + cast 1 as uint64,
+      cast Mem.LoadU8(Digits, Byte and cast 15 as uint64) as uint64
+    );
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Paths.WriteUnit(Name, Start + cast Count as uint64 * cast 2 as uint64, cast 0 as uint64);
+  return true;
+end function;
+
+@Rt.Routine
+function CreateFile(
+  Name: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Security: Mem.Address;
+  Mode: uint32;
+  Flags: uint32;
+  Template: Mem.Address
+): Mem.Address external Kernel32 name 'CreateFileW';
+
+// Read Count bytes of metadata of Kind for File into Info. Return the native BOOL.
+@Rt.Routine
+public function GetInfo(
+  File: Mem.Address;
+  Kind: int32;
+  Info: Mem.Address;
+  Count: uint32
+): int32 external Kernel32 name 'GetFileInformationByHandleEx';
+
+// Write Count bytes of metadata of Kind from Info to File. Return the native BOOL.
+@Rt.Routine
+public function SetInfo(
+  File: Mem.Address;
+  Kind: int32;
+  Info: Mem.Address;
+  Count: uint32
+): int32 external Kernel32 name 'SetFileInformationByHandle';
+
+// Return the Win32 file type for the borrowed File handle.
+@Rt.Routine
+public function FileType(File: Mem.Address): uint32 external Kernel32 name 'GetFileType';
+
+@Rt.Routine
+function FlushBuffers(File: Mem.Address): int32 external Kernel32 name 'FlushFileBuffers';
+
+// Open or create Name with the supplied native access, sharing, disposition and attributes.
+// Return a null address and report errors in Reply.
+@Rt.Routine
+public function Open(
+  Name: Mem.Address;
+  Reply: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Mode: uint32;
+  Flags: uint32
+): Mem.Address;
+begin
+  const File: Mem.Address := CreateFile(
+    Name,
+    Access,
+    Share,
+    Mem.NullAddress,
+    Mode,
+    Flags,
+    Mem.NullAddress
+  );
+  if Mem.AddressBits(File) = cast 18446744073709551615 as uint64 then
+    Faults.Native(Reply, Faults.Last());
+    return Mem.NullAddress;
+  end if;
+
+  return File;
+end function;
+
+// Open the final entry with metadata access and the requested access and share modes.
+// If the path ends in a link, open the link itself.
+@Rt.Routine
+public function OpenEntry(
+  Name: Mem.Address;
+  Reply: Mem.Address;
+  Access: uint32;
+  Share: uint32
+): Mem.Address;
+begin
+  return Open(
+    Name,
+    Reply,
+    Access or cast 128 as uint32,
+    Share,
+    cast 3 as uint32,
+    cast $02200000 as uint32
+  );
+end function;
+
+// Return the packed attributes and reparse tag for File. Report failures in Reply.
+@Rt.Routine
+public function EntryInfo(File: Mem.Address; Reply: Mem.Address): uint64;
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if GetInfo(File, cast 9 as int32, Info, cast 8 as uint32) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return cast 0 as uint64;
+  end if;
+
+  return Mem.LoadU64(Info, cast 0 as uint64);
+end function;
+
+// Test whether packed Info describes a reparse point that names another entry.
+@Rt.Routine
+public function IsLink(Info: uint64): boolean;
+begin
+  return (Info and cast 1024 as uint64) <> cast 0 as uint64 and ((Info shr cast 32 as uint64)
+    and cast $20000000 as uint64) <> cast 0 as uint64;
+end function;
+
+// Flush File and report any failure in Reply.
+@Rt.Routine
+public procedure Flush(File: Mem.Address; Reply: Mem.Address);
+begin
+  if FlushBuffers(File) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+
+// Rename File to Target by handle. Replace permits overwriting the destination.
+// Report failures in Reply.
+@Rt.Routine
+public procedure Rename(
+  File: Mem.Address;
+  Target: Mem.Address;
+  Reply: Mem.Address;
+  Replace: boolean
+);
+begin
+  const Name: Mem.Address := Paths.Absolute(Target, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+  const Length: uint64 := Paths.WideLength(Name);
+  if Length >= cast 2147483637 as uint64 then
+    Faults.Local(Reply, cast 9 as uint64);
+    Mem.Free(Name);
+    return;
+  end if;
+  const EndIndex: uint64 := cast 20 as uint64 + (Length + cast 1 as uint64) * cast 2 as uint64;
+  const Count: uint64 := if EndIndex < cast 24 as uint64 then
+    cast 24 as uint64
+  else
+    EndIndex
+  end if;
+  const Info: Mem.Address := Mem.Allocate(Count);
+  if Info = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    Mem.Free(Name);
+    return;
+  end if;
+
+  // FILE_RENAME_INFO holds a replace flag, a null root handle, and an absolute name.
+  Mem.Zero(Info, Count);
+  if Replace then
+    Mem.StoreU8(Info, cast 0 as uint64, cast 1 as uint8);
+  end if;
+
+  Objects.WriteU32(Info, cast 16 as uint64, Length * cast 2 as uint64);
+  Mem.Copy(
+    Addressing.At(Info, cast 20 as uint64),
+    Name,
+    (Length + cast 1 as uint64) * cast 2 as uint64
+  );
+  if SetInfo(File, cast 3 as int32, Info, cast Count as uint32) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Mem.Free(Info);
+  Mem.Free(Name);
+end procedure;
+
+// Unlink File by handle. Owned permits removing a read-only entry from an owned tree.
+// Report failures in Reply. The caller closes the handle.
+@Rt.Routine
+public procedure Remove(File: Mem.Address; Reply: Mem.Address; Owned: boolean);
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  // DELETE | POSIX_SEMANTICS | FORCE_IMAGE_SECTION_CHECK, optionally IGNORE_READONLY_ATTRIBUTE.
+  Mem.StoreU64(
+    Info, cast 0 as uint64, if Owned then
+      cast 23 as uint64
+    else
+      cast 7 as uint64
+    end if
+  );
+  if SetInfo(File, cast 21 as int32, Info, cast 4 as uint32) <> cast 0 as int32 then
+    return;
+  end if;
+  const Code: uint64 := Faults.Last();
+  if Code <> cast 87 as uint64 and Code <> cast 1 as uint64 and Code <> cast 50 as uint64
+    and Code <>
+    cast 124 as uint64
+  then
+    Faults.Native(Reply, Code);
+    return;
+  end if;
+
+  // Fall back to the one-byte FILE_DISPOSITION_INFO form.
+  Mem.StoreU8(Info, cast 0 as uint64, cast 1 as uint8);
+  if SetInfo(File, cast 4 as int32, Info, cast 1 as uint32) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+end procedure;
+
+end unit;
+

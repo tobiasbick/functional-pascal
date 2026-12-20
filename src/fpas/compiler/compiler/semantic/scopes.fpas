@@ -1,0 +1,451 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Scopes;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Lexical state for a routine, initializer, program body, or nested scope.
+public type Frame = record
+  // Immediate routine or declaration owner.
+  public Owner: int64 := -1;
+  // Visible local declarations by exact name.
+  public Names: dict of string to int64 := [:];
+  // Expected return type and enclosing loop depth.
+  public Returned: int64 := Types.Pending;
+  public Loops: int64 := 0;
+  // Start of the active contract expression, or -1 in a routine body.
+  public ContractAt: int64 := -1;
+  // True while checking an initializer directly inside a parallel block.
+  public ParallelInitializer: boolean := false;
+end record;
+
+// Callback that checks an anonymous routine's body in its lexical frame.
+public type CodeReader = record
+  // Check a block in the supplied lexical frame.
+  public Check: procedure(
+    var State: Model.WorkspaceSemantics;
+    var UnitData: Model.UnitSemantics;
+    Scope: Frame;
+    BlockId: int64
+  );
+end record;
+
+// Split a qualified name at its first separator.
+public type PathName = record
+  // Alias or first name component.
+  public First: string;
+  // Remaining name, or empty for an unqualified name.
+  public Rest: string;
+end record;
+
+// Return the first name component and the remainder of Spelling.
+public function Split(Spelling: string): PathName;
+begin
+  if not ('.' in Spelling) then
+    return PathName(First := Spelling, Rest := '');
+  end if;
+
+  case Strings.SplitOnce(Spelling, '.') of
+    when Some(const Parts: Strings.SplitResult):
+      return PathName(First := Parts.Before, Rest := Parts.After);
+    when None:
+      return PathName(First := Spelling, Rest := '');
+  end case;
+end function;
+
+// Look up Name in the lexical frame, then in the unit's declaration table.
+public function Lookup(UnitData: Model.UnitSemantics; Scope: Frame; Name: string): int64;
+begin
+  if Name in Scope.Names then
+    return Scope.Names[Name];
+  end if;
+
+  if Name in UnitData.TopLevel then
+    return UnitData.TopLevel[Name];
+  end if;
+
+  return -1;
+end function;
+
+// Split a qualified name at its last separator. Rest is empty for an unqualified name.
+public function SplitLast(Spelling: string): PathName;
+begin
+  var Head: string := '';
+  var Tail: PathName := Split(Spelling);
+  while Tail.Rest <> '' do
+    Head := if Head = '' then
+      Tail.First
+    else
+      Head + '.' + Tail.First
+    end if;
+    Tail := Split(Tail.Rest);
+  end while;
+
+  return if Head = '' then
+    Tail
+  else
+    PathName(First := Head, Rest := Tail.First)
+  end if;
+end function;
+
+// Resolve the dotted name Spelling through locals, declarations, unit aliases, and type members.
+// Return the symbol, or -1 for an unknown name.
+public function Resolve(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Frame;
+  Spelling: string
+): int64;
+begin
+  var Path: PathName := Split(Spelling);
+  var Target: int64 := -1;
+  if (Path.Rest <> '') and (Path.First in UnitData.Imports) then
+    const Alias: string := Path.First;
+    Path := Split(Path.Rest);
+    Target := Imported(State, UnitData, Alias, Path.First);
+  else
+    Target := Lookup(UnitData, Scope, Path.First);
+  end if;
+
+  while (Path.Rest <> '') and (Target >= 0) do
+    const Owner: int64 := Types.Read(
+      State.TypeTable,
+      Model.SymbolAt(State, Target).TypeId
+    ).Declaration;
+    Path := Split(Path.Rest);
+    const Members: dict of string to int64 := if Owner >= 0 then
+      Model.SymbolAt(State, Owner).Members
+    else
+      [:]
+    end if;
+    Target := if Path.First in Members then
+      Members[Path.First]
+    else
+      -1
+    end if;
+  end while;
+
+  return Target;
+end function;
+
+type ConflictSite = record
+  // Kind of the conflicting declaration.
+  public Description: string := '';
+  // Source byte or -1 for a built-in type.
+  public Position: int64 := -1;
+end record;
+
+function TypeConflict(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Owner: int64;
+  Name: string
+): ConflictSite;
+begin
+  if Builtins.ScalarKind(Name) <> Types.Kind.Unknown then
+    return ConflictSite(Description := 'a built-in type');
+  end if;
+
+  if Name in UnitData.TopLevel then
+    const Existing: Model.Symbol := Model.SymbolAt(State, UnitData.TopLevel[Name]);
+    if Existing.Kind in [Model.SymbolKind.TypeName, Model.SymbolKind.Annotation] then
+      return ConflictSite(Description := 'a visible type', Position := Existing.NameSpan.StartByte);
+    end if;
+  end if;
+
+  var Id: int64 := Owner;
+  while Id >= 0 do
+    const Parent: Model.Symbol := Model.SymbolAt(State, Id);
+    for Param: int64 in Parent.TypeParameters do
+      if Model.SymbolAt(State, Param).Name = Name then
+        return ConflictSite(
+          Description := 'a visible type parameter',
+          Position := Model.SymbolAt(State, Param).NameSpan.StartByte
+        );
+      end if;
+    end for;
+
+    Id := Parent.EnclosingSymbol;
+  end while;
+
+  return ConflictSite();
+end function;
+
+// Report a name conflict at Where in UnitData. Other is the byte offset of the
+// conflicting declaration or -1 for a built-in. Include Message and Help.
+public procedure NameProblem(
+  var UnitData: Model.UnitSemantics;
+  Where: Nodes.Span;
+  Other: int64;
+  Message: string;
+  Help: string
+);
+begin
+  const Document: Directives.Document := UnitData.Source.Document;
+  var Issue: Diagnostics.Diagnostic := Diagnostics.AtRange(
+    Document.Path,
+    Document.Text,
+    Where.StartByte,
+    Where.EndByte,
+    Message,
+    Codes.NameConflict,
+    'compile'
+  );
+  if (Other >= 0) and (Other <> Where.StartByte) then
+    Issue.Related := [
+      Diagnostics.RelatedLocation(
+        Message := 'Conflicting declaration is here.',
+        Source := Diagnostics.Locate(Document.Path, Document.Text, Other)
+      )
+    ];
+  end if;
+
+  Issue.Help := Help;
+  UnitData.Problems := UnitData.Problems + [Issue];
+end procedure;
+
+// Report that Role Name at Where in UnitData conflicts with Conflict at Other (-1 for built-ins).
+public procedure ReportNameConflict(
+  var UnitData: Model.UnitSemantics;
+  Name: string;
+  Where: Nodes.Span;
+  Role: string;
+  Conflict: string;
+  Other: int64
+);
+begin
+  NameProblem(
+    var UnitData, Where, Other, 'The ' + Role + ' ' + Name + ' conflicts with ' + Conflict + '.',
+    'Choose a different ' + Role + ' name and update its references.'
+  );
+end procedure;
+
+// Check the unqualified declaration Name at Where against imports and types visible to Owner.
+// Role identifies the declaration in the diagnostic.
+public procedure CheckName(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Owner: int64;
+  Name: string;
+  Where: Nodes.Span;
+  Role: string
+);
+begin
+  if (Name in UnitData.Imports) or (Name in UnitData.BuiltinImports) then
+    for Use: Nodes.UsesItem in UnitData.Source.Heading.UsesItems do
+      if Use.Alias = Name then
+        ReportNameConflict(
+          var UnitData,
+          Name,
+          Where,
+          Role,
+          'a unit alias',
+          Use.AliasSpan.StartByte
+        );
+        return;
+      end if;
+    end for;
+  end if;
+  const Conflict: ConflictSite := TypeConflict(State, UnitData, Owner, Name);
+  if Conflict.Description <> '' then
+    ReportNameConflict(var UnitData, Name, Where, Role, Conflict.Description, Conflict.Position);
+  end if;
+end procedure;
+
+// Report the new value name Name at Where when Scope or the unit already declares a value or a
+// routine with that name.
+public procedure CheckDistinct(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Frame;
+  Name: string;
+  Where: Nodes.Span
+);
+begin
+  const Existing: int64 := Lookup(UnitData, Scope, Name);
+  if (Existing >= 0) and not (Model.SymbolAt(State, Existing).Kind in [
+    Model.SymbolKind.TypeName, Model.SymbolKind.TypeParam, Model.SymbolKind.Annotation
+  ])
+  then
+    NameProblem(
+      var UnitData,
+      Where,
+      Model.SymbolAt(State, Existing).NameSpan.StartByte,
+      'Duplicate name ' + Name,
+      'Choose a different name and update its references.'
+    );
+  end if;
+end procedure;
+
+// Check the names introduced by Entry's signature. Payload labels belong to the variant.
+public procedure CheckSignature(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol
+);
+begin
+  for Id: int64 in Entry.TypeParameters do
+    const Param: Model.Symbol := Model.SymbolAt(State, Id);
+    const Conflict: ConflictSite := TypeConflict(
+      State,
+      UnitData,
+      Entry.EnclosingSymbol,
+      Param.Name
+    );
+    if Conflict.Description = 'a visible type parameter' then
+      NameProblem(
+        var UnitData,
+        Param.NameSpan,
+        Conflict.Position,
+        'Duplicate type parameter ' + Param.Name,
+        ''
+      );
+    else
+      CheckName(
+        State,
+        var UnitData,
+        Entry.EnclosingSymbol,
+        Param.Name,
+        Param.NameSpan,
+        'type parameter'
+      );
+    end if;
+  end for;
+
+  if Entry.Kind <> Model.SymbolKind.EnumVariant then
+    for Id: int64 in Entry.Parameters do
+      const Param: Model.Symbol := Model.SymbolAt(State, Id);
+      CheckName(State, var UnitData, Entry.Id, Param.Name, Param.NameSpan, 'parameter');
+      // An external routine has no body that could confuse the parameter with another value.
+      if Entry.Kind <> Model.SymbolKind.CImport then
+        CheckDistinct(State, var UnitData, Frame(), Param.Name, Param.NameSpan);
+      end if;
+    end for;
+  end if;
+end procedure;
+
+// Add the declaration at NodeId to the workspace and the unit's declaration tables.
+public function Declare(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  NodeId: int64;
+  Owner: int64;
+  Tag: Model.SymbolKind;
+  Mutable: boolean
+): int64;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+  const NameSpan: Nodes.Span := Model.NameRange(Node);
+  if Tag = Model.SymbolKind.LocalBinding then
+    CheckName(State, var UnitData, Owner, Node.Name, NameSpan, 'binding');
+  end if;
+
+  if (Node.Name <> '') and (Node.Tag <> Nodes.Kind.Closure)
+    and not ((Tag = Model.SymbolKind.Parameter) and (Node.Name = 'Self'))
+    and Tokens.IsKeyword(Node.Name)
+  then
+    Model.Problem(
+      var UnitData,
+      NameSpan,
+      Codes.Compile,
+      'Reserved keyword cannot be used as an identifier: ' + Node.Name
+    );
+  end if;
+  const Parent: string := if Owner >= 0 then
+    Model.SymbolAt(State, Owner).QualifiedName
+  else
+    UnitData.Source.Heading.Name
+  end if;
+  var Exported: Model.ExportKind := Model.ExportKind.NoExport;
+  if Node.Exported then
+    if Tag = Model.SymbolKind.Constant then
+      Exported := Model.ExportKind.ConstantExport;
+    elsif Tag = Model.SymbolKind.Method then
+      Exported := Model.ExportKind.MethodExport;
+    else
+      Exported := Model.ExportKind.UnitExport;
+    end if;
+  end if;
+  const Id: int64 := Model.AddSymbol(
+    var State, Model.Symbol(
+      OwnerUnit := UnitData.UnitId,
+      EnclosingSymbol := Owner,
+      Kind := Tag,
+      Name := Node.Name,
+      QualifiedName := Parent + '.' + Node.Name,
+      Access := if Node.Exported then
+        Model.Visibility.PublicName
+      else
+        Model.Visibility.PrivateName
+      end if,
+      Export := Exported,
+      NodeId := NodeId,
+      NameSpan := NameSpan,
+      IsMutable := Mutable,
+      Modifier := Node.Modifier,
+      FullSpan := Nodes.Span(StartByte := Node.StartByte, EndByte := Node.EndByte),
+      SignatureSpan := Nodes.Span(
+        StartByte := Node.StartByte,
+        EndByte := if Node.SignaturePast >= 0 then
+          Node.SignaturePast
+        else
+          NameSpan.EndByte
+        end if
+      )
+    )
+  );
+  Model.RecordUnitSymbol(var UnitData, Id);
+  Model.SetDeclaration(var UnitData, NodeId, Id);
+  return Id;
+end function;
+
+// Append a name reference. Owner denotes the enclosing symbol, if available.
+public procedure Reference(
+  var UnitData: Model.UnitSemantics;
+  Owner: int64;
+  Target: int64;
+  UseSpan: Nodes.Span;
+  Invoked: boolean
+);
+begin
+  if Target < 0 then
+    return;
+  end if;
+  const Row: Model.RefRecord := Model.RefRecord(
+    SourceUnit := UnitData.UnitId, EnclosingSymbol := Owner,
+    TargetSymbol := Target, UseSpan := UseSpan, IsCall := Invoked
+  );
+  Model.AddReference(var UnitData, Row);
+end procedure;
+
+// Resolve an exported name reached through a uses alias.
+public function Imported(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Alias: string;
+  Name: string
+): int64;
+begin
+  if not (Alias in UnitData.Imports) then
+    return -1;
+  end if;
+  const UnitId: int64 := UnitData.Imports[Alias];
+  const Target: Model.UnitSemantics := State.Units[UnitId];
+  if Name in Target.Surface.Exports then
+    return Target.Surface.Exports[Name];
+  end if;
+
+  return -1;
+end function;
+
+end unit;
+

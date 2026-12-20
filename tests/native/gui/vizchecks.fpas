@@ -1,0 +1,330 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/visualization.md)
+
+unit Gui.VizChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Charts as V;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+function Focused(Ui: Raw.Context): uint32 external Cui name 'cui_focused_id';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Move(
+  Ui: Raw.Context;
+  Horizontal: float32;
+  Vertical: float32
+) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Code: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+function Identify(Index: int64): int64;
+begin
+  return Index;
+end function;
+
+function Chart(Plot: V.Plot): View;
+begin
+  return View.Visualization(V.Figure(Id := 'sample', Plot := Plot, Hit := Some(Identify)));
+end function;
+
+procedure Click(Item: View; X: float32; Y: float32; Live: boolean; Expected: array of int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Root: View := Mapping.MapView(Item, Lift, 'plot');
+  var Events: array of int64 := [];
+  for Tick: int64 := 1 to 12 do
+    Move(Ui, X, Y);
+    if Tick in [4, 5, 9, 10] then
+      Mouse(Ui, 0, Tick in [4, 9]);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    Events := Events + Render.Paint(Ui, Root, var Buffers, Tick, None, Live, None, []).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Events);
+end procedure;
+
+procedure Marks();
+begin
+  const Items: array of V.Mark := [
+    V.Mark(Label := 'small', Value := 0.25),
+    V.Mark(Label := 'large', Value := 0.75)
+  ];
+  const Width: L.Extent := L.Extent.Fixed(400.0);
+  const Heat: View := Chart(
+    V.Plot.Heatmap(
+      V.Matrix(
+        Rows := 1,
+        Columns := 2,
+        Values := [2.0, 5.0],
+        Cell := 24.0,
+        ColumnLabels := ['one', 'two']
+      )
+    )
+  );
+  Click(Heat, 40.0, 12.0, false, [2, 2]);
+  Click(Heat, 40.0, 12.0, true, []);
+  Click(
+    Chart(
+      V.Plot.CalendarHeatmap(
+        V.Calendar(First := I.Date(Year := 2024, Month := 1, Day := 1), Values := [1.0, 2.0, 3.0])
+      )
+    ),
+    37.0,
+    39.0,
+    false,
+    [2, 2]
+  );
+  Click(
+    Chart(V.Plot.Treemap(V.Tree(Items := Items, Width := Width, Height := 200.0))),
+    20.0,
+    20.0,
+    false,
+    [2, 2]
+  );
+  Click(
+    Chart(
+      V.Plot.Radar(
+        V.Web(
+          Axes := ['a', 'b', 'c', 'd'],
+          Series := [V.Series(Name := 'v', Values := [1.0, 2.0, 3.0, 4.0])]
+        )
+      )
+    ),
+    220.0,
+    45.0,
+    false,
+    [1, 1]
+  );
+  Click(Chart(V.Plot.Funnel(V.Stages(Items := Items, Width := Width))), 200.0, 70.0, false, [2, 2]);
+  const Flow: View := Chart(
+    V.Plot.Sankey(
+      V.Flow(
+        Nodes := ['a', 'b'],
+        Links := [V.Link(Source := 0, Target := 1, Value := 10.0)],
+        Width := Width
+      )
+    )
+  );
+  Click(Flow, 3.0, 90.0, false, [1, 1]);
+  Click(Flow, 200.0, 90.0, false, [3, 3]);
+  Click(Chart(V.Plot.Waffle(V.Squares(Items := Items))), 8.0, 8.0, false, [1, 1]);
+  Click(Chart(V.Plot.SplitBar(V.Split(Items := Items, Width := Width))), 300.0, 5.0, false, [2, 2]);
+  Click(
+    Chart(V.Plot.BarList(V.Ranking(Items := Items, Width := Width))),
+    30.0,
+    12.0,
+    false,
+    [2, 2]
+  );
+  Click(Chart(V.Plot.ActivityRings(V.Rings(Items := Items))), 80.0, 7.0, false, [1, 1]);
+  Click(
+    Chart(
+      V.Plot.Scatter(
+        V.ScatterPlot(
+          Series := [
+            V.Cloud(
+              Name := 'a',
+              Points := [V.Point(X := 0.0, Y := 0.0), V.Point(X := 9.0, Y := 9.0)]
+            ),
+            V.Cloud(Name := 'b', Points := [V.Point(X := 5.0, Y := 5.0)])
+          ],
+          Width := Width,
+          NoLegend := true
+        )
+      )
+    ),
+    208.0,
+    130.0,
+    false,
+    [3, 3]
+  );
+  Click(
+    Chart(V.Plot.RadialGauge(V.Dial(Value := 0.5, Minimum := 0.0, Maximum := 1.0))),
+    70.0,
+    10.0,
+    false,
+    []
+  );
+end procedure;
+
+procedure Crosshair();
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Sample: V.Candle := V.Candle(Open := 5.0, High := 7.0, Low := 4.0, Close := 6.0);
+  const Price: View := Chart(
+    V.Plot.Candlestick(V.Prices(Candles := array.CreateFilled(20, Sample), Height := 240.0))
+  );
+  const Root: View := View.Group(
+    [Mapping.MapView(Price, Lift, 'first'), Mapping.MapView(Price, Lift, 'second')]
+  );
+  var Id: uint32 := 0;
+  for Tick: int64 := 1 to 12 do
+    if Tick in [4, 5] then
+      Key(Ui, 11, Tick = 4, 0);
+    elsif Tick in [6, 7] then
+      Key(Ui, 8, Tick = 6, 1);
+    elsif Tick in [8, 9] then
+      Key(Ui, 12, Tick = 8, 0);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    const Events: array of int64 := Render.Paint(
+      Ui, Root, var Buffers, Tick, if Tick = 1 then
+        Some('second/sample')
+      else
+        None
+      end if, Tick = 10, None, []
+    ).Unwrap();
+    if Tick = 1 then
+      Id := Raw.LastId(Ui);
+    end if;
+
+    if Tick = 4 then
+      Assert.Equal(Id, Focused(Ui));
+      Assert.Equal([1], Events);
+    elsif Tick = 6 then
+      Assert.Equal([11], Events);
+    elsif Tick = 8 then
+      Assert.Equal([20], Events);
+    elsif Tick = 10 then
+      Assert.Equal(0, Events.Length());
+    end if;
+
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+end procedure;
+
+// Test repeated hits, live drawing, scoped keyboard inspection and input validation.
+public procedure Run();
+begin
+  Marks();
+  Crosshair();
+  Reject(Chart(V.Plot.MetricCard(V.Metric(Label := 'A'#0'B', Value := '1'))));
+  Reject(Chart(V.Plot.Heatmap(V.Matrix(Rows := 1, Columns := 2, Values := [1.0]))));
+  Reject(
+    Chart(
+      V.Plot.Heatmap(
+        V.Matrix(Rows := 1, Columns := 2, Values := [1.0, 2.0], RowLabels := ['a', 'b'])
+      )
+    )
+  );
+  Reject(Chart(V.Plot.Treemap(V.Tree(Items := [V.Mark(Label := 'a'#0'b', Value := 1.0)]))));
+  Reject(Chart(V.Plot.Funnel(V.Stages(Items := [V.Mark(Label := 'a', Value := -1.0)]))));
+  Reject(
+    Chart(
+      V.Plot.Sankey(
+        V.Flow(Nodes := ['one', 'two'], Links := [V.Link(Source := 0, Target := 2, Value := 2.0)])
+      )
+    )
+  );
+  Reject(
+    Chart(
+      V.Plot.Radar(
+        V.Web(Axes := ['a', 'b', 'c'], Series := [V.Series(Name := 'x', Values := [1.0])])
+      )
+    )
+  );
+  Reject(
+    Chart(V.Plot.Waffle(V.Squares(Items := [V.Mark(Label := 'a', Value := 1.0)], Columns := 61)))
+  );
+  Reject(Chart(V.Plot.RadialGauge(V.Dial(Value := 2.0, Minimum := 1.0, Maximum := 1.0))));
+  Reject(
+    Chart(
+      V.Plot.Scatter(
+        V.ScatterPlot(
+          Series := [
+            V.Cloud(Name := 'x', Points := [V.Point(X := 1.0, Y := 1.0)], Sizes := [1.0, 2.0])
+          ]
+        )
+      )
+    )
+  );
+  Reject(
+    Chart(
+      V.Plot.Candlestick(
+        V.Prices(Candles := [V.Candle(Open := 1.0, High := 0.0, Low := 0.0, Close := 1.0)])
+      )
+    )
+  );
+end procedure;
+
+end unit;
+

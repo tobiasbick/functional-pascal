@@ -1,0 +1,56 @@
+// [Documentation](../README.md#test)
+
+unit Tests.Update;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Explorer.Model as Model;
+uses Explorer.Update as Actions;
+
+const Held: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+
+@Test.Fact
+procedure TinyTerminalPreservesViewportUntilRestored();
+begin
+  const Normal: Console.Dimensions := Console.Dimensions(Columns := 56, Rows := 24);
+  const Small: Console.Dimensions := Console.Dimensions(Columns := 7, Rows := 3);
+  const At: Console.Cell := Console.Cell(Column := 2, Row := 1);
+  const Initial: Model.State := Model.State(Scene := Model.HomeView(Normal), Area := Normal);
+  const Wheel: Console.Event := Console.Event.MouseWheel(120, At, Held);
+  const Zoomed: Model.State := Actions.Update(Initial, Wheel).Model;
+  const Tiny: Model.State := Actions.Update(Zoomed, Console.Event.Resized(Small)).Model;
+
+  Assert.IsTrue(Zoomed.Scene.Span < Initial.Scene.Span);
+  Assert.Equal(Tiny, Actions.Update(Tiny, Wheel).Model);
+  Assert.Equal(
+    Tiny,
+    Actions.Update(Tiny, Console.Event.MouseDown(Console.Button.Left, At, Held)).Model
+  );
+  Assert.Equal(Zoomed, Actions.Update(Tiny, Console.Event.Resized(Normal)).Model);
+end procedure;
+
+@Test.Fact
+procedure ExitMessagesCloseTheExplorer();
+begin
+  const Area: Console.Dimensions := Console.Dimensions(Columns := 56, Rows := 24);
+  const Initial: Model.State := Model.State(Scene := Model.HomeView(Area), Area := Area);
+
+  Assert.IsTrue(
+    Actions.Update(Initial, Console.Event.KeyPressed(Console.Key.Escape, Held)).Model.Closing
+  );
+  Assert.IsTrue(Actions.Update(Initial, Console.Event.InputClosed).Model.Closing);
+  Assert.IsTrue(
+    Actions.Update(
+      Initial, Console.Event.TextEntered(
+        'C', Held with
+          Ctrl := true;
+        end with
+      )
+    ).Model.Closing
+  );
+end procedure;
+
+end unit;
+

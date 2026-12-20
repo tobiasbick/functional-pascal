@@ -1,0 +1,522 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-ir.md#escape-analysis)
+
+unit Compiler.Ssa.Passes.Escape;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Mem2Reg as Mem2Reg;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// A reference can reach Destination from Source. Slot nodes follow the SSA values.
+public type Flow = record
+  // Value or slot that supplies the reference.
+  public Source: int64;
+  // Value or slot that receives or contains the reference.
+  public Destination: int64;
+  // True for copies that preserve a closure target.
+  public Identity: boolean := true;
+end record;
+
+// Data shared by escape propagation and frame reuse checks for one graph.
+public type Plan = record
+  // Reference dependencies, including containment and field reads.
+  public Flows: array of Flow := [];
+  // Slots accessible through other operations.
+  public Exposed: array of boolean := [];
+  // Unique closure targets by value, or an empty array without indirect calls.
+  public Targets: array of int64 := [];
+  // True when the backend checks container eligibility.
+  public Nested: boolean := false;
+  // True if a control-flow edge can return to an earlier block.
+  public MayLoop: boolean := false;
+  // True if a call may depend on another routine's summary.
+  public Calls: boolean := false;
+end record;
+
+// -1 means no definition seen yet. A conflicting or external definition is unknown.
+function ResolveTargets(
+  Graph: Ssa.Graph;
+  Flows: array of Flow;
+  Exposed: array of boolean
+): array of int64;
+begin
+  const Unknown: int64 := 9223372036854775806;
+  const N: int64 := Graph.ValueTypes.Length();
+  const Targets: Mem.Address := Scratch.NewIdx(N + Exposed.Length());
+  for Id: int64 in Graph.Blocks[0].Parameters do
+    Scratch.SetIdx(Targets, Id, Unknown);
+  end for;
+
+  for Slot: int64 in Graph.EntrySlots do
+    if Slot >= 0 then
+      Scratch.SetIdx(Targets, N + Slot, Unknown);
+    end if;
+  end for;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      const Id: int64 := Step.Destination;
+      if (Id < 0) or not Graph.ValueTraced[Id] or (Step.Kind = Op.CopyValue) then
+        continue;
+      end if;
+
+      if Step.Kind = Op.MakeClosure then
+        Scratch.SetIdx(Targets, Id, cast Step.Aux0 as int64);
+      elsif (Step.Kind <> Op.SlotLoad) or Exposed[cast Step.Aux0 as int64] then
+        Scratch.SetIdx(Targets, Id, Unknown);
+      end if;
+    end for;
+  end for;
+
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for Edge: Flow in Flows do
+      if Edge.Identity then
+        const Src: int64 := Scratch.GetIdx(Targets, Edge.Source);
+        const Dest: int64 := Scratch.GetIdx(Targets, Edge.Destination);
+        if (Src >= 0) and (Dest <> Unknown) and (Src <> Dest) then
+          Scratch.SetIdx(
+            Targets, Edge.Destination, if Dest < 0 then
+              Src
+            else
+              Unknown
+            end if
+          );
+          Changed := true;
+        end if;
+      end if;
+    end for;
+  end while;
+
+  const Result: array of int64 := Scratch.IdxToArray(Targets, N);
+  Scratch.Free(Targets);
+  return Result;
+end function;
+
+// Build the reference graph for Graph using the record types in Prog.
+// Nested permits containment edges when the
+// backend also marks every ineligible or overlapping container as escaping.
+public function Analyze(Prog: Program.Module; Graph: Ssa.Graph; Nested: boolean): Plan;
+begin
+  const N: int64 := Graph.ValueTypes.Length();
+  const Exposed: array of boolean := Mem2Reg.ExposedSlots(Graph, false);
+  var Flows: ArrayList.Buffer of Flow := ArrayList.Empty();
+  var Indirect: boolean := false;
+  var Calls: boolean := false;
+  var RecordResults: Mem.Address := Mem.NullAddress;
+  var MayLoop: boolean := false;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    for Edge: Ssa.Edge in Body.Edges do
+      MayLoop := MayLoop or (Edge.Target <= B);
+      const Targets: array of int64 := Graph.Blocks[Edge.Target].Parameters;
+      for At: int64 := 0 to Edge.Arguments.Length() - 1 do
+        const Source: int64 := Edge.Arguments[At];
+        const Destination: int64 := Targets[At];
+        if (Source >= 0) and Graph.ValueTraced[Source] and Graph.ValueTraced[Destination] then
+          ArrayList.Append(var Flows, Flow(Source := Source, Destination := Destination));
+        end if;
+      end for;
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      const D: int64 := Step.Destination;
+      if Step.Kind = Op.CallValue then
+        Indirect := true;
+      elsif Step.Kind = Op.Call then
+        Calls := true;
+        if Nested and (D >= 0) and Graph.ValueTraced[D]
+          and (Program.TypeKind(Prog, Graph.ValueTypes[D]) = Program.KindRecord)
+        then
+          if RecordResults = Mem.NullAddress then
+            RecordResults := Scratch.NewBool(N);
+          end if;
+
+          Scratch.SetBool(RecordResults, D, true);
+        end if;
+      elsif Step.Kind = Op.SlotStore then
+        const S: int64 := cast Step.Aux0 as int64;
+        if not Exposed[S] and Graph.ValueTraced[Step.Inputs[0]] then
+          ArrayList.Append(var Flows, Flow(Source := Step.Inputs[0], Destination := N + S));
+        end if;
+      elsif (D >= 0) and Graph.ValueTraced[D] then
+        if Step.Kind = Op.SlotLoad then
+          const S: int64 := cast Step.Aux0 as int64;
+          if not Exposed[S] then
+            ArrayList.Append(var Flows, Flow(Source := N + S, Destination := D));
+          end if;
+        elsif (Step.Kind = Op.GetField) and (RecordResults <> Mem.NullAddress)
+          and Scratch.GetBool(RecordResults, Step.Inputs[0])
+        then
+          // The callee already treats the returned payload as escaping. Keeping a
+          // field does not retain the caller's temporary object header.
+          continue;
+        elsif Step.Kind in [Op.CopyValue, Op.GetField, Op.GetIndex, Op.ProvenElementRead] then
+          ArrayList.Append(
+            var Flows, Flow(
+              Source := Step.Inputs[0], Destination := D,
+              Identity := Step.Kind = Op.CopyValue
+            )
+          );
+        elsif Nested and (Step.Kind in [Op.MakeAggregate, Op.MakeVariant]) then
+          for Input: int64 in Step.Inputs do
+            if Graph.ValueTraced[Input] then
+              ArrayList.Append(
+                var Flows,
+                Flow(Source := Input, Destination := D, Identity := false)
+              );
+            end if;
+          end for;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  Scratch.Free(RecordResults);
+  const Edges: array of Flow := ArrayList.Finish(Flows);
+  const Targets: array of int64 := if Indirect then
+    ResolveTargets(Graph, Edges, Exposed)
+  else
+    []
+  end if;
+  return Plan(
+    Nested := Nested, Flows := Edges, Exposed := Exposed, Targets := Targets, MayLoop := MayLoop,
+    Calls := Calls or Indirect
+  );
+end function;
+
+function CallBorrows(
+  Summaries: array of array of boolean;
+  Target: uint64;
+  Argument: int64
+): boolean;
+begin
+  if Target >= cast Summaries.Length() as uint64 then
+    return false;
+  end if;
+
+  const Params: array of boolean := Summaries[cast Target as int64];
+  return (Argument < Params.Length()) and not Params[Argument];
+end function;
+
+function ReadOnlyInput(
+  Data: Plan;
+  Summaries: array of array of boolean;
+  Step: Ssa.Instruction;
+  Index: int64
+): boolean;
+begin
+  case Step.Kind of
+    when Op.GetField, Op.GetTag, Op.EnumOrdinal, Op.Length, Op.ProvenElementRead, Op.DictKeyAt, Op.StringHash, Op.StringFromUtf8:
+      return Index = 0;
+    when Op.Compare, Op.Contains, Op.GetIndex, Op.DictTryGet, Op.Share:
+      return true;
+    when Op.DictRemove:
+      return Index = 1;
+    when Op.CallValue:
+      if Index = 0 then
+        return true;
+      end if;
+      const Target: int64 := Data.Targets[Step.Inputs[0]];
+      return (Target >= 0) and CallBorrows(Summaries, cast Target as uint64, Index - 1);
+    when Op.Call:
+      return CallBorrows(Summaries, Step.Aux0, Index);
+    else
+      return false;
+  end case;
+end function;
+
+procedure Mark(Graph: Ssa.Graph; Flags: Mem.Address; Value: int64);
+begin
+  if (Value >= 0) and Graph.ValueTraced[Value] then
+    Scratch.SetBool(Flags, Value, true);
+  end if;
+end procedure;
+
+// Mark escaping values and slots of Graph in Flags, preserving prior marks.
+// Data describes Graph. Summaries gives the escape flags of known callees.
+// Flags must hold one byte per value followed by one byte per slot.
+public procedure MarkValues(
+  Graph: Ssa.Graph;
+  Data: Plan;
+  Summaries: array of array of boolean;
+  Flags: Mem.Address
+);
+begin
+  for Slot: int64 := 0 to Data.Exposed.Length() - 1 do
+    if Data.Exposed[Slot] then
+      Scratch.SetBool(Flags, Graph.ValueTypes.Length() + Slot, true);
+    end if;
+  end for;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    Mark(Graph, Flags, Body.Operand);
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.CopyValue)
+        or ((Step.Kind = Op.SlotStore) and not Data.Exposed[cast Step.Aux0 as int64])
+        or (Data.Nested and (Step.Kind in [Op.MakeAggregate, Op.MakeVariant])
+        and (Step.Destination >= 0) and Graph.ValueTraced[Step.Destination])
+      then
+        continue;
+      end if;
+
+      for Index: int64 := 0 to Step.Inputs.Length() - 1 do
+        if (Step.Inputs[Index] >= 0) and Graph.ValueTraced[Step.Inputs[Index]]
+          and not ReadOnlyInput(Data, Summaries, Step, Index)
+        then
+          Mark(Graph, Flags, Step.Inputs[Index]);
+        end if;
+      end for;
+    end for;
+  end for;
+
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for Edge: Flow in Data.Flows do
+      if Scratch.GetBool(Flags, Edge.Destination) and not Scratch.GetBool(Flags, Edge.Source) then
+        Scratch.SetBool(Flags, Edge.Source, true);
+        Changed := true;
+      end if;
+    end for;
+  end while;
+end procedure;
+
+// Follow paths from the allocation until the first access to Slot on each path.
+// A back edge can reach the start of the initial block, before the allocation.
+function SlotIsLive(Graph: Ssa.Graph; BlockIdx: int64; OpIdx: int64; Slot: int64): boolean;
+begin
+  const Seen: Mem.Address := Scratch.NewBool(Graph.Blocks.Length());
+  const Pending: Mem.Address := Scratch.NewList(8);
+  Scratch.Push(Pending, BlockIdx);
+  var Start: int64 := OpIdx + 1;
+  var Live: boolean := false;
+  while (Scratch.ListCount(Pending) > 0) and not Live do
+    const Body: Ssa.Block := Graph.Blocks[Scratch.Pop(Pending)];
+    var Written: boolean := false;
+    for I: int64 := Start to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if Step.Aux0 <> cast Slot as uint64 then
+        continue;
+      end if;
+
+      const K: uint64 := Step.Kind;
+      if K in [Op.SlotStore, Op.SlotClear] then
+        Written := true;
+        break;
+      elsif (K = Op.SlotLoad) or ((K = Op.Share) and (Step.Inputs.Length() = 0)) then
+        Live := true;
+        break;
+      end if;
+    end for;
+
+    Start := 0;
+    if not Written and not Live then
+      for Edge: Ssa.Edge in Body.Edges do
+        if not Scratch.GetBool(Seen, Edge.Target) then
+          Scratch.SetBool(Seen, Edge.Target, true);
+          Scratch.Push(Pending, Edge.Target);
+        end if;
+      end for;
+    end if;
+  end while;
+
+  Scratch.FreeList(Pending);
+  Scratch.Free(Seen);
+  return Live;
+end function;
+
+// Report whether a single frame slot for Candidate (defined at OpIdx in BlockIdx) can overlap
+// an earlier live instance of itself across a control-flow cycle.
+// Data contains the reference flows of Graph.
+// LiveOut is the flat block live-out bitset (BCount * LiveOutWords words).
+public function OverlapsSelf(
+  Graph: Ssa.Graph;
+  Data: Plan;
+  BlockIdx: int64;
+  OpIdx: int64;
+  Candidate: int64;
+  LiveOut: array of uint64;
+  LiveOutWords: int64
+): boolean;
+requires (BlockIdx >= 0) and (BlockIdx < Graph.Blocks.Length()) and (OpIdx >= 0)
+  and (OpIdx < Graph.Blocks[BlockIdx].Operations.Length());
+begin
+  if not Data.MayLoop then
+    return false;
+  end if;
+
+  if (LiveOutWords <= 0) or (LiveOut.Length() <> Graph.Blocks.Length() * LiveOutWords) then
+    return true;
+  end if;
+
+  var HasFlow: boolean := false;
+  for Edge: Flow in Data.Flows do
+    if Edge.Source = Candidate then
+      HasFlow := true;
+      break;
+    end if;
+  end for;
+
+  if not HasFlow then
+    return false;
+  end if;
+
+  const Values: int64 := Graph.ValueTypes.Length();
+  const Aliases: Mem.Address := Scratch.NewBool(Values + Graph.Slots.Length());
+  Scratch.SetBool(Aliases, Candidate, true);
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for Edge: Flow in Data.Flows do
+      const Dest: int64 := Edge.Destination;
+      if not Scratch.GetBool(Aliases, Edge.Source) or Scratch.GetBool(Aliases, Dest) then
+        continue;
+      end if;
+
+      if (Dest >= Values) and SlotIsLive(Graph, BlockIdx, OpIdx, Dest - Values) then
+        Scratch.Free(Aliases);
+        return true;
+      end if;
+
+      Scratch.SetBool(Aliases, Dest, true);
+      Changed := true;
+    end for;
+  end while;
+
+  const Cur: Mem.Address := Scratch.NewU64(LiveOutWords);
+  const Body: Ssa.Block := Graph.Blocks[BlockIdx];
+  const Base: int64 := BlockIdx * LiveOutWords;
+  for W: int64 := 0 to LiveOutWords - 1 do
+    Scratch.SetU64(Cur, W, LiveOut[Base + W]);
+  end for;
+
+  if Body.Operand >= 0 then
+    Scratch.BitSet(Cur, 0, Body.Operand);
+  end if;
+
+  for I: int64 := Body.Operations.Length() - 1 downto OpIdx do
+    const Step: Ssa.Instruction := Body.Operations[I];
+    if Step.Destination >= 0 then
+      Scratch.BitClear(Cur, 0, Step.Destination);
+    end if;
+
+    for Id: int64 in Step.Inputs do
+      if Id >= 0 then
+        Scratch.BitSet(Cur, 0, Id);
+      end if;
+    end for;
+  end for;
+
+  var Overlap: boolean := false;
+  for V: int64 := 0 to Values - 1 do
+    if Scratch.GetBool(Aliases, V) and Scratch.BitTest(Cur, 0, V) then
+      Overlap := true;
+      break;
+    end if;
+  end for;
+
+  Scratch.Free(Cur);
+  Scratch.Free(Aliases);
+  return Overlap;
+end function;
+
+function Parameters(Graph: Ssa.Graph; Flags: Mem.Address): array of boolean;
+begin
+  var Params: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var EntryValue: int64 := 0;
+  for Index: int64 := 0 to Graph.EntrySlots.Length() - 1 do
+    const InValue: boolean := Graph.EntrySlots[Index] < 0;
+    if Index >= Graph.CaptureCount then
+      var Escapes: boolean := true;
+      if InValue and (Graph.EntryRoles[Index] = Op.RoleValue) then
+        const Id: int64 := Graph.Blocks[0].Parameters[EntryValue];
+        Escapes := not Graph.ValueTraced[Id]
+          or ((Flags <> Mem.NullAddress) and Scratch.GetBool(Flags, Id));
+      elsif not InValue and (Graph.EntryRoles[Index] = Op.RoleValue) then
+        const Slot: int64 := Graph.EntrySlots[Index];
+        Escapes := not Graph.Slots[Slot].Traced
+          or ((Flags <> Mem.NullAddress) and Scratch.GetBool(
+          Flags,
+          Graph.ValueTypes.Length() + Slot
+        ));
+      end if;
+
+      ArrayList.Append(var Params, Escapes);
+    end if;
+
+    if InValue then
+      EntryValue := EntryValue + 1;
+    end if;
+  end for;
+
+  return ArrayList.Finish(Params);
+end function;
+
+// Compute escaping parameter positions of Graphs in Prog to a fixed point.
+// An empty summary means every argument to that routine may escape.
+// CanNest checks whether the backend can place local containers in the frame.
+public function Summarize(
+  Prog: Program.Module;
+  Graphs: array of Ssa.Graph;
+  CanNest: function(Graph: Ssa.Graph): boolean
+): array of array of boolean;
+begin
+  var Rows: ArrayList.Buffer of array of boolean := ArrayList.Empty();
+  var Plans: ArrayList.Buffer of Plan := ArrayList.Empty();
+  for Graph: Ssa.Graph in Graphs do
+    const Initial: array of boolean := if Graph.Runtime or Graph.Debugging
+      or (Graph.Blocks.Length() = 0)
+    then
+      []
+    else
+      Parameters(Graph, Mem.NullAddress)
+    end if;
+    ArrayList.Append(var Rows, Initial);
+    ArrayList.Append(
+      var Plans, if false in Initial then
+        Analyze(Prog, Graph, CanNest(Graph))
+      else
+        Plan()
+      end if
+    );
+  end for;
+
+  const Data: array of Plan := ArrayList.Finish(Plans);
+  var First: boolean := true;
+  var ResultRows: array of array of boolean := ArrayList.Finish(Rows);
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for Index: int64 := 0 to Graphs.Length() - 1 do
+      if (First or Data[Index].Calls) and (false in ResultRows[Index]) then
+        const Graph: Ssa.Graph := Graphs[Index];
+        const Flags: Mem.Address := Scratch.NewBool(
+          Graph.ValueTypes.Length() + Graph.Slots.Length()
+        );
+        MarkValues(Graph, Data[Index], ResultRows, Flags);
+        const Next: array of boolean := Parameters(Graph, Flags);
+        Scratch.Free(Flags);
+        if Next <> ResultRows[Index] then
+          ArrayList.Set(var Rows, Index, Next);
+          Changed := true;
+        end if;
+      end if;
+    end for;
+
+    First := false;
+    if Changed then
+      ResultRows := ArrayList.Finish(Rows);
+    end if;
+  end while;
+
+  return ResultRows;
+end function;
+
+end unit;
+

@@ -1,0 +1,223 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/canvas.md)
+
+unit Std.Ui.Gui.Canvas;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Disclosure as Images;
+uses Std.Ui.Gui.Feedback as F;
+
+// Pan in points and scale shared by the editor and its zoom rail.
+@C.Layout
+public type Camera = record
+  // Horizontal origin.
+  public X: float32 := 0.0;
+  // Vertical origin.
+  public Y: float32 := 0.0;
+  // One means 100 percent.
+  public Zoom: float32 := 1.0;
+end record;
+
+// Bounds in canvas points.
+@C.Layout
+public type Bounds = record
+  // Left edge.
+  public X: float32;
+  // Top edge.
+  public Y: float32;
+  // Initial width.
+  public Width: float32;
+  // Zero fits the content.
+  public Height: float32 := 0.0;
+end record;
+
+// Text selection with the default CUI style list.
+@C.Layout
+public type Format = record
+  // Text tone.
+  public Color: F.Tone := F.Tone.Neutral;
+  // Use bold text.
+  public Bold: boolean := false;
+  // Underline text.
+  public Underline: boolean := false;
+  // Selection is a hyperlink.
+  public Link: boolean := false;
+  // Header, title, subtitle or normal text.
+  public Style: int32 := 0;
+  // Display size in document units.
+  public Size: float32 := 44.0;
+  // Left, center, right or justified.
+  public Align: int32 := 0;
+  // Plain, bullets, numbers or checks.
+  public List: int32 := 0;
+end record;
+
+// A named action or choice in a toolbar.
+public type Tool = enum
+  // Optional pressed state makes a toggle.
+  Button(
+    Icon: string;
+    Caption: string;
+    Hint: string;
+    Keys: string;
+    Pressed: option of boolean;
+    Tone: F.Tone
+  );
+  // Main action.
+  Primary(Icon: string; Hint: string);
+  // Exclusive modes with one label for each icon.
+  Modes(Icons: array of string; Labels: array of string; Selected: int32);
+  // Advance to the next value.
+  Cycle(Hint: string; Labels: array of string; Selected: int32);
+  // Separate adjacent actions.
+  Divider;
+end enum;
+
+// A node socket with a unique number in its graph.
+public type Pin = record
+  // Socket number.
+  public Id: int32;
+  // Socket label.
+  public Label: string;
+  // True for an output.
+  public Output: boolean := false;
+end record;
+
+// A draggable graph node.
+public type Node = record
+  // Stable node number.
+  public Id: int32;
+  // Position and width.
+  public Area: Bounds;
+  // Heading.
+  public Title: string;
+  // Supporting text.
+  public Body: string;
+  // Sockets in display order.
+  public Pins: array of Pin;
+  // Collaborator whose selection ring to show.
+  public SelectedBy: string := '';
+end record;
+
+// A collaborator in canvas coordinates.
+public type User = record
+  // Stable identity.
+  public Name: string;
+  // Cursor color.
+  public Tone: F.Tone;
+  // Pointer location at the given elapsed seconds.
+  public Position: function(Seconds: float64): Camera;
+  // Message below the flag at the given elapsed seconds.
+  public Says: function(Seconds: float64): string;
+  // Animate the audio indicator.
+  public Speaking: boolean := false;
+end record;
+
+// A connection between pins or cards.
+public type Line = record
+  // Stable line number.
+  public Id: int32;
+  // Origin number.
+  public Source: int32;
+  // Destination number.
+  public Target: int32;
+  // Editable board label.
+  public Label: string := '';
+  // Board line color.
+  public Tone: F.Tone := F.Tone.Neutral;
+  // Use a broken stroke on a board.
+  public Dashed: boolean := false;
+end record;
+
+// Editable board card.
+public type Card = record
+  // Stable nonnegative number.
+  public Id: int32;
+  // Position and dimensions.
+  public Area: Bounds;
+  // Editable title.
+  public Title: string;
+  // Supporting text.
+  public Note: string := '';
+  // Background tint.
+  public Tone: F.Tone := F.Tone.Neutral;
+  // Use rounded ends.
+  public Pill: boolean := false;
+  // Optional checklist labels.
+  public Tasks: array of string := [];
+  // One flag per task.
+  public Checked: array of boolean := [];
+end record;
+
+// One file in a selection.
+public type FileRow = record
+  // Display name.
+  public Name: string;
+  // Size caption.
+  public Size: string;
+  // Include in the selection.
+  public Selected: boolean;
+end record;
+
+// Content of a creative canvas control.
+public type Item = enum
+  // Group buttons and choices in a raised or floating bar.
+  Toolbar(Groups: array of array of Tool; Floating: boolean);
+  // Edit a text selection.
+  Formatting(Value: Format);
+  // Pan and zoom a node graph with live cursors.
+  Graph(
+    View: Camera;
+    Height: float32;
+    Nodes: array of Node;
+    Lines: array of Line;
+    People: array of User;
+    Grid: boolean;
+    Layers: boolean
+  );
+  // Arrange and connect editable cards.
+  Board(View: Camera; Height: float32; Cards: array of Card; Lines: array of Line);
+  // Load a picture once per scoped ID.
+  Result(
+    Load: function(): Images.Pixels;
+    Width: int32;
+    Height: int32;
+    Title: string;
+    Caption: string;
+    Badge: string
+  );
+  // Select files and issue a bulk action.
+  Files(Rows: array of FileRow);
+end enum;
+
+// Edits for the application to commit in order.
+public type Event = enum
+  // Zero-based group, tool and proposed choice or toggle value.
+  Action(Group: int64; Index: int64; Value: int32);
+  // CUI flags for edit, link, delete and more.
+  Formatted(Value: Format; Flags: int32);
+  // Updated origin or zoom.
+  Moved(Value: Camera);
+  // Graph rail flags.
+  Options(Grid: boolean; Layers: boolean);
+  // New graph node position.
+  Positioned(Id: int32; X: float32; Y: float32);
+  // Updated card bounds, name or tasks.
+  Edited(Value: Card);
+  // Updated connection label.
+  Named(Id: int32; Label: string);
+  // Remove a card and its connections.
+  DeleteCard(Id: int32);
+  // Remove a connection.
+  DeleteLine(Id: int32);
+  // Join two cards.
+  Connect(Source: int32; Target: int32);
+  // Add a card, optionally connected to Source. Minus one means no connection.
+  Create(Source: int32; X: float32; Y: float32);
+  // Result card activated.
+  Open;
+  // Updated selection and action index, negative for no command.
+  Selected(Flags: array of boolean; Command: int32);
+end enum;
+
+end unit;
+

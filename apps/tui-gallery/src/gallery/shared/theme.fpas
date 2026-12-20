@@ -1,0 +1,80 @@
+// [Documentation](../../../README.md#gallery-navigation)
+
+unit Gallery.Shared.Theme;
+
+uses Std.Ui.Tui as Tui;
+
+uses Gallery.App.State as G;
+
+// Return the base colors for the selected theme.
+public function Paper(Light: boolean): Tui.Style;
+begin
+  const Dark: Tui.Rgb := Tui.Rgb(Red := 13, Green := 19, Blue := 29);
+  const Pale: Tui.Rgb := Tui.Rgb(Red := 205, Green := 219, Blue := 234);
+  if Light then
+    return Tui.Style(Foreground := Some(Dark), Background := Some(Pale));
+  end if;
+
+  return Tui.Style(Foreground := Some(Pale), Background := Some(Dark));
+end function;
+
+// Return the accent used by headings and selected controls.
+public function Accent(S: G.State): Tui.Style;
+begin
+  const DarkInk: array of Tui.Rgb := [
+    Tui.Rgb(Red := 55, Green := 65, Blue := 81),
+    Tui.Rgb(Red := 103, Green := 47, Blue := 171),
+    Tui.Rgb(Red := 22, Green := 74, Blue := 162),
+    Tui.Rgb(Red := 10, Green := 99, Blue := 66),
+    Tui.Rgb(Red := 126, Green := 81, Blue := 8),
+    Tui.Rgb(Red := 162, Green := 61, Blue := 8),
+    Tui.Rgb(Red := 173, Green := 43, Blue := 36),
+    Tui.Rgb(Red := 157, Green := 21, Blue := 88)
+  ];
+  const LightInk: array of Tui.Rgb := [
+    Tui.Rgb(Red := 213, Green := 218, Blue := 226),
+    Tui.Rgb(Red := 189, Green := 161, Blue := 255),
+    Tui.Rgb(Red := 106, Green := 207, Blue := 255),
+    Tui.Rgb(Red := 103, Green := 222, Blue := 170),
+    Tui.Rgb(Red := 249, Green := 205, Blue := 91),
+    Tui.Rgb(Red := 255, Green := 171, Blue := 98),
+    Tui.Rgb(Red := 255, Green := 138, Blue := 124),
+    Tui.Rgb(Red := 255, Green := 154, Blue := 203)
+  ];
+  const Ink: Tui.Rgb := if S.Light then
+    DarkInk[S.Color]
+  else
+    LightInk[S.Color]
+  end if;
+  return Tui.Style(Foreground := Some(Ink), Bold := true);
+end function;
+
+// Separate navigation from the active page and its accent.
+public function Navigation(Light: boolean): Tui.Style;
+begin
+  const Ink: Tui.Rgb := if Light then
+    Tui.Rgb(Red := 0, Green := 88, Blue := 77)
+  else
+    Tui.Rgb(Red := 88, Green := 218, Blue := 174)
+  end if;
+  return Tui.Style(Foreground := Some(Ink), Bold := true);
+end function;
+
+// A quiet strip with a separate background for shortcut labels.
+public function Status(Light: boolean): Tui.Style;
+begin
+  if Light then
+    return Tui.Style(
+      Foreground := Some(Tui.Rgb(Red := 44, Green := 58, Blue := 76)),
+      Background := Some(Tui.Rgb(Red := 183, Green := 201, Blue := 220))
+    );
+  end if;
+
+  return Tui.Style(
+    Foreground := Some(Tui.Rgb(Red := 190, Green := 206, Blue := 224)),
+    Background := Some(Tui.Rgb(Red := 29, Green := 40, Blue := 56))
+  );
+end function;
+
+end unit;
+

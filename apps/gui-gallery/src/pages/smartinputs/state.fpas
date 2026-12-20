@@ -1,0 +1,70 @@
+// [Documentation](../../../README.md#smart-inputs)
+
+unit Pages.SmartInputs.State;
+
+uses Std.Ui.Gui.Inputs as Fields;
+
+// Values retained while the SmartInputs page is hidden.
+public type State = record
+  // Committed Roadmap value on Smart inputs.
+  public Roadmap: string := 'Q3 roadmap';
+  // Committed Owner value on Smart inputs.
+  public Owner: string := 'Jonas Berg';
+  // Committed Opacity value on Smart inputs.
+  public Opacity: float32 := 80.0;
+  // Committed Radius value on Smart inputs.
+  public Radius: float32 := 12.0;
+  // Committed Blur value on Smart inputs.
+  public Blur: float32 := 24.0;
+  // Committed Amount value on Smart inputs.
+  public Amount: float64 := 1249.5;
+  // Committed Salary value on Smart inputs.
+  public Salary: float64 := 98000.0;
+  // Committed Url value on Smart inputs.
+  public Url: string := 'cui.dev';
+  // Committed Weight value on Smart inputs.
+  public Weight: string := '72';
+  // Committed PaletteKey value on Smart inputs.
+  public PaletteKey: Fields.Combo := Fields.Combo(Modifiers := 3, Key := 30);
+  // Committed SearchKey value on Smart inputs.
+  public SearchKey: Fields.Combo := Fields.Combo();
+  // Committed ReleaseText value on Smart inputs.
+  public ReleaseText: string := 'Release notes are up ';
+  // Committed Emoji value on Smart inputs.
+  public Emoji: Fields.EmojiState := Fields.EmojiState();
+end record;
+
+// Events from the SmartInputs controls.
+public type Message = enum
+  // Apply the Roadmap proposal in Value.
+  SetRoadmap(Value: string);
+  // Apply the Owner proposal in Value.
+  SetOwner(Value: string);
+  // Apply the Opacity proposal in Value.
+  SetOpacity(Value: float32);
+  // Apply the Radius proposal in Value.
+  SetRadius(Value: float32);
+  // Apply the Blur proposal in Value.
+  SetBlur(Value: float32);
+  // Apply the Amount proposal in Value.
+  SetAmount(Value: float64);
+  // Apply the Salary proposal in Value.
+  SetSalary(Value: float64);
+  // Apply the Url proposal in Value.
+  SetUrl(Value: string);
+  // Apply the Weight proposal in Value.
+  SetWeight(Value: string);
+  // Apply the PaletteKey proposal in Value.
+  SetPaletteKey(Value: Fields.Combo);
+  // Apply the SearchKey proposal in Value.
+  SetSearchKey(Value: Fields.Combo);
+  // Apply the ReleaseText proposal in Value.
+  SetReleaseText(Value: string);
+  // Apply the Emoji proposal in Value.
+  SetEmoji(Value: Fields.EmojiChange);
+  // Acknowledge a visual example without changing state.
+  Preview;
+end enum;
+
+end unit;
+

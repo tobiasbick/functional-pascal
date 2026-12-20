@@ -1,0 +1,202 @@
+// [Documentation](../../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Compiler.Core;
+
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Compiler.Keywords as Kw;
+uses Std.Text.Json.Schema.Model as Model;
+uses Std.Text.Json.Schema.Pointer as Pointer;
+uses Std.Text.Strings as Strings;
+
+public function IsDraft2020_12Uri(UriText: string): boolean;
+begin
+  return (UriText = Model.Draft2020_12Uri())
+    or (UriText = Model.Draft2020_12Uri() + '#');
+end function;
+
+// Inspect a parsed JSON document as a JSON Schema Draft 2020-12 document.
+public function InspectDocument(
+  Doc: Json.JsonDocument
+): result of (Model.SchemaDocument, Model.SchemaError);
+begin
+  case Doc.GetNode(Doc.Root).Value of
+    when Json.JsonValue.BoolValue(_):
+      return Ok(
+        Model.SchemaDocument(
+          Document := Doc,
+          Dialect := Model.Dialect.Draft2020_12,
+          SchemaUri := None
+        )
+      );
+    when Json.JsonValue.ObjectValue(_, _):
+      var SchemaUri: option of string := None;
+      case Json.Field(Doc, Doc.Root, '$schema') of
+        when Some(const FieldIdx: int64):
+          case Doc.GetNode(FieldIdx).Value of
+            when Json.JsonValue.StringValue(const UriText: string):
+              if not IsDraft2020_12Uri(UriText) then
+                return Error(
+                  Model.SchemaError.UnsupportedFeature(
+                    '#',
+                    '$schema',
+                    'Unsupported JSON Schema dialect: ' + UriText
+                  )
+                );
+              end if;
+
+              SchemaUri := Some(UriText);
+            when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+              return Error(
+                Model.SchemaError.InvalidSchema('#', '$schema', '$schema must be a string')
+              );
+          end case;
+        when None:
+          null;
+      end case;
+
+      case Json.Field(Doc, Doc.Root, '$vocabulary') of
+        when Some(const VocabIdx: int64):
+          const VocabOk: boolean := try Kw.CheckVocabulary(Doc, VocabIdx, '#');
+        when None:
+          null;
+      end case;
+
+      return Ok(
+        Model.SchemaDocument(
+          Document := Doc,
+          Dialect := Model.Dialect.Draft2020_12,
+          SchemaUri := SchemaUri
+        )
+      );
+    when Json.JsonValue.NullValue, Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      return Error(
+        Model.SchemaError.InvalidSchema('#', '', 'JSON Schema document must be a boolean or object')
+      );
+  end case;
+end function;
+
+// Apply a Draft 2020-12 core keyword ($schema, $vocabulary, $id, $anchor, $dynamicAnchor, $ref, $dynamicRef).
+// Returns Ok(true) if handled, Ok(false) otherwise.
+public function ApplyCoreKeyword(
+  Doc: Json.JsonDocument;
+  Key: string;
+  ValIdx: int64;
+  KeyLoc: string;
+  NodeIdx: int64;
+  CurrentRes: int64;
+  var Resources: array of Model.ResourceEntry;
+  var Compiled: Model.CompiledNode
+): result of (boolean, Model.SchemaError);
+begin
+  if Key = '$schema' then
+    case Doc.GetNode(ValIdx).Value of
+      when Json.JsonValue.StringValue(const UriText: string):
+        if not IsDraft2020_12Uri(UriText) then
+          return Error(
+            Model.SchemaError.UnsupportedFeature(
+              KeyLoc,
+              '$schema',
+              'Unsupported JSON Schema dialect: ' + UriText
+            )
+          );
+        end if;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        return Error(
+          Model.SchemaError.InvalidSchema(KeyLoc, '$schema', '$schema must be a string')
+        );
+    end case;
+
+    return Ok(true);
+  elsif Key = '$vocabulary' then
+    const VocabOk: boolean := try Kw.CheckVocabulary(Doc, ValIdx, KeyLoc);
+    return Ok(true);
+  elsif Key = '$id' then
+    return Ok(true);
+  elsif Key = '$anchor' then
+    case Doc.GetNode(ValIdx).Value of
+      when Json.JsonValue.StringValue(const Name: string):
+        if not Pointer.IsValidAnchor(Name) then
+          return Error(
+            Model.SchemaError.InvalidSchema(KeyLoc, '$anchor', 'Invalid anchor name: ' + Name)
+          );
+        end if;
+
+        var Res: Model.ResourceEntry := Resources[CurrentRes];
+        Res.Anchors := Res.Anchors + [Model.AnchorEntry(Name := Name, SchemaNode := NodeIdx)];
+        Resources[CurrentRes] := Res;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        return Error(
+          Model.SchemaError.InvalidSchema(KeyLoc, '$anchor', '$anchor must be a string')
+        );
+    end case;
+
+    return Ok(true);
+  elsif Key = '$dynamicAnchor' then
+    case Doc.GetNode(ValIdx).Value of
+      when Json.JsonValue.StringValue(const Name: string):
+        if not Pointer.IsValidAnchor(Name) then
+          return Error(
+            Model.SchemaError.InvalidSchema(
+              KeyLoc,
+              '$dynamicAnchor',
+              'Invalid dynamic anchor name: ' + Name
+            )
+          );
+        end if;
+
+        var Res: Model.ResourceEntry := Resources[CurrentRes];
+        Res.DynamicAnchors := Res.DynamicAnchors + [
+          Model.AnchorEntry(Name := Name, SchemaNode := NodeIdx)
+        ];
+        Resources[CurrentRes] := Res;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        return Error(
+          Model.SchemaError.InvalidSchema(
+            KeyLoc,
+            '$dynamicAnchor',
+            '$dynamicAnchor must be a string'
+          )
+        );
+    end case;
+
+    return Ok(true);
+  elsif Key = '$ref' then
+    case Doc.GetNode(ValIdx).Value of
+      when Json.JsonValue.StringValue(const RefText: string):
+        Compiled.RefUri := Some(RefText);
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        return Error(
+          Model.SchemaError.InvalidSchema(KeyLoc, '$ref', '$ref must be a string')
+        );
+    end case;
+
+    return Ok(true);
+  elsif Key = '$dynamicRef' then
+    case Doc.GetNode(ValIdx).Value of
+      when Json.JsonValue.StringValue(const RefText: string):
+        Compiled.DynamicRefUri := Some(RefText);
+        const SplitRef: Pointer.SplitUri := Pointer.Split(RefText);
+        case SplitRef.Fragment of
+          when Some(const Frag: string):
+            if (Frag <> '') and (not Strings.StartsWith(Frag, '/'))
+              and Pointer.IsValidAnchor(Frag)
+            then
+              Compiled.DynamicRefFragment := Some(Frag);
+            end if;
+          when None:
+            null;
+        end case;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        return Error(
+          Model.SchemaError.InvalidSchema(KeyLoc, '$dynamicRef', '$dynamicRef must be a string')
+        );
+    end case;
+
+    return Ok(true);
+  end if;
+
+  return Ok(false);
+end function;
+
+end unit;
+

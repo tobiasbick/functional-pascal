@@ -1,0 +1,527 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Runtime.Runtime;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Runtime.Stress as Stress;
+
+@Test.Fact
+procedure RuntimeCallbacksUseNativeCallConvention();
+begin
+  Harness.CompileAndRun('runtime/raw-callback.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RuntimeInvokeRequiresRuntimeRoutine();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'bad-invoke.fpas',
+    'program BadInvoke;'#10'uses Runtime.Memory as Mem;'#10
+    'begin discard Mem.Invoke(Mem.NullAddress, Mem.NullAddress, cast 0 as uint64); end;'#10'end program;'#10
+  );
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'bad-invoke.fpas'],
+    1
+  );
+  Harness.ExpectText(Checked.Diagnostic, ['Invoke requires a runtime routine']);
+  Harness.Reject(Work.Directory, 'bad-invoke.fpas', ['Invoke requires a runtime routine']);
+end procedure;
+
+@Test.Fact
+procedure ParallelBoundedFileAndChildOperations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Harness.Fixture('std/execution/bounded-io.fpas'), 'batch.exe');
+  Harness.Run(Work.Directory, 'batch.exe', [], 0, '', []);
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'batch.exe',
+    ['files'],
+    ['FPAS_NATIVE_ARC_STRESS': '1'],
+    [],
+    0,
+    ''
+  );
+  Harness.Run(Work.Directory, 'batch.exe', ['invalid-limit'], 1, '', ['FP5104']);
+end procedure;
+
+@Test.Fact
+procedure HostWorkersGrowForConcurrentDirectoryWatches();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Harness.Fixture('std/io/fs/watch_pool.fpas'), 'watch-pool.exe');
+  Harness.Run(Work.Directory, 'watch-pool.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure CpuGraphsPublishDependenciesDuringTransfers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Harness.Fixture('runtime/parallel-cpu.fpas'), 'cpu.exe');
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'cpu.exe',
+    [],
+    ['FPAS_NATIVE_ARC_STRESS': '1'],
+    [],
+    0,
+    ''
+  );
+end procedure;
+
+@Test.Fact
+procedure RecyclesContextsInNestedTaskGroups();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Fixture('runtime/context-reuse.fpas'),
+    'context-reuse.exe'
+  );
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'context-reuse.exe',
+    [],
+    ['FPAS_NATIVE_ARC_STRESS': '1'],
+    [],
+    0,
+    ''
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('', '@Rt.Routine', 'Callback requires a runtime routine')
+@Test.InlineData('@Rt.Routine', '', 'Callback needs the name of a runtime routine')
+procedure RuntimeCallbackRejectsInvalidRoutines(
+  CallerAnnotation: string;
+  TargetAnnotation: string;
+  Message: string
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'bad.fpas',
+    'program Bad;'#10'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
+    TargetAnnotation + #10'procedure Target(); begin null; end procedure;'#10 +
+    CallerAnnotation + #10'function AddressOfTarget(): Mem.Address;'#10 +
+    'begin return Mem.Callback(Target); end function;'#10'begin discard AddressOfTarget(); end; end program;'
+  );
+  const Checked: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'bad.fpas'], 1);
+  Harness.ExpectText(Checked.Diagnostic, [Message]);
+  Harness.Reject(Work.Directory, 'bad.fpas', [Message]);
+end procedure;
+
+@Test.Fact
+procedure ArcKeepsGlobalValues();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Fixture('runtime/global-roots.fpas');
+  const Build: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['build', '--progress=jsonl', Source, 'fixture.exe'], 0
+  );
+  for Removed: string in ['Seed', 'UnusedScalar', 'DeadRoutineOnly', 'UnusedNode'] do
+    Assert.DoesNotContainText(Removed + '"', Build.Diagnostic);
+  end for;
+  const Global: string := '"event":"native.global","command":"build","name":"';
+  Harness.ExpectText(
+    Build.Diagnostic, [
+      Global + 'Initial"', Global + 'NextValues"',
+      Global + 'WriteOnly"', Global + 'BorrowOnly"', Global + 'Shared"'
+    ]
+  );
+  Stress.RunIn(Work.Directory, Source, '', 0, '', '', 4096);
+end procedure;
+
+@Test.Fact
+procedure Float64PairsUsePackedOperationsAndPreserveTrapLocations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/numerics/float64_pairs.fpas'
+  );
+  Harness.Compile(Home, Source, 'fixture.exe');
+  Stress.RunIn(Home, Source, '', 0, '', '', 4096);
+  const Trap: string := 'FP5101: Float64 result is out of range';
+  Harness.Run(Home, 'fixture.exe', ['first'], 1, '', [Trap, 'float64_pairs.fpas:9)']);
+  Harness.Run(Home, 'fixture.exe', ['second'], 1, '', [Trap, 'float64_pairs.fpas:10)']);
+
+  // Check ADDPD, MULPD and SUBPD with a register operand and MXCSR restoration.
+  const Image: array of uint8 := File.ReadBytes(
+    Harness.Join(Home, 'fixture.exe')
+  ).Unwrap();
+  var Found: array of uint8 := [];
+  for I: int64 := 0 to Image.Length() - 7 do
+    if (Image[I] = $66) and (Image[I + 1] = $0f) and (Image[I + 3] >= $c0)
+      and (Image[I + 4] = $0f) and (Image[I + 5] = $ae) and (Image[I + 6] = $14)
+    then
+      Found := Found + [Image[I + 2]];
+    end if;
+  end for;
+
+  Assert.IsTrue(($58 in Found) and ($59 in Found) and ($5c in Found));
+end procedure;
+
+@Test.Theory
+@Test.InlineData('numerics/float64', '', 0, '', '')
+@Test.InlineData('numerics/float64_divzero', '', 1, '', 'FP5101: Float64 division by zero')
+@Test.InlineData('numerics/float64_overflow', '', 1, '', 'FP5101: Float64 result is out of range')
+@Test.InlineData(
+  'numerics/float64_convert_fraction',
+  '',
+  1,
+  '',
+  'FP5101: Float64 value cannot be represented as Int64'
+)
+@Test.InlineData(
+  'numerics/float64_convert_range',
+  '',
+  1,
+  '',
+  'FP5101: Float64 value cannot be represented as Int64'
+)
+@Test.InlineData('numerics/floating_formats', '', 0, '', '')
+@Test.InlineData(
+  'numerics/floating_formats',
+  'overflow',
+  1,
+  '',
+  'FP5101: Numeric result is out of range'
+)
+@Test.InlineData('numerics/floating_formats', 'quad-zero', 1, '', 'FP5101: Division by zero')
+@Test.InlineData('numerics/floating_formats', 'decimal-zero', 1, '', 'FP5101: Division by zero')
+@Test.InlineData(
+  'numerics/floating_formats',
+  'decimal-overflow',
+  1,
+  '',
+  'FP5101: Numeric result is out of range'
+)
+@Test.InlineData(
+  'numerics/floating_formats',
+  'narrow',
+  1,
+  '',
+  'FP5101: Numeric value cannot be represented'
+)
+@Test.InlineData(
+  'numerics/floating_formats',
+  'fraction',
+  1,
+  '',
+  'FP5101: Numeric value cannot be represented'
+)
+@Test.InlineData(
+  'numerics/floating_formats',
+  'underflow',
+  1,
+  '',
+  'FP5101: Numeric value cannot be represented'
+)
+@Test.InlineData('numerics/numeric_rounding', '', 0, '', '')
+@Test.InlineData('numerics/integers_arrays', '', 0, '', '')
+@Test.InlineData('numerics/wide_integers', '', 0, '', '')
+@Test.InlineData('runtime/compound_cleanup', '', 0, '1'#10'ready'#10'2'#10'3'#10, '')
+@Test.InlineData(
+  'runtime/compound_cleanup',
+  'panic',
+  1,
+  '4'#10'3'#10'2'#10,
+  'FP5103: nested release failed'
+)
+@Test.InlineData('runtime/compound_cleanup', 'assert', 1, '2'#10, 'FP5106: Values differ')
+@Test.InlineData(
+  'runtime/compound_cleanup',
+  'borrow',
+  1,
+  '9'#10'7'#10,
+  'FP5103: borrow interrupted'
+)
+@Test.InlineData('runtime/compiler_foundation', '', 0, 'native-foundation-ok'#10, '')
+@Test.InlineData('runtime/compiler_foundation', 'conflict', 1, '', 'FP5102: Native borrow conflict')
+@Test.InlineData('runtime/borrow_prefixes', '', 0, '', '')
+@Test.InlineData('runtime/borrow_prefixes', 'indirect', 1, '', 'FP5102: Native borrow conflict')
+@Test.InlineData('runtime/borrow_prefixes', 'outer-first', 1, '', 'FP5102: Native borrow conflict')
+@Test.InlineData('runtime/borrow_prefixes', 'inner-first', 1, '', 'FP5102: Native borrow conflict')
+@Test.InlineData(
+  'runtime/borrow_prefixes',
+  'missing-key',
+  1,
+  '',
+  'Native dictionary key does not exist'
+)
+@Test.InlineData('ffi/managed_bindings', '', 0, '', '')
+@Test.InlineData('ffi/managed_bindings', 'borrow', 1, '', 'FP5102: Native borrow conflict')
+@Test.InlineData('numerics/mandelbrot', '', 1, '', 'FP5103: Expected one image width')
+@Test.InlineData(
+  'numerics/mandelbrot',
+  '1e3',
+  1,
+  '',
+  'FP5103: Expected a decimal width from 1 to 16000'
+)
+@Test.InlineData('process/standard_output', '', 1, '', 'FP5103: Expected one argument')
+@Test.InlineData('ffi/ffi_nul', 'valid', 0, '', '')
+@Test.InlineData('ffi/ffi_nul', 'valid-word', 0, '', '')
+@Test.InlineData(
+  'ffi/ffi_nul',
+  'nul-in-word',
+  1,
+  '',
+  'FP5206: Expected a native UTF-8 string without NUL bytes'
+)
+@Test.InlineData(
+  'ffi/ffi_nul',
+  'nul-in-tail',
+  1,
+  '',
+  'FP5206: Expected a native UTF-8 string without NUL bytes'
+)
+@Test.InlineData(
+  'ffi/ffi_nul',
+  '',
+  1,
+  '',
+  'FP5206: Expected a native UTF-8 string without NUL bytes'
+)
+@Test.InlineData('ffi/ffi_nul', 'missing-symbol', 1, '', 'FP5203:')
+@Test.InlineData('ffi/ffi_nul', 'missing-library', 1, '', 'FP5203:')
+@Test.InlineData('numerics/integers_arrays', '0', 1, '', 'FP5101: Integer division by zero')
+@Test.InlineData('numerics/integers_arrays', '1', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/integers_arrays', '2', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/integers_arrays', '3', 1, '', 'Native array index is out of range')
+@Test.InlineData('numerics/wide_integers', 'narrow', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/wide_integers', 'overflow', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/wide_integers', 'signed-add-overflow', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/wide_integers', 'unsigned-subtract', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/wide_integers', 'signed-subtract', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/wide_integers', 'cross-product', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/wide_integers', 'high-product', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/wide_integers', 'signed-product', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/wide_integers', 'division', 1, '', 'FP5101: Integer division by zero')
+@Test.InlineData('numerics/wide_integers', 'signed-overflow', 1, '', 'FP5101: Integer overflow')
+@Test.InlineData('numerics/wide_integers', 'range-overflow', 1, '', 'FP5101: Integer overflow')
+procedure NativeProgram(
+  Name: string;
+  Argument: string;
+  Status: int64;
+  Output: string;
+  Diagnostic: string
+);
+begin
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/' + Name + '.fpas');
+  Stress.Run(
+    Source, Argument, Status, Output, Diagnostic, if Name = 'runtime/compiler_foundation' then
+      8192
+    else
+      4096
+    end if
+  );
+end procedure;
+
+@Test.Fact
+procedure DeadLocalAndFrameFieldsReleaseLargeArraysBeforeReturn();
+begin
+  const Source: string := Harness.Join(
+    Harness.Repository(), 'tests/native/runtime/root_lifetime.fpas'
+  );
+  // Only one 512 KiB array needs to survive at a time.
+  Stress.Run(Source, '', 0, '', '', 786432);
+end procedure;
+
+@Test.Fact
+procedure IndexedNumericKeysReleaseTheirSnapshots();
+begin
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/numerics/numeric_keys.fpas'
+  );
+  // The fixture keeps both the sixteen-entry index and its updated snapshot alive.
+  Stress.Run(Source, '', 0, '', '', 12288);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('', 0, '')
+@Test.InlineData('panic', 1, 'FP5103: panic with suspended borrow')
+procedure ArcKeepsSuspendedBorrow(Argument: string; Status: int64; Diagnostic: string);
+begin
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/runtime/suspended_borrow_arc.fpas'
+  );
+  Stress.Run(Source, Argument, Status, 'held'#10'allocated-B'#10'resumed'#10, Diagnostic, 8192);
+end procedure;
+
+@Test.Fact
+procedure AllocationsStartTransfersWithoutStress();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/runtime/suspended_borrow_arc.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'fixture.exe');
+  const Options: Child.StartOptions := Child.StartOptions(
+    WorkingDirectory := Work.Directory, UnsetEnvironment := ['FPAS_NATIVE_ARC_STRESS'],
+    Environment := ['FPAS_NATIVE_ARC_STATS': '1']
+  );
+  const Run: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Work.Directory, 'fixture.exe'), ['threshold'], Options,
+    Child.RunLimits(TimeoutMs := 60000)
+  ).Unwrap();
+  const Diagnostic: string := Utf8.Decode(Run.Stderr).Unwrap();
+  if Run.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(Diagnostic);
+  end if;
+
+  Assert.ContainsText(' live=0 ', Diagnostic);
+  const Count: string := Harness.TextBetween(Diagnostic, 'native-arc commits=', ' live=');
+  case Json.TryToInt64(Json.JsonValue.NumberValue(Count)) of
+    when Some(const Total: int64):
+      Assert.IsTrue(Total > 1);
+    when None:
+      Assert.Fail('Invalid ARC commit count: ' + Count);
+  end case;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('compiler/numerics', 0, '', '')
+@Test.InlineData('compiler/enums', 0, '', '')
+@Test.InlineData('compiler/generics', 0, '', '')
+@Test.InlineData('compiler/resources', 0, '', '')
+@Test.InlineData('compiler/owned_array_factories', 0, '', '')
+@Test.InlineData('compiler/reflection/main', 0, '', '')
+@Test.InlineData('compiler/parallel', 0, '', '')
+@Test.InlineData('compiler/array_factories', 0, '', '')
+@Test.InlineData('compiler/syntax_edge_cases', 0, '', '')
+@Test.InlineData('sema/parallel-graph', 0, '', '')
+@Test.InlineData('runtime/task-io', 0, '', '')
+@Test.InlineData('runtime/task-batches', 0, 'cleanup', '')
+@Test.InlineData('runtime/task-batch-width', 0, '', '')
+@Test.InlineData('runtime/task-workers', 0, '', '')
+@Test.InlineData('runtime/task-cleanup-failure', 1, '', 'FP5103: task cleanup failed')
+@Test.InlineData(
+  'runtime/owned-array-generate-failure',
+  1,
+  'release 1'#10'release 0'#10,
+  'FP5103: generator failed'
+)
+@Test.InlineData('std/execution/tasks', 0, 'released;released;done', '')
+@Test.InlineData('std/execution/mailboxes', 0, 'released;released;done', '')
+@Test.InlineData(
+  'std/execution/actors',
+  0,
+  'put=2;get=1;get=missing;count=2;pause=timeout;full=yes;stop=none;idle=1;bound=ok;after=closed;final=2;done',
+  ''
+)
+@Test.InlineData(
+  'std/execution/threads',
+  0,
+  'name=compute;join=42;cancel=none;poll=cancelled;done',
+  ''
+)
+@Test.InlineData(
+  'std/execution/mailboxes-deadlock',
+  1,
+  '',
+  'Deadlock: every task waits in Send or Join'
+)
+@Test.InlineData(
+  'std/execution/tasks-ended',
+  1,
+  '',
+  'The task scope has ended or does not enclose this task'
+)
+@Test.InlineData('runtime/parallel-failure', 1, '', 'FP5103: failed initializer')
+procedure LanguageAndRuntime(Name: string; Status: int64; Output: string; Diagnostic: string);
+begin
+  Stress.Run(Harness.Fixture(Name + '.fpas'), '', Status, Output, Diagnostic, 0);
+end procedure;
+
+@Test.Fact
+procedure IndependentMailboxDeadlockResumesTheBlockedOwner();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory, Harness.Fixture('std/execution/mailboxes-deadlock.fpas'), 'blocked.exe'
+  );
+  for Order: string in ['owner-first', 'sender-first', 'concurrent'] do
+    Harness.Run(
+      Work.Directory, 'blocked.exe', [Order], 1, '', ['Deadlock: every task waits in Send or Join']
+    );
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('std/io/streams')
+@Test.InlineData('std/io/pipes')
+@Test.InlineData('std/io/pipe-scheduling')
+@Test.InlineData('std/io/duplex')
+@Test.InlineData('std/io/fs/write')
+@Test.InlineData('std/io/fs/path')
+@Test.InlineData('std/io/fs/complete')
+@Test.InlineData('std/io/fs/watch')
+procedure LocalIo(Name: string);
+begin
+  Harness.CompileAndRun(Name + '.fpas', 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure CollectionOperationsKeepManagedValuesUnderStress();
+begin
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/runtime/collection_arc.fpas'
+  );
+  Stress.Run(Source, '', 0, '', '', 0);
+  Stress.Run(Source, 'bounds', 1, '', 'FP5104: Precondition failed', 0);
+end procedure;
+
+@Test.Fact
+procedure FilesystemWorksInTemporaryDirectory();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  using const ShortPath: Native.Temporary := Temp.CreateDirectory('', 'fs-').Unwrap();
+  const Image: string := 'filesystem.exe';
+  Harness.Compile(Work.Directory, Harness.Fixture('std/io/fs/filesystem.fpas'), Image);
+  var Folder: string := Temp.Path(ShortPath).Unwrap();
+  if Process.Platform() = 'windows' then
+    while Folder.Length() < 130 do
+      Folder := Harness.Join(Folder, 'long-path-component');
+    end while;
+
+    discard Dir.CreateAll(Folder).Unwrap();
+  end if;
+  const Flags: array of string := if Process.Platform() = 'linux' then
+    ['--hard-links', '--create-links']
+  else
+    []
+  end if;
+  const Run: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Work.Directory, Image), Flags,
+    Child.StartOptions(WorkingDirectory := Folder), Child.RunLimits()
+  ).Unwrap();
+  if Run.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(Utf8.Decode(Run.Stderr).Unwrap());
+  end if;
+
+  Assert.Empty(Run.Stdout);
+  Assert.Empty(Run.Stderr);
+end procedure;
+
+end unit;
+

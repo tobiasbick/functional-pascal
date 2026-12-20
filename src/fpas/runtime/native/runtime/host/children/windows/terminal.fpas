@@ -1,0 +1,165 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md#pseudoterminals)
+
+unit Native.Runtime.Host.Children.Windows.Terminal;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.State as State;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function CreateConsole(
+  Size: uint32;
+  Input: Mem.Address;
+  Output: Mem.Address;
+  Flags: uint32;
+  Slot: Mem.Address
+): int32 external Kernel32 name 'CreatePseudoConsole';
+
+@Rt.Routine
+function ResizeConsole(
+  ConsoleHandle: Mem.Address;
+  Size: uint32
+): int32 external Kernel32 name 'ResizePseudoConsole';
+
+@Rt.Routine
+procedure CloseConsole(ConsoleHandle: Mem.Address) external Kernel32 name 'ClosePseudoConsole';
+
+@Rt.Routine
+function Pipe(
+  ReadEnd: Mem.Address;
+  WriteEnd: Mem.Address;
+  Security: Mem.Address;
+  Size: uint32
+): int32 external Kernel32 name 'CreatePipe';
+
+@Rt.Routine
+function PipeMode(
+  File: Mem.Address;
+  Mode: Mem.Address;
+  Count: Mem.Address;
+  Timeout: Mem.Address
+): int32 external Kernel32 name 'SetNamedPipeHandleState';
+
+@Rt.Routine
+function CloseNative(File: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+// Retrieve the ConPTY handle while the console is live.
+@Rt.Routine
+public function Handle(Child: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Child, cast 48 as uint64);
+end function;
+
+// Set up noninherited pipes and pass the server ends to ConPTY.
+@Rt.Routine
+public function Prepare(Child: Mem.Address; Size: uint64; Reply: Mem.Address): boolean;
+begin
+  const Ends: Mem.Address := Mem.Stack(16);
+  const Input: Mem.Address := Addressing.At(Child, cast 24 as uint64);
+  if Pipe(Ends, Input, Mem.NullAddress, cast 0 as uint32) = cast 0 as int32 then
+    return false;
+  end if;
+  const ReadEnd: Mem.Address := Mem.LoadAddress(Ends, cast 0 as uint64);
+  const Mode: Mem.Address := Addressing.At(Ends, cast 8 as uint64);
+  Mem.StoreU64(Mode, cast 0 as uint64, cast 1 as uint64); // PIPE_NOWAIT.
+  if PipeMode(Mem.LoadAddress(Input, cast 0 as uint64), Mode, Mem.NullAddress, Mem.NullAddress) =
+    cast 0 as int32 or Pipe(
+    Addressing.At(Child, cast 8 as uint64),
+    Mode,
+    Mem.NullAddress,
+    cast 0 as uint32
+  ) =
+    cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+    discard CloseNative(ReadEnd);
+    return false;
+  end if;
+  const WriteEnd: Mem.Address := Mem.LoadAddress(Mode, cast 0 as uint64);
+  const Code: int32 := CreateConsole(
+    cast Size as uint32,
+    ReadEnd,
+    WriteEnd,
+    cast 0 as uint32,
+    Addressing.At(Child, cast 48 as uint64)
+  );
+  discard CloseNative(ReadEnd);
+  discard CloseNative(WriteEnd);
+  if Code <> cast 0 as int32 then
+    Faults.WithCode(Reply, cast 4 as uint64, cast (cast Code as uint32) as uint64);
+    return false;
+  end if;
+
+  Mem.StoreU8(Child, cast 3 as uint64, cast 1 as uint8);
+  return true;
+end function;
+
+// Resize a live pseudoterminal.
+@Rt.Routine
+public function Resize(Child: Mem.Address; Size: uint64; Reply: Mem.Address): boolean;
+begin
+  const ConsoleHandle: Mem.Address := Handle(Child);
+  if ConsoleHandle = Mem.NullAddress then
+    return false;
+  end if;
+
+  const Code: int32 := ResizeConsole(ConsoleHandle, cast Size as uint32);
+  if Code = cast 0 as int32 then
+    return true;
+  end if;
+
+  Faults.WithCode(Reply, cast 4 as uint64, cast (cast Code as uint32) as uint64);
+  return false;
+end function;
+
+@Rt.Routine
+function CloseOnThread(ConsoleHandle: Mem.Address): uint32;
+begin
+  CloseConsole(ConsoleHandle);
+  return cast 0 as uint32;
+end function;
+
+// Start closing the console after process exit. Older ConPTY versions can block until output drains.
+@Rt.Routine
+public function EndSession(Child: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const ConsoleHandle: Mem.Address := Handle(Child);
+  if ConsoleHandle = Mem.NullAddress then
+    return true;
+  end if;
+
+  if not Sync.Start(
+    Addressing.At(Child, cast 56 as uint64),
+    Mem.Callback(CloseOnThread),
+    ConsoleHandle
+  )
+  then
+    Faults.Local(Reply, cast 2 as uint64);
+    return false;
+  end if;
+
+  Mem.StoreAddress(Child, cast 48 as uint64, Mem.NullAddress);
+  return true;
+end function;
+
+// Release the console after the parent has closed both pipe ends.
+@Rt.Routine
+public procedure Close(Child: Mem.Address);
+begin
+  const ConsoleHandle: Mem.Address := Handle(Child);
+  if ConsoleHandle <> Mem.NullAddress then
+    CloseConsole(ConsoleHandle);
+  end if;
+
+  Sync.Join(Addressing.At(Child, cast 56 as uint64));
+end procedure;
+
+end unit;
+

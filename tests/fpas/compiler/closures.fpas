@@ -1,0 +1,258 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Closures;
+
+type Box = record
+  // Integer captured by the nested routine.
+  public Value: int64;
+
+  // Return a box containing V.
+  public static function Create(V: int64): Box;
+  begin
+    return Box(Value := V);
+  end function;
+
+  // Return the result of the nested calculation using Self and Factor.
+  public function ScaledAdd(Self: Box; Factor: int64): int64;
+    function Compute(Extra: int64): int64;
+    begin
+      return Self.Value * Factor + Extra;
+    end function;
+
+  begin
+    return Compute(3);
+  end function;
+end record;
+
+type Handler = record
+  // Function callback used to transform an input.
+  public Transform: function(X: int64): int64;
+  // Procedure callback used to increment its argument.
+  public Bump: procedure(var Target: int64);
+end record;
+
+type Token = record
+  // Identifier checked during release.
+  public Id: int64;
+
+  release procedure Drop(Self: Token);
+  begin
+    if Self.Id < 0 then
+      panic('bad token');
+    end if;
+  end procedure;
+end record;
+
+const GlobalClosure: function(X: int64): int64 := function(X: int64): int64
+  function Step(N: int64): int64;
+  begin
+    return N + 2;
+  end function;
+
+begin
+  var Total: int64 := 0;
+  for I: int64 := 1 to X do
+    Total := Total + Step(I);
+  end for;
+
+  return Total;
+end function;
+
+procedure AssertEq(Actual: int64; Expected: int64; Label: string);
+begin
+  if Actual <> Expected then
+    panic(Label);
+  end if;
+end procedure;
+
+procedure AssertTrue(Flag: boolean; Label: string);
+begin
+  if not Flag then
+    panic(Label);
+  end if;
+end procedure;
+
+function DoubleValue(Input: int64): int64;
+begin
+  return Input * 2;
+end function;
+
+procedure AddFive(var Target: int64);
+begin
+  Target := Target + 5;
+end procedure;
+
+function ReadTokenId(Item: Token): int64;
+begin
+  return Item.Id;
+end function;
+
+function Apply(Fn: function(X: int64): int64; Value: int64): int64;
+begin
+  return Fn(Value);
+end function;
+
+function Compose(
+  F: escaping function(A: int64): int64;
+  G: escaping function(B: int64): int64
+): function(C: int64): int64;
+begin
+  return function(X: int64): int64 begin
+    return F(G(X));
+  end function;
+end function;
+
+function MakeAdder(Base: int64): function(Delta: int64): int64;
+  function Add(Delta: int64): int64;
+  begin
+    return Base + Delta;
+  end function;
+
+begin
+  return Add;
+end function;
+
+function MutualParity(N: int64): boolean;
+  function IsEven(K: int64): boolean;
+  begin
+    if K = 0 then
+      return true;
+    end if;
+
+    return IsOdd(K - 1);
+  end function;
+
+  function IsOdd(K: int64): boolean;
+  begin
+    if K = 0 then
+      return false;
+    end if;
+
+    return IsEven(K - 1);
+  end function;
+
+begin
+  return IsEven(N);
+end function;
+
+function NestedContractsAndTransitive(Base: int64; Scale: int64): int64;
+  function LevelOne(X: int64): int64;
+  requires X > 0;
+  ensures (Res: int64): Res > Base;
+
+    function LevelTwo(Y: int64): int64;
+    begin
+      return Base + X * Scale + Y;
+    end function;
+
+  begin
+    return LevelTwo(1);
+  end function;
+
+  function CallLevelOne(Z: int64): int64;
+  begin
+    return LevelOne(Z) + 10;
+  end function;
+
+begin
+  return CallLevelOne(4);
+end function;
+
+// Verifies field names, named args, and `with` overrides sharing an outer `var` name are not captured.
+function FieldNameDoesNotCaptureOuterVar(): int64;
+begin
+  var Value: int64 := 99;
+  const B: Box := Box(Value := 10);
+  const ReadAndUpdate: function(Delta: int64): int64 := function(Delta: int64): int64 begin
+    const Built: Box := Box(Value := Delta);
+    const Updated: Box := B with
+      Value := Built.Value + B.Value;
+    end with;
+    return Updated.Value;
+  end function;
+  Value := Value + 1;
+  return ReadAndUpdate(5) + Value;
+end function;
+
+begin
+  // Top-level routine and static method values.
+  const Fn: function(X: int64): int64 := DoubleValue;
+  AssertEq(Fn(21), 42, 'named function value');
+  AssertEq(Apply(DoubleValue, 9), 18, 'higher-order named function');
+
+  const MakeBox: function(V: int64): Box := Box.Create;
+  AssertEq(MakeBox(7).Value, 7, 'static method value');
+  AssertEq(MakeBox(4).ScaledAdd(5), 23, 'nested routine in method');
+
+  // Procedure values with var parameters.
+  var Counter: int64 := 10;
+  var Proc: procedure(var N: int64) := AddFive;
+  Proc(var Counter);
+  AssertEq(Counter, 15, 'procedure value with var param');
+
+  // Resource parameter in callable value.
+  const Reader: function(T: Token): int64 := ReadTokenId;
+  using const Tok: Token := Token(Id := 77);
+  AssertEq(Reader(Tok), 77, 'callable value with resource param');
+  AssertEq(Reader(Token(Id := 88)), 88, 'callable value with temporary resource');
+
+  // Closures, currying and composition.
+  const AddTen: function(Delta: int64): int64 := MakeAdder(10);
+  AssertEq(AddTen(5), 15, 'returned capturing nested routine');
+  AssertEq(MakeAdder(100)(23), 123, 'chained callable call');
+
+  const AddThenDouble: function(C: int64): int64 := Compose(DoubleValue, AddTen);
+  AssertEq(AddThenDouble(3), 26, 'composed closures');
+
+  // Global closure with nested routine and loop.
+  AssertEq(GlobalClosure(3), 12, 'global closure initializer');
+
+  // Mutually recursive non-capturing nested routines and multi-level captures.
+  AssertTrue(MutualParity(8), 'mutual recursion even');
+  AssertTrue(not MutualParity(7), 'mutual recursion odd');
+  AssertEq(NestedContractsAndTransitive(5, 3), 28, 'nested contracts and transitive capture');
+
+  // Anonymous closures in main block, arrays and record fields.
+  const Factor: int64 := 4;
+  const ScaleFn: function(X: int64): int64 := function(X: int64): int64
+    function Inner(Y: int64): int64;
+    begin
+      return Y * Factor;
+    end function;
+
+  begin
+    return Inner(X) + 1;
+  end function;
+  AssertEq(ScaleFn(6), 25, 'anonymous closure with nested routine');
+
+  const Step: int64 := 3;
+  const H: Handler := Handler(
+    Transform := ScaleFn,
+    Bump := procedure(var Target: int64) begin
+      Target := Target + Step;
+    end procedure
+  );
+  AssertEq(H.Transform(2), 9, 'callable record field function');
+  H.Bump(var Counter);
+  AssertEq(Counter, 18, 'callable record field procedure');
+
+  const Ops: array of function(X: int64): int64 := [DoubleValue, MakeAdder(3), ScaleFn];
+  AssertEq(Ops[0](5) + Ops[1](5) + Ops[2](5), 10 + 8 + 21, 'array of closures');
+
+  // Immediately-invoked anonymous function and procedure closures.
+  AssertEq(
+    function(A: int64): int64 begin
+      return A + Factor;
+    end function(6), 10, 'iife function'
+  );
+  procedure(var Target: int64) begin
+    Target := Target + 2;
+  end procedure(var Counter);
+  AssertEq(Counter, 20, 'iife procedure');
+
+  // Non-capture of field names matching outer var bindings.
+  AssertEq(FieldNameDoesNotCaptureOuterVar(), 115, 'field names do not capture outer var');
+end;
+
+end program;
+

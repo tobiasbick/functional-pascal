@@ -1,0 +1,300 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#runtime-collections)
+
+unit Native.Runtime.Comparison.Equality;
+
+uses Native.Runtime.Comparison.Layout as Fields;
+uses Native.Runtime.Comparison.Pairs as Pairs;
+uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
+uses Native.Runtime.Numbers.Ordering as Numbers;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the equality and hash bits for Bits in packed Format. Map both floating zeros to zero.
+@Rt.Routine
+public function ScalarKey(Format: uint64; Bits: uint64): uint64;
+begin
+  if ((Format = Layout.TypeFloat16) and (Bits = $8000))
+    or ((Format = Layout.TypeFloat32) and (Bits = $80000000))
+    or ((Format = Layout.TypeFloat64) and (Bits = cast $8000000000000000 as uint64))
+  then
+    return 0;
+  end if;
+
+  return Bits;
+end function;
+
+// Compare Bytes of payload in A and B. Floating selects float64 words with signed-zero equality.
+@Rt.Routine
+public function Data(A: Mem.Address; B: Mem.Address; Bytes: uint64; Floating: boolean): boolean;
+begin
+  var Offset: uint64 := Layout.ObjectFields;
+  const Limit: uint64 := Offset + Bytes;
+  while Offset + 16 <= Limit do
+    const First: uint64 := Mem.LoadU64(A, Offset) xor Mem.LoadU64(B, Offset);
+    const Second: uint64 := Mem.LoadU64(A, Offset + 8) xor Mem.LoadU64(B, Offset + 8);
+    if (First or Second) <> 0 then
+      if not Floating then
+        return false;
+      end if;
+
+      break;
+    end if;
+
+    Offset := Offset + 16;
+  end while;
+
+  // Check a trailing word or resume at the first difference that can be a signed zero.
+  while Offset + Layout.WordSize <= Limit do
+    const X: uint64 := Mem.LoadU64(A, Offset);
+    const Y: uint64 := Mem.LoadU64(B, Offset);
+    if (X <> Y) and (not Floating or (X or Y) <> cast $8000000000000000 as uint64) then
+      return false;
+    end if;
+
+    Offset := Offset + Layout.WordSize;
+  end while;
+
+  if Offset = Limit then
+    return true;
+  end if;
+
+  // A final overlapping word covers the remaining bytes without reading past the payload.
+  if Bytes >= Layout.WordSize then
+    return Mem.LoadU64(A, Limit - Layout.WordSize) = Mem.LoadU64(B, Limit - Layout.WordSize);
+  end if;
+
+  while Offset < Limit do
+    if Mem.LoadU8(A, Offset) <> Mem.LoadU8(B, Offset) then
+      return false;
+    end if;
+
+    Offset := Offset + 1;
+  end while;
+
+  return true;
+end function;
+
+// Only the first pending pair starts a walk. A deeper call pushes its child and yields.
+// Resume each parent at the next field so the first difference ends the whole comparison.
+@Rt.Routine
+function Deep(
+  Heap: Mem.Address;
+  A: Mem.Address;
+  B: Mem.Address;
+  Work: Mem.Address;
+  Types: Mem.Address;
+  TypeId: uint64
+): boolean;
+begin
+  const Start: uint64 := Pairs.Add(Work, Mem.AddressBits(A), Mem.AddressBits(B), TypeId);
+  if Start = 0 then
+    return true;
+  end if;
+  const Parent: uint64 := Mem.LoadU64(Work, 8);
+  Mem.StoreU64(Work, 8, Start);
+  if Parent <> 0 then
+    return true;
+  end if;
+
+  while Mem.LoadU64(Work, 8) <> 0 do
+    const Index: uint64 := Mem.LoadU64(Work, 8);
+    const Pair: Mem.Address := Pairs.Read(Work, Index);
+    const Previous: uint64 := Mem.LoadU64(Pair, 32);
+    const Left: Mem.Address := Mem.LoadAddress(Pair, 0);
+    const Right: Mem.Address := Mem.LoadAddress(Pair, 8);
+    if not EqualAt(Heap, Left, Right, Work, 1, 0, Types, Mem.LoadU64(Pair, 16)) then
+      return false;
+    end if;
+
+    if Mem.LoadU64(Work, 8) = Index then
+      Mem.StoreU64(Work, 8, Previous);
+    end if;
+  end while;
+
+  return true;
+end function;
+
+@Rt.Routine
+function EqualAt(
+  Heap: Mem.Address;
+  A: Mem.Address;
+  B: Mem.Address;
+  Work: Mem.Address;
+  Remaining: uint64;
+  Branches: uint64;
+  Types: Mem.Address;
+  TypeId: uint64
+): boolean;
+begin
+  const Shape: uint64 := Mem.LoadU64(A, Layout.ObjectKind);
+  const Length: uint64 := Mem.LoadU64(A, Layout.ObjectLength);
+  const Other: uint64 := Mem.LoadU64(B, Layout.ObjectKind);
+  if Shape <> Other or Length <> Mem.LoadU64(B, Layout.ObjectLength) then
+    return false;
+  end if;
+  const Kind: uint64 := Shape and cast $ffffffff as uint64;
+  const Tag: uint64 := Shape shr 32;
+  if Kind = Layout.KindString then
+    return Data(A, B, Length, false);
+  end if;
+
+  if (Kind = Layout.KindArray) and (Tag <> 0 or Types = Mem.NullAddress) then
+    if Tag = 0 then
+      return Data(A, B, Length * Layout.WordSize, false);
+    elsif Tag <> Layout.TypeFloat16 and Tag <> Layout.TypeFloat32 then
+      const Bytes: uint64 := Length * Objects.Stride(Tag);
+      return Data(A, B, Bytes, false);
+    end if;
+    var Index: uint64 := 0;
+    while Index < Length do
+      if ScalarKey(Tag, Objects.Scalar(A, Index)) <> ScalarKey(Tag, Objects.Scalar(B, Index)) then
+        return false;
+      end if;
+
+      Index := Index + 1;
+    end while;
+
+    return true;
+  end if;
+
+  if Kind = Layout.KindNumber then
+    return Numbers.Cells(Tag, A, B) = 1;
+  end if;
+
+  // Remember wide nested containers even on the inline path. One array can appear in many slots.
+  const Container: boolean := Kind = Layout.KindReferenceArray or Kind = Layout.KindDict;
+  if Container then
+    if Remaining = 0 then
+      return Deep(Heap, A, B, Work, Types, TypeId);
+    elsif Length > 4 and Branches <> 0 and Mem.LoadU64(Work, 8) = 0 then
+      if Pairs.Add(Work, Mem.AddressBits(A), Mem.AddressBits(B), TypeId) = 0 then
+        return true;
+      end if;
+    end if;
+  end if;
+  const KeyFormat: uint64 := if Kind = Layout.KindDict then
+    Tag shr Layout.DictKeyShift
+  else
+    0
+  end if;
+  const Cursor: Mem.Address := Mem.Stack(24);
+  if Types <> Mem.NullAddress then
+    Fields.Fields(Types, TypeId, Tag, Cursor);
+  end if;
+  // A record with one reference extends a chain. Only branches can multiply the work.
+  var Next: uint64 := 0;
+  var Nested: uint64 := Branches;
+  if Remaining > 1 then
+    const Mask: uint64 := Mem.LoadU64(A, Layout.ObjectReferences);
+    if Container or (Mask <> 0 and (Mask and (Mask - 1)) <> 0) then
+      Nested := Branches + 1;
+    end if;
+
+    if Nested < 4 then
+      Next := Remaining - 1;
+    end if;
+  end if;
+
+  var Active: uint64 := 0;
+  var Field: uint64 := 0;
+  if Remaining = 1 then
+    Active := Mem.LoadU64(Work, 8);
+    if Active <> 0 then
+      Field := Mem.LoadU64(Pairs.Read(Work, Active), 24);
+    end if;
+  end if;
+
+  while Field < Length do
+    const Offset: uint64 := Layout.ObjectFields + Field * Layout.WordSize;
+    const LeftValue: uint64 := if Kind = Layout.KindDict then
+      Snapshots.Read(A, Field)
+    else
+      Mem.LoadU64(A, Offset)
+    end if;
+    const RightValue: uint64 := if Kind = Layout.KindDict then
+      Snapshots.Read(B, Field)
+    else
+      Mem.LoadU64(B, Offset)
+    end if;
+    if LeftValue <> RightValue then
+      if (KeyFormat <> 0) and ((Field and 1) = 0) then
+        if ScalarKey(KeyFormat, LeftValue) <> ScalarKey(KeyFormat, RightValue) then
+          return false;
+        end if;
+      elsif Objects.ReferenceField(A, Field) then
+        const First: Mem.Address := Objects.Get(Heap, LeftValue);
+        // Inspect only differing fields. A terminal child can use the resolved address directly.
+        if Remaining = 0 then
+          const ChildKind: uint64 := Mem.LoadU64(
+            First,
+            Layout.ObjectKind
+          ) and cast $ffffffff as uint64;
+          if ChildKind = Layout.KindReferenceArray or ChildKind = Layout.KindDict
+            or Mem.LoadU64(First, Layout.ObjectReferences) <> 0
+          then
+            return Deep(Heap, A, B, Work, Types, TypeId);
+          end if;
+        end if;
+
+        const Second: Mem.Address := Objects.Get(Heap, RightValue);
+        const Child: uint64 := if Types = Mem.NullAddress then
+          0
+        else
+          Fields.Child(Cursor, Field)
+        end if;
+        if not EqualAt(Heap, First, Second, Work, Next, Nested, Types, Child) then
+          return false;
+        end if;
+
+        if Active <> 0 and Mem.LoadU64(Work, 8) <> Active then
+          Mem.StoreU64(Pairs.Read(Work, Active), 24, Field + 1);
+          return true;
+        end if;
+      elsif Types = Mem.NullAddress then
+        return false;
+      else
+        const Format: uint64 := Fields.Storage(Types, Fields.Child(Cursor, Field));
+        if ScalarKey(Format, LeftValue) <> ScalarKey(Format, RightValue) then
+          return false;
+        end if;
+      end if;
+    end if;
+
+    Field := Field + 1;
+  end while;
+
+  return true;
+end function;
+
+// Compare Left and Right in Heap. Types describes nested floating-point fields of TypeId,
+// or is null for untyped comparisons. The operands remain rooted for the whole traversal.
+@Rt.Routine
+public function Structural(
+  Heap: Mem.Address;
+  Left: uint64;
+  Right: uint64;
+  Types: Mem.Address;
+  TypeId: uint64
+): boolean;
+begin
+  if Left = Right then
+    return true;
+  end if;
+  const Work: Mem.Address := Mem.Stack(16);
+  Mem.StoreAddress(Work, 0, Mem.NullAddress);
+  Mem.StoreU64(Work, 8, 0);
+  const A: Mem.Address := Objects.Get(Heap, Left);
+  const B: Mem.Address := Objects.Get(Heap, Right);
+  // Switch to the work list after 24 direct calls or four branching levels.
+  const Same: boolean := EqualAt(Heap, A, B, Work, 24, 0, Types, TypeId);
+  if Mem.LoadAddress(Work, 0) <> Mem.NullAddress then
+    Mem.Free(Mem.LoadAddress(Work, 0));
+  end if;
+
+  return Same;
+end function;
+
+end unit;
+

@@ -1,0 +1,237 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+
+unit Native.Runtime.Abi.Tasks;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.State as State;
+uses Native.Runtime.Tasks as Tasks;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Native.Runtime.Tasks.Groups as Groups;
+uses Native.Runtime.Tasks.Mailboxes as Mailboxes;
+uses Native.Runtime.Tasks.Scopes as Scopes;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Weak as Weak;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function fpn_in_task(): boolean;
+begin
+  return Execution.Active() <> Mem.NullAddress;
+end function;
+
+// Test the bound cancellation policy for the active task.
+@Rt.Routine
+public function Cancelled(): boolean;
+begin
+  const Task: Mem.Address := Execution.Active();
+  return Task <> Mem.NullAddress and Tasks.CancellationRequested(
+    Addressing.At(Task, Layout.TaskCancellation)
+  );
+end function;
+
+// Check cancellation and yield when the active task's quantum expires.
+@Rt.Routine
+public procedure fpn_poll();
+begin
+  const Worker: Mem.Address := Threads.Current();
+  if Worker <> Mem.NullAddress then
+    const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
+    if (Mem.LoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64)
+      and (Mem.LoadU64(Worker, Layout.CpuWorkerExclusive) = cast 0 as uint64)
+    then
+      Threads.Safepoint(Worker);
+    end if;
+
+    const Task: Mem.Address := Mem.LoadAddress(Worker, Layout.TaskStateActive);
+    if Task = Mem.NullAddress then
+      return;
+    end if;
+
+    const Custom: boolean := State.Overrides(cast 13 as uint64);
+    if not Custom and (Mem.LoadU8(Task, Layout.TaskStopRequested) = cast 0 as uint8) then
+      const Ticks: uint64 := Mem.LoadU64(Task, Layout.TaskTicks) + cast 1 as uint64;
+      if (Ticks and cast 63 as uint64) <> cast 0 as uint64 then
+        Mem.StoreU64(Task, Layout.TaskTicks, Ticks);
+        return;
+      end if;
+    end if;
+
+    Tasks.Poll(Task, Custom);
+    return;
+  end if;
+
+  const Task: Mem.Address := Mem.LoadAddress(Mem.ExecutionCells(), Layout.TaskStateActive);
+  if Task <> Mem.NullAddress then
+    Tasks.Poll(Task, State.Overrides(cast 13 as uint64));
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure fpn_run_graph(
+  Graph: Mem.Address;
+  Captures: Mem.Address;
+  Outputs: Mem.Address;
+  CpuPercent: uint64
+);
+begin
+  const Group: Mem.Address := Mem.Stack(192);
+  const Failure: Mem.Address := Mem.Stack(1968);
+  const Scratch: Mem.Address := Mem.Stack(8);
+  Mem.Zero(Group, cast 192 as uint64);
+  Mem.Zero(Failure, Layout.FailureSize);
+  const Words: Mem.Address := Mem.Stack(56);
+  Mem.StoreAddress(Words, cast 0 as uint64, Group);
+  Mem.StoreAddress(Words, cast 8 as uint64, Failure);
+  Mem.StoreAddress(Words, cast 16 as uint64, Scratch);
+  Mem.StoreAddress(Words, cast 24 as uint64, Graph);
+  Mem.StoreAddress(Words, cast 32 as uint64, Captures);
+  Mem.StoreAddress(Words, cast 40 as uint64, Outputs);
+  Mem.StoreU64(Words, cast 48 as uint64, CpuPercent);
+  discard Groups.Dispatch(Execution.Heap(), cast 0 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+function fpn_run_batch(Work: uint64; Count: uint64; Mode: uint64): uint64;
+begin
+  const Group: Mem.Address := Mem.Stack(192);
+  const Failure: Mem.Address := Mem.Stack(1968);
+  const Scratch: Mem.Address := Mem.Stack(8);
+  Mem.Zero(Group, cast 192 as uint64);
+  Mem.Zero(Failure, Layout.FailureSize);
+  const Frame: Mem.Address := Mem.Stack(104);
+  const Root: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Root, cast 0 as uint64, cast 0 as uint64);
+  const Words: Mem.Address := Mem.Stack(72);
+  Mem.StoreAddress(Words, cast 0 as uint64, Group);
+  Mem.StoreAddress(Words, cast 8 as uint64, Failure);
+  Mem.StoreAddress(Words, cast 16 as uint64, Scratch);
+  Mem.StoreU64(Words, cast 24 as uint64, Work);
+  Mem.StoreU64(Words, cast 32 as uint64, Count);
+  Mem.StoreU64(Words, cast 40 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Words, cast 48 as uint64, Mode);
+  Mem.StoreAddress(Words, cast 56 as uint64, Frame);
+  Mem.StoreAddress(Words, cast 64 as uint64, Root);
+  return Groups.Dispatch(Execution.Heap(), cast 1 as uint64, Words);
+end function;
+
+@Rt.Routine
+function RunScope(Body: uint64; Limit: uint64; Mode: uint64): uint64;
+begin
+  const Group: Mem.Address := Mem.Stack(192);
+  const Failure: Mem.Address := Mem.Stack(1968);
+  const Scratch: Mem.Address := Mem.Stack(8);
+  Mem.Zero(Group, cast 192 as uint64);
+  Mem.Zero(Failure, Layout.FailureSize);
+  const Frame: Mem.Address := Mem.Stack(104);
+  const Root: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Root, cast 0 as uint64, cast 0 as uint64);
+  const Words: Mem.Address := Mem.Stack(72);
+  Mem.Zero(Words, cast 72 as uint64);
+  Mem.StoreAddress(Words, cast 0 as uint64, Group);
+  Mem.StoreAddress(Words, cast 8 as uint64, Failure);
+  Mem.StoreAddress(Words, cast 16 as uint64, Scratch);
+  Mem.StoreU64(Words, cast 24 as uint64, Body);
+  Mem.StoreU64(Words, cast 40 as uint64, Limit);
+  Mem.StoreU64(Words, cast 48 as uint64, Mode);
+  Mem.StoreAddress(Words, cast 56 as uint64, Frame);
+  Mem.StoreAddress(Words, cast 64 as uint64, Root);
+  return Groups.Dispatch(Execution.Heap(), cast 2 as uint64, Words);
+end function;
+
+@Rt.Routine
+procedure FailUnknown();
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Mem.Text('Unknown task call operation')),
+    cast 0 as uint64
+  );
+end procedure;
+
+// Run task scope operation Operation with two word operands. 0 runs the body function A with
+// limit B and returns its outcome. With scope token A and task index B, 1 starts function B
+// instead and returns the index, 2 returns the state, 3 the outcome, 4 cancels the task, and
+// 5 waits until it stops. See Native.Runtime.Tasks.Scopes for the states. Operation 6 opens a
+// mailbox with capacity A and the replies in array B. With mailbox A, 7 sends value B, 8 offers
+// value B, 9 receives with timeout B in milliseconds, and 10 closes the mailbox. See
+// Native.Runtime.Tasks.Mailboxes for the codes. Operation 11 returns a weak cell for the
+// one-element array A, and 12 returns a strong copy of cell A. See Native.Runtime.Weak.
+// Operation 13 runs the scope on two threads. Operation 14 reports an unsupported build.
+@Rt.Routine
+function TaskCall(Operation: uint64; A: uint64; B: uint64): uint64;
+begin
+  case Operation of
+    when 1:
+      return Scopes.Start(A, B);
+    when 2:
+      return Scopes.State(A, B);
+    when 3:
+      return Scopes.Outcome(A, B);
+    when 4:
+      return Scopes.Cancel(A, B);
+    when 5:
+      return Scopes.Wait(Execution.Heap(), A, B);
+    when 6:
+      return Mailboxes.Open(A, B);
+    when 7:
+      return Mailboxes.Send(Execution.Heap(), A, B, true);
+    when 8:
+      return Mailboxes.Send(Execution.Heap(), A, B, false);
+    when 9:
+      return Mailboxes.Receive(Execution.Heap(), A, B);
+    when 10:
+      return Mailboxes.Close(A);
+    when 11:
+      return Weak.Weaken(Execution.Heap(), A);
+    when 12:
+      return Weak.Pin(Execution.Heap(), A);
+    else
+      FailUnknown();
+      return cast 0 as uint64;
+  end case;
+end function;
+
+@Rt.Routine
+function fpn_task_call(Operation: uint64; A: uint64; B: uint64): uint64;
+begin
+  if Operation = cast 14 as uint64 then
+    discard Mem.Service(
+      cast 29 as uint64, cast 0 as uint64, Mem.AddressBits(
+        Mem.Text(
+          'An independent task scope requires the default runtime'
+        )
+      ), cast 0 as uint64
+    );
+    return cast 0 as uint64;
+  end if;
+
+  if (Operation = cast 13 as uint64) or ((Operation and not (Layout.TaskCpuFlag
+    or Layout.TaskIndependentCpuFlag)) =
+    cast 0 as uint64)
+  then
+    return RunScope(A, B, Operation);
+  end if;
+
+  if (Operation < cast 1 as uint64) or (Operation > cast 12 as uint64) then
+    FailUnknown();
+    return cast 0 as uint64;
+  end if;
+
+  if (Operation >= cast 7 as uint64) and (Operation <= cast 9 as uint64) then
+    const Reply: Mem.Address := Mem.Stack(8);
+    if Mailboxes.TryTransfer(Execution.Heap(), Operation, A, B, Reply) then
+      return Mem.LoadU64(Reply, cast 0 as uint64);
+    end if;
+  end if;
+
+  const Worker: Mem.Address := Threads.Pause();
+  const ResultBits: uint64 := TaskCall(Operation, A, B);
+  Threads.Resume(Worker);
+  return ResultBits;
+end function;
+
+end unit;
+

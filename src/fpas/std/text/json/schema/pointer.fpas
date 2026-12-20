@@ -1,0 +1,230 @@
+// [Documentation](../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Pointer;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Net.Uri as Uri;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// A URI split into its fragmentless resource URI and optional raw fragment.
+public type SplitUri = record
+  public Base: string;
+  public Fragment: option of string;
+end record;
+
+// Escape one RFC 6901 JSON Pointer reference token.
+public function EscapeToken(Token: string): string;
+begin
+  if not ('~' in Token) and not ('/' in Token) then
+    return Token;
+  end if;
+  const Bytes: array of uint8 := Token.ToUtf8Bytes();
+  var Out: Builder.Buffer := Builder.Empty();
+  var Start: int64 := 0;
+  for I: int64 := 0 to Bytes.Length() - 1 do
+    const B: uint8 := Bytes[I];
+    if (B <> 126) and (B <> 47) then
+      continue;
+    end if;
+
+    if I > Start then
+      Builder.Append(var Out, Utf8.DecodeSlice(Bytes, Start, I - Start).Unwrap());
+    end if;
+
+    if B = 126 then
+      Builder.Append(var Out, '~0');
+    else
+      Builder.Append(var Out, '~1');
+    end if;
+
+    Start := I + 1;
+  end for;
+
+  if Start < Bytes.Length() then
+    Builder.Append(var Out, Utf8.DecodeSlice(Bytes, Start, Bytes.Length() - Start).Unwrap());
+  end if;
+
+  return Builder.Finish(Out);
+end function;
+
+// Append one escaped segment to a JSON Pointer string.
+public function AppendToken(BasePointer: string; Token: string): string;
+begin
+  return BasePointer + '/' + EscapeToken(Token);
+end function;
+
+// Unescape one RFC 6901 reference token. Return None on malformed tilde escapes.
+public function UnescapeToken(Token: string): option of string;
+begin
+  if not ('~' in Token) then
+    return Some(Token);
+  end if;
+  const Bytes: array of uint8 := Token.ToUtf8Bytes();
+  var Out: Builder.Buffer := Builder.Empty();
+  var Start: int64 := 0;
+  var I: int64 := 0;
+  while I < Bytes.Length() do
+    if Bytes[I] = 126 then
+      if I + 1 >= Bytes.Length() then
+        return None;
+      end if;
+
+      if I > Start then
+        Builder.Append(var Out, Utf8.DecodeSlice(Bytes, Start, I - Start).Unwrap());
+      end if;
+
+      const Next: uint8 := Bytes[I + 1];
+      if Next = 48 then
+        Builder.Append(var Out, '~');
+      elsif Next = 49 then
+        Builder.Append(var Out, '/');
+      else
+        return None;
+      end if;
+
+      I := I + 2;
+      Start := I;
+    else
+      I := I + 1;
+    end if;
+  end while;
+
+  if Start < Bytes.Length() then
+    Builder.Append(var Out, Utf8.DecodeSlice(Bytes, Start, Bytes.Length() - Start).Unwrap());
+  end if;
+
+  return Some(Builder.Finish(Out));
+end function;
+
+// Split a JSON Pointer (empty string or starting with '/') into unescaped tokens.
+public function ParsePointer(Pointer: string): option of array of string;
+begin
+  if Pointer = '' then
+    return Some([]);
+  end if;
+
+  if not Strings.StartsWith(Pointer, '/') then
+    return None;
+  end if;
+
+  const Parts: array of string := Strings.Split(
+    Strings.Slice(Pointer, 1, Pointer.Length() - 1),
+    '/'
+  );
+  var Tokens: ArrayList.Buffer of string := ArrayList.Empty();
+  for Part: string in Parts do
+    case UnescapeToken(Part) of
+      when Some(const Decoded: string):
+        ArrayList.Append(var Tokens, Decoded);
+      when None:
+        return None;
+    end case;
+  end for;
+
+  return Some(ArrayList.Finish(Tokens));
+end function;
+
+// Parse a non-negative canonical RFC 6901 array index token ('0' or '[1-9][0-9]*').
+public function ParseArrayIndex(Token: string): option of int64;
+begin
+  const Bytes: array of uint8 := Token.ToUtf8Bytes();
+  if Bytes.Length() = 0 then
+    return None;
+  end if;
+
+  if (Bytes.Length() > 1) and (Bytes[0] = 48) then
+    return None;
+  end if;
+
+  var Value: int64 := 0;
+  const Limit: int64 := 9223372036854775807;
+  for B: uint8 in Bytes do
+    if (B < 48) or (B > 57) then
+      return None;
+    end if;
+
+    const Digit: int64 := cast (B - 48) as int64;
+    if Value > (Limit - Digit) div 10 then
+      return None;
+    end if;
+
+    Value := Value * 10 + Digit;
+  end for;
+
+  return Some(Value);
+end function;
+
+// Check Draft 2020-12 plain-name anchor syntax: ^[A-Za-z_][A-Za-z0-9._-]*$.
+public function IsValidAnchor(Name: string): boolean;
+begin
+  const Bytes: array of uint8 := Name.ToUtf8Bytes();
+  if Bytes.Length() = 0 then
+    return false;
+  end if;
+
+  const First: uint8 := Bytes[0];
+  const FirstOk: boolean := ((First >= 65) and (First <= 90))
+    or ((First >= 97) and (First <= 122)) or (First = 95);
+  if not FirstOk then
+    return false;
+  end if;
+
+  for I: int64 := 1 to Bytes.Length() - 1 do
+    const B: uint8 := Bytes[I];
+    const ValidChar: boolean := ((B >= 65) and (B <= 90)) or ((B >= 97) and (B <= 122))
+      or ((B >= 48) and (B <= 57)) or (B = 95) or (B = 45) or (B = 46);
+    if not ValidChar then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Split a URI string into base (without fragment) and optional fragment.
+public function Split(UriText: string): SplitUri;
+begin
+  case Strings.SplitOnce(UriText, '#') of
+    when Some(const Parts: Strings.SplitResult):
+      return SplitUri(Base := Parts.Before, Fragment := Some(Parts.After));
+    when None:
+      return SplitUri(Base := UriText, Fragment := None);
+  end case;
+end function;
+
+// Resolve Link against BaseUri using RFC 3986 rules.
+public function ResolveUri(BaseUri: string; Link: string): option of string;
+begin
+  case Uri.Parse(BaseUri) of
+    when Error(_):
+      return None;
+    when Ok(const BaseRef: Uri.Reference):
+      case Uri.Parse(Link) of
+        when Error(_):
+          return None;
+        when Ok(const LinkRef: Uri.Reference):
+          case Uri.Resolve(BaseRef, LinkRef) of
+            when Ok(const Resolved: Uri.Reference):
+              return Some(Uri.Format(Resolved));
+            when Error(_):
+              return None;
+          end case;
+      end case;
+  end case;
+end function;
+
+// Percent-decode a URI fragment before interpreting it as a JSON Pointer or anchor.
+public function DecodeFragment(Fragment: string): option of string;
+begin
+  case Uri.DecodeComponent(Fragment) of
+    when Ok(const Text: string):
+      return Some(Text);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+end unit;
+

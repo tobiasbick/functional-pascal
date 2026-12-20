@@ -1,0 +1,78 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchSchema;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema as Schema;
+
+function UniqueNumbers(Size: int64; Rounds: int64): int64;
+requires (Size > 1) and (Rounds > 0);
+begin
+  const Compiled: Schema.CompiledSchema := Schema.CompileBytes(
+    '{"uniqueItems":true}'.ToUtf8Bytes(), Schema.DefaultOptions()
+  ).Unwrap();
+  var Text: string := '[0';
+  for I: int64 := 1 to Size - 1 do
+    Text := Text + $",{I}.00";
+  end for;
+  const Good: Json.JsonDocument := Json.Parse((Text + ']').ToUtf8Bytes()).Unwrap();
+  const Bad: Json.JsonDocument := Json.Parse((Text + ',10e-1]').ToUtf8Bytes()).Unwrap();
+
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    if not Schema.Validate(Compiled, Good).Valid or Schema.Validate(Compiled, Bad).Valid then
+      panic('Incorrect numeric uniqueness');
+    end if;
+
+    Sum := Sum + Size;
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  if 'schema-unique' in Process.Arguments() then
+    const SumUnique: int64 := if '--quick' in Process.Arguments() then
+      UniqueNumbers(16, 1)
+    else
+      UniqueNumbers(128, 4)
+    end if;
+    Console.WriteLn($"checksum={SumUnique}");
+    return;
+  end if;
+  const Count: int64 := if '--quick' in Process.Arguments() then
+    8
+  else
+    512
+  end if;
+  var Rule: string := '{"type":"array","items":{"type":"integer","minimum":0},"uniqueItems":true}';
+  var Valid: string := '[0,1,2,3,4,5,6,7,8,9]';
+  var Invalid: string := '[0,-1,2,3,4,5,6,7,8,0]';
+  for I: int64 := 1 to 8 do
+    Rule := '{"type":"array","items":' + Rule + '}';
+    Valid := '[' + Valid + ']';
+    Invalid := '[' + Invalid + ']';
+  end for;
+  const Compiled: Schema.CompiledSchema := Schema.CompileBytes(
+    Rule.ToUtf8Bytes(),
+    Schema.DefaultOptions()
+  ).Unwrap();
+  const Good: Json.JsonDocument := Json.Parse(Valid.ToUtf8Bytes()).Unwrap();
+  const Bad: Json.JsonDocument := Json.Parse(Invalid.ToUtf8Bytes()).Unwrap();
+
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Count do
+    if not Schema.Validate(Compiled, Good).Valid or Schema.Validate(Compiled, Bad).Valid then
+      panic('Unexpected validation result');
+    end if;
+
+    Sum := Sum + I;
+  end for;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

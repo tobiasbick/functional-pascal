@@ -1,0 +1,208 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#numerics)
+
+unit Compiler.Numerics.Integer;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Numerics.Limbs as Words128;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+uses Compiler.Source.Wire as RawWire;
+
+// Return whether Target is a signed primitive integer layout.
+public function IsSignedInteger(Target: int64): boolean;
+begin
+  return (Target >= ImageWire.Int8Type) and (Target <= ImageWire.Int128Type);
+end function;
+
+// Return the largest four-limb magnitude allowed by integer type Target and sign Negative. The
+// negative bound of a signed type allows one extra unit.
+public function IntegerMaxLimbs(Target: int64; Negative: boolean): array of int64;
+begin
+  if Target = ImageWire.Int8Type then
+    if Negative then
+      return [128, 0, 0, 0];
+    end if;
+
+    return [127, 0, 0, 0];
+  elsif Target = ImageWire.Int16Type then
+    if Negative then
+      return [32768, 0, 0, 0];
+    end if;
+
+    return [32767, 0, 0, 0];
+  elsif Target = ImageWire.Int32Type then
+    if Negative then
+      return [2147483648, 0, 0, 0];
+    end if;
+
+    return [2147483647, 0, 0, 0];
+  elsif Target = ImageWire.Int64Type then
+    if Negative then
+      return [0, 2147483648, 0, 0];
+    end if;
+
+    return [4294967295, 2147483647, 0, 0];
+  elsif Target = ImageWire.Int128Type then
+    if Negative then
+      return [0, 0, 0, 2147483648];
+    end if;
+
+    return [4294967295, 4294967295, 4294967295, 2147483647];
+  elsif Target = ImageWire.UInt8Type then
+    return [255, 0, 0, 0];
+  elsif Target = ImageWire.UInt16Type then
+    return [65535, 0, 0, 0];
+  elsif Target = ImageWire.UInt32Type then
+    return [4294967295, 0, 0, 0];
+  elsif Target = ImageWire.UInt64Type then
+    return [4294967295, 4294967295, 0, 0];
+  end if;
+
+  return [4294967295, 4294967295, 4294967295, 4294967295];
+end function;
+
+// Return the stored bit count of primitive integer type Storage.
+public function BitWidth(Storage: int64): int64;
+begin
+  if (Storage = ImageWire.Int8Type) or (Storage = ImageWire.UInt8Type) then
+    return 8;
+  elsif (Storage = ImageWire.Int16Type) or (Storage = ImageWire.UInt16Type) then
+    return 16;
+  elsif (Storage = ImageWire.Int32Type) or (Storage = ImageWire.UInt32Type) then
+    return 32;
+  elsif (Storage = ImageWire.Int64Type) or (Storage = ImageWire.UInt64Type) then
+    return 64;
+  end if;
+
+  return 128;
+end function;
+
+// Return the serialized byte width of integer type Target.
+public function IntegerByteWidth(Target: int64): int64;
+begin
+  if (Target = ImageWire.Int8Type) or (Target = ImageWire.UInt8Type) then
+    return 1;
+  elsif (Target = ImageWire.Int16Type) or (Target = ImageWire.UInt16Type) then
+    return 2;
+  elsif (Target = ImageWire.Int32Type) or (Target = ImageWire.UInt32Type) then
+    return 4;
+  elsif (Target = ImageWire.Int64Type) or (Target = ImageWire.UInt64Type) then
+    return 8;
+  end if;
+
+  return 16;
+end function;
+
+// Encode Lit in the signed or unsigned integer layout Target. AllowFraction admits an exact
+// integral value written in fractional syntax. Return None when the spelling or value cannot
+// fit.
+public function EncodeInteger(
+  Lit: NumLiteral.LiteralSpec;
+  Target: int64;
+  AllowFraction: boolean
+): option of array of uint8;
+begin
+  const IsSigned: boolean := IsSignedInteger(Target);
+  if Lit.Negative and not IsSigned then
+    return None;
+  end if;
+
+  if Lit.IsFraction and not AllowFraction then
+    return None;
+  end if;
+
+  var Digits: string := Lit.Digits;
+  var Exp: int64 := Lit.Exponent;
+  if not Lit.IsHex and (Digits <> '0') then
+    var Last: int64 := Digits.Length();
+    while (Last > 1) and (Digits[Last - 1] = '0') do
+      Last := Last - 1;
+      Exp := Exp + 1;
+    end while;
+
+    Digits := Strings.Slice(Digits, 0, Last);
+    if Exp < 0 then
+      return None;
+    end if;
+
+    if Exp > 40 then
+      return None;
+    end if;
+
+    for I: int64 := 1 to Exp do
+      Digits := Digits + '0';
+    end for;
+  end if;
+
+  var Base: int64 := 10;
+  if Lit.IsHex then
+    Base := 16;
+  end if;
+
+  case Words128.ParseLimbs4(Digits, Base) of
+    when None:
+      return None;
+    when Some(const Magnitude: array of int64):
+      const Limit: array of int64 := IntegerMaxLimbs(Target, Lit.Negative);
+      if Words128.CompareLimbs4(Magnitude, Limit) > 0 then
+        return None;
+      end if;
+      var Encoded: array of int64 := Magnitude;
+      if Lit.Negative and not Words128.IsZeroLimbs4(Magnitude) then
+        Encoded := Words128.NegateLimbs4(Magnitude);
+      end if;
+
+      return Some(Words128.LimbsToBytes(Encoded, IntegerByteWidth(Target)));
+  end case;
+end function;
+
+// Return the signed value of integral token Lit when it fits in int64, or None when its
+// spelling or magnitude is outside that domain.
+public function TryInt64(Lit: NumLiteral.LiteralSpec): option of int64;
+begin
+  if Lit.IsFraction then
+    return None;
+  end if;
+  var Base: int64 := 10;
+  if Lit.IsHex then
+    Base := 16;
+  end if;
+
+  case Words128.ParseLimbs4(Lit.Digits, Base) of
+    when None:
+      return None;
+    when Some(const Mag: array of int64):
+      const Limit: array of int64 := IntegerMaxLimbs(ImageWire.Int64Type, Lit.Negative);
+      if Words128.CompareLimbs4(Mag, Limit) > 0 then
+        return None;
+      end if;
+
+      if Lit.Negative then
+        if (Mag[0] = 0) and (Mag[1] = 2147483648) then
+          return Some(-9223372036854775807 - 1);
+        end if;
+
+        return Some(0 - (Mag[1] * Words128.Base32 + Mag[0]));
+      end if;
+
+      return Some(Mag[1] * Words128.Base32 + Mag[0]);
+  end case;
+end function;
+
+// Decode eight little-endian Bytes as an int64, including the two's-complement minimum value.
+public function DecodeSigned64(Bytes: array of uint8): int64;
+begin
+  const Low: int64 := RawWire.ReadWord(Bytes, 0);
+  const High: int64 := RawWire.ReadWord(Bytes, 4);
+  if High = 2147483648 then
+    return (-9223372036854775807 - 1) + Low;
+  elsif High > 2147483648 then
+    return (High - 4294967296) * 4294967296 + Low;
+  end if;
+
+  return High * 4294967296 + Low;
+end function;
+
+end unit;
+

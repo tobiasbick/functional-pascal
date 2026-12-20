@@ -1,0 +1,497 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Model;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Symbol categories exposed to analysis consumers.
+public type SymbolKind = enum
+  SourceUnit;
+  UsesAlias;
+  TypeName;
+  RecordField;
+  EnumVariant;
+  Routine;
+  Method;
+  Parameter;
+  LocalBinding;
+  Constant;
+  GlobalVar;
+  CImport;
+  Annotation;
+  TypeParam;
+  LibraryName;
+end enum;
+
+// Public visibility of a declaration relative to its unit.
+public type Visibility = enum
+  PrivateName;
+  PublicName;
+end enum;
+
+// Export groups used by lint and interface consumers.
+public type ExportKind = enum
+  NoExport;
+  UnitExport;
+  MethodExport;
+  ConstantExport;
+end enum;
+
+// An enclosing binding required by a callable environment.
+public type CapturedBinding = record
+  // Workspace ID of the captured binding.
+  public Binding: int64;
+  // Source range that requires the binding in the environment.
+  public Site: Nodes.Span;
+end record;
+
+const NoIds: array of int64 := [];
+const NoMembers: dict of string to int64 := [:];
+const NoCaptures: array of CapturedBinding := [];
+
+// One declaration with stable identity and source ranges.
+public type Symbol = record
+  // Stable workspace symbol ID.
+  public Id: int64 := -1;
+  // Unit that owns the declaration and the immediate enclosing declaration, or -1.
+  public OwnerUnit: int64;
+  public EnclosingSymbol: int64 := -1;
+  // Declaration category and local and qualified lookup names.
+  public Kind: SymbolKind;
+  public Name: string;
+  public QualifiedName: string;
+  // Whether the name is visible from another unit and how it is exported.
+  public Access: Visibility := Visibility.PrivateName;
+  public Export: ExportKind := ExportKind.NoExport;
+  // Identifier, signature, and full source ranges.
+  public NameSpan: Nodes.Span;
+  public SignatureSpan: Nodes.Span;
+  public FullSpan: Nodes.Span;
+  // Syntax node owning this declaration, or -1 for imports and unit headings.
+  public NodeId: int64 := -1;
+  // Resolved type, passing and ownership properties.
+  public TypeId: int64 := Types.Pending;
+  public IsMutable: boolean := false;
+  public IsOwned: boolean := false;
+  public IsBorrowed: boolean := false;
+  public HasCallable: boolean := false;
+  public HasPayload: boolean := false;
+  // Record membership, formal parameters, and declaration type parameters.
+  public Members: dict of string to int64 := NoMembers;
+  public Parameters: array of int64 := NoIds;
+  public TypeParameters: array of int64 := NoIds;
+  // Constraint type IDs: the is clause of a record, or the user constraint of a type parameter.
+  public Conformances: array of int64 := NoIds;
+  // Enclosing bindings required to construct this callable.
+  public Captures: array of CapturedBinding := NoCaptures;
+  // Ordinal of a fieldless enum variant, when the declaration is valid.
+  public EnumBacking: option of int64 := None;
+  // Routine form, such as function, static procedure, or release procedure.
+  public Modifier: string := '';
+  // Transitive effects computed from the resolved call and reference graph.
+  public MayPerformIo: boolean := false;
+  public MayReadMutableGlobal: boolean := false;
+end record;
+
+// Resolved source reference with immediate caller and target identities.
+public type RefRecord = record
+  // Source unit and referenced source range.
+  public SourceUnit: int64;
+  public UseSpan: Nodes.Span;
+  // Declaration read by the reference and declaration that contains the reference.
+  public TargetSymbol: int64;
+  public EnclosingSymbol: int64 := -1;
+  // True when the reference directly invokes the target.
+  public IsCall: boolean := false;
+end record;
+
+// A host operation or contract call and its declaration context.
+public type EffectUse = record
+  // Enclosing declaration for a host operation, or target of a contract call.
+  public Owner: int64;
+  // Source location of the operation.
+  public Site: Nodes.Span;
+  // Parallel restriction, or empty for a read-only operation or a contract call.
+  public Restriction: string := '';
+end record;
+
+// An invocation through a callable value, resolved after its unit is checked.
+public type IndirectCall = record
+  // Declaration containing the invocation and the callable type ID.
+  public Owner: int64;
+  public Signature: int64;
+  // Syntax node of the callable expression.
+  public CalleeNode: int64;
+  // Whether this is an array.GenerateParallel item whose effects must be compute-only.
+  public CpuOnly: boolean := false;
+  // Start of a contract expression, or -1 when outside a contract.
+  public ContractAt: int64 := -1;
+end record;
+
+// One type parameter binding inferred at a call site.
+public type TypeSubstitution = record
+  // Workspace type ID of the formal parameter.
+  public ParameterType: int64;
+  // Workspace type ID supplied for that parameter. A generic caller can supply a parameter.
+  public ArgumentType: int64;
+end record;
+
+const NoSubstitutions: array of TypeSubstitution := [];
+
+// One syntax node's resolved type and optional declaration.
+public type Expression = record
+  // Type ID and declaration ID, if available.
+  public TypeId: int64 := Types.Pending;
+  public SymbolId: int64 := -1;
+  // True when the expression names a type or unit alias.
+  public TypeValue: boolean := false;
+  public Alias: string := '';
+  // Type of a member's implicit receiver, if there is one.
+  public ReceiverType: int64 := Types.Pending;
+  // Intrinsic unit or expression name, when resolution uses the intrinsic catalog.
+  public BuiltinUnit: string := '';
+  public BuiltinName: string := '';
+  // Type arguments for the called routine or constructed type.
+  public Substitutions: array of TypeSubstitution := NoSubstitutions;
+  // Formal parameter slot for an argument, or -1 outside a resolved invocation.
+  public ParameterSlot: int64 := -1;
+end record;
+
+// Pending writes to a single expression page. Copies of the unit keep their own snapshot.
+public type ExpressionPage = record
+  // Page number, or -1 when all writes have been published.
+  public Index: int64 := -1;
+  // Entries visible to ExpressionAt before the next flush.
+  public Entries: array of Expression := [];
+end record;
+
+// How one selector of a writable place reaches its storage.
+public type PlaceKind = enum
+  // A record field.
+  FieldStep;
+  // An array or dictionary element.
+  ElementStep;
+  // A bit or a bit slice of an integer.
+  BitStep;
+end enum;
+
+// One selector of a writable place.
+public type PlaceStep = record
+  // Syntax node of the selector.
+  public NodeId: int64;
+  // What the selector selects.
+  public Kind: PlaceKind;
+  // Field name, or empty for an element or a bit selection.
+  public Name: string := '';
+end record;
+
+// Checked storage that an assignment or a var argument writes.
+public type Place = record
+  // Symbol ID of the mutable binding that holds the storage.
+  public Root: int64 := -1;
+  // Selectors from the binding to the storage in source order.
+  public Steps: array of PlaceStep := [];
+  // Type ID of the selected storage.
+  public TypeId: int64 := Types.Pending;
+end record;
+
+// Public declarations of a unit, keyed by their local names.
+public type UnitInterface = record
+  // Resolved export symbols. Their type and member layouts live in the workspace pools.
+  public Exports: dict of string to int64 := [:];
+end record;
+
+// The source and results of analysis for one unit or program.
+public type UnitSemantics = record
+  // Stable unit ID and the source document and tree.
+  public UnitId: int64;
+  public Source: Syntax.SyntaxFile;
+  // Owning project and availability to other projects.
+  public Project: string;
+  public ProjectName: string := '';
+  // All project manifests that list this source, including the first owner.
+  public ProjectOwners: array of string := [];
+  public InternalOnly: boolean := false;
+  public Standard: boolean := false;
+  // Heading symbol and exported surface.
+  public HeaderSymbol: int64 := -1;
+  public Surface: UnitInterface := UnitInterface();
+  // All declaration IDs, top-level names, and lookup from declaration syntax nodes.
+  public Symbols: array of int64 := [];
+  public TopLevel: dict of string to int64 := [:];
+  public Declarations: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  // Alias names mapped to source unit IDs or intrinsic catalog names.
+  public Imports: dict of string to int64 := [:];
+  public BuiltinImports: dict of string to string := [:];
+  // Visibility diagnostics for imports rejected by the manifest graph.
+  public RejectedImports: dict of string to string := [:];
+  // Visible alternatives for unresolved imports only.
+  public ImportSuggestions: dict of string to array of string := [:];
+  // Type information indexed by expression node ID, in pages of 32.
+  public Expressions: array of array of Expression := [];
+  // Page currently being resolved. Flush before iterating the complete Expressions table.
+  public ActivePage: ExpressionPage := ExpressionPage();
+  // Writable places indexed by the syntax node of their complete designator.
+  public Places: Maps.Table of (int64, Place) := Maps.Empty(Maps.HashInt64);
+  // References in source traversal order, in pages of 32.
+  public References: array of array of RefRecord := [];
+  public ReferenceTail: array of RefRecord := [];
+  public SymbolBuffer: ArrayList.Buffer of int64 := ArrayList.Empty();
+  // Direct host effects and calls subject to contract restrictions.
+  public HostEffects: array of EffectUse := [];
+  public ContractCalls: array of EffectUse := [];
+  // Callable values and indirect calls in this source.
+  public Closures: array of int64 := [];
+  public IndirectCalls: array of IndirectCall := [];
+  // Binding IDs in each dependency-ordered parallel block.
+  public ParallelGroups: array of array of int64 := [];
+  // Diagnostics emitted for this source.
+  public Problems: array of Diagnostics.Diagnostic := [];
+  // How many times this source entered body checking.
+  public Checks: int64 := 0;
+  // True after body checking completes.
+  public Checked: boolean := false;
+end record;
+
+// Complete source and semantic tables from one workspace analysis.
+public type WorkspaceSemantics = record
+  // Unit IDs that supply the test runner for annotation-based suites.
+  public TestRunners: array of int64 := [];
+  // Project identity of the runtime sources in a native build.
+  public RuntimeSource: string := '';
+  // Units in discovery order and a canonical unit-name lookup.
+  public Units: array of UnitSemantics := [];
+  public Names: dict of string to array of int64 := [:];
+  // Unit IDs with dependencies before their importers.
+  public UnitOrder: array of int64 := [];
+  // Shared symbol and type pools.
+  public SymbolPages: array of array of Symbol := [];
+  public SymbolCount: int64 := 0;
+  public TypeTable: Types.Table;
+  // Diagnostics for unavailable source files.
+  public Problems: array of Diagnostics.Diagnostic := [];
+end record;
+
+// Number of expression or reference entries in one unit page.
+public const PageSize: int64 := 32;
+
+// Create an empty workspace model.
+public function Empty(): WorkspaceSemantics;
+begin
+  return WorkspaceSemantics(TypeTable := Types.Empty());
+end function;
+
+// Return the symbol for Id. Id must designate an allocated symbol.
+public function SymbolAt(State: WorkspaceSemantics; Id: int64): Symbol;
+begin
+  return State.SymbolPages[Id shr 8][Id and 255];
+end function;
+
+// Allocate Entity in the workspace and return its stable ID.
+public function AddSymbol(var State: WorkspaceSemantics; Entity: Symbol): int64;
+begin
+  const Id: int64 := State.SymbolCount;
+  var Stored: Symbol := Entity;
+  Stored.Id := Id;
+  if (Id and 255) = 0 then
+    State.SymbolPages := State.SymbolPages + [[Stored]];
+  else
+    State.SymbolPages[Id shr 8] := State.SymbolPages[Id shr 8] + [Stored];
+  end if;
+
+  State.SymbolCount := Id + 1;
+  return Id;
+end function;
+
+// Replace the semantic details of an allocated symbol.
+public procedure SaveSymbol(var State: WorkspaceSemantics; Entity: Symbol);
+begin
+  State.SymbolPages[Entity.Id shr 8][Entity.Id and 255] := Entity;
+end procedure;
+
+// Record the declaration symbol ID for syntax NodeId in Source.
+public procedure SetDeclaration(var Source: UnitSemantics; NodeId: int64; SymbolId: int64);
+begin
+  Maps.Set(var Source.Declarations, NodeId, SymbolId);
+end procedure;
+
+// Return the declaration symbol ID for syntax NodeId, or -1 when absent.
+public function DeclarationAt(Source: UnitSemantics; NodeId: int64): int64;
+begin
+  return case Maps.TryGet(Source.Declarations, NodeId) of
+    when Some(const Id: int64): Id;
+    when None: -1;
+  end case;
+end function;
+
+// Intern Shape in the workspace and return its type ID.
+public function Intern(var State: WorkspaceSemantics; Shape: Types.TypeInfo): int64;
+begin
+  return Types.Intern(var State.TypeTable, Shape);
+end function;
+
+// Append symbol Id to Source's buffered declaration list.
+public procedure RecordUnitSymbol(var Source: UnitSemantics; Id: int64);
+begin
+  ArrayList.Append(var Source.SymbolBuffer, Id);
+end procedure;
+
+// Publish buffered symbols, references and expressions for bulk readers.
+public procedure FlushBuffers(var Source: UnitSemantics);
+begin
+  if Source.ActivePage.Index >= 0 then
+    Source.Expressions[Source.ActivePage.Index] := Source.ActivePage.Entries;
+    Source.ActivePage := ExpressionPage();
+  end if;
+
+  if ArrayList.Length(Source.SymbolBuffer) <> Source.Symbols.Length() then
+    Source.Symbols := ArrayList.Finish(Source.SymbolBuffer);
+  end if;
+
+  if Source.ReferenceTail.Length() > 0 then
+    Source.References := Source.References + [Source.ReferenceTail];
+    Source.ReferenceTail := [];
+  end if;
+end procedure;
+
+// Shared empty expression returned when no resolved expression is recorded.
+public const EmptyExpression: Expression := Expression();
+
+const BlankExpressionPage: array of Expression := array.CreateFilled(PageSize, EmptyExpression);
+
+// Record the resolved expression at NodeId. That node must belong to Source.
+public procedure SetExpression(var Source: UnitSemantics; NodeId: int64; Info: Expression);
+begin
+  const Page: int64 := NodeId shr 5;
+  if Page <> Source.ActivePage.Index then
+    if Source.ActivePage.Index >= 0 then
+      Source.Expressions[Source.ActivePage.Index] := Source.ActivePage.Entries;
+    end if;
+
+    if Source.Expressions.Length() <= Page then
+      const TreePages: int64 := (Source.Source.Tree.Count + PageSize - 1) shr 5;
+      const Target: int64 := if TreePages > Page then
+        TreePages
+      else
+        Page + 1
+      end if;
+      Source.Expressions := Source.Expressions + array.CreateFilled(
+        Target - Source.Expressions.Length(), BlankExpressionPage
+      );
+    end if;
+
+    Source.ActivePage := ExpressionPage(Index := Page, Entries := Source.Expressions[Page]);
+  end if;
+
+  Source.ActivePage.Entries[NodeId and 31] := Info;
+end procedure;
+
+// Return resolved expression information, or an empty value when no result has been recorded.
+public function ExpressionAt(Source: UnitSemantics; NodeId: int64): Expression;
+begin
+  if NodeId < 0 then
+    return EmptyExpression;
+  end if;
+  const Page: int64 := NodeId shr 5;
+  const Slot: int64 := NodeId and 31;
+  if Page = Source.ActivePage.Index then
+    return Source.ActivePage.Entries[Slot];
+  end if;
+
+  if (Page >= Source.Expressions.Length()) or (Slot >= Source.Expressions[Page].Length()) then
+    return EmptyExpression;
+  end if;
+
+  return Source.Expressions[Page][Slot];
+end function;
+
+// Record the checked writable place Target for the designator at NodeId.
+public procedure SetPlace(var Source: UnitSemantics; NodeId: int64; Target: Place);
+begin
+  Maps.Set(var Source.Places, NodeId, Target);
+end procedure;
+
+// Append one resolved reference to Source in fixed-size pages.
+public procedure AddReference(var Source: UnitSemantics; Item: RefRecord);
+begin
+  Source.ReferenceTail := Source.ReferenceTail + [Item];
+  if Source.ReferenceTail.Length() = PageSize then
+    Source.References := Source.References + [Source.ReferenceTail];
+    Source.ReferenceTail := [];
+  end if;
+end procedure;
+
+// Record Code and Message for Range in the original bytes of Source.
+public procedure Problem(
+  var Source: UnitSemantics;
+  Range: Nodes.Span;
+  Code: string;
+  Message: string
+);
+begin
+  const Document: Directives.Document := Source.Source.Document;
+  const Issue: Diagnostics.Diagnostic := Diagnostics.NextRange(
+    Source.Problems, Document.Path, Document.Text, Range.StartByte, Range.EndByte,
+    Message, Code, 'compile'
+  );
+  Source.Problems := Source.Problems + [Issue];
+end procedure;
+
+// Record a diagnostic with Message over the token that starts at At in Source.
+public procedure TokenProblem(Code: string; var Source: UnitSemantics; At: int64; Message: string);
+begin
+  const Token: Tokens.Token := Tokens.Read(Source.Source.Document, At);
+  Problem(var Source, Nodes.Span(StartByte := Token.At, EndByte := Token.Past), Code, Message);
+end procedure;
+
+// Report a value type mismatch with Message at the token at Position in Source.
+public procedure TypeProblem(var Source: UnitSemantics; Position: int64; Message: string);
+begin
+  TokenProblem(Codes.TypeMismatch, var Source, Position, Message);
+end procedure;
+
+// Append a compile problem for the first token of node Id.
+public procedure NodeProblem(var Source: UnitSemantics; Id: int64; Message: string);
+begin
+  const Position: int64 := NodeAt(Source, Id).StartByte;
+  TokenProblem(Codes.Compile, var Source, Position, Message);
+end procedure;
+
+// Return the name span for Node, or its full span when it has no identifier.
+public function NameRange(Node: Nodes.Node): Nodes.Span;
+begin
+  return if Node.NameStart < 0 then
+    Nodes.Span(StartByte := Node.StartByte, EndByte := Node.EndByte)
+  else
+    Nodes.Span(StartByte := Node.NameStart, EndByte := Node.NamePast)
+  end if;
+end function;
+
+// Source fingerprint and reusable sections of a cached unit entry.
+public type RecordData = record
+  // Source, public interface and dependency fingerprints, in cache order.
+  public SourceDigest: array of uint8 := [];
+  public InterfaceDigest: array of uint8 := [];
+  public Dependencies: array of uint8 := [];
+  // Serialized syntax and checked semantic tables.
+  public SyntaxBytes: array of uint8 := [];
+  public CheckedBytes: array of uint8 := [];
+end record;
+
+// Return the syntax node identified by Id in Source.
+public function NodeAt(Source: UnitSemantics; Id: int64): Nodes.Node;
+begin
+  return Syntax.Read(Source.Source.Tree, Id);
+end function;
+
+end unit;
+

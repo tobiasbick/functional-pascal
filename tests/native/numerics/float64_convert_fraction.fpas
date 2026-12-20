@@ -1,0 +1,15 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program NativeFloat64ConvertFraction;
+
+function ToInteger(Value: float64): int64;
+begin
+  return cast Value as int64;
+end function;
+
+begin
+  discard ToInteger(-1.5);
+end;
+
+end program;
+

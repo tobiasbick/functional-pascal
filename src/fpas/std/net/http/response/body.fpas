@@ -1,0 +1,444 @@
+// [Documentation](../../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Response.Body;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Compress.Gzip as Gzip;
+uses Std.Net.Http.Headers as Headers;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Response.Head as Head;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Http.Wire as Wire;
+uses Std.Net.Uri.Syntax as Syntax;
+uses Std.Text.Strings as Strings;
+
+// Track payload and wire limits separately while streaming or buffering the response.
+type Output = record
+  Count: uint64 := 0;
+  WireCount: uint64 := 0;
+  Delivered: boolean := false;
+  UseGzip: boolean := false;
+  Decoder: Gzip.Decoder := Gzip.Decoder();
+  Buffer: Bytes.Buffer := Bytes.Empty();
+end record;
+
+procedure SkipSpace(Data: array of uint8; var At: int64);
+begin
+  while (At < Data.Length()) and ((Data[At] = 9) or (Data[At] = 32)) do
+    At := At + 1;
+  end while;
+end procedure;
+
+function SkipToken(Data: array of uint8; var At: int64): boolean;
+begin
+  const First: int64 := At;
+  while (At < Data.Length()) and Headers.TokenByte(Data[At]) do
+    At := At + 1;
+  end while;
+
+  return At > First;
+end function;
+
+function SkipQuoted(Data: array of uint8; var At: int64): boolean;
+begin
+  At := At + 1;
+  while At < Data.Length() do
+    var Byte: uint8 := Data[At];
+    At := At + 1;
+    if Byte = 34 then
+      return true;
+    end if;
+
+    if Byte = 92 then
+      if At = Data.Length() then
+        return false;
+      end if;
+
+      Byte := Data[At];
+      At := At + 1;
+    end if;
+
+    if ((Byte < 32) and (Byte <> 9)) or (Byte = 127) then
+      return false;
+    end if;
+  end while;
+
+  return false;
+end function;
+
+function Extensions(Data: array of uint8; Start: int64): boolean;
+begin
+  var At: int64 := Start;
+  while At < Data.Length() do
+    SkipSpace(Data, var At);
+    if At = Data.Length() or Data[At] <> 59 then
+      return false;
+    end if;
+
+    At := At + 1;
+    SkipSpace(Data, var At);
+    if not SkipToken(Data, var At) then
+      return false;
+    end if;
+
+    SkipSpace(Data, var At);
+    if (At < Data.Length()) and (Data[At] = 61) then
+      At := At + 1;
+      SkipSpace(Data, var At);
+      if (At < Data.Length()) and (Data[At] = 34) then
+        if not SkipQuoted(Data, var At) then
+          return false;
+        end if;
+      elsif not SkipToken(Data, var At) then
+        return false;
+      end if;
+    end if;
+  end while;
+
+  return true;
+end function;
+
+// Validate a chunk size line including extensions and return its byte count.
+public function ChunkSize(Line: array of uint8): result of (uint64, Model.HttpError);
+begin
+  var At: int64 := 0;
+  var Count: uint64 := 0;
+  while At < Line.Length() do
+    const Digit: int64 := Syntax.Hex(Line[At]);
+    if Digit < 0 then
+      break;
+    end if;
+
+    if Count > cast $0fffffffffffffff as uint64 then
+      return Error(Model.HttpError.Protocol);
+    end if;
+
+    Count := Count * 16 + cast Digit as uint64;
+    At := At + 1;
+  end while;
+
+  if (At = 0) or not Extensions(Line, At) then
+    return Error(Model.HttpError.Protocol);
+  end if;
+
+  return Ok(Count);
+end function;
+
+function IsGzipEncoding(Fields: array of Model.Header): boolean;
+begin
+  const Values: array of string := Headers.Values(Fields, 'content-encoding');
+  if Values.Length() <> 1 then
+    return false;
+  end if;
+
+  const Value: string := Strings.LowerAscii(Strings.TrimCharacters(Values[0], #9' '));
+  return (Value = 'gzip') or (Value = 'x-gzip');
+end function;
+
+function MapGzipError(Cause: Gzip.GzipError): Model.HttpError;
+begin
+  return case Cause of
+    when Gzip.GzipError.OutputLimit: Model.HttpError.BodyLimit;
+    when Gzip.GzipError.Truncated: Model.HttpError.Truncated;
+    when Gzip.GzipError.InvalidHeader, Gzip.GzipError.InvalidStream, Gzip.GzipError.InvalidChecksum, Gzip.GzipError.InvalidLength, Gzip.GzipError.InvalidState: Model.HttpError.Decode;
+  end case;
+end function;
+
+function PublishPlain of (A, B)(
+  Context: B;
+  Hooks: Model.Callbacks of (A, B);
+  Info: Model.ResponseHead;
+  Data: array of uint8;
+  Limit: option of uint64;
+  var Target: Output
+): result of (boolean, Model.HttpError);
+begin
+  const Count: uint64 := cast Data.Length() as uint64;
+  if (Limit <> None) and (Count > Limit.Unwrap() - Target.Count) then
+    return Error(Model.HttpError.BodyLimit);
+  end if;
+
+  case Hooks.Consume of
+    when Some(const Next: function(
+      Context: B;
+      Info: Model.ResponseHead;
+      Data: array of uint8
+    ): result of (boolean, Model.HttpError)):
+      Target.Delivered := true;
+      if not (try Next(Context, Info, Data)) then
+        return Error(Model.HttpError.ConsumerStopped);
+      end if;
+    when None:
+      Bytes.AppendBytes(var Target.Buffer, Data);
+  end case;
+
+  if Limit <> None then
+    Target.Count := Target.Count + Count;
+  end if;
+
+  return Ok(true);
+end function;
+
+function Publish of (A, B)(
+  Context: B;
+  Hooks: Model.Callbacks of (A, B);
+  Info: Model.ResponseHead;
+  Data: array of uint8;
+  Limit: option of uint64;
+  WireLimit: option of uint64;
+  var Target: Output
+): result of (boolean, Model.HttpError);
+begin
+  const WireLen: uint64 := cast Data.Length() as uint64;
+  if (WireLimit <> None) and (WireLen > WireLimit.Unwrap() - Target.WireCount) then
+    return Error(Model.HttpError.BodyLimit);
+  end if;
+
+  Target.WireCount := Target.WireCount + WireLen;
+  if not Target.UseGzip then
+    return PublishPlain(Context, Hooks, Info, Data, Limit, var Target);
+  end if;
+
+  var Plain: array of uint8 := [];
+  case Gzip.DecodeChunk(var Target.Decoder, Data) of
+    when Ok(const Decoded: array of uint8):
+      Plain := Decoded;
+    when Error(const Cause: Gzip.GzipError):
+      return Error(MapGzipError(Cause));
+  end case;
+  var Pos: int64 := 0;
+  while Pos < Plain.Length() do
+    const Step: int64 := if Plain.Length() - Pos < 16384 then
+      Plain.Length() - Pos
+    else
+      16384
+    end if;
+    discard try PublishPlain(
+      Context,
+      Hooks,
+      Info,
+      Arrays.Slice(Plain, Pos, Step),
+      Limit,
+      var Target
+    );
+    Pos := Pos + Step;
+  end while;
+
+  return Ok(true);
+end function;
+
+function Copy of (T, A, B)(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  var State: Wire.Input;
+  Info: Model.ResponseHead;
+  Limit: option of uint64;
+  WireLimit: option of uint64;
+  Amount: option of uint64;
+  Context: B;
+  Hooks: Model.Callbacks of (A, B);
+  var Target: Output
+): result of (boolean, Model.HttpError);
+begin
+  const Exact: boolean := Amount <> None;
+  var Left: uint64 := case Amount of
+    when Some(const Count: uint64): Count;
+    when None: cast $ffffffffffffffff as uint64;
+  end case;
+  // Without content decoding the same bytes count against both limits.
+  var ActiveWireLimit: option of uint64 := WireLimit;
+  if not Target.UseGzip and (Limit <> None)
+    and ((WireLimit is None) or (Limit.Unwrap() < WireLimit.Unwrap()))
+  then
+    ActiveWireLimit := Limit;
+  end if;
+
+  if Exact and (ActiveWireLimit <> None) and (Left > ActiveWireLimit.Unwrap() -
+    Target.WireCount)
+  then
+    return Error(Model.HttpError.BodyLimit);
+  end if;
+
+  while not Exact or (Left > 0) do
+    // Deliver the exact permitted prefix of a close-delimited response, then probe for EOF.
+    const Want: uint64 := if Exact or (ActiveWireLimit is None) then
+      Left
+    elsif Target.WireCount = ActiveWireLimit.Unwrap() then
+      1
+    else
+      ActiveWireLimit.Unwrap() - Target.WireCount
+    end if;
+    const Data: array of uint8 := try Wire.ReadSome(Link, Ops, var Horizon, var State, Want);
+    if Data.Length() = 0 then
+      if Exact then
+        return Error(Model.HttpError.Truncated);
+      end if;
+
+      return Ok(true);
+    end if;
+
+    discard try Publish(Context, Hooks, Info, Data, Limit, WireLimit, var Target);
+    discard try Transport.Remaining(Horizon);
+    if Exact then
+      Left := Left - cast Data.Length() as uint64;
+    end if;
+  end while;
+
+  return Ok(true);
+end function;
+
+// Require CRLF after a payload on Link using Ops, Horizon and State.
+public function EndChunk of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  var State: Wire.Input
+): result of (boolean, Model.HttpError);
+begin
+  const Cr: array of uint8 := try Wire.ReadSome(Link, Ops, var Horizon, var State, 1);
+  const Lf: array of uint8 := try Wire.ReadSome(Link, Ops, var Horizon, var State, 1);
+  if (Cr.Length() = 0) or (Lf.Length() = 0) then
+    return Error(Model.HttpError.Truncated);
+  end if;
+
+  if (Cr[0] <> 13) or (Lf[0] <> 10) then
+    return Error(Model.HttpError.Protocol);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Validate trailing fields on Link within MaxHeader bytes using Ops, Horizon and State.
+public function Trailers of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  var State: Wire.Input;
+  MaxHeader: uint64
+): result of (boolean, Model.HttpError);
+begin
+  var Allowance: uint64 := MaxHeader;
+  while true do
+    const Line: array of uint8 := try Wire.ReadLine(
+      Link,
+      Ops,
+      var Horizon,
+      var State,
+      var Allowance
+    );
+    if Line.Length() = 0 then
+      return Ok(true);
+    end if;
+    const Field: Model.Header := try Headers.Decode(Line);
+    if Headers.Reserved(Field.Name) then
+      return Error(Model.HttpError.Protocol);
+    end if;
+  end while;
+
+  return Ok(true);
+end function;
+
+function Chunks of (T, A, B)(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  var State: Wire.Input;
+  Info: Model.ResponseHead;
+  Limits: Model.Options;
+  Context: B;
+  Hooks: Model.Callbacks of (A, B);
+  var Target: Output
+): result of (boolean, Model.HttpError);
+begin
+  while true do
+    var Allowance: uint64 := Limits.MaxHeaderBytes;
+    const Line: array of uint8 := try Wire.ReadLine(
+      Link,
+      Ops,
+      var Horizon,
+      var State,
+      var Allowance
+    );
+    const Count: uint64 := try ChunkSize(Line);
+    if Count = 0 then
+      return Trailers(Link, Ops, var Horizon, var State, Limits.MaxHeaderBytes);
+    end if;
+
+    discard try Copy(
+      Link, Ops, var Horizon, var State, Info, Limits.MaxBodyBytes, Limits.MaxWireBytes,
+      Some(Count), Context, Hooks, var Target
+    );
+    discard try EndChunk(Link, Ops, var Horizon, var State);
+  end while;
+
+  return Ok(true);
+end function;
+
+// Consume one final response, streaming or buffering bytes according to Hooks.
+public function Read of (T, A, B)(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  var State: Wire.Input;
+  Message: Head.Message;
+  Limits: Model.Options;
+  Context: B;
+  Hooks: Model.Callbacks of (A, B);
+  var Delivered: boolean
+): result of (Model.Response, Model.HttpError);
+begin
+  const UseGzip: boolean := Limits.Decompress and not (Message.Frame is Head.Framing.NoBody)
+    and IsGzipEncoding(Message.Info.Headers);
+  var Target: Output := Output(
+    UseGzip := UseGzip,
+    Decoder := Gzip.StartDecoder(Gzip.DecoderOptions(MaxOutputBytes := Limits.MaxBodyBytes))
+  );
+  case Message.Frame of
+    when Head.Framing.NoBody:
+      null;
+    when Head.Framing.Fixed(const Count: uint64):
+      const Done: result of (boolean, Model.HttpError) := Copy(
+        Link, Ops, var Horizon, var State, Message.Info, Limits.MaxBodyBytes, Limits.MaxWireBytes,
+        Some(Count), Context, Hooks, var Target
+      );
+      Delivered := Delivered or Target.Delivered;
+      discard try Done;
+    when Head.Framing.Chunked:
+      const Done: result of (boolean, Model.HttpError) := Chunks(
+        Link,
+        Ops,
+        var Horizon,
+        var State,
+        Message.Info,
+        Limits,
+        Context,
+        Hooks,
+        var Target
+      );
+      Delivered := Delivered or Target.Delivered;
+      discard try Done;
+    when Head.Framing.UntilClose:
+      const Done: result of (boolean, Model.HttpError) := Copy(
+        Link, Ops, var Horizon, var State, Message.Info, Limits.MaxBodyBytes, Limits.MaxWireBytes,
+        None, Context, Hooks, var Target
+      );
+      Delivered := Delivered or Target.Delivered;
+      discard try Done;
+  end case;
+
+  if Target.UseGzip and (Target.WireCount > 0) then
+    case Gzip.FinishDecoder(var Target.Decoder) of
+      when Ok(_):
+        null;
+      when Error(const Cause: Gzip.GzipError):
+        return Error(MapGzipError(Cause));
+    end case;
+  end if;
+
+  return Ok(Model.Response(Head := Message.Info, Body := Bytes.Finish(Target.Buffer)));
+end function;
+
+end unit;
+

@@ -1,0 +1,143 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.Literals;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ChecksNumericKeys();
+begin
+  Bootstrap.RunFixture('tests/native/numerics/numeric_keys.fpas');
+end procedure;
+
+@Test.Fact
+procedure IntegerOverflowAcrossAllWidths();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Fixture('compiler/integer_overflow.fpas');
+  Bootstrap.Compile(Work.Directory, Source, 0, '');
+  Harness.Compile(Work.Directory, Source, 'native.exe');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RejectsFractionalIntegerArguments();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program NonInteger; uses Std.Math.Integer as I; ' +
+      'begin discard I.CheckedAdd(1.0, 2.0); end; end program;'
+  );
+  const Reason: string := 'Type argument does not satisfy the constraint on T';
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Reason);
+  Harness.Reject(Work.Directory, 'fixture.fpas', [Reason]);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'program OldCast; begin discard int64(100); end; end program;',
+  'Use cast value as Type for an explicit conversion'
+)
+@Test.InlineData(
+  'program Fixture; type Percent = int64 range 0..100; type Level = distinct Percent; begin null; end; end program;',
+  'Distinct base must be a numeric type, string or boolean'
+)
+procedure RejectsInvalidConversions(Source: string; Diagnostic: string);
+begin
+  Bootstrap.RejectSource(Source, Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure RoundsLargeHexadecimalLiterals();
+begin
+  Bootstrap.RunSource(
+    'program LargeHex;'#10 +
+    'begin'#10 +
+    '  const Binary: float64 := $100000000000008000000000000000000;'#10 +
+    '  const Decimal: decimal := -$100000000000000000000000000000000;'#10 +
+    '  if (Binary <> 340282366920938463463374607431768211456.0)'#10 +
+    '    or (Decimal <> -340282366920938463463374607431768200000.0) then'#10 +
+    '    panic(''Incorrect hexadecimal rounding'');'#10 +
+    '  end if;'#10 +
+    'end;'#10#10'end program;'#10#10
+  );
+end procedure;
+
+@Test.Fact
+procedure WidensSubrangesInArithmetic();
+begin
+  Bootstrap.RunSource(
+    'program Fixture; type Alias = int64; const High: Alias := 3;'#10 +
+    'type Tiny = int64 range (High - 2)..High;'#10 +
+    'begin const Value: Tiny := 3;'#10 +
+    'if (Value + 5 <> 8) or ((-Value) <> -3) or ((not Value) <> -4)'#10 +
+    'or ((Value shl 2) <> 12) then panic(''Expected int64 arithmetic''); end if;'#10 +
+    'end; end program;'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('123', 'Expected a string literal for the error message')
+@Test.InlineData('''''', 'Error message cannot be empty')
+@Test.InlineData('#65', 'Error message must be a single quoted string literal')
+@Test.InlineData('''a'' ''b''', 'Error message must be a single quoted string literal')
+@Test.InlineData('''a''#10', 'Error message must be a single quoted string literal')
+procedure RejectsInvalidErrorMessages(Message: string; Diagnostic: string);
+begin
+  Bootstrap.RejectBoth(
+    'type Problem = error Failed = ' + Message + '; end error;',
+    'null;',
+    Diagnostic
+  );
+end procedure;
+
+@Test.Fact
+procedure PreservesNamesAndBinaryTextAcrossTableGrowth();
+begin
+  var Source: string := 'program Fixture; begin'#10
+    'const First: string := ''ä''#0''a'';'#10;
+  for Index: int64 := 0 to 255 do
+    Source := Source + $"const Item{Index}: string := 'ä'#0'{Index}';" + #10;
+  end for;
+
+  Bootstrap.RunBoth(
+    Source + 'if (First <> ''ä''#0''a'') or (First = ''ä''#0''b'') or (First = '''')'#10
+    '  or (Item0 <> ''ä''#0''0'') or (Item255 <> ''ä''#0''255'') then'#10
+    '  panic(''interned text''); end if; end; end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsAliasesAndLiterals();
+begin
+  Bootstrap.RunBoth(
+    'program Fixture;'#10
+    'type UserId = int64; type Key = UserId;'#10
+    'type Box of T = record Value: T; end record;'#10
+    'type Nodes = array of Node; type Node = record Children: Nodes; end record;'#10
+    'type Problem = error Failed = ''Can''''t read''; end error;'#10
+    'begin'#10
+    '  const Val: Box of Key := Box(Value := 1_000);'#10
+    '  const Root: Node := Node(Children := []);'#10
+    '  if (Val.Value <> $3_E8) or (1_0.0_0e+2 <> 1000.0) or (Root.Children.Length() <> 0) then'#10
+    '    panic(''Unexpected result'');'#10
+    '  end if;'#10
+    'end; end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsImplicitAndExplicitOrdinalCollision();
+begin
+  Bootstrap.RejectBoth(
+    'type Severity = enum First = 1; Next; Last = 2; end enum;',
+    'null;', 'Duplicate enum backing value'
+  );
+end procedure;
+
+end unit;
+

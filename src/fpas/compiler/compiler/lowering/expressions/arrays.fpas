@@ -1,0 +1,109 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Arrays;
+
+uses Compiler.Image.DebugBindings as Debug;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Intrinsics.ArrayFactories as Factories;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure CallArrayFactory(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Member: string
+);
+begin
+  const Generate: boolean := Member <> 'CreateFilled';
+  var ExpectedElement: int64 := ImageWire.VoidType;
+  if ImageTypes.TypePart(Val.Expected, 0) = ImageWire.KindArray then
+    ExpectedElement := ImageTypes.TypePart(Val.Expected, 1);
+  end if;
+  var Registers: array of int64 := [-1, -1];
+  var Element: int64 := ImageWire.VoidType;
+
+  for ArgId: int64 in Args.ArgumentNodes(Tree, CallId) do
+    const Unwrapped: Args.LabeledArg := Args.UnwrapLabel(Tree, ArgId);
+    const Param: int64 := Context.Expression(ArgId).ParameterSlot;
+
+    if Param = 0 then
+      Args.Typed(
+        CompileExpression,
+        Tree,
+        Unwrapped.ValueId,
+        ImageWire.Int64Type,
+        'Count must be an int64'
+      );
+    else
+      Val.Expected := ExpectedElement;
+      if Generate and (ExpectedElement <> ImageWire.VoidType) then
+        Val.Expected := ImageTypes.SignatureType(ExpectedElement, [ImageWire.Int64Type]);
+      end if;
+
+      CompileExpression(Tree, Unwrapped.ValueId);
+      if Generate then
+        Element := ImageTypes.CallableOf(Val.ResultType).ResultType;
+      else
+        Val.CoerceSubrange(ExpectedElement);
+        Element := Val.ResultType;
+      end if;
+    end if;
+
+    // Snapshot each evaluated argument before a later argument can change its source.
+    const Origin: int64 := ImageRoutines.CallableOrigin(Val.ResultRegister);
+    const Register: int64 := Compound.CopyRegister(Val.ResultRegister, Val.ResultType);
+    ImageRoutines.SetCallableOrigin(Register, Origin);
+    Registers[Param] := Register;
+  end for;
+
+  const Layout: int64 := ImageTypes.InternType(ImageWire.KindArray, Element, 0);
+  var Output: int64 := 0;
+  if Member = 'GenerateParallel' then
+    Factories.ValidateCount(Registers[0]);
+    Output := ImageRoutines.AddRegister(Layout);
+    discard ImageRoutines.Emit(ImageWire.OpGenerateParallel, Output, Registers[1], Registers[0], 0);
+  elsif Generate or (not Debug.Enabled and (Element in [
+    ImageWire.BooleanType, ImageWire.Int8Type, ImageWire.UInt8Type, ImageWire.Int16Type,
+    ImageWire.UInt16Type, ImageWire.Int32Type, ImageWire.UInt32Type, ImageWire.CharType,
+    ImageWire.Float16Type, ImageWire.Float32Type
+  ]))
+  then
+    Output := Factories.GenerateItems(Registers[0], Registers[1], Layout, Generate);
+  else
+    const Types: array of int64 := [ImageWire.Int64Type, Element];
+    const Slot: int64 := Factories.Wrapper(false, ImageTypes.SignatureType(Layout, Types));
+    const Base: int64 := Compound.MakeWindow(Registers, Types);
+    Output := ImageRoutines.AddRegister(Layout);
+    discard ImageRoutines.Emit(ImageWire.OpCall, Output, Slot, Base, 2);
+  end if;
+
+  Val.SetResult(Output, Layout);
+end procedure;
+
+// Compile a call or callable value for array factories, using
+// CompileExpression for call arguments. CallId is -1 when loading a callable value.
+public procedure ArrayFactory(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Member: string;
+  CallId: int64
+);
+begin
+
+  if CallId >= 0 then
+    CallArrayFactory(CompileExpression, Tree, CallId, Member);
+  else
+    const Slot: int64 := Factories.Wrapper(Member = 'Generate', Val.Expected);
+    Payload.EmitMakeClosure(Slot, Val.Expected, [], []);
+  end if;
+end procedure;
+
+end unit;
+

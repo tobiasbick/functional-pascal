@@ -1,0 +1,169 @@
+// [Documentation](../../../../../docs/pascal/std/text/json/lines.md)
+
+unit Std.Text.Json.Lines;
+
+uses Std.Bytes as Bytes;
+uses Std.Text.Json as Json;
+
+// Record numbers start at one. Positions count bytes from zero in the whole stream.
+public type LineError = error
+  // Invalid JSON, blank record or byte order mark.
+  Invalid(Number: int64; Position: int64; Reason: string);
+  // Record exceeds the configured byte count.
+  TooLong(Number: int64; Position: int64);
+  // Input after Finish.
+  Closed(Position: int64);
+end error;
+
+// State for one JSON Lines stream. Set Limit before the first call.
+public type Reader = record
+  // Maximum bytes per record, excluding LF and CRLF.
+  public Limit: int64 := 1048576;
+  // Next record number.
+  Number: int64 := 1;
+  // Absolute offset of the next byte.
+  Offset: int64 := 0;
+  // Start of the current record.
+  Start: int64 := 0;
+  // Unparsed record bytes.
+  Pending: Bytes.Buffer := Bytes.Empty();
+  // A CR can start a delimiter.
+  Cr: boolean := false;
+  // True after Finish.
+  Done: boolean := false;
+end record;
+
+function RecordValue(var S: Reader): result of (option of Json.JsonDocument, LineError);
+begin
+  const Data: array of uint8 := Bytes.Finish(S.Pending);
+  if (Data.Length() >= 3) and (Data[0] = 239) and (Data[1] = 187) and (Data[2] = 191) then
+    return Error(LineError.Invalid(S.Number, S.Start, 'Unexpected byte order mark'));
+  end if;
+
+  case Json.Parse(Data) of
+    when Error(Json.ParseError.Invalid(const At: int64, const Reason: string)):
+      return Error(LineError.Invalid(S.Number, S.Start + At, Reason));
+    when Ok(const Doc: Json.JsonDocument):
+      S.Pending := Bytes.Empty();
+      S.Number := S.Number + 1;
+      S.Start := S.Offset;
+      return Ok(Some(Doc));
+  end case;
+end function;
+
+function FlushCr(var S: Reader): result of (boolean, LineError);
+begin
+  if S.Pending.Count >= S.Limit then
+    return Error(LineError.TooLong(S.Number, S.Start + S.Pending.Count));
+  end if;
+
+  Bytes.Append(var S.Pending, 13);
+  return Ok(true);
+end function;
+
+// Read at most one document from Input at Cursor. Advance Cursor and S. None requests more input.
+public function Feed(
+  var S: Reader;
+  Input: array of uint8;
+  var Cursor: int64
+): result of (option of Json.JsonDocument, LineError);
+requires (Cursor >= 0) and (Cursor <= Input.Length()) and (S.Limit >= 0) and (S.Limit <=
+  Bytes.MaxLength);
+ensures Cursor <= Input.Length();
+begin
+  if S.Done then
+    return Error(LineError.Closed(S.Offset));
+  end if;
+
+  if Cursor = Input.Length() then
+    return Ok(None);
+  end if;
+
+  // A CR at the end of the last chunk counts as data unless this chunk starts with LF.
+  if S.Cr and (Input[Cursor] <> 10) then
+    case FlushCr(var S) of
+      when Error(const Problem: LineError):
+        Cursor := Cursor + 1;
+        return Error(Problem);
+      when Ok(_):
+        null;
+    end case;
+  end if;
+
+  const First: int64 := Cursor;
+  const Room: int64 := S.Limit - S.Pending.Count;
+  var Past: int64 := First;
+  while (Past < Input.Length()) and (Input[Past] <> 10) and (Past - First < Room) do
+    Past := Past + 1;
+  end while;
+
+  // At the byte limit only a delimiter or a pending CR can follow.
+  if (Past < Input.Length()) and (Input[Past] = 13) then
+    Past := Past + 1;
+  end if;
+
+  if (Past < Input.Length()) and (Input[Past] <> 10) then
+    Cursor := Past + 1;
+    return Error(LineError.TooLong(S.Number, S.Start + S.Limit));
+  end if;
+
+  const Complete: boolean := Past < Input.Length();
+  Cursor := if Complete then
+    Past + 1
+  else
+    Past
+  end if;
+  S.Offset := S.Offset + (Cursor - First);
+  const TrailingCr: boolean := (Past > First) and (Input[Past - 1] = 13);
+  S.Cr := TrailingCr and not Complete;
+  if TrailingCr then
+    Past := Past - 1;
+  end if;
+
+  if Past > First then
+    const Part: array of uint8 := if (First = 0) and (Past = Input.Length()) then
+      Input
+    else
+      Input[First..Past - 1]
+    end if;
+    Bytes.AppendBytes(var S.Pending, Part);
+  end if;
+
+  if Complete then
+    return RecordValue(var S);
+  end if;
+
+  return Ok(None);
+end function;
+
+// Close S. Return the final document if the last record has no LF.
+public function Finish(var S: Reader): result of (option of Json.JsonDocument, LineError);
+requires (S.Limit >= 0) and (S.Limit <= Bytes.MaxLength);
+ensures S.Done;
+begin
+  if S.Done then
+    return Error(LineError.Closed(S.Offset));
+  end if;
+
+  S.Done := true;
+  if S.Cr then
+    discard try FlushCr(var S);
+  end if;
+
+  if S.Pending.Count = 0 then
+    return Ok(None);
+  end if;
+
+  return RecordValue(var S);
+end function;
+
+// Return Doc as compact UTF-8 JSON with one trailing LF.
+public function Write(Doc: Json.JsonDocument): array of uint8;
+requires Doc.NodeCount() > 0;
+ensures (Data: array of uint8): (Data.Length() > 0) and (Data[Data.Length() - 1] = 10);
+begin
+  return (Json.Serialize(Doc) + #10).ToUtf8Bytes();
+end function;
+
+end unit;
+

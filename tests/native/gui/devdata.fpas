@@ -1,0 +1,358 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/developer.md)
+
+unit Gui.DevData;
+
+uses Std.Ui.Gui.Developer as D;
+
+// Fixed commits for renderer interaction checks.
+public const Commits: array of D.Commit := [
+  D.Commit(
+    Hash := 'a91f3c2e',
+    Message := 'Merge branch ''feature/trace-viewer''',
+    Author := 'Maya Okafor',
+    Date := '2 hours ago',
+    Refs := 'main, origin/main',
+    Parent := 1,
+    Merge := 4
+  ),
+  D.Commit(
+    Hash := '7be04d19',
+    Message := 'Docs: the trace viewer and the waterfall',
+    Author := 'Maya Okafor',
+    Date := '3 hours ago',
+    Refs := '',
+    Parent := 2,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := 'c3d8a7f0',
+    Message := 'Fix the ruler''s last tick on narrow panels',
+    Author := 'Jonas Berg',
+    Date := '5 hours ago',
+    Refs := '',
+    Parent := 3,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := '1f22b9e4',
+    Message := 'Release 1.2',
+    Author := 'Jonas Berg',
+    Date := 'yesterday',
+    Refs := 'tag: v1.2.0',
+    Parent := 6,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := 'e8a0c55b',
+    Message := 'Trace viewer: measure a range with Shift+drag',
+    Author := 'Priya Nair',
+    Date := 'yesterday',
+    Refs := 'feature/trace-viewer',
+    Parent := 5,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := '4d9e1a77',
+    Message := 'Trace viewer: lanes, spans and markers',
+    Author := 'Priya Nair',
+    Date := '2 days ago',
+    Refs := '',
+    Parent := 6,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := '90b7f3c1',
+    Message := 'Merge pull request #21 from fix/atlas',
+    Author := 'Maya Okafor',
+    Date := '3 days ago',
+    Refs := '',
+    Parent := 7,
+    Merge := 8
+  ),
+  D.Commit(
+    Hash := '52ce8d0a',
+    Message := 'Faster soft shadows in software',
+    Author := 'Lena Fischer',
+    Date := '3 days ago',
+    Refs := '',
+    Parent := 9,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := 'b6f1e2d3',
+    Message := 'Glyph atlas: compact after a zoom',
+    Author := 'Aiko Tanaka',
+    Date := '4 days ago',
+    Refs := 'fix/atlas',
+    Parent := 9,
+    Merge := -1
+  ),
+  D.Commit(
+    Hash := '0aa4c9e8',
+    Message := 'Right to left layout',
+    Author := 'Omid Saadat',
+    Date := '5 days ago',
+    Refs := '',
+    Parent := -1,
+    Merge := -1
+  )
+];
+
+// Fixed problems for renderer interaction checks.
+public const Problems: array of D.Diagnostic := [
+  D.Diagnostic(
+    Severity := 0,
+    Message := 'use of undeclared identifier ''frame_time''',
+    Path := 'src/render/timing.c',
+    Line := 42,
+    Column := 17,
+    Source := 'clang',
+    Code := 'undeclared-var'
+  ),
+  D.Diagnostic(
+    Severity := 1,
+    Message := 'unused variable ''scale''',
+    Path := 'src/render/timing.c',
+    Line := 88,
+    Column := 11,
+    Source := 'clang',
+    Code := '-Wunused-variable'
+  ),
+  D.Diagnostic(
+    Severity := 0,
+    Message := 'incompatible pointer types passing ''float *'' to ''double *''',
+    Path := 'src/core/layout.c',
+    Line := 210,
+    Column := 33,
+    Source := 'clang',
+    Code := '-Wincompatible-pointer-types'
+  ),
+  D.Diagnostic(
+    Severity := 1,
+    Message := 'implicit conversion loses floating-point precision',
+    Path := 'src/core/layout.c',
+    Line := 318,
+    Column := 22,
+    Source := 'clang',
+    Code := '-Wfloat-conversion'
+  ),
+  D.Diagnostic(
+    Severity := 2,
+    Message := 'function ''measure'' could be declared static',
+    Path := 'src/core/layout.c',
+    Line := 402,
+    Column := 6,
+    Source := 'clang-tidy',
+    Code := 'misc-use-internal-linkage'
+  ),
+  D.Diagnostic(
+    Severity := 3,
+    Message := 'loop variable copied on each iteration; consider a pointer',
+    Path := 'src/app/main.c',
+    Line := 51,
+    Column := 9,
+    Source := 'clang-tidy',
+    Code := 'performance-for-range-copy'
+  ),
+  D.Diagnostic(
+    Severity := 1,
+    Message := 'comparison of integers of different signs',
+    Path := 'src/app/main.c',
+    Line := 77,
+    Column := 18,
+    Source := 'gcc',
+    Code := '-Wsign-compare'
+  )
+];
+
+// Fixed cases for renderer interaction checks.
+public const Cases: array of D.TestCase := [
+  D.TestCase(Name := 'layout', Depth := 0),
+  D.TestCase(Name := 'row distributes extra space', Depth := 1, Status := 2, Duration := 0.004),
+  D.TestCase(Name := 'wraps to the next line', Depth := 1, Status := 2, Duration := 0.006),
+  D.TestCase(
+    Name := 'mirrors under right to left',
+    Depth := 1,
+    Status := 3,
+    Duration := 0.012,
+    Message := 'expected x = 412, got 388 (padding not mirrored)'
+  ),
+  D.TestCase(Name := 'text', Depth := 0),
+  D.TestCase(Name := 'shapes Persian', Depth := 1, Status := 2, Duration := 0.210),
+  D.TestCase(Name := 'ellipsis keeps whole characters', Depth := 1, Status := 2, Duration := 0.003),
+  D.TestCase(Name := 'bidi brackets', Depth := 1, Status := 4, Duration := -1.0),
+  D.TestCase(Name := 'renderer', Depth := 0),
+  D.TestCase(Name := 'software', Depth := 1),
+  D.TestCase(Name := 'rounded corners', Depth := 2, Status := 2, Duration := 0.031),
+  D.TestCase(Name := 'soft shadows', Depth := 2, Status := 1, Duration := -1.0),
+  D.TestCase(Name := 'OpenGL', Depth := 1),
+  D.TestCase(Name := 'atlas growth', Depth := 2, Status := 0, Duration := -1.0),
+  D.TestCase(Name := 'slow gradient path', Depth := 2, Status := 2, Duration := 1.42)
+];
+
+// Fixed lines for renderer interaction checks.
+public const Lines: array of string := [
+  '#include "cui_internal.h"',
+  '',
+  '/* the width a component asks for */',
+  'static float measure(cui_node *n) {',
+  '    float w = n->pad[1] + n->pad[3];',
+  '    for (int c = n->first; c >= 0; c = next(c))',
+  '        w += width_of(c) + n->gap;',
+  '    return w - n->gap;',
+  '}',
+  '',
+  'void cui__layout(cui_ctx *ui) {',
+  '    for (int i = 0; i < ui->node_count; i++)',
+  '        measure(&ui->nodes[i]);',
+  '    place(ui, 0);  /* the root */',
+  '}'
+];
+
+// Fixed owners for renderer interaction checks.
+public const Owners: array of int32 := [
+  0,
+  0,
+  1,
+  1,
+  2,
+  2,
+  2,
+  1,
+  1,
+  0,
+  3,
+  3,
+  4,
+  3,
+  3
+];
+
+// Fixed revisions for renderer interaction checks.
+public const Revisions: array of D.Revision := [
+  D.Revision(
+    Hash := 'a1b2c3d4e5',
+    Author := 'Maya Okafor',
+    Summary := 'First layout pass',
+    Time := 1730000000
+  ),
+  D.Revision(
+    Hash := 'b2c3d4e5f6',
+    Author := 'Jonas Berg',
+    Summary := 'Measure: count padding once',
+    Time := 1760000000
+  ),
+  D.Revision(
+    Hash := 'c3d4e5f6a7',
+    Author := 'Priya Nair',
+    Summary := 'Gaps between children',
+    Time := 1790000000
+  ),
+  D.Revision(
+    Hash := 'd4e5f6a7b8',
+    Author := 'Omid Saadat',
+    Summary := 'Layout entry point',
+    Time := 1793000000
+  ),
+  D.Revision(
+    Hash := 'e5f6a7b8c9',
+    Author := 'Aiko Tanaka',
+    Summary := 'Measure every node',
+    Time := 1794100000
+  )
+];
+
+// Fixed files for renderer interaction checks.
+public const Files: array of D.FileStats := [
+  D.FileStats(
+    Path := 'src/core/layout.c',
+    Lines := 1840,
+    LinesHit := 1702,
+    Branches := 620,
+    BranchesHit := 541,
+    Routines := 88,
+    RoutinesHit := 86
+  ),
+  D.FileStats(
+    Path := 'src/core/state.c',
+    Lines := 420,
+    LinesHit := 401,
+    Branches := 96,
+    BranchesHit := 90,
+    Routines := 31,
+    RoutinesHit := 31
+  ),
+  D.FileStats(
+    Path := 'src/core/draw.c',
+    Lines := 960,
+    LinesHit := 610,
+    Branches := 300,
+    BranchesHit := 160,
+    Routines := 54,
+    RoutinesHit := 40
+  ),
+  D.FileStats(
+    Path := 'src/text/shape.c',
+    Lines := 2210,
+    LinesHit := 1490,
+    Branches := 802,
+    BranchesHit := 411,
+    Routines := 120,
+    RoutinesHit := 88
+  ),
+  D.FileStats(
+    Path := 'src/text/atlas.c',
+    Lines := 640,
+    LinesHit := 598,
+    Branches := 140,
+    BranchesHit := 131,
+    Routines := 30,
+    RoutinesHit := 30
+  ),
+  D.FileStats(
+    Path := 'src/render/gl.c',
+    Lines := 1300,
+    LinesHit := 410,
+    Branches := 260,
+    BranchesHit := 60,
+    Routines := 70,
+    RoutinesHit := 22
+  ),
+  D.FileStats(
+    Path := 'src/render/software.c',
+    Lines := 2400,
+    LinesHit := 2210,
+    Branches := 900,
+    BranchesHit := 799,
+    Routines := 140,
+    RoutinesHit := 136
+  ),
+  D.FileStats(
+    Path := 'src/main.c',
+    Lines := 120,
+    LinesHit := 120,
+    Branches := 10,
+    BranchesHit := 10,
+    Routines := 4,
+    RoutinesHit := 4
+  )
+];
+
+// A fixed request with two editable values.
+public const Http: D.Http := D.Http(
+  Method := 1,
+  Url := 'https://api.example.com/v1/orders?status=open&limit=20',
+  Params := [D.Pair(Key := 'status', Value := 'open'), D.Pair(Key := 'limit', Value := '20')],
+  Status := 201,
+  Seconds := 0.142,
+  Bytes := 18400.0
+);
+
+// Editable header rows.
+public const Headers: array of D.Pair := [
+  D.Pair(Key := 'Accept', Value := 'application/json'),
+  D.Pair(Key := 'Content-Type', Value := 'text/plain')
+];
+
+end unit;
+

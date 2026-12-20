@@ -1,0 +1,135 @@
+// [Documentation](../../../docs/pascal/std/execution/tasks.md#verification)
+
+program IndependentTaskScaling;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs.File as File;
+uses Std.Time as Time;
+
+library Fixture
+  linux 'libfpas-native-fixture.so';
+  windows 'fpas-native-fixture.dll';
+end library;
+
+function WaitForReply(Reply: string): float64 external Fixture name 'fixture_wait_for_reply';
+
+function ThreadId(): uint64 external Fixture name 'fixture_thread_id';
+
+function HasCpuWorkers(): int64 external Fixture name 'fixture_has_two_cpu_workers';
+
+type Fault = error
+  MissingReply;
+end error;
+
+function Identify(): result of (uint64, Fault);
+begin
+  return Ok(ThreadId());
+end function;
+
+function Joined(Handle: Tasks.Handle of (uint64, Fault)): uint64;
+begin
+  case Tasks.Join(Handle) of
+    when Some(const Value: result of (uint64, Fault)):
+      return Value.Unwrap();
+    when None:
+      panic('Expected a task outcome');
+  end case;
+end function;
+
+function Nested(Scope: Tasks.Scope): result of (array of uint64, Fault);
+begin
+  const Parent: uint64 := ThreadId();
+  const Child: Tasks.Handle of (uint64, Fault) := Tasks.Start(Scope, Identify);
+  return Ok([Parent, Joined(Child)]);
+end function;
+
+function Compute(): result of (uint64, Fault);
+begin
+  const Carrier: uint64 := ThreadId();
+  const Pair: array of uint64 := Tasks.Run(Nested, 2).Unwrap();
+  const Batch: array of uint64 := Tasks.RunBatch([Identify, Identify], 2).Unwrap();
+  if (HasCpuWorkers() <> 0) and ((Pair[
+    0
+  ] = Carrier) or (Pair[0] = Pair[1]) or (Batch[0] = Batch[1]))
+  then
+    panic('Nested task work must use CPU workers when the CPU budget allows it');
+  end if;
+
+  parallel
+    const Sum: int64 := Left + Right;
+    const Left: int64 := 16;
+    const Right: int64 := 26;
+  end parallel;
+  const Values: array of string := array.GenerateParallel(
+    Sum, function(Index: int64): string begin
+      return 'row ' + string.FromCodePoint(65 + Index mod 26);
+    end function
+  );
+  if (Values.Length() <> 42) or (Values[0] <> 'row A') or (Values[41] <> 'row P') then
+    panic('Nested graph and array generation returned incorrect results');
+  end if;
+
+  return Ok(Carrier);
+end function;
+
+function BlockInC(Started: Mailboxes.Mailbox of boolean): result of (uint64, Fault);
+begin
+  discard Mailboxes.Send(Started, true);
+  if WaitForReply('reply-42') <> 42.5 then
+    return Error(Fault.MissingReply);
+  end if;
+
+  return Ok(ThreadId());
+end function;
+
+function ReplyDuringBlock(Started: Mailboxes.Mailbox of boolean): result of (uint64, Fault);
+begin
+  if Mailboxes.Receive(Started, 5000) <> Mailboxes.Delivery.Received(true) then
+    return Error(Fault.MissingReply);
+  end if;
+
+  for Attempt: int64 := 1 to 100 do
+    if File.ReadText('entered').IsOk() then
+      const Carrier: uint64 := Compute().Unwrap();
+      discard File.WriteText('reply-42', 'ready').Unwrap();
+      return Ok(Carrier);
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(10)).Unwrap();
+  end for;
+
+  return Error(Fault.MissingReply);
+end function;
+
+function Run(Scope: Tasks.Scope): result of (boolean, Fault);
+begin
+  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Reply: Tasks.Handle of (uint64, Fault) := Tasks.Start(
+    Scope, function(): result of (uint64, Fault) begin
+      return ReplyDuringBlock(Started);
+    end function
+  );
+  const Blocked: Tasks.Handle of (uint64, Fault) := Tasks.Start(
+    Scope, function(): result of (uint64, Fault) begin
+      return BlockInC(Started);
+    end function
+  );
+  return Ok(Joined(Reply) <> Joined(Blocked));
+end function;
+
+begin
+  if Threads.Run(
+    function(Scope: Threads.Scope): result of (boolean, Fault) begin
+      return Run(Threads.TaskScope(Scope));
+    end function, 2
+  ) <> Ok(true)
+  then
+    panic('A blocking C call must leave other independent children runnable');
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,292 @@
+// [Documentation](../../../../../docs/pascal/program-structure/cli.md#structured-output)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.OutputMode;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure ExpectReport(Run: Harness.Execution; Fields: array of string);
+begin
+  discard Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  Harness.ExpectText(Run.Output, ['"version":1'] + Fields);
+end procedure;
+
+@Test.Fact
+procedure GlobalOptionAndEnvironmentSelectTheSameReport();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Settings: dict of string to string := ['FPAS_OUTPUT': 'json'];
+  const Explicit: Harness.Execution := Harness.Compiler(Work.Directory, ['--json', 'env'], 0);
+  const Default: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['env'], Settings, [], 0
+  );
+  ExpectReport(Explicit, ['"compiler":', '"diagnostics":[]']);
+  Assert.Equal(Explicit.Output, Default.Output);
+
+  const Text: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['env', '--json=false'], Settings, [], 0
+  );
+  Assert.ContainsText('Compiler ', Text.Output);
+  Assert.DoesNotContainText('"compiler":', Text.Output);
+
+  const Help: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['env', '--help'], Settings, [], 0
+  );
+  Assert.ContainsText('Usage: fpas env', Help.Output);
+end procedure;
+
+@Test.Fact
+procedure InvalidInvocationsShareTheUsageDiagnostic();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Commands: array of array of string := [
+    ['env'], ['check'], ['build'], ['run'], ['fmt'], ['lint'], ['test'], ['doc'],
+    ['cache', 'show'], ['cache', 'clear'], ['query', 'find'], ['refactor', 'rename'],
+    ['debug'], ['profile'], ['init', 'project'], ['runtime', 'build']
+  ];
+  for Command: array of string in Commands do
+    const Invalid: Harness.Execution := Harness.Compiler(
+      Work.Directory, ['--json'] + Command + ['--no-such-option'], 2
+    );
+    ExpectReport(
+      Invalid, [
+        '"positionEncoding":"utf-8"',
+        '"diagnostics":[{"severity":"error","code":"FP0001"',
+        '"phase":"usage"',
+        'Unknown option',
+        '"usageCode":"CLI003"',
+        '"suggestions":[',
+        '"examples":['
+      ]
+    );
+    Assert.Equal('', Invalid.Diagnostic);
+  end for;
+
+  const DefaultFailure: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['build', '--no-such-option'], ['FPAS_OUTPUT': 'json'], [], 2
+  );
+  ExpectReport(DefaultFailure, ['"code":"FP0001"']);
+  Assert.Equal('', DefaultFailure.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure ProgressAndResultModesAreIndependent();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'main.fpas', 'program Main; begin null; end; end program;');
+  const Text: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['check', '--progress=jsonl', 'main.fpas'], 0
+  );
+  Assert.Equal('', Text.Output);
+  Assert.ContainsText('"event":', Text.Diagnostic);
+
+  const Reported: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['check', '--json', '--progress=jsonl', 'main.fpas'], 0
+  );
+  ExpectReport(Reported, ['"diagnostics":[]']);
+  Assert.ContainsText('"event":', Reported.Diagnostic);
+  Assert.DoesNotContainText('"event":', Reported.Output);
+end procedure;
+
+@Test.Fact
+procedure RunReservesStdoutForTheExitReportInJsonMode();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program Main; uses Std.Console as Console; uses Std.Process as Process;'#10 +
+    'begin Console.Write(''program out ''); Console.WriteError(''program err'');'#10 +
+    'Process.SetExitCode(37); end; end program;'
+  );
+  const Run: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['run', '--json', '--progress', 'off', 'main.fpas'], 37
+  );
+  ExpectReport(Run, ['"exitCode":37', '"diagnostics":[]']);
+  ExpectReport(Run, ['"stdout":"program out "', '"stderr":"program err"']);
+  Assert.Equal('', Run.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure InitAndInPlaceFormatWriteJsonResults();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const NewProject: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['init', '--json', 'project', 'Hello'], 0
+  );
+  ExpectReport(
+    NewProject, [
+      '"project":' + Harness.JsonPath(Work.Directory, 'Hello/Hello.fpasproj'),
+      '"entry":' + Harness.JsonPath(Work.Directory, 'Hello/main.fpas')
+    ]
+  );
+  const Conflict: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['init', 'project', '--json', 'Hello'], 1
+  );
+  ExpectReport(Conflict, ['"code":"FP0002"', 'already exists']);
+  Assert.Equal('', Conflict.Diagnostic);
+
+  Harness.Write(Work.Directory, 'dirty.fpas', 'program Dirty;begin null;end;end program;');
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin @ end; end program;');
+  const Formatted: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['fmt', '--json', 'bad.fpas', 'dirty.fpas'], 1
+  );
+  ExpectReport(
+    Formatted, [
+      '"success":false', '"mode":"write"', Harness.JsonPath(Work.Directory, 'dirty.fpas'),
+      '"written":true', '"diagnostics":[{', Harness.JsonPath(Work.Directory, 'bad.fpas')
+    ]
+  );
+  Assert.Equal('', Formatted.Diagnostic);
+  discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'dirty.fpas'], 0);
+end procedure;
+
+@Test.Fact
+procedure RuntimeBuildReportsTheArchive();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Reported: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['runtime', 'build', '--json'], 0
+  );
+  ExpectReport(Reported, ['"status":', '"runtimeArchive":', '"diagnostics":[]']);
+  Assert.Equal('', Reported.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure ReportsParentErrorsAndDiscoveryAsJson();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Parent: string in ['cache', 'query', 'runtime', 'new', 'refactor', 'init'] do
+    ExpectReport(Harness.Compiler(Work.Directory, ['--json', Parent], 2), ['FP0001']);
+  end for;
+
+  ExpectReport(
+    Harness.Compiler(Work.Directory, ['--help', '--json'], 0),
+    ['"globalOptions":[', '"choices":[', '"commands":[']
+  );
+  ExpectReport(
+    Harness.Compiler(Work.Directory, ['schema', '--json'], 0),
+    ['"globalOptions":[', '"commands":[', '"choices":[']
+  );
+  const Version: Harness.Execution := Harness.Compiler(Work.Directory, ['--version', '--json'], 0);
+  ExpectReport(Version, ['"compiler":"fpas native ']);
+  Assert.DoesNotContainText('(development)', Version.Output);
+  const Bad: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--json', '--json=false', '--bad'],
+    2
+  );
+  Assert.Equal('', Bad.Output);
+  ExpectReport(
+    Harness.Compiler(Work.Directory, ['init', 'project', '--dry-run', 'Sample', '--json'], 0),
+    ['"status":"preview"']
+  );
+  discard Harness.Compiler(Work.Directory, ['init', 'project', 'Sample'], 0);
+end procedure;
+
+@Test.Fact
+procedure RunStopsAtTheDeadlineAndReportsTimeout();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'loop.fpas',
+    'program Looping; begin while true do null; end while; end; end program;'
+  );
+  const Limited: Harness.Execution := Harness.CompilerWithTimeout(
+    Work.Directory,
+    ['run', '--json', '--stdin=null', '--timeout-ms', '80', 'loop.fpas'],
+    124,
+    30000
+  );
+  ExpectReport(Limited, ['"exitCode":124', '"timedOut":true']);
+end procedure;
+
+@Test.Fact
+procedure UsageReportsStructuredCorrectionsForNestedCommands();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Nested: Harness.Execution := Harness.Compiler(Work.Directory, ['query', 'fnd'], 2);
+  ExpectReport(
+    Nested,
+    [
+      '"status":"usage_error"',
+      '"usageCode":"CLI001"',
+      '"commandPath":"fpas query"',
+      '"help":"fpas query --help"',
+      '"suggestions":["find"'
+    ]
+  );
+  Assert.Equal('', Nested.Diagnostic);
+  const Flag: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--json', 'test', 'suite.workspace', '--filtr=Math'],
+    2
+  );
+  ExpectReport(
+    Flag,
+    ['"usageCode":"CLI003"', '"commands":["fpas --json test suite.workspace --filter=Math"]']
+  );
+  Assert.Equal('', Flag.Diagnostic);
+  Assert.DoesNotContainText(#27, Flag.Output);
+end procedure;
+
+@Test.Fact
+procedure CheckReadsFromStdinWithLogicalFileContext();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Valid: string := 'program PipeOk; uses Std.Console as Console; begin Console.WriteLn(''ok''); end; end program;';
+  const Checked: Harness.Execution := Harness.CompilerStdin(
+    Work.Directory,
+    ['check', '--stdin', '--json'],
+    Valid.ToUtf8Bytes(),
+    0
+  );
+  ExpectReport(Checked, ['"status":"ok"', '"diagnostics":[]']);
+
+  const Broken: string := 'program PipeBad; begin const Value: int64 := ''nope''; end; end program;';
+  const Failed: Harness.Execution := Harness.CompilerStdin(
+    Work.Directory,
+    ['check', '--stdin', '--json'],
+    Broken.ToUtf8Bytes(),
+    1
+  );
+  ExpectReport(Failed, ['"status":"failed"', '"diagnostics":[', '<stdin>']);
+
+  Harness.Write(
+    Work.Directory,
+    'helper.fpas',
+    'unit Helper; public function Value(): int64; begin return 42; end function; end unit;'
+  );
+  const UsesHelper: string := 'program UsesHelper; uses Helper as Helper; begin discard Helper.Value(); end; end program;';
+  const VirtualCheck: Harness.Execution := Harness.CompilerStdin(
+    Work.Directory,
+    ['check', '--stdin', '--file', 'virtual.fpas', '--json'],
+    UsesHelper.ToUtf8Bytes(),
+    0
+  );
+  ExpectReport(VirtualCheck, ['"status":"ok"', '"diagnostics":[]']);
+
+  Harness.Write(
+    Work.Directory,
+    'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas"}'
+  );
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    'program Main; begin const X: int64 := ''bad''; end; end program;'
+  );
+  const ProjectOverlay: Harness.Execution := Harness.CompilerStdin(
+    Work.Directory,
+    ['check', 'app.fpasproj', '--stdin', '--file', 'main.fpas', '--json'],
+    Valid.ToUtf8Bytes(),
+    0
+  );
+  ExpectReport(ProjectOverlay, ['"status":"ok"', '"diagnostics":[]']);
+end procedure;
+
+end unit;
+

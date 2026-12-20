@@ -1,0 +1,218 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/ai.md)
+
+unit Std.Ui.Gui.Ai;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Charts as Charts;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+
+// State of a task on the agent timeline.
+@C.Enum
+public type Status = enum
+  // Waiting to start.
+  Pending;
+  // In progress.
+  Running;
+  // Completed successfully.
+  Done;
+  // Ended with an error.
+  Failed;
+  // Omitted by the agent.
+  Skipped;
+end enum;
+
+// A tool call and its optional expandable details.
+public type Tool = record
+  // Tool name.
+  public Name: string;
+  // Progress state.
+  public State: Status := Status.Pending;
+  // Optional icon glyph.
+  public Icon: string := '';
+  // Optional supporting text.
+  public Detail: string := '';
+  // Request text or JSON.
+  public Input: string := '';
+  // Response text or JSON.
+  public Output: string := '';
+  // Elapsed time in seconds.
+  public Seconds: float32 := 0.0;
+end record;
+
+// One agent plan entry.
+public type Step = record
+  // Step caption.
+  public Title: string;
+  // Optional supporting text.
+  public Detail: string := '';
+  // Progress state.
+  public State: Status := Status.Pending;
+end record;
+
+// Source card and citation preview.
+public type Source = record
+  // Address shown in the tooltip.
+  public Url: string;
+  // Heading or empty for the domain.
+  public Title: string := '';
+  // Excerpt on hover.
+  public Snippet: string := '';
+end record;
+
+// Starter prompt.
+public type Suggestion = record
+  // Prompt title.
+  public Title: string;
+  // Optional icon glyph.
+  public Icon: string := '';
+  // Optional supporting text.
+  public Detail: string := '';
+end record;
+
+// Composer model choice.
+public type Model = record
+  // Model name.
+  public Name: string;
+  // Optional supporting text.
+  public Detail: string := '';
+  // Optional short label.
+  public Badge: string := '';
+  // Optional icon glyph.
+  public Icon: string := '';
+end record;
+
+// Actions available below the answer.
+public type Actions = record
+  // Clipboard text or empty to omit Copy.
+  public CopyText: string := '';
+  // Current vote from minus one to one.
+  public Vote: int32 := 0;
+  // Hide Regenerate.
+  public NoRegenerate: boolean := false;
+  // Hide Share.
+  public NoShare: boolean := false;
+end record;
+
+// Chat input and optional recorder.
+public type Composer = record
+  // Committed text.
+  public Draft: string;
+  // UTF-8 byte limit including NUL or zero to grow.
+  public Capacity: int64 := 0;
+  // Empty field hint.
+  public Placeholder: string := '';
+  // Offer Stop instead of Send.
+  public Busy: boolean := false;
+  // File names in chip order.
+  public Attachments: array of string := [];
+  // Available models.
+  public Models: array of Model := [];
+  // Zero-based model index.
+  public Selected: int64 := 0;
+  // Line limit or zero for eight.
+  public MaxLines: int32 := 0;
+  // Horizontal extent.
+  public Width: L.Extent := L.Extent.Fit;
+  // Feedback on Attach.
+  public AttachNotice: Nav.Notice := Nav.Notice();
+  // Offer voice input.
+  public Mic: boolean := false;
+  // Display recording controls.
+  public Recording: boolean := false;
+  // Amplitudes from zero to one with the newest last.
+  public Levels: array of float32 := [];
+  // Elapsed time in seconds.
+  public Seconds: float32 := 0.0;
+end record;
+
+// Composer values and actions for this frame.
+public type Edit = record
+  // Edited text before the application clears it.
+  public Draft: string;
+  // Current model index.
+  public Selected: int64;
+  // Removed attachment index or minus one.
+  public Removed: int64;
+  // Submit text.
+  public Send: boolean;
+  // Stop generation.
+  public Stop: boolean;
+  // Request a file.
+  public Attach: boolean;
+  // A new model was selected.
+  public ModelChanged: boolean;
+  // Start recording.
+  public RecordAudio: boolean;
+  // Discard recording.
+  public Cancel: boolean;
+  // Submit recording.
+  public Voice: boolean;
+end record;
+
+// Response buttons activated this frame.
+public type Response = record
+  // Updated vote.
+  public Vote: int32;
+  // Copy clicked.
+  public Copied: boolean;
+  // Regenerate clicked.
+  public Regenerate: boolean;
+  // Positive vote clicked.
+  public Up: boolean;
+  // Negative vote clicked.
+  public Down: boolean;
+  // Share clicked.
+  public Share: boolean;
+end record;
+
+// UI proposals. The application owns the conversation.
+public type Event = enum
+  // Index identifies a clicked item in the input array or a citation number.
+  Select(Index: int64);
+  // Value contains new response actions.
+  React(Value: Response);
+  // Value contains the latest draft and composer actions.
+  Compose(Value: Edit);
+  // Seconds gives the frame duration for a running status.
+  Tick(Seconds: float32);
+end enum;
+
+// Conversation and agent controls.
+public type Item = enum
+  // Fold children after Thinking ends. Show Seconds or a custom Title.
+  Reasoning(Thinking: boolean; Seconds: float32; Title: string);
+  // Show Call with expandable input and output.
+  ToolCall(Call: Tool);
+  // Show Steps under Title.
+  AgentPlan(Title: string; Steps: array of Step);
+  // Show Title with State, Seconds and an optional Icon.
+  AgentStatus(Title: string; State: Status; Seconds: float32; Icon: string);
+  // Preview Document under Number.
+  Citation(Number: int32; Document: Source);
+  // Show the Documents in order.
+  SourceList(Documents: array of Source);
+  // Show Used out of Limit with Parts and optional Units.
+  ContextMeter(Used: float32; Limit: float32; Parts: array of Charts.Mark; Units: string);
+  // Show the buttons in Options.
+  ResponseActions(Options: Actions);
+  // Lay out Prompts in Columns columns or two if zero.
+  PromptSuggestions(Prompts: array of Suggestion; Columns: int32);
+  // Edit the text and selections in Options.
+  ChatComposer(Options: Composer);
+end enum;
+
+// Conversation element with messages M and children V.
+public type Scene of (M, V) = record
+  // Local identity.
+  public Id: string;
+  // Element and options.
+  public Content: Item;
+  // Map proposals to messages.
+  public Changed: option of function(Value: Event): M := None;
+  // Body of a reasoning disclosure.
+  public Children: array of V := [];
+end record;
+
+end unit;
+

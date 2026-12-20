@@ -1,0 +1,264 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.BoundsCheckElimination;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+type ArrayIndex = record
+  // -1 represents the lower bound shared by every array indexed with IndexId.
+  public ArrayId: int64;
+  public IndexId: int64;
+end record;
+
+type IncomingTable = record
+  public Heads: Mem.Address;
+  public Links: Mem.Address;
+end record;
+
+function Incoming(Graph: Ssa.Graph; Storage: Scratch.Region): IncomingTable;
+begin
+  const N: int64 := Graph.Blocks.Length();
+  const Links: Mem.Address := Scratch.Slice(Storage, N, 2 * N);
+  Flow.IndexPredecessors(Graph.Blocks, Storage.Base, Links);
+  return IncomingTable(Heads := Storage.Base, Links := Links);
+end function;
+
+function IsLiteralDef(Graph: Ssa.Graph; Defs: Flow.DefTable; Id: int64; Bits: uint64): boolean;
+begin
+  if not Flow.HasDef(Defs, Id) then
+    return false;
+  end if;
+  const Step: Ssa.Instruction := Flow.GetDef(Graph, Defs, Id);
+  return ((Step.Kind = Op.ConstBits) or (Step.Kind = Op.LoadConst))
+    and Step.HasBits and (Step.Bits = Bits);
+end function;
+
+function Increments(Graph: Ssa.Graph; Defs: Flow.DefTable; StepId: int64; Id: int64): boolean;
+begin
+  if not Flow.HasDef(Defs, StepId) then
+    return false;
+  end if;
+  const Step: Ssa.Instruction := Flow.GetDef(Graph, Defs, StepId);
+  if (Step.Kind <> Op.Add) or (Graph.ValueTypes[Step.Destination] <> Op.TypeInt64) then
+    return false;
+  end if;
+  const Left: int64 := Flow.Origin(Graph, Defs, Step.Inputs[0]);
+  const Right: int64 := Flow.Origin(Graph, Defs, Step.Inputs[1]);
+  return ((Left = Id) and IsLiteralDef(Graph, Defs, Right, 1))
+    or ((Right = Id) and IsLiteralDef(Graph, Defs, Left, 1));
+end function;
+
+function FillAscending(Graph: Ssa.Graph; Defs: Flow.DefTable; Inc: IncomingTable): Mem.Address;
+begin
+  const Ascending: Mem.Address := Scratch.NewBool(Graph.ValueTypes.Length());
+  for B: int64 := 1 to Graph.Blocks.Length() - 1 do
+    const FirstLink: int64 := Scratch.GetIdx(Inc.Heads, B);
+    if (FirstLink < 0) or (Graph.Blocks[B].Parameters.Length() = 0) then
+      continue;
+    end if;
+    const SecondLink: int64 := Scratch.GetIdx(Inc.Links, FirstLink);
+    if (SecondLink < 0) or (Scratch.GetIdx(Inc.Links, SecondLink) >= 0) then
+      continue;
+    end if;
+    const First: Ssa.Edge := Graph.Blocks[FirstLink div 2].Edges[FirstLink mod 2];
+    const Second: Ssa.Edge := Graph.Blocks[SecondLink div 2].Edges[SecondLink mod 2];
+    const Parameters: array of int64 := Graph.Blocks[B].Parameters;
+    for P: int64 := 0 to Parameters.Length() - 1 do
+      const Id: int64 := Parameters[P];
+      if Graph.ValueTypes[Id] <> Op.TypeInt64 then
+        continue;
+      end if;
+      const FirstId: int64 := Flow.Origin(Graph, Defs, First.Arguments[P]);
+      const SecondId: int64 := Flow.Origin(Graph, Defs, Second.Arguments[P]);
+      const IsAsc: boolean := (IsLiteralDef(Graph, Defs, FirstId, 0)
+        and Increments(Graph, Defs, SecondId, Id))
+        or (IsLiteralDef(Graph, Defs, SecondId, 0)
+        and Increments(Graph, Defs, FirstId, Id));
+      if IsAsc then
+        Scratch.SetBool(Ascending, Id, true);
+      end if;
+    end for;
+  end for;
+
+  return Ascending;
+end function;
+
+// Give a bit only to bounds that an eligible array access can use.
+function NumberBounds(Graph: Ssa.Graph; Defs: Flow.DefTable): dict of ArrayIndex to int64;
+begin
+  var Bits: dict of ArrayIndex to int64 := [:];
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.GetIndex) and (Step.Aux1 = 1) then
+        const Index: int64 := Flow.Origin(Graph, Defs, Step.Inputs[1]);
+        const Lower: ArrayIndex := ArrayIndex(ArrayId := -1, IndexId := Index);
+        const Upper: ArrayIndex := ArrayIndex(
+          ArrayId := Flow.Origin(Graph, Defs, Step.Inputs[0]), IndexId := Index
+        );
+        if not (Lower in Bits) then
+          Bits[Lower] := Bits.Length();
+        end if;
+
+        if not (Upper in Bits) then
+          Bits[Upper] := Bits.Length();
+        end if;
+      end if;
+    end for;
+  end for;
+
+  return Bits;
+end function;
+
+procedure EdgeFacts(
+  Graph: Ssa.Graph;
+  Defs: Flow.DefTable;
+  Body: Ssa.Block;
+  Edge: int64;
+  Bits: dict of ArrayIndex to int64;
+  Rows: Mem.Address;
+  Offset: int64
+);
+begin
+  if Body.Terminator <> Op.TermBranch then
+    return;
+  end if;
+  const TestId: int64 := Flow.Origin(Graph, Defs, Body.Operand);
+  if not Flow.HasDef(Defs, TestId) then
+    return;
+  end if;
+  const Test: Ssa.Instruction := Flow.GetDef(Graph, Defs, TestId);
+  if (Test.Kind <> Op.Compare) or (Test.Aux0 <> cast 2 as uint64)
+    or (Graph.ValueTypes[Test.Inputs[0]] <> Op.TypeInt64)
+  then
+    return;
+  end if;
+  const Index: int64 := Flow.Origin(Graph, Defs, Test.Inputs[0]);
+  const LimitId: int64 := Flow.Origin(Graph, Defs, Test.Inputs[1]);
+  var Bound: ArrayIndex := ArrayIndex(ArrayId := -1, IndexId := Index);
+  if (Edge = 0) and Flow.HasDef(Defs, LimitId) then
+    const Limit: Ssa.Instruction := Flow.GetDef(Graph, Defs, LimitId);
+    if Limit.Kind <> Op.Length then
+      return;
+    end if;
+
+    Bound.ArrayId := Flow.Origin(Graph, Defs, Limit.Inputs[0]);
+  elsif (Edge <> 1) or not IsLiteralDef(Graph, Defs, LimitId, 0) then
+    return;
+  end if;
+
+  if Bound in Bits then
+    Scratch.BitSet(Rows, Offset, Bits[Bound]);
+  end if;
+end procedure;
+
+procedure AtEntry(
+  B: int64;
+  Inc: IncomingTable;
+  Rows: Mem.Address;
+  Words: int64;
+  Known: Mem.Address
+);
+begin
+  var Link: int64 := Scratch.GetIdx(Inc.Heads, B);
+  if Link < 0 then
+    Scratch.BitZero(Known, 0, Words);
+    return;
+  end if;
+
+  // Rows start empty, so an unvisited back edge contributes no proof.
+  Scratch.BitCopy(Known, 0, Rows, Link * Words, Words);
+  Link := Scratch.GetIdx(Inc.Links, Link);
+  while Link >= 0 do
+    Scratch.BitAnd(Known, 0, Rows, Link * Words, Words);
+    Link := Scratch.GetIdx(Inc.Links, Link);
+  end while;
+end procedure;
+
+// Identify zero-based int64 counters in Graph using Defs. The caller frees the scratch flags.
+public function AscendingCounters(Graph: Ssa.Graph; Defs: Flow.DefTable): Mem.Address;
+begin
+  using const Storage: Scratch.Region := Scratch.Reserve(3 * Graph.Blocks.Length());
+  return FillAscending(Graph, Defs, Incoming(Graph, Storage));
+end function;
+
+// Prove array element bounds checks for any eligible GetIndex (Aux1 = 1) in verified Graph.
+public function Optimize(Graph: Ssa.Graph): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+ensures (Out: Ssa.Graph): Out.Blocks.Length() = Graph.Blocks.Length();
+begin
+  var HasCandidate: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.GetIndex) and (Step.Aux1 = cast 1 as uint64) then
+        HasCandidate := true;
+        break;
+      end if;
+    end for;
+
+    if HasCandidate then
+      break;
+    end if;
+  end for;
+
+  if not HasCandidate then
+    return Graph;
+  end if;
+
+  const BCount: int64 := Graph.Blocks.Length();
+  const Defs: Flow.DefTable := Flow.BuildDefs(Graph);
+  const Bits: dict of ArrayIndex to int64 := NumberBounds(Graph, Defs);
+  const Words: int64 := (Bits.Length() + 63) div 64;
+  using const Storage: Scratch.Region := Scratch.Reserve(3 * BCount);
+  const Inc: IncomingTable := Incoming(Graph, Storage);
+  const Ascending: Mem.Address := FillAscending(Graph, Defs, Inc);
+  using const Facts: Scratch.Region := Scratch.Reserve((2 * BCount + 1) * Words);
+  const Rows: Mem.Address := Facts.Base;
+  const Known: Mem.Address := Scratch.Slice(Facts, 2 * BCount * Words, Words);
+  var Output: Ssa.Graph := Graph;
+  for B: int64 in Flow.ReversePostorder(Graph.Blocks) do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    AtEntry(B, Inc, Rows, Words, Known);
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if (Step.Kind <> Op.GetIndex) or (Step.Aux1 <> cast 1 as uint64) then
+        continue;
+      end if;
+      const ArrayId: int64 := Flow.Origin(Graph, Defs, Step.Inputs[0]);
+      const IndexId: int64 := Flow.Origin(Graph, Defs, Step.Inputs[1]);
+      var NonNegativeConst: boolean := false;
+      if Flow.HasDef(Defs, IndexId) then
+        const Source: Ssa.Instruction := Flow.GetDef(Graph, Defs, IndexId);
+        NonNegativeConst := ((Source.Kind = Op.ConstBits) or (Source.Kind = Op.LoadConst))
+          and Source.HasBits and (Source.Bits <= cast $7fffffffffffffff as uint64);
+      end if;
+
+      const Lower: int64 := Bits[ArrayIndex(ArrayId := -1, IndexId := IndexId)];
+      const Upper: int64 := Bits[ArrayIndex(ArrayId := ArrayId, IndexId := IndexId)];
+      const HasLower: boolean := Scratch.BitTest(Known, 0, Lower)
+        or Scratch.GetBool(Ascending, IndexId) or NonNegativeConst;
+      if HasLower and Scratch.BitTest(Known, 0, Upper) then
+        Output.Blocks[B].Operations[I].Kind := Op.ProvenElementRead;
+      else
+        Scratch.BitSet(Known, 0, Lower);
+        Scratch.BitSet(Known, 0, Upper);
+      end if;
+    end for;
+
+    for E: int64 := 0 to Body.Edges.Length() - 1 do
+      const Offset: int64 := (B * 2 + E) * Words;
+      Scratch.BitCopy(Rows, Offset, Known, 0, Words);
+      EdgeFacts(Graph, Defs, Body, E, Bits, Rows, Offset);
+    end for;
+  end for;
+
+  Flow.FreeDefs(Defs);
+  Scratch.Free(Ascending);
+  return Output;
+end function;
+
+end unit;
+

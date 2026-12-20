@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "mandelbrot-explorer-tests",
+  "kind": "tests",
+  "outputDir": "../.build/test-bin",
+  "root": "..",
+  "references": ["../src/explorer.fpasproj"],
+  "namespaces": ["Tests"]
+}

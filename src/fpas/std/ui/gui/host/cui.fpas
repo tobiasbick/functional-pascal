@@ -1,0 +1,438 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
+
+unit Std.Ui.Gui.Host.Cui;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as Layout;
+
+library Cui 'cui';
+
+// Opaque native window.
+public type App = cpointer of C.Untyped;
+
+// Opaque CUI rendering context.
+public type Context = cpointer of C.Untyped;
+
+// Native frame hook and its application context.
+public type LiveFrame = cpointer of procedure(Ui: Context; User: cpointer of C.Untyped);
+
+@C.Enum
+public type Renderer = enum
+  Automatic = 0;
+  OpenGl = 1;
+  Software = 2;
+  Gpu = 3;
+end enum;
+
+@C.Enum
+public type Theme = enum
+  Light = 0;
+  Dark = 1;
+end enum;
+
+@C.Enum
+public type Accent = enum
+  Neutral = 0;
+  Violet = 1;
+  Blue = 2;
+  Green = 3;
+  Amber = 4;
+  Orange = 5;
+  Coral = 6;
+  Rose = 7;
+end enum;
+
+@C.Layout
+public type AppOptions = record
+  public Title: cpointer of C.Char;
+  public Width: int32;
+  public Height: int32;
+  public MinWidth: int32 := 0;
+  public MinHeight: int32 := 0;
+  public FixedSize: boolean := false;
+  public Continuous: boolean := false;
+  public NoVsync: boolean := false;
+  public Hidden: boolean := false;
+  public RenderMode: Renderer := Renderer.Automatic;
+  public ColorTheme: Theme := Theme.Light;
+  public ColorAccent: Accent := Accent.Neutral;
+  public FollowSystemTheme: boolean := true;
+  public AppId: option of cpointer of C.Char := None;
+  public Placement: option of cpointer of C.Untyped := None;
+  public CustomTitleBar: boolean := false;
+  // Load a system font for Chinese, Japanese and Korean text at startup.
+  public LoadSystemCjk: boolean := false;
+end record;
+
+@C.Enum
+public type SizeKind = enum
+  Fit = 0;
+  Grow = 1;
+  Fixed = 2;
+  Percent = 3;
+end enum;
+
+@C.Layout
+public type Extent = record
+  public Kind: SizeKind := SizeKind.Fit;
+  public Value: float32 := 0.0;
+end record;
+
+// Four consecutive RGBA bytes with the alignment of a byte.
+@C.Layout
+public type Color = record
+  public Red: uint8 := 0;
+  public Green: uint8 := 0;
+  public Blue: uint8 := 0;
+  public Alpha: uint8 := 0;
+end record;
+
+// ABI of cui_box. Each field maps to the native option with the same purpose.
+@C.Layout
+public type BoxOptions = record
+  public Reserved: int32 := 0;
+  public Id: option of cpointer of C.Char := None;
+  public Flow: Layout.Flow := Layout.Flow.Column;
+  public Width: Extent := Extent();
+  public Height: Extent := Extent();
+  public MinWidth: float32 := 0.0;
+  public MaxWidth: float32 := 0.0;
+  public MinHeight: float32 := 0.0;
+  public MaxHeight: float32 := 0.0;
+  public Padding: float32 := 0.0;
+  public PadX: float32 := 0.0;
+  public PadY: float32 := 0.0;
+  public PadTop: float32 := 0.0;
+  public PadRight: float32 := 0.0;
+  public PadBottom: float32 := 0.0;
+  public PadLeft: float32 := 0.0;
+  public Gap: float32 := 0.0;
+  public Columns: int32 := 0;
+  public MinColumnWidth: float32 := 0.0;
+  public Wrap: boolean := false;
+  public Align: Layout.Alignment := Layout.Alignment.Default;
+  public Justify: Layout.Justification := Layout.Justification.Start;
+  public Background: Color := Color();
+  public BorderColor: Color := Color();
+  public Border: float32 := 0.0;
+  public Radius: float32 := 0.0;
+  public RadiusTopLeft: float32 := 0.0;
+  public RadiusTopRight: float32 := 0.0;
+  public RadiusBottomRight: float32 := 0.0;
+  public RadiusBottomLeft: float32 := 0.0;
+  public Elevation: Layout.Elevation := Layout.Elevation.Flat;
+  public ScrollX: boolean := false;
+  public ScrollY: boolean := false;
+  public Clip: boolean := false;
+  public Opacity: float32 := 0.0;
+  public Direction: Layout.Direction := Layout.Direction.Inherit;
+end record;
+
+// ABI of cui_scroll_opts. The caller owns Id until Scroll returns.
+@C.Layout
+public type ScrollOptions = record
+  public Reserved: int32 := 0;
+  public Id: option of cpointer of C.Char := None;
+  public Width: Extent := Extent(Kind := SizeKind.Grow, Value := 1.0);
+  public Height: Extent := Extent(Kind := SizeKind.Grow, Value := 1.0);
+  public Horizontal: boolean := false;
+  public Padding: float32 := 0.0;
+  public Gap: float32 := 0.0;
+  public FadeEdges: boolean := false;
+  public FadeColor: Color := Color();
+end record;
+
+// ABI of cui_card_opts. The caller owns Id until Card returns.
+@C.Layout
+public type CardOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Optional native ID in the current scope.
+  public Id: option of cpointer of C.Char := None;
+  // Horizontal extent.
+  public Width: Extent := Extent();
+  // Vertical extent.
+  public Height: Extent := Extent();
+  // Minimum width, or zero to keep the default.
+  public MinWidth: float32 := 0.0;
+  // Maximum width, or zero to keep the default.
+  public MaxWidth: float32 := 0.0;
+  // Base card padding.
+  public Padding: float32 := 0.0;
+  // Horizontal padding override.
+  public PadX: float32 := 0.0;
+  // Vertical padding override.
+  public PadY: float32 := 0.0;
+  // Distance between children.
+  public Gap: float32 := 0.0;
+  // Child placement.
+  public Flow: Layout.Flow := Layout.Flow.Column;
+  // Cross-axis alignment.
+  public Align: Layout.Alignment := Layout.Alignment.Default;
+  // Whether a row can wrap.
+  public Wrap: boolean := false;
+  // Whether the card animates on hover and accepts clicks.
+  public Hoverable: boolean := false;
+  // Whether the card uses a muted fill.
+  public Muted: boolean := false;
+  // Whether the outline uses the accent color.
+  public Selected: boolean := false;
+end record;
+
+// ABI of cui_split_opts.
+@C.Layout
+public type SplitOptions = record
+  // Reserved leading field.
+  public Reserved: int32 := 0;
+  // Whether the first pane goes above the second.
+  public Vertical: boolean := false;
+  // Minimum first pane extent on the split axis.
+  public MinFirst: float32 := 0.0;
+  // Minimum second pane extent on the split axis.
+  public MinSecond: float32 := 0.0;
+  // Horizontal extent of the split.
+  public Width: Extent := Extent();
+  // Vertical extent of the split.
+  public Height: Extent := Extent();
+end record;
+
+// Create a desktop window from Options. Return None if window creation fails.
+public function Open(
+  Options: cpointer of AppOptions
+): option of App external Cui name 'cui_app_create';
+
+// Release the window and its rendering context.
+public procedure Close(Window: App) external Cui name 'cui_app_destroy';
+
+// Present the preceding frame and begin the next one. Return false on close.
+public function Frame(Window: App): boolean external Cui name 'cui_app_frame';
+
+// Get the rendering context owned by Window.
+public function Ui(Window: App): Context external Cui name 'cui_app_ui';
+
+// Wake the window from any thread while it is alive.
+public procedure Wake(Window: App) external Cui name 'cui_app_wake';
+
+// Route close attempts to the owner while Enabled is true.
+public procedure InterceptClose(
+  Window: App;
+  Enabled: boolean
+) external Cui name 'cui_app_set_intercept_close';
+
+// Consume the coalesced close request on the owner thread.
+public function CloseRequested(Window: App): boolean external Cui name 'cui_app_close_requested';
+
+// End the native window loop.
+public procedure Quit(Window: App) external Cui name 'cui_app_quit';
+
+// Register a resize hook, or unregister it with None.
+public procedure SetLive(
+  Window: App;
+  Draw: option of LiveFrame;
+  User: option of cpointer of C.Untyped
+) external Cui name 'cui_app_set_live_frame';
+
+// Copy Text into the native frame arena.
+public function FrameText(
+  Ui: Context;
+  Text: string
+): option of cpointer of C.Char external Cui name 'cui_frame_strdup';
+
+// Reserve zeroed storage valid until the next frame.
+public function FrameAlloc(
+  Ui: Context;
+  Size: C.Size
+): option of cpointer of C.Untyped external Cui name 'cui_frame_alloc';
+
+// Push a native widget ID scope.
+public procedure PushId(Ui: Context; Id: cpointer of C.Char) external Cui name 'cui_push_id';
+
+// Leave the current native ID scope.
+public procedure PopId(Ui: Context) external Cui name 'cui_pop_id';
+
+// Push a disabled scope.
+public procedure PushDisabled(Ui: Context; Disabled: boolean) external Cui name 'cui_push_disabled';
+
+// Leave the current disabled scope.
+public procedure PopDisabled(Ui: Context) external Cui name 'cui_pop_disabled';
+
+// Get the most recently rendered widget ID.
+public function LastId(Ui: Context): uint32 external Cui name 'cui_last_id';
+
+// Request focus when the identified widget is built.
+public procedure Focus(Ui: Context; Id: uint32) external Cui name 'cui_focus_id';
+
+// Request another frame.
+public procedure Redraw(Ui: Context) external Cui name 'cui_request_redraw';
+
+// Request a frame after Seconds, or sooner if the window receives input.
+public procedure RequestWakeup(
+  Ui: Context;
+  Seconds: float32
+) external Cui name 'cui_request_wakeup';
+
+// Report whether the platform window has keyboard focus.
+public function WindowFocused(Ui: Context): boolean external Cui name 'cui_window_focused';
+
+// Return the number of unclaimed files dropped into this frame.
+public function DroppedCount(Ui: Context): int32 external Cui name 'cui_dropped_file_count';
+
+// Borrow the UTF-8 path at Index until this frame ends.
+public function DroppedPath(
+  Ui: Context;
+  Index: int32
+): option of cpointer of C.Char external Cui name 'cui_dropped_file';
+
+// Begin the container described by Options. Return its native ID.
+public function Box(
+  Ui: Context;
+  Options: cpointer of BoxOptions
+): uint32 external Cui name 'cui_box_begin';
+
+// End the current container.
+public procedure EndBox(Ui: Context) external Cui name 'cui_box_end';
+
+// Add flexible space in the current layout.
+public procedure Spacer(Ui: Context) external Cui name 'cui_spacer';
+
+// Add fixed space of Size points in the current layout.
+public procedure Gap(Ui: Context; Size: float32) external Cui name 'cui_gap';
+
+// Add a one-point rule across the layout axis.
+public procedure Separator(Ui: Context) external Cui name 'cui_separator';
+
+// Begin a card with Options. Return true when the card receives a click.
+public function Card(
+  Ui: Context;
+  Options: option of cpointer of CardOptions
+): boolean external Cui name 'cui_card_begin';
+
+// End a card.
+public procedure EndCard(Ui: Context) external Cui name 'cui_card_end';
+
+// Begin the modal named Title. CUI clears Open if the user dismisses it.
+public function Dialog(
+  Ui: Context;
+  Title: cpointer of C.Char;
+  var Open: boolean;
+  Options: option of cpointer of C.Untyped
+): boolean external Cui name 'cui_dialog_begin';
+
+// End a modal after Dialog returns true.
+public procedure EndDialog(Ui: Context) external Cui name 'cui_dialog_end';
+
+// Begin a scrollable container.
+public procedure Scroll(
+  Ui: Context;
+  Options: cpointer of ScrollOptions
+) external Cui name 'cui_scroll_begin';
+
+// End a scrollable container.
+public procedure EndScroll(Ui: Context) external Cui name 'cui_scroll_end';
+
+// Set the vertical scroll target of Id to Offset points from the top.
+public procedure ScrollTo(
+  Ui: Context;
+  Id: cpointer of C.Char;
+  Offset: float32
+) external Cui name 'cui_scroll_to';
+
+// Move Id just enough to expose Target in the last completed layout.
+public procedure Reveal(
+  Ui: Context;
+  Id: cpointer of C.Char;
+  Target: uint32
+) external Cui name 'cui_scroll_reveal';
+
+// Resolve Id in the current CUI identity scope.
+public function MakeId(Ui: Context; Id: cpointer of C.Char): uint32 external Cui name 'cui_make_id';
+
+// Open the first pane. CUI borrows Ratio until EndSplit and updates it on drag.
+public procedure Split(
+  Ui: Context;
+  Id: cpointer of C.Char;
+  Ratio: cpointer of float32;
+  Options: cpointer of SplitOptions
+) external Cui name 'cui_split_begin';
+
+// Close the first pane and open the second pane.
+public procedure NextPane(Ui: Context) external Cui name 'cui_split_next';
+
+// Close the second pane and the enclosing split.
+public procedure EndSplit(Ui: Context) external Cui name 'cui_split_end';
+
+// Draw a text label.
+public procedure Label(Ui: Context; Text: cpointer of C.Char) external Cui name 'cui_label';
+
+// Draw a button. Return true on activation.
+public function Button(
+  Ui: Context;
+  Text: cpointer of C.Char;
+  Options: option of cpointer of C.Untyped
+): boolean external Cui name 'cui_button_ex';
+
+// Draw a checkbox. Return true and write Value on change.
+public function Checkbox(
+  Ui: Context;
+  Text: cpointer of C.Char;
+  var Value: boolean;
+  Options: option of cpointer of C.Untyped
+): boolean external Cui name 'cui_checkbox_ex';
+
+// Draw a switch. Return true and write Value on change.
+public function Switch(
+  Ui: Context;
+  Text: cpointer of C.Char;
+  var Value: boolean;
+  Options: option of cpointer of C.Untyped
+): boolean external Cui name 'cui_switch_ex';
+
+// Draw a slider. Return true and write Value on change.
+public function Slider(
+  Ui: Context;
+  Label: cpointer of C.Char;
+  var Value: float32;
+  Minimum: float32;
+  Maximum: float32;
+  Options: option of cpointer of C.Untyped
+): boolean external Cui name 'cui_slider_ex';
+
+// Draw a tab strip. Return true and write Selected on change.
+public function Tabs(
+  Ui: Context;
+  Id: cpointer of C.Char;
+  Labels: cpointer of cpointer of C.Char;
+  Count: int32;
+  var Selected: int32;
+  Options: option of cpointer of C.Untyped
+): boolean external Cui name 'cui_tabs_ex';
+
+// Edit one line of UTF-8. Return the native change, submit, and focus flags.
+public function Input(
+  Ui: Context;
+  Id: cpointer of C.Char;
+  Buffer: cpointer of C.Char;
+  Capacity: C.Size;
+  Options: option of cpointer of C.Untyped
+): int32 external Cui name 'cui_input_ex';
+
+// Edit multiple lines of UTF-8. Return the native change and focus flags.
+public function TextArea(
+  Ui: Context;
+  Id: cpointer of C.Char;
+  Buffer: cpointer of C.Char;
+  Capacity: C.Size;
+  Options: option of cpointer of C.Untyped
+): int32 external Cui name 'cui_textarea_ex';
+
+// Edit a search string. Return the native change, submit, and focus flags.
+public function Search(
+  Ui: Context;
+  Id: cpointer of C.Char;
+  Buffer: cpointer of C.Char;
+  Capacity: C.Size;
+  Options: option of cpointer of C.Untyped
+): int32 external Cui name 'cui_search_ex';
+
+end unit;
+

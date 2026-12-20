@@ -1,0 +1,229 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Actions.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI layout for SplitOptions.
+@C.Layout
+public type SplitOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Variant field.
+  public Variant: Nav.ButtonVariant := Nav.ButtonVariant.Default;
+  // Native Size field.
+  public Size: Nav.Size := Nav.Size.Medium;
+  // Native Icon field.
+  public Icon: option of cpointer of C.Char := None;
+  // Native ItemIcons field.
+  public ItemIcons: option of cpointer of option of cpointer of C.Char := None;
+  // Native Disabled field.
+  public Disabled: boolean := false;
+end record;
+
+// CUI layout for ToggleOptions.
+@C.Layout
+public type ToggleOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Icons field.
+  public Icons: option of cpointer of option of cpointer of C.Char := None;
+  // Native Exclusive field.
+  public Exclusive: boolean := false;
+  // Native IconOnly field.
+  public IconOnly: boolean := false;
+  // Native Size field.
+  public Size: Nav.Size := Nav.Size.Medium;
+end record;
+
+// CUI layout for ConfirmOptions.
+@C.Layout
+public type ConfirmOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native ConfirmLabel field.
+  public ConfirmLabel: option of cpointer of C.Char := None;
+  // Native Icon field.
+  public Icon: option of cpointer of C.Char := None;
+  // Native Variant field.
+  public Variant: Nav.ButtonVariant := Nav.ButtonVariant.Default;
+  // Native Size field.
+  public Size: Nav.Size := Nav.Size.Medium;
+  // Native Timeout field.
+  public Timeout: float32 := 0.0;
+end record;
+
+// CUI layout for StatusOptions.
+@C.Layout
+public type StatusOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native BusyLabel field.
+  public BusyLabel: option of cpointer of C.Char := None;
+  // Native SuccessLabel field.
+  public SuccessLabel: option of cpointer of C.Char := None;
+  // Native ErrorLabel field.
+  public ErrorLabel: option of cpointer of C.Char := None;
+  // Native Icon field.
+  public Icon: option of cpointer of C.Char := None;
+  // Native Variant field.
+  public Variant: Nav.ButtonVariant := Nav.ButtonVariant.Default;
+  // Native Size field.
+  public Size: Nav.Size := Nav.Size.Medium;
+end record;
+
+// CUI layout for Reaction.
+@C.Layout
+public type Reaction = record
+  // Native Icon field.
+  public Icon: cpointer of C.Char;
+  // Native Count field.
+  public Count: int32;
+  // Native Active field.
+  public Active: boolean;
+end record;
+
+// CUI layout for Speed.
+@C.Layout
+public type Speed = record
+  // Native Icon field.
+  public Icon: cpointer of C.Char;
+  // Native Label field.
+  public Label: cpointer of C.Char;
+end record;
+
+// CUI layout for DialOptions.
+@C.Layout
+public type DialOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Icon field.
+  public Icon: option of cpointer of C.Char := None;
+  // Native Placement field.
+  public Placement: int32 := 0;
+  // Native Tooltip field.
+  public Tooltip: option of cpointer of C.Char := None;
+end record;
+
+// CUI layout for UserOptions.
+@C.Layout
+public type UserOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Detail field.
+  public Detail: option of cpointer of C.Char := None;
+  // Native Status field.
+  public Status: option of cpointer of C.Char := None;
+  // Native Avatar field.
+  public Avatar: uint64 := 0;
+  // Native Compact field.
+  public Compact: boolean := false;
+  // Native Placement field.
+  public Placement: int32 := 0;
+  // Native Width field.
+  public Width: float32 := 0.0;
+end record;
+
+// CUI layout for Swipe.
+@C.Layout
+public type Swipe = record
+  // Native Icon field.
+  public Icon: cpointer of C.Char;
+  // Native Label field.
+  public Label: cpointer of C.Char;
+  // Native Tone field.
+  public Tone: F.Tone;
+end record;
+
+// Call cui_split_button_ex on Ui with Label, Items, Count, Options. Return the native action index.
+public function Split(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Items: cpointer of cpointer of C.Char;
+  Count: int32;
+  Options: cpointer of SplitOptions
+): int32 external Cui name 'cui_split_button_ex';
+
+// Call cui_toggle_group_ex on Ui with Id, Labels, Count, Values, Options. Return the native activation flag.
+public function Toggle(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Labels: cpointer of cpointer of C.Char;
+  Count: int32;
+  Values: cpointer of boolean;
+  Options: cpointer of ToggleOptions
+): boolean external Cui name 'cui_toggle_group_ex';
+
+// Call cui_confirm_button_ex on Ui with Label, Options. Return the native activation flag.
+public function Confirm(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Options: cpointer of ConfirmOptions
+): boolean external Cui name 'cui_confirm_button_ex';
+
+// Call cui_status_button_ex on Ui with Label, Status, Options. Return the native activation flag.
+public function StatusButton(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Status: F.Status;
+  Options: cpointer of StatusOptions
+): boolean external Cui name 'cui_status_button_ex';
+
+// Call cui_reactions on Ui with Id, Items, Count. Return the native action index.
+public function Reactions(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Reaction;
+  Count: int32
+): int32 external Cui name 'cui_reactions';
+
+// Call cui_theme_switcher on Ui with Mode, WithSystem. Return the native activation flag.
+public function Switcher(
+  Ui: Raw.Context;
+  Mode: cpointer of int32;
+  WithSystem: boolean
+): boolean external Cui name 'cui_theme_switcher';
+
+// Call cui_theme_toggle on Ui. Return the native activation flag.
+public function Theme(Ui: Raw.Context): boolean external Cui name 'cui_theme_toggle';
+
+// Call cui_user_menu_begin on Ui with Name, Options. Return the native activation flag.
+public function BeginUser(
+  Ui: Raw.Context;
+  Name: cpointer of C.Char;
+  Options: cpointer of UserOptions
+): boolean external Cui name 'cui_user_menu_begin';
+
+// Call cui_user_menu_end on Ui.
+public procedure EndUser(Ui: Raw.Context) external Cui name 'cui_user_menu_end';
+
+// Call cui_swipe_item_begin on Ui with Id, Left, LeftCount, Right, RightCount.
+public procedure BeginSwipe(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Left: cpointer of Swipe;
+  LeftCount: int32;
+  Right: cpointer of Swipe;
+  RightCount: int32
+) external Cui name 'cui_swipe_item_begin';
+
+// Call cui_swipe_item_end on Ui. Return the native action index.
+public function EndSwipe(Ui: Raw.Context): int32 external Cui name 'cui_swipe_item_end';
+
+// Call cui_speed_dial_ex on Ui with Id, Items, Count, Options. Return the native action index.
+public function Dial(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Speed;
+  Count: int32;
+  Options: cpointer of DialOptions
+): int32 external Cui name 'cui_speed_dial_ex';
+
+end unit;
+

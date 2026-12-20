@@ -1,0 +1,536 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.CacheOutput;
+
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Workspace.Cache.Gc as Gc;
+uses Compiler.Workspace.Cache.Inventory as Inventory;
+uses Compiler.Workspace.Cache.Policy as Policy;
+
+// Summary counts and bytes for one artifact kind in a cache show report.
+public type KindSummary = record
+  // Canonical artifact kind label.
+  public Kind: string;
+  // Number of entries of this kind.
+  public Count: int64 := 0;
+  // Combined size in bytes.
+  public Bytes: int64 := 0;
+end record;
+
+// Complete data model rendered by `fpas cache show`.
+public type ShowModel = record
+  // Effective policy snapshot.
+  public Settings: Policy.Settings;
+  // Origin label of the target directory selection.
+  public DirSource: string;
+  // Whether recursive discovery was requested.
+  public Recursive: boolean := false;
+  // Root directory when Recursive is true, or the single cache directory path.
+  public TargetPath: string := '';
+  // Inspected cache directories in display order.
+  public Directories: array of Inventory.DirectoryReport := [];
+  // Per-kind totals across all inspected directories.
+  public ByKind: array of KindSummary := [];
+  // Filtered and sorted entries across all inspected directories.
+  public Entries: array of Inventory.EntryRecord := [];
+  // Combined bytes of all managed entries across inspected directories.
+  public TotalBytes: int64 := 0;
+  // Combined primary entry count across inspected directories.
+  public EntryCount: int64 := 0;
+  // Combined orphan lock count across inspected directories.
+  public OrphanLockCount: int64 := 0;
+  // Combined temporary staging directory count across inspected directories.
+  public TempCount: int64 := 0;
+  // Combined unrecognized non-FPAS entry count across inspected directories.
+  public UntouchedCount: int64 := 0;
+  // Most recent GC timestamp across inspected directories, or zero.
+  public LastGcSeconds: int64 := 0;
+  // Wall-clock timestamp used to calculate ages.
+  public NowSeconds: int64 := 0;
+  // Active kind filter ('all' or one kind).
+  public KindFilter: string := 'all';
+  // Active sort key ('size', 'age', or 'name').
+  public SortKey: string := 'size';
+end record;
+
+// Complete data model rendered by `fpas cache clear`.
+public type ClearModel = record
+  // Whether --dry-run was requested.
+  public DryRun: boolean := false;
+  // Whether --recursive was requested.
+  public Recursive: boolean := false;
+  // Effective mode label ('all', 'expired', or 'kind:<k>').
+  public Mode: string := 'all';
+  // Single cache directory path or recursive root directory.
+  public TargetPath: string := '';
+  // Cache directories processed.
+  public Directories: array of string := [];
+  // Aggregated removal and remaining counts.
+  public Totals: Gc.ClearResult := Gc.ClearResult();
+end record;
+
+// Format Bytes using compact binary units (B, KB, MB, GB) with one decimal place when scaled.
+public function FormatBytes(Bytes: int64): string;
+begin
+  if Bytes < 1024 then
+    return Diagnostics.FormatDecimal(Bytes) + ' B';
+  end if;
+
+  if Bytes < 1048576 then
+    const Tenths: int64 := (Bytes * 10 + 512) div 1024;
+    return Diagnostics.FormatDecimal(
+      Tenths div 10
+    ) + '.' + Diagnostics.FormatDecimal(Tenths mod 10) + ' KB';
+  end if;
+
+  if Bytes < 1073741824 then
+    const Tenths: int64 := (Bytes * 10 + 524288) div 1048576;
+    return Diagnostics.FormatDecimal(
+      Tenths div 10
+    ) + '.' + Diagnostics.FormatDecimal(Tenths mod 10) + ' MB';
+  end if;
+  const Tenths: int64 := (Bytes * 10 + 536870912) div 1073741824;
+  return Diagnostics.FormatDecimal(
+    Tenths div 10
+  ) + '.' + Diagnostics.FormatDecimal(Tenths mod 10) + ' GB';
+end function;
+
+// Format Seconds as a compact elapsed duration (e.g., 12s, 4m, 3h, 5d).
+public function FormatAge(Seconds: int64): string;
+begin
+  if Seconds < 60 then
+    return Diagnostics.FormatDecimal(Seconds) + 's';
+  elsif Seconds < 3600 then
+    return Diagnostics.FormatDecimal(Seconds div 60) + 'm';
+  elsif Seconds < 86400 then
+    return Diagnostics.FormatDecimal(Seconds div 3600) + 'h';
+  end if;
+
+  return Diagnostics.FormatDecimal(Seconds div 86400) + 'd';
+end function;
+
+function FormatPercent(Numerator: int64; Denominator: int64): string;
+begin
+  if Denominator <= 0 then
+    return '0.0';
+  end if;
+  const Tenths: int64 := (Numerator * 1000) div Denominator;
+  return Diagnostics.FormatDecimal(Tenths div 10) + '.' + Diagnostics.FormatDecimal(Tenths mod 10);
+end function;
+
+function PolicyText(Settings: Policy.Settings): string;
+begin
+  const MaxText: string := if Settings.MaxMb = 0 then
+    'disabled (0 MB)'
+  else
+    'max ' + Diagnostics.FormatDecimal(Settings.MaxMb) + ' MB'
+  end if;
+  const AgeText: string := if Settings.MaxAgeDays = 0 then
+    'no age limit'
+  else
+    'max age ' + Diagnostics.FormatDecimal(Settings.MaxAgeDays) + 'd'
+  end if;
+  const GcText: string := if Settings.GcEnabled then
+    'gc on'
+  else
+    'gc off'
+  end if;
+  return MaxText + ' (' + Policy.SourceName(Settings.MaxMbSource) + ')  |  ' +
+    AgeText + ' (' + Policy.SourceName(Settings.MaxAgeDaysSource) + ')  |  ' +
+    GcText + ' (' + Policy.SourceName(Settings.GcSource) + ')';
+end function;
+
+// Render Data as aligned plain text bounded by PageSpec.
+public function RenderShowText(Data: ShowModel; PageSpec: Paging.Page): string;
+begin
+  const Color: boolean := CliDiagnostics.OutputColorEnabled();
+  var Out: Builder.Buffer := Builder.Empty();
+  if Data.Recursive then
+    Builder.Append(
+      var Out, CliDiagnostics.Paint(Color, '36', '  Root              ') + Progress.Display(
+        Data.TargetPath
+      ) + ' (' + Diagnostics.FormatDecimal(Data.Directories.Length()) + ' caches)'#10
+    );
+  else
+    const Exists: boolean := (Data.Directories.Length() > 0) and Data.Directories[0].Exists;
+    Builder.Append(
+      var Out, CliDiagnostics.Paint(Color, '36', '  Cache             ') + Progress.Display(
+        Data.TargetPath
+      ) + (if Exists then
+        ' (exists, '
+      else
+        ' (not created, '
+      end if) + Data.DirSource + ')'#10
+    );
+  end if;
+
+  const Budget: int64 := Data.Settings.MaxMb * 1048576;
+  var UsageLine: string := FormatBytes(Data.TotalBytes);
+  if (not Data.Recursive) and (Budget > 0) then
+    UsageLine := UsageLine + ' / ' + Diagnostics.FormatDecimal(Data.Settings.MaxMb) + ' MB (' +
+      FormatPercent(Data.TotalBytes, Budget) + '%)';
+  end if;
+
+  UsageLine := UsageLine + '  |  ' + Diagnostics.FormatDecimal(Data.EntryCount) + ' entries';
+  if Data.OrphanLockCount > 0 then
+    UsageLine := UsageLine + '  |  ' + Diagnostics.FormatDecimal(
+      Data.OrphanLockCount
+    ) + ' orphan locks';
+  end if;
+
+  if Data.TempCount > 0 then
+    UsageLine := UsageLine + '  |  ' + Diagnostics.FormatDecimal(Data.TempCount) + ' temps';
+  end if;
+
+  Builder.Append(
+    var Out,
+    CliDiagnostics.Paint(Color, '36', '  Usage             ') + UsageLine + #10
+  );
+  Builder.Append(
+    var Out,
+    CliDiagnostics.Paint(Color, '36', '  Policy            ') + PolicyText(Data.Settings) + #10
+  );
+  if (Data.LastGcSeconds > 0) and (Data.NowSeconds >= Data.LastGcSeconds) then
+    Builder.Append(
+      var Out,
+      CliDiagnostics.Paint(Color, '36', '  Last GC           ') + FormatAge(
+        Data.NowSeconds - Data.LastGcSeconds
+      ) + ' ago'#10
+    );
+  else
+    Builder.Append(var Out, CliDiagnostics.Paint(Color, '36', '  Last GC           ') + 'never'#10);
+  end if;
+
+  if Data.Recursive and (Data.Directories.Length() > 0) then
+    Builder.Append(
+      var Out,
+      #10 + CliDiagnostics.Paint(
+        Color,
+        '1;36',
+        'Caches (' + Diagnostics.FormatDecimal(Data.Directories.Length()) + '):'
+      ) + #10
+    );
+    Builder.Append(
+      var Out,
+      CliDiagnostics.Paint(
+        Color,
+        '90',
+        '  ' + Progress.Pad('Entries', 9) + Progress.Pad('Size', 12) + 'Directory'
+      ) + #10
+    );
+    for Dir: Inventory.DirectoryReport in Data.Directories do
+      Builder.Append(
+        var Out, '  ' + Progress.Pad(Diagnostics.FormatDecimal(Dir.EntryCount), 9) +
+          Progress.Pad(FormatBytes(Dir.TotalBytes), 12) + Progress.Display(Dir.Directory) + #10
+      );
+    end for;
+  end if;
+
+  if Data.ByKind.Length() > 0 then
+    Builder.Append(var Out, #10 + CliDiagnostics.Paint(Color, '1;36', 'By kind:') + #10);
+    Builder.Append(
+      var Out,
+      CliDiagnostics.Paint(
+        Color,
+        '90',
+        '  ' + Progress.Pad('Kind', 10) + Progress.Pad('Count', 9) + 'Size'
+      ) + #10
+    );
+    for Row: KindSummary in Data.ByKind do
+      Builder.Append(
+        var Out, '  ' + Progress.Pad(Row.Kind, 10) +
+          Progress.Pad(Diagnostics.FormatDecimal(Row.Count), 9) + FormatBytes(Row.Bytes) + #10
+      );
+    end for;
+  end if;
+
+  const Total: int64 := Data.Entries.Length();
+  if Total > 0 then
+    const First: int64 := if PageSpec.Offset < Total then
+      PageSpec.Offset
+    else
+      Total
+    end if;
+    const Remaining: int64 := Total - First;
+    const Count: int64 := if Remaining < PageSpec.Limit then
+      Remaining
+    else
+      PageSpec.Limit
+    end if;
+    Builder.Append(
+      var Out,
+      #10 + CliDiagnostics.Paint(
+        Color,
+        '1;36',
+        'Entries (showing ' + Diagnostics.FormatDecimal(Count) + ' of ' +
+        Diagnostics.FormatDecimal(Total) + ', sorted by ' + Data.SortKey + '):'
+      ) + #10
+    );
+    Builder.Append(
+      var Out,
+      CliDiagnostics.Paint(
+        Color,
+        '90',
+        '  ' + Progress.Pad('Kind', 10) + Progress.Pad('Size', 12) +
+        Progress.Pad('Age', 8) + 'Name'
+      ) + #10
+    );
+    for Index: int64 := First to First + Count - 1 do
+      const Item: Inventory.EntryRecord := Data.Entries[Index];
+      const Label: string := if Data.Recursive then
+        Progress.Display(Item.Path)
+      else
+        Item.Name
+      end if;
+      Builder.Append(
+        var Out, '  ' + Progress.Pad(Policy.KindName(Item.Kind), 10) +
+          Progress.Pad(FormatBytes(Item.Bytes), 12) +
+          Progress.Pad(FormatAge(Item.AgeSeconds), 8) + Label +
+          (if Item.Orphan then
+          ' (orphan)'
+        else
+          ''
+        end if) + #10
+      );
+    end for;
+
+    if First + Count < Total then
+      Builder.Append(
+        var Out,
+        '  Use --limit or --json with --cursor to view more entries.'#10
+      );
+    end if;
+  end if;
+
+  return Builder.Finish(Out);
+end function;
+
+// Render Data as one compact JSON document bounded by PageSpec and SnapshotId.
+public function RenderShowJson(Data: ShowModel; PageSpec: Paging.Page; SnapshotId: string): string;
+begin
+  const Budget: int64 := Data.Settings.MaxMb * 1048576;
+  const Exists: boolean := if Data.Recursive then
+    Data.Directories.Length() > 0
+  else
+    (Data.Directories.Length() > 0) and Data.Directories[0].Exists
+  end if;
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(
+    var Out, '{"version":1,"format":"fpas-cache-show","status":"ok","diagnostics":[]' +
+      ',"recursive":' + (if Data.Recursive then
+      'true'
+    else
+      'false'
+    end if) +
+      ',"directory":' + Json.Quote(Data.TargetPath) +
+      ',"exists":' + (if Exists then
+      'true'
+    else
+      'false'
+    end if) +
+      ',"policy":{"maxMb":' + Diagnostics.FormatDecimal(Data.Settings.MaxMb) +
+      ',"maxMbSource":' + Json.Quote(Policy.SourceName(Data.Settings.MaxMbSource)) +
+      ',"maxAgeDays":' + Diagnostics.FormatDecimal(Data.Settings.MaxAgeDays) +
+      ',"maxAgeDaysSource":' + Json.Quote(Policy.SourceName(Data.Settings.MaxAgeDaysSource)) +
+      ',"gc":' + Json.Quote(
+      if Data.Settings.GcEnabled then
+        'on'
+      else
+        'off'
+      end if
+    ) +
+      ',"gcSource":' + Json.Quote(Policy.SourceName(Data.Settings.GcSource)) +
+      ',"dirSource":' + Json.Quote(Data.DirSource) + '}' +
+      ',"summary":{"totalBytes":' + Diagnostics.FormatDecimal(Data.TotalBytes) +
+      ',"budgetBytes":' + Diagnostics.FormatDecimal(Budget) +
+      ',"usagePercent":' + FormatPercent(Data.TotalBytes, Budget) +
+      ',"directoryCount":' + Diagnostics.FormatDecimal(Data.Directories.Length()) +
+      ',"entryCount":' + Diagnostics.FormatDecimal(Data.EntryCount) +
+      ',"orphanLockCount":' + Diagnostics.FormatDecimal(Data.OrphanLockCount) +
+      ',"tempCount":' + Diagnostics.FormatDecimal(Data.TempCount) +
+      ',"untouchedCount":' + Diagnostics.FormatDecimal(Data.UntouchedCount) +
+      ',"lastGcEpochSeconds":' + Diagnostics.FormatDecimal(Data.LastGcSeconds) + '}'
+  );
+
+  Builder.Append(var Out, ',"directories":[');
+  for Index: int64 := 0 to Data.Directories.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+    const Dir: Inventory.DirectoryReport := Data.Directories[Index];
+    Builder.Append(
+      var Out, '{"directory":' + Json.Quote(Dir.Directory) +
+        ',"exists":' + (if Dir.Exists then
+        'true'
+      else
+        'false'
+      end if) +
+        ',"entryCount":' + Diagnostics.FormatDecimal(Dir.EntryCount) +
+        ',"totalBytes":' + Diagnostics.FormatDecimal(Dir.TotalBytes) +
+        ',"orphanLockCount":' + Diagnostics.FormatDecimal(Dir.OrphanLockCount) +
+        ',"lastGcEpochSeconds":' + Diagnostics.FormatDecimal(Dir.LastGcSeconds) + '}'
+    );
+  end for;
+
+  Builder.Append(var Out, '],"byKind":[');
+  for Index: int64 := 0 to Data.ByKind.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+    const Row: KindSummary := Data.ByKind[Index];
+    Builder.Append(
+      var Out, '{"kind":' + Json.Quote(Row.Kind) +
+        ',"count":' + Diagnostics.FormatDecimal(Row.Count) +
+        ',"bytes":' + Diagnostics.FormatDecimal(Row.Bytes) + '}'
+    );
+  end for;
+
+  const Total: int64 := Data.Entries.Length();
+  const First: int64 := if PageSpec.Offset < Total then
+    PageSpec.Offset
+  else
+    Total
+  end if;
+  const Remaining: int64 := Total - First;
+  const Count: int64 := if Remaining < PageSpec.Limit then
+    Remaining
+  else
+    PageSpec.Limit
+  end if;
+  Builder.Append(var Out, '],"entries":[');
+  for Index: int64 := First to First + Count - 1 do
+    if Index > First then
+      Builder.Append(var Out, ',');
+    end if;
+    const Item: Inventory.EntryRecord := Data.Entries[Index];
+    Builder.Append(
+      var Out, '{"name":' + Json.Quote(Item.Name) +
+        ',"directory":' + Json.Quote(Item.Directory) +
+        ',"kind":' + Json.Quote(Policy.KindName(Item.Kind)) +
+        ',"bytes":' + Diagnostics.FormatDecimal(Item.Bytes) +
+        ',"modifiedEpochSeconds":' + Diagnostics.FormatDecimal(Item.ModifiedSeconds) +
+        ',"ageSeconds":' + Diagnostics.FormatDecimal(Item.AgeSeconds) +
+        ',"orphan":' + (if Item.Orphan then
+        'true'
+      else
+        'false'
+      end if) + '}'
+    );
+  end for;
+
+  Builder.Append(var Out, ']' + Paging.Fields(PageSpec, SnapshotId, Total, Count) + '}');
+  return Builder.Finish(Out);
+end function;
+
+// Render a clear or expired-sweep report as aligned plain text.
+public function RenderClearText(Data: ClearModel): string;
+begin
+  const Color: boolean := CliDiagnostics.OutputColorEnabled();
+  var Out: Builder.Buffer := Builder.Empty();
+  if Data.Recursive then
+    Builder.Append(
+      var Out, CliDiagnostics.Paint(Color, '36', '  Root              ') + Progress.Display(
+        Data.TargetPath
+      ) + ' (' + Diagnostics.FormatDecimal(Data.Directories.Length()) + ' caches)'#10
+    );
+  else
+    Builder.Append(
+      var Out,
+      CliDiagnostics.Paint(Color, '36', '  Cache             ') + Progress.Display(
+        Data.TargetPath
+      ) + #10
+    );
+  end if;
+  const ModeLabel: string := if Data.DryRun then
+    'dry-run (' + Data.Mode + ')'
+  else
+    'clear (' + Data.Mode + ')'
+  end if;
+  Builder.Append(
+    var Out,
+    CliDiagnostics.Paint(Color, '36', '  Mode              ') + ModeLabel + #10
+  );
+  const ActionLabel: string := if Data.DryRun then
+    CliDiagnostics.Paint(Color, '33', '  Would remove      ')
+  else
+    CliDiagnostics.Paint(Color, '32', '  Removed           ')
+  end if;
+  var Counts: string := Diagnostics.FormatDecimal(Data.Totals.RemovedEntries) + ' entries';
+  if Data.Totals.RemovedTemps > 0 then
+    Counts := Counts + ', ' + Diagnostics.FormatDecimal(Data.Totals.RemovedTemps) + ' temps';
+  end if;
+  const FreedSuffix: string := if Data.DryRun then
+    ''
+  else
+    ' freed'
+  end if;
+  Builder.Append(
+    var Out,
+    ActionLabel + Counts + ' (' + FormatBytes(Data.Totals.FreedBytes) + FreedSuffix + ')'#10
+  );
+  if Data.Totals.SkippedCount > 0 then
+    Builder.Append(
+      var Out,
+      CliDiagnostics.Paint(Color, '33', '  Skipped           ') + Diagnostics.FormatDecimal(
+        Data.Totals.SkippedCount
+      ) + ' entries'#10
+    );
+  end if;
+
+  Builder.Append(
+    var Out, CliDiagnostics.Paint(Color, '36', '  Remaining         ') + Diagnostics.FormatDecimal(
+      Data.Totals.RemainingEntries
+    ) + ' entries (' + FormatBytes(Data.Totals.RemainingBytes) + ')'#10
+  );
+  return Builder.Finish(Out);
+end function;
+
+// Render a clear or expired-sweep report as one compact JSON document.
+public function RenderClearJson(Data: ClearModel): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(
+    var Out, '{"version":1,"format":"fpas-cache-clear","status":"ok","diagnostics":[]' +
+      ',"dryRun":' + (if Data.DryRun then
+      'true'
+    else
+      'false'
+    end if) +
+      ',"recursive":' + (if Data.Recursive then
+      'true'
+    else
+      'false'
+    end if) +
+      ',"mode":' + Json.Quote(Data.Mode) +
+      ',"directory":' + Json.Quote(Data.TargetPath) +
+      ',"directoryCount":' + Diagnostics.FormatDecimal(Data.Directories.Length()) +
+      ',"removedEntries":' + Diagnostics.FormatDecimal(Data.Totals.RemovedEntries) +
+      ',"removedLocks":0' +
+      ',"removedTemps":' + Diagnostics.FormatDecimal(Data.Totals.RemovedTemps) +
+      ',"freedBytes":' + Diagnostics.FormatDecimal(Data.Totals.FreedBytes) +
+      ',"skippedCount":' + Diagnostics.FormatDecimal(Data.Totals.SkippedCount) +
+      ',"remainingEntries":' + Diagnostics.FormatDecimal(Data.Totals.RemainingEntries) +
+      ',"remainingBytes":' + Diagnostics.FormatDecimal(
+      Data.Totals.RemainingBytes
+    ) + ',"directories":['
+  );
+  for Index: int64 := 0 to Data.Directories.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+
+    Builder.Append(var Out, Json.Quote(Data.Directories[Index]));
+  end for;
+
+  Builder.Append(var Out, ']}');
+  return Builder.Finish(Out);
+end function;
+
+end unit;
+

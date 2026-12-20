@@ -1,0 +1,232 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-ir.md#runtime-image-addresses)
+
+unit Tests.Fpas.Compiler.Conformance.Build.Runtime;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RejectsStaticStorageOutsideBundledImage();
+begin
+  const Source: string := 'program ImageStorage;'#10 +
+    'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
+    '@Rt.Routine'#10'function Storage(): Mem.Address;'#10 +
+    'begin return Mem.StaticStorage(8); end function;'#10 +
+    'begin discard Storage(); end; end program;';
+  Harness.RejectSource(Source, ['Runtime image addresses require the bundled runtime image']);
+end procedure;
+
+@Test.Fact
+procedure RejectsBadSubFor();
+begin
+  Harness.RejectSource(
+    'program BadSubFor; type High = int64 range 10..15; begin for I: High := 9 to 15 do null; end for; end; end program;',
+    ['Integer literal outside subrange bounds']
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsBadDynSubFor();
+begin
+  Harness.RunSource(
+    'program BadDynSubFor; type High = int64 range 10..15; begin const Bad: int64 := 9; for I: High := Bad to 15 do null; end for; end; end program;',
+    1,
+    '',
+    ['FP5101']
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsFailing();
+begin
+  Harness.RunSource(
+    'program Failing;'#10
+    'begin'#10
+    '  if 2 > 1 then'#10
+    '    panic(''stop'');'#10
+    '  end if;'#10
+    'end;'#10
+    'end program;'#10
+    '', 1, '', ['stop']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsMissing();
+begin
+  Harness.RejectSource(
+    'program Missing;'#10
+    'function F(): int64;'#10
+    'begin'#10
+    '  null;'#10
+    'end function;'#10
+    'begin'#10
+    '  discard F();'#10
+    'end;'#10
+    'end program;'#10
+    '', ['Function may exit without returning a value']
+  );
+end procedure;
+
+@Test.Fact
+procedure UnwrapReportsTheIoErrorVariantAndNativeCode();
+begin
+  Harness.RunSource(
+    'program Unwrap;'#10
+    'uses Std.Io.Fs as Fs;'#10
+    'begin'#10
+    '  discard Fs.ReadBytes(''missing.bin'').Unwrap();'#10
+    'end;'#10
+    'end program;'#10
+    '', 1, '', ['FP5103', 'Unwrap of an error result', 'NotFound', 'OS error 2']
+  );
+end procedure;
+
+@Test.Fact
+procedure UnwrapReportsLaunchPathsWithoutArgumentsOrEnvironment();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'child')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'probe.fpas',
+    'program Probe;'#10 +
+    'uses Std.Process.Child as Child;'#10 +
+    'uses Std.Io.Fs as Fs;'#10 +
+    'begin'#10 +
+    '  const Run: result of (Child.RunOutput, Fs.IoError) := Child.RunWithOptions('#10 +
+    '    ''./absent.exe'', [''excluded-argument''],'#10 +
+    '    Child.StartOptions(WorkingDirectory := ''child'', Environment := [''PROBE'': ''excluded-value'']),'#10 +
+    '    Child.RunLimits());'#10 +
+    '  if not (Run is Error(Fs.IoError.NotFound)) then panic(''Unexpected result''); end if;'#10 +
+    '  discard Run.Unwrap();'#10 +
+    'end; end program;'
+  );
+  Harness.Compile(Work.Directory, 'probe.fpas', 'probe.exe');
+  const Failed: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'probe.exe', [], [:], [], 1, ''
+  );
+  const Base: string := Strings.Replace(Work.Directory, #92, '/');
+  const Folder: string := if Process.Platform() = 'windows' then
+    Base
+  else
+    Base + '/child'
+  end if;
+  Harness.ExpectText(
+    Strings.Replace(Failed.Diagnostic, #92, '/'),
+    [
+      'FP5103', 'NotFound', 'Requested executable: ./absent.exe',
+      'Working directory: ' + Base + '/child', 'Resolved path: ' + Folder + '/absent.exe'
+    ]
+  );
+  Assert.DoesNotContainText('excluded-argument', Failed.Diagnostic);
+  Assert.DoesNotContainText('excluded-value', Failed.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure UnwrapDistinguishesPathSearchFromAResolvedExecutable();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'probe.fpas',
+    'program Probe; uses Std.Process.Child as Child; begin '#10 +
+    'discard Child.Run(''missing-fpas-program-0376'', [], Child.RunLimits()).Unwrap();'#10 +
+    'end; end program;'
+  );
+  Harness.Compile(Work.Directory, 'probe.fpas', 'probe.exe');
+
+  // An inaccessible directory on the host PATH can turn a missing name into AccessDenied.
+  const Failed: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'probe.exe', [], ['PATH': Work.Directory], [], 1, ''
+  );
+  Harness.ExpectText(
+    Failed.Diagnostic, [
+      'NotFound', 'Requested executable: missing-fpas-program-0376', 'Working directory:',
+      'Check the executable search path.'
+    ]
+  );
+  Assert.DoesNotContainText('Resolved path:', Failed.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure UnwrapReportsACharacterErrorAsACodePoint();
+begin
+  Harness.RunSource(
+    'program Fixture; begin const Choice: result of (int64, char) := Error(#128512); '#10 +
+    'discard Choice.Unwrap(); end; end program;',
+    1, '', ['FP5103', 'Unwrap of an error result: Error(#128512)']
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'const Text: string := Choice.Unwrap();',
+  'FP3100',
+  'Initializer has a different type'
+)
+@Test.InlineData('discard Choice.Unwrap(1);', 'FP3103', 'Too many arguments')
+@Test.InlineData('discard 7.Unwrap();', 'FP3018', 'Unwrap needs an option or result')
+procedure CheckValidatesOptionUnwrap(Body: string; Code: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture; begin const Choice: option of int64 := Some(7); ' +
+    Body + ' end; end program;'
+  );
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'fixture.fpas'],
+    1
+  );
+  Harness.ExpectText(Checked.Diagnostic, [Code, Diagnostic]);
+end procedure;
+
+@Test.Fact
+procedure RunsBadSubrangeAssign();
+begin
+  Harness.RunSource(
+    'program BadSubrangeAssign;'#10
+    'type Percent = int64 range 0..100;'#10
+    'begin'#10
+    '  var P: Percent := 90;'#10
+    '  P := P + 20;'#10
+    'end;'#10
+    'end program;'#10
+    '', 1, '', ['FP5101']
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsBadSubrangeCtor();
+begin
+  Harness.RunSource(
+    'program BadSubrangeCtor;'#10
+    'type Percent = int64 range 0..100;'#10
+    'begin'#10
+    '  var X: int64 := 101;'#10
+    '  discard cast X as Percent;'#10
+    'end;'#10
+    'end program;'#10
+    '', 1, '', ['FP5101']
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsOverflowingGlobal();
+begin
+  Harness.RunSource(
+    'program OverflowingGlobal;'#10
+    'const Overflow: int64 := 9223372036854775807 + 1;'#10
+    'begin end; end program;'#10
+    '', 1, '', ['FP5101']
+  );
+end procedure;
+
+end unit;
+

@@ -1,0 +1,319 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Calls.Binding;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Units.Builtins as BuiltinUnits;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// One checked argument, in source order.
+public type Argument = record
+  // Syntax node of the argument or its label.
+  public NodeId: int64;
+  // Syntax node of the expression without its argument label.
+  public ValueNodeId: int64;
+  // Optional parameter label.
+  public Name: string := '';
+  // Target parameter in declaration order, or -1 for an unknown label.
+  public Slot: int64 := -1;
+  // Checked argument information.
+  public Value: Model.Expression := Model.Expression();
+  // Whether the caller requested an exclusive borrow.
+  public Borrowed: boolean := false;
+  // Whether the argument comes from a numeric literal and can use a later type hint.
+  public NumericLiteral: boolean := false;
+  // Whether the numeric literal has a fractional lexeme.
+  public Fractional: boolean := false;
+end record;
+
+// Test whether Id is a numeric literal, including a signed or labeled literal.
+public function IsNumericArgument(UnitData: Model.UnitSemantics; Id: int64): boolean;
+begin
+  var Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+  while (Item.FirstChild >= 0) and ((Item.Tag in [Nodes.Kind.NamedArg, Nodes.Kind.Group])
+    or ((Item.Tag = Nodes.Kind.Unary) and (Item.Name = '-'))) do
+    Item := Model.NodeAt(UnitData, Item.FirstChild);
+  end while;
+
+  return (Item.Tag = Nodes.Kind.Literal) and (Tokens.Read(
+    UnitData.Source.Document,
+    Item.StartByte
+  ).Tag = Tokens.Kind.Number);
+end function;
+
+// Return the number of implicit receiver arguments for Target.
+public function ReceiverOffset(State: Model.WorkspaceSemantics; Target: Model.Expression): int64;
+begin
+  if (Target.SymbolId < 0) or (Target.ReceiverType = Types.Pending) then
+    return 0;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Target.SymbolId);
+  if (Entry.Kind <> Model.SymbolKind.Method) or (Entry.Modifier in [
+    'static function',
+    'static procedure'
+  ])
+  then
+    return 0;
+  end if;
+
+  return 1;
+end function;
+
+// Return the labels visible at the call site in signature order.
+public function Names(State: Model.WorkspaceSemantics; Target: Model.Expression): array of string;
+begin
+  if Target.BuiltinName <> '' then
+    const Labels: array of string := BuiltinUnits.ParameterNames(
+      Target.BuiltinUnit,
+      Target.BuiltinName
+    );
+    if Labels.Length() > 0 then
+      return Labels;
+    end if;
+  end if;
+
+  return Types.Read(State.TypeTable, Target.TypeId).ParameterNames;
+end function;
+
+// Return the named parameter's slot after any implicit receiver.
+public function Slot(Labels: array of string; Name: string; Offset: int64): int64;
+begin
+  for Index: int64 := Offset to Labels.Length() - 1 do
+    if Labels[Index] = Name then
+      return Index;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Report whether the expected type supplies the target variant’s type arguments.
+public function VariantContext(
+  State: Model.WorkspaceSemantics;
+  Target: Model.Expression;
+  Returned: int64;
+  OutputType: int64
+): boolean;
+begin
+  if (Target.SymbolId < 0) or (Model.SymbolAt(
+    State,
+    Target.SymbolId
+  ).Kind <> Model.SymbolKind.EnumVariant)
+  then
+    return false;
+  end if;
+  const Output: Types.TypeInfo := Types.Read(State.TypeTable, OutputType);
+  return (Output.Tag = Types.Kind.Instance)
+    and (Output.Declaration = Types.Read(State.TypeTable, Returned).Declaration);
+end function;
+
+// Return the contextual type for an argument reached by label or by ordinal position.
+public function Expected(
+  var State: Model.WorkspaceSemantics;
+  Target: Model.Expression;
+  Name: string;
+  Index: int64;
+  Previous: array of Argument;
+  OutputType: int64
+): int64;
+begin
+  if (Target.BuiltinUnit = 'Std.Interop.C') and (Target.BuiltinName = 'Element') and (Index =
+    1)
+  then
+    return Builtins.Scalar(var State, 'int64');
+  end if;
+
+  if (Target.BuiltinUnit = 'array') and (Target.BuiltinName in [
+    'CreateFilled',
+    'Generate',
+    'GenerateParallel'
+  ])
+  then
+    const IndexType: int64 := Builtins.Scalar(var State, 'int64');
+    if Index = 0 then
+      return IndexType;
+    end if;
+    const Output: Types.TypeInfo := Types.Read(State.TypeTable, OutputType);
+    if (Output.Tag = Types.Kind.ArrayValue) and (Output.Parts.Length() = 1) then
+      const Element: int64 := Output.Parts[0];
+      if Target.BuiltinName = 'CreateFilled' then
+        return Element;
+      end if;
+
+      return Model.Intern(
+        var State, Types.TypeInfo(
+          Tag := Types.Kind.Callable,
+          Parts := [IndexType, Element], Borrows := [false]
+        )
+      );
+    end if;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Target.TypeId);
+  if Target.TypeValue then
+    if (Shape.Declaration >= 0) and (Name <> '') then
+      const RecordType: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+      if Name in RecordType.Members then
+        const Field: int64 := Model.SymbolAt(State, RecordType.Members[Name]).TypeId;
+        const Output: Types.TypeInfo := Types.Read(State.TypeTable, OutputType);
+        const Receiver: int64 := if (Output.Tag = Types.Kind.Instance) and (Output.Declaration =
+          Shape.Declaration)
+        then
+          OutputType
+        else
+          Target.TypeId
+        end if;
+        var Bound: Generics.Arguments := Generics.Receiver(State, Receiver);
+        Generics.Release(State, Shape.Declaration, var Bound);
+        return Generics.Substitute(var State, Field, Bound);
+      end if;
+    end if;
+
+    return Types.Pending;
+  end if;
+
+  if Shape.Tag = Types.Kind.Callable then
+    if (Index >= 0) and (Index < Shape.Parts.Length() - 1) then
+      const ReturnType: int64 := Shape.Parts[Shape.Parts.Length() - 1];
+      const Receiver: int64 := if VariantContext(State, Target, ReturnType, OutputType) then
+        OutputType
+      else
+        Target.ReceiverType
+      end if;
+      var Bound: Generics.Arguments := Generics.Receiver(State, Receiver);
+      Generics.Infer(State, ReturnType, OutputType, var Bound);
+      for Position: int64 := 0 to Previous.Length() - 1 do
+        const Item: Argument := Previous[Position];
+        if Item.NumericLiteral then
+          continue;
+        end if;
+        const Earlier: int64 := Item.Slot;
+        if (Earlier >= 0) and (Earlier < Shape.Parts.Length() - 1) then
+          Generics.Infer(State, Shape.Parts[Earlier], Item.Value.TypeId, var Bound);
+        end if;
+      end for;
+
+      Generics.Release(State, Target.SymbolId, var Bound);
+      return Generics.Substitute(var State, Shape.Parts[Index], Bound);
+    end if;
+  end if;
+  const ResultShape: Types.TypeInfo := Types.Read(State.TypeTable, OutputType);
+  if (Previous.Length() = 0) and (ResultShape.Parts.Length() > 0) then
+    if Target.BuiltinName = 'Some' then
+      return ResultShape.Parts[0];
+    end if;
+
+    if Target.BuiltinName = 'Ok' then
+      return ResultShape.Parts[0];
+    end if;
+
+    if (Target.BuiltinName = 'Error') and (ResultShape.Parts.Length() = 2) then
+      return ResultShape.Parts[1];
+    end if;
+  end if;
+
+  return Types.Pending;
+end function;
+
+// Infer type arguments from Item and preserve an existing numeric literal hint.
+public procedure InferArgument(
+  State: Model.WorkspaceSemantics;
+  Formal: int64;
+  Item: Argument;
+  var Bound: Generics.Arguments
+);
+begin
+  if Item.NumericLiteral and (Formal in Bound.TypesByParameter) then
+    return;
+  end if;
+
+  Generics.Infer(State, Formal, Item.Value.TypeId, var Bound);
+end procedure;
+
+// Build the semantic type for Entry with the inferred arguments.
+public function Instance(
+  var State: Model.WorkspaceSemantics;
+  Entry: Model.Symbol;
+  Bound: Generics.Arguments
+): int64;
+begin
+  var Components: array of int64 := array.CreateFilled(
+    Entry.TypeParameters.Length(),
+    Types.Pending
+  );
+  for Index: int64 := 0 to Entry.TypeParameters.Length() - 1 do
+    const Id: int64 := Model.SymbolAt(State, Entry.TypeParameters[Index]).TypeId;
+    if Id in Bound.TypesByParameter then
+      Components[Index] := Bound.TypesByParameter[Id];
+    end if;
+  end for;
+
+  return Model.Intern(
+    var State,
+    Types.TypeInfo(Tag := Types.Kind.Instance, Declaration := Entry.Id, Parts := Components)
+  );
+end function;
+
+// Resolve the type of a record construction using the context and field arguments.
+public function Constructor(
+  var State: Model.WorkspaceSemantics;
+  Target: Model.Expression;
+  Args: array of Argument;
+  OutputType: int64
+): int64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Target.TypeId);
+  const Intended: Types.TypeInfo := Types.Read(State.TypeTable, OutputType);
+  if (Intended.Tag = Types.Kind.Instance) and (Intended.Declaration = Shape.Declaration) then
+    return OutputType;
+  end if;
+
+  if Shape.Declaration < 0 then
+    return Target.TypeId;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  if Entry.TypeParameters.Length() = 0 then
+    return Target.TypeId;
+  end if;
+  var Bound: Generics.Arguments := Generics.Receiver(State, Target.TypeId);
+  for Pass: int64 := 0 to 2 do
+    for Item: Argument in Args do
+      const Order: int64 := if not Item.NumericLiteral then
+        0
+      elsif Item.Fractional then
+        1
+      else
+        2
+      end if;
+      if (Order = Pass) and (Item.Name in Entry.Members) then
+        const Field: Model.Symbol := Model.SymbolAt(State, Entry.Members[Item.Name]);
+        InferArgument(State, Field.TypeId, Item, var Bound);
+      end if;
+    end for;
+  end for;
+
+  return Instance(var State, Entry, Bound);
+end function;
+
+// Return the element or factory argument, with or without a label.
+public function ArrayInput(Name: string; Args: array of Argument): option of Argument;
+begin
+  const Index: int64 := if Name = 'Count' then
+    0
+  else
+    1
+  end if;
+  for Item: Argument in Args do
+    if Item.Slot = Index then
+      return Some(Item);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+end unit;
+

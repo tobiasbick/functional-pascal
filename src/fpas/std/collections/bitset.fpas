@@ -1,0 +1,101 @@
+// [Documentation](../../../../docs/pascal/std/collections/bitset.md)
+
+unit Std.Collections.BitSet;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Iterators as Iterators;
+uses Std.Math.Bits as Bits;
+
+// A growable set of nonnegative int64 indices stored as packed bits.
+public type Set = record is Iterators.Iterable of int64
+  // Packed words in index order.
+  public Words: ArrayList.Buffer of uint64 := ArrayList.Empty();
+
+  // Read the set indices in increasing order. Skip words without set bits.
+  public function Iterate(Self: Set): Iterators.Cursor of int64;
+  begin
+    const WordCount: int64 := ArrayList.Length(Self.Words);
+    return Iterators.Cursor.Positioned(
+      0, function(var Index: int64): option of int64 begin
+        while Index div 64 < WordCount do
+          const Word: uint64 := ArrayList.Get(Self.Words, Index div 64);
+          const Pending: uint64 := Word shr cast (Index mod 64) as uint64;
+          if Pending = 0 then
+            Index := (Index div 64 + 1) * 64;
+          else
+            const Found: int64 := Index + cast Bits.TrailingZeros(Pending) as int64;
+            Index := Found + 1;
+            return Some(Found);
+          end if;
+        end while;
+
+        return None;
+      end function
+    );
+  end function;
+end record;
+
+// Return a bit set with no indices.
+public function Empty(): Set;
+begin
+  return Set();
+end function;
+
+function Mask(Index: int64): uint64;
+begin
+  return (cast 1 as uint64) shl cast (Index mod 64) as uint64;
+end function;
+
+// Return whether the nonnegative Index is set in Items.
+public function Get(Items: Set; Index: int64): boolean;
+requires Index >= 0;
+begin
+  const WordIndex: int64 := Index div 64;
+  if WordIndex >= ArrayList.Length(Items.Words) then
+    return false;
+  end if;
+
+  return (ArrayList.Get(Items.Words, WordIndex) and Mask(Index)) <> 0;
+end function;
+
+// Set the nonnegative Index in Items. Grow the packed storage as needed.
+public procedure Include(var Items: Set; Index: int64);
+requires (Index >= 0) and (Index div 64 < ArrayList.MaxLength);
+begin
+  const WordIndex: int64 := Index div 64;
+  while ArrayList.Length(Items.Words) <= WordIndex do
+    ArrayList.Append(var Items.Words, cast 0 as uint64);
+  end while;
+  const Word: uint64 := ArrayList.Get(Items.Words, WordIndex);
+  ArrayList.Set(var Items.Words, WordIndex, Word or Mask(Index));
+end procedure;
+
+// Clear the nonnegative Index in Items if present.
+public procedure Exclude(var Items: Set; Index: int64);
+requires Index >= 0;
+begin
+  const WordIndex: int64 := Index div 64;
+  if WordIndex < ArrayList.Length(Items.Words) then
+    const Word: uint64 := ArrayList.Get(Items.Words, WordIndex);
+    ArrayList.Set(var Items.Words, WordIndex, Word and (not Mask(Index)));
+  end if;
+end procedure;
+
+// Remove every index from Items and release its reference to the backing words.
+public procedure Clear(var Items: Set);
+begin
+  Items := Empty();
+end procedure;
+
+// Return the number of set bits in Items.
+public function Cardinality(Items: Set): int64;
+begin
+  return ArrayList.Fold(
+    Items.Words, 0, function(Count: int64; Word: uint64): int64 begin
+      return Count + cast Bits.CountOnes(Word) as int64;
+    end function
+  );
+end function;
+
+end unit;
+

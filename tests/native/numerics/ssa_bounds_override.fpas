@@ -1,0 +1,36 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program ScalarBoundsOverride;
+
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Entry('managed_read')
+@Rt.Routine
+function Read(ObjectAddress: Mem.Address; Operation: uint64; Field: uint64): uint64;
+begin
+  if (Operation = cast 0 as uint64) and (Field = cast 0 as uint64)
+    and (Mem.LoadU64(ObjectAddress, Layout.ObjectLength) = cast 1 as uint64)
+  then
+    const Next: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectFields) + cast 1 as uint64;
+    Mem.StoreU64(ObjectAddress, Layout.ObjectFields, Next);
+    return Next * cast 2 as uint64;
+  end if;
+
+  return Mem.LoadU64(ObjectAddress, Layout.ObjectLength);
+end function;
+
+function Twice(Items: array of int64; I: int64): int64;
+begin
+  return Items[I] + Items[I];
+end function;
+
+begin
+  if Twice([99], 0) <> 402 then
+    panic('Expected both reads to call the selected runtime entry');
+  end if;
+end;
+
+end program;
+

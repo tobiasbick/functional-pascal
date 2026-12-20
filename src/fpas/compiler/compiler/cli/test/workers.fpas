@@ -1,0 +1,345 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.Workers;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as Files;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process.Child as Child;
+uses Std.Process.Native as Clock;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Test.Assertions as Assertions;
+uses Compiler.Cli.Test.Progress as Live;
+uses Compiler.Cli.Test.Report as Report;
+uses Compiler.Cli.Test.WorkerFiles as Data;
+uses Compiler.Source.Diagnostics as Diagnostics;
+
+// Private CLI option that selects the test worker entry point.
+public const WorkerFlag: string := '--internal-test-worker';
+// Maximum number of concurrent worker processes.
+public const MaxJobs: int64 := 256;
+
+// Test execution exchanged with a worker.
+public type Execution = Data.Execution;
+
+// Apply the captured worker outcome to a test report row.
+public function CompletedCase(
+  InitialRow: Report.TestResult;
+  Captured: Execution
+): Report.TestResult;
+begin
+  const Row: Report.TestResult := InitialRow with
+    DurationMs := Captured.DurationMs;
+  end with;
+  case Captured.Output of
+    when Ok(const Output: Child.RunOutput):
+      case Output.Status of
+        when Child.ExitStatus.Exited(const ExitCode: int64):
+          var Initial: Report.TestResult := Row with
+            ExitCode := Some(ExitCode);
+          end with;
+          if ExitCode <> 0 then
+            Initial := Initial with
+              Status := 'failed';
+              Message := 'Test exited with status ' + Diagnostics.FormatDecimal(ExitCode);
+            end with;
+          end if;
+          var ErrorText: string := Report.Decode(Output.Stderr);
+          if ExitCode = 1 then
+            Initial := Initial with
+              Assertion := Assertions.Extract(var ErrorText);
+            end with;
+          end if;
+
+          return Initial with
+            Stdout := Report.Decode(Output.Stdout);
+            Stderr := ErrorText;
+          end with;
+        when Child.ExitStatus.Signaled(const Number: uint64):
+          return Row with
+            Status := 'signal';
+            Message := 'Terminated by signal ' + Diagnostics.FormatDecimal(cast Number as int64);
+            Stdout := Report.Decode(Output.Stdout);
+            Stderr := Report.Decode(Output.Stderr);
+          end with;
+      end case;
+    when Error(Fs.IoError.Timeout):
+      return Row with
+        Status := 'timeout';
+        Message := 'Test exceeded its time limit';
+      end with;
+    when Error(Fs.IoError.Limit):
+      return Row with
+        Status := 'output-limit';
+        Message := 'Test exceeded its captured output limit';
+      end with;
+    when Error(_):
+      return Row with
+        Status := 'runner-error';
+        Message := 'Could not run the native test';
+      end with;
+  end case;
+end function;
+
+function Failed(Completed: Execution): boolean;
+begin
+  return case Completed.Output of
+    when Ok(const Captured: Child.RunOutput): Captured.Status <> Child.ExitStatus.Exited(0);
+    when Error(_): true;
+  end case;
+end function;
+
+// Execute Command in Work within TimeoutMs. Verbose requests the runtime stack trace.
+// Return the output or process error with elapsed time.
+public function RunCommand(
+  Command: array of string;
+  Work: string;
+  TimeoutMs: uint64;
+  Verbose: boolean
+): Execution;
+begin
+  var Args: array of string := [];
+  for Index: int64 := 1 to Command.Length() - 1 do
+    Args := Args + [Command[Index]];
+  end for;
+
+  const Format: string := if Verbose then
+    'jsonl-v1-verbose'
+  else
+    'jsonl-v1'
+  end if;
+  const Started: uint64 := Clock.Clock().Unwrap();
+  const Captured: result of (Child.RunOutput, Child.IoError) := Child.RunWithOptions(
+    Command[0], Args, Child.StartOptions(
+      WorkingDirectory := Work,
+      Environment := ['FPAS_TEST_DIAGNOSTICS': Format]
+    ), Child.RunLimits(TimeoutMs := TimeoutMs, MaxOutputBytes := 65536)
+  );
+  return Execution(
+    DurationMs := cast (Clock.Clock().Unwrap() - Started) as int64,
+    Output := Captured
+  );
+end function;
+
+// Read a work assignment from RequestPath, run its tests, and publish their individual result
+// files.
+public procedure ExecuteWorker(RequestPath: string);
+begin
+  const Document: Json.JsonDocument := Json.Parse(Fs.ReadBytes(RequestPath).Unwrap()).Unwrap();
+  case Data.ReadRequest(Document) of
+    when Some(const Work: Data.Request):
+      const Style: Paths.Style := Paths.NativeStyle();
+      const Stop: string := Paths.Join(Paths.Parent(RequestPath, Style), 'stop-tests', Style);
+      for Index: int64 := 0 to Work.Commands.Length() - 1 do
+        if Work.FailFast and (Fs.Exists(Stop) = Ok(true)) then
+          Data.Write(RequestPath + '.skip', Diagnostics.FormatDecimal(Index));
+          return;
+        end if;
+        const Path: string := Data.ResultPath(RequestPath, Index);
+        if Work.Trace then
+          Data.Write(Path + '.start', '');
+        end if;
+        const Completed: Execution := RunCommand(
+          Work.Commands[Index],
+          '',
+          Work.Timeouts[Index],
+          Work.Verbose
+        );
+        if Work.FailFast and Failed(Completed) then
+          discard Files.CreateBytes(Stop, []);
+        end if;
+
+        Data.WriteResult(Path + '.part', Completed);
+        discard Files.Move(Path + '.part', Path).Unwrap();
+      end for;
+    when None:
+      panic('Invalid test worker request');
+  end case;
+end procedure;
+
+type Observer = record
+  public Rows: array of Report.TestResult;
+  public NextCase: array of int64;
+  public Started: array of boolean;
+end record;
+
+procedure Observe(Scratch: string; Jobs: int64; var State: Observer);
+begin
+  if Progress.Mode = 'off' then
+    return;
+  end if;
+
+  for Slot: int64 := 0 to Jobs - 1 do
+    while State.NextCase[Slot] < State.Rows.Length() do
+      const Index: int64 := State.NextCase[Slot];
+      if not State.Started[Slot] then
+        const RequestPath: string := Paths.Join(
+          Scratch,
+          Data.RequestName(Slot),
+          Paths.NativeStyle()
+        );
+        if Fs.Exists(Data.ResultPath(RequestPath, Index div Jobs) + '.start') <> Ok(true) then
+          break;
+        end if;
+
+        Live.Start(Index, Slot);
+        State.Started[Slot] := true;
+      end if;
+
+      case LoadResult(Scratch, Index, Jobs) of
+        when Some(const ResultRow: Execution):
+          Live.Finish(Index, Slot, CompletedCase(State.Rows[Index], ResultRow));
+          State.NextCase[Slot] := Index + Jobs;
+          State.Started[Slot] := false;
+        when None:
+          break;
+      end case;
+    end while;
+  end for;
+
+  Live.Refresh(false);
+end procedure;
+
+function JoinWorkers(
+  Exe: string;
+  Work: string;
+  Scratch: string;
+  Jobs: int64;
+  Next: int64;
+  var State: Observer
+): result of (boolean, Fs.IoError);
+begin
+  if Next = Jobs then
+    return Ok(true);
+  end if;
+  const RequestPath: string := Paths.Join(Scratch, Data.RequestName(Next), Paths.NativeStyle());
+  using const Worker: Clock.Handle := try Child.StartWithOptions(
+    Exe,
+    [WorkerFlag, RequestPath],
+    Child.StartOptions(WorkingDirectory := Work)
+  );
+  discard try JoinWorkers(Exe, Work, Scratch, Jobs, Next + 1, var State);
+
+  // Each worker publishes its results before exiting. Its handle keeps the parent
+  // responsible for cleanup if launching or observing the workers fails.
+  while true do
+    const Delay: uint64 := if Progress.Mode = 'off' then
+      60000
+    elsif Progress.Mode = 'summary' then
+      500
+    else
+      32
+    end if;
+    const Seen: option of Child.Event := try Child.WaitNext(Worker, Delay);
+    Observe(Scratch, Jobs, var State);
+    if Seen is Some(Child.Event.Exited(_)) then
+      return Ok(true);
+    end if;
+  end while;
+end function;
+
+function FirstSkipped(Scratch: string; Slot: int64; Limit: int64): int64;
+begin
+  const Path: string := Paths.Join(Scratch, Data.RequestName(Slot) + '.skip', Paths.NativeStyle());
+  case Files.ReadText(Path) of
+    when Ok(const Content: string):
+      case Json.TryToInt64(Json.JsonValue.NumberValue(Content)) of
+        when Some(const Index: int64) if (Index >= 0) and (Index < Limit):
+          return Index;
+        when Some(_), None:
+          null;
+      end case;
+    when Error(_):
+      null;
+  end case;
+
+  return Limit;
+end function;
+
+// Run Commands using up to Jobs CLI workers. Return each worker's first skipped case or the suite size.
+// FailFast stops admission when an execution fails. Verbose includes runtime stack traces.
+public function RunAll(
+  Exe: string;
+  Work: string;
+  Scratch: string;
+  Commands: array of array of string;
+  Timeouts: array of uint64;
+  Jobs: int64;
+  Verbose: boolean;
+  FailFast: boolean;
+  Rows: array of Report.TestResult
+): array of int64;
+begin
+  var State: Observer := Observer(Rows := Rows, NextCase := [], Started := []);
+  for Index: int64 := 0 to Jobs - 1 do
+    State.NextCase := State.NextCase + [Index];
+    State.Started := State.Started + [false];
+    Data.WriteRequest(
+      Paths.Join(Scratch, Data.RequestName(Index), Paths.NativeStyle()),
+      Commands,
+      Timeouts,
+      Index,
+      Jobs,
+      Verbose,
+      FailFast
+    );
+  end for;
+
+  case JoinWorkers(Exe, Work, Scratch, Jobs, 0, var State) of
+    when Ok(_):
+      null;
+    when Error(_):
+      panic(Diagnostics.ReportFile(Work, 'Could not run test workers'));
+  end case;
+
+  var Cutoffs: array of int64 := [];
+  for Slot: int64 := 0 to Jobs - 1 do
+    const Cutoff: int64 := if FailFast then
+      FirstSkipped(Scratch, Slot, Rows.Length())
+    else
+      Rows.Length()
+    end if;
+    Cutoffs := Cutoffs + [Cutoff];
+    if Progress.Mode <> 'off' then
+      var Missing: int64 := State.NextCase[Slot];
+      while (Missing < Rows.Length()) and (Missing div Jobs < Cutoff) do
+        Live.Finish(
+          Missing, Slot, Rows[Missing] with
+            Status := 'runner-error';
+            Message := 'Missing worker result';
+          end with
+        );
+        Missing := Missing + Jobs;
+      end while;
+    end if;
+  end for;
+
+  return Cutoffs;
+end function;
+
+// Load the saved execution for test Index from Scratch using the Jobs partition, or return None
+// when the worker result is unavailable.
+public function LoadResult(Scratch: string; Index: int64; Jobs: int64): option of Execution;
+begin
+  const RequestPath: string := Paths.Join(
+    Scratch,
+    Data.RequestName(Index mod Jobs),
+    Paths.NativeStyle()
+  );
+  case Fs.ReadBytes(Data.ResultPath(RequestPath, Index div Jobs)) of
+    when Ok(const Bytes: array of uint8):
+      case Json.Parse(Bytes) of
+        when Ok(const Document: Json.JsonDocument):
+          return Data.ReadResult(Document);
+        when Error(_):
+          return None;
+      end case;
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+end unit;
+

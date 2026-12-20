@@ -1,0 +1,125 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#linking)
+
+unit Compiler.Backend.Code.Fixups;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Code.Bytes as Bytes;
+uses Compiler.Backend.Code.Platform as Platform;
+uses Runtime.Memory as Mem;
+
+function Rebase(Value: uint64; Base: uint64): uint64;
+begin
+  if Value = Code.Missing then
+    return Code.Missing;
+  end if;
+
+  return Value + Base;
+end function;
+
+function Destination(State: Mem.Address; Target: uint64; Index: uint64; Base: uint64): uint64;
+begin
+  if Target = Code.TargetFunction then
+    return Base + Code.Slot(State, Code.FunctionOffsets, Index);
+  end if;
+
+  if Target = Code.TargetImport then
+    return Rebase(Code.Slot(State, Code.RuntimeEntries, Index), Base);
+  end if;
+
+  if Target = Code.TargetString then
+    return Rebase(Code.Slot(State, Code.StringOffsets, Index), Base);
+  end if;
+
+  if Target = Code.TargetData then
+    return Base + Index;
+  end if;
+
+  if Target = Code.TargetTypeTable then
+    return Rebase(Code.Get(State, Code.AssertionLayouts), Base);
+  elsif Target = Code.TargetTypeSelector then
+    return Rebase(Code.Get(State, Code.ComparisonDescriptors), Base + Index);
+  end if;
+
+  if (Target = Code.TargetRuntimeData) or (Target = Code.TargetExecutionCells) then
+    return Code.Get(State, Code.RuntimeData) + Index;
+  end if;
+
+  if Target = Code.TargetPlatformSymbol then
+    if Index >= Platform.Count(State) then
+      return Code.Missing;
+    end if;
+    const Slot: uint64 := Platform.Field(State, Index, cast 4 as uint64);
+    return if Slot = cast 0 as uint64 then
+      Code.Missing
+    else
+      Slot
+    end if;
+  end if;
+
+  if Target = Code.TargetCallback then
+    return Base + Code.Slot(State, Code.Callbacks, Index);
+  end if;
+
+  if Target = Code.TargetSymbolCache then
+    return Code.Get(State, Code.SymbolCache) + Index * cast 8 as uint64;
+  end if;
+
+  if Target = Code.TargetGlobalData then
+    return Code.Get(State, Code.GlobalData) + Index;
+  end if;
+
+  return Code.Missing;
+end function;
+
+// Patch each recorded code fixup. Base is the address of the first code byte.
+// Return false on an unbound target or a displacement out of range.
+public function Apply(State: Mem.Address; Base: uint64): boolean;
+begin
+  const Image: Mem.Address := Buffer.Data(Code.Output(State));
+  const Extent: uint64 := Buffer.Length(Code.Output(State));
+  const Records: Mem.Address := Code.Table(State, Code.Fixups);
+  const Rows: Mem.Address := Buffer.Data(Records);
+  const Count: uint64 := Buffer.Length(Records) div cast 24 as uint64;
+
+  var Number: uint64 := cast 0 as uint64;
+  while Number < Count do
+    const Site: uint64 := Mem.LoadU64(Rows, Number * cast 24 as uint64);
+    const Index: uint64 := Mem.LoadU64(Rows, Number * cast 24 as uint64 + cast 8 as uint64);
+    const Target: uint64 := Mem.LoadU64(Rows, Number * cast 24 as uint64 + cast 16 as uint64);
+    if (Target = Code.TargetFunctionOffset) or (Target = Code.TargetStringOffset) then
+      if not Bytes.Fits(Extent, Site, cast 8 as uint64) then
+        return false;
+      end if;
+
+      const Field: uint64 := if Target = Code.TargetStringOffset then
+        Code.StringOffsets
+      else
+        Code.FunctionOffsets
+      end if;
+      Mem.StoreU64(
+        Image,
+        Site,
+        Code.Bits(cast Code.Slot(State, Field, Index) as int64 - cast Site as int64)
+      );
+    else
+      const Goal: uint64 := Destination(State, Target, Index, Base);
+      if (Goal = Code.Missing) or not Bytes.Fits(Extent, Site, cast 4 as uint64) then
+        return false;
+      end if;
+      const Change: int64 := cast Goal as int64 - cast (Base + Site + cast 4 as uint64) as int64;
+      if (Change < -2147483648) or (Change > 2147483647) then
+        return false;
+      end if;
+
+      Bytes.Put32(Image, Site, Code.Bits(Change));
+    end if;
+
+    Number := Number + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+end unit;
+

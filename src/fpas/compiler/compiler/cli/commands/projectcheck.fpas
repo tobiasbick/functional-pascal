@@ -1,0 +1,145 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/cli.md#project-checks)
+
+unit Compiler.Cli.Commands.ProjectCheck;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Cli.Commands.ProjectCheck.Receipt as Receipt;
+uses Compiler.Cli.Commands.ProjectCheck.Report as Report;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Workspace.Files as SourceFiles;
+uses Compiler.Workspace.Store as Store;
+
+function RowFields(Row: Report.Row): string;
+begin
+  const Entry: string := '{"project":' + Json.Quote(OutputPaths.Absolute(Row.Path)) + ',"status":';
+  if Row.BlockedBy.Length() > 0 then
+    return Entry + '"blocked","blockedBy":' + OutputPaths.JsonArray(Row.BlockedBy) + '}';
+  end if;
+  const Status: string := if Row.Failed then
+    'failed'
+  else
+    'ok'
+  end if;
+  return Entry + Json.Quote(Status) + ',"source":"checked"}';
+end function;
+
+procedure EmitReport(Summary: Report.Summary; AsJson: boolean);
+begin
+  var ByPath: dict of string to Report.Row := [:];
+  for Row: Report.Row in Summary.Rows do
+    ByPath[Row.Path] := Row;
+  end for;
+
+  const Total: int64 := Summary.Events.Length();
+  for Index: int64 := 0 to Total - 1 do
+    const EventPath: string := Summary.Events[Index];
+    if EventPath in ByPath then
+      const Row: Report.Row := ByPath[EventPath];
+      if Row.BlockedBy.Length() > 0 then
+        Progress.ProjectEvent('check.project.blocked', 'Blocked', EventPath, Index + 1, Total);
+      else
+        const Label: string := if Row.Failed then
+          'Failed'
+        else
+          'Checked'
+        end if;
+        Progress.ProjectEvent('project.started', Label, EventPath, Index + 1, Total);
+      end if;
+    end if;
+  end for;
+
+  if AsJson then
+    var Items: Builder.Buffer := Builder.Empty();
+    for At: int64 := 0 to Summary.Rows.Length() - 1 do
+      if At > 0 then
+        Builder.Append(var Items, ',');
+      end if;
+
+      Builder.Append(var Items, RowFields(Summary.Rows[At]));
+    end for;
+
+    Console.WriteLn(
+      Reports.Header(
+        if Summary.Failed then
+          'failed'
+        else
+          'ok'
+        end if
+      ) + ',"diagnostics":' + Reports.JsonDiagnostics(
+        Summary.Problems
+      ) +
+      ',"projects":[' + Builder.Finish(Items) + ']' +
+      (if Summary.Limited then
+        ',"limitReached":true'
+      else
+        ''
+      end if) + '}'
+    );
+  else
+    for Issue: Diagnostics.Diagnostic in Summary.Problems do
+      Console.WriteErrorLn(Reports.TextDiagnostic(Issue));
+    end for;
+
+    const Color: boolean := Reports.ColorEnabled();
+    for Row: Report.Row in Summary.Rows do
+      if Row.BlockedBy.Length() > 0 then
+        Console.WriteErrorLn(
+          Reports.Paint(Color, '36', OutputPaths.Absolute(Row.Path)) + ': ' +
+          Reports.Paint(Color, '33', 'check blocked by ') + OutputPaths.JsonArray(Row.BlockedBy)
+        );
+      end if;
+    end for;
+
+    if Summary.Limited then
+      Console.WriteErrorLn(Reports.Paint(Color, '90', 'note: Reached the diagnostic limit.'));
+    end if;
+  end if;
+
+  if Summary.Failed then
+    Process.SetExitCode(1);
+  end if;
+end procedure;
+
+// Check Context or its selected Member. Report up to MaxErrors diagnostics and each root's status.
+// Overlay supplies in-memory file replacements (for --stdin checks).
+public procedure Execute(
+  Context: string;
+  Member: option of Store.Snapshot;
+  MaxErrors: int64;
+  AsJson: boolean;
+  Overlay: dict of string to array of uint8
+);
+requires (MaxErrors > 0) and (MaxErrors <= 50);
+begin
+  const Normal: string := Paths.Normalize(Context, Paths.NativeStyle());
+  var Sources: Store.Snapshot := case Member of
+    when Some(const Selected: Store.Snapshot): Selected;
+    when None: Core.Open(Normal, Overlay);
+  end case;
+  var Summary: Report.Summary := Report.Summary();
+  if Overlay.Length() > 0 then
+    if Member is Some(_) then
+      SourceFiles.Overlay(var Sources.Sources, Overlay);
+    end if;
+
+    Summary := Report.Build(Analysis.CheckSources(Sources, false), MaxErrors);
+  else
+    Summary := Receipt.Check(var Sources, MaxErrors);
+  end if;
+
+  EmitReport(Summary, AsJson);
+  Progress.Finish(Normal, 0, 0);
+end procedure;
+
+end unit;
+

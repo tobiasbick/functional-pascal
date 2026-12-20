@@ -1,0 +1,72 @@
+// [Documentation](../../../../docs/pascal/std/process/signals.md)
+
+unit Std.Process.Signals;
+
+uses Std.Io.Fs as Fs;
+uses Std.Process.Native as Native;
+
+// Scoped subscription to the process's first termination request.
+public type Subscription = Native.SignalSubscription;
+
+// Termination reason reported by the host.
+public type Signal = enum
+  // SIGINT on Linux or Ctrl+C on Windows.
+  Interrupt;
+  // SIGTERM on Linux.
+  Terminate;
+  // SIGHUP on Linux.
+  Hangup;
+  // Ctrl+Break on Windows.
+  Break;
+  // The console window is closing on Windows.
+  ConsoleClose;
+  // The current user is signing out on Windows.
+  Logoff;
+  // Windows is shutting down.
+  Shutdown;
+  // An unrecognized native notification.
+  Other(Code: uint64);
+end enum;
+
+// Own delivery of the process's first termination request. A second owner gets Busy.
+public function Subscribe(): result of (Subscription, Fs.IoError);
+begin
+  return Native.SubscribeSignals();
+end function;
+
+// Wait up to TimeoutMs and consume one request. Zero polls immediately.
+public function Wait(
+  Source: Subscription;
+  TimeoutMs: uint64
+): result of (option of Signal, Fs.IoError);
+begin
+  const Encoded: uint64 := try Native.WaitSignal(Source, TimeoutMs);
+  if Encoded = 0 then
+    return Ok(None);
+  end if;
+  const Code: uint64 := Encoded - 1;
+  const Event: Signal := case Code of
+#if target.os = 'windows'
+    when 0: Signal.Interrupt;
+    when 1: Signal.Break;
+    when 2: Signal.ConsoleClose;
+    when 5: Signal.Logoff;
+    when 6: Signal.Shutdown;
+#else
+    when 1: Signal.Hangup;
+    when 2: Signal.Interrupt;
+    when 15: Signal.Terminate;
+#endif
+    else Signal.Other(Code);
+  end case;
+  return Ok(Some(Event));
+end function;
+
+// Return the first pending request immediately, or None.
+public function Poll(Source: Subscription): result of (option of Signal, Fs.IoError);
+begin
+  return Wait(Source, 0);
+end function;
+
+end unit;
+

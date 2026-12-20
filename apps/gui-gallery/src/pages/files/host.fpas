@@ -1,0 +1,42 @@
+// [Documentation](../../../README.md#files)
+
+unit Pages.Files.Host;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as Strings;
+
+// Return visible entries in Path. Append a slash to directory names.
+public function Entries(Path: string): option of array of string;
+begin
+  var Items: array of string := [];
+  case Dir.List(Path) of
+    when Error(_):
+      return None;
+    when Ok(const Names: array of string):
+      for Name: string in Names do
+        if not Strings.StartsWith(Name, '.') then
+          case Fs.StatTarget(Paths.Join(Path, Name, Paths.NativeStyle())) of
+            when Ok(const Info: Fs.EntryInfo):
+              if not Info.Attributes.Hidden then
+                Items := Items + [
+                  if Info.Kind = Fs.EntryKind.Directory then
+                    Name + '/'
+                  else
+                    Name
+                  end if
+                ];
+              end if;
+            when Error(_):
+              null;
+          end case;
+        end if;
+      end for;
+  end case;
+
+  return Some(Items);
+end function;
+
+end unit;
+

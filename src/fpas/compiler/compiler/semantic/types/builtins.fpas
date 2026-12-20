@@ -1,0 +1,499 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.Builtins;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Units.Builtins as Units;
+
+// Return the intrinsic unit catalog used before SDK source resolution.
+public function IsUnit(Key: string): boolean;
+begin
+  return Units.IsIntrinsic(Key);
+end function;
+
+// Return the scalar kind of Name, or Unknown if Name is not a built-in type.
+public function ScalarKind(Name: string): Types.Kind;
+begin
+  return case Name of
+    when 'boolean': Types.Kind.BoolValue;
+    when 'string': Types.Kind.TextValue;
+    when 'char': Types.Kind.CharValue;
+    when 'void': Types.Kind.VoidValue;
+    when 'int8', 'int16', 'int32', 'int64', 'int128', 'uint8', 'uint16', 'uint32', 'uint64', 'uint128': Types.Kind.IntegerValue;
+    when 'float16', 'float32', 'float64', 'float128', 'decimal': Types.Kind.FractionValue;
+    else Types.Kind.Unknown;
+  end case;
+end function;
+
+// Return an interned scalar type for Name, or Pending if Name has no scalar meaning.
+public function Scalar(var State: Model.WorkspaceSemantics; Name: string): int64;
+begin
+  if Name in State.TypeTable.Scalars then
+    return State.TypeTable.Scalars[Name];
+  end if;
+  const Tag: Types.Kind := ScalarKind(Name);
+  if Tag = Types.Kind.Unknown then
+    return Types.Pending;
+  end if;
+
+  const Id: int64 := Model.Intern(var State, Types.TypeInfo(Tag := Tag, Name := Name));
+  State.TypeTable.Scalars[Name] := Id;
+  return Id;
+end function;
+
+// Return the untraced address type provided by Runtime.Memory.
+function AddressType(var State: Model.WorkspaceSemantics): int64;
+begin
+  return Model.Intern(
+    var State,
+    Types.TypeInfo(Tag := Types.Kind.AddressValue, Name := 'Runtime.Memory.Address')
+  );
+end function;
+
+// Return the built-in host types used in SDK signatures.
+public function HostType(
+  var State: Model.WorkspaceSemantics;
+  UnitName: string;
+  Name: string
+): int64;
+begin
+  if (UnitName = 'Runtime.Memory') and (Name = 'Address') then
+    return AddressType(var State);
+  end if;
+
+  const ErrorFamily: string := case UnitName + '.' + Name of
+    when 'Std.Io.Fs.Native.IoError': 'Std.Io.Fs.IoError';
+    when 'Std.Net.Tls.Native.TlsError': 'Std.Net.Tls.TlsError';
+    when 'Std.Net.Sockets.Native.SocketError': 'Std.Net.Sockets.SocketError';
+    else '';
+  end case;
+  if ErrorFamily <> '' then
+    return Model.Intern(
+      var State,
+      Types.TypeInfo(Tag := Types.Kind.ErrorValue, Name := ErrorFamily)
+    );
+  end if;
+
+  if (UnitName = 'Std.Process.Native') and (Name = 'Event') then
+    return Model.Intern(
+      var State,
+      Types.TypeInfo(Tag := Types.Kind.RecordValue, Name := 'Std.Process.Native.Event')
+    );
+  end if;
+
+  if Name in [
+    'Handle',
+    'DirectoryCursor',
+    'Terminal',
+    'TcpStream',
+    'TcpListener',
+    'UdpSocket',
+    'TlsStream',
+    'Reader',
+    'SignalSubscription',
+    'FileLock',
+    'WatchHandle',
+    'Temporary'
+  ]
+  then
+    return Model.Intern(
+      var State,
+      Types.TypeInfo(Tag := Types.Kind.OpaqueValue, Name := UnitName + '.' + Name)
+    );
+  end if;
+
+  return Types.Pending;
+end function;
+
+function Callable(
+  var State: Model.WorkspaceSemantics;
+  Inputs: array of int64;
+  Returned: int64
+): int64;
+begin
+  const Modes: array of boolean := array.CreateFilled(Inputs.Length(), false);
+  return Model.Intern(
+    var State,
+    Types.TypeInfo(Tag := Types.Kind.Callable, Parts := Inputs + [Returned], Borrows := Modes)
+  );
+end function;
+
+function ArrayType(var State: Model.WorkspaceSemantics; Element: int64): int64;
+begin
+  return Model.Intern(var State, Types.TypeInfo(Tag := Types.Kind.ArrayValue, Parts := [Element]));
+end function;
+
+function HostCall(
+  var State: Model.WorkspaceSemantics;
+  Inputs: array of int64;
+  Payload: int64;
+  Failure: int64
+): int64;
+begin
+  const Returned: int64 := Model.Intern(
+    var State,
+    Types.TypeInfo(Tag := Types.Kind.ResultValue, Parts := [Payload, Failure])
+  );
+  return Callable(var State, Inputs, Returned);
+end function;
+
+function IoCall(var State: Model.WorkspaceSemantics; Inputs: array of int64; Payload: int64): int64;
+begin
+  const Failure: int64 := HostType(var State, 'Std.Io.Fs.Native', 'IoError');
+  return HostCall(var State, Inputs, Payload, Failure);
+end function;
+
+function FileRoutine(var State: Model.WorkspaceSemantics; Name: string): int64;
+begin
+  const Text: int64 := Scalar(var State, 'string');
+  const Bool: int64 := Scalar(var State, 'boolean');
+  const Count: int64 := Scalar(var State, 'uint64');
+  const ByteType: int64 := Scalar(var State, 'uint8');
+  const Bytes: int64 := ArrayType(var State, ByteType);
+  case Name of
+    when 'SliceBytes':
+      const IndexType: int64 := Scalar(var State, 'int64');
+      return Callable(var State, [Bytes, IndexType, IndexType], Bytes);
+    when 'ReadBytes', 'Digest':
+      return IoCall(var State, [Text], Bytes);
+    when 'DigestStep':
+      return IoCall(var State, [Bytes, Bytes, Bool], Bytes);
+    when 'DigestBytes':
+      return IoCall(var State, [Bytes], Bytes);
+    when 'WriteBytes', 'CreateBytes', 'AppendBytes', 'ReplaceBytes', 'CreateBytesDurable', 'ReplaceBytesDurable':
+      return IoCall(var State, [Text, Bytes], Count);
+    when 'DeleteFile':
+      return IoCall(var State, [Text], Bool);
+    when 'CopyFile', 'MoveEntry', 'CreateLink':
+      return IoCall(var State, [Text, Text, Count], Bool);
+    when 'ReadLink':
+      return IoCall(var State, [Text], Text);
+    when 'ResolvePath':
+      return IoCall(var State, [Text, Bool], Text);
+    when 'CreateDirectory', 'DeleteDirectory':
+      return IoCall(var State, [Text, Bool], Bool);
+    when 'SetMetadata':
+      return IoCall(var State, [Text, Bool, Count, Count, Count], Bool);
+    when 'Stat':
+      const Data: int64 := ArrayType(var State, Count);
+      return IoCall(var State, [Text, Bool], Data);
+    when 'ListDirectory', 'OpenDirectory', 'NextDirectory':
+      const Data: int64 := ArrayType(var State, Text);
+      const Handle: int64 := HostType(var State, 'Std.Io.Fs.Native', 'DirectoryCursor');
+      if Name = 'OpenDirectory' then
+        return IoCall(var State, [Text, Bool], Handle);
+      end if;
+
+      if Name = 'NextDirectory' then
+        return IoCall(var State, [Handle, Bool], Data);
+      end if;
+
+      return IoCall(var State, [Text], Data);
+    when 'CreateTemporary', 'TemporaryManage':
+      const Handle: int64 := HostType(var State, 'Std.Io.Fs.Native', 'Temporary');
+      if Name = 'CreateTemporary' then
+        return IoCall(var State, [Text, Text, Bool], Handle);
+      end if;
+
+      return IoCall(var State, [Handle, Count, Text], Text);
+    when 'WatchOpen', 'WatchWait':
+      const Handle: int64 := HostType(var State, 'Std.Io.Fs.Native', 'WatchHandle');
+      if Name = 'WatchOpen' then
+        return IoCall(var State, [Text, Bool], Handle);
+      end if;
+      const Data: int64 := ArrayType(var State, Text);
+      return IoCall(var State, [Handle, Count], Data);
+    when 'TryLock':
+      const Handle: int64 := HostType(var State, 'Std.Io.Fs.Native', 'FileLock');
+      return IoCall(var State, [Text, Count], Handle);
+    when 'StreamWrite':
+      return IoCall(var State, [Count, Bytes, Count], Count);
+    when 'StreamSharedClose':
+      return IoCall(var State, [Count], Bool);
+    when 'StreamRead', 'ReadAt':
+      return IoCall(var State, [Count, Count, Count], Bytes);
+    when 'WriteAt':
+      return IoCall(var State, [Count, Count, Bytes], Count);
+    when 'ShareStream', 'ShareFile', 'StreamPair', 'StreamEnd', 'StreamClose', 'OpenFile', 'OpenUnder', 'ReadChunk', 'FileControl', 'HandleWrite', 'RootChange', 'RootStat', 'RootList':
+      const Handle: int64 := HostType(var State, 'Std.Io.Fs.Native', 'Reader');
+      if Name = 'RootStat' or Name = 'RootList' then
+        const Data: int64 := ArrayType(
+          var State, if Name = 'RootStat' then
+            Count
+          else
+            Text
+          end if
+        );
+        return IoCall(var State, [Handle, Text], Data);
+      end if;
+
+      return case Name of
+        when 'ShareStream', 'ShareFile': IoCall(var State, [Handle], Count);
+        when 'StreamPair': IoCall(var State, [], Handle);
+        when 'StreamEnd': IoCall(var State, [Handle, Count], Handle);
+        when 'StreamClose': IoCall(var State, [Handle], Bool);
+        when 'OpenFile': IoCall(var State, [Text, Count], Handle);
+        when 'OpenUnder': IoCall(var State, [Handle, Text, Count], Handle);
+        when 'ReadChunk': IoCall(var State, [Handle, Count], Bytes);
+        when 'FileControl': IoCall(var State, [Handle, Count, Count], Count);
+        when 'HandleWrite': IoCall(var State, [Handle, Bytes], Count);
+        else IoCall(var State, [Handle, Count, Text, Text], Bool);
+      end case;
+    when 'ErrorCode':
+      const Failure: int64 := HostType(var State, 'Std.Io.Fs.Native', 'IoError');
+      return IoCall(var State, [Failure], Count);
+    else
+      return Types.Pending;
+  end case;
+end function;
+
+function StreamRoutine(var State: Model.WorkspaceSemantics; UnitName: string; Name: string): int64;
+begin
+  const Text: int64 := Scalar(var State, 'string');
+  const Bool: int64 := Scalar(var State, 'boolean');
+  const Count: int64 := Scalar(var State, 'uint64');
+  const NameOfHandle: string := case UnitName of
+    when 'Std.Net.Sockets.Native': 'TcpStream';
+    when 'Std.Net.Tls.Native': 'TlsStream';
+    else 'Handle';
+  end case;
+  const Handle: int64 := HostType(var State, UnitName, NameOfHandle);
+  const Listener: int64 := if UnitName = 'Std.Net.Sockets.Native' then
+    HostType(var State, UnitName, 'TcpListener')
+  else
+    Handle
+  end if;
+  const Failure: int64 := case UnitName of
+    when 'Std.Net.Sockets.Native': HostType(var State, UnitName, 'SocketError');
+    when 'Std.Net.Tls.Native': HostType(var State, UnitName, 'TlsError');
+    else HostType(var State, 'Std.Io.Fs.Native', 'IoError');
+  end case;
+  const ByteType: int64 := Scalar(var State, 'uint8');
+  const Bytes: int64 := ArrayType(var State, ByteType);
+  if Name = 'BindUdp' or Name = 'ShareUdp' or Name = 'UdpLocalPort' or Name = 'SendTo' or Name =
+    'ReceiveFrom'
+  then
+    const Socket: int64 := HostType(var State, UnitName, 'UdpSocket');
+    return case Name of
+      when 'BindUdp': HostCall(var State, [Text, Count], Socket, Failure);
+      when 'ShareUdp', 'UdpLocalPort': HostCall(var State, [Socket], Count, Failure);
+      when 'SendTo': HostCall(var State, [Socket, Text, Count, Bytes, Count], Count, Failure);
+      else HostCall(var State, [Socket, Count, Count], Bytes, Failure);
+    end case;
+  end if;
+
+  if Name in ['UpgradeTls', 'AcceptTls'] then
+    const TcpStream: int64 := HostType(var State, 'Std.Net.Sockets.Native', 'TcpStream');
+    return HostCall(var State, [TcpStream, Text, Count], Handle, Failure);
+  end if;
+
+  return case Name of
+    when 'SharedClose': HostCall(var State, [Count, Count], Bool, Failure);
+    when 'SharePipe', 'ShareTcp', 'ShareTls': HostCall(var State, [Handle], Count, Failure);
+    when 'SharedRead', 'SharedReceive': HostCall(var State, [Count, Count, Count], Bytes, Failure);
+    when 'SharedWrite': HostCall(var State, [Count, Bytes, Count], Count, Failure);
+    when 'SharedShutdown': HostCall(var State, [Count], Bool, Failure);
+    when 'SharedSend': HostCall(var State, [Count, Text, Count, Bytes, Count], Count, Failure);
+    when 'Listen': IoCall(var State, [Text, Bool], Handle);
+    when 'Connect': IoCall(var State, [Text, Count], Handle);
+    when 'ListenTcp': HostCall(var State, [Text, Count], Listener, Failure);
+    when 'ConnectTcp': HostCall(var State, [Text, Count, Count], Handle, Failure);
+    when 'ConnectTls': HostCall(var State, [Text, Count, Text, Count], Handle, Failure);
+    when 'Accept': HostCall(var State, [Listener, Count], Handle, Failure);
+    when 'CloseWrite': IoCall(var State, [Handle, Count], Bool);
+    when 'ReadBytes': HostCall(var State, [Handle, Count, Count], Bytes, Failure);
+    when 'WriteBytes': HostCall(var State, [Handle, Bytes, Count], Count, Failure);
+    when 'ShutdownWrite': HostCall(var State, [Handle], Bool, Failure);
+    when 'SharedAccept': HostCall(var State, [Count, Count], Handle, Failure);
+    when 'ShareListener', 'LocalPort': HostCall(var State, [Listener], Count, Failure);
+    else Types.Pending;
+  end case;
+end function;
+
+function ProcessRoutine(var State: Model.WorkspaceSemantics; Name: string): int64;
+begin
+  const Text: int64 := Scalar(var State, 'string');
+  const Bool: int64 := Scalar(var State, 'boolean');
+  const Count: int64 := Scalar(var State, 'uint64');
+  const Handle: int64 := HostType(var State, 'Std.Process.Native', 'Handle');
+  case Name of
+    when 'Start':
+      const Texts: int64 := ArrayType(var State, Text);
+      return IoCall(var State, [Text, Texts, Text, Texts, Bool, Count], Handle);
+    when 'StartDetached':
+      const Texts: int64 := ArrayType(var State, Text);
+      const Pid: int64 := Scalar(var State, 'int64');
+      return IoCall(var State, [Text, Texts, Text, Texts, Bool, Count], Pid);
+    when 'StartTerminal':
+      const Texts: int64 := ArrayType(var State, Text);
+      return IoCall(var State, [Text, Texts, Text, Texts, Bool, Count, Count], Handle);
+    when 'StartRedirected':
+      const Texts: int64 := ArrayType(var State, Text);
+      const File: int64 := HostType(var State, 'Std.Io.Fs.Native', 'Reader');
+      return IoCall(
+        var State,
+        [Text, Texts, Text, Texts, Bool, Count, Count, File, File, File],
+        Handle
+      );
+    when 'ResizeTerminal':
+      return IoCall(var State, [Handle, Count], Bool);
+    when 'SubscribeSignals':
+      const Subscription: int64 := HostType(var State, 'Std.Process.Native', 'SignalSubscription');
+      return IoCall(var State, [], Subscription);
+    when 'WaitSignal':
+      const Subscription: int64 := HostType(var State, 'Std.Process.Native', 'SignalSubscription');
+      return IoCall(var State, [Subscription, Count], Count);
+    when 'Next':
+      const Event: int64 := HostType(var State, 'Std.Process.Native', 'Event');
+      return IoCall(var State, [Handle, Count], Event);
+    when 'Stop', 'CloseStdin', 'RequestStop':
+      return IoCall(var State, [Handle], Bool);
+    when 'ShareChild':
+      return IoCall(var State, [Handle], Count);
+    when 'SharedClose':
+      return IoCall(var State, [Count], Bool);
+    when 'ReadOutput', 'SharedWrite', 'WriteStdin':
+      const ByteType: int64 := Scalar(var State, 'uint8');
+      const Bytes: int64 := ArrayType(var State, ByteType);
+      return case Name of
+        when 'ReadOutput': IoCall(var State, [Count, Count, Count], Bytes);
+        when 'SharedWrite': IoCall(var State, [Count, Bytes, Count], Count);
+        else IoCall(var State, [Handle, Bytes, Count], Count);
+      end case;
+    when 'Clock', 'ClockNanoseconds', 'WallClock', 'TerminalInfo':
+      return IoCall(var State, [], Count);
+    when 'WindowsTimeZone':
+      return IoCall(var State, [Count], Count);
+    when 'Environment':
+      return IoCall(var State, [Text], Text);
+    when 'Platform', 'ExecutablePath':
+      return Callable(var State, [], Text);
+    when 'Arguments':
+      const List: int64 := ArrayType(var State, Text);
+      return Callable(var State, [], List);
+    when 'SetExitCode':
+      const ByteType: int64 := Scalar(var State, 'uint8');
+      const VoidType: int64 := Scalar(var State, 'void');
+      return Callable(var State, [ByteType], VoidType);
+    else
+      return Types.Pending;
+  end case;
+end function;
+
+function MemoryRoutine(var State: Model.WorkspaceSemantics; Name: string): int64;
+begin
+  const Address: int64 := AddressType(var State);
+  const Count: int64 := Scalar(var State, 'uint64');
+  const ByteType: int64 := Scalar(var State, 'uint8');
+  const VoidType: int64 := Scalar(var State, 'void');
+  const TextType: int64 := Scalar(var State, 'string');
+  case Name of
+    when 'Free':
+      return Callable(var State, [Address], VoidType);
+    when 'Zero':
+      return Callable(var State, [Address, Count], VoidType);
+    when 'Copy':
+      return Callable(var State, [Address, Address, Count], VoidType);
+    when 'LoadU64':
+      return Callable(var State, [Address, Count], Count);
+    when 'StoreU64':
+      return Callable(var State, [Address, Count, Count], VoidType);
+    when 'LoadU8':
+      return Callable(var State, [Address, Count], ByteType);
+    when 'StoreU8':
+      return Callable(var State, [Address, Count, ByteType], VoidType);
+    when 'LoadAddress':
+      return Callable(var State, [Address, Count], Address);
+    when 'StoreAddress':
+      return Callable(var State, [Address, Count, Address], VoidType);
+    when 'AddressBits':
+      return Callable(var State, [Address], Count);
+    when 'Text':
+      return Callable(var State, [TextType], Address);
+    when 'Callback':
+      return Callable(var State, [Types.Pending], Address);
+    when 'Sse32':
+      return Callable(var State, [Count, Count, Count], Count);
+    when 'Invoke':
+      return Callable(var State, [Address, Address, Count], Count);
+    when 'AddressFromBits', 'Allocate', 'Stack', 'StaticStorage':
+      return Callable(var State, [Count], Address);
+    when 'Bindings', 'InheritedEnvironment', 'CurrentFiber', 'ExecutionCells', 'FramePointer':
+      return Callable(var State, [], Address);
+    when 'Service':
+      return Callable(var State, [Count, Count, Count, Count], Count);
+    else
+      return Types.Pending;
+  end case;
+end function;
+
+// Describe a known intrinsic routine without invoking the compiler or its emitter.
+public function Routine(var State: Model.WorkspaceSemantics; UnitName: string; Name: string): int64;
+begin
+  if UnitName = 'Runtime.Memory' then
+    return MemoryRoutine(var State, Name);
+  end if;
+
+  if UnitName = 'Std.Console.Native' then
+    const Handle: int64 := HostType(var State, UnitName, 'Handle');
+    const Count: int64 := Scalar(var State, 'uint64');
+    if Name in ['Write', 'WriteLn', 'WriteError', 'WriteErrorLn'] then
+      const VoidType: int64 := Scalar(var State, 'void');
+      return Callable(var State, [Types.Pending], VoidType);
+    end if;
+
+    return case Name of
+      when 'Open': IoCall(var State, [], Handle);
+      when 'Size', 'Share': IoCall(var State, [Handle], Count);
+      when 'SharedSize': IoCall(var State, [Count], Count);
+      when 'Read': IoCall(var State, [Handle, Count], Count);
+      else Types.Pending;
+    end case;
+  end if;
+
+  if (UnitName = 'Std.Crypto.Native') and (Name = 'RandomBytes') then
+    const Count: int64 := Scalar(var State, 'uint64');
+    const ByteType: int64 := Scalar(var State, 'uint8');
+    const ByteArray: int64 := ArrayType(var State, ByteType);
+    return IoCall(var State, [Count], ByteArray);
+  end if;
+
+  if UnitName = 'Std.Io.Fs.Native' then
+    return FileRoutine(var State, Name);
+  end if;
+
+  if UnitName in ['Std.Io.Pipes.Native', 'Std.Net.Sockets.Native', 'Std.Net.Tls.Native'] then
+    return StreamRoutine(var State, UnitName, Name);
+  end if;
+
+  const PublicProcess: boolean := Name in [
+    'Platform',
+    'ExecutablePath',
+    'Arguments',
+    'SetExitCode'
+  ];
+  if ((UnitName = 'Std.Process.Native') and not PublicProcess)
+    or ((UnitName = 'Std.Process') and (PublicProcess or (Name = 'Environment')))
+  then
+    return ProcessRoutine(var State, Name);
+  end if;
+
+  if (UnitName = 'Std.Net.Dns.Native') and (Name = 'Resolve') then
+    const Text: int64 := Scalar(var State, 'string');
+    const Addresses: int64 := ArrayType(var State, Text);
+    const Budget: int64 := Scalar(var State, 'uint64');
+    return IoCall(var State, [Text, Budget], Addresses);
+  end if;
+
+  return Types.Pending;
+end function;
+
+// Return whether the unqualified name introduces an intrinsic expression.
+public function IntrinsicName(Name: string): boolean;
+begin
+  return Name in ['array', 'Some', 'Ok', 'Error'];
+end function;
+
+end unit;
+

@@ -1,0 +1,14 @@
+// [Documentation](../../../docs/pascal/language/basics/operators.md)
+
+program BitIndex;
+
+begin
+  var Value: uint8 := 1;
+  var Index: uint8 := 8;
+  if Value[Index] then
+    null;
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,454 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Refactor.Rename;
+
+uses Std.Collections.ArrayList as Lists;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Native as Native;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Analysis.Query.Symbols as Symbols;
+uses Compiler.Cli.Refactor.Plan as SavedPlans;
+uses Compiler.Cli.Refactor.Query as Selectors;
+uses Compiler.Cli.Refactor.RenameOutput as Output;
+uses Compiler.Cli.Refactor.Targets as Targets;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Publish as Publication;
+uses Compiler.Cli.Shared.Usage as Usage;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Scanner as Scan;
+uses Compiler.Source.Text as SourceText;
+
+var FailureStatus: string := 'compile_error';
+
+procedure Status(Outcome: string; Message: string; ExitStatus: uint8);
+begin
+  Console.WriteLn(
+    Output.Header + Json.Quote(Outcome) + ',"message":' + Json.Quote(Message) +
+    CliDiagnostics.ProblemField(Message, ExitStatus) + '}'
+  );
+  Process.SetExitCode(ExitStatus);
+end procedure;
+
+// Report an invalid rename invocation. Include the HelpPath to command help and the specific
+// Message.
+public procedure UsageError(HelpPath: string; Message: string);
+begin
+  Usage.Report(HelpPath, Message, true, true);
+end procedure;
+
+procedure ReportFailure(Problems: array of Diagnostics.Diagnostic; LimitReached: boolean);
+begin
+  const Limit: string := if LimitReached then
+    ',"limitReached":true'
+  else
+    ''
+  end if;
+  Native.FailWithReport(
+    Output.Header + Json.Quote(FailureStatus) +
+    ',"diagnostics":' + CliDiagnostics.JsonDiagnostics(Problems) + Limit + '}'
+  );
+end procedure;
+
+function Prepare(
+  Sites: array of Query.Span;
+  Snapshot: Inputs.Snapshot;
+  Name: string
+): result of (dict of string to Edits.FilePlan, string);
+begin
+  var PerFile: Maps.Table of (string, Lists.Buffer of Edits.Edit) := Maps.Empty(Maps.HashText);
+  for Site: Query.Span in Sites do
+    const Path: string := Site.FilePath;
+    if not (Path in Snapshot.Files) or (Site.Bytes <> Snapshot.Files[Path]) then
+      return Error('The analyzed source changed at ' + Path + '. Retry the preview.');
+    end if;
+    const Expected: string := SourceText.Decode(Site.Bytes, Site.StartByte, Site.EndByte);
+    if Expected <> Name then
+      var Items: Lists.Buffer of Edits.Edit := case Maps.TryGet(PerFile, Path) of
+        when Some(const Existing: Lists.Buffer of Edits.Edit): Existing;
+        when None: Lists.Empty();
+      end case;
+      const Item: Edits.Edit := Edits.Edit(
+        StartByte := Site.StartByte,
+        EndByte := Site.EndByte,
+        Expected := Expected,
+        Replacement := Name
+      );
+      Lists.Append(var Items, Item);
+      Maps.Set(var PerFile, Path, Items);
+    end if;
+  end for;
+
+  var Plans: dict of string to Edits.FilePlan := [:];
+  for Row: Maps.Entry of (string, Lists.Buffer of Edits.Edit) in Maps.Entries(PerFile) do
+    Plans[Row.Key] := try Edits.Prepare(
+      Row.Key,
+      Snapshot.Files[Row.Key],
+      Lists.Finish(Row.Value)
+    );
+  end for;
+
+  return Ok(Plans);
+end function;
+
+function Shifted(At: int64; Path: string; Plans: dict of string to Edits.FilePlan): int64;
+begin
+  var Shift: int64 := 0;
+  if Path in Plans then
+    for Item: Edits.Edit in Plans[Path].Edits do
+      if Item.EndByte > At then
+        break;
+      end if;
+
+      Shift := Shift + Item.Replacement.Length() - (Item.EndByte - Item.StartByte);
+    end for;
+  end if;
+
+  return At + Shift;
+end function;
+
+function SiteKey(Site: Query.Span; Plans: dict of string to Edits.FilePlan): string;
+begin
+  return Site.FilePath + #0 + Diagnostics.FormatDecimal(
+    Shifted(Site.StartByte, Site.FilePath, Plans)
+  );
+end function;
+
+// Compare checked bindings after translating their byte offsets through the edit plan.
+type BindingSet = Maps.Table of (string, boolean);
+
+function Bindings(
+  World: Model.WorkspaceSemantics;
+  Selected: dict of string to boolean;
+  Plans: dict of string to Edits.FilePlan
+): BindingSet;
+begin
+  var Edges: BindingSet := Maps.Empty(Maps.HashText);
+  for Item: Model.UnitSemantics in World.Units do
+    if not (Identity.Key(Item.Source.Document.Path) in Selected) then
+      continue;
+    end if;
+
+    for Page: array of Model.RefRecord in Item.References do
+      for Ref: Model.RefRecord in Page do
+        const Use: Query.Span := Locations.Range(Item, Ref.UseSpan);
+        const Target: Query.Span := Locations.Declaration(World, Ref.TargetSymbol);
+        const Key: string := SiteKey(Use, Plans) + #0 + SiteKey(Target, Plans);
+        if not Maps.Contains(Edges, Key) then
+          Maps.Set(var Edges, Key, true);
+        end if;
+      end for;
+    end for;
+  end for;
+
+  return Edges;
+end function;
+
+function SameBindings(Expected: BindingSet; Actual: BindingSet): boolean;
+begin
+  if Maps.Length(Expected) <> Maps.Length(Actual) then
+    return false;
+  end if;
+
+  for Row: Maps.Entry of (string, boolean) in Maps.Entries(Expected) do
+    if not Maps.Contains(Actual, Row.Key) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Affected(
+  World: Model.WorkspaceSemantics;
+  Symbol: int64;
+  Overlay: dict of string to array of uint8
+): dict of string to boolean;
+begin
+  const Entity: Model.Symbol := Model.SymbolAt(World, Symbol);
+  var Selected: dict of string to boolean := [:];
+  for Path: string in Overlay do
+    Selected[Identity.Key(Path)] := true;
+  end for;
+
+  Selected[Identity.Key(World.Units[Entity.OwnerUnit].Source.Document.Path)] := true;
+  if Entity.Access = Model.Visibility.PublicName then
+    for Source: Model.UnitSemantics in World.Units do
+      for Alias: string in Source.Imports do
+        if Source.Imports[Alias] = Entity.OwnerUnit then
+          Selected[Identity.Key(Source.Source.Document.Path)] := true;
+          break;
+        end if;
+      end for;
+    end for;
+  end if;
+
+  return Selected;
+end function;
+
+procedure Recheck(
+  Recipe: SavedPlans.Request;
+  Target: int64;
+  CheckedContext: Analysis.Snapshot;
+  Original: Inputs.Snapshot;
+  Plans: dict of string to Edits.FilePlan;
+  Expected: option of SavedPlans.Plan;
+  DryRun: boolean
+);
+begin
+  const World: Model.WorkspaceSemantics := CheckedContext.World;
+  const Entity: Model.Symbol := Model.SymbolAt(World, Target);
+  const Owner: Model.UnitSemantics := World.Units[Entity.OwnerUnit];
+  const NewName: string := case Symbols.NameKey(Recipe.Name) of
+    when Some(const Key: string): Key;
+    when None: '';
+  end case;
+  if NewName in Owner.TopLevel then
+    const Collision: Model.Symbol := Model.SymbolAt(World, Owner.TopLevel[NewName]);
+    if Collision.Kind = Model.SymbolKind.TypeName then
+      Status(
+        'validation_failed',
+        'The new name changes checked symbol bindings in the selected context.',
+        1
+      );
+      return;
+    end if;
+  end if;
+  const Definition: Query.Span := Locations.Declaration(World, Target);
+  var Overlay: dict of string to array of uint8 := [:];
+  for Path: string in Plans do
+    Overlay[Path] := Plans[Path].Corrected;
+  end for;
+  const Selected: dict of string to boolean := Affected(World, Target, Overlay);
+  const Rechecked: Analysis.Snapshot := Analysis.Recheck(CheckedContext, Overlay, Selected);
+  const Verification: Core.Report := Core.Problems(Rechecked.World, 8);
+  if Verification.Problems.Length() > 0 then
+    FailureStatus := 'validation_failed';
+    ReportFailure(Verification.Problems, Verification.Limited);
+  end if;
+
+  const Slot: int64 := Locations.File(Rechecked.World, Definition.FilePath);
+  const Start: int64 := Shifted(Definition.StartByte, Definition.FilePath, Plans);
+  var Declared: boolean := false;
+  if Slot >= 0 then
+    case Symbols.AtPosition(Rechecked.World, Slot, Start) of
+      when Some(const Hit: Symbols.Match):
+        const Site: Query.Span := Locations.Declaration(Rechecked.World, Hit.Symbol);
+        Declared := (Site.FilePath = Definition.FilePath) and (Site.StartByte = Start)
+          and (SourceText.Decode(Site.Bytes, Site.StartByte, Site.EndByte) = Recipe.Name);
+      when None:
+        null;
+    end case;
+  end if;
+
+  if not Declared then
+    Status('validation_failed', 'The new name does not resolve to the selected declaration.', 1);
+    return;
+  end if;
+
+  if not SameBindings(
+    Bindings(World, Selected, Plans),
+    Bindings(Rechecked.World, Selected, [:])
+  )
+  then
+    Status(
+      'validation_failed',
+      'The new name changes checked symbol bindings in the selected context.',
+      1
+    );
+    return;
+  end if;
+
+  var FilePlanList: array of Edits.FilePlan := [];
+  for Path: string in Plans do
+    FilePlanList := FilePlanList + [Plans[Path]];
+  end for;
+
+  const CheckedPlan: SavedPlans.Plan := SavedPlans.Create(Recipe, Original.Files, Plans);
+  case Expected of
+    when Some(const Saved: SavedPlans.Plan):
+      if Saved.Inputs <> CheckedPlan.Inputs then
+        Status(
+          'stale_plan',
+          'The checked input set or its contents changed. Create a fresh preview.',
+          1
+        );
+      elsif Saved.Changes <> CheckedPlan.Changes then
+        Status(
+          'invalid_plan',
+          'The saved edits differ from the checked rename. Create a fresh preview.',
+          1
+        );
+      elsif DryRun then
+        Output.PrintPlan(World, Definition, CheckedPlan, FilePlanList);
+      else
+        Output.PrintPublication(Publication.Apply(Plans, Original.Files));
+      end if;
+
+      return;
+    when None:
+      null;
+  end case;
+
+  for Path: string in Original.Files do
+    if not Edits.Current(Path, Original.Files[Path]) then
+      Status('source_changed', 'The analyzed input changed at ' + Path + '. Retry the preview.', 1);
+      return;
+    end if;
+  end for;
+
+  Output.PrintPlan(World, Definition, CheckedPlan, FilePlanList);
+end procedure;
+
+// Preview a checked rename to Name in Context, selected by Selector (either --symbol or --file,
+// --line, and --column). Report the plan as JSON.
+public procedure Execute(Context: string; Selector: Targets.Target; Name: string);
+begin
+  const HelpPath: string := 'fpas refactor rename';
+  const Style: Paths.Style := Paths.NativeStyle();
+  if not (Paths.Extension(Context, Style) in ['.fpas', '.fpasproj', '.workspace']) then
+    UsageError(HelpPath, 'Pass a program source, .fpasproj project, or .workspace as the context.');
+    return;
+  end if;
+  var Resolved: Targets.ResolvedTarget := Targets.ResolvedTarget();
+  case Targets.ValidateTarget(Selector) of
+    when Ok(const Valid: Targets.ResolvedTarget):
+      Resolved := Valid;
+    when Error(const Reason: string):
+      UsageError(HelpPath, Reason);
+      return;
+  end case;
+
+  if not Scan.IsIdentifier(Name) then
+    UsageError(HelpPath, '--new-name must be a valid FPAS identifier.');
+    return;
+  end if;
+
+  const Recipe: SavedPlans.Request := SavedPlans.Request(
+    Context := OutputPaths.Absolute(Context), SourceFile := OutputPaths.Absolute(Resolved.FilePath),
+    Line := Resolved.Line, Column := Resolved.Column, Name := Name
+  );
+  Analyze(Recipe, Resolved.Symbol, Resolved.SymbolKey, Resolved.Offset, None, false);
+end procedure;
+
+// Load the rename preview at PlanPath, revalidate its inputs and proposed edits, and publish the
+// checked replacements (or preview only when DryRun is true).
+public procedure Apply(PlanPath: string; DryRun: boolean);
+begin
+  if PlanPath = '' then
+    UsageError('fpas refactor apply', 'Pass a saved rename preview with --plan.');
+    return;
+  end if;
+
+  case SavedPlans.Load(PlanPath) of
+    when Error(const Message: string):
+      Status('invalid_plan', Message, 1);
+    when Ok(const Saved: SavedPlans.Plan):
+      const Recipe: SavedPlans.Request := Saved.Recipe;
+      if not Scan.IsIdentifier(Recipe.Name)
+        or not (Paths.Extension(
+        Recipe.Context,
+        Paths.NativeStyle()
+      ) in ['.fpas', '.fpasproj', '.workspace'])
+      then
+        Status('invalid_plan', 'The plan needs a valid FPAS name and context.', 1);
+        return;
+      end if;
+
+      case SavedPlans.StateOf(Saved.Inputs) of
+        when SavedPlans.InputState.Original:
+          Analyze(Recipe, '', '', -1, Some(Saved), DryRun);
+        when SavedPlans.InputState.Applied:
+          Status('already_applied', 'The saved after-state matches the files on disk.', 0);
+        when SavedPlans.InputState.Stale:
+          Status('stale_plan', 'A checked input changed. Create a fresh preview.', 1);
+      end case;
+  end case;
+end procedure;
+
+procedure Analyze(
+  Recipe: SavedPlans.Request;
+  Symbol: string;
+  SymbolKey: string;
+  Offset: int64;
+  Expected: option of SavedPlans.Plan;
+  DryRun: boolean
+);
+begin
+  FailureStatus := 'compile_error';
+  Diagnostics.BeginCompilation(8);
+  Diagnostics.OnError := ReportFailure;
+  const CheckedContext: Analysis.Snapshot := Analysis.Check(Recipe.Context, [:]);
+  const World: Model.WorkspaceSemantics := CheckedContext.World;
+  const Issues: Core.Report := Core.Problems(World, 8);
+  if Issues.Problems.Length() > 0 then
+    ReportFailure(Issues.Problems, Issues.Limited);
+  end if;
+  const Selector: Targets.ResolvedTarget := Targets.ResolvedTarget(
+    Symbol := Symbol, SymbolKey := SymbolKey, FilePath := Recipe.SourceFile,
+    Line := Recipe.Line, Column := Recipe.Column, Offset := Offset
+  );
+  case Selectors.Select(World, Selector) of
+    when Some(const Hit: Symbols.Match):
+      const Item: Model.Symbol := Model.SymbolAt(World, Hit.Symbol);
+      if Item.Kind = Model.SymbolKind.Parameter then
+        Status(
+          'unsupported_target',
+          'Select a routine or a const, var, or using const declaration.',
+          1
+        );
+        return;
+      end if;
+      const Definition: Query.Span := Locations.Declaration(World, Hit.Symbol);
+      const Sites: array of Query.Span := [Definition] + Symbols.References(
+        World,
+        Hit.Symbol,
+        0,
+        -1
+      ).Sites;
+      const Snapshot: Inputs.Snapshot := Analysis.Observed(CheckedContext);
+      for Site: Query.Span in Sites do
+        if not (Site.FilePath in Snapshot.Editable) then
+          Status(
+            'read_only',
+            'The edit would affect a source outside the selected projects: ' + Site.FilePath + '.',
+            1
+          );
+          return;
+        end if;
+      end for;
+      const At: Diagnostics.Location := Diagnostics.Locate(
+        Definition.FilePath,
+        Definition.Bytes,
+        Definition.StartByte
+      );
+      const Concrete: SavedPlans.Request := Recipe with
+        SourceFile := Definition.FilePath;
+        Line := At.Line;
+        Column := At.Column;
+      end with;
+      case Prepare(Sites, Snapshot, Concrete.Name) of
+        when Ok(const Plans: dict of string to Edits.FilePlan):
+          Recheck(Concrete, Hit.Symbol, CheckedContext, Snapshot, Plans, Expected, DryRun);
+        when Error(const Message: string):
+          Status('validation_failed', Message, 1);
+      end case;
+    when None:
+      null;
+  end case;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,134 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapIfExpressions;
+
+var Trace: array of int64 := [];
+var Released: array of int64 := [];
+
+type Box = record
+  public Id: int64;
+
+  release procedure Close(Self: Box);
+  begin
+    Released := Released + [Self.Id];
+  end procedure;
+end record;
+
+function Flag(Step: int64; Value: boolean): boolean;
+begin
+  Trace := Trace + [Step];
+  return Value;
+end function;
+
+function Pick(Step: int64; Value: int64): int64;
+begin
+  Trace := Trace + [Step];
+  return Value;
+end function;
+
+function Take(Step: int64; Id: int64): Box;
+begin
+  Trace := Trace + [Step];
+  return Box(Id := Id);
+end function;
+
+procedure Expect(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure Reset();
+begin
+  Trace := [];
+  Released := [];
+end procedure;
+
+begin
+  const Middle: int64 := if Flag(1, false) then
+    Pick(2, 10)
+  elsif Flag(3, true) then
+    Pick(4, 20)
+  elsif Flag(5, true) then
+    Pick(6, 30)
+  else
+    Pick(7, 40)
+  end if;
+  Expect((Middle = 20) and (Trace = [1, 3, 4]), 'Middle branch');
+
+  Reset();
+  const First: int64 := if Flag(1, true) then
+    Pick(2, 10)
+  elsif Flag(3, true) then
+    Pick(4, 20)
+  else
+    Pick(5, 30)
+  end if;
+  Expect((First = 10) and (Trace = [1, 2]), 'First branch');
+
+  Reset();
+  const Last: int64 := if Flag(1, false) then
+    Pick(2, 10)
+  elsif Flag(3, false) then
+    Pick(4, 20)
+  else
+    Pick(5, 30)
+  end if;
+  Expect((Last = 30) and (Trace = [1, 3, 5]), 'Else branch');
+
+  const Word: string := if false then
+    'a'
+  elsif true then
+    'b'
+  else
+    'c'
+  end if;
+  Expect(Word = 'b', 'String branch');
+
+  const Count: int64 := if false then
+    1
+  elsif false then
+    2
+  else
+    3
+  end if;
+  Expect(Count = 3, 'Typed integer branch');
+
+  const Sum: int64 := if false then
+    1
+  elsif true then
+    2
+  else
+    3
+  end if + 7;
+  Expect(Sum = 9, 'Operator after end if');
+
+  const Nested: int64 := if false then
+    1
+  else
+    if true then
+      2
+    else
+      3
+    end if
+  end if;
+  Expect(Nested = 2, 'Nested else if');
+
+  Reset();
+  begin
+    using const Chosen: Box := if Flag(1, false) then
+      Take(2, 10)
+    elsif Flag(3, true) then
+      Take(4, 20)
+    else
+      Take(5, 30)
+    end if;
+    Expect((Chosen.Id = 20) and (Trace = [1, 3, 4]) and (Released.Length() = 0), 'Live resource');
+  end;
+
+  Expect(Released = [20], 'Released resource');
+end;
+
+end program;
+

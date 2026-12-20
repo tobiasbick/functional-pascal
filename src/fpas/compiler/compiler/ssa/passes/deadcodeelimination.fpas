@@ -1,0 +1,293 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.DeadCodeElimination;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+procedure Mark(Marked: Mem.Address; Work: Mem.Address; var WorkCount: int64; Id: int64);
+begin
+  if not Scratch.GetBool(Marked, Id) then
+    Scratch.SetBool(Marked, Id, true);
+    Scratch.SetIdx(Work, WorkCount, Id);
+    WorkCount := WorkCount + 1;
+  end if;
+end procedure;
+
+function IsRemovable(Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  if Step.Destination < 0 then
+    return false;
+  end if;
+  const DestType: uint64 := Graph.ValueTypes[Step.Destination];
+  if (Step.Kind = Op.ConstBits) or (Step.Kind = Op.CopyValue) or (Step.Kind = Op.BoolNot)
+    or (Step.Kind = Op.InMask)
+    or (Step.Kind = Op.StaticText) or (Step.Kind = Op.RuntimeCallback)
+  then
+    return true;
+  elsif (Step.Kind = Op.LoadConst) and Step.HasBits then
+    return true;
+  elsif (Step.Kind = Op.BitAnd) or (Step.Kind = Op.BitOr) or (Step.Kind = Op.BitXor)
+    or (Step.Kind = Op.BitNot)
+  then
+    return Op.IsMachineInt(DestType);
+  elsif Step.Kind = Op.Compare then
+    return Op.IsUnboxedScalar(Graph.ValueTypes[Step.Inputs[0]]);
+  elsif (Step.Kind in [
+    Op.MakeClosure,
+    Op.MakeVariant
+  ]) and (Graph.ValueRoles[Step.Destination] = Op.RoleValue)
+  then
+    return true;
+  end if;
+
+  return false;
+end function;
+
+function LiveSlots(
+  Values: array of int64;
+  Parameters: array of int64;
+  Map: Mem.Address;
+  Slots: Mem.Address
+): array of int64;
+begin
+  var Count: int64 := 0;
+  var Changed: boolean := false;
+  for I: int64 := 0 to Parameters.Length() - 1 do
+    if Scratch.GetIdx(Map, Parameters[I]) >= 0 then
+      const Id: int64 := Scratch.GetIdx(Map, Values[I]);
+      Scratch.SetIdx(Slots, Count, Id);
+      Changed := Changed or (Id <> Values[I]);
+      Count := Count + 1;
+    end if;
+  end for;
+
+  if (Count = Values.Length()) and not Changed then
+    return Values;
+  elsif Count = 0 then
+    return [];
+  end if;
+
+  return Scratch.IdxToArray(Slots, Count);
+end function;
+
+function Remap(Step: Ssa.Instruction; Map: Mem.Address): Ssa.Instruction;
+begin
+  var Output: Ssa.Instruction := Step;
+  if Step.Destination >= 0 then
+    const Id: int64 := Scratch.GetIdx(Map, Step.Destination);
+    if Id <> Step.Destination then
+      Output.Destination := Id;
+    end if;
+  end if;
+
+  for I: int64 := 0 to Step.Inputs.Length() - 1 do
+    const Input: int64 := Step.Inputs[I];
+    const Id: int64 := Scratch.GetIdx(Map, Input);
+    if Id <> Input then
+      Output.Inputs[I] := Id;
+    end if;
+  end for;
+
+  return Output;
+end function;
+
+function Rewrite(
+  Body: Ssa.Block;
+  Blocks: array of Ssa.Block;
+  Map: Mem.Address;
+  Slots: Mem.Address;
+  Positions: Mem.Address
+): Ssa.Block;
+begin
+  var Output: Ssa.Block := Body;
+  if Body.Parameters.Length() > 0 then
+    Output.Parameters := LiveSlots(Body.Parameters, Body.Parameters, Map, Slots);
+  end if;
+
+  // Store only indices in the region. The input graph keeps each instruction rooted.
+  var Count: int64 := 0;
+  for I: int64 := 0 to Body.Operations.Length() - 1 do
+    const Id: int64 := Body.Operations[I].Destination;
+    if (Id < 0) or (Scratch.GetIdx(Map, Id) >= 0) then
+      Scratch.SetIdx(Positions, Count, I);
+      Count := Count + 1;
+    end if;
+  end for;
+
+  if Body.Operations.Length() > 0 then
+    Output.Operations := array.Generate(
+      Count, function(I: int64): Ssa.Instruction begin
+        return Remap(Body.Operations[Scratch.GetIdx(Positions, I)], Map);
+      end function
+    );
+  end if;
+
+  if Body.Operand >= 0 then
+    Output.Operand := Scratch.GetIdx(Map, Body.Operand);
+  end if;
+
+  for I: int64 := 0 to Body.Edges.Length() - 1 do
+    const Edge: Ssa.Edge := Body.Edges[I];
+    if Edge.Arguments.Length() > 0 then
+      Output.Edges[I].Arguments := LiveSlots(
+        Edge.Arguments,
+        Blocks[Edge.Target].Parameters,
+        Map,
+        Slots
+      );
+    end if;
+  end for;
+
+  return Output;
+end function;
+
+// Marking needs one pair per input or argument. Rewriting needs one index per operation
+// in the largest block, including side effects without inputs or destinations.
+function Capacity(Blocks: array of Ssa.Block): int64;
+begin
+  var Pairs: int64 := 0;
+  var Largest: int64 := 0;
+  for Body: Ssa.Block in Blocks do
+    if Body.Operations.Length() > Largest then
+      Largest := Body.Operations.Length();
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      Pairs := Pairs + Step.Inputs.Length();
+    end for;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      Pairs := Pairs + Edge.Arguments.Length();
+    end for;
+  end for;
+
+  return if Pairs * 2 > Largest then
+    Pairs * 2
+  else
+    Largest
+  end if;
+end function;
+
+procedure Link(Heads: Mem.Address; Pairs: Mem.Address; var Next: int64; Id: int64; Input: int64);
+begin
+  Scratch.SetIdx(Pairs, Next, Input);
+  Scratch.SetIdx(Pairs, Next + 1, Scratch.GetIdx(Heads, Id));
+  Scratch.SetIdx(Heads, Id, Next);
+  Next := Next + 2;
+end procedure;
+
+// Remove unused pure definitions from verified Graph and compact value IDs.
+// Preserves entry parameters, side effects, checked operations, and trace positions.
+public function Optimize(Graph: Ssa.Graph): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+ensures (Out: Ssa.Graph): Out.Blocks.Length() = Graph.Blocks.Length();
+begin
+  const N: int64 := Graph.ValueTypes.Length();
+  const Space: int64 := Capacity(Graph.Blocks);
+  const FlagWords: int64 := (N + 7) div 8;
+  using const Storage: Scratch.Region := Scratch.Reserve(2 * N + Space + FlagWords);
+  const Work: Mem.Address := Scratch.Slice(Storage, 0, N);
+  const Heads: Mem.Address := Scratch.Slice(Storage, N, N);
+  const Pairs: Mem.Address := Scratch.Slice(Storage, 2 * N, Space);
+  const Marked: Mem.Address := Scratch.Slice(Storage, 2 * N + Space, FlagWords);
+  var WorkCount: int64 := 0;
+  var Next: int64 := 0;
+
+  for Id: int64 in Graph.Blocks[0].Parameters do
+    Mark(Marked, Work, var WorkCount, Id);
+  end for;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    if Body.Operand >= 0 then
+      Mark(Marked, Work, var WorkCount, Body.Operand);
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if IsRemovable(Graph, Step) then
+        for Input: int64 in Step.Inputs do
+          Link(Heads, Pairs, var Next, Step.Destination, Input);
+        end for;
+      else
+        // Effects and trapping operations always execute, so their operands are roots.
+        if Step.Destination >= 0 then
+          Mark(Marked, Work, var WorkCount, Step.Destination);
+        end if;
+
+        for Input: int64 in Step.Inputs do
+          Mark(Marked, Work, var WorkCount, Input);
+        end for;
+      end if;
+    end for;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      const Parameters: array of int64 := Graph.Blocks[Edge.Target].Parameters;
+      for I: int64 := 0 to Parameters.Length() - 1 do
+        Link(Heads, Pairs, var Next, Parameters[I], Edge.Arguments[I]);
+      end for;
+    end for;
+  end for;
+
+  var Cursor: int64 := 0;
+  while Cursor < WorkCount do
+    var At: int64 := Scratch.GetIdx(Heads, Scratch.GetIdx(Work, Cursor));
+    while At >= 0 do
+      Mark(Marked, Work, var WorkCount, Scratch.GetIdx(Pairs, At));
+      At := Scratch.GetIdx(Pairs, At + 1);
+    end while;
+
+    Cursor := Cursor + 1;
+  end while;
+
+  if WorkCount = N then
+    return Graph;
+  end if;
+
+  // No dependency survives marking. Replace the heads with the old-to-new map
+  // and reuse the queue for the inverse map until all value tables are complete.
+  const Map: Mem.Address := Heads;
+  const KeepIds: Mem.Address := Work;
+  var KeptCount: int64 := 0;
+  for Id: int64 := 0 to N - 1 do
+    if Scratch.GetBool(Marked, Id) then
+      Scratch.SetIdx(Map, Id, KeptCount);
+      Scratch.SetIdx(KeepIds, KeptCount, Id);
+      KeptCount := KeptCount + 1;
+    else
+      Scratch.SetIdx(Map, Id, -1);
+    end if;
+  end for;
+
+  var Output: Ssa.Graph := Graph;
+  Output.ValueTypes := array.Generate(
+    KeptCount,
+    function(I: int64): uint64 begin
+      return Graph.ValueTypes[Scratch.GetIdx(KeepIds, I)];
+    end function
+  );
+  Output.ValueRoles := array.Generate(
+    KeptCount,
+    function(I: int64): uint64 begin
+      return Graph.ValueRoles[Scratch.GetIdx(KeepIds, I)];
+    end function
+  );
+  Output.ValueTraced := array.Generate(
+    KeptCount,
+    function(I: int64): boolean begin
+      return Graph.ValueTraced[Scratch.GetIdx(KeepIds, I)];
+    end function
+  );
+  // Parameters are distinct SSA definitions, so each slot list fits in Work.
+  Output.Blocks := array.Generate(
+    Graph.Blocks.Length(),
+    function(B: int64): Ssa.Block begin
+      return Rewrite(Graph.Blocks[B], Graph.Blocks, Map, Work, Pairs);
+    end function
+  );
+  return Output;
+end function;
+
+end unit;
+

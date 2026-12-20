@@ -1,0 +1,203 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/watch.md)
+
+unit Std.Io.Fs.Watch;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.Native as Native;
+uses Std.Process.Native as Clock;
+
+// Scoped watch on a directory. Bind it with `using const`.
+public type Handle = Native.WatchHandle;
+
+// Open a watch on the immediate entries of the directory at Path.
+public function Open(Path: string): result of (Handle, Fs.IoError);
+begin
+  return Native.WatchOpen(Path, false);
+end function;
+
+// Return Ok(true) when the directory view needs a fresh scan.
+// Return Ok(false) if no change arrives within TimeoutMs. Zero polls once.
+public function Wait(DirectoryWatch: Handle; TimeoutMs: uint64): result of (boolean, Fs.IoError);
+begin
+  return Ok((try Native.WatchWait(DirectoryWatch, TimeoutMs)).Length() <> 0);
+end function;
+
+// Kind of a change observed between two directory snapshots.
+public type ChangeKind = enum
+  Added;
+  Removed;
+  Modified;
+  RenameFrom;
+  RenameTo;
+  Rescan;
+end enum;
+
+// Change to an entry at a path relative to the watched directory.
+public type Change = record
+  // Kind of change between snapshots.
+  public Kind: ChangeKind;
+  // Path relative to the root of the snapshot.
+  public RelativePath: string;
+end record;
+
+// Open a native event stream. Recursive includes changes below subdirectories.
+public function OpenEvents(Path: string; Recursive: boolean): result of (Handle, Fs.IoError);
+begin
+  return Native.WatchOpen(Path, Recursive);
+end function;
+
+// Return one batch of changes. Rescan requests a fresh enumeration of the root.
+public function NextEvents(
+  DirectoryWatch: Handle;
+  TimeoutMs: uint64
+): result of (array of Change, Fs.IoError);
+begin
+  const Raw: array of string := try Native.WatchWait(DirectoryWatch, TimeoutMs);
+  if Raw.Length() mod 2 <> 0 then
+    return Error(Fs.IoError.Other);
+  end if;
+  var Changes: array of Change := [];
+  for Index: int64 := 0 to Raw.Length() div 2 - 1 do
+    var Kind: ChangeKind := ChangeKind.Rescan;
+    case Raw[2 * Index] of
+      when 'a':
+        Kind := ChangeKind.Added;
+      when 'd':
+        Kind := ChangeKind.Removed;
+      when 'm':
+        Kind := ChangeKind.Modified;
+      when 'f':
+        Kind := ChangeKind.RenameFrom;
+      when 't':
+        Kind := ChangeKind.RenameTo;
+      when 'r':
+        null;
+      else
+        return Error(Fs.IoError.Other);
+    end case;
+
+    Changes := Changes + [Change(Kind := Kind, RelativePath := Raw[2 * Index + 1])];
+  end for;
+
+  return Ok(Changes);
+end function;
+
+// State for successive scans of the same directory. Initialize with Snapshot.
+public type TreeState = record
+  public Path: string;
+  public Recursive: boolean;
+  public MaxEntries: uint64;
+  public Entries: dict of string to Fs.EntryInfo;
+end record;
+
+// Capture metadata for at most MaxEntries entries. Recursive also visits real subdirectories.
+public function Snapshot(
+  Path: string;
+  Recursive: boolean;
+  MaxEntries: uint64
+): result of (TreeState, Fs.IoError);
+begin
+  using const Scan: Native.DirectoryCursor := try (if Recursive then
+    Directory.OpenTree(Path)
+  else
+    Directory.Open(Path)
+  end if);
+  var Entries: dict of string to Fs.EntryInfo := [:];
+  var Count: uint64 := 0;
+  while true do
+    case Directory.Next(Scan) of
+      when Ok(None):
+        return Ok(
+          TreeState(
+            Path := Path,
+            Recursive := Recursive,
+            MaxEntries := MaxEntries,
+            Entries := Entries
+          )
+        );
+      when Ok(Some(const Entry: Directory.Entry)):
+        case Fs.Stat(Entry.Path) of
+          when Ok(const Info: Fs.EntryInfo):
+            if Count >= MaxEntries then
+              return Error(Fs.IoError.Limit);
+            end if;
+
+            Entries[Entry.RelativePath] := Info;
+            Count := Count + 1;
+          when Error(Fs.IoError.NotFound):
+            null;
+          when Error(const Cause: Fs.IoError):
+            return Error(Cause);
+        end case;
+      when Error(Fs.IoError.NotFound):
+        null;
+      when Error(const Cause: Fs.IoError):
+        return Error(Cause);
+    end case;
+  end while;
+end function;
+
+function Different(Old: Fs.EntryInfo; Current: Fs.EntryInfo): boolean;
+begin
+  return (Old.Kind <> Current.Kind) or (Old.Size <> Current.Size) or (Old.Identity <>
+    Current.Identity)
+    or (Old.ModifiedAt <> Current.ModifiedAt) or (Old.ChangedAt <> Current.ChangedAt)
+    or (Old.Attributes <> Current.Attributes);
+end function;
+
+function Delta(Old: TreeState; Current: TreeState): array of Change;
+begin
+  var Changes: array of Change := [];
+  for Path: string in Old.Entries do
+    if Path in Current.Entries then
+      if Different(Old.Entries[Path], Current.Entries[Path]) then
+        Changes := Changes + [Change(Kind := ChangeKind.Modified, RelativePath := Path)];
+      end if;
+    else
+      Changes := Changes + [Change(Kind := ChangeKind.Removed, RelativePath := Path)];
+    end if;
+  end for;
+
+  for Path: string in Current.Entries do
+    if not (Path in Old.Entries) then
+      Changes := Changes + [Change(Kind := ChangeKind.Added, RelativePath := Path)];
+    end if;
+  end for;
+
+  return Changes;
+end function;
+
+// Wait for changes since State. Wake is an open watch on the same root.
+// A timeout returns an empty array. Rescan at most 100 ms after a wait starts.
+// A rename appears as a removal and an addition.
+public function WaitChanges(
+  Wake: Handle;
+  var State: TreeState;
+  TimeoutMs: uint64
+): result of (array of Change, Fs.IoError);
+begin
+  const Started: uint64 := try Clock.Clock();
+  while true do
+    const Current: TreeState := try Snapshot(State.Path, State.Recursive, State.MaxEntries);
+    const Changes: array of Change := Delta(State, Current);
+    State := Current;
+    if Changes.Length() <> 0 then
+      return Ok(Changes);
+    end if;
+    const Elapsed: uint64 := (try Clock.Clock()) - Started;
+    if Elapsed >= TimeoutMs then
+      return Ok([]);
+    end if;
+    const Remaining: uint64 := TimeoutMs - Elapsed;
+    const Slice: uint64 := if Remaining > 100 then
+      100
+    else
+      Remaining
+    end if;
+    discard try Wait(Wake, Slice);
+  end while;
+end function;
+
+end unit;
+

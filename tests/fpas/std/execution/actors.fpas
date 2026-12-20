@@ -1,0 +1,286 @@
+// [Documentation](../../../../docs/pascal/std/execution/actors.md#verification)
+
+program ActorsContract;
+
+uses Std.Collections.TreeMap as TreeMap;
+uses Std.Console as Console;
+uses Std.Execution.Actors as Actors;
+uses Std.Execution.Dispatchers as Dispatchers;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+type Fault = error
+  Missing;
+  Refused;
+end error;
+
+type Command = enum
+  Put(Key: string; Value: int64);
+  Get(Key: string);
+  Count;
+  Pause(Milliseconds: int64);
+end enum;
+
+type Scores = TreeMap.Table of (string, int64);
+
+type ScoreActor = Actors.Actor of (Scores, Command, int64, Fault);
+
+type ScoreRef = Actors.Ref of (Command, int64, Fault);
+
+function Apply(var State: Scores; Request: Command): result of (int64, Fault);
+begin
+  case Request of
+    when Command.Put(const Key: string, const Value: int64):
+      TreeMap.Set(var State, Key, Value);
+      return Ok(TreeMap.Length(State));
+    when Command.Get(const Key: string):
+      return case TreeMap.TryGet(State, Key) of
+        when Some(const Value: int64): Ok(Value);
+        when None: Error(Fault.Missing);
+      end case;
+    when Command.Count:
+      return Ok(TreeMap.Length(State));
+    when Command.Pause(const Milliseconds: int64):
+      discard Timers.Sleep(Time.FromMilliseconds(Milliseconds));
+      return Ok(0);
+  end case;
+end function;
+
+function Describe(Answer: Actors.Answer of (int64, Fault)): string;
+begin
+  return case Answer of
+    when Actors.Answer.Replied(Ok(const Value: int64)): Format.Int64(Value, Format.Radix.Decimal);
+    when Actors.Answer.Replied(Error(Fault.Missing)): 'missing';
+    when Actors.Answer.Replied(Error(_)): 'error';
+    when Actors.Answer.Busy: 'busy';
+    when Actors.Answer.TimedOut: 'timeout';
+    when Actors.Answer.Closed: 'closed';
+  end case;
+end function;
+
+procedure Report(Label: string; Target: ScoreRef; Request: Command; TimeoutMs: uint64);
+begin
+  Console.Write(Label + '=' + Describe(Actors.Ask(Target, Request, TimeoutMs)) + ';');
+end procedure;
+
+procedure CheckCapacity(Within: Tasks.Scope; Ui: Dispatchers.Dispatcher);
+begin
+  const Limited: ScoreActor := Actors.Spawn(
+    Within,
+    TreeMap.Empty(),
+    Apply,
+    Actors.SpawnOptions(Capacity := 1, Placement := Actors.Placement.Bound(Ui))
+  );
+  const Target: ScoreRef := Actors.Address(Limited);
+  discard Actors.Tell(Target, Command.Put('first', 1));
+  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Waiting: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+    Within, function(): result of (boolean, Fault) begin
+      discard Mailboxes.Offer(Started, true);
+      return Ok(Actors.TellWhenReady(Target, Command.Put('second', 2)));
+    end function
+  );
+  if Mailboxes.Receive(Started, 1000) <> Mailboxes.Delivery.Received(true) then
+    panic('Missing waiting sender');
+  end if;
+
+  discard Dispatchers.Pump(Ui);
+  if not Tasks.Join(Waiting).Unwrap().Unwrap() then
+    panic('The sender must wait for inbox capacity');
+  end if;
+
+  Actors.Close(Limited);
+  discard Dispatchers.Pump(Ui);
+  if (TreeMap.Length(Actors.Join(Limited).Unwrap()) <> 2)
+    or Actors.TellWhenReady(Target, Command.Count)
+  then
+    panic('Closing must drain both messages and reject later sends');
+  end if;
+end procedure;
+
+procedure CheckStopped(Within: Tasks.Scope);
+begin
+  const Woken: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Ui: Dispatchers.Dispatcher := Dispatchers.AttachCurrent(
+    Some(
+      procedure() begin
+        discard Mailboxes.Offer(Woken, true);
+      end procedure
+    )
+  );
+  const Settings: Actors.SpawnOptions := Actors.SpawnOptions(
+    Placement := Actors.Placement.Bound(Ui)
+  );
+  const Pending: ScoreActor := Actors.Spawn(Within, TreeMap.Empty(), Apply, Settings);
+  const Sender: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+    Within, function(): result of (boolean, Fault) begin
+      return Ok(Actors.Ask(Actors.Address(Pending), Command.Count, 2000) = Actors.Answer.Closed);
+    end function
+  );
+  if Mailboxes.Receive(Woken, 1000) <> Mailboxes.Delivery.Received(true) then
+    panic('Missing bound actor turn');
+  end if;
+
+  Actors.Close(Pending);
+  Actors.Stop(Pending);
+  if not Tasks.Join(Sender).Unwrap().Unwrap() or (Actors.Join(Pending) <> None) then
+    panic('Stop must reject queued requests');
+  end if;
+
+  discard Dispatchers.Pump(Ui);
+  if Actors.Join(Pending) <> None then
+    panic('A late turn cannot publish drained state after Stop');
+  end if;
+
+  const Drained: ScoreActor := Actors.Spawn(Within, TreeMap.Empty(), Apply, Settings);
+  discard Actors.Tell(Actors.Address(Drained), Command.Put('key', 1));
+  Actors.Close(Drained);
+  discard Dispatchers.Pump(Ui);
+  Actors.Stop(Drained);
+  if TreeMap.Length(Actors.Join(Drained).Unwrap()) <> 1 then
+    panic('Stop cannot discard an already published result');
+  end if;
+
+  CheckCapacity(Within, Ui);
+
+  // Closing the dispatcher can reject the next turn while requests remain queued.
+  const Busy: ScoreActor := Actors.Spawn(Within, TreeMap.Empty(), Apply, Settings);
+  for I: int64 := 1 to 33 do
+    discard Actors.Tell(Actors.Address(Busy), Command.Count);
+  end for;
+
+  Dispatchers.Close(Ui);
+  discard Dispatchers.Pump(Ui);
+  if (Actors.Tell(Actors.Address(Busy), Command.Count) <> Mailboxes.Admission.Closed)
+    or (Actors.Join(Busy) <> None)
+  then
+    panic('A rejected continuation must stop the actor');
+  end if;
+
+  const Rejected: ScoreActor := Actors.Spawn(Within, TreeMap.Empty(), Apply, Settings);
+  if Actors.Ask(Actors.Address(Rejected), Command.Count, 100) <> Actors.Answer.Closed then
+    panic('A closed dispatcher must release the waiting sender');
+  end if;
+
+  Actors.Close(Rejected);
+  if Actors.Join(Rejected) <> None then
+    panic('A rejected turn must stop the actor');
+  end if;
+end procedure;
+
+function Exercise(Within: Tasks.Scope): result of (int64, Fault);
+begin
+  const Table: ScoreActor := Actors.Spawn(
+    Within, TreeMap.Empty(), Apply, Actors.SpawnOptions(Capacity := 4)
+  );
+  const TableRef: ScoreRef := Actors.Address(Table);
+  if Actors.Tell(TableRef, Command.Put('b', 2)) <> Mailboxes.Admission.Accepted then
+    return Error(Fault.Refused);
+  end if;
+
+  Report('put', TableRef, Command.Put('a', 1), 1000);
+  Report('get', TableRef, Command.Get('a'), 1000);
+  Report('get', TableRef, Command.Get('z'), 1000);
+  Report('count', TableRef, Command.Count, 1000);
+  Report('pause', TableRef, Command.Pause(200), 50);
+
+  const Small: ScoreActor := Actors.Spawn(
+    Within, TreeMap.Empty(), Apply, Actors.SpawnOptions(Capacity := 1)
+  );
+  const SmallRef: ScoreRef := Actors.Address(Small);
+  discard Actors.Ask(SmallRef, Command.Pause(300), 50);
+  discard Actors.Tell(SmallRef, Command.Count);
+  Console.Write(
+    'full=' + (if Actors.Tell(SmallRef, Command.Count) = Mailboxes.Admission.Full then
+      'yes'
+    else
+      'no'
+    end if) + ';'
+  );
+  Actors.Stop(Small);
+  Console.Write(
+    'stop=' + (if Actors.Join(Small) = None then
+      'none'
+    else
+      'some'
+    end if) + ';'
+  );
+
+  // Idle actors hold no task slot, so 64 idle actors coexist inside a Limit-2 scope.
+  var Idle: array of ScoreActor := [];
+  for I: int64 := 0 to 63 do
+    Idle := Idle + [
+      Actors.Spawn(Within, TreeMap.Empty(), Apply, Actors.SpawnOptions(Capacity := 2))
+    ];
+  end for;
+
+  const LastRef: ScoreRef := Actors.Address(Idle[63]);
+  Report('idle', LastRef, Command.Put('k', 9), 1000);
+  for Item: ScoreActor in Idle do
+    Actors.Close(Item);
+  end for;
+
+  for Item: ScoreActor in Idle do
+    discard Actors.Join(Item);
+  end for;
+
+  // Bound dispatcher runs turns on the calling thread via Pump and invokes Wake.
+  const WakeBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(8);
+  const Ui: Dispatchers.Dispatcher := Dispatchers.AttachCurrent(
+    Some(
+      procedure() begin
+        discard Mailboxes.Offer(WakeBox, true);
+      end procedure
+    )
+  );
+  const Bound: ScoreActor := Actors.Spawn(
+    Within,
+    TreeMap.Empty(),
+    Apply,
+    Actors.SpawnOptions(Capacity := 4, Placement := Actors.Placement.Bound(Ui))
+  );
+  const BoundRef: ScoreRef := Actors.Address(Bound);
+  discard Actors.Tell(BoundRef, Command.Put('ui', 7));
+  const Woken: boolean := case Mailboxes.Receive(WakeBox, 0) of
+    when Mailboxes.Delivery.Received(_): true;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed: false;
+  end case;
+  const Turns: int64 := Dispatchers.Pump(Ui);
+  Actors.Close(Bound);
+  discard Dispatchers.Pump(Ui);
+  const BoundCount: int64 := case Actors.Join(Bound) of
+    when Some(const Final: Scores): TreeMap.Length(Final);
+    when None: -1;
+  end case;
+  Dispatchers.Close(Ui);
+  CheckStopped(Within);
+  Console.Write(
+    'bound=' + (if Woken and (Turns >= 1) and (BoundCount = 1) then
+      'ok'
+    else
+      'fail'
+    end if) + ';'
+  );
+
+  Actors.Close(Table);
+  Report('after', TableRef, Command.Count, 1000);
+  case Actors.Join(Table) of
+    when Some(const Final: Scores):
+      Console.Write('final=' + Format.Int64(TreeMap.Length(Final), Format.Radix.Decimal) + ';');
+    when None:
+      Console.Write('cancelled;');
+  end case;
+
+  return Ok(0);
+end function;
+
+begin
+  discard Tasks.Run(Exercise, 2);
+  Console.Write('done');
+end;
+
+end program;
+

@@ -1,0 +1,178 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-process.md#stack-overflow)
+
+unit Native.Runtime.Overflow.Platform;
+
+uses Native.Runtime.Overflow as Overflow;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Objects as Objects;
+#endif
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function AddHandler(
+  First: uint32;
+  Handler: Mem.Address
+): Mem.Address external Kernel32 name 'AddVectoredExceptionHandler';
+
+@Rt.Routine
+function Guarantee(Bytes: Mem.Address): int32 external Kernel32 name 'SetThreadStackGuarantee';
+
+@Rt.Routine
+function CurrentProcess(): Mem.Address external Kernel32 name 'GetCurrentProcess';
+
+@Rt.Routine
+function Terminate(
+  Process: Mem.Address;
+  Status: uint32
+): int32 external Kernel32 name 'TerminateProcess';
+
+// Report EXCEPTION_STACK_OVERFLOW and end the process with status 1. Pass other exceptions on.
+@Rt.Routine
+function OnException(Pointers: Mem.Address): int32;
+begin
+  const Record: Mem.Address := Mem.LoadAddress(Pointers, cast 0 as uint64);
+  if Objects.ReadU32(Record, cast 0 as uint64) <> cast 3221225725 as uint64 then
+    return cast 0 as int32; // EXCEPTION_CONTINUE_SEARCH.
+  end if;
+
+  Overflow.Report();
+  discard Terminate(CurrentProcess(), cast 1 as uint32);
+  return cast 0 as int32;
+end function;
+
+// Keep 64 KiB of the current thread or fiber stack for the overflow report.
+@Rt.Routine
+public procedure Prepare();
+begin
+  const Bytes: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Bytes, cast 0 as uint64, cast 65536 as uint64);
+  discard Guarantee(Bytes);
+end procedure;
+
+// Reserve report stack on the main thread and receive stack overflow exceptions first.
+@Rt.Routine
+public procedure Install();
+begin
+  Prepare();
+  discard AddHandler(cast 1 as uint32, Mem.Callback(OnException));
+end procedure;
+
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function SetAction(
+  Kind: int32;
+  Action: Mem.Address;
+  Previous: Mem.Address
+): int32 external LibC name 'sigaction';
+
+@Rt.Routine
+function SetAlternateStack(
+  Stack: Mem.Address;
+  Previous: Mem.Address
+): int32 external LibC name 'sigaltstack';
+
+@Rt.Routine
+procedure ImmediateExit(Status: int32) external LibC name '_exit';
+
+// Test whether Fault lies at most 64 KiB below or 1 MiB above the faulting stack pointer.
+// A guard page fault from a call, a push, or a new frame falls in that window.
+@Rt.Routine
+function NearStack(Fault: uint64; Pointer: uint64): boolean;
+begin
+  if Fault <= Pointer then
+    return Pointer - Fault <= cast 65536 as uint64;
+  end if;
+
+  return Fault - Pointer < cast 1048576 as uint64;
+end function;
+
+// Report a SIGSEGV near the stack pointer as a stack overflow and exit with status 1.
+// Restore the default action for other faults so the faulting instruction ends the process.
+@Rt.Routine
+procedure OnFault(Kind: int32; Info: Mem.Address; Context: Mem.Address);
+begin
+  // siginfo_t stores si_addr at offset 16. ucontext_t stores REG_RSP at offset 160 on x86-64.
+  const Fault: uint64 := Mem.AddressBits(Mem.LoadAddress(Info, cast 16 as uint64));
+  const Pointer: uint64 := Mem.LoadU64(Context, cast 160 as uint64);
+  if NearStack(Fault, Pointer) then
+    Overflow.Report();
+    ImmediateExit(cast 1 as int32);
+  end if;
+
+  const Action: Mem.Address := Mem.Stack(152);
+  Mem.Zero(Action, cast 152 as uint64);
+  discard SetAction(Kind, Action, Mem.NullAddress);
+end procedure;
+
+// Install a 64 KiB alternate signal stack on the calling thread. Return null on failure.
+@Rt.Routine
+public function OpenWorker(): Mem.Address;
+begin
+  const Bytes: uint64 := cast 65536 as uint64;
+  const Stack: Mem.Address := Mem.Allocate(Bytes);
+  if Stack = Mem.NullAddress then
+    return Stack;
+  end if;
+  // stack_t holds ss_sp, ss_flags, and ss_size.
+  const Descriptor: Mem.Address := Mem.Stack(24);
+  Mem.Zero(Descriptor, cast 24 as uint64);
+  Mem.StoreAddress(Descriptor, cast 0 as uint64, Stack);
+  Mem.StoreU64(Descriptor, cast 16 as uint64, Bytes);
+  if SetAlternateStack(Descriptor, Mem.NullAddress) <> cast 0 as int32 then
+    Mem.Free(Stack);
+    return Mem.NullAddress;
+  end if;
+
+  return Stack;
+end function;
+
+// Disable the alternate stack before releasing its storage.
+@Rt.Routine
+public procedure CloseWorker(Stack: Mem.Address);
+begin
+  if Stack = Mem.NullAddress then
+    return;
+  end if;
+  const Descriptor: Mem.Address := Mem.Stack(24);
+  Mem.Zero(Descriptor, cast 24 as uint64);
+  Mem.StoreU64(Descriptor, cast 8 as uint64, cast 2 as uint64);
+  if SetAlternateStack(Descriptor, Mem.NullAddress) = cast 0 as int32 then
+    Mem.Free(Stack);
+  end if;
+end procedure;
+
+// Install the main thread's alternate stack and a process-wide SIGSEGV handler.
+@Rt.Routine
+public procedure Install();
+begin
+  if OpenWorker() = Mem.NullAddress then
+    return;
+  end if;
+  // SA_SIGINFO | SA_ONSTACK.
+  const Action: Mem.Address := Mem.Stack(152);
+  Mem.Zero(Action, cast 152 as uint64);
+  Mem.StoreAddress(Action, cast 0 as uint64, Mem.Callback(OnFault));
+  Mem.StoreU64(Action, cast 136 as uint64, cast $08000004 as uint64);
+  discard SetAction(cast 11 as int32, Action, Mem.NullAddress);
+end procedure;
+
+// Linux task stacks use the alternate signal stack of their current thread.
+@Rt.Routine
+public procedure Prepare();
+begin
+  null;
+end procedure;
+#endif
+
+end unit;
+

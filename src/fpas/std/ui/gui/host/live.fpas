@@ -1,0 +1,99 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
+
+unit Std.Ui.Gui.Host.Live;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Navigation.Native as Nav;
+uses Std.Ui.Gui.Rendering.Frame as Render;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Views as Views;
+
+library Cui 'cui';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+function Scale(Ui: Raw.Context): float32 external Cui name 'cui_dpi_scale';
+
+function Backend(Window: Raw.App): cpointer of C.Char external Cui name 'cui_app_backend';
+
+function Software(Window: Raw.App): boolean external Cui name 'cui_app_is_software';
+
+function Redraw(Ui: Raw.Context): boolean external Cui name 'cui_needs_redraw';
+
+function Wakeup(Ui: Raw.Context): float32 external Cui name 'cui_next_wakeup';
+
+function Focus(Ui: Raw.Context): uint32 external Cui name 'cui_focused_id';
+
+function Rect(Ui: Raw.Context; Id: uint32): Nav.Rect external Cui name 'cui_get_rect';
+
+// Finish the submitted frame before the blocking present. The pinned CUI ignores
+// end_frame on an already closed frame. app_frame still owns presentation and wait.
+public function Complete(
+  Window: Raw.App;
+  Number: int64;
+  Items: array of Widgets.Submission
+): Events.Completed;
+requires Number > 0;
+begin
+  const Ui: Raw.Context := Raw.Ui(Window);
+  EndFrame(Ui);
+  const Size: Nav.Vector := Nav.Viewport(Ui);
+  const Owner: uint32 := Focus(Ui);
+  var Controls: array of Events.LaidOut := [];
+  for Item: Widgets.Submission in Items do
+    const Area: Nav.Rect := Rect(Ui, Item.NativeId);
+    Controls := Controls + [
+      Events.LaidOut(
+        Name := Item.Name, X := Area.X, Y := Area.Y, Width := Area.Width, Height := Area.Height,
+        Enabled := Item.Enabled, Focused := (Owner <> 0) and (Owner = Item.NativeId)
+      )
+    ];
+  end for;
+
+  return Events.Completed(
+    Number := Number, Size := Events.Viewport(Width := Size.X, Height := Size.Y),
+    Scale := Scale(Ui), Backend := C.CopyText(Backend(Window)), Software := Software(Window),
+    Focused := Raw.WindowFocused(Ui), Redraw := Redraw(Ui), Wakeup := Wakeup(Ui),
+    Controls := Controls
+  );
+end function;
+
+type Painter = procedure(Ui: Raw.Context);
+
+procedure PaintLive(Ui: Raw.Context; User: cpointer of C.Untyped);
+begin
+  const Draw: Painter := C.Recall(User);
+  Draw(Ui);
+end procedure;
+
+// Repaint the current tree during a native resize without dispatching messages.
+public function NextFrame of TMsg(
+  Window: Raw.App;
+  Tree: Views.View of TMsg;
+  Saved: Editors.Table;
+  Failed: cpointer of boolean;
+  Padding: option of float32
+): boolean;
+  procedure Paint(Ui: Raw.Context);
+  begin
+    var Scratch: Editors.Table := Saved;
+    if Render.Paint(Ui, Tree, var Scratch, 0, None, true, Padding, []) is Error(_) then
+      C.Store(Failed, true);
+    end if;
+  end procedure;
+
+begin
+  const Draw: Painter := Paint;
+  using const Pin: C.Pinned of Painter := C.Pin(Draw);
+  const Hook: Raw.LiveFrame := C.Callback(PaintLive);
+  Raw.SetLive(Window, Some(Hook), Some(Pin.Handle()));
+  const Running: boolean := Raw.Frame(Window);
+  Raw.SetLive(Window, None, None);
+  return Running;
+end function;
+
+end unit;
+

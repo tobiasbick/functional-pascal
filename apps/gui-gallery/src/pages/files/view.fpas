@@ -1,0 +1,96 @@
+// [Documentation](../../../README.md#files)
+
+unit Pages.Files.View;
+
+uses Std.Ui.Gui.Files as D;
+uses Std.Ui.Gui.Icons as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Files.State as Files;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Files.Action;
+
+function Change(Value: D.Event): Files.Action;
+begin
+  return Files.Action.Edit(Value);
+end function;
+
+function Control(Id: string; Content: D.Item): View;
+begin
+  return View.Files(D.Scene(Id := Id, Content := Content, Changed := Change));
+end function;
+
+function Muted(Value: string): View;
+begin
+  return View.StyledText(
+    Value,
+    Nav.TextStyle(Points := 12.0, Color := L.Color.Theme(L.ColorRole.TextMuted))
+  );
+end function;
+
+// Build the local browser, project and command line from S.
+public function Sections(S: Files.State): array of View;
+begin
+  const Row: L.BoxOptions := L.BoxOptions(
+    Flow := L.Flow.Row,
+    Gap := 8.0,
+    Align := L.Alignment.Center,
+    Wrap := true
+  );
+  var Actions: array of View := [
+    View.StyledButton(
+      'show-open',
+      'Open…',
+      Nav.ButtonStyle(Icon := I.FolderOpen),
+      Files.Action.Show('open')
+    ),
+    View.StyledButton(
+      'show-save',
+      'Save as…',
+      Nav.ButtonStyle(Icon := I.Download),
+      Files.Action.Show('save')
+    )
+  ];
+  if S.Chosen <> '' then
+    Actions := Actions + [Muted(S.Chosen)];
+  end if;
+
+  return [
+    SectionsUi.Section('File browser', 'Double-click to open; type to jump; Backspace goes up.'),
+    Control('files', D.Item.Browse(S.Browser)),
+    View.Container(Row, Actions),
+    Control('open', D.Item.Pick(D.Dialog(Visible := S.Dialog = 'open'))),
+    Control(
+      'save',
+      D.Item.Pick(D.Dialog(Visible := S.Dialog = 'save', Save := true, Name := 'untitled.txt'))
+    ),
+    SectionsUi.Section(
+      'Tree table',
+      'Drag rows to move them: before, after or into a folder. Esc cancels; Shift and Ctrl select several. Right-click a row, or press Shift+F10, for its menu.'
+    ),
+    Control('project', D.Item.Table(Files.Menus(S.Tree))),
+    View.Container(
+      Row,
+      [
+        View.StyledButton(
+          'reset',
+          'Reset',
+          Nav.ButtonStyle(Icon := I.RotateCcw, Variant := Nav.ButtonVariant.Outline),
+          Files.Action.Reset
+        ),
+        Muted(S.Status)
+      ]
+    ),
+    SectionsUi.Section(
+      'Terminal',
+      'Colors, \r progress, history on Up and Down, Ctrl+C, Ctrl+L, drag to select.'
+    ),
+    Control('shell', D.Item.Terminal(S.Output, '> '))
+  ];
+end function;
+
+end unit;
+

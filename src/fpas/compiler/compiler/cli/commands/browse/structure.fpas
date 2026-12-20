@@ -1,0 +1,193 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/browsing.md#source)
+
+unit Compiler.Cli.Commands.Browse.Structure;
+
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Browse.Report as Report;
+uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.LineIndex as Lines;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+
+// Inclusive source line interval for reading a declaration.
+public type Range = record
+  // One-based first line.
+  public First: int64 := 1;
+  // One-based last line.
+  public Last: int64 := 9223372036854775807;
+end record;
+
+function Category(Tag: Nodes.Kind): string;
+begin
+  if Tag in [Nodes.Kind.Routine, Nodes.Kind.Method, Nodes.Kind.CImport] then
+    return 'routine';
+  end if;
+
+  if Tag in [Nodes.Kind.ConstDecl] then
+    return 'const';
+  end if;
+
+  if Tag in [Nodes.Kind.VarDecl] then
+    return 'var';
+  end if;
+
+  if Tag in [Nodes.Kind.CLibrary] then
+    return 'library';
+  end if;
+
+  if Tag in [Nodes.Kind.Field] then
+    return 'field';
+  end if;
+
+  if Tag in [Nodes.Kind.Variant] then
+    return 'variant';
+  end if;
+
+  if Tag in [
+    Nodes.Kind.TypeAlias,
+    Nodes.Kind.DistinctType,
+    Nodes.Kind.SubrangeType,
+    Nodes.Kind.OpaqueType,
+    Nodes.Kind.RecordType,
+    Nodes.Kind.EnumType,
+    Nodes.Kind.ErrorType,
+    Nodes.Kind.AnnotationType,
+    Nodes.Kind.ConstraintType
+  ]
+  then
+    return 'type';
+  end if;
+
+  return '';
+end function;
+
+procedure ListNodes(
+  File: Pool.SyntaxFile;
+  Parent: int64;
+  Prefix: string;
+  Indent: string;
+  Symbol: string;
+  var Hits: array of Range;
+  var Out: Report.Output
+);
+begin
+  const Bytes: array of uint8 := File.Document.Text;
+  const Path: string := File.Document.Path;
+  var Id: int64 := Pool.Read(File.Tree, Parent).FirstChild;
+  while Id >= 0 do
+    const Current: int64 := Id;
+    const Node: Nodes.Node := Pool.Read(File.Tree, Id);
+    Id := Node.NextSibling;
+    if Node.Tag = Nodes.Kind.Block then
+      ListNodes(File, Current, Prefix, Indent, Symbol, var Hits, var Out);
+      continue;
+    end if;
+    const Kind: string := Category(Node.Tag);
+    if (Kind = '') or (Node.Name = '') then
+      continue;
+    end if;
+    const Full: string := Prefix + Node.Name;
+    const Here: Diag.Location := Lines.PositionAt(Path, Bytes, Node.StartByte);
+    const Last: int64 := Lines.LineAt(
+      Path, Bytes, if Node.EndByte > Node.StartByte then
+        Node.EndByte - 1
+      else
+        Node.StartByte
+      end if
+    );
+    if Symbol <> '' then
+      if (Symbol = Full) or (Symbol = Node.Name) or S.EndsWith(Full, '.' + Symbol) then
+        Hits := Hits + [Range(First := Here.Line, Last := Last)];
+      end if;
+    else
+      const Past: int64 := if Node.SignaturePast > Node.StartByte then
+        Node.SignaturePast
+      else
+        Text.LinePast(Bytes, Node.StartByte)
+      end if;
+      var Signature: string := '';
+      for Part: string in S.Split(
+        S.Replace(Text.Decode(Bytes, Node.StartByte, Past), #13, #10),
+        #10
+      ) do
+        const Trimmed: string := S.Trim(Part);
+        if Trimmed <> '' then
+          if (Signature <> '') and not S.EndsWith(
+            Signature,
+            '('
+          ) and not S.StartsWith(Trimmed, ')')
+          then
+            Signature := Signature + ' ';
+          end if;
+
+          Signature := Signature + Trimmed;
+        end if;
+      end for;
+      const A: string := Diag.FormatDecimal(Here.Line);
+      const B: string := Diag.FormatDecimal(Last);
+      Report.Add(
+        var Out,
+        A + '-' + B + '  ' + Indent + Signature,
+        '{"name":' + Json.Quote(
+          Node.Name
+        ) + ',"symbol":' + Json.Quote(
+          Full
+        ) + ',"kind":' + Json.Quote(Kind) + ',"line":' + A + ',"column":' + Diag.FormatDecimal(
+          Here.Column
+        ) + ',"endLine":' + B + ',"signature":' + Json.Quote(Signature) + '}'
+      );
+    end if;
+
+    ListNodes(File, Current, Full + '.', Indent + '  ', Symbol, var Hits, var Out);
+  end while;
+end procedure;
+
+// Parse Path from Bytes. Emit the outline or return matching ranges for Symbol. Keep partial results in Out.
+public function Inspect(
+  Path: string;
+  Bytes: array of uint8;
+  Symbol: string;
+  var Out: Report.Output
+): array of Range;
+begin
+  const Document: Directives.Document := Directives.Read(Path, Bytes);
+  case Document.Failure of
+    when Some(const Problem: Diag.Diagnostic):
+      Report.Issue(
+        var Out,
+        Path,
+        Problem.Source.Line,
+        Problem.Source.Column,
+        Problem.Code,
+        Problem.Message
+      );
+    when None:
+      null;
+  end case;
+  const File: Pool.SyntaxFile := Parser.ParseFile(Document);
+  var Hits: array of Range := [];
+  if File.Root >= 0 then
+    ListNodes(File, File.Root, File.Heading.Name + '.', '', Symbol, var Hits, var Out);
+  end if;
+
+  for Problem: Diag.Diagnostic in File.ParseDiagnostics do
+    Report.Issue(
+      var Out,
+      Path,
+      Problem.Source.Line,
+      Problem.Source.Column,
+      Problem.Code,
+      Problem.Message
+    );
+  end for;
+
+  return Hits;
+end function;
+
+end unit;
+

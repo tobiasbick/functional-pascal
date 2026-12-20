@@ -1,0 +1,212 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/transformations.md#source)
+
+unit Compiler.Cli.Commands.Transform.Declarations;
+
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Transform.Changes as Changes;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner as Scan;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+
+function AfterComment(Doc: Directives.Document; At: int64): int64;
+begin
+  const Past: int64 := Text.LinePast(Doc.Text, At);
+  if S.StartsWith(S.Trim(Text.Decode(Doc.Text, At, Past)), '//') then
+    return Past;
+  end if;
+
+  return At;
+end function;
+
+// Edit a uses clause in File. UnitName is empty for removal by Alias. Append the edit to Work.
+public function Import(
+  var Work: Changes.Batch;
+  File: Pool.SyntaxFile;
+  Alias: string;
+  UnitName: string
+): string;
+begin
+  if not Scan.IsIdentifier(Alias) then
+    return 'Expected a valid import alias.';
+  end if;
+  const Doc: Directives.Document := File.Document;
+  var At: int64 := Tokens.Read(Doc, File.Heading.Range.EndByte).Past;
+  for Item: Nodes.UsesItem in File.Heading.UsesItems do
+    if Item.Implicit then
+      continue;
+    end if;
+    const Past: int64 := Tokens.Read(Doc, Item.AliasSpan.EndByte).Past;
+    if Item.Alias = Alias then
+      if UnitName <> '' then
+        return 'This alias is already in use.';
+      end if;
+
+      Changes.Remove(var Work, Doc, Tokens.Read(Doc, At).At, Past);
+      return '';
+    end if;
+
+    if Item.UnitName = UnitName then
+      return 'This unit is already imported.';
+    end if;
+
+    At := Past;
+  end for;
+
+  if UnitName = '' then
+    return 'No import with that alias.';
+  end if;
+
+  for Part: string in S.Split(UnitName, '.') do
+    if not Scan.IsIdentifier(Part) then
+      return 'Expected a qualified unit name.';
+    end if;
+  end for;
+
+  At := AfterComment(Doc, At);
+  Changes.Put(var Work, Doc, At, At, #10'uses ' + UnitName + ' as ' + Alias + ';');
+  return '';
+end function;
+
+// Append Code to the top-level declarations of File in Work.
+public procedure Insert(var Work: Changes.Batch; File: Pool.SyntaxFile; Code: string);
+begin
+  const Doc: Directives.Document := File.Document;
+  var At: int64 := File.Heading.Past;
+  var Id: int64 := Pool.Read(File.Tree, File.Root).FirstChild;
+  while (Id >= 0) and (Id <> File.ProgramBody) do
+    const Node: Nodes.Node := Pool.Read(File.Tree, Id);
+    At := Node.EndByte;
+    Id := Node.NextSibling;
+  end while;
+
+  At := AfterComment(Doc, At);
+  Changes.Put(var Work, Doc, At, At, #10#10 + Code + #10);
+end procedure;
+
+// Check for one declaration in Code. RoutineOnly restricts it to a function or procedure.
+public function Single(Code: string; RoutineOnly: boolean): boolean;
+begin
+  const File: Pool.SyntaxFile := Parser.ParseFile(
+    Directives.Read('<stdin>', ('unit Preview;'#10 + Code + #10'end unit;').ToUtf8Bytes())
+  );
+  if (File.Document.Failure <> None) or (File.ParseDiagnostics.Length() > 0)
+    or ((File.Heading.UsesItems.Length() <> 0) and not File.Heading.UsesItems[0].Implicit)
+  then
+    return false;
+  end if;
+  const Root: Nodes.Node := Pool.Read(File.Tree, File.Root);
+  return (Root.FirstChild >= 0) and (Root.FirstChild = Root.LastChild) and (not RoutineOnly
+    or (Pool.Read(
+    File.Tree,
+    Root.FirstChild
+  ).Tag = Nodes.Kind.Routine));
+end function;
+
+function SingleHeading(Code: string): boolean;
+begin
+  const Doc: Directives.Document := Directives.Read('<stdin>', Code.ToUtf8Bytes());
+  var Depth: int64 := 0;
+  var At: int64 := 0;
+  while At < Doc.Text.Length() do
+    const Part: Tokens.Token := Tokens.Read(Doc, At);
+    if Part.Tag in [Tokens.Kind.Invalid, Tokens.Kind.Eof] then
+      return false;
+    end if;
+
+    if Part.Word = '(' then
+      Depth := Depth + 1;
+    elsif Part.Word = ')' then
+      Depth := Depth - 1;
+    elsif (Depth = 0) and (Part.Word = ';') then
+      return Part.Past = Doc.Text.Length();
+    end if;
+
+    At := Part.Past;
+  end while;
+
+  return false;
+end function;
+
+// Move a top-level Item from File into Destination, including attached documentation, in Work.
+public function Move(
+  var Work: Changes.Batch;
+  File: Pool.SyntaxFile;
+  Item: Model.Symbol;
+  Destination: Pool.SyntaxFile
+): string;
+begin
+  if Destination.Document.Path = File.Document.Path then
+    return 'Choose a different destination file.';
+  end if;
+  var Id: int64 := Pool.Read(File.Tree, File.Root).FirstChild;
+  while Id >= 0 do
+    const Node: Nodes.Node := Pool.Read(File.Tree, Id);
+    if Node.StartByte = Item.FullSpan.StartByte then
+      const First: int64 := Text.DocumentationStart(File.Document.Text, Node.StartByte);
+      const Code: string := Text.Decode(File.Document.Text, First, Node.EndByte);
+      Changes.Remove(var Work, File.Document, First, Node.EndByte);
+      Insert(var Work, Destination, Code);
+      return '';
+    end if;
+
+    Id := Node.NextSibling;
+  end while;
+
+  return 'Only a top-level declaration can move between files.';
+end function;
+
+// Replace Item in Doc with Code. Heading limits the change to a signature. ReplaceDoc includes adjacent comments.
+public function Replace(
+  var Work: Changes.Batch;
+  Doc: Directives.Document;
+  Item: Model.Symbol;
+  Code: string;
+  Heading: boolean;
+  ReplaceDoc: boolean
+): string;
+begin
+  if not (Item.Kind in [
+    Model.SymbolKind.Routine,
+    Model.SymbolKind.Method,
+    Model.SymbolKind.TypeName,
+    Model.SymbolKind.Constant,
+    Model.SymbolKind.GlobalVar
+  ])
+  then
+    return 'Select a routine, type, constant or global variable.';
+  end if;
+
+  if Heading and (not (Item.Kind in [
+    Model.SymbolKind.Routine,
+    Model.SymbolKind.Method
+  ]) or not SingleHeading(Code))
+  then
+    return 'Select a routine and supply its complete heading through the semicolon.';
+  end if;
+
+  if not Heading and (Item.Kind <> Model.SymbolKind.Method) and not Single(Code, false) then
+    return 'Supply one complete declaration.';
+  end if;
+
+  const First: int64 := if ReplaceDoc then
+    Text.DocumentationStart(Doc.Text, Item.FullSpan.StartByte)
+  else
+    Item.FullSpan.StartByte
+  end if;
+  const Past: int64 := if Heading then
+    Item.SignatureSpan.EndByte
+  else
+    Item.FullSpan.EndByte
+  end if;
+  Changes.Put(var Work, Doc, First, Past, Code);
+  return '';
+end function;
+
+end unit;
+

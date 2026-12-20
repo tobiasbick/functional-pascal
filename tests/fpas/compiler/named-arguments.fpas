@@ -1,0 +1,87 @@
+// [Documentation](../../../docs/pascal/language/functions/declarations.md#positional-and-named-calls)
+
+program NamedArguments;
+
+uses Runtime.Memory as Memory;
+
+type Ordering = function(Second: int64; First: int64): int64;
+
+type OtherOrdering = function(First: int64; Second: int64): int64;
+
+type Holder of T = record
+  public Apply: T;
+end record;
+
+type Packet = enum
+  Data(Left: int64; Right: int64);
+end enum;
+
+var Visits: int64 := 0;
+
+function Combine(Left: int64; Right: int64): int64;
+begin
+  return Left * 10 + Right;
+end function;
+
+function Choose of T(Left: T; Right: T): T;
+begin
+  discard Left;
+  return Right;
+end function;
+
+function Mark(Visit: int64): int64;
+begin
+  Visits := Visits * 10 + Visit;
+  return Visit;
+end function;
+
+procedure Increase(var Number: int64; Amount: int64);
+begin
+  Number := Number + Amount;
+end procedure;
+
+begin
+  const Before: OtherOrdering := Combine;
+  const Callable: Ordering := Before;
+  const Original: Holder of OtherOrdering := Holder(Apply := Before);
+  const Adapted: Holder of Ordering := Original;
+  if (Combine(1, Right := 2) <> 12) or (Callable(First := 2, 1) <> 12)
+    or (Adapted.Apply(First := 2, 1) <> 12)
+    or (Choose(Right := 'right', 'left') <> 'right')
+  then
+    panic('named arguments use the visible parameter order');
+  end if;
+
+  if (Callable(First := Mark(2), Mark(1)) <> 12) or (Visits <> 21) then
+    panic('named arguments evaluate in source order');
+  end if;
+
+  var Count: int64 := 1;
+  const Update: procedure(var Target: int64; By: int64) := Increase;
+  Update(By := 2, Target := var Count);
+  if Count <> 3 then
+    panic('named var arguments borrow the target');
+  end if;
+
+  case Packet.Data(Right := 2, 1) of
+    when Packet.Data(const Left: int64, const Right: int64):
+      if (Left <> 1) or (Right <> 2) then
+        panic('mixed payload arguments use the declared field order');
+      end if;
+  end case;
+
+  const Block: Memory.Address := Memory.Allocate(Bytes := 8);
+  if Block = Memory.NullAddress then
+    panic('expected a memory block');
+  end if;
+
+  Memory.StoreU64(Value := 42, Block, Offset := 0);
+  const Stored: uint64 := Memory.LoadU64(Offset := 0, Base := Block);
+  Memory.Free(Base := Block);
+  if Stored <> 42 then
+    panic('mixed intrinsic arguments use their declared slots');
+  end if;
+end;
+
+end program;
+

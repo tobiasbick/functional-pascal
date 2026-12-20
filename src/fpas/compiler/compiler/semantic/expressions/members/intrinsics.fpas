@@ -1,0 +1,176 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Members.Intrinsics;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.NameHints as Hints;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins.Values as BuiltinValues;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Return whether Id is one of the descriptor records of `Std.Reflection` with built-in members.
+public function IsDescriptor(State: Model.WorkspaceSemantics; Id: int64): boolean;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  return (Shape.Declaration >= 0) and (Model.SymbolAt(State, Shape.Declaration).QualifiedName in [
+    'Std.Reflection.RoutineInfo', 'Std.Reflection.TypeInfo', 'Std.Reflection.FieldInfo',
+    'Std.Reflection.MethodInfo'
+  ]);
+end function;
+
+function FormOf(State: Model.WorkspaceSemantics; Id: int64): Types.Kind;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if (Shape.Tag = Types.Kind.Instance) and (Shape.Declaration >= 0) then
+    return Types.Read(
+      State.TypeTable,
+      Model.SymbolAt(State, Shape.Declaration).TypeId
+    ).Tag;
+  end if;
+
+  return Shape.Tag;
+end function;
+
+function TypeReason(State: Model.WorkspaceSemantics; Base: int64; Name: string): string;
+begin
+  const Form: Types.Kind := FormOf(State, Base);
+  if (Form = Types.Kind.Unknown) or ((Form = Types.Kind.TextValue) and (Name =
+    'FromCodePoint'))
+  then
+    return '';
+  end if;
+
+  return if Form = Types.Kind.TextValue then
+    'Expected FromCodePoint'
+  elsif Form = Types.Kind.RecordValue then
+    'Unknown method ' + Name
+  elsif Form in [Types.Kind.EnumValue, Types.Kind.ErrorValue] then
+    'Unknown enum variant ' + Name
+  else
+    'Unknown member ' + Name
+  end if;
+end function;
+
+function ValueReason(State: Model.WorkspaceSemantics; Base: int64; Name: string): string;
+begin
+  const Form: Types.Kind := FormOf(State, Base);
+  if Form = Types.Kind.Unknown then
+    return '';
+  end if;
+
+  if (Name in ['GetAnnotation', 'GetAnnotations', 'AsCallable']) and IsDescriptor(State, Base) then
+    return '';
+  end if;
+
+  if Form = Types.Kind.RecordValue then
+    return 'Unknown field ' + Name;
+  end if;
+
+  case Name of
+    when 'Length':
+      return if Form in [
+        Types.Kind.TextValue, Types.Kind.ArrayValue, Types.Kind.DictionaryValue
+      ]
+      then
+        ''
+      else
+        'Length needs a string, array or dictionary'
+      end if;
+    when 'Unwrap':
+      return if Form in [Types.Kind.OptionValue, Types.Kind.ResultValue] then
+        ''
+      else
+        'Unwrap needs an option or result'
+      end if;
+    when 'IsOk':
+      return if Form = Types.Kind.ResultValue then
+        ''
+      else
+        'IsOk needs a result'
+      end if;
+    when 'ToUtf8Bytes':
+      return if Form = Types.Kind.TextValue then
+        ''
+      else
+        'ToUtf8Bytes needs a string'
+      end if;
+    else
+      return 'Unknown member ' + Name;
+  end case;
+end function;
+
+// Resolve the built-in member at Node on Base. Report a member that the type of Base does not have.
+public function Resolve(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Base: Model.Expression;
+  Node: Nodes.Node;
+  Invoked: boolean
+): Model.Expression;
+begin
+  if Base.TypeValue and (Node.Name in BuiltinValues.HostVariants(State, Base.TypeId)) then
+    return Model.Expression(TypeId := Base.TypeId);
+  end if;
+
+  if not Base.TypeValue then
+    const Field: int64 := BuiltinValues.HostField(var State, Base.TypeId, Node.Name);
+    if Field <> Types.Pending then
+      return Model.Expression(TypeId := Field);
+    end if;
+  end if;
+  const Where: Nodes.Span := Model.NameRange(Node);
+  const Reason: string := if Base.TypeValue then
+    TypeReason(State, Base.TypeId, Node.Name)
+  else
+    ValueReason(State, Base.TypeId, Node.Name)
+  end if;
+  if Reason <> '' then
+    if 'Unknown ' in Reason then
+      Hints.Member(State, var UnitData, Base, Node, Reason);
+    else
+      Model.Problem(var UnitData, Where, Codes.BuiltinReceiver, Reason);
+    end if;
+
+    return Model.Expression();
+  end if;
+
+  if not Base.TypeValue and not Invoked and (Base.TypeId <> Types.Pending) then
+    Model.Problem(var UnitData, Where, Codes.CallParentheses, 'Expected (');
+    return Model.Expression();
+  end if;
+
+  return Model.Expression(
+    ReceiverType := Base.TypeId,
+    BuiltinUnit := 'value',
+    BuiltinName := Node.Name
+  );
+end function;
+
+// Resolve the descriptor type for Node in UnitData using State. Report a missing import at the member.
+public function ReflectedType(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Node: Nodes.Node
+): int64;
+begin
+  for Alias: string in UnitData.Imports do
+    const Source: Model.UnitSemantics := State.Units[UnitData.Imports[Alias]];
+    if (Source.Source.Heading.Name = 'Std.Reflection') and ('TypeInfo' in
+      Source.Surface.Exports)
+    then
+      return Model.SymbolAt(State, Source.Surface.Exports['TypeInfo']).TypeId;
+    end if;
+  end for;
+
+  Model.Problem(
+    var UnitData,
+    Model.NameRange(Node),
+    Codes.Compile,
+    'Import Std.Reflection to use .typeinfo'
+  );
+  return Types.Pending;
+end function;
+
+end unit;
+

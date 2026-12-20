@@ -1,0 +1,44 @@
+// [Documentation](../../../README.md#inputs)
+
+unit Pages.Inputs.Update;
+
+uses Std.Ui.Gui.Inputs as Fields;
+
+uses Pages.Inputs.State as Local;
+
+// Apply one proposed value to the committed page state.
+public function Update(Current: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := Current;
+  case Input of
+    when Local.Message.Name(const Value: string):
+      Next.Name := Value;
+    when Local.Message.Email(const Value: string):
+      Next.Email := Value;
+    when Local.Message.Password(const Value: string):
+      Next.Password := Value;
+    when Local.Message.Query(const Value: string):
+      Next.Query := Value;
+    when Local.Message.About(const Value: string):
+      Next.About := Value;
+    when Local.Message.Topics(const Value: string):
+      Next.Topics := Value;
+    when Local.Message.Code(const Value: string):
+      Next.Code := Value;
+    when Local.Message.Country(const Value: int64):
+      Next.Country := Value;
+    when Local.Message.Language(const Value: int64):
+      Next.Language := Value;
+    when Local.Message.Due(const Value: Fields.Date):
+      Next.Due := Value;
+    when Local.Message.Seats(const Value: float64):
+      Next.Seats := Value;
+    when Local.Message.Brand(const Value: Fields.Color):
+      Next.Brand := Value;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

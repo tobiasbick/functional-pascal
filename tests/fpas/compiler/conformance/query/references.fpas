@@ -1,0 +1,348 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Query.References;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Query(
+  Directory: string;
+  Context: string;
+  SourceFile: string;
+  Line: string;
+  Column: string;
+  Options: array of string;
+  Status: int64
+): string;
+begin
+  const Row: Harness.Execution := Harness.Compiler(
+    Directory,
+    ['query', 'refs', Context, '--file', SourceFile, '--line', Line, '--column', Column] + Options,
+    Status
+  );
+  Assert.Equal('', Row.Diagnostic);
+  discard Json.Parse(Row.Output.ToUtf8Bytes()).Unwrap();
+  return Row.Output;
+end function;
+
+function ReferenceCount(Output: string): int64;
+begin
+  const Report: Json.JsonDocument := Json.Parse(Output.ToUtf8Bytes()).Unwrap();
+  case Report.GetNode(Report.Root).Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      for Index: int64 := 0 to Keys.Length() - 1 do
+        if Keys[Index] = 'references' then
+          case Report.GetNode(Values[Index]).Value of
+            when Json.JsonValue.ArrayValue(const Items: array of int64):
+              return Items.Length();
+            when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+              null;
+          end case;
+        end if;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      null;
+  end case;
+
+  panic('Expected a references array');
+end function;
+
+@Test.Fact
+procedure ReportsOnlyUsesOfTheResolvedRoutineAndListsLoadedSources();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'demo/left.fpas', 'unit Demo.Left;'#10
+    'public function Read(): int64;'#10'begin return 1; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'demo/right.fpas', 'unit Demo.Right;'#10
+    'public function Read(): int64;'#10'begin return 2; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'demo/caller.fpas', 'unit Demo.Caller;'#10'uses Demo.Left as Lib;'#10
+    'public function Relay(): int64;'#10'begin return Lib.Read(); end function;'#10'end unit;'#10
+  );
+  Harness.Write(Work.Directory, 'demo/unused.fpas', 'unit Demo.Unused; end unit;');
+  Harness.Write(
+    Work.Directory, 'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Demo"],"exports":["Demo.Left","Demo.Right","Demo.Caller","Demo.Unused"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#13#10
+    'uses Demo.Caller as Helper; uses Demo.Left as Left; uses Demo.Right as Right;'#13#10'begin'#13#10
+    '  const TextValue: string := ''é''; const First: int64 := Left.Read();'#13#10'  const Second: int64 := Right.Read();'#13#10
+    '  discard Helper.Relay();'#13#10'end; end program;'#13#10
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+
+  const Complete: string := Query(Work.Directory, 'app.fpasproj', './main.fpas', '4', '63', [], 0);
+  Assert.Equal(2, ReferenceCount(Complete));
+  Harness.ExpectText(
+    Complete, [
+      '"status":"ok"',
+      '"definition":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/left.fpas'
+      ) + ',"line":2,"column":17',
+      '"references":[{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/caller.fpas'
+      ) + ',"line":4,"column":18',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'main.fpas') + ',"line":4,"column":63',
+      '"totalCount":2,"truncated":false',
+      '"coverage":{"scope":"loaded_sources","files":',
+      Harness.JsonPath(Work.Directory, 'demo/right.fpas')
+    ]
+  );
+  Assert.DoesNotContainText('demo/unused.fpas', Complete);
+  const Limited: string := Query(
+    Work.Directory,
+    'app.fpasproj',
+    'main.fpas',
+    '4',
+    '63',
+    ['--limit', '1'],
+    0
+  );
+  Assert.Equal(1, ReferenceCount(Limited));
+  Harness.ExpectText(
+    Limited,
+    [
+      '"references":[{"file":' + Harness.JsonPath(Work.Directory, 'demo/caller.fpas'),
+      '"totalCount":2,"truncated":true'
+    ]
+  );
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'app.elf')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure DeduplicatesAUnitAnalyzedInMultipleTestEntries();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'demo/shared.fpas', 'unit Demo.Shared;'#10
+    'public function Seed(): int64;'#10'begin return 1; end function;'#10
+    'public function Relay(): int64;'#10'begin return Seed(); end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'first.fpas', 'program First;'#10'uses Demo.Shared as Shared;'#10
+    'begin discard Shared.Seed(); end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'second.fpas', 'program Second;'#10'uses Demo.Shared as Shared;'#10
+    'begin discard Shared.Seed(); end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"name":"suite","kind":"tests","namespaces":["Demo"],"entries":["first.fpas","second.fpas"]}'
+  );
+
+  const Found: string := Query(
+    Work.Directory,
+    'suite.fpasproj',
+    'demo/shared.fpas',
+    '2',
+    '17',
+    [],
+    0
+  );
+  Assert.Equal(3, ReferenceCount(Found));
+  Harness.ExpectText(
+    Found, [
+      '"references":[{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/shared.fpas'
+      ) + ',"line":5,"column":14',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'first.fpas') + ',"line":3',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'second.fpas') + ',"line":3',
+      '"totalCount":3,"truncated":false',
+      '"files":[' + Harness.JsonPath(
+        Work.Directory,
+        'first.fpas'
+      ) + ',' + Harness.JsonPath(
+        Work.Directory,
+        'demo/shared.fpas'
+      ) + ',' + Harness.JsonPath(Work.Directory, 'second.fpas') + ']'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure CountsAllReferencesPastTheDefaultOutputLimit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  var Statements: string := '';
+  for Index: int64 := 1 to 140 do
+    Statements := Statements + '  discard Read();'#10;
+  end for;
+
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#10
+    'function Read(): int64; begin return 1; end function;'#10'begin'#10 + Statements +
+      'end; end program;'#10
+  );
+
+  const DefaultLimit: string := Query(Work.Directory, 'main.fpas', 'main.fpas', '2', '10', [], 0);
+  Assert.Equal(100, ReferenceCount(DefaultLimit));
+  Assert.ContainsText('"totalCount":140,"truncated":true', DefaultLimit);
+  const FullLimit: string := Query(
+    Work.Directory,
+    'main.fpas',
+    'main.fpas',
+    '2',
+    '10',
+    ['--limit=140'],
+    0
+  );
+  Assert.Equal(140, ReferenceCount(FullLimit));
+  Assert.ContainsText('"totalCount":140,"truncated":false', FullLimit);
+end procedure;
+
+@Test.Fact
+procedure FindsCapturedBindingUsesAndDistinguishesAnEmptyResult();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#10'begin'#10'  const Unused: int64 := 1;'#10
+    '  const Seed: int64 := 2;'#10'  const ReadSeed: function(): int64 := function(): int64'#10'  begin return Seed; end function;'#10
+    '  discard ReadSeed();'#10'  discard Seed;'#10'end; end program;'#10
+  );
+
+  const Captured: string := Query(Work.Directory, 'main.fpas', 'main.fpas', '4', '9', [], 0);
+  Assert.Equal(2, ReferenceCount(Captured));
+  Harness.ExpectText(
+    Captured, [
+      '"references":[{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":6,"column":16',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'main.fpas') + ',"line":8,"column":11',
+      '"totalCount":2,"truncated":false'
+    ]
+  );
+  const Unused: string := Query(Work.Directory, 'main.fpas', 'main.fpas', '3', '9', [], 0);
+  Assert.Equal(0, ReferenceCount(Unused));
+  Harness.ExpectText(Unused, ['"status":"ok"', '"references":[],"totalCount":0,"truncated":false']);
+  Assert.ContainsText(
+    '"status":"not_found"',
+    Query(Work.Directory, 'main.fpas', 'main.fpas', '2', '1', [], 1)
+  );
+  Assert.ContainsText(
+    '"status":"file_not_analyzed"',
+    Query(Work.Directory, 'main.fpas', 'other.fpas', '1', '1', [], 1)
+  );
+  const InvalidLimit: string := Query(
+    Work.Directory,
+    'main.fpas',
+    'main.fpas',
+    '3',
+    '9',
+    ['--limit=0'],
+    2
+  );
+  Harness.ExpectText(
+    InvalidLimit,
+    ['"status":"usage_error"', '--limit must be between 1 and 1000', 'fpas query refs --help']
+  );
+end procedure;
+
+@Test.Fact
+procedure FindsReferencesBySymbolAcrossAWorkspaceAndPagesResults();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'demo/math.fpas', 'unit Demo.Math;'#10
+    'public function Read(): int64;'#10'begin return 1; end function;'#10
+    'public function Relay(): int64;'#10'begin return Read(); end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory,
+    'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Demo"],"exports":["Demo.Math"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'first.fpas', 'program First;'#10'uses Demo.Math as Math;'#10
+    'begin discard Math.Read(); end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'first.fpasproj',
+    '{"version":1,"name":"first","kind":"program","entry":"first.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'second.fpas', 'program Second;'#10'uses Demo.Math as Math;'#10
+    'begin discard Math.Read(); end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'second.fpasproj',
+    '{"version":1,"name":"second","kind":"program","entry":"second.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'suite.workspace',
+    '{"version":1,"projects":["lib.fpasproj","first.fpasproj","second.fpasproj"]}'
+  );
+
+  const All: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['query', 'refs', 'suite.workspace', '--symbol', 'Demo.Math.Read'],
+    0
+  );
+  Assert.Equal(3, ReferenceCount(All.Output));
+  Harness.ExpectText(
+    All.Output, [
+      '"status":"ok"',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'demo/math.fpas') + ',"line":5',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'first.fpas') + ',"line":3',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'second.fpas') + ',"line":3',
+      '"totalCount":3,"truncated":false'
+    ]
+  );
+
+  const PageArgs: array of string := [
+    'query',
+    'refs',
+    'suite.workspace',
+    '--symbol',
+    'Demo.Math.Read',
+    '--limit',
+    '1'
+  ];
+  const Page: Harness.Execution := Harness.Compiler(Work.Directory, PageArgs, 0);
+  Assert.Equal(1, ReferenceCount(Page.Output));
+  Harness.ExpectText(
+    Page.Output,
+    [
+      '"references":[{"file":' + Harness.JsonPath(Work.Directory, 'demo/math.fpas'),
+      '"totalCount":3,"truncated":true'
+    ]
+  );
+
+  const Cursor: string := Harness.TextBetween(Page.Output, '"nextCursor":"', '"');
+  const Next: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    PageArgs + ['--cursor', Cursor],
+    0
+  );
+  Assert.Equal(1, ReferenceCount(Next.Output));
+  Harness.ExpectText(
+    Next.Output,
+    [
+      '"references":[{"file":' + Harness.JsonPath(Work.Directory, 'first.fpas'),
+      '"totalCount":3,"truncated":true'
+    ]
+  );
+end procedure;
+
+end unit;
+

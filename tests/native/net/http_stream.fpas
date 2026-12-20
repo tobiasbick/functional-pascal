@@ -1,0 +1,270 @@
+// [Documentation](../../../docs/pascal/std/net/http.md#tests)
+
+program HttpStream;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Net.Http as Http;
+uses Std.Net.Http.Multipart as Form;
+uses Std.Net.Http.Sse as Sse;
+uses Std.Net.Sockets as Net;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+
+type State = record
+  public Count: int64 := 0;
+  public Events: int64 := 0;
+  public Parser: Sse.Reader := Sse.Reader(MaxLine := 16384, MaxData := 16384);
+end record;
+
+type Sink = record
+  public Box: Boxes.Mailbox of State;
+  public StopAfter: int64;
+end record;
+
+function Take(Box: Boxes.Mailbox of State): State;
+begin
+  case Boxes.Receive(Box, 0) of
+    when Boxes.Delivery.Received(const Value: State):
+      return Value;
+    when Boxes.Delivery.Closed, Boxes.Delivery.TimedOut:
+      panic('Missing stream state');
+  end case;
+end function;
+
+function Consume(
+  Target: Sink;
+  Head: Http.ResponseHead;
+  Data: array of uint8
+): result of (boolean, Http.HttpError);
+begin
+  var Current: State := Take(Target.Box);
+  if (Head.Status <> 200) or (Data.Length() > 16384) then
+    panic('Unexpected HTTP response');
+  end if;
+  var Cursor: int64 := 0;
+  while Cursor < Data.Length() do
+    case Sse.Feed(var Current.Parser, Data, var Cursor).Unwrap() of
+      when Some(const Event: Sse.Event):
+        if Event.Data.Length() <> 16376 then
+          panic('Incomplete event');
+        end if;
+
+        Current.Events := Current.Events + 1;
+      when None:
+        null;
+    end case;
+  end while;
+
+  Current.Count := Current.Count + Data.Length();
+  discard Boxes.Send(Target.Box, Current);
+  return Ok(Current.Events < Target.StopAfter);
+end function;
+
+function Write(Peer: Net.TcpStream; Data: array of uint8): result of (boolean, Net.SocketError);
+begin
+  var Offset: int64 := 0;
+  while Offset < Data.Length() do
+    const Tail: array of uint8 := Arrays.Slice(Data, Offset, Data.Length() - Offset);
+    // Allow the client to parse a full socket buffer under parallel test load.
+    const Sent: uint64 := try Net.Write(Peer, Tail, 60000);
+    if Sent = 0 then
+      panic('No progress');
+    end if;
+
+    Offset := Offset + cast Sent as int64;
+  end while;
+
+  return Ok(true);
+end function;
+
+function Server(
+  Ports: Boxes.Mailbox of uint16;
+  Mode: string;
+  Blocks: int64
+): result of (boolean, Net.SocketError);
+begin
+  using const Listener: Net.TcpListener := try Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  const Port: uint16 := try Net.LocalPort(Listener);
+  discard Boxes.Send(Ports, Port);
+  using const Peer: Net.TcpStream := try Net.Accept(Listener, 10000);
+  const Body: string := '--xx'#13#10'Content-Disposition: form-data; name="file"'#13#10#13#10'abc'#13#10'--xx--'#13#10;
+  const Expected: string := 'POST / HTTP/1.1'#13#10'Host: 127.0.0.1:' + Format.UInt64(
+    cast Port as uint64,
+    Format.Radix.Decimal
+  ) +
+    #13#10'Connection: close'#13#10'Content-Type: multipart/form-data; boundary=xx'#13#10'Content-Length: ' +
+    Format.Int64(Body.Length(), Format.Radix.Decimal) + #13#10#13#10 + Body;
+  var Request: array of uint8 := [];
+  while Request.Length() < Expected.Length() do
+    const Part: array of uint8 := try Net.Read(Peer, 1024, 10000);
+    if Part.Length() = 0 then
+      panic('Short upload');
+    end if;
+
+    Request := Request + Part;
+  end while;
+
+  if Request <> Expected.ToUtf8Bytes() then
+    panic('Unexpected multipart upload');
+  end if;
+
+  discard try Write(
+    Peer,
+    'HTTP/1.1 200 OK'#13#10'Content-Type: text/event-stream'#13#10'Transfer-Encoding: chunked'#13#10#13#10.ToUtf8Bytes()
+  );
+  var Text: string := 'x';
+  while Text.Length() < 16384 do
+    Text := Text + Text;
+  end while;
+  const Frame: array of uint8 := ('4000'#13#10'data: ' + Strings.Slice(
+    Text,
+    0,
+    16376
+  ) + #10#10#13#10).ToUtf8Bytes();
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  for Index: int64 := 1 to Blocks do
+    if (Mode = 'live') or (Mode = 'total') then
+      const Due: uint64 := Start + cast Index as uint64 * 30;
+      const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
+      if Due > Now then
+        discard Timers.Sleep(Time.FromMilliseconds(cast (Due - Now) as int64)).Unwrap();
+      end if;
+    end if;
+
+    discard try Write(Peer, Frame);
+  end for;
+
+  if Mode = 'bytes' then
+    discard try Write(Peer, '1'#13#10'x'#13#10.ToUtf8Bytes());
+  elsif Mode <> 'live' then
+    discard try Write(Peer, '0'#13#10#13#10.ToUtf8Bytes());
+  end if;
+
+  return Ok(true);
+end function;
+
+function Run(Scope: Tasks.Scope; Mode: string): result of (boolean, Net.SocketError);
+begin
+  const Blocks: int64 := if Mode = 'small' then
+    64
+  elsif Mode = 'bytes' then
+    1024
+  else
+    1056
+  end if;
+  const Ports: Boxes.Mailbox of uint16 := Boxes.Open(1);
+  const Worker: Tasks.Handle of (boolean, Net.SocketError) := Tasks.Start(
+    Scope,
+    function(): result of (boolean, Net.SocketError) begin
+      return Server(Ports, Mode, Blocks);
+    end function
+  );
+  const Port: uint16 := case Boxes.Receive(Ports, 10000) of
+    when Boxes.Delivery.Received(const Value: uint16): Value;
+    when Boxes.Delivery.Closed, Boxes.Delivery.TimedOut: cast 0 as uint16;
+  end case;
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'upload-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  discard File.WriteText(Path, 'abc').Unwrap();
+  const Body: Form.Form := Form.Prepare(
+    'xx',
+    [Form.Part(Info := Form.Metadata(Name := 'file'), Body := Form.Content.Disk(0, 3))]
+  ).Unwrap();
+  using const Upload: Form.FileForm := Form.FileForm(
+    Source := Body,
+    Inputs := [File.OpenRead(Path).Unwrap()]
+  );
+  const Url: string := 'http://127.0.0.1:' + Format.UInt64(
+    cast Port as uint64,
+    Format.Radix.Decimal
+  ) + '/';
+  const Target: Sink := Sink(
+    Box := Boxes.Open(1), StopAfter := if Mode = 'live' then
+      Blocks
+    else
+      Blocks + 1
+    end if
+  );
+  discard Boxes.Send(Target.Box, State());
+  var Policy: Http.Options := Http.Options(IdleTimeoutMs := 5000);
+  if Mode <> 'total' then
+    Policy.TotalTimeoutMs := None;
+  end if;
+
+  if Mode <> 'bytes' then
+    Policy.MaxBodyBytes := None;
+  end if;
+
+  const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  const Answer: result of (Http.ResponseHead, Http.HttpError) := Http.Exchange(
+    Http.Request(
+      Url := Url,
+      Method := 'POST',
+      Headers := [Http.Header(Name := 'Content-Type', Value := Body.ContentType)]
+    ),
+    Body.Frame, Upload, Form.ProduceFiles, Target, Consume, Policy
+  );
+  const Elapsed: uint64 := Time.MonotonicMilliseconds().Unwrap() - Start;
+  var Final: State := Take(Target.Box);
+  if Mode = 'total' then
+    Tasks.Cancel(Worker);
+    // The total deadline closes the client socket before cancellation reaches the writer.
+    case Tasks.Join(Worker) of
+      when Some(Error(Net.SocketError.ConnectionClosed)), Some(Ok(_)), None:
+        null;
+      when Some(Error(const Cause: Net.SocketError)):
+        return Error(Cause);
+    end case;
+
+    return Ok(
+      (Answer = Error(Http.HttpError.Timeout(Http.Stage.Body, Http.Budget.Total)))
+      and (Elapsed >= 30000) and (Elapsed < 33000) and (Final.Events > 0)
+    );
+  end if;
+
+  discard Tasks.Join(Worker).Unwrap().Unwrap();
+  discard Sse.Finish(var Final.Parser).Unwrap();
+  if (Final.Count <> Blocks * 16384) or (Final.Events <> Blocks) then
+    panic('Incorrect stream boundary');
+  end if;
+
+  if Mode = 'live' then
+    return Ok((Elapsed > 30000) and (Answer is Error(Http.HttpError.ConsumerStopped)));
+  elsif Mode = 'bytes' then
+    return Ok(Answer is Error(Http.HttpError.BodyLimit));
+  end if;
+
+  return Ok(Answer.IsOk());
+end function;
+
+procedure Main(Mode: string);
+requires Mode <> '';
+begin
+  if not Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+      return Run(Scope, Mode);
+    end function, 1
+  ).Unwrap()
+  then
+    panic('Incorrect stream result');
+  end if;
+
+  Console.WriteLn('ok');
+end procedure;
+
+begin
+  Main(Process.Arguments()[0]);
+end;
+
+end program;
+

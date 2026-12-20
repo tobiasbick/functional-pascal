@@ -1,0 +1,221 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#runtime-diagnostics)
+
+unit Native.Runtime.Text;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// A text buffer is a raw block with the data address at 0, the used length at 8, the capacity at
+// 16, and a failure flag at 24. A failed buffer ignores further appends.
+
+// Return an empty text buffer, or NullAddress when no storage is available.
+@Rt.Routine
+public function New(): Mem.Address;
+begin
+  const Buffer: Mem.Address := Mem.Allocate(cast 32 as uint64);
+  if Buffer = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Zero(Buffer, cast 32 as uint64);
+  return Buffer;
+end function;
+
+// Release Buffer and its bytes. Disposing NullAddress does nothing.
+@Rt.Routine
+public procedure Dispose(Buffer: Mem.Address);
+begin
+  if Buffer = Mem.NullAddress then
+    return;
+  end if;
+
+  Mem.Free(Mem.LoadAddress(Buffer, cast 0 as uint64));
+  Mem.Free(Buffer);
+end procedure;
+
+// Release the Buffer descriptor and return its owned bytes to the caller.
+@Rt.Routine
+public function Take(Buffer: Mem.Address): Mem.Address;
+begin
+  const Bytes: Mem.Address := Mem.LoadAddress(Buffer, cast 0 as uint64);
+  Mem.Free(Buffer);
+  return Bytes;
+end function;
+
+// Return the address of the first byte in Buffer.
+@Rt.Routine
+public function Data(Buffer: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Buffer, cast 0 as uint64);
+end function;
+
+// Return the number of bytes in Buffer.
+@Rt.Routine
+public function Length(Buffer: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Buffer, cast 8 as uint64);
+end function;
+
+// Reset the length of Buffer. Keep its storage and failure flag.
+@Rt.Routine
+public procedure Clear(Buffer: Mem.Address);
+begin
+  Mem.StoreU64(Buffer, cast 8 as uint64, cast 0 as uint64);
+end procedure;
+
+// Report whether an earlier append of Buffer could not allocate storage.
+@Rt.Routine
+public function Failed(Buffer: Mem.Address): boolean;
+begin
+  return (Buffer = Mem.NullAddress) or (Mem.LoadU64(Buffer, cast 24 as uint64) <> cast 0 as uint64);
+end function;
+
+// Make room for Extra more bytes in Buffer. Return false and mark the buffer failed otherwise.
+@Rt.Routine
+function Reserve(Buffer: Mem.Address; Extra: uint64): boolean;
+begin
+  if Failed(Buffer) then
+    return false;
+  end if;
+  const Used: uint64 := Length(Buffer);
+  const Capacity: uint64 := Mem.LoadU64(Buffer, cast 16 as uint64);
+  if Extra <= Capacity - Used then
+    return true;
+  end if;
+  var Grown: uint64 := if Capacity = cast 0 as uint64 then
+    cast 256 as uint64
+  else
+    Capacity
+  end if;
+  while Grown - Used < Extra do
+    if Grown > cast 4611686018427387904 as uint64 then
+      Mem.StoreU64(Buffer, cast 24 as uint64, cast 1 as uint64);
+      return false;
+    end if;
+
+    Grown := Grown * cast 2 as uint64;
+  end while;
+  const Bytes: Mem.Address := Mem.Allocate(Grown);
+  if Bytes = Mem.NullAddress then
+    Mem.StoreU64(Buffer, cast 24 as uint64, cast 1 as uint64);
+    return false;
+  end if;
+  const Old: Mem.Address := Data(Buffer);
+  if Used <> cast 0 as uint64 then
+    Mem.Copy(Bytes, Old, Used);
+  end if;
+
+  Mem.Free(Old);
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+  Mem.StoreU64(Buffer, cast 16 as uint64, Grown);
+  return true;
+end function;
+
+// Append Count bytes at Source to Buffer.
+@Rt.Routine
+public procedure AppendBytes(Buffer: Mem.Address; Source: Mem.Address; Count: uint64);
+begin
+  if (Count = cast 0 as uint64) or not Reserve(Buffer, Count) then
+    return;
+  end if;
+  const Used: uint64 := Length(Buffer);
+  Mem.Copy(Addressing.At(Data(Buffer), Used), Source, Count);
+  Mem.StoreU64(Buffer, cast 8 as uint64, Used + Count);
+end procedure;
+
+// Append one byte to Buffer.
+@Rt.Routine
+public procedure AppendByte(Buffer: Mem.Address; Value: uint8);
+begin
+  if not Reserve(Buffer, cast 1 as uint64) then
+    return;
+  end if;
+  const Used: uint64 := Length(Buffer);
+  Mem.StoreU8(Data(Buffer), Used, Value);
+  Mem.StoreU64(Buffer, cast 8 as uint64, Used + cast 1 as uint64);
+end procedure;
+
+// Return the number of bytes before the NUL that ends Text.
+@Rt.Routine
+public function TextLength(Text: Mem.Address): uint64;
+begin
+  var Count: uint64 := cast 0 as uint64;
+  while Mem.LoadU8(Text, Count) <> cast 0 as uint8 do
+    Count := Count + cast 1 as uint64;
+  end while;
+
+  return Count;
+end function;
+
+// Check for a NUL in the first Count bytes at Bytes.
+@Rt.Routine
+public function HasNul(Bytes: Mem.Address; Count: uint64): boolean;
+begin
+  const Ones: uint64 := cast $0101010101010101 as uint64;
+  const HighBits: uint64 := cast $8080808080808080 as uint64;
+  var Offset: uint64 := cast 0 as uint64;
+  while Count - Offset >= cast 8 as uint64 do
+    const Word: uint64 := Mem.LoadU64(Bytes, Offset);
+    if Word < Ones or (((Word - Ones) and (not Word) and HighBits) <> cast 0 as uint64) then
+      return true;
+    end if;
+
+    Offset := Offset + cast 8 as uint64;
+  end while;
+
+  while Offset < Count do
+    if Mem.LoadU8(Bytes, Offset) = cast 0 as uint8 then
+      return true;
+    end if;
+
+    Offset := Offset + cast 1 as uint64;
+  end while;
+
+  return false;
+end function;
+
+// Append the NUL-terminated Text, such as a Runtime.Memory.Text literal, to Buffer.
+@Rt.Routine
+public procedure Append(Buffer: Mem.Address; Text: Mem.Address);
+begin
+  AppendBytes(Buffer, Text, TextLength(Text));
+end procedure;
+
+// Append the decimal digits of Value to Buffer.
+@Rt.Routine
+public procedure AppendDecimal(Buffer: Mem.Address; Value: uint64);
+begin
+  // A uint64 has at most 20 digits. Fill the suffix and append it once.
+  const Digits: Mem.Address := Mem.Stack(24);
+  var Start: uint64 := cast 20 as uint64;
+  var Rest: uint64 := Value;
+  repeat
+    const Quotient: uint64 := Rest div cast 10 as uint64;
+    const Digit: uint64 := Rest - Quotient * cast 10 as uint64;
+    Start := Start - cast 1 as uint64;
+    Mem.StoreU8(Digits, Start, cast (Digit + cast 48 as uint64) as uint8);
+    Rest := Quotient;
+  until Rest = cast 0 as uint64;
+
+  AppendBytes(Buffer, Addressing.At(Digits, Start), cast 20 as uint64 - Start);
+end procedure;
+
+// Report whether the NUL-terminated Text starts with the NUL-terminated Prefix.
+@Rt.Routine
+public function StartsWith(Text: Mem.Address; Prefix: Mem.Address): boolean;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while Mem.LoadU8(Prefix, Index) <> cast 0 as uint8 do
+    if Mem.LoadU8(Text, Index) <> Mem.LoadU8(Prefix, Index) then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+end unit;
+

@@ -1,0 +1,15 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program NativeFloat64Overflow;
+
+function Double(Value: float64): float64;
+begin
+  return Value * 2.0;
+end function;
+
+begin
+  discard Double(1.0e308);
+end;
+
+end program;
+

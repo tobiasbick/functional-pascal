@@ -1,0 +1,45 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#runtime-diagnostics)
+
+unit Tests.Native.Runtime.StackTrace;
+
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Path;
+uses Std.Test as Test;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+// Locate the call in the same SDK that compiled the task fixture.
+function BatchCall(): string;
+begin
+  const Sdk: string := Path.Parent(Harness.CompilerPath(), Path.NativeStyle());
+  const Tasks: string := File.ReadText(Harness.Join(Sdk, 'std/execution/tasks.fpas')).Unwrap();
+  const Lines: array of string := Strings.Split(Tasks, #10);
+  for Index: int64 := 0 to Lines.Length() - 1 do
+    if 'return Native.Batch(' in Lines[Index] then
+      return 'tasks.fpas:' + Harness.Digits(cast (Index + 1) as uint64) + ')';
+    end if;
+  end for;
+
+  panic('Cannot locate Native.Batch in Std.Execution.Tasks');
+end function;
+
+@Test.Fact
+procedure TaskFailureReportsTheCallAcrossTemporaryRoots();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/runtime/task_trace.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'trace.exe');
+  Harness.Run(
+    Work.Directory, 'trace.exe', [], 1, '', [
+      'FP5101: Integer division by zero', 'FPAS stack trace:', 'at closure (', 'task_trace.fpas:',
+      'at Std.Execution.Tasks.RunBatch', BatchCall(), 'at main (', 'task_trace.fpas:'
+    ]
+  );
+end procedure;
+
+end unit;
+

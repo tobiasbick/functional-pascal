@@ -1,0 +1,130 @@
+// [Documentation](../../../../../docs/pascal/std/text/strings.md#source)
+
+unit Std.Text.Strings.Scan;
+
+uses Std.Text.Utf8 as Utf8;
+
+// A UTF-8 search pattern and its longest proper prefix at each position.
+public type Pattern = record
+  // The bytes of the nonempty pattern.
+  public Bytes: array of uint8;
+  // The length to resume at after a partial match fails.
+  public Prefixes: array of int64;
+end record;
+
+// Prepare a nonempty Needle for repeated searches.
+public function Prepare(Needle: string): Pattern;
+begin
+  const Bytes: array of uint8 := Needle.ToUtf8Bytes();
+  if Bytes.Length() = 1 then
+    return Pattern(Bytes := Bytes, Prefixes := []);
+  end if;
+
+  var Prefixes: array of int64 := array.Generate(
+    Bytes.Length(), function(Index: int64): int64 begin
+      return 0;
+    end function
+  );
+  var Matched: int64 := 0;
+  for Position: int64 := 1 to Bytes.Length() - 1 do
+    const Byte: uint8 := Bytes[Position];
+    while (Matched > 0) and (Byte <> Bytes[Matched]) do
+      Matched := Prefixes[Matched - 1];
+    end while;
+
+    if Byte = Bytes[Matched] then
+      Matched := Matched + 1;
+    end if;
+
+    Prefixes[Position] := Matched;
+  end for;
+
+  return Pattern(Bytes := Bytes, Prefixes := Prefixes);
+end function;
+
+// Return the first byte offset where Needle matches at or after Start, or -1.
+public function Find(Bytes: array of uint8; Needle: Pattern; Start: int64): int64;
+begin
+  const Width: int64 := Needle.Bytes.Length();
+  if Width > Bytes.Length() - Start then
+    return -1;
+  end if;
+
+  if Width = 1 then
+    const Wanted: uint8 := Needle.Bytes[0];
+    for Position: int64 := Start to Bytes.Length() - 1 do
+      if Bytes[Position] = Wanted then
+        return Position;
+      end if;
+    end for;
+
+    return -1;
+  end if;
+
+  // Reuse a matching prefix instead of restarting the scan after a mismatch.
+  var Matched: int64 := 0;
+  for Position: int64 := Start to Bytes.Length() - 1 do
+    const Byte: uint8 := Bytes[Position];
+    while (Matched > 0) and (Byte <> Needle.Bytes[Matched]) do
+      Matched := Needle.Prefixes[Matched - 1];
+    end while;
+
+    if Byte = Needle.Bytes[Matched] then
+      Matched := Matched + 1;
+      if Matched = Width then
+        return Position - Width + 1;
+      end if;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Return whether Part matches Text at scalar Offset.
+public function Matches(Text: string; Part: string; Offset: int64): boolean;
+begin
+  if (Offset < 0) or (Part.Length() > Text.Length() - Offset) then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Part.Length() - 1 do
+    if Text[Offset + Index] <> Part[Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return whether Byte starts a scalar in a valid UTF-8 sequence.
+public function ScalarStart(Byte: uint8): boolean;
+begin
+  return (Byte < 128) or (Byte >= 192);
+end function;
+
+// Return the byte offset after Count scalars from Start in valid UTF-8 Bytes.
+public function Advance(Bytes: array of uint8; Start: int64; Count: int64): int64;
+begin
+  var Offset: int64 := Start;
+  for Index: int64 := 1 to Count do
+    Offset := Offset + 1;
+    while (Offset < Bytes.Length()) and not ScalarStart(Bytes[Offset]) do
+      Offset := Offset + 1;
+    end while;
+  end for;
+
+  return Offset;
+end function;
+
+// Decode Count UTF-8 bytes from Start. Both ends must be at scalar boundaries.
+public function DecodeRange(Bytes: array of uint8; Start: int64; Count: int64): string;
+begin
+  if Count = 0 then
+    return '';
+  end if;
+
+  return Utf8.DecodeSlice(Bytes, Start, Count).Unwrap();
+end function;
+
+end unit;
+

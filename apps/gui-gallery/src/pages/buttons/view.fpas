@@ -1,0 +1,180 @@
+// [Documentation](../../../README.md#buttons)
+
+unit Pages.Buttons.View;
+
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Buttons.State as Local;
+uses Pages.Buttons.Widgets.Choices as Choices;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Local.Message;
+
+function Sample(Caption: string; Style: Nav.ButtonStyle): View;
+begin
+  return View.StyledButton(Caption, Caption, Style, Local.Message.Preview);
+end function;
+
+function Variants(): View;
+begin
+  return View.CardSurface(
+    Layout.CardOptions(), [
+      SectionsUi.Line(
+        [
+          Sample('Primary', Nav.ButtonStyle(Variant := Nav.ButtonVariant.Primary)),
+          Sample('Secondary', Nav.ButtonStyle()),
+          Sample('Outline', Nav.ButtonStyle(Variant := Nav.ButtonVariant.Outline)),
+          Sample('Ghost', Nav.ButtonStyle(Variant := Nav.ButtonVariant.Ghost)),
+          Sample('Danger', Nav.ButtonStyle(Variant := Nav.ButtonVariant.Danger)),
+          Sample('Link', Nav.ButtonStyle(Variant := Nav.ButtonVariant.Link))
+        ], 8.0
+      )
+    ], None
+  );
+end function;
+
+function Sizes(): View;
+begin
+  return View.CardSurface(
+    Layout.CardOptions(Gap := 16.0), [
+      SectionsUi.Line(
+        [
+          Sample('Small', Nav.ButtonStyle(Size := Nav.Size.Small)),
+          Sample('Medium', Nav.ButtonStyle()),
+          Sample('Large', Nav.ButtonStyle(Size := Nav.Size.Large))
+        ], 8.0
+      ),
+      SectionsUi.Line(
+        [
+          Sample(
+            'New project',
+            Nav.ButtonStyle(Variant := Nav.ButtonVariant.Primary, Icon := Icons.Plus)
+          ),
+          Sample('Download', Nav.ButtonStyle(Icon := Icons.Download)),
+          Sample(
+            'Continue',
+            Nav.ButtonStyle(Variant := Nav.ButtonVariant.Outline, IconRight := Icons.ArrowRight)
+          ),
+          Sample(
+            'Copy',
+            Nav.ButtonStyle(IconOnly := true, Icon := Icons.Copy, Shortcut := 'Ctrl C')
+          ),
+          Sample('Share', Nav.ButtonStyle(IconOnly := true, Icon := Icons.Share)),
+          Sample(
+            'Like',
+            Nav.ButtonStyle(
+              IconOnly := true,
+              Icon := Icons.Heart,
+              Variant := Nav.ButtonVariant.Outline
+            )
+          ),
+          Sample(
+            'Delete',
+            Nav.ButtonStyle(
+              IconOnly := true,
+              Icon := Icons.Trash,
+              Variant := Nav.ButtonVariant.Secondary
+            )
+          )
+        ], 8.0
+      )
+    ], None
+  );
+end function;
+
+function States(Saving: boolean): View;
+begin
+  return View.CardSurface(
+    Layout.CardOptions(), [
+      SectionsUi.Line(
+        [
+          View.StyledButton(
+            'save',
+            if Saving then
+              'Saving'
+            else
+              'Save changes'
+            end if,
+            Nav.ButtonStyle(Variant := Nav.ButtonVariant.Primary, Loading := Saving),
+            Local.Message.Save(true)
+          ),
+          View.Button('reset', 'Reset', Local.Message.Save(false), true),
+          Sample('Disabled', Nav.ButtonStyle(Disabled := true)),
+          Sample(
+            'Selected',
+            Nav.ButtonStyle(
+              Variant := Nav.ButtonVariant.Ghost,
+              Selected := true,
+              Icon := Icons.Check
+            )
+          )
+        ], 8.0
+      )
+    ], None
+  );
+end function;
+
+function Actions(): View;
+begin
+  const Grouped: View := View.ButtonGroup(
+    [
+      Sample('Bold', Nav.ButtonStyle(Icon := Icons.Bold)),
+      Sample('Italic', Nav.ButtonStyle(Icon := Icons.Italic)),
+      Sample('Underline', Nav.ButtonStyle(Icon := Icons.Underline))
+    ]
+  );
+  const Install: View := View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 6.0,
+      Background := Layout.Color.Theme(Layout.ColorRole.SurfaceMuted),
+      Radius := 18.0,
+      PadLeft := 14.0,
+      PadRight := 4.0,
+      PadY := 2.0
+    ),
+    [
+      View.StyledText('npm i cui', Nav.TextStyle(Typeface := Nav.Font.Mono, NoWrap := true)),
+      View.CopyButton('install', 'npm i cui', Local.Message.Preview)
+    ]
+  );
+  const Hold: View := View.HoldButton(
+    'hold',
+    'Hold to delete',
+    Nav.HoldStyle(Icon := Icons.Trash, Feedback := Nav.Notice(Title := 'Deleted', Danger := true)),
+    Local.Message.Preview
+  );
+  return View.CardSurface(
+    Layout.CardOptions(),
+    [SectionsUi.Line([Grouped, Install, Hold], 12.0)],
+    None
+  );
+end function;
+
+// Build the six CUI button sections from the committed State.
+public function Sections(State: Local.State): array of View;
+begin
+  return [
+    SectionsUi.Section('Variants', 'One primary action per view. Secondary for everything else.'),
+    Variants(),
+    SectionsUi.Section('Sizes and icons', ''),
+    Sizes(),
+    SectionsUi.Section('States', 'Loading keeps the label so the layout does not jump.'),
+    States(State.Saving),
+    SectionsUi.Section(
+      'Groups, copy and hold to confirm',
+      'Hold the button until it fills to confirm a destructive action.'
+    ),
+    Actions(),
+    SectionsUi.Section('Segmented control', 'A highlight glides to the selected option.'),
+    Choices.Segments(State),
+    SectionsUi.Section('Dropdown menu', ''),
+    Choices.Menus()
+  ];
+end function;
+
+end unit;
+

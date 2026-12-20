@@ -1,0 +1,182 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.AudioPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Audio as A;
+uses Std.Ui.Gui.Icons as I;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Pages.Audio.State as D;
+uses Tests.Reference.Audio.Native as N;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+
+library Cui 'cui';
+
+procedure PushInt(Ui: Raw.Context; Index: int32) external Cui name 'cui_push_id_int';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
+begin
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure Knobs(Ui: Raw.Context; var S: D.State; var Targets: array of uint32);
+begin
+  using const O: C.Block of N.Knob := C.Allocate(1);
+  using const Value: C.Block of float32 := C.Allocate(1);
+  const Low: array of float32 := [20.0, 0.0, 1.0, -1.0];
+  const High: array of float32 := [20000.0, 1.0, 2000.0, 1.0];
+  for J: int64 := 0 to 3 do
+    case J of
+      when 0:
+        O.Store(0, N.Knob(Suffix := Some(Text(Ui, 'Hz')), LogScale := true, Reset := 1000.0));
+      when 1:
+        O.Store(0, N.Knob(Format := Some(Text(Ui, '%.2f'))));
+      when 2:
+        O.Store(0, N.Knob(Suffix := Some(Text(Ui, 'ms')), LogScale := true, Reset := 10.0));
+      else
+        O.Store(0, N.Knob(Bipolar := true, Format := Some(Text(Ui, '%+.2f'))));
+    end case;
+
+    Value.Store(0, S.Values[J]);
+    discard N.DrawKnob(Ui, Text(Ui, D.Names[J]), Value.Address(), Low[J], High[J], O.Address());
+    if J = 0 then
+      Targets[0] := Raw.LastId(Ui);
+    end if;
+
+    S.Values[J] := Value.Load(0);
+  end for;
+end procedure;
+
+procedure Channels(Ui: Raw.Context; var S: D.State; var Targets: array of uint32);
+begin
+  using const Peaks: C.Block of float32 := C.Allocate(2);
+  using const Meter: C.Block of N.Meter := C.Allocate(1);
+  const Kick: array of float32 := D.Levels(S.Tick, 0);
+  const Voice: array of float32 := D.Levels(S.Tick, 4);
+  Peaks.Store(0, Kick[0] * 1.4);
+  Peaks.Store(1, Voice[1] * 1.3);
+  Meter.Store(0, N.Meter(Horizontal := true, Length := 240.0, Scale := true, Segmented := true));
+  discard N.DrawMeter(Ui, Text(Ui, 'master'), Peaks.Address(), 2, Meter.Address());
+  Targets[1] := Raw.LastId(Ui);
+  Raw.EndCard(Ui);
+  Card(Ui, Raw.CardOptions(Flow := Layout.Flow.Row, Gap := 8.0, Wrap := true));
+  using const Marks: C.Block of float32 := C.Allocate(6);
+  for J: int64 := 0 to 5 do
+    Marks.Store(J, D.Marks[J]);
+  end for;
+
+  using const O: C.Block of N.Fader := C.Allocate(1);
+  using const Value: C.Block of float32 := C.Allocate(1);
+  for J: int64 := 0 to 5 do
+    const Level: array of float32 := D.Levels(S.Tick, J);
+    Peaks.Store(0, Level[0]);
+    Peaks.Store(1, Level[1]);
+    O.Store(
+      0, N.Fader(
+        Suffix := Some(Text(Ui, 'dB')), Length := 180.0, Ticks := if J = 0 then
+          Some(Marks.Address())
+        else
+          None
+        end if, Count := if J = 0 then
+          6
+        else
+          0
+        end if, Levels := Some(Peaks.Address()), Channels := 2
+      )
+    );
+    Value.Store(0, S.Values[J + 4]);
+    PushInt(Ui, cast J as int32);
+    discard N.DrawFader(Ui, Text(Ui, D.Names[J + 4]), Value.Address(), -48.0, 6.0, O.Address());
+    if J = 2 then
+      Targets[2] := Raw.LastId(Ui);
+    end if;
+
+    Raw.PopId(Ui);
+    S.Values[J + 4] := Value.Load(0);
+  end for;
+
+  Raw.EndCard(Ui);
+end procedure;
+
+// Render the direct CUI audio example in Ui and retain its state S.
+public procedure Draw(Ui: Raw.Context; var S: D.State);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Audio'), 2);
+  Raw.EndBox(Ui);
+  using const Button: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Button.Store(
+    0,
+    Native.ButtonOptions(Icon := Some(Text(Ui, I.Sparkles)), Variant := Nav.ButtonVariant.Outline)
+  );
+  if Raw.Button(Ui, Text(Ui, 'Take the tour'), Some(C.Erase(Button.Address()))) then
+    S.Tour := 0;
+  end if;
+  var Targets: array of uint32 := [0, 0, 0];
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 16.0,
+      Wrap := true,
+      Align := Layout.Alignment.Start
+    )
+  );
+  Card(Ui, Raw.CardOptions(Gap := 16.0, MinWidth := 280.0));
+  Native.Heading(Ui, Text(Ui, 'Synth'), 4);
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 14.0, Wrap := true));
+  Knobs(Ui, var S, var Targets);
+  Raw.EndBox(Ui);
+  Channels(Ui, var S, var Targets);
+  Raw.EndBox(Ui);
+  S.Tick := S.Tick + 1;
+  if S.Tour >= 0 then
+    using const Steps: C.Block of N.Step := C.Allocate(3);
+    for J: int64 := 0 to 2 do
+      const Entry: A.Step := D.Steps[J];
+      Steps.Store(
+        J,
+        N.Step(
+          Target := Targets[J],
+          Title := Some(Text(Ui, Entry.Title)),
+          Body := Some(Text(Ui, Entry.Description)),
+          Side := Entry.Side
+        )
+      );
+    end for;
+
+    using const Index: C.Block of int32 := C.Allocate(1);
+    Index.Store(0, cast S.Tour as int32);
+    using const Options: C.Block of N.Guide := C.Allocate(1);
+    Options.Store(0, N.Guide());
+    discard N.Tour(
+      Ui,
+      Text(Ui, 'audio-tour'),
+      Steps.Address(),
+      3,
+      Index.Address(),
+      Options.Address()
+    );
+    S.Tour := cast Index.Load(0) as int64;
+  end if;
+end procedure;
+
+end unit;
+

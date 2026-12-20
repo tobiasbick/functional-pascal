@@ -1,0 +1,27 @@
+// [Documentation](../README.md#memory)
+
+program CacheDemo;
+
+uses Std.Console as Console;
+uses Std.Memory as Memory;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const Names: array of string := ['Ada', 'Grace'];
+  const Cached: Memory.Weak of array of string := Memory.Weaken(Names);
+  case Memory.Target(Cached) of
+    when Some(const Found: array of string):
+      Console.WriteLn(Found[0]);
+    when None:
+      Console.WriteLn('Collected');
+  end case;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

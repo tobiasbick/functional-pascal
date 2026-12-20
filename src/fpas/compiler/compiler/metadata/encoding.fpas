@@ -1,0 +1,380 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Metadata.Encoding;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+
+// Built-in IR type index for routines with no return value.
+public const VoidType: int64 := 0;
+// Built-in IR type index for Boolean values.
+public const BooleanType: int64 := 1;
+// Built-in IR type index for signed 8-bit integers.
+public const Int8Type: int64 := 2;
+// Built-in IR type index for signed 16-bit integers.
+public const Int16Type: int64 := 3;
+// Built-in IR type index for signed 32-bit integers.
+public const Int32Type: int64 := 4;
+// Built-in IR type index for signed 64-bit integers.
+public const Int64Type: int64 := 5;
+// Built-in IR type index for signed 128-bit integers.
+public const Int128Type: int64 := 6;
+// Built-in IR type index for unsigned 8-bit integers.
+public const UInt8Type: int64 := 7;
+// Built-in IR type index for unsigned 16-bit integers.
+public const UInt16Type: int64 := 8;
+// Built-in IR type index for unsigned 32-bit integers.
+public const UInt32Type: int64 := 9;
+// Built-in IR type index for unsigned 64-bit integers.
+public const UInt64Type: int64 := 10;
+// Built-in IR type index for unsigned 128-bit integers.
+public const UInt128Type: int64 := 11;
+// Built-in IR type index for 16-bit binary floating-point values.
+public const Float16Type: int64 := 12;
+// Built-in IR type index for 32-bit binary floating-point values.
+public const Float32Type: int64 := 13;
+// Built-in IR type index for 64-bit binary floating-point values.
+public const Float64Type: int64 := 14;
+// Built-in IR type index for 128-bit binary floating-point values.
+public const Float128Type: int64 := 15;
+// Built-in IR type index for decimal floating-point values.
+public const DecimalType: int64 := 16;
+// Built-in IR type index for Unicode strings.
+public const StringType: int64 := 17;
+// Built-in IR type index for an untraced machine address.
+public const AddressType: int64 := 18;
+// Built-in IR type index for Unicode scalars.
+public const CharType: int64 := 19;
+// First descriptor index. It follows CharType.
+public const FirstDescriptor: int64 := 20;
+
+// Every output program starts with these types and imports.
+// Prelude type index for an array of unsigned bytes.
+public const BytesType: int64 := FirstDescriptor + 1;
+// Prelude type index for filesystem error variants.
+public const IoErrorType: int64 := FirstDescriptor + 2;
+// Prelude type index for the byte array or filesystem error returned by read.
+public const ReadResultType: int64 := FirstDescriptor + 3;
+// Prelude type index for the byte count or filesystem error returned by write.
+public const WriteResultType: int64 := FirstDescriptor + 4;
+// Prelude callable index for the built-in file read import.
+public const ReadSignatureType: int64 := FirstDescriptor + 5;
+// Prelude callable index for the built-in file write import.
+public const WriteSignatureType: int64 := FirstDescriptor + 6;
+// Prelude type index and tag order for TCP errors.
+public const SocketErrorType: int64 := FirstDescriptor + 7;
+public const SocketErrorNames: array of string := [
+  'ConnectionRefused', 'AccessDenied', 'Limit', 'Timeout', 'Other',
+  'AddressInUse', 'ConnectionClosed', 'Unreachable', 'InvalidAddress', 'Busy'
+];
+// Prelude type index and tag order for TLS errors.
+public const TlsErrorType: int64 := FirstDescriptor + 8;
+public const TlsErrorNames: array of string := [
+  'Transport',
+  'Certificate',
+  'Limit',
+  'Timeout',
+  'Protocol',
+  'Closed',
+  'Truncated',
+  'Unavailable',
+  'InvalidEndpoint',
+  'InvalidName',
+  'Other',
+  'Busy'
+];
+// Prelude import slot for writing text to a console stream.
+public const ConsoleImport: int64 := 0;
+// Prelude import slot for reading a file.
+public const ReadImport: int64 := 1;
+// Prelude import slot for writing a file.
+public const WriteImport: int64 := 2;
+
+// Descriptor kind for arrays with one element type.
+public const KindArray: int64 := 1;
+// Descriptor kind for a dictionary with key and value types.
+public const KindDictionary: int64 := 2;
+// Descriptor kind for fixed-field records.
+public const KindRecord: int64 := 3;
+// Descriptor kind for enumeration and error-family variants.
+public const KindEnum: int64 := 4;
+// Descriptor kind for an optional payload.
+public const KindOption: int64 := 5;
+// Descriptor kind for a success value or error.
+public const KindResult: int64 := 6;
+// Descriptor kind for a named type with separate identity from its storage type.
+public const KindDistinct: int64 := 7;
+// Descriptor kind for bounded integer domains.
+public const KindSubrange: int64 := 8;
+// Descriptor kind for host-managed resources with a release import.
+public const KindHostResource: int64 := 9;
+// Descriptor kind for a return type and parameter modes.
+public const KindCallable: int64 := 10;
+// Descriptor kind for a named, incomplete C type.
+public const KindOpaque: int64 := 11;
+// Descriptor kind for a non-null pointer to an opaque C type.
+public const KindCPointer: int64 := 12;
+
+// Type parameters exist only during source-level generic validation.
+// Compiler-only kind for unresolved generic parameters.
+public const KindTypeParameter: int64 := -1;
+// Compiler-only kind for effects represented as records in an emitted image.
+
+// Runtime failure code for a guest panic.
+public const PanicCode: int64 := Codes.PanicNumber;
+// Runtime failure code for a failed routine contract.
+public const ContractFailureCode: int64 := Codes.ContractFailureNumber;
+// Runtime failure code carrying a report for standard output.
+public const ReportedFailureCode: int64 := 5105;
+// Runtime failure code for a test assertion.
+public const AssertionFailureCode: int64 := Codes.AssertionFailureNumber;
+// Runtime failure code carrying a report for standard error.
+public const ReportedErrorCode: int64 := 5107;
+// Wire sentinel for an absent register, function, message, or other optional index.
+public const NoTarget: int64 := 4294967295;
+
+// Register role for ordinary, nonowned values.
+public const RoleValue: int64 := 0;
+// Register role for owned resources that require cleanup.
+public const RoleOwner: int64 := 1;
+// Register role for an addressable location.
+public const RolePlace: int64 := 2;
+// Register role for temporary access to a place or resource.
+public const RoleBorrow: int64 := 3;
+
+// Parameter mode for values copied into the callee.
+public const ModeValue: int64 := 0;
+// Parameter mode for an exclusive mutable borrow.
+public const ModeVar: int64 := 1;
+// Parameter mode for shared borrowing of an owned resource.
+public const ModeResource: int64 := 2;
+// Parameter mode used when releasing a host resource.
+public const ModeHostOwner: int64 := 3;
+
+// Opcode that loads a constant pool entry into a register.
+public const OpLoadConst: int64 := 1;
+// Opcode that adds the two operands with their declared numeric type.
+public const OpAdd: int64 := 2;
+// Opcode that returns a value register from the current routine.
+public const OpReturn: int64 := 3;
+// Opcode that copies a value register.
+public const OpCopy: int64 := 4;
+// Opcode that returns from a procedure.
+public const OpReturnVoid: int64 := 5;
+// Opcode for an unconditional jump within a function.
+public const OpJump: int64 := 6;
+// Opcode that selects an instruction target from a Boolean value.
+public const OpBranch: int64 := 7;
+// Opcode that invokes a known function index.
+public const OpCall: int64 := 8;
+// Opcode that invokes a callable stored in a register.
+public const OpCallValue: int64 := 9;
+// Opcode that invokes a host import.
+public const OpHostCall: int64 := 10;
+// Opcode that negates a numeric value.
+public const OpNeg: int64 := 16;
+// Opcode that subtracts the right operand from the left.
+public const OpSub: int64 := 17;
+// Opcode that multiplies two numeric values.
+public const OpMul: int64 := 18;
+// Opcode that divides floating-point or decimal values.
+public const OpDiv: int64 := 19;
+// Opcode that computes an integer quotient.
+public const OpIdiv: int64 := 20;
+// Opcode that computes an integer remainder.
+public const OpMod: int64 := 21;
+// Opcode that converts a value to the destination type.
+public const OpConvert: int64 := 22;
+// Opcode that compares two values according to a predicate.
+public const OpCompare: int64 := 23;
+// Opcode that inverts a Boolean value.
+public const OpBoolNot: int64 := 24;
+// Opcode that combines two integers with bitwise and.
+public const OpBitAnd: int64 := 72;
+// Opcode that combines two integers with bitwise or.
+public const OpBitOr: int64 := 73;
+// Opcode that combines two integers with bitwise exclusive or.
+public const OpBitXor: int64 := 74;
+// Opcode that complements every bit of an integer.
+public const OpBitNot: int64 := 75;
+// Opcode that shifts an integer left and discards bits past its width.
+public const OpShl: int64 := 76;
+// Opcode that shifts an integer right and fills the high bits with zero.
+public const OpShr: int64 := 77;
+// Read a dictionary key and return an option of its value type.
+public const OpDictTryGet: int64 := 79;
+// Produce a dictionary value without the given key.
+public const OpDictRemove: int64 := 80;
+// Copy a range of a non-owning array.
+public const OpArraySlice: int64 := 81;
+// Allocate an untraced block and return its address.
+public const OpAlloc: int64 := 82;
+// Release an untraced block.
+public const OpFree: int64 := 83;
+// Read eight bytes at an address and byte offset.
+public const OpLoadU64: int64 := 84;
+// Write eight bytes at an address and byte offset.
+public const OpStoreU64: int64 := 85;
+// Leave the process from a runtime routine. The instruction writes no register.
+public const OpRawAbort: int64 := 86;
+// Read one byte at an address and byte offset.
+public const OpLoadU8: int64 := 87;
+// Write one byte at an address and byte offset.
+public const OpStoreU8: int64 := 88;
+// Read one address at an address and byte offset.
+public const OpLoadAddress: int64 := 89;
+// Write one address at an address and byte offset.
+public const OpStoreAddress: int64 := 90;
+public const OpZeroMemory: int64 := 91;
+public const OpCopyMemory: int64 := 92;
+public const OpRuntimeService: int64 := 93;
+// Load the address of a NUL-terminated text in the read-only image.
+public const OpStaticText: int64 := 94;
+// Load the C ABI address of the named runtime routine.
+public const OpRuntimeCallback: int64 := 95;
+// Read the SSE control word or evaluate an unboxed binary32 operation.
+public const OpSse32: int64 := 96;
+// Call a native routine address with a borrowed argument vector and closure bits.
+public const OpInvokeNative: int64 := 97;
+// Obtain aligned, untraced scratch in the current runtime routine's stack frame.
+public const OpRuntimeStack: int64 := 98;
+// Obtain static storage or a platform address from the bundled runtime image.
+public const OpRuntimeImage: int64 := 99;
+// Opcode that runs task scope operation D with word operands B and C and writes the result to A.
+public const OpTaskCall: int64 := 100;
+// Read a C scalar of the image type in D at address B plus byte offset C into A.
+public const OpCLoad: int64 := 109;
+// Write the C scalar in C, with the image type in D, to address A plus byte offset B.
+public const OpCStore: int64 := 110;
+// Write address B moved by the signed byte count C to A.
+public const OpCOffset: int64 := 111;
+// Write to A the address of B zeroed bytes aligned to C, or zero when allocation fails.
+public const OpCAllocate: int64 := 112;
+// Release the C block at address A from OpCAllocate.
+public const OpCFree: int64 := 113;
+// Write the thread's saved C error code as int32 to A.
+public const OpCLastError: int64 := 114;
+// Read C text or string byte length using sub-operation C on input B into A.
+public const OpCTextRead: int64 := 115;
+// Read C text from pointer B and byte count or capacity C using sub-operation D into A.
+public const OpCTextSlice: int64 := 116;
+// Copy the UTF-8 bytes of string B and a terminating NUL to C pointer A.
+public const OpCTextWrite: int64 := 117;
+// Convert between finite float32/float64 values and IEEE 754 bits using sub-operation C on B into A.
+public const OpCFloatBits: int64 := 118;
+// Call C address B with arguments at C through C + D - 1 and write the result to A.
+public const OpCallCPointer: int64 := 119;
+// Register value B and write its opaque context handle to A.
+public const OpCPin: int64 := 120;
+// Read the value of A's type from the live context handle B.
+public const OpCRecall: int64 := 121;
+// Remove the live context handle A from the set of strong holds.
+public const OpCUnpin: int64 := 122;
+// Load the C callback address of adapter B with C signature C into A.
+public const OpCCallback: int64 := 123;
+// Operate on a scoped native library handle. D selects open, find, or close.
+public const OpCLibraryHandle: int64 := 124;
+// Resolve a declared C symbol. C selects an optional lookup.
+public const OpCSymbol: int64 := 125;
+// Opcode that computes the FNV-1a UTF-8 hash of string B into uint64 register A.
+public const OpStringHash: int64 := 126;
+// Opcode that decodes a UTF-8 slice (B, C, D) into a string or option of string in register A.
+public const OpStringFromUtf8: int64 := 127;
+// Render a printable value using its concrete layout.
+public const OpValueText: int64 := 129;
+public const RuntimeImageStorage: int64 := 0;
+public const RuntimeImageBindings: int64 := 1;
+public const RuntimeImageEnvironment: int64 := 2;
+public const RuntimeImageCurrentFiber: int64 := 3;
+public const RuntimeImageExecutionCells: int64 := 4;
+public const RuntimeImageFramePointer: int64 := 5;
+// Opcode that constructs an aggregate from adjacent registers.
+public const OpMakeAggregate: int64 := 32;
+// Opcode that constructs a tagged value from its payload.
+public const OpMakeVariant: int64 := 33;
+// Opcode that reads a field of an aggregate.
+public const OpGetField: int64 := 34;
+// Opcode that constructs an aggregate with one updated field.
+public const OpReplaceField: int64 := 35;
+// Opcode that reads an item using an index or key.
+public const OpGetIndex: int64 := 36;
+// Opcode that constructs a container with one updated item.
+public const OpReplaceIndex: int64 := 37;
+// Opcode that reads the numeric tag of a variant.
+public const OpGetTag: int64 := 38;
+// Opcode that reads a container's length.
+public const OpLength: int64 := 39;
+// Opcode that reads a dictionary key by integer position.
+public const OpDictKeyAt: int64 := 40;
+// Opcode that tests membership in a container.
+public const OpContains: int64 := 41;
+// Opcode that combines a function with its captured values.
+public const OpMakeClosure: int64 := 42;
+// Opcode that reads a global value.
+public const OpGlobalGet: int64 := 43;
+// Opcode that writes an initialized mutable global.
+public const OpGlobalSet: int64 := 44;
+// Opcode that encodes a Unicode scalar as a string.
+public const OpStringChr: int64 := 46;
+// Opcode that concatenates two supported sequence values.
+public const OpConcat: int64 := 47;
+// Opcode that constructs a place designating a local register.
+public const OpLocalPlace: int64 := 48;
+// Opcode that constructs a place designating a global.
+public const OpGlobalPlace: int64 := 49;
+// Opcode that projects a field from a base place.
+public const OpFieldPlace: int64 := 50;
+// Opcode that projects an index or key from a base place.
+public const OpIndexPlace: int64 := 51;
+// Opcode that borrows an addressable place.
+public const OpBorrow: int64 := 52;
+// Opcode that reads a value through a borrow.
+public const OpLoadBorrow: int64 := 53;
+// Opcode that updates a value through an exclusive borrow.
+public const OpStoreBorrow: int64 := 54;
+// Opcode that releases an active borrow.
+public const OpEndBorrow: int64 := 55;
+// Opcode that transfers ownership between registers.
+public const OpMoveOwned: int64 := 56;
+// Opcode that registers an owner for cleanup.
+public const OpCleanupPush: int64 := 57;
+// Opcode that releases a specified number of cleanup entries.
+public const OpCleanupPop: int64 := 58;
+// Opcode that drops an owner from a register.
+public const OpDropOwner: int64 := 59;
+// Opcode that raises a runtime failure with its payload and code.
+public const OpRaise: int64 := 60;
+// Opcode that transfers one owned field out of a temporary aggregate.
+public const OpTakeField: int64 := 61;
+// Opcode that encodes a string into an array of UTF-8 bytes.
+public const OpStringUtf8Bytes: int64 := 62;
+// Opcode that loads the guest argument strings.
+public const OpArguments: int64 := 63;
+// Opcode that runs a dependency graph using register windows for captures and results.
+public const OpRunGraph: int64 := 64;
+// Opcode that fills an array from an index callback and a validated count.
+public const OpGenerateParallel: int64 := 12;
+// Opcode that evaluates a group of effects with an environment and concurrency bound.
+public const OpRunBatch: int64 := 71;
+// Opcode that appends an owned element to an owned array.
+public const OpAppendOwned: int64 := 65;
+// Opcode that invokes an imported C routine.
+public const OpCallC: int64 := 66;
+// Opcode that loads the host platform name.
+public const OpPlatform: int64 := 67;
+// Opcode that loads the running executable's path.
+public const OpExecutablePath: int64 := 68;
+// Opcode that sets the guest's process exit status.
+public const OpSetExitCode: int64 := 69;
+// Opcode that returns a selected slice of a byte array.
+public const OpBytesSlice: int64 := 70;
+
+// Graph edge kind for an argument supplied by the surrounding scope.
+public const GraphCapture: int64 := 0;
+// Graph edge kind for an argument supplied by another node's result.
+public const GraphNodeResult: int64 := 1;
+
+// A callable origin is the function slot of a known closure, or this value for any other callable.
+public const UnknownCallable: int64 := -1;
+
+end unit;
+

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "bench-lifetimes",
+  "kind": "program",
+  "entry": "lifetimes.fpas",
+  "output": "../../build/benchmarks/bench-lifetimes",
+  "references": ["lifetimes-units.fpasproj"]
+}

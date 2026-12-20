@@ -1,0 +1,323 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-tls.md)
+
+unit Native.Runtime.Host.Tls;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Network.Abi as Abi;
+uses Native.Runtime.Host.Network.Sockets as Sockets;
+uses Native.Runtime.Host.Network.Wait as NetworkWait;
+uses Native.Runtime.Host.Tcp as Tcp;
+uses Native.Runtime.Host.Tls.Wire as Wire;
+uses Native.Runtime.Tasks.Execution as Execution;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Tls.Windows as Provider;
+#else
+uses Native.Runtime.Host.Tls.Linux as Provider;
+#endif
+uses Native.Runtime.Host.Waiting as Time;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function ServerName(Span: Mem.Address; Output: Mem.Address): boolean;
+begin
+  const Input: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  var Length: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  if (Length = cast 0 as uint64) or (Length > cast 254 as uint64) then
+    return false;
+  end if;
+
+  if Mem.LoadU8(Input, Length - cast 1 as uint64) = cast 46 as uint8 then
+    Length := Length - cast 1 as uint64;
+  end if;
+
+  if (Length = cast 0 as uint64) or (Length > cast 253 as uint64) then
+    return false;
+  end if;
+
+  // Require DNS labels and reject numeric IP literals as reference identities.
+  var LabelLength: uint64 := cast 0 as uint64;
+  var Previous: uint8 := cast 0 as uint8;
+  var NonNumeric: boolean := false;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Length do
+    const Byte: uint8 := Mem.LoadU8(Input, Index);
+    const Letter: boolean := ((Byte >= cast 65 as uint8) and (Byte <= cast 90 as uint8))
+      or ((Byte >= cast 97 as uint8) and (Byte <= cast 122 as uint8));
+    if Byte = cast 46 as uint8 then
+      if (LabelLength = cast 0 as uint64) or (Previous = cast 45 as uint8) then
+        return false;
+      end if;
+
+      LabelLength := cast 0 as uint64;
+    else
+      if not (Letter or ((Byte >= cast 48 as uint8) and (Byte <= cast 57 as uint8))
+        or ((Byte = cast 45 as uint8) and (LabelLength <> cast 0 as uint64)))
+      then
+        return false;
+      end if;
+
+      NonNumeric := NonNumeric or Letter or (Byte = cast 45 as uint8);
+      LabelLength := LabelLength + cast 1 as uint64;
+      if LabelLength > cast 63 as uint64 then
+        return false;
+      end if;
+    end if;
+
+    Previous := Byte;
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if not NonNumeric or (LabelLength = cast 0 as uint64) or (Previous = cast 45 as uint8) then
+    return false;
+  end if;
+
+  Mem.Copy(Output, Input, Length);
+  Mem.StoreU8(Output, Length, cast 0 as uint8);
+  return true;
+end function;
+
+@Rt.Routine
+function Open(Request: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Name: Mem.Address := Mem.Stack(256);
+  if not ServerName(Addressing.At(Request, Layout.HostReqDestination), Name) then
+    Faults.Local(Reply, Layout.TlsInvalidName);
+    return Mem.NullAddress;
+  end if;
+  const Timeout: uint64 := Mem.LoadU64(Request, Layout.HostReqTimeout);
+  const Started: uint64 := Time.Start(Timeout, Reply);
+  if Faults.Failed(Reply) then
+    return Mem.NullAddress;
+  end if;
+  const File: Abi.Descriptor := Tcp.Open(Request, false, Started, Reply);
+  if File = Abi.Invalid() then
+    const Tag: uint64 := case Objects.ReadU32(Reply, cast 4 as uint64) of
+      when 2: Layout.TlsLimit;
+      when 3: Layout.TlsTimeout;
+      when 9: Layout.TlsInvalidEndpoint;
+      else Layout.TlsTransport;
+    end case;
+    Faults.WithCode(Reply, Tag, Mem.LoadU64(Reply, Layout.HostReplyCode));
+    return Mem.NullAddress;
+  end if;
+
+  return Establish(File, Name, Started, Timeout, Reply, false);
+end function;
+
+@Rt.Routine
+function Upgrade(Request: Mem.Address; Reply: Mem.Address; Server: boolean): Mem.Address;
+begin
+  const Name: Mem.Address := Mem.Stack(4096);
+  const Span: Mem.Address := Addressing.At(Request, Layout.HostReqDestination);
+  if Server then
+    const Size: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+    if Size = cast 0 as uint64 or Size >= cast 4096 as uint64 then
+      Faults.Local(Reply, Layout.TlsCertificate);
+      return Mem.NullAddress;
+    end if;
+
+    Mem.Copy(Name, Mem.LoadAddress(Span, cast 0 as uint64), Size);
+    var I: uint64 := cast 0 as uint64;
+    while I < Size do
+      if Mem.LoadU8(Name, I) = cast 0 as uint8 then
+        Faults.Local(Reply, Layout.TlsCertificate);
+        return Mem.NullAddress;
+      end if;
+
+      I := I + cast 1 as uint64;
+    end while;
+
+    Mem.StoreU8(Name, Size, cast 0 as uint8);
+  elsif not ServerName(Span, Name) then
+    Faults.Local(Reply, Layout.TlsInvalidName);
+    return Mem.NullAddress;
+  end if;
+  const Timeout: uint64 := Mem.LoadU64(Request, Layout.HostReqTimeout);
+  const Started: uint64 := Time.Start(Timeout, Reply);
+  if Faults.Failed(Reply) then
+    return Mem.NullAddress;
+  end if;
+  const TcpState: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  const File: Abi.Descriptor := Tcp.DescriptorOf(TcpState);
+  if File = Abi.Invalid() then
+    Faults.Local(Reply, Layout.TlsClosed);
+    return Mem.NullAddress;
+  end if;
+
+  // Transfer descriptor ownership out of TcpStream so tcp.release_stream becomes a no-op.
+  Mem.StoreU64(TcpState, cast 0 as uint64, cast $ffffffffffffffff as uint64);
+  Mem.StoreU64(TcpState, cast 8 as uint64, cast 1 as uint64);
+  return Establish(File, Name, Started, Timeout, Reply, Server);
+end function;
+
+@Rt.Routine
+function Establish(
+  File: Abi.Descriptor;
+  Name: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Server: boolean
+): Mem.Address;
+begin
+  const Channel: Mem.Address := Provider.Connect(File, Name, Started, Timeout, Reply, Server);
+  if Channel = Mem.NullAddress then
+    Sockets.Close(File);
+    return Channel;
+  end if;
+  const Stream: Mem.Address := NetworkWait.CreateState(File);
+  if Stream = Mem.NullAddress then
+    Provider.Close(Channel);
+    Sockets.Close(File);
+    Faults.Local(Reply, Layout.TlsLimit);
+    return Stream;
+  end if;
+
+  Mem.StoreAddress(Stream, cast 8 as uint64, Channel);
+  return Stream;
+end function;
+
+@Rt.Routine
+procedure Close(Stream: Mem.Address);
+begin
+  const Channel: Mem.Address := Mem.LoadAddress(Stream, cast 8 as uint64);
+  if Channel <> Mem.NullAddress then
+    Provider.Close(Channel);
+    Sockets.Close(cast Mem.LoadU64(Stream, cast 0 as uint64) as Abi.Descriptor);
+    Mem.StoreAddress(Stream, cast 8 as uint64, Mem.NullAddress);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure Transfer(
+  Stream: Mem.Address;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Reading: boolean
+);
+begin
+  const Channel: Mem.Address := Mem.LoadAddress(Stream, cast 8 as uint64);
+  const Ended: boolean := Mem.LoadU8(Stream, cast 17 as uint64) <> cast 0 as uint8;
+  if Channel = Mem.NullAddress or (Ended and not Reading) then
+    Faults.Local(Reply, Layout.TlsClosed);
+    return;
+  end if;
+  const Count: uint64 := if Reading then
+    Mem.LoadU64(Request, Layout.HostReqCount)
+  else
+    Mem.LoadU64(Request, Layout.HostReqBody + Layout.HostSpanLength)
+  end if;
+  if Reading and ((Count = cast 0 as uint64) or (Count > Layout.HostByteChunk)) then
+    Faults.Local(Reply, Layout.TlsLimit);
+    return;
+  end if;
+
+  if Ended or (Count = cast 0 as uint64) then
+    return;
+  end if;
+  const Timeout: uint64 := Mem.LoadU64(Request, Layout.HostReqTimeout);
+  const Started: uint64 := Time.Start(Timeout, Reply);
+  if Faults.Failed(Reply) then
+    return;
+  end if;
+
+  const Data: Mem.Address := if Reading then
+    Mem.Allocate(Count)
+  else
+    Mem.LoadAddress(Request, Layout.HostReqBody)
+  end if;
+  if Data = Mem.NullAddress then
+    Faults.Local(Reply, Layout.TlsLimit);
+    return;
+  end if;
+  const File: Abi.Descriptor := cast Mem.LoadU64(Stream, cast 0 as uint64) as Abi.Descriptor;
+  if not Reading and (not Wire.WaitFree(Stream, cast 21 as uint64, Started, Timeout, Reply)
+    or not Wire.BeginOutput(Stream, Started, Timeout, Reply))
+  then
+    return;
+  end if;
+  const Done: uint64 := Provider.Transfer(
+    Stream,
+    Channel,
+    File,
+    Data,
+    Count,
+    Reading,
+    Started,
+    Timeout,
+    Reply
+  );
+  if not Reading then
+    Wire.EndOutput(Stream);
+  end if;
+
+  if Faults.Failed(Reply) then
+    if Reading then
+      Mem.Free(Data);
+    end if;
+
+    // Never free a provider underneath the opposite suspended transfer.
+    const Tag: uint64 := Objects.ReadU32(Reply, cast 4 as uint64);
+    if not Reading or (Tag <> Layout.TlsTimeout and not Time.Interrupted())
+      or Mem.LoadU8(Stream, cast 21 as uint64) <> cast 0 as uint8
+    then
+      Mem.StoreU8(Stream, cast 16 as uint64, cast 1 as uint8);
+      Execution.Advance();
+    end if;
+
+    return;
+  end if;
+
+  if Reading then
+    if Done = cast 0 as uint64 then
+      Mem.StoreU8(Stream, cast 17 as uint64, cast 1 as uint8);
+    end if;
+
+    Mem.StoreAddress(Buffer, cast 0 as uint64, Data);
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Data);
+    Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Done);
+  else
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Done);
+  end if;
+end procedure;
+
+// Execute a TLS request. The dispatcher owns Request, Reply, and Buffer until publication.
+@Rt.Routine
+public procedure Run(Request: Mem.Address; Reply: Mem.Address; Buffer: Mem.Address);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  if Operation = Layout.HostOpTlsConnect then
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Open(Request, Reply));
+    return;
+  end if;
+
+  if Operation = Layout.HostOpTlsUpgrade or Operation = Layout.HostOpTlsAccept then
+    Mem.StoreAddress(
+      Reply,
+      Layout.HostReplyPayload,
+      Upgrade(Request, Reply, Operation = Layout.HostOpTlsAccept)
+    );
+    return;
+  end if;
+  const Stream: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  if Operation = Layout.HostOpTlsRelease then
+    Close(Stream);
+    Mem.Free(Stream);
+  else
+    Mem.StoreU8(Stream, cast 22 as uint64, Mem.LoadU8(Stream, cast 22 as uint64) + cast 1 as uint8);
+    Transfer(Stream, Request, Reply, Buffer, Operation = Layout.HostOpTlsRead);
+    const Active: uint8 := Mem.LoadU8(Stream, cast 22 as uint64) - cast 1 as uint8;
+    Mem.StoreU8(Stream, cast 22 as uint64, Active);
+    if Active = cast 0 as uint8 and Mem.LoadU8(Stream, cast 16 as uint64) <> cast 0 as uint8 then
+      Close(Stream);
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

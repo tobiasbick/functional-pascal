@@ -1,0 +1,65 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+
+unit Native.Runtime.Abi.Ownership;
+
+uses Native.Runtime.Scopes as Scopes;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Frame(): Mem.Address;
+begin
+  return Mem.LoadAddress(Execution.Current(), Layout.ExecutionFrames);
+end function;
+
+@Rt.Routine
+procedure fpn_push(Slot: Mem.Address);
+begin
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreAddress(Words, cast 0 as uint64, Frame());
+  Mem.StoreAddress(Words, cast 8 as uint64, Slot);
+  discard Scopes.Run(Execution.Heap(), cast 3 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+procedure fpn_pop(Count: uint64);
+begin
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreAddress(Words, cast 0 as uint64, Frame());
+  Mem.StoreU64(Words, cast 8 as uint64, Count);
+  discard Scopes.Run(Execution.Heap(), cast 4 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+procedure fpn_drop(Slot: Mem.Address);
+begin
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreAddress(Words, cast 0 as uint64, Frame());
+  Mem.StoreAddress(Words, cast 8 as uint64, Slot);
+  discard Scopes.Run(Execution.Heap(), cast 5 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+function fpn_take(Value: uint64; Index: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreAddress(Words, cast 0 as uint64, Frame());
+  Mem.StoreU64(Words, cast 8 as uint64, Value);
+  Mem.StoreU64(Words, cast 16 as uint64, Index);
+  return Scopes.Run(Execution.Heap(), cast 6 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_append_owned(Source: Mem.Address; Element: Mem.Address): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreAddress(Words, cast 0 as uint64, Frame());
+  Mem.StoreAddress(Words, cast 8 as uint64, Source);
+  Mem.StoreAddress(Words, cast 16 as uint64, Element);
+  return Scopes.Run(Execution.Heap(), cast 7 as uint64, Words);
+end function;
+
+end unit;
+

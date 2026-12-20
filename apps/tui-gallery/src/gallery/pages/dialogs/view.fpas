@@ -1,0 +1,195 @@
+// [Documentation](../../../../README.md#dialogs)
+
+unit Gallery.Pages.Dialogs.View;
+
+uses Std.Io.Fs.Path as Paths;
+uses Std.Math.Integer as Int;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+uses Gallery.Pages.Dialogs.State as Local;
+
+type View = Views.View of G.Msg;
+
+type State = Local.State;
+
+type Kind = Local.Kind;
+
+type Message = Local.Message;
+
+function Button(Id: string; Caption: string; Action: Message): View;
+begin
+  return View.Button(Id, Caption, G.Msg.Dialogs(Action), true);
+end function;
+
+function Line(Text: string): View;
+begin
+  return View.Text(Text, Tui.Style());
+end function;
+
+function PathLine(Path: string; Width: int64): View;
+begin
+  return Line(
+    if Tui.Width(Path) > Width then
+      Views.Cell('…/' + Paths.Name(Path, Paths.NativeStyle()), Width)
+    else
+      Tui.Clip(Path, Width)
+    end if
+  );
+end function;
+
+function Choices(S: State; Width: int64; Ink: Tui.Style): View;
+begin
+  return View.Column(
+    [
+      View.Text('Project', Ink),
+      Line(Views.Cell(S.Name, Width)),
+      View.Row(
+        [
+          Button('first', 'Confirm reset', Message.Show(Kind.Confirm)),
+          Button('rename', 'Enter name', Message.Show(Kind.Rename))
+        ], Views.Flow(Gap := 1)
+      ),
+      View.Text('File or folder', Ink),
+      PathLine(
+        if S.Chosen = '' then
+          'No path selected'
+        else
+          S.Chosen
+        end if, Width
+      ),
+      Button('choose', 'Choose path', Message.Show(Kind.Browse)),
+      View.Text(S.Notice, Ink),
+      Line('Choices stay in memory. Files stay unchanged.')
+    ], Views.Flow(Gap := 1)
+  );
+end function;
+
+// Keep the directory marker visible after clipping a long entry.
+function EntryLabel(Name: string; Width: int64): string;
+begin
+  if (Width >= 2) and Strings.EndsWith(Name, '/') and (Tui.Width(Name) > Width) then
+    return Views.Cell(Tui.Clip(Name, Width - 2) + '…/', Width);
+  end if;
+
+  return Views.Cell(Name, Width);
+end function;
+
+function Browser(S: State; Width: int64; Ink: Tui.Style): View;
+begin
+  const Start: int64 := Int.Max(0, S.Index - Local.Rows + 1);
+  const Last: int64 := Int.Min(Start + Local.Rows, S.Entries.Length()) - 1;
+  var Rows: array of View := [];
+  var Controls: array of View := [];
+  if S.Loading then
+    Rows := [Line('Reading folder...')];
+  elsif S.Failed then
+    Rows := [Line('Cannot read this folder.')];
+    Controls := [Button('browser', 'Backspace Up', Message.Up)];
+  elsif S.Entries.Length() = 0 then
+    Rows := [Line('Empty folder')];
+    Controls := [Button('browser', 'F2 Use folder', Message.UseFolder)];
+  else
+    Controls := [Button('folder', 'F2 Use folder', Message.UseFolder)];
+    for I: int64 := Start to Last do
+      const Label: string := EntryLabel(S.Entries[I], Int.Max(0, Width - 4));
+      Rows := Rows + [
+        if I = S.Index then
+          View.Link('browser', '› ' + Label, G.Msg.Dialogs(Message.Activate(I)), Ink)
+        else
+          View.Link(
+            'entry-' + G.Num(I),
+            '  ' + Label,
+            G.Msg.Dialogs(Message.Activate(I)),
+            Tui.Style()
+          )
+        end if
+      ];
+    end for;
+  end if;
+
+  Controls := Controls + [
+    Button(
+      if S.Loading then
+        'browser'
+      else
+        'cancel'
+      end if, 'Esc Cancel', Message.Cancel
+    )
+  ];
+
+  return View.Column(
+    [
+      View.Text('Choose a file or folder', Ink),
+      PathLine(S.Folder, Width),
+      Views.ScrollPanel(
+        View.Column(Rows, Views.Flow()), ' Entries ', Width, Local.Rows, Ink,
+        S.Entries.Length(), Local.Rows, Start
+      ),
+      Line(
+        if S.Entries.Length() > 0 then
+          '↑↓ Move   Enter Open or select   Backspace Up'
+        elsif not S.Loading and not S.Failed then
+          'Backspace Up'
+        else
+          ''
+        end if
+      ),
+      Line(
+        if S.Entries.Length() > 0 then
+          'Type an initial to jump to the next match.'
+        else
+          ''
+        end if
+      ),
+      View.Row(Controls, Views.Flow(Gap := 1))
+    ], Views.Flow()
+  );
+end function;
+
+// Show the choices or the active dialog from S. Limit rows to Width cells and use Ink for headings.
+public function Content(S: State; Width: int64; Ink: Tui.Style): View;
+begin
+  if not S.Open then
+    return Choices(S, Width, Ink);
+  end if;
+
+  const Cancel: View := Button('cancel', 'Cancel', Message.Cancel);
+  case S.Dialog of
+    when Kind.Confirm:
+      return View.Column(
+        [
+          View.Text('Reset the name?', Ink),
+          Line(Views.Cell(S.Name, Width)),
+          Line('This restores the default project name.'),
+          View.Row([Cancel, Button('reset', 'Reset', Message.Reset)], Views.Flow(Gap := 1)),
+          Line('Tab Choose   Enter Apply   Esc Cancel')
+        ], Views.Flow(Gap := 1)
+      );
+    when Kind.Rename:
+      return View.Column(
+        [
+          Editor.Field(
+            'draft',
+            'Project name',
+            S.Draft,
+            true,
+            Width,
+            1,
+            G.Msg.Dialogs(Message.EndOfName)
+          ),
+          View.Text(S.Notice, Ink),
+          View.Row([Button('save', 'Save', Message.Save), Cancel], Views.Flow(Gap := 1)),
+          Line('Enter Save   Ctrl+A Select all   Esc Cancel')
+        ], Views.Flow(Gap := 1)
+      );
+    when Kind.Browse:
+      return Browser(S, Width, Ink);
+  end case;
+end function;
+
+end unit;
+

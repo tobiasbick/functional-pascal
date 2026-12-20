@@ -1,0 +1,267 @@
+// [Documentation](../../../../../docs/pascal/std/net/http/sse.md)
+
+unit Std.Net.Http.Sse;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// One dispatched event.
+public type Event = record
+  // Event name or message.
+  public Name: string;
+  // Joined data lines without the final separator.
+  public Data: string;
+  // Last accepted identifier.
+  public Id: string;
+end record;
+
+// Failures carry the zero-based byte position.
+public type StreamError = error
+  // Malformed UTF-8.
+  Invalid(Position: int64);
+  // Line byte budget exceeded.
+  LineLimit(Position: int64);
+  // Joined data byte budget exceeded.
+  DataLimit(Position: int64);
+  // Reader already finished.
+  Closed(Position: int64);
+end error;
+
+// State for a single event stream.
+public type Reader = record
+  // Maximum bytes per line before its terminator.
+  public MaxLine: int64 := 65536;
+  // Maximum bytes of joined data.
+  public MaxData: int64 := 1048576;
+  // Last valid retry delay in milliseconds.
+  public RetryMs: option of uint64 := None;
+  // Last identifier, including resets.
+  public LastId: string := '';
+  // Byte position in the input.
+  Offset: int64 := 0;
+  // Start of this line.
+  Start: int64 := 0;
+  // Line under construction.
+  Pending: array of array of uint8 := [];
+  // Data under construction.
+  Payload: Builder.Buffer := Builder.Empty();
+  DataBytes: int64 := 0;
+  // True after any data field, including an empty field.
+  HasData: boolean := false;
+  // Event type under construction.
+  Kind: string := '';
+  // Ignore LF after CR.
+  Cr: boolean := false;
+  // End of input received.
+  Done: boolean := false;
+end record;
+
+// Combine pairs of fragments so a byte-at-a-time sender never recopies the entire prefix.
+procedure Keep(var S: Reader; Tail: array of uint8);
+begin
+  var Part: array of uint8 := Tail;
+  for I: int64 := 0 to S.Pending.Length() - 1 do
+    if S.Pending[I].Length() = 0 then
+      S.Pending[I] := Part;
+      return;
+    end if;
+
+    Part := S.Pending[I] + Part;
+    S.Pending[I] := [];
+  end for;
+
+  S.Pending := S.Pending + [Part];
+end procedure;
+
+function Line(S: Reader; Tail: array of uint8): result of (string, StreamError);
+begin
+  var Data: array of uint8 := Tail;
+  for Part: array of uint8 in S.Pending do
+    if Part.Length() > 0 then
+      Data := Part + Data;
+    end if;
+  end for;
+
+  var Skip: int64 := 0;
+  if (S.Start = 0) and (Data.Length() >= 3) and (Data[
+    0
+  ] = 239) and (Data[1] = 187) and (Data[2] = 191)
+  then
+    Skip := 3;
+  end if;
+
+  case Utf8.DecodeSlice(Data, Skip, Data.Length() - Skip) of
+    when Ok(const Text: string):
+      return Ok(Text);
+    when Error(Utf8.DecodeError.InvalidSequence(const At: int64)):
+      return Error(StreamError.Invalid(S.Start + Skip + At));
+    when Error(Utf8.DecodeError.InvalidScalar(const At: int64)):
+      return Error(StreamError.Invalid(S.Start + Skip + At));
+  end case;
+end function;
+
+procedure Retry(var S: Reader; Value: string);
+begin
+  if Value = '' then
+    return;
+  end if;
+
+  for Item: uint8 in Value.ToUtf8Bytes() do
+    if (Item < 48) or (Item > 57) then
+      return;
+    end if;
+  end for;
+
+  case Parse.UInt64(Value, Format.Radix.Decimal) of
+    when Ok(const Delay: uint64):
+      S.RetryMs := Some(Delay);
+    when Error(_):
+      return;
+  end case;
+end procedure;
+
+function ProcessLine(var S: Reader; Tail: array of uint8): result of (option of Event, StreamError);
+begin
+  const Text: string := try Line(S, Tail);
+  S.Pending := [];
+  if Text = '' then
+    const Kind: string := if S.Kind = '' then
+      'message'
+    else
+      S.Kind
+    end if;
+    S.Kind := '';
+    if not S.HasData then
+      return Ok(None);
+    end if;
+    const Data: string := Builder.Finish(S.Payload);
+    S.Payload := Builder.Empty();
+    S.DataBytes := 0;
+    S.HasData := false;
+    return Ok(Some(Event(Name := Kind, Data := Data, Id := S.LastId)));
+  end if;
+
+  var Field: string := Text;
+  var Value: string := '';
+  case Strings.SplitOnce(Text, ':') of
+    when Some(const Pair: Strings.SplitResult):
+      Field := Pair.Before;
+      Value := Pair.After;
+      if Strings.StartsWith(Value, ' ') then
+        Value := Strings.Slice(Value, 1, Value.Length() - 1);
+      end if;
+    when None:
+      null;
+  end case;
+
+  if Field = 'data' then
+    const Size: int64 := Value.ToUtf8Bytes().Length();
+    const Room: int64 := S.MaxData - S.DataBytes;
+    if (Size > Room) or (S.HasData and (Size = Room)) then
+      return Error(StreamError.DataLimit(S.Start));
+    end if;
+
+    if S.HasData then
+      Builder.Append(var S.Payload, #10);
+      S.DataBytes := S.DataBytes + 1;
+    end if;
+
+    Builder.Append(var S.Payload, Value);
+    S.DataBytes := S.DataBytes + Size;
+    S.HasData := true;
+  elsif Field = 'event' then
+    S.Kind := Value;
+  elsif Field = 'id' then
+    if Strings.IndexOf(Value, #0) is None then
+      S.LastId := Value;
+    end if;
+  elsif Field = 'retry' then
+    Retry(var S, Value);
+  end if;
+
+  return Ok(None);
+end function;
+
+// Consume Input from Cursor into S. Stop after one event. None requests another chunk.
+public function Feed(
+  var S: Reader;
+  Input: array of uint8;
+  var Cursor: int64
+): result of (option of Event, StreamError);
+requires (Cursor >= 0) and (Cursor <= Input.Length()) and (S.MaxLine >= 0) and (S.MaxLine <=
+  Bytes.MaxLength) and (S.MaxData >= 0) and (S.MaxData <= Bytes.MaxLength);
+ensures Cursor <= Input.Length();
+begin
+  if S.Done then
+    return Error(StreamError.Closed(S.Offset));
+  end if;
+
+  while Cursor < Input.Length() do
+    if S.Cr then
+      S.Cr := false;
+      if Input[Cursor] = 10 then
+        Cursor := Cursor + 1;
+        S.Offset := S.Offset + 1;
+        S.Start := S.Offset;
+        continue;
+      end if;
+    end if;
+
+    const Room: int64 := S.MaxLine - (S.Offset - S.Start);
+    var At: int64 := Cursor;
+    const First: int64 := Cursor;
+    while (At < Input.Length()) and (Input[At] <> 13) and (Input[At] <> 10) do
+      if At - First >= Room then
+        Cursor := At + 1;
+        return Error(StreamError.LineLimit(S.Offset + Room));
+      end if;
+
+      At := At + 1;
+    end while;
+
+    const Tail: array of uint8 := Arrays.Slice(Input, Cursor, At - Cursor);
+    S.Offset := S.Offset + Tail.Length();
+    Cursor := At;
+    if At = Input.Length() then
+      Keep(var S, Tail);
+      return Ok(None);
+    end if;
+
+    S.Cr := Input[At] = 13;
+    Cursor := At + 1;
+    S.Offset := S.Offset + 1;
+    const Ready: option of Event := try ProcessLine(var S, Tail);
+    S.Start := S.Offset;
+    if Ready is Some(_) then
+      return Ok(Ready);
+    end if;
+  end while;
+
+  return Ok(None);
+end function;
+
+// Validate the last bytes of S. Discard any event without a terminating blank line.
+public function Finish(var S: Reader): result of (boolean, StreamError);
+ensures S.Done;
+begin
+  if S.Done then
+    return Error(StreamError.Closed(S.Offset));
+  end if;
+
+  S.Done := true;
+  discard try Line(S, []);
+  S.Pending := [];
+  S.Payload := Builder.Empty();
+  S.DataBytes := 0;
+  S.HasData := false;
+  S.Kind := '';
+  return Ok(true);
+end function;
+
+end unit;
+

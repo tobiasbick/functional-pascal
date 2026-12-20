@@ -1,0 +1,492 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.Fixed;
+
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+uses Std.Test.Gui as Render;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses App.State as Model;
+uses App.Update as AppUpdate;
+uses App.View as Scene;
+uses Pages.Ai.State as Chat;
+uses Pages.Audio.State as Mix;
+uses Pages.Creative.State as Art;
+uses Pages.DataGrid.State as GM;
+uses Pages.Developer.State as DM;
+uses Pages.Files.State as FM;
+uses Pages.MoreCharts.State as Viz;
+uses Pages.MoreDeveloper.State as ExtraData;
+uses Pages.Motion.State as MM;
+uses Pages.Voice.State as Speech;
+uses Shared.Dates as Dates;
+uses Tests.Reference.AiInput as AiInput;
+uses Tests.Reference.AudioInput as AudioInput;
+uses Tests.Reference.CanvasPage as Canvas;
+uses Tests.Reference.CaptureInput as CaptureInput;
+uses Tests.Reference.ChartPage as Charts;
+uses Tests.Reference.CodePage as CodePage;
+uses Tests.Reference.CreativePage as Studio;
+uses Tests.Reference.DevPage as Dev;
+uses Tests.Reference.DisclosureInput as DisclosureInput;
+uses Tests.Reference.FilePage as Files;
+uses Tests.Reference.GridInput as GridInput;
+uses Tests.Reference.GridPage as GridPage;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.InspectPage as Extra;
+uses Tests.Reference.InstrumentPage as Coffee;
+uses Tests.Reference.MotionInput as MotionInput;
+uses Tests.Reference.Overview as Overview;
+uses Tests.Reference.PickerInput as PickerInput;
+uses Tests.Reference.PlanningInput as PlanningInput;
+uses Tests.Reference.PlanningPage as PlanningPage;
+uses Tests.Reference.ReaderPage as ReaderPage;
+uses Tests.Reference.Scenes as FramesUi;
+uses Tests.Reference.SmartPage as Smart;
+uses Tests.Reference.SocialInput as SocialInput;
+uses Tests.Reference.VizInput as VizInput;
+uses Tests.Reference.VoicePage as Voice;
+
+library Cui 'cui';
+
+// Keep managed page data outside the native callback record.
+public type PageState = record
+  // Recorder and conversation.
+  public Voice: Speech.State := Speech.State();
+  // Landing page profile and command palette.
+  public Home: Overview.State := Overview.State();
+  // Canvas options.
+  public Drawing: Canvas.State := Canvas.State();
+  // Creative options.
+  public Design: Art.State := Art.State();
+  // Instrument track state.
+  public Drinks: Coffee.State := Coffee.State();
+  // Developer tool choices.
+  // Independent More developer tools fixture.
+  public More: ExtraData.State := ExtraData.State();
+  public Tools: DM.State := DM.State();
+  // Local browser, tree and console.
+  public Files: FM.State := FM.State();
+  // Mixer state.
+  public Mixer: Mix.State := Mix.State();
+  // Conversation state.
+  public Conversation: Chat.State := Chat.State();
+  // Motion state.
+  public Motion: MM.State := MM.State();
+  // Additional chart data.
+  public Figures: Viz.Data := Viz.Data();
+  // Retained grid rows and selection.
+  public Grid: GridPage.State := GridPage.State();
+  // Retained board and calendars.
+  public Planning: PlanningPage.State := PlanningPage.State();
+end record;
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+function Screenshot(
+  Window: Raw.App;
+  Pixels: cpointer of C.Untyped;
+  Width: int32;
+  Height: int32
+): boolean external Cui name 'cui_app_screenshot';
+
+function Save(
+  Path: cpointer of C.Char;
+  Pixels: cpointer of C.Untyped;
+  Width: int32;
+  Height: int32;
+  Stride: int32
+): boolean external Cui name 'cui_write_png';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure ActionInput(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Tick = 1 then
+    FramesUi.Window(Ui, 5.0, 5.0);
+  elsif Tick = 12 then
+    case Action of
+      when 'save':
+        FramesUi.Window(Ui, 320.0, 237.0);
+      when 'split', 'draft':
+        FramesUi.Window(Ui, 376.0, 237.0);
+      when 'format':
+        FramesUi.Window(Ui, 331.0, 375.0);
+      when 'align':
+        FramesUi.Window(Ui, 535.0, 375.0);
+      when 'arm':
+        FramesUi.Window(Ui, 350.0, 514.0);
+      when 'confirm':
+        FramesUi.Window(Ui, 350.0, 514.0);
+      when 'busy':
+        FramesUi.Window(Ui, 490.0, 515.0);
+      when 'heart':
+        FramesUi.Window(Ui, 368.0, 650.0);
+      when 'dark':
+        FramesUi.Window(Ui, 319.0, 785.0);
+      when 'account':
+        FramesUi.Window(Ui, 380.0, 930.0);
+      when 'swipe':
+        FramesUi.Window(Ui, 535.0, 1080.0);
+      when 'dial', 'note':
+        FramesUi.Window(Ui, 305.0, 1340.0);
+      when 'system':
+        FramesUi.Window(Ui, 344.0, 786.0);
+      when 'moon':
+        FramesUi.Window(Ui, 392.0, 787.0);
+      else
+        return;
+    end case;
+  elsif Action <> '' then
+    if Tick = 13 then
+      Mouse(Ui, 0, true);
+    elsif Action = 'swipe' then
+      if Tick = 14 then
+        FramesUi.Window(Ui, 500.0, 1080.0);
+      elsif Tick = 15 then
+        FramesUi.Window(Ui, 455.0, 1080.0);
+      elsif Tick = 16 then
+        Mouse(Ui, 0, false);
+      end if;
+    elsif Tick = 14 then
+      Mouse(Ui, 0, false);
+    elsif (Tick = 24) and (Action = 'draft') then
+      FramesUi.Window(Ui, 310.0, 281.0);
+    elsif (Tick = 24) and (Action = 'note') then
+      FramesUi.Window(Ui, 311.0, 1282.0);
+    elsif (Action in ['draft', 'note']) and ((Tick = 25) or (Tick = 26)) then
+      Mouse(Ui, 0, Tick = 25);
+    elsif (Action = 'confirm') and ((Tick = 24) or (Tick = 25)) then
+      Mouse(Ui, 0, Tick = 24);
+    end if;
+  end if;
+end procedure;
+
+procedure InputText(Ui: Raw.Context; Value: cpointer of C.Char) external Cui name 'cui_input_text';
+
+procedure SmartInput(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Tick = 1 then
+    FramesUi.Window(Ui, 5.0, 5.0);
+  elsif Tick = 12 then
+    case Action of
+      when 'edit', 'commit':
+        FramesUi.Window(Ui, 343.0, 236.0);
+      when 'radius':
+        FramesUi.Window(Ui, 490.0, 409.0);
+      when 'money':
+        FramesUi.Window(Ui, 354.0, 566.0);
+      when 'url':
+        FramesUi.Window(Ui, 414.0, 732.0);
+      when 'weight':
+        FramesUi.Window(Ui, 607.0, 732.0);
+      when 'record':
+        FramesUi.Window(Ui, 608.0, 871.0);
+      when 'clear':
+        FramesUi.Window(Ui, 368.0, 871.0);
+      when 'emoji', 'pick', 'search', 'group', 'tone':
+        FramesUi.Window(Ui, 742.0, 1010.0);
+      else
+        return;
+    end case;
+  elsif Action <> '' then
+    if Tick = 13 then
+      Mouse(Ui, 0, true);
+    elsif Action = 'radius' then
+      if Tick = 14 then
+        FramesUi.Window(Ui, 508.0, 409.0);
+      elsif Tick = 15 then
+        Mouse(Ui, 0, false);
+      end if;
+    elsif Tick = 14 then
+      Mouse(Ui, 0, false);
+    elsif Action in ['pick', 'group', 'search', 'tone'] then
+      if Tick = 22 then
+        case Action of
+          when 'pick':
+            FramesUi.Window(Ui, 477.0, 716.0);
+          when 'search':
+            FramesUi.Window(Ui, 530.0, 612.0);
+          when 'group':
+            FramesUi.Window(Ui, 527.0, 648.0);
+          when 'tone':
+            FramesUi.Window(Ui, 718.0, 609.0);
+          else
+            return;
+        end case;
+      elsif (Tick = 23) or (Tick = 24) then
+        Mouse(Ui, 0, Tick = 23);
+      elsif (Tick = 26) and (Action = 'search') then
+        using const Word: C.Block of C.Char := C.TextBlock('heart');
+        InputText(Ui, Word.Address());
+      elsif Action = 'tone' then
+        if Tick = 27 then
+          FramesUi.Window(Ui, 565.0, 610.0);
+        elsif (Tick = 28) or (Tick = 29) then
+          Mouse(Ui, 0, Tick = 28);
+        end if;
+      end if;
+    elsif (Tick = 18) and (Action in ['edit', 'commit', 'url', 'weight']) then
+      using const Ch: C.Block of C.Char := C.TextBlock(
+        if Action = 'weight' then
+          '3'
+        else
+          'Q4'
+        end if
+      );
+      InputText(Ui, Ch.Address());
+    elsif (Tick = 21) or (Tick = 22) then
+      case Action of
+        when 'commit':
+          Key(Ui, 2, Tick = 21, 0);
+        when 'record':
+          Key(Ui, 16, Tick = 21, 2);
+        when 'clear':
+          Key(Ui, 4, Tick = 21, 0);
+        else
+          null;
+      end case;
+    end if;
+  end if;
+end procedure;
+
+// Draw one gallery frame or its direct CUI reference at the same animation time.
+public procedure Capture(
+  Options: cpointer of Raw.AppOptions;
+  Page: int64;
+  Actual: boolean;
+  Draw: procedure(Ui: Raw.Context; User: cpointer of C.Untyped; var Pages: PageState);
+  User: cpointer of C.Untyped
+);
+begin
+  const Window: Raw.App := Raw.Open(Options).Unwrap();
+  const Ui: Raw.Context := Raw.Ui(Window);
+  const Width: int32 := C.Load(Options).Width;
+  const Height: int32 := C.Load(Options).Height;
+  Size(Ui, (cast Width as float32), (cast Height as float32), 1.0);
+  const Action: string := case Process.Environment('FPAS_GALLERY_PROBE') of
+    when Ok(const Value: string): Value;
+    when Error(_): '';
+  end case;
+  var Buffers: Render.Session := Render.Session.Open();
+  var State: Model.State := Model.State(Page := Page);
+  State.Figures.Today := Dates.Today();
+  State.Planning.Today := Dates.AsDate(State.Figures.Today);
+  State.Actions.ThemeMode := 0;
+  var Pages: PageState := PageState();
+  if Page = 15 then
+    State.Grid := GM.Ready(State.Grid);
+  elsif Page = 19 then
+    State.Figures := Viz.Ready(State.Figures);
+    Pages.Figures := State.Figures;
+  end if;
+  var Observed: int64 := 0;
+  const Frames: int64 := if Page = 31 then
+    1
+  elsif (Page = 29) and (Action = 'thinking') then
+    72
+  elsif (Page = 29) and (Action = 'speaking') then
+    110
+  elsif Page = 22 then
+    64
+  elsif (Page = 21) and (Action = 'timeout') then
+    250
+  elsif (Page = 21) and (Action = 'stop') then
+    84
+  elsif (Page = 20) and (Action = 'rotate') then
+    54
+  elsif (Page = 0) or (Page >= 8) then
+    32
+  else
+    1
+  end if;
+  for Tick: int64 := 1 to Frames do
+    if Page = 0 then
+      Overview.Replay(Ui, Action, Tick);
+    elsif Page = 29 then
+      Voice.Replay(Ui, Action, Tick);
+    elsif Page = 28 then
+      Canvas.Replay(Ui, Action, Tick);
+    elsif Page = 27 then
+      Studio.Replay(Ui, Action, Tick);
+    elsif Page = 26 then
+      Coffee.Replay(Ui, Action, Tick);
+    elsif Page = 25 then
+      Extra.Replay(Ui, Action, Tick);
+    elsif Page = 24 then
+      Dev.Replay(Ui, Action, Tick);
+    elsif Page = 23 then
+      Files.Replay(Ui, Action, Tick);
+    elsif Page = 22 then
+      AudioInput.Replay(Ui, Action, Tick);
+    elsif Page = 21 then
+      AiInput.Replay(Ui, Action, Tick);
+    elsif Page = 20 then
+      MotionInput.Replay(Ui, Action, Tick);
+    elsif Page = 19 then
+      VizInput.Replay(Ui, Action, Tick);
+    elsif Page = 18 then
+      PlanningInput.Replay(Ui, Action, Tick);
+    elsif Page = 17 then
+      SocialInput.Replay(Ui, Action, Tick);
+    elsif Page = 16 then
+      CodePage.Replay(Ui, Action, Tick);
+    elsif Page = 15 then
+      GridInput.Replay(Ui, Action, Tick);
+    elsif Page = 14 then
+      ReaderPage.Replay(Ui, Action, Tick);
+    elsif Page = 13 then
+      DisclosureInput.Replay(Ui, Action, Tick);
+    elsif Page = 12 then
+      CaptureInput.Replay(Ui, Action, Tick);
+    elsif Page = 11 then
+      PickerInput.Replay(Ui, Action, Tick);
+    elsif Page = 9 then
+      ActionInput(Ui, Action, Tick);
+    elsif Page = 10 then
+      SmartInput(Ui, Action, Tick);
+    elsif Page = 8 then
+      Charts.Replay(Ui, Action, Tick);
+    end if;
+
+    BeginFrame(
+      // Freeze the Layout skeleton at the reviewed shimmer position.
+      Ui, if Page = 31 then
+        0.018
+      elsif (Page = 0) or (Page >= 8) then
+        0.05
+      else
+        0.125
+      end if
+    );
+    if Actual then
+      if Page = 29 then
+        State := AppUpdate.Update(State, Model.Message.Voice(Speech.Action.Tick)).Model;
+      end if;
+
+      for Input: Model.Message in Render.Session.Paint(
+        var Buffers, Ui, Scene.Describe(State), Tick
+      ) do
+        if Page = 12 then
+          CaptureInput.Observe(Input, Action, Tick, var Observed);
+        end if;
+
+        State := AppUpdate.Update(State, Input).Model;
+      end for;
+    else
+      Draw(Ui, User, var Pages);
+    end if;
+
+    EndFrame(Ui);
+  end for;
+
+  if Actual and (Page = 0) then
+    Overview.Verify(Action, State);
+  elsif Actual and (Page = 29) then
+    Voice.Verify(Action, State.Voice);
+  elsif Actual and (Page = 28) then
+    Canvas.Verify(Action, State.Drawing);
+  elsif Actual and (Page = 27) then
+    Studio.Verify(Action, State.StudioState);
+  elsif Actual and (Page = 26) then
+    Coffee.Verify(Action, State.Cups);
+  elsif Actual and (Page = 25) then
+    Extra.Verify(Action, State.More);
+  elsif Actual and (Page = 24) then
+    Dev.Verify(Action, State.Tools);
+  elsif Actual and (Page = 23) then
+    Files.Verify(Action, State.Files);
+  elsif Actual and (Page = 22) then
+    AudioInput.Verify(Action, State.Mixer);
+  elsif Actual and (Page = 21) then
+    AiInput.Verify(Action, State.Conversation);
+  elsif Actual and (Page = 20) then
+    MotionInput.Verify(Action, State.Motion);
+  end if;
+
+  if Actual and (Page = 19) and (Action = 'shuffle') and (State.Figures.Ranking = Viz.Pages) then
+    panic('Shuffle did not change page counts');
+  elsif Actual and (Page = 18) then
+    PlanningInput.Verify(Action, State.Planning);
+  elsif Actual and (Page = 17) then
+    SocialInput.Verify(Action, State.Social);
+  elsif Actual and (Page = 16) then
+    CodePage.Verify(Action, State.Code.Documents);
+  elsif Actual and (Page = 15) then
+    GridInput.Verify(Action, State.Grid);
+  elsif Actual and (Page = 14) then
+    ReaderPage.Verify(Action, State.Reader.ReaderIndex);
+  elsif Actual and (Page = 13) then
+    DisclosureInput.Verify(State.Disclosure, Action);
+  elsif Actual and (Page = 12) then
+    CaptureInput.Verify(State, Action, Observed);
+  elsif Actual and (Page = 11) then
+    PickerInput.Verify(State.Pickers, Action);
+  elsif Actual and (Page = 10) then
+    Smart.Verify(Action, State);
+  end if;
+
+  if Actual and (Page = 9) then
+    const Changed: boolean := case Action of
+      when 'save': State.Actions.SplitChoice = 0;
+      when 'draft': State.Actions.SplitChoice = 1;
+      when 'note': State.Actions.DialChoice = 0;
+      when 'format': State.Actions.Formatting[0] and State.Actions.Formatting[1];
+      when 'align': State.Actions.Aligned = [false, true, false];
+      when 'arm': not State.Actions.Deleted;
+      when 'confirm': State.Actions.Deleted;
+      when 'busy': State.Actions.SavePhase = F.Status.Busy;
+      when 'heart': State.Actions.Reactions[1].Active and (State.Actions.Reactions[1].Count = 5);
+      when 'dark', 'moon': State.Theme = Nav.Theme.Dark;
+      when 'system': State.Actions.ThemeMode = 2;
+      else true;
+    end case;
+    if not Changed then
+      panic('Unexpected committed action: ' + Action);
+    end if;
+  end if;
+
+  if Actual and (Action = 'gray') and not State.Charts.Grayscale then
+    panic('Grayscale did not change');
+  end if;
+
+  using const Pixels: C.Block of uint8 := C.Allocate(
+    (cast Width as int64) * (cast Height as int64) * 4
+  );
+  using const Path: C.Block of C.Char := C.TextBlock(
+    Process.Environment('CUI_SCREENSHOT').Unwrap()
+  );
+  const Saved: boolean := Screenshot(Window, C.Erase(Pixels.Address()), Width, Height) and Save(
+    Path.Address(), C.Erase(Pixels.Address()), Width, Height, Width * 4
+  );
+  Render.Session.Close(var Buffers);
+  Raw.Close(Window);
+  if not Saved then
+    panic('Could not capture the fixed CUI frame');
+  end if;
+end procedure;
+
+end unit;
+

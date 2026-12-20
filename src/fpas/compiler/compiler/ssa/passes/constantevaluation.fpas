@@ -1,0 +1,238 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.ConstantEvaluation;
+
+uses Compiler.Ssa.Opcodes as Op;
+
+// Marks a value that the analysis has not reached.
+public const FactUnknown: uint8 := cast 0 as uint8;
+// Marks a value whose bits are known at compile time.
+public const FactKnown: uint8 := cast 1 as uint8;
+// Marks a value that can differ between executions.
+public const FactVarying: uint8 := cast 2 as uint8;
+
+// Compile-time knowledge about one scalar value.
+public type Fact = record
+  // One of FactUnknown, FactKnown, and FactVarying.
+  public Kind: uint8 := FactUnknown;
+  // The normalized 64-bit word when Kind is FactKnown.
+  public Bits: uint64 := cast 0 as uint64;
+end record;
+
+const MaxWord: uint64 := cast $ffffffffffffffff as uint64;
+const SignBit: uint64 := cast $8000000000000000 as uint64;
+
+function Known(Bits: uint64): Fact;
+begin
+  return Fact(Kind := FactKnown, Bits := Bits);
+end function;
+
+function Varying(): Fact;
+begin
+  return Fact(Kind := FactVarying);
+end function;
+
+function Signed(Bits: uint64): int64;
+begin
+  return if Bits < SignBit then
+    cast Bits as int64
+  else
+    -1 - cast (MaxWord - Bits) as int64
+  end if;
+end function;
+
+function WordBits(Value: int64): uint64;
+begin
+  return if Value >= 0 then
+    cast Value as uint64
+  else
+    MaxWord - cast - (Value + 1) as uint64
+  end if;
+end function;
+
+// Return the width of the machine integer type TypeId in bits.
+function Width(TypeId: uint64): uint64;
+begin
+  const Base: uint64 := if Op.IsSignedInt(TypeId) then
+    Op.TypeInt8
+  else
+    Op.TypeUInt8
+  end if;
+  return cast 8 as uint64 shl (TypeId - Base);
+end function;
+
+// Return Bits as the 64-bit word that a register holds for TypeId. Extend signed integers with
+// their sign and all other scalars with zero.
+public function Normalize(TypeId: uint64; Bits: uint64): uint64;
+begin
+  if not Op.IsMachineInt(TypeId) or (Width(TypeId) = cast 64 as uint64) then
+    return Bits;
+  end if;
+
+  const Limit: uint64 := cast 1 as uint64 shl Width(TypeId);
+  const Low: uint64 := Bits and (Limit - cast 1 as uint64);
+  return if Op.IsSignedInt(TypeId) and (Low >= Limit shr cast 1 as uint64) then
+    Low or not (Limit - cast 1 as uint64)
+  else
+    Low
+  end if;
+end function;
+
+// Return Bits as a fact of TypeId, or a varying fact when the 64-bit result leaves its range.
+function Ranged(TypeId: uint64; Bits: uint64): Fact;
+begin
+  return if Normalize(TypeId, Bits) = Bits then
+    Known(Bits)
+  else
+    Varying()
+  end if;
+end function;
+
+// Compare the normalized words Left and Right of OperandType with comparison Mode (0..5). Return a
+// varying fact for a mode or type without a word comparison.
+public function Compare(Mode: uint64; OperandType: uint64; Left: uint64; Right: uint64): Fact;
+begin
+  if (Mode > cast 5 as uint64)
+    or not (Op.IsMachineInt(OperandType) or (OperandType = Op.TypeBoolean))
+  then
+    return Varying();
+  end if;
+
+  const Flip: uint64 := if Op.IsSignedInt(OperandType) then
+    SignBit
+  else
+    cast 0 as uint64
+  end if;
+  const A: uint64 := Left xor Flip;
+  const B: uint64 := Right xor Flip;
+  const Held: boolean := case Mode of
+    when 0: A = B;
+    when 1: A <> B;
+    when 2: A < B;
+    when 3: A <= B;
+    when 4: A > B;
+    else A >= B;
+  end case;
+  return Known(
+    if Held then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if
+  );
+end function;
+
+// Convert the normalized word Bits between the scalar types Source and Target. Return a varying
+// fact when the conversion can trap or changes the representation.
+public function Convert(Source: uint64; Target: uint64; Bits: uint64): Fact;
+begin
+  if Source = Target then
+    return Known(Bits);
+  elsif not (Op.IsMachineInt(Source) and Op.IsMachineInt(Target))
+    or ((Op.IsSignedInt(Source) <> Op.IsSignedInt(Target)) and (Bits >= SignBit))
+  then
+    return Varying();
+  end if;
+
+  return Ranged(Target, Bits);
+end function;
+
+function SignedArithmetic(Kind: uint64; TypeId: uint64; Left: uint64; Right: uint64): Fact;
+begin
+  const A: int64 := Signed(Left);
+  const B: int64 := Signed(Right);
+  const MinI: int64 := -9223372036854775807 - 1;
+  const MaxI: int64 := 9223372036854775807;
+  if Kind = Op.Add then
+    return if ((B > 0) and (A > MaxI - B)) or ((B < 0) and (A < MinI - B)) then
+      Varying()
+    else
+      Ranged(TypeId, WordBits(A + B))
+    end if;
+  elsif Kind = Op.Sub then
+    return if ((B < 0) and (A > MaxI + B)) or ((B > 0) and (A < MinI + B)) then
+      Varying()
+    else
+      Ranged(TypeId, WordBits(A - B))
+    end if;
+  end if;
+
+  return if (A < 0) or (B < 0) or ((A > 0) and (B > MaxI div A)) then
+    Varying()
+  else
+    Ranged(TypeId, WordBits(A * B))
+  end if;
+end function;
+
+function UnsignedArithmetic(Kind: uint64; TypeId: uint64; Left: uint64; Right: uint64): Fact;
+begin
+  if Kind = Op.Add then
+    return if Left > MaxWord - Right then
+      Varying()
+    else
+      Ranged(TypeId, Left + Right)
+    end if;
+  elsif Kind = Op.Sub then
+    return if Left < Right then
+      Varying()
+    else
+      Ranged(TypeId, Left - Right)
+    end if;
+  end if;
+
+  return if (Left > cast 0 as uint64) and (Right > MaxWord div Left) then
+    Varying()
+  else
+    Ranged(TypeId, Left * Right)
+  end if;
+end function;
+
+function Shift(Kind: uint64; TypeId: uint64; Bits: uint64; Count: uint64): Fact;
+begin
+  const Size: uint64 := Width(TypeId);
+  if Count >= Size then
+    return Varying();
+  elsif Kind = Op.ShiftLeft then
+    return Known(Normalize(TypeId, Bits shl Count));
+  end if;
+
+  // A right shift fills the vacated bits of the declared width with zero.
+  const Raw: uint64 := if Size = cast 64 as uint64 then
+    Bits
+  else
+    Bits and ((cast 1 as uint64 shl Size) - cast 1 as uint64)
+  end if;
+  return Known(Normalize(TypeId, Raw shr Count));
+end function;
+
+// Report whether Binary evaluates operation Kind.
+public function IsBinary(Kind: uint64): boolean;
+begin
+  return Kind in [
+    Op.Add, Op.Sub, Op.Mul, Op.BitAnd, Op.BitOr, Op.BitXor, Op.ShiftLeft, Op.ShiftRight
+  ];
+end function;
+
+// Evaluate the integer operation Kind of TypeId on the normalized words Left and Right. Return a
+// varying fact when the operation traps or has no word form.
+public function Binary(Kind: uint64; TypeId: uint64; Left: uint64; Right: uint64): Fact;
+begin
+  if not Op.IsMachineInt(TypeId) then
+    return Varying();
+  elsif Kind = Op.BitAnd then
+    return Known(Left and Right);
+  elsif Kind = Op.BitOr then
+    return Known(Left or Right);
+  elsif Kind = Op.BitXor then
+    return Known(Left xor Right);
+  elsif (Kind = Op.ShiftLeft) or (Kind = Op.ShiftRight) then
+    return Shift(Kind, TypeId, Left, Right);
+  elsif Op.IsSignedInt(TypeId) then
+    return SignedArithmetic(Kind, TypeId, Left, Right);
+  end if;
+
+  return UnsignedArithmetic(Kind, TypeId, Left, Right);
+end function;
+
+end unit;
+

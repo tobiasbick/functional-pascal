@@ -1,0 +1,390 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#syntax)
+
+unit Compiler.Syntax.Links;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Source.Scanner.Characters as Characters;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+uses Runtime.Memory as Mem;
+
+// Header holds [RowsPtr (0), Capacity (8), Count (16), cursor offsets (24..47)].
+// Each 88-byte row stores all numeric node fields. Zero initializes default values:
+// TagAndFlags (0): low 32 bits = Nodes.KindCode, bit 32 = Exported.
+// TextIndices (8): low 32 bits = NameIdx (0 = empty, 1 = source slice, k+2 = Names[k]),
+// high 32 bits = ModIdx (0 = empty, 1..StaticModifiers = literal, k+DynamicModifierBase = Modifiers[k]).
+// StartByte (16), EndByte (24), NameStart+1 (32), NamePast+1 (40), SignaturePast+1 (48),
+// Depth (56), FirstChild+1 (64), LastChild+1 (72), NextSibling+1 (80).
+// Byte offsets in the header that Cursor borrows for one parse.
+// End of the last consumed token.
+public const Consumed: uint64 := 24;
+// Start of the current token.
+public const TokenStart: uint64 := 32;
+// End of the current token.
+public const TokenEnd: uint64 := 40;
+
+const Width: uint64 := 88;
+const OffText: uint64 := 8;
+const OffStart: uint64 := 16;
+const OffEnd: uint64 := 24;
+const OffNameStart: uint64 := 32;
+const OffNamePast: uint64 := 40;
+const OffSigPast: uint64 := 48;
+const OffDepth: uint64 := 56;
+const OffFirst: uint64 := 64;
+const OffLast: uint64 := 72;
+const OffSibling: uint64 := 80;
+const LowMask: uint64 := $ffffffff;
+const ExportBit: uint64 := $100000000;
+
+// NameIdx value instructing Freeze to read the identifier from the prepared token bytes.
+public const SourceNameCode: int64 := 1;
+// First NameIdx value stored in the dynamic Names buffer.
+public const DynamicNameBase: int64 := 2;
+
+const StaticModifiers: array of string := [
+  'begin', 'var', 'const', 'to', 'downto', 'in', ':=', ':', 'function',
+  'procedure', 'release', 'static', 'type', 'record', 'enum', 'union', 'method', 'uses'
+];
+
+// First ModIdx value stored in the dynamic Modifiers buffer.
+public const DynamicModifierBase: int64 := 19;
+
+// Return the 1-based static modifier code for Value, or 0 when Value needs dynamic storage.
+public function StaticModifierCode(Value: string): int64;
+begin
+  return case Value of
+    when 'begin': 1;
+    when 'var': 2;
+    when 'const': 3;
+    when 'to': 4;
+    when 'downto': 5;
+    when 'in': 6;
+    when ':=': 7;
+    when ':': 8;
+    when 'function': 9;
+    when 'procedure': 10;
+    when 'release': 11;
+    when 'static': 12;
+    when 'type': 13;
+    when 'record': 14;
+    when 'enum': 15;
+    when 'union': 16;
+    when 'method': 17;
+    when 'uses': 18;
+    else 0;
+  end case;
+end function;
+
+// Own the row pointer, capacity, node count and token offsets for the duration of a single parse.
+public type Storage = record
+  // Stable header shared by cursor updates.
+  public Header: Mem.Address;
+
+  // Release the backing rows and header when the parser returns.
+  release procedure Drop(Self: Storage);
+  begin
+    const Rows: Mem.Address := Mem.LoadAddress(Self.Header, 0);
+    if Rows <> Mem.NullAddress then
+      Mem.Free(Rows);
+    end if;
+
+    Mem.Free(Self.Header);
+  end procedure;
+end record;
+
+function Allocate(Bytes: uint64): Mem.Address;
+begin
+  const Data: Mem.Address := Mem.Allocate(Bytes);
+  if Data = Mem.NullAddress then
+    panic('Cannot allocate syntax links');
+  end if;
+
+  return Data;
+end function;
+
+// Create an empty node table for one source file.
+public function Create(): Storage;
+begin
+  const Header: Mem.Address := Allocate(TokenEnd + 8);
+  Mem.Zero(Header, TokenEnd + 8);
+  return Storage(Header := Header);
+end function;
+
+// Append a new node with Tag and byte range [StartByte, EndByte) and return its sequential ID.
+public function Append(
+  Header: Mem.Address;
+  Tag: Nodes.Kind;
+  StartByte: int64;
+  EndByte: int64
+): int64;
+begin
+  const Count: uint64 := Mem.LoadU64(Header, 16);
+  const Capacity: uint64 := Mem.LoadU64(Header, 8);
+  var Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  if Count >= Capacity then
+    const Next: uint64 := if Capacity = 0 then
+      cast 64 as uint64
+    else
+      Capacity * 2
+    end if;
+    const Grown: Mem.Address := Allocate(Next * Width);
+    if Capacity > 0 then
+      Mem.Copy(Grown, Rows, Capacity * Width);
+      Mem.Free(Rows);
+    end if;
+
+    Mem.Zero(
+      Mem.AddressFromBits(Mem.AddressBits(Grown) + Capacity * Width),
+      (Next - Capacity) * Width
+    );
+    Mem.StoreAddress(Header, 0, Grown);
+    Mem.StoreU64(Header, 8, Next);
+    Rows := Grown;
+  end if;
+
+  const At: uint64 := Count * Width;
+  Mem.StoreU64(Rows, At, cast Nodes.KindCode(Tag) as uint64);
+  Mem.StoreU64(Rows, At + OffStart, cast StartByte as uint64);
+  Mem.StoreU64(Rows, At + OffEnd, cast EndByte as uint64);
+  Mem.StoreU64(Header, 16, Count + 1);
+  return cast Count as int64;
+end function;
+
+// Replace the category tag of node Id while preserving its exported flag.
+public procedure SetTag(Header: Mem.Address; Id: int64; Tag: Nodes.Kind);
+begin
+  const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  const At: uint64 := cast Id as uint64 * Width;
+  const Flags: uint64 := Mem.LoadU64(Rows, At) and ExportBit;
+  Mem.StoreU64(Rows, At, Flags or cast Nodes.KindCode(Tag) as uint64);
+end procedure;
+
+// Mark node Id as exported.
+public procedure SetExported(Header: Mem.Address; Id: int64);
+begin
+  const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  const At: uint64 := cast Id as uint64 * Width;
+  Mem.StoreU64(Rows, At, Mem.LoadU64(Rows, At) or ExportBit);
+end procedure;
+
+// Record identifier range and 1-based NameIdx (0 for empty) on node Id.
+public procedure SetName(
+  Header: Mem.Address;
+  Id: int64;
+  NameStart: int64;
+  NamePast: int64;
+  NameIdx: int64
+);
+begin
+  const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  const At: uint64 := cast Id as uint64 * Width;
+  const High: uint64 := Mem.LoadU64(Rows, At + OffText) and (LowMask shl 32);
+  Mem.StoreU64(Rows, At + OffText, High or (cast NameIdx as uint64 and LowMask));
+  Mem.StoreU64(Rows, At + OffNameStart, cast (NameStart + 1) as uint64);
+  Mem.StoreU64(Rows, At + OffNamePast, cast (NamePast + 1) as uint64);
+end procedure;
+
+// Record 1-based ModIdx (0 for empty) on node Id.
+public procedure SetModifier(Header: Mem.Address; Id: int64; ModIdx: int64);
+begin
+  const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  const At: uint64 := cast Id as uint64 * Width;
+  const Low: uint64 := Mem.LoadU64(Rows, At + OffText) and LowMask;
+  Mem.StoreU64(Rows, At + OffText, Low or (cast ModIdx as uint64 shl 32));
+end procedure;
+
+// Record the end of a declaration or closure signature on node Id.
+public procedure SetSignaturePast(Header: Mem.Address; Id: int64; Past: int64);
+begin
+  Mem.StoreU64(
+    Mem.LoadAddress(Header, 0),
+    cast Id as uint64 * Width + OffSigPast,
+    cast (Past + 1) as uint64
+  );
+end procedure;
+
+// Record control nesting Depth and keyword span on node Id.
+public procedure SetDepth(
+  Header: Mem.Address;
+  Id: int64;
+  Depth: int64;
+  NameStart: int64;
+  NamePast: int64
+);
+begin
+  const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  const At: uint64 := cast Id as uint64 * Width;
+  Mem.StoreU64(Rows, At + OffDepth, cast Depth as uint64);
+  Mem.StoreU64(Rows, At + OffNameStart, cast (NameStart + 1) as uint64);
+  Mem.StoreU64(Rows, At + OffNamePast, cast (NamePast + 1) as uint64);
+end procedure;
+
+// Append Child to Parent in Header. Ignore a missing child after a parse error.
+public procedure Attach(Header: Mem.Address; Parent: int64; Child: int64);
+begin
+  if Child < 0 then
+    return;
+  end if;
+
+  const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  const At: uint64 := cast Parent as uint64 * Width;
+  const Tail: uint64 := Mem.LoadU64(Rows, At + OffLast);
+  const Stored: uint64 := cast (Child + 1) as uint64;
+  if Tail = 0 then
+    Mem.StoreU64(Rows, At + OffFirst, Stored);
+  else
+    Mem.StoreU64(Rows, (Tail - 1) * Width + OffSibling, Stored);
+  end if;
+
+  Mem.StoreU64(Rows, At + OffLast, Stored);
+end procedure;
+
+// Close node Id in Header at the end of the last consumed token.
+public procedure Close(Header: Mem.Address; Id: int64);
+begin
+  const Past: int64 := cast Mem.LoadU64(Header, Consumed) as int64;
+  const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  const At: uint64 := cast Id as uint64 * Width;
+  if Past > cast Mem.LoadU64(Rows, At + OffStart) as int64 then
+    Mem.StoreU64(Rows, At + OffEnd, cast Past as uint64);
+  end if;
+end procedure;
+
+// Return the StartByte of node Id.
+public function StartOf(Header: Mem.Address; Id: int64): int64;
+begin
+  return cast Mem.LoadU64(
+    Mem.LoadAddress(Header, 0),
+    cast Id as uint64 * Width + OffStart
+  ) as int64;
+end function;
+
+// Return a new node of kind Tag in Header at byte StartAt.
+public function Open(Header: Mem.Address; Tag: Nodes.Kind; StartAt: int64): int64;
+begin
+  return Append(Header, Tag, StartAt, StartAt);
+end function;
+
+// Return a new node of kind Tag in Header at the start of the current token.
+public function BeginNode(Header: Mem.Address; Tag: Nodes.Kind): int64;
+begin
+  return Open(Header, Tag, cast Mem.LoadU64(Header, TokenStart) as int64);
+end function;
+
+// Return a new parent of kind Tag for Left in Header. Both nodes start at the same byte.
+public function Wrap(Header: Mem.Address; Tag: Nodes.Kind; Left: int64): int64;
+begin
+  const Id: int64 := Open(Header, Tag, StartOf(Header, Left));
+  Attach(Header, Id, Left);
+  return Id;
+end function;
+
+// Return the first child of Id or -1 for a leaf.
+public function FirstChild(Header: Mem.Address; Id: int64): int64;
+begin
+  return cast Mem.LoadU64(
+    Mem.LoadAddress(Header, 0),
+    cast Id as uint64 * Width + OffFirst
+  ) as int64 - 1;
+end function;
+
+// Check for a direct child with Tag while the parser still owns the table.
+public function HasChild(Header: Mem.Address; Id: int64; Tag: Nodes.Kind): boolean;
+begin
+  const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  const Wanted: uint64 := cast Nodes.KindCode(Tag) as uint64;
+  var Child: int64 := cast Mem.LoadU64(Rows, cast Id as uint64 * Width + OffFirst) as int64 - 1;
+  while Child >= 0 do
+    const ChildAt: uint64 := cast Child as uint64 * Width;
+    if (Mem.LoadU64(Rows, ChildAt) and LowMask) = Wanted then
+      return true;
+    end if;
+
+    Child := cast Mem.LoadU64(Rows, ChildAt + OffSibling) as int64 - 1;
+  end while;
+
+  return false;
+end function;
+
+function BuildNode(
+  Rows: Mem.Address;
+  Tokens: array of uint8;
+  Id: int64;
+  Names: array of string;
+  Modifiers: array of string
+): Nodes.Node;
+begin
+  const At: uint64 := cast Id as uint64 * Width;
+  const TagWord: uint64 := Mem.LoadU64(Rows, At);
+  const TextWord: uint64 := Mem.LoadU64(Rows, At + OffText);
+  const NameIdx: int64 := cast (TextWord and LowMask) as int64;
+  const ModIdx: int64 := cast (TextWord shr 32) as int64;
+  const NameStart: int64 := cast Mem.LoadU64(Rows, At + OffNameStart) as int64 - 1;
+  const NamePast: int64 := cast Mem.LoadU64(Rows, At + OffNamePast) as int64 - 1;
+  return Nodes.Node(
+    Tag := Nodes.Kinds[cast (TagWord and LowMask) as int64],
+    StartByte := cast Mem.LoadU64(Rows, At + OffStart) as int64,
+    EndByte := cast Mem.LoadU64(Rows, At + OffEnd) as int64,
+    Name := if NameIdx = 0 then
+      ''
+    elsif NameIdx = SourceNameCode then
+      Characters.ReadIdent(Tokens, NameStart, NamePast)
+    else
+      Names[NameIdx - DynamicNameBase]
+    end if,
+    NameStart := NameStart,
+    NamePast := NamePast,
+    SignaturePast := cast Mem.LoadU64(Rows, At + OffSigPast) as int64 - 1,
+    Exported := (TagWord and ExportBit) <> 0,
+    Modifier := if ModIdx = 0 then
+      ''
+    elsif ModIdx < DynamicModifierBase then
+      StaticModifiers[ModIdx - 1]
+    else
+      Modifiers[ModIdx - DynamicModifierBase]
+    end if,
+    Depth := cast Mem.LoadU64(Rows, At + OffDepth) as int64,
+    FirstChild := cast Mem.LoadU64(Rows, At + OffFirst) as int64 - 1,
+    LastChild := cast Mem.LoadU64(Rows, At + OffLast) as int64 - 1,
+    NextSibling := cast Mem.LoadU64(Rows, At + OffSibling) as int64 - 1
+  );
+end function;
+
+// Materialize immutable Pool pages once from the native node table and string buffers.
+public function Freeze(
+  Header: Mem.Address;
+  Tokens: array of uint8;
+  NameBuffer: ArrayList.Buffer of string;
+  ModifierBuffer: ArrayList.Buffer of string
+): Pool.Pool;
+begin
+  const Count: int64 := cast Mem.LoadU64(Header, 16) as int64;
+  if Count = 0 then
+    return Pool.Pool();
+  end if;
+  const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  const Names: array of string := ArrayList.Finish(NameBuffer);
+  const Modifiers: array of string := ArrayList.Finish(ModifierBuffer);
+  const Pages: array of array of Nodes.Node := array.Generate(
+    (Count + Pool.PageSize - 1) shr 4,
+    function(Page: int64): array of Nodes.Node begin
+      const Base: int64 := Page shl 4;
+      const Size: int64 := if Count - Base < Pool.PageSize then
+        Count - Base
+      else
+        Pool.PageSize
+      end if;
+      return array.Generate(
+        Size, function(Slot: int64): Nodes.Node begin
+          return BuildNode(Rows, Tokens, Base + Slot, Names, Modifiers);
+        end function
+      );
+    end function
+  );
+  return Pool.Pool(Pages := Pages, Count := Count);
+end function;
+
+end unit;
+

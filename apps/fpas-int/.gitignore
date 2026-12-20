@@ -1,0 +1,5 @@
+.build/
+.fpas-test-*/
+.temp-data/
+/fpas-int
+/fpas-int.exe

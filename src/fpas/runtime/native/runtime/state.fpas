@@ -1,0 +1,62 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.State;
+
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the zero-initialized heap state, including its object lookup cache.
+@Rt.Routine
+public function Heap(): Mem.Address;
+begin
+  return Mem.StaticStorage(8368);
+end function;
+
+// Return the process startup, root, dynamic library, and profiler cells.
+@Rt.Routine
+public function Process(): Mem.Address;
+begin
+  return Mem.StaticStorage(72);
+end function;
+
+// Return the root execution, which heads the live execution list.
+@Rt.Routine
+public function Root(): Mem.Address;
+begin
+  return Mem.StaticStorage(2024);
+end function;
+
+// Return the process-wide profiler or NullAddress when profiling is off.
+@Rt.Routine
+public function Monitor(): Mem.Address;
+begin
+  return Mem.LoadAddress(Process(), Layout.ProcessProfiler);
+end function;
+
+// Test whether the application overrides the given binding.
+@Rt.Routine
+public function Overrides(Entry: uint64): boolean;
+begin
+  return Mem.LoadU8(
+    Mem.Bindings(),
+    Entry * cast 16 as uint64 + cast 8 as uint64
+  ) <> cast 0 as uint8;
+end function;
+
+// Install the executable's verified override before program startup.
+@Rt.Routine
+procedure fpn_use_runtime_hook(Entry: uint32; Target: Mem.Address);
+begin
+  const Id: uint64 := cast Entry as uint64;
+  if Id < cast 4 as uint64 or Id > cast 39 as uint64 then
+    return;
+  end if;
+  const Offset: uint64 := Id * cast 16 as uint64;
+  const Bindings: Mem.Address := Mem.Bindings();
+  Mem.StoreAddress(Bindings, Offset, Target);
+  Mem.StoreU8(Bindings, Offset + cast 8 as uint64, cast 1 as uint8);
+end procedure;
+
+end unit;
+

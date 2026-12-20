@@ -1,0 +1,77 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.VizInput;
+
+uses Std.Interop.C as C;
+
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure Wheel(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_scroll';
+
+// Replay Action on Ui at Tick.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Tick = 5 then
+    case Action of
+      when 'traffic':
+        FramesUi.Window(Ui, 751.0, 268.0);
+      when 'calendar':
+        FramesUi.Window(Ui, 395.0, 655.0);
+      when 'tree':
+        FramesUi.Window(Ui, 320.0, 908.0);
+      when 'radar':
+        FramesUi.Window(Ui, 947.0, 944.0);
+      when 'funnel':
+        FramesUi.Window(Ui, 402.0, 1261.0);
+      when 'split':
+        FramesUi.Window(Ui, 709.0, 1243.0);
+      when 'waffle':
+        FramesUi.Window(Ui, 680.0, 1453.0);
+      when 'flow':
+        FramesUi.Window(Ui, 520.0, 1800.0);
+      when 'list':
+        FramesUi.Window(Ui, 350.0, 2161.0);
+      when 'rings':
+        FramesUi.Window(Ui, 890.0, 2134.0);
+      when 'shuffle':
+        FramesUi.Window(Ui, 320.0, 2403.0);
+      when 'scatter':
+        FramesUi.Window(Ui, 507.0, 2691.0);
+      when 'price', 'pan', 'zoom', 'keys':
+        FramesUi.Window(Ui, 750.0, 3240.0);
+      else
+        null;
+    end case;
+  elsif (Action = 'zoom') and (Tick = 8) then
+    Wheel(Ui, 0.0, 3.0);
+  elsif Action in ['shuffle', 'pan', 'keys'] then
+    if Tick = 7 then
+      Mouse(Ui, 0, true);
+    elsif (Tick = 9) and (Action = 'pan') then
+      FramesUi.Window(Ui, 865.0, 3240.0);
+    elsif Tick = 11 then
+      Mouse(Ui, 0, false);
+    elsif (Action = 'keys') and (Tick in [14, 15]) then
+      Key(Ui, 11, Tick = 14, 0);
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

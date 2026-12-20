@@ -1,0 +1,160 @@
+// [Documentation](../../../docs/pascal/std/io/fs/file.md#positional-access)
+
+unit Tests.Native.Io.Positional;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure IndependentOffsetsAndCursor();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  using const Base: File.Root := File.OpenRoot(Work.Directory).Unwrap();
+  Assert.IsTrue(File.Share(Base) is Error(Fs.IoError.WrongType));
+  using const Output: File.Writer := File.OpenWriteAt(
+    Base,
+    'bytes',
+    File.WriteMode.CreateNew
+  ).Unwrap();
+  discard File.WriteChunk(Output, [10, 11, 12]).Unwrap();
+  const View: File.FileChannel := File.Share(Output).Unwrap();
+  discard File.Seek(Output, 1).Unwrap();
+  Assert.Equal(cast 1 as uint64, View.WriteAt(2, [42]).Unwrap());
+  Assert.Equal([cast 42 as uint8], View.ReadAt(2, 8).Unwrap());
+  Assert.Equal(0, View.ReadAt(3, 1).Unwrap().Length());
+  Assert.Equal(cast 0 as uint64, View.WriteAt(4, []).Unwrap());
+  Assert.Equal(cast 3 as uint64, File.Size(Output).Unwrap());
+  Assert.Equal(cast 1 as uint64, File.Position(Output).Unwrap());
+  Assert.Equal([cast 11 as uint8], File.ReadChunk(Output, 1).Unwrap());
+
+  const HighOffset: uint64 := 4294967297;
+  Assert.Equal(0, View.ReadAt(HighOffset, 2).Unwrap().Length());
+#if target.os = 'linux'
+  Assert.Equal(cast 1 as uint64, View.WriteAt(HighOffset, [99]).Unwrap());
+  Assert.Equal(HighOffset + 1, File.Size(Output).Unwrap());
+  Assert.Equal([cast 0 as uint8, 99], View.ReadAt(HighOffset - 1, 3).Unwrap());
+  Assert.Equal([cast 11 as uint8], View.ReadAt(1, 1).Unwrap());
+#endif
+  discard File.SetLength(Output, 1).Unwrap();
+  Assert.Equal(0, View.ReadAt(1, 1).Unwrap().Length());
+  Assert.Equal(cast 2 as uint64, File.Position(Output).Unwrap());
+  Assert.Equal(cast 1 as uint64, File.WriteChunk(Output, [7]).Unwrap());
+  Assert.Equal([cast 10 as uint8, 0, 7], View.ReadAt(0, 3).Unwrap());
+end procedure;
+
+function BorrowAndClose(Path: string): File.FileChannel;
+begin
+  using const Input: File.Reader := File.OpenRead(Path).Unwrap();
+  const View: File.FileChannel := File.Share(Input).Unwrap();
+  Assert.IsTrue(View.WriteAt(0, [1]) is Error(Fs.IoError.AccessDenied));
+  Assert.IsTrue(View.ReadAt(0, 0) is Error(Fs.IoError.Limit));
+  Assert.IsTrue(View.ReadAt(0, 65537) is Error(Fs.IoError.Limit));
+  Assert.IsTrue(View.ReadAt(not cast 0 as uint64, 1) is Error(Fs.IoError.Limit));
+  return View;
+end function;
+
+@Test.Fact
+procedure LimitsModesAndStaleChannels();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'bytes');
+  Harness.Write(Work.Directory, 'bytes', 'a');
+  const Old: File.FileChannel := BorrowAndClose(Path);
+  using const Output: File.Writer := File.OpenWrite(
+    Path,
+    File.WriteMode.Update,
+    File.LinkPolicy.Reject
+  ).Unwrap();
+  const View: File.FileChannel := File.Share(Output).Unwrap();
+  Assert.IsTrue(Old.ReadAt(0, 1) is Error(Fs.IoError.WrongType));
+  Assert.IsTrue(Old.WriteAt(0, [5]) is Error(Fs.IoError.WrongType));
+  Assert.IsTrue(View.WriteAt(9223372036854775807, [1]) is Error(Fs.IoError.Limit));
+  Assert.Equal(
+    cast 65536 as uint64,
+    View.WriteAt(1, array.CreateFilled(65537, cast 42 as uint8)).Unwrap()
+  );
+  Assert.Equal(cast 65537 as uint64, File.Size(Output).Unwrap());
+  Assert.Equal('a'.ToUtf8Bytes(), File.ReadChunk(Output, 1).Unwrap());
+  using const Tail: File.Writer := File.OpenWrite(
+    Path,
+    File.WriteMode.Append,
+    File.LinkPolicy.Reject
+  ).Unwrap();
+  Assert.IsTrue(File.Share(Tail) is Error(Fs.IoError.AccessDenied));
+  discard File.WriteChunk(Tail, [11]).Unwrap();
+  Assert.Equal([cast 11 as uint8], View.ReadAt(65537, 1).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure ConcurrentDisjointTransfers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  using const Output: File.Writer := File.OpenWrite(
+    Harness.Join(Work.Directory, 'batch'), File.WriteMode.CreateNew, File.LinkPolicy.Reject
+  ).Unwrap();
+  const View: File.FileChannel := File.Share(Output).Unwrap();
+  const Indices: array of int64 := array.Generate(
+    96, function(I: int64): int64 begin
+      return I;
+    end function
+  );
+  const Path: string := Harness.Join(Work.Directory, 'batch');
+  const Values: array of int64 := Tasks.MapBounded(
+    Indices, 96, function(Index: int64): result of (int64, Fs.IoError) begin
+      const Offset: uint64 := cast Index as uint64 * 2;
+      discard try View.WriteAt(Offset, [cast Index as uint8, 42]);
+      const Bytes: array of uint8 := try View.ReadAt(Offset, 2);
+      Assert.Equal(cast 42 as uint8, Bytes[1]);
+      using const Input: File.Reader := try File.OpenRead(Path);
+      discard try File.Seek(Input, Offset);
+      Assert.Equal(Bytes, try File.ReadChunk(Input, 2));
+      return Ok(cast Bytes[0] as int64);
+    end function
+  ).Unwrap();
+  Assert.Equal(Indices, Values);
+  Assert.Equal(cast 0 as uint64, File.Position(Output).Unwrap());
+  const AllBytes: array of uint8 := File.ReadChunk(Output, 192).Unwrap();
+  for I: int64 := 0 to 95 do
+    Assert.Equal(cast I as uint8, AllBytes[I * 2]);
+  end for;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure PendingCancellationTruncateAndRelease();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Join(Work.Directory, 'runtime');
+  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/runtime'), Root).Unwrap();
+  const Path: string := Harness.Join(Root, 'native/runtime/host/filesystem/handles.fpas');
+  const Original: string := File.ReadText(Path).Unwrap();
+  const Marker: string := 'const Done: int64 := Os.TransferAt(';
+  Assert.ContainsText(Marker, Original);
+  const Fixture: string := Strings.Replace(
+    Original, 'uses Runtime as Rt;', 'uses Native.Runtime.Host.Waiting as Wait; uses Runtime as Rt;'
+  );
+  const Delay: string := 'if not Reading and Offset = cast 1 as uint64 then ' +
+    'discard Os.TransferAt(Reader, Data, Count, cast 0 as uint64, false, Reply); ' +
+    'Wait.Pause(cast 500 as uint64, Reply); end if; ';
+  discard File.WriteText(Path, Strings.Replace(Fixture, Marker, Delay + Marker)).Unwrap();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/io/positional_client.fpas'
+  );
+  discard Harness.Compiler(
+    Work.Directory,
+    ['build', '--runtime-root=runtime', '--runtime-cache-dir=cache', Source, 'pending.exe'],
+    0
+  );
+  Harness.Run(Work.Directory, 'pending.exe', [], 0, '', []);
+end procedure;
+
+end unit;
+

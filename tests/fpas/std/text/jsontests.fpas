@@ -1,0 +1,165 @@
+// [Documentation](../../../../docs/pascal/std/text/json.md#source)
+
+unit Tests.Fpas.Std.Text.JsonTests;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Writer as Writer;
+uses Std.Text.Utf8 as Utf8;
+
+function Index(Value: option of int64): int64;
+begin
+  case Value of
+    when Some(const Found: int64):
+      return Found;
+    when None:
+      panic('Expected a node index');
+  end case;
+end function;
+
+@Test.Fact('Serialized JSON preserves number spellings and member order')
+procedure RoundTrip();
+begin
+  const Doc: Json.JsonDocument := Json.Parse(
+    ' { "z": [1.25E+2, -0, null], "a": {"b":true}, "s": "\u00e9" } '.ToUtf8Bytes()
+  ).Unwrap();
+  Assert.Equal('{"z":[1.25E+2,-0,null],"a":{"b":true},"s":"é"}', Json.Serialize(Doc));
+  const Values: int64 := Index(Json.Field(Doc, Doc.Root, 'z'));
+  Assert.Equal('[1.25E+2,-0,null]', Json.SerializeAt(Doc, Values));
+  Assert.Equal(Some(125.0), Json.TryToFloat64(Doc.GetNode(Index(Json.Item(Doc, Values, 0))).Value));
+  Assert.Equal(Some(0), Json.TryToInt64(Doc.GetNode(Index(Json.Item(Doc, Values, 1))).Value));
+  Assert.IsNone(Json.Item(Doc, Values, 3));
+  Assert.IsNone(Json.Item(Doc, Doc.Root, 0));
+  Assert.IsNone(Json.Field(Doc, Values, 'z'));
+  Assert.IsNone(Json.Field(Doc, -1, 'z'));
+end procedure;
+
+@Test.Fact('JSON numeric access keeps JSON syntax and numeric range checks')
+procedure NumericValues();
+begin
+  Assert.Equal(
+    Some(cast 18446744073709551615 as uint64),
+    Json.TryToUInt64(Json.JsonValue.NumberValue('18446744073709551615'))
+  );
+  Assert.Equal(Some(cast 1.25 as decimal), Json.TryToDecimal(Json.JsonValue.NumberValue('125e-2')));
+  Assert.IsNone(Json.TryToInt64(Json.JsonValue.NumberValue('1.0')));
+  Assert.IsNone(Json.TryToInt64(Json.JsonValue.NumberValue('1e0')));
+  Assert.IsNone(Json.TryToInt64(Json.JsonValue.NumberValue('+1')));
+  Assert.IsNone(Json.TryToFloat16(Json.JsonValue.NumberValue('01')));
+  Assert.IsNone(Json.TryToFloat32(Json.JsonValue.NumberValue('1e100')));
+  Assert.IsNone(Json.TryToFloat64(Json.JsonValue.NumberValue('1 ')));
+  Assert.IsNone(Json.TryToFloat128(Json.JsonValue.StringValue('1')));
+end procedure;
+
+@Test.Fact('Typed JSON construction quotes text and rejects duplicate keys or excessive depth')
+procedure Construction();
+begin
+  const Items: Writer.Value := Writer.Array(
+    [
+      Writer.Null(),
+      Writer.Boolean(false),
+      Writer.Integer(-12),
+      Writer.Unsigned(13),
+      Writer.Decimal(1.25),
+      Writer.Real(2.5),
+      Writer.String('x'#0#10'"')
+    ]
+  ).Unwrap();
+  const Value: Writer.Value := Writer.Object([Writer.Field(Name := 'a"', Item := Items)]).Unwrap();
+  const Output: string := '{"a\"":[null,false,-12,13,1.25,2.5,"x\u0000\u000a\""]}';
+  Assert.Equal(Output, Writer.Finish(Value));
+  const Doc: Json.JsonDocument := Json.Parse(Output.ToUtf8Bytes()).Unwrap();
+  Assert.Equal(Output, Writer.Finish(Writer.Document(Doc)));
+  Assert.IsError(
+    Writer.Object(
+      [
+        Writer.Field(Name := 'x', Item := Value), Writer.Field(Name := 'x', Item := Items)
+      ]
+    )
+  );
+  var Nested: Writer.Value := Writer.Null();
+  for Level: int64 := 1 to 256 do
+    Nested := Writer.Array([Nested]).Unwrap();
+  end for;
+
+  Assert.IsOk(Json.Parse(Writer.Finish(Nested).ToUtf8Bytes()));
+  Assert.IsError(Writer.Array([Nested]));
+end procedure;
+
+@Test.Fact
+procedure StringBatchesPreserveScalarsEscapesAndOffsets();
+begin
+  var Prefix: string := '';
+  for I: int64 := 0 to 80 do
+    const Text: string := Prefix + #0#34#92#128512'日本語';
+    const Encoded: string := Json.Quote(Text);
+    Assert.Equal('"' + Prefix + '\u0000\"\\'#128512'日本語"', Encoded);
+    const Doc: Json.JsonDocument := Json.Parse(Encoded.ToUtf8Bytes()).Unwrap();
+    Assert.Equal(Json.JsonValue.StringValue(Text), Doc.GetNode(Doc.Root).Value);
+    Assert.Equal(Text, Utf8.Decode(Text.ToUtf8Bytes()).Unwrap());
+    Prefix := Prefix + 'é';
+  end for;
+
+  const Start: array of uint8 := ('"' + Prefix).ToUtf8Bytes();
+  const Invalid: array of uint8 := Start + [cast 226 as uint8, cast 130 as uint8];
+  case Json.Parse(Invalid) of
+    when Error(Json.ParseError.Invalid(const At: int64, const Message: string)):
+      Assert.Equal(Start.Length(), At);
+      Assert.Equal('Invalid UTF-8 byte sequence in JSON string', Message);
+    when Ok(_):
+      panic('Accepted a truncated UTF-8 sequence');
+  end case;
+end procedure;
+
+@Test.Fact('JSON slices preserve long tokens and absolute UTF-8 error offsets after escapes')
+procedure TokenSlices();
+begin
+  const Number: string := '-123456789012345678901234567890.00123000E+009';
+  const Input: string := '["中文\n\n\n\n\n\n\n\n\né",' + Number + ']';
+  const Doc: Json.JsonDocument := Json.Parse(Input.ToUtf8Bytes()).Unwrap();
+  const Text: string := '中文'#10#10#10#10#10#10#10#10#10'é';
+  Assert.Equal(
+    Json.JsonValue.StringValue(Text),
+    Doc.GetNode(Index(Json.Item(Doc, Doc.Root, 0))).Value
+  );
+  Assert.Equal(Number, Json.SerializeAt(Doc, Index(Json.Item(Doc, Doc.Root, 1))));
+
+  const Prefix: array of uint8 := '["ä\u0061日本'.ToUtf8Bytes();
+  const Bad: array of uint8 := Prefix + [
+    cast 237 as uint8,
+    cast 160 as uint8,
+    cast 128 as uint8,
+    cast 10 as uint8
+  ];
+  case Json.Parse(Bad) of
+    when Error(Json.ParseError.Invalid(const At: int64, const Message: string)):
+      Assert.Equal(Prefix.Length(), At);
+      Assert.Equal('Invalid UTF-8 scalar in JSON string', Message);
+    when Ok(_):
+      panic('Accepted an encoded surrogate');
+  end case;
+end procedure;
+
+@Test.Fact('Wide JSON objects keep insertion order and reject duplicate keys')
+procedure WideObjects();
+begin
+  const Fields: string := '{"z":0,"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,' +
+    '"i":9,"j":10,"k":11,"l":12,"m":13,"n":14,"o":15,"p":16';
+  const Input: string := Fields + '}';
+  const Doc: Json.JsonDocument := Json.Parse(Input.ToUtf8Bytes()).Unwrap();
+  Assert.Equal(Input, Json.Serialize(Doc));
+  Assert.IsError(Json.Parse((Fields + ',"z":17}').ToUtf8Bytes()));
+end procedure;
+
+@Test.Fact
+procedure QuotingPreservesUnchangedRunsAcrossEscapes();
+begin
+  const Text: string := #34'🙂'#31'中'#92#0;
+  Assert.Equal('"\"🙂\u001f中\\\u0000"', Json.Quote(Text));
+  Assert.Equal('"🙂"', Json.Quote('🙂'));
+  Assert.Equal('""', Json.Quote(''));
+end procedure;
+
+end unit;
+

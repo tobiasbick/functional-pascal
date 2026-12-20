@@ -1,0 +1,175 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#program-model)
+
+unit Compiler.Backend.Comparisons;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// The type supports structural comparison with the managed object's existing field information.
+public const Plain: uint64 := 1;
+// The type contains a floating-point word and needs its static field layout.
+public const Typed: uint64 := 2;
+// A callable, owned value, or unsupported layout cannot participate in equality.
+public const Invalid: uint64 := 4;
+
+const TooDeep: uint64 := 3;
+const Active: uint64 := 5;
+// Low bits store the mode. Higher bits store the maximum remaining descriptor depth.
+const ModeMask: uint64 := 7;
+const OneLevel: uint64 := 8;
+const MaxDepth: uint64 := 256;
+
+function Combine(Left: uint64; Right: uint64): uint64;
+begin
+  const LeftMode: uint64 := Left and ModeMask;
+  const RightMode: uint64 := Right and ModeMask;
+  const Mode: uint64 := if LeftMode >= RightMode then
+    LeftMode
+  else
+    RightMode
+  end if;
+  if Mode >= TooDeep then
+    return Mode;
+  end if;
+  const Taller: uint64 := if Left >= Right then
+    Left
+  else
+    Right
+  end if;
+  return (Taller and not ModeMask) or Mode;
+end function;
+
+function Fields(
+  State: Mem.Address;
+  FieldTypes: array of uint64;
+  Depth: uint64;
+  var Cycle: boolean
+): uint64;
+begin
+  var Summary: uint64 := Plain;
+  var Index: int64 := 0;
+  while (Index < FieldTypes.Length()) and (Summary <> Invalid) do
+    Summary := Combine(Summary, Visit(State, FieldTypes[Index], Depth, var Cycle));
+    Index := Index + 1;
+  end while;
+
+  return Summary;
+end function;
+
+function Composite(
+  State: Mem.Address;
+  Prog: Program.Module;
+  Id: uint64;
+  Kind: uint64;
+  Depth: uint64;
+  var Cycle: boolean
+): uint64;
+begin
+  if Kind = Types.KindCPointer then
+    return Plain;
+  end if;
+
+  const Desc: Program.TypeDesc := Types.Desc(Prog, Id);
+  if (Kind = Types.KindArray) or (Kind = Types.KindOption) then
+    return Visit(State, Desc.First, Depth, var Cycle);
+  end if;
+
+  if (Kind = Types.KindDictionary) or (Kind = Types.KindResult) then
+    const First: uint64 := Visit(State, Desc.First, Depth, var Cycle);
+    const Second: uint64 := Visit(State, Desc.Second, Depth, var Cycle);
+    return Combine(First, Second);
+  end if;
+
+  if Kind = Types.KindRecord then
+    if Types.ReleaseIndex(Prog, Id) <> cast 0 as uint64 then
+      return Invalid;
+    end if;
+
+    return Fields(State, Desc.FieldTypes, Depth, var Cycle);
+  elsif Kind <> Types.KindEnum then
+    return Invalid;
+  end if;
+
+  var Summary: uint64 := Plain;
+  var Tag: int64 := 0;
+  while (Tag < Desc.Variants.Length()) and (Summary <> Invalid) do
+    Summary := Combine(Summary, Fields(State, Desc.Variants[Tag].FieldTypes, Depth, var Cycle));
+    Tag := Tag + 1;
+  end while;
+
+  return Summary;
+end function;
+
+function Visit(State: Mem.Address; Id: uint64; Depth: uint64; var Cycle: boolean): uint64;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Stored: uint64 := Types.Storage(Prog, Id);
+  if Stored in [Types.TypeFloat16, Types.TypeFloat32, Types.TypeFloat64] then
+    return Typed;
+  elsif (Stored in [Types.TypeBoolean, Types.StringType, Types.AddressType, Types.CharType])
+    or Types.Integer(Stored) or Types.Boxed(Stored)
+  then
+    return Plain;
+  elsif Stored < Program.FirstDescriptor then
+    return Invalid;
+  elsif Depth >= MaxDepth then
+    return TooDeep;
+  end if;
+
+  const Slot: uint64 := Stored - Program.FirstDescriptor;
+  const Cached: uint64 := Code.Slot(State, Code.ComparisonModes, Slot);
+  if Cached = Active then
+    Cycle := true;
+    return Plain;
+  elsif Cached <> cast 0 as uint64 then
+    if Depth + Cached div OneLevel > MaxDepth then
+      return TooDeep;
+    end if;
+
+    return Cached;
+  end if;
+
+  Code.SetSlot(State, Code.ComparisonModes, Slot, Active);
+  var Summary: uint64 := Composite(
+    State,
+    Prog,
+    Stored,
+    Types.Kind(Prog, Stored),
+    Depth + cast 1 as uint64,
+    var Cycle
+  );
+  if (Summary <> TooDeep) and (Summary <> Invalid) then
+    Summary := Summary + OneLevel;
+  end if;
+
+  Code.SetSlot(
+    State, Code.ComparisonModes, Slot, if (Summary = TooDeep) or Cycle then
+      cast 0 as uint64
+    else
+      Summary
+    end if
+  );
+  return Summary;
+end function;
+
+// Return the equality mode for Id in State. Both the primitive fields and the other members of
+// a recursive type contribute. Cache a cyclic summary only for the root of its search.
+public function Classify(State: Mem.Address; Id: uint64): uint64;
+begin
+  var Cycle: boolean := false;
+  const Summary: uint64 := Visit(State, Id, cast 0 as uint64, var Cycle);
+  if Cycle and (Summary <> TooDeep) then
+    Code.SetSlot(State, Code.ComparisonModes, Id - Program.FirstDescriptor, Summary);
+  end if;
+  const Mode: uint64 := Summary and ModeMask;
+  return if Mode = TooDeep then
+    Invalid
+  else
+    Mode
+  end if;
+end function;
+
+end unit;
+

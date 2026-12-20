@@ -1,0 +1,230 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Query.QueryIndex;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Query(
+  Directory: string;
+  Command: string;
+  Options: array of string;
+  Code: int64
+): Harness.Execution;
+begin
+  const Answer: Harness.Execution := Harness.Compiler(
+    Directory,
+    ['query', Command, '--progress=jsonl', 'suite.workspace'] + Options,
+    Code
+  );
+  discard Json.Parse(Answer.Output.ToUtf8Bytes()).Unwrap();
+  return Answer;
+end function;
+
+function TextField(Answer: Harness.Execution; Name: string): string;
+begin
+  const Doc: Json.JsonDocument := Json.Parse(Answer.Output.ToUtf8Bytes()).Unwrap();
+  const Slot: int64 := Fields.Field(Doc, Doc.Root, Name);
+  Assert.IsTrue(Slot >= 0);
+  case Doc.GetNode(Slot).Value of
+    when Json.JsonValue.StringValue(const Value: string):
+      return Value;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected a string for ' + Name);
+  end case;
+end function;
+
+procedure WriteProgram(Directory: string; Name: string; Source: string; References: string);
+begin
+  Harness.Write(Directory, Name + '.fpas', Source);
+  Harness.Write(
+    Directory, Name + '.fpasproj', '{"version":1,"name":' + Json.Quote(Name) +
+      ',"kind":"program","entry":' + Json.Quote(
+      Name + '.fpas'
+    ) + ',"references":' + References + '}'
+  );
+end procedure;
+
+@Test.Fact
+procedure SharesUnitCacheAcrossCheckIndexAndLint();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  Harness.Write(Folder, 'main.fpas', 'program Demo; begin null; end; end program;');
+  Harness.Write(
+    Folder, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","cacheDir":"local-cache"}'
+  );
+  const CacheArgs: array of string := ['--cache-dir', 'shared-cache'];
+  const CheckArgs: array of string := ['check', '--json', 'app.fpasproj'] + CacheArgs;
+  const Checked: Harness.Execution := Harness.Compiler(Folder, CheckArgs, 0);
+  const Indexed: Harness.Execution := Harness.Compiler(Folder, CheckArgs + ['--index'], 0);
+  Assert.Equal(Checked.Output, Indexed.Output);
+  const Linted: Harness.Execution := Harness.Compiler(
+    Folder,
+    ['lint', '--json', '--progress=jsonl', 'app.fpasproj'] + CacheArgs,
+    0
+  );
+  Assert.ContainsText('"totalCount":0', Linted.Output);
+  Assert.DoesNotContainText('"event":"query.index.', Linted.Diagnostic);
+  const Units: Harness.Execution := Harness.Compiler(
+    Folder,
+    ['cache', 'show', '--kind', 'unit', '--json', 'app.fpasproj'] + CacheArgs,
+    0
+  );
+  Assert.ContainsText('"totalCount":1', Units.Output);
+  Assert.ContainsText('.unit-1', Units.Output);
+  const Indexes: Harness.Execution := Harness.Compiler(
+    Folder,
+    ['cache', 'show', '--kind', 'index', '--json', 'app.fpasproj'] + CacheArgs,
+    0
+  );
+  Assert.ContainsText('"totalCount":0', Indexes.Output);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('--max-diagnostics', '2')
+@Test.InlineData('--cache-max-mb', '0')
+procedure RejectsIndexWhenTheIndexCacheCannotBeUsed(Flag: string; Value: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Rejected: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--index', Flag, Value, 'app.fpasproj'],
+    2
+  );
+  Assert.ContainsText(
+    '--index requires the default diagnostic limit (8) and a positive cache budget.',
+    Rejected.Diagnostic
+  );
+end procedure;
+
+@Test.Fact
+procedure SharesQuerySnapshotsAndPreservesPartialResults();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  const Second: string := 'program Second; uses Std.Console as Console;'#10
+    'function SnapshotProbeOther(): int64; begin return 2; end function;'#10'begin Console.';
+  WriteProgram(
+    Folder, 'first', 'program First;'#10'// Returns one.'#10
+    'function SnapshotProbe(): int64; begin return 1; end function;'#10
+    'begin discard SnapshotProbe(); discard SnapshotProbe(); end; end program;', '[]'
+  );
+  WriteProgram(Folder, 'second', Second + 'WriteLn(''ok''); end; end program;', '[]');
+  Harness.Write(
+    Folder,
+    'suite.workspace',
+    '{"version":1,"cacheDir":"index-cache","projects":["first.fpasproj","second.fpasproj"]}'
+  );
+
+  const FindArgs: array of string := [
+    '--name',
+    'SnapshotProbe',
+    '--match',
+    'prefix',
+    '--limit',
+    '1'
+  ];
+  const Cold: Harness.Execution := Query(Folder, 'find', FindArgs, 0);
+  const Checked: Harness.Execution := Harness.Compiler(
+    Folder,
+    ['check', '--progress=jsonl', '--json', 'suite.workspace'],
+    0
+  );
+  Assert.ContainsText('"event":"project.started"', Checked.Diagnostic);
+  Harness.ExpectText(
+    Checked.Output, [
+      '{"project":' + Harness.JsonPath(
+        Work.Directory,
+        'first.fpasproj'
+      ) + ',"status":"ok","source":"checked"}',
+      '{"project":' + Harness.JsonPath(
+        Work.Directory,
+        'second.fpasproj'
+      ) + ',"status":"ok","source":"checked"}'
+    ]
+  );
+  const Cursor: string := TextField(Cold, 'nextCursor');
+  const Inspect: Harness.Execution := Query(Folder, 'inspect', ['--symbol', 'SnapshotProbe'], 0);
+  const Refs: Harness.Execution := Query(Folder, 'refs', ['--symbol', 'SnapshotProbe'], 0);
+  const NextPage: Harness.Execution := Query(Folder, 'find', FindArgs + ['--cursor', Cursor], 0);
+  for Answer: Harness.Execution in [Inspect, Refs, NextPage] do
+    Assert.DoesNotContainText('"event":"query.index.build"', Answer.Diagnostic);
+    Assert.DoesNotContainText('"event":"project.started"', Answer.Diagnostic);
+  end for;
+
+  Assert.ContainsText('"signature":"function SnapshotProbe(): int64;"', Inspect.Output);
+  Assert.ContainsText('"totalCount":2', Refs.Output);
+  Assert.Equal(TextField(Cold, 'snapshotId'), TextField(Refs, 'snapshotId'));
+  Assert.ContainsText('"name":"SnapshotProbeOther"', NextPage.Output);
+
+  Harness.Write(Folder, 'second.fpas', Second + 'WriteLine(''typo''); end; end program;');
+  const Partial: Harness.Execution := Query(Folder, 'inspect', ['--symbol', 'SnapshotProbe'], 1);
+  Harness.ExpectText(
+    Partial.Output, [
+      '"status":"partial"',
+      '"file":' + Harness.JsonPath(Work.Directory, 'first.fpas') + ',"line":3',
+      '"checkedFiles":[' + Harness.JsonPath(
+        Work.Directory,
+        'first.fpas'
+      ) + ']',
+      '"code":"FP3005"',
+      '"file":' + Harness.JsonPath(Work.Directory, 'second.fpas')
+    ]
+  );
+
+  const PartialRefs: Harness.Execution := Query(Folder, 'refs', ['--symbol', 'SnapshotProbe'], 1);
+  Harness.ExpectText(
+    PartialRefs.Output,
+    [
+      '"status":"partial"',
+      '"totalCount":2',
+      '"checkedFiles":[' + Harness.JsonPath(Work.Directory, 'first.fpas') + ']'
+    ]
+  );
+  Assert.DoesNotContainText('"event":"query.index.build"', PartialRefs.Diagnostic);
+  const Stale: Harness.Execution := Query(Folder, 'find', FindArgs + ['--cursor', Cursor], 1);
+  Assert.Equal('stale_cursor', TextField(Stale, 'status'));
+end procedure;
+
+@Test.Fact
+procedure ResolvesReferencesAfterAnImportedSourceChanges();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  const UnitText: string := 'unit Shared; public function Answer(): int64; begin return 1; end function; end unit;';
+  Harness.Write(Folder, 'shared.fpas', UnitText);
+  Harness.Write(
+    Folder,
+    'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Shared"],"exports":["Shared"]}'
+  );
+  WriteProgram(
+    Folder,
+    'app',
+    'program Main; uses Shared as Lib; begin discard Lib.Answer(); end; end program;',
+    '["lib.fpasproj"]'
+  );
+  WriteProgram(Folder, 'other', 'program Other; begin null; end; end program;', '[]');
+  Harness.Write(
+    Folder,
+    'suite.workspace',
+    '{"version":1,"projects":["lib.fpasproj","app.fpasproj","other.fpasproj"]}'
+  );
+  discard Query(Folder, 'find', ['--name', 'Answer'], 0);
+
+  Harness.Write(Folder, 'shared.fpas', UnitText + #10);
+  const Changed: Harness.Execution := Query(Folder, 'refs', ['--symbol', 'Shared.Answer'], 0);
+  Harness.ExpectText(
+    Changed.Output,
+    ['"references":[{"file":' + Harness.JsonPath(Work.Directory, 'app.fpas'), '"totalCount":1']
+  );
+end procedure;
+
+end unit;
+

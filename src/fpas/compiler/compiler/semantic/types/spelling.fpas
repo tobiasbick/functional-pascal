@@ -1,0 +1,168 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.Spelling;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function VisibleName(
+  World: Model.WorkspaceSemantics;
+  UnitId: int64;
+  Id: int64;
+  Shape: Types.TypeInfo
+): string;
+begin
+  var Full: string := Shape.Name;
+  if Shape.Declaration >= 0 then
+    const Entry: Model.Symbol := Model.SymbolAt(World, Shape.Declaration);
+    if (Entry.OwnerUnit = UnitId) or (Entry.Kind = Model.SymbolKind.TypeParam) then
+      return Entry.Name;
+    end if;
+
+    Full := Entry.QualifiedName;
+    if (UnitId < 0) and (Shape.Tag <> Types.Kind.Instance) then
+      return Entry.Name;
+    end if;
+  end if;
+
+  if (UnitId < 0) or (Strings.IndexOf(Full, '.') is None) then
+    return Full;
+  end if;
+  const Source: Model.UnitSemantics := World.Units[UnitId];
+  const Parts: array of string := Strings.Split(Full, '.');
+  const Name: string := Parts[Parts.Length() - 1];
+  if Full = Source.Source.Heading.Name + '.' + Name then
+    return Name;
+  end if;
+  // A public type alias can expose a private host type under a different name.
+  var Alternate: string := '';
+  for Use: Nodes.UsesItem in Source.Source.Heading.UsesItems do
+    if Use.UnitName + '.' + Name = Full then
+      return Use.Alias + '.' + Name;
+    end if;
+
+    if Use.Alias in Source.Imports then
+      const Surface: Model.UnitInterface := World.Units[Source.Imports[Use.Alias]].Surface;
+      for Key: string in Surface.Exports do
+        const Entry: Model.Symbol := Model.SymbolAt(World, Surface.Exports[Key]);
+        if (Entry.Kind = Model.SymbolKind.TypeName) and (Entry.TypeId = Id) then
+          Alternate := Use.Alias + '.' + Key;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  return Alternate;
+end function;
+
+// Spell Id in World with the imports of UnitId. Use -1 for context-free display.
+// An empty result means that the type has no usable spelling.
+public function Render(World: Model.WorkspaceSemantics; Id: int64; UnitId: int64): string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(World.TypeTable, Id);
+  if Shape.Tag in [Types.Kind.VoidValue, Types.Kind.Unknown] then
+    return '';
+  end if;
+
+  var Name: string := '';
+  if (Shape.Declaration >= 0) or ((Shape.Name <> '') and not (Shape.Tag in [
+    Types.Kind.ArrayValue,
+    Types.Kind.Callable
+  ]))
+  then
+    Name := VisibleName(World, UnitId, Id, Shape);
+    if (Name = '') or (Shape.Tag <> Types.Kind.Instance) then
+      return Name;
+    end if;
+  end if;
+  var Parts: array of string := [];
+  for Part: int64 in Shape.Parts do
+    const Value: string := Render(World, Part, UnitId);
+    if (Value = '') and not ((Shape.Tag = Types.Kind.Callable) and (Parts.Length() =
+      Shape.Parts.Length() - 1) and (Types.Read(
+      World.TypeTable,
+      Part
+    ).Tag = Types.Kind.VoidValue))
+    then
+      return '';
+    end if;
+
+    Parts := Parts + [Value];
+  end for;
+
+  case Shape.Tag of
+    when Types.Kind.ArrayValue:
+      return 'array of ' + Parts[0] + (if Shape.Name = '' then
+        ''
+      else
+        ' length ' + Shape.Name
+      end if);
+    when Types.Kind.OptionValue:
+      return 'option of ' + Parts[0];
+    when Types.Kind.DictionaryValue:
+      return 'dict of ' + Parts[0] + ' to ' + Parts[1];
+    when Types.Kind.ResultValue:
+      return 'result of (' + Parts[0] + ', ' + Parts[1] + ')';
+    when Types.Kind.ForeignPointer:
+      return 'cpointer of ' + Parts[0];
+    when Types.Kind.Instance:
+      if Parts.Length() = 1 then
+        return Name + ' of ' + Parts[0];
+      end if;
+
+      return Name + ' of (' + Strings.Join(Parts, ', ') + ')';
+    when Types.Kind.Callable:
+      if (Shape.Name = '...') or (Parts.Length() = 0) then
+        return '';
+      end if;
+      var Params: array of string := [];
+      for I: int64 := 0 to Parts.Length() - 2 do
+        const Mode: string := if (I < Shape.Borrows.Length()) and Shape.Borrows[I] then
+          'var '
+        else
+          ''
+        end if;
+        const Label: string := if (I < Shape.ParameterNames.Length()) and (Shape.ParameterNames[
+          I
+        ] <> '')
+        then
+          Shape.ParameterNames[I] + ': '
+        else
+          'Arg' + Diagnostics.FormatDecimal(I + 1) + ': '
+        end if;
+        const Lifetime: string := if I in Shape.Escaping then
+          'escaping '
+        else
+          ''
+        end if;
+        Params := Params + [Mode + Label + Lifetime + Parts[I]];
+      end for;
+      const Args: string := '(' + Strings.Join(Params, '; ') + ')';
+      const Returned: string := Parts[Parts.Length() - 1];
+      return if Returned = '' then
+        'procedure' + Args
+      else
+        'function' + Args + ': ' + Returned
+      end if;
+    when Types.Kind.Unknown, Types.Kind.VoidValue, Types.Kind.BoolValue, Types.Kind.TextValue, Types.Kind.IntegerValue, Types.Kind.FractionValue, Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue, Types.Kind.DistinctValue, Types.Kind.SubrangeValue, Types.Kind.OpaqueValue, Types.Kind.TypeParameter, Types.Kind.ConstraintValue, Types.Kind.AddressValue, Types.Kind.CharValue:
+      return '';
+  end case;
+end function;
+
+// Display Id from World for UnitId. Keep the canonical type if a required import is absent.
+public function Display(World: Model.WorkspaceSemantics; Id: int64; UnitId: int64): string;
+begin
+  const Value: string := Render(World, Id, UnitId);
+  return if Value = '' then
+    Render(World, Id, -1)
+  else
+    Value
+  end if;
+end function;
+
+end unit;
+

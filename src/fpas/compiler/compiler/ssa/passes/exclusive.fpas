@@ -1,0 +1,501 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#exclusive-values)
+
+unit Compiler.Ssa.Passes.Exclusive;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ExclusiveLoads as Loads;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Aux1 of an update whose source value ends at the update.
+public const Consumes: uint64 := 1;
+// Aux1 of an update that copies a source with later uses.
+public const Copies: uint64 := 2;
+
+// Facts about one routine. Each address holds one byte or one bit row for each SSA value.
+type Context = record
+  public Graph: Ssa.Graph;
+  // Values of array, record, or dictionary type that the pass follows.
+  public Tracked: Mem.Address;
+  // Tracked values that can hold the only reference to their object.
+  public May: Mem.Address;
+  // Values loaded from storage that keeps its reference.
+  public Held: Mem.Address;
+  // Live bit rows at the block boundaries.
+  public LiveIn: Mem.Address;
+  public LiveOut: Mem.Address;
+  public Words: int64;
+  // True when unknown code can call the routine.
+  public Exposed: boolean;
+end record;
+
+// Report whether the pass follows values of TypeId in Prog.
+function Follows(Prog: Program.Module; TypeId: uint64): boolean;
+begin
+  return Program.TypeKind(Prog, Program.TypeStorage(Prog, TypeId)) in [
+    Program.KindArray, Program.KindRecord, Program.KindDictionary
+  ];
+end function;
+
+function Occurrences(Values: array of int64; Id: int64): int64;
+begin
+  var Count: int64 := 0;
+  for Value: int64 in Values do
+    if Value = Id then
+      Count := Count + 1;
+    end if;
+  end for;
+
+  return Count;
+end function;
+
+// Report whether Step updates the tracked aggregate in Inputs[0].
+function Updates(C: Context; Step: Ssa.Instruction): boolean;
+begin
+  return (Step.Kind in [Op.ReplaceField, Op.ReplaceIndex, Op.Concat, Op.DictRemove])
+    and Scratch.GetBool(C.Tracked, Step.Destination)
+    and Scratch.GetBool(C.Tracked, Step.Inputs[0]);
+end function;
+
+// Mark each value that can hold an exclusive reference. Block parameters join their arguments.
+procedure FindExclusive(C: Context; ReadOnlySelf: array of boolean);
+begin
+  for P: int64 := 0 to C.Graph.Blocks[0].Parameters.Length() - 1 do
+    const Id: int64 := C.Graph.Blocks[0].Parameters[P];
+    if Scratch.GetBool(C.Tracked, Id)
+      and ((P >= ReadOnlySelf.Length()) or not ReadOnlySelf[P])
+    then
+      Scratch.SetBool(C.May, Id, true);
+    end if;
+  end for;
+
+  for Body: Ssa.Block in C.Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      const Id: int64 := Step.Destination;
+      if (Id >= 0) and Scratch.GetBool(C.Tracked, Id)
+        and ((Step.Kind in [Op.Call, Op.MakeAggregate, Op.AllocArray]) or Updates(C, Step)
+        or (Loads.StateOf(C.Held, Id) = Loads.Taken))
+      then
+        Scratch.SetBool(C.May, Id, true);
+      end if;
+    end for;
+  end for;
+
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for Body: Ssa.Block in C.Graph.Blocks do
+      for Edge: Ssa.Edge in Body.Edges do
+        const Targets: array of int64 := C.Graph.Blocks[Edge.Target].Parameters;
+        for At: int64 := 0 to Edge.Arguments.Length() - 1 do
+          if Scratch.GetBool(C.May, Edge.Arguments[At])
+            and Scratch.GetBool(C.Tracked, Targets[At])
+            and not Scratch.GetBool(C.May, Targets[At])
+          then
+            Scratch.SetBool(C.May, Targets[At], true);
+            Changed := true;
+          end if;
+        end for;
+      end for;
+    end for;
+  end while;
+end procedure;
+
+function Share(Id: int64): Ssa.Instruction;
+begin
+  return Ssa.Instruction(Kind := Op.Share, Inputs := [Id]);
+end function;
+
+function ShareChild(Parent: int64; Child: int64): Ssa.Instruction;
+begin
+  return Ssa.Instruction(Kind := Op.Share, Inputs := [Parent, Child]);
+end function;
+
+// Report whether input Index of Step moves its reference to a known owner. Live holds the values
+// used after Step.
+function Moves(
+  C: Context;
+  Graphs: array of Ssa.Graph;
+  Step: Ssa.Instruction;
+  Index: int64;
+  Live: Mem.Address
+): boolean;
+begin
+  const Id: int64 := Step.Inputs[Index];
+  if Scratch.BitTest(Live, 0, Id) or (Occurrences(Step.Inputs, Id) > 1) then
+    return false;
+  end if;
+
+  case Step.Kind of
+    when Op.Call:
+      if Step.Aux0 >= cast Graphs.Length() as uint64 then
+        return false;
+      end if;
+      const Callee: Ssa.Graph := Graphs[cast Step.Aux0 as int64];
+      return (Callee.Blocks.Length() > 0) and not Callee.Runtime;
+    when Op.SlotStore:
+      const Slot: Ssa.Slot := C.Graph.Slots[cast Step.Aux0 as int64];
+      return (Slot.Role = Op.RoleValue) and (Slot.TypeId = C.Graph.ValueTypes[Id]);
+    when Op.GlobalSet, Op.StoreBorrow:
+      return true;
+    when Op.MakeAggregate:
+      return (Step.Destination >= 0) and Scratch.GetBool(C.Tracked, Step.Destination);
+    when Op.InitElement:
+      return Index = 2;
+    when Op.ReplaceField:
+      return Index = 1;
+    when Op.ReplaceIndex:
+      return Index = 2;
+    when Op.Concat:
+      return (Step.Aux0 = cast 1 as uint64) and (Index = 1);
+    else
+      return false;
+  end case;
+end function;
+
+// Append to Reversed the operations that end sharing in the slot window First..First + Count - 1.
+procedure ShareSlots(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  First: uint64;
+  Count: uint64;
+  var Reversed: ArrayList.Buffer of Ssa.Instruction
+);
+begin
+  var Index: uint64 := First;
+  while Index < First + Count do
+    const Slot: Ssa.Slot := Graph.Slots[cast Index as int64];
+    if (Slot.Role = Op.RoleValue) and Follows(Prog, Slot.TypeId) then
+      ArrayList.Append(
+        var Reversed, Ssa.Instruction(Kind := Op.Share, Aux0 := Index, Aux1 := Consumes)
+      );
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+// Append Step to Reversed in front of its successors. Precede it with the share operations for
+// each input whose reference Step duplicates.
+procedure Rewrite(
+  Prog: Program.Module;
+  C: Context;
+  Graphs: array of Ssa.Graph;
+  ReadOnly: ArrayList.Buffer of array of boolean;
+  Step: Ssa.Instruction;
+  Live: Mem.Address;
+  var Reversed: ArrayList.Buffer of Ssa.Instruction
+);
+begin
+  if Step.Destination >= 0 then
+    const State: uint8 := Loads.StateOf(C.Held, Step.Destination);
+    if State = Loads.Shared then
+      ArrayList.Append(var Reversed, Share(Step.Destination));
+    elsif (State = Loads.Taken) and (Step.Kind in [
+      Op.GetField,
+      Op.GetIndex,
+      Op.ProvenElementRead
+    ])
+    then
+      ArrayList.Append(var Reversed, ShareChild(Step.Inputs[0], Step.Destination));
+    end if;
+  end if;
+
+  var Updated: Ssa.Instruction := Step;
+  if Updates(C, Step) then
+    const Source: int64 := Step.Inputs[0];
+    Updated.Aux1 := if Scratch.BitTest(Live, 0, Source)
+      or (Occurrences(Step.Inputs, Source) > 1)
+      or (Loads.StateOf(C.Held, Source) = Loads.Peeked)
+    then
+      Copies
+    else
+      Consumes
+    end if;
+  elsif (Step.Kind in [Op.MakeAggregate, Op.AllocArray]) and (Step.Destination >= 0)
+    and Scratch.GetBool(C.Tracked, Step.Destination)
+  then
+    Updated.Aux1 := Consumes;
+  elsif (Step.Kind = Op.StoreBorrow) and Scratch.GetBool(C.May, Step.Inputs[1]) then
+    Updated.Aux1 := Consumes;
+  end if;
+
+  ArrayList.Append(var Reversed, Updated);
+  // A missed removal can return the original dictionary even for a peeked load.
+  if Updates(C, Step) and (Updated.Aux1 = Copies)
+    and ((Step.Kind = Op.DictRemove) or Scratch.GetBool(C.May, Step.Inputs[0]))
+  then
+    ArrayList.Append(var Reversed, Share(Step.Inputs[0]));
+  end if;
+
+  for Index: int64 := 0 to Step.Inputs.Length() - 1 do
+    const Id: int64 := Step.Inputs[Index];
+    if Scratch.GetBool(C.May, Id) and not Loads.ReadsCall(ReadOnly, Step, Index)
+      and not Moves(C, Graphs, Step, Index, Live)
+    then
+      ArrayList.Append(var Reversed, Share(Id));
+    end if;
+  end for;
+
+  if Step.Kind = Op.RunGraph then
+    const Captures: int64 := Prog.Graphs[cast Step.Aux0 as int64].CaptureTypes.Length();
+    ShareSlots(Prog, C.Graph, Step.Aux1, cast Captures as uint64, var Reversed);
+  elsif Step.Kind = Op.MakeOwnedObject then
+    const Count: uint64 := Step.Bits shr cast 32 as uint64;
+    ShareSlots(Prog, C.Graph, Step.Bits and cast $ffffffff as uint64, Count, var Reversed);
+  end if;
+end procedure;
+
+// Append the share operations for the references that the terminator of Body duplicates.
+procedure RewriteEnd(
+  C: Context;
+  Body: Ssa.Block;
+  var Reversed: ArrayList.Buffer of Ssa.Instruction
+);
+begin
+  if (Body.Operand >= 0) and Scratch.GetBool(C.May, Body.Operand)
+    and (C.Exposed or (Body.Terminator <> Op.TermReturn))
+  then
+    ArrayList.Append(var Reversed, Share(Body.Operand));
+  end if;
+
+  for Edge: Ssa.Edge in Body.Edges do
+    const Targets: array of int64 := C.Graph.Blocks[Edge.Target].Parameters;
+    for At: int64 := 0 to Edge.Arguments.Length() - 1 do
+      const Id: int64 := Edge.Arguments[At];
+      if Scratch.GetBool(C.May, Id) and (not Scratch.GetBool(C.Tracked, Targets[At])
+        or Scratch.BitTest(C.LiveIn, Edge.Target * C.Words, Id)
+        or (Occurrences(Edge.Arguments, Id) > 1))
+      then
+        ArrayList.Append(var Reversed, Share(Id));
+      end if;
+    end for;
+  end for;
+end procedure;
+
+function RewriteBlocks(
+  Prog: Program.Module;
+  C: Context;
+  Graphs: array of Ssa.Graph;
+  ReadOnly: ArrayList.Buffer of array of boolean
+): Ssa.Graph;
+begin
+  const Live: Mem.Address := Scratch.NewU64(C.Words);
+  const EmptyOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  var Blocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  for B: int64 := 0 to C.Graph.Blocks.Length() - 1 do
+    var Body: Ssa.Block := C.Graph.Blocks[B];
+    Scratch.BitCopy(Live, 0, C.LiveOut, B * C.Words, C.Words);
+    if Body.Operand >= 0 then
+      Scratch.BitSet(Live, 0, Body.Operand);
+    end if;
+
+    var Reversed: ArrayList.Buffer of Ssa.Instruction := EmptyOps;
+    RewriteEnd(C, Body, var Reversed);
+    for I: int64 := Body.Operations.Length() - 1 downto 0 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if Step.Destination >= 0 then
+        Scratch.BitClear(Live, 0, Step.Destination);
+      end if;
+
+      Rewrite(Prog, C, Graphs, ReadOnly, Step, Live, var Reversed);
+      for Id: int64 in Step.Inputs do
+        Scratch.BitSet(Live, 0, Id);
+      end for;
+    end for;
+
+    const RevLen: int64 := ArrayList.Length(Reversed);
+    if RevLen > 0 then
+      const Items: ArrayList.Buffer of Ssa.Instruction := Reversed;
+      Body.Operations := array.Generate(
+        RevLen, function(I: int64): Ssa.Instruction begin
+          return ArrayList.Get(Items, RevLen - I - 1);
+        end function
+      );
+    end if;
+
+    ArrayList.Append(var Blocks, Body);
+  end for;
+
+  Scratch.Free(Live);
+  var Output: Ssa.Graph := C.Graph;
+  Output.Blocks := ArrayList.Finish(Blocks);
+  return Output;
+end function;
+
+function OptimizeRoutine(
+  Prog: Program.Module;
+  Graphs: array of Ssa.Graph;
+  ReadOnly: ArrayList.Buffer of array of boolean;
+  RoutineId: int64;
+  Exposed: boolean
+): Ssa.Graph;
+begin
+  const Graph: Ssa.Graph := Loads.FoldAppendOne(Prog, Graphs[RoutineId]);
+  const N: int64 := Graph.ValueTypes.Length();
+  const Tracked: Mem.Address := Scratch.NewBool(N);
+  var Any: boolean := false;
+  for Id: int64 := 0 to N - 1 do
+    if (Graph.ValueRoles[Id] = Op.RoleValue) and Follows(Prog, Graph.ValueTypes[Id]) then
+      Scratch.SetBool(Tracked, Id, true);
+      Any := true;
+    end if;
+  end for;
+
+  for Slot: Ssa.Slot in Graph.Slots do
+    Any := Any or ((Slot.Role = Op.RoleValue) and Follows(Prog, Slot.TypeId));
+  end for;
+
+  if not Any then
+    Scratch.Free(Tracked);
+    return Graph;
+  end if;
+
+  const Words: int64 := (N + 63) div 64;
+  const LiveWords: int64 := Graph.Blocks.Length() * Words;
+  const C: Context := Context(
+    Graph := Graph, Tracked := Tracked, May := Scratch.NewBool(N),
+    Held := Scratch.AllocZero(N), LiveIn := Scratch.NewU64(LiveWords),
+    LiveOut := Scratch.NewU64(LiveWords), Words := Words, Exposed := Exposed
+  );
+  Liveness.Solve(Graph, C.LiveIn, C.LiveOut, Words);
+  Loads.Classify(ReadOnly, Graph, Tracked, C.LiveOut, Words, C.Held);
+  FindExclusive(C, ArrayList.Get(ReadOnly, RoutineId));
+  const Output: Ssa.Graph := RewriteBlocks(Prog, C, Graphs, ReadOnly);
+  Scratch.Free(Tracked);
+  Scratch.Free(C.May);
+  Scratch.Free(C.Held);
+  Scratch.Free(C.LiveIn);
+  Scratch.Free(C.LiveOut);
+  return Output;
+end function;
+
+function ParamIsReadOnly(
+  Flags: ArrayList.Buffer of array of boolean;
+  Graph: Ssa.Graph;
+  Id: int64
+): boolean;
+begin
+  for Body: Ssa.Block in Graph.Blocks do
+    if Body.Operand = Id then
+      return false;
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      if Id in Edge.Arguments then
+        return false;
+      end if;
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      for Index: int64 := 0 to Step.Inputs.Length() - 1 do
+        if (Step.Inputs[Index] = Id)
+          and ((Step.Kind in [Op.ReplaceField, Op.ReplaceIndex, Op.Concat])
+          or ((Step.Kind = Op.DictRemove) and (Index = 0))
+          or not Loads.ReadsCall(Flags, Step, Index))
+        then
+          return false;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+// Return for each routine which value parameters are only read and never mutated or escaped.
+function FindReadOnly(Graphs: array of Ssa.Graph): ArrayList.Buffer of array of boolean;
+begin
+  var Flags: ArrayList.Buffer of array of boolean := ArrayList.Empty();
+  for Graph: Ssa.Graph in Graphs do
+    if (Graph.Blocks.Length() = 0) or Graph.Runtime then
+      ArrayList.Append(var Flags, []);
+    else
+      const Params: array of int64 := Graph.Blocks[0].Parameters;
+      const Row: array of boolean := array.Generate(
+        Params.Length(), function(P: int64): boolean begin
+          return (Graph.ValueRoles[Params[P]] = Op.RoleValue)
+            and ((P >= Graph.EntrySlots.Length()) or (Graph.EntrySlots[P] < 0));
+        end function
+      );
+      ArrayList.Append(var Flags, Row);
+    end if;
+  end for;
+
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for G: int64 := 0 to Graphs.Length() - 1 do
+      const Graph: Ssa.Graph := Graphs[G];
+      if (Graph.Blocks.Length() = 0) or Graph.Runtime then
+        continue;
+      end if;
+
+      const Params: array of int64 := Graph.Blocks[0].Parameters;
+      var Row: array of boolean := ArrayList.Get(Flags, G);
+      for P: int64 := 0 to Params.Length() - 1 do
+        if Row[P] and not ParamIsReadOnly(Flags, Graph, Params[P]) then
+          Row[P] := false;
+          ArrayList.Set(var Flags, G, Row);
+          Changed := true;
+        end if;
+      end for;
+    end for;
+  end while;
+
+  return Flags;
+end function;
+
+// Mark in Flags each routine that runtime code or an indirect call can reach.
+procedure FindExposed(Prog: Program.Module; Graphs: array of Ssa.Graph; Flags: Mem.Address);
+begin
+  for Item: Program.Graph in Prog.Graphs do
+    for Node: Program.GraphNode in Item.Nodes do
+      Scratch.SetBool(Flags, cast Node.Target as int64, true);
+    end for;
+  end for;
+
+  for Graph: Ssa.Graph in Graphs do
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if Step.Kind in [Op.MakeClosure, Op.RuntimeCallback, Op.CCallback] then
+          Scratch.SetBool(Flags, cast Step.Aux0 as int64, true);
+        elsif (Step.Kind = Op.MakeOwnedObject) and (Step.Aux0 = Op.MakeClosure) then
+          Scratch.SetBool(Flags, cast Step.Aux1 as int64, true);
+        end if;
+      end for;
+    end for;
+  end for;
+end procedure;
+
+// Let the final release Graphs of Prog update arrays, records, and dictionaries in place.
+public function OptimizeModule(
+  Prog: Program.Module;
+  Graphs: array of Ssa.Graph
+): array of Ssa.Graph;
+requires not Prog.Debugging;
+begin
+  const Exposed: Mem.Address := Scratch.NewBool(Graphs.Length() + Prog.Routines.Length());
+  FindExposed(Prog, Graphs, Exposed);
+  const ReadOnly: ArrayList.Buffer of array of boolean := FindReadOnly(Graphs);
+  const Output: array of Ssa.Graph := array.Generate(
+    Graphs.Length(), function(I: int64): Ssa.Graph begin
+      const Graph: Ssa.Graph := Graphs[I];
+      if (Graph.Blocks.Length() = 0) or Graph.Runtime then
+        return Graph;
+      end if;
+
+      return OptimizeRoutine(Prog, Graphs, ReadOnly, I, Scratch.GetBool(Exposed, I));
+    end function
+  );
+  Scratch.Free(Exposed);
+  return Output;
+end function;
+
+end unit;
+

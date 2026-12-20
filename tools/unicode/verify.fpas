@@ -1,0 +1,195 @@
+// [Documentation](../../docs/pascal/std/text/unicode.md#verify-the-tables)
+
+program VerifyUnicode;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Text.Builder as Text;
+uses Std.Text.Format as Number;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Unicode as Unicode;
+
+function Decimal(Value: int64): string;
+begin
+  return Number.Int64(Value, Number.Radix.Decimal);
+end function;
+
+function Hex(Value: string): int64;
+begin
+  return Parse.Int64(Value, Number.Radix.Hexadecimal).Unwrap();
+end function;
+
+function Decode(Field: string): string;
+begin
+  var Output: Text.Buffer := Text.Empty();
+  for Token: string in Strings.Split(Strings.Trim(Field), ' ') do
+    if Token <> '' then
+      Text.Append(var Output, string.FromCodePoint(Hex(Token)));
+    end if;
+  end for;
+
+  return Text.Finish(Output);
+end function;
+
+function Lines(Path: string): array of string;
+begin
+  return Strings.Split(File.ReadText(Path).Unwrap(), #10);
+end function;
+
+function Payload(Line: string): string;
+begin
+  return Strings.Trim(Strings.Split(Line, '#')[0]);
+end function;
+
+procedure Check(Actual: string; Expected: string; LabelText: string; Line: int64);
+begin
+  if Actual <> Expected then
+    panic(LabelText + ' mismatch at data line ' + Decimal(Line));
+  end if;
+end procedure;
+
+procedure Normalization(Path: string);
+begin
+  const Normal: array of Unicode.Normalizer := [
+    Unicode.PrepareNormalizer(Unicode.Form.NFC), Unicode.PrepareNormalizer(Unicode.Form.NFD),
+    Unicode.PrepareNormalizer(Unicode.Form.NFKC), Unicode.PrepareNormalizer(Unicode.Form.NFKD)
+  ];
+  var Count: int64 := 0;
+  var LineNumber: int64 := 0;
+  for Line: string in Lines(Path) do
+    LineNumber := LineNumber + 1;
+    const Content: string := Payload(Line);
+    if (Content = '') or Strings.StartsWith(Content, '@') then
+      continue;
+    end if;
+    const Fields: array of string := Strings.Split(Content, ';');
+    const Values: array of string := array.Generate(
+      5, function(Index: int64): string begin
+        return Decode(Fields[Index]);
+      end function
+    );
+
+    for Index: int64 := 0 to 4 do
+      const NfcExpected: int64 := if Index < 3 then
+        1
+      else
+        3
+      end if;
+      const NfdExpected: int64 := if Index < 3 then
+        2
+      else
+        4
+      end if;
+      Check(
+        Unicode.NormalizeWith(Values[Index], Normal[0]),
+        Values[NfcExpected],
+        'NFC',
+        LineNumber
+      );
+      Check(
+        Unicode.NormalizeWith(Values[Index], Normal[1]),
+        Values[NfdExpected],
+        'NFD',
+        LineNumber
+      );
+      Check(Unicode.NormalizeWith(Values[Index], Normal[2]), Values[3], 'NFKC', LineNumber);
+      Check(Unicode.NormalizeWith(Values[Index], Normal[3]), Values[4], 'NFKD', LineNumber);
+    end for;
+
+    Count := Count + 1;
+  end for;
+
+  Console.WriteLn('Normalization rows passed: ' + Decimal(Count));
+end procedure;
+
+procedure Graphemes(Path: string);
+begin
+  var Count: int64 := 0;
+  var LineNumber: int64 := 0;
+  for Line: string in Lines(Path) do
+    LineNumber := LineNumber + 1;
+    const Content: string := Payload(Line);
+    if Content = '' then
+      continue;
+    end if;
+    var Output: Text.Buffer := Text.Empty();
+    var Breaks: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var At: int64 := 0;
+    for Token: string in Strings.Split(Content, ' ') do
+      if Token = '÷' then
+        ArrayList.Append(var Breaks, At);
+      elsif (Token <> '') and (Token <> '×') then
+        Text.Append(var Output, string.FromCodePoint(Hex(Token)));
+        At := At + 1;
+      end if;
+    end for;
+
+    const Input: string := Text.Finish(Output);
+    const Expected: array of int64 := ArrayList.Finish(Breaks);
+    const Clusters: array of string := Unicode.Graphemes(Input);
+    if (Unicode.GraphemeBoundaries(Input) <> Expected)
+      or (Unicode.GraphemeCount(Input) <> Expected.Length() - 1)
+      or (Clusters.Length() <> Expected.Length() - 1)
+    then
+      panic('Grapheme break mismatch at data line ' + Decimal(LineNumber));
+    end if;
+
+    for I: int64 := 0 to Clusters.Length() - 1 do
+      const First: int64 := Expected[I];
+      Check(
+        Clusters[I],
+        Strings.Slice(Input, First, Expected[I + 1] - First),
+        'grapheme',
+        LineNumber
+      );
+    end for;
+
+    Count := Count + 1;
+  end for;
+
+  Console.WriteLn('Grapheme rows passed: ' + Decimal(Count));
+end procedure;
+
+procedure Folding(Path: string);
+begin
+  var Count: int64 := 0;
+  var LineNumber: int64 := 0;
+  for Line: string in Lines(Path) do
+    LineNumber := LineNumber + 1;
+    const Content: string := Payload(Line);
+    if Content = '' then
+      continue;
+    end if;
+    const Fields: array of string := Strings.Split(Content, ';');
+    if Strings.Trim(Fields[1]) in ['C', 'F'] then
+      Check(Unicode.CaseFold(Decode(Fields[0])), Decode(Fields[2]), 'case fold', LineNumber);
+      Count := Count + 1;
+    end if;
+  end for;
+
+  Console.WriteLn('Full case fold rows passed: ' + Decimal(Count));
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() <> 2 then
+    panic('Expected Unicode data directory and normalization, graphemes, or folding');
+  end if;
+
+  case Args[1] of
+    when 'normalization':
+      Normalization(Args[0] + '/NormalizationTest.txt');
+    when 'graphemes':
+      Graphemes(Args[0] + '/auxiliary/GraphemeBreakTest.txt');
+    when 'folding':
+      Folding(Args[0] + '/CaseFolding.txt');
+    else
+      panic('Unknown Unicode conformance suite');
+  end case;
+end;
+
+end program;
+

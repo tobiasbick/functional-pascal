@@ -1,0 +1,438 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/navigation.md#implementation)
+
+unit Std.Ui.Gui.Navigation.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Layout.Native as LayoutNative;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Native as Native;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+
+library Cui 'cui';
+
+// Encode nonempty Text for the current Frame. Empty strings select native defaults.
+public function OptionalText of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Text: string
+): option of cpointer of C.Char;
+begin
+  if Text = '' then
+    return None;
+  end if;
+
+  return Widgets.Text(var Frame, Text);
+end function;
+
+// Start a segment with local Id and Style in Frame. End the segment only on success.
+public function BeginTitleBar of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Id: string;
+  Style: Nav.TitleBarStyle
+): boolean;
+begin
+  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Icon: option of cpointer of C.Char := OptionalText(var Frame, Style.Icon);
+  const Title: option of cpointer of C.Char := OptionalText(var Frame, Style.Title);
+  if Frame.Failure is Some(_) then
+    return false;
+  end if;
+
+  using const Options: C.Block of Native.TitleBarOptions := C.Allocate(1);
+  Options.Store(
+    0, Native.TitleBarOptions(
+      Icon := Icon, Title := Title,
+      NoBorder := not Style.Border, NoWindowButtons := not Style.WindowButtons
+    )
+  );
+  Native.BeginTitleBar(Frame.Ui, Name.Unwrap(), Options.Address());
+  return true;
+end function;
+
+// Draw Content with Style.
+public procedure StyledText of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Content: string;
+  Style: Nav.TextStyle
+);
+begin
+  const Caption: option of cpointer of C.Char := Widgets.Text(var Frame, Content);
+  if Caption is None then
+    return;
+  end if;
+
+  const Value: cpointer of C.Char := Caption.Unwrap();
+  case Style.Appearance of
+    when Nav.TextAppearance.Label:
+      Raw.Label(Frame.Ui, Value);
+    when Nav.TextAppearance.Secondary:
+      Native.Secondary(Frame.Ui, Value);
+    when Nav.TextAppearance.Muted:
+      Native.Muted(Frame.Ui, Value);
+    when Nav.TextAppearance.Code:
+      Native.Code(Frame.Ui, Value);
+    when Nav.TextAppearance.Keycap:
+      Native.Keycap(Frame.Ui, Value);
+    when Nav.TextAppearance.Emoji:
+      Native.Emoji(Frame.Ui, Value, Style.Points);
+    when Nav.TextAppearance.Custom:
+      null;
+  end case;
+
+  if Style.Appearance <> Nav.TextAppearance.Custom then
+    return;
+  end if;
+
+  using const Options: C.Block of Native.TextOptions := C.Allocate(1);
+  Options.Store(
+    0, Native.TextOptions(
+      Typeface := Style.Typeface,
+      Points := Style.Points,
+      Color := LayoutNative.Color(Style.Color),
+      Align := if Style.Center then
+        1
+      else
+        0
+      end if,
+      NoWrap := Style.NoWrap,
+      LineHeight := Style.LineHeight,
+      Tabular := Style.Tabular,
+      Width := LayoutNative.Extent(Style.Width)
+    )
+  );
+  Native.Text(Frame.Ui, Value, Options.Address());
+end procedure;
+
+// Draw Content at a heading Level from 1 through 4.
+public procedure Heading of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Content: string;
+  Level: int32
+);
+begin
+  if (Level < 1) or (Level > 4) then
+    Frame.Failure := Some('A GUI heading level must be between 1 and 4.');
+    return;
+  end if;
+
+  case Widgets.Text(var Frame, Content) of
+    when Some(const Caption: cpointer of C.Char):
+      Native.Heading(Frame.Ui, Caption, Level);
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Draw Content in a badge of Size.
+public procedure Badge of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Content: string;
+  Size: Nav.Size
+);
+begin
+  case Widgets.Text(var Frame, Content) of
+    when Some(const Caption: cpointer of C.Char):
+      using const Options: C.Block of Native.BadgeOptions := C.Allocate(1);
+      Options.Store(0, Native.BadgeOptions(Size := Size));
+      Native.Badge(Frame.Ui, Caption, Options.Address());
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Draw Title as the heading of a navigation section.
+public procedure Section of TMsg(var Frame: Widgets.FrameState of TMsg; Title: string);
+begin
+  case Widgets.Text(var Frame, Title) of
+    when Some(const Caption: cpointer of C.Char):
+      Native.Section(Frame.Ui, Caption);
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Draw one item and queue Activate on click or keyboard activation.
+public procedure Item of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Caption: string;
+  Icon: string;
+  Highlight: string;
+  Selected: boolean;
+  Activate: TMsg
+);
+begin
+  const Title: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Caption);
+  const Glyph: option of cpointer of C.Char := OptionalText(var Frame, Icon);
+  const GroupId: option of cpointer of C.Char := OptionalText(var Frame, Highlight);
+  if Title is None or Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  using const Options: C.Block of Native.ItemOptions := C.Allocate(1);
+  Options.Store(0, Native.ItemOptions(Icon := Glyph, Selected := Selected, Group := GroupId));
+  const Pressed: boolean := Native.Item(Frame.Ui, Title.Unwrap(), Options.Address());
+  Widgets.Focus(var Frame, Scope, Id);
+  if Pressed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Activate];
+  end if;
+end procedure;
+
+// Draw a scoped icon button and queue Activate on click or keyboard activation.
+public procedure IconButton of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Icon: string;
+  Tooltip: string;
+  Activate: TMsg
+);
+begin
+  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Glyph: option of cpointer of C.Char := Widgets.Text(var Frame, Icon);
+  const Hint: option of cpointer of C.Char := OptionalText(var Frame, Tooltip);
+  if Name is None or Glyph is None or Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  using const Options: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Options.Store(0, Native.ButtonOptions(Tooltip := Hint));
+  Raw.PushId(Frame.Ui, Name.Unwrap());
+  const Pressed: boolean := Native.IconButton(Frame.Ui, Glyph.Unwrap(), Options.Address());
+  Widgets.Focus(var Frame, Scope, Id);
+  Raw.PopId(Frame.Ui);
+  if Pressed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Activate];
+  end if;
+end procedure;
+
+// Draw Items and queue Change with the new selected index.
+public procedure Segments of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Items: array of Nav.Segment;
+  Selected: int64;
+  Size: Nav.Size;
+  FullWidth: boolean;
+  Pills: boolean;
+  Change: function(Value: int64): TMsg
+);
+begin
+  const Count: int64 := Items.Length();
+  if (Count > 2147483647) or (Selected < 0) or (Selected >= Count) then
+    Frame.Failure := Some('A GUI choice strip must have a valid selected index.');
+    return;
+  end if;
+  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Name is None then
+    return;
+  end if;
+
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(Count);
+  using const Icons: C.Block of option of cpointer of C.Char := C.Allocate(Count);
+  for Index: int64 := 0 to Count - 1 do
+    const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Items[Index].Caption);
+    if Label is None then
+      return;
+    end if;
+
+    Labels.Store(Index, Label.Unwrap());
+    const Icon: option of cpointer of C.Char := OptionalText(var Frame, Items[Index].Icon);
+    Icons.Store(Index, Icon);
+  end for;
+
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  var Current: int32 := cast Selected as int32;
+  var Changed: boolean := false;
+  if Pills then
+    using const Tabs: C.Block of Native.TabOptions := C.Allocate(1);
+    Tabs.Store(0, Native.TabOptions(Icons := Icons.Address()));
+    Changed := Raw.Tabs(
+      Frame.Ui,
+      Name.Unwrap(),
+      Labels.Address(),
+      cast Count as int32,
+      var Current,
+      Some(C.Erase(Tabs.Address()))
+    );
+    Widgets.Observe(var Frame, Scope, Id, None, []);
+  else
+    using const Options: C.Block of Native.SegmentOptions := C.Allocate(1);
+    Options.Store(
+      0,
+      Native.SegmentOptions(Size := Size, FullWidth := FullWidth, Icons := Icons.Address())
+    );
+    Changed := Native.Segmented(
+      Frame.Ui,
+      Name.Unwrap(),
+      Labels.Address(),
+      cast Count as int32,
+      var Current,
+      Options.Address()
+    );
+    Widgets.Focus(var Frame, Scope, Id);
+  end if;
+
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(cast Current as int64)];
+  end if;
+end procedure;
+
+@C.Layout
+type Swatch = record
+  public Color: Raw.Color;
+  public Selected: boolean;
+end record;
+
+procedure PaintSwatch(Ui: Raw.Context; Bounds: Native.Rect; Data: cpointer of C.Untyped);
+begin
+  const Pointer: cpointer of Swatch := C.Assume(Data);
+  const Style: Swatch := C.Load(Pointer);
+  const Radius: float32 := Bounds.Width / 2.0;
+  const Center: Native.Vector := Native.Vector(
+    X := Bounds.X + Radius,
+    Y := Bounds.Y + Bounds.Height / 2.0
+  );
+  var Inset: float32 := 0.0;
+  if Style.Selected then
+    Native.Circle(
+      Ui, Center, Radius, Native.ResolveColor(
+        Ui, LayoutNative.Color(
+          Layout.Color.Theme(Layout.ColorRole.Foreground)
+        )
+      )
+    );
+    Inset := 2.0;
+  end if;
+
+  Native.Circle(
+    Ui, Center, Radius - Inset, Native.ResolveColor(
+      Ui, LayoutNative.Color(
+        Layout.Color.Theme(Layout.ColorRole.SurfaceMuted)
+      )
+    )
+  );
+  Native.Circle(Ui, Center, Radius - 4.0, Style.Color);
+end procedure;
+
+// Draw Palette as a circular swatch and queue Activate on click.
+public procedure AccentSwatch of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Accent: Nav.Accent;
+  Selected: boolean;
+  Activate: TMsg
+);
+begin
+  case Widgets.IdText(var Frame, Id) of
+    when Some(const Name: cpointer of C.Char):
+      using const Data: C.Block of Swatch := C.Allocate(1);
+      Data.Store(
+        0,
+        Swatch(Color := LayoutNative.Color(Nav.SwatchColor(Accent)), Selected := Selected)
+      );
+      const Size: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 22.0);
+      const Signal: Native.CanvasResult := Native.Canvas(
+        Frame.Ui,
+        Name,
+        Size,
+        Size,
+        C.Callback(PaintSwatch),
+        C.Erase(Data.Address()),
+        C.ToSize(Data.ElementSize())
+      );
+      Widgets.Observe(var Frame, Scope, Id, Some(Name), [Selected]);
+      Native.Tooltip(Frame.Ui, Native.AccentName(Accent));
+      if Signal.Clicked and not Frame.Live then
+        Frame.Messages := Frame.Messages + [Activate];
+      end if;
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Begin a native sheet. Render its body and call EndSheet when this returns true.
+public function BeginSheet of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Id: string;
+  Title: string;
+  Style: Nav.SheetStyle;
+  var Showing: boolean
+): boolean;
+begin
+  const Caption: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Title);
+  const Description: option of cpointer of C.Char := OptionalText(var Frame, Style.Description);
+  if Caption is None or Frame.Failure is Some(_) then
+    return false;
+  end if;
+
+  using const Options: C.Block of Native.SheetOptions := C.Allocate(1);
+  Options.Store(
+    0,
+    Native.SheetOptions(Side := Style.Side, Size := Style.Points, Description := Description)
+  );
+  return Native.Sheet(Frame.Ui, Caption.Unwrap(), var Showing, Options.Address());
+end function;
+
+// Draw Commands and queue Choose or Dismiss for a native response.
+public procedure Palette of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Id: string;
+  Open: boolean;
+  Commands: array of Nav.Command;
+  Choose: function(Index: int64): TMsg;
+  Dismiss: TMsg
+);
+begin
+  const Count: int64 := Commands.Length();
+  if (Count = 0) or (Count > 2147483647) then
+    Frame.Failure := Some('A GUI command palette must contain at least one command.');
+    return;
+  end if;
+  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Name is None then
+    return;
+  end if;
+
+  using const Items: C.Block of Native.Command := C.Allocate(Count);
+  for Index: int64 := 0 to Count - 1 do
+    const Row: Nav.Command := Commands[Index];
+    const Title: option of cpointer of C.Char := Widgets.Text(var Frame, Row.Title);
+    if Title is None then
+      return;
+    end if;
+    const Icon: option of cpointer of C.Char := OptionalText(var Frame, Row.Icon);
+    const Group: option of cpointer of C.Char := OptionalText(var Frame, Row.Group);
+    const Hint: option of cpointer of C.Char := OptionalText(var Frame, Row.Hint);
+    Items.Store(
+      Index,
+      Native.Command(Title := Title.Unwrap(), Icon := Icon, Group := Group, Shortcut := Hint)
+    );
+  end for;
+
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  Raw.PushId(Frame.Ui, Name.Unwrap());
+  var Showing: boolean := Open;
+  const Found: int32 := Native.Palette(Frame.Ui, var Showing, Items.Address(), cast Count as int32);
+  Raw.PopId(Frame.Ui);
+  if not Frame.Live and Open then
+    if Found >= 0 then
+      Frame.Messages := Frame.Messages + [Choose(cast Found as int64)];
+    elsif not Showing then
+      Frame.Messages := Frame.Messages + [Dismiss];
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

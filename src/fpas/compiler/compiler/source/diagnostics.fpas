@@ -1,0 +1,378 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Diagnostics;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Format as Format;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+
+// One-based source position, or a file-only location if the line is unknown.
+public type Location = record
+  // Source or input path for the diagnostic.
+  public FilePath: string := '';
+  // One-based line number, or zero if unavailable.
+  public Line: int64 := 0;
+  // One-based UTF-8 byte column, or zero if unavailable.
+  public Column: int64 := 0;
+end record;
+
+// Structured details about the syntax the parser expected and found.
+public type Expectation = record
+  // Category of the expected input.
+  public Kind: string;
+  // Valid input alternatives, as display strings.
+  public Expected: array of string;
+  // Display string for the actual input.
+  public Found: string;
+end record;
+
+// Suggested replacement for the source range of a diagnostic.
+public type LocalFix = record
+  // Short user-facing description of the correction.
+  public Title: string;
+  // Original text expected at the diagnostic range.
+  public ExpectedText: string;
+  // Replacement for the diagnostic range.
+  public NewText: string;
+end record;
+
+// A secondary source location that helps explain a diagnostic.
+public type RelatedLocation = record
+  // Explanation of why the secondary location matters.
+  public Message: string;
+  // Position of the secondary location.
+  public Source: Location;
+end record;
+
+// Machine-readable details about a malformed argument.
+public type ArgumentInfo = record
+  // One-based argument position.
+  public Index: int64;
+  // Name of the expected parameter when available.
+  public Parameter: string;
+  // Required argument mode for the parameter.
+  public Mode: string;
+end record;
+
+// Explicit formals in declaration order, without an implicit receiver.
+public type CallInfo = record
+  // Display signature of the called routine.
+  public Signature: string;
+  // Names of supplied arguments.
+  public Provided: array of string;
+  // Names of required arguments that the caller omitted.
+  public Missing: array of string;
+end record;
+
+// A structured compiler report with its range, hints, and local repair.
+public type Diagnostic = record
+  // Human-readable explanation of the problem.
+  public Message: string;
+  // Stable identifier for the diagnostic.
+  public Code: string := Codes.Compile;
+  // Compiler phase that reported the diagnostic.
+  public Phase: string := 'compile';
+  // Starting source location of the problem.
+  public Source: Location := Location();
+  // Exclusive source location at the end of the range.
+  public EndSource: Location := Location();
+  // Starting byte offset, or -1 if there is no range.
+  public StartByte: int64 := -1;
+  // Exclusive ending byte offset, or -1 if there is no range.
+  public EndByte: int64 := -1;
+  // Source bytes displayed around the diagnostic.
+  public Excerpt: array of uint8 := [];
+  // Byte offset at which the excerpt begins.
+  public ExcerptStart: int64 := 0;
+  // Short hint for resolving the problem.
+  public Help: string := '';
+  // Expected input alternatives when a syntax rule was violated.
+  public Expected: option of Expectation := None;
+  // Proposed replacement when the compiler can repair the range locally.
+  public Fix: option of LocalFix := None;
+  // Additional details for an invalid argument.
+  public Argument: option of ArgumentInfo := None;
+  // Signature and arguments of an incomplete call.
+  public Call: option of CallInfo := None;
+  // Secondary locations in report order.
+  public Related: array of RelatedLocation := [];
+end record;
+
+procedure Ignore(Problems: array of Diagnostic; LimitReached: boolean);
+begin
+  null;
+end procedure;
+
+// Callback that receives the accumulated problems and whether diagnostics hit their limit.
+public var OnError: procedure(Problems: array of Diagnostic; LimitReached: boolean) := Ignore;
+
+var Recovered: array of Diagnostic := [];
+var Limit: int64 := 1;
+
+// Reset diagnostic recovery and set the maximum number of problems to MaxErrors.
+public procedure BeginCompilation(MaxErrors: int64);
+begin
+  Recovered := [];
+  Limit := MaxErrors;
+end procedure;
+
+// Advance from the known location Anchor at First to Past in the same source Text.
+function Advance(Anchor: Location; Text: array of uint8; First: int64; Past: int64): Location;
+begin
+  var LineNumber: int64 := Anchor.Line;
+  var ByteColumn: int64 := Anchor.Column;
+  var I: int64 := First;
+  while (I < Past) and (I < Text.Length()) do
+    if (Text[I] = 13) or ((Text[I] = 10) and ((I = 0) or (Text[I - 1] <> 13))) then
+      LineNumber := LineNumber + 1;
+      ByteColumn := 1;
+    elsif Text[I] <> 10 then
+      ByteColumn := ByteColumn + 1;
+    end if;
+
+    I := I + 1;
+  end while;
+
+  return Location(FilePath := Anchor.FilePath, Line := LineNumber, Column := ByteColumn);
+end function;
+
+// Resolve byte offset At in Text to a one-based source location for Path.
+public function Locate(Path: string; Text: array of uint8; At: int64): Location;
+begin
+  return Advance(Location(FilePath := Path, Line := 1, Column := 1), Text, 0, At);
+end function;
+
+// Continue from a previous diagnostic in this source if the ranges are in source order.
+function StartLocation(
+  Previous: array of Diagnostic;
+  Path: string;
+  Bytes: array of uint8;
+  First: int64
+): Location;
+begin
+  if Previous.Length() > 0 then
+    const Last: Diagnostic := Previous[Previous.Length() - 1];
+    if (Last.EndByte >= 0) and (Last.EndByte <= First) and (Last.EndSource.FilePath = Path)
+      and (Last.EndSource.Line > 0) and (Last.EndSource.Column > 0)
+      and (Last.EndSource.Column <= Last.EndByte + 1)
+    then
+      return Advance(Last.EndSource, Bytes, Last.EndByte, First);
+    end if;
+  end if;
+
+  return Locate(Path, Bytes, First);
+end function;
+
+// Create a diagnostic for the range from Start to Past in Bytes from Path. Include Message, stable
+// Code, Phase, and a bounded source excerpt.
+public function AtRange(
+  Path: string;
+  Bytes: array of uint8;
+  Start: int64;
+  Past: int64;
+  Message: string;
+  Code: string;
+  Phase: string
+): Diagnostic;
+begin
+  return NextRange([], Path, Bytes, Start, Past, Message, Code, Phase);
+end function;
+
+// Return a diagnostic for Start to Past in Bytes at Path, with Message, Code and Phase.
+// Previous contains earlier diagnostics for the same source snapshot.
+public function NextRange(
+  Previous: array of Diagnostic;
+  Path: string;
+  Bytes: array of uint8;
+  Start: int64;
+  Past: int64;
+  Message: string;
+  Code: string;
+  Phase: string
+): Diagnostic;
+begin
+  const First: int64 := if Start >= 0 and Start <= Bytes.Length() then
+    Start
+  else
+    Bytes.Length()
+  end if;
+  const Last: int64 := if Past >= First and Past <= Bytes.Length() then
+    Past
+  else
+    First
+  end if;
+  const Place: Location := StartLocation(Previous, Path, Bytes, First);
+  const LineStart: int64 := First - (Place.Column - 1);
+  const ExcerptStart: int64 := if First - LineStart > 60 then
+    First - 60
+  else
+    LineStart
+  end if;
+  var Cursor: int64 := ExcerptStart;
+  while (Cursor < Bytes.Length()) and (Cursor - ExcerptStart < 120) and (Bytes[
+    Cursor
+  ] <> 10) and (Bytes[Cursor] <> 13) do
+    Cursor := Cursor + 1;
+  end while;
+
+  return Diagnostic(
+    Message := Message,
+    Code := Code,
+    Phase := Phase,
+    Source := Place,
+    EndSource := Advance(Place, Bytes, First, Last),
+    StartByte := First,
+    EndByte := Last,
+    Excerpt := Arrays.Slice(Bytes, ExcerptStart, Cursor - ExcerptStart),
+    ExcerptStart := ExcerptStart
+  );
+end function;
+
+// Return the signed decimal text of Number.
+public function FormatDecimal(Number: int64): string;
+begin
+  return Format.Int64(Number, Format.Radix.Decimal);
+end function;
+
+// Format Place as the source prefix for a text diagnostic, or return an empty prefix for a file-
+// only location.
+public function FormatLocation(Place: Location): string;
+begin
+  if Place.Line = 0 then
+    return '';
+  end if;
+
+  return Place.FilePath + ':' + FormatDecimal(
+    Place.Line
+  ) + ':' + FormatDecimal(Place.Column) + ': ';
+end function;
+
+function FormatProblem(Problem: Diagnostic): string;
+begin
+  const Prefix: string := FormatLocation(Problem.Source);
+  if Problem.Code <> '' then
+    return Prefix + Problem.Code + ': ' + Problem.Message;
+  end if;
+
+  return Prefix + Problem.Message;
+end function;
+
+function RecoveredAt(Problem: Diagnostic): boolean;
+begin
+  if Problem.StartByte < 0 then
+    return false;
+  end if;
+
+  for Earlier: Diagnostic in Recovered do
+    if Earlier.Source.FilePath = Problem.Source.FilePath then
+      const SameIssue: boolean := (Problem.StartByte = Earlier.StartByte) and (Problem.EndByte =
+        Earlier.EndByte)
+        and (Problem.Code = Earlier.Code) and (Problem.Message = Earlier.Message);
+      const InsideRepair: boolean := (Problem.StartByte >= Earlier.StartByte)
+        and (Problem.StartByte < Earlier.EndByte);
+      if SameIssue or InsideRepair then
+        return true;
+      end if;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Only grammar sites with an exact local repair can continue after recording an error.
+// Record Problem once and invoke the error callback if the diagnostic limit has been reached.
+public procedure Recover(Problem: Diagnostic);
+begin
+  if RecoveredAt(Problem) then
+    return;
+  end if;
+
+  Recovered := Recovered + [Problem];
+  if Recovered.Length() >= Limit then
+    OnError(Recovered, true);
+    panic(FormatProblem(Problem));
+  end if;
+end procedure;
+
+// Emit recovered errors and stop compilation if any were recorded.
+public procedure FinishCompilation();
+begin
+  if Recovered.Length() > 0 then
+    OnError(Recovered, false);
+    panic(FormatProblem(Recovered[0]));
+  end if;
+end procedure;
+
+// Report checked Problems and stop compilation when any exist.
+public procedure Reject(Problems: array of Diagnostic);
+begin
+  if Problems.Length() = 0 then
+    return;
+  end if;
+  const Limited: boolean := Problems.Length() > Limit;
+  var Visible: array of Diagnostic := Problems;
+  if Limited then
+    Visible := [];
+    for Index: int64 := 0 to Limit - 1 do
+      Visible := Visible + [Problems[Index]];
+    end for;
+  end if;
+
+  OnError(Visible, Limited);
+  panic(FormatProblem(Problems[0]));
+end procedure;
+
+// Report Problem along with recovered diagnostics and return its compact text for the caller to
+// raise.
+public function Report(Problem: Diagnostic): string;
+begin
+  if RecoveredAt(Problem) then
+    OnError(Recovered, false);
+  else
+    OnError(Recovered + [Problem], false);
+  end if;
+
+  return FormatProblem(Problem);
+end function;
+
+// Report an input-file problem described by Message for Path and return the formatted diagnostic.
+public function ReportFile(Path: string; Message: string): string;
+begin
+  return Report(
+    Diagnostic(
+      Message := Message,
+      Code := Codes.Input,
+      Phase := 'input',
+      Source := Location(FilePath := Path)
+    )
+  );
+end function;
+
+// Report a project or manifest problem described by Message for Path and return the formatted
+// diagnostic.
+public function ReportProject(Path: string; Message: string): string;
+begin
+  return Report(
+    Diagnostic(
+      Message := Message,
+      Code := Codes.Manifest,
+      Phase := 'project',
+      Source := Location(FilePath := Path)
+    )
+  );
+end function;
+
+// Raise an output diagnostic for Path with the supplied Message and recovery Help.
+public procedure FailOutput(Path: string; Message: string; Help: string);
+begin
+  panic(Report(
+    Diagnostic(
+      Message := Message, Code := Codes.Output, Phase := 'output',
+      Source := Location(FilePath := Path), Help := Help
+    )
+  ));
+end procedure;
+
+end unit;
+

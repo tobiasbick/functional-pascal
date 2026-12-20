@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "tui-gallery",
+  "kind": "program",
+  "entry": "src/main.fpas",
+  "references": ["gallery.fpasproj"]
+}

@@ -1,0 +1,83 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#language-rules)
+
+unit Tests.Fpas.Compiler.Conformance.Rules.Effects;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
+
+@Test.Theory
+@Test.InlineData(
+  'type Loud = record public Id: int64; release procedure Drop(Self: Loud); begin Console.WriteLn(''x''); end procedure; end record; function MakeLoud(): Loud; begin return Loud(Id := 1); end function; function UseLoud(): int64; begin using const L: Loud := MakeLoud(); return L.Id; end function; function Cc(X: int64): int64; requires UseLoud() = 1; begin return X; end function;',
+  'discard Cc(1);',
+  'Host I/O is not allowed in a contract clause'
+)
+@Test.InlineData(
+  'type Loud = record public Id: int64; release procedure Drop(Self: Loud); begin Console.WriteLn(''x''); end procedure; end record; function MakeLoud(): Loud; begin return Loud(Id := 1); end function; function UseLoud(): int64; begin using const L: Loud := MakeLoud(); return L.Id; end function;',
+  'parallel const A: int64 := UseLoud(); const B: int64 := 2; end parallel;',
+  'Parallel initializer A has a forbidden effect: console.write'
+)
+@Test.InlineData(
+  'function Apply of T(F: function(X: T): T; X: T): T; begin return F(X); end function; function Noise(X: int64): int64; begin Console.WriteLn(''x''); return X; end function; function UseLoud(): int64; begin return Apply(Noise, 1); end function;',
+  'parallel const A: int64 := UseLoud(); const B: int64 := 2; end parallel;',
+  'Parallel initializer A has a forbidden effect: unresolved indirect call'
+)
+@Test.InlineData(
+  'type Loud = record public Id: int64; release procedure Drop(Self: Loud); begin discard Late; end procedure; end record; function MakeLoud(): Loud; begin return Loud(Id := 1); end function; function UseLoud(): int64; begin using const L: Loud := MakeLoud(); return L.Id; end function; const Gl: int64 := UseLoud(); var Late: int64 := 2;',
+  'null;',
+  'Global initializer Gl depends on an uninitialized global Late'
+)
+@Test.InlineData(
+  'type Loud = record public Id: int64; release procedure Drop(Self: Loud); begin discard Late; end procedure; end record; function MakeLoud(): Loud; begin return Loud(Id := 1); end function; function UseLoud(): int64; begin using const L: Loud := MakeLoud(); return L.Id; end function; var Late: int64 := 2;',
+  'parallel const A: int64 := UseLoud(); const B: int64 := 2; end parallel;',
+  'Parallel initializer A has a forbidden effect: read of a mutable global'
+)
+@Test.InlineData(
+  'function Sq(I: int64): int64; begin return I * I; end function; function F0(G: function(X: int64): int64): int64; begin return array.GenerateParallel(3, G).Length(); end function;',
+  'discard F0(Sq);',
+  'array.GenerateParallel Item has a forbidden effect: unresolved indirect call'
+)
+@Test.InlineData(
+  'function Sq(I: int64): int64; begin Console.WriteLn(''q''); return I * I; end function;',
+  'const Q: array of int64 := array.GenerateParallel(3, Sq);',
+  'array.GenerateParallel Item has a forbidden effect: host I/O or native C call'
+)
+@Test.InlineData(
+  'function Noise(): int64; begin Console.WriteLn(''x''); return 1; end function; type Shown = constraint function Show(Self: Shown): int64; end constraint; type Noisy = record is Shown public A: int64 := 1; public function Show(Self: Noisy): int64; begin return Noise(); end function; end record; function Call of T(X: T): int64; where T: Shown; begin return X.Show(); end function; function Loud(): int64; begin return Call(Noisy()); end function; function Checked(X: int64): int64; requires Loud() = 1; begin return X; end function;',
+  'null;',
+  'Host I/O is not allowed in a contract clause'
+)
+@Test.InlineData(
+  'function Noise(): int64; begin Console.WriteLn(''x''); return 1; end function; type Lazy = record public A: int64 := Noise(); end record; function Loud(): int64; begin return Lazy().A; end function; function Checked(X: int64): int64; requires Loud() = 1; begin return X; end function;',
+  'null;',
+  'Host I/O is not allowed in a contract clause'
+)
+procedure RejectsEffect(Declarations: string; Statements: string; Message: string);
+begin
+  Sample.Reject(Declarations, Statements, Message);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'function Use(): int64; begin return Late; end function; const Late: int64 := 5;',
+  'Proc();'
+)
+@Test.InlineData(
+  'function Use(): int64; begin const Local: function(X: int64): int64 := Later; return Local(1); end function; const Later: function(X: int64): int64 := Fn;',
+  'parallel const A: int64 := Use(); const B: int64 := 1; end parallel;'
+)
+@Test.InlineData(
+  'function Apply of T(F: function(X: T): T; X: T): T; begin return F(X); end function;',
+  'discard Apply(Fn, 1);'
+)
+@Test.InlineData(
+  'type Quiet = record public Id: int64; release procedure Drop(Self: Quiet); begin null; end procedure; end record; function Use(): int64; begin using const Q: Quiet := Quiet(Id := 1); return Q.Id; end function;',
+  'parallel const A: int64 := Use(); const B: int64 := 1; end parallel;'
+)
+procedure AcceptsEffect(Declarations: string; Statements: string);
+begin
+  Sample.Accept(Declarations, Statements);
+end procedure;
+
+end unit;
+

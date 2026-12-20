@@ -1,0 +1,140 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Refactor.Targets;
+
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Analysis.Query.Symbols as Symbols;
+
+// Source selector passed to symbol-targeted queries and rename previews.
+public type Target = record
+  // Optional short or qualified declaration name, matched case-sensitively.
+  public Symbol: option of string := None;
+  // Optional source path; required for positional queries and optional filter for --symbol.
+  public FilePath: option of string := None;
+  // Optional one-based source line for positional queries.
+  public Line: option of int64 := None;
+  // Optional one-based UTF-8 byte column for positional queries.
+  public Column: option of int64 := None;
+  // Optional zero-based UTF-8 byte offset for positional queries.
+  public Offset: option of int64 := None;
+end record;
+
+// Validated symbol or source-position selector with normalized paths and exact symbol key.
+public type ResolvedTarget = record
+  // Original --symbol text, or empty for a positional selector.
+  public Symbol: string := '';
+  // symbol lookup key, or empty for a positional selector.
+  public SymbolKey: string := '';
+  // Normalized --file path, or empty when omitted with --symbol.
+  public FilePath: string := '';
+  // One-based source line for positional selectors, or 0 for --symbol or --offset.
+  public Line: int64 := 0;
+  // One-based UTF-8 byte column for positional selectors, or 0 for --symbol or --offset.
+  public Column: int64 := 0;
+  // Zero-based UTF-8 byte offset for --offset selectors, or -1 otherwise.
+  public Offset: int64 := -1;
+end record;
+
+// Validate Selection as --symbol (with optional --file), --file with --line and --column, or
+// --file with --offset. Return a normalized ResolvedTarget or a usage error message.
+public function ValidateTarget(Selection: Target): result of (ResolvedTarget, string);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  case Selection.Symbol of
+    when Some(const SymbolText: string):
+      if (Selection.Line <> None) or (Selection.Column <> None) or (Selection.Offset <> None) then
+        return Error('Do not combine --symbol with --line, --column, or --offset.');
+      end if;
+      var NameKey: string := '';
+      case Symbols.NameKey(SymbolText) of
+        when Some(const Key: string):
+          NameKey := Key;
+        when None:
+          return Error(
+            'Pass a nonempty --symbol consisting of letters, digits, underscores or dots.'
+          );
+      end case;
+      var FilterPath: string := '';
+      case Selection.FilePath of
+        when Some(const RawPath: string):
+          if RawPath = '' then
+            return Error('Pass a nonempty --file path.');
+          end if;
+
+          FilterPath := if RawPath = '<stdin>' then
+            RawPath
+          else
+            Paths.Normalize(RawPath, Style)
+          end if;
+        when None:
+          null;
+      end case;
+
+      return Ok(
+        ResolvedTarget(Symbol := SymbolText, SymbolKey := NameKey, FilePath := FilterPath)
+      );
+    when None:
+      var RawFile: string := '';
+      case Selection.FilePath of
+        when Some(const Path: string):
+          RawFile := Path;
+        when None:
+          return Error(
+            'Pass --symbol NAME, --file PATH --line N --column N, or --file PATH --offset N.'
+          );
+      end case;
+
+      if RawFile = '' then
+        return Error('Pass a nonempty --file path.');
+      end if;
+      const NormalFile: string := if RawFile = '<stdin>' then
+        RawFile
+      else
+        Paths.Normalize(RawFile, Style)
+      end if;
+
+      case Selection.Offset of
+        when Some(const ByteAt: int64):
+          if (Selection.Line <> None) or (Selection.Column <> None) then
+            return Error('Do not combine --offset with --line or --column.');
+          end if;
+
+          if ByteAt < 0 then
+            return Error('Pass a nonnegative --offset value.');
+          end if;
+
+          return Ok(ResolvedTarget(FilePath := NormalFile, Offset := ByteAt));
+        when None:
+          null;
+      end case;
+
+      var Row: int64 := 0;
+      case Selection.Line of
+        when Some(const Number: int64):
+          Row := Number;
+        when None:
+          return Error(
+            'Pass --symbol NAME, --file PATH --line N --column N, or --file PATH --offset N.'
+          );
+      end case;
+      var Col: int64 := 0;
+      case Selection.Column of
+        when Some(const Number: int64):
+          Col := Number;
+        when None:
+          return Error(
+            'Pass --symbol NAME, --file PATH --line N --column N, or --file PATH --offset N.'
+          );
+      end case;
+
+      if (Row < 1) or (Col < 1) then
+        return Error('Pass a nonempty --file and positive --line and --column values.');
+      end if;
+
+      return Ok(ResolvedTarget(FilePath := NormalFile, Line := Row, Column := Col));
+  end case;
+end function;
+
+end unit;
+

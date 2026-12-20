@@ -1,0 +1,118 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.Initialization;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ExecutesUnusedInitializersThatCanPrintOrFail();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'effects.fpas', 'program InitEffects;'#10
+    'uses Std.Console as Console; uses Std.Process as Process;'#10
+    'function Start(): int64; begin Console.WriteLn(''initializer ran''); return 0; end function;'#10
+    'function Divisor(): int64; begin if ''fail'' in Process.Arguments() then return 0; end if; return 1; end function;'#10
+    'const Action: int64 := Start();'#10
+    'const Unused: int64 := 1 div Divisor();'#10
+    'begin Console.WriteLn(''main''); end;'#10'end program;'#10
+  );
+  Harness.Compile(Work.Directory, 'effects.fpas', 'effects.exe');
+  Harness.Run(Work.Directory, 'effects.exe', [], 0, 'initializer ran'#10'main'#10, []);
+  Harness.Run(
+    Work.Directory,
+    'effects.exe',
+    ['fail'],
+    1,
+    'initializer ran'#10,
+    ['FP5101: Integer division by zero']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDirectReadOfFutureGlobal();
+begin
+  Harness.RejectDeclarations(
+    'const A: int64 := ReadB();'#10
+    'const B: int64 := 42;'#10
+    'function ReadB(): int64; begin return B; end function;',
+    ['FP3041: Global initializer A depends on an uninitialized global B']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsTransitiveReadOfFutureGlobal();
+begin
+  Harness.RejectDeclarations(
+    'const A: int64 := ReadB();'#10
+    'const B: int64 := 42;'#10
+    'function ReadB(): int64; begin return ReadAgain(); end function;'#10
+    'function ReadAgain(): int64; begin return B; end function;',
+    ['FP3041: Global initializer A depends on an uninitialized global B']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsIndirectReadOfFutureGlobal();
+begin
+  Harness.RejectDeclarations(
+    'const Reader: function(): int64 := ReadB;'#10
+    'const A: int64 := Reader();'#10
+    'const B: int64 := 42;'#10
+    'function ReadB(): int64; begin return B; end function;',
+    ['FP3041: Global initializer A depends on an uninitialized global B']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsParallelReadOfFutureGlobal();
+begin
+  Harness.RejectDeclarations(
+    'const A: int64 := ReadB();'#10
+    'const B: int64 := 42;'#10
+    'function ReadB(): int64; begin parallel const FromGraph: int64 := B; end parallel; return FromGraph; end function;',
+    ['FP3041: Global initializer A depends on an uninitialized global B']
+  );
+end procedure;
+
+@Test.Fact
+procedure RetainsInitializerReadAcrossClosureCompilation();
+begin
+  Harness.RejectDeclarations(
+    'const A: int64 := ReadB();'#10
+    'const B: int64 := 42;'#10
+    'function ReadB(): int64; begin'#10
+    '  const Value: int64 := B;'#10
+    '  const Offset: function(): int64 := function(): int64 begin return 1; end function;'#10
+    '  return Value + Offset();'#10
+    'end function;', ['FP3041: Global initializer A depends on an uninitialized global B']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsWriteToFutureGlobal();
+begin
+  Harness.RejectDeclarations(
+    'const A: int64 := Mutate();'#10
+    'var B: int64 := 42;'#10
+    'function Mutate(): int64; begin B := 1; return 1; end function;',
+    ['FP3041: Global initializer A depends on an uninitialized global B']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsCleanupUsingFutureGlobal();
+begin
+  Harness.RejectDeclarations(
+    'const A: int64 := CreateOwner();'#10
+    'const B: int64 := 42;'#10
+    'type Owner = record public Value: int64 := 0; release procedure Drop(Self: Owner); begin discard B; end procedure; end record;'#10
+    'function CreateOwner(): int64; begin using const Item: Owner := Owner(); return Item.Value; end function;',
+    ['FP3041: Global initializer A depends on an uninitialized global B']
+  );
+end procedure;
+
+end unit;
+

@@ -1,0 +1,118 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapAnnotations;
+
+uses Std.Reflection as Reflect;
+
+@Tag('early')
+procedure Early();
+begin
+  null;
+end procedure;
+
+@Reflect.Retention(Reflect.RetentionPolicy.Source)
+@Reflect.Target(
+  [
+    Reflect.ElementType.TypeDeclaration, Reflect.ElementType.Field,
+    Reflect.ElementType.Method, Reflect.ElementType.Routine
+  ]
+)
+@Reflect.Repeatable
+type Tag = annotation
+  Value: string;
+end annotation;
+
+@Reflect.Retention(Reflect.RetentionPolicy.Runtime)
+@Reflect.Target([Reflect.ElementType.Routine])
+@Reflect.BindArguments
+@Reflect.Repeatable
+type Case = annotation
+end annotation;
+
+type Route = annotation
+  Value: string;
+  Verb: string := 'GET';
+end annotation;
+
+type Flag = annotation
+  Enabled: boolean := true;
+  Count: int64 := -2;
+end annotation;
+
+@Tag('color')
+type Color = enum
+  Red;
+  Blue;
+end enum;
+
+@Tag('id')
+type UserId = distinct int64;
+
+@Tag('small')
+type Small = int64 range 0..3;
+
+type Box of T = record
+  @Tag('item')
+  Item: T;
+end record;
+
+type User = record
+  @Tag('name')
+  @Route(Value := '/users')
+  public Name: string;
+
+  @Route(Verb := 'POST', Value := '/users')
+  public static function Create(Name: string): string;
+  begin
+    return Name;
+  end function;
+end record;
+
+var Total: int64 := 0;
+
+@Case(2)
+@Case(Value := 3)
+procedure Add(Value: int64);
+begin
+  Total := Total + Value;
+end procedure;
+
+@Tag('list')
+@Tag('extra')
+@Route('/users')
+function List(): string;
+begin
+  return 'list';
+end function;
+
+@Flag(Enabled := false, Count := 4)
+procedure Marked();
+begin
+  null;
+end procedure;
+
+procedure Expect(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+begin
+  Early();
+  Marked();
+  const Created: User := User(Name := 'ada');
+  Add(1);
+  const Id: UserId := cast 4 as UserId;
+  const Limit: Small := 2;
+  Expect(Created.Name = 'ada', 'record');
+  Expect(User.Create('ada') = 'ada', 'method');
+  Expect(Total = 1, 'total');
+  Expect(List() = 'list', 'list');
+  Expect(Id = cast 4 as UserId, 'id');
+  Expect(Limit = 2, 'small');
+  Expect(Color.Red <> Color.Blue, 'color');
+end;
+
+end program;
+

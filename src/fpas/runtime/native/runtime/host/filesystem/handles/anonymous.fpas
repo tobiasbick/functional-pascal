@@ -1,0 +1,289 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md#stream-redirection)
+
+unit Native.Runtime.Host.Filesystem.Handles.Anonymous;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Platform as Platform;
+uses Native.Runtime.Host.Waiting as Wait;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function Create(
+  Input: Mem.Address;
+  Output: Mem.Address;
+  Security: Mem.Address;
+  Size: uint32
+): int32 external Kernel32 name 'CreatePipe';
+
+@Rt.Routine
+function Peek(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Copied: Mem.Address;
+  Available: Mem.Address;
+  Left: Mem.Address
+): int32 external Kernel32 name 'PeekNamedPipe';
+
+@Rt.Routine
+function PipeMode(
+  File: Mem.Address;
+  Mode: Mem.Address;
+  Count: Mem.Address;
+  Timeout: Mem.Address
+): int32 external Kernel32 name 'SetNamedPipeHandleState';
+#else
+uses Native.Runtime.Host.Children.Posix.Group as Group;
+uses Native.Runtime.Host.Children.Posix.Signals as Signals;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Files;
+#endif
+// The pair owns each end until the caller takes it.
+@Rt.Routine
+public procedure Open(Reply: Mem.Address);
+begin
+  const Pair: Mem.Address := Mem.Allocate(cast 32 as uint64);
+  if Pair = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  Mem.Zero(Pair, cast 32 as uint64);
+  Mem.StoreU64(Pair, cast 8 as uint64, cast 7 as uint64);
+#if target.os = 'windows'
+  if Create(
+    Addressing.At(Pair, cast 16 as uint64),
+    Addressing.At(Pair, cast 24 as uint64),
+    Mem.NullAddress,
+    cast 0 as uint32
+  ) = cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+    Mem.Free(Pair);
+    return;
+  end if;
+#else
+  const Ends: Mem.Address := Mem.Stack(8);
+  if Group.Pipe2(Ends, cast $80000 as int32) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    Mem.Free(Pair);
+    return;
+  end if;
+
+  Mem.StoreAddress(
+    Pair,
+    cast 16 as uint64,
+    Files.FileAddress(Group.Descriptor(Ends, cast 0 as uint64))
+  );
+  Mem.StoreAddress(
+    Pair,
+    cast 24 as uint64,
+    Files.FileAddress(Group.Descriptor(Ends, cast 4 as uint64))
+  );
+#endif
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Pair);
+end procedure;
+
+// Transfer a read (8) or write (9) endpoint to a file slot.
+@Rt.Routine
+public procedure Take(Pair: Mem.Address; Index: uint64; Reply: Mem.Address);
+begin
+  if Index > cast 1 as uint64 or Mem.LoadU64(Pair, cast 8 as uint64) <> cast 7 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+  const Offset: uint64 := cast 16 as uint64 + Index * cast 8 as uint64;
+  const File: Mem.Address := Mem.LoadAddress(Pair, Offset);
+  if File = Mem.NullAddress then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+  const Endpoint: Mem.Address := Mem.Allocate(cast 32 as uint64);
+  if Endpoint = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  Mem.Zero(Endpoint, cast 32 as uint64);
+#if target.os = 'windows'
+  Mem.StoreAddress(Endpoint, cast 0 as uint64, File);
+#else
+  Mem.StoreU64(Endpoint, cast 0 as uint64, cast Group.File(File) as uint64);
+#endif
+  Mem.StoreU64(Endpoint, cast 8 as uint64, Index + cast 8 as uint64);
+  Mem.StoreAddress(Pair, Offset, Mem.NullAddress);
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Endpoint);
+end procedure;
+
+// Release ends left behind by a failed acquisition.
+@Rt.Routine
+public procedure Release(Pair: Mem.Address);
+begin
+  for Index: uint64 := 0 to 1 do
+    const File: Mem.Address := Mem.LoadAddress(Pair, cast 16 as uint64 + Index * cast 8 as uint64);
+    if File <> Mem.NullAddress then
+      discard Platform.Close(File);
+    end if;
+  end for;
+
+  Mem.Free(Pair);
+end procedure;
+
+// Only the parent's borrowed endpoint waits cooperatively. Child copies stay blocking.
+@Rt.Routine
+public procedure Transfer(
+  Endpoint: Mem.Address;
+  File: Mem.Address;
+  Reading: boolean;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address
+);
+begin
+  const Mode: uint64 := Mem.LoadU64(Endpoint, cast 8 as uint64);
+  if (Reading and Mode <> cast 8 as uint64) or (not Reading and Mode <> cast 9 as uint64) then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+  const Timeout: uint64 := Mem.LoadU64(Request, Layout.HostReqTimeout);
+  const Started: uint64 := Wait.Start(Timeout, Reply);
+  if Faults.Failed(Reply) then
+    return;
+  end if;
+  const Body: Mem.Address := Addressing.At(Request, Layout.HostReqBody);
+  var Count: uint64 := Mem.LoadU64(Body, Layout.HostSpanLength);
+  var Data: Mem.Address := Mem.LoadAddress(Body, cast 0 as uint64);
+  if Reading then
+    Count := Mem.LoadU64(Request, Layout.HostReqCount);
+    if Count = cast 0 as uint64 or Count > Layout.HostByteChunk then
+      Faults.Local(Reply, cast 2 as uint64);
+      return;
+    end if;
+
+    Data := Mem.Allocate(Count);
+    if Data = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+      return;
+    end if;
+
+    Mem.StoreAddress(Buffer, cast 0 as uint64, Data);
+  elsif Count = cast 0 as uint64 then
+    return;
+  end if;
+  var Used: uint64 := cast 0 as uint64;
+#if target.os = 'windows'
+  const Flags: Mem.Address := Mem.Stack(8);
+  const Completed: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Flags, cast 0 as uint64, cast 1 as uint64);
+  if not Reading and PipeMode(File, Flags, Mem.NullAddress, Mem.NullAddress) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  else
+    while not Wait.Stopping(Reply) do
+      if Mem.LoadU8(Endpoint, cast 16 as uint64) <> cast 0 as uint8 then
+        Faults.Local(Reply, cast 7 as uint64);
+        break;
+      end if;
+
+      Mem.Zero(Completed, cast 8 as uint64);
+      if Reading then
+        if Peek(
+          File,
+          Mem.NullAddress,
+          cast 0 as uint32,
+          Mem.NullAddress,
+          Completed,
+          Mem.NullAddress
+        ) = cast 0 as int32
+        then
+          const Failure: uint64 := Faults.Last();
+          if Failure <> cast 109 as uint64 then
+            Faults.Native(Reply, Failure);
+          end if;
+
+          break;
+        end if;
+
+        if Mem.LoadU64(Completed, cast 0 as uint64) = cast 0 as uint64 then
+          if not Wait.Retry(Started, Timeout, Reply) then
+            break;
+          end if;
+
+          continue;
+        end if;
+      end if;
+      const Status: int32 := if Reading then
+        Platform.ReadFile(File, Data, cast Count as uint32, Completed, Mem.NullAddress)
+      else
+        Platform.WriteFile(File, Data, cast Count as uint32, Completed, Mem.NullAddress)
+      end if;
+      if Status <> cast 0 as int32 then
+        Used := Mem.LoadU64(Completed, cast 0 as uint64);
+        if Used <> cast 0 as uint64 or Reading then
+          break;
+        end if;
+      else
+        const Code: uint64 := Faults.Last();
+        if Reading and Code = cast 109 as uint64 then
+          break;
+        elsif not Reading or Code <> cast 232 as uint64 then
+          Faults.Native(Reply, Code);
+          break;
+        end if;
+      end if;
+
+      if not Wait.Retry(Started, Timeout, Reply) then
+        break;
+      end if;
+    end while;
+
+    Mem.Zero(Flags, cast 8 as uint64);
+    if not Reading and PipeMode(
+      File,
+      Flags,
+      Mem.NullAddress,
+      Mem.NullAddress
+    ) = cast 0 as int32
+    then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+  end if;
+#else
+  const Fd: int32 := Group.File(File);
+  const Interest: uint64 := if Reading then
+    cast 1 as uint64
+  else
+    cast 4 as uint64
+  end if;
+  if Wait.FileReady(Endpoint, Fd, Interest, Started, Timeout, Reply) then
+    if Reading then
+      const Received: int64 := Platform.Read(File, Data, Count, Reply);
+      if Received >= 0 then
+        Used := cast Received as uint64;
+      end if;
+    else
+      Used := Signals.Send(Fd, Data, Count, Mem.Stack(384), Reply);
+    end if;
+  end if;
+#endif
+  if Faults.Failed(Reply) then
+    if Reading then
+      Mem.Free(Data);
+      Mem.StoreAddress(Buffer, cast 0 as uint64, Mem.NullAddress);
+    end if;
+  elsif Reading then
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Data);
+    Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Used);
+  else
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Used);
+  end if;
+end procedure;
+
+end unit;
+

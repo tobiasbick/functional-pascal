@@ -1,0 +1,304 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-tcp.md#platform-bindings)
+
+unit Native.Runtime.Host.Network.Sockets;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Network.Abi as Abi;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library SocketApi
+  windows 'ws2_32.dll';
+  linux 'libc.so.6';
+end library;
+
+#if target.os = 'windows'
+@Rt.Routine
+function WsaStartup(Version: uint16; Data: Mem.Address): int32 external SocketApi name 'WSAStartup';
+
+@Rt.Routine
+function WsaCleanup(): int32 external SocketApi name 'WSACleanup';
+
+@Rt.Routine
+function LastError(): int32 external SocketApi name 'WSAGetLastError';
+
+@Rt.Routine
+function MakeSocket(
+  Family: int32;
+  Style: int32;
+  Protocol: int32;
+  Info: Mem.Address;
+  Group: uint32;
+  Flags: uint32
+): Abi.Descriptor external SocketApi name 'WSASocketW';
+
+@Rt.Routine
+function SetNonblocking(
+  File: Abi.Descriptor;
+  Command: int32;
+  Value: Mem.Address
+): int32 external SocketApi name 'ioctlsocket';
+
+@Rt.Routine
+function FinishClose(File: Abi.Descriptor): int32 external SocketApi name 'closesocket';
+
+@Rt.Routine
+function Initialized(): Mem.Address;
+begin
+  return Mem.StaticStorage(8);
+end function;
+
+// Balance Winsock initialization when the host session closes.
+@Rt.Routine
+procedure Cleanup();
+begin
+  StopNative();
+  Mem.StoreU64(Initialized(), cast 0 as uint64, cast 0 as uint64);
+end procedure;
+
+@Rt.Routine
+public function Configure(File: Abi.Descriptor): boolean;
+begin
+  const Value: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Value, cast 0 as uint64, cast 1 as uint64);
+  return SetNonblocking(File, cast -2147195266 as int32, Value) = cast 0 as int32; // FIONBIO.
+end function;
+#else
+@Rt.Routine
+function MakeSocket(
+  Family: int32;
+  Style: int32;
+  Protocol: int32
+): Abi.Descriptor external SocketApi name 'socket';
+
+@Rt.Routine
+function FinishClose(File: Abi.Descriptor): int32 external SocketApi name 'close';
+
+#endif
+@Rt.Routine
+function Bind(
+  File: Abi.Descriptor;
+  Name: Mem.Address;
+  Length: uint32
+): int32 external SocketApi name 'bind';
+
+@Rt.Routine
+function GetName(
+  File: Abi.Descriptor;
+  Name: Mem.Address;
+  Length: Mem.Address
+): int32 external SocketApi name 'getsockname';
+
+@Rt.Routine
+function SetOption(
+  File: Abi.Descriptor;
+  Level: int32;
+  Name: int32;
+  Value: Mem.Address;
+  Length: uint32
+): int32 external SocketApi name 'setsockopt';
+
+// Return the last socket error before any other native call can change it.
+@Rt.Routine
+public function Last(): uint64;
+begin
+#if target.os = 'windows'
+  return cast LastError() as uint64;
+#else
+  return Faults.Last();
+#endif
+end function;
+
+// Record the socket error using the portable host error tags.
+@Rt.Routine
+public procedure Fault(Reply: Mem.Address; Code: uint64);
+begin
+  const Tag: uint64 := case Code of
+    when 111, 10061: 0; // ECONNREFUSED.
+    when 1, 13, 10013: 1;
+    when 12, 23, 24, 90, 105, 10024, 10040, 10055: 2;
+    when 110, 10060: 3;
+    when 98, 10048: 5;
+    when 32, 104, 107, 108, 10053, 10054, 10057, 10058: 7;
+    when 99, 101, 113, 10049, 10051, 10065: 8;
+    else 4;
+  end case;
+  Faults.WithCode(Reply, Tag, Code);
+end procedure;
+
+// Test whether the operation can complete after the socket becomes ready.
+@Rt.Routine
+public function Pending(Code: uint64): boolean;
+begin
+#if target.os = 'windows'
+  return Code = cast 10035 as uint64 or Code = cast 10036 as uint64 or Code = cast 10037 as uint64;
+#else
+  return Code = cast 11 as uint64 or Code = cast 115 as uint64 or Code = cast 114 as uint64;
+#endif
+end function;
+
+// Test whether a native interruption permits a retry.
+@Rt.Routine
+public function Interrupted(Code: uint64): boolean;
+begin
+#if target.os = 'windows'
+  return Code = cast 10004 as uint64;
+#else
+  return Code = cast 4 as uint64;
+#endif
+end function;
+
+// Take a process-wide Winsock reference. Each successful caller must balance it with StopNative.
+@Rt.Routine
+public function StartNative(Reply: Mem.Address): boolean;
+begin
+#if target.os = 'windows'
+  const Data: Mem.Address := Mem.Stack(432);
+  const Code: int32 := WsaStartup(cast $202 as uint16, Data);
+  if Code <> cast 0 as int32 then
+    Fault(Reply, cast Code as uint64);
+    return false;
+  end if;
+#endif
+  return true;
+end function;
+
+// Drop the Winsock reference taken by StartNative.
+@Rt.Routine
+public procedure StopNative();
+begin
+#if target.os = 'windows'
+  discard WsaCleanup();
+#endif
+end procedure;
+
+// Initialize platform networking, returning the optional cleanup callback.
+@Rt.Routine
+public function Start(Reply: Mem.Address; Stop: Mem.Address): boolean;
+begin
+#if target.os = 'windows'
+  if Mem.LoadU64(Initialized(), cast 0 as uint64) = cast 0 as uint64 then
+    if not StartNative(Reply) then
+      return false;
+    end if;
+
+    Mem.StoreU64(Initialized(), cast 0 as uint64, cast 1 as uint64);
+    Mem.StoreAddress(Stop, cast 0 as uint64, Mem.Callback(Cleanup));
+  end if;
+#endif
+  return true;
+end function;
+
+// Close the native descriptor.
+@Rt.Routine
+public procedure Close(File: Abi.Descriptor);
+begin
+  discard FinishClose(File);
+end procedure;
+
+// Open a nonblocking, non-inheritable socket for the address family in Name.
+@Rt.Routine
+public function Open(
+  Name: Mem.Address;
+  Style: int32;
+  Protocol: int32;
+  Reply: Mem.Address
+): Abi.Descriptor;
+begin
+  const Family: int32 := cast Mem.LoadU8(Name, cast 0 as uint64) as int32;
+#if target.os = 'windows'
+  const File: Abi.Descriptor := MakeSocket(
+    Family,
+    Style,
+    Protocol,
+    Mem.NullAddress,
+    cast 0 as uint32,
+    cast $80 as uint32
+  );
+#else
+  const File: Abi.Descriptor := MakeSocket(
+    Family,
+    cast $80800 as int32 or Style,
+    Protocol
+  );
+#endif
+  if File = Abi.Invalid() then
+    Fault(Reply, Last());
+    return Abi.Invalid();
+  end if;
+#if target.os = 'windows'
+  if not Configure(File) then
+    Fault(Reply, Last());
+    Close(File);
+    return Abi.Invalid();
+  end if;
+#endif
+  const Value: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Value, cast 0 as uint64, cast 1 as uint64);
+  if Family = Abi.Inet6() and SetOption(
+    File,
+    cast 41 as int32,
+    Abi.Inet6Only(),
+    Value,
+    cast 4 as uint32
+  ) <> cast 0 as int32
+  then
+    Fault(Reply, Last());
+    Close(File);
+    return Abi.Invalid();
+  end if;
+
+  return File;
+end function;
+
+// Bind a socket exclusively to the numeric address in Name.
+@Rt.Routine
+public function BindSocket(
+  File: Abi.Descriptor;
+  Name: Mem.Address;
+  Size: uint32;
+  Reply: Mem.Address
+): boolean;
+begin
+#if target.os = 'windows'
+  const Exclusive: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Exclusive, cast 0 as uint64, cast 1 as uint64);
+  if SetOption(
+    File,
+    Abi.SocketLevel(),
+    cast -5 as int32,
+    Exclusive,
+    cast 4 as uint32
+  ) <> cast 0 as int32
+  then
+    Fault(Reply, Last());
+    return false;
+  end if;
+#endif
+  if Bind(File, Name, Size) <> cast 0 as int32 then
+    Fault(Reply, Last());
+    return false;
+  end if;
+
+  return true;
+end function;
+
+// Return the port selected by bind, or zero with a recorded fault.
+@Rt.Routine
+public function BoundPort(File: Abi.Descriptor; Reply: Mem.Address): uint64;
+begin
+  const Name: Mem.Address := Mem.Stack(40);
+  const Size: Mem.Address := Addressing.At(Name, cast 32 as uint64);
+  Mem.StoreU64(Size, cast 0 as uint64, cast 32 as uint64);
+  if GetName(File, Name, Size) <> cast 0 as int32 then
+    Fault(Reply, Last());
+    return cast 0 as uint64;
+  end if;
+
+  return (cast Mem.LoadU8(Name, cast 2 as uint64) as uint64 shl cast 8 as uint64)
+    or cast Mem.LoadU8(Name, cast 3 as uint64) as uint64;
+end function;
+
+end unit;
+

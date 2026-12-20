@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "gui-gallery",
+  "kind": "program",
+  "entry": "src/main.fpas",
+  "references": ["navigation.fpasproj"]
+}

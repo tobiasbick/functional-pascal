@@ -1,0 +1,365 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Members;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Bits as Bits;
+uses Compiler.Lowering.Expressions.Calls as Calls;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Calls.Invocation as Invocation;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Marshal as Marshal;
+uses Compiler.Lowering.Expressions.Names as Names;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Reflection.Emit as Reflection;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure EmitFieldRead(
+  Described: int64;
+  Value: int64;
+  ValueBorrowed: boolean;
+  Member: string;
+  MemberStart: int64
+);
+begin
+  const Field: int64 := TypeSymbols.RecordField(Described, Member, MemberStart);
+  const FieldType: int64 := TypeSymbols.RecordOf(Described).FieldTypes[Field];
+  if ImageTypes.TypeOwns(FieldType) then
+    if not ValueBorrowed then
+      Origin.FailAt(MemberStart, 'Cannot copy an owned field from a resource');
+    end if;
+    const BorrowedField: int64 := ImageRoutines.AddRegisterRole(FieldType, ImageWire.RoleBorrow);
+    discard ImageRoutines.Emit(ImageWire.OpGetField, BorrowedField, Value, Field, 0);
+    Val.LoadResource(BorrowedField, FieldType);
+    return;
+  end if;
+
+  if CLayout.IsUnion(Described) then
+    Val.SetResult(Marshal.UnionField(Value, Described, Field, MemberStart), FieldType);
+    return;
+  end if;
+  const Register: int64 := ImageRoutines.AddRegister(FieldType);
+  discard ImageRoutines.Emit(ImageWire.OpGetField, Register, Value, Field, 0);
+  Ownership.DropTemporaryIfOwned(Value, Described, ValueBorrowed);
+  Val.SetResult(Register, FieldType);
+end procedure;
+
+// Evaluate the two inclusive bounds once. A descending range becomes [0, 0).
+// Check both ends before computing the exclusive limit or entering a loop.
+public type SliceRange = record
+  public First: int64;
+  public Past: int64;
+end record;
+
+public function ArrayBounds(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Source: int64
+): SliceRange;
+begin
+  const Integer: int64 := ImageWire.Int64Type;
+  const LowId: int64 := Syntax.Read(Tree, Item.FirstChild).NextSibling;
+  Args.Typed(CompileExpression, Tree, LowId, Integer, 'Index has a different type');
+  const Low: int64 := Compound.CopyRegister(Val.ResultRegister, Integer);
+  Args.Typed(CompileExpression, Tree, Item.LastChild, Integer, 'Index has a different type');
+  const High: int64 := Val.ResultRegister;
+  const First: int64 := Compound.IntegerRegister(0, Integer);
+  const Past: int64 := Compound.IntegerRegister(0, Integer);
+  const Ordered: int64 := Compound.CompareRegisters(Low, High, 3);
+  const Range: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Ordered, 0, 0, 0);
+  ImageRoutines.Patch(Range, 1, ImageRoutines.CurrentCodeCount);
+  const Length: int64 := ImageRoutines.AddRegister(Integer);
+  discard ImageRoutines.Emit(ImageWire.OpLength, Length, Source, 0, 0);
+  const Negative: int64 := Compound.CompareRegisters(Low, First, 2);
+  const Left: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Negative, 0, 0, 0);
+  ImageRoutines.Patch(Left, 2, ImageRoutines.CurrentCodeCount);
+  const Fits: int64 := Compound.CompareRegisters(High, Length, 2);
+  const Right: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Fits, 0, 0, 0);
+  ImageRoutines.Patch(Left, 1, ImageRoutines.CurrentCodeCount);
+  ImageRoutines.Patch(Right, 2, ImageRoutines.CurrentCodeCount);
+  Val.TextLiteral('Array slice is out of range'.ToUtf8Bytes());
+  discard ImageRoutines.Emit(ImageWire.OpRaise, Val.ResultRegister, ImageWire.PanicCode, 0, 0);
+  ImageRoutines.Patch(Right, 1, ImageRoutines.CurrentCodeCount);
+  discard ImageRoutines.Emit(ImageWire.OpCopy, First, Low, 0, 0);
+  const One: int64 := Compound.IntegerRegister(1, Integer);
+  discard ImageRoutines.Emit(ImageWire.OpAdd, Past, High, One, 0);
+  ImageRoutines.Patch(Range, 2, ImageRoutines.CurrentCodeCount);
+  return SliceRange(First := First, Past := Past);
+end function;
+
+procedure EmitIndexRead(Value: int64; Element: int64; Index: int64);
+begin
+  if ImageTypes.TypeOwns(Element) then
+    const Borrowed: int64 := ImageRoutines.AddRegisterRole(Element, ImageWire.RoleBorrow);
+    discard ImageRoutines.Emit(ImageWire.OpGetIndex, Borrowed, Value, Index, 0);
+    Val.LoadResource(Borrowed, Element);
+    return;
+  end if;
+  const Register: int64 := ImageRoutines.AddRegister(Element);
+  discard ImageRoutines.Emit(ImageWire.OpGetIndex, Register, Value, Index, 0);
+  Val.SetResult(Register, Element);
+end procedure;
+
+procedure EmitFieldAddress(Described: int64; Base: int64; Member: string; Position: int64);
+begin
+  const Target: int64 := ImageTypes.TypePart(Described, 1);
+  if not CLayout.IsRecord(Target) then
+    Origin.FailAt(Position, 'A C field address needs a C layout record');
+  end if;
+  const Field: int64 := TypeSymbols.RecordField(Target, Member, Position);
+  const FieldType: int64 := TypeSymbols.RecordOf(Target).FieldTypes[Field];
+  const AddressType: int64 := ImageTypes.InternType(ImageWire.KindCPointer, FieldType, 0);
+  const Offset: int64 := Compound.IntegerRegister(
+    CLayout.Offsets(Target)[Field],
+    ImageWire.Int64Type
+  );
+  const Register: int64 := ImageRoutines.AddRegister(AddressType);
+  discard ImageRoutines.Emit(ImageWire.OpCOffset, Register, Base, Offset, 0);
+  Val.SetResult(Register, AddressType);
+end procedure;
+
+// Unwrap extracts a present or successful value and panics otherwise.
+procedure Unwrap(Value: int64; Described: int64; Kind: int64; Borrowed: boolean; Position: int64);
+begin
+  if not (Kind in [ImageWire.KindOption, ImageWire.KindResult]) then
+    Origin.FailAt(Position, 'Unwrap needs an option or result');
+  end if;
+  const Element: int64 := ImageTypes.TypePart(Described, 1);
+  if ImageTypes.TypeOwns(Element) and Borrowed then
+    Origin.FailAt(Position, 'Cannot move a scoped or borrowed resource');
+  end if;
+
+  const Tag: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+  discard ImageRoutines.Emit(ImageWire.OpGetTag, Tag, Value, 0, 0);
+  const Success: int64 := if Kind = ImageWire.KindOption then
+    1
+  else
+    0
+  end if;
+  const ExpectedTag: int64 := Compound.IntegerRegister(Success, ImageWire.Int64Type);
+  const Check: int64 := Compound.CompareRegisters(Tag, ExpectedTag, 0);
+  const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Check, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+  var Failure: int64 := Value;
+  if Kind = ImageWire.KindOption then
+    Failure := ImageRoutines.AddRegister(ImageWire.StringType);
+    const Message: int64 := ImageConstants.TextConstant('Cannot unwrap None'.ToUtf8Bytes());
+    discard ImageRoutines.Emit(ImageWire.OpLoadConst, Failure, Message, 0, 0);
+  end if;
+
+  discard ImageRoutines.Emit(ImageWire.OpRaise, Failure, ImageWire.PanicCode, 0, 0);
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  const Register: int64 := ImageRoutines.AddValueOrOwner(Element);
+  if ImageTypes.TypeOwns(Element) then
+    discard ImageRoutines.Emit(ImageWire.OpTakeField, Register, Value, 0, 0);
+  else
+    discard ImageRoutines.Emit(ImageWire.OpGetField, Register, Value, 0, 0);
+  end if;
+
+  Val.SetResult(Register, Element);
+end procedure;
+
+procedure PostfixMethod(
+  Tree: Syntax.Pool;
+  Member: string;
+  MemberStart: int64;
+  CallId: int64;
+  Value: int64;
+  Described: int64;
+  Kind: int64;
+  Borrowed: boolean
+);
+begin
+  if CallId < 0 then
+    Origin.FailAt(MemberStart, 'Expected (');
+  end if;
+
+  if Args.ArgumentNodes(Tree, CallId).Length() <> 0 then
+    Origin.FailAt(MemberStart, 'Too many arguments');
+  end if;
+
+  case Member of
+    when 'Length':
+      if (Described <> ImageWire.StringType) and (Kind <> ImageWire.KindArray) and (Kind <>
+        ImageWire.KindDictionary)
+      then
+        Origin.FailAt(MemberStart, 'Length needs a string, array or dictionary');
+      end if;
+      const Register: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+      discard ImageRoutines.Emit(ImageWire.OpLength, Register, Value, 0, 0);
+      Val.SetResult(Register, ImageWire.Int64Type);
+    when 'Unwrap':
+      Unwrap(Value, Described, Kind, Borrowed, MemberStart);
+    when 'IsOk':
+      if Kind <> ImageWire.KindResult then
+        Origin.FailAt(MemberStart, 'IsOk needs a result');
+      end if;
+      const Tag: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+      discard ImageRoutines.Emit(ImageWire.OpGetTag, Tag, Value, 0, 0);
+      const Zero: int64 := Compound.IntegerRegister(0, ImageWire.Int64Type);
+      Val.SetResult(Compound.CompareRegisters(Tag, Zero, 0), ImageWire.BooleanType);
+    when 'ToUtf8Bytes':
+      if Described <> ImageWire.StringType then
+        Origin.FailAt(MemberStart, 'ToUtf8Bytes needs a string');
+      end if;
+      const Register: int64 := ImageRoutines.AddRegister(ImageWire.BytesType);
+      discard ImageRoutines.Emit(ImageWire.OpStringUtf8Bytes, Register, Value, 0, 0);
+      Val.SetResult(Register, ImageWire.BytesType);
+    else
+      Origin.FailAt(MemberStart, 'Unknown member ' + Member);
+  end case;
+end procedure;
+
+// Extend the current value by the remaining selectors in Steps starting at StartStep.
+// CompileExpression emits operands, and AsStatement permits procedure calls.
+public procedure Postfix(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Steps: array of int64;
+  StartStep: int64;
+  AsStatement: boolean
+);
+begin
+  var Step: int64 := StartStep;
+  while Step < Steps.Length() do
+    const Selector: int64 := Steps[Step];
+    Step := Step + 1;
+    const Item: Nodes.Node := Syntax.Read(Tree, Selector);
+    const Value: int64 := Val.ResultRegister;
+    const Described: int64 := Val.ResultType;
+    const ValueBorrowed: boolean := Val.ResultBorrowed;
+    if Described = ImageWire.VoidType then
+      Origin.FailAt(Item.StartByte, 'A procedure call has no value');
+    end if;
+    const Kind: int64 := ImageTypes.TypePart(Described, 0);
+    if Item.Tag = Nodes.Kind.Call then
+      if (Kind <> ImageWire.KindCallable)
+        and not ((Kind = ImageWire.KindCPointer)
+        and (ImageTypes.TypePart(ImageTypes.TypePart(Described, 1), 0) = ImageWire.KindCallable))
+      then
+        Origin.FailAt(Item.StartByte, 'Only callable values can be called');
+      end if;
+
+      Calls.CallCallableValue(
+        CompileExpression,
+        Tree,
+        Selector,
+        Item.StartByte,
+        Value,
+        Described,
+        AsStatement,
+        -1
+      );
+    elsif Item.Tag in [Nodes.Kind.Index, Nodes.Kind.Slice] then
+      if TypeSymbols.IsInteger(ImageTypes.StorageType(Described)) then
+        Bits.Read(CompileExpression, Tree, Item, Value, Described);
+      else
+        var IndexType: int64 := ImageWire.Int64Type;
+        var Element: int64 := 0;
+        if Kind = ImageWire.KindArray then
+          Element := ImageTypes.TypePart(Described, 1);
+        elsif Kind = ImageWire.KindDictionary then
+          IndexType := ImageTypes.TypePart(Described, 1);
+          Element := ImageTypes.TypePart(Described, 2);
+        elsif Described = ImageWire.StringType then
+          Element := ImageWire.CharType;
+        elsif Described = ImageWire.BooleanType then
+          Origin.FailAt(Item.StartByte, 'A bit value cannot be indexed');
+        else
+          Origin.FailAt(Item.StartByte, 'Only strings, arrays and dictionaries can be indexed');
+        end if;
+
+        if Item.Tag = Nodes.Kind.Slice then
+          if Kind <> ImageWire.KindArray then
+            Origin.FailAt(Item.StartByte, 'Only arrays and integers support slices');
+          end if;
+          const Bounds: SliceRange := ArrayBounds(CompileExpression, Tree, Item, Value);
+          const Count: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
+          discard ImageRoutines.Emit(ImageWire.OpSub, Count, Bounds.Past, Bounds.First, 0);
+          const Layout: int64 := ImageTypes.InternType(ImageWire.KindArray, Element, 0);
+          const Output: int64 := ImageRoutines.AddRegister(Layout);
+          discard ImageRoutines.Emit(ImageWire.OpArraySlice, Output, Value, Bounds.First, Count);
+          Val.SetResult(Output, Layout);
+          continue;
+        end if;
+
+        Args.Typed(
+          CompileExpression,
+          Tree,
+          Item.LastChild,
+          IndexType,
+          'Index has a different type'
+        );
+        EmitIndexRead(Value, Element, Val.ResultRegister);
+        Ownership.DropTemporaryIfOwned(Value, Described, ValueBorrowed);
+      end if;
+    else
+      const Member: string := Item.Name;
+      const MemberStart: int64 := Item.NameStart;
+      if ((Member = 'GetAnnotation') or (Member = 'GetAnnotations')) and Reflection.IsDescriptor(
+        Described
+      )
+      then
+        if (Step >= Steps.Length()) or (Syntax.Read(Tree, Steps[Step]).Tag <> Nodes.Kind.Call) then
+          Origin.FailAt(MemberStart, 'Expected (');
+        end if;
+        const CallId: int64 := Steps[Step];
+        Step := Step + 1;
+        Reflection.GetAnnotation(Value, Described, Member = 'GetAnnotations', Tree, CallId);
+      elsif (Member = 'AsCallable') and Reflection.IsRoutine(Described) then
+        if (Step >= Steps.Length()) or (Syntax.Read(Tree, Steps[Step]).Tag <> Nodes.Kind.Call) then
+          Origin.FailAt(MemberStart, 'Expected (');
+        end if;
+        const CallId: int64 := Steps[Step];
+        Step := Step + 1;
+        Reflection.AsCallable(Value, Described, Tree, CallId);
+      elsif Kind = ImageWire.KindCPointer then
+        EmitFieldAddress(Described, Value, Member, MemberStart);
+      elsif Kind = ImageWire.KindRecord then
+        const HasCall: boolean := (Step < Steps.Length())
+          and (Syntax.Read(Tree, Steps[Step]).Tag = Nodes.Kind.Call);
+        if HasCall
+          and ((Member in TypeSymbols.RecordOf(
+          Described
+        ).Methods) or not (Member in TypeSymbols.RecordOf(Described).FieldNames))
+        then
+          Names.CallRecordMethod(
+            CompileExpression,
+            Tree,
+            Described,
+            Member,
+            Selector,
+            MemberStart,
+            Some(Invocation.ReceiverValue(Register := Value, Borrowed := ValueBorrowed)),
+            Steps,
+            var Step,
+            AsStatement
+          );
+        else
+          EmitFieldRead(Described, Value, ValueBorrowed, Member, MemberStart);
+        end if;
+      else
+        var CallId: int64 := -1;
+        if (Step < Steps.Length()) and (Syntax.Read(Tree, Steps[Step]).Tag = Nodes.Kind.Call) then
+          CallId := Steps[Step];
+          Step := Step + 1;
+        end if;
+
+        PostfixMethod(Tree, Member, MemberStart, CallId, Value, Described, Kind, ValueBorrowed);
+        Ownership.DropTemporaryIfOwned(Value, Described, ValueBorrowed);
+      end if;
+    end if;
+  end while;
+end procedure;
+
+end unit;
+

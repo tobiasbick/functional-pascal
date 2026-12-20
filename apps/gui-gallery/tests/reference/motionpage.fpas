@@ -1,0 +1,391 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.MotionPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Icons as I;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Motion as Mo;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Pages.Motion.State as D;
+uses Shared.People as People;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Motion.Native as N;
+uses Tests.Reference.Navigation.Native as Native;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
+begin
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+const Small: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 300.0);
+const Wide: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 360.0);
+const Column: Raw.BoxOptions := Raw.BoxOptions(Width := Fill, Gap := 10.0);
+
+procedure Styled(Ui: Raw.Context; Caption: string; O: Native.TextOptions);
+begin
+  using const Value: C.Block of Native.TextOptions := C.Allocate(1);
+  Value.Store(0, O);
+  Native.Text(Ui, Text(Ui, Caption), Value.Address());
+end procedure;
+
+procedure Toast(Ui: Raw.Context; Caption: string);
+begin
+  using const O: C.Block of Native.ToastOptions := C.Allocate(1);
+  O.Store(0, Native.ToastOptions());
+  discard Native.Toast(Ui, Text(Ui, Caption), O.Address());
+end procedure;
+
+procedure Load(Ui: Raw.Context; Form: Mo.Shape; Size: float32);
+begin
+  using const O: C.Block of N.Loader := C.Allocate(1);
+  O.Store(0, N.Loader(Form := Form, Size := Size));
+  N.Load(Ui, O.Address());
+end procedure;
+
+procedure Effects(Ui: Raw.Context; var S: D.State);
+begin
+  Section(
+    Ui,
+    'Text effects',
+    'A shimmer for pending work, a typewriter for streamed text, words that settle into place.'
+  );
+  Card(Ui, Raw.CardOptions(Gap := 18.0, Padding := 20.0, Width := Fill));
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 10.0, Align := Layout.Alignment.Center));
+  Load(Ui, Mo.Shape.Dots, 22.0);
+  using const Fx: C.Block of N.Effect := C.Allocate(1);
+  Fx.Store(0, N.Effect(Points := 15.0));
+  N.Shimmer(Ui, Text(Ui, 'Thinking about your question…'), Fx.Address());
+  Raw.EndBox(Ui);
+  Raw.PushId(Ui, Text(Ui, People.Num(S.Replay)));
+  Fx.Store(0, N.Effect(Points := 15.0, Caret := true));
+  discard N.Typewriter(
+    Ui,
+    Text(Ui, 'tw'),
+    Text(
+      Ui,
+      'CUI draws a full frame in a fraction of a millisecond, so text can stream in as fast as it arrives.'
+    ),
+    Fx.Address()
+  );
+  Fx.Store(0, N.Effect(Typeface := Nav.Font.Display, Points := 20.0));
+  N.Reveal(
+    Ui,
+    Text(Ui, 'rv'),
+    Text(Ui, 'The release build finished in 3 minutes 42 seconds.'),
+    Fx.Address()
+  );
+  Raw.PopId(Ui);
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 8.0, Align := Layout.Alignment.Center));
+  Styled(Ui, 'Deploying to', Native.TextOptions(Typeface := Nav.Font.Display, Points := 26.0));
+  using const Words: C.Block of cpointer of C.Char := C.Allocate(4);
+  for J: int64 := 0 to 3 do
+    Words.Store(J, Text(Ui, D.Words[J]));
+  end for;
+
+  Fx.Store(0, N.Effect(Typeface := Nav.Font.Display, Points := 26.0));
+  N.Rotate(Ui, Text(Ui, 'rot'), Words.Address(), 4, 2.2, Fx.Address());
+  Raw.EndBox(Ui);
+  using const Button: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Button.Store(
+    0,
+    Native.ButtonOptions(
+      Size := Nav.Size.Small,
+      Icon := Some(Text(Ui, I.RotateCcw)),
+      Variant := Nav.ButtonVariant.Outline
+    )
+  );
+  if Raw.Button(Ui, Text(Ui, 'Replay'), Some(C.Erase(Button.Address()))) then
+    S.Replay := S.Replay + 1;
+  end if;
+
+  Raw.EndCard(Ui);
+  Section(
+    Ui,
+    'Gradient text and spotlight cards',
+    'A light follows the pointer across a card and along its edge. A beam marks the one card that is live.'
+  );
+  using const G: C.Block of N.Gradient := C.Allocate(1);
+  G.Store(0, N.Gradient(Typeface := Nav.Font.Display, Points := 34.0, Animate := true));
+  N.GradientText(Ui, Text(Ui, 'Kiln 2.4'), G.Address());
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 14.0,
+      Align := Layout.Alignment.Stretch,
+      Width := Fill
+    )
+  );
+  using const Light: C.Block of N.Light := C.Allocate(1);
+  for J: int64 := 0 to 2 do
+    Raw.PushId(Ui, Text(Ui, People.Num(J)));
+    Light.Store(0, N.Light(Width := Fill, Beam := J = 1));
+    N.BeginLight(Ui, Text(Ui, 'spot'), Light.Address());
+    Styled(Ui, D.Titles[J], Native.TextOptions(Typeface := Nav.Font.Medium, Points := 15.0));
+    Styled(
+      Ui,
+      D.Details[J],
+      Native.TextOptions(Points := 13.0, Color := Raw.Color(Red := 6, Green := 197, Blue := 29))
+    );
+    N.EndLight(Ui);
+    Raw.PopId(Ui);
+  end for;
+
+  Raw.EndBox(Ui);
+  Section(Ui, 'Loaders', 'Dots, bars, pulse, orbit and grid.');
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 36.0, Align := Layout.Alignment.Center));
+  Load(Ui, Mo.Shape.Dots, 28.0);
+  Load(Ui, Mo.Shape.Bars, 28.0);
+  Load(Ui, Mo.Shape.Pulse, 28.0);
+  Load(Ui, Mo.Shape.Orbit, 28.0);
+  Load(Ui, Mo.Shape.Grid, 28.0);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Dock(Ui: Raw.Context);
+begin
+  Section(Ui, 'Dock', 'Icons grow as the pointer passes.');
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Width := Fill,
+      Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 110.0),
+      Justify := Layout.Justification.Center,
+      Align := Layout.Alignment.EndAt
+    )
+  );
+  using const O: C.Block of N.Dock := C.Allocate(1);
+  O.Store(0, N.Dock());
+  N.BeginDock(Ui, Text(Ui, 'dock'), O.Address());
+  using const Entry: C.Block of N.Entry := C.Allocate(1);
+  Entry.Store(
+    0,
+    N.Entry(Color := Raw.Color(Red := 59, Green := 130, Blue := 246, Alpha := 255), Running := true)
+  );
+  if N.DockItem(Ui, Text(Ui, I.Folder), Text(Ui, 'Files'), Entry.Address()) then
+    Toast(Ui, 'Files');
+  end if;
+
+  Entry.Store(
+    0,
+    N.Entry(
+      Color := Raw.Color(Red := 14, Green := 165, Blue := 233, Alpha := 255),
+      Running := true,
+      Badge := 3
+    )
+  );
+  discard N.DockItem(Ui, Text(Ui, I.Mail), Text(Ui, 'Mail'), Entry.Address());
+  Entry.Store(0, N.Entry(Color := Raw.Color(Red := 239, Green := 68, Blue := 68, Alpha := 255)));
+  discard N.DockItem(Ui, Text(Ui, I.Calendar), Text(Ui, 'Calendar'), Entry.Address());
+  Entry.Store(
+    0,
+    N.Entry(Color := Raw.Color(Red := 236, Green := 72, Blue := 153, Alpha := 255), Running := true)
+  );
+  discard N.DockItem(Ui, Text(Ui, I.Music), Text(Ui, 'Music'), Entry.Address());
+  Entry.Store(0, N.Entry(Color := Raw.Color(Red := 39, Green := 39, Blue := 42, Alpha := 255)));
+  discard N.DockItem(Ui, Text(Ui, I.SquareTerminal), Text(Ui, 'Terminal'), Entry.Address());
+  Entry.Store(0, N.Entry(Color := Raw.Color(Red := 139, Green := 92, Blue := 246, Alpha := 255)));
+  discard N.DockItem(Ui, Text(Ui, I.Palette), Text(Ui, 'Design'), Entry.Address());
+  N.Separator(Ui);
+  Entry.Store(0, N.Entry());
+  discard N.DockItem(Ui, Text(Ui, I.Settings), Text(Ui, 'Settings'), Entry.Address());
+  Entry.Store(0, N.Entry());
+  discard N.DockItem(Ui, Text(Ui, I.Trash), Text(Ui, 'Trash'), Entry.Address());
+  N.EndDock(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Tiles(Ui: Raw.Context; var S: D.State);
+begin
+  Box(Ui, Column);
+  Section(Ui, 'Control tiles', 'Big toggles for quick settings.');
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Grid, Columns := 2, Gap := 10.0, Width := Small));
+  const Glyphs: array of string := [I.Wifi, I.Radio, I.Moon, I.Share, I.Sun];
+  using const O: C.Block of N.Tile := C.Allocate(1);
+  using const On: C.Block of boolean := C.Allocate(1);
+  for J: int64 := 0 to 4 do
+    if J = 4 then
+      Raw.EndBox(Ui);
+    end if;
+    const Detail: string := D.Detail(J, S.Enabled[J]);
+    O.Store(
+      0, N.Tile(
+        Icon := Some(Text(Ui, Glyphs[J])), Detail := if Detail = '' then
+          None
+        else
+          Some(Text(Ui, Detail))
+        end if, Wide := J = 4, Width := if J = 4 then
+          Small
+        else
+          Raw.Extent()
+        end if
+      )
+    );
+    On.Store(0, S.Enabled[J]);
+    discard N.ControlTile(Ui, Text(Ui, D.Labels[J]), On.Address(), O.Address());
+    S.Enabled[J] := On.Load(0);
+  end for;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Music(Ui: Raw.Context; var S: D.State);
+begin
+  Box(Ui, Column);
+  Section(Ui, 'Now playing', 'Artwork, a scrubber and transport.');
+  using const Track: C.Block of N.Track := C.Allocate(1);
+  Track.Store(
+    0,
+    N.Track(
+      Title := Text(Ui, 'Low Tide'),
+      Artist := Text(Ui, 'Marlow Avenue'),
+      Color := Raw.Color(Red := 200, Green := 85, Blue := 61, Alpha := 255),
+      Position := S.Position,
+      Duration := 222.0,
+      Playing := S.Playing
+    )
+  );
+  using const P: C.Block of N.Player := C.Allocate(1);
+  P.Store(0, N.Player());
+  const Bits: int32 := N.NowPlaying(Ui, Text(Ui, 'np'), Track.Address(), P.Address());
+  if (Bits and 4) <> 0 then
+    Toast(Ui, 'Next track');
+  end if;
+
+  S.Playing := Track.Load(0).Playing;
+  S.Position := Track.Load(0).Position;
+  if S.Playing then
+    S.Position := S.Position + N.Delta(Ui);
+    if S.Position > 222.0 then
+      S.Position := 0.0;
+    end if;
+  end if;
+
+  Section(Ui, 'Waveform', 'Click or drag to seek.');
+  Card(Ui, Raw.CardOptions(Padding := 14.0, Gap := 8.0, Width := Wide));
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 12.0,
+      Align := Layout.Alignment.Center,
+      Width := Fill
+    )
+  );
+  using const Button: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Button.Store(
+    0,
+    Native.ButtonOptions(Size := Nav.Size.Small, Variant := Nav.ButtonVariant.Secondary)
+  );
+  discard Native.IconButton(Ui, Text(Ui, I.Play), Button.Address());
+  Box(Ui, Raw.BoxOptions(Width := Fill));
+  using const Wave: C.Block of N.Signal := C.Allocate(1);
+  Wave.Store(0, N.Signal(Height := 34.0));
+  using const Data: C.Block of float32 := C.Allocate(96);
+  const Peaks: array of float32 := D.Peaks();
+  for J: int64 := 0 to 95 do
+    Data.Store(J, Peaks[J]);
+  end for;
+
+  using const Progress: C.Block of float32 := C.Allocate(1);
+  Progress.Store(0, S.Progress);
+  discard N.Waveform(
+    Ui,
+    Text(Ui, 'wave'),
+    Data.Address(),
+    96,
+    Some(Progress.Address()),
+    Wave.Address()
+  );
+  S.Progress := Progress.Load(0);
+  Raw.EndBox(Ui);
+  Styled(
+    Ui,
+    '0:42',
+    Native.TextOptions(
+      Points := 12.0,
+      Tabular := true,
+      Color := Raw.Color(Red := 7, Green := 197, Blue := 29)
+    )
+  );
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+  Section(Ui, 'Tab bar', 'For compact layouts.');
+  using const Tabs: C.Block of N.Tabs := C.Allocate(1);
+  Tabs.Store(0, N.Tabs(Width := Wide));
+  using const Items: C.Block of N.Shortcut := C.Allocate(4);
+  for J: int64 := 0 to 3 do
+    Items.Store(
+      J,
+      N.Shortcut(
+        Icon := Text(Ui, D.Tabs[J].Icon),
+        Label := Text(Ui, D.Tabs[J].Label),
+        Badge := D.Tabs[J].Badge
+      )
+    );
+  end for;
+
+  using const Selected: C.Block of int32 := C.Allocate(1);
+  Selected.Store(0, cast S.Tab as int32);
+  discard N.TabBar(Ui, Text(Ui, 'tabs'), Items.Address(), 4, Selected.Address(), Tabs.Address());
+  S.Tab := cast Selected.Load(0) as int64;
+  Raw.EndBox(Ui);
+end procedure;
+
+// Render the native Motion example in Ui and update S.
+public procedure Draw(Ui: Raw.Context; var S: D.State);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Motion'), 2);
+  Raw.EndBox(Ui);
+  Effects(Ui, var S);
+  Dock(Ui);
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 28.0,
+      Align := Layout.Alignment.Start,
+      Width := Fill
+    )
+  );
+  Tiles(Ui, var S);
+  Music(Ui, var S);
+  Raw.EndBox(Ui);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,148 @@
+// [Documentation](../../../../docs/pascal/std/net/sockets.md#tests)
+
+unit Tests.Fpas.Std.Net.Scheduling;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Net.Sockets as Tcp;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+const Clients: int64 := 12;
+const Deadline: uint64 := 6000;
+
+type Rendezvous = record
+  public Ports: Mailboxes.Mailbox of uint16;
+  public Connected: Mailboxes.Mailbox of boolean;
+end record;
+
+function ReceivePort(Ports: Mailboxes.Mailbox of uint16): uint16;
+begin
+  case Mailboxes.Receive(Ports, Deadline) of
+    when Mailboxes.Delivery.Received(const Port: uint16):
+      return Port;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      panic('Listener did not publish its port');
+  end case;
+end function;
+
+function Dial(Shared: Rendezvous): result of (Tcp.TcpStream, Tcp.SocketError);
+begin
+  return Tcp.ConnectTcp(
+    Tcp.Endpoint(Address := '127.0.0.1', Port := ReceivePort(Shared.Ports)),
+    Deadline
+  );
+end function;
+
+function Serve(Shared: Rendezvous): result of (uint64, Tcp.SocketError);
+begin
+  using const Server: Tcp.TcpListener := try Tcp.ListenTcp(
+    Tcp.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  const Port: uint16 := try Tcp.LocalPort(Server);
+  for I: int64 := 1 to Clients do
+    Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Send(Shared.Ports, Port));
+  end for;
+
+  for I: int64 := 1 to Clients do
+    Assert.Equal(Mailboxes.Delivery.Received(true), Mailboxes.Receive(Shared.Connected, Deadline));
+  end for;
+
+  Assert.IsTrue(Fs.Stat(Process.ExecutablePath()).IsOk());
+  for I: int64 := 1 to Clients do
+    using const Peer: Tcp.TcpStream := try Tcp.Accept(Server, Deadline);
+    Assert.Equal(cast 1 as uint64, try Tcp.Write(Peer, [42], Deadline));
+  end for;
+
+  return Ok(cast Clients as uint64);
+end function;
+
+function ReadGreeting(Shared: Rendezvous): result of (uint64, Tcp.SocketError);
+begin
+  using const Peer: Tcp.TcpStream := try Dial(Shared);
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Send(Shared.Connected, true));
+  const Greeting: array of uint8 := try Tcp.Read(Peer, 1, Deadline);
+  Assert.Equal([cast 42 as uint8], Greeting);
+  return Ok(1);
+end function;
+
+@Test.Fact
+procedure MoreWaitingSocketsThanIoWorkers();
+begin
+  const Shared: Rendezvous := Rendezvous(
+    Ports := Mailboxes.Open(Clients),
+    Connected := Mailboxes.Open(Clients)
+  );
+  const Client: function(
+    Environment: Rendezvous
+  ): result of (uint64, Tcp.SocketError) := ReadGreeting;
+  const Server: function(Environment: Rendezvous): result of (uint64, Tcp.SocketError) := Serve;
+  const Work: array of function(Environment: Rendezvous): result of (uint64, Tcp.SocketError) := [
+    Server
+  ] + array.CreateFilled(
+    Clients,
+    Client
+  );
+  const Replies: array of uint64 := Tasks.MapBounded(
+    Work,
+    Clients + 1,
+    function(
+      TaskBody: function(Input: Rendezvous): result of (uint64, Tcp.SocketError)
+    ): result of (uint64, Tcp.SocketError) begin
+      return TaskBody(Shared);
+    end function
+  ).Unwrap();
+  Assert.Equal([cast Clients as uint64] + array.CreateFilled(Clients, cast 1 as uint64), Replies);
+end procedure;
+
+function ReadUntilCancelled(Shared: Rendezvous): result of (uint64, Tcp.SocketError);
+begin
+  using const Peer: Tcp.TcpStream := try Dial(Shared);
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Send(Shared.Connected, true));
+  discard try Tcp.Read(Peer, 1, 20000);
+  return Ok(0);
+end function;
+
+function CancelReader(Scope: Tasks.Scope; Shared: Rendezvous): result of (boolean, Tcp.SocketError);
+begin
+  using const Server: Tcp.TcpListener := try Tcp.ListenTcp(
+    Tcp.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  Assert.Equal(
+    Mailboxes.Admission.Accepted,
+    Mailboxes.Send(Shared.Ports, try Tcp.LocalPort(Server))
+  );
+  const Reader: Tasks.Handle of (uint64, Tcp.SocketError) := Tasks.Start(
+    Scope, function(): result of (uint64, Tcp.SocketError) begin
+      return ReadUntilCancelled(Shared);
+    end function
+  );
+  using const Peer: Tcp.TcpStream := try Tcp.Accept(Server, Deadline);
+  Assert.Equal(Mailboxes.Delivery.Received(true), Mailboxes.Receive(Shared.Connected, Deadline));
+  Assert.IsTrue(Tasks.Poll(Reader) is Tasks.Status.Running);
+  Tasks.Cancel(Reader);
+  Assert.IsTrue(Tasks.Join(Reader) is None);
+  Assert.Equal(0, (try Tcp.Read(Peer, 1, Deadline)).Length());
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure CancellationClosesTheWaitingConnection();
+begin
+  const Shared: Rendezvous := Rendezvous(
+    Ports := Mailboxes.Open(1),
+    Connected := Mailboxes.Open(1)
+  );
+  Assert.IsTrue(
+    Tasks.Run(
+      function(WithinScope: Tasks.Scope): result of (boolean, Tcp.SocketError) begin
+        return CancelReader(WithinScope, Shared);
+      end function, 2
+    ).Unwrap()
+  );
+end procedure;
+
+end unit;
+

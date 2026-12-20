@@ -1,0 +1,151 @@
+// [Documentation](../../README.md#gallery-navigation)
+
+unit App.Sidebar;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses App.State as Model;
+uses Shared.Catalog as Pages;
+
+type View = Gui.View of Model.Message;
+
+// Brand shared by the docked header, compact header and drawer.
+public const Title: string := 'FPas GUI based on CUI';
+
+function Header(): View;
+begin
+  const Mark: View := View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Stack, Width := Layout.Extent.Fixed(28.0),
+      Height := Layout.Extent.Fixed(28.0), Radius := 9.0,
+      Background := Layout.Color.Theme(Layout.ColorRole.Foreground),
+      Align := Layout.Alignment.Center, Justify := Layout.Justification.Center
+    ),
+    [
+      View.StyledText(
+        'F', Nav.TextStyle(
+          Typeface := Nav.Font.Display, Points := 16.0, LineHeight := 1.0,
+          Color := Layout.Color.Theme(Layout.ColorRole.Background)
+        )
+      )
+    ]
+  );
+  return View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 5.0,
+      PadTop := 6.0,
+      PadBottom := 18.0
+    ),
+    [
+      Mark,
+      View.StyledText(
+        Title,
+        Nav.TextStyle(Typeface := Nav.Font.Medium, Points := 12.0, NoWrap := true)
+      ),
+      View.Spacer,
+      View.Badge('v1.5', Nav.Size.Small)
+    ]
+  );
+end function;
+
+function Menu(Selected: int64): View;
+begin
+  var Items: array of View := [View.NavSection('Components')];
+  for Index: int64 := 0 to Pages.Items.Length() - 1 do
+    if Index = Pages.Extended then
+      Items := Items + [View.Gap(10.0), View.NavSection('Extended')];
+    end if;
+    const Page: Pages.Page := Pages.Items[Index];
+    const Id: string := 'page-' + Format.Int64(Index, Format.Radix.Decimal);
+    Items := Items + [
+      View.NavItem(
+        Id,
+        Page.Caption,
+        Page.Icon,
+        'pages',
+        Index = Selected,
+        Model.Message.SelectPage(Index)
+      )
+    ];
+  end for;
+
+  return View.ScrollArea(
+    Layout.ScrollOptions(Id := Some('nav'), Height := Layout.Extent.Fill, Gap := 2.0), Items
+  );
+end function;
+
+function ChooseTheme(Index: int64): Model.Message;
+begin
+  return Model.Message.SelectTheme(Index);
+end function;
+
+function Footer(State: Model.State): View;
+begin
+  const Theme: int64 := if State.Theme = Nav.Theme.Dark then
+    1
+  else
+    0
+  end if;
+  const Segments: array of Nav.Segment := [
+    Nav.Segment(Caption := 'Light', Icon := Icons.Sun),
+    Nav.Segment(Caption := 'Dark', Icon := Icons.Moon)
+  ];
+  var Swatches: array of View := [];
+  for Index: int64 := 0 to Pages.Accents.Length() - 1 do
+    const Accent: Nav.Accent := Pages.Accents[Index];
+    const Id: string := 'accent-' + Format.Int64(Index, Format.Radix.Decimal);
+    Swatches := Swatches + [
+      View.AccentSwatch(Id, Accent, Accent = State.Accent, Model.Message.SelectAccent(Accent))
+    ];
+  end for;
+
+  return View.Container(
+    Layout.BoxOptions(Gap := 12.0, Padding := 8.0),
+    [
+      View.Segmented('theme', Segments, Theme, Nav.Size.Small, true, ChooseTheme),
+      View.Container(
+        Layout.BoxOptions(Flow := Layout.Flow.Row, Justify := Layout.Justification.Between),
+        Swatches
+      )
+    ]
+  );
+end function;
+
+// Draw the navigation inside the compact sheet.
+public function Drawer(State: Model.State): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(Width := Layout.Extent.Fill, Height := Layout.Extent.Fill, Gap := 2.0),
+    [Menu(State.Page), Footer(State)]
+  );
+end function;
+
+// Keep Caption above the padded navigation on the same surface.
+public function Docked(State: Model.State; Caption: View): View;
+begin
+  const Navigation: View := View.Container(
+    Layout.BoxOptions(
+      Width := Layout.Extent.Fill,
+      Height := Layout.Extent.Fill,
+      Padding := 12.0,
+      Gap := 2.0
+    ),
+    [Header(), Menu(State.Page), Footer(State)]
+  );
+  return View.Container(
+    Layout.BoxOptions(
+      Width := Layout.Extent.Fixed(Model.SidebarWidth),
+      Height := Layout.Extent.Fill,
+      Background := Layout.Color.Theme(Layout.ColorRole.SurfaceMuted)
+    ),
+    [Caption, Navigation]
+  );
+end function;
+
+end unit;
+

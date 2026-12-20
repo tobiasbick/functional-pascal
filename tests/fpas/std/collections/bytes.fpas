@@ -1,0 +1,110 @@
+// [Documentation](../../../../docs/pascal/std/bytes.md)
+
+unit Tests.Fpas.Std.Collections.Bytes;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure EditsPreserveNulsAndSnapshots();
+begin
+  var Data: Bytes.Buffer := Bytes.Empty();
+  Bytes.Reserve(var Data, 30);
+  Bytes.AppendBytes(var Data, [0, 255, 127, 128, 4, 5, 6, 255, 0, 9]);
+  const Saved: Bytes.Buffer := Data;
+  Bytes.Set(var Data, 7, 0);
+  Assert.IsTrue(Bytes.Pop(var Data) is Some(9));
+  Assert.IsTrue(Bytes.Pop(var Data) is Some(0));
+  Bytes.Append(var Data, 254);
+
+  const Original: array of uint8 := [0, 255, 127, 128, 4, 5, 6, 255, 0, 9];
+  const Updated: array of uint8 := [0, 255, 127, 128, 4, 5, 6, 0, 254];
+  Assert.Equal(Original, Bytes.Finish(Saved));
+  Assert.Equal(Updated, Bytes.Finish(Data));
+  Assert.Equal(9, Bytes.Length(Data));
+end procedure;
+
+@Test.Fact
+procedure MixedChunkSizesKeepAllBytesInOrder();
+begin
+  const Items: array of uint8 := array.Generate(
+    273, function(Index: int64): uint8 begin
+      return cast (Index mod 256) as uint8;
+    end function
+  );
+
+  for Offset: int64 := 0 to 7 do
+    var Data: Bytes.Buffer := Bytes.Empty();
+    const Prefix: array of uint8 := Arrays.Slice(Items, 0, Offset);
+    Bytes.AppendBytes(var Data, Prefix);
+    const Saved: Bytes.Buffer := Data;
+    Bytes.AppendBytes(var Data, []);
+    Bytes.AppendBytes(var Data, Arrays.Slice(Items, Offset, 265));
+    Bytes.AppendBytes(var Data, Arrays.Slice(Items, Offset + 265, 8 - Offset));
+
+    Assert.Equal(Prefix, Bytes.Finish(Saved));
+    Assert.Equal(Items, Bytes.Finish(Data));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure InputAndFinishedArraysStayIndependent();
+begin
+  var Data: Bytes.Buffer := Bytes.Empty();
+  Bytes.Reserve(var Data, Bytes.MaxLength);
+  Assert.Equal(0, Bytes.Length(Data));
+  Assert.IsTrue(Bytes.Pop(var Data) is None);
+
+  var Chunk: array of uint8 := [0, 1, 255];
+  Bytes.AppendBytes(var Data, Chunk);
+  Chunk[1] := 12;
+  var Result: array of uint8 := Bytes.Finish(Data);
+  Result[2] := 23;
+  Assert.Equal(12, cast Chunk[1] as int64);
+  Assert.Equal(23, cast Result[2] as int64);
+  Assert.Equal(1, cast Bytes.Get(Data, 1) as int64);
+  Assert.Equal(255, cast Bytes.Get(Data, 2) as int64);
+
+  const First: array of uint8 := Bytes.Finish(Data);
+  Bytes.AppendBytes(var Data, First);
+  Bytes.Set(var Data, 0, 9);
+  const Original: array of uint8 := [0, 1, 255];
+  const Updated: array of uint8 := [9, 1, 255, 0, 1, 255];
+  Assert.Equal(Original, First);
+  Assert.Equal(Updated, Bytes.Finish(Data));
+end procedure;
+
+@Test.Fact
+procedure BulkAppendReusesOnlyPoppedSlots();
+begin
+  var Data: Bytes.Buffer := Bytes.Empty();
+  for I: int64 := 0 to 127 do
+    Bytes.Append(var Data, cast I as uint8);
+  end for;
+  const Saved: array of uint8 := Bytes.Finish(Data);
+  for I: int64 := 127 downto 8 do
+    Assert.Equal(I, cast Bytes.Pop(var Data).Unwrap() as int64);
+  end for;
+
+  Bytes.AppendBytes(var Data, [224, 225]);
+  const Partial: array of uint8 := Bytes.Finish(Data);
+  const Prefix: array of uint8 := [0, 1, 2, 3, 4, 5, 6, 7, 224, 225];
+  const Tail: array of uint8 := [226, 227, 228, 229, 230, 231, 232];
+  Bytes.AppendBytes(var Data, Tail);
+  Assert.Equal(Prefix, Partial);
+  Assert.Equal(Prefix + Tail, Bytes.Finish(Data));
+  Assert.Equal(10, cast Saved[10] as int64);
+
+  while Bytes.Pop(var Data) is Some(_) do
+    null;
+  end while;
+
+  Assert.Equal(0, Bytes.Finish(Data).Length());
+  Bytes.AppendBytes(var Data, Prefix);
+  Assert.Equal(Prefix, Bytes.Finish(Data));
+end procedure;
+
+end unit;
+

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "tui-gallery-tests",
+  "kind": "tests",
+  "root": "..",
+  "namespaces": ["Tests"],
+  "references": ["../gallery.fpasproj"]
+}

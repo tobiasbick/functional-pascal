@@ -1,0 +1,26 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#output)
+
+unit Compiler.Output.BuildEvents;
+
+// Phases that the build reports to its caller.
+public type Kind = enum
+  // A project is about to be prepared.
+  ProjectStarted;
+  // The build cache directory has been selected.
+  CacheSelected;
+  // The target inputs are about to be checked.
+  TargetStarted;
+  // The native emitter is about to write a fresh executable.
+  TargetEmitting;
+  // A new executable was published.
+  TargetBuilt;
+  // The existing executable was current.
+  TargetReused;
+end enum;
+
+// Observe a phase at Path. Index and Total identify an active project or a completed target.
+// Both counters are zero for events without a position.
+public type Observer = procedure(Phase: Kind; Path: string; Index: int64; Total: int64);
+
+end unit;
+

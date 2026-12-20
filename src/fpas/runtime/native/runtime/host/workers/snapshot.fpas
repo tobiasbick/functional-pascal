@@ -1,0 +1,142 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-io-workers)
+
+unit Native.Runtime.Host.Workers.Snapshot;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function IncludeSpan(Span: Mem.Address; Total: uint64): uint64;
+begin
+  const Limit: uint64 := cast 9223372036854775807 as uint64;
+  const Count: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  return if Count > Limit - Total then
+    Limit
+  else
+    Total + Count
+  end if;
+end function;
+
+@Rt.Routine
+function IncludeList(Spans: Mem.Address; Count: uint64; Total: uint64): uint64;
+begin
+  var Size: uint64 := Total;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count and Size < cast 9223372036854775807 as uint64 do
+    Size := IncludeSpan(Addressing.At(Spans, Index * cast 16 as uint64), Size);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Size;
+end function;
+
+@Rt.Routine
+function CopySpan(Out: Mem.Address; Span: Mem.Address; Cursor: Mem.Address): Mem.Address;
+begin
+  const Count: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  Mem.StoreU64(Out, Layout.HostSpanLength, Count);
+  if Count = cast 0 as uint64 then
+    Mem.StoreAddress(Out, cast 0 as uint64, Mem.NullAddress);
+    return Cursor;
+  end if;
+
+  Mem.Copy(Cursor, Mem.LoadAddress(Span, cast 0 as uint64), Count);
+  Mem.StoreAddress(Out, cast 0 as uint64, Cursor);
+  return Addressing.At(Cursor, Count);
+end function;
+
+@Rt.Routine
+function CopyList(
+  Out: Mem.Address;
+  Spans: Mem.Address;
+  Count: uint64;
+  Cursor: Mem.Address
+): Mem.Address;
+begin
+  var Next: Mem.Address := Cursor;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Offset: uint64 := Index * cast 16 as uint64;
+    Next := CopySpan(Addressing.At(Out, Offset), Addressing.At(Spans, Offset), Next);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Next;
+end function;
+
+// Copy a verified Request into an idle Slot. Move the owned body and copy borrowed text.
+// On size or allocation failure, return false and leave the caller's buffers intact.
+@Rt.Routine
+public function Prepare(Slot: Mem.Address; Request: Mem.Address): boolean;
+begin
+  const ArgCount: uint64 := Mem.LoadU64(Request, Layout.HostReqArguments + Layout.HostSpanLength);
+  const EnvCount: uint64 := Mem.LoadU64(Request, Layout.HostReqEnvironment + Layout.HostSpanLength);
+  const MaxSpans: uint64 := cast 576460752303423487 as uint64;
+  if ArgCount > MaxSpans or EnvCount > MaxSpans - ArgCount then
+    return false;
+  end if;
+  const TableBytes: uint64 := (ArgCount + EnvCount) * cast 16 as uint64;
+  const Args: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqArguments);
+  const Env: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqEnvironment);
+  const SourceText: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  const SourceDir: Mem.Address := Addressing.At(Request, Layout.HostReqDirectory);
+  const SourceDest: Mem.Address := Addressing.At(Request, Layout.HostReqDestination);
+  var Size: uint64 := IncludeSpan(SourceText, TableBytes);
+  Size := IncludeSpan(SourceDir, Size);
+  Size := IncludeSpan(SourceDest, Size);
+  Size := IncludeList(Args, ArgCount, Size);
+  Size := IncludeList(Env, EnvCount, Size);
+  if Size = cast 9223372036854775807 as uint64 then
+    return false;
+  end if;
+
+  // Keep the argument and environment tables aligned at the front of the text allocation.
+  const Spans: Mem.Address := if Size = cast 0 as uint64 then
+    Mem.NullAddress
+  else
+    Mem.Allocate(Size)
+  end if;
+  if Size <> cast 0 as uint64 and Spans = Mem.NullAddress then
+    return false;
+  end if;
+
+  const Target: Mem.Address := Addressing.At(Slot, Layout.HostWorkerRequest);
+  Mem.Copy(Target, Request, Layout.HostRequestSize);
+  Mem.StoreU8(Target, Layout.HostReqAction, cast 0 as uint8);
+  Mem.StoreAddress(Slot, Layout.HostWorkerInput, Mem.LoadAddress(Request, Layout.HostReqBody));
+  Mem.StoreAddress(Request, Layout.HostReqBody, Mem.NullAddress);
+
+  var Cursor: Mem.Address := if TableBytes = cast 0 as uint64 then
+    Spans
+  else
+    Addressing.At(Spans, TableBytes)
+  end if;
+  Cursor := CopySpan(Addressing.At(Target, Layout.HostReqText), SourceText, Cursor);
+  Cursor := CopySpan(Addressing.At(Target, Layout.HostReqDirectory), SourceDir, Cursor);
+  Cursor := CopySpan(Addressing.At(Target, Layout.HostReqDestination), SourceDest, Cursor);
+  Mem.StoreAddress(Slot, Layout.HostWorkerSpans, Spans);
+  if TableBytes = cast 0 as uint64 then
+    return true;
+  end if;
+
+  const NewArgs: Mem.Address := if ArgCount = cast 0 as uint64 then
+    Mem.NullAddress
+  else
+    Spans
+  end if;
+  const NewEnv: Mem.Address := if EnvCount = cast 0 as uint64 then
+    Mem.NullAddress
+  else
+    Addressing.At(Spans, ArgCount * cast 16 as uint64)
+  end if;
+  Mem.StoreAddress(Target, Layout.HostReqArguments, NewArgs);
+  Mem.StoreAddress(Target, Layout.HostReqEnvironment, NewEnv);
+  Cursor := CopyList(NewArgs, Args, ArgCount, Cursor);
+  discard CopyList(NewEnv, Env, EnvCount, Cursor);
+  return true;
+end function;
+
+end unit;
+

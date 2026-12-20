@@ -1,0 +1,204 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-ownership.md#transfer-plans)
+
+unit Compiler.Ssa.Ownership.Rules;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
+uses Compiler.Ssa.Program as Program;
+
+// Classify a checked type and role in Prog. Raw bodies supply their own lifetime rules.
+public function Classify(Prog: Program.Module; TypeId: uint64; Role: uint64): Arc.Class;
+begin
+  if Role = Op.RoleOwner then
+    return Arc.Class.Scoped;
+  elsif Role = Op.RolePlace then
+    return Arc.Class.Borrowed;
+  elsif (TypeId >= Program.FirstDescriptor) and Program.TypeKnown(Prog, TypeId)
+    and ((Program.TypeKind(Prog, TypeId) = Program.KindHostResource)
+    or Prog.Types[cast (TypeId - Program.FirstDescriptor) as int64].Owns)
+  then
+    return Arc.Class.ResourceView;
+  elsif Role = Op.RoleBorrow then
+    return Arc.Class.Borrowed;
+  elsif Program.IsManaged(Prog, TypeId) then
+    return Arc.Class.Strong;
+  end if;
+
+  return Arc.Class.Raw;
+end function;
+
+// Return the local acquisition for ABI parameter Index of Graph, including pinned inputs.
+public function EntryUse(Prog: Program.Module; Graph: Ssa.Graph; Index: int64): Arc.Use;
+requires (Index >= 0) and (Index < Graph.EntryTypes.Length());
+begin
+  const Mode: Arc.Class := Classify(Prog, Graph.EntryTypes[Index], Graph.EntryRoles[Index]);
+  if (Mode = Arc.Class.Scoped) or (Mode = Arc.Class.Strong) then
+    if Index < Graph.CaptureCount then
+      return Arc.Use.Retain;
+    end if;
+
+    return Arc.Use.Move;
+  end if;
+
+  return Arc.Use.Read;
+end function;
+
+// Report whether operand Index of Step transfers an ordinary strong reference at commit.
+public function Consumes(Step: Ssa.Instruction; Index: int64): boolean;
+requires (Index >= 0) and (Index < Step.Inputs.Length());
+begin
+  case Step.Kind of
+    when Op.CopyValue, Op.Call, Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure, Op.SlotStore, Op.GlobalSet, Op.CPin:
+      return true;
+    when Op.CallValue:
+      return Index > 0;
+    when Op.ReplaceField, Op.ReplaceIndex, Op.StoreBorrow, Op.InitElement, Op.IndexPlace:
+      return Index = Step.Inputs.Length() - 1;
+    else
+      return false;
+  end case;
+end function;
+
+// Return the access to operand Index before liveness selects a move or a retained copy.
+public function Input(Step: Ssa.Instruction; Index: int64; Mode: Arc.Class): Arc.Use;
+requires (Index >= 0) and (Index < Step.Inputs.Length());
+begin
+  if Step.Kind = Op.EndBorrow then
+    return Arc.Use.Unlink;
+  elsif (Step.Kind = Op.MakeClosure) and (Mode in [Arc.Class.ResourceView, Arc.Class.Scoped]) then
+    return Arc.Use.Lend;
+  elsif (Step.Kind = Op.TaskCall) and (Step.Aux0 = cast 11 as uint64) and (Index = 0) then
+    return Arc.Use.WeakTarget;
+  elsif (Mode = Arc.Class.Strong) and (Index = 0)
+    and (Step.Kind in [
+    Op.ReplaceField,
+    Op.ReplaceIndex,
+    Op.Concat,
+    Op.DictRemove
+  ]) and (Step.Aux1 = Exclusive.Consumes)
+  then
+    return Arc.Use.Move;
+  elsif (Mode = Arc.Class.Strong) and Consumes(Step, Index) then
+    return Arc.Use.Move;
+  end if;
+
+  return Arc.Use.Read;
+end function;
+
+function Discarded(Prog: Program.Module; Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  var Signature: uint64 := Op.TypeVoid;
+  if (Step.Kind = Op.Call) and (Step.Aux0 < cast Prog.Routines.Length() as uint64) then
+    Signature := Prog.Routines[cast Step.Aux0 as int64].Signature;
+  elsif (Step.Kind = Op.CallValue) and (Step.Inputs.Length() > 0) then
+    Signature := Graph.ValueTypes[Step.Inputs[0]];
+  elsif (Step.Kind = Op.HostCall) and (Step.Aux0 < cast Prog.HostImports.Length() as uint64) then
+    Signature := Prog.HostImports[cast Step.Aux0 as int64].Signature;
+  elsif (Step.Kind = Op.CallC) and (Step.Aux0 < cast Prog.CImports.Length() as uint64) then
+    Signature := Prog.CImports[cast Step.Aux0 as int64].Signature;
+  elsif Step.Kind = Op.CallCPointer then
+    Signature := Step.Aux0;
+  end if;
+
+  return (Program.TypeKind(Prog, Signature) = Program.KindCallable)
+    and Program.IsManaged(
+    Prog,
+    Prog.Types[cast (Signature - Program.FirstDescriptor) as int64].First
+  );
+end function;
+
+// Return the result obligation for Step in Graph. Resolve discarded calls through Prog.
+public function Output(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction
+): Arc.ResultKind;
+begin
+  const D: int64 := Step.Destination;
+  if D < 0 then
+    if Discarded(Prog, Graph, Step) then
+      return Arc.ResultKind.Discard;
+    end if;
+
+    return Arc.ResultKind.Raw;
+  end if;
+
+  const Mode: Arc.Class := Classify(Prog, Graph.ValueTypes[D], Graph.ValueRoles[D]);
+  if Mode in [Arc.Class.Borrowed, Arc.Class.ResourceView] then
+    return Arc.ResultKind.Borrow;
+  elsif Mode = Arc.Class.Scoped then
+    return Arc.ResultKind.Owner;
+  elsif Mode = Arc.Class.Raw then
+    return Arc.ResultKind.Raw;
+  elsif Step.Kind in [
+    Op.SlotLoad, Op.GlobalGet, Op.LoadBorrow, Op.GetField, Op.GetIndex,
+    Op.ProvenElementRead, Op.DictKeyAt, Op.CRecall, Op.LoadConst
+  ]
+    or ((Step.Kind = Op.TaskCall) and (Step.Aux0 in [cast 3 as uint64, cast 12 as uint64]))
+  then
+    return Arc.ResultKind.Acquire;
+  end if;
+
+  return Arc.ResultKind.Receive;
+end function;
+
+// Return the commit rule for Step. Its SSA metadata identifies the affected storage.
+public function Write(Step: Ssa.Instruction): Arc.Storage;
+begin
+  case Step.Kind of
+    when Op.SlotStore, Op.GlobalSet, Op.StoreBorrow, Op.ReplaceField, Op.ReplaceIndex:
+      return Arc.Storage.Replace;
+    when Op.SlotClear, Op.CUnpin, Op.EndBorrow:
+      return Arc.Storage.Clear;
+    when Op.MakeAggregate, Op.MakeClosure, Op.MakeVariant, Op.AllocArray, Op.InitElement, Op.IndexPlace, Op.FieldPlace:
+      return Arc.Storage.Initialize;
+    when Op.MakeOwnedObject, Op.MoveOwned, Op.DropOwner, Op.TakeField, Op.AppendOwned, Op.CleanupPush, Op.CleanupPop:
+      return Arc.Storage.Resource;
+    when Op.RunGraph:
+      return Arc.Storage.Outputs;
+    when Op.CPin, Op.Borrow, Op.GenerateParallel, Op.RunBatch:
+      return Arc.Storage.Publish;
+    when Op.TaskCall:
+      if Step.Aux0 in [cast 7 as uint64, cast 8 as uint64] then
+        return Arc.Storage.OnAcceptance;
+      elsif Step.Aux0 in [
+        cast 0 as uint64,
+        cast 1 as uint64,
+        cast 6 as uint64,
+        cast 11 as uint64,
+        cast 13 as uint64
+      ]
+      then
+        return Arc.Storage.Publish;
+      elsif Step.Aux0 = cast 9 as uint64 then
+        return Arc.Storage.Clear;
+      end if;
+    else
+      null;
+  end case;
+
+  return Arc.Storage.Unchanged;
+end function;
+
+// Return the cleanup boundary for Step, including work that can fail before commit.
+public function Failure(Step: Ssa.Instruction): Arc.Cleanup;
+begin
+  if Step.Kind in [Op.Call, Op.CallValue] then
+    return Arc.Cleanup.Call;
+  elsif Step.Kind in [
+    Op.MakeAggregate, Op.MakeClosure, Op.MakeVariant, Op.MakeOwnedObject,
+    Op.AllocArray, Op.GenerateParallel, Op.RunBatch, Op.RunGraph
+  ]
+  then
+    return Arc.Cleanup.Partial;
+  elsif (Op.Flags(Step.Kind) and (Op.FlagMayTrap or Op.FlagSafepoint)) <> cast 0 as uint64 then
+    return Arc.Cleanup.Frame;
+  end if;
+
+  return Arc.Cleanup.Infallible;
+end function;
+
+end unit;
+

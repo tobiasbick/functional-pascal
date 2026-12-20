@@ -1,0 +1,406 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+
+unit Native.Runtime.Host.Filesystem.Handles.Temporary;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Metadata as Metadata;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Filesystem.Handles.WindowsRelative as Relative;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsApi as Os;
+uses Native.Runtime.Host.Filesystem.Platform as Platform;
+#else
+uses Native.Runtime.Host.Filesystem.Handles.Posix as Handles;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
+#endif
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function TempPath(
+  Capacity: uint32;
+  Output: Mem.Address
+): uint32 external Kernel32 name 'GetTempPathW';
+
+@Rt.Routine
+function Reopen(
+  File: Mem.Address;
+  Access: uint32;
+  Share: uint32;
+  Flags: uint32
+): Mem.Address external Kernel32 name 'ReOpenFile';
+
+@Rt.Routine
+function DefaultParent(Reply: Mem.Address): Mem.Address;
+begin
+  const Capacity: uint32 := TempPath(cast 0 as uint32, Mem.NullAddress);
+  if Capacity = cast 0 as uint32 then
+    Faults.Native(Reply, Faults.Last());
+    return Mem.NullAddress;
+  end if;
+  const Buffer: Mem.Address := Mem.Allocate(cast Capacity as uint64 * cast 2 as uint64);
+  if Buffer = Mem.NullAddress then
+    Faults.Native(Reply, cast 8 as uint64);
+    return Buffer;
+  end if;
+  const Count: uint32 := TempPath(Capacity, Buffer);
+  if Count <> cast 0 as uint32 and Count < Capacity then
+    return Buffer;
+  end if;
+  const Code: uint64 := if Count = cast 0 as uint32 then
+    Faults.Last()
+  else
+    cast 122 as uint64
+  end if;
+  Mem.Free(Buffer);
+  Faults.Native(Reply, Code);
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+procedure DiscardCreated(File: Mem.Address; Reply: Mem.Address);
+begin
+  const Status: uint64 := Mem.LoadU64(Reply, cast 0 as uint64);
+  const Code: uint64 := Mem.LoadU64(Reply, Layout.HostReplyCode);
+  const Cleanup: Mem.Address := Reopen(
+    File,
+    cast $10000 as uint32,
+    cast 7 as uint32,
+    cast $02200000 as uint32
+  );
+  if Mem.AddressBits(Cleanup) <> cast 18446744073709551615 as uint64 then
+    Os.Remove(Cleanup, Reply, false);
+    Paths.CloseMetadata(Cleanup, Reply);
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+  Mem.StoreU64(Reply, cast 0 as uint64, Status);
+  Mem.StoreU64(Reply, Layout.HostReplyCode, Code);
+end procedure;
+
+@Rt.Routine
+function Reserve(
+  Folder: Mem.Address;
+  Name: Mem.Address;
+  Start: uint64;
+  PrefixLength: uint64;
+  Reader: Mem.Address;
+  Reply: Mem.Address;
+  Directory: boolean
+): Mem.Address;
+begin
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const Leaf: Mem.Address := Addressing.At(Name, Start * cast 2 as uint64);
+  var Count: uint64 := cast 0 as uint64;
+  while Count < cast 32 as uint64 do
+    if not Os.RandomSuffix(Name, Start + PrefixLength, Scratch, cast 16 as uint32) then
+      Faults.Local(Reply, cast 4 as uint64);
+      return Mem.NullAddress;
+    end if;
+
+    Faults.Reset(Reply);
+    const Bytes: Mem.Address := Paths.Encode(Name, Reply);
+    if Bytes = Mem.NullAddress then
+      return Bytes;
+    end if;
+    const File: Mem.Address := Relative.Open(
+      Folder, Leaf, cast 128 as uint32, cast 7 as uint32, cast 2 as uint32,
+      if Directory then
+        cast 1 as uint32
+      else
+        cast 64 as uint32
+      end if, Reply
+    );
+    if File <> Mem.NullAddress then
+      Metadata.Describe(File, Reply);
+      if not Faults.Failed(Reply) and Mem.LoadU8(
+        Reply,
+        Layout.HostReplyPayload + Layout.HostStatIdentified
+      ) = cast 0 as uint8
+      then
+        Faults.Local(Reply, cast 4 as uint64);
+      end if;
+
+      if Faults.Failed(Reply) then
+        DiscardCreated(File, Reply);
+        Mem.Free(Bytes);
+        return Mem.NullAddress;
+      end if;
+
+      Mem.StoreAddress(Reader, cast 0 as uint64, File);
+      Mem.StoreU64(
+        Reader, cast 8 as uint64, if Directory then
+          cast 5 as uint64
+        else
+          cast 0 as uint64
+        end if
+      );
+      return Bytes;
+    end if;
+
+    Mem.Free(Bytes);
+    if (Mem.LoadU64(Reply, cast 0 as uint64) shr cast 32 as uint64) <> cast 5 as uint64 then
+      return Mem.NullAddress;
+    end if;
+
+    Count := Count + cast 1 as uint64;
+  end while;
+
+  Faults.Local(Reply, cast 2 as uint64);
+  return Mem.NullAddress;
+end function;
+
+// Create an anchored temporary file or directory under Parent. Prefix is a validated ASCII span.
+// Transfer the owned reader through Pin and return the owned UTF-8 name. Store identity in Reply.
+@Rt.Routine
+public function Create(
+  Parent: Mem.Address;
+  Prefix: Mem.Address;
+  Pin: Mem.Address;
+  Reply: Mem.Address;
+  Directory: boolean
+): Mem.Address;
+begin
+  const Provided: Mem.Address := if Mem.LoadU64(
+    Parent,
+    Layout.HostSpanLength
+  ) = cast 0 as uint64
+  then
+    DefaultParent(Reply)
+  else
+    Paths.Copy(Parent, Reply)
+  end if;
+  if Provided = Mem.NullAddress then
+    return Provided;
+  end if;
+  const Base: Mem.Address := Paths.Absolute(Provided, Reply);
+  Mem.Free(Provided);
+  if Base = Mem.NullAddress then
+    return Base;
+  end if;
+  const Length: uint64 := Paths.Trim(Base, Paths.WideLength(Base));
+  const AddSeparator: boolean := Length = cast 0 as uint64 or not Paths.Separator(
+    Paths.ReadUnit(Base, Length - cast 1 as uint64)
+  );
+  const Start: uint64 := if AddSeparator then
+    Length + cast 1 as uint64
+  else
+    Length
+  end if;
+  const PrefixLength: uint64 := Mem.LoadU64(Prefix, Layout.HostSpanLength);
+  const Name: Mem.Address := Mem.Allocate(
+    (Start + PrefixLength + cast 33 as uint64) * cast 2 as uint64
+  );
+  const Reader: Mem.Address := Mem.Allocate(cast 16 as uint64);
+  if Name = Mem.NullAddress or Reader = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    Mem.Free(Reader);
+    Mem.Free(Name);
+    Mem.Free(Base);
+    return Mem.NullAddress;
+  end if;
+
+  const Folder: Mem.Address := Os.Open(
+    Base,
+    Reply,
+    cast 160 as uint32,
+    cast 7 as uint32,
+    cast 3 as uint32,
+    cast $02000000 as uint32
+  );
+  Mem.Copy(Name, Base, Length * cast 2 as uint64);
+  Mem.Free(Base);
+  var Bytes: Mem.Address := Mem.NullAddress;
+  if Folder <> Mem.NullAddress then
+    if AddSeparator then
+      Paths.WriteUnit(Name, Length, cast 92 as uint64);
+    end if;
+    const PrefixBytes: Mem.Address := Mem.LoadAddress(Prefix, cast 0 as uint64);
+    var Index: uint64 := cast 0 as uint64;
+    while Index < PrefixLength do
+      Paths.WriteUnit(Name, Start + Index, cast Mem.LoadU8(PrefixBytes, Index) as uint64);
+      Index := Index + cast 1 as uint64;
+    end while;
+
+    Bytes := Reserve(Folder, Name, Start, PrefixLength, Reader, Reply, Directory);
+    discard Platform.Close(Folder);
+  end if;
+
+  Mem.Free(Name);
+  if Bytes = Mem.NullAddress then
+    Mem.Free(Reader);
+  else
+    Mem.StoreAddress(Pin, cast 0 as uint64, Reader);
+  end if;
+
+  return Bytes;
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function GetEnv(Name: Mem.Address): Mem.Address external LibC name 'getenv';
+
+@Rt.Routine
+function MakeFile(Name: Mem.Address; Flags: int32): int32 external LibC name 'mkostemp';
+
+@Rt.Routine
+function MakeDirectory(Name: Mem.Address): Mem.Address external LibC name 'mkdtemp';
+
+@Rt.Routine
+function RemoveDirectory(Name: Mem.Address): int32 external LibC name 'rmdir';
+
+@Rt.Routine
+function ResolveParent(Parent: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  if Mem.LoadU64(Parent, Layout.HostSpanLength) <> cast 0 as uint64 then
+    return Paths.Resolve(Parent, Reply, true);
+  end if;
+  const Setting: Mem.Address := GetEnv(Mem.Text('TMPDIR'));
+  const Name: Mem.Address := if Setting = Mem.NullAddress or Mem.LoadU8(
+    Setting,
+    cast 0 as uint64
+  ) = cast 0 as uint8
+  then
+    Mem.Text('/tmp')
+  else
+    Setting
+  end if;
+  const Span: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  Mem.StoreAddress(Span, cast 0 as uint64, Name);
+  Mem.StoreU64(Span, Layout.HostSpanLength, Text.TextLength(Name));
+  return Paths.Resolve(Span, Reply, true);
+end function;
+
+@Rt.Routine
+function StageName(Base: Mem.Address; Prefix: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Length: uint64 := Text.TextLength(Base);
+  const Count: uint64 := Mem.LoadU64(Prefix, Layout.HostSpanLength);
+  if Length >= cast 18446744073709551608 as uint64 - Count then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Separator: boolean := Length = cast 0 as uint64 or Mem.LoadU8(
+    Base,
+    Length - cast 1 as uint64
+  ) <> cast 47 as uint8;
+  const Start: uint64 := if Separator then
+    Length + cast 1 as uint64
+  else
+    Length
+  end if;
+  const Name: Mem.Address := Mem.Allocate(Start + Count + cast 7 as uint64);
+  if Name = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Name;
+  end if;
+
+  Mem.Copy(Name, Base, Length);
+  if Separator then
+    Mem.StoreU8(Name, Length, cast 47 as uint8);
+  end if;
+
+  Mem.Copy(Addressing.At(Name, Start), Mem.LoadAddress(Prefix, cast 0 as uint64), Count);
+  Mem.Copy(Addressing.At(Name, Start + Count), Mem.Text('XXXXXX'), cast 7 as uint64);
+  return Name;
+end function;
+
+@Rt.Routine
+function OpenStage(Name: Mem.Address; Reply: Mem.Address; Directory: boolean): int32;
+begin
+  if not Directory then
+    const File: int32 := MakeFile(Name, cast 524288 as int32);
+    if File < cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+
+    return File;
+  end if;
+
+  if MakeDirectory(Name) = Mem.NullAddress then
+    Faults.Native(Reply, Faults.Last());
+    return cast -1 as int32;
+  end if;
+  const File: int32 := Os.Open(Name, cast 720896 as int32, cast 0 as uint32);
+  if File < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    discard RemoveDirectory(Name);
+  end if;
+
+  return File;
+end function;
+
+// Create a temporary file or directory under Parent. Prefix is a validated ASCII span.
+// Transfer the owned reader through Pin and return the owned name. Store identity in Reply.
+@Rt.Routine
+public function Create(
+  Parent: Mem.Address;
+  Prefix: Mem.Address;
+  Pin: Mem.Address;
+  Reply: Mem.Address;
+  Directory: boolean
+): Mem.Address;
+begin
+  const Base: Mem.Address := ResolveParent(Parent, Reply);
+  if Base = Mem.NullAddress then
+    return Base;
+  end if;
+  const Name: Mem.Address := StageName(Base, Prefix, Reply);
+  Mem.Free(Base);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  const File: int32 := OpenStage(Name, Reply, Directory);
+  if File < cast 0 as int32 then
+    Mem.Free(Name);
+    return Mem.NullAddress;
+  end if;
+  const Reader: Mem.Address := Handles.Adopt(
+    File, if Directory then
+      cast 5 as uint64
+    else
+      cast 0 as uint64
+    end if, Reply
+  );
+  if Reader <> Mem.NullAddress then
+    const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+    if LinuxStat.File(File, Info) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    else
+      Metadata.Describe(Reply, Info, Name, Text.TextLength(Name));
+    end if;
+
+    if not Faults.Failed(Reply) then
+      Mem.StoreAddress(Pin, cast 0 as uint64, Reader);
+      return Name;
+    end if;
+
+    discard Os.Close(File);
+    Mem.Free(Reader);
+  end if;
+
+  if Directory then
+    discard RemoveDirectory(Name);
+  else
+    discard Os.Unlink(Name);
+  end if;
+
+  Mem.Free(Name);
+  return Mem.NullAddress;
+end function;
+#endif
+
+end unit;
+

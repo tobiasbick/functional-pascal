@@ -1,0 +1,158 @@
+// [Documentation](../../../README.md#canvas-and-bars)
+
+unit Pages.Canvas.Update;
+
+uses Std.Ui.Gui.Canvas as D;
+uses Std.Ui.Gui.Creative as Art;
+uses Std.Ui.Gui.Feedback as F;
+
+uses Pages.Canvas.State as Local;
+
+function Tint(Plan: Local.Trip; Id: int32): F.Tone;
+begin
+  for Card: D.Card in Plan.Cards do
+    if Card.Id = Id then
+      return Card.Tone;
+    end if;
+  end for;
+
+  return F.Tone.Neutral;
+end function;
+
+procedure Join(var Plan: Local.Trip; A: int32; B: int32);
+begin
+  if Plan.NextLine <= 32 then
+    Plan.Lines := Plan.Lines + [
+      D.Line(Id := Plan.NextLine, Source := A, Target := B, Tone := Tint(Plan, B))
+    ];
+    Plan.NextLine := Plan.NextLine + 1;
+  end if;
+end procedure;
+
+procedure Remove(var Plan: Local.Trip; CardId: int32; LineId: int32);
+begin
+  var Cards: array of D.Card := [];
+  for Card: D.Card in Plan.Cards do
+    if Card.Id <> CardId then
+      Cards := Cards + [Card];
+    end if;
+  end for;
+
+  Plan.Cards := Cards;
+  var Lines: array of D.Line := [];
+  for Line: D.Line in Plan.Lines do
+    if (Line.Id <> LineId) and (Line.Source <> CardId) and (Line.Target <> CardId) then
+      Lines := Lines + [Line];
+    end if;
+  end for;
+
+  Plan.Lines := Lines;
+end procedure;
+
+// Commit one proposal from control Id. Keep the two cameras independent.
+function Apply(S: Local.State; Id: string; Value: D.Event): Local.State;
+begin
+  var N: Local.State := S;
+  case Value of
+    when D.Event.Action(const Group: int64, const Index: int64, const Choice: int32):
+      if Id = 'reset' then
+        N.Plan := Local.Trip();
+        N.Plan.Cards[2].Checked := S.Packing;
+      elsif Id = 'canvas-tools' then
+        if Group = 1 then
+          if Index = 3 then
+            N.Mode := Choice;
+          else
+            N.Pressed[Index] := Choice <> 0;
+          end if;
+        end if;
+      elsif Id = 'canvas-result-actions' then
+        if Index = 1 then
+          N.Saved := Choice <> 0;
+        elsif Index = 5 then
+          N.Scale := Choice;
+        elsif Index = 6 then
+          N.Kind := Choice;
+        end if;
+      end if;
+    when D.Event.Formatted(const Style: D.Format, const Flags: int32):
+      N.Format := Style;
+      if (Flags and 2) <> 0 then
+        N.Format.Link := not Style.Link;
+      end if;
+
+      if (Flags and 4) <> 0 then
+        N.Deleted := S.Deleted + 1;
+      end if;
+    when D.Event.Moved(const View: D.Camera):
+      if Id = 'board-trip' then
+        N.Board := View;
+      else
+        N.Graph := View;
+      end if;
+    when D.Event.Options(const Grid: boolean, const Layers: boolean):
+      N.Grid := Grid;
+      N.Layers := Layers;
+    when D.Event.Positioned(const Index: int32, const X: float32, const Y: float32):
+      N.Nodes[cast Index as int64].Area.X := X;
+      N.Nodes[cast Index as int64].Area.Y := Y;
+    when D.Event.Edited(const Card: D.Card):
+      if Card.Id = 2 then
+        N.Packing := Card.Checked;
+      end if;
+
+      for K: int64 := 0 to S.Plan.Cards.Length() - 1 do
+        if S.Plan.Cards[K].Id = Card.Id then
+          N.Plan.Cards[K] := Card;
+        end if;
+      end for;
+    when D.Event.Named(const Number: int32, const Label: string):
+      for K: int64 := 0 to S.Plan.Lines.Length() - 1 do
+        if S.Plan.Lines[K].Id = Number then
+          N.Plan.Lines[K].Label := Label;
+        end if;
+      end for;
+    when D.Event.DeleteCard(const Number: int32):
+      Remove(var N.Plan, Number, -1);
+    when D.Event.DeleteLine(const Number: int32):
+      Remove(var N.Plan, -1, Number);
+    when D.Event.Connect(const A: int32, const B: int32):
+      Join(var N.Plan, A, B);
+    when D.Event.Create(const A: int32, const X: float32, const Y: float32):
+      if S.Plan.NextCard < 16 then
+        const Number: int32 := S.Plan.NextCard;
+        N.Plan.Cards := S.Plan.Cards + [
+          D.Card(
+            Id := Number,
+            Area := Local.Rect(X - 80.0, Y - 20.0, 160.0),
+            Title := 'New idea',
+            Tone := Tint(S.Plan, A)
+          )
+        ];
+        N.Plan.NextCard := Number + 1;
+        if A >= 0 then
+          Join(var N.Plan, A, Number);
+        end if;
+      end if;
+    when D.Event.Selected(const Flags: array of boolean, _):
+      N.Picked := Flags;
+    when D.Event.Open:
+      null;
+  end case;
+
+  return N;
+end function;
+
+// Dispatch Input to its control in Current.
+public function Update(Current: Local.State; Input: Local.Message): Local.State;
+begin
+  case Input of
+    when Local.Message.Design(const Id: string, Art.Event.Canvas(const Value: D.Event)):
+      return Apply(Current, Id, Value);
+    when Local.Message.Design(_, _):
+      return Current;
+  end case;
+end function;
+
+end unit;
+

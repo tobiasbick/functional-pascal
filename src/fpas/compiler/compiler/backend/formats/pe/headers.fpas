@@ -1,0 +1,117 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#executable-headers)
+
+unit Compiler.Backend.Formats.Pe.Headers;
+
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Source.Wire as Wire;
+
+const PeOffset: int64 := 128;
+const FileAlignment: int64 := 512;
+const SectionAlignment: int64 := 4096;
+const OptionalSize: int64 := 240;
+const SectionCount: int64 := 5;
+const SectionWords: int64 := 4;
+const FirstSection: int64 := 3;
+const DataSection: int64 := 2;
+const UnwindSection: int64 := 3;
+const RelocationSection: int64 := 4;
+
+function Zeros(Count: int64): array of uint8;
+begin
+  return array.CreateFilled(Count, cast 0 as uint8);
+end function;
+
+function SectionStart(Index: int64): int64;
+begin
+  return FirstSection + Index * SectionWords;
+end function;
+
+function SectionHeader(
+  Name: string;
+  Flags: int64;
+  Layout: array of int64;
+  Index: int64
+): array of uint8;
+begin
+  const Start: int64 := SectionStart(Index);
+  const LabelBytes: array of uint8 := Name.ToUtf8Bytes();
+  return LabelBytes + Zeros(8 - LabelBytes.Length()) + Wire.Words(
+    [
+      Layout[Start], Layout[Start + 1], Layout[Start + 2], Layout[Start + 3], 0, 0, 0, Flags
+    ]
+  );
+end function;
+
+function Directory(Layout: array of int64; Index: int64; Size: int64): array of uint8;
+begin
+  if Size = 0 then
+    return Zeros(8);
+  end if;
+
+  return Wire.Words([Layout[SectionStart(Index) + 1], Size]);
+end function;
+
+function OptionalHeader(Layout: array of int64): array of uint8;
+begin
+  const Text: int64 := Layout[SectionStart(0) + 2];
+  var Data: int64 := 0;
+  for Index: int64 := 1 to SectionCount - 1 do
+    Data := Data + Layout[SectionStart(Index) + 2];
+  end for;
+
+  const TextRva: int64 := Layout[SectionStart(0) + 1];
+  // PE32+ magic, console subsystem, and high entropy, dynamic base, NX, and terminal server flags.
+  const Fields: array of uint8 := Wire.Words(
+    [$20b, Text, Data, 0, TextRva, TextRva]
+  ) + Wire.I64($140000000) +
+    Wire.Words([SectionAlignment, FileAlignment, 6, 0, 6, 0, Layout[1], Layout[0], 0, $81600003]);
+  // Reserve room for recursive frames with inline objects. Commit one page initially.
+  const Sizes: array of uint8 := Wire.I64(
+    $800000
+  ) + Wire.I64($1000) + Wire.I64($100000) + Wire.I64($1000) + Wire.Words(
+    [0, 16]
+  );
+  const Directories: array of uint8 := Zeros(8) + Directory(
+    Layout,
+    DataSection,
+    Layout[2]
+  ) + Zeros(8) +
+    Directory(Layout, UnwindSection, Layout[SectionStart(UnwindSection)]) + Zeros(8) +
+    Directory(Layout, RelocationSection, Layout[SectionStart(RelocationSection)]) + Zeros(80);
+  return Fields + Sizes + Directories;
+end function;
+
+// Encode the PE32+ headers for the linked Layout, padded to the section data offset.
+// Layout contains the header size, image size, import size, and four words per section.
+// Each section gives its virtual size, RVA, raw size, and raw file offset.
+public function Header(Layout: array of int64): array of uint8;
+requires Layout.Length() = FirstSection + SectionCount * SectionWords;
+begin
+  const DosHeader: array of uint8 := 'MZ'.ToUtf8Bytes() + Zeros(58) + Wire.U32(PeOffset) + Zeros(
+    PeOffset - 64
+  );
+  const Names: array of string := ['.fpas', '.rdata', '.data', '.pdata', '.reloc'];
+  const Flags: array of int64 := [$60000020, $40000040, $c0000040, $40000040, $42000040];
+  var Sections: array of uint8 := [];
+  var Count: int64 := 0;
+  for Index: int64 := 0 to SectionCount - 1 do
+    // Empty groups share their RVA with the following group and have no section entry.
+    if Layout[SectionStart(Index)] > 0 then
+      Sections := Sections + SectionHeader(Names[Index], Flags[Index], Layout, Index);
+      Count := Count + 1;
+    end if;
+  end for;
+
+  // AMD64 machine, executable image, and large address awareness.
+  const Coff: array of uint8 := Wire.Words(
+    [
+      $4550, (Count shl 16) or cast Encoding.CoffMachine as int64, 0, 0, 0,
+      $00220000 or OptionalSize
+    ]
+  );
+  const Headers: array of uint8 := DosHeader + Coff + OptionalHeader(Layout) + Sections;
+  return Headers + Zeros(Layout[0] - Headers.Length());
+end function;
+
+end unit;
+

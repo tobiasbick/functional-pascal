@@ -1,0 +1,207 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+program TypesExtra;
+
+type Pair = record
+  // First value in the pair.
+  public Left: int64;
+  // Second value in the pair.
+  public Right: int64;
+
+  // Return a pair with A on the left and B on the right.
+  public static function Make(A: int64; B: int64): Pair;
+  begin
+    return Pair(Left := A, Right := B);
+  end function;
+end record;
+
+type Color = enum
+  Red;
+  Green;
+  Blue;
+end enum;
+
+// Type aliases.
+type IntAlias = int64;
+
+type ByteList = array of uint8;
+
+type IntMapper = function(X: int64): int64;
+
+type PairAlias = Pair;
+
+type ColorAlias = Color;
+
+// Distinct types over integers, decimal, string, boolean and aliases.
+type Meters = distinct int64;
+
+type Price = distinct decimal;
+
+type UserId = distinct string;
+
+type ReadyFlag = distinct boolean;
+
+type Distance = distinct IntAlias;
+
+// Subrange types including compile-time constant bounds.
+const MaxSlot: int64 := 7;
+
+type Percent = int64 range 0..100;
+
+type Offset = int64 range -10..10;
+
+type Slot = IntAlias range 0..MaxSlot;
+
+// Error types with optional payloads and messages.
+type AppError = error
+  NotFound = 'Item was not found';
+  InvalidInput(Code: int64; Detail: string) = 'Invalid input';
+  TimedOut;
+end error;
+
+procedure AssertTrue(Flag: boolean; Label: string);
+begin
+  if not Flag then
+    panic(Label);
+  end if;
+end procedure;
+
+function DoubleInt(X: int64): int64;
+begin
+  return X * 2;
+end function;
+
+function LookupValue(Key: int64): result of (int64, AppError);
+begin
+  if Key < 0 then
+    return Error(AppError.InvalidInput(Code := Key, Detail := 'negative'));
+  elsif Key = 0 then
+    return Error(AppError.NotFound);
+  elsif Key = 99 then
+    return Error(AppError.TimedOut);
+  end if;
+
+  return Ok(Key * 10);
+end function;
+
+function DoubleLookup(Key: int64): result of (int64, AppError);
+begin
+  const Value: int64 := try LookupValue(Key);
+  return Ok(Value * 2);
+end function;
+
+function ClassifyPercent(P: Percent): string;
+begin
+  return case P of
+    when 0: 'zero';
+    when 1..49: 'low';
+    when 50..99: 'high';
+    when 100: 'full';
+  end case;
+end function;
+
+function DescribeFlag(F: ReadyFlag): int64;
+begin
+  return case F of
+    when ReadyFlag(true): 1;
+    when ReadyFlag(false): 0;
+  end case;
+end function;
+
+begin
+  // Type aliases work transparently with records, enums, arrays and callables.
+  const Bytes: ByteList := [1, 2, 3];
+  AssertTrue(Bytes.Length() = 3, 'array alias');
+  const Mapper: IntMapper := DoubleInt;
+  AssertTrue(Mapper(6) = 12, 'callable alias');
+  const Pt: PairAlias := PairAlias.Make(3, 4);
+  AssertTrue(Pt.Left + Pt.Right = 7, 'record alias');
+  const Shade: ColorAlias := ColorAlias.Green;
+  AssertTrue(Shade = Color.Green, 'enum alias');
+
+  // Distinct numeric, string and boolean types.
+  const M1: Meters := cast 10 as Meters;
+  const M2: Meters := cast 25 as Meters;
+  const M3: Meters := M1 + M2;
+  AssertTrue(cast M3 as int64 = 35, 'distinct add/unwrap');
+  AssertTrue(cast -M1 as int64 = -10, 'distinct unary neg');
+  AssertTrue(M1 < M2, 'distinct ordering');
+  AssertTrue(M3 is Meters(35), 'distinct is pattern');
+
+  const OneMeter: Meters := cast 1 as Meters;
+  const Band: int64 := case M1 of
+    when OneMeter: 1;
+    when Meters(2)..Meters(20): 2;
+    else 3;
+  end case;
+  AssertTrue(Band = 2, 'distinct int case range');
+
+  const P1: Price := cast 0.1 as Price;
+  const P2: Price := cast 0.2 as Price;
+  AssertTrue(P1 + P2 = cast 0.3 as Price, 'distinct decimal add');
+  AssertTrue(cast (cast 1.5 as Price / cast 3.0 as Price) as decimal = 0.5, 'distinct decimal div');
+
+  const U1: UserId := cast 'alice' as UserId;
+  const U2: UserId := cast 'bob' as UserId;
+  AssertTrue((U1 < U2) and (cast U1 as string = 'alice'), 'distinct string order and unwrap');
+  const Role: string := case U1 of
+    when UserId('alice'): 'admin';
+    else 'user';
+  end case;
+  AssertTrue(Role = 'admin', 'distinct string case');
+
+  AssertTrue(DescribeFlag(cast true as ReadyFlag) = 1, 'distinct boolean case true');
+  AssertTrue(DescribeFlag(cast false as ReadyFlag) = 0, 'distinct boolean case false');
+  AssertTrue(cast cast true as ReadyFlag as boolean, 'distinct boolean unwrap');
+
+  const D1: Distance := cast 42 as Distance;
+  AssertTrue(cast D1 as int64 = 42, 'distinct over alias');
+
+  // Subranges: literals, arithmetic widening, checked assignment/construction, indexing, exhaustive case.
+  var Pct: Percent := 50;
+  const Over: int64 := Pct + 60;
+  AssertTrue(Over = 110, 'subrange arithmetic widens to int64');
+  Pct := Pct + 25;
+  AssertTrue((Pct = 75) and (Pct < 100) and (Pct > 0), 'subrange assignment and comparisons');
+  const CheckedPct: Percent := cast (Pct - 25) as Percent;
+  AssertTrue(CheckedPct = 50, 'subrange checked constructor');
+
+  const Off: Offset := -10;
+  AssertTrue(-Off = 10, 'subrange unary neg widens');
+
+  const S: Slot := 2;
+  const Table: array of int64 := [100, 200, 300, 400];
+  AssertTrue(Table[S] = 300, 'subrange array index');
+  AssertTrue(ClassifyPercent(0) = 'zero', 'subrange case 0');
+  AssertTrue(ClassifyPercent(25) = 'low', 'subrange case low');
+  AssertTrue(ClassifyPercent(Pct) = 'high', 'subrange case high');
+  AssertTrue(ClassifyPercent(100) = 'full', 'subrange case full');
+  AssertTrue(Pct is 75, 'subrange is pattern');
+
+  // Error families with Result, try, and exhaustive pattern matching.
+  case DoubleLookup(5) of
+    when Ok(const V: int64):
+      AssertTrue(V = 100, 'error result ok');
+    when Error(_):
+      panic('unexpected error');
+  end case;
+
+  case DoubleLookup(-3) of
+    when Ok(_):
+      panic('expected invalid input');
+    when Error(AppError.InvalidInput(const Code: int64, const Detail: string)):
+      AssertTrue((Code = -3) and (Detail = 'negative'), 'error payload match');
+    when Error(AppError.NotFound), Error(AppError.TimedOut):
+      panic('wrong error variant');
+  end case;
+
+  case LookupValue(0) of
+    when Ok(_):
+      panic('expected not found');
+    when Error(const Err: AppError):
+      AssertTrue(Err is AppError.NotFound, 'error is pattern');
+  end case;
+end;
+
+end program;
+

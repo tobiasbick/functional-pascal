@@ -1,0 +1,261 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.Posix.Launch;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.Posix.Environment as Environment;
+uses Native.Runtime.Host.Children.Posix.Group as Group;
+uses Native.Runtime.Host.Children.Posix.Io as Io;
+uses Native.Runtime.Host.Children.Posix.Signals as Signals;
+uses Native.Runtime.Host.Children.Posix.Spawn as Spawner;
+uses Native.Runtime.Host.Children.Posix.Terminal as Terminal;
+uses Native.Runtime.Host.Children.State as State;
+uses Native.Runtime.Host.Children.Streams as Streams;
+uses Native.Runtime.Host.Children.Text as Text;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Files;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure LaunchError(Reply: Mem.Address; Code: uint64);
+begin
+  const Tag: uint64 := case Code of
+    when 2, 20, 36: cast 0 as uint64;
+    when 1, 13: cast 1 as uint64;
+    when 7, 11, 12, 23, 24: cast 2 as uint64;
+    when 22: cast 10 as uint64;
+    else cast 4 as uint64;
+  end case;
+  Faults.WithCode(Reply, Tag, Code);
+end procedure;
+
+@Rt.Routine
+function Arguments(Request: Mem.Address; Count: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  if Count >= cast 2305843009213693951 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Args: Mem.Address := Mem.Allocate((Count + cast 1 as uint64) * cast 8 as uint64);
+  if Args = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Args;
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Bytes: Mem.Address := Text.Copy(Text.Argument(Request, Index), Reply);
+    if Bytes = Mem.NullAddress then
+      Text.FreeTable(Args, Index);
+      return Bytes;
+    end if;
+
+    Mem.StoreAddress(Args, Index * cast 8 as uint64, Bytes);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Mem.StoreAddress(Args, Count * cast 8 as uint64, Mem.NullAddress);
+  return Args;
+end function;
+
+@Rt.Routine
+function PreparePipes(Pipes: Mem.Address; Request: Mem.Address): uint64;
+begin
+  var Code: uint64 := cast 0 as uint64;
+  if Streams.Endpoint(Request, cast 1 as uint64) = Mem.NullAddress then
+    Code := Group.Pipe(Pipes, cast 0 as uint64);
+  end if;
+
+  if Code = cast 0 as uint64 and Streams.Endpoint(Request, cast 2 as uint64) = Mem.NullAddress then
+    Code := Group.Pipe(Addressing.At(Pipes, cast 8 as uint64), cast 0 as uint64);
+  end if;
+
+  if Code = cast 0 as uint64 and Mem.LoadU64(Request, Layout.HostReqStdin) = cast 1 as uint64 then
+    Code := Group.Pipe(Addressing.At(Pipes, cast 16 as uint64), cast 1 as uint64);
+  end if;
+
+  return Code;
+end function;
+
+@Rt.Routine
+function StartTerminal(
+  Child: Mem.Address;
+  Pipes: Mem.Address;
+  Args: Mem.Address;
+  Env: Mem.Address;
+  Directory: Mem.Address;
+  Request: Mem.Address;
+  Work: Mem.Address
+): uint64;
+begin
+  const Name: Mem.Address := Mem.Stack(128);
+  var Code: uint64 := Terminal.Prepare(Mem.LoadU64(Request, Layout.HostReqMode), Name, Pipes);
+  if Code <> cast 0 as uint64 then
+    return Code;
+  end if;
+
+  Code := Spawner.Create(Child, Pipes, Args, Env, Directory, Request, Name, Work);
+  if Code <> cast 0 as uint64 then
+    return Code;
+  end if;
+  const Process: int32 := cast Mem.LoadU64(Child, cast 32 as uint64) as int32;
+  Code := Group.Start(Child, Work, Process);
+  if Code <> cast 0 as uint64 then
+    discard Group.Kill(-Process, cast 9 as int32);
+    discard Group.Wait(Process, Mem.NullAddress);
+  else
+    Mem.StoreU8(Child, cast 3 as uint64, cast 1 as uint8);
+  end if;
+
+  return Code;
+end function;
+
+@Rt.Routine
+procedure FinishPipes(Pipes: Mem.Address; Child: Mem.Address; Started: boolean);
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while Index < cast 3 as uint64 do
+    const ParentEnd: uint64 := if Index = cast 2 as uint64 then
+      cast 4 as uint64
+    else
+      cast 0 as uint64
+    end if;
+    const Base: uint64 := Index * cast 8 as uint64;
+    const Parent: int32 := Group.Descriptor(Pipes, Base + ParentEnd);
+    discard Group.Close(Group.Descriptor(Pipes, Base + cast 4 as uint64 - ParentEnd));
+    if Started and Parent >= cast 0 as int32 then
+      Mem.StoreAddress(Child, cast 8 as uint64 + Base, Files.FileAddress(Parent));
+    else
+      discard Group.Close(Parent);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+end procedure;
+
+@Rt.Routine
+function SpawnTree(
+  Request: Mem.Address;
+  Args: Mem.Address;
+  Env: Mem.Address;
+  Directory: Mem.Address;
+  Scratch: Mem.Address;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  if cast Mem.LoadU8(Request, cast 0 as uint64) as uint64 = Layout.HostOpProcessDetached then
+    const StateArea: Mem.Address := Mem.Stack(48);
+    Mem.Zero(StateArea, cast 48 as uint64);
+    const LaunchCode: uint64 := Spawner.Create(
+      StateArea,
+      Mem.NullAddress,
+      Args,
+      Env,
+      Directory,
+      Request,
+      Mem.Text('/dev/null'),
+      Addressing.At(Scratch, cast 56 as uint64)
+    );
+    if LaunchCode <> cast 0 as uint64 then
+      LaunchError(Reply, LaunchCode);
+    else
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, Mem.LoadU64(StateArea, cast 32 as uint64));
+    end if;
+
+    return Mem.NullAddress;
+  end if;
+  const Child: Mem.Address := Mem.Allocate(cast 472 as uint64);
+  if Child = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Child;
+  end if;
+
+  Mem.Zero(Child, cast 472 as uint64);
+  const Pipes: Mem.Address := Addressing.At(Scratch, cast 32 as uint64);
+  const Work: Mem.Address := Addressing.At(Scratch, cast 56 as uint64);
+  Mem.StoreU64(Pipes, cast 0 as uint64, cast $ffffffffffffffff as uint64);
+  Mem.StoreU64(Pipes, cast 8 as uint64, cast $ffffffffffffffff as uint64);
+  Mem.StoreU64(Pipes, cast 16 as uint64, cast $ffffffffffffffff as uint64);
+  const Mode: uint64 := Mem.LoadU64(Request, Layout.HostReqStdin);
+  var Code: uint64 := cast 0 as uint64;
+  if cast Mem.LoadU8(Request, cast 0 as uint64) as uint64 = Layout.HostOpProcessStartTerminal then
+    Code := StartTerminal(Child, Pipes, Args, Env, Directory, Request, Work);
+  else
+    Code := PreparePipes(Pipes, Request);
+    if Code = cast 0 as uint64 then
+      Code := Group.Start(Child, Work, cast 0 as int32);
+    end if;
+
+    if Code = cast 0 as uint64 and Mode = cast 2 as uint64 then
+      const Previous: int32 := Signals.CurrentGroup();
+      if Signals.TerminalGroup(cast 0 as int32) = Previous then
+        // The keeper already owns the group. Hand over the terminal before the child can open it.
+        const GroupId: int32 := cast Mem.LoadU64(Child, cast 40 as uint64) as int32;
+        Code := Signals.Foreground(GroupId, Work);
+        if Code = cast 0 as uint64 then
+          Mem.StoreU64(Child, cast 56 as uint64, cast Previous as uint64);
+        end if;
+      end if;
+    end if;
+
+    if Code = cast 0 as uint64 then
+      Code := Spawner.Create(Child, Pipes, Args, Env, Directory, Request, Mem.NullAddress, Work);
+    end if;
+  end if;
+
+  if Code <> cast 0 as uint64 then
+    Mem.StoreU64(Child, cast 32 as uint64, cast 0 as uint64);
+  end if;
+
+  FinishPipes(Pipes, Child, Code = cast 0 as uint64);
+
+  if Code = cast 0 as uint64 then
+    return Child;
+  end if;
+
+  Io.Close(Child, Reply);
+  LaunchError(Reply, Code);
+  return Mem.NullAddress;
+end function;
+
+// Start a child with the validated launch options. Transfer owned state on success.
+@Rt.Routine
+public function Start(Request: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Count: uint64 := Mem.LoadU64(
+    Request,
+    Layout.HostReqArguments + Layout.HostSpanLength
+  ) + cast 1 as uint64;
+  const Args: Mem.Address := Arguments(Request, Count, Reply);
+  if Args = Mem.NullAddress then
+    return Args;
+  end if;
+  const Scratch: Mem.Address := Mem.Allocate(cast 760 as uint64);
+  if Scratch = Mem.NullAddress then
+    Text.FreeTable(Args, Count);
+    Faults.Local(Reply, cast 2 as uint64);
+    return Scratch;
+  end if;
+
+  Mem.Zero(Scratch, cast 32 as uint64); // Environment ownership state.
+  const Env: Mem.Address := Environment.Build(Request, Scratch, Reply);
+  const WorkDir: Mem.Address := Addressing.At(Request, Layout.HostReqDirectory);
+  var Directory: Mem.Address := Mem.NullAddress;
+  if Env <> Mem.NullAddress and Mem.LoadU64(WorkDir, Layout.HostSpanLength) <> cast 0 as uint64 then
+    Directory := Text.Copy(WorkDir, Reply);
+  end if;
+  const Child: Mem.Address := if Faults.Failed(Reply) then
+    Mem.NullAddress
+  else
+    SpawnTree(Request, Args, Env, Directory, Scratch, Reply)
+  end if;
+  Mem.Free(Directory);
+  Environment.Close(Scratch);
+  Mem.Free(Scratch);
+  Text.FreeTable(Args, Count);
+  return Child;
+end function;
+
+end unit;
+

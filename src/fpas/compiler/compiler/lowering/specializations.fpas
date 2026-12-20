@@ -1,0 +1,300 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Specializations;
+
+uses Std.Text.Format as Format;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Lowering.Declarations.DataTypes as DataTypes;
+uses Compiler.Lowering.Declarations.Records as RecordLayouts;
+uses Compiler.Lowering.Declarations.Variants as Variants;
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.TypeRules as TypeRules;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure UnsetRecord(
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Name: string;
+  Slots: array of int64;
+  var Cursor: int64
+);
+begin
+  discard Tree;
+  discard Name;
+  discard Slots;
+  discard Cursor;
+  Origin.FailAt(Item.StartByte, 'Generic record compiler is not initialized');
+end procedure;
+
+procedure UnsetRoutine(
+  Tree: Syntax.Pool;
+  Declaration: Nodes.Node;
+  Name: string;
+  Heading: RoutineSymbols.RoutineHeading;
+  IsFunction: boolean;
+  Slot: int64;
+  Captures: array of RoutineSymbols.CaptureInfo
+);
+begin
+  discard Tree;
+  discard Name;
+  discard Heading;
+  discard IsFunction;
+  discard Slot;
+  discard Captures;
+  Origin.FailAt(Declaration.StartByte, 'Generic routine compiler is not initialized');
+end procedure;
+
+// Callback to compile the named record specialization using its reserved slots and advancing
+// the slot cursor.
+public var CompileRecord: procedure(
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Name: string;
+  Slots: array of int64;
+  var Cursor: int64
+) := UnsetRecord;
+// Callback to compile a routine specialization into its assigned slot with the resolved
+// signature and captures.
+public var CompileRoutine: procedure(
+  Tree: Syntax.Pool;
+  Declaration: Nodes.Node;
+  Name: string;
+  Heading: RoutineSymbols.RoutineHeading;
+  IsFunction: boolean;
+  Slot: int64;
+  Captures: array of RoutineSymbols.CaptureInfo
+) := UnsetRoutine;
+
+type PendingRecord = record
+  public Name: string;
+  public Definition: Generics.GenericSource;
+  public Slots: array of int64;
+  public Tree: Syntax.Pool;
+  public Declaration: Nodes.Node;
+end record;
+
+type PendingRoutine = record
+  public Name: string;
+  public Template: Generics.GenericRoutine;
+  public Definition: Generics.GenericSource;
+  public Heading: RoutineSymbols.RoutineHeading;
+  public Slot: int64;
+end record;
+
+var GenericFunctions: array of PendingRoutine := [];
+var SpecializedFunctions: dict of string to int64 := [:];
+var NextGenericFunction: int64 := 0;
+
+var GenericRecords: array of PendingRecord := [];
+var NextGenericRecord: int64 := 0;
+
+function TypeInstanceKey(Key: string; Arguments: array of int64): string;
+begin
+  var Encoded: string := Key + '<';
+  for ArgumentType: int64 in Arguments do
+    Encoded := Encoded + Format.Int64(ArgumentType, Format.Radix.Decimal) + ',';
+  end for;
+
+  return Encoded + '>';
+end function;
+
+function InstantiateData(Key: string; Arguments: array of int64; Position: int64): int64;
+begin
+  const Instance: string := TypeInstanceKey(Key, Arguments);
+  case TypeSymbols.LookupNamedType(Instance) of
+    when Some(const Existing: int64):
+      return Existing;
+    when None:
+      null;
+  end case;
+
+  const Template: Generics.GenericData := Generics.GenericTypes[Key];
+  const Caller: Generics.GenericSource := Generics.SaveGenericSource();
+  const Name: string := TypeInstanceKey(Template.Name, Arguments);
+  const Bound: dict of string to int64 := TypeRules.BindTypeArguments(
+    Template.Definition.Bindings,
+    Template.Parameters,
+    Arguments,
+    Position
+  );
+  Generics.RestoreGenericSource(
+    Template.Definition with
+      Bindings := Bound;
+    end with
+  );
+
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const TemplateSymbol: Model.Symbol := Model.SymbolAt(
+    World,
+    World.Units[Context.UnitId()].TopLevel[Template.Name]
+  );
+  DataTypes.Reserve(
+    Template.Tree,
+    Template.Declaration,
+    Instance,
+    TemplateSymbol.IsOwned,
+    TemplateSymbol.HasCallable,
+    true
+  );
+
+  if Template.Declaration.Tag = Nodes.Kind.RecordType then
+    const Definition: Generics.GenericSource := Generics.SaveGenericSource();
+    const Slots: array of int64 := RecordLayouts.Prepare(
+      Template.Tree,
+      Template.Declaration,
+      Instance,
+      Name
+    );
+    GenericRecords := GenericRecords + [
+      PendingRecord(
+        Name := Name, Definition := Definition, Slots := Slots, Tree := Template.Tree,
+        Declaration := Template.Declaration
+      )
+    ];
+  elsif Template.Declaration.Tag = Nodes.Kind.EnumType then
+    Variants.PrepareEnum(Template.Tree, Template.Declaration, Instance);
+  else
+    Variants.PrepareError(Template.Tree, Template.Declaration, Instance);
+  end if;
+  var Described: int64 := ImageWire.VoidType;
+  case TypeSymbols.LookupNamedType(Instance) of
+    when Some(const Layout: int64):
+      Described := Layout;
+    when None:
+      Generics.RestoreGenericSource(Caller);
+      Origin.FailAt(Position, 'Generic type has no layout');
+  end case;
+
+  Generics.GenericOrigins[Described] := Generics.GenericOrigin(Key := Key, Arguments := Arguments);
+
+  Generics.RestoreGenericSource(Caller);
+  return Described;
+end function;
+
+function InstantiateGenericRoutine(Index: int64; Arguments: array of int64; Position: int64): int64;
+begin
+  const Key: string := TypeInstanceKey(Format.Int64(0 - Index, Format.Radix.Decimal), Arguments);
+  if Key in SpecializedFunctions then
+    return SpecializedFunctions[Key];
+  end if;
+
+  const Template: Generics.GenericRoutine := Generics.GenericRoutines[0 - Index - 1];
+  const Caller: Generics.GenericSource := Generics.SaveGenericSource();
+  const Bound: dict of string to int64 := TypeRules.BindTypeArguments(
+    Template.Definition.Bindings,
+    Template.Parameters,
+    Arguments,
+    Position
+  );
+  const Definition: Generics.GenericSource := Template.Definition with
+    Bindings := Bound;
+  end with;
+  const Name: string := TypeInstanceKey(Template.Name, Arguments);
+  Generics.RestoreGenericSource(Definition);
+  if Template.RecordKey <> '' then
+    const Owner: Generics.GenericData := Generics.GenericTypes[Template.RecordKey];
+    const RecordArguments: array of int64 := array.Generate(
+      Owner.Parameters.Length(), function(At: int64): int64 begin
+        return Arguments[At];
+      end function
+    );
+    discard InstantiateData(Template.RecordKey, RecordArguments, Position);
+  end if;
+  const Heading: RoutineSymbols.RoutineHeading := TypeSyntax.Heading(
+    Context.Tree(),
+    Template.Declaration,
+    Template.IsFunction,
+    Template.AllowSelf
+  );
+  const Slot: int64 := ImageRoutines.ReserveFunction();
+  RoutineSymbols.RecordRoutine(
+    Slot,
+    Heading.ResultType,
+    Heading.ParamNames,
+    Heading.ParamTypes,
+    Heading.ParamModes
+  );
+  if Template.IsNested then
+    RoutineSymbols.SetNestedRoutine(Slot, Template.Captures);
+  end if;
+
+  SpecializedFunctions[Key] := Slot;
+  GenericFunctions := GenericFunctions + [
+    PendingRoutine(
+      Name := Name, Template := Template,
+      Definition := Definition, Heading := Heading, Slot := Slot
+    )
+  ];
+  Generics.RestoreGenericSource(Caller);
+  return Slot;
+end function;
+
+procedure CompileNextGenericRecord();
+begin
+  const Pending: PendingRecord := GenericRecords[NextGenericRecord];
+  NextGenericRecord := NextGenericRecord + 1;
+  Generics.RestoreGenericSource(Pending.Definition);
+  var SlotCursor: int64 := 0;
+  CompileRecord(Pending.Tree, Pending.Declaration, Pending.Name, Pending.Slots, var SlotCursor);
+end procedure;
+
+// Drain the record and routine specialization queues, including work requested by newly
+// compiled bodies.
+public procedure CompileAll();
+begin
+  const Caller: Generics.GenericSource := Generics.SaveGenericSource();
+  const Scope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
+  while (NextGenericRecord < GenericRecords.Length()) or (NextGenericFunction <
+    GenericFunctions.Length()) do
+    Inputs.OnPulse();
+    if NextGenericRecord < GenericRecords.Length() then
+      CompileNextGenericRecord();
+    else
+      const Pending: PendingRoutine := GenericFunctions[NextGenericFunction];
+      NextGenericFunction := NextGenericFunction + 1;
+      Generics.RestoreGenericSource(Pending.Definition);
+      const RoutineScope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
+      Generics.InstallLocalRoutines(Pending.Template.LocalRoutines);
+      CompileRoutine(
+        Context.Tree(),
+        Pending.Template.Declaration,
+        Pending.Name,
+        Pending.Heading,
+        Pending.Template.IsFunction,
+        Pending.Slot,
+        Pending.Template.Captures
+      );
+      Sym.ResumeFrameScope(RoutineScope);
+    end if;
+  end while;
+
+  Sym.ResumeFrameScope(Scope);
+  Generics.RestoreGenericSource(Caller);
+end procedure;
+
+// Install the specialization callbacks and clear the cached instances and pending work.
+public procedure Reset();
+begin
+  Generics.InstantiateType := InstantiateData;
+  Generics.InstantiateRoutine := InstantiateGenericRoutine;
+  SpecializedFunctions := [:];
+  GenericFunctions := [];
+  NextGenericFunction := 0;
+  GenericRecords := [];
+  NextGenericRecord := 0;
+end procedure;
+
+end unit;
+

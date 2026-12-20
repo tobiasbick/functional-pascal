@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-math-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-math-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Math"]
+}

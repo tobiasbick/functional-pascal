@@ -1,0 +1,248 @@
+// [Documentation](../../../../../../../docs/pascal/std/ui/gui/canvas.md)
+
+unit Std.Ui.Gui.Canvas.Bars.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Text.Format as Numbers;
+uses Std.Ui.Gui.Canvas as D;
+uses Std.Ui.Gui.Canvas.Bars.Native as N;
+uses Std.Ui.Gui.Developer.Rows as Rows;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Cui as R;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Layout.Native as Layout;
+uses Std.Ui.Gui.Navigation.Native as Nav;
+
+library Cui 'cui';
+
+// Hold Value in the frame and return its address.
+public function Text(Ui: R.Context; Value: string): N.Text;
+begin
+  return R.FrameText(Ui, Value).Unwrap();
+end function;
+
+// Return no address for an empty Value.
+public function Optional(Ui: R.Context; Value: string): option of N.Text;
+begin
+  if Value = '' then
+    return None;
+  end if;
+
+  return R.FrameText(Ui, Value);
+end function;
+
+// Open a container with Style.
+public procedure Box(Ui: R.Context; Style: R.BoxOptions);
+begin
+  using const O: C.Block of R.BoxOptions := C.Allocate(1);
+  O.Store(0, Style);
+  discard R.Box(Ui, O.Address());
+end procedure;
+
+// Resolve a layout role to a theme token.
+public function Color(Role: L.ColorRole): R.Color;
+begin
+  return Layout.Color(L.Color.Theme(Role));
+end function;
+
+function Activate(Ui: R.Context; Key: string; Item: D.Tool): option of int32;
+begin
+  case Item of
+    when D.Tool.Button(const Icon: string, const Caption: string, const Hint: string, const Keys: string, const Pressed: option of boolean, const Tone: F.Tone):
+      var Style: N.Tool := N.Tool(
+        Label := Optional(Ui, Caption),
+        Hint := Optional(Ui, Hint),
+        Keys := Optional(Ui, Keys),
+        Tone := Tone
+      );
+      const Flag: cpointer of boolean := Rows.Space(Ui, 1);
+      C.Store(Flag, false);
+      if Pressed is Some(_) then
+        C.Store(Flag, Pressed.Unwrap());
+        Style.Toggle := Some(Flag);
+      end if;
+
+      if N.Button(Ui, Optional(Ui, Icon), var Style) then
+        return Some(
+          if C.Load(Flag) then
+            1
+          else
+            0
+          end if
+        );
+      end if;
+    when D.Tool.Primary(const Icon: string, const Hint: string):
+      var Style: N.Tool := N.Tool(Hint := Optional(Ui, Hint));
+      if N.Primary(Ui, Text(Ui, Icon), var Style) then
+        return Some(0);
+      end if;
+    when D.Tool.Modes(const Glyphs: array of string, const Labels: array of string, const Index: int32):
+      var Style: N.Radio := N.Radio(Names := Rows.Texts(Ui, Labels));
+      var Value: int32 := Index;
+      if N.Modes(
+        Ui,
+        Text(Ui, Key),
+        Rows.Texts(Ui, Glyphs),
+        cast Labels.Length() as int32,
+        var Value,
+        var Style
+      )
+      then
+        return Some(Value);
+      end if;
+    when D.Tool.Cycle(const Hint: string, const Labels: array of string, const Index: int32):
+      var Style: N.Tool := N.Tool(Hint := Optional(Ui, Hint));
+      var Value: int32 := Index;
+      if N.Cycle(
+        Ui,
+        Text(Ui, Key),
+        Rows.Texts(Ui, Labels),
+        cast Labels.Length() as int32,
+        var Value,
+        var Style
+      )
+      then
+        return Some(Value);
+      end if;
+    when D.Tool.Divider:
+      N.Divider(Ui);
+  end case;
+
+  return None;
+end function;
+
+// Submit Groups in order and return all actions in the toolbar.
+public function Toolbar(
+  Ui: R.Context;
+  Id: string;
+  Groups: array of array of D.Tool;
+  Floating: boolean
+): array of D.Event;
+begin
+  var Changes: array of D.Event := [];
+  var Style: N.Bar := N.Bar(
+    Style := if Floating then
+      2
+    else
+      1
+    end if
+  );
+  N.Start(Ui, Text(Ui, Id), var Style);
+  for K: int64 := 0 to Groups.Length() - 1 do
+    const Grouped: boolean := not Floating and not (Groups[K][0] is D.Tool.Primary(_, _));
+    if Grouped then
+      N.Group(Ui);
+    end if;
+
+    for J: int64 := 0 to Groups[K].Length() - 1 do
+      const Hit: option of int32 := Activate(
+        Ui,
+        Numbers.Int64(K, Numbers.Radix.Decimal) + '-' + Numbers.Int64(J, Numbers.Radix.Decimal),
+        Groups[K][J]
+      );
+      if Hit is Some(_) then
+        Changes := Changes + [D.Event.Action(K, J, Hit.Unwrap())];
+      end if;
+    end for;
+
+    if Grouped then
+      N.EndGroup(Ui);
+    end if;
+  end for;
+
+  N.Finish(Ui);
+  return Changes;
+end function;
+
+// Draw the checkbox list and anchor its bulk bar to the list bounds.
+public function Files(Ui: R.Context; Id: string; Items: array of D.FileRow): array of D.Event;
+begin
+  const Fill: R.Extent := R.Extent(Kind := R.SizeKind.Grow);
+  const Key: N.Text := Text(Ui, Id);
+  const Flags: cpointer of boolean := Rows.Space(Ui, Items.Length());
+  Box(
+    Ui,
+    R.BoxOptions(
+      Id := Some(Key),
+      Width := Fill,
+      MinWidth := 280.0,
+      MaxWidth := 520.0,
+      Padding := 4.0,
+      Gap := 2.0,
+      Background := Color(L.ColorRole.Surface),
+      Border := 1.0,
+      Radius := 14.0
+    )
+  );
+  using const Style: C.Block of Nav.TextOptions := C.Allocate(1);
+  const Muted: R.Color := Color(L.ColorRole.TextMuted);
+  Style.Store(0, Nav.TextOptions(Points := 12.0, Color := Muted, Tabular := true));
+  for K: int64 := 0 to Items.Length() - 1 do
+    N.Push(Ui, cast K as int32);
+    var Picked: boolean := Items[K].Selected;
+    Box(
+      Ui, R.BoxOptions(
+        Flow := L.Flow.Row,
+        Width := Fill,
+        Height := R.Extent(Kind := R.SizeKind.Fixed, Value := 44.0),
+        PadX := 10.0,
+        Gap := 12.0,
+        Align := L.Alignment.Center,
+        Radius := 10.0,
+        Background := if Picked then
+          Color(L.ColorRole.AccentSubtle)
+        else
+          R.Color()
+        end if
+      )
+    );
+    discard R.Checkbox(Ui, Text(Ui, '##pick'), var Picked, None);
+    C.Store(C.Offset(Flags, K), Picked);
+    N.Icon(Ui, Text(Ui, Icons.Image), 15.0, Nav.ResolveColor(Ui, Muted));
+    Box(Ui, R.BoxOptions(Width := Fill));
+    R.Label(Ui, Text(Ui, Items[K].Name));
+    R.EndBox(Ui);
+    Nav.Text(Ui, Text(Ui, Items[K].Size), Style.Address());
+    R.EndBox(Ui);
+    R.PopId(Ui);
+  end for;
+
+  R.EndBox(Ui);
+  using const Actions: C.Block of N.Action := C.Allocate(3);
+  Actions.Store(0, N.Action(Icon := Text(Ui, Icons.Move), Label := Text(Ui, 'Move')));
+  Actions.Store(1, N.Action(Icon := Text(Ui, Icons.Copy), Label := Text(Ui, 'Copy')));
+  Actions.Store(
+    2,
+    N.Action(Icon := Text(Ui, Icons.Trash), Label := Text(Ui, 'Delete'), Tone := F.Tone.Danger)
+  );
+  var Options: N.Bulk := N.Bulk(
+    Selected := Flags,
+    Count := cast Items.Length() as int32,
+    Anchor := R.MakeId(Ui, Key)
+  );
+  const Action: int32 := N.Selection(
+    Ui,
+    Text(Ui, Id + '-bulk'),
+    0,
+    Actions.Address(),
+    3,
+    var Options
+  );
+  var Next: array of boolean := [];
+  var Changed: boolean := Action <> -1;
+  for K: int64 := 0 to Items.Length() - 1 do
+    const Flag: boolean := C.Load(C.Offset(Flags, K));
+    Changed := Changed or (Flag <> Items[K].Selected);
+    Next := Next + [Flag];
+  end for;
+
+  if Changed then
+    return [D.Event.Selected(Next, Action)];
+  end if;
+
+  return [];
+end function;
+
+end unit;
+

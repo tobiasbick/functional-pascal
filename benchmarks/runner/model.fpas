@@ -1,0 +1,283 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#runner-source)
+
+unit Benchmarks.Runner.Model;
+
+uses Std.Collections.Arrays as Arrays;
+
+// Selectable projects in default execution order.
+public const Groups: array of string := [
+  'self-build',
+  'collections',
+  'strings',
+  'values',
+  'unicode',
+  'tui',
+  'regex',
+  'dict-remove',
+  'owned-append',
+  'gzip',
+  'pipes',
+  'search',
+  'returns',
+  'membership',
+  'arrays',
+  'dictionary',
+  'schema',
+  'heap',
+  'lifetimes',
+  'lifetimes-serial'
+];
+
+// Failure reported while configuring, running, or saving benchmark measurements.
+public type BenchError = error
+  // Invalid user option or argument value.
+  Usage(Message: string);
+  // Build, workload, profile, or file I/O failure during execution.
+  Failed(Message: string);
+end error;
+
+// Configuration for one benchmark suite run.
+public type Config = record
+  // Repository root directory containing `fpas.workspace`.
+  public Repository: string;
+  // Path to the `fpas` compiler executable under test.
+  public Compiler: string;
+  // Optional comparison compiler. The baseline runs first in odd pairs.
+  public Baseline: string := '';
+  // Logical processor index, or -1 to inherit the current affinity.
+  public Cpu: int64 := -1;
+  // Ordered benchmark groups to run.
+  public Benchmarks: array of string;
+  // Report format written to stdout (`text` or `json`).
+  public Format: string := 'text';
+  // Optional destination file for the JSON report.
+  public OutputPath: string := '';
+  // Timed unprofiled runs per workload benchmark.
+  public Iterations: int64 := 3;
+  // Warmup runs before timing each workload benchmark.
+  public Warmup: int64 := 1;
+  // Timed unprofiled builds for the compiler self-build benchmark.
+  public SelfBuildIterations: int64 := 1;
+  // Whether to pass `--quick` to workload programs.
+  public Quick: boolean := false;
+  // Whether to skip the `FPAS_PROFILE_OUTPUT` allocation pass.
+  public SkipProfile: boolean := false;
+  // Per-command timeout in milliseconds.
+  public TimeoutMs: uint64 := 600000;
+end record;
+
+// Min, median, max, and raw elapsed samples in nanoseconds.
+public type TimingSummary = record
+  // Median elapsed nanoseconds across the samples.
+  public MedianNs: uint64 := 0;
+  // Minimum elapsed nanoseconds across the samples.
+  public MinNs: uint64 := 0;
+  // Maximum elapsed nanoseconds across the samples.
+  public MaxNs: uint64 := 0;
+  // Median absolute deviation from the median in nanoseconds.
+  public MadNs: uint64 := 0;
+  // Individual elapsed nanoseconds in execution order.
+  public SamplesNs: array of uint64 := [];
+end record;
+
+// Allocation, heap, and ARC counters read from `FPAS_PROFILE_OUTPUT`.
+public type ProfileStats = record
+  // Whether profiling data was collected for this benchmark.
+  public Available: boolean := false;
+  // Wall-clock duration recorded by the profiler in nanoseconds.
+  public WallNs: int64 := 0;
+  // Active execution duration recorded by the profiler in nanoseconds.
+  public ActiveNs: int64 := 0;
+  // ARC duration recorded by the profiler in nanoseconds.
+  public ArcNs: int64 := 0;
+  // Total routine calls recorded by the profiler.
+  public Calls: int64 := 0;
+  // Total managed heap allocations recorded by the profiler.
+  public Allocations: int64 := 0;
+  // Total managed heap bytes allocated during the profiled run.
+  public AllocatedBytes: int64 := 0;
+  // Peak live managed heap size in bytes during the profiled run.
+  public PeakHeapBytes: int64 := 0;
+  // Peak resident process memory in bytes.
+  public PeakResidentBytes: int64 := 0;
+  // Native allocations recorded by the runtime.
+  public NativeAllocations: int64 := 0;
+  // Cumulative bytes requested from the native allocator.
+  public NativeAllocatedBytes: int64 := 0;
+  // Shared ARC commits during the profiled run.
+  public ArcCommits: int64 := 0;
+  // Consuming updates that regained exclusive access.
+  public ArcRecovered: int64 := 0;
+  // Constructors that reused a block at its last read.
+  public ArcReused: int64 := 0;
+  // Checks that settled pending references on one execution.
+  public ArcSettles: int64 := 0;
+  // Time for those local checks, included in ArcNs.
+  public ArcSettleNs: int64 := 0;
+end record;
+
+// Recorded measurements for one benchmark entry.
+public type BenchmarkResult = record
+  // Benchmark row identifier.
+  public Name: string;
+  // Uncached build time in nanoseconds.
+  public BuildNs: uint64;
+  // CPU time of the build, or the median for a self-build.
+  public BuildCpuNs: uint64;
+  // Compiled native executable size in bytes.
+  public ExecutableBytes: uint64;
+  // Unprofiled wall-clock run times across iterations.
+  public RunNs: TimingSummary;
+  // Unprofiled child CPU times in the same order as RunNs.
+  public CpuNs: TimingSummary;
+  // Allocation and ARC metrics from one profiled run.
+  public Profile: ProfileStats;
+  // Deterministic workload checksum, or empty for `self-build`.
+  public Checksum: string := '';
+end record;
+
+// Complete benchmark report covering all executed benchmarks.
+public type SuiteReport = record
+  // Operating system platform reported by `Std.Process.Platform`.
+  public Platform: string;
+  // Absolute path to the measured compiler executable.
+  public Compiler: string;
+  // Absolute path to the comparison compiler, or an empty string.
+  public BaselineCompiler: string;
+  // Baseline rows in the same order as Benchmarks, or an empty array.
+  public Baseline: array of BenchmarkResult;
+  // Logical processor index, or -1 for inherited affinity.
+  public Cpu: int64;
+  // Whether workloads ran in `--quick` mode.
+  public Quick: boolean;
+  // Whether allocation profiling ran.
+  public Profiled: boolean;
+  // Workload iteration count.
+  public Iterations: int64;
+  // Workload warmup count.
+  public Warmup: int64;
+  // Self-build iteration count.
+  public SelfBuildIterations: int64;
+  // Per-benchmark results in execution order.
+  public Benchmarks: array of BenchmarkResult;
+end record;
+
+function Median(Ordered: array of uint64): uint64;
+begin
+  const Mid: int64 := Ordered.Length() div 2;
+  if (Ordered.Length() mod 2) = 1 then
+    return Ordered[Mid];
+  end if;
+
+  return Ordered[Mid - 1] + (Ordered[Mid] - Ordered[Mid - 1]) div 2;
+end function;
+
+// Compute the median, median absolute deviation and range of nonempty Samples in nanoseconds.
+public function SummarizeTimings(Samples: array of uint64): TimingSummary;
+requires Samples.Length() > 0;
+ensures (Summary: TimingSummary): (Summary.MinNs <= Summary.MedianNs) and (Summary.MedianNs <=
+  Summary.MaxNs);
+begin
+  const Ordered: array of uint64 := Arrays.Sort(Samples);
+  const Count: int64 := Ordered.Length();
+  const Center: uint64 := Median(Ordered);
+  var Deviations: array of uint64 := [];
+  for Value: uint64 in Samples do
+    Deviations := Deviations + [
+      if Value >= Center then
+        Value - Center
+      else
+        Center - Value
+      end if
+    ];
+  end for;
+
+  return TimingSummary(
+    MedianNs := Center,
+    MadNs := Median(Arrays.Sort(Deviations)),
+    MinNs := Ordered[0],
+    MaxNs := Ordered[Count - 1],
+    SamplesNs := Samples
+  );
+end function;
+
+// Format unsigned `Value` as base-10 ASCII digits.
+public function FormatU64(Value: uint64): string;
+ensures (Digits: string): Digits.Length() > 0;
+begin
+  const Tail: string := string.FromCodePoint(48 + cast (Value mod 10) as int64);
+  if Value < 10 then
+    return Tail;
+  end if;
+
+  return FormatU64(Value div 10) + Tail;
+end function;
+
+// Format signed `Value` as base-10 ASCII digits.
+public function FormatI64(Value: int64): string;
+ensures (Digits: string): Digits.Length() > 0;
+begin
+  if Value < 0 then
+    const Magnitude: uint64 := cast - (Value + 1) as uint64 + 1;
+    return '-' + FormatU64(Magnitude);
+  end if;
+
+  return FormatU64(cast Value as uint64);
+end function;
+
+// Row names for one compiled workload.
+public function Cases(Name: string): array of string;
+begin
+  if Name = 'unicode' then
+    return ['unicode-ascii', 'unicode-mixed', 'utf8-ascii', 'utf8-mixed', 'unicode-category'];
+  elsif Name = 'tui' then
+    return ['tui', 'tui-clip'];
+  elsif Name = 'collections' then
+    return ['collections', 'tree-map', 'list-set', 'list-history', 'priority-queue', 'list-large'];
+  elsif Name = 'schema' then
+    return ['schema', 'schema-unique'];
+  elsif Name = 'regex' then
+    return ['regex', 'regex-miss'];
+  elsif Name = 'gzip' then
+    return ['gzip-encode', 'gzip-decode', 'gzip-stream'];
+  elsif Name = 'search' then
+    return [
+      'byte-search',
+      'string-search',
+      'string-index',
+      'string-periodic',
+      'string-replace',
+      'string-trim'
+    ];
+  elsif Name = 'membership' then
+    return ['membership-enum', 'membership-int'];
+  elsif Name = 'arrays' then
+    return ['array-sort', 'array-sorted', 'array-filter', 'array-same'];
+  elsif Name = 'dictionary' then
+    return ['dict-keys', 'dict-values', 'dict-paired', 'dict-same', 'dict-versions'];
+  elsif Name = 'lifetimes' then
+    return [
+      'unique-local-4k', 'unique-local-8k', 'unique-expired-4k', 'unique-expired-8k',
+      'unique-live-4k', 'unique-live-8k', 'shared-ancestor',
+      'reuse-record', 'reuse-array', 'map-list', 'map-tree', 'read-wide',
+      'release-list', 'release-wide', 'release-repeated',
+      'traffic-shared-1', 'traffic-shared-4', 'traffic-fresh-1', 'traffic-fresh-4',
+      'queue-cycles', 'weak-promotion', 'mvu-headless'
+    ];
+  elsif Name = 'lifetimes-serial' then
+    return ['serial-read-wide', 'serial-release-wide', 'serial-mvu-headless'];
+  elsif Name <> 'values' then
+    return [Name];
+  end if;
+
+  return [
+    'array-assign', 'dict-assign', 'array-copy', 'dict-copy',
+    'array-once', 'dict-once', 'pages-once',
+    'array-batch', 'dict-batch', 'pages-batch',
+    'array-history', 'dict-history', 'pages-history',
+    'range-index', 'slice-loop', 'slice-copy', 'view-loop', 'view-get'
+  ];
+end function;
+
+end unit;
+

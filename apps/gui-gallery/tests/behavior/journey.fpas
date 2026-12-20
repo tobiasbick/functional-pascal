@@ -1,0 +1,26 @@
+// [Documentation](../../docs/behavior.md#real-window)
+
+unit Tests.Behavior.Journey;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses App.State as Model;
+uses Tests.Support.Journeys as Journeys;
+
+@Test.Fact
+procedure EditFromDesktopAndDrawer();
+begin
+  Assert.Equal(1240.0, Gui.Run(1240.0, 820.0, Journeys.Edit));
+  Assert.Equal(740.0, Gui.Run(740.0, 820.0, Journeys.Edit));
+end procedure;
+
+@Test.Fact
+procedure BrowseDuringSave();
+begin
+  Assert.Equal(Model.Overlay.Closed, Gui.Run(1080.0, 900.0, Journeys.Browse));
+end procedure;
+
+end unit;
+

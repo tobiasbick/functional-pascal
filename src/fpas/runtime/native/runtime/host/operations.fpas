@@ -1,0 +1,199 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Operations;
+
+uses Native.Runtime.Host.Children as Children;
+uses Native.Runtime.Host.Dns as Dns;
+uses Native.Runtime.Host.Filesystem as Filesystem;
+uses Native.Runtime.Host.Filesystem.Contents as Contents;
+uses Native.Runtime.Host.Pipes as Pipes;
+uses Native.Runtime.Host.Resources.Catalog as Catalog;
+uses Native.Runtime.Host.Resources.Temporary as Temporary;
+uses Native.Runtime.Host.Tcp as Tcp;
+uses Native.Runtime.Host.Terminal as Terminal;
+uses Native.Runtime.Host.Tls as Tls;
+uses Native.Runtime.Host.Udp as Udp;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Execute a TCP or UDP request on the dispatcher.
+@Rt.Routine
+procedure fpn_dispatch_sockets(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  if Catalog.Tcp(Operation) then
+    Tcp.Run(Request, Reply, Buffer, Cancel);
+  else
+    Udp.Run(Operation, Request, Reply, Buffer);
+  end if;
+end procedure;
+
+// Execute a TLS request on the dispatcher.
+@Rt.Routine
+procedure fpn_dispatch_tls(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  Tls.Run(Request, Reply, Buffer);
+end procedure;
+
+// Execute a blocking lookup on an I/O worker.
+@Rt.Routine
+procedure fpn_worker_dns(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  Dns.Run(Request, Reply, Buffer, Cancel);
+end procedure;
+
+// Execute a pipe request or its release operation on the dispatcher.
+@Rt.Routine
+procedure fpn_dispatch_pipes(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  Pipes.Run(Operation, Request, Reply, Buffer);
+end procedure;
+
+// Execute a terminal request or its release operation.
+@Rt.Routine
+procedure fpn_worker_terminal(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  Terminal.Run(Operation, Request, Reply, Cancel);
+end procedure;
+
+// Execute a children request or its release operation.
+@Rt.Routine
+procedure fpn_worker_children(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  Children.Run(Operation, Request, Reply, Buffer, Cancel);
+end procedure;
+
+// Execute a temporary request or its release operation.
+@Rt.Routine
+procedure fpn_worker_temporary(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  Temporary.Run(Operation, Request, Reply, Buffer);
+end procedure;
+
+// Dispatch a verified host request. Reply includes trailing scratch space for native calls.
+@Rt.Routine
+procedure Dispatch(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Operation: uint64 := cast Mem.LoadU8(Request, cast 0 as uint64) as uint64;
+  if Catalog.Socket(Operation) then
+    fpn_dispatch_sockets(Request, Reply, Buffer, Cancel);
+  elsif Catalog.Tls(Operation) then
+    fpn_dispatch_tls(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpDnsResolve then
+    fpn_worker_dns(Request, Reply, Buffer, Cancel);
+  elsif Operation >= Layout.HostOpPipeListen and Operation <= Layout.HostOpPipeRelease then
+    fpn_dispatch_pipes(Request, Reply, Buffer, Cancel);
+  elsif Operation >= Layout.HostOpConsoleOpen and Operation <= Layout.HostOpConsoleRelease then
+    fpn_worker_terminal(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpProcessOutput or Operation = Layout.HostOpProcessDetached
+    or (Operation >= Layout.HostOpProcessStart
+    and Operation <= Layout.HostOpProcessRelease)
+    or (Operation >= Layout.HostOpSignalSubscribe and Operation <=
+    Layout.HostOpProcessStartRedirected)
+  then
+    fpn_worker_children(Request, Reply, Buffer, Cancel);
+  elsif Operation >= Layout.HostOpFsTempCreate and Operation <= Layout.HostOpFsTempRelease then
+    fpn_worker_temporary(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpStreamRead or Operation = Layout.HostOpStreamWrite or (Operation >=
+    Layout.HostOpFsShare and Operation <= Layout.HostOpFsWriteAt)
+    or (Operation >= Layout.HostOpFsOpenUnder and Operation <= Layout.HostOpFsReadRelease)
+    or (Operation >= Layout.HostOpStreamPair and Operation <= Layout.HostOpStreamClose)
+  then
+    Filesystem.fpn_worker_fs_open_under(Request, Reply, Buffer, Cancel);
+  elsif Operation >= Layout.HostOpWatchOpen and Operation <= Layout.HostOpWatchRelease then
+    Filesystem.fpn_worker_watch_open(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsStat then
+    Filesystem.fpn_worker_fs_stat(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsSetMetadata then
+    Filesystem.fpn_worker_fs_set_metadata(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsResolvePath then
+    Filesystem.fpn_worker_fs_resolve_path(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsReadLink then
+    Filesystem.fpn_worker_fs_read_link(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsCreateLink then
+    Filesystem.fpn_worker_fs_create_link(Request, Reply, Buffer, Cancel);
+  elsif Operation >= Layout.HostOpFsDirOpen and Operation <= Layout.HostOpFsDirRelease then
+    Filesystem.fpn_worker_fs_dir_open(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsDirCreate then
+    Filesystem.fpn_worker_fs_dir_create(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsList then
+    Filesystem.fpn_worker_fs_list(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsWrite then
+    Filesystem.fpn_worker_fs_write(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsCopy then
+    Filesystem.fpn_worker_fs_copy(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsMove then
+    Filesystem.fpn_worker_fs_move(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsFileDelete then
+    Filesystem.fpn_worker_fs_file_delete(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsDirDelete then
+    Filesystem.fpn_worker_fs_dir_delete(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsTryLock then
+    Filesystem.fpn_worker_fs_try_lock(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsLockRelease then
+    Filesystem.fpn_worker_fs_lock_release(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsRead then
+    Contents.fpn_worker_fs_read(Request, Reply, Buffer, Cancel);
+  elsif Operation = Layout.HostOpFsDigest then
+    Contents.fpn_worker_fs_digest(Request, Reply, Buffer, Cancel);
+  end if;
+end procedure;
+
+// Execute any worker request from a dynamic host binding. Words contains the four worker addresses.
+@Rt.Routine
+public function Dynamic(Words: Mem.Address; Closure: uint64): uint64;
+begin
+  Dispatch(
+    Mem.LoadAddress(Words, cast 0 as uint64), Mem.LoadAddress(Words, cast 8 as uint64),
+    Mem.LoadAddress(Words, cast 16 as uint64), Mem.LoadAddress(Words, cast 24 as uint64)
+  );
+  return cast 0 as uint64;
+end function;
+
+end unit;
+

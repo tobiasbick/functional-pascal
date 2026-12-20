@@ -1,0 +1,40 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/data.md)
+
+unit Std.Ui.Gui.Data;
+
+uses Std.Ui.Gui.Layout as Layout;
+
+// One header with a width, text alignment and sort affordance.
+public type Column = record
+  // Header caption.
+  public Title: string;
+  // Column width. The default shares the available space.
+  public Width: Layout.Extent := Layout.Extent.Fill;
+  // Align plain text cells to the right.
+  public Right: boolean := false;
+  // Allow activation of this header.
+  public Sortable: boolean := false;
+end record;
+
+// Zero-based sort column and direction.
+public type Sort = record
+  // Use -1 to show no active header.
+  public Column: int32 := -1;
+  // Put larger values first.
+  public Descending: boolean := false;
+end record;
+
+// Optional details for a list row.
+public type ItemStyle = record
+  // Second line below the title.
+  public Subtitle: string := '';
+  // Name for the initials at the start of the row.
+  public Avatar: string := '';
+  // Short text at the end of the row.
+  public Trailing: string := '';
+  // Highlight this row.
+  public Selected: boolean := false;
+end record;
+
+end unit;
+

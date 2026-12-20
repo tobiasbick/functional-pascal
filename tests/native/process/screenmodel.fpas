@@ -1,0 +1,42 @@
+// [Documentation](../../../docs/pascal/program-structure/terminal-testing.md#screen-model)
+
+unit Tests.Native.Process.ScreenModel;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure TerminalDecoderHandlesPendingWrapAndWideCells();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  // Use the private decoder directly so a pseudoterminal cannot rewrite the input.
+  const Units: string := Harness.Join(Work.Directory, 'decoder');
+  discard Dir.CreateAll(Units).Unwrap();
+  for Name: string in ['screen.fpas', 'style.fpas', 'ansi.fpas'] do
+    const Source: string := Harness.Join(Root, 'src/fpas/std/test/terminal/' + Name);
+    Harness.Write(
+      Units,
+      Name,
+      Strings.Replace(File.ReadText(Source).Unwrap(), 'Std.Test.Terminal.', 'Decoder.')
+    );
+  end for;
+
+  discard File.Copy(
+    Harness.Join(Root, 'tests/native/process/screen_boundaries.fpas'),
+    Harness.Join(Work.Directory, 'screen_boundaries.fpas')
+  ).Unwrap();
+  Harness.Write(
+    Work.Directory, 'screen.fpasproj',
+    '{"version":1,"name":"screen","kind":"program","entry":"screen_boundaries.fpas","namespaces":["Decoder"]}'
+  );
+  Harness.Compile(Work.Directory, 'screen.fpasproj', 'screen.exe');
+  Harness.Run(Work.Directory, 'screen.exe', [], 0, '', []);
+end procedure;
+
+end unit;
+

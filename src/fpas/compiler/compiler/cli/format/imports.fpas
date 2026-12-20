@@ -1,0 +1,265 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Format.Imports;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Builder as Builder;
+
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// A replacement for one group of uses clauses, at the original byte offsets.
+public type Edit = record
+  // First byte to replace.
+  public First: int64;
+  // First byte after the replaced text.
+  public Past: int64;
+  // Location of the original first uses keyword.
+  public Keyword: int64;
+  // Formatted imports and their attached comments.
+  public Replacement: string;
+end record;
+
+type Import = record
+  public Name: string;
+  public Standard: boolean;
+  public First: int64;
+  public Past: int64;
+  public Keyword: int64;
+  public Body: string;
+end record;
+
+function Horizontal(Byte: uint8): boolean;
+begin
+  return (Byte = 32) or (Byte = 9);
+end function;
+
+function SkipIndent(Data: array of uint8; First: int64; Past: int64): int64;
+begin
+  var At: int64 := First;
+  while (At < Past) and Horizontal(Data[At]) do
+    At := At + 1;
+  end while;
+
+  return At;
+end function;
+
+function CommentAt(Data: array of uint8; At: int64; Past: int64): boolean;
+begin
+  return (At + 1 < Past) and (Data[At] = 47) and (Data[At + 1] = 47);
+end function;
+
+function CrossesDirective(Document: Directives.Document; First: int64; Past: int64): boolean;
+begin
+  for Hidden: Directives.HiddenRange in Document.Hidden do
+    if Hidden.First >= Past then
+      break;
+    end if;
+
+    if Hidden.Past > First then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function LeadingComments(Document: Directives.Document; Line: int64; After: int64): int64;
+begin
+  const Data: array of uint8 := Document.Text;
+  var First: int64 := Line;
+  while First > After do
+    var Past: int64 := First - 1;
+    if (Data[Past] = 10) and (Past > 0) and (Data[Past - 1] = 13) then
+      Past := Past - 1;
+    end if;
+    const Previous: int64 := Text.LineStart(Data, Past);
+    if (Previous < After) or CrossesDirective(Document, Previous, First)
+      or not CommentAt(Data, SkipIndent(Data, Previous, Past), Past)
+    then
+      break;
+    end if;
+
+    First := Previous;
+  end while;
+
+  return First;
+end function;
+
+function ImportBody(
+  Data: array of uint8;
+  Item: Nodes.UsesItem;
+  Keyword: int64;
+  Past: int64
+): string;
+begin
+  // A line comment between tokens needs its original line break.
+  for Index: int64 := Keyword to Past - 1 do
+    if CommentAt(Data, Index, Past) then
+      return Text.Decode(Data, Keyword, Past);
+    end if;
+  end for;
+
+  return 'uses ' + Item.UnitName + ' as ' + Item.Alias + ';';
+end function;
+
+function ReadImport(
+  Document: Directives.Document;
+  Item: Nodes.UsesItem;
+  Keyword: int64;
+  Past: int64;
+  After: int64
+): Import;
+begin
+  const Data: array of uint8 := Document.Text;
+  const CodeLine: int64 := Text.LineStart(Data, Keyword);
+  const OwnLine: boolean := SkipIndent(Data, CodeLine, Keyword) = Keyword;
+  const First: int64 := if OwnLine then
+    LeadingComments(Document, CodeLine, After)
+  else
+    Keyword
+  end if;
+  const Leading: string := if OwnLine then
+    Text.Decode(Data, First, CodeLine)
+  else
+    ''
+  end if;
+  const Last: int64 := Text.LinePast(Data, Past);
+  const Comment: int64 := SkipIndent(Data, Past, Last);
+  const HasTrailing: boolean := CommentAt(Data, Comment, Last);
+  const Trailing: string := if HasTrailing then
+    ' ' + Text.Decode(Data, Comment, Last)
+  else
+    ''
+  end if;
+  const Standard: boolean := (Item.UnitName = 'Std') or Names.IsStandardUnit(Item.UnitName);
+  return Import(
+    Name := Item.UnitName, Standard := Standard, First := First,
+    Past := if HasTrailing then
+      Last
+    else
+      Past
+    end if, Keyword := Keyword,
+    Body := Leading + ImportBody(Data, Item, Keyword, Past) + Trailing
+  );
+end function;
+
+function InSameGroup(Document: Directives.Document; Previous: Import; Next: Import): boolean;
+begin
+  if CrossesDirective(Document, Previous.Past, Next.First) then
+    return false;
+  end if;
+
+  for Index: int64 := Previous.Past to Next.First - 1 do
+    const Byte: uint8 := Document.Text[Index];
+    if not Horizontal(Byte) and (Byte <> 10) and (Byte <> 13) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Before(Left: Import; Right: Import): boolean;
+begin
+  if Left.Standard <> Right.Standard then
+    return Left.Standard;
+  end if;
+
+  return Left.Name < Right.Name;
+end function;
+
+procedure FinishGroup(
+  Data: array of uint8;
+  Group: array of Import;
+  Ending: string;
+  var Edits: array of Edit
+);
+begin
+  if Group.Length() = 0 then
+    return;
+  end if;
+  var First: int64 := Group[0].First;
+  var Past: int64 := Group[Group.Length() - 1].Past;
+  var Output: Builder.Buffer := Builder.Empty();
+  if First > Text.LineStart(Data, First) then
+    while (First > 0) and Horizontal(Data[First - 1]) do
+      First := First - 1;
+    end while;
+
+    Builder.Append(var Output, Ending);
+  end if;
+
+  const Sorted: array of Import := Arrays.SortBy(Group, Before);
+  for Index: int64 := 0 to Sorted.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Output, Ending);
+      if Sorted[Index - 1].Standard <> Sorted[Index].Standard then
+        Builder.Append(var Output, Ending);
+      end if;
+    end if;
+
+    Builder.Append(var Output, Sorted[Index].Body);
+  end for;
+
+  const Last: int64 := Text.LinePast(Data, Past);
+  const Next: int64 := SkipIndent(Data, Past, Last);
+  if Next < Last then
+    Past := Next;
+    Builder.Append(var Output, Ending);
+  end if;
+  const Replacement: string := Builder.Finish(Output);
+  if Replacement <> Text.Decode(Data, First, Past) then
+    Edits := Edits + [
+      Edit(First := First, Past := Past, Keyword := Group[0].Keyword, Replacement := Replacement)
+    ];
+  end if;
+end procedure;
+
+// Plan uses-clause edits for Document with Ending between clauses. Keep directive regions and
+// detached comments in place. Return replacements in original byte order.
+public function Plan(
+  Document: Directives.Document;
+  Heading: Pool.Header;
+  Ending: string
+): array of Edit;
+begin
+  if (Heading.Problems.Length() <> 0) or (Heading.UsesItems.Length() = 0) then
+    return [];
+  end if;
+
+  var PreviousPast: int64 := Tokens.Read(Document, Heading.Range.EndByte).Past;
+  var Group: array of Import := [];
+  var Edits: array of Edit := [];
+  for Item: Nodes.UsesItem in Heading.UsesItems do
+    if Item.Implicit then
+      continue;
+    end if;
+    const Keyword: int64 := Tokens.Read(Document, PreviousPast).At;
+    const Past: int64 := Tokens.Read(Document, Item.AliasSpan.EndByte).Past;
+    if CrossesDirective(Document, Keyword, Past) then
+      FinishGroup(Document.Text, Group, Ending, var Edits);
+      Group := [];
+      PreviousPast := Past;
+      continue;
+    end if;
+    const Row: Import := ReadImport(Document, Item, Keyword, Past, PreviousPast);
+    if (Group.Length() > 0) and not InSameGroup(Document, Group[Group.Length() - 1], Row) then
+      FinishGroup(Document.Text, Group, Ending, var Edits);
+      Group := [];
+    end if;
+
+    Group := Group + [Row];
+    PreviousPast := Row.Past;
+  end for;
+
+  FinishGroup(Document.Text, Group, Ending, var Edits);
+  return Edits;
+end function;
+
+end unit;
+

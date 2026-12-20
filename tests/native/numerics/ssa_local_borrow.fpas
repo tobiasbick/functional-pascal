@@ -1,0 +1,33 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program LocalBorrow;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+procedure Bump(var Value: int64);
+begin
+  Value := Value + 1;
+end procedure;
+
+function After(Start: int64): int64;
+begin
+  var X: int64 := Start;
+  Bump(var X);
+  return X;
+end function;
+
+begin
+  if 'overflow' in Process.Arguments() then
+    discard After(9223372036854775807);
+  end if;
+
+  if After(41) <> 42 then
+    panic('Incorrect value after local borrow');
+  end if;
+
+  Console.WriteLn('42');
+end;
+
+end program;
+

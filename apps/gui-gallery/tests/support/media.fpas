@@ -1,0 +1,260 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Support.Media;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Ui.Gui.Ai as AI;
+uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Feedback as Status;
+
+uses App.Host as AppHost;
+uses App.State as Model;
+uses App.View as Scene;
+uses Pages.Capture.State as Capture;
+uses Pages.Disclosure.State as Disclosure;
+uses Pages.Files.State as Files;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Steps as Steps;
+
+type Frame = Host.Presentation;
+
+type Input = Gui.Input;
+
+type Msg = Model.Message;
+
+// Resolve both outcomes with the subscribed timer. A duplicate completion cannot flip the result.
+public procedure Upload(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.IsTrue(Start.After.Feedback.StorageWarning);
+  Assert.Equal(Status.Status.Idle, Start.After.Feedback.Upload);
+  const Visible: Frame := Steps.Reveal(var D, Start, 'upload-button');
+  const Busy: Frame := Steps.Click(var D, Visible, 'upload-button');
+  Assert.Equal(Status.Status.Busy, Busy.After.Feedback.Upload);
+  Assert.Equal(2000, Scene.Subscribe(Busy.After).Timers[0].IntervalMs);
+  const Held: Frame := Steps.Send(var D, Busy, []);
+  Assert.Empty(Held.Shot.Messages);
+  Assert.Equal(Busy.After.Feedback, Held.After.Feedback);
+  const Finish: Msg := Scene.Subscribe(Busy.After).Timers[0].Tick;
+  const Success: Model.State := AppHost.Dispatch(Busy.After, Finish).Model;
+  Assert.Equal(Status.Status.Success, Success.Feedback.Upload);
+  Assert.Empty(Scene.Subscribe(Success).Timers);
+  Assert.Equal(Success.Feedback, AppHost.Dispatch(Success, Finish).Model.Feedback);
+  const Ready: Frame := Host.Present(var D, Success, []);
+  const Retry: Frame := Steps.Click(var D, Ready, 'upload-button');
+  const Failed: Model.State := AppHost.Dispatch(
+    Retry.After,
+    Scene.Subscribe(Retry.After).Timers[0].Tick
+  ).Model;
+  Assert.Equal(Status.Status.Failed, Failed.Feedback.Upload);
+  Assert.Empty(Scene.Subscribe(Failed).Timers);
+  const FailedFrame: Frame := Host.Present(var D, Failed, []);
+  const EmptyState: Frame := Steps.Reveal(var D, FailedFrame, 'create-project');
+  const Created: Frame := Steps.Click(var D, EmptyState, 'create-project');
+  Assert.Equal(1, Created.Shot.Messages.Length());
+  Assert.Equal(Failed.Feedback, Created.After.Feedback);
+end procedure;
+
+// File fields share a caption. Only the addressed field can commit a file.
+public procedure Browse(var D: Gui.Driver; Start: Frame);
+begin
+  const File: Frame := Steps.Click(var D, Start, 'files');
+  Assert.Equal(
+    [Msg.Capture(Capture.Message.FileAction('files', Cap.Event.Browse))],
+    File.Shot.Messages
+  );
+  const Images: Frame := Steps.Click(var D, File, 'images');
+  Assert.Equal(
+    [Msg.Capture(Capture.Message.FileAction('images', Cap.Event.Browse))],
+    Images.Shot.Messages
+  );
+  const Area: Gui.Bounds := Gui.Find(Images.Shot, 'files').Unwrap().Area;
+  const X: float32 := Area.X + Area.Width / 2.0;
+  const Y: float32 := Area.Y + Area.Height / 2.0;
+  const Hover: Frame := Steps.Send(var D, Images, [Input.FileHoverAt(true, X, Y)]);
+  Assert.Empty(Hover.Shot.Messages);
+  const Dropped: Frame := Steps.Send(
+    var D,
+    Hover,
+    [Input.FileHoverAt(false, X, Y), Input.DropFiles(['skip.txt', 'α.PDF', 'β.png'], X, Y)]
+  );
+  Assert.Equal(
+    [Msg.Capture(Capture.Message.FileAction('files', Cap.Event.Files(['α.PDF', 'β.png'])))],
+    Dropped.Shot.Messages
+  );
+  Assert.Equal('α.PDF', Dropped.After.Capture.LastFile);
+  const Next: Frame := Steps.Send(var D, Dropped, []);
+  Assert.Empty(Next.Shot.Messages);
+  const Target: Gui.Bounds := Gui.Find(Next.Shot, 'images').Unwrap().Area;
+  const Rejected: Frame := Steps.Send(
+    var D,
+    Next,
+    [Input.DropFiles(['file.pdf'], Target.X + 14.0, Target.Y + 12.0)]
+  );
+  Assert.Empty(Rejected.Shot.Messages);
+  const Photo: Frame := Steps.Send(
+    var D,
+    Rejected,
+    [Input.DropFiles(['a.jpg'], Target.X + 14.0, Target.Y + 12.0)]
+  );
+  Assert.Equal(
+    [Msg.Capture(Capture.Message.FileAction('images', Cap.Event.Files(['a.jpg'])))],
+    Photo.Shot.Messages
+  );
+  Assert.Equal('α.PDF', Photo.After.Capture.LastFile);
+  const Canceled: Model.State := AppHost.Dispatch(
+    Images.After,
+    Msg.Capture(Capture.Message.FileAction('files', Cap.Event.Files([])))
+  ).Model;
+  Assert.Equal(Start.After.Capture, Canceled.Capture);
+  const Accepted: Model.State := AppHost.Dispatch(
+    Canceled,
+    Msg.Capture(Capture.Message.FileAction('files', Cap.Event.Files(['α.txt', 'β.txt'])))
+  ).Model;
+  Assert.Equal('α.txt', Accepted.Capture.LastFile);
+end procedure;
+
+// Exercise the real image page and its independent billing action.
+public procedure Billing(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.IsTrue(Start.After.Disclosure.Banner);
+  Assert.IsTrue(Start.After.Disclosure.Billing);
+  Assert.IsFalse(Start.After.Disclosure.Security);
+  Assert.IsTrue(Start.After.Disclosure.Steps[0].Done);
+  Assert.IsFalse(Start.After.Disclosure.Steps[1].Done);
+  Assert.IsFalse(Start.After.Disclosure.Photo);
+  Assert.IsFalse(Start.After.Disclosure.Spoiler);
+  const Paid: Frame := Steps.Click(var D, Start, 'invoices');
+  Assert.Equal([Msg.Disclosure(Disclosure.Message.Handled)], Paid.Shot.Messages);
+  Assert.Equal(Start.After.Disclosure, Paid.After.Disclosure);
+  const Quiet: Frame := Steps.Send(var D, Paid, []);
+  Assert.Empty(Quiet.Shot.Messages);
+end procedure;
+
+// A single sale changes only the revenue, even while image state is being reported.
+public procedure Sale(var D: Gui.Driver; Start: Frame);
+begin
+  const Sold: Frame := Steps.Tap(var D, Start, Steps.Move(Start, 'sale', 0.5, 0.5));
+  Assert.Equal(49497.0, Sold.After.Social.Revenue);
+  const Next: Frame := Steps.Send(var D, Sold, []);
+  Assert.Equal(Sold.After.Social.Revenue, Next.After.Social.Revenue);
+  Assert.Equal(Start.After.Social.Crop, Next.After.Social.Crop);
+end procedure;
+
+// Replay once under reduced motion.
+public procedure Replay(var D: Gui.Driver; Start: Frame);
+begin
+  const Reduced: Frame := Steps.Send(var D, Start, [Input.ReducedMotion(true)]);
+  const Again: Frame := Steps.Tap(var D, Reduced, Steps.Move(Reduced, 'replay', 0.5, 0.5));
+  const Later: Frame := Steps.Send(var D, Again, []);
+  Assert.Equal(Start.After.Motion.Replay + 1, Later.After.Motion.Replay);
+end procedure;
+
+// The voice composer has the same local ID. Drafts must stay independent.
+public procedure Conversation(var D: Gui.Driver; Start: Frame);
+begin
+  const Focus: Frame := Steps.Click(var D, Start, 'composer');
+  const Edit: Frame := Steps.Send(var D, Focus, [Input.EnterText('Hello π')]);
+  Assert.Equal('Hello π', Edit.After.Conversation.Draft);
+  Assert.Equal('', Edit.After.Voice.Draft);
+  Assert.IsFalse(Edit.After.Conversation.Busy);
+  Assert.Equal(Start.After.Conversation.Files, Edit.After.Conversation.Files);
+  const Regenerate: Msg := Msg.Conversation(
+    AI.Event.React(
+      AI.Response(
+        Vote := 0, Copied := false, Regenerate := true, Up := false, Down := false, Share := false
+      )
+    )
+  );
+  const Active: Model.State := AppHost.Dispatch(Edit.After, Regenerate).Model;
+  Assert.IsTrue(Active.Conversation.Busy);
+  const Progress: Model.State := AppHost.Dispatch(
+    Active,
+    Msg.Conversation(AI.Event.Tick(5.0))
+  ).Model;
+  Assert.Equal(5.0, Progress.Conversation.Elapsed);
+  const Retry: Model.State := AppHost.Dispatch(Progress, Regenerate).Model;
+  Assert.Equal(Progress.Conversation, Retry.Conversation);
+  const Completed: Model.State := AppHost.Dispatch(
+    Retry,
+    Msg.Conversation(AI.Event.Tick(4.5))
+  ).Model;
+  Assert.IsFalse(Completed.Conversation.Busy);
+  Assert.Equal(0.0, Completed.Conversation.Elapsed);
+  Assert.Equal(Edit.After.Conversation.Draft, Completed.Conversation.Draft);
+end procedure;
+
+// Capture the knob during a vertical drag and let go before moving back.
+public procedure Mixer(var D: Gui.Driver; Start: Frame);
+begin
+  const Area: Gui.Bounds := Gui.Find(Start.Shot, 'Cutoff').Unwrap().Area;
+  const Origin: Input := Steps.Move(Start, 'Cutoff', 0.5, 0.5);
+  const Dragged: Frame := Steps.Drag(
+    var D,
+    Start,
+    Origin,
+    Input.MoveTo(Area.X + Area.Width / 2.0, Area.Y - 25.0)
+  );
+  Assert.IsTrue(Dragged.After.Mixer.Values[0] > Start.After.Mixer.Values[0]);
+  const Released: Frame := Steps.Send(var D, Dragged, [Origin]);
+  Assert.Equal(Dragged.After.Mixer.Values[0], Released.After.Mixer.Values[0]);
+  Assert.Equal(Start.After.Mixer.Values[1], Released.After.Mixer.Values[1]);
+  const Reset: Frame := Steps.Key(var D, Released, 5);
+  Assert.IsTrue(Reset.After.Mixer.Values[0] > 999.0);
+  Assert.IsTrue(Reset.After.Mixer.Values[0] < 1001.0);
+  const Pan: Frame := Steps.Drag(
+    var D,
+    Reset,
+    Steps.Move(Reset, 'Pan', 0.5, 0.5),
+    Steps.Move(Reset, 'Pan', 0.5, 0.1)
+  );
+  Assert.IsTrue(Pan.After.Mixer.Values[3] > Reset.After.Mixer.Values[3]);
+  const Fader: Frame := Steps.Tap(var D, Pan, Steps.Move(Pan, 'Vocals', 0.5, 0.5));
+  const Wheel: Frame := Steps.Send(var D, Fader, [Input.Scroll(0.0, 1.0)]);
+  Assert.IsTrue(Fader.After.Mixer.Values <> Wheel.After.Mixer.Values);
+  const Home: Frame := Steps.Key(var D, Wheel, 11);
+  Assert.Equal(-48.0, Home.After.Mixer.Values[8]);
+  Assert.Equal(Pan.After.Mixer.Values[4], Home.After.Mixer.Values[4]);
+  const Away: Frame := Steps.Tap(var D, Home, Steps.Move(Home, 'page-0', 0.5, 0.5));
+  Assert.Equal(0, Away.After.Page);
+  Assert.Equal(Pan.After.Mixer.Values[3], Away.After.Mixer.Values[3]);
+end procedure;
+
+// The gallery dialog must close without touching the filesystem.
+public procedure Dialog(var D: Gui.Driver; Start: Frame);
+begin
+  const Show: Frame := Steps.Click(var D, Start, 'show-open');
+  Assert.Equal([Msg.Files(Files.Action.Show('open'))], Show.Shot.Messages);
+  const Opened: Frame := Steps.Send(var D, Show, []);
+  Assert.Equal('open', Opened.After.Files.Dialog);
+  const Cancel: Frame := Steps.Key(var D, Opened, 3);
+  Assert.Equal('', Cancel.After.Files.Dialog);
+  Assert.Equal('', Cancel.After.Files.Chosen);
+  const Closed: Frame := Steps.Send(var D, Cancel, []);
+  const Terminal: Frame := Steps.Reveal(var D, Closed, 'shell');
+  const Focus: Frame := Steps.Tap(var D, Terminal, Steps.Move(Terminal, 'shell', 0.5, 0.5));
+  const Typed: Frame := Steps.Send(var D, Focus, [Input.EnterText('echo gallery')]);
+  const Enter: Frame := Steps.Key(var D, Typed, 2);
+  Assert.ContainsText('echo gallery'#10'gallery'#10, Enter.After.Files.Output);
+end procedure;
+
+// Seek the clip without starting the recorder. Leaving removes the voice clock.
+public procedure Clip(var D: Gui.Driver; Start: Frame);
+begin
+  const Area: Frame := Steps.Reveal(var D, Start, 'clip');
+  const Half: Frame := Steps.Tap(var D, Area, Steps.Move(Area, 'clip', 0.5, 0.5));
+  Assert.Equal(0.5, Half.After.Voice.Progress);
+  Assert.IsFalse(Half.After.Voice.Recording);
+  Assert.Equal(50, Scene.Subscribe(Half.After).Timers[0].IntervalMs);
+  const Away: Frame := Steps.Tap(var D, Half, Steps.Move(Half, 'page-0', 0.5, 0.5));
+  Assert.Equal(0, Away.After.Page);
+  Assert.Empty(Scene.Subscribe(Away.After).Timers);
+  const Late: Model.State := AppHost.Dispatch(
+    Away.After,
+    Scene.Subscribe(Half.After).Timers[0].Tick
+  ).Model;
+  Assert.Equal(Away.After.Voice.Tick, Late.Voice.Tick);
+end procedure;
+
+end unit;
+

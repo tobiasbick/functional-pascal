@@ -1,0 +1,129 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#project)
+
+unit Compiler.Project.Document;
+
+uses Std.Text.Json as Json;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+
+// A parsed JSON manifest with typed access that reports malformed fields at their position.
+public type Manifest = record
+  // Path used in diagnostics.
+  public Path: string;
+  // Bytes that Document was parsed from.
+  public Source: array of uint8;
+  // Parsed JSON nodes.
+  public Document: Json.JsonDocument;
+
+  // Report Message at byte At in Self and keep the recovery Help separate in JSON.
+  public procedure FailWithHelp(Self: Manifest; At: int64; Message: string; Help: string);
+  requires (At >= 0) and (Message <> '');
+  ensures false;
+  begin
+    var Problem: Diagnostics.Diagnostic := Diagnostics.AtRange(
+      Self.Path, Self.Source, At, At, Message, Codes.Manifest, 'project'
+    );
+    Problem.Help := Help;
+    panic(Diagnostics.Report(Problem));
+  end procedure;
+
+  // Stop with Message at byte At in Self and point to the manifest reference.
+  public procedure FailAt(Self: Manifest; At: int64; Message: string);
+  requires (At >= 0) and (Message <> '');
+  ensures false;
+  begin
+    Self.FailWithHelp(At, Message, 'See fpas doc projects for project and workspace fields.');
+  end procedure;
+
+  // Return the node at Index.
+  public function GetNode(Self: Manifest; Index: int64): Json.JsonNode;
+  begin
+    return Self.Document.GetNode(Index);
+  end function;
+
+  // Return the keys and value nodes of the object at Index. Context names it in diagnostics.
+  public function ExpectObject(
+    Self: Manifest;
+    Index: int64;
+    Context: string
+  ): dict of string to int64;
+  begin
+    const Node: Json.JsonNode := Self.GetNode(Index);
+    case Node.Value of
+      when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+        var Entries: dict of string to int64 := [:];
+        for I: int64 := 0 to Keys.Length() - 1 do
+          Entries[Keys[I]] := Values[I];
+        end for;
+
+        return Entries;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+        Self.FailAt(Node.Position, 'Expected a JSON object for ' + Context);
+    end case;
+  end function;
+
+  // Return the string at Index. Context names it in diagnostics.
+  public function ExpectString(Self: Manifest; Index: int64; Context: string): string;
+  begin
+    const Node: Json.JsonNode := Self.GetNode(Index);
+    case Node.Value of
+      when Json.JsonValue.StringValue(const Text: string):
+        return Text;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        Self.FailAt(Node.Position, 'Expected a JSON string for ' + Context);
+    end case;
+  end function;
+
+  // Return the integer at Index. Context names it in diagnostics.
+  public function ExpectInt(Self: Manifest; Index: int64; Context: string): int64;
+  begin
+    const Node: Json.JsonNode := Self.GetNode(Index);
+    case Json.TryToInt64(Node.Value) of
+      when Some(const Number: int64):
+        return Number;
+      when None:
+        Self.FailAt(Node.Position, 'Expected a JSON integer for ' + Context);
+    end case;
+  end function;
+
+  // Return the Boolean at Index. Context names it in diagnostics.
+  public function ExpectBool(Self: Manifest; Index: int64; Context: string): boolean;
+  begin
+    const Node: Json.JsonNode := Self.GetNode(Index);
+    case Node.Value of
+      when Json.JsonValue.BoolValue(const Flag: boolean):
+        return Flag;
+      when Json.JsonValue.NullValue, Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        Self.FailAt(Node.Position, 'Expected a JSON boolean for ' + Context);
+    end case;
+  end function;
+
+  // Return the element nodes of the array at Index. Context names it in diagnostics.
+  public function ExpectArray(Self: Manifest; Index: int64; Context: string): array of int64;
+  begin
+    const Node: Json.JsonNode := Self.GetNode(Index);
+    case Node.Value of
+      when Json.JsonValue.ArrayValue(const Items: array of int64):
+        return Items;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+        Self.FailAt(Node.Position, 'Expected a JSON array for ' + Context);
+    end case;
+  end function;
+end record;
+
+// Parse Contents as the manifest at Path. Report malformed JSON.
+public function DecodeJson(Path: string; Contents: array of uint8): Manifest;
+begin
+  case Json.Parse(Contents) of
+    when Ok(const Document: Json.JsonDocument):
+      return Manifest(Path := Path, Source := Contents, Document := Document);
+    when Error(Json.ParseError.Invalid(const At: int64, const Message: string)):
+      panic(Diagnostics.Report(
+        Diagnostics.AtRange(Path, Contents, At, At, Message, Codes.Manifest, 'project')
+      ));
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,90 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Failures;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Diagnostics as Diagnostics;
+uses Native.Runtime.Frames as Frames;
+uses Native.Runtime.Process as Process;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Native.Runtime.Tasks.Graph as Graph;
+uses Native.Runtime.Tasks.Lifetime as Lifetime;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Saved(Task: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(Task, Layout.TaskExecution + Layout.ExecutionFailureValue);
+end function;
+
+@Rt.Routine
+procedure ReportGroup(
+  Heap: Mem.Address;
+  Execution: Mem.Address;
+  Group: Mem.Address;
+  Primary: Mem.Address;
+  Failure: Mem.Address;
+  Scratch: Mem.Address
+);
+begin
+  Frames.Capture(Execution, Failure);
+  discard Process.Report(Heap, Failure, false, Scratch);
+  Mem.Copy(Addressing.At(Execution, Layout.ExecutionFailureValue), Failure, Layout.FailureSize);
+  Mem.StoreU8(Execution, Layout.ExecutionFailed, cast 1 as uint8);
+
+  var Related: Mem.Address := Mem.LoadAddress(Group, Layout.GroupFailures);
+  while Related <> Mem.NullAddress do
+    if Related <> Primary then
+      const RelatedFailure: Mem.Address := Saved(Related);
+      Frames.Capture(Execution, RelatedFailure);
+      discard Process.Report(Heap, RelatedFailure, true, Scratch);
+    end if;
+
+    Related := Mem.LoadAddress(Related, Layout.TaskNext);
+  end while;
+
+  if Mem.LoadAddress(Group, Layout.GroupGraph) <> Mem.NullAddress then
+    Graph.ReportBlocked(Group);
+  end if;
+end procedure;
+
+// Dispose Group's storage and propagate its primary failure or interruption.
+// Failure is zeroed scratch and OutputScratch holds one writable OS output word.
+@Rt.Routine
+public procedure Join(
+  Heap: Mem.Address;
+  Group: Mem.Address;
+  Failure: Mem.Address;
+  OutputScratch: Mem.Address
+);
+begin
+  const Failed: boolean := Mem.LoadU64(Group, Layout.GroupFailureIndex) <> Layout.TaskNoNode;
+  if Failed then
+    const Primary: Mem.Address := Mem.LoadAddress(Group, Layout.GroupPrimary);
+    if Primary = Mem.NullAddress then
+      Diagnostics.SetText(Failure, Mem.NullAddress, Mem.Text('Could not start native task'));
+    else
+      Mem.Copy(Failure, Saved(Primary), Layout.FailureSize);
+    end if;
+    const Execution: Mem.Address := ExecutionState.Current();
+    if (ExecutionState.Active() = Mem.NullAddress) and (Mem.LoadU8(
+      Execution,
+      Layout.ExecutionFailed
+    ) = cast 0 as uint8)
+    then
+      ReportGroup(Heap, Execution, Group, Primary, Failure, OutputScratch);
+    end if;
+  end if;
+
+  Lifetime.DisposeGroup(Group);
+  if Failed then
+    Process.Fail(Heap, Failure, OutputScratch);
+  elsif Mem.LoadU8(Group, Layout.GroupInterrupted) <> cast 0 as uint8 then
+    Process.Cancel(Heap);
+  end if;
+end procedure;
+
+end unit;
+

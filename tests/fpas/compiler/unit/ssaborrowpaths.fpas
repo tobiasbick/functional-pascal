@@ -1,0 +1,108 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#frame-allocation)
+
+unit Tests.Fpas.Compiler.Unit.SsaBorrowPaths;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.BorrowPaths as Paths;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Verify as Verify;
+
+// Routine 0 passes a root to routine 1. It can also publish routine 1 as a closure.
+function Caller(Indirect: boolean): Ssa.Graph;
+begin
+  var Actions: array of Ssa.Instruction := [
+    Ssa.Instruction(Kind := Op.GlobalPlace, Destination := 0),
+    Ssa.Instruction(Kind := Op.Borrow, Destination := 1, Inputs := [0], Aux0 := 1),
+    Ssa.Instruction(Kind := Op.Call, Inputs := [1], Aux0 := 1),
+    Ssa.Instruction(Kind := Op.EndBorrow, Inputs := [1])
+  ];
+  var Roles: array of uint64 := [Op.RolePlace, Op.RoleBorrow];
+  if Indirect then
+    Actions := Actions + [Ssa.Instruction(Kind := Op.MakeClosure, Destination := 2, Aux0 := 1)];
+    Roles := Roles + [Op.RoleValue];
+  end if;
+
+  return Ssa.Graph(
+    ValueTypes := array.CreateFilled(Roles.Length(), Op.TypeInt64), ValueRoles := Roles,
+    ValueTraced := array.CreateFilled(Roles.Length(), true),
+    Blocks := [Ssa.Block(Operations := Actions, Terminator := Op.TermReturnVoid)]
+  );
+end function;
+
+// Each call forwards a field of the incoming path to Target.
+function Extend(Target: uint64): Ssa.Graph;
+begin
+  return Ssa.Graph(
+    ParameterCount := 1, EntryTypes := [Op.TypeInt64], EntrySlots := [-1],
+    EntryRoles := [Op.RoleBorrow], ValueTypes := array.CreateFilled(3, Op.TypeInt64),
+    ValueRoles := [Op.RoleBorrow, Op.RolePlace, Op.RoleBorrow], ValueTraced := [true, true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.FieldPlace, Destination := 1, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.Borrow, Destination := 2, Inputs := [1], Aux0 := 1),
+          Ssa.Instruction(Kind := Op.Call, Inputs := [2], Aux0 := Target),
+          Ssa.Instruction(Kind := Op.EndBorrow, Inputs := [2])
+        ], Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure GrowingRecursionKeepsTheHeapFallback();
+begin
+  const Graphs: array of Ssa.Graph := [Caller(false), Extend(2), Extend(2)];
+  for Graph: Ssa.Graph in Graphs do
+    Assert.Equal('', Verify.Check(Graph));
+  end for;
+
+  const Depths: array of array of int64 := Paths.Analyze(Program.Module(), Graphs);
+  Assert.Equal(0, Depths[1][0]);
+  Assert.Equal(-1, Depths[2][0]);
+end procedure;
+
+@Test.Fact
+procedure IncomingPrefixFitsAtEightSelectors();
+begin
+  const Chain: array of Ssa.Graph := array.Generate(
+    10, function(I: int64): Ssa.Graph begin
+      return Extend(cast (I + 2) as uint64);
+    end function
+  );
+  const Depths: array of array of int64 := Paths.Analyze(
+    Program.Module(), [Caller(false)] + Chain + [Ssa.Graph()]
+  );
+  Assert.Equal(8, Depths[9][0]);
+  Assert.Equal(-1, Depths[10][0]);
+end procedure;
+
+@Test.Fact
+procedure IndirectEntryInvalidatesDirectAndForwardedBounds();
+begin
+  const Start: Ssa.Graph := Caller(true);
+  Assert.Equal('', Verify.Check(Start));
+  const Leaf: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1, EntryTypes := [Op.TypeInt64], EntrySlots := [-1],
+    EntryRoles := [Op.RoleBorrow], ValueTypes := [Op.TypeInt64], ValueRoles := [Op.RoleBorrow],
+    ValueTraced := [true], Blocks := [Ssa.Block(Parameters := [0], Terminator := Op.TermReturnVoid)]
+  );
+  Assert.Equal('', Verify.Check(Leaf));
+  const Direct: array of array of int64 := Paths.Analyze(
+    Program.Module(), [Caller(false), Extend(2), Leaf]
+  );
+  Assert.Equal(1, Direct[2][0]);
+  const Indirect: array of array of int64 := Paths.Analyze(
+    Program.Module(), [Start, Extend(2), Leaf]
+  );
+  Assert.Equal(-1, Indirect[1][0]);
+  Assert.Equal(-1, Indirect[2][0]);
+end procedure;
+
+end unit;
+

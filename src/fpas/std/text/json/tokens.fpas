@@ -1,0 +1,307 @@
+// [Documentation](../../../../../docs/pascal/std/text/json.md)
+
+unit Std.Text.Json.Tokens;
+
+uses Std.Text.Builder as Builder;
+uses Std.Text.Utf8 as Utf8;
+
+// A failure while reading JSON tokens or syntax.
+public type ParseError = error
+  // The diagnostic Message describes the error at the zero-based byte Position.
+  Invalid(Position: int64; Message: string);
+end error;
+
+// Input bytes and the current byte offset in the JSON tokenizer.
+public type Cursor = record
+  // Original UTF-8 bytes being tokenized.
+  public Source: array of uint8;
+  // Zero-based byte offset of the next unread byte.
+  public Position: int64 := 0;
+end record;
+
+// Return the next input byte from `State` as an integer or -1 at end of input.
+public function PeekByte(State: Cursor): int64;
+begin
+  if State.Position >= State.Source.Length() then
+    return -1;
+  end if;
+
+  return cast State.Source[State.Position] as int64;
+end function;
+
+// Advance `State` past contiguous JSON whitespace.
+public procedure SkipWhitespace(var State: Cursor);
+begin
+  const Bytes: array of uint8 := State.Source;
+  const Start: int64 := State.Position;
+  var Position: int64 := Start;
+  while Position < Bytes.Length() do
+    const Code: uint8 := Bytes[Position];
+    if (Code <> 32) and (Code <> 9) and (Code <> 10) and (Code <> 13) then
+      break;
+    end if;
+
+    Position := Position + 1;
+  end while;
+
+  if Position <> Start then
+    State.Position := Position;
+  end if;
+end procedure;
+
+function HexDigit(Code: int64): int64;
+begin
+  if (Code >= 48) and (Code <= 57) then
+    return Code - 48;
+  elsif (Code >= 65) and (Code <= 70) then
+    return Code - 55;
+  elsif (Code >= 97) and (Code <= 102) then
+    return Code - 87;
+  end if;
+
+  return -1;
+end function;
+
+function ReadHex4(var State: Cursor; At: int64): result of (int64, ParseError);
+begin
+  var Value: int64 := 0;
+  for I: int64 := 1 to 4 do
+    const Digit: int64 := HexDigit(PeekByte(State));
+    if Digit < 0 then
+      return Error(ParseError.Invalid(At, 'Invalid unicode escape in JSON string'));
+    end if;
+
+    Value := Value * 16 + Digit;
+    State.Position := State.Position + 1;
+  end for;
+
+  return Ok(Value);
+end function;
+
+function ReadEscape(var State: Cursor; At: int64): result of (int64, ParseError);
+begin
+  const Code: int64 := PeekByte(State);
+  if Code < 0 then
+    return Error(ParseError.Invalid(At, 'Unterminated escape in JSON string'));
+  end if;
+
+  State.Position := State.Position + 1;
+  if Code = 34 then
+    return Ok(34);
+  elsif Code = 92 then
+    return Ok(92);
+  elsif Code = 47 then
+    return Ok(47);
+  elsif Code = 98 then
+    return Ok(8);
+  elsif Code = 102 then
+    return Ok(12);
+  elsif Code = 110 then
+    return Ok(10);
+  elsif Code = 114 then
+    return Ok(13);
+  elsif Code = 116 then
+    return Ok(9);
+  elsif Code = 117 then
+    const First: int64 := try ReadHex4(var State, At);
+    if (First >= 55296) and (First <= 56319) then
+      if (State.Position + 1 >= State.Source.Length())
+        or (cast State.Source[State.Position] as int64 <> 92) or (cast State.Source[
+        State.Position + 1
+      ] as int64 <> 117)
+      then
+        return Error(ParseError.Invalid(At, 'Unpaired high surrogate in JSON string'));
+      end if;
+
+      State.Position := State.Position + 2;
+      const Second: int64 := try ReadHex4(var State, At);
+      if (Second < 56320) or (Second > 57343) then
+        return Error(ParseError.Invalid(At, 'Invalid low surrogate in JSON string'));
+      end if;
+
+      return Ok(65536 + (First - 55296) * 1024 + (Second - 56320));
+    elsif (First >= 56320) and (First <= 57343) then
+      return Error(ParseError.Invalid(At, 'Unpaired low surrogate in JSON string'));
+    end if;
+
+    return Ok(First);
+  end if;
+
+  return Error(ParseError.Invalid(At, 'Unknown escape sequence in JSON string'));
+end function;
+
+function DecodePart(var State: Cursor; Start: int64; Count: int64): result of (string, ParseError);
+begin
+  case Utf8.DecodeSlice(State.Source, Start, Count) of
+    when Ok(const Text: string):
+      return Ok(Text);
+    when Error(Utf8.DecodeError.InvalidSequence(const Offset: int64)):
+      State.Position := Start + Offset;
+      return Error(
+        ParseError.Invalid(State.Position, 'Invalid UTF-8 byte sequence in JSON string')
+      );
+    when Error(Utf8.DecodeError.InvalidScalar(const Offset: int64)):
+      State.Position := Start + Offset;
+      return Error(ParseError.Invalid(State.Position, 'Invalid UTF-8 scalar in JSON string'));
+  end case;
+end function;
+
+// Read a quoted JSON string at `State`. Return its decoded text and advance past the closing quote
+// on success. Return a parse error on invalid input.
+public function ParseStringText(var State: Cursor): result of (string, ParseError);
+requires (State.Position >= 0) and (State.Position <= State.Source.Length());
+ensures State.Position <= State.Source.Length();
+begin
+  const Start: int64 := State.Position;
+  if PeekByte(State) <> 34 then
+    return Error(ParseError.Invalid(State.Position, 'Expected "'));
+  end if;
+
+  const Bytes: array of uint8 := State.Source;
+  const Size: int64 := Bytes.Length();
+  var PartStart: int64 := Start + 1;
+  var Buffer: Builder.Buffer := Builder.Empty();
+  while true do
+    var At: int64 := PartStart;
+    while At < Size do
+      const Byte: uint8 := Bytes[At];
+      if (Byte = 34) or (Byte = 92) or (Byte < 32) then
+        break;
+      end if;
+
+      At := At + 1;
+    end while;
+
+    // Decode before reporting a delimiter error to preserve the earliest invalid byte.
+    const Part: string := try DecodePart(var State, PartStart, At - PartStart);
+    State.Position := At;
+    if At = Size then
+      return Error(ParseError.Invalid(Start, 'Unterminated JSON string'));
+    elsif Bytes[At] = 34 then
+      State.Position := At + 1;
+      if PartStart = Start + 1 then
+        return Ok(Part);
+      end if;
+
+      return Ok(Builder.Finish(Buffer) + Part);
+    elsif Bytes[At] < 32 then
+      return Error(ParseError.Invalid(At, 'Unescaped control character in JSON string'));
+    end if;
+
+    Builder.Append(var Buffer, Part);
+    // Batch consecutive escapes without copying the preceding text into each append.
+    var Escapes: string := '';
+    for Index: int64 := 1 to 8 do
+      const Slash: int64 := State.Position;
+      if (Slash = Size) or (Bytes[Slash] <> 92) then
+        break;
+      end if;
+
+      State.Position := Slash + 1;
+      const Scalar: int64 := try ReadEscape(var State, Slash);
+      Escapes := Escapes + string.FromCodePoint(Scalar);
+    end for;
+
+    Builder.Append(var Buffer, Escapes);
+    PartStart := State.Position;
+  end while;
+end function;
+
+// Consume `Word` from `State`. Return `Ok(true)` on a match or a parse error reported at byte
+// offset `At`.
+public function ExpectLiteral(
+  var State: Cursor;
+  Word: string;
+  At: int64
+): result of (boolean, ParseError);
+begin
+  const Expected: array of uint8 := Word.ToUtf8Bytes();
+  for I: int64 := 0 to Expected.Length() - 1 do
+    if PeekByte(State) <> cast Expected[I] as int64 then
+      return Error(ParseError.Invalid(At, 'Expected ' + Word));
+    end if;
+
+    State.Position := State.Position + 1;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Return whether `Code` is an ASCII decimal digit.
+public function IsDigit(Code: int64): boolean;
+begin
+  return (Code >= 48) and (Code <= 57);
+end function;
+
+procedure SkipDigits(var State: Cursor);
+begin
+  const Bytes: array of uint8 := State.Source;
+  var Position: int64 := State.Position;
+  while (Position < Bytes.Length()) and IsDigit(cast Bytes[Position] as int64) do
+    Position := Position + 1;
+  end while;
+
+  State.Position := Position;
+end procedure;
+
+// Scan one JSON number at the current cursor position.
+public function ScanNumber(var State: Cursor): result of (boolean, ParseError);
+begin
+  if PeekByte(State) = 45 then
+    State.Position := State.Position + 1;
+  end if;
+  const First: int64 := PeekByte(State);
+  if not IsDigit(First) then
+    return Error(ParseError.Invalid(State.Position, 'Expected a digit in JSON number'));
+  end if;
+
+  if First = 48 then
+    State.Position := State.Position + 1;
+    if IsDigit(PeekByte(State)) then
+      return Error(
+        ParseError.Invalid(State.Position, 'Leading zeros are not allowed in JSON numbers')
+      );
+    end if;
+  else
+    SkipDigits(var State);
+  end if;
+
+  if PeekByte(State) = 46 then
+    State.Position := State.Position + 1;
+    if not IsDigit(PeekByte(State)) then
+      return Error(ParseError.Invalid(State.Position, 'Expected a digit after the decimal point'));
+    end if;
+
+    SkipDigits(var State);
+  end if;
+
+  const Exponent: int64 := PeekByte(State);
+  if (Exponent = 101) or (Exponent = 69) then
+    State.Position := State.Position + 1;
+    const Sign: int64 := PeekByte(State);
+    if (Sign = 43) or (Sign = 45) then
+      State.Position := State.Position + 1;
+    end if;
+
+    if not IsDigit(PeekByte(State)) then
+      return Error(ParseError.Invalid(State.Position, 'Expected a digit in the JSON exponent'));
+    end if;
+
+    SkipDigits(var State);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Return the original spelling of the number at `State` or the first syntax error.
+public function ParseNumber(var State: Cursor): result of (string, ParseError);
+requires (State.Position >= 0) and (State.Position <= State.Source.Length());
+ensures State.Position <= State.Source.Length();
+begin
+  const Start: int64 := State.Position;
+  discard try ScanNumber(var State);
+  return Ok(Utf8.DecodeSlice(State.Source, Start, State.Position - Start).Unwrap());
+end function;
+
+end unit;
+

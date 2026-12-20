@@ -1,0 +1,607 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+
+unit Native.Runtime.Abi.Values;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Assertions.Values as Rendering;
+uses Native.Runtime.Comparison as Comparison;
+uses Native.Runtime.Dictionaries as Dictionaries;
+uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
+uses Native.Runtime.Frames.Roots as Roots;
+uses Native.Runtime.Heap.Counts as Counts;
+uses Native.Runtime.Heap.Reuse as Reuse;
+uses Native.Runtime.Interning as Interning;
+uses Native.Runtime.ManagedValues as ManagedValues;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Process as Process;
+uses Native.Runtime.State as State;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Native.Runtime.Updates as Updates;
+uses Native.Runtime.Utf8 as Utf8;
+uses Native.Runtime.Values as Values;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Cache(): Mem.Address;
+begin
+  return Mem.LoadAddress(Process.State(), Layout.ProcessInterned);
+end function;
+
+@Rt.Routine
+function Frame(): Mem.Address;
+begin
+  return Mem.LoadAddress(Execution.Current(), Layout.ExecutionFrames);
+end function;
+
+// Consume a serial donor after the caller has staged the child holds.
+@Rt.Routine
+function fpn_arc_split(Value: Mem.Address): Mem.Address;
+begin
+  return Reuse.Split(State.Heap(), Value);
+end function;
+
+// Resolve a last direct hold without allocating or polling the scheduler.
+@Rt.Routine
+procedure fpn_arc_retire(Value: Mem.Address);
+begin
+  Reuse.Retire(State.Heap(), Value);
+end procedure;
+
+@Rt.Routine
+function fpn_join(Left: uint64; Right: uint64): uint64;
+begin
+  if not State.Overrides(cast 20 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    return ManagedValues.Join(Objects.Get(Heap, Left), Objects.Get(Heap, Right), false);
+  end if;
+
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Left);
+  Mem.StoreU64(Words, cast 8 as uint64, Right);
+  return ManagedValues.Run(Execution.Heap(), cast 13 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_array_join(Left: uint64; Right: uint64): uint64;
+begin
+  if not State.Overrides(cast 20 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    return ManagedValues.Join(Objects.Get(Heap, Left), Objects.Get(Heap, Right), true);
+  end if;
+
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Left);
+  Mem.StoreU64(Words, cast 8 as uint64, Right);
+  return ManagedValues.Run(Execution.Heap(), cast 14 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_field_replace(Source: uint64; Index: uint64; Value: uint64): uint64;
+begin
+  if not State.Overrides(cast 20 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    return Aggregates.Replace(Heap, Objects.Get(Heap, Source), Index, Value, false);
+  end if;
+
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreU64(Words, cast 0 as uint64, Source);
+  Mem.StoreU64(Words, cast 8 as uint64, Index);
+  Mem.StoreU64(Words, cast 16 as uint64, Value);
+  return ManagedValues.Run(Execution.Heap(), cast 5 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_array_replace(Source: uint64; Index: uint64; Value: uint64): uint64;
+begin
+  if not State.Overrides(cast 20 as uint64) then
+    const Heap: Mem.Address := Execution.Heap();
+    return Aggregates.Replace(Heap, Objects.Get(Heap, Source), Index, Value, true);
+  end if;
+
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreU64(Words, cast 0 as uint64, Source);
+  Mem.StoreU64(Words, cast 8 as uint64, Index);
+  Mem.StoreU64(Words, cast 16 as uint64, Value);
+  return ManagedValues.Run(Execution.Heap(), cast 6 as uint64, Words);
+end function;
+
+// A consuming update can regain uniqueness after its aliases die. The caller has published
+// the last use in its frame. A single heap edge through a shared parent cannot grant reuse.
+@Rt.Routine
+function Consume(Heap: Mem.Address; Value: uint64): Mem.Address;
+begin
+  const Source: Mem.Address := Objects.Get(Heap, Value);
+  if Objects.Exclusive(Source) or Objects.Owned(Source)
+    or (Mem.LoadU64(Source, Layout.ObjectStrong) = cast 0 as uint64)
+    or ((Objects.Kind(Source) = Layout.KindDict) and (Snapshots.Words(Source) <> cast 0 as uint64))
+  then
+    return Source;
+  end if;
+
+  if Reuse.Unique(Heap, Source, false) then
+    Objects.SetExclusive(Source);
+    Mem.StoreU64(
+      Heap,
+      Layout.HeapRecovered,
+      Mem.LoadU64(Heap, Layout.HeapRecovered) + cast 1 as uint64
+    );
+  end if;
+
+  return Source;
+end function;
+
+// The compiler calls the update entries only in programs without runtime bindings.
+@Rt.Routine
+function fpn_field_update(Source: uint64; Index: uint64; Value: uint64): uint64;
+begin
+  const Heap: Mem.Address := Execution.Heap();
+  return Updates.Store(Heap, Consume(Heap, Source), Index, Value, false);
+end function;
+
+@Rt.Routine
+function fpn_array_update(Source: uint64; Index: uint64; Value: uint64): uint64;
+begin
+  const Heap: Mem.Address := Execution.Heap();
+  return Updates.Store(Heap, Consume(Heap, Source), Index, Value, true);
+end function;
+
+@Rt.Routine
+function fpn_array_append(Left: uint64; Right: uint64): uint64;
+begin
+  const Heap: Mem.Address := Execution.Heap();
+  return Updates.Append(Consume(Heap, Left), Objects.Get(Heap, Right));
+end function;
+
+@Rt.Routine
+function fpn_array_append_one(Left: uint64; Item: uint64; Consumes: boolean): uint64;
+begin
+  const Heap: Mem.Address := Execution.Heap();
+  const Source: Mem.Address := if Consumes then
+    Consume(Heap, Left)
+  else
+    Objects.Get(Heap, Left)
+  end if;
+  return Updates.AppendOne(Source, Item, Consumes);
+end function;
+
+@Rt.Routine
+function fpn_dict_update(Source: uint64; Key: uint64; Value: uint64): uint64;
+begin
+  const Heap: Mem.Address := Execution.Heap();
+  return Dictionaries.Update(Heap, Consume(Heap, Source), Key, Value);
+end function;
+
+@Rt.Routine
+function fpn_dict_erase(Source: uint64; Key: uint64): uint64;
+begin
+  const Heap: Mem.Address := Execution.Heap();
+  return Dictionaries.Remove(Heap, Consume(Heap, Source), Key, true);
+end function;
+
+@Rt.Routine
+function fpn_bytes_slice(Value: uint64; Start: uint64; Count: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  Mem.StoreU64(Words, cast 8 as uint64, Start);
+  Mem.StoreU64(Words, cast 16 as uint64, Count);
+  return ManagedValues.Run(Execution.Heap(), cast 11 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_array_slice(Value: uint64; Start: uint64; Count: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  Mem.StoreU64(Words, cast 8 as uint64, Start);
+  Mem.StoreU64(Words, cast 16 as uint64, Count);
+  return ManagedValues.Run(Execution.Heap(), cast 10 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_utf8_bytes(Value: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  return ManagedValues.Run(Execution.Heap(), cast 12 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_value_text(Raw: uint64; TypeId: uint64; Selector: Mem.Address): uint64;
+begin
+  return Rendering.ConsoleText(Execution.Heap(), Raw, TypeId, Selector);
+end function;
+
+@Rt.Routine
+function fpn_string_hash(Value: uint64): uint64;
+begin
+  const Source: Mem.Address := Objects.Get(Execution.Heap(), Value);
+  if Objects.Kind(Source) <> Layout.KindString then
+    Objects.Fail(cast 14 as uint64);
+  end if;
+  const Code: uint64 := Objects.HashBytes(
+    Objects.Fields(Source),
+    Mem.LoadU64(Source, Layout.ObjectLength)
+  );
+  return Code xor (Code shr cast 13 as uint64);
+end function;
+
+@Rt.Routine
+function fpn_string_from_utf8(
+  Source: uint64;
+  Start: uint64;
+  Count: uint64;
+  Optional: uint64
+): uint64;
+begin
+  const SrcObj: Mem.Address := Objects.Get(Execution.Heap(), Source);
+  const Length: uint64 := Mem.LoadU64(SrcObj, Layout.ObjectLength);
+  if (Objects.Kind(SrcObj) <> Layout.KindArray)
+    or (Start > Length) or (Count > Length - Start)
+  then
+    Objects.Fail(cast 12 as uint64);
+  end if;
+
+  const Scalars: uint64 := Utf8.CountScalars(Addressing.At(Objects.Fields(SrcObj), Start), Count);
+  if Scalars > Count then
+    if Optional <> cast 0 as uint64 then
+      return Mem.AddressBits(
+        Objects.Allocate(Layout.KindVariant, cast 0 as uint64, cast 0 as uint64)
+      );
+    end if;
+
+    Objects.Fail(cast 48 as uint64);
+  end if;
+
+  // C imports borrow the UTF-8 bytes directly, including the trailing NUL.
+  const TextObj: Mem.Address := Objects.Allocate(
+    Layout.KindString,
+    Count,
+    Count + cast 1 as uint64
+  );
+  Mem.StoreU64(TextObj, Layout.ObjectRoutine, Scalars);
+  if Count > cast 0 as uint64 then
+    const LiveSrc: Mem.Address := Objects.Get(Execution.Heap(), Source);
+    Mem.Copy(Objects.Fields(TextObj), Addressing.At(Objects.Fields(LiveSrc), Start), Count);
+  end if;
+
+  if Optional = cast 0 as uint64 then
+    return Mem.AddressBits(TextObj);
+  end if;
+
+  const RootFrame: Mem.Address := Mem.Stack(112);
+  const Slot: Mem.Address := Addressing.At(RootFrame, Layout.FrameSize);
+  Mem.StoreAddress(Slot, cast 0 as uint64, TextObj);
+  Roots.Push(RootFrame, Slot);
+  const Variant: Mem.Address := Objects.Allocate(
+    Layout.KindVariant,
+    cast 1 as uint64,
+    Layout.WordSize
+  );
+  Roots.Pop(RootFrame);
+  Objects.SetTag(Variant, cast 1 as uint64);
+  Mem.StoreU64(Variant, Layout.ObjectReferences, cast 1 as uint64);
+  Objects.WriteField(Variant, cast 0 as uint64, Mem.LoadU64(Slot, cast 0 as uint64));
+  return Mem.AddressBits(Variant);
+end function;
+
+@Rt.Routine
+function fpn_compare_values(Left: uint64; Right: uint64; Predicate: uint32; Mode: uint64): boolean;
+begin
+  if (Mode <> cast 1 as uint64) and (Left = Right) and (Predicate < cast 2 as uint32) then
+    return Predicate = cast 0 as uint32;
+  end if;
+
+  if not State.Overrides(cast 20 as uint64) then
+    return Comparison.Compare(Execution.Heap(), Left, Right, cast Predicate as uint64, Mode);
+  end if;
+  const Words: Mem.Address := Mem.Stack(32);
+  Mem.StoreU64(Words, cast 0 as uint64, Left);
+  Mem.StoreU64(Words, cast 8 as uint64, Right);
+  Mem.StoreU64(Words, cast 16 as uint64, cast Predicate as uint64);
+  Mem.StoreU64(Words, cast 24 as uint64, Mode);
+  return ManagedValues.Run(Execution.Heap(), cast 2 as uint64, Words) <> cast 0 as uint64;
+end function;
+
+@Rt.Routine
+function fpn_contains(Collection: uint64; Item: uint64; Selector: uint64): boolean;
+begin
+  if Selector <> cast 0 as uint64 then
+    const Heap: Mem.Address := Execution.Heap();
+    const Source: Mem.Address := Objects.Get(Heap, Collection);
+    if Selector = cast 1 as uint64 then
+      return Comparison.Float64Contains(Source, Item);
+    end if;
+
+    return Comparison.TypedContains(Heap, Source, Item, Mem.AddressFromBits(Selector));
+  end if;
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Collection);
+  Mem.StoreU64(Words, cast 8 as uint64, Item);
+  return ManagedValues.Run(Execution.Heap(), cast 3 as uint64, Words) <> cast 0 as uint64;
+end function;
+
+@Rt.Routine
+function fpn_dict_get(Source: uint64; Key: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Source);
+  Mem.StoreU64(Words, cast 8 as uint64, Key);
+  return Dictionaries.Run(Execution.Heap(), cast 10 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_dict_key(Source: uint64; Index: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Source);
+  Mem.StoreU64(Words, cast 8 as uint64, Index);
+  return Dictionaries.Run(Execution.Heap(), cast 5 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_dict_replace(Source: uint64; Key: uint64; Value: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreU64(Words, cast 0 as uint64, Source);
+  Mem.StoreU64(Words, cast 8 as uint64, Key);
+  Mem.StoreU64(Words, cast 16 as uint64, Value);
+  return Dictionaries.Run(Execution.Heap(), cast 7 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_dict_try_get(Source: uint64; Key: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Source);
+  Mem.StoreU64(Words, cast 8 as uint64, Key);
+  return Dictionaries.Run(Execution.Heap(), cast 8 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_dict_remove(Source: uint64; Key: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Source);
+  Mem.StoreU64(Words, cast 8 as uint64, Key);
+  return Dictionaries.Run(Execution.Heap(), cast 9 as uint64, Words);
+end function;
+
+// Copy Length bytes to a managed string.
+@Rt.Routine
+public function fpn_string(Bytes: Mem.Address; Length: uint64): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreAddress(Words, cast 0 as uint64, Cache());
+  Mem.StoreAddress(Words, cast 8 as uint64, Bytes);
+  Mem.StoreU64(Words, cast 16 as uint64, Length);
+  return Interning.Run(Execution.Heap(), cast 1 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_platform(): uint64;
+begin
+  #if target.os = 'windows'
+  return fpn_string(Mem.Text('windows'), cast 7 as uint64);
+  #else
+  return fpn_string(Mem.Text('linux'), cast 5 as uint64);
+  #endif
+end function;
+
+@Rt.Routine
+function fpn_string_chr(Scalar: uint64): uint64;
+begin
+  const Bytes: Mem.Address := Mem.Stack(8);
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreAddress(Words, cast 0 as uint64, Cache());
+  Mem.StoreU64(Words, cast 8 as uint64, Scalar);
+  Mem.StoreAddress(Words, cast 16 as uint64, Bytes);
+  return Interning.Run(Execution.Heap(), cast 4 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_string_at(Value: uint64; Index: uint64): uint64;
+begin
+  const Offset: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Offset, cast 0 as uint64, cast 0 as uint64);
+  const Words: Mem.Address := Mem.Stack(24);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  Mem.StoreU64(Words, cast 8 as uint64, Index);
+  Mem.StoreAddress(Words, cast 16 as uint64, Offset);
+  return ManagedValues.Run(Execution.Heap(), cast 15 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_make(
+  Kind: uint32;
+  Count: uint64;
+  Fields: Mem.Address;
+  References: uint64;
+  Code: Mem.Address;
+  Shape: uint64;
+  OwnedFields: uint64
+): uint64;
+begin
+  // Nonempty plain values need neither the owner frame nor the empty-value cache.
+  const ObjectKind: uint64 := cast Kind as uint64;
+  // Array constructors pass the primitive element format in the unused reference mask.
+  if Aggregates.IsArray(ObjectKind) and (References <> cast 0 as uint64)
+    and (Shape = cast 0 as uint64) and not State.Overrides(cast 20 as uint64)
+  then
+    const Target: Mem.Address := Aggregates.Compact(Count, References);
+    if Fields <> Mem.NullAddress then
+      var Index: uint64 := cast 0 as uint64;
+      while Index < Count do
+        Aggregates.WritePacked(
+          Target,
+          Index,
+          References,
+          Mem.LoadU64(Fields, Index * Layout.WordSize)
+        );
+        Index := Index + cast 1 as uint64;
+      end while;
+    end if;
+
+    return Mem.AddressBits(Target);
+  end if;
+
+  if (Shape = cast 0 as uint64) and (Count > cast 0 as uint64)
+    and ((ObjectKind = Layout.KindRecord) or Aggregates.IsArray(ObjectKind))
+    and not State.Overrides(cast 20 as uint64)
+  then
+    if Count > cast 2305843009213693951 as uint64 then
+      Objects.Fail(cast 35 as uint64);
+    end if;
+
+    const ResultObject: Mem.Address := Objects.Allocate(ObjectKind, Count, Count * Layout.WordSize);
+    Values.Initialize(ResultObject, Fields, References, Code);
+    return Mem.AddressBits(ResultObject);
+  end if;
+
+  const Words: Mem.Address := Mem.Stack(72);
+  Mem.StoreU64(Words, cast 0 as uint64, cast Kind as uint64);
+  Mem.StoreU64(Words, cast 8 as uint64, Count);
+  Mem.StoreAddress(Words, cast 16 as uint64, Fields);
+  Mem.StoreU64(Words, cast 24 as uint64, References);
+  Mem.StoreAddress(Words, cast 32 as uint64, Code);
+  Mem.StoreU64(Words, cast 40 as uint64, Shape);
+  Mem.StoreU64(Words, cast 48 as uint64, OwnedFields);
+  Mem.StoreAddress(Words, cast 56 as uint64, Frame());
+  Mem.StoreAddress(Words, cast 64 as uint64, Cache());
+  return ManagedValues.Run(Execution.Heap(), cast 16 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_arc_make(
+  Kind: uint32;
+  Count: uint64;
+  Fields: Mem.Address;
+  References: uint64;
+  Code: Mem.Address;
+  Shape: uint64;
+  Token: uint64
+): uint64;
+begin
+  // Only a serial constructor can transfer its fields. A null field window
+  // requests a private zeroed array whose element stores supply the holds.
+  const ObjectKind: uint64 := cast Kind as uint64;
+  const ArraySlots: boolean := (ObjectKind = Layout.KindReferenceArray) and (Fields =
+    Mem.NullAddress);
+  if ArraySlots or ((Shape and cast $200000000 as uint64) <> cast 0 as uint64) then
+    if Count = cast 0 as uint64 then
+      const Empty: uint64 := fpn_make(
+        Kind,
+        Count,
+        Fields,
+        References,
+        Code,
+        cast 0 as uint64,
+        cast 0 as uint64
+      );
+      Counts.Retain(Mem.AddressFromBits(Empty));
+      return Empty;
+    end if;
+
+    if Count > cast 2305843009213693951 as uint64 then
+      Objects.Fail(cast 35 as uint64);
+    end if;
+    const Tag: uint64 := Shape and cast $ffffffff as uint64;
+    if (Token <> cast 0 as uint64) and (ObjectKind = Layout.KindVariant)
+      and Reuse.Refill(State.Heap(), Mem.AddressFromBits(Token), Count, Fields, References, Tag)
+    then
+      return Token;
+    end if;
+
+    const Target: Mem.Address := Objects.Allocate(ObjectKind, Count, Count * Layout.WordSize);
+    Objects.SetTag(Target, Tag);
+    Values.Initialize(Target, Fields, References, Code);
+    Reuse.Adopt(State.Heap(), Target);
+    // Keep the old token in the frame until allocation can no longer fail.
+    if Token <> cast 0 as uint64 then
+      Reuse.DiscardToken(State.Heap(), Mem.AddressFromBits(Token));
+    end if;
+
+    return Mem.AddressBits(Target);
+  end if;
+  const Value: uint64 := Reuse.Make(
+    Execution.Heap(), Mem.AddressFromBits(Token),
+    cast Kind as uint64, Count, Fields, References, Code, Shape
+  );
+  if Value <> cast 0 as uint64 then
+    return Value;
+  end if;
+  const Fresh: uint64 := fpn_make(Kind, Count, Fields, References, Code, Shape, cast 0 as uint64);
+  return Reuse.Publish(Execution.Heap(), Mem.AddressFromBits(Fresh), true);
+end function;
+
+@Rt.Routine
+function fpn_enum_value(Tag: uint32; Ordinal: uint64): uint64;
+begin
+  const Spans: Mem.Address := Cache();
+  if Spans <> Mem.NullAddress then
+    if not State.Overrides(cast 23 as uint64) then
+      return Interning.EnumObject(Spans, cast Tag as uint64, Ordinal);
+    end if;
+
+    const Words: Mem.Address := Mem.Stack(24);
+    Mem.StoreAddress(Words, cast 0 as uint64, Spans);
+    Mem.StoreU64(Words, cast 8 as uint64, cast Tag as uint64);
+    Mem.StoreU64(Words, cast 16 as uint64, Ordinal);
+    return Interning.Run(Execution.Heap(), cast 2 as uint64, Words);
+  end if;
+  const Field: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Field, cast 0 as uint64, Ordinal);
+  return fpn_make(
+    cast Layout.KindVariant as uint32,
+    cast 1 as uint64,
+    Field,
+    cast 0 as uint64,
+    Mem.NullAddress,
+    cast Tag as uint64,
+    cast 0 as uint64
+  );
+end function;
+
+@Rt.Routine
+function fpn_get(Value: uint64; Index: uint64): uint64;
+begin
+  const ObjectAddress: Mem.Address := Objects.Get(Execution.Heap(), Value);
+  return ManagedValues.Read(ObjectAddress, cast 0 as uint64, Index);
+end function;
+
+@Rt.Routine
+function fpn_length(Value: uint64): uint64;
+begin
+  const ObjectAddress: Mem.Address := Objects.Get(Execution.Heap(), Value);
+  return ManagedValues.Read(ObjectAddress, cast 1 as uint64, cast 0 as uint64);
+end function;
+
+@Rt.Routine
+function fpn_tag(Value: uint64): uint32;
+begin
+  const ObjectAddress: Mem.Address := Objects.Get(Execution.Heap(), Value);
+  return cast ManagedValues.Read(ObjectAddress, cast 2 as uint64, cast 0 as uint64) as uint32;
+end function;
+
+@Rt.Routine
+function fpn_closure(Value: uint64): Mem.Address;
+begin
+  const ObjectAddress: Mem.Address := Objects.Get(Execution.Heap(), Value);
+  const Code: Mem.Address := Mem.LoadAddress(ObjectAddress, Layout.ObjectRoutine);
+  if (Objects.Kind(ObjectAddress) <> Layout.KindClosure) or (Code = Mem.NullAddress) then
+    discard Mem.Service(
+      cast 29 as uint64,
+      cast 0 as uint64,
+      Mem.AddressBits(Mem.Text('Expected a native closure')),
+      cast 0 as uint64
+    );
+  end if;
+
+  return Code;
+end function;
+
+end unit;
+

@@ -1,0 +1,60 @@
+// [Documentation](../../../docs/pascal/program-structure/native-heap.md#weak-references)
+
+unit Tests.Native.Runtime.MemoryTests;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Runtime.Stress as Transfers;
+
+// A weak observation sees the last strong drop in both regular and stress mode.
+@Test.Fact
+procedure WeakReferencesFollowStrongDrops();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/runtime/weak_arc.fpas');
+  Harness.Compile(Work.Directory, Source, 'fixture.exe');
+
+  // Repeated reads of an expired target need no shared commit before shutdown.
+  const Regular: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'fixture.exe', [], [
+      'FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STATS': '1', 'FPAS_NATIVE_ARC_LIMIT': '256KiB'
+    ], ['FPAS_NATIVE_ARC_STRESS'], 0, 'weak-ok'#10
+  );
+  Assert.ContainsText('native-arc commits=1 live=0 ', Regular.Diagnostic);
+
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'fixture.exe',
+    [],
+    ['FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STRESS': '1'],
+    [],
+    0,
+    'weak-ok'#10
+  );
+end procedure;
+
+// Updates of one copy must not change another, with and without a transfer at each allocation.
+@Test.Fact
+procedure UpdatesPreserveOtherCopies();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/runtime/exclusive_values.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'fixture.exe');
+  Harness.Run(Work.Directory, 'fixture.exe', [], 0, 'ok'#10, []);
+  Transfers.RunIn(Work.Directory, Source, '', 0, 'ok'#10, '', 350000);
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'fixture.exe', [], [
+      'FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STATS': '1', 'FPAS_NATIVE_ARC_STRESS': '1'
+    ], [], 0, 'ok'#10
+  );
+  Assert.ContainsText(' recovered=', Run.Diagnostic);
+  Assert.DoesNotContainText(' recovered=0 ', Run.Diagnostic);
+end procedure;
+
+end unit;
+

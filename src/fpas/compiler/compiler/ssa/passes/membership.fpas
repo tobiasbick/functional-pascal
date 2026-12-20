@@ -1,0 +1,192 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.Membership;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ConstantEvaluation as Evaluation;
+uses Compiler.Ssa.Passes.Enumerations as Enumerations;
+uses Compiler.Ssa.Program as Program;
+
+const SignBit: uint64 := $8000000000000000;
+const Width: uint64 := 64;
+
+function HasContains(Graph: Ssa.Graph): boolean;
+begin
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind = Op.Contains then
+        return true;
+      end if;
+    end for;
+  end for;
+
+  return false;
+end function;
+
+// Keep the lowest key at bit zero. Reject a wider interval before shifting any bits out.
+function IncludeKey(Key: uint64; var Low: uint64; var Mask: uint64): boolean;
+begin
+  if Mask = cast 0 as uint64 then
+    Low := Key;
+    Mask := cast 1 as uint64;
+  elsif Key < Low then
+    const Distance: uint64 := Low - Key;
+    if (Distance >= Width) or ((Mask shr (Width - Distance)) <> cast 0 as uint64) then
+      return false;
+    end if;
+
+    Mask := (Mask shl Distance) or cast 1 as uint64;
+    Low := Key;
+  elsif Key - Low < Width then
+    Mask := Mask or (cast 1 as uint64 shl (Key - Low));
+  else
+    return false;
+  end if;
+
+  return true;
+end function;
+
+// Match only constant array elements of the same type as the search value.
+function TryMask(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Defs: Flow.DefTable;
+  Step: Ssa.Instruction;
+  var Base: uint64;
+  var Mask: uint64;
+  var IsEnum: boolean
+): boolean;
+begin
+  if not Flow.HasDef(Defs, Step.Inputs[0]) then
+    return false;
+  end if;
+
+  const Items: Ssa.Instruction := Flow.GetDef(Graph, Defs, Step.Inputs[0]);
+  if (Items.Kind <> Op.MakeAggregate) or (Items.Aux1 <> cast 2 as uint64)
+    or (Items.Inputs.Length() < 3)
+  then
+    return false;
+  end if;
+
+  const Id: uint64 := Graph.ValueTypes[Step.Inputs[1]];
+  IsEnum := Enumerations.Fieldless(Prog, Id);
+  if not IsEnum and not Op.IsMachineInt(Id) and (Id <> Op.TypeChar) and (Id <> Op.TypeBoolean) then
+    return false;
+  end if;
+
+  // Flipping the sign bit preserves signed order in unsigned arithmetic, including across zero.
+  const Bias: uint64 := if IsEnum or Op.IsSignedInt(Id) then
+    SignBit
+  else
+    cast 0 as uint64
+  end if;
+  for Value: int64 in Items.Inputs do
+    if (Graph.ValueTypes[Value] <> Id) or not Flow.HasDef(Defs, Value) then
+      return false;
+    end if;
+
+    const Item: Ssa.Instruction := Flow.GetDef(Graph, Defs, Value);
+    var Bits: uint64 := 0;
+    if IsEnum then
+      if (Item.Kind <> Op.MakeVariant) or (Item.Inputs.Length() <> 0) then
+        return false;
+      end if;
+
+      const Storage: uint64 := Program.TypeStorage(Prog, Id);
+      const Desc: Program.TypeDesc := Prog.Types[cast (Storage - Program.FirstDescriptor) as int64];
+      Bits := Desc.Variants[cast Item.Aux0 as int64].Ordinal;
+    elsif (Item.Kind = Op.ConstBits) or ((Item.Kind = Op.LoadConst) and Item.HasBits) then
+      Bits := Evaluation.Normalize(Id, Item.Bits);
+    else
+      return false;
+    end if;
+
+    if not IncludeKey(Bits xor Bias, var Base, var Mask) then
+      return false;
+    end if;
+  end for;
+
+  Base := Base xor Bias;
+  return true;
+end function;
+
+// Replace constant membership tests in Graph with word masks. Use Prog for enum ordinals.
+// Leave the array in place until scalar replacement proves that no other use needs it.
+public function Optimize(Prog: Program.Module; Graph: Ssa.Graph): Ssa.Graph;
+requires not Graph.Debugging;
+begin
+  if not HasContains(Graph) then
+    return Graph;
+  end if;
+
+  const Defs: Flow.DefTable := Flow.BuildDefs(Graph);
+  var Output: Ssa.Graph := Graph;
+  var Added: int64 := 0;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    var Body: Ssa.Block := Graph.Blocks[B];
+    var Rewritten: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+    var Start: int64 := 0;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if Step.Kind <> Op.Contains then
+        continue;
+      end if;
+
+      var Base: uint64 := 0;
+      var Mask: uint64 := 0;
+      var IsEnum: boolean := false;
+      if not TryMask(Prog, Graph, Defs, Step, var Base, var Mask, var IsEnum) then
+        continue;
+      end if;
+
+      for J: int64 := Start to I - 1 do
+        ArrayList.Append(var Rewritten, Body.Operations[J]);
+      end for;
+
+      var Input: int64 := Step.Inputs[1];
+      if IsEnum then
+        const Ordinal: int64 := Graph.ValueTypes.Length() + Added;
+        ArrayList.Append(
+          var Rewritten, Ssa.Instruction(
+            Kind := Op.EnumOrdinal, Destination := Ordinal, Inputs := [Input], Pc := Step.Pc
+          )
+        );
+        Added := Added + 1;
+        Input := Ordinal;
+      end if;
+
+      ArrayList.Append(
+        var Rewritten, Ssa.Instruction(
+          Kind := Op.InMask, Destination := Step.Destination, Inputs := [Input],
+          Aux0 := Base, Aux1 := Mask, Pc := Step.Pc
+        )
+      );
+      Start := I + 1;
+    end for;
+
+    if Start > 0 then
+      for J: int64 := Start to Body.Operations.Length() - 1 do
+        ArrayList.Append(var Rewritten, Body.Operations[J]);
+      end for;
+
+      Body.Operations := ArrayList.Finish(Rewritten);
+      Output.Blocks[B] := Body;
+    end if;
+  end for;
+
+  Flow.FreeDefs(Defs);
+  if Added > 0 then
+    Output.ValueTypes := Graph.ValueTypes + array.CreateFilled(Added, Op.TypeInt64);
+    Output.ValueRoles := Graph.ValueRoles + array.CreateFilled(Added, Op.RoleValue);
+    Output.ValueTraced := Graph.ValueTraced + array.CreateFilled(Added, false);
+  end if;
+
+  return Output;
+end function;
+
+end unit;
+

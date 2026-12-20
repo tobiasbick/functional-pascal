@@ -1,0 +1,49 @@
+// [Documentation](../../../../docs/pascal/std/math/random.md)
+
+unit Tests.Fpas.Std.Math.Random;
+
+uses Std.Math.Random as Random;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact('SplitMix64 seed zero has a fixed sequence')
+procedure KnownSequence();
+begin
+  var State: Random.Generator := Random.Seed(0);
+  Assert.Equal($E220A8397B1DCDAF, Random.NextUInt64(var State));
+  Assert.Equal($6E789E6AA1B965F4, Random.NextUInt64(var State));
+  Assert.Equal($06C45D188009454F, Random.NextUInt64(var State));
+end procedure;
+
+@Test.Fact('Bounded draws reject the biased prefix of the word range')
+procedure Rejection();
+begin
+  var State: Random.Generator := Random.Seed(0);
+  Assert.Equal($6220A8397B1DCDAE, Random.Below(var State, $8000000000000001));
+  // The second and third words are below the rejection threshold.
+  Assert.Equal($788BB8A8724C81EB, Random.Below(var State, $8000000000000001));
+  Assert.Equal(0, Random.Below(var State, 1));
+end procedure;
+
+@Test.Fact('Equal seeds and equal draws reproduce ranges and state')
+procedure Ranges();
+begin
+  var Left: Random.Generator := Random.Seed($FFFFFFFFFFFFFFFF);
+  var Right: Random.Generator := Random.Seed($FFFFFFFFFFFFFFFF);
+  for Index: int64 := 1 to 64 do
+    const Signed: int64 := Random.Between(var Left, -9223372036854775808, 9223372036854775807);
+    Assert.Equal(Signed, Random.Between(var Right, -9223372036854775808, 9223372036854775807));
+    Assert.IsTrue(Signed < 9223372036854775807);
+    Assert.Equal(-3, Random.Between(var Left, -3, -2));
+    Assert.Equal(-3, Random.Between(var Right, -3, -2));
+    const Fraction: float64 := Random.NextFloat64(var Left);
+    Assert.Equal(Fraction, Random.NextFloat64(var Right));
+    Assert.IsTrue((Fraction >= 0.0) and (Fraction < 1.0));
+    Assert.Equal(Random.NextBoolean(var Left), Random.NextBoolean(var Right));
+  end for;
+
+  Assert.Equal(Random.NextUInt64(var Left), Random.NextUInt64(var Right));
+end procedure;
+
+end unit;
+

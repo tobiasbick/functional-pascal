@@ -1,0 +1,189 @@
+// [Documentation](../../../docs/pascal/program-structure/native-layout.md#caller-storage)
+
+program CallerStorage;
+
+uses Std.Console as Console;
+
+type Parcel = record
+  // Managed field that must survive an ARC commit.
+  public Text: string;
+  // Scalar field next to the reference.
+  public Number: int64;
+end record;
+
+var Kept: string := '';
+var Saved: Parcel := Parcel(Text := '', Number := 0);
+
+function Fresh(N: int64): string;
+begin
+  return 'item' + string.FromCodePoint(65 + N);
+end function;
+
+// Keep these constructors across a real call boundary.
+function Pack(Text: string; N: int64): Parcel;
+begin
+  var Number: int64 := N;
+  while Number < N + 2 do
+    Number := Number + 1;
+  end while;
+
+  return Parcel(Text := Text, Number := Number);
+end function;
+
+function Pick(Text: string; N: int64): option of string;
+begin
+  var Flag: int64 := N;
+  while Flag > 1 do
+    Flag := Flag - 2;
+  end while;
+
+  if Flag = 0 then
+    return None;
+  end if;
+
+  return Some(Text);
+end function;
+
+function TryRead(Text: string; N: int64): result of (int64, string);
+begin
+  var Flag: int64 := N;
+  while Flag > 1 do
+    Flag := Flag - 2;
+  end while;
+
+  if Flag = 0 then
+    return Error(Text);
+  end if;
+
+  return Ok(N);
+end function;
+
+procedure CheckLocal();
+begin
+  for I: int64 := 1 to 8 do
+    const Item: Parcel := Pack(Fresh(I), I);
+    const Choice: option of string := Pick(Fresh(I), I);
+    const Outcome: result of (int64, string) := TryRead(Fresh(I), I);
+    const Expected: string := Fresh(I);
+    if (Item.Text <> Expected) or (Item.Number <> I + 2) then
+      panic('Record field did not survive an ARC commit');
+    end if;
+
+    case Choice of
+      when Some(const Value: string):
+        if (I mod 2 = 0) or (Value <> Expected) then
+          panic('Invalid Some payload');
+        end if;
+      when None:
+        if I mod 2 <> 0 then
+          panic('Unexpected None');
+        end if;
+    end case;
+
+    case Outcome of
+      when Ok(const Number: int64):
+        if (I mod 2 = 0) or (Number <> I) then
+          panic('Invalid Ok payload');
+        end if;
+      when Error(const Message: string):
+        if (I mod 2 <> 0) or (Message <> Expected) then
+          panic('Invalid Error payload');
+        end if;
+    end case;
+  end for;
+end procedure;
+
+function MakeShared(N: int64): Parcel;
+begin
+  var Number: int64 := N;
+  while Number < N + 1 do
+    Number := Number + 1;
+  end while;
+
+  return Parcel(Text := Fresh(N), Number := Number);
+end function;
+
+// Some returns use caller storage. Others forward an argument or a direct call result.
+function SelectParcel(Item: Parcel; N: int64): Parcel;
+begin
+  if N = 0 then
+    return MakeShared(1);
+  end if;
+
+  if N mod 2 = 0 then
+    return Item;
+  end if;
+
+  return Parcel(Text := Item.Text, Number := N + 2);
+end function;
+
+function CheckNested(Outer: option of Parcel; Expected: string; Number: int64): boolean;
+begin
+  case Outer of
+    when Some(const Value: Parcel):
+      return (Value.Text = Expected) and (Value.Number = Number);
+    when None:
+      return false;
+  end case;
+end function;
+
+procedure CheckMixedReturns();
+begin
+  for I: int64 := 0 to 8 do
+    const Source: int64 := if I = 0 then
+      1
+    else
+      I
+    end if;
+    const Number: int64 := Source + 1 + I mod 2;
+    const Direct: Parcel := SelectParcel(MakeShared(I), I);
+    const Nested: option of Parcel := Some(SelectParcel(MakeShared(I), I));
+    // Commit after the temporary arguments have died and before either result is read.
+    const Expected: string := Fresh(Source);
+    if (Direct.Text <> Expected) or (Direct.Number <> Number)
+      or not CheckNested(Nested, Expected, Number)
+    then
+      panic('Lost a fresh or forwarded record during an ARC commit');
+    end if;
+  end for;
+end procedure;
+
+// Only the string field escapes. The caller can reuse the record on every iteration.
+procedure CheckProjection();
+begin
+  for I: int64 := 1 to 8 do
+    Kept := Pack(Fresh(I), I).Text;
+    if Kept <> Fresh(I) then
+      panic('Lost a field kept after the record died');
+    end if;
+  end for;
+end procedure;
+
+procedure CheckEscapes();
+begin
+  Saved := MakeShared(1);
+  var Previous: Parcel := MakeShared(2);
+  for I: int64 := 3 to 8 do
+    const Next: Parcel := MakeShared(I);
+    if (Previous.Number <> I) or (Previous.Text <> Fresh(I - 1)) then
+      panic('Reused a live result from the preceding iteration');
+    end if;
+
+    Previous := Next;
+  end for;
+end procedure;
+
+begin
+  CheckLocal();
+  CheckMixedReturns();
+  CheckProjection();
+  CheckEscapes();
+  if (Kept <> Fresh(8)) or (Saved.Number <> 2) or (Saved.Text <> Fresh(1)) then
+    panic('Lost a result stored outside the caller');
+  end if;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

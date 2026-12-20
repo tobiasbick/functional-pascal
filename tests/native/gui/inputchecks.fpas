@@ -1,0 +1,467 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/inputs.md)
+
+unit Gui.InputChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Navigation as Navigation;
+uses Std.Ui.Gui.Selection as Selection;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Navigation.Native as Nav;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Rect(Ui: Raw.Context; Id: uint32): Nav.Rect external Cui name 'cui_get_rect';
+
+procedure Move(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Input(Ui: Raw.Context; Value: string) external Cui name 'cui_input_text';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of string;
+
+const Empty: array of string := [];
+
+function Change(Value: string): string;
+begin
+  return Value;
+end function;
+
+function Seat(Value: float64): string;
+begin
+  return if Value = 4.0 then
+    'four'
+  else
+    'unexpected'
+  end if;
+end function;
+
+function Choice(Value: int64): string;
+begin
+  return if Value = 1 then
+    'second'
+  else
+    'unexpected'
+  end if;
+end function;
+
+function Day(Value: Fields.Date): string;
+begin
+  Assert.Equal(2026, cast Value.Year as int64);
+  Assert.Equal(11, cast Value.Month as int64);
+  Assert.IsTrue(Value.Day <> 14);
+  return 'day';
+end function;
+
+function Swatch(Value: Fields.Color): string;
+begin
+  Assert.Equal(255, cast Value.Alpha as int64);
+  Assert.IsTrue(Value.Blue <> 255);
+  return 'color';
+end function;
+
+function Toggle(Value: boolean): string;
+begin
+  Assert.IsTrue(Value);
+  return 'on';
+end function;
+
+function PickOne(Value: int32): string;
+begin
+  Assert.IsTrue(Value = 1);
+  return 'one';
+end function;
+
+function Price(Value: Selection.Interval): string;
+begin
+  Assert.IsTrue((Value.Low > 20.0) and (Value.Low < Value.High) and (Value.High = 75.0));
+  return 'price';
+end function;
+
+function UpperPrice(Value: Selection.Interval): string;
+begin
+  Assert.IsTrue((Value.Low = 20.0) and (Value.High > 75.0) and (Value.High <= 100.0));
+  return 'upper';
+end function;
+
+function Level(Value: float64): string;
+begin
+  Assert.IsTrue(Value = 30.0);
+  return 'level';
+end function;
+
+procedure Invalid(Ui: Raw.Context);
+begin
+  var Buffers: Editors.Table := Editors.Open();
+  const InvalidViews: array of View := [
+    View.Progress(-0.1, F.ProgressStyle()),
+    View.Meter('size', 1.0, 0.0, 'GB'),
+    View.AvatarGroup([], 4, 32.0),
+    View.ProgressRing('Goal', 1.1, 100.0),
+    View.Spinner(-1.0, F.SpinnerStyle.Arc, Layout.Color.Default),
+    View.Skeleton(Layout.Extent.Fill, -1.0),
+    View.Popover('bad/id', 280.0, View.Empty),
+    View.Popover('filters', -1.0, View.Empty),
+    View.Icon('', 18.0, Layout.Color.Default),
+    View.ListItem('activity', 'Recent', 'a'#0'b', '', 'open'),
+    View.ContextMenu(
+      '', [], function(Index: int64): string begin
+        return 'invalid';
+      end function
+    ),
+    View.PasswordStrength('a'#0'b'),
+    View.PillTabs('tabs', [], 0, Choice),
+    View.Breadcrumb([], false, Choice),
+    View.Pagination('pages', 12, 12, Choice),
+    View.Stepper(['Start'], -1),
+    View.Rating('stars', 2, 17, PickOne),
+    View.RadioCards('none', [], 0, PickOne),
+    View.RangeSlider(
+      'price',
+      'Price',
+      0.0,
+      100.0,
+      Selection.Interval(Low := 80.0, High := 70.0),
+      Price
+    ),
+    View.ValueSlider(
+      'level',
+      0.0,
+      100.0,
+      50.0,
+      Selection.SliderStyle(Label := 'Volume', Step := -1.0),
+      Level
+    ),
+    View.CodeInput('otp', '', 13, '', Change),
+    View.CodeInput('otp', '12!', 6, '', Change),
+    View.CodeInput('otp', '123', 2, '', Change),
+    View.Field('name', 'é', Fields.FieldStyle(Capacity := 2), Change),
+    View.Field('name', '', Fields.FieldStyle(Placeholder := 'x'#0'y'), Change),
+    View.Field(
+      'pw',
+      '',
+      Fields.FieldStyle(Mode := Fields.Kind.Multiline, Password := true),
+      Change
+    ),
+    View.DatePicker('day', Fields.Date(Year := 2026, Month := 2, Day := 29), '', Day),
+    View.NumberInput('qty', 100.0, 0.0, 99.0, 'Seats', Seat),
+    View.Select('choice', ['one'], 1, Fields.SelectStyle(), Choice),
+    View.TagInput('bad/id', '', '', '', 0, Change)
+  ];
+  for Item: View in InvalidViews do
+    BeginFrame(Ui, 0.016);
+    Assert.IsTrue(
+      Render.Paint(
+        Ui,
+        Item,
+        var Buffers,
+        1,
+        None,
+        false,
+        Some(16.0),
+        []
+      ) is Error(Render.PaintError.Invalid(_))
+    );
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+end procedure;
+
+// Exercise native input and proposed model changes without opening a window.
+public procedure Run(Ui: Raw.Context);
+  function Draw(Tree: View; Focus: option of string; Live: boolean): array of string;
+  begin
+    var Buffers: Editors.Table := Editors.Open();
+    BeginFrame(Ui, 0.016);
+    const Messages: array of string := Render.Paint(
+      Ui,
+      Tree,
+      var Buffers,
+      1,
+      Focus,
+      Live,
+      Some(16.0),
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+    Editors.Sweep(var Buffers, 0);
+    return Messages;
+  end function;
+
+  function Lift(Value: string): string;
+  begin
+    return 'selection-' + Value;
+  end function;
+
+  procedure Click(Child: View; Fraction: float32; Expected: array of string; Id: string);
+  begin
+    const Tree: View := Mapping.MapView(Child, Lift, '');
+    Assert.Equal(Empty, Draw(Tree, None, false));
+    Assert.Equal(Empty, Draw(Tree, None, false));
+    using const Name: C.Block of C.Char := C.TextBlock('###' + Id);
+    const Target: uint32 := if Id = '' then
+      Raw.LastId(Ui)
+    else
+      Raw.MakeId(Ui, Name.Address())
+    end if;
+    const Bounds: Nav.Rect := Rect(Ui, Target);
+    Assert.IsTrue(Bounds.Height > 0.0);
+    Move(Ui, Bounds.X + Fraction * Bounds.Width, Bounds.Y + Bounds.Height * 0.5);
+    Assert.Equal(Empty, Draw(Tree, None, false));
+    Mouse(Ui, 0, true);
+    const Pressed: array of string := Draw(Tree, None, false);
+    Mouse(Ui, 0, false);
+    const Released: array of string := Draw(Tree, None, false);
+    Assert.Equal(Expected, Pressed + Released);
+  end procedure;
+
+  procedure Navigate(Child: View; X: float32; Y: float32);
+  begin
+    const Tree: View := Mapping.MapView(Child, Lift, '');
+    Assert.Equal(Empty, Draw(Tree, None, false));
+    Assert.Equal(Empty, Draw(Tree, None, false));
+    Move(Ui, X, Y);
+    Assert.Equal(Empty, Draw(Tree, None, false));
+    Mouse(Ui, 0, true);
+    const Pressed: array of string := Draw(Tree, None, false);
+    Mouse(Ui, 0, false);
+    const Released: array of string := Draw(Tree, None, false);
+    Assert.Equal(['selection-second'], Pressed + Released);
+  end procedure;
+
+  procedure FocusOn(Tree: View; Id: string);
+  begin
+    Assert.Equal(Empty, Draw(Tree, Some(Id), false));
+    Assert.Equal(Empty, Draw(Tree, None, false));
+  end procedure;
+
+  procedure Pick(Tree: View; Id: string; Offset: float32; Expected: string);
+  begin
+    FocusOn(Tree, Id);
+    using const Trigger: C.Block of C.Char := C.TextBlock('###' + Id);
+    const Bounds: Nav.Rect := Rect(Ui, Raw.MakeId(Ui, Trigger.Address()));
+    Assert.IsTrue(Bounds.Height > 0.0);
+    Key(Ui, 2, true, 0);
+    Assert.Equal(Empty, Draw(Tree, None, false));
+    Key(Ui, 2, false, 0);
+    for Frame: int64 := 1 to 25 do
+      Assert.Equal(Empty, Draw(Tree, None, false));
+    end for;
+
+    Move(Ui, Bounds.X + 100.0, Bounds.Y + Bounds.Height + Offset);
+    Assert.Equal(Empty, Draw(Tree, None, false));
+    Mouse(Ui, 0, true);
+    const Pressed: array of string := Draw(Tree, None, false);
+    Mouse(Ui, 0, false);
+    const Released: array of string := Draw(Tree, None, false);
+    Assert.Equal([Expected], Pressed + Released);
+    Key(Ui, 3, true, 0);
+    discard Draw(Tree, None, false);
+    Key(Ui, 3, false, 0);
+    for Frame: int64 := 1 to 25 do
+      discard Draw(Tree, None, false);
+    end for;
+  end procedure;
+
+begin
+  Size(Ui, 900.0, 960.0, 1.0);
+  Click(
+    View.CheckRow('news', 'News', false, Selection.CheckStyle(Description := 'Updates'), Toggle),
+    0.1,
+    ['selection-on'],
+    ''
+  );
+  Click(
+    View.CheckRow('blocked', 'Disabled', false, Selection.CheckStyle(Disabled := true), Toggle),
+    0.1,
+    Empty,
+    ''
+  );
+  Click(
+    View.CheckRow('network', 'Network', false, Selection.CheckStyle(Switcher := true), Toggle),
+    0.1,
+    ['selection-on'],
+    ''
+  );
+  Click(View.Radio('save', 'Save', 0, 1, 'Often', PickOne), 0.1, ['selection-one'], '');
+  Click(View.Chip('chip', 'Design', false, Toggle), 0.5, ['selection-on'], '');
+  Click(
+    View.ValueSlider(
+      'level',
+      0.0,
+      100.0,
+      60.0,
+      Selection.SliderStyle(Label := 'Volume', Step := 10.0),
+      Level
+    ),
+    0.31,
+    ['selection-level'],
+    ''
+  );
+  Click(
+    View.RangeSlider(
+      'price',
+      'Price',
+      0.0,
+      100.0,
+      Selection.Interval(Low := 20.0, High := 75.0),
+      Price
+    ),
+    0.3,
+    ['selection-price'],
+    ''
+  );
+  Click(
+    View.RangeSlider(
+      'price',
+      'Price',
+      0.0,
+      100.0,
+      Selection.Interval(Low := 20.0, High := 75.0),
+      UpperPrice
+    ),
+    0.9,
+    ['selection-upper'],
+    ''
+  );
+  Click(
+    View.RadioCards(
+      'cards',
+      [Selection.Choice(Title := 'Local'), Selection.Choice(Title := 'Remote')],
+      0,
+      PickOne
+    ),
+    0.75,
+    ['selection-one'],
+    'cards'
+  );
+  Click(View.Rating('stars', 4, 5, PickOne), 0.1, ['selection-one'], 'stars');
+  Pick(
+    View.DatePicker('due', Fields.Date(Year := 2026, Month := 11, Day := 14), 'Due date', Day),
+    'due',
+    145.0,
+    'day'
+  );
+  Pick(
+    View.ColorPicker('brand', Fields.Color(Red := 119, Green := 71, Blue := 255), Swatch),
+    'brand',
+    90.0,
+    'color'
+  );
+  const Line: View := View.Field(
+    'name',
+    '',
+    Fields.FieldStyle(Label := 'Name', Capacity := 4),
+    Change
+  );
+  const Pair: View := View.Column([View.Scope('a', Line), View.Scope('b', Line)]);
+  FocusOn(Pair, 'b/name');
+  Input(Ui, 'new');
+  Assert.Equal(['new'], Draw(Pair, None, false));
+
+  const Code: View := View.CodeInput('otp', '418', 6, 'Code entered', Change);
+  FocusOn(Code, 'otp');
+  Input(Ui, 'a!');
+  Assert.Equal(['418a'], Draw(Code, None, false));
+  const Partial: View := View.CodeInput('otp', '418a', 6, 'Code entered', Change);
+  Input(Ui, '3');
+  Assert.Equal(Empty, Draw(Partial, None, true));
+  Input(Ui, '42');
+  Assert.Equal(['418a42'], Draw(Partial, None, false));
+  const Full: View := View.CodeInput('otp', '418a42', 6, 'Code entered', Change);
+  Assert.Equal(Empty, Draw(Full, None, false));
+  Key(Ui, 4, true, 0);
+  Assert.Equal(['418a4'], Draw(Full, None, false));
+  Key(Ui, 4, false, 0);
+
+  const Tags: View := View.TagInput('topics', '', 'Topics', 'Add a topic', 64, Change);
+  FocusOn(Tags, 'topics');
+  Input(Ui, 'design,');
+  Assert.Equal(['design'], Draw(Tags, None, false));
+  const Tagged: View := View.TagInput('topics', 'design', 'Topics', '', 64, Change);
+  Key(Ui, 4, true, 0);
+  Assert.Equal([''], Draw(Tagged, None, false));
+  Key(Ui, 4, false, 0);
+
+  const Quantity: View := View.NumberInput('qty', 3.0, 0.0, 4.0, 'Seats', Seat);
+  FocusOn(Quantity, 'qty');
+  Key(Ui, 9, true, 0);
+  Assert.Equal(['four'], Draw(Quantity, None, false));
+  Key(Ui, 9, false, 0);
+  const Maximum: View := View.NumberInput('qty', 4.0, 0.0, 4.0, 'Seats', Seat);
+  Assert.Equal(Empty, Draw(Maximum, None, false));
+  Key(Ui, 9, true, 0);
+  Assert.Equal(Empty, Draw(Maximum, None, false));
+  Key(Ui, 9, false, 0);
+
+  const Language: View := View.Select(
+    'language',
+    ['C99', 'Zig'],
+    -1,
+    Fields.SelectStyle(Searchable := true),
+    Choice
+  );
+  FocusOn(Language, 'language');
+  Key(Ui, 2, true, 0);
+  Assert.Equal(Empty, Draw(Language, None, false));
+  Key(Ui, 2, false, 0);
+  Assert.Equal(Empty, Draw(Language, None, false));
+  Input(Ui, 'Zig');
+  Assert.Equal(Empty, Draw(Language, None, false));
+  Key(Ui, 10, true, 0);
+  Assert.Equal(Empty, Draw(Language, None, false));
+  Key(Ui, 10, false, 0);
+  Key(Ui, 2, true, 0);
+  Assert.Equal(['second'], Draw(Language, None, false));
+  Key(Ui, 2, false, 0);
+  discard Draw(View.Empty, None, false);
+  Navigate(
+    View.PillTabs(
+      'pills',
+      [Navigation.Segment(Caption := 'Account'), Navigation.Segment(Caption := 'Password')],
+      0,
+      Choice
+    ),
+    130.0,
+    30.0
+  );
+  Navigate(View.Pagination('pages', 0, 12, Choice), 100.0, 30.0);
+  Navigate(View.Breadcrumb(['Home', 'Projects', 'Settings'], true, Choice), 95.0, 25.0);
+  Assert.Equal(Empty, Draw(View.Stepper(['Account', 'Workspace'], 1), None, false));
+  Invalid(Ui);
+end procedure;
+
+end unit;
+

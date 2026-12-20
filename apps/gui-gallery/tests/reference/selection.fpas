@@ -1,0 +1,181 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.Selection;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as Layout;
+
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Nav;
+uses Tests.Reference.Selection.Native as Native;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Options);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Nav.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Card(Ui: Raw.Context; Gap: float32);
+begin
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Raw.CardOptions(Gap := Gap));
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure Toggles(Ui: Raw.Context);
+begin
+  using const Check: C.Block of Native.CheckOptions := C.Allocate(1);
+  const Options: option of cpointer of C.Untyped := Some(C.Erase(Check.Address()));
+  var OnValue: boolean := true;
+  var OffValue: boolean := false;
+  Box(
+    Ui,
+    Raw.BoxOptions(Flow := Layout.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0)
+  );
+  Box(Ui, Raw.BoxOptions(Gap := 12.0));
+  Section(Ui, 'Checkbox', '');
+  Card(Ui, 14.0);
+  Check.Store(
+    0,
+    Native.CheckOptions(Description := Some(Text(Ui, 'Product news, at most once a month.')))
+  );
+  discard Raw.Checkbox(Ui, Text(Ui, 'Email notifications'), var OnValue, Options);
+  Check.Store(0, Native.CheckOptions(Description := Some(Text(Ui, 'Offers from our partners.'))));
+  discard Raw.Checkbox(Ui, Text(Ui, 'Marketing'), var OffValue, Options);
+  Check.Store(0, Native.CheckOptions(Disabled := true));
+  discard Raw.Checkbox(Ui, Text(Ui, 'Disabled option'), var OffValue, Options);
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Gap := 12.0));
+  Section(Ui, 'Switch', '');
+  Card(Ui, 14.0);
+  discard Raw.Switch(Ui, Text(Ui, 'Wi-Fi'), var OnValue, None);
+  discard Raw.Switch(Ui, Text(Ui, 'Bluetooth'), var OffValue, None);
+  Check.Store(0, Native.CheckOptions(Description := Some(Text(Ui, 'Turns off all radios.'))));
+  discard Raw.Switch(Ui, Text(Ui, 'Airplane mode'), var OffValue, Options);
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Radios(Ui: Raw.Context);
+begin
+  var Plan: int32 := 1;
+  using const Options: C.Block of Native.CheckOptions := C.Allocate(1);
+  Section(Ui, 'Radio group', '');
+  Card(Ui, 12.0);
+  Options.Store(
+    0,
+    Native.CheckOptions(Description := Some(Text(Ui, 'Save as you type. Uses the most disk.')))
+  );
+  discard Native.Radio(Ui, Text(Ui, 'Every change'), var Plan, 0, Options.Address());
+  Options.Store(
+    0,
+    Native.CheckOptions(Description := Some(Text(Ui, 'A good balance for most projects.')))
+  );
+  discard Native.Radio(Ui, Text(Ui, 'Every 5 minutes'), var Plan, 1, Options.Address());
+  Options.Store(
+    0,
+    Native.CheckOptions(Description := Some(Text(Ui, 'Nothing is written until you press Ctrl S.')))
+  );
+  discard Native.Radio(Ui, Text(Ui, 'Only when I save'), var Plan, 2, Options.Address());
+  Raw.EndCard(Ui);
+
+  Section(Ui, 'Radio cards', 'For choices that need a sentence of explanation.');
+  using const Places: C.Block of Native.Choice := C.Allocate(3);
+  Places.Store(
+    0,
+    Native.Choice(
+      Title := Text(Ui, 'This computer'),
+      Description := Some(Text(Ui, 'Saved next to the project. Nothing leaves the machine.')),
+      Icon := Some(Text(Ui, #57629))
+    )
+  );
+  Places.Store(
+    1,
+    Native.Choice(
+      Title := Text(Ui, 'Team server'),
+      Description := Some(Text(Ui, 'Synced to your company server every few minutes.')),
+      Icon := Some(Text(Ui, #57683)),
+      Badge := Some(Text(Ui, 'Default'))
+    )
+  );
+  Places.Store(
+    2,
+    Native.Choice(
+      Title := Text(Ui, 'Both'),
+      Description := Some(Text(Ui, 'A local copy, uploaded to the server every night.')),
+      Icon := Some(Text(Ui, #58665))
+    )
+  );
+  var Place: int32 := 1;
+  discard Native.Cards(Ui, Text(Ui, 'places'), Places.Address(), 3, var Place, None);
+end procedure;
+
+procedure Sliders(Ui: Raw.Context);
+begin
+  Section(Ui, 'Sliders', 'Drag past either end: the track stretches like rubber.');
+  Card(Ui, 20.0);
+  var Volume: float32 := 64.0;
+  var Brightness: float32 := 40.0;
+  var Low: float32 := 20.0;
+  var High: float32 := 75.0;
+  using const Slider: C.Block of Native.SliderOptions := C.Allocate(1);
+  const Options: option of cpointer of C.Untyped := Some(C.Erase(Slider.Address()));
+  Slider.Store(0, Native.SliderOptions(ShowValue := true));
+  discard Raw.Slider(Ui, Text(Ui, 'Volume'), var Volume, 0.0, 100.0, Options);
+  Slider.Store(
+    0,
+    Native.SliderOptions(ShowValue := true, Step := 10.0, Format := Some(Text(Ui, '%.0f%%')))
+  );
+  discard Raw.Slider(Ui, Text(Ui, 'Brightness'), var Brightness, 0.0, 100.0, Options);
+  discard Native.RangeSlider(Ui, Text(Ui, 'Price range'), var Low, var High, 0.0, 100.0);
+  Raw.EndCard(Ui);
+end procedure;
+
+// Render the initial page_selection state through direct CUI calls.
+public procedure Draw(Ui: Raw.Context);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Nav.Heading(Ui, Text(Ui, 'Selection'), 2);
+  Raw.EndBox(Ui);
+  Toggles(Ui);
+  Radios(Ui);
+  Sliders(Ui);
+  Section(Ui, 'Chips and rating', '');
+  Card(Ui, 16.0);
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 8.0, Wrap := true));
+  for Title: string in ['Design', 'Engineering', 'Marketing', 'Sales', 'Support', 'Finance'] do
+    var Active: boolean := Title in ['Design', 'Marketing'];
+    discard Native.Chip(Ui, Text(Ui, Title), var Active, None);
+  end for;
+
+  Raw.EndBox(Ui);
+  var Stars: int32 := 4;
+  discard Native.Rating(Ui, Text(Ui, 'rating'), var Stars, 5);
+  Raw.EndCard(Ui);
+end procedure;
+
+end unit;
+

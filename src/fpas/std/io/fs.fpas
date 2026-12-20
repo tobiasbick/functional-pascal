@@ -1,0 +1,281 @@
+// [Documentation](../../../../docs/pascal/std/io/fs.md)
+
+unit Std.Io.Fs;
+
+uses Std.Io.Fs.Native as Native;
+
+// Error family shared by filesystem and related host operations.
+// Use Fs.ErrorName to print a variant name and Fs.Describe to read its native code.
+public type IoError = Native.IoError;
+
+// Return the variant name of Cause for diagnostic output.
+public function ErrorName(Cause: IoError): string;
+begin
+  return case Cause of
+    when IoError.NotFound: 'NotFound';
+    when IoError.AccessDenied: 'AccessDenied';
+    when IoError.Limit: 'Limit';
+    when IoError.Timeout: 'Timeout';
+    when IoError.Other: 'Other';
+    when IoError.AlreadyExists: 'AlreadyExists';
+    when IoError.NotEmpty: 'NotEmpty';
+    when IoError.WrongType: 'WrongType';
+    when IoError.CrossDevice: 'CrossDevice';
+    when IoError.InvalidPath: 'InvalidPath';
+    when IoError.InvalidText: 'InvalidText';
+    when IoError.Busy: 'Busy';
+    when IoError.DiskFull: 'DiskFull';
+    when IoError.TerminalInputRequired: 'TerminalInputRequired';
+    when IoError.TerminalOutputRequired: 'TerminalOutputRequired';
+    when IoError.TerminalInputAndOutputRequired: 'TerminalInputAndOutputRequired';
+  end case;
+end function;
+
+// Structured context for an I/O error. A native code is optional and depends on the host.
+public type IoDiagnostic = record
+  // Operation supplied by the caller, such as "File.OpenRead".
+  public Operation: string;
+  // Path supplied by the caller.
+  public Path: string;
+  // Portable error tag.
+  public Cause: IoError;
+  // Original Win32 error or POSIX errno, if available.
+  public NativeCode: option of uint64;
+end record;
+
+// Add operation and path context to an error without repeating the operation.
+public function Describe(Operation: string; Path: string; Cause: IoError): IoDiagnostic;
+begin
+  const Code: uint64 := Native.ErrorCode(Cause).Unwrap();
+  const NativeCode: option of uint64 := if Code = 0 then
+    None
+  else
+    Some(Code)
+  end if;
+  return IoDiagnostic(
+    Operation := Operation,
+    Path := Path,
+    Cause := Cause,
+    NativeCode := NativeCode
+  );
+end function;
+
+// Distinguishes a regular file, a directory, a symbolic link, and other filesystem entries.
+public type EntryKind = enum
+  // A file with byte contents.
+  RegularFile;
+  // A container for other entries.
+  Directory;
+  // A symbolic link to another path.
+  Symlink;
+  // A different native entry, such as a device.
+  Other;
+end enum;
+
+// An instant expressed as whole seconds since the Unix epoch and a fractional part.
+public type FileTime = record
+  // Whole seconds since 1970-01-01 at 00:00:00 UTC, rounded down.
+  public Seconds: int64;
+  // Nanoseconds after Seconds, from zero through 999999999.
+  public Nanoseconds: uint32;
+end record;
+
+// Opaque identity for an entry on the filesystem that supplies the metadata.
+public type FileIdentity = record
+  // Volume or device identifier.
+  public Volume: uint64;
+  // Lower 64 bits of the entry identifier.
+  public Low: uint64;
+  // Upper 64 bits of the entry identifier.
+  public High: uint64;
+end record;
+
+// Portable file attributes reported by the host.
+public type EntryAttributes = record
+  // Read-only flag or absence of POSIX write permission bits.
+  public ReadOnly: boolean;
+  // Hidden flag or a POSIX name that starts with a dot.
+  public Hidden: boolean;
+  // Whether any POSIX execute permission bit is set, when available.
+  public Executable: option of boolean;
+  // Whether a native symbolic link requires a directory target.
+  public DirectoryLink: boolean;
+end record;
+
+// Metadata for the final entry addressed by a path.
+public type EntryInfo = record
+  // Kind of the entry itself, including a symbolic link as a distinct kind.
+  public Kind: EntryKind;
+  // Size of a regular file in bytes. Other entries report zero.
+  public Size: uint64;
+  // Portable attributes of the entry.
+  public Attributes: EntryAttributes;
+  // Identity of the entry, when the filesystem supplies it.
+  public Identity: option of FileIdentity;
+  // Number of hard links reported by the filesystem. Zero means unavailable.
+  public LinkCount: uint64;
+  // Last file data modification time, when available.
+  public ModifiedAt: option of FileTime;
+  // Last access time, when available.
+  public AccessedAt: option of FileTime;
+  // Last metadata change time, when available.
+  public ChangedAt: option of FileTime;
+  // Creation time, when available.
+  public CreatedAt: option of FileTime;
+end record;
+
+function DecodeTime(Raw: array of uint64; At: int64): option of FileTime;
+begin
+  if Raw[At] = 0 then
+    return None;
+  end if;
+  const Whole: uint64 := Raw[At + 1];
+  const Seconds: int64 := if Whole[63] then
+    -1 - cast (not Whole) as int64
+  else
+    cast Whole as int64
+  end if;
+  return Some(FileTime(Seconds := Seconds, Nanoseconds := cast Raw[At + 2] as uint32));
+end function;
+
+function DecodeStat(Raw: array of uint64): EntryInfo;
+begin
+  const Kind: EntryKind := case Raw[0] of
+    when 0: EntryKind.RegularFile;
+    when 1: EntryKind.Directory;
+    when 2: EntryKind.Symlink;
+    else EntryKind.Other;
+  end case;
+  const Flags: uint64 := Raw[2];
+  const Execute: option of boolean := if Flags[2] then
+    Some(Flags[3])
+  else
+    None
+  end if;
+  const Identity: option of FileIdentity := if Raw[3] <> 0 then
+    Some(FileIdentity(Volume := Raw[4], Low := Raw[5], High := Raw[6]))
+  else
+    None
+  end if;
+  return EntryInfo(
+    Kind := Kind, Size := Raw[1], LinkCount := Raw[7],
+    Attributes := EntryAttributes(
+      ReadOnly := Flags[0],
+      Hidden := Flags[1],
+      Executable := Execute,
+      DirectoryLink := Flags[4]
+    ),
+    Identity := Identity, ModifiedAt := DecodeTime(Raw, 8), AccessedAt := DecodeTime(Raw, 11),
+    ChangedAt := DecodeTime(Raw, 14), CreatedAt := DecodeTime(Raw, 17)
+  );
+end function;
+
+// Inspect the final directory entry at Path, including the symbolic link itself.
+public function Stat(Path: string): result of (EntryInfo, IoError);
+begin
+  return Ok(DecodeStat(try Native.Stat(Path, false)));
+end function;
+
+// Follow symbolic links at Path and inspect the resolved target.
+public function StatTarget(Path: string): result of (EntryInfo, IoError);
+begin
+  return Ok(DecodeStat(try Native.Stat(Path, true)));
+end function;
+
+// Inspect the final entry below Base, including a symbolic link itself.
+public function StatAt(Base: Native.Reader; Relative: string): result of (EntryInfo, IoError);
+begin
+  return Ok(DecodeStat(try Native.RootStat(Base, Relative)));
+end function;
+
+// Editable timestamps. Change and creation time are read-only metadata in this interface.
+public type TimeField = enum
+  // Last access to the file data.
+  Accessed;
+  // Last change to the file data.
+  Modified;
+end enum;
+
+// Attributes that can be edited where supported by the native filesystem.
+public type Attribute = enum
+  // Restrict writes to the entry.
+  ReadOnly;
+  // Control execute permission where the host supports it.
+  Executable;
+  // Set the native hidden flag.
+  Hidden;
+end enum;
+
+// Set the selected timestamp. FollowLink permits following a final symbolic link.
+public function SetTime(
+  Path: string;
+  Field: TimeField;
+  Value: FileTime;
+  FollowLink: boolean
+): result of (boolean, IoError);
+begin
+  if Value.Nanoseconds >= 1000000000 then
+    return Error(IoError.Limit);
+  end if;
+  const Encoded: uint64 := if Value.Seconds < 0 then
+    not cast - (Value.Seconds + 1) as uint64
+  else
+    cast Value.Seconds as uint64
+  end if;
+  const Mode: uint64 := if Field = TimeField.Accessed then
+    0
+  else
+    1
+  end if;
+  return Native.SetMetadata(Path, FollowLink, Mode, Encoded, cast Value.Nanoseconds as uint64);
+end function;
+
+// Set a supported attribute. FollowLink permits following a final symbolic link.
+public function SetAttribute(
+  Path: string;
+  Field: Attribute;
+  Enabled: boolean;
+  FollowLink: boolean
+): result of (boolean, IoError);
+begin
+  const Mode: uint64 := case Field of
+    when Attribute.ReadOnly: 2;
+    when Attribute.Executable: 3;
+    when Attribute.Hidden: 4;
+  end case;
+  return Native.SetMetadata(
+    Path, FollowLink, Mode, if Enabled then
+      1
+    else
+      0
+    end if, 0
+  );
+end function;
+
+// Return whether an entry exists at `Path`. Absence is `Ok(false)` and other I/O errors propagate.
+public function Exists(Path: string): result of (boolean, IoError);
+begin
+  case Native.Stat(Path, false) of
+    when Ok(_):
+      return Ok(true);
+    when Error(IoError.NotFound):
+      return Ok(false);
+    when Error(const Failure: IoError):
+      return Error(Failure);
+  end case;
+end function;
+
+// Read the regular file at `Path` and return its raw bytes or an I/O error.
+public function ReadBytes(Path: string): result of (array of uint8, IoError);
+begin
+  return Native.ReadBytes(Path);
+end function;
+
+// Write or replace the file at `Path` with `Data`. Return the byte count or an I/O error.
+public function WriteBytes(Path: string; Data: array of uint8): result of (uint64, IoError);
+begin
+  return Native.WriteBytes(Path, Data);
+end function;
+
+end unit;
+

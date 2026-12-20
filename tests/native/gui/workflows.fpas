@@ -1,0 +1,486 @@
+// [Documentation](../../../docs/pascal/std/ui/behavior.md#desktop-tests)
+
+unit Gui.Workflows;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Driver;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.ActionChecks as ActionChecks;
+uses Gui.AiChecks as AiChecks;
+uses Gui.AudioChecks as AudioChecks;
+uses Gui.CaptureChecks as CaptureChecks;
+uses Gui.ChartChecks as ChartChecks;
+uses Gui.CodeChecks as CodeChecks;
+uses Gui.DataChecks as DataChecks;
+uses Gui.DevChecks as DevChecks;
+uses Gui.Dialogs as Model;
+uses Gui.DisclosureChecks as DisclosureChecks;
+uses Gui.FeedbackChecks as Feedback;
+uses Gui.FileChecks as FileChecks;
+uses Gui.GridChecks as GridChecks;
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.MotionChecks as MotionChecks;
+uses Gui.Navigation.Native as Native;
+uses Gui.PickerChecks as PickerChecks;
+uses Gui.PlanningChecks as PlanningChecks;
+uses Gui.ReaderChecks as ReaderChecks;
+uses Gui.Rendering.Frame as Render;
+uses Gui.SmartChecks as SmartChecks;
+uses Gui.SocialChecks as SocialChecks;
+uses Gui.VizChecks as VizChecks;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+procedure Move(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+function Focused(Ui: Raw.Context): uint32 external Cui name 'cui_focused_id';
+
+function Rect(Ui: Raw.Context; Id: uint32): Native.Rect external Cui name 'cui_get_rect';
+
+procedure Input(Ui: Raw.Context; Value: string) external Cui name 'cui_input_text';
+
+type View = Gui.View of string;
+
+function Bounds(Ui: Raw.Context; Id: string): Native.Rect;
+begin
+  using const Name: C.Block of C.Char := C.TextBlock('###' + Id);
+  return Rect(Ui, Raw.MakeId(Ui, Name.Address()));
+end function;
+
+procedure Stepper();
+  function Frame(Ui: Raw.Context; var State: int64; Focus: option of string): int64;
+  begin
+    var Buffers: Editors.Table := Editors.Open();
+    BeginFrame(Ui, 0.016);
+    const Tree: Gui.View of int64 := Gui.View.Column(
+      [
+        Gui.View.Stepper(['One', 'Two', 'Three', 'Done'], State),
+        Gui.View.StyledButton(
+          'step-back',
+          'Back',
+          Nav.ButtonStyle(Disabled := State = 0),
+          State - 1
+        ),
+        Gui.View.StyledButton(
+          'step_next', if State = 3 then
+            'Finish setup'
+          else
+            'Next'
+          end if,
+          Nav.ButtonStyle(IconRight := Icons.ArrowRight), if State = 3 then
+            3
+          else
+            State + 1
+          end if
+        )
+      ]
+    );
+    const Messages: array of int64 := Render.Paint(
+      Ui,
+      Tree,
+      var Buffers,
+      1,
+      Focus,
+      false,
+      Some(16.0),
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+    Editors.Sweep(var Buffers, 0);
+    for Message: int64 in Messages do
+      State := Message;
+    end for;
+
+    return Messages.Length();
+  end function;
+
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 960.0, 1.0);
+  var State: int64 := 1;
+  Assert.Equal(0, Frame(Ui, var State, None));
+  Assert.Equal(0, Frame(Ui, var State, Some('step-back')));
+  Key(Ui, 2, true, 0);
+  Assert.Equal(1, Frame(Ui, var State, None));
+  Assert.Equal(0, State);
+  Key(Ui, 2, false, 0);
+  Assert.Equal(0, Frame(Ui, var State, None));
+  const Back: Native.Rect := Bounds(Ui, 'step-back');
+  Assert.IsTrue(Back.Width > 0.0);
+  Move(Ui, Back.X + 8.0, Back.Y + 8.0);
+  Assert.Equal(0, Frame(Ui, var State, None));
+  Mouse(Ui, 0, true);
+  Assert.Equal(0, Frame(Ui, var State, None));
+  Mouse(Ui, 0, false);
+  Assert.Equal(0, Frame(Ui, var State, Some('step_next')));
+  Assert.Equal(0, Frame(Ui, var State, None));
+  const Forward: uint32 := Focused(Ui);
+  Assert.IsTrue(Forward <> 0);
+  const Initial: Native.Rect := Bounds(Ui, 'step_next');
+  for Target: int64 in [1, 2, 3, 3] do
+    Key(Ui, 2, true, 0);
+    Assert.Equal(1, Frame(Ui, var State, None));
+    Key(Ui, 2, false, 0);
+    Assert.Equal(0, Frame(Ui, var State, None));
+    Assert.Equal(Target, State);
+    Assert.Equal(Forward, Focused(Ui));
+  end for;
+
+  Assert.IsTrue(Bounds(Ui, 'step_next').Width > Initial.Width);
+  Destroy(Ui);
+end procedure;
+
+function Change(Value: string): string;
+begin
+  return Value;
+end function;
+
+function Slide(Value: float64): string;
+begin
+  Assert.IsTrue((Value > 0.0) and (Value <= 100.0));
+  return 'moved';
+end function;
+
+procedure Controls();
+  function Paint(Ui: Raw.Context; Tree: View; Focus: option of string): array of string;
+  begin
+    var Buffers: Editors.Table := Editors.Open();
+    BeginFrame(Ui, 0.016);
+    const Messages: array of string := Render.Paint(
+      Ui,
+      Tree,
+      var Buffers,
+      1,
+      Focus,
+      false,
+      Some(16.0),
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+    Editors.Sweep(var Buffers, 0);
+    return Messages;
+  end function;
+
+  procedure Press(Ui: Raw.Context; Tree: View; Id: string; Code: int32; Expected: string);
+  begin
+    const Empty: array of string := [];
+    Assert.Equal(Empty, Paint(Ui, Tree, Some(Id)));
+    Assert.Equal(Empty, Paint(Ui, Tree, None));
+    Key(Ui, Code, true, 0);
+    Assert.Equal([Expected], Paint(Ui, Tree, None));
+    Key(Ui, Code, false, 0);
+    Assert.Equal(Empty, Paint(Ui, Tree, None));
+  end procedure;
+
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 640.0, 1.0);
+  const Empty: array of string := [];
+  for Theme: Nav.Theme in [Nav.Theme.Light, Nav.Theme.Dark] do
+    const Labels: View := View.Column(
+      [
+        View.NavSection('Section'), View.Heading('Heading', 2), View.Text('Body'),
+        View.StyledText('Caption', Nav.TextStyle()), View.Badge('v1', Nav.Size.Small),
+        View.StyledText('Label', Nav.TextStyle(Appearance := Nav.TextAppearance.Label)),
+        View.StyledText('Secondary', Nav.TextStyle(Appearance := Nav.TextAppearance.Secondary)),
+        View.StyledText('Muted', Nav.TextStyle(Appearance := Nav.TextAppearance.Muted)),
+        View.StyledText('fpas run', Nav.TextStyle(Appearance := Nav.TextAppearance.Code)),
+        View.StyledText('Ctrl Shift P', Nav.TextStyle(Appearance := Nav.TextAppearance.Keycap)),
+        View.StyledText(
+          '🚀',
+          Nav.TextStyle(Appearance := Nav.TextAppearance.Emoji, Points := 20.0)
+        ),
+        View.Icon(Icons.Ellipsis, 18.0, Layout.Color.Default)
+      ]
+    );
+    Assert.Equal(Empty, Paint(Ui, View.Appearance(Theme, Nav.Accent.Blue, Labels), None));
+  end for;
+  var Session: Driver.Session := Driver.Session.Open();
+  BeginFrame(Ui, 0.016);
+  Assert.Equal(
+    Empty,
+    Driver.Session.Paint(var Session, Ui, View.TextInput('field', 'abc', Change), 1)
+  );
+  EndFrame(Ui);
+  Driver.Session.Close(var Session);
+  const Action: View := View.IconButton('open', Icons.Menu, 'Open', 'opened');
+  Press(Ui, View.Scroll('host', View.Card('Tools', View.Box(Action))), 'open', 2, 'opened');
+  Press(Ui, View.Slider('volume', 0.0, 100.0, 0.0, Slide), 'volume', 8, 'moved');
+  const Hold: View := View.HoldButton('short', 'Hold', Nav.HoldStyle(Duration := 0.25), 'done');
+  Assert.Equal(Empty, Paint(Ui, Hold, Some('short')));
+  Assert.Equal(Empty, Paint(Ui, Hold, None));
+  Key(Ui, 2, true, 0);
+  Assert.Equal(Empty, Paint(Ui, Hold, None));
+  Key(Ui, 2, false, 0);
+  for Tick: int64 := 1 to 20 do
+    Assert.Equal(Empty, Paint(Ui, Hold, None));
+  end for;
+  const Accent: View := View.AccentSwatch('blue', Nav.Accent.Blue, false, 'blue');
+  Assert.Equal(Empty, Paint(Ui, Accent, None));
+  Move(Ui, 27.0, 27.0);
+  Assert.Equal(Empty, Paint(Ui, Accent, None));
+  Mouse(Ui, 0, true);
+  const Down: array of string := Paint(Ui, Accent, None);
+  Mouse(Ui, 0, false);
+  Assert.Equal(['blue'], Down + Paint(Ui, Accent, None));
+
+  const Modal: View := View.StyledDialog(
+    'confirm', 'Confirm', Nav.DialogStyle(Description := 'Continue?'), true,
+    View.DialogFooter([View.Button('ok', 'OK', 'accepted', true)]), 'dismiss'
+  );
+  for Index: int64 := 1 to 25 do
+    Assert.Equal(Empty, Paint(Ui, Modal, None));
+  end for;
+
+  Press(Ui, Modal, 'confirm/ok', 2, 'accepted');
+  Key(Ui, 3, true, 0);
+  Assert.Equal(['dismiss'], Paint(Ui, Modal, None));
+  Key(Ui, 3, false, 0);
+  Destroy(Ui);
+end procedure;
+
+procedure OverlayActions();
+  function Frame(
+    Ui: Raw.Context;
+    var State: Model.State;
+    var Buffers: Editors.Table;
+    Focus: option of string
+  ): int64;
+  begin
+    BeginFrame(Ui, 0.016);
+    const Tree: Gui.View of Model.Message := Model.Tree(State);
+    const Messages: array of Model.Message := Render.Paint(
+      Ui,
+      Tree,
+      var Buffers,
+      1,
+      Focus,
+      false,
+      Some(16.0),
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+    for Message: Model.Message in Messages do
+      Model.Apply(var State, Message);
+    end for;
+
+    return Messages.Length();
+  end function;
+
+  procedure Drag(
+    Ui: Raw.Context;
+    var State: Model.State;
+    var Buffers: Editors.Table;
+    X: float32;
+    Y: float32;
+    Distance: float32
+  );
+  begin
+    Move(Ui, X, Y);
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+    Mouse(Ui, 0, true);
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+    Move(Ui, X + Distance, Y);
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+    Mouse(Ui, 0, false);
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+  end procedure;
+
+  procedure Activate(
+    Ui: Raw.Context;
+    var State: Model.State;
+    var Buffers: Editors.Table;
+    Id: string
+  );
+  begin
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, Some(Id)));
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+    Key(Ui, 2, true, 0);
+    Assert.Equal(1, Frame(Ui, var State, var Buffers, None));
+    Key(Ui, 2, false, 0);
+    for Tick: int64 := 1 to 25 do
+      Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+    end for;
+  end procedure;
+
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 900.0, 1100.0, 1.0);
+  var State: Model.State := Model.State();
+  var Buffers: Editors.Table := Editors.Open();
+  Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+  Activate(Ui, var State, var Buffers, 'edit-profile');
+  Assert.IsTrue(State.Panel = Model.Overlay.Profile);
+  // CUI derives the panel ID from the dialog ID in cui_dialog_begin and cui__modal_begin.
+  using const Name: C.Block of C.Char := C.TextBlock('###profile');
+  const Panel: uint32 := Raw.MakeId(Ui, Name.Address()) xor $D1A106 xor $9A4E;
+  const Initial: Native.Rect := Rect(Ui, Panel);
+  Assert.IsTrue(Initial.Width = 440.0);
+  Drag(Ui, var State, var Buffers, 450.0, Initial.Y + 32.0, 40.0);
+  // Only a successful header drag puts the right edge at 710.
+  Drag(Ui, var State, var Buffers, 710.0, 550.0, 45.0);
+  Assert.IsTrue(Rect(Ui, Panel).Width = 485.0);
+  Activate(Ui, var State, var Buffers, 'profile/Public profile');
+  Assert.IsFalse(State.Visible);
+  Activate(Ui, var State, var Buffers, 'profile/save-profile');
+  Assert.IsTrue(State.Panel = Model.Overlay.Closed);
+  Activate(Ui, var State, var Buffers, 'open-sheet');
+  Assert.IsTrue(State.Panel = Model.Overlay.Notifications);
+  Activate(Ui, var State, var Buffers, 'notifications/Mentions');
+  Assert.IsTrue(State.Visible);
+  Activate(Ui, var State, var Buffers, 'notifications/jonas');
+  Key(Ui, 3, true, 0);
+  Assert.Equal(1, Frame(Ui, var State, var Buffers, None));
+  Assert.IsTrue(State.Panel = Model.Overlay.Closed);
+  Key(Ui, 3, false, 0);
+  for Tick: int64 := 1 to 25 do
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+  end for;
+
+  Activate(Ui, var State, var Buffers, 'edit-profile');
+  Assert.IsTrue(State.Panel = Model.Overlay.Profile);
+  Move(Ui, 12.0, 12.0);
+  Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+  Mouse(Ui, 0, true);
+  const Pressed: int64 := Frame(Ui, var State, var Buffers, None);
+  Mouse(Ui, 0, false);
+  Assert.Equal(1, Pressed + Frame(Ui, var State, var Buffers, None));
+  Assert.IsTrue(State.Panel = Model.Overlay.Closed);
+  for Tick: int64 := 1 to 25 do
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+  end for;
+
+  Activate(Ui, var State, var Buffers, 'filter-button');
+  Activate(Ui, var State, var Buffers, 'filters/Only active');
+  Assert.IsFalse(State.Active);
+  Activate(Ui, var State, var Buffers, 'filters/apply');
+  for Id: string in [
+    'Save profile',
+    'Upload a 30 MB file',
+    'Archive a message',
+    'Check for updates'
+  ] do
+    Activate(Ui, var State, var Buffers, Id);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+end procedure;
+
+procedure EditorsAcceptInput();
+begin
+  const Empty: array of string := [];
+  const Trees: array of View := [
+    View.TextInput('edit', '', Change),
+    View.TextArea('edit', '', Change),
+    View.SearchInput('edit', '', Change)
+  ];
+  for Tree: View in Trees do
+    const Ui: Raw.Context := Create(None).Unwrap();
+    Size(Ui, 640.0, 480.0, 1.0);
+    var Buffers: Editors.Table := Editors.Open();
+    for Index: int64 := 1 to 4 do
+      if Index = 3 then
+        Input(Ui, 'abc');
+      end if;
+
+      BeginFrame(Ui, 0.016);
+      const Node: View := if Index = 4 then
+        View.Empty
+      else
+        Tree
+      end if;
+      const Focus: option of string := if Index = 1 then
+        Some('edit')
+      else
+        None
+      end if;
+      const Actual: array of string := Render.Paint(
+        Ui,
+        Node,
+        var Buffers,
+        Index,
+        Focus,
+        false,
+        Some(16.0),
+        []
+      ).Unwrap();
+      EndFrame(Ui);
+      if Index = 3 then
+        Assert.Equal(['abc'], Actual);
+      else
+        Assert.Equal(Empty, Actual);
+      end if;
+    end for;
+
+    Editors.Sweep(var Buffers, 0);
+    Destroy(Ui);
+  end for;
+end procedure;
+
+// Check keyboard, pointer and model transitions through the native host.
+public procedure Run();
+begin
+  Stepper();
+  Controls();
+  OverlayActions();
+  Feedback.Run();
+  DataChecks.Run();
+  ActionChecks.Run();
+  SmartChecks.Run();
+  PickerChecks.Run();
+  CaptureChecks.Run();
+  DisclosureChecks.Run();
+  ReaderChecks.Run();
+  GridChecks.Run();
+  CodeChecks.Run();
+  PlanningChecks.Run();
+  SocialChecks.Run();
+  ChartChecks.Run();
+  AudioChecks.Run();
+  DevChecks.Run();
+  FileChecks.Run();
+  AiChecks.Run();
+  MotionChecks.Run();
+  VizChecks.Run();
+  EditorsAcceptInput();
+end procedure;
+
+end unit;
+

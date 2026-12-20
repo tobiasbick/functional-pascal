@@ -1,0 +1,257 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-numerics.md)
+
+unit Native.Runtime.Numbers;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Numbers.Conversion as Casts;
+uses Native.Runtime.Numbers.DecimalCast as DecimalCast;
+uses Native.Runtime.Numbers.Ordering as Ordering;
+uses Native.Runtime.Numbers.Real as Real;
+uses Native.Runtime.Numbers.Representation as Storage;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.WideBits as Words;
+uses Native.Runtime.WideInteger as Wide;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure CheckStatus(Status: uint64; Integer: boolean);
+begin
+  if Status = cast 3 as uint64 then
+    Objects.Fail(cast 41 as uint64);
+  end if;
+
+  if Status = cast 2 as uint64 then
+    Objects.Fail(
+      if Integer then
+        cast 39 as uint64
+      else
+        cast 40 as uint64
+      end if
+    );
+  end if;
+
+  Objects.Fail(
+    if Integer then
+      cast 42 as uint64
+    else
+      cast 43 as uint64
+    end if
+  );
+end procedure;
+
+@Rt.Routine
+function AddWide(Format: uint64; A: Mem.Address; B: Mem.Address; Subtract: boolean): uint64;
+begin
+  const ALow: uint64 := Mem.LoadU64(A, Layout.ObjectFields);
+  const BLow: uint64 := Mem.LoadU64(B, Layout.ObjectFields);
+  const AHigh: uint64 := Mem.LoadU64(A, Layout.ObjectFields + cast 8 as uint64);
+  const BHigh: uint64 := Mem.LoadU64(B, Layout.ObjectFields + cast 8 as uint64);
+  // A one-word offset cannot change the high word or sign without a carry or borrow.
+  if BHigh = 0 then
+    if Subtract and (ALow >= BLow) then
+      return Storage.Box(Format, ALow - BLow, AHigh);
+    elsif not Subtract and (BLow <= cast $ffffffffffffffff as uint64 - ALow) then
+      return Storage.Box(Format, ALow + BLow, AHigh);
+    end if;
+  end if;
+
+  var Low: uint64 := 0;
+  var High: uint64 := 0;
+  var Overflow: boolean := false;
+  if Subtract then
+    Low := Words.SubWord(ALow, BLow);
+    High := Words.SubWord(AHigh, BHigh);
+    Overflow := Words.Less(ALow, AHigh, BLow, BHigh);
+    if ALow < BLow then
+      High := Words.SubWord(High, cast 1 as uint64);
+    end if;
+  else
+    Low := Words.AddWord(ALow, BLow);
+    High := Words.AddWord(AHigh, BHigh);
+    Overflow := High < AHigh;
+    if Low < ALow then
+      High := Words.AddWord(High, cast 1 as uint64);
+      Overflow := Overflow or High = cast 0 as uint64;
+    end if;
+  end if;
+
+  if Format = Layout.TypeInt128 then
+    const DifferentSigns: boolean := ((AHigh xor BHigh) shr cast 63 as uint64) <> cast 0 as uint64;
+    Overflow := (DifferentSigns = Subtract) and (((AHigh xor High) shr cast 63 as uint64) <>
+      cast 0 as uint64);
+  end if;
+
+  if Overflow then
+    Objects.Fail(cast 42 as uint64);
+  end if;
+
+  return Storage.Box(Format, Low, High);
+end function;
+
+@Rt.Routine
+function Convert(
+  Heap: Mem.Address;
+  Source: uint64;
+  Target: uint64;
+  Value: uint64;
+  Work: Mem.Address
+): uint64;
+begin
+  Storage.Decode(Heap, Source, Value, Work);
+  if Source = Layout.TypeDecimal or Target = Layout.TypeDecimal then
+    const Status: uint64 := DecimalCast.Convert(Source, Target, Work);
+    if Status = cast 3 as uint64 then
+      Objects.Fail(cast 41 as uint64);
+    end if;
+
+    if Status <> cast 0 as uint64 then
+      Objects.Fail(cast 44 as uint64);
+    end if;
+
+    return Storage.Encode(Target, Work);
+  end if;
+
+  if not Casts.Convert(Source, Target, Work) then
+    const BothInteger: boolean := Source < Layout.TypeFloat16 and Target < Layout.TypeFloat16;
+    Objects.Fail(
+      if BothInteger then
+        cast 42 as uint64
+      else
+        cast 44 as uint64
+      end if
+    );
+  end if;
+
+  return Storage.Encode(Target, Work);
+end function;
+
+@Rt.Routine
+function Compare(
+  Heap: Mem.Address;
+  Format: uint64;
+  Predicate: uint64;
+  Arguments: Mem.Address
+): uint64;
+begin
+  const Left: uint64 := Mem.LoadU64(Arguments, cast 16 as uint64);
+  const Right: uint64 := Mem.LoadU64(Arguments, cast 24 as uint64);
+  const Relation: uint64 := if Format = Layout.TypeFloat16 or Format = Layout.TypeFloat32 then
+    Ordering.Narrow(Format, Left, Right)
+  else
+    Ordering.Cells(Format, Storage.Cell(Heap, Format, Left), Storage.Cell(Heap, Format, Right))
+  end if;
+  var Matched: boolean := false;
+  case Predicate of
+    when 0:
+      Matched := Relation = cast 1 as uint64;
+    when 1:
+      Matched := Relation <> cast 1 as uint64;
+    when 2:
+      Matched := Relation = cast 0 as uint64;
+    when 3:
+      Matched := Relation <> cast 2 as uint64;
+    when 4:
+      Matched := Relation = cast 2 as uint64;
+    when 5:
+      Matched := Relation <> cast 0 as uint64;
+    else
+      Objects.Fail(cast 4 as uint64);
+  end case;
+
+  return if Matched then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+@Rt.Routine
+function Binary32(Opcode: uint64; Left: uint64; Right: uint64): uint64;
+begin
+  if Opcode = cast 16 as uint64 then
+    return Left xor cast 2147483648 as uint64;
+  end if;
+
+  if Opcode = cast 19 as uint64 and (Right and cast 2147483647 as uint64) = cast 0 as uint64 then
+    CheckStatus(cast 2 as uint64, false);
+  end if;
+  const Bits: uint64 := case Opcode of
+    when 2: Mem.Sse32(2, Left, Right);
+    when 17: Mem.Sse32(17, Left, Right);
+    when 18: Mem.Sse32(18, Left, Right);
+    when 19: Mem.Sse32(19, Left, Right);
+    else cast 2139095040 as uint64;
+  end case;
+  if (Bits and cast 2139095040 as uint64) = cast 2139095040 as uint64 then
+    CheckStatus(cast 1 as uint64, false);
+  end if;
+
+  return Bits;
+end function;
+
+// Perform arithmetic, conversion, or comparison in Heap using the entry's word arguments.
+@Rt.Entry('managed_number')
+@Rt.Routine
+public function Dispatch(Heap: Mem.Address; Mode: uint64; Arguments: Mem.Address): uint64;
+begin
+  const Format: uint64 := Mem.LoadU64(Arguments, cast 0 as uint64);
+  const Opcode: uint64 := Mem.LoadU64(Arguments, cast 8 as uint64);
+  if Mode <> cast 0 as uint64 then
+    if Mode = cast 1 as uint64 then
+      return Convert(
+        Heap,
+        Format,
+        Opcode,
+        Mem.LoadU64(Arguments, cast 16 as uint64),
+        Mem.LoadAddress(Arguments, cast 24 as uint64)
+      );
+    end if;
+
+    return Compare(Heap, Format, Opcode, Arguments);
+  end if;
+
+  const Left: uint64 := Mem.LoadU64(Arguments, cast 16 as uint64);
+  const Right: uint64 := Mem.LoadU64(Arguments, cast 24 as uint64);
+  if Format = Layout.TypeFloat32 and (Mem.Sse32(
+    0, cast 0 as uint64, cast 0 as uint64
+  ) and cast 65472 as uint64) = cast 8064 as uint64
+  then
+    return Binary32(Opcode, Left, Right);
+  end if;
+
+  const Integer: boolean := Format < Layout.TypeFloat16;
+  if Integer and (Opcode = cast 2 as uint64 or Opcode = cast 17 as uint64) then
+    return AddWide(
+      Format,
+      Storage.Cell(Heap, Format, Left),
+      Storage.Cell(Heap, Format, Right),
+      Opcode = cast 17 as uint64
+    );
+  end if;
+
+  const Work: Mem.Address := Mem.LoadAddress(Arguments, cast 32 as uint64);
+  const Second: Mem.Address := Addressing.At(Work, cast 16 as uint64);
+  Storage.Decode(Heap, Format, Left, Work);
+  // NEG and BIT_NOT have only one operand.
+  if Opcode = cast 16 as uint64 or Opcode = cast 75 as uint64 then
+    Words.Put(Second, cast 0 as uint64, cast 0 as uint64);
+  else
+    Storage.Decode(Heap, Format, Right, Second);
+  end if;
+
+  const Status: uint64 := if Integer then
+    Wide.Evaluate(Opcode, Format = Layout.TypeInt128, Work)
+  else
+    Real.Evaluate(Opcode, Format, Work)
+  end if;
+  if Status <> cast 0 as uint64 then
+    CheckStatus(Status, Integer);
+  end if;
+
+  return Storage.Encode(Format, Addressing.At(Work, cast 32 as uint64));
+end function;
+
+end unit;
+

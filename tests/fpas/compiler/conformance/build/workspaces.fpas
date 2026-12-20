@@ -1,0 +1,289 @@
+// [Documentation](../../../../../docs/pascal/program-structure/projects.md#selecting-one-workspace-project)
+
+unit Tests.Fpas.Compiler.Conformance.Build.Workspaces;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as Files;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Report(Directory: string; Args: array of string; Status: int64): string;
+begin
+  const Run: Harness.Execution := Harness.Compiler(
+    Directory, Args + ['--json', '--progress', 'off'], Status
+  );
+  Assert.Equal('', Run.Diagnostic);
+  discard Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  return Run.Output;
+end function;
+
+procedure WriteApps(Directory: string);
+begin
+  Harness.Write(
+    Directory, 'lib.fpas',
+    'unit Lib; public function Status(): uint8; begin return 17; end function; end unit;'
+  );
+  Harness.Write(
+    Directory, 'lib.fpasproj',
+    '{"version":1,"kind":"units","name":"support","namespaces":["Lib"],"exports":["Lib"]}'
+  );
+  Harness.Write(
+    Directory, 'app.fpas',
+    'program App; uses Lib as Library; uses Std.Process as Proc; '#10 +
+    'begin Proc.SetExitCode(Library.Status()); end; end program;'
+  );
+  Harness.Write(
+    Directory, 'app.fpasproj',
+    '{"version":1,"kind":"program","name":"ChosenApp","entry":"app.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(Directory, 'other.fpas', 'program Other; begin null; end; end program;');
+  Harness.Write(
+    Directory, 'other.fpasproj',
+    '{"version":1,"kind":"program","name":"OtherApp","entry":"other.fpas"}'
+  );
+  Harness.Write(
+    Directory, 'suite.workspace',
+    '{"version":1,"cacheDir":"receipts","projects":["app.fpasproj","other.fpasproj","lib.fpasproj"]}'
+  );
+end procedure;
+
+@Test.Fact
+procedure CheckSeparatesFullAndSelectedScopesAndStillChecksReferences();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteApps(Work.Directory);
+  const All: string := Report(Work.Directory, ['check', 'suite.workspace'], 0);
+  Harness.ExpectText(
+    All, [
+      '"project":' + Harness.JsonPath(Work.Directory, 'app.fpasproj'),
+      '"project":' + Harness.JsonPath(Work.Directory, 'other.fpasproj')
+    ]
+  );
+  const Selection: array of string := ['check', 'suite.workspace', '--project', 'ChosenApp'];
+  const Selected: string := Report(Work.Directory, Selection, 0);
+  Harness.ExpectText(
+    Selected,
+    ['"diagnostics":[]', '"project":' + Harness.JsonPath(Work.Directory, 'app.fpasproj')]
+  );
+  Assert.DoesNotContainText('other.fpasproj', Selected);
+  Assert.DoesNotContainText(
+    '"project":' + Harness.JsonPath(Work.Directory, 'lib.fpasproj'),
+    Selected
+  );
+  Assert.Equal(Selected, Report(Work.Directory, Selection, 0));
+  Assert.Equal(All, Report(Work.Directory, ['check', 'suite.workspace'], 0));
+
+  Harness.Write(
+    Work.Directory, 'lib.fpas',
+    'unit Lib; public function Status(): uint8; begin return Missing; end function; end unit;'
+  );
+  const Failed: string := Report(Work.Directory, Selection, 1);
+  Harness.ExpectText(
+    Failed, [
+      'Unknown name Missing', '"file":' + Harness.JsonPath(Work.Directory, 'lib.fpas'),
+      '"project":' + Harness.JsonPath(Work.Directory, 'app.fpasproj'), '"status":"failed"'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure BuildUsesOnlyTheNamedProjectAndItsReferences();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteApps(Work.Directory);
+  Harness.Write(
+    Work.Directory, 'other.fpasproj',
+    '{"version":1,"kind":"program","name":"OtherApp","entry":"other.fpas","references":["missing.fpasproj"]}'
+  );
+  discard Report(Work.Directory, ['check', '--project', 'ChosenApp', 'suite.workspace'], 0);
+  const Built: string := Report(
+    Work.Directory,
+    ['build', 'suite.workspace', '--project', 'ChosenApp', 'out'],
+    0
+  );
+  const Extension: string := if Process.Platform() = 'windows' then
+    '.exe'
+  else
+    ''
+  end if;
+  const Output: string := 'out/ChosenApp' + Extension;
+  Harness.ExpectText(
+    Built,
+    ['"path":' + Harness.JsonPath(Work.Directory, Output), '"status":"built"']
+  );
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'out/OtherApp' + Extension)).Unwrap());
+  Harness.Run(Work.Directory, Output, [], 17, '', []);
+  const Progress: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    ['build', 'suite.workspace', '--project', 'ChosenApp', 'out'],
+    [:],
+    ['FPAS_OUTPUT'],
+    0
+  );
+  Assert.Equal('', Progress.Output);
+  Harness.ExpectText(Progress.Diagnostic, ['Workspace ', 'Project   1/1 ', '0 built, 1 reused']);
+  Assert.DoesNotContainText('Read      ', Progress.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure CheckFixEditsOnlyTheSelectedProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteApps(Work.Directory);
+  const Source: string := 'program Probe; uses Std.Console as Console; '#10 +
+    'begin Console.WriteLine(''example''); end; end program;';
+  Harness.Write(Work.Directory, 'app.fpas', Source);
+  Harness.Write(Work.Directory, 'other.fpas', Source);
+
+  const Fixed: string := Report(
+    Work.Directory,
+    ['check', '--fix', 'suite.workspace', '--project', 'ChosenApp'],
+    0
+  );
+  Assert.ContainsText('"applied":1', Fixed);
+  Assert.ContainsText(
+    'Console.WriteLn',
+    Files.ReadText(Harness.Join(Work.Directory, 'app.fpas')).Unwrap()
+  );
+  Assert.Equal(Source, Files.ReadText(Harness.Join(Work.Directory, 'other.fpas')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidWorkspaceSelectors();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteApps(Work.Directory);
+  for Command: string in ['check', 'test', 'build'] do
+    const Direct: string := Report(
+      Work.Directory,
+      [Command, 'app.fpasproj', '--project', 'ChosenApp'],
+      2
+    );
+    Assert.ContainsText('--project requires a .workspace input.', Direct);
+    const Unknown: string := Report(
+      Work.Directory,
+      [Command, 'suite.workspace', '--project', 'chosenapp'],
+      2
+    );
+    Assert.ContainsText('No workspace project named', Unknown);
+  end for;
+  const Empty: string := Report(Work.Directory, ['check', 'suite.workspace', '--project='], 2);
+  Assert.ContainsText('--project requires a nonempty manifest name.', Empty);
+  const NonTest: string := Report(
+    Work.Directory,
+    ['test', 'suite.workspace', '--project', 'ChosenApp'],
+    2
+  );
+  Assert.ContainsText('is not a test project.', NonTest);
+
+  Harness.Write(
+    Work.Directory, 'other.fpasproj',
+    '{"version":1,"kind":"program","name":"ChosenApp","entry":"other.fpas"}'
+  );
+  const Duplicate: string := Report(
+    Work.Directory,
+    ['check', 'suite.workspace', '--project', 'ChosenApp'],
+    2
+  );
+  Assert.ContainsText('is ambiguous in', Duplicate);
+end procedure;
+
+procedure WriteTests(Directory: string);
+begin
+  Harness.Write(
+    Directory,
+    'first.fpas',
+    'program First; begin panic(''selected failure''); end; end program;'
+  );
+  Harness.Write(Directory, 'second.fpas', 'program Second; begin null; end; end program;');
+  Harness.Write(
+    Directory, 'primary.fpasproj',
+    '{"version":1,"kind":"tests","name":"Primary","entries":["first.fpas","second.fpas"]}'
+  );
+  Harness.Write(
+    Directory, 'secondary.fpasproj',
+    '{"version":1,"kind":"tests","name":"Secondary","entries":["third.fpas"]}'
+  );
+  Harness.Write(
+    Directory, 'suite.workspace',
+    '{"version":1,"cacheDir":"receipts","projects":["primary.fpasproj","secondary.fpasproj"]}'
+  );
+end procedure;
+
+@Test.Fact
+procedure TestSelectionPreservesTheWorkspaceBuildCacheAndScopesHistoryAndCursors();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteTests(Work.Directory);
+  const Args: array of string := ['test', 'suite.workspace', '--jobs', '1'];
+  const Selected: array of string := Args + ['--project', 'Primary'];
+  const First: string := Report(Work.Directory, Selected, 1);
+  Harness.ExpectText(First, ['"name":"first"', '"name":"second"', '"passed":1,"failed":1']);
+  Assert.DoesNotContainText('secondary.fpasproj', First);
+  const Progress: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, Selected + ['--no-build'], [:], ['FPAS_OUTPUT'], 1
+  );
+  Harness.ExpectText(Progress.Diagnostic, ['Workspace ', 'Test      1/1 ', 'Done']);
+  Assert.ContainsText('1 passed, 1 failed', Progress.Output);
+  Assert.DoesNotContainText(#10'  RUN ', Progress.Diagnostic);
+  const Retry: string := Report(Work.Directory, Selected + ['--rerun-failed', '--no-build'], 1);
+  Harness.ExpectText(Retry, ['"name":"first"', '"passed":0,"failed":1']);
+  Assert.DoesNotContainText('"name":"second"', Retry);
+  const FullHistory: string := Report(Work.Directory, Args + ['--rerun-failed'], 2);
+  Assert.ContainsText('No failure history is available.', FullHistory);
+
+  const ListArgs: array of string := ['--list', '--limit', '1'];
+  const Page: string := Report(Work.Directory, Selected + ListArgs + ['--no-build'], 0);
+  Harness.ExpectText(Page, ['"name":"first"', '"totalCount":2', '"truncated":true']);
+  const Cursor: string := Harness.TextBetween(Page, '"nextCursor":"', '"');
+  const Next: string := Report(
+    Work.Directory,
+    Selected + ListArgs + ['--no-build', '--cursor', Cursor],
+    0
+  );
+  Harness.ExpectText(Next, ['"name":"second"', '"totalCount":2', '"truncated":false']);
+  const Different: string := Report(
+    Work.Directory,
+    Args + ['--project', 'Secondary'] + ListArgs + ['--cursor', Cursor],
+    2
+  );
+  Assert.ContainsText('"status":"invalid_cursor"', Different);
+end procedure;
+
+@Test.Fact
+procedure RedirectedAutoReportsOnlyWorkspaceProgressAndKeepsJsonQuiet();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteApps(Work.Directory);
+  const Args: array of string := ['check', 'suite.workspace'];
+  const TextRun: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, Args, [:], ['FPAS_OUTPUT'], 0
+  );
+  Assert.Equal('', TextRun.Output);
+  Harness.ExpectText(
+    TextRun.Diagnostic, [
+      'Workspace ' + Harness.Join(Work.Directory, 'suite.workspace'),
+      'Checked   1/3 ', 'Checked   2/3 ', 'Checked   3/3 ', 'Done'
+    ]
+  );
+  Assert.DoesNotContainText('Read      ', TextRun.Diagnostic);
+  const Machine: Harness.Execution := Harness.Compiler(Work.Directory, Args + ['--json'], 0);
+  Assert.Equal('', Machine.Diagnostic);
+  discard Json.Parse(Machine.Output.ToUtf8Bytes()).Unwrap();
+  const Off: Harness.Execution := Harness.Compiler(Work.Directory, Args + ['--progress', 'off'], 0);
+  Assert.Equal('', Off.Diagnostic);
+  const Events: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    Args + ['--json', '--progress=jsonl'],
+    0
+  );
+  Assert.ContainsText('"event":"workspace.started"', Events.Diagnostic);
+  Assert.ContainsText('"index":1,"total":3', Events.Diagnostic);
+end procedure;
+
+end unit;
+

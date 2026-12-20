@@ -1,0 +1,6 @@
+.build/
+.fpas-test-*/
+.temp-data/
+/gui-gallery
+/gui-gallery.exe
+/tests/reference.exe

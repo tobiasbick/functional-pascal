@@ -1,0 +1,403 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-numerics.md)
+
+unit Native.Runtime.Numbers.Limbs;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.WideBits as Words;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// A natural number holds its limb count followed by little-endian 32-bit limbs.
+// Each limb occupies a word. The caller reserves space for the result of each operation.
+
+// Return the number of significant limbs at Value.
+@Rt.Routine
+public function Count(Value: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Value, cast 0 as uint64);
+end function;
+
+// Return the limb at Index. Index must be within Count(Value).
+@Rt.Routine
+function Limb(Value: Mem.Address; Index: uint64): uint64;
+begin
+  return Mem.LoadU64(Value, (Index + cast 1 as uint64) * cast 8 as uint64);
+end function;
+
+@Rt.Routine
+procedure PutLimb(Value: Mem.Address; Index: uint64; Digit: uint64);
+begin
+  Mem.StoreU64(Value, (Index + cast 1 as uint64) * cast 8 as uint64, Digit);
+end procedure;
+
+@Rt.Routine
+procedure Trim(Value: Mem.Address; Length: uint64);
+begin
+  var Used: uint64 := Length;
+  while Used <> cast 0 as uint64 and Limb(Value, Used - cast 1 as uint64) = cast 0 as uint64 do
+    Used := Used - cast 1 as uint64;
+  end while;
+
+  Mem.StoreU64(Value, cast 0 as uint64, Used);
+end procedure;
+
+// Initialize Value from the unsigned pair at Pair.
+@Rt.Routine
+public procedure Load(Value: Mem.Address; Pair: Mem.Address);
+begin
+  const Low: uint64 := Mem.LoadU64(Pair, cast 0 as uint64);
+  const High: uint64 := Mem.LoadU64(Pair, cast 8 as uint64);
+  const Mask: uint64 := cast 4294967295 as uint64;
+  PutLimb(Value, cast 0 as uint64, Low and Mask);
+  PutLimb(Value, cast 1 as uint64, Low shr cast 32 as uint64);
+  PutLimb(Value, cast 2 as uint64, High and Mask);
+  PutLimb(Value, cast 3 as uint64, High shr cast 32 as uint64);
+  Trim(Value, cast 4 as uint64);
+end procedure;
+
+// Store Value in Pair. Value must fit in two words.
+@Rt.Routine
+public procedure Save(Value: Mem.Address; Pair: Mem.Address);
+begin
+  const Used: uint64 := Count(Value);
+  const A: uint64 := if Used > cast 0 as uint64 then
+    Limb(Value, cast 0 as uint64)
+  else
+    cast 0 as uint64
+  end if;
+  const B: uint64 := if Used > cast 1 as uint64 then
+    Limb(Value, cast 1 as uint64)
+  else
+    cast 0 as uint64
+  end if;
+  const C: uint64 := if Used > cast 2 as uint64 then
+    Limb(Value, cast 2 as uint64)
+  else
+    cast 0 as uint64
+  end if;
+  const D: uint64 := if Used > cast 3 as uint64 then
+    Limb(Value, cast 3 as uint64)
+  else
+    cast 0 as uint64
+  end if;
+  Words.Put(Pair, A or (B shl cast 32 as uint64), C or (D shl cast 32 as uint64));
+end procedure;
+
+// Set Value to a single 32-bit limb.
+@Rt.Routine
+public procedure SetSmall(Value: Mem.Address; Digit: uint64);
+begin
+  PutLimb(Value, cast 0 as uint64, Digit);
+  Mem.StoreU64(
+    Value, cast 0 as uint64, if Digit = cast 0 as uint64 then
+      cast 0 as uint64
+    else
+      cast 1 as uint64
+    end if
+  );
+end procedure;
+
+// Copy Source to a separate destination.
+@Rt.Routine
+public procedure Copy(Out: Mem.Address; Source: Mem.Address);
+begin
+  Mem.Copy(Out, Source, (Count(Source) + cast 1 as uint64) * cast 8 as uint64);
+end procedure;
+
+// Return the bit width of Value, or zero for zero.
+@Rt.Routine
+public function Bits(Value: Mem.Address): int64;
+begin
+  const Used: uint64 := Count(Value);
+  if Used = cast 0 as uint64 then
+    return 0;
+  end if;
+
+  return cast (Used - cast 1 as uint64) as int64 * 32 + Words.WordWidth(
+    Limb(Value, Used - cast 1 as uint64)
+  );
+end function;
+
+// Return whether Value equals one.
+@Rt.Routine
+public function One(Value: Mem.Address): boolean;
+begin
+  return Count(Value) = cast 1 as uint64 and Limb(Value, cast 0 as uint64) = cast 1 as uint64;
+end function;
+
+// Return whether Value has a set least significant bit.
+@Rt.Routine
+public function Odd(Value: Mem.Address): boolean;
+begin
+  return Count(Value) <> cast 0 as uint64 and (Limb(
+    Value,
+    cast 0 as uint64
+  ) and cast 1 as uint64) <> cast 0 as uint64;
+end function;
+
+// Compare Left and Right. Return -1, 0, or 1.
+@Rt.Routine
+public function Order(Left: Mem.Address; Right: Mem.Address): int64;
+begin
+  var Index: uint64 := Count(Left);
+  const Other: uint64 := Count(Right);
+  if Index <> Other then
+    return if Index < Other then
+      -1
+    else
+      1
+    end if;
+  end if;
+
+  while Index <> cast 0 as uint64 do
+    Index := Index - cast 1 as uint64;
+    const A: uint64 := Limb(Left, Index);
+    const B: uint64 := Limb(Right, Index);
+    if A <> B then
+      return if A < B then
+        -1
+      else
+        1
+      end if;
+    end if;
+  end while;
+
+  return 0;
+end function;
+
+// Add Right to Left in place.
+@Rt.Routine
+public procedure Add(Left: Mem.Address; Right: Mem.Address);
+begin
+  const First: uint64 := Count(Left);
+  const Second: uint64 := Count(Right);
+  const Length: uint64 := if First > Second then
+    First
+  else
+    Second
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  var Carry: uint64 := cast 0 as uint64;
+  while Index < Length do
+    const A: uint64 := if Index < First then
+      Limb(Left, Index)
+    else
+      cast 0 as uint64
+    end if;
+    const B: uint64 := if Index < Second then
+      Limb(Right, Index)
+    else
+      cast 0 as uint64
+    end if;
+    const Total: uint64 := A + B + Carry;
+    PutLimb(Left, Index, Total and cast 4294967295 as uint64);
+    Carry := Total shr cast 32 as uint64;
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if Carry <> cast 0 as uint64 then
+    PutLimb(Left, Index, Carry);
+    Index := Index + cast 1 as uint64;
+  end if;
+
+  Mem.StoreU64(Left, cast 0 as uint64, Index);
+end procedure;
+
+// Subtract Right from Left in place. Left must be at least Right.
+@Rt.Routine
+public procedure Subtract(Left: Mem.Address; Right: Mem.Address);
+begin
+  const Length: uint64 := Count(Left);
+  const Other: uint64 := Count(Right);
+  var Index: uint64 := cast 0 as uint64;
+  var Borrow: uint64 := cast 0 as uint64;
+  while Index < Other or Borrow <> cast 0 as uint64 do
+    const A: uint64 := Limb(Left, Index);
+    const B: uint64 := (if Index < Other then
+      Limb(Right, Index)
+    else
+      cast 0 as uint64
+    end if) + Borrow;
+    Borrow := if A < B then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if;
+    PutLimb(Left, Index, A + (Borrow shl cast 32 as uint64) - B);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Trim(Left, Length);
+end procedure;
+
+// Store Left times Right in separate storage at Out.
+@Rt.Routine
+public procedure Multiply(Out: Mem.Address; Left: Mem.Address; Right: Mem.Address);
+begin
+  const Rows: uint64 := Count(Left);
+  const Columns: uint64 := Count(Right);
+  Mem.Zero(Addressing.At(Out, cast 8 as uint64), (Rows + Columns) * cast 8 as uint64);
+  var Row: uint64 := cast 0 as uint64;
+  while Row < Rows do
+    const Factor: uint64 := Limb(Left, Row);
+    var Carry: uint64 := cast 0 as uint64;
+    var Column: uint64 := cast 0 as uint64;
+    while Column < Columns do
+      const Index: uint64 := Row + Column;
+      const Total: uint64 := Factor * Limb(Right, Column) + Limb(Out, Index) + Carry;
+      PutLimb(Out, Index, Total and cast 4294967295 as uint64);
+      Carry := Total shr cast 32 as uint64;
+      Column := Column + cast 1 as uint64;
+    end while;
+
+    PutLimb(Out, Row + Columns, Carry);
+    Row := Row + cast 1 as uint64;
+  end while;
+
+  Trim(Out, Rows + Columns);
+end procedure;
+
+// Replace Value by Value times Factor plus Offset. Both scalars fit in one limb.
+@Rt.Routine
+public procedure MultiplyAdd(Value: Mem.Address; Factor: uint64; Offset: uint64);
+begin
+  const Length: uint64 := Count(Value);
+  var Carry: uint64 := Offset;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Length do
+    const Total: uint64 := Limb(Value, Index) * Factor + Carry;
+    PutLimb(Value, Index, Total and cast 4294967295 as uint64);
+    Carry := Total shr cast 32 as uint64;
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if Carry <> cast 0 as uint64 then
+    PutLimb(Value, Length, Carry);
+    Mem.StoreU64(Value, cast 0 as uint64, Length + cast 1 as uint64);
+  end if;
+end procedure;
+
+// Divide Value by a nonzero single-limb Divisor in place. Return the remainder.
+@Rt.Routine
+public function DivideSmall(Value: Mem.Address; Divisor: uint64): uint64;
+begin
+  const Length: uint64 := Count(Value);
+  var Index: uint64 := Length;
+  var Residue: uint64 := cast 0 as uint64;
+  while Index <> cast 0 as uint64 do
+    Index := Index - cast 1 as uint64;
+    const Dividend: uint64 := (Residue shl cast 32 as uint64) or Limb(Value, Index);
+    PutLimb(Value, Index, Dividend div Divisor);
+    Residue := Dividend mod Divisor;
+  end while;
+
+  Trim(Value, Length);
+  return Residue;
+end function;
+
+// Shift Value left by Distance bits in place.
+@Rt.Routine
+public procedure ShiftLeft(Value: Mem.Address; Distance: uint64);
+begin
+  const Length: uint64 := Count(Value);
+  if Distance = cast 0 as uint64 or Length = cast 0 as uint64 then
+    return;
+  end if;
+  const Whole: uint64 := Distance shr cast 5 as uint64;
+  const Part: uint64 := Distance and cast 31 as uint64;
+  const Mask: uint64 := cast 4294967295 as uint64;
+  const Leading: uint64 := Limb(Value, Length - cast 1 as uint64) shl Part;
+  PutLimb(Value, Length + Whole, Leading shr cast 32 as uint64);
+  var Index: uint64 := Length;
+  while Index <> cast 0 as uint64 do
+    Index := Index - cast 1 as uint64;
+    const A: uint64 := Limb(Value, Index) shl Part;
+    const B: uint64 := if Index <> cast 0 as uint64 then
+      Limb(Value, Index - cast 1 as uint64) shr (cast 32 as uint64 - Part)
+    else
+      cast 0 as uint64
+    end if;
+    PutLimb(Value, Index + Whole, (A and Mask) or B);
+  end while;
+
+  Mem.Zero(Addressing.At(Value, cast 8 as uint64), Whole * cast 8 as uint64);
+  Trim(Value, Length + Whole + cast 1 as uint64);
+end procedure;
+
+// Shift Value right by Distance bits in place. Report whether any discarded bit was set.
+@Rt.Routine
+public function ShiftRight(Value: Mem.Address; Distance: uint64): boolean;
+begin
+  const Length: uint64 := Count(Value);
+  if Distance = cast 0 as uint64 or Length = cast 0 as uint64 then
+    return false;
+  end if;
+  const Whole: uint64 := Distance shr cast 5 as uint64;
+  if Whole >= Length then
+    Mem.StoreU64(Value, cast 0 as uint64, cast 0 as uint64);
+    return true;
+  end if;
+  const Part: uint64 := Distance and cast 31 as uint64;
+  const Mask: uint64 := cast 4294967295 as uint64;
+  var Lost: boolean := (Limb(
+    Value,
+    Whole
+  ) and ((cast 1 as uint64 shl Part) - cast 1 as uint64)) <> cast 0 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Whole and not Lost do
+    Lost := Limb(Value, Index) <> cast 0 as uint64;
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Index := Whole;
+  while Index < Length do
+    const A: uint64 := Limb(Value, Index) shr Part;
+    const B: uint64 := if Index + cast 1 as uint64 < Length then
+      Limb(Value, Index + cast 1 as uint64) shl (cast 32 as uint64 - Part)
+    else
+      cast 0 as uint64
+    end if;
+    PutLimb(Value, Index - Whole, A or (B and Mask));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Trim(Value, Length - Whole);
+  return Lost;
+end function;
+
+// Divide Numerator by nonzero Denominator. Write Out and allow both inputs to change.
+// Return whether the quotient discarded a nonzero remainder.
+@Rt.Routine
+public function Divide(Out: Mem.Address; Numerator: Mem.Address; Denominator: Mem.Address): boolean;
+begin
+  if Count(Denominator) = cast 1 as uint64 then
+    Copy(Out, Numerator);
+    return DivideSmall(Out, Limb(Denominator, cast 0 as uint64)) <> cast 0 as uint64;
+  end if;
+  const Difference: int64 := Bits(Numerator) - Bits(Denominator);
+  if Difference < 0 then
+    SetSmall(Out, cast 0 as uint64);
+    return Count(Numerator) <> cast 0 as uint64;
+  end if;
+  const Length: uint64 := cast Difference as uint64 div cast 32 as uint64 + cast 1 as uint64;
+  Mem.Zero(Addressing.At(Out, cast 8 as uint64), Length * cast 8 as uint64);
+  ShiftLeft(Denominator, cast Difference as uint64);
+  var Position: int64 := Difference;
+  while Position >= 0 do
+    if Order(Numerator, Denominator) >= 0 then
+      Subtract(Numerator, Denominator);
+      const Index: uint64 := cast Position as uint64 shr cast 5 as uint64;
+      const Digit: uint64 := cast 1 as uint64 shl (cast Position as uint64 and cast 31 as uint64);
+      PutLimb(Out, Index, Limb(Out, Index) or Digit);
+    end if;
+
+    discard ShiftRight(Denominator, cast 1 as uint64);
+    Position := Position - 1;
+  end while;
+
+  Trim(Out, Length);
+  return Count(Numerator) <> cast 0 as uint64;
+end function;
+
+end unit;
+

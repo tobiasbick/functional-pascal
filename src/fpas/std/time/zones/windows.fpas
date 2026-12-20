@@ -1,0 +1,69 @@
+// [Documentation](../../../../../docs/pascal/std/time/zones.md#source)
+
+unit Std.Time.Zones.Windows;
+
+uses Std.Io.Fs as Fs;
+uses Std.Process.Native as Native;
+uses Std.Time.Zones.Rules as Rules;
+
+// Snapshot of the system offset and the two candidate offsets near a transition.
+public type ZoneState = record
+  // System zone type valid at the queried instant.
+  public Active: Rules.ZoneType;
+  // Standard offset in seconds east of UTC.
+  public Standard: int64;
+  // Seasonal offset in seconds east of UTC.
+  public Seasonal: int64;
+end record;
+
+#if target.os = 'windows'
+function Decode(Packed: uint64; Shift: uint64): int64;
+begin
+  return (cast ((Packed shr Shift) and 262143) as int64) - 86400;
+end function;
+#endif
+// Query the Windows system zone for the given signed Unix second.
+public function Read(Seconds: int64): result of (ZoneState, Fs.IoError);
+begin
+#if target.os = 'windows'
+  if (Seconds < -11644473600) or (Seconds > 253402300799) then
+    return Error(Fs.IoError.Limit);
+  end if;
+  const Packed: uint64 := try Native.WindowsTimeZone(cast (Seconds + 11644473600) as uint64);
+  const Active: Rules.ZoneType := Rules.ZoneType(
+    Offset := Decode(Packed, 0),
+    Abbreviation := '', Daylight := Packed shr 54 <> 0
+  );
+  return Ok(
+    ZoneState(Active := Active, Standard := Decode(Packed, 18), Seasonal := Decode(Packed, 36))
+  );
+#else
+  return Error(Fs.IoError.Other);
+#endif
+end function;
+
+// Collect candidate Windows system offsets near Seconds, including adjacent-year rules.
+public function Offsets(Seconds: int64): result of (array of int64, Fs.IoError);
+begin
+  const Current: ZoneState := try Read(Seconds);
+  var Found: array of int64 := [Current.Active.Offset];
+  for Day: int64 in [-86400, 0, 86400] do
+    case Read(Seconds + Day) of
+      when Ok(const State: ZoneState):
+        for Offset: int64 in [State.Active.Offset, State.Standard, State.Seasonal] do
+          if not (Offset in Found) then
+            Found := Found + [Offset];
+          end if;
+        end for;
+      when Error(Fs.IoError.Limit):
+        null;
+      when Error(const Failure: Fs.IoError):
+        return Error(Failure);
+    end case;
+  end for;
+
+  return Ok(Found);
+end function;
+
+end unit;
+

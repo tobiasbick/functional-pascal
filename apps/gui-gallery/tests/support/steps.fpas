@@ -1,0 +1,116 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Support.Steps;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Text.Format as Format;
+
+uses App.Host as AppHost;
+uses App.State as Model;
+uses Tests.Support.Evidence as Evidence;
+uses Tests.Support.Host as Host;
+
+type Input = Gui.Input;
+
+type Frame = Host.Presentation;
+
+// Present one batch. Never continue past a renderer failure.
+public function Send(var D: Gui.Driver; Before: Frame; Inputs: array of Input): Frame;
+begin
+  const Next: Frame := Host.Present(var D, Before.After, Inputs);
+  Assert.Equal(None, Next.Shot.Failure);
+  Evidence.Checked('frame has no driver failure');
+  return Next;
+end function;
+
+// Start each case with a fresh page and a completed layout.
+public function Open(var D: Gui.Driver; Page: int64): Frame;
+begin
+  Evidence.Scenario('page ' + Format.Int64(Page, Format.Radix.Decimal));
+  const First: Frame := Host.Present(
+    var D, AppHost.Dispatch(AppHost.InitialState(), Model.Message.SelectPage(Page)).Model, []
+  );
+  Assert.Equal(None, First.Shot.Failure);
+  const Layout: Frame := Send(var D, First, []);
+  Assert.Equal(Page, Layout.After.Page);
+  Evidence.Checked('page selected');
+  return Send(var D, Layout, []);
+end function;
+
+// Scroll the page margin, outside nested controls. Re-read geometry after each movement.
+public function Reveal(var D: Gui.Driver; Before: Frame; Id: string): Frame;
+begin
+  var Current: Frame := Before;
+  for I: int64 := 1 to 25 do
+    for C: Gui.Control in Current.Shot.Controls do
+      if C.Name = Id then
+        if (C.Area.Y >= 90.0) and (C.Area.Y + C.Area.Height <= Current.Shot.Height) then
+          return Current;
+        end if;
+        const Delta: float32 := if C.Area.Y < 90.0 then
+          4.0
+        else
+          -4.0
+        end if;
+        Current := Send(var D, Current, [Input.MoveTo(300.0, 480.0)]);
+        Current := Send(var D, Current, [Input.Scroll(0.0, Delta)]);
+        Current := Send(var D, Current, []);
+        break;
+      end if;
+    end for;
+  end for;
+
+  panic('Could not scroll to ' + Id);
+end function;
+
+// Expose the last section when the custom content has no named control.
+public function Bottom(var D: Gui.Driver; Before: Frame): Frame;
+begin
+  const Hover: Frame := Send(var D, Before, [Input.MoveTo(300.0, 480.0)]);
+  const Scrolled: Frame := Send(var D, Hover, [Input.Scroll(0.0, -50.0)]);
+  return Send(var D, Scrolled, []);
+end function;
+
+// Address the live control in logical coordinates, including composite widgets.
+public function Move(Before: Frame; Id: string; X: float32; Y: float32): Input;
+begin
+  const Area: Gui.Bounds := Gui.Find(Before.Shot, Id).Unwrap().Area;
+  return Input.MoveTo(Area.X + Area.Width * X, Area.Y + Area.Height * Y);
+end function;
+
+// Standard buttons must not fire on hover or press.
+public function Click(var D: Gui.Driver; Before: Frame; Id: string): Frame;
+begin
+  const Hover: Frame := Send(var D, Before, [Move(Before, Id, 0.5, 0.5)]);
+  Assert.Empty(Hover.Shot.Messages);
+  const Down: Frame := Send(var D, Hover, [Input.Button(0, true)]);
+  Assert.Empty(Down.Shot.Messages);
+  return Send(var D, Down, [Input.Button(0, false)]);
+end function;
+
+// Composite widgets can dispatch during press or movement.
+public function Tap(var D: Gui.Driver; Before: Frame; Pointer: Input): Frame;
+begin
+  const Hover: Frame := Send(var D, Before, [Pointer]);
+  const Down: Frame := Send(var D, Hover, [Input.Button(0, true)]);
+  return Send(var D, Down, [Input.Button(0, false)]);
+end function;
+
+// Drag from Start to Finish and release there.
+public function Drag(var D: Gui.Driver; Before: Frame; Start: Input; Finish: Input): Frame;
+begin
+  const Hover: Frame := Send(var D, Before, [Start]);
+  const Down: Frame := Send(var D, Hover, [Input.Button(0, true)]);
+  const Moved: Frame := Send(var D, Down, [Finish]);
+  return Send(var D, Moved, [Input.Button(0, false)]);
+end function;
+
+// Send a complete key stroke before the next layout.
+public function Key(var D: Gui.Driver; Before: Frame; Code: int32): Frame;
+begin
+  return Send(var D, Before, [Input.Keyboard(Code, true, 0), Input.Keyboard(Code, false, 0)]);
+end function;
+
+end unit;
+

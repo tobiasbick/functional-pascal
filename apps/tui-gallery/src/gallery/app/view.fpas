@@ -1,0 +1,107 @@
+// [Documentation](../../../README.md#gallery-navigation)
+
+unit Gallery.App.View;
+
+uses Std.Console as Console;
+uses Std.Math.Integer as Int;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.Pages as Preview;
+uses Gallery.App.Sidebar as Sidebar;
+uses Gallery.App.State as G;
+uses Gallery.Pages.DataGrid.Update as Table;
+uses Gallery.Pages.Grid.View as Fixture;
+uses Gallery.Pages.Inputs.Update as Inputs;
+uses Gallery.Pages.Selection.Update as Selection;
+uses Gallery.Shared.Theme as Theme;
+
+type View = Views.View of G.Msg;
+
+type Item = Views.StatusItem;
+
+function Hints(S: G.State): array of Item;
+begin
+  const Cancel: Item := Item(Key := 'Esc', Label := 'Cancel');
+  const Accept: Item := Item(Key := 'Enter', Label := 'Select');
+  if (S.Overlay <> '') or S.Actions.Menu or S.Dialogs.Open then
+    return [Cancel, Accept, Item(Key := 'Tab', Label := 'Focus')];
+  elsif Inputs.IsEditing(S.Inputs) then
+    return [Item(Key := 'F2', Label := 'Save'), Cancel, Item(Key := '^A', Label := 'Select all')];
+  elsif Selection.IsEditing(S.Selection) then
+    return [Accept, Cancel, Item(Key := '↑↓', Label := 'Move')];
+  elsif Table.IsEditing(S.Table) then
+    return [
+      Item(Key := 'Enter', Label := 'Apply'),
+      Cancel,
+      Item(Key := '^A', Label := 'Select all')
+    ];
+  end if;
+
+  return [
+    Item(Key := 'q', Label := 'Quit'),
+    Item(Key := '^K', Label := 'Search'),
+    Item(Key := 'Tab', Label := 'Focus'),
+    Item(Key := '← →', Label := 'Navigate'),
+    Item(
+      Key := '^T', Label := if S.Light then
+        'Light'
+      else
+        'Dark'
+      end if, Right := true
+    )
+  ];
+end function;
+
+// Compose the page, sidebar and keyboard hints from S at the current terminal Size.
+public function Screen(S: G.State; Size: Console.Dimensions): View;
+begin
+  if S.Grid then
+    return Fixture.GridScreen(Size);
+  end if;
+  const Height: int64 := Int.Max(0, Size.Rows - 3);
+  const Ink: Tui.Style := Theme.Accent(S);
+  const Base: Tui.Style := Theme.Paper(S.Light);
+  const Modal: boolean := S.Dialogs.Open or S.Actions.Menu;
+  const Docked: boolean := (Size.Columns >= G.Wide) and not Modal;
+  const Columns: int64 := Int.Max(
+    0, Size.Columns - (if Docked then
+      20
+    else
+      0
+    end if)
+  );
+  var Body: View := View.Text('', Base);
+  if S.Overlay <> '' then
+    Body := Sidebar.Menu(S, Size.Columns, Height);
+  else
+    const Width: int64 := Int.Max(1, Columns - 4);
+    var Page: View := Preview.Content(S, Width, Ink);
+    if not Docked and not Modal then
+      Page := View.Column(
+        [View.Link(S.Page, '‹ Menu', G.Msg.Menu, Ink), Page],
+        Views.Flow(Gap := 1)
+      );
+    end if;
+
+    Body := Views.Panel(
+      View.Box(Page, Views.BoxOptions(Padding := Views.Insets(Left := 1))),
+      ' ' + S.Page + ' ', Columns, Height, Ink
+    );
+    if Docked then
+      Body := View.Row([Sidebar.Menu(S, 19, Height), Body], Views.Flow(Gap := 1));
+    end if;
+  end if;
+  const Keys: Tui.Style := Tui.Style(
+    Foreground := Base.Background,
+    Background := Ink.Foreground,
+    Bold := true
+  );
+  return View.Box(
+    Views.WithStatus(Body, Size.Columns, Hints(S), Theme.Status(S.Light), Keys),
+    Views.BoxOptions(Columns := Some(Size.Columns), Rows := Some(Size.Rows), Fill := Some(Base))
+  );
+end function;
+
+end unit;
+

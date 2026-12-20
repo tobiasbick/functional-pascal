@@ -1,0 +1,499 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/host.md#verification)
+
+program GuiRenderer;
+
+uses Std.Collections.LinkedHashMap as Map;
+uses Std.Console as Console;
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.DriverChecks as DriverChecks;
+uses Gui.EventChecks as EventChecks;
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.InputChecks as InputChecks;
+uses Gui.LayoutChecks as LayoutChecks;
+uses Gui.Parity as Parity;
+uses Gui.Rendering.Frame as Render;
+uses Gui.Workflows as Workflows;
+
+library Cui 'cui';
+
+@C.Layout
+type Bounds = record
+  public X: float32;
+  public Y: float32;
+  public Width: float32;
+  public Height: float32;
+end record;
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+function WidgetId(Ui: Raw.Context; Name: string): uint32 external Cui name 'cui_make_id';
+
+function Rect(Ui: Raw.Context; Id: uint32): Bounds external Cui name 'cui_get_rect';
+
+function Focused(Ui: Raw.Context): uint32 external Cui name 'cui_focused_id';
+
+procedure Input(Ui: Raw.Context; Value: string) external Cui name 'cui_input_text';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure Move(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+type View = Gui.View of string;
+
+const NoMessages: array of string := [];
+
+function Left(Value: string): string;
+begin
+  return 'left:' + Value;
+end function;
+
+function Right(Value: string): string;
+begin
+  return 'right:' + Value;
+end function;
+
+function Notes(Value: string): string;
+begin
+  return 'notes:' + Value;
+end function;
+
+function Toggle(Value: boolean): string;
+begin
+  return if Value then
+    'on'
+  else
+    'off'
+  end if;
+end function;
+
+function Slide(Value: float64): string;
+begin
+  return 'slider';
+end function;
+
+function SelectTab(Value: int64): string;
+begin
+  return 'tab';
+end function;
+
+function Screen(Query: string; Enabled: boolean): View;
+begin
+  return View.Column(
+    [
+      View.Row(
+        [
+          View.Scope('left###panel', View.TextInput('edit', 'original', Left)),
+          View.Scope('right###panel', View.SearchInput('edit', Query, Right))
+        ]
+      ),
+      View.Box(View.Button('action', 'Click', 'clicked', Enabled)),
+      View.Scroll(
+        'scroll', View.Card(
+          'Details', View.Column(
+            [
+              View.Checkbox('check', 'Check', false, Toggle),
+              View.Switch('switch', 'Switch', false, Toggle),
+              View.Slider('slide', 0.1, 0.2, 0.15, Slide),
+              View.Tabs('tabs', ['First', 'Second'], 0, SelectTab, View.Empty),
+              View.TextArea('notes', 'Notes', Notes)
+            ]
+          )
+        )
+      )
+    ]
+  );
+end function;
+
+function Draw(
+  Ui: Raw.Context;
+  var Buffers: Editors.Table;
+  Tree: View;
+  Number: int64;
+  Focus: option of string;
+  Live: boolean
+): array of string;
+begin
+  BeginFrame(Ui, 0.016);
+  const Messages: array of string := Render.Paint(
+    Ui,
+    Tree,
+    var Buffers,
+    Number,
+    Focus,
+    Live,
+    Some(16.0),
+    []
+  ).Unwrap();
+  EndFrame(Ui);
+  return Messages;
+end function;
+
+function BufferAt(Buffers: Editors.Table; Id: string): Editors.Buffer;
+begin
+  case Map.TryGet(Buffers.Text, Id) of
+    when Some(const Found: Editors.Buffer):
+      return Found;
+    when None:
+      panic('Missing buffer for ' + Id);
+  end case;
+end function;
+
+procedure Exercise(Ui: Raw.Context);
+begin
+  var Buffers: Editors.Table := Editors.Open();
+  const Initial: View := Screen('', false);
+  Size(Ui, 800.0, 620.0, 1.0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Initial, 1, Some('right###panel/edit'), false));
+
+  using const ScopeName: C.Block of C.Char := C.TextBlock('###right###panel');
+  Raw.PushId(Ui, ScopeName.Address());
+  const RightId: uint32 := WidgetId(Ui, '###edit');
+  Raw.PopId(Ui);
+  const InitialCapacity: int64 := BufferAt(Buffers, 'right###panel/edit').Capacity;
+  Input(Ui, 'é🐱');
+  Assert.Equal(['right:é🐱'], Draw(Ui, var Buffers, Initial, 2, None, false));
+  Assert.Equal(RightId, Focused(Ui));
+  Assert.Equal(InitialCapacity, BufferAt(Buffers, 'right###panel/edit').Capacity);
+  Assert.Equal('original', C.CopyText(BufferAt(Buffers, 'left###panel/edit').Address));
+  Assert.Equal('é🐱', C.CopyText(BufferAt(Buffers, 'right###panel/edit').Address));
+
+  // Live frames use the committed values and do not deliver key events.
+  const Committed: View := Screen('é🐱', false);
+  Key(Ui, 2, true, 0);
+  Size(Ui, 960.0, 720.0, 1.0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Committed, 3, None, true));
+  Assert.Equal(2, BufferAt(Buffers, 'right###panel/edit').Seen);
+  Key(Ui, 2, false, 0);
+  discard Draw(Ui, var Buffers, Committed, 3, None, false);
+  Key(Ui, 2, true, 0);
+  Assert.Equal(['right:é🐱'], Draw(Ui, var Buffers, Committed, 4, None, false));
+  Key(Ui, 2, false, 0);
+
+  const Area: Bounds := Rect(Ui, WidgetId(Ui, '###action'));
+  Assert.IsTrue((Area.Width > 0.0) and (Area.Height > 0.0));
+  Move(Ui, Area.X + Area.Width / 2.0, Area.Y + Area.Height / 2.0);
+  Mouse(Ui, 0, true);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Committed, 5, None, false));
+  Mouse(Ui, 0, false);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Committed, 6, None, false));
+  const Enabled: View := Screen('é🐱', true);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Enabled, 7, None, false));
+  Mouse(Ui, 0, true);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Enabled, 8, None, false));
+  Mouse(Ui, 0, false);
+  Assert.Equal(['clicked'], Draw(Ui, var Buffers, Enabled, 9, None, false));
+
+  var Longer: string := 'β';
+  for Round: int64 := 1 to 12 do
+    Longer := Longer + Longer;
+  end for;
+
+  const Next: View := View.Scope('right###panel', View.SearchInput('edit', Longer, Right));
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Next, 10, None, false));
+  Editors.Sweep(var Buffers, 10);
+  Assert.Equal(1, Map.Length(Buffers.Text));
+  Assert.IsTrue(Map.TryGet(Buffers.Text, 'left###panel/edit') is None);
+  Assert.Equal(Longer, C.CopyText(BufferAt(Buffers, 'right###panel/edit').Address));
+  Assert.IsTrue(BufferAt(Buffers, 'right###panel/edit').Capacity > InitialCapacity);
+  Editors.Sweep(var Buffers, 0);
+  Assert.Equal(0, Map.Length(Buffers.Text));
+end procedure;
+
+procedure CheckInvalidSlider(Ui: Raw.Context);
+begin
+  var Buffers: Editors.Table := Editors.Open();
+  const OutOfRange: View := View.Slider('out-of-range', 0.0, 1.0, 1.5, Slide);
+  const Inverted: View := View.Slider('inverted', 1.0, 0.0, 0.5, Slide);
+  const TooWide: View := View.Slider('wide', -2.0e38, 2.0e38, 0.0, Slide);
+  const Collapsed: View := View.Slider('collapsed', 1.0e10, 1.0e10 + 1.0, 1.0e10, Slide);
+  for Candidate: View in [OutOfRange, Inverted, TooWide, Collapsed] do
+    BeginFrame(Ui, 0.016);
+    Assert.IsTrue(
+      Render.Paint(
+        Ui,
+        Candidate,
+        var Buffers,
+        1,
+        None,
+        false,
+        Some(16.0),
+        []
+      ) is Error(Render.PaintError.Invalid(_))
+    );
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+end procedure;
+
+procedure CheckDialog(Ui: Raw.Context);
+begin
+  var Buffers: Editors.Table := Editors.Open();
+  const Contents: View := View.Button('keep', 'Keep editing', 'keep', true);
+  const Showing: View := View.Dialog('confirm', 'Unsaved changes', true, Contents, 'dismiss');
+  const Closed: View := View.Dialog('confirm', 'Unsaved changes', false, Contents, 'dismiss');
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Showing, 1, None, false));
+  Key(Ui, 3, true, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Showing, 2, None, true));
+  Key(Ui, 3, false, 0);
+  discard Draw(Ui, var Buffers, Showing, 2, None, false);
+  Key(Ui, 3, true, 0);
+  Assert.Equal(['dismiss'], Draw(Ui, var Buffers, Showing, 3, None, false));
+  Key(Ui, 3, false, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Closed, 4, None, false));
+  Editors.Sweep(var Buffers, 0);
+end procedure;
+
+procedure CheckTitleBar(Ui: Raw.Context);
+begin
+  var Buffers: Editors.Table := Editors.Open();
+  const Bar: View := View.TitleBar(
+    'caption', [View.Button('save', 'Save', 'saved', true)],
+    Nav.TitleBarStyle(Title := 'Workspace', Border := false, WindowButtons := false)
+  );
+  Size(Ui, 760.0, 480.0, 1.0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Bar, 1, None, true));
+  Assert.Equal(40.0, Rect(Ui, WidgetId(Ui, '###caption')).Height);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Bar, 2, Some('caption/save'), false));
+  Key(Ui, 2, true, 0);
+  Assert.Equal(['saved'], Draw(Ui, var Buffers, Bar, 3, None, false));
+  Key(Ui, 2, false, 0);
+  Editors.Sweep(var Buffers, 0);
+end procedure;
+
+procedure CheckButtons(Ui: Raw.Context);
+  function Choose(Index: int64): string;
+  begin
+    return if Index = 1 then
+      'rename'
+    else
+      'unexpected'
+    end if;
+  end function;
+
+begin
+  var Buffers: Editors.Table := Editors.Open();
+  const Disabled: View := View.StyledButton(
+    'off',
+    'Disabled',
+    Nav.ButtonStyle(Disabled := true),
+    'off'
+  );
+  const Busy: View := View.StyledButton('busy', 'Saving', Nav.ButtonStyle(Loading := true), 'busy');
+  const Active: View := View.StyledButton(
+    'save',
+    'Save',
+    Nav.ButtonStyle(Variant := Nav.ButtonVariant.Primary),
+    'saved'
+  );
+  const Tree: View := View.Column(
+    [
+      View.ButtonGroup([Disabled, Busy, Active]),
+      View.CopyButton('install', 'npm i cui', 'copied'),
+      View.HoldButton('hold', 'Hold', Nav.HoldStyle(Duration := 0.04), 'done'),
+      View.Menu(
+        'options', 'Options', '', false, [
+          Nav.MenuEntry.Label('Project'), Nav.MenuEntry.Item('Rename', '', '', false, false),
+          Nav.MenuEntry.Separator, Nav.MenuEntry.Item('Delete', '', '', true, true)
+        ], Choose
+      )
+    ]
+  );
+  Size(Ui, 760.0, 480.0, 1.0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 1, None, false));
+  for Id: string in ['off', 'busy', 'save'] do
+    const Area: Bounds := Rect(Ui, WidgetId(Ui, '###' + Id));
+    Assert.IsTrue(Area.Width > 0.0);
+    Move(Ui, Area.X + Area.Width / 2.0, Area.Y + Area.Height / 2.0);
+    Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 2, None, false));
+    Mouse(Ui, 0, true);
+    Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 2, None, false));
+    Mouse(Ui, 0, false);
+    const Expected: array of string := if Id = 'save' then
+      ['saved']
+    else
+      NoMessages
+    end if;
+    Assert.Equal(Expected, Draw(Ui, var Buffers, Tree, 3, None, false));
+  end for;
+
+  Move(Ui, 740.0, 460.0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 4, Some('install'), false));
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 4, None, false));
+  Key(Ui, 2, true, 0);
+  Assert.Equal(['copied'], Draw(Ui, var Buffers, Tree, 4, None, false));
+  Key(Ui, 2, false, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 4, None, false));
+  Key(Ui, 1, true, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 4, None, false));
+  Key(Ui, 1, false, 0);
+  Assert.Equal(WidgetId(Ui, '###hold'), Focused(Ui));
+  Key(Ui, 2, true, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 5, None, false));
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 6, None, false));
+  Assert.Equal(['done'], Draw(Ui, var Buffers, Tree, 7, None, false));
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 8, None, false));
+  Key(Ui, 2, false, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 9, Some('options'), false));
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 9, None, false));
+  Key(Ui, 2, true, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 10, None, false));
+  Key(Ui, 2, false, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 11, None, false));
+  Key(Ui, 10, true, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Tree, 12, None, false));
+  Key(Ui, 10, false, 0);
+  Key(Ui, 2, true, 0);
+  Assert.Equal(['rename'], Draw(Ui, var Buffers, Tree, 13, None, false));
+  Key(Ui, 2, false, 0);
+  Editors.Sweep(var Buffers, 0);
+end procedure;
+
+procedure CheckNavigation(Ui: Raw.Context);
+begin
+  var Buffers: Editors.Table := Editors.Open();
+  const Narrow: View := View.Button('menu', 'Menu', 'open', true);
+  const Wide: View := View.NavItem('overview', 'Overview', '', '', true, 'select');
+  const Responsive: View := View.Responsive(760.0, Narrow, Wide);
+  Size(Ui, 759.0, 480.0, 1.0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Responsive, 1, None, true));
+  Assert.IsTrue(Rect(Ui, WidgetId(Ui, '###menu')).Width > 0.0);
+  Size(Ui, 760.0, 480.0, 1.0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Responsive, 2, None, true));
+  const Item: uint32 := Raw.LastId(Ui);
+  Assert.IsTrue(Item <> WidgetId(Ui, '###menu'));
+  Assert.IsTrue(Rect(Ui, Item).Width > 0.0);
+
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Responsive, 3, Some('overview'), false));
+  Key(Ui, 2, true, 0);
+  Assert.Equal(['select'], Draw(Ui, var Buffers, Responsive, 4, None, false));
+  Key(Ui, 2, false, 0);
+
+  const Sheet: View := View.Sheet(
+    'menu', 'Components', Nav.SheetStyle(Side := Nav.Edge.Left, Points := 280.0),
+    true, Wide, 'dismiss'
+  );
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Sheet, 5, None, false));
+  Key(Ui, 3, true, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Sheet, 6, None, true));
+  Key(Ui, 3, false, 0);
+  discard Draw(Ui, var Buffers, Sheet, 7, None, false);
+  Key(Ui, 3, true, 0);
+  Assert.Equal(['dismiss'], Draw(Ui, var Buffers, Sheet, 8, None, false));
+  Editors.Sweep(var Buffers, 0);
+end procedure;
+
+function ChooseCommand(Index: int64): string;
+begin
+  return if Index = 1 then
+    'charts'
+  else
+    'overview'
+  end if;
+end function;
+
+procedure CheckPalette(Ui: Raw.Context);
+begin
+  var Buffers: Editors.Table := Editors.Open();
+  const Palette: View := View.CommandPalette(
+    'commands', true, [Nav.Command(Title := 'Overview'), Nav.Command(Title := 'Charts')],
+    ChooseCommand, 'dismiss'
+  );
+  Size(Ui, 760.0, 480.0, 1.0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Palette, 1, None, false));
+  Input(Ui, 'charts');
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Palette, 2, None, false));
+  Key(Ui, 2, true, 0);
+  Assert.Equal(['charts'], Draw(Ui, var Buffers, Palette, 3, None, false));
+  Key(Ui, 2, false, 0);
+  Assert.Equal(NoMessages, Draw(Ui, var Buffers, Palette, 4, None, false));
+  Key(Ui, 3, true, 0);
+  Assert.Equal(['dismiss'], Draw(Ui, var Buffers, Palette, 5, None, false));
+  Editors.Sweep(var Buffers, 0);
+end procedure;
+
+begin
+  case Create(None) of
+    when Some(const Ui: Raw.Context):
+      Exercise(Ui);
+      CheckInvalidSlider(Ui);
+      CheckDialog(Ui);
+      EventChecks.Run(Ui);
+      Destroy(Ui);
+    when None:
+      panic('Could not create a headless CUI context');
+  end case;
+
+  case Create(None) of
+    when Some(const Ui: Raw.Context):
+      CheckTitleBar(Ui);
+      CheckNavigation(Ui);
+      Destroy(Ui);
+    when None:
+      panic('Could not create a headless CUI context for navigation checks');
+  end case;
+
+  case Create(None) of
+    when Some(const Ui: Raw.Context):
+      CheckPalette(Ui);
+      Destroy(Ui);
+    when None:
+      panic('Could not create a headless CUI context for palette checks');
+  end case;
+
+  case Create(None) of
+    when Some(const Ui: Raw.Context):
+      LayoutChecks.Run(Ui);
+      Destroy(Ui);
+    when None:
+      panic('Could not create a headless CUI context for layout checks');
+  end case;
+
+  case Create(None) of
+    when Some(const Ui: Raw.Context):
+      CheckButtons(Ui);
+      InputChecks.Run(Ui);
+      Destroy(Ui);
+    when None:
+      panic('Could not create a headless CUI context for button checks');
+  end case;
+
+  Parity.Run();
+  DriverChecks.Run();
+  Workflows.Run();
+  Console.WriteLn('GUI renderer passed');
+end;
+
+end program;
+

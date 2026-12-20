@@ -1,0 +1,70 @@
+// [Documentation](../../../../../docs/pascal/std/text/format.md#integers)
+
+unit Std.Text.Format.Integers;
+
+function Digit(Value: uint64): string;
+begin
+  if Value < 10 then
+    return string.FromCodePoint(48 + cast Value as int64);
+  end if;
+
+  return string.FromCodePoint(97 + cast (Value - 10) as int64);
+end function;
+
+// Return the base-two, base-eight, base-ten, or base-sixteen digits of Value.
+public function Unsigned64(Value: uint64; Base: uint64): string;
+begin
+  if Value < Base then
+    return Digit(Value);
+  end if;
+
+  var Rest: uint64 := Value;
+  var Text: string := '';
+  repeat
+    Text := Digit(Rest mod Base) + Text;
+    Rest := Rest div Base;
+  until Rest = 0;
+
+  return Text;
+end function;
+
+// Return the digits of Value in Base with a minus for a negative value.
+public function Signed64(Value: int64; Base: uint64): string;
+begin
+  if Value >= 0 then
+    return Unsigned64(cast Value as uint64, Base);
+  end if;
+
+  return '-' + Unsigned64(cast (- (Value + 1)) as uint64 + 1, Base);
+end function;
+
+// Return the base-two, base-eight, base-ten, or base-sixteen digits of Value.
+public function Unsigned128(Value: uint128; Base: uint64): string;
+begin
+  if Value <= cast $ffffffffffffffff as uint128 then
+    return Unsigned64(cast Value as uint64, Base);
+  end if;
+
+  const WideBase: uint128 := cast Base as uint128;
+  var Rest: uint128 := Value;
+  var Text: string := '';
+  repeat
+    Text := Digit(cast (Rest mod WideBase) as uint64) + Text;
+    Rest := Rest div WideBase;
+  until Rest = 0;
+
+  return Text;
+end function;
+
+// Return the digits of Value in Base with a minus for a negative value.
+public function Signed128(Value: int128; Base: uint64): string;
+begin
+  if Value >= 0 then
+    return Unsigned128(cast Value as uint128, Base);
+  end if;
+
+  return '-' + Unsigned128(cast (- (Value + 1)) as uint128 + 1, Base);
+end function;
+
+end unit;
+

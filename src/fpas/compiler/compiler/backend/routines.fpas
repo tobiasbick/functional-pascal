@@ -1,0 +1,51 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#program-model)
+
+unit Compiler.Backend.Routines;
+
+uses Compiler.Ssa.Program as Program;
+
+// Runtime entry ID of the managed host dispatcher.
+public const ManagedHostEntry: uint64 := Program.ManagedHostEntry;
+// Runtime entry ID of the debugger session routine.
+public const DebugSessionEntry: uint64 := Program.DebugSessionEntry;
+// Largest runtime entry ID.
+public const EntryMax: uint64 := Program.EntryMax;
+
+// Return the string index of the routine name.
+public function Name(Prog: Program.Module; Index: uint64): uint64;
+begin
+  return Prog.Routines[cast Index as int64].Name;
+end function;
+
+// Return the type ID of the routine signature.
+public function Signature(Prog: Program.Module; Index: uint64): uint64;
+begin
+  return Prog.Routines[cast Index as int64].Signature;
+end function;
+
+// Return the number of capture inputs of the routine.
+public function Captures(Prog: Program.Module; Index: uint64): uint64;
+begin
+  return Prog.Routines[cast Index as int64].Captures;
+end function;
+
+// Report whether the routine is a runtime routine.
+public function Runtime(Prog: Program.Module; Index: uint64): boolean;
+begin
+  return Prog.Routines[cast Index as int64].Runtime;
+end function;
+
+// Report whether the routine comes from the SDK runtime source project.
+public function RuntimeDefault(Prog: Program.Module; Index: uint64): boolean;
+begin
+  return Prog.Routines[cast Index as int64].RuntimeDefault;
+end function;
+
+// Return the runtime entry ID of the routine, or zero.
+public function Entry(Prog: Program.Module; Index: uint64): uint64;
+begin
+  return Prog.Routines[cast Index as int64].Entry;
+end function;
+
+end unit;
+

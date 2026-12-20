@@ -1,0 +1,186 @@
+// [Documentation](../../../README.md#canvas-and-bars)
+
+unit Pages.Canvas.State;
+
+uses Std.Math as Math;
+uses Std.Text.Format as Numbers;
+uses Std.Ui.Gui.Canvas as D;
+uses Std.Ui.Gui.Creative as Art;
+uses Std.Ui.Gui.Feedback as F;
+
+// Build the card rectangle at X and Y with the given Width.
+public function Rect(X: float32; Y: float32; Width: float32): D.Bounds;
+begin
+  return D.Bounds(X := X, Y := Y, Width := Width);
+end function;
+
+// The trip planner uses stable numbers even after deletion.
+public type Trip = record
+  // Editable ideas.
+  public Cards: array of D.Card := [
+    D.Card(
+      Id := 0,
+      Area := Rect(250.0, 120.0, 180.0),
+      Title := 'Weekend trip',
+      Note := 'Two nights, by train',
+      Tone := F.Tone.Accent
+    ),
+    D.Card(
+      Id := 1,
+      Area := Rect(20.0, 24.0, 170.0),
+      Title := 'Where',
+      Note := 'Lake or mountains?',
+      Tone := F.Tone.Info
+    ),
+    D.Card(
+      Id := 2,
+      Area := Rect(20.0, 220.0, 170.0),
+      Title := 'Packing',
+      Tone := F.Tone.Teal,
+      Tasks := ['Hiking boots', 'Rain jacket', 'Camera'],
+      Checked := [true, false, false]
+    ),
+    D.Card(
+      Id := 3,
+      Area := Rect(500.0, 24.0, 170.0),
+      Title := 'Budget',
+      Note := 'About 400 for two',
+      Tone := F.Tone.Warning
+    ),
+    D.Card(
+      Id := 4,
+      Area := Rect(480.0, 230.0, 230.0),
+      Title := 'Ask Kate about the cabin',
+      Pill := true
+    )
+  ];
+  // Connections in paint order.
+  public Lines: array of D.Line := [
+    D.Line(Id := 1, Source := 0, Target := 1, Label := 'decide first', Tone := F.Tone.Info),
+    D.Line(Id := 2, Source := 0, Target := 2, Tone := F.Tone.Teal),
+    D.Line(Id := 3, Source := 0, Target := 3, Tone := F.Tone.Warning),
+    D.Line(Id := 4, Source := 3, Target := 4, Dashed := true)
+  ];
+  // Next card number.
+  public NextCard: int32 := 5;
+  // Next line number.
+  public NextLine: int32 := 5;
+end record;
+
+// Committed values shared by the five sections.
+public type State = record
+  // Numbers, bold and italic.
+  public Pressed: array of boolean := [true, false, false];
+  // Move, draw or text.
+  public Mode: int32 := 0;
+  // Current text selection.
+  public Format: D.Format := D.Format(Color := F.Tone.Rose, Bold := true);
+  // Confirmed deletions.
+  public Deleted: int64 := 0;
+  // Node camera.
+  public Graph: D.Camera := D.Camera(X := 10.0, Y := 6.0);
+  // Editable positions.
+  public Nodes: array of D.Node := [
+    D.Node(
+      Id := 0,
+      Area := D.Bounds(X := 36.0, Y := 64.0, Width := 184.0, Height := 290.0),
+      Title := 'Positive',
+      Body := 'A black bear, minimalist style, soft gradients',
+      Pins := [D.Pin(Id := 1, Label := 'Prompt', Output := true)]
+    ),
+    D.Node(
+      Id := 1,
+      Area := Rect(36.0, 206.0, 184.0),
+      Title := 'Negative',
+      Body := 'No text, no people',
+      Pins := [D.Pin(Id := 2, Label := 'Avoid', Output := true)]
+    ),
+    D.Node(
+      Id := 2,
+      Area := Rect(330.0, 124.0, 184.0),
+      Title := 'Generate',
+      Body := 'Steps 30 · dpm++ 2M',
+      SelectedBy := 'Paul',
+      Pins := [D.Pin(Id := 3, Label := 'Prompt'), D.Pin(Id := 4, Label := 'Avoid')]
+    )
+  ];
+  // Grid switch.
+  public Grid: boolean := true;
+  // Layer switch.
+  public Layers: boolean := false;
+  // Board camera.
+  public Board: D.Camera := D.Camera(X := 10.0, Y := 10.0);
+  // Trip ideas.
+  public Plan: Trip := Trip();
+  // Packing choices survive a board reset.
+  public Packing: array of boolean := [true, false, false];
+  // Result bookmark.
+  public Saved: boolean := false;
+  // Export scale.
+  public Scale: int32 := 1;
+  // Image format.
+  public Kind: int32 := 0;
+  // Selected files.
+  public Picked: array of boolean := [true, true, true, false, false];
+end record;
+
+// Return the native deletion count caption.
+public function Caption(S: State): string;
+begin
+  if S.Deleted = 0 then
+    return 'The bar edits one struct; the app applies it to the selection.';
+  end if;
+
+  return 'Deleted ' + Numbers.Int64(S.Deleted, Numbers.Radix.Decimal) + (if S.Deleted = 1 then
+    ' time.'
+  else
+    ' times.'
+  end if);
+end function;
+
+function Person(K: int64; Name: string; Tone: F.Tone): D.User;
+  function Step(Seconds: float64): int64;
+  begin
+    return cast Math.Floor(Seconds / (1.6 + 0.4 * (cast K as float64))) as int64;
+  end function;
+
+  function Position(Seconds: float64): D.Camera;
+  begin
+    const H: int64 := (Step(Seconds) * 2654435761 + K * 40503) mod 4294967296;
+    return D.Camera(
+      X := cast (60 + H mod 420) as float32,
+      Y := cast (60 + (H div 4096) mod 220) as float32
+    );
+  end function;
+
+  function Says(Seconds: float64): string;
+  begin
+    return if (K = 1) and (Step(Seconds) mod 3 <> 0) then
+      'Bumping steps to 40?'
+    else
+      ''
+    end if;
+  end function;
+
+begin
+  return D.User(Name := Name, Tone := Tone, Position := Position, Says := Says, Speaking := K = 0);
+end function;
+
+// Return the original moving collaborators.
+public function People(): array of D.User;
+begin
+  return [
+    Person(0, 'Paul', F.Tone.Warning),
+    Person(1, 'Kate', F.Tone.Info),
+    Person(2, 'Mario', F.Tone.Rose)
+  ];
+end function;
+
+// Identify the control that emitted an edit.
+public type Message = enum
+  // Commit a change to the named creative control.
+  Design(Id: string; Value: Art.Event);
+end enum;
+
+end unit;
+

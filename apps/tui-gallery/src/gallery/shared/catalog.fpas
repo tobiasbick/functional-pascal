@@ -1,0 +1,17 @@
+// [Documentation](../../../README.md#gallery-navigation)
+
+unit Gallery.Shared.Catalog;
+
+// Page names double as stable keyboard and pointer targets.
+public const Pages: array of string := [
+  'Layout', 'Text', 'Actions', 'Inputs', 'Selection',
+  'Navigation', 'Data', 'Dialogs', 'Feedback', 'Visualization'
+];
+
+// Names in theme order.
+public const Accents: array of string := [
+  'Neutral', 'Violet', 'Blue', 'Green', 'Amber', 'Orange', 'Coral', 'Rose'
+];
+
+end unit;
+

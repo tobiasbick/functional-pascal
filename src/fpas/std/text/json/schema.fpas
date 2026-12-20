@@ -1,0 +1,132 @@
+// [Documentation](../../../../../docs/pascal/std/text/json/schema.md)
+
+unit Std.Text.Json.Schema;
+
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Compiler as Compiler;
+uses Std.Text.Json.Schema.Model as Model;
+uses Std.Text.Json.Schema.Validate as ValidateEngine;
+
+// Supported JSON Schema dialects.
+public type Dialect = Model.Dialect;
+
+// Resource and safety bounds enforced during schema compilation and validation.
+public type Limits = Model.Limits;
+
+// A caller-supplied external schema document bound to a known base URI.
+public type ExternalDocument = Model.ExternalDocument;
+
+// Options controlling schema compilation and validation behavior.
+public type CompileOptions = Model.CompileOptions;
+
+// Failure to parse, inspect, or compile a JSON Schema document.
+public type SchemaError = Model.SchemaError;
+
+// One validation failure at an instance location and schema location.
+public type ValidationIssue = Model.ValidationIssue;
+
+// Result of validating one JSON instance against a compiled schema.
+public type ValidationReport = Model.ValidationReport;
+
+// A parsed JSON Schema document that preserves its original JSON structure and unknown annotations.
+public type SchemaDocument = Model.SchemaDocument;
+
+// A compiled, reusable JSON Schema validator.
+public type CompiledSchema = Model.CompiledSchema;
+
+// Return the canonical JSON Schema Draft 2020-12 dialect URI.
+public function Draft2020_12Uri(): string;
+ensures (Uri: string): Uri <> '';
+begin
+  return Model.Draft2020_12Uri();
+end function;
+
+// Return default safety limits for schema compilation and validation.
+public function DefaultLimits(): Limits;
+ensures (L: Limits): (L.MaxRefHops > 0) and (L.MaxDepth > 0) and (L.MaxDiagnostics > 0)
+  and (L.MaxExponentSpan > 0);
+begin
+  return Limits();
+end function;
+
+// Return default compilation options (annotation-only format, no external documents, default limits).
+public function DefaultOptions(): CompileOptions;
+begin
+  return CompileOptions();
+end function;
+
+// Inspect an already parsed JSON document as a Draft 2020-12 SchemaDocument.
+// Preserves all unknown annotations and original JSON formatting details.
+public function FromJson(Doc: Json.JsonDocument): result of (SchemaDocument, SchemaError);
+begin
+  return Compiler.InspectDocument(Doc);
+end function;
+
+// Parse UTF-8 JSON bytes into a Draft 2020-12 SchemaDocument.
+// Preserves all unknown annotations and original number spellings.
+public function ParseDocument(Bytes: array of uint8): result of (SchemaDocument, SchemaError);
+begin
+  case Json.Parse(Bytes) of
+    when Ok(const Doc: Json.JsonDocument):
+      return Compiler.InspectDocument(Doc);
+    when Error(const Err: Json.ParseError):
+      case Err of
+        when Json.ParseError.Invalid(const Pos: int64, const Msg: string):
+          return Error(SchemaError.InvalidJson(Pos, Msg));
+      end case;
+  end case;
+end function;
+
+// Serialize a SchemaDocument back to compact JSON, preserving unknown annotations and key order.
+public function Serialize(Doc: SchemaDocument): string;
+ensures (Text: string): Text <> '';
+begin
+  return Json.Serialize(Doc.Document);
+end function;
+
+// Compile a SchemaDocument once for repeated validation.
+// Resolves local definitions, JSON Pointers, anchors, and caller-supplied ExternalDocuments only.
+// Never performs implicit network access.
+public function Compile(
+  Doc: SchemaDocument;
+  Options: CompileOptions
+): result of (CompiledSchema, SchemaError);
+begin
+  return Compiler.Compile(Doc, Options);
+end function;
+
+// Parse and compile UTF-8 JSON schema bytes in one step.
+public function CompileBytes(
+  Bytes: array of uint8;
+  Options: CompileOptions
+): result of (CompiledSchema, SchemaError);
+begin
+  const Doc: SchemaDocument := try ParseDocument(Bytes);
+  return Compiler.Compile(Doc, Options);
+end function;
+
+// Validate a parsed JSON instance against a compiled schema.
+public function Validate(Schema: CompiledSchema; Instance: Json.JsonDocument): ValidationReport;
+begin
+  return ValidateEngine.Run(Schema, Instance);
+end function;
+
+// Parse UTF-8 JSON instance bytes and validate them against a compiled schema.
+public function ValidateBytes(
+  Schema: CompiledSchema;
+  Bytes: array of uint8
+): result of (ValidationReport, SchemaError);
+begin
+  case Json.Parse(Bytes) of
+    when Ok(const Instance: Json.JsonDocument):
+      return Ok(ValidateEngine.Run(Schema, Instance));
+    when Error(const Err: Json.ParseError):
+      case Err of
+        when Json.ParseError.Invalid(const Pos: int64, const Msg: string):
+          return Error(SchemaError.InvalidJson(Pos, Msg));
+      end case;
+  end case;
+end function;
+
+end unit;
+

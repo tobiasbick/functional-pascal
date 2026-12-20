@@ -1,0 +1,97 @@
+// [Documentation](../../../../../docs/pascal/program-structure/projects.md#manifest-schemas)
+
+unit Compiler.Project.Schema;
+
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Workspace.ProjectModel as Model;
+
+// Recognized project fields before the reader knows the project kind.
+public const ProjectFields: array of string := [
+  'version', 'name', 'kind', 'standard', 'root', 'namespaces', 'exports', 'references',
+  'entry', 'output', 'entries', 'outputDir', 'cacheDir'
+];
+
+// Recognized workspace fields.
+public const WorkspaceFields: array of string := ['version', 'projects', 'cacheDir'];
+
+// Return the fields that the project reader must reject for Kind.
+public function Forbidden(Kind: string): array of string;
+requires Kind in ['units', 'program', 'tests'];
+begin
+  return case Kind of
+    when 'units': ['entry', 'output', 'entries', 'outputDir'];
+    when 'program': ['standard', 'exports', 'entries', 'outputDir'];
+    else ['standard', 'exports', 'entry', 'output'];
+  end case;
+end function;
+
+function Field(Key: string; Kind: string): string;
+begin
+  const Text: string := '{"type":"string","minLength":1}';
+  if Key = 'version' then
+    return '{"type":"integer","const":1}';
+  elsif Key = 'kind' then
+    return '{"const":' + Json.Quote(Kind) + '}';
+  elsif Key = 'standard' then
+    return '{"type":"boolean","default":false}';
+  elsif Key in ['namespaces', 'references', 'entries', 'exports', 'projects'] then
+    const Minimum: string := if (Key in ['entries', 'exports', 'projects'])
+      or ((Key = 'namespaces') and (Kind = 'units'))
+    then
+      ',"minItems":1'
+    else
+      ''
+    end if;
+    return '{"type":"array","uniqueItems":true,"items":' + Text + Minimum + '}';
+  elsif Key = 'root' then
+    return '{"type":"string","minLength":1,"default":"."}';
+  elsif Key = 'cacheDir' then
+    return '{"type":"string","minLength":1,"default":' + Json.Quote(Model.DefaultCacheName) + '}';
+  end if;
+
+  return Text;
+end function;
+
+function ObjectSchema(Kind: string): string;
+begin
+  var Fields: array of string := WorkspaceFields;
+  var Rejected: array of string := [];
+  var Required: string := '"version","projects"';
+  var Extra: string := '';
+  if Kind <> 'workspace' then
+    Fields := ProjectFields;
+    Rejected := Forbidden(Kind);
+    Required := '"version","name","kind"';
+    if Kind = 'units' then
+      Required := Required + ',"namespaces","exports"';
+    elsif Kind = 'program' then
+      Required := Required + ',"entry"';
+    else
+      Extra := ',"anyOf":[{"required":["entries"]},{"required":["namespaces"],' +
+        '"properties":{"namespaces":{"minItems":1}}}]';
+    end if;
+  end if;
+
+  var Properties: array of string := [];
+  for Key: string in Fields do
+    if not (Key in Rejected) then
+      Properties := Properties + [Json.Quote(Key) + ':' + Field(Key, Kind)];
+    end if;
+  end for;
+
+  return '{"type":"object","additionalProperties":false,"required":[' + Required +
+    '],"properties":{' + Strings.Join(Properties, ',') + '}' + Extra + '}';
+end function;
+
+// Return the structural JSON schemas of the supported project and workspace manifests.
+public function Schemas(): string;
+ensures (Content: string): Content <> '';
+begin
+  return '{"project":{"oneOf":[' + ObjectSchema('units') + ',' + ObjectSchema('program') +
+    ',' + ObjectSchema('tests') + ']},"workspace":' + ObjectSchema('workspace') + '}';
+end function;
+
+end unit;
+

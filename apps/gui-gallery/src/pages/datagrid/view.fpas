@@ -1,0 +1,189 @@
+// [Documentation](../../../README.md#data-grid)
+
+unit Pages.DataGrid.View;
+
+uses Std.Ui.Gui.Data as D;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Grid as G;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.DataGrid.State as Model;
+uses Shared.People as P;
+
+type Msg = Model.Message;
+
+type View = Gui.View of Msg;
+
+const Secondary: L.Color := L.Color.Theme(L.ColorRole.TextSecondary);
+
+function Section(Title: string; Hint: string): View;
+begin
+  return View.Container(
+    L.BoxOptions(Gap := 4.0, PadTop := 18.0),
+    [View.Heading(Title, 4), View.StyledText(Hint, Nav.TextStyle(Color := Secondary))]
+  );
+end function;
+
+function Bar(Value: G.Filters): View;
+begin
+  return View.FilterBar(
+    G.Bar(
+      Id := 'filters', Fields := [
+        G.Field(
+          Name := 'Team',
+          Icon := #57764,
+          Values := ['Engine', 'Design', 'Platform', 'Docs', 'Growth']
+        ),
+        G.Field(Name := 'Status', Icon := #58181, Values := ['Active', 'Away', 'Invited']),
+        G.Field(Name := 'Role', Icon := #58531, Values := ['Owner', 'Admin', 'Member'])
+      ], Value := Value
+    ),
+    function(V: G.Filters): Msg begin
+      return Msg.Filter(V);
+    end function
+  );
+end function;
+
+function People(S: Model.State): View;
+  function Row(I: int64): array of View;
+  begin
+    const Index: int64 := S.PeopleList.Order[I];
+    const Item: P.Person := S.PeopleList.Items[Index];
+
+    return [
+      View.Group(
+        [
+          View.Avatar(Item.Name, F.AvatarStyle(Points := 24.0)), View.GridEdit(
+            G.Editor(Id := 'name' + P.Num(Index), Value := Item.Name, Capacity := 48),
+            function(Value: string): Msg begin
+              return Msg.Rename(Index, Value);
+            end function
+          )
+        ]
+      ),
+      View.StyledText(Item.Email, Nav.TextStyle(NoWrap := true, LineHeight := 1.3)),
+      View.StyledBadge(Item.Team, F.BadgeStyle()),
+      View.StyledText(
+        P.Num(Item.Commits),
+        Nav.TextStyle(Tabular := true, NoWrap := true, LineHeight := 1.3)
+      ),
+      View.Group(
+        [
+          View.Progress(
+            (cast Item.Points as float32) / 10.0 / 100.0,
+            F.ProgressStyle(Width := 70.0, Height := 5.0)
+          ),
+          View.StyledText(
+            P.Score(Item.Points),
+            Nav.TextStyle(Tabular := true, Points := 13.0, Color := Secondary)
+          )
+        ]
+      )
+    ];
+  end function;
+
+begin
+  return View.DataGrid(
+    G.Options(
+      Id := 'people', Count := 2000, Height := L.Extent.Fixed(420.0), Value := S.Grid, Columns := [
+        G.Column(Title := 'Name', Width := 200.0, Sortable := true),
+        G.Column(Title := 'Email', Width := 196.0),
+        G.Column(Title := 'Team', Width := 110.0, Sortable := true),
+        G.Column(Title := 'Commits', Width := 96.0, Right := true, Sortable := true),
+        G.Column(Title := 'Score', Width := 130.0, Right := true, Sortable := true)
+      ]
+    ), Row,
+    function(V: G.State): Msg begin
+      return Msg.Rows(V);
+    end function
+  );
+end function;
+
+function Files(S: Model.State): View;
+  function Row(
+    Name: string;
+    Depth: int32;
+    Open: option of boolean;
+    Icon: string;
+    Count: string;
+    Size: string
+  ): array of View;
+  begin
+    return [
+      View.TreeCell(
+        G.Node(Label := Name, Depth := Depth, Open := Open, Icon := Icon),
+        function(V: boolean): Msg begin
+          return Msg.Branch(Depth, V);
+        end function
+      ),
+      View.StyledText(Count, Nav.TextStyle(Tabular := true, LineHeight := 1.3)),
+      View.StyledText(Size, Nav.TextStyle(Tabular := true, LineHeight := 1.3))
+    ];
+  end function;
+
+begin
+  var Rows: array of array of View := [Row('src', 0, Some(S.Source), #57559, '42', '1.2 MB')];
+  if S.Source then
+    Rows := Rows + [Row('ui', 1, Some(S.Ui), #57559, '18', '640 KB')];
+    if S.Ui then
+      Rows := Rows + [Row('button.c', 2, None, #57536, '1', '24 KB')];
+    end if;
+
+    Rows := Rows + [Row('main.c', 1, None, #57536, '1', '8 KB')];
+  end if;
+
+  Rows := Rows + [Row('README.md', 0, None, #57548, '1', '12 KB')];
+
+  return View.Table(
+    'tree',
+    [
+      D.Column(Title := 'Name'),
+      D.Column(Title := 'Files', Width := L.Extent.Fixed(80.0), Right := true),
+      D.Column(Title := 'Size', Width := L.Extent.Fixed(100.0), Right := true)
+    ],
+    D.Sort(),
+    function(V: D.Sort): Msg begin
+      return Msg.Rows(
+        S.Grid with
+          Sort := V;
+        end with
+      );
+    end function,
+    Rows,
+    -1,
+    None
+  );
+end function;
+
+// Build the filter bar, virtual grid and tree table for State.
+public function Describe(State: Model.State): View;
+begin
+  const S: Model.State := Model.Ready(State);
+  const Hint: string := if true in S.Grid.Selected then
+    'Rows selected. Press Esc to clear.'
+  else
+    'Click a row, Shift+click to select a range, Ctrl+A for all.'
+  end if;
+  return View.Group(
+    [
+      Section('Filter bar', 'Chips for active filters, values in a list, and a search.'),
+      Bar(S.Filters),
+      Section(
+        'Data grid',
+        '2,000 rows, virtualized. Sort, resize columns, select with Shift and Ctrl, edit names with a double click.'
+      ),
+      People(S),
+      View.StyledText(
+        Hint,
+        Nav.TextStyle(Points := 12.0, Color := L.Color.Theme(L.ColorRole.TextMuted))
+      ),
+      Section('Tree table', 'Tree cells inside a table: disclosure, indentation, totals.'),
+      Files(S)
+    ]
+  );
+end function;
+
+end unit;
+

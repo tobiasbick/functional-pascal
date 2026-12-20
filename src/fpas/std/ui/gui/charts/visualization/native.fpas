@@ -1,0 +1,454 @@
+// [Documentation](../../../../../../../docs/pascal/std/ui/gui/visualization.md)
+
+unit Std.Ui.Gui.Charts.Visualization.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Charts as V;
+uses Std.Ui.Gui.Charts.Native as Api;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Inputs as I;
+
+library Cui 'cui';
+
+// Mark settings and values.
+@C.Layout
+public type Mark = record
+  // Label field.
+  public Label: cpointer of C.Char;
+  // Value field.
+  public Value: float32;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// Cloud settings and values.
+@C.Layout
+public type Cloud = record
+  // Name field.
+  public Name: cpointer of C.Char;
+  // Points field.
+  public Points: cpointer of V.Point;
+  // Sizes field.
+  public Sizes: option of cpointer of float32 := None;
+  // Count field.
+  public Count: int32;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// Band settings and values.
+@C.Layout
+public type Band = record
+  // Limit field.
+  public Limit: float32;
+  // Tone field.
+  public Tone: F.Tone;
+  // Name field.
+  public Name: option of cpointer of C.Char := None;
+end record;
+
+// Matrix settings and values.
+@C.Layout
+public type Matrix = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // RowLabels field.
+  public RowLabels: option of cpointer of cpointer of C.Char := None;
+  // ColumnLabels field.
+  public ColumnLabels: option of cpointer of cpointer of C.Char := None;
+  // Cell field.
+  public Cell: float32 := 0.0;
+  // Minimum field.
+  public Minimum: float32 := 0.0;
+  // Maximum field.
+  public Maximum: float32 := 0.0;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Calendar settings and values.
+@C.Layout
+public type Calendar = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Cell field.
+  public Cell: float32 := 0.0;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Units field.
+  public Units: option of cpointer of C.Char := None;
+end record;
+
+// Tree settings and values.
+@C.Layout
+public type Tree = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: float32 := 0.0;
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Selected field.
+  public Selected: option of cpointer of int32 := None;
+end record;
+
+// Web settings and values.
+@C.Layout
+public type Web = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Size field.
+  public Size: float32 := 0.0;
+  // Maximum field.
+  public Maximum: float32 := 0.0;
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+  // NoLegend field.
+  public NoLegend: boolean := false;
+end record;
+
+// Stages settings and values.
+@C.Layout
+public type Stages = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: float32 := 0.0;
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// Flow settings and values.
+@C.Layout
+public type Flow = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: float32 := 0.0;
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+  // NodeWidth field.
+  public NodeWidth: float32 := 0.0;
+  // Colors field.
+  public Colors: option of cpointer of Raw.Color := None;
+end record;
+
+// Squares settings and values.
+@C.Layout
+public type Squares = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Cell field.
+  public Cell: float32 := 0.0;
+  // Columns field.
+  public Columns: int32 := 0;
+  // Rows field.
+  public Rows: int32 := 0;
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+end record;
+
+// Split settings and values.
+@C.Layout
+public type Split = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: float32 := 0.0;
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+  // NoLegend field.
+  public NoLegend: boolean := false;
+end record;
+
+// Ranking settings and values.
+@C.Layout
+public type Ranking = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+  // MaxRows field.
+  public MaxRows: int32 := 0;
+  // KeepOrder field.
+  public KeepOrder: boolean := false;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// Rings settings and values.
+@C.Layout
+public type Rings = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Size field.
+  public Size: float32 := 0.0;
+  // Thickness field.
+  public Thickness: float32 := 0.0;
+  // Center field.
+  public Center: option of cpointer of C.Char := None;
+  // Caption field.
+  public Caption: option of cpointer of C.Char := None;
+  // Legend field.
+  public Legend: boolean := false;
+end record;
+
+// ScatterPlot settings and values.
+@C.Layout
+public type ScatterPlot = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: float32 := 0.0;
+  // XLabel field.
+  public XLabel: option of cpointer of C.Char := None;
+  // YLabel field.
+  public YLabel: option of cpointer of C.Char := None;
+  // XFormat field.
+  public XFormat: option of cpointer of C.Char := None;
+  // YFormat field.
+  public YFormat: option of cpointer of C.Char := None;
+  // NoLegend field.
+  public NoLegend: boolean := false;
+end record;
+
+// Dial settings and values.
+@C.Layout
+public type Dial = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Label field.
+  public Label: option of cpointer of C.Char := None;
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Units field.
+  public Units: option of cpointer of C.Char := None;
+  // Size field.
+  public Size: float32 := 0.0;
+  // Sweep field.
+  public Sweep: float32 := 0.0;
+  // Bands field.
+  public Bands: option of cpointer of Band := None;
+  // BandCount field.
+  public BandCount: int32 := 0;
+  // Ticks field.
+  public Ticks: int32 := 0;
+  // Target field.
+  public Target: float32 := 0.0;
+  // ShowTarget field.
+  public ShowTarget: boolean := false;
+  // NoNeedle field.
+  public NoNeedle: boolean := false;
+  // Style field.
+  public Style: V.DialStyle := V.DialStyle.Auto;
+  // Detail field.
+  public Detail: option of cpointer of C.Char := None;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// Prices settings and values.
+@C.Layout
+public type Prices = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: float32 := 0.0;
+  // Labels field.
+  public Labels: option of cpointer of cpointer of C.Char := None;
+  // Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Overlays field.
+  public Overlays: option of cpointer of Api.Series := None;
+  // OverlayCount field.
+  public OverlayCount: int32 := 0;
+  // NoVolume field.
+  public NoVolume: boolean := false;
+  // Ohlc field.
+  public Ohlc: boolean := false;
+  // Up field.
+  public Up: Raw.Color := Raw.Color();
+  // Down field.
+  public Down: Raw.Color := Raw.Color();
+end record;
+
+// Draw Heatmap in Ui with Id, data and Options. Return the native index or minus one.
+public function Heatmap(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Values: cpointer of float32;
+  Rows: int32;
+  Columns: int32;
+  Options: cpointer of Matrix
+): int32 external Cui name 'cui_heatmap_ex';
+
+// Draw CalendarHeatmap in Ui with Id, data and Options. Return the native index or minus one.
+public function CalendarHeatmap(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  First: I.Date;
+  Values: cpointer of float32;
+  Count: int32;
+  Options: cpointer of Calendar
+): int32 external Cui name 'cui_calendar_heatmap_ex';
+
+// Draw Treemap in Ui with Id, data and Options. Return the native index or minus one.
+public function Treemap(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Mark;
+  Count: int32;
+  Options: cpointer of Tree
+): int32 external Cui name 'cui_treemap_ex';
+
+// Draw Radar in Ui with Id, data and Options. Return the native index or minus one.
+public function Radar(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Series: cpointer of Api.Series;
+  Count: int32;
+  Axes: cpointer of cpointer of C.Char;
+  AxisCount: int32;
+  Options: cpointer of Web
+): int32 external Cui name 'cui_radar_chart_ex';
+
+// Draw Funnel in Ui with Id, data and Options. Return the native index or minus one.
+public function Funnel(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Mark;
+  Count: int32;
+  Options: cpointer of Stages
+): int32 external Cui name 'cui_funnel_ex';
+
+// Draw Sankey in Ui with Id, data and Options. Return the native index or minus one.
+public function Sankey(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Nodes: cpointer of cpointer of C.Char;
+  Count: int32;
+  Links: cpointer of V.Link;
+  LinkCount: int32;
+  Options: cpointer of Flow
+): int32 external Cui name 'cui_sankey_ex';
+
+// Draw Waffle in Ui with Id, data and Options. Return the native index or minus one.
+public function Waffle(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Mark;
+  Count: int32;
+  Options: cpointer of Squares
+): int32 external Cui name 'cui_waffle_ex';
+
+// Draw SplitBar in Ui with Id, data and Options. Return the native index or minus one.
+public function SplitBar(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Mark;
+  Count: int32;
+  Options: cpointer of Split
+): int32 external Cui name 'cui_split_bar_ex';
+
+// Draw BarList in Ui with Id, data and Options. Return the native index or minus one.
+public function BarList(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Mark;
+  Count: int32;
+  Options: cpointer of Ranking
+): int32 external Cui name 'cui_bar_list_ex';
+
+// Draw ActivityRings in Ui with Id, data and Options. Return the native index or minus one.
+public function ActivityRings(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Mark;
+  Count: int32;
+  Options: cpointer of Rings
+): int32 external Cui name 'cui_activity_rings_ex';
+
+// Draw Scatter in Ui with Id, data and Options. Return the native index or minus one.
+public function Scatter(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of Cloud;
+  Count: int32;
+  Options: cpointer of ScatterPlot
+): int32 external Cui name 'cui_scatter_chart_ex';
+
+// Draw RadialGauge in Ui with Id, data and Options.
+public procedure RadialGauge(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Value: float32;
+  Minimum: float32;
+  Maximum: float32;
+  Options: cpointer of Dial
+) external Cui name 'cui_radial_gauge_ex';
+
+// Draw Candlestick in Ui with Id, data and Options. Return the native index or minus one.
+public function Candlestick(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Items: cpointer of V.Candle;
+  Count: int32;
+  Options: cpointer of Prices
+): int32 external Cui name 'cui_candlestick_ex';
+
+// Layout of cui_metric_opts.
+@C.Layout
+public type MetricOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Signed percentage.
+  public Delta: float32 := 0.0;
+  // Optional trend caption.
+  public DeltaLabel: option of cpointer of C.Char := None;
+  // Borrowed sparkline samples.
+  public Spark: option of cpointer of float32 := None;
+  // Number of samples.
+  public Count: int32 := 0;
+  // Optional icon.
+  public Icon: option of cpointer of C.Char := None;
+  // Card width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Reverse the trend colors.
+  public LowerIsBetter: boolean := false;
+  // Value color.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// Draw Label and Value in Ui with the supplied Options.
+public procedure Metric(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Value: cpointer of C.Char;
+  var Options: MetricOptions
+) external Cui name 'cui_metric_ex';
+
+end unit;
+

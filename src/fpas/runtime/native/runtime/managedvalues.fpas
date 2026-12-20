@@ -1,0 +1,267 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.ManagedValues;
+
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Comparison as Comparison;
+uses Native.Runtime.Construction as Construction;
+uses Native.Runtime.Dictionaries as Dictionaries;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Values as Values;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Element(ObjectAddress: Mem.Address; Field: uint64; Kind: uint64): uint64;
+begin
+  if Kind = Layout.KindString then
+    Objects.Fail(cast 10 as uint64);
+  end if;
+
+  return Aggregates.Element(ObjectAddress, Field);
+end function;
+
+// Read the word at a verified in-range index in the rooted array.
+@Rt.Routine
+function fpn_proven_element(Value: uint64; Field: uint64): uint64;
+begin
+  const ObjectAddress: Mem.Address := Objects.Get(RuntimeState.Heap(), Value);
+  return Element(ObjectAddress, Field, Objects.Kind(ObjectAddress));
+end function;
+
+// Read a field, element count, or variant tag from the resolved object.
+@Rt.Entry('managed_read')
+@Rt.Routine
+public function Read(ObjectAddress: Mem.Address; Operation: uint64; Field: uint64): uint64;
+begin
+  const Shape: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectKind);
+  const Kind: uint64 := Shape and cast 4294967295 as uint64;
+  if Operation = cast 2 as uint64 then
+    if Kind <> Layout.KindVariant then
+      Objects.Fail(cast 11 as uint64);
+    end if;
+
+    return Shape shr cast 32 as uint64;
+  end if;
+  const Count: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectLength);
+  if Operation = cast 0 as uint64 then
+    if Field >= Count then
+      Objects.Fail(cast 10 as uint64);
+    end if;
+
+    return Element(ObjectAddress, Field, Kind);
+  end if;
+
+  if Kind = Layout.KindDict then
+    return Count shr cast 1 as uint64;
+  end if;
+
+  if Kind = Layout.KindString then
+    return Values.ScalarCount(ObjectAddress);
+  end if;
+
+  if (Kind <> Layout.KindArray) and (Kind <> Layout.KindReferenceArray) then
+    Objects.Fail(cast 9 as uint64);
+  end if;
+
+  return Count;
+end function;
+
+// Concatenate two resolved, rooted arrays or strings and return the new value.
+@Rt.Routine
+public function Join(Left: Mem.Address; Right: Mem.Address; ArrayValue: boolean): uint64;
+begin
+  const LeftKind: uint64 := Objects.Kind(Left);
+  const RightKind: uint64 := Objects.Kind(Right);
+  const First: uint64 := Mem.LoadU64(Left, Layout.ObjectLength);
+  const Second: uint64 := Mem.LoadU64(Right, Layout.ObjectLength);
+  const Limit: uint64 := cast 18446744073709551615 as uint64;
+  var ResultObject: Mem.Address := Mem.NullAddress;
+  if ArrayValue then
+    if not Aggregates.IsArray(LeftKind) or Objects.Owned(Left) or Objects.Owned(Right)
+      or (LeftKind <> RightKind) or (First > Limit - Second)
+    then
+      Objects.Fail(cast 16 as uint64);
+    end if;
+
+    if Objects.Tag(Left) <> Objects.Tag(Right) then
+      Objects.Fail(cast 16 as uint64);
+    end if;
+
+    if Objects.Tag(Left) <> cast 0 as uint64 then
+      ResultObject := Aggregates.Compact(First + Second, Objects.Tag(Left));
+    else
+      ResultObject := Aggregates.AllocateArray(LeftKind, First + Second);
+    end if;
+  else
+    if (LeftKind <> Layout.KindString) or (RightKind <> Layout.KindString)
+      or (First >= Limit - Second)
+    then
+      Objects.Fail(cast 15 as uint64);
+    end if;
+
+    if First = cast 0 as uint64 then
+      return Mem.AddressBits(Right);
+    end if;
+
+    if Second = cast 0 as uint64 then
+      return Mem.AddressBits(Left);
+    end if;
+
+    ResultObject := Objects.Allocate(
+      Layout.KindString,
+      First + Second,
+      First + Second + cast 1 as uint64
+    );
+  end if;
+
+  Values.Join(
+    ResultObject, Left, Right, if ArrayValue then
+      Objects.Stride(Objects.Tag(Left))
+    else
+      cast 1 as uint64
+    end if
+  );
+  if not ArrayValue then
+    const LeftCount: uint64 := Mem.LoadU64(Left, Layout.ObjectRoutine);
+    const RightCount: uint64 := Mem.LoadU64(Right, Layout.ObjectRoutine);
+    if (LeftCount <> cast 0 as uint64) and (RightCount <> cast 0 as uint64) then
+      Mem.StoreU64(ResultObject, Layout.ObjectRoutine, LeftCount + RightCount);
+    end if;
+  elsif LeftKind = Layout.KindReferenceArray then
+    Objects.ShareChildren(Left);
+    Objects.ShareChildren(Right);
+  end if;
+
+  return Mem.AddressBits(ResultObject);
+end function;
+
+@Rt.Routine
+function StringAt(Source: Mem.Address; Index: uint64; Start: Mem.Address): uint64;
+begin
+  if (Objects.Kind(Source) <> Layout.KindString) or (Index >= Mem.LoadU64(
+    Source,
+    Layout.ObjectLength
+  ))
+  then
+    Objects.Fail(cast 17 as uint64);
+  end if;
+  const Width: uint64 := Values.ScalarSpan(Source, Index, Start);
+  if Width = cast 0 as uint64 then
+    Objects.Fail(cast 17 as uint64);
+  end if;
+  const Offset: uint64 := Mem.LoadU64(Start, cast 0 as uint64);
+  const Data: Mem.Address := Objects.Fields(Source);
+  const Lead: uint64 := cast Mem.LoadU8(Data, Offset) as uint64;
+  if Width = cast 1 as uint64 then
+    return Lead;
+  end if;
+
+  var Scalar: uint64 := Lead and (cast 127 as uint64 shr Width);
+  var Part: uint64 := cast 1 as uint64;
+  while Part < Width do
+    const Byte: uint64 := cast Mem.LoadU8(Data, Offset + Part) as uint64;
+    Scalar := (Scalar shl cast 6 as uint64) or (Byte and cast 63 as uint64);
+    Part := Part + cast 1 as uint64;
+  end while;
+
+  return Scalar;
+end function;
+
+@Rt.Routine
+function Utf8Bytes(Source: Mem.Address): uint64;
+begin
+  if Objects.Kind(Source) <> Layout.KindString then
+    Objects.Fail(cast 14 as uint64);
+  end if;
+  const Count: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
+  const ResultObject: Mem.Address := Aggregates.Compact(Count, Layout.TypeUInt8);
+  Mem.Copy(Objects.Fields(ResultObject), Objects.Fields(Source), Count);
+  return Mem.AddressBits(ResultObject);
+end function;
+
+// Run a managed value operation in Heap using the entry's word arguments.
+@Rt.Entry('managed_value')
+@Rt.Routine
+public function Run(Heap: Mem.Address; Operation: uint64; Arguments: Mem.Address): uint64;
+begin
+  if Operation = cast 16 as uint64 then
+    return Construction.Make(Heap, Arguments);
+  end if;
+  const First: uint64 := Mem.LoadU64(Arguments, cast 0 as uint64);
+  if Operation = cast 1 as uint64 then
+    return if Comparison.Equal(
+      Heap,
+      First,
+      Mem.LoadU64(Arguments, cast 8 as uint64),
+      Mem.LoadU64(Arguments, cast 16 as uint64) <> cast 0 as uint64
+    )
+    then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if;
+  end if;
+
+  if Operation = cast 2 as uint64 then
+    return if Comparison.Compare(
+      Heap,
+      First,
+      Mem.LoadU64(Arguments, cast 8 as uint64),
+      Mem.LoadU64(Arguments, cast 16 as uint64),
+      Mem.LoadU64(Arguments, cast 24 as uint64)
+    )
+    then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if;
+  end if;
+  const Source: Mem.Address := Objects.Get(Heap, First);
+  if Operation = cast 4 as uint64 then
+    return Mem.AddressBits(Aggregates.Clone(Heap, Source));
+  end if;
+
+  if Operation = cast 12 as uint64 then
+    return Utf8Bytes(Source);
+  end if;
+
+  const Second: uint64 := Mem.LoadU64(Arguments, cast 8 as uint64);
+  if Operation = cast 3 as uint64 then
+    const HasItem: boolean := if Objects.Kind(Source) = Layout.KindDict then
+      Dictionaries.Contains(Heap, Source, Second)
+    else
+      Comparison.Contains(Heap, Source, Second)
+    end if;
+    return if HasItem then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if;
+  end if;
+
+  if (Operation = cast 13 as uint64) or (Operation = cast 14 as uint64) then
+    return Join(Source, Objects.Get(Heap, Second), Operation = cast 14 as uint64);
+  end if;
+
+  const Third: uint64 := Mem.LoadU64(Arguments, cast 16 as uint64);
+  if (Operation = cast 5 as uint64) or (Operation = cast 6 as uint64) then
+    return Aggregates.Replace(Heap, Source, Second, Third, Operation = cast 6 as uint64);
+  end if;
+
+  if (Operation = cast 10 as uint64) or (Operation = cast 11 as uint64) then
+    return Aggregates.Slice(Source, Second, Third, Operation = cast 11 as uint64);
+  end if;
+
+  if Operation = cast 15 as uint64 then
+    return StringAt(Source, Second, Mem.AddressFromBits(Third));
+  end if;
+
+  Objects.Fail(cast 0 as uint64);
+  return cast 0 as uint64;
+end function;
+
+end unit;
+

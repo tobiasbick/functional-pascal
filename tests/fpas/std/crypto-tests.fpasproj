@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-crypto-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-crypto-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Crypto"]
+}

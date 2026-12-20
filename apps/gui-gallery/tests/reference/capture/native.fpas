@@ -1,0 +1,71 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Capture.Native;
+
+uses Std.Interop.C as C;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI Drop options for one frame.
+@C.Layout
+public type DropOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Title field.
+  public Title: option of cpointer of C.Char := None;
+  // Native Description field.
+  public Description: option of cpointer of C.Char := None;
+  // Native Icon field.
+  public Icon: option of cpointer of C.Char := None;
+  // Native Accept field.
+  public Accept: option of cpointer of C.Char := None;
+  // Native Height field.
+  public Height: float32 := 0.0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Native Compact field.
+  public Compact: boolean := false;
+end record;
+
+// CUI Pad options for one frame.
+@C.Layout
+public type PadOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Native Height field.
+  public Height: float32 := 0.0;
+  // Native Placeholder field.
+  public Placeholder: option of cpointer of C.Char := None;
+  // Native Ink field.
+  public Ink: Raw.Color := Raw.Color();
+end record;
+
+// Draw Id in Ui with Options. Return the accepted file count or minus one for a click.
+public function Dropzone(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Options: cpointer of DropOptions
+): int32 external Cui name 'cui_dropzone_ex';
+
+// Draw Id in Ui with Name and Size. Replace Image on success. Return one for replacement or minus one for a click.
+public function Avatar(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Name: cpointer of C.Char;
+  var Image: uint64;
+  Size: float32
+): int32 external Cui name 'cui_avatar_upload';
+
+// Draw Id in Ui with Options. Return true when the stroke data changes.
+public function Pad(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Options: cpointer of PadOptions
+): boolean external Cui name 'cui_signature_pad_ex';
+
+end unit;
+

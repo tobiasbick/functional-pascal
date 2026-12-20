@@ -1,0 +1,224 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-heap.md#reference-counts)
+
+unit Native.Runtime.Heap;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Heap.Allocation as Allocation;
+uses Native.Runtime.Heap.Audit as Audit;
+uses Native.Runtime.Heap.Counts as Counts;
+uses Native.Runtime.Heap.Cycles as Cycles;
+uses Native.Runtime.Heap.Edges as Edges;
+uses Native.Runtime.Heap.Pages as Pages;
+uses Native.Runtime.Index as Index;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Save the outgoing references of ObjectAddress in Heap before its first write in this batch.
+// Private construction and subsequent writes need only the final fields at publication.
+@Rt.Routine
+public procedure Changing(Heap: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  if (Mem.LoadU8(ObjectAddress, Layout.ObjectState) = cast 2 as uint8)
+    or (Mem.LoadU64(ObjectAddress, Layout.ObjectStrong) = cast 0 as uint64)
+  then
+    return;
+  end if;
+  const Lock: Mem.Address := Threads.LockFields();
+  if Mem.LoadU8(ObjectAddress, Layout.ObjectState) <> cast 2 as uint8 then
+    Edges.Apply(Heap, ObjectAddress, cast 1 as uint64);
+    Counts.Publish(Heap, ObjectAddress);
+  end if;
+
+  Threads.UnlockFields(Lock);
+end procedure;
+
+// Give each physical root one hold while retiring the old set, then schedule its next drop.
+// The scheduler gate excludes writes throughout both passes.
+@Rt.Routine
+public procedure Root(Heap: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  if Mem.LoadU8(Heap, Layout.HeapRootMode) = cast 0 as uint8 then
+    Counts.Retain(ObjectAddress);
+  elsif Mem.LoadU8(Heap, Layout.HeapRootMode) = cast 2 as uint8 then
+    Audit.Observe(Heap, ObjectAddress);
+  else
+    Counts.Defer(Heap, ObjectAddress);
+  end if;
+end procedure;
+
+// Register the new weak Cell in Heap before its source hold can expire.
+// Bit zero identifies a cell. Bit one prevents reuse of an observed target.
+@Rt.Routine
+public procedure AddWeak(Heap: Mem.Address; Cell: Mem.Address);
+begin
+  const Target: Mem.Address := Mem.LoadAddress(Cell, Layout.ObjectFields);
+  if Target <> Mem.NullAddress then
+    Mem.StoreU8(
+      Target,
+      Layout.ObjectWeak,
+      Mem.LoadU8(Target, Layout.ObjectWeak) or cast 2 as uint8
+    );
+    Mem.StoreU8(Target, Layout.ObjectExclusive, cast 0 as uint8);
+  end if;
+
+  Mem.StoreU8(Cell, Layout.ObjectWeak, cast 1 as uint8);
+  Mem.StoreAddress(Cell, Layout.ObjectAux, Mem.LoadAddress(Heap, Layout.HeapWeak));
+  Mem.StoreAddress(Heap, Layout.HeapWeak, Cell);
+end procedure;
+
+// The list is non-owning. Remove expired registrations even if callers keep the empty cells.
+@Rt.Routine
+procedure ClearWeak(Heap: Mem.Address);
+begin
+  var Link: Mem.Address := Addressing.At(Heap, Layout.HeapWeak);
+  var Cell: Mem.Address := Mem.LoadAddress(Link, cast 0 as uint64);
+  while Cell <> Mem.NullAddress do
+    const Next: Mem.Address := Mem.LoadAddress(Cell, Layout.ObjectAux);
+    const Target: Mem.Address := Mem.LoadAddress(Cell, Layout.ObjectFields);
+    if Target <> Mem.NullAddress then
+      Mem.StoreU8(
+        Target,
+        Layout.ObjectWeak,
+        Mem.LoadU8(Target, Layout.ObjectWeak) and cast 1 as uint8
+      );
+    end if;
+
+    if (Target = Mem.NullAddress) or (Mem.LoadU64(Target, Layout.ObjectStrong) = cast 0 as uint64)
+      or (Mem.LoadU64(Cell, Layout.ObjectStrong) = cast 0 as uint64)
+    then
+      Mem.StoreAddress(Link, cast 0 as uint64, Next);
+      Mem.StoreAddress(Cell, Layout.ObjectAux, Mem.NullAddress);
+      Mem.StoreAddress(Cell, Layout.ObjectFields, Mem.NullAddress);
+      Mem.StoreU64(Cell, Layout.ObjectLength, cast 0 as uint64);
+    else
+      Link := Addressing.At(Cell, Layout.ObjectAux);
+    end if;
+
+    Cell := Next;
+  end while;
+
+  Cell := Mem.LoadAddress(Heap, Layout.HeapWeak);
+  while Cell <> Mem.NullAddress do
+    const Target: Mem.Address := Mem.LoadAddress(Cell, Layout.ObjectFields);
+    Mem.StoreU8(
+      Target, Layout.ObjectWeak, Mem.LoadU8(Target, Layout.ObjectWeak) or cast 2 as uint8
+    );
+    Cell := Mem.LoadAddress(Cell, Layout.ObjectAux);
+  end while;
+end procedure;
+
+// Claim all destinations before retiring any source. A root, field and construction hold
+// can refer to the same allocation. The work list contains each changed object once.
+@Rt.Routine
+procedure Transfer(Heap: Mem.Address);
+begin
+  const Head: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapPending);
+  var Item: Mem.Address := Head;
+  var Acquired: uint64 := 0;
+  while Item <> Mem.NullAddress do
+    if Mem.LoadU8(Item, Layout.ObjectState) = cast 2 as uint8 then
+      Edges.Apply(Heap, Item, cast 0 as uint64);
+      Acquired := Acquired + cast 1 as uint64;
+    end if;
+
+    Item := Mem.LoadAddress(Item, Layout.ObjectPending);
+  end while;
+
+  Mem.StoreU64(Heap, Layout.HeapAcquired, Acquired);
+  Mem.StoreAddress(Heap, Layout.HeapPending, Mem.NullAddress);
+
+  Item := Head;
+  while Item <> Mem.NullAddress do
+    const Next: Mem.Address := Mem.LoadAddress(Item, Layout.ObjectPending);
+    const Amount: uint64 := Mem.LoadU64(Item, Layout.ObjectDrops);
+    Mem.StoreU8(Item, Layout.ObjectState, cast 0 as uint8);
+    Mem.StoreAddress(Item, Layout.ObjectPending, Mem.NullAddress);
+    Mem.StoreU64(Item, Layout.ObjectDrops, cast 0 as uint64);
+    if Amount <> cast 0 as uint64 then
+      Counts.Drop(Heap, Item, Amount);
+    end if;
+
+    Item := Next;
+  end while;
+end procedure;
+
+// Visit dead parents iteratively. Keep their storage until weak registrations are detached.
+@Rt.Routine
+procedure Drain(Heap: Mem.Address);
+begin
+  var Finished: Mem.Address := Mem.NullAddress;
+  var Item: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapDead);
+  while Item <> Mem.NullAddress do
+    Mem.StoreAddress(Heap, Layout.HeapDead, Mem.LoadAddress(Item, Layout.ObjectPending));
+    Mem.StoreAddress(Item, Layout.ObjectPending, Finished);
+    Finished := Item;
+    Edges.Apply(Heap, Item, cast 2 as uint64);
+    Item := Mem.LoadAddress(Heap, Layout.HeapDead);
+  end while;
+
+  Mem.StoreAddress(Heap, Layout.HeapDead, Finished);
+end procedure;
+
+@Rt.Routine
+procedure Recycle(Heap: Mem.Address);
+begin
+  var Item: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapDead);
+  if Item = Mem.NullAddress then
+    return;
+  end if;
+
+  Cycles.Unlink(Heap);
+  Mem.StoreAddress(Heap, Layout.HeapDead, Mem.NullAddress);
+  var Released: uint64 := Mem.LoadU64(Heap, Layout.HeapReleased);
+  var CheckedWeak: boolean := false;
+  while Item <> Mem.NullAddress do
+    const Next: Mem.Address := Mem.LoadAddress(Item, Layout.ObjectPending);
+    // Both cells and targets carry a flag. Clear all affected registrations
+    // before recycling the first such address. Other deaths need no weak scan.
+    if not CheckedWeak and (Mem.LoadU8(Item, Layout.ObjectWeak) <> cast 0 as uint8) then
+      ClearWeak(Heap);
+      CheckedWeak := true;
+    end if;
+
+    Allocation.Release(Heap, Item);
+    Released := Released + cast 1 as uint64;
+    Item := Next;
+  end while;
+
+  Mem.StoreU64(Heap, Layout.HeapReleased, Released);
+end procedure;
+
+// Finish the pending transfers in Heap at a stable root set. CollectCycles requests
+// trial deletion at a shared boundary. Ordinary acyclic releases need no trial.
+@Rt.Routine
+public procedure Commit(Heap: Mem.Address; CollectCycles: boolean);
+begin
+  Mem.StoreU64(Heap, Layout.HeapReleased, cast 0 as uint64);
+  Transfer(Heap);
+  Drain(Heap);
+  Recycle(Heap);
+  if CollectCycles and (Mem.LoadAddress(Heap, Layout.HeapCandidates) <> Mem.NullAddress) then
+    Cycles.Detach(Heap);
+    Recycle(Heap);
+  end if;
+end procedure;
+
+// Release the empty page allocator and its large-object index in Heap.
+@Rt.Routine
+public procedure Dispose(Heap: Mem.Address);
+begin
+  if (Mem.LoadU64(Heap, Layout.HeapLive) <> cast 0 as uint64)
+    or (Mem.LoadAddress(Heap, Layout.HeapPending) <> Mem.NullAddress)
+    or (Mem.LoadAddress(Heap, Layout.HeapDead) <> Mem.NullAddress)
+  then
+    Counts.Fail(Mem.Text('live references at shutdown'));
+  end if;
+
+  Pages.DisposeAllocator(Heap);
+  Index.Dispose(Heap);
+end procedure;
+
+end unit;
+

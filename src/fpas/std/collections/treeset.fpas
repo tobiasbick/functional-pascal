@@ -1,0 +1,121 @@
+// [Documentation](../../../../docs/pascal/std/collections/treeset.md)
+
+unit Std.Collections.TreeSet;
+
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.TreeMap as TreeMap;
+
+// A set of distinct Comparable values of type T in ascending order.
+public type Set of T where T: Comparable = record is Iterators.Iterable of T
+  // Table that orders and stores the values.
+  public Keys: TreeMap.Table of (T, boolean) := TreeMap.Empty();
+
+  // Read the values in ascending order.
+  public function Iterate(Self: Set of T): Iterators.Cursor of T;
+  begin
+    return Iterators.Map(
+      Self.Keys.Iterate(), function(Pair: TreeMap.Entry of (T, boolean)): T begin
+        return Pair.Key;
+      end function
+    );
+  end function;
+end record;
+
+// Return an empty set of Comparable values of type T.
+public function Empty of T(): Set of T;
+where T: Comparable;
+begin
+  return Set();
+end function;
+
+// Return the number of values of type T in Items.
+public function Length of T(Items: Set of T): int64;
+where T: Comparable;
+begin
+  return TreeMap.Length(Items.Keys);
+end function;
+
+// Return whether Item of type T belongs to Items.
+public function Contains of T(Items: Set of T; Item: T): boolean;
+where T: Comparable;
+begin
+  return TreeMap.Contains(Items.Keys, Item);
+end function;
+
+// Add Item of type T to Items.
+public procedure Add of T(var Items: Set of T; Item: T);
+where T: Comparable;
+begin
+  TreeMap.Set(var Items.Keys, Item, true);
+end procedure;
+
+// Remove Item of type T from Items. Return true when removed.
+public function Remove of T(var Items: Set of T; Item: T): boolean;
+where T: Comparable;
+begin
+  return TreeMap.Remove(var Items.Keys, Item);
+end function;
+
+function KeyOf of T(Pair: option of TreeMap.Entry of (T, boolean)): option of T;
+where T: Comparable;
+begin
+  return case Pair of
+    when Some(const Found: TreeMap.Entry of (T, boolean)): Some(Found.Key);
+    when None: None;
+  end case;
+end function;
+
+// Return the smallest value of type T in Items, or None when empty.
+public function First of T(Items: Set of T): option of T;
+where T: Comparable;
+begin
+  return KeyOf(TreeMap.FirstEntry(Items.Keys));
+end function;
+
+// Return the largest value of type T in Items, or None when empty.
+public function Last of T(Items: Set of T): option of T;
+where T: Comparable;
+begin
+  return KeyOf(TreeMap.LastEntry(Items.Keys));
+end function;
+
+// Return the greatest value of type T below Item, or None when absent.
+public function Lower of T(Items: Set of T; Item: T): option of T;
+where T: Comparable;
+begin
+  return KeyOf(TreeMap.LowerEntry(Items.Keys, Item));
+end function;
+
+// Return the least value of type T above Item, or None when absent.
+public function Higher of T(Items: Set of T; Item: T): option of T;
+where T: Comparable;
+begin
+  return KeyOf(TreeMap.HigherEntry(Items.Keys, Item));
+end function;
+
+function KeysOf of T(Pairs: array of TreeMap.Entry of (T, boolean)): array of T;
+where T: Comparable;
+begin
+  return array.Generate(
+    Pairs.Length(), function(Index: int64): T begin
+      return Pairs[Index].Key;
+    end function
+  );
+end function;
+
+// Return all values of type T in Items in ascending order.
+public function Values of T(Items: Set of T): array of T;
+where T: Comparable;
+begin
+  return KeysOf(TreeMap.Entries(Items.Keys));
+end function;
+
+// Return the values of type T from Low through High, inclusive, in ascending order.
+public function Range of T(Items: Set of T; Low: T; High: T): array of T;
+where T: Comparable;
+begin
+  return KeysOf(TreeMap.Range(Items.Keys, Low, High));
+end function;
+
+end unit;
+

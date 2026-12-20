@@ -1,0 +1,348 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.SyntaxAst;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Semantic.Driver.Cache as Cache;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Wire.Stream as Wire;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+uses Compiler.Workspace.Files as Files;
+uses Compiler.Workspace.Store as Workspace;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure CheckTree(Parsed: Pool.SyntaxFile);
+begin
+  if Parsed.ParseDiagnostics.Length() <> 0 then
+    const Issue: Diagnostics.Diagnostic := Parsed.ParseDiagnostics[0];
+    panic(Parsed.Document.Path + ' at byte ' + Diagnostics.FormatDecimal(
+      Issue.StartByte
+    ) + ': ' + Issue.Message);
+  end if;
+
+  Assert.IsTrue(Parsed.Heading.Range.StartByte < Parsed.Heading.Range.EndByte);
+  const Size: int64 := Parsed.Document.Text.Length();
+  var Links: int64 := 0;
+  for Id: int64 := 0 to Parsed.Tree.Count - 1 do
+    const Parent: Nodes.Node := Pool.Read(Parsed.Tree, Id);
+    if not ((Parent.StartByte >= 0) and (Parent.EndByte > Parent.StartByte) and (Parent.EndByte <=
+      Size))
+    then
+      panic(Parsed.Document.Path + ' has an invalid span at byte ' + Diagnostics.FormatDecimal(
+        Parent.StartByte
+      ));
+    end if;
+
+    if Parent.NameStart >= 0 then
+      Assert.IsTrue(
+        (Parent.NameStart >= Parent.StartByte) and (Parent.NamePast > Parent.NameStart)
+        and (Parent.NamePast <= Parent.EndByte)
+      );
+    end if;
+    var ChildId: int64 := Parent.FirstChild;
+    var Past: int64 := Parent.StartByte;
+    while ChildId >= 0 do
+      const Child: Nodes.Node := Pool.Read(Parsed.Tree, ChildId);
+      if not ((Child.StartByte >= Past) and (Child.EndByte <= Parent.EndByte)) then
+        panic(Parsed.Document.Path + ' has unordered children at byte ' +
+          Diagnostics.FormatDecimal(
+          Parent.StartByte
+        ));
+      end if;
+
+      Past := Child.EndByte;
+      Links := Links + 1;
+      Assert.IsTrue(Links < Parsed.Tree.Count);
+      ChildId := Child.NextSibling;
+    end while;
+  end for;
+
+  Assert.Equal(Parsed.Tree.Count - 1, Links);
+end procedure;
+
+function ExpectedDiagnostic(Name: string): string;
+begin
+  return case Name of
+    when 'unterminated-string.fpas': 'FP1102';
+    when 'old-program-closer.fpas': 'FP2101';
+    when 'trailing-token.fpas', 'reserved-underscore.fpas', 'missing-unit-closer.fpas', 'missing-program-closer.fpas': 'FP1300';
+    else '';
+  end case;
+end function;
+
+procedure CheckSource(Path: string; Expected: string);
+begin
+  const Parsed: Pool.SyntaxFile := Parser.ParseFile(
+    Directives.Prepare(Path, Fs.ReadBytes(Path).Unwrap())
+  );
+  if Expected = '' then
+    CheckTree(Parsed);
+    return;
+  end if;
+
+  for Issue: Diagnostics.Diagnostic in Parsed.ParseDiagnostics do
+    if Issue.Code = Expected then
+      return;
+    end if;
+  end for;
+
+  panic(Path + ' has no ' + Expected + ' diagnostic.');
+end procedure;
+
+function ParseDirectory(Root: string; TestFixtures: boolean): int64;
+begin
+  using const Listing: Native.DirectoryCursor := Dir.OpenTree(Root).Unwrap();
+  var ParsedCount: int64 := 0;
+  while true do
+    case Dir.Next(Listing).Unwrap() of
+      when Some(const Entry: Dir.Entry):
+        if (Entry.Kind = Fs.EntryKind.RegularFile) and (Paths.Extension(
+          Entry.Path,
+          Paths.NativeStyle()
+        ) = '.fpas')
+        then
+          CheckSource(
+            Entry.Path, if TestFixtures then
+              ExpectedDiagnostic(Entry.Name)
+            else
+              ''
+            end if
+          );
+          ParsedCount := ParsedCount + 1;
+        end if;
+      when None:
+        return ParsedCount;
+    end case;
+  end while;
+
+  return ParsedCount;
+end function;
+
+function ManyNodes(): Pool.SyntaxFile;
+begin
+  var Code: string := 'program Many; begin ';
+  for I: int64 := 1 to 100 do
+    Code := Code + 'discard 1 + 2 * 3; ';
+  end for;
+  const Source: Directives.Document := Directives.Prepare(
+    'many.fpas', (Code + 'end; end program;').ToUtf8Bytes()
+  );
+  return Parser.Resume(Source, Parser.ParseHeader(Source, true));
+end function;
+
+@Test.Fact
+procedure ResumedLookaheadPreservesTokensAndDiagnostics();
+begin
+  const Prefix: string := 'program Example; uses Std.Console as Console; '#10
+    'begin Console.WriteLn($"Wert {1 + 2}"); discard ';
+  for Tail: string in ['3 * 4', 'true && false'] do
+    const Code: string := Prefix + Tail + '; end; end program;';
+    const Source: Directives.Document := Directives.Prepare('resume.fpas', Code.ToUtf8Bytes());
+    const Full: Pool.SyntaxFile := Parser.ParseFile(Source);
+    if Tail = '3 * 4' then
+      CheckTree(Full);
+    else
+      Assert.Equal(1, Full.ParseDiagnostics.Length());
+      Assert.Equal('lex', Full.ParseDiagnostics[0].Phase);
+      Assert.Equal((Prefix + 'true ').ToUtf8Bytes().Length(), Full.ParseDiagnostics[0].StartByte);
+    end if;
+
+    for WithUses: boolean in [false, true] do
+      const Heading: Pool.Header := Parser.ParseHeader(Source, WithUses);
+      const Resumed: Pool.SyntaxFile := Parser.Resume(Source, Heading);
+      Assert.Equal(Full.Heading, Resumed.Heading);
+      Assert.Equal(Full.Tree, Resumed.Tree);
+      Assert.Equal(Full.ParseDiagnostics, Resumed.ParseDiagnostics);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure FrozenLinksSurviveGrowthAndAnotherParse();
+begin
+  const File: Pool.SyntaxFile := ManyNodes();
+  Assert.IsTrue(File.Tree.Count > 512);
+  var Stored: int64 := 0;
+  for Page: array of Nodes.Node in File.Tree.Pages do
+    Stored := Stored + Page.Length();
+  end for;
+
+  Assert.Equal(File.Tree.Count, Stored);
+  const Other: Pool.SyntaxFile := ManyNodes();
+  CheckTree(File);
+  Assert.Equal(File.Tree, Other.Tree);
+  const Block: Nodes.Node := Pool.Read(File.Tree, File.ProgramBody);
+  var Child: int64 := Block.FirstChild;
+  for I: int64 := 1 to 100 do
+    Assert.IsTrue(Child >= 0);
+    if I = 100 then
+      Assert.Equal(Block.LastChild, Child);
+    end if;
+
+    Child := Pool.Read(File.Tree, Child).NextSibling;
+  end for;
+
+  Assert.Equal(-1, Child);
+end procedure;
+
+@Test.Fact
+procedure RestoresEverySyntaxPageFromCache();
+begin
+  const File: Pool.SyntaxFile := ManyNodes();
+  const UnitData: Model.UnitSemantics := Model.UnitSemantics(
+    UnitId := 0, Source := File, Project := 'many'
+  );
+  const Digest: array of uint8 := array.CreateFilled(40, cast 0 as uint8);
+  const Payload: array of uint8 := Cache.EncodePayload(
+    Model.Empty(), UnitData, Model.RecordData(), Digest, Digest, true
+  );
+  const Saved: Model.RecordData := Cache.DecodePayload(Payload, Digest);
+  const Restored: Pool.SyntaxFile := Cache.DecodeSyntax(
+    Saved.SyntaxBytes, File.Document, File.Heading
+  ).Unwrap();
+  Assert.Equal(File, Restored);
+
+  var Corrupt: array of uint8 := Saved.SyntaxBytes;
+  var Header: Wire.Reader := Wire.Reader(Data := Corrupt);
+  Assert.Equal(File.Tree.Count, Wire.ReadNumber(var Header));
+  Assert.Equal(File.Root, Wire.ReadNumber(var Header));
+  Assert.Equal(File.ProgramBody, Wire.ReadNumber(var Header));
+  // The number encoding stores zero (the invalid syntax tag) as byte one.
+  Corrupt[Header.Offset] := 1;
+  Assert.IsTrue(Cache.DecodeSyntax(Corrupt, File.Document, File.Heading) = None);
+end procedure;
+
+@Test.Fact
+procedure MapsEveryNodeKindToItsCacheCode();
+begin
+  for Index: int64 := 0 to Nodes.Kinds.Length() - 1 do
+    Assert.Equal(Index, Nodes.KindCode(Nodes.Kinds[Index]));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ParsesAllRepositorySources();
+begin
+  const Root: string := Harness.Repository();
+  for Subdir: string in ['src/fpas', 'tests'] do
+    Assert.IsTrue(ParseDirectory(Harness.Join(Root, Subdir), Subdir = 'tests') > 0);
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData('procedure P(N: int64; ...); begin null; end procedure;', 'Variadic declarations')
+@Test.InlineData('type E = enum V(N: int64; ...); end enum;', 'An enum payload cannot be variadic')
+procedure RejectsVariadicChildrenBeforeFreezing(Declaration: string; Expected: string);
+begin
+  const Source: string := 'unit Example; ' + Declaration + ' end unit;';
+  const Parsed: Pool.SyntaxFile := Parser.ParseFile(
+    Directives.Prepare('variadic.fpas', Source.ToUtf8Bytes())
+  );
+  Assert.Equal(1, Parsed.ParseDiagnostics.Length());
+  Assert.IsTrue(Expected in Parsed.ParseDiagnostics[0].Message);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('case 1 of end case;', 'Expected a when')
+@Test.InlineData('discard case 1 of else 1; end case;', 'Expected a when')
+@Test.InlineData('case 1 of when 2: null; else null; when 1: null; end case;', 'last case arm')
+@Test.InlineData('discard case 1 of when 2: 2; else 0; else 1; end case;', 'last case arm')
+procedure RejectsMisplacedCaseArms(Body: string; Expected: string);
+begin
+  const Source: string := 'program Example; begin ' + Body + ' end; end program;';
+  const Parsed: Pool.SyntaxFile := Parser.ParseFile(
+    Directives.Prepare('case.fpas', Source.ToUtf8Bytes())
+  );
+  Assert.Equal(1, Parsed.ParseDiagnostics.Length());
+  Assert.IsTrue(Expected in Parsed.ParseDiagnostics[0].Message);
+end procedure;
+
+@Test.Fact
+procedure KeepsDirectiveOffsetsAndRecoversAtTheNextDeclaration();
+begin
+  const Code: string := 'unit Demo.Syntax;'#10'// Grüße'#10
+    '#if target.arch = ''never'''#10'this is ignored'#10'#endif'#10
+    'const Broken: int64 := ;'#10'public type Good = array of int64;'#10'end unit;';
+  const Parsed: Pool.SyntaxFile := Parser.ParseFile(
+    Directives.Prepare('demo.fpas', Code.ToUtf8Bytes())
+  );
+  Assert.Equal(1, Parsed.ParseDiagnostics.Length());
+  const First: int64 := Pool.Read(Parsed.Tree, Parsed.Root).FirstChild;
+  const Good: Nodes.Node := Pool.Read(Parsed.Tree, Pool.Read(Parsed.Tree, First).NextSibling);
+  Assert.IsTrue(Good.Exported and (Good.Tag = Nodes.Kind.TypeAlias));
+  Assert.Equal(
+    ('unit Demo.Syntax;'#10'// Grüße'#10
+    '#if target.arch = ''never'''#10'this is ignored'#10'#endif'#10
+    'const Broken: int64 := ;'#10'public type ').ToUtf8Bytes().Length(), Good.NameStart
+  );
+  Assert.Equal(Good.NameStart + 4, Good.NamePast);
+end procedure;
+
+@Test.Fact
+procedure SharesPreparedSyntaxAcrossProjectsAndPathAliases();
+begin
+  using const Scratch: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Scratch.Directory;
+  Harness.Write(Root, 'same.fpas', 'unit Same; end unit;');
+  Harness.Write(
+    Root,
+    'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Same"],"exports":["Same"]}'
+  );
+  Harness.Write(
+    Root, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"app.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Root,
+    'suite.workspace',
+    '{"version":1,"projects":["app.fpasproj","lib.fpasproj"]}'
+  );
+  const Readers: Workspace.ManifestReaders := Workspace.ManifestReaders(
+    Project := Manifest.ReadProjectMetadata,
+    Workspace := Manifest.ReadWorkspaceMetadata
+  );
+  var State: Workspace.Snapshot := Workspace.Open(
+    Harness.Join(Root, 'suite.workspace'),
+    Harness.Join(Harness.Repository(), 'src/fpas/std'),
+    Readers
+  );
+  Assert.Equal(2, State.Projects.Length());
+  Assert.IsTrue(State.StandardProjects.Length() > 0);
+  const UnitPath: string := Harness.Join(Root, 'same.fpas');
+  const Read: option of Files.Entry := Files.Header(var State.Sources, UnitPath, false);
+  if Read = None then
+    panic('Missing test source.');
+  end if;
+
+  Harness.Write(Root, 'same.fpas', 'unit Edited; end unit;');
+
+  case Workspace.Parse(var State, Root + '/./same.fpas') of
+    when Some(const Parsed: Pool.SyntaxFile):
+      Assert.Equal('Same', Parsed.Heading.Name);
+      CheckTree(Parsed);
+    when None:
+      panic('Missing cached syntax.');
+  end case;
+
+  case Workspace.Parse(var State, UnitPath) of
+    when Some(const Saved: Pool.SyntaxFile):
+      Assert.Equal('Same', Saved.Heading.Name);
+    when None:
+      panic('Missing cached syntax.');
+  end case;
+end procedure;
+
+end unit;
+

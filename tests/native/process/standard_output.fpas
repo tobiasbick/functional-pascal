@@ -1,0 +1,31 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program NativeStandardOutput;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Streams as Streams;
+uses Std.Process as Process;
+
+begin
+  const Values: array of string := Process.Arguments();
+  if Values.Length() <> 1 then
+    panic('Expected one argument');
+  end if;
+
+  begin
+    using const Output: Native.Reader := Streams.OpenStdout().Unwrap();
+    Console.Write('P4');
+    const Data: array of uint8 := (#10#0 + Values[0]).ToUtf8Bytes();
+    if File.WriteAll(Output, Data).Unwrap() <> cast Data.Length() as uint64 then
+      panic('Wrong output length');
+    end if;
+  end;
+
+  using const Tail: Native.Reader := Streams.OpenStdout().Unwrap();
+  discard File.WriteAll(Tail, [cast 10 as uint8]).Unwrap();
+end;
+
+end program;
+

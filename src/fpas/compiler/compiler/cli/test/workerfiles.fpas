@@ -1,0 +1,244 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.WorkerFiles;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as Files;
+uses Std.Process.Child as Child;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Test.Report as Report;
+uses Compiler.Source.Diagnostics as Diagnostics;
+
+// Elapsed time and child-process result for one test execution.
+public type Execution = record
+  // Elapsed runtime execution time in milliseconds.
+  public DurationMs: int64;
+  // Captured process output or the failure that prevented capture.
+  public Output: result of (Child.RunOutput, Fs.IoError);
+end record;
+
+// Commands and per-case limits assigned to one worker.
+public type Request = record
+  // Image path and arguments for each case.
+  public Commands: array of array of string;
+  // Per-case time limits in milliseconds, in command order.
+  public Timeouts: array of uint64;
+  // Write progress markers before launching each case.
+  public Trace: boolean;
+  // Ask the runtime to include stack traces on failure.
+  public Verbose: boolean;
+  // Stop accepting cases when any worker records a failure.
+  public FailFast: boolean;
+end record;
+
+// Return the assignment file name for Worker.
+public function RequestName(Worker: int64): string;
+begin
+  return 'worker-' + Diagnostics.FormatDecimal(Worker) + '.json';
+end function;
+
+// Return the result path for case Index in the assignment at RequestPath.
+public function ResultPath(RequestPath: string; Index: int64): string;
+begin
+  return RequestPath + '-' + Diagnostics.FormatDecimal(Index);
+end function;
+
+// Create Path with UTF-8 Content or report a worker data error.
+public procedure Write(Path: string; Content: string);
+begin
+  case Files.CreateBytes(Path, Content.ToUtf8Bytes()) of
+    when Ok(_):
+      null;
+    when Error(_):
+      panic(Diagnostics.ReportFile(Path, 'Cannot write test worker data'));
+  end case;
+end procedure;
+
+// Write one worker's partition of Commands and Timeouts, starting at First and stepping by Jobs.
+public procedure WriteRequest(
+  Path: string;
+  Commands: array of array of string;
+  Timeouts: array of uint64;
+  First: int64;
+  Jobs: int64;
+  Verbose: boolean;
+  FailFast: boolean
+);
+begin
+  var Text: Builder.Buffer := Builder.Empty();
+  Builder.Append(
+    var Text, if Progress.Mode = 'off' then
+      '[0'
+    else
+      '[1'
+    end if
+  );
+  Builder.Append(
+    var Text, if Verbose then
+      ',1'
+    else
+      ',0'
+    end if
+  );
+  Builder.Append(
+    var Text, if FailFast then
+      ',1'
+    else
+      ',0'
+    end if
+  );
+  var Index: int64 := First;
+  while Index < Commands.Length() do
+    // Each command starts with its time limit, followed by the image and its arguments.
+    Builder.Append(var Text, ',[' + Diagnostics.FormatDecimal(cast Timeouts[Index] as int64));
+    for Arg: string in Commands[Index] do
+      Builder.Append(var Text, ',' + Json.Quote(Arg));
+    end for;
+
+    Builder.Append(var Text, ']');
+    Index := Index + Jobs;
+  end while;
+
+  Builder.Append(var Text, ']');
+  Write(Path, Builder.Finish(Text));
+end procedure;
+
+function ArrayAt(Document: Json.JsonDocument; Node: int64): option of array of int64;
+begin
+  case Document.GetNode(Node).Value of
+    when Json.JsonValue.ArrayValue(const Values: array of int64):
+      return Some(Values);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return None;
+  end case;
+end function;
+
+function StringAt(Document: Json.JsonDocument; Node: int64): option of string;
+begin
+  case Document.GetNode(Node).Value of
+    when Json.JsonValue.StringValue(const Value: string):
+      return Some(Value);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return None;
+  end case;
+end function;
+
+// Decode one worker assignment from Document.
+public function ReadRequest(Document: Json.JsonDocument): option of Request;
+begin
+  const Fields: array of int64 := try ArrayAt(Document, Document.Root);
+  if Fields.Length() < 4 then
+    return None;
+  end if;
+  var Commands: array of array of string := [];
+  var Timeouts: array of uint64 := [];
+  for Index: int64 := 3 to Fields.Length() - 1 do
+    const Nodes: array of int64 := try ArrayAt(Document, Fields[Index]);
+    if Nodes.Length() < 2 then
+      return None;
+    end if;
+    const Timeout: int64 := try Json.TryToInt64(Document.GetNode(Nodes[0]).Value);
+    if Timeout < 1 then
+      return None;
+    end if;
+    var Args: array of string := [];
+    for Position: int64 := 1 to Nodes.Length() - 1 do
+      Args := Args + [try StringAt(Document, Nodes[Position])];
+    end for;
+
+    Commands := Commands + [Args];
+    Timeouts := Timeouts + [cast Timeout as uint64];
+  end for;
+
+  return Some(
+    Request(
+      Commands := Commands, Timeouts := Timeouts,
+      Trace := Json.TryToInt64(Document.GetNode(Fields[0]).Value) = Some(1),
+      Verbose := Json.TryToInt64(Document.GetNode(Fields[1]).Value) = Some(1),
+      FailFast := Json.TryToInt64(Document.GetNode(Fields[2]).Value) = Some(1)
+    )
+  );
+end function;
+
+// Create Path with the encoded outcome of Completed.
+public procedure WriteResult(Path: string; Completed: Execution);
+begin
+  var Kind: string := '';
+  var Code: int64 := 0;
+  var OutText: string := '';
+  var ErrText: string := '';
+  case Completed.Output of
+    when Ok(const Captured: Child.RunOutput):
+      case Captured.Status of
+        when Child.ExitStatus.Exited(const Status: int64):
+          Kind := 'exited';
+          Code := Status;
+        when Child.ExitStatus.Signaled(const Signal: uint64):
+          Kind := 'signal';
+          Code := cast Signal as int64;
+      end case;
+
+      OutText := Report.Decode(Captured.Stdout);
+      ErrText := Report.Decode(Captured.Stderr);
+    when Error(Fs.IoError.Timeout):
+      Kind := 'timeout';
+    when Error(Fs.IoError.Limit):
+      Kind := 'limit';
+    when Error(_):
+      Kind := 'error';
+  end case;
+
+  Write(
+    Path, '[' + Diagnostics.FormatDecimal(Completed.DurationMs) + ',' + Json.Quote(Kind) + ',' +
+      Diagnostics.FormatDecimal(Code) + ',' + Json.Quote(OutText) + ',' + Json.Quote(ErrText) + ']'
+  );
+end procedure;
+
+// Decode a test execution from Document.
+public function ReadResult(Document: Json.JsonDocument): option of Execution;
+begin
+  const Fields: array of int64 := try ArrayAt(Document, Document.Root);
+  if Fields.Length() <> 5 then
+    return None;
+  end if;
+  const Duration: int64 := try Json.TryToInt64(Document.GetNode(Fields[0]).Value);
+  const Kind: string := try StringAt(Document, Fields[1]);
+  const Code: int64 := try Json.TryToInt64(Document.GetNode(Fields[2]).Value);
+  const OutText: string := try StringAt(Document, Fields[3]);
+  const ErrText: string := try StringAt(Document, Fields[4]);
+  if (Duration < 0) or (Code < 0) then
+    return None;
+  end if;
+  var Output: result of (Child.RunOutput, Fs.IoError) := Error(Fs.IoError.Other);
+  case Kind of
+    when 'exited', 'signal':
+      const Status: Child.ExitStatus := if Kind = 'exited' then
+        Child.ExitStatus.Exited(Code)
+      else
+        Child.ExitStatus.Signaled(cast Code as uint64)
+      end if;
+      Output := Ok(
+        Child.RunOutput(
+          Status := Status,
+          Stdout := OutText.ToUtf8Bytes(),
+          Stderr := ErrText.ToUtf8Bytes()
+        )
+      );
+    when 'timeout':
+      Output := Error(Fs.IoError.Timeout);
+    when 'limit':
+      Output := Error(Fs.IoError.Limit);
+    when 'error':
+      null;
+    else
+      return None;
+  end case;
+
+  return Some(Execution(DurationMs := Duration, Output := Output));
+end function;
+
+end unit;
+

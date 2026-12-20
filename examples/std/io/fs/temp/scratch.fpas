@@ -1,0 +1,43 @@
+// [Documentation](../../../README.md#io)
+
+program ScratchReport;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Link as Link;
+uses Std.Io.Fs.Path as Path;
+uses Std.Io.Fs.Resolve as Resolve;
+uses Std.Io.Fs.Temp as Temp;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'report-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  const Style: Path.Style := Path.NativeStyle();
+  const Report: string := Resolve.Planned(Path.Join(Root, 'report.txt', Style)).Unwrap();
+  const AliasPath: string := Path.Join(Root, 'latest.txt', Style);
+
+  discard File.WriteText(Report, 'Temporary report').Unwrap();
+  discard Link.CreateHard(AliasPath, Report).Unwrap();
+  const Info: Fs.EntryInfo := Fs.Stat(AliasPath).Unwrap();
+  if Info.Kind <> Fs.EntryKind.RegularFile then
+    panic('Expected a regular report file');
+  end if;
+
+  for Name: string in Directory.List(Root).Unwrap() do
+    Console.WriteLn(Name);
+  end for;
+
+  Console.WriteLn(File.ReadText(AliasPath).Unwrap());
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

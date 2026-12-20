@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-dict-remove",
+  "kind": "program",
+  "entry": "dict-remove.fpas",
+  "output": "../../build/benchmarks/bench-dict-remove"
+}

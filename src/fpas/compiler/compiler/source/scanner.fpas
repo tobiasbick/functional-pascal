@@ -1,0 +1,444 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Scanner;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Characters as Characters;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Scanner.LineIndex as Lines;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+
+// End-of-input token kind.
+public const TokenEnd: int64 := 0;
+// Name or keyword token kind.
+public const TokenName: int64 := 1;
+// String and character-code token kind.
+public const TokenText: int64 := 2;
+
+const TokenSymbol: int64 := 3;
+
+// Integer literal token kind.
+public const TokenInteger: int64 := 4;
+// Fractional literal token kind.
+public const TokenFraction: int64 := 5;
+
+// Source bytes, file path, and byte position captured for a later diagnostic.
+public type SourcePoint = record
+  // Path of the captured source file.
+  public Path: string;
+  // Captured source bytes.
+  public Text: array of uint8;
+  // Byte offset of the captured location.
+  public Position: int64;
+end record;
+
+// The lexer: the source and the current token.
+// UTF-8 input bytes currently loaded by the scanner.
+public var Source: array of uint8 := [];
+// Path associated with the current input bytes.
+public var SourcePath: string := 'input.fpas';
+
+var CurrentSource: Directives.Document := Directives.Document(
+  Path := 'input.fpas',
+  Text := [],
+  Tokens := []
+);
+var SourcePosition: int64 := 0;
+
+// Byte offset immediately after the preceding token.
+public var PreviousTokenPast: int64 := 0;
+// Kind of the most recently scanned token.
+public var TokenKind: int64 := 0;
+
+var TokenWord: string := '';
+
+// Decoded bytes of the most recently scanned string token.
+public var TokenTextBytes: array of uint8 := [];
+// Whether the current text token consists of one single-quoted text element.
+public var TokenTextSingleQuoted: boolean := false;
+// Digits of the current numeric token, excluding separators.
+public var TokenDigits: string := '';
+// Decimal exponent of the current fractional token.
+public var TokenExponent: int64 := 0;
+// Whether the current integer literal uses hexadecimal notation.
+public var TokenHex: boolean := false;
+// Byte offsets of the current token and of the last name taken.
+// Byte offset at the start of the current token.
+public var TokenStart: int64 := 0;
+// Starting byte offset of the last consumed name.
+public var NameStart: int64 := 0;
+
+// The lexer preserves identifier spelling.
+
+function ByteAt(At: int64): int64;
+begin
+  return cast Source[At] as int64;
+end function;
+
+// Create a scanner diagnostic for the At to Past byte range with Message, Code, and Phase.
+public function Problem(
+  At: int64;
+  Past: int64;
+  Message: string;
+  Code: string;
+  Phase: string
+): Diagnostics.Diagnostic;
+begin
+  return Diagnostics.AtRange(SourcePath, Source, At, Past, Message, Code, Phase);
+end function;
+
+// Report Issue and stop compilation.
+public procedure FailWith(Issue: Diagnostics.Diagnostic);
+begin
+  panic(Diagnostics.Report(Issue));
+end procedure;
+
+procedure LexicalError(At: int64; Past: int64; Message: string; Code: string);
+begin
+  FailWith(Problem(At, Past, Message, Code, 'lex'));
+end procedure;
+
+// Return the original source and its lexical view for later restoration.
+public function SaveSource(): Directives.Document;
+begin
+  return CurrentSource;
+end function;
+
+// Restore the source and its lexical view from Saved.
+public procedure RestoreSource(Saved: Directives.Document);
+begin
+  CurrentSource := Saved;
+  SourcePath := Saved.Path;
+  Source := Saved.Text;
+end procedure;
+
+procedure RejectSymbol(At: int64);
+begin
+  if ByteAt(At) in [33, 38, 124] then
+    const OperatorToken: Tokens.Token := Tokens.Read(CurrentSource, At);
+    case OperatorToken.Failure of
+      when Some(const Issue: Diagnostics.Diagnostic) if OperatorToken.Tag in [
+        Tokens.Kind.Identifier,
+        Tokens.Kind.Symbol
+      ]:
+        Diagnostics.Recover(Issue);
+        TokenKind := if OperatorToken.Tag = Tokens.Kind.Identifier then
+          TokenName
+        else
+          TokenSymbol
+        end if;
+        TokenWord := OperatorToken.Word;
+        SourcePosition := OperatorToken.Past;
+        return;
+      when Some(_), None:
+        null;
+    end case;
+  end if;
+  var Past: int64 := At + 1;
+  while (Past < Source.Length()) and (ByteAt(Past) >= 128) and (ByteAt(Past) <= 191) do
+    Past := Past + 1;
+  end while;
+
+  LexicalError(At, Past, 'Unexpected character', Codes.InvalidToken);
+end procedure;
+
+// Scan the next token after trivia, updating the scanner's token fields.
+public procedure NextToken();
+begin
+  const Size: int64 := Source.Length();
+  PreviousTokenPast := SourcePosition;
+  var At: int64 := Lexeme.SkipBlanks(CurrentSource.Tokens, SourcePosition);
+  TokenStart := At;
+  if At >= Size then
+    TokenKind := TokenEnd;
+    SourcePosition := At;
+    return;
+  end if;
+  const First: int64 := cast Source[At] as int64;
+
+  if ((First >= 97) and (First <= 122)) or ((First >= 65) and (First <= 90)) or (First = 95) then
+    const EndAt: int64 := Characters.IdentifierEnd(Source, At);
+
+    TokenWord := Characters.ReadIdent(Source, At, EndAt);
+    TokenKind := if TokenWord = '_' then
+      TokenSymbol
+    else
+      TokenName
+    end if;
+    SourcePosition := EndAt;
+    return;
+
+    // Integer and fractional literals with single '_' separators between digits.
+  elsif (First >= 48) and (First <= 57) then
+    const Number: Lexeme.NumberScan := Lexeme.ScanNumber(Source, SourcePath, At, 10, At, true);
+    Lexeme.ReportFailure(Number.Failure);
+    TokenDigits := Number.Digits;
+    TokenExponent := Number.Exponent;
+    TokenHex := Number.Hex;
+    TokenKind := if Number.Fraction then
+      TokenFraction
+    else
+      TokenInteger
+    end if;
+    SourcePosition := Number.Past;
+    return;
+  elsif First = 36 then
+    const HexNumber: Lexeme.NumberScan := Lexeme.ScanNumber(
+      Source,
+      SourcePath,
+      At + 1,
+      16,
+      At,
+      true
+    );
+    Lexeme.ReportFailure(HexNumber.Failure);
+    TokenDigits := HexNumber.Digits;
+    TokenExponent := HexNumber.Exponent;
+    TokenHex := HexNumber.Hex;
+    TokenKind := if HexNumber.Fraction then
+      TokenFraction
+    else
+      TokenInteger
+    end if;
+    SourcePosition := HexNumber.Past;
+    return;
+  elsif (First = 39) or (First = 35) then
+    const Text: Lexeme.TextScan := Lexeme.ScanText(CurrentSource.Tokens, SourcePath, At, true);
+    Lexeme.ReportFailure(Text.Failure);
+    TokenTextBytes := Text.Bytes;
+    TokenTextSingleQuoted := Text.SingleQuoted;
+    TokenKind := TokenText;
+    SourcePosition := Text.Past;
+    return;
+
+    // One-byte symbols, plus := <> <= >= and .. as two-byte symbols.
+  else
+    case First of
+      when 58:
+        if (At + 1 < Size) and (Source[At + 1] = 61) then
+          TokenWord := ':=';
+          At := At + 2;
+        else
+          TokenWord := ':';
+          At := At + 1;
+        end if;
+      when 46:
+        if (At + 1 < Size) and (Source[At + 1] = 46) then
+          TokenWord := '..';
+          At := At + 2;
+        else
+          TokenWord := '.';
+          At := At + 1;
+        end if;
+      when 60:
+        if (At + 1 < Size) and (Source[At + 1] = 62) then
+          TokenWord := '<>';
+          At := At + 2;
+        elsif (At + 1 < Size) and (Source[At + 1] = 61) then
+          TokenWord := '<=';
+          At := At + 2;
+        else
+          TokenWord := '<';
+          At := At + 1;
+        end if;
+      when 62:
+        if (At + 1 < Size) and (Source[At + 1] = 61) then
+          TokenWord := '>=';
+          At := At + 2;
+        else
+          TokenWord := '>';
+          At := At + 1;
+        end if;
+      when 59, 44, 40, 41, 91, 93, 43, 45, 42, 47, 61, 64, 37:
+        TokenWord := Characters.Ascii[First];
+        At := At + 1;
+      when 123:
+        if (At + 1 < Size) and (Source[At + 1] = 36) then
+          LexicalError(At, At + 2, 'Compiler directives are not supported', Codes.InvalidToken);
+        end if;
+
+        LexicalError(At, At + 1, 'Brace comments are not supported; use //', Codes.InvalidToken);
+      else
+        RejectSymbol(At);
+        return;
+    end case;
+
+    TokenKind := TokenSymbol;
+  end if;
+
+  SourcePosition := At;
+end procedure;
+
+// Replace the scanner position with byte offset Position and scan the next token.
+public procedure ScanFrom(Position: int64);
+begin
+  SourcePosition := Position;
+  NextToken();
+end procedure;
+
+// Report whether the current symbol matches Spelling.
+public function IsSymbol(Spelling: string): boolean;
+begin
+  return (TokenKind = TokenSymbol) and (TokenWord = Spelling);
+end function;
+
+// Return the byte offset immediately after the current token.
+public function TokenPast(): int64;
+begin
+  return SourcePosition;
+end function;
+
+function FoundToken(): string;
+begin
+  case TokenKind of
+    when TokenEnd:
+      return 'end of file';
+    when TokenText:
+      return 'a string literal';
+    when TokenInteger:
+      return 'an integer literal';
+    when TokenFraction:
+      return 'a fractional literal';
+    else
+      return TokenWord;
+  end case;
+end function;
+
+// Create a diagnostic expecting Spelling at the current token. Message overrides the generated
+// text when supplied.
+public function ExpectedToken(Spelling: string; Message: string): Diagnostics.Diagnostic;
+begin
+  const Found: string := FoundToken();
+  const Text: string := if Message = '' then
+    'Expected ' + Spelling + ', found ' + Found
+  else
+    Message
+  end if;
+  const Issue: Diagnostics.Diagnostic := Problem(
+    TokenStart,
+    SourcePosition,
+    Text,
+    Codes.ExpectedSyntax,
+    'parse'
+  );
+  return Issue with
+    Expected := Some(
+      Diagnostics.Expectation(Kind := 'token', Expected := [Spelling], Found := Found)
+    );
+  end with;
+end function;
+
+// Report whether the source Word is reserved syntax.
+public function IsKeyword(Word: string): boolean;
+begin
+  return Tokens.IsKeyword(Word);
+end function;
+
+// Return Text when it is a valid identifier. Return None for reserved names or invalid spelling.
+public function IdentifierKey(Text: string): option of string;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if (Bytes.Length() = 0) or not Lexeme.IsNameStart(cast Bytes[0] as int64) then
+    return None;
+  end if;
+
+  for Byte: uint8 in Bytes do
+    const Code: int64 := cast Byte as int64;
+    if not (Lexeme.IsNameStart(Code) or Lexeme.IsDigit(Code)) then
+      return None;
+    end if;
+  end for;
+
+  if (Text = '_') or IsKeyword(Text) then
+    return None;
+  end if;
+
+  return Some(Text);
+end function;
+
+// Report whether Text is a permitted identifier.
+public function IsIdentifier(Text: string): boolean;
+begin
+  return IdentifierKey(Text) is Some(_);
+end function;
+
+// Consume the current name or keyword and return its source spelling.
+public function TakeWord(): string;
+begin
+  if TokenKind <> TokenName then
+    FailWith(ExpectedToken('a name', ''));
+  end if;
+  const Name: string := TokenWord;
+  NameStart := TokenStart;
+  NextToken();
+  return Name;
+end function;
+
+// Consume and return a source identifier, rejecting reserved words.
+public function TakeName(): string;
+begin
+  if TokenKind = TokenName then
+    if IsKeyword(TokenWord) then
+      Fail('Reserved keyword cannot be used as an identifier: ' + TokenWord);
+    end if;
+  end if;
+
+  return TakeWord();
+end function;
+
+// Diagnostics. Lines and byte columns in `Path:Line:Column:` count from one.
+
+// Raise a compiler diagnostic for the current token using Message.
+public procedure Fail(Message: string);
+begin
+  FailAt(TokenStart, Message);
+end procedure;
+
+// Find the first byte after the identifier at byte offset At.
+public function IdentifierPast(At: int64): int64;
+begin
+  var Past: int64 := At;
+  if (At >= 0) and (At < Source.Length()) and Lexeme.IsNameStart(ByteAt(At)) then
+    while (Past < Source.Length()) and (Lexeme.IsNameStart(
+      ByteAt(Past)
+    ) or Lexeme.IsDigit(ByteAt(Past))) do
+      Past := Past + 1;
+    end while;
+  end if;
+
+  return Past;
+end function;
+
+// Raise a compiler diagnostic at byte offset At with Message.
+public procedure FailAt(At: int64; Message: string);
+begin
+  const Past: int64 := if At = TokenStart then
+    SourcePosition
+  else
+    IdentifierPast(At)
+  end if;
+  FailWith(Problem(At, Past, Message, Codes.Compile, 'compile'));
+end procedure;
+
+// Convert byte offset At in the current source to a one-based location.
+public function PositionAt(At: int64): Diagnostics.Location;
+begin
+  return Lines.PositionAt(SourcePath, Source, At);
+end function;
+
+// Return the formatted source-location prefix for byte offset At.
+public function Location(At: int64): string;
+begin
+  return Diagnostics.FormatLocation(PositionAt(At));
+end function;
+
+// Return decimal digits for a nonnegative integer Number.
+public function FormatDecimal(Number: int64): string;
+begin
+  return Diagnostics.FormatDecimal(Number);
+end function;
+
+end unit;
+

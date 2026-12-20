@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "compiler-cli",
+  "kind": "units",
+  "namespaces": ["Compiler.Cli.Shared"],
+  "exports": [
+    "Compiler.Cli.Shared.Analysis",
+    "Compiler.Cli.Shared.Dependencies",
+    "Compiler.Cli.Shared.Diagnostics",
+    "Compiler.Cli.Shared.EditPlan",
+    "Compiler.Cli.Shared.Options",
+    "Compiler.Cli.Shared.OutputPaths",
+    "Compiler.Cli.Shared.Paging",
+    "Compiler.Cli.Shared.PlanFormat",
+    "Compiler.Cli.Shared.Progress",
+    "Compiler.Cli.Shared.Publish",
+    "Compiler.Cli.Shared.QueryReport",
+    "Compiler.Cli.Shared.Toolchain",
+    "Compiler.Cli.Shared.Usage"
+  ],
+  "references": [
+    "compiler-analysis.fpasproj",
+    "compiler-output.fpasproj",
+    "compiler-semantic.fpasproj",
+    "compiler-source.fpasproj",
+    "compiler-workspace.fpasproj"
+  ]
+}

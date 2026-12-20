@@ -1,0 +1,209 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Files.Inputs;
+
+uses Compiler.Source.Files.Listings as Listings;
+
+// Captured input bytes and the set of editable source paths.
+public type Snapshot = record
+  // First observed bytes, or their content digests when DigestsOnly is set.
+  public Files: dict of string to array of uint8 := [:];
+  // Executable builds only need fingerprints after reading each input.
+  public DigestsOnly: boolean := false;
+  // Paths that the compilation could not read.
+  public Missing: dict of string to boolean := [:];
+  // Paths designated as eligible for source corrections.
+  public Editable: dict of string to boolean := [:];
+  // Whether repeated observations all saw the original bytes.
+  public Consistent: boolean := true;
+end record;
+
+var Capturing: boolean := false;
+var CapturingBuild: boolean := false;
+var Observed: Snapshot := Snapshot();
+var Overlay: option of dict of string to array of uint8 := None;
+
+// Reset the observed files and enable capture of later input reads.
+public procedure BeginCapture();
+begin
+  Observed := Snapshot();
+  Capturing := true;
+end procedure;
+
+// Capture all compilation inputs, including the installed SDK project graph.
+public procedure BeginBuildCapture();
+begin
+  BeginCapture();
+  CapturingBuild := true;
+end procedure;
+
+type Digest = function(Content: array of uint8): array of uint8;
+
+var Fingerprint: option of Digest := None;
+
+// Return whether standard library inputs need to be included in the active capture.
+public function CapturesBuild(): boolean;
+begin
+  return CapturingBuild;
+end function;
+
+// Stop capturing input reads and return the collected snapshot.
+public function EndCapture(): Snapshot;
+begin
+  const Saved: Snapshot := Observed;
+  Capturing := false;
+  CapturingBuild := false;
+  Fingerprint := None;
+  Observed := Snapshot();
+  return Saved;
+end function;
+
+procedure IgnoreSource(Path: string);
+begin
+  null;
+end procedure;
+
+procedure IgnoreReuse(Files: dict of string to array of uint8);
+begin
+  null;
+end procedure;
+
+// Report all checked inputs when a command can reuse a cached result.
+public var OnReuse: procedure(Files: dict of string to array of uint8) := IgnoreReuse;
+
+procedure IgnoreActivity(Kind: string; LabelText: string; Path: string; Index: int64; Total: int64);
+begin
+  null;
+end procedure;
+
+procedure IgnorePulse();
+begin
+  null;
+end procedure;
+
+// Observe each source file as the frontend starts reading it.
+public var OnSource: procedure(Path: string) := IgnoreSource;
+
+// Report the phase in progress. Index and Total are a 1-based position, or zeroes when the phase has no counter.
+public var OnActivity: procedure(
+  Kind: string;
+  LabelText: string;
+  Path: string;
+  Index: int64;
+  Total: int64
+) := IgnoreActivity;
+
+// Refresh the current phase while its work continues.
+public var OnPulse: procedure() := IgnorePulse;
+
+// Observe routine names and loader imports as the native backend emits them.
+public var OnNativeSymbol: option of procedure(Kind: string; Name: string) := None;
+
+// Record the first captured Data for Path and flag later mismatches.
+public procedure Observe(Path: string; Data: array of uint8);
+begin
+  if Capturing then
+    if Path in Observed.Missing then
+      Observed := Observed with
+        Consistent := false;
+      end with;
+    end if;
+
+    const Entry: array of uint8 := case Fingerprint of
+      when Some(const Compute: Digest): Compute(Data);
+      when None: Data;
+    end case;
+    if Path in Observed.Files then
+      if Observed.Files[Path] <> Entry then
+        Observed := Observed with
+          Consistent := false;
+        end with;
+      end if;
+    else
+      Observed.Files[Path] := Entry;
+    end if;
+  end if;
+end procedure;
+
+// Capture executable inputs using Compute, including the raw files in Seed.
+public procedure BeginDigestCapture(Seed: Snapshot; Compute: escaping Digest);
+begin
+  BeginBuildCapture();
+  Observed.DigestsOnly := true;
+  Fingerprint := Some(Compute);
+  for Path: string in Seed.Files do
+    Observe(Path, Seed.Files[Path]);
+  end for;
+end procedure;
+
+// Record an unavailable path in the active input capture.
+public procedure ObserveMissing(Path: string);
+begin
+  if not Capturing then
+    return;
+  end if;
+
+  if Path in Observed.Files then
+    Observed := Observed with
+      Consistent := false;
+    end with;
+  end if;
+
+  Observed.Missing[Path] := true;
+end procedure;
+
+function Open(Path: string): option of array of uint8;
+begin
+  case Overlay of
+    when Some(const Files: dict of string to array of uint8):
+      if Path in Files then
+        return Some(Files[Path]);
+      end if;
+
+      return None;
+    when None:
+      return Listings.Live(Path);
+  end case;
+end function;
+
+// Read Path from the configured input source and capture its bytes if enabled. Return None when
+// the path is unavailable.
+public function Read(Path: string): option of array of uint8;
+begin
+  const Found: option of array of uint8 := Open(Path);
+  case Found of
+    when Some(const Data: array of uint8):
+      Observe(Path, Data);
+    when None:
+      ObserveMissing(Path);
+  end case;
+
+  return Found;
+end function;
+
+// Compare the file or source listing at Path with Saved. Record the verified bytes in any active capture.
+public function MatchesFile(Path: string; Saved: array of uint8): boolean;
+begin
+  case Listings.Live(Path) of
+    when Some(const Live: array of uint8) if Live = Saved:
+      Observe(Path, Live);
+      return true;
+    when Some(_), None:
+      return false;
+  end case;
+end function;
+
+// Verify that every file in Saved still has its captured contents.
+public function MatchesAll(Saved: dict of string to array of uint8): boolean;
+begin
+  for Path: string in Saved do
+    if not MatchesFile(Path, Saved[Path]) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

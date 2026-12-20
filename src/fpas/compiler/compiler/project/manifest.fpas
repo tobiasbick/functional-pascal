@@ -1,0 +1,488 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#project)
+
+unit Compiler.Project.Manifest;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Collections.LinkedHashSet as LinkedHashSet;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as PathOps;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Project.Document as Document;
+uses Compiler.Project.Schema as Schema;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Scanner as Scan;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Workspace.CacheDirectory as CachePaths;
+uses Compiler.Workspace.ProjectModel as Model;
+
+function ReadSourceBytes(Path: string; ObserveInputs: boolean): option of array of uint8;
+begin
+  if ObserveInputs or Inputs.CapturesBuild() then
+    return Inputs.Read(Path);
+  end if;
+
+  case Fs.ReadBytes(Path) of
+    when Ok(const Data: array of uint8):
+      return Some(Data);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+function TryReadJsonFile(Path: string; ObserveInputs: boolean): option of Document.Manifest;
+begin
+  const Contents: array of uint8 := try ReadSourceBytes(Path, ObserveInputs);
+  return Some(Document.DecodeJson(Path, Contents));
+end function;
+
+function ReadJsonFile(Path: string; Label: string; ObserveInputs: boolean): Document.Manifest;
+begin
+  case TryReadJsonFile(Path, ObserveInputs) of
+    when Some(const Loaded: Document.Manifest):
+      return Loaded;
+    when None:
+      panic(Diagnostics.ReportFile(Path, 'Cannot read ' + Label + ' ' + Path));
+  end case;
+end function;
+
+function ParseProjectKind(Doc: Document.Manifest; Index: int64): Model.ProjectKind;
+begin
+  const Text: string := Doc.ExpectString(Index, 'kind');
+  if Text = 'units' then
+    return Model.ProjectKind.Units;
+  elsif Text = 'program' then
+    return Model.ProjectKind.ProgramProject;
+  elsif Text = 'tests' then
+    return Model.ProjectKind.Tests;
+  end if;
+
+  Doc.FailWithHelp(
+    Doc.GetNode(Index).Position, 'Unknown project kind ' + Text,
+    'Use units, program, or tests. See fpas doc projects.'
+  );
+end function;
+
+function ResolveUniquePaths(
+  Doc: Document.Manifest;
+  Index: int64;
+  BaseDir: string;
+  FieldName: string
+): array of string;
+begin
+  var Resolved: LinkedHashSet.Set of string := LinkedHashSet.Empty(Maps.HashText);
+  var Paths: List.Buffer of string := List.Empty();
+  for Node: int64 in Doc.ExpectArray(Index, FieldName) do
+    const Item: string := Doc.ExpectString(Node, FieldName + ' entry');
+    if Item = '' then
+      Doc.FailAt(Doc.GetNode(Node).Position, FieldName + ' cannot contain an empty path');
+    end if;
+    const Full: string := PathOps.Join(BaseDir, Item, PathOps.NativeStyle());
+    const Key: string := Identity.Key(Full);
+    if LinkedHashSet.Contains(Resolved, Key) then
+      Doc.FailAt(Doc.GetNode(Node).Position, 'Duplicate path in ' + FieldName + ': ' + Item);
+    end if;
+
+    LinkedHashSet.Add(var Resolved, Key);
+    List.Append(var Paths, Full);
+  end for;
+
+  return List.Finish(Paths);
+end function;
+
+// Read a list of unit or namespace names that differ in more than letter case.
+function ReadNames(
+  Doc: Document.Manifest;
+  Fields: dict of string to int64;
+  Key: string
+): array of string;
+begin
+  if not (Key in Fields) then
+    return [];
+  end if;
+
+  var Found: array of string := [];
+  for Node: int64 in Doc.ExpectArray(Fields[Key], Key) do
+    const Name: string := Doc.ExpectString(Node, Key + ' entry');
+    const At: int64 := Doc.GetNode(Node).Position;
+    for Part: string in Strings.Split(Name, '.') do
+      if not Scan.IsIdentifier(Part) then
+        Doc.FailAt(At, 'Expected a qualified name in ' + Key + ', found "' + Name + '"');
+      end if;
+    end for;
+
+    for Previous: string in Found do
+      if Strings.LowerAscii(Previous) = Strings.LowerAscii(Name) then
+        Doc.FailAt(At, 'Duplicate name in ' + Key + ': ' + Name);
+      end if;
+    end for;
+
+    Found := Found + [Name];
+  end for;
+
+  return Found;
+end function;
+
+function ReadNamespaces(Doc: Document.Manifest; Fields: dict of string to int64): array of string;
+begin
+  const Found: array of string := ReadNames(Doc, Fields, 'namespaces');
+  for Inner: string in Found do
+    for Outer: string in Found do
+      if (Inner <> Outer) and Names.Within(
+        Strings.LowerAscii(Inner),
+        Strings.LowerAscii(Outer)
+      )
+      then
+        Doc.FailAt(
+          Doc.GetNode(Fields['namespaces']).Position,
+          'Namespace ' + Outer + ' already contains ' + Inner
+        );
+      end if;
+    end for;
+  end for;
+
+  return Found;
+end function;
+
+procedure CheckExports(
+  Doc: Document.Manifest;
+  Fields: dict of string to int64;
+  Exports: array of string;
+  Namespaces: array of string
+);
+begin
+  if Namespaces.Length() = 0 then
+    Doc.FailAt(
+      Doc.GetNode(Doc.Document.Root).Position,
+      'A units project requires at least one namespace in namespaces'
+    );
+  end if;
+
+  if Exports.Length() = 0 then
+    Doc.FailAt(
+      Doc.GetNode(Doc.Document.Root).Position,
+      'A units project requires at least one unit in exports'
+    );
+  end if;
+
+  for Name: string in Exports do
+    var Owned: boolean := false;
+    for Scope: string in Namespaces do
+      Owned := Owned or Names.Within(Name, Scope);
+    end for;
+
+    if not Owned then
+      Doc.FailAt(
+        Doc.GetNode(Fields['exports']).Position,
+        'Exported unit ' + Name + ' is outside the namespaces of the project'
+      );
+    end if;
+  end for;
+end procedure;
+
+function RequireNonEmptyString(
+  Doc: Document.Manifest;
+  Fields: dict of string to int64;
+  Key: string
+): string;
+begin
+  if not (Key in Fields) then
+    Doc.FailAt(Doc.GetNode(Doc.Document.Root).Position, 'Missing required project field ' + Key);
+  end if;
+  const Value: string := Doc.ExpectString(Fields[Key], Key);
+  if Value = '' then
+    Doc.FailAt(Doc.GetNode(Fields[Key]).Position, 'Project field ' + Key + ' cannot be empty');
+  end if;
+
+  return Value;
+end function;
+
+procedure CheckKindFields(
+  Doc: Document.Manifest;
+  Fields: dict of string to int64;
+  KindLabel: string
+);
+begin
+  for Key: string in Schema.Forbidden(KindLabel) do
+    if Key in Fields then
+      const Hint: string := if (KindLabel = 'tests') and (Key = 'entry') then
+        'Use namespaces for annotated test units or entries for standalone programs. See fpas doc testing.'
+      else
+        'See fpas doc projects for the fields allowed in each kind of project.'
+      end if;
+      Doc.FailWithHelp(
+        Doc.GetNode(Fields[Key]).Position,
+        'Field ' + Key + ' is not valid for a ' + KindLabel + ' project', Hint
+      );
+    end if;
+  end for;
+end procedure;
+
+function CacheDirectory(
+  Doc: Document.Manifest;
+  Fields: dict of string to int64;
+  BaseDir: string
+): string;
+begin
+  const Value: string := if 'cacheDir' in Fields then
+    Doc.ExpectString(Fields['cacheDir'], 'cacheDir')
+  else
+    Model.DefaultCacheName
+  end if;
+  if Value = '' then
+    Doc.FailAt(Doc.GetNode(Fields['cacheDir']).Position, 'cacheDir cannot be empty');
+  end if;
+
+  return CachePaths.Resolve(PathOps.Join(BaseDir, Value, PathOps.NativeStyle()));
+end function;
+
+// Report whether the project or workspace manifest at Path explicitly sets cacheDir.
+public function HasExplicitCacheDir(Path: string): boolean;
+begin
+  const Clean: string := PathOps.Normalize(Path, PathOps.NativeStyle());
+  case TryReadJsonFile(Clean, false) of
+    when Some(const Doc: Document.Manifest):
+      case Doc.Document.GetNode(Doc.Document.Root).Value of
+        when Json.JsonValue.ObjectValue(const Keys: array of string, _):
+          return 'cacheDir' in Keys;
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+          return false;
+      end case;
+    when None:
+      return false;
+  end case;
+end function;
+
+// Read the cache location of ProjectPath without opening its source files.
+public function ReadProjectCacheDirectory(ProjectPath: string): string;
+requires ProjectPath <> '';
+ensures (Location: string): Location <> '';
+begin
+  const Clean: string := PathOps.Normalize(ProjectPath, PathOps.NativeStyle());
+  const Doc: Document.Manifest := ReadJsonFile(Clean, 'project file', true);
+  const Fields: dict of string to int64 := Doc.ExpectObject(Doc.Document.Root, 'project');
+  return CacheDirectory(Doc, Fields, PathOps.Parent(Clean, PathOps.NativeStyle()));
+end function;
+
+function DecodeProject(Doc: Document.Manifest): Model.ProjectSpec;
+begin
+  const CleanPath: string := Doc.Path;
+  const BaseDir: string := PathOps.Parent(CleanPath, PathOps.NativeStyle());
+  const Fields: dict of string to int64 := Doc.ExpectObject(Doc.Document.Root, 'project');
+  const RootPos: int64 := Doc.GetNode(Doc.Document.Root).Position;
+
+  for Key: string in Fields do
+    if not (Key in Schema.ProjectFields) then
+      const Hint: string := if Key in ['sources', 'files', 'include', 'includes'] then
+        'Remove the file list. FPAS discovers units from namespaces, such as "namespaces": ["Tests"]. '
+      else
+        ''
+      end if;
+      Doc.FailWithHelp(
+        Doc.GetNode(Fields[Key]).Position, 'Unknown project field ' + Key,
+        Hint + 'See fpas doc projects.'
+      );
+    end if;
+  end for;
+
+  if not ('version' in Fields) then
+    Doc.FailAt(RootPos, 'Missing required project field version');
+  end if;
+
+  if Doc.ExpectInt(Fields['version'], 'version') <> 1 then
+    Doc.FailAt(Doc.GetNode(Fields['version']).Position, 'Unsupported project version');
+  end if;
+
+  const Name: string := RequireNonEmptyString(Doc, Fields, 'name');
+  if not ('kind' in Fields) then
+    Doc.FailAt(RootPos, 'Missing required project field kind');
+  end if;
+  const Kind: Model.ProjectKind := ParseProjectKind(Doc, Fields['kind']);
+
+  const Standard: boolean := ('standard' in Fields) and Doc.ExpectBool(
+    Fields['standard'],
+    'standard'
+  );
+
+  var References: array of string := [];
+  if 'references' in Fields then
+    References := ResolveUniquePaths(Doc, Fields['references'], BaseDir, 'references');
+  end if;
+
+  const Root: string := if 'root' in Fields then
+    PathOps.Join(BaseDir, RequireNonEmptyString(Doc, Fields, 'root'), PathOps.NativeStyle())
+  else
+    BaseDir
+  end if;
+  const Namespaces: array of string := ReadNamespaces(Doc, Fields);
+  const Exports: array of string := ReadNames(Doc, Fields, 'exports');
+
+  var Entry: string := '';
+  var Output: string := '';
+  var Entries: array of string := [];
+  var OutputDir: string := '';
+  case Kind of
+    when Model.ProjectKind.Units:
+      CheckKindFields(Doc, Fields, 'units');
+      CheckExports(Doc, Fields, Exports, Namespaces);
+    when Model.ProjectKind.ProgramProject:
+      CheckKindFields(Doc, Fields, 'program');
+      Entry := PathOps.Join(
+        BaseDir,
+        RequireNonEmptyString(Doc, Fields, 'entry'),
+        PathOps.NativeStyle()
+      );
+
+      if 'output' in Fields then
+        const RawOutput: string := Doc.ExpectString(Fields['output'], 'output');
+        if RawOutput = '' then
+          Doc.FailAt(
+            Doc.GetNode(Fields['output']).Position,
+            'Project field output cannot be empty'
+          );
+        end if;
+
+        Output := PathOps.Join(BaseDir, RawOutput, PathOps.NativeStyle());
+      end if;
+    when Model.ProjectKind.Tests:
+      CheckKindFields(Doc, Fields, 'tests');
+      if 'entries' in Fields then
+        Entries := ResolveUniquePaths(Doc, Fields['entries'], BaseDir, 'entries');
+        if Entries.Length() = 0 then
+          Doc.FailAt(
+            Doc.GetNode(Fields['entries']).Position,
+            'A tests project requires at least one entry'
+          );
+        end if;
+      elsif Namespaces.Length() = 0 then
+        Doc.FailAt(
+          RootPos,
+          'A tests project requires namespaces with test units or program entries'
+        );
+      end if;
+      var Stems: array of string := [];
+      for TestEntry: string in Entries do
+        const Stem: string := PathOps.Stem(TestEntry, PathOps.NativeStyle());
+        if Stem in Stems then
+          Doc.FailAt(Doc.GetNode(Fields['entries']).Position, 'Duplicate test entry name ' + Stem);
+        end if;
+
+        Stems := Stems + [Stem];
+      end for;
+
+      if 'outputDir' in Fields then
+        const RawOutDir: string := Doc.ExpectString(Fields['outputDir'], 'outputDir');
+        if RawOutDir = '' then
+          Doc.FailAt(
+            Doc.GetNode(Fields['outputDir']).Position,
+            'Project field outputDir cannot be empty'
+          );
+        end if;
+
+        OutputDir := PathOps.Join(BaseDir, RawOutDir, PathOps.NativeStyle());
+      end if;
+  end case;
+
+  return Model.ProjectSpec(
+    Path := CleanPath,
+    Directory := BaseDir,
+    CacheDir := CacheDirectory(Doc, Fields, BaseDir),
+    Name := Name,
+    Kind := Kind,
+    Standard := Standard,
+    Entry := Entry,
+    Output := Output,
+    Entries := Entries,
+    OutputDir := OutputDir,
+    Root := Root,
+    Namespaces := Namespaces,
+    Exports := Exports,
+    References := References
+  );
+end function;
+
+// Decode project fields at ProjectPath from Bytes without looking for its unit source files.
+public function ReadProjectMetadata(ProjectPath: string; Bytes: array of uint8): Model.ProjectSpec;
+requires ProjectPath <> '';
+ensures (Spec: Model.ProjectSpec): Spec.Name <> '';
+begin
+  const CleanPath: string := PathOps.Normalize(ProjectPath, PathOps.NativeStyle());
+  return DecodeProject(Document.DecodeJson(CleanPath, Bytes));
+end function;
+
+function ParseWorkspace(Doc: Document.Manifest; BaseDir: string): Model.WorkspaceSpec;
+begin
+  const Fields: dict of string to int64 := Doc.ExpectObject(Doc.Document.Root, 'workspace');
+  const RootPos: int64 := Doc.GetNode(Doc.Document.Root).Position;
+
+  for Key: string in Fields do
+    if not (Key in Schema.WorkspaceFields) then
+      Doc.FailWithHelp(
+        Doc.GetNode(Fields[Key]).Position, 'Unknown workspace field ' + Key,
+        'Use version, projects, and optional cacheDir. See fpas doc projects.'
+      );
+    end if;
+  end for;
+
+  if not ('version' in Fields) then
+    Doc.FailAt(RootPos, 'Missing required workspace field version');
+  end if;
+
+  if Doc.ExpectInt(Fields['version'], 'version') <> 1 then
+    Doc.FailAt(Doc.GetNode(Fields['version']).Position, 'Unsupported workspace version');
+  end if;
+
+  if not ('projects' in Fields) then
+    Doc.FailAt(RootPos, 'Missing required workspace field projects');
+  end if;
+  const Projects: array of string := ResolveUniquePaths(
+    Doc,
+    Fields['projects'],
+    BaseDir,
+    'projects'
+  );
+  if Projects.Length() = 0 then
+    Doc.FailAt(
+      Doc.GetNode(Fields['projects']).Position,
+      'Workspace must list at least one project'
+    );
+  end if;
+
+  return Model.WorkspaceSpec(
+    Projects := Projects,
+    CacheDir := CacheDirectory(Doc, Fields, BaseDir)
+  );
+end function;
+
+// Read the project paths from the manifest at WorkspacePath and return them in workspace order.
+public function ReadWorkspace(WorkspacePath: string): Model.WorkspaceSpec;
+requires WorkspacePath <> '';
+ensures (Spec: Model.WorkspaceSpec): Spec.Projects.Length() > 0;
+begin
+  const CleanPath: string := PathOps.Normalize(WorkspacePath, PathOps.NativeStyle());
+  const BaseDir: string := PathOps.Parent(CleanPath, PathOps.NativeStyle());
+  const Doc: Document.Manifest := ReadJsonFile(CleanPath, 'workspace file', true);
+  return ParseWorkspace(Doc, BaseDir);
+end function;
+
+// Decode previously observed workspace manifest Bytes at WorkspacePath.
+public function ReadWorkspaceMetadata(
+  WorkspacePath: string;
+  Bytes: array of uint8
+): Model.WorkspaceSpec;
+requires WorkspacePath <> '';
+ensures (Spec: Model.WorkspaceSpec): Spec.Projects.Length() > 0;
+begin
+  const CleanPath: string := PathOps.Normalize(WorkspacePath, PathOps.NativeStyle());
+  return ParseWorkspace(
+    Document.DecodeJson(CleanPath, Bytes),
+    PathOps.Parent(CleanPath, PathOps.NativeStyle())
+  );
+end function;
+
+end unit;
+

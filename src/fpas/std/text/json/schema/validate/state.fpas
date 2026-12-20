@@ -1,0 +1,158 @@
+// [Documentation](../../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Validate.State;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Model as Model;
+
+public type ActivePair = record
+  public SchemaNode: int64;
+  public InstanceNode: int64;
+end record;
+
+// Tracked annotations for unevaluatedProperties and unevaluatedItems.
+public type Annotations = record
+  public Props: array of string := [];
+  public AllItems: boolean := false;
+  public Items: array of int64 := [];
+end record;
+
+public type EvalResult = record
+  public Valid: boolean := true;
+  public Notes: Annotations := Annotations();
+end record;
+
+public type Context = record
+  public Schema: Model.CompiledSchema;
+  public Instance: Json.JsonDocument;
+  public Depth: int64 := 0;
+  public RefHops: int64 := 0;
+  public RecordIssues: boolean := true;
+  public DynamicScope: array of int64 := [];
+  public Active: array of ActivePair := [];
+  public Issues: array of Model.ValidationIssue := [];
+  public Truncated: boolean := false;
+  public LimitReached: option of string := None;
+end record;
+
+public procedure AddIssue(
+  var Ctx: Context;
+  InstancePath: string;
+  SchemaLocation: string;
+  Keyword: string;
+  Message: string
+);
+begin
+  if not Ctx.RecordIssues then
+    return;
+  end if;
+
+  if Ctx.Issues.Length() >= Ctx.Schema.Options.Limits.MaxDiagnostics then
+    Ctx.Truncated := true;
+    return;
+  end if;
+
+  Ctx.Issues := Ctx.Issues + [
+    Model.ValidationIssue(
+      InstanceLocation := InstancePath,
+      SchemaLocation := SchemaLocation,
+      Keyword := Keyword,
+      Message := Message
+    )
+  ];
+end procedure;
+
+public procedure SetLimit(var Ctx: Context; Message: string);
+begin
+  if Ctx.LimitReached is None then
+    Ctx.LimitReached := Some(Message);
+  end if;
+end procedure;
+
+public function IsActive(
+  Active: array of ActivePair;
+  SchemaNode: int64;
+  InstanceNode: int64
+): boolean;
+begin
+  for Pair: ActivePair in Active do
+    if (Pair.SchemaNode = SchemaNode) and (Pair.InstanceNode = InstanceNode) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+public function PopActive(Active: array of ActivePair): array of ActivePair;
+begin
+  if Active.Length() <= 1 then
+    return [];
+  end if;
+
+  return Arrays.Slice(Active, 0, Active.Length() - 1);
+end function;
+
+public function PopScope(Scope: array of int64): array of int64;
+begin
+  if Scope.Length() <= 1 then
+    return [];
+  end if;
+
+  return Arrays.Slice(Scope, 0, Scope.Length() - 1);
+end function;
+
+public function HasProp(Props: array of string; Name: string): boolean;
+begin
+  for Entry: string in Props do
+    if Entry = Name then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+public procedure AddProp(var Notes: Annotations; Name: string);
+begin
+  if not HasProp(Notes.Props, Name) then
+    Notes.Props := Notes.Props + [Name];
+  end if;
+end procedure;
+
+public function HasItem(Items: array of int64; Index: int64): boolean;
+begin
+  for Entry: int64 in Items do
+    if Entry = Index then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+public procedure AddItem(var Notes: Annotations; Index: int64);
+begin
+  if (not Notes.AllItems) and (not HasItem(Notes.Items, Index)) then
+    Notes.Items := Notes.Items + [Index];
+  end if;
+end procedure;
+
+public procedure MergeAnnotations(var Target: Annotations; Source: Annotations);
+begin
+  for Name: string in Source.Props do
+    AddProp(var Target, Name);
+  end for;
+
+  if Source.AllItems then
+    Target.AllItems := true;
+  else
+    for Idx: int64 in Source.Items do
+      AddItem(var Target, Idx);
+    end for;
+  end if;
+end procedure;
+
+end unit;
+

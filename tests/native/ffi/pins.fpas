@@ -1,0 +1,51 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#test-libraries)
+
+program CPins;
+
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+
+type Visit = function(Index: int64): string;
+
+function MakePin(): C.Pinned of Visit;
+begin
+  const Prefix: string := 'pinned ' + Process.Platform();
+  const Read: Visit := function(Index: int64): string begin
+    return Prefix + if Index = 4 then
+      ' value'
+    else
+      ''
+    end if;
+  end function;
+  return C.Pin(Read);
+end function;
+
+function Expired(): cpointer of C.Untyped;
+begin
+  using const Pin: C.Pinned of Visit := MakePin();
+  return Pin.Handle();
+end function;
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if 'expired' in Arguments then
+    const Dead: Visit := C.Recall(Expired());
+    discard Dead(4);
+  else
+    using const Pin: C.Pinned of Visit := MakePin();
+    if 'wrong-type' in Arguments then
+      const Wrong: string := C.Recall(Pin.Handle());
+      panic(Wrong);
+    end if;
+
+    for Index: int64 := 1 to 25 do
+      const Result: Visit := C.Recall(Pin.Handle());
+      if Result(4) <> 'pinned ' + Process.Platform() + ' value' then
+        panic('The C context root did not retain the closure');
+      end if;
+    end for;
+  end if;
+end;
+
+end program;
+

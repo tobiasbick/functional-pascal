@@ -1,0 +1,64 @@
+// [Documentation](../../../../docs/pascal/std/text/builder.md)
+
+unit Std.Text.Builder;
+
+uses Std.Text.Utf8 as Utf8;
+
+// An incrementally assembled string. Create it with `Empty` and add text with `Append`.
+public type Buffer = record
+  // Store references to nonempty parts until Finish assembles the string.
+  Parts: array of string := [];
+end record;
+
+// Return an empty string buffer.
+public function Empty(): Buffer;
+ensures (Output: Buffer): Output.Parts.Length() = 0;
+begin
+  return Buffer();
+end function;
+
+// Add `Text` to the end of `Builder` in place. Empty text leaves the buffer unchanged.
+public procedure Append(var Builder: Buffer; Text: string);
+ensures (Text = '') or (Builder.Parts.Length() > 0);
+begin
+  if Text = '' then
+    return;
+  end if;
+
+  Builder.Parts := Builder.Parts + [Text];
+end procedure;
+
+// Return the concatenated contents of `Builder` in append order.
+public function Finish(Builder: Buffer): string;
+ensures (Output: string): (Builder.Parts.Length() = 0) = (Output = '');
+begin
+  // For a few parts, direct concatenation costs less than a separate byte buffer.
+  if Builder.Parts.Length() <= 8 then
+    var ResultText: string := '';
+    for Part: string in Builder.Parts do
+      ResultText := ResultText + Part;
+    end for;
+
+    return ResultText;
+  end if;
+
+  var Bytes: array of uint8 := [];
+  for Part: string in Builder.Parts do
+    // ASCII punctuation and spaces need no temporary byte array.
+    if Part.Length() = 1 then
+      const Code: int64 := cast Part[0] as int64;
+      if Code < 128 then
+        Bytes := Bytes + [cast Code as uint8];
+        continue;
+      end if;
+    end if;
+
+    const Data: array of uint8 := Part.ToUtf8Bytes();
+    Bytes := Bytes + Data;
+  end for;
+
+  return Utf8.Decode(Bytes).Unwrap();
+end function;
+
+end unit;
+

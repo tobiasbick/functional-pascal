@@ -1,0 +1,339 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-numerics.md)
+
+unit Native.Runtime.Numbers.Conversion;
+
+uses Native.Runtime.Numbers.Representation as Storage;
+uses Native.Runtime.WideBits as Words;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return the number of stored significand bits in a binary Format.
+@Rt.Routine
+public function Fraction(Format: uint64): uint64;
+begin
+  case Format of
+    when 12:
+      return cast 10 as uint64;
+    when 13:
+      return cast 23 as uint64;
+    when 14:
+      return cast 52 as uint64;
+    else
+      return cast 112 as uint64;
+  end case;
+end function;
+
+// Return the exponent bias of a binary Format.
+@Rt.Routine
+public function Bias(Format: uint64): int64;
+begin
+  case Format of
+    when 12:
+      return 15;
+    when 13:
+      return 127;
+    when 14:
+      return 1023;
+    else
+      return 16383;
+  end case;
+end function;
+
+// Read the sign of the encoded Format at Pair.
+@Rt.Routine
+public function Negative(Format: uint64; Pair: Mem.Address): boolean;
+begin
+  const Low: uint64 := Mem.LoadU64(Pair, cast 0 as uint64);
+  if Format < Layout.TypeFloat16 then
+    if Format > Layout.TypeInt128 then
+      return false;
+    end if;
+
+    if Format <> Layout.TypeInt128 then
+      return (Low shr (Storage.IntegerWidth(Format) - cast 1 as uint64)) <> cast 0 as uint64;
+    end if;
+  elsif Format < Layout.TypeFloat128 then
+    const Sign: uint64 := cast (Bias(Format) + Bias(Format) + 1) as uint64 shl Fraction(Format);
+    return Low > (Sign or Storage.Mask(Fraction(Format)));
+  end if;
+
+  return (Mem.LoadU64(Pair, cast 8 as uint64) shr cast 63 as uint64) <> cast 0 as uint64;
+end function;
+
+// Replace the encoding at Pair with its unsigned coefficient. Return its scale exponent.
+@Rt.Routine
+public function Unpack(Format: uint64; Pair: Mem.Address; Neg: boolean): int64;
+begin
+  const Low: uint64 := Mem.LoadU64(Pair, cast 0 as uint64);
+  const High: uint64 := Mem.LoadU64(Pair, cast 8 as uint64);
+  if Format < Layout.TypeFloat16 then
+    if not Neg then
+      return 0;
+    end if;
+
+    if Format = Layout.TypeInt128 then
+      Words.Negate(Pair);
+    else
+      Words.Put(
+        Pair,
+        Words.SubWord(cast 0 as uint64, Low) and Storage.Mask(Storage.IntegerWidth(Format)),
+        cast 0 as uint64
+      );
+    end if;
+
+    return 0;
+  end if;
+
+  if Format = Layout.TypeDecimal then
+    Words.Put(Pair, Low, High and cast 562949953421311 as uint64);
+    return cast ((High shr cast 49 as uint64) and cast 16383 as uint64) as int64 - 6176;
+  end if;
+
+  const Wide: boolean := Format = Layout.TypeFloat128;
+  const TotalFraction: uint64 := Fraction(Format);
+  const TopFraction: uint64 := if Wide then
+    TotalFraction - cast 64 as uint64
+  else
+    TotalFraction
+  end if;
+  const Top: uint64 := if Wide then
+    High
+  else
+    Low
+  end if;
+  const Offset: int64 := Bias(Format);
+  const Field: int64 := cast ((Top shr TopFraction) and cast (2 * Offset + 1) as uint64) as int64;
+  var Coefficient: uint64 := Top and Storage.Mask(TopFraction);
+  if Field <> 0 then
+    Coefficient := Coefficient or (cast 1 as uint64 shl TopFraction);
+  end if;
+
+  if Wide then
+    Words.Put(Pair, Low, Coefficient);
+  else
+    Words.Put(Pair, Coefficient, cast 0 as uint64);
+  end if;
+
+  return (if Field = 0 then
+    1
+  else
+    Field
+  end if) - Offset - cast TotalFraction as int64;
+end function;
+
+// Inspect the bits removed by a right shift. Return 0 for none, 1 below half,
+// 2 for exactly half, and 3 above half.
+@Rt.Routine
+function Removed(Low: uint64; High: uint64; Count: uint64): uint64;
+begin
+  if Count > cast 128 as uint64 then
+    return cast 1 as uint64;
+  end if;
+  const Upper: boolean := Count > cast 64 as uint64;
+  const Index: uint64 := (Count - cast 1 as uint64) and cast 63 as uint64;
+  const Word: uint64 := if Upper then
+    High
+  else
+    Low
+  end if;
+  const Guard: uint64 := (Word shr Index) and cast 1 as uint64;
+  const Sticky: boolean := ((Word and Storage.Mask(
+    Index
+  )) <> cast 0 as uint64) or (Upper and Low <> cast 0 as uint64);
+  return Guard * cast 2 as uint64 + (if Sticky then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if);
+end function;
+
+@Rt.Routine
+function Scale(Pair: Mem.Address; Width: int64; Shift: int64; Exact: boolean): boolean;
+begin
+  if Shift = 0 then
+    return true;
+  end if;
+  const Low: uint64 := Mem.LoadU64(Pair, cast 0 as uint64);
+  const High: uint64 := Mem.LoadU64(Pair, cast 8 as uint64);
+  if Shift > 0 then
+    if Width + Shift > 128 then
+      return false;
+    end if;
+
+    Words.Shift(Pair, Low, High, cast Shift as uint64, true);
+    return true;
+  end if;
+  const Count: uint64 := cast -Shift as uint64;
+  const Lost: uint64 := Removed(Low, High, Count);
+  if Exact and Lost <> cast 0 as uint64 then
+    return false;
+  end if;
+
+  if Count >= cast 128 as uint64 then
+    Words.Put(Pair, cast 0 as uint64, cast 0 as uint64);
+  else
+    Words.Shift(Pair, Low, High, Count, false);
+  end if;
+  const Kept: uint64 := Mem.LoadU64(Pair, cast 0 as uint64);
+  if (Lost = cast 3 as uint64) or ((Lost = cast 2 as uint64) and (Kept and cast 1 as uint64) <>
+    cast 0 as uint64)
+  then
+    if Kept = cast 18446744073709551615 as uint64 then
+      Words.Put(Pair, cast 0 as uint64, Mem.LoadU64(Pair, cast 8 as uint64) + cast 1 as uint64);
+    else
+      Mem.StoreU64(Pair, cast 0 as uint64, Kept + cast 1 as uint64);
+    end if;
+  end if;
+
+  return true;
+end function;
+
+// Encode the magnitude and sign as Format in Pair. Return false on range failure.
+@Rt.Routine
+public function ToInteger(Format: uint64; Pair: Mem.Address; Neg: boolean): boolean;
+begin
+  const Low: uint64 := Mem.LoadU64(Pair, cast 0 as uint64);
+  const High: uint64 := Mem.LoadU64(Pair, cast 8 as uint64);
+  if (Low or High) = cast 0 as uint64 then
+    return true;
+  end if;
+  const Bits: uint64 := Storage.IntegerWidth(Format);
+  if Format > Layout.TypeInt128 then
+    return not Neg and ((Bits = cast 128 as uint64) or ((High = cast 0 as uint64) and (Low <=
+      Storage.Mask(
+      Bits
+    ))));
+  end if;
+  const Limit: uint64 := cast 1 as uint64 shl ((Bits - cast 1 as uint64) and cast 63 as uint64);
+  if Bits = cast 128 as uint64 then
+    if (High > Limit) or ((High = Limit) and ((Low <> cast 0 as uint64) or not Neg)) then
+      return false;
+    end if;
+  elsif (High <> cast 0 as uint64) or (Low > Limit) or ((Low = Limit) and not Neg) then
+    return false;
+  end if;
+
+  if Neg then
+    Words.Negate(Pair);
+    if Bits < cast 128 as uint64 then
+      Words.Put(Pair, Mem.LoadU64(Pair, cast 0 as uint64) and Storage.Mask(Bits), cast 0 as uint64);
+    end if;
+  end if;
+
+  return true;
+end function;
+
+// Pack the field and the sign with the binary coefficient at Pair.
+@Rt.Routine
+public procedure Pack(Format: uint64; Pair: Mem.Address; Field: uint64; Neg: boolean);
+begin
+  const Wide: boolean := Format = Layout.TypeFloat128;
+  const Bits: uint64 := Fraction(Format) - (if Wide then
+    cast 64 as uint64
+  else
+    cast 0 as uint64
+  end if);
+  const Sign: uint64 := if Neg then
+    (cast (2 * Bias(Format) + 2) as uint64 shl Bits)
+  else
+    cast 0 as uint64
+  end if;
+  const Flags: uint64 := Sign or (Field shl Bits);
+  if Wide then
+    Mem.StoreU64(
+      Pair,
+      cast 8 as uint64,
+      Flags or (Mem.LoadU64(Pair, cast 8 as uint64) and Storage.Mask(Bits))
+    );
+  else
+    Mem.StoreU64(
+      Pair,
+      cast 0 as uint64,
+      Flags or (Mem.LoadU64(Pair, cast 0 as uint64) and Storage.Mask(Bits))
+    );
+  end if;
+end procedure;
+
+@Rt.Routine
+function ToBinary(
+  Format: uint64;
+  Pair: Mem.Address;
+  Width: int64;
+  Exponent: int64;
+  Neg: boolean
+): boolean;
+begin
+  if Width = 0 then
+    Pack(Format, Pair, cast 0 as uint64, Neg);
+    return true;
+  end if;
+  const Offset: int64 := Bias(Format);
+  const Minimum: int64 := 1 - Offset;
+  const ExactExponent: int64 := Width - 1 + Exponent;
+  var LeadingExponent: int64 := if ExactExponent < Minimum then
+    Minimum
+  else
+    ExactExponent
+  end if;
+  if LeadingExponent > Offset then
+    return false;
+  end if;
+  const Bits: uint64 := Fraction(Format);
+  if not Scale(Pair, Width, Exponent + cast Bits as int64 - LeadingExponent, false) then
+    return false;
+  end if;
+  const Low: uint64 := Mem.LoadU64(Pair, cast 0 as uint64);
+  const High: uint64 := Mem.LoadU64(Pair, cast 8 as uint64);
+  if (Low or High) = cast 0 as uint64 then
+    return false;
+  end if;
+  const Wide: boolean := Format = Layout.TypeFloat128;
+  const Hidden: uint64 := cast 1 as uint64 shl (Bits and cast 63 as uint64);
+  var Leading: uint64 := if Wide then
+    High
+  else
+    Low
+  end if;
+  if Leading >= Hidden * cast 2 as uint64 then
+    LeadingExponent := LeadingExponent + 1;
+    if LeadingExponent > Offset then
+      return false;
+    end if;
+
+    Words.Shift(Pair, Low, High, cast 1 as uint64, false);
+    Leading := Leading shr cast 1 as uint64;
+  end if;
+  const Field: uint64 := if Leading < Hidden then
+    cast 0 as uint64
+  else
+    cast (LeadingExponent + Offset) as uint64
+  end if;
+  Pack(Format, Pair, Field, Neg);
+  return true;
+end function;
+
+// Convert the pair in place between primitive binary and integer formats.
+// Return false when the value cannot be represented under the target's rounding and range rules.
+@Rt.Routine
+public function Convert(Source: uint64; Target: uint64; Pair: Mem.Address): boolean;
+begin
+  const Neg: boolean := Negative(Source, Pair);
+  const Exponent: int64 := Unpack(Source, Pair, Neg);
+  const Width: int64 := Words.PairWidth(
+    Mem.LoadU64(Pair, cast 0 as uint64),
+    Mem.LoadU64(Pair, cast 8 as uint64)
+  );
+  if Target < Layout.TypeFloat16 then
+    if Width <> 0 and not Scale(Pair, Width, Exponent, true) then
+      return false;
+    end if;
+
+    return ToInteger(Target, Pair, Neg);
+  end if;
+
+  return ToBinary(Target, Pair, Width, Exponent, Neg);
+end function;
+
+end unit;
+

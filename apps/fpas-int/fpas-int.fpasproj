@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "fpas-int",
+  "kind": "program",
+  "entry": "src/main.fpas",
+  "references": ["fractal.fpasproj"]
+}

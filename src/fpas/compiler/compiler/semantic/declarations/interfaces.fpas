@@ -1,0 +1,496 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Declarations.Interfaces;
+
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics.Suggestions as Suggestions;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// Return the nominal kind of a declaration with its own type identity.
+public function Nominal(Tag: Nodes.Kind): Types.Kind;
+begin
+  if Tag in [Nodes.Kind.RecordType, Nodes.Kind.AnnotationType] then
+    return Types.Kind.RecordValue;
+  end if;
+
+  if Tag in [Nodes.Kind.EnumType] then
+    return Types.Kind.EnumValue;
+  end if;
+
+  if Tag in [Nodes.Kind.ErrorType] then
+    return Types.Kind.ErrorValue;
+  end if;
+
+  if Tag in [Nodes.Kind.DistinctType] then
+    return Types.Kind.DistinctValue;
+  end if;
+
+  if Tag in [Nodes.Kind.SubrangeType] then
+    return Types.Kind.SubrangeValue;
+  end if;
+
+  if Tag in [Nodes.Kind.OpaqueType] then
+    return Types.Kind.OpaqueValue;
+  end if;
+
+  if Tag in [Nodes.Kind.ConstraintType] then
+    return Types.Kind.ConstraintValue;
+  end if;
+
+  return Types.Kind.Unknown;
+end function;
+
+function SymbolCategory(Tag: Nodes.Kind): Model.SymbolKind;
+begin
+  if Tag in [Nodes.Kind.Routine, Nodes.Kind.Closure] then
+    return Model.SymbolKind.Routine;
+  end if;
+
+  if Tag in [Nodes.Kind.Method] then
+    return Model.SymbolKind.Method;
+  end if;
+
+  if Tag in [Nodes.Kind.CImport] then
+    return Model.SymbolKind.CImport;
+  end if;
+
+  if Tag in [Nodes.Kind.CLibrary] then
+    return Model.SymbolKind.LibraryName;
+  end if;
+
+  if Tag in [Nodes.Kind.ConstDecl] then
+    return Model.SymbolKind.Constant;
+  end if;
+
+  if Tag in [Nodes.Kind.VarDecl] then
+    return Model.SymbolKind.GlobalVar;
+  end if;
+
+  if Tag in [Nodes.Kind.Field] then
+    return Model.SymbolKind.RecordField;
+  end if;
+
+  if Tag in [Nodes.Kind.Variant] then
+    return Model.SymbolKind.EnumVariant;
+  end if;
+
+  if Tag in [Nodes.Kind.Parameter] then
+    return Model.SymbolKind.Parameter;
+  end if;
+
+  if Tag in [Nodes.Kind.TypeParameter] then
+    return Model.SymbolKind.TypeParam;
+  end if;
+
+  if Tag in [Nodes.Kind.AnnotationType] then
+    return Model.SymbolKind.Annotation;
+  end if;
+
+  return Model.SymbolKind.TypeName;
+end function;
+
+// Register a declaration and its signature members prior to type resolution.
+public function Declare(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  NodeId: int64;
+  Owner: int64
+): int64;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+  const Category: Model.SymbolKind := SymbolCategory(Node.Tag);
+  const Id: int64 := Scopes.Declare(
+    var State, var UnitData, NodeId, Owner, Category,
+    (Node.Tag = Nodes.Kind.VarDecl) or (Node.Modifier = 'var')
+  );
+  var Entry: Model.Symbol := Model.SymbolAt(State, Id);
+  const Shape: Types.Kind := Nominal(Node.Tag);
+  if Shape <> Types.Kind.Unknown then
+    Entry.TypeId := Model.Intern(var State, Types.TypeInfo(Tag := Shape, Declaration := Id));
+  elsif Node.Tag = Nodes.Kind.TypeParameter then
+    var Bound: Types.Constraint := Types.Constraint.Unconstrained;
+    const Parent: Nodes.Node := Model.NodeAt(UnitData, Model.SymbolAt(State, Owner).NodeId);
+    for RestrictionId: int64 in Pool.Requirements(UnitData.Source.Tree, Parent, Node) do
+      const Requirement: Nodes.Node := Model.NodeAt(UnitData, RestrictionId);
+      const Needed: Types.Constraint := Types.ConstraintNamed(Requirement.Name);
+      if Needed = Types.Constraint.Unconstrained then
+        if Bound = Types.Constraint.Unconstrained then
+          Bound := Types.Constraint.Declared;
+        end if;
+      else
+        if Requirement.FirstChild >= 0 then
+          Model.Problem(
+            var UnitData, Model.NameRange(Requirement), Codes.Compile,
+            'The constraint ' + Requirement.Name + ' has no type arguments'
+          );
+        end if;
+
+        if ((Bound = Types.Constraint.ErrorFamily) or (Needed = Types.Constraint.ErrorFamily))
+          and (Bound <> Needed) and not (Bound in [
+          Types.Constraint.Unconstrained,
+          Types.Constraint.Declared,
+          Types.Constraint.PrintValue
+        ])
+          and (Needed <> Types.Constraint.PrintValue)
+        then
+          Model.Problem(
+            var UnitData,
+            Model.NameRange(Requirement),
+            Codes.Compile,
+            'Incompatible built-in constraints'
+          );
+        end if;
+
+        Bound := Types.CombineBounds(Bound, Needed);
+      end if;
+    end for;
+
+    Entry.TypeId := Model.Intern(
+      var State,
+      Types.TypeInfo(Tag := Types.Kind.TypeParameter, Declaration := Id, Bound := Bound)
+    );
+  end if;
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if Item.Tag in [
+      Nodes.Kind.Field,
+      Nodes.Kind.Variant,
+      Nodes.Kind.Method,
+      Nodes.Kind.Parameter,
+      Nodes.Kind.TypeParameter
+    ]
+    then
+      if (Item.Name in Entry.Members) and not ((Item.Tag = Nodes.Kind.Parameter)
+        and (Model.SymbolAt(State, Entry.Members[Item.Name]).Kind = Model.SymbolKind.TypeParam))
+      then
+        const Where: Nodes.Span := Model.NameRange(Item);
+        const Kind: string := if Item.Tag = Nodes.Kind.Method then
+          'method'
+        else
+          'name'
+        end if;
+        Scopes.NameProblem(
+          var UnitData,
+          Where,
+          Model.SymbolAt(State, Entry.Members[Item.Name]).NameSpan.StartByte,
+          'Duplicate ' + Kind + ' ' + Item.Name,
+          ''
+        );
+      end if;
+      const MemberId: int64 := Declare(var State, var UnitData, Child, Id);
+      Entry.Members[Item.Name] := MemberId;
+      if Item.Tag = Nodes.Kind.TypeParameter then
+        Entry.TypeParameters := Entry.TypeParameters + [MemberId];
+      elsif Item.Tag = Nodes.Kind.Parameter then
+        Entry.Parameters := Entry.Parameters + [MemberId];
+      elsif (Item.Tag = Nodes.Kind.Method) and (Item.Modifier = 'release procedure') then
+        Entry.IsOwned := true;
+      end if;
+    elsif Item.Tag = Nodes.Kind.CImport then
+      Model.Problem(
+        var UnitData,
+        Model.NameRange(Item),
+        Codes.Compile,
+        'Only top-level routines can be external'
+      );
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  Model.SaveSymbol(var State, Entry);
+  return Id;
+end function;
+
+// Add the heading and top-level declarations from UnitData before resolving any signature.
+public procedure Register(var State: Model.WorkspaceSemantics; var UnitData: Model.UnitSemantics);
+begin
+  const Header: Pool.Header := UnitData.Source.Heading;
+  const RootSymbol: int64 := Model.AddSymbol(
+    var State, Model.Symbol(
+      OwnerUnit := UnitData.UnitId,
+      Kind := Model.SymbolKind.SourceUnit, Name := Header.Name, QualifiedName := Header.Name,
+      NameSpan := Header.Range, FullSpan := Header.Range, SignatureSpan := Header.Range
+    )
+  );
+  UnitData.HeaderSymbol := RootSymbol;
+  Model.RecordUnitSymbol(var UnitData, RootSymbol);
+  const Root: Nodes.Node := Model.NodeAt(UnitData, UnitData.Source.Root);
+  var Child: int64 := Root.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if (Item.Tag <> Nodes.Kind.Block) and (Item.Name <> '') then
+      if Item.Name in UnitData.TopLevel then
+        const Where: Nodes.Span := Model.NameRange(Item);
+        const Kind: string := if Item.Tag = Nodes.Kind.CLibrary then
+          'C library'
+        else
+          'name'
+        end if;
+        const Previous: int64 := UnitData.TopLevel[Item.Name];
+        Scopes.NameProblem(
+          var UnitData,
+          Where,
+          Model.SymbolAt(State, Previous).NameSpan.StartByte,
+          'Duplicate ' + Kind + ' ' + Item.Name,
+          ''
+        );
+      else
+        if Builtins.ScalarKind(Item.Name) <> Types.Kind.Unknown then
+          Scopes.ReportNameConflict(
+            var UnitData, Item.Name, Model.NameRange(Item), 'declaration', 'a built-in type', -1
+          );
+        end if;
+        const Id: int64 := Declare(var State, var UnitData, Child, RootSymbol);
+        UnitData.TopLevel[Item.Name] := Id;
+        if Item.Exported then
+          UnitData.Surface.Exports[Item.Name] := Id;
+        end if;
+      end if;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+end procedure;
+
+function UnitRange(Use: Nodes.UsesItem): Nodes.Span;
+begin
+  const Key: Scopes.PathName := Scopes.Split(Use.UnitName);
+  return Nodes.Span(
+    StartByte := Use.Range.StartByte,
+    EndByte := Use.Range.StartByte + Key.First.Length()
+  );
+end function;
+
+// Resolve the unit's aliases and record declaration and heading references.
+public procedure BindImports(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics
+);
+begin
+  var Imported: dict of string to int64 := [:];
+  var Aliases: dict of string to int64 := [:];
+  const Heading: int64 := UnitData.HeaderSymbol;
+  for Use: Nodes.UsesItem in UnitData.Source.Heading.UsesItems do
+    const Where: Nodes.Span := UnitRange(Use);
+    if Use.UnitName in Imported then
+      Scopes.NameProblem(
+        var UnitData,
+        Where,
+        Imported[Use.UnitName],
+        'Duplicate import ' + Use.UnitName,
+        ''
+      );
+    elsif Use.Alias in Aliases then
+      Scopes.NameProblem(
+        var UnitData,
+        Use.AliasSpan,
+        Aliases[Use.Alias],
+        'Duplicate unit alias ' + Use.Alias,
+        ''
+      );
+    elsif Use.Alias in UnitData.TopLevel then
+      const Previous: int64 := UnitData.TopLevel[Use.Alias];
+      Scopes.ReportNameConflict(
+        var UnitData,
+        Use.Alias,
+        Use.AliasSpan,
+        'unit alias',
+        'a top-level declaration',
+        Model.SymbolAt(State, Previous).NameSpan.StartByte
+      );
+    elsif Builtins.ScalarKind(Use.Alias) <> Types.Kind.Unknown then
+      Scopes.ReportNameConflict(
+        var UnitData,
+        Use.Alias,
+        Use.AliasSpan,
+        'unit alias',
+        'a built-in type', -1
+      );
+    elsif (Use.UnitName = 'Std.Collections.Native')
+      and not (UnitData.Source.Heading.Name in [
+      'Std.Collections.Arrays',
+      'Std.Collections.Dictionaries',
+      'Std.Collections.ArrayList',
+      'Std.Collections.LinkedHashMap',
+      'Std.Collections.LinkedHashMap.Hashing',
+      'Std.Text.Utf8',
+      'Compiler.Source.Scanner.Characters'
+    ])
+    then
+      Model.Problem(var UnitData, Where, Codes.Compile, 'Use the public Std.Collections units');
+    elsif (Use.UnitName = 'Std.Execution.Native')
+      and not (UnitData.Source.Heading.Name in [
+      'Std.Execution.Tasks', 'Std.Execution.Threads', 'Std.Execution.Mailboxes'
+    ])
+    then
+      Model.Problem(
+        var UnitData,
+        Where,
+        Codes.Compile,
+        'Use Std.Execution.Tasks, Std.Execution.Threads, or Std.Execution.Mailboxes'
+      );
+    elsif (Use.UnitName = 'Std.Memory.Native') and (UnitData.Source.Heading.Name <>
+      'Std.Memory')
+    then
+      Model.Problem(var UnitData, Where, Codes.Compile, 'Use Std.Memory');
+    elsif ((Use.UnitName = 'Std.Interop.C.Native') and not (UnitData.Source.Heading.Name in [
+      'Std.Interop.C', 'Std.Interop.C.Libraries'
+    ])) or ((Use.UnitName = 'Std.Interop.C.Libraries') and (UnitData.Source.Heading.Name <>
+      'Std.Interop.C'))
+    then
+      Model.Problem(var UnitData, Where, Codes.Compile, 'Use Std.Interop.C');
+    elsif (Use.UnitName = 'Std.Crypto.Native') and (UnitData.Source.Heading.Name <>
+      'Std.Crypto.Random')
+    then
+      Model.Problem(var UnitData, Where, Codes.Compile, 'Use Std.Crypto.Random');
+    elsif (Use.UnitName = 'Std.Net.Sockets.Native') and (UnitData.Source.Heading.Name <>
+      'Std.Net.Sockets')
+    then
+      Model.Problem(var UnitData, Where, Codes.Compile, 'Use Std.Net.Sockets');
+    elsif (Use.UnitName = 'Std.Net.Dns.Native') and (UnitData.Source.Heading.Name <>
+      'Std.Net.Dns')
+    then
+      Model.Problem(var UnitData, Where, Codes.Compile, 'Use Std.Net.Dns');
+    elsif (Use.UnitName = 'Std.Net.Tls.Native') and (UnitData.Source.Heading.Name <>
+      'Std.Net.Tls')
+    then
+      Model.Problem(var UnitData, Where, Codes.Compile, 'Use Std.Net.Tls');
+    else
+      const SymbolId: int64 := Model.AddSymbol(
+        var State, Model.Symbol(
+          OwnerUnit := UnitData.UnitId,
+          Kind := Model.SymbolKind.UsesAlias,
+          EnclosingSymbol := Heading,
+          Name := Use.Alias,
+          QualifiedName := UnitData.Source.Heading.Name + '.' + Use.Alias,
+          NameSpan := Use.AliasSpan,
+          SignatureSpan := Use.Range,
+          FullSpan := Use.Range
+        )
+      );
+      Model.RecordUnitSymbol(var UnitData, SymbolId);
+      if Builtins.IsUnit(Use.UnitName) then
+        UnitData.BuiltinImports[Use.Alias] := Use.UnitName;
+      else
+        const Target: int64 := if Use.Alias in UnitData.Imports then
+          UnitData.Imports[Use.Alias]
+        else
+          -1
+        end if;
+        if Target < 0 then
+          const Name: string := Use.UnitName;
+          const Parts: Scopes.PathName := Scopes.Split(Name);
+          const Message: string := if Name in UnitData.RejectedImports then
+            UnitData.RejectedImports[Name]
+          elsif (Parts.First <> 'Std') and (UnitData.ProjectName <> '') then
+            'Unit ' + Name + ' does not belong to project ' + UnitData.ProjectName +
+            ' or its references'
+          else
+            'Unknown unit ' + Name
+          end if;
+          Model.Problem(var UnitData, Use.UnitSpan, Codes.UnknownUnit, Message);
+          if Name in UnitData.ImportSuggestions then
+            const Last: int64 := UnitData.Problems.Length() - 1;
+            UnitData.Problems[Last] := Suggestions.Suggest(
+              UnitData.Problems[Last],
+              Name,
+              UnitData.ImportSuggestions[Name]
+            );
+          end if;
+        else
+          UnitData.Imports[Use.Alias] := Target;
+          const SourceUnit: int64 := State.Units[Target].HeaderSymbol;
+          Scopes.Reference(var UnitData, Heading, SourceUnit, Where, false);
+        end if;
+      end if;
+    end if;
+
+    if not (Use.UnitName in Imported) then
+      Imported[Use.UnitName] := Where.StartByte;
+    end if;
+
+    if not (Use.Alias in Aliases) then
+      Aliases[Use.Alias] := Use.AliasSpan.StartByte;
+    end if;
+  end for;
+end procedure;
+
+// Propagate payload, resource ownership, and callable flags across nominal types in UnitData.
+public procedure PropagateFlags(var State: Model.WorkspaceSemantics; UnitData: Model.UnitSemantics);
+begin
+  const Tree: Pool.Pool := UnitData.Source.Tree;
+  var Declared: array of int64 := [];
+  for Name: string in UnitData.TopLevel do
+    const Id: int64 := UnitData.TopLevel[Name];
+    var Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    if Entry.Kind <> Model.SymbolKind.TypeName then
+      continue;
+    end if;
+    const Tag: Nodes.Kind := Pool.Read(Tree, Entry.NodeId).Tag;
+    if not (Tag in [Nodes.Kind.RecordType, Nodes.Kind.EnumType, Nodes.Kind.ErrorType]) then
+      continue;
+    end if;
+
+    if Tag = Nodes.Kind.EnumType then
+      for MemberName: string in Entry.Members do
+        const Member: Model.Symbol := Model.SymbolAt(State, Entry.Members[MemberName]);
+        if (Member.Kind = Model.SymbolKind.EnumVariant) and (Member.Parameters.Length() > 0) then
+          Entry.HasPayload := true;
+          Model.SaveSymbol(var State, Entry);
+          break;
+        end if;
+      end for;
+    end if;
+
+    Declared := Declared + [Id];
+  end for;
+
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for Id: int64 in Declared do
+      var Entry: Model.Symbol := Model.SymbolAt(State, Id);
+      var Owned: boolean := Entry.IsOwned;
+      var Callable: boolean := Entry.HasCallable;
+      if Owned and Callable then
+        continue;
+      end if;
+
+      for MemberName: string in Entry.Members do
+        const Member: Model.Symbol := Model.SymbolAt(State, Entry.Members[MemberName]);
+        if Member.Kind = Model.SymbolKind.RecordField then
+          Owned := Owned or Ownership.Owns(State, Member.TypeId);
+          Callable := Callable or Ownership.HasCallable(State, Member.TypeId);
+        elsif Member.Kind = Model.SymbolKind.EnumVariant then
+          for Param: int64 in Member.Parameters do
+            const FieldType: int64 := Model.SymbolAt(State, Param).TypeId;
+            Owned := Owned or Ownership.Owns(State, FieldType);
+            Callable := Callable or Ownership.HasCallable(State, FieldType);
+          end for;
+        end if;
+
+        if Owned and Callable then
+          break;
+        end if;
+      end for;
+
+      if (Owned <> Entry.IsOwned) or (Callable <> Entry.HasCallable) then
+        Entry.IsOwned := Owned;
+        Entry.HasCallable := Callable;
+        Model.SaveSymbol(var State, Entry);
+        Changed := true;
+      end if;
+    end for;
+  end while;
+end procedure;
+
+end unit;
+

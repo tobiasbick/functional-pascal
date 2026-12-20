@@ -1,0 +1,81 @@
+// [Documentation](../../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program ParallelCompiler;
+
+uses Std.Io.Fs as Fs;
+
+const One: int64 := 1;
+const ReadOne: function(): int64 := function(): int64 begin
+  return One;
+end function;
+
+type Token = record
+  public Code: int64;
+
+  release procedure Drop(Self: Token);
+  begin
+    if Self.Code < 0 then
+      panic('invalid token');
+    end if;
+  end procedure;
+end record;
+
+procedure Increment(var Target: int64);
+begin
+  Target := Target + One;
+end procedure;
+
+function WithLocal(Input: int64): int64;
+begin
+  using const Handle: Token := Token(Code := Input);
+  var Value: int64 := Handle.Code;
+
+  Increment(var Value);
+  return Value;
+end function;
+
+function Inner(Input: int64): int64;
+begin
+  parallel
+    const ResultValue: int64 := WithLocal(Input);
+  end parallel;
+
+  return ResultValue;
+end function;
+
+function Compute(Base: int64): int64;
+begin
+  const Offset: int64 := 2;
+
+  parallel
+    const Total: int64 := Left + Right;
+    const Left: int64 := Inner(Root);
+    const Right: int64 := AddOffset(Root);
+    const AddOffset: function(X: int64): int64 := function(X: int64): int64 begin
+      return X + Captured;
+    end function;
+    const Captured: int64 := Offset;
+    const Root: int64 := Base + Offset;
+    const FirstRead: result of (array of uint8, Fs.IoError) := Fs.ReadBytes('missing-first');
+    const SecondRead: result of (array of uint8, Fs.IoError) := Fs.ReadBytes('missing-second');
+    const Missing: boolean := (FirstRead is Error(_)) and (SecondRead is Error(_));
+  end parallel;
+
+  parallel
+    const Answer: int64 := case Total of
+      when 27 if Missing: Total + ReadOne();
+      else 0;
+    end case;
+  end parallel;
+
+  return Answer;
+end function;
+
+begin
+  if Compute(10) <> 28 then
+    panic('incorrect parallel result');
+  end if;
+end;
+
+end program;
+

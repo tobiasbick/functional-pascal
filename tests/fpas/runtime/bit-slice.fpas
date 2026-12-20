@@ -1,0 +1,12 @@
+// [Documentation](../../../docs/pascal/language/basics/operators.md)
+
+program BitSlice;
+
+begin
+  var Value: uint8 := 0;
+  var Written: uint8 := 4;
+  Value[0..1] := Written;
+end;
+
+end program;
+

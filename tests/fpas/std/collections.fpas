@@ -1,0 +1,693 @@
+// [Documentation](../../../docs/pascal/std/collections/README.md#tests)
+
+unit Tests.Fpas.Std.Collections;
+
+uses Std.Collections.ArrayDeque as ArrayDeque;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Dictionaries as Dictionaries;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Collections.LinkedHashSet as LinkedHashSet;
+uses Std.Collections.PriorityQueue as PriorityQueue;
+uses Std.Collections.Tree as Tree;
+uses Std.Collections.TreeMap as TreeMap;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+var Released: string := '';
+
+type Ticket = record
+  public Mark: string;
+
+  release procedure Close(Self: Ticket);
+  begin
+    Released := Released + Self.Mark;
+  end procedure;
+end record;
+
+type CompositeKey = record
+  public Label: string;
+  public Number: int64;
+end record;
+
+type FloatTable = dict of float64 to int64;
+
+type Row = record
+  public Rank: int64;
+  public Label: string;
+end record;
+
+function BeforeRow(Left: Row; Right: Row): boolean;
+begin
+  return Left.Rank < Right.Rank;
+end function;
+
+function BeforeInt(Left: int64; Right: int64): boolean;
+begin
+  return Left < Right;
+end function;
+
+function GroupHash(Key: int64): uint64;
+begin
+  return cast (Key mod 3) as uint64;
+end function;
+
+procedure Rewrite(var Item: string);
+begin
+  Item := 'changed';
+end procedure;
+
+@Test.Fact
+procedure CollectionListRegroupsWithoutChangingSnapshots();
+begin
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for I: int64 := 0 to 16383 do
+    ArrayList.Append(var Items, I);
+  end for;
+  const Small: ArrayList.Buffer of int64 := Items;
+  for I: int64 := 16384 to 65568 do
+    ArrayList.Append(var Items, I);
+  end for;
+  const Large: ArrayList.Buffer of int64 := Items;
+  ArrayList.Set(var Items, 1024, -1);
+  ArrayList.Set(var Items, 65536, -2);
+  Assert.Equal(1024, ArrayList.Get(Small, 1024));
+  Assert.Equal(1024, ArrayList.Get(Large, 1024));
+  Assert.Equal(65536, ArrayList.Get(Large, 65536));
+
+  ArrayList.RemoveRange(var Items, 16384, 49185);
+  Assert.Equal(-1, ArrayList.Get(Items, 1024));
+  ArrayList.InsertAll(var Items, 16383, array.CreateFilled(64, -3));
+  Assert.Equal(16382, ArrayList.Get(Items, 16382));
+  Assert.Equal(-3, ArrayList.Get(Items, 16383));
+  Assert.IsTrue(ArrayList.Pop(var Items) is Some(16383));
+  Assert.IsTrue(ArrayList.Pop(var Items) is Some(-3));
+end procedure;
+
+@Test.Fact
+procedure CollectionArrayOperationsPreserveOrderAndStableTies();
+begin
+  Assert.Equal([20, 30], Arrays.Slice([10, 20, 30, 40], 1, 2));
+  Assert.Equal(['b', 'c'], Arrays.Slice(['a', 'b', 'c'], 1, 2));
+  Assert.Equal(0, Arrays.Slice(['a'], 1, 0).Length());
+  Assert.Equal([1, 1, 2, 3], Arrays.Sort([3, 1, 2, 1]));
+  Assert.Equal(
+    [2, 4], Arrays.Filter(
+      [1, 2, 3, 4], function(Item: int64): boolean begin
+        return Item mod 2 = 0;
+      end function
+    )
+  );
+  Assert.Equal(['A', 'B'], Arrays.Map([65, 66], string.FromCodePoint));
+  Assert.Equal(
+    123, Arrays.Fold(
+      [1, 2, 3], 0, function(State: int64; Item: int64): int64 begin
+        return State * 10 + Item;
+      end function
+    )
+  );
+
+  const Rows: array of Row := [
+    Row(Rank := 2, Label := 'first'), Row(Rank := 1, Label := 'low'),
+    Row(Rank := 2, Label := 'second')
+  ];
+  const Ordered: array of Row := Arrays.SortBy(Rows, BeforeRow);
+  Assert.Equal('low', Ordered[0].Label);
+  Assert.Equal('first', Ordered[1].Label);
+  Assert.Equal('second', Ordered[2].Label);
+end procedure;
+
+@Test.Fact
+procedure StableSortKeepsTiesAcrossUnevenMergeRuns();
+begin
+  for Count: int64 := 0 to 65 do
+    const Rows: array of Row := array.Generate(
+      Count, function(I: int64): Row begin
+        return Row(Rank := (I * 3) mod 5, Label := string.FromCodePoint(65 + I));
+      end function
+    );
+    const Sorted: array of Row := Arrays.SortBy(Rows, BeforeRow);
+    var Next: int64 := 0;
+    for Rank: int64 := 0 to 4 do
+      for Item: Row in Rows do
+        if Item.Rank = Rank then
+          Assert.Equal(Item, Sorted[Next]);
+          Next := Next + 1;
+        end if;
+      end for;
+    end for;
+
+    Assert.Equal(Count, Next);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CollectionArraySortPreservesSnapshotsAndPartialRuns();
+begin
+  const Input: array of int64 := [0, 3, 1, 2, 4, 5, 6, 8, 7];
+  const Sorted: array of int64 := Arrays.Sort(Input);
+  Assert.Equal([0, 1, 2, 3, 4, 5, 6, 7, 8], Sorted);
+  Assert.Equal([0, 3, 1, 2, 4, 5, 6, 8, 7], Input);
+  var Again: array of int64 := Arrays.Sort(Sorted);
+  Again[0] := 99;
+  Assert.Equal(0, Sorted[0]);
+  Assert.Equal(99, Again[0]);
+
+  const BytesIn: array of uint8 := [255, 0, 128, 1, 0];
+  const Expected: array of uint8 := [0, 0, 1, 128, 255];
+  Assert.Equal(Expected, Arrays.Sort(BytesIn));
+  Assert.Equal(255, cast BytesIn[0] as int64);
+end procedure;
+
+@Test.Fact
+procedure CollectionVectorGrowsAcrossBranchesAndPreservesSnapshots();
+begin
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  ArrayList.Reserve(var Items, 1050);
+  Assert.IsTrue(ArrayList.Capacity(Items) >= 1050);
+  Assert.Equal(0, ArrayList.Length(Items));
+  Assert.IsTrue(ArrayList.Pop(var Items) is None);
+
+  for Index: int64 := 0 to 1057 do
+    ArrayList.Append(var Items, Index);
+  end for;
+  const Saved: ArrayList.Buffer of int64 := Items;
+  ArrayList.Set(var Items, 31, -31);
+  ArrayList.Set(var Items, 1024, -1024);
+  Assert.IsTrue(ArrayList.Pop(var Items) is Some(1057));
+  ArrayList.Append(var Items, 99);
+
+  Assert.Equal(31, ArrayList.Get(Saved, 31));
+  Assert.Equal(1024, ArrayList.Get(Saved, 1024));
+  Assert.Equal(1057, ArrayList.Get(Saved, 1057));
+  const Output: array of int64 := ArrayList.Finish(Items);
+  Assert.Equal(1058, Output.Length());
+  Assert.Equal(-31, Output[31]);
+  Assert.Equal(32, Output[32]);
+  Assert.Equal(1023, Output[1023]);
+  Assert.Equal(-1024, Output[1024]);
+  Assert.Equal(99, Output[1057]);
+end procedure;
+
+@Test.Fact
+procedure CollectionVectorPopsAcrossPageAndRootBoundaries();
+begin
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for Index: int64 := 0 to 4097 do
+    ArrayList.Append(var Items, Index);
+  end for;
+  const Saved: ArrayList.Buffer of int64 := Items;
+  const Capacity: int64 := ArrayList.Capacity(Items);
+
+  for Index: int64 := 4097 downto 0 do
+    Assert.IsTrue(ArrayList.Pop(var Items) = Some(Index));
+  end for;
+
+  Assert.IsTrue(ArrayList.Pop(var Items) is None);
+  Assert.Equal(Capacity, ArrayList.Capacity(Items));
+  Assert.Equal(4098, ArrayList.Length(Saved));
+  Assert.Equal(2047, ArrayList.Get(Saved, 2047));
+  Assert.Equal(2048, ArrayList.Get(Saved, 2048));
+  Assert.Equal(4097, ArrayList.Get(Saved, 4097));
+end procedure;
+
+@Test.Fact
+procedure CollectionDictionariesPreserveOrderAndBorrowedUpdates();
+begin
+  var Items: dict of CompositeKey to string := [:];
+  for Index: int64 := 0 to 100 do
+    Items[CompositeKey(Label := 'key', Number := Index)] := 'original';
+  end for;
+  const Saved: dict of CompositeKey to string := Items;
+  const Middle: CompositeKey := CompositeKey(Label := 'key', Number := 50);
+  const First: CompositeKey := CompositeKey(Label := 'key', Number := 0);
+  Rewrite(var Items[Middle]);
+
+  Assert.IsTrue(Dictionaries.TryGet(Items, Middle) is Some('changed'));
+  Assert.IsTrue(Dictionaries.TryGet(Saved, Middle) is Some('original'));
+  Assert.IsTrue(Dictionaries.Remove(var Items, First));
+  Assert.IsTrue(Dictionaries.TryGet(Items, First) is None);
+  Assert.IsFalse(Dictionaries.Remove(var Items, First));
+  Items[First] := 'last';
+
+  const Keys: array of CompositeKey := Dictionaries.Keys(Items);
+  Assert.Equal(101, Keys.Length());
+  Assert.Equal(1, Keys[0].Number);
+  Assert.Equal(First, Keys[100]);
+  Assert.Equal('last', Dictionaries.Values(Items)[100]);
+end procedure;
+
+@Test.Fact
+procedure CollectionListUpdatesAcrossPageGroups();
+begin
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for I: int64 := 0 to 1056 do
+    ArrayList.Append(var Items, I);
+  end for;
+  const Saved: ArrayList.Buffer of int64 := Items;
+  for I: int64 in [0, 31, 32, 479, 480, 511, 512, 543, 544, 1023, 1024, 1055, 1056] do
+    ArrayList.Set(var Items, I, I + 10000);
+  end for;
+
+  ArrayList.InsertAll(var Items, 512, [-1, -2, -3]);
+  ArrayList.RemoveRange(var Items, 511, 4);
+  Assert.Equal(1056, ArrayList.Length(Items));
+  Assert.Equal(10512, ArrayList.Get(Items, 511));
+  Assert.Equal(11024, ArrayList.Get(Items, 1023));
+  for I: int64 := 0 to 1056 do
+    Assert.Equal(I, ArrayList.Get(Saved, I));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CollectionDictionarySnapshotsKeepOrderAndValueEquality();
+begin
+  var Current: dict of int64 to int64 := [:];
+  for I: int64 := 0 to 95 do
+    Current[I] := I;
+  end for;
+
+  var Versions: array of dict of int64 to int64 := [];
+  for I: int64 := 0 to 39 do
+    Versions := Versions + [Current];
+    Current[I] := I + 100;
+  end for;
+
+  for I: int64 := 0 to 39 do
+    var Flat: dict of int64 to int64 := [:];
+    for Key: int64 := 0 to 95 do
+      Flat[Key] := if Key < I then
+        Key + 100
+      else
+        Key
+      end if;
+    end for;
+
+    Assert.IsTrue(Flat = Versions[I]);
+    Assert.Equal(Dictionaries.Keys(Flat), Dictionaries.Keys(Versions[I]));
+    Assert.Equal(Dictionaries.Values(Flat), Dictionaries.Values(Versions[I]));
+    Assert.Equal(Some(I), Dictionaries.TryGet(Versions[I], I));
+  end for;
+
+  var Branch: dict of int64 to int64 := Versions[12];
+  Branch[8] := -1;
+  Branch[8] := -2;
+  Branch[95] := -3;
+  Assert.IsTrue(Dictionaries.Remove(var Branch, 7));
+  Assert.IsFalse(7 in Branch);
+  Assert.Equal(-2, Branch[8]);
+  Assert.Equal(-3, Branch[95]);
+  Assert.Equal(106, Branch[6]);
+  Assert.Equal(108, Versions[12][8]);
+  Assert.Equal(107, Versions[12][7]);
+  var Extended: dict of int64 to int64 := Versions[12];
+  Extended[100] := 12;
+  Assert.Equal(111, Extended[11]);
+  Assert.Equal(12, Extended[100]);
+  Assert.IsFalse(100 in Versions[12]);
+end procedure;
+
+@Test.Fact
+procedure CollectionDictionaryProjectionsKeepWideKeysAndIndependentValues();
+begin
+  var Items: dict of int64 to array of uint8 := [:];
+  Assert.Equal(0, Dictionaries.Keys(Items).Length());
+  Assert.Equal(0, Dictionaries.Values(Items).Length());
+
+  for Index: int64 := -64 to 64 do
+    Items[Index * 4294967297] := [cast (Index + 64) as uint8];
+  end for;
+
+  const Keys: array of int64 := Dictionaries.Keys(Items);
+  var Values: array of array of uint8 := Dictionaries.Values(Items);
+  for Index: int64 := 0 to 128 do
+    Assert.Equal((Index - 64) * 4294967297, Keys[Index]);
+    Assert.Equal(Index, cast Values[Index][0] as int64);
+    Assert.Equal(Index, cast Items[Keys[Index]][0] as int64);
+  end for;
+
+  Values[0][0] := 255;
+  Assert.Equal(0, cast Items[Keys[0]][0] as int64);
+  Assert.Equal(1, cast Values[1][0] as int64);
+end procedure;
+
+@Test.Fact
+procedure DictionaryIndexChangesWidthAcrossCopiesAndRemoval();
+begin
+  var Items: dict of int64 to int64 := [:];
+  for Key: int64 := 0 to 32767 do
+    Items[Key] := Key + 3;
+  end for;
+  const Original: dict of int64 to int64 := Items;
+  Items[0] := -1;
+  const Narrow: dict of int64 to int64 := Items;
+  Items[32768] := 42;
+  const Wide: dict of int64 to int64 := Items;
+  Assert.IsTrue(Dictionaries.Remove(var Items, 1));
+  Assert.IsTrue(Dictionaries.Remove(var Items, 2));
+  Assert.Equal(3, Original[0]);
+  Assert.Equal(-1, Narrow[0]);
+  Assert.IsFalse(32768 in Narrow);
+  Assert.Equal(4, Wide[1]);
+  Assert.Equal(42, Wide[32768]);
+  Assert.Equal(42, Items[32768]);
+  for Key: int64 := 3 to 32767 do
+    Assert.Equal(Key + 3, Narrow[Key]);
+    Assert.Equal(Key + 3, Wide[Key]);
+    Assert.Equal(Key + 3, Items[Key]);
+  end for;
+
+  Assert.IsTrue(Dictionaries.Remove(var Items, 32766));
+  Assert.IsFalse(32766 in Items);
+  Assert.Equal(32768, Items[32765]);
+  Assert.Equal(32770, Items[32767]);
+  Assert.Equal(42, Items[32768]);
+end procedure;
+
+@Test.Fact
+procedure DictionaryRemovalPreservesWideIndexAndReinsertedOrder();
+begin
+  var Items: dict of int64 to int64 := [:];
+  for Key: int64 := 0 to 33000 do
+    Items[Key] := Key + 3;
+  end for;
+
+  for Key: int64 in [0, 32768, 16384, 33000] do
+    Assert.IsTrue(Dictionaries.Remove(var Items, Key));
+    Assert.IsFalse(Dictionaries.Remove(var Items, Key));
+  end for;
+
+  Items[0] := -1;
+
+  const Keys: array of int64 := Dictionaries.Keys(Items);
+  Assert.Equal(32998, Keys.Length());
+  var At: int64 := 0;
+  for Key: int64 := 1 to 32999 do
+    if (Key <> 16384) and (Key <> 32768) then
+      Assert.Equal(Key, Keys[At]);
+      Assert.Equal(Key + 3, Items[Key]);
+      At := At + 1;
+    end if;
+  end for;
+
+  Assert.Equal(0, Keys[At]);
+  Assert.Equal(-1, Items[0]);
+end procedure;
+
+@Test.Fact
+procedure CollectionDictionariesUseFloat64EqualityForKeys();
+begin
+  const NegativeZero: float64 := -0.0;
+  const PositiveZero: float64 := 0.0;
+  const Small: FloatTable := [NegativeZero: 1, PositiveZero: 2];
+  const Equivalent: FloatTable := [PositiveZero: 2];
+  Assert.Equal(1, Small.Length());
+  Assert.IsTrue(Small = Equivalent);
+  Assert.IsTrue(Dictionaries.TryGet(Small, NegativeZero) is Some(2));
+
+  var Indexed: dict of float64 to string := [NegativeZero: 'zero'];
+  for Index: int64 := 1 to 16 do
+    Indexed[cast Index as float64] := 'other';
+  end for;
+  const Saved: dict of float64 to string := Indexed;
+  Assert.IsTrue(PositiveZero in Indexed);
+  Assert.Equal('zero', Indexed[PositiveZero]);
+  Rewrite(var Indexed[PositiveZero]);
+  Assert.IsTrue(Dictionaries.TryGet(Indexed, NegativeZero) is Some('changed'));
+  Assert.Equal('zero', Saved[NegativeZero]);
+  Assert.IsTrue(Dictionaries.Remove(var Indexed, PositiveZero));
+  Assert.IsFalse(NegativeZero in Indexed);
+  Assert.Equal(16, Indexed.Length());
+
+  var Nested: dict of FloatTable to int64 := [:];
+  for Index: int64 := 1 to 8 do
+    const Key: FloatTable := [cast Index as float64: Index];
+    Nested[Key] := Index;
+  end for;
+  const Signed: FloatTable := [NegativeZero: 2];
+  Nested[Signed] := 42;
+  Assert.IsTrue(Dictionaries.TryGet(Nested, Equivalent) is Some(42));
+end procedure;
+
+@Test.Fact
+procedure CollectionIndexedOwnerDictionaryKeepsReleaseOrder();
+begin
+  Released := '';
+  begin
+    using const Items: dict of string to Ticket := [
+      'a': Ticket(Mark := 'a'),
+      'b': Ticket(Mark := 'b'),
+      'c': Ticket(Mark := 'c'),
+      'd': Ticket(Mark := 'd'),
+      'e': Ticket(Mark := 'e'),
+      'f': Ticket(Mark := 'f'),
+      'g': Ticket(Mark := 'g'),
+      'h': Ticket(Mark := 'h'),
+      'i': Ticket(Mark := 'i'),
+      'a': Ticket(Mark := 'A')
+    ];
+    Assert.Equal('a', Released);
+    Assert.Equal(9, Items.Length());
+    Assert.IsTrue('f' in Items);
+  end;
+
+  Assert.Equal('aihgfedcbA', Released);
+end procedure;
+
+@Test.Fact
+procedure CollectionHashMapHandlesCollisionsDeletionAndGrowth();
+begin
+  var Items: LinkedHashMap.Table of (int64, string) := LinkedHashMap.Empty(GroupHash);
+  for Index: int64 := 0 to 75 do
+    LinkedHashMap.Set(var Items, Index, 'old');
+  end for;
+  const Saved: LinkedHashMap.Table of (int64, string) := Items;
+  Assert.IsTrue(LinkedHashMap.Remove(var Items, 1));
+  Assert.IsTrue(LinkedHashMap.Remove(var Items, 4));
+  Assert.IsTrue(LinkedHashMap.TryGet(Items, 1) is None);
+  Assert.IsTrue(LinkedHashMap.TryGet(Items, 73) is Some('old'));
+  LinkedHashMap.Set(var Items, 4, 'new');
+  LinkedHashMap.Set(var Items, 13, 'updated');
+
+  const Entries: array of LinkedHashMap.Entry of (int64, string) := LinkedHashMap.Entries(Items);
+  Assert.Equal(75, LinkedHashMap.Length(Items));
+  Assert.Equal(2, Entries[1].Key);
+  Assert.Equal(4, Entries[74].Key);
+  Assert.Equal('new', Entries[74].Value);
+  Assert.IsTrue(LinkedHashMap.TryGet(Items, 13) is Some('updated'));
+  Assert.IsTrue(LinkedHashMap.TryGet(Saved, 1) is Some('old'));
+  Assert.IsTrue(LinkedHashMap.TryGet(Saved, 13) is Some('old'));
+
+  var Signed: LinkedHashMap.Table of (int64, int64) := LinkedHashMap.Empty(LinkedHashMap.HashInt64);
+  LinkedHashMap.Set(var Signed, -7, 42);
+  LinkedHashMap.Set(var Signed, -9223372036854775807 - 1, 1);
+  LinkedHashMap.Set(var Signed, 9223372036854775807, 2);
+  Assert.IsTrue(LinkedHashMap.TryGet(Signed, -9223372036854775807 - 1) is Some(1));
+  Assert.IsTrue(LinkedHashMap.TryGet(Signed, 9223372036854775807) is Some(2));
+  Assert.IsTrue(LinkedHashMap.TryGet(Signed, -7) is Some(42));
+end procedure;
+
+@Test.Fact
+procedure CollectionSetsSupportStableSetOperations();
+begin
+  var Left: LinkedHashSet.Set of string := LinkedHashSet.Empty(LinkedHashMap.HashText);
+  var Right: LinkedHashSet.Set of string := LinkedHashSet.Empty(LinkedHashMap.HashText);
+  for Item: string in ['b', 'a', 'b', 'c'] do
+    LinkedHashSet.Add(var Left, Item);
+  end for;
+
+  for Item: string in ['c', 'd', 'a'] do
+    LinkedHashSet.Add(var Right, Item);
+  end for;
+
+  Assert.Equal(3, LinkedHashSet.Length(Left));
+  Assert.Equal(['b', 'a', 'c', 'd'], LinkedHashSet.Values(LinkedHashSet.Union(Left, Right)));
+  Assert.Equal(['a', 'c'], LinkedHashSet.Values(LinkedHashSet.Intersection(Left, Right)));
+  Assert.Equal(['b'], LinkedHashSet.Values(LinkedHashSet.Difference(Left, Right)));
+  Assert.IsTrue(LinkedHashSet.Contains(Left, 'a'));
+  Assert.IsTrue(LinkedHashSet.Remove(var Left, 'a'));
+  Assert.IsFalse(LinkedHashSet.Contains(Left, 'a'));
+end procedure;
+
+@Test.Fact
+procedure CollectionDequeWrapsAndGrowsWithoutChangingOrder();
+begin
+  var Items: ArrayDeque.Queue of int64 := ArrayDeque.Empty();
+  Assert.IsTrue(ArrayDeque.PopBack(var Items) is None);
+  for Index: int64 := 0 to 23 do
+    ArrayDeque.PushBack(var Items, Index);
+  end for;
+
+  for Index: int64 := 0 to 9 do
+    const Expected: option of int64 := Some(Index);
+    Assert.Equal(Expected, ArrayDeque.PopFront(var Items));
+  end for;
+
+  for Index: int64 := 24 to 60 do
+    ArrayDeque.PushBack(var Items, Index);
+  end for;
+
+  ArrayDeque.PushFront(var Items, -1);
+  Assert.IsTrue(ArrayDeque.TryPeekFront(Items) is Some(-1));
+  Assert.IsTrue(ArrayDeque.TryPeekBack(Items) is Some(60));
+  Assert.IsTrue(ArrayDeque.PopFront(var Items) is Some(-1));
+  Assert.IsTrue(ArrayDeque.PopBack(var Items) is Some(60));
+  for Index: int64 := 10 to 59 do
+    const Expected: option of int64 := Some(Index);
+    Assert.Equal(Expected, ArrayDeque.PopFront(var Items));
+  end for;
+
+  Assert.Equal(0, ArrayDeque.Length(Items));
+end procedure;
+
+@Test.Fact
+procedure CollectionPriorityQueueReusesSlotsAndPreservesCopies();
+begin
+  var Items: PriorityQueue.Queue of int64 := PriorityQueue.Empty(BeforeInt);
+  for I: int64 := 0 to 511 do
+    PriorityQueue.Push(var Items, (I * 173) mod 512);
+  end for;
+  const Saved: PriorityQueue.Queue of int64 := Items;
+  for I: int64 := 0 to 495 do
+    Assert.Equal(Some(I), PriorityQueue.Pop(var Items));
+  end for;
+
+  for I: int64 := 0 to 127 do
+    PriorityQueue.Push(var Items, I);
+  end for;
+  var At: int64 := 0;
+  for Item: int64 in Saved do
+    Assert.Equal(At, Item);
+    At := At + 1;
+  end for;
+
+  Assert.Equal(512, At);
+  Assert.Equal(512, PriorityQueue.Length(Saved));
+  Assert.Equal(144, PriorityQueue.Length(Items));
+  for I: int64 := 0 to 127 do
+    Assert.Equal(Some(I), PriorityQueue.Pop(var Items));
+  end for;
+
+  Assert.Equal(Some(496), PriorityQueue.TryPeek(Items));
+end procedure;
+
+@Test.Fact
+procedure CollectionPriorityQueuePopsInPriorityOrder();
+begin
+  var Items: PriorityQueue.Queue of int64 := PriorityQueue.Empty(BeforeInt);
+  for Item: int64 in [9, 3, 7, 1, 3, 8, 0] do
+    PriorityQueue.Push(var Items, Item);
+  end for;
+
+  Assert.Equal(7, PriorityQueue.Length(Items));
+  Assert.IsTrue(PriorityQueue.TryPeek(Items) is Some(0));
+  for Item: int64 in [0, 1, 3, 3, 7, 8, 9] do
+    const Expected: option of int64 := Some(Item);
+    Assert.Equal(Expected, PriorityQueue.Pop(var Items));
+  end for;
+
+  Assert.IsTrue(PriorityQueue.Pop(var Items) is None);
+end procedure;
+
+@Test.Fact
+procedure SortedMapKeepsRotatedChildrenWhenHeightStaysConstant();
+begin
+  var Items: TreeMap.Table of (int64, int64) := TreeMap.Empty();
+  for I: int64 := 0 to 510 do
+    const Key: int64 := (I * 173) mod 511;
+    TreeMap.Set(var Items, Key, I);
+  end for;
+  const Snapshot: TreeMap.Table of (int64, int64) := Items;
+  for I: int64 := 0 to 510 do
+    const Key: int64 := (I * 173) mod 511;
+    Assert.Equal(Some(I), TreeMap.TryGet(Snapshot, Key));
+    if I mod 3 = 0 then
+      Assert.IsTrue(TreeMap.Remove(var Items, Key));
+    else
+      TreeMap.Set(var Items, Key, -I);
+    end if;
+  end for;
+
+  for I: int64 := 0 to 510 do
+    const Key: int64 := (I * 173) mod 511;
+    Assert.Equal(Some(I), TreeMap.TryGet(Snapshot, Key));
+    if I mod 3 = 0 then
+      Assert.IsNone(TreeMap.TryGet(Items, Key));
+    else
+      Assert.Equal(Some(-I), TreeMap.TryGet(Items, Key));
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CollectionSortedMapRebalancesAndReusesDeletedSlots();
+begin
+  var Items: TreeMap.Table of (int64, int64) := TreeMap.Empty();
+  for Key: int64 := 0 to 90 do
+    TreeMap.Set(var Items, Key, Key * 2);
+  end for;
+  const Saved: TreeMap.Table of (int64, int64) := Items;
+  for Key: int64 := 0 to 90 do
+    if Key mod 3 = 0 then
+      Assert.IsTrue(TreeMap.Remove(var Items, Key));
+    end if;
+  end for;
+
+  Assert.IsFalse(TreeMap.Remove(var Items, 42));
+  TreeMap.Set(var Items, 43, -43);
+  TreeMap.Set(var Items, 91, 182);
+
+  const Entries: array of TreeMap.Entry of (int64, int64) := TreeMap.Entries(Items);
+  Assert.Equal(61, TreeMap.Length(Items));
+  Assert.Equal(1, Entries[0].Key);
+  Assert.Equal(91, Entries[60].Key);
+  for Index: int64 := 1 to Entries.Length() - 1 do
+    Assert.IsTrue(Entries[Index - 1].Key < Entries[Index].Key);
+  end for;
+
+  Assert.IsTrue(TreeMap.TryGet(Items, 43) is Some(-43));
+  Assert.IsTrue(TreeMap.TryGet(Saved, 43) is Some(86));
+  Assert.IsTrue(TreeMap.Contains(Saved, 42));
+  for Entry: TreeMap.Entry of (int64, int64) in Entries do
+    Assert.IsTrue(TreeMap.Remove(var Items, Entry.Key));
+  end for;
+
+  Assert.Equal(0, TreeMap.Length(Items));
+end procedure;
+
+@Test.Fact
+procedure CollectionTreeTraversesChildrenAndRetainsSnapshots();
+begin
+  var Items: Tree.Arena of string := Tree.Empty();
+  const Left: Tree.NodeId := Tree.Leaf(var Items, 'left');
+  const Right: Tree.NodeId := Tree.Leaf(var Items, 'right');
+  const Root: Tree.NodeId := Tree.Append(var Items, 'root', Some(Left), Some(Right));
+  const Saved: Tree.Arena of string := Items;
+  Tree.Set(var Items, Left, 'changed');
+
+  Assert.Equal(3, Tree.Length(Items));
+  Assert.IsTrue(Tree.TryGet(Items, Root) is Some(_));
+  Assert.Equal(['root', 'left', 'right'], Tree.PreOrder(Saved, Root));
+  Assert.Equal(['root', 'changed', 'right'], Tree.PreOrder(Items, Root));
+end procedure;
+
+@Test.Fact
+procedure CollectionVectorFinishesAcrossRootsWithAnEmptyTail();
+begin
+  var Items: ArrayList.Buffer of string := ArrayList.Empty();
+  for I: int64 := 0 to 4096 do
+    ArrayList.Append(var Items, string.FromCodePoint(65 + I mod 26));
+  end for;
+
+  discard ArrayList.Pop(var Items);
+  const Values: array of string := ArrayList.Finish(Items);
+  ArrayList.Set(var Items, 2048, 'changed');
+
+  Assert.Equal(4096, Values.Length());
+  for I: int64 := 0 to Values.Length() - 1 do
+    Assert.Equal(string.FromCodePoint(65 + I mod 26), Values[I]);
+  end for;
+end procedure;
+
+end unit;
+

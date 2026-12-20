@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "gallery-diagnostics",
+  "kind": "tests",
+  "root": "..",
+  "namespaces": ["Tests.Support", "Tests.Behavior", "Tests.Diagnostics"],
+  "references": ["../navigation.fpasproj"]
+}

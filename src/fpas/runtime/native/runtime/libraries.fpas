@@ -1,0 +1,116 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-libraries.md)
+
+unit Native.Runtime.Libraries;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Libraries.Platform as Platform;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// A list entry holds the next entry, the executable's name list, and the OS handle.
+@Rt.Routine
+function LoadLibrary(Cell: Mem.Address; Names: Mem.Address; Required: boolean): Mem.Address;
+begin
+  var Entry: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
+  while Entry <> Mem.NullAddress do
+    if Mem.LoadAddress(Entry, cast 8 as uint64) = Names then
+      return Mem.LoadAddress(Entry, cast 16 as uint64);
+    end if;
+
+    Entry := Mem.LoadAddress(Entry, cast 0 as uint64);
+  end while;
+
+  Entry := Mem.Allocate(cast 24 as uint64);
+  if Entry = Mem.NullAddress then
+    Platform.Fail(Mem.NullAddress, Mem.Text('Could not register native library'));
+  end if;
+  var Candidate: Mem.Address := Names;
+  var Handle: Mem.Address := Mem.NullAddress;
+  while Mem.LoadU8(Candidate, cast 0 as uint64) <> cast 0 as uint8 do
+    Handle := Platform.Open(Candidate);
+    if Handle <> Mem.NullAddress then
+      break;
+    end if;
+    var Length: uint64 := cast 1 as uint64;
+    while Mem.LoadU8(Candidate, Length) <> cast 0 as uint8 do
+      Length := Length + cast 1 as uint64;
+    end while;
+
+    Candidate := Addressing.At(Candidate, Length + cast 1 as uint64);
+  end while;
+
+  if Handle = Mem.NullAddress then
+    Mem.Free(Entry);
+    if Required then
+      Platform.FailOpen();
+    end if;
+
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreAddress(Entry, cast 0 as uint64, Mem.LoadAddress(Cell, cast 0 as uint64));
+  Mem.StoreAddress(Entry, cast 8 as uint64, Names);
+  Mem.StoreAddress(Entry, cast 16 as uint64, Handle);
+  Mem.StoreAddress(Cell, cast 0 as uint64, Entry);
+  return Handle;
+end function;
+
+// Resolve Symbol against the first loadable file in Names.
+// Cell is the process-owned word that contains the private loader state.
+@Rt.Routine
+@Rt.Entry('c_symbol')
+public function Resolve(Cell: Mem.Address; Names: Mem.Address; Symbol: Mem.Address): Mem.Address;
+begin
+  if Mem.LoadU8(Names, cast 0 as uint64) = cast 0 as uint8 then
+    Platform.FailNoCandidate();
+  end if;
+
+  const Handle: Mem.Address := LoadLibrary(Cell, Names, true);
+  const Address: Mem.Address := Platform.Find(Handle, Symbol);
+  if Address = Mem.NullAddress then
+    Platform.FailSymbol(Symbol);
+  end if;
+
+  return Address;
+end function;
+
+// Resolve Symbol against the first loadable file in Names. Return NULL if it is unavailable.
+@Rt.Routine
+public function Find(Cell: Mem.Address; Names: Mem.Address; Symbol: Mem.Address): Mem.Address;
+begin
+  if Mem.LoadU8(Names, cast 0 as uint64) = cast 0 as uint8 then
+    return Mem.NullAddress;
+  end if;
+
+  const Handle: Mem.Address := LoadLibrary(Cell, Names, false);
+  if Handle = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  return Platform.Find(Handle, Symbol);
+end function;
+
+// Release the loaded libraries and the state in Cell. Return false on a close failure.
+@Rt.Routine
+@Rt.Entry('c_libraries_close')
+public function Close(Cell: Mem.Address): boolean;
+begin
+  var Entry: Mem.Address := Mem.LoadAddress(Cell, cast 0 as uint64);
+  Mem.StoreAddress(Cell, cast 0 as uint64, Mem.NullAddress);
+
+  var ClosedAll: boolean := true;
+  while Entry <> Mem.NullAddress do
+    const Next: Mem.Address := Mem.LoadAddress(Entry, cast 0 as uint64);
+    if not Platform.Close(Mem.LoadAddress(Entry, cast 16 as uint64)) then
+      ClosedAll := false;
+    end if;
+
+    Mem.Free(Entry);
+    Entry := Next;
+  end while;
+
+  return ClosedAll;
+end function;
+
+end unit;
+

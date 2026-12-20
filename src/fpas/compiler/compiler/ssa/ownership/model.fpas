@@ -1,0 +1,126 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-ownership.md#transfer-plans)
+
+unit Compiler.Ssa.Ownership.Model;
+
+// The lifetime of a value or slot in the native ARC runtime.
+public type Class = enum
+  // Scalar bits or a raw address.
+  Raw;
+  // An ordinary reference, including a weak cell.
+  Strong;
+  // A place or a var handle tied to its backing storage.
+  Borrowed;
+  // A resource used under the release obligation of its enclosing scope.
+  ResourceView;
+  // A resource under the owner and cleanup protocol.
+  Scoped;
+end enum;
+
+// The action for one occurrence of an input.
+public type Use = enum
+  // Keep the source available until the operation finishes.
+  Read;
+  // Transfer its current reference.
+  Move;
+  // Acquire an extra reference before any moves, then transfer the copy.
+  Retain;
+  // Register the target without acquiring a strong edge.
+  WeakTarget;
+  // Lend a resource to a checked nonescaping callback. The owner still releases it.
+  Lend;
+  // End the authority once the operation succeeds.
+  Unlink;
+end enum;
+
+// How an operation supplies its result.
+public type ResultKind = enum
+  // No managed result.
+  Raw;
+  // Take an independent strong result from the producer.
+  Receive;
+  // Acquire a child before releasing the parent or replacing its slot.
+  Acquire;
+  // Bind a place or handle to the active frame.
+  Borrow;
+  // Follow the scoped resource protocol.
+  Owner;
+  // Release a managed call result with no destination.
+  Discard;
+end enum;
+
+// The storage obligation at commit. The instruction supplies the indices and ranges.
+public type Storage = enum
+  // No change to another owning location.
+  Unchanged;
+  // Publish initialized fields, captures or array elements.
+  Initialize;
+  // Publish a replacement before releasing the old contents.
+  Replace;
+  // Clear a slot and release its initialized contents.
+  Clear;
+  // Move resources or change an owner list.
+  Resource;
+  // A task, foreign pin or runtime table manages the publication.
+  Publish;
+  // The mailbox accepts a message only on a successful send.
+  OnAcceptance;
+  // Transfer initialized graph outputs to their frame slots.
+  Outputs;
+  // Leave the frame after protecting the return or diagnostic payload.
+  Leave;
+end enum;
+
+// The cleanup point for the operation and its active frame.
+public type Cleanup = enum
+  // Execution cannot unwind here.
+  Infallible;
+  // Recover the live inputs and initialized slots before commit.
+  Frame;
+  // The callee takes the arguments at entry and unwinds them on failure.
+  Call;
+  // Discard the initialized prefix if construction fails.
+  Partial;
+  // Preserve the payload during owner and borrow cleanup.
+  ExitFrame;
+end enum;
+
+// One atomic transfer. Prepare all retains, commit, establish the result, then end names.
+public type Site = record
+  // One action per operand in source order.
+  public Inputs: array of Use := [];
+  // Source of the destination's ownership.
+  public Output: ResultKind := ResultKind.Raw;
+  // Store or publication to perform at commit.
+  public Write: Storage := Storage.Unchanged;
+  // Unwind rule at this site.
+  public Failure: Cleanup := Cleanup.Infallible;
+  // Last reads and unused definitions. Only strong names require a reference drop.
+  public Ends: array of int64 := [];
+end record;
+
+// Transfers on one path through a block.
+public type Block = record
+  // Unused block parameters to end on arrival.
+  public Unused: array of int64 := [];
+  // Sites in instruction order.
+  public Operations: array of Site := [];
+  // Action before leaving the block or choosing an edge.
+  public ExitSite: Site := Site();
+  // Parallel parameter transfers on each outgoing edge.
+  public Edges: array of Site := [];
+end record;
+
+// A conservative plan for one final SSA graph. Raw runtime bodies have no implicit transfers.
+public type Plan = record
+  // One lifetime class per SSA name.
+  public Values: array of Class := [];
+  // One class per frame slot. Release only initialized slots on exit.
+  public Slots: array of Class := [];
+  // One action per ABI input. Acquire a borrowed capture at entry when it needs a local hold.
+  public Entry: array of Use := [];
+  // One transfer block per reachable SSA block.
+  public Blocks: array of Block := [];
+end record;
+
+end unit;
+

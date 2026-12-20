@@ -1,0 +1,101 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#elf-linking)
+
+unit Compiler.Backend.Formats.Elf.Writer;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Code.Fixups as Fixups;
+uses Compiler.Backend.Code.Platform as Platform;
+uses Compiler.Backend.Formats.Elf.Glibc as Loader;
+uses Compiler.Backend.Formats.Elf.Headers as Headers;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Globals as Globals;
+uses Runtime.Memory as Mem;
+
+// Offset of the first emitted byte after reserving the ELF headers.
+public const CodeStart: uint64 := cast Headers.PageSize as uint64;
+
+// Copy the ELF header and program headers to the start of the image.
+procedure PutHeader(Output: Mem.Address; Layout: array of int64);
+begin
+  const Header: array of uint8 := Headers.Header(
+    Layout,
+    Loader.Interpreter,
+    Loader.OsAbi,
+    Encoding.ElfMachine
+  );
+  var Offset: int64 := 0;
+  while Offset < Header.Length() do
+    Mem.StoreU8(Buffer.Data(Output), cast Offset as uint64, Header[Offset]);
+    Offset := Offset + 1;
+  end while;
+end procedure;
+
+function Assemble(State: Mem.Address; Dynamic: Mem.Address): string;
+begin
+  const Output: Mem.Address := Code.Output(State);
+  const ExecutableEnd: uint64 := Buffer.Length(Output);
+  Buffer.Align(Output, cast Headers.PageSize as uint64);
+  const Writable: uint64 := Buffer.Length(Output);
+  Code.Put(State, Code.RuntimeData, Buffer.Reserve(Output, Code.Get(State, Code.RuntimeBytes)));
+  Buffer.Align(Output, cast 8 as uint64);
+  if not Loader.SupportsBindings(State) then
+    return 'unsupported ELF loader library';
+  end if;
+
+  var Binding: uint64 := cast 0 as uint64;
+  while Binding < Platform.Count(State) do
+    Platform.SetSlot(State, Binding, Buffer.Reserve(Output, cast 8 as uint64));
+    Binding := Binding + cast 1 as uint64;
+  end while;
+
+  if not Loader.Tables(State, Dynamic) then
+    return 'cannot write ELF loader tables';
+  end if;
+  const Cache: uint64 := Code.Get(State, Code.SymbolCacheCount);
+  if Cache <> cast 0 as uint64 then
+    Buffer.Align(Output, cast 8 as uint64);
+    Code.Put(State, Code.SymbolCache, Buffer.Reserve(Output, Cache * cast 8 as uint64));
+  end if;
+
+  Globals.Place(State, Output, cast 0 as uint64);
+  Buffer.Align(Output, cast 8 as uint64);
+  const DynamicStart: uint64 := Buffer.AppendFrom(
+    Output,
+    Buffer.Data(Dynamic),
+    Buffer.Length(Dynamic)
+  );
+  if Buffer.Failed(Output) then
+    return 'executable exceeds the size limit';
+  end if;
+
+  if not Fixups.Apply(State, cast 0 as uint64) then
+    return 'cannot patch code fixups';
+  end if;
+
+  PutHeader(
+    Output, [
+      cast ExecutableEnd as int64,
+      cast Writable as int64,
+      cast Buffer.Length(Output) as int64,
+      cast DynamicStart as int64,
+      cast Buffer.Length(Dynamic) as int64
+    ]
+  );
+  return '';
+end function;
+
+// Write the ELF headers, writable data, and loader tables for State.
+public function Emit(State: Mem.Address): string;
+begin
+  const Dynamic: Mem.Address := Buffer.Create();
+  if Dynamic = Mem.NullAddress then
+    return 'cannot allocate the dynamic table';
+  end if;
+  const Failure: string := Assemble(State, Dynamic);
+  Buffer.Release(Dynamic);
+  return Failure;
+end function;
+
+end unit;
+

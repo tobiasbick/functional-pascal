@@ -1,0 +1,283 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Declarations.Variants;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.TypeTable as Table;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Numerics.Integer as NumInteger;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+type EnumMemberDeclaration = record
+  public Spelling: string;
+  public Position: int64;
+  public Fields: array of string := [];
+  public FieldTypes: array of int64 := [];
+  public Backing: option of int64 := None;
+end record;
+
+type Payload = record
+  public Names: array of string := [];
+  public Layouts: array of int64 := [];
+end record;
+
+function ReadPayload(Tree: Syntax.Pool; Variant: Nodes.Node): Payload;
+begin
+  var Fields: Payload := Payload();
+  var Child: int64 := Variant.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Item.NextSibling;
+    if Item.Tag <> Nodes.Kind.Parameter then
+      continue;
+    end if;
+
+    const Field: string := Item.Name;
+    const Layout: int64 := TypeSyntax.TypeOf(Item.FirstChild);
+    Fields.Names := Fields.Names + [Field];
+    Fields.Layouts := Fields.Layouts + [Layout];
+  end while;
+
+  return Fields;
+end function;
+
+function ReadEnumDeclaration(Tree: Syntax.Pool; Id: int64; Item: Nodes.Node): EnumMemberDeclaration;
+begin
+  const Spelling: string := Item.Name;
+  if Tokens.IsKeyword(Spelling) then
+    Origin.FailAt(
+      Item.NameStart,
+      'Reserved keyword cannot be used as an identifier: ' + Spelling
+    );
+  end if;
+  const Fields: Payload := ReadPayload(Tree, Item);
+  var Member: EnumMemberDeclaration := EnumMemberDeclaration(
+    Spelling := Spelling, Position := Item.NameStart,
+    Fields := Fields.Names, FieldTypes := Fields.Layouts
+  );
+  const Checked: int64 := Context.Declaration(Id);
+  if Checked >= 0 then
+    const Ordinal: option of int64 := Model.SymbolAt(Context.Workspace(), Checked).EnumBacking;
+    if Ordinal <> None then
+      return Member with
+        Backing := Ordinal;
+      end with;
+    end if;
+  end if;
+
+  if Item.LastChild >= 0 then
+    const Value: Nodes.Node := Syntax.Read(Tree, Item.LastChild);
+    if Value.Tag = Nodes.Kind.Literal then
+      case Val.DecodeNumber(Value.StartByte, false) of
+        when Some(const Lit: NumLiteral.LiteralSpec) if not Lit.IsFraction:
+          Member.Backing := NumInteger.TryInt64(Lit);
+          if Member.Backing = None then
+            Origin.FailAt(Value.StartByte, 'Enum backing value out of range');
+          end if;
+        when Some(_), None:
+          Origin.FailAt(Value.StartByte, 'Expected an integer literal for the enum backing value');
+      end case;
+    end if;
+  end if;
+
+  return Member;
+end function;
+
+// Register the enum layout under scoped name Key in syntax variant order.
+public procedure PrepareEnum(Tree: Syntax.Pool; EnumNode: Nodes.Node; Key: string);
+begin
+  var Names: array of string := [];
+  var Members: array of EnumMemberDeclaration := [];
+  var Flavor: int64 := 0;
+  var Child: int64 := EnumNode.FirstChild;
+  while Child >= 0 do
+    const Id: int64 := Child;
+    const Item: Nodes.Node := Syntax.Read(Tree, Id);
+    Child := Item.NextSibling;
+    if Item.Tag <> Nodes.Kind.Variant then
+      continue;
+    end if;
+    const Member: EnumMemberDeclaration := ReadEnumDeclaration(Tree, Id, Item);
+    if Member.Spelling in Names then
+      Origin.FailAt(Member.Position, 'Duplicate enum variant ' + Member.Spelling);
+    end if;
+
+    Names := Names + [Member.Spelling];
+    Members := Members + [Member];
+    if Member.Fields.Length() <> 0 then
+      Flavor := 1;
+    end if;
+  end while;
+
+  if Names.Length() = 0 then
+    Origin.FailAt(EnumNode.NameStart, 'An enum needs at least one variant');
+  end if;
+
+  var Backings: array of int64 := [];
+  var Variants: array of Program.VariantDesc := [];
+  var FieldNames: array of array of string := [];
+  var FieldTypes: array of array of int64 := [];
+  var Last: int64 := -1;
+  for Member: EnumMemberDeclaration in Members do
+    var Backing: int64 := 0;
+    case Member.Backing of
+      when Some(const ExplicitValue: int64):
+        if Flavor <> 0 then
+          Origin.FailAt(Member.Position, 'An enum with payloads cannot specify backing values');
+        end if;
+
+        Backing := ExplicitValue;
+      when None:
+        if Flavor = 0 then
+          if Last = 9223372036854775807 then
+            Origin.FailAt(Member.Position, 'Enum backing value out of range');
+          end if;
+
+          Backing := Last + 1;
+        end if;
+    end case;
+
+    if Flavor = 0 then
+      if Backing in Backings then
+        Origin.FailAt(Member.Position, 'Duplicate enum backing value');
+      end if;
+
+      Backings := Backings + [Backing];
+      Last := Backing;
+    end if;
+
+    const StringIndex: int64 := ImageConstants.AddString(Member.Spelling.ToUtf8Bytes());
+    var VariantFieldNames: array of uint64 := [];
+    var VariantFieldTypes: array of uint64 := [];
+    for I: int64 := 0 to Member.Fields.Length() - 1 do
+      VariantFieldNames := VariantFieldNames + [
+        cast ImageConstants.AddString(Member.Fields[I].ToUtf8Bytes()) as uint64
+      ];
+      VariantFieldTypes := VariantFieldTypes + [cast Member.FieldTypes[I] as uint64];
+    end for;
+
+    Variants := Variants + [
+      Program.VariantDesc(
+        Name := cast StringIndex as uint64,
+        Ordinal := Program.SignedBits(Backing),
+        FieldNames := VariantFieldNames,
+        FieldTypes := VariantFieldTypes
+      )
+    ];
+    FieldNames := FieldNames + [Member.Fields];
+    FieldTypes := FieldTypes + [Member.FieldTypes];
+  end for;
+
+  const Described: int64 := TypeSymbols.ReservedType(Key, EnumNode.NameStart);
+  Table.DefineVariants(Described, Flavor, Variants, FieldTypes);
+  TypeSymbols.RegisterEnum(
+    Key,
+    Described,
+    TypeSymbols.EnumInfo(VariantNames := Names, Backings := Backings, FieldNames := FieldNames)
+  );
+end procedure;
+
+function ReadErrorMessage(Value: Nodes.Node): int64;
+begin
+  const Doc: Directives.Document := Origin.Document();
+  const At: int64 := Lexeme.SkipBlanks(Doc.Tokens, Value.StartByte);
+  if (At >= Doc.Tokens.Length()) or ((Doc.Tokens[At] <> 39) and (Doc.Tokens[At] <> 35)) then
+    Origin.FailAt(Value.StartByte, 'Expected a string literal for the error message');
+  end if;
+  const Scanned: Lexeme.TextScan := Lexeme.ScanText(Doc.Tokens, Doc.Path, At, true);
+  Lexeme.ReportFailure(Scanned.Failure);
+  if not Scanned.SingleQuoted then
+    Origin.FailAt(Value.StartByte, 'Error message must be a single quoted string literal');
+  end if;
+
+  if Scanned.Bytes.Length() = 0 then
+    Origin.FailAt(Value.StartByte, 'Error message cannot be empty');
+  end if;
+
+  return ImageConstants.AddString(Scanned.Bytes);
+end function;
+
+// Register the error layout under scoped name Key in syntax variant order.
+public procedure PrepareError(Tree: Syntax.Pool; ErrorNode: Nodes.Node; Key: string);
+begin
+  var Names: array of string := [];
+  var FieldNames: array of array of string := [];
+  var FieldTypes: array of array of int64 := [];
+  var Variants: array of Program.VariantDesc := [];
+  var Child: int64 := ErrorNode.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Child := Item.NextSibling;
+    if Item.Tag <> Nodes.Kind.Variant then
+      continue;
+    end if;
+
+    const Spelling: string := Item.Name;
+    if Tokens.IsKeyword(Spelling) then
+      Origin.FailAt(
+        Item.NameStart,
+        'Reserved keyword cannot be used as an identifier: ' + Spelling
+      );
+    end if;
+
+    if Spelling in Names then
+      Origin.FailAt(Item.NameStart, 'Duplicate error variant ' + Spelling);
+    end if;
+    const Fields: Payload := ReadPayload(Tree, Item);
+
+    if Item.LastChild >= 0 then
+      const Value: Nodes.Node := Syntax.Read(Tree, Item.LastChild);
+      if Value.Tag = Nodes.Kind.Literal then
+        discard ReadErrorMessage(Value);
+      end if;
+    end if;
+
+    Names := Names + [Spelling];
+    FieldNames := FieldNames + [Fields.Names];
+    FieldTypes := FieldTypes + [Fields.Layouts];
+    const VariantName: int64 := ImageConstants.AddString(Spelling.ToUtf8Bytes());
+    var VariantFieldNames: array of uint64 := [];
+    var VariantFieldTypes: array of uint64 := [];
+    for I: int64 := 0 to Fields.Names.Length() - 1 do
+      VariantFieldNames := VariantFieldNames + [
+        cast ImageConstants.AddString(Fields.Names[I].ToUtf8Bytes()) as uint64
+      ];
+      VariantFieldTypes := VariantFieldTypes + [cast Fields.Layouts[I] as uint64];
+    end for;
+
+    Variants := Variants + [
+      Program.VariantDesc(
+        Name := cast VariantName as uint64,
+        Ordinal := cast 0 as uint64,
+        FieldNames := VariantFieldNames,
+        FieldTypes := VariantFieldTypes
+      )
+    ];
+  end while;
+
+  if Names.Length() = 0 then
+    Origin.FailAt(ErrorNode.NameStart, 'An error type needs at least one variant');
+  end if;
+
+  const Described: int64 := TypeSymbols.ReservedType(Key, ErrorNode.NameStart);
+  Table.DefineVariants(Described, 2, Variants, FieldTypes);
+  TypeSymbols.RegisterEnum(
+    Key,
+    Described,
+    TypeSymbols.EnumInfo(VariantNames := Names, Backings := [], FieldNames := FieldNames)
+  );
+end procedure;
+
+end unit;
+

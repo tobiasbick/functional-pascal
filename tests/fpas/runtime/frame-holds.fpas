@@ -1,0 +1,24 @@
+// [Documentation](../../../docs/pascal/program-structure/native-layout.md)
+
+program FrameHolds;
+
+uses Std.Console as Console;
+
+function Pick(Items: array of string; At: int64): string;
+begin
+  const Value: string := Items[At];
+  const Other: array of string := [Value, Items[1 - At]];
+  if (Other[0] = Other[1]) or (Value <> Other[0]) then
+    panic('Lost a frame hold');
+  end if;
+
+  return Value;
+end function;
+
+begin
+  const Pair: array of string := ['li' + 've', 'other'];
+  Console.WriteLn(Pick(Pair, 0));
+end;
+
+end program;
+

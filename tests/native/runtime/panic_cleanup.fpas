@@ -1,0 +1,36 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program NativePanicCleanup;
+
+library Fixture
+  linux 'libfpas-native-fixture.so';
+  windows 'fpas-native-fixture.dll';
+end library;
+
+function Acquire(Id: int64): int64 external Fixture name 'fixture_acquire';
+
+procedure Release(Id: int64) external Fixture name 'fixture_release';
+
+type Guard = record
+  // Identifier recorded during cleanup.
+  public Id: int64;
+
+  release procedure Drop(Self: Guard);
+  begin
+    Release(Self.Id);
+  end procedure;
+end record;
+
+procedure FailInner();
+begin
+  using const Second: Guard := Guard(Id := Acquire(2));
+  panic('intentional native failure');
+end procedure;
+
+begin
+  using const First: Guard := Guard(Id := Acquire(1));
+  FailInner();
+end;
+
+end program;
+

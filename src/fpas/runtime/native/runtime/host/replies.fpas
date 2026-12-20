@@ -1,0 +1,283 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+unit Native.Runtime.Host.Replies;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Frames.Roots as Roots;
+uses Native.Runtime.Host.Bytes as Bytes;
+uses Native.Runtime.Host.Children.LaunchDetail as LaunchDetail;
+uses Native.Runtime.Host.Resources.Catalog as Catalog;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Owners as Owners;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Root(Call: Mem.Address; Value: Mem.Address);
+begin
+  Mem.StoreAddress(Call, Layout.HostCallValue, Value);
+  Roots.Push(Addressing.At(Call, Layout.HostCallRoot), Addressing.At(Call, Layout.HostCallValue));
+end procedure;
+
+@Rt.Routine
+procedure Unroot(Call: Mem.Address);
+begin
+  Roots.Pop(Addressing.At(Call, Layout.HostCallRoot));
+end procedure;
+
+@Rt.Routine
+function AllocateArray(Kind: uint64; Count: uint64): Mem.Address;
+begin
+  if Count > cast 2305843009213693951 as uint64 then
+    Objects.Fail(cast 24 as uint64);
+  end if;
+
+  return Objects.Allocate(Kind, Count, Count shl cast 3 as uint64);
+end function;
+
+@Rt.Routine
+function AllocateOwner(Kind: uint64): Mem.Address;
+begin
+  const Value: Mem.Address := Objects.Allocate(
+    Kind,
+    cast 1 as uint64,
+    Layout.WordSize + Layout.OwnerSize
+  );
+  Mem.StoreU8(Value, Layout.ObjectOwned, cast 1 as uint8);
+  return Value;
+end function;
+
+@Rt.Routine
+function ByteArray(Span: Mem.Address): Mem.Address;
+begin
+  const Count: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  const Value: Mem.Address := Aggregates.Compact(Count, Layout.TypeUInt8);
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  Bytes.Transfer(Objects.Fields(Value), Data, Count, true);
+  return Value;
+end function;
+
+@Rt.Routine
+function StringValue(Data: Mem.Address; Count: uint64): Mem.Address;
+begin
+  return Mem.AddressFromBits(
+    Mem.Service(cast 4 as uint64, Mem.AddressBits(Data), Count, cast 0 as uint64)
+  );
+end function;
+
+@Rt.Routine
+function Names(Call: Mem.Address; Span: Mem.Address): Mem.Address;
+begin
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  const Length: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  var Count: uint64 := cast 0 as uint64;
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Length do
+    if Mem.LoadU8(Data, Offset) = cast 0 as uint8 then
+      Count := Count + cast 1 as uint64;
+    end if;
+
+    Offset := Offset + cast 1 as uint64;
+  end while;
+  const Value: Mem.Address := AllocateArray(Layout.KindReferenceArray, Count);
+  if Count = cast 0 as uint64 then
+    return Value;
+  end if;
+
+  Root(Call, Value);
+  Offset := cast 0 as uint64;
+  var First: uint64 := cast 0 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    while Offset < Length and Mem.LoadU8(Data, Offset) <> cast 0 as uint8 do
+      Offset := Offset + cast 1 as uint64;
+    end while;
+
+    if Offset = Length then
+      Objects.Fail(cast 37 as uint64);
+    end if;
+    const Name: Mem.Address := StringValue(Addressing.At(Data, First), Offset - First);
+    Objects.WriteField(Value, Index, Mem.AddressBits(Name));
+    Index := Index + cast 1 as uint64;
+    Offset := Offset + cast 1 as uint64;
+    First := Offset;
+  end while;
+
+  Unroot(Call);
+  return Value;
+end function;
+
+@Rt.Routine
+function FileStat(Fields: Mem.Address): Mem.Address;
+begin
+  const Value: Mem.Address := AllocateArray(Layout.KindArray, cast 20 as uint64);
+  const Destination: Mem.Address := Objects.Fields(Value);
+  Mem.Copy(Destination, Fields, Layout.HostStatTimes);
+  Mem.StoreU64(
+    Destination,
+    Layout.HostStatIdentified,
+    cast Mem.LoadU8(Fields, Layout.HostStatIdentified) as uint64
+  );
+  var Offset: uint64 := Layout.HostStatTimes;
+  var FieldOffset: uint64 := Layout.HostStatTimes;
+  while FieldOffset < cast 160 as uint64 do
+    Mem.StoreU64(
+      Destination,
+      FieldOffset,
+      cast Mem.LoadU8(Fields, Offset + Layout.HostTimePresent) as uint64
+    );
+    Mem.StoreU64(Destination, FieldOffset + cast 8 as uint64, Mem.LoadU64(Fields, Offset));
+    const Nanoseconds: uint64 := Mem.LoadU64(
+      Fields,
+      Offset + Layout.HostTimeNanos
+    ) and cast 4294967295 as uint64;
+    Mem.StoreU64(Destination, FieldOffset + cast 16 as uint64, Nanoseconds);
+    Offset := Offset + Layout.HostTimeSize;
+    FieldOffset := FieldOffset + cast 24 as uint64;
+  end while;
+
+  return Value;
+end function;
+
+@Rt.Routine
+function ProcessEvent(Call: Mem.Address; Fields: Mem.Address): Mem.Address;
+begin
+  const Data: Mem.Address := ByteArray(Addressing.At(Fields, Layout.HostEventBytes));
+  Root(Call, Data);
+  const Value: Mem.Address := Objects.Allocate(
+    Layout.KindRecord,
+    cast 3 as uint64,
+    cast 24 as uint64
+  );
+  Mem.StoreU64(Value, Layout.ObjectReferences, cast 4 as uint64);
+  Objects.WriteField(
+    Value,
+    cast 0 as uint64,
+    Mem.LoadU64(Fields, cast 0 as uint64) and cast 4294967295 as uint64
+  );
+  Objects.WriteField(Value, cast 1 as uint64, Mem.LoadU64(Fields, Layout.HostEventCode));
+  Objects.WriteField(Value, cast 2 as uint64, Mem.AddressBits(Data));
+  Unroot(Call);
+  return Value;
+end function;
+
+@Rt.Routine
+function Payload(Call: Mem.Address; Operation: uint64; Fields: Mem.Address): uint64;
+begin
+  if (Operation = Layout.HostOpFsRead) or (Operation = Layout.HostOpFsDigest)
+    or (Operation = Layout.HostOpDigestStep) or (Operation = Layout.HostOpBytesDigest)
+    or (Operation = Layout.HostOpFsReadChunk)
+    or Operation = Layout.HostOpStreamRead or Operation = Layout.HostOpProcessOutput or Operation =
+    Layout.HostOpFsReadAt
+    or (Operation = Layout.HostOpPipeRead) or (Operation = Layout.HostOpCryptoRandom)
+    or (Operation = Layout.HostOpTcpRead) or Operation = Layout.HostOpUdpReceive or Operation =
+    Layout.HostOpTlsRead
+  then
+    return Mem.AddressBits(ByteArray(Fields));
+  elsif (Operation = Layout.HostOpFsList) or (Operation = Layout.HostOpFsDirNext)
+    or (Operation = Layout.HostOpFsRootList) or (Operation = Layout.HostOpWatchWait)
+    or Operation = Layout.HostOpDnsResolve
+  then
+    return Mem.AddressBits(Names(Call, Fields));
+  elsif (Operation = Layout.HostOpFsTempPath) or (Operation = Layout.HostOpFsReadLink)
+    or (Operation = Layout.HostOpFsResolvePath) or (Operation = Layout.HostOpProcessEnv)
+  then
+    return Mem.AddressBits(
+      StringValue(
+        Mem.LoadAddress(Fields, cast 0 as uint64),
+        Mem.LoadU64(Fields, Layout.HostSpanLength)
+      )
+    );
+  elsif (Operation = Layout.HostOpFsStat) or (Operation = Layout.HostOpFsRootStat) then
+    return Mem.AddressBits(FileStat(Fields));
+  elsif (Operation = Layout.HostOpProcessNext) then
+    return Mem.AddressBits(ProcessEvent(Call, Fields));
+  elsif (Operation = Layout.HostOpFsMove) or (Operation = Layout.HostOpFsFileDelete)
+    or (Operation = Layout.HostOpFsDirCreate) or (Operation = Layout.HostOpFsDirDelete)
+    or (Operation = Layout.HostOpFsCopy) or (Operation = Layout.HostOpFsCreateLink)
+    or (Operation = Layout.HostOpFsRootChange) or (Operation = Layout.HostOpFsSetMetadata)
+    or (Operation = Layout.HostOpProcessStop) or (Operation = Layout.HostOpProcessRequestStop)
+    or Operation = Layout.HostOpProcessResizeTerminal or Operation = Layout.HostOpStreamClose
+    or (Operation = Layout.HostOpProcessCloseStdin) or (Operation = Layout.HostOpPipeCloseWrite)
+    or (Operation = Layout.HostOpTcpShutdown)
+  then
+    return cast Mem.LoadU8(Fields, cast 0 as uint64) as uint64;
+  else
+    return Mem.LoadU64(Fields, cast 0 as uint64);
+  end if;
+end function;
+
+// Publish the reply in a guest result. Release selects the cleanup operation for an owned result.
+@Rt.Routine
+public function Publish(
+  Call: Mem.Address;
+  Operation: uint64;
+  Release: uint64;
+  Reference: boolean;
+  ReleaseRoutine: Mem.Address
+): uint64;
+begin
+  const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
+  const HasError: boolean := cast Mem.LoadU8(
+    Reply,
+    cast 0 as uint64
+  ) as uint64 = Layout.HostStatusIoError;
+  const Fields: Mem.Address := Addressing.At(Reply, Layout.HostReplyPayload);
+  const Owned: boolean := Release <> Layout.HostOpUnknown;
+  var ValueBits: uint64 := cast 0 as uint64;
+  if HasError then
+    const ErrorTag: uint64 := Mem.LoadU64(Reply, cast 0 as uint64) shr cast 32 as uint64;
+    const Fault: Mem.Address := if ErrorTag = cast 0 as uint64
+      and (Catalog.StartProcess(Operation) or Operation = Layout.HostOpProcessDetached)
+    then
+      LaunchDetail.Missing(Call)
+    else
+      Objects.Allocate(Layout.KindVariant, cast 0 as uint64, cast 0 as uint64)
+    end if;
+    Objects.SetTag(Fault, ErrorTag);
+    Objects.WriteU32(Fault, Layout.ObjectNativeCode, Mem.LoadU64(Reply, Layout.HostReplyCode));
+    ValueBits := Mem.AddressBits(Fault);
+  elsif Owned then
+    const Resource: Mem.Address := AllocateOwner(Layout.KindFile);
+    Objects.SetTag(Resource, Release);
+    Mem.StoreAddress(Resource, Layout.ObjectRoutine, ReleaseRoutine);
+    Objects.WriteField(Resource, cast 0 as uint64, Mem.LoadU64(Fields, cast 0 as uint64));
+    ValueBits := Mem.AddressBits(Resource);
+  else
+    ValueBits := Payload(Call, Operation, Fields);
+  end if;
+  const Traced: boolean := HasError or Owned or Reference;
+  if Traced then
+    Root(Call, Mem.AddressFromBits(ValueBits));
+  end if;
+  const Value: Mem.Address := if Owned then
+    AllocateOwner(Layout.KindVariant)
+  else
+    Objects.Allocate(Layout.KindVariant, cast 1 as uint64, cast 8 as uint64)
+  end if;
+  if HasError then
+    Objects.SetTag(Value, cast 1 as uint64);
+  end if;
+
+  if Traced then
+    Mem.StoreU64(Value, Layout.ObjectReferences, cast 1 as uint64);
+    Unroot(Call);
+  end if;
+
+  if Owned and not HasError then
+    Mem.StoreU64(Owners.Owner(Value), Layout.OwnerFields, cast 1 as uint64);
+  end if;
+
+  Objects.WriteField(Value, cast 0 as uint64, ValueBits);
+  if Owned then
+    Owners.Attach(Mem.LoadAddress(ExecutionState.Current(), Layout.ExecutionFrames), Value);
+  end if;
+
+  return Mem.AddressBits(Value);
+end function;
+
+end unit;
+

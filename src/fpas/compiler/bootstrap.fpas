@@ -1,0 +1,48 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-source.md#entry-points)
+
+program Bootstrap;
+
+uses Std.Io.Fs as Fs;
+uses Std.Process as Process;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Output.Native as Native;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Workspace.Store as Workspace;
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if Arguments.Length() <> 4 then
+    panic('Expected (--runtime | PROJECT) OUTPUT STD_ROOT (RUNTIME_SOURCE | ARCHIVE)');
+  end if;
+
+  if Arguments[0] = '--runtime' then
+    Analysis.UseSources(Arguments[2], Arguments[3]);
+    case Native.BuildArchive() of
+      when Error(const Message: string):
+        panic(Message);
+      when Ok(const Data: array of uint8):
+        discard Fs.WriteBytes(Arguments[1], Data).Unwrap();
+    end case;
+  else
+    Analysis.UseSources(Arguments[2], '');
+    Archive.Selected := Archive.Decode(Fs.ReadBytes(Arguments[3]).Unwrap()).Unwrap();
+
+    const Project: Workspace.Snapshot := Analysis.Open(Arguments[0], [:]);
+    if (Project.Projects.Length() = 0) or (Project.Projects[0].Entry = '') then
+      panic('Expected a program project: ' + Arguments[0]);
+    end if;
+
+    var Compiled: SsaProgram.Module := Native.CompileNativeProgram(
+      Project.Projects[0].Entry,
+      Some(Project)
+    );
+    Diagnostics.FinishCompilation();
+    Native.WriteExecutable(Arguments[1], var Compiled);
+  end if;
+end;
+
+end program;
+

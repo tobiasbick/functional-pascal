@@ -1,0 +1,38 @@
+// [Documentation](../../docs/behavior.md#run-strict-diagnostics)
+
+unit Tests.Diagnostics.Calendar;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses Tests.Support.Host as Host;
+uses Tests.Support.Inspection as Inspect;
+uses Tests.Support.Steps as Steps;
+
+function SelectDate(var D: Gui.Driver): boolean;
+begin
+  const Initial: Host.Presentation := Steps.Open(var D, 2);
+  const Row: Host.Presentation := Steps.Reveal(var D, Initial, 'due');
+  const Open: Host.Presentation := Steps.Click(var D, Row, 'due');
+  for Cell: Gui.Part in Inspect.Popup(Open).Parts do
+    if '17' in Cell.Texts then
+      const Pick: Host.Presentation := Steps.Tap(var D, Open, Inspect.Point(Cell.Area));
+      const Done: Host.Presentation := Steps.Send(var D, Pick, []);
+      Assert.Equal(17, Done.After.Fields.Due.Day);
+      Assert.Empty(Inspect.Layers(Done, Gui.Layer.Popup));
+      return Inspect.Item(Done, 'due').Focused;
+    end if;
+  end for;
+
+  panic('Missing day 17');
+end function;
+
+@Test.Fact
+procedure RestoreDateFocusAfterPointerSelection();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, SelectDate));
+end procedure;
+
+end unit;
+

@@ -1,0 +1,365 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Rules.Ownership;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Rules.Model as Rules;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Syntax.Nodes as Nodes;
+
+const MoveMessage: string := 'Cannot move a scoped or borrowed resource';
+const LoopMessage: string := 'for in cannot copy owned elements from a collection';
+
+// Return whether the expression Id in UnitData reads a binding that keeps its resource. Only the
+// result of a call or a constructor can move.
+function Retained(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Id: int64
+): boolean;
+begin
+  if Id < 0 then
+    return false;
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag in [Nodes.Kind.Group, Nodes.Kind.NamedArg, Nodes.Kind.FieldInit] then
+    return Retained(State, UnitData, Scope, Node.FirstChild);
+  end if;
+
+  if Node.Tag = Nodes.Kind.Member then
+    const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+    if (Info.SymbolId < 0) or (Model.SymbolAt(
+      State,
+      Info.SymbolId
+    ).Kind <> Model.SymbolKind.RecordField)
+    then
+      return false;
+    end if;
+  elsif Node.Tag = Nodes.Kind.Index then
+    return Rules.OwnsValue(State, UnitData, Scope, Id)
+      and Retained(State, UnitData, Scope, Node.FirstChild);
+  elsif Node.Tag <> Nodes.Kind.Name then
+    return false;
+  end if;
+
+  return Rules.OwnsValue(State, UnitData, Scope, Id);
+end function;
+
+// Return the first child of Node in UnitData that moves a retained resource. Skip is the number of
+// leading children that do not move. Last selects the last child of each child.
+function MovedChild(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Node: Nodes.Node;
+  Skip: int64;
+  Last: boolean
+): option of Rules.Finding;
+begin
+  var Child: int64 := Node.FirstChild;
+  var Position: int64 := 0;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    const Value: int64 := if Last then
+      Item.LastChild
+    elsif Item.Tag = Nodes.Kind.NamedArg then
+      Item.FirstChild
+    else
+      Child
+    end if;
+    if (Position >= Skip) and Retained(State, UnitData, Scope, Value) then
+      return Rules.AtNode(UnitData, Value, MoveMessage);
+    end if;
+
+    Position := Position + 1;
+    Child := Item.NextSibling;
+  end while;
+
+  return None;
+end function;
+
+function Constructs(State: Model.WorkspaceSemantics; Callee: Model.Expression): boolean;
+begin
+  if Callee.TypeValue or ((Callee.BuiltinUnit = '')
+    and (Callee.BuiltinName in ['Some', 'Ok', 'Error']))
+  then
+    return true;
+  end if;
+
+  return (Callee.SymbolId >= 0)
+    and (Model.SymbolAt(State, Callee.SymbolId).Kind = Model.SymbolKind.EnumVariant);
+end function;
+
+function CheckFactory(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Id: int64;
+  Node: Nodes.Node;
+  Name: string
+): option of Rules.Finding;
+begin
+  const Result: Types.TypeInfo := Types.Read(
+    State.TypeTable,
+    Model.ExpressionAt(UnitData, Id).TypeId
+  );
+  if (Result.Parts.Length() = 0) or not Rules.Owns(State, Scope, Result.Parts[0]) then
+    return None;
+  end if;
+
+  if Name = 'CreateFilled' then
+    return Rules.AtNode(
+      UnitData,
+      Node.LastChild,
+      'array.CreateFilled cannot copy a resource element type'
+    );
+  elsif Name = 'GenerateParallel' then
+    return Rules.AtNode(
+      UnitData,
+      Node.LastChild,
+      'array.GenerateParallel requires a non-owning element type'
+    );
+  end if;
+
+  return None;
+end function;
+
+function CheckCall(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Id: int64;
+  Node: Nodes.Node
+): option of Rules.Finding;
+begin
+  const Called: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+  const Callee: Model.Expression := Model.ExpressionAt(UnitData, Node.FirstChild);
+  if Callee.BuiltinUnit = 'array' then
+    return CheckFactory(State, UnitData, Scope, Id, Node, Callee.BuiltinName);
+  end if;
+
+  if (Callee.BuiltinUnit = 'value') and (Callee.BuiltinName = 'Unwrap')
+    and Rules.OwnsValue(State, UnitData, Scope, Id)
+    and Retained(State, UnitData, Scope, Called.FirstChild)
+  then
+    return Rules.AtName(Called, MoveMessage);
+  end if;
+
+  return if Constructs(State, Callee) then
+    MovedChild(State, UnitData, Scope, Node, 1, false)
+  else
+    None
+  end if;
+end function;
+
+// Check the resource read Node with resolved Info and role Use in UnitData. Return any
+// copy or capture that State and Scope forbid.
+public function CheckRead(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Node: Nodes.Node;
+  Info: Model.Expression;
+  Use: Rules.Role
+): option of Rules.Finding;
+begin
+  if (Node.Tag = Nodes.Kind.Member) and (Info.SymbolId >= 0)
+    and (Model.SymbolAt(State, Info.SymbolId).Kind = Model.SymbolKind.RecordField)
+  then
+    if (Use in [
+      Rules.Role.Argument,
+      Rules.Role.Base
+    ]) and Retained(State, UnitData, Scope, Node.FirstChild)
+    then
+      return None;
+    end if;
+
+    return Rules.AtName(Node, 'Cannot copy an owned field from a resource');
+  end if;
+
+  if Node.Tag = Nodes.Kind.Index then
+    const Owner: int64 := Node.FirstChild;
+    const Collection: int64 := Model.ExpressionAt(UnitData, Owner).TypeId;
+    if (Use = Rules.Role.Argument) and (Types.Read(
+      State.TypeTable,
+      Collection
+    ).Tag = Types.Kind.ArrayValue)
+      and Retained(State, UnitData, Scope, Owner)
+    then
+      return None;
+    end if;
+
+    return Rules.AtToken(
+      UnitData,
+      Node.StartByte,
+      'Cannot copy an owned element from a collection'
+    );
+  end if;
+
+  if (Node.Tag = Nodes.Kind.Name)
+    and Rules.IsOuterBinding(State, UnitData, Info.SymbolId, Scope.Callable)
+  then
+    return Rules.AtName(Node, 'Closures cannot capture resource bindings');
+  end if;
+
+  return None;
+end function;
+
+// Return the first ownership violation in the operands of Node at Id in UnitData for State and Scope.
+public function CheckExpression(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Id: int64;
+  Node: Nodes.Node
+): option of Rules.Finding;
+begin
+  if Node.Tag = Nodes.Kind.Call then
+    return CheckCall(State, UnitData, Scope, Id, Node);
+  elsif Node.Tag = Nodes.Kind.ArrayValue then
+    return MovedChild(State, UnitData, Scope, Node, 0, false);
+  elsif Node.Tag in [Nodes.Kind.DictValue, Nodes.Kind.IfExpr] then
+    return MovedChild(State, UnitData, Scope, Node, 0, true);
+  elsif Node.Tag = Nodes.Kind.CaseExpr then
+    return MovedChild(State, UnitData, Scope, Node, 1, true);
+  elsif (Node.Tag = Nodes.Kind.Update)
+    and Rules.OwnsValue(State, UnitData, Scope, Node.FirstChild)
+  then
+    return Rules.AtNode(UnitData, Node.FirstChild, 'with cannot copy a resource record');
+  elsif (Node.Tag = Nodes.Kind.Unary) and (Node.Name = 'try')
+    and Retained(State, UnitData, Scope, Node.FirstChild)
+  then
+    return Rules.AtNode(UnitData, Node.FirstChild, MoveMessage);
+  elsif (Node.Tag = Nodes.Kind.Binary) and (Node.Name = '+')
+    and Rules.OwnsValue(State, UnitData, Scope, Id)
+  then
+    return Rules.AtToken(
+      UnitData,
+      Node.NameStart,
+      'Concatenation cannot copy owned elements from an array'
+    );
+  end if;
+
+  return None;
+end function;
+
+function CheckBinding(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Node: Nodes.Node;
+  Owned: boolean
+): option of Rules.Finding;
+begin
+  const Parallel: boolean := Scope.Parallel.StartByte = Node.StartByte;
+  if (Node.Tag = Nodes.Kind.UsingStmt) and not Owned then
+    return Rules.AtName(Node, 'using requires a resource value');
+  elsif Parallel and Owned then
+    return Rules.AtName(Node, 'Parallel bindings cannot hold resource values');
+  elsif (Node.Tag in [Nodes.Kind.ConstDecl, Nodes.Kind.VarDecl]) and Owned then
+    return Rules.AtName(Node, 'Globals cannot hold resource values');
+  elsif (Node.Tag in [Nodes.Kind.ConstStmt, Nodes.Kind.VarStmt]) and Owned then
+    return Rules.AtName(Node, 'A resource requires a using const binding');
+  elsif Owned and Retained(State, UnitData, Scope, Node.LastChild) then
+    return Rules.AtNode(
+      UnitData, Node.LastChild,
+      if Node.Tag = Nodes.Kind.Field then
+        'Field default cannot return a scoped or borrowed resource'
+      else
+        'Cannot acquire a borrowed or scoped resource'
+      end if
+    );
+  end if;
+
+  return None;
+end function;
+
+function CheckLoop(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Node: Nodes.Node;
+  Owned: boolean
+): option of Rules.Finding;
+begin
+  var Child: int64 := Node.FirstChild;
+  while Nodes.IsType(Model.NodeAt(UnitData, Child).Tag) do
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end while;
+
+  return if Owned or Rules.OwnsValue(State, UnitData, Scope, Child) then
+    Rules.AtNode(UnitData, Child, LoopMessage)
+  else
+    None
+  end if;
+end function;
+
+// Return the first ownership violation in the statement or declaration Node at Id in UnitData for State and Scope.
+public function CheckStatement(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Id: int64;
+  Node: Nodes.Node
+): option of Rules.Finding;
+begin
+  if Node.Tag in [
+    Nodes.Kind.ConstStmt,
+    Nodes.Kind.VarStmt,
+    Nodes.Kind.UsingStmt,
+    Nodes.Kind.ConstDecl,
+    Nodes.Kind.VarDecl,
+    Nodes.Kind.Field
+  ]
+  then
+    const SymbolId: int64 := Model.DeclarationAt(UnitData, Id);
+    const Owned: boolean := (SymbolId >= 0)
+      and Rules.Owns(State, Scope, Model.SymbolAt(State, SymbolId).TypeId);
+    return CheckBinding(State, UnitData, Scope, Node, Owned);
+  elsif (Node.Tag = Nodes.Kind.ForStmt) and (Node.Modifier = 'in') then
+    const SymbolId: int64 := Model.DeclarationAt(UnitData, Id);
+    const Owned: boolean := (SymbolId >= 0)
+      and Rules.Owns(State, Scope, Model.SymbolAt(State, SymbolId).TypeId);
+    return CheckLoop(State, UnitData, Scope, Node, Owned);
+  elsif (Node.Tag = Nodes.Kind.Parameter) and (Node.Modifier = 'var') then
+    const SymbolId: int64 := Model.DeclarationAt(UnitData, Id);
+    if (SymbolId >= 0) and Rules.Owns(State, Scope, Model.SymbolAt(State, SymbolId).TypeId) then
+      return Rules.AtName(Node, 'A resource cannot be passed as a var parameter');
+    end if;
+  elsif (Node.Tag = Nodes.Kind.ReturnStmt)
+    and Retained(State, UnitData, Scope, Node.FirstChild)
+  then
+    return Rules.AtNode(
+      UnitData,
+      Node.FirstChild,
+      'Cannot return a scoped or borrowed resource'
+    );
+  end if;
+
+  return None;
+end function;
+
+// Return the payload pattern Node at Id in UnitData if it binds or inspects a resource in State and Scope.
+public function CheckPayload(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Id: int64;
+  Node: Nodes.Node
+): option of Rules.Finding;
+begin
+  if (Node.Tag in [Nodes.Kind.IgnorePattern, Nodes.Kind.FieldPattern])
+    or not Rules.OwnsValue(State, UnitData, Scope, Id)
+  then
+    return None;
+  end if;
+
+  return Rules.AtToken(
+    UnitData, Node.StartByte,
+    'An owned payload can only be ignored with _ in a pattern'
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,101 @@
+// [Documentation](../../../README.md#creative-controls)
+
+unit Pages.Creative.State;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Creative as D;
+uses Std.Ui.Gui.Inputs as Inputs;
+
+// Standard tag labels in status order.
+public const Tags: array of string := [
+  'Pending',
+  'In progress',
+  'Submitted',
+  'In review',
+  'Success',
+  'Failed',
+  'Expired'
+];
+// Native shape labels.
+public const Aspects: array of string := ['1:1', '4:5', '3:2', '16:9', '9:16', '21:9', 'Custom'];
+// Output file formats.
+public const Formats: array of string := ['png', 'jpg', 'webp'];
+// Background modes.
+public const Backgrounds: array of string := ['hidden', 'visible'];
+
+// Persistent settings for the creative controls.
+public type State = record
+  // Removed small tags.
+  public Gone: array of boolean := array.CreateFilled(7, false);
+  // Share of coffee.
+  public Coffee: float32 := 0.37;
+  // Share of training data.
+  public Train: float32 := 0.8;
+  // Hue in degrees.
+  public Hue: float32 := 190.0;
+  // White balance in kelvin.
+  public Kelvin: float32 := 5600.0;
+  // Alpha fraction.
+  public Opacity: float32 := 0.72;
+  // Active white balance tool.
+  public Picking: boolean := false;
+  // Number of variants per generation.
+  public Variations: int32 := 3;
+  // Number of generate actions.
+  public Generated: int64 := 0;
+  // Palette colors and shuffle state.
+  public Swatches: D.Palette := D.Palette(
+    Colors := [
+      Inputs.Color(Red := 238, Green := 240, Blue := 245),
+      Inputs.Color(Red := 92, Green := 99, Blue := 112),
+      Inputs.Color(Red := 55, Green := 198, Blue := 208),
+      Inputs.Color(Red := 31, Green := 58, Blue := 95),
+      Inputs.Color(Red := 242, Green := 189, Blue := 104)
+    ], Locked := array.CreateFilled(5, false), Seed := 7
+  );
+  // Selected shape.
+  public Aspect: int32 := 1;
+  // Background visibility.
+  public Background: int32 := 0;
+  // Selected format.
+  public FileType: int32 := 0;
+  // Last simulated download.
+  public Saved: int32 := -1;
+  // Current generation seed.
+  public Seed: uint32 := 1234567890;
+  // Prevent another roll.
+  public Fixed: boolean := false;
+end record;
+
+// Return the caption for the current format in S.
+public function Size(S: State): string;
+begin
+  const Sizes: array of string := ['2.4 MB', '640 KB', '410 KB'];
+  return (if S.Saved = S.FileType then
+    'saved, '
+  else
+    ''
+  end if) + Sizes[cast S.FileType as int64];
+end function;
+
+// Return the generation count for S or use the default step label.
+public function Made(S: State): string;
+begin
+  if S.Generated = 0 then
+    return '';
+  end if;
+
+  return Format.Int32(
+    S.Variations,
+    Format.Radix.Decimal
+  ) + ' · generated ' + Format.Int64(S.Generated, Format.Radix.Decimal) + ' times';
+end function;
+
+// Identify the control that emitted an edit.
+public type Message = enum
+  // Commit a change to the named creative control.
+  Design(Id: string; Value: D.Event);
+end enum;
+
+end unit;
+

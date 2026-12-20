@@ -1,0 +1,248 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Query.Callees;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Callees(
+  Directory: string;
+  Context: string;
+  SourceFile: string;
+  Line: string;
+  Column: string;
+  Options: array of string;
+  Status: int64
+): string;
+begin
+  const Row: Harness.Execution := Harness.Compiler(
+    Directory,
+    [
+      'query',
+      'callees',
+      Context,
+      '--file',
+      SourceFile,
+      '--line',
+      Line,
+      '--column',
+      Column
+    ] + Options,
+    Status
+  );
+  Assert.Equal('', Row.Diagnostic);
+  discard Json.Parse(Row.Output.ToUtf8Bytes()).Unwrap();
+  return Row.Output;
+end function;
+
+@Test.Fact
+procedure ResolvesOutgoingCallsAndKeepsNestedBodiesSeparate();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'demo/left.fpas', 'unit Demo.Left;'#10
+    'public function Read(): int64;'#10'begin return 1; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'demo/right.fpas', 'unit Demo.Right;'#10
+    'public function Read(): int64;'#10'begin return 2; end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory,
+    'demo/relay.fpas',
+    'unit Demo.Relay;'#10'uses Demo.Left as Left; uses Demo.Right as Right;'#10
+    'public function Relay(Thunk: function(): int64): int64;'#10'  function Inner(): int64;'#10
+    '  begin return Left.Read(); end function;'#10'begin'#10
+    '  const Held: function(): int64 := Left.Read;'#10'  const Callback: function(): int64 := function(): int64'#10'  begin return Held(); end function;'#10
+    '  return Right.Read() + Thunk() + Inner();'#10'end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Demo"],"exports":["Demo.Left","Demo.Right","Demo.Relay"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#10
+    'uses Demo.Relay as Worker; uses Demo.Left as Left;'#10'begin'#10'  discard Worker.Relay(Left.Read);'#10'end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+
+  const Report: string := Callees(Work.Directory, 'app.fpasproj', 'main.fpas', '4', '18', [], 0);
+  Harness.ExpectText(
+    Report, [
+      '"status":"ok"',
+      '"definition":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/relay.fpas'
+      ) + ',"line":3,"column":17',
+      '"calls":[{"range":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/relay.fpas'
+      ) + ',"line":10,"column":16',
+      '"kind":"direct","target":{"file":' + Harness.JsonPath(Work.Directory, 'demo/right.fpas'),
+      '{"range":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/relay.fpas'
+      ) + ',"line":10,"column":30,"endLine":10,"endColumn":31',
+      '"kind":"dynamic","target":null',
+      '{"range":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/relay.fpas'
+      ) + ',"line":10,"column":35',
+      '"kind":"direct","target":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/relay.fpas'
+      ) + ',"line":4,"column":12',
+      '"totalCount":3,"truncated":false',
+      '"unresolvedDynamicCallCount":1,"bodyAnalyzed":true'
+    ]
+  );
+  Assert.DoesNotContainText(
+    '"target":{"file":' + Harness.JsonPath(Work.Directory, 'demo/left.fpas'),
+    Report
+  );
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'app.elf')).Unwrap());
+
+  const Limited: string := Callees(
+    Work.Directory,
+    'app.fpasproj',
+    'demo/relay.fpas',
+    '3',
+    '17',
+    ['--limit', '1'],
+    0
+  );
+  Harness.ExpectText(
+    Limited,
+    ['"totalCount":3,"truncated":true', '"unresolvedDynamicCallCount":1,"bodyAnalyzed":true']
+  );
+  Assert.DoesNotContainText('"kind":"dynamic"', Limited);
+end procedure;
+
+@Test.Fact
+procedure ReturnsGenericTargetsOncePerCallSite();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#10
+    'function Echo of T(Value: T): T;'#10'begin return Value; end function;'#10
+    'function Relay of T(Value: T): T;'#10'begin return Echo(Value); end function;'#10
+    'begin discard Relay(1); discard Relay(''text''); end; end program;'#10
+  );
+
+  const Report: string := Callees(Work.Directory, 'main.fpas', 'main.fpas', '4', '10', [], 0);
+  Harness.ExpectText(
+    Report, [
+      '"calls":[{"range":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":5,"column":14',
+      '"kind":"direct","target":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'main.fpas'
+      ) + ',"line":2,"column":10',
+      '"totalCount":1,"truncated":false', '"unresolvedDynamicCallCount":0,"bodyAnalyzed":true'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure DistinguishesEmptyBodiesFromExternalRoutines();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#10
+    'library Stub ''unused_fixture'';'#10'procedure ForeignCall() external Stub name ''call'';'#10
+    'function Idle(): int64;'#10'begin return 0; end function;'#10'begin const Local: int64 := 1; end; end program;'#10
+  );
+
+  const Empty: string := Callees(Work.Directory, 'main.fpas', 'main.fpas', '4', '10', [], 0);
+  Harness.ExpectText(
+    Empty,
+    [
+      '"calls":[],"totalCount":0,"truncated":false',
+      '"unresolvedDynamicCallCount":0,"bodyAnalyzed":true'
+    ]
+  );
+  const ForeignReport: string := Callees(
+    Work.Directory,
+    'main.fpas',
+    'main.fpas',
+    '3',
+    '11',
+    [],
+    0
+  );
+  Harness.ExpectText(
+    ForeignReport, [
+      '"calls":[],"totalCount":0,"truncated":false',
+      '"unresolvedDynamicCallCount":0,"bodyAnalyzed":false'
+    ]
+  );
+  Assert.ContainsText(
+    '"status":"not_callable_target"',
+    Callees(Work.Directory, 'main.fpas', 'main.fpas', '6', '13', [], 1)
+  );
+  Assert.ContainsText(
+    '"status":"usage_error"',
+    Callees(Work.Directory, 'main.fpas', 'main.fpas', '4', '10', ['--limit', '0'], 2)
+  );
+end procedure;
+
+@Test.Fact
+procedure FindsWorkspaceCalleesBySymbol();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'demo/math.fpas', 'unit Demo.Math;'#10
+    'public function Leaf(): int64;'#10'begin return 1; end function;'#10
+    'public function Relay(): int64;'#10'begin return Leaf(); end function;'#10'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory,
+    'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Demo"],"exports":["Demo.Math"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample;'#10'uses Demo.Math as Math;'#10
+    'begin discard Math.Relay(); end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Work.Directory,
+    'suite.workspace',
+    '{"version":1,"projects":["lib.fpasproj","app.fpasproj"]}'
+  );
+
+  const Found: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['query', 'callees', 'suite.workspace', '--symbol', 'Demo.Math.Relay'],
+    0
+  );
+  Harness.ExpectText(
+    Found.Output, [
+      '"status":"ok"',
+      '"kind":"direct","target":{"file":' + Harness.JsonPath(
+        Work.Directory,
+        'demo/math.fpas'
+      ) + ',"line":2,"column":17',
+      '"totalCount":1,"truncated":false',
+      '"bodyAnalyzed":true'
+    ]
+  );
+end procedure;
+
+end unit;
+

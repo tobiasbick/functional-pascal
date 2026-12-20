@@ -1,0 +1,50 @@
+// [Documentation](../../../README.md#gallery-navigation)
+
+unit Gallery.App.Pages;
+
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+uses Gallery.Pages.Actions.View as Actions;
+uses Gallery.Pages.Charts.View as Charts;
+uses Gallery.Pages.DataGrid.View as Table;
+uses Gallery.Pages.Dialogs.View as Dialogs;
+uses Gallery.Pages.Feedback.View as Feedback;
+uses Gallery.Pages.Inputs.View as Inputs;
+uses Gallery.Pages.Layout.View as Layout;
+uses Gallery.Pages.Navigation.View as Navigation;
+uses Gallery.Pages.Selection.View as Selection;
+uses Gallery.Pages.Text.View as Text;
+
+// Build the active page from S for Width cells. Ink is the current accent style.
+public function Content(S: G.State; Width: int64; Ink: Tui.Style): Views.View of G.Msg;
+begin
+  case S.Page of
+    when 'Layout':
+      return Layout.Content(S, Width, Ink);
+    when 'Text':
+      return Text.Content(S, Width, Ink);
+    when 'Actions':
+      return Actions.Content(S.Actions, Ink);
+    when 'Inputs':
+      return Inputs.Content(S.Inputs, Width, Ink);
+    when 'Selection':
+      return Selection.Content(S.Selection, Width, Ink);
+    when 'Navigation':
+      return Navigation.Content(S.Tab, Ink);
+    when 'Data':
+      return Table.Content(S.Table, Width, Ink);
+    when 'Dialogs':
+      return Dialogs.Content(S.Dialogs, Width, Ink);
+    when 'Feedback':
+      return Feedback.Content(S.Feedback, Ink);
+    when 'Visualization':
+      return Charts.Content(S.Day, Ink);
+    else
+      panic('Unknown gallery page.');
+  end case;
+end function;
+
+end unit;
+

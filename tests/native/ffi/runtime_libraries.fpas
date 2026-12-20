@@ -1,0 +1,67 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#test-libraries)
+
+program RuntimeLibraries;
+
+uses Std.Interop.C as C;
+
+library PluginContext 'fpas-ffi-plugin';
+
+type Init = cpointer of function(Version: int32): int32;
+
+procedure CallPlugin(Path: string);
+begin
+  using const Plugin: C.Library := C.Open(Path).Unwrap();
+  if (Plugin.Find('ffi_plugin_missing') <> None) or (Plugin.Find('') <> None)
+    or (Plugin.Find('ffi_plugin_init'#0'other') <> None)
+  then
+    panic('A missing or invalid export was found');
+  end if;
+
+  case Plugin.Find('ffi_plugin_init') of
+    when Some(const Address: cpointer of C.Untyped):
+      const Start: Init := C.Assume(Address);
+      if Start(1) <> 42 then
+        panic('The plugin received the wrong argument');
+      end if;
+    when None:
+      panic('The plugin export was not found');
+  end case;
+end procedure;
+
+begin
+  for Name: string in ['', 'lib'#0'plugin'] do
+    case C.Open(Name) of
+      when Error(C.LoadError.InvalidPath(const Invalid: string)):
+        if Invalid <> Name then
+          panic('The load error lost the invalid path');
+        end if;
+      when Error(_), Ok(_):
+        panic('The loader must reject empty names and embedded NULs');
+    end case;
+  end for;
+
+  case C.Open('./missing-plugin') of
+    when Error(const Failure: C.LoadError):
+      case Failure of
+        when C.LoadError.CannotOpen(const Path: string):
+          if Path <> './missing-plugin' then
+            panic('The load error lost the path');
+          end if;
+        when C.LoadError.InvalidPath(_), C.LoadError.MissingSymbol(_):
+          panic('The loader returned the wrong error');
+      end case;
+    when Ok(_):
+      panic('A missing library must produce a load error');
+  end case;
+
+#if target.os = 'windows'
+  const LibraryPath: string := './fpas-ffi-plugin.dll';
+#else
+  const LibraryPath: string := './libfpas-ffi-plugin.so';
+#endif
+  CallPlugin(LibraryPath);
+  CallPlugin(LibraryPath);
+end;
+
+end program;
+

@@ -1,0 +1,140 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-process.md#termination-requests)
+
+unit Native.Runtime.Termination;
+
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function TryClaim(Lock: Mem.Address): uint8 external Kernel32 name 'TryAcquireSRWLockExclusive';
+
+@Rt.Routine
+procedure Unclaim(Lock: Mem.Address) external Kernel32 name 'ReleaseSRWLockExclusive';
+#endif
+// The ready flag is at 0, the native code at 8, the subscription
+// gate at 16, the delivery flag at 24, and the Windows handler lock at 32.
+@Rt.Routine
+function Requests(): Mem.Address;
+begin
+  return Mem.StaticStorage(40);
+end function;
+
+// Return the terminal cells. Offset 0 holds the restore flags. The saved modes start at offset 8.
+@Rt.Routine
+public function Terminal(): Mem.Address;
+begin
+  return Mem.StaticStorage(72);
+end function;
+
+// Test whether the process received a termination request.
+@Rt.Routine
+public function Requested(): boolean;
+begin
+  return Mem.LoadU64(Requests(), cast 0 as uint64) = cast 1 as uint64;
+end function;
+
+// Return the signal number or console event of the first request.
+@Rt.Routine
+public function First(): uint64;
+begin
+  return Mem.LoadU64(Requests(), cast 8 as uint64);
+end function;
+
+// Test whether an application currently owns signal delivery.
+@Rt.Routine
+public function Subscribed(): boolean;
+begin
+  return Mem.LoadAddress(Requests(), cast 16 as uint64) <> Mem.NullAddress;
+end function;
+
+// Test whether a request belongs to automatic cancellation.
+@Rt.Routine
+public function DefaultRequested(): boolean;
+begin
+  return Requested() and not Subscribed()
+    and (Mem.LoadU64(Requests(), cast 24 as uint64) = cast 0 as uint64);
+end function;
+
+// Set the delivery gate for the sole host resource slot, or detach it.
+@Rt.Routine
+public procedure SetSubscription(Gate: Mem.Address);
+begin
+  Mem.StoreAddress(Requests(), cast 16 as uint64, Gate);
+end procedure;
+
+// Test whether the first request can still be delivered to a subscriber.
+@Rt.Routine
+public function Available(): boolean;
+begin
+  return Requested() and (Mem.LoadU64(Requests(), cast 24 as uint64) = cast 0 as uint64);
+end function;
+
+// Claim the first request when the host publishes it. Zero means no delivery.
+// The guest borrow keeps the subscription gate alive through publication.
+@Rt.Routine
+public function Take(): uint64;
+begin
+  const Gate: Mem.Address := Mem.LoadAddress(Requests(), cast 16 as uint64);
+  if Gate = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+
+  Sync.Lock(Gate);
+  var Encoded: uint64 := cast 0 as uint64;
+  if Available() then
+    Encoded := First() + cast 1 as uint64;
+    Mem.StoreU64(Requests(), cast 24 as uint64, cast 1 as uint64);
+  end if;
+
+  Sync.Unlock(Gate);
+  return Encoded;
+end function;
+
+// Record a request for the signal or console event Value. Return true for the first request and false for a repeated one.
+@Rt.Routine
+public function Record(Value: uint64): boolean;
+begin
+  const Cells: Mem.Address := Requests();
+#if target.os = 'windows'
+  const Lock: Mem.Address := Mem.AddressFromBits(Mem.AddressBits(Cells) + cast 32 as uint64);
+  if TryClaim(Lock) = cast 0 as uint8 then
+    return false;
+  end if;
+#endif
+  // Linux blocks all termination signals while this handler runs.
+  const FirstRequest: boolean := not Requested();
+  if FirstRequest then
+    Mem.StoreU64(Cells, cast 8 as uint64, Value);
+    Mem.StoreU64(Cells, cast 0 as uint64, cast 1 as uint64);
+  end if;
+#if target.os = 'windows'
+  Unclaim(Lock);
+#endif
+  return FirstRequest;
+end function;
+
+// Save Bytes of terminal modes from Modes with nonzero restore Flags for an immediate exit.
+@Rt.Routine
+public procedure Remember(Modes: Mem.Address; Bytes: uint64; Flags: uint8);
+begin
+  const Cells: Mem.Address := Terminal();
+  Mem.StoreU8(Cells, cast 0 as uint64, cast 0 as uint8);
+  Mem.Copy(Mem.AddressFromBits(Mem.AddressBits(Cells) + cast 8 as uint64), Modes, Bytes);
+  Mem.StoreU8(Cells, cast 0 as uint64, Flags);
+end procedure;
+
+// Discard the saved terminal modes after the session restores them.
+@Rt.Routine
+public procedure Forget();
+begin
+  Mem.StoreU8(Terminal(), cast 0 as uint64, cast 0 as uint8);
+end procedure;
+
+end unit;
+

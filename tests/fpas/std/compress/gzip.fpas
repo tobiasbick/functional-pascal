@@ -1,0 +1,316 @@
+// [Documentation](../../../../docs/pascal/std/compress/gzip.md#tests)
+
+unit Tests.Fpas.Std.Compress.Gzip;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Compress.Gzip as Gzip;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function DecodeSplit(
+  Wire: array of uint8;
+  Step: int64;
+  MaxOut: option of uint64
+): result of (array of uint8, Gzip.GzipError);
+begin
+  var Dec: Gzip.Decoder := Gzip.StartDecoder(Gzip.DecoderOptions(MaxOutputBytes := MaxOut));
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var Pos: int64 := 0;
+  while Pos < Wire.Length() do
+    const Size: int64 := if Wire.Length() - Pos < Step then
+      Wire.Length() - Pos
+    else
+      Step
+    end if;
+    const Chunk: array of uint8 := try Gzip.DecodeChunk(var Dec, Arrays.Slice(Wire, Pos, Size));
+    Bytes.AppendBytes(var Out, Chunk);
+    Pos := Pos + Size;
+  end while;
+  const Tail: array of uint8 := try Gzip.FinishDecoder(var Dec);
+  Bytes.AppendBytes(var Out, Tail);
+  return Ok(Bytes.Finish(Out));
+end function;
+
+// Independent zlib fixture: stored block (BTYPE=0) for 'Hello, stored!'.
+function StoredFixture(): array of uint8;
+begin
+  return [
+    $1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF,
+    $01, $0E, $00, $F1, $FF, $48, $65, $6C, $6C, $6F,
+    $2C, $20, $73, $74, $6F, $72, $65, $64, $21, $FB,
+    $2A, $CD, $EE, $0E, $00, $00, $00
+  ];
+end function;
+
+// Independent zlib fixture: fixed Huffman block (BTYPE=1) for 'Hello fixed!' * 3.
+function FixedFixture(): array of uint8;
+begin
+  return [
+    $1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF,
+    $F3, $48, $CD, $C9, $C9, $57, $48, $CB, $AC, $48,
+    $4D, $51, $F4, $C0, $C1, $06, $00, $94, $A6, $5B,
+    $F9, $24, $00, $00, $00
+  ];
+end function;
+
+// Independent zlib fixture: dynamic Huffman block (BTYPE=2) for skewed literals (120 bytes).
+function DynamicLiteralsFixture(): array of uint8;
+begin
+  return [
+    $1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF,
+    $05, $C1, $01, $01, $03, $41, $0C, $04, $21, $6D,
+    $CC, $E6, $BE, $FE, $1D, $15, $00, $00, $00, $00,
+    $00, $00, $00, $A0, $AA, $AA, $AA, $AA, $AA, $AA,
+    $AA, $B6, $6D, $DB, $B6, $6D, $DB, $DD, $DD, $DD,
+    $DD, $7B, $EF, $7D, $DF, $EF, $0F, $F9, $78, $2B,
+    $BC, $78, $00, $00, $00
+  ];
+end function;
+
+// Independent zlib fixture: dynamic Huffman block (BTYPE=2) with back-references (360 bytes).
+function DynamicBackrefFixture(): array of uint8;
+begin
+  return [
+    $1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF,
+    $C5, $CF, $37, $56, $02, $50, $00, $05, $D1, $AD,
+    $BC, $25, $FC, $1C, $4A, $10, $94, $20, $82, $11,
+    $B5, $43, $50, $82, $80, $80, $D9, $D5, $3B, $BB,
+    $A0, $9E, $E2, $9E, $69, $4C, $8C, $9A, $33, $AB,
+    $93, $B9, $53, $6B, $E5, $D5, $DE, $04, $9D, $EE,
+    $A2, $CE, $DE, $93, $3A, $5F, $59, $DD, $DF, $A2,
+    $DE, $53, $55, $FF, $D9, $E8, $7C, $61, $35, $78,
+    $75, $BA, $D8, $7A, $0D, $F7, $41, $A3, $8F, $A8,
+    $CB, $EF, $A4, $AB, $BF, $AC, $EB, $69, $D1, $CD,
+    $4B, $D5, $ED, $D2, $E8, $6E, $6D, $35, $7E, $73,
+    $BA, $3F, $78, $3D, $7C, $06, $3D, $FE, $44, $35,
+    $26, $09, $27, $E3, $14, $9C, $8A, $63, $70, $2C,
+    $8E, $C3, $F1, $38, $01, $27, $E2, $24, $9C, $8C,
+    $53, $70, $2A, $8E, $C1, $B1, $38, $0E, $C7, $E3,
+    $04, $9C, $88, $93, $70, $32, $4E, $C1, $A9, $38,
+    $06, $C7, $E2, $38, $1C, $8F, $13, $70, $22, $4E,
+    $C2, $C9, $38, $05, $A7, $D2, $8F, $F3, $FB, $0F,
+    $7C, $B8, $F4, $5D, $68, $01, $00, $00
+  ];
+end function;
+
+// Independent zlib fixture: FEXTRA + FNAME + FCOMMENT + FHCRC for 'hdr'.
+function FullHeaderFixture(): array of uint8;
+begin
+  return [
+    $1F, $8B, $08, $1E, $00, $00, $00, $00, $00, $FF,
+    $02, $00, $45, $58, $61, $2E, $74, $78, $74, $00,
+    $68, $69, $00, $5E, $E6, $CB, $48, $29, $02, $00,
+    $39, $FD, $1F, $06, $03, $00, $00, $00
+  ];
+end function;
+
+@Test.Fact
+procedure DecodesStoredFixedAndDynamicFixturesByteByByte();
+begin
+  const Stored: array of uint8 := DecodeSplit(StoredFixture(), 1, Some(1024)).Unwrap();
+  Assert.Equal('Hello, stored!'.ToUtf8Bytes(), Stored);
+
+  const Fixed: array of uint8 := DecodeSplit(FixedFixture(), 1, Some(1024)).Unwrap();
+  Assert.Equal('Hello fixed!Hello fixed!Hello fixed!'.ToUtf8Bytes(), Fixed);
+
+  const DynLit: array of uint8 := DecodeSplit(DynamicLiteralsFixture(), 1, Some(1024)).Unwrap();
+  Assert.Equal(120, DynLit.Length());
+  Assert.Equal(cast 65 as uint8, DynLit[0]);
+  Assert.Equal(cast 66 as uint8, DynLit[60]);
+  Assert.Equal(cast 71 as uint8, DynLit[119]);
+
+  const DynRef: array of uint8 := DecodeSplit(DynamicBackrefFixture(), 1, Some(1024)).Unwrap();
+  Assert.Equal(360, DynRef.Length());
+  var ExpectedRef: Bytes.Buffer := Bytes.Empty();
+  for I: int64 := 0 to 59 do
+    Bytes.Append(var ExpectedRef, cast (65 + (I mod 26)) as uint8);
+    Bytes.Append(var ExpectedRef, cast (97 + ((I * 3) mod 26)) as uint8);
+    Bytes.Append(var ExpectedRef, cast (48 + (I mod 10)) as uint8);
+    Bytes.Append(var ExpectedRef, 32);
+  end for;
+  const First240: array of uint8 := Bytes.Finish(ExpectedRef);
+  Assert.Equal(First240 + Arrays.Slice(First240, 0, 120), DynRef);
+
+  const FullHdr: array of uint8 := DecodeSplit(FullHeaderFixture(), 1, Some(1024)).Unwrap();
+  Assert.Equal('hdr'.ToUtf8Bytes(), FullHdr);
+end procedure;
+
+@Test.Fact
+procedure ChecksSingleSymbolHuffmanCodes();
+begin
+  // The code length alphabet encodes symbols 0, 1, 2 and 18 in two bits each.
+  const Header: array of uint8 := [31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 5, 192, 1, 9, 0, 0, 0, 128];
+  const Trailer: array of uint8 := [0, 0, 0, 0, 0, 0, 0, 0];
+
+  // Only symbol 256 exists. Its one-bit code is 0, so 1 is invalid.
+  const Empty: array of uint8 := Header + [160, 255, 175, 5] + Trailer;
+  Assert.Equal([], Gzip.Decompress(Empty, 0).Unwrap());
+  Assert.Equal([], DecodeSplit(Empty, 1, Some(0)).Unwrap());
+  const BadEnd: array of uint8 := Header + [160, 255, 175, 37] + Trailer;
+  Assert.IsTrue(Gzip.Decompress(BadEnd, 0) is Error(Gzip.GzipError.InvalidStream));
+
+  // Symbols 0 and 256 have one-bit codes. The sole distance code must also have one bit.
+  const GoodDist: array of uint8 := Header + [32, 255, 175, 214] + Trailer;
+  const BadDist: array of uint8 := Header + [32, 255, 175, 182] + Trailer;
+  Assert.Equal([], Gzip.Decompress(GoodDist, 0).Unwrap());
+  Assert.IsTrue(Gzip.Decompress(BadDist, 0) is Error(Gzip.GzipError.InvalidStream));
+end procedure;
+
+@Test.Fact
+procedure HandlesConcatenatedMembersAndEmptyPayload();
+begin
+  const EmptyWire: array of uint8 := Gzip.Compress([]).Unwrap();
+  Assert.Equal([], Gzip.Decompress(EmptyWire, 0).Unwrap());
+
+  const Combined: array of uint8 := StoredFixture() + FullHeaderFixture() + EmptyWire;
+  const Plain: array of uint8 := DecodeSplit(Combined, 3, Some(1024)).Unwrap();
+  Assert.Equal('Hello, stored!hdr'.ToUtf8Bytes(), Plain);
+end procedure;
+
+@Test.Fact
+procedure ShortChunksCanPrecedeTheFirstMatch();
+begin
+  var Enc: Gzip.Encoder := Gzip.StartEncoder();
+  var Wire: array of uint8 := Gzip.EncodeChunk(var Enc, [65]).Unwrap();
+  Wire := Wire + Gzip.EncodeChunk(var Enc, [66, 67]).Unwrap();
+
+  Wire := Wire + Gzip.EncodeChunk(var Enc, 'abcabcabc'.ToUtf8Bytes()).Unwrap();
+  Wire := Wire + Gzip.FinishEncoder(var Enc).Unwrap();
+  Assert.Equal('ABCabcabcabc'.ToUtf8Bytes(), DecodeSplit(Wire, 1, Some(12)).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure OverlappingMatchesReadTheRepeatedPrefix();
+begin
+  const Plain: array of uint8 := [65, 66, 67, 65, 66, 67, 0, 0, 0, 0];
+  const Wire: array of uint8 := Gzip.Compress(Plain).Unwrap();
+  Assert.Equal(Plain, DecodeSplit(Wire, 1, Some(10)).Unwrap());
+
+  const Run: array of uint8 := array.CreateFilled(66000, cast 65 as uint8);
+  const Packed: array of uint8 := Gzip.Compress(Run).Unwrap();
+  Assert.Equal(Run, Gzip.Decompress(Packed, 66000).Unwrap());
+  Assert.IsTrue(Gzip.Decompress(Packed, 65999) is Error(Gzip.GzipError.OutputLimit));
+end procedure;
+
+@Test.Fact
+procedure PartialSymbolsPreserveTheWrappedHistoryCursor();
+begin
+  var Plain: array of uint8 := 'abcdefghi01234'.ToUtf8Bytes();
+  for I: int64 := 1 to 12 do
+    Plain := Plain + Plain;
+  end for;
+  const Wire: array of uint8 := Gzip.Compress(Plain).Unwrap();
+  Assert.Equal(Plain, DecodeSplit(Wire, 1, None).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RoundTripsIncrementalStreamingAcrossWindowBoundary();
+begin
+  var Source: Bytes.Buffer := Bytes.Empty();
+  for I: int64 := 0 to 999 do
+    Bytes.AppendBytes(
+      var Source,
+      'event: message'#10'data: {"index":12345,"payload":"repeated-text-block"}'#10#10.ToUtf8Bytes()
+    );
+  end for;
+  const Plain: array of uint8 := Bytes.Finish(Source);
+  Assert.IsTrue(Plain.Length() > 65536);
+
+  var Enc: Gzip.Encoder := Gzip.StartEncoder();
+  var Dec: Gzip.Decoder := Gzip.StartDecoder(Gzip.DecoderOptions(MaxOutputBytes := Some(262144)));
+  var Rebuilt: Bytes.Buffer := Bytes.Empty();
+  var TotalWire: int64 := 0;
+  var ProducedBeforeEnd: int64 := 0;
+
+  var Pos: int64 := 0;
+  while Pos < Plain.Length() do
+    const Step: int64 := if Plain.Length() - Pos < 1373 then
+      Plain.Length() - Pos
+    else
+      1373
+    end if;
+    const WireChunk: array of uint8 := Gzip.EncodeChunk(
+      var Enc,
+      Arrays.Slice(Plain, Pos, Step)
+    ).Unwrap();
+    TotalWire := TotalWire + WireChunk.Length();
+    const Decoded: array of uint8 := Gzip.DecodeChunk(var Dec, WireChunk).Unwrap();
+    ProducedBeforeEnd := ProducedBeforeEnd + Decoded.Length();
+    Bytes.AppendBytes(var Rebuilt, Decoded);
+    Pos := Pos + Step;
+  end while;
+
+  Assert.IsTrue(ProducedBeforeEnd > 0);
+  const FinalWire: array of uint8 := Gzip.FinishEncoder(var Enc).Unwrap();
+  TotalWire := TotalWire + FinalWire.Length();
+  Assert.IsTrue(TotalWire < Plain.Length() div 2);
+
+  Bytes.AppendBytes(var Rebuilt, Gzip.DecodeChunk(var Dec, FinalWire).Unwrap());
+  Bytes.AppendBytes(var Rebuilt, Gzip.FinishDecoder(var Dec).Unwrap());
+  Assert.Equal(Plain, Bytes.Finish(Rebuilt));
+end procedure;
+
+@Test.Fact
+procedure EnforcesExactOutputLimitAndRejectsExpansion();
+begin
+  const Wire: array of uint8 := StoredFixture();
+  Assert.Equal('Hello, stored!'.ToUtf8Bytes(), Gzip.Decompress(Wire, 14).Unwrap());
+  Assert.IsTrue(Gzip.Decompress(Wire, 13) is Error(Gzip.GzipError.OutputLimit));
+  Assert.IsTrue(Gzip.Decompress(FixedFixture(), 35) is Error(Gzip.GzipError.OutputLimit));
+  Assert.Equal(36, Gzip.Decompress(FixedFixture(), 36).Unwrap().Length());
+end procedure;
+
+@Test.Fact
+procedure RejectsTruncationAtEveryPrefixAndCorruptHeadersTrailersOrDistances();
+begin
+  const Valid: array of uint8 := StoredFixture();
+  for Cut: int64 := 0 to Valid.Length() - 1 do
+    Assert.IsTrue(
+      Gzip.Decompress(Arrays.Slice(Valid, 0, Cut), 1024) is Error(Gzip.GzipError.Truncated)
+    );
+  end for;
+
+  // Corrupt magic byte.
+  var BadMagic: array of uint8 := Valid;
+  BadMagic[0] := $00;
+  Assert.IsTrue(Gzip.Decompress(BadMagic, 1024) is Error(Gzip.GzipError.InvalidHeader));
+
+  // Reserved header flag bit set.
+  var BadFlags: array of uint8 := Valid;
+  BadFlags[3] := $20;
+  Assert.IsTrue(Gzip.Decompress(BadFlags, 1024) is Error(Gzip.GzipError.InvalidHeader));
+
+  // Corrupt header CRC16.
+  var BadHcrc: array of uint8 := FullHeaderFixture();
+  BadHcrc[23] := BadHcrc[23] xor $01;
+  Assert.IsTrue(Gzip.Decompress(BadHcrc, 1024) is Error(Gzip.GzipError.InvalidHeader));
+
+  // Corrupt payload CRC32 in trailer.
+  var BadCrc: array of uint8 := Valid;
+  BadCrc[Valid.Length() - 8] := BadCrc[Valid.Length() - 8] xor $01;
+  Assert.IsTrue(Gzip.Decompress(BadCrc, 1024) is Error(Gzip.GzipError.InvalidChecksum));
+
+  // Corrupt ISIZE in trailer.
+  var BadSize: array of uint8 := Valid;
+  BadSize[Valid.Length() - 4] := BadSize[Valid.Length() - 4] xor $01;
+  Assert.IsTrue(Gzip.Decompress(BadSize, 1024) is Error(Gzip.GzipError.InvalidLength));
+
+  // Invalid BTYPE=3 (bits 0b111 = $07).
+  const BadBType: array of uint8 := [
+    $1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF,
+    $07, $00, $00, $00, $00, $00, $00, $00, $00
+  ];
+  Assert.IsTrue(Gzip.Decompress(BadBType, 1024) is Error(Gzip.GzipError.InvalidStream));
+
+  // Invalid back-reference distance before any output: BFINAL=1, BTYPE=01 (0b011),
+  // symbol 257 (length 3, 7-bit code 0000001 -> reversed 1000000), distance 0 (1 byte back, 5-bit 00000).
+  const BadDist: array of uint8 := [
+    $1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF,
+    $03, $02, $00, $00, $00, $00, $00, $00, $00, $00, $00
+  ];
+  Assert.IsTrue(Gzip.Decompress(BadDist, 1024) is Error(Gzip.GzipError.InvalidStream));
+end procedure;
+
+end unit;
+

@@ -1,0 +1,335 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.Usage;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics.Suggestions as Spelling;
+
+// The command tree used by the current invocation, including global options.
+public var Commands: Cli.Application := Cli.Application(Root := Cli.Command(Name := 'fpas'));
+
+function CommandAt(Words: array of string): Cli.Command;
+begin
+  for Spec: Cli.Command in Commands.Subcommands do
+    if Spec.Parent + [Spec.Name] = Words then
+      return Spec;
+    end if;
+  end for;
+
+  return Commands.Root;
+end function;
+
+function Names(Words: array of string): array of string;
+begin
+  var Found: array of string := [];
+  for Spec: Cli.Command in Commands.Subcommands do
+    if Spec.Parent = Words then
+      Found := Found + [Spec.Name];
+    end if;
+  end for;
+
+  return Found;
+end function;
+
+function Options(Spec: Cli.Command): array of string;
+begin
+  var Found: array of string := ['--help', '--version', '-h'];
+  for Switch: Cli.OptionSpec in Spec.Options + Commands.GlobalOptions do
+    Found := Found + [Switch.Name] + Switch.Aliases;
+  end for;
+
+  return Found;
+end function;
+
+// Only echo arguments that can be pasted unchanged into a shell.
+function Quoted(Word: string): string;
+begin
+  for Code: uint8 in Word.ToUtf8Bytes() do
+    if not (((Code >= 65) and (Code <= 90)) or ((Code >= 97) and (Code <= 122))
+      or ((Code >= 48) and (Code <= 57)) or (Code >= 128)
+      or (cast Code as int64 in [32, 45, 46, 47, 58, 61, 92, 95]))
+    then
+      return '';
+    end if;
+  end for;
+
+  return if (Word = '') or (S.IndexOf(
+    Word,
+    ' '
+  ) is Some(_)) or (S.IndexOf(Word, #92) is Some(_))
+  then
+    '"' + Word + '"'
+  else
+    Word
+  end if;
+end function;
+
+function Corrected(Bad: string; Good: string): string;
+begin
+  var Line: string := 'fpas';
+  var Changed: boolean := Bad = '';
+  var Args: array of string := Process.Arguments();
+  if Changed then
+    Args := Args + [Good];
+  end if;
+
+  for Index: int64 := 0 to Args.Length() - 1 do
+    const Word: string := Args[Index];
+    if Word = '--' then
+      return '';
+    end if;
+    var Part: string := Word;
+    if not Changed and ((Word = Bad) or S.StartsWith(Word, Bad + '=')) then
+      Part := Good + S.Slice(Word, Bad.Length(), Word.Length() - Bad.Length());
+      Args[Index] := Part;
+      Changed := true;
+    end if;
+    const Token: string := Quoted(Part);
+    if Token = '' then
+      return '';
+    end if;
+
+    Line := Line + ' ' + Token;
+  end for;
+
+  return if Changed and (Cli.Parse(Commands, Args) is Ok(_)) then
+    Line
+  else
+    ''
+  end if;
+end function;
+
+function ProjectKind(Path: string): string;
+begin
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo):
+      if Info.Size > cast 1048576 as uint64 then
+        return '';
+      end if;
+    when Error(_):
+      return '';
+  end case;
+
+  case File.ReadBytes(Path) of
+    when Ok(const Bytes: array of uint8):
+      case Json.Parse(Bytes) of
+        when Ok(const Doc: Json.JsonDocument):
+          case Json.Field(Doc, Doc.Root, 'kind') of
+            when Some(const Id: int64):
+              return Json.SerializeAt(Doc, Id);
+            when None:
+              null;
+          end case;
+        when Error(_):
+          null;
+      end case;
+    when Error(_):
+      null;
+  end case;
+
+  return '';
+end function;
+
+function LocalInputs(Path: string): result of (array of string, Fs.IoError);
+begin
+  using const Cursor: Dir.Cursor := try Dir.Open('.');
+  var Found: array of string := [];
+  while true do
+    case try Dir.Next(Cursor) of
+      when None:
+        return Ok(Arrays.Sort(Found));
+      when Some(const Entry: Dir.Entry):
+        if (Entry.Kind <> Fs.EntryKind.RegularFile) or S.StartsWith(
+          Entry.Name,
+          '-'
+        ) or (Quoted(Entry.Name) = '')
+        then
+          continue;
+        end if;
+
+        if S.EndsWith(Entry.Name, '.workspace') and (Path <> 'fpas run') then
+          Found := Found + [Entry.Name];
+        elsif S.EndsWith(Entry.Name, '.fpasproj') then
+          const Kind: string := ProjectKind(Entry.Name);
+          if ((Path = 'fpas test') and (Kind = '"tests"'))
+            or ((Path = 'fpas run') and (Kind = '"program"'))
+            or ((Path in [
+            'fpas check',
+            'fpas build',
+            'fpas fmt',
+            'fpas lint'
+          ]) and (Kind in ['"program"', '"tests"', '"units"']))
+          then
+            Found := Found + [Entry.Name];
+          end if;
+        end if;
+    end case;
+  end while;
+end function;
+
+procedure Section(Color: boolean; Title: string; Style: string; Lines: array of string);
+begin
+  if Lines.Length() > 0 then
+    Console.WriteErrorLn(#10'  ' + Reports.Paint(Color, '36', Title));
+    for Line: string in Lines do
+      Console.WriteErrorLn('    ' + Reports.Paint(Color, Style, Line));
+    end for;
+  end if;
+end procedure;
+
+// Report one usage failure with the same syntax and examples as command help.
+public procedure Report(Path: string; Message: string; Structured: boolean; Query: boolean);
+begin
+  Process.SetExitCode(2);
+  const Words: array of string := if Path = 'fpas' then
+    []
+  else
+    S.Split(S.Slice(Path, 5, Path.Length() - 5), ' ')
+  end if;
+  const Spec: Cli.Command := CommandAt(Words);
+  const Children: array of string := Names(Words);
+  var Code: string := Codes.InvalidUsage;
+  var Choices: array of string := [];
+  var Problem: string := Message;
+  var Bad: string := '';
+  var Fixes: array of string := [];
+  var Files: array of string := [];
+  var Examples: array of string := Spec.Examples;
+  if S.StartsWith(Message, 'Unknown option "') then
+    Code := Codes.UnknownOption;
+    Choices := Options(Spec);
+  elsif S.StartsWith(Message, 'Unexpected argument "') and (Children.Length() > 0) then
+    Code := Codes.UnknownCommand;
+    Choices := Children;
+    Problem := S.Replace(Message, 'Unexpected argument "', 'Unknown command "');
+  elsif S.StartsWith(Message, 'Missing ') or S.StartsWith(Message, 'Expected a subcommand') then
+    Code := Codes.MissingInput;
+    if S.StartsWith(Message, 'Missing argument INPUT') and (Path in [
+      'fpas test',
+      'fpas build',
+      'fpas check',
+      'fpas fmt',
+      'fpas lint',
+      'fpas run'
+    ])
+    then
+      case LocalInputs(Path) of
+        when Ok(const Inputs: array of string):
+          Files := Inputs;
+          for Name: string in Inputs do
+            const Candidate: string := Corrected('', Name);
+            if Candidate <> '' then
+              Fixes := Fixes + [Candidate];
+            end if;
+          end for;
+        when Error(_):
+          null;
+      end case;
+    end if;
+  end if;
+
+  var Matches: array of string := [];
+  if Choices.Length() > 0 then
+    Bad := S.Split(Message, '"')[1];
+    if (Bad <> '') and (Bad.Length() <= 80) then
+      Matches := Spelling.Closest(Bad, Choices);
+    end if;
+
+    if Matches.Length() > 0 then
+      if Code = Codes.UnknownCommand then
+        const Target: Cli.Command := CommandAt(Words + [Matches[0]]);
+        if Target.Examples.Length() > 0 then
+          Examples := Target.Examples;
+          Fixes := [Examples[0]];
+        else
+          Fixes := [Path + ' ' + Matches[0] + ' --help'];
+        end if;
+      else
+        const Line: string := Corrected(Bad, Matches[0]);
+        if Line <> '' then
+          Fixes := [Line];
+        end if;
+      end if;
+    end if;
+  end if;
+
+  const Hint: string := 'See ' + Path + ' --help.';
+  var Syntax: string := Path;
+  case Cli.Parse(Commands, Words + ['--help']) of
+    when Ok(Cli.Outcome.Help(const Text: string)):
+      Syntax := S.Replace(S.Split(Text, #10#10)[0], 'Usage: ', '');
+    when Ok(_), Error(_):
+      null;
+  end case;
+
+  if Structured then
+    const Detail: string := Problem + #10 + Hint;
+    if Words.Length() > 0 then
+      Reports.SelectedCommand := Words[0];
+    end if;
+    const Prefix: string := if Query then
+      Reports.Header('usage_error') + ',"message":' + Json.Quote(Detail)
+    else
+      Reports.Header('failed')
+    end if;
+    const Extra: string := if Path = 'fpas lint' then
+      ',"findings":[]'
+    else
+      ''
+    end if;
+    Console.WriteLn(
+      Prefix + Extra + Reports.ProblemField(Detail, 2) +
+      ',"usageCode":' + Json.Quote(Code) + ',"commandPath":' + Json.Quote(Path) +
+      ',"usage":' + Json.Quote(Syntax) + ',"help":' + Json.Quote(Path + ' --help') +
+      ',"suggestions":' + Reports.JsonArray(Matches) + ',"commands":' + Reports.JsonArray(Fixes) +
+      ',"inputs":' + Reports.JsonArray(Files) + ',"examples":' + Reports.JsonArray(Examples) + '}'
+    );
+    return;
+  end if;
+  const Color: boolean := Reports.ColorEnabled();
+  Problem := Progress.Lines(Problem, '    ');
+  if Bad <> '' then
+    const Token: string := '"' + Progress.Lines(Bad, '    ') + '"';
+    Problem := S.Replace(Problem, Token, Reports.Paint(Color, '31', Token));
+  end if;
+
+  Console.WriteErrorLn(
+    Reports.Paint(Color, '1;31', 'error') + Reports.Paint(
+      Color,
+      '90',
+      '[' + Code + ']'
+    ) + ' ' + Problem
+  );
+  if Matches.Length() > 0 then
+    Console.WriteErrorLn('  Did you mean ' + Reports.Paint(Color, '32', Matches[0]) + '?');
+  end if;
+
+  if Fixes.Length() = 0 then
+    Section(Color, 'Usage', '33', [Syntax]);
+    if Examples.Length() > 3 then
+      Examples := Arrays.Slice(Examples, 0, 3);
+    end if;
+
+    Section(Color, 'Examples', '32', Examples);
+  else
+    Section(Color, 'Found in current directory', '90', Files);
+    Section(Color, 'Try', '32', Fixes);
+  end if;
+
+  Console.WriteErrorLn(#10'  ' + Reports.Paint(Color, '90', Hint));
+end procedure;
+
+end unit;
+

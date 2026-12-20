@@ -1,0 +1,53 @@
+// [Documentation](../../../README.md#data-grid)
+
+unit Pages.DataGrid.State;
+
+uses Std.Ui.Gui.Data as D;
+uses Std.Ui.Gui.Grid as G;
+
+uses Shared.People as People;
+
+// Committed grid page values.
+public type State = record
+  // Search and filter chips.
+  public Filters: G.Filters := G.Filters(Masks := [5, 0, 0]);
+  // Display order and names.
+  public PeopleList: People.List := People.List(Items := [], Order := []);
+  // Header and display row flags.
+  public Grid: G.State := G.State(Sort := D.Sort(Column := 3, Descending := true));
+  // Source folder state.
+  public Source: boolean := true;
+  // Nested folder state.
+  public Ui: boolean := false;
+end record;
+
+// Actions from the three sections.
+public type Message = enum
+  // Set the filter bar to Value.
+  Filter(Value: G.Filters);
+  // Select rows or sort by the heading in Value.
+  Rows(Value: G.State);
+  // Store Value on record Index.
+  Rename(Index: int64; Value: string);
+  // Set the folder at Depth to Open.
+  Branch(Depth: int32; Open: boolean);
+end enum;
+
+// Initialize the document on first use and return its state.
+public function Ready(S: State): State;
+begin
+  var N: State := S;
+  if N.PeopleList.Order.Length() = 0 then
+    People.Sort(var N.PeopleList, 3, true);
+    N.Grid.Selected := array.Generate(
+      People.Count, function(I: int64): boolean begin
+        return false;
+      end function
+    );
+  end if;
+
+  return N;
+end function;
+
+end unit;
+

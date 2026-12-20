@@ -1,0 +1,117 @@
+// [Documentation](../../../README.md#layout-scenes)
+
+unit Pages.Layout.View;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Shared.Sections as G;
+
+type Scene = Gui.View of boolean;
+
+function Tile(Label: string): Scene;
+begin
+  return Scene.Container(
+    Layout.BoxOptions(
+      Width := Layout.Extent.Fill, Height := Layout.Extent.Fixed(72.0), Padding := 14.0,
+      Background := Layout.Color.Theme(Layout.ColorRole.Surface), Border := 1.0, Radius := 12.0
+    ),
+    [Scene.Text(Label)]
+  );
+end function;
+
+// Show the responsive gallery grid.
+public function View(): Scene;
+requires true;
+ensures true;
+begin
+  const Grid: Scene := Scene.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Grid, Width := Layout.Extent.Fill,
+      Columns := 3, MinColumnWidth := 200.0, Gap := 16.0
+    ),
+    [Tile('Navigation'), Tile('Content'), Tile('Inspector')]
+  );
+  return Scene.Container(
+    Layout.BoxOptions(
+      Width := Layout.Extent.Fill, Height := Layout.Extent.Fill, Padding := 24.0, Gap := 16.0
+    ),
+    [Scene.Text('Responsive grid'), Scene.Separator, Grid]
+  );
+end function;
+
+function Stack(): Scene;
+begin
+  return Scene.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Stack, Width := Layout.Extent.Fill, MaxWidth := 420.0,
+      Height := Layout.Extent.Fixed(160.0), PadX := 12.0, PadBottom := 12.0,
+      Align := Layout.Alignment.EndAt, Justify := Layout.Justification.EndAt
+    ),
+    [
+      Scene.Skeleton(Layout.Extent.Fill, 140.0),
+      Scene.StyledBadge('On top', F.BadgeStyle(Tone := F.Tone.Info))
+    ]
+  );
+end function;
+
+function DirectionRow(Id: string; Direction: Layout.Direction): Scene;
+begin
+  return Scene.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row, Width := Layout.Extent.Fill,
+      Padding := 12.0, PadLeft := 24.0, Direction := Direction
+    ),
+    [
+      Scene.Button(Id + '-start', 'Start', true, true),
+      Scene.Gap(12.0), Scene.Spacer,
+      Scene.Button(Id + '-end', 'End', true, true)
+    ]
+  );
+end function;
+
+function Card(Index: int64): Scene;
+begin
+  return Scene.Container(
+    Layout.BoxOptions(
+      Width := Layout.Extent.Fixed(180.0), Padding := 24.0, Gap := 8.0,
+      Background := Layout.Color.Theme(Layout.ColorRole.Surface), Border := 1.0, Radius := 12.0
+    ),
+    [
+      Scene.Text('Card ' + Format.Int64(Index + 1, Format.Radix.Decimal)),
+      Scene.Text('Scroll sideways')
+    ]
+  );
+end function;
+
+// Show stacking, mirrored rows and a horizontal strip. Button activations only preview the layout.
+public function Sections(): array of Scene;
+requires true;
+ensures true;
+begin
+  const Row: Scene := Scene.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0), array.Generate(6, Card)
+  );
+  return [
+    G.Section('Layered stack', 'CUI places both children in the same native container.'),
+    Stack(),
+    G.Section(
+      'Reading direction',
+      'Start/end padding and native spacing mirror with the container.'
+    ),
+    DirectionRow('ltr', Layout.Direction.LeftToRight),
+    DirectionRow('rtl', Layout.Direction.RightToLeft),
+    G.Section('Horizontal scrolling', 'Scroll sideways or hold Shift while using the mouse wheel.'),
+    Scene.ScrollArea(
+      Layout.ScrollOptions(
+        Id := Some('layout-horizontal'), Width := Layout.Extent.Fill,
+        Horizontal := true, FadeEdges := true, Height := Layout.Extent.Fixed(150.0)
+      ), [Row]
+    )
+  ];
+end function;
+
+end unit;
+

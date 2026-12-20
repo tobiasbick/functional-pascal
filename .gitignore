@@ -1,0 +1,36 @@
+# Out-of-source build directories
+/.bootstrap/
+/build/
+/build-*/
+/cmake-build-*/
+/bin/
+
+# CMake-generated files
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+CTestTestfile.cmake
+cmake_install.cmake
+compile_commands.json
+
+# C compiler, linker and debugger outputs
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.dSYM/
+
+# Local IDE files and scratch data
+.vs/
+.vscode/
+.codex-review/
+.temp-data/
+.fpas-cache/
+.build/

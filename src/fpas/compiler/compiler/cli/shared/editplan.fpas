@@ -1,0 +1,130 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.EditPlan;
+
+uses Std.Io.Fs as Fs;
+uses Std.Test.Native as Bytes;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Listings as Listings;
+
+// Checked replacement of a half-open UTF-8 byte range.
+public type Edit = record
+  // First byte included in the edit.
+  public StartByte: int64;
+  // First byte after the edit.
+  public EndByte: int64;
+  // Original text expected at the edit range.
+  public Expected: string;
+  // Text to substitute for the original bytes.
+  public Replacement: string;
+end record;
+
+// A complete checked batch of changes to one source file.
+public type FilePlan = record
+  // Path at which the original source was read.
+  public Path: string;
+  // Snapshot bytes against which the edit ranges were checked.
+  public Original: array of uint8;
+  // Complete output bytes after applying the edit batch.
+  public Corrected: array of uint8;
+  // Checked edits ordered by their starting byte offset.
+  public Edits: array of Edit;
+end record;
+
+function OrderByOffset(Edits: array of Edit): array of Edit;
+begin
+  var Ordered: array of Edit := Edits;
+  for Index: int64 := 1 to Ordered.Length() - 1 do
+    var Position: int64 := Index;
+    const Item: Edit := Ordered[Index];
+    while (Position > 0) and (Ordered[Position - 1].StartByte > Item.StartByte) do
+      Ordered[Position] := Ordered[Position - 1];
+      Position := Position - 1;
+    end while;
+
+    Ordered[Position] := Item;
+  end for;
+
+  return Ordered;
+end function;
+
+// Validate and order Edits for Path against Original. Return the corrected file plan, or explain a
+// bad range, overlap, or text mismatch.
+public function Prepare(
+  Path: string;
+  Original: array of uint8;
+  Edits: array of Edit
+): result of (FilePlan, string);
+begin
+  const Ordered: array of Edit := OrderByOffset(Edits);
+  var PreviousStart: int64 := -1;
+  var Cursor: int64 := 0;
+  var Corrected: array of uint8 := [];
+  for Item: Edit in Ordered do
+    const Expected: array of uint8 := Item.Expected.ToUtf8Bytes();
+    if (Item.StartByte < Cursor) or (Item.StartByte = PreviousStart)
+      or (Item.EndByte < Item.StartByte) or (Item.EndByte > Original.Length())
+      or (Item.EndByte - Item.StartByte <> Expected.Length())
+    then
+      return Error('Invalid or overlapping corrections for ' + Path + '.');
+    end if;
+
+    if Bytes.SliceBytes(Original, Item.StartByte, Expected.Length()) <> Expected then
+      return Error('The expected source bytes do not match in ' + Path + '.');
+    end if;
+
+    Corrected := Corrected + Bytes.SliceBytes(
+      Original,
+      Cursor,
+      Item.StartByte - Cursor
+    ) + Item.Replacement.ToUtf8Bytes();
+    PreviousStart := Item.StartByte;
+    Cursor := Item.EndByte;
+  end for;
+
+  Corrected := Corrected + Bytes.SliceBytes(Original, Cursor, Original.Length() - Cursor);
+  return Ok(
+    FilePlan(Path := Path, Original := Original, Corrected := Corrected, Edits := Ordered)
+  );
+end function;
+
+// Report whether Path is a regular file or source listing whose bytes equal Original.
+public function Current(Path: string; Original: array of uint8): boolean;
+begin
+  if Listings.IsListing(Path) then
+    return Listings.Read(Path) = Some(Original);
+  end if;
+
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo) if (Info.Kind = Fs.EntryKind.RegularFile) and (Info.Size =
+      cast Original.Length() as uint64):
+      case Fs.ReadBytes(Path) of
+        when Ok(const Content: array of uint8):
+          return Content = Original;
+        when Error(_):
+          return false;
+      end case;
+    when Ok(_), Error(_):
+      return false;
+  end case;
+end function;
+
+// Encode the checked Item and its target Path as a JSON replacement.
+public function JsonEdit(Path: string; Item: Edit): string;
+begin
+  return '{"file":' + Json.Quote(
+    OutputPaths.Absolute(Path)
+  ) + ',"startByte":' + Diagnostics.FormatDecimal(
+    Item.StartByte
+  ) +
+    ',"endByte":' + Diagnostics.FormatDecimal(
+    Item.EndByte
+  ) + ',"expectedText":' + Json.Quote(Item.Expected) +
+    ',"newText":' + Json.Quote(Item.Replacement) + '}';
+end function;
+
+end unit;
+

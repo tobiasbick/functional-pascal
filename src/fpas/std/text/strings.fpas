@@ -1,0 +1,403 @@
+// [Documentation](../../../../docs/pascal/std/text/strings.md)
+
+unit Std.Text.Strings;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Strings.Scan as Scan;
+uses Std.Text.Utf8 as Utf8;
+
+// The two fields on either side of the first separator in a string.
+public type SplitResult = record
+  // Text before the separator.
+  public Before: string;
+  // Text after the separator.
+  public After: string;
+end record;
+
+// Return whether Text starts with Prefix. An empty Prefix always matches.
+public function StartsWith(Text: string; Prefix: string): boolean;
+ensures (Matches: boolean): (Prefix <> '') or Matches;
+begin
+  if Prefix = '' then
+    return true;
+  end if;
+
+  return Scan.Matches(Text, Prefix, 0);
+end function;
+
+// Return whether Text ends with Suffix. An empty Suffix always matches.
+public function EndsWith(Text: string; Suffix: string): boolean;
+ensures (Matches: boolean): (Suffix <> '') or Matches;
+begin
+  if Suffix = '' then
+    return true;
+  end if;
+
+  return Scan.Matches(Text, Suffix, Text.Length() - Suffix.Length());
+end function;
+
+// Return the zero-based scalar index of the first Needle in Text, or None.
+// An empty Needle matches at index zero.
+public function IndexOf(Text: string; Needle: string): option of int64;
+ensures (Index: option of int64): (Needle <> '') or (Index = Some(0));
+begin
+  if Needle = '' then
+    return Some(0);
+  elsif Needle.Length() > Text.Length() then
+    return None;
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Offset: int64 := Scan.Find(Bytes, Scan.Prepare(Needle), 0);
+  if Offset < 0 then
+    return None;
+  elsif Bytes.Length() = Text.Length() then
+    return Some(Offset);
+  end if;
+
+  var Count: int64 := 0;
+  for Position: int64 := 0 to Offset - 1 do
+    if Scan.ScalarStart(Bytes[Position]) then
+      Count := Count + 1;
+    end if;
+  end for;
+
+  return Some(Count);
+end function;
+
+// Move back Count scalars from a UTF-8 boundary.
+function Retreat(Bytes: array of uint8; Past: int64; Count: int64): int64;
+begin
+  var Offset: int64 := Past;
+  for Index: int64 := 1 to Count do
+    repeat
+      Offset := Offset - 1;
+    until Scan.ScalarStart(Bytes[Offset]);
+  end for;
+
+  return Offset;
+end function;
+
+// Return Count Unicode scalars from the zero-based Start in Text.
+public function Slice(Text: string; Start: int64; Count: int64): string;
+requires (Start >= 0) and (Count >= 0) and (Start <= Text.Length())
+  and (Count <= Text.Length() - Start);
+ensures (Part: string): Part.Length() = Count;
+begin
+  if Count = 0 then
+    return '';
+  end if;
+
+  if Count = Text.Length() then
+    return Text;
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if Bytes.Length() = Text.Length() then
+    return Scan.DecodeRange(Bytes, Start, Count);
+  end if;
+
+  // Skip the longest of the prefix, selected range and suffix.
+  const Tail: int64 := Text.Length() - Start - Count;
+  var First: int64 := 0;
+  var Past: int64 := Bytes.Length();
+  if (Start > Tail) and (Start > Count) then
+    Past := Retreat(Bytes, Past, Tail);
+    First := Retreat(Bytes, Past, Count);
+  else
+    First := Scan.Advance(Bytes, 0, Start);
+    Past := if Tail < Count then
+      Retreat(Bytes, Past, Tail)
+    else
+      Scan.Advance(Bytes, First, Count)
+    end if;
+  end if;
+
+  return Scan.DecodeRange(Bytes, First, Past - First);
+end function;
+
+// Return the fields on both sides of the first Separator in Text, or None.
+// An empty Separator matches at the start of Text.
+public function SplitOnce(Text: string; Separator: string): option of SplitResult;
+ensures (Fields: option of SplitResult): (Separator <> '') or (Fields <> None);
+begin
+  if Separator = '' then
+    return Some(SplitResult(Before := '', After := Text));
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Pattern: Scan.Pattern := Scan.Prepare(Separator);
+  const Offset: int64 := Scan.Find(Bytes, Pattern, 0);
+  if Offset < 0 then
+    return None;
+  end if;
+  const Rest: int64 := Offset + Pattern.Bytes.Length();
+  return Some(
+    SplitResult(
+      Before := Scan.DecodeRange(Bytes, 0, Offset),
+      After := Scan.DecodeRange(Bytes, Rest, Bytes.Length() - Rest)
+    )
+  );
+end function;
+
+function Scalars(Text: string): array of string;
+begin
+  return array.Generate(
+    Text.Length(), function(I: int64): string begin
+      return cast Text[I] as string;
+    end function
+  );
+end function;
+
+// Split Text on nonoverlapping occurrences of Separator. Keep empty fields.
+// An empty Separator returns an array with one string per Unicode scalar.
+public function Split(Text: string; Separator: string): array of string;
+ensures (Fields: array of string): (Separator = '') or (Fields.Length() > 0);
+begin
+  if Separator = '' then
+    return Scalars(Text);
+  end if;
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Pattern: Scan.Pattern := Scan.Prepare(Separator);
+  var Hit: int64 := Scan.Find(Bytes, Pattern, 0);
+  if Hit < 0 then
+    return [Text];
+  end if;
+
+  var Fields: ArrayList.Buffer of string := ArrayList.Empty();
+  var Position: int64 := 0;
+  repeat
+    ArrayList.Append(var Fields, Scan.DecodeRange(Bytes, Position, Hit - Position));
+    Position := Hit + Pattern.Bytes.Length();
+    Hit := Scan.Find(Bytes, Pattern, Position);
+  until Hit < 0;
+
+  ArrayList.Append(var Fields, Scan.DecodeRange(Bytes, Position, Bytes.Length() - Position));
+  return ArrayList.Finish(Fields);
+end function;
+
+// Join Items in order with Separator between adjacent items. Return empty text for no items.
+public function Join(Items: array of string; Separator: string): string;
+ensures (Text: string): (Items.Length() <> 0) or (Text = '');
+begin
+  if Items.Length() = 0 then
+    return '';
+  end if;
+
+  var Text: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Text, Items[0]);
+  for Index: int64 := 1 to Items.Length() - 1 do
+    Builder.Append(var Text, Separator);
+    Builder.Append(var Text, Items[Index]);
+  end for;
+
+  return Builder.Finish(Text);
+end function;
+
+// Replace the nonoverlapping occurrences of Needle in Text, from left to right.
+// An empty Needle inserts Replacement at each scalar boundary, including the ends.
+public function Replace(Text: string; Needle: string; Replacement: string): string;
+ensures (Output: string): (Needle <> Replacement) or (Output = Text);
+begin
+  if Needle = Replacement then
+    return Text;
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  var Output: array of uint8 := [];
+  if Needle = '' then
+    // Insert at each scalar start and once after the final scalar.
+    const Insert: array of uint8 := Replacement.ToUtf8Bytes();
+    for Byte: uint8 in Bytes do
+      if Scan.ScalarStart(Byte) then
+        Output := Output + Insert;
+      end if;
+
+      Output := Output + [Byte];
+    end for;
+
+    return Utf8.Decode(Output + Insert).Unwrap();
+  end if;
+
+  const Pattern: Scan.Pattern := Scan.Prepare(Needle);
+  var Hit: int64 := Scan.Find(Bytes, Pattern, 0);
+  if Hit < 0 then
+    return Text;
+  end if;
+
+  // Keep the replacement encoded and decode only the completed result.
+  const Insert: array of uint8 := Replacement.ToUtf8Bytes();
+  var Position: int64 := 0;
+  repeat
+    if Hit - Position > 16 then
+      Output := Output + Bytes[Position..Hit - 1];
+    else
+      for Byte: uint8 in Bytes[Position..Hit - 1] do
+        Output := Output + [Byte];
+      end for;
+    end if;
+
+    if Insert.Length() > 0 then
+      Output := Output + Insert;
+    end if;
+
+    Position := Hit + Pattern.Bytes.Length();
+    Hit := Scan.Find(Bytes, Pattern, Position);
+  until Hit < 0;
+
+  if Position < Bytes.Length() then
+    Output := Output + Bytes[Position..Bytes.Length() - 1];
+  end if;
+
+  return Utf8.Decode(Output).Unwrap();
+end function;
+
+// Unicode 17.0 White_Space, expressed as scalar character codes.
+function WhiteSpace(): string;
+begin
+  return #9#10#11#12#13' '#133#160#5760#8192#8193#8194#8195#8196#8197#8198#8199#8200#8201#8202#8232#8233#8239#8287#12288;
+end function;
+
+function TrimEdges(Text: string; Characters: string; Leading: boolean; Trailing: boolean): string;
+begin
+  if (Characters = '') or (Text = '') then
+    return Text;
+  end if;
+  var Start: int64 := 0;
+  var Past: int64 := Text.Length();
+
+  if Leading then
+    while (Start < Past) and ((cast Text[Start] as string) in Characters) do
+      Start := Start + 1;
+    end while;
+  end if;
+
+  if Trailing then
+    while (Past > Start) and ((cast Text[Past - 1] as string) in Characters) do
+      Past := Past - 1;
+    end while;
+  end if;
+
+  return Slice(Text, Start, Past - Start);
+end function;
+
+// Remove leading and trailing Unicode whitespace from Text.
+public function Trim(Text: string): string;
+ensures (Output: string): (Text <> '') or (Output = '');
+begin
+  return TrimEdges(Text, WhiteSpace(), true, true);
+end function;
+
+// Remove leading Unicode whitespace from Text.
+public function TrimStart(Text: string): string;
+ensures (Output: string): (Text <> '') or (Output = '');
+begin
+  return TrimEdges(Text, WhiteSpace(), true, false);
+end function;
+
+// Remove trailing Unicode whitespace from Text.
+public function TrimEnd(Text: string): string;
+ensures (Output: string): (Text <> '') or (Output = '');
+begin
+  return TrimEdges(Text, WhiteSpace(), false, true);
+end function;
+
+// Trim scalars from both ends of Text while they occur anywhere in Characters.
+public function TrimCharacters(Text: string; Characters: string): string;
+ensures (Output: string): (Characters <> '') or (Output = Text);
+begin
+  return TrimEdges(Text, Characters, true, true);
+end function;
+
+function AsciiCase(Text: string; Upper: boolean): string;
+begin
+  const First: uint8 := if Upper then
+    97
+  else
+    65
+  end if;
+  const Last: uint8 := First + 25;
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  for Byte: uint8 in Bytes do
+    if (Byte >= First) and (Byte <= Last) then
+      const Converted: array of uint8 := array.Generate(
+        Bytes.Length(), function(Index: int64): uint8 begin
+          const Item: uint8 := Bytes[Index];
+          if (Item < First) or (Item > Last) then
+            return Item;
+          end if;
+
+          return if Upper then
+            Item - 32
+          else
+            Item + 32
+          end if;
+        end function
+      );
+      return Utf8.Decode(Converted).Unwrap();
+    end if;
+  end for;
+
+  return Text;
+end function;
+
+// Convert ASCII uppercase letters in Text to lowercase. Keep all other scalars.
+public function LowerAscii(Text: string): string;
+ensures (Output: string): (Text <> '') or (Output = '');
+begin
+  return AsciiCase(Text, false);
+end function;
+
+// Convert ASCII lowercase letters in Text to uppercase. Keep all other scalars.
+public function UpperAscii(Text: string): string;
+ensures (Output: string): (Text <> '') or (Output = '');
+begin
+  return AsciiCase(Text, true);
+end function;
+
+// Apply Transform to each one-scalar string in Text. Join the results in order.
+public function Map(Text: string; Transform: function(Scalar: string): string): string;
+ensures (Output: string): (Text <> '') or (Output = '');
+begin
+  var Output: Builder.Buffer := Builder.Empty();
+  for Position: int64 := 0 to Text.Length() - 1 do
+    Builder.Append(var Output, Transform(cast Text[Position] as string));
+  end for;
+
+  return Builder.Finish(Output);
+end function;
+
+// Return the scalars of Text for which Match returns true, preserving their order.
+public function Filter(Text: string; Match: function(Scalar: string): boolean): string;
+ensures (Output: string): (Text <> '') or (Output = '');
+begin
+  var Output: Builder.Buffer := Builder.Empty();
+  for Position: int64 := 0 to Text.Length() - 1 do
+    const Value: string := cast Text[Position] as string;
+    if Match(Value) then
+      Builder.Append(var Output, Value);
+    end if;
+  end for;
+
+  return Builder.Finish(Output);
+end function;
+
+// Combine each scalar in Text with the accumulated A, from left to right.
+// Initial supplies the starting state and the result for empty Text.
+public function Fold of A(
+  Text: string;
+  Initial: A;
+  Combine: function(State: A; Scalar: string): A
+): A;
+begin
+  var State: A := Initial;
+  for Position: int64 := 0 to Text.Length() - 1 do
+    State := Combine(State, cast Text[Position] as string);
+  end for;
+
+  return State;
+end function;
+
+end unit;
+

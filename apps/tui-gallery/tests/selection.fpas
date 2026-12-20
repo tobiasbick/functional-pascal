@@ -1,0 +1,82 @@
+// [Documentation](../README.md#selection)
+
+unit Tests.Selection;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Gallery.Pages.Selection.State as Choices;
+uses Gallery.Pages.Selection.Update as Actions;
+
+type State = Choices.State;
+
+type Message = Choices.Message;
+
+const Plain: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+
+function Send(S: State; Event: Console.Event): State;
+begin
+  const Focus: string := case S.Active of
+    when Choices.Picker.Closed: 'frequency';
+    when Choices.Picker.Language: 'language';
+    when Choices.Picker.Teams: 'teams';
+  end case;
+  return Actions.Update(S, Actions.InputFor(S, Focus, Event).Unwrap());
+end function;
+
+function Key(S: State; Code: Console.Key): State;
+begin
+  return Send(S, Console.Event.KeyPressed(Code, Plain));
+end function;
+
+function TypeIn(S: State; Text: string): State;
+begin
+  return Send(S, Console.Event.TextEntered(Text, Plain));
+end function;
+
+@Test.Fact
+procedure RadioMovementStopsAtTheEnds();
+begin
+  const Start: State := Actions.Update(State(), Message.Toggle);
+  const Last: State := Key(Start, Console.Key.Down);
+  Assert.IsTrue(not Start.Mail);
+  Assert.Equal('Monthly', Choices.Intervals[Last.Frequency]);
+  Assert.Equal(Last, Key(Last, Console.Key.Down));
+  Assert.Equal(0, Key(Last, Console.Key.Home).Frequency);
+  Assert.IsTrue(
+    Actions.InputFor(Start, 'first', Console.Event.KeyPressed(Console.Key.Up, Plain)) = None
+  );
+end procedure;
+
+@Test.Fact
+procedure NoMatchKeepsTheLanguageUntilAChoiceExists();
+begin
+  const Opened: State := Actions.Update(State(), Message.Open(Choices.Picker.Language));
+  const Empty: State := Key(TypeIn(Opened, 'q'), Console.Key.Enter);
+  Assert.IsTrue(Actions.IsEditing(Empty));
+  Assert.Equal(0, Choices.Matches(Empty).Length());
+  Assert.Equal(Opened.Language, Empty.Language);
+
+  const Reset: State := Key(Empty, Console.Key.Backspace);
+  const Chosen: State := Key(TypeIn(Reset, 'Ru'), Console.Key.Enter);
+  Assert.IsTrue(not Actions.IsEditing(Chosen));
+  Assert.Equal('Rust', Choices.Languages[Chosen.Language]);
+end procedure;
+
+@Test.Fact
+procedure TeamChangesSurviveFilteringAndCanBeCancelled();
+begin
+  const Opened: State := Actions.Update(State(), Message.Open(Choices.Picker.Teams));
+  const Changed: State := TypeIn(TypeIn(Opened, 'do'), ' ');
+  Assert.IsTrue(Changed.Pending[0] and Changed.Pending[3]);
+  Assert.Equal(Opened.Selected, Key(Changed, Console.Key.Escape).Selected);
+
+  const Other: State := Key(Key(Changed, Console.Key.Backspace), Console.Key.Backspace);
+  const Saved: State := Key(TypeIn(Other, ' '), Console.Key.Enter);
+  Assert.IsTrue(not Saved.Selected[0] and Saved.Selected[3]);
+  Assert.IsTrue(not Actions.IsEditing(Saved));
+end procedure;
+
+end unit;
+

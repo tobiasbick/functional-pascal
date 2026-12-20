@@ -1,0 +1,48 @@
+// [Documentation](../../../README.md#social-and-media)
+
+unit Pages.Social.State;
+
+uses Std.Ui.Gui.Social as S;
+
+// Committed reactions, sales and media positions.
+public type State = record
+  // Thread reactions.
+  public Posts: array of S.Reaction := [
+    S.Reaction(Likes := 12, Liked := true),
+    S.Reaction(Likes := 3),
+    S.Reaction()
+  ];
+  // Sales total.
+  public Revenue: float64 := 48210.0;
+  // Current slide.
+  public Slide: int32 := 1;
+  // View center and zoom.
+  public Camera: S.Camera := S.Camera();
+  // Crop rectangle.
+  public Crop: S.Region := S.Region();
+  // Comparison position.
+  public Split: float32 := 0.45;
+  // First visible card.
+  public Deck: int64 := 0;
+end record;
+
+// Social and media changes.
+public type Message = enum
+  // Apply Value to comment Index.
+  React(Index: int64; Value: S.Reaction);
+  // Increase revenue.
+  Sale;
+  // Activate slide Index.
+  Show(Index: int32);
+  // Save camera Value.
+  Zoom(Value: S.Camera);
+  // Keep crop Value.
+  Cut(Value: S.Region);
+  // Move the divider to Value.
+  Divide(Value: float32);
+  // Remove the card in Direction.
+  Flick(Direction: int32);
+end enum;
+
+end unit;
+

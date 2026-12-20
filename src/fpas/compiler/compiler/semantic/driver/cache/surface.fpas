@@ -1,0 +1,111 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+
+unit Compiler.Semantic.Driver.Cache.Surface;
+
+uses Std.Test.Native as Bytes;
+
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Wire.Stream as Wire;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+function Mentions(Tag: Nodes.Kind): boolean;
+begin
+  return (Tag = Nodes.Kind.Name) or (Tag = Nodes.Kind.NamedType)
+    or (Tag = Nodes.Kind.NamePattern) or (Tag = Nodes.Kind.Annotation);
+end function;
+
+procedure Describe(
+  var Output: Wire.Writer;
+  Source: Pool.SyntaxFile;
+  Id: int64;
+  var Required: dict of string to boolean
+);
+begin
+  const Item: Nodes.Node := Pool.Read(Source.Tree, Id);
+  Wire.Number(var Output, Nodes.KindCode(Item.Tag));
+  Wire.Text(var Output, Item.Name);
+  Wire.Text(var Output, Item.Modifier);
+  Wire.Flag(var Output, Item.Exported);
+  if (Item.Tag = Nodes.Kind.Literal) or (Item.Tag = Nodes.Kind.LiteralPattern) then
+    const Data: array of uint8 := Source.Document.Tokens;
+    Wire.Frame(var Output, Bytes.SliceBytes(Data, Item.StartByte, Item.EndByte - Item.StartByte));
+  end if;
+
+  if (Item.Name <> '') and Mentions(Item.Tag) then
+    const Name: Scopes.PathName := Scopes.Split(Item.Name);
+    if Name.Rest = '' then
+      Required[Name.First] := true;
+    end if;
+  end if;
+
+  const Callable: boolean := (Item.Tag = Nodes.Kind.Routine) or (Item.Tag = Nodes.Kind.Method)
+    or (Item.Tag = Nodes.Kind.Closure);
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Detail: Nodes.Node := Pool.Read(Source.Tree, Child);
+    if not Callable or (Detail.Tag <> Nodes.Kind.Block) then
+      Describe(var Output, Source, Child, var Required);
+    end if;
+
+    Child := Detail.NextSibling;
+  end while;
+
+  Wire.Number(var Output, -1);
+end procedure;
+
+// Fingerprint the public syntax and local definitions it references. Ignore routine bodies, trivia and offsets.
+public function Digest(Source: Pool.SyntaxFile): array of uint8;
+begin
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Text(var Output, Source.Heading.Name);
+  for Use: Nodes.UsesItem in Source.Heading.UsesItems do
+    Wire.Text(var Output, Use.UnitName);
+    Wire.Text(var Output, Use.Alias);
+  end for;
+
+  Wire.Text(var Output, '');
+
+  var Declarations: dict of string to int64 := [:];
+  var Required: dict of string to boolean := [:];
+  var Pending: array of string := [];
+  const Root: Nodes.Node := Pool.Read(Source.Tree, Source.Root);
+  var Child: int64 := Root.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Pool.Read(Source.Tree, Child);
+    if (Item.Tag <> Nodes.Kind.Block) and (Item.Name <> '') and not (Item.Name in Declarations) then
+      Declarations[Item.Name] := Child;
+      if Item.Exported then
+        Pending := Pending + [Item.Name];
+      end if;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  var Described: dict of string to boolean := [:];
+  var Slot: int64 := 0;
+  while Slot < Pending.Length() do
+    const Name: string := Pending[Slot];
+    Slot := Slot + 1;
+    if Name in Described then
+      continue;
+    end if;
+
+    Describe(var Output, Source, Declarations[Name], var Required);
+    Described[Name] := true;
+    for Need: string in Required do
+      if (Need in Declarations) and not (Need in Described) then
+        Pending := Pending + [Need];
+      end if;
+    end for;
+
+    Required := [:];
+  end while;
+
+  return Fingerprints.ContentDigest(Wire.Finish(Output));
+end function;
+
+end unit;
+

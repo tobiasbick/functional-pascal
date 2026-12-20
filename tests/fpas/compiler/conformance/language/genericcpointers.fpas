@@ -1,0 +1,87 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.GenericCPointers;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const InvalidTarget: string := 'cpointer needs a C-compatible or opaque target type';
+
+@Test.Fact
+procedure CallsAnInferredCFunctionPointer();
+begin
+  Harness.RunSource(
+    'program Fixture; uses Std.Interop.C as C; library Host ''host'';'#10
+    'function Apply of T(Value: T; Operation: cpointer of function(Item: T): T): T;'#10
+    'begin return Operation(Value); end function;'#10
+    'function AddOne(Item: int64): int64; begin return Item + 1; end function;'#10
+    'begin'#10
+    '  const Address: cpointer of function(Item: int64): int64 := C.Callback(AddOne);'#10
+    '  if Apply(41, Address) <> 42 then panic(''wrong result''); end if;'#10
+    'end; end program;',
+    0, '', []
+  );
+end procedure;
+
+@Test.Fact
+procedure AcceptsSpecializedSignatures();
+begin
+  Harness.RunSource(
+    'program Fixture;'#10
+    'type Box of T = record Next: option of Box of T;'#10
+    '  Call: option of cpointer of function(Value: T): T; end record;'#10
+    'procedure Apply of T(Item: T); begin'#10
+    '  const Address: option of cpointer of procedure(var Value: T) := None;'#10
+    '  discard Address;'#10
+    'end procedure;'#10
+    'begin const Text: Box of string := Box(Next := None, Call := None);'#10
+    '  discard Text; Apply(42); end; end program;',
+    0, '', []
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'type Box of T = record Call: option of cpointer of procedure(Value: T); end record;'#10
+  'type Wrap of U = record Inner: Box of U; end record; type Bad = Wrap of array of int64;'
+)
+@Test.InlineData(
+  'type Box of T = enum SomeCall(Value: cpointer of function(): T); Empty; end enum;'#10
+  'type Bad = Box of function(): int64;'
+)
+@Test.InlineData(
+  'type Box of T = record Call: cpointer of procedure(var Value: T); end record;'#10
+  'type Bad = Box of string;'
+)
+@Test.InlineData(
+  'type Box of T = record Call: cpointer of function(Value: T): array of int64; end record;'
+)
+procedure RejectsInvalidSignatures(Declarations: string);
+begin
+  Harness.RejectDeclarations(Declarations, ['FP3000', InvalidTarget]);
+end procedure;
+
+@Test.Fact
+procedure RechecksAnImportedRoutineForEachTypeArgument();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'callbacks.fpas',
+    'unit Callbacks;'#10
+    'public procedure Apply of T(Item: T); begin'#10
+    '  const Address: option of cpointer of procedure(var Value: T) := None;'#10
+    '  discard Address;'#10
+    'end procedure; end unit;'
+  );
+  const Header: string := 'program Fixture; uses Callbacks as Api; begin Api.Apply(42); ';
+  Harness.Write(Work.Directory, 'main.fpas', Header + 'end; end program;');
+  Harness.Compile(Work.Directory, 'main.fpas', 'valid.exe');
+  Harness.Run(Work.Directory, 'valid.exe', [], 0, '', []);
+
+  Harness.Write(Work.Directory, 'main.fpas', Header + 'Api.Apply(''bad''); end; end program;');
+  Harness.Reject(Work.Directory, 'main.fpas', ['FP3000', InvalidTarget]);
+end procedure;
+
+end unit;
+

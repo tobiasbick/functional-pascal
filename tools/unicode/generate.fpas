@@ -1,0 +1,426 @@
+// [Documentation](../../docs/pascal/std/text/unicode.md#regenerate-the-tables)
+
+program GenerateUnicode;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.TreeMap as Sorted;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Text.Builder as Text;
+uses Std.Text.Strings as Strings;
+
+type Mapping = Sorted.Table of (int64, array of int64);
+
+type Span = record
+  public Low: int64;
+  public High: int64;
+  public Value: int64;
+end record;
+
+type Composition = record
+  public Left: int64;
+  public Right: int64;
+  public ResultCode: int64;
+end record;
+
+const Categories: array of string := [
+  'Cn', 'Lu', 'Ll', 'Lt', 'Lm', 'Lo', 'Mn', 'Mc', 'Me', 'Nd', 'Nl', 'No', 'Pc', 'Pd', 'Ps', 'Pe',
+  'Pi', 'Pf', 'Po', 'Sm', 'Sc', 'Sk', 'So', 'Zs', 'Zl', 'Zp', 'Cc', 'Cf', 'Cs', 'Co'
+];
+const Breaks: array of string := [
+  'Other', 'CR', 'LF', 'Control', 'Extend', 'Regional_Indicator', 'Prepend',
+  'SpacingMark', 'L', 'V', 'T', 'LV', 'LVT', 'ZWJ'
+];
+
+function Hex(Value: string): int64;
+begin
+  var Number: int64 := 0;
+  for Byte: uint8 in Value.ToUtf8Bytes() do
+    const Code: int64 := cast Byte as int64;
+    const Digit: int64 := if Code <= 57 then
+      Code - 48
+    else
+      Code - 55
+    end if;
+    Number := Number * 16 + Digit;
+  end for;
+
+  return Number;
+end function;
+
+function Digits(Value: string): int64;
+begin
+  var Number: int64 := 0;
+  for Byte: uint8 in Value.ToUtf8Bytes() do
+    Number := Number * 10 + cast (Byte - 48) as int64;
+  end for;
+
+  return Number;
+end function;
+
+function WordPart(Value: int64): string;
+begin
+  const Alphabet: string := '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz{|';
+  return cast Alphabet[Value] as string;
+end function;
+
+function Pack(Value: int64): string;
+begin
+  return WordPart(Value div 262144) + WordPart((Value div 4096) mod 64) +
+    WordPart((Value div 64) mod 64) + WordPart(Value mod 64);
+end function;
+
+function Sequence(Value: string): array of int64;
+begin
+  if Value = '' then
+    return [];
+  end if;
+
+  return Arrays.Map(Strings.Split(Value, ' '), Hex);
+end function;
+
+function Columns(Line: string): array of string;
+begin
+  const Content: string := Strings.Trim(Strings.Split(Line, '#')[0]);
+  if Content = '' then
+    return [];
+  end if;
+
+  return Arrays.Map(Strings.Split(Content, ';'), Strings.Trim);
+end function;
+
+function Rows(Path: string): array of string;
+begin
+  return Strings.Split(File.ReadText(Path).Unwrap(), #10);
+end function;
+
+function Range(Spelling: string; Key: int64): Span;
+begin
+  const Parts: array of string := Strings.Split(Spelling, '..');
+  return Span(Low := Hex(Parts[0]), High := Hex(Parts[Parts.Length() - 1]), Value := Key);
+end function;
+
+function IndexOf(Items: array of string; Wanted: string): int64;
+begin
+  return case Arrays.FindIndex(
+    Items, function(Item: string): boolean begin
+      return Item = Wanted;
+    end function
+  ) of
+    when Some(const At: int64): At;
+    when None: -1;
+  end case;
+end function;
+
+function NamedRanges(
+  Path: string;
+  Names: array of string;
+  Field: int64;
+  Parent: string
+): array of Span;
+begin
+  var Output: ArrayList.Buffer of Span := ArrayList.Empty();
+  for Line: string in Rows(Path) do
+    const Fields: array of string := Columns(Line);
+    if (Fields.Length() > Field) and ((Parent = '') or (Fields[1] = Parent)) then
+      const Key: int64 := IndexOf(Names, Fields[Field]);
+      if Key >= 0 then
+        ArrayList.Append(var Output, Range(Fields[0], Key + 1));
+      end if;
+    end if;
+  end for;
+
+  return ArrayList.Finish(Output);
+end function;
+
+function SpanBytes(Values: array of Span): string;
+begin
+  const Ordered: array of Span := Arrays.SortBy(
+    Values, function(Left: Span; Right: Span): boolean begin
+      return Left.Low < Right.Low;
+    end function
+  );
+  var Output: Text.Buffer := Text.Empty();
+  if Ordered.Length() = 0 then
+    return '';
+  end if;
+  var Current: Span := Ordered[0];
+  for At: int64 := 1 to Ordered.Length() - 1 do
+    const Next: Span := Ordered[At];
+    if (Current.Value = Next.Value) and (Next.Low = Current.High + 1) then
+      Current := Span(Low := Current.Low, High := Next.High, Value := Current.Value);
+    else
+      Text.Append(var Output, Pack(Current.Low) + Pack(Current.High) + Pack(Current.Value));
+      Current := Next;
+    end if;
+  end for;
+
+  Text.Append(var Output, Pack(Current.Low) + Pack(Current.High) + Pack(Current.Value));
+  return Text.Finish(Output);
+end function;
+
+procedure WriteTable(var Output: Text.Buffer; Name: string; Bytes: string);
+begin
+  Text.Append(var Output, 'public const ' + Name + ': string := ''' + Bytes + ''';'#10#10);
+  if Name <> 'CategoryNames' then
+    Text.Append(
+      var Output, 'public const ' + Name +
+        'Words: array of uint32 := Tables.Unpack(' + Name + ');'#10#10
+    );
+  end if;
+end procedure;
+
+procedure WriteMapping(var Output: Text.Buffer; Name: string; Map: Mapping);
+begin
+  var Index: Text.Buffer := Text.Empty();
+  var Values: Text.Buffer := Text.Empty();
+  var Offset: int64 := 0;
+  for Entry: Sorted.Entry of (int64, array of int64) in Sorted.Entries(Map) do
+    Text.Append(var Index, Pack(Entry.Key) + Pack(Offset) + Pack(Entry.Value.Length()));
+    for Point: int64 in Entry.Value do
+      Text.Append(var Values, Pack(Point));
+      Offset := Offset + 1;
+    end for;
+  end for;
+
+  WriteTable(var Output, Name + 'Index', Text.Finish(Index));
+  WriteTable(var Output, Name + 'Values', Text.Finish(Values));
+end procedure;
+
+function Header(Name: string): Text.Buffer;
+begin
+  var Output: Text.Buffer := Text.Empty();
+  Text.Append(
+    var Output,
+    '// [Documentation](../../../../../../docs/pascal/std/text/unicode.md#source)'#10#10 +
+    'unit Std.Text.Unicode.Data.' + Name + ';'#10#10 +
+    'uses Std.Text.Unicode.Tables as Tables;'#10#10 +
+    '// Generated from Unicode 17.0.0 data. See the Unicode license in bin/LICENSE.'#10#10
+  );
+  return Output;
+end function;
+
+procedure Save(var Output: Text.Buffer; Directory: string; Name: string);
+begin
+  Text.Append(var Output, 'end unit;'#10#10);
+  discard File.WriteText(Directory + '/' + Name + '.fpas', Text.Finish(Output)).Unwrap();
+end procedure;
+
+function Contains(Spans: array of Span; Code: int64): boolean;
+begin
+  for Item: Span in Spans do
+    if (Code >= Item.Low) and (Code <= Item.High) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+procedure GenerateCore(Root: string; Destination: string);
+begin
+  const Excluded: array of Span := NamedRanges(
+    Root + '/DerivedNormalizationProps.txt', ['Full_Composition_Exclusion'], 1, ''
+  );
+  var Groups: ArrayList.Buffer of Span := ArrayList.Empty();
+  var Classes: ArrayList.Buffer of Span := ArrayList.Empty();
+  var Pairs: ArrayList.Buffer of Composition := ArrayList.Empty();
+  var Canonical: Mapping := Sorted.Empty();
+  var Compatible: Mapping := Sorted.Empty();
+  var Upper: Mapping := Sorted.Empty();
+  var Lower: Mapping := Sorted.Empty();
+  var RangeStart: int64 := -1;
+
+  for Line: string in Rows(Root + '/UnicodeData.txt') do
+    if Line <> '' then
+      const Fields: array of string := Strings.Split(Line, ';');
+      const Code: int64 := Hex(Fields[0]);
+      const Category: int64 := IndexOf(Categories, Fields[2]);
+      if Strings.EndsWith(Fields[1], ', First>') then
+        RangeStart := Code;
+      else
+        const FromCode: int64 := if RangeStart < 0 then
+          Code
+        else
+          RangeStart
+        end if;
+        ArrayList.Append(var Groups, Span(Low := FromCode, High := Code, Value := Category));
+        const Class: int64 := Digits(Fields[3]);
+        if Class <> 0 then
+          ArrayList.Append(var Classes, Span(Low := FromCode, High := Code, Value := Class));
+        end if;
+
+        RangeStart := -1;
+      end if;
+
+      if Fields[5] <> '' then
+        if Fields[5][0] = '<' then
+          const Parts: array of string := Strings.Split(Fields[5], ' ');
+          Sorted.Set(
+            var Compatible,
+            Code,
+            Arrays.Map(Arrays.Slice(Parts, 1, Parts.Length() - 1), Hex)
+          );
+        else
+          const Items: array of int64 := Sequence(Fields[5]);
+          Sorted.Set(var Canonical, Code, Items);
+          if (Items.Length() = 2) and not Contains(Excluded, Code) then
+            ArrayList.Append(
+              var Pairs,
+              Composition(Left := Items[0], Right := Items[1], ResultCode := Code)
+            );
+          end if;
+        end if;
+      end if;
+
+      if Fields[12] <> '' then
+        Sorted.Set(var Upper, Code, [Hex(Fields[12])]);
+      end if;
+
+      if Fields[13] <> '' then
+        Sorted.Set(var Lower, Code, [Hex(Fields[13])]);
+      end if;
+    end if;
+  end for;
+
+  for Line: string in Rows(Root + '/SpecialCasing.txt') do
+    const Fields: array of string := Columns(Line);
+    if (Fields.Length() >= 5) and (Fields[4] = '') then
+      const Code: int64 := Hex(Fields[0]);
+      Sorted.Set(var Lower, Code, Sequence(Fields[1]));
+      Sorted.Set(var Upper, Code, Sequence(Fields[3]));
+    end if;
+  end for;
+  var Full: Mapping := Sorted.Empty();
+  var Simple: Mapping := Sorted.Empty();
+  for Line: string in Rows(Root + '/CaseFolding.txt') do
+    const Fields: array of string := Columns(Line);
+    if Fields.Length() >= 3 then
+      const Code: int64 := Hex(Fields[0]);
+      if (Fields[1] = 'C') or (Fields[1] = 'F') then
+        Sorted.Set(var Full, Code, Sequence(Fields[2]));
+      end if;
+
+      if (Fields[1] = 'C') or (Fields[1] = 'S') then
+        Sorted.Set(var Simple, Code, Sequence(Fields[2]));
+      end if;
+    end if;
+  end for;
+
+  var Equivalents: Mapping := Sorted.Empty();
+  for Entry: Sorted.Entry of (int64, array of int64) in Sorted.Entries(Simple) do
+    const Key: int64 := Entry.Value[0];
+    const Existing: array of int64 := case Sorted.TryGet(Equivalents, Key) of
+      when Some(const Items: array of int64): Items;
+      when None: [Key];
+    end case;
+    Sorted.Set(var Equivalents, Key, Existing + [Entry.Key]);
+  end for;
+
+  var CaseData: Text.Buffer := Header('Casing');
+  WriteMapping(var CaseData, 'Upper', Upper);
+  WriteMapping(var CaseData, 'Lower', Lower);
+  WriteMapping(var CaseData, 'FullFold', Full);
+  WriteMapping(var CaseData, 'SimpleFold', Simple);
+  WriteMapping(var CaseData, 'Equivalents', Equivalents);
+  Save(var CaseData, Destination, 'casing');
+
+  var NormalData: Text.Buffer := Header('Normalization');
+  WriteMapping(var NormalData, 'Canonical', Canonical);
+  WriteMapping(var NormalData, 'Compatible', Compatible);
+  WriteTable(var NormalData, 'CombiningClasses', SpanBytes(ArrayList.Finish(Classes)));
+  const Compositions: array of Composition := Arrays.SortBy(
+    ArrayList.Finish(Pairs), function(Left: Composition; Right: Composition): boolean begin
+      return (Left.Left < Right.Left) or ((Left.Left = Right.Left) and (Left.Right < Right.Right));
+    end function
+  );
+  var Composed: Text.Buffer := Text.Empty();
+  for Pair: Composition in Compositions do
+    Text.Append(var Composed, Pack(Pair.Left) + Pack(Pair.Right) + Pack(Pair.ResultCode));
+  end for;
+
+  WriteTable(var NormalData, 'Compositions', Text.Finish(Composed));
+  Save(var NormalData, Destination, 'normalization');
+
+  var Properties: Text.Buffer := Header('Properties');
+  WriteTable(var Properties, 'Categories', SpanBytes(ArrayList.Finish(Groups)));
+  WriteTable(var Properties, 'CategoryNames', Strings.Join(Categories, ''));
+  WriteTable(
+    var Properties, 'Cased', SpanBytes(
+      NamedRanges(
+        Root + '/DerivedCoreProperties.txt', ['Cased'], 1, ''
+      )
+    )
+  );
+  WriteTable(
+    var Properties, 'CaseIgnorable', SpanBytes(
+      NamedRanges(
+        Root + '/DerivedCoreProperties.txt', ['Case_Ignorable'], 1, ''
+      )
+    )
+  );
+  WriteTable(
+    var Properties, 'WhiteSpace', SpanBytes(
+      NamedRanges(
+        Root + '/PropList.txt', ['White_Space'], 1, ''
+      )
+    )
+  );
+  Save(var Properties, Destination, 'properties');
+end procedure;
+
+procedure GenerateGraphemes(Root: string; Destination: string);
+begin
+  var GraphemeData: Text.Buffer := Header('Graphemes');
+  WriteTable(
+    var GraphemeData, 'Boundaries', SpanBytes(
+      NamedRanges(
+        Root + '/auxiliary/GraphemeBreakProperty.txt', Breaks, 1, ''
+      )
+    )
+  );
+  WriteTable(
+    var GraphemeData, 'Pictographic', SpanBytes(
+      NamedRanges(
+        Root + '/emoji/emoji-data.txt', ['Extended_Pictographic'], 1, ''
+      )
+    )
+  );
+  WriteTable(
+    var GraphemeData, 'Indic', SpanBytes(
+      NamedRanges(
+        Root + '/DerivedCoreProperties.txt', ['Consonant', 'Extend', 'Linker'], 2, 'InCB'
+      )
+    )
+  );
+  Save(var GraphemeData, Destination, 'graphemes');
+end procedure;
+
+procedure GenerateCellWidths(Root: string; Destination: string);
+begin
+  var WidthData: Text.Buffer := Header('CellWidths');
+  WriteTable(
+    var WidthData, 'Wide', SpanBytes(NamedRanges(Root + '/EastAsianWidth.txt', ['W', 'F'], 1, ''))
+  );
+  WriteTable(
+    var WidthData, 'Emoji', SpanBytes(
+      NamedRanges(Root + '/emoji/emoji-data.txt', ['Emoji_Presentation'], 1, '')
+    )
+  );
+  Save(var WidthData, Destination, 'cellwidths');
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() <> 2 then
+    panic('Expected Unicode data directory and output directory');
+  end if;
+
+  GenerateCore(Args[0], Args[1]);
+  GenerateGraphemes(Args[0], Args[1]);
+  GenerateCellWidths(Args[0], Args[1]);
+end;
+
+end program;
+

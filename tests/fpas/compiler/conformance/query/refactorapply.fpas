@@ -1,0 +1,306 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Query.RefactorApply;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Native as Bytes;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const UnitText: string := 'unit Math;'#13#10'public function Read(): int64;'#13#10
+  'begin return 1; end function;'#13#10'end unit;'#13#10;
+const MainText: string := 'program Sample;'#10'uses Math as Math;'#10
+  'begin discard Math.Read(); end; end program;'#10;
+const LibraryText: string := '{"version":1,"kind":"units","name":"lib","namespaces":["Math"],"exports":["Math"]}';
+
+procedure Setup(Directory: string);
+begin
+  Harness.Write(Directory, 'math.fpas', UnitText);
+  Harness.Write(Directory, 'main.fpas', MainText);
+  Harness.Write(Directory, 'lib.fpasproj', LibraryText);
+  Harness.Write(
+    Directory, 'app.fpasproj',
+    '{"version":1,"kind":"program","name":"app","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Directory,
+    'suite.workspace',
+    '{"version":1,"projects":["lib.fpasproj","app.fpasproj"]}'
+  );
+end procedure;
+
+function Preview(Directory: string; Name: string): string;
+begin
+  const Row: Harness.Execution := Harness.Compiler(
+    Directory,
+    [
+      'refactor',
+      'rename',
+      'suite.workspace',
+      '--file',
+      'math.fpas',
+      '--line',
+      '2',
+      '--column',
+      '17',
+      '--new-name',
+      Name
+    ],
+    0
+  );
+  Assert.Equal('', Row.Diagnostic);
+  Harness.ExpectText(Row.Output, ['"status":"ok"', '"plan":{"operation":"rename"', '"inputs":{']);
+  return Row.Output;
+end function;
+
+function ApplyPlan(Directory: string; Plan: string; Code: int64): string;
+begin
+  Harness.Write(Directory, 'rename.json', Plan);
+  const Row: Harness.Execution := Harness.Compiler(
+    Directory,
+    ['refactor', 'apply', '--plan', 'rename.json'],
+    Code
+  );
+  Assert.Equal('', Row.Diagnostic);
+  discard Json.Parse(Row.Output.ToUtf8Bytes()).Unwrap();
+  return Row.Output;
+end function;
+
+procedure ExpectOriginals(Directory: string);
+begin
+  Assert.Equal(UnitText, File.ReadText(Harness.Join(Directory, 'math.fpas')).Unwrap());
+  Assert.Equal(MainText, File.ReadText(Harness.Join(Directory, 'main.fpas')).Unwrap());
+end procedure;
+
+function ReplaceFirst(Content: string; Old: string; NewText: string): string;
+begin
+  const Data: array of uint8 := Content.ToUtf8Bytes();
+  const Needle: array of uint8 := Old.ToUtf8Bytes();
+  for Index: int64 := 0 to Data.Length() - Needle.Length() do
+    if Bytes.SliceBytes(Data, Index, Needle.Length()) = Needle then
+      const Rest: int64 := Index + Needle.Length();
+      return Utf8.Decode(
+        Bytes.SliceBytes(Data, 0, Index) + NewText.ToUtf8Bytes() +
+        Bytes.SliceBytes(Data, Rest, Data.Length() - Rest)
+      ).Unwrap();
+    end if;
+  end for;
+
+  panic('Test report did not contain the field to edit');
+end function;
+
+@Test.Fact
+procedure AppliesCheckedWorkspaceEditsAndRecognizesTheirAfterState();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Setup(Work.Directory);
+  const Plan: string := Preview(Work.Directory, 'Calculate');
+  ExpectOriginals(Work.Directory);
+  const Applied: string := ApplyPlan(Work.Directory, Plan, 0);
+  Harness.ExpectText(
+    Applied, [
+      '"status":"applied"',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'math.fpas') + ',"status":"applied"}',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'main.fpas') + ',"status":"applied"}'
+    ]
+  );
+  Assert.Equal(
+    ReplaceFirst(UnitText, 'Read', 'Calculate'),
+    File.ReadText(Harness.Join(Work.Directory, 'math.fpas')).Unwrap()
+  );
+  Assert.Equal(
+    ReplaceFirst(MainText, 'Read', 'Calculate'),
+    File.ReadText(Harness.Join(Work.Directory, 'main.fpas')).Unwrap()
+  );
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'math.fpas.fpas-refactor')).Unwrap());
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'main.fpas.fpas-refactor')).Unwrap());
+  Assert.ContainsText('"status":"already_applied"', ApplyPlan(Work.Directory, Plan, 0));
+  Assert.ContainsText(
+    '"status":"no_change"',
+    ApplyPlan(Work.Directory, Preview(Work.Directory, 'Calculate'), 0)
+  );
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--progress=off', 'check', 'suite.workspace'],
+    0
+  );
+  Assert.Equal('', Checked.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure RefusesPlansAfterAnUneditedInputChanges();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Setup(Work.Directory);
+  const Plan: string := Preview(Work.Directory, 'Calculate');
+  Harness.Write(Work.Directory, 'lib.fpasproj', LibraryText + #10);
+  Assert.ContainsText('"status":"stale_plan"', ApplyPlan(Work.Directory, Plan, 1));
+  ExpectOriginals(Work.Directory);
+  Assert.Equal(
+    LibraryText + #10,
+    File.ReadText(Harness.Join(Work.Directory, 'lib.fpasproj')).Unwrap()
+  );
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'math.fpas.fpas-refactor')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectsTamperedOrInvalidPlansBeforeWriting();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Setup(Work.Directory);
+  const Plan: string := Preview(Work.Directory, 'Calculate');
+  const Tampered: string := ReplaceFirst(
+    Plan,
+    '"newText":"Calculate"',
+    '"newText":"SomethingElse"'
+  );
+  Harness.ExpectText(
+    ApplyPlan(Work.Directory, Tampered, 1),
+    ['"status":"invalid_plan"', 'edits differ']
+  );
+  Assert.ContainsText('"status":"invalid_plan"', ApplyPlan(Work.Directory, '{"version":1}', 1));
+  ExpectOriginals(Work.Directory);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'math.fpas.fpas-refactor')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure FinishesStagingBeforeAnySourceReplacement();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Setup(Work.Directory);
+  const Plan: string := Preview(Work.Directory, 'Calculate');
+  discard Dir.Create(Harness.Join(Work.Directory, 'main.fpas.fpas-refactor')).Unwrap();
+  const Blocked: string := ApplyPlan(Work.Directory, Plan, 1);
+  Harness.ExpectText(
+    Blocked,
+    [
+      '"status":"apply_failed"',
+      'main.fpas.fpas-refactor',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'math.fpas') + ',"status":"unchanged"}'
+    ]
+  );
+  ExpectOriginals(Work.Directory);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'math.fpas.fpas-refactor')).Unwrap());
+  Assert.IsTrue(Fs.Exists(Harness.Join(Work.Directory, 'main.fpas.fpas-refactor')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure AppliesAPlanCreatedFromASymbolRename();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Setup(Work.Directory);
+  const Row: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    [
+      'refactor',
+      'rename',
+      'suite.workspace',
+      '--symbol',
+      'Math.Read',
+      '--new-name',
+      'Calculate'
+    ],
+    0
+  );
+  Assert.Equal('', Row.Diagnostic);
+  Harness.ExpectText(
+    Row.Output,
+    [
+      '"status":"ok"',
+      '"plan":{"operation":"rename"',
+      '"file":' + Harness.JsonPath(Work.Directory, 'math.fpas') + ',"line":2,"column":17'
+    ]
+  );
+  using const Other: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'portable-plan.json', Row.Output);
+  const PlanPath: string := Harness.Join(Work.Directory, 'portable-plan.json');
+  const Applied: string := Harness.Compiler(
+    Other.Directory,
+    ['refactor', 'apply', '--plan', PlanPath],
+    0
+  ).Output;
+  Harness.ExpectText(
+    Applied, [
+      '"status":"applied"',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'math.fpas') + ',"status":"applied"}',
+      '{"file":' + Harness.JsonPath(Work.Directory, 'main.fpas') + ',"status":"applied"}'
+    ]
+  );
+  Assert.Equal(
+    ReplaceFirst(UnitText, 'Read', 'Calculate'),
+    File.ReadText(Harness.Join(Work.Directory, 'math.fpas')).Unwrap()
+  );
+  Assert.Equal(
+    ReplaceFirst(MainText, 'Read', 'Calculate'),
+    File.ReadText(Harness.Join(Work.Directory, 'main.fpas')).Unwrap()
+  );
+  Assert.ContainsText('"status":"already_applied"', ApplyPlan(Work.Directory, Row.Output, 0));
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['--progress=off', 'check', 'suite.workspace'],
+    0
+  );
+  Assert.Equal('', Checked.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure RenamePlanWorksWithDryRunAndEditApply();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Setup(Work.Directory);
+  const Row: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    [
+      'refactor',
+      'rename',
+      'suite.workspace',
+      '--symbol',
+      'Math.Read',
+      '--new-name',
+      'Calculate'
+    ],
+    0
+  );
+  Assert.Equal('', Row.Diagnostic);
+  Harness.ExpectText(Row.Output, ['"planId":', '"files":[', '"beforeHash":', '"afterHash":']);
+  Harness.Write(Work.Directory, 'rename.json', Row.Output);
+  const DryRefactor: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['refactor', 'apply', '--plan', 'rename.json', '--dry-run'],
+    0
+  );
+  Harness.ExpectText(DryRefactor.Output, ['"status":"ok"', '"planId":']);
+  ExpectOriginals(Work.Directory);
+
+  const DryEdit: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['edit', '--plan', 'rename.json', '--dry-run'],
+    0
+  );
+  Assert.Equal('', DryEdit.Diagnostic);
+  ExpectOriginals(Work.Directory);
+
+  const Applied: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['edit', '--plan', 'rename.json'],
+    0
+  );
+  Assert.Equal('', Applied.Diagnostic);
+  Assert.Equal(
+    ReplaceFirst(UnitText, 'Read', 'Calculate'),
+    File.ReadText(Harness.Join(Work.Directory, 'math.fpas')).Unwrap()
+  );
+  Assert.Equal(
+    ReplaceFirst(MainText, 'Read', 'Calculate'),
+    File.ReadText(Harness.Join(Work.Directory, 'main.fpas')).Unwrap()
+  );
+end procedure;
+
+end unit;
+

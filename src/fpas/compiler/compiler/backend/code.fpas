@@ -1,0 +1,451 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#code-state)
+
+unit Compiler.Backend.Code;
+
+uses Std.Text.Format as Format;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Program as SsaProgram;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Word fields of the code state. Get and Put read and write them.
+// Owned executable file buffer.
+const File: uint64 := 0;
+
+// Owned buffer of fixup records: site, index, target.
+public const Fixups: uint64 := 1;
+// Owned file offsets by function.
+public const FunctionOffsets: uint64 := 2;
+// Owned file offsets by string index.
+public const StringOffsets: uint64 := 3;
+// Owned routine indices of the runtime ABI entry points.
+public const ImportRoutines: uint64 := 4;
+// Owned stub file offsets of bound imports, or Missing.
+public const RuntimeEntries: uint64 := 5;
+// Owned routine indices of selected runtime bindings, or Missing.
+public const EntryRoutines: uint64 := 6;
+// Owned C ABI stub file offsets by function, or zero.
+public const Callbacks: uint64 := 7;
+// Owned file offsets of C library lists.
+public const Libraries: uint64 := 8;
+// Owned file offsets by reachable graph descriptor.
+public const GraphOffsets: uint64 := 9;
+// Owned buffer of platform symbols: file address, file len, symbol address, symbol len, slot.
+public const PlatformSymbols: uint64 := 10;
+
+// Owned buffer of raw Mem.Address pointers allocated for platform symbol strings.
+const PlatformOwned: uint64 := 11;
+
+// C signatures of managed callback adapters. Raw callbacks use their routine signatures.
+public const CallbackSignatures: uint64 := 12;
+// File offset of the type layout table used by assertions.
+public const AssertionLayouts: uint64 := 13;
+// Nonzero if a reachable routine can schedule parallel work.
+public const ParallelFlag: uint64 := 14;
+// Nonzero if a mutable global can be accessed through a place.
+public const GlobalPlaces: uint64 := 15;
+// Address of writable global storage in the executable.
+public const GlobalData: uint64 := 16;
+// Trap offset for a concurrent access to a mutable global.
+public const GlobalConcurrent: uint64 := 17;
+// Trap offset for integer overflow.
+public const Overflow: uint64 := 18;
+// Trap offset for integer division by zero.
+public const IntegerZeroDivisor: uint64 := 19;
+// Trap offset for a floating-point result outside its range.
+public const FloatOverflow: uint64 := 20;
+// Trap offset for floating-point division by zero.
+public const FloatZeroDivisor: uint64 := 21;
+// Trap offset for an invalid floating-point conversion.
+public const FloatConversion: uint64 := 22;
+// Stub offset for a failure in a raw runtime routine.
+public const RawFailure: uint64 := 23;
+// Address of the writable C symbol cache.
+public const SymbolCache: uint64 := 24;
+// Number of symbol cache slots to reserve.
+public const SymbolCacheCount: uint64 := 25;
+// Address of the raw static storage in the executable.
+public const RuntimeData: uint64 := 26;
+// Nonzero if a code generation allocation failed.
+public const Failed: uint64 := 27;
+// Size of the runtime's writable data.
+public const RuntimeBytes: uint64 := 28;
+// Offset of the read-only runtime override flags.
+public const OverrideFlags: uint64 := 29;
+// Owned type classification cache, indexed from SsaProgram.FirstDescriptor.
+public const ComparisonModes: uint64 := 30;
+// File offset of the type selector records, or Missing when requested during lowering.
+public const ComparisonDescriptors: uint64 := 31;
+// Owned map from verified global indices to dense writable slots, or Missing.
+public const GlobalSlots: uint64 := 32;
+// Number of retained global slots.
+public const GlobalCount: uint64 := 33;
+// Nonzero if the program supplies a runtime entry binding.
+public const ApplicationEntries: uint64 := 34;
+// Raw address of the active routine's PC-table builder state, or zero when inactive.
+public const PcTableState: uint64 := 35;
+// Nonzero if a reachable C import cannot bind through the worker-safe loader path.
+public const ApplicationForeignCalls: uint64 := 36;
+// Nonzero if the application can open an independent task scope.
+public const IndependentScopes: uint64 := 37;
+// Nonzero if a reachable routine creates a managed C callback.
+public const ManagedCallbacks: uint64 := 38;
+// Offset of the register-preserving slow path for a final SSA drop.
+public const ArcRetire: uint64 := 39;
+// Shared x64 count helpers. Each pair starts with the serial entry.
+public const ArcRetain: uint64 := 40;
+// Offset of the worker-safe retain entry.
+public const ArcAtomicRetain: uint64 := 41;
+// Offset of the serial drop entry.
+public const ArcDrop: uint64 := 42;
+// Offset of the worker-safe drop entry.
+public const ArcAtomicDrop: uint64 := 43;
+
+const FieldCount: uint64 := 44;
+
+// Sentinel for an unbound stub.
+public const Missing: uint64 := $ffffffffffffffff;
+
+// Fixup target for a routine address.
+public const TargetFunction: uint64 := 0;
+// Fixup target for a runtime import stub.
+public const TargetImport: uint64 := 2;
+// Fixup target for a byte offset within the image.
+public const TargetData: uint64 := 3;
+// File offset of a routine in a graph descriptor.
+public const TargetFunctionOffset: uint64 := 5;
+// Address of a platform loader slot.
+public const TargetPlatformSymbol: uint64 := 7;
+// Address of the callback stub for a routine.
+public const TargetCallback: uint64 := 8;
+// Address of a C symbol cache slot.
+public const TargetSymbolCache: uint64 := 9;
+// Address of a writable global slot.
+public const TargetGlobalData: uint64 := 10;
+// Offset in the runtime object's writable section.
+public const TargetRuntimeData: uint64 := 11;
+// Start of the layout table in the executable.
+public const TargetTypeTable: uint64 := 12;
+// Byte offset of a type selector in the executable.
+public const TargetTypeSelector: uint64 := 13;
+// Relative reference to a string in code.
+public const TargetString: uint64 := 14;
+// File offset of a string in a graph descriptor.
+public const TargetStringOffset: uint64 := 15;
+// The current execution, active task, and entry hooks at the start of the runtime data.
+public const TargetExecutionCells: uint64 := 16;
+
+// Active in-memory typed SSA program bound during code generation.
+var ActiveProgram: SsaProgram.Module := SsaProgram.Module();
+
+// Return the active typed SSA program for the current emission state.
+public function Program(): SsaProgram.Module;
+begin
+  return ActiveProgram;
+end function;
+
+// Drop bodies transferred to the optimizer in HasGraph. Link-time fixups can still
+// request other routines, including application-provided runtime entries.
+public procedure ReleaseGraphs(HasGraph: array of boolean);
+requires HasGraph.Length() = ActiveProgram.Routines.Length();
+begin
+  const Empty: Ssa.Graph := Ssa.Graph();
+  ActiveProgram.Routines := array.Generate(
+    ActiveProgram.Routines.Length(), function(I: int64): SsaProgram.Routine begin
+      const Item: SsaProgram.Routine := ActiveProgram.Routines[I];
+      if not HasGraph[I] then
+        return Item;
+      end if;
+
+      return Item with
+        Graph := Empty;
+      end with;
+    end function
+  );
+end procedure;
+
+// Return field Field of the code state.
+public function Get(Code: Mem.Address; Field: uint64): uint64;
+begin
+  return Mem.LoadU64(Code, Field * cast 8 as uint64);
+end function;
+
+// Set field Field of the code state.
+public procedure Put(Code: Mem.Address; Field: uint64; Value: uint64);
+begin
+  Mem.StoreU64(Code, Field * cast 8 as uint64, Value);
+end procedure;
+
+// Return the address stored in field Field.
+public function Table(Code: Mem.Address; Field: uint64): Mem.Address;
+begin
+  return Mem.LoadAddress(Code, Field * cast 8 as uint64);
+end function;
+
+// Return word Index of the table in field Field.
+public function Slot(Code: Mem.Address; Field: uint64; Index: uint64): uint64;
+begin
+  return Mem.LoadU64(Table(Code, Field), Index * cast 8 as uint64);
+end function;
+
+// Set word Index of the table in field Field.
+public procedure SetSlot(Code: Mem.Address; Field: uint64; Index: uint64; Value: uint64);
+begin
+  Mem.StoreU64(Table(Code, Field), Index * cast 8 as uint64, Value);
+end procedure;
+
+// Return the executable file buffer.
+public function Output(Code: Mem.Address): Mem.Address;
+begin
+  return Table(Code, File);
+end function;
+
+// Replace the executable file buffer with Next and release the previous one.
+public procedure ReplaceOutput(Code: Mem.Address; Next: Mem.Address);
+begin
+  Buffer.Release(Output(Code));
+  Mem.StoreAddress(Code, File * cast 8 as uint64, Next);
+end procedure;
+
+// Return the current file length.
+public function Here(Code: Mem.Address): uint64;
+begin
+  return Buffer.Length(Output(Code));
+end function;
+
+// Copy Bytes into an owned raw allocation pinned for the lifetime of Code.
+public function PinBytes(Code: Mem.Address; Bytes: array of uint8): Mem.Address;
+begin
+  const Size: uint64 := if Bytes.Length() = 0 then
+    cast 8 as uint64
+  else
+    cast Bytes.Length() as uint64
+  end if;
+  const Block: Mem.Address := Mem.Allocate(Size);
+  if Block = Mem.NullAddress then
+    Put(Code, Failed, cast 1 as uint64);
+    return Block;
+  end if;
+
+  for I: int64 := 0 to Bytes.Length() - 1 do
+    Mem.StoreU8(Block, cast I as uint64, Bytes[I]);
+  end for;
+
+  Buffer.U64(Table(Code, PlatformOwned), Mem.AddressBits(Block));
+  if Buffer.Failed(Table(Code, PlatformOwned)) then
+    Mem.Free(Block);
+    Put(Code, Failed, cast 1 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  return Block;
+end function;
+
+function Words(Count: uint64; Fill: uint64): Mem.Address;
+begin
+  const Block: Mem.Address := Mem.Allocate(Count * cast 8 as uint64 + cast 8 as uint64);
+  if Block = Mem.NullAddress then
+    return Block;
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index <= Count do
+    Mem.StoreU64(Block, Index * cast 8 as uint64, Fill);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Block;
+end function;
+
+procedure Own(Code: Mem.Address; Field: uint64; Owned: Mem.Address);
+begin
+  Mem.StoreAddress(Code, Field * cast 8 as uint64, Owned);
+  if Owned = Mem.NullAddress then
+    Put(Code, Failed, cast 1 as uint64);
+  end if;
+end procedure;
+
+// Grow FunctionOffsets from OldCount to NewCount slots, preserving existing offsets.
+public procedure GrowFunctionOffsets(Code: Mem.Address; OldCount: uint64; NewCount: uint64);
+begin
+  if NewCount <= OldCount then
+    return;
+  end if;
+  const Next: Mem.Address := Words(NewCount, cast 0 as uint64);
+  if Next = Mem.NullAddress then
+    Put(Code, Failed, cast 1 as uint64);
+    return;
+  end if;
+  const Prev: Mem.Address := Table(Code, FunctionOffsets);
+  Mem.Copy(Next, Prev, OldCount * cast 8 as uint64);
+  Mem.Free(Prev);
+  Mem.StoreAddress(Code, FunctionOffsets * cast 8 as uint64, Next);
+end procedure;
+
+// Create the code state for typed SSA program Prog. Report allocation failure through Failed.
+public function Create(Prog: SsaProgram.Module): Mem.Address;
+begin
+  const Code: Mem.Address := Mem.Allocate(FieldCount * cast 8 as uint64);
+  if Code = Mem.NullAddress then
+    return Code;
+  end if;
+
+  ActiveProgram := Prog;
+  Mem.Zero(Code, FieldCount * cast 8 as uint64);
+  Own(Code, File, Buffer.Create());
+  Own(Code, Fixups, Buffer.Create());
+  Own(Code, PlatformSymbols, Buffer.Create());
+  Own(Code, PlatformOwned, Buffer.Create());
+  Own(Code, FunctionOffsets, Words(cast Prog.Routines.Length() as uint64, cast 0 as uint64));
+  Own(Code, StringOffsets, Words(cast Prog.Strings.Length() as uint64, Missing));
+  Own(Code, ImportRoutines, Words(Imports.Count, Missing));
+  Own(Code, RuntimeEntries, Words(Imports.Count, Missing));
+  Own(Code, EntryRoutines, Words(SsaProgram.EntryMax + cast 1 as uint64, Missing));
+  Own(Code, Callbacks, Words(cast Prog.Routines.Length() as uint64, cast 0 as uint64));
+  Own(Code, CallbackSignatures, Words(cast Prog.Routines.Length() as uint64, Missing));
+  Own(Code, Libraries, Words(cast Prog.CLibraries.Length() as uint64, cast 0 as uint64));
+  Own(Code, GraphOffsets, Words(cast Prog.Graphs.Length() as uint64, Missing));
+  Own(Code, ComparisonModes, Words(cast Prog.Types.Length() as uint64, cast 0 as uint64));
+  Own(Code, GlobalSlots, Words(cast Prog.Globals.Length() as uint64, Missing));
+  return Code;
+end function;
+
+// Release the code state, its owned tables, and the active program binding.
+public procedure Release(Code: Mem.Address);
+begin
+  ActiveProgram := SsaProgram.Module();
+  if Code = Mem.NullAddress then
+    return;
+  end if;
+
+  const OwnedBuf: Mem.Address := Table(Code, PlatformOwned);
+  if OwnedBuf <> Mem.NullAddress then
+    const OwnedData: Mem.Address := Buffer.Data(OwnedBuf);
+    var At: uint64 := cast 0 as uint64;
+    while At < Buffer.Length(OwnedBuf) do
+      Mem.Free(Mem.AddressFromBits(Mem.LoadU64(OwnedData, At)));
+      At := At + cast 8 as uint64;
+    end while;
+
+    Buffer.Release(OwnedBuf);
+  end if;
+
+  Buffer.Release(Table(Code, File));
+  Buffer.Release(Table(Code, Fixups));
+  Buffer.Release(Table(Code, PlatformSymbols));
+  Mem.Free(Table(Code, FunctionOffsets));
+  Mem.Free(Table(Code, StringOffsets));
+  Mem.Free(Table(Code, ImportRoutines));
+  Mem.Free(Table(Code, RuntimeEntries));
+  Mem.Free(Table(Code, EntryRoutines));
+  Mem.Free(Table(Code, Callbacks));
+  Mem.Free(Table(Code, CallbackSignatures));
+  Mem.Free(Table(Code, Libraries));
+  Mem.Free(Table(Code, GraphOffsets));
+  Mem.Free(Table(Code, ComparisonModes));
+  Mem.Free(Table(Code, GlobalSlots));
+  Mem.Free(Code);
+end procedure;
+
+// Report whether code generation failed.
+public function HasFailed(Code: Mem.Address): boolean;
+begin
+  return (Get(Code, Failed) <> cast 0 as uint64) or Buffer.Failed(Output(Code));
+end function;
+
+// Describe why code generation failed. Name the buffer that reached
+// `Buffer.Limit` with its size in bytes, or report a failed allocation.
+public function FailureReason(Code: Mem.Address): string;
+begin
+  const Limit: string := Format.Int64(cast Buffer.Limit as int64, Format.Radix.Decimal) + ' bytes';
+  if Buffer.Failed(Output(Code)) then
+    return 'native code reached the ' + Limit + ' output limit at ' + Format.Int64(
+      cast Buffer.Length(Output(Code)) as int64, Format.Radix.Decimal
+    ) + ' bytes';
+  elsif Buffer.Failed(Table(Code, Fixups)) then
+    return 'the fixup table reached the ' + Limit + ' limit at ' + Format.Int64(
+      cast Buffer.Length(Table(Code, Fixups)) as int64, Format.Radix.Decimal
+    ) + ' bytes';
+  end if;
+
+  return 'a code generation table could not be allocated';
+end function;
+
+// Append one byte.
+@Rt.Routine
+public procedure Emit(Code: Mem.Address; Value: uint64);
+begin
+  Buffer.Byte(Mem.LoadAddress(Code, cast 0 as uint64), Value);
+end procedure;
+
+// Append the low 32 bits of Value.
+@Rt.Routine
+public procedure Emit32(Code: Mem.Address; Value: uint64);
+begin
+  Buffer.U32(Mem.LoadAddress(Code, cast 0 as uint64), Value);
+end procedure;
+
+// Append Value as eight bytes.
+@Rt.Routine
+public procedure Emit64(Code: Mem.Address; Value: uint64);
+begin
+  Buffer.U64(Mem.LoadAddress(Code, cast 0 as uint64), Value);
+end procedure;
+
+// Append each byte of Bytes.
+public procedure EmitBytes(Code: Mem.Address; Bytes: array of uint8);
+begin
+  const Target: Mem.Address := Output(Code);
+  for Value: uint8 in Bytes do
+    Buffer.Byte(Target, cast Value as uint64);
+  end for;
+end procedure;
+
+// Return the two's-complement bits of Number.
+public function Bits(Number: int64): uint64;
+begin
+  if Number >= 0 then
+    return cast Number as uint64;
+  end if;
+
+  return cast $ffffffffffffffff as uint64 - cast - (Number + 1) as uint64;
+end function;
+
+// Record a reference at Site, where the output already reserves the displacement.
+public procedure RecordFixup(Code: Mem.Address; Site: uint64; Target: uint64; Index: uint64);
+begin
+  if HasFailed(Code) then
+    return;
+  end if;
+  const Records: Mem.Address := Table(Code, Fixups);
+  const Row: uint64 := Buffer.Reserve(Records, cast 24 as uint64);
+  if Buffer.Failed(Records) then
+    Put(Code, Failed, cast 1 as uint64);
+    return;
+  end if;
+
+  const Data: Mem.Address := Buffer.Data(Records);
+  Mem.StoreU64(Data, Row, Site);
+  Mem.StoreU64(Data, Row + cast 8 as uint64, Index);
+  Mem.StoreU64(Data, Row + cast 16 as uint64, Target);
+end procedure;
+
+// Reserve a relative displacement and record its fixup. Descriptor offsets use eight bytes.
+public procedure Relative(Code: Mem.Address; Target: uint64; Index: uint64);
+begin
+  if HasFailed(Code) then
+    return;
+  end if;
+  const Size: uint64 := if (Target = TargetFunctionOffset) or (Target = TargetStringOffset) then
+    cast 8 as uint64
+  else
+    cast 4 as uint64
+  end if;
+  const Site: uint64 := Buffer.Reserve(Output(Code), Size);
+  RecordFixup(Code, Site, Target, Index);
+end procedure;
+
+end unit;
+

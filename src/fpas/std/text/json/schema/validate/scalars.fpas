@@ -1,0 +1,452 @@
+// [Documentation](../../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Validate.Scalars;
+
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Decimal as Decimal;
+uses Std.Text.Json.Schema.Equal as Equal;
+uses Std.Text.Json.Schema.Format as FormatCheck;
+uses Std.Text.Json.Schema.Model as Model;
+uses Std.Text.Json.Schema.Pointer as Pointer;
+uses Std.Text.Json.Schema.Validate.State as State;
+uses Std.Text.Regex as Regex;
+
+procedure Fail(
+  var Ctx: State.Context;
+  var Valid: boolean;
+  InstancePath: string;
+  NodeLoc: string;
+  Keyword: string;
+  Message: string
+);
+begin
+  Valid := false;
+  State.AddIssue(var Ctx, InstancePath, Pointer.AppendToken(NodeLoc, Keyword), Keyword, Message);
+end procedure;
+
+function MatchesTypeMask(
+  Val: Json.JsonValue;
+  Mask: int64;
+  Parsed: option of Decimal.Number
+): boolean;
+begin
+  case Val of
+    when Json.JsonValue.NullValue:
+      return (Mask and Model.TypeNullBit()) <> 0;
+    when Json.JsonValue.BoolValue(_):
+      return (Mask and Model.TypeBooleanBit()) <> 0;
+    when Json.JsonValue.ObjectValue(_, _):
+      return (Mask and Model.TypeObjectBit()) <> 0;
+    when Json.JsonValue.ArrayValue(_):
+      return (Mask and Model.TypeArrayBit()) <> 0;
+    when Json.JsonValue.StringValue(_):
+      return (Mask and Model.TypeStringBit()) <> 0;
+    when Json.JsonValue.NumberValue(_):
+      if (Mask and Model.TypeNumberBit()) <> 0 then
+        return true;
+      end if;
+
+      if (Mask and Model.TypeIntegerBit()) <> 0 then
+        case Parsed of
+          when Some(const Num: Decimal.Number):
+            return Decimal.IsInteger(Num);
+          when None:
+            return false;
+        end case;
+      end if;
+
+      return false;
+  end case;
+end function;
+
+type Scalar = enum
+  NullValue;
+  Flag(Value: boolean);
+  Number(Value: Decimal.Number);
+  UnparsedNumber(Value: string);
+  Text(Value: string);
+end enum;
+
+function HasDuplicates(Doc: Json.JsonDocument; Items: array of int64): boolean;
+begin
+  if Items.Length() < 2 then
+    return false;
+  end if;
+
+  // Numbers have one normalized representation. Objects still need unordered
+  // field comparisons, and arrays can contain objects at any depth.
+  var Seen: dict of Scalar to boolean := [:];
+  var Composite: array of int64 := [];
+  for Item: int64 in Items do
+    var Key: Scalar := Scalar.NullValue;
+    case Doc.GetNode(Item).Value of
+      when Json.JsonValue.NullValue:
+        null;
+      when Json.JsonValue.BoolValue(const Value: boolean):
+        Key := Scalar.Flag(Value);
+      when Json.JsonValue.NumberValue(const Text: string):
+        Key := case Decimal.Parse(Text) of
+          when Some(const Number: Decimal.Number): Scalar.Number(Number);
+          when None: Scalar.UnparsedNumber(Text);
+        end case;
+      when Json.JsonValue.StringValue(const Text: string):
+        Key := Scalar.Text(Text);
+      when Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        for Other: int64 in Composite do
+          if Equal.JsonEqual(Doc, Other, Doc, Item) then
+            return true;
+          end if;
+        end for;
+
+        Composite := Composite + [Item];
+        continue;
+    end case;
+
+    if Key in Seen then
+      return true;
+    end if;
+
+    Seen[Key] := true;
+  end for;
+
+  return false;
+end function;
+
+// Evaluate all Draft 2020-12 non-subschema validation keywords on Node against InstanceIdx.
+public function Check(
+  var Ctx: State.Context;
+  Node: Model.CompiledNode;
+  InstanceIdx: int64;
+  InstancePath: string
+): boolean;
+begin
+  var Valid: boolean := true;
+  const Val: Json.JsonValue := Ctx.Instance.GetNode(InstanceIdx).Value;
+  const SchemaDoc: Json.JsonDocument := Ctx.Schema.Documents[Node.DocIndex];
+
+  const Parsed: option of Decimal.Number := case Val of
+    when Json.JsonValue.NumberValue(const Text: string): Decimal.Parse(Text);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.ObjectValue(_, _), Json.JsonValue.ArrayValue(_), Json.JsonValue.StringValue(_): None;
+  end case;
+  if Node.HasTypeMask and (not MatchesTypeMask(Val, Node.TypeMask, Parsed)) then
+    Fail(
+      var Ctx,
+      var Valid,
+      InstancePath,
+      Node.Location,
+      'type',
+      'Instance value does not match allowed type'
+    );
+  end if;
+
+  case Node.ConstJsonNode of
+    when Some(const ConstIdx: int64):
+      if not Equal.JsonEqual(Ctx.Instance, InstanceIdx, SchemaDoc, ConstIdx) then
+        Fail(
+          var Ctx,
+          var Valid,
+          InstancePath,
+          Node.Location,
+          'const',
+          'Instance value does not equal const'
+        );
+      end if;
+    when None:
+      null;
+  end case;
+
+  if Node.HasEnum then
+    var Found: boolean := false;
+    for EnumIdx: int64 in Node.EnumJsonNodes do
+      if Equal.JsonEqual(Ctx.Instance, InstanceIdx, SchemaDoc, EnumIdx) then
+        Found := true;
+        break;
+      end if;
+    end for;
+
+    if not Found then
+      Fail(
+        var Ctx,
+        var Valid,
+        InstancePath,
+        Node.Location,
+        'enum',
+        'Instance value is not one of the allowed enum values'
+      );
+    end if;
+  end if;
+
+  case Val of
+    when Json.JsonValue.NumberValue(_):
+      case Parsed of
+        when Some(const Num: Decimal.Number):
+          case Node.MultipleOf of
+            when Some(const Div: Decimal.Number):
+              case Decimal.IsMultipleOf(Num, Div, Ctx.Schema.Options.Limits.MaxExponentSpan) of
+                when Ok(const IsMult: boolean):
+                  if not IsMult then
+                    Fail(
+                      var Ctx,
+                      var Valid,
+                      InstancePath,
+                      Node.Location,
+                      'multipleOf',
+                      'Number is not an exact multiple of multipleOf'
+                    );
+                  end if;
+                when Error(_):
+                  Valid := false;
+                  State.SetLimit(var Ctx, 'multipleOf exponent span exceeded limit');
+              end case;
+            when None:
+              null;
+          end case;
+
+          case Node.Minimum of
+            when Some(const Bound: Decimal.Number):
+              if Decimal.Compare(Num, Bound) < 0 then
+                Fail(
+                  var Ctx,
+                  var Valid,
+                  InstancePath,
+                  Node.Location,
+                  'minimum',
+                  'Number is less than minimum'
+                );
+              end if;
+            when None:
+              null;
+          end case;
+
+          case Node.Maximum of
+            when Some(const Bound: Decimal.Number):
+              if Decimal.Compare(Num, Bound) > 0 then
+                Fail(
+                  var Ctx,
+                  var Valid,
+                  InstancePath,
+                  Node.Location,
+                  'maximum',
+                  'Number is greater than maximum'
+                );
+              end if;
+            when None:
+              null;
+          end case;
+
+          case Node.ExclusiveMinimum of
+            when Some(const Bound: Decimal.Number):
+              if Decimal.Compare(Num, Bound) <= 0 then
+                Fail(
+                  var Ctx,
+                  var Valid,
+                  InstancePath,
+                  Node.Location,
+                  'exclusiveMinimum',
+                  'Number is not greater than exclusiveMinimum'
+                );
+              end if;
+            when None:
+              null;
+          end case;
+
+          case Node.ExclusiveMaximum of
+            when Some(const Bound: Decimal.Number):
+              if Decimal.Compare(Num, Bound) >= 0 then
+                Fail(
+                  var Ctx,
+                  var Valid,
+                  InstancePath,
+                  Node.Location,
+                  'exclusiveMaximum',
+                  'Number is not less than exclusiveMaximum'
+                );
+              end if;
+            when None:
+              null;
+          end case;
+        when None:
+          null;
+      end case;
+    when Json.JsonValue.StringValue(const Text: string):
+      if (Node.MinLength <> None) or (Node.MaxLength <> None) then
+        const Len: int64 := Text.Length();
+        case Node.MinLength of
+          when Some(const MinLen: int64):
+            if Len < MinLen then
+              Fail(
+                var Ctx, var Valid, InstancePath, Node.Location, 'minLength',
+                'String length ' + Format.Int64(
+                  Len,
+                  Format.Radix.Decimal
+                ) + ' is less than minLength'
+              );
+            end if;
+          when None:
+            null;
+        end case;
+
+        case Node.MaxLength of
+          when Some(const MaxLen: int64):
+            if Len > MaxLen then
+              Fail(
+                var Ctx, var Valid, InstancePath, Node.Location, 'maxLength',
+                'String length ' + Format.Int64(Len, Format.Radix.Decimal) + ' exceeds maxLength'
+              );
+            end if;
+          when None:
+            null;
+        end case;
+      end if;
+
+      case Node.PatternCompiled of
+        when Some(const Pat: Regex.Pattern):
+          if not Regex.IsMatch(Pat, Text) then
+            Fail(
+              var Ctx,
+              var Valid,
+              InstancePath,
+              Node.Location,
+              'pattern',
+              'String does not match pattern'
+            );
+          end if;
+        when None:
+          null;
+      end case;
+
+      if Ctx.Schema.Options.FormatAssertion then
+        case Node.FormatName of
+          when Some(const Fmt: string):
+            if FormatCheck.Check(Fmt, Text) = FormatCheck.FormatResult.Invalid then
+              Fail(
+                var Ctx,
+                var Valid,
+                InstancePath,
+                Node.Location,
+                'format',
+                'String does not satisfy format ' + Fmt
+              );
+            end if;
+          when None:
+            null;
+        end case;
+      end if;
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      case Node.MinItems of
+        when Some(const MinCount: int64):
+          if Items.Length() < MinCount then
+            Fail(
+              var Ctx,
+              var Valid,
+              InstancePath,
+              Node.Location,
+              'minItems',
+              'Array has fewer elements than minItems'
+            );
+          end if;
+        when None:
+          null;
+      end case;
+
+      case Node.MaxItems of
+        when Some(const MaxCount: int64):
+          if Items.Length() > MaxCount then
+            Fail(
+              var Ctx,
+              var Valid,
+              InstancePath,
+              Node.Location,
+              'maxItems',
+              'Array has more elements than maxItems'
+            );
+          end if;
+        when None:
+          null;
+      end case;
+
+      if Node.UniqueItems and HasDuplicates(Ctx.Instance, Items) then
+        Fail(
+          var Ctx,
+          var Valid,
+          InstancePath,
+          Node.Location,
+          'uniqueItems',
+          'Array contains duplicate items'
+        );
+      end if;
+    when Json.JsonValue.ObjectValue(const Keys: array of string, _):
+      case Node.MinProperties of
+        when Some(const MinCount: int64):
+          if Keys.Length() < MinCount then
+            Fail(
+              var Ctx,
+              var Valid,
+              InstancePath,
+              Node.Location,
+              'minProperties',
+              'Object has fewer properties than minProperties'
+            );
+          end if;
+        when None:
+          null;
+      end case;
+
+      case Node.MaxProperties of
+        when Some(const MaxCount: int64):
+          if Keys.Length() > MaxCount then
+            Fail(
+              var Ctx,
+              var Valid,
+              InstancePath,
+              Node.Location,
+              'maxProperties',
+              'Object has more properties than maxProperties'
+            );
+          end if;
+        when None:
+          null;
+      end case;
+
+      for Req: string in Node.Required do
+        if Json.Field(Ctx.Instance, InstanceIdx, Req) is None then
+          Fail(
+            var Ctx,
+            var Valid,
+            InstancePath,
+            Node.Location,
+            'required',
+            'Missing required property: ' + Req
+          );
+        end if;
+      end for;
+
+      for Dep: Model.DependentRequiredEntry in Node.DependentRequired do
+        if Json.Field(Ctx.Instance, InstanceIdx, Dep.Name) <> None then
+          for Req: string in Dep.Required do
+            if Json.Field(Ctx.Instance, InstanceIdx, Req) is None then
+              Valid := false;
+              State.AddIssue(
+                var Ctx,
+                InstancePath,
+                Pointer.AppendToken(
+                  Pointer.AppendToken(Node.Location, 'dependentRequired'),
+                  Dep.Name
+                ),
+                'dependentRequired',
+                'Property ' + Dep.Name + ' requires property ' + Req
+              );
+            end if;
+          end for;
+        end if;
+      end for;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_):
+      null;
+  end case;
+
+  return Valid;
+end function;
+
+end unit;
+

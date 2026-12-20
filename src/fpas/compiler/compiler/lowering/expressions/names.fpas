@@ -1,0 +1,457 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Names;
+
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Declarations.Templates as Templates;
+uses Compiler.Lowering.Expressions.Aggregates as Aggregates;
+uses Compiler.Lowering.Expressions.Calls as Calls;
+uses Compiler.Lowering.Expressions.Calls.Invocation as Invocation;
+uses Compiler.Lowering.Expressions.Intrinsics as Intrinsics;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Memory as CIntrinsics;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Expressions.Variants as Variants;
+uses Compiler.Lowering.Reflection.Emit as Reflection;
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Lowering.Types as Layout;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+function NextCall(Tree: Syntax.Pool; Steps: array of int64; var Step: int64): int64;
+begin
+  if (Step < Steps.Length()) and (Syntax.Read(Tree, Steps[Step]).Tag = Nodes.Kind.Call) then
+    const CallId: int64 := Steps[Step];
+    Step := Step + 1;
+    return CallId;
+  end if;
+
+  return -1;
+end function;
+
+function HasMember(Tree: Syntax.Pool; Steps: array of int64; Step: int64): boolean;
+begin
+  return (Step < Steps.Length()) and (Syntax.Read(Tree, Steps[Step]).Tag = Nodes.Kind.Member);
+end function;
+
+// Resolve Member of Described at MemberId / Position with the optional instance Receiver. Use
+// CompileExpression for arguments. Steps and Step supply any trailing call selector. AsStatement
+// permits void calls. A bare static method can produce a callable value.
+public procedure CallRecordMethod(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Described: int64;
+  Member: string;
+  MemberId: int64;
+  Position: int64;
+  Receiver: option of Invocation.ReceiverValue;
+  Steps: array of int64;
+  var Step: int64;
+  AsStatement: boolean
+);
+begin
+  const RoutineIndex: int64 := TypeSymbols.ResolveRecordMethod(
+    Described,
+    Member,
+    Position,
+    Receiver <> None
+  );
+  const CallId: int64 := NextCall(Tree, Steps, var Step);
+  if CallId < 0 then
+    if Receiver <> None then
+      Origin.FailAt(Position, 'Expected (');
+    end if;
+
+    Calls.LoadRoutine(RoutineIndex, MemberId, Position);
+  else
+    Calls.CallRoutine(
+      CompileExpression,
+      Tree,
+      CallId,
+      Position,
+      RoutineIndex,
+      Receiver,
+      AsStatement
+    );
+  end if;
+end procedure;
+
+function TryTypeInfoLiteral(
+  Tree: Syntax.Pool;
+  Described: int64;
+  Name: string;
+  Steps: array of int64;
+  var Step: int64
+): boolean;
+begin
+  if HasMember(Tree, Steps, Step) and (Syntax.Read(Tree, Steps[Step]).Name = 'typeinfo') then
+    Step := Step + 1;
+    Reflection.TypeInfoLiteral(Described, Name);
+    return true;
+  end if;
+
+  return false;
+end function;
+
+function ConstructorLayout(
+  Info: Model.Expression;
+  Template: Generics.GenericData;
+  Position: int64
+): int64;
+begin
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  case Layout.Layout(World, Info.TypeId, Position) of
+    when Some(const Described: int64):
+      if (Described in Generics.GenericOrigins) and (Generics.GenericOrigins[
+        Described
+      ].Key = Template.Key)
+      then
+        return Described;
+      end if;
+    when None:
+      null;
+  end case;
+  const Shape: Types.TypeInfo := Types.Read(World.TypeTable, Info.TypeId);
+  for Index: int64 := 0 to Template.Parameters.Length() - 1 do
+    if (Index >= Shape.Parts.Length()) or (Shape.Parts[Index] = Types.Pending) then
+      Origin.FailAt(Position, 'Cannot infer type argument for ' + Template.Parameters[Index].Name);
+    end if;
+  end for;
+
+  Origin.FailAt(Position, 'Cannot lower the checked constructor of ' + Template.Key);
+end function;
+
+function TryTypePrimary(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Key: string;
+  Position: int64;
+  Steps: array of int64;
+  var Step: int64;
+  AsStatement: boolean
+): boolean;
+begin
+  if (Key in Generics.GenericTypes) and not Bindings.HasBinding(Key) then
+    const Template: Generics.GenericData := Generics.GenericTypes[Key];
+    const Described: int64 := Val.Expected;
+    const HasContext: boolean := (Described in Generics.GenericOrigins)
+      and (Generics.GenericOrigins[
+      Described
+    ].Key = Key);
+    if (Template.Kind = ImageWire.KindRecord) and (Step < Steps.Length())
+      and (Syntax.Read(Tree, Steps[Step]).Tag = Nodes.Kind.Call)
+    then
+      const CallId: int64 := Steps[Step];
+      Step := Step + 1;
+      if HasContext then
+        Aggregates.ConstructRecord(CompileExpression, Tree, CallId, Described);
+      else
+        const LayoutId: int64 := ConstructorLayout(Context.Expression(CallId), Template, Position);
+        Aggregates.ConstructRecord(CompileExpression, Tree, CallId, LayoutId);
+      end if;
+
+      return true;
+    elsif HasMember(Tree, Steps, Step) then
+      const MemberId: int64 := Steps[Step];
+      const MemberNode: Nodes.Node := Syntax.Read(Tree, MemberId);
+      Step := Step + 1;
+      if Template.Kind = ImageWire.KindRecord then
+        const Index: int64 := Templates.FindGenericStatic(
+          Template,
+          MemberNode.Name,
+          MemberNode.NameStart
+        );
+        const CallId: int64 := NextCall(Tree, Steps, var Step);
+        if CallId >= 0 then
+          Calls.CallRoutine(
+            CompileExpression,
+            Tree,
+            CallId,
+            MemberNode.NameStart,
+            Index,
+            None,
+            AsStatement
+          );
+        else
+          Calls.LoadRoutine(Index, MemberId, MemberNode.NameStart);
+        end if;
+      elsif HasContext then
+        const CallId: int64 := NextCall(Tree, Steps, var Step);
+        Variants.MakeEnumValue(
+          CompileExpression,
+          Tree,
+          CallId,
+          MemberNode.NameStart,
+          Described,
+          TypeSymbols.EnumVariant(Described, MemberNode.Name, MemberNode.NameStart)
+        );
+      else
+        const CallId: int64 := NextCall(Tree, Steps, var Step);
+        const Info: Model.Expression := if CallId >= 0 then
+          Context.Expression(CallId)
+        else
+          Context.Expression(MemberId)
+        end if;
+        if Info.SymbolId < 0 then
+          Origin.FailAt(Position, 'Unknown enum variant ' + MemberNode.Name);
+        end if;
+        const LayoutId: int64 := ConstructorLayout(Info, Template, Position);
+        Variants.MakeEnumValue(
+          CompileExpression,
+          Tree,
+          CallId,
+          MemberNode.NameStart,
+          LayoutId,
+          TypeSymbols.EnumVariant(LayoutId, MemberNode.Name, MemberNode.NameStart)
+        );
+      end if;
+
+      return true;
+    end if;
+  end if;
+
+  case Layout.NamedType(Key) of
+    when Some(const Described: int64):
+      if Bindings.HasBinding(Key) then
+        return false;
+      end if;
+
+      if TryTypeInfoLiteral(
+        Tree,
+        Described,
+        Key,
+        Steps,
+        var Step
+      )
+      then
+        return true;
+      end if;
+
+      if ImageTypes.TypePart(Described, 0) = ImageWire.KindRecord then
+        if (Step < Steps.Length()) and (Syntax.Read(Tree, Steps[Step]).Tag = Nodes.Kind.Call) then
+          const CallId: int64 := Steps[Step];
+          Step := Step + 1;
+          Aggregates.ConstructRecord(CompileExpression, Tree, CallId, Described);
+          return true;
+        elsif HasMember(Tree, Steps, Step) then
+          const MemberId: int64 := Steps[Step];
+          const MemberNode: Nodes.Node := Syntax.Read(Tree, MemberId);
+          Step := Step + 1;
+          CallRecordMethod(
+            CompileExpression,
+            Tree,
+            Described,
+            MemberNode.Name,
+            MemberId,
+            MemberNode.NameStart,
+            None,
+            Steps,
+            var Step,
+            AsStatement
+          );
+          return true;
+        end if;
+      end if;
+
+      if HasMember(Tree, Steps, Step) and ImageTypes.IsNamedEnum(Described) then
+        const MemberId: int64 := Steps[Step];
+        const MemberNode: Nodes.Node := Syntax.Read(Tree, MemberId);
+        Step := Step + 1;
+        const CallId: int64 := NextCall(Tree, Steps, var Step);
+        Variants.MakeEnumValue(
+          CompileExpression,
+          Tree,
+          CallId,
+          MemberNode.NameStart,
+          Described,
+          TypeSymbols.EnumVariant(Described, MemberNode.Name, MemberNode.NameStart)
+        );
+        return true;
+      end if;
+
+      return false;
+    when None:
+      return false;
+  end case;
+end function;
+
+procedure LoadName(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  NameNodeId: int64;
+  Position: int64;
+  Entry: Sym.Symbol;
+  Steps: array of int64;
+  var Step: int64;
+  AsStatement: boolean
+);
+begin
+  case Entry of
+    when Sym.Symbol.Routine(const Index: int64):
+      const CallId: int64 := NextCall(Tree, Steps, var Step);
+      if CallId >= 0 then
+        Calls.CallRoutine(CompileExpression, Tree, CallId, Position, Index, None, AsStatement);
+      else
+        Calls.LoadRoutine(Index, NameNodeId, Position);
+      end if;
+    when Sym.Symbol.Binding(const Slot: int64, const SlotType: int64, const IsGlobal: boolean, const Mutable: boolean):
+      Payload.LoadBinding(Slot, SlotType, IsGlobal, Mutable);
+    when Sym.Symbol.Borrow(const Slot: int64, const SlotType: int64):
+      Payload.LoadBorrow(Slot, SlotType);
+    when Sym.Symbol.Owner(const Slot: int64, const SlotType: int64), Sym.Symbol.ResourceBorrow(const Slot: int64, const SlotType: int64):
+      Val.LoadResource(Slot, SlotType);
+    when Sym.Symbol.Hidden:
+      Origin.FailAt(Position, 'Expected a value or routine');
+  end case;
+end procedure;
+
+// Emit LeafId as a primary value or call, consuming any leading member or call selectors in Steps
+// starting at Step. CompileExpression emits arguments. AsStatement permits procedures.
+public procedure NamedPrimary(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  LeafId: int64;
+  Steps: array of int64;
+  var Step: int64;
+  AsStatement: boolean
+);
+begin
+  const Leaf: Nodes.Node := Syntax.Read(Tree, LeafId);
+  const Name: string := Leaf.Name;
+  const NameStart: int64 := Leaf.NameStart;
+  const Info: Model.Expression := Context.Expression(LeafId);
+  if (Info.SymbolId >= 0) and not Info.TypeValue and (Info.Alias = '') then
+    case Bindings.CheckedBinding(Info.SymbolId, NameStart) of
+      when Some(const Entry: Sym.Symbol):
+        LoadName(CompileExpression, Tree, LeafId, NameStart, Entry, Steps, var Step, AsStatement);
+        return;
+      when None:
+        null;
+    end case;
+  end if;
+
+  const Member: boolean := HasMember(Tree, Steps, Step);
+  if Member and (Syntax.Read(Tree, Steps[Step]).Name = 'typeinfo') then
+    const Builtin: option of int64 := case TypeSymbols.NumericTypeByName(Name) of
+      when Some(const NumberType: int64): Some(NumberType);
+      when None: if Name = 'string' then
+          Some(ImageWire.StringType)
+        elsif Name = 'boolean' then
+          Some(ImageWire.BooleanType)
+        else
+          None
+        end if;
+    end case;
+    case Builtin of
+      when Some(const ScalarType: int64):
+        Step := Step + 1;
+        Reflection.TypeInfoLiteral(ScalarType, Name);
+        return;
+      when None:
+        null;
+    end case;
+  end if;
+
+  if (Name = 'string') and Member then
+    const MemberNode: Nodes.Node := Syntax.Read(Tree, Steps[Step]);
+    Step := Step + 1;
+    if MemberNode.Name <> 'FromCodePoint' then
+      Origin.FailAt(MemberNode.NameStart, 'Expected FromCodePoint');
+    end if;
+    const CallId: int64 := NextCall(Tree, Steps, var Step);
+    Intrinsics.StringFromCodePoint(CompileExpression, Tree, CallId, MemberNode.NameStart);
+    return;
+  end if;
+
+  case UnitSymbols.LookupIntrinsic(Name) of
+    when Some(const UnitId: int64):
+      if not Member then
+        Origin.FailAt(NameStart, 'Expected .');
+      end if;
+      const MemberNode: Nodes.Node := Syntax.Read(Tree, Steps[Step]);
+      Step := Step + 1;
+      const CallId: int64 := NextCall(Tree, Steps, var Step);
+      Intrinsics.Intrinsic(
+        CompileExpression,
+        Tree,
+        UnitId,
+        MemberNode.Name,
+        MemberNode.NameStart,
+        CallId,
+        AsStatement
+      );
+      return;
+    when None:
+      null;
+  end case;
+
+  if UnitSymbols.IsUserUnit(Name) then
+    if not Member then
+      Origin.FailAt(NameStart, 'Expected .');
+    end if;
+    const MemberId: int64 := Steps[Step];
+    const MemberNode: Nodes.Node := Syntax.Read(Tree, MemberId);
+    Step := Step + 1;
+    const CMember: boolean := MemberNode.Name in ['Callback', 'Element', 'Available'];
+    if CMember and (UnitSymbols.AliasedUnit(Name) = 'Std.Interop.C') then
+      const CallId: int64 := NextCall(Tree, Steps, var Step);
+      CIntrinsics.PublicCall(CompileExpression, Tree, MemberNode, CallId);
+      return;
+    end if;
+
+    const Key: string := UnitSymbols.ExportedKey(Name, MemberNode.Name, MemberNode.NameStart);
+    if not CIntrinsics.ReadData(MemberId, MemberNode.NameStart) and not TryTypePrimary(
+      CompileExpression,
+      Tree,
+      Key,
+      MemberNode.NameStart,
+      Steps,
+      var Step,
+      AsStatement
+    )
+    then
+      LoadName(
+        CompileExpression,
+        Tree,
+        MemberId,
+        MemberNode.NameStart,
+        Sym.ImportedSymbol(Key),
+        Steps,
+        var Step,
+        AsStatement
+      );
+    end if;
+  elsif not CIntrinsics.ReadData(LeafId, NameStart) and not TryTypePrimary(
+    CompileExpression,
+    Tree,
+    UnitSymbols.ScopedName(Name),
+    NameStart,
+    Steps,
+    var Step,
+    AsStatement
+  )
+  then
+    LoadName(
+      CompileExpression,
+      Tree,
+      LeafId,
+      NameStart,
+      Bindings.Lookup(Name),
+      Steps,
+      var Step,
+      AsStatement
+    );
+  end if;
+end procedure;
+
+end unit;
+

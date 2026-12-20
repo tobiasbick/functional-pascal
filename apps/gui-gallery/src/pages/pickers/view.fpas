@@ -1,0 +1,294 @@
+// [Documentation](../../../README.md#pickers)
+
+unit Pages.Pickers.View;
+
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Selection as Sel;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Pickers.State as PM;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of PM.Message;
+
+function Wheels(S: PM.State): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 32.0, Align := Layout.Alignment.Center), [
+      View.CardSurface(
+        Layout.CardOptions(Flow := Layout.Flow.Row, Padding := 8.0), [
+          View.WheelPicker(
+            'day',
+            [
+              '1',
+              '2',
+              '3',
+              '4',
+              '5',
+              '6',
+              '7',
+              '8',
+              '9',
+              '10',
+              '11',
+              '12',
+              '13',
+              '14',
+              '15',
+              '16',
+              '17',
+              '18',
+              '19',
+              '20',
+              '21',
+              '22',
+              '23',
+              '24',
+              '25',
+              '26',
+              '27',
+              '28',
+              '29',
+              '30',
+              '31'
+            ],
+            S.Day,
+            P.WheelStyle(Width := Layout.Extent.Fixed(64.0), Loop := true, JoinRight := true),
+            function(Value: int64): PM.Message begin
+              return PM.Message.SetDay(Value);
+            end function
+          ),
+          View.WheelPicker(
+            'month',
+            [
+              'January',
+              'February',
+              'March',
+              'April',
+              'May',
+              'June',
+              'July',
+              'August',
+              'September',
+              'October',
+              'November',
+              'December'
+            ],
+            S.Month,
+            P.WheelStyle(
+              Width := Layout.Extent.Fixed(128.0),
+              Loop := true,
+              JoinRight := true,
+              JoinLeft := true
+            ),
+            function(Value: int64): PM.Message begin
+              return PM.Message.SetMonth(Value);
+            end function
+          ),
+          View.WheelPicker(
+            'year',
+            [
+              '2020',
+              '2021',
+              '2022',
+              '2023',
+              '2024',
+              '2025',
+              '2026',
+              '2027',
+              '2028',
+              '2029',
+              '2030',
+              '2031'
+            ],
+            S.Year,
+            P.WheelStyle(Width := Layout.Extent.Fixed(80.0), JoinLeft := true),
+            function(Value: int64): PM.Message begin
+              return PM.Message.SetYear(Value);
+            end function
+          )
+        ], None
+      ),
+      View.TimeDial(
+        'dial', S.Dial, 232.0, function(Value: P.Clock): PM.Message begin
+          return PM.Message.SetDial(Value);
+        end function
+      )
+    ]
+  );
+end function;
+
+function Scales(S: PM.State): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 24.0, Align := Layout.Alignment.Start), [
+      View.Container(
+        Layout.BoxOptions(Width := Layout.Extent.Fill, Gap := 20.0), [
+          View.RulerSlider(
+            'height',
+            S.Height,
+            P.RulerStyle(Label := 'Height', Minimum := 120.0, Maximum := 220.0, Suffix := 'cm'),
+            function(Value: float32): PM.Message begin
+              return PM.Message.SetHeight(Value);
+            end function
+          ),
+          View.RulerSlider(
+            'temp',
+            S.Temperature,
+            P.RulerStyle(
+              Label := 'Temperature',
+              Minimum := 10.0,
+              Maximum := 30.0,
+              Step := 0.5,
+              MajorEvery := 4,
+              Spacing := 14.0,
+              Tenths := true,
+              Suffix := '°C'
+            ),
+            function(Value: float32): PM.Message begin
+              return PM.Message.SetTemperature(Value);
+            end function
+          )
+        ]
+      ),
+      View.CardSurface(
+        Layout.CardOptions(Width := Layout.Extent.Fill, Gap := 6.0), [
+          View.HistogramSlider(
+            'price',
+            [
+              2.0,
+              4.0,
+              7.0,
+              12.0,
+              18.0,
+              26.0,
+              31.0,
+              29.0,
+              34.0,
+              40.0,
+              37.0,
+              30.0,
+              24.0,
+              22.0,
+              18.0,
+              15.0,
+              11.0,
+              9.0,
+              7.0,
+              5.0,
+              4.0,
+              3.0,
+              2.0,
+              1.0
+            ],
+            S.Price,
+            P.HistogramStyle(Label := 'Price', Minimum := 0.0, Maximum := 240.0, Dollars := true),
+            function(Value: Sel.Interval): PM.Message begin
+              return PM.Message.SetPrice(Value);
+            end function
+          ),
+          View.StyledText(
+            '1,204 listings in range',
+            Nav.TextStyle(Points := 12.0, Color := Layout.Color.Theme(Layout.ColorRole.TextMuted))
+          )
+        ], None
+      )
+    ]
+  );
+end function;
+
+// Return the CUI picker sections for the selections in S.
+public function Sections(S: PM.State): array of View;
+begin
+  const Row: Layout.BoxOptions := Layout.BoxOptions(
+    Flow := Layout.Flow.Row,
+    Gap := 12.0,
+    Wrap := true
+  );
+  return [
+    SectionsUi.Section('Multi-select', 'Chips for the chosen items, checkboxes in the list.'),
+    View.Container(
+      Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Align := Layout.Alignment.Start), [
+        View.Container(
+          Layout.BoxOptions(Width := Layout.Extent.Fixed(320.0)), [
+            View.MultiSelect(
+              'langs',
+              ['C', 'C++', 'Rust', 'Zig', 'Go', 'Swift', 'Kotlin', 'Odin'],
+              S.Languages,
+              P.MultiStyle(Label := 'Languages', Searchable := true),
+              function(Value: array of boolean): PM.Message begin
+                return PM.Message.SetLanguages(Value);
+              end function
+            )
+          ]
+        )
+      ]
+    ),
+    SectionsUi.Section('Date range', 'Presets on the left, two months to pick a start and an end.'),
+    View.Container(
+      Row, [
+        View.DateRangePicker(
+          'range',
+          S.Range,
+          P.RangeStyle(Width := Layout.Extent.Fixed(300.0)),
+          function(Value: P.DateRange): PM.Message begin
+            return PM.Message.SetRange(Value);
+          end function
+        ),
+        View.DateRangePicker(
+          'stay',
+          S.Stay,
+          P.RangeStyle(Width := Layout.Extent.Fixed(300.0), NoPresets := true),
+          function(Value: P.DateRange): PM.Message begin
+            return PM.Message.SetStay(Value);
+          end function
+        )
+      ]
+    ),
+    View.Container(
+      Layout.BoxOptions(Flow := Layout.Flow.Row), [
+        View.CardSurface(
+          Layout.CardOptions(Padding := 16.0), [
+            View.RangeCalendar(
+              'inline-range', S.Stay, 2, function(Value: P.DateRange): PM.Message begin
+                return PM.Message.SetStay(Value);
+              end function
+            )
+          ], None
+        )
+      ]
+    ),
+    SectionsUi.Section('Time', 'A field with hour and minute columns, 24 hour or 12 hour.'),
+    View.Container(
+      Row, [
+        View.TimePicker(
+          'start', S.StartTime, P.TimeStyle(), function(Value: P.Clock): PM.Message begin
+            return PM.Message.SetStartTime(Value);
+          end function
+        ), View.TimePicker(
+          'end',
+          S.EndTime,
+          P.TimeStyle(TwelveHour := true, MinuteStep := 15),
+          function(Value: P.Clock): PM.Message begin
+            return PM.Message.SetEndTime(Value);
+          end function
+        )
+      ]
+    ),
+    SectionsUi.Section(
+      'Wheels and dial',
+      'Drag, scroll or use the arrow keys. Several wheels make a date reel.'
+    ),
+    Wheels(S),
+    SectionsUi.Section(
+      'Ruler and histogram',
+      'A tape that slides under a fixed marker, and a range over its data.'
+    ),
+    Scales(S)
+  ];
+end function;
+
+end unit;
+

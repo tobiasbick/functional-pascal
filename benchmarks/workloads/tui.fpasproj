@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-tui",
+  "kind": "program",
+  "entry": "tui.fpas",
+  "output": "../../build/benchmarks/bench-tui"
+}

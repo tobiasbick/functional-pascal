@@ -1,0 +1,524 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Refactor.Query;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Native as Native;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Analysis.Query.Symbols as Symbols;
+uses Compiler.Analysis.Query.Types as TypeQuery;
+uses Compiler.Cli.Refactor.QueryFields as QueryFields;
+uses Compiler.Cli.Refactor.Targets as Targets;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.QueryReport as Output;
+uses Compiler.Cli.Shared.Usage as Usage;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types.Spelling as Spelling;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Query as Query;
+uses Compiler.Workspace.Files as Files;
+
+const Header: string := Reports.JsonHeader + ',"status":';
+const AmbiguousLimit: int64 := 20;
+
+var ContinuingPage: boolean := false;
+
+procedure PrintStatus(Status: string; Message: string; ExitStatus: uint8);
+begin
+  Console.WriteLn(
+    Header + Reports.JsonString(Status) + ',"message":' + Reports.JsonString(Message) +
+    Reports.ProblemField(Message, ExitStatus) + '}'
+  );
+  Process.SetExitCode(ExitStatus);
+end procedure;
+
+// Report an invalid source query with Message and the HelpPath for its command.
+public procedure UsageError(HelpPath: string; Message: string);
+begin
+  Usage.Report(HelpPath, Message, true, true);
+end procedure;
+
+function DiagnosticFields(Problems: array of Diagnostics.Diagnostic; LimitReached: boolean): string;
+begin
+  const Limit: string := if LimitReached then
+    ',"limitReached":true'
+  else
+    ''
+  end if;
+  return ',"diagnostics":' + Reports.JsonDiagnostics(Problems) + Limit;
+end function;
+
+procedure ReportFailure(Problems: array of Diagnostics.Diagnostic; LimitReached: boolean);
+begin
+  const Status: string := if ContinuingPage then
+    '"stale_cursor","message":' + Reports.JsonString(Paging.StaleMessage)
+  else
+    '"failed"'
+  end if;
+  Native.FailWithReport(Header + Status + DiagnosticFields(Problems, LimitReached) + '}');
+end procedure;
+
+function IsContext(Path: string; HasOverlay: boolean): boolean;
+begin
+  if HasOverlay and (Path = '<stdin>') then
+    return true;
+  end if;
+
+  return Paths.Extension(Path, Paths.NativeStyle()) in ['.fpas', '.fpasproj', '.workspace'];
+end function;
+
+function CandidateFields(World: Model.WorkspaceSemantics; Rows: Symbols.NamePage): string;
+begin
+  const More: string := if Rows.Count > Rows.Symbols.Length() then
+    'true'
+  else
+    'false'
+  end if;
+  return ',"matches":' + Output.MatchesJson(World, Rows.Symbols) +
+    ',"totalCount":' + Diagnostics.FormatDecimal(Rows.Count) + ',"truncated":' + More;
+end function;
+
+function AtSelector(
+  World: Model.WorkspaceSemantics;
+  TargetSpec: Targets.ResolvedTarget;
+  UnitId: int64
+): int64;
+begin
+  const Source: array of uint8 := World.Units[UnitId].Source.Document.Text;
+  if TargetSpec.Offset >= 0 then
+    return if TargetSpec.Offset <= Source.Length() then
+      TargetSpec.Offset
+    else
+      -1
+    end if;
+  end if;
+
+  return Query.ByteOffset(Source, TargetSpec.Line, TargetSpec.Column);
+end function;
+
+// Resolve a validated selector into its workspace symbol and report selection errors.
+public function Select(
+  World: Model.WorkspaceSemantics;
+  TargetSpec: Targets.ResolvedTarget
+): option of Symbols.Match;
+begin
+  const UnitId: int64 := if TargetSpec.FilePath = '' then
+    -1
+  else
+    Locations.File(World, TargetSpec.FilePath)
+  end if;
+  if (TargetSpec.FilePath <> '') and (UnitId < 0) then
+    PrintStatus(
+      'file_not_analyzed',
+      'The selected file was not loaded by this context. Check its path and imports.',
+      1
+    );
+    return None;
+  end if;
+
+  if TargetSpec.Symbol <> '' then
+    const Rows: Symbols.NamePage := Symbols.Names(
+      World,
+      TargetSpec.SymbolKey,
+      'exact',
+      UnitId,
+      0,
+      AmbiguousLimit
+    );
+    if Rows.Count = 0 then
+      PrintStatus(
+        'not_found',
+        'No checked declaration matches --symbol ' + TargetSpec.Symbol + '.',
+        1
+      );
+      return None;
+    end if;
+
+    if Rows.Count > 1 then
+      const Note: string := 'Multiple declarations match --symbol ' + TargetSpec.Symbol +
+        '. Use a qualified --symbol, add --file, or pass --file, --line, and --column.';
+      Console.WriteLn(
+        Header + '"ambiguous","message":' + Reports.JsonString(Note) + CandidateFields(
+          World,
+          Rows
+        ) + Reports.ProblemField(Note, 1) + '}'
+      );
+      Process.SetExitCode(1);
+      return None;
+    end if;
+    const Id: int64 := Rows.Symbols[0];
+    return Some(Symbols.Match(Site := Locations.Declaration(World, Id), Symbol := Id));
+  end if;
+  const At: int64 := AtSelector(World, TargetSpec, UnitId);
+  if At < 0 then
+    PrintStatus('invalid_position', 'The line or UTF-8 byte column is outside the source.', 2);
+    return None;
+  end if;
+  const Hit: option of Symbols.Match := Symbols.AtPosition(World, UnitId, At);
+  if Hit = None then
+    PrintStatus(
+      'not_found',
+      'No source declaration is available for the symbol at this position.',
+      1
+    );
+  end if;
+
+  return Hit;
+end function;
+
+function SnapshotId(Checked: Analysis.Snapshot; Issues: Core.Report): string;
+begin
+  const Raw: string := Fingerprints.SnapshotId(Files.Observed(Checked.Sources.Sources), []);
+  if Issues.Problems.Length() = 0 then
+    return Raw;
+  end if;
+
+  return Fingerprints.Bytes(
+    (Raw + DiagnosticFields(Issues.Problems, Issues.Limited)).ToUtf8Bytes()
+  );
+end function;
+
+function Current(PageSpec: Paging.Page; Snapshot: string; Issues: Core.Report): boolean;
+begin
+  if (PageSpec.ExpectedSnapshot <> '') and (PageSpec.ExpectedSnapshot <> Snapshot) then
+    if Issues.Problems.Length() > 0 then
+      ReportFailure(Issues.Problems, Issues.Limited);
+    end if;
+
+    PrintStatus('stale_cursor', Paging.StaleMessage, 1);
+    return false;
+  end if;
+
+  return true;
+end function;
+
+procedure PrintType(
+  World: Model.WorkspaceSemantics;
+  TargetSpec: Targets.ResolvedTarget;
+  Issues: Core.Report
+);
+begin
+  const UnitId: int64 := Locations.File(World, TargetSpec.FilePath);
+  if UnitId < 0 then
+    PrintStatus(
+      'file_not_analyzed',
+      'The selected file was not loaded by this context. Check its path and imports.',
+      1
+    );
+    return;
+  end if;
+  const At: int64 := AtSelector(World, TargetSpec, UnitId);
+  if At < 0 then
+    PrintStatus('invalid_position', 'The line or UTF-8 byte column is outside the source.', 2);
+    return;
+  end if;
+
+  case TypeQuery.TypeAt(World, World.Units[UnitId], At) of
+    when Some(const Hit: TypeQuery.TypedSite):
+      const Name: string := Spelling.Display(World, Hit.TypeId, UnitId);
+      const TypeField: string := ',"type":' + Reports.JsonString(Name);
+      const Fields: string := TypeField + ',"range":' + Output.RangeJson(Hit.Site);
+      if Issues.Problems.Length() > 0 then
+        if Name = '' then
+          ReportFailure(Issues.Problems, Issues.Limited);
+        end if;
+
+        Native.FailWithReport(
+          Header + '"partial"' + Fields + DiagnosticFields(Issues.Problems, Issues.Limited) + '}'
+        );
+      end if;
+
+      Console.WriteLn(Header + '"ok"' + Fields + '}');
+    when None:
+      if Issues.Problems.Length() > 0 then
+        ReportFailure(Issues.Problems, Issues.Limited);
+      end if;
+
+      PrintStatus('not_found', 'No checked expression or binding covers this position.', 1);
+  end case;
+end procedure;
+
+procedure PrepareAnalysis(PageSpec: Paging.Page);
+begin
+  ContinuingPage := PageSpec.ExpectedSnapshot <> '';
+  Diagnostics.BeginCompilation(8);
+  Diagnostics.OnError := ReportFailure;
+end procedure;
+
+// Resolve a source position or symbol on the semantic context. Page any references or calls.
+// Overlay supplies in-memory file replacements (for --stdin queries).
+public procedure Execute(
+  Selection: Query.Kind;
+  Context: string;
+  Selector: Targets.Target;
+  Limit: int64;
+  Cursor: option of string;
+  Overlay: dict of string to array of uint8
+);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const HelpPath: string := case Selection of
+    when Query.Kind.TypeAt: 'fpas query type';
+    when Query.Kind.DefinitionAt: 'fpas query definition';
+    when Query.Kind.InspectAt: 'fpas query inspect';
+    when Query.Kind.CallersAt: 'fpas query callers';
+    when Query.Kind.CalleesAt: 'fpas query callees';
+    when Query.Kind.ReferencesAt: 'fpas query refs';
+  end case;
+  var Resolved: Targets.ResolvedTarget := Targets.ResolvedTarget();
+  case Targets.ValidateTarget(Selector) of
+    when Ok(const Valid: Targets.ResolvedTarget):
+      Resolved := Valid;
+    when Error(const Reason: string):
+      UsageError(HelpPath, Reason);
+      return;
+  end case;
+
+  if not IsContext(Context, Overlay.Length() > 0) then
+    UsageError(
+      HelpPath,
+      'Pass a program source, .fpasproj project, or .workspace as the analysis context.'
+    );
+    return;
+  end if;
+  const Paged: boolean := Selection in [
+    Query.Kind.ReferencesAt,
+    Query.Kind.CallersAt,
+    Query.Kind.CalleesAt
+  ];
+  var PageSpec: Paging.Page := Paging.Page();
+  if Paged then
+    if not Paging.ValidLimit(Limit) then
+      UsageError(HelpPath, Paging.LimitMessage);
+      return;
+    end if;
+    const ContextKey: string := if Context = '<stdin>' then
+      Context
+    else
+      Paths.Normalize(Context, Style)
+    end if;
+    const Keys: array of string := if Resolved.Symbol <> '' then
+      [HelpPath, ContextKey, 'symbol', Resolved.SymbolKey, Resolved.FilePath]
+    elsif Resolved.Offset >= 0 then
+      [
+        HelpPath, ContextKey, Resolved.FilePath, 'offset',
+        Diagnostics.FormatDecimal(Resolved.Offset)
+      ]
+    else
+      [
+        HelpPath, ContextKey, Resolved.FilePath,
+        Diagnostics.FormatDecimal(Resolved.Line), Diagnostics.FormatDecimal(Resolved.Column)
+      ]
+    end if;
+    case Paging.Prepare(Keys, Limit, Cursor) of
+      when Some(const Requested: Paging.Page):
+        PageSpec := Requested;
+      when None:
+        PrintStatus('invalid_cursor', Paging.InvalidMessage, 2);
+        return;
+    end case;
+  end if;
+
+  PrepareAnalysis(PageSpec);
+  const Checked: Analysis.Snapshot := Analysis.Check(Context, Overlay);
+  const World: Model.WorkspaceSemantics := Checked.World;
+  const Issues: Core.Report := Core.Problems(World, 8);
+  const Partial: boolean := Issues.Problems.Length() > 0;
+  const AllowPartial: boolean := Selection in [
+    Query.Kind.TypeAt,
+    Query.Kind.InspectAt,
+    Query.Kind.ReferencesAt
+  ];
+  const Snapshot: string := if Paged then
+    SnapshotId(Checked, Issues)
+  else
+    ''
+  end if;
+  if not Current(PageSpec, Snapshot, Issues) then
+    return;
+  end if;
+
+  if Partial and not AllowPartial then
+    ReportFailure(Issues.Problems, Issues.Limited);
+  end if;
+
+  if Selection = Query.Kind.TypeAt then
+    PrintType(World, Resolved, Issues);
+    return;
+  end if;
+
+  if Partial and (Resolved.Symbol <> '') then
+    const UnitId: int64 := if Resolved.FilePath = '' then
+      -1
+    else
+      Locations.File(World, Resolved.FilePath)
+    end if;
+    const Rows: Symbols.NamePage := Symbols.Names(
+      World,
+      Resolved.SymbolKey,
+      'exact',
+      UnitId,
+      0,
+      AmbiguousLimit
+    );
+    if Rows.Count = 0 then
+      ReportFailure(Issues.Problems, Issues.Limited);
+    end if;
+
+    if Rows.Count > 1 then
+      Native.FailWithReport(
+        Header + '"partial"' + CandidateFields(World, Rows) +
+        ',"coverage":' + Output.CoverageJson(World, true, '') + DiagnosticFields(
+          Issues.Problems,
+          Issues.Limited
+        ) + '}'
+      );
+    end if;
+  end if;
+
+  case Select(World, Resolved) of
+    when Some(const Hit: Symbols.Match):
+      if (Selection in [
+        Query.Kind.CallersAt,
+        Query.Kind.CalleesAt
+      ]) and not Symbols.Callable(Model.SymbolAt(World, Hit.Symbol))
+      then
+        PrintStatus(
+          'not_callable_target',
+          'Select a named routine declaration or a use of that routine.',
+          1
+        );
+        return;
+      end if;
+      const Coverage: string := Output.CoverageJson(World, Partial, '');
+      const Fields: string := case Selection of
+        when Query.Kind.ReferencesAt: Output.ReferenceFields(
+          Symbols.References(World, Hit.Symbol, PageSpec.Offset, PageSpec.Limit),
+          PageSpec,
+          Snapshot,
+          Coverage
+        );
+        when Query.Kind.InspectAt: Output.InspectionFields(World, Hit.Symbol) + (if Partial then
+          ',"coverage":' + Coverage
+        else
+          ''
+        end if);
+        when Query.Kind.CallersAt, Query.Kind.CalleesAt: QueryFields.CallFields(
+          World,
+          Hit.Symbol,
+          PageSpec,
+          Snapshot,
+          Selection = Query.Kind.CalleesAt
+        );
+        when Query.Kind.TypeAt, Query.Kind.DefinitionAt: '';
+      end case;
+      const ResultFields: string := QueryFields.DefinitionFields(World, Hit) + Fields;
+      if Partial then
+        Native.FailWithReport(
+          Header + '"partial"' + ResultFields + DiagnosticFields(
+            Issues.Problems,
+            Issues.Limited
+          ) + '}'
+        );
+      end if;
+
+      Console.WriteLn(Header + '"ok"' + ResultFields + '}');
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Search declarations by exact, prefix, or substring match with the requested page.
+// Overlay supplies in-memory file replacements (for --stdin queries).
+public procedure Find(
+  Context: string;
+  Name: string;
+  MatchMode: string;
+  Limit: int64;
+  Cursor: option of string;
+  Overlay: dict of string to array of uint8
+);
+begin
+  const HelpPath: string := 'fpas query find';
+  if not IsContext(Context, Overlay.Length() > 0) then
+    UsageError(
+      HelpPath,
+      'Pass a program source, .fpasproj project, or .workspace as the analysis context.'
+    );
+    return;
+  end if;
+
+  if not Paging.ValidLimit(Limit) then
+    UsageError(HelpPath, Paging.LimitMessage);
+    return;
+  end if;
+  var NameKey: string := '';
+  case Symbols.NameKey(Name) of
+    when Some(const Key: string):
+      NameKey := Key;
+    when None:
+      UsageError(
+        HelpPath,
+        'Pass a nonempty --name consisting of letters, digits, underscores or dots.'
+      );
+      return;
+  end case;
+  const ContextKey: string := if Context = '<stdin>' then
+    Context
+  else
+    Paths.Normalize(Context, Paths.NativeStyle())
+  end if;
+  var PageSpec: Paging.Page := Paging.Page();
+  case Paging.Prepare(
+    [HelpPath, ContextKey, NameKey, MatchMode],
+    Limit,
+    Cursor
+  ) of
+    when Some(const Requested: Paging.Page):
+      PageSpec := Requested;
+    when None:
+      PrintStatus('invalid_cursor', Paging.InvalidMessage, 2);
+      return;
+  end case;
+
+  PrepareAnalysis(PageSpec);
+  const Checked: Analysis.Snapshot := Analysis.Check(Context, Overlay);
+  const Issues: Core.Report := Core.Problems(Checked.World, 8);
+  const Partial: boolean := Issues.Problems.Length() > 0;
+  const Snapshot: string := SnapshotId(Checked, Issues);
+  if not Current(PageSpec, Snapshot, Issues) then
+    return;
+  end if;
+  const Rows: Symbols.NamePage := Symbols.Names(
+    Checked.World,
+    NameKey,
+    MatchMode,
+    -1,
+    PageSpec.Offset,
+    PageSpec.Limit
+  );
+  const Fields: string := ',"matches":' + Output.MatchesJson(Checked.World, Rows.Symbols) +
+    Paging.Fields(PageSpec, Snapshot, Rows.Count, Rows.Symbols.Length()) +
+    ',"coverage":' + Output.CoverageJson(Checked.World, Partial, '');
+  if Partial then
+    if Rows.Symbols.Length() = 0 then
+      ReportFailure(Issues.Problems, Issues.Limited);
+    end if;
+
+    Native.FailWithReport(
+      Header + '"partial"' + Fields + DiagnosticFields(Issues.Problems, Issues.Limited) + '}'
+    );
+  end if;
+
+  Console.WriteLn(Header + '"ok"' + Fields + '}');
+end procedure;
+
+end unit;
+

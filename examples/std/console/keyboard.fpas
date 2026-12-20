@@ -1,0 +1,71 @@
+// [Documentation](../../../docs/pascal/std/console.md#terminal-examples)
+
+program TerminalKeyboard;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+uses Std.Ui.Tui as Tui;
+
+function ClampColumn(Column: int64; Columns: int64): int64;
+begin
+  return if Column <= 0 or Columns <= 0 then
+    0
+  elsif Column >= Columns then
+    Columns - 1
+  else
+    Column
+  end if;
+end function;
+
+procedure Draw(Session: Console.Terminal; Column: int64; Area: Console.Dimensions);
+begin
+  const Caption: string := 'Column ' + Format.Int64(
+    Column,
+    Format.Radix.Decimal
+  ) + ' | arrows move, q quits';
+  const SizeText: string := 'Size ' + Format.Int64(Area.Columns, Format.Radix.Decimal) + 'x' +
+    Format.Int64(Area.Rows, Format.Radix.Decimal);
+
+  discard Tui.Clear(Session).Unwrap();
+  discard Tui.Draw(Session, Console.Cell(Column := 0, Row := 0), Caption, Tui.Style());
+  discard Tui.Draw(Session, Console.Cell(Column := Column, Row := 1), '@', Tui.Style(Bold := true));
+  discard Tui.Draw(Session, Console.Cell(Column := 0, Row := 2), SizeText, Tui.Style());
+end procedure;
+
+begin
+  using const Session: Console.Terminal := Console.OpenTerminal().Unwrap();
+  var Area: Console.Dimensions := Console.Size(Session).Unwrap();
+  var Column: int64 := 0;
+
+  Draw(Session, Column, Area);
+  while true do
+    case Console.ReadEvent(Session, 1000).Unwrap() of
+      when Some(const Input: Console.Event):
+        case Input of
+          when Console.Event.KeyPressed(Console.Key.Left, _):
+            Column := ClampColumn(Column - 1, Area.Columns);
+            Draw(Session, Column, Area);
+          when Console.Event.KeyPressed(Console.Key.Right, _):
+            Column := ClampColumn(Column + 1, Area.Columns);
+            Draw(Session, Column, Area);
+          when Console.Event.KeyPressed(Console.Key.Escape, _), Console.Event.InputClosed:
+            break;
+          when Console.Event.TextEntered(InputText := const Key: string, Held := const Held: Console.Modifiers):
+            if (Key = 'q') or ((Key = 'c') and Held.Ctrl) then
+              break;
+            end if;
+          when Console.Event.Resized(const Changed: Console.Dimensions):
+            Area := Changed;
+            Column := ClampColumn(Column, Area.Columns);
+            Draw(Session, Column, Area);
+          when Console.Event.KeyPressed(_, _), Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _):
+            null;
+        end case;
+      when None:
+        null;
+    end case;
+  end while;
+end;
+
+end program;
+

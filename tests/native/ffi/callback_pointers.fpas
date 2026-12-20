@@ -1,0 +1,42 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#test-libraries)
+
+program CallbackPointers;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Callbacks 'fpas-ffi-callbacks';
+
+type ReadText = cpointer of function(Value: float64; Input: string; var Count: int32): string;
+
+function Read(): ReadText external Callbacks name 'ffi_callbacks_read';
+
+function InvokeSum(Routine: uint64): int64 external Callbacks name 'ffi_callbacks_sum';
+
+@Rt.Routine
+function Sum(A: int8; B: int64; C: int64; D: int64; E: int64; F: int64; G: int16): int64;
+begin
+  return cast A as int64 + B + C + D + E + F + cast G as int64;
+end function;
+
+@Rt.Routine
+function SumAddress(): uint64;
+begin
+  return Mem.AddressBits(Mem.Callback(Sum));
+end function;
+
+begin
+  const Reader: ReadText := Read();
+  var Count: int32 := 1;
+  const Text: string := Reader(1.5, 'hi', var Count);
+  if (Count <> 8) or (Text <> 'hello') then
+    panic('Wrong result from a C function pointer');
+  end if;
+
+  if InvokeSum(SumAddress()) <> 120 then
+    panic('Wrong stack arguments in a C callback');
+  end if;
+end;
+
+end program;
+

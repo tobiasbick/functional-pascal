@@ -1,0 +1,30 @@
+// [Documentation](../../../README.md#buttons)
+
+unit Pages.Buttons.State;
+
+// Values retained while the Buttons page is hidden.
+public type State = record
+  // Keep the spinner visible until Reset.
+  public Saving: boolean := false;
+  // Index of the selected view.
+  public Display: int64 := 0;
+  // Index of the selected time range.
+  public Period: int64 := 0;
+end record;
+
+// Events from the Buttons controls.
+public type Message = enum
+  // Set the saving indicator to Active.
+  Save(Active: boolean);
+  // Select the layout at Index.
+  SelectDisplay(Index: int64);
+  // Select the date range at Index.
+  SelectPeriod(Index: int64);
+  // Request the shared deletion dialog.
+  ConfirmDelete;
+  // Acknowledge a visual example without changing state.
+  Preview;
+end enum;
+
+end unit;
+

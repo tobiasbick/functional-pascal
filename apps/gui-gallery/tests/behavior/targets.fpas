@@ -1,0 +1,214 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Behavior.Targets;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Inputs as Fields;
+
+uses App.State as Model;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Inspection as Inspect;
+uses Tests.Support.Steps as S;
+
+type Frame = Host.Presentation;
+
+type Input = Gui.Input;
+
+function IconPoint(Parts: array of Gui.Part; Icon: string): Input;
+begin
+  for Part: Gui.Part in Parts do
+    if Part.Icon = Icon then
+      return Inspect.Point(Part.Area);
+    end if;
+  end for;
+
+  panic('Missing icon button');
+end function;
+
+function Secrets(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 2);
+  const Ready: Frame := S.Click(var D, Initial, 'password');
+  const Edited: Frame := S.Send(var D, Ready, [Input.EnterText('sample')]);
+  const Eye: Input := IconPoint(Inspect.Item(Edited, 'password').Parts, Icons.Eye);
+  const Show: Frame := S.Tap(var D, Edited, Eye);
+  const Shown: Frame := S.Send(var D, Show, []);
+  const Field: Gui.Control := Inspect.Item(Shown, 'password');
+  Assert.Equal(None, Field.Value);
+  Assert.Empty(Field.Texts);
+  Assert.IsFalse(Inspect.Has(Shown, 'sample'));
+  const Hide: Frame := S.Tap(var D, Shown, IconPoint(Field.Parts, Icons.EyeOff));
+  const Hidden: Frame := S.Send(var D, Hide, []);
+  discard IconPoint(Inspect.Item(Hidden, 'password').Parts, Icons.Eye);
+  Assert.Equal(None, Inspect.Item(Hidden, 'password').Value);
+  Assert.Equal(Edited.After.Fields.Password, Hidden.After.Fields.Password);
+  return true;
+end function;
+
+function Tags(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 2);
+  const Row: Frame := S.Reveal(var D, Initial, 'tags');
+  const Target: Gui.Control := Inspect.Item(Row, 'tags');
+  Assert.Equal(Icons.Close, Target.Parts[1].Icon);
+  const Remove: Frame := S.Tap(var D, Row, Inspect.Point(Target.Parts[1].Area));
+  Assert.Equal('design, native', Remove.After.Fields.Topics);
+  Assert.Equal(1, Remove.Shot.Messages.Length());
+  return true;
+end function;
+
+function Day(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 2);
+  const Row: Frame := S.Reveal(var D, Initial, 'due');
+  const Open: Frame := S.Click(var D, Row, 'due');
+  for Cell: Gui.Part in Inspect.Popup(Open).Parts do
+    if '17' in Cell.Texts then
+      const Pick: Frame := S.Tap(var D, Open, Inspect.Point(Cell.Area));
+      const Done: Frame := S.Send(var D, Pick, []);
+      Assert.Equal(Fields.Date(Year := 2026, Month := 11, Day := 17), Done.After.Fields.Due);
+      Assert.Empty(Inspect.Layers(Done, Gui.Layer.Popup));
+      Assert.IsTrue('Nov 17, 2026' in Inspect.Item(Done, 'due').Texts);
+      const Focus: Frame := S.Send(var D, Done, [Input.Focus('due', -1)]);
+      const Again: Frame := S.Key(var D, Focus, 2);
+      Assert.IsTrue('November 2026' in Inspect.Popup(Again).Texts);
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function Calendar(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 2);
+  const Row: Frame := S.Reveal(var D, Initial, 'due');
+  const Open: Frame := S.Click(var D, Row, 'due');
+  var Current: Frame := S.Send(var D, Open, []);
+  for Heading: string in ['December 2026', 'January 2027'] do
+    const Menu: Gui.Overlay := Inspect.Popup(Current);
+    Assert.Equal(45, Menu.Parts.Length());
+    Assert.Equal(Icons.ChevronRight, Menu.Parts[2].Icon);
+    const Next: Input := Inspect.Point(Menu.Parts[2].Area);
+    const Turn: Frame := S.Tap(var D, Current, Next);
+    Current := S.Send(var D, Turn, []);
+    Assert.IsTrue(Heading in Inspect.Popup(Current).Texts);
+    Assert.Equal(Initial.After.Fields.Due, Current.After.Fields.Due);
+  end for;
+
+  return true;
+end function;
+
+function Colors(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 2);
+  const Row: Frame := S.Reveal(var D, Initial, 'brand');
+  const Open: Frame := S.Click(var D, Row, 'brand');
+  const Choices: array of Gui.Part := Inspect.Popup(Open).Parts;
+  Assert.Equal(10, Choices.Length());
+  Assert.Equal('saturation-value', Choices[0].Role);
+  Assert.Equal('hue', Choices[1].Role);
+  const Pick: Frame := S.Tap(var D, Open, Inspect.Point(Choices[5].Area));
+  Assert.Equal(Fields.Color(Red := 0, Green := 134, Blue := 75), Pick.After.Fields.Brand);
+  var Next: Model.State := Pick.After;
+  Next.Fields.Brand := Fields.Color(Red := 255, Green := 0, Blue := 0, Alpha := 137);
+  const Updated: Frame := Host.Present(var D, Next, []);
+  const Hue: Gui.Part := Inspect.Popup(Updated).Parts[1];
+  Assert.Equal('hue', Hue.Role);
+  const Green: Frame := S.Tap(
+    var D, Updated, Input.MoveTo(
+      Hue.Area.X + Hue.Area.Width / 3.0, Hue.Area.Y + Hue.Area.Height / 2.0
+    )
+  );
+  const Value: Fields.Color := Green.After.Fields.Brand;
+  Assert.Equal(255, Value.Green);
+  Assert.IsTrue((Value.Red <= 1) and (Value.Blue <= 1));
+  Assert.Equal(137, Value.Alpha);
+  return true;
+end function;
+
+function Modal(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 5);
+  const Opened: Frame := S.Click(var D, Start, 'edit-profile');
+  const Idle: Frame := S.Send(var D, Opened, []);
+  for Layer: Gui.Overlay in Idle.Shot.Overlays do
+    for Button: Gui.Part in Layer.Parts do
+      if Button.Icon = Icons.Close then
+        const Ended: Frame := S.Tap(var D, Idle, Inspect.Point(Button.Area));
+        Assert.Equal([Model.Message.CloseOverlay], Ended.Shot.Messages);
+        return Ended.After.Overlay = Model.Overlay.Closed;
+      end if;
+    end for;
+  end for;
+
+  return false;
+end function;
+
+function Primary(var D: Gui.Driver): boolean;
+begin
+  const Initial: Frame := S.Open(var D, 0);
+  const KeyJ: array of Input := [Input.Keyboard(24, true, 2), Input.Keyboard(24, false, 0)];
+  const Idle: Frame := S.Send(var D, Initial, KeyJ);
+  Assert.Equal([Model.Message.ToggleTheme], Idle.Shot.Messages);
+  const Row: Frame := S.Reveal(var D, Idle, 'ov-name');
+  const Edit: Frame := S.Click(var D, Row, 'ov-name');
+  const KeyK: Frame := S.Send(
+    var D,
+    Edit,
+    [Input.Keyboard(25, true, 2), Input.Keyboard(25, false, 0)]
+  );
+  Assert.IsFalse(KeyK.After.Palette);
+  Assert.IsTrue(Inspect.Item(KeyK, 'ov-name').Focused);
+  const Suppressed: Frame := S.Send(var D, KeyK, KeyJ);
+  Assert.Equal(Edit.After.Theme, Suppressed.After.Theme);
+  return true;
+end function;
+
+@Test.Fact
+procedure PasswordVisibilityAndRedaction();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Secrets));
+end procedure;
+
+@Test.Fact
+procedure RemoveMiddleTag();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Tags));
+end procedure;
+
+@Test.Fact
+procedure ChooseDayAndReopen();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Day));
+end procedure;
+
+@Test.Fact
+procedure BrowseIntoNextYear();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Calendar));
+end procedure;
+
+@Test.Fact
+procedure ApplyPresetThenExternalColor();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Colors));
+end procedure;
+
+@Test.Fact
+procedure CloseDialogFromTitle();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Modal));
+end procedure;
+
+@Test.Fact
+procedure EditorOwnsPrimaryShortcuts();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Primary));
+end procedure;
+
+end unit;
+

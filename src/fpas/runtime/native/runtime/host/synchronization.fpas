@@ -1,0 +1,391 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-io-workers)
+
+unit Native.Runtime.Host.Synchronization;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+library CRuntime
+  windows 'ucrtbase.dll';
+end library;
+
+@Rt.Routine
+procedure InitLock(Lock: Mem.Address) external Kernel32 name 'InitializeSRWLock';
+
+@Rt.Routine
+procedure InitSignal(Condition: Mem.Address) external Kernel32 name 'InitializeConditionVariable';
+
+// Acquire the synchronization lock.
+@Rt.Routine
+public procedure Lock(Gate: Mem.Address) external Kernel32 name 'AcquireSRWLockExclusive';
+
+// Release the synchronization lock.
+@Rt.Routine
+public procedure Unlock(Gate: Mem.Address) external Kernel32 name 'ReleaseSRWLockExclusive';
+
+@Rt.Routine
+function Sleep(
+  Condition: Mem.Address;
+  Lock: Mem.Address;
+  Millis: uint32;
+  Flags: uint32
+): int32 external Kernel32 name 'SleepConditionVariableSRW';
+
+@Rt.Routine
+procedure Wake(Condition: Mem.Address) external Kernel32 name 'WakeAllConditionVariable';
+
+@Rt.Routine
+function BeginThread(
+  Security: Mem.Address;
+  Stack: uint32;
+  Entry: Mem.Address;
+  Context: Mem.Address;
+  Flags: uint32;
+  Id: Mem.Address
+): Mem.Address external CRuntime name '_beginthreadex';
+
+@Rt.Routine
+function WaitThread(
+  Thread: Mem.Address;
+  Millis: uint32
+): uint32 external Kernel32 name 'WaitForSingleObject';
+
+@Rt.Routine
+function CloseHandle(Handle: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+@Rt.Routine
+procedure AbortProcess() external CRuntime name 'abort';
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function InitLock(
+  Lock: Mem.Address;
+  Attributes: Mem.Address
+): int32 external LibC name 'pthread_mutex_init';
+
+@Rt.Routine
+function InitSignalAttributes(
+  Attributes: Mem.Address
+): int32 external LibC name 'pthread_condattr_init';
+
+@Rt.Routine
+function SetSignalClock(
+  Attributes: Mem.Address;
+  ClockId: int32
+): int32 external LibC name 'pthread_condattr_setclock';
+
+@Rt.Routine
+function DisposeSignalAttributes(
+  Attributes: Mem.Address
+): int32 external LibC name 'pthread_condattr_destroy';
+
+@Rt.Routine
+function InitSignal(
+  Condition: Mem.Address;
+  Attributes: Mem.Address
+): int32 external LibC name 'pthread_cond_init';
+
+@Rt.Routine
+function DisposeLock(Lock: Mem.Address): int32 external LibC name 'pthread_mutex_destroy';
+
+@Rt.Routine
+function DisposeSignal(Condition: Mem.Address): int32 external LibC name 'pthread_cond_destroy';
+
+@Rt.Routine
+function Acquire(Lock: Mem.Address): int32 external LibC name 'pthread_mutex_lock';
+
+@Rt.Routine
+function Release(Lock: Mem.Address): int32 external LibC name 'pthread_mutex_unlock';
+
+@Rt.Routine
+function Sleep(
+  Condition: Mem.Address;
+  Lock: Mem.Address
+): int32 external LibC name 'pthread_cond_wait';
+
+@Rt.Routine
+function SleepUntil(
+  Condition: Mem.Address;
+  Lock: Mem.Address;
+  Deadline: Mem.Address
+): int32 external LibC name 'pthread_cond_timedwait';
+
+@Rt.Routine
+function ClockGet(Id: int32; Value: Mem.Address): int32 external LibC name 'clock_gettime';
+
+@Rt.Routine
+function Wake(Condition: Mem.Address): int32 external LibC name 'pthread_cond_broadcast';
+
+@Rt.Routine
+function BeginThread(
+  Thread: Mem.Address;
+  Attributes: Mem.Address;
+  Entry: Mem.Address;
+  Context: Mem.Address
+): int32 external LibC name 'pthread_create';
+
+@Rt.Routine
+function WaitThread(
+  Thread: uint64;
+  ReturnValue: Mem.Address
+): int32 external LibC name 'pthread_join';
+
+@Rt.Routine
+procedure AbortProcess() external LibC name 'abort';
+
+@Rt.Routine
+function EmptySet(Set: Mem.Address): int32 external LibC name 'sigemptyset';
+
+@Rt.Routine
+function AddToSet(Set: Mem.Address; Signal: int32): int32 external LibC name 'sigaddset';
+
+@Rt.Routine
+function SetMask(
+  How: int32;
+  Set: Mem.Address;
+  Previous: Mem.Address
+): int32 external LibC name 'pthread_sigmask';
+
+// Start Entry with SIGHUP, SIGINT, and SIGTERM blocked so termination signals interrupt only the main thread.
+@Rt.Routine
+function StartMasked(Thread: Mem.Address; Entry: Mem.Address; Context: Mem.Address): int32;
+begin
+  const Blocked: Mem.Address := Mem.Stack(128);
+  const Previous: Mem.Address := Mem.Stack(128);
+  discard EmptySet(Blocked);
+  discard AddToSet(Blocked, cast 1 as int32);
+  discard AddToSet(Blocked, cast 2 as int32);
+  discard AddToSet(Blocked, cast 15 as int32);
+  if SetMask(cast 0 as int32, Blocked, Previous) <> cast 0 as int32 then
+    return cast 1 as int32;
+  end if;
+  const Code: int32 := BeginThread(Thread, Mem.NullAddress, Entry, Context);
+  // SIG_SETMASK restores the caller's mask. The new thread keeps the blocked set.
+  if SetMask(cast 2 as int32, Previous, Mem.NullAddress) <> cast 0 as int32 then
+    AbortProcess();
+  end if;
+
+  return Code;
+end function;
+
+// Acquire the synchronization lock.
+@Rt.Routine
+public procedure Lock(Gate: Mem.Address);
+begin
+  if Acquire(Gate) <> cast 0 as int32 then
+    AbortProcess();
+  end if;
+end procedure;
+
+// Release the synchronization lock.
+@Rt.Routine
+public procedure Unlock(Gate: Mem.Address);
+begin
+  if Release(Gate) <> cast 0 as int32 then
+    AbortProcess();
+  end if;
+end procedure;
+#endif
+@Rt.Routine
+function Signal(Gate: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(Gate, cast 48 as uint64 * (Index + cast 1 as uint64));
+end function;
+
+// Destroy the synchronization state after all users have stopped.
+@Rt.Routine
+public procedure Close(Gate: Mem.Address; Signals: uint64);
+begin
+#if target.os <> 'windows'
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Signals do
+    if DisposeSignal(Signal(Gate, Index)) <> cast 0 as int32 then
+      AbortProcess();
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if DisposeLock(Gate) <> cast 0 as int32 then
+    AbortProcess();
+  end if;
+#endif
+  Mem.Free(Gate);
+end procedure;
+
+// Allocate a mutex and Signals condition variables. Return null if initialization fails.
+@Rt.Routine
+public function Open(Signals: uint64): Mem.Address;
+begin
+  const Gate: Mem.Address := Mem.Allocate(cast 48 as uint64 * (Signals + cast 1 as uint64));
+  if Gate = Mem.NullAddress then
+    return Gate;
+  end if;
+#if target.os = 'windows'
+  InitLock(Gate);
+#else
+  if InitLock(Gate, Mem.NullAddress) <> cast 0 as int32 then
+    Mem.Free(Gate);
+    return Mem.NullAddress;
+  end if;
+
+  const Attributes: Mem.Address := Mem.Stack(16);
+  if InitSignalAttributes(Attributes) <> cast 0 as int32 then
+    Close(Gate, cast 0 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  // CLOCK_MONOTONIC (1) keeps condition timeouts independent of wall-clock jumps.
+  if SetSignalClock(Attributes, cast 1 as int32) <> cast 0 as int32 then
+    discard DisposeSignalAttributes(Attributes);
+    Close(Gate, cast 0 as uint64);
+    return Mem.NullAddress;
+  end if;
+#endif
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Signals do
+#if target.os = 'windows'
+    InitSignal(Signal(Gate, Index));
+#else
+    if InitSignal(Signal(Gate, Index), Attributes) <> cast 0 as int32 then
+      discard DisposeSignalAttributes(Attributes);
+      Close(Gate, Index);
+      return Mem.NullAddress;
+    end if;
+#endif
+    Index := Index + cast 1 as uint64;
+  end while;
+#if target.os <> 'windows'
+  discard DisposeSignalAttributes(Attributes);
+#endif
+  return Gate;
+end function;
+
+// Wait on condition Index with the lock held. The API releases it during the wait and reacquires it before returning.
+@Rt.Routine
+public procedure Wait(Gate: Mem.Address; Index: uint64);
+begin
+#if target.os = 'windows'
+  if Sleep(
+    Signal(Gate, Index),
+    Gate,
+    cast $ffffffff as uint32,
+    cast 0 as uint32
+  ) = cast 0 as int32
+  then
+    AbortProcess();
+  end if;
+#else
+  if Sleep(Signal(Gate, Index), Gate) <> cast 0 as int32 then
+    AbortProcess();
+  end if;
+#endif
+end procedure;
+
+// Wait on condition Index with the lock held for at most Milliseconds.
+// The API releases the lock during the wait and reacquires it before returning.
+// A timeout or a spurious wake returns like a signal, so callers recheck their condition.
+@Rt.Routine
+public procedure WaitFor(Gate: Mem.Address; Index: uint64; Milliseconds: uint64);
+begin
+#if target.os = 'windows'
+  // A zero result reports a timeout through GetLastError. The caller rechecks either way.
+  discard Sleep(Signal(Gate, Index), Gate, cast Milliseconds as uint32, cast 0 as uint32);
+#else
+  // Condition variables are initialized with CLOCK_MONOTONIC (1).
+  const Deadline: Mem.Address := Mem.Stack(16);
+  if ClockGet(cast 1 as int32, Deadline) <> cast 0 as int32 then
+    AbortProcess();
+  end if;
+  var Seconds: uint64 := Mem.LoadU64(
+    Deadline,
+    cast 0 as uint64
+  ) + Milliseconds div cast 1000 as uint64;
+  const Now: uint64 := Mem.LoadU64(Deadline, cast 8 as uint64);
+  var Nanos: uint64 := Now + (Milliseconds mod cast 1000 as uint64) * cast 1000000 as uint64;
+  if Nanos >= cast 1000000000 as uint64 then
+    Seconds := Seconds + cast 1 as uint64;
+    Nanos := Nanos - cast 1000000000 as uint64;
+  end if;
+
+  Mem.StoreU64(Deadline, cast 0 as uint64, Seconds);
+  Mem.StoreU64(Deadline, cast 8 as uint64, Nanos);
+  const Code: int32 := SleepUntil(Signal(Gate, Index), Gate, Deadline);
+  // ETIMEDOUT (110) ends the bounded wait like a signal.
+  if (Code <> cast 0 as int32) and (Code <> cast 110 as int32) then
+    AbortProcess();
+  end if;
+#endif
+end procedure;
+
+// Wake all threads waiting on condition Index.
+@Rt.Routine
+public procedure Notify(Gate: Mem.Address; Index: uint64);
+begin
+#if target.os = 'windows'
+  Wake(Signal(Gate, Index));
+#else
+  if Wake(Signal(Gate, Index)) <> cast 0 as int32 then
+    AbortProcess();
+  end if;
+#endif
+end procedure;
+
+// Start Entry on a new OS thread. Store its join handle at Thread on success.
+@Rt.Routine
+public function Start(Thread: Mem.Address; Entry: Mem.Address; Context: Mem.Address): boolean;
+begin
+#if target.os = 'windows'
+  const Handle: Mem.Address := BeginThread(
+    Mem.NullAddress,
+    cast 0 as uint32,
+    Entry,
+    Context,
+    cast 0 as uint32,
+    Mem.NullAddress
+  );
+  Mem.StoreAddress(Thread, cast 0 as uint64, Handle);
+  return Handle <> Mem.NullAddress;
+#else
+  if StartMasked(Thread, Entry, Context) = cast 0 as int32 then
+    return true;
+  end if;
+
+  Mem.StoreU64(Thread, cast 0 as uint64, cast 0 as uint64);
+  return false;
+#endif
+end function;
+
+// Join an existing thread. A zero slot has no thread to join.
+@Rt.Routine
+public procedure Join(Thread: Mem.Address);
+begin
+  const Handle: Mem.Address := Mem.LoadAddress(Thread, cast 0 as uint64);
+  if Handle = Mem.NullAddress then
+    return;
+  end if;
+#if target.os = 'windows'
+  if WaitThread(Handle, cast $ffffffff as uint32) <> cast 0 as uint32 then
+    AbortProcess();
+  end if;
+
+  discard CloseHandle(Handle);
+#else
+  if WaitThread(Mem.AddressBits(Handle), Mem.NullAddress) <> cast 0 as int32 then
+    AbortProcess();
+  end if;
+#endif
+  Mem.StoreAddress(Thread, cast 0 as uint64, Mem.NullAddress);
+end procedure;
+
+end unit;
+

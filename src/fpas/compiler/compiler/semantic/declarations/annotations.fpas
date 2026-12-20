@@ -1,0 +1,475 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Declarations.Annotations;
+
+uses Compiler.Semantic.Declarations.Annotations.Policies as Policies;
+uses Compiler.Semantic.Declarations.Annotations.Runtime as Runtime;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Semantic.Types.Signatures as Signatures;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+procedure Misplaced(var UnitData: Model.UnitSemantics; Position: int64; Message: string);
+begin
+  Model.Problem(
+    var UnitData,
+    Nodes.Span(StartByte := Position, EndByte := Position),
+    Codes.AnnotationPolicy,
+    Message
+  );
+end procedure;
+
+function ElementType(State: Model.WorkspaceSemantics; Field: Model.Symbol): string;
+begin
+  return Types.Read(State.TypeTable, Field.TypeId).Name;
+end function;
+
+procedure CheckLiteral(var UnitData: Model.UnitSemantics; Id: int64; Wanted: string);
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  const Start: Tokens.Token := Tokens.Read(UnitData.Source.Document, Node.StartByte);
+  if (Wanted = 'string') and (Start.Tag = Tokens.Kind.Text) and (Node.Tag = Nodes.Kind.Literal) then
+    return;
+  end if;
+
+  if (Wanted = 'boolean') and (Start.Word in [
+    'true',
+    'false'
+  ]) and (Node.Tag = Nodes.Kind.Literal)
+  then
+    return;
+  end if;
+  var At: int64 := Start.At;
+  if Wanted = 'int64' then
+    const Number: Tokens.Token := if Start.Word = '-' then
+      Tokens.Read(UnitData.Source.Document, Start.Past)
+    else
+      Start
+    end if;
+    At := Number.At;
+    if (Number.Tag = Tokens.Kind.Number) and (Node.Tag in [
+      Nodes.Kind.Literal,
+      Nodes.Kind.Unary
+    ])
+    then
+      const Bytes: array of uint8 := UnitData.Source.Document.Tokens;
+      var Fractional: boolean := false;
+      for Offset: int64 := Number.At to Number.Past - 1 do
+        if Bytes[Offset] = 46 then
+          Fractional := true;
+        end if;
+      end for;
+
+      if not Fractional then
+        if Constants.Ordinal(UnitData, Id) = None then
+          Model.TokenProblem(
+            Codes.AnnotationArgument,
+            var UnitData,
+            At,
+            'Annotation integer is outside the int64 range'
+          );
+        end if;
+
+        return;
+      end if;
+    end if;
+  end if;
+
+  Model.TokenProblem(
+    Codes.AnnotationArgument,
+    var UnitData,
+    At,
+    'Expected an annotation literal of the declared type'
+  );
+end procedure;
+
+function Fields(UnitData: Model.UnitSemantics; Definition: Model.Symbol): array of int64;
+begin
+  const Declared: Nodes.Node := Model.NodeAt(UnitData, Definition.NodeId);
+  var Id: int64 := Declared.FirstChild;
+  var Order: array of int64 := [];
+  while Id >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    const DeclId: int64 := Model.DeclarationAt(UnitData, Id);
+    if (Item.Tag = Nodes.Kind.Field) and (DeclId >= 0) then
+      Order := Order + [DeclId];
+    end if;
+
+    Id := Item.NextSibling;
+  end while;
+
+  return Order;
+end function;
+
+function HasDefault(UnitData: Model.UnitSemantics; Field: Model.Symbol): boolean;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Field.NodeId);
+  return (Node.LastChild >= 0) and not Nodes.IsType(
+    Model.NodeAt(UnitData, Node.LastChild).Tag
+  );
+end function;
+
+procedure CheckDefinition(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol;
+  Settings: Policies.Policy
+);
+begin
+  const Elements: array of int64 := Fields(UnitData, Entry);
+  const Position: int64 := Entry.FullSpan.StartByte;
+  if Settings.Binds and ((Settings.Retention <> 'Runtime') or (Settings.Targets <> [
+    'Routine'
+  ]) or (Elements.Length() > 0))
+  then
+    Misplaced(
+      var UnitData,
+      Position,
+      'BindArguments requires a runtime routine annotation without elements'
+    );
+  end if;
+
+  for Id: int64 in Elements do
+    const Field: Model.Symbol := Model.SymbolAt(State, Id);
+    const Wanted: string := ElementType(State, Field);
+    const Node: Nodes.Node := Model.NodeAt(UnitData, Field.NodeId);
+    if not (Wanted in ['string', 'boolean', 'int64']) then
+      const TypeNode: int64 := Signatures.DirectType(UnitData, Node);
+      if TypeNode >= 0 then
+        const Past: int64 := Model.NodeAt(UnitData, TypeNode).EndByte;
+        Model.TokenProblem(
+          Codes.AnnotationArgument,
+          var UnitData,
+          Past,
+          'Annotation elements require string, boolean or int64'
+        );
+      end if;
+    elsif HasDefault(UnitData, Field) then
+      CheckLiteral(var UnitData, Node.LastChild, Wanted);
+    end if;
+  end for;
+end procedure;
+
+procedure CheckElements(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Marker: Nodes.Node;
+  Definition: Model.Symbol
+);
+begin
+  const Source: Model.UnitSemantics := State.Units[Definition.OwnerUnit];
+  const Elements: array of int64 := Fields(Source, Definition);
+  const First: string := if Elements.Length() = 0 then
+    ''
+  else
+    Model.SymbolAt(State, Elements[0]).Name
+  end if;
+  var Id: int64 := Marker.FirstChild;
+  var Seen: array of string := [];
+  while Id >= 0 do
+    const Argument: Nodes.Node := Model.NodeAt(UnitData, Id);
+    const Named: boolean := Argument.Tag = Nodes.Kind.NamedArg;
+    const Name: string := if Named then
+      Argument.Name
+    else
+      First
+    end if;
+    if not Named and (Seen.Length() > 0) then
+      Model.TokenProblem(
+        Codes.AnnotationArgument,
+        var UnitData,
+        Argument.StartByte,
+        'The annotation shorthand takes one argument'
+      );
+      return;
+    end if;
+
+    if not (Name in Definition.Members) then
+      Model.TokenProblem(
+        Codes.UnknownElement,
+        var UnitData,
+        Argument.StartByte,
+        'Unknown annotation element ' + Name
+      );
+      return;
+    end if;
+
+    if Name in Seen then
+      Model.TokenProblem(
+        Codes.DuplicateAnnotation,
+        var UnitData,
+        Argument.StartByte,
+        'Duplicate annotation argument ' + Name
+      );
+      return;
+    end if;
+
+    Seen := Seen + [Name];
+    const Field: Model.Symbol := Model.SymbolAt(State, Definition.Members[Name]);
+    CheckLiteral(
+      var UnitData, if Named then
+        Argument.FirstChild
+      else
+        Id
+      end if, ElementType(State, Field)
+    );
+    if not Named and (Argument.NextSibling >= 0) then
+      Model.TokenProblem(
+        Codes.AnnotationArgument,
+        var UnitData,
+        Argument.EndByte,
+        'The annotation shorthand takes one argument'
+      );
+      return;
+    end if;
+
+    Id := Argument.NextSibling;
+  end while;
+
+  for FieldId: int64 in Elements do
+    const Field: Model.Symbol := Model.SymbolAt(State, FieldId);
+    if not (Field.Name in Seen) and not HasDefault(Source, Field) then
+      Model.TokenProblem(
+        Codes.MissingElement,
+        var UnitData,
+        Marker.EndByte,
+        'Missing annotation element ' + Field.Name
+      );
+      return;
+    end if;
+  end for;
+end procedure;
+
+function Target(Entry: Model.Symbol): string;
+begin
+  if Entry.Kind in [Model.SymbolKind.TypeName, Model.SymbolKind.Annotation] then
+    return 'TypeDeclaration';
+  end if;
+
+  if Entry.Kind = Model.SymbolKind.RecordField then
+    return 'Field';
+  end if;
+
+  if Entry.Kind = Model.SymbolKind.Method then
+    return 'Method';
+  end if;
+
+  if Entry.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.CImport] then
+    return 'Routine';
+  end if;
+
+  return '';
+end function;
+
+function Qualified(UnitData: Model.UnitSemantics; Name: Scopes.PathName): string;
+begin
+  if Name.Rest <> '' then
+    for Import: Nodes.UsesItem in UnitData.Source.Heading.UsesItems do
+      if Import.Alias = Name.First then
+        return Import.UnitName + '.' + Name.Rest;
+      end if;
+    end for;
+  elsif UnitData.Source.Heading.Kind = Nodes.FileKind.UnitFile then
+    return UnitData.Source.Heading.Name + '.' + Name.First;
+  end if;
+
+  return Name.First;
+end function;
+
+function ChecksBinding(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol;
+  Marker: Nodes.Node
+): boolean;
+begin
+  const Start: Tokens.Token := Tokens.Read(UnitData.Source.Document, Marker.NamePast);
+  var At: int64 := Start.At;
+  while At < Marker.EndByte do
+    const Token: Tokens.Token := Tokens.Read(UnitData.Source.Document, At);
+    if Token.Word = '(' then
+      break;
+    end if;
+
+    At := Token.Past;
+  end while;
+  const Signature: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
+  if (Signature.Parts.Length() = 0) or (Types.Read(
+    State.TypeTable,
+    Signature.Parts[Signature.Parts.Length() - 1]
+  ).Tag <> Types.Kind.VoidValue)
+  then
+    Model.TokenProblem(
+      Codes.ArgumentBinding,
+      var UnitData,
+      At,
+      'BindArguments requires a procedure'
+    );
+    return false;
+  end if;
+
+  for Id: int64 in Entry.Parameters do
+    const Parameter: Model.Symbol := Model.SymbolAt(State, Id);
+    if Parameter.IsMutable then
+      Model.TokenProblem(
+        Codes.ArgumentBinding,
+        var UnitData,
+        At,
+        'BindArguments requires value parameters'
+      );
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Validate the policy and applications at Entry. Return argument-binding annotations for call checking.
+public function Check(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Entry: Model.Symbol
+): array of int64;
+begin
+  const Declared: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+  var Settings: Policies.Policy := Policies.Policy();
+  var Seen: array of int64 := [];
+  var Bound: array of int64 := [];
+  var SeenRuntime: boolean := false;
+  var SeenEntry: boolean := false;
+  var EntryAt: int64 := 0;
+  var Id: int64 := Declared.FirstChild;
+  if (Id >= 0) and (Model.NodeAt(UnitData, Id).Tag = Nodes.Kind.Annotation) then
+    const Flaw: string := Policies.PlacementFlaw(UnitData, Declared);
+    if Flaw <> '' then
+      Model.NodeProblem(var UnitData, Id, Flaw);
+      return [];
+    end if;
+  end if;
+
+  while Id >= 0 do
+    const Marker: Nodes.Node := Model.NodeAt(UnitData, Id);
+    if Marker.Tag <> Nodes.Kind.Annotation then
+      break;
+    end if;
+    const Name: Scopes.PathName := Scopes.Split(Marker.Name);
+    const Member: string := Runtime.RuntimeMember(UnitData, Name);
+    if Member = 'Routine' then
+      if SeenRuntime then
+        Model.TokenProblem(
+          Codes.DuplicateAnnotation,
+          var UnitData,
+          Marker.NameStart,
+          'Duplicate annotation Runtime.Routine'
+        );
+      else
+        Runtime.CheckRuntimeRoutine(State, var UnitData, Entry, Marker);
+        SeenRuntime := true;
+      end if;
+    elsif Member = 'Entry' then
+      if SeenEntry then
+        Model.TokenProblem(
+          Codes.DuplicateAnnotation,
+          var UnitData,
+          Marker.NameStart,
+          'Duplicate annotation Runtime.Entry'
+        );
+      else
+        SeenEntry := true;
+        EntryAt := Marker.NameStart;
+      end if;
+    elsif Member <> '' then
+      Model.TokenProblem(
+        Codes.UnknownAnnotation,
+        var UnitData,
+        Marker.NameStart,
+        'Unknown runtime annotation'
+      );
+    elsif Policies.IsReflection(UnitData, Name.First) then
+      Policies.ReadPolicy(var UnitData, var Settings, Marker, Name.Rest);
+    else
+      const Key: string := Qualified(UnitData, Name);
+      const SymbolId: int64 := if Name.Rest = '' then
+        Scopes.Lookup(UnitData, Scope, Name.First)
+      else
+        Scopes.Imported(State, UnitData, Name.First, Name.Rest)
+      end if;
+      if SymbolId < 0 then
+        Model.TokenProblem(
+          Codes.UnknownAnnotation,
+          var UnitData,
+          Marker.NameStart,
+          'Unknown annotation ' + Key
+        );
+      else
+        const Definition: Model.Symbol := Model.SymbolAt(State, SymbolId);
+        if Definition.Kind <> Model.SymbolKind.Annotation then
+          Model.TokenProblem(
+            Codes.UnknownAnnotation,
+            var UnitData,
+            Marker.NameStart,
+            'Expected an annotation type'
+          );
+        else
+          Scopes.Reference(var UnitData, Entry.Id, SymbolId, Model.NameRange(Marker), false);
+          const Applied: Policies.Policy := Policies.ReadDefinition(State, Definition);
+          if (SymbolId in Seen) and not Applied.Repeatable then
+            Model.TokenProblem(
+              Codes.DuplicateAnnotation,
+              var UnitData,
+              Marker.NameStart,
+              'Duplicate annotation ' + Key
+            );
+          elsif (Applied.Targets.Length() > 0) and not (Target(Entry) in Applied.Targets) then
+            Misplaced(
+              var UnitData,
+              Declared.StartByte,
+              'Annotation is not allowed on this declaration'
+            );
+          elsif Applied.Binds then
+            if ChecksBinding(State, var UnitData, Entry, Marker) then
+              Bound := Bound + [Id];
+            end if;
+          else
+            CheckElements(State, var UnitData, Marker, Definition);
+          end if;
+
+          Seen := Seen + [SymbolId];
+        end if;
+      end if;
+    end if;
+
+    Id := Marker.NextSibling;
+  end while;
+
+  if SeenEntry and not SeenRuntime then
+    Model.TokenProblem(
+      Codes.RuntimeAnnotation,
+      var UnitData,
+      EntryAt,
+      'Runtime.Entry requires Runtime.Routine'
+    );
+  end if;
+
+  if Entry.Kind = Model.SymbolKind.Annotation then
+    CheckDefinition(State, var UnitData, Entry, Settings);
+  elsif (Settings.Retention <> '') or (Settings.Targets.Length() > 0) or Settings.Binds
+    or Settings.Repeatable
+  then
+    Misplaced(
+      var UnitData,
+      Declared.StartByte,
+      'Reflection policies require an annotation declaration'
+    );
+  end if;
+
+  return Bound;
+end function;
+
+end unit;
+

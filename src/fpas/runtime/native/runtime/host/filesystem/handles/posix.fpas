@@ -1,0 +1,249 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+
+unit Native.Runtime.Host.Filesystem.Handles.Posix;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Duplicate(File: int32; Command: int32; First: int32): int32 external LibC name 'fcntl';
+
+@Rt.Routine
+function Resize(File: int32; Size: int64): int32 external LibC name 'ftruncate';
+
+@Rt.Routine
+function Seek(File: int32; Distance: int64; Origin: int32): int64 external LibC name 'lseek';
+
+@Rt.Routine
+function PRead(
+  Descriptor: int32;
+  Data: Mem.Address;
+  Count: uint64;
+  Offset: int64
+): int64 external LibC name 'pread';
+
+@Rt.Routine
+function PWrite(
+  Descriptor: int32;
+  Data: Mem.Address;
+  Count: uint64;
+  Offset: int64
+): int64 external LibC name 'pwrite';
+
+// Select POSIX flags for a file mode and its final-link policy.
+@Rt.Routine
+public function Flags(Mode: uint64): int32;
+begin
+  const Access: uint64 := Mode and cast 7 as uint64;
+  const NoFollow: int32 := if Mode < cast 8 as uint64 then
+    cast 131072 as int32
+  else
+    cast 0 as int32
+  end if;
+  const Base: int32 := cast 526592 as int32 or NoFollow; // O_CLOEXEC | O_NOCTTY | O_NONBLOCK.
+  if Access = cast 5 as uint64 then
+    return Base or cast 65536 as int32;
+  end if; // O_DIRECTORY.
+
+  if Access = cast 0 as uint64 then
+    return Base;
+  end if;
+
+  if Access = cast 4 as uint64 then
+    return Base or cast 1089 as int32;
+  end if; // WRONLY | CREAT | APPEND.
+
+  if Access = cast 2 as uint64 then
+    return Base or cast 194 as int32;
+  end if; // RDWR | CREAT | EXCL.
+
+  return Base or (if Access = cast 3 as uint64 then
+    cast 66 as int32
+  else
+    cast 2 as int32
+  end if);
+end function;
+
+// Take ownership of Descriptor and wrap it with Mode. Check file kind and truncate on request.
+// Close Descriptor on failure and report the error in Reply.
+@Rt.Routine
+public function Adopt(Descriptor: int32; Mode: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if Mode < cast 5 as uint64 then
+    if LinuxStat.File(Descriptor, Info) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    elsif LinuxStat.Kind(Info) <> cast 32768 as uint64 then
+      Faults.Local(Reply, cast 7 as uint64);
+    end if;
+  end if;
+  var Reader: Mem.Address := Mem.NullAddress;
+  if not Faults.Failed(Reply) then
+    Reader := Mem.Allocate(cast 16 as uint64);
+    if Reader = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+    end if;
+  end if;
+
+  if not Faults.Failed(Reply) and Mode = cast 3 as uint64 and Resize(
+    Descriptor,
+    cast 0 as int64
+  ) <> cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  if Faults.Failed(Reply) then
+    Mem.Free(Reader);
+    discard Os.Close(Descriptor);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU64(Reader, cast 0 as uint64, cast Descriptor as uint64);
+  Mem.StoreU64(Reader, cast 8 as uint64, Mode);
+  return Reader;
+end function;
+
+// Return the descriptor borrowed from Reader.
+@Rt.Routine
+public function Fd(Reader: Mem.Address): int32;
+begin
+  return cast Objects.ReadU32(Reader, cast 0 as uint64) as int32;
+end function;
+
+// Transfer a single prefix at Offset. Retry interrupted system calls.
+@Rt.Routine
+public function TransferAt(
+  Reader: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Offset: uint64;
+  Reading: boolean;
+  Reply: Mem.Address
+): int64;
+begin
+  const Descriptor: int32 := Fd(Reader);
+  while true do
+    const Done: int64 := if Reading then
+      PRead(Descriptor, Data, Count, cast Offset as int64)
+    else
+      PWrite(Descriptor, Data, Count, cast Offset as int64)
+    end if;
+    if Done >= 0 then
+      return Done;
+    end if;
+    const Code: uint64 := Faults.Last();
+    if Code <> cast 4 as uint64 then
+      Faults.Native(Reply, Code);
+      return -1;
+    end if;
+  end while;
+
+  return -1;
+end function;
+
+@Rt.Routine
+public function File(Reader: Mem.Address): Mem.Address;
+begin
+  return Os.FileAddress(Fd(Reader));
+end function;
+
+// Open a file or root by Path, or duplicate standard input for Mode 6. Report failures in Reply.
+@Rt.Routine
+public function Open(Path: Mem.Address; Mode: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  if Mode = cast 6 as uint64 then
+    if Mem.LoadU64(Path, Layout.HostSpanLength) <> cast 0 as uint64 then
+      Faults.Local(Reply, cast 9 as uint64);
+      return Mem.NullAddress;
+    end if;
+    const Input: int32 := Duplicate(cast 0 as int32, cast 1030 as int32, cast 3 as int32); // F_DUPFD_CLOEXEC.
+    if Input >= cast 0 as int32 then
+      return Adopt(Input, Mode, Reply);
+    end if;
+    const Code: uint64 := Faults.Last();
+    if Code = cast 9 as uint64 then
+      Faults.Local(Reply, cast 0 as uint64);
+    else
+      Faults.Native(Reply, Code);
+    end if;
+
+    return Mem.NullAddress;
+  end if;
+
+  const Name: Mem.Address := Paths.Copy(Path, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+
+  if Mode = cast 5 as uint64 then
+    discard Paths.Trim(Name, Mem.LoadU64(Path, Layout.HostSpanLength));
+  end if;
+  const Descriptor: int32 := Os.Open(Name, Flags(Mode), cast 438 as uint32); // Octal 0666.
+  if Descriptor < cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  Mem.Free(Name);
+  if Descriptor < cast 0 as int32 then
+    return Mem.NullAddress;
+  end if;
+
+  return Adopt(Descriptor, Mode and cast 7 as uint64, Reply);
+end function;
+
+// Perform a verified cursor, size, resize, or sync request on Reader. Store the result in Reply.
+@Rt.Routine
+public procedure Control(Reader: Mem.Address; Command: uint64; Offset: uint64; Reply: Mem.Address);
+begin
+  const Descriptor: int32 := Fd(Reader);
+  if Command = cast 0 as uint64 then
+    const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+    if LinuxStat.File(Descriptor, Info) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+      return;
+    end if;
+    const Size: uint64 := LinuxStat.Length(Info);
+    if Size > cast 9223372036854775807 as uint64 then
+      Faults.Local(Reply, cast 2 as uint64);
+    else
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, Size);
+    end if;
+  elsif Command = cast 1 as uint64 or Command = cast 2 as uint64 then
+    const Position: int64 := if Command = cast 1 as uint64 then
+      Seek(Descriptor, cast 0 as int64, cast 1 as int32)
+    else
+      Seek(Descriptor, cast Offset as int64, cast 0 as int32)
+    end if;
+    if Position < 0 then
+      Faults.Native(Reply, Faults.Last());
+    else
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, cast Position as uint64);
+    end if;
+  elsif Command = cast 3 as uint64 then
+    if Resize(Descriptor, cast Offset as int64) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    else
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, Offset);
+    end if;
+  else
+    const Code: uint64 := Os.Sync(Descriptor);
+    if Code <> cast 0 as uint64 then
+      Faults.Native(Reply, Code);
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

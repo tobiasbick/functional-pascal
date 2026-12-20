@@ -1,0 +1,99 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-debugger)
+
+program DebuggerLive;
+
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Process.Native as Native;
+uses Std.Text.Utf8 as Utf8;
+
+procedure SendBytes(Running: Child.Handle; Data: array of uint8);
+begin
+  if Child.WriteStdin(Running, Data, 5000).Unwrap() <> cast Data.Length() as uint64 then
+    panic('Incomplete debugger command');
+  end if;
+end procedure;
+
+procedure Send(Running: Child.Handle; Command: string);
+begin
+  SendBytes(Running, (Command + #10).ToUtf8Bytes());
+end procedure;
+
+procedure WaitFor(Running: Child.Handle; Fragment: string; TimeoutMs: uint64);
+begin
+  var Pending: array of uint8 := [];
+  var Output: string := '';
+  for Attempt: int64 := 1 to 64 do
+    case Child.WaitNext(Running, TimeoutMs).Unwrap() of
+      when Some(Child.Event.Stdout(const Data: array of uint8)):
+        Pending := Pending + Data;
+        case Utf8.Decode(Pending) of
+          when Ok(const Text: string):
+            Output := Text;
+            if Fragment in Output then
+              return;
+            end if;
+          when Error(_):
+            null;
+        end case;
+      when Some(Child.Event.Stderr(const Data: array of uint8)):
+        panic(Utf8.Decode(Data).Unwrap());
+      when Some(Child.Event.Exited(_)), Some(Child.Event.OutputClosed), None:
+        panic('Missing debugger event: ' + Fragment + #10 + Output);
+    end case;
+  end for;
+
+  panic('Debugger emitted too many events before ' + Fragment);
+end procedure;
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  const Malformed: boolean := 'malformed' in Arguments;
+  using const Running: Native.Handle := Child.StartWithOptions(
+    Arguments[0],
+    ['debug', 'debugger.fpasproj', '--commands', '-', '--timeout-ms', '15000'],
+    Child.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+
+  WaitFor(Running, '"reason":"entry"', 120000);
+  if Malformed then
+    SendBytes(Running, [cast 192 as uint8, cast 128 as uint8, cast 10 as uint8]);
+    WaitFor(Running, 'Debugger commands require UTF-8 lines', 15000);
+    SendBytes(Running, ('locals'#0#10).ToUtf8Bytes());
+    WaitFor(Running, 'Debugger commands require UTF-8 lines', 15000);
+  end if;
+
+  Send(Running, 'break debugger.fpas:13 if Value = 4');
+  Send(Running, 'continue');
+  WaitFor(Running, '"reason":"breakpoint"', 15000);
+  Send(Running, 'locals --filter Temp');
+  WaitFor(Running, '"name":"Temporary","kind":"integer","value":"9"', 15000);
+  Send(Running, 'detach');
+  discard Child.CloseStdin(Running).Unwrap();
+  for Attempt: int64 := 1 to 64 do
+    case Child.WaitNext(Running, 5000).Unwrap() of
+      when Some(Child.Event.Exited(Child.ExitStatus.Exited(const Code: int64))):
+        if Code = (if Malformed then
+          2
+        else
+          0
+        end if)
+        then
+          return;
+        end if;
+
+        panic('Debugger returned an unexpected exit code');
+      when Some(Child.Event.Exited(_)), None:
+        panic('Debugger did not exit successfully');
+      when Some(Child.Event.Stderr(const Data: array of uint8)):
+        panic(Utf8.Decode(Data).Unwrap());
+      when Some(Child.Event.Stdout(_)), Some(Child.Event.OutputClosed):
+        null;
+    end case;
+  end for;
+
+  panic('Debugger did not exit');
+end;
+
+end program;
+

@@ -1,0 +1,148 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/files.md)
+
+unit Std.Ui.Gui.Files;
+
+// Local folder and current selection.
+public type Browser = record
+  // Folder to show.
+  public Path: string := '.';
+  // Last selected path.
+  public Selected: string := '';
+  // Last read failed.
+  public Failed: boolean := false;
+  // File patterns separated by semicolons.
+  public Filter: string := '';
+  // Only list folders.
+  public Folders: boolean := false;
+  // Include hidden entries.
+  public Hidden: boolean := false;
+  // Hide the places sidebar.
+  public NoPlaces: boolean := false;
+end record;
+
+// Open or save prompt.
+public type Dialog = record
+  // Show the dialog.
+  public Visible: boolean := false;
+  // Request a save path.
+  public Save: boolean := false;
+  // Select a directory.
+  public Folders: boolean := false;
+  // Optional title.
+  public Title: string := '';
+  // Starting directory.
+  public Start: string := '';
+  // Initial save name.
+  public Name: string := '';
+  // File patterns.
+  public Filter: string := '';
+  // Filter label.
+  public Label: string := '';
+end record;
+
+// Tree context menu entry.
+public type Command = record
+  // Menu label.
+  public Caption: string;
+  // Optional glyph.
+  public Icon: string := '';
+  // Prevent activation.
+  public Disabled: boolean := false;
+  // Separate from previous entry.
+  public Divider: boolean := false;
+  // Text to copy on activation.
+  public Copy: string := '';
+end record;
+
+// Tree row with zero-based links and −1 for absent links.
+public type Node = record
+  // First column label.
+  public Name: string;
+  // Second column text.
+  public Size: string := '';
+  // Third column text.
+  public Kind: string := '';
+  // Parent index.
+  public Parent: int64 := -1;
+  // First child.
+  public Child: int64 := -1;
+  // Next sibling.
+  public Sibling: int64 := -1;
+  // Accept children.
+  public Folder: boolean := false;
+  // Show children.
+  public Expanded: boolean := false;
+  // Highlight row.
+  public Selected: boolean := false;
+  // Context actions.
+  public Menu: array of Command := [];
+end record;
+
+// Linked rows and keyboard position.
+public type Tree = record
+  // Rows in stable index order.
+  public Rows: array of Node := [];
+  // First top level row.
+  public Root: int64 := 0;
+  // Keyboard row.
+  public Cursor: int64 := -1;
+  // Allow moves.
+  public Draggable: boolean := false;
+  // Show indentation lines.
+  public Guides: boolean := false;
+end record;
+
+// Proposed tree state after navigation or a drop.
+public type Change = record
+  // New links and flags.
+  public Value: Tree;
+  // Row activated by Enter or double click.
+  public Activated: int64 := -1;
+  // Moved row indices.
+  public Moved: array of int64 := [];
+  // Context menu row.
+  public Target: int64 := -1;
+  // Selected menu item.
+  public Action: int64 := -1;
+end record;
+
+// File and terminal controls.
+public type Item = enum
+  // Browse the folder in Value.
+  Browse(Value: Browser);
+  // Pick a path with Options.
+  Pick(Options: Dialog);
+  // Navigate and reorganize Value.
+  Table(Value: Tree);
+  // Display ANSI Output and edit commands after Prompt.
+  Terminal(Output: string; Prompt: string);
+end enum;
+
+// Changes from the active control.
+public type Event = enum
+  // Commit Value. Picked is nonempty on activation.
+  Browsed(Value: Browser; Picked: string);
+  // Close the dialog. Path is empty after cancellation.
+  Closed(Path: string);
+  // Commit the table proposal Value.
+  Edited(Value: Change);
+  // Run the entered Line.
+  Submit(Line: string);
+  // Handle Ctrl+C.
+  Interrupt;
+  // Clear the transcript on Ctrl+L.
+  Clear;
+end enum;
+
+// Draw Content under Id. Translate each event to M with Changed.
+public type Scene of M = record
+  // Local control identifier.
+  public Id: string;
+  // Current control state.
+  public Content: Item;
+  // Event mapping.
+  public Changed: function(Value: Event): M;
+end record;
+
+end unit;
+

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "gallery-verify",
+  "kind": "program",
+  "entry": "verify.fpas",
+  "root": "..",
+  "namespaces": ["Tests.Verification"]
+}

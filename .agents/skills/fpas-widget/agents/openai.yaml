@@ -1,0 +1,4 @@
+interface:
+  display_name: "FPAS Widget"
+  short_description: "Build and test native GUI and terminal controls"
+  default_prompt: "Use $fpas-widget to implement a widget with a gallery example, tests and a documented terminal scope."

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "fpas-int-tests",
+  "kind": "tests",
+  "root": "..",
+  "namespaces": ["Tests"],
+  "references": ["../fractal.fpasproj"]
+}

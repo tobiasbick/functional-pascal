@@ -1,0 +1,62 @@
+// [Documentation](../../docs/pascal/program-structure/benchmark-lifetimes.md#serial-control)
+
+program BenchLifetimesSerial;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Benchmarks.Workloads.Lifetimes.Graphs as Graphs;
+uses Benchmarks.Workloads.Lifetimes.Headless as Headless;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() = 0 then
+    panic('Specify a serial lifetime workload');
+  end if;
+  const Quick: boolean := '--quick' in Args;
+  const Details: boolean := '--details' in Args;
+  var Sum: int64 := 0;
+
+  case Args[0] of
+    when 'serial-read-wide':
+      Sum := Graphs.Reads(
+        if Quick then
+          32
+        else
+          4096
+        end if, if Quick then
+          4
+        else
+          1024
+        end if
+      );
+    when 'serial-release-wide':
+      Sum := Graphs.Run(
+        'release-wide', if Quick then
+          256
+        else
+          65536
+        end if,
+        if Quick then
+          2
+        else
+          16
+        end if, Details
+      );
+    when 'serial-mvu-headless':
+      Sum := Headless.Run(
+        if Quick then
+          64
+        else
+          16384
+        end if, Details
+      );
+    else
+      panic('Unknown serial lifetime workload');
+  end case;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

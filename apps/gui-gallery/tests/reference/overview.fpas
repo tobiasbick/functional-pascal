@@ -1,0 +1,354 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.Overview;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses App.State as Model;
+uses Tests.Reference.Charts.Visualization.Native as V;
+uses Tests.Reference.Feedback.Native as Feedback;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Host.Editors as Edit;
+uses Tests.Reference.Inputs.Native as Fields;
+uses Tests.Reference.Layout.Native as L;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+// Profile retained between direct CUI frames.
+public type State = record
+  // Editable display name.
+  public Name: string := 'Maya Okafor';
+  // Editable profile address.
+  public Email: string := 'maya@example.com';
+  // Weekly summary preference.
+  public Summary: boolean := false;
+  // Show the command palette.
+  public Open: boolean := false;
+end record;
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Options);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure TypeText(Ui: Raw.Context; Value: string) external Cui name 'cui_input_text';
+
+procedure Label(Ui: Raw.Context; Value: string; Style: Native.TextOptions);
+begin
+  using const O: C.Block of Native.TextOptions := C.Allocate(1);
+  O.Store(0, Style);
+  Native.Text(Ui, Text(Ui, Value), O.Address());
+end procedure;
+
+function Button(Ui: Raw.Context; Caption: string; Style: Native.ButtonOptions): boolean;
+begin
+  using const O: C.Block of Native.ButtonOptions := C.Allocate(1);
+  O.Store(0, Style);
+  return Raw.Button(Ui, Text(Ui, Caption), Some(C.Erase(O.Address())));
+end function;
+
+procedure Metrics(Ui: Raw.Context);
+begin
+  Box(
+    Ui,
+    Raw.BoxOptions(Flow := Layout.Flow.Grid, Columns := 3, MinColumnWidth := 200.0, Gap := 16.0)
+  );
+  var O: V.MetricOptions := V.MetricOptions(Icon := Some(Text(Ui, #57441)));
+  V.Metric(Ui, Text(Ui, 'Components'), Text(Ui, '150'), var O);
+  const Values: array of float32 := [9.0, 7.0, 8.0, 6.0, 5.0, 6.0, 4.0, 4.0, 3.0];
+  using const Data: C.Block of float32 := C.Allocate(9);
+  for K: int64 := 0 to 8 do
+    Data.Store(K, Values[K]);
+  end for;
+
+  O := V.MetricOptions(
+    Icon := Some(Text(Ui, #57780)), Delta := -18.0, DeltaLabel := Some(Text(Ui, '-18% vs v0.9')),
+    LowerIsBetter := true, Spark := Some(Data.Address()), Count := 9
+  );
+  V.Metric(Ui, Text(Ui, 'Frame time'), Text(Ui, '0.4 ms'), var O);
+  O := V.MetricOptions(Icon := Some(Text(Ui, #57641)));
+  V.Metric(Ui, Text(Ui, 'Dependencies'), Text(Ui, '0'), var O);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Card(Ui: Raw.Context; Gap: float32);
+begin
+  using const O: C.Block of Raw.CardOptions := C.Allocate(1);
+  O.Store(0, Raw.CardOptions(Gap := Gap));
+  discard Raw.Card(Ui, Some(O.Address()));
+end procedure;
+
+procedure Workspace(Ui: Raw.Context; var S: State);
+begin
+  Card(Ui, 16.0);
+  Box(Ui, Raw.BoxOptions(Gap := 4.0));
+  Native.Heading(Ui, Text(Ui, 'Create a workspace'), 4);
+  Secondary(Ui, Text(Ui, 'You can invite people once it exists.'));
+  Raw.EndBox(Ui);
+  const Name: Edit.Buffer := Edit.Preview(Ui, S.Name, 64).Unwrap();
+  const Email: Edit.Buffer := Edit.Preview(Ui, S.Email, 96).Unwrap();
+  using const O: C.Block of Fields.FieldOptions := C.Allocate(1);
+  const Options: option of cpointer of C.Untyped := Some(C.Erase(O.Address()));
+  O.Store(
+    0,
+    Fields.FieldOptions(Label := Some(Text(Ui, 'Name')), Placeholder := Some(Text(Ui, 'Your name')))
+  );
+  discard Raw.Input(Ui, Text(Ui, 'ov-name'), Name.Address, C.ToSize(64), Options);
+  O.Store(
+    0,
+    Fields.FieldOptions(
+      Label := Some(Text(Ui, 'Email')),
+      Icon := Some(Text(Ui, #57615)),
+      Placeholder := Some(Text(Ui, 'you@company.com'))
+    )
+  );
+  discard Raw.Input(Ui, Text(Ui, 'ov-email'), Email.Address, C.ToSize(96), Options);
+  S.Name := C.CopyText(Name.Address);
+  S.Email := C.CopyText(Email.Address);
+  discard Raw.Checkbox(Ui, Text(Ui, 'Email me a weekly summary'), var S.Summary, None);
+  if Button(
+    Ui,
+    'Create workspace',
+    Native.ButtonOptions(Variant := Nav.ButtonVariant.Primary, FullWidth := true)
+  )
+  then
+    using const Toast: C.Block of Native.ToastOptions := C.Allocate(1);
+    Toast.Store(
+      0,
+      Native.ToastOptions(
+        Tone := 2,
+        Description := Some(Text(Ui, 'It is empty for now. Start with a project.'))
+      )
+    );
+    discard Native.Toast(Ui, Text(Ui, 'Workspace created'), Toast.Address());
+  end if;
+
+  Raw.EndCard(Ui);
+end procedure;
+
+procedure Team(Ui: Raw.Context);
+begin
+  const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+  Card(Ui, 12.0);
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row));
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, Width := Fill));
+  Native.Heading(Ui, Text(Ui, 'Team'), 4);
+  Secondary(Ui, Text(Ui, 'Four people, one owner.'));
+  Raw.EndBox(Ui);
+  discard Button(
+    Ui,
+    'Invite',
+    Native.ButtonOptions(Icon := Some(Text(Ui, #57762)), Size := Nav.Size.Small)
+  );
+  Raw.EndBox(Ui);
+  const Names: array of string := ['Jonas Berg', 'Priya Nair', 'Tomas Rivera', 'Lena Fischer'];
+  const Emails: array of string := [
+    'jonas@example.com',
+    'priya@example.com',
+    'tomas@example.com',
+    'lena@example.com'
+  ];
+  const Roles: array of string := ['Owner', 'Admin', 'Editor', 'Viewer'];
+  using const Avatar: C.Block of Feedback.AvatarOptions := C.Allocate(1);
+  using const Badge: C.Block of Native.BadgeOptions := C.Allocate(1);
+  for K: int64 := 0 to 3 do
+    Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, PadY := 4.0));
+    Avatar.Store(
+      0, Feedback.AvatarOptions(
+        Size := 34.0, Status := if K = 0 then
+          Some(Text(Ui, 'online'))
+        elsif K = 1 then
+          Some(Text(Ui, 'away'))
+        else
+          None
+        end if
+      )
+    );
+    Feedback.Avatar(Ui, Text(Ui, Names[K]), Avatar.Address());
+    Box(Ui, Raw.BoxOptions(Width := Fill, Gap := 1.0));
+    Label(Ui, Names[K], Native.TextOptions(Typeface := Nav.Font.Medium, NoWrap := true));
+    Label(
+      Ui,
+      Emails[K],
+      Native.TextOptions(
+        Points := 12.0,
+        Color := L.Color(Layout.Color.Theme(Layout.ColorRole.TextSecondary)),
+        NoWrap := true
+      )
+    );
+    Raw.EndBox(Ui);
+    Badge.Store(
+      0, Native.BadgeOptions(
+        Tone := if K = 0 then
+          F.Tone.Accent
+        else
+          F.Tone.Neutral
+        end if
+      )
+    );
+    Native.Badge(Ui, Text(Ui, Roles[K]), Badge.Address());
+    Raw.EndBox(Ui);
+  end for;
+
+  Raw.EndCard(Ui);
+end procedure;
+
+// Render page_overview with the gallery title and example addresses.
+public procedure Draw(Ui: Raw.Context; var S: State; var Page: int64);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 14.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Components for FPas'), 1);
+  Label(
+    Ui,
+    'Forms, tables, charts, planning boards and chat pieces that draw themselves the same way on Windows, macOS and Linux. Every one works from the keyboard.',
+    Native.TextOptions(
+      Points := 15.0,
+      Color := L.Color(Layout.Color.Theme(Layout.ColorRole.TextSecondary))
+    )
+  );
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 8.0, PadTop := 6.0, Wrap := true));
+  if Button(
+    Ui,
+    'Browse components',
+    Native.ButtonOptions(Variant := Nav.ButtonVariant.Primary, IconRight := Some(Text(Ui, #57417)))
+  )
+  then
+    Page := 1;
+  end if;
+
+  if Button(
+    Ui,
+    'Open command palette',
+    Native.ButtonOptions(Variant := Nav.ButtonVariant.Outline, Icon := Some(Text(Ui, #57498)))
+  )
+  then
+    S.Open := true;
+  end if;
+
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  Metrics(Ui);
+  Box(
+    Ui,
+    Raw.BoxOptions(Flow := Layout.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0)
+  );
+  Workspace(Ui, var S);
+  Team(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+// Show the commands above the shell after the palette button opens it.
+public procedure Palette(Ui: Raw.Context; S: State);
+begin
+  if not S.Open then
+    return;
+  end if;
+  const Titles: array of string := [
+    'Go to Overview', 'Go to Buttons', 'Go to Inputs', 'Go to Charts',
+    'Toggle dark mode', 'Change accent color', 'New project', 'Invite teammate', 'Open settings'
+  ];
+  const Icons: array of string := [
+    #57793,
+    #57780,
+    #57752,
+    #58021,
+    #57630,
+    #57821,
+    #57661,
+    #57762,
+    #57684
+  ];
+  const Keys: array of string := ['', '', '', '', 'Ctrl J', '', 'Ctrl N', '', 'Ctrl ,'];
+  using const Commands: C.Block of Native.Command := C.Allocate(9);
+  for K: int64 := 0 to 8 do
+    const Group: string := if K < 4 then
+      'Navigation'
+    elsif K < 6 then
+      'Preferences'
+    else
+      'Actions'
+    end if;
+    Commands.Store(
+      K, Native.Command(
+        Title := Text(Ui, Titles[K]), Icon := Some(Text(Ui, Icons[K])),
+        Group := Some(Text(Ui, Group)), Shortcut := if Keys[K] = '' then
+          None
+        else
+          Some(Text(Ui, Keys[K]))
+        end if
+      )
+    );
+  end for;
+  var Open: boolean := true;
+  Raw.PushId(Ui, Text(Ui, 'commands'));
+  discard Native.Palette(Ui, var Open, Commands.Address(), 9);
+  Raw.PopId(Ui);
+end procedure;
+
+// Apply identical pointer and keyboard input to both renderers.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Tick = 1 then
+    FramesUi.Content(Ui, 5.0, 5.0);
+  elsif Tick = 5 then
+    case Action of
+      when 'browse':
+        FramesUi.Content(Ui, 360.0, 172.0);
+      when 'palette':
+        FramesUi.Content(Ui, 550.0, 172.0);
+      when 'name':
+        FramesUi.Content(Ui, 480.0, 520.0);
+      when 'email':
+        FramesUi.Content(Ui, 540.0, 598.0);
+      when 'summary':
+        FramesUi.Content(Ui, 313.0, 639.0);
+      when 'create':
+        FramesUi.Content(Ui, 465.0, 680.0);
+      else
+        return;
+    end case;
+  elsif (Action <> '') and ((Tick = 6) or (Tick = 8)) then
+    Mouse(Ui, 0, Tick = 6);
+  elsif (Action in ['name', 'email']) and (Tick = 12) then
+    TypeText(Ui, 'X');
+  end if;
+end procedure;
+
+// Verify that the desktop model received the action.
+public procedure Verify(Action: string; S: Model.State);
+begin
+  const Passed: boolean := case Action of
+    when 'browse': S.Page = 1;
+    when 'palette': S.Palette;
+    when 'name': S.Fields.Name = 'Maya OkaforX';
+    when 'email': S.Fields.Email = 'maya@example.comX';
+    when 'summary': S.Choices.Checks[2];
+    else true;
+  end case;
+  if not Passed then
+    panic('Missing overview edit: ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,30 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Context;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Store a suspended Context in its join group's Pool.
+@Rt.Routine
+public procedure Recycle(Pool: Mem.Address; Context: Mem.Address);
+begin
+  Mem.StoreAddress(Context, cast 0 as uint64, Mem.LoadAddress(Pool, cast 0 as uint64));
+  Mem.StoreAddress(Pool, cast 0 as uint64, Context);
+end procedure;
+
+// Take the most recently recycled context, or return NullAddress for an empty Pool.
+@Rt.Routine
+public function Reuse(Pool: Mem.Address): Mem.Address;
+begin
+  const Context: Mem.Address := Mem.LoadAddress(Pool, cast 0 as uint64);
+  if Context <> Mem.NullAddress then
+    Mem.StoreAddress(Pool, cast 0 as uint64, Mem.LoadAddress(Context, cast 0 as uint64));
+    Mem.StoreAddress(Context, cast 0 as uint64, Mem.NullAddress);
+  end if;
+
+  return Context;
+end function;
+
+end unit;
+

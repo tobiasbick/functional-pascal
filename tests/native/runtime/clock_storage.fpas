@@ -1,0 +1,29 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-host-imports)
+
+program ClockStorage;
+
+uses Native.Runtime.Host.Platform as Platform;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function OneWord(Wall: boolean): boolean;
+begin
+  const Value: Mem.Address := Mem.Stack(16);
+  const Neighbor: uint64 := cast $ffffffffffffffff as uint64;
+  Mem.StoreU64(Value, 8, Neighbor);
+  return Platform.Clock(Value, Wall) and Mem.LoadU64(Value, 8) = Neighbor;
+end function;
+
+begin
+  if not OneWord(false) then
+    panic('monotonic clock result');
+  end if;
+
+  if not OneWord(true) then
+    panic('wall clock result');
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,154 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#byte-buffers)
+
+program EmitterProbe;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Executable as Executable;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as SsaProgram;
+uses Runtime.Memory as Mem;
+
+function BaseModule(Graph: Ssa.Graph; RuntimeFlag: boolean): SsaProgram.Module;
+begin
+  return SsaProgram.Module(
+    Strings := [[109, 97, 105, 110]],
+    Constants := [SsaProgram.Constant(TypeId := Op.TypeUInt64, Scalar := true)],
+    Types := [SsaProgram.TypeDesc(Kind := SsaProgram.KindCallable, First := Op.TypeVoid)],
+    Routines := [
+      SsaProgram.Routine(
+        Name := cast 0 as uint64, Signature := SsaProgram.FirstDescriptor,
+        Runtime := RuntimeFlag, Graph := Graph
+      )
+    ],
+    Entry := cast 0 as uint64
+  );
+end function;
+
+function ValidModule(): SsaProgram.Module;
+begin
+  return BaseModule(
+    Ssa.Graph(ResultType := Op.TypeVoid, Blocks := [Ssa.Block(Terminator := Op.TermReturnVoid)]),
+    false
+  );
+end function;
+
+function ServiceModule(ServiceId: uint64): SsaProgram.Module;
+begin
+  const Ops: array of Ssa.Instruction := [
+    Ssa.Instruction(
+      Kind := Op.LoadConst,
+      Destination := 0,
+      Aux0 := cast 0 as uint64,
+      HasBits := true
+    ),
+    Ssa.Instruction(
+      Kind := Op.RuntimeService,
+      Destination := 1,
+      Inputs := [0, 0, 0, 0],
+      Aux0 := ServiceId
+    )
+  ];
+  const G: Ssa.Graph := Ssa.Graph(
+    ResultType := Op.TypeVoid,
+    Runtime := true,
+    ValueTypes := [Op.TypeUInt64, Op.TypeUInt64],
+    ValueRoles := [0, 0],
+    ValueTraced := [false, false],
+    Blocks := [Ssa.Block(Operations := Ops, Terminator := Op.TermReturnVoid)]
+  );
+  return BaseModule(G, true);
+end function;
+
+procedure BufferChecks();
+begin
+  const Small: Mem.Address := Buffer.Create();
+  if Small = Mem.NullAddress then
+    panic('allocation failed');
+  end if;
+
+  Buffer.Byte(Small, 7);
+  Buffer.U16(Small, $ffff1122);
+  Buffer.U32(Small, $1122334455667788);
+  Buffer.Byte(Small, $ab);
+  Buffer.U64(Small, $fedcba9876543210);
+  if (Buffer.Length(Small) <> 16)
+    or (Mem.LoadU64(Buffer.Data(Small), 0) <> $ab55667788112207)
+    or (Mem.LoadU64(Buffer.Data(Small), 8) <> $fedcba9876543210)
+  then
+    panic('wrong byte order or append width');
+  end if;
+
+  discard Buffer.Reserve(Small, Buffer.Limit);
+  Buffer.Byte(Small, 8);
+  if not Buffer.Failed(Small) or (Buffer.Length(Small) <> 16) or (Buffer.At(Small, 0) <> 7) then
+    panic('append changed a failed buffer');
+  end if;
+
+  Buffer.Release(Small);
+
+  const Large: Mem.Address := Buffer.Create();
+  if Large = Mem.NullAddress then
+    panic('allocation failed');
+  end if;
+
+  const First: uint64 := Buffer.Limit div 2 + 1;
+  discard Buffer.Reserve(Large, First);
+  discard Buffer.Reserve(Large, Buffer.Limit - First - 2);
+  Buffer.U16(Large, $beef);
+  if Buffer.Failed(Large) or (Buffer.Length(Large) <> Buffer.Limit)
+    or (Buffer.At(Large, Buffer.Limit - 1) <> $be)
+  then
+    panic('buffer rejected its limit');
+  end if;
+
+  Buffer.Truncate(Large, Buffer.Limit - 3);
+  Buffer.U32(Large, $12345678);
+  if not Buffer.Failed(Large) or (Buffer.Length(Large) <> Buffer.Limit - 3) then
+    panic('partial word append at the buffer limit');
+  end if;
+
+  Buffer.Release(Large);
+
+  const State: Mem.Address := Code.Create(ValidModule());
+  const Rows: Mem.Address := Code.Table(State, Code.Fixups);
+  const Before: uint64 := Buffer.Limit - 16;
+  discard Buffer.Reserve(Rows, Before);
+  Code.Relative(State, Code.TargetImport, 0);
+  if not Code.HasFailed(State) or (Buffer.Length(Rows) <> Before) then
+    panic('partial fixup record');
+  end if;
+
+  Code.Release(State);
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() = 0 then
+    BufferChecks();
+  else
+    var Prog: SsaProgram.Module := ValidModule();
+    if Args[0] = 'known' then
+      Prog := ServiceModule(14);
+    elsif Args[0] = 'unknown' then
+      Prog := ServiceModule(15);
+    elsif Args[0] = 'bad-entry' then
+      Prog := SsaProgram.Module(Entry := cast 1 as uint64);
+    elsif Args[0] = 'empty-body' then
+      Prog := BaseModule(Ssa.Graph(ResultType := Op.TypeVoid), false);
+    end if;
+
+    const Failure: string := Executable.Write(var Prog, Args[1]);
+    if Failure <> '' then
+      Console.WriteErrorLn(Failure);
+      Process.SetExitCode(1);
+    end if;
+  end if;
+end;
+
+end program;
+

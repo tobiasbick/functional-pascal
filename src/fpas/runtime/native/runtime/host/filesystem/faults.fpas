@@ -1,0 +1,146 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Faults;
+
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Test whether Reply carries an error.
+@Rt.Routine
+public function Failed(Reply: Mem.Address): boolean;
+begin
+  return Mem.LoadU8(Reply, cast 0 as uint64) <> cast 0 as uint8;
+end function;
+
+// Clear Reply's status and native code before retrying an operation.
+@Rt.Routine
+public procedure Reset(Reply: Mem.Address);
+begin
+  Mem.StoreU64(Reply, cast 0 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Reply, Layout.HostReplyCode, cast 0 as uint64);
+end procedure;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function GetLastError(): uint32 external Kernel32 name 'GetLastError';
+
+// Read the calling thread's last Win32 error.
+@Rt.Routine
+public function Last(): uint64;
+begin
+  return cast GetLastError() as uint64;
+end function;
+
+@Rt.Routine
+function Tag(Code: uint64): uint64;
+begin
+  case Code of
+    when 2, 3, 53:
+      return cast 0 as uint64; // Missing path, file, or share.
+    when 5, 19, 1314:
+      return cast 1 as uint64; // Access, write protection, or privilege.
+    when 4, 8, 14:
+      return cast 2 as uint64; // Handle or memory limit.
+    when 80, 183:
+      return cast 5 as uint64; // Name exists.
+    when 145:
+      return cast 6 as uint64; // Directory not empty.
+    when 267:
+      return cast 7 as uint64; // Incompatible directory.
+    when 17:
+      return cast 8 as uint64; // Different device.
+    when 87, 123, 161, 206:
+      return cast 9 as uint64; // Malformed or long path.
+    when 32, 33:
+      return cast 11 as uint64; // Sharing or lock violation.
+    when 39, 112, 1295:
+      return cast 12 as uint64; // Disk or quota limit.
+    else
+      return cast 4 as uint64;
+  end case;
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__errno_location';
+
+// Clear the calling thread's errno before a call that can also return EOF.
+@Rt.Routine
+public procedure Clear();
+begin
+  Objects.WriteU32(Errno(), cast 0 as uint64, cast 0 as uint64);
+end procedure;
+
+// Read the calling thread's errno.
+@Rt.Routine
+public function Last(): uint64;
+begin
+  return Objects.ReadU32(Errno(), cast 0 as uint64);
+end function;
+
+@Rt.Routine
+function Tag(Code: uint64): uint64;
+begin
+  case Code of
+    when 2:
+      return cast 0 as uint64; // ENOENT.
+    when 1, 13, 30:
+      return cast 1 as uint64; // EPERM, EACCES, EROFS.
+    when 12, 23, 24, 27:
+      return cast 2 as uint64; // ENOMEM, ENFILE, EMFILE, EFBIG.
+    when 17:
+      return cast 5 as uint64; // EEXIST.
+    when 39:
+      return cast 6 as uint64; // ENOTEMPTY.
+    when 20, 21, 40:
+      return cast 7 as uint64; // ENOTDIR, EISDIR, ELOOP.
+    when 18:
+      return cast 8 as uint64; // EXDEV.
+    when 22, 36:
+      return cast 9 as uint64; // EINVAL, ENAMETOOLONG.
+    when 16, 26:
+      return cast 11 as uint64; // EBUSY, ETXTBSY.
+    when 28, 122:
+      return cast 12 as uint64; // ENOSPC, EDQUOT.
+    else
+      return cast 4 as uint64;
+  end case;
+end function;
+#endif
+// Report ErrorTag in Reply with its original OS Code. Zero denotes no OS code.
+@Rt.Routine
+public procedure WithCode(Reply: Mem.Address; ErrorTag: uint64; Code: uint64);
+begin
+  Mem.StoreU64(
+    Reply,
+    cast 0 as uint64,
+    Layout.HostStatusIoError or (ErrorTag shl cast 32 as uint64)
+  );
+  Mem.StoreU64(Reply, Layout.HostReplyCode, Code);
+end procedure;
+
+// Report a portable failure in Reply without an OS error code.
+@Rt.Routine
+public procedure Local(Reply: Mem.Address; ErrorTag: uint64);
+begin
+  WithCode(Reply, ErrorTag, cast 0 as uint64);
+end procedure;
+
+// Report an OS error code in Reply and preserve its portable classification.
+@Rt.Routine
+public procedure Native(Reply: Mem.Address; Code: uint64);
+begin
+  WithCode(Reply, Tag(Code), Code);
+end procedure;
+
+end unit;
+

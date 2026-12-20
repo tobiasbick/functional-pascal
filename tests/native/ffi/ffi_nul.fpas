@@ -1,0 +1,55 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program NativeFfiString;
+
+uses Std.Process as Process;
+
+library Host
+  linux 'libc.so.6';
+  windows 'kernel32.dll';
+end library;
+
+library Missing
+  linux './fpas-missing-test-library.so';
+  windows './fpas-missing-test-library.dll';
+end library;
+
+function LinuxLength(Text: string): uint64 external Host name 'strlen';
+
+function WindowsLength(Text: string): int32 external Host name 'lstrlenA';
+
+procedure MissingSymbol() external Host name 'fpas_missing_test_symbol';
+
+procedure MissingLibrary() external Missing name 'test_symbol';
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if 'missing-library' in Arguments then
+    MissingLibrary();
+  elsif 'missing-symbol' in Arguments then
+    MissingSymbol();
+  else
+    const Text: string := if 'valid' in Arguments then
+      'FPAS'
+    elsif 'valid-word' in Arguments then
+      'éééé'
+    elsif 'nul-in-word' in Arguments then
+      'FPAS'#0'word'
+    elsif 'nul-in-tail' in Arguments then
+      '12345678'#0'AS'
+    else
+      'FP'#0'AS'
+    end if;
+    const Count: uint64 := if Process.Platform() = 'windows' then
+      cast WindowsLength(Text) as uint64
+    else
+      LinuxLength(Text)
+    end if;
+    if Count <> cast Text.ToUtf8Bytes().Length() as uint64 then
+      panic('Expected the complete UTF-8 bytes');
+    end if;
+  end if;
+end;
+
+end program;
+

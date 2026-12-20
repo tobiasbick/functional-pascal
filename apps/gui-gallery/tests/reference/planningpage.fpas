@@ -1,0 +1,370 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.PlanningPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Planning as S;
+
+uses Pages.Planning.Samples as D;
+uses Shared.People as People;
+uses Tests.Reference.Feedback.Native as Feedback;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Planning.Native as N;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+function Today(): I.Date external Cui name 'cui_date_today';
+
+function Days(Value: I.Date): int32 external Cui name 'cui_date_to_days';
+
+function DateAt(Value: int32): I.Date external Cui name 'cui_date_from_days';
+
+procedure DrawIcon(
+  Ui: Raw.Context;
+  Glyph: cpointer of C.Char;
+  Points: float32;
+  Color: Raw.Color
+) external Cui name 'cui_icon';
+
+const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+const Muted: Raw.Color := Raw.Color(Red := 7, Green := 197, Blue := 29);
+
+function Px(Value: float32): Raw.Extent;
+begin
+  return Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := Value);
+end function;
+
+procedure Label(Ui: Raw.Context; Caption: string; Style: Native.TextOptions);
+begin
+  using const Options: C.Block of Native.TextOptions := C.Allocate(1);
+  Options.Store(0, Style);
+  Native.Text(Ui, Text(Ui, Caption), Options.Address());
+end procedure;
+
+// Persistent values for the raw CUI calls.
+public type State = record
+  // Card order.
+  public Columns: array of S.Column := D.Columns;
+  // Weekly events.
+  public Events: array of S.Event := D.Events;
+  // Project timeline.
+  public Tasks: array of S.Task := D.Tasks;
+  // Visible month.
+  public Visible: I.Date := I.Date();
+  // Selected day.
+  public Selected: I.Date := I.Date();
+end record;
+
+function Optional(Ui: Raw.Context; Value: string): option of cpointer of C.Char;
+begin
+  if Value = '' then
+    return None;
+  end if;
+
+  return Some(Text(Ui, Value));
+end function;
+
+procedure Toast(Ui: Raw.Context; Title: string; Detail: string);
+begin
+  using const O: C.Block of Native.ToastOptions := C.Allocate(1);
+  O.Store(0, Native.ToastOptions(Description := Optional(Ui, Detail)));
+  discard Native.Toast(Ui, Text(Ui, Title), O.Address());
+end procedure;
+
+procedure Card(Ui: Raw.Context; Id: int32);
+begin
+  const C1: D.Card := D.Cards[(cast Id as int64) - 1];
+  if N.BeginCard(Ui, Id) then
+    Toast(Ui, C1.Title, '');
+  end if;
+
+  using const B: C.Block of Native.BadgeOptions := C.Allocate(1);
+  B.Store(0, Native.BadgeOptions(Tone := C1.Tone, Size := Nav.Size.Small));
+  Native.Badge(Ui, Text(Ui, C1.Tag), B.Address());
+  Label(
+    Ui,
+    C1.Title,
+    Native.TextOptions(Typeface := Nav.Font.Medium, Points := 13.5, LineHeight := 1.35)
+  );
+  if (C1.Progress > 0.0) and (C1.Progress < 1.0) then
+    using const Bar: C.Block of Feedback.ProgressOptions := C.Allocate(1);
+    Bar.Store(0, Feedback.ProgressOptions(Height := 4.0));
+    Feedback.Progress(Ui, C1.Progress, Bar.Address());
+  end if;
+
+  Box(
+    Ui,
+    Raw.BoxOptions(Flow := L.Flow.Row, Gap := 10.0, Align := L.Alignment.Center, Width := Fill)
+  );
+  using const A: C.Block of Feedback.AvatarOptions := C.Allocate(1);
+  A.Store(0, Feedback.AvatarOptions(Size := 22.0));
+  Feedback.Avatar(Ui, Text(Ui, C1.Who), A.Address());
+  Raw.Spacer(Ui);
+  if C1.Files > 0 then
+    DrawIcon(Ui, Text(Ui, #57645), 12.0, Muted);
+    Label(Ui, People.Num(C1.Files), Native.TextOptions(Points := 12.0, Color := Muted));
+  end if;
+
+  if C1.Comments > 0 then
+    DrawIcon(Ui, Text(Ui, #57623), 12.0, Muted);
+    Label(Ui, People.Num(C1.Comments), Native.TextOptions(Points := 12.0, Color := Muted));
+  end if;
+
+  if C1.Progress >= 1.0 then
+    DrawIcon(Ui, Text(Ui, #57894), 14.0, Raw.Color(Red := 15, Green := 197, Blue := 29));
+  end if;
+
+  Raw.EndBox(Ui);
+  N.EndCard(Ui);
+end procedure;
+
+procedure Board(Ui: Raw.Context; var V: State);
+begin
+  const Colors: array of Raw.Color := [
+    Raw.Color(Red := 148, Green := 163, Blue := 184, Alpha := 255),
+    Raw.Color(Red := 59, Green := 130, Blue := 246, Alpha := 255),
+    Raw.Color(Red := 245, Green := 158, Blue := 11, Alpha := 255),
+    Raw.Color(Red := 34, Green := 197, Blue := 94, Alpha := 255)
+  ];
+  using const Lane: C.Block of N.Lane := C.Allocate(1);
+  using const Drop: C.Block of S.Move := C.Allocate(1);
+  N.BeginBoard(Ui, Text(Ui, 'board'));
+  for J: int64 := 0 to 3 do
+    const Col: S.Column := V.Columns[J];
+    Lane.Store(
+      0, N.Lane(
+        Dot := Colors[J], Width := 264.0, Limit := if J = 1 then
+          3
+        else
+          0
+        end if
+      )
+    );
+    if N.BeginColumn(Ui, Text(Ui, Col.Title), cast Col.Cards.Length() as int32, Lane.Address()) then
+      Toast(Ui, 'New card', Col.Title);
+    end if;
+
+    for Id: int32 in Col.Cards do
+      Card(Ui, Id);
+    end for;
+
+    N.EndColumn(Ui);
+  end for;
+
+  if N.EndBoard(Ui, Drop.Address()) then
+    V.Columns := D.Moved(V.Columns, Drop.Load(0));
+  end if;
+end procedure;
+
+procedure Week(Ui: Raw.Context; var V: State; Monday: int32);
+begin
+  using const E: C.Block of N.Event := C.Allocate(11);
+  for J: int64 := 0 to 10 do
+    const Event: S.Event := V.Events[J];
+    E.Store(
+      J,
+      N.Event(
+        Title := Text(Ui, Event.Title),
+        Detail := Optional(Ui, Event.Detail),
+        Day := Event.Day,
+        Starts := Event.Starts,
+        Ends := Event.Ends,
+        Tone := Event.Tone
+      )
+    );
+  end for;
+
+  using const O: C.Block of N.Week := C.Allocate(1);
+  O.Store(0, N.Week(StartHour := 8.0, EndHour := 19.0, HourHeight := 0.0, Height := Px(420.0)));
+  const Hit: int64 := cast N.Calendar(
+    Ui,
+    Text(Ui, 'week'),
+    DateAt(Monday),
+    E.Address(),
+    11,
+    O.Address()
+  ) as int64;
+  for J: int64 := 0 to 10 do
+    V.Events[J].Day := E.Load(J).Day;
+    V.Events[J].Starts := E.Load(J).Starts;
+    V.Events[J].Ends := E.Load(J).Ends;
+  end for;
+
+  if Hit >= 0 then
+    Toast(Ui, V.Events[Hit].Title, V.Events[Hit].Detail);
+  end if;
+end procedure;
+
+procedure Chart(Ui: Raw.Context; var V: State; Monday: int32; Day: int32);
+begin
+  using const T: C.Block of N.Task := C.Allocate(7);
+  for J: int64 := 0 to 6 do
+    const Task: S.Task := V.Tasks[J];
+    T.Store(
+      J,
+      N.Task(
+        Name := Text(Ui, Task.Name),
+        Owner := Optional(Ui, Task.Owner),
+        Starts := Task.Starts,
+        Ends := Task.Ends,
+        Tone := Task.Tone,
+        Progress := Task.Progress,
+        DependsOn := Task.DependsOn,
+        Milestone := Task.Milestone,
+        State := Task.State
+      )
+    );
+  end for;
+
+  using const O: C.Block of N.Schedule := C.Allocate(1);
+  O.Store(
+    0,
+    N.Schedule(DayWidth := 0.0, RowHeight := 0.0, Height := Raw.Extent(), Today := 7 + Day - Monday)
+  );
+  const Hit: int64 := cast N.Gantt(
+    Ui,
+    Text(Ui, 'plan'),
+    T.Address(),
+    7,
+    DateAt(Monday - 7),
+    42,
+    O.Address()
+  ) as int64;
+  for J: int64 := 0 to 6 do
+    V.Tasks[J].Starts := T.Load(J).Starts;
+    V.Tasks[J].Ends := T.Load(J).Ends;
+  end for;
+
+  if Hit >= 0 then
+    const Bar: S.Task := V.Tasks[Hit];
+    Toast(
+      Ui, Bar.Name, if Bar.Milestone then
+        'Milestone'
+      else
+        People.Num(cast (Bar.Ends - Bar.Starts) as int64) + ' days'
+      end if
+    );
+  end if;
+end procedure;
+
+procedure Month(Ui: Raw.Context; var V: State; Now: I.Date);
+begin
+  const Base: int32 := Days(I.Date(Year := Now.Year, Month := Now.Month, Day := 1));
+  const Tones: array of F.Tone := [
+    F.Tone.Info,
+    F.Tone.Success,
+    F.Tone.Warning,
+    F.Tone.Danger,
+    F.Tone.Violet,
+    F.Tone.Teal,
+    F.Tone.Rose,
+    F.Tone.Accent
+  ];
+  using const E: C.Block of N.Appointment := C.Allocate(12);
+  for J: int64 := 0 to 11 do
+    const Start: int32 := Base + (cast ((J * 5) mod 27) as int32);
+    const Span: boolean := (J = 2) or (J = 9);
+    E.Store(
+      J, N.Appointment(
+        Title := Text(Ui, D.Titles[J]),
+        First := DateAt(Start),
+        Last := if Span then
+          DateAt(Start + 2)
+        else
+          I.Date()
+        end if,
+        Hour := 9.0 + (cast (J mod 8) as float32),
+        AllDay := Span or (J = 4),
+        Tone := Tones[J mod 8]
+      )
+    );
+  end for;
+
+  using const Visible: C.Block of I.Date := C.Allocate(1);
+  using const Selected: C.Block of I.Date := C.Allocate(1);
+  Visible.Store(0, V.Visible);
+  Selected.Store(0, V.Selected);
+  using const O: C.Block of N.Month := C.Allocate(1);
+  O.Store(0, N.Month(Selected := Selected.Address()));
+  const R: N.Response := N.MonthCalendar(
+    Ui,
+    Text(Ui, 'month'),
+    Visible.Address(),
+    E.Address(),
+    12,
+    O.Address()
+  );
+  V.Visible := Visible.Load(0);
+  V.Selected := Selected.Load(0);
+  if R.Index >= 0 then
+    Toast(Ui, D.Titles[cast R.Index as int64], 'Opened from the month calendar');
+  end if;
+end procedure;
+
+// Render the native planning page in Ui and retain its edits in V.
+public procedure Draw(Ui: Raw.Context; var V: State);
+begin
+  const Now: I.Date := Today();
+  const Day: int32 := Days(Now);
+  const Monday: int32 := Day - (((Day + 3) mod 7 + 7) mod 7);
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Planning'), 2);
+  Raw.EndBox(Ui);
+  Section(
+    Ui,
+    'Kanban',
+    'Drag cards within and between columns. Columns can carry a work-in-progress limit.'
+  );
+  Board(Ui, var V);
+  Section(
+    Ui,
+    'Week calendar',
+    'Drag events to move them in 15 minute steps, or pull the bottom edge to resize.'
+  );
+  Week(Ui, var V, Monday);
+  Section(
+    Ui,
+    'Gantt',
+    'Drag bars to reschedule, pull either end to change the length. Curves follow dependencies.'
+  );
+  Chart(Ui, var V, Monday, Day);
+  Section(
+    Ui,
+    'Month calendar',
+    'Bars for days off and trips, timed events in time order, +N more when a day is full.'
+  );
+  Month(Ui, var V, Now);
+end procedure;
+
+end unit;
+

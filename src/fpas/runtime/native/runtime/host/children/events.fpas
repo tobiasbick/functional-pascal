@@ -1,0 +1,216 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.Events;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.State as State;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Platform as Clock;
+uses Native.Runtime.Host.Synchronization as Sync;
+uses Native.Runtime.Host.Waiting as Wait;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Children.Windows.Io as Os;
+#else
+uses Native.Runtime.Host.Children.Posix.Io as Os;
+#endif
+@Rt.Routine
+function Delay(Started: uint64; Timeout: uint64; Reply: Mem.Address): uint64;
+begin
+  if Timeout = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if not Clock.Clock(Scratch, false) then
+    Faults.Local(Reply, cast 4 as uint64);
+    return cast 0 as uint64;
+  end if;
+  const Elapsed: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64) - Started;
+  if Elapsed >= Timeout then
+    return cast 0 as uint64;
+  end if;
+  const Left: uint64 := Timeout - Elapsed;
+  return if Left < cast 20 as uint64 then
+    Left
+  else
+    cast 20 as uint64
+  end if;
+end function;
+
+@Rt.Routine
+function Sample(
+  Child: Mem.Address;
+  Bytes: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address
+): boolean;
+begin
+  if not State.Has(Child, cast 4 as uint64) then
+    if Os.Observe(Child, Reply) then
+      State.Mark(Child, cast 4 as uint64);
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, cast 3 as uint64); // Exited.
+      return true;
+    end if;
+
+    if Faults.Failed(Reply) then
+      return true;
+    end if;
+  end if;
+
+  var Stream: uint64 := if State.Has(Child, cast 16 as uint64) then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < cast 2 as uint64 do
+    const Count: uint64 := Os.Drain(Child, Stream, Bytes, Layout.HostByteChunk, Reply);
+    if Faults.Failed(Reply) then
+      return true;
+    end if;
+
+    if Count <> cast 0 as uint64 then
+      const Flags: uint64 := cast Mem.LoadU8(
+        Child,
+        cast 0 as uint64
+      ) as uint64 and cast $ef as uint64;
+      Mem.StoreU8(
+        Child,
+        cast 0 as uint64,
+        cast (Flags or ((cast 1 as uint64 - Stream) shl cast 4 as uint64)) as uint8
+      );
+      const Value: uint64 := Layout.HostReplyPayload;
+      Mem.StoreU64(Reply, Value, Stream + cast 1 as uint64); // Stdout or stderr.
+      Mem.StoreAddress(Reply, Value + Layout.HostEventBytes, Bytes);
+      Mem.StoreU64(Reply, Value + Layout.HostEventBytes + Layout.HostSpanLength, Count);
+      Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+      return true;
+    end if;
+
+    Stream := cast 1 as uint64 - Stream;
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if State.Eof(
+    Child,
+    cast 0 as uint64
+  ) and State.Eof(Child, cast 1 as uint64) and not State.Has(Child, cast 8 as uint64)
+  then
+    State.Mark(Child, cast 8 as uint64);
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, cast 4 as uint64); // Output closed.
+    return true;
+  end if;
+
+  return State.Has(Child, cast 4 as uint64) and State.Has(Child, cast 8 as uint64);
+end function;
+
+// Stop and owner release must not wait for a long stream deadline.
+@Rt.Routine
+function Closing(Child: Mem.Address; Gate: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  Sync.Lock(Gate);
+  const Stopped: boolean := Mem.LoadU8(Child, cast 4 as uint64) <> cast 0 as uint8;
+  Sync.Unlock(Gate);
+  if Stopped then
+    Faults.Local(Reply, cast 7 as uint64);
+  end if;
+
+  return Stopped;
+end function;
+
+// Publish one event or return an empty reply when the wait expires or the child has no more events.
+@Rt.Routine
+public procedure Next(
+  Child: Mem.Address;
+  Selection: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address;
+  Gate: Mem.Address
+);
+begin
+  const Started: uint64 := Wait.Start(Timeout, Reply);
+  if Faults.Failed(Reply) then
+    return;
+  end if;
+  const Bytes: Mem.Address := Mem.Allocate(Layout.HostByteChunk);
+  if Bytes = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  while not Faults.Failed(Reply) and not Wait.Cancelled(Cancel, Reply) do
+    if Selection < cast 2 as uint64 then
+      const Count: uint64 := Os.Drain(Child, Selection, Bytes, Layout.HostByteChunk, Reply);
+      if Faults.Failed(Reply) then
+        break;
+      end if;
+
+      if Count <> cast 0 as uint64 or State.Eof(Child, Selection) then
+        Mem.StoreAddress(Reply, Layout.HostReplyPayload, Bytes);
+        Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Count);
+        Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+        break;
+      end if;
+    elsif Sample(Child, Bytes, Reply, Buffer) then
+      break;
+    end if;
+    const Millis: uint64 := Delay(Started, Timeout, Reply);
+    if Millis = cast 0 as uint64 then
+      if Selection < cast 2 as uint64 and not Faults.Failed(Reply) then
+        Faults.Local(Reply, cast 3 as uint64);
+      end if;
+
+      break;
+    end if;
+
+    if Closing(Child, Gate, Reply) then
+      break;
+    end if;
+
+    Os.Pause(Child, Millis, Selection, Reply);
+  end while;
+
+  if Mem.LoadAddress(Buffer, cast 0 as uint64) <> Bytes then
+    Mem.Free(Bytes);
+  end if;
+end procedure;
+
+// Write one stdin chunk. Return a zero byte count when the wait expires without progress.
+@Rt.Routine
+public procedure Write(
+  Child: Mem.Address;
+  Body: Mem.Address;
+  Timeout: uint64;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Gate: Mem.Address
+);
+begin
+  const Started: uint64 := Wait.Start(Timeout, Reply);
+  const Bytes: Mem.Address := Mem.LoadAddress(Body, cast 0 as uint64);
+  const Size: uint64 := Mem.LoadU64(Body, Layout.HostSpanLength);
+  while not Faults.Failed(Reply) and not Wait.Cancelled(Cancel, Reply) do
+    const Count: uint64 := Os.Write(Child, Bytes, Size, Reply);
+    if Count <> cast 0 as uint64 or Size = cast 0 as uint64 or Faults.Failed(Reply) then
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, Count);
+      return;
+    end if;
+    const Millis: uint64 := Delay(Started, Timeout, Reply);
+    if Millis = cast 0 as uint64 then
+      return;
+    end if;
+
+    if Closing(Child, Gate, Reply) then
+      break;
+    end if;
+
+    Os.Pause(Child, Millis, cast 3 as uint64, Reply);
+  end while;
+end procedure;
+
+end unit;
+

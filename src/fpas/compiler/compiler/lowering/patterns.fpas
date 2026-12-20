@@ -1,0 +1,335 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Patterns;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Patterns.Scalars as Scalars;
+uses Compiler.Lowering.Patterns.Tests as Patterns;
+uses Compiler.Lowering.Patterns.Variants as VariantPatterns;
+uses Compiler.Lowering.Symbols.Scope as Sym;
+uses Compiler.Lowering.Symbols.Scope.Bindings as ScopeBindings;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+// State shared by arm emission for a case expression or statement, including the subject and
+// cleanup mark.
+public type CaseHeader = record
+  public Described: int64;
+  public IsVariant: boolean;
+  public Scrutinee: int64;
+  public RootTag: int64;
+  public CleanupMark: int64;
+end record;
+
+// The jump and optional guard node from compiling a single arm's label tests.
+public type CaseArm = record
+  // Jump to patch to the next arm when its labels fail. A binding-only label has no miss jump.
+  public Miss: int64 := -1;
+  // Optional guard expression node ID, or -1 when the arm is unguarded.
+  public GuardId: int64 := -1;
+end record;
+
+type PatternBinding = record
+  public Name: string;
+  public SubjectType: int64;
+  public Position: int64;
+  public Register: int64 := -1;
+end record;
+
+function BindingIndex(Bindings: array of PatternBinding; Name: string): int64;
+begin
+  for I: int64 := 0 to Bindings.Length() - 1 do
+    if Bindings[I].Name = Name then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+function CollectBindings(Tree: Patterns.PatternTree): array of PatternBinding;
+begin
+  var Bindings: array of PatternBinding := [];
+  for Node: Patterns.PatternNode in Tree.Nodes do
+    case Node.Test of
+      when Patterns.PatternTest.Bind(const Name: string, const Position: int64):
+        Bindings := Bindings + [
+          PatternBinding(Name := Name, SubjectType := Node.SubjectType, Position := Position)
+        ];
+      when Patterns.PatternTest.Any, Patterns.PatternTest.Scalar(_), Patterns.PatternTest.Variant(_, _):
+        null;
+    end case;
+  end for;
+
+  return Bindings;
+end function;
+
+function EmitPatternCheck(Actual: int64; Wanted: int64): int64;
+begin
+  const Check: int64 := ImageRoutines.Emit(
+    ImageWire.OpBranch,
+    Compound.CompareRegisters(Actual, Wanted, 0),
+    0,
+    0,
+    0
+  );
+  ImageRoutines.Patch(Check, 1, ImageRoutines.CurrentCodeCount);
+  return Check;
+end function;
+
+function EmitPatternChecks(
+  Tests: array of Patterns.PatternNode;
+  Root: int64;
+  Subject: int64;
+  KnownTag: int64;
+  Bindings: array of PatternBinding
+): array of int64;
+begin
+  const Node: Patterns.PatternNode := Tests[Root];
+  case Node.Test of
+    when Patterns.PatternTest.Any:
+      return [];
+    when Patterns.PatternTest.Bind(const Name: string, _):
+      const Slot: int64 := Bindings[BindingIndex(Bindings, Name)].Register;
+      discard ImageRoutines.Emit(ImageWire.OpCopy, Slot, Subject, 0, 0);
+      return [];
+    when Patterns.PatternTest.Scalar(const Wanted: Patterns.PatternValue):
+      return [EmitPatternCheck(Subject, Scalars.EmitPatternValue(Wanted, Node.SubjectType))];
+    when Patterns.PatternTest.Variant(const Tag: int64, const Fields: array of int64):
+      var TagRegister: int64 := KnownTag;
+      if TagRegister = -1 then
+        TagRegister := ImageRoutines.AddRegister(ImageWire.Int64Type);
+        discard ImageRoutines.Emit(ImageWire.OpGetTag, TagRegister, Subject, 0, 0);
+      end if;
+      var Misses: array of int64 := [
+        EmitPatternCheck(TagRegister, Compound.IntegerRegister(Tag, ImageWire.Int64Type))
+      ];
+      for I: int64 := 0 to Fields.Length() - 1 do
+        const Child: int64 := Fields[I];
+        if Tests[Child].Test <> Patterns.PatternTest.Any then
+          const Field: int64 := ImageRoutines.AddRegister(Tests[Child].SubjectType);
+          discard ImageRoutines.Emit(ImageWire.OpGetField, Field, Subject, I, 0);
+          Misses := Misses + EmitPatternChecks(Tests, Child, Field, -1, Bindings);
+        end if;
+      end for;
+
+      return Misses;
+  end case;
+end function;
+
+function EmitVariantLabel(
+  Scrutinee: int64;
+  RootTag: int64;
+  Label: Patterns.PatternTree;
+  Bindings: array of PatternBinding
+): int64;
+begin
+  const Misses: array of int64 := EmitPatternChecks(
+    Label.Nodes,
+    Label.Root,
+    Scrutinee,
+    RootTag,
+    Bindings
+  );
+  const Match: int64 := ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0);
+  for Miss: int64 in Misses do
+    ImageRoutines.Patch(Miss, 2, ImageRoutines.CurrentCodeCount);
+  end for;
+
+  return Match;
+end function;
+
+function FindGuard(Tree: Syntax.Pool; Arm: Nodes.Node): int64;
+begin
+  var Id: int64 := Arm.FirstChild;
+  while (Id >= 0) and (Id <> Arm.LastChild) do
+    const Item: Nodes.Node := Syntax.Read(Tree, Id);
+    if not Nodes.IsPattern(Item.Tag) then
+      return Id;
+    end if;
+
+    Id := Item.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+function EmitVariantArmLabels(
+  Tree: Syntax.Pool;
+  Arm: Nodes.Node;
+  Header: CaseHeader;
+  GuardId: int64
+): CaseArm;
+begin
+  var Matches: array of int64 := [];
+  var Bindings: array of PatternBinding := [];
+  var Id: int64 := Arm.FirstChild;
+  while (Id >= 0) and (Id <> Arm.LastChild) do
+    const Item: Nodes.Node := Syntax.Read(Tree, Id);
+    if not Nodes.IsPattern(Item.Tag) then
+      break;
+    end if;
+    const Candidates: array of Patterns.PatternTree := VariantPatterns.Labels(
+      Tree,
+      Id,
+      Header.Described
+    );
+    for Label: Patterns.PatternTree in Candidates do
+      if Matches.Length() = 0 then
+        for NameBinding: PatternBinding in CollectBindings(Label) do
+          const Slot: int64 := ImageRoutines.AddRegister(NameBinding.SubjectType);
+          Bindings := Bindings + [
+            NameBinding with
+              Register := Slot;
+            end with
+          ];
+        end for;
+      end if;
+
+      Matches := Matches + [EmitVariantLabel(Header.Scrutinee, Header.RootTag, Label, Bindings)];
+    end for;
+
+    Id := Item.NextSibling;
+  end while;
+
+  for Item: PatternBinding in Bindings do
+    ScopeBindings.Declare(
+      Item.Name,
+      Item.Position,
+      Sym.Symbol.Binding(Item.Register, Item.SubjectType, false, false)
+    );
+  end for;
+  const Miss: int64 := ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0);
+  Compound.PatchJumps(Matches);
+  return CaseArm(Miss := Miss, GuardId := GuardId);
+end function;
+
+function EmitScalarArmLabels(
+  Tree: Syntax.Pool;
+  Arm: Nodes.Node;
+  Header: CaseHeader;
+  GuardId: int64
+): CaseArm;
+begin
+  var Matches: array of int64 := [];
+  var Id: int64 := Arm.FirstChild;
+  while (Id >= 0) and (Id <> Arm.LastChild) do
+    const Item: Nodes.Node := Syntax.Read(Tree, Id);
+    if not Nodes.IsPattern(Item.Tag) then
+      break;
+    end if;
+    const LowId: int64 := if Item.Tag = Nodes.Kind.RangePattern then
+      Item.FirstChild
+    else
+      Id
+    end if;
+    const Low: Patterns.PatternValue := Scalars.ReadPatternValue(LowId, Header.Described);
+    var High: Patterns.PatternValue := Low;
+    if Item.Tag = Nodes.Kind.RangePattern then
+      High := Scalars.ReadPatternValue(Item.LastChild, Header.Described);
+    end if;
+    const Span: Patterns.PatternRange := Patterns.PatternRange(Low := Low, High := High);
+    Matches := Matches + [Scalars.EmitCaseLabel(Header.Scrutinee, Header.Described, Span)];
+    Id := Item.NextSibling;
+  end while;
+  const Miss: int64 := ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0);
+  Compound.PatchJumps(Matches);
+  return CaseArm(Miss := Miss, GuardId := GuardId);
+end function;
+
+// Prepare case matching on Register of type Described. Schedule an owned subject for cleanup
+// unless Borrowed. Return the subject and tag state for the arms.
+public function BeginCase(Register: int64; Described: int64; Borrowed: boolean): CaseHeader;
+begin
+  const IsVariant: boolean := Patterns.IsVariantType(Described);
+  const CleanupMark: int64 := Ownership.CleanupCount();
+  if ImageTypes.TypeOwns(Described) and not Borrowed then
+    discard ImageRoutines.Emit(ImageWire.OpCleanupPush, Register, 0, 0, 0);
+    Ownership.PushCleanup();
+  end if;
+
+  var RootTag: int64 := 0;
+  if IsVariant then
+    RootTag := ImageRoutines.AddRegister(ImageWire.Int64Type);
+    discard ImageRoutines.Emit(ImageWire.OpGetTag, RootTag, Register, 0, 0);
+  end if;
+
+  return CaseHeader(
+    Described := Described, IsVariant := IsVariant, Scrutinee := Register,
+    RootTag := RootTag, CleanupMark := CleanupMark
+  );
+end function;
+
+// Emit cleanup and restore the cleanup depth captured in Header by BeginCase.
+public procedure EndCase(Header: CaseHeader);
+begin
+  Ownership.PopCleanupsTo(Header.CleanupMark);
+end procedure;
+
+// Emit the checked labels of Arm in Tree for Header. Return the miss jump and guard.
+public function MatchArm(Tree: Syntax.Pool; Arm: Nodes.Node; Header: CaseHeader): CaseArm;
+begin
+  const GuardId: int64 := FindGuard(Tree, Arm);
+  const First: Nodes.Node := Syntax.Read(Tree, Arm.FirstChild);
+  if First.Tag = Nodes.Kind.BindPattern then
+    var Entry: Sym.Symbol := Sym.Symbol.Binding(Header.Scrutinee, Header.Described, false, false);
+    if ImageTypes.TypeOwns(Header.Described) then
+      Entry := Sym.Symbol.ResourceBorrow(Header.Scrutinee, Header.Described);
+    end if;
+
+    ScopeBindings.Declare(First.Name, First.NameStart, Entry);
+    return CaseArm(GuardId := GuardId);
+  elsif Header.IsVariant then
+    return EmitVariantArmLabels(Tree, Arm, Header, GuardId);
+  end if;
+
+  return EmitScalarArmLabels(Tree, Arm, Header, GuardId);
+end function;
+
+// Trap an impossible fallthrough after an exhaustive case.
+public procedure FinishExhaustive();
+begin
+  const Message: int64 := ImageRoutines.AddRegister(ImageWire.StringType);
+  const Entry: int64 := ImageConstants.TextConstant('Exhaustive case did not match'.ToUtf8Bytes());
+  discard ImageRoutines.Emit(ImageWire.OpLoadConst, Message, Entry, 0, 0);
+  discard ImageRoutines.Emit(ImageWire.OpRaise, Message, ImageWire.PanicCode, 0, 0);
+end procedure;
+
+// Compile a nonbinding test on Subject of type Described and publish a boolean. Preserve the
+// subject's owner when Borrowed.
+public procedure EmitIsPattern(
+  Tree: Syntax.Pool;
+  Id: int64;
+  Subject: int64;
+  Described: int64;
+  Borrowed: boolean
+);
+begin
+  var Tests: array of Patterns.PatternNode := [];
+  const Root: int64 := VariantPatterns.Lower(Tree, Id, Described, var Tests);
+  const Matched: int64 := ImageRoutines.AddRegister(ImageWire.BooleanType);
+  const Misses: array of int64 := EmitPatternChecks(Tests, Root, Subject, -1, []);
+  const TrueConst: int64 := ImageConstants.BoolConstant(true);
+  discard ImageRoutines.Emit(ImageWire.OpLoadConst, Matched, TrueConst, 0, 0);
+  if Misses.Length() > 0 then
+    const Done: int64 := ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0);
+    for Miss: int64 in Misses do
+      ImageRoutines.Patch(Miss, 2, ImageRoutines.CurrentCodeCount);
+    end for;
+    const FalseConst: int64 := ImageConstants.BoolConstant(false);
+    discard ImageRoutines.Emit(ImageWire.OpLoadConst, Matched, FalseConst, 0, 0);
+    ImageRoutines.Patch(Done, 0, ImageRoutines.CurrentCodeCount);
+  end if;
+
+  Ownership.DropTemporaryIfOwned(Subject, Described, Borrowed);
+  Val.SetResult(Matched, ImageWire.BooleanType);
+end procedure;
+
+end unit;
+

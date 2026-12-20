@@ -1,0 +1,299 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/developer.md)
+
+unit Std.Ui.Gui.Developer.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Developer as D;
+uses Std.Ui.Gui.Developer.Api as Api;
+uses Std.Ui.Gui.Developer.Inspection.Widgets as More;
+uses Std.Ui.Gui.Developer.Native as N;
+uses Std.Ui.Gui.Developer.Rows as R;
+uses Std.Ui.Gui.Developer.Validation as Check;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Layout.Native as Native;
+uses Std.Ui.Gui.Navigation.Native as Nav;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+function Draw(Ui: Raw.Context; Key: N.Text; Content: D.Item): option of D.Event;
+begin
+  using const Choice: C.Block of int32 := C.Allocate(1);
+  case Content of
+    when D.Item.Tests(const Rows: array of D.TestCase):
+      return More.Tests(Ui, Key, Rows);
+    when D.Item.Stack(const Frames: array of D.StackFrame, const Title: string, const Message: string, const Language: string):
+      return More.Stack(Ui, Key, Frames, Title, Message, Language);
+    when D.Item.Blame(const Lines: array of string, const Owners: array of int32, const Revisions: array of D.Revision, const Language: string, const Now: int64, const First: int32):
+      return More.Blame(Ui, Key, Lines, Owners, Revisions, Language, Now, First);
+    when D.Item.Coverage(const Files: array of D.FileStats):
+      return More.Coverage(Ui, Key, Files);
+    when D.Item.Regex(const Pattern: string, const Subject: string, const Flags: int32):
+      return More.Regex(Ui, Key, Pattern, Subject, Flags);
+    when D.Item.RequestBar(const Value: D.Http, const ParamsId: string):
+      return More.RequestBar(Ui, Key, Value, ParamsId);
+    when D.Item.Api(const Endpoints: array of D.Endpoint, const Selected: int32):
+      return More.Api(Ui, Key, Endpoints, Selected);
+    when D.Item.Flags(const Features: array of D.Flag, const Environments: array of string):
+      return More.Switches(Ui, Key, Features, Environments);
+    when D.Item.Uptime(const Services: array of D.Service, const Year: int32, const Month: int32, const Day: int32):
+      return More.Uptime(Ui, Key, Services, Year, Month, Day);
+    when D.Item.Histogram(const Start: float64, const Bucket: float64, const Layers: array of D.Series, const First: float64, const Last: float64, const Utc: boolean):
+      return More.Histogram(Ui, Key, Start, Bucket, Layers, First, Last, Utc);
+    when D.Item.Trace(const State: D.Timeline, const Spans: array of D.Span, const Markers: array of D.Marker):
+      const L: cpointer of N.Lane := R.Lanes(Ui, State.Lanes);
+      const V: D.Window := State.Range;
+      using const Range: C.Block of N.Window := C.Allocate(1);
+      Range.Store(
+        0,
+        N.Window(
+          Start := V.Start,
+          Finish := V.Finish,
+          Scroll := V.Scroll,
+          First := V.First,
+          Last := V.Last
+        )
+      );
+      Choice.Store(0, State.Selected);
+      using const O: C.Block of N.TraceOptions := C.Allocate(1);
+      O.Store(
+        0,
+        N.TraceOptions(
+          H := 320.0,
+          Markers := Some(R.Markers(Ui, Markers)),
+          Count := cast Markers.Length() as int32,
+          ClockEpoch := State.ClockEpoch,
+          Utc := State.Utc
+        )
+      );
+      discard Api.Trace(
+        Ui,
+        Key,
+        L,
+        cast State.Lanes.Length() as int32,
+        R.Spans(Ui, Spans),
+        cast Spans.Length() as int32,
+        Range.Address(),
+        Choice.Address(),
+        O.Address()
+      );
+      const Wn: N.Window := Range.Load(0);
+      var Next: D.Timeline := State;
+      Next.Selected := Choice.Load(0);
+      Next.Range := D.Window(
+        Start := Wn.Start,
+        Finish := Wn.Finish,
+        Scroll := Wn.Scroll,
+        First := Wn.First,
+        Last := Wn.Last
+      );
+      for J: int64 := 0 to Next.Lanes.Length() - 1 do
+        Next.Lanes[J].Collapsed := C.Load(C.Offset(L, J)).Collapsed;
+      end for;
+
+      if Next <> State then
+        return Some(D.Event.Inspect(Next));
+      end if;
+    when D.Item.Waterfall(const Requests: array of D.Request, const Selected: int32, const Dom: float64, const Loaded: float64):
+      Choice.Store(0, Selected);
+      using const O: C.Block of N.NetworkOptions := C.Allocate(1);
+      O.Store(
+        0,
+        N.NetworkOptions(H := 340.0, Dom := Dom, Loaded := Loaded, Selected := Choice.Address())
+      );
+      const Result: N.Selection := Api.Network(
+        Ui,
+        Key,
+        R.Requests(Ui, Requests),
+        cast Requests.Length() as int32,
+        O.Address()
+      );
+      if Result.Activated >= 0 then
+        return Some(D.Event.SelectRow(Result.Activated, true));
+      elsif (Choice.Load(0) <> Selected) or (Result.Clicked >= 0) then
+        return Some(D.Event.SelectRow(Choice.Load(0), false));
+      end if;
+    when D.Item.Graph(const Nodes: array of D.Vertex, const Edges: array of D.Edge, const Selected: int32):
+      Choice.Store(0, Selected);
+      using const O: C.Block of N.GraphOptions := C.Allocate(1);
+      O.Store(0, N.GraphOptions(H := 340.0, Selected := Choice.Address()));
+      const Result: N.Selection := Api.Graph(
+        Ui,
+        Key,
+        R.Nodes(Ui, Nodes),
+        cast Nodes.Length() as int32,
+        R.Edges(Ui, Edges),
+        cast Edges.Length() as int32,
+        O.Address()
+      );
+      if Result.Activated >= 0 then
+        return Some(D.Event.SelectRow(Result.Activated, true));
+      elsif (Choice.Load(0) <> Selected) or (Result.Clicked >= 0) then
+        return Some(D.Event.SelectRow(Choice.Load(0), false));
+      end if;
+    when D.Item.History(const Rows: array of D.Commit, const Selected: int32):
+      Choice.Store(0, Selected);
+      using const O: C.Block of N.HistoryOptions := C.Allocate(1);
+      O.Store(0, N.HistoryOptions(H := 320.0, Selected := Choice.Address()));
+      const Result: N.Selection := Api.History(
+        Ui,
+        Key,
+        R.Commits(Ui, Rows),
+        cast Rows.Length() as int32,
+        O.Address()
+      );
+      if Result.Activated >= 0 then
+        return Some(D.Event.SelectRow(Result.Activated, true));
+      elsif (Choice.Load(0) <> Selected) or (Result.Clicked >= 0) then
+        return Some(D.Event.SelectRow(Choice.Load(0), false));
+      end if;
+    when D.Item.Pipeline(const Stages: array of string, const Jobs: array of D.Job, const Selected: int32):
+      Choice.Store(0, Selected);
+      using const O: C.Block of N.PipelineOptions := C.Allocate(1);
+      O.Store(0, N.PipelineOptions(Selected := Choice.Address()));
+      const Result: N.JobResult := Api.Pipeline(
+        Ui,
+        Key,
+        R.Texts(Ui, Stages),
+        cast Stages.Length() as int32,
+        R.Jobs(Ui, Jobs),
+        cast Jobs.Length() as int32,
+        O.Address()
+      );
+      if (Choice.Load(0) <> Selected) or (Result.Clicked >= 0) then
+        return Some(D.Event.SelectRow(Choice.Load(0), false));
+      end if;
+    when D.Item.Problems(const Items: array of D.Diagnostic):
+      using const O: C.Block of N.ProblemsOptions := C.Allocate(1);
+      O.Store(0, N.ProblemsOptions(H := 300.0));
+      const Result: N.ProblemResult := Api.Problems(
+        Ui,
+        Key,
+        R.Diagnostics(Ui, Items),
+        cast Items.Length() as int32,
+        O.Address()
+      );
+      if Result.Activated >= 0 then
+        return Some(D.Event.OpenProblem(Result.Activated));
+      end if;
+    when D.Item.Headers(const Rows: array of D.Pair, const Capacity: int32, const ReadOnly: boolean):
+      const Data: cpointer of uint8 := R.Pairs(Ui, Rows, Capacity);
+      Choice.Store(0, cast Rows.Length() as int32);
+      using const O: C.Block of N.PairOptions := C.Allocate(1);
+      O.Store(0, N.PairOptions(ReadOnly := ReadOnly));
+      if Api.Headers(Ui, Key, Data, Choice.Address(), Capacity, O.Address()) and not ReadOnly then
+        return Some(D.Event.Pairs(R.ReadPairs(Data, Choice.Load(0))));
+      end if;
+    when D.Item.Query(const Fields: array of D.Field, const Rules: array of D.Rule, const Capacity: int32, const ReadOnly: boolean, const Preview: boolean):
+      const Data: cpointer of N.Rule := R.Rules(Ui, Rules, Capacity);
+      const Names: cpointer of N.Field := R.Fields(Ui, Fields);
+      const Size: int32 := cast Fields.Length() as int32;
+      Choice.Store(0, cast Rules.Length() as int32);
+      using const O: C.Block of N.QueryOptions := C.Allocate(1);
+      O.Store(0, N.QueryOptions(ReadOnly := ReadOnly));
+      const Changed: boolean := Api.Query(
+        Ui,
+        Key,
+        Names,
+        Size,
+        Data,
+        Choice.Address(),
+        Capacity,
+        O.Address()
+      );
+      if Preview then
+        using const Caption: C.Block of C.Char := C.Allocate(256);
+        discard Api.Sentence(Names, Size, Data, Choice.Load(0), Caption.Address(), C.ToSize(256));
+        using const Style: C.Block of Nav.TextOptions := C.Allocate(1);
+        Style.Store(
+          0,
+          Nav.TextOptions(
+            Points := 12.0,
+            Color := Native.Color(Layout.Color.Theme(Layout.ColorRole.TextMuted))
+          )
+        );
+        Nav.Text(Ui, Raw.FrameText(Ui, C.CopyText(Caption.Address())).Unwrap(), Style.Address());
+      end if;
+
+      if Changed and not ReadOnly then
+        var Next: array of D.Rule := [];
+        for J: int64 := 0 to (cast Choice.Load(0) as int64) - 1 do
+          const V: N.Rule := C.Load(C.Offset(Data, J));
+          Next := Next + [
+            D.Rule(
+              Depth := V.Depth,
+              Group := V.Group,
+              Any := V.Any,
+              Field := V.Field,
+              Op := V.Op,
+              Value := C.CopyText(R.RuleText(C.Offset(Data, J)))
+            )
+          ];
+        end for;
+
+        return Some(D.Event.Rules(Next));
+      end if;
+    when D.Item.Schedule(const Cron: string, const Now: int64, const Utc: boolean, const Count: int32):
+      const Buffer: Editors.Buffer := Editors.Preview(Ui, Cron, 64).Unwrap();
+      using const O: C.Block of N.ScheduleOptions := C.Allocate(1);
+      O.Store(0, N.ScheduleOptions(Now := Now, Utc := Utc, Count := Count));
+      const Result: N.ScheduleResult := Api.Schedule(
+        Ui,
+        Key,
+        Buffer.Address,
+        C.ToSize(64),
+        O.Address()
+      );
+      if Result.Changed then
+        return Some(D.Event.Scheduled(C.CopyText(Buffer.Address), Result.Valid, Result.Next));
+      end if;
+    when D.Item.Keymap(const Categories: array of string, const Bindings: array of D.Binding, const Mods: int32):
+      Choice.Store(0, Mods);
+      using const O: C.Block of N.KeyOptions := C.Allocate(1);
+      O.Store(
+        0,
+        N.KeyOptions(
+          Categories := Some(R.Texts(Ui, Categories)),
+          Count := cast Categories.Length() as int32,
+          Mods := Choice.Address()
+        )
+      );
+      const Result: N.KeyResult := Api.Keymap(
+        Ui,
+        Key,
+        R.Bindings(Ui, Bindings),
+        cast Bindings.Length() as int32,
+        O.Address()
+      );
+      if (Result.Clicked <> 0) or (Choice.Load(0) <> Mods) then
+        return Some(D.Event.Keys(Choice.Load(0), Result.Clicked, Result.Conflicts));
+      end if;
+  end case;
+
+  return None;
+end function;
+
+// Draw Scene in F under Scope. Publish changes only during normal frames.
+public procedure Paint of M(var F: W.FrameState of M; Scope: string; Scene: D.Scene of M);
+begin
+  const Key: option of N.Text := W.IdText(var F, Scene.Id);
+  if Key is None then
+    return;
+  end if;
+
+  if not Check.Accept(Scene.Content) then
+    F.Failure := Some('Invalid developer tool data.');
+    return;
+  end if;
+
+  const Event: option of D.Event := Draw(F.Ui, Key.Unwrap(), Scene.Content);
+  W.Focus(var F, Scope, Scene.Id);
+  if not F.Live and (Event is Some(_)) then
+    F.Messages := F.Messages + [Scene.Changed(Event.Unwrap())];
+  end if;
+end procedure;
+
+end unit;
+

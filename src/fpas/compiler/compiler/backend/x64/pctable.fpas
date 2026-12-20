@@ -1,0 +1,260 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#pc-tables)
+
+unit Compiler.Backend.X64.PcTable;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+const OffMetadata: uint64 := 0;
+const OffCodeStart: uint64 := 8;
+const OffRoutine: uint64 := 16;
+const OffCurLine: uint64 := 24;
+const OffCurPath: uint64 := 32;
+const OffEntryDeltas: uint64 := 40;
+const OffEntryLines: uint64 := 48;
+const OffEntryPaths: uint64 := 56;
+const OffTrapSites: uint64 := 64;
+const OffTrapTargets: uint64 := 72;
+const OffTrapLines: uint64 := 80;
+const OffTrapPaths: uint64 := 88;
+const TableBytes: int64 := 96;
+
+procedure ResolvePc(
+  Traces: array of Program.TracePoint;
+  Pc: uint64;
+  var Line: uint64;
+  var Path: uint64
+);
+begin
+  var First: int64 := 0;
+  var Past: int64 := Traces.Length();
+  while First < Past do
+    const Middle: int64 := First + (Past - First) div 2;
+    if Traces[Middle].Pc <= Pc then
+      First := Middle + 1;
+    else
+      Past := Middle;
+    end if;
+  end while;
+
+  const Pick: int64 := if First <> 0 then
+    First - 1
+  else
+    0
+  end if;
+  Path := Traces[Pick].Path;
+  Line := Traces[Pick].Line;
+end procedure;
+
+procedure Record(Tbl: Mem.Address; CodeDelta: int64; Line: int64; Path: int64);
+begin
+  const Deltas: Mem.Address := Mem.LoadAddress(Tbl, OffEntryDeltas);
+  const Lines: Mem.Address := Mem.LoadAddress(Tbl, OffEntryLines);
+  const Paths: Mem.Address := Mem.LoadAddress(Tbl, OffEntryPaths);
+  const Count: int64 := Scratch.ListCount(Deltas);
+  if Count > 0 then
+    const Last: int64 := Count - 1;
+    const LinesBase: Mem.Address := Scratch.ListBase(Lines);
+    const PathsBase: Mem.Address := Scratch.ListBase(Paths);
+    if (Scratch.GetIdx(LinesBase, Last) = Line) and (Scratch.GetIdx(PathsBase, Last) = Path) then
+      return;
+    end if;
+
+    if (Count > 1) and (Scratch.GetIdx(Scratch.ListBase(Deltas), Last) = CodeDelta) then
+      Scratch.SetIdx(LinesBase, Last, Line);
+      Scratch.SetIdx(PathsBase, Last, Path);
+      return;
+    end if;
+  end if;
+
+  Scratch.Push(Deltas, CodeDelta);
+  Scratch.Push(Lines, Line);
+  Scratch.Push(Paths, Path);
+end procedure;
+
+// Begin collecting code-offset PC entries and cold trap stubs for release Routine.
+public procedure Start(State: Mem.Address; Metadata: uint64; CodeStart: uint64; Routine: uint64);
+begin
+  const Traces: array of Program.TracePoint := Code.Program().Routines[
+    cast Routine as int64
+  ].Traces;
+  if Traces.Length() = 0 then
+    return;
+  end if;
+
+  const Tbl: Mem.Address := Scratch.AllocZero(TableBytes);
+  Mem.StoreU64(Tbl, OffMetadata, Metadata);
+  Mem.StoreU64(Tbl, OffCodeStart, CodeStart);
+  Mem.StoreU64(Tbl, OffRoutine, Routine);
+  Mem.StoreAddress(Tbl, OffEntryDeltas, Scratch.NewList(16));
+  Mem.StoreAddress(Tbl, OffEntryLines, Scratch.NewList(16));
+  Mem.StoreAddress(Tbl, OffEntryPaths, Scratch.NewList(16));
+  Mem.StoreAddress(Tbl, OffTrapSites, Scratch.NewList(8));
+  Mem.StoreAddress(Tbl, OffTrapTargets, Scratch.NewList(8));
+  Mem.StoreAddress(Tbl, OffTrapLines, Scratch.NewList(8));
+  Mem.StoreAddress(Tbl, OffTrapPaths, Scratch.NewList(8));
+
+  const First: Program.TracePoint := Traces[0];
+  Mem.StoreU64(Tbl, OffCurLine, First.Line);
+  Mem.StoreU64(Tbl, OffCurPath, First.Path);
+  Record(Tbl, 0, cast First.Line as int64, cast First.Path as int64);
+  Code.Put(State, Code.PcTableState, Mem.AddressBits(Tbl));
+end procedure;
+
+// Associate the current emitted code offset in State with source site Pc.
+public procedure Mark(State: Mem.Address; Pc: int64);
+begin
+  const Bits: uint64 := Code.Get(State, Code.PcTableState);
+  if (Bits = cast 0 as uint64) or (Pc < 0) then
+    return;
+  end if;
+
+  const Tbl: Mem.Address := Mem.AddressFromBits(Bits);
+  const Routine: int64 := cast Mem.LoadU64(Tbl, OffRoutine) as int64;
+  var Line: uint64 := cast 0 as uint64;
+  var Path: uint64 := cast 0 as uint64;
+  ResolvePc(Code.Program().Routines[Routine].Traces, cast Pc as uint64, var Line, var Path);
+  Mem.StoreU64(Tbl, OffCurLine, Line);
+  Mem.StoreU64(Tbl, OffCurPath, Path);
+  const Delta: int64 := cast (Code.Here(State) - Mem.LoadU64(Tbl, OffCodeStart)) as int64;
+  Record(Tbl, Delta, cast Line as int64, cast Path as int64);
+end procedure;
+
+// Emit a 32-bit displacement to shared ErrorStub Target, routed through a cold call stub when active.
+public procedure JumpTrap(State: Mem.Address; Target: uint64);
+begin
+  const Bits: uint64 := Code.Get(State, Code.PcTableState);
+  if Bits = cast 0 as uint64 then
+    Code.Relative(State, Code.TargetData, Target);
+    return;
+  end if;
+
+  const Tbl: Mem.Address := Mem.AddressFromBits(Bits);
+  const Site: uint64 := Code.Here(State);
+  Code.Emit32(State, cast 0 as uint64);
+  Scratch.Push(Mem.LoadAddress(Tbl, OffTrapSites), cast Site as int64);
+  Scratch.Push(Mem.LoadAddress(Tbl, OffTrapTargets), cast Target as int64);
+  Scratch.Push(Mem.LoadAddress(Tbl, OffTrapLines), cast Mem.LoadU64(Tbl, OffCurLine) as int64);
+  Scratch.Push(Mem.LoadAddress(Tbl, OffTrapPaths), cast Mem.LoadU64(Tbl, OffCurPath) as int64);
+end procedure;
+
+procedure Release(Tbl: Mem.Address);
+begin
+  Scratch.FreeList(Mem.LoadAddress(Tbl, OffEntryDeltas));
+  Scratch.FreeList(Mem.LoadAddress(Tbl, OffEntryLines));
+  Scratch.FreeList(Mem.LoadAddress(Tbl, OffEntryPaths));
+  Scratch.FreeList(Mem.LoadAddress(Tbl, OffTrapSites));
+  Scratch.FreeList(Mem.LoadAddress(Tbl, OffTrapTargets));
+  Scratch.FreeList(Mem.LoadAddress(Tbl, OffTrapLines));
+  Scratch.FreeList(Mem.LoadAddress(Tbl, OffTrapPaths));
+  Scratch.Free(Tbl);
+end procedure;
+
+// Discard the active PC-table state on an error path without emitting tables.
+public procedure Abort(State: Mem.Address);
+begin
+  const Bits: uint64 := Code.Get(State, Code.PcTableState);
+  if Bits <> cast 0 as uint64 then
+    Code.Put(State, Code.PcTableState, cast 0 as uint64);
+    Release(Mem.AddressFromBits(Bits));
+  end if;
+end procedure;
+
+// Emit deduplicated cold trap call stubs and the sorted code-offset PC table, then patch Metadata.
+public procedure Finish(State: Mem.Address);
+begin
+  const Bits: uint64 := Code.Get(State, Code.PcTableState);
+  if Bits = cast 0 as uint64 then
+    return;
+  end if;
+
+  Code.Put(State, Code.PcTableState, cast 0 as uint64);
+  const Tbl: Mem.Address := Mem.AddressFromBits(Bits);
+  const Metadata: uint64 := Mem.LoadU64(Tbl, OffMetadata);
+  const CodeStart: uint64 := Mem.LoadU64(Tbl, OffCodeStart);
+
+  const TrapSites: Mem.Address := Mem.LoadAddress(Tbl, OffTrapSites);
+  const TrapCount: int64 := Scratch.ListCount(TrapSites);
+  if TrapCount > 0 then
+    const SitesBase: Mem.Address := Scratch.ListBase(TrapSites);
+    const TargetsBase: Mem.Address := Scratch.ListBase(Mem.LoadAddress(Tbl, OffTrapTargets));
+    const LinesBase: Mem.Address := Scratch.ListBase(Mem.LoadAddress(Tbl, OffTrapLines));
+    const PathsBase: Mem.Address := Scratch.ListBase(Mem.LoadAddress(Tbl, OffTrapPaths));
+    const StubTargets: Mem.Address := Scratch.NewList(TrapCount);
+    const StubLines: Mem.Address := Scratch.NewList(TrapCount);
+    const StubPaths: Mem.Address := Scratch.NewList(TrapCount);
+    const StubOffsets: Mem.Address := Scratch.NewList(TrapCount);
+    for I: int64 := 0 to TrapCount - 1 do
+      const Site: uint64 := cast Scratch.GetIdx(SitesBase, I) as uint64;
+      const Target: int64 := Scratch.GetIdx(TargetsBase, I);
+      const Line: int64 := Scratch.GetIdx(LinesBase, I);
+      const Path: int64 := Scratch.GetIdx(PathsBase, I);
+      const StubCount: int64 := Scratch.ListCount(StubTargets);
+      const STBase: Mem.Address := Scratch.ListBase(StubTargets);
+      const SLBase: Mem.Address := Scratch.ListBase(StubLines);
+      const SPBase: Mem.Address := Scratch.ListBase(StubPaths);
+      var StubOff: int64 := -1;
+      for K: int64 := 0 to StubCount - 1 do
+        if (Scratch.GetIdx(STBase, K) = Target) and (Scratch.GetIdx(SLBase, K) = Line)
+          and (Scratch.GetIdx(SPBase, K) = Path)
+        then
+          StubOff := Scratch.GetIdx(Scratch.ListBase(StubOffsets), K);
+          break;
+        end if;
+      end for;
+
+      if StubOff < 0 then
+        const Here: uint64 := Code.Here(State);
+        StubOff := cast Here as int64;
+        Record(Tbl, cast (Here - CodeStart) as int64, Line, Path);
+        Code.Emit(State, cast $e8 as uint64);
+        Code.Relative(State, Code.TargetData, cast Target as uint64);
+        Scratch.Push(StubTargets, Target);
+        Scratch.Push(StubLines, Line);
+        Scratch.Push(StubPaths, Path);
+        Scratch.Push(StubOffsets, StubOff);
+      end if;
+
+      if not Code.HasFailed(State) then
+        Buffer.Put32(
+          Code.Output(State),
+          Site,
+          Code.Bits(StubOff - cast Site as int64 - 4)
+        );
+      end if;
+    end for;
+
+    Scratch.FreeList(StubTargets);
+    Scratch.FreeList(StubLines);
+    Scratch.FreeList(StubPaths);
+    Scratch.FreeList(StubOffsets);
+  end if;
+
+  Buffer.Align(Code.Output(State), cast 4 as uint64);
+  const TableOffset: uint64 := Code.Here(State) - Metadata;
+  const Deltas: Mem.Address := Mem.LoadAddress(Tbl, OffEntryDeltas);
+  const EntryCount: int64 := Scratch.ListCount(Deltas);
+  const DeltasBase: Mem.Address := Scratch.ListBase(Deltas);
+  const EntryLinesBase: Mem.Address := Scratch.ListBase(Mem.LoadAddress(Tbl, OffEntryLines));
+  const EntryPathsBase: Mem.Address := Scratch.ListBase(Mem.LoadAddress(Tbl, OffEntryPaths));
+  Code.Emit32(State, cast EntryCount as uint64);
+  for I: int64 := 0 to EntryCount - 1 do
+    Code.Emit32(State, cast Scratch.GetIdx(DeltasBase, I) as uint64);
+    Code.Emit32(State, cast Scratch.GetIdx(EntryLinesBase, I) as uint64);
+    Code.Relative(State, Code.TargetString, cast Scratch.GetIdx(EntryPathsBase, I) as uint64);
+  end for;
+
+  if not Code.HasFailed(State) then
+    Buffer.Put32(Code.Output(State), Metadata + Layout.FrameLayoutCode, CodeStart - Metadata);
+    Buffer.Put32(Code.Output(State), Metadata + Layout.FrameLayoutPcTable, TableOffset);
+  end if;
+
+  Release(Tbl);
+end procedure;
+
+end unit;
+

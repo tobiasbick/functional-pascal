@@ -1,0 +1,361 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Rules;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Rules.Literals as Literals;
+uses Compiler.Semantic.Rules.Model as Rules;
+uses Compiler.Semantic.Rules.Ownership as Ownership;
+uses Compiler.Semantic.Rules.Runtime as Runtime;
+uses Compiler.Semantic.Rules.Values as Values;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+procedure Add(Code: string; var Found: array of Rules.Finding; Item: option of Rules.Finding);
+begin
+  case Item of
+    when Some(const Fault: Rules.Finding):
+      Found := Found + [
+        Fault with
+          Code := Code;
+        end with
+      ];
+    when None:
+      null;
+  end case;
+end procedure;
+
+function IsExpression(Tag: Nodes.Kind): boolean;
+begin
+  return Tag in [
+    Nodes.Kind.Name, Nodes.Kind.Literal, Nodes.Kind.Group, Nodes.Kind.Unary, Nodes.Kind.Binary,
+    Nodes.Kind.Call, Nodes.Kind.Member, Nodes.Kind.Index, Nodes.Kind.Slice, Nodes.Kind.ArrayValue,
+    Nodes.Kind.DictValue, Nodes.Kind.Update, Nodes.Kind.IfExpr, Nodes.Kind.CaseExpr,
+    Nodes.Kind.Closure, Nodes.Kind.IsExpr, Nodes.Kind.CastValue
+  ];
+end function;
+
+function ChildRole(
+  Node: Nodes.Node;
+  CalleeIsBuiltin: boolean;
+  Use: Rules.Role;
+  First: boolean
+): Rules.Role;
+begin
+  if Node.Tag in [Nodes.Kind.Group, Nodes.Kind.NamedArg] then
+    return Use;
+  elsif Node.Tag = Nodes.Kind.VarArg then
+    return Rules.Role.Target;
+  elsif Node.Tag = Nodes.Kind.Call then
+    if First then
+      return Rules.Role.Callee;
+    end if;
+
+    return if CalleeIsBuiltin then
+      Rules.Role.TypeArgument
+    else
+      Rules.Role.Argument
+    end if;
+  end if;
+
+  if not First then
+    return Rules.Role.Value;
+  end if;
+
+  return if Node.Tag = Nodes.Kind.Assign then
+    Rules.Role.Target
+  elsif Node.Tag = Nodes.Kind.Access then
+    Rules.Role.Statement
+  elsif (Node.Tag = Nodes.Kind.Member) or ((Node.Tag = Nodes.Kind.Index) and (Use =
+    Rules.Role.Argument))
+  then
+    Rules.Role.Base
+  elsif (Use = Rules.Role.Target) and (Node.Tag in [Nodes.Kind.Index, Nodes.Kind.Slice]) then
+    Rules.Role.Target
+  else
+    Rules.Role.Value
+  end if;
+end function;
+
+function NeedsImmediateCheck(UnitData: Model.UnitSemantics; Id: int64): boolean;
+begin
+  var Cur: int64 := Id;
+  while Cur >= 0 do
+    const Node: Nodes.Node := Model.NodeAt(UnitData, Cur);
+    if Node.Tag in [Nodes.Kind.Group, Nodes.Kind.NamedArg] then
+      Cur := Node.FirstChild;
+    else
+      return Node.Tag in [Nodes.Kind.Closure, Nodes.Kind.Name];
+    end if;
+  end while;
+
+  return false;
+end function;
+
+function Synchronous(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Callee: Model.Expression;
+  Child: int64
+): boolean;
+begin
+  if Callee.BuiltinUnit <> '' then
+    // Open joins its scope before returning. Start retains the callback.
+    if (Callee.BuiltinUnit = 'Std.Execution.Native') and (Callee.BuiltinName = 'Open') then
+      return Model.ExpressionAt(UnitData, Child).ParameterSlot = 0;
+    end if;
+
+    return (Callee.BuiltinUnit = 'array') and (Callee.BuiltinName = 'Generate')
+      and (Model.ExpressionAt(UnitData, Child).ParameterSlot = 1);
+  end if;
+
+  if Callee.SymbolId >= 0 then
+    const Entry: Model.Symbol := Model.SymbolAt(State, Callee.SymbolId);
+    if Entry.Kind in [Model.SymbolKind.EnumVariant, Model.SymbolKind.CImport] then
+      return false;
+    end if;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Callee.TypeId);
+  const Slot: int64 := Model.ExpressionAt(UnitData, Child).ParameterSlot;
+  return (Shape.Tag = Types.Kind.Callable) and (Slot >= 0) and (Slot < Shape.Borrows.Length())
+    and not Shape.Borrows[Slot] and not (Slot in Shape.Escaping)
+    and (Types.Read(State.TypeTable, Shape.Parts[Slot]).Tag = Types.Kind.Callable);
+end function;
+
+function Enter(
+  Scope: Rules.Context;
+  Node: Nodes.Node;
+  InParallel: boolean;
+  Immediate: boolean
+): Rules.Context;
+begin
+  if (Node.Tag = Nodes.Kind.Closure) and Immediate then
+    return Scope;
+  elsif Node.Tag in [Nodes.Kind.Closure, Nodes.Kind.Routine, Nodes.Kind.Method] then
+    return Scope with
+      Callable := Nodes.Span(StartByte := Node.StartByte, EndByte := Node.EndByte);
+    end with;
+  elsif InParallel then
+    return Scope with
+      Parallel := Nodes.Span(StartByte := Node.StartByte, EndByte := Node.EndByte);
+    end with;
+  end if;
+
+  return Scope;
+end function;
+
+procedure CheckExpression(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Id: int64;
+  Node: Nodes.Node;
+  Use: Rules.Role;
+  Immediate: boolean;
+  var Found: array of Rules.Finding
+);
+begin
+  const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+  if (Node.Tag = Nodes.Kind.Name) and (Info.SymbolId >= 0) then
+    const Binding: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+    if (Binding.Kind = Model.SymbolKind.Parameter) and not Binding.IsMutable
+      and (Types.Read(State.TypeTable, Binding.TypeId).Tag = Types.Kind.Callable)
+      and (Binding.NodeId >= 0) and (Model.NodeAt(UnitData, Binding.NodeId).Modifier <> 'escaping')
+      and (not Immediate or Rules.IsOuterBinding(State, UnitData, Info.SymbolId, Scope.Callable)
+      or Rules.IsOuterBinding(State, UnitData, Info.SymbolId, Scope.Parallel))
+    then
+      Add(
+        Codes.ClosureCapture,
+        var Found,
+        Rules.AtName(Node, 'Callback may escape. Declare the parameter as escaping')
+      );
+    end if;
+  end if;
+
+  if (Node.Tag = Nodes.Kind.Member) or (Info.Alias <> '') or Info.TypeValue
+    or ((Node.Tag = Nodes.Kind.Name) and (Node.Name = 'array'))
+  then
+    Add(Codes.Compile, var Found, Values.CheckName(State, UnitData, Node, Info, Use));
+  end if;
+
+  if (Node.Tag = Nodes.Kind.Call) or ((Node.FirstChild < 0) and (Node.Tag in [
+    Nodes.Kind.ArrayValue,
+    Nodes.Kind.DictValue
+  ]))
+  then
+    Add(Codes.Compile, var Found, Values.CheckOpen(State, UnitData, Id));
+  end if;
+
+  if not (Use in [Rules.Role.Statement, Rules.Role.Callee]) and (Node.Tag <> Nodes.Kind.Group)
+    and (Types.Read(State.TypeTable, Info.TypeId).Tag = Types.Kind.VoidValue)
+  then
+    Add(Codes.Compile, var Found, Values.CheckResult(State, UnitData, Id));
+  end if;
+
+  if (Use <> Rules.Role.Target)
+    and (Node.Tag in [Nodes.Kind.Member, Nodes.Kind.Index, Nodes.Kind.Name])
+    and Rules.Owns(State, Scope, Info.TypeId)
+  then
+    Add(
+      Codes.ResourceCopy,
+      var Found,
+      Ownership.CheckRead(State, UnitData, Scope, Node, Info, Use)
+    );
+  end if;
+
+  if Node.Tag in [
+    Nodes.Kind.Call, Nodes.Kind.ArrayValue, Nodes.Kind.DictValue, Nodes.Kind.IfExpr,
+    Nodes.Kind.CaseExpr, Nodes.Kind.Update, Nodes.Kind.Unary, Nodes.Kind.Binary
+  ]
+  then
+    Add(Codes.ResourceCopy, var Found, Ownership.CheckExpression(State, UnitData, Scope, Id, Node));
+  end if;
+
+  if (Node.Tag = Nodes.Kind.Call) or (Info.BuiltinUnit = 'Runtime.Memory') then
+    Add(Codes.Compile, var Found, Runtime.CheckMemory(State, UnitData, Id, Use));
+  end if;
+
+  if Info.Substitutions.Length() > 0 then
+    Add(Codes.Compile, var Found, Values.CheckTrailing(State, UnitData, Id, Info));
+  end if;
+
+  if (Node.Tag = Nodes.Kind.Name)
+    and (Scope.Parallel.StartByte >= 0)
+    and Rules.IsOuterBinding(
+    State,
+    UnitData,
+    Info.SymbolId,
+    Scope.Parallel
+  )
+  then
+    const Entry: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+    if Entry.IsMutable or Rules.OwnsValue(State, UnitData, Scope, Id) then
+      Add(
+        Codes.ParallelCapture,
+        var Found,
+        Rules.AtName(Node, 'A parallel initializer cannot capture a mutable or resource binding')
+      );
+    end if;
+  end if;
+end procedure;
+
+// Check the subtree at Id and return its next sibling without reading the node twice.
+function Walk(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Outer: Rules.Context;
+  Id: int64;
+  Use: Rules.Role;
+  InParallel: boolean;
+  InPayload: boolean;
+  Immediate: boolean;
+  var Found: array of Rules.Finding
+): int64;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Nodes.IsType(Node.Tag) or (Node.Tag in [Nodes.Kind.Annotation, Nodes.Kind.Invalid]) then
+    return Node.NextSibling;
+  end if;
+  const Before: int64 := Found.Length();
+  if (Node.Tag = Nodes.Kind.Literal)
+    or ((Node.Tag = Nodes.Kind.Unary) and (Node.Name = '-')
+    and (Model.NodeAt(UnitData, Node.FirstChild).Tag = Nodes.Kind.Literal))
+  then
+    Add(Codes.Compile, var Found, Literals.CheckLiteral(State.TypeTable, UnitData, Id));
+    if Node.Name = 'None' then
+      Add(Codes.Compile, var Found, Values.CheckOpen(State, UnitData, Id));
+    end if;
+
+    return Node.NextSibling;
+  end if;
+
+  if (Node.Tag = Nodes.Kind.CastValue)
+    and Literals.ConvertsLiteral(State.TypeTable, UnitData, Node)
+  then
+    Add(Codes.Compile, var Found, Literals.CheckConversion(State.TypeTable, UnitData, Node));
+    return Node.NextSibling;
+  end if;
+  const Scope: Rules.Context := Enter(Outer, Node, InParallel, Immediate);
+  const IsPattern: boolean := Nodes.IsPattern(Node.Tag);
+  const IsCall: boolean := Node.Tag = Nodes.Kind.Call;
+  const Callee: Model.Expression := if IsCall then
+    Model.ExpressionAt(UnitData, Node.FirstChild)
+  else
+    Model.EmptyExpression
+  end if;
+  const CalleeIsBuiltin: boolean := IsCall and (Callee.BuiltinUnit <> '');
+  const Parallel: boolean := Node.Tag = Nodes.Kind.ParallelStmt;
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const ChildUse: Rules.Role := ChildRole(Node, CalleeIsBuiltin, Use, Child = Node.FirstChild);
+    const Safe: boolean := if IsCall then
+      (Child = Node.FirstChild) or (NeedsImmediateCheck(UnitData, Child)
+        and Synchronous(State, UnitData, Callee, Child))
+    else
+      Immediate and (Node.Tag in [Nodes.Kind.Group, Nodes.Kind.NamedArg])
+    end if;
+    Child := Walk(State, UnitData, Scope, Child, ChildUse, Parallel, IsPattern, Safe, var Found);
+  end while;
+
+  // A broken operand explains the problem better than the node that uses it.
+  if Found.Length() > Before then
+    return Node.NextSibling;
+  end if;
+
+  if IsExpression(Node.Tag) then
+    CheckExpression(State, UnitData, Scope, Id, Node, Use, Immediate, var Found);
+  elsif IsPattern then
+    if InPayload then
+      Add(Codes.OwnedPayload, var Found, Ownership.CheckPayload(State, UnitData, Scope, Id, Node));
+    end if;
+  else
+    Add(
+      Codes.ResourceLifetime,
+      var Found,
+      Ownership.CheckStatement(State, UnitData, Scope, Id, Node)
+    );
+    if Node.Tag = Nodes.Kind.Routine then
+      Add(Codes.Compile, var Found, Runtime.CheckRoutine(State, UnitData, Id));
+    end if;
+
+    if Node.Tag = Nodes.Kind.Access then
+      Add(Codes.UnusedResult, var Found, Values.CheckIgnored(State, UnitData, Node));
+    elsif Node.Tag = Nodes.Kind.Assign then
+      Add(Codes.Compile, var Found, Literals.CheckBits(State.TypeTable, UnitData, Node));
+    end if;
+  end if;
+
+  return Node.NextSibling;
+end function;
+
+// Return the rules that the checked declaration or statement block Id in UnitData breaks when the
+// type arguments Bound replace its formal parameters.
+public function Inspect(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  Bound: dict of int64 to int64
+): array of Rules.Finding;
+begin
+  var Found: array of Rules.Finding := [];
+  const Scope: Rules.Context := Rules.Context(Bound := Bound);
+  discard Walk(State, UnitData, Scope, Id, Rules.Role.Value, false, false, false, var Found);
+  return Found;
+end function;
+
+// Report the rules that need the final types of the checked declaration or statement block Id.
+public procedure Check(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Id: int64
+);
+begin
+  const Found: array of Rules.Finding := Inspect(State, UnitData, Id, [:]);
+  for Item: Rules.Finding in Found do
+    Model.Problem(var UnitData, Item.Site, Item.Code, Item.Message);
+  end for;
+end procedure;
+
+end unit;
+

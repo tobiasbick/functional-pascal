@@ -1,0 +1,34 @@
+// [Documentation](../../../README.md#instruments)
+
+unit Pages.Instruments.Update;
+
+uses Std.Math as Math;
+uses Std.Ui.Gui.Instruments as I;
+
+// Insert a chart activation or accept a proposed track edit.
+public function Update(Cups: I.Timeline; Event: I.Event): I.Timeline;
+requires Cups.Times.Length() <= 8;
+ensures (Outcome: I.Timeline): Outcome.Times.Length() <= 8;
+begin
+  case Event of
+    when I.Event.Edited(const Value: I.Timeline):
+      return Value;
+    when I.Event.Activated(_, const X: float64, _):
+      if Cups.Times.Length() >= 8 then
+        return Cups;
+      end if;
+      const Time: float64 := Math.Floor(X * 4.0 + 0.5) / 4.0;
+      var Times: array of float64 := Cups.Times + [Time];
+      var J: int64 := Cups.Times.Length();
+      while (J > 0) and (Times[J - 1] > Time) do
+        Times[J] := Times[J - 1];
+        J := J - 1;
+      end while;
+
+      Times[J] := Time;
+      return I.Timeline(Times := Times, Selected := cast J as int32);
+  end case;
+end function;
+
+end unit;
+

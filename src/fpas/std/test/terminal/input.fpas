@@ -1,0 +1,150 @@
+// [Documentation](../../../../../docs/pascal/program-structure/terminal-testing.md#input)
+
+unit Std.Test.Terminal.Input;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Modifier(Held: Console.Modifiers): int64;
+begin
+  return (if Held.Shift then
+    1
+  else
+    0
+  end if) + (if Held.Alt then
+    2
+  else
+    0
+  end if) +
+    (if Held.Ctrl then
+    4
+  else
+    0
+  end if);
+end function;
+
+function Basic(Value: string; Flags: int64): option of string;
+begin
+  return if Flags = 0 then
+    Some(Value)
+  else
+    None
+  end if;
+end function;
+
+function Csi(Parameter: string; Final: string; Flags: int64): option of string;
+begin
+  if Flags = 0 then
+    return Some(#27'[' + Parameter + Final);
+  end if;
+  const First: string := if Parameter = '' then
+    '1'
+  else
+    Parameter
+  end if;
+  return Some(#27'[' + First + ';' + Number(Flags + 1) + Final);
+end function;
+
+function Ss3(Final: string; Flags: int64): option of string;
+begin
+  return if Flags = 0 then
+    Some(#27'O' + Final)
+  else
+    Csi('', Final, Flags)
+  end if;
+end function;
+
+// Encode a terminal key and its modifiers. Return None for unrepresentable combinations.
+public function Key(Code: Console.Key; Held: Console.Modifiers): option of string;
+begin
+  const Flags: int64 := Modifier(Held);
+  return case Code of
+    when Console.Key.Escape: Basic(#27, Flags);
+    when Console.Key.Enter: Basic(#13, Flags);
+    when Console.Key.Backspace: Basic(#127, Flags);
+    when Console.Key.Tab: if Held.Shift then
+        Csi('', 'Z', Flags)
+      else
+        Basic(#9, Flags)
+      end if;
+    when Console.Key.Up: Csi('', 'A', Flags);
+    when Console.Key.Down: Csi('', 'B', Flags);
+    when Console.Key.Right: Csi('', 'C', Flags);
+    when Console.Key.Left: Csi('', 'D', Flags);
+    when Console.Key.Home: Csi('', 'H', Flags);
+    when Console.Key.EndKey: Csi('', 'F', Flags);
+    when Console.Key.Insert: Csi('2', '~', Flags);
+    when Console.Key.Delete: Csi('3', '~', Flags);
+    when Console.Key.PageUp: Csi('5', '~', Flags);
+    when Console.Key.PageDown: Csi('6', '~', Flags);
+    when Console.Key.F1: Ss3('P', Flags);
+    when Console.Key.F2: Ss3('Q', Flags);
+    when Console.Key.F3: Ss3('R', Flags);
+    when Console.Key.F4: Ss3('S', Flags);
+    when Console.Key.F5: Csi('15', '~', Flags);
+    when Console.Key.F6: Csi('17', '~', Flags);
+    when Console.Key.F7: Csi('18', '~', Flags);
+    when Console.Key.F8: Csi('19', '~', Flags);
+    when Console.Key.F9: Csi('20', '~', Flags);
+    when Console.Key.F10: Csi('21', '~', Flags);
+    when Console.Key.F11: Csi('23', '~', Flags);
+    when Console.Key.F12: Csi('24', '~', Flags);
+  end case;
+end function;
+
+// Encode typed text. Control letters use their corresponding ASCII control byte.
+public function Text(Value: string; Held: Console.Modifiers): option of string;
+begin
+  var Sequence: string := Value;
+  if Held.Ctrl then
+    const Lower: string := Strings.LowerAscii(Value);
+    case Strings.IndexOf('abcdefghijklmnopqrstuvwxyz', Lower) of
+      when Some(const At: int64) if Lower.ToUtf8Bytes().Length() = 1:
+        Sequence := string.FromCodePoint(At + 1);
+      when Some(_), None:
+        return None;
+    end case;
+  end if;
+
+  if Held.Alt then
+    Sequence := #27 + Sequence;
+  end if;
+
+  return Some(Sequence);
+end function;
+
+// Return the SGR mouse button code for Button.
+public function ButtonCode(Button: Console.Button): int64;
+begin
+  return case Button of
+    when Console.Button.Left: 0;
+    when Console.Button.Middle: 1;
+    when Console.Button.Right: 2;
+  end case;
+end function;
+
+// Encode one SGR mouse report at a zero-based cell.
+public function Pointer(
+  Code: int64;
+  At: Console.Cell;
+  Held: Console.Modifiers;
+  Up: boolean
+): string;
+begin
+  const Final: string := if Up then
+    'm'
+  else
+    'M'
+  end if;
+  return #27'[<' + Number(Code + Modifier(Held) * 4) + ';' + Number(At.Column + 1) +
+    ';' + Number(At.Row + 1) + Final;
+end function;
+
+end unit;
+

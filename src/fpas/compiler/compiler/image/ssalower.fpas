@@ -1,0 +1,407 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.SsaLower;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.DebugBindings as Debug;
+uses Compiler.Image.Graphs as Graphs;
+uses Compiler.Image.SsaBlocks as Blocks;
+uses Compiler.Image.SsaLowerOps as LowerOps;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Ssa.Build as SsaBuild;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Source line transition captured during lowering before SDK path normalization.
+public type RawTrace = record
+  // Routine-local site identifier.
+  public Pc: uint64 := 0;
+  // Unnormalized source file path.
+  public Path: string := '';
+  // One-based source line number.
+  public Line: uint64 := 0;
+end record;
+
+// Complete direct SSA lowering result for one finished routine.
+public type LoweredRoutine = record
+  // Constructed block-parameter typed SSA graph.
+  public Graph: Ssa.Graph := Ssa.Graph();
+  // Source line transitions in site order.
+  public Traces: array of RawTrace := [];
+  // Named debug slot bindings when debug info is enabled.
+  public Bindings: array of Program.DebugBinding := [];
+end record;
+
+// Routine-local AST lowering state. Save it when a nested routine starts.
+public type Builder = record
+  // Directly emitted SSA blocks.
+  public Body: Blocks.Builder := Blocks.Builder();
+  // SSA types, roles and frame requirements.
+  public Values: LowerOps.State := LowerOps.State();
+  // Source transitions in site order.
+  public Traces: ArrayList.Buffer of RawTrace := ArrayList.Empty();
+  // Path of the last recorded transition.
+  public Path: string := '';
+  // Line of the last recorded transition.
+  public Line: int64 := 0;
+  // Whether any operation reserves runtime stack space.
+  public HasStack: boolean := false;
+end record;
+
+var CurrentTraces: ArrayList.Buffer of RawTrace := ArrayList.Empty();
+var PreviousPath: string := '';
+var PreviousLine: int64 := 0;
+var UsesStack: boolean := false;
+
+// Save all routine-local buffers together before compiling a nested routine.
+public function Snapshot(): Builder;
+begin
+  return Builder(
+    Body := Blocks.Snapshot(), Values := LowerOps.Snapshot(), Traces := CurrentTraces,
+    Path := PreviousPath, Line := PreviousLine, HasStack := UsesStack
+  );
+end function;
+
+// Resume a suspended routine or start with an empty builder.
+public procedure Restore(Saved: Builder);
+begin
+  Blocks.Restore(Saved.Body);
+  LowerOps.Restore(Saved.Values);
+  CurrentTraces := Saved.Traces;
+  PreviousPath := Saved.Path;
+  PreviousLine := Saved.Line;
+  UsesStack := Saved.HasStack;
+end procedure;
+
+// Emit the AST operation with operands A through D at the source site Pc, Path and Line.
+public procedure Emit(
+  Kind: int64;
+  A: int64;
+  B: int64;
+  C: int64;
+  D: int64;
+  Pc: int64;
+  Path: string;
+  Line: int64
+);
+begin
+  if (Line > 0) and ((Line <> PreviousLine) or (Path <> PreviousPath)) then
+    ArrayList.Append(
+      var CurrentTraces,
+      RawTrace(Pc := cast Pc as uint64, Path := Path, Line := cast Line as uint64)
+    );
+    PreviousLine := Line;
+    PreviousPath := Path;
+  end if;
+
+  if (Kind = ImageWire.OpJump) or (Kind = ImageWire.OpBranch) or (Kind = ImageWire.OpReturn)
+    or (Kind = ImageWire.OpReturnVoid) or (Kind = ImageWire.OpRaise) or (Kind =
+    ImageWire.OpRawAbort)
+  then
+    Blocks.Terminate(Pc, Kind, A, B, C);
+  else
+    var Step: Ssa.Instruction := LowerOps.Operation(Kind, A, B, C, D);
+    Step.Pc := Pc;
+    if Step.Kind = Op.RuntimeStack then
+      UsesStack := true;
+    end if;
+
+    ArrayList.Append(var Blocks.Operations, Step);
+  end if;
+end procedure;
+
+function CollectBindings(
+  RawBindings: array of Debug.Binding;
+  Count: int64;
+  ValTypes: array of uint64;
+  ValRoles: array of uint64
+): array of Program.DebugBinding;
+begin
+  var Out: ArrayList.Buffer of Program.DebugBinding := ArrayList.Empty();
+  for Item: Debug.Binding in RawBindings do
+    const Past: int64 := if Item.Past < 0 then
+      Count
+    else
+      Item.Past
+    end if;
+    if Item.First < Past then
+      const NameIndex: int64 := ImageConstants.AddString(Item.Name.ToUtf8Bytes());
+      ArrayList.Append(
+        var Out,
+        Program.DebugBinding(
+          Slot := cast Item.Slot as uint64,
+          First := cast Item.First as uint64,
+          Past := cast Past as uint64,
+          Name := cast NameIndex as uint64,
+          TypeId := ValTypes[Item.Slot],
+          Role := ValRoles[Item.Slot]
+        )
+      );
+    end if;
+  end for;
+
+  return ArrayList.Finish(Out);
+end function;
+
+function SlotId(Map: array of int64; Id: uint64): uint64;
+begin
+  return cast Map[cast Id as int64] as uint64;
+end function;
+
+procedure ResolveSlots(var Step: Ssa.Instruction; Map: array of int64);
+begin
+  if (Step.Kind = Op.MoveOwned) or (Step.Kind = Op.AppendOwned) then
+    Step.Aux0 := SlotId(Map, Step.Aux0);
+    Step.Aux1 := SlotId(Map, Step.Aux1);
+  elsif (Step.Kind = Op.CleanupPush) or (Step.Kind = Op.DropOwner) or (Step.Kind =
+    Op.LocalPlace)
+  then
+    Step.Aux0 := SlotId(Map, Step.Aux0);
+  elsif Step.Kind = Op.MakeOwnedObject then
+    const First: uint64 := Step.Bits and $ffffffff;
+    if Step.Bits <> 0 then
+      Step.Bits := (Step.Bits - First) or SlotId(Map, First);
+    end if;
+  elsif Step.Kind = Op.RunGraph then
+    const Entry: Graphs.Entry := Graphs.Entries()[cast Step.Aux0 as int64];
+    if Entry.CaptureTypes.Length() > 0 then
+      Step.Aux1 := SlotId(Map, Step.Aux1);
+    end if;
+
+    if Entry.Nodes.Length() > 0 then
+      Step.Bits := SlotId(Map, Step.Bits);
+    end if;
+  elsif (Step.Kind = Op.GetIndex) and (Map[Step.Inputs[0]] >= 0) then
+    Step.Aux1 := 0;
+  end if;
+end procedure;
+
+function Access(
+  Kind: uint64;
+  Value: int64;
+  Slot: int64;
+  Addressed: boolean;
+  Pc: int64
+): Ssa.Instruction;
+begin
+  var Step: Ssa.Instruction := Ssa.Instruction(Kind := Kind, Pc := Pc, Aux0 := cast Slot as uint64);
+  if Addressed then
+    Step.Aux1 := 1;
+  end if;
+
+  if Kind = Op.SlotLoad then
+    Step.Destination := Value;
+  else
+    Step.Inputs := [Value];
+  end if;
+
+  return Step;
+end function;
+
+function NeedsMaterialize(Body: Ssa.Block; Map: array of int64): boolean;
+begin
+  if (Body.Operand >= 0) and (Map[Body.Operand] >= 0) then
+    return true;
+  end if;
+
+  for Step: Ssa.Instruction in Body.Operations do
+    if (Step.Kind = Op.RuntimeStack) or (Step.Kind = Op.MoveOwned)
+      or (Step.Kind = Op.AppendOwned) or (Step.Kind = Op.CleanupPush)
+      or (Step.Kind = Op.DropOwner) or (Step.Kind = Op.LocalPlace)
+      or (Step.Kind = Op.MakeOwnedObject) or (Step.Kind = Op.RunGraph)
+    then
+      return true;
+    end if;
+
+    if (Step.Destination >= 0) and (Map[Step.Destination] >= 0) then
+      return true;
+    end if;
+
+    for Input: int64 in Step.Inputs do
+      if Map[Input] >= 0 then
+        return true;
+      end if;
+    end for;
+  end for;
+
+  return false;
+end function;
+
+// A later address use pins earlier reads and writes too. SSA construction gives each load its own value.
+function Materialize(
+  Body: Ssa.Block;
+  Map: array of int64;
+  Slots: array of Ssa.Slot;
+  var Stack: uint64
+): array of Ssa.Instruction;
+begin
+  var Ops: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  for Item: Ssa.Instruction in Body.Operations do
+    var Step: Ssa.Instruction := Item;
+    if Step.Kind = Op.RuntimeStack then
+      Stack := Stack + Step.Aux1;
+      Step.Aux0 := Stack;
+    end if;
+
+    ResolveSlots(var Step, Map);
+    for Input: int64 in Step.Inputs do
+      const Slot: int64 := Map[Input];
+      if Slot >= 0 then
+        ArrayList.Append(var Ops, Access(Op.SlotLoad, Input, Slot, Slots[Slot].Addressed, Step.Pc));
+      end if;
+    end for;
+
+    ArrayList.Append(var Ops, Step);
+    const Dest: int64 := Step.Destination;
+    if (Dest >= 0) and (Map[Dest] >= 0) then
+      const Slot: int64 := Map[Dest];
+      ArrayList.Append(var Ops, Access(Op.SlotStore, Dest, Slot, Slots[Slot].Addressed, Step.Pc));
+    elsif (Step.Kind = Op.EndBorrow) and (Map[Step.Inputs[0]] >= 0) then
+      ArrayList.Append(
+        var Ops,
+        Ssa.Instruction(
+          Kind := Op.SlotClear,
+          Aux0 := cast Map[Step.Inputs[0]] as uint64,
+          Pc := Step.Pc
+        )
+      );
+    end if;
+  end for;
+
+  if (Body.Operand >= 0) and (Map[Body.Operand] >= 0) then
+    const Slot: int64 := Map[Body.Operand];
+    ArrayList.Append(
+      var Ops,
+      Access(Op.SlotLoad, Body.Operand, Slot, Slots[Slot].Addressed, Body.Pc)
+    );
+  end if;
+
+  return ArrayList.Finish(Ops);
+end function;
+
+// Finalize the graph for Signature and Captures. Apply Runtime and Debugging storage rules and resolve RawBindings.
+public function Finish(
+  State: Builder;
+  CodeCount: int64;
+  Signature: int64;
+  Captures: int64;
+  Runtime: boolean;
+  Debugging: boolean;
+  RawBindings: array of Debug.Binding
+): LoweredRoutine;
+begin
+  if CodeCount = 0 then
+    return LoweredRoutine();
+  end if;
+  const SigDesc: Program.TypeDesc := ImageTypes.DescriptorOf(Signature);
+  const Params: int64 := SigDesc.FieldTypes.Length();
+  const EntryCount: int64 := Captures + Params;
+  const Meta: array of uint64 := ArrayList.Finish(State.Values.Meta);
+  const Count: int64 := Meta.Length();
+  const ValTypes: array of uint64 := array.Generate(
+    Count, function(R: int64): uint64 begin
+      return Meta[R] and cast $ffffffff as uint64;
+    end function
+  );
+  const ValRoles: array of uint64 := array.Generate(
+    Count, function(R: int64): uint64 begin
+      return Meta[R] shr cast 32 as uint64;
+    end function
+  );
+  const Pinned: Mem.Address := Scratch.NewBool(Count);
+  const Addressed: Mem.Address := Scratch.NewBool(Count);
+  for Id: int64 in ArrayList.Finish(State.Values.Pinned) do
+    Scratch.SetBool(Pinned, Id, true);
+  end for;
+
+  for Id: int64 in ArrayList.Finish(State.Values.Addressed) do
+    Scratch.SetBool(Addressed, Id, true);
+    Scratch.SetBool(Pinned, Id, true);
+  end for;
+  const SlotIds: Mem.Address := Scratch.NewIdx(Count);
+  const Traces: Mem.Address := Scratch.NewBool(Count);
+  var SlotsVec: ArrayList.Buffer of Ssa.Slot := ArrayList.Empty();
+  for R: int64 := 0 to Count - 1 do
+    const Role: uint64 := ValRoles[R];
+    const Traced: boolean := not Runtime and (ImageTypes.IsManaged(
+      cast ValTypes[R] as int64
+    ) or (Role = Op.RolePlace) or (Role = Op.RoleBorrow));
+    Scratch.SetBool(Traces, R, Traced);
+    if Debugging or (Role = Op.RoleOwner) or Scratch.GetBool(Pinned, R) then
+      Scratch.SetIdx(SlotIds, R, ArrayList.Length(SlotsVec));
+      ArrayList.Append(
+        var SlotsVec, Ssa.Slot(
+          TypeId := ValTypes[R], Role := Role, OriginalRegister := R,
+          Addressed := Scratch.GetBool(Addressed, R), Traced := Traced
+        )
+      );
+    end if;
+  end for;
+  const RegToSlot: array of int64 := Scratch.IdxToArray(SlotIds, Count);
+  const ValTraced: array of boolean := Scratch.BoolToArray(Traces, Count);
+  Scratch.Free(Pinned);
+  Scratch.Free(Addressed);
+  Scratch.Free(SlotIds);
+  Scratch.Free(Traces);
+
+  const EntryTypes: array of uint64 := Arrays.Slice(ValTypes, 0, EntryCount);
+  const EntryRoles: array of uint64 := Arrays.Slice(ValRoles, 0, EntryCount);
+  const EntrySlots: array of int64 := Arrays.Slice(RegToSlot, 0, EntryCount);
+  var Graph: Ssa.Graph := Ssa.Graph(
+    Blocks := Blocks.Finish(State.Body),
+    ValueTypes := ValTypes,
+    ValueRoles := ValRoles,
+    ValueTraced := ValTraced,
+    Slots := ArrayList.Finish(SlotsVec),
+    EntryTypes := EntryTypes,
+    EntryRoles := EntryRoles,
+    EntrySlots := EntrySlots,
+    CaptureCount := Captures,
+    ParameterCount := Params,
+    ResultType := SigDesc.First,
+    Runtime := Runtime,
+    Debugging := Debugging
+  );
+  if (Graph.Slots.Length() > 0) or State.HasStack then
+    var Stack: uint64 := 0;
+    for I: int64 := 1 to Graph.Blocks.Length() - 1 do
+      var Body: Ssa.Block := Graph.Blocks[I];
+      const ReturnOwner: boolean := (Body.Terminator = Op.TermReturn)
+        and (ValRoles[Body.Operand] = Op.RoleOwner);
+      const ChangedOps: boolean := NeedsMaterialize(Body, RegToSlot);
+      if ReturnOwner or ChangedOps then
+        if ReturnOwner then
+          Body.Aux := 1;
+        end if;
+
+        if ChangedOps then
+          Body.Operations := Materialize(Body, RegToSlot, Graph.Slots, var Stack);
+        end if;
+
+        Graph.Blocks[I] := Body;
+      end if;
+    end for;
+
+    Graph.RuntimeStackBytes := Stack;
+  end if;
+  const Bindings: array of Program.DebugBinding := if Debugging then
+    CollectBindings(RawBindings, CodeCount, ValTypes, ValRoles)
+  else
+    []
+  end if;
+  return LoweredRoutine(
+    Graph := SsaBuild.Construct(Graph),
+    Traces := ArrayList.Finish(State.Traces),
+    Bindings := Bindings
+  );
+end function;
+
+end unit;
+

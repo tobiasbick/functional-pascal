@@ -1,0 +1,123 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Borrows;
+
+type Pair = record
+  // First integer available for a field borrow.
+  public Left: int64 := 0;
+  // Second integer available for a field borrow.
+  public Right: int64 := 0;
+
+  // Add the values in Self to Target and return the updated Target.
+  public function AddTo(Self: Pair; var Target: int64): int64;
+  begin
+    Target := Target + Self.Left + Self.Right;
+    return Target;
+  end function;
+end record;
+
+type Container = record
+  // Array used for borrowing a nested record field.
+  public Items: array of Pair;
+  // Dictionary values available for mutable borrowing.
+  public Scores: dict of string to int64;
+end record;
+
+var GlobalCounter: int64 := 10;
+
+procedure Swap(var A: int64; var B: int64);
+begin
+  const Temp: int64 := A;
+  A := B;
+  B := Temp;
+end procedure;
+
+procedure Bump(var Value: int64; Delta: int64);
+begin
+  Value := Value + Delta;
+end procedure;
+
+procedure Forward(var P: Pair);
+begin
+  P.Left := P.Left + 1;
+  Swap(var P.Left, var P.Right);
+  Bump(var P.Right, 5);
+end procedure;
+
+function MutateAndReturn(var Counter: int64; Delta: int64): int64;
+begin
+  Counter := Counter + Delta;
+  return Counter;
+end function;
+
+function BorrowWithTry(var Counter: int64; Value: option of int64): option of int64;
+begin
+  Bump(var Counter, try Value);
+  return Some(Counter);
+end function;
+
+begin
+  var X: int64 := 1;
+  var Y: int64 := 2;
+  Swap(var X, var Y);
+  if (X <> 2) or (Y <> 1) then
+    panic('basic swap failed');
+  end if;
+
+  // Named var arguments.
+  Swap(B := var Y, A := var X);
+  if (X <> 1) or (Y <> 2) then
+    panic('named swap failed');
+  end if;
+
+  // Mutable global var argument.
+  Bump(var GlobalCounter, 7);
+  if GlobalCounter <> 17 then
+    panic('global borrow failed');
+  end if;
+
+  // Distinct record fields and re-borrowing.
+  var P: Pair := Pair(Left := 3, Right := 4);
+  Forward(var P);
+  if (P.Left <> 4) or (P.Right <> 9) then
+    panic('record field re-borrow failed');
+  end if;
+
+  // Nested array, dictionary and record paths.
+  var Box: Container := Container(
+    Items := [Pair(Left := 10, Right := 20), Pair(Left := 30, Right := 40)],
+    Scores := ['a': 5, 'b': 8]
+  );
+  Swap(var Box.Items[0].Left, var Box.Items[1].Right);
+  Bump(var Box.Scores['a'], 12);
+  if (Box.Items[0].Left <> 40) or (Box.Items[1].Right <> 10) or (Box.Scores['a'] <> 17) then
+    panic('nested container borrow failed');
+  end if;
+
+  // Function with var parameter called twice in one expression.
+  var Total: int64 := 0;
+  const Sum: int64 := MutateAndReturn(var Total, 3) + MutateAndReturn(var Total, 4);
+  if (Total <> 7) or (Sum <> 10) then
+    panic('sequential var calls failed');
+  end if;
+
+  // Instance method with var parameter.
+  var Acc: int64 := 1;
+  const After: int64 := Pair(Left := 2, Right := 3).AddTo(var Acc);
+  if (Acc <> 6) or (After <> 6) then
+    panic('method var parameter failed');
+  end if;
+
+  // Borrow active across try early return.
+  var TryTarget: int64 := 5;
+  if not (BorrowWithTry(var TryTarget, None) is None) or (TryTarget <> 5) then
+    panic('borrow with try None failed');
+  end if;
+
+  if not (BorrowWithTry(var TryTarget, Some(4)) is Some(9)) or (TryTarget <> 9) then
+    panic('borrow with try Some failed');
+  end if;
+end;
+
+end program;
+

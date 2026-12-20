@@ -1,0 +1,88 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program PageAllocatorArc;
+
+uses Std.Process as Process;
+
+function BuildInts(Count: int64; Seed: int64): array of int64;
+begin
+  var Items: array of int64 := array.CreateFilled(Count, Seed);
+  if Count > 0 then
+    Items[0] := Seed + 1;
+    Items[Count - 1] := Seed + Count;
+  end if;
+
+  return Items;
+end function;
+
+procedure VerifyInts(Items: array of int64; Count: int64; Seed: int64);
+begin
+  if Items.Length() <> Count then
+    panic('Unexpected array length after a transfer');
+  end if;
+
+  if Count > 0 then
+    if (Items[0] <> Seed + 1) or (Items[Count - 1] <> Seed + Count) then
+      panic('Corrupted array payload after a transfer');
+    end if;
+  end if;
+end procedure;
+
+begin
+  const StressMode: boolean := Process.Arguments().Length() > 0;
+  const Rounds: int64 := if StressMode then
+    3
+  else
+    120
+  end if;
+  const Lengths: array of int64 := [
+    0, 2, 4, 6, 8, 12, 16, 24, 32, 40, 56, 72, 88, 120, 184, 248, 504, 600, 1200
+  ];
+  var KeepSmall: array of array of int64 := [];
+  var KeepLarge: array of array of int64 := [];
+
+  for Index: int64 := 0 to Lengths.Length() - 1 do
+    const Size: int64 := Lengths[Index];
+    const Saved: array of int64 := BuildInts(Size, Index * 100 + 7);
+    if Size <= 504 then
+      KeepSmall := KeepSmall + [Saved];
+    else
+      KeepLarge := KeepLarge + [Saved];
+    end if;
+  end for;
+
+  // Fill multiple pages per class and discard most allocations so both empty-page
+  // reclamation and free slot reuse execute across batches.
+  var PartialSurvivors: array of array of int64 := [];
+  for Round: int64 := 1 to Rounds do
+    for ClassIndex: int64 := 0 to Lengths.Length() - 1 do
+      const Size: int64 := Lengths[ClassIndex];
+      const Temp: array of int64 := BuildInts(Size, Round * 1000 + ClassIndex);
+      if (Round mod 10 = 0) and (ClassIndex mod 3 = 0) then
+        PartialSurvivors := PartialSurvivors + [Temp];
+      end if;
+    end for;
+  end for;
+
+  var SmallPos: int64 := 0;
+  var LargePos: int64 := 0;
+  for Index: int64 := 0 to Lengths.Length() - 1 do
+    const Size: int64 := Lengths[Index];
+    if Size <= 504 then
+      VerifyInts(KeepSmall[SmallPos], Size, Index * 100 + 7);
+      SmallPos := SmallPos + 1;
+    else
+      VerifyInts(KeepLarge[LargePos], Size, Index * 100 + 7);
+      LargePos := LargePos + 1;
+    end if;
+  end for;
+
+  if PartialSurvivors.Length() > 0 then
+    if PartialSurvivors[0].Length() <> 0 then
+      panic('Unexpected first partial survivor length');
+    end if;
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,403 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.ConstantPropagation;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ConstantEvaluation as Evaluation;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+type Analysis = record
+  public FactKind: Mem.Address;
+  public FactBits: Mem.Address;
+  public UseOff: Mem.Address;
+  public UseBlock: Mem.Address;
+  public UsePos: Mem.Address;
+  public BlockBase: Mem.Address;
+  public Executable: Mem.Address;
+  public Queued: Mem.Address;
+  public WorkBlock: Mem.Address;
+  public WorkPos: Mem.Address;
+end record;
+
+function GetFact(FactKind: Mem.Address; FactBits: Mem.Address; Id: int64): Evaluation.Fact;
+begin
+  return Evaluation.Fact(
+    Kind := Mem.LoadU8(FactKind, cast Id as uint64),
+    Bits := Scratch.GetU64(FactBits, Id)
+  );
+end function;
+
+function Evaluate(
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  FactKind: Mem.Address;
+  FactBits: Mem.Address
+): Evaluation.Fact;
+begin
+  const DestType: uint64 := Graph.ValueTypes[Step.Destination];
+  if (Step.Kind = Op.ConstBits) or ((Step.Kind = Op.LoadConst) and Step.HasBits) then
+    if Op.IsUnboxedScalar(DestType) then
+      return Evaluation.Fact(
+        Kind := Evaluation.FactKnown,
+        Bits := Evaluation.Normalize(DestType, Step.Bits)
+      );
+    end if;
+
+    return Evaluation.Fact(Kind := Evaluation.FactVarying);
+  end if;
+
+  if Step.Kind in [Op.CopyValue, Op.BoolNot, Op.BitNot, Op.Convert] then
+    const Input: Evaluation.Fact := GetFact(FactKind, FactBits, Step.Inputs[0]);
+    if (Step.Kind = Op.CopyValue) or (Input.Kind <> Evaluation.FactKnown) then
+      return Input;
+    elsif Step.Kind = Op.BoolNot then
+      return Evaluation.Fact(Kind := Evaluation.FactKnown, Bits := Input.Bits xor cast 1 as uint64);
+    elsif Step.Kind = Op.Convert then
+      return Evaluation.Convert(Graph.ValueTypes[Step.Inputs[0]], DestType, Input.Bits);
+    end if;
+
+    return if Op.IsMachineInt(DestType) then
+      Evaluation.Fact(
+        Kind := Evaluation.FactKnown,
+        Bits := Evaluation.Normalize(DestType, not Input.Bits)
+      )
+    else
+      Evaluation.Fact(Kind := Evaluation.FactVarying)
+    end if;
+  end if;
+
+  if (Step.Kind <> Op.Compare) and not Evaluation.IsBinary(Step.Kind) then
+    return Evaluation.Fact(Kind := Evaluation.FactVarying);
+  end if;
+
+  const Left: Evaluation.Fact := GetFact(FactKind, FactBits, Step.Inputs[0]);
+  const Right: Evaluation.Fact := GetFact(FactKind, FactBits, Step.Inputs[1]);
+  if (Left.Kind = Evaluation.FactVarying) or (Right.Kind = Evaluation.FactVarying) then
+    return Evaluation.Fact(Kind := Evaluation.FactVarying);
+  elsif (Left.Kind = Evaluation.FactUnknown) or (Right.Kind = Evaluation.FactUnknown) then
+    return Evaluation.Fact();
+  end if;
+
+  if Step.Kind = Op.Compare then
+    return Evaluation.Compare(
+      Step.Aux0, Graph.ValueTypes[Step.Inputs[0]], Left.Bits, Right.Bits
+    );
+  end if;
+
+  return Evaluation.Binary(Step.Kind, DestType, Left.Bits, Right.Bits);
+end function;
+
+procedure BumpUse(UseCount: Mem.Address; Id: int64; var Total: int64);
+begin
+  Scratch.SetU64(UseCount, Id, Scratch.GetU64(UseCount, Id) + cast 1 as uint64);
+  Total := Total + 1;
+end procedure;
+
+procedure PutUse(
+  UseCur: Mem.Address;
+  UseBlock: Mem.Address;
+  UsePos: Mem.Address;
+  Id: int64;
+  B: int64;
+  P: int64
+);
+begin
+  const At: int64 := Scratch.GetIdx(UseCur, Id);
+  Scratch.SetIdx(UseBlock, At, B);
+  Scratch.SetIdx(UsePos, At, P);
+  Scratch.SetIdx(UseCur, Id, At + 1);
+end procedure;
+
+function IndexUses(Graph: Ssa.Graph): Analysis;
+begin
+  const N: int64 := Graph.ValueTypes.Length();
+  const BCount: int64 := Graph.Blocks.Length();
+  const UseCount: Mem.Address := Scratch.NewU64(N);
+  const BlockBase: Mem.Address := Scratch.NewIdx(BCount + 1);
+  var TotalSites: int64 := 0;
+  var TotalUses: int64 := 0;
+  for B: int64 := 0 to BCount - 1 do
+    Scratch.SetIdx(BlockBase, B, TotalSites);
+    const Body: Ssa.Block := Graph.Blocks[B];
+    TotalSites := TotalSites + Body.Operations.Length() + 1;
+    for Step: Ssa.Instruction in Body.Operations do
+      for Id: int64 in Step.Inputs do
+        BumpUse(UseCount, Id, var TotalUses);
+      end for;
+    end for;
+
+    if Body.Operand >= 0 then
+      BumpUse(UseCount, Body.Operand, var TotalUses);
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      for Id: int64 in Edge.Arguments do
+        BumpUse(UseCount, Id, var TotalUses);
+      end for;
+    end for;
+  end for;
+
+  Scratch.SetIdx(BlockBase, BCount, TotalSites);
+  const UseOff: Mem.Address := Scratch.NewIdx(N + 1);
+  const UseCur: Mem.Address := Scratch.NewIdx(N);
+  var Cursor: int64 := 0;
+  for Id: int64 := 0 to N - 1 do
+    Scratch.SetIdx(UseOff, Id, Cursor);
+    Scratch.SetIdx(UseCur, Id, Cursor);
+    Cursor := Cursor + cast Scratch.GetU64(UseCount, Id) as int64;
+  end for;
+
+  Scratch.SetIdx(UseOff, N, Cursor);
+  Scratch.Free(UseCount);
+
+  const UseBlock: Mem.Address := Scratch.NewIdx(TotalUses);
+  const UsePos: Mem.Address := Scratch.NewIdx(TotalUses);
+  for B: int64 := 0 to BCount - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    const Last: int64 := Body.Operations.Length();
+    for I: int64 := 0 to Last - 1 do
+      for Id: int64 in Body.Operations[I].Inputs do
+        PutUse(UseCur, UseBlock, UsePos, Id, B, I);
+      end for;
+    end for;
+
+    if Body.Operand >= 0 then
+      PutUse(UseCur, UseBlock, UsePos, Body.Operand, B, Last);
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      for Id: int64 in Edge.Arguments do
+        PutUse(UseCur, UseBlock, UsePos, Id, B, Last);
+      end for;
+    end for;
+  end for;
+
+  Scratch.Free(UseCur);
+  return Analysis(
+    FactKind := Scratch.AllocZero(N),
+    FactBits := Scratch.NewU64(N),
+    UseOff := UseOff,
+    UseBlock := UseBlock,
+    UsePos := UsePos,
+    BlockBase := BlockBase,
+    Executable := Scratch.NewBool(BCount),
+    Queued := Scratch.NewBool(TotalSites),
+    WorkBlock := Scratch.NewList(TotalSites),
+    WorkPos := Scratch.NewList(TotalSites)
+  );
+end function;
+
+procedure Schedule(State: Analysis; B: int64; Pos: int64);
+begin
+  if not Scratch.GetBool(State.Executable, B) then
+    return;
+  end if;
+  const Flat: int64 := Scratch.GetIdx(State.BlockBase, B) + Pos;
+  if not Scratch.GetBool(State.Queued, Flat) then
+    Scratch.SetBool(State.Queued, Flat, true);
+    Scratch.Push(State.WorkBlock, B);
+    Scratch.Push(State.WorkPos, Pos);
+  end if;
+end procedure;
+
+procedure Activate(State: Analysis; B: int64);
+begin
+  if not Scratch.GetBool(State.Executable, B) then
+    Scratch.SetBool(State.Executable, B, true);
+    const Base: int64 := Scratch.GetIdx(State.BlockBase, B);
+    const Len: int64 := Scratch.GetIdx(State.BlockBase, B + 1) - Base;
+    for I: int64 := Len - 1 downto 0 do
+      Scratch.SetBool(State.Queued, Base + I, true);
+      Scratch.Push(State.WorkBlock, B);
+      Scratch.Push(State.WorkPos, I);
+    end for;
+  end if;
+end procedure;
+
+procedure Merge(State: Analysis; Id: int64; Incoming: Evaluation.Fact);
+begin
+  const Old: Evaluation.Fact := GetFact(State.FactKind, State.FactBits, Id);
+  if (Incoming.Kind = Evaluation.FactUnknown) or (Old.Kind = Evaluation.FactVarying)
+    or ((Old.Kind = Incoming.Kind) and (Old.Bits = Incoming.Bits))
+  then
+    return;
+  end if;
+
+  if Old.Kind = Evaluation.FactUnknown then
+    Mem.StoreU8(State.FactKind, cast Id as uint64, Incoming.Kind);
+    Scratch.SetU64(State.FactBits, Id, Incoming.Bits);
+  else
+    Mem.StoreU8(State.FactKind, cast Id as uint64, Evaluation.FactVarying);
+  end if;
+
+  const Start: int64 := Scratch.GetIdx(State.UseOff, Id);
+  const Stop: int64 := Scratch.GetIdx(State.UseOff, Id + 1);
+  for U: int64 := Start to Stop - 1 do
+    Schedule(State, Scratch.GetIdx(State.UseBlock, U), Scratch.GetIdx(State.UsePos, U));
+  end for;
+end procedure;
+
+procedure Transfer(Graph: Ssa.Graph; State: Analysis; Body: Ssa.Block);
+begin
+  for I: int64 := 0 to Body.Edges.Length() - 1 do
+    if Body.Terminator = Op.TermBranch then
+      const Condition: Evaluation.Fact := GetFact(State.FactKind, State.FactBits, Body.Operand);
+      if (Condition.Kind = Evaluation.FactUnknown) or ((Condition.Kind = Evaluation.FactKnown)
+        and ((Condition.Bits <> cast 0 as uint64) <> (I = 0)))
+      then
+        continue;
+      end if;
+    end if;
+    const Edge: Ssa.Edge := Body.Edges[I];
+    Activate(State, Edge.Target);
+    const Params: array of int64 := Graph.Blocks[Edge.Target].Parameters;
+    for P: int64 := 0 to Params.Length() - 1 do
+      const Incoming: Evaluation.Fact := GetFact(State.FactKind, State.FactBits, Edge.Arguments[P]);
+      Merge(State, Params[P], Incoming);
+    end for;
+  end for;
+end procedure;
+
+procedure RunAnalysis(Graph: Ssa.Graph; State: Analysis);
+begin
+  Activate(State, 0);
+  const Dynamic: Evaluation.Fact := Evaluation.Fact(Kind := Evaluation.FactVarying);
+  for Id: int64 in Graph.Blocks[0].Parameters do
+    Merge(State, Id, Dynamic);
+  end for;
+
+  while true do
+    while Scratch.ListCount(State.WorkBlock) > 0 do
+      const B: int64 := Scratch.Pop(State.WorkBlock);
+      const Pos: int64 := Scratch.Pop(State.WorkPos);
+      Scratch.SetBool(State.Queued, Scratch.GetIdx(State.BlockBase, B) + Pos, false);
+      const Body: Ssa.Block := Graph.Blocks[B];
+      if Pos = Body.Operations.Length() then
+        Transfer(Graph, State, Body);
+      else
+        const Step: Ssa.Instruction := Body.Operations[Pos];
+        if Step.Destination >= 0 then
+          const Value: Evaluation.Fact := Evaluate(Graph, Step, State.FactKind, State.FactBits);
+          Merge(State, Step.Destination, Value);
+        end if;
+      end if;
+    end while;
+
+    for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+      if Scratch.GetBool(State.Executable, B) then
+        for Id: int64 in Graph.Blocks[B].Parameters do
+          if Mem.LoadU8(State.FactKind, cast Id as uint64) = Evaluation.FactUnknown then
+            Merge(State, Id, Dynamic);
+          end if;
+        end for;
+
+        for Step: Ssa.Instruction in Graph.Blocks[B].Operations do
+          if (Step.Destination >= 0)
+            and (Mem.LoadU8(
+            State.FactKind,
+            cast Step.Destination as uint64
+          ) = Evaluation.FactUnknown)
+          then
+            Merge(State, Step.Destination, Dynamic);
+          end if;
+        end for;
+      end if;
+    end for;
+
+    if Scratch.ListCount(State.WorkBlock) = 0 then
+      break;
+    end if;
+  end while;
+end procedure;
+
+procedure FreeAnalysis(State: Analysis);
+begin
+  Scratch.Free(State.FactKind);
+  Scratch.Free(State.FactBits);
+  Scratch.Free(State.UseOff);
+  Scratch.Free(State.UseBlock);
+  Scratch.Free(State.UsePos);
+  Scratch.Free(State.BlockBase);
+  Scratch.Free(State.Executable);
+  Scratch.Free(State.Queued);
+  Scratch.FreeList(State.WorkBlock);
+  Scratch.FreeList(State.WorkPos);
+end procedure;
+
+// Propagate scalar constants along executable edges of a verified Graph, reporting whether any
+// block changed. Preserves observable traps, trace positions, and scheduler polls.
+public function OptimizeTracked(Graph: Ssa.Graph; var Modified: boolean): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  const State: Analysis := IndexUses(Graph);
+  RunAnalysis(Graph, State);
+  var Output: Ssa.Graph := Graph;
+  var AnyChanged: boolean := false;
+  var Pruned: boolean := false;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    var Body: Ssa.Block := Graph.Blocks[B];
+    var Changed: boolean := false;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if Step.Destination < 0 then
+        continue;
+      end if;
+      const Value: Evaluation.Fact := GetFact(State.FactKind, State.FactBits, Step.Destination);
+      if (Step.Kind <> Op.ConstBits) and (Value.Kind = Evaluation.FactKnown)
+        and Op.IsUnboxedScalar(Graph.ValueTypes[Step.Destination])
+      then
+        Body.Operations[I] := Ssa.Instruction(
+          Kind := Op.ConstBits,
+          Destination := Step.Destination,
+          Bits := Value.Bits,
+          HasBits := true,
+          Pc := Step.Pc
+        );
+        Changed := true;
+      end if;
+    end for;
+
+    if Body.Terminator = Op.TermBranch then
+      const Condition: Evaluation.Fact := GetFact(State.FactKind, State.FactBits, Body.Operand);
+      if Condition.Kind = Evaluation.FactKnown then
+        const Arm: int64 := if Condition.Bits = cast 0 as uint64 then
+          1
+        else
+          0
+        end if;
+        Body.Terminator := Op.TermJump;
+        Body.Edges := [Body.Edges[Arm]];
+        Body.Operand := -1;
+        Pruned := true;
+        Changed := true;
+      end if;
+    end if;
+
+    if Changed then
+      Output.Blocks[B] := Body;
+      AnyChanged := true;
+    end if;
+  end for;
+
+  FreeAnalysis(State);
+  Modified := AnyChanged;
+  if Pruned then
+    return Simplify.Compact(Output);
+  end if;
+
+  return Output;
+end function;
+
+// Run SCCP on verified Graph and fold known scalar constants and branches.
+public function Optimize(Graph: Ssa.Graph): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  var Modified: boolean := false;
+  return OptimizeTracked(Graph, var Modified);
+end function;
+
+end unit;
+

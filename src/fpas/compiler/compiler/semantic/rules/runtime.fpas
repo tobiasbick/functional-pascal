@@ -1,0 +1,295 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Rules.Runtime;
+
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Metadata.RuntimeEntries as RuntimeEntries;
+uses Compiler.Semantic.Declarations.Annotations.Runtime as Marks;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Rules.Literals as Literals;
+uses Compiler.Semantic.Rules.Model as Rules;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+
+const MemoryUnit: string := 'Runtime.Memory';
+
+// Operations that only the bundled runtime image supplies.
+const ImageOperations: array of string := [
+  'Service',
+  'Bindings',
+  'InheritedEnvironment',
+  'CurrentFiber',
+  'ExecutionCells',
+  'FramePointer'
+];
+
+// Return the bytes of the text literal Id in UnitData.
+function LiteralText(UnitData: Model.UnitSemantics; Id: int64): option of array of uint8;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag <> Nodes.Kind.Literal then
+    return None;
+  end if;
+  const Token: Tokens.Token := Tokens.Read(UnitData.Source.Document, Node.StartByte);
+  if Token.Tag <> Tokens.Kind.Text then
+    return None;
+  end if;
+  const Scanned: Lexeme.TextScan := Lexeme.ScanText(
+    UnitData.Source.Document.Tokens,
+    UnitData.Source.Document.Path,
+    Token.At,
+    true
+  );
+  return Some(Scanned.Bytes);
+end function;
+
+function FirstArgument(UnitData: Model.UnitSemantics; Call: Nodes.Node): int64;
+begin
+  const Id: int64 := Model.NodeAt(UnitData, Call.FirstChild).NextSibling;
+  return if (Id >= 0) and (Model.NodeAt(UnitData, Id).Tag = Nodes.Kind.NamedArg) then
+    Model.NodeAt(UnitData, Id).FirstChild
+  else
+    Id
+  end if;
+end function;
+
+// Return the rule of Runtime.Memory that the expression Id in UnitData breaks. Use is its role.
+public function CheckMemory(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  Use: Rules.Role
+): option of Rules.Finding;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag <> Nodes.Kind.Call then
+    return if (Model.ExpressionAt(UnitData, Id).BuiltinUnit = MemoryUnit)
+      and (Use <> Rules.Role.Callee)
+    then
+      Rules.AtName(Node, 'Expected (')
+    else
+      None
+    end if;
+  end if;
+  const Callee: Model.Expression := Model.ExpressionAt(UnitData, Node.FirstChild);
+  if Callee.BuiltinUnit <> MemoryUnit then
+    return None;
+  end if;
+
+  if (Callee.BuiltinName = 'StaticStorage') and not Marks.IsRuntimeSource(UnitData) then
+    return Rules.AtName(
+      Model.NodeAt(UnitData, Node.FirstChild),
+      'Runtime image addresses require the bundled runtime image'
+    );
+  end if;
+
+  if (Callee.BuiltinName in ImageOperations) and not Marks.IsRuntimeSource(UnitData) then
+    return Rules.AtName(
+      Model.NodeAt(UnitData, Node.FirstChild),
+      'Runtime services require the bundled runtime image'
+    );
+  end if;
+
+  if Callee.BuiltinName <> 'Text' then
+    return None;
+  end if;
+  const Argument: int64 := FirstArgument(UnitData, Node);
+  return case LiteralText(UnitData, Argument) of
+    when Some(const Bytes: array of uint8) if (Bytes.Length() > 0) and not (cast 0 as uint8 in
+      Bytes): None;
+    when Some(_): Rules.AtNode(
+      UnitData,
+      Argument,
+      'Text needs a nonempty string literal without NUL'
+    );
+    when None: Rules.AtNode(UnitData, Argument, 'Text needs a string literal');
+  end case;
+end function;
+
+function IsRaw(State: Model.WorkspaceSemantics; TypeId: int64): boolean;
+begin
+  if TypeId = Types.Pending then
+    return true;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
+  return (Shape.Tag = Types.Kind.VoidValue) or Marks.RawScalarType(Shape);
+end function;
+
+// Find the first managed value, call, or operation below node Id of a runtime routine.
+function FindManaged(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64
+): option of Rules.Finding;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Nodes.IsType(Node.Tag) or (Node.Tag in [Nodes.Kind.Annotation, Nodes.Kind.Parameter]) then
+    return None;
+  elsif Node.Tag = Nodes.Kind.ParallelStmt then
+    return Rules.AtNode(UnitData, Id, 'A runtime routine cannot use a managed operation');
+  end if;
+  var Child: int64 := Node.FirstChild;
+  if Node.Tag = Nodes.Kind.Call then
+    const Named: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+    const Callee: Model.Expression := Model.ExpressionAt(UnitData, Node.FirstChild);
+    if (Callee.BuiltinUnit = MemoryUnit) and (Callee.BuiltinName in ['Text', 'Callback']) then
+      return None;
+    end if;
+
+    if Callee.SymbolId >= 0 then
+      const Kind: Model.SymbolKind := Model.SymbolAt(State, Callee.SymbolId).Kind;
+      if (Kind in [
+        Model.SymbolKind.Routine,
+        Model.SymbolKind.Method,
+        Model.SymbolKind.CImport
+      ]) and not Marks.IsRuntimeRoutine(State, Callee.SymbolId)
+        and not Marks.IsRuntimeImport(State, Callee.SymbolId)
+      then
+        return Rules.AtName(Named, 'A runtime routine cannot call an ordinary routine');
+      end if;
+    end if;
+
+    if (Callee.SymbolId >= 0) or (Callee.BuiltinUnit <> '') then
+      Child := Named.NextSibling;
+    end if;
+  end if;
+
+  while Child >= 0 do
+    const Found: option of Rules.Finding := FindManaged(State, UnitData, Child);
+    if Found is Some(_) then
+      return Found;
+    end if;
+
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end while;
+  const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+  if Info.SymbolId >= 0 then
+    // A unit constant also occupies a managed global slot, even for an integer literal.
+    const Binding: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+    if Binding.Kind in [Model.SymbolKind.GlobalVar, Model.SymbolKind.Constant] then
+      return Rules.AtNode(UnitData, Id, 'A runtime routine cannot access a global binding');
+    end if;
+  end if;
+
+  if Info.TypeValue or (Info.Alias <> '') or IsRaw(State, Info.TypeId) then
+    return None;
+  end if;
+
+  return Rules.AtNode(
+    UnitData,
+    Id,
+    'A runtime routine requires an untraced integer, boolean or address'
+  );
+end function;
+
+function Layout(State: Model.WorkspaceSemantics; TypeId: int64): int64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
+  return if Shape.Tag = Types.Kind.AddressValue then
+    ImageWire.AddressType
+  elsif Shape.Tag = Types.Kind.BoolValue then
+    ImageWire.BooleanType
+  else
+    Literals.NumberLayout(Shape.Name)
+  end if;
+end function;
+
+// Return the import name in the Runtime.Entry annotation of the routine Entry in UnitData.
+function EntryMarker(UnitData: Model.UnitSemantics; Entry: Model.Symbol): int64;
+begin
+  var Id: int64 := Model.NodeAt(UnitData, Entry.NodeId).FirstChild;
+  while (Id >= 0) and (Model.NodeAt(UnitData, Id).Tag = Nodes.Kind.Annotation) do
+    const Marker: Nodes.Node := Model.NodeAt(UnitData, Id);
+    if Marks.RuntimeMember(UnitData, Scopes.Split(Marker.Name)) = 'Entry' then
+      return Id;
+    end if;
+
+    Id := Marker.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+// Return the runtime entry id that the Runtime.Entry annotation of Entry in UnitData names. Return
+// zero when Entry has no such annotation or when the annotation has no valid import name.
+public function EntryId(UnitData: Model.UnitSemantics; Entry: Model.Symbol): int64;
+begin
+  const Marker: int64 := EntryMarker(UnitData, Entry);
+  if Marker < 0 then
+    return 0;
+  end if;
+
+  return case LiteralText(UnitData, Model.NodeAt(UnitData, Marker).FirstChild) of
+    when Some(const Bytes: array of uint8): RuntimeEntries.IdOf(Utf8.Decode(Bytes).Unwrap());
+    when None: 0;
+  end case;
+end function;
+
+function CheckEntry(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol
+): option of Rules.Finding;
+begin
+  const Marker: int64 := EntryMarker(UnitData, Entry);
+  if Marker < 0 then
+    return None;
+  end if;
+  const Argument: int64 := Model.NodeAt(UnitData, Marker).FirstChild;
+  if (Argument < 0) or (Model.NodeAt(UnitData, Argument).NextSibling >= 0)
+    or (LiteralText(UnitData, Argument) = None)
+  then
+    return Rules.AtNode(UnitData, Marker, 'Runtime.Entry requires an import name');
+  end if;
+  const Id: int64 := EntryId(UnitData, Entry);
+  if Id = 0 then
+    return Rules.AtNode(UnitData, Marker, 'Unknown runtime entry');
+  end if;
+  var Parameters: array of int64 := [];
+  for Parameter: int64 in Entry.Parameters do
+    Parameters := Parameters + [Layout(State, Model.SymbolAt(State, Parameter).TypeId)];
+  end for;
+  const Parts: array of int64 := Types.Read(State.TypeTable, Entry.TypeId).Parts;
+  if not RuntimeEntries.Matches(Id, Layout(State, Parts[Parts.Length() - 1]), Parameters) then
+    return Rules.AtNode(
+      UnitData,
+      Marker,
+      'Runtime.Entry does not match the import signature'
+    );
+  end if;
+
+  return None;
+end function;
+
+// Return the first rule that the routine declaration Id in UnitData breaks as a runtime routine. Its
+// body holds only raw scalars and calls only runtime routines, and its Runtime.Entry annotation
+// names an import with the same signature.
+public function CheckRoutine(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64
+): option of Rules.Finding;
+begin
+  const SymbolId: int64 := Model.DeclarationAt(UnitData, Id);
+  if not Marks.IsRuntimeRoutine(State, SymbolId) then
+    return None;
+  end if;
+  const Entry: option of Rules.Finding := CheckEntry(
+    State,
+    UnitData,
+    Model.SymbolAt(State, SymbolId)
+  );
+  return if Entry is Some(_) then
+    Entry
+  else
+    FindManaged(State, UnitData, Id)
+  end if;
+end function;
+
+end unit;
+

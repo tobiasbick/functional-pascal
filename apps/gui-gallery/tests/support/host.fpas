@@ -1,0 +1,49 @@
+// [Documentation](../../docs/behavior.md)
+
+unit Tests.Support.Host;
+
+uses Std.Test.Gui as Gui;
+
+uses App.Host as AppHost;
+uses App.State as Model;
+uses App.View as Scene;
+uses Tests.Support.Evidence as Evidence;
+
+// Keep the rendered frame separate from the model after dispatch.
+public type Presentation = record
+  public Shot: Gui.Snapshot of Model.Message;
+  public After: Model.State;
+end record;
+
+// Present the application tree and dispatch every message in order.
+public function Present(
+  var Driver: Gui.Driver;
+  Before: Model.State;
+  Events: array of Gui.Input
+): Presentation;
+begin
+  const Path: string := Evidence.Target();
+  Evidence.Stimulus(Path, Events);
+  const Shot: Gui.Snapshot of Model.Message := Gui.StepWithShortcuts(
+    var Driver,
+    Scene.Describe(Before),
+    Events,
+    1.0 / 60.0,
+    Scene.Subscribe(Before).Shortcuts
+  );
+  var Next: Model.State := Before;
+  var Messages: string := '';
+  for Item: Model.Message in Shot.Messages do
+    if Path <> '' then
+      Messages := Messages + ' ' + Evidence.Kind(Item);
+    end if;
+
+    Next := AppHost.Dispatch(Next, Item).Model;
+  end for;
+
+  Evidence.Frame(Path, Shot, Next, Messages);
+  return Presentation(Shot := Shot, After := Next);
+end function;
+
+end unit;
+

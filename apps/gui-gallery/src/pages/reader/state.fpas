@@ -1,0 +1,18 @@
+// [Documentation](../../../README.md#reader)
+
+unit Pages.Reader.State;
+
+// Values retained while the Reader page is hidden.
+public type State = record
+  // Active heading in the Reader scroll area.
+  public ReaderIndex: int64 := 0;
+end record;
+
+// Events from the Reader controls.
+public type Message = enum
+  // Follow the active Reader heading at Index.
+  ReaderSection(Index: int64);
+end enum;
+
+end unit;
+

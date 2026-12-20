@@ -1,0 +1,64 @@
+// [Documentation](../../../README.md#inputs)
+
+unit Pages.Inputs.State;
+
+uses Std.Ui.Gui.Inputs as Fields;
+
+// Values retained when the user leaves the Inputs page.
+public type State = record
+  // Profile name.
+  public Name: string := 'Maya Okafor';
+  // Example contact address.
+  public Email: string := 'maya@example.com';
+  // Shared value of both masked fields.
+  public Password: string := '';
+  // Current project query.
+  public Query: string := '';
+  // Multiline profile.
+  public About: string := 'Mathematician and writer. I like engines that compute and interfaces that stay out of the way.';
+  // Committed comma-separated tags.
+  public Topics: string := 'design, c99, native';
+  // Partial verification code.
+  public Code: string := '418';
+  // Index in Countries.
+  public Country: int64 := 2;
+  // Index in Languages, or minus one before selection.
+  public Language: int64 := -1;
+  // Selected due date.
+  public Due: Fields.Date := Fields.Date(Year := 2026, Month := 11, Day := 14);
+  // Number of seats.
+  public Seats: float64 := 3.0;
+  // Brand swatch.
+  public Brand: Fields.Color := Fields.Color(Red := 119, Green := 71, Blue := 255);
+end record;
+
+// Typed changes from the input controls.
+public type Message = enum
+  // Edit the shared profile name.
+  Name(Value: string);
+  // Edit the shared profile email.
+  Email(Value: string);
+  // Replace the sample password.
+  Password(Value: string);
+  // Set the search text.
+  Query(Value: string);
+  // Edit the profile description.
+  About(Value: string);
+  // Update the selected tags.
+  Topics(Value: string);
+  // Enter the verification code.
+  Code(Value: string);
+  // Select a country by index.
+  Country(Value: int64);
+  // Select a language by index.
+  Language(Value: int64);
+  // Choose a due date.
+  Due(Value: Fields.Date);
+  // Change the number of seats.
+  Seats(Value: float64);
+  // Choose a brand color.
+  Brand(Value: Fields.Color);
+end enum;
+
+end unit;
+

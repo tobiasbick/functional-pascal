@@ -1,0 +1,270 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.Windows.Environment;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.Text as Text;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+library CRuntime
+  windows 'ucrtbase.dll';
+end library;
+
+@Rt.Routine
+function ParentBlock(): Mem.Address external Kernel32 name 'GetEnvironmentStringsW';
+
+@Rt.Routine
+function FreeBlock(Block: Mem.Address): int32 external Kernel32 name 'FreeEnvironmentStringsW';
+
+@Rt.Routine
+function Compare(
+  Left: Mem.Address;
+  LeftSize: int32;
+  Right: Mem.Address;
+  RightSize: int32;
+  Fold: int32
+): int32 external Kernel32 name 'CompareStringOrdinal';
+
+@Rt.Routine
+procedure Sort(
+  Table: Mem.Address;
+  Count: uint64;
+  Width: uint64;
+  CompareEntries: Mem.Address
+) external CRuntime name 'qsort';
+
+@Rt.Routine
+function KeyLength(Entry: Mem.Address): uint64;
+begin
+  // Inherited drive entries start with an equals sign, for example =C:=...
+  var Size: uint64 := if Paths.ReadUnit(Entry, cast 0 as uint64) = cast 61 as uint64 then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  while Paths.ReadUnit(
+    Entry,
+    Size
+  ) <> cast 0 as uint64 and Paths.ReadUnit(Entry, Size) <> cast 61 as uint64 do
+    Size := Size + cast 1 as uint64;
+  end while;
+
+  return Size;
+end function;
+
+@Rt.Routine
+function CompareEntries(Left: Mem.Address; Right: Mem.Address): int32;
+begin
+  const A: Mem.Address := Mem.LoadAddress(Left, cast 0 as uint64);
+  const B: Mem.Address := Mem.LoadAddress(Right, cast 0 as uint64);
+  return Compare(
+    A,
+    cast KeyLength(A) as int32,
+    B,
+    cast KeyLength(B) as int32,
+    cast 1 as int32
+  ) - cast 2 as int32;
+end function;
+
+@Rt.Routine
+function CountEntries(Parent: Mem.Address): uint64;
+begin
+  if Parent = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+  var Entry: Mem.Address := Parent;
+  var Count: uint64 := cast 0 as uint64;
+  while Paths.ReadUnit(Entry, cast 0 as uint64) <> cast 0 as uint64 do
+    Count := Count + cast 1 as uint64;
+    Entry := Addressing.At(Entry, (Paths.WideLength(Entry) + cast 1 as uint64) * cast 2 as uint64);
+  end while;
+
+  return Count;
+end function;
+
+@Rt.Routine
+procedure BorrowEntries(Entries: Mem.Address; Parent: Mem.Address; Count: uint64);
+begin
+  var Index: uint64 := cast 0 as uint64;
+  var Entry: Mem.Address := Parent;
+  while Index < Count do
+    Mem.StoreAddress(Entries, Index * cast 8 as uint64, Entry);
+    Index := Index + cast 1 as uint64;
+    Entry := Addressing.At(Entry, (Paths.WideLength(Entry) + cast 1 as uint64) * cast 2 as uint64);
+  end while;
+end procedure;
+
+@Rt.Routine
+function Apply(Entries: Mem.Address; Count: uint64; Entry: Mem.Address; Key: uint64): uint64;
+begin
+  var Used: uint64 := Count;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Used do
+    const Existing: Mem.Address := Mem.LoadAddress(Entries, Index * cast 8 as uint64);
+    if Compare(
+      Existing,
+      cast KeyLength(Existing) as int32,
+      Entry,
+      cast Key as int32,
+      cast 1 as int32
+    ) = cast 2 as int32
+    then
+      Used := Used - cast 1 as uint64;
+      Mem.StoreAddress(
+        Entries,
+        Index * cast 8 as uint64,
+        Mem.LoadAddress(Entries, Used * cast 8 as uint64)
+      );
+    else
+      Index := Index + cast 1 as uint64;
+    end if;
+  end while;
+
+  if Paths.ReadUnit(Entry, Key) = cast 61 as uint64 then
+    Mem.StoreAddress(Entries, Used * cast 8 as uint64, Entry);
+    Used := Used + cast 1 as uint64;
+  end if;
+
+  return Used;
+end function;
+
+@Rt.Routine
+function Block(Entries: Mem.Address; Count: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  var Size: uint64 := cast 2 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Width: uint64 := (Paths.WideLength(
+      Mem.LoadAddress(Entries, Index * cast 8 as uint64)
+    ) + cast 1 as uint64) * cast 2 as uint64;
+    if Width > cast $ffffffffffffffff as uint64 - Size then
+      Faults.Local(Reply, cast 2 as uint64);
+      return Mem.NullAddress;
+    end if;
+
+    Size := Size + Width;
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if Count = cast 0 as uint64 then
+    Size := cast 4 as uint64;
+  end if;
+  const Value: Mem.Address := Mem.Allocate(Size);
+  if Value = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Value;
+  end if;
+
+  Index := cast 0 as uint64;
+  var Used: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Entry: Mem.Address := Mem.LoadAddress(Entries, Index * cast 8 as uint64);
+    const Width: uint64 := (Paths.WideLength(Entry) + cast 1 as uint64) * cast 2 as uint64;
+    Mem.Copy(Addressing.At(Value, Used), Entry, Width);
+    Used := Used + Width;
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Mem.Zero(Addressing.At(Value, Used), Size - Used);
+  return Value;
+end function;
+
+@Rt.Routine
+function Merge(
+  Entries: Mem.Address;
+  Count: uint64;
+  Request: Mem.Address;
+  Updates: uint64;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  const Converted: Mem.Address := Mem.Allocate((Updates + cast 1 as uint64) * cast 8 as uint64);
+  if Converted = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Converted;
+  end if;
+  const Table: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqEnvironment);
+  var Used: uint64 := Count;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Updates do
+    const Entry: Mem.Address := Text.Copy(Text.Span(Table, Index), Reply);
+    if Entry = Mem.NullAddress then
+      break;
+    end if;
+
+    Mem.StoreAddress(Converted, Index * cast 8 as uint64, Entry);
+    Index := Index + cast 1 as uint64;
+    const Key: uint64 := KeyLength(Entry);
+    if Key > cast 2147483647 as uint64 then
+      Faults.Local(Reply, cast 2 as uint64);
+      break;
+    end if;
+
+    Used := Apply(Entries, Used, Entry, Key);
+  end while;
+
+  var EnvironmentBlock: Mem.Address := Mem.NullAddress;
+  if not Faults.Failed(Reply) then
+    if Used > cast 1 as uint64 then
+      Sort(Entries, Used, cast 8 as uint64, Mem.Callback(CompareEntries));
+    end if;
+
+    EnvironmentBlock := Block(Entries, Used, Reply);
+  end if;
+
+  Text.FreeTable(Converted, Index);
+  return EnvironmentBlock;
+end function;
+
+// Build an owned, case-insensitively sorted UTF-16 environment. Null on success selects inheritance.
+@Rt.Routine
+public function Build(Request: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Inherit: boolean := Mem.LoadU8(Request, Layout.HostReqInherit) <> cast 0 as uint8;
+  const Updates: uint64 := Mem.LoadU64(Request, Layout.HostReqEnvironment + Layout.HostSpanLength);
+  if Inherit and Updates = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+  const Original: Mem.Address := if Inherit then
+    ParentBlock()
+  else
+    Mem.NullAddress
+  end if;
+  if Inherit and Original = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Original;
+  end if;
+  const Count: uint64 := CountEntries(Original);
+  var EnvironmentBlock: Mem.Address := Mem.NullAddress;
+  if Updates < cast 2305843009213693951 as uint64 - Count then
+    const Entries: Mem.Address := Mem.Allocate(
+      (Count + Updates + cast 1 as uint64) * cast 8 as uint64
+    );
+    if Entries <> Mem.NullAddress then
+      BorrowEntries(Entries, Original, Count);
+      EnvironmentBlock := Merge(Entries, Count, Request, Updates, Reply);
+      Mem.Free(Entries);
+    end if;
+  end if;
+
+  if Original <> Mem.NullAddress then
+    discard FreeBlock(Original);
+  end if;
+
+  if EnvironmentBlock = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+  end if;
+
+  return EnvironmentBlock;
+end function;
+
+end unit;
+

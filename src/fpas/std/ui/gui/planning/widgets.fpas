@@ -1,0 +1,365 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/planning.md)
+
+unit Std.Ui.Gui.Planning.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Time.Calendar as Calendar;
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Layout.Native as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Planning as P;
+uses Std.Ui.Gui.Planning.Native as N;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+uses Std.Ui.Gui.Views as Views;
+
+function Valid(D: I.Date): boolean;
+begin
+  return Calendar.MakeDate(
+    cast D.Year as int64,
+    cast D.Month as int64,
+    cast D.Day as int64
+  ) is Ok(_);
+end function;
+
+// Draw Content in F and Scope. Use B for editor storage and Draw for cards.
+public procedure Paint of M(
+  var F: W.FrameState of M;
+  var B: Editors.Table;
+  Scope: string;
+  Content: P.Item of (M, Views.View of M);
+  Draw: procedure(
+    var State: W.FrameState of M;
+    var Table: Editors.Table;
+    Path: string;
+    Node: Views.View of M
+  )
+);
+begin
+  case Content of
+    when P.Item.Kanban(const Style: P.Board, const Build: function(
+      Id: int32
+    ): Views.View of M, const Change: function(
+      Value: P.BoardAction
+    ): M):
+      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      if Key is None then
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Lane := C.Allocate(1);
+      using const Drop: C.Block of P.Move := C.Allocate(1);
+      N.BeginBoard(F.Ui, Key.Unwrap());
+      for J: int64 := 0 to Style.Columns.Length() - 1 do
+        const Lane: P.Column := Style.Columns[J];
+        const Label: option of cpointer of C.Char := W.Text(var F, Lane.Title);
+        if (Label is None) or (Lane.Limit < 0) or (Lane.Width < 0.0) or (Lane.Cards.Length() >
+          2147483647)
+        then
+          F.Failure := Some('Invalid Kanban column.');
+          break;
+        end if;
+
+        Opt.Store(0, N.Lane(Dot := L.Color(Lane.Dot), Limit := Lane.Limit, Width := Lane.Width));
+        if N.BeginColumn(
+          F.Ui,
+          Label.Unwrap(),
+          cast Lane.Cards.Length() as int32,
+          Opt.Address()
+        ) and not F.Live
+        then
+          Buttons.Activate(var F, Change(P.BoardAction.Add(cast J as int32)), Lane.Feedback);
+        end if;
+
+        for Id: int32 in Lane.Cards do
+          if N.BeginCard(F.Ui, Id) and not F.Live then
+            var Notice: Nav.Notice := Nav.Notice();
+            if Style.Opened is Some(_) then
+              const Describe: function(Id: int32): Nav.Notice := Style.Opened.Unwrap();
+              Notice := Describe(Id);
+            end if;
+
+            Buttons.Activate(var F, Change(P.BoardAction.Open(Id)), Notice);
+          end if;
+
+          Draw(var F, var B, Scope, Build(Id));
+          N.EndCard(F.Ui);
+        end for;
+
+        N.EndColumn(F.Ui);
+      end for;
+
+      if N.EndBoard(F.Ui, Drop.Address()) and not F.Live then
+        F.Messages := F.Messages + [Change(P.BoardAction.Moved(Drop.Load(0)))];
+      end if;
+    when P.Item.WeekCalendar(const Style: P.Week, const Change: function(Value: P.WeekChange): M):
+      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Count: int64 := Style.Events.Length();
+      if (Key is None) or (Count > 2147483647) or not Valid(
+        Style.First
+      ) or (Style.HourHeight < 0.0)
+      then
+        F.Failure := Some('Invalid WeekCalendar settings.');
+        return;
+      end if;
+
+      using const List: C.Block of N.Event := C.Allocate(
+        if Count = 0 then
+          1
+        else
+          Count
+        end if
+      );
+      for J: int64 := 0 to Count - 1 do
+        const V: P.Event := Style.Events[J];
+        const Title: option of cpointer of C.Char := W.Text(var F, V.Title);
+        if (Title is None) or (V.Day < 0) or (V.Day > 6) or (V.Starts < 0.0) or (V.Ends > 24.0)
+          or (V.Ends <= V.Starts)
+        then
+          F.Failure := Some('Invalid Event data.');
+          return;
+        end if;
+
+        List.Store(
+          J,
+          N.Event(
+            Title := Title.Unwrap(),
+            Detail := Text.OptionalText(var F, V.Detail),
+            Starts := V.Starts,
+            Ends := V.Ends,
+            Tone := V.Tone,
+            Day := V.Day
+          )
+        );
+      end for;
+
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Week := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Week(
+          StartHour := Style.StartHour,
+          EndHour := Style.EndHour,
+          HourHeight := Style.HourHeight,
+          Height := L.Extent(Style.Height),
+          Plain := Style.Plain,
+          ReadOnly := Style.ReadOnly
+        )
+      );
+      const Hit: int32 := N.Calendar(
+        F.Ui,
+        Key.Unwrap(),
+        Style.First,
+        List.Address(),
+        cast Count as int32,
+        Opt.Address()
+      );
+      W.Focus(var F, Scope, Style.Id);
+      if not F.Live then
+        for J: int64 := 0 to Count - 1 do
+          const Native: N.Event := List.Load(J);
+          var Value: P.Event := Style.Events[J];
+          Value.Day := Native.Day;
+          Value.Starts := Native.Starts;
+          Value.Ends := Native.Ends;
+          const Click: boolean := (cast Hit as int64) = J;
+          if Click or (Value <> Style.Events[J]) then
+            Buttons.Activate(
+              var F,
+              Change(P.WeekChange(Index := J, Value := Value, Activated := Click)),
+              if Click then
+                Value.Feedback
+              else
+                Nav.Notice()
+              end if
+            );
+          end if;
+        end for;
+      end if;
+    when P.Item.Gantt(const Style: P.Schedule, const Change: function(Value: P.TaskChange): M):
+      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Count: int64 := Style.Tasks.Length();
+      if (Key is None) or (Count > 2147483647) or not Valid(Style.Origin) or (Style.Days <= 0) then
+        F.Failure := Some('Invalid Gantt settings.');
+        return;
+      end if;
+
+      using const List: C.Block of N.Task := C.Allocate(
+        if Count = 0 then
+          1
+        else
+          Count
+        end if
+      );
+      for J: int64 := 0 to Count - 1 do
+        const V: P.Task := Style.Tasks[J];
+        const Title: option of cpointer of C.Char := W.Text(var F, V.Name);
+        if (Title is None) or (V.DependsOn < -1) or ((cast V.DependsOn as int64) >= Count)
+          or (V.Progress < 0.0) or (V.Progress > 1.0) or (V.Ends < V.Starts)
+        then
+          F.Failure := Some('Invalid Task data.');
+          return;
+        end if;
+
+        List.Store(
+          J,
+          N.Task(
+            Name := Title.Unwrap(),
+            Owner := Text.OptionalText(var F, V.Owner),
+            Starts := V.Starts,
+            Ends := V.Ends,
+            Tone := V.Tone,
+            Progress := V.Progress,
+            DependsOn := V.DependsOn,
+            Milestone := V.Milestone,
+            State := V.State
+          )
+        );
+      end for;
+
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Schedule := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Schedule(
+          DayWidth := Style.DayWidth,
+          RowHeight := Style.RowHeight,
+          Today := Style.Today,
+          Height := L.Extent(Style.Height),
+          Plain := Style.Plain,
+          ReadOnly := Style.ReadOnly
+        )
+      );
+      const Hit: int32 := N.Gantt(
+        F.Ui,
+        Key.Unwrap(),
+        List.Address(),
+        cast Count as int32,
+        Style.Origin,
+        Style.Days,
+        Opt.Address()
+      );
+      W.Focus(var F, Scope, Style.Id);
+      if not F.Live then
+        for J: int64 := 0 to Count - 1 do
+          const Native: N.Task := List.Load(J);
+          var Value: P.Task := Style.Tasks[J];
+
+          Value.Starts := Native.Starts;
+          Value.Ends := Native.Ends;
+          const Click: boolean := (cast Hit as int64) = J;
+          if Click or (Value <> Style.Tasks[J]) then
+            Buttons.Activate(
+              var F,
+              Change(P.TaskChange(Index := J, Value := Value, Activated := Click)),
+              if Click then
+                Value.Feedback
+              else
+                Nav.Notice()
+              end if
+            );
+          end if;
+        end for;
+      end if;
+    when P.Item.MonthCalendar(const Style: P.Month, const Change: function(
+      Value: P.MonthChange
+    ): M):
+      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Count: int64 := Style.Events.Length();
+      if (Key is None) or (Count > 2147483647) or (Style.FirstWeekday < 0) or (Style.FirstWeekday >
+        6) or (Style.CellHeight < 0.0) or ((Style.Visible <> I.Date()) and not Valid(
+        I.Date(Year := Style.Visible.Year, Month := Style.Visible.Month, Day := 1)
+      )) or ((Style.Selected <> I.Date()) and not Valid(
+        Style.Selected
+      )) or ((Style.Today <> I.Date()) and not Valid(Style.Today))
+      then
+        F.Failure := Some('Invalid month settings.');
+        return;
+      end if;
+
+      using const Events: C.Block of N.Appointment := C.Allocate(
+        if Count = 0 then
+          1
+        else
+          Count
+        end if
+      );
+      for J: int64 := 0 to Count - 1 do
+        const V: P.MonthEvent := Style.Events[J];
+        const Title: option of cpointer of C.Char := W.Text(var F, V.Title);
+        if (Title is None) or not Valid(
+          V.First
+        ) or ((V.Last <> I.Date()) and not Valid(V.Last))
+        then
+          F.Failure := Some('Invalid month event.');
+          return;
+        end if;
+
+        Events.Store(
+          J,
+          N.Appointment(
+            Title := Title.Unwrap(),
+            First := V.First,
+            Last := V.Last,
+            Hour := V.Hour,
+            AllDay := V.AllDay,
+            Tone := V.Tone
+          )
+        );
+      end for;
+
+      using const Days: C.Block of I.Date := C.Allocate(1);
+      using const Selected: C.Block of I.Date := C.Allocate(1);
+      Days.Store(0, Style.Visible);
+      Selected.Store(0, Style.Selected);
+      using const Opt: C.Block of N.Month := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Month(
+          Selected := Selected.Address(),
+          FirstWeekday := Style.FirstWeekday,
+          Today := Style.Today,
+          CellHeight := Style.CellHeight,
+          Hour12 := Style.Hour12
+        )
+      );
+      const R: N.Response := N.MonthCalendar(
+        F.Ui,
+        Key.Unwrap(),
+        Days.Address(),
+        Events.Address(),
+        cast Count as int32,
+        Opt.Address()
+      );
+      W.Focus(var F, Scope, Style.Id);
+      if not F.Live and ((R.Index >= 0) or R.Clicked or R.Activated or R.Changed) then
+        Buttons.Activate(
+          var F, Change(
+            P.MonthChange(
+              Visible := Days.Load(0),
+              Selected := Selected.Load(0),
+              Index := R.Index,
+              Clicked := R.Clicked,
+              Activated := R.Activated,
+              Changed := R.Changed
+            )
+          ), if R.Index >= 0 then
+            Style.Events[cast R.Index as int64].Feedback
+          else
+            Nav.Notice()
+          end if
+        );
+      end if;
+  end case;
+end procedure;
+
+end unit;
+

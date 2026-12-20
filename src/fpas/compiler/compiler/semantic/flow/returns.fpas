@@ -1,0 +1,424 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Returns;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Syntax.Nodes as Nodes;
+
+type ExitPaths = record
+  public Falls: boolean := false;
+  public Returns: boolean := false;
+  public Breaks: boolean := false;
+  public Continues: boolean := false;
+end record;
+
+type ReturnFacts = record
+  public TypeTable: Types.Table;
+  public Bodies: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public MayReturn: ArrayList.Buffer of boolean := ArrayList.Empty();
+end record;
+
+function Combine(Left: ExitPaths; Right: ExitPaths): ExitPaths;
+begin
+  return ExitPaths(
+    Falls := Left.Falls or Right.Falls, Returns := Left.Returns or Right.Returns,
+    Breaks := Left.Breaks or Right.Breaks, Continues := Left.Continues or Right.Continues
+  );
+end function;
+
+function TestValue(UnitData: Model.UnitSemantics; Id: int64): string;
+begin
+  if Id < 0 then
+    return '';
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag = Nodes.Kind.Literal then
+    return Node.Name;
+  end if;
+
+  if Node.Tag = Nodes.Kind.Group then
+    return TestValue(UnitData, Node.FirstChild);
+  end if;
+
+  return '';
+end function;
+
+// Follow statements or operands in evaluation order. Only fallthrough reaches the next child.
+function Sequence(
+  UnitData: Model.UnitSemantics;
+  First: int64;
+  Past: int64;
+  Facts: ReturnFacts
+): ExitPaths;
+begin
+  var Paths: ExitPaths := ExitPaths(Falls := true);
+  var Child: int64 := First;
+  while (Child >= 0) and (Child <> Past) and Paths.Falls do
+    const Through: ExitPaths := Read(UnitData, Child, Facts);
+    Paths.Falls := Through.Falls;
+    Paths.Returns := Paths.Returns or Through.Returns;
+    Paths.Breaks := Paths.Breaks or Through.Breaks;
+    Paths.Continues := Paths.Continues or Through.Continues;
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end while;
+
+  return Paths;
+end function;
+
+function ShortCircuit(
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  Facts: ReturnFacts
+): ExitPaths;
+begin
+  const Left: ExitPaths := Read(UnitData, Node.FirstChild, Facts);
+  const Guard: string := TestValue(UnitData, Node.FirstChild);
+  if not Left.Falls or ((Node.Name = 'and') and (Guard = 'false'))
+    or ((Node.Name = 'or') and (Guard = 'true'))
+  then
+    return Left;
+  end if;
+
+  const Right: ExitPaths := Read(UnitData, Node.LastChild, Facts);
+  return ExitPaths(Falls := (Guard = '') or Right.Falls, Returns := Left.Returns or Right.Returns);
+end function;
+
+function Branches(UnitData: Model.UnitSemantics; Node: Nodes.Node; Facts: ReturnFacts): ExitPaths;
+begin
+  var Paths: ExitPaths := ExitPaths();
+  var Child: int64 := Node.FirstChild;
+  const IsCase: boolean := Node.Tag in [Nodes.Kind.CaseStmt, Nodes.Kind.CaseExpr];
+  if IsCase then
+    const Subject: ExitPaths := Read(UnitData, Child, Facts);
+    if not Subject.Falls then
+      return Subject;
+    end if;
+
+    Paths.Returns := Subject.Returns;
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end if;
+
+  while Child >= 0 do
+    const Arm: Nodes.Node := Model.NodeAt(UnitData, Child);
+    var Test: int64 := Arm.FirstChild;
+    while (Test >= 0) and Nodes.IsPattern(Model.NodeAt(UnitData, Test).Tag) do
+      Test := Model.NodeAt(UnitData, Test).NextSibling;
+    end while;
+    var Guard: string := '';
+    if (Test >= 0) and (Test <> Arm.LastChild) then
+      const Condition: ExitPaths := Read(UnitData, Test, Facts);
+      Paths.Returns := Paths.Returns or Condition.Returns;
+      if not Condition.Falls then
+        if not IsCase then
+          return Paths;
+        end if;
+
+        // A different pattern can still match without evaluating this guard.
+        Child := Arm.NextSibling;
+        continue;
+      end if;
+
+      Guard := TestValue(UnitData, Test);
+    end if;
+
+    if Guard <> 'false' then
+      Paths := Combine(Paths, Read(UnitData, Arm.LastChild, Facts));
+      if (Arm.Name = 'else') or (not IsCase and (Guard = 'true')) then
+        return Paths;
+      end if;
+    end if;
+
+    Child := Arm.NextSibling;
+  end while;
+
+  if not IsCase then
+    Paths.Falls := true;
+  end if;
+
+  return Paths;
+end function;
+
+function Loop(UnitData: Model.UnitSemantics; Node: Nodes.Node; Facts: ReturnFacts): ExitPaths;
+begin
+  if Node.Tag = Nodes.Kind.RepeatStmt then
+    const Body: ExitPaths := Read(UnitData, Node.FirstChild, Facts);
+    var Paths: ExitPaths := ExitPaths(Falls := Body.Breaks, Returns := Body.Returns);
+    if Body.Falls or Body.Continues then
+      const Test: ExitPaths := Read(UnitData, Node.LastChild, Facts);
+      Paths.Returns := Paths.Returns or Test.Returns;
+      Paths.Falls := Paths.Falls or (Test.Falls and (TestValue(
+        UnitData,
+        Node.LastChild
+      ) <> 'false'));
+    end if;
+
+    return Paths;
+  end if;
+
+  const Header: ExitPaths := Sequence(UnitData, Node.FirstChild, Node.LastChild, Facts);
+  const Guard: string := if Node.Tag = Nodes.Kind.WhileStmt then
+    TestValue(UnitData, Node.FirstChild)
+  else
+    ''
+  end if;
+  if not Header.Falls or (Guard = 'false') then
+    return Header;
+  end if;
+
+  const Through: ExitPaths := Read(UnitData, Node.LastChild, Facts);
+  return ExitPaths(
+    Falls := (Guard <> 'true') or Through.Breaks, Returns := Header.Returns or Through.Returns
+  );
+end function;
+
+// A known constructor selects one path. An unknown option or result can take either path.
+function Propagation(UnitData: Model.UnitSemantics; Operand: int64; Paths: ExitPaths): ExitPaths;
+begin
+  var Value: Nodes.Node := Model.NodeAt(UnitData, Operand);
+  while Value.Tag = Nodes.Kind.Group do
+    Value := Model.NodeAt(UnitData, Value.FirstChild);
+  end while;
+
+  if Value.Tag = Nodes.Kind.Call then
+    const Target: Model.Expression := Model.ExpressionAt(UnitData, Value.FirstChild);
+    if Target.BuiltinUnit = '' then
+      if Target.BuiltinName in ['Some', 'Ok'] then
+        return Paths;
+      end if;
+
+      if Target.BuiltinName = 'Error' then
+        return ExitPaths(Returns := true);
+      end if;
+    end if;
+  elsif (Value.Tag = Nodes.Kind.Literal) and (Value.Name = 'None') then
+    return ExitPaths(Returns := true);
+  end if;
+
+  return ExitPaths(Falls := true, Returns := true);
+end function;
+
+function Read(UnitData: Model.UnitSemantics; Id: int64; Facts: ReturnFacts): ExitPaths;
+begin
+  if Id < 0 then
+    return ExitPaths(Falls := true);
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag in [Nodes.Kind.Routine, Nodes.Kind.Method, Nodes.Kind.Closure] then
+    return ExitPaths(Falls := true);
+  end if;
+
+  if Node.Tag in [
+    Nodes.Kind.IfStmt,
+    Nodes.Kind.CaseStmt,
+    Nodes.Kind.IfExpr,
+    Nodes.Kind.CaseExpr
+  ]
+  then
+    return Branches(UnitData, Node, Facts);
+  end if;
+
+  if Node.Tag in [Nodes.Kind.ForStmt, Nodes.Kind.WhileStmt, Nodes.Kind.RepeatStmt] then
+    return Loop(UnitData, Node, Facts);
+  end if;
+
+  if Node.Tag = Nodes.Kind.ContinueStmt then
+    return ExitPaths(Continues := true);
+  end if;
+
+  if Node.Tag = Nodes.Kind.BreakStmt then
+    return ExitPaths(Breaks := true);
+  end if;
+
+  if (Node.Tag = Nodes.Kind.Binary) and (Node.Name in ['and', 'or'])
+    and (Types.Read(
+    Facts.TypeTable,
+    Model.ExpressionAt(UnitData, Id).TypeId
+  ).Tag = Types.Kind.BoolValue)
+  then
+    return ShortCircuit(UnitData, Node, Facts);
+  end if;
+
+  // A return from an operand precedes the call, panic or explicit return that consumes it.
+  var Paths: ExitPaths := Sequence(UnitData, Node.FirstChild, -1, Facts);
+  if not Paths.Falls then
+    return Paths;
+  end if;
+
+  if Node.Tag = Nodes.Kind.Call then
+    const Target: int64 := Model.ExpressionAt(UnitData, Id).SymbolId;
+    if (Target >= 0) and (Target < ArrayList.Length(Facts.Bodies))
+      and (ArrayList.Get(Facts.Bodies, Target) >= 0)
+    then
+      Paths.Falls := ArrayList.Get(Facts.MayReturn, Target);
+    end if;
+  elsif (Node.Tag = Nodes.Kind.Unary) and (Node.Name = 'try') then
+    return Propagation(UnitData, Node.FirstChild, Paths);
+  elsif Node.Tag = Nodes.Kind.ReturnStmt then
+    return ExitPaths(Returns := true);
+  elsif Node.Tag = Nodes.Kind.PanicStmt then
+    Paths.Falls := false;
+  end if;
+
+  return Paths;
+end function;
+
+function BodyOf(State: Model.WorkspaceSemantics; Entry: Model.Symbol): int64;
+begin
+  if not (Entry.Kind in [
+    Model.SymbolKind.Routine,
+    Model.SymbolKind.Method
+  ]) or (Entry.NodeId < 0)
+  then
+    return -1;
+  end if;
+  const UnitData: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+  if Node.LastChild < 0 then
+    return -1;
+  end if;
+
+  if Model.NodeAt(UnitData, Node.LastChild).Tag = Nodes.Kind.Block then
+    return Node.LastChild;
+  end if;
+
+  return -1;
+end function;
+
+function CallersOf(
+  State: Model.WorkspaceSemantics;
+  Facts: ReturnFacts
+): ArrayList.Buffer of ArrayList.Buffer of int64;
+begin
+  var Callers: ArrayList.Buffer of ArrayList.Buffer of int64 := ArrayList.Empty();
+  const Empty: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for Id: int64 := 0 to State.SymbolCount - 1 do
+    ArrayList.Append(var Callers, Empty);
+  end for;
+
+  for Item: Model.UnitSemantics in State.Units do
+    for Page: array of Model.RefRecord in Item.References do
+      for Use: Model.RefRecord in Page do
+        const Caller: int64 := Use.EnclosingSymbol;
+        const Callee: int64 := Use.TargetSymbol;
+        if not Use.IsCall or (Caller < 0) or (Callee < 0) then
+          continue;
+        end if;
+
+        if (ArrayList.Get(
+          Facts.Bodies,
+          Caller
+        ) < 0) or (ArrayList.Get(Facts.Bodies, Callee) < 0)
+        then
+          continue;
+        end if;
+        var List: ArrayList.Buffer of int64 := ArrayList.Get(Callers, Callee);
+        ArrayList.Append(var List, Caller);
+        ArrayList.Set(var Callers, Callee, List);
+      end for;
+    end for;
+  end for;
+
+  return Callers;
+end function;
+
+procedure DiscoverReturns(
+  State: Model.WorkspaceSemantics;
+  Routines: ArrayList.Buffer of int64;
+  var Facts: ReturnFacts
+);
+begin
+  const Callers: ArrayList.Buffer of ArrayList.Buffer of int64 := CallersOf(State, Facts);
+  var Pending: ArrayList.Buffer of int64 := Routines;
+  var Queued: ArrayList.Buffer of boolean := ArrayList.Empty();
+  for Id: int64 := 0 to State.SymbolCount - 1 do
+    ArrayList.Append(var Queued, ArrayList.Get(Facts.Bodies, Id) >= 0);
+  end for;
+  var Next: int64 := 0;
+  while Next < ArrayList.Length(Pending) do
+    if (Next mod 64) = 0 then
+      Inputs.OnPulse();
+    end if;
+    const Id: int64 := ArrayList.Get(Pending, Next);
+    Next := Next + 1;
+    ArrayList.Set(var Queued, Id, false);
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    const Reach: ExitPaths := Read(
+      State.Units[Entry.OwnerUnit],
+      ArrayList.Get(Facts.Bodies, Id),
+      Facts
+    );
+    if not (Reach.Falls or Reach.Returns) then
+      continue;
+    end if;
+
+    ArrayList.Set(var Facts.MayReturn, Id, true);
+    const Affected: ArrayList.Buffer of int64 := ArrayList.Get(Callers, Id);
+    for Slot: int64 := 0 to ArrayList.Length(Affected) - 1 do
+      const Caller: int64 := ArrayList.Get(Affected, Slot);
+      if ArrayList.Get(Queued, Caller) or ArrayList.Get(Facts.MayReturn, Caller) then
+        continue;
+      end if;
+
+      ArrayList.Set(var Queued, Caller, true);
+      ArrayList.Append(var Pending, Caller);
+    end for;
+  end while;
+end procedure;
+
+// Report reachable fallthrough in routines that declare a result.
+public procedure Validate(var State: Model.WorkspaceSemantics);
+begin
+  var Facts: ReturnFacts := ReturnFacts(TypeTable := State.TypeTable);
+  var Routines: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for Id: int64 := 0 to State.SymbolCount - 1 do
+    if (Id mod 64) = 0 then
+      Inputs.OnPulse();
+    end if;
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    const Body: int64 := BodyOf(State, Entry);
+    ArrayList.Append(var Facts.Bodies, Body);
+    ArrayList.Append(var Facts.MayReturn, false);
+    if Body >= 0 then
+      ArrayList.Append(var Routines, Id);
+    end if;
+  end for;
+
+  DiscoverReturns(State, Routines, var Facts);
+  for Index: int64 := 0 to ArrayList.Length(Routines) - 1 do
+    const Id: int64 := ArrayList.Get(Routines, Index);
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    const Signature: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
+    if Signature.Parts.Length() = 0 then
+      continue;
+    end if;
+    const Returned: Types.TypeInfo := Types.Read(
+      State.TypeTable,
+      Signature.Parts[Signature.Parts.Length() - 1]
+    );
+    if Returned.Tag = Types.Kind.VoidValue then
+      continue;
+    end if;
+    var Item: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
+    if not Read(Item, ArrayList.Get(Facts.Bodies, Id), Facts).Falls then
+      continue;
+    end if;
+    const Doc: Directives.Document := Item.Source.Document;
+    Item.Problems := Item.Problems + [
+      Diagnostics.AtRange(
+        Doc.Path, Doc.Text, Entry.NameSpan.StartByte, Entry.NameSpan.EndByte,
+        'Function may exit without returning a value', Codes.MissingReturn, 'compile'
+      )
+    ];
+    State.Units[Entry.OwnerUnit] := Item;
+  end for;
+end procedure;
+
+end unit;
+

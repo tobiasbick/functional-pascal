@@ -1,0 +1,21 @@
+// [Documentation](../../README.md#text)
+
+program RegexDemo;
+
+uses Std.Console as Console;
+uses Std.Text.Regex as Regex;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const Pattern: Regex.Pattern := Regex.Compile('(?<word>\p{L}+)-(\d+)').Unwrap();
+  Console.WriteLn(Regex.Replace(Pattern, 'Ömega-17', '${word}:$2', 1).Unwrap());
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

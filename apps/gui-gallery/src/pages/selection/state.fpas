@@ -1,0 +1,50 @@
+// [Documentation](../../../README.md#selection)
+
+unit Pages.Selection.State;
+
+uses Std.Ui.Gui.Selection as Controls;
+
+// Selection values from the CUI gallery.
+public type State = record
+  // Email, marketing, disabled option, Wi-Fi, Bluetooth and airplane mode.
+  public Checks: array of boolean := [true, false, false, true, false, false];
+  // Save frequency.
+  public Plan: int32 := 1;
+  // Save location.
+  public Place: int32 := 1;
+  // Continuous volume level.
+  public Volume: float64 := 64.0;
+  // Brightness in ten percent steps.
+  public Brightness: float64 := 40.0;
+  // Price limits.
+  public Price: Controls.Interval := Controls.Interval(Low := 20.0, High := 75.0);
+  // Selected departments.
+  public Chips: array of boolean := [true, false, true, false, false, false];
+  // Selected star count.
+  public Stars: int32 := 4;
+end record;
+
+// Changes to the selection page.
+public type Message = enum
+  // Set the checkbox at Index.
+  Check(Index: int64; Value: boolean);
+  // Select a notification frequency.
+  Frequency(Value: int32);
+  // Select a location.
+  Location(Value: int32);
+  // Adjust the volume.
+  Volume(Value: float64);
+  // Adjust the shared brightness.
+  Brightness(Value: float64);
+  // Set the price interval.
+  Price(Value: Controls.Interval);
+  // Set the department at Index.
+  Chip(Index: int64; Value: boolean);
+  // Set the star rating.
+  Rate(Value: int32);
+  // Change the shared summary from Overview.
+  Summary(Enabled: boolean);
+end enum;
+
+end unit;
+

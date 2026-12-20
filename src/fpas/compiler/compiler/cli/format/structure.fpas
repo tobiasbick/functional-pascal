@@ -1,0 +1,352 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Format.Structure;
+
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Cli.Format.Text as Text;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// Layout at a token boundary.
+public type Placement = record
+  // Required line endings before the token, and the change in structural depth.
+  public Lines: int64 := 0;
+  public Depth: int64 := 0;
+  // Extra depth for comments before a body or list terminator.
+  public ClosingComments: int64 := 0;
+  // Token that anchors a continuation, or -1.
+  public Anchor: int64 := -1;
+end record;
+
+// Sparse layout edits indexed by the token after each gap.
+public type Marks = Maps.Table of (int64, Placement);
+
+// A condition and the token that closes its header.
+public type Condition = record
+  // First token in the condition and index of then.
+  public First: int64;
+  public ThenAt: int64;
+end record;
+
+// Layout facts for one parsed file.
+public type Shape = record
+  // Required line breaks and indentation.
+  public Positions: Marks := Maps.Empty(Maps.HashInt64);
+  // Offsets of prefix signs that attach to the next token.
+  public Signs: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  // Conditions that move then after a multiline operand.
+  public Conditions: array of Condition := [];
+  // Single-element arrays in if-expression branches.
+  public CompactArrays: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+end record;
+
+// Return the layout at Index.
+public function At(Positions: Marks; Index: int64): Placement;
+begin
+  return case Maps.TryGet(Positions, Index) of
+    when Some(const Found: Placement): Found;
+    when None: Placement();
+  end case;
+end function;
+
+// Require at least Count line endings before Index.
+public procedure BreakBefore(var Positions: Marks; Index: int64; Count: int64);
+begin
+  var Edge: Placement := At(Positions, Index);
+  if Count > Edge.Lines then
+    Edge.Lines := Count;
+    Maps.Set(var Positions, Index, Edge);
+  end if;
+end procedure;
+
+// Indent the token range First through Past - 1 by one level.
+public procedure Indent(var Positions: Marks; First: int64; Past: int64);
+begin
+  if First >= Past then
+    return;
+  end if;
+  var OpenEdge: Placement := At(Positions, First);
+  var CloseEdge: Placement := At(Positions, Past);
+  OpenEdge.Depth := OpenEdge.Depth + 1;
+  CloseEdge.Depth := CloseEdge.Depth - 1;
+  Maps.Set(var Positions, First, OpenEdge);
+  Maps.Set(var Positions, Past, CloseEdge);
+end procedure;
+
+// Put a body or list on separate lines and indent any comments before its closer.
+public procedure Body(var Positions: Marks; First: int64; Past: int64);
+begin
+  BreakBefore(var Positions, First, 1);
+  BreakBefore(var Positions, Past, 1);
+  Indent(var Positions, First, Past);
+  var Closing: Placement := At(Positions, Past);
+  Closing.ClosingComments := Closing.ClosingComments + 1;
+  Maps.Set(var Positions, Past, Closing);
+end procedure;
+
+function StartOf(Input: Text.Source; Item: Nodes.Node): int64;
+begin
+  return Text.AtOffset(Input.Words, Item.StartByte);
+end function;
+
+function PastItem(Input: Text.Source; Item: Nodes.Node): int64;
+begin
+  return Text.AtOffset(Input.Words, Item.EndByte);
+end function;
+
+function BlockEnd(Input: Text.Source; Item: Nodes.Node): int64;
+begin
+  var Last: int64 := PastItem(Input, Item) - 1;
+  if Input.Words[Last].Word = ';' then
+    Last := Last - 1;
+  end if;
+
+  return if Input.Words[Last].Word = 'end' then
+    Last
+  else
+    Last - 1
+  end if;
+end function;
+
+function CompletedBlock(Tag: Nodes.Kind): boolean;
+begin
+  return Tag in [
+    Nodes.Kind.Block, Nodes.Kind.IfStmt, Nodes.Kind.CaseStmt, Nodes.Kind.ForStmt,
+    Nodes.Kind.WhileStmt, Nodes.Kind.RepeatStmt, Nodes.Kind.ParallelStmt, Nodes.Kind.Routine
+  ];
+end function;
+
+procedure Statements(var Positions: Marks; Input: Text.Source; Tree: Pool.Pool; First: int64);
+begin
+  var Child: int64 := First;
+  var NewSection: boolean := false;
+  while Child >= 0 do
+    const Item: Nodes.Node := Pool.Read(Tree, Child);
+    const Binding: boolean := Item.Tag in [Nodes.Kind.ConstStmt, Nodes.Kind.VarStmt];
+    BreakBefore(
+      var Positions, StartOf(Input, Item), if NewSection and not Binding then
+        2
+      else
+        1
+      end if
+    );
+    NewSection := CompletedBlock(Item.Tag);
+    Child := Item.NextSibling;
+  end while;
+end procedure;
+
+procedure TopLevel(var Positions: Marks; Input: Text.Source; Syntax: Pool.SyntaxFile);
+begin
+  const Tree: Pool.Pool := Syntax.Tree;
+  const Boundary: int64 := Text.AtOffset(Input.Words, Syntax.Heading.Range.EndByte) + 1;
+  BreakBefore(var Positions, Boundary, 2);
+  var Child: int64 := Pool.Read(Tree, Syntax.Root).FirstChild;
+  var PreviousKind: Nodes.Kind := Nodes.Kind.Invalid;
+  var PreviousPublic: boolean := false;
+  while Child >= 0 do
+    const Item: Nodes.Node := Pool.Read(Tree, Child);
+    const Grouped: boolean := (Item.Tag in [Nodes.Kind.ConstDecl, Nodes.Kind.VarDecl])
+      and (Item.Tag = PreviousKind) and (Item.Exported = PreviousPublic);
+    BreakBefore(
+      var Positions, StartOf(Input, Item), if Grouped then
+        1
+      else
+        2
+      end if
+    );
+    PreviousKind := Item.Tag;
+    PreviousPublic := Item.Exported;
+    Child := Item.NextSibling;
+  end while;
+
+  BreakBefore(var Positions, Input.Words.Length() - 4, 2);
+  BreakBefore(var Positions, Input.Words.Length() - 1, 2);
+  for Alias: Nodes.UsesItem in Syntax.Heading.UsesItems do
+    if Alias.Implicit then
+      continue;
+    end if;
+
+    BreakBefore(var Positions, Text.AtOffset(Input.Words, Alias.Range.StartByte) - 1, 1);
+  end for;
+end procedure;
+
+procedure Members(var Positions: Marks; Input: Text.Source; Tree: Pool.Pool; Item: Nodes.Node);
+begin
+  const Closing: int64 := BlockEnd(Input, Item);
+  if Input.Words[Closing].Word <> 'end' then
+    return;
+  end if;
+  var First: int64 := Closing;
+  var Child: int64 := Item.FirstChild;
+  var MethodBefore: boolean := false;
+  while Child >= 0 do
+    const Member: Nodes.Node := Pool.Read(Tree, Child);
+    if not (Member.Tag in [
+      Nodes.Kind.Annotation,
+      Nodes.Kind.TypeParameter,
+      Nodes.Kind.Conformance
+    ])
+    then
+      const Start: int64 := StartOf(Input, Member);
+      const IsMethod: boolean := Member.Tag in [Nodes.Kind.Method, Nodes.Kind.CImport];
+      BreakBefore(
+        var Positions, Start, if (Start < First) or not (MethodBefore or IsMethod) then
+          1
+        else
+          2
+        end if
+      );
+      if Start < First then
+        First := Start;
+      end if;
+
+      MethodBefore := IsMethod;
+    end if;
+
+    Child := Member.NextSibling;
+  end while;
+
+  Body(var Positions, First, Closing);
+end procedure;
+
+procedure BranchLayout(var Layout: Shape; Input: Text.Source; Tree: Pool.Pool; Item: Nodes.Node);
+begin
+  const ValueNode: Nodes.Node := Pool.Read(Tree, Item.LastChild);
+  const Start: int64 := StartOf(Input, ValueNode);
+  if Item.Name <> 'if' then
+    BreakBefore(var Layout.Positions, StartOf(Input, Item), 1);
+  end if;
+
+  if Item.Name <> 'else' then
+    const Test: Nodes.Node := Pool.Read(Tree, Item.FirstChild);
+    Layout.Conditions := Layout.Conditions + [
+      Condition(First := StartOf(Input, Test), ThenAt := PastItem(Input, Test))
+    ];
+  end if;
+
+  if ValueNode.Tag <> Nodes.Kind.Block then
+    Body(var Layout.Positions, Start, PastItem(Input, ValueNode));
+    if (ValueNode.Tag = Nodes.Kind.ArrayValue) and (ValueNode.FirstChild >= 0)
+      and (ValueNode.FirstChild = ValueNode.LastChild)
+    then
+      Maps.Set(var Layout.CompactArrays, Start, true);
+    end if;
+  end if;
+end procedure;
+
+procedure CaseLayout(var Positions: Marks; Input: Text.Source; Tree: Pool.Pool; Item: Nodes.Node);
+begin
+  const Subject: Nodes.Node := Pool.Read(Tree, Item.FirstChild);
+  Body(var Positions, PastItem(Input, Subject) + 1, BlockEnd(Input, Item));
+  var Child: int64 := Subject.NextSibling;
+  while Child >= 0 do
+    const Arm: Nodes.Node := Pool.Read(Tree, Child);
+    BreakBefore(var Positions, StartOf(Input, Arm), 1);
+    const ValueNode: Nodes.Node := Pool.Read(Tree, Arm.LastChild);
+    if (ValueNode.Tag = Nodes.Kind.IfExpr) and (Arm.Name <> 'else') then
+      Indent(var Positions, StartOf(Input, ValueNode) + 1, PastItem(Input, ValueNode));
+    end if;
+
+    Child := Arm.NextSibling;
+  end while;
+end procedure;
+
+procedure RoutineBody(
+  var Positions: Marks;
+  Input: Text.Source;
+  Tree: Pool.Pool;
+  Item: Nodes.Node;
+  var Wrappers: Maps.Table of (int64, boolean)
+);
+begin
+  const Wrapper: Nodes.Node := Pool.Read(Tree, Item.LastChild);
+  if Wrapper.Tag <> Nodes.Kind.Block then
+    return;
+  end if;
+
+  Maps.Set(var Wrappers, Item.LastChild, true);
+  // The wrapper holds local routines followed by the enclosing begin/end block.
+  if Wrapper.FirstChild <> Wrapper.LastChild then
+    const First: int64 := StartOf(Input, Pool.Read(Tree, Wrapper.FirstChild));
+    const Main: int64 := StartOf(Input, Pool.Read(Tree, Wrapper.LastChild));
+    Indent(var Positions, First, Main);
+  end if;
+
+  if (Item.Tag <> Nodes.Kind.Closure) or (Wrapper.FirstChild <> Wrapper.LastChild) then
+    Statements(var Positions, Input, Tree, Wrapper.FirstChild);
+  end if;
+end procedure;
+
+procedure UpdateLayout(var Positions: Marks; Input: Text.Source; Tree: Pool.Pool; Item: Nodes.Node);
+begin
+  const Receiver: Nodes.Node := Pool.Read(Tree, Item.FirstChild);
+  Body(var Positions, PastItem(Input, Receiver) + 1, BlockEnd(Input, Item));
+  Statements(var Positions, Input, Tree, Receiver.NextSibling);
+end procedure;
+
+// Derive structural layout from the native syntax tree without binding names.
+public function Plan(Input: Text.Source; Syntax: Pool.SyntaxFile): Shape;
+begin
+  var Layout: Shape := Shape();
+  TopLevel(var Layout.Positions, Input, Syntax);
+  for Index: int64 := 1 to Input.Words.Length() - 1 do
+    if (Input.Words[Index].Word = 'where') and (Input.Words[Index - 1].Word = ';') then
+      BreakBefore(var Layout.Positions, Index, 1);
+    end if;
+  end for;
+  var Wrappers: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  const Tree: Pool.Pool := Syntax.Tree;
+  var Id: int64 := -1;
+  for Page: array of Nodes.Node in Tree.Pages do
+    for Item: Nodes.Node in Page do
+      Id := Id + 1;
+      if Text.InInterpolation(Input, Item.StartByte, Item.EndByte) then
+        continue;
+      end if;
+
+      case Item.Tag of
+        when Nodes.Kind.Block:
+          if (Id <> Syntax.Root) and not Maps.Contains(Wrappers, Id) then
+            const Start: int64 := StartOf(Input, Item);
+            if Item.Modifier = 'begin' then
+              Body(var Layout.Positions, Start + 1, BlockEnd(Input, Item));
+            else
+              Body(var Layout.Positions, Start, PastItem(Input, Item));
+            end if;
+
+            Statements(var Layout.Positions, Input, Tree, Item.FirstChild);
+          end if;
+        when Nodes.Kind.Routine, Nodes.Kind.Method, Nodes.Kind.Closure:
+          RoutineBody(var Layout.Positions, Input, Tree, Item, var Wrappers);
+        when Nodes.Kind.RecordType, Nodes.Kind.ConstraintType, Nodes.Kind.EnumType, Nodes.Kind.ErrorType, Nodes.Kind.AnnotationType, Nodes.Kind.CLibrary:
+          Members(var Layout.Positions, Input, Tree, Item);
+        when Nodes.Kind.Annotation:
+          BreakBefore(var Layout.Positions, PastItem(Input, Item), 1);
+        when Nodes.Kind.Precondition, Nodes.Kind.Postcondition:
+          BreakBefore(var Layout.Positions, StartOf(Input, Item), 1);
+        when Nodes.Kind.Branch:
+          BranchLayout(var Layout, Input, Tree, Item);
+        when Nodes.Kind.CaseStmt, Nodes.Kind.CaseExpr:
+          CaseLayout(var Layout.Positions, Input, Tree, Item);
+        when Nodes.Kind.ParallelStmt:
+          const First: Nodes.Node := Pool.Read(Tree, Item.FirstChild);
+          Body(var Layout.Positions, StartOf(Input, First), BlockEnd(Input, Item));
+          Statements(var Layout.Positions, Input, Tree, Item.FirstChild);
+        when Nodes.Kind.Update:
+          UpdateLayout(var Layout.Positions, Input, Tree, Item);
+        when Nodes.Kind.Unary, Nodes.Kind.LiteralPattern:
+          if Input.Document.Tokens[Item.StartByte] = 45 then
+            Maps.Set(var Layout.Signs, Item.StartByte, true);
+          end if;
+        when Nodes.Kind.Invalid, Nodes.Kind.ConstDecl, Nodes.Kind.VarDecl, Nodes.Kind.TypeAlias, Nodes.Kind.DistinctType, Nodes.Kind.SubrangeType, Nodes.Kind.OpaqueType, Nodes.Kind.LibraryFiles, Nodes.Kind.CImport, Nodes.Kind.Field, Nodes.Kind.Variant, Nodes.Kind.Parameter, Nodes.Kind.TypeParameter, Nodes.Kind.NamedType, Nodes.Kind.ArrayType, Nodes.Kind.DictType, Nodes.Kind.OptionType, Nodes.Kind.ResultType, Nodes.Kind.PointerType, Nodes.Kind.CallableType, Nodes.Kind.ConstStmt, Nodes.Kind.VarStmt, Nodes.Kind.UsingStmt, Nodes.Kind.Assign, Nodes.Kind.Access, Nodes.Kind.ReturnStmt, Nodes.Kind.DiscardStmt, Nodes.Kind.PanicStmt, Nodes.Kind.NullStmt, Nodes.Kind.BreakStmt, Nodes.Kind.ContinueStmt, Nodes.Kind.IfStmt, Nodes.Kind.ForStmt, Nodes.Kind.WhileStmt, Nodes.Kind.RepeatStmt, Nodes.Kind.Arm, Nodes.Kind.Name, Nodes.Kind.Literal, Nodes.Kind.Group, Nodes.Kind.Binary, Nodes.Kind.Call, Nodes.Kind.Member, Nodes.Kind.Index, Nodes.Kind.Slice, Nodes.Kind.NamedArg, Nodes.Kind.VarArg, Nodes.Kind.ArrayValue, Nodes.Kind.DictValue, Nodes.Kind.Pair, Nodes.Kind.FieldInit, Nodes.Kind.IfExpr, Nodes.Kind.IsExpr, Nodes.Kind.NamePattern, Nodes.Kind.BindPattern, Nodes.Kind.IgnorePattern, Nodes.Kind.ValuePattern, Nodes.Kind.RangePattern, Nodes.Kind.FieldPattern, Nodes.Kind.CastValue, Nodes.Kind.Variadic, Nodes.Kind.Conformance:
+          null;
+      end case;
+    end for;
+  end for;
+
+  return Layout;
+end function;
+
+end unit;
+

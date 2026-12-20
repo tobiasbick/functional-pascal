@@ -1,0 +1,69 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#source)
+
+unit Compiler.Source.Units.Names;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.Scanner as Scan;
+
+// Report whether Name belongs to the reserved standard-library namespace.
+public function IsStandardUnit(Name: string): boolean;
+begin
+  return (Name.Length() > 4) and (Name[
+    0
+  ] = 'S') and (Name[1] = 't') and (Name[2] = 'd') and (Name[3] = '.');
+end function;
+
+// Return the path suffix that a file declaring unit Name must end with.
+// `Compiler.Source.Text` gives `compiler/source/text.fpas`. The standard-library
+// root stands for the `Std` segment, so `Std.Text.Format` gives `text/format.fpas`
+// when Standard is true.
+public function UnitPath(Name: string; Standard: boolean): string;
+begin
+  const Inner: string := if Standard and IsStandardUnit(Name) then
+    Strings.Slice(Name, 4, Name.Length() - 4)
+  else
+    Name
+  end if;
+  return Strings.Replace(Strings.LowerAscii(Inner), '.', '/') + '.fpas';
+end function;
+
+// Return the directory below the source root that holds the units of the namespace Name.
+// `Compiler.Source` gives `compiler/source`. The result is empty for `Std` when Standard is true.
+public function NamespaceFolder(Name: string; Standard: boolean): string;
+begin
+  if Standard and (Name = 'Std') then
+    return '';
+  end if;
+  const Path: string := UnitPath(Name, Standard);
+  return Strings.Slice(Path, 0, Path.Length() - 5);
+end function;
+
+// Report whether Name is the namespace Scope or lies below it.
+public function Within(Name: string; Scope: string): boolean;
+begin
+  return (Name = Scope) or Strings.StartsWith(Name, Scope + '.');
+end function;
+
+// Report whether Path ends with UnitPath(Name, Standard), after a directory
+// separator or at its start. Accepts `/` and `\` as separators.
+public function MatchesPath(Name: string; Path: string; Standard: boolean): boolean;
+begin
+  const Normal: string := '/' + Strings.Replace(Path, '\', '/');
+  return Strings.EndsWith(Normal, '/' + UnitPath(Name, Standard));
+end function;
+
+// Consume a dot-separated source name and return its spelling.
+public function QualifiedName(): string;
+begin
+  var Name: string := Scan.TakeName();
+  while Scan.IsSymbol('.') do
+    Scan.NextToken();
+    Name := Name + '.' + Scan.TakeName();
+  end while;
+
+  return Name;
+end function;
+
+end unit;
+

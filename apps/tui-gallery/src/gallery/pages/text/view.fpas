@@ -1,0 +1,58 @@
+// [Documentation](../../../../README.md#text)
+
+unit Gallery.Pages.Text.View;
+
+uses Std.Math.Integer as Int;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+uses Gallery.Shared.Catalog as Catalog;
+uses Gallery.Shared.Lines as Lines;
+
+type View = Views.View of G.Msg;
+
+// Show wrapping and styled text at Width cells with the theme and accent in S and Ink.
+public function Content(S: G.State; Width: int64; Ink: Tui.Style): View;
+begin
+  const Size: int64 := if S.Compact then
+    Int.Min(30, Width)
+  else
+    Width
+  end if;
+  const Sample: string := 'Build complete. Read the report for the full list of changes and the results of each check.';
+  return View.Column(
+    [
+      View.Text('Typography', Ink),
+      View.Text('Build report', Tui.Style(Bold := true)),
+      View.Text('reports/latest.txt', Tui.Style(Underlined := true)),
+      View.Text(' PASS ', Tui.Style(Inverse := true)),
+      View.Text(#10'Word wrap · ' + G.Num(Size) + ' cells', Ink)
+    ] + Lines.Wrap(Sample, Size) + [
+      View.Text('', Ink),
+      View.Link(
+        'first', if S.Compact then
+          'Use full width'
+        else
+          'Wrap at 30 cells'
+        end if, G.Msg.Wrap, Ink
+      ),
+      View.Text(#10'Appearance', Ink),
+      View.Row(
+        [
+          View.Button(
+            'theme', if S.Light then
+              'Light'
+            else
+              'Dark'
+            end if, G.Msg.Theme, true
+          ),
+          View.Button('accent', 'Accent: ' + Catalog.Accents[S.Color], G.Msg.Accent, true)
+        ], Views.Flow(Gap := 1)
+      )
+    ], Views.Flow()
+  );
+end function;
+
+end unit;
+

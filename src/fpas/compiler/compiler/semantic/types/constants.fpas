@@ -1,0 +1,534 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.Constants;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Numerics.Digits as Digits;
+uses Compiler.Source.Numerics.Magnitudes as Magnitudes;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// A signed ordinal with normalized magnitude limbs, including integers wider than int64.
+public type IntegerValue = record
+  // Empty limbs represent zero. Zero is always nonnegative.
+  public Limbs: array of int64 := [];
+  public Negative: boolean := false;
+end record;
+
+// Inclusive bounds of an ordinal label or range.
+public type Interval = record
+  // Lowest covered ordinal.
+  public Low: IntegerValue;
+  // Highest covered ordinal.
+  public High: IntegerValue;
+end record;
+
+function Make(Limbs: array of int64; Negative: boolean): IntegerValue;
+begin
+  return IntegerValue(Limbs := Limbs, Negative := Negative and (Limbs.Length() > 0));
+end function;
+
+// Convert a signed 64-bit value to an ordinal.
+public function FromInt64(OrdinalValue: int64): IntegerValue;
+begin
+  const Base: int64 := 1073741824;
+  var Rest: int64 := if OrdinalValue > 0 then
+    -OrdinalValue
+  else
+    OrdinalValue
+  end if;
+  var Limbs: array of int64 := [];
+  while Rest <> 0 do
+    Limbs := Limbs + [- (Rest mod Base)];
+    Rest := Rest div Base;
+  end while;
+
+  return Make(Limbs, OrdinalValue < 0);
+end function;
+
+// Return the negation of Item.
+public function Negated(Item: IntegerValue): IntegerValue;
+begin
+  return Make(Item.Limbs, not Item.Negative);
+end function;
+
+function Compare(Left: IntegerValue; Right: IntegerValue): int64;
+begin
+  if Left.Negative <> Right.Negative then
+    return if Left.Negative then
+      -1
+    else
+      1
+    end if;
+  end if;
+  const Order: int64 := Magnitudes.BigCompare(Left.Limbs, Right.Limbs);
+  return if Left.Negative then
+    -Order
+  else
+    Order
+  end if;
+end function;
+
+// Return whether the upper endpoint precedes the lower endpoint.
+public function Inverted(Range: Interval): boolean;
+begin
+  return Compare(Range.Low, Range.High) > 0;
+end function;
+
+// Return Item as a signed 64-bit value, or None when it does not fit.
+public function ToInt64(Item: IntegerValue): option of int64;
+begin
+  if (Compare(Item, FromInt64(-9223372036854775808)) < 0)
+    or (Compare(Item, FromInt64(9223372036854775807)) > 0)
+  then
+    return None;
+  end if;
+  var Total: int64 := 0;
+  for Slot: int64 := Item.Limbs.Length() - 1 downto 0 do
+    Total := Total * 1073741824 - Item.Limbs[Slot];
+  end for;
+
+  return Some(
+    if Item.Negative then
+      Total
+    else
+      -Total
+    end if
+  );
+end function;
+
+function ReadDigits(
+  UnitData: Model.UnitSemantics;
+  At: int64;
+  Negative: boolean
+): option of IntegerValue;
+begin
+  const Document: Directives.Document := UnitData.Source.Document;
+  const Bytes: array of uint8 := Document.Tokens;
+  if At >= Bytes.Length() then
+    return None;
+  end if;
+  const Base: int64 := if Bytes[At] = 36 then
+    16
+  else
+    10
+  end if;
+  const First: int64 := if Base = 16 then
+    At + 1
+  else
+    At
+  end if;
+  const Number: Lexeme.NumberScan := Lexeme.ScanNumber(Bytes, Document.Path, First, Base, At, true);
+  if (Number.Failure <> None) or Number.Fraction then
+    return None;
+  end if;
+  const Significant: string := Digits.StripLeadingZeros(Number.Digits);
+  const MaxDigits: int64 := if Base = 16 then
+    32
+  else
+    39
+  end if;
+  // A sentinel keeps oversized literal checks bounded by the largest supported layout.
+  if Significant.Length() > MaxDigits then
+    return Some(Make(Magnitudes.BigShiftLeft([1], 128), Negative));
+  end if;
+  const Limbs: array of int64 := Magnitudes.BigFromDigits(Significant, Base);
+  return Some(Make(Limbs, Negative));
+end function;
+
+// Return whether Id is an integer type, a subrange, or a distinct type over one of them.
+public function IsInteger(Table: Types.Table; Id: int64): boolean;
+begin
+  const Shape: Types.TypeInfo := Types.Read(Table, Id);
+  if (Shape.Tag = Types.Kind.DistinctValue) and (Shape.Parts.Length() > 0) then
+    return IsInteger(Table, Shape.Parts[0]);
+  end if;
+
+  return Shape.Tag in [Types.Kind.IntegerValue, Types.Kind.SubrangeValue];
+end function;
+
+// Read the integer or boolean literal, or the negated number, at node Id. Return None for any other
+// node.
+public function LiteralValue(UnitData: Model.UnitSemantics; Id: int64): option of IntegerValue;
+begin
+  if Id < 0 then
+    return None;
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag in [Nodes.Kind.Group, Nodes.Kind.ValuePattern] then
+    return LiteralValue(UnitData, Node.FirstChild);
+  end if;
+
+  if (Node.Tag = Nodes.Kind.Unary) and (Node.Name = '-') then
+    const Child: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+    if Child.Tag = Nodes.Kind.Literal then
+      return ReadDigits(UnitData, Child.StartByte, true);
+    end if;
+  end if;
+
+  if not (Node.Tag in [Nodes.Kind.Literal, Nodes.Kind.LiteralPattern]) then
+    return None;
+  end if;
+  const Token: Tokens.Token := Tokens.Read(UnitData.Source.Document, Node.StartByte);
+  case Token.Word of
+    when 'true':
+      return Some(FromInt64(1));
+    when 'false':
+      return Some(FromInt64(0));
+    when '-':
+      return ReadDigits(UnitData, Tokens.Read(UnitData.Source.Document, Token.Past).At, true);
+    else
+      null;
+  end case;
+
+  if Token.Tag = Tokens.Kind.Number then
+    return ReadDigits(UnitData, Token.At, false);
+  end if;
+
+  return None;
+end function;
+
+// Read an int64 literal or a Boolean ordinal in the syntax tree.
+public function Ordinal(UnitData: Model.UnitSemantics; Id: int64): option of int64;
+begin
+  case LiteralValue(UnitData, Id) of
+    when Some(const Item: IntegerValue):
+      return ToInt64(Item);
+    when None:
+      return None;
+  end case;
+end function;
+
+function Add(Left: IntegerValue; Right: IntegerValue): IntegerValue;
+begin
+  if Left.Negative = Right.Negative then
+    return Make(Magnitudes.BigAdd(Left.Limbs, Right.Limbs), Left.Negative);
+  end if;
+
+  if Magnitudes.BigCompare(Left.Limbs, Right.Limbs) >= 0 then
+    return Make(Magnitudes.BigSub(Left.Limbs, Right.Limbs), Left.Negative);
+  end if;
+
+  return Make(Magnitudes.BigSub(Right.Limbs, Left.Limbs), Right.Negative);
+end function;
+
+// Return the bit width of the canonical integer type TypeName.
+public function BitWidth(TypeName: string): int64;
+begin
+  return case TypeName of
+    when 'int8', 'uint8': 8;
+    when 'int16', 'uint16': 16;
+    when 'int32', 'uint32': 32;
+    when 'int128', 'uint128': 128;
+    else 64;
+  end case;
+end function;
+
+// Return the bit width of the integer storage of the type Id.
+public function TypeWidth(Table: Types.Table; Id: int64): int64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(Table, Id);
+  return if (Shape.Tag = Types.Kind.DistinctValue) and (Shape.Parts.Length() > 0) then
+    TypeWidth(Table, Shape.Parts[0])
+  else
+    BitWidth(Shape.Name)
+  end if;
+end function;
+
+function Unsigned(TypeName: string): boolean;
+begin
+  return TypeName in ['uint8', 'uint16', 'uint32', 'uint64', 'uint128'];
+end function;
+
+// Return whether Item fits the selected signed or unsigned integer layout.
+public function Fits(Item: IntegerValue; TypeName: string): boolean;
+begin
+  const Bits: int64 := BitWidth(TypeName);
+  const Used: int64 := Magnitudes.BigBitLength(Item.Limbs);
+  if Unsigned(TypeName) then
+    return not Item.Negative and (Used <= Bits);
+  end if;
+
+  if Used < Bits then
+    return true;
+  end if;
+
+  if not Item.Negative or (Used > Bits) then
+    return false;
+  end if;
+
+  return Magnitudes.BigCompare(Item.Limbs, Magnitudes.BigShiftLeft([1], Bits - 1)) = 0;
+end function;
+
+// Return whether OrdinalValue lies inside the inclusive Bounds.
+public function Contains(Bounds: Interval; OrdinalValue: IntegerValue): boolean;
+begin
+  return (Compare(OrdinalValue, Bounds.Low) >= 0) and (Compare(OrdinalValue, Bounds.High) <= 0);
+end function;
+
+function Shift(
+  Item: IntegerValue;
+  Count: int64;
+  Bits: int64;
+  Signed: boolean;
+  Operator: string
+): IntegerValue;
+begin
+  if Count = 0 then
+    return Item;
+  end if;
+  const Modulus: array of int64 := Magnitudes.BigShiftLeft([1], Bits);
+  if Operator = 'shr' then
+    // Shift the unsigned bit pattern. A nonzero count clears the sign bit.
+    const Divisor: array of int64 := Magnitudes.BigShiftLeft([1], Count);
+    const Numerator: array of int64 := if Item.Negative then
+      Magnitudes.BigSub(Modulus, Item.Limbs)
+    else
+      Item.Limbs
+    end if;
+    return Make(Magnitudes.BigDivMod(Numerator, Divisor, false), false);
+  end if;
+  const Raised: array of int64 := Magnitudes.BigShiftLeft(Item.Limbs, Count);
+  var Value: array of int64 := Magnitudes.BigDivMod(Raised, Modulus, true);
+  if Item.Negative and (Value.Length() > 0) then
+    Value := Magnitudes.BigSub(Modulus, Value);
+  end if;
+
+  if Signed and (Magnitudes.BigBitLength(Value) = Bits) then
+    return Make(Magnitudes.BigSub(Modulus, Value), true);
+  end if;
+
+  return Make(Value, false);
+end function;
+
+// Apply the integer operator Operator to Left and Right. TypeName gives the width for shifts. Return
+// None for an undefined result or another operator.
+public function Arithmetic(
+  Left: IntegerValue;
+  Right: IntegerValue;
+  Operator: string;
+  TypeName: string
+): option of IntegerValue;
+begin
+  const Negative: boolean := Left.Negative <> Right.Negative;
+  case Operator of
+    when '+':
+      return Some(Add(Left, Right));
+    when '-':
+      return Some(Add(Left, Negated(Right)));
+    when '*':
+      return Some(Make(Magnitudes.BigMul(Left.Limbs, Right.Limbs), Negative));
+    when 'div', 'mod':
+      if Right.Limbs.Length() = 0 then
+        return None;
+      end if;
+      const Remainder: boolean := Operator = 'mod';
+      return Some(
+        Make(
+          Magnitudes.BigDivMod(Left.Limbs, Right.Limbs, Remainder),
+          if Remainder then
+            Left.Negative
+          else
+            Negative
+          end if
+        )
+      );
+    when 'shl', 'shr':
+      if not Fits(Left, TypeName) then
+        return None;
+      end if;
+
+      case ToInt64(Right) of
+        when Some(const Count: int64) if (Count >= 0) and (Count < BitWidth(TypeName)):
+          return Some(Shift(Left, Count, BitWidth(TypeName), not Unsigned(TypeName), Operator));
+        when Some(_), None:
+          return None;
+      end case;
+    else
+      return None;
+  end case;
+end function;
+
+// The signature of a later constant can still be pending. Follow its transparent aliases
+// without resolving unrelated declarations or accepting a different numeric type.
+function Int64Binding(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol
+): boolean;
+begin
+  var Current: Model.Symbol := Entry;
+  var Seen: array of int64 := [];
+  while Current.TypeId = Types.Pending do
+    if (Current.Id in Seen) or (Current.OwnerUnit <> UnitData.UnitId) or (Current.NodeId < 0) then
+      return false;
+    end if;
+
+    const Node: Nodes.Node := Model.NodeAt(UnitData, Current.NodeId);
+    if Node.Tag = Nodes.Kind.SubrangeType then
+      return true;
+    end if;
+
+    if (Current.Kind = Model.SymbolKind.TypeName) and (Node.Tag <> Nodes.Kind.TypeAlias) then
+      return false;
+    end if;
+    const Id: int64 := Pool.ChildOf(UnitData.Source.Tree, Node, Nodes.Kind.NamedType);
+    if Id < 0 then
+      return false;
+    end if;
+    const Name: string := Model.NodeAt(UnitData, Id).Name;
+    if Name = 'int64' then
+      return true;
+    end if;
+
+    const Target: int64 := Scopes.Resolve(State, UnitData, Scopes.Frame(), Name);
+    if Target < 0 then
+      return false;
+    end if;
+
+    Seen := Seen + [Current.Id];
+    Current := Model.SymbolAt(State, Target);
+    if Current.Kind <> Model.SymbolKind.TypeName then
+      return false;
+    end if;
+  end while;
+
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Current.TypeId);
+  return (Shape.Tag = Types.Kind.SubrangeValue)
+    or ((Shape.Tag = Types.Kind.IntegerValue) and (Shape.Name = 'int64'));
+end function;
+
+// Each operation in an array length or subrange bound must produce an int64.
+function Evaluate(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Seen: array of int64
+): option of int64;
+begin
+  if Id < 0 then
+    return None;
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag in [Nodes.Kind.Group, Nodes.Kind.ValuePattern] then
+    return Evaluate(State, UnitData, Scope, Node.FirstChild, Seen);
+  elsif Node.Tag = Nodes.Kind.Binary then
+    const Left: int64 := try Evaluate(State, UnitData, Scope, Node.FirstChild, Seen);
+    const Right: int64 := try Evaluate(State, UnitData, Scope, Node.LastChild, Seen);
+    return ToInt64(try Arithmetic(FromInt64(Left), FromInt64(Right), Node.Name, 'int64'));
+  elsif (Node.Tag = Nodes.Kind.Unary) and (Node.Name = '-') then
+    const Child: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+    if Child.Tag = Nodes.Kind.Literal then
+      // The sign belongs to the literal, including the minimum signed value.
+      if Tokens.Read(UnitData.Source.Document, Child.StartByte).Tag <> Tokens.Kind.Number then
+        return None;
+      end if;
+
+      return Ordinal(UnitData, Id);
+    end if;
+
+    const Item: int64 := try Evaluate(State, UnitData, Scope, Node.FirstChild, Seen);
+    return ToInt64(Negated(FromInt64(Item)));
+  elsif Node.Tag in [Nodes.Kind.NamePattern, Nodes.Kind.Name, Nodes.Kind.Member] then
+    if (Node.Tag = Nodes.Kind.NamePattern) and (Node.FirstChild >= 0) then
+      return None;
+    end if;
+    var Target: int64 := -1;
+    if Node.Tag = Nodes.Kind.Member then
+      const Base: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+      if Base.Tag = Nodes.Kind.Name then
+        Target := Scopes.Imported(State, UnitData, Base.Name, Node.Name);
+      end if;
+    else
+      const Name: Scopes.PathName := Scopes.Split(Node.Name);
+      Target := if Name.Rest = '' then
+        Scopes.Lookup(UnitData, Scope, Name.First)
+      else
+        Scopes.Imported(State, UnitData, Name.First, Name.Rest)
+      end if;
+    end if;
+
+    if (Target < 0) or (Target in Seen) then
+      return None;
+    end if;
+    const Entry: Model.Symbol := Model.SymbolAt(State, Target);
+    if Entry.IsMutable or (Entry.NodeId < 0) or not (Entry.Kind in [
+      Model.SymbolKind.Constant,
+      Model.SymbolKind.LocalBinding
+    ])
+    then
+      return None;
+    end if;
+
+    if not Int64Binding(State, UnitData, Entry) then
+      return None;
+    end if;
+
+    if Entry.OwnerUnit = UnitData.UnitId then
+      const Binding: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+      return Evaluate(State, UnitData, Scope, Binding.LastChild, Seen + [Target]);
+    end if;
+    const Source: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
+    const Binding: Nodes.Node := Model.NodeAt(Source, Entry.NodeId);
+    return Evaluate(State, Source, Scopes.Frame(), Binding.LastChild, Seen + [Target]);
+  end if;
+
+  if (Node.Tag = Nodes.Kind.Literal)
+    and (Tokens.Read(UnitData.Source.Document, Node.StartByte).Tag = Tokens.Kind.Number)
+  then
+    return Ordinal(UnitData, Id);
+  end if;
+
+  return None;
+end function;
+
+// Evaluate the integer expression at Id in UnitData using Scope and State to resolve constants.
+// Return None for a nonconstant expression, an invalid operation or an out-of-range value.
+public function Int64Constant(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64
+): option of int64;
+begin
+  return Evaluate(State, UnitData, Scope, Id, []);
+end function;
+
+// Return whether Prior's inclusive intervals cover every ordinal in Needed.
+public function Covered(Needed: Interval; Prior: array of Interval): boolean;
+begin
+  var Next: IntegerValue := Needed.Low;
+  while Compare(Next, Needed.High) <= 0 do
+    var Found: boolean := false;
+    var Furthest: IntegerValue := Next;
+    for Row: Interval in Prior do
+      if (Compare(Row.Low, Next) <= 0) and (Compare(Row.High, Next) >= 0) then
+        Found := true;
+        if Compare(Row.High, Furthest) > 0 then
+          Furthest := Row.High;
+        end if;
+      end if;
+    end for;
+
+    if not Found then
+      return false;
+    end if;
+
+    if Compare(Furthest, Needed.High) >= 0 then
+      return true;
+    end if;
+
+    Next := Add(Furthest, FromInt64(1));
+  end while;
+
+  return false;
+end function;
+
+end unit;
+

@@ -1,0 +1,167 @@
+// [Documentation](../../../../../../../docs/pascal/std/ui/gui/canvas.md)
+
+unit Std.Ui.Gui.Canvas.Bars.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Canvas as D;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Cui as R;
+
+library Cui 'cui';
+
+// UTF-8 text held until the frame ends.
+public type Text = cpointer of C.Char;
+
+// ABI of cui_toolbar_opts.
+@C.Layout
+public type Bar = record
+  public Reserved: int32 := 0;
+  public NoBorder: boolean := false;
+  public Style: int32;
+end record;
+
+// ABI of cui_tool_opts.
+@C.Layout
+public type Tool = record
+  public Reserved: int32 := 0;
+  public Label: option of Text := None;
+  public Hint: option of Text := None;
+  public Keys: option of Text := None;
+  public Toggle: option of cpointer of boolean := None;
+  public Disabled: boolean := false;
+  public Tone: F.Tone := F.Tone.Neutral;
+  public Flyout: boolean := false;
+end record;
+
+// ABI of cui_toolbar_radio_opts.
+@C.Layout
+public type Radio = record
+  public Reserved: int32 := 0;
+  public Names: cpointer of Text;
+end record;
+
+// ABI of cui_result_card_opts.
+@C.Layout
+public type ResultStyle = record
+  public Reserved: int32 := 0;
+  public Caption: option of Text;
+  public Badge: option of Text;
+  public Tone: F.Tone := F.Tone.Neutral;
+  public Width: int32;
+  public Height: int32;
+  public Size: R.Extent;
+  public Aspect: float32 := 0.0;
+end record;
+
+// ABI of cui_selection_action.
+@C.Layout
+public type Action = record
+  public Icon: Text;
+  public Label: Text;
+  public Tone: F.Tone := F.Tone.Neutral;
+end record;
+
+// ABI of cui_selection_bar_opts.
+@C.Layout
+public type Bulk = record
+  public Reserved: int32 := 0;
+  public Selected: cpointer of boolean;
+  public Count: int32;
+  public Caption: option of Text := None;
+  public Anchor: uint32;
+  public NoEscape: boolean := false;
+end record;
+
+// Begin a toolbar with Id and Style.
+public procedure Start(
+  Ui: R.Context;
+  Id: Text;
+  var Style: Bar
+) external Cui name 'cui_toolbar_begin';
+
+// Close the toolbar and draw overflow items.
+public procedure Finish(Ui: R.Context) external Cui name 'cui_toolbar_end';
+
+// Open a raised group.
+public procedure Group(Ui: R.Context) external Cui name 'cui_toolbar_group_begin';
+
+// Close the group.
+public procedure EndGroup(Ui: R.Context) external Cui name 'cui_toolbar_group_end';
+
+// Separate actions.
+public procedure Divider(Ui: R.Context) external Cui name 'cui_toolbar_separator';
+
+// Return true when the button activates.
+public function Button(
+  Ui: R.Context;
+  Icon: option of Text;
+  var Style: Tool
+): boolean external Cui name 'cui_toolbar_button_ex';
+
+// Return true when the main action activates.
+public function Primary(
+  Ui: R.Context;
+  Icon: Text;
+  var Style: Tool
+): boolean external Cui name 'cui_toolbar_primary_ex';
+
+// Return true when the mode changes.
+public function Modes(
+  Ui: R.Context;
+  Id: Text;
+  Icons: cpointer of Text;
+  Count: int32;
+  var Value: int32;
+  var Style: Radio
+): boolean external Cui name 'cui_toolbar_radio_ex';
+
+// Advance the value on click.
+public function Cycle(
+  Ui: R.Context;
+  Id: Text;
+  Names: cpointer of Text;
+  Count: int32;
+  var Value: int32;
+  var Style: Tool
+): boolean external Cui name 'cui_toolbar_cycle_ex';
+
+// Edit Value and return format flags.
+public function FormatBar(
+  Ui: R.Context;
+  Id: Text;
+  var Value: D.Format;
+  Style: option of cpointer of C.Untyped
+): int32 external Cui name 'cui_format_bar_ex';
+
+// Return true when the image activates.
+public function Picture(
+  Ui: R.Context;
+  Id: Text;
+  Texture: uint64;
+  Title: Text;
+  var Style: ResultStyle
+): boolean external Cui name 'cui_result_card_ex';
+
+// Draw the anchored action bar and return its selection.
+public function Selection(
+  Ui: R.Context;
+  Id: Text;
+  Count: int32;
+  Actions: cpointer of Action;
+  Length: int32;
+  var Style: Bulk
+): int32 external Cui name 'cui_selection_bar_ex';
+
+// Draw a glyph in the current row.
+public procedure Icon(
+  Ui: R.Context;
+  Glyph: Text;
+  Size: float32;
+  Color: R.Color
+) external Cui name 'cui_icon';
+
+// Scope a repeated row.
+public procedure Push(Ui: R.Context; Index: int32) external Cui name 'cui_push_id_int';
+
+end unit;
+

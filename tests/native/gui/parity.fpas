@@ -1,0 +1,450 @@
+// [Documentation](../../../docs/pascal/std/ui/behavior.md#desktop-tests)
+
+unit Gui.Parity;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Navigation.Native as Native;
+uses Gui.Rendering.Frame as Render;
+uses Gui.Selection.Native as Choice;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+procedure Move(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+@C.Layout
+type PopupOptions = record
+  // Reserved in the CUI popup options.
+  public Reserved: int32 := 0;
+  // Placement in the CUI popup options.
+  public Placement: int32 := 0;
+  // Width in the CUI popup options.
+  public Width: float32 := 0.0;
+  // Padding in the CUI popup options.
+  public Padding: float32 := 0.0;
+  // Gap in the CUI popup options.
+  public Gap: float32 := 0.0;
+end record;
+
+function PopupBegin(
+  Ui: Raw.Context;
+  Name: cpointer of C.Char;
+  Options: cpointer of PopupOptions
+): boolean external Cui name 'cui_popover_begin';
+
+procedure TogglePopup(
+  Ui: Raw.Context;
+  Name: cpointer of C.Char
+) external Cui name 'cui_popover_toggle';
+
+procedure ClosePopup(
+  Ui: Raw.Context;
+  Name: cpointer of C.Char
+) external Cui name 'cui_popover_close';
+
+function ContextBegin(
+  Ui: Raw.Context;
+  Name: cpointer of C.Char
+): boolean external Cui name 'cui_context_menu_begin';
+
+procedure ContextEnd(Ui: Raw.Context) external Cui name 'cui_context_menu_end';
+
+procedure PopupEnd(Ui: Raw.Context) external Cui name 'cui_popover_end';
+
+function Visible(
+  Ui: Raw.Context;
+  Name: cpointer of C.Char
+): boolean external Cui name 'cui_popover_is_open';
+
+function Activity(
+  Ui: Raw.Context;
+  Title: cpointer of C.Char;
+  Options: option of cpointer of C.Untyped
+): boolean external Cui name 'cui_list_item_ex';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+type View = Gui.View of int64;
+
+type Kind = enum
+  Push;
+  Check;
+  Switcher;
+  Chip;
+  Radio;
+  Rating;
+  Tabs;
+  Pills;
+  Segments;
+  Pager;
+  Trail;
+  Recent;
+  Filters;
+  Context;
+end enum;
+
+function Toggle(Value: boolean): int64;
+begin
+  return if Value then
+    1
+  else
+    0
+  end if;
+end function;
+
+function Pick(Value: int32): int64;
+begin
+  return cast Value as int64;
+end function;
+
+function Select(Value: int64): int64;
+begin
+  return Value;
+end function;
+
+function Lift(Value: int64): int64;
+begin
+  return 100 + Value;
+end function;
+
+function Describe(K: Kind; State: int64): View;
+begin
+  const Items: array of Nav.Segment := [
+    Nav.Segment(Caption := 'Account'),
+    Nav.Segment(Caption := 'Password')
+  ];
+  return case K of
+    when Kind.Recent: View.ListItem('target', 'Action', '', '', 1);
+    when Kind.Filters: View.Group(
+      [
+        View.StyledButton(
+          'target',
+          'Action',
+          Nav.ButtonStyle(Popup := Nav.PopupAction.Toggle('filters')),
+          1
+        ),
+        View.Popover(
+          'filters',
+          280.0,
+          View.StyledButton(
+            'apply',
+            'Apply',
+            Nav.ButtonStyle(Popup := Nav.PopupAction.Close('filters')),
+            2
+          )
+        )
+      ]
+    );
+    when Kind.Context: View.Group(
+      [
+        View.CardSurface(
+          Layout.CardOptions(
+            Id := Some('ctx-area'),
+            Hoverable := true,
+            Muted := true,
+            Padding := 28.0
+          ),
+          [View.Text('Right click this area')],
+          None
+        ),
+        View.ContextMenu(
+          'ctx',
+          [Nav.MenuEntry.Separator, Nav.MenuEntry.Item('Cut', '', '', false, false)],
+          function(Index: int64): int64 begin
+            return Index;
+          end function
+        )
+      ]
+    );
+    when Kind.Push: View.Button('target', 'Action', 1, true);
+    when Kind.Check: View.Checkbox('target', 'Action', State = 1, Toggle);
+    when Kind.Switcher: View.Switch('target', 'Action', State = 1, Toggle);
+    when Kind.Chip: View.Chip('target', 'Action', State = 1, Toggle);
+    when Kind.Radio: View.Radio('target', 'Action', cast State as int32, 1, '', Pick);
+    when Kind.Rating: View.Rating('target', cast State as int32, 5, Pick);
+    when Kind.Tabs: View.Tabs('target', ['Account', 'Password'], State, Select, View.Empty);
+    when Kind.Pills: View.PillTabs('target', Items, State, Select);
+    when Kind.Segments: View.Segmented('target', Items, State, Nav.Size.Medium, false, Select);
+    when Kind.Pager: View.Pagination('target', State, 12, Select);
+    when Kind.Trail: View.Breadcrumb(['Home', 'Projects', 'Settings'], false, Select);
+  end case;
+end function;
+
+function Direct(Ui: Raw.Context; K: Kind; State: int64): array of int64;
+begin
+  const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Box.Store(0, Raw.BoxOptions(Width := Fill, Height := Fill, Padding := 16.0, Gap := 8.0));
+  discard Raw.Box(Ui, Box.Address());
+  const Label: cpointer of C.Char := Raw.FrameText(Ui, 'Action').Unwrap();
+  const Id: cpointer of C.Char := Raw.FrameText(Ui, 'target').Unwrap();
+  var Flag: boolean := State = 1;
+  var Index: int32 := cast State as int32;
+  var Changed: boolean := false;
+  case K of
+    when Kind.Recent:
+      Changed := Activity(Ui, Label, None);
+      Index := 1;
+    when Kind.Filters:
+      const Popup: cpointer of C.Char := Raw.FrameText(Ui, 'filters').Unwrap();
+      Changed := Raw.Button(Ui, Label, None);
+      Index := 1;
+      if Changed then
+        TogglePopup(Ui, Popup);
+      end if;
+
+      using const Options: C.Block of PopupOptions := C.Allocate(1);
+      Options.Store(0, PopupOptions(Width := 280.0));
+      if PopupBegin(Ui, Popup, Options.Address()) then
+        if Raw.Button(Ui, Raw.FrameText(Ui, 'Apply').Unwrap(), None) then
+          Changed := true;
+          Index := 2;
+          ClosePopup(Ui, Popup);
+        end if;
+
+        PopupEnd(Ui);
+      end if;
+    when Kind.Context:
+      using const Card: C.Block of Raw.CardOptions := C.Allocate(1);
+      Card.Store(
+        0,
+        Raw.CardOptions(
+          Id := Some(Raw.FrameText(Ui, 'ctx-area').Unwrap()),
+          Hoverable := true,
+          Muted := true,
+          Padding := 28.0
+        )
+      );
+      discard Raw.Card(Ui, Some(Card.Address()));
+      Raw.Label(Ui, Raw.FrameText(Ui, 'Right click this area').Unwrap());
+      Raw.EndCard(Ui);
+      if ContextBegin(Ui, Raw.FrameText(Ui, 'ctx').Unwrap()) then
+        Native.MenuSeparator(Ui);
+        using const Options: C.Block of Native.MenuItemOptions := C.Allocate(1);
+        Options.Store(0, Native.MenuItemOptions());
+        Changed := Native.MenuItem(Ui, Raw.FrameText(Ui, 'Cut').Unwrap(), Options.Address());
+        ContextEnd(Ui);
+      end if;
+
+      Index := 1;
+    when Kind.Push:
+      Changed := Raw.Button(Ui, Label, None);
+      Index := 1;
+    when Kind.Check:
+      Changed := Raw.Checkbox(Ui, Label, var Flag, None);
+    when Kind.Switcher:
+      Changed := Raw.Switch(Ui, Label, var Flag, None);
+    when Kind.Chip:
+      Changed := Choice.Chip(Ui, Label, var Flag, None);
+    when Kind.Radio:
+      using const Check: C.Block of Choice.CheckOptions := C.Allocate(1);
+      Check.Store(0, Choice.CheckOptions());
+      Changed := Choice.Radio(Ui, Label, var Index, 1, Check.Address());
+    when Kind.Rating:
+      Changed := Choice.Rating(Ui, Id, var Index, 5);
+    when Kind.Pager:
+      Changed := Native.Pagination(Ui, Id, var Index, 12);
+    when Kind.Trail:
+      using const Path: C.Block of cpointer of C.Char := C.Allocate(3);
+      Path.Store(0, Raw.FrameText(Ui, 'Home').Unwrap());
+      Path.Store(1, Raw.FrameText(Ui, 'Projects').Unwrap());
+      Path.Store(2, Raw.FrameText(Ui, 'Settings').Unwrap());
+      Index := Native.Breadcrumb(Ui, Path.Address(), 3);
+      Changed := Index >= 0;
+    when Kind.Tabs, Kind.Pills, Kind.Segments:
+      using const Names: C.Block of cpointer of C.Char := C.Allocate(2);
+      Names.Store(0, Raw.FrameText(Ui, 'Account').Unwrap());
+      Names.Store(1, Raw.FrameText(Ui, 'Password').Unwrap());
+      using const Icons: C.Block of option of cpointer of C.Char := C.Allocate(2);
+      Icons.Store(0, None);
+      Icons.Store(1, None);
+      if K = Kind.Segments then
+        using const Options: C.Block of Native.SegmentOptions := C.Allocate(1);
+        Options.Store(
+          0,
+          Native.SegmentOptions(
+            Size := Nav.Size.Medium,
+            FullWidth := false,
+            Icons := Icons.Address()
+          )
+        );
+        Changed := Native.Segmented(Ui, Id, Names.Address(), 2, var Index, Options.Address());
+      elsif K = Kind.Pills then
+        using const Pills: C.Block of Native.TabOptions := C.Allocate(1);
+        Pills.Store(0, Native.TabOptions(Icons := Icons.Address()));
+        Changed := Raw.Tabs(Ui, Id, Names.Address(), 2, var Index, Some(C.Erase(Pills.Address())));
+      else
+        Changed := Raw.Tabs(Ui, Id, Names.Address(), 2, var Index, None);
+      end if;
+  end case;
+
+  Raw.EndBox(Ui);
+  if not Changed then
+    return [];
+  end if;
+
+  if K in [Kind.Check, Kind.Switcher, Kind.Chip] then
+    return [Lift(Toggle(Flag))];
+  end if;
+
+  return [Lift(Pick(Index))];
+end function;
+
+procedure Compare(K: Kind; X: float32; Y: float32; Again: array of int64);
+  function Frame(
+    Reference: Raw.Context;
+    Actual: Raw.Context;
+    var Buffers: Editors.Table;
+    var State: int64
+  ): array of int64;
+  begin
+    BeginFrame(Reference, 0.016);
+    const Expected: array of int64 := Direct(Reference, K, State);
+    EndFrame(Reference);
+    BeginFrame(Actual, 0.016);
+    const Messages: array of int64 := Render.Paint(
+      Actual,
+      Mapping.MapView(Describe(K, State), Lift, ''),
+      var Buffers,
+      1,
+      None,
+      false,
+      Some(16.0),
+      []
+    ).Unwrap();
+    EndFrame(Actual);
+    Assert.Equal(Expected, Messages);
+    if Messages.Length() = 1 then
+      State := Messages[0] - 100;
+    end if;
+
+    return Messages;
+  end function;
+
+begin
+  const Reference: Raw.Context := Create(None).Unwrap();
+  const Actual: Raw.Context := Create(None).Unwrap();
+  var Buffers: Editors.Table := Editors.Open();
+  var State: int64 := 0;
+  const Empty: array of int64 := [];
+  Size(Reference, 760.0, 480.0, 1.0);
+  Size(Actual, 760.0, 480.0, 1.0);
+  Assert.Equal(Empty, Frame(Reference, Actual, var Buffers, var State));
+  Move(Reference, X, Y);
+  Move(Actual, X, Y);
+  Assert.Equal(Empty, Frame(Reference, Actual, var Buffers, var State));
+  const Button: int32 := if K = Kind.Context then
+    1
+  else
+    0
+  end if;
+  for Cycle: int64 := 1 to 2 do
+    Mouse(Reference, Button, true);
+    Mouse(Actual, Button, true);
+    const Press: array of int64 := Frame(Reference, Actual, var Buffers, var State);
+    Mouse(Reference, Button, false);
+    Mouse(Actual, Button, false);
+    const Release: array of int64 := Frame(Reference, Actual, var Buffers, var State);
+    if K = Kind.Context then
+      Assert.Equal(Empty, Press + Release);
+      Assert.Equal(Empty, Frame(Reference, Actual, var Buffers, var State));
+      for Down: boolean in [true, false] do
+        Key(Reference, 10, Down, 0);
+        Key(Actual, 10, Down, 0);
+        Assert.Equal(Empty, Frame(Reference, Actual, var Buffers, var State));
+      end for;
+      const Code: int32 := if Cycle = 1 then
+        2
+      else
+        3
+      end if;
+      Key(Reference, Code, true, 0);
+      Key(Actual, Code, true, 0);
+      const Selection: array of int64 := Frame(Reference, Actual, var Buffers, var State);
+      if Cycle = 1 then
+        Assert.Equal([101], Selection);
+      else
+        Assert.Equal(Empty, Selection);
+      end if;
+
+      Key(Reference, Code, false, 0);
+      Key(Actual, Code, false, 0);
+    elsif Cycle = 1 then
+      Assert.Equal([101], Press + Release);
+    else
+      Assert.Equal(Again, Press + Release);
+    end if;
+
+    Assert.Equal(Empty, Frame(Reference, Actual, var Buffers, var State));
+    if K = Kind.Filters then
+      using const Name: C.Block of C.Char := C.TextBlock('###filters');
+      Assert.Equal(Cycle = 1, Visible(Actual, Name.Address()));
+      Move(Reference, 48.0, 90.0);
+      Move(Actual, 48.0, 90.0);
+      for Tick: int64 := 1 to 12 do
+        Assert.Equal(Empty, Frame(Reference, Actual, var Buffers, var State));
+      end for;
+    end if;
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Reference);
+  Destroy(Actual);
+end procedure;
+
+// Compare each event with an independent CUI context, then commit and redraw.
+public procedure Run();
+begin
+  Compare(Kind.Recent, 32.0, 30.0, [101]);
+  Compare(Kind.Filters, 32.0, 30.0, [102]);
+  Compare(Kind.Context, 32.0, 30.0, []);
+  Compare(Kind.Push, 32.0, 30.0, [101]);
+  Compare(Kind.Check, 25.0, 25.0, [100]);
+  Compare(Kind.Switcher, 25.0, 25.0, [100]);
+  Compare(Kind.Chip, 30.0, 30.0, [100]);
+  Compare(Kind.Radio, 25.0, 25.0, []);
+  Compare(Kind.Rating, 26.0, 26.0, [100]);
+  Compare(Kind.Tabs, 130.0, 30.0, []);
+  Compare(Kind.Pills, 130.0, 30.0, []);
+  Compare(Kind.Segments, 130.0, 30.0, []);
+  Compare(Kind.Pager, 100.0, 30.0, []);
+  Compare(Kind.Trail, 95.0, 25.0, [101]);
+end procedure;
+
+end unit;
+

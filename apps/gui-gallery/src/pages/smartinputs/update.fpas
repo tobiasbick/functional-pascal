@@ -1,0 +1,51 @@
+// [Documentation](../../../README.md#smart-inputs)
+
+unit Pages.SmartInputs.Update;
+
+uses Std.Ui.Gui.Inputs as Fields;
+
+uses Pages.SmartInputs.State as Local;
+
+// Apply Input to the current page Model.
+public function Update(Model: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := Model;
+  case Input of
+    when Local.Message.SetRoadmap(const Value: string):
+      Next.Roadmap := Value;
+    when Local.Message.SetOwner(const Value: string):
+      Next.Owner := Value;
+    when Local.Message.SetOpacity(const Value: float32):
+      Next.Opacity := Value;
+    when Local.Message.SetRadius(const Value: float32):
+      Next.Radius := Value;
+    when Local.Message.SetBlur(const Value: float32):
+      Next.Blur := Value;
+    when Local.Message.SetAmount(const Value: float64):
+      Next.Amount := Value;
+    when Local.Message.SetSalary(const Value: float64):
+      Next.Salary := Value;
+    when Local.Message.SetUrl(const Value: string):
+      Next.Url := Value;
+    when Local.Message.SetWeight(const Value: string):
+      Next.Weight := Value;
+    when Local.Message.SetPaletteKey(const Value: Fields.Combo):
+      Next.PaletteKey := Value;
+    when Local.Message.SetSearchKey(const Value: Fields.Combo):
+      Next.SearchKey := Value;
+    when Local.Message.SetReleaseText(const Value: string):
+      Next.ReleaseText := Value;
+    when Local.Message.SetEmoji(const Value: Fields.EmojiChange):
+      Next.Emoji := Value.State;
+      if Model.ReleaseText.ToUtf8Bytes().Length() + Value.Selected.ToUtf8Bytes().Length() < 160 then
+        Next.ReleaseText := Model.ReleaseText + Value.Selected;
+      end if;
+    when Local.Message.Preview:
+      null;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

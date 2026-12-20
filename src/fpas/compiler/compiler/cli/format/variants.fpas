@@ -1,0 +1,310 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Format.Variants;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Builder as Builder;
+
+uses Compiler.Cli.Format.Imports as Imports;
+uses Compiler.Cli.Format.Structure as Structure;
+uses Compiler.Cli.Format.Text as Source;
+uses Compiler.Cli.Format.Wrap as Wrap;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+
+// Output and original byte locations for a formatting operation.
+public type Formatted = record
+  // Formatted source and any import changes, in source order.
+  public Content: string;
+  public ImportChanges: array of int64;
+  // First formatting change in each changed target region.
+  public RegionChanges: array of int64;
+end record;
+
+type PlanResult = result of (Formatted, array of Diagnostics.Diagnostic);
+
+type Parsed = record
+  public Platform: Directives.Platform;
+  public Syntax: Pool.SyntaxFile;
+end record;
+
+type Edit = record
+  public First: int64;
+  public Past: int64;
+  public Replacement: string;
+end record;
+
+function Before(Left: Edit; Right: Edit): boolean;
+begin
+  return Left.First < Right.First;
+end function;
+
+function Apply(Data: array of uint8; Edits: array of Edit): option of string;
+begin
+  var Output: Builder.Buffer := Builder.Empty();
+  var Copied: int64 := 0;
+  for Item: Edit in Arrays.SortBy(Edits, Before) do
+    if Item.First < Copied then
+      return None;
+    end if;
+
+    Builder.Append(var Output, Text.Decode(Data, Copied, Item.First));
+    Builder.Append(var Output, Item.Replacement);
+    Copied := Item.Past;
+  end for;
+
+  Builder.Append(var Output, Text.Decode(Data, Copied, Data.Length()));
+  return Some(Builder.Finish(Output));
+end function;
+
+function PreservationFailure(Path: string): PlanResult;
+begin
+  return Error(
+    [
+      Diagnostics.Diagnostic(
+        Code := Codes.UnsafeFormat,
+        Phase := 'format',
+        Source := Diagnostics.Location(FilePath := Path),
+        Message := 'Formatting could not preserve syntax, tokens, comments, or target regions.'
+      )
+    ]
+  );
+end function;
+
+function IsTargetError(Document: Directives.Document): boolean;
+begin
+  return case Document.Failure of
+    when Some(const Issue: Diagnostics.Diagnostic): Issue.Code = Codes.ActiveError;
+    when None: false;
+  end case;
+end function;
+
+function ForParsing(Document: Directives.Document): Directives.Document;
+begin
+  var SourceFile: Directives.Document := Document;
+  if IsTargetError(Document) then
+    SourceFile.Failure := None;
+  end if;
+
+  return SourceFile;
+end function;
+
+function NextHidden(Document: Directives.Document; Index: int64): Directives.HiddenRange;
+begin
+  if Index < Document.Hidden.Length() then
+    return Document.Hidden[Index];
+  end if;
+  const EndByte: int64 := Document.Text.Length();
+  return Directives.HiddenRange(First := EndByte, Past := EndByte);
+end function;
+
+function HasRegion(Regions: array of Edit; First: int64; Past: int64): boolean;
+begin
+  return Arrays.Any(
+    Regions, function(Item: Edit): boolean begin
+      return (Item.First = First) and (Item.Past = Past);
+    end function
+  );
+end function;
+
+procedure CollectRegions(
+  var Regions: array of Edit;
+  Original: Directives.Document;
+  Rendered: Directives.Document
+);
+begin
+  var First: int64 := 0;
+  var Start: int64 := 0;
+  for Index: int64 := 0 to Original.Hidden.Length() do
+    const Old: Directives.HiddenRange := NextHidden(Original, Index);
+    const New: Directives.HiddenRange := NextHidden(Rendered, Index);
+    if (First < Old.First) or (Start < New.First) then
+      // The first selection containing a shared region determines its layout.
+      if not HasRegion(Regions, First, Old.First) then
+        Regions := Regions + [
+          Edit(
+            First := First, Past := Old.First, Replacement := Text.Decode(
+              Rendered.Text, Start, New.First
+            )
+          )
+        ];
+      end if;
+    end if;
+
+    First := Old.Past;
+    Start := New.Past;
+  end for;
+end procedure;
+
+function Covered(Document: Directives.Document; Regions: array of Edit): boolean;
+begin
+  var First: int64 := 0;
+  for Index: int64 := 0 to Document.Hidden.Length() do
+    const Fence: Directives.HiddenRange := NextHidden(Document, Index);
+    if (First < Fence.First) and not HasRegion(Regions, First, Fence.First) then
+      return false;
+    end if;
+
+    First := Fence.Past;
+  end for;
+
+  return true;
+end function;
+
+function Changes(Data: array of uint8; Regions: array of Edit): array of int64;
+begin
+  var Offsets: array of int64 := [];
+  for Region: Edit in Arrays.SortBy(Regions, Before) do
+    const Bytes: array of uint8 := Region.Replacement.ToUtf8Bytes();
+    var Count: int64 := 0;
+    while (Region.First + Count < Region.Past) and (Count < Bytes.Length())
+      and (Data[Region.First + Count] = Bytes[Count]) do
+      Count := Count + 1;
+    end while;
+
+    if (Region.First + Count <> Region.Past) or (Count <> Bytes.Length()) then
+      // Start a diagnostic at the beginning of the changed line.
+      Offsets := Offsets + [Text.LineStart(Data, Region.First + Count)];
+    end if;
+  end for;
+
+  return Offsets;
+end function;
+
+// Format the UTF-8 bytes from Path under all directive selections. Return the complete text
+// and the byte locations used for check diagnostics, or the source diagnostics on failure.
+public function Plan(Path: string; Data: array of uint8): PlanResult;
+begin
+  var Valid: array of Parsed := [];
+  var Invalid: array of Pool.SyntaxFile := [];
+  var TargetFailure: array of Diagnostics.Diagnostic := [];
+  var ImportEdits: array of Edit := [];
+  var ImportChanges: array of int64 := [];
+  const Ending: string := Source.Newline(Data);
+  for View: Directives.View in Directives.FormattingViews(Path, Data) do
+    const Document: Directives.Document := ForParsing(View.Document);
+    case Document.Failure of
+      when Some(const Issue: Diagnostics.Diagnostic):
+        return Error([Issue]);
+      when None:
+        null;
+    end case;
+    const Syntax: Pool.SyntaxFile := Parser.ParseFile(Document);
+    if Syntax.ParseDiagnostics.Length() > 0 then
+      case View.Document.Failure of
+        when Some(const Issue: Diagnostics.Diagnostic):
+          TargetFailure := [Issue];
+        when None:
+          Invalid := Invalid + [Syntax];
+      end case;
+
+      continue;
+    end if;
+
+    Valid := Valid + [Parsed(Platform := View.Platform, Syntax := Syntax)];
+
+    for Item: Imports.Edit in Imports.Plan(Document, Syntax.Heading, Ending) do
+      if not (Item.Keyword in ImportChanges) then
+        ImportChanges := ImportChanges + [Item.Keyword];
+        ImportEdits := ImportEdits + [
+          Edit(First := Item.First, Past := Item.Past, Replacement := Item.Replacement)
+        ];
+      end if;
+    end for;
+  end for;
+
+  if Valid.Length() = 0 then
+    if Invalid.Length() > 0 then
+      return Error(Invalid[0].ParseDiagnostics);
+    end if;
+
+    return Error(TargetFailure);
+  end if;
+
+  if Invalid.Length() > 0 then
+    var Visible: array of Edit := [];
+    for View: Parsed in Valid do
+      CollectRegions(var Visible, View.Syntax.Document, View.Syntax.Document);
+    end for;
+
+    for Syntax: Pool.SyntaxFile in Invalid do
+      if not Covered(Syntax.Document, Visible) then
+        return Error(Syntax.ParseDiagnostics);
+      end if;
+    end for;
+  end if;
+
+  const Ordered: option of string := Apply(Data, ImportEdits);
+  if Ordered = None then
+    return PreservationFailure(Path);
+  end if;
+  const Bytes: array of uint8 := Ordered.Unwrap().ToUtf8Bytes();
+  var Regions: array of Edit := [];
+  var Inputs: array of Source.Source := [];
+  for View: Parsed in Valid do
+    const Syntax: Pool.SyntaxFile := if ImportEdits.Length() = 0 then
+      View.Syntax
+    else
+      Parser.ParseFile(ForParsing(Directives.ReadTarget(Path, Bytes, View.Platform)))
+    end if;
+    if (Syntax.Document.Failure <> None) or (Syntax.ParseDiagnostics.Length() > 0) then
+      return PreservationFailure(Path);
+    end if;
+
+    const Input: Source.Source := Source.Read(Syntax.Document);
+    const Layout: Structure.Shape := Structure.Plan(Input, Syntax);
+    const Output: string := Wrap.Render(Input, Syntax, Layout);
+    const Rendered: Directives.Document := ForParsing(
+      Directives.ReadTarget(Path, Output.ToUtf8Bytes(), View.Platform)
+    );
+    if (Rendered.Failure <> None) or (Rendered.Hidden.Length() <> Syntax.Document.Hidden.Length())
+      or not Source.Preserves(Input, Source.Read(Rendered), true)
+    then
+      return PreservationFailure(Path);
+    end if;
+
+    CollectRegions(var Regions, Syntax.Document, Rendered);
+    Inputs := Inputs + [Input];
+  end for;
+
+  const Combined: option of string := Apply(Bytes, Regions);
+  if Combined = None then
+    return PreservationFailure(Path);
+  end if;
+  const Content: string := Combined.Unwrap();
+  const Output: array of uint8 := Content.ToUtf8Bytes();
+  if Output <> Bytes then
+    for Index: int64 := 0 to Valid.Length() - 1 do
+      const Document: Directives.Document := ForParsing(
+        Directives.ReadTarget(Path, Output, Valid[Index].Platform)
+      );
+      if (Document.Failure <> None) or not Source.Preserves(
+        Inputs[Index],
+        Source.Read(Document),
+        false
+      )
+        or (Parser.ParseFile(Document).ParseDiagnostics.Length() > 0)
+      then
+        return PreservationFailure(Path);
+      end if;
+    end for;
+  end if;
+
+  return Ok(
+    Formatted(
+      Content := Content, ImportChanges := Arrays.Sort(ImportChanges),
+      RegionChanges := if ImportEdits.Length() = 0 then
+        Changes(Data, Regions)
+      else
+        []
+      end if
+    )
+  );
+end function;
+
+end unit;
+

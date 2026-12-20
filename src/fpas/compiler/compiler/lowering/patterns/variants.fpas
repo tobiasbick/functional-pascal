@@ -1,0 +1,234 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Patterns.Variants;
+
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Patterns.Scalars as Scalars;
+uses Compiler.Lowering.Patterns.Tests as Patterns;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Expressions.Patterns.Values as Values;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+function EnumTag(Tree: Syntax.Pool; Id: int64; Described: int64): int64;
+begin
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const UnitData: Model.UnitSemantics := World.Units[Context.UnitId()];
+  const Found: int64 := Values.Variant(World, UnitData, Id);
+  const Member: string := if Found >= 0 then
+    Model.SymbolAt(World, Found).Name
+  else
+    Values.HostVariant(World, UnitData, Id, Model.ExpressionAt(UnitData, Id).TypeId)
+  end if;
+  return TypeSymbols.EnumVariant(Described, Member, Syntax.Read(Tree, Id).StartByte);
+end function;
+
+function VariantTag(Tree: Syntax.Pool; Id: int64; Described: int64): int64;
+begin
+  if ImageTypes.IsNamedEnum(Described) then
+    return EnumTag(Tree, Id, Described);
+  end if;
+  const Item: Nodes.Node := Syntax.Read(Tree, Id);
+  if ImageTypes.TypePart(Described, 0) = ImageWire.KindOption then
+    if Item.Name = 'None' then
+      return 0;
+    end if;
+
+    if Item.Name = 'Some' then
+      return 1;
+    end if;
+
+    Origin.FailAt(Item.StartByte, 'Expected Some');
+  end if;
+
+  if Item.Name = 'Ok' then
+    return 0;
+  end if;
+
+  if Item.Name = 'Error' then
+    return 1;
+  end if;
+
+  Origin.FailAt(Item.StartByte, 'Expected Error');
+end function;
+
+function AppendPattern(Node: Patterns.PatternNode; var Tests: array of Patterns.PatternNode): int64;
+begin
+  Tests := Tests + [Node];
+  return Tests.Length() - 1;
+end function;
+
+// Append the tests for syntax node Id and its payloads to Tests. Return the root test index.
+public function Lower(
+  Tree: Syntax.Pool;
+  Id: int64;
+  Described: int64;
+  var Tests: array of Patterns.PatternNode
+): int64;
+begin
+  const Item: Nodes.Node := Syntax.Read(Tree, Id);
+  Origin.At(Item.StartByte);
+  if Item.Tag = Nodes.Kind.IgnorePattern then
+    return AppendPattern(
+      Patterns.PatternNode(SubjectType := Described, Test := Patterns.PatternTest.Any),
+      var Tests
+    );
+  end if;
+
+  if Item.Tag = Nodes.Kind.BindPattern then
+    if Tokens.IsKeyword(Item.Name) then
+      Origin.FailAt(
+        Item.NameStart,
+        'Reserved keyword cannot be used as an identifier: ' + Item.Name
+      );
+    end if;
+
+    return AppendPattern(
+      Patterns.PatternNode(
+        SubjectType := Described,
+        Test := Patterns.PatternTest.Bind(Item.Name, Item.NameStart)
+      ), var Tests
+    );
+  end if;
+
+  if Patterns.IsVariantType(Described) then
+    return LowerPayload(Tree, Item, Described, VariantTag(Tree, Id, Described), var Tests);
+  end if;
+  const Value: Patterns.PatternValue := Scalars.ReadPatternValue(Id, Described);
+  return AppendPattern(
+    Patterns.PatternNode(SubjectType := Described, Test := Patterns.PatternTest.Scalar(Value)),
+    var Tests
+  );
+end function;
+
+function LowerPayload(
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Described: int64;
+  Tag: int64;
+  var Tests: array of Patterns.PatternNode
+): int64;
+begin
+  const FieldTypes: array of int64 := Patterns.VariantFieldTypes(Described, Tag);
+  var Fields: array of int64 := [];
+  if FieldTypes.Length() = 0 then
+    if (Item.Tag = Nodes.Kind.NamePattern) and (Item.FirstChild >= 0) then
+      Origin.FailAt(Item.StartByte, 'A fieldless variant takes no payload pattern');
+    end if;
+  else
+    var Names: array of string := ['Value'];
+    if ImageTypes.IsNamedEnum(Described) then
+      Names := TypeSymbols.EnumOf(Described).FieldNames[Tag];
+    end if;
+
+    Fields := array.CreateFilled(Names.Length(), -1);
+    var Count: int64 := 0;
+    var Named: boolean := false;
+    if Item.Tag = Nodes.Kind.NamePattern then
+      var Id: int64 := Item.FirstChild;
+      while Id >= 0 do
+        const Payload: Nodes.Node := Syntax.Read(Tree, Id);
+        const Position: int64 := Payload.StartByte;
+        const NamedField: boolean := Payload.Tag = Nodes.Kind.FieldPattern;
+        const FieldLabel: option of string := if NamedField then
+          Some(Payload.Name)
+        else
+          None
+        end if;
+        if Count = 0 then
+          Named := FieldLabel <> None;
+        end if;
+        const Field: int64 := Args.ResolvePayloadField(FieldLabel, Names, Count, Named, Position);
+        if Fields[Field] <> -1 then
+          Origin.FailAt(Position, 'Duplicate payload field ' + Names[Field]);
+        end if;
+        const ValueId: int64 := if NamedField then
+          Payload.FirstChild
+        else
+          Id
+        end if;
+        const Value: Nodes.Node := Syntax.Read(Tree, ValueId);
+        if ImageTypes.TypeOwns(FieldTypes[Field]) and (Value.Tag <> Nodes.Kind.IgnorePattern) then
+          Origin.FailAt(
+            Value.StartByte,
+            'An owned payload can only be ignored with _ in a pattern'
+          );
+        end if;
+
+        Fields[Field] := Lower(Tree, ValueId, FieldTypes[Field], var Tests);
+        Count := Count + 1;
+        Id := Payload.NextSibling;
+      end while;
+    end if;
+
+    if Count <> Names.Length() then
+      Origin.FailAt(Item.EndByte, 'Missing payload patterns');
+    end if;
+  end if;
+
+  return AppendPattern(
+    Patterns.PatternNode(
+      SubjectType := Described,
+      Test := Patterns.PatternTest.Variant(Tag, Fields)
+    ), var Tests
+  );
+end function;
+
+// Lower tagged pattern Id in Tree for Described. Expand a fieldless
+// enum range into one tree per included tag.
+public function Labels(
+  Tree: Syntax.Pool;
+  Id: int64;
+  Described: int64
+): array of Patterns.PatternTree;
+begin
+  const LabelNode: Nodes.Node := Syntax.Read(Tree, Id);
+  const IsRange: boolean := LabelNode.Tag = Nodes.Kind.RangePattern;
+  const FirstId: int64 := if IsRange then
+    LabelNode.FirstChild
+  else
+    Id
+  end if;
+  const FirstNode: Nodes.Node := Syntax.Read(Tree, FirstId);
+  const Position: int64 := FirstNode.StartByte;
+  var Tests: array of Patterns.PatternNode := [];
+  const Tag: int64 := VariantTag(Tree, FirstId, Described);
+  const Root: int64 := LowerPayload(Tree, FirstNode, Described, Tag, var Tests);
+  const First: Patterns.PatternTree := Patterns.PatternTree(Nodes := Tests, Root := Root);
+  if not IsRange then
+    return [First];
+  end if;
+
+  if not ImageTypes.IsFieldlessEnum(Described) then
+    Origin.FailAt(LabelNode.StartByte, 'Case ranges require a scalar or fieldless enum');
+  end if;
+
+  const Last: int64 := EnumTag(Tree, LabelNode.LastChild, Described);
+  const Backings: array of int64 := TypeSymbols.EnumOf(Described).Backings;
+  const Low: int64 := Backings[Tag];
+  const High: int64 := Backings[Last];
+  if Low > High then
+    Origin.FailAt(Position, 'Inverted case range');
+  end if;
+  var Candidates: array of Patterns.PatternTree := [];
+  for CandidateTag: int64 := 0 to Backings.Length() - 1 do
+    if (Backings[CandidateTag] >= Low) and (Backings[CandidateTag] <= High) then
+      const Node: Patterns.PatternNode := Patterns.PatternNode(
+        SubjectType := Described,
+        Test := Patterns.PatternTest.Variant(CandidateTag, [])
+      );
+      Candidates := Candidates + [Patterns.PatternTree(Nodes := [Node])];
+    end if;
+  end for;
+
+  return Candidates;
+end function;
+
+end unit;
+

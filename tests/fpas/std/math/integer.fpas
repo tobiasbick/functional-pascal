@@ -1,0 +1,78 @@
+// [Documentation](../../../../docs/pascal/std/math/integer.md)
+
+unit Tests.Fpas.Std.Math.Integer;
+
+uses Std.Math.Integer as Integer;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact('Checked and wrapping arithmetic on signed and unsigned operands')
+procedure ExplicitOverflow();
+begin
+  const A: int8 := -100;
+  const B: int8 := 3;
+  const C: uint8 := 200;
+  const D: uint8 := 100;
+  Assert.Equal(cast -44 as int8, Integer.WrappingMultiply(A, B));
+  Assert.IsTrue(Integer.CheckedMultiply(A, B) is None);
+  Assert.Equal(cast 44 as uint8, Integer.WrappingAdd(C, D));
+  Assert.IsTrue(Integer.CheckedAdd(C, D) is None);
+  Assert.Equal(cast 156 as uint8, Integer.WrappingSubtract(D, C));
+  Assert.IsTrue(Integer.CheckedSubtract(D, C) is None);
+  Assert.Equal(Some(cast 100 as uint8), Integer.CheckedSubtract(C, D));
+  Assert.Equal(Some(-42), Integer.CheckedMultiply(7, -6));
+  Assert.Equal(Some(42), Integer.CheckedAdd(Left := 40, Right := 2));
+end procedure;
+
+@Test.Fact('Signed bounds and minimum integer magnitude')
+procedure SignedBounds();
+begin
+  Assert.Equal(9223372036854775808, Integer.Magnitude(-9223372036854775808));
+  Assert.Equal(7, Integer.Magnitude(-7));
+  Assert.Equal(0, Integer.Magnitude(0));
+  Assert.Equal(-1, Integer.Sign(-7));
+  Assert.Equal(0, Integer.Sign(0));
+  Assert.Equal(1, Integer.Sign(7));
+  Assert.Equal(-7, Integer.Min(-7, 7));
+  Assert.Equal(7, Integer.Max(-7, 7));
+  Assert.Equal(-1, Integer.Clamp(-7, -1, 1));
+  Assert.Equal(0, Integer.Clamp(0, -1, 1));
+  Assert.Equal(1, Integer.Clamp(7, -1, 1));
+end procedure;
+
+@Test.Fact('Exact square roots and divisibility at uint64 bounds')
+procedure RootsAndDivisors();
+begin
+  const Largest: uint64 := $FFFFFFFFFFFFFFFF;
+  Assert.Equal(0, Integer.Sqrt(0));
+  Assert.Equal(3, Integer.Sqrt(15));
+  Assert.Equal(4, Integer.Sqrt(16));
+  Assert.Equal(4294967294, Integer.Sqrt(18446744065119617024));
+  Assert.Equal(4294967295, Integer.Sqrt(18446744065119617025));
+  Assert.Equal(4294967295, Integer.Sqrt(Largest));
+  Assert.Equal(0, Integer.Gcd(0, 0));
+  Assert.Equal(6, Integer.Gcd(54, 24));
+  Assert.Equal(Largest, Integer.Gcd(Largest, 0));
+  Assert.Equal(0, Integer.Lcm(Largest, 0));
+  Assert.Equal(42, Integer.Lcm(21, 6));
+  Assert.Equal(Largest, Integer.Lcm(Largest, Largest));
+end procedure;
+
+@Test.Fact('Combinatorics with exact intermediates')
+procedure Selections();
+begin
+  Assert.Equal(1, Integer.Factorial(0));
+  Assert.Equal(2432902008176640000, Integer.Factorial(20));
+  Assert.Equal(60, Integer.Permutations(5, 3));
+  Assert.Equal(1, Integer.Permutations(5, 0));
+  Assert.Equal(0, Integer.Permutations(3, 5));
+  Assert.Equal(10, Integer.Combinations(5, 2));
+  Assert.Equal(10, Integer.Combinations(5, 3));
+  Assert.Equal(1, Integer.Combinations(5, 0));
+  Assert.Equal(1, Integer.Combinations(5, 5));
+  Assert.Equal(0, Integer.Combinations(3, 5));
+  Assert.Equal(14226520737620288370, Integer.Combinations(67, 33));
+end procedure;
+
+end unit;
+

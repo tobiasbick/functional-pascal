@@ -1,0 +1,640 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-source.md#entry-points)
+
+program Fpas;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as PathOps;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Analysis.Lint.Model as LintModel;
+uses Compiler.Cli.Commands.Browse.Command as Browse;
+uses Compiler.Cli.Commands.Build as BuildCommands;
+uses Compiler.Cli.Commands.Cache as CacheCli;
+uses Compiler.Cli.Commands.CheckFixes as CheckFixes;
+uses Compiler.Cli.Commands.CommandLine as CommandSpec;
+uses Compiler.Cli.Commands.Editing.Command as Editing;
+uses Compiler.Cli.Commands.InitProject as InitProject;
+uses Compiler.Cli.Commands.Lint as Lint;
+uses Compiler.Cli.Commands.ProjectCheck as ProjectCheck;
+uses Compiler.Cli.Commands.Transform.Command as Transform;
+uses Compiler.Cli.Docs.Command as ApiDocs;
+uses Compiler.Cli.Format.Command as FormatCommand;
+uses Compiler.Cli.Refactor.Complete as Complete;
+uses Compiler.Cli.Refactor.Query as SourceQueries;
+uses Compiler.Cli.Refactor.Rename as Rename;
+uses Compiler.Cli.Refactor.Targets as Targets;
+uses Compiler.Cli.Run.DebugOptions as DebugOptions;
+uses Compiler.Cli.Run.Debugger as Debugger;
+uses Compiler.Cli.Run.Launch as RunProgram;
+uses Compiler.Cli.Run.ProfileOptions as ProfileOptions;
+uses Compiler.Cli.Run.Profiler as Profiler;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Shared.Toolchain as Toolchain;
+uses Compiler.Cli.Shared.Usage as Usage;
+uses Compiler.Cli.Test.Workers as TestWorkers;
+uses Compiler.Source.Diagnostics as SourceDiagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Query as Query;
+uses Compiler.Workspace.Cache.Policy as CachePolicy;
+uses Compiler.Workspace.Store as Workspace;
+
+function QueryTarget(Call: Cli.Invocation; FileOverride: string): Targets.Target;
+begin
+  const FileChoice: option of string := if FileOverride <> '' then
+    Some(FileOverride)
+  else
+    Options.OptionalText(Call, '--file')
+  end if;
+  return Targets.Target(
+    Symbol := Options.OptionalText(Call, '--symbol'),
+    FilePath := FileChoice,
+    Line := Options.OptionalInteger(Call, '--line'),
+    Column := Options.OptionalInteger(Call, '--column'),
+    Offset := Options.OptionalInteger(Call, '--offset')
+  );
+end function;
+
+type StdinInput = record
+  public Valid: boolean := false;
+  public Context: string := '';
+  public LogicalFile: string := '';
+  public Overlay: dict of string to array of uint8 := [:];
+  public StdinBytes: option of array of uint8 := None;
+end record;
+
+function ReadOverlayInput(Call: Cli.Invocation; JsonMode: boolean; IsQuery: boolean): StdinInput;
+begin
+  const Paths: array of string := Call.Arguments;
+  const HasStdin: boolean := Call.IsSupplied('--stdin');
+  const HasFile: boolean := Call.IsSupplied('--file');
+  const RequestedFile: string := if HasFile then
+    Options.TextOption(Call, '--file')
+  else
+    ''
+  end if;
+  if not HasStdin then
+    if Paths.Length() = 0 then
+      const Missing: string := if IsQuery then
+        'Missing argument CONTEXT'
+      else
+        'Missing argument INPUT'
+      end if;
+      if IsQuery then
+        SourceQueries.UsageError(Call.CommandPath, Missing);
+      else
+        Options.UsageError(Call.CommandPath, Missing, JsonMode);
+      end if;
+
+      return StdinInput();
+    end if;
+
+    if (Call.CommandName = 'check') and HasFile then
+      Options.UsageError(Call.CommandPath, '--file requires --stdin.', JsonMode);
+      return StdinInput();
+    end if;
+
+    return StdinInput(Valid := true, Context := Paths[0], LogicalFile := RequestedFile);
+  end if;
+
+  if HasFile and (RequestedFile = '') then
+    const Message: string := 'Pass a nonempty --file path.';
+    if IsQuery then
+      SourceQueries.UsageError(Call.CommandPath, Message);
+    else
+      Options.UsageError(Call.CommandPath, Message, JsonMode);
+    end if;
+
+    return StdinInput();
+  end if;
+  var Bytes: array of uint8 := [];
+  case Options.ReadStdin() of
+    when Ok(const Data: array of uint8):
+      Bytes := Data;
+    when Error(_):
+      const Message: string := 'Cannot read standard input.';
+      if IsQuery then
+        SourceQueries.UsageError(Call.CommandPath, Message);
+      else
+        Options.UsageError(Call.CommandPath, Message, JsonMode);
+      end if;
+
+      return StdinInput();
+  end case;
+  var Context: string := '';
+  var Logical: string := '';
+  if Paths.Length() = 0 then
+    if RequestedFile <> '' then
+      Context := RequestedFile;
+      Logical := RequestedFile;
+    else
+      Context := OutputPaths.Stdin;
+      Logical := OutputPaths.Stdin;
+    end if;
+  else
+    Context := Paths[0];
+    const Ext: string := PathOps.Extension(Context, PathOps.NativeStyle());
+    if Ext in ['.fpasproj', '.workspace'] then
+      if RequestedFile = '' then
+        const Message: string := 'Pass --file PATH with --stdin when using a project or workspace context.';
+        if IsQuery then
+          SourceQueries.UsageError(Call.CommandPath, Message);
+        else
+          Options.UsageError(Call.CommandPath, Message, JsonMode);
+        end if;
+
+        return StdinInput();
+      end if;
+
+      Logical := RequestedFile;
+    else
+      Logical := if RequestedFile <> '' then
+        RequestedFile
+      else
+        Context
+      end if;
+    end if;
+  end if;
+  var Overlay: dict of string to array of uint8 := [:];
+  Overlay[Logical] := Bytes;
+  return StdinInput(
+    Valid := true,
+    Context := Context,
+    LogicalFile := Logical,
+    Overlay := Overlay,
+    StdinBytes := Some(Bytes)
+  );
+end function;
+
+procedure Run(Call: Cli.Invocation; JsonMode: boolean);
+begin
+  if Call.CommandName = 'schema' then
+    if JsonMode then
+      CliDiagnostics.SchemaJson(Usage.Commands);
+    else
+      CliDiagnostics.SchemaText(Usage.Commands);
+    end if;
+
+    return;
+  elsif Strings.StartsWith(Call.CommandPath, 'fpas init ') then
+    InitProject.Create(Call.CommandName, Call.Arguments[0], JsonMode, Call.IsSupplied('--dry-run'));
+    return;
+  elsif Call.CommandName in ['files', 'search', 'read', 'outline'] then
+    Browse.Execute(Call, JsonMode);
+    return;
+  elsif (Call.CommandName = 'edit') or Strings.StartsWith(Call.CommandPath, 'fpas new ') then
+    Editing.Execute(Call, JsonMode);
+    return;
+  end if;
+  const Paths: array of string := Call.Arguments;
+  if not (Call.CommandName in [
+    'doc', 'debug', 'profile', 'run', 'type', 'definition', 'inspect',
+    'refs', 'callers', 'callees', 'find', 'rename'
+  ])
+    and ('' in Paths)
+  then
+    Options.UsageError(Call.CommandPath, 'Paths must be nonempty.', JsonMode);
+    return;
+  end if;
+  const WorkspaceCommand: boolean := (Call.CommandName in ['check', 'build', 'test'])
+    and (Paths.Length() > 0) and (PathOps.Extension(
+    Paths[0],
+    PathOps.NativeStyle()
+  ) = '.workspace');
+  const Selected: boolean := Call.IsSupplied('--project');
+  if Selected and not WorkspaceCommand then
+    Options.UsageError(Call.CommandPath, '--project requires a .workspace input.', JsonMode);
+    return;
+  end if;
+  const ProjectName: string := if Selected then
+    Options.TextOption(Call, '--project')
+  else
+    ''
+  end if;
+  if Selected and (ProjectName = '') then
+    Options.UsageError(Call.CommandPath, '--project requires a nonempty manifest name.', JsonMode);
+    return;
+  end if;
+
+  Progress.Configure(
+    Options.TextOption(Call, '--progress'), Call.CommandName,
+    JsonMode or Call.IsSupplied('--list') or Strings.StartsWith(Call.CommandPath, 'fpas query ')
+    or Strings.StartsWith(Call.CommandPath, 'fpas refactor '),
+    WorkspaceCommand
+  );
+  if Progress.Detailed() then
+    Inputs.OnReuse := Progress.ReuseSources;
+  end if;
+
+  if Progress.Mode <> 'off' then
+    Inputs.OnSource := Progress.Source;
+    Inputs.OnActivity := Progress.Activity;
+    Inputs.OnPulse := Progress.Pulse;
+  end if;
+
+  const ExecutablePath: string := Process.ExecutablePath();
+  if (Call.CommandName = 'doc') and ApiDocs.TryStandalone(Call, ExecutablePath, JsonMode) then
+    return;
+  end if;
+
+  const CacheOverrides: CachePolicy.CliOverrides := CachePolicy.CliOverrides(
+    MaxMb := if Call.IsSupplied('--cache-max-mb') then
+      Some(Options.IntegerOption(Call, '--cache-max-mb'))
+    else
+      None
+    end if,
+    MaxAgeDays := if Call.IsSupplied('--cache-max-age-days') then
+      Some(Options.IntegerOption(Call, '--cache-max-age-days'))
+    else
+      None
+    end if,
+    GcMode := if Call.IsSupplied('--cache-gc') then
+      Some(Options.TextOption(Call, '--cache-gc'))
+    else
+      None
+    end if,
+    CacheDir := if Call.IsSupplied('--cache-dir') then
+      Some(Options.TextOption(Call, '--cache-dir'))
+    else
+      None
+    end if
+  );
+  case CachePolicy.Configure(CacheOverrides) of
+    when Ok(_):
+      null;
+    when Error(const Message: string):
+      Options.UsageError(Call.CommandPath, Message, JsonMode);
+      return;
+  end case;
+  const SourcePaths: result of (Toolchain.SdkSources, string) := Toolchain.Resolve(
+    ExecutablePath,
+    Call
+  );
+  case SourcePaths of
+    when Ok(_):
+      null;
+    when Error(const Message: string):
+      Options.UsageError(Call.CommandPath, Message, JsonMode);
+      return;
+  end case;
+  const Sources: Toolchain.SdkSources := SourcePaths.Unwrap();
+  Toolchain.UseSources(Sources);
+  if Call.CommandName = 'dependencies' then
+    Browse.Execute(Call, JsonMode);
+    return;
+  end if;
+
+  if JsonMode then
+    SourceDiagnostics.OnError := CliDiagnostics.ReportFailure;
+  else
+    SourceDiagnostics.OnError := CliDiagnostics.ReportTextFailure;
+  end if;
+
+  if WorkspaceCommand then
+    Progress.FileEvent('workspace.started', 'Workspace', Paths[0]);
+  end if;
+  var Member: option of Workspace.Snapshot := None;
+  if Selected then
+    const Mode: Workspace.Selection := if Call.CommandName <> 'test' then
+      Workspace.Selection.AllProjects
+    elsif Call.IsSupplied('--no-build') then
+      Workspace.Selection.TestManifests
+    else
+      Workspace.Selection.Tests
+    end if;
+    case Core.OpenSelected(Paths[0], ProjectName, Mode) of
+      when Ok(const Scope: Workspace.Snapshot):
+        Member := Some(Scope);
+      when Error(const Message: string):
+        Options.UsageError(Call.CommandPath, Message, JsonMode);
+        return;
+    end case;
+  end if;
+
+  if (Call.CommandName in ['profile', 'profile-self']) and Call.IsSupplied('--dry-run') then
+    ProfileOptions.ExecuteProfile(Call, ExecutablePath, JsonMode);
+    return;
+  end if;
+
+  if Toolchain.PrepareRuntime(Sources, Call, ExecutablePath, JsonMode) then
+    return;
+  end if;
+
+  case Call.CommandName of
+    when 'build', 'check', 'run':
+      const MaxErrors: int64 := case Call.GetValues('--max-diagnostics')[0] of
+        when Cli.Value.Integer(const Count: int64): Count;
+        when Cli.Value.Flag(_), Cli.Value.Text(_): 0;
+      end case;
+      if (MaxErrors < 1) or (MaxErrors > 50) then
+        Options.UsageError(
+          Call.CommandPath,
+          '--max-diagnostics must be between 1 and 50.',
+          JsonMode
+        );
+        return;
+      end if;
+
+      const Fix: boolean := Call.IsSupplied('--fix');
+      const DryRun: boolean := Call.IsSupplied('--dry-run');
+      const WithIndex: boolean := Call.IsSupplied('--index');
+      if WithIndex then
+        const Extension: string := PathOps.Extension(Paths[0], PathOps.NativeStyle());
+        if not (Extension in ['.fpasproj', '.workspace']) or Fix then
+          Options.UsageError(
+            Call.CommandPath,
+            '--index requires a .fpasproj or .workspace check without --fix.',
+            JsonMode
+          );
+          return;
+        end if;
+
+        if (MaxErrors <> 8) or (CachePolicy.Current().MaxMb = 0) then
+          Options.UsageError(
+            Call.CommandPath,
+            '--index requires the default diagnostic limit (8) and a positive cache budget.',
+            JsonMode
+          );
+          return;
+        end if;
+      end if;
+
+      if DryRun and not Fix then
+        Options.UsageError(
+          Call.CommandPath,
+          '--dry-run requires --fix. For example, fpas check --fix --dry-run hello.fpas.',
+          JsonMode
+        );
+        return;
+      end if;
+
+      SourceDiagnostics.BeginCompilation(MaxErrors);
+
+      if Call.CommandName = 'run' then
+        RunProgram.Execute(
+          Paths,
+          ExecutablePath,
+          JsonMode,
+          Options.IntegerOption(Call, '--timeout-ms'),
+          Options.TextOption(Call, '--stdin') = 'inherit'
+        );
+        return;
+      end if;
+
+      if Call.CommandName = 'check' then
+        if Call.IsSupplied('--stdin') and (Fix or WithIndex) then
+          Options.UsageError(
+            Call.CommandPath,
+            '--stdin cannot be combined with --fix or --index.',
+            JsonMode
+          );
+          return;
+        end if;
+        const Input: StdinInput := ReadOverlayInput(Call, JsonMode, false);
+        if not Input.Valid then
+          return;
+        end if;
+        const Extension: string := PathOps.Extension(Input.Context, PathOps.NativeStyle());
+        if Extension = '.elf' then
+          Options.UsageError(
+            Call.CommandPath,
+            'Expected a .fpas program, .fpasproj project or .workspace file.',
+            JsonMode
+          );
+        elsif (Extension in ['.fpasproj', '.workspace']) and not Fix then
+          ProjectCheck.Execute(Input.Context, Member, MaxErrors, JsonMode, Input.Overlay);
+        else
+          CheckFixes.Run(Input.Context, Member, Fix, DryRun, JsonMode, MaxErrors, Input.Overlay);
+        end if;
+
+        return;
+      end if;
+
+      BuildCommands.CompileInput(Call, Member, ExecutablePath, JsonMode);
+    when 'test':
+      BuildCommands.RunTests(Call, Member, ExecutablePath, JsonMode);
+    when 'lint':
+      const Limits: LintModel.Limits := LintModel.Limits(
+        HeldInMind := Options.IntegerOption(Call, '--held-in-mind'),
+        DirectoryEntries := Options.IntegerOption(Call, '--max-directory-entries'),
+        Lines := Options.IntegerOption(Call, '--max-lines'),
+        Nesting := Options.IntegerOption(Call, '--max-nesting')
+      );
+      Lint.Execute(
+        Paths[0],
+        Limits,
+        Options.TextOption(Call, '--baseline'),
+        Options.TextOption(Call, '--write-baseline'),
+        Options.IntegerOption(Call, '--limit'),
+        JsonMode,
+        Call.IsSupplied('--syntax-only'), Call.IsSupplied('--dry-run')
+      );
+    when 'env':
+      Toolchain.Inspect(ExecutablePath, Sources, JsonMode);
+    when 'doc':
+      ApiDocs.Show(Call, ExecutablePath, JsonMode);
+    when 'complete':
+      const Input: StdinInput := ReadOverlayInput(Call, true, true);
+      if not Input.Valid then
+        return;
+      end if;
+
+      Complete.Execute(
+        Input.Context,
+        Input.LogicalFile,
+        Options.OptionalInteger(Call, '--line'),
+        Options.OptionalInteger(Call, '--column'),
+        Options.OptionalInteger(Call, '--offset'),
+        Options.IntegerOption(Call, '--limit'),
+        Input.StdinBytes
+      );
+    when 'type', 'definition', 'inspect', 'refs', 'callers', 'callees':
+      const Input: StdinInput := ReadOverlayInput(Call, true, true);
+      if not Input.Valid then
+        return;
+      end if;
+      const Selection: Query.Kind := case Call.CommandName of
+        when 'type': Query.Kind.TypeAt;
+        when 'definition': Query.Kind.DefinitionAt;
+        when 'inspect': Query.Kind.InspectAt;
+        when 'callers': Query.Kind.CallersAt;
+        when 'callees': Query.Kind.CalleesAt;
+        else Query.Kind.ReferencesAt;
+      end case;
+      const Limit: int64 := if Selection in [
+        Query.Kind.ReferencesAt,
+        Query.Kind.CallersAt,
+        Query.Kind.CalleesAt
+      ]
+      then
+        Options.IntegerOption(Call, '--limit')
+      else
+        0
+      end if;
+      SourceQueries.Execute(
+        Selection,
+        Input.Context,
+        QueryTarget(Call, Input.LogicalFile),
+        Limit,
+        Options.CursorOption(Call),
+        Input.Overlay
+      );
+    when 'find':
+      const Input: StdinInput := ReadOverlayInput(Call, true, true);
+      if not Input.Valid then
+        return;
+      end if;
+
+      SourceQueries.Find(
+        Input.Context, Options.TextOption(Call, '--name'), Options.TextOption(Call, '--match'),
+        Options.IntegerOption(Call, '--limit'), Options.CursorOption(Call), Input.Overlay
+      );
+    when 'rename':
+      Rename.Execute(Paths[0], QueryTarget(Call, ''), Options.TextOption(Call, '--new-name'));
+    when 'apply', 'replace', 'add-use', 'remove-use', 'add-routine', 'move', 'extract', 'change-signature', 'validate':
+      Transform.Execute(Call, QueryTarget(Call, ''));
+    when 'fmt':
+      FormatCommand.Execute(Call, JsonMode);
+    when 'debug':
+      ExecuteDebug(Call, ExecutablePath, JsonMode);
+    when 'profile-compare':
+      Profiler.CompareSaved(Paths[0], Paths[1], JsonMode);
+    when 'profile', 'profile-self':
+      ProfileOptions.ExecuteProfile(Call, ExecutablePath, JsonMode);
+    when 'show':
+      const Target: string := if Paths.Length() > 0 then
+        Paths[0]
+      else
+        ''
+      end if;
+      CacheCli.Show(
+        Target,
+        Call.IsSupplied('--recursive'),
+        Options.TextOption(Call, '--kind'),
+        Options.TextOption(Call, '--sort'),
+        Options.IntegerOption(Call, '--limit'),
+        Options.CursorOption(Call),
+        JsonMode
+      );
+    when 'clear':
+      const Target: string := if Paths.Length() > 0 then
+        Paths[0]
+      else
+        ''
+      end if;
+      CacheCli.Clear(
+        Target, Call.IsSupplied('--recursive'), Options.TextOption(Call, '--kind'),
+        Call.IsSupplied('--expired'), Call.IsSupplied('--dry-run'), JsonMode
+      );
+    else
+      Options.UsageError(Call.CommandPath, 'Expected a command.', JsonMode);
+  end case;
+end procedure;
+
+procedure ExecuteDebug(Call: Cli.Invocation; Exe: string; JsonMode: boolean);
+begin
+  const Timeout: int64 := Options.IntegerOption(Call, '--timeout-ms');
+  if (Timeout < 0) or (Call.Arguments[0] = '') then
+    Options.UsageError(
+      Call.CommandPath,
+      'Use a program path and a nonnegative --timeout-ms.',
+      JsonMode
+    );
+    return;
+  end if;
+
+  case DebugOptions.Read(Call, JsonMode) of
+    when Ok(const Session: DebugOptions.Session):
+      Debugger.Execute(Call.Arguments, Exe, Session, cast Timeout as uint64);
+    when Error(const Message: string):
+      Options.UsageError(Call.CommandPath, Message, JsonMode);
+  end case;
+end procedure;
+
+procedure Dispatch();
+begin
+  const Words: array of string := Process.Arguments();
+  if (Words.Length() = 2) and (Words[0] = TestWorkers.WorkerFlag) then
+    TestWorkers.ExecuteWorker(Words[1]);
+    return;
+  end if;
+  const DefaultJson: boolean := Process.Environment('FPAS_OUTPUT') = Ok('json');
+  const Structured: boolean := CliDiagnostics.ErrorMode(Words, DefaultJson);
+  const ToParse: array of string := if Words.Length() = 0 then
+    ['--help']
+  else
+    Words
+  end if;
+  Usage.Commands := CommandSpec.Build();
+  case Cli.Parse(Usage.Commands, ToParse) of
+    when Ok(Cli.Outcome.Parsed(const Invocation: Cli.Invocation)):
+      CliDiagnostics.SelectedCommand := if Invocation.CommandName = 'project' then
+        'init'
+      elsif Invocation.CommandName in [
+        'unit',
+        'test'
+      ] and (Invocation.CommandPath <> 'fpas test')
+      then
+        'new'
+      else
+        Invocation.CommandName
+      end if;
+      const JsonMode: boolean := if Invocation.IsSupplied('--json') then
+        Invocation.GetValues('--json') = [Cli.Value.Flag(true)]
+      else
+        DefaultJson
+      end if;
+      if Invocation.CommandName in ['cache', 'query', 'refactor', 'init', 'runtime', 'new'] then
+        if JsonMode then
+          Options.UsageError(Invocation.CommandPath, 'Expected a subcommand.', true);
+        else
+          case Cli.Parse(Usage.Commands, [Invocation.CommandName, '--help']) of
+            when Ok(Cli.Outcome.Help(const Help: string)):
+              Console.Write(CliDiagnostics.StyledHelp(Help));
+            when Ok(_), Error(_):
+              Options.UsageError(Invocation.CommandPath, 'Expected a command.', false);
+          end case;
+        end if;
+      else
+        Run(Invocation, JsonMode);
+      end if;
+    when Ok(Cli.Outcome.Help(const HelpText: string)):
+      if Structured then
+        CliDiagnostics.HelpJson(Usage.Commands, ToParse, HelpText);
+      else
+        Console.Write(CliDiagnostics.StyledHelp(HelpText));
+      end if;
+    when Ok(Cli.Outcome.Version(const VersionText: string)):
+      const Version: string := case Fingerprints.FileDigest(Process.ExecutablePath()) of
+        when Ok(const Signature: array of uint8): VersionText + ' ' + Fingerprints.Text(Signature);
+        when Error(_): VersionText;
+      end case;
+      if Structured then
+        Console.WriteLn('{"version":1,"compiler":' + CliDiagnostics.JsonString(Version) + '}');
+      else
+        Console.WriteLn(Version);
+      end if;
+    when Error(Cli.ParseError.Invalid(const Path: string, const Message: string)):
+      const IsQuery: boolean := (Path = 'fpas query') or Strings.StartsWith(Path, 'fpas query ');
+      if IsQuery and not (Path in ['fpas query outline', 'fpas query dependencies']) then
+        SourceQueries.UsageError(Path, Message);
+      elsif (Path = 'fpas refactor') or Strings.StartsWith(Path, 'fpas refactor ') then
+        Rename.UsageError(Path, Message);
+      else
+        Options.UsageError(Path, Message, Structured);
+      end if;
+  end case;
+end procedure;
+
+begin
+  Dispatch();
+end;
+
+end program;
+

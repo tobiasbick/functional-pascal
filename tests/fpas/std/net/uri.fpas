@@ -1,0 +1,153 @@
+// [Documentation](../../../../docs/pascal/std/net/uri.md#tests)
+
+unit Tests.Fpas.Std.Net.Uri;
+
+uses Std.Net.Uri as Uri;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure PreservesComponentsAndEncoding();
+begin
+  const Value: string := 'HTTPS://one%3Atwo@[2001:db8::1]:00443/a%2Fb//?q=x%23#';
+  const Parsed: Uri.Reference := Uri.Parse(Value).Unwrap();
+  Assert.Equal(Some('HTTPS'), Parsed.Scheme);
+  case Parsed.Origin of
+    when Some(const Origin: Uri.Authority):
+      Assert.Equal(Some('one%3Atwo'), Origin.UserInfo);
+      Assert.Equal('2001:db8::1', Origin.Host);
+      Assert.IsTrue(Origin.IpLiteral);
+      Assert.Equal(Some('00443'), Origin.Port);
+    when None:
+      Assert.Fail('Missing authority');
+  end case;
+
+  Assert.Equal('/a%2Fb//', Parsed.Path);
+  Assert.Equal(Some('q=x%23'), Parsed.Query);
+  Assert.Equal(Some(''), Parsed.Fragment);
+  Assert.Equal(Value, Uri.Format(Parsed));
+end procedure;
+
+@Test.Theory
+@Test.InlineData('')
+@Test.InlineData('?#')
+@Test.InlineData('file:///etc/hosts')
+@Test.InlineData('urn:example:example')
+@Test.InlineData('http://example.test:')
+@Test.InlineData('//user:pass'#64'example.test')
+@Test.InlineData('//[::ffff:192.0.2.1]/')
+@Test.InlineData('//[vF.alpha:beta]/')
+@Test.InlineData('./a:b')
+procedure RoundTrips(Value: string);
+begin
+  Assert.Equal(Value, Uri.Format(Uri.Parse(Value).Unwrap()));
+end procedure;
+
+@Test.Theory
+@Test.InlineData('a%2')
+@Test.InlineData('a%gg')
+@Test.InlineData('a b')
+@Test.InlineData('a' #233)
+@Test.InlineData('a' #0 'b')
+@Test.InlineData('a#b#c')
+@Test.InlineData('1bad:scheme')
+@Test.InlineData('//one@two@host')
+@Test.InlineData('//host:abc')
+@Test.InlineData('//host\invalid')
+@Test.InlineData('//[invalid]/')
+@Test.InlineData('//[fe80::1%25local]')
+@Test.InlineData('//[1:2:3:4:5:6:7::8]')
+@Test.InlineData('//[1:2::3::4]')
+@Test.InlineData('//[::ffff:192.00.2.1]')
+@Test.InlineData('//[::ffff:192.0.2.256]')
+procedure RejectsInvalidReferences(Value: string);
+begin
+  Assert.IsTrue(Uri.Parse(Value) is Error(Uri.UriError.InvalidReference));
+end procedure;
+
+@Test.Theory
+@Test.InlineData('g:h', 'g:h')
+@Test.InlineData('g', 'http://a/b/c/g')
+@Test.InlineData('./g', 'http://a/b/c/g')
+@Test.InlineData('g/', 'http://a/b/c/g/')
+@Test.InlineData('/g', 'http://a/g')
+@Test.InlineData('//g', 'http://g')
+@Test.InlineData('?y', 'http://a/b/c/d;p?y')
+@Test.InlineData('g?y', 'http://a/b/c/g?y')
+@Test.InlineData('#s', 'http://a/b/c/d;p?q#s')
+@Test.InlineData('g#s', 'http://a/b/c/g#s')
+@Test.InlineData('g?y#s', 'http://a/b/c/g?y#s')
+@Test.InlineData(';x', 'http://a/b/c/;x')
+@Test.InlineData('g;x', 'http://a/b/c/g;x')
+@Test.InlineData('g;x?y#s', 'http://a/b/c/g;x?y#s')
+@Test.InlineData('', 'http://a/b/c/d;p?q')
+@Test.InlineData('.', 'http://a/b/c/')
+@Test.InlineData('./', 'http://a/b/c/')
+@Test.InlineData('..', 'http://a/b/')
+@Test.InlineData('../', 'http://a/b/')
+@Test.InlineData('../g', 'http://a/b/g')
+@Test.InlineData('../..', 'http://a/')
+@Test.InlineData('../../', 'http://a/')
+@Test.InlineData('../../g', 'http://a/g')
+@Test.InlineData('../../../g', 'http://a/g')
+@Test.InlineData('../../../../g', 'http://a/g')
+@Test.InlineData('/./g', 'http://a/g')
+@Test.InlineData('/../g', 'http://a/g')
+@Test.InlineData('g.', 'http://a/b/c/g.')
+@Test.InlineData('.g', 'http://a/b/c/.g')
+@Test.InlineData('g..', 'http://a/b/c/g..')
+@Test.InlineData('..g', 'http://a/b/c/..g')
+@Test.InlineData('./../g', 'http://a/b/g')
+@Test.InlineData('./g/.', 'http://a/b/c/g/')
+@Test.InlineData('g/./h', 'http://a/b/c/g/h')
+@Test.InlineData('g/../h', 'http://a/b/c/h')
+@Test.InlineData('g;x=1/./y', 'http://a/b/c/g;x=1/y')
+@Test.InlineData('g;x=1/../y', 'http://a/b/c/y')
+@Test.InlineData('g?y/./x', 'http://a/b/c/g?y/./x')
+@Test.InlineData('g#s/../x', 'http://a/b/c/g#s/../x')
+@Test.InlineData('http:g', 'http:g')
+@Test.InlineData('%2e%2e/g', 'http://a/b/c/%2e%2e/g')
+@Test.InlineData('g//h/../x', 'http://a/b/c/g//x')
+procedure ResolvesRelativeReferences(Link: string; Expected: string);
+begin
+  const Base: Uri.Reference := Uri.Parse('http://a/b/c/d;p?q').Unwrap();
+  const Target: Uri.Reference := Uri.Resolve(Base, Uri.Parse(Link).Unwrap()).Unwrap();
+  Assert.Equal(Expected, Uri.Format(Target));
+end procedure;
+
+@Test.Fact
+procedure ResolvesEmptyAndRootlessPaths();
+begin
+  const Link: Uri.Reference := Uri.Parse('child').Unwrap();
+  Assert.Equal(
+    'x:child',
+    Uri.Format(Uri.Resolve(Uri.Parse('x:leaf').Unwrap(), Link).Unwrap())
+  );
+  Assert.Equal(
+    'http://a/b//child',
+    Uri.Format(Uri.Resolve(Uri.Parse('http://a/b//').Unwrap(), Link).Unwrap())
+  );
+  Assert.Equal(
+    'http://a/child',
+    Uri.Format(Uri.Resolve(Uri.Parse('http://a').Unwrap(), Link).Unwrap())
+  );
+  Assert.Equal(
+    'x:a/',
+    Uri.Format(Uri.Resolve(Uri.Parse('x:a/b/c').Unwrap(), Uri.Parse('..').Unwrap()).Unwrap())
+  );
+  Assert.IsTrue(Uri.Resolve(Link, Link) is Error(Uri.UriError.BaseNotAbsolute));
+end procedure;
+
+@Test.Fact
+procedure EncodesAndDecodesComponents();
+begin
+  Assert.Equal('a-._~%2F%C3%A9%20%2B%25', Uri.EncodeComponent('a-._~/'#233' +%'));
+  Assert.Equal('a-._~/'#233' +%', Uri.DecodeComponent('a-._~%2f%c3%A9%20+%25').Unwrap());
+  Assert.Equal('%2F', Uri.DecodeComponent('%252F').Unwrap());
+  Assert.IsTrue(Uri.DecodeComponent('%FF') is Error(Uri.UriError.InvalidUtf8));
+  Assert.IsTrue(Uri.DecodeComponent('%') is Error(Uri.UriError.InvalidEscape));
+  Assert.IsTrue(Uri.DecodeComponent('%0x') is Error(Uri.UriError.InvalidEscape));
+end procedure;
+
+end unit;
+

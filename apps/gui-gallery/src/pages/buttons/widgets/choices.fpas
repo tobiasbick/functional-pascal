@@ -1,0 +1,79 @@
+// [Documentation](../../../../README.md#buttons)
+
+unit Pages.Buttons.Widgets.Choices;
+
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Buttons.State as Local;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Local.Message;
+
+function Display(Index: int64): Local.Message;
+begin
+  return Local.Message.SelectDisplay(Index);
+end function;
+
+function Period(Index: int64): Local.Message;
+begin
+  return Local.Message.SelectPeriod(Index);
+end function;
+
+// Display the two independent selectors from State.
+public function Segments(State: Local.State): View;
+begin
+  return View.CardSurface(
+    Layout.CardOptions(Gap := 16.0), [
+      View.Segmented(
+        'view', [
+          Nav.Segment(Caption := 'List', Icon := Icons.List),
+          Nav.Segment(Caption := 'Board', Icon := Icons.LayoutDashboard),
+          Nav.Segment(Caption := 'Timeline', Icon := Icons.History)
+        ], State.Display, Nav.Size.Medium, false, Display
+      ),
+      View.Segmented(
+        'range', [
+          Nav.Segment(Caption := 'Day'), Nav.Segment(Caption := 'Week'),
+          Nav.Segment(Caption := 'Month'), Nav.Segment(Caption := 'Year')
+        ], State.Period, Nav.Size.Small, false, Period
+      )
+    ], None
+  );
+end function;
+
+function Choose(Index: int64): Local.Message;
+begin
+  if Index = 5 then
+    return Local.Message.ConfirmDelete;
+  end if;
+
+  return Local.Message.Preview;
+end function;
+
+// Build the project and archive menus.
+public function Menus(): View;
+begin
+  const Options: View := View.Menu(
+    'options', 'Options', Icons.Settings, false, [
+      Nav.MenuEntry.Label('Project'),
+      Nav.MenuEntry.Item('Rename', Icons.Pencil, 'F2', false, false),
+      Nav.MenuEntry.Item('Duplicate', Icons.Copy, 'Ctrl D', false, false),
+      Nav.MenuEntry.Item('Share', Icons.Share, '', false, false),
+      Nav.MenuEntry.Separator,
+      Nav.MenuEntry.Item('Delete', Icons.Trash, '', true, false)
+    ], Choose
+  );
+  const More: View := View.Menu(
+    'more', 'More actions', Icons.Ellipsis, true, [
+      Nav.MenuEntry.Item('Archive', Icons.Archive, '', false, false),
+      Nav.MenuEntry.Item('Export', Icons.Download, '', false, false)
+    ], Choose
+  );
+  return View.CardSurface(Layout.CardOptions(), [SectionsUi.Line([Options, More], 8.0)], None);
+end function;
+
+end unit;
+

@@ -1,0 +1,167 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.Arguments;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure BindsNamedAndMixedArguments();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Fixture('compiler/named-arguments.fpas');
+  Bootstrap.Compile(Work.Directory, Source, 0, '');
+  Harness.Compile(Work.Directory, Source, 'native.exe');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure InvokesReturnedAndFieldCallables();
+begin
+  Bootstrap.RunSource(
+    'program Fixture; type Box = record public Length: function(): int64; end record;'#10 +
+    'function Number(): int64; begin return 7; end function;'#10 +
+    'function Factory(): function(): int64; begin return Number; end function;'#10 +
+    'begin const Item: Box := Box(Length := Number);'#10 +
+    'if Item.Length() + Factory()() <> 14 then panic(''Wrong call''); end if;'#10 +
+    'end; end program;'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('procedure Store(Value: escaping int64); begin null; end procedure;')
+@Test.InlineData('procedure Store of T(Value: escaping T); begin null; end procedure;')
+@Test.InlineData(
+  'procedure Store(Value: escaping Label); begin null; end procedure; type Label = int64;'
+)
+@Test.InlineData('type Store = procedure(Value: escaping Label); type Label = int64;')
+@Test.InlineData(
+  'type A = procedure(Value: int64); type B = procedure(Value: escaping int64);'
+)
+@Test.InlineData(
+  'library Host ''host''; procedure Save(Value: escaping int64) external Host name ''host'';'
+)
+procedure RejectsEscapingNonCallbacks(Declarations: string);
+begin
+  Bootstrap.RejectBoth(Declarations, 'null;', 'escaping requires a callback parameter');
+end procedure;
+
+@Test.Fact
+procedure RejectsEscapingBorrow();
+begin
+  Bootstrap.RejectBoth(
+    'procedure Store(var Value: escaping procedure()); begin null; end procedure;',
+    'null;', 'escaping requires a value parameter'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('procedure F(Self: int64); begin null; end procedure;')
+@Test.InlineData('type Fn = function(Self: int64): int64;')
+@Test.InlineData(
+  'type Item = record static procedure F(Self: Item); begin null; end procedure; end record;'
+)
+@Test.InlineData(
+  'type Item = record procedure F(Arg: Item; Self: Item); begin null; end procedure; end record;'
+)
+procedure RejectsMisplacedSelf(Declaration: string);
+begin
+  Bootstrap.RejectBoth(
+    Declaration,
+    'null;',
+    'Self is only the first parameter of an instance method'
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsBorrowedSelf();
+begin
+  Bootstrap.RejectBoth(
+    'type Item = record procedure F(var Self: Item); begin null; end procedure; end record;',
+    'null;', 'Self cannot be a var parameter'
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsStaticRelease();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture; type Item = record'#10
+    '  static release procedure Drop(Self: Item); begin null; end procedure;'#10
+    'end record; begin null; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'A release procedure cannot be static');
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1300']);
+end procedure;
+
+@Test.Fact
+procedure RunsEscapingCallbackAliases();
+begin
+  Bootstrap.RunBoth(
+    'program Fixture;'#10
+    'type Store = function(Action: escaping Handler): Handler;'#10
+    'function Keep(Action: escaping Handler): Handler; begin return Action; end function;'#10
+    'type Handler = Callback; type Callback = function(): int64;'#10
+    'function Read(): int64; begin return 42; end function;'#10
+    'begin'#10
+    '  const Save: Store := Keep;'#10
+    '  const Later: Handler := Save(Read);'#10
+    '  if Later() <> 42 then panic(''Unexpected result''); end if;'#10
+    'end; end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure AllowsSeparateFieldsAndEvaluatedIndices();
+begin
+  Bootstrap.RunBoth(
+    'program Fixture;'#10
+    'type Pair = record A: int64 := 0; B: int64 := 0; end record;'#10
+    'procedure Update(var Left: int64; var Right: int64);'#10
+    'begin Left := 3; Right := 5; end procedure;'#10
+    'procedure Forward(var P: Pair); begin Update(var P.A, var P.B); end procedure;'#10
+    'begin var Data: Pair := Pair(); var Items: array of int64 := [0, 0];'#10
+    '  Forward(var Data); Update(var Items[0], var Items[1]);'#10
+    '  if (Data.A <> 3) or (Data.B <> 5) or (Items <> [3, 5]) then panic(''var''); end if;'#10
+    'end; end program;'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('var N: int64 := 0; Update(var N, var N);')
+@Test.InlineData('var P: Pair := Pair(); Update(var P.A, var P.A);')
+@Test.InlineData('var P: Pair := Pair(); Both(var P, var P.A);')
+@Test.InlineData('var P: Pair := Pair(); Use(var P.A, P.B);')
+@Test.InlineData(
+  'var N: int64 := 0; var Items: array of int64 := [1]; Update(var N, var Items[N]);'
+)
+@Test.InlineData('var N: int64 := 0; Use(var N, Next(var N));')
+procedure RejectsConflictingArguments(Body: string);
+begin
+  Bootstrap.RejectBoth(
+    'type Pair = record A: int64 := 0; B: int64 := 0; end record;'#10
+    'procedure Update(var Left: int64; var Right: int64); begin null; end procedure;'#10
+    'procedure Both(var Whole: Pair; var Part: int64); begin null; end procedure;'#10
+    'procedure Use(var Left: int64; Right: int64); begin null; end procedure;'#10
+    'function Next(var Item: int64): int64; begin return Item; end function;',
+    Body, 'FP3062'
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsConflictingForwardedArguments();
+begin
+  Bootstrap.RejectBoth(
+    'procedure Update(var Left: int64; var Right: int64); begin null; end procedure;'#10
+    'procedure Forward(var Item: int64); begin Update(var Item, var Item); end procedure;',
+    'var N: int64 := 0; Forward(var N);', 'FP3062'
+  );
+end procedure;
+
+end unit;
+

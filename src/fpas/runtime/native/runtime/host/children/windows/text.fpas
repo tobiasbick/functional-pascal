@@ -1,0 +1,110 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.Windows.Text;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.Text as Text;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Text as Buffer;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Backslashes only need duplication immediately before a literal or closing quote.
+@Rt.Routine
+procedure Quote(Line: Mem.Address; Data: Mem.Address; Size: uint64);
+begin
+  Buffer.AppendByte(Line, cast 34 as uint8);
+  var First: uint64 := cast 0 as uint64;
+  while true do
+    var Stop: uint64 := First;
+    while Stop < Size and Mem.LoadU8(Data, Stop) <> cast 34 as uint8 do
+      Stop := Stop + cast 1 as uint64;
+    end while;
+
+    if Stop > First then
+      Buffer.AppendBytes(Line, Addressing.At(Data, First), Stop - First);
+      var Tail: uint64 := Stop;
+      while Tail > First and Mem.LoadU8(Data, Tail - cast 1 as uint64) = cast 92 as uint8 do
+        Tail := Tail - cast 1 as uint64;
+      end while;
+
+      if Tail <> Stop then
+        Buffer.AppendBytes(Line, Addressing.At(Data, Tail), Stop - Tail);
+      end if;
+    end if;
+
+    if Stop = Size then
+      break;
+    end if;
+
+    Buffer.AppendByte(Line, cast 92 as uint8);
+    Buffer.AppendByte(Line, cast 34 as uint8);
+    First := Stop + cast 1 as uint64;
+  end while;
+
+  Buffer.AppendByte(Line, cast 34 as uint8);
+end procedure;
+
+@Rt.Routine
+function Build(Request: Mem.Address; Reply: Mem.Address; Line: Mem.Address): Mem.Address;
+begin
+  const Count: uint64 := Mem.LoadU64(Request, Layout.HostReqArguments + Layout.HostSpanLength);
+  // One UTF-16 code unit needs at most three UTF-8 bytes. Reserve one unit for the terminator.
+  const Limit: uint64 := cast 32766 as uint64;
+  for Index: uint64 := cast 0 as uint64 to Count do
+    const Part: Mem.Address := Text.Argument(Request, Index);
+    const Size: uint64 := Mem.LoadU64(Part, Layout.HostSpanLength);
+    const Data: Mem.Address := Mem.LoadAddress(Part, cast 0 as uint64);
+    if Size <> cast 0 as uint64 and Data = Mem.NullAddress then
+      Faults.Local(Reply, cast 10 as uint64);
+      return Mem.NullAddress;
+    end if;
+
+    if Size > Limit * cast 3 as uint64 or Buffer.Length(Line) + Size > Limit * cast 3 as uint64 then
+      Faults.Local(Reply, cast 2 as uint64);
+      return Mem.NullAddress;
+    end if;
+
+    if Index <> cast 0 as uint64 then
+      Buffer.AppendByte(Line, cast 32 as uint8);
+    end if;
+
+    Quote(Line, Data, Size);
+    if Buffer.Failed(Line) then
+      Faults.Local(Reply, cast 2 as uint64);
+      return Mem.NullAddress;
+    end if;
+  end for;
+
+  const Span: Mem.Address := Mem.Stack(16);
+  Mem.StoreAddress(Span, cast 0 as uint64, Buffer.Data(Line));
+  Mem.StoreU64(Span, Layout.HostSpanLength, Buffer.Length(Line));
+  const Wide: Mem.Address := Text.Copy(Span, Reply);
+  if Wide <> Mem.NullAddress and Paths.WideLength(Wide) > Limit then
+    Mem.Free(Wide);
+    Faults.Local(Reply, cast 2 as uint64);
+    return Mem.NullAddress;
+  end if;
+
+  return Wide;
+end function;
+
+// Quote each argument in Request and return the owned UTF-16 line. Report failures in Reply.
+@Rt.Routine
+public function Command(Request: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Line: Mem.Address := Buffer.New();
+  if Line = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Line;
+  end if;
+
+  const Result: Mem.Address := Build(Request, Reply, Line);
+  Buffer.Dispose(Line);
+  return Result;
+end function;
+
+end unit;
+

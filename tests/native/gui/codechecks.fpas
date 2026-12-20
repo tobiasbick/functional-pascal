@@ -1,0 +1,238 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/code.md)
+
+unit Gui.CodeChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Code as Code;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+function Left(Value: int64): int64;
+begin
+  return Value + 100;
+end function;
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Move(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+@C.Layout
+type Platform = record
+  // Test result storage.
+  public User: cpointer of C.Untyped;
+  // Clipboard writer.
+  public WriteText: cpointer of procedure(User: cpointer of C.Untyped; Value: cpointer of C.Char);
+  // Unused CUI hook.
+  public ReadText: option of cpointer of C.Untyped := None;
+  // Unused CUI hook.
+  public Cursor: option of cpointer of C.Untyped := None;
+  // Unused CUI hook.
+  public Caret: option of cpointer of C.Untyped := None;
+  // Unused CUI hook.
+  public Emoji: option of cpointer of C.Untyped := None;
+  // Unused CUI hook.
+  public WindowFrame: option of cpointer of C.Untyped := None;
+  // Unused CUI hook.
+  public WindowButton: option of cpointer of C.Untyped := None;
+end record;
+
+procedure Install(
+  Ui: Raw.Context;
+  Hooks: cpointer of Platform
+) external Cui name 'cui_set_platform';
+
+const Source: string := 'alpha'#10'beta'#10;
+
+procedure CopyText(User: cpointer of C.Untyped; Value: cpointer of C.Char);
+begin
+  const Count: cpointer of int64 := C.Assume(User);
+  if C.CopyText(Value) = Source then
+    C.Store(Count, C.Load(Count) + 1);
+  end if;
+end procedure;
+
+procedure CopySample(Hidden: boolean);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  using const Count: C.Block of int64 := C.Allocate(1);
+  Count.Store(0, 0);
+  using const Hooks: C.Block of Platform := C.Allocate(1);
+  Hooks.Store(0, Platform(User := C.Erase(Count.Address()), WriteText := C.Callback(CopyText)));
+  Install(Ui, Hooks.Address());
+  var Buffers: Editors.Table := Editors.Open();
+  const Item: View := View.CodeBlock(
+    'sample',
+    Source,
+    Code.Block(
+      Title := 'a.txt',
+      Language := 'text',
+      LineNumbers := true,
+      HighlightFrom := 1,
+      HighlightTo := 2,
+      MaxHeight := 60.0,
+      Points := 14.0,
+      NoHeader := Hidden
+    )
+  );
+  for Tick: int64 := 1 to 8 do
+    Move(Ui, 775.0, 20.0);
+    if Tick in [4, 5] then
+      Mouse(Ui, 0, Tick = 4);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    discard Render.Paint(
+      Ui,
+      Mapping.MapView(Item, Lift, 'example'),
+      var Buffers,
+      Tick,
+      None,
+      false,
+      None,
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(
+    if Hidden then
+      0
+    else
+      1
+    end if, Count.Load(0)
+  );
+end procedure;
+
+function Change(V: Code.Inspection): int64;
+begin
+  return if V.Valid then
+    1
+  else
+    0
+  end if;
+end function;
+
+procedure Compare(Live: boolean; Expected: array of int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  var Events: array of int64 := [];
+  for Tick: int64 := 1 to 3 do
+    const Doc: Code.Document := Code.Document(
+      Id := 'tree',
+      Source := '[1,2]',
+      MaxNodes := 1,
+      Plain := true,
+      MaxHeight := 80.0,
+      Current := Code.Inspection(Valid := Tick = 1)
+    );
+    const Other: Code.Document := Code.Document(
+      Id := 'tree', Source := if Tick = 1 then
+        '{'
+      else
+        '{}'
+      end if, Current := Code.Inspection(Valid := Tick <> 2)
+    );
+    const A: View := View.JsonView(Doc, Change);
+    const B: View := View.JsonView(Other, Change);
+    const Root: View := View.Group(
+      [
+        Mapping.MapView(A, Left, 'left'),
+        Mapping.MapView(B, Lift, 'right')
+      ]
+    );
+    BeginFrame(Ui, 0.05);
+    Events := Events + Render.Paint(Ui, Root, var Buffers, Tick, None, Live, None, []).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Events);
+end procedure;
+
+// Check copying, argument validation and mapped JSON changes across frames.
+public procedure Run();
+begin
+  Reject(View.CodeBlock('', Source, Code.Block()));
+  Reject(View.CodeBlock('a', 'x'#0, Code.Block()));
+  Reject(View.CodeBlock('a', Source, Code.Block(Language := 'c'#0)));
+  Reject(View.CodeBlock('a', Source, Code.Block(Title := 't'#0)));
+  Reject(View.CodeBlock('a', Source, Code.Block(Points := -1.0)));
+  Reject(View.CodeBlock('a', Source, Code.Block(MaxHeight := -1.0)));
+  Reject(View.CodeBlock('a', Source, Code.Block(HighlightFrom := 3, HighlightTo := 2)));
+  Reject(View.CodeBlock('a', Source, Code.Block(HighlightTo := 2)));
+  Reject(View.JsonView(Code.Document(Id := '', Source := '{}'), Change));
+  Reject(View.JsonView(Code.Document(Id := 'a', Source := '{}'#0), Change));
+  Reject(View.JsonView(Code.Document(Id := 'a', Source := '{}', ExpandDepth := -1), Change));
+  Reject(View.JsonView(Code.Document(Id := 'a', Source := '{}', MaxHeight := -1.0), Change));
+  Reject(View.JsonView(Code.Document(Id := 'a', Source := '{}', MaxNodes := -1), Change));
+  CopySample(false);
+  CopySample(true);
+  Compare(false, [100, 1, 2]);
+  Compare(true, []);
+end procedure;
+
+end unit;
+

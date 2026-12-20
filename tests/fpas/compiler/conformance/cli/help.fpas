@@ -1,0 +1,251 @@
+// [Documentation](../../../../../docs/pascal/program-structure/cli.md#command-help)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.Help;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const GlobalNames: array of string := [
+  '--json', '--progress', '--std-root', '--doc-root', '--runtime-root', '--runtime-cache-dir',
+  '--cache-max-mb', '--cache-max-age-days', '--cache-gc', '--cache-dir'
+];
+const GlobalHint: string := 'See fpas --help for global options.';
+
+function OutputOf(Directory: string; Arguments: array of string): string;
+begin
+  const Run: Harness.Execution := Harness.Compiler(Directory, Arguments, 0);
+  Assert.Equal('', Run.Diagnostic);
+  return Run.Output;
+end function;
+
+procedure ExpectCompactHelp(
+  Directory: string;
+  Arguments: array of string;
+  Expected: array of string
+);
+begin
+  const Output: string := OutputOf(Directory, Arguments);
+  Harness.ExpectText(Output, Expected + [GlobalHint]);
+  Assert.Equal(2, Strings.Split(Output, GlobalHint).Length());
+  for OptionName: string in GlobalNames do
+    Assert.DoesNotContainText(#10'  ' + OptionName + ' ', Output);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RootHelpListsAllGlobalOptions();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Output: string := OutputOf(Work.Directory, ['--help']);
+  Assert.Equal(Output, OutputOf(Work.Directory, []));
+  Assert.Equal(Output, OutputOf(Work.Directory, ['-h']));
+  const Introduction: string := Strings.Split(Output, 'Commands:')[0];
+  Harness.ExpectText(
+    Introduction, [
+      'functional-first Pascal', 'selected Ada conventions', 'Delphi or Free Pascal',
+      'AI agents:', 'fpas doc language', 'fpas doc --topics', 'fpas doc NAME'
+    ]
+  );
+  Assert.DoesNotContainText('fpas agents', Output);
+  Assert.DoesNotContainText(GlobalHint, Output);
+  Assert.DoesNotContainText('input.fpas', Output);
+  Assert.ContainsText('  build                      Build', Output);
+  Assert.ContainsText('  --progress MODE            Progress on stderr', Output);
+  Harness.ExpectText(
+    Output, [
+      'Usage: fpas', 'fpas COMMAND', 'Commands:', 'build', 'check', 'test', 'debug', 'cache',
+      'fpas build hello.fpas ./hello'
+    ]
+  );
+  for OptionName: string in GlobalNames do
+    Assert.ContainsText(#10'  ' + OptionName + ' ', Output);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CommandHelpListsLocalOptionsAndExamples();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  ExpectCompactHelp(
+    Work.Directory,
+    ['build', '--help'],
+    ['Usage: fpas build [OPTIONS] INPUT [OUTPUT]', '--exe', 'Examples:']
+  );
+  ExpectCompactHelp(
+    Work.Directory,
+    ['check', '-h'],
+    ['Usage: fpas check [OPTIONS] [INPUT]', '--fix', '--dry-run', 'Examples:']
+  );
+  ExpectCompactHelp(
+    Work.Directory,
+    ['test', '--help'],
+    ['Usage: fpas test [OPTIONS] INPUT', '--fail-fast', '--jobs N', 'Examples:']
+  );
+  ExpectCompactHelp(
+    Work.Directory,
+    ['doc', '--help'],
+    [
+      'Usage: fpas doc [OPTIONS] [NAME]', '--topics', '--section TITLE', '--search TEXT',
+      '--scope SCOPE', 'Examples:', 'fpas doc Std.Ui.Gui.Views.View.Button'
+    ]
+  );
+  ExpectCompactHelp(Work.Directory, ['env', '--help'], ['Usage: fpas env [OPTIONS]', '--help, -h']);
+end procedure;
+
+@Test.Fact
+procedure NestedHelpUsesTheSameGlobalReference();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  ExpectCompactHelp(
+    Work.Directory, ['cache'], ['Usage: fpas cache', 'Commands:', 'show', 'clear', 'Examples:']
+  );
+  ExpectCompactHelp(
+    Work.Directory, ['--progress', 'off', 'cache', 'show', '--help'],
+    ['Usage: fpas cache show [OPTIONS]', '--recursive', '--sort', 'Examples:']
+  );
+  ExpectCompactHelp(
+    Work.Directory,
+    ['query', 'find', '--help'],
+    ['Usage: fpas query find [OPTIONS]', '--name', '--cursor']
+  );
+end procedure;
+
+@Test.Fact
+procedure GlobalOptionsAreAcceptedOnEitherSideOfTheCommand();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const GlobalArguments: array of string := [
+    '--json',
+    '--progress',
+    'off',
+    '--cache-max-mb',
+    '128'
+  ];
+  const Before: string := OutputOf(Work.Directory, GlobalArguments + ['cache', 'show']);
+  const After: string := OutputOf(Work.Directory, ['cache', 'show'] + GlobalArguments);
+  Assert.Equal(Before, After);
+  Harness.ExpectText(Before, ['"format":"fpas-cache-show"', '"maxMb":128']);
+end procedure;
+
+@Test.Fact
+procedure MissingInputPointsToTheCommandHelp();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Command: string in ['build', 'check'] do
+    const Run: Harness.Execution := Harness.Compiler(Work.Directory, [Command], 2);
+    Assert.Equal('', Run.Output);
+    Harness.ExpectText(
+      Run.Diagnostic,
+      ['Missing argument INPUT', 'See fpas ' + Command + ' --help']
+    );
+  end for;
+
+  const Unknown: Harness.Execution := Harness.Compiler(Work.Directory, ['--typo'], 2);
+  Assert.Equal('', Unknown.Output);
+  Assert.ContainsText('Unknown option "--typo"', Unknown.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure UsageSuggestsCommandsAndCorrectsOnlyTheOption();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Typo: Harness.Execution := Harness.Compiler(Work.Directory, ['do'], 2);
+  Assert.Equal('', Typo.Output);
+  Harness.ExpectText(
+    Typo.Diagnostic,
+    ['error[CLI001]', 'Unknown command "do"', 'Did you mean doc?', 'fpas doc --topics']
+  );
+  Assert.DoesNotContainText(#27, Typo.Diagnostic);
+  const BadFlag: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['test', 'my suite.workspace', '--filtr', 'Math'], 2
+  );
+  Harness.ExpectText(
+    BadFlag.Diagnostic,
+    ['error[CLI003]', 'Did you mean --filter?', 'fpas test "my suite.workspace" --filter Math']
+  );
+  const Missing: Harness.Execution := Harness.Compiler(Work.Directory, ['doc'], 2);
+  Harness.ExpectText(
+    Missing.Diagnostic,
+    ['error[CLI002]', 'Usage', 'Examples', 'fpas doc language', 'See fpas doc --help.']
+  );
+  const Extra: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'a.fpas', 'b.fpas'],
+    2
+  );
+  Assert.ContainsText('error[CLI004]', Extra.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure UsageFindsOnlyApplicableInputsInTheWorkingDirectory();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'suite.workspace', '{}');
+  Harness.Write(Work.Directory, 'unit tests.fpasproj', '{"kind":"tests"}');
+  Harness.Write(Work.Directory, 'program.fpasproj', '{"kind":"program"}');
+  Harness.Write(Work.Directory, 'invalid.fpasproj', '{');
+  const Missing: Harness.Execution := Harness.Compiler(Work.Directory, ['test'], 2);
+  Harness.ExpectText(
+    Missing.Diagnostic,
+    ['Found in current directory', 'fpas test suite.workspace', 'fpas test "unit tests.fpasproj"']
+  );
+  Assert.DoesNotContainText('program.fpasproj', Missing.Diagnostic);
+  Assert.DoesNotContainText('invalid.fpasproj', Missing.Diagnostic);
+  const Filtered: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--filter', 'Math'],
+    2
+  );
+  Assert.ContainsText('fpas test --filter Math suite.workspace', Filtered.Diagnostic);
+  const Incomplete: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--filtr', 'Math'],
+    2
+  );
+  Assert.ContainsText('Did you mean --filter?', Incomplete.Diagnostic);
+  Assert.DoesNotContainText('fpas test --filter Math' + #10, Incomplete.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure SubcommandHelpJsonIsCompactAndSchemaHasFullCatalog();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const CheckHelp: string := OutputOf(Work.Directory, ['check', '--help', '--json']);
+  Harness.ExpectText(CheckHelp, ['"command":"help"', '"commandPath":["check"]', '"options":[']);
+  Assert.DoesNotContainText('"globalOptions":', CheckHelp);
+  Assert.DoesNotContainText('"commands":', CheckHelp);
+  Assert.DoesNotContainText('--filter', CheckHelp);
+
+  const DocHelp: string := OutputOf(Work.Directory, ['doc', '--help', '--json']);
+  Harness.ExpectText(DocHelp, ['"commandPath":["doc"]', '"options":[']);
+  Assert.DoesNotContainText('"globalOptions":', DocHelp);
+  Assert.DoesNotContainText('"commands":', DocHelp);
+
+  const CompleteHelp: string := OutputOf(Work.Directory, ['query', 'complete', '--help', '--json']);
+  Harness.ExpectText(
+    CompleteHelp,
+    ['"commandPath":["query","complete"]', '"--offset"', '"--stdin"']
+  );
+  Assert.DoesNotContainText('"globalOptions":', CompleteHelp);
+  Assert.DoesNotContainText('"commands":', CompleteHelp);
+
+  const QueryHelp: string := OutputOf(Work.Directory, ['query', '--help', '--json']);
+  Harness.ExpectText(QueryHelp, ['"commandPath":["query"]', '"subcommands":[']);
+  Assert.DoesNotContainText('"globalOptions":', QueryHelp);
+  Assert.DoesNotContainText('"commands":', QueryHelp);
+
+  const SchemaJson: string := OutputOf(Work.Directory, ['schema', '--json']);
+  Harness.ExpectText(
+    SchemaJson,
+    ['"command":"schema"', '"globalOptions":[', '"commands":[', '"query"', '"complete"', '"check"']
+  );
+  const SchemaText: string := OutputOf(Work.Directory, ['schema']);
+  Harness.ExpectText(SchemaText, ['Commands:', 'fpas check', 'fpas query complete']);
+  Assert.DoesNotContainText(#27, SchemaText);
+end procedure;
+
+end unit;
+

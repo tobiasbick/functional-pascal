@@ -1,0 +1,255 @@
+// [Documentation](../../../../docs/pascal/std/execution/mailboxes.md#verification)
+
+program MailboxesContract;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+
+type Fault = error
+  Refused;
+end error;
+
+// Mailboxes shared by the tasks of one scope.
+type Lines = record
+  // Mailbox that carries worker values.
+  public Values: Mailboxes.Mailbox of int64;
+  // Mailbox that signals worker readiness.
+  public Ready: Mailboxes.Mailbox of int64;
+end record;
+
+type Guard = record
+  release procedure Release(Self: Guard);
+  begin
+    Console.Write('released;');
+  end procedure;
+end record;
+
+// Return the value of Item, or -1 for a timeout and -2 for a closed mailbox.
+function Code(Item: Mailboxes.Delivery of int64): int64;
+begin
+  return case Item of
+    when Mailboxes.Delivery.Received(const Value: int64): Value;
+    when Mailboxes.Delivery.TimedOut: -1;
+    when Mailboxes.Delivery.Closed: -2;
+  end case;
+end function;
+
+// Return an effect that sends 1 to Count and then closes the value mailbox.
+function Produce(Count: int64): function(Environment: Lines): result of (int64, Fault);
+  function Execute(Shared: Lines): result of (int64, Fault);
+  begin
+    for Value: int64 := 1 to Count do
+      if Mailboxes.Send(Shared.Values, Value) <> Mailboxes.Admission.Accepted then
+        return Error(Fault.Refused);
+      end if;
+    end for;
+
+    Mailboxes.Close(Shared.Values);
+    return Ok(Count);
+  end function;
+
+begin
+  return Execute;
+end function;
+
+// Return an effect that signals readiness and then receives one value.
+function Await(TimeoutMs: uint64): function(Environment: Lines): result of (int64, Fault);
+  function Execute(Shared: Lines): result of (int64, Fault);
+  begin
+    discard Mailboxes.Offer(Shared.Ready, 0);
+    return Ok(Code(Mailboxes.Receive(Shared.Values, TimeoutMs)));
+  end function;
+
+begin
+  return Execute;
+end function;
+
+// Return an effect that signals readiness and then sends one value. The admission is the outcome.
+function Push(Value: int64): function(Environment: Lines): result of (int64, Fault);
+  function Execute(Shared: Lines): result of (int64, Fault);
+  begin
+    using const Held: Guard := Guard();
+    discard Mailboxes.Offer(Shared.Ready, 0);
+    return Ok(
+      case Mailboxes.Send(Shared.Values, Value) of
+        when Mailboxes.Admission.Accepted: 0;
+        when Mailboxes.Admission.Full: 1;
+        when Mailboxes.Admission.Closed: 2;
+      end case
+    );
+  end function;
+
+begin
+  return Execute;
+end function;
+
+// Join Task and return its outcome. The task must not be cancelled.
+function Outcome(Task: Tasks.Handle of (int64, Fault)): result of (int64, Fault);
+begin
+  case Tasks.Join(Task) of
+    when Some(const Value: result of (int64, Fault)):
+      return Value;
+    when None:
+      null;
+  end case;
+
+  panic('A joined task should not be cancelled');
+end function;
+
+// Fill Box, which holds two values, with ones.
+procedure Fill(Box: Mailboxes.Mailbox of int64);
+begin
+  discard Mailboxes.Offer(Box, 1);
+  discard Mailboxes.Offer(Box, 1);
+end procedure;
+
+// Wait until a started task signals readiness.
+procedure AwaitReady(Shared: Lines);
+begin
+  if Mailboxes.Receive(Shared.Ready, 5000) <> Mailboxes.Delivery.Received(0) then
+    panic('A task should signal readiness');
+  end if;
+end procedure;
+
+function Streams(Within: Tasks.Scope; Shared: Lines): result of (int64, Fault);
+begin
+  const Producer: Tasks.Handle of (int64, Fault) := Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Produce(10)(Shared);
+    end function
+  );
+  var Total: int64 := 0;
+  var Item: int64 := Code(Mailboxes.Receive(Shared.Values, 5000));
+  while Item > 0 do
+    Total := Total + Item;
+    Item := Code(Mailboxes.Receive(Shared.Values, 5000));
+  end while;
+
+  if Item <> -2 then
+    panic('The receiver should see the closed mailbox');
+  end if;
+
+  return Ok(Total + try Outcome(Producer));
+end function;
+
+function Closes(Within: Tasks.Scope; Shared: Lines): result of (int64, Fault);
+begin
+  const Receiver: Tasks.Handle of (int64, Fault) := Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Await(5000)(Shared);
+    end function
+  );
+  AwaitReady(Shared);
+  Mailboxes.Close(Shared.Values);
+  return Outcome(Receiver);
+end function;
+
+function ClosesSender(Within: Tasks.Scope; Shared: Lines): result of (int64, Fault);
+begin
+  Fill(Shared.Values);
+  const Sender: Tasks.Handle of (int64, Fault) := Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Push(2)(Shared);
+    end function
+  );
+  AwaitReady(Shared);
+  Mailboxes.Close(Shared.Values);
+  return Outcome(Sender);
+end function;
+
+function Expires(Within: Tasks.Scope; Shared: Lines): result of (int64, Fault);
+begin
+  return Outcome(
+    Tasks.Start(
+      Within, function(): result of (int64, Fault) begin
+        return Await(30)(Shared);
+      end function
+    )
+  );
+end function;
+
+function Cancels(Within: Tasks.Scope; Shared: Lines): result of (int64, Fault);
+begin
+  Fill(Shared.Values);
+  const Sender: Tasks.Handle of (int64, Fault) := Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Push(2)(Shared);
+    end function
+  );
+  AwaitReady(Shared);
+  Tasks.Cancel(Sender);
+  if Tasks.Join(Sender) <> None then
+    panic('A cancelled sender should have no outcome');
+  end if;
+
+  return Ok(Code(Mailboxes.Receive(Shared.Values, 0)));
+end function;
+
+// Run Body with fresh mailboxes and a limit of two tasks.
+function Run(
+  Body: escaping function(Within: Tasks.Scope; Shared: Lines): result of (int64, Fault)
+): result of (int64, Fault);
+begin
+  const Shared: Lines := Lines(
+    Values := Mailboxes.Open(2),
+    Ready := Mailboxes.Open(1)
+  );
+  return Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+      return Body(WithinScope, Shared);
+    end function, 2
+  );
+end function;
+
+begin
+  const Box: Mailboxes.Mailbox of int64 := Mailboxes.Open(2);
+  if (Mailboxes.Offer(Box, 1) <> Mailboxes.Admission.Accepted)
+    or (Mailboxes.Offer(Box, 2) <> Mailboxes.Admission.Accepted)
+    or (Mailboxes.Offer(Box, 3) <> Mailboxes.Admission.Full)
+  then
+    panic('Offer should fill the mailbox up to its capacity');
+  end if;
+
+  if (Code(Mailboxes.Receive(Box, 0)) <> 1) or (Code(Mailboxes.Receive(Box, 0)) <> 2) then
+    panic('Receive should return values in send order');
+  end if;
+
+  if Code(Mailboxes.Receive(Box, 20)) <> -1 then
+    panic('Receive should time out on an empty mailbox');
+  end if;
+
+  discard Mailboxes.Offer(Box, 4);
+  Mailboxes.Close(Box);
+  if (Mailboxes.Send(Box, 5) <> Mailboxes.Admission.Closed) or (Code(
+    Mailboxes.Receive(Box, 0)
+  ) <> 4) or (Code(Mailboxes.Receive(Box, 0)) <> -2)
+  then
+    panic('A closed mailbox should drain and then report Closed');
+  end if;
+
+  if Run(Streams) <> Ok(65) then
+    panic('A bounded mailbox should pass all values to the receiver');
+  end if;
+
+  if Run(Closes) <> Ok(-2) then
+    panic('Close should end a waiting receive');
+  end if;
+
+  if Run(ClosesSender) <> Ok(2) then
+    panic('Close should end a waiting send');
+  end if;
+
+  if Run(Expires) <> Ok(-1) then
+    panic('A receive in a task should time out');
+  end if;
+
+  if Run(Cancels) <> Ok(1) then
+    panic('Cancellation should end a waiting send');
+  end if;
+
+  Console.Write('done');
+end;
+
+end program;
+

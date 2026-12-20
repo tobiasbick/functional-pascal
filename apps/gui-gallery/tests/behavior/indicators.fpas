@@ -1,0 +1,206 @@
+// [Documentation](../../docs/behavior.md#layout-boundaries)
+
+unit Tests.Behavior.Indicators;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as V;
+
+uses Tests.Support.Host as Host;
+uses Tests.Support.Inspection as Inspect;
+uses Tests.Support.Steps as S;
+
+type Child = V.View of boolean;
+
+type View = V.View of int64;
+
+type Shot = Gui.Snapshot of int64;
+
+type Input = Gui.Input;
+
+function Draw(var D: Gui.Driver; Tree: View; Events: array of Input): Shot;
+begin
+  const Frame: Shot := Gui.Step(var D, Tree, Events, 0.016);
+  Assert.Equal(None, Frame.Failure);
+  return Frame;
+end function;
+
+function Resize(var D: Gui.Driver): boolean;
+begin
+  const Tree: View := View.Container(
+    L.BoxOptions(Width := L.Extent.Fill, Padding := 20.0), [
+      View.Skeleton(L.Extent.Fill, 0.0),
+      View.Skeleton(L.Extent.Fixed(40.0), 40.0),
+      View.Skeleton(L.Extent.Percent(50.0), 12.0)
+    ]
+  );
+  for Width: float32 in [
+    cast 600.0 as float32,
+    cast 320.0 as float32,
+    cast 600.0 as float32,
+    cast 320.0 as float32
+  ] do
+    discard Draw(var D, Tree, [Input.Resize(Width, 400.0)]);
+    const Stable: Shot := Draw(var D, Tree, []);
+    const Items: array of Gui.Control := Stable.Controls;
+    Assert.Equal(3, Items.Length());
+    Assert.Equal(Width - 40.0, Items[0].Area.Width);
+    Assert.Equal(14.0, Items[0].Area.Height);
+    Assert.Equal(40.0, Items[1].Area.Width);
+    Assert.Equal(40.0, Items[1].Area.Height);
+    Assert.Equal((Width - 40.0) * 0.5, Items[2].Area.Width);
+    Assert.Equal(12.0, Items[2].Area.Height);
+    for Item: Gui.Control in Items do
+      Assert.Equal('skeleton', Item.Role);
+      Assert.IsFalse(Item.Enabled or Item.Focusable or Item.Focused);
+      Assert.Empty(Item.Parts);
+      Assert.Empty(Item.Texts);
+      Assert.Equal(None, Item.Value);
+    end for;
+  end for;
+  const Removed: Shot := Draw(var D, View.Empty, []);
+  Assert.Empty(Removed.Controls);
+  const Returned: Shot := Draw(var D, Tree, []);
+  Assert.Equal(280.0, Returned.Controls[0].Area.Width);
+  return true;
+end function;
+
+function Lift(Value: boolean): int64;
+begin
+  return if Value then
+    42
+  else
+    0
+  end if;
+end function;
+
+function Preview(Index: int64): boolean;
+begin
+  return Index = 0;
+end function;
+
+function Mapped(var D: Gui.Driver): boolean;
+begin
+  const Content: Child := Child.Column(
+    [
+      Child.Alert('notice', 'Mapped', F.AlertStyle(), Some(true)),
+      Child.ContextMenu('menu', [Nav.MenuEntry.Item('Preview', '', '', false, false)], Preview),
+      Child.Meter('Usage ## literal', 12.0, 20.0, 'GB'),
+      Child.ProgressRing('Ring##label', 0.72, 104.0),
+      Child.TimelineItem(
+        'Event##literal',
+        F.TimelineStyle(Time := 'Just now', Description := 'Description ## literal λ')
+      ),
+      Child.Progress(0.5, F.ProgressStyle())
+    ]
+  );
+  const Tree: View := Mapping.MapView(Content, Lift, 'panel');
+  const Start: Shot := Draw(var D, Tree, []);
+  Assert.Empty(Start.Messages);
+  Assert.Equal(5, Start.Controls.Length());
+  const Meter: Gui.Control := Start.Controls[1];
+  Assert.Equal('meter', Meter.Role);
+  Assert.Equal(['Usage ', '12 / 20 GB'], Meter.Texts);
+  const Ring: Gui.Control := Start.Controls[2];
+  Assert.Equal('progress-ring', Ring.Role);
+  Assert.Equal(Some(cast 0.72 as float32), Ring.Fraction);
+  Assert.Equal(['Ring'], Ring.Texts);
+  Assert.Equal(104.0, Ring.Area.Width);
+  Assert.Equal(104.0, Ring.Area.Height);
+  Assert.IsFalse(Ring.Enabled or Ring.Focusable);
+  Assert.Empty(Ring.Parts);
+  const Entry: Gui.Control := Start.Controls[3];
+  Assert.Equal('timeline-item', Entry.Role);
+  Assert.IsTrue('Just now' in Entry.Texts);
+  Assert.IsTrue('Event##literal' in Entry.Texts);
+  Assert.IsTrue('Description ## literal λ' in Entry.Texts);
+  Assert.IsFalse(Entry.Enabled or Entry.Focusable);
+  Assert.Empty(Entry.Parts);
+  Assert.Equal(Some(cast 0.5 as float32), Start.Controls[4].Fraction);
+  const Focus: Shot := Draw(var D, Tree, [Input.Focus('panel/notice', 0)]);
+  Assert.IsTrue(Gui.Find(Focus, 'panel/notice').Unwrap().Parts[0].Focused);
+  Assert.Empty(Focus.Messages);
+  const Press: Shot := Draw(var D, Tree, [Input.Keyboard(2, true, 0), Input.Keyboard(2, false, 0)]);
+  Assert.Equal([cast 42 as int64], Press.Messages);
+  const Point: Input := Inspect.Point(Gui.Find(Focus, 'panel/notice').Unwrap().Parts[0].Area);
+  const Hover: Shot := Draw(var D, Tree, [Point]);
+  const Right: Shot := Draw(var D, Tree, [Input.Button(1, true)]);
+  const Released: Shot := Draw(var D, Tree, [Input.Button(1, false)]);
+  for Hidden: Shot in [Hover, Right, Released] do
+    Assert.Equal(4, Hidden.Controls.Length());
+    Assert.IsTrue(Gui.Find(Hidden, 'panel/notice') is Error(_));
+    Assert.IsTrue(Gui.Find(Hidden, 'panel/menu') is Error(_));
+    for Panel: Gui.Overlay in Hidden.Overlays do
+      Assert.IsFalse(Panel.Kind = Gui.Layer.Popup);
+    end for;
+  end for;
+
+  const Removed: Shot := Draw(var D, View.Empty, []);
+  Assert.Empty(Removed.Controls);
+  Assert.Empty(Removed.Messages);
+  Assert.IsTrue(Gui.Find(Removed, 'panel/notice') is Error(_));
+  return true;
+end function;
+
+function Dismiss(var D: Gui.Driver): boolean;
+begin
+  const Start: Host.Presentation := S.Open(var D, 6);
+  const Alert: Gui.Control := Inspect.Item(Start, 'storage');
+  Assert.Equal('alert', Alert.Role);
+  Assert.IsTrue('Storage almost full' in Alert.Texts);
+  Assert.Equal(1, Alert.Parts.Length());
+  const Released: Host.Presentation := S.Tap(var D, Start, Inspect.Point(Alert.Parts[0].Area));
+  Assert.Equal(1, Released.Shot.Messages.Length());
+  Assert.IsFalse(Released.After.Feedback.StorageWarning);
+  const Next: Host.Presentation := S.Send(var D, Released, []);
+  Assert.Empty(Next.Shot.Messages);
+  Assert.IsTrue(Gui.Find(Next.Shot, 'storage') is Error(_));
+  Assert.IsFalse(Inspect.Has(Next, 'Storage almost full'));
+  return true;
+end function;
+
+@Test.Fact
+procedure SkeletonResizeAndRemoval();
+begin
+  Assert.IsTrue(Gui.Run(600.0, 400.0, Resize));
+end procedure;
+
+@Test.Fact
+procedure MappedFeedbackAndFocus();
+begin
+  Assert.IsTrue(Gui.Run(600.0, 600.0, Mapped));
+end procedure;
+
+@Test.Fact
+procedure DismissStorageOnce();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Dismiss));
+end procedure;
+
+function InvalidMeters(var D: Gui.Driver): boolean;
+begin
+  for Tree: View in [View.Meter('Usage', 24.0, 20.0, 'GB'), View.Meter('Zero', 0.0, 0.0, '')] do
+    const Rejected: Shot := Gui.Step(var D, Tree, [], 0.016);
+    Assert.Equal(
+      Some('The meter needs a positive total and a value within its capacity.'),
+      Rejected.Failure
+    );
+    Assert.Empty(Rejected.Controls);
+  end for;
+
+  return true;
+end function;
+
+@Test.Fact
+procedure MeterRequiresPositiveCapacityAndBoundedUsage();
+begin
+  Assert.IsTrue(Gui.Run(600.0, 400.0, InvalidMeters));
+end procedure;
+
+end unit;
+

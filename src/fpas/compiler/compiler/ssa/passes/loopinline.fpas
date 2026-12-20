@@ -1,0 +1,259 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-inlining.md)
+
+unit Compiler.Ssa.Passes.LoopInline;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.InlineSplice as Splice;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+const MaxCallerBlocks: int64 := 128;
+const MaxCallerOps: int64 := 900;
+const MaxCalleeBlocks: int64 := 8;
+const MaxCalleeOps: int64 := 16;
+const GrowthBudget: int64 := 64;
+
+// A scheduler poll is a cheap filter. Repeats checks the actual control flow.
+function CanScan(Caller: Ssa.Graph): boolean;
+begin
+  if Caller.Runtime or Caller.Debugging or (Caller.Blocks.Length() < 2)
+    or (Caller.Blocks.Length() > MaxCallerBlocks)
+  then
+    return false;
+  end if;
+
+  var Poll: boolean := false;
+  var Ops: int64 := 0;
+  for Body: Ssa.Block in Caller.Blocks do
+    Poll := Poll or Body.Backward;
+    Ops := Ops + Body.Operations.Length();
+  end for;
+
+  return Poll and (Ops <= MaxCallerOps);
+end function;
+
+// A call can repeat when control can return to this block through at least one edge.
+function Repeats(Graph: Ssa.Graph; Start: int64): boolean;
+begin
+  const Count: int64 := Graph.Blocks.Length();
+  using const Storage: Scratch.Region := Scratch.Reserve(2 * Count);
+  const Seen: Mem.Address := Scratch.Slice(Storage, 0, Count);
+  const Stack: Mem.Address := Scratch.Slice(Storage, Count, Count);
+
+  var Pending: int64 := 1;
+  Scratch.SetIdx(Stack, 0, Start);
+  while Pending > 0 do
+    Pending := Pending - 1;
+    const Block: int64 := Scratch.GetIdx(Stack, Pending);
+    for Edge: Ssa.Edge in Graph.Blocks[Block].Edges do
+      const Next: int64 := Edge.Target;
+      if Next = Start then
+        return true;
+      end if;
+
+      if Scratch.GetIdx(Seen, Next) < 0 then
+        Scratch.SetIdx(Seen, Next, 0);
+        Scratch.SetIdx(Stack, Pending, Next);
+        Pending := Pending + 1;
+      end if;
+    end for;
+  end while;
+
+  return false;
+end function;
+
+// A postcondition can separate a call from the return that forwards its result.
+function ForwardsResult(Graph: Ssa.Graph; Value: int64): boolean;
+begin
+  if Value < 0 then
+    return false;
+  end if;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    if (Body.Terminator = Op.TermReturn) and (Body.Operand = Value) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Charge one unit per operation and block. A negative cost excludes the callee.
+function Cost(Graph: Ssa.Graph; CallerId: uint64; CalleeId: uint64): int64;
+begin
+  if Graph.Runtime or Graph.Debugging or (Graph.CaptureCount <> 0) or (Graph.Slots.Length() <> 0)
+    or (Graph.Blocks.Length() = 0) or (Graph.Blocks.Length() > MaxCalleeBlocks)
+    or (Graph.RuntimeStackBytes <> 0)
+  then
+    return -1;
+  end if;
+
+  var Polls: int64 := 0;
+  var Calls: int64 := 0;
+  var Ops: int64 := 0;
+  var HasReturn: boolean := false;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    if Body.Backward then
+      Polls := Polls + 1;
+    end if;
+
+    Ops := Ops + Body.Operations.Length();
+    if (Polls > 1) or (Ops > MaxCalleeOps) then
+      return -1;
+    end if;
+
+    if Body.Terminator = Op.TermReturn then
+      if Body.Aux <> 0 then
+        return -1;
+      end if;
+
+      HasReturn := true;
+    elsif not (Body.Terminator in [Op.TermJump, Op.TermBranch, Op.TermRaise]) then
+      return -1;
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      // The splice binds entry parameters directly to the arguments at the call site.
+      if Edge.Target = 0 then
+        return -1;
+      end if;
+    end for;
+
+    // Keep aggregate updates at their original copy-on-write boundary.
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind = Op.Call then
+        Calls := Calls + 1;
+        if (Calls > 2) or (Step.Aux0 = CallerId) or (Step.Aux0 = CalleeId)
+          or ForwardsResult(Graph, Step.Destination)
+        then
+          return -1;
+        end if;
+      elsif Step.Kind = Op.LoadConst then
+        // Materializing a reference constant can charge an allocation to the caller.
+        if Graph.ValueTraced[Step.Destination] and ((Body.Terminator <> Op.TermRaise)
+          or (Step.Destination <> Body.Operand))
+        then
+          return -1;
+        end if;
+      elsif Step.Kind in [Op.MakeAggregate, Op.MakeVariant] then
+        // Keep the caller storage analysis for constructors with managed fields.
+        for Value: int64 in Step.Inputs do
+          if Graph.ValueTraced[Value] then
+            return -1;
+          end if;
+        end for;
+      elsif Step.Kind in [Op.IntegerDivide, Op.Modulo] then
+        // Allow division in the setup. Keep it out of the repeated body of a nested loop.
+        if (B > 0) and Repeats(Graph, B) then
+          return -1;
+        end if;
+      elsif not (Step.Kind in [
+        Op.ConstBits,
+        Op.CopyValue,
+        Op.Compare,
+        Op.BoolNot,
+        Op.Convert,
+        Op.Add,
+        Op.Sub,
+        Op.Mul,
+        Op.Neg,
+        Op.BitAnd,
+        Op.BitOr,
+        Op.BitXor,
+        Op.BitNot,
+        Op.ShiftLeft,
+        Op.ShiftRight,
+        Op.GetField,
+        Op.GetTag,
+        Op.GetIndex,
+        Op.EnumOrdinal,
+        Op.Length,
+        Op.Contains,
+        Op.StringChr
+      ])
+      then
+        return -1;
+      end if;
+    end for;
+  end for;
+
+  if not HasReturn or ((Polls > 0) and (Calls > 0)) then
+    return -1;
+  end if;
+
+  for Role: uint64 in Graph.ValueRoles do
+    if Role <> Op.RoleValue then
+      return -1;
+    end if;
+  end for;
+
+  return Ops + Graph.Blocks.Length();
+end function;
+
+// Return Caller with small direct calls in loops expanded from Graphs. CallerId identifies
+// this routine and EntryId excludes the program entry as a target. Set Changed on success
+// and preserve changes from the preceding leaf pass.
+public function Optimize(
+  CallerId: uint64;
+  EntryId: uint64;
+  Caller: Ssa.Graph;
+  Graphs: array of Ssa.Graph;
+  var Changed: boolean
+): Ssa.Graph;
+requires Caller.Blocks.Length() > 0;
+ensures (Result: Ssa.Graph): Result.Blocks.Length() >= Caller.Blocks.Length();
+begin
+  if not CanScan(Caller) then
+    return Caller;
+  end if;
+
+  // A splice appends blocks and preserves the prefix. Visit each original site once.
+  var Budget: int64 := GrowthBudget;
+  var Out: Ssa.Graph := Caller;
+  for B: int64 := Caller.Blocks.Length() - 1 downto 1 do
+    const Body: Ssa.Block := Caller.Blocks[B];
+    if Body.Edges.Length() = 0 then
+      continue;
+    end if;
+    var Hot: boolean := false;
+    for I: int64 := Body.Operations.Length() - 1 downto 0 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if (Step.Kind <> Op.Call) or (Step.Destination < 0) or (Step.Aux0 = CallerId)
+        or (Step.Aux0 = EntryId) or (Step.Aux0 >= cast Graphs.Length() as uint64)
+      then
+        continue;
+      end if;
+
+      const Callee: Ssa.Graph := Graphs[cast Step.Aux0 as int64];
+      const Size: int64 := Cost(Callee, CallerId, Step.Aux0);
+      if (Size < 0) or (Size > Budget) then
+        continue;
+      end if;
+
+      if not Hot and not Repeats(Caller, B) then
+        break;
+      end if;
+
+      Hot := true;
+
+      case Splice.SpliceCall(Out, B, I, Callee) of
+        when Some(const Next: Ssa.Graph):
+          Out := Next;
+          Budget := Budget - Size;
+          Changed := true;
+          if Budget = 0 then
+            return Out;
+          end if;
+        when None:
+          null;
+      end case;
+    end for;
+  end for;
+
+  return Out;
+end function;
+
+end unit;
+

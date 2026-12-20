@@ -1,0 +1,58 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-heap.md#weak-references)
+
+unit Compiler.Lowering.Expressions.Intrinsics.WeakIntrinsics;
+
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Types as Types;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Compile Std.Memory.Native.Member for CallId at Position. Weaken turns a one-element array of
+// non-owning values into a weak cell. Pin returns a strong array with the cell's target, or an
+// empty array after the last strong drop. Both return the argument's array type.
+public procedure Operation(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Member: string;
+  Position: int64;
+  CallId: int64
+);
+begin
+  const Code: int64 := case Member of
+    when 'Weaken': 11;
+    when 'Pin': 12;
+    else -1;
+  end case;
+  if Code < 0 then
+    Origin.FailAt(Position, 'Unknown memory operation ' + Member);
+  end if;
+
+  if CallId < 0 then
+    Origin.FailAt(Position, 'Expected (');
+  end if;
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if ArgNodes.Length() <> 1 then
+    Origin.FailAt(Position, 'Std.Memory.Native.' + Member + ' has the wrong number of arguments');
+  end if;
+
+  Val.Expected := Wire.VoidType;
+  CompileExpression(Tree, Args.UnwrapLabel(Tree, ArgNodes[0]).ValueId);
+  const Shape: int64 := Val.ResultType;
+  if Types.TypePart(Shape, 0) <> Wire.KindArray then
+    Origin.FailAt(Position, 'Memory operations need a cell array');
+  end if;
+
+  if Types.TypeOwns(Shape) then
+    Origin.FailAt(Position, 'Weak references cannot refer to owned values');
+  end if;
+  const Cell: int64 := Val.ResultRegister;
+  const Output: int64 := Routines.AddRegister(Shape);
+  discard Routines.Emit(Wire.OpTaskCall, Output, Cell, Cell, Code);
+  Val.SetResult(Output, Shape);
+end procedure;
+
+end unit;
+

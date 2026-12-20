@@ -1,0 +1,141 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Toolchain.Multiline;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Comparison: string := 'Assert.Equal([''A''#13#10''B''], [''ä''#10#10''C''#27''\u000a''#10]);';
+const Block: string := '  Expected  ["A'#10'            B"]'#10 +
+  '  Actual    ["ä'#10'            '#10'            C\u001b\\u000a'#10'            "]';
+
+@Test.Fact
+procedure CapturedStackTraceAlignsWithActualValue();
+begin
+  Harness.RunSource(
+    'program Trace; uses Std.Test.Assert as Assert; begin '#10 +
+    'Assert.ContainsText(''Intentional window failure'', ''Window process failed''#13#10' +
+    '''FPAS stack trace:''#10''  at main''); end; end program;',
+    1, '', [
+      'FP5106: Text does not contain the expected substring',
+      '  Expected  "Intentional window failure"'#10 +
+      '  Actual    "Window process failed'#10'            FPAS stack trace:'#10'              at main"'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure StandaloneAssertionKeepsLiteralEscapesAndBlankLines();
+begin
+  Harness.RunSource(
+    'program Compare; uses Std.Test.Assert as Assert; begin ' + Comparison + ' end; end program;',
+    1, '', ['FP5106: Values differ', Block, 'FPAS stack trace:']
+  );
+  Harness.RunSource(
+    'program Fail; uses Std.Test.Assert as Assert; begin Assert.Fail(''one''#13#10''two''); end; end program;',
+    1, '', ['FP5106: one'#10'    two']
+  );
+  Harness.RunSource(
+    'program Stop; begin panic(''one''#10''two''); end; end program;',
+    1, '', ['FP5103: one'#10'    two']
+  );
+end procedure;
+
+@Test.Fact
+procedure ConsoleAndUnwrapIndentNestedValuesOnly();
+begin
+  Harness.RunSource(
+    'program Show; uses Std.Console as Console; begin '#10 +
+    'const Problem: result of (int64, string) := Error(''A''#10''B'');'#10 +
+    'Console.WriteLn(''plain''#10''text''); Console.WriteLn([''α''#13#10''β'']);'#10 +
+    'Console.WriteErrorLn([''x''#10''y''#13''z'']); discard Problem.Unwrap(); end; end program;',
+    1, 'plain'#10'text'#10'["α'#10'    β"]'#10,
+    ['["x'#10'    y\u000dz"]', 'Unwrap of an error result: Error("A'#10'    B")']
+  );
+end procedure;
+
+@Test.Fact
+procedure TestReportsKeepMultilineTextSeparateFromJson();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"suite","namespaces":["Cases"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'cases.fpas',
+    'unit Cases; uses Std.Test as Test; uses Std.Test.Assert as Assert; uses Std.Console as Console;'#10 +
+    '@Test.Fact procedure Compare(); begin'#10 +
+    'Console.WriteLn(''out''#13#10''next''); Console.WriteErrorLn(''err''#10''next''#27);'#10 +
+    Comparison + #10'end procedure;'#10 +
+    '@Test.Fact procedure Message(); begin Assert.Fail(''first''#10''second''); end procedure; end unit;'
+  );
+  const Args: array of string := ['test', 'suite.fpasproj', '--jobs', '1'];
+  for Mode: string in ['--progress=text', '--progress=off'] do
+    const Human: Harness.Execution := Harness.Compiler(Work.Directory, Args + [Mode], 1);
+    Assert.ContainsText(Block, Human.Diagnostic);
+    Assert.ContainsText('stdout    out'#10'            next', Human.Diagnostic);
+    Assert.ContainsText('stderr    err'#10'            next\x1b', Human.Diagnostic);
+    Assert.ContainsText('assertion failed: first'#10'    second', Human.Diagnostic);
+    Assert.DoesNotContainText(#27, Human.Diagnostic);
+  end for;
+
+  const Machine: Harness.Execution := Harness.Compiler(
+    Work.Directory, Args + ['--no-build', '--json', '--progress=jsonl'], 1
+  );
+  Assert.IsTrue(Json.Parse(Machine.Output.ToUtf8Bytes()) is Ok(_));
+  for Row: string in Strings.Split(Machine.Diagnostic, #10) do
+    if Row <> '' then
+      Assert.IsTrue(Json.Parse(Row.ToUtf8Bytes()) is Ok(_));
+    end if;
+  end for;
+
+  for Stream: string in [Machine.Output, Machine.Diagnostic] do
+    Assert.ContainsText('"expected":' + Json.Quote('["A'#13#10'B"]'), Stream);
+    Assert.ContainsText('"actual":' + Json.Quote('["ä'#10#10'C\u001b\\u000a'#10'"]'), Stream);
+    Assert.ContainsText('"message":' + Json.Quote('first'#10'second'), Stream);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure UsageAndDocSearchKeepLiteralBackslashesSeparateFromLineBreaks();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Bad: Harness.Execution := Harness.Compiler(Work.Directory, ['bad'#10'cmd'], 2);
+  Assert.ContainsText('Unknown command "bad'#10'    cmd"', Bad.Diagnostic);
+  const Query: string := 'missingzz'#13#10'line2'#27'\u000a';
+  const Args: array of string := ['doc', '--search', Query];
+  const Human: Harness.Execution := Harness.Compiler(Work.Directory, Args, 0);
+  Assert.ContainsText('"missingzz'#10'    line2\x1b\\u000a"', Human.Output);
+  const Machine: Harness.Execution := Harness.Compiler(Work.Directory, Args + ['--json'], 0);
+  Assert.ContainsText('"query":' + Json.Quote(Query), Machine.Output);
+end procedure;
+
+@Test.Fact
+procedure DebugTextAlignsStringLocals();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program Main; uses Std.Console as Console;'#10'begin'#10 +
+    '  const Text: string := ''one''#13#10''two''#27;'#10 +
+    '  Console.WriteLn(Text);'#10'end;'#10'end program;'
+  );
+  const Report: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'debug', 'main.fpas', '--json=false', '--command', 'next',
+      '--command', 'locals', '--command', 'continue'
+    ], 0
+  );
+  Assert.ContainsText(
+    'string      one'#10'                                  two\x1b',
+    Report.Output
+  );
+end procedure;
+
+end unit;
+

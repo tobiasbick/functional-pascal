@@ -1,0 +1,406 @@
+// [Documentation](../../../../docs/pascal/program-structure/terminal-testing.md)
+
+unit Std.Test.Terminal;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Process.Child as Child;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Terminal.Ansi as Ansi;
+uses Std.Test.Terminal.Input as Input;
+uses Std.Test.Terminal.Screen as View;
+uses Std.Test.Terminal.Style as Sgr;
+uses Std.Text.Builder as Text;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+uses Std.Ui.Tui as Tui;
+
+// Owns the child process and its pseudoterminal. Bind it with using const.
+public type Handle = Child.Handle;
+
+// A cell's grapheme and attributes.
+public type Cell = View.Cell;
+
+// A default, indexed, or explicit RGB appearance is recorded in each cell.
+public type Appearance = Sgr.Appearance;
+
+// A palette entry or explicit RGB channels.
+public type Color = Sgr.Color;
+
+// The observed screen, pending output, and exit state for one child.
+public type Observation = record
+  // Decoded screen and any incomplete output sequence.
+  public Terminal: Ansi.Model;
+  // Time limit in milliseconds for each wait or text input operation.
+  public TimeoutMs: uint64;
+  // Child exit status once the test observes it.
+  public Status: option of Child.ExitStatus := None;
+  // Whether the terminal output stream has ended.
+  public OutputEnded: boolean := false;
+  // Pressed pointer button used to encode drag events.
+  public HeldButton: option of Console.Button := None;
+end record;
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+// Create a blank observation for a terminal of Columns by Rows with a per-operation deadline.
+public function Observe(Columns: int64; Rows: int64; TimeoutMs: uint64): Observation;
+requires View.ValidSize(Columns, Rows) and (TimeoutMs > 0);
+begin
+  return Observation(
+    Terminal := Ansi.Model(Screen := View.Blank(Columns, Rows)), TimeoutMs := TimeoutMs
+  );
+end function;
+
+// Start ProgramPath in a private pseudoterminal sized from a fresh State.
+// Pass Arguments and Options to the child. Return an owned handle or an I/O error.
+public function Start(
+  ProgramPath: string;
+  Arguments: array of string;
+  Options: Child.StartOptions;
+  State: Observation
+): result of (Handle, Child.IoError);
+begin
+  return Child.StartTerminal(
+    ProgramPath, Arguments, Options, State.Terminal.Screen.Columns, State.Terminal.Screen.Rows
+  );
+end function;
+
+// Return the visible row in State with trailing ASCII spaces removed.
+public function Line(State: Observation; Row: int64): string;
+begin
+  return View.RowText(State.Terminal.Screen, Row);
+end function;
+
+// Return the cell at Position in State, or None outside the visible screen.
+public function CellAt(State: Observation; Position: Console.Cell): option of Cell;
+begin
+  return View.CellAt(State.Terminal.Screen, Position);
+end function;
+
+// Return the zero-based cursor position from the last observed output.
+public function Cursor(State: Observation): Console.Cell;
+begin
+  return View.CursorPosition(State.Terminal.Screen);
+end function;
+
+// Report whether the observed cursor is visible.
+public function CursorVisible(State: Observation): boolean;
+begin
+  return State.Terminal.Screen.CursorVisible;
+end function;
+
+// Report whether the alternate screen is active in the observed output.
+public function AlternateScreen(State: Observation): boolean;
+begin
+  return View.Alternate(State.Terminal.Screen);
+end function;
+
+function Remaining(Started: uint64; Timeout: uint64): uint64;
+begin
+  const Elapsed: uint64 := Time.MonotonicMilliseconds().Unwrap() - Started;
+  return if Elapsed < Timeout then
+    Timeout - Elapsed
+  else
+    0
+  end if;
+end function;
+
+function Failure(Operation: string; Cause: Child.IoError): string;
+begin
+  const Info: Fs.IoDiagnostic := Fs.Describe(Operation, '', Cause);
+  return Operation + ' failed: ' + Fs.ErrorName(Cause) + case Info.NativeCode of
+    when Some(const Code: uint64): ' (OS error ' + Format.UInt64(Code, Format.Radix.Decimal) + ').';
+    when None: '.';
+  end case;
+end function;
+
+procedure Receive(Session: Handle; var State: Observation; Timeout: uint64);
+begin
+  case Child.WaitNext(Session, Timeout) of
+    when Ok(Some(Child.Event.Stdout(const Data: array of uint8))):
+      if not Ansi.Append(var State.Terminal, Data) then
+        Assert.Fail('Terminal output contained an oversized escape sequence.');
+      end if;
+    when Ok(Some(Child.Event.Exited(const Status: Child.ExitStatus))):
+      State.Status := Some(Status);
+    when Ok(Some(Child.Event.OutputClosed)):
+      State.OutputEnded := true;
+    when Ok(Some(Child.Event.Stderr(_))), Ok(None):
+      null;
+    when Error(const Cause: Child.IoError):
+      Assert.Fail(Failure('Read terminal', Cause));
+  end case;
+end procedure;
+
+function Wait(
+  Session: Handle;
+  var State: Observation;
+  Match: function(Current: Observation): boolean
+): boolean;
+begin
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  while not Match(State) do
+    const Budget: uint64 := Remaining(Started, State.TimeoutMs);
+    if (Budget = 0) or (State.OutputEnded and (State.Status <> None)) then
+      return false;
+    end if;
+
+    Receive(Session, var State, Budget);
+  end while;
+
+  return true;
+end function;
+
+function DescribeScreen(State: Observation; FocusRow: int64): string;
+begin
+  var Output: Text.Buffer := Text.Empty();
+  Text.Append(
+    var Output, 'Screen ' + Number(State.Terminal.Screen.Columns) + 'x' +
+      Number(State.Terminal.Screen.Rows) + ':'#10
+  );
+  const First: int64 := if FocusRow > 20 then
+    FocusRow - 10
+  else
+    0
+  end if;
+  for Row: int64 := First to First + 19 do
+    if Row >= State.Terminal.Screen.Rows then
+      break;
+    end if;
+
+    Text.Append(var Output, Number(Row) + ' | ' + Tui.Clip(Line(State, Row), 200) + #10);
+  end for;
+
+  return Text.Finish(Output);
+end function;
+
+function Shows(State: Observation; Expected: string): boolean;
+begin
+  for Row: int64 := 0 to State.Terminal.Screen.Rows - 1 do
+    if Strings.IndexOf(Line(State, Row), Expected) is Some(_) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Wait until Expected occurs in one visible row. Fail with the screen at the deadline.
+public procedure ExpectText(Session: Handle; var State: Observation; Expected: string);
+requires Expected <> '';
+begin
+  const Found: boolean := Wait(
+    Session, var State, function(Current: Observation): boolean begin
+      return Shows(Current, Expected);
+    end function
+  );
+  if not Found then
+    Assert.Fail('Expected visible text "' + Expected + '".'#10 + DescribeScreen(State, 0));
+  end if;
+end procedure;
+
+// Wait until zero-based Row equals Expected after trailing ASCII spaces are removed.
+public procedure ExpectLine(Session: Handle; var State: Observation; Row: int64; Expected: string);
+requires (Row >= 0) and (Row < State.Terminal.Screen.Rows);
+begin
+  const Found: boolean := Wait(
+    Session, var State, function(Current: Observation): boolean begin
+      return Line(Current, Row) = Expected;
+    end function
+  );
+  if not Found then
+    Assert.Fail(
+      'Row ' + Number(Row) + ' expected "' + Expected + '", got "' + Line(State, Row) + '".'#10 +
+      DescribeScreen(State, Row)
+    );
+  end if;
+end procedure;
+
+// Wait until the visible cell at Position matches Expected, including attributes.
+public procedure ExpectCell(
+  Session: Handle;
+  var State: Observation;
+  Position: Console.Cell;
+  Expected: Cell
+);
+requires CellAt(State, Position) <> None;
+begin
+  const Found: boolean := Wait(
+    Session, var State, function(Current: Observation): boolean begin
+      return CellAt(Current, Position) = Some(Expected);
+    end function
+  );
+  if not Found then
+    Assert.Equal(Some(Expected), CellAt(State, Position));
+  end if;
+end procedure;
+
+function ExitText(Status: option of Child.ExitStatus): string;
+begin
+  return case Status of
+    when Some(Child.ExitStatus.Exited(const Code: int64)): 'exit code ' + Number(Code);
+    when Some(Child.ExitStatus.Signaled(const Signal: uint64)): 'signal ' + Format.UInt64(
+      Signal,
+      Format.Radix.Decimal
+    );
+    when None: 'process still running';
+  end case;
+end function;
+
+// Wait for natural process exit and the end of terminal output. Require the given exit code.
+public procedure ExpectExit(Session: Handle; var State: Observation; Code: int64);
+begin
+  const Finished: boolean := Wait(
+    Session, var State, function(Current: Observation): boolean begin
+      return (Current.Status <> None) and Current.OutputEnded;
+    end function
+  );
+  if not Finished or (State.Status <> Some(Child.ExitStatus.Exited(Code))) then
+    const Actual: string := if State.Status <> None and not State.OutputEnded then
+      ExitText(State.Status) + ' with terminal output still open'
+    else
+      ExitText(State.Status)
+    end if;
+    Assert.Fail(
+      'Expected exit code ' + Number(Code) + ', got ' + Actual + '.'#10 + DescribeScreen(State, 0)
+    );
+  end if;
+end procedure;
+
+// Send UTF-8 text to Session. State tracks any output read while sending.
+public procedure TypeText(Session: Handle; var State: Observation; Value: string);
+begin
+  const Data: array of uint8 := Value.ToUtf8Bytes();
+  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  var At: int64 := 0;
+  while At < Data.Length() do
+    const Budget: uint64 := Remaining(Started, State.TimeoutMs);
+    if Budget = 0 then
+      Assert.Fail('Timed out sending terminal input.');
+      return;
+    end if;
+    const Count: int64 := if Data.Length() - At < 4096 then
+      Data.Length() - At
+    else
+      4096
+    end if;
+    const SliceMs: uint64 := if Budget < 20 then
+      Budget
+    else
+      20
+    end if;
+    case Child.WriteStdin(Session, Arrays.Slice(Data, At, Count), SliceMs) of
+      when Ok(const Sent: uint64):
+        At := At + cast Sent as int64;
+      when Error(const Cause: Child.IoError):
+        Assert.Fail(Failure('Write terminal input', Cause));
+        return;
+    end case;
+
+    Receive(Session, var State, 0);
+  end while;
+end procedure;
+
+// Resize Session and update State to the new dimensions.
+public procedure Resize(Session: Handle; var State: Observation; Size: Console.Dimensions);
+requires View.ValidSize(Size.Columns, Size.Rows);
+begin
+  case Child.ResizeTerminal(Session, Size.Columns, Size.Rows) of
+    when Ok(true):
+      View.Resize(var State.Terminal.Screen, Size.Columns, Size.Rows);
+    when Ok(false):
+      Assert.Fail('The child terminal has closed.');
+    when Error(const Cause: Child.IoError):
+      Assert.Fail(Failure('Resize terminal', Cause));
+  end case;
+end procedure;
+
+procedure SendEncoded(Session: Handle; var State: Observation; Sequence: option of string);
+begin
+  case Sequence of
+    when Some(const Value: string):
+      TypeText(Session, var State, Value);
+    when None:
+      Assert.Fail('This key and modifier combination has no supported terminal encoding.');
+  end case;
+end procedure;
+
+procedure Pointer(
+  Session: Handle;
+  var State: Observation;
+  Code: int64;
+  At: Console.Cell;
+  Held: Console.Modifiers;
+  Up: boolean
+);
+begin
+  if CellAt(State, At) = None then
+    Assert.Fail('Mouse cell is outside the visible terminal.');
+    return;
+  end if;
+
+  TypeText(Session, var State, Input.Pointer(Code, At, Held, Up));
+end procedure;
+
+// Send a typed keyboard, mouse, or resize event to Session.
+// Mouse wheel input represents one notch (120 or -120).
+public procedure Send(Session: Handle; var State: Observation; Event: Console.Event);
+begin
+  case Event of
+    when Console.Event.KeyPressed(const Code: Console.Key, const Held: Console.Modifiers):
+      SendEncoded(Session, var State, Input.Key(Code, Held));
+    when Console.Event.TextEntered(const Value: string, const Held: Console.Modifiers):
+      SendEncoded(Session, var State, Input.Text(Value, Held));
+    when Console.Event.MouseDown(const Button: Console.Button, const At: Console.Cell, const Held: Console.Modifiers):
+      Pointer(Session, var State, Input.ButtonCode(Button), At, Held, false);
+      State.HeldButton := Some(Button);
+    when Console.Event.MouseUp(const Button: Console.Button, const At: Console.Cell, const Held: Console.Modifiers):
+      Pointer(Session, var State, Input.ButtonCode(Button), At, Held, true);
+      if State.HeldButton = Some(Button) then
+        State.HeldButton := None;
+      end if;
+    when Console.Event.MouseMoved(const At: Console.Cell, const Held: Console.Modifiers):
+      const Code: int64 := case State.HeldButton of
+        when Some(const Button: Console.Button): 32 + Input.ButtonCode(Button);
+        when None: 35;
+      end case;
+      Pointer(Session, var State, Code, At, Held, false);
+    when Console.Event.MouseWheel(const Delta: int64, const At: Console.Cell, const Held: Console.Modifiers):
+      if Delta in [-120, 120] then
+        const Code: int64 := if Delta > 0 then
+          64
+        else
+          65
+        end if;
+        Pointer(Session, var State, Code, At, Held, false);
+      else
+        Assert.Fail('A terminal wheel event must use 120 or -120 for one notch.');
+      end if;
+    when Console.Event.Resized(const Size: Console.Dimensions):
+      Resize(Session, var State, Size);
+    when Console.Event.InputClosed:
+      Assert.Fail('A pseudoterminal cannot close input independently of output.');
+  end case;
+end procedure;
+
+// Press and release Button at At with Held modifiers.
+public procedure Click(
+  Session: Handle;
+  var State: Observation;
+  Button: Console.Button;
+  At: Console.Cell;
+  Held: Console.Modifiers
+);
+begin
+  Send(Session, var State, Console.Event.MouseDown(Button, At, Held));
+  Send(Session, var State, Console.Event.MouseUp(Button, At, Held));
+end procedure;
+
+end unit;
+

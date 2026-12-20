@@ -1,0 +1,341 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Directories as Directories;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Handles as Handles;
+uses Native.Runtime.Host.Filesystem.Handles.Cursor as Cursor;
+uses Native.Runtime.Host.Filesystem.Links as Links;
+uses Native.Runtime.Host.Filesystem.Locks as Locks;
+uses Native.Runtime.Host.Filesystem.Metadata as Metadata;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Filesystem.Platform as Platform;
+uses Native.Runtime.Host.Filesystem.Watches as Watches;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsEntries as Entries;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsPermissions as Permissions;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsPublication as Publication;
+#else
+uses Native.Runtime.Host.Filesystem.Mutations.PosixEntries as Entries;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixPermissions as Permissions;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixPublication as Publication;
+#endif
+@Rt.Routine
+procedure WriteAll(Path: Mem.Address; Body: Mem.Address; Reply: Mem.Address; Append: boolean);
+begin
+  const File: Mem.Address := Platform.OpenWrite(Path, Reply, Append);
+  if File = Mem.NullAddress then
+    return;
+  end if;
+  const Data: Mem.Address := Mem.LoadAddress(Body, cast 0 as uint64);
+  const Length: uint64 := Mem.LoadU64(Body, Layout.HostSpanLength);
+  const Written: uint64 := Platform.WriteBytes(File, Data, Length, Reply);
+  const Code: uint64 := Platform.Close(File);
+  if Code <> cast 0 as uint64 and Mem.LoadU8(Reply, cast 0 as uint64) = cast 0 as uint8 then
+    Faults.Native(Reply, Code);
+  end if;
+
+  Mem.StoreU64(Reply, Layout.HostReplyPayload, Written);
+end procedure;
+
+@Rt.Routine
+procedure Publish(Reply: Mem.Address; Buffer: Mem.Address; Bytes: Mem.Address);
+begin
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Bytes);
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Bytes);
+end procedure;
+
+@Rt.Routine
+procedure PublishFlag(Reply: Mem.Address);
+begin
+  if Mem.LoadU8(Reply, cast 0 as uint64) = cast 0 as uint8 then
+    Mem.StoreU8(Reply, Layout.HostReplyPayload, cast 1 as uint8);
+  end if;
+end procedure;
+
+// Execute the FsOpenUnder request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_open_under(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  Handles.Run(Request, Reply, Buffer, Cancel);
+end procedure;
+
+// Execute the WatchOpen request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_watch_open(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  Watches.Run(Request, Reply, Buffer, Cancel);
+end procedure;
+
+// Execute the FsStat request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_stat(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  const Follow: boolean := Mem.LoadU8(Request, Layout.HostReqFlag) <> cast 0 as uint8;
+  Metadata.Stat(Path, Reply, Follow);
+end procedure;
+
+// Execute the FsSetMetadata request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_set_metadata(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  const Follow: boolean := Mem.LoadU8(Request, Layout.HostReqFlag) <> cast 0 as uint8;
+  Metadata.Set(
+    Path, Reply, Follow, Mem.LoadU64(Request, Layout.HostReqMode),
+    Mem.LoadU64(Request, Layout.HostReqOffset), Mem.LoadU64(Request, Layout.HostReqValue)
+  );
+  PublishFlag(Reply);
+end procedure;
+
+// Execute the FsResolvePath request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_resolve_path(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  const Follow: boolean := Mem.LoadU8(Request, Layout.HostReqFlag) <> cast 0 as uint8;
+  Publish(Reply, Buffer, Paths.Resolve(Path, Reply, Follow));
+end procedure;
+
+// Execute the FsReadLink request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_read_link(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  Publish(Reply, Buffer, Links.Read(Path, Reply));
+end procedure;
+
+// Execute the FsCreateLink request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_create_link(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  Links.Create(
+    Path,
+    Addressing.At(Request, Layout.HostReqDestination),
+    Reply,
+    Mem.LoadU64(Request, Layout.HostReqMode)
+  );
+  PublishFlag(Reply);
+end procedure;
+
+// Execute the FsDirOpen request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_dir_open(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  Cursor.Run(Request, Reply, Buffer, Cancel);
+end procedure;
+
+// Execute the FsDirCreate request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_dir_create(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  const Follow: boolean := Mem.LoadU8(Request, Layout.HostReqFlag) <> cast 0 as uint8;
+  Directories.Create(Path, Reply, Follow);
+  PublishFlag(Reply);
+end procedure;
+
+// Execute the FsList request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_list(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  Publish(Reply, Buffer, Directories.List(Path, Reply, Cancel));
+end procedure;
+
+// Execute the FsWrite request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_write(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  const Mode: uint64 := Mem.LoadU64(Request, Layout.HostReqMode);
+  const Body: Mem.Address := Addressing.At(Request, Layout.HostReqBody);
+  if Mode = cast 0 as uint64 or Mode = cast 2 as uint64 then
+    WriteAll(Path, Body, Reply, Mode = cast 2 as uint64);
+  else
+    Publication.Write(
+      Path,
+      Body,
+      Reply,
+      Mode = cast 3 as uint64 or Mode = cast 5 as uint64,
+      Mode >= cast 4 as uint64
+    );
+  end if;
+end procedure;
+
+// Execute the FsCopy request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_copy(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  const Destination: Mem.Address := Addressing.At(Request, Layout.HostReqDestination);
+  const Mode: uint64 := Mem.LoadU64(Request, Layout.HostReqMode);
+  if Mode = cast 2 as uint64 then
+    Permissions.CopyAccess(Path, Destination, Reply);
+  else
+    Publication.Copy(Path, Destination, Reply, Cancel, Mode = cast 1 as uint64);
+  end if;
+
+  PublishFlag(Reply);
+end procedure;
+
+// Execute the FsMove request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_move(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  Entries.Move(
+    Path,
+    Addressing.At(Request, Layout.HostReqDestination),
+    Mem.LoadAddress(Request, Layout.HostReqResource),
+    Reply,
+    Mem.LoadU64(Request, Layout.HostReqMode)
+  );
+  PublishFlag(Reply);
+end procedure;
+
+// Execute the FsFileDelete request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_file_delete(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  Entries.DeleteFile(Path, Mem.LoadAddress(Request, Layout.HostReqResource), Reply);
+  PublishFlag(Reply);
+end procedure;
+
+// Execute the FsDirDelete request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_dir_delete(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  const Follow: boolean := Mem.LoadU8(Request, Layout.HostReqFlag) <> cast 0 as uint8;
+  Entries.DeleteDirectory(
+    Path,
+    Mem.LoadAddress(Request, Layout.HostReqResource),
+    Reply,
+    Cancel,
+    Follow
+  );
+  PublishFlag(Reply);
+end procedure;
+
+// Execute the FsTryLock request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_try_lock(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  if cast Mem.LoadU8(Request, cast 0 as uint64) as uint64 = Layout.HostOpFsLockRelease then
+    fpn_worker_fs_lock_release(Request, Reply, Buffer, Cancel);
+    return;
+  end if;
+  const Path: Mem.Address := Addressing.At(Request, Layout.HostReqText);
+  const File: Mem.Address := Locks.Acquire(
+    Path,
+    Reply,
+    Cancel,
+    Mem.LoadU64(Request, Layout.HostReqTimeout)
+  );
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, File);
+end procedure;
+
+// Execute the FsLockRelease request using the worker buffers.
+@Rt.Routine
+public procedure fpn_worker_fs_lock_release(
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address;
+  Cancel: Mem.Address
+);
+begin
+  Locks.Release(Mem.LoadAddress(Request, Layout.HostReqResource), Reply);
+  PublishFlag(Reply);
+end procedure;
+
+end unit;
+

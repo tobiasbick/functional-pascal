@@ -1,0 +1,499 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Heap.Policy as Policy;
+uses Native.Runtime.Host.Adapter as Adapter;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Process as Process;
+uses Native.Runtime.Tasks.Cpu as Cpu;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Native.Runtime.Tasks.Graph as Dependencies;
+uses Native.Runtime.Tasks.Lifetime as Lifetime;
+uses Native.Runtime.Tasks.Scopes as Scopes;
+uses Native.Runtime.Tasks.Stack as TaskStack;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Tasks.Wakeup as Wakeup;
+uses Native.Runtime.Termination as Termination;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Check whether the task, a parent group, or a termination request asks for cancellation.
+@Rt.Entry('task_cancelled')
+@Rt.Routine
+public function CancellationRequested(Cancellation: Mem.Address): boolean;
+begin
+  var Current: Mem.Address := Cancellation;
+  while Current <> Mem.NullAddress do
+    const Cleanup: Mem.Address := Mem.LoadAddress(Current, Layout.CancelCleanup);
+    const Draining: Mem.Address := Mem.LoadAddress(Current, Layout.CancelDraining);
+    if (Mem.LoadU64(
+      Cleanup,
+      cast 0 as uint64
+    ) <> cast 0 as uint64) or (Mem.LoadU8(Draining, cast 0 as uint64) <> cast 0 as uint8)
+    then
+      return false;
+    end if;
+    const Stopping: Mem.Address := Mem.LoadAddress(Current, Layout.CancelStopping);
+    if Mem.LoadU8(Stopping, cast 0 as uint64) <> cast 0 as uint8 then
+      return true;
+    end if;
+
+    Current := Mem.LoadAddress(Current, Layout.CancelParent);
+  end while;
+
+  return ExecutionState.Terminating();
+end function;
+
+@Rt.Routine
+function NextReady(Group: Mem.Address; Nodes: Mem.Address): uint64;
+begin
+  if Nodes <> Mem.NullAddress then
+    return Dependencies.Pop(Group, Nodes);
+  end if;
+  // A task scope grows while it runs and skips tasks cancelled before they started.
+  const Count: uint64 := Mem.LoadU64(Group, Layout.GroupCount);
+  var Index: uint64 := Mem.LoadU64(Group, Layout.GroupNextTask);
+  while (Index < Count) and Scopes.Dynamic(Group) and (Scopes.WorkAt(
+    Group,
+    Index
+  ) = cast 0 as uint64) do
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if Index = Count then
+    Mem.StoreU64(Group, Layout.GroupNextTask, Index);
+    return Layout.TaskNoNode;
+  end if;
+
+  Mem.StoreU64(Group, Layout.GroupNextTask, Index + cast 1 as uint64);
+  return Index;
+end function;
+
+// Publish Task's outcome in Group and release its execution. Nodes is null in a task scope.
+@Rt.Routine
+public procedure Complete(
+  Heap: Mem.Address;
+  Group: Mem.Address;
+  Nodes: Mem.Address;
+  Task: Mem.Address
+);
+begin
+  // A finished task can end a Join.
+  ExecutionState.Advance();
+  const Index: uint64 := Mem.LoadU64(Task, Layout.TaskIndex);
+  const Node: Mem.Address := if Nodes = Mem.NullAddress then
+    Mem.NullAddress
+  else
+    Dependencies.NodeAt(Nodes, Index)
+  end if;
+  const Execution: Mem.Address := Addressing.At(Task, Layout.TaskExecution);
+  Mem.StoreU64(
+    Group,
+    Layout.GroupAdmitted,
+    Mem.LoadU64(Group, Layout.GroupAdmitted) - cast 1 as uint64
+  );
+  if Mem.LoadU8(Execution, Layout.ExecutionFailed) <> cast 0 as uint8 then
+    Lifetime.CloseContext(Task);
+    if Node <> Mem.NullAddress then
+      Mem.StoreU64(Node, Layout.NodeState, Layout.TaskStateFailed);
+    end if;
+
+    if Index < Mem.LoadU64(Group, Layout.GroupFailureIndex) then
+      Mem.StoreAddress(Group, Layout.GroupPrimary, Task);
+      Mem.StoreU64(Group, Layout.GroupFailureIndex, Index);
+    end if;
+
+    Mem.StoreAddress(Task, Layout.TaskNext, Mem.LoadAddress(Group, Layout.GroupFailures));
+    Mem.StoreAddress(Group, Layout.GroupFailures, Task);
+    Mem.StoreU8(Group, Layout.GroupStopping, cast 1 as uint8);
+    return;
+  end if;
+
+  const Stopped: boolean := Mem.LoadU8(Execution, Layout.ExecutionCancelled) <> cast 0 as uint8;
+  if Scopes.Dynamic(Group) then
+    // A task scope keeps each outcome for its handle. Only the body ends the scope.
+    Scopes.Finish(
+      Group, Index, if Stopped then
+        cast 0 as uint64
+      else
+        Mem.LoadU64(Task, Layout.TaskResult)
+      end if
+    );
+  elsif not Stopped and (Mem.LoadU8(Group, Layout.GroupGenerating) = cast 0 as uint8) then
+    const ResultBits: uint64 := Mem.LoadU64(Task, Layout.TaskResult);
+    const Outputs: Mem.Address := Mem.LoadAddress(Group, Layout.GroupOutputs);
+    if Node <> Mem.NullAddress then
+      // Graph nodes publish into the caller's frame. Batch entries are strong heap fields.
+      Mem.StoreU64(Outputs, Index * Layout.WordSize, ResultBits);
+      Mem.StoreU64(Node, Layout.NodeState, Layout.TaskStateComplete);
+      Dependencies.Complete(Group, Nodes, Node);
+    else
+      Objects.WriteField(Outputs, Index, ResultBits);
+      if (Mem.LoadU8(Group, Layout.GroupStopping) = cast 0 as uint8)
+        and (Objects.Tag(Objects.Get(Heap, ResultBits)) <> cast 0 as uint64)
+      then
+        Mem.StoreU64(Group, Layout.GroupErrorIndex, Index);
+        Mem.StoreU8(Group, Layout.GroupStopping, cast 1 as uint8);
+      end if;
+    end if;
+  end if;
+
+  Lifetime.CloseContext(Task);
+  Lifetime.Dispose(Task);
+end procedure;
+
+@Rt.Routine
+procedure RejectAdmission(Group: Mem.Address; Nodes: Mem.Address; Index: uint64);
+begin
+  Mem.StoreU8(Group, Layout.GroupStopping, cast 1 as uint8);
+  if Nodes <> Mem.NullAddress then
+    const Node: Mem.Address := Dependencies.NodeAt(Nodes, Index);
+    Mem.StoreU64(Node, Layout.NodeState, Layout.TaskStateFailed);
+  end if;
+
+  if Index < Mem.LoadU64(Group, Layout.GroupFailureIndex) then
+    Mem.StoreAddress(Group, Layout.GroupPrimary, Mem.NullAddress);
+    Mem.StoreU64(Group, Layout.GroupFailureIndex, Index);
+  end if;
+end procedure;
+
+// Settle an admitted task whose thread or stack could not be created.
+@Rt.Routine
+public procedure Reject(Group: Mem.Address; Nodes: Mem.Address; Task: Mem.Address);
+begin
+  RejectAdmission(Group, Nodes, Mem.LoadU64(Task, Layout.TaskIndex));
+  Mem.StoreU64(
+    Group,
+    Layout.GroupAdmitted,
+    Mem.LoadU64(Group, Layout.GroupAdmitted) - cast 1 as uint64
+  );
+  Lifetime.Dispose(Task);
+  ExecutionState.Advance();
+end procedure;
+
+// Admit ready tasks in Group up to Width. Nodes is null in a task scope.
+@Rt.Routine
+public procedure Admit(
+  Group: Mem.Address;
+  Nodes: Mem.Address;
+  Width: uint64;
+  EntryPoint: Mem.Address
+);
+begin
+  var Count: uint64 := Mem.LoadU64(Group, Layout.GroupAdmitted);
+  const Root: Mem.Address := ExecutionState.Root();
+  while (Mem.LoadU8(Group, Layout.GroupStopping) = cast 0 as uint8) and (Count < Width) do
+    const Index: uint64 := NextReady(Group, Nodes);
+    if Index = Layout.TaskNoNode then
+      break;
+    end if;
+    const Task: Mem.Address := Lifetime.Admit(Root, Group, Index, EntryPoint);
+    if Task = Mem.NullAddress then
+      RejectAdmission(Group, Nodes, Index);
+      break;
+    end if;
+
+    if Nodes <> Mem.NullAddress then
+      const Node: Mem.Address := Dependencies.NodeAt(Nodes, Index);
+      Mem.StoreU64(Node, Layout.NodeState, Layout.TaskStateStarted);
+    end if;
+
+    Count := Count + cast 1 as uint64;
+    ExecutionState.Enqueue(Group, Task);
+  end while;
+
+  Mem.StoreU64(Group, Layout.GroupAdmitted, Count);
+end procedure;
+
+@Rt.Routine
+procedure IdleCpu(Group: Mem.Address; Ticket: uint64);
+begin
+  var Task: Mem.Address := Mem.LoadAddress(Group, Layout.GroupFirst);
+  if Task = Mem.NullAddress then
+    return;
+  end if;
+
+  if Scopes.Dynamic(Group)
+    and (Mem.LoadU8(Group, Layout.GroupStopping) = cast 0 as uint8)
+    and (Mem.LoadU64(Group, Layout.GroupAdmitted) < Mem.LoadU64(Group, Layout.GroupWidth))
+    and (Mem.LoadU64(Group, Layout.GroupNextTask) < Mem.LoadU64(Group, Layout.GroupCount))
+  then
+    return;
+  end if;
+  var Blocked: boolean := true;
+  var MinDeadline: uint64 := cast 0 as uint64;
+  const Progress: uint64 := ExecutionState.Progress();
+  while Task <> Mem.NullAddress do
+    // A worker completion may have woken a task outside the last CPU round.
+    if not ExecutionState.Parked(Task) or (Mem.LoadU64(Task, Layout.TaskWaitProgress) <> Progress)
+      or (Mem.LoadU64(Task, Layout.TaskWaitTicket) <> Ticket)
+    then
+      return;
+    end if;
+
+    Blocked := Blocked and ExecutionState.Blocked(Task);
+    MinDeadline := ExecutionState.EarlierDeadline(MinDeadline, ExecutionState.Deadline(Task));
+    Task := Mem.LoadAddress(Task, Layout.TaskNext);
+  end while;
+
+  if Mem.LoadAddress(Group, Layout.GroupOwner) <> Mem.NullAddress then
+    if Blocked then
+      ExecutionState.Block();
+    else
+      ExecutionState.ParkUntil(MinDeadline);
+    end if;
+  elsif Blocked then
+    ExecutionState.SignalDeadlock();
+  else
+    Adapter.Await(Ticket, MinDeadline);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure CpuRound(Heap: Mem.Address; Group: Mem.Address; Nodes: Mem.Address; Pool: Mem.Address);
+begin
+  const Ticket: uint64 := Wakeup.Snapshot();
+  var Remaining: uint64 := Mem.LoadU64(Group, Layout.GroupAdmitted);
+  var Assigned: uint64 := cast 0 as uint64;
+  while (Remaining <> cast 0 as uint64) and (Assigned < Cpu.Width(Pool)) do
+    const Task: Mem.Address := ExecutionState.Dequeue(Group);
+    if Cpu.Offer(Pool, Task) then
+      Mem.StoreU64(Task, Layout.TaskWaitTicket, Ticket);
+      Assigned := Assigned + cast 1 as uint64;
+    else
+      ExecutionState.Enqueue(Group, Task);
+    end if;
+
+    Remaining := Remaining - cast 1 as uint64;
+  end while;
+
+  Cpu.Run(Pool, Assigned);
+
+  for Index: uint64 := cast 0 as uint64 to Cpu.Started(Pool) - cast 1 as uint64 do
+    const Task: Mem.Address := Cpu.Take(Pool, Index);
+    if Task <> Mem.NullAddress then
+      if Mem.LoadAddress(Task, Layout.TaskContext) = Mem.NullAddress then
+        Reject(Group, Nodes, Task);
+      elsif Mem.LoadU8(Task, Layout.TaskFinished) <> cast 0 as uint8 then
+        Complete(Heap, Group, Nodes, Task);
+      else
+        ExecutionState.Enqueue(Group, Task);
+      end if;
+    end if;
+  end for;
+
+  IdleCpu(Group, Ticket);
+end procedure;
+
+@Rt.Routine
+function ScheduleCpu(
+  Heap: Mem.Address;
+  Group: Mem.Address;
+  Width: uint64;
+  EntryPoint: Mem.Address
+): boolean;
+begin
+  if Width <= cast 1 as uint64 then
+    return false;
+  end if;
+  const Pool: Mem.Address := Cpu.Open(Width, EntryPoint);
+  if Pool = Mem.NullAddress then
+    return false;
+  end if;
+
+  Policy.Commit(Heap);
+  const Nodes: Mem.Address := Mem.LoadAddress(Group, Layout.GroupNodes);
+  const Admission: uint64 := if Nodes = Mem.NullAddress then
+    Mem.LoadU64(Group, Layout.GroupWidth)
+  else
+    Width
+  end if;
+  while true do
+    if ExecutionState.Terminating() or ((Mem.LoadAddress(
+      Group,
+      Layout.GroupOwner
+    ) <> Mem.NullAddress)
+      and ExecutionState.Cancelled())
+    then
+      Mem.StoreU8(Group, Layout.GroupInterrupted, cast 1 as uint8);
+      Mem.StoreU8(Group, Layout.GroupStopping, cast 1 as uint8);
+    end if;
+
+    Admit(Group, Nodes, Admission, Mem.NullAddress);
+    if (Mem.LoadAddress(Group, Layout.GroupFirst) = Mem.NullAddress)
+      and (Mem.LoadU64(Group, Layout.GroupAdmitted) = cast 0 as uint64)
+    then
+      break;
+    end if;
+
+    CpuRound(Heap, Group, Nodes, Pool);
+  end while;
+
+  Cpu.Close(Pool);
+  return true;
+end function;
+
+// Admit and resume the tasks of Group in Heap until all of them stop.
+@Rt.Routine
+public procedure Schedule(Heap: Mem.Address; Group: Mem.Address; CpuWidth: uint64);
+begin
+  const Nodes: Mem.Address := Mem.LoadAddress(Group, Layout.GroupNodes);
+  const Width: uint64 := Mem.LoadU64(Group, Layout.GroupWidth);
+  const EntryPoint: Mem.Address := TaskStack.EntryPoint();
+  const Nested: boolean := Mem.LoadAddress(Group, Layout.GroupOwner) <> Mem.NullAddress;
+  if not Nested then
+    discard ExecutionState.TakeDeadlock();
+  end if;
+  var Parked: uint64 := cast 0 as uint64;
+  var Blocked: uint64 := cast 0 as uint64;
+  var Start: uint64 := cast 0 as uint64;
+  var Ticket: uint64 := cast 0 as uint64;
+  var MinDeadline: uint64 := cast 0 as uint64;
+  if Nodes <> Mem.NullAddress then
+    Dependencies.Prepare(Group, Nodes);
+  end if;
+
+  if ScheduleCpu(Heap, Group, CpuWidth, EntryPoint) then
+    return;
+  end if;
+
+  while true do
+    if (Nested and ExecutionState.Cancelled()) or (not Nested and ExecutionState.Terminating()) then
+      Mem.StoreU8(Group, Layout.GroupInterrupted, cast 1 as uint8);
+      Mem.StoreU8(Group, Layout.GroupStopping, cast 1 as uint8);
+    end if;
+
+    Admit(Group, Nodes, Width, EntryPoint);
+    if (Mem.LoadAddress(Group, Layout.GroupFirst) = Mem.NullAddress)
+      and (Mem.LoadU64(Group, Layout.GroupAdmitted) = cast 0 as uint64)
+    then
+      return;
+    end if;
+    const Task: Mem.Address := ExecutionState.Dequeue(Group);
+    if Parked = cast 0 as uint64 then
+      Ticket := Wakeup.Snapshot();
+      MinDeadline := cast 0 as uint64;
+    end if;
+
+    const Before: uint64 := ExecutionState.Progress();
+    ExecutionState.Resume(Group, Task);
+    if Mem.LoadU8(Task, Layout.TaskFinished) <> cast 0 as uint8 then
+      Complete(Heap, Group, Nodes, Task);
+      Parked := cast 0 as uint64;
+    elsif ExecutionState.Parked(Task) then
+      ExecutionState.Enqueue(Group, Task);
+      if Parked = cast 0 as uint64 then
+        Blocked := cast 0 as uint64;
+        Start := Before;
+      end if;
+
+      Parked := Parked + cast 1 as uint64;
+      MinDeadline := ExecutionState.EarlierDeadline(MinDeadline, ExecutionState.Deadline(Task));
+      if ExecutionState.Blocked(Task) then
+        Blocked := Blocked + cast 1 as uint64;
+      end if;
+    else
+      ExecutionState.Enqueue(Group, Task);
+      Parked := cast 0 as uint64;
+    end if;
+    var Idle: boolean := (Parked <> cast 0 as uint64)
+      and (Parked >= Mem.LoadU64(Group, Layout.GroupAdmitted));
+    const Stuck: boolean := Idle and (Blocked = Parked);
+    if Idle then
+      Idle := (ExecutionState.Progress() = Start) and (not Nested or Wakeup.Snapshot() = Ticket);
+      Parked := cast 0 as uint64;
+    end if;
+
+    if Nested and Idle and Stuck then
+      ExecutionState.Block();
+    elsif Nested and Idle then
+      ExecutionState.ParkUntil(MinDeadline);
+    elsif Nested then
+      ExecutionState.Yield();
+    elsif Idle and Stuck then
+      ExecutionState.SignalDeadlock();
+    elsif Idle then
+      Adapter.Await(Ticket, MinDeadline);
+    end if;
+  end while;
+end procedure;
+
+@Rt.Routine
+function Cancelled(Task: Mem.Address; Custom: boolean): boolean;
+begin
+  if Custom then
+    return ExecutionState.Cancelled();
+  end if;
+
+  return CancellationRequested(Addressing.At(Task, Layout.TaskCancellation));
+end function;
+
+// Check cancellation and yield when Task uses its quantum. Custom selects the bound cancellation policy.
+@Rt.Entry('task_poll')
+@Rt.Routine
+public procedure Poll(Task: Mem.Address; Custom: boolean);
+begin
+  const Group: Mem.Address := Mem.LoadAddress(Task, Layout.TaskGroup);
+  const Worker: Mem.Address := Threads.Current();
+  const Pinned: boolean := (Worker <> Mem.NullAddress)
+    and (Mem.LoadAddress(Worker, Layout.CpuWorkerTask) = Task);
+  if Worker <> Mem.NullAddress then
+    Threads.Safepoint(Worker);
+    if Pinned and (Mem.LoadAddress(Group, Layout.GroupGraph) <> Mem.NullAddress) then
+      Mem.StoreU64(Task, Layout.TaskTicks, Mem.LoadU64(Task, Layout.TaskTicks) + cast 1 as uint64);
+      if CancellationRequested(Addressing.At(Task, Layout.TaskCancellation)) then
+        Process.Cancel(ExecutionState.Heap());
+      end if;
+
+      return;
+    end if;
+  end if;
+
+  // Most polls run in a top-level group with no pending cancellation.
+  if Custom or (Mem.LoadU8(Group, Layout.GroupStopping) <> cast 0 as uint8)
+    or (Mem.LoadU8(Task, Layout.TaskStopRequested) <> cast 0 as uint8)
+    or (Mem.LoadAddress(
+    Group,
+    Layout.GroupOwner
+  ) <> Mem.NullAddress) or Termination.DefaultRequested()
+  then
+    if Cancelled(Task, Custom) then
+      Process.Cancel(ExecutionState.Heap());
+    end if;
+  end if;
+  const Ticks: uint64 := Mem.LoadU64(Task, Layout.TaskTicks) + cast 1 as uint64;
+  // Amortize cross-thread dispatch on CPU workers while keeping cooperative tasks responsive.
+  var Quantum: uint64 := Layout.TaskQuantum;
+  if Pinned then
+    const Pool: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerPool);
+    Quantum := Layout.TaskCpuQuantum;
+    if (Pool <> Mem.NullAddress) and (Mem.LoadU64(
+      Group,
+      Layout.GroupAdmitted
+    ) <= Cpu.Width(Pool))
+    then
+      Quantum := Quantum shl cast 4 as uint64;
+    end if;
+  end if;
+
+  if Ticks < Quantum then
+    Mem.StoreU64(Task, Layout.TaskTicks, Ticks);
+    return;
+  end if;
+
+  Mem.StoreU64(Task, Layout.TaskTicks, cast 0 as uint64);
+  if ExecutionState.InCallback() then
+    return;
+  end if;
+
+  ExecutionState.Yield();
+  if Cancelled(Task, Custom) then
+    Process.Cancel(ExecutionState.Heap());
+  end if;
+end procedure;
+
+end unit;
+

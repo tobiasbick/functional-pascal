@@ -1,0 +1,31 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Declarations.Modifiers;
+
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Return whether record member Item is a release procedure. Reject a release function.
+public function IsReleaseModifier(Item: Nodes.Node): boolean;
+begin
+  if Item.Modifier = 'release function' then
+    Origin.FailAt(Item.StartByte, 'A release method must be a procedure');
+  end if;
+
+  return Item.Modifier = 'release procedure';
+end function;
+
+// Return whether record member Item is a static method.
+public function IsStaticModifier(Item: Nodes.Node): boolean;
+begin
+  return Item.Modifier in ['static function', 'static procedure'];
+end function;
+
+// Return whether record member Item is visible outside the declaring unit.
+public function MemberVisibility(Item: Nodes.Node): boolean;
+begin
+  return Item.Exported;
+end function;
+
+end unit;
+

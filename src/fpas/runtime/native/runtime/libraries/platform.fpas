@@ -1,0 +1,190 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-libraries.md)
+
+unit Native.Runtime.Libraries.Platform;
+
+uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Unwind with a NUL-terminated Message and an optional NUL-terminated Prefix.
+@Rt.Routine
+public procedure Fail(Prefix: Mem.Address; Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    Mem.AddressBits(Prefix),
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function Translate(
+  CodePage: uint32;
+  Flags: uint32;
+  Input: Mem.Address;
+  Length: int32;
+  Output: Mem.Address;
+  Capacity: int32
+): int32 external Kernel32 name 'MultiByteToWideChar';
+
+@Rt.Routine
+function LoadWide(Path: Mem.Address): Mem.Address external Kernel32 name 'LoadLibraryW';
+
+@Rt.Routine
+function Resolve(
+  Handle: Mem.Address;
+  Symbol: Mem.Address
+): Mem.Address external Kernel32 name 'GetProcAddress';
+
+@Rt.Routine
+function Release(Handle: Mem.Address): int32 external Kernel32 name 'FreeLibrary';
+
+// Load File from a NUL-terminated UTF-8 path. Return NullAddress on conversion or load failure.
+@Rt.Routine
+public function Open(File: Mem.Address): Mem.Address;
+begin
+  const CodePage: uint32 := cast 65001 as uint32;
+  const Flags: uint32 := cast 8 as uint32;
+  const Count: int32 := Translate(
+    CodePage,
+    Flags,
+    File,
+    cast -1 as int32,
+    Mem.NullAddress,
+    cast 0 as int32
+  );
+  if Count <= cast 0 as int32 then
+    return Mem.NullAddress;
+  end if;
+  const Wide: Mem.Address := Mem.Allocate(cast Count as uint64 * cast 2 as uint64);
+  if Wide = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  const Written: int32 := Translate(CodePage, Flags, File, cast -1 as int32, Wide, Count);
+  const Handle: Mem.Address := if Written = Count then
+    LoadWide(Wide)
+  else
+    Mem.NullAddress
+  end if;
+  Mem.Free(Wide);
+  return Handle;
+end function;
+
+// Resolve the NUL-terminated Symbol in Handle. Return NullAddress on failure.
+@Rt.Routine
+public function Find(Handle: Mem.Address; Symbol: Mem.Address): Mem.Address;
+begin
+  return Resolve(Handle, Symbol);
+end function;
+
+// Release one reference to Handle and report whether it closed successfully.
+@Rt.Routine
+public function Close(Handle: Mem.Address): boolean;
+begin
+  return Release(Handle) <> cast 0 as int32;
+end function;
+
+// Report that the library has no candidate for Windows.
+@Rt.Routine
+public procedure FailNoCandidate();
+begin
+  Fail(Messages.LibraryPrefix(), Mem.Text('C library has no Windows file'));
+end procedure;
+
+// Report that none of the file candidates could load.
+@Rt.Routine
+public procedure FailOpen();
+begin
+  Fail(Messages.LibraryPrefix(), Mem.Text('Could not load C library'));
+end procedure;
+
+// Report that the NUL-terminated Symbol could not be resolved.
+@Rt.Routine
+public procedure FailSymbol(Symbol: Mem.Address);
+begin
+  Fail(Messages.ImportPrefix(), Symbol);
+end procedure;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function OpenLibrary(File: Mem.Address; Flags: int32): Mem.Address external LibC name 'dlopen';
+
+@Rt.Routine
+function Resolve(Handle: Mem.Address; Symbol: Mem.Address): Mem.Address external LibC name 'dlsym';
+
+@Rt.Routine
+function Release(Handle: Mem.Address): int32 external LibC name 'dlclose';
+
+@Rt.Routine
+function LastLoaderError(): Mem.Address external LibC name 'dlerror';
+
+// Load File from a NUL-terminated UTF-8 path. Return NullAddress on failure.
+@Rt.Routine
+public function Open(File: Mem.Address): Mem.Address;
+begin
+  // RTLD_NOW binds every symbol before opening succeeds. RTLD_LOCAL is zero.
+  return OpenLibrary(File, cast 2 as int32);
+end function;
+
+// Resolve the NUL-terminated Symbol in Handle. Return NullAddress on failure.
+@Rt.Routine
+public function Find(Handle: Mem.Address; Symbol: Mem.Address): Mem.Address;
+begin
+  discard LastLoaderError();
+  return Resolve(Handle, Symbol);
+end function;
+
+// Release one reference to Handle and report whether it closed successfully.
+@Rt.Routine
+public function Close(Handle: Mem.Address): boolean;
+begin
+  return Release(Handle) = cast 0 as int32;
+end function;
+
+@Rt.Routine
+procedure FailWithLoaderError(Fallback: Mem.Address);
+begin
+  const Detail: Mem.Address := LastLoaderError();
+  Fail(
+    Messages.LibraryPrefix(), if Detail = Mem.NullAddress then
+      Fallback
+    else
+      Detail
+    end if
+  );
+end procedure;
+
+// Report that the library has no candidate for Linux.
+@Rt.Routine
+public procedure FailNoCandidate();
+begin
+  Fail(Messages.LibraryPrefix(), Mem.Text('C library has no Linux file'));
+end procedure;
+
+// Report the last error that occurred when opening a candidate.
+@Rt.Routine
+public procedure FailOpen();
+begin
+  FailWithLoaderError(Mem.Text('Could not load C library'));
+end procedure;
+
+// Report the loader error for the Symbol that failed to resolve.
+@Rt.Routine
+public procedure FailSymbol(Symbol: Mem.Address);
+begin
+  FailWithLoaderError(Mem.Text('Empty C import address'));
+end procedure;
+#endif
+
+end unit;
+

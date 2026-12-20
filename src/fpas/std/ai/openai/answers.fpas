@@ -1,0 +1,190 @@
+// [Documentation](../../../../../docs/pascal/std/ai/openai.md#responses)
+
+unit Std.Ai.OpenAi.Answers;
+
+uses Std.Ai.OpenAi.Choices as Choices;
+uses Std.Ai.OpenAi.Model as Model;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema as Schema;
+
+type Pending = record
+  Id: array of string := [];
+  Name: array of string := [];
+  Arguments: array of string := [];
+end record;
+
+// Accumulated text and independent tool calls for a single assistant turn.
+public type State = record
+  Content: array of string := [];
+  Reasoning: array of string := [];
+  Calls: dict of int64 to Pending := [:];
+  Reason: string := '';
+end record;
+
+// Slot K holds a run of 2^K fragments. A new fragment combines runs of equal size.
+// The parser only carries a logarithmic number of strings between HTTP callbacks.
+procedure Keep(var Runs: array of string; Text: string);
+begin
+  if Text = '' then
+    return;
+  end if;
+
+  var Part: string := Text;
+  for Index: int64 := 0 to Runs.Length() - 1 do
+    if Runs[Index] = '' then
+      Runs[Index] := Part;
+      return;
+    end if;
+
+    Part := Runs[Index] + Part;
+    Runs[Index] := '';
+  end for;
+
+  Runs := Runs + [Part];
+end procedure;
+
+function Join(Runs: array of string): string;
+begin
+  var Text: string := '';
+  for Part: string in Runs do
+    Text := Part + Text;
+  end for;
+
+  return Text;
+end function;
+
+procedure Append(var Answer: State; Change: Model.Delta);
+begin
+  case Change of
+    when Model.Delta.Text(const Part: string):
+      Keep(var Answer.Content, Part);
+    when Model.Delta.Reasoning(const Part: string):
+      Keep(var Answer.Reasoning, Part);
+    when Model.Delta.Tool(const Index: int64, const Id: string, const Name: string, const Arguments: string):
+      // Do not size an array from an index supplied by the server.
+      var Call: Pending := if Index in Answer.Calls then
+        Answer.Calls[Index]
+      else
+        Pending()
+      end if;
+      Keep(var Call.Id, Id);
+      Keep(var Call.Name, Name);
+      Keep(var Call.Arguments, Arguments);
+      Answer.Calls[Index] := Call;
+  end case;
+end procedure;
+
+// Apply Part to Answer. Deliver each change to Consume and stop immediately when it returns false.
+public function Add(
+  var Answer: State;
+  Part: Choices.Choice;
+  Consume: function(Change: Model.Delta): boolean
+): result of (boolean, Model.ApiError);
+ensures (Applied: result of (boolean, Model.ApiError)): not Applied.IsOk()
+  or (Answer.Reason = Part.FinishReason) or (Part.FinishReason = '');
+begin
+  if Answer.Reason <> '' then
+    if (Part.Changes.Length() <> 0) or (Part.FinishReason <> '') then
+      return Error(Model.ApiError.InvalidResponse);
+    end if;
+
+    return Ok(true);
+  end if;
+
+  for Change: Model.Delta in Part.Changes do
+    if not Consume(Change) then
+      return Error(Model.ApiError.Stopped);
+    end if;
+
+    Append(var Answer, Change);
+  end for;
+
+  Answer.Reason := Part.FinishReason;
+  return Ok(true);
+end function;
+
+function ToolCalls(Answer: State): result of (array of Model.ToolCall, Model.ApiError);
+begin
+  var Calls: array of Model.ToolCall := [];
+  var Ids: dict of string to boolean := [:];
+  for Index: int64 := 0 to Answer.Calls.Length() - 1 do
+    if not (Index in Answer.Calls) then
+      return Error(Model.ApiError.InvalidResponse);
+    end if;
+    const Parts: Pending := Answer.Calls[Index];
+    const Call: Model.ToolCall := Model.ToolCall(
+      Id := Join(Parts.Id), Name := Join(Parts.Name), Arguments := Join(Parts.Arguments)
+    );
+    if (Call.Id = '') or (Call.Name = '') or (Call.Arguments = '') or (Call.Id in Ids) then
+      return Error(Model.ApiError.InvalidResponse);
+    end if;
+
+    Ids[Call.Id] := true;
+    Calls := Calls + [Call];
+  end for;
+
+  return Ok(Calls);
+end function;
+
+function Structured(
+  Content: string;
+  Validator: option of Schema.CompiledSchema
+): result of (Json.JsonDocument, Model.ApiError);
+begin
+  case Json.Parse(Content.ToUtf8Bytes()) of
+    when Error(_):
+      return Error(Model.ApiError.InvalidOutput);
+    when Ok(const Doc: Json.JsonDocument):
+      case Validator of
+        when Some(const Compiled: Schema.CompiledSchema):
+          const Report: Schema.ValidationReport := Schema.Validate(Compiled, Doc);
+          if not Report.Valid then
+            return Error(Model.ApiError.InvalidOutput);
+          end if;
+        when None:
+          if not (Doc.GetNode(Doc.Root).Value is Json.JsonValue.ObjectValue(_, _)) then
+            return Error(Model.ApiError.InvalidOutput);
+          end if;
+      end case;
+
+      return Ok(Doc);
+  end case;
+end function;
+
+// Assemble Answer and check the requested Format with its optional compiled Validator.
+public function Finish(
+  Answer: State;
+  Format: Model.ResponseFormat;
+  Validator: option of Schema.CompiledSchema
+): result of (Model.Completion, Model.ApiError);
+ensures (Result: result of (Model.Completion, Model.ApiError)): not Result.IsOk()
+  or (Result.Unwrap().FinishReason <> '');
+begin
+  if Answer.Reason = '' then
+    return Error(Model.ApiError.IncompleteStream);
+  end if;
+  const Calls: array of Model.ToolCall := try ToolCalls(Answer);
+  if (Answer.Reason = 'tool_calls') <> (Calls.Length() > 0) then
+    return Error(Model.ApiError.InvalidResponse);
+  end if;
+
+  const Content: string := Join(Answer.Content);
+  var Output: option of Json.JsonDocument := None;
+  if (Calls.Length() = 0) and not (Format is Model.ResponseFormat.Text) then
+    if Answer.Reason <> 'stop' then
+      return Error(Model.ApiError.InvalidOutput);
+    end if;
+
+    Output := Some(try Structured(Content, Validator));
+  end if;
+
+  return Ok(
+    Model.Completion(
+      Content := Content, Reasoning := Join(Answer.Reasoning),
+      ToolCalls := Calls, FinishReason := Answer.Reason, Structured := Output
+    )
+  );
+end function;
+
+end unit;
+

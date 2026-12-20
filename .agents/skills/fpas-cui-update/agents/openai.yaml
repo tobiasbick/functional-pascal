@@ -1,0 +1,4 @@
+interface:
+  display_name: "FPAS CUI Update"
+  short_description: "Audit CUI changes and update native FPAS bindings"
+  default_prompt: "Use $fpas-cui-update to compare the selected CUI revisions and update the affected native FPAS integration."

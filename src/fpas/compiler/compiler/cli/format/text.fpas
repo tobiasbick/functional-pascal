@@ -1,0 +1,251 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Format.Text;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+
+// An original comment or a target region that the formatter preserves.
+public type Piece = record
+  // Half-open byte range in the original source.
+  public First: int64;
+  public Past: int64;
+  // Line endings between the previous item and this piece.
+  public Lines: int64;
+  // True for target directives and inactive source.
+  public Hidden: boolean;
+end record;
+
+// The trivia before one token.
+public type Gap = record
+  // Comments and target regions in input order.
+  public Pieces: array of Piece := [];
+  // Line endings after the last piece, or in the entire gap if it has no pieces.
+  public Lines: int64 := 0;
+end record;
+
+// Active tokens, including EOF, and their preceding trivia.
+public type Source = record
+  // All original bytes and the target's active lexical view.
+  public Document: Directives.Document;
+  // Tokens and gaps share the same index.
+  public Words: array of Tokens.Token;
+  public Gaps: array of Gap;
+  // UTF-8 BOM size and the preferred line ending for new breaks.
+  public Prefix: int64;
+  public Ending: string;
+end record;
+
+function BomSize(Data: array of uint8): int64;
+begin
+  return if (Data.Length() >= 3) and (Data[0] = 239) and (Data[1] = 187) and (Data[2] = 191) then
+    3
+  else
+    0
+  end if;
+end function;
+
+// Return the first existing line ending, or LF when the file has none.
+public function Newline(Data: array of uint8): string;
+begin
+  const Past: int64 := Text.LinePast(Data, 0);
+  if (Past = Data.Length()) or (Data[Past] = 10) then
+    return #10;
+  end if;
+
+  return if (Past + 1 < Data.Length()) and (Data[Past + 1] = 10) then
+    #13#10
+  else
+    #13
+  end if;
+end function;
+
+function ReadGap(Document: Directives.Document; First: int64; Past: int64): Gap;
+begin
+  const Data: array of uint8 := Document.Text;
+  var At: int64 := First;
+  var Lines: int64 := 0;
+  var Pieces: array of Piece := [];
+  while At < Past do
+    const Stop: int64 := Directives.HiddenPast(Document.Hidden, At);
+    if Stop > At then
+      Pieces := Pieces + [Piece(First := At, Past := Stop, Lines := Lines, Hidden := true)];
+      Lines := 0;
+      At := Stop;
+    elsif Data[At] = 47 then
+      const EndLine: int64 := Text.LinePast(Data, At);
+      Pieces := Pieces + [Piece(First := At, Past := EndLine, Lines := Lines, Hidden := false)];
+      Lines := 0;
+      At := EndLine;
+    else
+      if (Data[At] = 13) or ((Data[At] = 10) and ((At = First) or (Data[At - 1] <> 13))) then
+        Lines := Lines + 1;
+      end if;
+
+      At := At + 1;
+    end if;
+  end while;
+
+  return Gap(Pieces := Pieces, Lines := Lines);
+end function;
+
+// Read the active tokens and exact comment and directive spans in Document.
+public function Read(Document: Directives.Document): Source;
+begin
+  const Prefix: int64 := BomSize(Document.Text);
+  var At: int64 := Prefix;
+  var Words: ArrayList.Buffer of Tokens.Token := ArrayList.Empty();
+  var Gaps: ArrayList.Buffer of Gap := ArrayList.Empty();
+  repeat
+    const Token: Tokens.Token := Tokens.Read(Document, At);
+    ArrayList.Append(var Gaps, ReadGap(Document, At, Token.At));
+    ArrayList.Append(var Words, Token);
+    At := Token.Past;
+    if Token.Tag = Tokens.Kind.Eof then
+      break;
+    end if;
+  until false;
+
+  return Source(
+    Document := Document, Words := ArrayList.Finish(Words), Gaps := ArrayList.Finish(Gaps),
+    Prefix := Prefix, Ending := Newline(Document.Text)
+  );
+end function;
+
+// Return the index of the first token at or after Offset.
+public function AtOffset(Words: array of Tokens.Token; Offset: int64): int64;
+begin
+  var First: int64 := 0;
+  var Past: int64 := Words.Length() - 1;
+  while First < Past do
+    const Middle: int64 := First + (Past - First) div 2;
+    if Words[Middle].At < Offset then
+      First := Middle + 1;
+    else
+      Past := Middle;
+    end if;
+  end while;
+
+  return First;
+end function;
+
+// Return true when the syntax span from First to Past belongs to one interpolated string in Input.
+// The parser expands the string into a call. Its inner nodes have no separate formatter tokens.
+public function InInterpolation(Input: Source; First: int64; Past: int64): boolean;
+begin
+  if (Input.Document.Interpolation < 0) or (First < Input.Document.Interpolation) then
+    return false;
+  end if;
+  const Index: int64 := AtOffset(Input.Words, Past) - 1;
+  if Index < 0 then
+    return false;
+  end if;
+  const Word: Tokens.Token := Input.Words[Index];
+  return (Word.At <= First) and (Past <= Word.Past) and (Word.Tag = Tokens.Kind.Text)
+    and (Input.Document.Tokens[Word.At] = 36);
+end function;
+
+// Test whether the original gap at Index contains a line ending or a target region.
+public function HasBreak(Input: Source; Index: int64): boolean;
+begin
+  const Trivia: Gap := Input.Gaps[Index];
+  if Trivia.Lines > 0 then
+    return true;
+  end if;
+
+  return Arrays.Any(
+    Trivia.Pieces,
+    function(Part: Piece): boolean begin
+      return Part.Hidden or (Part.Lines > 0);
+    end function
+  );
+end function;
+
+function SameText(
+  Left: array of uint8;
+  First: int64;
+  Past: int64;
+  Right: array of uint8;
+  Start: int64;
+  Stop: int64
+): boolean;
+begin
+  if Past - First <> Stop - Start then
+    return false;
+  end if;
+
+  for Offset: int64 := 0 to Past - First - 1 do
+    if Left[First + Offset] <> Right[Start + Offset] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Check token and comment spelling and comment attachment. The uses clauses must be ordered.
+// When CheckHidden is true, also compare the bytes in the hidden ranges.
+public function Preserves(Before: Source; After: Source; CheckHidden: boolean): boolean;
+begin
+  if (Before.Prefix <> After.Prefix) or (Before.Words.Length() <> After.Words.Length()) then
+    return false;
+  end if;
+  const Original: array of uint8 := Before.Document.Text;
+  const Formatted: array of uint8 := After.Document.Text;
+  for Index: int64 := 0 to Before.Words.Length() - 1 do
+    const Left: Tokens.Token := Before.Words[Index];
+    const Right: Tokens.Token := After.Words[Index];
+    if (Left.Tag <> Right.Tag) or not SameText(
+      Original,
+      Left.At,
+      Left.Past,
+      Formatted,
+      Right.At,
+      Right.Past
+    )
+    then
+      return false;
+    end if;
+    const FirstGap: Gap := Before.Gaps[Index];
+    const SecondGap: Gap := After.Gaps[Index];
+    if FirstGap.Pieces.Length() <> SecondGap.Pieces.Length() then
+      return false;
+    end if;
+
+    for Slot: int64 := 0 to FirstGap.Pieces.Length() - 1 do
+      const A: Piece := FirstGap.Pieces[Slot];
+      const B: Piece := SecondGap.Pieces[Slot];
+      if (A.Hidden <> B.Hidden) or ((CheckHidden or not A.Hidden) and not SameText(
+        Original,
+        A.First,
+        A.Past,
+        Formatted,
+        B.First,
+        B.Past
+      ))
+      then
+        return false;
+      end if;
+
+      if not A.Hidden and (Slot = 0) and (Index > 0) and ((A.Lines = 0) <> (B.Lines = 0)) then
+        return false;
+      end if;
+    end for;
+    const Last: int64 := FirstGap.Pieces.Length() - 1;
+    if (Last >= 0) and not FirstGap.Pieces[Last].Hidden and (Index <> Before.Words.Length() - 4)
+      and (Left.Tag <> Tokens.Kind.Eof) and ((Index = 0) or (FirstGap.Pieces[Last].Lines > 0))
+      and ((FirstGap.Lines > 1) <> (SecondGap.Lines > 1))
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

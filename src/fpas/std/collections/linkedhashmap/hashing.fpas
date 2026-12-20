@@ -1,0 +1,35 @@
+// [Documentation](../../../../../docs/pascal/std/collections/linkedhashmap.md#source)
+
+unit Std.Collections.LinkedHashMap.Hashing;
+
+uses Std.Collections.Native as Native;
+
+// Return a hash of the UTF-8 bytes of Key, including embedded zero bytes.
+public function HashText(Key: string): uint64;
+begin
+  return Native.String_Hash(Key);
+end function;
+
+// Return a hash of the bits of the int64 Key.
+public function HashInt64(Key: int64): uint64;
+begin
+  const Low: uint64 := cast (Key and 9223372036854775807) as uint64;
+  const Bits: uint64 := if Key >= 0 then
+    Low
+  else
+    Low or $8000000000000000
+  end if;
+  var Value: uint64 := Bits and $ffffffff;
+  const High: uint64 := Bits shr 32;
+  if High <> cast 0 as uint64 then
+    var Upper: uint64 := ((High xor (High shr 16)) * $85ebca6b) and $ffffffff;
+    Upper := ((Upper xor (Upper shr 13)) * $c2b2ae35) and $ffffffff;
+    Value := Value xor (Upper xor (Upper shr 16));
+  end if;
+  var Code: uint64 := ((Value xor (Value shr 16)) * $85ebca6b) and $ffffffff;
+  Code := ((Code xor (Code shr 13)) * $c2b2ae35) and $ffffffff;
+  return Code xor (Code shr 16);
+end function;
+
+end unit;
+

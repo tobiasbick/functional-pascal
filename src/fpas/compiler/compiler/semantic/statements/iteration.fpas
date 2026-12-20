@@ -1,0 +1,123 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Statements.Iteration;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Constraints as Constraints;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+const IterableRequired: string := 'for in needs an array, dictionary, string, or Iterable value';
+const IterableName: string := 'Std.Collections.Iterators.Iterable';
+
+// Check the binding type of built-in collections and Iterable values.
+// Record implicit Iterate and Next calls.
+public procedure Check(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Frame: Scopes.Frame;
+  Site: Nodes.Span;
+  CollectionType: int64;
+  BindingType: int64
+);
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, CollectionType);
+  if Shape.Tag in [Types.Kind.ArrayValue, Types.Kind.DictionaryValue, Types.Kind.TextValue] then
+    const Item: int64 := if Shape.Tag = Types.Kind.TextValue then
+      Builtins.Scalar(var State, 'char')
+    elsif Shape.Parts.Length() > 0 then
+      Shape.Parts[0]
+    else
+      Types.Pending
+    end if;
+    if (Item <> Types.Pending) and (BindingType <> Types.Pending) and (Item <> BindingType) then
+      Model.Problem(
+        var UnitData,
+        Site,
+        Codes.TypeMismatch,
+        'The loop variable has a different type'
+      );
+    end if;
+
+    return;
+  end if;
+
+  if CollectionType = Types.Pending then
+    return;
+  end if;
+
+  if not (Shape.Tag in [
+    Types.Kind.RecordValue,
+    Types.Kind.Instance,
+    Types.Kind.TypeParameter
+  ]) or (Shape.Declaration < 0)
+  then
+    Model.Problem(var UnitData, Site, Codes.LoopOperand, IterableRequired);
+    return;
+  end if;
+  const Required: int64 := Constraints.Named(var State, CollectionType, IterableName);
+  if Required = Types.Pending then
+    Model.Problem(var UnitData, Site, Codes.LoopOperand, IterableRequired);
+    return;
+  end if;
+  const Iterate: Model.Expression := Constraints.Member(var State, CollectionType, 'Iterate');
+  const Signature: Types.TypeInfo := Types.Read(State.TypeTable, Iterate.TypeId);
+  if (Iterate.SymbolId < 0) or (Signature.Tag <> Types.Kind.Callable) then
+    return;
+  end if;
+  const CursorShape: Types.TypeInfo := Types.Read(
+    State.TypeTable,
+    Signature.Parts[Signature.Parts.Length() - 1]
+  );
+  if CursorShape.Declaration < 0 then
+    return;
+  end if;
+  const Cursor: Model.Symbol := Model.SymbolAt(State, CursorShape.Declaration);
+  const Item: int64 := Types.Read(State.TypeTable, Required).Parts[0];
+  if (Item <> Types.Pending) and (BindingType <> Types.Pending) and (Item <> BindingType) then
+    Model.Problem(var UnitData, Site, Codes.TypeMismatch, 'The loop variable has a different type');
+  end if;
+
+  const Implementation: int64 := if (Shape.Tag <> Types.Kind.TypeParameter)
+    and ('Iterate' in Model.SymbolAt(State, Shape.Declaration).Members)
+  then
+    Model.SymbolAt(State, Shape.Declaration).Members['Iterate']
+  else
+    Iterate.SymbolId
+  end if;
+  Scopes.Reference(var UnitData, Frame.Owner, Implementation, Site, true);
+  if 'Next' in Cursor.Members then
+    Scopes.Reference(var UnitData, Frame.Owner, Cursor.Members['Next'], Site, true);
+  end if;
+end procedure;
+
+// Check the declared type of a counted for loop counter.
+public procedure CheckCounter(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  BindingType: int64
+);
+begin
+  const Shape: Types.Kind := Types.Read(State.TypeTable, BindingType).Tag;
+  if not (Shape in [
+    Types.Kind.IntegerValue, Types.Kind.SubrangeValue, Types.Kind.TypeParameter, Types.Kind.Unknown
+  ])
+  then
+    const Site: Nodes.Span := Nodes.Span(
+      StartByte := Node.NameStart, EndByte := Model.NodeAt(UnitData, Node.FirstChild).EndByte
+    );
+    Model.Problem(
+      var UnitData,
+      Site,
+      Codes.LoopOperand,
+      'A counted for needs an integer or subrange counter'
+    );
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,162 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-source.md#analysis)
+
+unit Compiler.Analysis;
+
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Workspace.ProjectModel as ProjectModel;
+uses Compiler.Workspace.Store as Workspace;
+
+const Readers: Workspace.ManifestReaders := Workspace.ManifestReaders(
+  Project := Manifest.ReadProjectMetadata,
+  Workspace := Manifest.ReadWorkspaceMetadata
+);
+
+var StandardRoot: string := '';
+var NativeRuntimeSource: string := '';
+
+// Content identity of the selected runtime archive for executable cache records.
+public var ArchiveId: string := '';
+
+// Check the selected project or runtime snapshot before lowering.
+// The published compiler selects persistent reuse. Stage 1 checks sources directly.
+public var CheckBuildSources: function(
+  var Sources: Workspace.Snapshot
+): Model.WorkspaceSemantics := Driver.CheckWorkspace;
+
+// Select the SDK standard-library Root and Runtime source entry.
+public procedure UseSources(Root: string; Runtime: string);
+begin
+  StandardRoot := Root;
+  NativeRuntimeSource := Runtime;
+  Archive.SourceRoot := Paths.Parent(Runtime, Paths.NativeStyle());
+end procedure;
+
+// Return the runtime entry selected for native builds.
+public function RuntimeSource(): string;
+begin
+  return NativeRuntimeSource;
+end function;
+
+// Return the SDK source root used by the compiler invocation.
+public function StandardLibraryRoot(): string;
+begin
+  return StandardRoot;
+end function;
+
+// The shared semantic diagnostic batch.
+public type Report = Driver.Report;
+
+// Load the context using the selected SDK and any in-memory replacement bytes.
+public function Open(
+  Context: string;
+  Overlay: dict of string to array of uint8
+): Workspace.Snapshot;
+begin
+  return Workspace.OpenOverlay(
+    Paths.Normalize(Context, Paths.NativeStyle()), StandardRoot, Readers,
+    Overlay, Workspace.Selection.AllProjects
+  );
+end function;
+
+// Open the named member of Context using the installed SDK and the requested manifest scope.
+public function OpenSelected(
+  Context: string;
+  Name: string;
+  Mode: Workspace.Selection
+): result of (Workspace.Snapshot, string);
+begin
+  return Workspace.OpenSelected(
+    Paths.Normalize(Context, Paths.NativeStyle()),
+    StandardRoot,
+    Readers,
+    Mode,
+    Name
+  );
+end function;
+
+// Load the test projects selected by Context. RestoreOnly reads the manifests needed for selection.
+public function OpenTests(Context: string; RestoreOnly: boolean): Workspace.Snapshot;
+begin
+  const Mode: Workspace.Selection := if RestoreOnly then
+    Workspace.Selection.TestManifests
+  else
+    Workspace.Selection.Tests
+  end if;
+  return Workspace.OpenOverlay(
+    Paths.Normalize(Context, Paths.NativeStyle()),
+    StandardRoot,
+    Readers,
+    [:],
+    Mode
+  );
+end function;
+
+// Analyze the source, unit project, or test suite selected for one native target.
+function CheckTargetWithRuntime(
+  Path: string;
+  Project: option of Workspace.Snapshot;
+  Runtime: string
+): Model.WorkspaceSemantics;
+begin
+  var Sources: Workspace.Snapshot := case Project of
+    when Some(const Snapshot: Workspace.Snapshot): Snapshot;
+    when None: Open(Path, [:]);
+  end case;
+  if (Project is Some(_)) and (Path <> '') then
+    var Root: ProjectModel.ProjectSpec := Sources.Projects[0];
+    if Root.Entries.Length() > 0 then
+      Root.Entries := [Path];
+    end if;
+
+    Sources.Projects[0] := Root;
+  end if;
+
+  Sources.RuntimeSource := Runtime;
+  return CheckBuildSources(var Sources);
+end function;
+
+// Check the selected application source Path or Project.
+public function CheckTarget(
+  Path: string;
+  Project: option of Workspace.Snapshot
+): Model.WorkspaceSemantics;
+begin
+  return CheckTargetWithRuntime(Path, Project, '');
+end function;
+
+// Check the application at Path or Project for a build using the selected target archive.
+public function CheckNativeTarget(
+  Path: string;
+  Project: option of Workspace.Snapshot
+): Model.WorkspaceSemantics;
+requires Archive.Selected.Members.Length() > 0;
+begin
+  return CheckTarget(Path, Project);
+end function;
+
+// Open the SDK workspace for documentation queries.
+public function OpenSdk(): Workspace.Snapshot;
+begin
+  return Workspace.Load([], StandardRoot, [:], Readers, Workspace.Selection.AllProjects, false);
+end function;
+
+// Load and check the selected SDK runtime as the sole compilation root.
+public function CheckRuntime(): Model.WorkspaceSemantics;
+requires NativeRuntimeSource <> '';
+begin
+  return CheckTargetWithRuntime('', Some(OpenSdk()), NativeRuntimeSource);
+end function;
+
+// Collect up to Limit diagnostics across all sources and manifest problems.
+public function Problems(World: Model.WorkspaceSemantics; Limit: int64): Report;
+begin
+  return Driver.Problems(World, Limit);
+end function;
+
+end unit;
+

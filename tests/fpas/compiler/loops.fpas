@@ -1,0 +1,74 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Loops;
+
+var Calls: int64 := 0;
+
+function Bound(Value: int64): int64;
+begin
+  Calls := Calls * 10 + Value;
+  return Value;
+end function;
+
+begin
+  var Total: int64 := 0;
+  for Outer: int64 := Bound(1) to Bound(3) do
+    for Inner: uint8 := 255 downto 254 do
+      Total := Total + cast Inner as int64;
+      break;
+    end for;
+
+    if Outer = 2 then
+      break;
+    end if;
+  end for;
+
+  for Top: uint8 := 254 to 255 do
+    Total := Total + cast Top as int64;
+  end for;
+
+  for Bottom: uint8 := 1 downto 0 do
+    Total := Total + cast Bottom as int64;
+  end for;
+
+  for Empty: int64 := 2 to 1 do
+    panic('inverted range');
+  end for;
+
+  if (Calls <> 13) or (Total <> 1020) then
+    panic('counted bounds and nested breaks');
+  end if;
+
+  var Digits: array of uint8 := [1, 2, 3];
+  var Trace: int64 := 0;
+  for Digit: uint8 in Digits do
+    Trace := Trace * 10 + cast Digit as int64;
+    Digits[1] := 9;
+  end for;
+  var Keys: string := '';
+  for Key: string in ['z': 1, 'a': 2] do
+    Keys := Keys + Key;
+  end for;
+  var LiteralSum: int64 := 0;
+  for ByteValue: uint8 in [100, 150] do
+    LiteralSum := LiteralSum + cast ByteValue as int64;
+  end for;
+
+  while true do
+    break;
+  end while;
+
+  if (Trace <> 123) or (Keys <> 'za') or (LiteralSum <> 250) then
+    panic('collection iteration');
+  end if;
+
+  const Narrow: uint8 := 2;
+  const Wide: uint64 := 4;
+  const Map: dict of uint8 to string := [5: 'key'];
+  if not ((2) = Narrow) or not (3 < Wide) or not (9 in Digits) or not (5 in Map) then
+    panic('literal types from the right operand');
+  end if;
+end;
+
+end program;
+

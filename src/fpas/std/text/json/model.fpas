@@ -1,0 +1,55 @@
+// [Documentation](../../../../../docs/pascal/std/text/json.md#source)
+
+unit Std.Text.Json.Model;
+
+uses Std.Text.Json.Tokens as Tokens;
+
+// A JSON null, Boolean, number spelling, string, array of node indices, or object with parallel key
+// and node-index arrays.
+public type JsonValue = enum
+  NullValue;
+  BoolValue(Flag: boolean);
+  NumberValue(Text: string);
+  StringValue(Text: string);
+  ArrayValue(Items: array of int64);
+  ObjectValue(Keys: array of string; Values: array of int64);
+end enum;
+
+// A parsed value and its offset in the source.
+public type JsonNode = record
+  // Zero-based byte offset in the original JSON input.
+  public Position: int64;
+  // JSON value stored at this node.
+  public Value: JsonValue;
+end record;
+
+// A parsed JSON document whose node indices are local to that document.
+public type JsonDocument = record
+  // The node index of the top-level JSON value.
+  public Root: int64;
+  public Nodes: array of JsonNode;
+
+  // Return the node at `Index` in `Self`. Use `Self.Root` or an index obtained from that document.
+  public function GetNode(Self: JsonDocument; Index: int64): JsonNode;
+  begin
+    return Self.Nodes[Index];
+  end function;
+
+  // Return the number of nodes in the document.
+  public function NodeCount(Self: JsonDocument): int64;
+  begin
+    return Self.Nodes.Length();
+  end function;
+end record;
+
+// JSON parse failure with a zero-based input byte offset and a message.
+public type ParseError = Tokens.ParseError;
+
+// Create a document from a checked root and node array.
+public function MakeDocument(Root: int64; Nodes: array of JsonNode): JsonDocument;
+begin
+  return JsonDocument(Root := Root, Nodes := Nodes);
+end function;
+
+end unit;
+

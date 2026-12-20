@@ -1,0 +1,402 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Comparison;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Comparison.Equality as Equality;
+uses Native.Runtime.Comparison.Layout as Fields;
+uses Native.Runtime.Comparison.TwoWay as TwoWay;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function ContainsByte(Data: Mem.Address; Length: uint64; Item: uint64): boolean;
+begin
+  if Item > cast 255 as uint64 then
+    return false;
+  end if;
+  const LowBits: uint64 := cast 9187201950435737471 as uint64;
+  const Repeated: uint64 := Item * cast 72340172838076673 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Length - Index >= cast 32 as uint64 do
+    // A lane can be skipped only if all four bytes at that offset differ.
+    const A: uint64 := Mem.LoadU64(Data, Index) xor Repeated;
+    const B: uint64 := Mem.LoadU64(Data, Index + cast 8 as uint64) xor Repeated;
+    const C: uint64 := Mem.LoadU64(Data, Index + cast 16 as uint64) xor Repeated;
+    const D: uint64 := Mem.LoadU64(Data, Index + cast 24 as uint64) xor Repeated;
+    const Left: uint64 := (((A and LowBits) + LowBits) or A) and (((B and LowBits) + LowBits) or B);
+    const Right: uint64 := (((C and LowBits) + LowBits) or C) and (((D and LowBits) + LowBits)
+      or D);
+    if ((Left and Right) or LowBits) <> (not (cast 0 as uint64)) then
+      return true;
+    end if;
+
+    Index := Index + cast 32 as uint64;
+  end while;
+
+  while Length - Index >= cast 8 as uint64 do
+    const Word: uint64 := Mem.LoadU64(Data, Index) xor Repeated;
+    if (((Word and LowBits) + LowBits) or Word or LowBits) <> (not (cast 0 as uint64)) then
+      return true;
+    end if;
+
+    Index := Index + cast 8 as uint64;
+  end while;
+
+  while Index < Length do
+    if (cast Mem.LoadU8(Data, Index) as uint64) = Item then
+      return true;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return false;
+end function;
+
+@Rt.Routine
+function ContainsWord(Data: Mem.Address; Bytes: uint64; Item: uint64; Mask: uint64): boolean;
+begin
+  const Wanted: uint64 := Item and Mask;
+  var Offset: uint64 := 0;
+  while Offset < Bytes do
+    if (Mem.LoadU64(Data, Offset) and Mask) = Wanted then
+      return true;
+    end if;
+
+    Offset := Offset + Layout.WordSize;
+  end while;
+
+  return false;
+end function;
+
+@Rt.Routine
+function ScalarContains(Source: Mem.Address; Item: uint64): boolean;
+begin
+  const Format: uint64 := Objects.Tag(Source);
+  const Width: uint64 := Objects.Stride(Format);
+  const Data: Mem.Address := Objects.Fields(Source);
+  const Bytes: uint64 := Mem.LoadU64(Source, Layout.ObjectLength) * Width;
+  if Width = 1 then
+    return ContainsByte(Data, Bytes, Item and 255);
+  end if;
+
+  if Width = Layout.WordSize then
+    return ContainsWord(Data, Bytes, Item, cast $ffffffffffffffff as uint64);
+  end if;
+
+  var Offset: uint64 := 0;
+  // Narrow the search value once. For a floating zero, ignore the sign bit in each element.
+  var Mask: uint64 := (cast 1 as uint64 shl (Width * 8)) - 1;
+  const Wanted: uint64 := Equality.ScalarKey(Format, Item) and Mask;
+  if (Wanted = 0) and ((Format = Layout.TypeFloat16) or (Format = Layout.TypeFloat32)) then
+    Mask := Mask shr 1;
+  end if;
+
+  while Offset < Bytes do
+    const Word: uint64 := if Width = 4 then
+      Objects.ReadU32(Data, Offset)
+    else
+      cast Mem.LoadU8(Data, Offset) as uint64 or (cast Mem.LoadU8(
+        Data,
+        Offset + 1
+      ) as uint64 shl 8)
+    end if;
+    if (Word and Mask) = Wanted then
+      return true;
+    end if;
+
+    Offset := Offset + Width;
+  end while;
+
+  return false;
+end function;
+
+@Rt.Routine
+function Order(Left: uint64; Right: uint64): uint64;
+begin
+  return if Left < Right then
+    cast 0 as uint64
+  elsif Left = Right then
+    cast 1 as uint64
+  else
+    cast 2 as uint64
+  end if;
+end function;
+
+@Rt.Routine
+function StringOrder(Left: Mem.Address; Right: Mem.Address): uint64;
+begin
+  const LeftLength: uint64 := Mem.LoadU64(Left, Layout.ObjectLength);
+  const RightLength: uint64 := Mem.LoadU64(Right, Layout.ObjectLength);
+  const Shared: uint64 := if LeftLength < RightLength then
+    LeftLength
+  else
+    RightLength
+  end if;
+  const Prefix: uint64 := Objects.ByteOrder(Objects.Fields(Left), Objects.Fields(Right), Shared);
+  return if Prefix = cast 1 as uint64 then
+    Order(LeftLength, RightLength)
+  else
+    Prefix
+  end if;
+end function;
+
+// Check two represented words for equality in Heap.
+@Rt.Routine
+public function Equal(Heap: Mem.Address; Left: uint64; Right: uint64; Reference: boolean): boolean;
+begin
+  return (Left = Right) or (Reference and Equality.Structural(
+    Heap,
+    Left,
+    Right,
+    Mem.NullAddress,
+    0
+  ));
+end function;
+
+// Compare two managed values with the field types in Selector.
+@Rt.Routine
+public function Typed(
+  Heap: Mem.Address;
+  Left: uint64;
+  Right: uint64;
+  Selector: Mem.Address
+): boolean;
+begin
+  return Equality.Structural(
+    Heap,
+    Left,
+    Right,
+    Fields.Table(Selector),
+    Fields.Root(Selector)
+  );
+end function;
+
+@Rt.Routine
+function Ordered(Heap: Mem.Address; Left: uint64; Right: uint64): uint64;
+begin
+  const A: Mem.Address := Objects.Get(Heap, Left);
+  const B: Mem.Address := Objects.Get(Heap, Right);
+  if Objects.Kind(A) = Layout.KindString then
+    return StringOrder(A, B);
+  end if;
+
+  if (Objects.Kind(A) <> Layout.KindVariant) or (Objects.Kind(B) <> Layout.KindVariant)
+    or (Mem.LoadU64(
+    A,
+    Layout.ObjectLength
+  ) <> cast 1 as uint64) or (Mem.LoadU64(B, Layout.ObjectLength) <> cast 1 as uint64)
+  then
+    Objects.Fail(cast 3 as uint64);
+  end if;
+  const Sign: uint64 := cast 9223372036854775808 as uint64;
+  return Order(
+    Objects.ReadField(A, cast 0 as uint64) xor Sign,
+    Objects.ReadField(B, cast 0 as uint64) xor Sign
+  );
+end function;
+
+// Evaluate the verified predicate. Mode selects structural, ordered, or float64 array comparison.
+@Rt.Routine
+public function Compare(
+  Heap: Mem.Address;
+  Left: uint64;
+  Right: uint64;
+  Predicate: uint64;
+  Mode: uint64
+): boolean;
+begin
+  if Mode = 0 then
+    return Equality.Structural(Heap, Left, Right, Mem.NullAddress, 0) = (Predicate = 0);
+  end if;
+
+  if (Left = Right) and (Predicate < 2) then
+    return Predicate = 0;
+  end if;
+
+  if (Mode = cast 1 as uint64) and (Predicate < cast 2 as uint64) then
+    const A: Mem.Address := Objects.Get(Heap, Left);
+    const B: Mem.Address := Objects.Get(Heap, Right);
+    if (Objects.Kind(A) = Layout.KindString) and (Objects.Kind(B) = Layout.KindString) then
+      // Strings of different lengths differ without a byte comparison.
+      const Length: uint64 := Mem.LoadU64(A, Layout.ObjectLength);
+      const Same: boolean := (Length = Mem.LoadU64(B, Layout.ObjectLength))
+        and Equality.Data(A, B, Length, false);
+      return Same = (Predicate = cast 0 as uint64);
+    end if;
+  end if;
+
+  if Mode = cast 2 as uint64 then
+    const A: Mem.Address := Objects.Get(Heap, Left);
+    const B: Mem.Address := Objects.Get(Heap, Right);
+    const Length: uint64 := Mem.LoadU64(A, Layout.ObjectLength);
+    const Same: boolean := (Length = Mem.LoadU64(B, Layout.ObjectLength))
+      and Equality.Data(A, B, Length * Layout.WordSize, true);
+    return Same = (Predicate = 0);
+  end if;
+
+  if Mode > cast 2 as uint64 then
+    return Typed(Heap, Left, Right, Mem.AddressFromBits(Mode)) = (Predicate = cast 0 as uint64);
+  end if;
+  const Relation: uint64 := Ordered(Heap, Left, Right);
+  if Predicate = cast 0 as uint64 then
+    return Relation = cast 1 as uint64;
+  end if;
+
+  if Predicate = cast 1 as uint64 then
+    return Relation <> cast 1 as uint64;
+  end if;
+
+  if Predicate = cast 2 as uint64 then
+    return Relation = cast 0 as uint64;
+  end if;
+
+  if Predicate = cast 3 as uint64 then
+    return Relation <> cast 2 as uint64;
+  end if;
+
+  if Predicate = cast 4 as uint64 then
+    return Relation = cast 2 as uint64;
+  end if;
+
+  if Predicate = cast 5 as uint64 then
+    return Relation <> cast 0 as uint64;
+  end if;
+
+  Objects.Fail(cast 4 as uint64);
+  return false;
+end function;
+
+// Test membership of Item in an array of raw float64 words with signed-zero equality.
+@Rt.Routine
+public function Float64Contains(Collection: Mem.Address; Item: uint64): boolean;
+begin
+  const Mask: uint64 := if (Item shl 1) = 0 then
+    cast $7fffffffffffffff as uint64
+  else
+    cast $ffffffffffffffff as uint64
+  end if;
+  const Bytes: uint64 := Mem.LoadU64(Collection, Layout.ObjectLength) * Layout.WordSize;
+  return ContainsWord(Objects.Fields(Collection), Bytes, Item, Mask);
+end function;
+
+// Look for a managed Item using the element type in Selector, or null for untyped comparisons.
+@Rt.Routine
+public function TypedContains(
+  Heap: Mem.Address;
+  Collection: Mem.Address;
+  Item: uint64;
+  Selector: Mem.Address
+): boolean;
+begin
+  if (Objects.Kind(
+    Collection
+  ) = Layout.KindArray) and (Objects.Tag(Collection) <> cast 0 as uint64)
+  then
+    return ScalarContains(Collection, Item);
+  end if;
+  const Length: uint64 := Mem.LoadU64(Collection, Layout.ObjectLength);
+  const Types: Mem.Address := if Selector = Mem.NullAddress then
+    Mem.NullAddress
+  else
+    Fields.Table(Selector)
+  end if;
+  const Id: uint64 := if Selector = Mem.NullAddress then
+    0
+  else
+    Fields.Root(Selector)
+  end if;
+  var Field: uint64 := cast 0 as uint64;
+  while Field < Length do
+    if Equality.Structural(
+      Heap,
+      Objects.ReadField(Collection, Field),
+      Item,
+      Types,
+      Id
+    )
+    then
+      return true;
+    end if;
+
+    Field := Field + cast 1 as uint64;
+  end while;
+
+  return false;
+end function;
+
+// Test membership in an array or string.
+@Rt.Routine
+public function Contains(Heap: Mem.Address; Collection: Mem.Address; Item: uint64): boolean;
+begin
+  const Kind: uint64 := Objects.Kind(Collection);
+  if Kind = Layout.KindArray then
+    return ScalarContains(Collection, Item);
+  end if;
+  const Length: uint64 := Mem.LoadU64(Collection, Layout.ObjectLength);
+  var Position: uint64 := cast 0 as uint64;
+  if Kind = Layout.KindString then
+    const Pattern: Mem.Address := Objects.Get(Heap, Item);
+    const Width: uint64 := Mem.LoadU64(Pattern, Layout.ObjectLength);
+    if Width > Length then
+      return false;
+    end if;
+    const Text: Mem.Address := Objects.Fields(Collection);
+    const Needle: Mem.Address := Objects.Fields(Pattern);
+    if Width = cast 0 as uint64 then
+      return true;
+    end if;
+    const First: uint8 := Mem.LoadU8(Needle, cast 0 as uint64);
+    if Width = cast 1 as uint64 then
+      return ContainsByte(Text, Length, cast First as uint64);
+    end if;
+    // Choose a second byte that can reject runs of the first byte.
+    var Probe: uint64 := Width - cast 1 as uint64;
+    while (Probe > cast 1 as uint64) and (Mem.LoadU8(Needle, Probe) = First) do
+      Probe := Probe - cast 1 as uint64;
+    end while;
+    const Other: uint8 := Mem.LoadU8(Needle, Probe);
+    const Limit: uint64 := Length - Width + cast 1 as uint64;
+    const LowBits: uint64 := cast 9187201950435737471 as uint64;
+    const FirstWord: uint64 := (cast First as uint64) * cast 72340172838076673 as uint64;
+    const OtherWord: uint64 := (cast Other as uint64) * cast 72340172838076673 as uint64;
+    var Rejected: uint64 := 0;
+    while Position < Limit do
+      // A zero byte marks a start where both bytes match. Both loads stay inside Text.
+      if Limit - Position >= cast 8 as uint64 then
+        const Diff: uint64 := (Mem.LoadU64(Text, Position) xor FirstWord)
+          or (Mem.LoadU64(Text, Position + Probe) xor OtherWord);
+        if (((Diff and LowBits) + LowBits) or Diff or LowBits) = (not (cast 0 as uint64)) then
+          Position := Position + cast 8 as uint64;
+          continue;
+        end if;
+      end if;
+
+      if (Mem.LoadU8(Text, Position) = First) and (Mem.LoadU8(Text, Position + Probe) = Other) then
+        if Objects.ByteOrder(Addressing.At(Text, Position), Needle, Width) = 1 then
+          return true;
+        end if;
+
+        // Bound repeated long comparisons on periodic input without preprocessing common searches.
+        if Width > 16 then
+          Rejected := Rejected + 1;
+          if Rejected = 8 then
+            return TwoWay.Contains(Addressing.At(Text, Position), Length - Position, Needle, Width);
+          end if;
+        end if;
+      end if;
+
+      Position := Position + cast 1 as uint64;
+    end while;
+  else
+    return TypedContains(Heap, Collection, Item, Mem.NullAddress);
+  end if;
+
+  return false;
+end function;
+
+end unit;
+

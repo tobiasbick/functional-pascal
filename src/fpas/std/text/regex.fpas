@@ -1,0 +1,168 @@
+// [Documentation](../../../../docs/pascal/std/text/regex.md)
+
+unit Std.Text.Regex;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Builder as Text;
+uses Std.Text.Regex.Compiler as Compiler;
+uses Std.Text.Regex.Matcher as Matcher;
+uses Std.Text.Regex.Model as Model;
+uses Std.Text.Regex.Replacement as Replacement;
+uses Std.Text.Unicode.Tables as Unicode;
+
+// A validated, reusable regular expression.
+public type Pattern = record
+  // Ordered instructions and capture metadata for the compiled expression.
+  public Shape: Model.Program;
+end record;
+
+// Pattern-wide case, line and dot matching options.
+public type Options = Model.Options;
+
+// Failure to compile a pattern or read replacement syntax.
+public type RegexError = Model.RegexError;
+
+// A scalar offset and length in the input.
+public type Span = Model.Span;
+
+// The whole match and its captures, including absent captures.
+public type Match = Model.Match;
+
+// Compile regular expression Source with default options.
+public function Compile(Source: string): result of (Pattern, RegexError);
+begin
+  return CompileWith(Source, Options());
+end function;
+
+// Compile Source with explicit Rules. Reuse the returned pattern to search many texts.
+public function CompileWith(Source: string; Rules: Options): result of (Pattern, RegexError);
+begin
+  const Shape: Model.Program := try Compiler.Compile(Source, Rules);
+  return Ok(Pattern(Shape := Shape));
+end function;
+
+// Escape every metacharacter in Literal so it can be used as a pattern.
+public function Quote(Literal: string): string;
+begin
+  var Output: Text.Buffer := Text.Empty();
+  for Code: int64 in Unicode.Points(Literal) do
+    if Code in [36, 40, 41, 42, 43, 46, 63, 91, 92, 93, 94, 123, 124, 125] then
+      Text.Append(var Output, #92);
+    end if;
+
+    Text.Append(var Output, string.FromCodePoint(Code));
+  end for;
+
+  return Text.Finish(Output);
+end function;
+
+// Return the first match in Input at or after scalar offset From.
+public function FindFrom(Compiled: Pattern; Input: string; From: int64): option of Match;
+requires From >= 0;
+begin
+  return Matcher.Search(
+    Compiled.Shape,
+    Matcher.Prepare(Input, Compiled.Shape.Rules.IgnoreCase, false),
+    From,
+    false
+  );
+end function;
+
+// Return the first match in Input, or None.
+public function Find(Compiled: Pattern; Input: string): option of Match;
+begin
+  return FindFrom(Compiled, Input, 0);
+end function;
+
+// Return true if Compiled matches any part of Input.
+public function IsMatch(Compiled: Pattern; Input: string): boolean;
+begin
+  return Matcher.IsMatch(
+    Compiled.Shape,
+    Matcher.Prepare(Input, Compiled.Shape.Rules.IgnoreCase, false)
+  );
+end function;
+
+// Return the capture spans if Compiled matches the entire Input.
+public function FullMatch(Compiled: Pattern; Input: string): option of Match;
+begin
+  return Matcher.Search(
+    Compiled.Shape,
+    Matcher.Prepare(Input, Compiled.Shape.Rules.IgnoreCase, false),
+    0,
+    true
+  );
+end function;
+
+// Return the index for a named capture, or None.
+public function GroupIndex(Compiled: Pattern; Name: string): option of int64;
+begin
+  return Replacement.GroupIndex(Compiled.Shape.Names, Name);
+end function;
+
+// Return up to Limit nonoverlapping matches. An empty match advances one scalar.
+public function FindAll(Compiled: Pattern; Input: string; Limit: int64): array of Match;
+requires Limit >= 0;
+ensures (Found: array of Match): Found.Length() <= Limit;
+begin
+  if Limit = 0 then
+    return [];
+  end if;
+
+  return Matcher.FindMatches(
+    Compiled.Shape,
+    Matcher.Prepare(Input, Compiled.Shape.Rules.IgnoreCase, false),
+    0,
+    false,
+    Limit
+  );
+end function;
+
+// Split Input at up to Limit matches. Keep empty fields and omit separators.
+public function Split(Compiled: Pattern; Input: string; Limit: int64): array of string;
+requires Limit >= 0;
+ensures (Fields: array of string): Fields.Length() > 0;
+begin
+  if Limit = 0 then
+    return [Input];
+  end if;
+  const Subject: Matcher.Subject := Matcher.Prepare(Input, Compiled.Shape.Rules.IgnoreCase, true);
+  var Output: ArrayList.Buffer of string := ArrayList.Empty();
+  var Start: int64 := 0;
+  for Found: Match in Matcher.FindMatches(Compiled.Shape, Subject, 0, false, Limit) do
+    ArrayList.Append(var Output, Matcher.Slice(Subject, Start, Found.Whole.Start - Start));
+    Start := Found.Whole.Start + Found.Whole.Count;
+  end for;
+
+  ArrayList.Append(var Output, Matcher.Slice(Subject, Start, Subject.Points.Length() - Start));
+  return ArrayList.Finish(Output);
+end function;
+
+// Substitute Template at up to Limit matches. Use $0, $1, ${name}, or $$ in Template.
+public function Replace(
+  Compiled: Pattern;
+  Input: string;
+  Template: string;
+  Limit: int64
+): result of (string, RegexError);
+requires Limit >= 0;
+begin
+  const Parts: array of Replacement.Part := try Replacement.Read(Template, Compiled.Shape.Names);
+  if Limit = 0 then
+    return Ok(Input);
+  end if;
+  const Subject: Matcher.Subject := Matcher.Prepare(Input, Compiled.Shape.Rules.IgnoreCase, true);
+  var Output: Text.Buffer := Text.Empty();
+  var Start: int64 := 0;
+  for Found: Match in Matcher.FindMatches(Compiled.Shape, Subject, 0, false, Limit) do
+    Text.Append(var Output, Matcher.Slice(Subject, Start, Found.Whole.Start - Start));
+    Replacement.Append(var Output, Subject, Found, Parts);
+    Start := Found.Whole.Start + Found.Whole.Count;
+  end for;
+
+  Text.Append(var Output, Matcher.Slice(Subject, Start, Subject.Points.Length() - Start));
+  return Ok(Text.Finish(Output));
+end function;
+
+end unit;
+

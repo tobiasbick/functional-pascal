@@ -1,0 +1,82 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#machine-code-stage)
+
+unit Compiler.Backend.X64.Machine.Operands;
+
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+
+// Opcode extensions of the x64 arithmetic group that takes register, memory, or immediate operands.
+public const Add: uint64 := 0;
+// Bitwise inclusive or.
+public const BitOr: uint64 := 1;
+// Bitwise and.
+public const BitAnd: uint64 := 4;
+// Subtraction.
+public const Subtract: uint64 := 5;
+// Bitwise exclusive or.
+public const BitXor: uint64 := 6;
+// Subtraction that only sets the CPU flags.
+public const Compare: uint64 := 7;
+
+// Combine Register with SSA value Right in place. Read Right from its register, frame slot,
+// or constant bits. Large constants use RCX unless it holds the destination.
+public procedure Combine(F: Frame.Layout; Operation: uint64; Register: uint64; Right: int64);
+begin
+  const Opcode: uint64 := (Operation shl cast 3 as uint64) or cast 1 as uint64;
+  if F.ValueReg[Right] >= 0 then
+    Encoding.RegisterOp(F.State, Opcode, cast F.ValueReg[Right] as uint64, Register);
+  elsif not F.Constant[Right] then
+    Encoding.FrameOp(
+      F.State,
+      Opcode + cast 2 as uint64,
+      Register,
+      Frame.ValueOffset(F, Right)
+    );
+  elsif (Operation = Compare) and (F.ConstantBits[Right] = cast 0 as uint64) then
+    Encoding.RegisterOp(F.State, cast $85 as uint64, Register, Register);
+  elsif Encoding.FitsOperand(F.ConstantBits[Right]) then
+    Encoding.ImmediateOp(F.State, Operation, Register, F.ConstantBits[Right]);
+  else
+    const Scratch: uint64 := if Register = Encoding.Rcx then
+      Encoding.Rax
+    else
+      Encoding.Rcx
+    end if;
+    Encoding.Immediate(F.State, Scratch, F.ConstantBits[Right]);
+    Encoding.RegisterOp(F.State, Opcode, Scratch, Register);
+  end if;
+end procedure;
+
+// Return the conditional jump opcode for the signed or unsigned word comparison Step.
+public function WordCondition(Step: Machine.Instruction): uint64;
+requires Step.Aux0 < cast 6 as uint64;
+ensures (Opcode: uint64): (Opcode >= cast $80 as uint64) and (Opcode <= cast $8f as uint64);
+begin
+  const Conditions: array of uint64 := if Types.SignedInteger(Step.Storage) then
+    [$84, $85, $8c, $8e, $8f, $8d]
+  else
+    [$84, $85, $82, $86, $87, $83]
+  end if;
+  return Conditions[cast Step.Aux0 as int64];
+end function;
+
+// Set the CPU flags for the word comparison Step. Return the second opcode byte of the
+// conditional jump that is taken when the comparison holds. Preserve all allocated registers.
+public function CompareWords(F: Frame.Layout; Step: Machine.Instruction): uint64;
+begin
+  const Left: int64 := Step.Inputs[0];
+  var Register: uint64 := Encoding.Rax;
+  if F.ValueReg[Left] >= 0 then
+    Register := cast F.ValueReg[Left] as uint64;
+  else
+    Frame.LoadValue(F, Register, Left);
+  end if;
+
+  Combine(F, Compare, Register, Step.Inputs[1]);
+  return WordCondition(Step);
+end function;
+
+end unit;
+

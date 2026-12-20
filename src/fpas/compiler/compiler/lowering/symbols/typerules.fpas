@@ -1,0 +1,46 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Symbols.TypeRules;
+
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// Return whether Candidate is a primitive numeric type or a numeric-constrained type parameter.
+public function IsNumeric(Candidate: int64): boolean;
+begin
+  return ((Candidate >= ImageWire.Int8Type) and (Candidate <= ImageWire.DecimalType))
+    or ((ImageTypes.TypePart(
+    Candidate,
+    0
+  ) = ImageWire.KindTypeParameter) and (ImageTypes.TypePart(
+    Candidate,
+    1
+  ) in [Generics.NumericConstraint, Generics.IntegralConstraint]));
+end function;
+
+// Bind concrete Arguments to Parameters, preserving unrelated entries in Existing. Return the
+// extended bindings or report a mismatch at Position.
+public function BindTypeArguments(
+  Existing: dict of string to int64;
+  Parameters: array of Generics.TypeParameter;
+  Arguments: array of int64;
+  Position: int64
+): dict of string to int64;
+begin
+  if Parameters.Length() <> Arguments.Length() then
+    Origin.FailAt(Position, 'Checked type argument count differs from the layout');
+  end if;
+  var Bound: dict of string to int64 := Existing;
+  for I: int64 := 0 to Parameters.Length() - 1 do
+    const Param: Generics.TypeParameter := Parameters[I];
+
+    Bound[Param.Name] := Arguments[I];
+  end for;
+
+  return Bound;
+end function;
+
+end unit;
+

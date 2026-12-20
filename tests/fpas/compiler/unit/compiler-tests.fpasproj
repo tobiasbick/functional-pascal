@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "compiler-tests",
+  "kind": "tests",
+  "outputDir": "../../../../build/compiler-unit-tests",
+  "root": "../../../..",
+  "namespaces": [
+    "Tests.Fpas.Compiler.Conformance",
+    "Tests.Fpas.Compiler.Unit",
+    "Tests.Fpas.Std.CollectionTraversal",
+    "Tests.Fpas.Std.CollectionUpdates",
+    "Tests.Fpas.Std.Collections"
+  ],
+  "references": [
+    "../../../../src/fpas/compiler/compiler-source.fpasproj",
+    "../../../../src/fpas/compiler/compiler-format.fpasproj",
+    "../../../../src/fpas/compiler/compiler-syntax.fpasproj",
+    "../../../../src/fpas/compiler/compiler-workspace.fpasproj",
+    "../../../../src/fpas/compiler/compiler-semantic.fpasproj",
+    "../../../../src/fpas/compiler/compiler-ssa.fpasproj",
+    "../../../../src/fpas/compiler/compiler-analysis.fpasproj"
+  ]
+}

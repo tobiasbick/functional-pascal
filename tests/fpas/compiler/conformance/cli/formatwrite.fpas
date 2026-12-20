@@ -1,0 +1,337 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.FormatWrite;
+
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Cli.Format.Input as FormatInput;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Draft: string := 'unit Demo;end unit;';
+const Formatted: string := 'unit Demo;'#10#10'end unit;'#10#10;
+
+function Content(Base: string; Path: string): string;
+begin
+  return File.ReadText(Harness.Join(Base, Path)).Unwrap();
+end function;
+
+@Test.Fact
+procedure FormatIndentsLocalRoutinesAndRestoresTheEnclosingBlock();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Sample; procedure Outer();'#10'// inner'#10
+    'function Inner():int64; procedure Nested(); begin null; end procedure; begin Nested();return 1;end function;'#10
+    'procedure Second();begin null;end procedure; begin Second();discard Inner();end procedure;begin Outer();end;end program;'
+  );
+  discard Harness.Compiler(Work.Directory, ['fmt', 'main.fpas'], 0);
+  const ResultText: string := Content(Work.Directory, 'main.fpas');
+  Harness.ExpectText(
+    ResultText, [
+      #10'procedure Outer();',
+      #10'  // inner',
+      #10'  function Inner(): int64;',
+      #10'    procedure Nested();',
+      #10'    begin',
+      #10'      null;',
+      #10'    end procedure;',
+      #10'  begin',
+      #10'    Nested();',
+      #10'  end function;',
+      #10'  procedure Second();',
+      #10'  end procedure;',
+      #10'begin',
+      #10'  Second();',
+      #10'end procedure;',
+      #10'begin',
+      #10'  Outer();'
+    ]
+  );
+  discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'main.fpas'], 0);
+end procedure;
+
+@Test.Fact
+procedure FormatWriteKeepsInvalidFilesAndContinues();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Broken: string := 'unit Broken;const Value: int64 := ;end unit;';
+  const Directive: string := 'unit Broken;'#10'#if target.cpu = ''x86_64'''#10'#endif'#10'end unit;';
+  const BadBytes: array of uint8 := [255];
+  Harness.Write(Work.Directory, 'a-invalid-syntax.fpas', Broken);
+  Harness.Write(Work.Directory, 'b-invalid-directive.fpas', Directive);
+  Harness.WriteBytes(Work.Directory, 'c-invalid-utf8.fpas', BadBytes);
+  Harness.Write(Work.Directory, 'd-valid.fpas', Draft);
+  Harness.Write(Work.Directory, 'e-valid.fpas', Draft);
+
+  const Result: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    [
+      'fmt',
+      'a-invalid-syntax.fpas',
+      'b-invalid-directive.fpas',
+      'c-invalid-utf8.fpas',
+      'd-valid.fpas',
+      'e-valid.fpas'
+    ],
+    1
+  );
+  Assert.Equal('', Result.Output);
+  Harness.ExpectText(
+    Result.Diagnostic,
+    [
+      'a-invalid-syntax.fpas:',
+      'Expected an expression',
+      'b-invalid-directive.fpas:',
+      'FP1110',
+      'c-invalid-utf8.fpas:',
+      'FP1101'
+    ]
+  );
+  Assert.Equal(Broken, Content(Work.Directory, 'a-invalid-syntax.fpas'));
+  Assert.Equal(Directive, Content(Work.Directory, 'b-invalid-directive.fpas'));
+  Assert.Equal(
+    BadBytes,
+    File.ReadBytes(Harness.Join(Work.Directory, 'c-invalid-utf8.fpas')).Unwrap()
+  );
+  for Path: string in ['d-valid.fpas', 'e-valid.fpas'] do
+    Assert.Equal(Formatted, Content(Work.Directory, Path));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure FormatWritePreservesAnEmptyCaseArmForCorrection();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Broken: string := 'program P;begin case 1 of when 1: else null; end case;end;end program;';
+  Harness.Write(Work.Directory, 'case.fpas', Broken);
+  const Result: Harness.Execution := Harness.Compiler(Work.Directory, ['fmt', 'case.fpas'], 1);
+  Assert.ContainsText('A body needs a statement', Result.Diagnostic);
+  Assert.Equal(Broken, Content(Work.Directory, 'case.fpas'));
+end procedure;
+
+@Test.Fact
+procedure FormatWriteExpandsWildcardsFromRawArguments();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Directory.CreateAll(Harness.Join(Work.Directory, 'src/group')).Unwrap();
+  discard Directory.CreateAll(Harness.Join(Work.Directory, 'src/other')).Unwrap();
+  for Path: string in [
+    'src/group/a.fpas',
+    'src/group/ü.fpas',
+    'src/group/long.fpas',
+    'src/other/x.fpas',
+    'literal.fpas'
+  ] do
+    Harness.Write(Work.Directory, Path, Draft);
+  end for;
+
+  const Result: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['fmt', 'src/gr*/?.fpas', 'src/group/a.fpas', 'literal.fpas'], 0
+  );
+  Assert.Equal('', Result.Diagnostic);
+  for Path: string in ['src/group/a.fpas', 'src/group/ü.fpas', 'literal.fpas'] do
+    Assert.Equal(Formatted, Content(Work.Directory, Path));
+  end for;
+
+  for Path: string in ['src/group/long.fpas', 'src/other/x.fpas'] do
+    Assert.Equal(Draft, Content(Work.Directory, Path));
+  end for;
+  const Missing: Harness.Execution := Harness.Compiler(Work.Directory, ['fmt', 'src/*.fpas'], 2);
+  Assert.ContainsText('No .fpas sources match', Missing.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure FormatWriteRecursesOnlyWhenRequested();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Directory.CreateAll(Harness.Join(Work.Directory, 'src/nested')).Unwrap();
+  discard Directory.CreateAll(Harness.Join(Work.Directory, 'src/nested/bin')).Unwrap();
+  for Path: string in ['src/top.fpas', 'src/nested/child.fpas', 'src/nested/bin/generated.fpas'] do
+    Harness.Write(Work.Directory, Path, Draft);
+  end for;
+
+  discard Harness.Compiler(Work.Directory, ['fmt', 'src'], 0);
+  Assert.Equal(Formatted, Content(Work.Directory, 'src/top.fpas'));
+  Assert.Equal(Draft, Content(Work.Directory, 'src/nested/child.fpas'));
+
+  discard Harness.Compiler(Work.Directory, ['fmt', '--recursive', 'src'], 0);
+  Assert.Equal(Formatted, Content(Work.Directory, 'src/nested/child.fpas'));
+  Assert.Equal(Draft, Content(Work.Directory, 'src/nested/bin/generated.fpas'));
+end procedure;
+
+@Test.Fact
+procedure FormatWriteRejectsListBeforeWriting();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'draft.fpas', Draft);
+  const Result: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['fmt', '--list', 'draft.fpas'], 2
+  );
+  Assert.ContainsText('--list requires --check', Result.Diagnostic);
+  Assert.Equal(Draft, Content(Work.Directory, 'draft.fpas'));
+end procedure;
+
+@Test.Fact
+procedure FormatSkipsExcludedNamesAndPaths();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Directory.CreateAll(Harness.Join(Work.Directory, 'src/fixtures/deep')).Unwrap();
+  Harness.Write(Work.Directory, 'src/main.fpas', Draft);
+  Harness.Write(Work.Directory, 'src/bad-one.fpas', 'invalid');
+  Harness.Write(Work.Directory, 'src/fixtures/deep/bad.fpas', 'invalid');
+  const Found: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    [
+      'fmt', '--progress', 'off', '--check', '--list', '--recursive',
+      '--exclude', 'bad-???.fpas', '--exclude', 'src/fixtures/**', '.'
+    ],
+    3
+  );
+  Assert.Equal(Harness.Join(Work.Directory, 'src/main.fpas') + #10, Found.Output);
+  Assert.Equal('', Found.Diagnostic);
+  discard Harness.Compiler(
+    Work.Directory, ['fmt', '--exclude', '*', 'src/bad-one.fpas'], 0
+  );
+  discard Harness.Compiler(
+    Work.Directory,
+    [
+      'fmt', '--recursive', 'src', '--exclude', 'bad-*.fpas',
+      '--exclude', Harness.Join(Work.Directory, 'src/fixtures/**')
+    ],
+    0
+  );
+  Assert.Equal(Formatted, Content(Work.Directory, 'src/main.fpas'));
+  Assert.Equal('invalid', Content(Work.Directory, 'src/bad-one.fpas'));
+  Assert.Equal('invalid', Content(Work.Directory, 'src/fixtures/deep/bad.fpas'));
+end procedure;
+
+function Stdin(
+  Work: string;
+  Options: array of string;
+  Data: array of uint8;
+  Expected: int64
+): Harness.Execution;
+begin
+  return Harness.CompilerStdin(Work, ['fmt', '--stdin'] + Options, Data, Expected);
+end function;
+
+@Test.Fact
+procedure FormatStdinHandlesSourcesAndFragments();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Full: Harness.Execution := Stdin(Work.Directory, [], Draft.ToUtf8Bytes(), 0);
+  Assert.Equal(Formatted, Full.Output);
+  Assert.Equal('', Full.Diagnostic);
+  const Body: Harness.Execution := Stdin(
+    Work.Directory, [], ('if Ready then'#13#10'WriteLn(''é'');end if;').ToUtf8Bytes(), 0
+  );
+  Assert.Equal('if Ready then'#13#10'  WriteLn(''é'');'#13#10'end if;'#13#10, Body.Output);
+  Assert.Equal('', Body.Diagnostic);
+  const Declarations: Harness.Execution := Stdin(
+    Work.Directory, [], 'public type Word=string;'.ToUtf8Bytes(), 0
+  );
+  Assert.Equal('public type Word = string;'#10, Declarations.Output);
+  const Literal: string := #65279'WriteLn(''first line'#10'  second line'');'#10;
+  const Preserved: Harness.Execution := Stdin(Work.Directory, [], Literal.ToUtf8Bytes(), 0);
+  Assert.Equal(#65279'WriteLn('#10'  ''first line'#10'  second line'''#10');'#10, Preserved.Output);
+  const Empty: Harness.Execution := Stdin(Work.Directory, [], [], 0);
+  Assert.Equal('', Empty.Output);
+end procedure;
+
+@Test.Fact
+procedure FormatStdinReportsDriftAndInvalidInput();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Dirty: array of uint8 := 'Work(1,2);'.ToUtf8Bytes();
+  const Json: Harness.Execution := Stdin(Work.Directory, ['--check', '--json'], Dirty, 3);
+  Assert.ContainsText('"path":"<stdin>","changed":true,"written":false', Json.Output);
+  Assert.Equal('', Json.Diagnostic);
+  const Difference: Harness.Execution := Stdin(Work.Directory, ['--diff'], Dirty, 3);
+  Harness.ExpectText(Difference.Output, ['--- <stdin>', '-Work(1,2);', '+Work(1, 2);']);
+  const Clean: Harness.Execution := Stdin(
+    Work.Directory, ['--check'], ('Work(1, 2);'#10).ToUtf8Bytes(), 0
+  );
+  Assert.Equal('', Clean.Output + Clean.Diagnostic);
+  const Broken: Harness.Execution := Stdin(
+    Work.Directory, [], ('Work();'#10'Pass(,);').ToUtf8Bytes(), 1
+  );
+  Assert.Equal('', Broken.Output);
+  Assert.StartsWith('<stdin>:2:', Broken.Diagnostic);
+  const BrokenJson: Harness.Execution := Stdin(
+    Work.Directory, ['--check', '--json'], 'Pass(,);'.ToUtf8Bytes(), 1
+  );
+  Assert.ContainsText('"file":"<stdin>","line":1,', BrokenJson.Output);
+  Assert.Equal('', BrokenJson.Diagnostic);
+  const BadBytes: Harness.Execution := Stdin(Work.Directory, [], [255], 1);
+  Assert.ContainsText('FP1101', BadBytes.Diagnostic);
+  const Paths: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['fmt', '--stdin', 'main.fpas'], 2
+  );
+  Assert.ContainsText('--stdin accepts no paths', Paths.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure StagesAllFormattedFilesBeforeWritingAny();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'a.fpas', Draft);
+  Harness.Write(Work.Directory, 'b.fpas', Draft);
+  discard Directory.CreateAll(Harness.Join(Work.Directory, 'b.fpas.fpas-refactor')).Unwrap();
+  discard Harness.Compiler(Work.Directory, ['fmt', '--dry-run', 'a.fpas'], 3);
+  const Failed: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['fmt', '--json', 'a.fpas', 'b.fpas'],
+    1
+  );
+  Assert.ContainsText('FP3503', Failed.Output);
+  Assert.DoesNotContainText('"written":true', Failed.Output);
+  Assert.Equal(Draft, Content(Work.Directory, 'a.fpas'));
+  Assert.Equal(Draft, Content(Work.Directory, 'b.fpas'));
+end procedure;
+
+@Test.Fact
+procedure FailedCorrectionLeavesSourceUnchanged();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'program Main; begin null end; end program;';
+  Harness.Write(Work.Directory, 'main.fpas', Source);
+  discard Directory.CreateAll(Harness.Join(Work.Directory, 'main.fpas.fpas-refactor')).Unwrap();
+
+  const Failed: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', '--fix', '--json', 'main.fpas'],
+    1
+  );
+  Assert.ContainsText('"code":"FP3401"', Failed.Output);
+  Assert.Equal(Source, Content(Work.Directory, 'main.fpas'));
+end procedure;
+
+@Test.Theory
+@Test.InlineData('unit Changed;'#10'const X: int64 := 1;'#10'end unit;'#10)
+@Test.InlineData('unit Fragment;'#10'const X: int64 := 1;'#10)
+procedure RejectsDamagedFragmentBoundaries(Rendered: string);
+begin
+  case FormatInput.Unwrap(
+    'const X:int64:=1;'.ToUtf8Bytes(),
+    Rendered,
+    'unit Fragment;'#10,
+    'end unit;'#10,
+    #10,
+    false,
+    ''
+  ) of
+    when Ok(_):
+      Assert.Fail('A damaged wrapper must not be stripped');
+    when Error(const Problems: array of Diagnostics.Diagnostic):
+      Assert.Equal(1, Problems.Length());
+      Assert.Equal('FP3502', Problems[0].Code);
+      Assert.Equal('format', Problems[0].Phase);
+  end case;
+end procedure;
+
+end unit;
+

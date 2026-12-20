@@ -1,0 +1,11 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+unit FfiBindings;
+
+library Fixture 'fpas_ffi_fixture';
+
+// Returns the signed byte supplied by the native fixture.
+public function GetValue(): int8 external Fixture name 'get_value';
+
+end unit;
+

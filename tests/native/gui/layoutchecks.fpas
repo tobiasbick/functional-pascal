@@ -1,0 +1,391 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/layout.md#tests)
+
+unit Gui.LayoutChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Views as Gui;
+uses Std.Ui.Mvu as Mvu;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+@C.Layout
+type Bounds = record
+  public X: float32;
+  public Y: float32;
+  public Width: float32;
+  public Height: float32;
+end record;
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure SetViewport(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+function Rect(Ui: Raw.Context; Id: uint32): Bounds external Cui name 'cui_get_rect';
+
+procedure Move(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+type View = Gui.View of float32;
+
+function Area(Ui: Raw.Context; Id: string): Bounds;
+begin
+  using const Name: C.Block of C.Char := C.TextBlock('###' + Id);
+  return Rect(Ui, Raw.MakeId(Ui, Name.Address()));
+end function;
+
+procedure Near(Actual: float32; Expected: float32);
+begin
+  if (Actual < Expected - 0.1) or (Actual > Expected + 0.1) then
+    Assert.Equal(Expected, Actual);
+  end if;
+end procedure;
+
+function Tile(Id: string; Width: Layout.Extent; Height: float32): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(Id := Some(Id), Width := Width, Height := Layout.Extent.Fixed(Height)),
+    []
+  );
+end function;
+
+function Draw(
+  Ui: Raw.Context;
+  Tree: View;
+  Live: boolean;
+  Requests: array of Mvu.ScrollRequest
+): array of float32;
+begin
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.1);
+  const Messages: array of float32 := Render.Paint(
+    Ui, Tree, var Buffers, 1, None, Live, None, Requests
+  ).Unwrap();
+  EndFrame(Ui);
+  return Messages;
+end function;
+
+procedure ResponsiveGrid(Ui: Raw.Context);
+begin
+  const Tree: View := View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Grid, Width := Layout.Extent.Fill, Columns := 3,
+      MinColumnWidth := 120.0, Gap := 12.0, Padding := 8.0
+    ),
+    [
+      Tile('grid-a', Layout.Extent.Fill, 30.0), Tile('grid-b', Layout.Extent.Fill, 30.0),
+      Tile('grid-c', Layout.Extent.Fill, 30.0)
+    ]
+  );
+
+  SetViewport(Ui, 360.0, 360.0, 1.0);
+  discard Draw(Ui, Tree, false, []);
+  const A: Bounds := Area(Ui, 'grid-a');
+  const B: Bounds := Area(Ui, 'grid-b');
+  const Third: Bounds := Area(Ui, 'grid-c');
+  Near(A.Width, 166.0);
+  Near(B.X - A.X, 178.0);
+  Near(Third.X, A.X);
+  Near(Third.Y - A.Y, 42.0);
+
+  SetViewport(Ui, 540.0, 360.0, 1.0);
+  discard Draw(Ui, Tree, false, []);
+  const WideA: Bounds := Area(Ui, 'grid-a');
+  const WideC: Bounds := Area(Ui, 'grid-c');
+  Near(WideA.Width, 500.0 / 3.0);
+  Near(WideC.Y, WideA.Y);
+  Near(WideC.X - WideA.X, 2.0 * (WideA.Width + 12.0));
+end procedure;
+
+procedure BoundsAndDirection(Ui: Raw.Context);
+begin
+  const Row: View := View.Container(
+    Layout.BoxOptions(
+      Id := Some('wrap'), Flow := Layout.Flow.Row, Width := Layout.Extent.Fixed(200.0),
+      Padding := 10.0, PadX := 12.0, PadLeft := 16.0, Gap := 8.0, Wrap := true,
+      Direction := Layout.Direction.RightToLeft
+    ),
+    [
+      Tile('wrap-a', Layout.Extent.Fixed(72.0), 24.0),
+      Tile('wrap-b', Layout.Extent.Fixed(72.0), 24.0),
+      Tile('wrap-c', Layout.Extent.Fixed(72.0), 24.0)
+    ]
+  );
+  const Stack: View := View.Container(
+    Layout.BoxOptions(
+      Id := Some('stack'), Flow := Layout.Flow.Stack, Width := Layout.Extent.Percent(50.0),
+      MinWidth := 300.0, Height := Layout.Extent.Fixed(75.0), MaxHeight := 58.0
+    ),
+    [
+      Tile('stack-a', Layout.Extent.Fixed(70.0), 34.0),
+      Tile('stack-b', Layout.Extent.Fixed(80.0), 40.0)
+    ]
+  );
+  SetViewport(Ui, 540.0, 360.0, 1.0);
+  discard Draw(Ui, View.Container(Layout.BoxOptions(), [Row, Stack]), false, []);
+  const A: Bounds := Area(Ui, 'wrap-a');
+  const B: Bounds := Area(Ui, 'wrap-b');
+  const Third: Bounds := Area(Ui, 'wrap-c');
+  Near(A.X - B.X, 80.0);
+  Near(A.Y, B.Y);
+  Near(Third.X, A.X);
+  Near(Third.Y - A.Y, 32.0);
+  const Parent: Bounds := Area(Ui, 'wrap');
+  Near(Parent.X + Parent.Width - A.X - A.Width, 16.0);
+  const StackArea: Bounds := Area(Ui, 'stack');
+  Near(StackArea.Width, 300.0);
+  Near(StackArea.Height, 58.0);
+  Near(Area(Ui, 'stack-a').X, Area(Ui, 'stack-b').X);
+  Near(Area(Ui, 'stack-a').Y, Area(Ui, 'stack-b').Y);
+end procedure;
+
+procedure Spacing(Ui: Raw.Context);
+begin
+  const Row: View := View.Container(
+    Layout.BoxOptions(
+      Id := Some('space'), Flow := Layout.Flow.Row, Width := Layout.Extent.Fixed(300.0),
+      Height := Layout.Extent.Fixed(50.0), Align := Layout.Alignment.EndAt
+    ),
+    [
+      Tile('space-a', Layout.Extent.Fixed(40.0), 20.0), View.Spacer,
+      Tile('space-b', Layout.Extent.Fixed(30.0), 20.0), View.Gap(8.0), View.Separator,
+      Tile('space-c', Layout.Extent.Fixed(20.0), 20.0)
+    ]
+  );
+  const Distributed: View := View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row, Width := Layout.Extent.Fixed(200.0),
+      Justify := Layout.Justification.Between
+    ),
+    [
+      Tile('justify-a', Layout.Extent.Fixed(20.0), 15.0),
+      Tile('justify-b', Layout.Extent.Fixed(20.0), 15.0)
+    ]
+  );
+  const Weighted: View := View.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Row, Width := Layout.Extent.Fixed(320.0)),
+    [
+      Tile('percent', Layout.Extent.Percent(25.0), 20.0),
+      Tile('grow', Layout.Extent.Grow(2.0), 20.0),
+      Tile('fill', Layout.Extent.Fill, 20.0)
+    ]
+  );
+  discard Draw(Ui, View.Container(Layout.BoxOptions(), [Row, Distributed, Weighted]), false, []);
+  const Outer: Bounds := Area(Ui, 'space');
+  const A: Bounds := Area(Ui, 'space-a');
+  const B: Bounds := Area(Ui, 'space-b');
+  const Third: Bounds := Area(Ui, 'space-c');
+  Near(A.Y - Outer.Y, 30.0);
+  Near(Third.X + Third.Width - Outer.X, 300.0);
+  Near(Third.X - B.X - B.Width, 9.0);
+  Near(Area(Ui, 'justify-b').X - Area(Ui, 'justify-a').X, 180.0);
+  Near(Area(Ui, 'percent').Width, 80.0);
+  Near(Area(Ui, 'grow').Width, 160.0);
+  Near(Area(Ui, 'fill').Width, 80.0);
+end procedure;
+
+function Scroller(Scope: string): View;
+begin
+  return View.Scope(
+    Scope,
+    View.ScrollArea(
+      Layout.ScrollOptions(
+        Id := Some('list'),
+        Width := Layout.Extent.Fixed(140.0),
+        Height := Layout.Extent.Fixed(80.0),
+        Padding := 6.0,
+        Gap := 10.0,
+        Horizontal := true,
+        FadeEdges := true
+      ),
+      [
+        Tile('top', Layout.Extent.Fixed(180.0), 50.0),
+        Tile('middle', Layout.Extent.Fixed(180.0), 60.0),
+        Tile('bottom', Layout.Extent.Fixed(180.0), 30.0)
+      ]
+    )
+  );
+end function;
+
+function ScopedArea(Ui: Raw.Context; Scope: string; Id: string): Bounds;
+begin
+  using const Name: C.Block of C.Char := C.TextBlock('###' + Scope);
+  Raw.PushId(Ui, Name.Address());
+  const Result: Bounds := Area(Ui, Id);
+  Raw.PopId(Ui);
+  return Result;
+end function;
+
+procedure Settle(Ui: Raw.Context; Tree: View; Request: Mvu.ScrollRequest);
+begin
+  discard Draw(Ui, Tree, false, [Request]);
+  for Frame: int64 := 1 to 25 do
+    discard Draw(Ui, Tree, false, []);
+  end for;
+end procedure;
+
+procedure ScrollTargets(Ui: Raw.Context);
+begin
+  const Tree: View := View.Row([Scroller('left'), Scroller('right')]);
+  discard Draw(Ui, Tree, false, []);
+  const Left: Bounds := ScopedArea(Ui, 'left', 'top');
+  const Right: Bounds := ScopedArea(Ui, 'right', 'top');
+  const Viewport: Bounds := ScopedArea(Ui, 'right', 'list');
+  Near(Right.Y - Viewport.Y, 6.0);
+  Near(Right.X - Viewport.X, 6.0);
+  Near(ScopedArea(Ui, 'right', 'middle').Y - Right.Y - Right.Height, 10.0);
+  Assert.IsTrue(ScopedArea(Ui, 'right', 'bottom').Y > Viewport.Y + Viewport.Height);
+
+  Settle(Ui, Tree, Mvu.ScrollRequest.To('right/list', 35.0));
+  Near(ScopedArea(Ui, 'right', 'top').Y, Right.Y - 35.0);
+  Near(ScopedArea(Ui, 'left', 'top').Y, Left.Y);
+  Settle(Ui, Tree, Mvu.ScrollRequest.Reveal('right/list', 'right/bottom'));
+  const Revealed: Bounds := ScopedArea(Ui, 'right', 'bottom');
+  Near(Revealed.Y + Revealed.Height, Viewport.Y + Viewport.Height);
+  Near(ScopedArea(Ui, 'left', 'top').Y, Left.Y);
+end procedure;
+
+function Changed(Value: float32): float32;
+begin
+  return Value;
+end function;
+
+function Split(Ratio: float32): View;
+begin
+  return View.Split(
+    'split',
+    Layout.SplitOptions(
+      Width := Layout.Extent.Fixed(300.0), Height := Layout.Extent.Fixed(80.0),
+      MinFirst := 35.0, MinSecond := 40.0
+    ),
+    Ratio, Changed, [Tile('first-pane', Layout.Extent.Fill, 40.0)],
+    [Tile('second-pane', Layout.Extent.Fill, 40.0)]
+  );
+end function;
+
+procedure DragDivider(Ui: Raw.Context);
+begin
+  const Tree: View := Split(0.5);
+  discard Draw(Ui, Tree, false, []);
+  discard Draw(Ui, Tree, false, []);
+  const Start: Bounds := Area(Ui, 'split');
+  const First: Bounds := Area(Ui, 'first-pane');
+  const Second: Bounds := Area(Ui, 'second-pane');
+  Near(Second.X - First.X - First.Width, 1.0);
+  const Y: float32 := Start.Y + 40.0;
+  Move(Ui, Second.X - 0.5, Y);
+  Mouse(Ui, 0, true);
+  discard Draw(Ui, Tree, false, []);
+  Move(Ui, Start.X + 280.0, Y);
+  const Messages: array of float32 := Draw(Ui, Tree, false, []);
+  Assert.Equal(1, Messages.Length());
+  Near(Messages[0] * 299.0, 259.0);
+  Assert.IsTrue(Draw(Ui, Tree, true, []).Length() = 0);
+
+  Mouse(Ui, 0, false);
+  discard Draw(Ui, Split(Messages[0]), false, []);
+  Assert.IsTrue(Area(Ui, 'first-pane').Width > First.Width);
+  Assert.IsTrue(Area(Ui, 'second-pane').Width >= 40.0);
+end procedure;
+
+function Click(Ui: Raw.Context; Tree: View; X: float32; Y: float32): array of float32;
+begin
+  Move(Ui, X, Y);
+  Mouse(Ui, 0, true);
+  discard Draw(Ui, Tree, false, []);
+  Mouse(Ui, 0, false);
+  return Draw(Ui, Tree, false, []);
+end function;
+
+procedure CardLayout(Ui: Raw.Context);
+begin
+  const Tree: View := View.CardSurface(
+    Layout.CardOptions(
+      Id := Some('card'), Width := Layout.Extent.Fixed(160.0), Height := Layout.Extent.Fixed(64.0),
+      PadX := 8.0, PadY := 5.0, Gap := 3.0, Flow := Layout.Flow.Row,
+      Align := Layout.Alignment.Start, Hoverable := true, Selected := true
+    ),
+    [
+      Tile('card-a', Layout.Extent.Fixed(30.0), 20.0),
+      Tile('card-b', Layout.Extent.Fixed(35.0), 20.0)
+    ],
+    Some(7.0)
+  );
+  discard Draw(Ui, Tree, false, []);
+  const Card: Bounds := Area(Ui, 'card');
+  const A: Bounds := Area(Ui, 'card-a');
+  const B: Bounds := Area(Ui, 'card-b');
+  Near(Card.Width, 160.0);
+  Near(A.X - Card.X, 8.0);
+  Near(A.Y - Card.Y, 5.0);
+  Near(B.X - A.X - A.Width, 3.0);
+  const Expected: array of float32 := [7.0];
+  Assert.Equal(Expected, Click(Ui, Tree, Card.X + 145.0, Card.Y + 24.0));
+end procedure;
+
+function ClipView(Clip: boolean): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(
+      Id := Some('clip'), Flow := Layout.Flow.Row, Width := Layout.Extent.Fixed(80.0),
+      Height := Layout.Extent.Fixed(48.0), Clip := Clip
+    ),
+    [
+      View.Container(
+        Layout.BoxOptions(Width := Layout.Extent.Fixed(250.0)),
+        [View.Button('clipped-action', 'A button wider than its clipping container', 8.0, true)]
+      )
+    ]
+  );
+end function;
+
+procedure ClippingLimitsInput(Ui: Raw.Context);
+begin
+  const Visible: View := ClipView(false);
+  discard Draw(Ui, Visible, false, []);
+  const Box: Bounds := Area(Ui, 'clip');
+  const Button: Bounds := Area(Ui, 'clipped-action');
+  const X: float32 := Box.X + Box.Width + 10.0;
+  const Y: float32 := Button.Y + Button.Height / 2.0;
+  Assert.IsTrue((X > Button.X) and (X < Button.X + Button.Width));
+  const Expected: array of float32 := [8.0];
+  Assert.Equal(Expected, Click(Ui, Visible, X, Y));
+
+  const Clipped: View := ClipView(true);
+  discard Draw(Ui, Clipped, false, []);
+  Assert.Equal(0, Click(Ui, Clipped, X, Y).Length());
+end procedure;
+
+// Verify geometry and interactions in an independent native CUI context.
+public procedure Run(Ui: Raw.Context);
+requires true;
+ensures true;
+begin
+  ResponsiveGrid(Ui);
+  BoundsAndDirection(Ui);
+  Spacing(Ui);
+  ScrollTargets(Ui);
+  DragDivider(Ui);
+  CardLayout(Ui);
+  ClippingLimitsInput(Ui);
+end procedure;
+
+end unit;
+

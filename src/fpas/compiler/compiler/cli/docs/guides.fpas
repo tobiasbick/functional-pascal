@@ -1,0 +1,170 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/api-lookup.md#sdk-guides)
+
+unit Compiler.Cli.Docs.Guides;
+
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Docs.Output as Output;
+uses Compiler.Cli.Docs.Sections as Sections;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.Toolchain as Toolchain;
+uses Compiler.Project.Schema as Schema;
+
+type Topic = record
+  public Name: string;
+  public Summary: string;
+end record;
+
+function Topics(): array of Topic;
+begin
+  return [
+    Topic(Name := 'language', Summary := 'Start here for FPAS syntax, examples, and tools.'),
+    Topic(
+      Name := 'projects',
+      Summary := 'Define project and workspace manifests, paths, and dependencies.'
+    ),
+    Topic(Name := 'testing', Summary := 'Create a test project, run tests, and diagnose failures.'),
+    Topic(Name := 'gui', Summary := 'Build a desktop window with controls, layout, and events.'),
+    Topic(
+      Name := 'gui-testing',
+      Summary := 'Test desktop views and messages without a visible window.'
+    ),
+    Topic(Name := 'tui', Summary := 'Build a terminal application and check focus and input.'),
+    Topic(
+      Name := 'terminal-testing',
+      Summary := 'Test a running program through a private terminal.'
+    ),
+    Topic(Name := 'mvu', Summary := 'Connect models, views, messages, jobs, and subscriptions.'),
+    Topic(
+      Name := 'patterns',
+      Summary := 'Apply common patterns for data, validation, I/O, and tasks.'
+    ),
+    Topic(Name := 'common-errors', Summary := 'Correct common compiler, runtime, and test errors.')
+  ];
+end function;
+
+function Index(): Output.Outcome;
+begin
+  var Lines: string := '# Offline SDK guides'#10#10;
+  var Entries: array of string := [];
+  for Item: Topic in Topics() do
+    Lines := Lines + 'fpas doc ' + Item.Name + '  ' + Item.Summary + #10;
+    Entries := Entries + [
+      '{"name":' + Json.Quote(Item.Name) + ',"summary":' + Json.Quote(Item.Summary) + '}'
+    ];
+  end for;
+
+  Lines := Lines + #10'Search headings and examples with fpas doc --search TEXT --scope guides.'#10;
+  return Output.Outcome(
+    Document := Some(Lines),
+    ExtraFields := ',"topics":[' + Strings.Join(Entries, ',') + ']'
+  );
+end function;
+
+function Load(Root: string; Name: string; Title: option of string; AsJson: boolean): Output.Outcome;
+begin
+  const Path: string := Paths.Join(Root, Name + '.md', Paths.NativeStyle());
+  case File.ReadText(Path) of
+    when Ok(const Markdown: string) if Strings.Trim(Markdown) <> '':
+      case Title of
+        when Some(const Heading: string):
+          case Sections.SelectSection(Markdown, Heading) of
+            when Ok(const Content: string):
+              return Output.Outcome(Document := Some(Content));
+            when Error(const Choices: string):
+              const Quoted: string := if AsJson then
+                Json.Quote(Heading)
+              else
+                Reports.Quoted(Heading)
+              end if;
+              return Output.Outcome(
+                Status := 'not_found',
+                Message := 'Unknown heading ' + Quoted + ' in ' + Name + '.',
+                Hint := 'Available headings: ' + Choices
+              );
+          end case;
+        when None:
+          const Extra: string := if AsJson and (Name = 'projects') then
+            ',"schemas":' + Schema.Schemas()
+          else
+            ''
+          end if;
+          return Output.Outcome(Document := Some(Markdown), ExtraFields := Extra);
+      end case;
+    when Ok(_), Error(_):
+      return Output.Outcome(
+        Status := 'unavailable', Message := 'Cannot read SDK guide at ' + Path + '.',
+        Hint := 'Install the SDK docs directory or select it with --doc-root DIR.'
+      );
+  end case;
+end function;
+
+// Print the guide or topic list requested in Call. Resolve SDK paths from Exe.
+// Use a JSON report when AsJson is true. Return false for any other lookup.
+public function TryShow(Call: Cli.Invocation; Exe: string; AsJson: boolean): boolean;
+requires Call.IsSupplied('--topics') or (Call.Arguments.Length() > 0);
+begin
+  if Call.IsSupplied('--topics') then
+    Output.Print('--topics', Index(), AsJson);
+    return true;
+  end if;
+  const Name: string := Call.Arguments[0];
+  for Item: Topic in Topics() do
+    if Name = Item.Name then
+      const Answer: Output.Outcome := case Toolchain.SelectRoot(Exe, Call, '--doc-root', 'docs') of
+        when Ok(const Root: string): Load(
+          Root,
+          Name,
+          Options.OptionalText(Call, '--section'),
+          AsJson
+        );
+        when Error(const Message: string): Output.Outcome(Status := 'invalid', Message := Message);
+      end case;
+      Output.Print(Name, Answer, AsJson);
+      return true;
+    end if;
+  end for;
+
+  if Call.IsSupplied('--section') then
+    Options.UsageError(
+      Call.CommandPath,
+      'Use --section with a guide from fpas doc --topics.',
+      AsJson
+    );
+    return true;
+  end if;
+
+  return false;
+end function;
+
+// Find Query in the guides installed under Root. An alternate root can supply a subset.
+// Return None when no guide is readable.
+public function Find(Root: string; Query: string): option of array of Sections.Match;
+requires (Root <> '') and (Query <> '');
+begin
+  var Matches: array of Sections.Match := [];
+  var Loaded: boolean := false;
+  for Item: Topic in Topics() do
+    case File.ReadText(Paths.Join(Root, Item.Name + '.md', Paths.NativeStyle())) of
+      when Ok(const Markdown: string) if Strings.Trim(Markdown) <> '':
+        Loaded := true;
+        Matches := Matches + Sections.Find(Item.Name, Markdown, Query);
+      when Ok(_), Error(_):
+        null;
+    end case;
+  end for;
+
+  return if Loaded then
+    Some(Matches)
+  else
+    None
+  end if;
+end function;
+
+end unit;
+

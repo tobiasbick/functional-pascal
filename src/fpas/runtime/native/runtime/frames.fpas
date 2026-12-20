@@ -1,0 +1,268 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Frames;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Borrows as Borrows;
+uses Native.Runtime.FrameLocation as Trace;
+uses Native.Runtime.Heap.Counts as Counts;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Owners as Owners;
+uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.Scopes as Scopes;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Enter(Heap: Mem.Address; Execution: Mem.Address; Arguments: Mem.Address);
+begin
+  const Frame: Mem.Address := Mem.LoadAddress(Arguments, cast 8 as uint64);
+  const Slots: Mem.Address := Mem.LoadAddress(Arguments, cast 16 as uint64);
+  const Metadata: Mem.Address := Mem.LoadAddress(Arguments, cast 24 as uint64);
+  const Values: Mem.Address := Mem.LoadAddress(Arguments, cast 32 as uint64);
+  const Mask: uint64 := cast 4294967295 as uint64;
+  const SlotCounts: uint64 := Mem.LoadU64(Metadata, Layout.FrameLayoutCount);
+  const Count: uint64 := SlotCounts and Mask;
+  const Captures: uint64 := SlotCounts shr cast 32 as uint64;
+  const ParameterCounts: uint64 := Mem.LoadU64(Metadata, Layout.FrameLayoutParameters);
+  const Parameters: uint64 := ParameterCounts and Mask;
+  const TraceCount: uint64 := ParameterCounts shr cast 32 as uint64;
+  const DebugCount: uint64 := Mem.LoadU64(Metadata, Layout.FrameLayoutName) shr cast 32 as uint64;
+
+  if Captures <> cast 0 as uint64 then
+    const Closure: Mem.Address := Objects.Get(Heap, Mem.LoadU64(Arguments, cast 40 as uint64));
+    if (Objects.Kind(Closure) <> Layout.KindClosure)
+      or (Mem.LoadU64(Closure, Layout.ObjectLength) <> Captures)
+    then
+      Objects.Fail(cast 34 as uint64);
+    end if;
+
+    Mem.Copy(Slots, Objects.Fields(Closure), Captures shl cast 3 as uint64);
+  end if;
+
+  if Parameters <> cast 0 as uint64 then
+    Mem.Copy(
+      Addressing.At(Slots, Captures shl cast 3 as uint64),
+      Values,
+      Parameters shl cast 3 as uint64
+    );
+  end if;
+  const Filled: uint64 := Captures + Parameters;
+  if Count > Filled then
+    Mem.Zero(
+      Addressing.At(Slots, Filled shl cast 3 as uint64),
+      (Count - Filled) shl cast 3 as uint64
+    );
+  end if;
+
+  const References: Mem.Address := Addressing.At(
+    Metadata, Layout.FrameLayoutSize + TraceCount * Layout.TracePointSize +
+      DebugCount * Layout.DebugBindingSize
+  );
+  Mem.Zero(Frame, Layout.FrameSize);
+  Mem.StoreAddress(Frame, Layout.FramePrevious, Mem.LoadAddress(Execution, Layout.ExecutionFrames));
+  Mem.StoreAddress(Frame, Layout.FrameSlots, Slots);
+  Mem.StoreAddress(Frame, Layout.FrameReferences, References);
+  Mem.StoreU64(Frame, Layout.FrameCount, Count);
+  Mem.StoreAddress(Frame, Layout.FrameLayout, Metadata);
+  Mem.StoreAddress(Execution, Layout.ExecutionFrames, Frame);
+  const State: Mem.Address := Mem.LoadAddress(Arguments, cast 48 as uint64);
+  if State <> Mem.NullAddress then
+    Profile.Enter(State, Execution, Frame);
+  end if;
+
+  if Mem.LoadU64(Arguments, cast 56 as uint64) <> cast 0 as uint64 then
+    discard Mem.Service(cast 14 as uint64, cast 0 as uint64, cast 0 as uint64, cast 0 as uint64);
+  end if;
+end procedure;
+
+// Retire each initialized direct slot of Frame on failure or global teardown.
+@Rt.Routine
+public procedure RetireLocals(Frame: Mem.Address);
+begin
+  const Flags: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameReferences);
+  const Slots: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameSlots);
+  const Count: uint64 := Mem.LoadU64(Frame, Layout.FrameCount) and cast $ffffffff as uint64;
+  const Lock: Mem.Address := Threads.LockFields();
+  var Id: uint64 := 0;
+  while Id < Count do
+    if (Mem.LoadU8(Flags, Id) and cast Layout.FrameDirect as uint8) <> cast 0 as uint8 then
+      const Value: Mem.Address := Mem.LoadAddress(Slots, Id * Layout.WordSize);
+      if (Value <> Mem.NullAddress) and (Mem.LoadU64(
+        Value,
+        Layout.ObjectStrong
+      ) <> cast 0 as uint64)
+      then
+        Counts.Defer(RuntimeState.Heap(), Value);
+      end if;
+    end if;
+
+    Id := Id + cast 1 as uint64;
+  end while;
+
+  Threads.UnlockFields(Lock);
+end procedure;
+
+@Rt.Routine
+procedure Unwind(Execution: Mem.Address; Frame: Mem.Address; State: Mem.Address; Failed: boolean);
+begin
+  Borrows.UnwindFrame(Execution, Frame);
+  if (Mem.LoadAddress(Frame, Layout.FrameOwners) <> Mem.NullAddress)
+    or (Mem.LoadAddress(Frame, Layout.FrameReleasing) <> Mem.NullAddress)
+    or (Mem.LoadAddress(Frame, Layout.FrameDiscarded) <> Mem.NullAddress)
+    or (Failed and (Mem.LoadAddress(Frame, Layout.FrameReturning) <> Mem.NullAddress))
+  then
+    Scopes.Unwind(Frame, Failed);
+  end if;
+
+  if Failed then
+    RetireLocals(Frame);
+  end if;
+
+  // Release routines still attribute their caller's time to this frame.
+  if State <> Mem.NullAddress then
+    Profile.Leave(State, Frame);
+  end if;
+
+  Mem.StoreAddress(Execution, Layout.ExecutionFrames, Mem.LoadAddress(Frame, Layout.FramePrevious));
+end procedure;
+
+@Rt.Routine
+procedure Leave(
+  Heap: Mem.Address;
+  Execution: Mem.Address;
+  Value: uint64;
+  OwnerResult: boolean;
+  State: Mem.Address
+);
+begin
+  const Frame: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
+  if not OwnerResult and (Mem.LoadAddress(Execution, Layout.ExecutionBorrows) = Mem.NullAddress)
+    and (Mem.LoadAddress(Frame, Layout.FrameOwners) = Mem.NullAddress)
+    and (Mem.LoadAddress(Frame, Layout.FrameDiscarded) = Mem.NullAddress)
+    and (Mem.LoadAddress(Frame, Layout.FrameReleasing) = Mem.NullAddress)
+  then
+    if State <> Mem.NullAddress then
+      Profile.Leave(State, Frame);
+    end if;
+
+    Mem.StoreAddress(
+      Execution,
+      Layout.ExecutionFrames,
+      Mem.LoadAddress(Frame, Layout.FramePrevious)
+    );
+    return;
+  end if;
+
+  if OwnerResult then
+    const ObjectAddress: Mem.Address := Objects.Get(Heap, Value);
+    Mem.StoreAddress(Frame, Layout.FrameReturning, ObjectAddress);
+    Owners.Detach(ObjectAddress);
+  end if;
+
+  Unwind(Execution, Frame, State, false);
+  const Returning: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameReturning);
+  if Returning <> Mem.NullAddress then
+    Owners.Attach(Mem.LoadAddress(Execution, Layout.ExecutionFrames), Returning);
+  end if;
+end procedure;
+
+// Release the frames in Execution. State is the profiler address or NullAddress.
+@Rt.Routine
+public procedure Drain(Execution: Mem.Address; State: Mem.Address);
+begin
+  Mem.StoreU8(Execution, Layout.ExecutionDraining, cast 1 as uint8);
+  var Frame: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
+  while Frame <> Mem.NullAddress do
+    Unwind(Execution, Frame, State, true);
+    Frame := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
+  end while;
+end procedure;
+
+// Append mapped positions from Execution to Failure, up to 64 frames.
+@Rt.Routine
+public procedure Capture(Execution: Mem.Address; Failure: Mem.Address);
+begin
+  const Code: uint64 := Objects.ReadU32(Failure, Layout.FailureCode);
+  if (Code = cast 5105 as uint64) or (Code = cast 5107 as uint64) then
+    return;
+  end if;
+  var Frame: Mem.Address := Mem.LoadAddress(Execution, Layout.ExecutionFrames);
+  var StartRbp: uint64 := 0;
+  var Count: uint64 := Mem.LoadU64(Failure, Layout.FailureTraceCount);
+  while Frame <> Mem.NullAddress do
+    const Full: boolean := Count = cast 64 as uint64;
+    const Destination: Mem.Address := if Full then
+      Mem.NullAddress
+    else
+      Addressing.At(Failure, Layout.FailureTrace + Count * Layout.TraceFrameSize)
+    end if;
+    if Trace.GetFrom(Frame, StartRbp, Destination) then
+      if Full then
+        Mem.StoreU8(Failure, Layout.FailureTraceTruncated, cast 1 as uint8);
+        return;
+      end if;
+
+      Count := Count + cast 1 as uint64;
+      Mem.StoreU64(Failure, Layout.FailureTraceCount, Count);
+      // Only a mapped frame can start the next native stack walk. Temporary roots have no RBP.
+      StartRbp := Mem.AddressBits(Frame) + Layout.FrameSize;
+    end if;
+
+    Frame := Mem.LoadAddress(Frame, Layout.FramePrevious);
+  end while;
+end procedure;
+
+// Record the first Failure on Execution and capture its trace. Return true when saved.
+@Rt.Routine
+public function SaveFailure(Execution: Mem.Address; Failure: Mem.Address): boolean;
+begin
+  if Mem.LoadU8(Execution, Layout.ExecutionFailed) <> cast 0 as uint8 then
+    return false;
+  end if;
+
+  Mem.StoreU8(Execution, Layout.ExecutionFailed, cast 1 as uint8);
+  const Destination: Mem.Address := Addressing.At(Execution, Layout.ExecutionFailureValue);
+  Mem.Copy(Destination, Failure, Layout.FailureSize);
+  Capture(Execution, Destination);
+  return true;
+end function;
+
+// Update shadow frames in Heap using the entry's word arguments.
+@Rt.Entry('managed_frame')
+@Rt.Routine
+public function Run(Heap: Mem.Address; Operation: uint64; Arguments: Mem.Address): uint64;
+begin
+  const First: Mem.Address := Mem.LoadAddress(Arguments, cast 0 as uint64);
+  if Operation = cast 1 as uint64 then
+    Enter(Heap, First, Arguments);
+    return cast 0 as uint64;
+  end if;
+  const Second: uint64 := Mem.LoadU64(Arguments, cast 8 as uint64);
+  if Operation = cast 2 as uint64 then
+    Leave(
+      Heap,
+      First,
+      Second,
+      Mem.LoadU64(Arguments, cast 16 as uint64) <> cast 0 as uint64,
+      Mem.LoadAddress(Arguments, cast 24 as uint64)
+    );
+    return Second;
+  end if;
+  const Destination: Mem.Address := Mem.AddressFromBits(Second);
+  if Operation = cast 9 as uint64 then
+    // The executable supplies a zeroed frame and a contiguous array of slots.
+    Mem.StoreAddress(First, Layout.FrameSlots, Destination);
+    Mem.StoreAddress(First, Layout.FrameReferences, Mem.LoadAddress(Arguments, cast 16 as uint64));
+    return cast 0 as uint64;
+  end if;
+
+  Objects.Fail(cast 0 as uint64);
+  return cast 0 as uint64;
+end function;
+
+end unit;
+

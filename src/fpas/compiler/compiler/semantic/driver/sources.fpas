@@ -1,0 +1,501 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Driver.Sources;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.Suggestions as Suggestions;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+uses Compiler.Workspace.Files as Files;
+uses Compiler.Workspace.ProjectChecks as Checks;
+uses Compiler.Workspace.ProjectModel as Projects;
+uses Compiler.Workspace.Store as Workspace;
+uses Compiler.Workspace.UnitIndex as Units;
+
+// Read Path and optionally restore its persistent cache payload. Runtime identifies SDK units.
+public type Reader = function(
+  var Snapshot: Workspace.Snapshot;
+  Path: string;
+  Runtime: boolean;
+  var Saved: Model.RecordData
+): option of Syntax.SyntaxFile;
+
+type Discovery = record
+  public Seen: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+  public Local: Units.Index;
+  public Standard: Units.Index := Units.Index();
+  public SdkIndexed: boolean := false;
+  public LocalStandard: dict of string to boolean := [:];
+  public ReadSource: Reader;
+  public Saved: ArrayList.Buffer of Model.RecordData := ArrayList.Empty();
+end record;
+
+function LoosePath(Base: string; Name: string): string;
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  var Folder: string := Base;
+  var Part: string := '';
+  for Byte: uint8 in Name.ToUtf8Bytes() do
+    const Code: int64 := cast Byte as int64;
+    if Code = 46 then
+      Folder := Paths.Join(Folder, Part, Style);
+      Part := '';
+    else
+      Part := Part + string.FromCodePoint(
+        if (Code >= 65) and (Code <= 90) then
+          Code + 32
+        else
+          Code
+        end if
+      );
+    end if;
+  end for;
+
+  return Paths.Join(Folder, Part + '.fpas', Style);
+end function;
+
+function Discover(
+  var State: Model.WorkspaceSemantics;
+  var Snapshot: Workspace.Snapshot;
+  var Work: Discovery;
+  Path: string;
+  Project: Projects.ProjectSpec;
+  InternalOnly: boolean;
+  Root: boolean
+): int64;
+begin
+  const Physical: string := Identity.Key(Path);
+  const Runtime: boolean := (Snapshot.RuntimeSource <> '') and (Project.Path =
+    Snapshot.RuntimeSource);
+  // The owning project determines the unit's imports and visibility.
+  const Key: string := Physical + #0 + Project.Path;
+  const SharedSource: option of int64 := Maps.TryGet(Work.Seen, Physical);
+  if SharedSource = Some(-1) then
+    return -1;
+  end if;
+
+  case Maps.TryGet(Work.Seen, Key) of
+    when Some(const Previous: int64):
+      return Previous;
+    when None:
+      null;
+  end case;
+
+  // Reuse a shared file when its visibility and every resolved import agree.
+  case SharedSource of
+    when Some(const Previous: int64) if Previous >= 0:
+      const Existing: Model.UnitSemantics := State.Units[Previous];
+      if (Runtime or (Existing.InternalOnly = InternalOnly))
+        and (Existing.Standard = Project.Standard)
+      then
+        Maps.Set(var Work.Seen, Key, Previous);
+        var Shared: boolean := true;
+        for Use: Nodes.UsesItem in Existing.Source.Heading.UsesItems do
+          if not Builtins.IsUnit(Use.UnitName) then
+            // Resolve project-local imports with a new unit ID so cycles stay in their own project.
+            if not Runtime and (Project.Standard or not Names.IsStandardUnit(Use.UnitName)) then
+              Shared := false;
+              break;
+            end if;
+
+            const Found: int64 := Resolve(
+              var State,
+              var Snapshot,
+              var Work,
+              Project,
+              Use.UnitName,
+              -1
+            );
+            if not (Use.Alias in Existing.Imports) or (Existing.Imports[Use.Alias] <> Found) then
+              Shared := false;
+            end if;
+          end if;
+        end for;
+
+        if Shared then
+          if not (Project.Path in Existing.ProjectOwners) then
+            State.Units[Previous].ProjectOwners := Existing.ProjectOwners + [Project.Path];
+          end if;
+
+          return Previous;
+        end if;
+      end if;
+    when Some(_), None:
+      null;
+  end case;
+
+  Inputs.OnSource(Path);
+  var Saved: Model.RecordData := Model.RecordData();
+  const Read: Reader := Work.ReadSource;
+  case Read(var Snapshot, Path, Runtime, var Saved) of
+    when None:
+      Maps.Set(var Work.Seen, Key, -1);
+      if Root then
+        State.Problems := State.Problems + [
+          Diagnostics.Diagnostic(
+            Code := Codes.Input,
+            Phase := 'input',
+            Source := Diagnostics.Location(FilePath := Path),
+            Message := 'Cannot read program source ' + Path
+          )
+        ];
+      end if;
+
+      return -1;
+    when Some(const File: Syntax.SyntaxFile):
+      const Id: int64 := State.Units.Length();
+      var Item: Model.UnitSemantics := Model.UnitSemantics(
+        UnitId := Id,
+        Source := File,
+        Project := Project.Path,
+        ProjectName := Project.Name,
+        ProjectOwners := [Project.Path],
+        InternalOnly := InternalOnly,
+        Standard := Project.Standard,
+        Problems := File.ParseDiagnostics
+      );
+      case File.Document.Failure of
+        when Some(const Issue: Diagnostics.Diagnostic):
+          Item.Problems := [Issue] + Item.Problems;
+        when None:
+          null;
+      end case;
+      const Heading: Syntax.Header := File.Heading;
+      if Heading.Kind = Nodes.FileKind.UnitFile then
+        const Name: string := Heading.Name;
+        const Existing: array of int64 := if Name in State.Names then
+          State.Names[Name]
+        else
+          []
+        end if;
+        State.Names[Name] := Existing + [Id];
+      end if;
+
+      State.Units := State.Units + [Item];
+      ArrayList.Append(var Work.Saved, Saved);
+      Maps.Set(var Work.Seen, Key, Id);
+      if not Runtime and (SharedSource is None) then
+        Maps.Set(var Work.Seen, Physical, Id);
+      end if;
+
+      for Use: Nodes.UsesItem in Heading.UsesItems do
+        if Builtins.IsUnit(Use.UnitName) or (Use.Alias in State.Units[Id].Imports) then
+          continue;
+        end if;
+        const Found: int64 := Resolve(var State, var Snapshot, var Work, Project, Use.UnitName, Id);
+        if Found >= 0 then
+          State.Units[Id].Imports[Use.Alias] := Found;
+        end if;
+      end for;
+
+      return Id;
+  end case;
+end function;
+
+// Check each request, even when another import already loaded the same path.
+function Include(
+  var State: Model.WorkspaceSemantics;
+  var Snapshot: Workspace.Snapshot;
+  var Work: Discovery;
+  Path: string;
+  Project: Projects.ProjectSpec;
+  InternalOnly: boolean;
+  ExpectedUnit: string
+): int64;
+begin
+  const Id: int64 := Discover(
+    var State, var Snapshot, var Work, Path, Project, InternalOnly, ExpectedUnit = ''
+  );
+  if (Id < 0) or (State.Units[Id].Problems.Length() > 0) then
+    return Id;
+  end if;
+
+  var Item: Model.UnitSemantics := State.Units[Id];
+  const Heading: Syntax.Header := Item.Source.Heading;
+  if ExpectedUnit <> '' then
+    if (Heading.Kind = Nodes.FileKind.UnitFile) and (Heading.Name = ExpectedUnit) then
+      return Id;
+    end if;
+    const Where: Nodes.Span := Nodes.Span(
+      StartByte := Heading.Range.StartByte,
+      EndByte := Heading.Range.StartByte
+    );
+    const Message: string := if Heading.Kind <> Nodes.FileKind.UnitFile then
+      'Expected unit'
+    else
+      'Expected unit ' + ExpectedUnit + ', found ' + Heading.Name
+    end if;
+    Model.Problem(var Item, Where, Codes.Compile, Message);
+  elsif ((Path = Project.Entry) or (Path in Project.Entries)) and (Heading.Kind <>
+    Nodes.FileKind.ProgramFile)
+  then
+    Model.Problem(
+      var Item, Nodes.Span(StartByte := 0, EndByte := 0), Codes.Compile, 'Expected program'
+    );
+  else
+    return Id;
+  end if;
+
+  State.Units[Id] := Item;
+  return Id;
+end function;
+
+function Find(
+  var State: Model.WorkspaceSemantics;
+  var Snapshot: Workspace.Snapshot;
+  var Work: Discovery;
+  Manifests: array of Projects.ProjectSpec;
+  Index: Units.Index;
+  Importer: Projects.ProjectSpec;
+  Name: string;
+  Source: int64;
+  Sdk: boolean
+): int64;
+begin
+  const Entries: array of Units.Candidate := case Maps.TryGet(Index.Units, Name) of
+    when Some(const Found: array of Units.Candidate): Found;
+    when None: [];
+  end case;
+  if (Source >= 0) and (Entries.Length() = 0) then
+    var Choices: ArrayList.Buffer of string := ArrayList.Empty();
+    for Row: Maps.Entry of (string, array of Units.Candidate) in Maps.Entries(Index.Units) do
+      for Candidate: Units.Candidate in Row.Value do
+        const ProjectPath: string := Manifests[Candidate.Project].Path;
+        if (ProjectPath = Importer.Path) or ((ProjectPath in Importer.References)
+          and not Candidate.InternalOnly)
+          or (Sdk and not Importer.Standard and Workspace.StandardExport(
+          Snapshot,
+          ProjectPath,
+          Candidate.InternalOnly
+        ))
+        then
+          ArrayList.Append(var Choices, Row.Key);
+          break;
+        end if;
+      end for;
+    end for;
+
+    State.Units[Source].ImportSuggestions[Name] := Suggestions.Closest(
+      Name,
+      ArrayList.Finish(Choices)
+    );
+  end if;
+
+  for Item: Units.Candidate in Entries do
+    const Owner: Projects.ProjectSpec := Manifests[Item.Project];
+    const Own: boolean := Owner.Path = Importer.Path;
+    const PublicSdk: boolean := Sdk and not Importer.Standard and Workspace.StandardExport(
+      Snapshot,
+      Owner.Path,
+      Item.InternalOnly
+    );
+    if Own or PublicSdk or ((Owner.Path in Importer.References) and not Item.InternalOnly) then
+      return Include(var State, var Snapshot, var Work, Item.Path, Owner, Item.InternalOnly, Name);
+    end if;
+
+    if (Source >= 0) and (Owner.Path in Importer.References) then
+      State.Units[
+        Source
+      ].RejectedImports[Name] := 'Unit ' + Name + ' is internal to project ' + Owner.Name;
+    end if;
+  end for;
+
+  if Sdk and not Importer.Standard and (Source >= 0) and (Entries.Length() > 0)
+    and not (Name in State.Units[Source].RejectedImports)
+  then
+    State.Units[
+      Source
+    ].RejectedImports[Name] := 'Unit ' + Name + ' is internal to the FPAS standard library.';
+  end if;
+
+  return -1;
+end function;
+
+function Resolve(
+  var State: Model.WorkspaceSemantics;
+  var Snapshot: Workspace.Snapshot;
+  var Work: Discovery;
+  Project: Projects.ProjectSpec;
+  Name: string;
+  Source: int64
+): int64;
+begin
+  if Names.IsStandardUnit(Name) then
+    if Project.Path in Work.LocalStandard then
+      const Manifests: array of Projects.ProjectSpec := Snapshot.Projects;
+      const Catalog: Units.Index := Work.Local;
+      return Find(
+        var State,
+        var Snapshot,
+        var Work,
+        Manifests,
+        Catalog,
+        Project,
+        Name,
+        Source,
+        false
+      );
+    end if;
+
+    if not Work.SdkIndexed then
+      Work.Standard := Workspace.StandardIndex(var Snapshot);
+      State.Problems := State.Problems + Work.Standard.Problems;
+      Work.SdkIndexed := true;
+    end if;
+    const Manifests: array of Projects.ProjectSpec := Snapshot.StandardProjects;
+    const Catalog: Units.Index := Work.Standard;
+    return Find(var State, var Snapshot, var Work, Manifests, Catalog, Project, Name, Source, true);
+  end if;
+
+  if Project.Standard then
+    if Source >= 0 then
+      State.Units[
+        Source
+      ].RejectedImports[Name] := 'Standard units may only import other standard units';
+    end if;
+
+    return -1;
+  end if;
+
+  if Snapshot.Standalone or (Project.Path = Snapshot.RuntimeSource) then
+    const Path: string := LoosePath(Project.Directory, Name);
+    const Found: int64 := Include(var State, var Snapshot, var Work, Path, Project, false, Name);
+    if (Source >= 0) and (Found < 0) then
+      State.Units[Source].RejectedImports[Name] := 'Cannot read unit ' + Name + ' at ' + Path;
+    end if;
+
+    return Found;
+  end if;
+  const Manifests: array of Projects.ProjectSpec := Snapshot.Projects;
+  const Catalog: Units.Index := Work.Local;
+  return Find(var State, var Snapshot, var Work, Manifests, Catalog, Project, Name, Source, false);
+end function;
+
+// The runtime entry file selects units. The executable has a separate program entry.
+procedure CheckRuntimeEntry(var Item: Model.UnitSemantics);
+begin
+  const File: Syntax.SyntaxFile := Item.Source;
+  if (Item.Problems.Length() <> 0) or (File.ProgramBody < 0) then
+    return;
+  end if;
+  const Root: Nodes.Node := Syntax.Read(File.Tree, File.Root);
+  const Body: Nodes.Node := Syntax.Read(File.Tree, File.ProgramBody);
+  var Empty: boolean := Root.FirstChild = File.ProgramBody;
+  var Child: int64 := Body.FirstChild;
+  while Empty and (Child >= 0) do
+    const Statement: Nodes.Node := Syntax.Read(File.Tree, Child);
+    Empty := Statement.Tag = Nodes.Kind.NullStmt;
+    Child := Statement.NextSibling;
+  end while;
+
+  if not Empty then
+    Model.Problem(
+      var Item, Nodes.Span(StartByte := Body.StartByte, EndByte := Body.EndByte),
+      Codes.Compile, 'The runtime entry must declare only imports and an empty program body'
+    );
+  end if;
+end procedure;
+
+// Validate the sources in project namespaces and load the roots and their resolved imports.
+// Return the syntax cache payloads in unit ID order.
+public function Load(
+  var State: Model.WorkspaceSemantics;
+  var Snapshot: Workspace.Snapshot;
+  ReadSource: escaping Reader
+): array of Model.RecordData;
+begin
+  const Manifests: array of Projects.ProjectSpec := Snapshot.Projects;
+  var Cached: Files.Cache := Snapshot.Sources;
+  const Catalog: Units.Index := Units.Read(var Cached, Manifests, true);
+  Snapshot.Sources := Cached;
+  State.Problems := Checks.Validate(Snapshot.Roots, Manifests, Catalog, false);
+  var Work: Discovery := Discovery(Local := Catalog, ReadSource := ReadSource);
+  for Project: Projects.ProjectSpec in Manifests do
+    if Project.Standard then
+      Work.LocalStandard[Project.Path] := true;
+    end if;
+  end for;
+
+  for Issue: Diagnostics.Diagnostic in Catalog.Problems do
+    if Issue.Phase <> 'project' then
+      Maps.Set(var Work.Seen, Identity.Key(Issue.Source.FilePath), -1);
+    end if;
+  end for;
+
+  for Project: Projects.ProjectSpec in Manifests do
+    if not (Project.Path in Snapshot.Roots) then
+      continue;
+    end if;
+    const Suite: boolean := (Project.Kind = Projects.ProjectKind.Tests)
+      and (Project.Entries.Length() = 0);
+    if (Project.Kind = Projects.ProjectKind.Units) or Suite then
+      const Public: int64 := Project.Files.Length();
+      const Members: array of string := Project.Files + Project.InternalFiles;
+      for Index: int64 := 0 to Members.Length() - 1 do
+        const Path: string := Members[Index];
+        if not Maps.Contains(Catalog.Programs, Path) then
+          discard Include(
+            var State, var Snapshot, var Work, Path, Project, Index >= Public, ''
+          );
+        end if;
+      end for;
+    end if;
+
+    for Path: string in Project.Entries do
+      discard Include(var State, var Snapshot, var Work, Path, Project, false, '');
+    end for;
+
+    if Project.Entry <> '' then
+      discard Include(var State, var Snapshot, var Work, Project.Entry, Project, false, '');
+    end if;
+
+    if Suite then
+      const Runner: int64 := Resolve(var State, var Snapshot, var Work, Project, 'Std.Test', -1);
+      if Runner < 0 then
+        State.Problems := State.Problems + [
+          Checks.Problem(Project.Path, 'Cannot locate Std.Test for project ' + Project.Name)
+        ];
+      elsif not (Runner in State.TestRunners) then
+        State.TestRunners := State.TestRunners + [Runner];
+      end if;
+    end if;
+  end for;
+
+  if Snapshot.RuntimeSource <> '' then
+    const Root: string := Snapshot.RuntimeSource;
+    const RuntimeProject: Projects.ProjectSpec := Projects.ProjectSpec(
+      Path := Root, Directory := Paths.Parent(Root, Paths.NativeStyle()),
+      Name := 'NativeRuntime', Kind := Projects.ProjectKind.ProgramProject, Entry := Root
+    );
+    State.RuntimeSource := Root;
+    const Entry: int64 := Include(
+      var State,
+      var Snapshot,
+      var Work,
+      Root,
+      RuntimeProject,
+      true,
+      ''
+    );
+    if Entry >= 0 then
+      var Item: Model.UnitSemantics := State.Units[Entry];
+      CheckRuntimeEntry(var Item);
+      State.Units[Entry] := Item;
+    end if;
+  end if;
+
+  return ArrayList.Finish(Work.Saved);
+end function;
+
+end unit;
+

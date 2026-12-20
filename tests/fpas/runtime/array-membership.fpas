@@ -1,0 +1,49 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#runtime-collections)
+
+program ArrayMembership;
+
+uses Std.Interop.C as C;
+
+procedure Verify of T(Fill: T; Last: T; Match: T; Missing: T);
+where T: Equatable;
+begin
+  var Items: array of T := array.CreateFilled(65, Fill);
+  Items[64] := Last;
+  if not (Match in Items) or (Missing in Items) then
+    panic('array membership');
+  end if;
+
+  const Previous: array of T := Items;
+  Items[1] := Last;
+  if (Items[0] <> Fill) or (Items[1] <> Last) or (Items[2] <> Fill)
+    or (Items[63] <> Fill) or (Items[64] <> Last) or (Previous[1] <> Fill)
+  then
+    panic('array element or neighbor');
+  end if;
+end procedure;
+
+begin
+  Verify(cast 0 as int8, -128, -128, 127);
+  Verify(cast 0 as int16, -32768, -32768, 32767);
+  Verify(cast 255 as int16, -257, -257, -256);
+  Verify(cast 4660 as uint16, 65281, 65281, 257);
+  Verify(cast 0 as int32, -1, -1, 65535);
+  Verify(0, -1, -1, 4294967295);
+  Verify(cast 97 as char, '⚑', '⚑', 'b');
+  Verify(cast 1.0 as float16, -0.0, 0.0, -1.0);
+  Verify(cast 0.5 as float16, -2.25, -2.25, 2.25);
+  Verify(cast 1.0 as float32, 0.0, -0.0, -1.0);
+  Verify(1.0, -0.0, 0.0, -1.0);
+  Verify(1.0, 0.0, -0.0, -1.0);
+  Verify(1.0, -2.5, -2.5, 2.5);
+  const Positive: array of float64 := [0.0, 2.5, 1.0];
+  const Negative: array of float64 := [-0.0, 2.5, 1.0];
+  if (Positive <> Negative) or (Positive = [-0.0, -2.5, 1.0]) then
+    panic('signed zeros and opposite nonzero values');
+  end if;
+
+  Verify(C.FromFloat64(0.0), C.NaN64(), C.NaN64(), C.Infinity64(false));
+end;
+
+end program;
+

@@ -1,0 +1,339 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#program-model)
+
+unit Compiler.Ssa.Program;
+
+uses Compiler.Source.RuntimeContracts as Contracts;
+uses Compiler.Source.Target as Target;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+
+// Sentinel for an absent table index or optional reference.
+public const Absent: uint64 := $ffffffff;
+// First type ID backed by a descriptor in Module.Types.
+public const FirstDescriptor: uint64 := 20;
+
+// Descriptor kinds stored in TypeDesc.Kind.
+public const KindArray: uint64 := 1;
+public const KindDictionary: uint64 := 2;
+public const KindRecord: uint64 := 3;
+public const KindEnum: uint64 := 4;
+public const KindOption: uint64 := 5;
+public const KindResult: uint64 := 6;
+public const KindDistinct: uint64 := 7;
+public const KindSubrange: uint64 := 8;
+public const KindHostResource: uint64 := 9;
+public const KindCallable: uint64 := 10;
+public const KindOpaque: uint64 := 11;
+public const KindCPointer: uint64 := 12;
+
+// Classes of an eightbyte in a C aggregate passed in registers.
+public type CEightbyte = enum
+  Padding;
+  Vector;
+  Integer;
+end enum;
+
+// Native layout and register classification of a C record or union.
+public type CAggregate = record
+  // Size and alignment in C memory.
+  public Size: int64 := 0;
+  public Align: int64 := 1;
+  // Class of each eightbyte. An empty array requires memory or an indirect argument.
+  public Parts: array of CEightbyte := [];
+end record;
+
+// Runtime entry ID of the managed host dispatcher.
+public const ManagedHostEntry: uint64 := cast Contracts.RuntimeEntryManagedHost as uint64;
+// Runtime entry ID of the debugger session routine.
+public const DebugSessionEntry: uint64 := cast Contracts.RuntimeEntryDebugSession as uint64;
+// Largest runtime entry ID.
+public const EntryMax: uint64 := cast Contracts.RuntimeEntryResolveObject as uint64;
+
+// One variant of an enumeration or error-family descriptor.
+public type VariantDesc = record
+  // String table index of the variant name.
+  public Name: uint64 := 0;
+  // Signed 64-bit backing ordinal bits for fieldless enums.
+  public Ordinal: uint64 := 0;
+  // String table indices of the variant's payload fields.
+  public FieldNames: array of uint64 := [];
+  // Type IDs of the variant's payload fields.
+  public FieldTypes: array of uint64 := [];
+end record;
+
+// In-memory descriptor for a non-primitive type (ID >= FirstDescriptor).
+public type TypeDesc = record
+  // Structural or nominal descriptor kind (KindArray..KindCPointer).
+  public Kind: uint64 := 0;
+  // String table index of the declared type name, or zero when unnamed.
+  public Name: uint64 := 0;
+  // Primary component: element/key/payload/distinct base/C target/callable result/enum flavor.
+  public First: uint64 := 0;
+  // Secondary component: value/error type, release routine or import, or fixed C variadic arity.
+  public Second: uint64 := 0;
+  // Inclusive signed lower bound bits for KindSubrange.
+  public Low: uint64 := 0;
+  // Inclusive signed upper bound bits for KindSubrange.
+  public High: uint64 := 0;
+  // Field name string indices for KindRecord.
+  public FieldNames: array of uint64 := [];
+  // Field type IDs for KindRecord, or parameter type IDs for KindCallable.
+  public FieldTypes: array of uint64 := [];
+  // Parameter passing modes for KindCallable.
+  public ParamModes: array of uint64 := [];
+  // Ordered variant descriptors for KindEnum.
+  public Variants: array of VariantDesc := [];
+  // True if the checked type owns a resource directly or through its fields.
+  public Owns: boolean := false;
+end record;
+
+// Decoded constant pool entry.
+public type Constant = record
+  // Declared type ID of the constant.
+  public TypeId: uint64 := 0;
+  // Low 64 bits of numeric/boolean/address payload, or string table index for TypeString.
+  public Low: uint64 := 0;
+  // High 64 bits for 128-bit numeric and decimal payloads.
+  public High: uint64 := 0;
+  // True when Low holds an inline unboxed scalar payload suitable for SSA constant folding.
+  public Scalar: boolean := false;
+end record;
+
+// Global variable descriptor.
+public type Global = record
+  // String table index of the qualified global name.
+  public Name: uint64 := 0;
+  // Declared type ID of the global.
+  public TypeId: uint64 := 0;
+  // Routine index that initializes the global.
+  public Initializer: uint64 := 0;
+  // True when the global can be updated or mutably borrowed.
+  public Mutable: boolean := false;
+end record;
+
+// Host operation import descriptor.
+public type HostImport = record
+  // String table index of the host operation name.
+  public Name: uint64 := 0;
+  // Callable type ID of the import signature.
+  public Signature: uint64 := 0;
+  // Host bridge ABI version.
+  public ApiVersion: uint64 := 1;
+end record;
+
+// One node in a parallel dependency graph.
+public type GraphNode = record
+  // String table index of the node binding name.
+  public Name: uint64 := 0;
+  // Routine index executed for the node.
+  public Target: uint64 := 0;
+  // Argument source kinds (0 = capture, 1 = node result).
+  public ArgKinds: array of uint64 := [];
+  // Argument indices in capture or node order.
+  public ArgIndices: array of uint64 := [];
+end record;
+
+// Parallel dependency graph descriptor.
+public type Graph = record
+  // Type IDs of enclosing captures in window order.
+  public CaptureTypes: array of uint64 := [];
+  // Ordered dependency nodes.
+  public Nodes: array of GraphNode := [];
+end record;
+
+// Foreign C library descriptor with platform-specific library file names.
+public type CLibrary = record
+  // String table index of the library logical name.
+  public Name: uint64 := 0;
+  // Target OS identifiers paired with Files.
+  public OsTags: array of uint64 := [];
+  // String table indices of library file names paired with OsTags.
+  public Files: array of uint64 := [];
+end record;
+
+// Foreign C symbol import descriptor.
+public type CImport = record
+  // Index into Module.CLibraries.
+  public Library: uint64 := 0;
+  // String table index of the C symbol name.
+  public Name: uint64 := 0;
+  // Callable type ID of the C function signature.
+  public Signature: uint64 := 0;
+  // True when the call stub saves errno or GetLastError immediately after the call.
+  public SaveError: boolean := false;
+end record;
+
+// One source line transition within a routine, ordered by Pc.
+public type TracePoint = record
+  // Routine-local instruction site identifier.
+  public Pc: uint64 := 0;
+  // String table index of the source path.
+  public Path: uint64 := 0;
+  // One-based source line number.
+  public Line: uint64 := 0;
+end record;
+
+// Named local frame slot and its half-open visibility range for debugging.
+public type DebugBinding = record
+  // Pinned frame slot index.
+  public Slot: uint64 := 0;
+  // First site at which the binding is initialized and visible.
+  public First: uint64 := 0;
+  // First site outside the binding's scope.
+  public Past: uint64 := 0;
+  // String table index of the declared variable name.
+  public Name: uint64 := 0;
+  // Declared type ID of the binding.
+  public TypeId: uint64 := 0;
+  // Register role (RoleValue, RoleOwner, RolePlace, RoleBorrow).
+  public Role: uint64 := 0;
+end record;
+
+// One lowered routine in the in-memory typed SSA program.
+public type Routine = record
+  // String table index of the routine name.
+  public Name: uint64 := 0;
+  // Callable type ID of the routine signature.
+  public Signature: uint64 := 0;
+  // Number of leading closure capture inputs.
+  public Captures: uint64 := 0;
+  // True for raw @Runtime.Routine functions.
+  public Runtime: boolean := false;
+  // True for routines belonging to the SDK runtime source project or archive.
+  public RuntimeDefault: boolean := false;
+  // Runtime entry ID (1..EntryMax), or zero if unbound.
+  public Entry: uint64 := 0;
+  // Typed SSA graph of the routine body, or an empty graph for archived SDK routines.
+  public Graph: Ssa.Graph := Ssa.Graph();
+  // Sorted source line transitions for stack traces, PC tables, and debugging.
+  public Traces: array of TracePoint := [];
+  // Named debug slots when Module.Debugging is enabled.
+  public Bindings: array of DebugBinding := [];
+end record;
+
+// Complete in-memory typed SSA program handed from frontend lowering to the native backend.
+public type Module = record
+  // Routine index of the program entry point.
+  public Entry: uint64 := 0;
+  // Eight-byte build owner identity packed in little-endian word order.
+  public Owner: uint64 := 0;
+  // True when debugger hooks, named bindings, and unoptimized SSA emission are active.
+  public Debugging: boolean := false;
+  // UTF-8 byte payloads of all interned program and runtime archive strings.
+  public Strings: array of array of uint8 := [];
+  // Non-primitive type descriptors indexed by TypeId - FirstDescriptor.
+  public Types: array of TypeDesc := [];
+  // Decoded constant pool entries.
+  public Constants: array of Constant := [];
+  // Global variable descriptors.
+  public Globals: array of Global := [];
+  // Host operation imports.
+  public HostImports: array of HostImport := [];
+  // Parallel dependency graphs.
+  public Graphs: array of Graph := [];
+  // Foreign C libraries.
+  public CLibraries: array of CLibrary := [];
+  // Foreign C symbol imports.
+  public CImports: array of CImport := [];
+  // C layout and calling classes by declared type ID.
+  public CAggregates: dict of uint64 to CAggregate := [:];
+  // All program and runtime routines in slot order.
+  public Routines: array of Routine := [];
+end record;
+
+// Report whether Id refers to a valid primitive or descriptor type in Prog.
+public function TypeKnown(Prog: Module; Id: uint64): boolean;
+begin
+  return Id < FirstDescriptor + cast Prog.Types.Length() as uint64;
+end function;
+
+// Return the descriptor kind of Id in Prog, or zero for a primitive or unknown ID.
+public function TypeKind(Prog: Module; Id: uint64): uint64;
+begin
+  if (Id < FirstDescriptor) or (Id - FirstDescriptor >= cast Prog.Types.Length() as uint64) then
+    return cast 0 as uint64;
+  end if;
+
+  return Prog.Types[cast (Id - FirstDescriptor) as int64].Kind;
+end function;
+
+// Return the storage type ID of Id in Prog, unwrapping distinct and subrange types.
+public function TypeStorage(Prog: Module; Id: uint64): uint64;
+begin
+  const Kind: uint64 := TypeKind(Prog, Id);
+  if Kind = KindDistinct then
+    return Prog.Types[cast (Id - FirstDescriptor) as int64].First;
+  end if;
+
+  if Kind = KindSubrange then
+    return Op.TypeInt64;
+  end if;
+
+  return Id;
+end function;
+
+// Report whether Id is a boxed numeric primitive stored in a managed heap cell.
+public function IsBoxed(Id: uint64): boolean;
+begin
+  return Id in [Op.TypeInt128, Op.TypeUInt128, Op.TypeFloat128, Op.TypeDecimal];
+end function;
+
+// Report whether a value of type Id in Prog holds a managed heap reference.
+public function IsManaged(Prog: Module; Id: uint64): boolean;
+begin
+  const Stored: uint64 := TypeStorage(Prog, Id);
+  const Kind: uint64 := TypeKind(Prog, Stored);
+  return (Stored = Op.TypeString) or IsBoxed(Stored)
+    or ((Kind <> cast 0 as uint64) and (Kind <> KindCPointer));
+end function;
+
+// Return the two's-complement 64-bit unsigned representation of signed integer Value.
+public function SignedBits(Value: int64): uint64;
+begin
+  if Value >= 0 then
+    return cast Value as uint64;
+  end if;
+
+  return not cast (- (Value + 1)) as uint64;
+end function;
+
+// Return whether Import can run directly on CPU workers with its declared native ABI.
+public function WorkerMath(Prog: Module; Import: uint64): boolean;
+begin
+  const Entry: CImport := Prog.CImports[cast Import as int64];
+  if Entry.SaveError then
+    return false;
+  end if;
+  const Lib: CLibrary := Prog.CLibraries[cast Entry.Library as int64];
+  const Shape: TypeDesc := Prog.Types[cast (Entry.Signature - FirstDescriptor) as int64];
+  var Abi: array of string := [];
+  for Part: uint64 in Shape.FieldTypes + [Shape.First] do
+    if Part = Op.TypeFloat64 then
+      Abi := Abi + ['float64'];
+    elsif Part = Op.TypeInt32 then
+      Abi := Abi + ['int32'];
+    else
+      return false;
+    end if;
+  end for;
+  var File: array of uint8 := [];
+  for Index: int64 := 0 to Lib.OsTags.Length() - 1 do
+    if Lib.OsTags[Index] = Target.LibraryOs then
+      if File.Length() > 0 then
+        return false;
+      end if;
+
+      File := Prog.Strings[cast Lib.Files[Index] as int64];
+    end if;
+  end for;
+
+  return Target.WorkerMathImport(
+    Prog.Strings[cast Lib.Name as int64],
+    File,
+    Prog.Strings[cast Entry.Name as int64],
+    Abi
+  );
+end function;
+
+end unit;
+

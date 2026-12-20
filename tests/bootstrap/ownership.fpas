@@ -1,0 +1,138 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.Ownership;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ReleasesResources();
+begin
+  Bootstrap.RunFixture('tests/fpas/compiler/resources.fpas');
+end procedure;
+
+@Test.Fact
+procedure CreatesOwnedArrays();
+begin
+  Bootstrap.RunFixture('tests/fpas/compiler/owned_array_factories.fpas');
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'program Fixture; type Guard = record public Id: int64; release procedure Release(Self: Guard); begin null; end procedure; end record; function Updated(): Guard; begin using const Value: Guard := Guard(Id := 1); return Value with Id := 2; end with; end function; begin discard Updated(); end; end program;',
+  'with cannot copy a resource record'
+)
+@Test.InlineData(
+  'program Fixture; type Guard = record public Id: int64; release procedure Release(Self: Guard); begin null; end procedure; end record; function Pass(): result of (Guard, string); begin using const Value: result of (Guard, string) := Ok(Guard(Id := 1)); return try Value; end function; begin discard Pass(); end; end program;',
+  'Cannot return a scoped or borrowed resource'
+)
+procedure RejectsResourceCopies(Source: string; Diagnostic: string);
+begin
+  Bootstrap.RejectSource(Source, Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure BorrowsResourceThroughCallableType();
+begin
+  Bootstrap.RunSource(
+    'program Fixture;'#10 +
+    'type Item = record'#10'  public Value: int64;'#10 +
+    '  release procedure Close(Self: Item); begin null; end procedure;'#10'end record;'#10 +
+    'procedure Inspect(Value: Item);'#10 +
+    'begin if Value.Value <> 1 then panic(''Wrong value''); end if; end procedure;'#10 +
+    'begin'#10'  using const Value: Item := Item(Value := 1);'#10 +
+    '  const Callback: procedure(Input: Item) := Inspect;'#10 +
+    '  Callback(Value);'#10'end;'#10'end program;'#10
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'discard [Handle()] + [Handle()];',
+  'Concatenation cannot copy owned elements from an array'
+)
+@Test.InlineData(
+  'using const Items: array of Handle := [Handle()]; discard Items[0];',
+  'Cannot copy an owned element from a collection'
+)
+@Test.InlineData(
+  'using const Items: array of Handle := [Handle()]; Items[0].Read();',
+  'Cannot copy an owned element from a collection'
+)
+@Test.InlineData(
+  'using const Items: array of Handle := [Handle()]; discard Items[0].Id;',
+  'Cannot copy an owned element from a collection'
+)
+@Test.InlineData(
+  'using const Owner: Box := Box(Items := [Handle()]); Owner.Items[0].Read();',
+  'Cannot copy an owned field from a resource'
+)
+@Test.InlineData('Use([Handle()][0]);', 'Cannot copy an owned element from a collection')
+@Test.InlineData(
+  'using const Items: dict of int64 to Handle := [0: Handle()]; Use(Items[0]);',
+  'Cannot copy an owned element from a collection'
+)
+procedure RejectsOwnedElementCopies(Body: string; Message: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture; type Handle = record Id: int64 := 1;'#10
+    'release procedure Drop(Self: Handle); begin null; end procedure;'#10
+    'procedure Read(Self: Handle); begin null; end procedure; end record;'#10
+    'type Box = record Items: array of Handle; end record;'#10
+    'procedure Use(Value: Handle); begin null; end procedure;'#10
+    'begin ' + Body + ' end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP3064: ' + Message]);
+end procedure;
+
+@Test.Fact
+procedure ReadsOwnedFieldsWithoutMovingThem();
+begin
+  Bootstrap.RunBoth(
+    'program Fixture; var Drops: int64 := 0;'#10
+    'type Handle = record Id: int64;'#10
+    '  release procedure Drop(Self: Handle); begin Drops := Drops + Self.Id; end procedure;'#10
+    '  procedure Read(Self: Handle); begin if Self.Id <> 1 then panic(''bad receiver''); end if; end procedure;'#10
+    'end record;'#10
+    'type Box = record Contents: Handle; Items: array of Handle; Status: result of (int64, Handle); end record;'#10
+    'procedure Check(Value: Handle; Id: int64); begin if Value.Id <> Id then panic(''bad read''); end if; end procedure;'#10
+    'procedure Inspect(); begin'#10
+    '  using const Owner: Box := Box(Contents := Handle(Id := 1), Items := [Handle(Id := 2)], Status := Ok(7));'#10
+    '  for I: int64 := 1 to 2 do'#10
+    '    Owner.Contents.Read();'#10
+    '    Check(Owner.Contents, Owner.Contents.Id);'#10
+    '    Check(Owner.Items[0], Owner.Items.Length() + 1);'#10
+    '    if not Owner.Status.IsOk() or (Owner.Status.Unwrap() <> 7) then panic(''bad status''); end if;'#10
+    '    if Drops <> 0 then panic(''early release''); end if;'#10
+    '  end for;'#10
+    'end procedure;'#10
+    'begin Inspect(); if Drops <> 3 then panic(''bad release''); end if; end; end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure PropagatesAnOwnedError();
+begin
+  Bootstrap.RunSource(
+    'program Fixture;'#10 +
+    'var Seen: int64 := 0;'#10 +
+    'type Guard = record public Id: int64; release procedure Release(Self: Guard);' +
+    ' begin Seen := Self.Id; end procedure; end record;'#10 +
+    'function Inner(Fail: boolean): result of (int64, Guard); begin' +
+    ' if Fail then return Error(Guard(Id := 7)); end if; return Ok(1); end function;'#10 +
+    'function Outer(Fail: boolean): result of (string, Guard); begin' +
+    ' const Value: int64 := try Inner(Fail); return Ok(''ok''); end function;'#10 +
+    'begin case Outer(false) of when Ok(const Text: string):' +
+    ' if Text <> ''ok'' then panic(''wrong text''); end if; when Error(_): panic(''expected ok''); end case;'#10 +
+    'case Outer(true) of when Ok(_): panic(''expected error''); when Error(_): null; end case;'#10 +
+    'if Seen <> 7 then panic(''wrong release''); end if; end; end program;'
+  );
+end procedure;
+
+end unit;
+

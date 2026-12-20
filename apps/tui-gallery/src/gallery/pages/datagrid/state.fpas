@@ -1,0 +1,101 @@
+// [Documentation](../../../../README.md#data)
+
+unit Gallery.Pages.DataGrid.State;
+
+uses Std.Console as Console;
+uses Std.Ui.Tui.Editor as Editor;
+
+uses Shared.People as P;
+
+// Number of data rows in one page.
+public const PageSize: int64 := 6;
+
+// Keyboard input goes to the table or an inline editor.
+public type Mode = enum
+  // Navigate and select rows.
+  Browse;
+  // Search by name or team.
+  Filter;
+  // Replace the selected contributor's name.
+  Rename;
+end enum;
+
+// The table and file tree keep independent cursors.
+public type State = record
+  // Contributors and their full sort order.
+  public Data: P.List := P.List(Items := [], Order := []);
+  // Record IDs in filtered display order.
+  public Rows: array of int64 := [];
+  // Committed filter.
+  public Query: string := '';
+  // Current position in Rows.
+  public Cursor: int64 := 0;
+  // Start of a range in Rows.
+  public Anchor: int64 := 0;
+  // Selection flags by record ID, independent of filtering and sorting.
+  public Flags: array of boolean := [];
+  // Sort column in the source table.
+  public Column: int32 := 3;
+  // Sort largest values first.
+  public Descending: boolean := true;
+  // Current keyboard operation.
+  public Editing: Mode := Mode.Browse;
+  // Draft text and caret for the active editor.
+  public Draft: Editor.State := Editor.State();
+  // Expansion flags for src and ui.
+  public Folders: array of boolean := [true, false];
+  // Position among visible tree rows.
+  public TreeRow: int64 := 0;
+  // Show the selected file path.
+  public Details: boolean := false;
+end record;
+
+// Commands from the table and file tree.
+public type Message = enum
+  // Focus the row at Index in the filtered order. Toggle its check mark when requested.
+  Point(Index: int64; Toggle: boolean);
+  // Sort the table by the column named by Key.
+  SortBy(Key: string);
+  // Begin replacing the active name.
+  Edit;
+  // Start a live search.
+  Find;
+  // Route Event to the active editor or the table.
+  Input(Event: Console.Event);
+  // Move the tree cursor with Key.
+  MoveTree(Key: Console.Key);
+  // Focus the visible tree row at Index and open it.
+  PointTree(Index: int64);
+  // Expand a folder or inspect a file.
+  Open;
+end enum;
+
+// Load the sample when S is empty and return a table ready for navigation.
+public function Ready(S: State): State;
+ensures (Loaded: State): Loaded.Flags.Length() = Loaded.Data.Items.Length();
+begin
+  var N: State := S;
+  N.Editing := Mode.Browse;
+  if N.Data.Items.Length() = 0 then
+    P.Sort(var N.Data, S.Column, S.Descending);
+    N.Flags := array.CreateFilled(P.Count, false);
+    N.Rows := P.Matching(N.Data, S.Query);
+  end if;
+
+  return N;
+end function;
+
+// Return the visible node IDs in S in depth-first order. IDs 0 and 1 are folders.
+public function Tree(S: State): array of int64;
+begin
+  if not S.Folders[0] then
+    return [0, 4];
+  elsif not S.Folders[1] then
+    return [0, 1, 3, 4];
+  end if;
+
+  return [0, 1, 2, 3, 4];
+end function;
+
+end unit;
+

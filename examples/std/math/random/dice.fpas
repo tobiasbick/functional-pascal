@@ -1,0 +1,26 @@
+// [Documentation](../../README.md#math)
+
+program SeededDice;
+
+uses Std.Console as Console;
+uses Std.Math.Random as Random;
+uses Std.Text.Format as Format;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  var State: Random.Generator := Random.Seed(2026);
+
+  for Roll: int64 := 1 to 5 do
+    const Face: int64 := Random.Between(var State, 1, 6);
+    Console.WriteLn(Format.Int64(Face, Format.Radix.Decimal));
+  end for;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

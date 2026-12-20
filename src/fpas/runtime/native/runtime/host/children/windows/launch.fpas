@@ -1,0 +1,383 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.Windows.Launch;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.Text as Text;
+uses Native.Runtime.Host.Children.Windows.Environment as Environment;
+uses Native.Runtime.Host.Children.Windows.Io as Io;
+uses Native.Runtime.Host.Children.Windows.Pipes as Pipes;
+uses Native.Runtime.Host.Children.Windows.Terminal as Terminal;
+uses Native.Runtime.Host.Children.Windows.Text as Wide;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function FullPath(
+  Name: Mem.Address;
+  Capacity: uint32;
+  Path: Mem.Address;
+  Part: Mem.Address
+): uint32 external Kernel32 name 'GetFullPathNameW';
+
+@Rt.Routine
+function CreateJob(
+  Security: Mem.Address;
+  Name: Mem.Address
+): Mem.Address external Kernel32 name 'CreateJobObjectW';
+
+@Rt.Routine
+function SetJob(
+  Job: Mem.Address;
+  Kind: int32;
+  Info: Mem.Address;
+  Size: uint32
+): int32 external Kernel32 name 'SetInformationJobObject';
+
+@Rt.Routine
+function InitAttributes(
+  Attributes: Mem.Address;
+  Count: uint32;
+  Flags: uint32;
+  Size: Mem.Address
+): int32 external Kernel32 name 'InitializeProcThreadAttributeList';
+
+@Rt.Routine
+function UpdateAttribute(
+  Attributes: Mem.Address;
+  Flags: uint32;
+  Key: uint64;
+  Value: Mem.Address;
+  Size: uint64;
+  Old: Mem.Address;
+  Used: Mem.Address
+): int32 external Kernel32 name 'UpdateProcThreadAttribute';
+
+@Rt.Routine
+procedure FreeAttributes(
+  Attributes: Mem.Address
+) external Kernel32 name 'DeleteProcThreadAttributeList';
+
+@Rt.Routine
+function CreateProcess(
+  Name: Mem.Address;
+  Command: Mem.Address;
+  ProcessSecurity: Mem.Address;
+  ThreadSecurity: Mem.Address;
+  Inherit: int32;
+  Flags: uint32;
+  Env: Mem.Address;
+  Directory: Mem.Address;
+  Startup: Mem.Address;
+  Info: Mem.Address
+): int32 external Kernel32 name 'CreateProcessW';
+
+@Rt.Routine
+function Assign(
+  Job: Mem.Address;
+  Process: Mem.Address
+): int32 external Kernel32 name 'AssignProcessToJobObject';
+
+@Rt.Routine
+function Resume(Thread: Mem.Address): uint32 external Kernel32 name 'ResumeThread';
+
+@Rt.Routine
+function TerminateProcess(
+  Process: Mem.Address;
+  Code: uint32
+): int32 external Kernel32 name 'TerminateProcess';
+
+@Rt.Routine
+procedure LaunchError(Reply: Mem.Address; Code: uint64);
+begin
+  const Tag: uint64 := case Code of
+    when 2, 3, 123: cast 0 as uint64;
+    when 5, 740: cast 1 as uint64;
+    when 8, 14, 206: cast 2 as uint64;
+    when 267: cast 7 as uint64;
+    else cast 4 as uint64;
+  end case;
+  Faults.WithCode(Reply, Tag, Code);
+end procedure;
+
+@Rt.Routine
+function Directory(Span: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  if Mem.LoadU64(Span, Layout.HostSpanLength) = cast 0 as uint64 then
+    return Mem.NullAddress;
+  end if;
+  const Name: Mem.Address := Text.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+
+  var Path: Mem.Address := Mem.NullAddress;
+  const Needed: uint32 := FullPath(Name, cast 0 as uint32, Mem.NullAddress, Mem.NullAddress);
+  if Needed = cast 0 as uint32 then
+    LaunchError(Reply, Faults.Last());
+  else
+    Path := Mem.Allocate(cast Needed as uint64 * cast 2 as uint64);
+    if Path = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+    else
+      const Used: uint32 := FullPath(Name, Needed, Path, Mem.NullAddress);
+      if Used = cast 0 as uint32 or Used >= Needed then
+        LaunchError(
+          Reply, if Used = cast 0 as uint32 then
+            Faults.Last()
+          else
+            cast 206 as uint64
+          end if
+        );
+        Mem.Free(Path);
+        Path := Mem.NullAddress;
+      end if;
+    end if;
+  end if;
+
+  Mem.Free(Name);
+  return Path;
+end function;
+
+@Rt.Routine
+function Job(Scratch: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Handle: Mem.Address := CreateJob(Mem.NullAddress, Mem.NullAddress);
+  if Handle = Mem.NullAddress then
+    LaunchError(Reply, Faults.Last());
+    return Handle;
+  end if;
+
+  Mem.Zero(Scratch, cast 144 as uint64);
+  Objects.WriteU32(Scratch, cast 16 as uint64, cast $2000 as uint64); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+  if SetJob(Handle, cast 9 as int32, Scratch, cast 144 as uint32) <> cast 0 as int32 then
+    return Handle;
+  end if;
+
+  LaunchError(Reply, Faults.Last());
+  discard Io.CloseNative(Handle);
+  return Mem.NullAddress;
+end function;
+
+@Rt.Routine
+function ConfigureStartup(
+  Startup: Mem.Address;
+  Attributes: Mem.Address;
+  Inherited: Mem.Address;
+  ConsoleHandle: Mem.Address
+): boolean;
+begin
+  Objects.WriteU32(Startup, cast 0 as uint64, cast 112 as uint64);
+  Objects.WriteU32(Startup, cast 60 as uint64, cast $100 as uint64); // STARTF_USESTDHANDLES.
+  Mem.StoreAddress(Startup, cast 104 as uint64, Attributes);
+  if ConsoleHandle <> Mem.NullAddress then
+    // Zero standard handles let ConPTY supply all three streams.
+    return UpdateAttribute(
+      Attributes, cast 0 as uint32, cast $20016 as uint64, ConsoleHandle, cast 8 as uint64,
+      Mem.NullAddress, Mem.NullAddress
+    ) <> cast 0 as int32;
+  end if;
+
+  Mem.Copy(Addressing.At(Startup, cast 80 as uint64), Inherited, cast 24 as uint64);
+  return UpdateAttribute(
+    Attributes, cast 0 as uint32, cast $20002 as uint64, Inherited, cast 24 as uint64,
+    Mem.NullAddress, Mem.NullAddress
+  ) <> cast 0 as int32;
+end function;
+
+@Rt.Routine
+function ResumeChild(Child: Mem.Address; Info: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  const Process: Mem.Address := Mem.LoadAddress(Info, cast 0 as uint64);
+  const Thread: Mem.Address := Mem.LoadAddress(Info, cast 8 as uint64);
+  Mem.StoreAddress(Child, cast 32 as uint64, Process);
+  // Only resume the child after the job owns its process tree.
+  const Ready: boolean := Assign(
+    Mem.LoadAddress(Child, cast 40 as uint64),
+    Process
+  ) <> cast 0 as int32 and Resume(Thread) <> cast $ffffffff as uint32;
+  if not Ready then
+    LaunchError(Reply, Faults.Last());
+    discard TerminateProcess(Process, cast 1 as uint32);
+  end if;
+
+  discard Io.CloseNative(Thread);
+  return Ready;
+end function;
+
+// Scratch holds STARTUPINFOEXW, PROCESS_INFORMATION, and the attribute size.
+@Rt.Routine
+function Spawn(
+  Detached: boolean;
+  Child: Mem.Address;
+  Command: Mem.Address;
+  Env: Mem.Address;
+  WorkDir: Mem.Address;
+  Inherited: Mem.Address;
+  Scratch: Mem.Address;
+  Reply: Mem.Address
+): boolean;
+begin
+  Mem.Zero(Scratch, cast 144 as uint64);
+  const Info: Mem.Address := Addressing.At(Scratch, cast 112 as uint64);
+  const Used: Mem.Address := Addressing.At(Scratch, cast 136 as uint64);
+  discard InitAttributes(Mem.NullAddress, cast 1 as uint32, cast 0 as uint32, Used);
+  const Size: uint64 := Mem.LoadU64(Used, cast 0 as uint64);
+  if Size = cast 0 as uint64 then
+    LaunchError(Reply, Faults.Last());
+    return false;
+  end if;
+  const Attributes: Mem.Address := Mem.Allocate(Size);
+  if Attributes = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return false;
+  end if;
+
+  const Initialized: boolean := InitAttributes(
+    Attributes,
+    cast 1 as uint32,
+    cast 0 as uint32,
+    Used
+  ) <> cast 0 as int32;
+  const ConsoleHandle: Mem.Address := Terminal.Handle(Child);
+  const Inherit: int32 := if ConsoleHandle = Mem.NullAddress then
+    cast 1 as int32
+  else
+    cast 0 as int32
+  end if;
+  const Flags: uint32 := if Detached then
+    cast $1080408 as uint32 // BREAKAWAY_FROM_JOB, EXTENDED_STARTUPINFO_PRESENT, UNICODE_ENVIRONMENT, DETACHED_PROCESS.
+  elsif ConsoleHandle = Mem.NullAddress then
+    cast $80604 as uint32
+  else
+    cast $80404 as uint32
+  end if;
+  const Created: boolean := Initialized and ConfigureStartup(
+    Scratch,
+    Attributes,
+    Inherited,
+    ConsoleHandle
+  )
+    and CreateProcess(
+    Mem.NullAddress,
+    Command,
+    Mem.NullAddress,
+    Mem.NullAddress,
+    Inherit,
+    Flags,
+    Env,
+    WorkDir,
+    Scratch,
+    Info
+  ) <> cast 0 as int32;
+  if not Created then
+    LaunchError(Reply, Faults.Last());
+  end if;
+
+  if Initialized then
+    FreeAttributes(Attributes);
+  end if;
+
+  Mem.Free(Attributes);
+  if Created and Detached then
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Objects.ReadU32(Info, cast 16 as uint64));
+    discard Io.CloseNative(Mem.LoadAddress(Info, cast 8 as uint64));
+    discard Io.CloseNative(Mem.LoadAddress(Info, cast 0 as uint64));
+    return true;
+  end if;
+
+  return Created and ResumeChild(Child, Info, Reply);
+end function;
+
+@Rt.Routine
+function StartTree(
+  Request: Mem.Address;
+  Command: Mem.Address;
+  Env: Mem.Address;
+  WorkDir: Mem.Address;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  // The first 48 bytes hold the published state. The extra slots hold the inherited handles during startup.
+  const Child: Mem.Address := Mem.Allocate(cast 88 as uint64);
+  if Child = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Child;
+  end if;
+
+  Mem.Zero(Child, cast 88 as uint64);
+  const Inherited: Mem.Address := Addressing.At(Child, cast 64 as uint64);
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const Detached: boolean := cast Mem.LoadU8(
+    Request,
+    cast 0 as uint64
+  ) as uint64 = Layout.HostOpProcessDetached;
+  const Owner: Mem.Address := if Detached then
+    Mem.NullAddress
+  else
+    Job(Scratch, Reply)
+  end if;
+  Mem.StoreAddress(Child, cast 40 as uint64, Owner);
+  if Detached or Owner <> Mem.NullAddress then
+    const Ready: boolean := if cast Mem.LoadU8(Request, cast 0 as uint64) as uint64 =
+      Layout.HostOpProcessStartTerminal
+    then
+      Terminal.Prepare(Child, Mem.LoadU64(Request, Layout.HostReqMode), Reply)
+    else
+      Pipes.Prepare(Child, Request, Inherited, Scratch)
+    end if;
+    if Ready then
+      discard Spawn(Detached, Child, Command, Env, WorkDir, Inherited, Scratch, Reply);
+    elsif not Faults.Failed(Reply) then
+      LaunchError(Reply, Faults.Last());
+    end if;
+  end if;
+
+  Pipes.Close(Inherited, Request);
+  if Detached then
+    Mem.Free(Child);
+    return Mem.NullAddress;
+  end if;
+
+  if not Faults.Failed(Reply) then
+    return Child;
+  end if;
+
+  Io.Close(Child, Reply);
+  return Mem.NullAddress;
+end function;
+
+// Start a child with the validated launch options. Transfer owned state on success.
+@Rt.Routine
+public function Start(Request: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Command: Mem.Address := Wide.Command(Request, Reply);
+  if Command = Mem.NullAddress then
+    return Command;
+  end if;
+  const WorkDir: Mem.Address := Directory(Addressing.At(Request, Layout.HostReqDirectory), Reply);
+  const Env: Mem.Address := if not Faults.Failed(Reply) then
+    Environment.Build(Request, Reply)
+  else
+    Mem.NullAddress
+  end if;
+  const Child: Mem.Address := if not Faults.Failed(Reply) then
+    StartTree(Request, Command, Env, WorkDir, Reply)
+  else
+    Mem.NullAddress
+  end if;
+  Mem.Free(Env);
+  Mem.Free(WorkDir);
+  Mem.Free(Command);
+  return Child;
+end function;
+
+end unit;
+

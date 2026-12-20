@@ -1,0 +1,102 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.LayoutEvents;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Driver as H;
+
+type Key = Console.Key;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure StepListMovesByRowAndPage(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Layout');
+  const Sidebar: string := H.Focus(S);
+  H.Press(var S, Key.Tab);
+  Assert.Equal('first', H.Focus(S));
+  H.Press(var S, Key.Up);
+  H.Expect(S, 'Step 1 / 12');
+  H.Press(var S, Key.PageDown);
+  H.Expect(S, 'Step 9 / 12');
+  H.Expect(S, 'Build examples');
+  H.Press(var S, Key.PageDown);
+  H.Press(var S, Key.Down);
+  H.Expect(S, 'Step 12 / 12');
+  H.Press(var S, Key.Enter);
+  Assert.Equal(11, H.Model(S).Opened);
+  H.Press(var S, Key.PageUp);
+  H.Expect(S, 'Step 4 / 12');
+  H.Expect(S, 'Validate types');
+  H.Expect(S, 'Archive');
+  H.Press(var S, Key.PageUp);
+  H.Press(var S, Key.EndKey);
+  H.Expect(S, 'Write release');
+  H.Press(var S, Key.Home);
+  H.Expect(S, 'Read source files');
+  H.Shift(var S, Key.Tab);
+  Assert.Equal(Sidebar, H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('first', H.Focus(S));
+  H.Shift(var S, Key.Tab);
+  H.Press(var S, Key.Right);
+  H.Press(var S, Key.Tab);
+  Assert.Equal(Sidebar, H.Focus(S));
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure ClickedStepKeepsFocusAcrossScrollingAndResize(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Layout');
+  const Left: int64 := if Columns = 80 then
+    23
+  else
+    3
+  end if;
+  const Top: int64 := if Columns = 80 then
+    4
+  else
+    6
+  end if;
+  H.At(var S, Left + 4, Top + 2);
+  Assert.Equal(2, H.Model(S).Row);
+  Assert.Equal(-1, H.Model(S).Opened);
+  Assert.Equal('first', H.Focus(S));
+  H.Expect(S, 'Check code style');
+  H.Click(var S, 'first');
+  Assert.Equal(2, H.Model(S).Opened);
+
+  H.Press(var S, Key.EndKey);
+  H.At(var S, Left + 4, Top);
+  Assert.Equal(4, H.Model(S).Row);
+  Assert.Equal(2, H.Model(S).Opened);
+  H.SwitchWidth(var S);
+  Assert.Equal('first', H.Focus(S));
+  H.Press(var S, Key.Down);
+  H.Expect(S, 'Link the program');
+  H.Click(var S, 'step-8');
+  H.Expect(S, 'Step 9 / 12');
+  H.Press(var S, Key.Enter);
+  H.Resize(var S, Columns);
+  Assert.Equal(8, H.Model(S).Opened);
+  H.Press(var S, Key.Up);
+  H.Expect(S, 'Test the process');
+  Assert.Equal('first', H.Focus(S));
+  H.Press(var S, Key.Home);
+  H.At(var S, Left + 4, Top + 7);
+  Assert.Equal(7, H.Model(S).Row);
+  H.At(var S, Left + 4, Top + 7);
+  Assert.Equal(7, H.Model(S).Opened);
+  Assert.Equal(7, H.Model(S).Row);
+  H.Close(var S);
+end procedure;
+
+end unit;
+

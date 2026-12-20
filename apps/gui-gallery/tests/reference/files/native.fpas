@@ -1,0 +1,317 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Files.Native;
+
+uses Std.Interop.C as C;
+
+uses Tests.Reference.Grid.Native as Grid;
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI Browser layout.
+@C.Layout
+public type Browser = record
+  // CUI Reserved field.
+  public Reserved: int32 := 0;
+  // CUI Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // CUI Height field.
+  public Height: Raw.Extent := Raw.Extent();
+  // CUI Filter field.
+  public Filter: option of cpointer of C.Char := None;
+  // CUI Folders field.
+  public Folders: boolean := false;
+  // CUI Hidden field.
+  public Hidden: boolean := false;
+  // CUI NoPlaces field.
+  public NoPlaces: boolean := false;
+  // CUI Places field.
+  public Places: option of cpointer of C.Untyped := None;
+  // CUI Count field.
+  public Count: int32 := 0;
+  // CUI List field.
+  public List: option of cpointer of C.Untyped := None;
+  // CUI User field.
+  public User: option of cpointer of C.Untyped := None;
+  // CUI Maximum field.
+  public Maximum: int32 := 0;
+end record;
+
+// CUI Selection layout.
+@C.Layout
+public type Selection = record
+  // CUI Picked field.
+  public Picked: option of cpointer of C.Char := None;
+  // CUI Selected field.
+  public Selected: option of cpointer of C.Char := None;
+  // CUI Navigated field.
+  public Navigated: boolean := false;
+  // CUI Failed field.
+  public Failed: boolean := false;
+end record;
+
+// CUI Picker layout.
+@C.Layout
+public type Picker = record
+  // CUI Reserved field.
+  public Reserved: int32 := 0;
+  // CUI Title field.
+  public Title: option of cpointer of C.Char := None;
+  // CUI Save field.
+  public Save: boolean := false;
+  // CUI Folders field.
+  public Folders: boolean := false;
+  // CUI Start field.
+  public Start: option of cpointer of C.Char := None;
+  // CUI Name field.
+  public Name: option of cpointer of C.Char := None;
+  // CUI Filter field.
+  public Filter: option of cpointer of C.Char := None;
+  // CUI Label field.
+  public Label: option of cpointer of C.Char := None;
+  // CUI List field.
+  public List: option of cpointer of C.Untyped := None;
+  // CUI User field.
+  public User: option of cpointer of C.Untyped := None;
+end record;
+
+// CUI Node layout.
+@C.Layout
+public type Node = record
+  // CUI Parent field.
+  public Parent: int32;
+  // CUI Child field.
+  public Child: int32;
+  // CUI Sibling field.
+  public Sibling: int32;
+  // CUI Flags field.
+  public Flags: uint32;
+end record;
+
+// Return a frame label for the row index in the supplied table.
+public type LabelFn = cpointer of function(
+  Data: cpointer of C.Untyped;
+  Index: int32
+): cpointer of C.Char;
+
+// CUI Table layout.
+@C.Layout
+public type Table = record
+  // CUI Reserved field.
+  public Reserved: int32 := 0;
+  // CUI Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // CUI Height field.
+  public Height: Raw.Extent;
+  // CUI RowHeight field.
+  public RowHeight: float32 := 0.0;
+  // CUI Root field.
+  public Root: int32;
+  // CUI Sort field.
+  public Sort: option of cpointer of C.Untyped := None;
+  // CUI Cursor field.
+  public Cursor: cpointer of int32;
+  // CUI Guides field.
+  public Guides: boolean := false;
+  // CUI Label field.
+  public Label: LabelFn;
+  // CUI Data field.
+  public Data: cpointer of C.Untyped;
+  // CUI Draggable field.
+  public Draggable: boolean := false;
+  // CUI CanDrop field.
+  public CanDrop: option of cpointer of C.Untyped := None;
+end record;
+
+// CUI Events layout.
+@C.Layout
+public type Events = record
+  // CUI Activated field.
+  public Activated: int32;
+  // CUI Expanded field.
+  public Expanded: int32;
+  // CUI Collapsed field.
+  public Collapsed: int32;
+  // CUI Load field.
+  public Load: option of cpointer of C.Untyped := None;
+  // CUI LoadCount field.
+  public LoadCount: int32;
+  // CUI SelectionChanged field.
+  public SelectionChanged: boolean;
+  // CUI SortChanged field.
+  public SortChanged: boolean;
+  // CUI Dropped field.
+  public Dropped: option of cpointer of int32;
+  // CUI Count field.
+  public Count: int32;
+  // CUI Target field.
+  public Target: int32;
+  // CUI Where field.
+  public Where: int32;
+end record;
+
+// CUI Console layout.
+@C.Layout
+public type Console = record
+  // CUI Reserved field.
+  public Reserved: int32 := 0;
+  // CUI Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // CUI Height field.
+  public Height: float32 := 300.0;
+  // CUI Size field.
+  public Size: float32 := 0.0;
+  // CUI Prompt field.
+  public Prompt: option of cpointer of C.Char := None;
+  // CUI NoInput field.
+  public NoInput: boolean := false;
+end record;
+
+// CUI Result layout.
+@C.Layout
+public type Result = record
+  // CUI Command field.
+  public Command: option of cpointer of C.Char := None;
+  // CUI Interrupt field.
+  public Interrupt: boolean := false;
+end record;
+
+// CUI Line layout.
+@C.Layout
+public type Line = record
+  // CUI Offset field.
+  public Offset: uint32;
+  // CUI Length field.
+  public Length: uint32;
+  // CUI Cells field.
+  public Cells: uint32;
+end record;
+
+// CUI Buffer layout.
+@C.Layout
+public type Buffer = record
+  // CUI Text field.
+  public Text: cpointer of C.Char;
+  // CUI Capacity field.
+  public Capacity: uint32;
+  // CUI Lines field.
+  public Lines: cpointer of Line;
+  // CUI Limit field.
+  public Limit: int32;
+  // CUI First field.
+  public First: int32;
+  // CUI Count field.
+  public Count: int32;
+  // CUI Tail field.
+  public Tail: uint32;
+  // CUI Total field.
+  public Total: uint64;
+  // CUI Parser0 field.
+  public Parser0: uint64;
+  // CUI Parser1 field.
+  public Parser1: uint64;
+  // CUI Parser2 field.
+  public Parser2: uint64;
+  // CUI Parser3 field.
+  public Parser3: uint64;
+  // CUI Cr field.
+  public Cr: boolean;
+end record;
+
+// Show Path in Ui under Id with Options and return the selection. Path holds Capacity bytes.
+public function Browse(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Path: cpointer of C.Char;
+  Capacity: C.Size;
+  Options: cpointer of Browser
+): Selection external Cui name 'cui_file_browser_ex';
+
+// Show Visible dialog Id in Ui with Options. Return true after writing Path within Capacity.
+public function Pick(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Visible: cpointer of boolean;
+  Path: cpointer of C.Char;
+  Capacity: C.Size;
+  Options: cpointer of Picker
+): boolean external Cui name 'cui_file_picker_ex';
+
+// Start Id in Ui with Width Columns, Count Rows and Options.
+public procedure Start(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Columns: cpointer of Grid.Column;
+  Width: int32;
+  Rows: cpointer of Node;
+  Count: int32;
+  Options: cpointer of Table
+) external Cui name 'cui_tree_table_begin_ex';
+
+// Return the next visible row in Ui or minus one.
+public function Row(Ui: Raw.Context): int32 external Cui name 'cui_tree_table_row';
+
+// Draw Name and Icon in Ui.
+public procedure NameCell(
+  Ui: Raw.Context;
+  Name: cpointer of C.Char;
+  Icon: cpointer of C.Char
+) external Cui name 'cui_tree_table_name';
+
+// Draw Text in Ui.
+public procedure Cell(
+  Ui: Raw.Context;
+  Text: cpointer of C.Char
+) external Cui name 'cui_data_grid_cell_text';
+
+// Close the table in Ui and return its events.
+public function Finish(Ui: Raw.Context): Events external Cui name 'cui_tree_table_end';
+
+// Move Amount Items in Count Rows at Position near Target. Return the updated Root.
+public function Move(
+  Rows: cpointer of Node;
+  Count: int32;
+  Root: int32;
+  Items: cpointer of int32;
+  Amount: int32;
+  Target: int32;
+  Position: int32
+): int32 external Cui name 'cui_tree_move';
+
+// Return true for an open menu of Id in Ui and set Index.
+public function Menu(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Index: cpointer of int32
+): boolean external Cui name 'cui_tree_table_menu_begin';
+
+// Close the menu in Ui.
+public procedure EndMenu(Ui: Raw.Context) external Cui name 'cui_tree_table_menu_end';
+
+// Prepare Data with Capacity bytes of Text and Count Lines.
+public procedure Init(
+  Data: cpointer of Buffer;
+  Text: cpointer of C.Char;
+  Capacity: C.Size;
+  Lines: cpointer of Line;
+  Count: int32
+) external Cui name 'cui_terminal_init';
+
+// Append Length bytes of Text to Data, or all bytes for minus one.
+public procedure Append(
+  Data: cpointer of Buffer;
+  Text: string;
+  Length: int32
+) external Cui name 'cui_terminal_write';
+
+// Draw Data in Ui under Id with Options and return command input.
+public function Terminal(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Data: cpointer of Buffer;
+  Options: cpointer of Console
+): Result external Cui name 'cui_terminal_ex';
+
+end unit;
+

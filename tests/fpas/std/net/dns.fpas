@@ -1,0 +1,92 @@
+// [Documentation](../../../../docs/pascal/std/net/dns.md#tests)
+
+unit Tests.Fpas.Std.Net.Dns;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Net.Dns as Dns;
+uses Std.Net.Sockets as Net;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure ResolvesLocalNamesAndNumericAddresses();
+begin
+  Assert.Equal(['127.0.0.1'], Dns.Resolve('127.0.0.1').Unwrap());
+  Assert.Equal(['::1'], Dns.Resolve('0:0:0:0:0:0:0:1').Unwrap());
+  const Local: array of string := Dns.Resolve('localhost').Unwrap();
+  Assert.IsTrue(('127.0.0.1' in Local) or ('::1' in Local));
+  for First: int64 := 0 to Local.Length() - 1 do
+    for Next: int64 := First + 1 to Local.Length() - 1 do
+      Assert.IsTrue(Local[First] <> Local[Next]);
+    end for;
+  end for;
+end procedure;
+
+function ResolveInScope(
+  Scope: Tasks.Scope;
+  Address: string
+): result of (array of string, Dns.DnsError);
+begin
+  const Lookup: Tasks.Handle of (array of string, Dns.DnsError) := Tasks.Start(
+    Scope, function(): result of (array of string, Dns.DnsError) begin
+      return Dns.Resolve(Address);
+    end function
+  );
+  case Tasks.Join(Lookup) of
+    when Some(const Answer: result of (array of string, Dns.DnsError)):
+      return Answer;
+    when None:
+      panic('The lookup task did not finish');
+  end case;
+end function;
+
+@Test.Fact
+procedure ResolvesInAnIoTask();
+begin
+  const Addresses: array of string := Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of (array of string, Dns.DnsError) begin
+      return ResolveInScope(WithinScope, '127.0.0.1');
+    end function, 1
+  ).Unwrap();
+  Assert.Equal(['127.0.0.1'], Addresses);
+end procedure;
+
+@Test.Fact
+procedure RejectsMalformedNames();
+begin
+  Assert.IsTrue(Dns.Resolve('') is Error(Dns.DnsError.InvalidName));
+  Assert.IsTrue(Dns.Resolve('localhost/other') is Error(Dns.DnsError.InvalidName));
+  Assert.IsTrue(Dns.Resolve('localhost'#0'other') is Error(Dns.DnsError.InvalidName));
+  Assert.IsTrue(Dns.Resolve('localhost ') is Error(Dns.DnsError.InvalidName));
+end procedure;
+
+@Test.Theory
+@Test.InlineData('127.0.0.1')
+@Test.InlineData('::1')
+procedure ResolvedAddressesWorkWithBothTransports(Literal: string);
+begin
+  const Resolved: array of string := Dns.Resolve(Literal).Unwrap();
+  const Address: string := Resolved[0];
+  const Local: Net.Endpoint := Net.Endpoint(Address := Address, Port := 0);
+  using const Listener: Net.TcpListener := Net.ListenTcp(Local).Unwrap();
+  const TcpAt: Net.Endpoint := Net.Endpoint(
+    Address := Address,
+    Port := Net.LocalPort(Listener).Unwrap()
+  );
+  using const TcpClient: Net.TcpStream := Net.ConnectTcp(TcpAt, 2000).Unwrap();
+  using const Peer: Net.TcpStream := Net.Accept(Listener, 2000).Unwrap();
+  discard Net.Write(TcpClient, [7], 2000).Unwrap();
+  Assert.Equal([cast 7 as uint8], Net.Read(Peer, 1, 2000).Unwrap());
+
+  using const Receiver: Net.UdpSocket := Net.BindUdp(Local).Unwrap();
+  using const Sender: Net.UdpSocket := Net.BindUdp(Local).Unwrap();
+  const UdpAt: Net.Endpoint := Net.Endpoint(
+    Address := Address,
+    Port := Net.UdpLocalPort(Receiver).Unwrap()
+  );
+  discard Net.SendTo(Sender, UdpAt, [8], 2000).Unwrap();
+  Assert.Equal([cast 8 as uint8], Net.ReceiveFrom(Receiver, 1, 2000).Unwrap().Data);
+end procedure;
+
+end unit;
+

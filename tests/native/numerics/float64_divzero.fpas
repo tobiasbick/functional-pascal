@@ -1,0 +1,15 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program NativeFloat64DivZero;
+
+function DivideByNegated(Value: float64): float64;
+begin
+  return 1.0 / -Value;
+end function;
+
+begin
+  discard DivideByNegated(0.0);
+end;
+
+end program;
+

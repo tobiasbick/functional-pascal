@@ -1,0 +1,115 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-directory-watches)
+
+unit Native.Runtime.Host.Filesystem.Watches.LinuxLabels;
+
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Locate(Labels: Mem.Address; Count: uint64; Identifier: uint64): uint64;
+begin
+  if Count = cast 0 as uint64 or Mem.LoadU64(
+    Labels,
+    (Count - cast 1 as uint64) * cast 16 as uint64
+  ) < Identifier
+  then
+    return Count;
+  end if;
+  var First: uint64 := cast 0 as uint64;
+  var Past: uint64 := Count;
+  while First < Past do
+    const Middle: uint64 := First + (Past - First) div cast 2 as uint64;
+    if Mem.LoadU64(Labels, Middle * cast 16 as uint64) < Identifier then
+      First := Middle + cast 1 as uint64;
+    else
+      Past := Middle;
+    end if;
+  end while;
+
+  return First;
+end function;
+
+// Return the borrowed path for Identifier in State, or null if absent.
+@Rt.Routine
+public function Find(State: Mem.Address; Identifier: uint64): Mem.Address;
+begin
+  const Labels: Mem.Address := Mem.LoadAddress(State, cast 48 as uint64);
+  const Count: uint64 := Mem.LoadU64(State, cast 32 as uint64);
+  const Index: uint64 := Locate(Labels, Count, Identifier);
+  const At: uint64 := Index * cast 16 as uint64;
+  if Index < Count and Mem.LoadU64(Labels, At) = Identifier then
+    return Mem.LoadAddress(Labels, At + cast 8 as uint64);
+  end if;
+
+  return Mem.NullAddress;
+end function;
+
+// Copy Relative into State under Identifier. Report errors in Reply.
+@Rt.Routine
+public procedure Save(
+  State: Mem.Address;
+  Identifier: uint64;
+  Relative: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  const Count: uint64 := Mem.LoadU64(State, cast 32 as uint64);
+  const Capacity: uint64 := Mem.LoadU64(State, cast 40 as uint64);
+  var Labels: Mem.Address := Mem.LoadAddress(State, cast 48 as uint64);
+  const Index: uint64 := Locate(Labels, Count, Identifier);
+  if Index < Count and Mem.LoadU64(Labels, Index * cast 16 as uint64) = Identifier then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+
+  if Count = Capacity then
+    const Grown: uint64 := if Capacity = cast 0 as uint64 then
+      cast 16 as uint64
+    else
+      Capacity * cast 2 as uint64
+    end if;
+    const Table: Mem.Address := Mem.Allocate(Grown * cast 16 as uint64);
+    if Table = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+      return;
+    end if;
+
+    if Count <> cast 0 as uint64 then
+      Mem.Copy(Table, Labels, Count * cast 16 as uint64);
+    end if;
+
+    Mem.Free(Labels);
+    Labels := Table;
+    Mem.StoreAddress(State, cast 48 as uint64, Table);
+    Mem.StoreU64(State, cast 40 as uint64, Grown);
+  end if;
+  const Length: uint64 := Text.TextLength(Relative) + cast 1 as uint64;
+  const Copy: Mem.Address := Mem.Allocate(Length);
+  if Copy = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  Mem.Copy(Copy, Relative, Length);
+  // Keep descriptors sorted. The kernel normally assigns them in ascending order.
+  var Position: uint64 := Count;
+  while Position > Index do
+    const Offset: uint64 := Position * cast 16 as uint64;
+    Mem.StoreU64(Labels, Offset, Mem.LoadU64(Labels, Offset - cast 16 as uint64));
+    Mem.StoreAddress(
+      Labels,
+      Offset + cast 8 as uint64,
+      Mem.LoadAddress(Labels, Offset - cast 8 as uint64)
+    );
+    Position := Position - cast 1 as uint64;
+  end while;
+
+  Mem.StoreU64(Labels, Index * cast 16 as uint64, Identifier);
+  Mem.StoreAddress(Labels, Index * cast 16 as uint64 + cast 8 as uint64, Copy);
+  Mem.StoreU64(State, cast 32 as uint64, Count + cast 1 as uint64);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,235 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Symbols.Units;
+
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.Diagnostics.Origin as Origin;
+
+// Intrinsic unit tag for console I/O.
+public const UnitConsole: int64 := 1;
+// Intrinsic unit tag for the native filesystem implementation.
+public const UnitFs: int64 := 2;
+// Intrinsic unit tag for process information.
+public const UnitProcess: int64 := 3;
+// Intrinsic unit tag for native child-process operations.
+public const UnitProcessNative: int64 := 4;
+// Intrinsic unit tag for compiler-supported test operations.
+public const UnitTestNative: int64 := 5;
+// Intrinsic unit tag for reflection operations supported by the compiler.
+public const UnitReflectionNative: int64 := 6;
+// Intrinsic unit tag for standalone local pipes.
+public const UnitPipesNative: int64 := 7;
+// Intrinsic unit for array and dictionary operations used by the SDK.
+public const UnitCollectionsNative: int64 := 9;
+// Intrinsic unit for untraced address allocation and eight-byte access.
+public const UnitMemory: int64 := 10;
+// Intrinsic unit for the runtime-routine annotation.
+public const UnitRuntime: int64 := 11;
+// Intrinsic unit for the shared frame and object layout.
+public const UnitLayout: int64 := 12;
+// Intrinsic unit for task scope operations used by Std.Execution.Tasks.
+public const UnitExecutionNative: int64 := 13;
+// Intrinsic unit for weak references used by Std.Memory.
+public const UnitMemoryNative: int64 := 14;
+// Intrinsic unit for the operating system generator used by Std.Crypto.Random.
+public const UnitCryptoNative: int64 := 15;
+// Intrinsic unit for the native sockets used by Std.Net.Sockets.
+public const UnitSocketsNative: int64 := 16;
+// Restricted system resolver intrinsics used by Std.Net.Dns.
+public const UnitDnsNative: int64 := 17;
+// Restricted TLS intrinsics used by Std.Net.Tls.
+public const UnitTlsNative: int64 := 18;
+// Restricted C memory intrinsics used by Std.Interop.C.
+public const UnitInteropNative: int64 := 19;
+
+// Unit name, project, and aliases saved before entering another compilation context.
+public type UnitContext = record
+  // Qualified name of the active unit, empty in the main program.
+  public UnitName: string;
+  // Manifest owning the active source unit.
+  public ProjectPath: string;
+  // Intrinsic aliases mapped to the corresponding unit tags.
+  public Intrinsics: dict of string to int64;
+  // Unit aliases mapped to qualified names of imported source units.
+  public Imports: dict of string to string;
+end record;
+
+var Units: dict of string to int64 := [:];
+var UserUnits: dict of string to string := [:];
+var UnitExports: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+var CurrentUnit: string := '';
+var CurrentProject: string := '';
+var EntryProject: string := '';
+
+// Clear visible exports, aliases, and the active context.
+public procedure Reset();
+begin
+  Units := [:];
+  UserUnits := [:];
+  UnitExports := Maps.Empty(Maps.HashText);
+  CurrentUnit := '';
+  CurrentProject := '';
+  EntryProject := '';
+end procedure;
+
+// Set Path as the root project's manifest and initial source context.
+public procedure UseRootProject(Path: string);
+begin
+  CurrentProject := Path;
+  EntryProject := Path;
+end procedure;
+
+// Return the name of the active unit, or an empty string in program source.
+public function ActiveUnit(): string;
+begin
+  return CurrentUnit;
+end function;
+
+// Return the manifest path owning the active unit.
+public function ActiveProject(): string;
+begin
+  return CurrentProject;
+end function;
+
+// Return the manifest path of the entry project.
+public function RootProject(): string;
+begin
+  return EntryProject;
+end function;
+
+// Return the active unit identity, project, and alias tables.
+public function SaveUnit(): UnitContext;
+begin
+  return UnitContext(
+    UnitName := CurrentUnit,
+    ProjectPath := CurrentProject,
+    Intrinsics := Units,
+    Imports := UserUnits
+  );
+end function;
+
+// Enter Name in OwnerProject with empty alias tables and return the previous context.
+public function EnterUnit(Name: string; OwnerProject: string): UnitContext;
+begin
+  const Saved: UnitContext := SaveUnit();
+  CurrentUnit := Name;
+  CurrentProject := OwnerProject;
+  Units := [:];
+  UserUnits := [:];
+  return Saved;
+end function;
+
+// Restore the unit and alias tables in Saved.
+public procedure LeaveUnit(Saved: UnitContext);
+begin
+  CurrentUnit := Saved.UnitName;
+  CurrentProject := Saved.ProjectPath;
+  Units := Saved.Intrinsics;
+  UserUnits := Saved.Imports;
+end procedure;
+
+// Reject Alias at byte Position if it duplicates an intrinsic or user-unit alias.
+public procedure CheckUniqueAlias(Alias: string; Position: int64);
+begin
+  if (Alias in Units) or (Alias in UserUnits) then
+    Origin.FailAt(Position, 'Duplicate unit alias ' + Alias);
+  end if;
+end procedure;
+
+// Bind Alias to UnitId, with Position used for duplicate diagnostics.
+public procedure BindIntrinsic(Alias: string; UnitId: int64; Position: int64);
+begin
+  CheckUniqueAlias(Alias, Position);
+  Units[Alias] := UnitId;
+end procedure;
+
+// Bind Alias to qualified UnitName, with Position used for duplicate diagnostics.
+public procedure BindUserUnit(Alias: string; UnitName: string; Position: int64);
+begin
+  CheckUniqueAlias(Alias, Position);
+  UserUnits[Alias] := UnitName;
+end procedure;
+
+// Return the intrinsic unit tag bound to Alias, or None if absent.
+public function LookupIntrinsic(Alias: string): option of int64;
+begin
+  if Alias in Units then
+    return Some(Units[Alias]);
+  end if;
+
+  return None;
+end function;
+
+// Return whether Alias denotes an imported source unit.
+public function IsUserUnit(Alias: string): boolean;
+begin
+  return Alias in UserUnits;
+end function;
+
+// Return the source unit named by Alias, or an empty string if none is bound.
+public function AliasedUnit(Alias: string): string;
+begin
+  return if Alias in UserUnits then
+    UserUnits[Alias]
+  else
+    ''
+  end if;
+end function;
+
+// Return whether Alias denotes the standard reflection unit.
+public function IsReflectionAlias(Alias: string): boolean;
+begin
+  return (Alias in UserUnits) and (UserUnits[Alias] = 'Std.Reflection');
+end function;
+
+// Register Name as a public symbol of the active unit.
+public procedure ExportName(Name: string);
+begin
+  Maps.Set(var UnitExports, ScopedName(Name), true);
+end procedure;
+
+// Split a qualified name at its first dot separator.
+public type PathName = record
+  // Alias or first name component.
+  public First: string;
+  // Remaining name, or empty for an unqualified name.
+  public Rest: string;
+end record;
+
+// Return the first name component and the remainder of Spelling.
+public function SplitPath(Spelling: string): PathName;
+begin
+  case Strings.SplitOnce(Spelling, '.') of
+    when Some(const Parts: Strings.SplitResult):
+      return PathName(First := Parts.Before, Rest := Parts.After);
+    when None:
+      return PathName(First := Spelling, Rest := '');
+  end case;
+end function;
+
+// Return Name qualified by the active unit when one is set.
+public function ScopedName(Name: string): string;
+begin
+  if CurrentUnit = '' then
+    return Name;
+  end if;
+
+  return CurrentUnit + '.' + Name;
+end function;
+
+// Return the exported key for Member of Alias. Position locates an unknown member.
+public function ExportedKey(Alias: string; Member: string; Position: int64): string;
+begin
+  const UnitName: string := UserUnits[Alias];
+  const Key: string := UnitName + '.' + Member;
+  if not Maps.Contains(UnitExports, Key) then
+    Origin.FailAt(Position, 'Unit does not export ' + Member);
+  end if;
+
+  return Key;
+end function;
+
+end unit;
+

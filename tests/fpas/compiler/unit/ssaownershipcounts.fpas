@@ -1,0 +1,136 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-ownership.md#count-audit)
+
+unit Tests.Fpas.Compiler.Unit.SsaOwnershipCounts;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Ownership.Planner as Planner;
+uses Compiler.Ssa.Program as Program;
+uses Tests.Fpas.Compiler.Unit.Ownership.Audit as Audit;
+
+function DuplicateFields(): Arc.Site;
+begin
+  const Prog: Program.Module := Program.Module(
+    Types := [
+      Program.TypeDesc(Kind := Program.KindRecord, FieldTypes := [Op.TypeString, Op.TypeString])
+    ]
+  );
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [Op.TypeString],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := Program.FirstDescriptor,
+    ValueTypes := [Op.TypeString, Program.FirstDescriptor],
+    ValueRoles := [Op.RoleValue, Op.RoleValue],
+    ValueTraced := [true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 1, Inputs := [0, 0])
+        ],
+        Terminator := Op.TermReturn, Operand := 1
+      )
+    ]
+  );
+  return Planner.Build(Prog, Graph).Blocks[0].Operations[0];
+end function;
+
+// Apply the count effects of one constructor. The two physical fields follow the source fixture.
+function Construct(Site: Arc.Site): Audit.Heap;
+begin
+  var State: Audit.Heap := Audit.Heap();
+  const Child: int64 := Audit.Allocate(var State, 10, 'argument');
+  State.Frames := [Child];
+  for Action: Arc.Use in Site.Inputs do
+    if Action = Arc.Use.Retain then
+      Audit.Observe(var State, Child, Audit.Event.Retain, 'before constructor');
+    end if;
+  end for;
+  const Parent: int64 := Audit.Allocate(var State, 20, 'constructor');
+  State.Objects[Parent].Fields := [Child, Child];
+  State.Frames := [Parent];
+  Audit.Observe(var State, Child, Audit.Event.Transfer, 'fields');
+  return State;
+end function;
+
+@Test.Fact
+procedure RecountsPhysicalFieldsWithoutConsultingTheTransferPlan();
+begin
+  const Site: Arc.Site := DuplicateFields();
+  var State: Audit.Heap := Construct(Site);
+  Assert.Equal(2, State.Objects[0].Count);
+  Assert.Equal('', Audit.Inspect(State, true, false));
+
+  var Broken: Arc.Site := Site;
+  Broken.Inputs := [Arc.Use.Move, Arc.Use.Move];
+  Assert.Equal(
+    'object 0: count 1, slots 2 (argument, fields)',
+    Audit.Inspect(Construct(Broken), false, false)
+  );
+  Audit.Observe(var State, 0, Audit.Event.Drop, 'extra drop');
+  Assert.ContainsText('count 1, slots 2 (fields, extra drop)', Audit.Inspect(State, false, false));
+
+  State := Construct(Site);
+  State.Objects[1].Fields[1] := -1;
+  Assert.ContainsText('count 2, slots 1', Audit.Inspect(State, false, false));
+end procedure;
+
+@Test.Fact
+procedure DetectsAForgottenQueueSlotAndDistinguishesACycleFromARoot();
+begin
+  var State: Audit.Heap := Audit.Heap();
+  const Box: int64 := Audit.Allocate(var State, 10, 'mailbox');
+  State.Tables := [Box];
+  Audit.Observe(var State, Box, Audit.Event.Publish, 'send');
+  Assert.Equal('', Audit.Inspect(State, true, false));
+  State.Frames := [Box];
+  Audit.Observe(var State, Box, Audit.Event.Transfer, 'receive');
+  Assert.ContainsText('count 1, slots 2', Audit.Inspect(State, false, false));
+  State.Tables := [-1];
+  Assert.Equal('', Audit.Inspect(State, true, false));
+
+  State.Frames := [];
+  State.Objects[Box].Fields := [Box];
+  Assert.Equal('', Audit.Inspect(State, false, false));
+  Assert.ContainsText('unreachable after collection', Audit.Inspect(State, true, false));
+  State.Objects[Box].Fields := [];
+  Audit.Observe(var State, Box, Audit.Event.Drop, 'unlink');
+  Audit.Observe(var State, Box, Audit.Event.Release, 'reclaim');
+  Assert.Equal('', Audit.Inspect(State, true, true));
+end procedure;
+
+@Test.Fact
+procedure IgnoresWeakTargetsAndRejectsAnOldIdentityAfterImmediateAddressReuse();
+begin
+  var State: Audit.Heap := Audit.Heap();
+  const Text: int64 := Audit.Allocate(var State, 10, 'text');
+  const Cell: int64 := Audit.Allocate(var State, 20, 'cell');
+  State.Objects[Cell].Weak := Text;
+  State.Globals := [Cell, Text];
+  Assert.Equal('', Audit.Inspect(State, true, false));
+
+  Audit.Observe(var State, Text, Audit.Event.Promote, 'promotion');
+  State.Foreign := [Text];
+  Assert.Equal('', Audit.Inspect(State, true, false));
+  State.Globals := [Cell];
+  State.Foreign := [];
+  Audit.Observe(var State, Text, Audit.Event.Drop, 'global');
+  Audit.Observe(var State, Text, Audit.Event.Drop, 'unpin');
+  Audit.Observe(var State, Text, Audit.Event.Release, 'release');
+  Assert.Equal('', Audit.Inspect(State, true, false));
+  const Next: int64 := Audit.Allocate(var State, 10, 'new text');
+  State.Frames := [Next];
+  Assert.Equal('', Audit.Inspect(State, true, false));
+  Assert.ContainsText('live at teardown', Audit.Inspect(State, true, true));
+  State.Frames := [Text];
+  Assert.ContainsText('object 0: stale reference', Audit.Inspect(State, true, false));
+end procedure;
+
+end unit;
+

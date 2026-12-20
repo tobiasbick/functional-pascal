@@ -1,0 +1,451 @@
+// [Documentation](../../../docs/pascal/std/interop-c.md#test-libraries)
+
+program FfiValuesClient;
+
+uses Std.Console as Console;
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+uses Std.Text.Strings as Strings;
+
+library Values
+  windows 'fpas-ffi-values.dll';
+  linux 'libfpas-ffi-values.so';
+end library;
+
+type Handle = opaque;
+
+@C.Enum
+type Mode = enum
+  Off = 0;
+  Fast = 3;
+  Full = 7;
+end enum;
+
+@C.Layout
+type Pair = record
+  // Signed value in the C pair.
+  public Left: int32;
+  // Unsigned value in the C pair.
+  public Right: uint16;
+  // Tag bytes carried with the pair.
+  public Tags: array of uint8 length 4;
+end record;
+
+@C.Layout
+type FloatBox = record
+  // Raw bits of a C float.
+  public Small: C.Float32Bits;
+  // Raw bits of a C double.
+  public Large: C.Float64Bits;
+end record;
+
+function StaticString(Kind: int32): string external Values name 'ffi_values_static_string';
+
+function StaticOptString(
+  Kind: int32
+): option of string external Values name 'ffi_values_static_string';
+
+function OptionalIn(Text: option of string): int32 external Values name 'ffi_values_optional_in';
+
+function Describe(Value: int32): cpointer of C.Char external Values name 'ffi_values_describe';
+
+procedure FreeText(Text: cpointer of C.Char) external Values name 'ffi_values_free';
+
+function RawBytes(
+  Invalid: int32;
+  var Length: C.Size
+): cpointer of C.Char external Values name 'ffi_values_raw_bytes';
+
+function Uppercase(
+  Buffer: cpointer of C.Char;
+  Capacity: C.Size
+): int32 external Values name 'ffi_values_uppercase';
+
+procedure FillNoNul(
+  Buffer: cpointer of C.Char;
+  Capacity: C.Size
+) external Values name 'ffi_values_fill_no_nul';
+
+function HandleOpen(): cpointer of Handle external Values name 'ffi_values_handle_open';
+
+procedure HandleFail(
+  Item: cpointer of Handle;
+  Code: int32
+) external Values name 'ffi_values_handle_fail';
+
+function HandleError(
+  Item: cpointer of Handle
+): string external Values name 'ffi_values_handle_error';
+
+procedure HandleClose(Item: cpointer of Handle) external Values name 'ffi_values_handle_close';
+
+function WideStaticPtr(
+  Kind: int32
+): cpointer of C.WChar external Values name 'ffi_values_wide_static';
+
+#if target.os = 'windows'
+function WideStatic(Kind: int32): C.WString external Values name 'ffi_values_wide_static';
+
+function WideStaticOpt(
+  Kind: int32
+): option of C.WString external Values name 'ffi_values_wide_static';
+
+function WideEcho(Input: C.WString): C.WString external Values name 'ffi_values_wide_echo';
+
+function WideEchoOpt(
+  Input: option of C.WString
+): option of C.WString external Values name 'ffi_values_wide_echo';
+
+function WideSum5(
+  A: option of C.WString;
+  B: option of C.WString;
+  CItem: option of C.WString;
+  D: option of C.WString;
+  E: option of C.WString
+): int32 external Values name 'ffi_values_wide_sum5';
+#endif
+function CopyBytes(
+  Target: cpointer of uint8;
+  var TargetLength: C.ULong;
+  Source: cpointer of uint8;
+  SourceLength: C.ULong
+): int32 external Values name 'ffi_values_copy';
+
+procedure OutScalars(
+  var I8: int8;
+  var I16: int16;
+  var I32: int32;
+  var I64: int64;
+  var U8: uint8;
+  var U16: uint16;
+  var U32: uint32;
+  var U64: uint64;
+  var F32: float32;
+  var F64: float64;
+  var Flag: boolean
+) external Values name 'ffi_values_out_scalars';
+
+procedure OutMore(
+  var Ch: C.Char;
+  var Lng: C.Long;
+  var ULng: C.ULong;
+  var Sz: C.Size;
+  var Diff: C.PtrDiff;
+  var WCh: C.WChar;
+  var Selected: Mode;
+  var Ptr: cpointer of uint8;
+  var OptPtr: option of cpointer of uint8;
+  var Fixed: array of uint8 length 4;
+  var Item: Pair
+) external Values name 'ffi_values_out_more';
+
+procedure OutBadBool(var Flag: boolean) external Values name 'ffi_values_out_bad_bool';
+
+procedure OutBadEnum(var Selected: Mode) external Values name 'ffi_values_out_bad_enum';
+
+procedure OutNanFloat(var Value: float64) external Values name 'ffi_values_out_nan64';
+
+procedure OutNanBits(var Value: C.Float64Bits) external Values name 'ffi_values_out_nan64';
+
+function Float32Special(
+  Kind: int32
+): C.Float32Bits external Values name 'ffi_values_float32_special';
+
+function Float64Special(
+  Kind: int32
+): C.Float64Bits external Values name 'ffi_values_float64_special';
+
+function Float32Classify(
+  Value: C.Float32Bits
+): int32 external Values name 'ffi_values_float32_classify';
+
+function Float64Classify(
+  Value: C.Float64Bits
+): int32 external Values name 'ffi_values_float64_classify';
+
+@C.SaveError
+function OpenEntry(Name: string): int32 external Values name 'ffi_values_open';
+
+function ClobberError(Code: int32): float64 external Values name 'ffi_values_set_error_double';
+
+@C.SaveError
+function SaveErrorDouble(Code: int32): float64 external Values name 'ffi_values_set_error_double';
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure CheckStrings();
+begin
+  Check(StaticString(0) = 'static-hello', 'static string');
+  Check(StaticString(1) = '', 'empty static string');
+  Check(StaticString(2) = 'Grüße 🚀', 'utf8 static string');
+  Check(StaticOptString(0) = Some('static-hello'), 'some static string');
+  Check(StaticOptString(3) = None, 'null optional string');
+  Check(OptionalIn(None) = -1, 'null optional input');
+  Check(OptionalIn(Some('hello')) = 5, 'some optional input');
+  // A decoded slice ending at an allocation boundary still needs its own terminator.
+  const Decoded: string := Strings.Slice('>0123456789abcdef!', 1, 16);
+  Check(OptionalIn(Some(Decoded)) = 16, 'NUL after aligned UTF-8 slice');
+  Check(OptionalIn(Some('')) = 0, 'empty optional input');
+
+  const Owned: cpointer of C.Char := Describe(42);
+  const Copied: string := C.CopyText(Owned);
+  FreeText(Owned);
+  Check(Copied = 'value=42', 'owned copy text');
+
+  var ByteCount: C.Size := C.ToSize(0);
+  const Raw: cpointer of C.Char := RawBytes(0, var ByteCount);
+  Check(C.FromSize(ByteCount) = 5, 'raw byte count');
+  const WithNul: string := C.CopyTextBytes(Raw, C.FromSize(ByteCount));
+  Check(WithNul = 'ab'#0'cd', 'copy text bytes with nul');
+
+  const Item: cpointer of Handle := HandleOpen();
+  Check(HandleError(Item) = 'ok', 'initial handle error');
+  HandleFail(Item, 19);
+  Check(HandleError(Item) = 'handle-error-19', 'borrowed handle error');
+  HandleClose(Item);
+
+  using const Writable: C.Block of C.Char := C.TextBlock('hello world');
+  Check(Writable.Count() = 12, 'text block count');
+  Check(Uppercase(Writable.Address(), C.ToSize(Writable.Count())) = 11, 'uppercase count');
+  Check(Writable.Text() = 'HELLO WORLD', 'writable block text');
+
+  using const EmptyBlock: C.Block of C.Char := C.TextBlock('');
+  Check(EmptyBlock.Count() = 1, 'empty text block count');
+  Check(EmptyBlock.Text() = '', 'empty text block read');
+
+  using const UnicodeBlock: C.Block of C.Char := C.TextBlock('Grüße 🚀');
+  Check(UnicodeBlock.Text() = 'Grüße 🚀', 'unicode text block');
+  Console.WriteLn('strings-ok');
+end procedure;
+
+procedure CheckWideStrings();
+begin
+  Check(C.CopyWideText(WideStaticPtr(0)) = 'Grüße 🚀', 'copy wide text');
+  Check(C.CopyWideText(WideStaticPtr(1)) = '', 'copy empty wide text');
+#if target.os = 'windows'
+  Check(cast WideStatic(0) as string = 'Grüße 🚀', 'wide static result');
+  Check(cast WideStatic(1) as string = '', 'wide empty result');
+  Check(WideStaticOpt(2) = None, 'wide null optional result');
+  Check(WideStaticOpt(0) = Some(cast 'Grüße 🚀' as C.WString), 'wide some optional result');
+  Check(
+    cast WideEcho(cast 'Grüße 🚀' as C.WString) as string = 'Grüße 🚀',
+    'wide echo smp'
+  );
+  Check(cast WideEcho(cast '' as C.WString) as string = '', 'wide echo empty');
+  Check(WideEchoOpt(None) = None, 'wide echo none');
+  Check(
+    WideEchoOpt(Some(cast 'ÄÖÜ 🚀' as C.WString)) = Some(cast 'ÄÖÜ 🚀' as C.WString),
+    'wide echo some'
+  );
+  const Units: int32 := WideSum5(
+    Some(cast 'ab' as C.WString),
+    None,
+    Some(cast '🚀' as C.WString),
+    Some(cast 'ü' as C.WString),
+    Some(cast 'xyz' as C.WString)
+  );
+  Check(Units = 8, 'wide sum5 spilled arg');
+#endif
+  Console.WriteLn('wide-ok');
+end procedure;
+
+procedure CheckOutputParams();
+begin
+  using const Input: C.Block of uint8 := C.Allocate(5);
+  using const Output: C.Block of uint8 := C.Allocate(8);
+  for Index: int64 := 0 to 4 do
+    Input.Store(Index, cast (Index + 10) as uint8);
+  end for;
+
+  var Length: C.ULong := C.ToULong(Output.Count());
+  Check(
+    CopyBytes(Output.Address(), var Length, Input.Address(), C.ToULong(Input.Count())) = 0,
+    'copy bytes status'
+  );
+  Check(C.FromULong(Length) = 5, 'copy bytes length');
+  Check(Output.Load(4) = 14, 'copy bytes payload');
+
+  var I8: int8 := 10;
+  var I16: int16 := -20;
+  var I32: int32 := 15;
+  var I64: int64 := 5;
+  var U8: uint8 := 4;
+  var U16: uint16 := 10;
+  var U32: uint32 := 1;
+  var U64: uint64 := 2;
+  var F32: float32 := 1.25;
+  var F64: float64 := -3.5;
+  var Flag: boolean := false;
+  OutScalars(
+    var I8, var I16, var I32, var I64, var U8, var U16, var U32, var U64, var F32, var F64,
+    var Flag
+  );
+  Check((I8 = 5) and (I16 = 80) and (I32 = 30) and (I64 = 10000000005), 'out signed');
+  Check((U8 = 7) and (U16 = 510) and (U32 = 70001) and (U64 = 9000000002), 'out unsigned');
+  Check((F32 = 1.75) and (F64 = -7.0) and Flag, 'out float and bool');
+
+  var Ch: C.Char := C.ToChar(65);
+  var Lng: C.Long := C.ToLong(50);
+  var ULng: C.ULong := C.ToULong(60);
+  var Sz: C.Size := C.ToSize(70);
+  var Diff: C.PtrDiff := C.ToPtrDiff(80);
+  var WCh: C.WChar := C.ToWChar(90);
+  var Selected: Mode := Mode.Off;
+  var Ptr: cpointer of uint8 := Input.Address();
+  var OptPtr: option of cpointer of uint8 := None;
+  var Fixed: array of uint8 length 4 := [1, 2, 3, 4];
+  var Item: Pair := Pair(Left := 3, Right := 4, Tags := [1, 2, 3, 4]);
+  OutMore(
+    var Ch, var Lng, var ULng, var Sz, var Diff, var WCh, var Selected, var Ptr, var OptPtr,
+    var Fixed, var Item
+  );
+  Check(
+    (C.FromChar(Ch) = 66) and (C.FromLong(Lng) = 40) and (C.FromULong(ULng) = 80),
+    'out c ints'
+  );
+  Check(
+    (C.FromSize(Sz) = 100) and (C.FromPtrDiff(Diff) = 40) and (C.FromWChar(WCh) = 92),
+    'out c sizes'
+  );
+  Check(Selected = Mode.Fast, 'out enum');
+  Check((C.Load(Ptr) = 11) and (OptPtr = Some(Ptr)), 'out pointers');
+  Check(Fixed = [11, 12, 13, 14], 'out fixed array');
+  Check((Item.Left = 14) and (Item.Right = 26) and (Item.Tags = [9, 2, 3, 4]), 'out struct');
+
+  var NanBits: C.Float64Bits := C.FromFloat64(1.0);
+  OutNanBits(var NanBits);
+  Check(C.ToFloat64(NanBits) = None, 'out raw nan bits');
+  Console.WriteLn('out-ok');
+end procedure;
+
+procedure CheckFloats();
+begin
+  const F32Finite: C.Float32Bits := Float32Special(0);
+  const F32NegZero: C.Float32Bits := Float32Special(1);
+  const F32PosInf: C.Float32Bits := Float32Special(2);
+  const F32NegInf: C.Float32Bits := Float32Special(3);
+  const F32NaN: C.Float32Bits := Float32Special(4);
+  Check(C.ToFloat32(F32Finite) = Some(cast 1.5 as float32), 'f32 finite');
+  Check(C.ToFloat32(F32NegZero) is Some(_), 'f32 neg zero finite');
+  Check(cast F32NegZero as uint32 = cast $80000000 as uint32, 'f32 neg zero bits');
+  Check(C.ToFloat32(F32PosInf) = None, 'f32 +inf');
+  Check(C.ToFloat32(F32NegInf) = None, 'f32 -inf');
+  Check(C.ToFloat32(F32NaN) = None, 'f32 nan');
+  Check(Float32Classify(C.FromFloat32(cast 1.5 as float32)) = 0, 'f32 classify finite');
+  Check(Float32Classify(F32NegZero) = 1, 'f32 classify -0');
+  Check(Float32Classify(F32PosInf) = 2, 'f32 classify +inf');
+  Check(Float32Classify(F32NegInf) = 3, 'f32 classify -inf');
+  Check(Float32Classify(F32NaN) = 4, 'f32 classify nan');
+
+  const F64Finite: C.Float64Bits := Float64Special(0);
+  const F64NegZero: C.Float64Bits := Float64Special(1);
+  const F64PosInf: C.Float64Bits := Float64Special(2);
+  const F64NegInf: C.Float64Bits := Float64Special(3);
+  const F64NaN: C.Float64Bits := Float64Special(4);
+  Check(C.ToFloat64(F64Finite) = Some(-2.5), 'f64 finite');
+  Check(C.ToFloat64(F64NegZero) is Some(_), 'f64 neg zero finite');
+  Check(cast F64NegZero as uint64 = cast $8000000000000000 as uint64, 'f64 neg zero bits');
+  Check(C.ToFloat64(F64PosInf) = None, 'f64 +inf');
+  Check(C.ToFloat64(F64NegInf) = None, 'f64 -inf');
+  Check(C.ToFloat64(F64NaN) = None, 'f64 nan');
+  Check(Float64Classify(C.FromFloat64(3.25)) = 0, 'f64 classify finite');
+  Check(Float64Classify(F64NegZero) = 1, 'f64 classify -0');
+  Check(Float64Classify(C.Infinity64(false)) = 2, 'f64 classify +inf');
+  Check(Float64Classify(C.Infinity64(true)) = 3, 'f64 classify -inf');
+  Check(Float64Classify(C.NaN64()) = 4, 'f64 classify nan');
+
+  using const BoxBlock: C.Block of FloatBox := C.Allocate(1);
+  BoxBlock.Store(0, FloatBox(Small := F32NaN, Large := C.Infinity64(true)));
+  const Loaded: FloatBox := BoxBlock.Load(0);
+  Check(
+    (C.ToFloat32(Loaded.Small) = None) and (C.ToFloat64(Loaded.Large) = None),
+    'raw float field'
+  );
+  Console.WriteLn('floats-ok');
+end procedure;
+
+procedure CheckLastError();
+begin
+  Check(C.LastError() = 0, 'initial last error');
+  const ExpectedMissing: int32 := if Process.Platform() = 'windows' then
+    5
+  else
+    2
+  end if;
+  Check(OpenEntry('missing') = -1, 'open missing fails');
+  Check(C.LastError() = ExpectedMissing, 'saved error code');
+  Check(ClobberError(99) = 99.25, 'unannotated call return');
+  Check(C.LastError() = ExpectedMissing, 'saved error preserved');
+  Check(SaveErrorDouble(17) = 17.25, 'annotated float call return');
+  Check(C.LastError() = 17, 'saved error updated');
+  Check(OpenEntry('known') = 7, 'open known succeeds');
+  Check(C.LastError() = 0, 'saved error cleared');
+  Console.WriteLn('error-ok');
+end procedure;
+
+procedure RunFailure(ModeName: string);
+begin
+  case ModeName of
+    when 'null-string':
+      discard StaticString(3);
+    when 'bad-utf8':
+      discard StaticString(4);
+    when 'bad-opt-utf8':
+      discard StaticOptString(4);
+    when 'bad-copy-bytes':
+      var ByteCount: C.Size := C.ToSize(0);
+      const Raw: cpointer of C.Char := RawBytes(1, var ByteCount);
+      discard C.CopyTextBytes(Raw, C.FromSize(ByteCount));
+    when 'no-nul-block':
+      using const BlockValue: C.Block of C.Char := C.Allocate(4);
+      FillNoNul(BlockValue.Address(), C.ToSize(BlockValue.Count()));
+      discard BlockValue.Text();
+    when 'nul-opt-in':
+      discard OptionalIn(Some('a'#0'b'));
+    when 'bad-wide':
+      discard C.CopyWideText(WideStaticPtr(3));
+    when 'bad-out-bool':
+      var Flag: boolean := false;
+      OutBadBool(var Flag);
+    when 'bad-out-enum':
+      var Selected: Mode := Mode.Off;
+      OutBadEnum(var Selected);
+    when 'bad-out-nan':
+      var Value: float64 := 0.0;
+      OutNanFloat(var Value);
+#if target.os = 'windows'
+    when 'null-wstring':
+      discard WideStatic(2);
+    when 'bad-wstring-high':
+      discard WideStatic(3);
+    when 'bad-wstring-low':
+      discard WideStatic(4);
+    when 'nul-wstring-in':
+      discard WideEcho(cast 'a'#0'b' as C.WString);
+#endif
+    else
+      panic('unknown mode ' + ModeName);
+  end case;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() > 0 then
+    RunFailure(Args[0]);
+    return;
+  end if;
+
+  CheckStrings();
+  CheckWideStrings();
+  CheckOutputParams();
+  CheckFloats();
+  CheckLastError();
+end;
+
+end program;
+

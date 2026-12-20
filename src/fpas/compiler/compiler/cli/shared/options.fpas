@@ -1,0 +1,158 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.Options;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Streams as Streams;
+uses Std.Process.CommandLine as Cli;
+uses Std.Process.Native as Native;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.Usage as Usage;
+
+// Report Message with help for Path and set the usage exit status. JsonMode selects structured diagnostics.
+public procedure UsageError(Path: string; Message: string; JsonMode: boolean);
+begin
+  Usage.Report(Path, Message, JsonMode, false);
+end procedure;
+
+// Read standard input through EOF, keeping original line endings and any BOM.
+public function ReadStdin(): result of (array of uint8, Fs.IoError);
+begin
+  using const Input: File.Reader := try Streams.OpenStdin();
+  var Bytes: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  while true do
+    const Block: array of uint8 := try File.ReadChunk(Input, 65536);
+    if Block.Length() = 0 then
+      return Ok(ArrayList.Finish(Bytes));
+    end if;
+
+    const Size: int64 := ArrayList.Length(Bytes);
+    ArrayList.InsertAll(var Bytes, Size, Block);
+  end while;
+end function;
+
+// Return the integer supplied for Name in Call.
+public function IntegerOption(Call: Cli.Invocation; Name: string): int64;
+begin
+  return case Call.GetValues(Name)[0] of
+    when Cli.Value.Integer(const Number: int64): Number;
+    when Cli.Value.Flag(_), Cli.Value.Text(_): 0;
+  end case;
+end function;
+
+// Return the integer of Name in Call, or None when absent.
+public function OptionalInteger(Call: Cli.Invocation; Name: string): option of int64;
+begin
+  return if Call.IsSupplied(Name) then
+    Some(IntegerOption(Call, Name))
+  else
+    None
+  end if;
+end function;
+
+// Return the text supplied for Name in Call.
+public function TextOption(Call: Cli.Invocation; Name: string): string;
+begin
+  return case Call.GetValues(Name)[0] of
+    when Cli.Value.Text(const Value: string): Value;
+    when Cli.Value.Flag(_), Cli.Value.Integer(_): '';
+  end case;
+end function;
+
+// Return the text of Name in Call, or None when absent.
+public function OptionalText(Call: Cli.Invocation; Name: string): option of string;
+begin
+  return if Call.IsSupplied(Name) then
+    Some(TextOption(Call, Name))
+  else
+    None
+  end if;
+end function;
+
+// Return the optional paging cursor in Call.
+public function CursorOption(Call: Cli.Invocation): option of string;
+begin
+  return if Call.IsSupplied('--cursor') then
+    Some(TextOption(Call, '--cursor'))
+  else
+    None
+  end if;
+end function;
+
+// Parse a nonnegative decimal coordinate in Part. Return -1 for invalid input.
+public function Coordinate(Part: string): int64;
+begin
+  if (Part = '') or (Part.Length() > 18) then
+    return -1;
+  end if;
+
+  for I: int64 := 0 to Part.Length() - 1 do
+    if (Part[I] < '0') or (Part[I] > '9') then
+      return -1;
+    end if;
+  end for;
+
+  return case Json.TryToInt64(Json.JsonValue.NumberValue(Part)) of
+    when Some(const Value: int64): Value;
+    when None: -1;
+  end case;
+end function;
+
+// Optional bound for a result page or a complete set of diffs.
+public function ByteLimit(): Cli.OptionSpec;
+begin
+  return Cli.OptionSpec(
+    Name := '--max-bytes', Kind := Cli.OptionKind.Integer, ValueName := 'N',
+    Description := 'Limit output to N UTF-8 bytes. Oversized results fail without splitting records.'
+  );
+end function;
+
+var Remaining: int64 := -1;
+
+// Validate the output budget before reading inputs.
+public function Budget(Call: Cli.Invocation; Allowed: boolean; JsonMode: boolean): boolean;
+begin
+  if Call.IsSupplied('--max-bytes') then
+    Remaining := IntegerOption(Call, '--max-bytes');
+    if not Allowed or (Remaining <= 0) then
+      UsageError(
+        Call.CommandPath,
+        'Use a positive --max-bytes with browsing, --diff or --dry-run.',
+        JsonMode
+      );
+      return false;
+    end if;
+  end if;
+
+  return true;
+end function;
+
+// Refuse an incomplete JSON document or patch hunk.
+public procedure Charge(Content: string; Structured: boolean);
+begin
+  if Remaining < 0 then
+    return;
+  end if;
+
+  Remaining := Remaining - Content.ToUtf8Bytes().Length();
+  if Remaining < 0 then
+    const Message: string := 'Result exceeds --max-bytes. Narrow the request or increase the limit.';
+    if Structured then
+      Native.FailWithReport(
+        CliDiagnostics.JsonHeader + ',"truncated":true' + CliDiagnostics.ProblemField(
+          Message,
+          1
+        ) + '}'
+      );
+    else
+      Native.FailWithError(Message);
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

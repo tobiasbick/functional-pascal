@@ -1,0 +1,319 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Process.Streams;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as FsNative;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Process.Native as Native;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Source(Name: string): string;
+begin
+  return Harness.Join(Harness.Repository(), 'tests/native/' + Name);
+end function;
+
+@Test.Theory
+@Test.InlineData('17')
+@Test.InlineData('200')
+procedure MandelbrotBytes(Width: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Source('numerics/mandelbrot.fpas'), 'render.exe');
+  const Captured: Child.RunOutput := Child.Run(
+    Harness.Join(Work.Directory, 'render.exe'),
+    [Width],
+    Child.RunLimits()
+  ).Unwrap();
+
+  Assert.Equal(Child.ExitStatus.Exited(0), Captured.Status);
+  Assert.Empty(Captured.Stderr);
+  Assert.Equal(
+    File.ReadBytes(Source('numerics/mandelbrot-' + Width + '.pbm')).Unwrap(),
+    Captured.Stdout
+  );
+end procedure;
+
+@Test.Fact
+procedure BinaryOutputPreservesEmptyUnicodeAndLongArguments();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Source('process/standard_output.fpas'), 'output.exe');
+  const Count: int64 := if Process.Platform() = 'windows' then
+    16000
+  else
+    66000
+  end if;
+  const LongText: string := Utf8.Decode(array.CreateFilled(Count, cast 120 as uint8)).Unwrap();
+
+  for Argument: string in ['', 'Grüße aus WSL', 'slashes'#92#92'"quote"'#92, LongText] do
+    const Captured: Child.RunOutput := Child.Run(
+      Harness.Join(Work.Directory, 'output.exe'),
+      [Argument],
+      Child.RunLimits()
+    ).Unwrap();
+    Assert.Equal(Child.ExitStatus.Exited(0), Captured.Status);
+    Assert.Empty(Captured.Stderr);
+    Assert.Equal(('P4'#10#0 + Argument + #10).ToUtf8Bytes(), Captured.Stdout);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure CleansUpWithStartupArgumentsAndResolvesExitStatus();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Fixture('runtime/process-lifecycle.fpas'),
+    'lifecycle.exe'
+  );
+  const Environment: dict of string to string := [
+    'FPAS_NATIVE_ARC_STRESS': '1',
+    'FPAS_NATIVE_ARC_STATS': '1',
+    'FPAS_TEST_DIAGNOSTICS': 'jsonl-v1'
+  ];
+
+  const Success: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory,
+    'lifecycle.exe',
+    ['ok', 'Grüße', ''],
+    Environment,
+    [],
+    39,
+    'Grüße'#10
+  );
+  Harness.ExpectText(Success.Diagnostic, ['native-arc commits=', ' live=0 peak=']);
+  const Failure: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory,
+    'lifecycle.exe',
+    ['fail', 'Grüße', ''],
+    Environment,
+    [],
+    1,
+    'Grüße'#10
+  );
+  Harness.ExpectText(
+    Failure.Diagnostic,
+    ['Intentional process failure', '  At        ', ' live=0 peak=']
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('FailWithReport', false)
+@Test.InlineData('FailWithError', true)
+procedure ReportedFailurePreservesBinaryMessage(Operation: string; ErrorStream: boolean);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'reported.fpas',
+    'program Reported;'#10'uses Std.Process.Native as Native;'#10
+    'begin Native.' + Operation + '(''Grüße''#0''診断''); end;'#10'end program;'#10
+  );
+  Harness.Compile(Work.Directory, 'reported.fpas', 'reported.exe');
+  const Captured: Child.RunOutput := Child.Run(
+    Harness.Join(Work.Directory, 'reported.exe'),
+    [],
+    Child.RunLimits()
+  ).Unwrap();
+
+  Assert.Equal(Child.ExitStatus.Exited(1), Captured.Status);
+  Assert.Equal(
+    ('Grüße'#0'診断'#10).ToUtf8Bytes(),
+    if ErrorStream then
+      Captured.Stderr
+    else
+      Captured.Stdout
+    end if
+  );
+  const Other: array of uint8 := if ErrorStream then
+    Captured.Stdout
+  else
+    Captured.Stderr
+  end if;
+  Assert.Empty(Other);
+end procedure;
+
+@Test.Fact
+procedure TerminalRequiresInteractiveStreams();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'terminal.fpas',
+    'program TerminalCheck;'#10'uses Std.Console as Console;'#10
+    'begin'#10'  if not (Console.OpenTerminal() is Error(Console.IoError.TerminalInputAndOutputRequired)) then'#10
+    '    panic(''Expected redirected streams to be rejected'');'#10'  end if;'#10
+    '  Console.Write(''Grüße ▀'');'#10'  Console.WriteError(''診断'');'#10'end;'#10'end program;'#10
+  );
+  Harness.Compile(Work.Directory, 'terminal.fpas', 'terminal.exe');
+  const Captured: Child.RunOutput := Child.Run(
+    Harness.Join(Work.Directory, 'terminal.exe'),
+    [],
+    Child.RunLimits()
+  ).Unwrap();
+
+  Assert.Equal(Child.ExitStatus.Exited(0), Captured.Status);
+  Assert.Equal('Grüße ▀'.ToUtf8Bytes(), Captured.Stdout);
+  Assert.Equal('診断'.ToUtf8Bytes(), Captured.Stderr);
+end procedure;
+
+@Test.Fact
+procedure PlatformImportsReadEnvironmentAndClocks();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'platform.fpas',
+    'program PlatformCheck;'#10'uses Std.Console as Console; uses Std.Process as Process;'#10
+    'uses Std.Process.Native as Native; uses Std.Io.Fs as Fs; uses Std.Time as Time; uses Std.Test.Assert as Assert;'#10
+    'begin'#10
+    '  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();'#10
+    '  Assert.IsTrue(Time.UnixSeconds().Unwrap() > cast 0 as uint64);'#10
+    '  Assert.Equal(''Grüße 診断'', Process.Environment(''FPAS_TEST_SCALAR_VALUE'').Unwrap());'#10
+    '  Assert.Equal('''', Process.Environment(''FPAS_TEST_SCALAR_EMPTY'').Unwrap());'#10
+    '  Assert.IsTrue(Process.Environment(''FPAS_TEST_SCALAR_MISSING'') is Error(Fs.IoError.NotFound));'#10
+    '  Assert.IsTrue(Process.Environment(''INVALID=NAME'') is Error(Fs.IoError.InvalidText));'#10
+    '  Assert.IsTrue(Process.Environment(''INVALID''#0''NAME'') is Error(Fs.IoError.InvalidText));'#10
+    '  Assert.Equal(cast 0 as uint64, Native.TerminalInfo().Unwrap());'#10
+    '  Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() >= Started);'#10
+    '  Console.WriteLn(''platform-ok'');'#10'end;'#10'end program;'#10
+  );
+  Harness.Compile(Work.Directory, 'platform.fpas', 'platform.exe');
+  const Environment: dict of string to string := [
+    'FPAS_TEST_SCALAR_VALUE': 'Grüße 診断',
+    'FPAS_TEST_SCALAR_EMPTY': ''
+  ];
+  discard Harness.RunWithEnv(
+    Work.Directory, 'platform.exe', [], Environment,
+    ['FPAS_TEST_SCALAR_MISSING'], 0, 'platform-ok'#10
+  );
+end procedure;
+
+@Test.Fact
+procedure MonotonicNanosecondsAdvancesWithSubMillisecondPrecision();
+begin
+  const Started: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const StartedMs: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  var Previous: uint64 := Started;
+  var Fractional: boolean := false;
+
+  repeat
+    const Current: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Assert.IsTrue(Current >= Previous);
+    Fractional := Fractional or (((Current - Previous) mod 1000000) <> 0);
+    Previous := Current;
+  until Time.MonotonicMilliseconds().Unwrap() - StartedMs >= 50;
+
+  Assert.IsTrue(Previous - Started >= 10000000);
+  Assert.IsTrue(Fractional);
+end procedure;
+
+@Test.Fact
+procedure BinaryInputAndErrorStreams();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Source('process/standard_input.fpas'), 'echo.exe');
+  using const Running: Native.Handle := Child.StartWithOptions(
+    Harness.Join(Work.Directory, 'echo.exe'), [],
+    Child.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+  const Payload: array of uint8 := ('P4'#10#0'Grüße aus WSL'#10).ToUtf8Bytes();
+  Assert.Equal(cast Payload.Length() as uint64, Child.WriteStdin(Running, Payload, 5000).Unwrap());
+  discard Child.CloseStdin(Running).Unwrap();
+
+  var Output: array of uint8 := [];
+  var Errors: array of uint8 := [];
+  var Closed: boolean := false;
+  var Exited: boolean := false;
+  while not (Closed and Exited) do
+    case Child.WaitNext(Running, 5000).Unwrap() of
+      when None:
+        Assert.Fail('Timed out waiting for echo.exe');
+      when Some(Child.Event.Stdout(const Buffer: array of uint8)):
+        Output := Output + Buffer;
+      when Some(Child.Event.Stderr(const Buffer: array of uint8)):
+        Errors := Errors + Buffer;
+      when Some(Child.Event.OutputClosed):
+        Closed := true;
+      when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
+        Assert.Equal(Child.ExitStatus.Exited(0), Status);
+        Exited := true;
+    end case;
+  end while;
+
+  Assert.Equal(Payload, Output);
+  Assert.Equal([cast 0 as uint8, cast 255 as uint8], Errors);
+end procedure;
+
+#if target.os = 'linux'
+procedure ExpectSignal(Running: Child.Handle; Number: uint64);
+begin
+  for Index: int64 := 1 to 2 do
+    case Child.WaitNext(Running, 5000).Unwrap() of
+      when Some(Child.Event.Exited(Child.ExitStatus.Signaled(const Signal: uint64))):
+        Assert.Equal(Number, Signal);
+        return;
+      when Some(Child.Event.OutputClosed):
+        null;
+      when Some(_), None:
+        Assert.Fail('Expected a signal exit');
+    end case;
+  end for;
+
+  Assert.Fail('The stopped child must report its exit');
+end procedure;
+
+@Test.Fact
+procedure LinuxReportsSignalsBeforeAndAfterReaping();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Source('process/standard_input.fpas'), 'echo.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'echo.exe');
+  const Options: Child.StartOptions := Child.StartOptions(InteractiveStdin := true);
+
+  using const Requested: Native.Handle := Child.StartWithOptions(Executable, [], Options).Unwrap();
+  Assert.IsTrue(Child.RequestStop(Requested).Unwrap());
+  ExpectSignal(Requested, cast 15 as uint64);
+
+  using const Stopped: Native.Handle := Child.StartWithOptions(Executable, [], Options).Unwrap();
+  Assert.IsTrue(Child.Stop(Stopped).Unwrap());
+  ExpectSignal(Stopped, cast 9 as uint64);
+end procedure;
+#endif
+@Test.Fact
+procedure StoppingChildReleasesNestedProcessLock();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Source('process/process_tree.fpas'), 'tree.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'tree.exe');
+  const GatePath: string := Harness.Join(Work.Directory, 'gate.lock');
+  const WorkerPath: string := Harness.Join(Work.Directory, 'worker.lock');
+
+  var Released: boolean := false;
+  begin
+    using const Gate: FsNative.FileLock := File.TryLock(GatePath).Unwrap();
+    using const Owner: Native.Handle := Child.Start(
+      Executable,
+      ['owner', GatePath, WorkerPath]
+    ).Unwrap();
+    Assert.IsTrue(Child.WaitNext(Owner, 10000).Unwrap() is Some(Child.Event.Stdout(_)));
+    Assert.IsTrue(File.TryLock(WorkerPath) is Error(Fs.IoError.Busy));
+    Assert.IsTrue(Child.Stop(Owner).Unwrap());
+    using const Probe: result of (FsNative.FileLock, FsNative.IoError) := File.LockWithin(
+      WorkerPath,
+      3000
+    );
+    Released := Probe is Ok(_);
+  end;
+
+  using const Recovered: FsNative.FileLock := File.LockWithin(WorkerPath, 10000).Unwrap();
+  Assert.IsTrue(Released);
+end procedure;
+
+end unit;
+

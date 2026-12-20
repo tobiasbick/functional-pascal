@@ -1,0 +1,155 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#global-constants)
+
+unit Compiler.Ssa.Passes.GlobalConstants;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ConstantEvaluation as Evaluation;
+uses Compiler.Ssa.Passes.ConstantPropagation as Propagation;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Values of the examined globals, indexed by global.
+type Table = record
+  // One byte that is nonzero when the value is known.
+  public Known: Mem.Address;
+  // The normalized word of each known value.
+  public Bits: Mem.Address;
+end record;
+
+// Replace each read in Graph of a global with a known value in Values by a scalar constant.
+function Substitute(Graph: Ssa.Graph; Values: Table; var Changed: boolean): Ssa.Graph;
+begin
+  var Output: Ssa.Graph := Graph;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    var Body: Ssa.Block := Graph.Blocks[B];
+    var Dirty: boolean := false;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if (Step.Kind = Op.GlobalGet)
+        and Scratch.GetBool(Values.Known, cast Step.Aux0 as int64)
+      then
+        Body.Operations[I] := Ssa.Instruction(
+          Kind := Op.ConstBits,
+          Destination := Step.Destination,
+          Bits := Scratch.GetU64(Values.Bits, cast Step.Aux0 as int64),
+          HasBits := true,
+          Pc := Step.Pc
+        );
+        Dirty := true;
+      end if;
+    end for;
+
+    if Dirty then
+      Output.Blocks[B] := Body;
+      Changed := true;
+    end if;
+  end for;
+
+  return Output;
+end function;
+
+// Evaluate the initializer of Item. Values holds the results of all earlier globals.
+function Evaluate(Prog: Program.Module; Item: Program.Global; Values: Table): Evaluation.Fact;
+begin
+  const Dynamic: Evaluation.Fact := Evaluation.Fact(Kind := Evaluation.FactVarying);
+  const Init: Program.Routine := Prog.Routines[cast Item.Initializer as int64];
+  if Item.Mutable or not Op.IsUnboxedScalar(Item.TypeId) or Init.Runtime
+    or (Init.Graph.Blocks.Length() = 0)
+  then
+    return Dynamic;
+  end if;
+
+  var Changed: boolean := false;
+  const Graph: Ssa.Graph := Simplify.Optimize(
+    Propagation.Optimize(Substitute(Init.Graph, Values, var Changed))
+  );
+  const Body: Ssa.Block := Graph.Blocks[0];
+  if (Graph.Blocks.Length() <> 1) or (Body.Terminator <> Op.TermReturn) or (Body.Operand < 0)
+    or (Graph.ValueTypes[Body.Operand] <> Item.TypeId)
+  then
+    return Dynamic;
+  end if;
+
+  var Found: Evaluation.Fact := Dynamic;
+  for Step: Ssa.Instruction in Body.Operations do
+    if Step.Kind <> Op.ConstBits then
+      return Dynamic;
+    elsif Step.Destination = Body.Operand then
+      Found := Evaluation.Fact(Kind := Evaluation.FactKnown, Bits := Step.Bits);
+    end if;
+  end for;
+
+  return Found;
+end function;
+
+// Return an initializer graph like Graph that only returns the word Bits of TypeId.
+function Literal(Graph: Ssa.Graph; TypeId: uint64; Bits: uint64): Ssa.Graph;
+begin
+  var Output: Ssa.Graph := Graph;
+  Output.Slots := [];
+  Output.ValueTypes := [TypeId];
+  Output.ValueRoles := [Op.RoleValue];
+  Output.ValueTraced := [false];
+  Output.Blocks := [
+    Ssa.Block(
+      Operations := [
+        Ssa.Instruction(Kind := Op.ConstBits, Destination := 0, Bits := Bits, HasBits := true)
+      ],
+      Terminator := Op.TermReturn,
+      Operand := 0
+    )
+  ];
+  return Output;
+end function;
+
+// Evaluate the immutable scalar globals of the verified release program Prog in declaration
+// order. Return the program with each read of a known global replaced by its value. The
+// initializer of each known global only returns that value.
+public function Optimize(Prog: Program.Module): Program.Module;
+requires not Prog.Debugging;
+begin
+  const Count: int64 := Prog.Globals.Length();
+  const Values: Table := Table(Known := Scratch.NewBool(Count), Bits := Scratch.NewU64(Count));
+  var Literals: dict of int64 to Ssa.Graph := [:];
+  for Index: int64 := 0 to Count - 1 do
+    const Item: Program.Global := Prog.Globals[Index];
+    const Value: Evaluation.Fact := Evaluate(Prog, Item, Values);
+    Scratch.SetU64(Values.Bits, Index, Value.Bits);
+    if Value.Kind = Evaluation.FactKnown then
+      const Slot: int64 := cast Item.Initializer as int64;
+      Scratch.SetBool(Values.Known, Index, true);
+      Literals[Slot] := Literal(Prog.Routines[Slot].Graph, Item.TypeId, Value.Bits);
+    end if;
+  end for;
+
+  var RoutinesVec: ArrayList.Buffer of Program.Routine := ArrayList.Empty();
+  ArrayList.Reserve(var RoutinesVec, Prog.Routines.Length());
+  for Index: int64 := 0 to Prog.Routines.Length() - 1 do
+    var Item: Program.Routine := Prog.Routines[Index];
+    var Changed: boolean := Index in Literals;
+    const Graph: Ssa.Graph := if Changed then
+      Literals[Index]
+    else
+      Substitute(Item.Graph, Values, var Changed)
+    end if;
+    if Changed then
+      Item.Graph := Graph;
+    end if;
+
+    ArrayList.Append(var RoutinesVec, Item);
+  end for;
+
+  Scratch.Free(Values.Known);
+  Scratch.Free(Values.Bits);
+  var Output: Program.Module := Prog;
+  Output.Routines := ArrayList.Finish(RoutinesVec);
+  return Output;
+end function;
+
+end unit;
+

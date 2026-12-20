@@ -1,0 +1,233 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Statements;
+
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions as Expr;
+uses Compiler.Lowering.Expressions.Values.Contracts as Contracts;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Patterns as Match;
+uses Compiler.Lowering.Statements.Bindings as Bindings;
+uses Compiler.Lowering.Statements.Loops as Loops;
+uses Compiler.Lowering.Symbols.Scope.Bindings as ScopeBindings;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure UnsetParallelCompiler(Tree: Syntax.Pool; BlockNode: Nodes.Node);
+begin
+  discard Tree;
+  Origin.FailAt(BlockNode.StartByte, 'Parallel block compiler is not initialized');
+end procedure;
+
+// Callback installed by the frontend to compile a parallel block.
+public var ParallelCompiler: procedure(
+  Tree: Syntax.Pool;
+  BlockNode: Nodes.Node
+) := UnsetParallelCompiler;
+
+// A branch or loop body is a nonempty statement list with its own scope.
+procedure Body(Tree: Syntax.Pool; BlockId: int64);
+begin
+  const Block: Nodes.Node := Syntax.Read(Tree, BlockId);
+  const Mark: int64 := ScopeBindings.ScopeMark();
+  const CleanupMark: int64 := Ownership.CleanupCount();
+  Contents(Tree, Block);
+  Ownership.PopCleanupsTo(CleanupMark);
+  ScopeBindings.ScopeClose(Mark);
+end procedure;
+
+procedure IfStatement(Tree: Syntax.Pool; Item: Nodes.Node);
+begin
+  var Ends: array of int64 := [];
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Arm: Nodes.Node := Syntax.Read(Tree, Child);
+    if Arm.Name = 'else' then
+      Body(Tree, Arm.LastChild);
+      break;
+    end if;
+
+    Val.Expected := 0;
+    Expr.Emit(Tree, Arm.FirstChild);
+    Val.ExpectType(ImageWire.BooleanType, 'if needs a boolean condition');
+    const Branch: int64 := Val.EmitCondition(0);
+    ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+    Body(Tree, Arm.LastChild);
+    if Arm.NextSibling >= 0 then
+      Ends := Ends + [ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0)];
+    end if;
+
+    ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+    Child := Arm.NextSibling;
+  end while;
+
+  Compound.PatchJumps(Ends);
+end procedure;
+
+procedure CaseStatement(Tree: Syntax.Pool; Item: Nodes.Node);
+begin
+  const SubjectId: int64 := Item.FirstChild;
+  const Subject: Nodes.Node := Syntax.Read(Tree, SubjectId);
+  Val.Expected := 0;
+  Expr.Emit(Tree, SubjectId);
+  const Header: Match.CaseHeader := Match.BeginCase(
+    Val.ResultRegister,
+    Val.ResultType,
+    Val.ResultBorrowed
+  );
+
+  var Ends: array of int64 := [];
+  var Child: int64 := Subject.NextSibling;
+  while (Child >= 0) and (Syntax.Read(Tree, Child).Name = 'when') do
+    const ArmNode: Nodes.Node := Syntax.Read(Tree, Child);
+    const Mark: int64 := ScopeBindings.ScopeMark();
+    const Arm: Match.CaseArm := Match.MatchArm(Tree, ArmNode, Header);
+    var Guard: option of int64 := None;
+    if Arm.GuardId >= 0 then
+      Val.Expected := ImageWire.BooleanType;
+      Expr.Emit(Tree, Arm.GuardId);
+      Val.ExpectType(ImageWire.BooleanType, 'Case guard needs a boolean');
+      const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Val.ResultRegister, 0, 0, 0);
+      Guard := Some(Branch);
+      ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+    end if;
+
+    Body(Tree, ArmNode.LastChild);
+    Ends := Ends + [ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0)];
+    if Arm.Miss <> -1 then
+      ImageRoutines.Patch(Arm.Miss, 0, ImageRoutines.CurrentCodeCount);
+    end if;
+
+    case Guard of
+      when Some(const Branch: int64):
+        ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+      when None:
+        null;
+    end case;
+
+    ScopeBindings.ScopeClose(Mark);
+    Child := ArmNode.NextSibling;
+  end while;
+  const HasElse: boolean := (Child >= 0) and (Syntax.Read(Tree, Child).Name = 'else');
+  if HasElse then
+    Body(Tree, Syntax.Read(Tree, Child).LastChild);
+  else
+    Match.FinishExhaustive();
+  end if;
+
+  Compound.PatchJumps(Ends);
+  Match.EndCase(Header);
+end procedure;
+
+procedure ReturnStatement(Tree: Syntax.Pool; Item: Nodes.Node);
+begin
+  if ImageRoutines.CurrentResult = ImageWire.VoidType then
+    if Item.FirstChild >= 0 then
+      Origin.FailAt(Item.StartByte, 'A procedure cannot return a value');
+    end if;
+
+    if Contracts.HasEnsures then
+      Ownership.EmitCleanupTo(0);
+      Contracts.AddEnsuresJump(ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0));
+    else
+      discard ImageRoutines.Emit(ImageWire.OpReturnVoid, 0, 0, 0, 0);
+    end if;
+
+    return;
+  end if;
+
+  if Item.FirstChild < 0 then
+    Origin.FailAt(Item.StartByte, 'Return requires a value');
+  end if;
+
+  Val.Expected := ImageRoutines.CurrentResult;
+  Expr.Emit(Tree, Item.FirstChild);
+  Val.CoerceSubrange(ImageRoutines.CurrentResult);
+  Val.ExpectType(ImageRoutines.CurrentResult, 'Return value has a different type');
+  if ImageTypes.TypeOwns(ImageRoutines.CurrentResult) then
+    Ownership.RequireOwnedValue(Val.ResultBorrowed, 'Cannot return a scoped or borrowed resource');
+  end if;
+
+  Payload.EmitReturnValue(Val.ResultRegister, ImageRoutines.CurrentResult);
+end procedure;
+
+procedure BlockStatement(Tree: Syntax.Pool; Item: Nodes.Node);
+begin
+  const Mark: int64 := ScopeBindings.ScopeMark();
+  const CleanupMark: int64 := Ownership.CleanupCount();
+  Contents(Tree, Item);
+  Ownership.PopCleanupsTo(CleanupMark);
+  ScopeBindings.ScopeClose(Mark);
+end procedure;
+
+procedure Statement(Tree: Syntax.Pool; Item: Nodes.Node);
+begin
+  // Every statement starts without a literal context.
+  Origin.At(Item.StartByte);
+  Val.Expected := 0;
+  const Tag: Nodes.Kind := Item.Tag;
+  if Tag = Nodes.Kind.Block then
+    BlockStatement(Tree, Item);
+  elsif Tag in [Nodes.Kind.UsingStmt, Nodes.Kind.VarStmt, Nodes.Kind.ConstStmt] then
+    Bindings.Declaration(Tree, Item);
+  elsif Tag = Nodes.Kind.IfStmt then
+    IfStatement(Tree, Item);
+  elsif Tag = Nodes.Kind.CaseStmt then
+    CaseStatement(Tree, Item);
+  elsif Tag = Nodes.Kind.ParallelStmt then
+    ParallelCompiler(Tree, Item);
+  elsif Tag = Nodes.Kind.WhileStmt then
+    Loops.WhileStatement(Body, Tree, Item);
+  elsif Tag = Nodes.Kind.RepeatStmt then
+    Loops.RepeatStatement(Body, Tree, Item);
+  elsif Tag = Nodes.Kind.ForStmt then
+    Loops.ForStatement(Body, Tree, Item);
+  elsif Tag = Nodes.Kind.BreakStmt then
+    Loops.BreakStatement(Item.StartByte);
+  elsif Tag = Nodes.Kind.ContinueStmt then
+    Loops.ContinueStatement(Item.StartByte);
+  elsif Tag = Nodes.Kind.NullStmt then
+    null;
+  elsif Tag = Nodes.Kind.PanicStmt then
+    // panic(Message) raises the language panic with a string.
+    Val.Expected := ImageWire.StringType;
+    Expr.Emit(Tree, Item.FirstChild);
+    Val.ExpectType(ImageWire.StringType, 'panic needs a string');
+    discard ImageRoutines.EmitAt(
+      ImageWire.OpRaise,
+      Val.ResultRegister,
+      ImageWire.PanicCode,
+      0,
+      0,
+      Item.StartByte
+    );
+  elsif Tag = Nodes.Kind.ReturnStmt then
+    ReturnStatement(Tree, Item);
+  elsif Tag = Nodes.Kind.DiscardStmt then
+    // discard evaluates an expression for its effects and drops any owned temporary.
+    Expr.Emit(Tree, Item.FirstChild);
+    Ownership.DropTemporaryIfOwned(Val.ResultRegister, Val.ResultType, Val.ResultBorrowed);
+  else
+    Bindings.Access(Tree, Item);
+  end if;
+end procedure;
+
+// Emit the statements in Block of Tree in source order.
+public procedure Contents(Tree: Syntax.Pool; Block: Nodes.Node);
+begin
+  var Child: int64 := Block.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Statement(Tree, Item);
+    Child := Item.NextSibling;
+  end while;
+end procedure;
+
+end unit;
+

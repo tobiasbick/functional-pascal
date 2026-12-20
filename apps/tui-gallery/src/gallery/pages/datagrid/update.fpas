@@ -1,0 +1,258 @@
+// [Documentation](../../../../README.md#data)
+
+unit Gallery.Pages.DataGrid.Update;
+
+uses Std.Console as Console;
+uses Std.Math.Integer as Int;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.Pages.DataGrid.State as Local;
+uses Shared.People as P;
+
+type State = Local.State;
+
+type Message = Local.Message;
+
+type Mode = Local.Mode;
+
+// Return true while typing in either table editor in S.
+public function IsEditing(S: State): boolean;
+begin
+  return S.Editing <> Mode.Browse;
+end function;
+
+// Return a table or tree command for Input on Focus in S. Leave Tab and global keys to the host.
+public function InputFor(S: State; Focus: string; Input: Console.Event): option of Message;
+begin
+  if IsEditing(S) then
+    return Some(Message.Input(Input));
+  end if;
+
+  case Input of
+    when Console.Event.TextEntered(const Ch: string, const Held: Console.Modifiers):
+      if (Focus = 'first') and not Held.Alt then
+        if not Held.Ctrl and (Ch = '/') then
+          return Some(Message.Find);
+        elsif (Held.Ctrl and (Ch = 'a')) or (not Held.Ctrl and (Ch in [
+          'n',
+          't',
+          'c',
+          's',
+          ' '
+        ]))
+        then
+          return Some(Message.Input(Input));
+        end if;
+      end if;
+    when Console.Event.KeyPressed(const Key: Console.Key, _):
+      if (Focus = 'first') and (Key = Console.Key.Enter) and (S.Rows.Length() > 0) then
+        return Some(Message.Edit);
+      elsif Key in [
+        Console.Key.Up, Console.Key.Down, Console.Key.Home, Console.Key.EndKey,
+        Console.Key.PageUp, Console.Key.PageDown
+      ]
+      then
+        if Focus = 'tree' then
+          return Some(Message.MoveTree(Key));
+        elsif Focus = 'first' then
+          return Some(Message.Input(Input));
+        end if;
+      elsif (Focus = 'first') and (Key = Console.Key.Escape)
+        and ((S.Query <> '') or (true in S.Flags))
+      then
+        return Some(Message.Input(Input));
+      end if;
+    when Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _), Console.Event.Resized(_), Console.Event.InputClosed:
+      null;
+  end case;
+
+  return None;
+end function;
+
+procedure Filter(Query: string; var S: State);
+begin
+  S.Rows := P.Matching(S.Data, Query);
+  S.Cursor := 0;
+  S.Anchor := 0;
+end procedure;
+
+procedure Rename(var S: State);
+begin
+  const Name: string := Strings.Trim(S.Draft.Text);
+  if Name = '' then
+    return;
+  end if;
+
+  const Id: int64 := S.Rows[S.Cursor];
+  S.Data.Items[Id].Name := Name;
+  if S.Column = 0 then
+    const Descending: boolean := S.Descending;
+    P.Sort(var S.Data, 0, Descending);
+  end if;
+
+  S.Rows := P.Matching(S.Data, S.Query);
+  S.Cursor := Int.Min(S.Cursor, Int.Max(0, S.Rows.Length() - 1));
+  for I: int64 := 0 to S.Rows.Length() - 1 do
+    if S.Rows[I] = Id then
+      S.Cursor := I;
+      break;
+    end if;
+  end for;
+
+  S.Anchor := S.Cursor;
+  S.Editing := Mode.Browse;
+end procedure;
+
+function Edit(S: State; Event: Console.Event): State;
+begin
+  var N: State := S;
+  if Event is Console.Event.KeyPressed(Console.Key.Escape, _) then
+    N.Editing := Mode.Browse;
+  elsif Event is Console.Event.KeyPressed(Console.Key.Enter, _) then
+    if S.Editing = Mode.Filter then
+      N.Query := S.Draft.Text;
+      if N.Query <> S.Query then
+        Filter(S.Draft.Text, var N);
+      end if;
+
+      N.Editing := Mode.Browse;
+    else
+      Rename(var N);
+    end if;
+  else
+    N.Draft := Editor.Apply(S.Draft, Event);
+  end if;
+
+  return N;
+end function;
+
+procedure Sort(var S: State; Key: string);
+begin
+  const Column: int32 := case Key of
+    when 'n': 0;
+    when 't': 2;
+    when 'c': 3;
+    else 4;
+  end case;
+  const Descending: boolean := (Column = S.Column) and not S.Descending;
+  S.Descending := Descending;
+  S.Column := Column;
+  P.Sort(var S.Data, Column, Descending);
+  Filter(S.Query, var S);
+end procedure;
+
+procedure SelectRange(var S: State; First: int64; Last: int64);
+begin
+  S.Flags := array.CreateFilled(S.Flags.Length(), false);
+  for I: int64 := First to Last do
+    S.Flags[S.Rows[I]] := true;
+  end for;
+end procedure;
+
+function Browse(S: State; Event: Console.Event): State;
+begin
+  var N: State := S;
+  const Count: int64 := S.Rows.Length();
+  case Event of
+    when Console.Event.TextEntered(const Ch: string, const Held: Console.Modifiers):
+      if Held.Ctrl and (Ch = 'a') then
+        SelectRange(var N, 0, Count - 1);
+      elsif (Ch = ' ') and (Count > 0) then
+        const Id: int64 := S.Rows[S.Cursor];
+        N.Flags[Id] := not S.Flags[Id];
+        N.Anchor := S.Cursor;
+      elsif Ch in ['n', 't', 'c', 's'] then
+        Sort(var N, Ch);
+      end if;
+    when Console.Event.KeyPressed(const Key: Console.Key, const Held: Console.Modifiers):
+      if Key = Console.Key.Escape then
+        if S.Query <> '' then
+          N.Query := '';
+          Filter('', var N);
+        else
+          N.Flags := array.CreateFilled(S.Flags.Length(), false);
+        end if;
+      elsif Count > 0 then
+        const Cursor: int64 := Views.Move(S.Cursor, Count, Local.PageSize, Key);
+        N.Cursor := Cursor;
+        if Held.Shift then
+          SelectRange(var N, Int.Min(S.Anchor, Cursor), Int.Max(S.Anchor, Cursor));
+        else
+          N.Anchor := N.Cursor;
+        end if;
+      end if;
+    when Console.Event.MouseDown(_, _, _), Console.Event.MouseUp(_, _, _), Console.Event.MouseMoved(_, _), Console.Event.MouseWheel(_, _, _), Console.Event.Resized(_), Console.Event.InputClosed:
+      null;
+  end case;
+
+  return N;
+end function;
+
+procedure OpenTree(var S: State; Index: int64);
+begin
+  const Rows: array of int64 := Local.Tree(S);
+  if (Index < 0) or (Index >= Rows.Length()) then
+    return;
+  end if;
+
+  const Id: int64 := Rows[Index];
+  if Id < S.Folders.Length() then
+    S.Folders[Id] := not S.Folders[Id];
+    S.Details := false;
+  else
+    S.Details := (Index <> S.TreeRow) or not S.Details;
+  end if;
+
+  S.TreeRow := Index;
+end procedure;
+
+// Apply Input to S, retaining selection by record ID across changes in display order.
+public function Update(S: State; Input: Message): State;
+begin
+  if IsEditing(S) and not (Input is Message.Input(_)) then
+    return S;
+  end if;
+
+  var N: State := S;
+  case Input of
+    when Message.Point(const Index: int64, const Toggle: boolean):
+      if (Index >= 0) and (Index < S.Rows.Length()) then
+        N.Cursor := Index;
+        N.Anchor := Index;
+        if Toggle then
+          const Id: int64 := S.Rows[Index];
+          N.Flags[Id] := not S.Flags[Id];
+        end if;
+      end if;
+    when Message.SortBy(const Key: string):
+      Sort(var N, Key);
+    when Message.Find:
+      N.Editing := Mode.Filter;
+      N.Draft := Editor.Start(S.Query);
+    when Message.Edit:
+      if S.Rows.Length() > 0 then
+        N.Editing := Mode.Rename;
+        N.Draft := Editor.State();
+      end if;
+    when Message.Input(const Event: Console.Event):
+      if IsEditing(S) then
+        return Edit(S, Event);
+      end if;
+
+      return Browse(S, Event);
+    when Message.MoveTree(const Key: Console.Key):
+      N.TreeRow := Views.Move(S.TreeRow, Local.Tree(S).Length(), 5, Key);
+      N.Details := false;
+    when Message.PointTree(const Index: int64):
+      OpenTree(var N, Index);
+    when Message.Open:
+      OpenTree(var N, S.TreeRow);
+  end case;
+
+  return N;
+end function;
+
+end unit;
+

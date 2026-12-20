@@ -1,0 +1,118 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-ir.md#callbacks-into-runtime-routines)
+
+program RawCallback;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library CRT
+  windows 'msvcrt.dll';
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+procedure Sort(
+  Values: Mem.Address;
+  Count: uint64;
+  Width: uint64;
+  Compare: Mem.Address
+) external CRT name 'qsort';
+
+// Compare the values stored at Left and Right for qsort.
+@Rt.Routine
+function CompareWords(Left: Mem.Address; Right: Mem.Address): int32;
+begin
+  const A: uint64 := Mem.LoadU64(Left, cast 0 as uint64);
+  const B: uint64 := Mem.LoadU64(Right, cast 0 as uint64);
+  return if A < B then
+    cast -1 as int32
+  elsif A > B then
+    cast 1 as int32
+  else
+    cast 0 as int32
+  end if;
+end function;
+
+// Add Closure to the first word in the native argument vector.
+@Rt.Routine
+function AddFirst(Arguments: Mem.Address; Closure: uint64): uint64;
+begin
+  return Mem.LoadU64(Arguments, cast 0 as uint64) + Closure;
+end function;
+
+// Check the callback result and the two operands of a native invocation.
+@Rt.Routine
+function CheckCalls(): boolean;
+begin
+  const Words: Mem.Address := Mem.Stack((32));
+  Mem.StoreU64(Words, cast 0 as uint64, cast 32 as uint64);
+  Mem.StoreU64(Words, cast 8 as uint64, cast 19 as uint64);
+  Mem.StoreU64(Words, cast 16 as uint64, cast 4 as uint64);
+  Mem.StoreU64(Words, cast 24 as uint64, cast 19 as uint64);
+
+  const Compare: Mem.Address := Mem.Callback(CompareWords);
+  Sort(Words, cast 4 as uint64, cast 8 as uint64, Compare);
+  const Sorted: boolean := (Compare = Mem.Callback(CompareWords))
+    and (Mem.LoadU64(Words, cast 0 as uint64) = cast 4 as uint64)
+    and (Mem.LoadU64(Words, cast 8 as uint64) = cast 19 as uint64)
+    and (Mem.LoadU64(Words, cast 16 as uint64) = cast 19 as uint64)
+    and (Mem.LoadU64(Words, cast 24 as uint64) = cast 32 as uint64);
+  const Invoked: boolean := Mem.Invoke(
+    Mem.Callback(AddFirst),
+    Words,
+    cast 37 as uint64
+  ) = cast 41 as uint64;
+  return Sorted and Invoked;
+end function;
+
+// Distinct reserve sites and recursive calls keep independent storage.
+@Rt.Routine
+function CheckStack(Depth: uint64): boolean;
+begin
+  const First: Mem.Address := Mem.Stack(4096);
+  Mem.StoreU64(First, cast 0 as uint64, Depth);
+  Mem.StoreU64(First, cast 4088 as uint64, Depth + cast 1 as uint64);
+  var Previous: Mem.Address := Mem.NullAddress;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < cast 2 as uint64 do
+    const Last: Mem.Address := Mem.Stack(8);
+    if Last = First then
+      return false;
+    end if;
+
+    if Index = cast 0 as uint64 then
+      Previous := Last;
+      Mem.StoreU64(Last, cast 0 as uint64, Depth + cast 2 as uint64);
+    elsif (Last <> Previous) or (Mem.LoadU64(
+      Last,
+      cast 0 as uint64
+    ) <> Depth + cast 2 as uint64)
+    then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if (Depth > cast 0 as uint64) and not CheckStack(Depth - cast 1 as uint64) then
+    return false;
+  end if;
+
+  return (Mem.LoadU64(
+    First,
+    cast 0 as uint64
+  ) = Depth) and (Mem.LoadU64(First, cast 4088 as uint64) = Depth + cast 1 as uint64);
+end function;
+
+begin
+  if not CheckCalls() then
+    panic('Native callback or invocation failed');
+  end if;
+
+  if not CheckStack(cast 2 as uint64) then
+    panic('Runtime stack storage overlapped');
+  end if;
+end;
+
+end program;
+

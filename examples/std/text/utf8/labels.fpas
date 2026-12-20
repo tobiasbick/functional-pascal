@@ -1,0 +1,31 @@
+// [Documentation](../../README.md#text)
+
+program FormatLabels;
+
+uses Std.Console as Console;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const Input: array of uint8 := [99, 97, 102, 195, 169, 44, 116, 101, 97];
+  const Text: string := Utf8.Decode(Input).Unwrap();
+  const Labels: array of string := Strings.Split(Text, ',');
+  var List: Builder.Buffer := Builder.Empty();
+
+  for Label: string in Labels do
+    Builder.Append(var List, '- ' + Label + #10);
+  end for;
+
+  Console.Write(Builder.Finish(List));
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

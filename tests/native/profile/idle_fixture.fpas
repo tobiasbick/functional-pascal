@@ -1,0 +1,43 @@
+// [Documentation](../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+program IdleFixture;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Fs.Watch as Watch;
+
+// Return an effect that waits one second for a change in a quiet directory.
+function Quiet(): function(Environment: string): result of (boolean, Fs.IoError);
+  function Execute(Directory: string): result of (boolean, Fs.IoError);
+  begin
+    using const Changes: Watch.Handle := Watch.Open(Directory).Unwrap();
+    return Watch.Wait(Changes, 1000);
+  end function;
+
+begin
+  return Execute;
+end function;
+
+begin
+  using const Work: Native.Temporary := Temp.CreateDirectory('.', '.idle-fixture-').Unwrap();
+  const Directory: string := Temp.Path(Work).Unwrap();
+
+  // Both tasks block in I/O workers, so the group has nothing to run until a watch times out.
+  if Tasks.MapBounded(
+    [Quiet(), Quiet()],
+    2,
+    function(
+      TaskBody: function(Input: string): result of (boolean, Fs.IoError)
+    ): result of (boolean, Fs.IoError) begin
+      return TaskBody(Directory);
+    end function
+  ) <> Ok([false, false])
+  then
+    panic('Each watch should time out without a change');
+  end if;
+end;
+
+end program;
+

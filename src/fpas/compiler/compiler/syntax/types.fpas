@@ -1,0 +1,312 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#syntax)
+
+unit Compiler.Syntax.Types;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Cursor as Cursor;
+uses Compiler.Syntax.Links as Links;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Append the formal parameter list to Parent. Expr and Body read fixed array lengths.
+public procedure Formals(
+  var Input: Cursor.State;
+  Parent: int64;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+);
+begin
+  Cursor.Expect(var Input, '(');
+  if not Cursor.At(Input, ')') then
+    if Cursor.At(Input, '...') then
+      Cursor.Problem(var Input, 'A variadic C signature needs at least one fixed parameter');
+    end if;
+
+    repeat
+      const Param: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Parameter);
+      const Mutable: boolean := Cursor.Accept(var Input, 'var');
+      if Mutable then
+        Cursor.SetModifier(var Input, Param, 'var');
+      end if;
+      const Ident: Tokens.Token := Cursor.Name(var Input, false);
+      Cursor.LabelNode(var Input, Param, Ident, Ident.Word);
+      Cursor.Expect(var Input, ':');
+      if Cursor.Accept(var Input, 'escaping') then
+        if Mutable then
+          Cursor.Problem(var Input, 'escaping requires a value parameter');
+        end if;
+
+        Cursor.SetModifier(var Input, Param, 'escaping');
+      end if;
+      const Shape: int64 := Read(var Input, true, Expr, Body);
+      Links.Attach(Input.Edges, Param, Shape);
+      Links.Close(Input.Edges, Param);
+      Links.Attach(Input.Edges, Parent, Param);
+      if not Cursor.Accept(var Input, ';') then
+        break;
+      end if;
+
+      if Cursor.At(Input, '...') then
+        const Marker: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Variadic);
+        Cursor.Advance(var Input);
+        Links.Close(Input.Edges, Marker);
+        Links.Attach(Input.Edges, Parent, Marker);
+        break;
+      end if;
+    until false;
+  end if;
+
+  Cursor.Expect(var Input, ')');
+end procedure;
+
+function Arguments(
+  var Input: Cursor.State;
+  Parent: int64;
+  Multiple: boolean;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  var Count: int64 := 0;
+  repeat
+    const Child: int64 := Read(var Input, true, Expr, Body);
+    Links.Attach(Input.Edges, Parent, Child);
+    Count := Count + 1;
+  until not Multiple or not Cursor.Accept(var Input, ',');
+
+  return Count;
+end function;
+
+// Recover foreign type argument syntax without treating the closing angle as a new statement.
+procedure Angles(
+  var Input: Cursor.State;
+  Parent: int64;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+);
+begin
+  const Issue: Diagnostics.Diagnostic := Cursor.Expected(
+    Input,
+    'of',
+    'Expected of before type arguments.'
+  );
+  Input.Problems := Input.Problems + [
+    Issue with
+      Help := 'Use array of int64, Box of T, Pair of (A, B) or dict of string to int64. Omit the angle brackets.';
+    end with
+  ];
+  Cursor.Advance(var Input);
+  discard Arguments(var Input, Parent, true, Expr, Body);
+  discard Cursor.Accept(var Input, '>');
+end procedure;
+
+procedure Named(
+  var Input: Cursor.State;
+  Id: int64;
+  AllowArguments: boolean;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+);
+begin
+  const Qualified: Cursor.QualifiedName := Cursor.Qualified(var Input, false);
+  Cursor.LabelNode(var Input, Id, Qualified.First, Qualified.Spelling);
+  if AllowArguments and Cursor.At(Input, '<') then
+    Angles(var Input, Id, Expr, Body);
+  elsif AllowArguments and Cursor.Accept(var Input, 'of') then
+    const Multiple: boolean := Cursor.Accept(var Input, '(');
+    const Count: int64 := Arguments(var Input, Id, Multiple, Expr, Body);
+    if Multiple then
+      if Count < 2 then
+        Cursor.Problem(
+          var Input,
+          'Remove the parentheses around the single type argument. Use ' + Qualified.Spelling +
+          ' of T.'
+        );
+      end if;
+
+      Cursor.Expect(var Input, ')');
+    end if;
+  end if;
+end procedure;
+
+// Read the named type after as in a cast and return its node ID.
+public function ReadCastTarget(var Input: Cursor.State): int64;
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.NamedType);
+  const Qualified: Cursor.QualifiedName := Cursor.Qualified(var Input, false);
+  Cursor.LabelNode(var Input, Id, Qualified.First, Qualified.Spelling);
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+// Read one type expression and return its node ID. AllowArguments controls generic type
+// arguments. Expr and Body read the constant expression of a fixed array `length` clause.
+public function Read(
+  var Input: Cursor.State;
+  AllowArguments: boolean;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  const Head: string := Input.Word;
+  const Tag: Nodes.Kind := case Head of
+    when 'array': Nodes.Kind.ArrayType;
+    when 'dict': Nodes.Kind.DictType;
+    when 'cpointer': Nodes.Kind.PointerType;
+    when 'option': Nodes.Kind.OptionType;
+    when 'result': Nodes.Kind.ResultType;
+    when 'function', 'procedure': Nodes.Kind.CallableType;
+    else Nodes.Kind.NamedType;
+  end case;
+  const Id: int64 := if Tag = Nodes.Kind.NamedType then
+    Links.BeginNode(Input.Edges, Tag)
+  else
+    Cursor.TakeNode(var Input, Tag, -1)
+  end if;
+  if Tag = Nodes.Kind.NamedType then
+    Named(var Input, Id, AllowArguments, Expr, Body);
+  else
+    if Cursor.At(Input, '<') and (Tag <> Nodes.Kind.CallableType) then
+      Angles(var Input, Id, Expr, Body);
+      Links.Close(Input.Edges, Id);
+      return Id;
+    end if;
+
+    case Head of
+      when 'function', 'procedure':
+        Formals(var Input, Id, Expr, Body);
+        if Head = 'function' then
+          Cursor.Expect(var Input, ':');
+          const Output: int64 := Read(var Input, true, Expr, Body);
+          Links.Attach(Input.Edges, Id, Output);
+        end if;
+      when 'result':
+        Cursor.Expect(var Input, 'of');
+        Cursor.Expect(var Input, '(');
+        if Cursor.At(Input, ')') or (Arguments(var Input, Id, true, Expr, Body) <> 2) then
+          Cursor.Problem(
+            var Input,
+            'A result needs exactly two type arguments. Use result of (T, E).'
+          );
+        end if;
+
+        Cursor.Expect(var Input, ')');
+      else
+        Cursor.Expect(var Input, 'of');
+        const Element: int64 := Read(var Input, true, Expr, Body);
+        Links.Attach(Input.Edges, Id, Element);
+        if Tag = Nodes.Kind.DictType then
+          Cursor.Expect(var Input, 'to');
+          const ValueType: int64 := Read(var Input, true, Expr, Body);
+          Links.Attach(Input.Edges, Id, ValueType);
+        elsif (Tag = Nodes.Kind.ArrayType) and (Input.Tag = Tokens.Kind.Identifier)
+          and Cursor.Accept(var Input, 'length')
+        then
+          // The nested element type already took its own clause, so this one binds here.
+          const Size: int64 := Expr(var Input, Body);
+          Links.Attach(Input.Edges, Id, Size);
+        end if;
+    end case;
+  end if;
+
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+// Read a constraint name or the built-in capability required by an operator.
+public function Requirement(
+  var Input: Cursor.State;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  if not Cursor.Accept(var Input, 'operator') then
+    return Read(var Input, true, Expr, Body);
+  end if;
+  const Op: Tokens.Token := Cursor.Current(Input);
+  const Family: string := case Op.Word of
+    when '+', '-', '*': 'Numeric';
+    when 'div', 'mod', 'and', 'or', 'xor', 'shl', 'shr': 'Integral';
+    when '=', '<>': 'Equatable';
+    when '<', '>', '<=', '>=': 'Comparable';
+    else '';
+  end case;
+  if Family = '' then
+    Cursor.Problem(var Input, 'Expected a supported operator requirement');
+  end if;
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.NamedType);
+  Cursor.LabelNode(var Input, Id, Op, Family);
+  Cursor.Advance(var Input);
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+// Append the optional of clause's type parameters to Parent.
+public function TypeParameters(
+  var Input: Cursor.State;
+  Parent: int64;
+  Expr: function(
+    var State: Cursor.State;
+    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
+  ): int64;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): dict of string to int64;
+begin
+  if not Cursor.Accept(var Input, 'of') then
+    return [:];
+  end if;
+  const Multiple: boolean := Cursor.Accept(var Input, '(');
+  var Count: int64 := 0;
+  var Parameters: dict of string to int64 := [:];
+  repeat
+    const Ident: Tokens.Token := Cursor.Name(var Input, false);
+    const Id: int64 := Links.Open(Input.Edges, Nodes.Kind.TypeParameter, Ident.At);
+    Cursor.LabelNode(var Input, Id, Ident, Ident.Word);
+    Parameters[Ident.Word] := Id;
+    if Cursor.At(Input, ':') then
+      Cursor.Problem(
+        var Input,
+        'Move inline constraints to a where clause. Separate constraints with commas.'
+      );
+      Cursor.Advance(var Input);
+      repeat
+        discard Requirement(var Input, Expr, Body);
+      until not Cursor.Accept(var Input, 'and');
+    end if;
+
+    Links.Close(Input.Edges, Id);
+    Links.Attach(Input.Edges, Parent, Id);
+    Count := Count + 1;
+  until not Multiple or not Cursor.Accept(var Input, ',');
+
+  if Multiple then
+    if Count < 2 then
+      Cursor.Problem(var Input, 'Expected at least two type parameters');
+    end if;
+
+    Cursor.Expect(var Input, ')');
+  end if;
+
+  return Parameters;
+end function;
+
+end unit;
+

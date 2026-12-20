@@ -1,0 +1,52 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.ErrorStubs;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Runtime.Memory as Mem;
+
+function ErrorStub(State: Mem.Address; Message: string): uint64;
+begin
+  const Text: array of uint8 := Message.ToUtf8Bytes();
+  const Start: uint64 := Code.Here(State);
+  Code.EmitBytes(State, Text);
+  Code.Emit(State, cast 0 as uint64);
+  const Stub: uint64 := Code.Here(State);
+  Code.EmitBytes(State, [$55, $48, $89, $e5, $48, $83, $e4, $f0, $48, $83, $ec, $20]);
+  Encoding.Address(State, Encoding.Arg0, Code.TargetData, Start);
+  Encoding.CallImport(State, Imports.FpnError);
+  Code.EmitBytes(State, [$0f, $0b]);
+  return Stub;
+end function;
+
+procedure PutError(State: Mem.Address; Field: uint64; Message: string);
+begin
+  Code.Put(State, Field, ErrorStub(State, Message));
+end procedure;
+
+// Emit the shared arithmetic and task failure stubs and record their offsets in State.
+public procedure Emit(State: Mem.Address);
+begin
+  PutError(State, Code.Overflow, Codes.InvalidValue + ': Integer overflow');
+  PutError(State, Code.IntegerZeroDivisor, Codes.InvalidValue + ': Integer division by zero');
+  PutError(State, Code.FloatOverflow, Codes.InvalidValue + ': Float64 result is out of range');
+  PutError(State, Code.FloatZeroDivisor, Codes.InvalidValue + ': Float64 division by zero');
+  PutError(
+    State,
+    Code.FloatConversion,
+    Codes.InvalidValue + ': Float64 value cannot be represented as Int64'
+  );
+  Code.Put(State, Code.RawFailure, Stubs.RawFailure(State));
+  if Code.Get(State, Code.GlobalCount) <> cast 0 as uint64 then
+    if Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64 then
+      PutError(State, Code.GlobalConcurrent, 'Concurrent task cannot access a mutable global');
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

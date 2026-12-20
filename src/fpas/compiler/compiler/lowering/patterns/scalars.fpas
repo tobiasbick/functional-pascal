@@ -1,0 +1,155 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Patterns.Scalars;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Patterns.Tests as Patterns;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Expressions.Patterns.Values as Values;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Wire as RawWire;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Return the two's complement bytes of Item in a little-endian integer of Size bytes.
+function WideBytes(Item: Constants.IntegerValue; Size: int64): array of uint8;
+begin
+  var Bytes: array of uint8 := array.CreateFilled(Size, cast 0 as uint8);
+  var Carry: int64 := if Item.Negative then
+    1
+  else
+    0
+  end if;
+  for Slot: int64 := 0 to Size - 1 do
+    // A limb holds 30 bits. A byte can span two limbs.
+    const Limb: int64 := Slot * 8 div 30;
+    var Window: int64 := 0;
+    if Limb < Item.Limbs.Length() then
+      Window := Item.Limbs[Limb];
+    end if;
+
+    if Limb + 1 < Item.Limbs.Length() then
+      Window := Window + Item.Limbs[Limb + 1] * 1073741824;
+    end if;
+
+    var Digit: int64 := (Window shr (Slot * 8 mod 30)) and 255;
+    if Item.Negative then
+      Digit := 255 - Digit + Carry;
+      Carry := Digit div 256;
+    end if;
+
+    Bytes[Slot] := cast (Digit mod 256) as uint8;
+  end for;
+
+  return Bytes;
+end function;
+
+// Return the checked value of scalar label Id for a subject of layout Described.
+public function ReadPatternValue(Id: int64; Described: int64): Patterns.PatternValue;
+begin
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const UnitData: Model.UnitSemantics := World.Units[Context.UnitId()];
+  const Label: Values.Reading := Values.Read(
+    World,
+    UnitData,
+    Id,
+    Model.ExpressionAt(UnitData, Id).TypeId
+  );
+  if Label.Flaw <> '' then
+    Origin.FailAt(Label.At, Label.Flaw);
+  end if;
+  const Storage: int64 := ImageTypes.StorageType(Described);
+  if Storage = ImageWire.StringType then
+    return Patterns.PatternValue(Bytes := Label.Value.Text);
+  end if;
+
+  if Patterns.IsWideInteger(Storage) then
+    const Size: int64 := if Storage = ImageWire.UInt64Type then
+      8
+    else
+      16
+    end if;
+    return Patterns.PatternValue(Bytes := WideBytes(Label.Value.Number, Size));
+  end if;
+
+  case Constants.ToInt64(Label.Value.Number) of
+    when Some(const Ordinal: int64):
+      return Patterns.PatternValue(Ordinal := Ordinal);
+    when None:
+      Origin.FailAt(Syntax.Read(Context.Tree(), Id).StartByte, 'Integer literal out of range');
+  end case;
+end function;
+
+// Emit a constant load for Value in layout Described and return its destination register.
+public function EmitPatternValue(Value: Patterns.PatternValue; Described: int64): int64;
+begin
+  const Storage: int64 := ImageTypes.StorageType(Described);
+  var Entry: int64 := 0;
+  if Storage = ImageWire.StringType then
+    Entry := ImageConstants.RawConstant(
+      Described,
+      RawWire.U32(ImageConstants.AddString(Value.Bytes))
+    );
+  elsif Storage = ImageWire.BooleanType then
+    var Flag: uint8 := 0;
+    if Value.Ordinal <> 0 then
+      Flag := 1;
+    end if;
+
+    Entry := ImageConstants.RawConstant(Described, [Flag]);
+  elsif Patterns.IsWideInteger(Storage) then
+    Entry := ImageConstants.RawConstant(Described, Value.Bytes);
+  else
+    Entry := ImageTypes.NumberConstant(Value.Ordinal, Described);
+  end if;
+  const Register: int64 := ImageRoutines.AddRegister(Described);
+  discard ImageRoutines.Emit(ImageWire.OpLoadConst, Register, Entry, 0, 0);
+  return Register;
+end function;
+
+// Emit a test for an inclusive Span against the Scrutinee register of type Described. Return
+// the success jump for patching to the arm.
+public function EmitCaseLabel(
+  Scrutinee: int64;
+  Described: int64;
+  Span: Patterns.PatternRange
+): int64;
+begin
+  const LowRegister: int64 := EmitPatternValue(Span.Low, Described);
+  var Condition: int64 := 0;
+  var LowerMiss: int64 := -1;
+  if Patterns.PatternOrder(Span.Low, Span.High, Described) = 0 then
+    Condition := Compound.CompareRegisters(Scrutinee, LowRegister, 0);
+  else
+    LowerMiss := ImageRoutines.Emit(
+      ImageWire.OpBranch,
+      Compound.CompareRegisters(Scrutinee, LowRegister, 5),
+      0,
+      0,
+      0
+    );
+    ImageRoutines.Patch(LowerMiss, 1, ImageRoutines.CurrentCodeCount);
+    Condition := Compound.CompareRegisters(
+      Scrutinee,
+      EmitPatternValue(Span.High, Described),
+      3
+    );
+  end if;
+  const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Condition, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  const Match: int64 := ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+  if LowerMiss <> -1 then
+    ImageRoutines.Patch(LowerMiss, 2, ImageRoutines.CurrentCodeCount);
+  end if;
+
+  return Match;
+end function;
+
+end unit;
+

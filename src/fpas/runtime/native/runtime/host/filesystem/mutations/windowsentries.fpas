@@ -1,0 +1,344 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem-mutations)
+
+unit Native.Runtime.Host.Filesystem.Mutations.WindowsEntries;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Directories as Directories;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Metadata as Metadata;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsApi as Os;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+procedure SleepMs(Delay: uint32) external Kernel32 name 'Sleep';
+
+@Rt.Routine
+function NextEntry(
+  Search: Mem.Address;
+  Entry: Mem.Address
+): int32 external Kernel32 name 'FindNextFileW';
+
+@Rt.Routine
+function CloseSearch(Search: Mem.Address): int32 external Kernel32 name 'FindClose';
+
+@Rt.Routine
+function OpenDeletable(Path: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Name: Mem.Address := Paths.Copy(Path, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+
+  discard Paths.Trim(Name, Paths.WideLength(Name));
+  const File: Mem.Address := Os.OpenEntry(Name, Reply, cast $10000 as uint32, cast 3 as uint32); // DELETE and share read/write.
+  Mem.Free(Name);
+  return File;
+end function;
+
+@Rt.Routine
+function CheckEntry(
+  File: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address;
+  Directory: boolean
+): boolean;
+begin
+  if not Metadata.Matches(File, Expected, Reply) then
+    Faults.Local(Reply, cast 0 as uint64);
+    return false;
+  end if;
+  const Info: uint64 := Os.EntryInfo(File, Reply);
+  if Faults.Failed(Reply) then
+    return false;
+  end if;
+  const IsDirectory: boolean := (Info and cast 16 as uint64) <> cast 0 as uint64 and not Os.IsLink(
+    Info
+  );
+  if Directory <> IsDirectory then
+    Faults.Local(Reply, cast 7 as uint64);
+    return false;
+  end if;
+
+  return true;
+end function;
+
+@Rt.Routine
+procedure Rename(
+  File: Mem.Address;
+  Target: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address;
+  Mode: uint64
+);
+begin
+  Os.Rename(File, Target, Reply, Mode = cast 1 as uint64);
+  if Expected = Mem.NullAddress or Mode <> cast 2 as uint64 then
+    return;
+  end if;
+  // Retry a transient sharing failure on the same verified directory handle.
+  var Count: uint64 := cast 0 as uint64;
+  while Count < cast 12 as uint64 and Faults.Failed(Reply) do
+    const Code: uint64 := Mem.LoadU64(Reply, Layout.HostReplyCode);
+    if Code <> cast 5 as uint64 and Code <> cast 32 as uint64 then
+      break;
+    end if;
+
+    SleepMs(cast 10 as uint32);
+    Faults.Reset(Reply);
+    Os.Rename(File, Target, Reply, false);
+    Count := Count + cast 1 as uint64;
+  end while;
+end procedure;
+
+// Move Source to Destination. Mode selects a file, file replacement, or a directory.
+// Expected optionally pins the source identity. Report failures in Reply.
+@Rt.Routine
+public procedure Move(
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address;
+  Mode: uint64
+);
+begin
+  const File: Mem.Address := OpenDeletable(Source, Reply);
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  if CheckEntry(File, Expected, Reply, Mode = cast 2 as uint64) then
+    const Target: Mem.Address := Paths.Copy(Destination, Reply);
+    if Target <> Mem.NullAddress then
+      Rename(File, Target, Expected, Reply, Mode);
+      Mem.Free(Target);
+    end if;
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+// Unlink the final file or link at Path. Expected optionally pins its identity.
+// Report failures in Reply.
+@Rt.Routine
+public procedure DeleteFile(Path: Mem.Address; Expected: Mem.Address; Reply: Mem.Address);
+begin
+  const File: Mem.Address := OpenDeletable(Path, Reply);
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  if CheckEntry(File, Expected, Reply, false) then
+    Os.Remove(File, Reply, Expected <> Mem.NullAddress);
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+@Rt.Routine
+function ChildPath(Name: Mem.Address; Leaf: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Count: uint64 := Paths.WideLength(Name);
+  const Tail: uint64 := Paths.ReadUnit(Name, Count - cast 1 as uint64);
+  const Separator: boolean := not Paths.Separator(Tail) and Tail <> cast 58 as uint64;
+  const Start: uint64 := if Separator then
+    Count + cast 1 as uint64
+  else
+    Count
+  end if;
+  const Suffix: uint64 := Paths.WideLength(Leaf) + cast 1 as uint64;
+  const Child: Mem.Address := Mem.Allocate((Start + Suffix) * cast 2 as uint64);
+  if Child = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return Child;
+  end if;
+
+  Mem.Copy(Child, Name, Count * cast 2 as uint64);
+  if Separator then
+    Paths.WriteUnit(Child, Count, cast 92 as uint64);
+  end if;
+
+  Mem.Copy(Addressing.At(Child, Start * cast 2 as uint64), Leaf, Suffix * cast 2 as uint64);
+  return Child;
+end function;
+
+@Rt.Routine
+procedure DeleteTree(
+  Name: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Expected: Mem.Address;
+  Depth: uint64;
+  Recursive: boolean;
+  Owned: boolean
+);
+begin
+  if Depth >= cast 256 as uint64 then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+
+  if Workers.Requested(Cancel) then
+    Faults.Local(Reply, cast 4 as uint64);
+    return;
+  end if;
+  // Hold a handle without delete sharing while enumerating descendants.
+  const File: Mem.Address := Os.OpenEntry(Name, Reply, cast $10000 as uint32, cast 1 as uint32);
+  if File = Mem.NullAddress then
+    return;
+  end if;
+
+  if not Metadata.Matches(File, Expected, Reply) then
+    Faults.Local(Reply, cast 0 as uint64);
+    Paths.CloseMetadata(File, Reply);
+    return;
+  end if;
+  const Info: uint64 := Os.EntryInfo(File, Reply);
+  if Faults.Failed(Reply) then
+    Paths.CloseMetadata(File, Reply);
+    return;
+  end if;
+  const Directory: boolean := (Info and cast 16 as uint64) <> cast 0 as uint64;
+  const Link: boolean := Os.IsLink(Info);
+  if Depth = cast 0 as uint64 and ((not Directory and not (Recursive and Link)) or (not Recursive
+    and Link))
+  then
+    Faults.Local(Reply, cast 7 as uint64);
+  elsif Recursive and Directory and (Info and cast 1024 as uint64) = cast 0 as uint64 then
+    const Entry: Mem.Address := Mem.Allocate(cast 592 as uint64); // WIN32_FIND_DATAW.
+    if Entry = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+    else
+      const Search: Mem.Address := Directories.OpenSearch(
+        Name,
+        Paths.WideLength(Name),
+        Entry,
+        Reply
+      );
+      if Search <> Mem.NullAddress then
+        const Leaf: Mem.Address := Addressing.At(Entry, cast 44 as uint64);
+        while not Faults.Failed(Reply) do
+          if Workers.Requested(Cancel) then
+            Faults.Local(Reply, cast 4 as uint64);
+            break;
+          end if;
+
+          if not Directories.DotEntry(Leaf) then
+            const Child: Mem.Address := ChildPath(Name, Leaf, Reply);
+            if Child = Mem.NullAddress then
+              break;
+            end if;
+
+            DeleteTree(
+              Child,
+              Reply,
+              Cancel,
+              Mem.NullAddress,
+              Depth + cast 1 as uint64,
+              true,
+              Owned
+            );
+            Mem.Free(Child);
+            if Faults.Failed(Reply) then
+              break;
+            end if;
+          end if;
+
+          if NextEntry(Search, Entry) = cast 0 as int32 then
+            const Code: uint64 := Faults.Last();
+            if Code <> cast 18 as uint64 then
+              Faults.Native(Reply, Code);
+            end if; // ERROR_NO_MORE_FILES.
+
+            break;
+          end if;
+        end while;
+
+        if CloseSearch(Search) = cast 0 as int32 and not Faults.Failed(Reply) then
+          Faults.Native(Reply, Faults.Last());
+        end if;
+      end if;
+
+      Mem.Free(Entry);
+    end if;
+  end if;
+
+  if not Faults.Failed(Reply) then
+    Os.Remove(File, Reply, Owned);
+  end if;
+
+  Paths.CloseMetadata(File, Reply);
+end procedure;
+
+@Rt.Routine
+function ValidLeaf(Name: Mem.Address; Count: uint64): boolean;
+begin
+  if Paths.ReadUnit(Name, Count - cast 1 as uint64) = cast 58 as uint64 then
+    return false;
+  end if;
+  var Start: uint64 := Count;
+  while Start > cast 0 as uint64 do
+    const Code: uint64 := Paths.ReadUnit(Name, Start - cast 1 as uint64);
+    if Paths.Separator(Code) or Code = cast 58 as uint64 then
+      break;
+    end if;
+
+    Start := Start - cast 1 as uint64;
+  end while;
+
+  return not Directories.DotEntry(Addressing.At(Name, Start * cast 2 as uint64));
+end function;
+
+// Remove the directory at Path. Recursive permits descendants and never follows final links.
+// Expected identifies an owned tree. Check Cancel before descending. Report failures in Reply.
+@Rt.Routine
+public procedure DeleteDirectory(
+  Path: Mem.Address;
+  Expected: Mem.Address;
+  Reply: Mem.Address;
+  Cancel: Mem.Address;
+  Recursive: boolean
+);
+begin
+  const Name: Mem.Address := Paths.Copy(Path, Reply);
+  if Name = Mem.NullAddress then
+    return;
+  end if;
+  const Count: uint64 := Paths.Trim(Name, Paths.WideLength(Name));
+  if not ValidLeaf(Name, Count) then
+    Faults.Local(Reply, cast 9 as uint64);
+    Mem.Free(Name);
+    return;
+  end if;
+  const Absolute: Mem.Address := Paths.Absolute(Name, Reply);
+  Mem.Free(Name);
+  if Absolute = Mem.NullAddress then
+    return;
+  end if;
+  const Units: uint64 := Paths.Trim(Absolute, Paths.WideLength(Absolute));
+  if Directories.RootEnd(Absolute, Units) >= Units then
+    Faults.Local(Reply, cast 9 as uint64);
+  else
+    DeleteTree(
+      Absolute,
+      Reply,
+      Cancel,
+      Expected,
+      cast 0 as uint64,
+      Recursive,
+      Expected <> Mem.NullAddress
+    );
+  end if;
+
+  Mem.Free(Absolute);
+end procedure;
+
+end unit;
+

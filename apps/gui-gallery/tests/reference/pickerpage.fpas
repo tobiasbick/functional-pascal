@@ -1,0 +1,356 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.PickerPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Pickers as P;
+
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Nav;
+uses Tests.Reference.Pickers.Native as Native;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Options);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Nav.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+const Row: Raw.BoxOptions := Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Wrap := true);
+const Stretch: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+
+function Px(Value: float32): Raw.Extent;
+begin
+  return Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := Value);
+end function;
+
+// Direct CUI values between frames.
+@C.Layout
+public type State = record
+  // Persistent selection flags owned by the caller.
+  public Flags: cpointer of boolean;
+  // Current Range value.
+  public Range: P.DateRange := P.DateRange(
+    First := Fields.Date(Year := 2026, Month := 11, Day := 3),
+    Last := Fields.Date(Year := 2026, Month := 11, Day := 14)
+  );
+  // Current Stay value.
+  public Stay: P.DateRange := P.DateRange(
+    First := Fields.Date(Year := 2026, Month := 12, Day := 18),
+    Last := Fields.Date(Year := 2026, Month := 12, Day := 27)
+  );
+  // Current StartHour value.
+  public StartHour: int32 := 9;
+  // Current StartMinute value.
+  public StartMinute: int32 := 30;
+  // Current EndHour value.
+  public EndHour: int32 := 18;
+  // Current EndMinute value.
+  public EndMinute: int32 := 45;
+  // Current Day value.
+  public Day: int32 := 13;
+  // Current Month value.
+  public Month: int32 := 10;
+  // Current Year value.
+  public Year: int32 := 6;
+  // Current DialHour value.
+  public DialHour: int32 := 7;
+  // Current DialMinute value.
+  public DialMinute: int32 := 25;
+  // Current Height value.
+  public Height: float32 := 172.0;
+  // Current Temperature value.
+  public Temperature: float32 := 21.5;
+  // Current Low value.
+  public Low: float32 := 40.0;
+  // Current High value.
+  public High: float32 := 160.0;
+end record;
+
+procedure Card(Ui: Raw.Context; Settings: Raw.CardOptions);
+begin
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Settings);
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure Muted(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_muted';
+
+procedure Lists(Ui: Raw.Context; var S: State);
+begin
+  Section(Ui, 'Multi-select', 'Chips for the chosen items, checkboxes in the list.');
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Align := Layout.Alignment.Start));
+  Box(Ui, Raw.BoxOptions(Width := Px(320.0)));
+  const Names: array of string := ['C', 'C++', 'Rust', 'Zig', 'Go', 'Swift', 'Kotlin', 'Odin'];
+  using const Items: C.Block of cpointer of C.Char := C.Allocate(8);
+  for I: int64 := 0 to 7 do
+    Items.Store(I, Text(Ui, Names[I]));
+  end for;
+
+  using const Multi: C.Block of Native.MultiOptions := C.Allocate(1);
+  Multi.Store(0, Native.MultiOptions(Label := Some(Text(Ui, 'Languages')), Searchable := true));
+  discard Native.MultiSelect(Ui, Text(Ui, 'langs'), Items.Address(), 8, S.Flags, Multi.Address());
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+
+  Section(Ui, 'Date range', 'Presets on the left, two months to pick a start and an end.');
+  Box(Ui, Row);
+  using const Dates: C.Block of Native.RangeOptions := C.Allocate(1);
+  Dates.Store(0, Native.RangeOptions(Width := Px(300.0)));
+  discard Native.DateRangePicker(Ui, Text(Ui, 'range'), var S.Range, Dates.Address());
+  Dates.Store(0, Native.RangeOptions(Width := Px(300.0), NoPresets := true));
+  discard Native.DateRangePicker(Ui, Text(Ui, 'stay'), var S.Stay, Dates.Address());
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row));
+  Card(Ui, Raw.CardOptions(Padding := 16.0));
+  discard Native.RangeCalendar(Ui, Text(Ui, 'inline-range'), var S.Stay, 2);
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+
+  Section(Ui, 'Time', 'A field with hour and minute columns, 24 hour or 12 hour.');
+  Box(Ui, Row);
+  using const Times: C.Block of Native.TimeOptions := C.Allocate(1);
+  Times.Store(0, Native.TimeOptions());
+  discard Native.TimePicker(
+    Ui,
+    Text(Ui, 'start'),
+    var S.StartHour,
+    var S.StartMinute,
+    Times.Address()
+  );
+  Times.Store(0, Native.TimeOptions(TwelveHour := true, MinuteStep := 15));
+  discard Native.TimePicker(Ui, Text(Ui, 'end'), var S.EndHour, var S.EndMinute, Times.Address());
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Wheel(
+  Ui: Raw.Context;
+  Id: string;
+  Names: array of string;
+  var Selected: int32;
+  Style: Native.WheelOptions
+);
+begin
+  const Labels: cpointer of cpointer of C.Char := C.Assume(
+    Raw.FrameAlloc(Ui, C.ToSize(Names.Length() * 8)).Unwrap()
+  );
+  for I: int64 := 0 to Names.Length() - 1 do
+    C.Store(C.Offset(Labels, I), Text(Ui, Names[I]));
+  end for;
+
+  using const Options: C.Block of Native.WheelOptions := C.Allocate(1);
+  Options.Store(0, Style);
+  discard Native.WheelPicker(
+    Ui,
+    Text(Ui, Id),
+    Labels,
+    cast Names.Length() as int32,
+    var Selected,
+    Options.Address()
+  );
+end procedure;
+
+procedure Scales(Ui: Raw.Context; var S: State);
+begin
+  Section(
+    Ui,
+    'Ruler and histogram',
+    'A tape that slides under a fixed marker, and a range over its data.'
+  );
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 24.0, Align := Layout.Alignment.Start));
+  Box(Ui, Raw.BoxOptions(Width := Stretch, Gap := 20.0));
+  using const Scale: C.Block of Native.RulerOptions := C.Allocate(1);
+  Scale.Store(0, Native.RulerOptions(Suffix := Some(Text(Ui, 'cm'))));
+  discard Native.RulerSlider(Ui, Text(Ui, 'Height'), var S.Height, 120.0, 220.0, Scale.Address());
+  Scale.Store(
+    0,
+    Native.RulerOptions(
+      Step := 0.5,
+      MajorEvery := 4,
+      Spacing := 14.0,
+      Format := Some(Text(Ui, '%.1f')),
+      Suffix := Some(Text(Ui, '°C'))
+    )
+  );
+  discard Native.RulerSlider(
+    Ui,
+    Text(Ui, 'Temperature'),
+    var S.Temperature,
+    10.0,
+    30.0,
+    Scale.Address()
+  );
+  Raw.EndBox(Ui);
+  Card(Ui, Raw.CardOptions(Width := Stretch, Gap := 6.0));
+  const Values: array of float32 := [
+    2.0,
+    4.0,
+    7.0,
+    12.0,
+    18.0,
+    26.0,
+    31.0,
+    29.0,
+    34.0,
+    40.0,
+    37.0,
+    30.0,
+    24.0,
+    22.0,
+    18.0,
+    15.0,
+    11.0,
+    9.0,
+    7.0,
+    5.0,
+    4.0,
+    3.0,
+    2.0,
+    1.0
+  ];
+  using const Bins: C.Block of float32 := C.Allocate(24);
+  for I: int64 := 0 to 23 do
+    Bins.Store(I, Values[I]);
+  end for;
+
+  using const Plot: C.Block of Native.HistogramOptions := C.Allocate(1);
+  Plot.Store(0, Native.HistogramOptions(Format := Some(Text(Ui, '$%.0f'))));
+  discard Native.HistogramSlider(
+    Ui,
+    Text(Ui, 'Price'),
+    Bins.Address(),
+    24,
+    var S.Low,
+    var S.High,
+    0.0,
+    240.0,
+    Plot.Address()
+  );
+  Muted(Ui, Text(Ui, '1,204 listings in range'));
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+// Render the upstream picker page in Ui and retain its direct results in S.
+public procedure Draw(Ui: Raw.Context; var S: State);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Nav.Heading(Ui, Text(Ui, 'Pickers'), 2);
+  Raw.EndBox(Ui);
+  Lists(Ui, var S);
+  Section(
+    Ui,
+    'Wheels and dial',
+    'Drag, scroll or use the arrow keys. Several wheels make a date reel.'
+  );
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 32.0, Align := Layout.Alignment.Center));
+  Card(Ui, Raw.CardOptions(Flow := Layout.Flow.Row, Padding := 8.0));
+  Wheel(
+    Ui,
+    'day',
+    [
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+      '6',
+      '7',
+      '8',
+      '9',
+      '10',
+      '11',
+      '12',
+      '13',
+      '14',
+      '15',
+      '16',
+      '17',
+      '18',
+      '19',
+      '20',
+      '21',
+      '22',
+      '23',
+      '24',
+      '25',
+      '26',
+      '27',
+      '28',
+      '29',
+      '30',
+      '31'
+    ],
+    var S.Day,
+    Native.WheelOptions(Width := Px(64.0), Loop := true, JoinRight := true)
+  );
+  Wheel(
+    Ui,
+    'month',
+    [
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December'
+    ],
+    var S.Month,
+    Native.WheelOptions(Width := Px(128.0), Loop := true, JoinLeft := true, JoinRight := true)
+  );
+  Wheel(
+    Ui,
+    'year',
+    [
+      '2020',
+      '2021',
+      '2022',
+      '2023',
+      '2024',
+      '2025',
+      '2026',
+      '2027',
+      '2028',
+      '2029',
+      '2030',
+      '2031'
+    ],
+    var S.Year,
+    Native.WheelOptions(Width := Px(80.0), JoinLeft := true)
+  );
+  Raw.EndCard(Ui);
+  discard Native.TimeDial(Ui, Text(Ui, 'dial'), var S.DialHour, var S.DialMinute, 232.0);
+  Raw.EndBox(Ui);
+  Scales(Ui, var S);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,144 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/editing.md#source)
+
+unit Compiler.Cli.Commands.Editing.Create;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Format.Diff as Diff;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Source.Files.Fingerprints as Hash;
+uses Compiler.Source.Scanner as Scan;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Workspace.Members as Members;
+uses Compiler.Workspace.ProjectModel as Model;
+
+function Location(Call: Cli.Invocation; Name: string): result of (string, string);
+begin
+  for Part: string in S.Split(Name, '.') do
+    if not Scan.IsIdentifier(Part) then
+      return Error('Expected a qualified unit name such as App.Clock.');
+    end if;
+  end for;
+  const Style: Paths.Style := Paths.NativeStyle();
+  if Call.IsSupplied('--project') then
+    const Path: string := Options.TextOption(Call, '--project');
+    if Call.IsSupplied('--root') or (Paths.Extension(Path, Style) <> '.fpasproj') then
+      return Error('Use either --project FILE.fpasproj or --root DIR.');
+    end if;
+
+    case Paths.Absolute(Path) of
+      when Error(_):
+        return Error('Cannot resolve ' + Path);
+      when Ok(const Full: string):
+        case Fs.ReadBytes(Full) of
+          when Error(_):
+            return Error('Cannot read ' + Full);
+          when Ok(const Data: array of uint8):
+            const Project: Model.ProjectSpec := Manifest.ReadProjectMetadata(Full, Data);
+            if (Call.CommandName = 'test') and (Project.Kind <> Model.ProjectKind.Tests) then
+              return Error('Choose a tests project for an annotated test.');
+            end if;
+
+            for Scope: string in Project.Namespaces do
+              if Names.Within(Name, Scope) then
+                return Ok(Members.UnitFile(Project, Name));
+              end if;
+            end for;
+
+            return Error('The project does not own the namespace of ' + Name + '.');
+        end case;
+    end case;
+  end if;
+  const Root: string := if Call.IsSupplied('--root') then
+    Options.TextOption(Call, '--root')
+  else
+    '.'
+  end if;
+  if Root = '' then
+    return Error('Expected a source root.');
+  end if;
+
+  case Paths.Absolute(Root) of
+    when Ok(const Base: string):
+      return Ok(Paths.Join(Base, Names.UnitPath(Name, Names.IsStandardUnit(Name)), Style));
+    when Error(_):
+      return Error('Cannot resolve ' + Root);
+  end case;
+end function;
+
+// Generate the unit requested by Call. Preview suppresses writes. JsonMode selects structured output.
+public function Run(
+  Call: Cli.Invocation;
+  Preview: boolean;
+  JsonMode: boolean
+): result of (boolean, string);
+begin
+  const Name: string := Call.Arguments[0];
+  const Path: string := try Location(Call, Name);
+  if not OutputPaths.LocalTarget(Path) then
+    return Error(
+      'Choose a regular file under the working directory outside .git without links or parent traversal.'
+    );
+  end if;
+
+  case Fs.Stat(Path) of
+    when Ok(_):
+      return Error('File already exists: ' + Path);
+    when Error(Fs.IoError.NotFound):
+      null;
+    when Error(_):
+      return Error('Cannot inspect ' + Path);
+  end case;
+  const Body: string := if Call.CommandName = 'test' then
+    'uses Std.Test as Test;'#10'uses Std.Test.Assert as Assert;'#10#10'@Test.Fact'#10'procedure Example();'#10'begin'#10'  Assert.Equal(4, 2 + 2);'#10'end procedure;'#10#10
+  else
+    ''
+  end if;
+  const Content: array of uint8 := ('unit ' + Name + ';'#10#10 + Body +
+    'end unit;'#10#10).ToUtf8Bytes();
+  if not Preview then
+    const Parent: string := Paths.Parent(Path, Paths.NativeStyle());
+    if Dir.CreateAll(Parent) is Error(_) then
+      return Error('Cannot create ' + Parent);
+    end if;
+
+    if File.CreateBytes(Path, Content) is Error(_) then
+      return Error('Cannot create ' + Path + ' without overwriting.');
+    end if;
+  end if;
+
+  if JsonMode then
+    Console.WriteLn(
+      '{"version":1,"positionEncoding":"utf-8","diagnostics":[],"command":"new","status":' +
+      Json.Quote(
+        if Preview then
+          'preview'
+        else
+          'created'
+        end if
+      ) + ',"file":' + Json.Quote(Path) + ',"afterHash":' + Json.Quote(
+        Hash.Bytes(Content)
+      ) + ',"diff":' + Json.Quote(
+        Diff.Render(Path, [], Content)
+      ) + '}'
+    );
+  elsif Preview then
+    Diff.Write(Path, [], Content);
+  else
+    Console.WriteLn('Created ' + Path);
+  end if;
+
+  return Ok(true);
+end function;
+
+end unit;
+

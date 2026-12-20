@@ -1,0 +1,279 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/widgets/desktop.md)
+
+unit Std.Ui.Gui.Desktop.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Canvas.Bars.Native as Bar;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Desktop.Inspector as Inspector;
+uses Std.Ui.Gui.Desktop.Log as Log;
+uses Std.Ui.Gui.Desktop.Native as N;
+uses Std.Ui.Gui.Editors as E;
+uses Std.Ui.Gui.Editors.Timeline as Shot;
+uses Std.Ui.Gui.Editors.Widgets as Tools;
+uses Std.Ui.Gui.Host.Cui as R;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Navigation.Native as Nav;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu.Composition as Composition;
+
+library Cui 'cui';
+
+procedure Documents of M(
+  var F: W.FrameState of M;
+  Key: N.Text;
+  Items: array of D.Tab;
+  Selected: int64;
+  Change: function(Value: D.Event): M
+);
+begin
+  if (Selected < 0) or (Selected >= Items.Length()) or (Items.Length() > 2147483647) then
+    F.Failure := Some('Select an existing document tab.');
+    return;
+  end if;
+
+  using const Data: C.Block of N.Document := C.Allocate(Items.Length());
+  for I: int64 := 0 to Items.Length() - 1 do
+    const Tab: D.Tab := Items[I];
+    const Name: option of N.Text := W.Text(var F, Tab.Title);
+    if Name is None then
+      return;
+    end if;
+
+    Data.Store(
+      I,
+      N.Document(
+        Title := Name.Unwrap(),
+        Icon := Text.OptionalText(var F, Tab.Icon),
+        Hint := Text.OptionalText(var F, Tab.Hint),
+        Dirty := Tab.Dirty
+      )
+    );
+  end for;
+  var Index: int32 := cast Selected as int32;
+  var Options: N.TabOptions := N.TabOptions();
+  const Edit: N.Change := N.Tabs(
+    F.Ui,
+    Key,
+    Data.Address(),
+    cast Items.Length() as int32,
+    var Index,
+    var Options
+  );
+  if not F.Live and (Edit.Changed or (Edit.Close >= 0) or (Edit.Source >= 0)) then
+    F.Messages := F.Messages + [
+      Change(
+        D.Event.Documents(
+          cast Index as int64,
+          cast Edit.Close as int64,
+          cast Edit.Source as int64,
+          cast Edit.Target as int64
+        )
+      )
+    ];
+  end if;
+end procedure;
+
+// Render Scene in Scope. Draw each visible child with its own editor buffers.
+public procedure Paint of M(
+  var F: W.FrameState of M;
+  var B: Editors.Table;
+  Scope: string;
+  Scene: D.Scene of (M, Views.View of M);
+  Draw: procedure(
+    var State: W.FrameState of M;
+    var Table: Editors.Table;
+    Path: string;
+    Node: Views.View of M
+  )
+);
+  procedure Send(var Frame: W.FrameState of M; Proposal: D.Event);
+  begin
+    if not Frame.Live then
+      Frame.Messages := Frame.Messages + [Scene.Changed(Proposal)];
+    end if;
+  end procedure;
+
+begin
+  const Id: option of N.Text := W.IdText(var F, Scene.Id);
+  if Id is None then
+    return;
+  end if;
+  const Key: N.Text := Id.Unwrap();
+  case Scene.Content of
+    when D.Item.Flame(const Spans: array of E.Span, const Viewport: E.Profile):
+      const Edited: option of D.Event := Tools.Flame(var F, Key, Spans, Viewport);
+      if Edited is Some(_) then
+        Send(var F, Edited.Unwrap());
+      end if;
+    when D.Item.Curve(const Data: E.Curve):
+      const Edited: option of D.Event := Tools.Plot(var F, Key, Data);
+      if Edited is Some(_) then
+        Send(var F, Edited.Unwrap());
+      end if;
+    when D.Item.Gradient(const Data: E.Gradient):
+      const Edited: option of D.Event := Tools.Gradient(var F, Key, Data);
+      if Edited is Some(_) then
+        Send(var F, Edited.Unwrap());
+      end if;
+    when D.Item.Timeline(const Data: E.Timeline):
+      const Edited: option of D.Event := Shot.Draw(var F, Key, Data);
+      if Edited is Some(_) then
+        Send(var F, Edited.Unwrap());
+      end if;
+    when D.Item.Inspector(const Groups: array of D.Group):
+      const Edited: option of D.Event := Inspector.Draw(var F, Key, Groups);
+      if Edited is Some(_) then
+        Send(var F, Edited.Unwrap());
+      end if;
+    when D.Item.Log(const Lines: array of D.Line):
+      if Log.Draw(var F, Key, Lines) then
+        Send(var F, D.Event.ClearLog);
+      end if;
+    when D.Item.Documents(const Tabs: array of D.Tab, const Selected: int64):
+      Documents(var F, Key, Tabs, Selected, Scene.Changed);
+    when D.Item.Menus(const Groups: array of D.Menu):
+      N.Menus(F.Ui, Key, None);
+      for Group: D.Menu in Groups do
+        const Name: option of N.Text := W.Text(var F, Group.Title);
+        if (Name is Some(_)) and N.BeginMenu(F.Ui, Name.Unwrap(), None) then
+          for A: D.Action in Group.Items do
+            if A.Key = '' then
+              Nav.MenuSeparator(F.Ui);
+            else
+              const Label: option of N.Text := W.Text(var F, A.Label);
+              using const Opts: C.Block of Nav.MenuItemOptions := C.Allocate(1);
+              Opts.Store(
+                0,
+                Nav.MenuItemOptions(
+                  Icon := Text.OptionalText(var F, A.Icon),
+                  Shortcut := Text.OptionalText(var F, A.Shortcut),
+                  Checked := A.Toggle is Some(true),
+                  Disabled := A.Disabled
+                )
+              );
+              if (Label is Some(_)) and Nav.MenuItem(
+                F.Ui,
+                Label.Unwrap(),
+                Opts.Address()
+              ) and not A.Disabled
+              then
+                Send(var F, D.Event.Invoke(A.Key));
+              end if;
+            end if;
+          end for;
+
+          N.EndMenu(F.Ui);
+        end if;
+      end for;
+
+      N.EndMenus(F.Ui);
+    when D.Item.Tools(const Items: array of D.Action):
+      var Style: Bar.Bar := Bar.Bar(Style := 0);
+      Bar.Start(F.Ui, Key, var Style);
+      using const Toggle: C.Block of boolean := C.Allocate(Items.Length() + 1);
+      for Index: int64 := 0 to Items.Length() - 1 do
+        const A: D.Action := Items[Index];
+        if A.Spacer then
+          N.Spacer(F.Ui);
+        elsif A.Key = '' then
+          Bar.Divider(F.Ui);
+        else
+          var Button: Bar.Tool := Bar.Tool(
+            Label := Text.OptionalText(var F, A.Label),
+            Hint := Text.OptionalText(var F, A.Hint),
+            Keys := Text.OptionalText(var F, A.Shortcut),
+            Disabled := A.Disabled
+          );
+          if A.Toggle is Some(_) then
+            Toggle.Store(Index, A.Toggle.Unwrap());
+            Button.Toggle := Some(C.Offset(Toggle.Address(), Index));
+          end if;
+          const Icon: option of N.Text := Text.OptionalText(var F, A.Icon);
+          if Bar.Button(F.Ui, Icon, var Button) and not A.Disabled then
+            Send(var F, D.Event.Invoke(A.Key));
+          end if;
+        end if;
+      end for;
+
+      Bar.Finish(F.Ui);
+    when D.Item.Status(const Items: array of D.Action, const Progress: float32, const Caption: string):
+      N.BeginStatus(F.Ui, Key, None);
+      for A: D.Action in Items do
+        if A.Spacer then
+          if Progress >= 0.0 then
+            var Meter: N.Progress := N.Progress(Label := Text.OptionalText(var F, Caption));
+            N.Meter(F.Ui, Progress, var Meter);
+          end if;
+
+          N.Gap(F.Ui);
+        else
+          const Name: option of N.Text := W.Text(var F, A.Label);
+          var Style: N.Status := N.Status(
+            Icon := Text.OptionalText(var F, A.Icon),
+            Hint := Text.OptionalText(var F, A.Hint),
+            Disabled := A.Disabled
+          );
+          if Name is Some(_) then
+            if A.Key = '' then
+              N.Label(F.Ui, Name.Unwrap(), var Style);
+            elsif N.Item(F.Ui, Name.Unwrap(), var Style) and not A.Disabled then
+              Send(var F, D.Event.Invoke(A.Key));
+            end if;
+          end if;
+        end if;
+      end for;
+
+      N.EndStatus(F.Ui);
+    when D.Item.Workspace(const Panels: array of D.Tab, const Layout: string, const Height: float32, const Reset: boolean):
+      if (Panels.Length() <> Scene.Children.Length()) or (Height <= 0.0) then
+        F.Failure := Some('A workspace needs a positive height and one child per panel.');
+        return;
+      end if;
+      const Initial: option of N.Text := W.Text(var F, Layout);
+      const Full: option of N.Text := W.Text(var F, '###' + Composition.ScopeId(Scope, Scene.Id));
+      if (Initial is None) or (Full is None) then
+        return;
+      end if;
+
+      if Reset and not F.Live then
+        if not N.Load(F.Ui, Full.Unwrap(), Initial.Unwrap()) then
+          F.Failure := Some('Invalid dock layout.');
+          return;
+        end if;
+
+        Send(var F, D.Event.ResetDone);
+      end if;
+      var Options: N.Workspace := N.Workspace(
+        Layout := Initial.Unwrap(),
+        Height := R.Extent(Kind := R.SizeKind.Fixed, Value := Height)
+      );
+      N.BeginWorkspace(F.Ui, Full.Unwrap(), var Options);
+      for Index: int64 := 0 to Panels.Length() - 1 do
+        const Panel: D.Tab := Panels[Index];
+        const Name: option of N.Text := W.Text(var F, Panel.Title);
+        if Name is Some(_) then
+          var Open: boolean := Panel.Open;
+          var Style: N.Panel := N.Panel(
+            Icon := Text.OptionalText(var F, Panel.Icon),
+            Dirty := Panel.Dirty
+          );
+          if N.BeginPanel(F.Ui, Name.Unwrap(), var Open, var Style) then
+            Draw(var F, var B, Scope, Scene.Children[Index]);
+            N.EndPanel(F.Ui);
+          end if;
+
+          if Open <> Panel.Open then
+            Send(var F, D.Event.Panel(Index, Open));
+          end if;
+        end if;
+      end for;
+
+      N.EndWorkspace(F.Ui);
+  end case;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,231 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#ir-verification)
+
+unit Tests.Fpas.Compiler.Unit.SsaModuleVerify;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.ModuleVerify as ModuleVerify;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as SsaProgram;
+
+function MinimalModule(Graph: Ssa.Graph; RuntimeFlag: boolean): SsaProgram.Module;
+begin
+  return SsaProgram.Module(
+    Strings := [[109, 97, 105, 110]],
+    Constants := [SsaProgram.Constant(TypeId := Op.TypeUInt64, Scalar := true)],
+    Types := [SsaProgram.TypeDesc(Kind := SsaProgram.KindCallable, First := Op.TypeVoid)],
+    Routines := [
+      SsaProgram.Routine(
+        Name := cast 0 as uint64,
+        Signature := SsaProgram.FirstDescriptor,
+        Runtime := RuntimeFlag,
+        Graph := Graph
+      )
+    ],
+    Entry := cast 0 as uint64
+  );
+end function;
+
+function ReturnVoidGraph(Ops: array of Ssa.Instruction; RuntimeFlag: boolean): Ssa.Graph;
+begin
+  const Count: int64 := Ops.Length();
+  return Ssa.Graph(
+    ResultType := Op.TypeVoid,
+    Runtime := RuntimeFlag,
+    ValueTypes := array.CreateFilled(Count, Op.TypeUInt64),
+    ValueRoles := array.CreateFilled(Count, cast 0 as uint64),
+    ValueTraced := array.CreateFilled(Count, false),
+    Blocks := [Ssa.Block(Operations := Ops, Terminator := Op.TermReturnVoid)]
+  );
+end function;
+
+@Test.Fact
+procedure AcceptsValidModuleAndArchivedRuntimeDefault();
+begin
+  const MainGraph: Ssa.Graph := Ssa.Graph(
+    ResultType := Op.TypeVoid,
+    Blocks := [Ssa.Block(Terminator := Op.TermReturnVoid)]
+  );
+  const Prog: SsaProgram.Module := SsaProgram.Module(
+    Strings := [[109, 97, 105, 110], [114, 116]],
+    Types := [SsaProgram.TypeDesc(Kind := SsaProgram.KindCallable, First := Op.TypeVoid)],
+    Routines := [
+      SsaProgram.Routine(
+        Name := cast 0 as uint64,
+        Signature := SsaProgram.FirstDescriptor,
+        Graph := MainGraph
+      ),
+      SsaProgram.Routine(
+        Name := cast 1 as uint64,
+        Signature := SsaProgram.FirstDescriptor,
+        Runtime := true,
+        RuntimeDefault := true,
+        Graph := Ssa.Graph()
+      )
+    ],
+    Entry := cast 0 as uint64
+  );
+  Assert.Equal('', ModuleVerify.Check(Prog));
+end procedure;
+
+function CheckStack(FrameBytes: uint64; Offset: uint64; Size: uint64): string;
+begin
+  var Graph: Ssa.Graph := ReturnVoidGraph(
+    [Ssa.Instruction(Kind := Op.RuntimeStack, Destination := 0, Aux0 := Offset, Aux1 := Size)],
+    true
+  );
+  Graph.ValueTypes[0] := Op.TypeAddress;
+  Graph.RuntimeStackBytes := FrameBytes;
+  return ModuleVerify.Check(MinimalModule(Graph, true));
+end function;
+
+@Test.Fact
+procedure ChecksBothEndsAndAlignmentOfRuntimeStackRegions();
+begin
+  Assert.Equal('', CheckStack(16384, 16384, 16384));
+  Assert.ContainsText('invalid runtime stack reservation', CheckStack(16, 24, 8));
+  Assert.ContainsText('invalid runtime stack reservation', CheckStack(16, 8, 16));
+  Assert.ContainsText('invalid runtime stack reservation', CheckStack(16, 9, 8));
+  Assert.ContainsText('invalid runtime stack reservation', CheckStack(16, 8, 7));
+  Assert.ContainsText('unaligned runtime stack size', CheckStack(17, 8, 8));
+end procedure;
+
+@Test.Fact
+procedure RejectsBadEntryAndEmptyNonArchiveRoutine();
+begin
+  const BadEntry: SsaProgram.Module := SsaProgram.Module(Entry := cast 1 as uint64);
+  Assert.ContainsText('invalid entry routine', ModuleVerify.Check(BadEntry));
+
+  var EmptyBody: SsaProgram.Module := MinimalModule(Ssa.Graph(ResultType := Op.TypeVoid), false);
+  Assert.ContainsText('empty routine body', ModuleVerify.Check(EmptyBody));
+  EmptyBody.Routines[0].RuntimeDefault := true;
+  Assert.ContainsText('empty routine body', ModuleVerify.Check(EmptyBody));
+end procedure;
+
+@Test.Fact
+procedure ChecksRoutineSignatureAfterClosureCaptures();
+begin
+  const Body: Ssa.Graph := Ssa.Graph(
+    CaptureCount := 1, ParameterCount := 1,
+    EntryTypes := [Op.TypeBoolean, Op.TypeInt64], EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1], ResultType := Op.TypeInt64,
+    ValueTypes := [Op.TypeBoolean, Op.TypeInt64], ValueRoles := [Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false],
+    Blocks := [Ssa.Block(Parameters := [0, 1], Terminator := Op.TermReturn, Operand := 1)]
+  );
+  var Prog: SsaProgram.Module := MinimalModule(ReturnVoidGraph([], false), false);
+  Prog.Types := Prog.Types + [
+    SsaProgram.TypeDesc(
+      Kind := SsaProgram.KindCallable, First := Op.TypeInt64, FieldTypes := [Op.TypeInt64]
+    )
+  ];
+  Prog.Routines := Prog.Routines + [
+    SsaProgram.Routine(
+      Name := 0, Captures := 1, Signature := SsaProgram.FirstDescriptor + 1, Graph := Body
+    )
+  ];
+  Assert.Equal('', ModuleVerify.Check(Prog));
+
+  Prog.Routines[1].Captures := 0;
+  Assert.ContainsText('routine signature', ModuleVerify.Check(Prog));
+  Prog.Routines[1].Captures := 1;
+  Prog.Types[1].FieldTypes := [Op.TypeBoolean];
+  Assert.ContainsText('routine signature', ModuleVerify.Check(Prog));
+  Prog.Types[1].FieldTypes := [Op.TypeInt64];
+  Prog.Types[1].First := Op.TypeVoid;
+  Assert.ContainsText('routine signature', ModuleVerify.Check(Prog));
+end procedure;
+
+@Test.Fact
+procedure RejectsOutOfRangeCrossTableIndicesAndBadRuntimeService();
+begin
+  const BadConst: SsaProgram.Module := MinimalModule(
+    ReturnVoidGraph(
+      [Ssa.Instruction(Kind := Op.LoadConst, Destination := 0, Aux0 := cast 1 as uint64)],
+      false
+    ),
+    false
+  );
+  Assert.ContainsText('constant index out of range', ModuleVerify.Check(BadConst));
+
+  const BadCall: SsaProgram.Module := MinimalModule(
+    ReturnVoidGraph(
+      [Ssa.Instruction(Kind := Op.Call, Destination := 0, Aux0 := cast 2 as uint64)],
+      false
+    ),
+    false
+  );
+  Assert.ContainsText('routine index out of range', ModuleVerify.Check(BadCall));
+
+  const BadGlobal: SsaProgram.Module := MinimalModule(
+    ReturnVoidGraph(
+      [Ssa.Instruction(Kind := Op.GlobalGet, Destination := 0, Aux0 := cast 0 as uint64)],
+      false
+    ),
+    false
+  );
+  Assert.ContainsText('global index out of range', ModuleVerify.Check(BadGlobal));
+
+  const BadService: SsaProgram.Module := MinimalModule(
+    ReturnVoidGraph(
+      [
+        Ssa.Instruction(
+          Kind := Op.LoadConst,
+          Destination := 0,
+          Aux0 := cast 0 as uint64,
+          HasBits := true
+        ),
+        Ssa.Instruction(
+          Kind := Op.RuntimeService,
+          Destination := 1,
+          Inputs := [0, 0, 0, 0],
+          Aux0 := cast 15 as uint64
+        )
+      ],
+      true
+    ),
+    true
+  );
+  Assert.ContainsText('invalid runtime service operation', ModuleVerify.Check(BadService));
+
+  const NonRuntimeImage: SsaProgram.Module := MinimalModule(
+    ReturnVoidGraph(
+      [Ssa.Instruction(Kind := Op.RuntimeImage, Destination := 0, Aux0 := cast 1 as uint64)],
+      false
+    ),
+    false
+  );
+  Assert.ContainsText(
+    'runtime image operation outside runtime routine',
+    ModuleVerify.Check(NonRuntimeImage)
+  );
+end procedure;
+
+@Test.Fact
+procedure ProgramTypeHelpersFollowDistinctAndManagedDescriptors();
+begin
+  const Prog: SsaProgram.Module := SsaProgram.Module(
+    Types := [
+      SsaProgram.TypeDesc(Kind := SsaProgram.KindDistinct, First := Op.TypeInt64),
+      SsaProgram.TypeDesc(Kind := SsaProgram.KindSubrange, First := SsaProgram.FirstDescriptor),
+      SsaProgram.TypeDesc(Kind := SsaProgram.KindRecord)
+    ]
+  );
+  const DistinctId: uint64 := SsaProgram.FirstDescriptor;
+  const SubrangeId: uint64 := SsaProgram.FirstDescriptor + cast 1 as uint64;
+  const RecordId: uint64 := SsaProgram.FirstDescriptor + cast 2 as uint64;
+  Assert.Equal(Op.TypeInt64, SsaProgram.TypeStorage(Prog, SubrangeId));
+  Assert.IsFalse(SsaProgram.IsManaged(Prog, DistinctId));
+  Assert.IsTrue(SsaProgram.IsManaged(Prog, RecordId));
+  Assert.IsTrue(SsaProgram.IsManaged(Prog, Op.TypeString));
+  Assert.IsFalse(SsaProgram.IsManaged(Prog, Op.TypeAddress));
+  Assert.Equal(cast 0 as uint64, SsaProgram.SignedBits(0));
+  Assert.Equal(cast $ffffffffffffffff as uint64, SsaProgram.SignedBits(-1));
+  Assert.Equal(cast $ffffffffffffffd8 as uint64, SsaProgram.SignedBits(-40));
+  Assert.Equal(cast $8000000000000000 as uint64, SsaProgram.SignedBits(-9223372036854775807 - 1));
+end procedure;
+
+end unit;
+

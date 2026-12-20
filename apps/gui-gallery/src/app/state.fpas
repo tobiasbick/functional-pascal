@@ -1,0 +1,244 @@
+// [Documentation](../../README.md#gallery-navigation)
+
+unit App.State;
+
+uses Std.Ui.Gui.Ai as AI;
+uses Std.Ui.Gui.Developer as Dv;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Instruments as Ins;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Mvu as Mvu;
+
+uses Pages.Actions.State as ActionsState;
+uses Pages.Ai.State as AiState;
+uses Pages.Audio.State as AudioState;
+uses Pages.Buttons.State as ButtonsState;
+uses Pages.Canvas.State as CanvasState;
+uses Pages.Capture.State as CaptureState;
+uses Pages.Charts.State as ChartsState;
+uses Pages.Code.State as CodeState;
+uses Pages.Creative.State as CreativeState;
+uses Pages.DataGrid.State as DataGridState;
+uses Pages.Desktop.State as Desk;
+uses Pages.Developer.State as DeveloperState;
+uses Pages.Disclosure.State as DisclosureState;
+uses Pages.Display.State as DisplayState;
+uses Pages.Editing.State as EditState;
+uses Pages.Feedback.State as FeedbackState;
+uses Pages.Files.State as FilesState;
+uses Pages.Inputs.State as InputsState;
+uses Pages.Instruments.State as InstrumentsState;
+uses Pages.MoreCharts.State as MoreChartsState;
+uses Pages.MoreDeveloper.State as MoreDeveloperState;
+uses Pages.Motion.State as MotionState;
+uses Pages.Navigation.State as NavigationState;
+uses Pages.Pickers.State as PickersState;
+uses Pages.Planning.State as PlanningState;
+uses Pages.Reader.State as ReaderState;
+uses Pages.Selection.State as SelectionState;
+uses Pages.SmartInputs.State as SmartInputsState;
+uses Pages.Social.State as SocialState;
+uses Pages.Typography.State as TypographyState;
+uses Pages.Voice.State as VoiceState;
+
+// A viewport at or above this width shows the docked sidebar.
+public const SidebarThreshold: float32 := 760.0;
+
+// Docked sidebar width, excluding its separator.
+public const SidebarWidth: float32 := 240.0;
+
+// Horizontal padding on each side of a compact page.
+public const CompactInset: float32 := 16.0;
+
+// Horizontal padding on each side of a docked page.
+public const DockedInset: float32 := 40.0;
+
+// Auxiliary destination opened by the command palette.
+public type Overlay = enum
+  // Hide all modal surfaces.
+  Closed;
+  // Edit the shared profile.
+  Profile;
+  // Show the notification settings.
+  Notifications;
+  // Ask for confirmation before deleting.
+  Confirm;
+end enum;
+
+// Committed selection and appearance of a gallery window.
+public type State = record
+  // Independent canvas and toolbar state.
+  public Drawing: CanvasState.State := CanvasState.State();
+  // Creative controls and output settings.
+  public StudioState: CreativeState.State := CreativeState.State();
+  // Times and selection on the Instruments page.
+  public Cups: Ins.Timeline := InstrumentsState.Initial;
+  // Developer tool selections and edits.
+  public Tools: DeveloperState.State := DeveloperState.State();
+  // File browser and terminal state.
+  public Files: FilesState.State := FilesState.State();
+  // Editor and dock state.
+  public Desktop: Desk.Model := Desk.Model();
+  // Editing tool selections and playback.
+  public Editing: EditState.Model := EditState.Model();
+  // Local canvas selection on Text and display.
+  public Typography: TypographyState.Model := TypographyState.Model();
+  // Simulated voice messages and call.
+  public Voice: VoiceState.State := VoiceState.State();
+  // Mixer controls.
+  public Mixer: AudioState.State := AudioState.State();
+  // AI conversation.
+  public Conversation: AiState.State := AiState.State();
+  // Motion controls.
+  public Motion: MotionState.State := MotionState.State();
+  // Additional chart data and ranked pages.
+  public Figures: MoreChartsState.Data := MoreChartsState.Data();
+  // Board and calendar edits.
+  public Planning: PlanningState.State := PlanningState.State();
+  // Conversation and media interactions.
+  public Social: SocialState.State := SocialState.State();
+  // Grid rows and selections.
+  public Grid: DataGridState.State := DataGridState.State();
+  // Retained disclosure examples.
+  public Disclosure: DisclosureState.State := DisclosureState.State();
+  // Current picker values.
+  public Pickers: PickersState.State := PickersState.State();
+  // Selected sidebar index.
+  public Page: int64 := 0;
+  // Visibility of the compact sidebar.
+  public Drawer: boolean := false;
+  // Visibility of the command palette.
+  public Palette: boolean := false;
+  // Active appearance.
+  public Theme: Nav.Theme := Nav.Theme.Light;
+  // Active accent color.
+  public Accent: Nav.Accent := Nav.Accent.Neutral;
+  // Modal surface above the current page.
+  public Overlay: Overlay := Overlay.Closed;
+  // Committed controls of the Inputs page.
+  public Fields: InputsState.State := InputsState.State();
+  // Selection values persist across navigation.
+  public Choices: SelectionState.State := SelectionState.State();
+  // Committed data display state.
+  public Data: DisplayState.State := DisplayState.State();
+  // Buttons page state.
+  public Buttons: ButtonsState.State := ButtonsState.State();
+  // Navigation page state.
+  public Navigation: NavigationState.State := NavigationState.State();
+  // Feedback page state.
+  public Feedback: FeedbackState.State := FeedbackState.State();
+  // Charts page state.
+  public Charts: ChartsState.State := ChartsState.State();
+  // Actions page state.
+  public Actions: ActionsState.State := ActionsState.State();
+  // SmartInputs page state.
+  public Smart: SmartInputsState.State := SmartInputsState.State();
+  // Capture page state.
+  public Capture: CaptureState.State := CaptureState.State();
+  // Code page state.
+  public Code: CodeState.State := CodeState.State();
+  // Reader page state.
+  public Reader: ReaderState.State := ReaderState.State();
+  // Independent state for More developer tools.
+  public More: MoreDeveloperState.State := MoreDeveloperState.State();
+end record;
+
+// Messages emitted by gallery controls and the desktop host.
+public type Message = enum
+  // Navigate to Index and reset the scroll position.
+  SelectPage(Index: int64);
+  // Show the compact sidebar.
+  OpenDrawer;
+  // Hide the compact sidebar.
+  CloseDrawer;
+  // Close the drawer when Size allows a docked sidebar.
+  ViewportChanged(Size: Events.Viewport);
+  // Choose the appearance at Index.
+  SelectTheme(Index: int64);
+  // Switch between light and dark.
+  ToggleTheme;
+  // Apply the selected accent Value.
+  SelectAccent(Value: Nav.Accent);
+  // Show or hide the command palette.
+  TogglePalette;
+  // Dismiss the command palette.
+  ClosePalette;
+  // Execute the command at Index.
+  ChooseCommand(Index: int64);
+  // Show the requested modal surface.
+  ShowOverlay(Value: Overlay);
+  // Dismiss the active dialog or sheet.
+  CloseOverlay;
+  // Acknowledge a visual example without changing state.
+  Preview;
+  // Select a swatch without changing the gallery accent.
+  SelectSwatch(Value: Nav.Accent);
+  // Request the shared deletion dialog.
+  ConfirmDelete;
+  // Forward the Buttons page action.
+  Buttons(Value: ButtonsState.Message);
+  // Forward the Navigation page action.
+  Navigation(Value: NavigationState.Message);
+  // Forward the Feedback page action.
+  Feedback(Value: FeedbackState.Message);
+  // Forward the Charts page action.
+  Charts(Value: ChartsState.Message);
+  // Forward the Actions page action.
+  Actions(Value: ActionsState.Message);
+  // Forward the SmartInputs page action.
+  Smart(Value: SmartInputsState.Message);
+  // Forward the Capture page action.
+  Capture(Value: CaptureState.Message);
+  // Forward the Code page action.
+  Code(Value: CodeState.Message);
+  // Forward the Reader page action.
+  Reader(Value: ReaderState.Message);
+  // Forward the Inputs page action.
+  Edit(Value: InputsState.Message);
+  // Forward the Selection page action.
+  Choose(Value: SelectionState.Message);
+  // Forward the Display page action.
+  DataChanged(Value: DisplayState.Message);
+  // Forward an editor or host action.
+  Desktop(Value: Desk.Message);
+  // Forward a native editor change.
+  Editing(Value: EditState.Message);
+  // Forward the Voice page action.
+  Voice(Value: VoiceState.Action);
+  // Forward the Files page action.
+  Files(Value: FilesState.Action);
+  // Forward the Audio page action.
+  Mixer(Value: AudioState.Action);
+  // Forward the Motion page action.
+  Motion(Value: MotionState.Action);
+  // Forward the Ai page action.
+  Conversation(Value: AI.Event);
+  // Forward the Instruments page action.
+  Coffee(Value: Ins.Event);
+  // Forward the DataGrid page action.
+  GridChanged(Value: DataGridState.Message);
+  // Forward the Disclosure page action.
+  Disclosure(Value: DisclosureState.Message);
+  // Forward the Pickers page action.
+  Picker(Value: PickersState.Message);
+  // Forward the Social page action.
+  Social(Value: SocialState.Message);
+  // Forward the Planning page action.
+  Planning(Value: PlanningState.Message);
+  // Forward the Canvas page action.
+  Canvas(Value: CanvasState.Message);
+  // Forward the Creative page action.
+  Creative(Value: CreativeState.Message);
+  // Forward the Developer page action.
+  Developer(Value: DeveloperState.Message);
+  // Forward the MoreDeveloper page action.
+  InspectTools(Value: Dv.Event);
+  // Forward the MoreCharts page action.
+  ChartsChanged(Value: MoreChartsState.Message);
+end enum;
+
+// Gallery transition. Host messages are used for scroll requests only.
+public type Transition = Mvu.Transition of (State, Message, boolean);
+
+end unit;
+

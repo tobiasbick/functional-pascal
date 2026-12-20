@@ -1,0 +1,106 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Routines;
+
+uses Std.Console as Console;
+
+function Square(N: int64): int64;
+begin
+  return N * N;
+end function;
+
+// Recursion and early returns.
+function Factorial(N: int64): int64;
+begin
+  if N <= 1 then
+    return 1;
+  end if;
+
+  return N * Factorial(N - 1);
+end function;
+
+function IsEven(N: int64): boolean;
+begin
+  return N mod 2 = 0;
+end function;
+
+function Clamp(Value: int64; Low: int64; High: int64): int64;
+begin
+  if Value < Low then
+    return Low;
+  elsif Value > High then
+    return High;
+  end if;
+
+  return Value;
+end function;
+
+procedure Check(Condition: boolean);
+begin
+  if not Condition then
+    panic('check');
+  end if;
+end procedure;
+
+procedure Report(Total: int64);
+begin
+  if Total = 0 then
+    return;
+  end if;
+
+  Console.WriteLn('report');
+end procedure;
+
+function Zero(): int64;
+begin
+  return 0;
+end function;
+
+// Routines can call routines declared below them.
+function IsOdd(N: int64): boolean;
+begin
+  if N = 0 then
+    return false;
+  end if;
+
+  return IsEven2(N - 1);
+end function;
+
+function IsEven2(N: int64): boolean;
+begin
+  if N = 0 then
+    return true;
+  end if;
+
+  return IsOdd(N - 1);
+end function;
+
+function Letters(First: int64; Count: int64): string;
+begin
+  var Text: string := '';
+  var I: int64 := 0;
+  while I < Count do
+    Text := Text + string.FromCodePoint(First + I);
+    I := I + 1;
+  end while;
+
+  return Text;
+end function;
+
+begin
+  Check(Square(7) = 49);
+  Check(Factorial(10) = 3628800);
+  Check(IsEven(4) and not IsEven(Square(3)));
+  Check(Clamp(-5, 0, 10) = 0);
+  Check(Clamp(15, 0, 10) = 10);
+  Check(Clamp(Square(2) + 1, 0, 10) = 5);
+  discard Zero();
+  Check(IsOdd(7) and IsEven2(10) and not IsOdd(4));
+  Check(Letters(97, 3) = 'abc');
+  Report(Zero());
+  Report(Factorial(3));
+  Console.WriteLn('routines ok');
+end;
+
+end program;
+

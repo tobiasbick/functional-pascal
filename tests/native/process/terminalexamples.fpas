@@ -1,0 +1,310 @@
+// [Documentation](../../../docs/pascal/std/console.md#terminal-examples)
+
+unit Tests.Native.Process.TerminalExamples;
+
+uses Std.Console as Console;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Terminal as Terminal;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Ui.Tui as Tui;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+#if target.os = 'linux'
+uses Tests.Native.Process.PosixPty as Pty;
+#else
+uses Tests.Native.Process.WindowsConPty as Pty;
+#endif
+const Unmodified: Console.Modifiers := Console.Modifiers(
+  Shift := false,
+  Alt := false,
+  Ctrl := false
+);
+
+function BuildExample(Directory: string; ExamplePath: string): string;
+begin
+  const Source: string := Harness.Join(Harness.Repository(), 'examples/std/' + ExamplePath);
+  Harness.Compile(Directory, Source, 'example.exe');
+  return Harness.Join(Directory, 'example.exe');
+end function;
+
+@Test.Theory
+@Test.InlineData('input')
+@Test.InlineData('output')
+procedure TerminalOpenIdentifiesEachMissingStream(Which: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Fixture: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/process/terminal_attachments.fpas'
+  );
+  Harness.Compile(Work.Directory, Fixture, 'attachment.exe');
+  using const Session: Pty.Session := Pty.Start(
+    Harness.Join(Work.Directory, 'attachment.exe'),
+    [Which],
+    40,
+    8
+  );
+  Assert.Equal(0, Pty.WaitExit(Session, 10000).ExitCode);
+end procedure;
+
+@Test.Fact
+procedure CellWidthsKeepWideAndCombiningGlyphsIntact();
+begin
+  Assert.Equal(4, Tui.Width('界e'#769'!'));
+  Assert.Equal('界e'#769, Tui.Clip('界e'#769'!', 3));
+  Assert.Equal('', Tui.Clip('界e'#769, 1));
+  Assert.Equal(2, Tui.Width('👩‍💻'));
+  Assert.Equal(2, Tui.Width('🇩🇪'));
+end procedure;
+
+@Test.Fact
+procedure TerminalChecksKeyboardInputAndResize();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Image: string := BuildExample(Work.Directory, 'console/keyboard.fpas');
+  var State: Terminal.Observation := Terminal.Observe(80, 24, 10000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Image,
+    [],
+    Child.StartOptions(),
+    State
+  ).Unwrap();
+
+  Terminal.ExpectLine(Session, var State, 0, 'Column 0 | arrows move, q quits');
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Right, Unmodified));
+  Terminal.ExpectLine(Session, var State, 1, ' @');
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Left, Unmodified));
+  Terminal.ExpectLine(Session, var State, 1, '@');
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Right, Unmodified));
+  Terminal.ExpectLine(Session, var State, 1, ' @');
+#if target.os = 'linux'
+  Terminal.ExpectCell(
+    Session, var State, Console.Cell(Column := 1, Row := 1),
+    Terminal.Cell(Text := '@', Appearance := Terminal.Appearance(Bold := true))
+  );
+#endif
+  Terminal.Send(
+    Session,
+    var State,
+    Console.Event.Resized(Console.Dimensions(Columns := 12, Rows := 8))
+  );
+  Terminal.ExpectLine(Session, var State, 2, 'Size 12x8');
+  Terminal.ExpectLine(Session, var State, 0, 'Column 1 | a');
+  Terminal.Send(
+    Session,
+    var State,
+    Console.Event.TextEntered('c', Console.Modifiers(Shift := false, Alt := false, Ctrl := true))
+  );
+  Terminal.ExpectExit(Session, var State, 0);
+end procedure;
+
+@Test.Fact
+procedure TerminalLayoutRoutesButtonsAndReflowsOnResize();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Image: string := BuildExample(Work.Directory, 'ui/tui/layout.fpas');
+  var State: Terminal.Observation := Terminal.Observe(50, 12, 10000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Image,
+    [],
+    Child.StartOptions(),
+    State
+  ).Unwrap();
+
+  Terminal.ExpectLine(Session, var State, 0, 'Terminal layout');
+  Terminal.ExpectLine(Session, var State, 2, ' Workspace      Layout ready');
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Enter, Unmodified));
+  Terminal.ExpectLine(Session, var State, 2, ' Workspace      Layout active');
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Tab, Unmodified));
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Enter, Unmodified));
+  Terminal.ExpectLine(Session, var State, 2, ' Workspace      Layout ready');
+  Terminal.Resize(Session, var State, Console.Dimensions(Columns := 24, Rows := 12));
+  Terminal.ExpectLine(Session, var State, 2, ' Workspace');
+  Terminal.ExpectLine(Session, var State, 6, 'Layout ready');
+  Terminal.TypeText(Session, var State, 'q');
+  Terminal.ExpectExit(Session, var State, 0);
+end procedure;
+
+@Test.Fact
+procedure TerminalLayoutWritesOnlyChangedCells();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Image: string := BuildExample(Work.Directory, 'ui/tui/layout.fpas');
+  using const Session: Pty.Session := Pty.Start(Image, [], 50, 12);
+  const Initial: string := Utf8.Decode(Pty.ReadUntil(Session, 'q quit', 10000)).Unwrap();
+  Assert.ContainsText('Terminal layout', Initial);
+  Assert.ContainsText('q quit', Initial);
+
+  Pty.Write(Session, #13);
+  const Change: string := Utf8.Decode(Pty.ReadUntil(Session, 'active', 10000)).Unwrap();
+  Assert.ContainsText('active', Change);
+  Assert.DoesNotContainText('Terminal layout', Change);
+  Assert.DoesNotContainText('Workspace', Change);
+#if target.os = 'linux'
+  // POSIX passes through the application's ANSI sequences. ConPTY can rewrite them.
+  Assert.ContainsText(#27'[2J', Initial);
+  Assert.DoesNotContainText(#27'[2J', Change);
+#endif
+  Pty.Write(Session, 'q');
+  Assert.Equal(0, Pty.WaitExit(Session, 10000).ExitCode);
+end procedure;
+
+@Test.Fact
+procedure DocResolvesTheConsoleIoErrorAlias();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Found: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['doc', 'Std.Console.IoError'], 0
+  );
+  Harness.ExpectText(
+    Found.Output, ['Std.Io.Fs.IoError', 'Fs.Describe']
+  );
+end procedure;
+
+@Test.Fact
+procedure TerminalReportsAMissingExecutable();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const State: Terminal.Observation := Terminal.Observe(32, 5, 10000);
+  Assert.IsTrue(
+    Terminal.Start(
+      Harness.Join(Work.Directory, 'missing.exe'), [], Child.StartOptions(), State
+    ) is Error(Child.IoError.NotFound)
+  );
+end procedure;
+
+@Test.Fact
+procedure TerminalObservesWideTextAndItsColors();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Image: string := BuildExample(Work.Directory, 'console/screen.fpas');
+  var State: Terminal.Observation := Terminal.Observe(80, 24, 10000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Image,
+    [],
+    Child.StartOptions(),
+    State
+  ).Unwrap();
+
+  Terminal.ExpectLine(Session, var State, 2, '界 e'#769);
+#if target.os = 'linux'
+  const Ink: Terminal.Appearance := Terminal.Appearance(
+    Foreground := Some(Terminal.Color.Rgb(Tui.Rgb(Red := 0, Green := 200, Blue := 220)))
+  );
+  Terminal.ExpectCell(
+    Session, var State, Console.Cell(Column := 0, Row := 2),
+    Terminal.Cell(Text := '界', Appearance := Ink)
+  );
+  Assert.Equal(
+    Some(Terminal.Cell(Text := '', Appearance := Ink)),
+    Terminal.CellAt(State, Console.Cell(Column := 1, Row := 2))
+  );
+  Assert.IsTrue(Terminal.AlternateScreen(State));
+  Assert.IsFalse(Terminal.CursorVisible(State));
+  Assert.Equal(Console.Cell(Column := 4, Row := 2), Terminal.Cursor(State));
+#endif
+  Terminal.TypeText(Session, var State, 'q');
+  Terminal.ExpectExit(Session, var State, 0);
+  Assert.IsFalse(Terminal.AlternateScreen(State));
+  Assert.IsTrue(Terminal.CursorVisible(State));
+end procedure;
+
+@Test.Fact
+procedure DrawsRowsAndRestoresScreen();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Image: string := BuildExample(Work.Directory, 'console/screen.fpas');
+  using const Session: Pty.Session := Pty.Start(Image, [], 80, 24);
+
+  const Bytes: array of uint8 := Pty.ReadUntil(Session, 'Draw each row', 10000);
+  const Output: string := Utf8.Decode(Bytes).Unwrap();
+  Assert.ContainsText('Terminal screen', Output);
+  Assert.ContainsText('Draw each row', Output);
+#if target.os = 'linux'
+  Assert.ContainsText(#27'[?7l', Output);
+  Assert.ContainsText(#27'[?25l', Output);
+  Assert.ContainsText(#27'[2;1H', Output);
+#endif
+  Pty.Write(Session, 'q');
+  const Finished: Pty.ExitOutput := Pty.WaitExit(Session, 10000);
+  Assert.Equal(0, Finished.ExitCode);
+#if target.os = 'linux'
+  const Restored: string := Utf8.Decode(Finished.Bytes).Unwrap();
+  Assert.ContainsText(#27'[?7h', Restored);
+  Assert.ContainsText(#27'[?25h', Restored);
+  Assert.IsTrue(Pty.MatchesInitialMode(Session));
+#endif
+end procedure;
+
+@Test.Fact
+procedure DisplaysMouseCoordinatesAndSignedWheelDelta();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Image: string := BuildExample(Work.Directory, 'console/mouse.fpas');
+  var State: Terminal.Observation := Terminal.Observe(80, 24, 10000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Image,
+    [],
+    Child.StartOptions(),
+    State
+  ).Unwrap();
+
+  Terminal.ExpectText(Session, var State, 'Mouse ready');
+#if target.os = 'linux'
+  const At: Console.Cell := Console.Cell(Column := 4, Row := 2);
+  Terminal.Click(Session, var State, Console.Button.Left, At, Unmodified);
+  Terminal.ExpectText(Session, var State, 'Clicked 4,2');
+  Terminal.Send(Session, var State, Console.Event.MouseWheel(120, At, Unmodified));
+  Terminal.ExpectText(Session, var State, 'Wheel 120 at 4,2');
+  Terminal.Send(Session, var State, Console.Event.MouseWheel(-120, At, Unmodified));
+  Terminal.ExpectText(Session, var State, 'Wheel -120 at 4,2');
+#endif
+  Terminal.TypeText(Session, var State, 'q');
+  Terminal.ExpectExit(Session, var State, 0);
+end procedure;
+
+#if target.os = 'linux'
+@Test.Fact
+procedure TerminalSendsKeyModifiersAndPointerMotionWhilePressed();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(), 'tests/native/process/interactive_console.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'console.exe');
+  const Image: string := Harness.Join(Work.Directory, 'console.exe');
+  var State: Terminal.Observation := Terminal.Observe(80, 24, 10000);
+  using const Session: Terminal.Handle := Terminal.Start(
+    Image,
+    [],
+    Child.StartOptions(),
+    State
+  ).Unwrap();
+  const Control: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := true);
+  const Shifted: Console.Modifiers := Console.Modifiers(Shift := true, Alt := false, Ctrl := false);
+  const At: Console.Cell := Console.Cell(Column := 4, Row := 2);
+  const Moved: Console.Cell := Console.Cell(Column := 5, Row := 3);
+
+  Terminal.ExpectText(Session, var State, 'CON_READY');
+  Terminal.TypeText(Session, var State, 'aü');
+  Terminal.Send(Session, var State, Console.Event.TextEntered('c', Control));
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Up, Unmodified));
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Enter, Unmodified));
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Backspace, Unmodified));
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Tab, Shifted));
+  Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.F5, Unmodified));
+  Terminal.Send(Session, var State, Console.Event.MouseDown(Console.Button.Left, At, Unmodified));
+  Terminal.Send(Session, var State, Console.Event.MouseMoved(Moved, Unmodified));
+  Terminal.Send(Session, var State, Console.Event.MouseUp(Console.Button.Left, At, Unmodified));
+  Terminal.Send(Session, var State, Console.Event.MouseWheel(120, At, Unmodified));
+  Terminal.ExpectText(Session, var State, 'CON_RESIZE');
+  Terminal.Resize(Session, var State, Console.Dimensions(Columns := 100, Rows := 30));
+  Terminal.ExpectText(Session, var State, 'CON_DONE');
+  Terminal.ExpectExit(Session, var State, 0);
+end procedure;
+#endif
+
+end unit;
+

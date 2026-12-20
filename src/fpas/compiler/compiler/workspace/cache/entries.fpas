@@ -1,0 +1,83 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#artifact-cache)
+
+unit Compiler.Workspace.Cache.Entries;
+
+uses Std.Test.Native as Bytes;
+
+uses Compiler.Source.Wire.Stream as Stream;
+
+// A cached image and the input digests used to produce it.
+public type Entry = record
+  // Source or project that owns the entry.
+  public Owner: string;
+  // Invocation and tool paths that affect cache reuse.
+  public Context: string;
+  // Captured compilation input content digests, indexed by path.
+  public Files: dict of string to array of uint8;
+  // Compiler IR, encoded report, or output executable digest.
+  public Image: array of uint8;
+  // Normalized output executable path for build receipts, or empty for other records.
+  public Target: string := '';
+end record;
+
+// Largest encoded entry in bytes.
+public const Limit: int64 := 134217728;
+
+const Magic: array of uint8 := 'FPASARTIFACT3'.ToUtf8Bytes();
+const BadCache: string := 'Invalid FPAS cache entry.';
+
+// Encode Saved in the artifact cache format.
+public function Encode(Saved: Entry): array of uint8;
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Append(var Out, Magic);
+  Stream.Text(var Out, Saved.Owner);
+  Stream.Text(var Out, Saved.Context);
+  Stream.Frame(var Out, Saved.Image);
+  Stream.Text(var Out, Saved.Target);
+  Stream.Number(var Out, Saved.Files.Length());
+  for Path: string in Saved.Files do
+    Stream.Text(var Out, Path);
+    Stream.Frame(var Out, Saved.Files[Path]);
+  end for;
+
+  return Stream.Finish(Out);
+end function;
+
+// Decode an artifact cache entry, or return an error for malformed or oversized Data.
+public function Decode(Data: array of uint8): result of (Entry, string);
+begin
+  if (Data.Length() < Magic.Length()) or (Data.Length() > Limit) then
+    return Error(BadCache);
+  end if;
+
+  if Bytes.SliceBytes(Data, 0, Magic.Length()) <> Magic then
+    return Error(BadCache);
+  end if;
+  var Input: Stream.Reader := Stream.Reader(Data := Data, Offset := Magic.Length());
+  const Owner: string := Stream.ReadText(var Input);
+  const Context: string := Stream.ReadText(var Input);
+  const Image: array of uint8 := Stream.ReadFrame(var Input);
+  const Target: string := Stream.ReadText(var Input);
+  const Count: int64 := Stream.Count(var Input);
+  var Files: dict of string to array of uint8 := [:];
+  for Index: int64 := 1 to Count do
+    const Path: string := Stream.ReadText(var Input);
+    if not Input.Valid or (Path = '') or (Path in Files) then
+      return Error(BadCache);
+    end if;
+
+    Files[Path] := Stream.ReadFrame(var Input);
+  end for;
+
+  if not Stream.Done(Input) or (Image.Length() = 0) then
+    return Error(BadCache);
+  end if;
+
+  return Ok(
+    Entry(Owner := Owner, Context := Context, Files := Files, Image := Image, Target := Target)
+  );
+end function;
+
+end unit;
+

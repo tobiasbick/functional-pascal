@@ -1,0 +1,120 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.NavigationPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Row(Ui: Raw.Context; Gap: float32);
+begin
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := Gap, Wrap := true));
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string; Gap: float32);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Raw.CardOptions(Gap := Gap));
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+procedure Button(Ui: Raw.Context; Caption: string; Value: Native.ButtonOptions);
+begin
+  using const Data: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Button(Ui, Text(Ui, Caption), Some(C.Erase(Data.Address())));
+end procedure;
+
+// Submit the initial page_navigation controls directly to CUI.
+public procedure Draw(Ui: Raw.Context);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Navigation'), 2);
+  Raw.EndBox(Ui);
+  Section(Ui, 'Tabs', 'The indicator slides to the active tab.', 16.0);
+  using const Names: C.Block of cpointer of C.Char := C.Allocate(4);
+  Names.Store(0, Text(Ui, 'Overview'));
+  Names.Store(1, Text(Ui, 'Analytics'));
+  Names.Store(2, Text(Ui, 'Reports'));
+  Names.Store(3, Text(Ui, 'Settings'));
+  var Tab: int32 := 0;
+  discard Raw.Tabs(Ui, Text(Ui, 'tabs'), Names.Address(), 4, var Tab, None);
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadY := 4.0));
+  Raw.Label(Ui, Names.Load(0));
+  Secondary(Ui, Text(Ui, 'Tabs switch between views of the same thing. Content changes in place.'));
+  Raw.EndBox(Ui);
+  Names.Store(0, Text(Ui, 'Account'));
+  Names.Store(1, Text(Ui, 'Password'));
+  Names.Store(2, Text(Ui, 'Billing'));
+  using const Glyphs: C.Block of option of cpointer of C.Char := C.Allocate(3);
+  Glyphs.Store(0, Some(Text(Ui, #57759)));
+  Glyphs.Store(1, Some(Text(Ui, #57611)));
+  Glyphs.Store(2, Some(Text(Ui, #57514)));
+  using const Style: C.Block of Native.TabOptions := C.Allocate(1);
+  Style.Store(0, Native.TabOptions(Variant := 1, Icons := Glyphs.Address()));
+  var Pill: int32 := 0;
+  discard Raw.Tabs(
+    Ui,
+    Text(Ui, 'tabs2'),
+    Names.Address(),
+    3,
+    var Pill,
+    Some(C.Erase(Style.Address()))
+  );
+  Raw.EndCard(Ui);
+
+  Section(Ui, 'Breadcrumb and pagination', '', 18.0);
+  Names.Store(0, Text(Ui, 'Home'));
+  Names.Store(1, Text(Ui, 'Projects'));
+  Names.Store(2, Text(Ui, 'CUI'));
+  Names.Store(3, Text(Ui, 'Settings'));
+  discard Native.Breadcrumb(Ui, Names.Address(), 4);
+  var Page: int32 := 0;
+  discard Native.Pagination(Ui, Text(Ui, 'pages'), var Page, 12);
+  Raw.EndCard(Ui);
+
+  Section(Ui, 'Stepper', '', 18.0);
+  Names.Store(0, Text(Ui, 'Account'));
+  Names.Store(1, Text(Ui, 'Workspace'));
+  Names.Store(2, Text(Ui, 'Invite team'));
+  Names.Store(3, Text(Ui, 'Done'));
+  Native.Stepper(Ui, Names.Address(), 4, 1);
+  Row(Ui, 8.0);
+  Button(Ui, 'Back', Native.ButtonOptions());
+  Button(
+    Ui,
+    'Next###step_next',
+    Native.ButtonOptions(Variant := Nav.ButtonVariant.Primary, IconRight := Some(Text(Ui, #57417)))
+  );
+  Raw.EndBox(Ui);
+  Raw.EndCard(Ui);
+end procedure;
+
+end unit;
+

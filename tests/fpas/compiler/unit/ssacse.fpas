@@ -1,0 +1,188 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Tests.Fpas.Compiler.Unit.SsaCse;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.CommonSubexpressions as Cse;
+uses Compiler.Ssa.Verify as Verify;
+
+const Word: uint64 := Op.TypeInt64;
+const Flag: uint64 := Op.TypeBoolean;
+
+function NewGraph(
+  EntryTypes: array of uint64;
+  ResultType: uint64;
+  ValueTypes: array of uint64;
+  Blocks: array of Ssa.Block
+): Ssa.Graph;
+begin
+  return Ssa.Graph(
+    ParameterCount := EntryTypes.Length(),
+    EntryTypes := EntryTypes,
+    EntryRoles := array.CreateFilled(EntryTypes.Length(), Op.RoleValue),
+    EntrySlots := array.CreateFilled(EntryTypes.Length(), -1),
+    ResultType := ResultType,
+    ValueTypes := ValueTypes,
+    ValueRoles := array.CreateFilled(ValueTypes.Length(), Op.RoleValue),
+    ValueTraced := array.CreateFilled(ValueTypes.Length(), false),
+    Blocks := Blocks
+  );
+end function;
+
+function Instr(Kind: uint64; Id: int64; Inputs: array of int64; Aux0: uint64): Ssa.Instruction;
+begin
+  return Ssa.Instruction(
+    Kind := Kind,
+    Destination := Id,
+    Inputs := Inputs,
+    Aux0 := Aux0,
+    Pc := Id + 20
+  );
+end function;
+
+function Literal(Id: int64; Bits: uint64): Ssa.Instruction;
+begin
+  return Ssa.Instruction(
+    Kind := Op.ConstBits,
+    Destination := Id,
+    Bits := Bits,
+    HasBits := true,
+    Pc := Id + 20
+  );
+end function;
+
+procedure Expect(Input: Ssa.Graph; Expected: Ssa.Graph);
+begin
+  Assert.Equal('', Verify.Check(Input));
+  const Actual: Ssa.Graph := Cse.Optimize(Input);
+  Assert.Equal('', Verify.Check(Actual));
+  Assert.Equal(Expected, Actual);
+  Assert.Equal(Actual, Cse.Optimize(Actual));
+end procedure;
+
+@Test.Fact
+procedure MatchesCopiesAndLiteralBitsButPreservesGroupingAndComparisonOrder();
+begin
+  const High: uint64 := $8000000000000001;
+  const Graph: Ssa.Graph := NewGraph(
+    [Word, Word, Word],
+    Word,
+    [
+      Word, Word, Word, Word, Word, Word, Word, Flag, Flag, Flag, Word, Word, Word, Word, Word,
+      Word, Word, Word, Word
+    ],
+    [
+      Ssa.Block(
+        Parameters := [0, 1, 2],
+        Operations := [
+          Instr(Op.CopyValue, 3, [0], 0),
+          Instr(Op.CopyValue, 4, [3], 0),
+          Instr(Op.Add, 5, [4, 1], 0),
+          Instr(Op.Add, 6, [1, 0], 0),
+          Instr(Op.Compare, 7, [6, 2], 2),
+          Instr(Op.Compare, 8, [5, 2], 2),
+          Instr(Op.Compare, 9, [2, 5], 2),
+          Instr(Op.Add, 10, [5, 2], 0),
+          Instr(Op.Add, 11, [1, 2], 0),
+          Instr(Op.Add, 12, [0, 11], 0),
+          Literal(13, High),
+          Literal(14, High),
+          Instr(Op.Add, 15, [13, 0], 0),
+          Instr(Op.Add, 16, [0, 14], 0),
+          Literal(17, 1),
+          Instr(Op.Add, 18, [17, 0], 0)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 18
+      )
+    ]
+  );
+  var Expected: Ssa.Graph := Graph;
+  Expected.Blocks[0].Operations[3] := Instr(Op.CopyValue, 6, [5], 0);
+  Expected.Blocks[0].Operations[5] := Instr(Op.CopyValue, 8, [7], 0);
+  Expected.Blocks[0].Operations[13] := Instr(Op.CopyValue, 16, [15], 0);
+  Expect(Graph, Expected);
+end procedure;
+
+@Test.Fact
+procedure LeavesNestedDominatorScopesBeforeEnteringASibling();
+begin
+  const Graph: Ssa.Graph := NewGraph(
+    [Word, Word, Flag], Word, [Word, Word, Flag, Word, Word, Word, Word],
+    [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Terminator := Op.TermBranch, Operand := 2,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(
+        Operations := [Instr(Op.Add, 3, [0, 1], 0)], Edges := [Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := [Instr(Op.Add, 4, [0, 1], 0), Instr(Op.Sub, 5, [0, 1], 0)],
+        Terminator := Op.TermReturn, Operand := 4
+      ),
+      Ssa.Block(
+        Operations := [Instr(Op.Sub, 6, [0, 1], 0)], Terminator := Op.TermReturn, Operand := 6
+      )
+    ]
+  );
+  // Neither operation from the first subtree dominates block 2.
+  Expect(Graph, Graph);
+end procedure;
+
+@Test.Fact
+procedure ReusesADominatorAtBothArmsAndTheirJoin();
+begin
+  const Join: Ssa.Edge := Ssa.Edge(Target := 1, Arguments := [0, 0]);
+  const Graph: Ssa.Graph := NewGraph(
+    [Word, Word, Flag],
+    Word,
+    [Word, Word, Flag, Word, Word, Flag, Word, Flag, Word, Word, Word, Flag, Word, Word],
+    [
+      Ssa.Block(
+        Parameters := [0, 1, 2],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 4)]
+      ),
+      Ssa.Block(
+        Parameters := [8, 9],
+        Operations := [
+          Instr(Op.Add, 10, [0, 1], 0),
+          Instr(Op.Compare, 11, [0, 1], 2),
+          Instr(Op.Add, 12, [8, 1], 0),
+          Instr(Op.Add, 13, [9, 1], 0)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 10
+      ),
+      Ssa.Block(
+        Operations := [Instr(Op.Add, 4, [1, 0], 0), Instr(Op.Compare, 5, [0, 1], 2)],
+        Terminator := Op.TermJump,
+        Edges := [Join]
+      ),
+      Ssa.Block(
+        Operations := [Instr(Op.Add, 6, [0, 1], 0), Instr(Op.Compare, 7, [0, 1], 2)],
+        Terminator := Op.TermJump,
+        Edges := [Join]
+      ),
+      Ssa.Block(
+        Operations := [Instr(Op.Add, 3, [0, 1], 0)],
+        Terminator := Op.TermBranch,
+        Operand := 2,
+        Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 3)]
+      )
+    ]
+  );
+  var Expected: Ssa.Graph := Graph;
+  Expected.Blocks[1].Operations[0] := Instr(Op.CopyValue, 10, [3], 0);
+  Expected.Blocks[2].Operations[0] := Instr(Op.CopyValue, 4, [3], 0);
+  Expected.Blocks[3].Operations[0] := Instr(Op.CopyValue, 6, [3], 0);
+  Expect(Graph, Expected);
+end procedure;
+
+end unit;
+

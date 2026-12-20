@@ -1,0 +1,245 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.Assertions;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Test.Native as Bytes;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+uses Compiler.Source.Text as SourceText;
+
+// The call site and display values reported by a failed native assertion.
+public type Failure = record
+  // Runtime diagnostic text.
+  public Message: string;
+  // Mapped file containing the assertion call.
+  public FilePath: string;
+  // One-based line, or zero when no call site was mapped.
+  public Line: int64;
+  // Source text from the inputs used to build this test.
+  public Source: option of string := None;
+  // Rendered operands. A message-only assertion has no expected value.
+  public Expected: option of string := None;
+  // Rendered actual value when Expected is present.
+  public Actual: string := '';
+end record;
+
+var Sources: dict of string to array of uint8 := [:];
+var CompileBase: string := '';
+var SdkRoot: string := '';
+
+// Retain the verified FPAS sources in Files for this suite. Base resolves cached paths and StandardRoot resolves SDK paths.
+public procedure SetSources(
+  Files: dict of string to array of uint8;
+  Base: string;
+  StandardRoot: string
+);
+begin
+  CompileBase := Base;
+  SdkRoot := StandardRoot;
+  Sources := [:];
+  for Path: string in Files do
+    if Paths.Extension(Path, Paths.NativeStyle()) = '.fpas' then
+      Sources[Path] := Files[Path];
+    end if;
+  end for;
+end procedure;
+
+function SourceLine(Path: string; Number: int64): option of string;
+begin
+  var Key: string := Path;
+  const Prefix: string := '<sdk>/std/';
+  if (Path.Length() > Prefix.Length()) and (Bytes.SliceBytes(
+    Path.ToUtf8Bytes(),
+    0,
+    Prefix.Length()
+  ) = Prefix.ToUtf8Bytes())
+  then
+    const Data: array of uint8 := Path.ToUtf8Bytes();
+    Key := Paths.Join(
+      SdkRoot,
+      SourceText.Decode(Data, Prefix.Length(), Data.Length()),
+      Paths.NativeStyle()
+    );
+  elsif not (Key in Sources) and (CompileBase <> '') then
+    Key := Paths.Join(CompileBase, Key, Paths.NativeStyle());
+  end if;
+
+  if not (Key in Sources) then
+    return None;
+  end if;
+
+  return SourceText.LineByNumber(Sources[Key], Number);
+end function;
+
+function StringField(Doc: Json.JsonDocument; Key: string): option of string;
+begin
+  const Index: int64 := Fields.Field(Doc, Doc.Root, Key);
+  if Index >= 0 then
+    case Doc.GetNode(Index).Value of
+      when Json.JsonValue.StringValue(const Text: string):
+        return Some(Text);
+      when Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.NullValue, Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+        null;
+    end case;
+  end if;
+
+  return None;
+end function;
+
+function NumberField(Doc: Json.JsonDocument; Key: string): int64;
+begin
+  const Index: int64 := Fields.Field(Doc, Doc.Root, Key);
+  if Index >= 0 then
+    case Json.TryToInt64(Doc.GetNode(Index).Value) of
+      when Some(const N: int64):
+        return N;
+      when None:
+        null;
+    end case;
+  end if;
+
+  return 0;
+end function;
+
+function ReadFailure(Doc: Json.JsonDocument): option of Failure;
+begin
+  if NumberField(Doc, 'fpasAssertion') <> 1 then
+    return None;
+  end if;
+  const Message: string := try StringField(Doc, 'message');
+  const Path: string := case StringField(Doc, 'file') of
+    when Some(const Text: string): Text;
+    when None: '';
+  end case;
+  const Line: int64 := NumberField(Doc, 'line');
+  const Expected: option of string := StringField(Doc, 'expected');
+  const Actual: string := case Expected of
+    when Some(_): try StringField(Doc, 'actual');
+    when None: '';
+  end case;
+  return Some(
+    Failure(
+      Message := Message, FilePath := Path, Line := Line, Source := SourceLine(Path, Line),
+      Expected := Expected, Actual := Actual
+    )
+  );
+end function;
+
+// Remove the runtime's framed JSON record from Stream and preserve all guest stderr around it.
+public function Extract(var Stream: string): option of Failure;
+begin
+  if not (#30 in Stream) then
+    return None;
+  end if;
+  const Data: array of uint8 := Stream.ToUtf8Bytes();
+  var Start: int64 := -1;
+  for I: int64 := 0 to Data.Length() - 1 do
+    if Data[I] = 30 then
+      Start := I;
+    elsif (Start >= 0) and (Data[I] = 10) then
+      case Json.Parse(Bytes.SliceBytes(Data, Start + 1, I - Start - 1)) of
+        when Ok(const Doc: Json.JsonDocument):
+          case ReadFailure(Doc) of
+            when Some(const Detail: Failure):
+              Stream := Utf8.Decode(
+                Bytes.SliceBytes(Data, 0, Start) + Bytes.SliceBytes(
+                  Data,
+                  I + 1,
+                  Data.Length() - I - 1
+                )
+              ).Unwrap();
+              return Some(Detail);
+            when None:
+              null;
+          end case;
+        when Error(_):
+          null;
+      end case;
+
+      Start := -1;
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Return the optional assertion field shared by JSON results and live progress.
+public function JsonField(Detail: option of Failure): string;
+begin
+  case Detail of
+    when None:
+      return '';
+    when Some(const Item: Failure):
+      var Text: string := ',"assertion":{"message":' + Json.Quote(Item.Message);
+      if Item.Line > 0 then
+        Text := Text + ',"file":' + Json.Quote(
+          OutputPaths.Absolute(Item.FilePath)
+        ) + ',"line":' + Diagnostics.FormatDecimal(Item.Line);
+      end if;
+
+      case Item.Source of
+        when Some(const Code: string):
+          Text := Text + ',"source":' + Json.Quote(Code);
+        when None:
+          null;
+      end case;
+
+      case Item.Expected of
+        when Some(const Value: string):
+          Text := Text + ',"expected":' + Json.Quote(Value) + ',"actual":' + Json.Quote(
+            Item.Actual
+          );
+        when None:
+          null;
+      end case;
+
+      return Text + '}';
+  end case;
+end function;
+
+// Print the call site, source, and operands to stderr. Return true if Detail was present.
+public function Show(Detail: option of Failure): boolean;
+begin
+  case Detail of
+    when None:
+      return false;
+    when Some(const Item: Failure):
+      const Place: Diagnostics.Location := Diagnostics.Location(
+        FilePath := Item.FilePath,
+        Line := Item.Line
+      );
+      Console.WriteErrorLn('');
+      Console.WriteErrorLn(
+        Reports.TerminalHeader(Place, 'assertion failed', '', Item.Message)
+      );
+      case Item.Source of
+        when Some(const Code: string):
+          Console.WriteErrorLn(Reports.TextSourceLine(Item.Line, Progress.Display(Code)));
+        when None:
+          null;
+      end case;
+
+      case Item.Expected of
+        when Some(const Value: string):
+          Console.WriteErrorLn('');
+          Console.WriteError(Progress.TextBlock('Expected', Value));
+          Console.WriteError(Progress.TextBlock('Actual', Item.Actual));
+        when None:
+          null;
+      end case;
+
+      Console.WriteErrorLn('');
+      return true;
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,447 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.Sroa;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Passes.SroaJoins as Joins;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+const MaxInlineContains: int64 := 16;
+
+function AllocBool(
+  BaseCount: int64;
+  var ExtraTypes: ArrayList.Buffer of uint64;
+  var ExtraRoles: ArrayList.Buffer of uint64;
+  var ExtraTraced: ArrayList.Buffer of boolean
+): int64;
+begin
+  const Id: int64 := BaseCount + ArrayList.Length(ExtraTypes);
+  ArrayList.Append(var ExtraTypes, Op.TypeBoolean);
+  ArrayList.Append(var ExtraRoles, Op.RoleValue);
+  ArrayList.Append(var ExtraTraced, false);
+  return Id;
+end function;
+
+function ValidContains(Graph: Ssa.Graph; Def: Ssa.Instruction; Step: Ssa.Instruction): boolean;
+begin
+  if (Def.Kind <> Op.MakeAggregate) or (Def.Aux1 <> cast 2 as uint64)
+    or (Step.Destination < 0) or (Step.Inputs.Length() <> 2)
+    or (Step.Inputs[1] = Step.Inputs[0]) or (Def.Inputs.Length() > MaxInlineContains)
+  then
+    return false;
+  end if;
+  const ElemType: uint64 := Graph.ValueTypes[Step.Inputs[1]];
+  if (ElemType = Op.TypeFloat32) or (ElemType = Op.TypeFloat64) then
+    return false;
+  end if;
+
+  return (Def.Inputs.Length() = 0) or (ElemType = Graph.ValueTypes[Def.Inputs[0]]);
+end function;
+
+procedure DisqualifyAll(Candidate: Mem.Address; Ids: array of int64);
+begin
+  for Id: int64 in Ids do
+    if Scratch.GetBool(Candidate, Id) then
+      Scratch.SetBool(Candidate, Id, false);
+    end if;
+  end for;
+end procedure;
+
+// Only bypass a field update when its base is a known record with a valid field.
+// In particular, keep the runtime checks on unknown receivers.
+function LocalUpdate(
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  DefBlock: Mem.Address;
+  DefIndex: Mem.Address
+): boolean;
+begin
+  if Graph.ValueRoles[Step.Inputs[1]] <> Op.RoleValue then
+    return false;
+  end if;
+
+  var Base: int64 := Step.Inputs[0];
+  while Scratch.GetIdx(DefBlock, Base) >= 0 do
+    const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Base)].Operations[
+      Scratch.GetIdx(DefIndex, Base)
+    ];
+    if Def.Kind <> Op.ReplaceField then
+      return (Def.Kind = Op.MakeAggregate) and (Def.Aux1 = cast 1 as uint64)
+        and (Step.Aux0 < cast Def.Inputs.Length() as uint64);
+    end if;
+
+    Base := Def.Inputs[0];
+  end while;
+
+  return false;
+end function;
+
+function ReplaceLocal(Graph: Ssa.Graph; var Changed: boolean; var Nested: boolean): Ssa.Graph;
+begin
+  Changed := false;
+  Nested := false;
+  const N: int64 := Graph.ValueTypes.Length();
+  if Graph.Debugging or (N = 0) then
+    return Graph;
+  end if;
+
+  const Candidate: Mem.Address := Scratch.NewBool(N);
+  const DefBlock: Mem.Address := Scratch.NewIdx(N);
+  const DefIndex: Mem.Address := Scratch.NewIdx(N);
+  var Found: boolean := false;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Ops: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    for I: int64 := 0 to Ops.Length() - 1 do
+      const Step: Ssa.Instruction := Ops[I];
+      if (Step.Destination >= 0) and (Graph.ValueRoles[Step.Destination] = Op.RoleValue)
+        and (((Step.Aux1 = cast 1 as uint64)
+        and ((Step.Kind = Op.MakeAggregate) or (Step.Kind = Op.MakeVariant)))
+        or ((Step.Aux1 = cast 2 as uint64) and (Step.Kind = Op.MakeAggregate))
+        or ((Step.Kind = Op.ReplaceField) and LocalUpdate(Graph, Step, DefBlock, DefIndex)))
+      then
+        Scratch.SetBool(Candidate, Step.Destination, true);
+        Scratch.SetIdx(DefBlock, Step.Destination, B);
+        Scratch.SetIdx(DefIndex, Step.Destination, I);
+        Found := true;
+      end if;
+    end for;
+  end for;
+
+  if not Found then
+    Scratch.Free(Candidate);
+    Scratch.Free(DefBlock);
+    Scratch.Free(DefIndex);
+    return Graph;
+  end if;
+
+  var HasJoin: boolean := false;
+  // Disqualify any candidate that escapes to an unsupported operation.
+  for Body: Ssa.Block in Graph.Blocks do
+    if (Body.Operand >= 0) and Scratch.GetBool(Candidate, Body.Operand) then
+      Scratch.SetBool(Candidate, Body.Operand, false);
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      for Id: int64 in Edge.Arguments do
+        if Scratch.GetIdx(DefBlock, Id) >= 0 then
+          HasJoin := true;
+          Scratch.SetBool(Candidate, Id, false);
+        end if;
+      end for;
+    end for;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind = Op.GetTag then
+        const Obj: int64 := Step.Inputs[0];
+        if Scratch.GetBool(Candidate, Obj) then
+          const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Obj)].Operations[
+            Scratch.GetIdx(DefIndex, Obj)
+          ];
+          if Def.Kind <> Op.MakeVariant then
+            Scratch.SetBool(Candidate, Obj, false);
+          end if;
+        end if;
+      elsif Step.Kind = Op.GetField then
+        const Obj: int64 := Step.Inputs[0];
+        if Scratch.GetBool(Candidate, Obj) then
+          const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Obj)].Operations[
+            Scratch.GetIdx(DefIndex, Obj)
+          ];
+          if (Def.Kind <> Op.ReplaceField) and ((Def.Aux1 <> cast 1 as uint64) or (Step.Aux0 >=
+            cast Def.Inputs.Length() as uint64))
+          then
+            Scratch.SetBool(Candidate, Obj, false);
+          end if;
+        end if;
+      elsif Step.Kind = Op.Length then
+        const Obj: int64 := Step.Inputs[0];
+        if Scratch.GetBool(Candidate, Obj) then
+          const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Obj)].Operations[
+            Scratch.GetIdx(DefIndex, Obj)
+          ];
+          if (Def.Kind <> Op.MakeAggregate) or (Def.Aux1 <> cast 2 as uint64)
+            or (Step.Destination < 0)
+          then
+            Scratch.SetBool(Candidate, Obj, false);
+          end if;
+        end if;
+      elsif Step.Kind = Op.Contains then
+        const Obj: int64 := Step.Inputs[0];
+        if Scratch.GetBool(Candidate, Obj) then
+          const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Obj)].Operations[
+            Scratch.GetIdx(DefIndex, Obj)
+          ];
+          if not ValidContains(Graph, Def, Step) then
+            Scratch.SetBool(Candidate, Obj, false);
+          end if;
+        end if;
+
+        if (Step.Inputs.Length() > 1) and Scratch.GetBool(Candidate, Step.Inputs[1]) then
+          Scratch.SetBool(Candidate, Step.Inputs[1], false);
+        end if;
+      else
+        DisqualifyAll(Candidate, Step.Inputs);
+      end if;
+    end for;
+  end for;
+
+  if HasJoin then
+    const Projected: Ssa.Graph := Joins.Project(Graph, DefBlock, DefIndex, var Changed);
+    if Changed then
+      Scratch.Free(Candidate);
+      Scratch.Free(DefBlock);
+      Scratch.Free(DefIndex);
+      Nested := true;
+      return Projected;
+    end if;
+  end if;
+
+  var Any: boolean := false;
+  for V: int64 := 0 to N - 1 do
+    if Scratch.GetBool(Candidate, V) then
+      Any := true;
+      break;
+    end if;
+  end for;
+
+  if not Any then
+    Scratch.Free(Candidate);
+    Scratch.Free(DefBlock);
+    Scratch.Free(DefIndex);
+    return Graph;
+  end if;
+
+  Changed := true;
+  var Output: Ssa.Graph := Graph;
+  var HasMultiContains: boolean := false;
+  for B: int64 := 0 to Output.Blocks.Length() - 1 do
+    var Body: Ssa.Block := Output.Blocks[B];
+    var Dirty: boolean := false;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if (Step.Kind = Op.GetTag) and Scratch.GetBool(Candidate, Step.Inputs[0]) then
+        const Obj: int64 := Step.Inputs[0];
+        const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Obj)].Operations[
+          Scratch.GetIdx(DefIndex, Obj)
+        ];
+        Body.Operations[I] := Ssa.Instruction(
+          Kind := Op.ConstBits, Destination := Step.Destination,
+          Bits := Def.Aux0, HasBits := true, Pc := Step.Pc
+        );
+        Dirty := true;
+      elsif (Step.Kind = Op.GetField) and Scratch.GetBool(Candidate, Step.Inputs[0]) then
+        const Obj: int64 := Step.Inputs[0];
+        const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Obj)].Operations[
+          Scratch.GetIdx(DefIndex, Obj)
+        ];
+        if Def.Kind = Op.ReplaceField then
+          Body.Operations[I] := if Step.Aux0 = Def.Aux0 then
+            Ssa.Instruction(
+              Kind := Op.CopyValue, Destination := Step.Destination,
+              Inputs := [Def.Inputs[1]], Pc := Step.Pc
+            )
+          else
+            Step with
+              Inputs := [Def.Inputs[0]];
+            end with
+          end if;
+        else
+          Body.Operations[I] := Ssa.Instruction(
+            Kind := Op.CopyValue, Destination := Step.Destination,
+            Inputs := [Def.Inputs[cast Step.Aux0 as int64]], Pc := Step.Pc
+          );
+        end if;
+
+        Dirty := true;
+      elsif (Step.Kind = Op.Length) and Scratch.GetBool(Candidate, Step.Inputs[0]) then
+        const Obj: int64 := Step.Inputs[0];
+        const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Obj)].Operations[
+          Scratch.GetIdx(DefIndex, Obj)
+        ];
+        Body.Operations[I] := Ssa.Instruction(
+          Kind := Op.ConstBits, Destination := Step.Destination,
+          Bits := cast Def.Inputs.Length() as uint64, HasBits := true, Pc := Step.Pc
+        );
+        Dirty := true;
+      elsif (Step.Kind = Op.Contains) and Scratch.GetBool(Candidate, Step.Inputs[0]) then
+        const Obj: int64 := Step.Inputs[0];
+        const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Obj)].Operations[
+          Scratch.GetIdx(DefIndex, Obj)
+        ];
+        if Def.Inputs.Length() = 0 then
+          Body.Operations[I] := Ssa.Instruction(
+            Kind := Op.ConstBits, Destination := Step.Destination,
+            Bits := 0, HasBits := true, Pc := Step.Pc
+          );
+          Dirty := true;
+        elsif Def.Inputs.Length() = 1 then
+          Body.Operations[I] := Ssa.Instruction(
+            Kind := Op.Compare, Destination := Step.Destination,
+            Inputs := [Step.Inputs[1], Def.Inputs[0]], Aux0 := cast 0 as uint64, Pc := Step.Pc
+          );
+          Dirty := true;
+        else
+          HasMultiContains := true;
+        end if;
+      elsif (Step.Destination >= 0) and Scratch.GetBool(Candidate, Step.Destination) then
+        for Input: int64 in Step.Inputs do
+          if Scratch.GetIdx(DefBlock, Input) >= 0 then
+            Nested := true;
+          end if;
+        end for;
+
+        Body.Operations[I] := Ssa.Instruction(
+          Kind := Op.ConstBits, Destination := Step.Destination,
+          Bits := 0, HasBits := true, Pc := Step.Pc
+        );
+        Dirty := true;
+      end if;
+    end for;
+
+    if Dirty then
+      Output.Blocks[B] := Body;
+    end if;
+  end for;
+
+  if HasMultiContains then
+    const OrigBlocks: int64 := Output.Blocks.Length();
+    var ExtraBlocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+    var ExtraTypes: ArrayList.Buffer of uint64 := ArrayList.Empty();
+    var ExtraRoles: ArrayList.Buffer of uint64 := ArrayList.Empty();
+    var ExtraTraced: ArrayList.Buffer of boolean := ArrayList.Empty();
+    for B: int64 := 0 to OrigBlocks - 1 do
+      var Body: Ssa.Block := Output.Blocks[B];
+      var Split: boolean := false;
+      for I: int64 := Body.Operations.Length() - 1 downto 0 do
+        const Step: Ssa.Instruction := Body.Operations[I];
+        if (Step.Kind <> Op.Contains) or not Scratch.GetBool(Candidate, Step.Inputs[0]) then
+          continue;
+        end if;
+        const Obj: int64 := Step.Inputs[0];
+        const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Obj)].Operations[
+          Scratch.GetIdx(DefIndex, Obj)
+        ];
+        const Elems: array of int64 := Def.Inputs;
+        const ElemCount: int64 := Elems.Length();
+        const TargetVal: int64 := Step.Inputs[1];
+        const ContId: int64 := OrigBlocks + ArrayList.Length(ExtraBlocks);
+        const Suffix: array of Ssa.Instruction := Arrays.Slice(
+          Body.Operations, I + 1, Body.Operations.Length() - I - 1
+        );
+        ArrayList.Append(
+          var ExtraBlocks,
+          Ssa.Block(
+            Parameters := [Step.Destination],
+            Operations := Suffix,
+            Terminator := Body.Terminator,
+            Operand := Body.Operand,
+            Aux := Body.Aux,
+            Edges := Body.Edges,
+            Pc := Body.Pc,
+            Backward := Body.Backward
+          )
+        );
+        const TrueId: int64 := AllocBool(N, var ExtraTypes, var ExtraRoles, var ExtraTraced);
+        const FirstCmp: int64 := AllocBool(N, var ExtraTypes, var ExtraRoles, var ExtraTraced);
+        const FirstNext: int64 := OrigBlocks + ArrayList.Length(ExtraBlocks);
+        for J: int64 := 1 to ElemCount - 1 do
+          const CmpId: int64 := AllocBool(N, var ExtraTypes, var ExtraRoles, var ExtraTraced);
+          const CmpOp: Ssa.Instruction := Ssa.Instruction(
+            Kind := Op.Compare, Destination := CmpId,
+            Inputs := [TargetVal, Elems[J]], Aux0 := cast 0 as uint64, Pc := Step.Pc
+          );
+          if J = ElemCount - 1 then
+            ArrayList.Append(
+              var ExtraBlocks,
+              Ssa.Block(
+                Operations := [CmpOp],
+                Terminator := Op.TermJump,
+                Edges := [Ssa.Edge(Target := ContId, Arguments := [CmpId])],
+                Pc := Step.Pc
+              )
+            );
+          else
+            const NextCheck: int64 := OrigBlocks + ArrayList.Length(ExtraBlocks) + 1;
+            ArrayList.Append(
+              var ExtraBlocks,
+              Ssa.Block(
+                Operations := [CmpOp],
+                Terminator := Op.TermBranch,
+                Operand := CmpId,
+                Edges := [
+                  Ssa.Edge(Target := ContId, Arguments := [TrueId]),
+                  Ssa.Edge(Target := NextCheck)
+                ],
+                Pc := Step.Pc
+              )
+            );
+          end if;
+        end for;
+
+        const Prefix: array of Ssa.Instruction := Arrays.Slice(Body.Operations, 0, I);
+        Body := Ssa.Block(
+          Parameters := Body.Parameters,
+          Operations := Prefix + [
+            Ssa.Instruction(
+              Kind := Op.ConstBits, Destination := TrueId, Bits := 1, HasBits := true, Pc := Step.Pc
+            ),
+            Ssa.Instruction(
+              Kind := Op.Compare, Destination := FirstCmp,
+              Inputs := [TargetVal, Elems[0]], Aux0 := cast 0 as uint64, Pc := Step.Pc
+            )
+          ],
+          Terminator := Op.TermBranch,
+          Operand := FirstCmp,
+          Edges := [
+            Ssa.Edge(Target := ContId, Arguments := [TrueId]),
+            Ssa.Edge(Target := FirstNext)
+          ],
+          Pc := Step.Pc,
+          Backward := false
+        );
+        Split := true;
+      end for;
+
+      if Split then
+        Output.Blocks[B] := Body;
+      end if;
+    end for;
+
+    Output.Blocks := Output.Blocks + ArrayList.Finish(ExtraBlocks);
+    Output.ValueTypes := Output.ValueTypes + ArrayList.Finish(ExtraTypes);
+    Output.ValueRoles := Output.ValueRoles + ArrayList.Finish(ExtraRoles);
+    Output.ValueTraced := Output.ValueTraced + ArrayList.Finish(ExtraTraced);
+  end if;
+
+  Scratch.Free(Candidate);
+  Scratch.Free(DefBlock);
+  Scratch.Free(DefIndex);
+  return Output;
+end function;
+
+// Remove local records, variants and small arrays. Removing a wrapper can expose
+// another constructor. Each round removes a constructor or replaces projections
+// of a block parameter. No round creates a new constructor.
+public function Optimize(Graph: Ssa.Graph; var Changed: boolean): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  var Nested: boolean := false;
+  var Output: Ssa.Graph := ReplaceLocal(Graph, var Changed, var Nested);
+  while Nested do
+    Output := Dce.Optimize(Simplify.Optimize(Output));
+    var Removed: boolean := false;
+    Output := ReplaceLocal(Output, var Removed, var Nested);
+  end while;
+
+  return Output;
+end function;
+
+end unit;
+

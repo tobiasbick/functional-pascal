@@ -1,0 +1,167 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.DirectivesTests;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure EndsLineCommentsAtCarriageReturn();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#13'begin'#13 +
+      '  // This comment ends at CR.'#13'  null;'#13'end;'#13'end program;'#13
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure ReportsLinesWithCarriageReturns();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#13'begin'#13#10 +
+      '  // This comment ends at CR.'#13'  !'#13'end;'#13'end program;'#13
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, '4:3: Unexpected character');
+end procedure;
+
+@Test.Fact
+procedure BuildsWithUnicodePaths();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Directory: string := Harness.Join(Work.Directory, 'Grüße-測試');
+  discard Dir.CreateAll(Directory).Unwrap();
+  const Source: string := 'größer-入力.fpas';
+  const Output: string := 'résultat-結果.exe';
+  Harness.Write(
+    Directory, Source, 'program UnicodePaths;'#10 +
+      'begin null; end; end program;'
+  );
+  Bootstrap.CompileTo(Directory, Source, Output, 0, '');
+  Harness.Run(Directory, Output, [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure RunsTargetDirectives();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/bootstrap/directives.fpas'),
+    0,
+    ''
+  );
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure KeepsMultilineTextAndNestedBranches();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', #65279'program TargetText;'#13#10
+    'const Quoted: string := ''a'#13#10'#error not a directive'#13#10'b'';'#13#10
+    '#if target.arch = ''X86_64'''#13#10'#error ''String case lost'''#13#10'#endif'#13#10
+    #9'#if not (target.arch <> ''x86_64'') and (target.os = ''windows'' or target.os = ''linux'') // host'#13#10
+    'const Joined: string := ''a'''#13#10
+    '  #if target.arch = ''aarch64'''#13#10
+    'this is intentionally invalid '''#13#10
+    '    #if target.os <> ''unknown'''#13#10'    #error ''inactive nested error'''#13#10'    #endif'#13#10
+    '  #else'#13#10'  #10''b'';'#13#10'  #endif'#13#10
+    '#else'#13#10'#error ''wrong host'''#13#10'#endif'#13#10
+    'begin'#13#10
+    '  if (Joined <> ''a''#10''b'') or (Quoted <> ''a''#13#10''#error not a directive''#13#10''b'') then'#13#10
+    '    panic(''Wrong string content'');'#13#10'  end if;'#13#10'end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure ReportsActiveDirectiveError();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program ErrorDirective;'#13#10
+    '#if target.os = ''windows'' or target.os = ''linux'''#13#10
+    #9'#error ''Don''''t build Grüße'' // explicit diagnostic'#13#10'#endif'#13#10
+    'begin null; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, '3:2: FP1111: Don''t build Grüße');
+end procedure;
+
+@Test.Theory
+@Test.InlineData('#else', 'FP1110: #else has no matching #if')
+@Test.InlineData('#elsif target.os = ''linux''', 'FP1110: #elsif has no matching #if')
+@Test.InlineData('#endif', 'FP1110: #endif has no matching #if')
+@Test.InlineData('#if target.os = ''linux''', 'FP1110: Missing #endif')
+@Test.InlineData(
+  '#if target.os = ''linux'''#10'#else'#10'#else'#10'#endif',
+  'FP1110: #else cannot follow #else'
+)
+@Test.InlineData(
+  '#if target.os = ''linux'''#10'#else'#10'#elsif target.os = ''windows'''#10'#endif',
+  'FP1110: #elsif cannot follow #else'
+)
+@Test.InlineData(
+  '#if target.cpu = ''x86_64'''#10'#endif',
+  'FP1110: Expected target.os or target.arch'
+)
+@Test.InlineData('#if target.arch = x86_64'#10'#endif', 'FP1110: Expected a single-quoted string')
+@Test.InlineData(
+  '#if target.arch = ''x86_64'''#10'#endif extra',
+  'FP1110: Unexpected text after compiler directive'
+)
+@Test.InlineData('#ifdef target.os', 'FP1110: Unknown compiler directive #ifdef')
+@Test.InlineData(
+  '#if target.arch = ''aarch64'' and target.cpu = ''x'''#10'#endif',
+  'FP1110: Expected target.os or target.arch'
+)
+@Test.InlineData(
+  '#if target.arch = ''x86_64'' or target.cpu = ''x'''#10'#endif',
+  'FP1110: Expected target.os or target.arch'
+)
+@Test.InlineData(
+  '#if target.arch = ''aarch64'''#10'#error ''unterminated'#10'#endif',
+  'FP1110: Unterminated string in compiler directive'
+)
+procedure RejectsMalformedDirectives(Directives: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture;'#10 + Directives + #10'begin null; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('#IF target.os = ''linux''')
+@Test.InlineData('#if Target.os = ''linux''')
+@Test.InlineData('#if target.OS = ''linux''')
+@Test.InlineData('#if target.Arch = ''x86_64''')
+@Test.InlineData('#if Not target.os = ''linux''')
+@Test.InlineData('#if target.os = ''linux'' AND target.arch = ''x86_64''')
+@Test.InlineData('#if target.os = ''linux'' Or target.os = ''windows''')
+@Test.InlineData('#if target.os = ''never'''#10'#eLse')
+procedure RejectsUppercaseDirectiveWords(Directive: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Directive + #10'#endif'#10'begin null; end; end program;'
+  );
+  const Message: string := 'Use lowercase names, properties and operators in compiler directives.';
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'FP1110: ' + Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1110', Message]);
+end procedure;
+
+end unit;
+

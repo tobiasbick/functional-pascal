@@ -1,0 +1,257 @@
+// [Documentation](../../../../../../docs/pascal/std/text/json/schema.md#source)
+
+unit Std.Text.Json.Schema.Resolve;
+
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Schema.Model as Model;
+uses Std.Text.Json.Schema.Pointer as Pointer;
+uses Std.Text.Strings as Strings;
+
+// Find a registered resource index by exact fragmentless base URI.
+public function FindResource(
+  Resources: array of Model.ResourceEntry;
+  BaseUri: string
+): option of int64;
+begin
+  for I: int64 := 0 to Resources.Length() - 1 do
+    if Resources[I].BaseUri = BaseUri then
+      return Some(I);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Find an anchor target in a resource (plain $anchor or $dynamicAnchor).
+public function FindAnchor(Res: Model.ResourceEntry; Name: string): option of int64;
+begin
+  for Entry: Model.AnchorEntry in Res.Anchors do
+    if Entry.Name = Name then
+      return Some(Entry.SchemaNode);
+    end if;
+  end for;
+
+  for Entry: Model.AnchorEntry in Res.DynamicAnchors do
+    if Entry.Name = Name then
+      return Some(Entry.SchemaNode);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Find a $dynamicAnchor target in a resource.
+public function FindDynamicAnchor(Res: Model.ResourceEntry; Name: string): option of int64;
+begin
+  for Entry: Model.AnchorEntry in Res.DynamicAnchors do
+    if Entry.Name = Name then
+      return Some(Entry.SchemaNode);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Find the compiled node index matching (DocIndex, JsonNode).
+public function FindCompiledNode(
+  Nodes: array of Model.CompiledNode;
+  DocIndex: int64;
+  JsonNode: int64
+): option of int64;
+begin
+  for I: int64 := 0 to Nodes.Length() - 1 do
+    if (Nodes[I].DocIndex = DocIndex) and (Nodes[I].JsonNode = JsonNode) then
+      return Some(I);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Resolve an RFC 6901 JSON Pointer starting at StartNode in Doc.
+public function ResolvePointer(
+  Doc: Json.JsonDocument;
+  StartNode: int64;
+  PointerText: string
+): option of int64;
+begin
+  const Tokens: array of string := try Pointer.ParsePointer(PointerText);
+  var Current: int64 := StartNode;
+  for Token: string in Tokens do
+    case Doc.GetNode(Current).Value of
+      when Json.JsonValue.ObjectValue(_, _):
+        case Json.Field(Doc, Current, Token) of
+          when Some(const Child: int64):
+            Current := Child;
+          when None:
+            return None;
+        end case;
+      when Json.JsonValue.ArrayValue(_):
+        case Pointer.ParseArrayIndex(Token) of
+          when Some(const Idx: int64):
+            case Json.Item(Doc, Current, Idx) of
+              when Some(const Child: int64):
+                Current := Child;
+              when None:
+                return None;
+            end case;
+          when None:
+            return None;
+        end case;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_):
+        return None;
+    end case;
+  end for;
+
+  return Some(Current);
+end function;
+
+// Resolved target of a static reference (both compiled node and owning resource).
+public type RefTarget = record
+  public NodeIndex: int64;
+  public ResourceIndex: int64;
+end record;
+
+// Resolve a static $ref URI from FromNode within Schema.
+public function StaticRef(
+  Schema: Model.CompiledSchema;
+  FromNodeIndex: int64;
+  RefText: string
+): result of (RefTarget, Model.SchemaError);
+begin
+  const FromNode: Model.CompiledNode := Schema.Nodes[FromNodeIndex];
+  var ResolvedUri: string := '';
+  case Pointer.ResolveUri(FromNode.BaseUri, RefText) of
+    when Some(const Full: string):
+      ResolvedUri := Full;
+    when None:
+      return Error(
+        Model.SchemaError.UnresolvedRef(
+          FromNode.Location,
+          RefText,
+          'Could not resolve reference against base URI'
+        )
+      );
+  end case;
+  const Parts: Pointer.SplitUri := Pointer.Split(ResolvedUri);
+  var ResIndex: int64 := 0;
+  case FindResource(Schema.Resources, Parts.Base) of
+    when Some(const Idx: int64):
+      ResIndex := Idx;
+    when None:
+      return Error(
+        Model.SchemaError.UnresolvedRef(
+          FromNode.Location,
+          RefText,
+          'Referenced schema resource is not registered locally'
+        )
+      );
+  end case;
+  const Res: Model.ResourceEntry := Schema.Resources[ResIndex];
+  case Parts.Fragment of
+    when None:
+      return Ok(RefTarget(NodeIndex := Res.RootSchemaNode, ResourceIndex := ResIndex));
+    when Some(const RawFrag: string):
+      if RawFrag = '' then
+        return Ok(RefTarget(NodeIndex := Res.RootSchemaNode, ResourceIndex := ResIndex));
+      end if;
+
+      var Decoded: string := '';
+      case Pointer.DecodeFragment(RawFrag) of
+        when Some(const Text: string):
+          Decoded := Text;
+        when None:
+          return Error(
+            Model.SchemaError.UnresolvedRef(
+              FromNode.Location,
+              RefText,
+              'Reference fragment contains invalid percent encoding'
+            )
+          );
+      end case;
+
+      if Strings.StartsWith(Decoded, '/') then
+        const Doc: Json.JsonDocument := Schema.Documents[Res.DocIndex];
+        case ResolvePointer(Doc, Res.RootJsonNode, Decoded) of
+          when Some(const TargetJson: int64):
+            case FindCompiledNode(Schema.Nodes, Res.DocIndex, TargetJson) of
+              when Some(const TargetNode: int64):
+                return Ok(
+                  RefTarget(
+                    NodeIndex := TargetNode,
+                    ResourceIndex := Schema.Nodes[TargetNode].ResourceIndex
+                  )
+                );
+              when None:
+                return Error(
+                  Model.SchemaError.UnresolvedRef(
+                    FromNode.Location,
+                    RefText,
+                    'JSON Pointer target is not a compiled schema node'
+                  )
+                );
+            end case;
+          when None:
+            return Error(
+              Model.SchemaError.UnresolvedRef(
+                FromNode.Location,
+                RefText,
+                'JSON Pointer target does not exist in resource'
+              )
+            );
+        end case;
+      else
+        case FindAnchor(Res, Decoded) of
+          when Some(const TargetNode: int64):
+            return Ok(RefTarget(NodeIndex := TargetNode, ResourceIndex := ResIndex));
+          when None:
+            return Error(
+              Model.SchemaError.UnresolvedRef(
+                FromNode.Location,
+                RefText,
+                'Anchor was not found in target resource'
+              )
+            );
+        end case;
+      end if;
+  end case;
+end function;
+
+// Resolve a Draft 2020-12 $dynamicRef using the active dynamic scope stack (outermost first).
+public function DynamicRef(
+  Schema: Model.CompiledSchema;
+  FromNodeIndex: int64;
+  DynamicScope: array of int64;
+  RefText: string;
+  PlainAnchor: option of string
+): result of (RefTarget, Model.SchemaError);
+begin
+  const Initial: RefTarget := try StaticRef(Schema, FromNodeIndex, RefText);
+  case PlainAnchor of
+    when None:
+      return Ok(Initial);
+    when Some(const AnchorName: string):
+      const InitialRes: Model.ResourceEntry := Schema.Resources[Initial.ResourceIndex];
+      case FindDynamicAnchor(InitialRes, AnchorName) of
+        when None:
+          // Static target does not declare a matching $dynamicAnchor: behave like $ref.
+          return Ok(Initial);
+        when Some(_):
+          // Bookended dynamic anchor: pick the outermost resource in DynamicScope with that anchor.
+          for ScopeResIdx: int64 in DynamicScope do
+            const ScopeRes: Model.ResourceEntry := Schema.Resources[ScopeResIdx];
+            case FindDynamicAnchor(ScopeRes, AnchorName) of
+              when Some(const OverrideNode: int64):
+                return Ok(RefTarget(NodeIndex := OverrideNode, ResourceIndex := ScopeResIdx));
+              when None:
+                null;
+            end case;
+          end for;
+
+          return Ok(Initial);
+      end case;
+  end case;
+end function;
+
+end unit;
+

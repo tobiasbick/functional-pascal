@@ -1,0 +1,27 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md)
+
+program StandardInput;
+
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Streams as Streams;
+
+begin
+  using const Input: Native.Reader := Streams.OpenStdin().Unwrap();
+  using const Output: Native.Reader := Streams.OpenStdout().Unwrap();
+  using const ErrorOutput: Native.Reader := Streams.OpenStderr().Unwrap();
+
+  while true do
+    const Bytes: array of uint8 := File.ReadChunk(Input, 4096).Unwrap();
+    if Bytes.Length() = 0 then
+      break;
+    end if;
+
+    discard File.WriteAll(Output, Bytes).Unwrap();
+  end while;
+
+  discard File.WriteAll(ErrorOutput, [cast 0 as uint8, cast 255 as uint8]).Unwrap();
+end;
+
+end program;
+

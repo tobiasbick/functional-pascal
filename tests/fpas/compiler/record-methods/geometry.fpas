@@ -1,0 +1,68 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+unit Geometry;
+
+var Checks: int64 := 0;
+
+// One-dimensional test point with a private coordinate.
+public type Point = record
+  Coordinate: int64 := Point.Origin();
+
+  // Creates a point at coordinate `Value`.
+  public static function Create(Value: int64): Point;
+  begin
+    return Point(Coordinate := Value);
+  end function;
+
+  // Creates a point at the default coordinate.
+  public static function DefaultPoint(): Point;
+  begin
+    return Point();
+  end function;
+
+  // Returns a copy of `Self` with `Offset` added to the coordinate.
+  public function Shift(Self: Point; Offset: int64): Point;
+  begin
+    return Self with
+      Coordinate := Self.Coordinate + Offset;
+    end with;
+  end function;
+
+  // Checks that the length of `Self` is `Want` and records a successful
+  // check.
+  public procedure Check(Self: Point; Want: int64);
+  begin
+    if Self.Length() <> Want then
+      panic('incorrect point');
+    end if;
+
+    Checks := Checks + 1;
+  end procedure;
+
+  // Checks that `Want` point checks have completed successfully.
+  public static procedure CheckCount(Want: int64);
+  begin
+    if Checks <> Want then
+      panic('incorrect check count');
+    end if;
+  end procedure;
+
+  // Returns the coordinate of `Self` through a private method.
+  public function Length(Self: Point): int64;
+  begin
+    return Self.ReadCoordinate();
+  end function;
+
+  function ReadCoordinate(Self: Point): int64;
+  begin
+    return Self.Coordinate;
+  end function;
+
+  static function Origin(): int64;
+  begin
+    return 2;
+  end function;
+end record;
+
+end unit;
+

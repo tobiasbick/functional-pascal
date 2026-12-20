@@ -1,0 +1,176 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.SelectionEvents;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Gallery.Pages.Selection.State as Choices;
+uses Tests.Driver as H;
+
+type Key = Console.Key;
+
+type Picker = Choices.Picker;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure MovesThroughFourGroupsAndActivatesTheCheckbox(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Selection');
+  const Navigation: string := H.Focus(S);
+  H.Press(var S, Key.Right);
+  H.Text(var S, ' ');
+  H.Expect(S, '[ ] Email notifications');
+  H.Press(var S, Key.Enter);
+  H.Expect(S, '[x] Email notifications');
+  H.Click(var S, 'first');
+  Assert.IsFalse(H.Model(S).Selection.Mail);
+  Assert.Equal('first', H.Focus(S));
+  for Id: string in ['frequency', 'language', 'teams', Navigation] do
+    H.Press(var S, Key.Tab);
+    Assert.Equal(Id, H.Focus(S));
+  end for;
+
+  for Id: string in ['teams', 'language', 'frequency', 'first', Navigation] do
+    H.Shift(var S, Key.Tab);
+    Assert.Equal(Id, H.Focus(S));
+  end for;
+
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure EachRadioSelectsItsOwnIntervalAndKeepsGroupFocus(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Selection');
+  const Column: int64 := if Columns = 80 then
+    26
+  else
+    6
+  end if;
+  const Row: int64 := if Columns = 80 then
+    5
+  else
+    7
+  end if;
+  H.Expect(S, '(*) Weekly');
+  H.At(var S, Column, Row);
+  H.Expect(S, '(*) Daily');
+  Assert.Equal('frequency', H.Focus(S));
+  H.Click(var S, 'frequency');
+  Assert.Equal(0, H.Model(S).Selection.Frequency);
+  H.Click(var S, 'interval-2');
+  H.Expect(S, '(*) Monthly');
+  H.Press(var S, Key.Down);
+  Assert.Equal(2, H.Model(S).Selection.Frequency);
+  H.Press(var S, Key.Up);
+  H.Expect(S, '(*) Weekly');
+  H.Press(var S, Key.Home);
+  H.Press(var S, Key.Up);
+  Assert.Equal(0, H.Model(S).Selection.Frequency);
+  H.Press(var S, Key.EndKey);
+  H.Press(var S, Key.Enter);
+  Assert.Equal(0, H.Model(S).Selection.Frequency);
+  H.Text(var S, ' ');
+  Assert.Equal(1, H.Model(S).Selection.Frequency);
+  H.SwitchWidth(var S);
+  Assert.Equal('frequency', H.Focus(S));
+  H.Press(var S, Key.Tab);
+  Assert.Equal('language', H.Focus(S));
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure FiltersAndChoosesLanguagesWithKeysOrClicks(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Selection');
+  H.Click(var S, 'language');
+  H.Expect(S, '› Pascal');
+  H.Press(var S, Key.EndKey);
+  H.Expect(S, '› Zig');
+  H.Press(var S, Key.Up);
+  H.Expect(S, '› Swift');
+  H.Press(var S, Key.Escape);
+  Assert.Equal('language', H.Focus(S));
+  H.Expect(S, 'Language: Pascal');
+  H.Press(var S, Key.Enter);
+  H.Text(var S, 'q');
+  H.Expect(S, 'No matches');
+  H.Press(var S, Key.Enter);
+  Assert.Equal(Picker.Language, H.Model(S).Selection.Active);
+  H.Ctrl(var S, 'k');
+  H.Ctrl(var S, 't');
+  H.Press(var S, Key.Tab);
+  Assert.Equal('language', H.Focus(S));
+  Assert.Equal('', H.Model(S).Overlay);
+  Assert.IsFalse(H.Model(S).Light);
+  H.Ctrl(var S, 'a');
+  H.Text(var S, 'Ru');
+  H.SwitchWidth(var S);
+  H.Expect(S, 'Search: Ru_');
+  H.Expect(S, '› Rust');
+  H.Click(var S, 'language-3');
+  Assert.Equal('language', H.Focus(S));
+  Assert.Equal(Picker.Closed, H.Model(S).Selection.Active);
+  H.Expect(S, 'Language: Rust');
+  H.Text(var S, ' ');
+  H.Expect(S, '› Rust');
+  H.Press(var S, Key.Home);
+  H.Press(var S, Key.Down);
+  H.Press(var S, Key.Enter);
+  Assert.Equal(1, H.Model(S).Selection.Language);
+  H.Expect(S, 'Language: C');
+  H.Close(var S);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80)
+@Test.InlineData(56)
+procedure ChecklistKeepsHiddenChoicesAndDiscardsCancelledChanges(Columns: int64);
+begin
+  var S: H.Session := H.Start(Columns, 'Selection');
+  H.Click(var S, 'teams');
+  H.Expect(S, '› [x] Engine');
+  H.Click(var S, 'team-2');
+  H.Expect(S, '› [x] Platform');
+  Assert.Equal('teams', H.Focus(S));
+  H.Text(var S, 'Do');
+  H.Click(var S, 'team-3');
+  H.Expect(S, '› [x] Docs');
+  H.SwitchWidth(var S);
+  H.Expect(S, 'Search: Do_');
+  H.Shift(var S, Key.Tab);
+  Assert.Equal('teams', H.Focus(S));
+  Assert.Equal([true, false, false, false, false], H.Model(S).Selection.Selected);
+  H.Press(var S, Key.Escape);
+  H.Expect(S, 'Teams: Engine');
+  H.Press(var S, Key.Enter);
+  H.Expect(S, '[ ] Platform');
+  H.Expect(S, '[ ] Docs');
+  H.Text(var S, 'do ');
+  H.Ctrl(var S, 'a');
+  H.Text(var S, 'growth ');
+  H.Ctrl(var S, 'a');
+  H.Text(var S, 'q ');
+  H.Expect(S, 'No matches');
+  H.Press(var S, Key.Enter);
+  Assert.Equal([true, false, false, true, true], H.Model(S).Selection.Selected);
+  H.Expect(S, 'Teams: Engine, Docs, Growth');
+  Assert.Equal('teams', H.Focus(S));
+  H.Click(var S, 'teams');
+  H.Click(var S, 'team-0');
+  H.Click(var S, 'team-3');
+  H.Click(var S, 'team-4');
+  H.Press(var S, Key.Enter);
+  H.Expect(S, 'Teams: None');
+  H.Close(var S);
+end procedure;
+
+end unit;
+

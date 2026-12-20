@@ -1,0 +1,122 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.Output;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Test.Cases as TestCases;
+uses Compiler.Cli.Test.Report as Report;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+
+// Report whether any executed case failed.
+public function HasFailure(Results: array of Report.TestResult): boolean;
+begin
+  for Row: Report.TestResult in Results do
+    if Row.Status <> 'passed' then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Write test Results, emit the totals, and set a failing exit status when any test failed.
+public procedure WriteResults(Results: array of Report.TestResult; JsonMode: boolean);
+begin
+  var Passed: int64 := 0;
+  var Failed: int64 := 0;
+  Report.BeginReport(JsonMode);
+  for Row: Report.TestResult in Results do
+    if JsonMode or (Progress.Mode <> 'text') then
+      Report.WriteCase(Row, JsonMode, Passed + Failed = 0);
+    end if;
+
+    if Row.Status = 'passed' then
+      Passed := Passed + 1;
+    else
+      Failed := Failed + 1;
+    end if;
+  end for;
+
+  if Progress.Mode = 'jsonl' then
+    Progress.Event(
+      'tests.finished',
+      'Done',
+      '',
+      ',"passed":' + Diagnostics.FormatDecimal(
+        Passed
+      ) + ',"failed":' + Diagnostics.FormatDecimal(Failed)
+    );
+  end if;
+
+  Report.EndReport(JsonMode, Passed, Failed);
+  if Failed > 0 then
+    Process.SetExitCode(1);
+  end if;
+end procedure;
+
+// Write the selected test catalog with optional paging and source Revision validation.
+public procedure WriteCatalog(
+  Selected: array of TestCases.TestInvocation;
+  JsonMode: boolean;
+  Page: Paging.Page;
+  Revision: string
+);
+begin
+  const Total: int64 := Selected.Length();
+  const First: int64 := Page.Offset;
+  var Count: int64 := if First < Total then
+    Total - First
+  else
+    0
+  end if;
+  var Fields: string := '';
+  if Page.Limit > 0 then
+    var Stamp: Builder.Buffer := Builder.Empty();
+    Builder.Append(var Stamp, Revision);
+    for Entry: TestCases.TestInvocation in Selected do
+      Builder.Append(var Stamp, TestCases.CatalogRow(Entry) + ',');
+    end for;
+    const SnapshotId: string := Fingerprints.Bytes(Builder.Finish(Stamp).ToUtf8Bytes());
+    if (Page.ExpectedSnapshot <> '') and (SnapshotId <> Page.ExpectedSnapshot) then
+      Paging.PrintError('stale_cursor', Paging.StaleMessage, 1);
+      return;
+    end if;
+
+    if Count > Page.Limit then
+      Count := Page.Limit;
+    end if;
+
+    Fields := Paging.Fields(Page, SnapshotId, Total, Count);
+  end if;
+
+  Report.BeginReport(JsonMode);
+  for Index: int64 := First to First + Count - 1 do
+    const Invocation: TestCases.TestInvocation := Selected[Index];
+    if JsonMode then
+      const Separator: string := if Index = First then
+        ''
+      else
+        ','
+      end if;
+      Console.Write(Separator + TestCases.CatalogRow(Invocation));
+    else
+      Console.WriteLn(
+        Report.DisplayName(
+          Invocation.Name,
+          Invocation.Project
+        ) + Report.Explanation(Invocation.SelectionReason)
+      );
+    end if;
+  end for;
+
+  Report.EndList(JsonMode, Fields);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,170 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/navigation.md#implementation)
+
+unit Std.Ui.Gui.Navigation.Paths;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Navigation.Native as Native;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Mvu.Composition as Composition;
+
+library Cui 'cui';
+
+// Copy each label to frame storage and fill the native pointer array.
+function Fill of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Items: array of string;
+  Labels: C.Block of cpointer of C.Char
+): boolean;
+begin
+  for Index: int64 := 0 to Items.Length() - 1 do
+    const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Items[Index]);
+    if Label is None then
+      return false;
+    end if;
+
+    Labels.Store(Index, Label.Unwrap());
+  end for;
+
+  return true;
+end function;
+
+// Send the selected ancestor and optionally show its label in a toast.
+public procedure Breadcrumb of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Items: array of string;
+  Feedback: boolean;
+  Change: function(Value: int64): TMsg
+);
+begin
+  const Count: int64 := Items.Length();
+  if (Count < 1) or (Count > 2147483647) then
+    Frame.Failure := Some('A breadcrumb needs at least one label.');
+    return;
+  end if;
+
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(Count);
+  if not Fill(var Frame, Items, Labels) then
+    return;
+  end if;
+  const Index: int64 := cast Native.Breadcrumb(
+    Frame.Ui,
+    Labels.Address(),
+    cast Count as int32
+  ) as int64;
+  if not Frame.Live and (Index >= 0) and (Index < Count - 1) then
+    Frame.Messages := Frame.Messages + [Change(Index)];
+    if Feedback then
+      using const Options: C.Block of Native.ToastOptions := C.Allocate(1);
+      Options.Store(0, Native.ToastOptions());
+      discard Native.Toast(Frame.Ui, Labels.Load(Index), Options.Address());
+    end if;
+  end if;
+end procedure;
+
+// Draw the current step in a noninteractive progress row.
+public procedure Stepper of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Items: array of string;
+  Current: int64
+);
+begin
+  const Count: int64 := Items.Length();
+  if (Count > 2147483647) or (Current < 0) or (Current >= Count) then
+    Frame.Failure := Some('A stepper needs a valid current step.');
+    return;
+  end if;
+
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(Count);
+  if Fill(var Frame, Items, Labels) then
+    const First: int32 := Widgets.Mark(Frame);
+    Native.Stepper(Frame.Ui, Labels.Address(), cast Count as int32, cast Current as int32);
+    Widgets.RecordWidget(var Frame, First, 'stepper', '', false);
+  end if;
+end procedure;
+
+// Draw Count page buttons and propose a new zero-based page.
+public procedure Pagination of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Page: int64;
+  Count: int64;
+  Change: function(Value: int64): TMsg
+);
+begin
+  if (Count > 2147483647) or (Page < 0) or (Page >= Count) then
+    Frame.Failure := Some('Pagination requires a valid page index.');
+    return;
+  end if;
+  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  if Name is None then
+    return;
+  end if;
+  var Current: int32 := cast Page as int32;
+  const First: int32 := Widgets.Mark(Frame);
+  const Changed: boolean := Native.Pagination(
+    Frame.Ui,
+    Name.Unwrap(),
+    var Current,
+    cast Count as int32
+  );
+  Widgets.RecordWidget(var Frame, First, 'pagination', Composition.ScopeId(Scope, Id), true);
+  if Changed and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Change(cast Current as int64)];
+  end if;
+end procedure;
+
+// Draw a tab strip and deliver a message when the selection changes.
+public procedure Tabs of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Labels: array of string;
+  Selected: int64;
+  SelectTab: function(Value: int64): TMsg
+);
+begin
+  const Count: int64 := Labels.Length();
+  if (Count > 2147483647) or (Selected < 0) or (Selected >= Count) then
+    Frame.Failure := Some('A GUI tab strip must have a valid selected index.');
+    return;
+  end if;
+
+  case Widgets.IdText(var Frame, Id) of
+    when Some(const Pointer: cpointer of C.Char):
+      case Raw.FrameAlloc(Frame.Ui, C.ToSize(Count * 8)) of
+        when None:
+          Frame.Failure := Some('Could not allocate GUI tab labels.');
+        when Some(const Base: cpointer of C.Untyped):
+          const Names: cpointer of cpointer of C.Char := C.Assume(Base);
+          for Index: int64 := 0 to Count - 1 do
+            case Widgets.Text(var Frame, Labels[Index]) of
+              when Some(const Item: cpointer of C.Char):
+                C.Store(C.Offset(Names, Index), Item);
+              when None:
+                return;
+            end case;
+          end for;
+
+          var Current: int32 := cast Selected as int32;
+          const Changed: boolean := Raw.Tabs(
+            Frame.Ui,
+            Pointer,
+            Names,
+            cast Count as int32,
+            var Current,
+            None
+          );
+          Widgets.Observe(var Frame, Scope, Id, Some(Pointer), []);
+          if Changed and not Frame.Live then
+            Frame.Messages := Frame.Messages + [SelectTab(cast Current as int64)];
+          end if;
+      end case;
+    when None:
+      null;
+  end case;
+end procedure;
+
+end unit;
+

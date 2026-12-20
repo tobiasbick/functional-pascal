@@ -1,0 +1,61 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Run.DebugOptions;
+
+uses Std.Process.CommandLine as Cli;
+
+uses Compiler.Cli.Run.DebugEvents as Events;
+uses Compiler.Cli.Shared.Options as Options;
+
+// Command source for a debugger session.
+public type Session = record
+  // Commands supplied on the command line.
+  public Commands: array of string := [];
+  // Script path, "-" for live stdin, or empty for inline commands.
+  public CommandFile: string := '';
+end record;
+
+// Return the debugger command options shared by debug and test.
+public function Switches(): array of Cli.OptionSpec;
+begin
+  return [
+    Cli.OptionSpec(
+      Name := '--command', Kind := Cli.OptionKind.Text, ValueName := 'COMMAND',
+      Repeatable := true, Description := 'Add one debugger command.'
+    ),
+    Cli.OptionSpec(
+      Name := '--commands', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
+      Description := 'Read debugger commands from FILE. Use - for a live stdin session.'
+    )
+  ];
+end function;
+
+// Read the session command source and configure its output from Call and JsonMode.
+public function Read(Call: Cli.Invocation; JsonMode: boolean): result of (Session, string);
+begin
+  const FromFile: boolean := Call.IsSupplied('--commands');
+  const CommandFile: string := if FromFile then
+    Options.TextOption(Call, '--commands')
+  else
+    ''
+  end if;
+  if FromFile and ((CommandFile = '') or Call.IsSupplied('--command')) then
+    return Error('Use either --commands FILE or repeated --command options.');
+  end if;
+
+  var Commands: array of string := [];
+  for Value: Cli.Value in Call.GetValues('--command') do
+    case Value of
+      when Cli.Value.Text(const Text: string):
+        Commands := Commands + [Text];
+      when Cli.Value.Integer(_), Cli.Value.Flag(_):
+        null;
+    end case;
+  end for;
+
+  Events.Configure(JsonMode, Call.IsSupplied('--json'), CommandFile = '-');
+  return Ok(Session(Commands := Commands, CommandFile := CommandFile));
+end function;
+
+end unit;
+

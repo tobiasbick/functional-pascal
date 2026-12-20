@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-net-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-net-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Net", "Tests.Fpas.Std.Ai"]
+}

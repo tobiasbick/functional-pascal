@@ -1,0 +1,496 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.Navigation;
+
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.NavigationCatalog as Catalog;
+uses Tests.Reference.ActionPage as ActionPage;
+uses Tests.Reference.AiPage as AI;
+uses Tests.Reference.AudioPage as Audio;
+uses Tests.Reference.Buttons as Buttons;
+uses Tests.Reference.CanvasPage as Drawing;
+uses Tests.Reference.CapturePage as CapturePage;
+uses Tests.Reference.ChartPage as ChartPage;
+uses Tests.Reference.CodePage as CodePage;
+uses Tests.Reference.CreativePage as Studio;
+uses Tests.Reference.DataPage as DataPage;
+uses Tests.Reference.DevPage as Dev;
+uses Tests.Reference.DisclosurePage as DisclosurePage;
+uses Tests.Reference.Feedback as Feedback;
+uses Tests.Reference.FilePage as Files;
+uses Tests.Reference.Fixed as Fixed;
+uses Tests.Reference.GridPage as GridPage;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Inputs as Inputs;
+uses Tests.Reference.InstrumentPage as Coffee;
+uses Tests.Reference.MotionPage as Motion;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.NavigationPage as NavigationPage;
+uses Tests.Reference.Overlays as Panels;
+uses Tests.Reference.Overview as Overview;
+uses Tests.Reference.PickerPage as PickerPage;
+uses Tests.Reference.PlanningPage as PlanningPage;
+uses Tests.Reference.ReaderPage as ReaderPage;
+uses Tests.Reference.Scenes as Scenes;
+uses Tests.Reference.Selection as Selection;
+uses Tests.Reference.SmartPage as SmartPage;
+uses Tests.Reference.SocialPage as SocialPage;
+uses Tests.Reference.VizPage as Viz;
+uses Tests.Reference.VoicePage as Voice;
+
+library Cui 'cui';
+
+const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+const Background: Raw.Color := Raw.Color(Red := 1, Green := 197, Blue := 29);
+const Surface: Raw.Color := Raw.Color(Red := 4, Green := 197, Blue := 29);
+const Foreground: Raw.Color := Raw.Color(Red := 5, Green := 197, Blue := 29);
+
+function RunNative(
+  Options: cpointer of Raw.AppOptions;
+  Frame: Raw.LiveFrame;
+  User: cpointer of C.Untyped
+): int32 external Cui name 'cui_app_run';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure BeginBox(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Options: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Options.Store(0, Value);
+  discard Raw.Box(Ui, Options.Address());
+end procedure;
+
+procedure BeginScroll(Ui: Raw.Context; Value: Raw.ScrollOptions);
+begin
+  using const Options: C.Block of Raw.ScrollOptions := C.Allocate(1);
+  Options.Store(0, Value);
+  Raw.Scroll(Ui, Options.Address());
+end procedure;
+
+procedure Styled(Ui: Raw.Context; Value: string; Style: Native.TextOptions);
+begin
+  using const Options: C.Block of Native.TextOptions := C.Allocate(1);
+  Options.Store(0, Style);
+  Native.Text(Ui, Text(Ui, Value), Options.Address());
+end procedure;
+
+procedure Header(Ui: Raw.Context);
+begin
+  BeginBox(
+    Ui, Raw.BoxOptions(
+      Flow := Layout.Flow.Row, Gap := 5.0, PadTop := 6.0, PadBottom := 18.0
+    )
+  );
+  const Mark: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 28.0);
+  BeginBox(
+    Ui, Raw.BoxOptions(
+      Flow := Layout.Flow.Stack, Width := Mark, Height := Mark,
+      Radius := 9.0, Background := Foreground, Align := Layout.Alignment.Center,
+      Justify := Layout.Justification.Center
+    )
+  );
+  Styled(
+    Ui, 'F', Native.TextOptions(
+      Typeface := Nav.Font.Display,
+      Points := 16.0, Color := Background, LineHeight := 1.0
+    )
+  );
+  Raw.EndBox(Ui);
+  Styled(
+    Ui, 'FPas GUI based on CUI',
+    Native.TextOptions(Typeface := Nav.Font.Medium, Points := 12.0, NoWrap := true)
+  );
+  Raw.Spacer(Ui);
+  using const Options: C.Block of Native.BadgeOptions := C.Allocate(1);
+  Options.Store(0, Native.BadgeOptions(Size := Nav.Size.Small));
+  Native.Badge(Ui, Text(Ui, 'v1.5'), Options.Address());
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure PagesList(Ui: Raw.Context; PageIndex: int64);
+begin
+  BeginScroll(Ui, Raw.ScrollOptions(Id := Some(Text(Ui, 'nav')), Height := Fill, Gap := 2.0));
+  Native.Section(Ui, Text(Ui, 'Components'));
+  using const Options: C.Block of Native.ItemOptions := C.Allocate(1);
+  const GroupId: cpointer of C.Char := Text(Ui, 'pages');
+  for Index: int64 := 0 to Catalog.Items.Length() - 1 do
+    if Index = Catalog.Extended then
+      Raw.Gap(Ui, 10.0);
+      Native.Section(Ui, Text(Ui, 'Extended'));
+    end if;
+    const Page: Catalog.Page := Catalog.Items[Index];
+    Options.Store(
+      0, Native.ItemOptions(
+        Icon := Some(Text(Ui, Page.Icon)), Selected := Index = PageIndex, Group := Some(GroupId)
+      )
+    );
+    discard Native.Item(Ui, Text(Ui, Page.Caption), Options.Address());
+  end for;
+
+  Raw.EndScroll(Ui);
+end procedure;
+
+@C.Layout
+type Swatch = record
+  public Color: Raw.Color;
+  public Selected: boolean;
+end record;
+
+procedure PaintSwatch(Ui: Raw.Context; Bounds: Native.Rect; User: cpointer of C.Untyped);
+begin
+  const Pointer: cpointer of Swatch := C.Assume(User);
+  const Data: Swatch := C.Load(Pointer);
+  const R: float32 := Bounds.Width / 2.0;
+  const Center: Native.Vector := Native.Vector(
+    X := Bounds.X + R,
+    Y := Bounds.Y + Bounds.Height / 2.0
+  );
+  if Data.Selected then
+    Native.Circle(Ui, Center, R, Native.ResolveColor(Ui, Foreground));
+  end if;
+  const Ring: float32 := if Data.Selected then
+    R - 2.0
+  else
+    R
+  end if;
+  Native.Circle(Ui, Center, Ring, Native.ResolveColor(Ui, Surface));
+  Native.Circle(Ui, Center, R - 4.0, Data.Color);
+end procedure;
+
+function Rgb(Value: int64): Raw.Color;
+begin
+  return Raw.Color(
+    Red := cast (Value div 65536) as uint8, Green := cast ((Value div 256) mod 256) as uint8,
+    Blue := cast (Value mod 256) as uint8, Alpha := 255
+  );
+end function;
+
+procedure Footer(Ui: Raw.Context; Dark: boolean; Violet: boolean);
+begin
+  BeginBox(Ui, Raw.BoxOptions(Gap := 12.0, Padding := 8.0));
+  using const Labels: C.Block of cpointer of C.Char := C.Allocate(2);
+  using const Glyphs: C.Block of option of cpointer of C.Char := C.Allocate(2);
+  using const Options: C.Block of Native.SegmentOptions := C.Allocate(1);
+  Labels.Store(0, Text(Ui, 'Light'));
+  Labels.Store(1, Text(Ui, 'Dark'));
+  Glyphs.Store(0, Some(Text(Ui, Catalog.Sun)));
+  Glyphs.Store(1, Some(Text(Ui, Catalog.Moon)));
+  Options.Store(
+    0,
+    Native.SegmentOptions(Size := Nav.Size.Small, FullWidth := true, Icons := Glyphs.Address())
+  );
+  var Selected: int32 := if Dark then
+    1
+  else
+    0
+  end if;
+  discard Native.Segmented(
+    Ui,
+    Text(Ui, 'theme'),
+    Labels.Address(),
+    2,
+    var Selected,
+    Options.Address()
+  );
+
+  BeginBox(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Justify := Layout.Justification.Between));
+  const Colors: array of int64 := [
+    $555555, $7747ff, $0562ef, $00864b, $f3ad20, $c25300, $d1403a, $d23286
+  ];
+  const Accents: array of Nav.Accent := [
+    Nav.Accent.Neutral, Nav.Accent.Violet, Nav.Accent.Blue, Nav.Accent.Green,
+    Nav.Accent.Amber, Nav.Accent.Orange, Nav.Accent.Coral, Nav.Accent.Rose
+  ];
+  using const Data: C.Block of Swatch := C.Allocate(1);
+  const Size: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 22.0);
+  for Index: int64 := 0 to Colors.Length() - 1 do
+    Data.Store(
+      0, Swatch(
+        Color := Rgb(Colors[Index]), Selected := Index = (if Violet then
+          1
+        else
+          0
+        end if)
+      )
+    );
+    const Id: string := 'accent-' + string.FromCodePoint(48 + Index);
+    discard Native.Canvas(
+      Ui,
+      Text(Ui, Id),
+      Size,
+      Size,
+      C.Callback(PaintSwatch),
+      C.Erase(Data.Address()),
+      C.ToSize(Data.ElementSize())
+    );
+    Native.Tooltip(Ui, Native.AccentName(Accents[Index]));
+  end for;
+
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Sidebar(Ui: Raw.Context; Drawer: boolean; Dark: boolean; PageIndex: int64);
+begin
+  if Drawer then
+    BeginBox(Ui, Raw.BoxOptions(Width := Fill, Height := Fill, Gap := 2.0));
+  else
+    BeginBox(
+      Ui, Raw.BoxOptions(
+        Width := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 240.0), Height := Fill,
+        Background := Surface
+      )
+    );
+    Scenes.Caption(Ui, true, true);
+    BeginBox(Ui, Raw.BoxOptions(Width := Fill, Height := Fill, Padding := 12.0, Gap := 2.0));
+    Header(Ui);
+  end if;
+
+  PagesList(Ui, PageIndex);
+  Footer(Ui, Dark, Dark and (PageIndex = 0));
+  Raw.EndBox(Ui);
+  if not Drawer then
+    Raw.EndBox(Ui);
+  end if;
+end procedure;
+
+@C.Layout
+type Scene = record
+  public PageIndex: int64;
+  // Open the profile dialog.
+  public Profile: boolean;
+  // Open the activity sheet.
+  public Notifications: boolean;
+  public Confirm: boolean;
+  public Drawer: boolean;
+  public Dark: boolean;
+  // Select gray storage patterns.
+  public Grayscale: boolean := false;
+  // Direct controls for Actions.
+  public Actions: ActionPage.State := ActionPage.State();
+  // Persistent native smart inputs.
+  public Smart: SmartPage.State;
+  // Direct picker selections.
+  public Pickers: PickerPage.State;
+  // Avatar texture and last accepted file.
+  public Capture: CapturePage.State;
+  // Native social page values.
+  public Social: SocialPage.State := SocialPage.State();
+  // Disclosure state across frames.
+  public Disclosure: DisclosurePage.State := DisclosurePage.State();
+end record;
+
+procedure Main(Ui: Raw.Context; Narrow: boolean; var State: Scene; var Pages: Fixed.PageState);
+begin
+  const PageIndex: int64 := State.PageIndex;
+  const MainId: cpointer of C.Char := Text(Ui, 'main');
+  BeginScroll(
+    Ui,
+    Raw.ScrollOptions(Id := Some(MainId), Width := Fill, Height := Fill, FadeEdges := true)
+  );
+  BeginBox(
+    Ui, Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Justify := Layout.Justification.Center,
+      Align := Layout.Alignment.Start
+    )
+  );
+  BeginBox(
+    Ui, Raw.BoxOptions(
+      Width := Fill,
+      MaxWidth := 920.0,
+      PadX := if Narrow then
+        16.0
+      else
+        40.0
+      end if,
+      PadTop := if Narrow then
+        12.0
+      else
+        36.0
+      end if,
+      PadBottom := 64.0,
+      Gap := 20.0
+    )
+  );
+  if Narrow then
+    BeginBox(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Width := Fill, Gap := 8.0));
+    using const Button: C.Block of Native.ButtonOptions := C.Allocate(1);
+    Button.Store(0, Native.ButtonOptions(Tooltip := Some(Text(Ui, 'Components'))));
+    discard Native.IconButton(Ui, Text(Ui, Catalog.Menu), Button.Address());
+    const Title: string := 'FPas GUI based on CUI';
+    Styled(Ui, Title, Native.TextOptions(Typeface := Nav.Font.Medium, Points := 15.0));
+    Raw.EndBox(Ui);
+  end if;
+
+  if PageIndex = 1 then
+    Buttons.Draw(Ui);
+  elsif PageIndex = 2 then
+    Inputs.Draw(Ui);
+  elsif PageIndex = 3 then
+    Selection.Draw(Ui);
+  elsif PageIndex = 4 then
+    NavigationPage.Draw(Ui);
+  elsif PageIndex = 5 then
+    Panels.Draw(Ui);
+  elsif PageIndex = 6 then
+    Feedback.Draw(Ui);
+  elsif PageIndex = 7 then
+    DataPage.Draw(Ui);
+  elsif PageIndex = 8 then
+    ChartPage.Draw(Ui, var State.Grayscale);
+  elsif PageIndex = 9 then
+    ActionPage.Draw(Ui, var State.Actions);
+  elsif PageIndex = 29 then
+    Voice.Draw(Ui, var Pages.Voice);
+  elsif PageIndex = 28 then
+    Drawing.Draw(Ui, var Pages.Drawing);
+  elsif PageIndex = 27 then
+    Studio.Draw(Ui, var Pages.Design);
+  elsif PageIndex = 26 then
+    Coffee.Draw(Ui, var Pages.Drinks);
+  elsif PageIndex in [24, 25] then
+    Dev.Draw(Ui, var Pages.Tools, var Pages.More, PageIndex);
+  elsif PageIndex = 23 then
+    Files.Draw(Ui, var Pages.Files);
+  elsif PageIndex = 22 then
+    Audio.Draw(Ui, var Pages.Mixer);
+  elsif PageIndex = 21 then
+    AI.Draw(Ui, var Pages.Conversation);
+  elsif PageIndex = 20 then
+    Motion.Draw(Ui, var Pages.Motion);
+  elsif PageIndex = 19 then
+    Viz.Draw(Ui, var Pages.Figures);
+  elsif PageIndex = 18 then
+    PlanningPage.Draw(Ui, var Pages.Planning);
+  elsif PageIndex = 17 then
+    SocialPage.Draw(Ui, var State.Social);
+  elsif PageIndex = 16 then
+    CodePage.Draw(Ui);
+  elsif PageIndex = 15 then
+    GridPage.Draw(Ui, var Pages.Grid);
+  elsif PageIndex = 14 then
+    ReaderPage.Draw(Ui);
+  elsif PageIndex = 13 then
+    DisclosurePage.Draw(Ui, var State.Disclosure);
+  elsif PageIndex = 12 then
+    CapturePage.Draw(Ui, var State.Capture);
+  elsif PageIndex = 11 then
+    PickerPage.Draw(Ui, var State.Pickers);
+  elsif PageIndex = 10 then
+    SmartPage.Draw(Ui, var State.Smart);
+  else
+    Overview.Draw(Ui, var Pages.Home, var State.PageIndex);
+  end if;
+
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  Raw.EndScroll(Ui);
+end procedure;
+
+procedure Paint(Ui: Raw.Context; User: cpointer of C.Untyped; var Pages: Fixed.PageState);
+begin
+  const Pointer: cpointer of Scene := C.Assume(User);
+  var Style: Scene := C.Load(Pointer);
+  const Narrow: boolean := Native.Viewport(Ui).X < 760.0;
+
+  BeginBox(
+    Ui, Raw.BoxOptions(
+      Flow := Layout.Flow.Row, Width := Fill, Height := Fill,
+      Align := Layout.Alignment.Stretch, Background := Background
+    )
+  );
+  if not Narrow then
+    Sidebar(Ui, false, Style.Dark, Style.PageIndex);
+    Raw.Separator(Ui);
+  end if;
+
+  BeginBox(Ui, Raw.BoxOptions(Width := Fill, Height := Fill));
+  Scenes.Caption(Ui, false, Narrow);
+  Main(Ui, Narrow, var Style, var Pages);
+  if Style.PageIndex = 9 then
+    Style.Dark := Style.Actions.Dark;
+  end if;
+
+  C.Store(Pointer, Style);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  using const Options: C.Block of Native.SheetOptions := C.Allocate(1);
+  Options.Store(0, Native.SheetOptions(Side := Nav.Edge.Left, Size := 280.0));
+  var Showing: boolean := Narrow and Style.Drawer;
+  if Native.Sheet(Ui, Text(Ui, 'FPas GUI based on CUI'), var Showing, Options.Address()) then
+    Sidebar(Ui, true, Style.Dark, Style.PageIndex);
+    Native.EndSheet(Ui);
+  end if;
+
+  Overview.Palette(Ui, Pages.Home);
+  if Style.Profile then
+    Panels.Profile(Ui);
+  elsif Style.Notifications then
+    Panels.Notifications(Ui);
+  elsif Style.Confirm then
+    Buttons.Confirmation(Ui);
+  end if;
+end procedure;
+
+procedure Frame(Ui: Raw.Context; User: cpointer of C.Untyped);
+begin
+  var Pages: Fixed.PageState := Fixed.PageState();
+  Paint(Ui, User, var Pages);
+end procedure;
+
+// Draw a fixed navigation state with CUI primitives.
+public procedure Run(Mode: string; Width: int32);
+requires Width >= 720;
+begin
+  using const Title: C.Block of C.Char := C.TextBlock('FPas GUI Gallery');
+  using const Window: C.Block of Raw.AppOptions := C.Allocate(1);
+  Window.Store(
+    0, Raw.AppOptions(
+      Title := Title.Address(), Width := Width, Height := Scenes.HeightFor(Mode, Width),
+      MinWidth := 720,
+      MinHeight := 480,
+      FollowSystemTheme := false,
+      CustomTitleBar := Process.Platform() = 'windows'
+    )
+  );
+  using const Flags: C.Block of boolean := C.Allocate(8);
+  for I: int64 := 0 to 7 do
+    Flags.Store(I, I in [0, 2, 5]);
+  end for;
+
+  using const Last: C.Block of C.Char := C.Allocate(256);
+  using const Storage: C.Block of C.Char := C.Allocate(SmartPage.Bytes);
+  using const Data: C.Block of Scene := C.Allocate(1);
+  Data.Store(
+    0, Scene(
+      Capture := CapturePage.State(Last := Last.Address()),
+      Smart := SmartPage.Initial(Storage),
+      Pickers := PickerPage.State(Flags := Flags.Address()),
+      PageIndex := Scenes.PageFor(Mode),
+      Profile := Mode = 'profile', Notifications := Mode = 'notifications',
+      Confirm := Mode = 'buttons-confirm', Drawer := Mode = 'drawer', Dark := Mode = 'dark'
+    )
+  );
+  if Scenes.ReplayMode(Mode, Width) then
+    Fixed.Capture(
+      Window.Address(), Data.Load(0).PageIndex,
+      Scenes.IsView(Mode), Paint, C.Erase(Data.Address())
+    );
+    return;
+  end if;
+
+  if RunNative(Window.Address(), C.Callback(Frame), C.Erase(Data.Address())) <> 0 then
+    panic('Could not open the CUI navigation reference window');
+  end if;
+end procedure;
+
+end unit;
+

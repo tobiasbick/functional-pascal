@@ -1,0 +1,221 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-heap.md#reference-counts)
+
+unit Native.Runtime.Heap.Policy;
+
+uses Native.Runtime.Arc as Arc;
+uses Native.Runtime.Environment as Environment;
+uses Native.Runtime.Heap as Storage;
+uses Native.Runtime.Heap.Allocation as Allocation;
+uses Native.Runtime.Heap.Local as Local;
+uses Native.Runtime.Heap.Settings as Settings;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.State as State;
+uses Native.Runtime.Tasks.Execution as Tasks;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Configure Heap's transfer checks and byte limit. Return whether to print counters at exit.
+@Rt.Routine
+public function Configure(Heap: Mem.Address): boolean;
+begin
+  const Stress: boolean := Environment.Has(Mem.Text('FPAS_NATIVE_ARC_STRESS'));
+  Mem.StoreU8(
+    Heap, Layout.HeapStress, if Stress then
+      cast 1 as uint8
+    else
+      cast 0 as uint8
+    end if
+  );
+  if Environment.Has(Mem.Text('FPAS_NATIVE_ARC_AUDIT')) then
+    Mem.StoreU8(Heap, Layout.HeapAudit, cast 1 as uint8);
+  end if;
+
+  Settings.Configure(Heap);
+  return Environment.Has(Mem.Text('FPAS_NATIVE_ARC_STATS'));
+end function;
+
+@Rt.Routine
+procedure Fail(Message: Mem.Address);
+begin
+  discard Mem.Service(
+    cast 29 as uint64,
+    cast 0 as uint64,
+    Mem.AddressBits(Message),
+    cast 0 as uint64
+  );
+end procedure;
+
+@Rt.Routine
+function GlobalRoots(): Mem.Address;
+begin
+  const Globals: Mem.Address := Mem.LoadAddress(State.Process(), Layout.ProcessGlobals);
+  return if Globals = Mem.NullAddress then
+    Mem.StaticStorage(104)
+  else
+    Globals
+  end if;
+end function;
+
+@Rt.Routine
+function InternedRoots(): Mem.Address;
+begin
+  const Interned: Mem.Address := Mem.LoadAddress(State.Process(), Layout.ProcessInterned);
+  return if Interned = Mem.NullAddress then
+    Mem.StaticStorage(16)
+  else
+    Interned
+  end if;
+end function;
+
+// Publish the live stack maps and commit pending strong references in Heap with workers stopped.
+// The next batch depends on allocation traffic, not the size of the surviving graph.
+@Rt.Routine
+public procedure Commit(Heap: Mem.Address);
+begin
+  const Monitor: Mem.Address := State.Monitor();
+  if Monitor <> Mem.NullAddress then
+    Profile.BeginCommit(Monitor, Tasks.Current());
+  end if;
+
+  Local.ReleaseAll(Heap);
+  if not Arc.Commit(Heap, State.Root(), GlobalRoots(), InternedRoots(), true) then
+    Objects.Fail(cast 1 as uint64);
+    return;
+  end if;
+  const Live: uint64 := Mem.LoadU64(Heap, Layout.HeapLive);
+  const MaxBytes: uint64 := cast $ffffffffffffffff as uint64;
+  const Next: uint64 := if Live > MaxBytes - Layout.ArcBatchBytes then
+    MaxBytes
+  else
+    Live + Layout.ArcBatchBytes
+  end if;
+  Mem.StoreU64(Heap, Layout.HeapThreshold, Next);
+  if Monitor <> Mem.NullAddress then
+    Profile.EndCommit(
+      Monitor,
+      Mem.LoadU64(Heap, Layout.HeapAcquired),
+      Mem.LoadU64(Heap, Layout.HeapReleased),
+      Mem.NullAddress
+    );
+  end if;
+end procedure;
+
+// Settle outstanding native holds in Heap only on the sole execution. A speculative
+// reuse must never stop another worker or walk suspended task stacks.
+@Rt.Routine
+public function Settle(Heap: Mem.Address): boolean;
+begin
+  if (Threads.Current() <> Mem.NullAddress) or (Tasks.Current() <> State.Root())
+    or (Mem.LoadAddress(State.Root(), Layout.ExecutionNext) <> Mem.NullAddress)
+    or (Mem.LoadU8(State.Root(), Layout.ExecutionDraining) <> cast 0 as uint8)
+  then
+    return false;
+  end if;
+  const Monitor: Mem.Address := State.Monitor();
+  if Monitor <> Mem.NullAddress then
+    Profile.BeginCommit(Monitor, State.Root());
+  end if;
+
+  if not Arc.Commit(Heap, State.Root(), GlobalRoots(), InternedRoots(), false) then
+    Objects.Fail(cast 1 as uint64);
+    return false;
+  end if;
+
+  Mem.StoreU64(Heap, Layout.HeapSettles, Mem.LoadU64(Heap, Layout.HeapSettles) + cast 1 as uint64);
+  if Monitor <> Mem.NullAddress then
+    Profile.EndCommit(
+      Monitor, Mem.LoadU64(Heap, Layout.HeapAcquired),
+      Mem.LoadU64(Heap, Layout.HeapReleased), Heap
+    );
+  end if;
+
+  return true;
+end function;
+
+// Commit the empty root set and dispose the allocator of Heap.
+@Rt.Routine
+public procedure Finish(Heap: Mem.Address);
+begin
+  Commit(Heap);
+  Storage.Dispose(Heap);
+end procedure;
+
+// Report whether allocating Bytes more would take the live heap past the configured limit.
+@Rt.Routine
+function ExceedsLimit(Heap: Mem.Address; Bytes: uint64): boolean;
+begin
+  const Limit: uint64 := Mem.LoadU64(Heap, Layout.HeapLimit);
+  if Limit = cast 0 as uint64 then
+    return false;
+  end if;
+  const Live: uint64 := Mem.LoadU64(Heap, Layout.HeapLive);
+  return (Live > Limit) or (Bytes > Limit - Live);
+end function;
+
+@Rt.Routine
+function Allocate(Heap: Mem.Address; Kind: uint64; Length: uint64; Bytes: uint64): uint64;
+begin
+  const Execution: Mem.Address := Tasks.Current();
+  if Mem.LoadU8(Execution, Layout.ExecutionDraining) = cast 0 as uint8 then
+    if (Mem.LoadU8(Heap, Layout.HeapStress) <> cast 0 as uint8)
+      or (Mem.LoadU64(Heap, Layout.HeapLive) >= Mem.LoadU64(Heap, Layout.HeapThreshold))
+      or ExceedsLimit(Heap, Bytes)
+    then
+      Commit(Heap);
+    end if;
+
+    if ExceedsLimit(Heap, Bytes) then
+      Fail(Mem.Text('Native heap limit exceeded'));
+      return cast 0 as uint64;
+    end if;
+  end if;
+
+  const Value: uint64 := Mem.AddressBits(Allocation.Allocate(Heap, Kind, Length, Bytes));
+  if Value = Layout.HeapOverflow then
+    Fail(Mem.Text('Native heap size overflow'));
+  elsif Value = cast 0 as uint64 then
+    Fail(Mem.Text('Could not allocate native heap object'));
+  elsif State.Monitor() <> Mem.NullAddress then
+    Profile.Allocate(State.Monitor(), Execution, Bytes);
+  end if;
+
+  return Value;
+end function;
+
+// Return a new Kind object with logical Length and Payload bytes under a construction hold.
+// Each worker keeps an independent pending list on its private page until the next handoff.
+@Rt.Routine
+public function New(Kind: uint64; Length: uint64; Payload: uint64): uint64;
+begin
+  const Heap: Mem.Address := State.Heap();
+  if Payload > cast $ffffffffffffffff as uint64 - Layout.ObjectFields then
+    Fail(Mem.Text('Native allocation size overflow'));
+    return cast 0 as uint64;
+  end if;
+  const Current: Mem.Address := Threads.Current();
+  const LocalPages: boolean := (Current <> Mem.NullAddress) and (State.Monitor() = Mem.NullAddress);
+  if LocalPages then
+    const Fast: uint64 := Local.Allocate(Current, Heap, Kind, Length, Payload);
+    if Fast <> cast 0 as uint64 then
+      return Fast;
+    end if;
+  end if;
+
+  const Worker: Mem.Address := Threads.Pause();
+  if LocalPages then
+    Local.Release(Heap, Worker, Payload);
+  end if;
+  const Value: uint64 := Allocate(Heap, Kind, Length, Payload + Layout.ObjectFields);
+  if LocalPages then
+    Local.Claim(Heap, Worker, Payload);
+  end if;
+
+  Threads.Resume(Worker);
+  return Value;
+end function;
+
+end unit;
+

@@ -1,0 +1,34 @@
+// [Documentation](../../docs/behavior.md#popup-tests)
+
+unit Tests.Behavior.Menus;
+
+uses Std.Test as Test;
+
+uses Tests.Support.Menus as Menus;
+
+@Test.Fact
+procedure FilterAndToggleRust();
+begin
+  Menus.Rust(false);
+end procedure;
+
+@Test.Fact
+procedure SelectFirstModel();
+begin
+  Menus.Activate(true, false, false, 2);
+end procedure;
+
+@Test.Fact
+procedure DismissAndReopenComposer();
+begin
+  Menus.Activate(true, true, false, 2);
+end procedure;
+
+@Test.Fact
+procedure ToggleFirstLanguage();
+begin
+  Menus.Activate(false, false, false, 2);
+end procedure;
+
+end unit;
+

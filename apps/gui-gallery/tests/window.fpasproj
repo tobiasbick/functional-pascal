@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "gallery-window",
+  "kind": "program",
+  "entry": "window.fpas",
+  "root": "..",
+  "namespaces": ["Tests.Support"],
+  "references": ["../navigation.fpasproj"]
+}

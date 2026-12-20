@@ -1,0 +1,219 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-numerics.md)
+
+unit Native.Runtime.Numbers.Ordering;
+
+uses Native.Runtime.WideBits as Words;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function PairOrder(ALow: uint64; AHigh: uint64; BLow: uint64; BHigh: uint64): uint64;
+begin
+  if AHigh <> BHigh then
+    return if AHigh < BHigh then
+      cast 0 as uint64
+    else
+      cast 2 as uint64
+    end if;
+  end if;
+
+  return if ALow < BLow then
+    cast 0 as uint64
+  elsif ALow > BLow then
+    cast 2 as uint64
+  else
+    cast 1 as uint64
+  end if;
+end function;
+
+@Rt.Routine
+function ScaledOrder(ALow: uint64; AHigh: uint64; BLow: uint64; BHigh: uint64; Gap: uint64): uint64;
+begin
+  if Gap >= cast 34 as uint64 then
+    return cast 2 as uint64;
+  end if;
+  var Low: uint64 := ALow;
+  var High: uint64 := AHigh;
+  var Left: uint64 := Gap;
+  while Left <> cast 0 as uint64 do
+    // Stop scaling when the larger exponent already has the larger magnitude.
+    if not Words.Less(Low, High, BLow, BHigh) then
+      return cast 2 as uint64;
+    end if;
+    const Mask: uint64 := cast 4294967295 as uint64;
+    const Bottom: uint64 := (Low and Mask) * cast 10 as uint64;
+    const Top: uint64 := (Low shr cast 32 as uint64) * cast 10 as uint64 + (Bottom shr
+      cast 32 as uint64);
+    Low := (Top shl cast 32 as uint64) or (Bottom and Mask);
+    High := High * cast 10 as uint64 + (Top shr cast 32 as uint64);
+    Left := Left - cast 1 as uint64;
+  end while;
+
+  return PairOrder(Low, High, BLow, BHigh);
+end function;
+
+@Rt.Routine
+function DecimalMagnitude(ALow: uint64; AHigh: uint64; BLow: uint64; BHigh: uint64): uint64;
+begin
+  const Mask: uint64 := cast 562949953421311 as uint64;
+  const ACoefficient: uint64 := AHigh and Mask;
+  const BCoefficient: uint64 := BHigh and Mask;
+  if (ALow or ACoefficient) = cast 0 as uint64 then
+    return if (BLow or BCoefficient) = cast 0 as uint64 then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if;
+  end if;
+
+  if (BLow or BCoefficient) = cast 0 as uint64 then
+    return cast 2 as uint64;
+  end if;
+  const AExponent: uint64 := AHigh shr cast 49 as uint64;
+  const BExponent: uint64 := BHigh shr cast 49 as uint64;
+  if AExponent = BExponent then
+    return PairOrder(ALow, ACoefficient, BLow, BCoefficient);
+  end if;
+
+  if AExponent > BExponent then
+    return ScaledOrder(ALow, ACoefficient, BLow, BCoefficient, AExponent - BExponent);
+  end if;
+
+  return cast 2 as uint64 - ScaledOrder(
+    BLow,
+    BCoefficient,
+    ALow,
+    ACoefficient,
+    BExponent - AExponent
+  );
+end function;
+
+// Hash the decimal coefficient times its biased power of ten modulo 10^9 - 1.
+// Ten has period nine in this modulus, so equivalent decimal scales produce the same key.
+@Rt.Routine
+function DecimalKey(Low: uint64; High: uint64): uint64;
+begin
+  const Modulus: uint64 := cast 999999999 as uint64;
+  const WordWeight: uint64 := (cast $ffffffffffffffff as uint64 mod Modulus) + cast 1 as uint64;
+  const Top: uint64 := High and cast $1ffffffffffff as uint64;
+  var Value: uint64 := ((Top mod Modulus) * WordWeight + (Low mod Modulus)) mod Modulus;
+  if Value = cast 0 as uint64 then
+    return Value;
+  end if;
+  const Sign: uint64 := cast $8000000000000000 as uint64;
+  var Digits: uint64 := ((High and not Sign) shr cast 49 as uint64) mod cast 9 as uint64;
+  while Digits <> cast 0 as uint64 do
+    Value := Value * cast 10 as uint64;
+    Digits := Digits - cast 1 as uint64;
+  end while;
+
+  return (Value mod Modulus) xor (High and Sign);
+end function;
+
+// Return bits for dictionary hashing. Cells that compare equal must share these bits.
+@Rt.Routine
+public function KeyBits(Format: uint64; Cell: Mem.Address): uint64;
+begin
+  const Low: uint64 := Mem.LoadU64(Cell, Layout.ObjectFields);
+  const High: uint64 := Mem.LoadU64(Cell, Layout.ObjectFields + cast 8 as uint64);
+  if Format = Layout.TypeDecimal then
+    return DecimalKey(Low, High);
+  end if;
+
+  if Format = Layout.TypeFloat128 and Low = cast 0 as uint64 and High =
+    cast $8000000000000000 as uint64
+  then
+    return cast 0 as uint64;
+  end if;
+
+  return Low xor (High shl cast 17 as uint64) xor (High shr cast 47 as uint64);
+end function;
+
+// Compare finite float16 or float32 words ALow and BLow of Format.
+// Return 0 for less, 1 for equal, or 2 for greater.
+@Rt.Routine
+public function Narrow(Format: uint64; ALow: uint64; BLow: uint64): uint64;
+begin
+  if ALow = BLow then
+    return cast 1 as uint64;
+  end if;
+  const LowSign: uint64 := if Format = Layout.TypeFloat16 then
+    cast 32768 as uint64
+  else
+    cast 2147483648 as uint64
+  end if;
+  const AMagnitude: uint64 := ALow and not LowSign;
+  const BMagnitude: uint64 := BLow and not LowSign;
+  if (AMagnitude or BMagnitude) = cast 0 as uint64 then
+    return cast 1 as uint64;
+  end if;
+  const ANegative: boolean := ALow >= LowSign;
+  if ANegative <> (BLow >= LowSign) then
+    return if ANegative then
+      cast 0 as uint64
+    else
+      cast 2 as uint64
+    end if;
+  end if;
+
+  return if ANegative then
+    PairOrder(BMagnitude, cast 0 as uint64, AMagnitude, cast 0 as uint64)
+  else
+    PairOrder(AMagnitude, cast 0 as uint64, BMagnitude, cast 0 as uint64)
+  end if;
+end function;
+
+// Compare two cells A and B of the verified Format. Return 0 for less, 1 for equal, or 2 for greater.
+@Rt.Routine
+public function Cells(Format: uint64; A: Mem.Address; B: Mem.Address): uint64;
+begin
+  const ALow: uint64 := Mem.LoadU64(A, Layout.ObjectFields);
+  const BLow: uint64 := Mem.LoadU64(B, Layout.ObjectFields);
+  const AHigh: uint64 := Mem.LoadU64(A, Layout.ObjectFields + cast 8 as uint64);
+  const BHigh: uint64 := Mem.LoadU64(B, Layout.ObjectFields + cast 8 as uint64);
+  if (ALow = BLow) and (AHigh = BHigh) then
+    return cast 1 as uint64;
+  end if;
+  const Sign: uint64 := cast 9223372036854775808 as uint64;
+  if Format = Layout.TypeUInt128 then
+    return PairOrder(ALow, AHigh, BLow, BHigh);
+  end if;
+
+  if Format = Layout.TypeInt128 then
+    return PairOrder(ALow, AHigh xor Sign, BLow, BHigh xor Sign);
+  end if;
+
+  const AMagnitude: uint64 := AHigh and not Sign;
+  const BMagnitude: uint64 := BHigh and not Sign;
+  if Format = Layout.TypeDecimal then
+    if (ALow or BLow or ((AMagnitude or BMagnitude) and cast 562949953421311 as uint64)) =
+      cast 0 as uint64
+    then
+      return cast 1 as uint64;
+    end if;
+  elsif (ALow or BLow or AMagnitude or BMagnitude) = cast 0 as uint64 then
+    return cast 1 as uint64;
+  end if;
+  const ANegative: boolean := AHigh >= Sign;
+  if ANegative <> (BHigh >= Sign) then
+    return if ANegative then
+      cast 0 as uint64
+    else
+      cast 2 as uint64
+    end if;
+  end if;
+  const Relation: uint64 := if Format = Layout.TypeDecimal then
+    DecimalMagnitude(ALow, AMagnitude, BLow, BMagnitude)
+  else
+    PairOrder(ALow, AMagnitude, BLow, BMagnitude)
+  end if;
+  return if ANegative then
+    cast 2 as uint64 - Relation
+  else
+    Relation
+  end if;
+end function;
+
+end unit;
+

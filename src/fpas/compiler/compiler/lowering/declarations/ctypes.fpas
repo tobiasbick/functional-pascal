@@ -1,0 +1,74 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Declarations.CTypes;
+
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Report whether declaration NodeId in the active unit carries `@C.SaveError`.
+public function HasSaveError(NodeId: int64): boolean;
+begin
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const Source: Model.UnitSemantics := World.Units[Context.UnitId()];
+  return Interop.Marker(World, Source, NodeId, 'SaveError') >= 0;
+end function;
+
+// Record the C layout options of the record or enum declaration Item at NodeId in Tree with the
+// image type registered under Key. Declarations without a C annotation are left unchanged.
+public procedure Register(Tree: Syntax.Pool; NodeId: int64; Item: Nodes.Node; Key: string);
+begin
+  const World: Model.WorkspaceSemantics := Context.Workspace();
+  const Source: Model.UnitSemantics := World.Units[Context.UnitId()];
+  var Described: int64 := -1;
+  case TypeSymbols.LookupNamedType(Key) of
+    when Some(const Id: int64):
+      Described := Id;
+    when None:
+      return;
+  end case;
+
+  if Item.Tag = Nodes.Kind.EnumType then
+    if Interop.Marker(World, Source, NodeId, 'Enum') >= 0 then
+      CLayout.SetEnum(Described);
+    end if;
+
+    return;
+  end if;
+
+  if (Item.Tag <> Nodes.Kind.RecordType)
+    or (Interop.Marker(World, Source, NodeId, 'Layout') < 0)
+  then
+    return;
+  end if;
+  var Options: CLayout.RecordOptions := CLayout.RecordOptions(
+    Packed := Interop.Argument(Source, Interop.Marker(World, Source, NodeId, 'Packed')),
+    Align := Interop.Argument(Source, Interop.Marker(World, Source, NodeId, 'Align'))
+  );
+  if Item.Modifier = 'union' then
+    Options.UnionMembers := TypeSymbols.RecordOf(Described).FieldTypes;
+  end if;
+  var Child: int64 := Item.FirstChild;
+  while Child >= 0 do
+    const Field: Nodes.Node := Syntax.Read(Tree, Child);
+    if Field.Tag = Nodes.Kind.Field then
+      Options.FieldAligns := Options.FieldAligns + [
+        Interop.Argument(Source, Interop.Marker(World, Source, Child, 'Align'))
+      ];
+      Options.FieldBits := Options.FieldBits + [
+        Interop.Argument(Source, Interop.Marker(World, Source, Child, 'Bits'))
+      ];
+    end if;
+
+    Child := Field.NextSibling;
+  end while;
+
+  CLayout.SetRecord(Described, Options);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,72 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchArrays;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+function Unchanged(Data: array of uint8; Index: int64): array of uint8;
+begin
+  var Copy: array of uint8 := Data;
+  Copy[Index] := 42;
+  return Copy;
+end function;
+
+function Even(Value: int64): boolean;
+begin
+  return Value mod 2 = 0;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Count: int64 := if '--quick' in Args then
+    512
+  else
+    16384
+  end if;
+  var Sum: int64 := 0;
+  if Args[0] = 'array-same' then
+    const Bytes: array of uint8 := array.CreateFilled(Count, cast 42 as uint8);
+    const Writes: int64 := if '--quick' in Args then
+      64
+    else
+      131072
+    end if;
+    for I: int64 := 0 to Writes - 1 do
+      const Index: int64 := I mod Count;
+      Sum := Sum + (cast Unchanged(Bytes, Index)[Index] as int64);
+    end for;
+  else
+    const Sorted: boolean := Args[0] = 'array-sorted';
+    const Items: array of int64 := array.Generate(
+      Count, function(Index: int64): int64 begin
+        return if Sorted then
+          Index
+        else
+          (Index * 7823) mod Count
+        end if;
+      end function
+    );
+    const Rounds: int64 := if '--quick' in Args then
+      8
+    else
+      64
+    end if;
+    for I: int64 := 1 to Rounds do
+      const Output: array of int64 := if Args[0] = 'array-filter' then
+        Arrays.Filter(Items, Even)
+      else
+        Arrays.Sort(Items)
+      end if;
+      for J: int64 := 0 to Output.Length() - 1 do
+        Sum := Sum + (J + 1) * Output[J];
+      end for;
+    end for;
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

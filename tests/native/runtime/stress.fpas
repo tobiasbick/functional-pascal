@@ -1,0 +1,108 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Runtime.Stress;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Process.Child as Child;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+// Compile `Source` in a scratch directory and check it with `RunIn`.
+// `Argument` is the single program argument, or empty for none. `Status`, `Output`, and
+// `Diagnostic` are the expected exit status, standard output, and diagnostic prefix.
+// `PeakLimit` bounds the peak live heap, or zero for no bound.
+public procedure Run(
+  Source: string;
+  Argument: string;
+  Status: int64;
+  Output: string;
+  Diagnostic: string;
+  PeakLimit: int64
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Source, 'fixture.exe');
+  RunIn(Work.Directory, Source, Argument, Status, Output, Diagnostic, PeakLimit);
+end procedure;
+
+// Run `fixture.exe` in `Directory` with ARC stress and statistics. `Source` names the
+// compiled fixture. Check the exit `Status`, the standard `Output`, the `Diagnostic` prefix or the
+// ARC statistics, and a peak live heap below `PeakLimit` when it is positive.
+public procedure RunIn(
+  Directory: string;
+  Source: string;
+  Argument: string;
+  Status: int64;
+  Output: string;
+  Diagnostic: string;
+  PeakLimit: int64
+);
+begin
+  const Args: array of string := if Argument = '' then
+    []
+  else
+    [Argument]
+  end if;
+  const Options: Child.StartOptions := Child.StartOptions(
+    WorkingDirectory := Directory, UnsetEnvironment := ['LD_LIBRARY_PATH'],
+    Environment := ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_STATS': '1']
+  );
+  const Captured: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Directory, 'fixture.exe'), Args, Options,
+    Child.RunLimits(TimeoutMs := 60000)
+  ).Unwrap();
+  const ErrorText: string := Utf8.Decode(Captured.Stderr).Unwrap();
+
+  if Captured.Status <> Child.ExitStatus.Exited(Status) then
+    Assert.Fail(ErrorText);
+  end if;
+
+  Assert.Equal(Output.ToUtf8Bytes(), Captured.Stdout);
+  if Diagnostic <> '' then
+    Assert.StartsWith('fpas-native: ' + Diagnostic, ErrorText);
+  else
+    Assert.StartsWith('native-arc commits=', ErrorText);
+  end if;
+
+  if Argument = 'missing-symbol' then
+    Assert.ContainsText('fpas_missing_test_symbol', ErrorText);
+  end if;
+
+  Assert.DoesNotContainText('Sanitizer', ErrorText);
+  Assert.DoesNotContainText('runtime error:', ErrorText);
+  Assert.ContainsText(' heap=fpas'#10, ErrorText);
+  const Peak: string := Harness.TextBetween(ErrorText, ' live=0 peak=', ' root-visits=');
+  case Json.TryToInt64(Json.JsonValue.NumberValue(Peak)) of
+    when Some(const Value: int64):
+      if PeakLimit > 0 then
+        Assert.InRange(Value, 0, PeakLimit);
+      end if;
+    when None:
+      Assert.Fail('Invalid ARC peak: ' + Peak);
+  end case;
+
+  if 'parallel-failure.fpas' in Source then
+    Harness.ExpectText(
+      ErrorText, [
+        'at Fail (',
+        'parallel-failure.fpas:7)',
+        'at parallel.Root (',
+        'parallel-failure.fpas:23)',
+        'at main (',
+        'parallel-failure.fpas:21)',
+        'Blocked: Dependent',
+        'Blocked: Transitive'
+      ]
+    );
+  end if;
+
+  for Entry: string in Dir.List(Directory).Unwrap() do
+    Assert.IsFalse('.native-foundation-' in Entry);
+  end for;
+end procedure;
+
+end unit;
+

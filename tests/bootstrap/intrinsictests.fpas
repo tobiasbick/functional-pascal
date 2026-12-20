@@ -1,0 +1,144 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.IntrinsicTests;
+
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsIntrinsics();
+begin
+  Bootstrap.RunFixture('tests/bootstrap/intrinsics.fpas');
+end procedure;
+
+@Test.Fact
+procedure ListsDirectoryEntries();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Directory.Create(Harness.Join(Work.Directory, 'entries')).Unwrap();
+  Harness.Write(Work.Directory, 'entries/only.txt', '');
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Listing; uses Std.Io.Fs.Native as Fs; begin ' +
+      'const Names: array of string := Fs.ListDirectory(''entries'').Unwrap(); ' +
+      'if (Names.Length() <> 1) or (Names[0] <> ''only.txt'') then panic(''Wrong entries''); end if; ' +
+      'case Fs.ListDirectory(''absent'') of when Ok(_): panic(''Unexpected directory''); when Error(_): null; end case; ' +
+      'end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('array.CreateFilled(-1, 0)')
+@Test.InlineData('array.Generate(-1, Item)')
+procedure RejectsNegativeArrayFactoryCounts(Expression: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture; ' +
+      'function Item(Index: int64): int64; begin return Index; end function; ' +
+      'begin const Values: array of int64 := ' + Expression + '; discard Values; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 1, '', ['FP5101']);
+end procedure;
+
+@Test.Fact
+procedure ResolvesNestedUnwrapCalls();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  var ItemType: string := 'int64';
+  var Initial: string := '42';
+  var Access: string := 'Item';
+  for Depth: int64 := 1 to 30 do
+    ItemType := 'option of ' + ItemType;
+    Initial := 'Some(' + Initial + ')';
+    Access := Access + '.Unwrap()';
+  end for;
+
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture; begin const Item: ' + ItemType + ' := ' + Initial + ';'#10 +
+    'if ' + Access + ' <> 42 then panic(''Wrong payload''); end if; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('Some(7)', 0)
+@Test.InlineData('None', 1)
+procedure UnwrapsOptionsInBothCompilers(Value: string; ExitCode: int64);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture; begin const Choice: option of int64 := ' +
+      Value +
+      '; if Choice.Unwrap() <> 7 then panic(''Unexpected payload''); end if; end; end program;'
+  );
+  const Diagnostics: array of string := if ExitCode = 0 then
+    []
+  else
+    ['FP5103', 'Cannot unwrap None']
+  end if;
+
+  Bootstrap.CompileTo(Work.Directory, 'fixture.fpas', 'bootstrap.exe', 0, '');
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'native.exe');
+  Harness.Run(Work.Directory, 'bootstrap.exe', [], ExitCode, '', Diagnostics);
+  Harness.Run(Work.Directory, 'native.exe', [], ExitCode, '', Diagnostics);
+end procedure;
+
+@Test.Fact
+procedure ReadsRuntimeReflection();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  discard Directory.CreateAll(Harness.Join(Work.Directory, 'example')).Unwrap();
+  discard File.Copy(
+    Harness.Join(Root, 'tests/fpas/compiler/reflection/example/api.fpas'),
+    Harness.Join(Work.Directory, 'example/api.fpas')
+  ).Unwrap();
+  discard File.Copy(
+    Harness.Join(Root, 'tests/bootstrap/reflection.fpas'),
+    Harness.Join(Work.Directory, 'fixture.fpas')
+  ).Unwrap();
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('discard #8__364;', 'Character code separators must be between digits')
+@Test.InlineData('discard #8364_;', 'Character code separators must be between digits')
+@Test.InlineData(
+  'discard string.FromCodePoint(Other := 65);',
+  'Unknown intrinsic argument label or mode'
+)
+@Test.InlineData('discard Some(1).IsOk();', 'IsOk needs a result')
+@Test.InlineData('discard true or false and false;', 'Use parentheses to mix and, or, and xor')
+@Test.InlineData('discard true = false = false;', 'Use parentheses around chained comparisons')
+@Test.InlineData('parallel cpu % const A: int64 := 1; end parallel;', 'Expected an integer literal')
+@Test.InlineData('discard (cast 1 as uint8) shl 8;', 'Shift count is outside the integer width')
+@Test.InlineData(
+  'const Shift: int64 := -1; discard (cast 1 as int64) shr Shift;',
+  'Shift count is outside the integer width'
+)
+@Test.InlineData(
+  'discard int64.typeinfo.GetAnnotation(string.typeinfo);',
+  'Annotation lookup requires an annotation type literal'
+)
+procedure RejectsInvalidSyntaxAndIntrinsicCalls(Body: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture; uses Std.Reflection as Reflect;'#10 +
+      'begin'#10 + Body + #10'end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+end procedure;
+
+end unit;
+

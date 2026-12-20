@@ -1,0 +1,301 @@
+// [Documentation](../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Tests.Fpas.Compiler.Unit.SsaClosures;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ArrayInit as ArrayInit;
+uses Compiler.Ssa.Passes.Closures as Closures;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Passes.Specialize as Specialize;
+uses Compiler.Ssa.Verify as Verify;
+
+@Test.Fact
+procedure ArrayInitConvertsEmptyAppendLoopIntoPreAllocatedInitElement();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const U: uint64 := Op.TypeUInt64;
+  const B: uint64 := Op.TypeBoolean;
+  const Arr: uint64 := cast 200 as uint64;
+  // Block 0: Check := Convert(N -> uint64); Empty := MakeAggregate()[Aux1=2]; Zero := 0; One := 1; jump H(Zero, Empty)
+  // Block 1 (H, params [I=5, Out=6]): Cond := I < N; branch(Cond, Body=2, Exit=3)
+  // Block 2 (Body): Single := MakeAggregate(I)[Aux1=2]; NextOut := Concat(Out, Single); NextI := I + 1; jump H(NextI, NextOut)
+  // Block 3 (Exit): return Out
+  const Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := Arr,
+    ValueTypes := [W, U, Arr, W, W, W, Arr, B, Arr, Arr, W],
+    ValueRoles := array.CreateFilled(11, Op.RoleValue),
+    ValueTraced := [false, false, true, false, false, false, true, false, true, true, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Convert, Destination := 1, Inputs := [0], Pc := 1),
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 2, Aux1 := 2, Pc := 2),
+          Ssa.Instruction(
+            Kind := Op.ConstBits,
+            Destination := 3,
+            Bits := 0,
+            HasBits := true,
+            Pc := 3
+          ),
+          Ssa.Instruction(
+            Kind := Op.ConstBits,
+            Destination := 4,
+            Bits := 1,
+            HasBits := true,
+            Pc := 4
+          )
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [3, 2])]
+      ),
+      Ssa.Block(
+        Parameters := [5, 6],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.Compare,
+            Destination := 7,
+            Inputs := [5, 0],
+            Aux0 := 2,
+            Pc := 5
+          )
+        ],
+        Terminator := Op.TermBranch,
+        Operand := 7,
+        Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.MakeAggregate,
+            Destination := 8,
+            Inputs := [5],
+            Aux1 := 2,
+            Pc := 6
+          ),
+          Ssa.Instruction(Kind := Op.Concat, Destination := 9, Inputs := [6, 8], Pc := 7),
+          Ssa.Instruction(Kind := Op.Add, Destination := 10, Inputs := [5, 4], Pc := 8)
+        ],
+        Terminator := Op.TermJump,
+        Backward := true,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [10, 9])]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 6)
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+
+  var Changed: boolean := false;
+  var Out: Ssa.Graph := ArrayInit.Optimize(Graph, var Changed, false);
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Out));
+
+  Out := Dce.Optimize(Simplify.Optimize(Out));
+  Assert.Equal('', Verify.Check(Out));
+  var SawAlloc: boolean := false;
+  var SawInit: boolean := false;
+  for Body: Ssa.Block in Out.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      Assert.IsTrue(Step.Kind <> Op.Concat);
+      if Step.Kind = Op.AllocArray then
+        SawAlloc := true;
+      elsif Step.Kind = Op.InitElement then
+        SawInit := true;
+      end if;
+    end for;
+  end for;
+
+  Assert.IsTrue(SawAlloc);
+  Assert.IsTrue(SawInit);
+end procedure;
+
+@Test.Fact
+procedure ClosuresDevirtualizesZeroCaptureAndSplicesCapturingLambdas();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const FnT: uint64 := cast 210 as uint64;
+  // Routine 1: capturing closure(Cap=0, Arg=1) -> Cap + Arg
+  const CapCallee: Ssa.Graph := Ssa.Graph(
+    CaptureCount := 1,
+    ParameterCount := 1,
+    EntryTypes := [W, W],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := W,
+    ValueTypes := [W, W, W],
+    ValueRoles := [Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Add, Destination := 2, Inputs := [0, 1], Pc := 1)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 2
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(CapCallee));
+
+  // Routine 2: C0 := MakeClosure(0, []); A := CallValue(C0, X); C1 := MakeClosure(1, [X]); B := CallValue(C1, A); return B
+  const Caller: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    ValueTypes := [W, FnT, W, FnT, W],
+    ValueRoles := array.CreateFilled(5, Op.RoleValue),
+    ValueTraced := [false, true, false, true, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeClosure, Destination := 1, Aux0 := 0, Pc := 1),
+          Ssa.Instruction(Kind := Op.CallValue, Destination := 2, Inputs := [1, 0], Pc := 2),
+          Ssa.Instruction(
+            Kind := Op.MakeClosure,
+            Destination := 3,
+            Inputs := [0],
+            Aux0 := 1,
+            Pc := 3
+          ),
+          Ssa.Instruction(Kind := Op.CallValue, Destination := 4, Inputs := [3, 2], Pc := 4)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 4
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Caller));
+
+  var Changed: boolean := false;
+  var Out: Ssa.Graph := Closures.Optimize(
+    cast 2 as uint64,
+    Caller,
+    [Ssa.Graph(), CapCallee, Caller],
+    [false, true, true],
+    var Changed
+  );
+  Assert.IsTrue(Changed);
+  Out := Dce.Optimize(Simplify.Optimize(Out));
+  Assert.Equal('', Verify.Check(Out));
+
+  var SawDirectCall: boolean := false;
+  var SawAdd: boolean := false;
+  for Body: Ssa.Block in Out.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      Assert.IsTrue(Step.Kind <> Op.MakeClosure);
+      Assert.IsTrue(Step.Kind <> Op.CallValue);
+      if (Step.Kind = Op.Call) and (Step.Aux0 = cast 0 as uint64) then
+        SawDirectCall := true;
+      elsif Step.Kind = Op.Add then
+        SawAdd := true;
+      end if;
+    end for;
+  end for;
+
+  Assert.IsTrue(SawDirectCall);
+  Assert.IsTrue(SawAdd);
+end procedure;
+
+@Test.Fact
+procedure SpecializeClonesHigherOrderCalleeAndDropsUnusedCallableParameter();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const FnT: uint64 := cast 210 as uint64;
+  // Routine 0: Target(X) -> X
+  const Target: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    ValueTypes := [W],
+    ValueRoles := [Op.RoleValue],
+    ValueTraced := [false],
+    Blocks := [Ssa.Block(Parameters := [0], Terminator := Op.TermReturn, Operand := 0)]
+  );
+  // Routine 1: Apply(X, F) -> CallValue(F, X)
+  const Apply: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [W, FnT],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := W,
+    ValueTypes := [W, FnT, W],
+    ValueRoles := [Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, true, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.CallValue, Destination := 2, Inputs := [1, 0], Pc := 1)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 2
+      )
+    ]
+  );
+  // Routine 2 (Entry): C := MakeClosure(0, []); R := Call(1, [X, C]); return R
+  const Entry: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := W,
+    ValueTypes := [W, FnT, W],
+    ValueRoles := [Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, true, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeClosure, Destination := 1, Aux0 := 0, Pc := 1),
+          Ssa.Instruction(Kind := Op.Call, Destination := 2, Inputs := [0, 1], Aux0 := 1, Pc := 2)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 2
+      )
+    ]
+  );
+
+  const Mod: Specialize.Module := Specialize.Optimize(
+    cast 2 as uint64,
+    [Target, Apply, Entry],
+    [true, true, true],
+    [0, 1, 0]
+  );
+  Assert.Equal(1, Mod.SpecCount);
+  Assert.Equal(4, Mod.Graphs.Length());
+  Assert.Equal(cast 1 as uint64, Mod.OriginalRoutine[3]);
+  Assert.IsTrue(Mod.CallCounts[0] >= 2);
+
+  // Specialized clone (id 3) has only 1 parameter and directly calls routine 0.
+  const Spec: Ssa.Graph := Mod.Graphs[3];
+  Assert.Equal('', Verify.Check(Spec));
+  Assert.Equal(1, Spec.ParameterCount);
+  Assert.Equal(Op.Call, Spec.Blocks[0].Operations[0].Kind);
+  Assert.Equal(cast 0 as uint64, Spec.Blocks[0].Operations[0].Aux0);
+
+  // Caller (id 2) calls routine 3 with 1 argument and has zero MakeClosure instructions left.
+  const CallerOut: Ssa.Graph := Mod.Graphs[2];
+  Assert.Equal('', Verify.Check(CallerOut));
+  Assert.Equal(1, CallerOut.Blocks[0].Operations.Length());
+  Assert.Equal(Op.Call, CallerOut.Blocks[0].Operations[0].Kind);
+  Assert.Equal(cast 3 as uint64, CallerOut.Blocks[0].Operations[0].Aux0);
+  Assert.Equal(1, CallerOut.Blocks[0].Operations[0].Inputs.Length());
+end procedure;
+
+end unit;
+

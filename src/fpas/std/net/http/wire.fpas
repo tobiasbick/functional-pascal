@@ -1,0 +1,160 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Wire;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Transport as Transport;
+
+// Unconsumed data from the most recent socket read.
+public type Input = record
+  // Bytes that may include part of the next field, chunk, or trailer.
+  public Buffered: array of uint8 := [];
+  // First unconsumed byte.
+  public Offset: int64 := 0;
+  // Whether the peer ended the stream.
+  public Ended: boolean := false;
+end record;
+
+function Fill of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  var State: Input
+): result of (boolean, Model.HttpError);
+begin
+  const Budget: Transport.Window := try Transport.Remaining(Horizon);
+  if State.Offset < State.Buffered.Length() then
+    return Ok(true);
+  end if;
+
+  if State.Ended then
+    return Ok(false);
+  end if;
+
+  State.Buffered := try Ops.Pull(Link, 16384, Budget);
+  if State.Buffered.Length() > 0 then
+    discard try Transport.Advance(var Horizon);
+  else
+    discard try Transport.Remaining(Horizon);
+  end if;
+
+  State.Offset := 0;
+  State.Ended := State.Buffered.Length() = 0;
+  return Ok(not State.Ended);
+end function;
+
+// Read one CRLF-terminated line and deduct its wire size from Allowance.
+public function ReadLine of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  var State: Input;
+  var Allowance: uint64
+): result of (array of uint8, Model.HttpError);
+begin
+  var Line: Bytes.Buffer := Bytes.Empty();
+  while try Fill(Link, Ops, var Horizon, var State) do
+    const Start: int64 := State.Offset;
+    var Cursor: int64 := Start;
+    while (Cursor < State.Buffered.Length()) and (State.Buffered[Cursor] <> 10) do
+      Cursor := Cursor + 1;
+    end while;
+    const Found: boolean := Cursor < State.Buffered.Length();
+    const Past: int64 := if Found then
+      Cursor + 1
+    else
+      Cursor
+    end if;
+    const Count: uint64 := cast (Past - Start) as uint64;
+    if Count > Allowance then
+      return Error(Model.HttpError.HeaderLimit);
+    end if;
+
+    Allowance := Allowance - Count;
+    State.Offset := Past;
+    if Found and (Bytes.Length(Line) = 0) then
+      if (Cursor = Start) or (State.Buffered[Cursor - 1] <> 13) then
+        return Error(Model.HttpError.Protocol);
+      end if;
+
+      return Ok(Arrays.Slice(State.Buffered, Start, Cursor - Start - 1));
+    end if;
+
+    Bytes.AppendBytes(var Line, Arrays.Slice(State.Buffered, Start, Cursor - Start));
+    if Found then
+      if Bytes.Pop(var Line) <> Some(cast 13 as uint8) then
+        return Error(Model.HttpError.Protocol);
+      end if;
+
+      return Ok(Bytes.Finish(Line));
+    end if;
+  end while;
+
+  return Error(Model.HttpError.Truncated);
+end function;
+
+// Read up to Count payload bytes, preserving any excess data for the next operation.
+public function ReadSome of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  var State: Input;
+  Count: uint64
+): result of (array of uint8, Model.HttpError);
+begin
+  if (Count = 0) or not (try Fill(Link, Ops, var Horizon, var State)) then
+    return Ok([]);
+  end if;
+  const Available: uint64 := cast (State.Buffered.Length() - State.Offset) as uint64;
+  const Kept: int64 := cast (if Available < Count then
+    Available
+  else
+    Count
+  end if) as int64;
+  const Data: array of uint8 := if Kept = State.Buffered.Length() then
+    State.Buffered
+  else
+    Arrays.Slice(State.Buffered, State.Offset, Kept)
+  end if;
+  State.Offset := State.Offset + Kept;
+  return Ok(Data);
+end function;
+
+// Write all bytes within Horizon and fail on a stream that stops making progress.
+public function WriteAll of T(
+  Link: T;
+  Ops: Transport.Operations of T;
+  var Horizon: Transport.Deadline;
+  Data: array of uint8
+): result of (boolean, Model.HttpError);
+begin
+  var Offset: int64 := 0;
+  while Offset < Data.Length() do
+    const Budget: Transport.Window := try Transport.Remaining(Horizon);
+    const Remaining: int64 := Data.Length() - Offset;
+    const Count: int64 := if Remaining < 16384 then
+      Remaining
+    else
+      16384
+    end if;
+    const Part: array of uint8 := if Count = Data.Length() then
+      Data
+    else
+      Arrays.Slice(Data, Offset, Count)
+    end if;
+    const Sent: uint64 := try Ops.Push(Link, Part, Budget);
+    if (Sent = 0) or (Sent > cast Count as uint64) then
+      return Error(Model.HttpError.Transport);
+    end if;
+
+    discard try Transport.Advance(var Horizon);
+    Offset := Offset + cast Sent as int64;
+  end while;
+
+  return Ok(true);
+end function;
+
+end unit;
+

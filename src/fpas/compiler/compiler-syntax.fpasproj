@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "compiler-syntax",
+  "kind": "units",
+  "namespaces": ["Compiler.Syntax"],
+  "exports": [
+    "Compiler.Syntax.Nodes",
+    "Compiler.Syntax.Parser",
+    "Compiler.Syntax.Pool"
+  ],
+  "references": ["compiler-source.fpasproj"]
+}

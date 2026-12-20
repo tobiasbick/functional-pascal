@@ -1,0 +1,211 @@
+// [Documentation](../../../README.md#inputs)
+
+unit Pages.Inputs.View;
+
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Inputs.State as Local;
+
+const Countries: array of string := [
+  'Canada',
+  'Denmark',
+  'Germany',
+  'Iran',
+  'Japan',
+  'Kenya',
+  'Netherlands',
+  'Portugal',
+  'United States'
+];
+const Languages: array of string := [
+  'C99',
+  'C11',
+  'C17',
+  'C23',
+  'C++17',
+  'Objective-C',
+  'Zig',
+  'Odin',
+  'Rust'
+];
+
+type View = Gui.View of Local.Message;
+
+function Grid(Children: array of View): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0),
+    Children
+  );
+end function;
+
+function SetPassword(Value: string): Local.Message;
+begin
+  return Local.Message.Password(Value);
+end function;
+
+// Return the native gallery hint for a nonempty password shorter than eight UTF-8 bytes.
+public function Validation(Value: string): string;
+begin
+  if (Value <> '') and (Value.ToUtf8Bytes().Length() < 8) then
+    return 'Use 8 or more characters.';
+  end if;
+
+  return '';
+end function;
+
+function TextFields(S: Local.State): View;
+begin
+  const Items: array of View := [
+    View.Field(
+      'name',
+      S.Name,
+      Fields.FieldStyle(Label := 'Full name', Placeholder := 'Maya Okafor', Capacity := 64),
+      function(Value: string): Local.Message begin
+        return Local.Message.Name(Value);
+      end function
+    ),
+    View.Field(
+      'email',
+      S.Email,
+      Fields.FieldStyle(
+        Label := 'Email',
+        Icon := Icons.AtSign,
+        Hint := 'We never share your email.',
+        Capacity := 96
+      ),
+      function(Value: string): Local.Message begin
+        return Local.Message.Email(Value);
+      end function
+    ),
+    View.Field(
+      'password', S.Password, Fields.FieldStyle(
+        Label := 'Password', Password := true,
+        Placeholder := 'At least 8 characters', Validation := Validation(S.Password), Capacity := 64
+      ), SetPassword
+    ),
+    View.Field(
+      'search',
+      S.Query,
+      Fields.FieldStyle(
+        Mode := Fields.Kind.Search,
+        Label := 'Search',
+        Placeholder := 'Search projects',
+        Capacity := 64
+      ),
+      function(Value: string): Local.Message begin
+        return Local.Message.Query(Value);
+      end function
+    )
+  ];
+  const Bio: View := View.Field(
+    'bio', S.About, Fields.FieldStyle(
+      Mode := Fields.Kind.Multiline, Label := 'About',
+      Height := 96.0, Hint := 'Markdown is supported.', Capacity := 512
+    ),
+    function(Value: string): Local.Message begin
+      return Local.Message.About(Value);
+    end function
+  );
+  return View.CardSurface(Layout.CardOptions(Gap := 16.0), [Grid(Items), Bio], None);
+end function;
+
+function Credentials(S: Local.State): View;
+begin
+  const Tags: View := View.TagInput(
+    'tags', S.Topics, 'Topics', 'Add a topic', 256,
+    function(Value: string): Local.Message begin
+      return Local.Message.Topics(Value);
+    end function
+  );
+  const Code: View := View.CodeInput(
+    'otp', S.Code, 6, 'Code entered',
+    function(Value: string): Local.Message begin
+      return Local.Message.Code(Value);
+    end function
+  );
+  const Password: View := View.Field(
+    'new-pw', S.Password, Fields.FieldStyle(
+      Label := 'New password',
+      Password := true, Placeholder := 'Try a long passphrase', Capacity := 64
+    ), SetPassword
+  );
+  return View.CardSurface(
+    Layout.CardOptions(Gap := 16.0), [
+      Tags, View.Container(Layout.BoxOptions(Gap := 8.0), [View.Text('Verification code'), Code]),
+      View.Container(Layout.BoxOptions(Gap := 8.0), [Password, View.PasswordStrength(S.Password)])
+    ], None
+  );
+end function;
+
+function Pickers(S: Local.State): View;
+begin
+  const Items: array of View := [
+    View.Select(
+      'country', Countries, S.Country, Fields.SelectStyle(Label := 'Country'),
+      function(Value: int64): Local.Message begin
+        return Local.Message.Country(Value);
+      end function
+    ),
+    View.Select(
+      'framework',
+      Languages,
+      S.Language,
+      Fields.SelectStyle(Label := 'Language', Searchable := true, Placeholder := 'Pick a language'),
+      function(Value: int64): Local.Message begin
+        return Local.Message.Language(Value);
+      end function
+    ),
+    View.DatePicker(
+      'due', S.Due, 'Due date', function(Value: Fields.Date): Local.Message begin
+        return Local.Message.Due(Value);
+      end function
+    ),
+    View.NumberInput(
+      'qty', S.Seats, 0.0, 99.0, 'Seats', function(Value: float64): Local.Message begin
+        return Local.Message.Seats(Value);
+      end function
+    )
+  ];
+  const Color: View := View.ColorPicker(
+    'brand', S.Brand, function(Value: Fields.Color): Local.Message begin
+      return Local.Message.Brand(Value);
+    end function
+  );
+  return View.CardSurface(
+    Layout.CardOptions(Gap := 16.0), [
+      Grid(Items), View.Container(Layout.BoxOptions(Gap := 6.0), [View.Text('Brand color'), Color])
+    ], None
+  );
+end function;
+
+// Return all three input cards under their native section headings.
+public function Describe(S: Local.State): View;
+begin
+  const Heading: Layout.BoxOptions := Layout.BoxOptions(Gap := 4.0, PadTop := 18.0);
+  return View.Group(
+    [
+      View.Container(
+        Heading, [
+          View.Heading('Text fields', 4),
+          View.StyledText(
+            'Labels above, hints and errors below.',
+            Nav.TextStyle(Color := Layout.Color.Theme(Layout.ColorRole.TextSecondary))
+          )
+        ]
+      ),
+      TextFields(S),
+      View.Container(Heading, [View.Heading('Tags, codes and password strength', 4)]),
+      Credentials(S),
+      View.Container(Heading, [View.Heading('Pickers', 4)]),
+      Pickers(S)
+    ]
+  );
+end function;
+
+end unit;
+

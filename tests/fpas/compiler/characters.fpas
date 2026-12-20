@@ -1,0 +1,37 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Characters;
+
+begin
+  const Text: string := 'aé漢😀'#0'e'#769;
+  const Letter: char := 'é';
+  const Face: char := Text[3];
+  const Last: char := cast 1114111 as char;
+  const Expected: array of char := ['a', 'é', '漢', '😀', #0, 'e', #769];
+
+  if (Text.Length() <> Expected.Length()) or (Text[1] <> Letter) or ('a' <> Text[0])
+    or (Letter >= Face) or (cast Face as int64 <> 128512) or (cast Face as string <> '😀')
+    or (cast Last as int64 <> 1114111)
+  then
+    panic('Incorrect char literal, index, or conversion');
+  end if;
+
+  var Actual: array of char := [];
+  for Scalar: char in Text do
+    Actual := Actual + [Scalar];
+  end for;
+
+  if Actual <> Expected then
+    panic('Incorrect iteration over Unicode scalars');
+  end if;
+
+  case Letter of
+    when 'é':
+      null;
+    else
+      panic('Incorrect char pattern match');
+  end case;
+end;
+
+end program;
+

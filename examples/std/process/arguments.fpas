@@ -1,0 +1,22 @@
+// [Documentation](../README.md#process)
+
+program ArgsDemo;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  for Arg: string in Process.Arguments() do
+    Console.WriteLn(Arg);
+  end for;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

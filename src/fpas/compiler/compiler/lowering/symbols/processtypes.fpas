@@ -1,0 +1,26 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Symbols.ProcessTypes;
+
+uses Compiler.Image.ProcessAbi as ProcessAbi;
+uses Compiler.Lowering.Symbols.Types as Types;
+
+// Resolve the host import and record type of Native.Next. Register the fields on first use.
+public function ResolveNext(): ProcessAbi.NextOperation;
+begin
+  const Operation: ProcessAbi.NextOperation := ProcessAbi.NextImport();
+  const Key: string := 'Std.Process.Native.Event';
+  if Types.LookupNamedType(Key) <> Some(Operation.EventType) then
+    Types.RegisterRecord(
+      Key, Operation.EventType, Types.RecordInfo(
+        FieldNames := ProcessAbi.EventFieldNames, FieldTypes := ProcessAbi.EventFieldTypes,
+        PublicFields := [true, true, true]
+      )
+    );
+  end if;
+
+  return Operation;
+end function;
+
+end unit;
+

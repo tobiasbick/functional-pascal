@@ -1,0 +1,28 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+program Modules;
+
+uses Demo.Core as Second;
+uses Demo.Wrapper as First;
+
+var Counter: int64 := 99;
+
+begin
+  var State: First.State := First.State(Value := 2);
+  State.Value := First.Measure(State);
+  Second.Increment();
+  if (State.Value <> 8) or (Second.Counter <> 2) or (Counter <> 99) then
+    panic('unit aliases, private state or repeated dependency');
+  end if;
+
+  const Step: Second.Progress := Second.Progress.Done;
+  case Step of
+    when Second.Initial:
+      panic('wrong public enum variant');
+    when Second.Progress.Done:
+      null;
+  end case;
+end;
+
+end program;
+

@@ -1,0 +1,331 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.Foreign;
+
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ReportsAnExactPlatformName();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'platform.fpas', 'program PlatformName;'#10
+    'uses Std.Console as Console; uses Std.Process as Process;'#10
+    'begin'#10
+    '  Console.WriteLn(Process.Platform());'#10
+    'end;'#10
+    'end program;'#10
+    ''
+  );
+  Harness.Compile(Work.Directory, 'platform.fpas', 'platform.elf');
+  const Extension: string := Paths.Extension(Process.ExecutablePath(), Paths.NativeStyle());
+  const Expected: string := if Extension = '.exe' then
+    'windows'
+  else
+    'linux'
+  end if;
+  Harness.Run(Work.Directory, 'platform.elf', [], 0, Expected + #10, []);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnsupportedForeignResult();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib ''lib'';'#10
+    'function GetItems(): array of int32 external Lib name ''get_items'';'#10
+    'begin end; end program;'#10
+    '', ['FP3092: Unsupported C result type']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnsupportedForeignParameterMode();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib ''lib'';'#10
+    'procedure Take(var Value: string) external Lib name ''take'';'#10
+    'begin end; end program;'#10
+    '', ['Unsupported C parameter type or mode']
+  );
+end procedure;
+
+function CMemoryLibrary(): string;
+begin
+  return 'library Memory'#10'  windows ''msvcrt.dll'';'#10'  linux ''libc.so.6'';'#10'end library;'#10;
+end function;
+
+@Test.Fact
+procedure MarshalsNullablePointersAndReleasesOwnedMemory();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'pointers.fpas',
+    'program Pointers; uses Std.Console as Console; uses Std.Process as Process;'#10 +
+    CMemoryLibrary() +
+    'type Bytes = opaque;'#10 +
+    'type Address = cpointer of Bytes;'#10 +
+    'function Resize(P: option of Address; Size: uint64): option of Address external Memory name ''realloc'';'#10 +
+    'function Fill(P: Address; Byte: int32; Size: uint64): Address external Memory name ''memset'';'#10 +
+    'function Find(P: option of Address; Byte: int32; Size: uint64): option of Address external Memory name ''memchr'';'#10 +
+    'procedure Free(P: Address) external Memory name ''free'';'#10 +
+    'type Buffer = record'#10 +
+    '  public Handle: Address;'#10 +
+    '  release procedure Release(Self: Buffer); begin Free(Self.Handle); Console.WriteLn(''released''); end procedure;'#10 +
+    'end record;'#10 +
+    'function Allocate(): Buffer;'#10 +
+    'begin case Resize(None, cast 16 as uint64) of'#10 +
+    '  when Some(const P: Address): return Buffer(Handle := P);'#10 +
+    '  when None: panic(''allocation failed'');'#10 +
+    'end case; end function;'#10 +
+    'begin'#10 +
+    '  using const Storage: Buffer := Allocate();'#10 +
+    '  const P: Address := Fill(Storage.Handle, cast 65 as int32, cast 16 as uint64);'#10 +
+    '  if P <> Storage.Handle then panic(''lost pointer''); end if;'#10 +
+    '  const Found: option of Address := Find(Some(P), cast 65 as int32, cast 16 as uint64);'#10 +
+    '  if Found <> Some(P) then panic(''wrong pointer option''); end if;'#10 +
+    '  if Find(Found, cast 66 as int32, cast 16 as uint64) <> None then panic(''expected None''); end if;'#10 +
+    '  if Process.Arguments().Length() > 0 then panic(''failure inside scope''); end if;'#10 +
+    '  Console.WriteLn(''ok'');'#10 +
+    'end; end program;'
+  );
+  Harness.Compile(Work.Directory, 'pointers.fpas', 'pointers.exe');
+  const Stress: dict of string to string := ['FPAS_NATIVE_ARC_STRESS': '1'];
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'pointers.exe',
+    [],
+    Stress,
+    [],
+    0,
+    'ok'#10'released'#10
+  );
+  const Failed: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory,
+    'pointers.exe',
+    ['failure'],
+    Stress,
+    [],
+    1,
+    'released'#10
+  );
+  Harness.ExpectText(Failed.Diagnostic, ['failure inside scope']);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnexpectedNullForNonNullPointer();
+begin
+  Harness.RunSource(
+    'program BadPointer;'#10 + CMemoryLibrary() +
+    'type Bytes = opaque;'#10 +
+    'function Allocate(Size: uint64): option of cpointer of Bytes external Memory name ''malloc'';'#10 +
+    'function Find(P: cpointer of Bytes; Byte: int32; Size: uint64): cpointer of Bytes external Memory name ''memchr'';'#10 +
+    'procedure Free(P: cpointer of Bytes) external Memory name ''free'';'#10 +
+    'type Buffer = record public Handle: cpointer of Bytes;'#10 +
+    '  release procedure Release(Self: Buffer); begin Free(Self.Handle); end procedure;'#10 +
+    'end record;'#10 +
+    'begin case Allocate(cast 1 as uint64) of'#10 +
+    '  when Some(const P: cpointer of Bytes): using const Storage: Buffer := Buffer(Handle := P);'#10 +
+    '    discard Find(Storage.Handle, cast 65 as int32, cast 0 as uint64);'#10 +
+    '  when None: panic(''allocation failed'');'#10 +
+    'end case; end; end program;', 1, '', ['FP5206', 'returned NULL for a non-null cpointer']
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'procedure Take(P: cpointer of array of uint8) external Memory name ''take'';',
+  'cpointer needs a C-compatible or opaque target type'
+)
+@Test.InlineData(
+  'procedure Take(P: Bytes) external Memory name ''take'';',
+  'An opaque C type can only appear as a cpointer target'
+)
+@Test.InlineData(
+  'procedure Take(P: option of int64) external Memory name ''take'';',
+  'Unsupported C parameter type or mode'
+)
+@Test.InlineData(
+  'function Get(): option of option of cpointer of Bytes external Memory name ''get'';',
+  'FP3092: Unsupported C result type'
+)
+procedure RejectsInvalidPointerTypes(Definition: string; MessageText: string);
+begin
+  Harness.RejectSource(
+    'program BadPointer;'#10 + CMemoryLibrary() +
+    'type Bytes = opaque;'#10 + Definition + #10'begin end; end program;', [MessageText]
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsPassingDifferentOpaquePointersOrNoneToNonNullPointer();
+begin
+  const Source: string := 'program BadPointer;'#10 + CMemoryLibrary() +
+    'type First = opaque; type Second = opaque;'#10 +
+    'function Get(): cpointer of First external Memory name ''get'';'#10 +
+    'procedure Take(P: cpointer of Second) external Memory name ''take'';'#10;
+  Harness.RejectSource(Source + 'begin Take(Get()); end; end program;', ['cpointer of Second']);
+  Harness.RejectSource(Source + 'begin Take(None); end; end program;', ['option']);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownCLibrary();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib ''lib'';'#10
+    'function GetValue(): int32 external Other name ''get_value'';'#10
+    'begin end; end program;'#10
+    '', ['FP3090: Unknown C library Other']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateCLibrary();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib ''lib'';'#10
+    'library Lib ''other'';'#10
+    'begin end; end program;'#10
+    '', ['Duplicate C library']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateOperatingSystem();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib'#10
+    '  linux ''a.so'';'#10
+    '  linux ''b.so'';'#10
+    'end library;'#10
+    'begin end; end program;'#10
+    '', ['already lists this operating system']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownOperatingSystem();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib'#10
+    '  bsd ''a.so'';'#10
+    'end library;'#10
+    'begin end; end program;'#10
+    '', ['Expected windows, linux or macos']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsPathAsCLibraryBaseName();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib ''lib/x'';'#10
+    'begin end; end program;'#10
+    '', ['base name accepts']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresALibraryFile();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib'#10
+    'end library;'#10
+    'begin end; end program;'#10
+    '', ['at least one file']
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresANativeSymbolName();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib ''lib'';'#10
+    'function GetValue(): int32 external Lib name '''';'#10
+    'begin end; end program;'#10
+    '', ['C symbol must be nonempty']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsNativeCallInParallel();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib ''lib'';'#10
+    'function GetValue(): int32 external Lib name ''get_value'';'#10
+    'begin parallel const Value: int32 := GetValue(); end parallel; end; end program;'#10
+    '', ['forbidden effect', 'native C call']
+  );
+end procedure;
+
+@Test.Fact
+procedure ParallelMathRejectsApplicationImportsWithTheSameSymbol();
+begin
+  Harness.RejectSource(
+    'program Bad; library PlatformMath windows ''ucrtbase.dll''; linux ''libm.so.6''; end library;' +
+    ' function Sin(X: float64): float64 external PlatformMath name ''sin'';' +
+    ' begin parallel const Y: float64 := Sin(0.5); end parallel; end; end program;',
+    ['native C call']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsExternalRecordMethod();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib ''lib'';'#10
+    'type Box = record static function GetValue(): int32 external Lib name ''get_value''; end record;'#10
+    'begin end; end program;'#10
+    '', ['Only top-level routines can be external']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsNestedExternalRoutine();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib ''lib'';'#10
+    'procedure Outer();'#10
+    '  function Inner(): int32 external Lib name ''get_value'';'#10
+    'begin null; end procedure;'#10
+    'begin end; end program;'#10
+    '', ['Only top-level routines can be external']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsExportedCLibrary();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'badunit.fpas', 'unit BadUnit;'#10
+    'public library Lib ''lib'';'#10
+    'end unit;'#10
+    ''
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas', 'program Bad;'#10
+    'uses BadUnit as Other;'#10
+    'begin end; end program;'#10
+    ''
+  );
+  Harness.Reject(Work.Directory, 'main.fpas', ['C library is private to its unit']);
+end procedure;
+
+end unit;
+

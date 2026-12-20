@@ -1,0 +1,399 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/social.md)
+
+unit Gui.SocialChecks;
+
+uses Std.Encoding.Base64 as Base64;
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Social as S;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+type Part = S.Item of (int64, View);
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+function Left(Value: int64): int64;
+begin
+  return Value + 100;
+end function;
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Move(
+  Ui: Raw.Context;
+  Horizontal: float32;
+  Vertical: float32
+) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+function Change(V: S.Reaction): int64;
+begin
+  return if V.Reply then
+    20
+  else
+    cast V.Likes as int64
+  end if;
+end function;
+
+function Slide(I: int32): int64;
+begin
+  return cast I as int64;
+end function;
+
+function ResultOf(V: S.Camera): int64;
+begin
+  return 0;
+end function;
+
+function Pixels(): X.Pixels;
+begin
+  // One black pixel encoded as a PNG.
+  const Png: string := 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  return X.Pixels(
+    Width := 1, Height := 1, Encoded := true,
+    Data := Base64.Decode(
+      Png.ToUtf8Bytes(),
+      Base64.Alphabet.Standard,
+      Base64.Padding.Required
+    ).Unwrap()
+  );
+end function;
+
+function Comment(): View;
+begin
+  return View.Social(Part.Comment(S.Post(Id := 'post', Author := 'Maya', Body := 'Hello'), Change));
+end function;
+
+procedure Exercise(Live: boolean; XPos: float32; Expected: array of int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  var Events: array of int64 := [];
+  const Root: View := View.Group(
+    [Mapping.MapView(Comment(), Left, 'left'), Mapping.MapView(Comment(), Lift, 'right')]
+  );
+  for Tick: int64 := 1 to 7 do
+    Move(Ui, XPos, 68.0);
+    if Tick in [4, 5] then
+      Mouse(Ui, 0, Tick = 4);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    Events := Events + Render.Paint(Ui, Root, var Buffers, Tick, None, Live, None, []).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.Equal(Expected, Events);
+end procedure;
+
+procedure Key(
+  Ui: Raw.Context;
+  Code: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+function SamplePixels(): X.Pixels;
+begin
+  return X.Pixels(Width := 64, Height := 64, Data := array.CreateFilled(64 * 64 * 4, 255));
+end function;
+
+// Four pointers returned by cui_sw_iface.
+@C.Layout
+type Renderer = record
+  // Software renderer state.
+  public User: cpointer of C.Untyped;
+  // Texture creation callback.
+  public Make: cpointer of C.Untyped;
+  // Texture update callback.
+  public Update: cpointer of C.Untyped;
+  // Texture destruction callback.
+  public Release: cpointer of C.Untyped;
+end record;
+
+function Software(): option of cpointer of C.Untyped external Cui name 'cui_sw_create';
+
+function Hooks(Handle: cpointer of C.Untyped): Renderer external Cui name 'cui_sw_iface';
+
+procedure Attach(Ui: Raw.Context; Data: cpointer of Renderer) external Cui name 'cui_set_renderer';
+
+procedure CloseRenderer(Handle: cpointer of C.Untyped) external Cui name 'cui_sw_destroy';
+
+procedure Drive(Item: View; Code: int32; Frames: int64; Expected: int64);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  var Events: array of int64 := [];
+  const Handle: cpointer of C.Untyped := Software().Unwrap();
+  using const Data: C.Block of Renderer := C.Allocate(1);
+  Data.Store(0, Hooks(Handle));
+  Attach(Ui, Data.Address());
+  const Root: View := Mapping.MapView(Item, Left, 'media');
+  for Tick: int64 := 1 to Frames do
+    Move(Ui, 799.0, 719.0);
+    if (Code > 0) and (Tick in [4, 5]) then
+      Key(Ui, Code, Tick = 4, 0);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    Events := Events + Render.Paint(
+      Ui, Root, var Buffers, Tick, if Tick = 2 then
+        Some('media/test')
+      else
+        None
+      end if, false, None, []
+    ).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  CloseRenderer(Handle);
+  Assert.Equal([Expected], Events);
+end procedure;
+
+procedure Scroll(
+  Ui: Raw.Context;
+  XDelta: float32;
+  YDelta: float32
+) external Cui name 'cui_input_scroll';
+
+function WrongSize(): X.Pixels;
+begin
+  var Pic: X.Pixels := Pixels();
+  Pic.Width := 2;
+  return Pic;
+end function;
+
+procedure ImageGestures();
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  var Events: array of int64 := [];
+  const Handle: cpointer of C.Untyped := Software().Unwrap();
+  using const Data: C.Block of Renderer := C.Allocate(1);
+  Data.Store(0, Hooks(Handle));
+  Attach(Ui, Data.Address());
+  BeginFrame(Ui, 0.05);
+  const Wrong: View := View.Image('sample', WrongSize, X.Picture());
+  const Invalid: boolean := Render.Paint(
+    Ui, Mapping.MapView(Wrong, Lift, 'media'), var Buffers, 0, None, false, None, []
+  ) is Error(_);
+  EndFrame(Ui);
+  Assert.IsTrue(Invalid);
+
+  var Pic: S.Image := S.Image(Id := 'sample', Width := 1, Height := 1, Load := Pixels);
+  var Start: option of S.Point := None;
+  for Tick: int64 := 1 to 8 do
+    Move(Ui, 400.0, 360.0);
+    case Tick of
+      when 3:
+        Pic := S.Image(
+          Id := 'sample',
+          Width := 64,
+          Height := 64,
+          Revision := 1,
+          Load := SamplePixels
+        );
+      when 4:
+        Scroll(Ui, 0.0, 1.0);
+      when 5:
+        Mouse(Ui, 0, true);
+      when 6:
+        Start := Some(S.Point(X := 0.5, Y := 0.5));
+      when 7:
+        Mouse(Ui, 0, false);
+      when 8:
+        Start := None;
+      else
+        null;
+    end case;
+    const Item: View := View.Social(
+      Part.ImageCanvas(
+        'surface', Pic, Start, true, function(Input: S.Gesture): int64 begin
+          return case Input of
+            when S.Gesture.Wheel(_, _): 1;
+            when S.Gesture.Press(_): 2;
+            when S.Gesture.Release(_): 3;
+          end case;
+        end function
+      )
+    );
+    BeginFrame(Ui, 0.05);
+    Events := Events + Render.Paint(
+      Ui,
+      Mapping.MapView(Item, Left, 'media'),
+      var Buffers,
+      Tick,
+      None,
+      false,
+      None,
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  CloseRenderer(Handle);
+  Assert.Equal([101, 102, 103], Events);
+end procedure;
+
+procedure Keyboard();
+begin
+  const P: S.Image := S.Image(Id := 'sample', Width := 64, Height := 64, Load := SamplePixels);
+  const SlideViews: array of View := [View.Text('first'), View.Text('second')];
+  Drive(View.Social(Part.Carousel(S.Tour(Id := 'test', Index := 0), SlideViews, Slide)), 8, 6, 101);
+  Drive(
+    View.Social(
+      Part.Carousel(S.Tour(Id := 'test', Index := 1, Advance := 0.22), SlideViews, Slide)
+    ),
+    0,
+    7,
+    100
+  );
+  Drive(View.Social(Part.CardStack(S.Deck(Id := 'test'), SlideViews, Slide)), 7, 32, 99);
+  Drive(
+    View.Social(
+      Part.Cropper(
+        S.Crop(Id := 'test', Picture := P, Value := S.Region(Width := 20.0, Height := 20.0)),
+        function(V: S.Region): int64 begin
+          return cast V.X as int64;
+        end function
+      )
+    ), 8, 6, 101
+  );
+  Drive(
+    View.Social(
+      Part.ImageCompare(
+        S.Comparison(Id := 'test', Before := P, After := P), function(V: float32): int64 begin
+          return if V > 0.5 then
+            1
+          else
+            0
+          end if;
+        end function
+      )
+    ), 8, 6, 101
+  );
+  Drive(
+    View.Social(
+      Part.ImageViewer(
+        S.Viewer(Id := 'test', Picture := P, Value := S.Camera(X := 32.0, Y := 32.0)),
+        function(V: S.Camera): int64 begin
+          return if V.Zoom > 0.0 then
+            1
+          else
+            0
+          end if;
+        end function
+      )
+    ), 52, 6, 101
+  );
+end procedure;
+
+// Test validation, mapped reactions and suppressed input during live resize.
+public procedure Run();
+begin
+  ImageGestures();
+  Reject(View.Social(Part.ChatDivider('bad'#0)));
+  Reject(View.Social(Part.TypingIndicator('bad'#0)));
+  Reject(View.Social(Part.ChatMessage(S.Bubble(Body := 'Hi', Author := 'bad'#0))));
+  Reject(View.Social(Part.Comment(S.Post(Id := '', Author := 'A', Body := 'Hi'), Change)));
+  Reject(
+    View.Social(Part.Comment(S.Post(Id := 'c', Author := 'A', Body := 'Hi', Depth := -1), Change))
+  );
+  Reject(View.Social(Part.Presence('here', [], 5, 30.0)));
+  Reject(View.Social(Part.Counter('cash', 1.0, S.NumberStyle(Prefix := '%'))));
+  Reject(View.Social(Part.Ticker('stats', [], 0.0, 0.0)));
+  Reject(View.Social(Part.Carousel(S.Tour(Id := 'tour', Index := 1), [View.Empty], Slide)));
+  Reject(View.Social(Part.CardStack(S.Deck(Id := 'cards'), [], Slide)));
+  const P: S.Image := S.Image(Id := 'pixels', Width := 2, Height := 1, Load := Pixels);
+  Reject(View.Social(Part.ImageViewer(S.Viewer(Id := 'picture', Picture := P), ResultOf)));
+  Reject(
+    View.Social(
+      Part.Cropper(
+        S.Crop(Id := 'crop', Picture := P, Aspect := -1.0), function(V: S.Region): int64 begin
+          return 0;
+        end function
+      )
+    )
+  );
+  Reject(
+    View.Social(
+      Part.ImageCompare(
+        S.Comparison(Id := 'before', Before := P, After := P, Position := 1.1),
+        function(V: float32): int64 begin
+          return 0;
+        end function
+      )
+    )
+  );
+  Exercise(false, 52.0, [101]);
+  Exercise(false, 94.0, [120]);
+  Exercise(true, 52.0, []);
+  Keyboard();
+end procedure;
+
+end unit;
+

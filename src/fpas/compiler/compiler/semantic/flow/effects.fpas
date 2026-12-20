@@ -1,0 +1,192 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects;
+
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Return whether Entry can run code of its own.
+public function IsRoutine(Entry: Model.Symbol): boolean;
+begin
+  return Entry.Kind in [
+    Model.SymbolKind.Routine,
+    Model.SymbolKind.Method,
+    Model.SymbolKind.CImport
+  ];
+end function;
+
+function IsHost(State: Model.WorkspaceSemantics; Callee: Model.Expression): boolean;
+begin
+  if Interop.PointerSignature(State, Callee.TypeId) <> Types.Pending then
+    return true;
+  end if;
+
+  if Callee.SymbolId >= 0 then
+    const Entry: Model.Symbol := Model.SymbolAt(State, Callee.SymbolId);
+    if Entry.Kind = Model.SymbolKind.CImport then
+      return true;
+    end if;
+  end if;
+
+  if Callee.BuiltinUnit = 'Std.Io.Fs.Native' then
+    return Callee.BuiltinName <> 'SliceBytes';
+  end if;
+
+  return (Callee.BuiltinUnit <> '') and not (Callee.BuiltinUnit in [
+    'value',
+    'array',
+    'Std.Collections.Native',
+    'Std.Reflection.Native'
+  ]);
+end function;
+
+function ParallelRestriction(Callee: Model.Expression): string;
+begin
+  const Name: string := Callee.BuiltinName;
+  case Callee.BuiltinUnit of
+    when '':
+      return 'native C call';
+    when 'Std.Process':
+      return if Name = 'SetExitCode' then
+        'process exit code'
+      else
+        ''
+      end if;
+    when 'Runtime.Memory':
+      return 'raw memory access';
+    when 'Std.Console.Native':
+      return if Name in ['Write', 'WriteLn', 'WriteError', 'WriteErrorLn'] then
+        'console.write'
+      else
+        'console.' + Name
+      end if;
+    when 'Std.Io.Fs.Native':
+      if Name in [
+        'ReadBytes',
+        'Digest',
+        'DigestBytes',
+        'DigestStep',
+        'Stat',
+        'ListDirectory',
+        'ReadLink',
+        'ResolvePath',
+        'ErrorCode'
+      ]
+      then
+        return '';
+      end if;
+
+      if Name in [
+        'WriteBytes',
+        'CreateBytes',
+        'AppendBytes',
+        'ReplaceBytes',
+        'CreateBytesDurable',
+        'ReplaceBytesDurable'
+      ]
+      then
+        return 'fs.write';
+      end if;
+
+      return 'fs.' + Name;
+    when 'Std.Process.Native':
+      return if Name in ['WallClock', 'Environment'] then
+        ''
+      else
+        'process.' + Name
+      end if;
+    when 'Std.Test.Native':
+      return '';
+    else
+      return Callee.BuiltinUnit + '.' + Name;
+  end case;
+end function;
+
+// Record invocation of the callable value at Id with the supplied signature.
+public procedure ObserveIndirect(
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Signature: int64;
+  CpuOnly: boolean
+);
+begin
+  UnitData.IndirectCalls := UnitData.IndirectCalls + [
+    Model.IndirectCall(
+      Owner := Scope.Owner,
+      Signature := Signature, CalleeNode := Id, ContractAt := Scope.ContractAt, CpuOnly := CpuOnly
+    )
+  ];
+end procedure;
+
+// Record calls at CalledId and diagnose direct host I/O in a contract.
+public procedure Observe(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Callee: Model.Expression;
+  CalledId: int64
+);
+begin
+  const Called: Nodes.Node := Model.NodeAt(UnitData, CalledId);
+  if IsHost(State, Callee) then
+    const Where: Nodes.Span := Model.NameRange(Called);
+    UnitData.HostEffects := UnitData.HostEffects + [
+      Model.EffectUse(
+        Owner := Scope.Owner, Site := Where,
+        Restriction := if (Callee.SymbolId >= 0) and (Model.SymbolAt(
+          State,
+          Callee.SymbolId
+        ).Kind = Model.SymbolKind.CImport) and Graphs.WorkerMath(
+          State,
+          Model.SymbolAt(State, Callee.SymbolId)
+        )
+        then
+          'worker math'
+        else
+          ParallelRestriction(Callee)
+        end if
+      )
+    ];
+    if Scope.ContractAt >= 0 then
+      const At: int64 := if Called.Tag = Nodes.Kind.Member then
+        Called.NameStart - 1
+      else
+        Where.StartByte
+      end if;
+      Model.Problem(
+        var UnitData, Nodes.Span(StartByte := At, EndByte := At + 1), Codes.ContractIo,
+        'Host I/O is not allowed in a contract clause'
+      );
+    end if;
+  elsif (Called.Tag <> Nodes.Kind.Call) and (Callee.SymbolId >= 0) and IsRoutine(
+    Model.SymbolAt(State, Callee.SymbolId)
+  )
+  then
+    if Scope.ContractAt >= 0 then
+      const Point: Nodes.Span := Nodes.Span(
+        StartByte := Scope.ContractAt,
+        EndByte := Scope.ContractAt
+      );
+      UnitData.ContractCalls := UnitData.ContractCalls + [
+        Model.EffectUse(Owner := Callee.SymbolId, Site := Point)
+      ];
+    end if;
+  elsif (Callee.SymbolId >= 0) and (Model.SymbolAt(
+    State,
+    Callee.SymbolId
+  ).Kind = Model.SymbolKind.EnumVariant)
+  then
+    return;
+  elsif Types.Read(State.TypeTable, Callee.TypeId).Tag = Types.Kind.Callable then
+    ObserveIndirect(var UnitData, Scope, CalledId, Callee.TypeId, false);
+  end if;
+end procedure;
+
+end unit;
+

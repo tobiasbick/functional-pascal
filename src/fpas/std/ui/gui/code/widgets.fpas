@@ -1,0 +1,162 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/code.md)
+
+unit Std.Ui.Gui.Code.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Code as Code;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+
+library Cui 'cui';
+
+@C.Layout
+type Listing = record
+  // CUI initialization field.
+  public Reserved: int32 := 0;
+  // Highlighter name.
+  public Language: option of cpointer of C.Char;
+  // File name.
+  public Title: option of cpointer of C.Char;
+  // Gutter visibility.
+  public Numbers: boolean;
+  // Start of the highlighted range.
+  public First: int32;
+  // End of the highlighted range.
+  public Last: int32;
+  // Height limit.
+  public Height: float32;
+  // Font size.
+  public Size: float32;
+  // Header visibility override.
+  public Hidden: boolean;
+end record;
+
+@C.Layout
+type Tree = record
+  // CUI initialization field.
+  public Reserved: int32 := 0;
+  // Initially open levels.
+  public Depth: int32;
+  // Height limit.
+  public Height: float32;
+  // Node limit.
+  public Limit: int32;
+  // Suppress decoration.
+  public Plain: boolean;
+end record;
+
+procedure Block(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Source: cpointer of C.Char;
+  Options: cpointer of Listing
+) external Cui name 'cui_code_block_ex';
+
+function Json(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Source: cpointer of C.Char;
+  Options: cpointer of Tree
+): boolean external Cui name 'cui_json_view_ex';
+
+function Path(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char
+): option of cpointer of C.Char external Cui name 'cui_json_view_selected_path';
+
+function Value(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char
+): option of cpointer of C.Char external Cui name 'cui_json_view_selected_value';
+
+// Render Source in Frame with local Id and Style.
+public procedure CodeBlock of M(
+  var Frame: Widgets.FrameState of M;
+  Id: string;
+  Source: string;
+  Style: Code.Block
+);
+begin
+  if (Style.Points < 0.0) or (Style.MaxHeight < 0.0) or (Style.HighlightFrom < 0)
+    or (Style.HighlightTo < 0) or ((Style.HighlightTo > 0) and ((Style.HighlightFrom = 0)
+    or (Style.HighlightTo < Style.HighlightFrom)))
+  then
+    Frame.Failure := Some('Invalid code dimensions or highlighted line range.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Content: option of cpointer of C.Char := Widgets.Text(var Frame, Source);
+  const Language: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Language);
+  const Title: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Title);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  using const Options: C.Block of Listing := C.Allocate(1);
+  Options.Store(
+    0,
+    Listing(
+      Language := Language,
+      Title := Title,
+      Numbers := Style.LineNumbers,
+      First := Style.HighlightFrom,
+      Last := Style.HighlightTo,
+      Height := Style.MaxHeight,
+      Size := Style.Points,
+      Hidden := Style.NoHeader
+    )
+  );
+  Block(Frame.Ui, Key.Unwrap(), Content.Unwrap(), Options.Address());
+end procedure;
+
+// Render Doc in Frame. Send changes in validity and selection through Change.
+public procedure JsonView of M(
+  var Frame: Widgets.FrameState of M;
+  Doc: Code.Document;
+  Change: function(V: Code.Inspection): M
+);
+begin
+  if (Doc.ExpandDepth < 0) or (Doc.MaxHeight < 0.0) or (Doc.MaxNodes < 0) then
+    Frame.Failure := Some('Invalid JSON viewer depth, height or node limit.');
+    return;
+  end if;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Doc.Id);
+  const Source: option of cpointer of C.Char := Widgets.Text(var Frame, Doc.Source);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  using const Options: C.Block of Tree := C.Allocate(1);
+  Options.Store(
+    0,
+    Tree(
+      Depth := Doc.ExpandDepth,
+      Height := Doc.MaxHeight,
+      Limit := Doc.MaxNodes,
+      Plain := Doc.Plain
+    )
+  );
+  const Id: cpointer of C.Char := Key.Unwrap();
+  var Result: Code.Inspection := Code.Inspection(
+    Valid := Json(Frame.Ui, Id, Source.Unwrap(), Options.Address())
+  );
+  if Frame.Live then
+    return;
+  end if;
+  const Selected: option of cpointer of C.Char := Path(Frame.Ui, Id);
+  if Selected is Some(_) then
+    const Name: string := C.CopyText(Selected.Unwrap());
+    const Item: option of cpointer of C.Char := Value(Frame.Ui, Id);
+    if Item is Some(_) then
+      Result.Selected := Some(Code.Node(Path := Name, Value := C.CopyText(Item.Unwrap())));
+    end if;
+  end if;
+
+  if Result <> Doc.Current then
+    Frame.Messages := Frame.Messages + [Change(Result)];
+  end if;
+end procedure;
+
+end unit;
+

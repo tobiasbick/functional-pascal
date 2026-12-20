@@ -1,0 +1,82 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+program BootstrapForeign;
+
+library Host
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+  macos 'libSystem.dylib';
+end library;
+
+library Memory
+  windows 'fpas-missing-crt.dll', 'msvcrt.dll';
+  linux 'libc.so.6';
+  macos 'libSystem.dylib';
+end library;
+
+library Console 'console';
+
+type Buffer = opaque;
+
+#if target.os = 'windows'
+function HostId(): uint32 external Host name 'GetCurrentProcessId';
+#elsif target.os = 'linux' or target.os = 'macos'
+function HostId(): int32 external Host name 'getpid';
+#endif
+function HeapAlloc(Size: uint64): option of cpointer of Buffer external Memory name 'malloc';
+
+procedure HeapFree(Block: cpointer of Buffer) external Memory name 'free';
+
+procedure WriteText(Text: string) external Console name 'puts';
+
+function UnusedRatio(): float64 external Console name 'unused_ratio';
+
+#if target.os = 'linux'
+library Math
+  linux 'libm.so.6';
+end library;
+
+function SetRounding(Mode: int32): int32 external Math name 'fesetround';
+
+function NearbyInteger(Value: float64): float64 external Math name 'nearbyint';
+
+procedure CheckDouble(HalfAtOne: float64; IntegerTie: int64);
+begin
+  if (1.0 + HalfAtOne <> 1.0) or (cast IntegerTie as float64 <> 9007199254740992.0) then
+    panic('Float64 did not round ties to even');
+  end if;
+
+  if NearbyInteger(1.25) <> 2.0 then
+    panic('Float64 did not preserve the foreign rounding mode');
+  end if;
+end procedure;
+#endif
+begin
+  if HostId() = 0 then
+    panic('missing process');
+  end if;
+  const Size: uint64 := 16;
+  case HeapAlloc(Size) of
+    when Some(const Pointer: cpointer of Buffer):
+      if Pointer <> Pointer then
+        panic('pointer equality');
+      end if;
+
+      HeapFree(Pointer);
+    when None:
+      panic('allocation failed');
+  end case;
+  #if target.os = 'linux'
+  if SetRounding(2048) <> cast 0 as int32 then
+    panic('Could not set the rounding mode');
+  end if;
+
+  CheckDouble(
+    0.00000000000000011102230246251565404236316680908203125,
+    (cast NearbyInteger(9007199254740992.0) as int64) + 1
+  );
+  #endif
+end;
+
+end program;
+

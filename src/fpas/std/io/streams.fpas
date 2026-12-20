@@ -1,0 +1,192 @@
+// [Documentation](../../../../docs/pascal/std/io/streams.md)
+
+unit Std.Io.Streams;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Bytes;
+uses Std.Io.Pipes as Pipes;
+uses Std.Process.Native as Clock;
+uses Std.Text.Utf8 as Utf8;
+
+// Buffer for reading successive UTF-8 lines from one byte stream.
+public type Lines = record
+  // Most recent block from the input.
+  public Data: array of uint8 := [];
+  // Next unread byte in Data.
+  public Offset: int64 := 0;
+  // Maximum bytes per read.
+  public BlockBytes: uint64 := 4096;
+  // Bytes before LF accumulated across blocks and timeouts.
+  public Partial: array of uint8 := [];
+  // Discard input through the next LF or EOF after crossing the line limit.
+  public Overlong: boolean := false;
+end record;
+
+// Open the program's standard input as bytes. Bind the returned handle with using const.
+public function OpenStdin(): result of (File.Reader, Fs.IoError);
+begin
+  return Bytes.OpenFile('', 6);
+end function;
+
+// Open standard output as a byte writer. Releasing the handle leaves stdout open.
+public function OpenStdout(): result of (File.Writer, Fs.IoError);
+begin
+  return Bytes.OpenFile('', 16);
+end function;
+
+// Open standard error as a byte writer. Releasing the handle leaves stderr open.
+public function OpenStderr(): result of (File.Writer, Fs.IoError);
+begin
+  return Bytes.OpenFile('', 17);
+end function;
+
+// Start with an empty line buffer. BlockBytes must be between 1 and 65536.
+public function NewLines(BlockBytes: uint64): result of (Lines, Fs.IoError);
+begin
+  if (BlockBytes = 0) or (BlockBytes > 65536) then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  return Ok(Lines(BlockBytes := BlockBytes));
+end function;
+
+function DecodeLine(
+  Data: array of uint8;
+  Start: int64;
+  Count: int64;
+  HasNewline: boolean
+): result of (option of string, Fs.IoError);
+begin
+  var Length: int64 := Count;
+  if HasNewline and (Length > 0) and (Data[Start + Length - 1] = 13) then
+    Length := Length - 1;
+  end if;
+
+  case Utf8.DecodeSlice(Data, Start, Length) of
+    when Ok(const Text: string):
+      return Ok(Some(Text));
+    when Error(_):
+      return Error(Fs.IoError.InvalidText);
+  end case;
+end function;
+
+function FinishLine(
+  var State: Lines;
+  HasNewline: boolean
+): result of (option of string, Fs.IoError);
+begin
+  const Data: array of uint8 := State.Partial;
+  const Overlong: boolean := State.Overlong;
+  State.Partial := [];
+  State.Overlong := false;
+  if Overlong then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  if (Data.Length() = 0) and not HasNewline then
+    return Ok(None);
+  end if;
+
+  return DecodeLine(Data, 0, Data.Length(), HasNewline);
+end function;
+
+// Return None when another block is needed. Decode complete lines in the input buffer.
+function ConsumeBlock(var State: Lines; MaxBytes: uint64): result of (option of string, Fs.IoError);
+begin
+  const Start: int64 := State.Offset;
+  const Data: array of uint8 := State.Data;
+  var Past: int64 := Start;
+  while (Past < Data.Length()) and (Data[Past] <> 10) do
+    Past := Past + 1;
+  end while;
+  const Count: int64 := Past - Start;
+  const Found: boolean := Past < Data.Length();
+  State.Offset := if Found then
+    Past + 1
+  else
+    Past
+  end if;
+  const Collected: uint64 := cast State.Partial.Length() as uint64;
+  if not State.Overlong then
+    if (Collected > MaxBytes) or (cast Count as uint64 > MaxBytes - Collected) then
+      State.Overlong := true;
+      State.Partial := [];
+    elsif Found and (Collected = 0) then
+      return DecodeLine(Data, Start, Count, true);
+    elsif Count > 0 then
+      const Segment: array of uint8 := if Count = Data.Length() then
+        Data
+      else
+        Bytes.SliceBytes(Data, Start, Count)
+      end if;
+      if Collected = 0 then
+        State.Partial := Segment;
+      else
+        State.Partial := State.Partial + Segment;
+      end if;
+    end if;
+  end if;
+
+  if Found then
+    return FinishLine(var State, true);
+  end if;
+
+  return Ok(None);
+end function;
+
+// Read one UTF-8 line from a file or stdin. Strip LF or CRLF. Return None at EOF.
+public function ReadLine(
+  Input: File.Reader;
+  var State: Lines;
+  MaxBytes: uint64
+): result of (option of string, Fs.IoError);
+begin
+  while true do
+    const Ready: result of (option of string, Fs.IoError) := ConsumeBlock(var State, MaxBytes);
+    if not (Ready is Ok(None)) then
+      return Ready;
+    end if;
+
+    State.Data := try File.ReadChunk(Input, State.BlockBytes);
+    State.Offset := 0;
+    if State.Data.Length() = 0 then
+      return FinishLine(var State, false);
+    end if;
+  end while;
+end function;
+
+// Read one UTF-8 line from a pipe. Keep partial byte sequences across a timeout.
+public function ReadPipeLine(
+  Input: Pipes.Handle;
+  var State: Lines;
+  MaxBytes: uint64;
+  TimeoutMs: uint64
+): result of (option of string, Fs.IoError);
+begin
+  const Started: uint64 := try Clock.Clock();
+  while true do
+    const Ready: result of (option of string, Fs.IoError) := ConsumeBlock(var State, MaxBytes);
+    if not (Ready is Ok(None)) then
+      return Ready;
+    end if;
+    var Budget: uint64 := TimeoutMs;
+    if TimeoutMs <> 0 then
+      const Elapsed: uint64 := (try Clock.Clock()) - Started;
+      if Elapsed >= TimeoutMs then
+        return Error(Fs.IoError.Timeout);
+      end if;
+
+      Budget := TimeoutMs - Elapsed;
+    end if;
+
+    State.Data := try Pipes.Read(Input, State.BlockBytes, Budget);
+    State.Offset := 0;
+    if State.Data.Length() = 0 then
+      return FinishLine(var State, false);
+    end if;
+  end while;
+end function;
+
+end unit;
+

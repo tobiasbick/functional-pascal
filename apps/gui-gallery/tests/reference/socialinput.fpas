@@ -1,0 +1,119 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.SocialInput;
+
+uses Pages.Social.State as SM;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure Wheel(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_scroll';
+
+// Send Action to Ui at frame Tick.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Tick = 5 then
+    case Action of
+      when 'like':
+        FramesUi.Window(Ui, 777.0, 425.0);
+      when 'unlike':
+        FramesUi.Window(Ui, 739.0, 333.0);
+      when 'reply':
+        FramesUi.Window(Ui, 825.0, 425.0);
+      when 'presence':
+        FramesUi.Window(Ui, 326.0, 700.0);
+      when 'sale':
+        FramesUi.Window(Ui, 692.0, 702.0);
+      when 'ticker':
+        FramesUi.Window(Ui, 526.0, 842.0);
+      when 'dot':
+        FramesUi.Window(Ui, 685.0, 1181.0);
+      when 'arrow':
+        FramesUi.Window(Ui, 1012.0, 1065.0);
+      when 'keys':
+        FramesUi.Window(Ui, 625.0, 1070.0);
+      when 'zoom':
+        FramesUi.Window(Ui, 499.0, 1406.0);
+      when 'crop':
+        FramesUi.Window(Ui, 822.0, 1336.0);
+      when 'move':
+        FramesUi.Window(Ui, 888.0, 1400.0);
+      when 'split':
+        FramesUi.Window(Ui, 446.0, 1745.0);
+      when 'save':
+        FramesUi.Window(Ui, 850.0, 1720.0);
+      when 'skip':
+        FramesUi.Window(Ui, 850.0, 1720.0);
+      else
+        null;
+    end case;
+  elsif Action = 'zoom' then
+    if Tick = 7 then
+      Wheel(Ui, 0.0, 2.0);
+    end if;
+  elsif not (Action in ['', 'ticker', 'presence']) then
+    if Tick = 7 then
+      Mouse(Ui, 0, true);
+    elsif Tick = 8 then
+      case Action of
+        when 'crop':
+          FramesUi.Window(Ui, 858.0, 1372.0);
+        when 'move':
+          FramesUi.Window(Ui, 920.0, 1400.0);
+        when 'split':
+          FramesUi.Window(Ui, 540.0, 1745.0);
+        when 'save':
+          FramesUi.Window(Ui, 1020.0, 1720.0);
+        when 'skip':
+          FramesUi.Window(Ui, 688.0, 1720.0);
+        else
+          null;
+      end case;
+    elsif Tick = 9 then
+      Mouse(Ui, 0, false);
+    elsif (Action = 'keys') and (Tick in [12, 13]) then
+      Key(Ui, 7, Tick = 12, 0);
+    end if;
+  end if;
+end procedure;
+
+// Check committed state V after Action.
+public procedure Verify(Action: string; V: SM.State);
+begin
+  const Valid: boolean := case Action of
+    when 'like': V.Posts[1].Liked and (V.Posts[1].Likes = 4);
+    when 'unlike': not V.Posts[0].Liked and (V.Posts[0].Likes = 11);
+    when 'reply': V.Posts[1].Likes = 3;
+    when 'sale': V.Revenue = 49497.0;
+    when 'dot': V.Slide = 3;
+    when 'arrow': V.Slide = 2;
+    when 'keys': V.Slide = 0;
+    when 'zoom': V.Camera.Zoom > 0.65;
+    when 'crop': (V.Crop.Width < 400.0) and (V.Crop.Width = V.Crop.Height);
+    when 'move': V.Crop.X > 120.0;
+    when 'split': V.Split > 0.6;
+    when 'save': V.Deck = 1;
+    when 'skip': V.Deck = 1;
+    else true;
+  end case;
+  if not Valid then
+    panic('Unexpected social state after ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

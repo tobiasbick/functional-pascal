@@ -1,0 +1,191 @@
+// [Documentation](../../docs/pascal/language/types/constraints.md#tests)
+
+program UserConstraints;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.TreeSet as TreeSet;
+
+// Values that can describe themselves with a label and a weight.
+type Weighed = constraint
+  function Label(Self: Weighed): string;
+
+  function Weight(Self: Weighed; Scale: int64): int64;
+end constraint;
+
+// Values that convert to a value of type T.
+type Convertible of T = constraint
+  function Convert(Self: Convertible of T): T;
+end constraint;
+
+type Factory of T = constraint
+  static function Create(Amount: T): Factory of T;
+end constraint;
+
+type Parcel = record is Weighed, Convertible of int64, Factory of int64
+  public Name: string;
+  public Grams: int64;
+
+  public static function Create(Amount: int64): Parcel;
+  begin
+    return Parcel(Name := 'new', Grams := Amount);
+  end function;
+
+  public function Label(Self: Parcel): string;
+  begin
+    return Self.Name;
+  end function;
+
+  public function Weight(Self: Parcel; Scale: int64): int64;
+  begin
+    return Self.Grams * Scale;
+  end function;
+
+  public function Convert(Self: Parcel): int64;
+  begin
+    return Self.Grams;
+  end function;
+end record;
+
+type Countdown = record is Iterators.Iterable of int64
+  public From: int64;
+
+  public function Iterate(Self: Countdown): Iterators.Cursor of int64;
+  begin
+    return Iterators.Indexed(
+      Self.From, function(Index: int64): int64 begin
+        return Self.From - Index;
+      end function
+    );
+  end function;
+end record;
+
+type Labeled of Item where Item: Weighed = record
+  public Value: Item;
+end record;
+
+procedure Require(Condition: boolean; Context: string);
+begin
+  if not Condition then
+    panic(Context);
+  end if;
+end procedure;
+
+function Reweigh of (Item, T)(Value: Item): int64;
+where Item: Weighed, Factory of T, Convertible of T;
+where T: operator +;
+begin
+  const Copy: Item := Item.Create(Value.Convert() + Value.Convert());
+  return Copy.Weight(1);
+end function;
+
+function Add of T(A: T; B: T): T;
+where T: operator +, Comparable;
+begin
+  return A + B;
+end function;
+
+function Remainder of T(A: T; B: T): T;
+where T: operator mod;
+begin
+  return A mod B;
+end function;
+
+function Smaller of T(A: T; B: T): boolean;
+where T: operator <, operator <>;
+begin
+  return (A <> B) and (A < B);
+end function;
+
+function Describe of Item(Value: Item): string;
+where Item: Weighed, Convertible of int64;
+begin
+  return Value.Label() + ':' + (if Value.Convert() * 2 > 10 then
+    'heavy'
+  else
+    'light'
+  end if);
+end function;
+
+function Total of Items(Source: Items): int64;
+where Items: Iterators.Iterable of int64;
+begin
+  var Sum: int64 := 0;
+  for Item: int64 in Source do
+    Sum := Sum + Item;
+  end for;
+
+  return Sum;
+end function;
+
+function Collect of (Items, T)(Source: Items): array of T;
+where Items: Iterators.Iterable of T;
+begin
+  var Output: ArrayList.Buffer of T := ArrayList.Empty();
+  for Item: T in Source do
+    ArrayList.Append(var Output, Item);
+  end for;
+
+  return ArrayList.Finish(Output);
+end function;
+
+function FirstOf of (Items, T)(Source: Items): option of T;
+where Items: Iterators.Iterable of T;
+begin
+  var Cursor: Iterators.Cursor of T := Source.Iterate();
+  return Iterators.Cursor.Next(var Cursor);
+end function;
+
+function CollectTwice of (Items, T)(Source: Items): array of T;
+where Items: Iterators.Iterable of T;
+begin
+  return Collect(Source) + Collect(Source);
+end function;
+
+function ConvertAll of (Item, T)(Values: array of Item): array of T;
+where Item: Convertible of T;
+begin
+  var Output: array of T := [];
+  for Value: Item in Values do
+    Output := Output + [Value.Convert()];
+  end for;
+
+  return Output;
+end function;
+
+begin
+  const Heavy: Parcel := Parcel(Name := 'box', Grams := 6);
+  Require(Reweigh(Heavy) = Add(5, 7), 'static factory and operator constraints');
+  Require(Smaller('a', 'b') and (Remainder(7, 3) = 1), 'operator families');
+  Require(Describe(Heavy) = 'box:heavy', 'constraint method calls');
+  Require(
+    Describe(Parcel(Name := 'card', Grams := 1)) = 'card:light',
+    'constraint with a light value'
+  );
+  const Wrapped: Labeled of Parcel := Labeled(Value := Heavy);
+  Require(Describe(Wrapped.Value) = 'box:heavy', 'record type parameter with a user constraint');
+  Require(
+    ConvertAll([Heavy, Parcel(Name := 'bag', Grams := 2)]) = [6, 2],
+    'generic constraint argument'
+  );
+
+  var Seen: array of int64 := [];
+  for Item: int64 in Countdown(From := 3) do
+    Seen := Seen + [Item];
+  end for;
+
+  Require(Seen = [3, 2, 1], 'user type in for in');
+  Require(Total(Countdown(From := 4)) = 10, 'generic for in over a user type');
+  Require(Collect(Countdown(From := 0)) = [], 'empty user type');
+  Require(FirstOf(Countdown(From := 2)) = Some(2), 'constraint method in a generic body');
+  Require(CollectTwice(Countdown(From := 2)) = [2, 1, 2, 1], 'nested generic constraint call');
+
+  var Sorted: TreeSet.Set of int64 := TreeSet.Empty();
+  TreeSet.Add(var Sorted, 5);
+  TreeSet.Add(var Sorted, 1);
+  Require(Collect(Sorted) = [1, 5], 'standard collection satisfies Iterable');
+  Require(Total(Iterators.FromArray([1, 2, 3])) = 6, 'cursor satisfies Iterable');
+end;
+
+end program;
+

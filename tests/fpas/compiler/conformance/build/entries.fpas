@@ -1,0 +1,198 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md)
+
+unit Tests.Fpas.Compiler.Conformance.Build.Entries;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RunsRuntimeEntry();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Harness.Fixture('runtime/raw-entry.fpas'), 'program.elf');
+  const Stress: dict of string to string := ['FPAS_NATIVE_ARC_STRESS': '1'];
+  discard Harness.RunWithEnv(Work.Directory, 'program.elf', [], Stress, [], 0, 'raw entry'#10);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('missing')
+@Test.InlineData('trace_slot')
+@Test.InlineData('heap_allocate')
+@Test.InlineData('heap_lookup')
+@Test.InlineData('heap_mark')
+@Test.InlineData('heap_sweep')
+@Test.InlineData('heap_dispose')
+@Test.InlineData('heap_collect')
+@Test.InlineData('managed_heap')
+procedure RejectsRuntimeEntryName(Name: string);
+begin
+  Harness.RejectSource(
+    'program EntryName;'#10 +
+    'uses Runtime as Rt;'#10 +
+    '@Rt.Routine'#10 +
+    '@Rt.Entry(''' + Name + ''')'#10 +
+    'procedure Keep();'#10 +
+    'begin'#10 +
+    '  null;'#10 +
+    'end procedure;'#10 +
+    'begin'#10 +
+    '  Keep();'#10 +
+    'end;'#10 +
+    'end program;'#10, ['Unknown runtime entry']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsRuntimeEntrySignature();
+begin
+  Harness.RejectSource(
+    'program EntrySignature;'#10 +
+    'uses Runtime as Rt;'#10 +
+    '@Rt.Routine'#10 +
+    '@Rt.Entry(''raw_free'')'#10 +
+    'procedure Keep();'#10 +
+    'begin'#10 +
+    '  null;'#10 +
+    'end procedure;'#10 +
+    'begin'#10 +
+    '  Keep();'#10 +
+    'end;'#10 +
+    'end program;'#10, ['Runtime.Entry does not match the import signature']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsRuntimeEntryWidth();
+begin
+  Harness.RejectSource(
+    'program EntryWidth;'#10 +
+    'uses Runtime as Rt;'#10 +
+    '@Rt.Routine'#10 +
+    '@Rt.Entry(''set_exit_code'')'#10 +
+    'procedure Stop(Code: uint64);'#10 +
+    'begin'#10 +
+    '  null;'#10 +
+    'end procedure;'#10 +
+    'begin'#10 +
+    '  Stop(cast 1 as uint64);'#10 +
+    'end;'#10 +
+    'end program;'#10, ['Runtime.Entry does not match the import signature']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsRuntimeEntryDuplicate();
+begin
+  Harness.RejectSource(
+    'program EntryDuplicate;'#10 +
+    'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
+    '@Rt.Routine'#10 +
+    '@Rt.Entry(''raw_free'')'#10 +
+    'procedure First(Base: Mem.Address);'#10 +
+    'begin'#10 +
+    '  null;'#10 +
+    'end procedure;'#10 +
+    '@Rt.Routine'#10 +
+    '@Rt.Entry(''raw_free'')'#10 +
+    'procedure Second(Base: Mem.Address);'#10 +
+    'begin'#10 +
+    '  null;'#10 +
+    'end procedure;'#10 +
+    'begin'#10 +
+    '  First(Mem.NullAddress);'#10 +
+    'end;'#10 +
+    'end program;'#10, ['A runtime entry is bound more than once']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsRuntimeEntryRoutine();
+begin
+  Harness.RejectSource(
+    'program EntryRoutine;'#10 +
+    'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
+    '@Rt.Entry(''raw_free'')'#10 +
+    'procedure Keep(Base: Mem.Address);'#10 +
+    'begin'#10 +
+    '  null;'#10 +
+    'end procedure;'#10 +
+    'begin'#10 +
+    '  Keep(Mem.NullAddress);'#10 +
+    'end;'#10 +
+    'end program;'#10, ['Runtime.Entry requires Runtime.Routine']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsRuntimeEntryCycle();
+begin
+  Harness.RejectSource(
+    'program EntryCycle;'#10 +
+    'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
+    '@Rt.Routine'#10 +
+    'procedure Release(Base: Mem.Address);'#10 +
+    'begin'#10 +
+    '  Mem.Free(Base);'#10 +
+    'end procedure;'#10 +
+    '@Rt.Routine'#10 +
+    '@Rt.Entry(''raw_free'')'#10 +
+    'procedure Keep(Base: Mem.Address);'#10 +
+    'begin'#10 +
+    '  Release(Base);'#10 +
+    'end procedure;'#10 +
+    'begin'#10 +
+    '  Keep(Mem.NullAddress);'#10 +
+    'end;'#10 +
+    'end program;'#10, ['A runtime entry cannot call itself']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsRuntimeEntryCycleThroughCallback();
+begin
+  Harness.RejectSource(
+    'program EntryCallbackCycle;'#10 +
+    'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
+    '@Rt.Routine'#10 +
+    'procedure Release();'#10 +
+    'begin Mem.Free(Mem.NullAddress); end procedure;'#10 +
+    '@Rt.Routine'#10 +
+    'procedure Reference();'#10 +
+    'begin discard Mem.Callback(Release); end procedure;'#10 +
+    '@Rt.Routine'#10 +
+    '@Rt.Entry(''raw_free'')'#10 +
+    'procedure Keep(Base: Mem.Address);'#10 +
+    'begin Reference(); end procedure;'#10 +
+    'begin null; end; end program;'#10, ['A runtime entry cannot call itself']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsMutuallyRecursiveRuntimeEntries();
+begin
+  Harness.RejectSource(
+    'program MutualEntries;'#10 +
+    'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
+    '@Rt.Routine'#10 +
+    '@Rt.Entry(''raw_allocate'')'#10 +
+    'function Allocate(Bytes: uint64): Mem.Address;'#10 +
+    'begin'#10 +
+    '  Mem.Free(Mem.NullAddress);'#10 +
+    '  return Mem.NullAddress;'#10 +
+    'end function;'#10 +
+    '@Rt.Routine'#10 +
+    '@Rt.Entry(''raw_free'')'#10 +
+    'procedure Release(Base: Mem.Address);'#10 +
+    'begin'#10 +
+    '  discard Mem.Allocate(cast 1 as uint64);'#10 +
+    'end procedure;'#10 +
+    'begin'#10 +
+    '  null;'#10 +
+    'end;'#10 +
+    'end program;'#10, ['Runtime entries cannot call each other recursively']
+  );
+end procedure;
+
+end unit;
+

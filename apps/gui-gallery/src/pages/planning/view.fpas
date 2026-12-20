@@ -1,0 +1,249 @@
+// [Documentation](../../../README.md#planning)
+
+unit Pages.Planning.View;
+
+uses Std.Time.Calendar as Cal;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Planning as S;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Planning.Samples as D;
+uses Pages.Planning.State as Model;
+uses Shared.Dates as Dates;
+uses Shared.People as People;
+
+type Msg = Model.Message;
+
+type View = Gui.View of Msg;
+
+type Item = S.Item of (Msg, View);
+
+function Days(Value: I.Date): int32;
+begin
+  return cast Cal.DayNumber(
+    Cal.MakeDate(
+      cast Value.Year as int64,
+      cast Value.Month as int64,
+      cast Value.Day as int64
+    ).Unwrap()
+  ) as int32;
+end function;
+
+function DateAt(Value: int32): I.Date;
+begin
+  return Dates.AsDate(Cal.FromDayNumber(cast Value as int64).Unwrap());
+end function;
+
+function Section(Title: string; Hint: string): View;
+begin
+  return View.Container(
+    L.BoxOptions(Gap := 4.0, PadTop := 18.0),
+    [
+      View.Heading(Title, 4),
+      View.StyledText(Hint, Nav.TextStyle(Color := L.Color.Theme(L.ColorRole.TextSecondary)))
+    ]
+  );
+end function;
+
+function Card(Id: int32): View;
+begin
+  const C: D.Card := D.Cards[(cast Id as int64) - 1];
+  const Muted: L.Color := L.Color.Theme(L.ColorRole.TextMuted);
+  var Body: array of View := [
+    View.StyledBadge(C.Tag, F.BadgeStyle(Tone := C.Tone, Size := Nav.Size.Small)),
+    View.StyledText(
+      C.Title,
+      Nav.TextStyle(Typeface := Nav.Font.Medium, Points := 13.5, LineHeight := 1.35)
+    )
+  ];
+  if (C.Progress > 0.0) and (C.Progress < 1.0) then
+    Body := Body + [View.Progress(C.Progress, F.ProgressStyle(Height := 4.0))];
+  end if;
+  var Row: array of View := [View.Avatar(C.Who, F.AvatarStyle(Points := 22.0)), View.Spacer];
+  if C.Files > 0 then
+    Row := Row + [
+      View.Icon(Icons.Paperclip, 12.0, Muted),
+      View.StyledText(People.Num(C.Files), Nav.TextStyle(Points := 12.0, Color := Muted))
+    ];
+  end if;
+
+  if C.Comments > 0 then
+    Row := Row + [
+      View.Icon(Icons.MessageSquare, 12.0, Muted),
+      View.StyledText(People.Num(C.Comments), Nav.TextStyle(Points := 12.0, Color := Muted))
+    ];
+  end if;
+
+  if C.Progress >= 1.0 then
+    Row := Row + [View.Icon(Icons.CircleCheck, 14.0, L.Color.Theme(L.ColorRole.Success))];
+  end if;
+
+  return View.Group(
+    Body + [
+      View.Container(
+        L.BoxOptions(
+          Flow := L.Flow.Row,
+          Gap := 10.0,
+          Align := L.Alignment.Center,
+          Width := L.Extent.Fill
+        ),
+        Row
+      )
+    ]
+  );
+end function;
+
+function Opened(Id: int32): Nav.Notice;
+begin
+  return Nav.Notice(Title := D.Cards[(cast Id as int64) - 1].Title);
+end function;
+
+function Appointments(Now: I.Date): array of S.MonthEvent;
+begin
+  const Base: int32 := Days(I.Date(Year := Now.Year, Month := Now.Month, Day := 1));
+  const Tones: array of F.Tone := [
+    F.Tone.Info,
+    F.Tone.Success,
+    F.Tone.Warning,
+    F.Tone.Danger,
+    F.Tone.Violet,
+    F.Tone.Teal,
+    F.Tone.Rose,
+    F.Tone.Accent
+  ];
+  var Items: array of S.MonthEvent := [];
+  for J: int64 := 0 to D.Titles.Length() - 1 do
+    const Start: int32 := Base + (cast ((J * 5) mod 27) as int32);
+    const Span: boolean := (J = 2) or (J = 9);
+    Items := Items + [
+      S.MonthEvent(
+        Title := D.Titles[J],
+        First := DateAt(Start),
+        Last := if Span then
+          DateAt(Start + 2)
+        else
+          I.Date()
+        end if,
+        Hour := 9.0 + (cast (J mod 8) as float32),
+        AllDay := Span or (J = 4),
+        Tone := Tones[J mod 8],
+        Feedback := Nav.Notice(
+          Title := D.Titles[J],
+          Description := 'Opened from the month calendar'
+        )
+      )
+    ];
+  end for;
+
+  return Items;
+end function;
+
+function OnBoard(V: S.BoardAction): Msg;
+begin
+  return Msg.Board(V);
+end function;
+
+function OnWeek(V: S.WeekChange): Msg;
+begin
+  return Msg.Week(V);
+end function;
+
+function OnTask(V: S.TaskChange): Msg;
+begin
+  return Msg.Gantt(V);
+end function;
+
+function OnMonth(V: S.MonthChange): Msg;
+begin
+  return Msg.Month(V);
+end function;
+
+// Build the planning page from State and the current local date.
+public function Describe(State: Model.State): View;
+begin
+  const Now: I.Date := State.Today;
+  const Day: int32 := Days(Now);
+  const Monday: int32 := Day - (((Day + 3) mod 7 + 7) mod 7);
+  var Tasks: array of S.Task := State.Tasks;
+  for J: int64 := 0 to Tasks.Length() - 1 do
+    const T: S.Task := Tasks[J];
+    Tasks[J].Feedback := Nav.Notice(
+      Title := T.Name, Description := if T.Milestone then
+        'Milestone'
+      else
+        People.Num(cast (T.Ends - T.Starts) as int64) + ' days'
+      end if
+    );
+  end for;
+
+  return View.Group(
+    [
+      Section(
+        'Kanban',
+        'Drag cards within and between columns. Columns can carry a work-in-progress limit.'
+      ),
+      View.Planning(
+        Item.Kanban(
+          S.Board(Id := 'board', Columns := State.Columns, Opened := Some(Opened)),
+          Card,
+          OnBoard
+        )
+      ),
+      Section(
+        'Week calendar',
+        'Drag events to move them in 15 minute steps, or pull the bottom edge to resize.'
+      ),
+      View.Planning(
+        Item.WeekCalendar(
+          S.Week(
+            Id := 'week',
+            First := DateAt(Monday),
+            Events := State.Events,
+            StartHour := 8.0,
+            EndHour := 19.0,
+            Height := L.Extent.Fixed(420.0)
+          ),
+          OnWeek
+        )
+      ),
+      Section(
+        'Gantt',
+        'Drag bars to reschedule, pull either end to change the length. Curves follow dependencies.'
+      ),
+      View.Planning(
+        Item.Gantt(
+          S.Schedule(
+            Id := 'plan',
+            Origin := DateAt(Monday - 7),
+            Days := 42,
+            Today := 7 + Day - Monday,
+            Tasks := Tasks
+          ),
+          OnTask
+        )
+      ),
+      Section(
+        'Month calendar',
+        'Bars for days off and trips, timed events in time order, +N more when a day is full.'
+      ),
+      View.Planning(
+        Item.MonthCalendar(
+          S.Month(
+            Id := 'month',
+            Events := Appointments(Now),
+            Visible := State.Visible,
+            Selected := State.Selected
+          ),
+          OnMonth
+        )
+      )
+    ]
+  );
+end function;
+
+end unit;
+

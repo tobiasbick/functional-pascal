@@ -1,0 +1,180 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#pe-linking)
+
+unit Compiler.Backend.Formats.Pe.Imports;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Code.Bytes as Bytes;
+uses Compiler.Backend.Code.Platform as Platform;
+uses Compiler.Backend.Trace as Trace;
+uses Runtime.Memory as Mem;
+
+const DescriptorSize: uint64 := 20;
+const ThunkSize: uint64 := 8;
+const TagBase: uint64 := $8000000000000000;
+
+function Lower(Value: uint8): uint8;
+begin
+  if (Value >= cast 65 as uint8) and (Value <= cast 90 as uint8) then
+    return Value + cast 32 as uint8;
+  end if;
+
+  return Value;
+end function;
+
+function SameLibrary(State: Mem.Address; Left: uint64; Right: uint64): boolean;
+begin
+  const Length: uint64 := Platform.Field(State, Left, cast 1 as uint64);
+  if Length <> Platform.Field(State, Right, cast 1 as uint64) then
+    return false;
+  end if;
+  const First: Mem.Address := Mem.AddressFromBits(Platform.Field(State, Left, cast 0 as uint64));
+  const Second: Mem.Address := Mem.AddressFromBits(Platform.Field(State, Right, cast 0 as uint64));
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Length do
+    if Lower(Mem.LoadU8(First, Index)) <> Lower(Mem.LoadU8(Second, Index)) then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+// Tag each binding with its first binding of the same library. Return the number of libraries.
+function Group(State: Mem.Address): uint64;
+begin
+  const Count: uint64 := Platform.Count(State);
+  var Libraries: uint64 := cast 0 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    if Platform.Field(State, Index, cast 4 as uint64) = cast 0 as uint64 then
+      Platform.SetSlot(State, Index, TagBase + Index);
+      Libraries := Libraries + cast 1 as uint64;
+      var Next: uint64 := Index + cast 1 as uint64;
+      while Next < Count do
+        if (Platform.Field(
+          State,
+          Next,
+          cast 4 as uint64
+        ) = cast 0 as uint64) and SameLibrary(State, Index, Next)
+        then
+          Platform.SetSlot(State, Next, TagBase + Index);
+        end if;
+
+        Next := Next + cast 1 as uint64;
+      end while;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Libraries;
+end function;
+
+function Members(State: Mem.Address; First: uint64): uint64;
+begin
+  var Total: uint64 := cast 0 as uint64;
+  var Index: uint64 := First;
+  while Index < Platform.Count(State) do
+    if Platform.Field(State, Index, cast 4 as uint64) = TagBase + First then
+      Total := Total + cast 1 as uint64;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Total;
+end function;
+
+function WriteLibrary(
+  State: Mem.Address;
+  Output: Mem.Address;
+  Rva: uint64;
+  First: uint64;
+  Descriptor: uint64;
+  Start: uint64
+): uint64;
+begin
+  const Thunks: uint64 := (Members(State, First) + cast 1 as uint64) * ThunkSize;
+  const Lookup: uint64 := (Start + cast 7 as uint64) and not cast 7 as uint64;
+  const Addresses: uint64 := Lookup + Thunks;
+  var Cursor: uint64 := Addresses + Thunks;
+  discard Buffer.Reserve(Output, Cursor - Buffer.Length(Output));
+
+  var Slot: uint64 := cast 0 as uint64;
+  var Index: uint64 := First;
+  while Index < Platform.Count(State) do
+    if Platform.Field(State, Index, cast 4 as uint64) = TagBase + First then
+      const Hint: uint64 := (Cursor + cast 1 as uint64) and not cast 1 as uint64;
+      const Length: uint64 := Platform.Field(State, Index, cast 3 as uint64);
+      Cursor := Hint + Length + cast 3 as uint64;
+      discard Buffer.Reserve(Output, Cursor - Buffer.Length(Output));
+      if Buffer.Failed(Output) then
+        return Code.Missing;
+      end if;
+      const Rows: Mem.Address := Buffer.Data(Output);
+      const Name: Mem.Address := Mem.AddressFromBits(
+        Platform.Field(State, Index, cast 2 as uint64)
+      );
+      Trace.Symbol('import', Name, Length);
+      Mem.Copy(Bytes.At(Rows, Hint + cast 2 as uint64), Name, Length);
+      Mem.StoreU64(Rows, Lookup + Slot * ThunkSize, Rva + Hint);
+      Mem.StoreU64(Rows, Addresses + Slot * ThunkSize, Rva + Hint);
+      Platform.SetSlot(State, Index, Rva + Addresses + Slot * ThunkSize);
+      Slot := Slot + cast 1 as uint64;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  const NameLength: uint64 := Platform.Field(State, First, cast 1 as uint64);
+  discard Buffer.Reserve(Output, Cursor + NameLength + cast 1 as uint64 - Buffer.Length(Output));
+  if Buffer.Failed(Output) then
+    return Code.Missing;
+  end if;
+  const Table: Mem.Address := Buffer.Data(Output);
+  Mem.Copy(
+    Bytes.At(Table, Cursor),
+    Mem.AddressFromBits(Platform.Field(State, First, cast 0 as uint64)),
+    NameLength
+  );
+  Bytes.Put32(Table, Descriptor, Rva + Lookup);
+  Bytes.Put32(Table, Descriptor + cast 12 as uint64, Rva + Cursor);
+  Bytes.Put32(Table, Descriptor + cast 16 as uint64, Rva + Addresses);
+  return Cursor + NameLength + cast 1 as uint64;
+end function;
+
+// Write the import descriptors, lookup and address thunks, and names to the empty Output at Rva.
+// Set the slot of each binding to the RVA of its address thunk. Return the descriptor table size,
+// or Code.Missing when the output overflows.
+public function Write(State: Mem.Address; Output: Mem.Address; Rva: uint64): uint64;
+begin
+  const TableSize: uint64 := (Group(State) + cast 1 as uint64) * DescriptorSize;
+  discard Buffer.Reserve(Output, TableSize);
+  var Cursor: uint64 := TableSize;
+  var Descriptor: uint64 := cast 0 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Platform.Count(State) do
+    if Platform.Field(State, Index, cast 4 as uint64) = TagBase + Index then
+      Cursor := WriteLibrary(State, Output, Rva, Index, Descriptor, Cursor);
+      if Cursor = Code.Missing then
+        return Code.Missing;
+      end if;
+
+      Descriptor := Descriptor + DescriptorSize;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return if Buffer.Failed(Output) then
+    Code.Missing
+  else
+    TableSize
+  end if;
+end function;
+
+end unit;
+

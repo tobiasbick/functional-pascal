@@ -1,0 +1,521 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Cli.Commands;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure CompilesUnicodePathsAndDashPrefixedOutput();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SourceFile: string := Harness.Join(Work.Directory, 'Hallo Grüße 😀.fpas');
+  const Image: string := '-- Ergebnis Grüße 😀.elf';
+  discard File.Copy(Harness.Fixture('compiler/hello.fpas'), SourceFile).Unwrap();
+
+  Harness.Compile(Work.Directory, SourceFile, Image);
+  Harness.Run(Work.Directory, Image, [], 0, 'Hello, FPAS'#10'It''s bootstrapped'#10, []);
+end procedure;
+
+@Test.Fact
+procedure BuildAcceptsAnExtensionlessSource();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SourceFile: string := Harness.Join(Work.Directory, 'run');
+  discard File.Copy(Harness.Fixture('compiler/hello.fpas'), SourceFile).Unwrap();
+
+  Harness.Compile(Work.Directory, SourceFile, 'hello.elf');
+  Harness.Run(Work.Directory, 'hello.elf', [], 0, 'Hello, FPAS'#10'It''s bootstrapped'#10, []);
+end procedure;
+
+@Test.Fact
+procedure BuildRequiresAnOutputForSource();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SourceFile: string := Harness.Fixture('compiler/hello.fpas');
+  const ResultRow: Harness.Execution := Harness.Compiler(Work.Directory, ['build', SourceFile], 2);
+
+  Assert.Equal('', ResultRow.Output);
+  Harness.ExpectText(ResultRow.Diagnostic, ['Missing argument OUTPUT', 'See fpas build --help']);
+end procedure;
+
+@Test.Fact
+procedure SameSourceAndOutputIsRejectedAndSourceIsPreserved();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SourceFile: string := Harness.Join(Work.Directory, 'Hallo Grüße 😀.fpas');
+  const Original: array of uint8 := File.ReadBytes(Harness.Fixture('compiler/hello.fpas')).Unwrap();
+  discard File.WriteBytes(SourceFile, Original).Unwrap();
+  const ResultRow: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', SourceFile, SourceFile],
+    2
+  );
+
+  Assert.Equal('', ResultRow.Output);
+  Harness.ExpectText(ResultRow.Diagnostic, ['Source and output paths must differ']);
+  Assert.Equal(Original, File.ReadBytes(SourceFile).Unwrap());
+end procedure;
+
+procedure ExpectUsage(
+  Arguments: array of string;
+  Code: int64;
+  Output: array of string;
+  Diagnostic: array of string
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ResultRow: Harness.Execution := Harness.Compiler(Work.Directory, Arguments, Code);
+  Harness.ExpectText(ResultRow.Output, Output);
+  Harness.ExpectText(ResultRow.Diagnostic, Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure CheckRequiresFixWithDryRun();
+begin
+  ExpectUsage(
+    ['check', '--dry-run', 'app.fpas'],
+    2,
+    [],
+    ['--dry-run requires --fix', 'fpas check --fix --dry-run']
+  );
+end procedure;
+
+@Test.Fact
+procedure InitProjectCreatesARunnableProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Created: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['init', 'project', 'Hallo'],
+    0
+  );
+
+  Assert.Equal('', Created.Diagnostic);
+  const Executable: string := if Process.Platform() = 'windows' then
+    '.\Hallo\Hallo.exe'
+  else
+    './Hallo/Hallo'
+  end if;
+  Assert.Equal(
+    'Created Hallo/Hallo.fpasproj'#10'Created Hallo/main.fpas'#10 +
+    'fpas build Hallo/Hallo.fpasproj'#10 + Executable + #10, Created.Output
+  );
+
+  discard Harness.Compiler(Work.Directory, ['build', 'Hallo/Hallo.fpasproj'], 0);
+  Harness.Run(Work.Directory, Executable, [], 0, 'Hello from FPAS'#10, []);
+end procedure;
+
+@Test.Fact
+procedure StarterProjectsOnlyDeclareContractsThatCheckValues();
+begin
+  for Template: string in ['project', 'library', 'tests', 'gui', 'tui'] do
+    using const Work: Harness.Scratch := Harness.NewScratch();
+    discard Harness.Compiler(Work.Directory, ['init', Template, 'Sample'], 0);
+    const Name: string := if Template in ['library', 'tests'] then
+      'Sample/sample.fpas'
+    else
+      'Sample/main.fpas'
+    end if;
+    const Source: string := File.ReadText(Harness.Join(Work.Directory, Name)).Unwrap();
+    Assert.DoesNotContainText('requires true;', Source);
+    Assert.DoesNotContainText('ensures true;', Source);
+    if Template = 'library' then
+      Assert.ContainsText('ensures (Text: string): Text <> '''';', Source);
+    end if;
+
+    discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'Sample/Sample.fpasproj'], 0);
+    discard Harness.Compiler(Work.Directory, ['check', 'Sample/Sample.fpasproj'], 0);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure InitProjectPreservesOccupiedDestinations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Harness.Join(Work.Directory, 'Hallo');
+  Assert.IsTrue(Dir.Create(Folder).Unwrap());
+  Harness.Write(Folder, 'main.fpas', 'existing program');
+  Harness.Write(Folder, 'Hallo.fpasproj', 'existing manifest');
+
+  const Rejected: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['init', 'project', 'Hallo'],
+    1
+  );
+
+  Assert.Equal('', Rejected.Output);
+  Harness.ExpectText(Rejected.Diagnostic, ['Hallo already exists', 'Choose a new project name']);
+  Assert.Equal('existing program', File.ReadText(Harness.Join(Folder, 'main.fpas')).Unwrap());
+  Assert.Equal('existing manifest', File.ReadText(Harness.Join(Folder, 'Hallo.fpasproj')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure InitProjectRejectsInvalidNames();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in ['foo/bar', 'program', 'union', 'Two Words', '_', '9Files', ''] do
+    const Rejected: Harness.Execution := Harness.Compiler(
+      Work.Directory,
+      ['init', 'project', Name],
+      2
+    );
+    Assert.Equal('', Rejected.Output);
+    Harness.ExpectText(
+      Rejected.Diagnostic,
+      ['NAME must be a single FPAS identifier', 'fpas init project Hallo']
+    );
+  end for;
+
+  Assert.Empty(Dir.List(Work.Directory).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure DocPrintsAWorkingReadTextExample();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Lookup: Harness.Execution := Harness.Compiler(Work.Directory, ['doc', 'ReadText'], 0);
+  const Qualified: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['doc', 'Std.Io.Fs.File.ReadText'],
+    0
+  );
+
+  Assert.Equal('', Lookup.Diagnostic);
+  Assert.Equal('', Qualified.Diagnostic);
+  Assert.Equal(Qualified.Output, Lookup.Output);
+  Assert.Empty(Dir.List(Work.Directory).Unwrap());
+  Harness.ExpectText(
+    Lookup.Output, [
+      'Std.Io.Fs.File.ReadText',
+      'uses Std.Io.Fs.File as File;',
+      'function ReadText(Path: string): result of (string, Fs.IoError);',
+      'Source:',
+      'Reads UTF-8 text'
+    ]
+  );
+
+  const Example: string := Harness.TextBetween(Lookup.Output, '```pascal'#10, '```');
+  Harness.Write(Work.Directory, 'read-text.fpas', Example);
+  Harness.Compile(Work.Directory, 'read-text.fpas', 'read-text.elf');
+  Harness.Run(Work.Directory, 'read-text.elf', [], 1, '', ['Cannot read input.txt as UTF-8.']);
+
+  const Input: string := 'Grüße from FPAS'#10;
+  Harness.Write(Work.Directory, 'input.txt', Input);
+  Harness.Run(Work.Directory, 'read-text.elf', [], 0, Input, []);
+end procedure;
+
+@Test.Fact
+procedure DocLooksUpGenericRoutinesCaseInsensitively();
+begin
+  ExpectUsage(
+    ['doc', 'Std.Test.Assert.Equal'],
+    0,
+    ['Std.Test.Assert.Equal', 'procedure Equal of T(', 'where T: Equatable;'],
+    []
+  );
+end procedure;
+
+@Test.Fact
+procedure DocListsTheQualifiedNamesOfAmbiguousMatches();
+begin
+  ExpectUsage(
+    ['doc', 'ReadBytes'], 1, [], [
+      'ReadBytes matches several public declarations',
+      'fpas doc Std.Io.Fs.File.ReadBytes', 'fpas doc Std.Io.Fs.ReadBytes'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure DocReportsAnUnknownShortName();
+begin
+  ExpectUsage(
+    ['doc', 'NoSuchSdkRoutine'], 1, [], [
+      'No public standard-library declaration named NoSuchSdkRoutine',
+      'List the units with fpas doc Std.'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure DocSuggestsCloseDeclarationNames();
+begin
+  ExpectUsage(['doc', 'writeline'], 1, [], ['Did you mean:', 'fpas doc Std.Console.WriteLn']);
+  ExpectUsage(
+    ['doc', 'Std.Io.Fs.File.ReadTxt'], 1, [], [
+      'No public declaration named ReadTxt in Std.Io.Fs.File.',
+      'fpas doc Std.Io.Fs.File.ReadText', 'Show them with fpas doc Std.Io.Fs.File.'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure DocListsStandardUnitsAndTheirDeclarations();
+begin
+  ExpectUsage(
+    ['doc', 'Std'],
+    0,
+    ['Standard-library units:', 'Std.Console', 'Std.Io.Fs.File', 'Std.Text.Json'],
+    []
+  );
+  ExpectUsage(['doc', 'Std.Io'], 0, ['Std.Io.Fs', 'Std.Io.Streams'], []);
+  ExpectUsage(
+    ['doc', 'Std.Text.Builder'], 0, [
+      'Import: uses Std.Text.Builder as Builder;', 'Routines:',
+      'procedure Append(var Builder: Buffer; Text: string);', 'Types:', 'type Buffer = record'
+    ], []
+  );
+  ExpectUsage(
+    ['doc', 'Std.Text.Builder.Buffer'],
+    0,
+    ['Signature: type Buffer = record', 'end record;'],
+    []
+  );
+end procedure;
+
+@Test.Fact
+procedure DocDescribesConsoleAndProcess();
+begin
+  ExpectUsage(
+    ['doc', 'Console'], 0, [
+      'Std.Console',
+      'procedure WriteLn of T(Text: T); where T: Printable;',
+      'procedure WriteErrorLn of T(Text: T); where T: Printable;',
+      'function OpenTerminal()'
+    ], []
+  );
+  ExpectUsage(
+    ['doc', 'Std.Process'], 0, [
+      'Source: built into the compiler',
+      'procedure SetExitCode(Code: uint8);', 'Units:', 'Std.Process.Child'
+    ], []
+  );
+  ExpectUsage(
+    ['doc', 'WriteLn'],
+    0,
+    ['Std.Console.WriteLn', 'Import: uses Std.Console as Console;'],
+    []
+  );
+end procedure;
+
+@Test.Fact
+procedure DocWritesJsonReports();
+begin
+  ExpectUsage(
+    ['doc', '--json', 'Std.Console.WriteLn'], 0, [
+      '"version":1', '"status":"ok"',
+      '"name":"Std.Console.WriteLn","kind":"procedure","import":"uses Std.Console as Console;"',
+      '"source":{"file":'
+    ], []
+  );
+  ExpectUsage(
+    ['doc', '--json', 'Std.Io.Fs.File'], 0, [
+      '"unit":{"name":"Std.Io.Fs.File"',
+      '"name":"Std.Io.Fs.File.ReadText"', '"source":{"file":'
+    ], []
+  );
+  ExpectUsage(
+    ['doc', '--json', 'WriteLine'], 1, [
+      '"status":"not_found"',
+      '"suggestions":["Std.Console.WriteLn"'
+    ], []
+  );
+end procedure;
+
+@Test.Fact
+procedure DocSuggestsOnlyTopLevelPublicRoutines();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Lookup: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['doc', 'Std.Reflection.GetName'],
+    1
+  );
+
+  Assert.Equal('', Lookup.Output);
+  Harness.ExpectText(
+    Lookup.Diagnostic,
+    ['No public declaration named GetName in Std.Reflection.', 'Available: ', 'GetRoutines']
+  );
+  Assert.DoesNotContainText('LowerName', Lookup.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure DocRejectsInvalidQualifiedNames();
+begin
+  ExpectUsage(
+    ['doc', 'Std.Io...File.ReadText'], 2, [], [
+      'Expected a unit or declaration name',
+      'fpas doc ReadText'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure DocSearchesPublicSdkManifestUnitsAndHidesInternalUnits();
+begin
+  ExpectUsage(
+    ['doc', 'Std.Text.Json.Tokens.IsDigit'],
+    1,
+    [],
+    ['Unit Std.Text.Json.Tokens is internal to the FPAS standard library']
+  );
+end procedure;
+
+@Test.Fact
+procedure FormatRejectsConflictingReadOnlyModes();
+begin
+  ExpectUsage(
+    ['fmt', '--check', '--stdout', 'app.fpas'],
+    2,
+    [],
+    ['Choose either --check or --stdout']
+  );
+end procedure;
+
+@Test.Fact
+procedure CheckRejectsAnExtraArgument();
+begin
+  ExpectUsage(['check', 'app.fpas', 'extra.elf'], 2, [], ['Unexpected argument']);
+end procedure;
+
+@Test.Fact
+procedure CheckRejectsAnUnknownInputKind();
+begin
+  ExpectUsage(
+    ['check', 'input.elf'],
+    2,
+    [],
+    ['Expected a .fpas program, .fpasproj project or .workspace file']
+  );
+end procedure;
+
+@Test.Fact
+procedure CompilerRejectsBuildsWithoutTheBuildCommand();
+begin
+  ExpectUsage(['main.fpas', 'main.elf'], 2, [], ['error[CLI001]', 'Unknown command "main.fpas"']);
+  ExpectUsage(['--project', 'app.fpasproj'], 2, [], ['Unknown option "--project"']);
+  ExpectUsage(['--workspace', 'fpas.workspace'], 2, [], ['Unknown option "--workspace"']);
+  ExpectUsage(['--exe', 'main.fpas', 'main.exe'], 2, [], ['Unknown option "--exe"']);
+end procedure;
+
+@Test.Fact
+procedure BuildRejectsExecutablePackagingForAProject();
+begin
+  ExpectUsage(['build', '--exe', 'app.fpasproj'], 2, [], ['--exe requires a program source file.']);
+end procedure;
+
+@Test.Fact
+procedure CheckRejectsAnInvalidJsonFlag();
+begin
+  ExpectUsage(
+    ['check', '--json=yaml', 'app.fpas'],
+    2,
+    [],
+    ['Expected true or false for --json']
+  );
+end procedure;
+
+@Test.Fact
+procedure ExecutableReturnsItsStatusAndWritesToBothStreams();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'stop.fpas',
+    'program Stop;'#10'uses Std.Console as Console; uses Std.Process as Process;'#10 +
+    'begin'#10'  Console.Write(''out'');'#10'  Console.WriteError(''err'');'#10 +
+    '  Process.SetExitCode(37);'#10'end;'#10'end program;'#10
+  );
+  Harness.Compile(Work.Directory, 'stop.fpas', 'stop.exe');
+  const Completed: Child.RunOutput := Child.Run(
+    Harness.Join(Work.Directory, 'stop.exe'),
+    [],
+    Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(37), Completed.Status);
+  Assert.Equal('out'.ToUtf8Bytes(), Completed.Stdout);
+  Assert.Equal('err'.ToUtf8Bytes(), Completed.Stderr);
+end procedure;
+
+@Test.Fact
+procedure ExecutableReportsARuntimeFailure();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'boom.fpas',
+    'program Boom;'#10'begin'#10'  panic(''run failed'');'#10'end;'#10'end program;'#10
+  );
+  Harness.Compile(Work.Directory, 'boom.fpas', 'boom.exe');
+  Harness.Run(Work.Directory, 'boom.exe', [], 1, '', ['FP5103:', 'run failed']);
+end procedure;
+
+@Test.Fact
+procedure BuildReportsACompileErrorWithoutAnExecutable();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'bad.fpas',
+    'program Bad;'#10'begin'#10'  null'#10'end;'#10'end program;'#10
+  );
+  Harness.Reject(Work.Directory, 'bad.fpas', ['bad.fpas:', 'Expected']);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'bad.exe')).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure ProjectExecutableUsesTheCallersWorkingDirectory();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Dir.Create(Harness.Join(Work.Directory, 'app')).Unwrap();
+  discard Dir.Create(Harness.Join(Work.Directory, 'lib')).Unwrap();
+  Harness.Write(
+    Work.Directory, 'lib/words.fpas',
+    'unit Lib.Words; public function Prefix(): string; begin return ''from project: ''; end function; end unit;'
+  );
+  Harness.Write(
+    Work.Directory, 'lib/words.fpasproj',
+    '{"version":1,"name":"words","kind":"units","root":"..","namespaces":["Lib"],"exports":["Lib.Words"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'app/main.fpas',
+    'program Demo; uses Lib.Words as Words; uses Std.Console as Console; uses Std.Process as Process; uses Std.Io.Fs as Fs;'#10 +
+    'begin'#10'  if not Fs.Exists(''caller.txt'').Unwrap() then panic(''wrong working directory''); end if;'#10 +
+    '  Console.WriteLn(Words.Prefix() + Process.Arguments()[0]);'#10 +
+    '  Process.SetExitCode(37);'#10'end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'app/demo.fpasproj',
+    '{"version":1,"name":"demo","kind":"program","entry":"main.fpas","output":"demo.exe","references":["../lib/words.fpasproj"]}'
+  );
+  Harness.Write(Work.Directory, 'caller.txt', '');
+
+  discard Harness.Compiler(Work.Directory, ['build', 'app/demo.fpasproj'], 0);
+  Harness.Run(Work.Directory, 'app/demo.exe', ['--greet'], 37, 'from project: --greet'#10, []);
+end procedure;
+
+@Test.Fact
+procedure ExecutablePreservesArgumentBoundaries();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Image: string := '-- Ergebnis Grüße 😀.elf';
+  Harness.Compile(Work.Directory, Harness.Fixture('compiler/arguments.fpas'), Image);
+  Harness.Run(
+    Work.Directory,
+    Image,
+    ['--json', '', 'Grüße 😀', '--', '-'],
+    0,
+    'arguments ok'#10,
+    []
+  );
+end procedure;
+
+end unit;
+

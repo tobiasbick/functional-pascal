@@ -1,0 +1,150 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/layout.md#implementation)
+
+unit Std.Ui.Gui.Layout.Overlays;
+
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Native as Navigation;
+uses Std.Ui.Gui.Navigation.Widgets as NavigationWidgets;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu.Composition as Composition;
+
+// Draw Child in Frame with Draw, Scope and Buffers. Use Id, Title and Style for the Open dialog. Send Dismiss when it closes.
+public procedure Dialog of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Title: string;
+  Style: Nav.DialogStyle;
+  Open: boolean;
+  Child: Views.View of TMsg;
+  Dismiss: TMsg
+);
+begin
+  var Showing: boolean := Open;
+  if Buttons.BeginDialog(var Frame, Id, Title, Style, var Showing) then
+    if Open and Showing then
+      Draw(var Frame, var Buffers, Composition.ScopeId(Scope, Id), Child);
+    end if;
+
+    Raw.EndDialog(Frame.Ui);
+  end if;
+
+  if Open and not Showing and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Dismiss];
+  end if;
+end procedure;
+
+// Use Draw and Buffers to render Child in Frame under Scope. Use Id, Title and Style for the Open sheet and send Dismiss on close.
+public procedure Sheet of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Title: string;
+  Style: Nav.SheetStyle;
+  Open: boolean;
+  Child: Views.View of TMsg;
+  Dismiss: TMsg
+);
+begin
+  var Showing: boolean := Open;
+  if NavigationWidgets.BeginSheet(var Frame, Id, Title, Style, var Showing) then
+    Draw(var Frame, var Buffers, Composition.ScopeId(Scope, Id), Child);
+    Navigation.EndSheet(Frame.Ui);
+  end if;
+
+  if Open and not Showing and not Frame.Live then
+    Frame.Messages := Frame.Messages + [Dismiss];
+  end if;
+end procedure;
+
+// Draw PlainDialog in Frame under Scope with Buffers and Draw. Use Id,Title,Open,Child,Dismiss for this view.
+public procedure PlainDialog of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Title: string;
+  Open: boolean;
+  Child: Views.View of TMsg;
+  Dismiss: TMsg
+);
+begin
+  Draw(
+    var Frame,
+    var Buffers,
+    Scope,
+    Views.View.StyledDialog(Id, Title, Nav.DialogStyle(), Open, Child, Dismiss)
+  );
+end procedure;
+
+// Draw Popover in Frame under Scope with Buffers and Draw. Use Id,Width,Child for this view.
+public procedure Popover of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Width: float32;
+  Child: Views.View of TMsg
+);
+begin
+  if Buttons.BeginPopover(var Frame, Id, Width, false) then
+    Draw(var Frame, var Buffers, Composition.ScopeId(Scope, Id), Child);
+    Buttons.EndPopover(Frame.Ui);
+  end if;
+end procedure;
+
+// Draw DialogFooter in Frame under Scope with Buffers and Draw. Use Children for this view.
+public procedure DialogFooter of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Children: array of Views.View of TMsg
+);
+begin
+  Navigation.BeginFooter(Frame.Ui);
+  for Child: Views.View of TMsg in Children do
+    Draw(var Frame, var Buffers, Scope, Child);
+  end for;
+
+  Navigation.EndFooter(Frame.Ui);
+end procedure;
+
+end unit;
+

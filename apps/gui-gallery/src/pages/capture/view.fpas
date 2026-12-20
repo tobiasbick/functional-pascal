@@ -1,0 +1,113 @@
+// [Documentation](../../../README.md#capture)
+
+unit Pages.Capture.View;
+
+uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Capture.State as Local;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Local.Message;
+
+function Zone(Id: string; Style: Cap.Drop): View;
+begin
+  return View.Dropzone(
+    Id, Style, function(E: Cap.Event): Local.Message begin
+      return Local.Message.FileAction(Id, E);
+    end function
+  );
+end function;
+
+// Show the CUI targets, LastFile from the main dropzone and the signature pad.
+public function Sections(LastFile: string): array of View;
+begin
+  const Fill: Layout.BoxOptions := Layout.BoxOptions(Width := Layout.Extent.Fill);
+  var Items: array of View := [
+    SectionsUi.Section('Dropzone', 'Drop files from your desktop, or click to browse.'),
+    Zone(
+      'files',
+      Cap.Drop(Description := 'PNG, JPG or PDF, up to 25 MB', Accept := 'png;jpg;jpeg;pdf')
+    ),
+    View.Container(
+      Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Wrap := true), [
+        View.Container(
+          Fill,
+          [
+            Zone(
+              'compact',
+              Cap.Drop(Compact := true, Title := 'Attach a file', Description := 'Any type')
+            )
+          ]
+        ),
+        View.Container(
+          Fill,
+          [
+            Zone(
+              'images',
+              Cap.Drop(
+                Compact := true,
+                Title := 'Add images',
+                Description := 'PNG or JPG',
+                Icon := Icons.Image,
+                Accept := 'png;jpg;jpeg'
+              )
+            )
+          ]
+        )
+      ]
+    )
+  ];
+  if LastFile <> '' then
+    Items := Items + [
+      View.StyledText(
+        LastFile,
+        Nav.TextStyle(Points := 12.0, Color := Layout.Color.Theme(Layout.ColorRole.TextMuted))
+      )
+    ];
+  end if;
+
+  return Items + [
+    SectionsUi.Section('Avatar upload', 'Drop an image on the avatar.'),
+    View.Container(
+      Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 20.0, Align := Layout.Alignment.Center), [
+        View.AvatarUpload(
+          'avatar',
+          Cap.Photo(Name := 'Maya Okafor', Size := 88.0),
+          function(E: Cap.Event): Local.Message begin
+            return Local.Message.FileAction('avatar', E);
+          end function
+        ),
+        View.Container(
+          Layout.BoxOptions(Gap := 4.0),
+          [
+            View.Text('Profile photo'),
+            View.StyledText(
+              'At least 256 by 256 pixels.',
+              Nav.TextStyle(Color := Layout.Color.Theme(Layout.ColorRole.TextSecondary))
+            )
+          ]
+        )
+      ]
+    ),
+    SectionsUi.Section(
+      'Signature',
+      'Draw with the mouse or a pen. Faster strokes are thinner, like ink.'
+    ),
+    View.Container(
+      Layout.BoxOptions(Width := Layout.Extent.Fixed(520.0)), [
+        View.SignaturePad(
+          'signature', Cap.Pad(Height := 180.0), function(E: Cap.Ink): Local.Message begin
+            return Local.Message.Signed(E);
+          end function
+        )
+      ]
+    )
+  ];
+end function;
+
+end unit;
+

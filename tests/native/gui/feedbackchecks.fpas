@@ -1,0 +1,220 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/feedback.md)
+
+unit Gui.FeedbackChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Feedback.Native as Api;
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+procedure Move(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui_input_mouse_move';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+function Identity(Value: boolean): boolean;
+begin
+  return Value;
+end function;
+
+procedure Upload();
+  function Frame(
+    Ui: Raw.Context;
+    var State: F.Status;
+    var Buffers: Editors.Table;
+    Focus: option of string
+  ): int64;
+  begin
+    BeginFrame(Ui, 0.016);
+    const Tree: Gui.View of boolean := Gui.View.Column(
+      [
+        Gui.View.StyledButton(
+          'upload-button',
+          'Upload',
+          Nav.ButtonStyle(Disabled := State = F.Status.Busy),
+          true
+        ),
+        Gui.View.StatusSpinner('upload', State, 18.0),
+        Gui.View.EmptyState(
+          'create-project',
+          'No projects',
+          F.EmptyStyle(Action := 'New project'),
+          false
+        )
+      ]
+    );
+    const Messages: array of boolean := Render.Paint(
+      Ui,
+      Mapping.MapView(Tree, Identity, ''),
+      var Buffers,
+      1,
+      Focus,
+      false,
+      Some(16.0),
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+    for Message: boolean in Messages do
+      if Message then
+        State := F.Status.Busy;
+      end if;
+    end for;
+
+    return Messages.Length();
+  end function;
+
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 1000.0, 2400.0, 1.0);
+  var State: F.Status := F.Status.Idle;
+  var Buffers: Editors.Table := Editors.Open();
+  Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+  var Expected: F.Status := F.Status.Success;
+  for Id: string in ['upload-button', 'upload-button', 'create-project'] do
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, Some(Id)));
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+    Key(Ui, 2, true, 0);
+    Assert.Equal(1, Frame(Ui, var State, var Buffers, None));
+    Key(Ui, 2, false, 0);
+    Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+    if Id = 'upload-button' then
+      Assert.IsTrue(State = F.Status.Busy);
+      Key(Ui, 2, true, 0);
+      Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+      Key(Ui, 2, false, 0);
+      State := Expected;
+      Expected := F.Status.Failed;
+      Assert.Equal(0, Frame(Ui, var State, var Buffers, None));
+    end if;
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+end procedure;
+
+function Direct(Ui: Raw.Context; Warning: boolean): boolean;
+begin
+  const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Box.Store(0, Raw.BoxOptions(Width := Fill, Height := Fill, Padding := 16.0, Gap := 8.0));
+  discard Raw.Box(Ui, Box.Address());
+  const Label: cpointer of C.Char := Raw.FrameText(Ui, 'Storage').Unwrap();
+  var Activated: boolean := false;
+  if Warning then
+    using const Data: C.Block of Api.AlertOptions := C.Allocate(1);
+    Data.Store(0, Api.AlertOptions(Dismissible := true));
+    Activated := not Api.Alert(Ui, Label, Data.Address());
+  else
+    using const Empty: C.Block of Api.EmptyOptions := C.Allocate(1);
+    Empty.Store(0, Api.EmptyOptions(Action := Raw.FrameText(Ui, 'New project')));
+    Activated := Api.EmptyState(Ui, Label, Empty.Address());
+  end if;
+
+  Raw.EndBox(Ui);
+  return Activated;
+end function;
+
+function Lift(Value: boolean): int64;
+begin
+  return if Value then
+    1
+  else
+    0
+  end if;
+end function;
+
+procedure Click(Warning: boolean; X: float32; Y: float32);
+begin
+  const Expected: Raw.Context := Create(None).Unwrap();
+  const Actual: Raw.Context := Create(None).Unwrap();
+  var Buffers: Editors.Table := Editors.Open();
+  const View: Gui.View of boolean := if Warning then
+    Gui.View.Alert('notice', 'Storage', F.AlertStyle(), Some(true))
+  else
+    Gui.View.EmptyState('empty', 'Storage', F.EmptyStyle(Action := 'New project'), true)
+  end if;
+  var Count: int64 := 0;
+  for Step: int64 := 0 to 3 do
+    for Ui: Raw.Context in [Expected, Actual] do
+      Size(Ui, 760.0, 480.0, 1.0);
+      if Step = 1 then
+        Move(Ui, X, Y);
+      elsif Step >= 2 then
+        Mouse(Ui, 0, Step = 2);
+      end if;
+
+      BeginFrame(Ui, 0.016);
+    end for;
+    const Hit: boolean := Direct(Expected, Warning);
+    EndFrame(Expected);
+    const Messages: array of int64 := Render.Paint(
+      Actual,
+      Mapping.MapView(View, Lift, ''),
+      var Buffers,
+      1,
+      None,
+      false,
+      Some(16.0),
+      []
+    ).Unwrap();
+    EndFrame(Actual);
+    Assert.Equal(Lift(Hit), Messages.Length());
+    if Hit then
+      Assert.Equal(1, Messages[0]);
+    end if;
+
+    Count := Count + Messages.Length();
+  end for;
+
+  Assert.Equal(1, Count);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Expected);
+  Destroy(Actual);
+end procedure;
+
+// Compare native pointer actions and exercise keyboard activation on the upload control.
+public procedure Run();
+begin
+  Click(true, 716.0, 44.0);
+  Click(false, 380.0, 117.0);
+  Upload();
+end procedure;
+
+end unit;
+

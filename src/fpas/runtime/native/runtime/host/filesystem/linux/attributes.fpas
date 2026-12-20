@@ -1,0 +1,87 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Linux.Attributes;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function SetTimes(File: int32; Times: Mem.Address): int32 external LibC name 'futimens';
+
+@Rt.Routine
+function SetMode(File: int32; Mode: uint32): int32 external LibC name 'fchmod';
+
+// Set Mode on File from Value and Fraction. Use Reply for scratch space and errors.
+@Rt.Routine
+public procedure Update(
+  File: int32;
+  Reply: Mem.Address;
+  Mode: uint64;
+  Value: uint64;
+  Fraction: uint64
+);
+begin
+  const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if LinuxStat.File(File, Info) <> cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return;
+  end if;
+  const Permissions: uint64 := LinuxStat.Mode(Info);
+  const Kind: uint64 := Permissions and cast 61440 as uint64;
+  if Kind <> cast 32768 as uint64 and Kind <> cast 16384 as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+
+  if Mode < cast 2 as uint64 then
+    if Fraction >= cast 1000000000 as uint64 then
+      Faults.Local(Reply, cast 2 as uint64);
+      return;
+    end if;
+
+    // Two timespec values. UTIME_OMIT preserves the other timestamp.
+    Mem.Zero(Info, cast 32 as uint64);
+    Mem.StoreU64(Info, cast 8 as uint64, cast 1073741822 as uint64);
+    Mem.StoreU64(Info, cast 24 as uint64, cast 1073741822 as uint64);
+    const Offset: uint64 := Mode * cast 16 as uint64;
+    Mem.StoreU64(Info, Offset, Value);
+    Mem.StoreU64(Info, Offset + cast 8 as uint64, Fraction);
+    if SetTimes(File, Info) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+  else
+    const Bits: uint64 := Permissions and cast 4095 as uint64;
+    var Next: uint64 := Bits;
+    if Mode = cast 2 as uint64 then
+      Next := if Value <> cast 0 as uint64 then
+        Bits and (cast 4095 as uint64 xor cast 146 as uint64)
+      else
+        Bits or cast 128 as uint64
+      end if;
+    elsif Mode = cast 3 as uint64 then
+      Next := if Value <> cast 0 as uint64 then
+        Bits or cast 64 as uint64
+      else
+        Bits and (cast 4095 as uint64 xor cast 73 as uint64)
+      end if;
+    else
+      Faults.Local(Reply, cast 7 as uint64);
+      return;
+    end if;
+
+    if SetMode(File, cast Next as uint32) <> cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

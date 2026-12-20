@@ -1,0 +1,82 @@
+// [Documentation](../../../docs/pascal/std/math/integer.md)
+
+program IntegerOverflow;
+
+uses Std.Math.Integer as Integer;
+
+procedure Bounds of T(Low: T; High: T);
+where T: Integral;
+begin
+  const Zero: T := cast 0 as T;
+  const One: T := cast 1 as T;
+  const Two: T := cast 2 as T;
+  if (Integer.WrappingAdd(High, One) <> Low)
+    or (Integer.WrappingSubtract(Low, One) <> High)
+    or (Integer.WrappingMultiply(High, Two) <> (not One))
+    or (Integer.WrappingMultiply(High, High) <> One)
+  then
+    panic('Wrong low bits');
+  end if;
+
+  if not (Integer.CheckedAdd(High, One) is None)
+    or not (Integer.CheckedSubtract(Low, One) is None)
+    or not (Integer.CheckedMultiply(High, Two) is None)
+    or not (Integer.CheckedMultiply(High, High) is None)
+  then
+    panic('Missed overflow');
+  end if;
+
+  if (Integer.CheckedMultiply(Low, Zero) <> Some(Zero))
+    or (Integer.CheckedMultiply(High, One) <> Some(High))
+    or (Integer.CheckedAdd(Zero, High) <> Some(High))
+    or (Integer.CheckedAdd(Zero, Low) <> Some(Low))
+    or (Integer.CheckedSubtract(High, High) <> Some(Zero))
+    or (Integer.CheckedSubtract(Low, Low) <> Some(Zero))
+    or (Integer.WrappingAdd(High, High) <> (not One))
+    or (Integer.WrappingAdd(Low, Low) <> Zero)
+    or (Integer.CheckedSubtract(High, One) <> Some(High - One))
+    or (Integer.CheckedAdd(Low, One) <> Some(Low + One))
+  then
+    panic('Unexpected overflow');
+  end if;
+
+  if Low < Zero then
+    const MinusOne: T := Zero - One;
+    if (Integer.WrappingMultiply(Low, MinusOne) <> Low)
+      or not (Integer.CheckedMultiply(Low, MinusOne) is None)
+      or not (Integer.CheckedMultiply(MinusOne, Low) is None)
+      or not (Integer.CheckedAdd(Low, MinusOne) is None)
+      or not (Integer.CheckedSubtract(High, MinusOne) is None)
+      or not (Integer.CheckedAdd(MinusOne, Low) is None)
+      or not (Integer.CheckedSubtract(Zero, Low) is None)
+      or (Integer.CheckedAdd(High, Low) <> Some(MinusOne))
+      or (Integer.CheckedSubtract(MinusOne, Low) <> Some(High))
+      or (Integer.WrappingSubtract(Zero, Low) <> Low)
+      or (Integer.WrappingAdd(MinusOne, Low) <> High)
+      or (Integer.CheckedMultiply(Low, One) <> Some(Low))
+      or (Integer.CheckedMultiply(Two, MinusOne) <> Some(Zero - Two))
+      or (Integer.CheckedMultiply(MinusOne, MinusOne) <> Some(One))
+    then
+      panic('Incorrect signed boundary');
+    end if;
+  end if;
+end procedure;
+
+begin
+  Bounds(cast -128 as int8, cast 127 as int8);
+  Bounds(cast -32768 as int16, cast 32767 as int16);
+  Bounds(cast -2147483648 as int32, cast 2147483647 as int32);
+  Bounds(-9223372036854775808, 9223372036854775807);
+  Bounds(
+    cast -170141183460469231731687303715884105728 as int128,
+    cast 170141183460469231731687303715884105727 as int128
+  );
+  Bounds(cast 0 as uint8, cast 255 as uint8);
+  Bounds(cast 0 as uint16, cast 65535 as uint16);
+  Bounds(cast 0 as uint32, cast 4294967295 as uint32);
+  Bounds(cast 0 as uint64, cast $FFFFFFFFFFFFFFFF as uint64);
+  Bounds(cast 0 as uint128, cast $FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF as uint128);
+end;
+
+end program;
+

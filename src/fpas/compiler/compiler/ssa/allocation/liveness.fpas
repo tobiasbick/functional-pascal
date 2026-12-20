@@ -1,0 +1,368 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Allocation.Liveness;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Closed live intervals and sorted call program points for linear-scan register allocation.
+public type Intervals = record
+  // First program point where each SSA value is live.
+  public Starts: array of int64 := [];
+  // Last program point where each SSA value is live (-1 if unused).
+  public Ends: array of int64 := [];
+  // Sorted program points of instructions or terminators that clobber caller-saved registers.
+  public Calls: array of int64 := [];
+  // Flat bitset of the values live at the end of each block (BCount * LiveOutWords words).
+  public LiveOut: array of uint64 := [];
+  // Number of 64-bit words per block in LiveOut.
+  public LiveOutWords: int64 := 0;
+end record;
+
+// Report whether Step runs without a call, so the runtime cannot inspect the frame during it.
+// When InlineReads is true, inline object reads (whose cold trap aborts) count as call-free.
+public function CallFree(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  InlineReads: boolean
+): boolean;
+begin
+  const K: uint64 := Step.Kind;
+  if (K = Op.ConstBits) or (K = Op.CopyValue) or (K = Op.BoolNot) or (K = Op.InMask) or (K =
+    Op.StaticText)
+    or (K = Op.RuntimeCallback) or (K = Op.RuntimeStack) or (K = Op.LoadU64) or (K = Op.LoadU8)
+    or (K = Op.LoadAddress) or (K = Op.StoreU64) or (K = Op.StoreU8) or (K = Op.StoreAddress)
+    or (K = Op.Sse32) or (K = Op.InitElement) or (K = Op.Share)
+  then
+    return true;
+  elsif InlineReads and ((K = Op.GetField) or (K = Op.GetTag) or (K = Op.EnumOrdinal)
+    or (K = Op.ProvenElementRead)
+    or (((K = Op.Length) or (K = Op.GetIndex)) and (Step.Aux0 = cast 1 as uint64)))
+  then
+    return true;
+  elsif (K = Op.LoadConst) and Step.HasBits then
+    return true;
+  elsif ((K = Op.SlotLoad) or (K = Op.SlotStore) or (K = Op.SlotClear))
+    and (Step.Aux1 = cast 0 as uint64)
+  then
+    return true;
+  elsif (Step.Destination >= 0) and (Graph.ValueTypes[Step.Destination] = Op.TypeFloat64)
+    and (K in [Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.Neg])
+  then
+    return true;
+  elsif K in [
+    Op.Add, Op.Sub, Op.Mul, Op.Neg, Op.IntegerDivide, Op.Modulo, Op.BitAnd, Op.BitOr, Op.BitXor,
+    Op.BitNot, Op.ShiftLeft, Op.ShiftRight
+  ]
+  then
+    return (Step.Destination >= 0) and Op.IsMachineInt(Graph.ValueTypes[Step.Destination]);
+  elsif K = Op.Compare then
+    return Op.IsUnboxedScalar(Graph.ValueTypes[Step.Inputs[0]]);
+  elsif K = Op.Convert then
+    const Dst: uint64 := Graph.ValueTypes[Step.Destination];
+    const Src: uint64 := Graph.ValueTypes[Step.Inputs[0]];
+    return (Op.IsMachineInt(Dst) and Op.IsMachineInt(Src))
+      or ((Dst = Op.TypeInt64) and (Src = Op.TypeChar))
+      or ((Dst = Op.TypeFloat64) and (Src = Op.TypeInt64))
+      or ((Dst = Op.TypeInt64) and (Src = Op.TypeFloat64))
+      or ((Dst = Op.TypeAddress) and (Src = Op.TypeUInt64))
+      or ((Dst = Op.TypeUInt64) and (Src = Op.TypeAddress));
+  end if;
+
+  return false;
+end function;
+
+procedure Extend(Starts: Mem.Address; Ends: Mem.Address; Id: int64; Pos: int64);
+begin
+  if Pos < Scratch.GetIdx(Starts, Id) then
+    Scratch.SetIdx(Starts, Id, Pos);
+  end if;
+
+  if Pos > Scratch.GetIdx(Ends, Id) then
+    Scratch.SetIdx(Ends, Id, Pos);
+  end if;
+end procedure;
+
+// Update the slot bitset in Cur at word Offset to the state before Step.
+// Addressed slots remain in the permanent bitmap. Only direct accesses change these bits.
+public procedure BeforeSlot(Step: Ssa.Instruction; Cur: Mem.Address; Offset: int64);
+requires Offset >= 0;
+begin
+  if (Step.Kind = Op.SlotLoad) or ((Step.Kind = Op.Share) and (Step.Inputs.Length() = 0)) then
+    Scratch.BitSet(Cur, Offset, cast Step.Aux0 as int64);
+  elsif Step.Kind in [Op.SlotStore, Op.SlotClear] then
+    Scratch.BitClear(Cur, Offset, cast Step.Aux0 as int64);
+  end if;
+end procedure;
+
+procedure SolveRows(
+  Graph: Ssa.Graph;
+  LiveIn: Mem.Address;
+  LiveOut: Mem.Address;
+  Words: int64;
+  Slots: boolean
+);
+begin
+  if Words = 0 then
+    return;
+  end if;
+
+  const N: int64 := Graph.Blocks.Length();
+  using const Storage: Scratch.Region := Scratch.Reserve(5 * N + Words);
+  const Cur: Mem.Address := Storage.Base;
+  const Work: Mem.Address := Scratch.Slice(Storage, Words, N);
+  const Pending: Mem.Address := Scratch.Slice(Storage, Words + N, N);
+  const Heads: Mem.Address := Scratch.Slice(Storage, Words + 2 * N, N);
+  const Links: Mem.Address := Scratch.Slice(Storage, Words + 3 * N, 2 * N);
+
+  // The initial descending sweep solves forward edges without building the predecessor index.
+  var Count: int64 := 0;
+  var Next: int64 := N;
+  while (Next > 0) or (Count > 0) do
+    const Initial: boolean := Next > 0;
+    var B: int64 := 0;
+    if Initial then
+      Next := Next - 1;
+      B := Next;
+    else
+      Count := Count - 1;
+      B := Scratch.GetIdx(Work, Count);
+      Scratch.SetBool(Pending, B, false);
+    end if;
+
+    const Body: Ssa.Block := Graph.Blocks[B];
+    const Base: int64 := B * Words;
+    var Revisit: boolean := false;
+    // The first edge supplies the initial row. Only a branch needs a union.
+    const Edges: array of Ssa.Edge := Body.Edges;
+    if Edges.Length() = 0 then
+      Scratch.BitZero(Cur, 0, Words);
+    else
+      Scratch.BitCopy(Cur, 0, LiveIn, Edges[0].Target * Words, Words);
+    end if;
+
+    for E: int64 := 0 to Edges.Length() - 1 do
+      const Edge: Ssa.Edge := Edges[E];
+      Revisit := Revisit or (Edge.Target <= B);
+      if E > 0 then
+        Scratch.BitOr(Cur, 0, LiveIn, Edge.Target * Words, Words);
+      end if;
+
+      if not Slots then
+        for Arg: int64 in Edge.Arguments do
+          Scratch.BitSet(Cur, 0, Arg);
+        end for;
+      end if;
+    end for;
+
+    if Slots then
+      for I: int64 := Body.Operations.Length() - 1 downto 0 do
+        BeforeSlot(Body.Operations[I], Cur, 0);
+      end for;
+    else
+      if LiveOut <> Mem.NullAddress then
+        Scratch.BitCopy(LiveOut, Base, Cur, 0, Words);
+      end if;
+
+      if Body.Operand >= 0 then
+        Scratch.BitSet(Cur, 0, Body.Operand);
+      end if;
+
+      for I: int64 := Body.Operations.Length() - 1 downto 0 do
+        const Step: Ssa.Instruction := Body.Operations[I];
+        if Step.Destination >= 0 then
+          Scratch.BitClear(Cur, 0, Step.Destination);
+        end if;
+
+        for Id: int64 in Step.Inputs do
+          Scratch.BitSet(Cur, 0, Id);
+        end for;
+      end for;
+
+      for P: int64 in Body.Parameters do
+        Scratch.BitClear(Cur, 0, P);
+      end for;
+    end if;
+
+    if Initial then
+      Scratch.BitCopy(LiveIn, Base, Cur, 0, Words);
+      if Revisit then
+        Scratch.SetBool(Pending, B, true);
+        Scratch.SetIdx(Work, Count, B);
+        Count := Count + 1;
+      end if;
+
+      if (Next = 0) and (Count > 0) then
+        Flow.IndexPredecessors(Graph.Blocks, Heads, Links);
+      end if;
+    elsif Scratch.BitCopyDiff(LiveIn, Base, Cur, 0, Words) then
+      // Only predecessors read this row. Schedule each once, even on parallel edges.
+      var Link: int64 := Scratch.GetIdx(Heads, B);
+      while Link >= 0 do
+        const Pred: int64 := Link div 2;
+        if not Scratch.GetBool(Pending, Pred) then
+          Scratch.SetBool(Pending, Pred, true);
+          Scratch.SetIdx(Work, Count, Pred);
+          Count := Count + 1;
+        end if;
+
+        Link := Scratch.GetIdx(Links, Link);
+      end while;
+    end if;
+  end while;
+end procedure;
+
+// Compute boundary liveness for Graph. LiveIn and LiveOut start with Words zeroed words per block.
+// LiveIn excludes block parameters. LiveOut includes edge arguments. Before SSA construction,
+// registers have no block parameters or edge arguments and the caller passes a null LiveOut.
+public procedure Solve(Graph: Ssa.Graph; LiveIn: Mem.Address; LiveOut: Mem.Address; Words: int64);
+requires Graph.Blocks.Length() > 0;
+requires Words = (Graph.ValueTypes.Length() + 63) div 64;
+begin
+  // In verified SSA all values in a single block are local definitions or entry parameters.
+  if (LiveOut <> Mem.NullAddress) and (Graph.Blocks.Length() = 1) then
+    return;
+  end if;
+
+  SolveRows(Graph, LiveIn, LiveOut, Words, false);
+end procedure;
+
+// Return the live frame slots at each block entry in Graph. Words is the row width, or zero to
+// skip slot tracking. Free the result with Scratch.Free after the last stack map.
+public function LiveSlots(Graph: Ssa.Graph; Words: int64): Mem.Address;
+requires Graph.Blocks.Length() > 0;
+requires (Words = 0) or (Words = (Graph.Slots.Length() + 63) div 64);
+ensures (Rows: Mem.Address): (Rows = Mem.NullAddress) = (Words = 0);
+begin
+  if Words = 0 then
+    return Mem.NullAddress;
+  end if;
+  const Live: Mem.Address := Scratch.NewU64(Words * Graph.Blocks.Length());
+  SolveRows(Graph, Live, Mem.NullAddress, Words, true);
+  return Live;
+end function;
+
+// Compute 64-bit bitset liveness, closed live intervals, and call points for Graph.
+public function Compute(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Poll: boolean;
+  InlineReads: boolean
+): Intervals;
+requires Graph.Blocks.Length() > 0;
+begin
+  const N: int64 := Graph.ValueTypes.Length();
+  const BCount: int64 := Graph.Blocks.Length();
+  const BlockStart: Mem.Address := Scratch.NewIdx(BCount);
+  const BlockEnd: Mem.Address := Scratch.NewIdx(BCount);
+  const CallsList: Mem.Address := Scratch.NewList(BCount * 2 + 8);
+  var Pos: int64 := 0;
+  for B: int64 := 0 to BCount - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    Scratch.SetIdx(BlockStart, B, Pos);
+    Pos := Pos + 1;
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      if not CallFree(Prog, Graph, Body.Operations[I], InlineReads) then
+        Scratch.Push(CallsList, Pos);
+      end if;
+
+      Pos := Pos + 1;
+    end for;
+
+    Scratch.SetIdx(BlockEnd, B, Pos);
+    if (Poll and Body.Backward) or (Body.Terminator = Op.TermReturn)
+      or (Body.Terminator = Op.TermReturnVoid) or (Body.Terminator = Op.TermRaise)
+      or (Body.Terminator = Op.TermRawAbort)
+    then
+      Scratch.Push(CallsList, Pos);
+    end if;
+
+    Pos := Pos + 1;
+  end for;
+
+  const Words: int64 := (N + 63) div 64;
+  const LiveIn: Mem.Address := Scratch.NewU64(BCount * Words);
+  const LiveOut: Mem.Address := Scratch.NewU64(BCount * Words);
+  Solve(Graph, LiveIn, LiveOut, Words);
+  const Starts: Mem.Address := Scratch.NewIdx(N);
+  const Ends: Mem.Address := Scratch.NewIdx(N);
+  for V: int64 := 0 to N - 1 do
+    Scratch.SetIdx(Starts, V, Pos + 1);
+  end for;
+
+  for B: int64 := 0 to BCount - 1 do
+    const Body: Ssa.Block := Graph.Blocks[B];
+    const S: int64 := Scratch.GetIdx(BlockStart, B);
+    const E: int64 := Scratch.GetIdx(BlockEnd, B);
+    const Base: int64 := B * Words;
+    for W: int64 := 0 to Words - 1 do
+      var InWord: uint64 := Scratch.GetU64(LiveIn, Base + W);
+      var OutWord: uint64 := Scratch.GetU64(LiveOut, Base + W);
+      const WordBase: int64 := W * 64;
+      var Bit: int64 := 0;
+      while (InWord <> cast 0 as uint64) or (OutWord <> cast 0 as uint64) do
+        if (InWord and cast 1 as uint64) <> cast 0 as uint64 then
+          Extend(Starts, Ends, WordBase + Bit, S);
+        end if;
+
+        if (OutWord and cast 1 as uint64) <> cast 0 as uint64 then
+          Extend(Starts, Ends, WordBase + Bit, E);
+        end if;
+
+        InWord := InWord shr cast 1 as uint64;
+        OutWord := OutWord shr cast 1 as uint64;
+        Bit := Bit + 1;
+      end while;
+    end for;
+
+    for P: int64 in Body.Parameters do
+      Extend(Starts, Ends, P, S);
+    end for;
+
+    for I: int64 := 0 to Body.Operations.Length() - 1 do
+      const P: int64 := S + 1 + I;
+      const Step: Ssa.Instruction := Body.Operations[I];
+      if Step.Destination >= 0 then
+        Extend(Starts, Ends, Step.Destination, P);
+      end if;
+
+      for Id: int64 in Step.Inputs do
+        Extend(Starts, Ends, Id, P);
+      end for;
+    end for;
+
+    if Body.Operand >= 0 then
+      Extend(Starts, Ends, Body.Operand, E);
+    end if;
+
+    for Edge: Ssa.Edge in Body.Edges do
+      for Arg: int64 in Edge.Arguments do
+        Extend(Starts, Ends, Arg, E);
+      end for;
+    end for;
+  end for;
+
+  const Result: Intervals := Intervals(
+    Starts := Scratch.IdxToArray(Starts, N),
+    Ends := Scratch.IdxToArray(Ends, N),
+    Calls := Scratch.IdxToArray(Scratch.ListBase(CallsList), Scratch.ListCount(CallsList)),
+    LiveOut := Scratch.U64SliceToArray(LiveOut, 0, BCount * Words),
+    LiveOutWords := Words
+  );
+  Scratch.Free(BlockStart);
+  Scratch.Free(BlockEnd);
+  Scratch.FreeList(CallsList);
+  Scratch.Free(LiveIn);
+  Scratch.Free(LiveOut);
+  Scratch.Free(Starts);
+  Scratch.Free(Ends);
+  return Result;
+end function;
+
+end unit;
+

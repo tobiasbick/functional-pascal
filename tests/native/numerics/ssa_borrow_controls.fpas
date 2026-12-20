@@ -1,0 +1,85 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program BorrowControls;
+
+var Counter: int64 := 0;
+
+procedure Bump(var Value: int64);
+begin
+  Value := Value + 1;
+end procedure;
+
+procedure SetPair(var A: int64; var B: int64);
+begin
+  A := 2;
+  B := 5;
+end procedure;
+
+function GlobalRoot(): int64;
+begin
+  Bump(var Counter);
+  return Counter;
+end function;
+
+function IndexedRoot(): int64;
+begin
+  var Items: array of int64 := [8];
+  Bump(var Items[0]);
+  return Items[0];
+end function;
+
+function TwoBorrows(Start: int64): int64;
+begin
+  var A: int64 := Start;
+  var B: int64 := Start;
+  SetPair(var A, var B);
+  return A + B;
+end function;
+
+procedure AccumulateLoop(var Target: int64; Steps: int64);
+begin
+  for I: int64 := 1 to Steps do
+    Target := Target + I;
+  end for;
+end procedure;
+
+function LoopedBorrow(Count: int64): int64;
+begin
+  var Total: int64 := 0;
+  for Step: int64 := 1 to Count do
+    AccumulateLoop(var Total, Step);
+  end for;
+
+  return Total;
+end function;
+
+// The first address use comes after both a loop header and a short-circuit branch.
+function LateAddress(Start: int64): int64;
+begin
+  var Total: int64 := Start;
+  var I: int64 := 0;
+  repeat
+    I := I + 1;
+    if (I = 2) or (I = 4) then
+      continue;
+    end if;
+
+    Total := Total + I;
+    if I = 3 then
+      Bump(var Total);
+    end if;
+  until I = 4;
+
+  return Total + Total;
+end function;
+
+begin
+  if (GlobalRoot() <> 1) or (IndexedRoot() <> 9) or (TwoBorrows(0) <> 7)
+    or (LoopedBorrow(4) <> 20) or (LateAddress(16) <> 42)
+  then
+    panic('Incorrect result for a general borrow');
+  end if;
+end;
+
+end program;
+

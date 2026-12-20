@@ -1,0 +1,154 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md)
+
+unit Native.Runtime.Host.Children.Posix.Signals;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+// Clear the supplied Linux signal set.
+@Rt.Routine
+public function Empty(Set: Mem.Address): int32 external LibC name 'sigemptyset';
+
+// Fill the supplied Linux signal set.
+@Rt.Routine
+public function Fill(Set: Mem.Address): int32 external LibC name 'sigfillset';
+
+// Include Signal in the supplied set.
+@Rt.Routine
+public function Add(Set: Mem.Address; Signal: int32): int32 external LibC name 'sigaddset';
+
+// Block Set for the current thread. Save the original set to Previous.
+@Rt.Routine
+public function Mask(
+  How: int32;
+  Set: Mem.Address;
+  Previous: Mem.Address
+): int32 external LibC name 'pthread_sigmask';
+
+@Rt.Routine
+function Pending(Set: Mem.Address): int32 external LibC name 'sigpending';
+
+@Rt.Routine
+function Contains(Set: Mem.Address; Signal: int32): int32 external LibC name 'sigismember';
+
+@Rt.Routine
+function Consume(Set: Mem.Address; Signal: Mem.Address): int32 external LibC name 'sigwait';
+
+@Rt.Routine
+function Write(File: int32; Bytes: Mem.Address; Length: uint64): int64 external LibC name 'write';
+
+// Return the foreground group of standard input, or -1 on failure.
+@Rt.Routine
+public function TerminalGroup(File: int32): int32 external LibC name 'tcgetpgrp';
+
+// Return the process group of the current process.
+@Rt.Routine
+public function CurrentGroup(): int32 external LibC name 'getpgrp';
+
+@Rt.Routine
+function ChangeTerminalGroup(File: int32; Group: int32): int32 external LibC name 'tcsetpgrp';
+
+// Set the terminal foreground group with SIGTTOU blocked. Return an errno value or zero.
+// Scratch holds two Linux sigset_t values.
+@Rt.Routine
+public function Foreground(Group: int32; Scratch: Mem.Address): uint64;
+begin
+  const Previous: Mem.Address := Addressing.At(Scratch, cast 128 as uint64);
+  discard Empty(Scratch);
+  discard Add(Scratch, cast 22 as int32); // SIGTTOU.
+  const Blocked: int32 := Mask(cast 0 as int32, Scratch, Previous);
+  if Blocked <> cast 0 as int32 then
+    return cast Blocked as uint64;
+  end if;
+  const Code: uint64 := if ChangeTerminalGroup(cast 0 as int32, Group) = cast 0 as int32 then
+    cast 0 as uint64
+  else
+    Faults.Last()
+  end if;
+  discard Mask(cast 2 as int32, Previous, Mem.NullAddress);
+  return Code;
+end function;
+
+@Rt.Routine
+function WriteBlocked(
+  File: int32;
+  Data: Mem.Address;
+  Size: uint64;
+  Set: Mem.Address;
+  PendingSet: Mem.Address
+): uint64;
+begin
+  if Pending(PendingSet) <> cast 0 as int32 then
+    return cast $ffffffffffffffff as uint64;
+  end if;
+  const WasPending: boolean := Contains(PendingSet, cast 13 as int32) = cast 1 as int32;
+  while true do
+    const Count: int64 := Write(File, Data, Size);
+    if Count >= cast 0 as int64 then
+      return cast Count as uint64;
+    end if;
+    const Code: uint64 := Faults.Last();
+    if Code <> cast 4 as uint64 then
+      if Code = cast 11 as uint64 then
+        return cast 0 as uint64;
+      end if;
+
+      if Code = cast 32 as uint64 and not WasPending and Pending(
+        PendingSet
+      ) = cast 0 as int32 and Contains(
+        PendingSet,
+        cast 13 as int32
+      ) = cast 1 as int32
+      then
+        discard Consume(Set, PendingSet);
+      end if;
+
+      return cast $ffffffffffffffff as uint64;
+    end if;
+  end while;
+
+  return cast 0 as uint64;
+end function;
+
+// Write bytes to a nonblocking stdin descriptor. Consume only a SIGPIPE raised by this write.
+// Return a byte count, zero when busy, or an I/O failure in Reply. Scratch holds three signal sets.
+@Rt.Routine
+public function Send(
+  File: int32;
+  Data: Mem.Address;
+  Size: uint64;
+  Scratch: Mem.Address;
+  Reply: Mem.Address
+): uint64;
+begin
+  discard Empty(Scratch);
+  discard Add(Scratch, cast 13 as int32); // SIGPIPE.
+  const Previous: Mem.Address := Addressing.At(Scratch, cast 128 as uint64);
+  if Mask(cast 0 as int32, Scratch, Previous) <> cast 0 as int32 then
+    Faults.Local(Reply, cast 4 as uint64);
+    return cast 0 as uint64;
+  end if;
+  const Count: uint64 := WriteBlocked(
+    File,
+    Data,
+    Size,
+    Scratch,
+    Addressing.At(Scratch, cast 256 as uint64)
+  );
+  discard Mask(cast 2 as int32, Previous, Mem.NullAddress);
+  if Count = cast $ffffffffffffffff as uint64 then
+    Faults.Local(Reply, cast 4 as uint64);
+    return cast 0 as uint64;
+  end if;
+
+  return Count;
+end function;
+
+end unit;
+

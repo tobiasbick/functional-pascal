@@ -1,0 +1,233 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-numerics.md)
+
+unit Native.Runtime.Numbers.Rounding;
+
+uses Native.Runtime.Numbers.Limbs as Big;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function PowerOfTen(Digits: uint64): uint64;
+begin
+  var Value: uint64 := cast 1 as uint64;
+  var Left: uint64 := Digits;
+  while Left <> cast 0 as uint64 do
+    Value := Value * cast 10 as uint64;
+    Left := Left - cast 1 as uint64;
+  end while;
+
+  return Value;
+end function;
+
+// Multiply Value by Radix^Digits. Radix must be two or ten.
+@Rt.Routine
+public procedure Grow(Value: Mem.Address; Radix: uint64; Digits: uint64);
+begin
+  if Radix = cast 2 as uint64 then
+    Big.ShiftLeft(Value, Digits);
+    return;
+  end if;
+  var Left: uint64 := Digits;
+  while Left >= cast 9 as uint64 do
+    Big.MultiplyAdd(Value, cast 1000000000 as uint64, cast 0 as uint64);
+    Left := Left - cast 9 as uint64;
+  end while;
+
+  if Left <> cast 0 as uint64 then
+    Big.MultiplyAdd(Value, PowerOfTen(Left), cast 0 as uint64);
+  end if;
+end procedure;
+
+// Divide Value by Radix^Digits. Return whether there is a nonzero remainder.
+@Rt.Routine
+public function Drop(Value: Mem.Address; Radix: uint64; Digits: uint64): boolean;
+begin
+  if Radix = cast 2 as uint64 then
+    return Big.ShiftRight(Value, Digits);
+  end if;
+  var Left: uint64 := Digits;
+  var Sticky: boolean := false;
+  while Left >= cast 9 as uint64 and Big.Count(Value) <> cast 0 as uint64 do
+    if Big.DivideSmall(Value, cast 1000000000 as uint64) <> cast 0 as uint64 then
+      Sticky := true;
+    end if;
+
+    Left := Left - cast 9 as uint64;
+  end while;
+
+  if Left <> cast 0 as uint64 and Big.Count(Value) <> cast 0 as uint64 then
+    if Big.DivideSmall(Value, PowerOfTen(Left)) <> cast 0 as uint64 then
+      Sticky := true;
+    end if;
+  end if;
+
+  return Sticky;
+end function;
+
+@Rt.Routine
+function DigitCount(Value: Mem.Address; Radix: uint64; CopySpace: Mem.Address): int64;
+begin
+  if Radix = cast 2 as uint64 then
+    return Big.Bits(Value);
+  end if;
+
+  Big.Copy(CopySpace, Value);
+  var Digits: int64 := 0;
+  while Big.Count(CopySpace) <> cast 0 as uint64 do
+    var Tail: uint64 := Big.DivideSmall(CopySpace, cast 1000000000 as uint64);
+    if Big.Count(CopySpace) <> cast 0 as uint64 then
+      Digits := Digits + 9;
+    else
+      while Tail <> cast 0 as uint64 do
+        Digits := Digits + 1;
+        Tail := Tail div cast 10 as uint64;
+      end while;
+    end if;
+  end while;
+
+  return Digits;
+end function;
+
+// Approximate floor(log10(2) * Exponent) with an error less than one for
+// the range of binary128 and decimal exponents.
+@Rt.Routine
+function DecimalEstimate(Exponent: int64): int64;
+begin
+  const Product: int64 := Exponent * 1292913986;
+  return if Product >= 0 then
+    Product div 4294967296
+  else
+    - ((-Product + 4294967295) div 4294967296)
+  end if;
+end function;
+
+// Round Numerator / Denominator * Radix^Exponent to Precision significant
+// digits, with ties to even. Return the resulting exponent and leave the
+// coefficient in Out. Both inputs are scratch and can change. MinScale
+// bounds subnormal values.
+@Rt.Routine
+public function Nearest(
+  Numerator: Mem.Address;
+  Denominator: Mem.Address;
+  Out: Mem.Address;
+  Radix: uint64;
+  Precision: int64;
+  MinScale: int64;
+  Exponent: int64
+): int64;
+begin
+  if Big.Count(Numerator) = cast 0 as uint64 then
+    Big.SetSmall(Out, cast 0 as uint64);
+    return 0;
+  end if;
+  const Whole: boolean := Big.One(Denominator);
+  const Width: int64 := Big.Bits(Numerator);
+  if Whole and Exponent >= MinScale and Width <= 128 then
+    const Digits: int64 := DigitCount(Numerator, Radix, Out);
+    if Digits <= Precision then
+      Big.Copy(Out, Numerator);
+      if Radix = cast 10 as uint64 then
+        return Exponent;
+      end if;
+      const Room: int64 := Precision - Digits;
+      const Available: int64 := Exponent - MinScale;
+      const Shift: int64 := if Room < Available then
+        Room
+      else
+        Available
+      end if;
+      Big.ShiftLeft(Out, cast Shift as uint64);
+      return Exponent - Shift;
+    end if;
+  end if;
+
+  // Keep a guard digit below the precision and at the subnormal boundary.
+  const Difference: int64 := Width - Big.Bits(Denominator) - 1;
+  const Estimate: int64 := if Radix = cast 2 as uint64 then
+    Difference
+  else
+    DecimalEstimate(Difference)
+  end if;
+  const GuardScale: int64 := Estimate - Precision - 1;
+  const Limit: int64 := MinScale - Exponent - 1;
+  const Shift: int64 := if GuardScale < Limit then
+    Limit
+  else
+    GuardScale
+  end if;
+  if Shift > Estimate + 3 then
+    Big.SetSmall(Out, cast 0 as uint64);
+    return 0;
+  end if;
+
+  var Sticky: boolean := false;
+  if Whole then
+    Big.Copy(Out, Numerator);
+    if Shift < 0 then
+      Grow(Out, Radix, cast -Shift as uint64);
+    else
+      Sticky := Drop(Out, Radix, cast Shift as uint64);
+    end if;
+  else
+    if Shift < 0 then
+      Grow(Numerator, Radix, cast -Shift as uint64);
+    else
+      Grow(Denominator, Radix, cast Shift as uint64);
+    end if;
+
+    Sticky := Big.Divide(Out, Numerator, Denominator);
+  end if;
+
+  const Digits: int64 := DigitCount(Out, Radix, Numerator);
+  const Excess: int64 := Digits - Precision;
+  const ToMinimum: int64 := MinScale - Exponent - Shift;
+  const Removed: int64 := if Excess > ToMinimum then
+    Excess
+  else
+    ToMinimum
+  end if;
+  if Removed <= 0 then
+    return Exponent + Shift;
+  end if;
+  var RoundedScale: int64 := Exponent + Shift + Removed;
+  if Drop(Out, Radix, cast (Removed - 1) as uint64) then
+    Sticky := true;
+  end if;
+  const Guard: uint64 := Big.DivideSmall(Out, Radix);
+  const Half: uint64 := Radix div cast 2 as uint64;
+  if Guard > Half or (Guard = Half and (Sticky or Big.Odd(Out))) then
+    Big.MultiplyAdd(Out, cast 1 as uint64, cast 1 as uint64);
+    if DigitCount(Out, Radix, Numerator) > Precision then
+      discard Big.DivideSmall(Out, Radix);
+      RoundedScale := RoundedScale + 1;
+    end if;
+  end if;
+
+  return RoundedScale;
+end function;
+
+// Strip decimal zeros while keeping the exponent within MaxScale. Value is nonzero.
+@Rt.Routine
+public function StripZeros(
+  Value: Mem.Address;
+  Scratch: Mem.Address;
+  Scale: int64;
+  MaxScale: int64
+): int64;
+begin
+  var Exponent: int64 := Scale;
+  while Exponent < MaxScale do
+    Big.Copy(Scratch, Value);
+    if Big.DivideSmall(Scratch, cast 10 as uint64) <> cast 0 as uint64 then
+      return Exponent;
+    end if;
+
+    Big.Copy(Value, Scratch);
+    Exponent := Exponent + 1;
+  end while;
+
+  return Exponent;
+end function;
+
+end unit;
+

@@ -1,0 +1,247 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Behavior.Surfaces;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+
+uses App.State as Model;
+uses App.View as Scene;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Inspection as Inspect;
+uses Tests.Support.Steps as S;
+
+type Frame = Host.Presentation;
+
+type Input = Gui.Input;
+
+// Advance only the simulated frame clock. A passive surface cannot send a command.
+function Wait(var D: Gui.Driver; Before: Frame; Seconds: float32): Frame;
+begin
+  const Shot: Gui.Snapshot of Model.Message := Gui.Step(
+    var D,
+    Scene.Describe(Before.After),
+    [],
+    Seconds
+  );
+  Assert.Equal(None, Shot.Failure);
+  Assert.Empty(Shot.Messages);
+  return Frame(After := Before.After, Shot := Shot);
+end function;
+
+function Tips(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 5);
+  const Bar: Frame := S.Reveal(var D, Start, 'Bold');
+  for Name: string in [
+    'Bold',
+    'Italic',
+    'Underline',
+    'Align left',
+    'Bulleted list',
+    'Insert link'
+  ] do
+    const Tool: Gui.Control := Inspect.Item(Bar, Name);
+    Assert.Equal(Tool.Area.Width, Tool.Area.Height);
+  end for;
+  const Cold: Frame := S.Send(var D, Bar, [S.Move(Bar, 'Bold', 0.5, 0.5)]);
+  Assert.Empty(Inspect.Layers(Cold, Gui.Layer.Tooltip));
+  Assert.IsTrue(Cold.Shot.NextWakeup > 0.0);
+  const Held: Frame := Wait(var D, Cold, 0.65);
+  const First: array of Gui.Overlay := Inspect.Layers(Held, Gui.Layer.Tooltip);
+  Assert.Equal(1, First.Length());
+  Assert.Equal(Some('Bold'), First[0].Anchor);
+  Assert.IsTrue('Bold' in First[0].Texts);
+  Assert.IsTrue('Ctrl' in First[0].Texts);
+  Assert.IsTrue('B' in First[0].Texts);
+  Assert.IsTrue(First[0].Area.Y < Inspect.Item(Held, 'Bold').Area.Y);
+  const Warm: Frame := S.Send(var D, Held, [S.Move(Held, 'Align left', 0.5, 0.5)]);
+  const Second: array of Gui.Overlay := Inspect.Layers(Warm, Gui.Layer.Tooltip);
+  Assert.Equal(1, Second.Length());
+  Assert.Equal(['Align left'], Second[0].Texts);
+  Assert.Equal(Some('Align left'), Second[0].Anchor);
+  const Clicked: Frame := S.Click(var D, Warm, 'Align left');
+  Assert.Equal([Model.Message.Preview], Clicked.Shot.Messages);
+  return true;
+end function;
+
+function Notifications(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 5);
+  const Buttons: Frame := S.Reveal(var D, Start, 'Save profile');
+  const Saved: Frame := S.Click(var D, Buttons, 'Save profile');
+  Assert.IsTrue(Inspect.Item(Saved, 'Save profile').Focused);
+  const Painted: Frame := S.Send(var D, Saved, []);
+  const Single: array of Gui.Overlay := Inspect.Layers(Painted, Gui.Layer.Toast);
+  Assert.Equal(1, Single.Length());
+  Assert.IsTrue('Changes saved' in Single[0].Texts);
+  Assert.IsTrue('Your profile is up to date.' in Single[0].Texts);
+  const Hover: Frame := S.Send(var D, Painted, [Inspect.Point(Single[0].Area)]);
+  const Paused: Frame := Wait(var D, Hover, 5.0);
+  Assert.Equal(1, Inspect.Layers(Paused, Gui.Layer.Toast).Length());
+  const Away: Frame := S.Send(var D, Paused, [Input.MoveTo(1.0, 1.0)]);
+  const Expired: Frame := Wait(var D, Away, 5.0);
+  Assert.Empty(Inspect.Layers(Expired, Gui.Layer.Toast));
+  const Large: Frame := S.Click(var D, Expired, 'Upload a 30 MB file');
+  const Archived: Frame := S.Click(var D, Large, 'Archive a message');
+  const Both: Frame := S.Send(var D, Archived, []);
+  const Stack: array of Gui.Overlay := Inspect.Layers(Both, Gui.Layer.Toast);
+  Assert.Equal(2, Stack.Length());
+  Assert.IsTrue('Upload failed' in Stack[0].Texts);
+  Assert.IsTrue('Message archived' in Stack[1].Texts);
+  Assert.IsTrue('Undo' in Stack[1].Texts);
+  const Expanded: Frame := S.Send(var D, Both, [Inspect.Point(Stack[1].Area)]);
+  const Cards: array of Gui.Overlay := Inspect.Layers(Expanded, Gui.Layer.Toast);
+  Assert.IsTrue(Cards[0].Area.Y < Stack[0].Area.Y);
+  Assert.Equal(2, Cards[1].Parts.Length());
+  const Undo: Frame := S.Tap(var D, Expanded, Inspect.Point(Cards[1].Parts[0].Area));
+  Assert.Empty(Undo.Shot.Messages);
+  const Next: Frame := S.Send(var D, Undo, []);
+  const Remaining: array of Gui.Overlay := Inspect.Layers(Next, Gui.Layer.Toast);
+  Assert.Equal(1, Remaining.Length());
+  Assert.IsTrue('Upload failed' in Remaining[0].Texts);
+  const Close: Frame := S.Tap(var D, Next, Inspect.Point(Remaining[0].Parts[0].Area));
+  Assert.Empty(Close.Shot.Messages);
+  Assert.Empty(Inspect.Layers(Close, Gui.Layer.Toast));
+  const Update: Frame := S.Click(var D, Close, 'Check for updates');
+  const Shown: Frame := S.Send(var D, Update, []);
+  const Card: Gui.Overlay := Inspect.Layers(Shown, Gui.Layer.Toast)[0];
+  Assert.IsTrue('Update available' in Card.Texts);
+  const Swipe: Frame := S.Drag(
+    var D,
+    Shown,
+    Input.MoveTo(Card.Area.X + 28.0, Card.Area.Y + 20.0),
+    Input.MoveTo(Card.Area.X + 211.0, Card.Area.Y + 20.0)
+  );
+  Assert.Empty(Inspect.Layers(Swipe, Gui.Layer.Toast));
+  return true;
+end function;
+
+@Test.Fact
+procedure TooltipDelayShortcutAndHandoff();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Tips));
+end procedure;
+
+@Test.Fact
+procedure ToastStackPauseUndoCloseAndSwipe();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Notifications));
+end procedure;
+
+function Creation(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 0);
+  const Ready: Frame := S.Reveal(var D, Start, 'create');
+  const Created: Frame := S.Click(var D, Ready, 'create');
+  const Card: Gui.Overlay := Inspect.SingleToast(Created, 'Workspace created');
+  Assert.IsTrue('It is empty for now. Start with a project.' in Card.Texts);
+  const Close: Frame := S.Tap(var D, Created, Inspect.Point(Card.Parts[0].Area));
+  Assert.Empty(Inspect.Layers(Close, Gui.Layer.Toast));
+  return true;
+end function;
+
+procedure CheckDialog(Current: Frame);
+begin
+  Assert.Equal(Model.Overlay.Confirm, Current.After.Overlay);
+  Assert.IsTrue(Inspect.Has(Current, 'Delete this project?'));
+  Assert.Equal(['Cancel'], Inspect.Item(Current, 'confirm/cancel').Texts);
+  Assert.Equal(['Delete project'], Inspect.Item(Current, 'confirm/delete').Texts);
+end procedure;
+
+function Deletion(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 1);
+  const Row: Frame := S.Reveal(var D, Start, 'options');
+  const Menu: Frame := S.Click(var D, Row, 'options');
+  for Choice: Gui.Part in Inspect.Popup(Menu).Parts do
+    if 'Delete' in Choice.Texts then
+      const Open: Frame := S.Tap(var D, Menu, Inspect.Point(Choice.Area));
+      const Dialog: Frame := S.Send(var D, Open, []);
+      CheckDialog(Dialog);
+      const Cancel: Frame := S.Click(var D, Dialog, 'confirm/cancel');
+      const Back: Frame := S.Send(var D, Cancel, []);
+      Assert.Equal(1, Back.After.Page);
+      Assert.Equal(Model.Overlay.Closed, Back.After.Overlay);
+      Assert.Empty(Inspect.Layers(Back, Gui.Layer.Toast));
+      const Page: Frame := S.Open(var D, 5);
+      const Again: Frame := S.Click(var D, Page, 'delete-project');
+      const Prompt: Frame := S.Send(var D, Again, []);
+      CheckDialog(Prompt);
+      const Yes: Frame := S.Click(var D, Prompt, 'confirm/delete');
+      const Done: Frame := S.Send(var D, Yes, []);
+      Assert.Equal(Model.Overlay.Closed, Done.After.Overlay);
+      Inspect.DismissWithUndo(var D, Done, 'Project deleted');
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+@Test.Fact
+procedure CreateWorkspaceNotice();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Creation));
+end procedure;
+
+@Test.Fact
+procedure BothProjectDeletionLaunchers();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Deletion));
+end procedure;
+
+function Hint(var D: Gui.Driver; Before: Frame; Id: string): Gui.Overlay;
+begin
+  const Row: Frame := S.Reveal(var D, Before, Id);
+  const Hover: Frame := S.Send(var D, Row, [S.Move(Row, Id, 0.5, 0.5)]);
+  const Warm: Frame := Wait(var D, Hover, 0.7);
+  const TipsShown: array of Gui.Overlay := Inspect.Layers(Warm, Gui.Layer.Tooltip);
+  Assert.Equal(1, TipsShown.Length());
+  return TipsShown[0];
+end function;
+
+function More(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 1);
+  const Details: Gui.Overlay := Hint(var D, Start, 'more');
+  Assert.Equal(Some('more'), Details.Anchor);
+  Assert.Equal(['More actions'], Details.Texts);
+  return true;
+end function;
+
+function Theme(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := S.Open(var D, 9);
+  for Item: Gui.Control in Start.Shot.Controls do
+    Assert.IsFalse(
+      Item.Name in ['status-success', 'status-error', 'status-reset', 'system-appearance']
+    );
+  end for;
+  const Row: Frame := S.Reveal(var D, Start, 'account');
+  const Focus: Frame := S.Send(var D, Row, [Gui.Input.Focus('account', -1)]);
+  Assert.IsTrue(Inspect.Item(Focus, 'account').Focused);
+  const Details: Gui.Overlay := Hint(var D, Focus, 'toggle');
+  Assert.Equal(Some('toggle'), Details.Anchor);
+  Assert.Equal(['Switch to dark'], Details.Texts);
+  const Bar: Frame := S.Reveal(var D, Focus, 'reactions');
+  const First: Frame := S.Send(var D, Bar, [Gui.Input.Focus('reactions', 0)]);
+  Assert.IsTrue(Inspect.Item(First, 'reactions').Parts[0].Focused);
+  return true;
+end function;
+
+@Test.Fact
+procedure IconMenuHasName();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, More));
+end procedure;
+
+@Test.Fact
+procedure AccountFocusAndThemeHint();
+begin
+  Assert.IsTrue(Gui.Run(1240.0, 900.0, Theme));
+end procedure;
+
+end unit;
+

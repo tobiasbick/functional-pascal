@@ -1,0 +1,496 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.SocialPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Social as S;
+
+uses Pages.Social.Image as Image;
+uses Pages.Social.Samples as D;
+uses Tests.Reference.Disclosure.Native as Pics;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Social.Native as N;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
+begin
+  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Card(Ui, Some(Data.Address()));
+end procedure;
+
+const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+const Row: Raw.BoxOptions := Raw.BoxOptions(
+  Flow := L.Flow.Row,
+  Gap := 24.0,
+  Align := L.Alignment.Start,
+  Width := Fill
+);
+const Column: Raw.BoxOptions := Raw.BoxOptions(Width := Fill, Gap := 10.0);
+
+// Persistent inputs for the direct CUI scene.
+@C.Layout
+public type State = record
+  // Top-level comment likes.
+  public Likes1: int32 := 12;
+  // First reply likes.
+  public Likes2: int32 := 3;
+  // Second reply likes.
+  public Likes3: int32 := 0;
+  // Own reaction to the top-level comment.
+  public Liked1: boolean := true;
+  // Own reaction to the first reply.
+  public Liked2: boolean := false;
+  // Own reaction to the second reply.
+  public Liked3: boolean := false;
+  // Sales total.
+  public Revenue: float64 := 48210.0;
+  // Active carousel index.
+  public Slide: int32 := 1;
+  // Zoom and center.
+  public Camera: S.Camera := S.Camera();
+  // Selected pixels.
+  public Crop: S.Region := S.Region();
+  // Relative divider position.
+  public Split: float32 := 0.45;
+  // Index of the first city.
+  public Deck: int64 := 0;
+  // Grayscale texture handle.
+  public Gray: uint64 := 0;
+  // Color texture handle.
+  public Day: uint64 := 0;
+end record;
+
+procedure Post(Ui: Raw.Context; I: int64; Id: string; var Count: int32; var Active: boolean);
+begin
+  using const A: C.Block of int32 := C.Allocate(1);
+  using const B: C.Block of boolean := C.Allocate(1);
+  A.Store(0, Count);
+  B.Store(0, Active);
+  using const O: C.Block of N.CommentOptions := C.Allocate(1);
+  O.Store(
+    0, N.CommentOptions(
+      Time := Some(Text(Ui, D.Times[I])),
+      Likes := A.Address(),
+      Liked := B.Address(),
+      Depth := if I = 0 then
+        0
+      else
+        1
+      end if,
+      Badge := if I = 0 then
+        Some(Text(Ui, 'Author'))
+      else
+        None
+      end if,
+      Edited := I = 2
+    )
+  );
+  discard N.Comment(Ui, Text(Ui, Id), Text(Ui, D.Authors[I]), Text(Ui, D.Bodies[I]), O.Address());
+  Count := A.Load(0);
+  Active := B.Load(0);
+end procedure;
+
+procedure Chat(Ui: Raw.Context; var V: State);
+begin
+  Box(Ui, Row);
+  Box(Ui, Column);
+  Section(Ui, 'Chat', 'Grouped bubbles, read receipts and a typing indicator.');
+  Card(Ui, Raw.CardOptions(Padding := 16.0));
+  N.Divider(Ui, Text(Ui, 'Today'));
+  using const O: C.Block of N.Chat := C.Allocate(1);
+  O.Store(0, N.Chat(Author := Some(Text(Ui, 'Jonas Berg')), Time := Some(Text(Ui, '9:41'))));
+  N.Bubble(Ui, Text(Ui, D.Chat[0]), O.Address());
+  O.Store(0, N.Chat(Author := Some(Text(Ui, 'Jonas Berg')), Grouped := true, Last := true));
+  N.Bubble(Ui, Text(Ui, D.Chat[1]), O.Address());
+  O.Store(0, N.Chat(Mine := true));
+  N.Bubble(Ui, Text(Ui, D.Chat[2]), O.Address());
+  O.Store(
+    0,
+    N.Chat(
+      Mine := true,
+      Grouped := true,
+      Last := true,
+      Status := Some(Text(Ui, 'Read')),
+      Time := Some(Text(Ui, '9:43'))
+    )
+  );
+  N.Bubble(Ui, Text(Ui, D.Chat[3]), O.Address());
+  N.Typing(Ui, Text(Ui, 'Jonas'));
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+  Box(Ui, Column);
+  Section(Ui, 'Comments', 'Threads with replies, likes and badges.');
+  Card(Ui, Raw.CardOptions(Gap := 4.0, Padding := 14.0));
+  Post(Ui, 0, 'c1', var V.Likes1, var V.Liked1);
+  Post(Ui, 1, 'c2', var V.Likes2, var V.Liked2);
+  Post(Ui, 2, 'c3', var V.Likes3, var V.Liked3);
+  Raw.EndCard(Ui);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Metrics(Ui: Raw.Context; var V: State);
+begin
+  Section(Ui, 'Presence', 'Who is here now. Hover to spread them out.');
+  Box(Ui, Raw.BoxOptions(Flow := L.Flow.Row, Gap := 24.0, Align := L.Alignment.Center));
+  using const Users: C.Block of N.Person := C.Allocate(7);
+  Users.Store(
+    0,
+    N.Person(
+      Name := Text(Ui, D.People[0]),
+      Color := Raw.Color(Red := 124, Green := 92, Blue := 255, Alpha := 255),
+      Idle := false
+    )
+  );
+  Users.Store(
+    1,
+    N.Person(
+      Name := Text(Ui, D.People[1]),
+      Color := Raw.Color(Red := 34, Green := 197, Blue := 139, Alpha := 255),
+      Idle := false
+    )
+  );
+  Users.Store(
+    2,
+    N.Person(
+      Name := Text(Ui, D.People[2]),
+      Color := Raw.Color(Red := 245, Green := 158, Blue := 11, Alpha := 255),
+      Idle := false
+    )
+  );
+  Users.Store(
+    3,
+    N.Person(
+      Name := Text(Ui, D.People[3]),
+      Color := Raw.Color(Red := 56, Green := 189, Blue := 248, Alpha := 255),
+      Idle := true
+    )
+  );
+  Users.Store(
+    4,
+    N.Person(
+      Name := Text(Ui, D.People[4]),
+      Color := Raw.Color(Red := 236, Green := 72, Blue := 153, Alpha := 255),
+      Idle := false
+    )
+  );
+  Users.Store(
+    5,
+    N.Person(
+      Name := Text(Ui, D.People[5]),
+      Color := Raw.Color(Red := 16, Green := 185, Blue := 129, Alpha := 255),
+      Idle := false
+    )
+  );
+  Users.Store(
+    6,
+    N.Person(
+      Name := Text(Ui, D.People[6]),
+      Color := Raw.Color(Red := 168, Green := 85, Blue := 247, Alpha := 255),
+      Idle := false
+    )
+  );
+  N.Presence(Ui, Text(Ui, 'here'), Users.Address(), 7, 5, 30.0);
+  using const Money: C.Block of N.NumberOptions := C.Allocate(1);
+  Money.Store(
+    0,
+    N.NumberOptions(Pattern := Text(Ui, '$%.0f'), Points := 34.0, GroupThousands := true)
+  );
+  N.Counter(Ui, Text(Ui, 'rev'), V.Revenue, Money.Address());
+  using const Btn: C.Block of Native.ButtonOptions := C.Allocate(1);
+  Btn.Store(0, Native.ButtonOptions(Size := Nav.Size.Small, Icon := Some(Text(Ui, Icons.Plus))));
+  if Raw.Button(Ui, Text(Ui, 'Add a sale'), Some(C.Erase(Btn.Address()))) then
+    V.Revenue := V.Revenue + 1287.0;
+  end if;
+
+  Raw.EndBox(Ui);
+  Section(Ui, 'Ticker', 'A continuous strip of figures. It pauses under the pointer.');
+  using const Figures: C.Block of N.Metric := C.Allocate(6);
+  Figures.Store(
+    0,
+    N.Metric(
+      Label := Text(Ui, D.Metrics[0]),
+      Value := Some(Text(Ui, D.Values[0])),
+      Delta := 6.9,
+      Lower := false
+    )
+  );
+  Figures.Store(
+    1,
+    N.Metric(
+      Label := Text(Ui, D.Metrics[1]),
+      Value := Some(Text(Ui, D.Values[1])),
+      Delta := 3.1,
+      Lower := false
+    )
+  );
+  Figures.Store(
+    2,
+    N.Metric(
+      Label := Text(Ui, D.Metrics[2]),
+      Value := Some(Text(Ui, D.Values[2])),
+      Delta := -0.6,
+      Lower := true
+    )
+  );
+  Figures.Store(
+    3,
+    N.Metric(
+      Label := Text(Ui, D.Metrics[3]),
+      Value := Some(Text(Ui, D.Values[3])),
+      Delta := -8.4,
+      Lower := true
+    )
+  );
+  Figures.Store(
+    4,
+    N.Metric(
+      Label := Text(Ui, D.Metrics[4]),
+      Value := Some(Text(Ui, D.Values[4])),
+      Delta := 12.0,
+      Lower := false
+    )
+  );
+  Figures.Store(
+    5,
+    N.Metric(
+      Label := Text(Ui, D.Metrics[5]),
+      Value := Some(Text(Ui, D.Values[5])),
+      Delta := 0.0,
+      Lower := false
+    )
+  );
+  using const O: C.Block of N.Strip := C.Allocate(1);
+  O.Store(0, N.Strip());
+  N.Ticker(Ui, Text(Ui, 'tick'), Figures.Address(), 6, O.Address());
+end procedure;
+
+procedure Panel(Ui: Raw.Context; I: int64; City: boolean);
+begin
+  const Colors: array of Raw.Color := [
+    Raw.Color(Red := 31, Green := 42, Blue := 55, Alpha := 255),
+    Raw.Color(Red := 15, Green := 61, Blue := 62, Alpha := 255),
+    Raw.Color(Red := 58, Green := 46, Blue := 34, Alpha := 255),
+    Raw.Color(Red := 43, Green := 47, Blue := 58, Alpha := 255),
+    Raw.Color(Red := 200, Green := 85, Blue := 61, Alpha := 255),
+    Raw.Color(Red := 45, Green := 48, Blue := 71, Alpha := 255),
+    Raw.Color(Red := 91, Green := 142, Blue := 125, Alpha := 255),
+    Raw.Color(Red := 183, Green := 121, Blue := 31, Alpha := 255),
+    Raw.Color(Red := 31, Green := 58, Blue := 95, Alpha := 255)
+  ];
+  using const O: C.Block of Native.TextOptions := C.Allocate(1);
+  const White: Raw.Color := Raw.Color(Red := 255, Green := 255, Blue := 255, Alpha := 255);
+  if City then
+    Box(
+      Ui,
+      Raw.BoxOptions(
+        Width := Fill,
+        Height := Fill,
+        Background := Colors[4 + I],
+        Radius := 25.0,
+        Padding := 20.0,
+        Gap := 4.0,
+        Justify := L.Justification.EndAt
+      )
+    );
+    O.Store(0, Native.TextOptions(Typeface := Nav.Font.Display, Points := 22.0, Color := White));
+    Native.Text(Ui, Text(Ui, D.Cities[I]), O.Address());
+    O.Store(
+      0, Native.TextOptions(
+        Typeface := Nav.Font.Medium, Points := 13.0, Color := White with
+          Alpha := 240;
+        end with
+      )
+    );
+    Native.Text(Ui, Text(Ui, 'Swipe right to save'), O.Address());
+  else
+    Box(
+      Ui,
+      Raw.BoxOptions(
+        Width := Fill,
+        Height := Fill,
+        Background := Colors[I],
+        Radius := 16.0,
+        Padding := 28.0,
+        Gap := 8.0,
+        Justify := L.Justification.EndAt
+      )
+    );
+    O.Store(0, Native.TextOptions(Typeface := Nav.Font.Display, Points := 24.0, Color := White));
+    Native.Text(Ui, Text(Ui, D.Titles[I]), O.Address());
+    O.Store(
+      0, Native.TextOptions(
+        Color := White with
+          Alpha := 192;
+        end with
+      )
+    );
+    Native.Text(Ui, Text(Ui, D.Descriptions[I]), O.Address());
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+function Upload(Ui: Raw.Context; P: X.Pixels): uint64;
+begin
+  using const B: C.Block of uint8 := C.Allocate(P.Data.Length());
+  var At: int64 := 0;
+  for V: uint8 in P.Data do
+    B.Store(At, V);
+    At := At + 1;
+  end for;
+
+  return Pics.CreateImage(Ui, P.Width, P.Height, B.Address());
+end function;
+
+procedure Photos(Ui: Raw.Context; var V: State);
+begin
+  const Height: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 260.0);
+  Box(
+    Ui, Row with
+      Wrap := true;
+    end with
+  );
+  Box(
+    Ui, Column with
+      Width := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 3.0);
+      MinWidth := 280.0;
+    end with
+  );
+  Section(
+    Ui,
+    'Image viewer',
+    'Wheel to zoom around the pointer, drag to pan, double-click for 100%.'
+  );
+  using const Zoom: C.Block of N.Viewer := C.Allocate(1);
+  using const View: C.Block of S.Camera := C.Allocate(1);
+  Zoom.Store(0, N.Viewer(Height := Height));
+  View.Store(0, V.Camera);
+  discard N.Inspect(Ui, Text(Ui, 'viewer'), V.Day, 640, 400, View.Address(), Zoom.Address());
+  V.Camera := View.Load(0);
+  Raw.EndBox(Ui);
+  Box(
+    Ui, Column with
+      Width := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 2.0);
+      MinWidth := 240.0;
+    end with
+  );
+  Section(Ui, 'Cropper', 'Drag the corners; the square keeps its shape.');
+  using const Crop: C.Block of N.Crop := C.Allocate(1);
+  using const Area: C.Block of S.Region := C.Allocate(1);
+  Crop.Store(0, N.Crop(Height := Height, Aspect := 1.0));
+  Area.Store(0, V.Crop);
+  discard N.SelectCrop(Ui, Text(Ui, 'cropper'), V.Day, 640, 400, Area.Address(), Crop.Address());
+  V.Crop := Area.Load(0);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+  Box(Ui, Row);
+  Box(Ui, Column);
+  Section(Ui, 'Before and after', 'Drag the divider.');
+  using const Compare: C.Block of N.Comparison := C.Allocate(1);
+  using const Split: C.Block of float32 := C.Allocate(1);
+  Compare.Store(0, N.Comparison(Height := 230.0, Aspect := 1.6));
+  Split.Store(0, V.Split);
+  discard N.Compare(Ui, Text(Ui, 'cmp'), V.Gray, V.Day, Split.Address(), Compare.Address());
+  V.Split := Split.Load(0);
+  Raw.EndBox(Ui);
+  Box(
+    Ui, Column with
+      Align := L.Alignment.Center;
+    end with
+  );
+  Section(Ui, 'Card stack', 'Flick the top card away, left or right.');
+  using const Deck: C.Block of N.Stack := C.Allocate(1);
+  Deck.Store(0, N.Stack(Width := Height, Height := 200.0));
+  N.Deck(Ui, Text(Ui, 'deck'), 3, Deck.Address());
+  for I: int64 := 0 to 2 do
+    N.Card(Ui, cast I as int32);
+    Panel(Ui, (V.Deck + I) mod 5, true);
+    N.EndCard(Ui);
+  end for;
+  const Direction: int32 := N.EndDeck(Ui);
+  if Direction <> 0 then
+    V.Deck := (V.Deck + 1) mod 5;
+    using const Toast: C.Block of Native.ToastOptions := C.Allocate(1);
+    Toast.Store(0, Native.ToastOptions());
+    discard Native.Toast(
+      Ui, Text(
+        Ui, if Direction > 0 then
+          'Saved'
+        else
+          'Skipped'
+        end if
+      ), Toast.Address()
+    );
+  end if;
+
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+// Render page_social in Ui and retain V across frames.
+public procedure Draw(Ui: Raw.Context; var V: State);
+begin
+  if V.Day = 0 then
+    V.Gray := Upload(Ui, Image.Gray());
+    V.Day := Upload(Ui, Image.Day());
+  end if;
+
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Social and media'), 2);
+  Raw.EndBox(Ui);
+  Chat(Ui, var V);
+  Metrics(Ui, var V);
+  Section(Ui, 'Carousel', 'Drag, flick, scroll sideways or use the arrows and dots.');
+  using const Opt: C.Block of N.Tour := C.Allocate(1);
+  Opt.Store(0, N.Tour(Height := 200.0, Advance := 6.0));
+  using const Index: C.Block of int32 := C.Allocate(1);
+  Index.Store(0, V.Slide);
+  if N.Carousel(Ui, Text(Ui, 'tour'), 4, Index.Address(), Opt.Address()) then
+    for I: int64 := 0 to 3 do
+      N.Slide(Ui);
+      Panel(Ui, I, false);
+      N.EndSlide(Ui);
+    end for;
+
+    N.EndCarousel(Ui);
+    V.Slide := Index.Load(0);
+  end if;
+
+  Photos(Ui, var V);
+end procedure;
+
+end unit;
+

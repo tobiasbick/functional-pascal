@@ -1,0 +1,169 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-debugger.md)
+
+unit Native.Runtime.Debugger.Commands;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Debugger.Streams as Streams;
+uses Native.Runtime.Utf8 as Utf8;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function ReadByte(Session: Mem.Address): int64;
+begin
+  const Buffer: Mem.Address := Addressing.At(Session, Layout.DebugReadBuffer);
+  var Offset: uint64 := Mem.LoadU64(Session, Layout.DebugReadAt);
+  if Offset = Mem.LoadU64(Session, Layout.DebugReadCount) then
+    const Size: uint64 := Streams.Read(
+      Mem.LoadAddress(Session, Layout.DebugCommands), Buffer, cast 4096 as uint64,
+      Addressing.At(Session, Layout.DebugScratch)
+    );
+    if Size = cast 0 as uint64 then
+      return cast -1 as int64;
+    end if;
+
+    Mem.StoreU64(Session, Layout.DebugReadCount, Size);
+    Offset := cast 0 as uint64;
+  end if;
+
+  Mem.StoreU64(Session, Layout.DebugReadAt, Offset + cast 1 as uint64);
+  return cast Mem.LoadU8(Buffer, Offset) as int64;
+end function;
+
+// Read one command into Line. Return 1 for a valid line, 0 for EOF, or -1 for an invalid line.
+@Rt.Routine
+public function ReadLine(Session: Mem.Address; Line: Mem.Address): int64;
+begin
+  var Length: uint64 := cast 0 as uint64;
+  var Invalid: boolean := false;
+  var Byte: int64 := ReadByte(Session);
+  while (Byte >= cast 0 as int64) and (Byte <> cast 10 as int64) do
+    if (Byte = cast 0 as int64) or (Length = cast 4095 as uint64) then
+      Invalid := true;
+    else
+      Mem.StoreU8(Line, Length, cast Byte as uint8);
+      Length := Length + cast 1 as uint64;
+    end if;
+
+    Byte := ReadByte(Session);
+  end while;
+
+  if (Byte < cast 0 as int64) and (Length = cast 0 as uint64) and not Invalid then
+    return cast 0 as int64;
+  end if;
+
+  if (Length <> cast 0 as uint64) and (Mem.LoadU8(
+    Line,
+    Length - cast 1 as uint64
+  ) = cast 13 as uint8)
+  then
+    Length := Length - cast 1 as uint64;
+  end if;
+
+  Mem.StoreU8(Line, Length, cast 0 as uint8);
+  return if Invalid or not Utf8.Valid(Line, Length) then
+    cast -1 as int64
+  else
+    cast 1 as int64
+  end if;
+end function;
+
+@Rt.Routine
+public function Space(Byte: uint8): boolean;
+begin
+  return (Byte = cast 32 as uint8) or (Byte = cast 9 as uint8);
+end function;
+
+// Trim leading and trailing spaces and tabs. Return the first remaining character in Line.
+@Rt.Routine
+public function Trim(Line: Mem.Address): Mem.Address;
+begin
+  var First: uint64 := cast 0 as uint64;
+  while Space(Mem.LoadU8(Line, First)) do
+    First := First + cast 1 as uint64;
+  end while;
+  var Past: uint64 := First;
+  while Mem.LoadU8(Line, Past) <> cast 0 as uint8 do
+    Past := Past + cast 1 as uint64;
+  end while;
+
+  while (Past > First) and Space(Mem.LoadU8(Line, Past - cast 1 as uint64)) do
+    Past := Past - cast 1 as uint64;
+  end while;
+
+  Mem.StoreU8(Line, Past, cast 0 as uint8);
+  return Addressing.At(Line, First);
+end function;
+
+// Terminate Word at its first space or tab and return the start of its optional argument.
+@Rt.Routine
+public function Split(Word: Mem.Address): Mem.Address;
+begin
+  var Past: uint64 := cast 0 as uint64;
+  var Byte: uint8 := Mem.LoadU8(Word, Past);
+  while (Byte <> cast 0 as uint8) and not Space(Byte) do
+    Past := Past + cast 1 as uint64;
+    Byte := Mem.LoadU8(Word, Past);
+  end while;
+
+  if Byte <> cast 0 as uint8 then
+    Mem.StoreU8(Word, Past, cast 0 as uint8);
+    Past := Past + cast 1 as uint64;
+    while Space(Mem.LoadU8(Word, Past)) do
+      Past := Past + cast 1 as uint64;
+    end while;
+  end if;
+
+  return Addressing.At(Word, Past);
+end function;
+
+// Compare two NUL-terminated command words or paths.
+@Rt.Routine
+public function Equal(Left: Mem.Address; Right: Mem.Address): boolean;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while true do
+    const Byte: uint8 := Mem.LoadU8(Left, Index);
+    if Byte <> Mem.LoadU8(Right, Index) then
+      return false;
+    end if;
+
+    if Byte = cast 0 as uint8 then
+      return true;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+end function;
+
+// Parse a decimal uint32 in Source. Return -1 for an empty, invalid, or oversized argument.
+@Rt.Routine
+public function Natural(Source: Mem.Address): int64;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  var Number: uint64 := cast 0 as uint64;
+  var Byte: uint8 := Mem.LoadU8(Source, Index);
+  if Byte = cast 0 as uint8 then
+    return cast -1 as int64;
+  end if;
+
+  while Byte <> cast 0 as uint8 do
+    if (Byte < cast 48 as uint8) or (Byte > cast 57 as uint8) then
+      return cast -1 as int64;
+    end if;
+
+    Number := Number * cast 10 as uint64 + cast Byte as uint64 - cast 48 as uint64;
+    if Number > cast 4294967295 as uint64 then
+      return cast -1 as int64;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+    Byte := Mem.LoadU8(Source, Index);
+  end while;
+
+  return cast Number as int64;
+end function;
+
+end unit;
+

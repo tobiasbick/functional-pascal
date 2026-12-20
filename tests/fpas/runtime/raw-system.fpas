@@ -1,0 +1,124 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-ir.md#c-calls-from-runtime-routines)
+
+program RawSystem;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function GetStdHandle(Kind: uint32): Mem.Address external Kernel32 name 'GetStdHandle';
+
+@Rt.Routine
+function WriteFile(
+  Handle: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Written: Mem.Address;
+  Overlapped: Mem.Address
+): int32 external Kernel32 name 'WriteFile';
+
+// Write Count bytes at Data to standard output and return the number of bytes written.
+@Rt.Routine
+function WriteOut(Data: Mem.Address; Count: uint64): uint64;
+begin
+  const Written: Mem.Address := Mem.Allocate(cast 8 as uint64);
+  Mem.StoreU64(Written, cast 0 as uint64, cast 0 as uint64);
+  // STD_OUTPUT_HANDLE is the DWORD value -11.
+  const Handle: Mem.Address := GetStdHandle(cast 4294967285 as uint32);
+  const Succeeded: boolean := WriteFile(
+    Handle,
+    Data,
+    cast Count as uint32,
+    Written,
+    Mem.NullAddress
+  ) <> cast 0 as int32;
+  const Bytes: uint64 := Mem.LoadU64(Written, cast 0 as uint64) and cast 4294967295 as uint64;
+  Mem.Free(Written);
+  return if Succeeded then
+    Bytes
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+@Rt.Routine
+function IsDebuggerPresent(): int32 external Kernel32 name 'IsDebuggerPresent';
+
+@Rt.Routine
+function GetCurrentThreadId(): uint32 external Kernel32 name 'GetCurrentThreadId';
+
+// Return a positive value from C functions that the bundled runtime does not import.
+@Rt.Routine
+function SystemValue(): int64;
+begin
+  if IsDebuggerPresent() < cast 0 as int32 then
+    return 0;
+  end if;
+
+  return cast GetCurrentThreadId() as int64;
+end function;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Write(
+  Descriptor: int32;
+  Data: Mem.Address;
+  Count: uint64
+): int64 external LibC name 'write';
+
+@Rt.Routine
+function PageSize(): int32 external LibC name 'getpagesize';
+
+// Write Count bytes at Data to standard output and return the number of bytes written.
+@Rt.Routine
+function WriteOut(Data: Mem.Address; Count: uint64): uint64;
+begin
+  const Written: int64 := Write(cast 1 as int32, Data, Count);
+  return if Written < cast 0 as int64 then
+    cast 0 as uint64
+  else
+    cast Written as uint64
+  end if;
+end function;
+
+// Return a positive value from a C function that the bundled runtime does not import.
+@Rt.Routine
+function SystemValue(): int64;
+begin
+  return cast PageSize() as int64;
+end function;
+#endif
+// Return the bytes of the NUL-terminated read-only Text before its terminator.
+@Rt.Routine
+function TextLength(Text: Mem.Address): uint64;
+begin
+  var Count: uint64 := cast 0 as uint64;
+  while Mem.LoadU8(Text, Count) <> cast 0 as uint8 do
+    Count := Count + cast 1 as uint64;
+  end while;
+
+  return Count;
+end function;
+
+begin
+  const Message: Mem.Address := Mem.Text('raw system'#10);
+  const Written: uint64 := WriteOut(Message, TextLength(Message));
+  if Written <> cast 11 as uint64 then
+    panic('raw system write failed');
+  end if;
+
+  if SystemValue() <= 0 then
+    panic('raw system value failed');
+  end if;
+end;
+
+end program;
+

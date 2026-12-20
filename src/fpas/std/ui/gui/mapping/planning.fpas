@@ -1,0 +1,34 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/planning.md)
+
+unit Std.Ui.Gui.Mapping.Planning;
+
+uses Std.Ui.Gui.Mapping.Handlers as H;
+uses Std.Ui.Gui.Planning as P;
+
+// Lift messages from Input through Lift and translate cards through Draw.
+public function Convert of (A, B, X, Y)(
+  Input: P.Item of (A, X);
+  Draw: escaping function(V: X): Y;
+  Lift: escaping function(M: A): B
+): P.Item of (B, Y);
+begin
+  case Input of
+    when P.Item.Kanban(const Style: P.Board, const Build: function(
+      Id: int32
+    ): X, const Change: function(
+      Value: P.BoardAction
+    ): A):
+      return P.Item.Kanban(Style, H.Map(Build, Draw), H.Map(Change, Lift));
+    when P.Item.WeekCalendar(const Style: P.Week, const Change: function(Value: P.WeekChange): A):
+      return P.Item.WeekCalendar(Style, H.Map(Change, Lift));
+    when P.Item.Gantt(const Style: P.Schedule, const Change: function(Value: P.TaskChange): A):
+      return P.Item.Gantt(Style, H.Map(Change, Lift));
+    when P.Item.MonthCalendar(const Style: P.Month, const Change: function(
+      Value: P.MonthChange
+    ): A):
+      return P.Item.MonthCalendar(Style, H.Map(Change, Lift));
+  end case;
+end function;
+
+end unit;
+

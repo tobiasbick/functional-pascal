@@ -1,0 +1,455 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-compiler.md#runtime-diagnostics)
+
+unit Native.Runtime.Assertions.Values;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Comparison.Layout as Types;
+uses Native.Runtime.Interning as Interning;
+uses Native.Runtime.Numbers.Display as NumberText;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// A context block holds the heap at 0, the assertion layout table at 8, number bits at 16,
+// number text at 32, and escape scratch at 80. A preview block holds its text buffer at 0 and a
+// state at 8. Zero limits diagnostics to 2048 bytes, one marks truncation, two allows full console output.
+// Offset 16 holds the continuation literal for text output. Framed values retain their line endings.
+
+// Return a context for Heap and the layout Table, or NullAddress when no storage is available.
+@Rt.Routine
+public function NewContext(Heap: Mem.Address; Table: Mem.Address): Mem.Address;
+begin
+  const Context: Mem.Address := Mem.Allocate(cast 96 as uint64);
+  if Context = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  Mem.Zero(Context, cast 96 as uint64);
+  Mem.StoreAddress(Context, cast 0 as uint64, Heap);
+  Mem.StoreAddress(Context, cast 8 as uint64, Table);
+  return Context;
+end function;
+
+// Return the eight-byte escape scratch of Context.
+@Rt.Routine
+public function Scratch(Context: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(Context, cast 80 as uint64);
+end function;
+
+// Return an empty preview with BreakText between lines, or NullAddress on allocation failure.
+// Pass NullAddress for BreakText to leave line endings for the JSON writer.
+@Rt.Routine
+public function NewPreview(BreakText: Mem.Address): Mem.Address;
+begin
+  const Preview: Mem.Address := Mem.Allocate(cast 24 as uint64);
+  if Preview = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreAddress(Preview, cast 0 as uint64, Text.New());
+  Mem.StoreU64(Preview, cast 8 as uint64, cast 0 as uint64);
+  Mem.StoreAddress(Preview, cast 16 as uint64, BreakText);
+  return Preview;
+end function;
+
+// Return the text buffer of Preview.
+@Rt.Routine
+public function Buffer(Preview: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Preview, cast 0 as uint64);
+end function;
+
+// Release Preview and its text.
+@Rt.Routine
+public procedure DisposePreview(Preview: Mem.Address);
+begin
+  if Preview = Mem.NullAddress then
+    return;
+  end if;
+
+  Text.Dispose(Buffer(Preview));
+  Mem.Free(Preview);
+end procedure;
+
+@Rt.Routine
+function Full(Preview: Mem.Address): boolean;
+begin
+  return Mem.LoadU64(Preview, cast 8 as uint64) = cast 1 as uint64;
+end function;
+
+@Rt.Routine
+procedure Add(Preview: Mem.Address; Source: Mem.Address; Count: uint64);
+begin
+  if Full(Preview) then
+    return;
+  end if;
+  const Target: Mem.Address := Buffer(Preview);
+  if (Mem.LoadU64(Preview, cast 8 as uint64) = cast 0 as uint64)
+    and (Count > cast 2048 as uint64 - Text.Length(Target))
+  then
+    Text.Append(Target, Mem.Text('...'));
+    Mem.StoreU64(Preview, cast 8 as uint64, cast 1 as uint64);
+    return;
+  end if;
+
+  Text.AppendBytes(Target, Source, Count);
+end procedure;
+
+@Rt.Routine
+procedure Put(Preview: Mem.Address; Literal: Mem.Address);
+begin
+  Add(Preview, Literal, Text.TextLength(Literal));
+end procedure;
+
+@Rt.Routine
+function HexDigit(Digit: uint64): uint8;
+begin
+  return if Digit < cast 10 as uint64 then
+    cast (cast 48 as uint64 + Digit) as uint8
+  else
+    cast (cast 87 as uint64 + Digit) as uint8
+  end if;
+end function;
+
+// Escape the UTF-8 scalar at Source into Target. Return the consumed byte count times 16 plus the
+// escaped length. Control characters use \u00xx, and quotes and backslashes take a backslash.
+@Rt.Routine
+public function Escape(Source: Mem.Address; Remaining: uint64; Target: Mem.Address): uint64;
+begin
+  const Lead: uint64 := cast Mem.LoadU8(Source, cast 0 as uint64) as uint64;
+  const Next: uint64 := if Remaining >= cast 2 as uint64 then
+    cast Mem.LoadU8(Source, cast 1 as uint64) as uint64
+  else
+    cast 0 as uint64
+  end if;
+  const C1: boolean := (Lead = cast 194 as uint64) and (Remaining >= cast 2 as uint64) and (Next >=
+    cast 128 as uint64) and (Next < cast 160 as uint64);
+  if (Lead < cast 32 as uint64) or (Lead = cast 127 as uint64) or C1 then
+    const Code: uint64 := if C1 then
+      Next
+    else
+      Lead
+    end if;
+    Mem.StoreU8(Target, cast 0 as uint64, cast 92 as uint8);
+    Mem.StoreU8(Target, cast 1 as uint64, cast 117 as uint8);
+    Mem.StoreU8(Target, cast 2 as uint64, cast 48 as uint8);
+    Mem.StoreU8(Target, cast 3 as uint64, cast 48 as uint8);
+    Mem.StoreU8(Target, cast 4 as uint64, HexDigit(Code shr cast 4 as uint64));
+    Mem.StoreU8(Target, cast 5 as uint64, HexDigit(Code and cast 15 as uint64));
+    return (if C1 then
+      cast 2 as uint64
+    else
+      cast 1 as uint64
+    end if) * cast 16 as uint64 + cast 6 as uint64;
+  end if;
+
+  if (Lead = cast 34 as uint64) or (Lead = cast 92 as uint64) then
+    Mem.StoreU8(Target, cast 0 as uint64, cast 92 as uint8);
+    Mem.StoreU8(Target, cast 1 as uint64, cast Lead as uint8);
+    return cast 16 as uint64 + cast 2 as uint64;
+  end if;
+  var Count: uint64 := if Lead < cast 128 as uint64 then
+    cast 1 as uint64
+  elsif Lead < cast 224 as uint64 then
+    cast 2 as uint64
+  elsif Lead < cast 240 as uint64 then
+    cast 3 as uint64
+  else
+    cast 4 as uint64
+  end if;
+  if Count > Remaining then
+    Count := Remaining;
+  end if;
+
+  Mem.Copy(Target, Source, Count);
+  return Count * cast 16 as uint64 + Count;
+end function;
+
+@Rt.Routine
+procedure Quote(Context: Mem.Address; Preview: Mem.Address; Source: Mem.Address; Count: uint64);
+begin
+  Put(Preview, Mem.Text('"'));
+  const BreakText: Mem.Address := Mem.LoadAddress(Preview, cast 16 as uint64);
+  var Index: uint64 := cast 0 as uint64;
+  while (Index < Count) and not Full(Preview) do
+    const Byte: uint8 := Mem.LoadU8(Source, Index);
+    const Pair: boolean := (Byte = cast 13 as uint8) and (Index + cast 1 as uint64 < Count)
+      and (Mem.LoadU8(Source, Index + cast 1 as uint64) = cast 10 as uint8);
+    if Pair or (Byte = cast 10 as uint8) then
+      const Width: uint64 := if Pair then
+        cast 2 as uint64
+      else
+        cast 1 as uint64
+      end if;
+      if BreakText = Mem.NullAddress then
+        Add(Preview, Addressing.At(Source, Index), Width);
+      else
+        Put(Preview, BreakText);
+      end if;
+
+      Index := Index + Width;
+      continue;
+    end if;
+    const Step: uint64 := Escape(Addressing.At(Source, Index), Count - Index, Scratch(Context));
+    Add(Preview, Scratch(Context), Step and cast 15 as uint64);
+    Index := Index + (Step shr cast 4 as uint64);
+  end while;
+
+  Put(Preview, Mem.Text('"'));
+end procedure;
+
+// Return the int32 layout of the type TypeId in the assertion layout table.
+@Rt.Routine
+public function Shape(Context: Mem.Address; TypeId: uint64): Mem.Address;
+begin
+  return Types.Shape(Mem.LoadAddress(Context, cast 8 as uint64), TypeId);
+end function;
+
+@Rt.Routine
+function Boxed(TypeId: uint64): boolean;
+begin
+  return (TypeId = Layout.TypeInt128) or (TypeId = Layout.TypeUInt128)
+    or (TypeId = Layout.TypeFloat128) or (TypeId = Layout.TypeDecimal);
+end function;
+
+@Rt.Routine
+procedure Number(Context: Mem.Address; Preview: Mem.Address; TypeId: uint64; Raw: uint64);
+begin
+  const Bits: Mem.Address := Addressing.At(Context, cast 16 as uint64);
+  if Boxed(TypeId) then
+    const Cell: Mem.Address := Objects.Get(Mem.LoadAddress(Context, cast 0 as uint64), Raw);
+    Mem.StoreU64(Bits, cast 0 as uint64, Objects.ReadField(Cell, cast 0 as uint64));
+    Mem.StoreU64(Bits, cast 8 as uint64, Objects.ReadField(Cell, cast 1 as uint64));
+  else
+    Mem.StoreU64(Bits, cast 0 as uint64, Raw);
+    Mem.StoreU64(Bits, cast 8 as uint64, cast 0 as uint64);
+  end if;
+  const Shown: Mem.Address := Addressing.At(Context, cast 32 as uint64);
+  const Count: uint64 := NumberText.Write(TypeId, Bits, Shown);
+  Add(Preview, Shown, Count);
+end procedure;
+
+// Append the preview of the value Raw of type TypeId to Preview. Depth limits nesting to 24 levels.
+@Rt.Routine
+public procedure Value(
+  Context: Mem.Address;
+  Preview: Mem.Address;
+  TypeId: uint64;
+  Raw: uint64;
+  Depth: uint64
+);
+begin
+  if Depth = cast 24 as uint64 then
+    Put(Preview, Mem.Text('...'));
+    return;
+  end if;
+  var Kind: uint64 := cast 0 as uint64;
+  var Primitive: uint64 := TypeId;
+  var Described: Mem.Address := Mem.NullAddress;
+  if TypeId >= Layout.FirstTypeDescriptor then
+    Described := Shape(Context, TypeId);
+    Kind := Objects.ReadU32(Described, cast 0 as uint64);
+  end if;
+
+  // Kinds: 1 array, 2 dictionary, 3 record, 4 enum, 5 option, 6 result, 7 distinct, 8 subrange,
+  // 10 callable, 12 C pointer.
+  if Kind = cast 7 as uint64 then
+    Value(
+      Context,
+      Preview,
+      Objects.ReadU32(Described, cast 4 as uint64),
+      Raw,
+      Depth + cast 1 as uint64
+    );
+    return;
+  end if;
+
+  if Kind = cast 8 as uint64 then
+    Primitive := cast 5 as uint64;
+    Described := Mem.NullAddress;
+    Kind := cast 0 as uint64;
+  end if;
+
+  if Kind = cast 12 as uint64 then
+    Put(Preview, Mem.Text('<cpointer>'));
+    return;
+  end if;
+
+  if Primitive = cast 1 as uint64 then
+    Put(
+      Preview, if Raw <> cast 0 as uint64 then
+        Mem.Text('true')
+      else
+        Mem.Text('false')
+      end if
+    );
+    return;
+  end if;
+  const Heap: Mem.Address := Mem.LoadAddress(Context, cast 0 as uint64);
+  if Primitive = cast 17 as uint64 then
+    const Literal: Mem.Address := Objects.Get(Heap, Raw);
+    Quote(Context, Preview, Objects.Fields(Literal), Mem.LoadU64(Literal, Layout.ObjectLength));
+    return;
+  end if;
+
+  if Primitive = Layout.TypeChar then
+    Put(Preview, Mem.Text('#'));
+    Number(Context, Preview, Layout.TypeUInt64, Raw);
+    return;
+  end if;
+
+  if Described = Mem.NullAddress then
+    Number(Context, Preview, Primitive, Raw);
+    return;
+  end if;
+
+  const Item: Mem.Address := Objects.Get(Heap, Raw);
+  const Tag: uint64 := Objects.Tag(Item);
+  var Count: uint64 := Mem.LoadU64(Item, Layout.ObjectLength);
+  var Members: Mem.Address := Mem.NullAddress;
+  var Variant: Mem.Address := Mem.NullAddress;
+  var Closing: Mem.Address := Mem.Text(')');
+  case Kind of
+    when 1:
+      Put(Preview, Mem.Text('['));
+      Closing := Mem.Text(']');
+    when 2:
+      Put(Preview, Mem.Text('['));
+      Closing := Mem.Text(']');
+      if Count = cast 0 as uint64 then
+        Put(Preview, Mem.Text(':'));
+      end if;
+    when 3:
+      Put(Preview, Mem.Text('('));
+      Members := Addressing.At(Described, cast 8 as uint64);
+    when 5:
+      if Tag = cast 0 as uint64 then
+        Put(Preview, Mem.Text('None'));
+        return;
+      end if;
+
+      Put(Preview, Mem.Text('Some('));
+    when 6:
+      Put(
+        Preview, if Tag <> cast 0 as uint64 then
+          Mem.Text('Error(')
+        else
+          Mem.Text('Ok(')
+        end if
+      );
+    when 4:
+      Variant := Types.VariantRow(Described, Tag);
+
+      Put(Preview, Objects.RelativeAddress(Variant, cast 0 as uint64));
+      Count := Objects.ReadU32(Variant, cast 4 as uint64);
+      if Count = cast 0 as uint64 then
+        const Code: uint64 := Objects.ReadU32(Item, Layout.ObjectNativeCode);
+        if Code <> cast 0 as uint64 then
+          Put(Preview, Mem.Text(' (OS error '));
+          if not Full(Preview) then
+            Text.AppendDecimal(Buffer(Preview), Code);
+          end if;
+
+          Put(Preview, Mem.Text(')'));
+        end if;
+
+        // A failed process lookup can retain a path description after its zero logical fields.
+        const Bytes: uint64 := Mem.LoadU64(Item, Layout.ObjectBytes);
+        if Code <> cast 0 as uint64 and Tag = cast 0 as uint64 and Bytes > Layout.ObjectFields
+          and Mem.LoadU64(Item, Layout.ObjectKind) = Layout.KindVariant
+          and Mem.LoadU64(Item, Layout.ObjectLength) = cast 0 as uint64
+        then
+          Add(Preview, Objects.Fields(Item), Bytes - Layout.ObjectFields);
+        end if;
+
+        return;
+      end if;
+
+      Put(Preview, Mem.Text('('));
+      Members := Addressing.At(Variant, cast 8 as uint64);
+    when 10:
+      Put(Preview, Mem.Text('<routine>'));
+      return;
+    else
+      Put(Preview, Mem.Text('<resource>'));
+      return;
+  end case;
+
+  var Index: uint64 := cast 0 as uint64;
+  while (Index < Count) and not Full(Preview) do
+    if Index <> cast 0 as uint64 then
+      Put(
+        Preview,
+        if (Kind = cast 2 as uint64) and ((Index and cast 1 as uint64) = cast 1 as uint64) then
+          Mem.Text(': ')
+        else
+          Mem.Text(', ')
+        end if
+      );
+    end if;
+    var Child: uint64 := cast 0 as uint64;
+    if Members <> Mem.NullAddress then
+      if Objects.ReadU32(Members, Index * cast 8 as uint64) <> cast 0 as uint64 then
+        Put(Preview, Objects.RelativeAddress(Members, Index * cast 8 as uint64));
+        Put(Preview, Mem.Text(': '));
+      end if;
+
+      Child := Objects.ReadU32(Members, Index * cast 8 as uint64 + cast 4 as uint64);
+    else
+      const Slot: uint64 := if Kind = cast 2 as uint64 then
+        Index and cast 1 as uint64
+      elsif Kind = cast 6 as uint64 then
+        Tag
+      else
+        cast 0 as uint64
+      end if;
+      Child := Objects.ReadU32(Described, (cast 1 as uint64 + Slot) * cast 4 as uint64);
+    end if;
+
+    Value(Context, Preview, Child, Aggregates.Element(Item, Index), Depth + cast 1 as uint64);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Put(Preview, Closing);
+end procedure;
+
+// Render Raw of TypeId as a managed string. Selector provides the compound layout table.
+@Rt.Routine
+public function ConsoleText(
+  Heap: Mem.Address;
+  Raw: uint64;
+  TypeId: uint64;
+  Selector: Mem.Address
+): uint64;
+begin
+  var Table: Mem.Address := Mem.NullAddress;
+  if Selector <> Mem.NullAddress then
+    Table := Types.Table(Selector);
+  end if;
+  const Context: Mem.Address := NewContext(Heap, Table);
+  const Preview: Mem.Address := NewPreview(Mem.Text(#10'    '));
+  if (Context = Mem.NullAddress) or (Preview = Mem.NullAddress) or Text.Failed(Buffer(Preview)) then
+    Mem.Free(Context);
+    DisposePreview(Preview);
+    Objects.Fail(cast 28 as uint64);
+  end if;
+
+  Mem.StoreU64(Preview, cast 8 as uint64, cast 2 as uint64);
+  Value(Context, Preview, TypeId, Raw, cast 0 as uint64);
+  Mem.Free(Context);
+  const Output: Mem.Address := Buffer(Preview);
+  if Text.Failed(Output) then
+    DisposePreview(Preview);
+    Objects.Fail(cast 28 as uint64);
+  end if;
+  const Rendered: Mem.Address := Interning.NewString(Text.Data(Output), Text.Length(Output));
+  DisposePreview(Preview);
+  return Mem.AddressBits(Rendered);
+end function;
+
+end unit;
+

@@ -1,0 +1,419 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions;
+
+uses Compiler.Semantic.Declarations.Interfaces as Interfaces;
+uses Compiler.Semantic.Expressions.Calls as CallExpressions;
+uses Compiler.Semantic.Expressions.Calls.Construction as Construction;
+uses Compiler.Semantic.Expressions.Collections as Collections;
+uses Compiler.Semantic.Expressions.Constructors as Constructors;
+uses Compiler.Semantic.Expressions.Literals as Literals;
+uses Compiler.Semantic.Expressions.Members as Members;
+uses Compiler.Semantic.Expressions.Operators as OperatorExpressions;
+uses Compiler.Semantic.Expressions.Patterns as Patterns;
+uses Compiler.Semantic.Expressions.Visitor as Visitor;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Semantic.Types.Operators as Operators;
+uses Compiler.Semantic.Types.Signatures as Signatures;
+uses Compiler.Semantic.Types.TypeCheck as TypeCheck;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function Branches(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  Expected: int64;
+  Body: Scopes.CodeReader
+): Model.Expression;
+begin
+  var Next: int64 := Node.FirstChild;
+  var Subject: int64 := Types.Pending;
+  if Node.Tag = Nodes.Kind.CaseExpr then
+    const Selector: Model.Expression := Read(
+      var State,
+      var UnitData,
+      Scope,
+      Next,
+      Types.Pending,
+      Body
+    );
+    Subject := Selector.TypeId;
+    Next := Model.NodeAt(UnitData, Next).NextSibling;
+  end if;
+  var Chosen: int64 := Types.Pending;
+  var Closed: boolean := Node.Tag = Nodes.Kind.CaseExpr;
+  const Bool: int64 := Builtins.Scalar(var State, 'boolean');
+  while Next >= 0 do
+    const Arm: Nodes.Node := Model.NodeAt(UnitData, Next);
+    const Inner: Scopes.Frame := if Node.Tag = Nodes.Kind.CaseExpr then
+      Patterns.ArmScope(var State, var UnitData, Scope, Arm, Subject)
+    else
+      Scope
+    end if;
+    Closed := Closed or (Arm.FirstChild = Arm.LastChild);
+    var Id: int64 := Arm.FirstChild;
+    while (Id >= 0) and (Id <> Arm.LastChild) do
+      const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+      if not Nodes.IsPattern(Item.Tag) then
+        const Condition: Model.Expression := Read(
+          var State, var UnitData, Inner, Id, Bool, Body
+        );
+        if not Types.Compatible(State.TypeTable, Bool, Condition.TypeId) then
+          Model.TokenProblem(
+            Codes.TypeMismatch,
+            var UnitData, Item.StartByte, if Node.Tag = Nodes.Kind.CaseExpr then
+              'Case guard needs a boolean'
+            else
+              'if needs a boolean condition'
+            end if
+          );
+        end if;
+      end if;
+
+      Id := Item.NextSibling;
+    end while;
+    const BranchValue: Model.Expression := Read(
+      var State,
+      var UnitData,
+      Inner,
+      Arm.LastChild,
+      if Chosen = Types.Pending then
+        Expected
+      else
+        Chosen
+      end if,
+      Body
+    );
+    if Chosen = Types.Pending then
+      Chosen := BranchValue.TypeId;
+    elsif not Types.Compatible(State.TypeTable, Chosen, BranchValue.TypeId) then
+      const Start: int64 := Model.NodeAt(UnitData, Arm.LastChild).StartByte;
+      Model.TypeProblem(
+        var UnitData, Start,
+        if Node.Tag = Nodes.Kind.CaseExpr then
+          'Case arm has a different type'
+        else
+          'if branch has a different type'
+        end if
+      );
+    end if;
+
+    Next := Arm.NextSibling;
+  end while;
+
+  if not Closed then
+    Model.Problem(
+      var UnitData, Nodes.Span(StartByte := Node.EndByte, EndByte := Node.EndByte),
+      Codes.BranchCoverage, 'Expected else'
+    );
+  end if;
+
+  if Node.Tag = Nodes.Kind.CaseExpr then
+    Patterns.CheckCoverage(var State, var UnitData, Scope, Node, Subject);
+  end if;
+
+  return Model.Expression(TypeId := Chosen);
+end function;
+
+function ReadClosure(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Node: Nodes.Node;
+  Body: Scopes.CodeReader
+): Model.Expression;
+begin
+  const SymbolId: int64 := Interfaces.Declare(var State, var UnitData, Id, Scope.Owner);
+  UnitData.Closures := UnitData.Closures + [SymbolId];
+  Signatures.Resolve(var State, var UnitData, Scope, SymbolId);
+  TypeCheck.ValidateDeclaration(var State, var UnitData, SymbolId);
+  const Entry: Model.Symbol := Model.SymbolAt(State, SymbolId);
+  const TypeShape: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
+  var Local: Scopes.Frame := Signatures.ScopeFor(State, Scope, Entry);
+  Local.ContractAt := -1;
+  Local.ParallelInitializer := false;
+  Local.Loops := 0;
+  if TypeShape.Parts.Length() > 0 then
+    Local.Returned := TypeShape.Parts[TypeShape.Parts.Length() - 1];
+  end if;
+  const Check: procedure(
+    var State: Model.WorkspaceSemantics;
+    var UnitData: Model.UnitSemantics;
+    Scope: Scopes.Frame;
+    blockid: int64
+  ) := Body.Check;
+  Check(var State, var UnitData, Local, Node.LastChild);
+  return Model.Expression(TypeId := Entry.TypeId, SymbolId := SymbolId);
+end function;
+
+function RewriteRecord(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Node: Nodes.Node;
+  Expected: int64;
+  Body: Scopes.CodeReader
+): Model.Expression;
+begin
+  const BaseNode: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+  const Base: Model.Expression := Read(
+    var State,
+    var UnitData,
+    Scope,
+    Node.FirstChild,
+    Expected,
+    Body
+  );
+  const Known: boolean := Base.TypeId <> Types.Pending;
+  const IsRecord: boolean := Construction.IsRecord(State, Base.TypeId) and not Base.TypeValue;
+  if Known and not IsRecord then
+    Model.TokenProblem(
+      Codes.RecordConstruction,
+      var UnitData,
+      BaseNode.StartByte,
+      'with needs a record'
+    );
+  end if;
+  var Seen: dict of string to boolean := [:];
+  var Id: int64 := BaseNode.NextSibling;
+  while Id >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    const IsField: boolean := IsRecord
+      and Construction.HasField(State, Base.TypeId, Item.Name);
+    if IsRecord and not IsField then
+      Model.Problem(
+        var UnitData,
+        Model.NameRange(Item),
+        Codes.UnknownField,
+        'Unknown field ' + Item.Name
+      );
+    elsif Item.Name in Seen then
+      Model.Problem(
+        var UnitData,
+        Model.NameRange(Item),
+        Codes.DuplicateField,
+        'Duplicate field ' + Item.Name
+      );
+    end if;
+
+    Seen[Item.Name] := true;
+    const Field: int64 := if IsField then
+      Members.SelectMember(var State, var UnitData, Scope, Base, Item, false).TypeId
+    else
+      Types.Pending
+    end if;
+    const Actual: Model.Expression := Read(
+      var State, var UnitData, Scope, Item.FirstChild, Field, Body
+    );
+    if not Types.Compatible(State.TypeTable, Field, Actual.TypeId) then
+      const Start: int64 := Model.NodeAt(UnitData, Item.FirstChild).StartByte;
+      Model.TypeProblem(
+        var UnitData,
+        Start,
+        'Field override has a different type'
+      );
+    end if;
+
+    Id := Item.NextSibling;
+  end while;
+
+  return Model.Expression(TypeId := Base.TypeId);
+end function;
+
+function Dispatch(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Expected: int64;
+  Invoked: boolean;
+  Body: Scopes.CodeReader
+): Model.Expression;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  case Node.Tag of
+    when Nodes.Kind.Name:
+      return Members.Name(var State, var UnitData, Scope, Node, Invoked);
+    when Nodes.Kind.Member:
+      const Base: Model.Expression := Read(
+        var State,
+        var UnitData,
+        Scope,
+        Node.FirstChild,
+        Types.Pending,
+        Body
+      );
+      return Members.SelectMember(var State, var UnitData, Scope, Base, Node, Invoked);
+    when Nodes.Kind.Literal:
+      return Model.Expression(TypeId := Literals.Literal(var State, var UnitData, Node, Expected));
+    when Nodes.Kind.Group, Nodes.Kind.NamedArg, Nodes.Kind.VarArg:
+      return Visit(var State, var UnitData, Scope, Node.FirstChild, Expected, Invoked, Body);
+    when Nodes.Kind.Call:
+      return CallExpressions.ReadCall(
+        var State,
+        var UnitData,
+        Scope,
+        Id,
+        Node,
+        Expected,
+        Body,
+        ExprReader
+      );
+    when Nodes.Kind.CastValue:
+      const Target: int64 := Signatures.ResolveType(var State, var UnitData, Scope, Node.LastChild);
+      const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Target);
+      const Hint: int64 := if Shape.Tag = Types.Kind.DistinctValue then
+        Shape.Parts[0]
+      else
+        Types.Pending
+      end if;
+      const Source: Model.Expression := Read(
+        var State,
+        var UnitData,
+        Scope,
+        Node.FirstChild,
+        Hint,
+        Body
+      );
+      Operators.VerifyConversion(
+        State.TypeTable,
+        var UnitData,
+        Source.TypeId,
+        Target,
+        Model.NameRange(Node)
+      );
+      return Model.Expression(TypeId := Target);
+    when Nodes.Kind.Binary, Nodes.Kind.Unary, Nodes.Kind.IsExpr:
+      return OperatorExpressions.Operator(
+        var State,
+        var UnitData,
+        Scope,
+        Id,
+        Node,
+        Expected,
+        Body,
+        ExprReader
+      );
+    when Nodes.Kind.Index, Nodes.Kind.Slice:
+      return Collections.Selection(
+        var State,
+        var UnitData,
+        Scope,
+        Node,
+        Body,
+        ExprReader
+      );
+    when Nodes.Kind.ArrayValue, Nodes.Kind.DictValue:
+      return Collections.Collection(
+        var State,
+        var UnitData,
+        Scope,
+        Node,
+        Expected,
+        Body,
+        ExprReader
+      );
+    when Nodes.Kind.IfExpr, Nodes.Kind.CaseExpr:
+      return Branches(var State, var UnitData, Scope, Node, Expected, Body);
+    when Nodes.Kind.Closure:
+      return ReadClosure(var State, var UnitData, Scope, Id, Node, Body);
+    when Nodes.Kind.Update:
+      return RewriteRecord(var State, var UnitData, Scope, Node, Expected, Body);
+    when Nodes.Kind.Invalid, Nodes.Kind.ConstDecl, Nodes.Kind.VarDecl, Nodes.Kind.TypeAlias, Nodes.Kind.DistinctType, Nodes.Kind.SubrangeType, Nodes.Kind.OpaqueType, Nodes.Kind.RecordType, Nodes.Kind.EnumType, Nodes.Kind.ErrorType, Nodes.Kind.AnnotationType, Nodes.Kind.Routine, Nodes.Kind.Method, Nodes.Kind.CLibrary, Nodes.Kind.LibraryFiles, Nodes.Kind.CImport, Nodes.Kind.Field, Nodes.Kind.Variant, Nodes.Kind.Parameter, Nodes.Kind.TypeParameter, Nodes.Kind.Annotation, Nodes.Kind.Precondition, Nodes.Kind.Postcondition, Nodes.Kind.NamedType, Nodes.Kind.ArrayType, Nodes.Kind.DictType, Nodes.Kind.OptionType, Nodes.Kind.ResultType, Nodes.Kind.PointerType, Nodes.Kind.CallableType, Nodes.Kind.Block, Nodes.Kind.ConstStmt, Nodes.Kind.VarStmt, Nodes.Kind.UsingStmt, Nodes.Kind.Assign, Nodes.Kind.Access, Nodes.Kind.ReturnStmt, Nodes.Kind.DiscardStmt, Nodes.Kind.PanicStmt, Nodes.Kind.NullStmt, Nodes.Kind.BreakStmt, Nodes.Kind.ContinueStmt, Nodes.Kind.ParallelStmt, Nodes.Kind.IfStmt, Nodes.Kind.CaseStmt, Nodes.Kind.ForStmt, Nodes.Kind.WhileStmt, Nodes.Kind.RepeatStmt, Nodes.Kind.Branch, Nodes.Kind.Arm, Nodes.Kind.Pair, Nodes.Kind.FieldInit, Nodes.Kind.NamePattern, Nodes.Kind.LiteralPattern, Nodes.Kind.BindPattern, Nodes.Kind.IgnorePattern, Nodes.Kind.ValuePattern, Nodes.Kind.RangePattern, Nodes.Kind.FieldPattern, Nodes.Kind.Variadic, Nodes.Kind.ConstraintType, Nodes.Kind.Conformance:
+      return Model.EmptyExpression;
+  end case;
+end function;
+
+function Visit(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Expected: int64;
+  Invoked: boolean;
+  Body: Scopes.CodeReader
+): Model.Expression;
+begin
+  if Id < 0 then
+    return Model.EmptyExpression;
+  end if;
+  var Info: Model.Expression := Dispatch(
+    var State,
+    var UnitData,
+    Scope,
+    Id,
+    Expected,
+    Invoked,
+    Body
+  );
+  if not Invoked then
+    const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+    if (Info.SymbolId >= 0) and (Expected <> Types.Pending) and (Info.TypeId <> Expected) then
+      Info := Generics.VariantValue(State, Info, Expected);
+    end if;
+
+    if Node.Tag in [Nodes.Kind.Name, Nodes.Kind.Member] then
+      if (Info.SymbolId >= 0) and (Expected <> Types.Pending) then
+        Info := Generics.CallableValue(var State, Info, Expected);
+      end if;
+
+      if Info.BuiltinName <> '' then
+        Info := Constructors.Value(var State, var UnitData, Node, Info, Expected);
+      end if;
+
+      if Info.SymbolId >= 0 then
+        Generics.CheckValue(State, var UnitData, Node, Info, Expected);
+      end if;
+    end if;
+  end if;
+
+  Model.SetExpression(var UnitData, Id, Info);
+  return Info;
+end function;
+
+const ExprReader: Visitor.Reader := Visitor.Reader(Visit := Visit);
+
+// Check an AST expression and record its type and references. Expected is the contextual type.
+public function Read(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  Id: int64;
+  Expected: int64;
+  Body: Scopes.CodeReader
+): Model.Expression;
+begin
+  return Visit(var State, var UnitData, Scope, Id, Expected, false, Body);
+end function;
+
+// Check the arguments bound to `Routine` by annotation `NoteId` without creating a wrapper.
+// `Body` checks the bodies of anonymous routines.
+public procedure CheckBinding(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Scope: Scopes.Frame;
+  NoteId: int64;
+  Routine: Model.Symbol;
+  Body: Scopes.CodeReader
+);
+begin
+  CallExpressions.CheckBinding(
+    var State,
+    var UnitData,
+    Scope,
+    NoteId,
+    Routine,
+    Body,
+    Visitor.Reader(Visit := Visit)
+  );
+end procedure;
+
+end unit;
+

@@ -1,0 +1,94 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#workloads)
+
+program BenchPipes;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Pipes as Pipes;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+
+const Deadline: uint64 := 30000;
+
+procedure Send(Address: string; Blocks: int64);
+begin
+  const Block: array of uint8 := array.Generate(
+    4096, function(Index: int64): uint8 begin
+      return cast (Index mod 251) as uint8;
+    end function
+  );
+  using const Peer: Pipes.Handle := Pipes.Connect(Address, Deadline).Unwrap();
+  for I: int64 := 1 to Blocks do
+    if Pipes.WriteAll(Peer, Block, Deadline).Unwrap() <> 4096 then
+      panic('Short pipe write');
+    end if;
+  end for;
+end procedure;
+
+function Receive(Blocks: int64): int64;
+begin
+  using const Scratch: Native.Temporary := Temp.CreateDirectory('', 'bench-pipe-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Address: string := if Style = Paths.Style.Posix then
+    Root + '/pipe'
+  else
+    Paths.Name(Root, Style)
+  end if;
+  using const Reader: Pipes.Handle := Pipes.Listen(Address).Unwrap();
+  using const Writer: Child.Handle := Child.StartWithOptions(
+    Process.ExecutablePath(), ['send', Address] + Process.Arguments(),
+    Child.StartOptions(UnsetEnvironment := ['FPAS_PROFILE_OUTPUT'])
+  ).Unwrap();
+
+  const Count: int64 := Blocks * 4096;
+  var Sum: int64 := 0;
+  case Pipes.ReadExactly(Reader, cast Count as uint64, Deadline).Unwrap() of
+    when Pipes.Exact.Complete(const Data: array of uint8):
+      for I: int64 := 0 to Count - 1 do
+        if Data[I] <> cast ((I mod 4096) mod 251) as uint8 then
+          panic('Invalid pipe payload');
+        end if;
+
+        Sum := Sum + (cast Data[I] as int64);
+      end for;
+    when Pipes.Exact.EndOfStream(_):
+      panic('Unexpected pipe EOF');
+  end case;
+
+  while true do
+    case Child.WaitNext(Writer, Deadline).Unwrap() of
+      when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
+        if Status <> Child.ExitStatus.Exited(0) then
+          panic('Pipe writer failed');
+        end if;
+
+        return Sum;
+      when Some(const Event: Child.Event):
+        if not (Event is Child.Event.OutputClosed) then
+          panic('Unexpected writer output');
+        end if;
+      when None:
+        panic('Pipe writer failed');
+    end case;
+  end while;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Blocks: int64 := if '--quick' in Args then
+    17
+  else
+    256
+  end if;
+  if (Args.Length() > 0) and (Args[0] = 'send') then
+    Send(Args[1], Blocks);
+  else
+    Console.WriteLn($"checksum={Receive(Blocks)}");
+  end if;
+end;
+
+end program;
+

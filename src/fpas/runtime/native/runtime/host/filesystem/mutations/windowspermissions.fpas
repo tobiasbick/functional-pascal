@@ -1,0 +1,156 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-filesystem-mutations)
+
+unit Native.Runtime.Host.Filesystem.Mutations.WindowsPermissions;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsApi as Os;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Advapi32
+  windows 'advapi32.dll';
+end library;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function GetSecurity(
+  File: Mem.Address;
+  Kind: int32;
+  Flags: uint32;
+  Owner: Mem.Address;
+  Group: Mem.Address;
+  Dacl: Mem.Address;
+  Sacl: Mem.Address;
+  Descriptor: Mem.Address
+): uint32 external Advapi32 name 'GetSecurityInfo';
+
+@Rt.Routine
+function GetControl(
+  Descriptor: Mem.Address;
+  Control: Mem.Address;
+  Revision: Mem.Address
+): int32 external Advapi32 name 'GetSecurityDescriptorControl';
+
+@Rt.Routine
+function SetSecurity(
+  File: Mem.Address;
+  Kind: int32;
+  Flags: uint32;
+  Owner: Mem.Address;
+  Group: Mem.Address;
+  Dacl: Mem.Address;
+  Sacl: Mem.Address
+): uint32 external Advapi32 name 'SetSecurityInfo';
+
+@Rt.Routine
+function ReleaseLocal(ObjectAddress: Mem.Address): Mem.Address external Kernel32 name 'LocalFree';
+
+// Copy the DACL and inheritance policy from Source to Destination. Report failures in Reply.
+@Rt.Routine
+public procedure Copy(Destination: Mem.Address; Source: Mem.Address; Reply: Mem.Address);
+begin
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const DescriptorSlot: Mem.Address := Addressing.At(Scratch, cast 8 as uint64);
+  // SE_FILE_OBJECT and DACL_SECURITY_INFORMATION.
+  const Code: uint32 := GetSecurity(
+    Source, cast 1 as int32, cast 4 as uint32, Mem.NullAddress, Mem.NullAddress, Scratch,
+    Mem.NullAddress, DescriptorSlot
+  );
+  if Code <> cast 0 as uint32 then
+    Faults.Native(Reply, cast Code as uint64);
+    return;
+  end if;
+  const Dacl: Mem.Address := Mem.LoadAddress(Scratch, cast 0 as uint64);
+  const Descriptor: Mem.Address := Mem.LoadAddress(DescriptorSlot, cast 0 as uint64);
+
+  Mem.StoreU64(Scratch, cast 0 as uint64, cast 0 as uint64);
+  if GetControl(Descriptor, Scratch, DescriptorSlot) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+  else
+    const Protected: boolean := (Mem.LoadU64(
+      Scratch,
+      cast 0 as uint64
+    ) and cast 4096 as uint64) <> cast 0 as uint64; // SE_DACL_PROTECTED.
+    const Flags: uint32 := if Protected then
+      cast $80000004 as uint32
+    else
+      cast $20000004 as uint32
+    end if;
+    const ErrorCode: uint32 := SetSecurity(
+      Destination,
+      cast 1 as int32,
+      Flags,
+      Mem.NullAddress,
+      Mem.NullAddress,
+      Dacl,
+      Mem.NullAddress
+    );
+    if ErrorCode <> cast 0 as uint32 then
+      Faults.Native(Reply, cast ErrorCode as uint64);
+    end if;
+  end if;
+
+  discard ReleaseLocal(Descriptor);
+end procedure;
+
+@Rt.Routine
+function OpenAccess(Span: Mem.Address; Reply: Mem.Address; Access: uint32): Mem.Address;
+begin
+  const Name: Mem.Address := Paths.Copy(Span, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+  const File: Mem.Address := Os.OpenEntry(Name, Reply, Access, cast 7 as uint32);
+  Mem.Free(Name);
+  return File;
+end function;
+
+@Rt.Routine
+procedure CompareAndCopy(Source: Mem.Address; Destination: Mem.Address; Reply: Mem.Address);
+begin
+  const Original: uint64 := Os.EntryInfo(Source, Reply);
+  if Faults.Failed(Reply) then
+    return;
+  end if;
+  const Target: uint64 := Os.EntryInfo(Destination, Reply);
+  if Faults.Failed(Reply) then
+    return;
+  end if;
+
+  if Os.FileType(
+    Source
+  ) <> cast 1 as uint32 or Os.FileType(Destination) <> cast 1 as uint32 or Os.IsLink(Original)
+    or Os.IsLink(Target) or (Original and cast 16 as uint64) <> (Target and cast 16 as uint64)
+  then
+    Faults.Local(Reply, cast 7 as uint64);
+  else
+    Copy(Destination, Source, Reply);
+  end if;
+end procedure;
+
+// Copy the DACL between entries named by Source and Destination spans.
+// Entries must have the same kind. Report failures in Reply.
+@Rt.Routine
+public procedure CopyAccess(Source: Mem.Address; Destination: Mem.Address; Reply: Mem.Address);
+begin
+  const From: Mem.Address := OpenAccess(Source, Reply, cast $20000 as uint32); // READ_CONTROL.
+  if From = Mem.NullAddress then
+    return;
+  end if;
+  const Target: Mem.Address := OpenAccess(Destination, Reply, cast $60000 as uint32); // READ_CONTROL | WRITE_DAC.
+  if Target <> Mem.NullAddress then
+    CompareAndCopy(From, Target, Reply);
+    Paths.CloseMetadata(Target, Reply);
+  end if;
+
+  Paths.CloseMetadata(From, Reply);
+end procedure;
+
+end unit;
+

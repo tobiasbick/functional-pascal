@@ -1,0 +1,335 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-ownership.md#constructor-reuse)
+
+unit Native.Runtime.Heap.Reuse;
+
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Heap.Allocation as Allocation;
+uses Native.Runtime.Heap.Counts as Counts;
+uses Native.Runtime.Heap.Edges as Edges;
+uses Native.Runtime.Heap.Policy as Policy;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Profile as Profile;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Native.Runtime.Values as Values;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Remove Value from the head of Heap's pending list. Its fields already own
+// their references. Replace the construction hold with a direct result.
+@Rt.Routine
+public procedure Adopt(Heap: Mem.Address; Value: Mem.Address);
+begin
+  if (Mem.LoadAddress(Heap, Layout.HeapPending) <> Value)
+    or (Mem.LoadU8(Value, Layout.ObjectState) <> cast 2 as uint8)
+  then
+    Counts.Fail(Mem.Text('missing construction hold'));
+  end if;
+
+  Mem.StoreAddress(Heap, Layout.HeapPending, Mem.LoadAddress(Value, Layout.ObjectPending));
+  Mem.StoreAddress(Value, Layout.ObjectPending, Mem.NullAddress);
+  Mem.StoreU8(Value, Layout.ObjectState, cast 0 as uint8);
+  Mem.StoreU64(Value, Layout.ObjectDrops, cast 0 as uint64);
+  Mem.StoreU8(Value, Layout.ObjectExclusive, cast 2 as uint8);
+  Profile.Direct(RuntimeState.Monitor(), cast 1 as uint64, cast 0 as uint64);
+end procedure;
+
+// Convert a completed plain Value into one direct result in Heap. Fresh objects donate
+// their construction hold. A reused object still has the token hold until the caller
+// installs the new result. Workers retain the private page publication protocol.
+@Rt.Routine
+public function Publish(Heap: Mem.Address; Value: Mem.Address; Fresh: boolean): uint64;
+begin
+  if (Threads.Current() = Mem.NullAddress)
+    and (Mem.LoadAddress(Heap, Layout.HeapPending) = Value)
+    and (Mem.LoadU8(Value, Layout.ObjectState) = cast 2 as uint8)
+    and (Mem.LoadU64(Value, Layout.ObjectDrops) = (if Fresh then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if))
+  then
+    Edges.Apply(Heap, Value, cast 0 as uint64);
+    Adopt(Heap, Value);
+    if Fresh then
+      return Mem.AddressBits(Value);
+    end if;
+  else
+    // A worker or a prior write can delay acquisition of a record or array's fields.
+    // These children cannot use a direct last drop before the next transfer.
+    Objects.ShareChildren(Value);
+  end if;
+
+  Counts.Retain(Value);
+  return Mem.AddressBits(Value);
+end function;
+
+// Drain certified children without consuming a native call frame per node.
+@Rt.Routine
+procedure Drain(Heap: Mem.Address);
+begin
+  var Item: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapDead);
+  var Released: uint64 := 0;
+  while Item <> Mem.NullAddress do
+    Mem.StoreAddress(Heap, Layout.HeapDead, Mem.LoadAddress(Item, Layout.ObjectPending));
+    Edges.Apply(Heap, Item, cast 6 as uint64);
+    Allocation.Release(Heap, Item);
+    Released := Released + cast 1 as uint64;
+    Item := Mem.LoadAddress(Heap, Layout.HeapDead);
+  end while;
+
+  Profile.Direct(RuntimeState.Monitor(), cast 0 as uint64, Released);
+end procedure;
+
+// Release the last direct hold to Value in Heap. Only certified values have no implicit
+// incoming edges. A child can still have uncommitted native references.
+@Rt.Routine
+public procedure Retire(Heap: Mem.Address; Value: Mem.Address);
+begin
+  if (Threads.Current() = Mem.NullAddress) and Objects.Counted(Value)
+    and (Mem.LoadU8(Value, Layout.ObjectState) = cast 0 as uint8)
+    and (Mem.LoadU64(Value, Layout.ObjectStrong) = cast 1 as uint64)
+    and (Mem.LoadU8(Value, Layout.ObjectWeak) = cast 0 as uint8)
+  then
+    // Each certified child can release more certified children. Use the intrusive
+    // dead list so a long chain consumes no additional native call frames.
+    Counts.Drop(Heap, Value, cast 1 as uint64);
+    Drain(Heap);
+    return;
+  end if;
+  const Lock: Mem.Address := Threads.LockFields();
+  Counts.Defer(Heap, Value);
+  Threads.UnlockFields(Lock);
+end procedure;
+
+@Rt.Routine
+function PrivateVariant(Value: Mem.Address): boolean;
+begin
+  return (Value <> Mem.NullAddress) and (Objects.Kind(Value) = Layout.KindVariant)
+    and Objects.Counted(Value) and not Objects.Owned(Value)
+    and (Mem.LoadU8(Value, Layout.ObjectState) = cast 0 as uint8)
+    and (Mem.LoadU64(Value, Layout.ObjectStrong) = cast 1 as uint64)
+    and (Mem.LoadU8(Value, Layout.ObjectWeak) = cast 0 as uint8);
+end function;
+
+// End the serial token Value in Heap when the constructor needs fresh storage.
+@Rt.Routine
+public procedure DiscardToken(Heap: Mem.Address; Value: Mem.Address);
+begin
+  if Value = Mem.NullAddress then
+    return;
+  end if;
+  const Strong: uint64 := Mem.LoadU64(Value, Layout.ObjectStrong);
+  if Strong > cast 1 as uint64 then
+    Counts.Drop(Heap, Value, cast 1 as uint64);
+  elsif Strong = cast 1 as uint64 then
+    Retire(Heap, Value);
+  end if;
+end procedure;
+
+// Consume a serial variant Value in Heap. Return an empty token only for a
+// private node. End the old edges before recursive calls inspect their children.
+@Rt.Routine
+public function Split(Heap: Mem.Address; Value: Mem.Address): Mem.Address;
+begin
+  if not PrivateVariant(Value) then
+    DiscardToken(Heap, Value);
+    return Mem.NullAddress;
+  end if;
+
+  Edges.Apply(Heap, Value, cast 6 as uint64);
+  Mem.StoreU64(Value, Layout.ObjectReferences, cast 0 as uint64);
+  if Mem.LoadAddress(Heap, Layout.HeapDead) <> Mem.NullAddress then
+    Drain(Heap);
+  end if;
+
+  return Value;
+end function;
+
+// Try to fill a private empty variant Token in Heap with Count moved Fields,
+// their References mask and Tag. On success the token hold becomes the result hold.
+@Rt.Routine
+public function Refill(
+  Heap: Mem.Address;
+  Token: Mem.Address;
+  Count: uint64;
+  Fields: Mem.Address;
+  References: uint64;
+  Tag: uint64
+): boolean;
+begin
+  if not PrivateVariant(Token)
+    or (Mem.LoadU64(Token, Layout.ObjectReferences) <> cast 0 as uint64)
+    or (Mem.LoadU64(Token, Layout.ObjectLength) <> Count)
+    or (Mem.LoadU64(Token, Layout.ObjectBytes) <> Layout.ObjectFields + Count * Layout.WordSize)
+  then
+    return false;
+  end if;
+
+  Mem.StoreU64(Token, Layout.ObjectAux, cast 0 as uint64);
+  Objects.WriteU32(Token, Layout.ObjectNativeCode, cast 0 as uint64);
+  Objects.SetTag(Token, Tag);
+  Values.Initialize(Token, Fields, References, Mem.NullAddress);
+  Mem.StoreU8(Token, Layout.ObjectExclusive, cast 2 as uint8);
+  Profile.Direct(RuntimeState.Monitor(), cast 1 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Heap, Layout.HeapReused, Mem.LoadU64(Heap, Layout.HeapReused) + cast 1 as uint64);
+  return true;
+end function;
+
+// Return whether a consuming instruction owns the only live reference to Value in Heap.
+// A paired constructor can justify checking an untracked input. For an ordinary write,
+// check only when a published alias has been retired since the previous transfer.
+@Rt.Routine
+public function Unique(Heap: Mem.Address; Value: Mem.Address; Paired: boolean): boolean;
+begin
+  const Strong: uint64 := Mem.LoadU64(Value, Layout.ObjectStrong);
+  const Drops: uint64 := Mem.LoadU64(Value, Layout.ObjectDrops);
+  if (Threads.Current() <> Mem.NullAddress)
+    or ((Objects.Kind(Value) = Layout.KindReferenceArray)
+    and (Mem.LoadAddress(Value, Layout.ObjectRoutine) <> Mem.NullAddress))
+    or (Mem.LoadU8(Value, Layout.ObjectWeak) <> cast 0 as uint8)
+    or (Strong = cast 0 as uint64) or (Strong - cast 1 as uint64 > Drops)
+  then
+    return false;
+  end if;
+
+  if Objects.Counted(Value) then
+    return Strong = cast 1 as uint64;
+  end if;
+  const State: uint8 := Mem.LoadU8(Value, Layout.ObjectState);
+  if not Paired and (State <> cast 5 as uint8)
+    and ((State <> cast 2 as uint8) or (Drops <= cast 1 as uint64))
+  then
+    return false;
+  end if;
+
+  if not Policy.Settle(Heap) or (Mem.LoadU64(Value, Layout.ObjectStrong) <> cast 1 as uint64)
+    or (Mem.LoadU64(Value, Layout.ObjectDrops) <> cast 0 as uint64)
+    or (Mem.LoadU8(Value, Layout.ObjectWeak) <> cast 0 as uint8)
+  then
+    return false;
+  end if;
+
+  // A sole direct owner can carry the count proof through later snapshots.
+  if Objects.Kind(Value) = Layout.KindArray then
+    Mem.StoreU8(Value, Layout.ObjectExclusive, cast 2 as uint8);
+  end if;
+
+  return true;
+end function;
+
+// Scalar arrays have no strong edges. A record, variant or closure can keep its
+// established holds when every reference stays in the same field.
+@Rt.Routine
+function SameEdges(
+  Token: Mem.Address;
+  Kind: uint64;
+  Fields: Mem.Address;
+  References: uint64
+): boolean;
+begin
+  if Kind = Layout.KindArray then
+    return true;
+  elsif (Kind = Layout.KindReferenceArray) or (Mem.LoadU64(
+    Token,
+    Layout.ObjectReferences
+  ) <> References)
+  then
+    return false;
+  end if;
+
+  var Mask: uint64 := References;
+  var Offset: uint64 := 0;
+  while Mask <> cast 0 as uint64 do
+    if ((Mask and cast 1 as uint64) <> cast 0 as uint64)
+      and (Mem.LoadU64(Token, Layout.ObjectFields + Offset) <> Mem.LoadU64(Fields, Offset))
+    then
+      return false;
+    end if;
+
+    Offset := Offset + Layout.WordSize;
+    Mask := Mask shr cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+// Rebuild Token in Heap with Kind, Count, Fields, References, Code and Tag. Return zero
+// to use the ordinary constructor. The caller owns Token until it has installed the result.
+@Rt.Routine
+public function Make(
+  Heap: Mem.Address;
+  Token: Mem.Address;
+  Kind: uint64;
+  Count: uint64;
+  Fields: Mem.Address;
+  References: uint64;
+  Code: Mem.Address;
+  Tag: uint64
+): uint64;
+begin
+  if (Token = Mem.NullAddress) or (Fields = Mem.NullAddress) or (Count = cast 0 as uint64)
+    or (Tag > cast $ffffffff as uint64) or (Mem.LoadU64(
+    Token,
+    Layout.ObjectStrong
+  ) = cast 0 as uint64)
+    or Objects.Owned(Token) or (Mem.LoadU8(Token, Layout.ObjectWeak) <> cast 0 as uint8)
+    or (Objects.Kind(Token) <> Kind) or (not Aggregates.IsArray(Kind)
+    and (Kind <> Layout.KindRecord) and (Kind <> Layout.KindVariant) and (Kind <>
+    Layout.KindClosure))
+  then
+    return cast 0 as uint64;
+  end if;
+  const Packed: boolean := (Kind = Layout.KindArray) and (References <> cast 0 as uint64);
+  const Width: uint64 := if Packed then
+    Objects.Stride(References)
+  else
+    Layout.WordSize
+  end if;
+  if (Count > (cast $ffffffffffffffff as uint64 - Layout.ObjectFields) div Layout.WordSize)
+    or (Mem.LoadU64(Token, Layout.ObjectBytes) <> Layout.ObjectFields + Count * Width)
+    or not Unique(Heap, Token, true)
+  then
+    return cast 0 as uint64;
+  end if;
+
+  // No call below can allocate or expose a partially initialized object.
+  const Keep: boolean := Objects.Counted(Token)
+    and (Mem.LoadU8(Token, Layout.ObjectState) = cast 0 as uint8)
+    and SameEdges(Token, Kind, Fields, References);
+  if not Keep then
+    Objects.Changing(Token);
+  end if;
+
+  Mem.StoreU64(Token, Layout.ObjectAux, cast 0 as uint64);
+  Mem.StoreU64(Token, Layout.ObjectLength, Count);
+  Objects.WriteU32(Token, Layout.ObjectNativeCode, cast 0 as uint64);
+  Mem.StoreU8(Token, Layout.ObjectExclusive, cast 0 as uint8);
+  if Packed then
+    Mem.StoreU64(Token, Layout.ObjectReferences, cast 0 as uint64);
+    Mem.StoreAddress(Token, Layout.ObjectRoutine, Mem.NullAddress);
+    Objects.SetTag(Token, References);
+    var I: uint64 := 0;
+    while I < Count do
+      Aggregates.WritePacked(Token, I, References, Mem.LoadU64(Fields, I * Layout.WordSize));
+      I := I + cast 1 as uint64;
+    end while;
+  else
+    Objects.SetTag(Token, Tag);
+    Values.Initialize(Token, Fields, References, Code);
+  end if;
+
+  Mem.StoreU64(Heap, Layout.HeapReused, Mem.LoadU64(Heap, Layout.HeapReused) + cast 1 as uint64);
+  if Keep then
+    Mem.StoreU8(Token, Layout.ObjectExclusive, cast 2 as uint8);
+    Counts.Retain(Token);
+    Profile.Direct(RuntimeState.Monitor(), cast 1 as uint64, cast 0 as uint64);
+    return Mem.AddressBits(Token);
+  end if;
+
+  return Publish(Heap, Token, false);
+end function;
+
+end unit;
+

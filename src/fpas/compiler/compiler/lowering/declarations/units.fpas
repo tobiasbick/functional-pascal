@@ -1,0 +1,153 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Declarations.Units;
+
+uses Compiler.Image.Routines.Entries as Entries;
+uses Compiler.Lowering.Declarations as Declarations;
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Symbols.Units as UnitSymbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+function IntrinsicTag(Name: string): int64;
+begin
+  return case Name of
+    when 'Std.Console.Native': UnitSymbols.UnitConsole;
+    when 'Std.Crypto.Native': UnitSymbols.UnitCryptoNative;
+    when 'Std.Io.Fs.Native': UnitSymbols.UnitFs;
+    when 'Std.Process': UnitSymbols.UnitProcess;
+    when 'Std.Io.Pipes.Native': UnitSymbols.UnitPipesNative;
+    when 'Std.Net.Sockets.Native': UnitSymbols.UnitSocketsNative;
+    when 'Std.Net.Dns.Native': UnitSymbols.UnitDnsNative;
+    when 'Std.Net.Tls.Native': UnitSymbols.UnitTlsNative;
+    when 'Std.Process.Native': UnitSymbols.UnitProcessNative;
+    when 'Std.Test.Native': UnitSymbols.UnitTestNative;
+    when 'Std.Collections.Native': UnitSymbols.UnitCollectionsNative;
+    when 'Std.Reflection.Native': UnitSymbols.UnitReflectionNative;
+    when 'Std.Execution.Native': UnitSymbols.UnitExecutionNative;
+    when 'Std.Memory.Native': UnitSymbols.UnitMemoryNative;
+    when 'Std.Interop.C.Native': UnitSymbols.UnitInteropNative;
+    when 'Runtime.Layout': UnitSymbols.UnitLayout;
+    when 'Runtime.Memory': UnitSymbols.UnitMemory;
+    when 'Runtime': UnitSymbols.UnitRuntime;
+    else 0;
+  end case;
+end function;
+
+// Install the checked import bindings of Source in the current unit context.
+public procedure BindUses(World: Model.WorkspaceSemantics; Source: Model.UnitSemantics);
+begin
+  for Use: Nodes.UsesItem in Source.Source.Heading.UsesItems do
+    const Alias: string := Use.Alias;
+    const Position: int64 := Use.AliasSpan.StartByte;
+    if Alias in Source.BuiltinImports then
+      const Tag: int64 := IntrinsicTag(Source.BuiltinImports[Alias]);
+      if Tag = 0 then
+        Origin.FailAt(Position, 'Unknown intrinsic unit ' + Use.UnitName);
+      end if;
+
+      UnitSymbols.BindIntrinsic(Alias, Tag, Position);
+    elsif Alias in Source.Imports then
+      const Target: Model.UnitSemantics := World.Units[Source.Imports[Alias]];
+      UnitSymbols.BindUserUnit(Alias, Context.UnitKey(World, Target), Position);
+    else
+      Origin.FailAt(Position, 'Unresolved unit ' + Use.UnitName);
+    end if;
+  end for;
+end procedure;
+
+function Remaining(Source: Model.UnitSemantics): Model.UnitSemantics;
+begin
+  var File: Pool.SyntaxFile := Source.Source;
+  // Imported case labels read literal initializers. C calls read binding annotations.
+  var KeepSyntax: boolean := false;
+  for Id: int64 in Source.Symbols do
+    const Entry: Model.Symbol := Model.SymbolAt(Context.Workspace(), Id);
+    if (Entry.Export = Model.ExportKind.ConstantExport) or (Entry.Kind =
+      Model.SymbolKind.CImport)
+    then
+      KeepSyntax := true;
+      break;
+    end if;
+  end for;
+
+  if not KeepSyntax then
+    File.Tree := Pool.Pool();
+    File.Document.Text := [];
+    File.Document.Tokens := [];
+  end if;
+
+  return Model.UnitSemantics(
+    UnitId := Source.UnitId, Source := File, Project := Source.Project,
+    Surface := Source.Surface, Imports := Source.Imports,
+    // Imported enum labels resolve the type name in the constant's declaring unit.
+    TopLevel := if KeepSyntax then
+      Source.TopLevel
+    else
+      [:]
+    end if
+  );
+end function;
+
+function UnitCount(): int64;
+begin
+  var Total: int64 := 0;
+  for Source: Model.UnitSemantics in Context.Workspace().Units do
+    if Source.Source.Heading.Kind = Nodes.FileKind.UnitFile then
+      Total := Total + 1;
+    end if;
+  end for;
+
+  return Total;
+end function;
+
+// Do not retain a workspace snapshot in the emission loop as each unit retires.
+function UnitOrder(): array of int64;
+begin
+  return Context.Workspace().UnitOrder;
+end function;
+
+// Emit dependencies first. Only templates need checked bodies during specialization.
+public procedure Emit();
+begin
+  const Total: int64 := UnitCount();
+  const Order: array of int64 := UnitOrder();
+  var Position: int64 := 0;
+  for Id: int64 in Order do
+    const Source: Model.UnitSemantics := Context.Workspace().Units[Id];
+    const File: Pool.SyntaxFile := Source.Source;
+    if File.Heading.Kind <> Nodes.FileKind.UnitFile then
+      continue;
+    end if;
+
+    Position := Position + 1;
+    Inputs.OnActivity('phase.started', 'Lower', File.Document.Path, Position, Total);
+    const Saved: UnitSymbols.UnitContext := UnitSymbols.EnterUnit(
+      Context.UnitKey(Context.Workspace(), Source),
+      Source.Project
+    );
+    Context.UseUnit(Source.UnitId);
+    Origin.Use(File.Document);
+    BindUses(Context.Workspace(), Source);
+    const RuntimeSource: string := Context.Workspace().RuntimeSource;
+    Entries.FromRuntime := (RuntimeSource <> '') and (RuntimeSource in
+      Source.ProjectOwners);
+    const Types: int64 := Generics.GenericTypes.Length();
+    const Routines: int64 := Generics.GenericRoutines.Length();
+    Declarations.CompileDeclarations(Source);
+    Entries.FromRuntime := false;
+    UnitSymbols.LeaveUnit(Saved);
+    if (Types = Generics.GenericTypes.Length()) and (Routines =
+      Generics.GenericRoutines.Length())
+    then
+      Context.Retire(Remaining(Source));
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

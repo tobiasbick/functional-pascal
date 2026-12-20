@@ -1,0 +1,93 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program ManagedBindings;
+
+uses Std.Process as Process;
+
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+type Resource = record
+  // Identifier checked by the owner's release procedure.
+  public Id: int64;
+
+  release procedure Close(Self: Resource);
+  begin
+    if Self.Id <> 42 then
+      panic('owner attachment did not run');
+    end if;
+  end procedure;
+end record;
+
+@Rt.Routine
+function State(ObjectAddress: Mem.Address): Mem.Address;
+begin
+  return Mem.AddressFromBits(
+    Mem.AddressBits(ObjectAddress) + Mem.LoadU64(
+      ObjectAddress,
+      Layout.ObjectBytes
+    ) - Layout.OwnerSize
+  );
+end function;
+
+@Rt.Entry('owner_attach')
+@Rt.Routine
+procedure Attach(Frame: Mem.Address; ObjectAddress: Mem.Address);
+begin
+  const Metadata: Mem.Address := State(ObjectAddress);
+  const Previous: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameOwners);
+  Mem.StoreAddress(Metadata, Layout.OwnerOlder, Previous);
+  if Previous <> Mem.NullAddress then
+    Mem.StoreAddress(
+      State(Previous), Layout.OwnerLink,
+      Mem.AddressFromBits(Mem.AddressBits(Metadata) + Layout.OwnerOlder)
+    );
+  end if;
+
+  Mem.StoreAddress(
+    Metadata,
+    Layout.OwnerLink,
+    Mem.AddressFromBits(Mem.AddressBits(Frame) + Layout.FrameOwners)
+  );
+  Mem.StoreAddress(Frame, Layout.FrameOwners, ObjectAddress);
+  Mem.StoreU64(ObjectAddress, Layout.ObjectFields, cast 42 as uint64);
+end procedure;
+
+@Rt.Entry('borrow_conflicts')
+@Rt.Routine
+function Conflict(Active: Mem.Address; Path: Mem.Address): boolean;
+begin
+  return (Active <> Mem.NullAddress) and (Path <> Mem.NullAddress);
+end function;
+
+@Rt.Entry('string_length')
+@Rt.Routine
+function Length(ObjectAddress: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(ObjectAddress, Layout.ObjectLength) + cast 1 as uint64;
+end function;
+
+procedure Change(var Left: int64; var Right: int64);
+begin
+  Left := 1;
+  Right := 2;
+end procedure;
+
+begin
+  using const Ticket: Resource := Resource(Id := 1);
+  const Name: string := 'native';
+  if Name.Length() <> 7 then
+    panic('string length binding did not run');
+  end if;
+
+  if Process.Arguments().Length() <> 0 then
+    var First: int64 := 0;
+    var Second: int64 := 0;
+    Change(var First, var Second);
+    panic('borrow conflict binding did not run');
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,405 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.FilePage;
+
+uses Std.Interop.C as C;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Files as D;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Pages.Files.Host as FileHost;
+uses Pages.Files.State as FM;
+uses Pages.Files.Update as FilesUpdate;
+uses Tests.Reference.Files.Native as N;
+uses Tests.Reference.Grid.Native as G;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Host.Editors as Editors;
+uses Tests.Reference.Navigation.Native as Native;
+uses Tests.Reference.Scenes as FramesUi;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: string) external Cui name 'cui_secondary';
+
+procedure Muted(Ui: Raw.Context; Label: string) external Cui name 'cui_muted';
+
+procedure Mouse(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure Key(
+  Ui: Raw.Context;
+  Value: int32;
+  Down: boolean;
+  Modifiers: int32
+) external Cui name 'cui_input_key';
+
+procedure TypeText(Ui: Raw.Context; Value: string) external Cui name 'cui_input_text';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Value);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Native.Heading(Ui, Text(Ui, Title), 4);
+  Secondary(Ui, Hint);
+  Raw.EndBox(Ui);
+end procedure;
+
+const Row: Raw.BoxOptions := Raw.BoxOptions(
+  Flow := Layout.Flow.Row,
+  Gap := 8.0,
+  Align := Layout.Alignment.Center,
+  Wrap := true
+);
+
+function Button(Ui: Raw.Context; Label: string; Icon: string; Variant: Nav.ButtonVariant): boolean;
+begin
+  using const O: C.Block of Native.ButtonOptions := C.Allocate(1);
+  O.Store(0, Native.ButtonOptions(Icon := Some(Text(Ui, Icon)), Variant := Variant));
+  return Raw.Button(Ui, Text(Ui, Label), Some(C.Erase(O.Address())));
+end function;
+
+procedure Browse(Ui: Raw.Context; var S: FM.State);
+begin
+  const Path: Editors.Buffer := Editors.Preview(Ui, S.Browser.Path, 1024).Unwrap();
+  using const O: C.Block of N.Browser := C.Allocate(1);
+  O.Store(0, N.Browser(Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 380.0)));
+  const R: N.Selection := N.Browse(
+    Ui,
+    Text(Ui, 'files'),
+    Path.Address,
+    C.ToSize(1024),
+    O.Address()
+  );
+  S.Browser.Path := C.CopyText(Path.Address);
+  if R.Picked is Some(_) then
+    S.Chosen := C.CopyText(R.Picked.Unwrap());
+  end if;
+
+  Box(Ui, Row);
+  if Button(Ui, 'Open…', #57927, Nav.ButtonVariant.Default) then
+    S.Dialog := 'open';
+  end if;
+
+  if Button(Ui, 'Save as…', #57522, Nav.ButtonVariant.Default) then
+    S.Dialog := 'save';
+  end if;
+
+  if S.Chosen <> '' then
+    Muted(Ui, S.Chosen);
+  end if;
+
+  Raw.EndBox(Ui);
+  using const Visible: C.Block of boolean := C.Allocate(1);
+  using const Result: C.Block of C.Char := C.Allocate(1024);
+  using const Options: C.Block of N.Picker := C.Allocate(1);
+  for Id: string in ['open', 'save'] do
+    Visible.Store(0, S.Dialog = Id);
+    if Id = 'save' then
+      Options.Store(0, N.Picker(Save := true, Name := Some(Text(Ui, 'untitled.txt'))));
+    else
+      Options.Store(0, N.Picker());
+    end if;
+
+    if N.Pick(
+      Ui,
+      Text(Ui, Id),
+      Visible.Address(),
+      Result.Address(),
+      C.ToSize(1024),
+      Options.Address()
+    )
+    then
+      S.Chosen := C.CopyText(Result.Address());
+    end if;
+
+    if (Id = S.Dialog) and not Visible.Load(0) then
+      S.Dialog := '';
+    end if;
+  end for;
+end procedure;
+
+function LabelOf(Data: cpointer of C.Untyped; Index: int32): cpointer of C.Char;
+begin
+  return Text(Data, FM.Project.Rows[cast Index as int64].Name);
+end function;
+
+procedure Tree(Ui: Raw.Context; var S: FM.State);
+begin
+  using const Columns: C.Block of G.Column := C.Allocate(3);
+  const Labels: array of string := ['Name', 'Size', 'Kind'];
+  const Widths: array of float32 := [240.0, 90.0, 120.0];
+  for I: int64 := 0 to 2 do
+    Columns.Store(
+      I, G.Column(
+        Title := Text(Ui, Labels[I]),
+        Width := Widths[I],
+        Align := if I = 1 then
+          2
+        else
+          3
+        end if,
+        Sortable := false,
+        Fixed := false,
+        Priority := cast I as int32,
+        DescendingFirst := false
+      )
+    );
+  end for;
+
+  using const Nodes: C.Block of N.Node := C.Allocate(14);
+  for I: int64 := 0 to 13 do
+    const R: D.Node := S.Tree.Rows[I];
+    var Bits: uint32 := if R.Folder then
+      1
+    else
+      0
+    end if;
+    if R.Expanded then
+      Bits := Bits or 2;
+    end if;
+
+    if R.Selected then
+      Bits := Bits or 4;
+    end if;
+
+    Nodes.Store(
+      I,
+      N.Node(
+        Parent := cast R.Parent as int32,
+        Child := cast R.Child as int32,
+        Sibling := cast R.Sibling as int32,
+        Flags := Bits
+      )
+    );
+  end for;
+
+  using const Cursor: C.Block of int32 := C.Allocate(1);
+  Cursor.Store(0, cast S.Tree.Cursor as int32);
+  using const O: C.Block of N.Table := C.Allocate(1);
+  O.Store(
+    0,
+    N.Table(
+      Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 400.0),
+      Root := cast S.Tree.Root as int32,
+      Cursor := Cursor.Address(),
+      Guides := true,
+      Label := C.Callback(LabelOf),
+      Data := Ui,
+      Draggable := true
+    )
+  );
+  const KeyId: cpointer of C.Char := Text(Ui, 'project');
+  N.Start(Ui, KeyId, Columns.Address(), 3, Nodes.Address(), 14, O.Address());
+  while true do
+    const K: int64 := cast N.Row(Ui) as int64;
+    if K < 0 then
+      break;
+    end if;
+    const Item: D.Node := FM.Project.Rows[K];
+    const Icon: string := if not Item.Folder then
+      #57536
+    elsif (Nodes.Load(K).Flags and 2) = 0 then
+      #57559
+    else
+      #57927
+    end if;
+    N.NameCell(Ui, Text(Ui, Item.Name), Text(Ui, Icon));
+    N.Cell(Ui, Text(Ui, Item.Size));
+    N.Cell(Ui, Text(Ui, Item.Kind));
+  end while;
+  const E: N.Events := N.Finish(Ui);
+  S.Tree.Cursor := cast Cursor.Load(0) as int64;
+  if E.Count > 0 then
+    S.Tree.Root := cast N.Move(
+      Nodes.Address(),
+      14,
+      cast S.Tree.Root as int32,
+      E.Dropped.Unwrap(),
+      E.Count,
+      E.Target,
+      E.Where
+    ) as int64;
+  end if;
+
+  for I: int64 := 0 to 13 do
+    const P: N.Node := Nodes.Load(I);
+    S.Tree.Rows[I].Expanded := (P.Flags and 2) <> 0;
+    S.Tree.Rows[I].Selected := (P.Flags and 4) <> 0;
+    S.Tree.Rows[I].Parent := cast P.Parent as int64;
+    S.Tree.Rows[I].Child := cast P.Child as int64;
+    S.Tree.Rows[I].Sibling := cast P.Sibling as int64;
+  end for;
+
+  if E.Count > 0 then
+    const First: D.Node := S.Tree.Rows[cast C.Load(E.Dropped.Unwrap()) as int64];
+    if First.Parent >= 0 then
+      S.Tree.Rows[First.Parent].Expanded := true;
+      S.Status := 'Moved ' + First.Name + ' into ' + S.Tree.Rows[First.Parent].Name + '.';
+    else
+      S.Status := 'Moved ' + First.Name + ' to the top level.';
+    end if;
+  end if;
+
+  if N.Menu(Ui, KeyId, Cursor.Address()) then
+    const Index: int64 := cast Cursor.Load(0) as int64;
+    using const Opt: C.Block of Native.MenuItemOptions := C.Allocate(1);
+    const Rows: D.Tree := FM.Menus(S.Tree);
+    for J: int64 := 0 to 3 do
+      const Cmd: D.Command := Rows.Rows[Index].Menu[J];
+      if J = 3 then
+        Native.MenuSeparator(Ui);
+      end if;
+
+      Opt.Store(
+        0,
+        Native.MenuItemOptions(Disabled := Cmd.Disabled, Icon := Some(Text(Ui, Cmd.Icon)))
+      );
+      if Native.MenuItem(Ui, Text(Ui, Cmd.Caption), Opt.Address()) then
+        S := FilesUpdate.Update(
+          S,
+          FM.Action.Edit(D.Event.Edited(D.Change(Value := S.Tree, Target := Index, Action := J)))
+        );
+      end if;
+    end for;
+
+    N.EndMenu(Ui);
+  end if;
+
+  Box(Ui, Row);
+  if Button(Ui, 'Reset', #57672, Nav.ButtonVariant.Outline) then
+    S.Tree := FM.Project;
+    S.Status := 'Back to the start.';
+  end if;
+
+  Muted(Ui, S.Status);
+  Raw.EndBox(Ui);
+end procedure;
+
+// Render the upstream Files sections in Ui and retain S.
+public procedure Draw(Ui: Raw.Context; var S: FM.State);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Native.Heading(Ui, Text(Ui, 'Files'), 2);
+  Raw.EndBox(Ui);
+  Section(Ui, 'File browser', 'Double-click to open; type to jump; Backspace goes up.');
+  Browse(Ui, var S);
+  Section(
+    Ui,
+    'Tree table',
+    'Drag rows to move them: before, after or into a folder. Esc cancels; Shift and Ctrl select several. Right-click a row, or press Shift+F10, for its menu.'
+  );
+  Tree(Ui, var S);
+  Section(
+    Ui,
+    'Terminal',
+    'Colors, \r progress, history on Up and Down, Ctrl+C, Ctrl+L, drag to select.'
+  );
+  const Data: cpointer of N.Buffer := C.Assume(Raw.FrameAlloc(Ui, C.ToSize(88)).Unwrap());
+  N.Init(
+    Data,
+    C.Assume(Raw.FrameAlloc(Ui, C.ToSize(65536)).Unwrap()),
+    C.ToSize(65536),
+    C.Assume(Raw.FrameAlloc(Ui, C.ToSize(12288)).Unwrap()),
+    1024
+  );
+  N.Append(Data, S.Output, -1);
+  using const O: C.Block of N.Console := C.Allocate(1);
+  O.Store(0, N.Console(Height := 300.0, Prompt := Some(Text(Ui, '> '))));
+  const R: N.Result := N.Terminal(Ui, Text(Ui, 'shell'), Data, O.Address());
+  if R.Command is Some(_) then
+    const Line: string := C.CopyText(R.Command.Unwrap());
+    S.Output := S.Output + #27 '[2m> ' #27 '[0m' + Line + #10 + FM.Reply(
+      if Line = 'ls' then
+        FileHost.Entries(S.Browser.Path)
+      else
+        None
+      end if, Line
+    );
+  end if;
+end procedure;
+
+// Feed Action to Ui at Tick.
+public procedure Replay(Ui: Raw.Context; Action: string; Tick: int64);
+begin
+  if Action = '' then
+    return;
+  end if;
+
+  if Tick = 4 then
+    case Action of
+      when 'select', 'folder':
+        FramesUi.Window(Ui, 530.0, 304.0);
+      when 'open', 'cancel':
+        FramesUi.Window(Ui, 322.0, 637.0);
+      when 'save', 'accept':
+        FramesUi.Window(Ui, 420.0, 637.0);
+      when 'expand':
+        FramesUi.Window(Ui, 303.0, 833.0);
+      when 'reset':
+        FramesUi.Window(Ui, 320.0, 1215.0);
+      when 'help':
+        FramesUi.Window(Ui, 345.0, 1618.0);
+      else
+        FramesUi.Window(Ui, 377.0, 866.0);
+    end case;
+  elsif Tick in [6, 8] then
+    Mouse(
+      Ui, if Action = 'menu' then
+        1
+      else
+        0
+      end if, Tick = 6
+    );
+  elsif (Action = 'help') and (Tick = 11) then
+    TypeText(Ui, 'help');
+  elsif (Action = 'drag') and (Tick = 7) then
+    FramesUi.Window(Ui, 379.0, 994.0);
+  elsif (Action = 'accept') and (Tick = 18) then
+    FramesUi.MousePosition(Ui, 874.0, 1064.0);
+  elsif (Action = 'accept') and (Tick in [21, 23]) then
+    Mouse(Ui, 0, Tick = 21);
+  elsif (Action = 'cancel') and (Tick in [14, 15]) then
+    Key(Ui, 3, Tick = 14, 0);
+  elsif (Action in ['folder', 'help']) and (Tick in [14, 15]) then
+    Key(Ui, 2, Tick = 14, 0);
+  end if;
+end procedure;
+
+// Confirm the committed model S for Action.
+public procedure Verify(Action: string; S: FM.State);
+begin
+  const Passed: boolean := case Action of
+    when 'select': S.Browser.Selected <> '';
+    when 'folder': S.Browser.Path <> '.';
+    when 'open', 'save': S.Dialog = Action;
+    when 'accept': Strings.EndsWith(S.Chosen, 'untitled.txt');
+    when 'cancel': S.Dialog = '';
+    when 'expand': not S.Tree.Rows[0].Expanded;
+    when 'row', 'menu': S.Tree.Rows[1].Selected;
+    when 'drag': S.Tree.Rows[1].Parent = 7;
+    when 'reset': S.Status = 'Back to the start.';
+    when 'help': Strings.IndexOf(S.Output, 'the 16 colors') is Some(_);
+    else Action = '';
+  end case;
+  if not Passed then
+    panic('Files input failed: ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,183 @@
+// [Documentation](../../../../../docs/pascal/std/net/websocket.md#source)
+
+unit Std.Net.WebSocket.Connection;
+
+uses Std.Crypto.Random as Random;
+uses Std.Execution.Mailboxes as Box;
+uses Std.Net.Http.Model as Http;
+uses Std.Net.Http.Proxy as Proxy;
+uses Std.Net.Http.Target as Target;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Sockets as Net;
+uses Std.Net.Tls as Tls;
+uses Std.Net.WebSocket.Challenge as Challenge;
+uses Std.Net.WebSocket.Duplex as Duplex;
+uses Std.Net.WebSocket.Model as Model;
+uses Std.Net.WebSocket.Upgrade as Upgrade;
+
+type Guard = record
+  Pipes: Duplex.Channels;
+
+  release procedure Close(Self: Guard);
+  begin
+    Box.Close(Self.Pipes.Wake);
+    Box.Close(Self.Pipes.Outgoing);
+    Box.Close(Self.Pipes.Incoming);
+    Box.Close(Self.Pipes.Ready);
+  end procedure;
+end record;
+
+type Plan = record
+  Origin: Target.Destination;
+  Via: Proxy.Route;
+  Key: string;
+  Request: array of uint8;
+  Clock: Transport.Deadline;
+  Endpoints: array of string;
+  Port: uint16;
+end record;
+
+function Prepare(Url: string; Key: string; Config: Model.Options): result of (Plan, Http.HttpError);
+begin
+  const At: Target.Destination := try Upgrade.Destination(Url);
+  const Via: Proxy.Route := try Proxy.Resolve(At, Config.Proxy);
+  const Dial: Target.Destination := case Via of
+    when Proxy.Route.Direct: At;
+    when Proxy.Route.HttpProxy(const Server: Target.Destination, _): Server;
+    when Proxy.Route.HttpsTunnel(const Server: Target.Destination, _): Server;
+  end case;
+  const Start: uint64 := try Transport.Now();
+  const Clock: Transport.Deadline := Transport.Deadline(
+    Started := Start, Progress := Start, During := Http.Stage.Resolve,
+    Limits := Http.Options(
+      ConnectTimeoutMs := Config.OpenTimeoutMs,
+      IdleTimeoutMs := Config.OpenTimeoutMs,
+      TotalTimeoutMs := Some(Config.OpenTimeoutMs)
+    )
+  );
+  const Request: array of uint8 := try Upgrade.Request(At, Via, Config, Key);
+  if cast Request.Length() as uint64 > Clock.Limits.MaxHeaderBytes then
+    return Error(Http.HttpError.HeaderLimit);
+  end if;
+
+  return Ok(
+    Plan(
+      Origin := At, Via := Via, Key := Key, Request := Request, Clock := Clock,
+      Endpoints := try Target.Addresses(Dial, try Transport.Remaining(Clock)), Port := Dial.Port
+    )
+  );
+end function;
+
+function Secure(
+  Raw: Net.TcpStream;
+  Spec: Plan;
+  var Clock: Transport.Deadline;
+  Pipes: Duplex.Channels;
+  Config: Model.Options;
+  Wait: Transport.Window
+): result of (result of (Model.Message, Model.Failure), Tls.TlsError);
+begin
+  using const Link: Tls.TlsStream := try Tls.Upgrade(Raw, Spec.Origin.Host, Wait.Milliseconds);
+  const View: Tls.TlsChannel := try Tls.Share(Link);
+  return Ok(
+    Duplex.Run(Transport.Channel.SecureTls(View), var Clock, Spec.Request, Spec.Key, Pipes, Config)
+  );
+end function;
+
+function Attempt(
+  At: Net.Endpoint;
+  Spec: Plan;
+  Wait: Transport.Window;
+  Pipes: Duplex.Channels;
+  Config: Model.Options
+): result of (result of (Model.Message, Model.Failure), Net.SocketError);
+begin
+  using const Raw: Net.TcpStream := try Net.ConnectTcp(At, Wait.Milliseconds);
+  var Clock: Transport.Deadline := Spec.Clock;
+  if not Spec.Origin.Secure then
+    const View: Net.TcpChannel := try Net.ShareTcp(Raw);
+    return Ok(
+      Duplex.Run(Transport.Channel.PlainTcp(View), var Clock, Spec.Request, Spec.Key, Pipes, Config)
+    );
+  end if;
+
+  case Spec.Via of
+    when Proxy.Route.HttpsTunnel(_, const Auth: option of string):
+      case Proxy.EstablishTunnel(Raw, Spec.Origin, Auth, Clock.Limits.MaxHeaderBytes, var Clock) of
+        when Error(const Cause: Http.HttpError):
+          return Ok(Error(Model.Failure.Transport(Cause)));
+        when Ok(_):
+          null;
+      end case;
+    when Proxy.Route.Direct, Proxy.Route.HttpProxy(_, _):
+      null;
+  end case;
+
+  Clock.During := Http.Stage.SecureConnect;
+  case Transport.Remaining(Clock) of
+    when Error(const Cause: Http.HttpError):
+      return Ok(Error(Model.Failure.Transport(Cause)));
+    when Ok(const Budget: Transport.Window):
+      case Secure(Raw, Spec, var Clock, Pipes, Config, Budget) of
+        when Ok(const Outcome: result of (Model.Message, Model.Failure)):
+          return Ok(Outcome);
+        when Error(const Cause: Tls.TlsError):
+          return Ok(
+            Error(
+              Model.Failure.Transport(
+                if Cause = Tls.TlsError.Certificate then
+                  Http.HttpError.Certificate
+                elsif Cause = Tls.TlsError.Timeout then
+                  Budget.Failure
+                else
+                  Http.HttpError.Tls
+                end if
+              )
+            )
+          );
+      end case;
+  end case;
+end function;
+
+// Own the socket for Url until close or cancellation. Notify Pipes on every exit.
+public function Run(
+  Url: string;
+  Config: Model.Options;
+  Pipes: Duplex.Channels
+): result of (Model.Message, Model.Failure);
+begin
+  using const Cleanup: Guard := Guard(Pipes := Pipes);
+  const Nonce: result of (array of uint8, Random.RandomError) := Random.RandomBytes(16);
+  if not Nonce.IsOk() then
+    return Error(Model.Failure.Random);
+  end if;
+
+  case Prepare(Url, Challenge.Encode(Nonce.Unwrap()), Config) of
+    when Error(const Cause: Http.HttpError):
+      return Error(Duplex.Failure(Cause));
+    when Ok(const Spec: Plan):
+      var Clock: Transport.Deadline := Spec.Clock;
+      Clock.During := Http.Stage.Connect;
+      for Address: string in Spec.Endpoints do
+        case Transport.Remaining(Clock) of
+          when Error(const Cause: Http.HttpError):
+            return Error(Model.Failure.Transport(Cause));
+          when Ok(const Budget: Transport.Window):
+            const At: Net.Endpoint := Net.Endpoint(Address := Address, Port := Spec.Port);
+            case Attempt(At, Spec, Budget, Pipes, Config) of
+              when Ok(const Outcome: result of (Model.Message, Model.Failure)):
+                return Outcome;
+              when Error(const Problem: Net.SocketError):
+                if Problem = Net.SocketError.Timeout then
+                  return Error(Model.Failure.Transport(Budget.Failure));
+                end if;
+            end case;
+        end case;
+      end for;
+  end case;
+
+  return Error(Model.Failure.Transport(Http.HttpError.Connect));
+end function;
+
+end unit;
+

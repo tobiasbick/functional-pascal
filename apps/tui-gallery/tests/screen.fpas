@@ -1,0 +1,367 @@
+// [Documentation](../README.md#screen-test)
+
+unit Tests.Screen;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Terminal as Term;
+
+uses Tests.Build as Build;
+uses Tests.GridScreen as Grid;
+
+type Key = Console.Key;
+
+type Handle = Term.Handle;
+
+type Screen = Term.Observation;
+
+const Plain: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+const Ctrl: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := true);
+
+procedure Press(H: Handle; var S: Screen; Code: Key);
+begin
+  Term.Send(H, var S, Console.Event.KeyPressed(Code, Plain));
+end procedure;
+
+procedure Open(H: Handle; var S: Screen; Query: string; Expected: string);
+begin
+  Term.Send(H, var S, Console.Event.TextEntered('k', Ctrl));
+  Term.ExpectText(H, var S, 'Find a page');
+  Term.TypeText(H, var S, Query);
+  Term.ExpectText(H, var S, 'Search: ' + Query + '_');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, Expected);
+  Press(H, var S, Key.Right);
+end procedure;
+
+procedure Basics(H: Handle; var S: Screen);
+begin
+  Term.ExpectText(H, var S, 'Build pipeline');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.EndKey);
+  Term.ExpectText(H, var S, 'Step 12 / 12');
+  Press(H, var S, Key.Enter);
+  Press(H, var S, Key.Home);
+  Term.ExpectText(H, var S, 'Step 1 / 12');
+  Term.ExpectText(H, var S, 'Archive');
+  Open(H, var S, 'text', 'Typography');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Word wrap · 30 cells');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Light');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Accent: Green');
+
+  Open(H, var S, 'act', 'Job queue');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, '4 of 20 slots used');
+  Press(H, var S, Key.Delete);
+  Term.ExpectText(H, var S, 'Job completed');
+  Press(H, var S, Key.F3);
+  Term.ExpectText(H, var S, 'Clear queue');
+  Press(H, var S, Key.Down);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, '0 of 20 slots used');
+  Press(H, var S, Key.Insert);
+  Term.ExpectText(H, var S, '1 of 20 slots used');
+end procedure;
+
+procedure Editors(H: Handle; var S: Screen);
+begin
+  Open(H, var S, 'inputs', 'Search projects');
+  Press(H, var S, Key.Enter);
+  Term.Send(H, var S, Console.Event.TextEntered('a', Ctrl));
+  Term.TypeText(H, var S, 'qZ');
+  Press(H, var S, Key.Left);
+  Press(H, var S, Key.Delete);
+  Term.TypeText(H, var S, '界');
+  Term.ExpectText(H, var S, 'q界_');
+  Press(H, var S, Key.Enter);
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.TypeText(H, var S, '100');
+  Term.ExpectText(H, var S, 'Enter a whole number');
+  Press(H, var S, Key.Backspace);
+  Press(H, var S, Key.Up);
+  Term.ExpectText(H, var S, '11_');
+  Press(H, var S, Key.Enter);
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.TypeText(H, var S, 'eac');
+  Term.ExpectText(H, var S, 'Matches: Beacon');
+  Press(H, var S, Key.Enter);
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.Send(H, var S, Console.Event.TextEntered('a', Ctrl));
+  Term.TypeText(H, var S, 'One');
+  Press(H, var S, Key.Enter);
+  Term.TypeText(H, var S, 'Two');
+  Term.ExpectText(H, var S, 'Two_');
+  Press(H, var S, Key.F2);
+  Term.ExpectText(H, var S, 'Tab Next field');
+  Term.ExpectText(H, var S, 'One');
+
+  Open(H, var S, 'sel', 'Digest frequency');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, '[ ] Email notifications');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Down);
+  Term.ExpectText(H, var S, '(*) Monthly');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.TypeText(H, var S, 'ru');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Language: Rust');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.TypeText(H, var S, 'do ');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Teams: Engine, Docs');
+end procedure;
+
+procedure Browse(H: Handle; var S: Screen);
+begin
+  Open(H, var S, 'nav', 'Show report');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Skipped');
+  Open(H, var S, 'data', 'Row 1 / 2000');
+  Press(H, var S, Key.PageDown);
+  Term.ExpectText(H, var S, 'Row 7 / 2000');
+  Term.TypeText(H, var S, ' ');
+  Term.ExpectText(H, var S, 'Selected: 1');
+  Term.TypeText(H, var S, 'n');
+  Term.ExpectText(H, var S, 'Sort: Name');
+  Term.ExpectText(H, var S, 'Selected: 1');
+  Press(H, var S, Key.Enter);
+  Term.TypeText(H, var S, 'Ada界');
+  Term.ExpectText(H, var S, 'Name: Ada界_');
+  Press(H, var S, Key.Enter);
+  Term.TypeText(H, var S, '/Ada界');
+  Term.ExpectText(H, var S, 'Row 1 / 1');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, '/ Filter: Ada界');
+  Press(H, var S, Key.Escape);
+  Term.ExpectText(H, var S, 'Row 1 / 2000');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Down);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'button.c');
+  Press(H, var S, Key.Down);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Path: src/ui/button.c');
+end procedure;
+
+procedure Dialogs(H: Handle; var S: Screen);
+begin
+  Open(H, var S, 'dial', 'Choose path');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Reset the name?');
+  Press(H, var S, Key.Escape);
+  Term.ExpectText(H, var S, 'Cancelled');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Project name');
+  Term.TypeText(H, var S, 'Quartz');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Name saved');
+  Term.ExpectText(H, var S, 'Quartz');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'F2 Use folder');
+  Press(H, var S, Key.F2);
+  Term.ExpectText(H, var S, 'Folder selected');
+  Open(H, var S, 'dial', 'Choose path');
+  Press(H, var S, Key.Enter);
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Name reset');
+end procedure;
+
+@Test.Theory
+@Test.InlineData(80, 56)
+@Test.InlineData(56, 80)
+@Test.TimeLimit(180000)
+procedure KeyboardWorkflows(Columns: int64; Other: int64);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory(Build.ScratchRoot(), 'screen-').Unwrap();
+  const Image: string := Build.BuildGallery(
+    Paths.Absolute('..').Unwrap(),
+    Temp.Path(Scratch).Unwrap()
+  );
+  var S: Screen := Term.Observe(Columns, 25, 6000);
+  using const H: Handle := Term.Start(Image, [], Child.StartOptions(), S).Unwrap();
+
+  Basics(H, var S);
+  Editors(H, var S);
+  Browse(H, var S);
+  Dialogs(H, var S);
+  Open(H, var S, 'feed', 'Start indexing');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Indexing files');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Start indexing');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Index complete');
+  Term.ExpectText(H, var S, '100%');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'No active warnings');
+  Open(H, var S, 'vis', 'Builds per day');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Tue · 20 builds');
+
+  Open(H, var S, 'inputs', 'q界');
+  Term.Resize(H, var S, Console.Dimensions(Columns := Other, Rows := 25));
+  Term.ExpectText(
+    H, var S, if Other = 56 then
+      '‹ Menu'
+    else
+      'TUI Gallery'
+    end if
+  );
+  Term.ExpectText(H, var S, 'Matches: Beacon');
+  Term.ExpectText(H, var S, 'Two');
+  Term.TypeText(H, var S, 'q');
+  Term.ExpectExit(H, var S, 0);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(130, 36, 22, 3)
+@Test.InlineData(80, 25, 22, 3)
+@Test.InlineData(56, 25, 2, 5)
+@Test.TimeLimit(120000)
+procedure ClickRowThenMove(Columns: int64; Rows: int64; Left: int64; Top: int64);
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory(Build.ScratchRoot(), 'screen-').Unwrap();
+  const Image: string := Build.BuildGallery(
+    Paths.Absolute('..').Unwrap(),
+    Temp.Path(Scratch).Unwrap()
+  );
+  var S: Screen := Term.Observe(Columns, Rows, 6000);
+  using const H: Handle := Term.Start(Image, [], Child.StartOptions(), S).Unwrap();
+  Term.ExpectText(H, var S, 'Build pipeline');
+  if Columns = 56 then
+    Press(H, var S, Key.Enter);
+    Term.ExpectText(H, var S, 'TUI Gallery');
+  end if;
+
+  Term.Click(H, var S, Console.Button.Left, Console.Cell(Column := 5, Row := 7), Plain);
+  Term.ExpectText(H, var S, 'Row 1 / 2000');
+  Term.Click(
+    H,
+    var S,
+    Console.Button.Left,
+    Console.Cell(Column := Left + 8, Row := Top + 2),
+    Plain
+  );
+  Term.ExpectText(H, var S, 'Row 3 / 2000');
+  Press(H, var S, Key.Down);
+  Term.ExpectText(H, var S, 'Row 4 / 2000');
+  Press(H, var S, Key.Up);
+  Term.ExpectText(H, var S, 'Row 3 / 2000');
+  Term.ExpectText(H, var S, 'Selected: 0');
+  Term.Click(
+    H,
+    var S,
+    Console.Button.Left,
+    Console.Cell(Column := Left + 2, Row := Top + 5),
+    Plain
+  );
+  Term.ExpectText(H, var S, 'Row 6 / 2000');
+  Term.ExpectText(H, var S, 'Selected: 1');
+  Term.ExpectText(H, var S, '›[x]');
+  Press(H, var S, Key.Down);
+  Term.ExpectText(H, var S, 'Row 7 / 2000');
+  Term.Click(
+    H,
+    var S,
+    Console.Button.Left,
+    Console.Cell(Column := Left + 45, Row := Top + 1),
+    Plain
+  );
+  Term.ExpectText(H, var S, 'Row 8 / 2000');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Down);
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'button.c');
+  Term.Send(
+    H, var S, Console.Event.KeyPressed(
+      Key.Tab, Plain with
+        Shift := true;
+      end with
+    )
+  );
+  Press(H, var S, Key.Up);
+  Term.ExpectText(H, var S, 'Row 7 / 2000');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Name: _');
+  Press(H, var S, Key.Escape);
+  Term.ExpectText(H, var S, 'Enter Rename');
+  Term.TypeText(H, var S, '/docs');
+  Term.ExpectText(H, var S, 'Filter: docs_');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, '/ Filter: docs');
+  Term.Click(
+    H,
+    var S,
+    Console.Button.Left,
+    Console.Cell(Column := Left + 23, Row := Top + 3),
+    Plain
+  );
+  Term.ExpectText(H, var S, 'Row 4 / ');
+  Press(H, var S, Key.Down);
+  Term.ExpectText(H, var S, 'Row 5 / ');
+  Term.ExpectText(H, var S, 'Selected: 1');
+  Term.TypeText(H, var S, 'q');
+  Term.ExpectExit(H, var S, 0);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure PointerAndResize();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory(Build.ScratchRoot(), 'screen-').Unwrap();
+  const Image: string := Build.BuildGallery(
+    Paths.Absolute('..').Unwrap(),
+    Temp.Path(Scratch).Unwrap()
+  );
+  var S: Screen := Term.Observe(80, 25, 6000);
+  using const H: Handle := Term.Start(Image, [], Child.StartOptions(), S).Unwrap();
+  Term.ExpectText(H, var S, 'Build pipeline');
+  Term.Click(H, var S, Console.Button.Left, Console.Cell(Column := 5, Row := 4), Plain);
+  Term.ExpectText(H, var S, 'Search projects');
+  Press(H, var S, Key.Tab);
+  Press(H, var S, Key.Enter);
+  Term.TypeText(H, var S, 'scratch');
+  Term.ExpectText(H, var S, 'scratch_');
+  Term.Click(H, var S, Console.Button.Left, Console.Cell(Column := 5, Row := 10), Plain);
+  Term.ExpectText(H, var S, 'Builds per day');
+  Open(H, var S, 'inputs', 'Maya Okafor');
+  Press(H, var S, Key.Enter);
+  Term.ExpectText(H, var S, 'Maya Okafor_');
+  Press(H, var S, Key.Escape);
+  Term.Resize(H, var S, Console.Dimensions(Columns := 56, Rows := 25));
+  Term.ExpectText(H, var S, '‹ Menu');
+  Press(H, var S, Key.Left);
+  Term.ExpectText(H, var S, 'TUI Gallery');
+  Press(H, var S, Key.Down);
+  Press(H, var S, Key.Right);
+  Term.ExpectText(H, var S, 'Digest frequency');
+  Term.Send(H, var S, Console.Event.TextEntered('k', Ctrl));
+  Term.TypeText(H, var S, 'zzz');
+  Term.ExpectText(H, var S, 'No matching pages');
+  Press(H, var S, Key.Escape);
+  Term.ExpectText(H, var S, 'Digest frequency');
+  Term.TypeText(H, var S, 'q');
+  Term.ExpectExit(H, var S, 0);
+  Grid.Exercise(Image);
+end procedure;
+
+end unit;
+

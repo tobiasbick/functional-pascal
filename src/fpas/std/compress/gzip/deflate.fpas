@@ -1,0 +1,262 @@
+// [Documentation](../../../../../docs/pascal/std/compress/gzip.md#source)
+
+unit Std.Compress.Gzip.Deflate;
+
+uses Std.Compress.Gzip.Crc32 as Crc32;
+uses Std.Compress.Gzip.History as History;
+uses Std.Compress.Gzip.Huffman as Huffman;
+
+// Incremental gzip/DEFLATE encoder state with a bounded 32 KiB sliding window.
+public type State = record
+  HeaderSent: boolean := false;
+  BitBuf: uint64 := 0;
+  BitCount: int64 := 0;
+  Crc: uint32 := cast $FFFFFFFF as uint32;
+  InputSize: uint32 := 0;
+  Window: History.Window := History.Window();
+  Head: array of int64 := [];
+  // Backward distances fit in 16 bits. Zero ends the chain.
+  Prev: array of uint16 := [];
+  StreamPos: int64 := 0;
+end record;
+
+// Create a fresh incremental gzip encoder.
+public function Start(): State;
+begin
+  return State();
+end function;
+
+procedure PutBits(var S: State; var Output: array of uint8; Bits: uint64; Count: int64);
+begin
+  var Buffer: uint64 := S.BitBuf or (Bits shl (cast S.BitCount as uint64));
+  var Size: int64 := S.BitCount + Count;
+  while Size >= 8 do
+    Output := Output + [cast (Buffer and $FF) as uint8];
+    Buffer := Buffer shr 8;
+    Size := Size - 8;
+  end while;
+
+  S.BitBuf := Buffer;
+  S.BitCount := Size;
+end procedure;
+
+function ReverseBits(Value: uint64; Count: int64): uint64;
+begin
+  var Src: uint64 := Value;
+  var Dst: uint64 := 0;
+  for Step: int64 := 1 to Count do
+    Dst := (Dst shl 1) or (Src and 1);
+    Src := Src shr 1;
+  end for;
+
+  return Dst;
+end function;
+
+procedure EmitFixedLitLen(var S: State; var Output: array of uint8; Symbol: int64);
+begin
+  if Symbol <= 143 then
+    PutBits(var S, var Output, ReverseBits(cast (Symbol + 48) as uint64, 8), 8);
+  elsif Symbol <= 255 then
+    PutBits(var S, var Output, ReverseBits(cast (Symbol - 144 + 400) as uint64, 9), 9);
+  elsif Symbol <= 279 then
+    PutBits(var S, var Output, ReverseBits(cast (Symbol - 256) as uint64, 7), 7);
+  else
+    PutBits(var S, var Output, ReverseBits(cast (Symbol - 280 + 192) as uint64, 8), 8);
+  end if;
+end procedure;
+
+procedure EmitLength(var S: State; var Output: array of uint8; Length: int64);
+begin
+  if Length = 258 then
+    EmitFixedLitLen(var S, var Output, 285);
+    return;
+  end if;
+
+  var Code: int64 := 257;
+  while (Code < 284) and (Huffman.LengthBase(Code + 1) <= Length) do
+    Code := Code + 1;
+  end while;
+  const Extra: int64 := Huffman.LengthExtra(Code);
+  EmitFixedLitLen(var S, var Output, Code);
+  if Extra > 0 then
+    PutBits(var S, var Output, cast (Length - Huffman.LengthBase(Code)) as uint64, Extra);
+  end if;
+end procedure;
+
+procedure EmitDistance(var S: State; var Output: array of uint8; Distance: int64);
+begin
+  var Code: int64 := 0;
+  while (Code < 29) and (Huffman.DistBase(Code + 1) <= Distance) do
+    Code := Code + 1;
+  end while;
+  const Extra: int64 := Huffman.DistExtra(Code);
+  PutBits(var S, var Output, ReverseBits(cast Code as uint64, 5), 5);
+  if Extra > 0 then
+    PutBits(var S, var Output, cast (Distance - Huffman.DistBase(Code)) as uint64, Extra);
+  end if;
+end procedure;
+
+function Hash3(A: uint8; B: uint8; C: uint8): int64;
+begin
+  const Mixed: uint64 := ((cast A as uint64) shl 8) xor ((cast B as uint64) shl 4)
+    xor (cast C as uint64);
+  return cast (Mixed and 4095) as int64;
+end function;
+
+procedure EmitHeaderIfNeeded(var S: State; var Output: array of uint8);
+begin
+  if S.HeaderSent then
+    return;
+  end if;
+
+  Output := [$1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF];
+  S.HeaderSent := true;
+end procedure;
+
+// Compress one chunk into a non-final Fixed Huffman DEFLATE block.
+public function Write(var S: State; Input: array of uint8): array of uint8;
+begin
+  var Output: array of uint8 := [];
+  EmitHeaderIfNeeded(var S, var Output);
+  if Input.Length() = 0 then
+    return Output;
+  end if;
+
+  S.Crc := Crc32.Update(S.Crc, Input);
+  S.InputSize := cast ((cast S.InputSize as uint64 + cast Input.Length() as uint64)
+    and $FFFFFFFF) as uint32;
+
+  // Non-final Fixed Huffman block (BFINAL=0, BTYPE=01 -> 0b010 = 2).
+  PutBits(var S, var Output, 2, 3);
+
+  if (Input.Length() >= 3) and (S.Head.Length() = 0) then
+    S.Head := array.Generate(
+      4096, function(I: int64): int64 begin
+        return -1;
+      end function
+    );
+  end if;
+
+  const Base: int64 := S.StreamPos;
+  var Index: int64 := 0;
+  while Index < Input.Length() do
+    var BestLen: int64 := 0;
+    var BestDist: int64 := 0;
+    if Index + 2 < Input.Length() then
+      const Bucket: int64 := Hash3(Input[Index], Input[Index + 1], Input[Index + 2]);
+      var Candidate: int64 := S.Head[Bucket];
+      var Probes: int64 := 0;
+      const MaxLen: int64 := if Input.Length() - Index < 258 then
+        Input.Length() - Index
+      else
+        258
+      end if;
+      while (Candidate >= 0) and (Probes < 16) do
+        const Dist: int64 := Base + Index - Candidate;
+        if Dist > 32768 then
+          break;
+        end if;
+
+        // Once the source reaches this chunk, compare directly in Input.
+        // Overlapping runs repeat the prefix of this match.
+        var Len: int64 := 0;
+        const Source: int64 := Index - Dist;
+        while (Len < MaxLen) and (Source + Len < 0)
+          and (S.Window.Data[
+          (S.Window.Pos + Source + Len + 32768) and 32767
+        ] = Input[Index + Len]) do
+          Len := Len + 1;
+        end while;
+
+        if Source + Len >= 0 then
+          while (Len < MaxLen) and (Input[Source + Len] = Input[Index + Len]) do
+            Len := Len + 1;
+          end while;
+        end if;
+
+        if Len >= 3 and Len > BestLen then
+          BestLen := Len;
+          BestDist := Dist;
+          if BestLen = MaxLen then
+            break;
+          end if;
+        end if;
+
+        const Back: int64 := cast S.Prev[Candidate and 32767] as int64;
+        if Back = 0 then
+          break;
+        end if;
+
+        Candidate := Candidate - Back;
+        Probes := Probes + 1;
+      end while;
+    end if;
+
+    if BestLen >= 3 then
+      EmitLength(var S, var Output, BestLen);
+      EmitDistance(var S, var Output, BestDist);
+    else
+      EmitFixedLitLen(var S, var Output, cast Input[Index] as int64);
+      BestLen := 1;
+    end if;
+
+    const Past: int64 := Index + BestLen;
+    while Index < Past do
+      const Position: int64 := Base + Index;
+      var Link: uint16 := 0;
+      if Index + 2 < Input.Length() then
+        const Bucket: int64 := Hash3(Input[Index], Input[Index + 1], Input[Index + 2]);
+        const Older: int64 := S.Head[Bucket];
+        if (Older >= 0) and (Position - Older <= 32768) then
+          Link := cast (Position - Older) as uint16;
+        end if;
+
+        S.Head[Bucket] := Position;
+      end if;
+
+      if Position < 32768 then
+        S.Prev := S.Prev + [Link];
+      else
+        S.Prev[Position and 32767] := Link;
+      end if;
+
+      Index := Index + 1;
+    end while;
+  end while;
+
+  S.StreamPos := Base + Input.Length();
+  History.Remember(var S.Window, Input);
+  EmitFixedLitLen(var S, var Output, 256);
+  return Output;
+end function;
+
+procedure AppendLe32(var Output: array of uint8; Value: uint32);
+begin
+  Output := Output + [cast (Value and $FF) as uint8];
+  Output := Output + [cast ((Value shr 8) and $FF) as uint8];
+  Output := Output + [cast ((Value shr 16) and $FF) as uint8];
+  Output := Output + [cast ((Value shr 24) and $FF) as uint8];
+end procedure;
+
+// Emit the final DEFLATE block, flush bits, and append the gzip CRC-32 and ISIZE trailer.
+public function Finish(var S: State): array of uint8;
+begin
+  var Output: array of uint8 := [];
+  EmitHeaderIfNeeded(var S, var Output);
+
+  // Final empty Fixed Huffman block (BFINAL=1, BTYPE=01 -> 0b011 = 3), followed by EOB (256).
+  PutBits(var S, var Output, 3, 3);
+  EmitFixedLitLen(var S, var Output, 256);
+  if S.BitCount > 0 then
+    Output := Output + [cast (S.BitBuf and $FF) as uint8];
+    S.BitBuf := 0;
+    S.BitCount := 0;
+  end if;
+
+  AppendLe32(var Output, S.Crc xor (cast $FFFFFFFF as uint32));
+  AppendLe32(var Output, S.InputSize);
+  return Output;
+end function;
+
+end unit;
+

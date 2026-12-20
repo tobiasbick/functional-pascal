@@ -1,0 +1,314 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/editors.md)
+
+unit Std.Ui.Gui.Editors.Timeline;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Editors as E;
+uses Std.Ui.Gui.Editors.Widgets as Tools;
+uses Std.Ui.Gui.Host.Cui as R;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+library Cui 'cui';
+
+type Name = cpointer of C.Char;
+
+@C.Layout
+type Region = record
+  public Start: float32;
+  public Finish: float32;
+  public Offset: float32;
+  public Label: Name;
+  public Selected: boolean;
+end record;
+
+@C.Layout
+type Row = record
+  public Label: Name;
+  public Icon: option of Name;
+  public Depth: int32;
+  public Collapsed: boolean;
+  public Muted: boolean;
+  public Locked: boolean;
+  public Color: uint8;
+  public Keys: option of cpointer of E.Key := None;
+  public Count: int32;
+  public Capacity: int32;
+  public Selected: option of cpointer of boolean := None;
+  public Clips: option of cpointer of Region := None;
+  public ClipCount: int32;
+end record;
+
+@C.Layout
+type Viewport = record
+  public Left: float32;
+  public Right: float32;
+  public Scroll: float32;
+end record;
+
+@C.Layout
+type Options = record
+  public Reserved: int32 := 0;
+  public Start: float32 := 0.0;
+  public Finish: float32;
+  public Fps: float32;
+  public Ruler: int32 := 0;
+  public View: cpointer of Viewport;
+  public LoopStart: cpointer of float32;
+  public LoopEnd: cpointer of float32;
+  public Track: cpointer of int32;
+  public Key: cpointer of int32;
+  public Width: R.Extent := R.Extent();
+  public Height: float32 := 0.0;
+  public RowHeight: float32 := 0.0;
+  public TrackWidth: float32 := 0.0;
+  public Toggles: boolean := true;
+  public FreeDrag: boolean := false;
+end record;
+
+@C.Layout
+type Change = record
+  public Changed: boolean;
+  public TimeChanged: boolean;
+  public Scrubbing: boolean;
+  public Toggle: boolean;
+  public Selection: boolean;
+  public ViewChanged: boolean;
+  public Moved: boolean;
+  public AddedTrack: int32;
+  public AddedKey: int32;
+  public RemovedKeys: int32;
+  public RemovedClips: int32;
+  public ClipTrack: int32;
+  public Clip: int32;
+  public Toggled: int32;
+  public Track: int32;
+  public Key: int32;
+  public HoveredTrack: int32;
+  public HoveredKey: int32;
+end record;
+
+function Edit(
+  Ui: R.Context;
+  Id: Name;
+  Tracks: cpointer of Row;
+  Count: int32;
+  var Time: float32;
+  var Style: Options
+): Change external Cui name 'cui_timeline_editor_ex';
+
+function Slots(T: E.Track): int64;
+begin
+  return if T.Capacity = 0 then
+    T.Keys.Length()
+  else
+    cast T.Capacity as int64
+  end if;
+end function;
+
+function Valid(T: E.Track; Depth: int32): boolean;
+begin
+  if (T.Depth < 0) or (T.Depth > Depth) or not Tools.Fits(
+    T.Keys.Length(),
+    T.Capacity,
+    -1
+  ) or (T.Clips.Length() > 2147483647)
+  then
+    return false;
+  end if;
+
+  for I: int32 in T.Selected do
+    if (I < 0) or (cast I as int64 >= T.Keys.Length()) then
+      return false;
+    end if;
+  end for;
+
+  for I: int64 := 0 to T.Keys.Length() - 1 do
+    if (T.Keys[I].Mode > E.Step) or ((I > 0) and (T.Keys[I].X < T.Keys[I - 1].X)) then
+      return false;
+    end if;
+  end for;
+
+  for I: int64 := 0 to T.Clips.Length() - 1 do
+    if (T.Clips[I].Finish <= T.Clips[I].Start) or ((I > 0) and (T.Clips[I].Start < T.Clips[
+      I - 1
+    ].Finish))
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function ReadRow(T: E.Track; Data: Row): E.Track;
+begin
+  var Next: E.Track := T;
+  Next.Collapsed := Data.Collapsed;
+  Next.Muted := Data.Muted;
+  Next.Locked := Data.Locked;
+  Next.Keys := [];
+  Next.Selected := [];
+  for I: int64 := 0 to (cast Data.Count as int64) - 1 do
+    Next.Keys := Next.Keys + [C.Load(C.Offset(Data.Keys.Unwrap(), I))];
+    if C.Load(C.Offset(Data.Selected.Unwrap(), I)) then
+      Next.Selected := Next.Selected + [cast I as int32];
+    end if;
+  end for;
+
+  Next.Clips := [];
+  for I: int64 := 0 to (cast Data.ClipCount as int64) - 1 do
+    const V: Region := C.Load(C.Offset(Data.Clips.Unwrap(), I));
+    Next.Clips := Next.Clips + [
+      E.Clip(
+        Name := C.CopyText(V.Label),
+        Start := V.Start,
+        Finish := V.Finish,
+        Offset := V.Offset,
+        Selected := V.Selected
+      )
+    ];
+  end for;
+
+  return Next;
+end function;
+
+// Render Data under Id. Keep all mutable C arrays alive through the call and copy edits into the proposal.
+public function Draw of M(var F: W.FrameState of M; Id: Name; Data: E.Timeline): option of D.Event;
+begin
+  const Count: int64 := Data.Tracks.Length();
+  if (Count = 0) or not Tools.Fits(
+    Count,
+    0,
+    Data.TrackIndex
+  ) or (Data.Finish <= 0.0) or (Data.Fps <= 0.0) or (Data.LoopStart < 0.0) or (Data.LoopStart >
+    Data.LoopEnd) or (Data.LoopEnd > Data.Finish)
+  then
+    F.Failure := Some('Check timeline tracks, duration, frame rate and playback range.');
+    return None;
+  end if;
+  var KeyCount: int64 := 0;
+  var ClipCount: int64 := 0;
+  var Depth: int32 := 0;
+  for T: E.Track in Data.Tracks do
+    if not Valid(T, Depth) then
+      F.Failure := Some('Check timeline nesting, key capacity, selection and clip order.');
+      return None;
+    end if;
+
+    Depth := T.Depth + 1;
+    KeyCount := KeyCount + Slots(T);
+    ClipCount := ClipCount + T.Clips.Length();
+  end for;
+
+  using const Rows: C.Block of Row := C.Allocate(Count);
+  using const Keys: C.Block of E.Key := C.Allocate(KeyCount + 1);
+  using const Selected: C.Block of boolean := C.Allocate(KeyCount + 1);
+  using const Clips: C.Block of Region := C.Allocate(ClipCount + 1);
+  var K: int64 := 0;
+  var J: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    const T: E.Track := Data.Tracks[I];
+    const Label: option of Name := W.Text(var F, T.Name);
+    if Label is None then
+      return None;
+    end if;
+    var Line: Row := Row(
+      Label := Label.Unwrap(),
+      Icon := Text.OptionalText(var F, T.Icon),
+      Depth := T.Depth,
+      Collapsed := T.Collapsed,
+      Muted := T.Muted,
+      Locked := T.Locked,
+      Color := T.Color,
+      Count := cast T.Keys.Length() as int32,
+      Capacity := cast Slots(
+        T
+      ) as int32,
+      ClipCount := cast T.Clips.Length() as int32
+    );
+    if Line.Capacity > 0 then
+      Line.Keys := Some(C.Offset(Keys.Address(), K));
+      Line.Selected := Some(C.Offset(Selected.Address(), K));
+      for N: int64 := 0 to T.Keys.Length() - 1 do
+        Keys.Store(K + N, T.Keys[N]);
+        Selected.Store(K + N, false);
+      end for;
+
+      for N: int32 in T.Selected do
+        Selected.Store(K + (cast N as int64), true);
+      end for;
+
+      K := K + Slots(T);
+    end if;
+
+    if Line.ClipCount > 0 then
+      Line.Clips := Some(C.Offset(Clips.Address(), J));
+      for V: E.Clip in T.Clips do
+        const Caption: option of Name := W.Text(var F, V.Name);
+        if Caption is None then
+          return None;
+        end if;
+
+        Clips.Store(
+          J,
+          Region(
+            Start := V.Start,
+            Finish := V.Finish,
+            Offset := V.Offset,
+            Label := Caption.Unwrap(),
+            Selected := V.Selected
+          )
+        );
+        J := J + 1;
+      end for;
+    end if;
+
+    Rows.Store(I, Line);
+  end for;
+
+  using const View: C.Block of Viewport := C.Allocate(1);
+  View.Store(0, Viewport(Left := Data.Left, Right := Data.Right, Scroll := Data.Scroll));
+  using const Bounds: C.Block of float32 := C.Allocate(2);
+  Bounds.Store(0, Data.LoopStart);
+  Bounds.Store(1, Data.LoopEnd);
+  using const Focus: C.Block of int32 := C.Allocate(2);
+  Focus.Store(0, Data.TrackIndex);
+  Focus.Store(1, Data.KeyIndex);
+  var Style: Options := Options(
+    Finish := Data.Finish, Fps := Data.Fps, View := View.Address(),
+    LoopStart := Bounds.Address(), LoopEnd := C.Offset(Bounds.Address(), 1),
+    Track := Focus.Address(), Key := C.Offset(Focus.Address(), 1)
+  );
+  var Next: E.Timeline := Data;
+  const EditResult: Change := Edit(
+    F.Ui,
+    Id,
+    Rows.Address(),
+    cast Count as int32,
+    var Next.Time,
+    var Style
+  );
+  Next.TrackIndex := Focus.Load(0);
+  Next.KeyIndex := Focus.Load(1);
+  Next.LoopStart := Bounds.Load(0);
+  Next.LoopEnd := Bounds.Load(1);
+  Next.Left := View.Load(0).Left;
+  Next.Right := View.Load(0).Right;
+  Next.Scroll := View.Load(0).Scroll;
+  if EditResult.Changed or EditResult.Selection then
+    for I: int64 := 0 to Count - 1 do
+      Next.Tracks[I] := ReadRow(Data.Tracks[I], Rows.Load(I));
+    end for;
+  end if;
+
+  if EditResult.Toggle or (Next <> Data) then
+    return Some(D.Event.Timeline(Next, EditResult.Toggle));
+  end if;
+
+  return None;
+end function;
+
+end unit;
+

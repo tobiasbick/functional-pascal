@@ -1,0 +1,31 @@
+// [Documentation](../../../../README.md#actions)
+
+unit Gallery.Pages.Actions.State;
+
+// Queue operations available through the command menu.
+public const Items: array of string := ['Add five', 'Clear queue', 'Reset example'];
+
+// A bounded work queue and its optional menu.
+public type State = record
+  // Number of pending jobs.
+  public Count: int64 := 3;
+  // Show the menu while the user chooses a command.
+  public Menu: boolean := false;
+  // Last command result.
+  public Notice: string := 'Ready';
+end record;
+
+// Actions on the queue.
+public type Message = enum
+  // Queue one job.
+  Add;
+  // Take one job from the queue.
+  Take;
+  // Open or cancel the menu.
+  Toggle;
+  // Execute Items[Index].
+  Run(Index: int64);
+end enum;
+
+end unit;
+

@@ -1,0 +1,90 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.Jobs;
+
+uses Std.Io.Fs.File as Files;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+
+function Decimal(Text: string): option of int64;
+begin
+  case Parse.Int64(Text, Format.Radix.Decimal) of
+    when Ok(const Number: int64):
+      return Some(Number);
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+function CountRanges(List: string): option of int64;
+begin
+  var Count: int64 := 0;
+  for Part: string in Strings.Split(Strings.Trim(List), ',') do
+    case Strings.SplitOnce(Part, '-') of
+      when Some(const Range: Strings.SplitResult):
+        const First: int64 := try Decimal(Range.Before);
+        const Last: int64 := try Decimal(Range.After);
+        if (First < 0) or (Last < First) or (Last >= 1048576) then
+          return None;
+        end if;
+
+        Count := Count + Last - First + 1;
+      when None:
+        const Cpu: int64 := try Decimal(Part);
+        if (Cpu < 0) or (Cpu >= 1048576) then
+          return None;
+        end if;
+
+        Count := Count + 1;
+    end case;
+  end for;
+
+  return Some(Count);
+end function;
+
+function LinuxCpus(): option of int64;
+begin
+  case Files.ReadText('/proc/self/status') of
+    when Ok(const Status: string):
+      for Line: string in Strings.Split(Status, #10) do
+        case Strings.SplitOnce(Line, ':') of
+          when Some(const Field: Strings.SplitResult) if Field.Before = 'Cpus_allowed_list':
+            return CountRanges(Field.After);
+          when Some(_), None:
+            null;
+        end case;
+      end for;
+    when Error(_):
+      null;
+  end case;
+
+  return None;
+end function;
+
+// Resolve an explicit worker count or choose a bounded automatic count from the platform CPU hint.
+public function Resolve(Choice: string): option of int64;
+begin
+  if Choice <> 'auto' then
+    return Decimal(Choice);
+  end if;
+  const Available: option of int64 := if Process.Platform() = 'windows' then
+    case Process.Environment('NUMBER_OF_PROCESSORS') of
+      when Ok(const Value: string): Decimal(Value);
+      when Error(_): None;
+    end case
+  else
+    LinuxCpus()
+  end if;
+  return Some(
+    case Available of
+      when Some(const Count: int64) if Count > 4: 4;
+      when Some(const Count: int64) if Count > 1: Count - 1;
+      when Some(_), None: 1;
+    end case
+  );
+end function;
+
+end unit;
+

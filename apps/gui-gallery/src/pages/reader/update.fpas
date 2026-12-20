@@ -1,0 +1,20 @@
+// [Documentation](../../../README.md#reader)
+
+unit Pages.Reader.Update;
+
+uses Pages.Reader.State as Local;
+
+// Apply Input to the current page Model.
+public function Update(Model: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := Model;
+  case Input of
+    when Local.Message.ReaderSection(const Index: int64):
+      Next.ReaderIndex := Index;
+  end case;
+
+  return Next;
+end function;
+
+end unit;
+

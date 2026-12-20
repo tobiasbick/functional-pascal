@@ -1,0 +1,276 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-numerics.md)
+
+unit Native.Runtime.Numbers.Real;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Numbers.Conversion as Casts;
+uses Native.Runtime.Numbers.Limbs as Big;
+uses Native.Runtime.Numbers.Rounding as Round;
+uses Native.Runtime.WideBits as Words;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function DecimalEncoding(
+  Value: Mem.Address;
+  Spare: Mem.Address;
+  ResultPair: Mem.Address;
+  Scale: int64;
+  Neg: boolean
+): uint64;
+begin
+  var Exponent: int64 := Scale;
+  if Big.Count(Value) = cast 0 as uint64 then
+    Exponent := 0;
+  elsif Exponent > 6111 then
+    const Excess: int64 := Exponent - 6111;
+    if Excess >= 34 then
+      return cast 1 as uint64;
+    end if;
+
+    Round.Grow(Value, cast 10 as uint64, cast Excess as uint64);
+    Exponent := 6111;
+  else
+    Exponent := Round.StripZeros(Value, Spare, Exponent, 6111);
+  end if;
+
+  if Big.Count(Value) > cast 4 as uint64 then
+    return cast 1 as uint64;
+  end if;
+
+  Big.Save(Value, ResultPair);
+  const Low: uint64 := Mem.LoadU64(ResultPair, cast 0 as uint64);
+  const High: uint64 := Mem.LoadU64(ResultPair, cast 8 as uint64);
+  if Words.Less(cast 4003012203950112767 as uint64, cast 542101086242752 as uint64, Low, High) then
+    return cast 1 as uint64;
+  end if;
+  const Sign: uint64 := if Neg then
+    cast 9223372036854775808 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  Words.Put(
+    ResultPair,
+    Low,
+    High or (cast (Exponent + 6176) as uint64 shl cast 49 as uint64) or Sign
+  );
+  return cast 0 as uint64;
+end function;
+
+// Round a signed, scaled rational to Format and write its exact bits to Pair.
+// Numerator, Denominator, and Coefficient refer to independent scratch storage.
+@Rt.Routine
+public function Encode(
+  Format: uint64;
+  Numerator: Mem.Address;
+  Denominator: Mem.Address;
+  Coefficient: Mem.Address;
+  Pair: Mem.Address;
+  Scale: int64;
+  Neg: boolean;
+  Strict: boolean
+): uint64;
+begin
+  const DecimalFormat: boolean := Format = Layout.TypeDecimal;
+  const Radix: uint64 := if DecimalFormat then
+    cast 10 as uint64
+  else
+    cast 2 as uint64
+  end if;
+  const Precision: int64 := if DecimalFormat then
+    34
+  else
+    cast Casts.Fraction(Format) as int64 + 1
+  end if;
+  const Bias: int64 := if DecimalFormat then
+    0
+  else
+    Casts.Bias(Format)
+  end if;
+  const Minimum: int64 := if DecimalFormat then
+    -6176
+  else
+    2 - Bias - Precision
+  end if;
+  const WasNonzero: boolean := Big.Count(Numerator) <> cast 0 as uint64;
+  const Exponent: int64 := Round.Nearest(
+    Numerator,
+    Denominator,
+    Coefficient,
+    Radix,
+    Precision,
+    Minimum,
+    Scale
+  );
+  if Strict and WasNonzero and Big.Count(Coefficient) = cast 0 as uint64 then
+    return cast 1 as uint64;
+  end if;
+
+  if DecimalFormat then
+    return DecimalEncoding(Coefficient, Numerator, Pair, Exponent, Neg);
+  end if;
+  const Normal: boolean := Big.Bits(Coefficient) = Precision;
+  const Field: int64 := if Normal then
+    Exponent + Precision - 1 + Bias
+  else
+    0
+  end if;
+  if Field > Bias * 2 then
+    return cast 1 as uint64;
+  end if;
+
+  Big.Save(Coefficient, Pair);
+  Casts.Pack(Format, Pair, cast Field as uint64, Neg);
+  return cast 0 as uint64;
+end function;
+
+// Toggle only the sign in an encoded real value.
+@Rt.Routine
+procedure FlipSign(Format: uint64; Pair: Mem.Address);
+begin
+  if Format >= Layout.TypeFloat128 then
+    Mem.StoreU64(
+      Pair,
+      cast 8 as uint64,
+      Mem.LoadU64(Pair, cast 8 as uint64) xor cast 9223372036854775808 as uint64
+    );
+  else
+    const Sign: uint64 := cast (Casts.Bias(Format) * 2 + 2) as uint64 shl Casts.Fraction(Format);
+    Mem.StoreU64(Pair, cast 0 as uint64, Mem.LoadU64(Pair, cast 0 as uint64) xor Sign);
+  end if;
+end procedure;
+
+@Rt.Routine
+function Sum(
+  Format: uint64;
+  Work: Mem.Address;
+  Left: Mem.Address;
+  Right: Mem.Address;
+  LeftScale: int64;
+  RightScale: int64;
+  LeftSign: boolean;
+  RightSign: boolean
+): uint64;
+begin
+  const Out: Mem.Address := Addressing.At(Work, cast 32 as uint64);
+  const One: Mem.Address := Addressing.At(Work, cast 456 as uint64);
+  const Rounded: Mem.Address := Addressing.At(Work, cast 320 as uint64);
+  const Radix: uint64 := if Format = Layout.TypeDecimal then
+    cast 10 as uint64
+  else
+    cast 2 as uint64
+  end if;
+
+  // Beyond twice the format precision, the smaller value only controls the sticky digits.
+  const Window: int64 := if Radix = cast 2 as uint64 then
+    240
+  else
+    72
+  end if;
+  const Gap: int64 := LeftScale - RightScale;
+  const Separation: int64 := if Gap < Window then
+    Gap
+  else
+    Window
+  end if;
+  if Gap > Window then
+    Big.SetSmall(Right, cast 1 as uint64);
+  end if;
+
+  Round.Grow(Left, Radix, cast Separation as uint64);
+  const Scale: int64 := LeftScale - Separation;
+  Big.SetSmall(One, cast 1 as uint64);
+  if LeftSign = RightSign then
+    Big.Add(Left, Right);
+    return Encode(Format, Left, One, Rounded, Out, Scale, LeftSign, false);
+  end if;
+  const Ordering: int64 := Big.Order(Left, Right);
+  if Ordering < 0 then
+    Big.Subtract(Right, Left);
+    return Encode(Format, Right, One, Rounded, Out, Scale, RightSign, false);
+  end if;
+
+  Big.Subtract(Left, Right);
+  return Encode(Format, Left, One, Rounded, Out, Scale, LeftSign and Ordering <> 0, false);
+end function;
+
+// Evaluate a boxed real operation. Work holds two operands, a result, and four
+// natural numbers with 16 limbs each. The largest sum has 354 bits. The extra
+// limbs allow for the guard digits and for shifts used during division.
+@Rt.Routine
+public function Evaluate(Opcode: uint64; Format: uint64; Work: Mem.Address): uint64;
+begin
+  const Second: Mem.Address := Addressing.At(Work, cast 16 as uint64);
+  const Out: Mem.Address := Addressing.At(Work, cast 32 as uint64);
+  if Opcode = cast 16 as uint64 then
+    Mem.Copy(Out, Work, cast 16 as uint64);
+    FlipSign(Format, Out);
+    return cast 0 as uint64;
+  end if;
+
+  if Opcode = cast 17 as uint64 then
+    FlipSign(Format, Second);
+  end if;
+  const LeftSign: boolean := Casts.Negative(Format, Work);
+  const RightSign: boolean := Casts.Negative(Format, Second);
+  const LeftScale: int64 := Casts.Unpack(Format, Work, LeftSign);
+  const RightScale: int64 := Casts.Unpack(Format, Second, RightSign);
+  const Left: Mem.Address := Addressing.At(Work, cast 48 as uint64);
+  const Right: Mem.Address := Addressing.At(Work, cast 184 as uint64);
+  const Rounded: Mem.Address := Addressing.At(Work, cast 320 as uint64);
+  const Product: Mem.Address := Addressing.At(Work, cast 456 as uint64);
+  Big.Load(Left, Work);
+  Big.Load(Right, Second);
+
+  const LeftZero: boolean := Big.Count(Left) = cast 0 as uint64;
+  const RightZero: boolean := Big.Count(Right) = cast 0 as uint64;
+  if Opcode = cast 2 as uint64 or Opcode = cast 17 as uint64 then
+    if LeftZero or RightZero then
+      const Nonzero: Mem.Address := if LeftZero then
+        Right
+      else
+        Left
+      end if;
+      const NonzeroScale: int64 := if LeftZero then
+        RightScale
+      else
+        LeftScale
+      end if;
+      const Sign: boolean := if not LeftZero then
+        LeftSign
+      elsif not RightZero then
+        RightSign
+      else
+        LeftSign and RightSign
+      end if;
+      Big.SetSmall(Product, cast 1 as uint64);
+      return Encode(Format, Nonzero, Product, Rounded, Out, NonzeroScale, Sign, false);
+    end if;
+
+    if LeftScale >= RightScale then
+      return Sum(Format, Work, Left, Right, LeftScale, RightScale, LeftSign, RightSign);
+    end if;
+
+    return Sum(Format, Work, Right, Left, RightScale, LeftScale, RightSign, LeftSign);
+  end if;
+  const Sign: boolean := LeftSign <> RightSign;
+  if Opcode = cast 18 as uint64 then
+    Big.Multiply(Product, Left, Right);
+    Big.SetSmall(Right, cast 1 as uint64);
+    return Encode(Format, Product, Right, Rounded, Out, LeftScale + RightScale, Sign, false);
+  end if;
+
+  if Opcode = cast 19 as uint64 then
+    if RightZero then
+      return cast 2 as uint64;
+    end if;
+
+    return Encode(Format, Left, Right, Rounded, Out, LeftScale - RightScale, Sign, false);
+  end if;
+
+  return cast 1 as uint64;
+end function;
+
+end unit;
+

@@ -1,0 +1,110 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+
+unit Native.Runtime.Abi.Places;
+
+uses Native.Runtime.Places as Places;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function fpn_place_root(Root: Mem.Address): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(8);
+  Mem.StoreAddress(Words, cast 0 as uint64, Root);
+  return Places.Run(Execution.Heap(), cast 1 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_place_extend(Base: uint64; Selector: uint64; Kind: uint32; Reference: boolean): uint64;
+begin
+  const Words: Mem.Address := Mem.Stack(32);
+  Mem.StoreU64(Words, cast 0 as uint64, Base);
+  Mem.StoreU64(Words, cast 8 as uint64, Selector);
+  Mem.StoreU64(Words, cast 16 as uint64, cast Kind as uint64);
+  Mem.StoreU64(
+    Words, cast 24 as uint64, (if Reference then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if)
+  );
+  return Places.Run(Execution.Heap(), cast 2 as uint64, Words);
+end function;
+
+// A resolved path carries four words. Reserve two words for each of the 256 selectors.
+@Rt.Routine
+function fpn_borrow_begin(Value: uint64; Storage: Mem.Address): uint64;
+begin
+  const Path: Mem.Address := Mem.Stack(32);
+  const Selectors: Mem.Address := Mem.Stack(4096);
+  const Words: Mem.Address := Mem.Stack(32);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  Mem.StoreAddress(Words, cast 8 as uint64, Selectors);
+  Mem.StoreAddress(Words, cast 16 as uint64, Path);
+  Mem.StoreAddress(Words, cast 24 as uint64, Storage);
+  return Places.Run(Execution.Heap(), cast 3 as uint64, Words);
+end function;
+
+@Rt.Routine
+function fpn_borrow_load(Value: uint64): uint64;
+begin
+  const Path: Mem.Address := Mem.Stack(32);
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  Mem.StoreAddress(Words, cast 8 as uint64, Path);
+  return Places.Run(Execution.Heap(), cast 4 as uint64, Words);
+end function;
+
+@Rt.Routine
+procedure fpn_check_borrow(Value: uint64);
+begin
+  const Path: Mem.Address := Mem.Stack(32);
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  Mem.StoreAddress(Words, cast 8 as uint64, Path);
+  discard Places.Run(Execution.Heap(), cast 7 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+procedure fpn_borrow_end(Value: uint64);
+begin
+  const Path: Mem.Address := Mem.Stack(32);
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  Mem.StoreAddress(Words, cast 8 as uint64, Path);
+  discard Places.Run(Execution.Heap(), cast 8 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+procedure fpn_borrow_store(Value: uint64; Replacement: uint64);
+begin
+  const Path: Mem.Address := Mem.Stack(32);
+  const Frame: Mem.Address := Mem.Stack(104);
+  const Root: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Root, cast 0 as uint64, cast 0 as uint64);
+  const Words: Mem.Address := Mem.Stack(40);
+  Mem.StoreU64(Words, cast 0 as uint64, Value);
+  Mem.StoreAddress(Words, cast 8 as uint64, Path);
+  Mem.StoreU64(Words, cast 16 as uint64, Replacement);
+  Mem.StoreAddress(Words, cast 24 as uint64, Frame);
+  Mem.StoreAddress(Words, cast 32 as uint64, Root);
+  discard Places.Run(Execution.Heap(), cast 5 as uint64, Words);
+end procedure;
+
+@Rt.Routine
+procedure fpn_check_root(Root: Mem.Address);
+begin
+  if Mem.LoadAddress(Execution.Current(), Layout.ExecutionBorrows) = Mem.NullAddress then
+    return;
+  end if;
+  const Path: Mem.Address := Mem.Stack(32);
+  const Words: Mem.Address := Mem.Stack(16);
+  Mem.StoreAddress(Words, cast 0 as uint64, Root);
+  Mem.StoreAddress(Words, cast 8 as uint64, Path);
+  discard Places.Run(Execution.Heap(), cast 6 as uint64, Words);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,58 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.Raw;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Bytes as Bytes;
+uses Compiler.Backend.Code.Platform as Platform;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function CrtName(): Mem.Address;
+begin
+#if target.os = 'windows'
+  return Mem.Text('ucrtbase.dll');
+#else
+  return Mem.Text('libc.so.6');
+#endif
+end function;
+
+@Rt.Routine
+function MoveName(): Mem.Address;
+begin
+  return Mem.Text('memmove');
+end function;
+
+@Rt.Routine
+function EnvironmentName(): Mem.Address;
+begin
+  return Mem.Text('environ');
+end function;
+
+function CrtBinding(State: Mem.Address; Name: Mem.Address; Length: uint64): uint64;
+begin
+  const Crt: Mem.Address := CrtName();
+  return Platform.Binding(State, Crt, Bytes.TextLength(Crt, cast 16 as uint64), Name, Length);
+end function;
+
+// Bind the loader symbol for a raw operation Opcode with immediate Argument.
+public function PlatformBindingFor(State: Mem.Address; Opcode: uint64; Argument: uint64): uint64;
+begin
+  if Opcode = Op.CallC then
+    return Platform.ForImport(State, Argument);
+  elsif Opcode = Op.CopyMemory then
+    return CrtBinding(State, MoveName(), cast 7 as uint64);
+  end if;
+
+#if target.os = 'linux'
+  if (Opcode = Op.RuntimeImage) and (Argument = cast 2 as uint64) then
+    return CrtBinding(State, EnvironmentName(), cast 7 as uint64);
+  end if;
+#endif
+  return Code.Missing;
+end function;
+
+end unit;
+

@@ -1,0 +1,212 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+program SyntaxEdgeCases;
+
+type High = int64 range 10..15;
+
+type Neg = int64 range -5..-2;
+
+type Top64 = int64 range 9223372036854775806..9223372036854775807;
+
+type BigId = distinct uint128;
+
+const MaxU64: uint64 := 18446744073709551615;
+const MinI128: int128 := -170141183460469231731687303715884105728;
+const MaxI128: int128 := 170141183460469231731687303715884105727;
+const MaxU128: uint128 := 340282366920938463463374607431768211455;
+const TopId: BigId := cast 340282366920938463463374607431768211455 as BigId;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+function ApplyCode(Maker: function(Code: int64): string; Value: int64): string;
+begin
+  return Maker(Value);
+end function;
+
+function ClassifyU64(Value: uint64): int64;
+begin
+  return case Value of
+    when 9223372036854775808..9223372036854775810: 1;
+    when (MaxU64 div 2 + 10): 2;
+    when (MaxU64 - 2): 3;
+    when $FFFF_FFFF_FFFF_FFFE: 4;
+    when MaxU64: 5;
+    else 0;
+  end case;
+end function;
+
+function ClassifyI128(Value: int128): int64;
+begin
+  return case Value of
+    when -170141183460469231731687303715884105728: 1;
+    when (MinI128 + 1): 2;
+    when (-7 div 2): 3;
+    when (-7 mod 2): 4;
+    when -2..2: 5;
+    when (MaxI128 - 1): 6;
+    when 170141183460469231731687303715884105727: 7;
+    else 0;
+  end case;
+end function;
+
+function ClassifyU128(Value: uint128): int64;
+begin
+  return case Value of
+    when 0: 1;
+    when (MaxU128 - 3)..(MaxU128 - 1): 2;
+    when 340282366920938463463374607431768211455: 3;
+    else 0;
+  end case;
+end function;
+
+function ClassifyBigId(Value: BigId): int64;
+begin
+  return case Value of
+    when BigId(MaxU128 - 1): 1;
+    when TopId: 2;
+    else 0;
+  end case;
+end function;
+
+procedure TestStringChr();
+begin
+  Check(string.FromCodePoint(65) = 'A', 'positional string.FromCodePoint');
+  Check(string.FromCodePoint(Code := 66) = 'B', 'named string.FromCodePoint');
+
+  const Explicit: function(X: int64): string := string.FromCodePoint;
+  const Inferred: function(Code: int64): string := string.FromCodePoint;
+  Check(Explicit(67) = 'C', 'explicit callable string.FromCodePoint');
+  Check(Inferred(8364) = '€', 'inferred callable string.FromCodePoint');
+  Check(ApplyCode(string.FromCodePoint, 68) = 'D', 'higher-order string.FromCodePoint');
+
+  const Generated: array of string := array.Generate(1, string.FromCodePoint);
+  Check(Generated.Length() = 1, 'array.Generate with string.FromCodePoint length');
+  Check(Generated[0] = #0, 'array.Generate with string.FromCodePoint value');
+
+  parallel
+    const First: string := string.FromCodePoint(Code := 72);
+    const Maker: function(Code: int64): string := string.FromCodePoint;
+    const Second: string := Maker(73);
+  end parallel;
+
+  Check(First + Second = 'HI', 'parallel string.FromCodePoint');
+end procedure;
+
+procedure TestSubrangeFor();
+begin
+  var Sum: int64 := 0;
+  var LastHigh: High := 10;
+  for I: High := 10 to 15 do
+    const Copy: High := I;
+    LastHigh := Copy;
+    Sum := Sum + I;
+  end for;
+
+  Check(Sum = 75, 'ascending subrange for');
+  Check(LastHigh = 15, 'ascending subrange last');
+
+  var Down: int64 := 0;
+  for I: High := 15 downto 10 do
+    if I = 13 then
+      continue;
+    end if;
+
+    if I = 11 then
+      break;
+    end if;
+
+    Down := Down + I;
+  end for;
+
+  Check(Down = 41, 'descending subrange for with break/continue');
+
+  var EmptyCount: int64 := 0;
+  for I: High := 14 to 12 do
+    EmptyCount := EmptyCount + 1;
+  end for;
+
+  for I: High := 12 downto 14 do
+    EmptyCount := EmptyCount + 1;
+  end for;
+
+  Check(EmptyCount = 0, 'empty subrange for');
+
+  var NegSum: int64 := 0;
+  for N: Neg := -5 to -2 do
+    NegSum := NegSum + N;
+  end for;
+
+  Check(NegSum = -14, 'negative subrange for');
+
+  var TopCount: int64 := 0;
+  for T: Top64 := 9223372036854775806 to 9223372036854775807 do
+    TopCount := TopCount + 1;
+  end for;
+
+  Check(TopCount = 2, 'int64-max subrange for');
+
+  const DynLow: int64 := 11;
+  const DynHigh: int64 := 13;
+  var DynSum: int64 := 0;
+  for I: High := DynLow to DynHigh do
+    DynSum := DynSum + I;
+  end for;
+
+  Check(DynSum = 36, 'dynamic subrange bounds');
+end procedure;
+
+procedure TestWideIntegerPatterns();
+begin
+  const MidU64: uint64 := 9223372036854775809;
+  Check(ClassifyU64(MidU64) = 1, 'uint64 range');
+  Check(ClassifyU64(9223372036854775807 + 2) = 1, 'uint64 mid expr');
+  Check(ClassifyU64(MaxU64 div 2 + 10) = 2, 'uint64 div+add');
+  Check(ClassifyU64(MaxU64 - 2) = 3, 'uint64 sub');
+  Check(ClassifyU64(MaxU64 - 1) = 4, 'uint64 hex');
+  Check(ClassifyU64(MaxU64) = 5, 'uint64 max');
+  Check(ClassifyU64(0) = 0, 'uint64 else');
+  Check(MaxU64 is 18446744073709551615, 'uint64 is literal');
+  Check((MaxU64 - 1) is (MaxU64 - 1), 'uint64 is expr');
+
+  const OptU64: option of uint64 := Some(MaxU64);
+  const MatchedOpt: boolean := case OptU64 of
+    when Some(18446744073709551615): true;
+    when Some(_), None: false;
+  end case;
+  Check(MatchedOpt, 'option uint64 pattern');
+
+  Check(ClassifyI128(MinI128) = 1, 'int128 min');
+  Check(ClassifyI128(MinI128 + 1) = 2, 'int128 min+1');
+  Check(ClassifyI128(-3) = 3, 'int128 negative div');
+  Check(ClassifyI128(-1) = 4, 'int128 negative mod');
+  Check(ClassifyI128(0) = 5, 'int128 range');
+  Check(ClassifyI128(MaxI128 - 1) = 6, 'int128 max-1');
+  Check(ClassifyI128(MaxI128) = 7, 'int128 max');
+  Check(ClassifyI128(100) = 0, 'int128 else');
+  Check(MinI128 is -170141183460469231731687303715884105728, 'int128 is min');
+
+  Check(ClassifyU128(0) = 1, 'uint128 zero');
+  Check(ClassifyU128(MaxU128 - 2) = 2, 'uint128 range');
+  Check(ClassifyU128(MaxU128) = 3, 'uint128 max');
+  Check(ClassifyU128(42) = 0, 'uint128 else');
+  Check(MaxU128 is 340282366920938463463374607431768211455, 'uint128 is max');
+
+  Check(ClassifyBigId(cast (MaxU128 - 1) as BigId) = 1, 'distinct uint128 expr');
+  Check(ClassifyBigId(TopId) = 2, 'distinct uint128 const');
+  Check(ClassifyBigId(cast 1 as BigId) = 0, 'distinct uint128 else');
+  Check(TopId is BigId(340282366920938463463374607431768211455), 'distinct uint128 is');
+end procedure;
+
+begin
+  TestStringChr();
+  TestSubrangeFor();
+  TestWideIntegerPatterns();
+end;
+
+end program;
+

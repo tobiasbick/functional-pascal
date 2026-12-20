@@ -1,0 +1,229 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Toolchain.InstalledSdk;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+@Test.Fact
+procedure RelocatedSdkReadsGuidesAndBuildsExamples();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'project');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  const Language: string := Fixture.Run(Compiler, Project, ['doc', 'language'], 0);
+  Assert.ContainsText('# FPAS for agents', Language);
+  Assert.ContainsText('## Tooling and CLI', Language);
+  Assert.ContainsText('`fpas doc terminal-testing`', Language);
+  Assert.ContainsText('end procedure;', Language);
+  Harness.Write(Project, 'main.fpas', Fixture.Example(Language, 'pascal run'));
+  discard Fixture.Run(Compiler, Project, ['build', 'main.fpas', 'app.exe'], 0);
+  Harness.Run(Project, 'app.exe', [], 0, 'ok'#10, []);
+
+  const Terminal: string := Fixture.Run(Compiler, Project, ['doc', 'terminal-testing'], 0);
+  Harness.Write(Project, 'ready.fpas', Fixture.Example(Terminal, 'pascal'));
+  discard Fixture.Run(Compiler, Project, ['build', 'ready.fpas', 'ready.exe'], 0);
+  const AfterProgram: string := case Strings.SplitOnce(Terminal, 'end program;') of
+    when Some(const Sections: Strings.SplitResult): Sections.After;
+    when None: '';
+  end case;
+  const ReadyTest: string := Fixture.Example(AfterProgram, 'pascal');
+  Harness.Write(Project, 'readytests.fpas', ReadyTest);
+  Harness.Write(Project, 'ready-tests.fpasproj', Fixture.Example(Terminal, 'json'));
+  const Tested: string := Fixture.Run(Compiler, Project, ['test', 'ready-tests.fpasproj'], 0);
+  Assert.ContainsText('PASS ReadyTests.ShowsReadyAndQuits', Tested);
+  const Mismatch: string := Strings.Replace(ReadyTest, '''ready''', '''different''');
+  Harness.Write(
+    Project,
+    'readytests.fpas',
+    Strings.Replace(Mismatch, 'Observe(32, 5, 5000)', 'Observe(32, 5, 1000)')
+  );
+  const Failed: Child.RunOutput := Fixture.Capture(
+    Compiler,
+    Project,
+    ['test', 'ready-tests.fpasproj']
+  );
+  Assert.Equal(Child.ExitStatus.Exited(1), Failed.Status);
+  Assert.ContainsText(
+    'Row 0 expected "different", got "ready".', Utf8.Decode(Failed.Stderr).Unwrap()
+  );
+
+  const Alternate: string := Harness.Join(Project, 'alternate-docs');
+  const Custom: string := '# Alternate language reference'#10;
+  discard Dir.Create(Alternate).Unwrap();
+  Harness.Write(Alternate, 'language.md', Custom);
+  const JsonOutput: string := Fixture.Run(
+    Compiler, Project, ['doc', '--doc-root', 'alternate-docs', '--json', 'language'], 0
+  );
+  Assert.ContainsText(
+    '"document":{"format":"markdown","content":' + Json.Quote(Custom),
+    JsonOutput
+  );
+  const Missing: string := Fixture.Run(
+    Compiler,
+    Project,
+    ['doc', '--doc-root', 'alternate-docs', '--json', 'terminal-testing'],
+    1
+  );
+  Assert.ContainsText('"status":"unavailable"', Missing);
+end procedure;
+
+@Test.Fact
+procedure RelocatedSdkResolvesTerminalExecutablesFromTheTestManifest();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.Install(Work.Directory);
+  const Root: string := Harness.Join(Work.Directory, 'ready-demo');
+  const TestsDir: string := Harness.Join(Root, 'tests');
+  discard Dir.CreateAll(TestsDir).Unwrap();
+  const Terminal: string := Fixture.Run(Compiler, Root, ['doc', 'terminal-testing'], 0);
+  const Nested: string := Fixture.Run(
+    Compiler, Root, ['doc', 'terminal-testing', '--section', 'A separate test directory'], 0
+  );
+  Harness.ExpectText(
+    Nested, [
+      'unit Tests.Ready;', '''../app.exe''', 'fpas build ready.fpas ./app.exe',
+      'fpas test tests/tests.fpasproj'
+    ]
+  );
+  Harness.Write(Root, 'ready.fpas', Fixture.Example(Terminal, 'pascal'));
+  discard Fixture.Run(Compiler, Root, ['build', 'ready.fpas', './app.exe'], 0);
+  const Source: string := Fixture.Example(
+    Strings.SplitOnce(Terminal, 'end program;').Unwrap().After,
+    'pascal'
+  );
+  const Ready: string := Strings.Replace(Source, 'unit ReadyTests;', 'unit Tests.Ready;');
+  Harness.Write(TestsDir, 'tests.fpasproj', Fixture.Example(Nested, 'json'));
+  Harness.Write(TestsDir, 'ready.fpas', Strings.Replace(Ready, './ready.exe', '../app.exe'));
+  const Args: array of string := ['test', 'tests/tests.fpasproj'];
+  Assert.ContainsText('PASS Tests.Ready.ShowsReadyAndQuits', Fixture.Run(Compiler, Root, Args, 0));
+
+  Harness.Write(TestsDir, 'ready.fpas', Strings.Replace(Ready, './ready.exe', './app.exe'));
+  const Failed: Child.RunOutput := Fixture.Capture(Compiler, Root, Args);
+  Assert.Equal(Child.ExitStatus.Exited(1), Failed.Status);
+  const Directory: string := Strings.Replace(TestsDir, #92, '/');
+  Harness.ExpectText(
+    Strings.Replace(Utf8.Decode(Failed.Stderr).Unwrap(), #92, '/'),
+    [
+      'NotFound', 'Requested executable: ./app.exe', 'Working directory: ' + Directory,
+      'Resolved path: ' + Directory + '/app.exe'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure RelocatedSdkReportsThePublishedRuntimeSources();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  const Sdk: string := Harness.Join(Work.Directory, 'moved-sdk');
+  discard Dir.Create(Sdk).Unwrap();
+  const Compiler: string := Fixture.InstallCompiler(Sdk);
+
+  discard Dir.CopyTree(Harness.Join(Root, 'bin/std'), Harness.Join(Sdk, 'std')).Unwrap();
+  discard Dir.CopyTree(Harness.Join(Root, 'bin/runtime'), Harness.Join(Sdk, 'runtime')).Unwrap();
+  for Relative: string in ['runtime.fpas', 'native/runtime/host/operations.fpas'] do
+    Assert.Equal(
+      File.ReadBytes(Harness.Join(Root, 'src/fpas/runtime/' + Relative)).Unwrap(),
+      File.ReadBytes(Harness.Join(Sdk, 'runtime/' + Relative)).Unwrap()
+    );
+  end for;
+
+  const Info: Child.RunOutput := Child.RunWithOptions(
+    Compiler, ['env', '--json'], Child.StartOptions(WorkingDirectory := Work.Directory),
+    Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Info.Status);
+  Assert.Empty(Info.Stderr);
+  const Output: string := Utf8.Decode(Info.Stdout).Unwrap();
+  Assert.ContainsText('"runtimeRoot":' + Harness.JsonPath(Sdk, 'runtime'), Output);
+  Assert.ContainsText('"runtimeSource":' + Harness.JsonPath(Sdk, 'runtime/runtime.fpas'), Output);
+  Assert.ContainsText('"runtimeCacheDirectory":' + Harness.JsonPath(Sdk, 'cache/runtime'), Output);
+  Assert.ContainsText('"diagnostics":[]', Output);
+end procedure;
+
+@Test.Fact
+procedure InstalledArchiveBuildsProgramsAndTestsWithoutRuntimeSources();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  const Sdk: string := Harness.Join(Work.Directory, 'sdk');
+  discard Dir.CreateAll(Harness.Join(Sdk, 'runtime')).Unwrap();
+  const Archive: string := 'runtime/' + Process.Platform() + '-x86_64.fpar';
+  discard File.Copy(Harness.Join(Root, 'bin/' + Archive), Harness.Join(Sdk, Archive)).Unwrap();
+  const Compiler: string := Fixture.InstallCompiler(Sdk);
+  const Options: Child.StartOptions := Child.StartOptions(WorkingDirectory := Work.Directory);
+  const Standard: string := '--std-root=' + Harness.Join(Root, 'bin/std');
+  Harness.Write(Work.Directory, 'app.fpas', 'program App; begin null; end; end program;');
+  const Build: Child.RunOutput := Child.RunWithOptions(
+    Compiler, ['build', Standard, 'app.fpas', 'app.exe'],
+    Options, Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal('', Utf8.Decode(Build.Stderr).Unwrap());
+  Assert.Equal(Child.ExitStatus.Exited(0), Build.Status);
+  Harness.Run(Work.Directory, 'app.exe', [], 0, '', []);
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"name":"suite","kind":"tests","entries":["app.fpas"]}'
+  );
+  const Suite: Child.RunOutput := Child.RunWithOptions(
+    Compiler, ['test', Standard, '--json', 'app.fpasproj'],
+    Options, Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Suite.Status);
+  Assert.ContainsText('"passed":1', Utf8.Decode(Suite.Stdout).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectsSharedDeclarationThatDiffersFromInstalledArchive();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  const Sdk: string := Harness.Join(Work.Directory, 'sdk');
+  const RuntimeDir: string := Harness.Join(Sdk, 'runtime');
+  discard Dir.CreateAll(Harness.Join(RuntimeDir, 'native/runtime')).Unwrap();
+  const Archive: string := Process.Platform() + '-x86_64.fpar';
+  discard File.Copy(
+    Harness.Join(Root, 'bin/runtime/' + Archive),
+    Harness.Join(RuntimeDir, Archive)
+  ).Unwrap();
+  const Compiler: string := Fixture.InstallCompiler(Sdk);
+  Harness.Write(
+    RuntimeDir,
+    'native/runtime/addressing.fpas',
+    'unit Native.Runtime.Addressing; uses Runtime as Rt; ' +
+    '@Rt.Routine public function At(): uint8; begin return 19; end function; end unit;'
+  );
+  Harness.Write(
+    RuntimeDir, 'app.fpas', 'program App; uses Native.Runtime.Addressing as Shared; ' +
+      'begin discard Shared.At(); end; end program;'
+  );
+  const Run: Child.RunOutput := Child.RunWithOptions(
+    Compiler, [
+      'build', '--std-root=' + Harness.Join(Root, 'bin/std'),
+      'app.fpas', 'app.exe'
+    ], Child.StartOptions(WorkingDirectory := RuntimeDir), Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(1), Run.Status);
+  Assert.ContainsText(
+    'Runtime declaration differs from the archive: Native.Runtime.Addressing.At',
+    Utf8.Decode(Run.Stderr).Unwrap()
+  );
+  Assert.IsFalse(Fs.Exists(Harness.Join(RuntimeDir, 'app.exe')).Unwrap());
+end procedure;
+
+end unit;
+

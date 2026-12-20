@@ -1,0 +1,68 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.ProcessAbi;
+
+uses Compiler.Image.Constants as Constants;
+uses Compiler.Image.HostImports as HostImports;
+uses Compiler.Image.Types as Types;
+uses Compiler.Metadata.Encoding as Wire;
+
+// Names of the process event fields in native layout order.
+public const EventFieldNames: array of string := ['Kind', 'Code', 'Bytes'];
+// Type indices of the process event fields in native layout order.
+public const EventFieldTypes: array of int64 := [Wire.Int64Type, Wire.Int64Type, Wire.BytesType];
+
+// Host call and event record layout for the next process event.
+public type NextOperation = record
+  // Host import slot of process.next.
+  public ImportIndex: int64;
+  // IR type index of the event record.
+  public EventType: int64;
+end record;
+
+// Return the process resource type index, creating its descriptor and release import on first use.
+public function HandleType(): int64;
+begin
+  return HostImports.HostResourceType('Process', 'process.release');
+end function;
+
+// Return the owned termination subscription type and register its cleanup import.
+public function SignalType(): int64;
+begin
+  return HostImports.HostResourceType('SignalSubscription', 'signal.release');
+end function;
+
+// Return the process event import and record layout. Create the IR type and signature on first use.
+public function NextImport(): NextOperation;
+begin
+  const Existing: int64 := HostImports.FindHostImport('process.next');
+  if Existing >= 0 then
+    const Signature: Types.CallableSignature := Types.CallableOf(
+      HostImports.HostSignature(Existing)
+    );
+    return NextOperation(
+      ImportIndex := Existing,
+      EventType := Types.TypePart(Signature.ResultType, 1)
+    );
+  end if;
+
+  const Handle: int64 := HandleType();
+  const Name: int64 := Constants.AddString('ProcessEvent'.ToUtf8Bytes());
+  var FieldNames: array of int64 := [];
+  for Index: int64 := 0 to EventFieldNames.Length() - 1 do
+    FieldNames := FieldNames + [Constants.AddString(EventFieldNames[Index].ToUtf8Bytes())];
+  end for;
+
+  const Event: int64 := Types.AddRecord(Name, FieldNames, EventFieldTypes, false, false);
+  const Returned: int64 := Types.InternType(Wire.KindResult, Event, Wire.IoErrorType);
+  const Signature: int64 := Types.SignatureWithModes(
+    Returned,
+    [Handle, Wire.UInt64Type],
+    [Wire.ModeResource, Wire.ModeValue]
+  );
+  const ImportIndex: int64 := HostImports.HostImportWithSignature('process.next', Signature, false);
+  return NextOperation(ImportIndex := ImportIndex, EventType := Event);
+end function;
+
+end unit;
+

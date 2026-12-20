@@ -1,0 +1,390 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.Constraints;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Return the declaration symbol of constraint type Id, or -1 when Id is not a constraint.
+public function DeclarationOf(State: Model.WorkspaceSemantics; Id: int64): int64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Declaration < 0 then
+    return -1;
+  end if;
+
+  if Shape.Tag = Types.Kind.ConstraintValue then
+    return Shape.Declaration;
+  end if;
+
+  if (Shape.Tag = Types.Kind.Instance) and (Types.Read(
+    State.TypeTable,
+    Model.SymbolAt(State, Shape.Declaration).TypeId
+  ).Tag = Types.Kind.ConstraintValue)
+  then
+    return Shape.Declaration;
+  end if;
+
+  return -1;
+end function;
+
+// Return the type that names declaration Id with its own type parameters as arguments.
+public function OwnType(var State: Model.WorkspaceSemantics; Id: int64): int64;
+begin
+  const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+  if Entry.TypeParameters.Length() = 0 then
+    return Entry.TypeId;
+  end if;
+  var Arguments: array of int64 := [];
+  for Param: int64 in Entry.TypeParameters do
+    Arguments := Arguments + [Model.SymbolAt(State, Param).TypeId];
+  end for;
+
+  return Model.Intern(
+    var State,
+    Types.TypeInfo(Tag := Types.Kind.Instance, Declaration := Id, Parts := Arguments)
+  );
+end function;
+
+// Return the constraint applications that the type Id satisfies. A record lists its is clause with
+// its own type arguments applied. A type parameter lists its declared constraint.
+public function Conformances(var State: Model.WorkspaceSemantics; Id: int64): array of int64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if (Shape.Declaration < 0) or not (Shape.Tag in [
+    Types.Kind.TypeParameter,
+    Types.Kind.RecordValue,
+    Types.Kind.Instance
+  ])
+  then
+    return [];
+  end if;
+  const Owner: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  if Shape.Tag <> Types.Kind.Instance then
+    return Owner.Conformances;
+  end if;
+  const Bound: Generics.Arguments := Generics.Receiver(State, Id);
+  var Applied: array of int64 := [];
+  for Required: int64 in Owner.Conformances do
+    Applied := Applied + [Generics.Substitute(var State, Required, Bound)];
+  end for;
+
+  return Applied;
+end function;
+
+// Return the application of the constraint declared by Declaration that Id satisfies, or Pending.
+public function Find(var State: Model.WorkspaceSemantics; Id: int64; Declaration: int64): int64;
+begin
+  for Required: int64 in Conformances(var State, Id) do
+    if DeclarationOf(State, Required) = Declaration then
+      return Required;
+    end if;
+  end for;
+
+  return Types.Pending;
+end function;
+
+// Return the application of the constraint named Qualified that Id satisfies, or Pending.
+public function Named(var State: Model.WorkspaceSemantics; Id: int64; Qualified: string): int64;
+begin
+  for Required: int64 in Conformances(var State, Id) do
+    const Declaration: int64 := DeclarationOf(State, Required);
+    if (Declaration >= 0) and (Model.SymbolAt(State, Declaration).QualifiedName = Qualified) then
+      return Required;
+    end if;
+  end for;
+
+  return Types.Pending;
+end function;
+
+// Return the bindings that map constraint application Required and its Self type onto Receiver.
+public function Binding(
+  var State: Model.WorkspaceSemantics;
+  Required: int64;
+  Receiver: int64
+): Generics.Arguments;
+begin
+  const Declaration: int64 := DeclarationOf(State, Required);
+  var Bound: Generics.Arguments := Generics.Receiver(State, Required);
+  if Declaration >= 0 then
+    Bound.TypesByParameter[OwnType(var State, Declaration)] := Receiver;
+  end if;
+
+  return Bound;
+end function;
+
+// Return whether Actual satisfies the constraint application Required.
+public function Meets(var State: Model.WorkspaceSemantics; Actual: int64; Required: int64): boolean;
+begin
+  if (Actual = Types.Pending) or (Required = Types.Pending) then
+    return true;
+  end if;
+  const Declaration: int64 := DeclarationOf(State, Required);
+  const Found: int64 := Find(var State, Actual, Declaration);
+  return (Found <> Types.Pending) and Types.Compatible(State.TypeTable, Required, Found);
+end function;
+
+// Bind type arguments that only a user constraint determines, and check the user constraints of
+// the type parameters of Callee against their bound arguments. Set Bound.Failure on a violation.
+public procedure Complete(
+  var State: Model.WorkspaceSemantics;
+  Callee: int64;
+  var Bound: Generics.Arguments
+);
+begin
+  if (Callee < 0) or (Bound.Failure >= 0) then
+    return;
+  end if;
+
+  for Param: int64 in Model.SymbolAt(State, Callee).TypeParameters do
+    const Formal: Model.Symbol := Model.SymbolAt(State, Param);
+    if (Formal.Conformances.Length() = 0) or not (Formal.TypeId in Bound.TypesByParameter) then
+      continue;
+    end if;
+    const Actual: int64 := Bound.TypesByParameter[Formal.TypeId];
+    if Actual = Types.Pending then
+      continue;
+    end if;
+
+    for Application: int64 in Formal.Conformances do
+      const Required: Types.TypeInfo := Types.Read(State.TypeTable, Application);
+      const Declaration: int64 := DeclarationOf(State, Application);
+      const Found: int64 := Find(var State, Actual, Declaration);
+      if Found = Types.Pending then
+        Bound.Failure := Param;
+        return;
+      end if;
+      const Supplied: Types.TypeInfo := Types.Read(State.TypeTable, Found);
+      for Slot: int64 := 0 to Required.Parts.Length() - 1 do
+        if Slot < Supplied.Parts.Length() then
+          Generics.Infer(State, Required.Parts[Slot], Supplied.Parts[Slot], var Bound);
+        end if;
+      end for;
+
+      const Expected: int64 := Generics.Substitute(var State, Application, Bound);
+      if (Bound.Failure >= 0) or not Types.Compatible(State.TypeTable, Expected, Found) then
+        Bound.Failure := Param;
+        return;
+      end if;
+    end for;
+  end for;
+end procedure;
+
+// Return the member Name of a constraint that type parameter Receiver requires, with its signature
+// bound to Receiver, or an empty expression when no constraint declares Name.
+public function Member(
+  var State: Model.WorkspaceSemantics;
+  Receiver: int64;
+  Name: string
+): Model.Expression;
+begin
+  for Required: int64 in Conformances(var State, Receiver) do
+    const Declaration: int64 := DeclarationOf(State, Required);
+    if Declaration < 0 then
+      continue;
+    end if;
+    const Owner: Model.Symbol := Model.SymbolAt(State, Declaration);
+    if (Name in Owner.Members)
+      and (Model.SymbolAt(State, Owner.Members[Name]).Kind = Model.SymbolKind.Method)
+    then
+      const Id: int64 := Owner.Members[Name];
+      const Bound: Generics.Arguments := Binding(var State, Required, Receiver);
+      const Signature: int64 := Model.SymbolAt(State, Id).TypeId;
+      const Applied: int64 := Generics.Substitute(var State, Signature, Bound);
+      return Model.Expression(SymbolId := Id, TypeId := Applied, ReceiverType := Receiver);
+    end if;
+  end for;
+
+  return Model.Expression();
+end function;
+
+// Return the source spelling of constraint application Id, such as `Iterable of T`.
+public function Spelling(State: Model.WorkspaceSemantics; Id: int64): string;
+begin
+  const Declaration: int64 := DeclarationOf(State, Id);
+  if Declaration < 0 then
+    return '';
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Declaration);
+  if Entry.TypeParameters.Length() = 0 then
+    return Entry.Name;
+  end if;
+  var Names: string := '';
+  for Param: int64 in Entry.TypeParameters do
+    Names := if Names = '' then
+      Model.SymbolAt(State, Param).Name
+    else
+      Names + ', ' + Model.SymbolAt(State, Param).Name
+    end if;
+  end for;
+
+  return if Entry.TypeParameters.Length() = 1 then
+    Entry.Name + ' of ' + Names
+  else
+    Entry.Name + ' of (' + Names + ')'
+  end if;
+end function;
+
+// Report Message at Where with the semantic diagnostic code.
+procedure Report(var UnitData: Model.UnitSemantics; Where: Nodes.Span; Message: string);
+begin
+  Model.Problem(var UnitData, Where, Codes.ConstraintDeclaration, Message);
+end procedure;
+
+// Return Resolved when it is a constraint with the right number of type arguments. Otherwise report
+// the problem at Where and return Pending.
+function Accept(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Where: Nodes.Span;
+  Resolved: int64
+): int64;
+begin
+  if Resolved = Types.Pending then
+    return Types.Pending;
+  end if;
+  const Declaration: int64 := DeclarationOf(State, Resolved);
+  if Declaration < 0 then
+    Report(var UnitData, Where, 'Expected a constraint, found a type');
+    return Types.Pending;
+  end if;
+  const Count: int64 := Types.Read(State.TypeTable, Resolved).Parts.Length();
+  if Count <> Model.SymbolAt(State, Declaration).TypeParameters.Length() then
+    Model.Problem(var UnitData, Where, Codes.TypeArity, 'Incorrect number of type arguments');
+    return Types.Pending;
+  end if;
+
+  return Resolved;
+end function;
+
+// Report a repeated built-in or declared constraint at its second occurrence.
+public procedure Duplicate(var UnitData: Model.UnitSemantics; Clause: Nodes.Node);
+begin
+  Report(
+    var UnitData,
+    Model.NameRange(Clause),
+    'Duplicate constraint ' + Clause.Name + '. List each constraint only once.'
+  );
+end procedure;
+
+// Attach one distinct requirement to a type parameter or implementing record.
+public procedure Add(
+  var Entry: Model.Symbol;
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Clause: Nodes.Node;
+  Resolved: int64
+);
+begin
+  const Required: int64 := Accept(State, var UnitData, Model.NameRange(Clause), Resolved);
+  if Required = Types.Pending then
+    return;
+  end if;
+
+  for Earlier: int64 in Entry.Conformances do
+    if DeclarationOf(State, Earlier) = DeclarationOf(State, Required) then
+      Duplicate(var UnitData, Clause);
+      return;
+    end if;
+  end for;
+
+  Entry.Conformances := Entry.Conformances + [Required];
+end procedure;
+
+// Check that each method of constraint Entry has no type parameters and instance methods take Self first.
+public procedure CheckDeclaration(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol
+);
+begin
+  const SelfType: int64 := OwnType(var State, Entry.Id);
+  for Name: string in Entry.Members do
+    const Method: Model.Symbol := Model.SymbolAt(State, Entry.Members[Name]);
+    if Method.Kind <> Model.SymbolKind.Method then
+      continue;
+    end if;
+
+    if Method.TypeParameters.Length() > 0 then
+      Report(
+        var UnitData,
+        Method.NameSpan,
+        'A constraint method cannot declare type parameters'
+      );
+    elsif 'static ' in Method.Modifier then
+      continue;
+    elsif (Method.Parameters.Length() = 0)
+      or (Model.SymbolAt(State, Method.Parameters[0]).Name <> 'Self')
+      or not Types.Compatible(
+      State.TypeTable,
+      Model.SymbolAt(State, Method.Parameters[0]).TypeId,
+      SelfType
+    )
+    then
+      Report(
+        var UnitData,
+        Method.NameSpan,
+        'A constraint method needs Self: ' + Spelling(State, SelfType) + ' as its first parameter'
+      );
+    end if;
+  end for;
+end procedure;
+
+// Check that record Entry implements each method of the constraints in its is clause.
+public procedure CheckClauses(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol
+);
+begin
+  const SelfType: int64 := OwnType(var State, Entry.Id);
+  for Required: int64 in Entry.Conformances do
+    const Declaration: int64 := DeclarationOf(State, Required);
+    if Declaration < 0 then
+      continue;
+    end if;
+    const Owner: Model.Symbol := Model.SymbolAt(State, Declaration);
+    const Bound: Generics.Arguments := Binding(var State, Required, SelfType);
+    for Name: string in Owner.Members do
+      const Wanted: Model.Symbol := Model.SymbolAt(State, Owner.Members[Name]);
+      if Wanted.Kind <> Model.SymbolKind.Method then
+        continue;
+      end if;
+      const Found: int64 := if Name in Entry.Members then
+        Entry.Members[Name]
+      else
+        -1
+      end if;
+      if (Found < 0) or (Model.SymbolAt(State, Found).Kind <> Model.SymbolKind.Method)
+        or (('static ' in Model.SymbolAt(State, Found).Modifier) <> ('static ' in Wanted.Modifier))
+      then
+        Report(
+          var UnitData, Entry.NameSpan,
+          Entry.Name + ' needs the method ' + Name + ' for the constraint ' + Owner.Name
+        );
+        continue;
+      end if;
+      const Method: Model.Symbol := Model.SymbolAt(State, Found);
+      if (Method.Access <> Model.Visibility.PublicName) or (Method.TypeParameters.Length() > 0) then
+        Report(
+          var UnitData, Method.NameSpan,
+          'The method ' + Name + ' implements ' + Owner.Name + ' and must be public and non-generic'
+        );
+        continue;
+      end if;
+      const Expected: int64 := Generics.Substitute(var State, Wanted.TypeId, Bound);
+      if not Types.Compatible(State.TypeTable, Expected, Method.TypeId) then
+        Report(
+          var UnitData, Method.NameSpan,
+          'The method ' + Name + ' does not match its signature in the constraint ' + Owner.Name
+        );
+      end if;
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

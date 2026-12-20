@@ -1,0 +1,127 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+
+unit Compiler.Semantic.Driver.Cache.Syntax;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Wire.Stream as Wire;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// Encode the validated syntax tree without copying the original source bytes.
+public function Encode(Source: Pool.SyntaxFile): array of uint8;
+begin
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Number(var Output, Source.Tree.Count);
+  Wire.Number(var Output, Source.Root);
+  Wire.Number(var Output, Source.ProgramBody);
+  for Page: array of Nodes.Node in Source.Tree.Pages do
+    for Item: Nodes.Node in Page do
+      Wire.Number(var Output, Nodes.KindCode(Item.Tag));
+      Wire.Number(var Output, Item.StartByte);
+      Wire.Number(var Output, Item.EndByte);
+      Wire.Number(var Output, Item.NameStart);
+      Wire.Number(var Output, Item.NamePast);
+      Wire.Number(var Output, Item.SignaturePast);
+      Wire.Number(var Output, Item.Depth);
+      Wire.Number(var Output, Item.FirstChild);
+      Wire.Number(var Output, Item.LastChild);
+      Wire.Number(var Output, Item.NextSibling);
+      Wire.Flag(var Output, Item.Exported);
+      Wire.Text(var Output, Item.Name);
+      Wire.Text(var Output, Item.Modifier);
+    end for;
+  end for;
+
+  return Wire.Finish(Output);
+end function;
+
+function DecodeNode(var Input: Wire.Reader; Count: int64; Size: int64): Nodes.Node;
+begin
+  const TagId: int64 := Wire.Index(var Input, Nodes.Kinds.Length());
+  const Tag: Nodes.Kind := Nodes.Kinds[TagId];
+  if Tag = Nodes.Kind.Invalid then
+    Input.Valid := false;
+  end if;
+  const First: int64 := Wire.ReadNumber(var Input);
+  const Past: int64 := Wire.ReadNumber(var Input);
+  const NameStart: int64 := Wire.ReadNumber(var Input);
+  const NamePast: int64 := Wire.ReadNumber(var Input);
+  const SignaturePast: int64 := Wire.ReadNumber(var Input);
+  const Depth: int64 := Wire.ReadNumber(var Input);
+  const FirstChild: int64 := Wire.ReadNumber(var Input);
+  const LastChild: int64 := Wire.ReadNumber(var Input);
+  const NextSibling: int64 := Wire.ReadNumber(var Input);
+  const IsPublic: boolean := Wire.ReadFlag(var Input);
+  const Name: string := Wire.ReadText(var Input);
+  const Modifier: string := Wire.ReadText(var Input);
+  if (First < 0) or (Past < First) or (Past > Size) or (NameStart < -1) or (NamePast < NameStart)
+    or (NamePast > Size) or (SignaturePast < -1) or (SignaturePast > Size) or (Depth < 0)
+    or (FirstChild < -1) or (FirstChild >= Count) or (LastChild < -1) or (LastChild >= Count)
+    or (NextSibling < -1) or (NextSibling >= Count)
+  then
+    Input.Valid := false;
+  end if;
+
+  return Nodes.Node(
+    Tag := Tag, StartByte := First, EndByte := Past, Name := Name, NameStart := NameStart,
+    NamePast := NamePast, SignaturePast := SignaturePast, Depth := Depth, FirstChild := FirstChild,
+    LastChild := LastChild, NextSibling := NextSibling, Exported := IsPublic, Modifier := Modifier
+  );
+end function;
+
+// Restore a cached tree over the verified, current Document and Heading.
+public function Decode(
+  Data: array of uint8;
+  Document: Directives.Document;
+  Heading: Pool.Header
+): option of Pool.SyntaxFile;
+begin
+  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  const Count: int64 := Wire.ReadNumber(var Input);
+  const Root: int64 := Wire.ReadNumber(var Input);
+  const Main: int64 := Wire.ReadNumber(var Input);
+  if not Input.Valid or (Count < 0) or (Count > Data.Length() div 13) or (Root < 0) or (Root >=
+    Count)
+    or (Main < -1) or (Main >= Count)
+  then
+    return None;
+  end if;
+  var Pages: ArrayList.Buffer of array of Nodes.Node := ArrayList.Empty();
+  var Page: array of Nodes.Node := [];
+  const TextSize: int64 := Document.Text.Length();
+  for Id: int64 := 0 to Count - 1 do
+    const Item: Nodes.Node := DecodeNode(var Input, Count, TextSize);
+    if not Input.Valid then
+      return None;
+    end if;
+
+    Page := Page + [Item];
+    if Page.Length() = Pool.PageSize then
+      ArrayList.Append(var Pages, Page);
+      Page := [];
+    end if;
+  end for;
+
+  if not Wire.Done(Input) then
+    return None;
+  end if;
+
+  if Page.Length() > 0 then
+    ArrayList.Append(var Pages, Page);
+  end if;
+
+  return Some(
+    Pool.SyntaxFile(
+      Document := Document,
+      Heading := Heading,
+      Tree := Pool.Pool(Pages := ArrayList.Finish(Pages), Count := Count),
+      Root := Root,
+      ProgramBody := Main
+    )
+  );
+end function;
+
+end unit;
+

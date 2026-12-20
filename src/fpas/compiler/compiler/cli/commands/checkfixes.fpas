@@ -1,0 +1,254 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.CheckFixes;
+
+uses Std.Console as Console;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
+uses Compiler.Cli.Shared.EditPlan as TextEdits;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.PlanFormat as PlanFormat;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Shared.Publish as Publish;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Workspace.Files as SourceFiles;
+uses Compiler.Workspace.Store as Workspace;
+
+var PreviewOnly: boolean := false;
+var JsonOutput: boolean := false;
+
+function MakePlans(
+  Problems: array of Diagnostics.Diagnostic;
+  Snapshot: Inputs.Snapshot
+): result of (array of TextEdits.FilePlan, string);
+begin
+  var ByPath: dict of string to array of TextEdits.Edit := [:];
+  for Issue: Diagnostics.Diagnostic in Problems do
+    const Path: string := Issue.Source.FilePath;
+    case Issue.Fix of
+      when Some(const Correction: Diagnostics.LocalFix) if Path in Snapshot.Editable:
+        const Item: TextEdits.Edit := TextEdits.Edit(
+          StartByte := Issue.StartByte, EndByte := Issue.EndByte,
+          Expected := Correction.ExpectedText, Replacement := Correction.NewText
+        );
+        if Path in ByPath then
+          ByPath[Path] := ByPath[Path] + [Item];
+        else
+          ByPath[Path] := [Item];
+        end if;
+      when Some(_), None:
+        null;
+    end case;
+  end for;
+
+  var Plans: array of TextEdits.FilePlan := [];
+  for Path: string in ByPath do
+    if (not Snapshot.Consistent) or (not (Path in Snapshot.Files)) or (not TextEdits.Current(
+      Path,
+      Snapshot.Files[Path]
+    ))
+    then
+      return Error('Cannot verify the checked source ' + Path + '.');
+    end if;
+
+    Plans := Plans + [try TextEdits.Prepare(Path, Snapshot.Files[Path], ByPath[Path])];
+  end for;
+
+  return Ok(Plans);
+end function;
+
+function Summary(Mode: string; Applied: int64; Rechecked: boolean): string;
+begin
+  const RecheckValue: string := if Rechecked then
+    'true'
+  else
+    'false'
+  end if;
+  return '"mode":' + Json.Quote(
+    Mode
+  ) + ',"applied":' + Diagnostics.FormatDecimal(Applied) + ',"rechecked":' + RecheckValue;
+end function;
+
+procedure OutputProblems(Problems: array of Diagnostics.Diagnostic; LimitReached: boolean);
+begin
+  if JsonOutput then
+    CliDiagnostics.ReportFailure(Problems, LimitReached);
+  else
+    CliDiagnostics.ReportTextFailure(Problems, LimitReached);
+  end if;
+end procedure;
+
+procedure Fail(Message: string);
+begin
+  const Mode: string := if PreviewOnly then
+    'preview'
+  else
+    'apply'
+  end if;
+  CliDiagnostics.FixReport := '{' + Summary(Mode, 0, false) + ',"edits":[]}';
+  const Help: string := 'Review the source files and rerun fpas check --fix.';
+
+  OutputProblems(
+    [
+      Diagnostics.Diagnostic(
+        Code := Codes.Correction,
+        Phase := 'fix',
+        Message := Message,
+        Help := Help
+      )
+    ],
+    false
+  );
+end procedure;
+
+procedure Preview(Plans: array of TextEdits.FilePlan);
+begin
+  const OutColor: boolean := CliDiagnostics.OutputColorEnabled();
+  var Edits: string := '';
+  for Plan: TextEdits.FilePlan in Plans do
+    for Item: TextEdits.Edit in Plan.Edits do
+      const First: string := Diagnostics.FormatDecimal(Item.StartByte);
+      const Last: string := Diagnostics.FormatDecimal(Item.EndByte);
+      if JsonOutput then
+        if Edits <> '' then
+          Edits := Edits + ',';
+        end if;
+
+        Edits := Edits + TextEdits.JsonEdit(Plan.Path, Item);
+      else
+        Console.WriteLn(
+          CliDiagnostics.Paint(OutColor, '36', 'Would edit ') + OutputPaths.Absolute(
+            Plan.Path
+          ) + ' bytes ' + First + '..' + Last + ' from ' + CliDiagnostics.Paint(
+            OutColor,
+            '31',
+            CliDiagnostics.Quoted(Item.Expected)
+          ) + ' to ' + CliDiagnostics.Paint(OutColor, '32', CliDiagnostics.Quoted(Item.Replacement))
+        );
+      end if;
+    end for;
+  end for;
+
+  const FilesPayload: string := if Plans.Length() > 0 then
+    PlanFormat.FilesJson(Plans)
+  else
+    '[]'
+  end if;
+  CliDiagnostics.FixReport := '{' + Summary('preview', 0, false) + ',"edits":[' + Edits + ']' +
+    (if Plans.Length() > 0 then
+    ',"planId":' + Json.Quote(PlanFormat.PlanId(FilesPayload)) + ',"files":' + FilesPayload
+  else
+    ''
+  end if) + '}';
+end procedure;
+
+function OpenChecked(
+  Context: string;
+  Member: option of Workspace.Snapshot;
+  Overrides: dict of string to array of uint8
+): Analysis.Snapshot;
+begin
+  case Member of
+    when Some(const Selected: Workspace.Snapshot):
+      if Overrides.Length() > 0 then
+        var Patched: Workspace.Snapshot := Selected;
+        SourceFiles.Overlay(var Patched.Sources, Overrides);
+        return Analysis.CheckSources(Patched, false);
+      end if;
+
+      return Analysis.CheckSources(Selected, true);
+    when None:
+      return Analysis.Check(Context, Overrides);
+  end case;
+end function;
+
+// Check Context or its selected Member, optionally applying or previewing a batch of fixes.
+// Overrides supplies in-memory file replacements (for --stdin checks).
+public procedure Run(
+  Context: string;
+  Member: option of Workspace.Snapshot;
+  Fix: boolean;
+  DryRun: boolean;
+  UseJson: boolean;
+  MaxErrors: int64;
+  Overrides: dict of string to array of uint8
+);
+requires (MaxErrors > 0) and (MaxErrors <= 50);
+begin
+  PreviewOnly := DryRun;
+  JsonOutput := UseJson;
+  if Fix then
+    const Mode: string := if DryRun then
+      'preview'
+    else
+      'apply'
+    end if;
+    CliDiagnostics.FixReport := '{' + Summary(Mode, 0, false) + ',"edits":[]}';
+  end if;
+  const Checked: Analysis.Snapshot := OpenChecked(Context, Member, Overrides);
+  var Report: Core.Report := Core.Problems(Checked.World, MaxErrors);
+  if Fix and (Report.Problems.Length() > 0) then
+    const Captured: Inputs.Snapshot := Analysis.Observed(Checked);
+    Progress.Activity('phase.started', 'Fix', Context, 0, 0);
+    case MakePlans(Report.Problems, Captured) of
+      when Error(const Message: string):
+        Fail(Message);
+      when Ok(const Plans: array of TextEdits.FilePlan):
+        if DryRun then
+          Preview(Plans);
+        elsif Plans.Length() > 0 then
+          var Overlay: dict of string to array of uint8 := [:];
+          for Plan: TextEdits.FilePlan in Plans do
+            Overlay[Plan.Path] := Plan.Corrected;
+          end for;
+
+          Progress.Activity('phase.started', 'Recheck', Context, 0, 0);
+          const Rechecked: Analysis.Snapshot := Analysis.Recheck(Checked, Overlay, [:]);
+          Report := Core.Problems(Rechecked.World, MaxErrors);
+          if not Inputs.MatchesAll(Captured.Files) then
+            Fail('A checked input changed during the correction check.');
+            return;
+          end if;
+          var Applied: int64 := 0;
+          var Batch: dict of string to TextEdits.FilePlan := [:];
+          for Plan: TextEdits.FilePlan in Plans do
+            Batch[Plan.Path] := Plan;
+            Applied := Applied + Plan.Edits.Length();
+          end for;
+          const Published: Publish.Outcome := Publish.Apply(Batch, Captured.Files);
+          if Published.Status <> 'applied' then
+            Fail(Publish.Failure(Published));
+            return;
+          end if;
+
+          CliDiagnostics.FixReport := '{' + Summary('apply', Applied, true) + '}';
+          if not UseJson then
+            Console.WriteLn(
+              CliDiagnostics.Paint(
+                CliDiagnostics.OutputColorEnabled(),
+                '32',
+                'Applied ' + Diagnostics.FormatDecimal(Applied) + ' source edits.'
+              )
+            );
+          end if;
+        end if;
+    end case;
+  end if;
+
+  if Report.Problems.Length() > 0 then
+    OutputProblems(Report.Problems, Report.Limited);
+  end if;
+
+  Progress.Finish(Context, 0, 0);
+  if UseJson then
+    CliDiagnostics.Success();
+  end if;
+end procedure;
+
+end unit;
+

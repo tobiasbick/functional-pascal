@@ -1,0 +1,128 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-support.md#secure-random-bytes)
+
+unit Native.Runtime.Host.Random;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library BCrypt
+  windows 'bcrypt.dll';
+end library;
+
+@Rt.Routine
+function Generate(
+  Algorithm: Mem.Address;
+  Data: Mem.Address;
+  Count: uint32;
+  Flags: uint32
+): int32 external BCrypt name 'BCryptGenRandom';
+
+// Fill a borrowed buffer with the system-preferred generator.
+@Rt.Routine
+public function Fill(Data: Mem.Address; Count: uint64): boolean;
+begin
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    const Remaining: uint64 := Count - Offset;
+    const Size: uint32 := if Remaining > cast $ffffffff as uint64 then
+      cast $ffffffff as uint32
+    else
+      cast Remaining as uint32
+    end if;
+    if Generate(Mem.NullAddress, Addressing.At(Data, Offset), Size, cast 2 as uint32) <>
+      cast 0 as int32
+    then
+      return false;
+    end if;
+
+    Offset := Offset + cast Size as uint64;
+  end while;
+
+  return true;
+end function;
+#elsif target.os = 'linux'
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function GetRandom(
+  Data: Mem.Address;
+  Count: uint64;
+  Flags: uint32
+): int64 external LibC name 'getrandom';
+
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__errno_location';
+
+// Fill a borrowed buffer. Retry interruptions and continue after short reads.
+@Rt.Routine
+public function Fill(Data: Mem.Address; Count: uint64): boolean;
+begin
+  var Offset: uint64 := cast 0 as uint64;
+  while Offset < Count do
+    // GRND_NONBLOCK returns EAGAIN until the kernel has seeded its generator.
+    const Read: int64 := GetRandom(Addressing.At(Data, Offset), Count - Offset, cast 1 as uint32);
+    if Read > 0 then
+      Offset := Offset + cast Read as uint64;
+    elsif (Read = 0) or (Objects.ReadU32(Errno(), cast 0 as uint64) <> cast 4 as uint64) then
+      return false;
+    end if;
+  end while;
+
+  return true;
+end function;
+#else
+#error 'Secure random bytes require an operating system generator'
+#endif
+// Fill the host byte-span reply from the requested unsigned count.
+@Rt.Routine
+public procedure fpn_local_random(Heap: Mem.Address; Call: Mem.Address; Values: Mem.Address);
+begin
+  const Reply: Mem.Address := Addressing.At(Call, Layout.HostCallReply);
+  const Size: uint64 := Mem.LoadU64(Values, cast 0 as uint64);
+  Mem.StoreU64(Reply, Layout.HostReplyCode, cast 0 as uint64);
+  if Size = cast 0 as uint64 then
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Mem.NullAddress);
+    Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Size);
+    return;
+  end if;
+
+  const MaxCount: uint64 := (cast $ffffffffffffffff as uint64 - Layout.ObjectFields) div
+    Layout.WordSize;
+  if Size <= MaxCount then
+    const Data: Mem.Address := Mem.Allocate(Size);
+    if Data <> Mem.NullAddress then
+      if Fill(Data, Size) then
+        Mem.StoreAddress(Reply, Layout.HostReplyPayload, Data);
+        Mem.StoreU64(Reply, Layout.HostReplyPayload + Layout.HostSpanLength, Size);
+        return;
+      end if;
+
+      Mem.Zero(Data, Size);
+      Mem.Free(Data);
+      Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusIoError or (cast 4 as uint64 shl 32));
+      return;
+    end if;
+  end if;
+
+  Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusIoError or (cast 2 as uint64 shl 32));
+end procedure;
+
+// Clear and release the packed bytes after the result has copied them.
+@Rt.Routine
+public procedure ReleaseReply(Span: Mem.Address);
+begin
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  if Data <> Mem.NullAddress then
+    Mem.Zero(Data, Mem.LoadU64(Span, Layout.HostSpanLength));
+    Mem.Free(Data);
+  end if;
+end procedure;
+
+end unit;
+

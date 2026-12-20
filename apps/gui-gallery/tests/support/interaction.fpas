@@ -1,0 +1,449 @@
+// [Documentation](../../docs/behavior.md#page-journeys)
+
+unit Tests.Support.Interaction;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Feedback as Status;
+
+uses App.Host as AppHost;
+uses App.State as Model;
+uses App.View as Scene;
+uses Pages.Buttons.State as Buttons;
+uses Pages.Navigation.State as Navigation;
+uses Pages.Selection.State as Choice;
+uses Shared.Catalog as Catalog;
+uses Tests.Support.Host as Host;
+uses Tests.Support.Inspection as Inspect;
+uses Tests.Support.Steps as Steps;
+
+type Frame = Host.Presentation;
+
+type Input = Gui.Input;
+
+type Msg = Model.Message;
+
+// Same-frame click and a retained edit after returning from Buttons.
+public procedure Overview(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.Equal(0, Start.After.Page);
+  Assert.IsTrue(Inspect.Has(Start, 'FPas GUI based on CUI'));
+  const Theme: Gui.Bounds := Gui.Find(Start.Shot, 'theme').Unwrap().Area;
+  Assert.Equal(['Light', 'Dark'], Inspect.Item(Start, 'theme').Texts);
+  for I: int64 := 0 to Catalog.Accents.Length() - 1 do
+    const Accent: Gui.Control := Inspect.Item(
+      Start,
+      'accent-' + Format.Int64(I, Format.Radix.Decimal)
+    );
+    Assert.IsTrue(Accent.Area.Y >= Theme.Y + Theme.Height);
+    Assert.Equal([Catalog.Accents[I] = Start.After.Accent], Accent.Selection);
+  end for;
+
+  Assert.IsTrue(Theme.X >= 0.0);
+  Assert.IsTrue(Theme.X + Theme.Width <= Model.SidebarWidth);
+  Assert.IsTrue(Theme.Y + Theme.Height <= Start.Shot.Height);
+  var Count: int64 := 0;
+  var Previous: float32 := 0.0;
+  for C: Gui.Control in Start.Shot.Controls do
+    if C.Name = 'page-' + Format.Int64(Count, Format.Radix.Decimal) then
+      Assert.IsTrue(C.Area.Y > Previous);
+      Assert.IsTrue(C.Area.X + C.Area.Width <= Model.SidebarWidth);
+      Previous := C.Area.Y;
+      Count := Count + 1;
+    end if;
+  end for;
+
+  Assert.Equal(Catalog.Items.Length(), Count);
+  const Hover: Frame := Steps.Send(var D, Start, [Steps.Move(Start, 'browse', 0.5, 0.5)]);
+  const Go: Frame := Steps.Send(var D, Hover, [Input.Button(0, true), Input.Button(0, false)]);
+  Assert.Equal([Msg.SelectPage(1)], Go.Shot.Messages);
+  const Page: Frame := Steps.Send(var D, Go, []);
+  Assert.Equal(1, Page.After.Page);
+  Assert.IsTrue(Gui.Find(Page.Shot, 'browse') is Error(_));
+  const Saved: Frame := Steps.Click(var D, Page, 'save');
+  Assert.Equal([Msg.Buttons(Buttons.Message.Save(true))], Saved.Shot.Messages);
+  const Home: Frame := Steps.Click(var D, Saved, 'page-0');
+  Assert.Equal([Msg.SelectPage(0)], Home.Shot.Messages);
+  const Back: Frame := Steps.Send(var D, Home, []);
+  Assert.IsTrue(Back.After.Buttons.Saving);
+  Assert.IsTrue(Gui.Find(Back.Shot, 'save') is Error(_));
+  Assert.Empty(Back.Shot.Messages);
+end procedure;
+
+// A disabled sample and an abandoned hold must not activate their neighbours.
+public procedure Actions(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.Equal(0, Start.After.Buttons.Display);
+  Assert.Equal(0, Start.After.Buttons.Period);
+  const Left: Gui.Bounds := Gui.Find(Start.Shot, 'reset').Unwrap().Area;
+  const Right: Gui.Bounds := Gui.Find(Start.Shot, 'Selected').Unwrap().Area;
+  Assert.Equal([true], Inspect.Item(Start, 'Selected').Selection);
+  const Disabled: Input := Input.MoveTo(
+    (Left.X + Left.Width + Right.X) / 2.0,
+    Left.Y + Left.Height / 2.0
+  );
+  const Inert: Frame := Steps.Tap(var D, Start, Disabled);
+  Assert.Empty(Inert.Shot.Messages);
+  const Hold: Frame := Steps.Reveal(var D, Inert, 'hold');
+  const Cancel: Frame := Steps.Drag(var D, Hold, Steps.Move(Hold, 'hold', 0.5, 0.5), Disabled);
+  Assert.Empty(Cancel.Shot.Messages);
+  Assert.Equal(Model.Overlay.Closed, Cancel.After.Overlay);
+  const Bold: Frame := Steps.Click(var D, Cancel, 'Bold');
+  Assert.Equal([Msg.Buttons(Buttons.Message.Preview)], Bold.Shot.Messages);
+  const Short: Frame := Steps.Click(var D, Bold, 'hold');
+  Assert.Empty(Short.Shot.Messages);
+  var Pressed: Frame := Steps.Send(var D, Short, [Input.Button(0, true)]);
+  var Activations: int64 := 0;
+  for I: int64 := 1 to 100 do
+    Pressed := Steps.Send(var D, Pressed, []);
+    if Pressed.Shot.Messages.Length() > 0 then
+      Assert.Equal([Msg.Buttons(Buttons.Message.Preview)], Pressed.Shot.Messages);
+      Activations := Activations + 1;
+    end if;
+  end for;
+
+  Assert.Equal(1, Activations);
+  const Released: Frame := Steps.Send(var D, Pressed, [Input.Button(0, false)]);
+  Assert.Empty(Released.Shot.Messages);
+  const Group: Frame := Steps.Reveal(var D, Released, 'view');
+  Assert.Equal(36.0, Gui.Find(Group.Shot, 'view').Unwrap().Area.Height);
+  const Chosen: Frame := Steps.Tap(var D, Group, Steps.Move(Group, 'view', 0.85, 0.5));
+  Assert.Equal(2, Chosen.After.Buttons.Display);
+  Assert.Equal(0, Chosen.After.Buttons.Period);
+  const Range: Frame := Steps.Reveal(var D, Chosen, 'range');
+  Assert.Equal(30.0, Gui.Find(Range.Shot, 'range').Unwrap().Area.Height);
+  const Period: Frame := Steps.Tap(var D, Range, Steps.Move(Range, 'range', 0.67, 0.5));
+  Assert.Equal(2, Period.After.Buttons.Display);
+  Assert.Equal(2, Period.After.Buttons.Period);
+  const Stable: Frame := Steps.Send(var D, Period, []);
+  Assert.Empty(Stable.Shot.Messages);
+  const Adjust: Frame := Steps.Key(var D, Stable, 8);
+  Assert.Equal(3, Adjust.After.Buttons.Period);
+  Assert.Equal(2, Adjust.After.Buttons.Display);
+  const EndKey: Frame := Steps.Key(var D, Adjust, 8);
+  Assert.Empty(EndKey.Shot.Messages);
+  const Month: Frame := Steps.Key(var D, EndKey, 7);
+  Assert.Equal(Period.After.Buttons, Month.After.Buttons);
+  const Menu: Frame := Steps.Reveal(var D, Month, 'options');
+  const More: Gui.Bounds := Gui.Find(Menu.Shot, 'more').Unwrap().Area;
+  Assert.Equal(More.Width, More.Height);
+  Assert.Equal(More.Y, Gui.Find(Menu.Shot, 'options').Unwrap().Area.Y);
+  Inspect.Dropdown(var D, Menu);
+  const Open: Frame := Steps.Click(var D, Menu, 'options');
+  Assert.Empty(Open.Shot.Messages);
+  const Dismiss: Frame := Steps.Key(var D, Open, 3);
+  Assert.Empty(Dismiss.Shot.Messages);
+  const Icon: Frame := Steps.Click(var D, Dismiss, 'more');
+  Assert.IsTrue('Archive' in Inspect.Popup(Icon).Texts);
+  Assert.IsTrue('Export' in Inspect.Popup(Icon).Texts);
+  const Down: Frame := Steps.Key(var D, Icon, 10);
+  const Enter: Frame := Steps.Key(var D, Down, 2);
+  Assert.Equal([Msg.Buttons(Buttons.Message.Preview)], Enter.Shot.Messages);
+  const ClosedMenu: Frame := Steps.Send(var D, Enter, []);
+  Assert.IsTrue(Inspect.Item(ClosedMenu, 'more').Focused);
+  Assert.Empty(Inspect.Layers(ClosedMenu, Gui.Layer.Popup));
+  const Home: Frame := Steps.Click(var D, ClosedMenu, 'page-0');
+  const Ready: Frame := Steps.Send(var D, Home, []);
+  const ReturnToButtons: Frame := Steps.Click(var D, Ready, 'page-1');
+  const Again: Frame := Steps.Send(var D, ReturnToButtons, []);
+  Assert.Equal(Period.After.Buttons, Again.After.Buttons);
+end procedure;
+
+// Check independent groups and radio selection.
+public procedure Selection(var D: Gui.Driver; Start: Frame);
+begin
+  const Initial: Choice.State := Start.After.Choices;
+  Assert.Equal([true, false, false, true, false, false], Initial.Checks);
+  Assert.Equal(1, Initial.Plan);
+  Assert.Equal(1, Initial.Place);
+  Assert.Equal(64.0, Initial.Volume);
+  Assert.Equal(40.0, Initial.Brightness);
+  Assert.Equal(20.0, Initial.Price.Low);
+  Assert.Equal(75.0, Initial.Price.High);
+  Assert.Equal([true, false, true, false, false, false], Initial.Chips);
+  Assert.Equal(4, Initial.Stars);
+  const Box: Gui.Bounds := Gui.Find(Start.Shot, 'Marketing').Unwrap().Area;
+  const Switch: Gui.Bounds := Gui.Find(Start.Shot, 'Bluetooth').Unwrap().Area;
+  Assert.IsTrue(Box.X + Box.Width < Switch.X);
+  const Disabled: Frame := Steps.Tap(
+    var D,
+    Start,
+    Input.MoveTo(Box.X + 8.0, Box.Y + Box.Height + 20.0)
+  );
+  Assert.Empty(Disabled.Shot.Messages);
+  Assert.Equal(Initial, Disabled.After.Choices);
+  const First: Frame := Steps.Click(var D, Disabled, 'Marketing');
+  Assert.Equal([Msg.Choose(Choice.Message.Check(1, true))], First.Shot.Messages);
+  const Second: Frame := Steps.Click(var D, First, 'Bluetooth');
+  Assert.Equal([Msg.Choose(Choice.Message.Check(4, true))], Second.Shot.Messages);
+  Assert.IsTrue(Gui.Find(Second.Shot, 'Bluetooth').Unwrap().Focused);
+  const Off: Frame := Steps.Key(var D, Second, 6);
+  Assert.Equal(First.After.Choices, Off.After.Choices);
+  const On: Frame := Steps.Key(var D, Off, 6);
+  Assert.Equal(Second.After.Choices, On.After.Choices);
+  const Every: Frame := Steps.Click(var D, On, 'every');
+  Assert.Equal(0, Every.After.Choices.Plan);
+  const Same: Frame := Steps.Click(var D, Every, 'every');
+  Assert.Empty(Same.Shot.Messages);
+  const Manual: Frame := Steps.Click(var D, Same, 'manual');
+  Assert.Equal([Msg.Choose(Choice.Message.Frequency(2))], Manual.Shot.Messages);
+  Assert.Equal([true, true, false, true, true, false], Manual.After.Choices.Checks);
+  Assert.Equal(2, Manual.After.Choices.Plan);
+  const Radio: Gui.Bounds := Gui.Find(Manual.Shot, 'manual').Unwrap().Area;
+  const Card: Frame := Steps.Tap(var D, Manual, Input.MoveTo(Radio.X + 80.0, Radio.Y + 196.0));
+  Assert.Equal(0, Card.After.Choices.Place);
+  const NextCard: Frame := Steps.Key(var D, Card, 8);
+  Assert.Equal(1, NextCard.After.Choices.Place);
+  const Toggle: Frame := Steps.Click(var D, NextCard, 'Marketing');
+  const Keyboard: Frame := Steps.Key(var D, Toggle, 6);
+  Assert.Equal([Msg.Choose(Choice.Message.Check(1, true))], Keyboard.Shot.Messages);
+  Assert.Equal(Manual.After.Choices.Checks, Keyboard.After.Choices.Checks);
+  const Slider: Frame := Steps.Reveal(var D, Keyboard, 'volume');
+  const Adjusted: Frame := Steps.Drag(
+    var D,
+    Slider,
+    Steps.Move(Slider, 'volume', 0.2, 0.5),
+    Steps.Move(Slider, 'volume', 0.8, 0.5)
+  );
+  Assert.IsTrue(Adjusted.After.Choices.Volume > 75.0);
+  Assert.IsTrue(Adjusted.After.Choices.Volume < 85.0);
+  Assert.Equal(40.0, Adjusted.After.Choices.Brightness);
+  const Bright: Frame := Steps.Reveal(var D, Adjusted, 'brightness');
+  const Focus: Frame := Steps.Tap(var D, Bright, Steps.Move(Bright, 'brightness', 0.4, 0.5));
+  Assert.IsTrue(Gui.Find(Focus.Shot, 'brightness').Unwrap().Focused);
+  const Key: Frame := Steps.Key(var D, Focus, 8);
+  Assert.Equal(50.0, Key.After.Choices.Brightness);
+  const Track: Frame := Steps.Reveal(var D, Key, 'price');
+  const Low: Frame := Steps.Tap(var D, Track, Steps.Move(Track, 'price', 0.05, 0.5));
+  Assert.IsTrue(Low.After.Choices.Price.Low < 20.0);
+  Assert.Equal(75.0, Low.After.Choices.Price.High);
+  const Clamp: Frame := Steps.Drag(
+    var D,
+    Low,
+    Steps.Move(Low, 'price', 0.05, 0.5),
+    Steps.Move(Low, 'price', 0.95, 0.5)
+  );
+  Assert.Equal(75.0, Clamp.After.Choices.Price.Low);
+  Assert.Equal(75.0, Clamp.After.Choices.Price.High);
+  const High: Frame := Steps.Tap(var D, Clamp, Steps.Move(Clamp, 'price', 0.95, 0.5));
+  Assert.IsTrue(High.After.Choices.Price.High > 75.0);
+  const Reduced: Frame := Steps.Key(var D, High, 7);
+  Assert.IsTrue(Reduced.After.Choices.Price.High < High.After.Choices.Price.High);
+  const Swap: Frame := Steps.Key(var D, Reduced, 6);
+  const Raised: Frame := Steps.Key(var D, Swap, 9);
+  Assert.IsTrue(Raised.After.Choices.Price.Low > Reduced.After.Choices.Price.Low);
+  Assert.Equal(Reduced.After.Choices.Price.High, Raised.After.Choices.Price.High);
+  const Chips: Frame := Steps.Reveal(var D, Raised, 'chip-Design');
+  Assert.Equal(
+    Gui.Find(Chips.Shot, 'chip-Design').Unwrap().Area.Y,
+    Gui.Find(Chips.Shot, 'chip-Finance').Unwrap().Area.Y
+  );
+  const Design: Frame := Steps.Click(var D, Chips, 'chip-Design');
+  Assert.Equal([Msg.Choose(Choice.Message.Chip(0, false))], Design.Shot.Messages);
+  Assert.Equal([false, false, true, false, false, false], Design.After.Choices.Chips);
+  Assert.IsTrue(Gui.Find(Design.Shot, 'chip-Design').Unwrap().Focused);
+  const Restored: Frame := Steps.Key(var D, Design, 6);
+  Assert.Equal(Start.After.Choices.Chips, Restored.After.Choices.Chips);
+  const Bottom: Frame := Steps.Bottom(var D, Restored);
+  // Stars are 22 points wide with a two-point gap, below the row of chips.
+  const Anchor: Gui.Bounds := Gui.Find(Bottom.Shot, 'chip-Design').Unwrap().Area;
+  const Middle: Input := Input.MoveTo(Anchor.X + 59.0, Anchor.Y + Anchor.Height + 27.0);
+  const Three: Frame := Steps.Tap(var D, Bottom, Middle);
+  Assert.Equal(3, Three.After.Choices.Stars);
+  const Clear: Frame := Steps.Tap(var D, Three, Middle);
+  Assert.Equal(0, Clear.After.Choices.Stars);
+end procedure;
+
+// Return to the same step without changing the tabs.
+public procedure Navigate(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.Equal(1, Start.After.Navigation.Step);
+  Assert.Equal(0, Start.After.Navigation.Tab);
+  Assert.Equal(0, Start.After.Navigation.Pill);
+  Assert.Equal(0, Start.After.Navigation.PageIndex);
+  const Left: Gui.Bounds := Gui.Find(Start.Shot, 'step-back').Unwrap().Area;
+  const Right: Gui.Bounds := Gui.Find(Start.Shot, 'step_next').Unwrap().Area;
+  Assert.Equal(Left.Y, Right.Y);
+  Assert.IsTrue(Left.X + Left.Width < Right.X);
+  const Next: Frame := Steps.Click(var D, Start, 'step_next');
+  Assert.Equal([Msg.Navigation(Navigation.Message.NextStep)], Next.Shot.Messages);
+  Assert.Equal(2, Next.After.Navigation.Step);
+  const Last: Frame := Steps.Click(var D, Next, 'step_next');
+  Assert.Equal(3, Last.After.Navigation.Step);
+  const Finish: Frame := Steps.Click(var D, Last, 'step_next');
+  Assert.Equal(Last.After.Navigation, Finish.After.Navigation);
+  const Previous: Frame := Steps.Click(var D, Finish, 'step-back');
+  Assert.Equal(Next.After.Navigation, Previous.After.Navigation);
+  const Back: Frame := Steps.Click(var D, Previous, 'step-back');
+  Assert.Equal([Msg.Navigation(Navigation.Message.BackStep)], Back.Shot.Messages);
+  Assert.Equal(Start.After.Navigation, Back.After.Navigation);
+  const First: Frame := Steps.Click(var D, Back, 'step-back');
+  Assert.Equal(0, First.After.Navigation.Step);
+  const Limit: Frame := Steps.Send(var D, First, []);
+  const Reject: Frame := Steps.Tap(var D, Limit, Steps.Move(Back, 'step-back', 0.5, 0.5));
+  Assert.Equal(0, Reject.After.Navigation.Step);
+  Assert.Empty(Reject.Shot.Messages);
+end procedure;
+
+// Modal input must not select the sidebar beneath it.
+public procedure Overlays(var D: Gui.Driver; Start: Frame);
+begin
+  const Trigger: Frame := Steps.Click(var D, Start, 'filter-button');
+  const Filters: Frame := Steps.Send(var D, Trigger, []);
+  Assert.IsTrue(Gui.Find(Filters.Shot, 'filters/apply') is Ok(_));
+  const Hide: Frame := Steps.Key(var D, Filters, 3);
+  const Returned: Frame := Steps.Send(var D, Hide, []);
+  Assert.IsTrue(Gui.Find(Returned.Shot, 'filters/apply') is Error(_));
+  Assert.IsTrue(Gui.Find(Returned.Shot, 'filter-button').Unwrap().Focused);
+  const Reopen: Frame := Steps.Key(var D, Returned, 2);
+  const Visible: Frame := Steps.Send(var D, Reopen, []);
+  const Apply: Frame := Steps.Click(var D, Visible, 'filters/apply');
+  Assert.Equal([Msg.Preview], Apply.Shot.Messages);
+  const Hidden: Frame := Steps.Send(var D, Apply, []);
+  Assert.IsTrue(Gui.Find(Hidden.Shot, 'filters/apply') is Error(_));
+  const ShowAgain: Frame := Steps.Click(var D, Hidden, 'filter-button');
+  const Shown: Frame := Steps.Send(var D, ShowAgain, []);
+  Assert.IsTrue(Gui.Find(Shown.Shot, 'filters/apply') is Ok(_));
+  const Flip: Frame := Steps.Click(var D, Shown, 'filter-button');
+  const Off: Frame := Steps.Send(var D, Flip, []);
+  Assert.IsTrue(Gui.Find(Off.Shot, 'filters/apply') is Error(_));
+  const OnceMore: Frame := Steps.Click(var D, Off, 'filter-button');
+  const Popover: Frame := Steps.Send(var D, OnceMore, []);
+  const Background: Frame := Steps.Tap(var D, Popover, Input.MoveTo(270.0, 100.0));
+  const Idle: Frame := Steps.Send(var D, Background, []);
+  Assert.IsTrue(Gui.Find(Idle.Shot, 'filters/apply') is Error(_));
+  Inspect.Context(var D, Idle);
+  const Area: Frame := Steps.Send(var D, Idle, [Steps.Move(Idle, 'ctx-area', 0.5, 0.5)]);
+  const Context: Frame := Steps.Send(var D, Area, [Input.Button(1, true)]);
+  const Menu: Frame := Steps.Send(var D, Context, [Input.Button(1, false)]);
+  const Dismiss: Frame := Steps.Key(var D, Menu, 3);
+  Assert.Empty(Dismiss.Shot.Messages);
+  const Dialog: Frame := Steps.Click(var D, Dismiss, 'delete-project');
+  Assert.Equal([Msg.ConfirmDelete], Dialog.Shot.Messages);
+  const Opened: Frame := Steps.Send(var D, Dialog, []);
+  Assert.Equal(Model.Overlay.Confirm, Opened.After.Overlay);
+  const Escape: Frame := Steps.Key(var D, Opened, 3);
+  Assert.Equal([Msg.CloseOverlay], Escape.Shot.Messages);
+  const Closed: Frame := Steps.Send(var D, Escape, []);
+  Assert.Equal(Model.Overlay.Closed, Closed.After.Overlay);
+  const Again: Frame := Steps.Click(var D, Closed, 'delete-project');
+  const Ask: Frame := Steps.Send(var D, Again, []);
+  const Cancel: Frame := Steps.Click(var D, Ask, 'confirm/cancel');
+  Assert.Equal([Msg.CloseOverlay], Cancel.Shot.Messages);
+  const Back: Frame := Steps.Send(var D, Cancel, []);
+  const Retry: Frame := Steps.Click(var D, Back, 'delete-project');
+  const Active: Frame := Steps.Send(var D, Retry, []);
+  const Delete: Frame := Steps.Click(var D, Active, 'confirm/delete');
+  Assert.Equal([Msg.CloseOverlay], Delete.Shot.Messages);
+  const Deleted: Frame := Steps.Send(var D, Delete, []);
+  Assert.Equal(Model.Overlay.Closed, Deleted.After.Overlay);
+  const Show: Frame := Steps.Click(var D, Deleted, 'edit-profile');
+  const Profile: Frame := Steps.Send(var D, Show, []);
+  Assert.Equal(Model.Overlay.Profile, Profile.After.Overlay);
+  const Field: Frame := Steps.Click(var D, Profile, 'profile/dlg-name');
+  const Typing: Frame := Steps.Send(var D, Field, [Input.EnterText('x')]);
+  Assert.Equal(Profile.After.Fields.Name.Length() + 1, Typing.After.Fields.Name.Length());
+  const Blur: Frame := Steps.Key(var D, Typing, 3);
+  Assert.Equal(Model.Overlay.Profile, Blur.After.Overlay);
+  const Dismissed: Frame := Steps.Key(var D, Blur, 3);
+  Assert.Equal([Msg.CloseOverlay], Dismissed.Shot.Messages);
+  const Base: Frame := Steps.Send(var D, Dismissed, []);
+  const Edit: Frame := Steps.Click(var D, Base, 'edit-profile');
+  const Reopened: Frame := Steps.Send(var D, Edit, []);
+  Assert.Equal(Typing.After.Fields.Name, Reopened.After.Fields.Name);
+  const Abandon: Frame := Steps.Click(var D, Reopened, 'profile/cancel-profile');
+  Assert.Equal([Msg.CloseOverlay], Abandon.Shot.Messages);
+  const Previous: Frame := Steps.Send(var D, Abandon, []);
+  const EditAgain: Frame := Steps.Click(var D, Previous, 'edit-profile');
+  const Editor: Frame := Steps.Send(var D, EditAgain, []);
+  const Commit: Frame := Steps.Click(var D, Editor, 'profile/save-profile');
+  Assert.Equal(Model.Overlay.Closed, Commit.After.Overlay);
+  Assert.Equal(Typing.After.Fields.Name, Commit.After.Fields.Name);
+  const Saved: Frame := Steps.Send(var D, Commit, []);
+  const Sheet: Frame := Steps.Click(var D, Saved, 'open-sheet');
+  Assert.Equal([Msg.ShowOverlay(Model.Overlay.Notifications)], Sheet.Shot.Messages);
+  const Top: Frame := Steps.Send(var D, Sheet, []);
+  const Outside: Frame := Steps.Tap(var D, Top, Steps.Move(Start, 'page-1', 0.5, 0.5));
+  Assert.Equal(5, Outside.After.Page);
+  Assert.Equal(Model.Overlay.Closed, Outside.After.Overlay);
+end procedure;
+
+// Deliver a controlled save after a second action and navigation.
+public procedure Save(var D: Gui.Driver; Start: Frame);
+begin
+  Assert.Equal(Status.Status.Idle, Start.After.Actions.SavePhase);
+  Assert.Equal([true, false, false, false], Start.After.Actions.Formatting);
+  Assert.Equal([true, false, false], Start.After.Actions.Aligned);
+  Assert.Equal(12, Start.After.Actions.Reactions[0].Count);
+  Assert.Equal(4, Start.After.Actions.Reactions[1].Count);
+  Assert.Equal(7, Start.After.Actions.Reactions[2].Count);
+  Assert.Equal(2, Start.After.Actions.Reactions[3].Count);
+  const Origin: Gui.Bounds := Gui.Find(Start.Shot, 'delete').Unwrap().Area;
+  Inspect.Toggles(var D, Start);
+  const Italic: Frame := Steps.Tap(
+    var D,
+    Start,
+    Inspect.Point(Inspect.Item(Start, 'format').Parts[1].Area)
+  );
+  Assert.Equal([true, true, false, false], Italic.After.Actions.Formatting);
+  const Middle: Frame := Steps.Tap(
+    var D,
+    Italic,
+    Inspect.Point(Inspect.Item(Italic, 'align').Parts[1].Area)
+  );
+  Assert.Equal([false, true, false], Middle.After.Actions.Aligned);
+  const Reaction: Frame := Steps.Tap(
+    var D,
+    Middle,
+    Input.MoveTo(Origin.X + 22.0, Origin.Y + 154.0)
+  );
+  Assert.Equal(11, Reaction.After.Actions.Reactions[0].Count);
+  Assert.IsFalse(Reaction.After.Actions.Reactions[0].Active);
+  for I: int64 := 1 to 3 do
+    Assert.Equal(Start.After.Actions.Reactions[I], Reaction.After.Actions.Reactions[I]);
+  end for;
+  const Restore: Frame := Steps.Key(var D, Reaction, 6);
+  Assert.Equal(Start.After.Actions.Reactions, Restore.After.Actions.Reactions);
+  const First: Frame := Steps.Click(var D, Restore, 'delete');
+  Assert.IsTrue(Gui.Find(First.Shot, 'delete').Unwrap().Focused);
+  const Cancel: Frame := Steps.Key(var D, First, 3);
+  Assert.Empty(Cancel.Shot.Messages);
+  const Armed: Frame := Steps.Click(var D, Cancel, 'delete');
+  Assert.Empty(Armed.Shot.Messages);
+  Assert.IsFalse(Armed.After.Actions.Deleted);
+  const Confirmed: Frame := Steps.Click(var D, Armed, 'delete');
+  Assert.IsTrue(Confirmed.After.Actions.Deleted);
+  Assert.Equal(1, Confirmed.Shot.Messages.Length());
+  const Saving: Frame := Steps.Click(var D, Confirmed, 'saving');
+  Assert.Equal(Status.Status.Busy, Saving.After.Actions.SavePhase);
+  Assert.IsTrue(Gui.Find(Saving.Shot, 'saving').Unwrap().Focused);
+  const Done: Msg := Scene.Subscribe(Saving.After).Timers[0].Tick;
+  const Busy: Frame := Steps.Send(var D, Saving, []);
+  const Retry: Frame := Steps.Tap(var D, Busy, Steps.Move(Start, 'saving', 0.5, 0.5));
+  Assert.Empty(Retry.Shot.Messages);
+  Assert.Equal(Status.Status.Busy, Retry.After.Actions.SavePhase);
+  const Changed: Frame := Steps.Click(var D, Retry, 'toggle');
+  Assert.IsTrue(Changed.After.Theme <> Saving.After.Theme);
+  Assert.Equal(1, Changed.After.Actions.ThemeMode);
+  const Settled: Frame := Steps.Send(var D, Changed, []);
+  const Away: Frame := Steps.Click(var D, Settled, 'page-0');
+  Assert.Equal(0, Away.After.Page);
+  const Finished: Model.State := AppHost.Dispatch(Away.After, Done).Model;
+  Assert.Equal(Status.Status.Success, Finished.Actions.SavePhase);
+  Assert.Equal(0, Finished.Page);
+  Assert.Equal(Changed.After.Theme, Finished.Theme);
+  const Reset: Msg := Scene.Subscribe(Finished).Timers[0].Tick;
+  const Idle: Model.State := AppHost.Dispatch(Finished, Reset).Model;
+  Assert.Empty(Scene.Subscribe(Idle).Timers);
+  Assert.Equal(Status.Status.Idle, Idle.Actions.SavePhase);
+  const ReturnPage: Model.State := AppHost.Dispatch(Idle, Msg.SelectPage(9)).Model;
+  const Ready: Frame := Host.Present(var D, ReturnPage, []);
+  const Stable: Frame := Steps.Send(var D, Ready, []);
+  const Again: Frame := Steps.Click(var D, Stable, 'saving');
+  Assert.Equal(Status.Status.Busy, Again.After.Actions.SavePhase);
+  Inspect.Split(var D, Again);
+end procedure;
+
+end unit;
+

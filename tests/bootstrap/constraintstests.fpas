@@ -1,0 +1,236 @@
+// [Documentation](../../docs/pascal/language/types/constraints.md#tests)
+
+unit Tests.Bootstrap.ConstraintsTests;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Weighed: string := 'type Weighed = constraint'#10
+  '  function Weight(Self: Weighed; Scale: int64): int64;'#10
+  'end constraint;'#10;
+
+@Test.Fact
+procedure RunsUserConstraintsWithBothCompilers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/bootstrap/constraints.fpas');
+  Bootstrap.Compile(Work.Directory, Source, 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  discard Harness.Compiler(Work.Directory, ['build', Source, 'native.exe'], 0);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'type Box of T where T: Equatable, Weighed = record public Value: T; end record;'#10,
+  'const Wrong: Box of int64 := Box(Value := 1);',
+  'Type argument does not satisfy the constraint on T'
+)
+@Test.InlineData(
+  'function F of T(V: T): T; where T: operator /; begin return V; end function;'#10,
+  '',
+  'Expected a supported operator requirement'
+)
+@Test.InlineData(
+  'type Tag of T = constraint end constraint;'#10
+  'type P = record is Tag of int64 end record;'#10
+  'function F of T(V: T): T; where T: Tag of string; begin return V; end function;'#10,
+  'discard F(P());',
+  'Type argument does not satisfy the constraint on T'
+)
+@Test.InlineData(
+  'function F of T(V: T): T; where T: operator +; begin return V + V; end function;'#10,
+  'discard F(true);',
+  'Type argument does not satisfy the constraint on T'
+)
+@Test.InlineData(
+  'function F of T(V: T): T; where T: Equatable, Weighed; begin return V; end function;'#10,
+  'discard F(3);',
+  'Type argument does not satisfy the constraint on T'
+)
+@Test.InlineData(
+  'function F of T(V: T): T; where U: Numeric; begin return V; end function;'#10,
+  '',
+  'Unknown type parameter in where clause: U'
+)
+@Test.InlineData(
+  'function F of T(V: T): T; where T: Weighed, Weighed; begin return V; end function;'#10,
+  '',
+  'Duplicate constraint Weighed'
+)
+@Test.InlineData(
+  'function F of T(V: T): T; where T: Error, Numeric; begin return V; end function;'#10,
+  '',
+  'Incompatible built-in constraints'
+)
+@Test.InlineData(
+  'type Maker = constraint static function Make(): int64; end constraint;'#10
+  'type P = record is Maker'#10
+  '  public function Make(Self: P): int64; begin return 1; end function;'#10
+  'end record;'#10,
+  '',
+  'P needs the method Make for the constraint Maker'
+)
+@Test.InlineData('', 'var X: Weighed := 1;', 'The constraint Weighed cannot be used as a type')
+@Test.InlineData(
+  'type P = record is Weighed, Weighed'#10
+  '  public function Weight(Self: P; Scale: int64): int64; begin return 1; end function;'#10
+  'end record;'#10,
+  '',
+  'Duplicate constraint Weighed'
+)
+@Test.InlineData(
+  'type P = record is Weighed'#10
+  '  public X: int64;'#10
+  'end record;'#10,
+  '',
+  'P needs the method Weight for the constraint Weighed'
+)
+@Test.InlineData(
+  'type P = record is Weighed'#10
+  '  function Weight(Self: P; Scale: int64): int64; begin return 1; end function;'#10
+  'end record;'#10,
+  '',
+  'The method Weight implements Weighed and must be public and non-generic'
+)
+@Test.InlineData(
+  'type P = record is Weighed'#10
+  '  public function Weight(Self: P; Scale: string): int64; begin return 1; end function;'#10
+  'end record;'#10,
+  '',
+  'The method Weight does not match its signature in the constraint Weighed'
+)
+@Test.InlineData(
+  'type C = constraint'#10
+  '  function Weight(Scale: int64): int64;'#10
+  'end constraint;'#10,
+  '',
+  'A constraint method needs Self: C as its first parameter'
+)
+@Test.InlineData(
+  'type Q = record end record;'#10
+  'type P = record is Q end record;'#10,
+  '',
+  'Expected a constraint, found a type'
+)
+@Test.InlineData(
+  'function F of T(V: T): int64; where T: Weighed; begin return V.Weight(1); end function;'#10,
+  'discard F(3);',
+  'Type argument does not satisfy the constraint on T'
+)
+@Test.InlineData(
+  'function F of T(V: T): int64; where T: Weighed; begin return V.Other(); end function;'#10,
+  '',
+  'No constraint on T declares Other'
+)
+@Test.InlineData(
+  'function F of T(A: T; B: T): boolean; where T: Weighed; begin return A = B; end function;'#10,
+  '',
+  'Equality requires operands of an Equatable type'
+)
+procedure RejectsInvalidConstraints(Declarations: string; Body: string; Message: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := 'program InvalidConstraint;'#10 + Weighed + Declarations + 'begin'#10 +
+    Body + #10'end;'#10'end program;'#10;
+  Harness.Write(Work.Directory, 'fixture.fpas', Source);
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'fixture.fpas'],
+    1
+  );
+  Harness.ExpectText(Checked.Diagnostic, [Message]);
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['build', 'fixture.fpas', 'native.exe'], 1
+  );
+  Harness.ExpectText(Built.Diagnostic, [Message]);
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'function F of T(X: T): T; where T: Numeric, Numeric; begin return X; end function;',
+  'Numeric'
+)
+@Test.InlineData(
+  'procedure P of T(X: T); where T: Printable, Printable; begin null; end procedure;',
+  'Printable'
+)
+@Test.InlineData(
+  'type Box of T where T: Equatable, Numeric, Equatable = record public Value: T; end record;',
+  'Equatable'
+)
+@Test.InlineData(
+  'type Box of T where T: Integral, operator mod = record public Value: T; end record;',
+  'Integral'
+)
+@Test.InlineData(
+  'function F of T(X: T): T; where T: operator +, operator -; begin return X; end function;',
+  'Numeric'
+)
+@Test.InlineData(
+  'procedure P of T(X: T); where T: Weighed, Weighed; begin null; end procedure;',
+  'Weighed'
+)
+procedure RejectsDuplicateRequirements(Declaration: string; Family: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Weighed + Declaration + #10'begin null; end; end program;'
+  );
+
+  const Message: string := 'Duplicate constraint ' + Family + '. List each constraint only once.';
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP3027', Message]);
+end procedure;
+
+@Test.Fact
+procedure AllowsDifferentParametersToRequireTheSameFamily();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10
+    'function First of (A, B)(X: A; Y: B): A; where A: Numeric; where B: Numeric; begin return X; end function;'#10
+    'begin discard First(1, 2); end; end program;'
+  );
+
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'native.exe');
+end procedure;
+
+@Test.Theory
+@Test.InlineData('function F of T: Numeric(X: T): T; begin return X; end function;', true)
+@Test.InlineData(
+  'type Box of (T, U: Weighed and Equatable) = record public Value: U; end record;',
+  true
+)
+@Test.InlineData(
+  'procedure P of T(X: T); where T: Numeric; where T: Printable; begin null; end procedure;',
+  false
+)
+@Test.InlineData(
+  'type Box of T where T: Weighed where T: Printable = record public Value: T; end record;',
+  false
+)
+procedure RejectsNoncanonicalConstraints(Declaration: string; IsInline: boolean);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Weighed + Declaration + #10'begin null; end; end program;'
+  );
+  const Message: string := if IsInline then
+    'Move inline constraints to a where clause. Separate constraints with commas.'
+  else
+    'Use one where clause per type parameter. Separate constraints with commas.'
+  end if;
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1300', Message]);
+end procedure;
+
+end unit;
+

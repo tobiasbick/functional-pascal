@@ -1,0 +1,72 @@
+// [Documentation](../../../../README.md#selection)
+
+unit Gallery.Pages.Selection.State;
+
+uses Std.Console as Console;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Views as Views;
+
+uses Shared.People as People;
+
+// Digest intervals in radio order.
+public const Intervals: array of string := ['Daily', 'Weekly', 'Monthly'];
+
+// Choices for the single language field.
+public const Languages: array of string := ['Pascal', 'C', 'Go', 'Rust', 'Swift', 'Zig'];
+
+// The open list owns typed input until confirmation or cancellation.
+public type Picker = enum
+  // All fields show committed values.
+  Closed;
+  // Choose one language.
+  Language;
+  // Toggle any number of teams.
+  Teams;
+end enum;
+
+// Preferences and the pending list selection.
+public type State = record
+  // Whether to send email notifications.
+  public Mail: boolean := true;
+  // Index into Intervals.
+  public Frequency: int64 := 1;
+  // Committed index into Languages.
+  public Language: int64 := 0;
+  // Committed flags in Teams order.
+  public Selected: array of boolean := [true, false, false, false, false];
+  // List receiving input.
+  public Active: Picker := Picker.Closed;
+  // Search text and caret for the active list.
+  public Search: Editor.State := Editor.State();
+  // Highlighted position in the filtered list.
+  public Cursor: int64 := 0;
+  // Pending team flags, also for rows hidden by the search.
+  public Pending: array of boolean := [];
+end record;
+
+// Commands from the four focus groups.
+public type Message = enum
+  // Toggle email notifications.
+  Toggle;
+  // Set the digest interval to Index.
+  Frequency(Index: int64);
+  // Start working in List.
+  Open(List: Picker);
+  // Choose or toggle the visible row at filtered position Index.
+  Pick(Index: int64);
+  // Route Event to the open list.
+  Input(Event: Console.Event);
+end enum;
+
+// Return the source indices of the entries that match the search in S.
+public function Matches(S: State): array of int64;
+begin
+  if S.Active = Picker.Teams then
+    return Views.Matches(People.Teams, S.Search.Text);
+  end if;
+
+  return Views.Matches(Languages, S.Search.Text);
+end function;
+
+end unit;
+

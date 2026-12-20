@@ -1,0 +1,229 @@
+// [Documentation](../../../docs/editing-tools.md)
+
+unit Pages.Editing.State;
+
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Editors as E;
+uses Std.Ui.Gui.Inputs as I;
+
+uses Pages.Editing.Capture as Capture;
+
+function Point(X: float32; Y: float32; Mode: uint8): E.Key;
+begin
+  return E.Key(X := X, Y := Y, Mode := Mode);
+end function;
+
+function Tracks(): array of E.Track;
+begin
+  return [
+    E.Track(Name := 'Hero', Icon := #57759),
+    E.Track(
+      Name := 'Position X', Depth := 1, Capacity := 32, Keys := [
+        Point(0.0, 40.0, E.Smooth),
+        Point(1.25, 250.0, E.Smooth),
+        Point(2.25, 380.0, E.Smooth),
+        Point(3.5, 520.0, E.Smooth),
+        Point(5.0, 600.0, E.Smooth)
+      ]
+    ),
+    E.Track(
+      Name := 'Position Y', Depth := 1, Capacity := 32, Keys := [
+        Point(0.0, 0.0, E.Smooth),
+        Point(1.25, 0.0, E.Smooth),
+        Point(1.75, 72.0, E.Smooth),
+        Point(2.25, 0.0, E.Smooth),
+        Point(4.0, 0.0, E.Step)
+      ]
+    ),
+    E.Track(
+      Name := 'Rotation', Depth := 1, Capacity := 32, Selected := [2], Keys := [
+        Point(0.0, 0.0, E.Smooth),
+        Point(1.25, -8.0, E.Smooth),
+        Point(1.75, 12.0, E.Smooth),
+        Point(2.25, 0.0, E.Smooth),
+        Point(3.5, 4.0, E.Smooth)
+      ]
+    ),
+    E.Track(
+      Name := 'Scale', Depth := 1, Capacity := 32, Keys := [
+        Point(0.0, 1.0, E.Smooth),
+        Point(2.25, 1.0, E.Linear),
+        Point(2.375, 0.86, E.Linear),
+        Point(2.625, 1.0, E.Smooth)
+      ]
+    ),
+    E.Track(
+      Name := 'Opacity', Depth := 1, Capacity := 32, Keys := [
+        Point(0.0, 0.0, E.Linear),
+        Point(0.5, 1.0, E.Linear),
+        Point(4.5, 1.0, E.Linear),
+        Point(5.0, 0.0, E.Linear)
+      ]
+    ),
+    E.Track(Name := 'Camera', Icon := #57765, Color := 4),
+    E.Track(
+      Name := 'Zoom', Depth := 1, Capacity := 32, Keys := [
+        Point(0.0, 1.0, E.Smooth),
+        Point(3.0, 1.0, E.Smooth),
+        Point(4.25, 1.6, E.Smooth),
+        Point(5.0, 1.6, E.Smooth)
+      ]
+    ),
+    E.Track(
+      Name := 'Pan', Depth := 1, Capacity := 32, Keys := [
+        Point(0.0, -80.0, E.Linear), Point(5.0, 120.0, E.Linear)
+      ]
+    ),
+    E.Track(
+      Name := 'Sound', Icon := #58714, Color := 3, Clips := [
+        E.Clip(Name := 'Footsteps', Start := 0.375, Finish := 2.25),
+        E.Clip(Name := 'Street ambience', Start := 3.0, Finish := 4.625, Offset := 0.75)
+      ]
+    )
+  ];
+end function;
+
+// Page-local editing state.
+public type Model = record
+  // Editable crate properties.
+  public Inspector: array of D.Group := [
+    D.Group(
+      Title := 'Transform', Rows := [
+        D.Property(
+          Label := 'Position',
+          Current := D.Value.Vector([12.5, 0.0, -4.25]),
+          Step := 0.05,
+          Digits := 2
+        ),
+        D.Property(
+          Label := 'Rotation',
+          Current := D.Value.Vector([0.0, 45.0, 0.0]),
+          Step := 1.0,
+          Digits := 0
+        ),
+        D.Property(
+          Label := 'Scale',
+          Current := D.Value.Vector([1.0, 1.0, 1.0]),
+          Step := 0.01,
+          Digits := 2
+        )
+      ]
+    ),
+    D.Group(
+      Title := 'Material', Rows := [
+        D.Property(Label := 'Name', Current := D.Value.Text('crate_large_02', 32)),
+        D.Property(
+          Label := 'Shader',
+          Current := D.Value.Choice(['Standard PBR', 'Unlit', 'Toon', 'Glass'], 0)
+        ),
+        D.Property(
+          Label := 'Base color',
+          Current := D.Value.Color(I.Color(Red := 194, Green := 106, Blue := 61))
+        ),
+        D.Property(
+          Label := 'Roughness',
+          Current := D.Value.Number(0.42),
+          Maximum := 1.0,
+          Step := 0.01
+        ),
+        D.Property(
+          Label := 'Metallic',
+          Current := D.Value.Number(0.0),
+          Maximum := 1.0,
+          Step := 0.01
+        ),
+        D.Property(
+          Label := 'Emission',
+          Current := D.Value.Number(1.6),
+          Step := 0.1,
+          Suffix := 'nits'
+        ),
+        D.Property(Label := 'Double sided', Current := D.Value.Switch(false))
+      ]
+    ),
+    D.Group(
+      Title := 'Shadows', Open := false, Rows := [
+        D.Property(Label := 'Cast shadows', Current := D.Value.Switch(true)),
+        D.Property(Label := 'Layer', Current := D.Value.Integer(3), Maximum := 31.0)
+      ]
+    )
+  ];
+  // Load the capture on first use.
+  public Spans: array of E.Span := [];
+  // Visible time and selected span.
+  public Profile: E.Profile := E.Profile(ClockEpoch := 1735732800.0, Utc := true);
+  // Standalone easing keys.
+  public Ease: E.Curve := E.Curve(
+    Selected := 1, Capacity := 16, XMax := 2.0, YMax := 1.2, XLabel := 'Time', YLabel := 'Value',
+    Keys := [
+      E.Key(X := 0.0, Y := 0.0),
+      E.Key(
+        X := 0.55,
+        Y := 0.66,
+        InX := -0.22,
+        InY := -0.42,
+        OutX := 0.24,
+        OutY := 0.46,
+        Mode := E.Free
+      ),
+      E.Key(X := 1.2, Y := 1.08), E.Key(X := 2.0, Y := 1.0)
+    ]
+  );
+  // Flame color over lifetime.
+  public Ramp: E.Gradient := E.Gradient(
+    Selected := 2, Capacity := 12, Stops := [
+      E.Stop(Position := 0.0, Color := I.Color(Red := 255, Green := 241, Blue := 193)),
+      E.Stop(Position := 0.24, Color := I.Color(Red := 255, Green := 177, Blue := 74)),
+      E.Stop(Position := 0.58, Color := I.Color(Red := 226, Green := 85, Blue := 43)),
+      E.Stop(Position := 1.0, Color := I.Color(Red := 92, Green := 31, Blue := 22, Alpha := 0))
+    ]
+  );
+  // Timeline shared with the selected track curve.
+  public Shot: E.Timeline := E.Timeline(
+    Tracks := Tracks(),
+    Finish := 5.0,
+    Fps := 24.0,
+    Time := 1.5,
+    TrackIndex := 3,
+    KeyIndex := 2,
+    LoopStart := 0.5,
+    LoopEnd := 4.5
+  );
+  // Whether to advance playback.
+  public Playing: boolean := false;
+  // Monotonic time of the last playback update.
+  public Last: uint64 := 0;
+end record;
+
+// Editor proposals and clock events.
+public type Message = enum
+  // Native control proposal.
+  Edit(Value: D.Event);
+  // Curve proposal for a specific timeline row.
+  Track(Index: int64; Value: D.Event);
+  // Toggle playback.
+  Play;
+  // Sample the clock.
+  Tick;
+end enum;
+
+// Initialize the capture once and select Physics in the second frame.
+public function Ready(M: Model): Model;
+begin
+  if M.Spans.Length() > 0 then
+    return M;
+  end if;
+  var Next: Model := M;
+  Next.Spans := Capture.Generate();
+  for Index: int64 := 0 to Next.Spans.Length() - 1 do
+    if (Next.Spans[Index].Name = 'Physics') and (Next.Spans[Index].Start > 0.0166) then
+      Next.Profile.Selected := cast Index as int32;
+      break;
+    end if;
+  end for;
+
+  return Next;
+end function;
+
+end unit;
+

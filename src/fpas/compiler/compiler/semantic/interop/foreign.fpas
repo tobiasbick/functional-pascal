@@ -1,0 +1,324 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Interop.Foreign;
+
+uses Compiler.Semantic.Declarations.Annotations.Runtime as RuntimeRoutines;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Scopes as Scopes;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Syntax.Nodes as Nodes;
+
+procedure CheckText(var UnitData: Model.UnitSemantics; Node: Nodes.Node; Role: string);
+begin
+  const Text: Lexeme.TextScan := Lexeme.ScanText(
+    UnitData.Source.Document.Tokens, UnitData.Source.Document.Path, Node.StartByte, true
+  );
+  if (Text.Bytes.Length() = 0) or (cast 0 as uint8 in Text.Bytes) then
+    Model.TokenProblem(
+      Codes.Library,
+      var UnitData,
+      Node.StartByte,
+      Role + ' must be nonempty and contain no NUL'
+    );
+    return;
+  end if;
+
+  if Role = 'A C library name' then
+    for B: uint8 in Text.Bytes do
+      if not (((B >= 65) and (B <= 90)) or ((B >= 97) and (B <= 122))
+        or ((B >= 48) and (B <= 57)) or (B = 45) or (B = 95))
+      then
+        Model.TokenProblem(
+          Codes.Library,
+          var UnitData,
+          Node.StartByte,
+          'A C library base name accepts ASCII letters, digits, _ and -'
+        );
+        return;
+      end if;
+    end for;
+  end if;
+end procedure;
+
+// Check the visibility and platform file names of the library Entry in UnitData.
+public procedure CheckLibrary(var UnitData: Model.UnitSemantics; Entry: Model.Symbol);
+begin
+  if Entry.Access = Model.Visibility.PublicName then
+    Model.Problem(
+      var UnitData,
+      Entry.NameSpan,
+      Codes.Library,
+      'A C library is private to its unit'
+    );
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+  var Seen: array of string := [];
+  var Id: int64 := Node.FirstChild;
+  while Id >= 0 do
+    const Group: Nodes.Node := Model.NodeAt(UnitData, Id);
+    if Group.Tag = Nodes.Kind.Literal then
+      CheckText(var UnitData, Group, 'A C library name');
+      return;
+    elsif Group.Tag = Nodes.Kind.LibraryFiles then
+      if not (Group.Name in ['windows', 'linux', 'macos']) then
+        Model.TokenProblem(
+          Codes.Library,
+          var UnitData,
+          Group.NameStart,
+          'Expected windows, linux or macos'
+        );
+      elsif Group.Name in Seen then
+        Model.TokenProblem(
+          Codes.Library,
+          var UnitData,
+          Group.NameStart,
+          'The C library already lists this operating system'
+        );
+      end if;
+
+      Seen := Seen + [Group.Name];
+      var FileId: int64 := Group.FirstChild;
+      while FileId >= 0 do
+        const Item: Nodes.Node := Model.NodeAt(UnitData, FileId);
+        CheckText(var UnitData, Item, 'A C library file');
+        FileId := Item.NextSibling;
+      end while;
+    end if;
+
+    Id := Group.NextSibling;
+  end while;
+
+  if Seen.Length() = 0 then
+    Model.TokenProblem(
+      Codes.Library,
+      var UnitData,
+      Node.StartByte,
+      'A C library lists at least one file'
+    );
+  end if;
+end procedure;
+
+function HasOtherAnnotation(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  SaveError: int64
+): int64;
+begin
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if Item.Tag <> Nodes.Kind.Annotation then
+      return -1;
+    end if;
+
+    const Name: Scopes.PathName := Scopes.Split(Item.Name);
+    const IsRuntime: boolean := (Name.First in UnitData.BuiltinImports)
+      and (UnitData.BuiltinImports[Name.First] = 'Runtime') and (Name.Rest = 'Routine');
+    if (Child <> SaveError) and not IsRuntime then
+      return Child;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+// Check an external routine's library and ABI signature. Record the library use in UnitData.
+// Runtime marks a runtime routine binding, which passes only raw integers, Booleans, and addresses.
+public procedure Validate(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol;
+  Runtime: boolean
+);
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+  const SaveError: int64 := Interop.Marker(State, UnitData, Entry.NodeId, 'SaveError');
+  const Other: int64 := HasOtherAnnotation(State, UnitData, Node, SaveError);
+  if Other >= 0 then
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Other);
+    Model.Problem(
+      var UnitData,
+      Nodes.Span(StartByte := Item.StartByte, EndByte := Item.EndByte),
+      Codes.ExternalRoutine,
+      'An external routine accepts only Runtime.Routine or C.SaveError'
+    );
+  end if;
+
+  if Runtime and (SaveError >= 0) then
+    const Item: Nodes.Node := Model.NodeAt(UnitData, SaveError);
+    Model.Problem(
+      var UnitData,
+      Nodes.Span(StartByte := Item.StartByte, EndByte := Item.EndByte),
+      Codes.ExternalRoutine,
+      'C.SaveError does not apply to a runtime routine'
+    );
+  end if;
+
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
+    if Item.Tag = Nodes.Kind.Literal then
+      CheckText(var UnitData, Item, 'A C symbol');
+    elsif Item.Tag = Nodes.Kind.Name then
+      const Range: Nodes.Span := Model.NameRange(Item);
+      const Id: int64 := Scopes.Lookup(UnitData, Scopes.Frame(), Item.Name);
+      if (Id < 0) or (Model.SymbolAt(State, Id).Kind <> Model.SymbolKind.LibraryName) then
+        Model.Problem(var UnitData, Range, Codes.Library, 'Unknown C library ' + Item.Name);
+      else
+        Scopes.Reference(var UnitData, Entry.Id, Id, Range, false);
+        Model.SetExpression(var UnitData, Child, Model.Expression(SymbolId := Id));
+      end if;
+    end if;
+
+    Child := Item.NextSibling;
+  end while;
+
+  if Node.Modifier = 'external' then
+    const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
+    if (Shape.Tag <> Types.Kind.ForeignPointer) or (Interop.PointerSignature(
+      State,
+      Entry.TypeId
+    ) <> Types.Pending)
+    then
+      Model.Problem(
+        var UnitData,
+        Entry.NameSpan,
+        Codes.Representation,
+        'An external constant needs a C data pointer type'
+      );
+    end if;
+
+    return;
+  end if;
+  const Signature: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
+  if Runtime and (Signature.Name = '...') then
+    Model.Problem(
+      var UnitData,
+      Entry.NameSpan,
+      Codes.Representation,
+      'Runtime C bindings need a fixed signature'
+    );
+  end if;
+
+  if Signature.Parts.Length() = 0 then
+    return;
+  end if;
+  const Returned: int64 := Signature.Parts[Signature.Parts.Length() - 1];
+  if Runtime then
+    if not ((Types.Read(State.TypeTable, Returned).Tag = Types.Kind.VoidValue)
+      or RuntimeRoutines.RawScalarType(Types.Read(State.TypeTable, Returned)))
+    then
+      Model.Problem(
+        var UnitData,
+        Entry.NameSpan,
+        Codes.Representation,
+        'Unsupported runtime C result type'
+      );
+    end if;
+
+    for Id: int64 in Entry.Parameters do
+      const Parameter: Model.Symbol := Model.SymbolAt(State, Id);
+      if Parameter.IsMutable or not RuntimeRoutines.RawScalarType(
+        Types.Read(State.TypeTable, Parameter.TypeId)
+      )
+      then
+        Model.Problem(
+          var UnitData,
+          Parameter.NameSpan,
+          Codes.Representation,
+          'Unsupported runtime C parameter type or mode'
+        );
+      end if;
+    end for;
+
+    return;
+  end if;
+
+  const IsWindows: boolean := TargetInfo.LibraryOs = cast TargetInfo.OsWindows as uint64;
+  if Types.Read(State.TypeTable, Returned).Tag <> Types.Kind.VoidValue then
+    var WideResult: boolean := false;
+    if Interop.FlexibleRecord(State, Returned) then
+      Model.Problem(
+        var UnitData,
+        Entry.NameSpan,
+        Codes.Representation,
+        Interop.FlexibleBoundaryMessage
+      );
+    elsif Interop.BoundaryString(State, Returned, var WideResult) then
+      if WideResult and not IsWindows then
+        Model.Problem(
+          var UnitData,
+          Entry.NameSpan,
+          Codes.Representation,
+          'C.WString is supported only on Windows'
+        );
+      end if;
+    elsif not Interop.BoundaryScalar(
+      State,
+      Returned
+    ) and not Interop.BoundaryAggregate(State, Returned)
+    then
+      Model.Problem(
+        var UnitData,
+        Entry.NameSpan,
+        Codes.Representation,
+        'Unsupported C result type'
+      );
+    end if;
+  end if;
+
+  for Id: int64 in Entry.Parameters do
+    const Parameter: Model.Symbol := Model.SymbolAt(State, Id);
+    const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Parameter.TypeId);
+    if (Shape.Tag = Types.Kind.OpaqueValue) and (Shape.Declaration >= 0) then
+      continue;
+    elsif Interop.FlexibleRecord(State, Parameter.TypeId) then
+      Model.Problem(
+        var UnitData,
+        Parameter.NameSpan,
+        Codes.Representation,
+        Interop.FlexibleBoundaryMessage
+      );
+    elsif Parameter.IsMutable then
+      if not Interop.Compatible(State, Parameter.TypeId) then
+        Model.Problem(
+          var UnitData,
+          Parameter.NameSpan,
+          Codes.Representation,
+          'Unsupported C parameter type or mode'
+        );
+      end if;
+    else
+      var WideParam: boolean := false;
+      if Interop.BoundaryString(State, Parameter.TypeId, var WideParam) then
+        if WideParam and not IsWindows then
+          Model.Problem(
+            var UnitData,
+            Parameter.NameSpan,
+            Codes.Representation,
+            'C.WString is supported only on Windows'
+          );
+        end if;
+      elsif not Interop.BoundaryScalar(State, Parameter.TypeId)
+        and not Interop.BoundaryAggregate(State, Parameter.TypeId)
+      then
+        Model.Problem(
+          var UnitData,
+          Parameter.NameSpan,
+          Codes.Representation,
+          'Unsupported C parameter type or mode'
+        );
+      end if;
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

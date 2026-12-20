@@ -1,0 +1,104 @@
+// [Documentation](../../../README.md#audio)
+
+unit Pages.Audio.State;
+
+uses Std.Math as Math;
+uses Std.Ui.Gui.Audio as A;
+
+// Rotary controls followed by the six channels.
+public const Names: array of string := [
+  'Cutoff',
+  'Resonance',
+  'Attack',
+  'Pan',
+  'Kick',
+  'Snare',
+  'Bass',
+  'Keys',
+  'Vocals',
+  'FX'
+];
+// Tick labels for the first fader.
+public const Marks: array of float32 := [6.0, 0.0, -6.0, -12.0, -24.0, -48.0];
+// Instructions in target order.
+public const Steps: array of A.Step := [
+  A.Step(
+    Target := 'Cutoff',
+    Title := 'Turn a knob',
+    Description := 'Drag up and down. Hold Shift for fine steps, double-click to reset.'
+  ),
+  A.Step(
+    Target := 'master',
+    Title := 'Watch the levels',
+    Description := 'Bars fall back after each peak; the mark above them holds the peak a moment.',
+    Side := A.Placement.TopStart
+  ),
+  A.Step(
+    Target := 'Bass',
+    Title := 'Ride the faders',
+    Description := 'Click a fader, then use the wheel or the arrow keys.',
+    Side := A.Placement.LeftStart
+  )
+];
+
+// Mixer values and the current tour step.
+public type State = record
+  // Values in Names order.
+  public Values: array of float32 := [1800.0, 0.3, 12.0, 0.15, -4.0, -9.0, 0.0, -15.0, -6.0, -2.0];
+  // Frame of the simulated levels.
+  public Tick: int64 := 1;
+  // Visible step or minus one.
+  public Tour: int64 := -1;
+end record;
+
+// A proposed change from a mixer control.
+public type Action = record
+  // Index in Names or minus one for the tour or meter.
+  public Index: int64 := -1;
+  // Native event.
+  public Value: A.Event;
+end record;
+
+// Return bounds and units for position Index in S.
+public function Range(S: State; Index: int64): A.Control;
+begin
+  const V: float32 := S.Values[Index];
+  return case Index of
+    when 0: A.Control(
+      Value := V,
+      Minimum := 20.0,
+      Maximum := 20000.0,
+      UnitText := 'Hz',
+      Reset := 1000.0
+    );
+    when 1: A.Control(Value := V, Minimum := 0.0, Maximum := 1.0, Format := A.Display.Hundredths);
+    when 2: A.Control(
+      Value := V,
+      Minimum := 1.0,
+      Maximum := 2000.0,
+      UnitText := 'ms',
+      Reset := 10.0
+    );
+    when 3: A.Control(Value := V, Minimum := -1.0, Maximum := 1.0, Format := A.Display.Signed);
+    else A.Control(Value := V, Minimum := -48.0, Maximum := 6.0, UnitText := 'dB');
+  end case;
+end function;
+
+// Return two synthetic peaks for Channel at frame Tick.
+public function Levels(Tick: int64; Channel: int64): array of float32;
+begin
+  const K: float32 := cast Channel as float32;
+  var Peaks: array of float32 := [0.0, 0.0];
+  for C: int64 := 0 to 1 do
+    const T: float32 := (cast (Tick + C * 5) as float32) / 60.0;
+    const Phase: float32 := T * (1.8 + 0.2 * K) + K * 0.31;
+    const Beat: float32 := cast Math.Modulo(cast Phase as float64, 1.0) as float32;
+    const Decay: float32 := cast Math.Exp(cast (-Beat * (2.5 + K)) as float64) as float32;
+    Peaks[C] := (0.3 + 0.1 * K) * (0.2 + 0.8 * Decay);
+  end for;
+
+  return Peaks;
+end function;
+
+end unit;
+

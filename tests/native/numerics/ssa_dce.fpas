@@ -1,0 +1,34 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program ScalarDce;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+function CheckedIdentity(A: int64; B: int64): int64;
+begin
+  discard A < 17;
+  discard A + B;
+  discard B + A;
+  return A;
+end function;
+
+begin
+  const Max: int64 := 9223372036854775807;
+  const Min: int64 := -9223372036854775808;
+  const Args: array of string := Process.Arguments();
+  if 'upper' in Args then
+    discard CheckedIdentity(Max, 1);
+  elsif 'lower' in Args then
+    discard CheckedIdentity(Min, -1);
+  end if;
+
+  if (CheckedIdentity(4, 5) <> 4) or (CheckedIdentity(Max, 0) <> Max) then
+    panic('Incorrect scalar result');
+  end if;
+
+  Console.WriteLn('4 9223372036854775807');
+end;
+
+end program;
+

@@ -1,0 +1,124 @@
+// [Documentation](../../../../README.md#selection)
+
+unit Gallery.Pages.Selection.View;
+
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Editor as Editor;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+uses Gallery.Pages.Selection.State as Local;
+uses Shared.People as People;
+
+type View = Views.View of G.Msg;
+
+type Message = Local.Message;
+
+type Picker = Local.Picker;
+
+function Link(Id: string; Caption: string; Action: Message): View;
+begin
+  return View.Link(Id, Caption, G.Msg.Selection(Action), Tui.Style());
+end function;
+
+function TeamNames(Flags: array of boolean): string;
+begin
+  var Names: array of string := [];
+  for I: int64 := 0 to Flags.Length() - 1 do
+    if Flags[I] then
+      Names := Names + [People.Teams[I]];
+    end if;
+  end for;
+
+  if Names.Length() = 0 then
+    return 'None';
+  end if;
+
+  return Strings.Join(Names, ', ');
+end function;
+
+function Options(S: Local.State; Width: int64; Ink: Tui.Style): array of View;
+begin
+  const Multi: boolean := S.Active = Picker.Teams;
+  const Rows: array of int64 := Local.Matches(S);
+  var Items: array of View := [
+    View.Text(#10'Search: ' + Editor.Line(S.Search, Width - 8), Ink)
+  ];
+  if Rows.Length() = 0 then
+    Items := Items + [View.Text('No matches', Tui.Style())];
+  end if;
+
+  for J: int64 := 0 to Rows.Length() - 1 do
+    const I: int64 := Rows[J];
+    const Label: string := if Multi then
+      Views.Check(S.Pending[I], People.Teams[I])
+    else
+      Local.Languages[I]
+    end if;
+    const Id: string := (if Multi then
+      'team-'
+    else
+      'language-'
+    end if) + G.Num(I);
+    Items := Items + [
+      View.Link(
+        Id, (if J = S.Cursor then
+          '› '
+        else
+          '  '
+        end if) + Label,
+        G.Msg.Selection(Message.Pick(J)), if J = S.Cursor then
+          Ink
+        else
+          Tui.Style()
+        end if
+      )
+    ];
+  end for;
+
+  const Hint: string := if Multi then
+    '↑↓ Move   Space Toggle   Enter Save   Esc Cancel'
+  else
+    '↑↓ Move   Enter Choose   Esc Cancel'
+  end if;
+  return Items + [View.Text(#10 + Hint, Ink)];
+end function;
+
+// Render the four focus groups in S within Width cells. Use Ink for headings and search results.
+public function Content(S: Local.State; Width: int64; Ink: Tui.Style): View;
+begin
+  var Choices: array of View := [];
+  for I: int64 := 0 to Local.Intervals.Length() - 1 do
+    const Id: string := if S.Frequency = I then
+      'frequency'
+    else
+      'interval-' + G.Num(I)
+    end if;
+    const Mark: string := if S.Frequency = I then
+      '(*) '
+    else
+      '( ) '
+    end if;
+    Choices := Choices + [Link(Id, Mark + Local.Intervals[I], Message.Frequency(I))];
+  end for;
+  var Items: array of View := [
+    View.Text('Notifications', Ink),
+    Link('first', Views.Check(S.Mail, 'Email notifications'), Message.Toggle),
+    View.Text(#10'Digest frequency   ↑↓ Change', Ink),
+    View.Row(Choices, Views.Flow(Gap := 3)),
+    View.Text(#10'Searchable lists   Enter Open', Ink),
+    Link('language', 'Language: ' + Local.Languages[S.Language], Message.Open(Picker.Language)),
+    Link('teams', 'Teams: ' + TeamNames(S.Selected), Message.Open(Picker.Teams))
+  ];
+  if S.Active = Picker.Closed then
+    Items := Items + [View.Text(#10'Tab Next group   Space Toggle   Enter Open', Ink)];
+  else
+    Items := Items + Options(S, Width, Ink);
+  end if;
+
+  return View.Column(Items, Views.Flow());
+end function;
+
+end unit;
+

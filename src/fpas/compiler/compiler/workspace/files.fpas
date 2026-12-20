@@ -1,0 +1,291 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#workspace)
+
+unit Compiler.Workspace.Files;
+
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.Listings as Listings;
+uses Compiler.Source.Files.PathIdentity as Paths;
+uses Compiler.Source.Phases as Phases;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+
+// The source and provisional heading, with a full syntax tree when requested.
+public type Entry = record
+  // Bytes returned by the first read at this path.
+  public Bytes: array of uint8;
+  // Prepared source, if this entry is an FPAS source file.
+  public Document: option of Directives.Document := None;
+  // Header before the uses clauses.
+  public Heading: option of Pool.Header := None;
+  // Fully parsed file.
+  public Syntax: option of Pool.SyntaxFile := None;
+end record;
+
+// Invocation-local file cache, keyed by normalized absolute paths.
+public type Cache = record
+  public Items: Maps.Table of (string, option of Entry) := Maps.Empty(Maps.HashText);
+  // Normalized identities for path spellings already used in this invocation.
+  public Identities: Maps.Table of (string, string) := Maps.Empty(Maps.HashText);
+end record;
+
+// A project unit's canonical name or its input diagnostic.
+public type UnitHeading = record
+  // Canonical name, empty when the heading could not be validated.
+  public Name: string := '';
+  // First error in the source or its heading, if any.
+  public Problem: option of Diagnostics.Diagnostic := None;
+end record;
+
+// Report whether the heading in Loaded declares a program.
+public function IsProgram(Loaded: option of Entry): boolean;
+begin
+  return case Loaded of
+    when Some(const Found: Entry): case Found.Heading of
+      when Some(const Value: Pool.Header): Value.Kind = Nodes.FileKind.ProgramFile;
+      when None: false;
+    end case;
+    when None: false;
+  end case;
+end function;
+
+// Validate the heading previously read from a source in a project namespace.
+public function ValidateUnit(Path: string; Loaded: option of Entry; Standard: boolean): UnitHeading;
+begin
+  case Loaded of
+    when None:
+      return UnitHeading(
+        Problem := Some(
+          Diagnostics.Diagnostic(
+            Code := Codes.Input,
+            Phase := 'input',
+            Source := Diagnostics.Location(FilePath := Path),
+            Message := 'Cannot read unit file ' + Path
+          )
+        )
+      );
+    when Some(const Found: Entry):
+      const ParsedHeading: Pool.Header := case Found.Heading of
+        when Some(const Value: Pool.Header): Value;
+        when None: Pool.Header();
+      end case;
+      if ParsedHeading.Kind <> Nodes.FileKind.UnitFile then
+        return UnitHeading(
+          Problem := Some(
+            Diagnostics.AtRange(Path, Found.Bytes, 0, 0, 'Expected unit', Codes.Compile, 'compile')
+          )
+        );
+      end if;
+
+      if ParsedHeading.Problems.Length() > 0 then
+        return UnitHeading(Problem := Some(ParsedHeading.Problems[0]));
+      end if;
+      const Name: string := ParsedHeading.Name;
+      var Message: string := '';
+      if (Name = 'Std') or (not Standard and Names.IsStandardUnit(Name)) then
+        Message := 'Unit name cannot use reserved Std prefix: ' + Name;
+      elsif Standard and not Names.IsStandardUnit(Name) then
+        Message := 'Standard library unit name must start with Std.: ' + Name;
+      elsif not Names.MatchesPath(Name, Path, Standard) then
+        Message := 'Unit ' + Name + ' must be in a file whose path ends with ' + Names.UnitPath(
+          Name,
+          Standard
+        );
+      end if;
+
+      if Message <> '' then
+        const At: int64 := ParsedHeading.Range.StartByte;
+        return UnitHeading(
+          Problem := Some(
+            Diagnostics.AtRange(Path, Found.Bytes, At, At, Message, Codes.Compile, 'compile')
+          )
+        );
+      end if;
+
+      return UnitHeading(Name := Name);
+  end case;
+end function;
+
+function IdentityFor(var Files: Cache; Path: string): string;
+begin
+  case Maps.TryGet(Files.Identities, Path) of
+    when Some(const Known: string):
+      return Known;
+    when None:
+      const Normal: string := Paths.Key(Path);
+      Maps.Set(var Files.Identities, Path, Normal);
+      return Normal;
+  end case;
+end function;
+
+// Add previously observed inputs without reading them again.
+public function FromSnapshot(Captured: dict of string to array of uint8): Cache;
+begin
+  var Files: Cache := Cache();
+  for Path: string in Captured do
+    const Identity: string := IdentityFor(var Files, Path);
+    if not Maps.Contains(Files.Items, Identity) then
+      Maps.Set(var Files.Items, Identity, Some(Entry(Bytes := Captured[Path])));
+    end if;
+  end for;
+
+  return Files;
+end function;
+
+// Replace captured inputs and invalidate their directive and syntax results.
+public procedure Overlay(var Files: Cache; Changed: dict of string to array of uint8);
+begin
+  for Path: string in Changed do
+    const Identity: string := IdentityFor(var Files, Path);
+    Maps.Set(var Files.Items, Identity, Some(Entry(Bytes := Changed[Path])));
+  end for;
+end procedure;
+
+function Uncached(Path: string; Observe: boolean): option of array of uint8;
+begin
+  if Observe then
+    return Inputs.Read(Path);
+  end if;
+
+  return Listings.Live(Path);
+end function;
+
+function Load(var Files: Cache; Path: string; Key: string; Observe: boolean): option of Entry;
+begin
+  case Maps.TryGet(Files.Items, Key) of
+    when Some(const Found: option of Entry):
+      if Observe then
+        case Found of
+          when Some(const Data: Entry):
+            Inputs.Observe(Path, Data.Bytes);
+          when None:
+            Inputs.ObserveMissing(Path);
+        end case;
+      end if;
+
+      return Found;
+    when None:
+      null;
+  end case;
+  const Loaded: option of Entry := case Uncached(Path, Observe) of
+    when Some(const Data: array of uint8): Some(Entry(Bytes := Data));
+    when None: None;
+  end case;
+  Maps.Set(var Files.Items, Key, Loaded);
+  return Loaded;
+end function;
+
+// Read and cache the raw bytes of the file or source listing at Path. Observe adds the read to any active input capture.
+public function Bytes(var Files: Cache; Path: string; Observe: boolean): option of array of uint8;
+begin
+  const Identity: string := IdentityFor(var Files, Path);
+  case Load(var Files, Path, Identity, Observe) of
+    when Some(const Found: Entry):
+      return Some(Found.Bytes);
+    when None:
+      return None;
+  end case;
+end function;
+
+// Read the FPAS heading at Path and prepare directives. Reuse both on further access.
+public function Header(var Files: Cache; Path: string; Observe: boolean): option of Entry;
+begin
+  const Identity: string := IdentityFor(var Files, Path);
+  var Found: Entry := Entry(Bytes := []);
+  case Load(var Files, Path, Identity, Observe) of
+    when Some(const Data: Entry):
+      Found := Data;
+    when None:
+      return None;
+  end case;
+
+  if Found.Heading = None then
+    const Previous: string := Phases.Switch('parsing');
+    const Prepared: Directives.Document := Directives.Prepare(Path, Found.Bytes);
+    Found.Document := Some(Prepared);
+    Found.Heading := Some(Parser.ParseHeader(Prepared, false));
+    discard Phases.Switch(Previous);
+    Maps.Set(var Files.Items, Identity, Some(Found));
+  end if;
+
+  return Some(Found);
+end function;
+
+// Return the parsed file at Path, reusing its prepared bytes and heading. Observe captures the read.
+public function Syntax(var Files: Cache; Path: string; Observe: boolean): option of Pool.SyntaxFile;
+begin
+  case Header(var Files, Path, Observe) of
+    when Some(const Found: Entry):
+      return Complete(var Files, Path, Found);
+    when None:
+      return None;
+  end case;
+end function;
+
+function Complete(var Files: Cache; Path: string; Found: Entry): option of Pool.SyntaxFile;
+begin
+  if Found.Syntax <> None then
+    return Found.Syntax;
+  end if;
+
+  case Found.Document of
+    when Some(const Prepared: Directives.Document):
+      case Found.Heading of
+        when Some(const Heading: Pool.Header):
+          var Saved: Entry := Found;
+          const Previous: string := Phases.Switch('parsing');
+          Saved.Syntax := Some(Parser.Resume(Prepared, Heading));
+          discard Phases.Switch(Previous);
+          const Identity: string := IdentityFor(var Files, Path);
+          Maps.Set(var Files.Items, Identity, Some(Saved));
+          return Saved.Syntax;
+        when None:
+          return None;
+      end case;
+    when None:
+      return None;
+  end case;
+end function;
+
+// Reuse a previously validated syntax tree for Found, read at Path.
+public procedure RememberSyntax(
+  var Files: Cache;
+  Path: string;
+  Found: Entry;
+  Parsed: Pool.SyntaxFile
+);
+begin
+  const Identity: string := IdentityFor(var Files, Path);
+  Maps.Set(
+    var Files.Items, Identity, Some(
+      Found with
+        Syntax := Some(Parsed);
+      end with
+    )
+  );
+end procedure;
+
+// Return the readable files in the invocation's cache, by normalized path.
+public function Observed(Files: Cache): dict of string to array of uint8;
+begin
+  var Readable: dict of string to array of uint8 := [:];
+  for Row: Maps.Entry of (string, option of Entry) in Maps.Entries(Files.Items) do
+    case Row.Value of
+      when Some(const Found: Entry):
+        Readable[Row.Key] := Found.Bytes;
+      when None:
+        null;
+    end case;
+  end for;
+
+  return Readable;
+end function;
+
+end unit;
+

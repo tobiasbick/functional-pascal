@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "example-addition",
+  "kind": "tests",
+  "outputDir": "../../../.temp-data/std-examples/addition",
+  "root": "../../..",
+  "namespaces": ["Examples.Std.Test"]
+}

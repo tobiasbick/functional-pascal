@@ -1,0 +1,468 @@
+// [Documentation](../../../../../../../docs/pascal/std/ui/gui/visualization.md)
+
+unit Std.Ui.Gui.Charts.Visualization.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Time.Calendar as Cal;
+uses Std.Ui.Gui.Charts as V;
+uses Std.Ui.Gui.Charts.Visualization.Native as N;
+uses Std.Ui.Gui.Charts.Visualization.Series as S;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Layout.Native as L;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+
+function Invalid of M(var F: W.FrameState of M): int32;
+begin
+  F.Failure := Some('Invalid visualization data or dimensions.');
+  return -1;
+end function;
+
+function Draw of M(var F: W.FrameState of M; Key: cpointer of C.Char; Plot: V.Plot): int32;
+begin
+  case Plot of
+    when V.Plot.Heatmap(const A: V.Matrix):
+      if not S.Nonnegative(A.Cell) then
+        return Invalid(var F);
+      end if;
+      const Count: int64 := A.Values.Length();
+      const Rows: int64 := cast A.Rows as int64;
+      const Cols: int64 := cast A.Columns as int64;
+      if (Rows < 1) or (Cols < 1) or (Rows * Cols <> Count) or not S.Finite(
+        A.Minimum
+      ) or not S.Finite(A.Maximum)
+      then
+        return Invalid(var F);
+      end if;
+
+      if (Count < 1) or (Count > 2147483647) then
+        return Invalid(var F);
+      end if;
+
+      using const Items: C.Block of float32 := C.Allocate(Count);
+      for J: int64 := 0 to Count - 1 do
+        if not S.Finite(A.Values[J]) then
+          return Invalid(var F);
+        end if;
+
+        Items.Store(J, A.Values[J]);
+      end for;
+
+      using const O: C.Block of N.Matrix := C.Allocate(1);
+      O.Store(
+        0,
+        N.Matrix(
+          RowLabels := S.Labels(var F, A.RowLabels, Rows),
+          ColumnLabels := S.Labels(var F, A.ColumnLabels, Cols),
+          Cell := A.Cell,
+          Minimum := A.Minimum,
+          Maximum := A.Maximum,
+          Color := L.Color(A.Color),
+          Format := S.Pattern(var F, A.Format),
+          Width := L.Extent(A.Width)
+        )
+      );
+      if F.Failure is Some(_) then
+        return -1;
+      end if;
+
+      return N.Heatmap(F.Ui, Key, Items.Address(), A.Rows, A.Columns, O.Address());
+    when V.Plot.CalendarHeatmap(const A: V.Calendar):
+      if not S.Nonnegative(A.Cell) then
+        return Invalid(var F);
+      end if;
+      const Count: int64 := A.Values.Length();
+      if Cal.MakeDate(
+        cast A.First.Year as int64,
+        cast A.First.Month as int64,
+        cast A.First.Day as int64
+      ) is Error(_)
+      then
+        return Invalid(var F);
+      end if;
+
+      if (Count < 1) or (Count > 2147483647) then
+        return Invalid(var F);
+      end if;
+
+      using const Items: C.Block of float32 := C.Allocate(Count);
+      for J: int64 := 0 to Count - 1 do
+        if not S.Finite(A.Values[J]) then
+          return Invalid(var F);
+        end if;
+
+        Items.Store(J, A.Values[J]);
+      end for;
+
+      using const O: C.Block of N.Calendar := C.Allocate(1);
+      O.Store(
+        0,
+        N.Calendar(
+          Cell := A.Cell,
+          Color := L.Color(A.Color),
+          Format := S.Pattern(var F, A.Format),
+          Units := Text.OptionalText(var F, A.Units)
+        )
+      );
+      if F.Failure is Some(_) then
+        return -1;
+      end if;
+
+      return N.CalendarHeatmap(
+        F.Ui,
+        Key,
+        A.First,
+        Items.Address(),
+        cast Count as int32,
+        O.Address()
+      );
+    when V.Plot.Treemap(const A: V.Tree):
+      if not S.Nonnegative(A.Height) then
+        return Invalid(var F);
+      end if;
+      const Count: int64 := A.Items.Length();
+      if (Count < 1) or (Count > 2147483647) then
+        return Invalid(var F);
+      end if;
+
+      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      if not S.Marks(var F, A.Items, Items.Address()) then
+        return -1;
+      end if;
+
+      using const Selected: C.Block of int32 := C.Allocate(1);
+      var Selection: option of cpointer of int32 := None;
+      if A.Selected is Some(_) then
+        if (A.Selected.Unwrap() < -1) or ((cast A.Selected.Unwrap() as int64) >= Count) then
+          return Invalid(var F);
+        end if;
+
+        Selected.Store(0, A.Selected.Unwrap());
+        Selection := Some(Selected.Address());
+      end if;
+
+      using const O: C.Block of N.Tree := C.Allocate(1);
+      O.Store(
+        0,
+        N.Tree(
+          Width := L.Extent(A.Width),
+          Height := A.Height,
+          Format := S.Pattern(var F, A.Format),
+          Selected := Selection
+        )
+      );
+      if F.Failure is Some(_) then
+        return -1;
+      end if;
+
+      return N.Treemap(F.Ui, Key, Items.Address(), cast Count as int32, O.Address());
+    when V.Plot.Radar(const A: V.Web):
+      return S.Radar(var F, Key, A);
+    when V.Plot.Funnel(const A: V.Stages):
+      if not S.Nonnegative(A.Height) then
+        return Invalid(var F);
+      end if;
+      const Count: int64 := A.Items.Length();
+      if (Count < 1) or (Count > 2147483647) then
+        return Invalid(var F);
+      end if;
+
+      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      if not S.Marks(var F, A.Items, Items.Address()) then
+        return -1;
+      end if;
+
+      using const O: C.Block of N.Stages := C.Allocate(1);
+      O.Store(
+        0,
+        N.Stages(
+          Width := L.Extent(A.Width),
+          Height := A.Height,
+          Format := S.Pattern(var F, A.Format),
+          Color := L.Color(A.Color)
+        )
+      );
+      if F.Failure is Some(_) then
+        return -1;
+      end if;
+
+      return N.Funnel(F.Ui, Key, Items.Address(), cast Count as int32, O.Address());
+    when V.Plot.Sankey(const A: V.Flow):
+      if not S.Nonnegative(A.Height) or not S.Nonnegative(A.NodeWidth) then
+        return Invalid(var F);
+      end if;
+      const Count: int64 := A.Nodes.Length();
+      const Total: int64 := A.Links.Length();
+      if (Count < 1) or (Total < 1) or (Count > 2147483647 - Total) or ((A.Colors.Length() <> 0)
+        and (A.Colors.Length() <> Count))
+      then
+        return Invalid(var F);
+      end if;
+
+      const Labels: option of cpointer of cpointer of C.Char := S.Labels(
+        var F,
+        A.Nodes,
+        Count
+      );
+      using const Colors: C.Block of Raw.Color := C.Allocate(Count);
+      var Palette: option of cpointer of Raw.Color := None;
+      for J: int64 := 0 to A.Colors.Length() - 1 do
+        Colors.Store(J, L.Color(A.Colors[J]));
+        Palette := Some(Colors.Address());
+      end for;
+
+      using const Links: C.Block of V.Link := C.Allocate(Total);
+      for J: int64 := 0 to Total - 1 do
+        const P: V.Link := A.Links[J];
+        if (P.Source < 0) or (P.Target < 0) or ((cast P.Source as int64) >= Count)
+          or ((cast P.Target as int64) >= Count) or not S.Nonnegative(
+          P.Value
+        )
+        then
+          return Invalid(var F);
+        end if;
+
+        Links.Store(J, P);
+      end for;
+
+      using const O: C.Block of N.Flow := C.Allocate(1);
+      O.Store(
+        0,
+        N.Flow(
+          Width := L.Extent(A.Width),
+          Height := A.Height,
+          Format := S.Pattern(var F, A.Format),
+          NodeWidth := A.NodeWidth,
+          Colors := Palette
+        )
+      );
+      if F.Failure is Some(_) then
+        return -1;
+      end if;
+
+      return N.Sankey(
+        F.Ui,
+        Key,
+        Labels.Unwrap(),
+        cast Count as int32,
+        Links.Address(),
+        cast Total as int32,
+        O.Address()
+      );
+    when V.Plot.Waffle(const A: V.Squares):
+      if not S.Nonnegative(A.Cell) then
+        return Invalid(var F);
+      end if;
+      const Count: int64 := A.Items.Length();
+      if (Count < 1) or (Count > 2147483647) then
+        return Invalid(var F);
+      end if;
+
+      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      if not S.Marks(var F, A.Items, Items.Address()) then
+        return -1;
+      end if;
+
+      if (A.Columns < 0) or (A.Columns > 60) or (A.Rows < 0) or (A.Rows > 60) then
+        return Invalid(var F);
+      end if;
+
+      using const O: C.Block of N.Squares := C.Allocate(1);
+      O.Store(
+        0,
+        N.Squares(
+          Cell := A.Cell,
+          Columns := A.Columns,
+          Rows := A.Rows,
+          Format := S.Pattern(var F, A.Format)
+        )
+      );
+      if F.Failure is Some(_) then
+        return -1;
+      end if;
+
+      return N.Waffle(F.Ui, Key, Items.Address(), cast Count as int32, O.Address());
+    when V.Plot.SplitBar(const A: V.Split):
+      if not S.Nonnegative(A.Height) then
+        return Invalid(var F);
+      end if;
+      const Count: int64 := A.Items.Length();
+      if (Count < 1) or (Count > 2147483647) then
+        return Invalid(var F);
+      end if;
+
+      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      if not S.Marks(var F, A.Items, Items.Address()) then
+        return -1;
+      end if;
+
+      using const O: C.Block of N.Split := C.Allocate(1);
+      O.Store(
+        0,
+        N.Split(
+          Width := L.Extent(A.Width),
+          Height := A.Height,
+          Format := S.Pattern(var F, A.Format),
+          NoLegend := A.NoLegend
+        )
+      );
+      if F.Failure is Some(_) then
+        return -1;
+      end if;
+
+      return N.SplitBar(F.Ui, Key, Items.Address(), cast Count as int32, O.Address());
+    when V.Plot.BarList(const A: V.Ranking):
+      const Count: int64 := A.Items.Length();
+      if (Count < 1) or (Count > 2147483647) then
+        return Invalid(var F);
+      end if;
+
+      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      if not S.Marks(var F, A.Items, Items.Address()) then
+        return -1;
+      end if;
+
+      if A.MaxRows < 0 then
+        return Invalid(var F);
+      end if;
+
+      using const O: C.Block of N.Ranking := C.Allocate(1);
+      O.Store(
+        0,
+        N.Ranking(
+          Width := L.Extent(A.Width),
+          Format := S.Pattern(var F, A.Format),
+          MaxRows := A.MaxRows,
+          KeepOrder := A.KeepOrder,
+          Color := L.Color(A.Color)
+        )
+      );
+      if F.Failure is Some(_) then
+        return -1;
+      end if;
+
+      return N.BarList(F.Ui, Key, Items.Address(), cast Count as int32, O.Address());
+    when V.Plot.ActivityRings(const A: V.Rings):
+      if not S.Nonnegative(A.Size) or not S.Nonnegative(A.Thickness) then
+        return Invalid(var F);
+      end if;
+      const Count: int64 := A.Items.Length();
+      if (Count < 1) or (Count > 2147483647) then
+        return Invalid(var F);
+      end if;
+
+      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      if not S.Marks(var F, A.Items, Items.Address()) then
+        return -1;
+      end if;
+
+      using const O: C.Block of N.Rings := C.Allocate(1);
+      O.Store(
+        0,
+        N.Rings(
+          Size := A.Size,
+          Thickness := A.Thickness,
+          Center := Text.OptionalText(var F, A.Center),
+          Caption := Text.OptionalText(var F, A.Caption),
+          Legend := A.Legend
+        )
+      );
+      if F.Failure is Some(_) then
+        return -1;
+      end if;
+
+      return N.ActivityRings(F.Ui, Key, Items.Address(), cast Count as int32, O.Address());
+    when V.Plot.Scatter(const A: V.ScatterPlot):
+      return S.Scatter(var F, Key, A);
+    when V.Plot.RadialGauge(const A: V.Dial):
+      if not S.Nonnegative(A.Size) or not S.Nonnegative(A.Sweep) then
+        return Invalid(var F);
+      end if;
+
+      if (A.Bands.Length() > 16) or not S.Finite(
+        A.Value
+      ) or not S.Finite(A.Minimum) or not S.Finite(A.Maximum) or (A.Maximum <= A.Minimum)
+      then
+        return Invalid(var F);
+      end if;
+      var Target: float32 := 0.0;
+      if A.Target is Some(_) then
+        Target := A.Target.Unwrap();
+        if not S.Finite(Target) then
+          return Invalid(var F);
+        end if;
+      end if;
+
+      using const Data: C.Block of N.Band := C.Allocate(16);
+      var Bands: option of cpointer of N.Band := None;
+      for J: int64 := 0 to A.Bands.Length() - 1 do
+        const B: V.Band := A.Bands[J];
+        if not S.Finite(B.Limit) then
+          return Invalid(var F);
+        end if;
+
+        Data.Store(
+          J,
+          N.Band(Limit := B.Limit, Tone := B.Tone, Name := Text.OptionalText(var F, B.Name))
+        );
+        Bands := Some(Data.Address());
+      end for;
+
+      using const O: C.Block of N.Dial := C.Allocate(1);
+      O.Store(
+        0,
+        N.Dial(
+          Label := Text.OptionalText(var F, A.Label),
+          Format := S.Pattern(var F, A.Format),
+          Units := Text.OptionalText(var F, A.Units),
+          Size := A.Size,
+          Sweep := A.Sweep,
+          Bands := Bands,
+          BandCount := cast A.Bands.Length() as int32,
+          Ticks := A.Ticks,
+          Target := Target,
+          ShowTarget := A.Target is Some(_),
+          NoNeedle := false,
+          Style := A.Style,
+          Detail := Text.OptionalText(var F, A.Detail),
+          Color := L.Color(A.Color)
+        )
+      );
+      if F.Failure is Some(_) then
+        return -1;
+      end if;
+
+      N.RadialGauge(F.Ui, Key, A.Value, A.Minimum, A.Maximum, O.Address());
+      return -1;
+    when V.Plot.MetricCard(const A: V.Metric):
+      S.Metric(var F, A);
+      return -1;
+    when V.Plot.Candlestick(const A: V.Prices):
+      return S.Prices(var F, Key, A);
+  end case;
+end function;
+
+// Render Chart in F under Scope. Send index messages only in a normal frame.
+public procedure Paint of M(var F: W.FrameState of M; Scope: string; Chart: V.Figure of M);
+begin
+  const Key: option of cpointer of C.Char := W.IdText(var F, Chart.Id);
+  if Key is None then
+    return;
+  end if;
+  const Index: int32 := Draw(var F, Key.Unwrap(), Chart.Plot);
+  if F.Failure is Some(_) then
+    return;
+  end if;
+
+  if Chart.Plot is V.Plot.Candlestick(_) then
+    W.Focus(var F, Scope, Chart.Id);
+  end if;
+
+  if not F.Live and (Index >= 0) and (Chart.Hit is Some(_)) then
+    const Hit: function(Index: int64): M := Chart.Hit.Unwrap();
+    F.Messages := F.Messages + [Hit(cast Index as int64)];
+  end if;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,42 @@
+// [Documentation](../../../README.md#data-display)
+
+unit Pages.Display.State;
+
+uses Std.Ui.Gui.Data as D;
+
+// State of the table, tree, tasks and questions across page changes.
+public type State = record
+  // Current sort header and direction.
+  public Sort: D.Sort := D.Sort(Column := 0);
+  // Person index in the source data.
+  public Person: int64 := 1;
+  // Source, components and assets branches.
+  public Branches: array of boolean := [true, true, false];
+  // Selected component.
+  public FileIndex: int64 := 2;
+  // Task indices in display order.
+  public Tasks: array of int32 := [0, 1, 2, 3, 4];
+  // Independently expanded questions.
+  public Questions: array of boolean := [true, false, false];
+end record;
+
+// Changes proposed by CUI on the data page.
+public type Message = enum
+  // Sort by the selected column.
+  SortBy(Value: D.Sort);
+  // Select the original person even after sorting.
+  SelectPerson(Index: int64);
+  // Toggle one folder.
+  Expand(Index: int64; Value: boolean);
+  // Select a component.
+  SelectFile(Index: int64);
+  // Store the task permutation.
+  Reordered(Order: array of int32);
+  // Toggle one answer.
+  Answer(Index: int64; Value: boolean);
+  // The sample meeting rows have no action.
+  Preview;
+end enum;
+
+end unit;
+

@@ -1,0 +1,151 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Rules.Values;
+
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Rules.Model as Rules;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Report when Node names a type or a unit where Role needs a value.
+public function CheckName(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node;
+  Info: Model.Expression;
+  Role: Rules.Role
+): option of Rules.Finding;
+begin
+  if Node.Tag = Nodes.Kind.Member then
+    const Owner: Model.Expression := Model.ExpressionAt(UnitData, Node.FirstChild);
+    if Owner.TypeValue and (Owner.Alias = '') and (Info.SymbolId >= 0)
+      and (Model.SymbolAt(State, Info.SymbolId).Kind = Model.SymbolKind.RecordField)
+    then
+      return Rules.AtName(Node, 'A field needs a record value: ' + Node.Name);
+    end if;
+  end if;
+
+  if not (Role in [Rules.Role.Value, Rules.Role.Statement, Rules.Role.Argument]) then
+    return None;
+  end if;
+
+  if Info.Alias <> '' then
+    return Rules.AtName(Node, 'A unit name is not a value');
+  end if;
+
+  if Info.TypeValue or ((Node.Tag = Nodes.Kind.Name) and (Node.Name = 'array')) then
+    return Rules.AtName(Node, 'A type name is not a value');
+  end if;
+
+  return None;
+end function;
+
+// Check the single type argument of an allocation of trailing elements for a
+// flexible array.
+public function CheckTrailing(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64;
+  Info: Model.Expression
+): option of Rules.Finding;
+begin
+  if (Info.Substitutions.Length() <> 1) or (Info.SymbolId < 0)
+    or (Model.SymbolAt(
+    State,
+    Info.SymbolId
+  ).QualifiedName <> Interop.UnitName + '.AllocateTrailing')
+    or Interop.FlexibleRecord(State, Info.Substitutions[0].ArgumentType)
+  then
+    return None;
+  end if;
+
+  return Rules.AtNode(
+    UnitData,
+    Id,
+    'C.AllocateTrailing needs a record with a flexible array'
+  );
+end function;
+
+// Return the expression Id in UnitData when its context left a part of its type open.
+public function CheckOpen(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64
+): option of Rules.Finding;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if not Types.Open(State.TypeTable, Model.ExpressionAt(UnitData, Id).TypeId) then
+    return None;
+  end if;
+
+  if (Node.Tag = Nodes.Kind.Literal) and (Node.Name = 'None') then
+    return Rules.AtNode(UnitData, Id, 'None needs an expected option type');
+  end if;
+
+  if (Node.Tag = Nodes.Kind.ArrayValue) and (Node.FirstChild < 0) then
+    return Rules.AtNode(UnitData, Id, 'An empty array literal needs an expected array type');
+  end if;
+
+  if (Node.Tag = Nodes.Kind.DictValue) and (Node.FirstChild < 0) then
+    return Rules.AtNode(
+      UnitData,
+      Id,
+      'An empty dictionary literal needs an expected dictionary type'
+    );
+  end if;
+
+  if Node.Tag <> Nodes.Kind.Call then
+    return None;
+  end if;
+  const Callee: Model.Expression := Model.ExpressionAt(UnitData, Node.FirstChild);
+  if (Callee.BuiltinUnit = '') and (Callee.BuiltinName in ['Ok', 'Error']) then
+    return Rules.AtNode(UnitData, Id, Callee.BuiltinName + ' needs an expected result type');
+  end if;
+
+  return None;
+end function;
+
+// Return the call Id in UnitData when it has no result but supplies a value.
+public function CheckResult(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Id: int64
+): option of Rules.Finding;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  const TypeId: int64 := Model.ExpressionAt(UnitData, Id).TypeId;
+  if Types.Read(State.TypeTable, TypeId).Tag <> Types.Kind.VoidValue then
+    return None;
+  end if;
+
+  if Node.Tag = Nodes.Kind.Call then
+    const Called: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
+    return Rules.AtName(Called, 'A procedure call has no value');
+  end if;
+
+  return Rules.AtNode(UnitData, Id, 'A procedure call has no value');
+end function;
+
+// Return the expression statement Node in UnitData when it ignores a value.
+public function CheckIgnored(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node
+): option of Rules.Finding;
+begin
+  const TypeId: int64 := Model.ExpressionAt(UnitData, Node.FirstChild).TypeId;
+  if (TypeId = Types.Pending)
+    or (Types.Read(State.TypeTable, TypeId).Tag = Types.Kind.VoidValue)
+  then
+    return None;
+  end if;
+
+  return Rules.AtToken(
+    UnitData, Node.StartByte,
+    'Function results must be used; write discard to ignore one'
+  );
+end function;
+
+end unit;
+

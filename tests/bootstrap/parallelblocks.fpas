@@ -1,0 +1,188 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.ParallelBlocks;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Theory
+@Test.InlineData('tests/fpas/compiler/parallel.fpas')
+@Test.InlineData('tests/fpas/sema/parallel-graph.fpas')
+@Test.InlineData('tests/bootstrap/parallel.fpas')
+procedure RunsParallelGraphs(Source: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(Work.Directory, Harness.Join(Harness.Repository(), Source), 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure GenerateParallelBootstrap();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(Work.Directory, Harness.Fixture('runtime/generate-parallel.fpas'), 0, '');
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'program.exe',
+    [],
+    ['FPAS_NATIVE_ARC_STRESS': '1'],
+    [],
+    0,
+    ''
+  );
+  Harness.Run(Work.Directory, 'program.exe', ['negative'], 1, '', ['FP5101']);
+  Harness.Run(Work.Directory, 'program.exe', ['panic'], 1, '', ['FP5103: Chunk failure']);
+end procedure;
+
+@Test.Fact
+procedure ParallelMathPreservesResultsAndDomainErrors();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(Work.Directory, Harness.Fixture('runtime/parallel-math.fpas'), 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  Harness.Run(Work.Directory, 'program.exe', ['domain'], 1, '', ['FP5206']);
+end procedure;
+
+@Test.Fact
+procedure FailedNodeBlocksDependents();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/fpas/runtime/parallel-failure.fpas'
+  );
+  Bootstrap.Compile(Work.Directory, Source, 0, '');
+  Harness.Run(
+    Work.Directory,
+    'program.exe',
+    [],
+    1,
+    '',
+    ['FP5103: failed initializer', 'Blocked: Dependent']
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'var Shared: int64 := 1; function Read(I: int64): int64; begin return Shared; end function;',
+  'discard array.GenerateParallel(0, Read);',
+  'mutable global'
+)
+@Test.InlineData(
+  'uses Std.Io.Fs as Fs; function Read(I: int64): int64; begin discard Fs.ReadBytes(''x''); return I; end function;',
+  'discard array.GenerateParallel(1, Read);',
+  'host I/O'
+)
+@Test.InlineData(
+  'type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record; function Open(I: int64): Handle; begin return Handle(); end function;',
+  'using const Handles: array of Handle := array.GenerateParallel(2, Open);',
+  'non-owning'
+)
+@Test.InlineData('', 'parallel end parallel;', 'Expected const')
+@Test.InlineData('', 'parallel var X: int64 := 0; end parallel;', 'Expected const')
+@Test.InlineData('', 'parallel const X := 0; end parallel;', 'Expected '':''')
+@Test.InlineData(
+  '',
+  'parallel const X: int64 := 0; const X: int64 := 1; end parallel;',
+  'Duplicate name X'
+)
+@Test.InlineData(
+  '',
+  'const X: int64 := 0; parallel const X: int64 := 1; end parallel;',
+  'Duplicate name X'
+)
+@Test.InlineData('', 'parallel const X: int64 := X; end parallel;', 'Parallel dependency cycle')
+@Test.InlineData(
+  '',
+  'parallel const X: int64 := Y; const Y: int64 := X; end parallel;',
+  'Parallel dependency cycle'
+)
+@Test.InlineData(
+  '', 'parallel const X: int64 := F(); const F: function(): int64 := function(): int64'#10 +
+    'begin return X; end function; end parallel;', 'Parallel dependency cycle'
+)
+@Test.InlineData(
+  '',
+  'parallel const X: int64 := try Some(1); end parallel;',
+  'try is not allowed directly'
+)
+@Test.InlineData(
+  '',
+  'parallel const X: int64 := ''text''; end parallel;',
+  'Expression type mismatch'
+)
+@Test.InlineData(
+  '',
+  'var X: int64 := 1; parallel const Y: int64 := X; end parallel;',
+  'cannot capture a mutable or resource'
+)
+@Test.InlineData(
+  '',
+  'begin parallel const X: int64 := 1; end parallel; end; discard X;',
+  'Unknown value X'
+)
+@Test.InlineData(
+  'procedure Bad(var Source: int64); begin parallel const X: int64 := Source; end parallel; end procedure;',
+  'null;', 'cannot capture a mutable or resource'
+)
+@Test.InlineData(
+  'type Handle = record Id: int64 := 1; release procedure Drop(Self: Handle); begin null; end procedure; end record;',
+  'parallel const X: Handle := Handle(); end parallel;',
+  'Parallel bindings cannot hold resource values'
+)
+@Test.InlineData(
+  'type Handle = record public Id: int64 := 1; release procedure Drop(Self: Handle); begin null; end procedure; end record;',
+  'using const Owned: Handle := Handle(); parallel const X: int64 := Owned.Id; end parallel;',
+  'cannot capture a mutable or resource'
+)
+@Test.InlineData(
+  'library PlatformMath windows ''ucrtbase.dll''; linux ''libm.so.6''; end library; function Sin(X: float64): float64 external PlatformMath name ''sin'';',
+  'parallel const X: float64 := Sin(0.5); end parallel;', 'forbidden host operation'
+)
+@Test.InlineData(
+  'var Shared: int64 := 0;',
+  'parallel const X: int64 := Shared; end parallel;',
+  'shared mutable state'
+)
+@Test.InlineData(
+  'var Shared: int64 := 0; function Touch(): int64; begin Shared := 1; return 1; end function;',
+  'parallel const X: int64 := Touch(); end parallel;', 'shared mutable state'
+)
+@Test.InlineData(
+  'uses Std.Io.Fs as Fs;',
+  'parallel const X: result of (uint64, Fs.IoError) := Fs.WriteBytes(''out'', []); end parallel;',
+  'forbidden host operation'
+)
+@Test.InlineData(
+  'var Shared: int64 := 0; type Handle = record public Id: int64 := 1; release procedure Drop(Self: Handle);'#10 +
+  'begin Shared := Self.Id; end procedure; end record; function Use(): int64; begin using const Owned: Handle := Handle();'#10 +
+  'return Owned.Id; end function;',
+  'parallel const X: int64 := Use(); end parallel;',
+  'shared mutable state'
+)
+@Test.InlineData(
+  'function Pure(): int64; begin return 1; end function; const Known: function(): int64 := Pure;'#10 +
+  'function Invoke(Callback: function(): int64): int64; begin return Callback(); end function;',
+  'parallel const X: int64 := Invoke(Known); end parallel;', 'unresolved indirect call'
+)
+@Test.InlineData(
+  'function Pure(): int64; begin return 1; end function; const Known: function(): int64 := Pure;'#10 +
+  'procedure Bad(Callback: function(): int64); begin parallel const X: int64 := F();'#10 +
+  'const F: function(): int64 := Callback; end parallel; end procedure;',
+  'null;',
+  'unresolved indirect call'
+)
+procedure RejectsInvalidParallelBlock(Declarations: string; Body: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+end procedure;
+
+end unit;
+

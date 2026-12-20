@@ -1,0 +1,326 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/audio.md)
+
+unit Std.Ui.Gui.Audio.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Audio as A;
+uses Std.Ui.Gui.Audio.Native as N;
+uses Std.Ui.Gui.Audio.Voice as Voice;
+uses Std.Ui.Gui.Charts.Visualization.Series as S;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Layout.Native as L;
+uses Std.Ui.Gui.Navigation.Widgets as Text;
+uses Std.Ui.Gui.Rendering.Widgets as W;
+uses Std.Ui.Mvu.Composition as Composition;
+
+library Cui 'cui';
+
+function Format(Style: A.Display): string;
+begin
+  return case Style of
+    when A.Display.Automatic: '';
+    when A.Display.Whole: '%.0f';
+    when A.Display.Tenths: '%.1f';
+    when A.Display.Hundredths: '%.2f';
+    when A.Display.Signed: '%+.2f';
+  end case;
+end function;
+
+function Valid(R: A.Control): boolean;
+begin
+  return S.Finite(R.Minimum) and S.Finite(R.Maximum) and (R.Maximum > R.Minimum) and S.Finite(
+    R.Maximum - R.Minimum
+  ) and (R.Value >= R.Minimum) and (R.Value <= R.Maximum) and S.Nonnegative(
+    R.Step
+  ) and S.Finite(R.Reset);
+end function;
+
+function CopyLevels(Values: array of float32; Dest: cpointer of float32): boolean;
+begin
+  if Values.Length() > 8 then
+    return false;
+  end if;
+
+  for J: int64 := 0 to Values.Length() - 1 do
+    if not S.Nonnegative(Values[J]) then
+      return false;
+    end if;
+
+    C.Store(C.Offset(Dest, J), Values[J]);
+  end for;
+
+  return true;
+end function;
+
+procedure Invalid of M(var F: W.FrameState of M);
+begin
+  F.Failure := Some('Invalid audio control settings.');
+end procedure;
+
+function Guide of M(
+  var F: W.FrameState of M;
+  Scope: string;
+  Key: cpointer of C.Char;
+  O: A.Guide
+): option of A.Event;
+begin
+  const Count: int64 := O.Steps.Length();
+  if (Count > 2147483647) or (O.Index < 0) or (O.Index >= Count) or not S.Nonnegative(
+    O.Width
+  ) or not S.Nonnegative(O.Padding)
+  then
+    Invalid(var F);
+    return None;
+  end if;
+
+  using const Items: C.Block of N.Step := C.Allocate(Count);
+  for J: int64 := 0 to Count - 1 do
+    const Entry: A.Step := O.Steps[J];
+    var Target: uint32 := 0;
+    if Entry.Target <> '' then
+      const Name: string := Composition.ScopeId(Scope, Entry.Target);
+      for Anchor: W.Anchor in F.Anchors do
+        if Anchor.Name = Name then
+          Target := Anchor.Target;
+          break;
+        end if;
+      end for;
+
+      if Target = 0 then
+        F.Failure := Some('Unknown audio tour target.');
+        return None;
+      end if;
+    end if;
+
+    Items.Store(
+      J,
+      N.Step(
+        Target := Target,
+        Title := Text.OptionalText(var F, Entry.Title),
+        Body := Text.OptionalText(var F, Entry.Description),
+        Side := Entry.Side
+      )
+    );
+  end for;
+
+  using const Opt: C.Block of N.Guide := C.Allocate(1);
+  Opt.Store(
+    0,
+    N.Guide(
+      Width := O.Width,
+      Padding := O.Padding,
+      BlockTarget := O.BlockTarget,
+      NextLabel := Text.OptionalText(var F, O.NextLabel),
+      BackLabel := Text.OptionalText(var F, O.BackLabel),
+      DoneLabel := Text.OptionalText(var F, O.DoneLabel)
+    )
+  );
+  if F.Failure is Some(_) then
+    return None;
+  end if;
+
+  using const Index: C.Block of int32 := C.Allocate(1);
+  Index.Store(0, cast O.Index as int32);
+  const Action: int32 := N.Tour(
+    F.Ui,
+    Key,
+    Items.Address(),
+    cast Count as int32,
+    Index.Address(),
+    Opt.Address()
+  );
+  if Action = 0 then
+    return None;
+  end if;
+
+  return Some(A.Event.Navigate(cast Index.Load(0) as int64, Action = 4));
+end function;
+
+// Draw Scene in F under Scope. Only normal frames report messages.
+public procedure Paint of M(var F: W.FrameState of M; Scope: string; Scene: A.Scene of M);
+begin
+  const Name: option of cpointer of C.Char := W.IdText(var F, Scene.Id);
+  if Name is None then
+    return;
+  end if;
+  const Key: cpointer of C.Char := Name.Unwrap();
+  var Event: option of A.Event := None;
+
+  case Scene.Content of
+    when A.Item.VoiceWave(const Strip: A.Wave):
+      Event := Voice.Wave(var F, Key, Strip);
+      if Strip.Progress is Some(_) then
+        W.Focus(var F, Scope, Scene.Id);
+      end if;
+    when A.Item.VoiceNote(const Clip: A.Note):
+      Event := Voice.Note(var F, Key, Clip);
+    when A.Item.VoiceSession(const Call: A.Session):
+      Voice.Call(var F, Key, Call, Scene);
+    when A.Item.Knob(const O: A.Dial):
+      const R: A.Control := O.Range;
+      if not Valid(R) or not S.Nonnegative(O.Size) or (O.LogScale and (R.Minimum <= 0.0)) then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Knob := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Knob(
+          Label := Text.OptionalText(
+            var F, if R.Label = '' then
+              Scene.Id
+            else
+              R.Label
+            end if
+          ),
+          Format := Text.OptionalText(var F, Format(R.Format)),
+          Suffix := Text.OptionalText(var F, R.UnitText),
+          Size := O.Size,
+          Step := R.Step,
+          Reset := R.Reset,
+          Bipolar := O.Bipolar,
+          LogScale := O.LogScale,
+          HideValue := R.HideValue,
+          Disabled := R.Disabled,
+          Color := L.Color(O.Color)
+        )
+      );
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      using const Value: C.Block of float32 := C.Allocate(1);
+      Value.Store(0, R.Value);
+      if N.DrawKnob(F.Ui, Key, Value.Address(), R.Minimum, R.Maximum, Opt.Address()) then
+        Event := Some(A.Event.Adjust(Value.Load(0)));
+      end if;
+
+      if not R.Disabled then
+        W.Focus(var F, Scope, Scene.Id);
+      end if;
+    when A.Item.Fader(const O: A.Track):
+      const R: A.Control := O.Range;
+      using const Peaks: C.Block of float32 := C.Allocate(8);
+      if not Valid(R) or not S.Nonnegative(O.Length) or (O.Ticks.Length() > 32) or not CopyLevels(
+        O.Levels,
+        Peaks.Address()
+      )
+      then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Marks: C.Block of float32 := C.Allocate(32);
+      for J: int64 := 0 to O.Ticks.Length() - 1 do
+        if not S.Finite(O.Ticks[J]) then
+          Invalid(var F);
+          return;
+        end if;
+
+        Marks.Store(J, O.Ticks[J]);
+      end for;
+
+      using const Opt: C.Block of N.Fader := C.Allocate(1);
+      Opt.Store(
+        0, N.Fader(
+          Label := Text.OptionalText(
+            var F, if R.Label = '' then
+              Scene.Id
+            else
+              R.Label
+            end if
+          ),
+          Format := Text.OptionalText(var F, Format(R.Format)),
+          Suffix := Text.OptionalText(var F, R.UnitText),
+          Length := O.Length,
+          Horizontal := O.Horizontal,
+          Step := R.Step,
+          Reset := R.Reset,
+          Ticks := if O.Ticks.Length() > 0 then
+            Some(Marks.Address())
+          else
+            None
+          end if,
+          Count := cast O.Ticks.Length() as int32,
+          Levels := if O.Levels.Length() > 0 then
+            Some(Peaks.Address())
+          else
+            None
+          end if,
+          Channels := cast O.Levels.Length() as int32,
+          HideValue := R.HideValue,
+          Disabled := R.Disabled
+        )
+      );
+      if F.Failure is Some(_) then
+        return;
+      end if;
+
+      using const Value: C.Block of float32 := C.Allocate(1);
+      Value.Store(0, R.Value);
+      if N.DrawFader(F.Ui, Key, Value.Address(), R.Minimum, R.Maximum, Opt.Address()) then
+        Event := Some(A.Event.Adjust(Value.Load(0)));
+      end if;
+
+      if not R.Disabled then
+        W.Focus(var F, Scope, Scene.Id);
+      end if;
+    when A.Item.LevelMeter(const O: A.Meter):
+      using const Peaks: C.Block of float32 := C.Allocate(8);
+      if (O.Levels.Length() < 1) or not CopyLevels(
+        O.Levels,
+        Peaks.Address()
+      ) or not S.Finite(
+        O.Minimum
+      ) or not S.Finite(
+        O.Maximum
+      ) or (O.Minimum >= O.Maximum) or not S.Nonnegative(
+        O.Length
+      ) or not S.Nonnegative(O.Thickness) or not S.Finite(O.Hold) or not S.Nonnegative(O.Decay)
+      then
+        Invalid(var F);
+        return;
+      end if;
+
+      using const Opt: C.Block of N.Meter := C.Allocate(1);
+      Opt.Store(
+        0,
+        N.Meter(
+          Minimum := O.Minimum,
+          Maximum := O.Maximum,
+          Length := O.Length,
+          Thickness := O.Thickness,
+          Horizontal := O.Horizontal,
+          Scale := O.Scale,
+          Segmented := O.Segmented,
+          Hold := O.Hold,
+          Decay := O.Decay
+        )
+      );
+      const Cleared: boolean := N.DrawMeter(
+        F.Ui,
+        Key,
+        Peaks.Address(),
+        cast O.Levels.Length() as int32,
+        Opt.Address()
+      );
+      Event := Some(A.Event.Sample(Cleared));
+    when A.Item.Tour(const O: A.Guide):
+      Event := Guide(var F, Scope, Key, O);
+  end case;
+
+  if not (Scene.Content is A.Item.Tour(_)) then
+    F.Anchors := F.Anchors + [
+      W.Anchor(Name := Composition.ScopeId(Scope, Scene.Id), Target := Raw.LastId(F.Ui))
+    ];
+  end if;
+
+  if not F.Live and (Scene.Changed is Some(_)) and (Event is Some(_)) then
+    const Change: function(Value: A.Event): M := Scene.Changed.Unwrap();
+    F.Messages := F.Messages + [Change(Event.Unwrap())];
+  end if;
+end procedure;
+
+end unit;
+

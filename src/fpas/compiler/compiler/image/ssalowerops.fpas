@@ -1,0 +1,278 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#image)
+
+unit Compiler.Image.SsaLowerOps;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Image.Graphs as Graphs;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+
+const TypeMask: uint64 := $ffffffff;
+const RoleShift: uint64 := 32;
+const OpEnumOrdinal: int64 := 45;
+
+// Value metadata and frame requirements collected during AST traversal.
+public type State = record
+  // Packed (Role shl 32) or TypeId words in declaration order.
+  public Meta: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  // Values that need frame storage even without a local address.
+  public Pinned: ArrayList.Buffer of int64 := ArrayList.Empty();
+  // Values whose addresses escape through LocalPlace.
+  public Addressed: ArrayList.Buffer of int64 := ArrayList.Empty();
+end record;
+
+// Active packed value metadata. Nested routines save it together at the routine boundary.
+public var ValueMeta: ArrayList.Buffer of uint64 := ArrayList.Empty();
+
+var Pinned: ArrayList.Buffer of int64 := ArrayList.Empty();
+var Addressed: ArrayList.Buffer of int64 := ArrayList.Empty();
+
+// Return the packed metadata word for TypeId and Role.
+public function PackMeta(TypeId: int64; Role: int64): uint64;
+begin
+  return (cast Role as uint64 shl RoleShift) or (cast TypeId as uint64 and TypeMask);
+end function;
+
+// Return the type descriptor ID stored for active register Id.
+public function TypeOf(Id: int64): int64;
+begin
+  return cast (ArrayList.Get(ValueMeta, Id) and TypeMask) as int64;
+end function;
+
+// Return the role stored for active register Id.
+public function RoleOf(Id: int64): uint64;
+begin
+  return ArrayList.Get(ValueMeta, Id) shr RoleShift;
+end function;
+
+// Return the current value metadata for suspension or SSA construction.
+public function Snapshot(): State;
+begin
+  return State(Meta := ValueMeta, Pinned := Pinned, Addressed := Addressed);
+end function;
+
+// Select the saved value buffers for the active routine.
+public procedure Restore(Saved: State);
+begin
+  ValueMeta := Saved.Meta;
+  Pinned := Saved.Pinned;
+  Addressed := Saved.Addressed;
+end procedure;
+
+procedure PinRange(First: int64; Count: int64);
+begin
+  for I: int64 := 0 to Count - 1 do
+    ArrayList.Append(var Pinned, First + I);
+  end for;
+end procedure;
+
+function Window(First: int64; Count: int64): array of int64;
+begin
+  if Count = 0 then
+    return [];
+  elsif Count = 1 then
+    return [First];
+  elsif Count = 2 then
+    return [First, First + 1];
+  end if;
+
+  return array.Generate(
+    Count, function(I: int64): int64 begin
+      return First + I;
+    end function
+  );
+end function;
+
+function Aggregate(
+  Kind: uint64;
+  Dest: int64;
+  First: int64;
+  Count: int64;
+  Tag: uint64
+): Ssa.Instruction;
+begin
+  const Meta: uint64 := ArrayList.Get(ValueMeta, Dest);
+  if (Meta shr RoleShift) = Op.RoleOwner then
+    PinRange(First, Count);
+    return Ssa.Instruction(
+      Kind := Op.MakeOwnedObject, Aux0 := Kind, Aux1 := Tag,
+      Bits := (cast Count as uint64 shl cast 32 as uint64) or (if Count = 0 then
+        cast 0 as uint64
+      else
+        cast First as uint64
+      end if)
+    );
+  end if;
+  var SroaEligible: uint64 := cast 0 as uint64;
+  const DestType: int64 := cast (Meta and TypeMask) as int64;
+  if DestType >= ImageWire.FirstDescriptor then
+    const Desc: Program.TypeDesc := ImageTypes.DescriptorOf(DestType);
+    if (Kind = Op.MakeAggregate) and (Desc.Kind = Program.KindRecord) then
+      SroaEligible := cast 1 as uint64;
+    elsif (Kind = Op.MakeAggregate) and (Desc.Kind = Program.KindArray) then
+      SroaEligible := cast 2 as uint64;
+    elsif (Kind = Op.MakeVariant) and ((Desc.Kind = Program.KindOption)
+      or (Desc.Kind = Program.KindResult)
+      or ((Desc.Kind = Program.KindEnum) and (Desc.First <> cast 0 as uint64)))
+    then
+      SroaEligible := cast 1 as uint64;
+    end if;
+  end if;
+
+  return Ssa.Instruction(
+    Kind := Kind,
+    Inputs := Window(First, Count),
+    Aux0 := Tag,
+    Aux1 := SroaEligible
+  );
+end function;
+
+// Build an SSA operation from the AST operand IDs A through D. Record any frame storage it needs.
+public function Operation(OpCode: int64; A: int64; B: int64; C: int64; D: int64): Ssa.Instruction;
+begin
+  if OpCode = ImageWire.OpLoadConst then
+    return ImageConstants.SsaLoad(B, A, -1);
+  end if;
+
+  const Kind: uint64 := cast OpCode as uint64;
+  var Step: Ssa.Instruction := Ssa.Instruction(Kind := Kind);
+  case OpCode of
+    when ImageWire.OpMoveOwned:
+      ArrayList.Append(var Pinned, A);
+      ArrayList.Append(var Pinned, B);
+      return Ssa.Instruction(Kind := Kind, Aux0 := cast A as uint64, Aux1 := cast B as uint64);
+    when ImageWire.OpCleanupPush, ImageWire.OpDropOwner:
+      ArrayList.Append(var Pinned, A);
+      return Ssa.Instruction(Kind := Kind, Aux0 := cast A as uint64);
+    when ImageWire.OpCleanupPop:
+      return Ssa.Instruction(Kind := Kind, Aux0 := cast A as uint64);
+    when ImageWire.OpAppendOwned:
+      ArrayList.Append(var Pinned, A);
+      ArrayList.Append(var Pinned, B);
+      ArrayList.Append(var Pinned, C);
+      Step.Aux0 := cast B as uint64;
+      Step.Aux1 := cast C as uint64;
+    when ImageWire.OpLocalPlace:
+      ArrayList.Append(var Addressed, B);
+      Step.Aux0 := cast B as uint64;
+    when ImageWire.OpRunGraph:
+      const Entry: Graphs.Entry := Graphs.Entries()[A];
+      PinRange(B, Entry.CaptureTypes.Length());
+      PinRange(C, Entry.Nodes.Length());
+      Step.Aux0 := cast A as uint64;
+      if Entry.CaptureTypes.Length() > 0 then
+        Step.Aux1 := cast B as uint64;
+      end if;
+
+      if Entry.Nodes.Length() > 0 then
+        Step.Bits := cast C as uint64;
+      end if;
+
+      Step.Aux2 := cast D as uint64;
+      return Step;
+    when ImageWire.OpRuntimeStack:
+      Step.Aux1 := cast B as uint64;
+    when ImageWire.OpMakeAggregate:
+      Step := Aggregate(Kind, A, B, C, 0);
+    when ImageWire.OpMakeVariant, ImageWire.OpMakeClosure:
+      Step := Aggregate(Kind, A, C, D, cast B as uint64);
+    when ImageWire.OpCall, ImageWire.OpHostCall, ImageWire.OpCallC:
+      Step.Inputs := Window(C, D);
+      Step.Aux0 := cast B as uint64;
+    when ImageWire.OpCallCPointer:
+      const Sig: ImageTypes.CallableSignature := ImageTypes.CallableOf(D);
+      const Count: int64 := Sig.ParamTypes.Length() + (if CLayout.IsRecord(Sig.ResultType) then
+        1
+      else
+        0
+      end if);
+      Step.Inputs := [B] + Window(C, Count);
+      Step.Aux0 := cast D as uint64;
+    when ImageWire.OpCallValue:
+      Step.Inputs := [B] + Window(C, D);
+    when ImageWire.OpRuntimeService:
+      Step.Inputs := Window(B, 4);
+      Step.Aux0 := cast C as uint64;
+    when ImageWire.OpGlobalGet, ImageWire.OpGlobalPlace, ImageWire.OpStaticText, ImageWire.OpRuntimeCallback:
+      Step.Aux0 := cast B as uint64;
+    when ImageWire.OpRuntimeImage, ImageWire.OpCCallback, ImageWire.OpCSymbol:
+      Step.Aux0 := cast B as uint64;
+      Step.Aux1 := cast C as uint64;
+    when ImageWire.OpArguments, ImageWire.OpPlatform, ImageWire.OpExecutablePath, ImageWire.OpCLastError:
+      null;
+    when ImageWire.OpGlobalSet:
+      return Ssa.Instruction(Kind := Kind, Inputs := [B], Aux0 := cast A as uint64);
+    when ImageWire.OpSetExitCode, ImageWire.OpFree, ImageWire.OpCFree, ImageWire.OpCUnpin, ImageWire.OpEndBorrow:
+      return Ssa.Instruction(Kind := Kind, Inputs := [A]);
+    when ImageWire.OpStoreBorrow, ImageWire.OpZeroMemory, ImageWire.OpCTextWrite:
+      return Ssa.Instruction(Kind := Kind, Inputs := [A, B]);
+    when ImageWire.OpCStore, ImageWire.OpStoreU64, ImageWire.OpStoreU8, ImageWire.OpStoreAddress, ImageWire.OpCopyMemory:
+      Step.Inputs := [A, B, C];
+      if OpCode = ImageWire.OpCStore then
+        Step.Aux0 := cast D as uint64;
+      end if;
+
+      return Step;
+    when ImageWire.OpCopy, ImageWire.OpNeg, ImageWire.OpConvert, ImageWire.OpBoolNot, ImageWire.OpBitNot, ImageWire.OpGetTag, ImageWire.OpLength, OpEnumOrdinal, ImageWire.OpStringChr, ImageWire.OpStringUtf8Bytes, ImageWire.OpStringHash, ImageWire.OpValueText, ImageWire.OpLoadBorrow, ImageWire.OpAlloc:
+      Step.Inputs := [B];
+      if OpCode = ImageWire.OpLength then
+        const BType: int64 := TypeOf(B);
+        if (BType >= ImageWire.FirstDescriptor) and (ImageTypes.DescriptorOf(
+          BType
+        ).Kind = Program.KindArray)
+        then
+          Step.Aux0 := 1;
+        end if;
+      end if;
+    when ImageWire.OpGetField, ImageWire.OpFieldPlace, ImageWire.OpBorrow, ImageWire.OpTakeField, ImageWire.OpCTextRead, ImageWire.OpCFloatBits, ImageWire.OpCPin, ImageWire.OpCRecall:
+      Step.Inputs := [B];
+      Step.Aux0 := cast C as uint64;
+    when ImageWire.OpReplaceField:
+      Step.Inputs := [B, D];
+      Step.Aux0 := cast C as uint64;
+    when ImageWire.OpCLibraryHandle:
+      Step.Inputs := if D = 1 then
+        [B, C]
+      else
+        [B]
+      end if;
+      Step.Aux0 := cast D as uint64;
+    when ImageWire.OpCompare, ImageWire.OpSse32, ImageWire.OpTaskCall, ImageWire.OpRunBatch, ImageWire.OpCLoad, ImageWire.OpCOffset, ImageWire.OpCAllocate, ImageWire.OpCTextSlice:
+      Step.Inputs := [B, C];
+      Step.Aux0 := cast D as uint64;
+    when ImageWire.OpReplaceIndex, ImageWire.OpBytesSlice, ImageWire.OpArraySlice, ImageWire.OpStringFromUtf8, ImageWire.OpInvokeNative:
+      Step.Inputs := [B, C, D];
+    when ImageWire.OpGetIndex:
+      Step.Inputs := [B, C];
+      const ArrType: int64 := TypeOf(B);
+      if (ArrType >= ImageWire.FirstDescriptor) and (ImageTypes.DescriptorOf(
+        ArrType
+      ).Kind = Program.KindArray)
+      then
+        Step.Aux0 := 1;
+        if (ImageTypes.DescriptorOf(
+          ArrType
+        ).First = Op.TypeInt64) and (TypeOf(C) = cast Op.TypeInt64 as int64)
+        then
+          Step.Aux1 := 1;
+        end if;
+      end if;
+    else
+      Step.Inputs := [B, C];
+  end case;
+
+  if A <> ImageWire.NoTarget then
+    Step.Destination := A;
+  end if;
+
+  return Step;
+end function;
+
+end unit;
+

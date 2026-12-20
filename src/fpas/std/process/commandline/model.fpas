@@ -1,0 +1,77 @@
+// [Documentation](../../../../../docs/pascal/std/process/commandline.md#command-declarations)
+
+unit Std.Process.CommandLine.Model;
+
+// Specifies a Boolean flag, text value, or signed 64-bit integer.
+public type OptionKind = enum
+  Flag;
+  Text;
+  Integer;
+end enum;
+
+// Defines an option's accepted spellings, value, and help text.
+public type OptionSpec = record
+  // Canonical spelling used to retrieve the parsed option.
+  public Name: string;
+  // Help text shown beside this option.
+  public Description: string := '';
+  // Additional spellings that resolve to the canonical name.
+  public Aliases: array of string := [];
+  // Type of value parsed for this option.
+  public Kind: OptionKind := OptionKind.Flag;
+  // Value placeholder shown in help for a text or integer option.
+  public ValueName: string := 'VALUE';
+  // Whether the invocation must supply this option explicitly.
+  public Required: boolean := false;
+  // Whether the option may be supplied more than once.
+  public Repeatable: boolean := false;
+  // Text parsed as the option value when an optional option is absent.
+  public DefaultValue: option of string := None;
+  // Exact allowed value spellings. An empty list allows any value of the specified kind.
+  public Choices: array of string := [];
+end record;
+
+// Defines one positional argument slot and its help text.
+public type ArgumentSpec = record
+  // Placeholder for the positional argument in generated help.
+  public Name: string;
+  // Help text shown beside this argument.
+  public Description: string := '';
+  // Whether the invocation must fill this positional slot.
+  public Required: boolean := true;
+  // Whether the final positional slot accepts additional arguments.
+  public Repeatable: boolean := false;
+end record;
+
+// Declares a root command or subcommand and the values it accepts.
+public type Command = record
+  // One command word used to select the command.
+  public Name: string;
+  // Description shown in generated help.
+  public Description: string := '';
+  // Subcommand names leading from the root to this command's parent.
+  public Parent: array of string := [];
+  // Options accepted by this command.
+  public Options: array of OptionSpec := [];
+  // Positional slots in the order they are filled.
+  public Arguments: array of ArgumentSpec := [];
+  // Example invocation strings shown in generated help.
+  public Examples: array of string := [];
+end record;
+
+// Defines the command tree and optional version response.
+public type Application = record
+  // Command selected before any subcommands are read.
+  public Root: Command;
+  // Commands available below the root, with explicit parent paths.
+  public Subcommands: array of Command := [];
+  // Options accepted before or after a subcommand and listed in root help.
+  public GlobalOptions: array of OptionSpec := [];
+  // List global options in subcommand help. When false, refer to root help instead.
+  public ShowGlobalOptionsInSubcommandHelp: boolean := true;
+  // Text returned on a version request. An empty string disables that option.
+  public Version: string := '';
+end record;
+
+end unit;
+

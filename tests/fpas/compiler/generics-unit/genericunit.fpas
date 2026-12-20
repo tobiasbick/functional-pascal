@@ -1,0 +1,41 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+unit GenericUnit;
+
+uses Payload as Data;
+
+// Stores a value of type `T` for cross-unit generic record checks.
+public type Box of T = record
+  // The visible value of the box.
+  public Value: T;
+  Hidden: int64 := 1;
+
+  // Returns the visible value from box `Self`.
+  public function Copy(Self: Box of T): T;
+  begin
+    return Self.Value;
+  end function;
+end record;
+
+// Returns `Input` unchanged for any inferred type `T`.
+public function Identity of T(Input: T): T;
+begin
+  return Input;
+end function;
+
+// Resolve an earlier unit's type and routine during deferred specialization.
+public function Wrap of T(Input: T; Value: int64): Box of Data.Item;
+begin
+  discard Identity(Input);
+  case Value of
+    when Data.Expected:
+      null;
+    else
+      panic('wrong imported label');
+  end case;
+
+  return Box(Value := Data.Make(Value));
+end function;
+
+end unit;
+

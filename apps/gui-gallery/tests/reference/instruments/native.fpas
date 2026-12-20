@@ -1,0 +1,227 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Instruments.Native;
+
+uses Std.Interop.C as C;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI Series layout.
+@C.Layout
+public type Series = record
+  // Native Values field.
+  public Values: cpointer of float32;
+  // Native Name field.
+  public Name: option of cpointer of C.Char := None;
+  // Native Accent field.
+  public Accent: boolean := false;
+end record;
+
+// CUI Note layout.
+@C.Layout
+public type Note = record
+  // Native Kind field.
+  public Kind: int32 := 0;
+  // Native X field.
+  public X: float64 := 0.0;
+  // Native Y field.
+  public Y: float64 := 0.0;
+  // Native Label field.
+  public Label: option of cpointer of C.Char := None;
+  // Native Detail field.
+  public Detail: option of cpointer of C.Char := None;
+  // Native Accent field.
+  public Accent: boolean := false;
+  // Native Color field.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// CUI ChartOptions layout.
+@C.Layout
+public type ChartOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Native Height field.
+  public Height: float32 := 0.0;
+  // Native First field.
+  public First: float64 := 0.0;
+  // Native Last field.
+  public Last: float64 := 0.0;
+  // Native Hours field.
+  public Hours: int32 := 0;
+  // Native XFormat field.
+  public XFormat: option of cpointer of C.Char := None;
+  // Native Spacing field.
+  public Spacing: float64 := 0.0;
+  // Native Low field.
+  public Low: float32 := 0.0;
+  // Native High field.
+  public High: float32 := 0.0;
+  // Native Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Native Suffix field.
+  public Suffix: option of cpointer of C.Char := None;
+  // Native Pitch field.
+  public Pitch: float32 := 0.0;
+  // Native NoGrid field.
+  public NoGrid: boolean := false;
+  // Native NoAxis field.
+  public NoAxis: boolean := false;
+  // Native NoReadout field.
+  public NoReadout: boolean := false;
+  // Native Notes field.
+  public Notes: option of cpointer of Note := None;
+  // Native Count field.
+  public Count: int32 := 0;
+  // Native XLabel field.
+  public XLabel: option of cpointer of C.Untyped := None;
+  // Native XUser field.
+  public XUser: option of cpointer of C.Untyped := None;
+  // Native ValueLabel field.
+  public ValueLabel: option of cpointer of C.Untyped := None;
+  // Native ValueUser field.
+  public ValueUser: option of cpointer of C.Untyped := None;
+end record;
+
+// CUI Hit layout.
+@C.Layout
+public type Hit = record
+  // Native Hovered field.
+  public Hovered: int32 := 0;
+  // Native X field.
+  public X: float64 := 0.0;
+  // Native Value field.
+  public Value: float32 := 0.0;
+  // Native Clicked field.
+  public Clicked: boolean := false;
+end record;
+
+// CUI TrackOptions layout.
+@C.Layout
+public type TrackOptions = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Native Step field.
+  public Step: float64 := 0.0;
+  // Native Hours field.
+  public Hours: int32 := 0;
+  // Native Format field.
+  public Format: option of cpointer of C.Char := None;
+  // Native LabelStep field.
+  public LabelStep: float64 := 0.0;
+  // Native Selected field.
+  public Selected: cpointer of int32;
+  // Native NoAdd field.
+  public NoAdd: boolean := false;
+  // Native NoRemove field.
+  public NoRemove: boolean := false;
+  // Native NoAxis field.
+  public NoAxis: boolean := false;
+  // Native Label field.
+  public Label: option of cpointer of C.Untyped := None;
+  // Native User field.
+  public User: option of cpointer of C.Untyped := None;
+end record;
+
+// CUI Edit layout.
+@C.Layout
+public type Edit = record
+  // Native Changed field.
+  public Changed: boolean := false;
+  // Native Added field.
+  public Added: int32 := 0;
+  // Native Removed field.
+  public Removed: int32 := 0;
+  // Native Selected field.
+  public Selected: int32 := 0;
+  // Native Dragging field.
+  public Dragging: boolean := false;
+end record;
+
+// CUI Reading layout.
+@C.Layout
+public type Reading = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Suffix field.
+  public Suffix: option of cpointer of C.Char := None;
+  // Native Detail field.
+  public Detail: option of cpointer of C.Char := None;
+  // Native Size field.
+  public Size: int32 := 0;
+  // Native Tone field.
+  public Tone: int32 := 0;
+  // Native Accent field.
+  public Accent: boolean := false;
+  // Native Align field.
+  public Align: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// CUI Display layout.
+@C.Layout
+public type Display = record
+  // Native Reserved field.
+  public Reserved: int32 := 0;
+  // Native Pitch field.
+  public Pitch: float32 := 0.0;
+  // Native Color field.
+  public Color: Raw.Color := Raw.Color();
+  // Native Accent field.
+  public Accent: boolean := false;
+  // Native NoDim field.
+  public NoDim: boolean := false;
+  // Native Marquee field.
+  public Marquee: boolean := false;
+  // Native Align field.
+  public Align: int32 := 0;
+  // Native Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Draw the stacked point series and return the active sample.
+public function Chart(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Rows: cpointer of Series;
+  N: int32;
+  Count: int32;
+  Options: cpointer of ChartOptions
+): Hit external Cui name 'cui_dot_chart_ex';
+
+// Edit the sorted times in place and return the interaction.
+public function Track(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Times: cpointer of float64;
+  Count: cpointer of int32;
+  Capacity: int32;
+  First: float64;
+  Last: float64;
+  Options: cpointer of TrackOptions
+): Edit external Cui name 'cui_event_track_ex';
+
+// Draw a labeled value in the instrument font.
+public procedure Readout(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Value: cpointer of C.Char;
+  Options: cpointer of Reading
+) external Cui name 'cui_readout_ex';
+
+// Draw a matrix caption with the supplied display options.
+public procedure Matrix(
+  Ui: Raw.Context;
+  Value: cpointer of C.Char;
+  Options: cpointer of Display
+) external Cui name 'cui_dot_display_ex';
+
+end unit;
+

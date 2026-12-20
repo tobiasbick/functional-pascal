@@ -1,0 +1,397 @@
+// [Documentation](../../../../../docs/pascal/program-structure/terminal-testing.md#screen-model)
+
+unit Std.Test.Terminal.Screen;
+
+uses Std.Console as Console;
+uses Std.Math.Integer as Int;
+uses Std.Test.Terminal.Style as Sgr;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Unicode as Unicode;
+uses Std.Ui.Tui as Tui;
+
+// Grapheme and appearance of one visible cell. A wide continuation has empty text.
+public type Cell = record
+  // Visible text or an empty continuation.
+  public Text: string := ' ';
+  // Attributes received when the cell was drawn.
+  public Appearance: Sgr.Appearance := Sgr.Appearance();
+end record;
+
+type Page = record
+  // Display cells in row order.
+  public Cells: array of Cell;
+  // Zero-based cursor column, or the page width while a wrap is pending.
+  public Column: int64;
+  // Zero-based cursor row.
+  public Row: int64;
+end record;
+
+// Current screen, alternate screen state and cursor modes for a terminal test.
+public type Model = record
+  // Active width in display cells.
+  public Columns: int64;
+  // Active height in display cells.
+  public Rows: int64;
+  // Attributes for the next print or erase.
+  public Appearance: Sgr.Appearance := Sgr.Appearance();
+  // Whether the terminal cursor is visible.
+  public CursorVisible: boolean := true;
+  // Whether output wraps at the right edge.
+  public Wrapping: boolean := true;
+  // Page receiving terminal output.
+  public Active: Page;
+  // Normal page saved while the alternate screen is active.
+  public Original: option of Page := None;
+  // Column recorded by the last cursor save.
+  public SavedColumn: int64 := 0;
+  // Row recorded by the last cursor save.
+  public SavedRow: int64 := 0;
+  // Index of the grapheme that can accept another scalar, or -1 if none.
+  public LastCell: int64 := -1;
+end record;
+
+function PageAt(Columns: int64; Rows: int64): Page;
+begin
+  return Page(Cells := array.CreateFilled(Columns * Rows, Cell()), Column := 0, Row := 0);
+end function;
+
+// Return whether the size fits the test screen's capacity.
+public function ValidSize(Columns: int64; Rows: int64): boolean;
+begin
+  return (Columns >= 1) and (Rows >= 1) and (Columns <= 32767) and (Rows <= 32767)
+    and (Columns * Rows <= 1000000);
+end function;
+
+// Initialize a blank screen with Columns by Rows cells.
+public function Blank(Columns: int64; Rows: int64): Model;
+requires ValidSize(Columns, Rows);
+begin
+  return Model(Columns := Columns, Rows := Rows, Active := PageAt(Columns, Rows));
+end function;
+
+function Bound(Value: int64; Count: int64): int64;
+begin
+  return if Value < 0 then
+    0
+  elsif Value >= Count then
+    Count - 1
+  else
+    Value
+  end if;
+end function;
+
+function Resized(Old: Page; OldColumns: int64; OldRows: int64; Columns: int64; Rows: int64): Page;
+begin
+  var NewPage: Page := PageAt(Columns, Rows);
+  const CopyColumns: int64 := Bound(OldColumns - 1, Columns) + 1;
+  const CopyRows: int64 := Bound(OldRows - 1, Rows) + 1;
+  for Row: int64 := 0 to CopyRows - 1 do
+    for Column: int64 := 0 to CopyColumns - 1 do
+      const At: int64 := Row * OldColumns + Column;
+      const Cropped: boolean := (Column = Columns - 1) and (Column + 1 < OldColumns)
+        and (Old.Cells[At + 1].Text = '');
+      if not Cropped then
+        NewPage.Cells[Row * Columns + Column] := Old.Cells[At];
+      end if;
+    end for;
+  end for;
+
+  NewPage.Column := Bound(Old.Column, Columns);
+  NewPage.Row := Bound(Old.Row, Rows);
+  return NewPage;
+end function;
+
+// Change the display dimensions and keep visible cells in the overlapping area.
+public procedure Resize(var Screen: Model; Columns: int64; Rows: int64);
+requires ValidSize(Columns, Rows);
+begin
+  const Current: Page := Resized(Screen.Active, Screen.Columns, Screen.Rows, Columns, Rows);
+  const Previous: option of Page := case Screen.Original of
+    when Some(const Normal: Page): Some(
+      Resized(Normal, Screen.Columns, Screen.Rows, Columns, Rows)
+    );
+    when None: None;
+  end case;
+  Screen.Active := Current;
+  Screen.Original := Previous;
+  Screen.Columns := Columns;
+  Screen.Rows := Rows;
+  Screen.LastCell := -1;
+end procedure;
+
+// Return one row without padding on its right edge.
+public function RowText(Screen: Model; Row: int64): string;
+begin
+  if (Row < 0) or (Row >= Screen.Rows) then
+    return '';
+  end if;
+  const First: int64 := Row * Screen.Columns;
+  var Past: int64 := First + Screen.Columns;
+  while (Past > First) and (Screen.Active.Cells[Past - 1].Text = ' ') do
+    Past := Past - 1;
+  end while;
+  var Output: Builder.Buffer := Builder.Empty();
+  for At: int64 := First to Past - 1 do
+    Builder.Append(var Output, Screen.Active.Cells[At].Text);
+  end for;
+
+  return Builder.Finish(Output);
+end function;
+
+// Read the cell at Position, or return None for an off-screen position.
+public function CellAt(Screen: Model; Position: Console.Cell): option of Cell;
+begin
+  if (Position.Row < 0) or (Position.Row >= Screen.Rows)
+    or (Position.Column < 0) or (Position.Column >= Screen.Columns)
+  then
+    return None;
+  end if;
+
+  return Some(Screen.Active.Cells[Position.Row * Screen.Columns + Position.Column]);
+end function;
+
+// Read the visible cursor position. A pending wrap leaves the cursor on the last cell.
+public function CursorPosition(Screen: Model): Console.Cell;
+begin
+  return Console.Cell(
+    Column := Bound(Screen.Active.Column, Screen.Columns),
+    Row := Screen.Active.Row
+  );
+end function;
+
+// Return whether the alternate screen is active.
+public function Alternate(Screen: Model): boolean;
+begin
+  return Screen.Original <> None;
+end function;
+
+// Set the cursor position, clamped to the screen.
+public procedure Move(var Screen: Model; Column: int64; Row: int64);
+begin
+  Screen.Active.Column := Bound(Column, Screen.Columns);
+  Screen.Active.Row := Bound(Row, Screen.Rows);
+  Screen.LastCell := -1;
+end procedure;
+
+// Move the cursor by a signed number of columns and rows.
+public procedure Shift(var Screen: Model; Columns: int64; Rows: int64);
+begin
+  const Column: int64 := Bound(Screen.Active.Column, Screen.Columns) + Columns;
+  const Row: int64 := Screen.Active.Row + Rows;
+  Move(var Screen, Column, Row);
+end procedure;
+
+// Set only the row or column of the cursor.
+public procedure Axis(var Screen: Model; Position: int64; Vertical: boolean);
+begin
+  const Column: int64 := if Vertical then
+    Screen.Active.Column
+  else
+    Position
+  end if;
+  const Row: int64 := if Vertical then
+    Position
+  else
+    Screen.Active.Row
+  end if;
+  Move(var Screen, Column, Row);
+end procedure;
+
+// Move to the next standard eight-column tab stop.
+public procedure Tab(var Screen: Model);
+begin
+  const Column: int64 := ((Screen.Active.Column div 8) + 1) * 8;
+  const Row: int64 := Screen.Active.Row;
+  Move(var Screen, Column, Row);
+end procedure;
+
+// Save or restore the active cursor position.
+public procedure Cursor(var Screen: Model; Save: boolean);
+begin
+  if Save then
+    Screen.SavedColumn := Screen.Active.Column;
+    Screen.SavedRow := Screen.Active.Row;
+  else
+    const Column: int64 := Screen.SavedColumn;
+    const Row: int64 := Screen.SavedRow;
+    Move(var Screen, Column, Row);
+  end if;
+end procedure;
+
+// Set cursor visibility, wrapping, or the active screen.
+public procedure PrivateMode(var Screen: Model; Code: int64; Enabled: boolean);
+begin
+  if Code = 7 then
+    Screen.Wrapping := Enabled;
+  elsif Code = 25 then
+    Screen.CursorVisible := Enabled;
+  elsif Code in [47, 1047, 1049] then
+    if Enabled and (Screen.Original = None) then
+      const BlankPage: Page := PageAt(Screen.Columns, Screen.Rows);
+      Screen.Original := Some(Screen.Active);
+      Screen.Active := BlankPage;
+    elsif not Enabled then
+      case Screen.Original of
+        when Some(const Normal: Page):
+          Screen.Active := Normal;
+          Screen.Original := None;
+        when None:
+          null;
+      end case;
+    end if;
+
+    Screen.LastCell := -1;
+  end if;
+end procedure;
+
+// Clear the other half of a wide glyph that crosses a boundary of the replaced span.
+procedure ClearEdges(
+  var Cells: array of Cell;
+  First: int64;
+  Past: int64;
+  Columns: int64;
+  Appearance: Sgr.Appearance
+);
+begin
+  if (First mod Columns > 0) and (Cells[First].Text = '') then
+    Cells[First - 1] := Cell(Appearance := Appearance);
+  end if;
+
+  if (Past mod Columns > 0) and (Cells[Past].Text = '') then
+    Cells[Past] := Cell(Appearance := Appearance);
+  end if;
+end procedure;
+
+procedure EraseSpan(var Screen: Model; First: int64; Past: int64);
+begin
+  const Columns: int64 := Screen.Columns;
+  const BlankCell: Cell := Cell(Appearance := Screen.Appearance);
+  ClearEdges(var Screen.Active.Cells, First, Past, Columns, BlankCell.Appearance);
+  for At: int64 := First to Past - 1 do
+    Screen.Active.Cells[At] := BlankCell;
+  end for;
+
+  Screen.LastCell := -1;
+end procedure;
+
+// Erase up to Count cells from the cursor to the end of its row on Screen.
+public procedure EraseCharacters(var Screen: Model; Count: int64);
+requires Count > 0;
+ensures Screen.LastCell = -1;
+begin
+  const Column: int64 := Bound(Screen.Active.Column, Screen.Columns);
+  const First: int64 := Screen.Active.Row * Screen.Columns + Column;
+  const Past: int64 := First + Int.Min(Count, Screen.Columns - Column);
+  EraseSpan(var Screen, First, Past);
+end procedure;
+
+// Clear a portion of the current row or screen using the CSI erase mode.
+public procedure Erase(var Screen: Model; Mode: int64; Whole: boolean);
+ensures Screen.LastCell = -1;
+begin
+  const RowFirst: int64 := Screen.Active.Row * Screen.Columns;
+  const Here: int64 := RowFirst + Bound(Screen.Active.Column, Screen.Columns);
+  const First: int64 := if Mode = 0 then
+    Here
+  elsif Whole then
+    0
+  else
+    RowFirst
+  end if;
+  const Past: int64 := if Mode = 1 then
+    Here + 1
+  elsif Whole then
+    Screen.Columns * Screen.Rows
+  else
+    RowFirst + Screen.Columns
+  end if;
+  EraseSpan(var Screen, First, Past);
+end procedure;
+
+// Move the cursor down one row and scroll at the lower edge.
+public procedure Feed(var Screen: Model);
+begin
+  // A line feed cancels a pending wrap without moving the cursor to column zero.
+  Screen.Active.Column := Bound(Screen.Active.Column, Screen.Columns);
+  if Screen.Active.Row + 1 < Screen.Rows then
+    Screen.Active.Row := Screen.Active.Row + 1;
+  else
+    const Columns: int64 := Screen.Columns;
+    const LastRow: int64 := Columns * (Screen.Rows - 1);
+    for At: int64 := 0 to LastRow - 1 do
+      Screen.Active.Cells[At] := Screen.Active.Cells[At + Columns];
+    end for;
+
+    const BlankCell: Cell := Cell(Appearance := Screen.Appearance);
+    for At: int64 := LastRow to LastRow + Columns - 1 do
+      Screen.Active.Cells[At] := BlankCell;
+    end for;
+  end if;
+
+  Screen.LastCell := -1;
+end procedure;
+
+function PlaceText(var Screen: Model; Cluster: string; Cells: int64): boolean;
+begin
+  const Columns: int64 := Screen.Columns;
+  if Cells > Columns then
+    return false;
+  end if;
+
+  if Screen.Active.Column + Cells > Columns then
+    if Screen.Wrapping then
+      Screen.Active.Column := 0;
+      Feed(var Screen);
+    else
+      Screen.Active.Column := Columns - Cells;
+    end if;
+  end if;
+  const At: int64 := Screen.Active.Row * Columns + Screen.Active.Column;
+  const Appearance: Sgr.Appearance := Screen.Appearance;
+  ClearEdges(var Screen.Active.Cells, At, At + Cells, Columns, Appearance);
+  if Cells = 2 then
+    Screen.Active.Cells[At + 1] := Cell(Text := '', Appearance := Appearance);
+  end if;
+
+  Screen.Active.Cells[At] := Cell(Text := Cluster, Appearance := Appearance);
+  Screen.Active.Column := Screen.Active.Column + Cells;
+  Screen.LastCell := At;
+  return true;
+end function;
+
+// Write one decoded scalar, joining it to the last grapheme when applicable.
+public procedure Print(var Screen: Model; Code: int64);
+begin
+  const Scalar: string := string.FromCodePoint(Code);
+  if (Code >= 128) and (Screen.LastCell >= 0) then
+    const Previous: Cell := Screen.Active.Cells[Screen.LastCell];
+    const Cluster: string := Previous.Text + Scalar;
+    if Unicode.GraphemeCount(Cluster) = 1 then
+      const Start: int64 := Screen.LastCell mod Screen.Columns;
+      const Current: Sgr.Appearance := Screen.Appearance;
+      const Width: int64 := Tui.Width(Cluster);
+      if Start + Width > Screen.Columns then
+        // A variation selector can turn the last one-cell glyph into a two-cell cluster.
+        Screen.Active.Cells[Screen.LastCell] := Cell(Appearance := Previous.Appearance);
+        Screen.LastCell := -1;
+      end if;
+
+      Screen.Active.Column := Start;
+      Screen.Appearance := Previous.Appearance;
+      discard PlaceText(var Screen, Cluster, Width);
+      Screen.Appearance := Current;
+      return;
+    end if;
+  end if;
+  const Cells: int64 := if Code < 127 then
+    1
+  else
+    Tui.Width(Scalar)
+  end if;
+  if Cells > 0 then
+    discard PlaceText(var Screen, Scalar, Cells);
+  end if;
+end procedure;
+
+end unit;
+

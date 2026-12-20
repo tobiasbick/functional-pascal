@@ -1,0 +1,16 @@
+// [Documentation](../../README.md#text)
+
+program Messages;
+
+uses Std.Console as Console;
+uses Std.Text.Format as Format;
+
+begin
+  const Name: string := 'Ada';
+  Console.WriteLn(Format.Text('Hello, {0}!', [Name]));
+  Console.WriteLn(Format.Text('{0,-8} #{1:D3}  Price: {2:F2} EUR', [Name, 7, 12.5]));
+  Console.WriteLn(Format.Text('Color: #{0:X6}', [255]));
+end;
+
+end program;
+

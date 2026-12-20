@@ -1,0 +1,180 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Types;
+
+uses Compiler.Image.Foreign.Layout as CLayout;
+uses Compiler.Image.HostImports as Host;
+uses Compiler.Image.ProcessAbi as Process;
+uses Compiler.Image.Types as Ir;
+uses Compiler.Lowering.Symbols.Generics as Generics;
+uses Compiler.Lowering.Symbols.ProcessTypes as ProcessTypes;
+uses Compiler.Lowering.Symbols.Types as Symbols;
+uses Compiler.Lowering.Targets.Context as Context;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// Return the scoped IR key for checked declaration Id.
+public function Key(World: Model.WorkspaceSemantics; Declaration: int64): string;
+begin
+  const Symbol: Model.Symbol := Model.SymbolAt(World, Declaration);
+  const Heading: Pool.Header := World.Units[Symbol.OwnerUnit].Source.Heading;
+  return if Heading.Kind = Nodes.FileKind.ProgramFile then
+    Symbol.Name
+  else
+    Context.UnitKey(World, World.Units[Symbol.OwnerUnit]) + '.' + Symbol.Name
+  end if;
+end function;
+
+function HostLayout(Name: string): option of int64;
+begin
+  return case Name of
+    when 'Std.Io.Fs.IoError': Some(Wire.IoErrorType);
+    when 'Std.Net.Sockets.SocketError': Some(Wire.SocketErrorType);
+    when 'Std.Net.Tls.TlsError': Some(Wire.TlsErrorType);
+    when 'Std.Net.Tls.Native.TlsStream': Some(Host.HostResourceType('TlsStream', 'tls.release'));
+    when 'Std.Io.Fs.Native.Reader': Some(Host.FileReaderType());
+    when 'Std.Io.Fs.Native.WatchHandle': Some(Host.DirectoryWatchType());
+    when 'Std.Io.Fs.Native.FileLock': Some(Host.FileLockType());
+    when 'Std.Io.Fs.Native.Temporary': Some(Host.TemporaryEntryType());
+    when 'Std.Io.Fs.Native.DirectoryCursor': Some(Host.DirectoryCursorType());
+    when 'Std.Io.Pipes.Native.Handle': Some(Host.PipeType());
+    when 'Std.Net.Sockets.Native.TcpListener': Some(
+      Host.HostResourceType('TcpListener', 'tcp.release_listener')
+    );
+    when 'Std.Net.Sockets.Native.UdpSocket': Some(
+      Host.HostResourceType('UdpSocket', 'udp.release')
+    );
+    when 'Std.Net.Sockets.Native.TcpStream': Some(
+      Host.HostResourceType('TcpStream', 'tcp.release_stream')
+    );
+    when 'Std.Console.Native.Handle': Some(Host.TerminalType());
+    when 'Std.Process.Native.Handle': Some(Process.HandleType());
+    when 'Std.Process.Native.SignalSubscription': Some(Process.SignalType());
+    when 'Std.Process.Native.Event': Some(ProcessTypes.ResolveNext().EventType);
+    else None;
+  end case;
+end function;
+
+function Compound(Shape: Types.TypeInfo; Parts: array of int64; Position: int64): option of int64;
+begin
+  const Size: int64 := Parts.Length();
+  const Tag: Types.Kind := Shape.Tag;
+  if (Tag = Types.Kind.ArrayValue) and (Size = 1) then
+    if Shape.Name <> '' then
+      return Some(CLayout.FixedArray(Parts[0], Types.FixedLength(Shape)));
+    end if;
+
+    return Some(Ir.InternType(Wire.KindArray, Parts[0], 0));
+  elsif (Tag = Types.Kind.OptionValue) and (Size = 1) then
+    return Some(Ir.InternType(Wire.KindOption, Parts[0], 0));
+  elsif (Tag = Types.Kind.ForeignPointer) and (Size = 1) then
+    return Some(Ir.InternType(Wire.KindCPointer, Parts[0], 0));
+  elsif (Tag = Types.Kind.DictionaryValue) and (Size = 2) then
+    return Some(Ir.InternType(Wire.KindDictionary, Parts[0], Parts[1]));
+  elsif (Tag = Types.Kind.ResultValue) and (Size = 2) then
+    return Some(Ir.InternType(Wire.KindResult, Parts[0], Parts[1]));
+  elsif (Tag = Types.Kind.Callable) and (Size > 0) and (Shape.Borrows.Length() = Size - 1) then
+    var Parameters: array of int64 := array.CreateFilled(Size - 1, Wire.VoidType);
+    var Modes: array of int64 := array.CreateFilled(Size - 1, Wire.ModeValue);
+    for At: int64 := 0 to Size - 2 do
+      const Owned: boolean := Ir.TypeOwns(Parts[At]);
+      Parameters[At] := Parts[At];
+      Modes[At] := if Shape.Borrows[At] then
+        Wire.ModeVar
+      elsif Owned then
+        Wire.ModeResource
+      else
+        Wire.ModeValue
+      end if;
+    end for;
+
+    const Prefix: int64 := if Shape.Name = '...' then
+      Size - 1
+    else
+      0
+    end if;
+    return Some(Ir.CallSignature(Parts[Size - 1], Parameters, Modes, Prefix));
+  end if;
+
+  return None;
+end function;
+
+// Lower Id from the checked type table into the active image. Position locates diagnostics.
+// Return None for unresolved types or nominal declarations that have no image layout yet.
+public function Layout(
+  World: Model.WorkspaceSemantics;
+  Id: int64;
+  Position: int64
+): option of int64;
+begin
+  if Id = Types.Pending then
+    return None;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(World.TypeTable, Id);
+  const Tag: Types.Kind := Shape.Tag;
+  if Tag = Types.Kind.TypeParameter then
+    const Name: string := Model.SymbolAt(World, Shape.Declaration).Name;
+    if not (Name in Generics.TypeBindings) then
+      return None;
+    end if;
+
+    return Some(Generics.TypeBindings[Name]);
+  elsif Tag = Types.Kind.VoidValue then
+    return Some(Wire.VoidType);
+  elsif Tag = Types.Kind.BoolValue then
+    return Some(Wire.BooleanType);
+  elsif Tag = Types.Kind.TextValue then
+    return Some(Wire.StringType);
+  elsif Tag = Types.Kind.CharValue then
+    return Some(Wire.CharType);
+  elsif Tag = Types.Kind.AddressValue then
+    return Some(Wire.AddressType);
+  elsif Tag in [Types.Kind.IntegerValue, Types.Kind.FractionValue] then
+    return Symbols.NumericTypeByName(Shape.Name);
+  elsif Tag <> Types.Kind.Instance then
+    if Shape.Declaration >= 0 then
+      return Symbols.LookupNamedType(Key(World, Shape.Declaration));
+    end if;
+
+    if Tag in [Types.Kind.OpaqueValue, Types.Kind.ErrorValue, Types.Kind.RecordValue] then
+      return HostLayout(Shape.Name);
+    end if;
+  end if;
+
+  var Parts: array of int64 := array.CreateFilled(Shape.Parts.Length(), Wire.VoidType);
+  for At: int64 := 0 to Shape.Parts.Length() - 1 do
+    case Layout(World, Shape.Parts[At], Position) of
+      when Some(const Described: int64):
+        Parts[At] := Described;
+      when None:
+        return None;
+    end case;
+  end for;
+
+  if (Tag = Types.Kind.Instance) and (Shape.Declaration >= 0) then
+    const Template: string := Key(World, Shape.Declaration);
+    if not (Template in Generics.GenericTypes) then
+      return None;
+    end if;
+
+    return Some(Generics.InstantiateType(Template, Parts, Position));
+  end if;
+
+  return Compound(Shape, Parts, Position);
+end function;
+
+// Look up a type name in the current specialization before trying the unit scope.
+public function NamedType(LookupKey: string): option of int64;
+begin
+  if LookupKey in Generics.TypeBindings then
+    return Some(Generics.TypeBindings[LookupKey]);
+  end if;
+
+  return Symbols.LookupNamedType(LookupKey);
+end function;
+
+end unit;
+

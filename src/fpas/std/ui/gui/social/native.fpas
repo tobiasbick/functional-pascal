@@ -1,0 +1,316 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/social.md)
+
+unit Std.Ui.Gui.Social.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Social as S;
+
+library Cui 'cui';
+
+// Chat settings and values.
+@C.Layout
+public type Chat = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Mine field.
+  public Mine: boolean := false;
+  // Author field.
+  public Author: option of cpointer of C.Char := None;
+  // Time field.
+  public Time: option of cpointer of C.Char := None;
+  // Status field.
+  public Status: option of cpointer of C.Char := None;
+  // Grouped field.
+  public Grouped: boolean := false;
+  // Last field.
+  public Last: boolean := false;
+  // Avatar field.
+  public Avatar: uint64 := 0;
+  // Markdown field.
+  public Markdown: boolean := false;
+  // ResultPtr field.
+  public ResultPtr: option of cpointer of C.Untyped := None;
+end record;
+
+// CommentOptions settings and values.
+@C.Layout
+public type CommentOptions = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Time field.
+  public Time: option of cpointer of C.Char := None;
+  // Depth field.
+  public Depth: int32 := 0;
+  // Likes field.
+  public Likes: cpointer of int32;
+  // Liked field.
+  public Liked: cpointer of boolean;
+  // Edited field.
+  public Edited: boolean := false;
+  // Badge field.
+  public Badge: option of cpointer of C.Char := None;
+end record;
+
+// Person settings and values.
+@C.Layout
+public type Person = record
+  // Name field.
+  public Name: cpointer of C.Char;
+  // Color field.
+  public Color: Raw.Color;
+  // Avatar field.
+  public Avatar: uint64 := 0;
+  // Idle field.
+  public Idle: boolean := false;
+end record;
+
+// NumberOptions settings and values.
+@C.Layout
+public type NumberOptions = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Pattern field.
+  public Pattern: cpointer of C.Char;
+  // Points field.
+  public Points: float32 := 0.0;
+  // Typeface field.
+  public Typeface: Nav.Font := Nav.Font.Display;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+  // GroupThousands field.
+  public GroupThousands: boolean := false;
+end record;
+
+// Metric settings and values.
+@C.Layout
+public type Metric = record
+  // Label field.
+  public Label: cpointer of C.Char;
+  // Value field.
+  public Value: option of cpointer of C.Char;
+  // Delta field.
+  public Delta: float32 := 0.0;
+  // Lower field.
+  public Lower: boolean := false;
+end record;
+
+// Strip settings and values.
+@C.Layout
+public type Strip = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Speed field.
+  public Speed: float32 := 0.0;
+  // Height field.
+  public Height: float32 := 0.0;
+end record;
+
+// Tour settings and values.
+@C.Layout
+public type Tour = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Height field.
+  public Height: float32 := 0.0;
+  // Advance field.
+  public Advance: float32 := 0.0;
+  // Gap field.
+  public Gap: float32 := 0.0;
+  // NoArrows field.
+  public NoArrows: boolean := false;
+  // NoDots field.
+  public NoDots: boolean := false;
+  // Loop field.
+  public Loop: boolean := false;
+end record;
+
+// Stack settings and values.
+@C.Layout
+public type Stack = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: float32 := 0.0;
+  // Visible field.
+  public Visible: int32 := 0;
+end record;
+
+// Viewer settings and values.
+@C.Layout
+public type Viewer = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: Raw.Extent := Raw.Extent();
+  // MaxZoom field.
+  public MaxZoom: float32 := 0.0;
+  // NoToolbar field.
+  public NoToolbar: boolean := false;
+  // Checkerboard field.
+  public Checkerboard: boolean := false;
+end record;
+
+// Crop settings and values.
+@C.Layout
+public type Crop = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: Raw.Extent := Raw.Extent();
+  // Aspect field.
+  public Aspect: float32 := 0.0;
+  // RoundMask field.
+  public RoundMask: boolean := false;
+  // Minimum field.
+  public Minimum: float32 := 0.0;
+end record;
+
+// Comparison settings and values.
+@C.Layout
+public type Comparison = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: float32 := 0.0;
+  // BeforeLabel field.
+  public BeforeLabel: option of cpointer of C.Char := None;
+  // AfterLabel field.
+  public AfterLabel: option of cpointer of C.Char := None;
+  // Aspect field.
+  public Aspect: float32 := 0.0;
+end record;
+
+// Call cui_chat_divider with the native frame arguments.
+public procedure Divider(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char
+) external Cui name 'cui_chat_divider';
+
+// Call cui_typing_indicator with the native frame arguments.
+public procedure Typing(
+  Ui: Raw.Context;
+  Name: cpointer of C.Char
+) external Cui name 'cui_typing_indicator';
+
+// Call cui_chat_message_ex with the native frame arguments.
+public procedure Bubble(
+  Ui: Raw.Context;
+  Body: cpointer of C.Char;
+  Options: cpointer of Chat
+) external Cui name 'cui_chat_message_ex';
+
+// Call cui_comment_ex with the native frame arguments and return its interaction result.
+public function Comment(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Author: cpointer of C.Char;
+  Body: cpointer of C.Char;
+  Options: cpointer of CommentOptions
+): int32 external Cui name 'cui_comment_ex';
+
+// Call cui_presence with the native frame arguments.
+public procedure Presence(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Users: cpointer of Person;
+  Count: int32;
+  Maximum: int32;
+  Size: float32
+) external Cui name 'cui_presence';
+
+// Call cui_counter_ex with the native frame arguments.
+public procedure Counter(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Value: float64;
+  Options: cpointer of NumberOptions
+) external Cui name 'cui_counter_ex';
+
+// Call cui_ticker_ex with the native frame arguments.
+public procedure Ticker(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Figures: cpointer of Metric;
+  Count: int32;
+  Options: cpointer of Strip
+) external Cui name 'cui_ticker_ex';
+
+// Call cui_carousel_begin with the native frame arguments and return its interaction result.
+public function Carousel(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Count: int32;
+  Index: cpointer of int32;
+  Options: cpointer of Tour
+): boolean external Cui name 'cui_carousel_begin';
+
+// Call cui_carousel_slide_begin with the native frame arguments.
+public procedure Slide(Ui: Raw.Context) external Cui name 'cui_carousel_slide_begin';
+
+// Call cui_carousel_slide_end with the native frame arguments.
+public procedure EndSlide(Ui: Raw.Context) external Cui name 'cui_carousel_slide_end';
+
+// Call cui_carousel_end with the native frame arguments.
+public procedure EndCarousel(Ui: Raw.Context) external Cui name 'cui_carousel_end';
+
+// Call cui_card_stack_begin with the native frame arguments.
+public procedure Deck(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Count: int32;
+  Options: cpointer of Stack
+) external Cui name 'cui_card_stack_begin';
+
+// Call cui_card_stack_item_begin with the native frame arguments.
+public procedure Card(Ui: Raw.Context; Depth: int32) external Cui name 'cui_card_stack_item_begin';
+
+// Call cui_card_stack_item_end with the native frame arguments.
+public procedure EndCard(Ui: Raw.Context) external Cui name 'cui_card_stack_item_end';
+
+// Call cui_card_stack_end with the native frame arguments and return its interaction result.
+public function EndDeck(Ui: Raw.Context): int32 external Cui name 'cui_card_stack_end';
+
+// Call cui_image_viewer_ex with the native frame arguments and return its interaction result.
+public function Inspect(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Texture: uint64;
+  Width: int32;
+  Height: int32;
+  Value: cpointer of S.Camera;
+  Options: cpointer of Viewer
+): boolean external Cui name 'cui_image_viewer_ex';
+
+// Call cui_cropper_ex with the native frame arguments and return its interaction result.
+public function SelectCrop(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Texture: uint64;
+  Width: int32;
+  Height: int32;
+  Value: cpointer of S.Region;
+  Options: cpointer of Crop
+): boolean external Cui name 'cui_cropper_ex';
+
+// Call cui_image_compare_ex with the native frame arguments and return its interaction result.
+public function Compare(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Before: uint64;
+  After: uint64;
+  Position: cpointer of float32;
+  Options: cpointer of Comparison
+): boolean external Cui name 'cui_image_compare_ex';
+
+end unit;
+

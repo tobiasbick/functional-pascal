@@ -1,0 +1,446 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Patterns.Coverage;
+
+uses Compiler.Semantic.Expressions.Patterns.Heads as Heads;
+uses Compiler.Semantic.Expressions.Patterns.Spans as Spans;
+uses Compiler.Semantic.Expressions.Patterns.Values as Values;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins.Values as BuiltinValues;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// One constructor of a closed domain. Fields hold the constructor's ordered payload types.
+type Constructor = record
+  public Tag: string;
+  public Backing: option of int64 := None;
+  public Fields: array of int64 := [];
+  public Labels: array of string := [];
+end record;
+
+type Column = record
+  public Id: int64 := -1;
+  public TypeId: int64;
+end record;
+
+function Domain(var State: Model.WorkspaceSemantics; Id: int64): array of Constructor;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Tag = Types.Kind.BoolValue then
+    return [Constructor(Tag := 'false'), Constructor(Tag := 'true')];
+  end if;
+
+  if (Shape.Tag = Types.Kind.OptionValue) and (Shape.Parts.Length() = 1) then
+    return [
+      Constructor(Tag := 'None'),
+      Constructor(Tag := 'Some', Fields := [Shape.Parts[0]], Labels := ['Value'])
+    ];
+  end if;
+
+  if (Shape.Tag = Types.Kind.ResultValue) and (Shape.Parts.Length() = 2) then
+    return [
+      Constructor(Tag := 'Ok', Fields := [Shape.Parts[0]], Labels := ['Value']),
+      Constructor(Tag := 'Error', Fields := [Shape.Parts[1]], Labels := ['Value'])
+    ];
+  end if;
+
+  if Shape.Declaration < 0 then
+    var Variants: array of Constructor := [];
+    for Name: string in BuiltinValues.HostVariants(State, Id) do
+      Variants := Variants + [Constructor(Tag := Name)];
+    end for;
+
+    return Variants;
+  end if;
+  const Head: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  const Bound: Generics.Arguments := Generics.Receiver(State, Id);
+  var Cases: array of Constructor := [];
+  for Name: string in Head.Members do
+    const Entry: Model.Symbol := Model.SymbolAt(State, Head.Members[Name]);
+    if Entry.Kind <> Model.SymbolKind.EnumVariant then
+      continue;
+    end if;
+    var Fields: array of int64 := [];
+    var Labels: array of string := [];
+    for ParamId: int64 in Entry.Parameters do
+      const Param: Model.Symbol := Model.SymbolAt(State, ParamId);
+      Fields := Fields + [Generics.Substitute(var State, Param.TypeId, Bound)];
+      Labels := Labels + [Param.Name];
+    end for;
+
+    Cases := Cases + [
+      Constructor(Tag := Name, Backing := Entry.EnumBacking, Fields := Fields, Labels := Labels)
+    ];
+  end for;
+
+  return Cases;
+end function;
+
+function Wildcard(UnitData: Model.UnitSemantics; Pattern: Column): boolean;
+begin
+  if Pattern.Id < 0 then
+    return true;
+  end if;
+  const Tag: Nodes.Kind := Model.NodeAt(UnitData, Pattern.Id).Tag;
+  return Tag in [Nodes.Kind.BindPattern, Nodes.Kind.IgnorePattern];
+end function;
+
+function TagName(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Pattern: Column
+): string;
+begin
+  const Variant: int64 := Values.Variant(State, UnitData, Pattern.Id);
+  if Variant >= 0 then
+    return Model.SymbolAt(State, Variant).Name;
+  end if;
+
+  if Types.Read(State.TypeTable, Pattern.TypeId).Tag = Types.Kind.BoolValue then
+    return if Values.Read(State, UnitData, Pattern.Id, Pattern.TypeId).Value = Values.Scalar() then
+      'false'
+    else
+      'true'
+    end if;
+  end if;
+
+  const HostName: string := Values.HostVariant(State, UnitData, Pattern.Id, Pattern.TypeId);
+  return if HostName <> '' then
+    HostName
+  else
+    Model.NodeAt(UnitData, Pattern.Id).Name
+  end if;
+end function;
+
+function Tail(Row: array of Column): array of Column;
+begin
+  var Remaining: array of Column := [];
+  for Slot: int64 := 1 to Row.Length() - 1 do
+    Remaining := Remaining + [Row[Slot]];
+  end for;
+
+  return Remaining;
+end function;
+
+function Projections(
+  UnitData: Model.UnitSemantics;
+  Pattern: Column;
+  Form: Constructor
+): array of Column;
+begin
+  var Fields: array of Column := [];
+  for TypeId: int64 in Form.Fields do
+    Fields := Fields + [Column(TypeId := TypeId)];
+  end for;
+
+  if Wildcard(UnitData, Pattern) then
+    return Fields;
+  end if;
+  const Root: Nodes.Node := Model.NodeAt(UnitData, Pattern.Id);
+  var Id: int64 := Root.FirstChild;
+  var Slot: int64 := 0;
+  while (Id >= 0) and (Slot < Fields.Length()) do
+    const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    var At: int64 := Slot;
+    var PatternId: int64 := Id;
+    if Item.Tag = Nodes.Kind.FieldPattern then
+      for LabelIndex: int64 := 0 to Form.Labels.Length() - 1 do
+        if Form.Labels[LabelIndex] = Item.Name then
+          At := LabelIndex;
+          break;
+        end if;
+      end for;
+
+      PatternId := Item.FirstChild;
+    end if;
+
+    Fields[At] := Column(Id := PatternId, TypeId := Form.Fields[At]);
+    Id := Item.NextSibling;
+    Slot := Slot + 1;
+  end while;
+
+  return Fields;
+end function;
+
+function Backing(Cases: array of Constructor; Tag: string): option of int64;
+begin
+  for Form: Constructor in Cases do
+    if Form.Tag = Tag then
+      return Form.Backing;
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function Matches(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Pattern: Column;
+  Form: Constructor;
+  Cases: array of Constructor
+): boolean;
+begin
+  if Wildcard(UnitData, Pattern) then
+    return true;
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Pattern.Id);
+  if Node.Tag <> Nodes.Kind.RangePattern then
+    return TagName(State, UnitData, Pattern) = Form.Tag;
+  end if;
+  const Left: Column := Column(Id := Node.FirstChild, TypeId := Pattern.TypeId);
+  const Right: Column := Column(Id := Node.LastChild, TypeId := Pattern.TypeId);
+  const Low: option of int64 := Backing(Cases, TagName(State, UnitData, Left));
+  const High: option of int64 := Backing(Cases, TagName(State, UnitData, Right));
+  case Form.Backing of
+    when Some(const Value: int64):
+      case Low of
+        when Some(const First: int64):
+          case High of
+            when Some(const Last: int64):
+              return (Value >= First) and (Value <= Last);
+            when None:
+              return false;
+          end case;
+        when None:
+          return false;
+      end case;
+    when None:
+      return false;
+  end case;
+end function;
+
+function Specialize(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Rows: array of array of Column;
+  Form: Constructor;
+  Cases: array of Constructor
+): array of array of Column;
+begin
+  var Filtered: array of array of Column := [];
+  for Row: array of Column in Rows do
+    const First: Column := Row[0];
+    if Matches(State, UnitData, First, Form, Cases) then
+      Filtered := Filtered + [Projections(UnitData, First, Form) + Tail(Row)];
+    end if;
+  end for;
+
+  return Filtered;
+end function;
+
+function Defaults(
+  UnitData: Model.UnitSemantics;
+  Rows: array of array of Column
+): array of array of Column;
+begin
+  var Filtered: array of array of Column := [];
+  for Row: array of Column in Rows do
+    if Wildcard(UnitData, Row[0]) then
+      Filtered := Filtered + [Tail(Row)];
+    end if;
+  end for;
+
+  return Filtered;
+end function;
+
+function SameLiteral(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Left: Column;
+  Right: Column
+): boolean;
+begin
+  return Values.Read(State, UnitData, Left.Id, Left.TypeId) = Values.Read(
+    State,
+    UnitData,
+    Right.Id,
+    Right.TypeId
+  );
+end function;
+
+function Covered(
+  var State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Query: array of Column;
+  Rows: array of array of Column
+): boolean;
+begin
+  if Rows.Length() = 0 then
+    return false;
+  end if;
+
+  if Query.Length() = 0 then
+    return true;
+  end if;
+  const First: Column := Query[0];
+  const Remaining: array of Column := Tail(Query);
+  const Common: array of array of Column := Defaults(UnitData, Rows);
+  if Covered(var State, UnitData, Remaining, Common) then
+    return true;
+  end if;
+  const Cases: array of Constructor := Domain(var State, First.TypeId);
+  if not Wildcard(UnitData, First) then
+    var Matched: boolean := false;
+    for Form: Constructor in Cases do
+      if Matches(State, UnitData, First, Form, Cases) then
+        Matched := true;
+        const Matching: array of array of Column := Specialize(State, UnitData, Rows, Form, Cases);
+        if not Covered(
+          var State,
+          UnitData,
+          Projections(UnitData, First, Form) + Remaining,
+          Matching
+        )
+        then
+          return false;
+        end if;
+      end if;
+    end for;
+
+    if Matched then
+      return true;
+    end if;
+    var LiteralRows: array of array of Column := Common;
+    for Row: array of Column in Rows do
+      if not Wildcard(UnitData, Row[0]) and SameLiteral(State, UnitData, First, Row[0]) then
+        LiteralRows := LiteralRows + [Tail(Row)];
+      end if;
+    end for;
+
+    return Covered(var State, UnitData, Remaining, LiteralRows);
+  end if;
+
+  if Cases.Length() = 0 then
+    return false;
+  end if;
+
+  for Form: Constructor in Cases do
+    const Matching: array of array of Column := Specialize(State, UnitData, Rows, Form, Cases);
+    if not Covered(
+      var State,
+      UnitData,
+      Projections(UnitData, First, Form) + Remaining,
+      Matching
+    )
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return whether Labels cover the entire subject, or the specific QueryId when it is present.
+public function Includes(
+  var State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Subject: int64;
+  Labels: array of int64;
+  QueryId: int64
+): boolean;
+begin
+  var Rows: array of array of Column := [];
+  for LabelId: int64 in Labels do
+    Rows := Rows + [[Column(Id := LabelId, TypeId := Subject)]];
+  end for;
+
+  return Covered(var State, UnitData, [Column(Id := QueryId, TypeId := Subject)], Rows);
+end function;
+
+// Return whether the labels in Prior match every value of the subrange or boolean type Subject.
+function ScalarsComplete(
+  State: Model.WorkspaceSemantics;
+  Subject: int64;
+  Prior: array of Spans.Span
+): boolean;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Subject);
+  const Form: Types.Kind := Values.ScalarKind(State, Subject);
+  const IsBool: boolean := Form = Types.Kind.BoolValue;
+  const Low: int64 := if IsBool then
+    0
+  else
+    Shape.Lowest
+  end if;
+  const High: int64 := if IsBool then
+    1
+  else
+    Shape.Highest
+  end if;
+  return Spans.Covered(
+    Spans.Span(
+      Low := Values.Scalar(Number := Constants.FromInt64(Low)),
+      High := Values.Scalar(Number := Constants.FromInt64(High))
+    ),
+    Prior,
+    Form
+  );
+end function;
+
+// Return the diagnostic message for missing coverage of Subject, or an empty string. Seen holds the
+// labels of a tagged subject, and Prior holds the labels of a scalar subject.
+public function CaseCoverageMessage(
+  var State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Subject: int64;
+  Seen: array of int64;
+  Prior: array of Spans.Span;
+  ElseAt: int64
+): string;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Subject);
+  const Form: Types.Kind := Values.ScalarKind(State, Subject);
+  if (Form = Types.Kind.BoolValue) or (Shape.Tag = Types.Kind.SubrangeValue) then
+    const Name: string := if Form = Types.Kind.BoolValue then
+      'Boolean'
+    else
+      'Subrange'
+    end if;
+    return if ElseAt >= 0 then
+      Name + ' case cannot have else'
+    elsif ScalarsComplete(State, Subject, Prior) then
+      ''
+    elsif Form = Types.Kind.BoolValue then
+      'Boolean case must cover true and false'
+    else
+      'Subrange case must cover every value in the range'
+    end if;
+  end if;
+
+  if Form <> Types.Kind.Unknown then
+    return if ElseAt < 0 then
+      'Expected else'
+    else
+      ''
+    end if;
+  end if;
+
+  if ElseAt >= 0 then
+    return Heads.TaggedKind(State, Subject) + ' case cannot have else';
+  end if;
+
+  if Includes(var State, UnitData, Subject, Seen, -1) then
+    return '';
+  end if;
+
+  var HasPayload: boolean := false;
+  for Entry: Constructor in Domain(var State, Subject) do
+    HasPayload := HasPayload or (Entry.Fields.Length() > 0);
+  end for;
+
+  return if Shape.Tag = Types.Kind.OptionValue then
+    'Option case must cover Some and None'
+  elsif Shape.Tag = Types.Kind.ResultValue then
+    'Result case must cover Ok and Error'
+  elsif not HasPayload then
+    'Enum case must cover every variant'
+  else
+    'Enum case must cover every variant and all payload combinations'
+  end if;
+end function;
+
+end unit;
+

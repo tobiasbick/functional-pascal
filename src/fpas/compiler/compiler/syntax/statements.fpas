@@ -1,0 +1,375 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#syntax)
+
+unit Compiler.Syntax.Statements;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Numerics.Digits as Digits;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Text as Text;
+uses Compiler.Syntax.Cursor as Cursor;
+uses Compiler.Syntax.Expressions as Expr;
+uses Compiler.Syntax.Links as Links;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Patterns as Patterns;
+uses Compiler.Syntax.Types as Types;
+
+procedure BindingType(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Id: int64
+);
+begin
+  if Cursor.Accept(var Input, ':') then
+    const Described: int64 := Types.Read(var Input, true, Expr.ReadTerm, Body);
+    Links.Attach(Input.Edges, Id, Described);
+  else
+    Cursor.Problem(var Input, 'Expected : before the binding type.');
+  end if;
+end procedure;
+
+// Read a const or var declaration into Id, including its type and initializer.
+public procedure Binding(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Id: int64
+);
+begin
+  Cursor.Advance(var Input);
+  const Ident: Tokens.Token := Cursor.Name(var Input, false);
+  Cursor.LabelNode(var Input, Id, Ident, Ident.Word);
+  const HasColon: boolean := Cursor.At(Input, ':') and (Cursor.PeekWord(Input) = ':=');
+  if HasColon or Cursor.At(Input, ':=') then
+    const Position: int64 := if HasColon then
+      Cursor.NextPast(Input)
+    else
+      Ident.Past
+    end if;
+    if HasColon then
+      Cursor.Advance(var Input);
+    end if;
+    // The complete initializer still has a safe expression tree for semantic analysis.
+    var Issue: Diagnostics.Diagnostic := Diagnostics.NextRange(
+      Input.Problems, Input.Document.Path, Input.Document.Text, Position, Position,
+      if HasColon then
+        'Expected a binding type.'
+      else
+        'Expected : before the binding type.'
+      end if, Codes.Syntax, 'parse'
+    );
+    Issue.Expected := Some(
+      Diagnostics.Expectation(Kind := 'binding-type', Expected := [], Found := ':=')
+    );
+    Input.Problems := Input.Problems + [Issue];
+  else
+    BindingType(var Input, Body, Id);
+  end if;
+
+  Cursor.Initializer(var Input);
+  const ValueNode: int64 := Expr.Read(var Input, Body);
+  Links.Attach(Input.Edges, Id, ValueNode);
+end procedure;
+
+// Append statements through the next enclosing delimiter to Parent.
+public procedure List(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Parent: int64
+);
+begin
+  while not Cursor.Ended(Input) and not (Input.Word in [
+    'end',
+    'else',
+    'elsif',
+    'when',
+    'until'
+  ]) do
+    const Before: int64 := Cursor.First(Input);
+    const Id: int64 := Read(var Input, Body);
+    Links.Attach(Input.Edges, Parent, Id);
+    Cursor.Recover(var Input, Before);
+  end while;
+end procedure;
+
+function ControlBlock(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Block);
+  List(var Input, Body, Id);
+  if Links.FirstChild(Input.Edges, Id) < 0 then
+    Cursor.Problem(var Input, 'A body needs a statement; write null; for none');
+  end if;
+
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+// Parse the begin/end block. The caller consumes any enclosing semicolon.
+public function Block(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Block);
+  Cursor.SetModifier(var Input, Id, 'begin');
+  Cursor.Expect(var Input, 'begin');
+  List(var Input, Body, Id);
+  Cursor.Expect(var Input, 'end');
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+procedure ValueChild(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Id: int64
+);
+begin
+  const Child: int64 := Expr.Read(var Input, Body);
+  Links.Attach(Input.Edges, Id, Child);
+end procedure;
+
+procedure BodyChild(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Id: int64
+);
+begin
+  const Child: int64 := ControlBlock(var Input, Body);
+  Links.Attach(Input.Edges, Id, Child);
+end procedure;
+
+procedure Conditional(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Id: int64
+);
+begin
+  repeat
+    const Marker: string := Input.Word;
+    const Branch: int64 := Cursor.TakeNode(var Input, Nodes.Kind.Branch, -1);
+    if Marker <> 'else' then
+      ValueChild(var Input, Body, Branch);
+      Cursor.Expect(var Input, 'then');
+    end if;
+
+    BodyChild(var Input, Body, Branch);
+    Links.Close(Input.Edges, Branch);
+    Links.Attach(Input.Edges, Id, Branch);
+    if Marker = 'else' then
+      break;
+    end if;
+  until not (Input.Word in ['elsif', 'else']);
+
+  Cursor.Expect(var Input, 'end');
+  Cursor.Expect(var Input, 'if');
+end procedure;
+
+procedure Selection(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Id: int64
+);
+begin
+  Cursor.Advance(var Input);
+  ValueChild(var Input, Body, Id);
+  Cursor.Expect(var Input, 'of');
+  var Previous: string := '';
+  while Patterns.NextArm(var Input, var Previous) do
+    const Marker: string := Input.Word;
+    const Arm: int64 := Cursor.TakeNode(var Input, Nodes.Kind.Arm, -1);
+    if Marker = 'when' then
+      Patterns.Labels(var Input, Arm, Expr.Read, Expr.ReadTerm, Body);
+      if Cursor.Accept(var Input, 'if') then
+        ValueChild(var Input, Body, Arm);
+      end if;
+
+      Cursor.Expect(var Input, ':');
+    end if;
+
+    BodyChild(var Input, Body, Arm);
+    Links.Close(Input.Edges, Arm);
+    Links.Attach(Input.Edges, Id, Arm);
+  end while;
+
+  Cursor.Expect(var Input, 'end');
+  Cursor.Expect(var Input, 'case');
+end procedure;
+
+procedure ForHeader(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Id: int64
+);
+begin
+  const Ident: Tokens.Token := Cursor.Name(var Input, false);
+  Cursor.LabelNode(var Input, Id, Ident, Ident.Word);
+  BindingType(var Input, Body, Id);
+  var Direction: string := 'in';
+  if Cursor.Accept(var Input, 'in') then
+    ValueChild(var Input, Body, Id);
+    if Cursor.At(Input, '..') then
+      Cursor.Problem(var Input, 'Use := Low to High for a counted loop. Use in for iterables.');
+      Cursor.Advance(var Input);
+      Direction := 'to';
+      ValueChild(var Input, Body, Id);
+    end if;
+  else
+    Cursor.Expect(var Input, ':=');
+    ValueChild(var Input, Body, Id);
+    Direction := Input.Word;
+    if not Cursor.Accept(var Input, 'downto') then
+      Cursor.Expect(var Input, 'to');
+    end if;
+
+    ValueChild(var Input, Body, Id);
+  end if;
+
+  Cursor.SetModifier(var Input, Id, Direction);
+end procedure;
+
+procedure Loop(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Id: int64
+);
+begin
+  const Marker: string := Input.Word;
+  Cursor.Advance(var Input);
+  if Marker = 'repeat' then
+    BodyChild(var Input, Body, Id);
+    Cursor.Expect(var Input, 'until');
+    ValueChild(var Input, Body, Id);
+    return;
+  end if;
+
+  if Marker = 'for' then
+    ForHeader(var Input, Body, Id);
+  else
+    ValueChild(var Input, Body, Id);
+  end if;
+
+  Cursor.Expect(var Input, 'do');
+  BodyChild(var Input, Body, Id);
+  Cursor.Expect(var Input, 'end');
+  Cursor.Expect(var Input, Marker);
+end procedure;
+
+procedure ParallelBlock(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64;
+  Id: int64
+);
+begin
+  Cursor.Advance(var Input);
+  if Cursor.Accept(var Input, 'cpu') then
+    if Input.Tag = Tokens.Kind.Number then
+      const Word: string := Text.Decode(
+        Input.Document.Text,
+        Cursor.First(Input),
+        Cursor.NextPast(Input)
+      );
+      if Digits.CpuPercent(Word) = 0 then
+        Cursor.Problem(var Input, 'CPU percentage must be a decimal integer from 1 to 100');
+      end if;
+
+      Cursor.SetModifier(var Input, Id, Word);
+      Cursor.Advance(var Input);
+    else
+      Cursor.Problem(var Input, 'Expected a CPU percentage from 1 to 100');
+    end if;
+
+    Cursor.Expect(var Input, '%');
+  end if;
+
+  if not Cursor.At(Input, 'const') then
+    Cursor.Problem(var Input, 'Expected const');
+  end if;
+
+  while Cursor.At(Input, 'const') do
+    const Child: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.ConstStmt);
+    Binding(var Input, Body, Child);
+    Cursor.Expect(var Input, ';');
+    Links.Close(Input.Edges, Child);
+    Links.Attach(Input.Edges, Id, Child);
+  end while;
+
+  Cursor.Expect(var Input, 'end');
+  Cursor.Expect(var Input, 'parallel');
+end procedure;
+
+function Read(
+  var Input: Cursor.State;
+  Body: function(var State: Cursor.State; Closing: string): int64
+): int64;
+begin
+  const Marker: string := Input.Word;
+  if Marker = 'begin' then
+    const Id: int64 := Block(var Input, Body);
+    Cursor.Expect(var Input, ';');
+    Links.Close(Input.Edges, Id);
+    return Id;
+  end if;
+  const Tag: Nodes.Kind := case Marker of
+    when 'const': Nodes.Kind.ConstStmt;
+    when 'var': Nodes.Kind.VarStmt;
+    when 'using': Nodes.Kind.UsingStmt;
+    when 'if': Nodes.Kind.IfStmt;
+    when 'case': Nodes.Kind.CaseStmt;
+    when 'for': Nodes.Kind.ForStmt;
+    when 'while': Nodes.Kind.WhileStmt;
+    when 'repeat': Nodes.Kind.RepeatStmt;
+    when 'parallel': Nodes.Kind.ParallelStmt;
+    when 'return': Nodes.Kind.ReturnStmt;
+    when 'discard': Nodes.Kind.DiscardStmt;
+    when 'panic': Nodes.Kind.PanicStmt;
+    when 'null': Nodes.Kind.NullStmt;
+    when 'break': Nodes.Kind.BreakStmt;
+    when 'continue': Nodes.Kind.ContinueStmt;
+    else Nodes.Kind.Access;
+  end case;
+  const Id: int64 := Links.BeginNode(Input.Edges, Tag);
+  case Marker of
+    when 'if', 'case', 'for', 'while', 'repeat':
+      Cursor.Enter(var Input, Id);
+      if Marker = 'if' then
+        Conditional(var Input, Body, Id);
+      elsif Marker = 'case' then
+        Selection(var Input, Body, Id);
+      else
+        Loop(var Input, Body, Id);
+      end if;
+
+      Cursor.Leave(var Input);
+    when 'const', 'var', 'using':
+      if Marker = 'using' then
+        Cursor.Advance(var Input);
+      end if;
+
+      Binding(var Input, Body, Id);
+    when 'parallel':
+      ParallelBlock(var Input, Body, Id);
+    when 'break', 'continue', 'null':
+      Cursor.Advance(var Input);
+    when 'discard', 'panic', 'return':
+      Cursor.Advance(var Input);
+      if Marker <> 'return' or not Cursor.At(Input, ';') then
+        ValueChild(var Input, Body, Id);
+      end if;
+    else
+      ValueChild(var Input, Body, Id);
+      if Cursor.Accept(var Input, ':=') then
+        Links.SetTag(Input.Edges, Id, Nodes.Kind.Assign);
+        ValueChild(var Input, Body, Id);
+      end if;
+  end case;
+
+  Cursor.StatementEnd(var Input);
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+end unit;
+

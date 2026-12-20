@@ -1,0 +1,307 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-child-processes.md#linux-process-groups)
+
+unit Native.Runtime.Host.Children.Posix.Group;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Children.Posix.Signals as Signals;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Files;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+public function Pipe2(Ends: Mem.Address; Flags: int32): int32 external LibC name 'pipe2';
+
+// Change descriptor flags or query whether a descriptor is open.
+@Rt.Routine
+public function Control(
+  File: int32;
+  Command: int32;
+  Value: int32
+): int32 external LibC name 'fcntl';
+
+@Rt.Routine
+function MaxFiles(Name: int32): int64 external LibC name 'sysconf';
+
+@Rt.Routine
+public function Fork(): int32 external LibC name 'fork';
+
+@Rt.Routine
+function SetGroup(ProcessId: int32; Group: int32): int32 external LibC name 'setpgid';
+
+@Rt.Routine
+function Pid(): int32 external LibC name 'getpid';
+
+@Rt.Routine
+function Dup(File: int32; Target: int32): int32 external LibC name 'dup2';
+
+@Rt.Routine
+function Syscall(
+  Number: int64;
+  First: uint32;
+  Last: uint32;
+  Flags: uint32
+): int64 external LibC name 'syscall';
+
+@Rt.Routine
+public function Read(File: int32; Data: Mem.Address; Size: uint64): int64 external LibC name 'read';
+
+@Rt.Routine
+public procedure ExitProcess(Code: int32) external LibC name '_exit';
+
+// Send Signal to Process. A negative Process selects its process group.
+@Rt.Routine
+public function Kill(Process: int32; Signal: int32): int32 external LibC name 'kill';
+
+@Rt.Routine
+function WaitPid(
+  Process: int32;
+  Status: Mem.Address;
+  Flags: int32
+): int32 external LibC name 'waitpid';
+
+// Convert an encoded descriptor back to its native value. NullAddress denotes -1.
+@Rt.Routine
+public function File(Value: Mem.Address): int32;
+begin
+  if Value = Mem.NullAddress then
+    return cast -1 as int32;
+  end if;
+
+  return cast (Mem.AddressBits(Value) - cast 1 as uint64) as int32;
+end function;
+
+// Read a native descriptor from a pipe pair. The all-ones word denotes an unopened descriptor.
+@Rt.Routine
+public function Descriptor(Ends: Mem.Address; Offset: uint64): int32;
+begin
+  const Word: uint64 := Objects.ReadU32(Ends, Offset);
+  return if Word = cast $ffffffff as uint64 then
+    cast -1 as int32
+  else
+    cast Word as int32
+  end if;
+end function;
+
+// Close a descriptor if present. Return whether the close succeeded.
+@Rt.Routine
+public function Close(Fd: int32): boolean;
+begin
+  return Fd < cast 0 as int32 or Files.Close(Fd) = cast 0 as int32;
+end function;
+
+@Rt.Routine
+function MoveOffStandard(Fd: int32): int32;
+begin
+  if Fd > cast 2 as int32 then
+    return Fd;
+  end if;
+  const Moved: int32 := Control(Fd, cast 1030 as int32, cast 3 as int32); // F_DUPFD_CLOEXEC.
+  if Moved >= cast 0 as int32 then
+    discard Close(Fd);
+  end if;
+
+  return Moved;
+end function;
+
+// Open a close-on-exec pipe and make its parent end nonblocking. Write two int32 descriptors to Ends.
+// Return an errno value on failure and close both descriptors.
+@Rt.Routine
+public function Pipe(Ends: Mem.Address; ParentEnd: uint64): uint64;
+begin
+  if Pipe2(Ends, cast $80000 as int32) <> cast 0 as int32 then
+    return Faults.Last();
+  end if;
+  const First: int32 := cast Objects.ReadU32(Ends, cast 0 as uint64) as int32;
+  const Second: int32 := cast Objects.ReadU32(Ends, cast 4 as uint64) as int32;
+  const ReadEnd: int32 := MoveOffStandard(First);
+  const WriteEnd: int32 := if ReadEnd >= cast 0 as int32 then
+    MoveOffStandard(Second)
+  else
+    cast -1 as int32
+  end if;
+  const Parent: int32 := if ParentEnd = cast 0 as uint64 then
+    ReadEnd
+  else
+    WriteEnd
+  end if;
+  if ReadEnd < cast 0 as int32 or WriteEnd < cast 0 as int32 or Control(
+    Parent,
+    cast 4 as int32,
+    cast $800 as int32
+  ) <> cast 0 as int32
+  then
+    const Code: uint64 := Faults.Last();
+    discard Close(
+      if ReadEnd < cast 0 as int32 then
+        First
+      else
+        ReadEnd
+      end if
+    );
+    discard Close(
+      if WriteEnd < cast 0 as int32 then
+        Second
+      else
+        WriteEnd
+      end if
+    );
+    Mem.StoreU64(Ends, cast 0 as uint64, cast $ffffffffffffffff as uint64);
+    return Code;
+  end if;
+
+  Objects.WriteU32(Ends, cast 0 as uint64, cast ReadEnd as uint64);
+  Objects.WriteU32(Ends, cast 4 as uint64, cast WriteEnd as uint64);
+  return cast 0 as uint64;
+end function;
+
+@Rt.Routine
+procedure Keep(Lifetime: int32; Max: int32; Scratch: Mem.Address; Target: int32);
+begin
+  // After fork, use only async-signal-safe calls and caller-owned scratch.
+  if SetGroup(
+    cast 0 as int32,
+    cast 0 as int32
+  ) <> cast 0 as int32 or Dup(Lifetime, cast 0 as int32) < cast 0 as int32
+  then
+    ExitProcess(cast 1 as int32);
+  end if;
+
+  if Syscall(
+    cast 436 as int64,
+    cast 1 as uint32,
+    cast $ffffffff as uint32,
+    cast 0 as uint32
+  ) <> cast 0 as int64
+  then // close_range.
+    var Handle: int32 := cast 1 as int32;
+    while Handle < Max do
+      discard Close(Handle);
+      Handle := Handle + cast 1 as int32;
+    end while;
+  end if;
+
+  while true do
+    const Count: int64 := Read(cast 0 as int32, Scratch, cast 1 as uint64);
+    if Count = cast 0 as int64 or (Count < cast 0 as int64 and Faults.Last() <>
+      cast 4 as uint64)
+    then
+      break;
+    end if;
+  end while;
+
+  const GroupId: int32 := if Target = cast 0 as int32 then
+    Pid()
+  else
+    Target
+  end if;
+  discard Kill(-GroupId, cast 9 as int32);
+  ExitProcess(cast 1 as int32);
+end procedure;
+
+// Reap Process and optionally write its native status to Status. Retry interrupted waits.
+@Rt.Routine
+public function Wait(Process: int32; Status: Mem.Address): boolean;
+begin
+  while true do
+    const Waited: int32 := WaitPid(Process, Status, cast 0 as int32);
+    if Waited = Process then
+      return true;
+    end if;
+
+    if Waited >= cast 0 as int32 or Faults.Last() <> cast 4 as uint64 then
+      return false;
+    end if;
+  end while;
+
+  return false;
+end function;
+
+// Start the group keeper. On success save its PID and lifetime writer in Child.
+// Scratch holds two signal sets and the two temporary descriptors.
+@Rt.Routine
+public function Start(Child: Mem.Address; Scratch: Mem.Address; Target: int32): uint64;
+begin
+  const Max: int64 := MaxFiles(cast 4 as int32); // _SC_OPEN_MAX.
+  if Max <= cast 2 as int64 or Max > cast 2147483647 as int64 then
+    return cast 22 as uint64;
+  end if;
+  const Ends: Mem.Address := Addressing.At(Scratch, cast 256 as uint64);
+  var Code: uint64 := Pipe(Ends, cast 1 as uint64);
+  if Code <> cast 0 as uint64 then
+    return Code;
+  end if;
+  const ReadEnd: int32 := cast Objects.ReadU32(Ends, cast 0 as uint64) as int32;
+  const WriteEnd: int32 := cast Objects.ReadU32(Ends, cast 4 as uint64) as int32;
+  const Previous: Mem.Address := Addressing.At(Scratch, cast 128 as uint64);
+  discard Signals.Fill(Scratch);
+  const Blocked: int32 := Signals.Mask(cast 0 as int32, Scratch, Previous);
+  if Blocked <> cast 0 as int32 then
+    discard Close(ReadEnd);
+    discard Close(WriteEnd);
+    return cast Blocked as uint64;
+  end if;
+
+  const Process: int32 := Fork();
+  if Process = cast 0 as int32 then
+    Keep(ReadEnd, cast Max as int32, Scratch, Target);
+  end if;
+
+  if Process < cast 0 as int32 then
+    Code := Faults.Last();
+  end if;
+
+  discard Signals.Mask(cast 2 as int32, Previous, Mem.NullAddress);
+  discard Close(ReadEnd);
+  if Process > cast 0 as int32 and SetGroup(Process, Process) <> cast 0 as int32 then
+    Code := Faults.Last();
+  end if;
+
+  if Code <> cast 0 as uint64 then
+    discard Close(WriteEnd);
+    if Process > cast 0 as int32 then
+      discard Kill(Process, cast 9 as int32);
+      discard Wait(Process, Mem.NullAddress);
+    end if;
+
+    return Code;
+  end if;
+
+  const GroupId: int32 := if Target = cast 0 as int32 then
+    Process
+  else
+    Target
+  end if;
+  Mem.StoreU64(Child, cast 40 as uint64, cast GroupId as uint64);
+  Mem.StoreU64(Child, cast 464 as uint64, cast Process as uint64);
+  Mem.StoreAddress(Child, cast 48 as uint64, Files.FileAddress(WriteEnd));
+  return cast 0 as uint64;
+end function;
+
+// Kill the group and reap its keeper. Consume the lifetime writer even if reaping fails.
+@Rt.Routine
+public function Stop(Child: Mem.Address): boolean;
+begin
+  const Lifetime: Mem.Address := Mem.LoadAddress(Child, cast 48 as uint64);
+  if Lifetime = Mem.NullAddress then
+    return true;
+  end if;
+  const Process: int32 := cast Mem.LoadU64(Child, cast 40 as uint64) as int32;
+  const Killed: boolean := Kill(
+    -Process,
+    cast 9 as int32
+  ) = cast 0 as int32 or Faults.Last() = cast 3 as uint64;
+  const Closed: boolean := Close(File(Lifetime));
+  Mem.StoreAddress(Child, cast 48 as uint64, Mem.NullAddress);
+  const Keeper: int32 := cast Mem.LoadU64(Child, cast 464 as uint64) as int32;
+  const Reaped: boolean := Wait(Keeper, Mem.NullAddress);
+  return Killed and Closed and Reaped;
+end function;
+
+end unit;
+

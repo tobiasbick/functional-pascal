@@ -1,0 +1,44 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#numerics)
+
+unit Compiler.Source.Numerics.Literal;
+
+uses Compiler.Source.Numerics.Digits as TextDigits;
+
+// A numeric token's unsigned digits, scaling and sign before encoding to a selected type.
+public type LiteralSpec = record
+  // Coefficient digits with separators removed and leading zeros normalized.
+  public Digits: string;
+  // Decimal scale applied as a power of ten to the coefficient.
+  public Exponent: int64;
+  // Whether Digits represent a hexadecimal integer.
+  public IsHex: boolean;
+  // Whether the source uses fractional syntax, even when its value is integral.
+  public IsFraction: boolean;
+  // Whether a unary sign has made the literal negative. This is retained for zero.
+  public Negative: boolean;
+end record;
+
+// Build a token description from its Digits, decimal Exponent, IsHex and IsFraction spelling
+// flags, and Negative sign. Normalize leading zeros and the exponent of zero.
+public function MakeLiteral(
+  Digits: string;
+  Exponent: int64;
+  IsHex: boolean;
+  IsFraction: boolean;
+  Negative: boolean
+): LiteralSpec;
+begin
+  const Clean: string := TextDigits.StripLeadingZeros(Digits);
+  var Exp: int64 := Exponent;
+  if Clean = '0' then
+    Exp := 0;
+  end if;
+
+  return LiteralSpec(
+    Digits := Clean, Exponent := Exp, IsHex := IsHex,
+    IsFraction := IsFraction, Negative := Negative
+  );
+end function;
+
+end unit;
+

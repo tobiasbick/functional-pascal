@@ -1,0 +1,88 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-process.md)
+
+unit Native.Runtime.Utf8;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Return the scalar count for Count bytes at Source, or all bits set for invalid UTF-8.
+@Rt.Routine
+public function CountScalars(Source: Mem.Address; Count: uint64): uint64;
+begin
+  const HighBits: uint64 := cast 9259542123273814144 as uint64;
+  const Invalid: uint64 := not (cast 0 as uint64);
+  var Scalars: uint64 := Count;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    while (Index + cast 8 as uint64 <= Count)
+      and ((Mem.LoadU64(Source, Index) and HighBits) = cast 0 as uint64) do
+      Index := Index + cast 8 as uint64;
+    end while;
+
+    if Index >= Count then
+      break;
+    end if;
+    const Lead: uint8 := Mem.LoadU8(Source, Index);
+    Index := Index + cast 1 as uint64;
+    if Lead >= cast 128 as uint8 then
+      if (Lead < cast 194 as uint8) or (Lead > cast 244 as uint8) or (Index = Count) then
+        return Invalid;
+      end if;
+      const First: uint8 := Mem.LoadU8(Source, Index);
+      if (First and cast 192 as uint8) <> cast 128 as uint8 then
+        return Invalid;
+      end if;
+
+      if Lead < cast 224 as uint8 then
+        Index := Index + cast 1 as uint64;
+        Scalars := Scalars - cast 1 as uint64;
+      else
+        if (Count - Index < cast 2 as uint64)
+          or ((Mem.LoadU8(
+          Source,
+          Index + cast 1 as uint64
+        ) and cast 192 as uint8) <> cast 128 as uint8)
+        then
+          return Invalid;
+        end if;
+
+        if Lead < cast 240 as uint8 then
+          if ((Lead = cast 224 as uint8) and (First < cast 160 as uint8))
+            or ((Lead = cast 237 as uint8) and (First > cast 159 as uint8))
+          then
+            return Invalid;
+          end if;
+
+          Index := Index + cast 2 as uint64;
+          Scalars := Scalars - cast 2 as uint64;
+        else
+          if (Count - Index < cast 3 as uint64)
+            or ((Mem.LoadU8(
+            Source,
+            Index + cast 2 as uint64
+          ) and cast 192 as uint8) <> cast 128 as uint8)
+            or ((Lead = cast 240 as uint8) and (First < cast 144 as uint8))
+            or ((Lead = cast 244 as uint8) and (First > cast 143 as uint8))
+          then
+            return Invalid;
+          end if;
+
+          Index := Index + cast 3 as uint64;
+          Scalars := Scalars - cast 3 as uint64;
+        end if;
+      end if;
+    end if;
+  end while;
+
+  return Scalars;
+end function;
+
+// Validate Count bytes at Source as UTF-8 Unicode scalars.
+@Rt.Routine
+public function Valid(Source: Mem.Address; Count: uint64): boolean;
+begin
+  return CountScalars(Source, Count) <= Count;
+end function;
+
+end unit;
+

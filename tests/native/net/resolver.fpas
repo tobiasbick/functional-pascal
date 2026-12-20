@@ -1,0 +1,56 @@
+// [Documentation](../../../docs/pascal/program-structure/native-tcp.md#system-resolver)
+
+unit Tests.Native.Net.Resolver;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure StalledResolver();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Join(Work.Directory, 'runtime');
+  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/runtime'), Root).Unwrap();
+  const Path: string := Harness.Join(Root, 'native/runtime/host/dns.fpas');
+  const Original: string := File.ReadText(Path).Unwrap();
+  const Marker: string := 'const Code: int32 := Query(';
+  Assert.ContainsText(Marker, Original);
+  const Delay: string := 'for Index: uint64 := 1 to 4 do Wait.Pause(cast 500 as uint64, Reply); end for; ';
+  discard File.WriteText(Path, Strings.Replace(Original, Marker, Delay + Marker)).Unwrap();
+
+  const Operations: string := Harness.Join(Root, 'native/runtime/host/filesystem.fpas');
+  const Dispatch: string := File.ReadText(Operations).Unwrap();
+  const WriteCall: string := 'WriteAll(Path, Body, Reply, Mode = cast 2 as uint64);';
+  Assert.ContainsText(WriteCall, Dispatch);
+  const WithWait: string := Strings.Replace(
+    Dispatch, 'uses Runtime as Rt;',
+    'uses Native.Runtime.Host.Waiting as Wait;'#10'uses Runtime as Rt;'
+  );
+  discard File.WriteText(
+    Operations, Strings.Replace(
+      WithWait, WriteCall,
+      'Wait.Pause(cast 400 as uint64, Reply); ' + WriteCall
+    )
+  ).Unwrap();
+
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/net/resolver_client.fpas'
+  );
+  discard Harness.Compiler(
+    Work.Directory, [
+      'build', '--runtime-root=runtime', '--runtime-cache-dir=cache', Source, 'lookup.exe'
+    ], 0
+  );
+  Harness.Run(Work.Directory, 'lookup.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'lookup.exe', ['mixed'], 0, 'ok'#10, []);
+end procedure;
+
+end unit;
+

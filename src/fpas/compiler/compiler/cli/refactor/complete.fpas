@@ -1,0 +1,297 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/source-queries.md#completing-incomplete-source)
+
+unit Compiler.Cli.Refactor.Complete;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Native as Native;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis.Query.Completion as Completion;
+uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.QueryReport as Output;
+uses Compiler.Cli.Shared.Usage as Usage;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Query as Query;
+uses Compiler.Source.Text as Text;
+
+const Header: string := Reports.JsonHeader + ',"status":';
+const ProbeName: string := 'fpasCompletionMarker';
+
+function TextOrNull(Value: string): string;
+begin
+  return if Value = '' then
+    'null'
+  else
+    Json.Quote(Value)
+  end if;
+end function;
+
+function PrecededByVar(Bytes: array of uint8; Start: int64): boolean;
+begin
+  var EndAt: int64 := SkipSpace(Bytes, Start - 1, -1);
+  if (EndAt < 2) or not HasIdentifier(Bytes[EndAt]) then
+    return false;
+  end if;
+  var First: int64 := EndAt;
+  while (First > 0) and HasIdentifier(Bytes[First - 1]) do
+    First := First - 1;
+  end while;
+
+  return Text.Decode(Bytes, First, EndAt + 1) = 'var';
+end function;
+
+procedure Print(Answer: Completion.Answer; Site: Query.Span);
+begin
+  const ExpectedText: string := Text.Decode(Site.Bytes, Site.StartByte, Site.EndByte);
+  const NeedsVarPrefix: boolean := (Answer.Context = 'argument') and (Answer.Mode = 'var')
+    and not PrecededByVar(Site.Bytes, Site.StartByte);
+  var Items: Builder.Buffer := Builder.Empty();
+  for Index: int64 := 0 to Answer.Candidates.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Items, ',');
+    end if;
+    const Row: Completion.Candidate := Answer.Candidates[Index];
+    const NewText: string := if NeedsVarPrefix then
+      'var ' + Row.Name
+    else
+      Row.Name
+    end if;
+    const EditJson: string := Edits.JsonEdit(
+      Site.FilePath,
+      Edits.Edit(
+        StartByte := Site.StartByte,
+        EndByte := Site.EndByte,
+        Expected := ExpectedText,
+        Replacement := NewText
+      )
+    );
+    Builder.Append(
+      var Items, '{"name":' + Json.Quote(Row.Name) + ',"kind":' + Json.Quote(Row.Kind) +
+        ',"signature":' + Json.Quote(Row.Signature) + ',"edit":' + EditJson + '}'
+    );
+  end for;
+  const Argument: string := if Answer.Context = 'argument' then
+    ',"argument":{"index":' +
+    Diagnostics.FormatDecimal(Answer.ArgumentIndex) + ',"name":' + TextOrNull(Answer.Parameter) +
+    ',"mode":' + Json.Quote(Answer.Mode) + '}'
+  else
+    ''
+  end if;
+  Console.WriteLn(
+    Header + '"ok","context":' + Json.Quote(Answer.Context) +
+    ',"receiver":' + TextOrNull(
+      Answer.Receiver
+    ) + ',"expectedType":' + TextOrNull(Answer.ExpectedType) +
+    Argument + ',"replace":' + Output.RangeJson(Site) +
+    ',"beforeHash":' + Json.Quote(Fingerprints.Bytes(Site.Bytes)) +
+    ',"expectedText":' + Json.Quote(ExpectedText) +
+    ',"prefix":' + Json.Quote(Answer.Prefix) +
+    ',"candidates":[' + Builder.Finish(Items) + '],"totalCount":' + Diagnostics.FormatDecimal(
+      Answer.TotalCount
+    ) +
+    ',"truncated":' + (if Answer.TotalCount > Answer.Candidates.Length() then
+      'true'
+    else
+      'false'
+    end if) + '}'
+  );
+end procedure;
+
+procedure Failed(Problems: array of Diagnostics.Diagnostic; Limited: boolean);
+begin
+  Native.FailWithReport(
+    Header + '"failed","diagnostics":' + Reports.JsonDiagnostics(Problems) +
+    (if Limited then
+      ',"limitReached":true'
+    else
+      ''
+    end if) + '}'
+  );
+end procedure;
+
+procedure Status(ResultStatus: string; Reason: string; Code: uint8);
+begin
+  Console.WriteLn(
+    Header + Json.Quote(ResultStatus) + ',"message":' + Json.Quote(Reason) +
+    Reports.ProblemField(Reason, Code) + '}'
+  );
+  Process.SetExitCode(Code);
+end procedure;
+
+function HasIdentifier(Byte: uint8): boolean;
+begin
+  return ((Byte >= 65) and (Byte <= 90)) or ((Byte >= 97) and (Byte <= 122))
+    or ((Byte >= 48) and (Byte <= 57)) or (Byte = 95);
+end function;
+
+function SkipSpace(Bytes: array of uint8; At: int64; Step: int64): int64;
+begin
+  var Index: int64 := At;
+  while (Index >= 0) and (Index < Bytes.Length()) and (Bytes[Index] in [
+    cast 9 as uint8,
+    10,
+    13,
+    32
+  ]) do
+    Index := Index + Step;
+  end while;
+
+  return Index;
+end function;
+
+function Modified(
+  Bytes: array of uint8;
+  First: int64;
+  Past: int64;
+  Member: boolean
+): array of uint8;
+begin
+  const Before: string := Text.Decode(Bytes, 0, First);
+  const After: string := Text.Decode(Bytes, Past, Bytes.Length());
+  const Tail: int64 := SkipSpace(Bytes, Past, 1);
+  var Padding: string := '';
+  if Tail = Bytes.Length() then
+    Padding := if Member then
+      ';'#10'end; end program;'
+    else
+      ');'#10'end; end program;'
+    end if;
+  elsif Member and (Tail + 3 <= Bytes.Length()) and (Text.Decode(
+    Bytes,
+    Tail,
+    Tail + 3
+  ) = 'end')
+  then
+    Padding := ';';
+  end if;
+
+  return (Before + ProbeName + Padding + After).ToUtf8Bytes();
+end function;
+
+// Resolve member or argument completion directly against the semantic model of a source overlay.
+// Accepts either (Line, Column) or zero-based byte Offset, and optional StdinBytes.
+public procedure Execute(
+  Context: string;
+  Path: string;
+  Line: option of int64;
+  Column: option of int64;
+  Offset: option of int64;
+  Maximum: int64;
+  StdinBytes: option of array of uint8
+);
+begin
+  const Extension: string := Paths.Extension(Context, Paths.NativeStyle());
+  const ValidContext: boolean := (Extension in ['.fpas', '.fpasproj', '.workspace'])
+    or ((StdinBytes is Some(_)) and (Context = '<stdin>'));
+  const HasLineCol: boolean := (Line is Some(_)) or (Column is Some(_));
+  const HasOffset: boolean := Offset is Some(_);
+  if not ValidContext or (Path = '') or not Paging.ValidLimit(Maximum)
+    or (HasLineCol = HasOffset)
+  then
+    Usage.Report(
+      'fpas query complete',
+      'Pass a source context, --file, either positive --line and --column or nonnegative --offset, and --limit 1 to 1000.',
+      true,
+      true
+    );
+    return;
+  end if;
+
+  if HasLineCol then
+    if (Line = None) or (Column = None) or (Line.Unwrap() < 1) or (Column.Unwrap() < 1) then
+      Usage.Report(
+        'fpas query complete',
+        'Pass positive --line and --column values.',
+        true,
+        true
+      );
+      return;
+    end if;
+  elsif Offset.Unwrap() < 0 then
+    Usage.Report(
+      'fpas query complete',
+      'Pass a nonnegative --offset value.',
+      true,
+      true
+    );
+    return;
+  end if;
+  var Bytes: array of uint8 := [];
+  case StdinBytes of
+    when Some(const Supplied: array of uint8):
+      Bytes := Supplied;
+    when None:
+      case Fs.ReadBytes(Path) of
+        when Ok(const Found: array of uint8):
+          Bytes := Found;
+        when Error(_):
+          Status('file_not_analyzed', 'The selected file was not loaded by this context.', 1);
+          return;
+      end case;
+  end case;
+  const At: int64 := if HasOffset then
+    if Offset.Unwrap() <= Bytes.Length() then
+      Offset.Unwrap()
+    else
+      -1
+    end if
+  else
+    Query.ByteOffset(Bytes, Line.Unwrap(), Column.Unwrap())
+  end if;
+  if At < 0 then
+    Status('invalid_position', 'The source position is outside the source.', 2);
+    return;
+  end if;
+  var First: int64 := At;
+  var Past: int64 := At;
+  while (First > 0) and HasIdentifier(Bytes[First - 1]) do
+    First := First - 1;
+  end while;
+
+  while (Past < Bytes.Length()) and HasIdentifier(Bytes[Past]) do
+    Past := Past + 1;
+  end while;
+  const Preceding: int64 := SkipSpace(Bytes, First - 1, -1);
+  if (Preceding < 0) or not (Bytes[Preceding] in [cast 40 as uint8, 44, 46, 61]) then
+    Status('not_found', 'No member or argument completion is available at this position.', 1);
+    return;
+  end if;
+  const Member: boolean := Bytes[Preceding] = 46;
+  var Overlay: dict of string to array of uint8 := [:];
+  Overlay[Path] := Modified(Bytes, First, Past, Member);
+  Diagnostics.BeginCompilation(8);
+  Diagnostics.OnError := Failed;
+  const Checked: Analysis.Snapshot := Analysis.Check(Context, Overlay);
+  const World: Model.WorkspaceSemantics := Checked.World;
+  const UnitId: int64 := Locations.File(World, Path);
+  if UnitId < 0 then
+    Status('file_not_analyzed', 'The selected file was not loaded by this context.', 1);
+    return;
+  end if;
+  const Answer: Completion.Answer := Completion.AtProbe(
+    World,
+    World.Units[UnitId],
+    First,
+    Text.Decode(Bytes, First, At),
+    Maximum
+  );
+  if Answer.Context = '' then
+    Status('not_found', 'No member or argument completion is available at this position.', 1);
+    return;
+  end if;
+
+  Print(Answer, Query.Span(FilePath := Path, Bytes := Bytes, StartByte := First, EndByte := Past));
+end procedure;
+
+end unit;
+

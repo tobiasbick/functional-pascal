@@ -1,0 +1,60 @@
+// [Documentation](../../../../docs/pascal/std/math/bits.md)
+
+unit Tests.Fpas.Std.Math.Bits;
+
+uses Std.Math.Bits as Bits;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact('Bit counts and zero words')
+procedure Counts();
+begin
+  Assert.Equal(0, Bits.CountOnes(0));
+  Assert.Equal(64, Bits.CountOnes($FFFFFFFFFFFFFFFF));
+  Assert.Equal(3, Bits.CountOnes($8000000000000081));
+  Assert.Equal(0, Bits.Length(0));
+  Assert.Equal(8, Bits.Length(128));
+  Assert.Equal(64, Bits.Length($8000000000000000));
+  Assert.Equal(64, Bits.LeadingZeros(0));
+  Assert.Equal(56, Bits.LeadingZeros(128));
+  Assert.Equal(0, Bits.LeadingZeros($8000000000000000));
+  Assert.Equal(64, Bits.TrailingZeros(0));
+  Assert.Equal(63, Bits.TrailingZeros($8000000000000000));
+  Assert.Equal(0, Bits.TrailingZeros(5));
+end procedure;
+
+@Test.Fact('Rotations and reversal wrap across both ends')
+procedure Rearrangements();
+begin
+  const Word: uint64 := $8123456789ABCDEF;
+  Assert.Equal(Word, Bits.RotateLeft(Word, 0));
+  Assert.Equal(Word, Bits.RotateRight(Word, 64));
+  Assert.Equal(3, Bits.RotateLeft($8000000000000001, 65));
+  Assert.Equal($C000000000000000, Bits.RotateRight($8000000000000001, 1));
+  Assert.Equal(Word, Bits.RotateRight(Bits.RotateLeft(Word, 17), 17));
+  Assert.Equal($EFCDAB8967452381, Bits.ReverseBytes(Word));
+  Assert.Equal($8000000000000000, Bits.Reverse(1));
+  Assert.Equal(Word, Bits.Reverse(Bits.Reverse(Word)));
+end procedure;
+
+@Test.Fact('Single and complemented bits span all groups in a word')
+procedure EveryPosition();
+begin
+  const One: uint64 := 1;
+  for Index: uint64 := 0 to 63 do
+    const Word: uint64 := One shl Index;
+    Assert.Equal(1, Bits.CountOnes(Word));
+    Assert.Equal(63, Bits.CountOnes(not Word));
+    Assert.Equal(Index + 1, Bits.Length(Word));
+    Assert.Equal(63 - Index, Bits.LeadingZeros(Word));
+    Assert.Equal(Index, Bits.TrailingZeros(Word));
+    Assert.Equal(One shl (63 - Index), Bits.Reverse(Word));
+    Assert.Equal(One shl (Index xor 56), Bits.ReverseBytes(Word));
+  end for;
+
+  Assert.Equal(32, Bits.CountOnes($AAAAAAAAAAAAAAAA));
+  Assert.Equal($5555555555555555, Bits.Reverse($AAAAAAAAAAAAAAAA));
+end procedure;
+
+end unit;
+

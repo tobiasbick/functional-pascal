@@ -1,0 +1,75 @@
+# Comments and lexical rules
+
+## Source encoding
+
+- Source files must be valid UTF-8. Invalid UTF-8 sequences and UTF-16
+  surrogates are lexical errors (`FP1101`).
+- An optional leading UTF-8 BOM (`U+FEFF`) is skipped as trivia.
+
+## Identifiers
+
+- Identifiers are ASCII only: they start with `A..Z`, `a..z`, or `_`, followed
+  by letters, digits, or `_`.
+- A standalone `_` is the pattern wildcard symbol, not an identifier.
+- Identifiers and keywords are case-sensitive. `Total`, `total`, and `TOTAL`
+  can name three different symbols.
+
+## Comments
+
+- Line comments begin with `//` and continue to LF, CRLF, CR, or end of input.
+- Brace comments (`{ ... }`), parenthesis-star comments (`(* ... *)`), and
+  Pascal-style directives (`{$...}`) are rejected by the lexer.
+- Use [target directives](target-directives.md) for conditional source selection.
+
+## String literals and character codes
+
+Use [string interpolation](interpolation.md) to embed expressions in a string.
+
+A string literal joins one or more single-quoted segments and decimal Unicode
+scalar character codes:
+
+```pascal fragment=declarations
+const Greeting: string := 'Hello'#13#10'World';
+const Quote: string := 'It''s valid';
+const Symbols: string := #8_364 ' and ' #128512; // '€ and 😀'
+```
+
+- Single-quoted strings may span multiple lines. Double an apostrophe (`''`) for
+  a literal `'`. Unterminated strings fail with `FP1102`.
+- Character codes `#<decimal_digits>` accept single `_` separators between
+  digits and denote one Unicode scalar in `0..1114111`, excluding surrogates
+  `55296..57343`.
+- Whitespace and `//` comments may separate adjacent string elements.
+
+## Number literals
+
+- Decimal integer: `0`, `1_000_000`.
+- Hexadecimal integer: `$FF`, `$FFFF_FFFF_FFFF_FFFF`.
+- Fractional literal: `3.14`, `0.5`, `1_000.25e-2`, `2.0E+4`. Digits are
+  required on both sides of `.`, and `_` may separate adjacent digits only.
+
+The [lexer tests](../../../../tests/fpas/compiler/conformance/language/lexical.fpas) check reserved names and unexpected characters.
+See [literal typing](primitive-types.md#literal-typing) for type selection and range checks.
+
+## Join adjacent literals
+
+The comment separates two parts of one string. The character code supplies the space.
+
+```pascal run
+program Greeting;
+
+uses Std.Console as Console;
+
+begin
+  const Message: string := 'Good'#32 // space
+    'morning';
+  Console.WriteLn(Message);
+end;
+
+end program;
+
+```
+
+```text stdout
+Good morning
+```

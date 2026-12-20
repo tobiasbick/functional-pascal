@@ -1,0 +1,395 @@
+// [Documentation](../../../../docs/reference.md)
+
+unit Tests.Reference.Developer.Inspection.Native;
+
+uses Std.Interop.C as C;
+
+uses Tests.Reference.Developer.Native as N;
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// CUI TestCase data.
+@C.Layout
+public type TestCase = record
+  // Test label.
+  public Name: N.Text;
+  // Nesting level.
+  public Depth: int32;
+  // Pipeline job status.
+  public Status: int32;
+  // Seconds or negative if pending.
+  public Duration: float32;
+  // Failure detail.
+  public Message: option of N.Text;
+end record;
+
+// CUI StackFrame data.
+@C.Layout
+public type StackFrame = record
+  // Routine name.
+  public Name: N.Text;
+  // Source path.
+  public Path: N.Text;
+  // Source line.
+  public Line: int32;
+  // Column number.
+  public Column: int32;
+  // Fold with library calls.
+  public LibraryCode: boolean;
+  // Excerpt.
+  public Source: option of cpointer of N.Text;
+  // Number of lines.
+  public Count: int32;
+  // First excerpt line.
+  public First: int32;
+end record;
+
+// CUI Revision data.
+@C.Layout
+public type Revision = record
+  // Revision identifier.
+  public Hash: N.Text;
+  // Display name.
+  public Author: N.Text;
+  // Commit subject.
+  public Summary: N.Text;
+  // Unix time.
+  public Time: int64;
+end record;
+
+// CUI FileStats data.
+@C.Layout
+public type FileStats = record
+  // File path.
+  public Path: N.Text;
+  // Line count.
+  public Lines: int32;
+  // Covered lines.
+  public LinesHit: int32;
+  // Branch count.
+  public Branches: int32;
+  // Covered branches.
+  public BranchesHit: int32;
+  // Routine count.
+  public Routines: int32;
+  // Covered routines.
+  public RoutinesHit: int32;
+end record;
+
+// CUI Parameter data.
+@C.Layout
+public type Parameter = record
+  // Argument name.
+  public Name: N.Text;
+  // Path or query.
+  public Location: N.Text;
+  // Type name.
+  public Kind: N.Text;
+  // Required argument.
+  public Required: boolean;
+  // Help text.
+  public Detail: N.Text;
+end record;
+
+// CUI Endpoint data.
+@C.Layout
+public type Endpoint = record
+  // HTTP verb.
+  public Method: N.Text;
+  // Route.
+  public Path: N.Text;
+  // Description.
+  public Summary: N.Text;
+  // Group label.
+  public Tag: N.Text;
+  // Mark obsolete.
+  public Deprecated: boolean;
+  // Parameters.
+  public Params: option of cpointer of Parameter;
+  // Argument count.
+  public Count: int32;
+end record;
+
+// CUI Flag data.
+@C.Layout
+public type Flag = record
+  // Feature name.
+  public Key: N.Text;
+  // Description.
+  public Detail: N.Text;
+  // Eight inline switch bytes.
+  public Switches: uint64 := 0;
+  // Rollout for environment 0.
+  public Share0: int32 := 0;
+  // Rollout for environment 1.
+  public Share1: int32 := 0;
+  // Rollout for environment 2.
+  public Share2: int32 := 0;
+  // Rollout for environment 3.
+  public Share3: int32 := 0;
+  // Rollout for environment 4.
+  public Share4: int32 := 0;
+  // Rollout for environment 5.
+  public Share5: int32 := 0;
+  // Rollout for environment 6.
+  public Share6: int32 := 0;
+  // Rollout for environment 7.
+  public Share7: int32 := 0;
+end record;
+
+// CUI Service data.
+@C.Layout
+public type Service = record
+  // Service name.
+  public Name: N.Text;
+  // Fractions oldest first or negative for missing data.
+  public Days: cpointer of float32;
+  // Day count.
+  public Count: int32;
+end record;
+
+// CUI Series data.
+@C.Layout
+public type Series = record
+  // Layer name.
+  public Name: N.Text;
+  // Values in chronological order.
+  public Counts: cpointer of float32;
+  // CUI tone index.
+  public Tone: int32;
+end record;
+
+// CUI Box layout.
+@C.Layout
+public type Box = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Available width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public Height: float32 := 0.0;
+end record;
+
+// CUI StackOptions layout.
+@C.Layout
+public type StackOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Available width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Error title.
+  public Title: N.Text;
+  // Exception detail.
+  public Message: N.Text;
+  // Syntax name.
+  public Language: N.Text;
+end record;
+
+// CUI BlameOptions layout.
+@C.Layout
+public type BlameOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Available width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Syntax name.
+  public Language: N.Text;
+  // Reference time.
+  public Now: int64;
+  // First line.
+  public First: int32;
+end record;
+
+// CUI CoverageOptions layout.
+@C.Layout
+public type CoverageOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Available width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Low threshold.
+  public Low: float32 := 0.0;
+  // High threshold.
+  public High: float32 := 0.0;
+  // Hide decoration.
+  public Plain: boolean := false;
+end record;
+
+// CUI RegexOptions layout.
+@C.Layout
+public type RegexOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Available width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Mutable options.
+  public Flags: cpointer of int32;
+end record;
+
+// CUI RequestOptions layout.
+@C.Layout
+public type RequestOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Available width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Show cancel.
+  public Loading: boolean;
+  // Empty hint.
+  public Placeholder: option of N.Text := None;
+end record;
+
+// CUI ApiOptions layout.
+@C.Layout
+public type ApiOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Available width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Expanded endpoint.
+  public Selected: cpointer of int32;
+end record;
+
+// CUI DayOptions layout.
+@C.Layout
+public type DayOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Available width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Last year.
+  public Year: int32;
+  // Last month.
+  public Month: int32;
+  // Last day.
+  public Day: int32;
+end record;
+
+// CUI TimeOptions layout.
+@C.Layout
+public type TimeOptions = record
+  // Reserved for CUI.
+  public Reserved: int32 := 0;
+  // Available width.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height in points.
+  public Height: float32 := 0.0;
+  // Use UTC labels.
+  public Utc: boolean;
+end record;
+
+// CUI TestResult layout.
+@C.Layout
+public type TestResult = record
+  // Current item.
+  public Selected: int32;
+  // Opened item.
+  public Activated: int32;
+  // Run item.
+  public Run: int32;
+  // Run all.
+  public All: boolean;
+  // Passed count.
+  public Passed: int32;
+  // Failure count.
+  public Failed: int32;
+  // Skipped count.
+  public Skipped: int32;
+  // Leaf count.
+  public Total: int32;
+end record;
+
+// CUI FrameResult layout.
+@C.Layout
+public type FrameResult = record
+  // Clicked frame.
+  public Clicked: int32;
+end record;
+
+// CUI BlameResult layout.
+@C.Layout
+public type BlameResult = record
+  // Clicked revision.
+  public Clicked: int32;
+  // Hovered revision.
+  public Hovered: int32;
+end record;
+
+// CUI CoverageResult layout.
+@C.Layout
+public type CoverageResult = record
+  // File index.
+  public Activated: int32;
+  // Total line coverage.
+  public Lines: float32;
+end record;
+
+// CUI RegexResult layout.
+@C.Layout
+public type RegexResult = record
+  // Pattern validity.
+  public Valid: boolean;
+  // Match count.
+  public Matches: int32;
+  // Pattern diagnostic.
+  public ErrorText: option of N.Text;
+end record;
+
+// CUI RequestResult layout.
+@C.Layout
+public type RequestResult = record
+  // Submission.
+  public Send: boolean;
+  // Cancellation.
+  public Cancel: boolean;
+  // Address changed.
+  public Changed: boolean;
+end record;
+
+// CUI ApiResult layout.
+@C.Layout
+public type ApiResult = record
+  // Expanded endpoint.
+  public Selected: int32;
+  // Requested endpoint.
+  public TryIt: int32;
+end record;
+
+// CUI FlagResult layout.
+@C.Layout
+public type FlagResult = record
+  // Changed flag.
+  public Index: int32;
+  // Environment index.
+  public Environment: int32;
+end record;
+
+// CUI DayResult layout.
+@C.Layout
+public type DayResult = record
+  // Hovered service.
+  public ServiceIndex: int32;
+  // Day index.
+  public Day: int32;
+end record;
+
+// CUI TimeResult layout.
+@C.Layout
+public type TimeResult = record
+  // Selection changed.
+  public Changed: boolean;
+  // Bucket index.
+  public Hovered: int32;
+end record;
+
+end unit;
+

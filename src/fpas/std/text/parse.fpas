@@ -1,0 +1,158 @@
+// [Documentation](../../../../docs/pascal/std/text/parse.md)
+
+unit Std.Text.Parse;
+
+uses Std.Text.Format as Format;
+uses Std.Text.Parse.Input as Input;
+uses Std.Text.Parse.Real as Real;
+
+// A parse failure, with a byte offset for malformed input.
+public type ParseError = Input.ParseError;
+
+function BaseValue(Base: Format.Radix): uint128;
+begin
+  return case Base of
+    when Format.Radix.Binary: 2;
+    when Format.Radix.Octal: 8;
+    when Format.Radix.Decimal: 10;
+    when Format.Radix.Hexadecimal: 16;
+  end case;
+end function;
+
+function Signed(Text: string; Base: Format.Radix; High: uint128): result of (int128, ParseError);
+begin
+  const Value: Input.WholeNumber := try Input.Whole(Text, BaseValue(Base), High, High + 1);
+  if Value.Negative and (Value.Magnitude <> 0) then
+    // Subtract one before conversion so the minimum int128 can be represented.
+    return Ok(- (cast (Value.Magnitude - 1) as int128) - 1);
+  end if;
+
+  return Ok(cast Value.Magnitude as int128);
+end function;
+
+// Parse the exact lowercase spelling true or false.
+public function Boolean(Text: string): result of (boolean, ParseError);
+begin
+  if Text = 'true' then
+    return Ok(true);
+  elsif Text = 'false' then
+    return Ok(false);
+  end if;
+
+  return Error(ParseError.Invalid(0, 'Expected true or false'));
+end function;
+
+// Parse Text as a signed 8-bit integer in Base.
+public function Int8(Text: string; Base: Format.Radix): result of (int8, ParseError);
+begin
+  const Value: int128 := try Signed(Text, Base, 127);
+  return Ok(cast Value as int8);
+end function;
+
+// Parse Text as an unsigned 8-bit integer in Base.
+public function UInt8(Text: string; Base: Format.Radix): result of (uint8, ParseError);
+begin
+  const Value: Input.WholeNumber := try Input.Whole(Text, BaseValue(Base), 255, 0);
+  return Ok(cast Value.Magnitude as uint8);
+end function;
+
+// Parse Text as a signed 16-bit integer in Base.
+public function Int16(Text: string; Base: Format.Radix): result of (int16, ParseError);
+begin
+  const Value: int128 := try Signed(Text, Base, 32767);
+  return Ok(cast Value as int16);
+end function;
+
+// Parse Text as an unsigned 16-bit integer in Base.
+public function UInt16(Text: string; Base: Format.Radix): result of (uint16, ParseError);
+begin
+  const Value: Input.WholeNumber := try Input.Whole(Text, BaseValue(Base), 65535, 0);
+  return Ok(cast Value.Magnitude as uint16);
+end function;
+
+// Parse Text as a signed 32-bit integer in Base.
+public function Int32(Text: string; Base: Format.Radix): result of (int32, ParseError);
+begin
+  const Value: int128 := try Signed(Text, Base, 2147483647);
+  return Ok(cast Value as int32);
+end function;
+
+// Parse Text as an unsigned 32-bit integer in Base.
+public function UInt32(Text: string; Base: Format.Radix): result of (uint32, ParseError);
+begin
+  const Value: Input.WholeNumber := try Input.Whole(Text, BaseValue(Base), 4294967295, 0);
+  return Ok(cast Value.Magnitude as uint32);
+end function;
+
+// Parse Text as a signed 64-bit integer in Base.
+public function Int64(Text: string; Base: Format.Radix): result of (int64, ParseError);
+begin
+  const Value: int128 := try Signed(Text, Base, 9223372036854775807);
+  return Ok(cast Value as int64);
+end function;
+
+// Parse Text as an unsigned 64-bit integer in Base.
+public function UInt64(Text: string; Base: Format.Radix): result of (uint64, ParseError);
+begin
+  const Value: Input.WholeNumber := try Input.Whole(Text, BaseValue(Base), 18446744073709551615, 0);
+  return Ok(cast Value.Magnitude as uint64);
+end function;
+
+// Parse Text as a signed 128-bit integer in Base.
+public function Int128(Text: string; Base: Format.Radix): result of (int128, ParseError);
+begin
+  return Signed(Text, Base, 170141183460469231731687303715884105727);
+end function;
+
+// Parse Text as an unsigned 128-bit integer in Base.
+public function UInt128(Text: string; Base: Format.Radix): result of (uint128, ParseError);
+begin
+  const Value: Input.WholeNumber := try Input.Whole(
+    Text,
+    BaseValue(Base),
+    340282366920938463463374607431768211455,
+    0
+  );
+  return Ok(Value.Magnitude);
+end function;
+
+// Parse decimal Text, rounded to the nearest float16 with ties to even.
+public function Float16(Text: string): result of (float16, ParseError);
+begin
+  const Scanned: Input.Spelling := try Input.Real(Text);
+  const Value: float128 := try Real.Binary(Scanned, 11, 15);
+  return Ok(cast Value as float16);
+end function;
+
+// Parse decimal Text, rounded to the nearest float32 with ties to even.
+public function Float32(Text: string): result of (float32, ParseError);
+begin
+  const Scanned: Input.Spelling := try Input.Real(Text);
+  const Value: float128 := try Real.Binary(Scanned, 24, 127);
+  return Ok(cast Value as float32);
+end function;
+
+// Parse decimal Text, rounded to the nearest float64 with ties to even.
+public function Float64(Text: string): result of (float64, ParseError);
+begin
+  const Scanned: Input.Spelling := try Input.Real(Text);
+  const Value: float128 := try Real.Binary(Scanned, 53, 1023);
+  return Ok(cast Value as float64);
+end function;
+
+// Parse decimal Text, rounded to the nearest float128 with ties to even.
+public function Float128(Text: string): result of (float128, ParseError);
+begin
+  const Scanned: Input.Spelling := try Input.Real(Text);
+  return Real.Binary(Scanned, 113, 16383);
+end function;
+
+// Parse decimal Text using decimal128 precision and round ties to even.
+public function Decimal(Text: string): result of (decimal, ParseError);
+begin
+  const Scanned: Input.Spelling := try Input.Real(Text);
+  return Real.Decimal(Scanned);
+end function;
+
+end unit;
+

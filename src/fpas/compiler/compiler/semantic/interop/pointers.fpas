@@ -1,0 +1,72 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Interop.Pointers;
+
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Target as TargetInfo;
+
+const InvalidTarget: string := 'cpointer needs a C-compatible or opaque target type';
+
+// Check each known component immediately. A specialization supplies the remaining types.
+function SignatureProblem(State: Model.WorkspaceSemantics; Shape: Types.TypeInfo): string;
+begin
+  const ResultIndex: int64 := Shape.Parts.Length() - 1;
+  for Index: int64 := 0 to ResultIndex do
+    const Id: int64 := Shape.Parts[Index];
+    const Part: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+    if (Part.Tag = Types.Kind.TypeParameter)
+      or ((Part.Tag = Types.Kind.OptionValue)
+      and (Types.Read(State.TypeTable, Part.Parts[0]).Tag = Types.Kind.TypeParameter))
+    then
+      continue;
+    end if;
+
+    if Interop.FlexibleRecord(State, Id) then
+      return Interop.FlexibleBoundaryMessage;
+    end if;
+
+    if Index = ResultIndex then
+      if Part.Tag = Types.Kind.VoidValue then
+        return '';
+      end if;
+    elsif Shape.Borrows[Index] then
+      if not Interop.Compatible(State, Id) then
+        return InvalidTarget;
+      end if;
+
+      continue;
+    end if;
+
+    var Wide: boolean := false;
+    if Interop.BoundaryString(State, Id, var Wide) then
+      if Wide and (TargetInfo.LibraryOs <> cast TargetInfo.OsWindows as uint64) then
+        return InvalidTarget;
+      end if;
+    elsif not Interop.BoundaryScalar(State, Id) and not Interop.BoundaryAggregate(State, Id) then
+      return InvalidTarget;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+// Check the target type Id of a C pointer in State. Return the diagnostic or an empty string.
+public function TargetProblem(State: Model.WorkspaceSemantics; Id: int64): string;
+requires Id >= Types.Pending;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Tag in [Types.Kind.TypeParameter, Types.Kind.OpaqueValue] then
+    return '';
+  elsif (Shape.Tag = Types.Kind.Callable) and (Shape.Parts.Length() > 0) then
+    return SignatureProblem(State, Shape);
+  elsif Interop.Compatible(State, Id) then
+    return '';
+  end if;
+
+  return InvalidTarget;
+end function;
+
+end unit;
+

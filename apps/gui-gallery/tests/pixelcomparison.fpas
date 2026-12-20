@@ -1,0 +1,279 @@
+// [Documentation](../README.md#pixel-test)
+
+unit Tests.PixelComparison;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Text.Utf8 as Utf8;
+
+// Record synthetic capture inputs and the last process outcome before a timeout.
+procedure Trace(Detail: string);
+begin
+  case Process.Environment('FPAS_GALLERY_TRACE') of
+    when Ok(const Path: string):
+      if Path <> '' then
+        discard File.AppendText(Path, Detail + #10).Unwrap();
+      end if;
+    when Error(_):
+      return;
+  end case;
+end procedure;
+
+// Count differing pixels in Reference and Actual of size Width by Height.
+// Write a difference map to Path on mismatch.
+public function Compare(
+  Reference: array of uint8;
+  Actual: array of uint8;
+  Path: string;
+  Width: int64;
+  Height: int64
+): int64;
+  function ChangedPixel(Index: int64): uint8;
+  begin
+    const At: int64 := Index * 4;
+    if (Reference[At] <> Actual[At]) or (Reference[At + 1] <> Actual[At + 1])
+      or (Reference[At + 2] <> Actual[At + 2]) or (Reference[At + 3] <> Actual[At + 3])
+    then
+      return 255;
+    end if;
+
+    return 0;
+  end function;
+
+begin
+  const Map: array of uint8 := array.Generate(Width * Height, ChangedPixel);
+  var Differences: int64 := 0;
+  for Value: uint8 in Map do
+    if Value <> 0 then
+      Differences := Differences + 1;
+    end if;
+  end for;
+
+  Trace(
+    'viewport=' + Format.Int64(
+      Width,
+      Format.Radix.Decimal
+    ) + 'x' + Format.Int64(Height, Format.Radix.Decimal) +
+    ' different pixels expected=0 actual=' + Format.Int64(Differences, Format.Radix.Decimal)
+  );
+  if Differences > 0 then
+    const Header: string := 'P5'#10 + Format.Int64(Width, Format.Radix.Decimal) + ' ' +
+      Format.Int64(Height, Format.Radix.Decimal) + #10'255'#10;
+    discard File.WriteBytes(Path, Header.ToUtf8Bytes() + Map).Unwrap();
+  end if;
+
+  return Differences;
+end function;
+
+// Decode the big-endian PNG size at Offset in Header.
+function ReadDimension(Header: array of uint8; Offset: int64): int64;
+begin
+  var Value: int64 := 0;
+  for Index: int64 := Offset to Offset + 3 do
+    Value := Value * 256 + (cast Header[Index] as int64);
+  end for;
+
+  return Value;
+end function;
+
+// Require a PNG at Png with the expected Width and Height.
+procedure Validate(Png: string; Width: int64; Height: int64);
+begin
+  const Header: array of uint8 := File.ReadBytes(Png).Unwrap();
+  if Header.Length() < 24 then
+    Assert.Fail('Expected a PNG from CUI: ' + Png);
+  end if;
+
+  if (ReadDimension(
+    Header,
+    16
+  ) <> Width) or (ReadDimension(Header, 20) <> Height)
+  then
+    Assert.Fail('Unexpected capture dimensions: ' + Png);
+  end if;
+end procedure;
+
+// Run Command with Arguments and Options. Fail on error or after TimeoutMs milliseconds.
+public procedure Run(
+  Command: string;
+  Arguments: array of string;
+  Options: Child.StartOptions;
+  TimeoutMs: uint64
+);
+begin
+  case Child.RunWithOptions(Command, Arguments, Options, Child.RunLimits(TimeoutMs := TimeoutMs)) of
+    when Ok(const Output: Child.RunOutput):
+      if not (Output.Status is Child.ExitStatus.Exited(0)) then
+        Trace(
+          case Output.Status of
+            when Child.ExitStatus.Exited(const Code: int64): 'exit=' + Format.Int64(
+              Code,
+              Format.Radix.Decimal
+            );
+            when Child.ExitStatus.Signaled(const Signal: uint64): 'signal=' + Format.UInt64(
+              Signal,
+              Format.Radix.Decimal
+            );
+          end case
+        );
+        Assert.Fail(Command + ' failed: ' + Utf8.Decode(Output.Stderr).Unwrap());
+      end if;
+    when Error(const Failure: Child.IoError):
+      Trace('child=' + Fs.ErrorName(Failure));
+      Assert.Fail(Command + ' could not complete: ' + Fs.ErrorName(Failure));
+  end case;
+end procedure;
+
+// Decode Png through Raw. Return Width by Height pixels in RGBA order.
+public function LoadPixels(Png: string; Raw: string; Width: int64; Height: int64): array of uint8;
+begin
+  Trace('validate and decode PNG');
+  Validate(Png, Width, Height);
+
+  Run(
+    'ffmpeg',
+    [
+      '-v', 'error', '-nostdin', '-i', Png, '-frames:v', '1', '-threads', '1',
+      '-pix_fmt', 'rgba', '-f', 'rawvideo', Raw
+    ],
+    Child.StartOptions(), 15000
+  );
+
+  const Pixels: array of uint8 := File.ReadBytes(Raw).Unwrap();
+  Assert.Equal(Width * Height * 4, Pixels.Length());
+  return Pixels;
+end function;
+
+// Keep failure images in the owning run when the verification tool supplies one.
+public function Evidence(Fallback: string): string;
+begin
+  return case Process.Environment('FPAS_GALLERY_EVIDENCE') of
+    when Ok(const Target: string): Target;
+    when Error(_): Fallback;
+  end case;
+end function;
+
+// Use a binary built once for this verification run, or build a private copy.
+public function BuildImage(Input: string; Fallback: string; Root: string): string;
+begin
+  const Key: string := if Input = 'gui-gallery.fpasproj' then
+    'FPAS_GALLERY_BINARY'
+  else
+    'FPAS_GALLERY_REFERENCE'
+  end if;
+  const Ready: string := case Process.Environment(Key) of
+    when Ok(const Path: string): Path;
+    when Error(_): '';
+  end case;
+  if Ready <> '' then
+    return Ready;
+  end if;
+  const Compiler: string := case Process.Environment('FPAS_APP_TEST_COMPILER') of
+    when Ok(const Configured: string): Configured;
+    when Error(_): 'fpas';
+  end case;
+  Run(
+    Compiler, ['build', '--progress', 'off', Input, Fallback],
+    Child.StartOptions(WorkingDirectory := Root), 120000
+  );
+  return Fallback;
+end function;
+
+// Run Image for Scene, Width and Probe. Save the rendered frame in Png.
+public procedure Capture(Image: string; Png: string; Scene: string; Width: int64; Probe: string);
+begin
+  const Navigation: boolean := Scene in [
+    'navigation', 'drawer', 'dark', 'buttons',
+    'inputs', 'buttons-confirm', 'profile', 'notifications'
+  ];
+  const Frames: string := if Scene = 'desktop' then
+    '12'
+  elsif Navigation then
+    '90'
+  else
+    '1'
+  end if;
+  const Theme: string := if Scene = 'dark' then
+    'dark'
+  else
+    'light'
+  end if;
+  const Accent: string := if Scene = 'dark' then
+    'violet'
+  else
+    'neutral'
+  end if;
+  Trace(
+    'capture scene=' + Scene + ' width=' + Format.Int64(Width, Format.Radix.Decimal) +
+    ' probe=' + Probe + ' frames=' + Frames + ' scale=1 theme=' + Theme
+  );
+  Run(
+    Image, [Scene, Format.Int64(Width, Format.Radix.Decimal)], Child.StartOptions(
+      Environment := [
+        'FPAS_GALLERY_PROBE': Probe, 'CUI_SCREENSHOT': Png,
+        'CUI_SCREENSHOT_FRAMES': Frames,
+        'CUI_RENDERER': 'software',
+        'CUI_THEME': Theme,
+        'CUI_ACCENT': Accent,
+        'CUI_SCALE': '1'
+      ]
+    ), 15000
+  );
+end procedure;
+
+// These additional pages have no combined scene in gallery_ui.c. Compare reviewed Linux frames.
+public procedure ReviewedFrame(Scene: string; Height: int64);
+  function InDirectory(Base: string; Name: string): string;
+  begin
+    return Paths.Join(Base, Name, Paths.NativeStyle());
+  end function;
+
+begin
+  if Process.Platform() <> 'linux' then
+    return;
+  end if;
+  const Root: string := Paths.Absolute('..').Unwrap();
+  const Parent: string := Evidence(InDirectory(Root, '.temp-data'));
+  discard Directory.CreateAll(Parent).Unwrap();
+  using const Scratch: Temp.Entry := Temp.CreateDirectory(Parent, Scene + '-').Unwrap();
+  const Work: string := Temp.Keep(Scratch).Unwrap();
+  const Fixed: boolean := Scene = 'layout-page';
+  const Project: string := if Fixed then
+    'tests/reference.fpasproj'
+  else
+    'gui-gallery.fpasproj'
+  end if;
+  const Image: string := BuildImage(Project, InDirectory(Work, Scene), Root);
+  const Png: string := InDirectory(Work, 'actual.png');
+  Capture(
+    Image, Png, if Fixed then
+      'layout-page-view'
+    else
+      Scene
+    end if, 1240, ''
+  );
+  const Baseline: string := InDirectory(Root, 'docs/images/' + Scene + '.png');
+  const Ref: string := InDirectory(Work, 'expected.rgba');
+  const Expected: array of uint8 := LoadPixels(Baseline, Ref, 1240, Height);
+  const Raw: string := InDirectory(Work, 'actual.rgba');
+  const Actual: array of uint8 := LoadPixels(Png, Raw, 1240, Height);
+  if Compare(Expected, Actual, InDirectory(Work, 'difference.pgm'), 1240, Height) > 0 then
+    discard File.WriteBytes(
+      InDirectory(Work, 'reference.png'),
+      File.ReadBytes(Baseline).Unwrap()
+    ).Unwrap();
+    Assert.Fail(Scene + ' changed. See ' + Work);
+  end if;
+
+  discard Directory.DeleteTree(Work).Unwrap();
+end procedure;
+
+end unit;
+

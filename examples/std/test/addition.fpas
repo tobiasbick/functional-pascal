@@ -1,0 +1,36 @@
+// [Documentation](../README.md#test)
+
+unit Examples.Std.Test.Addition;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact('Zero is neutral')
+procedure ZeroIsNeutral();
+begin
+  Assert.Equal(7, 7 + 0);
+end procedure;
+
+@Test.Theory(Name := 'Addition', Comment := 'Covers both signs')
+@Test.InlineData(2, 3, 5)
+@Test.InlineData(2, -3, -1)
+procedure AddsValues(Left: int64; Right: int64; Expected: int64);
+begin
+  Assert.Equal(Expected, Left + Right);
+end procedure;
+
+@Test.Theory('Computed cases')
+function ComputedCases(): array of Test.TestCase;
+begin
+  const Input: int64 := 2 + 3;
+  return [
+    Test.MakeCase(
+      'add zero', procedure() begin
+        Assert.Equal(Input, Input + 0);
+      end procedure
+    )
+  ];
+end function;
+
+end unit;
+

@@ -1,0 +1,371 @@
+// [Documentation](../../../../../docs/pascal/std/text/regex.md#source)
+
+unit Std.Text.Regex.Matcher;
+
+uses Std.Text.Regex.Charset as Set;
+uses Std.Text.Regex.Model as Model;
+uses Std.Text.Unicode.Data.Casing as Casing;
+uses Std.Text.Unicode.Data.Properties as Properties;
+uses Std.Text.Unicode.Tables as Tables;
+uses Std.Text.Utf8 as Utf8;
+
+// Prepared input scalars and property tables used by one or more searches.
+public type Subject = record
+  // Unicode scalars in input order.
+  public Points: array of int64;
+  // Original UTF-8 bytes when extracting text.
+  public Bytes: array of uint8;
+  // Scalar boundaries for extracting text. Empty for span-only searches.
+  public Offsets: array of int64;
+  // Unicode general category ranges.
+  public Categories: array of uint32;
+  // Simple case fold index, empty for exact matches.
+  public FoldIndex: array of uint32;
+  // Values referenced by FoldIndex.
+  public FoldValues: array of uint32;
+  // Index of equivalent scalars for each folded key.
+  public EquivIndex: array of uint32;
+  // Values referenced by EquivIndex.
+  public EquivValues: array of uint32;
+end record;
+
+// Decode Input once. IgnoreCase selects folding tables and Extract enables slicing.
+public function Prepare(Input: string; IgnoreCase: boolean; Extract: boolean): Subject;
+ensures (Data: Subject): (not Extract) or (Data.Offsets.Length() = Data.Points.Length() + 1);
+begin
+  var Points: array of int64 := [];
+  var Bytes: array of uint8 := [];
+  var Offsets: array of int64 := [];
+  if Extract then
+    Bytes := Input.ToUtf8Bytes();
+    var At: int64 := 0;
+    while At < Bytes.Length() do
+      Offsets := Offsets + [At];
+      if Bytes[At] < 128 then
+        Points := Points + [cast Bytes[At] as int64];
+        At := At + 1;
+      else
+        const Scalar: Utf8.Scalar := Utf8.DecodeAt(Bytes, At).Unwrap();
+        Points := Points + [Scalar.CodePoint];
+        At := Scalar.NextOffset;
+      end if;
+    end while;
+
+    Offsets := Offsets + [At];
+  else
+    Points := Tables.Points(Input);
+  end if;
+
+  return Subject(
+    Points := Points, Bytes := Bytes, Offsets := Offsets,
+    Categories := Properties.CategoriesWords,
+    FoldIndex := if IgnoreCase then
+      Casing.SimpleFoldIndexWords
+    else
+      []
+    end if,
+    FoldValues := if IgnoreCase then
+      Casing.SimpleFoldValuesWords
+    else
+      []
+    end if,
+    EquivIndex := if IgnoreCase then
+      Casing.EquivalentsIndexWords
+    else
+      []
+    end if,
+    EquivValues := if IgnoreCase then
+      Casing.EquivalentsValuesWords
+    else
+      []
+    end if
+  );
+end function;
+
+// Read Count scalars at Start using the already decoded input offsets.
+public function Slice(Input: Subject; Start: int64; Count: int64): string;
+requires (Input.Offsets.Length() = Input.Points.Length() + 1) and (Start >= 0) and (Count >= 0)
+  and (Count <= Input.Points.Length() - Start);
+begin
+  const First: int64 := Input.Offsets[Start];
+  const Past: int64 := Input.Offsets[Start + Count];
+  return Utf8.DecodeSlice(Input.Bytes, First, Past - First).Unwrap();
+end function;
+
+function Passes(Input: Subject; Term: Model.Term; Code: int64): boolean;
+begin
+  if Term.Category = '' then
+    return (Code >= Term.Low) and (Code <= Term.High);
+  elsif Term.Category = 'digit' then
+    return (Code >= 48) and (Code <= 57);
+  elsif Term.Category = 'space' then
+    return (Code = 32) or ((Code >= 9) and (Code <= 13));
+  elsif Term.Category = 'word' then
+    return Set.Word(Code);
+  end if;
+  const Category: int64 := Tables.Range(Input.Categories, Code) * 2;
+  if Term.Category.Length() = 1 then
+    return Properties.CategoryNames[Category] = Term.Category[0];
+  end if;
+
+  return (Properties.CategoryNames[Category] = Term.Category[0])
+    and (Properties.CategoryNames[Category + 1] = Term.Category[1]);
+end function;
+
+function Consumes(Input: Subject; Allowed: Model.CharacterSet; Code: int64): boolean;
+begin
+  if Input.FoldIndex.Length() = 0 then
+    for Term: Model.Term in Allowed.Terms do
+      if Passes(Input, Term, Code) <> Term.Invert then
+        return not Allowed.Invert;
+      end if;
+    end for;
+
+    return Allowed.Invert;
+  end if;
+
+  const Fold: array of int64 := Tables.Mapping(Input.FoldIndex, Input.FoldValues, Code);
+  const Key: int64 := if Fold.Length() = 0 then
+    Code
+  else
+    Fold[0]
+  end if;
+  const Equivalents: array of int64 := Tables.Mapping(Input.EquivIndex, Input.EquivValues, Key);
+  for Term: Model.Term in Allowed.Terms do
+    var Matches: boolean := Passes(Input, Term, Code);
+    if not Matches then
+      for Other: int64 in Equivalents do
+        if Passes(Input, Term, Other) then
+          Matches := true;
+          break;
+        end if;
+      end for;
+    end if;
+
+    if Matches <> Term.Invert then
+      return not Allowed.Invert;
+    end if;
+  end for;
+
+  return Allowed.Invert;
+end function;
+
+function Satisfies(Rule: Model.Assertion; Points: array of int64; At: int64): boolean;
+begin
+  const Before: int64 := if At > 0 then
+    Points[At - 1]
+  else
+    -1
+  end if;
+  const After: int64 := if At < Points.Length() then
+    Points[At]
+  else
+    -1
+  end if;
+  return case Rule of
+    when Model.Assertion.BeginText: At = 0;
+    when Model.Assertion.EndText: At = Points.Length();
+    when Model.Assertion.BeginLine: (At = 0) or (Before = 10);
+    when Model.Assertion.EndLine: (At = Points.Length()) or (After = 10);
+    when Model.Assertion.WordBoundary: Set.Word(Before) <> Set.Word(After);
+    when Model.Assertion.NotWordBoundary: Set.Word(Before) = Set.Word(After);
+  end case;
+end function;
+
+function Captures(Slots: array of int64): Model.Match;
+begin
+  const Groups: array of option of Model.Span := array.Generate(
+    Slots.Length() div 2,
+    function(Index: int64): option of Model.Span begin
+      const First: int64 := Slots[2 * Index];
+      const Last: int64 := Slots[2 * Index + 1];
+      if (First < 0) or (Last < First) then
+        return None;
+      end if;
+
+      return Some(Model.Span(Start := First, Count := Last - First));
+    end function
+  );
+  return Model.Match(
+    Whole := Model.Span(Start := Slots[0], Count := Slots[1] - Slots[0]),
+    Groups := Groups
+  );
+end function;
+
+function Scan(
+  Shape: Model.Program;
+  Input: Subject;
+  First: int64;
+  Full: boolean;
+  Limit: int64;
+  TestOnly: boolean;
+  var Results: array of Model.Match
+): boolean;
+begin
+  const Size: int64 := Shape.Code.Length();
+  var Seen: array of int64 := array.CreateFilled(Size, -1);
+
+  // The two queues alternate. Each Consume queues at most one continuation per
+  // position. Each Split can defer one branch on the stack after the queues.
+  var Addresses: array of int64 := array.CreateFilled(3 * Size, 0);
+  var EmptySlots: array of int64 := [];
+  var Saved: array of array of int64 := [];
+  if not TestOnly then
+    EmptySlots := array.CreateFilled(Shape.Names.Length() * 2, -1);
+    Saved := array.CreateFilled(3 * Size, EmptySlots);
+  end if;
+
+  var Generation: int64 := 0;
+  var Start: int64 := First;
+
+  while (Start <= Input.Points.Length()) and (Results.Length() < Limit) do
+    var Base: int64 := 0;
+    var Count: int64 := 0;
+    var Candidate: array of int64 := [];
+    for At: int64 := Start to Input.Points.Length() do
+      // Greedy alternatives can advance past a match before the next search starts.
+      Generation := Generation + 1;
+      const Following: int64 := Size - Base;
+      var Queued: int64 := 0;
+      var Top: int64 := 2 * Size;
+      var Read: int64 := Base;
+      var StartHere: boolean := (Candidate.Length() = 0) and ((not Full) or (At = 0));
+      while (Top > 2 * Size) or (Read < Base + Count) or StartHere do
+        var Address: int64 := Shape.Entry;
+        var Slots: array of int64 := EmptySlots;
+        if Top > 2 * Size then
+          Top := Top - 1;
+          Address := Addresses[Top];
+          if not TestOnly then
+            Slots := Saved[Top];
+          end if;
+        elsif Read < Base + Count then
+          Address := Addresses[Read];
+          if not TestOnly then
+            Slots := Saved[Read];
+          end if;
+
+          Read := Read + 1;
+        else
+          StartHere := false;
+        end if;
+
+        // Follow the preferred path directly. Only a split needs a saved alternative.
+        while Seen[Address] <> Generation do
+          Seen[Address] := Generation;
+          case Shape.Code[Address] of
+            when Model.Instruction.Accept:
+              if (not Full) or (At = Input.Points.Length()) then
+                if TestOnly then
+                  return true;
+                end if;
+
+                Candidate := Slots;
+                // Only continuations already queued have higher priority.
+                Top := 2 * Size;
+                Read := Base + Count;
+                StartHere := false;
+              end if;
+
+              break;
+            when Model.Instruction.Consume(const Allowed: Model.CharacterSet, const Next: int64):
+              if (At < Input.Points.Length()) and Consumes(Input, Allowed, Input.Points[At]) then
+                Addresses[Following + Queued] := Next;
+                if not TestOnly then
+                  Saved[Following + Queued] := Slots;
+                end if;
+
+                Queued := Queued + 1;
+              end if;
+
+              break;
+            when Model.Instruction.AssertAt(const Rule: Model.Assertion, const Next: int64):
+              if not Satisfies(Rule, Input.Points, At) then
+                break;
+              end if;
+
+              Address := Next;
+            when Model.Instruction.Save(const Slot: int64, const Next: int64):
+              if not TestOnly then
+                Slots[Slot] := At;
+              end if;
+
+              Address := Next;
+            when Model.Instruction.Split(const Preferred: int64, const Other: int64):
+              Addresses[Top] := Other;
+              if not TestOnly then
+                Saved[Top] := Slots;
+              end if;
+
+              Top := Top + 1;
+              Address := Preferred;
+          end case;
+        end while;
+      end while;
+
+      if (Queued = 0) and ((Candidate.Length() > 0) or Full) then
+        break;
+      end if;
+
+      Base := Following;
+      Count := Queued;
+    end for;
+
+    if Candidate.Length() = 0 then
+      break;
+    end if;
+
+    Results := Results + [Captures(Candidate)];
+    Start := Candidate[1];
+    if Start = Candidate[0] then
+      Start := Start + 1;
+    end if;
+  end while;
+
+  return Results.Length() > 0;
+end function;
+
+// Return whether Shape accepts any part of Input. Capture slots are unnecessary.
+public function IsMatch(Shape: Model.Program; Input: Subject): boolean;
+requires Shape.Code.Length() > 0;
+begin
+  var Results: array of Model.Match := [];
+  return Scan(Shape, Input, 0, false, 1, true, var Results);
+end function;
+
+// Find up to Limit prioritized matches in Input from First with one workspace.
+// Full requires a single match covering the entire input.
+public function FindMatches(
+  Shape: Model.Program;
+  Input: Subject;
+  First: int64;
+  Full: boolean;
+  Limit: int64
+): array of Model.Match;
+requires (First >= 0) and (Limit >= 0) and ((not Full) or ((First = 0) and (Limit = 1)));
+ensures (Found: array of Model.Match): Found.Length() <= Limit;
+begin
+  var Results: array of Model.Match := [];
+  discard Scan(Shape, Input, First, Full, Limit, false, var Results);
+  return Results;
+end function;
+
+// Return the first match of Shape in Input from First. Full requires the whole input.
+public function Search(
+  Shape: Model.Program;
+  Input: Subject;
+  First: int64;
+  Full: boolean
+): option of Model.Match;
+requires (First >= 0) and ((not Full) or (First = 0));
+begin
+  const Found: array of Model.Match := FindMatches(Shape, Input, First, Full, 1);
+  if Found.Length() = 0 then
+    return None;
+  end if;
+
+  return Some(Found[0]);
+end function;
+
+end unit;
+

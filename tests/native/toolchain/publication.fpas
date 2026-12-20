@@ -1,0 +1,278 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+unit Tests.Native.Toolchain.Publication;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as FsNative;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Native as Bytes;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.Elf as Elf;
+
+#if target.os = 'linux'
+@Test.Fact
+procedure LoadsScalarSdkMathAtStartForWorkerGroups();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Fixture: string := Harness.Join(
+    Harness.Repository(),
+    'tests/fpas/runtime/task-batch-math.fpas'
+  );
+  Harness.Compile(Work.Directory, Fixture, 'grouped');
+  Assert.IsTrue('libm.so.6' in Elf.Dependencies(Harness.Join(Work.Directory, 'grouped')));
+
+  Harness.Write(
+    Work.Directory, 'scalar.fpas',
+    'program Scalar;'#10'uses Std.Math as Math;'#10
+    'begin if Math.Floor(1.75) <> 1.0 then panic(''Unexpected floor''); end if; end;'#10
+    'end program;'#10
+  );
+  Harness.Compile(Work.Directory, 'scalar.fpas', 'scalar');
+  Assert.Equal(['libc.so.6'], Elf.Dependencies(Harness.Join(Work.Directory, 'scalar')));
+end procedure;
+#endif
+// Scan the published bytes once for symbols from the bootstrap emitter.
+function BootstrapSymbol(Data: array of uint8): string;
+begin
+  const Prefix: array of uint8 := 'fpn_'.ToUtf8Bytes();
+  const Suffixes: array of array of uint8 := [
+    'compile_program'.ToUtf8Bytes(), 'emit_executable'.ToUtf8Bytes(),
+    'coff_import'.ToUtf8Bytes(), 'managed_type'.ToUtf8Bytes()
+  ];
+  for Start: int64 := 0 to Data.Length() - Prefix.Length() do
+    if (Data[Start] <> Prefix[0]) or (Data[Start + 1] <> Prefix[1])
+      or (Data[Start + 2] <> Prefix[2]) or (Data[Start + 3] <> Prefix[3])
+    then
+      continue;
+    end if;
+    const After: int64 := Start + Prefix.Length();
+    for Suffix: array of uint8 in Suffixes do
+      const Size: int64 := Suffix.Length();
+      if Size <= Data.Length() - After then
+        var Matched: int64 := 0;
+        while (Matched < Size) and (Data[After + Matched] = Suffix[Matched]) do
+          Matched := Matched + 1;
+        end while;
+
+        if Matched = Size then
+          return 'fpn_' + Utf8.Decode(Suffix).Unwrap();
+        end if;
+      end if;
+    end for;
+  end for;
+
+  return '';
+end function;
+
+@Test.Fact
+procedure DetectsCompleteBootstrapSymbols();
+begin
+  for Symbol: string in [
+    'fpn_compile_program',
+    'fpn_emit_executable',
+    'fpn_coff_import',
+    'fpn_managed_type'
+  ] do
+    Assert.Equal(Symbol, BootstrapSymbol(('fpn_enter'#0 + Symbol).ToUtf8Bytes()));
+  end for;
+
+  Assert.Equal('', BootstrapSymbol('fpn_emit_executabl'.ToUtf8Bytes()));
+end procedure;
+
+#if target.os = 'windows'
+function PeWord(Data: array of uint8; Offset: int64; Width: int64): int64;
+begin
+  var Value: int64 := 0;
+  for Index: int64 := 0 to Width - 1 do
+    Value := Value * 256 + cast Data[Offset + Width - 1 - Index] as int64;
+  end for;
+
+  return Value;
+end function;
+
+@Test.Fact
+procedure WindowsExecutableStartsAtGeneratedEntry();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/native/process/standard_output.fpas'),
+    'entry.exe'
+  );
+  const Data: array of uint8 := File.ReadBytes(Harness.Join(Work.Directory, 'entry.exe')).Unwrap();
+  const Pe: int64 := PeWord(Data, 60, 4);
+  Assert.Equal([cast 80 as uint8, 69, 0, 0], Bytes.SliceBytes(Data, Pe, 4));
+  const Optional: int64 := Pe + 24;
+  const SectionTable: int64 := Optional + PeWord(Data, Pe + 20, 2);
+  var GeneratedRva: int64 := 0;
+  for Index: int64 := 0 to PeWord(Data, Pe + 6, 2) - 1 do
+    const Section: int64 := SectionTable + Index * 40;
+    if Bytes.SliceBytes(Data, Section, 5) = [cast 46 as uint8, 102, 112, 97, 115] then
+      GeneratedRva := PeWord(Data, Section + 12, 4);
+    end if;
+  end for;
+
+  Assert.IsTrue(GeneratedRva > 0);
+  Assert.Equal(GeneratedRva, PeWord(Data, Optional + 16, 4));
+  Assert.Equal(0, PeWord(Data, Optional + 112, 4));
+  Assert.IsTrue(PeWord(Data, Optional + 120, 4) > 0);
+end procedure;
+#endif
+// Builds the complete compiler from source.
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure PublishedCompilerReproducesItself();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  const Source: string := 'src/fpas/compiler/fpas.fpasproj';
+  const Rebuilt: string := Harness.Join(Work.Directory, 'rebuilt.exe');
+  const Build: Harness.Execution := Harness.CompilerWithTimeout(
+    Root,
+    ['build', Source, Rebuilt],
+    0,
+    480000
+  );
+  Assert.Equal('', Build.Diagnostic);
+  const Published: array of uint8 := File.ReadBytes(Harness.CompilerPath()).Unwrap();
+  Assert.Equal(Published, File.ReadBytes(Rebuilt).Unwrap());
+  Assert.Equal('', BootstrapSymbol(Published));
+end procedure;
+
+@Test.Fact
+procedure PublishesOnlyShippedLicenseNotices();
+begin
+  const Root: string := Harness.Repository();
+  Assert.Equal(
+    File.ReadBytes(Harness.Join(Root, 'LICENSE.md')).Unwrap(),
+    File.ReadBytes(Harness.Join(Root, 'bin/LICENSE.md')).Unwrap()
+  );
+  const Shipped: array of string := [
+    'LICENSE-CUI.txt', 'LICENSE-Geist.txt', 'LICENSE-Inter.txt', 'LICENSE-Lucide.txt',
+    'LICENSE-stb.txt', 'LICENSE-Unicode.txt'
+  ];
+  const Published: array of string := Dir.List(Harness.Join(Root, 'bin/LICENSE')).Unwrap();
+
+  Assert.Equal(Shipped.Length(), Published.Length());
+  for Name: string in Published do
+    Assert.Contains(Name, Shipped);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure PublishesAndLoadsCuiSharedLibrary();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  const Name: string := if Process.Platform() = 'windows' then
+    'cui.dll'
+  else
+    'libcui.so'
+  end if;
+  discard File.Copy(
+    Harness.Join(Root, 'bin/' + Name),
+    Harness.Join(Work.Directory, 'Grüße-' + Name)
+  ).Unwrap();
+
+  // The supported x64 C ABIs return bool as 0 or 1 in the low byte.
+  Harness.Write(
+    Work.Directory, 'cui-smoke.fpas',
+    'program CuiSmoke;'#10 +
+    'library Cui'#10 +
+    '  windows ''./missing.dll'', ''./Grüße-cui.dll'';'#10 +
+    '  linux ''./missing.so'', ''./Grüße-libcui.so'';'#10'end library;'#10 +
+    'function HasExtension(Path: string; Accept: string): uint8 external Cui name ''cui_path_has_extension'';'#10 +
+    'begin'#10 +
+    '  if (HasExtension(''example.PNG'', ''png'') <> 1) or (HasExtension(''example.txt'', ''png'') <> 0) then'#10 +
+    '    panic(''Unexpected CUI extension filter result'');'#10 +
+    '  end if;'#10'end;'#10'end program;'
+  );
+  Harness.Compile(Work.Directory, 'cui-smoke.fpas', 'cui-smoke.exe');
+  Harness.Run(Work.Directory, 'cui-smoke.exe', [], 0, '', []);
+
+  for Notice: string in [
+    'LICENSE-CUI.txt', 'LICENSE-Geist.txt', 'LICENSE-Inter.txt', 'LICENSE-Lucide.txt',
+    'LICENSE-stb.txt', 'LICENSE-Unicode.txt'
+  ] do
+    const Source: string := Harness.Join(Root, 'third-party/cui/' + Notice);
+    const Published: string := Harness.Join(Root, 'bin/LICENSE/' + Notice);
+    Assert.Equal(File.ReadBytes(Source).Unwrap(), File.ReadBytes(Published).Unwrap());
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RelocatedSdkBuildsAndStartsProject();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  const SdkBin: string := Harness.Join(Work.Directory, 'sdk/bin');
+  const Project: string := Harness.Join(Work.Directory, 'project');
+  const Windows: boolean := Process.Platform() = 'windows';
+  const Suffix: string := if Windows then
+    '.exe'
+  else
+    ''
+  end if;
+  discard Dir.CreateAll(SdkBin).Unwrap();
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Harness.Join(SdkBin, 'fpas' + Suffix);
+  discard File.Copy(Harness.CompilerPath(), Compiler).Unwrap();
+  if not Windows then
+    discard Fs.SetAttribute(Compiler, Fs.Attribute.Executable, true, false).Unwrap();
+  end if;
+
+  discard Dir.CopyTree(Harness.Join(Root, 'bin/std'), Harness.Join(SdkBin, 'std')).Unwrap();
+  discard Dir.CopyTree(Harness.Join(Root, 'bin/runtime'), Harness.Join(SdkBin, 'runtime')).Unwrap();
+  discard File.Copy(
+    Harness.Join(Root, 'tests/native/process/standard_output.fpas'),
+    Harness.Join(Project, 'main.fpas')
+  ).Unwrap();
+  Harness.Write(
+    Project,
+    'app.fpasproj',
+    '{"version":1,"kind":"program","name":"native-cli","entry":"main.fpas"}'
+  );
+
+  const Options: Child.StartOptions := Child.StartOptions(WorkingDirectory := Project);
+  const Build: Child.RunOutput := Child.RunWithOptions(
+    Compiler, ['build', '--json', 'app.fpasproj'], Options,
+    Child.RunLimits()
+  ).Unwrap();
+  if Build.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(Utf8.Decode(Build.Stderr + Build.Stdout).Unwrap());
+  end if;
+
+  Assert.ContainsText('"diagnostics":[]', Utf8.Decode(Build.Stdout).Unwrap());
+  const Image: string := Harness.Join(Project, 'native-cli' + Suffix);
+  const Magic: array of uint8 := if Windows then
+    [77, 90]
+  else
+    [127, 69, 76, 70, 2, 1]
+  end if;
+  using const Reader: FsNative.Reader := File.OpenRead(Image).Unwrap();
+  Assert.Equal(Magic, File.ReadChunk(Reader, cast Magic.Length() as uint64).Unwrap());
+  if not Windows then
+    for Executable: string in [Image, Compiler] do
+      Assert.Equal(['libc.so.6'], Elf.Dependencies(Executable));
+    end for;
+  end if;
+  const Run: Child.RunOutput := Child.RunWithOptions(
+    Image,
+    ['Grüße'],
+    Options,
+    Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Run.Status);
+  Assert.Empty(Run.Stderr);
+  Assert.Equal(('P4'#10#0'Grüße'#10).ToUtf8Bytes(), Run.Stdout);
+end procedure;
+
+end unit;
+

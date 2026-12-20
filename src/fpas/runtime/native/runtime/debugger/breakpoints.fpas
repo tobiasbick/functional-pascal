@@ -1,0 +1,199 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-debugger.md)
+
+unit Native.Runtime.Debugger.Breakpoints;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Debugger.Commands as Commands;
+uses Native.Runtime.Debugger.Conditions as Conditions;
+uses Native.Runtime.Debugger.Events as Events;
+uses Native.Runtime.Json as Json;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Row(Session: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Addressing.At(Session, Layout.DebugBreaks + Index * Layout.DebugBreakSize);
+end function;
+
+// Release the owned paths and remove every breakpoint in Session.
+@Rt.Routine
+public procedure Clear(Session: Mem.Address);
+begin
+  const Count: uint64 := Mem.LoadU64(Session, Layout.DebugBreakCount);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    Mem.Free(Mem.LoadAddress(Row(Session, Index), cast 0 as uint64));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  Mem.StoreU64(Session, Layout.DebugBreakCount, cast 0 as uint64);
+end procedure;
+
+@Rt.Routine
+function PathByte(Byte: uint8): uint8;
+begin
+  #if target.os = 'windows'
+  if Byte = cast 92 as uint8 then
+    return cast 47 as uint8;
+  end if;
+
+  if (Byte >= cast 65 as uint8) and (Byte <= cast 90 as uint8) then
+    return Byte + cast 32 as uint8;
+  end if;
+  #endif
+  return Byte;
+end function;
+
+@Rt.Routine
+function MatchesPath(Path: Mem.Address; Pattern: Mem.Address): boolean;
+begin
+  const Size: uint64 := Text.TextLength(Path);
+  const Length: uint64 := Text.TextLength(Pattern);
+  if Length > Size then
+    return false;
+  end if;
+  const Start: uint64 := Size - Length;
+  if (Start <> cast 0 as uint64) and (PathByte(
+    Mem.LoadU8(Path, Start - cast 1 as uint64)
+  ) <> cast 47 as uint8)
+  then
+    return false;
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Length do
+    if PathByte(Mem.LoadU8(Path, Start + Index)) <> PathByte(Mem.LoadU8(Pattern, Index)) then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+// Report whether a breakpoint matches Path and Line in Session.
+@Rt.Routine
+public function Matches(
+  Session: Mem.Address;
+  Path: Mem.Address;
+  Line: uint64;
+  Frame: Mem.Address
+): boolean;
+begin
+  const Count: uint64 := Mem.LoadU64(Session, Layout.DebugBreakCount);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Entry: Mem.Address := Row(Session, Index);
+    if (Line = Mem.LoadU64(Entry, cast 8 as uint64)) and MatchesPath(
+      Path,
+      Mem.LoadAddress(Entry, cast 0 as uint64)
+    )
+    then
+      const Expression: Mem.Address := Mem.LoadAddress(Entry, cast 16 as uint64);
+      if (Mem.LoadU8(Expression, cast 0 as uint64) = cast 0 as uint8)
+        or (Conditions.Evaluate(Expression, Frame) = cast 1 as int64)
+      then
+        return true;
+      end if;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return false;
+end function;
+
+// Register FILE:LINE with an optional condition or write a command error.
+@Rt.Routine
+public procedure SetBreak(Session: Mem.Address; Target: Mem.Address);
+begin
+  var Colon: uint64 := Text.TextLength(Target);
+  while (Colon <> cast 0 as uint64) and (Mem.LoadU8(Target, Colon) <> cast 58 as uint8) do
+    Colon := Colon - cast 1 as uint64;
+  end while;
+
+  if Colon = cast 0 as uint64 then
+    Events.ErrorEvent(Session, Mem.Text('Use break FILE:LINE with a positive line number'));
+    return;
+  end if;
+  const Number: Mem.Address := Addressing.At(Target, Colon + cast 1 as uint64);
+  const Clause: Mem.Address := Commands.Split(Number);
+  const Parsed: int64 := Commands.Natural(Number);
+  if Parsed <= cast 0 as int64 then
+    Events.ErrorEvent(Session, Mem.Text('Use break FILE:LINE with a positive line number'));
+    return;
+  end if;
+  const Expression: Mem.Address := Commands.Split(Clause);
+  const Conditional: boolean := Mem.LoadU8(Clause, cast 0 as uint64) <> cast 0 as uint8;
+  if Conditional and (not Commands.Equal(Clause, Mem.Text('if'))
+    or (Conditions.Evaluate(Expression, Mem.NullAddress) < cast 0 as int64))
+  then
+    Events.ErrorEvent(
+      Session,
+      Mem.Text('Use break FILE:LINE if NAME, if not NAME, or if NAME OP INTEGER')
+    );
+    return;
+  end if;
+
+  Mem.StoreU8(Target, Colon, cast 0 as uint8);
+  const Line: uint64 := cast Parsed as uint64;
+  const Count: uint64 := Mem.LoadU64(Session, Layout.DebugBreakCount);
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Entry: Mem.Address := Row(Session, Index);
+    if (Mem.LoadU64(Entry, cast 8 as uint64) = Line) and Commands.Equal(
+      Mem.LoadAddress(Entry, cast 0 as uint64),
+      Target
+    )
+    then
+      break;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if Index = cast 64 as uint64 then
+    Events.ErrorEvent(Session, Mem.Text('Too many breakpoints'));
+    return;
+  end if;
+
+  const PathBytes: uint64 := Colon + cast 1 as uint64;
+  const ExpressionBytes: uint64 := Text.TextLength(Expression) + cast 1 as uint64;
+  const Copy: Mem.Address := Mem.Allocate(PathBytes + ExpressionBytes);
+  if Copy = Mem.NullAddress then
+    Events.ErrorEvent(Session, Mem.Text('Could not allocate debugger breakpoint'));
+    return;
+  end if;
+  const StoredExpression: Mem.Address := Addressing.At(Copy, PathBytes);
+  Mem.Copy(Copy, Target, PathBytes);
+  Mem.Copy(StoredExpression, Expression, ExpressionBytes);
+  const Entry: Mem.Address := Row(Session, Index);
+  if Index < Count then
+    Mem.Free(Mem.LoadAddress(Entry, cast 0 as uint64));
+  else
+    Mem.StoreU64(Session, Layout.DebugBreakCount, Count + cast 1 as uint64);
+  end if;
+
+  Mem.StoreAddress(Entry, cast 0 as uint64, Copy);
+  Mem.StoreU64(Entry, cast 8 as uint64, Line);
+  Mem.StoreAddress(Entry, cast 16 as uint64, StoredExpression);
+
+  const Out: Mem.Address := Mem.LoadAddress(Session, Layout.DebugOutput);
+  Text.Append(Out, Mem.Text('{"event":"breakpoint","file":'));
+  Json.Quote(Out, Target, Addressing.At(Session, Layout.DebugScratch));
+  Text.Append(Out, Mem.Text(',"line":'));
+  Text.AppendDecimal(Out, Line);
+  if Conditional then
+    Text.Append(Out, Mem.Text(',"condition":'));
+    Json.Quote(Out, Expression, Addressing.At(Session, Layout.DebugScratch));
+  end if;
+
+  Text.AppendByte(Out, cast 125 as uint8);
+  Events.Emit(Session, Out);
+end procedure;
+
+end unit;
+

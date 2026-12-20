@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-unicode",
+  "kind": "program",
+  "entry": "unicode.fpas",
+  "output": "../../build/benchmarks/bench-unicode"
+}

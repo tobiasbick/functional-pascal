@@ -1,0 +1,263 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Calls;
+
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Declarations.Foreign as Foreign;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Calls.GenericCalls as GenericCalls;
+uses Compiler.Lowering.Expressions.Calls.Invocation as Invocation;
+uses Compiler.Lowering.Expressions.Places as Places;
+uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
+uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
+uses Compiler.Lowering.Targets.Context as Checked;
+uses Compiler.Lowering.Types as Layout;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+procedure PassArgument(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Argument: Args.LabeledArg;
+  Register: int64;
+  Wanted: int64;
+  Mode: int64
+);
+begin
+  const ByVar: boolean := Syntax.Read(Tree, Argument.ValueId).Tag = Nodes.Kind.VarArg;
+  if ByVar <> (Mode = ImageWire.ModeVar) then
+    Origin.FailAt(Argument.Start, 'Argument has a different passing mode');
+  end if;
+
+  if ByVar then
+    const Place: int64 := Places.ReadVarArgument(CompileExpression, Tree, Argument.ValueId, Wanted);
+    Ownership.Pass(Register, Place, Mode, true);
+  else
+    Args.Typed(CompileExpression, Tree, Argument.ValueId, Wanted, 'Argument has a different type');
+    Ownership.Pass(Register, Val.ResultRegister, Mode, Val.ResultBorrowed);
+  end if;
+end procedure;
+
+// Publish routine Index as a closure at NodeId, specializing a template at Position as needed.
+public procedure LoadRoutine(Index: int64; NodeId: int64; Position: int64);
+begin
+  const Slot: int64 := if Index < 0 then
+    GenericCalls.Specialize(Index, NodeId, Position)
+  else
+    Index
+  end if;
+  const Info: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Slot);
+  const Signature: int64 := ImageTypes.SignatureWithModes(
+    Info.ResultType, Info.ParameterTypes, Info.ParameterModes
+  );
+  if (Index < 0) and (Signature <> Val.Expected) then
+    Origin.FailAt(Position, 'Generic routine does not match the expected callable type');
+  end if;
+
+  Invocation.MakeRoutineClosure(Slot, Signature, Info.Captures);
+end procedure;
+
+// Emit a call to routine or template Index from CallId at CallPosition. Use CompileExpression for named
+// or positional arguments and insert Receiver when supplied. AsStatement permits a void result.
+public procedure CallRoutine(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  CallPosition: int64;
+  Index: int64;
+  Receiver: option of Invocation.ReceiverValue;
+  AsStatement: boolean
+);
+begin
+  const RoutineSlot: int64 := if Index < 0 then
+    GenericCalls.Specialize(Index, CallId, CallPosition)
+  else
+    Index
+  end if;
+  const Routine: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(RoutineSlot);
+  const Parameters: array of int64 := Routine.ParameterTypes;
+  const ParamNames: array of string := Routine.ParameterNames;
+  const ParamModes: array of int64 := Routine.ParameterModes;
+  const World: Model.WorkspaceSemantics := Checked.Workspace();
+  const Declaration: int64 := Checked.Expression(CallId).SymbolId;
+  if Declaration >= 0 then
+    const Entry: Model.Symbol := Model.SymbolAt(World, Declaration);
+    if (Entry.Kind = Model.SymbolKind.CImport) and (Types.Read(
+      World.TypeTable,
+      Entry.TypeId
+    ).Name = '...')
+    then
+      const Signature: int64 := ImageTypes.CallSignature(
+        Routine.ResultType, Parameters, ParamModes, Parameters.Length()
+      );
+      CallCallableValue(
+        CompileExpression, Tree, CallId, CallPosition, -1, Signature, AsStatement, Declaration
+      );
+      return;
+    end if;
+  end if;
+
+  if not AsStatement and (Routine.ResultType = ImageWire.VoidType) then
+    Origin.FailAt(CallPosition, 'A procedure call has no value');
+  end if;
+
+  const Base: int64 := Compound.AllocateWindow(Parameters, ParamModes);
+  var Filled: array of boolean := array.CreateFilled(Parameters.Length(), false);
+  var Offset: int64 := 0;
+  const Mark: int64 := Ownership.CleanupCount();
+  case Receiver of
+    when Some(const Recv: Invocation.ReceiverValue):
+      Ownership.Pass(Base, Recv.Register, ParamModes[0], Recv.Borrowed);
+      Filled[0] := true;
+      Offset := 1;
+    when None:
+      null;
+  end case;
+
+  const CallNode: Nodes.Node := Syntax.Read(Tree, CallId);
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  var Count: int64 := 0;
+  var Next: int64 := Offset;
+  for ArgId: int64 in ArgNodes do
+    const Unwrapped: Args.LabeledArg := Args.UnwrapLabel(Tree, ArgId);
+    const Position: int64 := Unwrapped.Start;
+    const CheckedSlot: int64 := Checked.Expression(ArgId).ParameterSlot;
+    const Slot: int64 := Args.CheckedSlot(
+      CheckedSlot,
+      Unwrapped.Label,
+      ParamNames,
+      Offset,
+      Next - Offset,
+      Position
+    );
+    if Filled[Slot] then
+      Origin.FailAt(Position, 'Duplicate argument ' + ParamNames[Slot]);
+    end if;
+
+    PassArgument(
+      CompileExpression,
+      Tree,
+      Unwrapped,
+      Base + Slot,
+      Parameters[Slot],
+      ParamModes[Slot]
+    );
+
+    Filled[Slot] := true;
+    while (Next < Filled.Length()) and Filled[Next] do
+      Next := Next + 1;
+    end while;
+
+    Count := Count + 1;
+  end for;
+
+  if Offset + Count <> Parameters.Length() then
+    Origin.FailAt(CallNode.EndByte, 'Too few arguments');
+  end if;
+
+  Invocation.EmitRoutineCall(
+    RoutineSlot,
+    Base,
+    Parameters.Length(),
+    Routine.Captures,
+    CallPosition
+  );
+  Ownership.PopCleanupsTo(Mark);
+end procedure;
+
+// Evaluate the checked arguments of CallId in source order and invoke CallableReg
+// with signature Described. AsStatement permits void. Declaration selects a variadic C import.
+public procedure CallCallableValue(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  CallPosition: int64;
+  CallableReg: int64;
+  Described: int64;
+  AsStatement: boolean;
+  Declaration: int64
+);
+begin
+  const ForeignPointer: boolean := ImageTypes.TypePart(Described, 0) = ImageWire.KindCPointer;
+  const Signature: int64 := if ForeignPointer then
+    ImageTypes.TypePart(Described, 1)
+  else
+    Described
+  end if;
+  var Sig: ImageTypes.CallableSignature := ImageTypes.CallableOf(Signature);
+  if not AsStatement and (Sig.ResultType = ImageWire.VoidType) then
+    Origin.FailAt(CallPosition, 'A procedure call has no value');
+  end if;
+
+  const CallNode: Nodes.Node := Syntax.Read(Tree, CallId);
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if Sig.VariadicPrefix > 0 then
+    for Tail: int64 := Sig.VariadicPrefix to ArgNodes.Length() - 1 do
+      const ArgId: int64 := ArgNodes[Tail];
+      const At: int64 := Syntax.Read(Tree, ArgId).StartByte;
+      case Layout.Layout(Checked.Workspace(), Checked.Expression(ArgId).TypeId, At) of
+        when Some(const DescribedArg: int64):
+          Sig.ParamTypes := Sig.ParamTypes + [DescribedArg];
+          Sig.ParamModes := Sig.ParamModes + [ImageWire.ModeValue];
+        when None:
+          Origin.FailAt(At, 'Expected a C-compatible variadic argument');
+      end case;
+    end for;
+  end if;
+  const Parameters: array of int64 := Sig.ParamTypes;
+  const ParamModes: array of int64 := Sig.ParamModes;
+  const Base: int64 := Compound.AllocateWindow(Parameters, ParamModes);
+  const Mark: int64 := Ownership.CleanupCount();
+  var Count: int64 := 0;
+  for ArgId: int64 in ArgNodes do
+    const Unwrapped: Args.LabeledArg := Args.UnwrapLabel(Tree, ArgId);
+    const Position: int64 := Unwrapped.Start;
+    const CheckedSlot: int64 := Checked.Expression(ArgId).ParameterSlot;
+    if (CheckedSlot < 0) and (Unwrapped.Label <> None) then
+      Origin.FailAt(Position, 'The call signature has no matching parameter');
+    end if;
+    const Slot: int64 := if CheckedSlot >= 0 then
+      CheckedSlot
+    else
+      Count
+    end if;
+    if Slot >= Parameters.Length() then
+      Origin.FailAt(Position, 'Too many arguments');
+    end if;
+
+    PassArgument(
+      CompileExpression,
+      Tree,
+      Unwrapped,
+      Base + Slot,
+      Parameters[Slot],
+      ParamModes[Slot]
+    );
+
+    Count := Count + 1;
+  end for;
+
+  if Count <> Parameters.Length() then
+    Origin.FailAt(CallNode.EndByte, 'Too few arguments');
+  end if;
+
+  if Declaration >= 0 then
+    Foreign.CallVariadic(Declaration, Sig, Base, CallPosition);
+  elsif ForeignPointer then
+    Foreign.CallPointer(CallableReg, Sig, Base, CallPosition);
+  else
+    Payload.EmitCallValue(CallableReg, Sig.ResultType, Base, Parameters.Length(), CallPosition);
+  end if;
+
+  Ownership.PopCleanupsTo(Mark);
+end procedure;
+
+end unit;
+

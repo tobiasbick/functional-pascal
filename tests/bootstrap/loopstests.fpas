@@ -1,0 +1,183 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.LoopsTests;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure WriteFixture(Directory: string; Declarations: string; Body: string);
+begin
+  Harness.Write(
+    Directory, 'fixture.fpas',
+    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('int8', '126', '127', '-127', '-128')
+@Test.InlineData('int16', '32766', '32767', '-32767', '-32768')
+@Test.InlineData('int32', '2147483646', '2147483647', '-2147483647', '-2147483648')
+@Test.InlineData(
+  'int64',
+  '9223372036854775806',
+  '9223372036854775807',
+  '-9223372036854775807',
+  '-9223372036854775808'
+)
+@Test.InlineData(
+  'int128', '$7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE', '$7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
+  '-$7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF', '-$80000000000000000000000000000000'
+)
+@Test.InlineData('uint8', '254', '255', '1', '0')
+@Test.InlineData('uint16', '65534', '65535', '1', '0')
+@Test.InlineData('uint32', '4294967294', '4294967295', '1', '0')
+@Test.InlineData('uint64', '18446744073709551614', '18446744073709551615', '1', '0')
+@Test.InlineData(
+  'uint128',
+  '$FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE',
+  '$FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
+  '1',
+  '0'
+)
+procedure VisitsBothIntegerLimits(
+  CounterType: string;
+  BeforeMax: string;
+  MaxValue: string;
+  AfterMin: string;
+  MinValue: string
+);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteFixture(
+    Work.Directory, '',
+    'var Ascending: array of ' + CounterType + ' := [];'#10 +
+    'for Up: ' + CounterType + ' := ' + BeforeMax + ' to ' + MaxValue + ' do'#10 +
+    '  Ascending := Ascending + [Up];'#10'  continue;'#10'end for;'#10 +
+    'var Descending: array of ' + CounterType + ' := [];'#10 +
+    'for Down: ' + CounterType + ' := ' + AfterMin + ' downto ' + MinValue + ' do'#10 +
+    '  Descending := Descending + [Down];'#10'end for;'#10 +
+    'if (Ascending <> [' + BeforeMax + ', ' + MaxValue + ']) or (Descending <> [' +
+    AfterMin + ', ' + MinValue + ']) then panic(''Incorrect iteration order or count''); end if;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Fact
+procedure PreservesLoopBoundsAndControlFlow();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Bootstrap.Compile(
+    Work.Directory,
+    Harness.Join(Harness.Repository(), 'tests/bootstrap/loops.fpas'),
+    0,
+    ''
+  );
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('array of Handle := [Handle()]', 'Handle')
+@Test.InlineData('dict of int64 to Handle := [1: Handle()]', 'int64')
+procedure RejectsIterationOverOwnedCollections(Initializer: string; ItemType: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteFixture(
+    Work.Directory,
+    'type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record;',
+    'using const Items: ' + Initializer + ';'#10 +
+    'for Item: ' + ItemType + ' in Items do null; end for;'
+  );
+  const Message: string := 'for in cannot copy owned elements from a collection';
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP3066: ' + Message]);
+end procedure;
+
+@Test.Fact
+procedure FollowsLiteralLoopConditions();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteFixture(
+    Work.Directory,
+    'function Pick(Flag: boolean): int64; begin'#10
+    '  while true do if Flag then return 42; end if; break; end while;'#10
+    '  repeat if false then break; end if; return 7; until false;'#10
+    'end function;',
+    'if (Pick(true) <> 42) or (Pick(false) <> 7) then panic(''Wrong return path''); end if;'
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('while false do return 1; end while;')
+@Test.InlineData('while true do break; end while;')
+@Test.InlineData('while (if Flag then false else true end if) do return 1; end while;')
+procedure RejectsReachableLoopExits(LoopBody: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteFixture(
+    Work.Directory,
+    'function Missing(Flag: boolean): int64; begin ' + LoopBody + ' end function;',
+    'null;'
+  );
+  const Message: string := 'Function may exit without returning a value';
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['FP3030: ' + Message]);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('type Part = int32 range 0..2;', 'null;', 'Subrange base must be int64')
+@Test.InlineData('', 'for I := 0 to 1 do null; end for;', 'Expected '':''')
+@Test.InlineData(
+  '',
+  'for I: float64 := 0 to 1 do null; end for;',
+  'needs an integer or subrange counter'
+)
+@Test.InlineData(
+  'type Count = distinct uint8;', 'for I: Count := 0 to 1 do null; end for;',
+  'needs an integer or subrange counter'
+)
+@Test.InlineData(
+  'type Part = int64 range 0..2;',
+  'for I: Part := -1 to 2 do null; end for;',
+  'outside the subrange'
+)
+@Test.InlineData(
+  'type Part = int64 range 0..2;',
+  'for I: Part := 0 to 3 do null; end for;',
+  'outside the subrange'
+)
+@Test.InlineData('', 'for I: uint8 := 0 to 256 do null; end for;', 'out of range for uint8')
+@Test.InlineData(
+  '',
+  'for I: uint8 := 0 to 1 do I := 0; end for;',
+  'Only var bindings can be assigned'
+)
+procedure RejectsInvalidCountedLoops(Declarations: string; Body: string; Diagnostic: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteFixture(Work.Directory, Declarations, Body);
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('var Low: int64 := -1; for I: Part := Low to Unreachable() do null; end for;')
+@Test.InlineData('var High: int64 := 3; for I: Part := 0 to High do null; end for;')
+procedure ChecksDynamicSubrangeBounds(Body: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  WriteFixture(
+    Work.Directory,
+    'type Part = int64 range 0..2;'#10 +
+    'function Unreachable(): int64; begin panic(''First bound should have failed''); end function;',
+    Body
+  );
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 1, '', ['FP5101']);
+end procedure;
+
+end unit;
+

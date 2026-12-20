@@ -1,0 +1,144 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Patterns.Tests;
+
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Metadata.Encoding as ImageWire;
+
+// Scalar constant used by pattern checks. The subject type determines which field holds the
+// value.
+public type PatternValue = record
+  // Integer or boolean value, or the tag of an enum constant.
+  public Ordinal: int64 := 0;
+  // UTF-8 string bytes or the encoded value of a wide integer.
+  public Bytes: array of uint8 := [];
+end record;
+
+// An inclusive interval of scalar values. A singleton uses equal bounds.
+public type PatternRange = record
+  // First value included in the interval.
+  public Low: PatternValue;
+  // Last value included in the interval.
+  public High: PatternValue;
+end record;
+
+// Node tests for a wildcard, a binding at a source position, a scalar constant, or a variant
+// tag. Variant fields refer to children in the same tree, in declaration order.
+public type PatternTest = enum
+  // Accept any value of the node's subject type.
+  Any;
+  // Accept the value and bind Name at source byte Position.
+  Bind(Name: string; Position: int64);
+  // Accept a scalar equal to Value.
+  Scalar(Value: PatternValue);
+  // Test Tag and match each payload value against its node index in Fields.
+  Variant(Tag: int64; Fields: array of int64);
+end enum;
+
+// One typed test in the flattened pattern tree.
+public type PatternNode = record
+  // Image type ID of the value matched by this node.
+  public SubjectType: int64;
+  // The test to perform on the subject.
+  public Test: PatternTest;
+end record;
+
+// The nodes and starting index for one complete pattern.
+public type PatternTree = record
+  // Flattened storage addressed by child and root indices.
+  public Nodes: array of PatternNode;
+  // Index of the outermost test in Nodes.
+  public Root: int64 := 0;
+end record;
+
+// Return whether Storage is an integer type whose full domain needs encoded bytes in pattern
+// comparisons.
+public function IsWideInteger(Storage: int64): boolean;
+begin
+  return (Storage = ImageWire.UInt64Type) or (Storage = ImageWire.Int128Type) or (Storage =
+    ImageWire.UInt128Type);
+end function;
+
+function CompareWideBytes(Left: array of uint8; Right: array of uint8; Signed: boolean): int64;
+begin
+  const Last: int64 := Left.Length() - 1;
+  if Signed then
+    const LeftNeg: boolean := cast Left[Last] as int64 >= 128;
+    const RightNeg: boolean := cast Right[Last] as int64 >= 128;
+    if LeftNeg and not RightNeg then
+      return -1;
+    elsif not LeftNeg and RightNeg then
+      return 1;
+    end if;
+  end if;
+
+  for I: int64 := Last downto 0 do
+    if Left[I] < Right[I] then
+      return -1;
+    elsif Left[I] > Right[I] then
+      return 1;
+    end if;
+  end for;
+
+  return 0;
+end function;
+
+// Compare Left and Right using the storage and ordering of Described. The sign is negative,
+// zero, or positive according to their order.
+public function PatternOrder(Left: PatternValue; Right: PatternValue; Described: int64): int64;
+begin
+  const Storage: int64 := ImageTypes.StorageType(Described);
+  if IsWideInteger(Storage) then
+    return CompareWideBytes(Left.Bytes, Right.Bytes, Storage = ImageWire.Int128Type);
+  end if;
+
+  if Storage <> ImageWire.StringType then
+    if Left.Ordinal < Right.Ordinal then
+      return -1;
+    elsif Left.Ordinal > Right.Ordinal then
+      return 1;
+    end if;
+
+    return 0;
+  end if;
+  var I: int64 := 0;
+  while (I < Left.Bytes.Length()) and (I < Right.Bytes.Length()) do
+    if Left.Bytes[I] <> Right.Bytes[I] then
+      return cast Left.Bytes[I] as int64 - cast Right.Bytes[I] as int64;
+    end if;
+
+    I := I + 1;
+  end while;
+
+  return Left.Bytes.Length() - Right.Bytes.Length();
+end function;
+
+// Return whether type Described is an option, result, or named enum with variant tags.
+public function IsVariantType(Described: int64): boolean;
+begin
+  const Kind: int64 := ImageTypes.TypePart(Described, 0);
+  return (Kind = ImageWire.KindOption) or (Kind = ImageWire.KindResult) or ImageTypes.IsNamedEnum(
+    Described
+  );
+end function;
+
+// Return the declared payload layouts of Tag in Described, ordered by field position.
+public function VariantFieldTypes(Described: int64; Tag: int64): array of int64;
+begin
+  if ImageTypes.IsNamedEnum(Described) then
+    return ImageTypes.EnumFieldTypes(Described, Tag);
+  end if;
+
+  if ImageTypes.TypePart(Described, 0) = ImageWire.KindOption then
+    if Tag = 0 then
+      return [];
+    end if;
+
+    return [ImageTypes.TypePart(Described, 1)];
+  end if;
+
+  return [ImageTypes.TypePart(Described, Tag + 1)];
+end function;
+
+end unit;
+

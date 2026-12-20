@@ -1,0 +1,151 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#stack-maps)
+
+program IntegerReturns;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+var Visits: int64 := 0;
+
+// The high bit must not turn a large unsigned argument into a negative one.
+function Width(N: uint64): uint64;
+begin
+  if N <= 1 then
+    return N;
+  end if;
+
+  return Width(N div 2) + 1;
+end function;
+
+// The false branch returns a constant for all nonpositive arguments.
+function Count(N: int64): int64;
+begin
+  if N > 0 then
+    return Count(N - 1) + 1;
+  end if;
+
+  return 7;
+end function;
+
+function Visit(N: int64): int64;
+begin
+  if N <= 1 then
+    Visits := Visits + 1;
+    return N;
+  end if;
+
+  return Visit(N - 1) + 1;
+end function;
+
+function Grow(N: int64): int64;
+begin
+  if N <= 0 then
+    return N;
+  end if;
+
+  return Grow(N - 1) + 9223372036854775807;
+end function;
+
+// Both parameters must survive the entry hook. A negative count exhausts the stack.
+function Series(N: int64; First: int64): int64;
+begin
+  if N = 0 then
+    return First;
+  end if;
+
+  return Series(N - 1, First + 1) + First;
+end function;
+
+// Both calls reach the same constant return through the false branch.
+function Branches(N: int64): int64;
+begin
+  if N > 1 then
+    return Branches(N - 1) + Branches(N - 2);
+  end if;
+
+  return 3;
+end function;
+
+// The guard admits 2, which cannot lose three without underflow.
+function Descend(N: uint64): uint64;
+begin
+  if N <= 1 then
+    return N;
+  end if;
+
+  return Descend(N - 3) + 1;
+end function;
+
+function Ascend(N: int64): int64;
+begin
+  if N < 9223372036854775807 then
+    return Ascend(N + 2) + 1;
+  end if;
+
+  return 0;
+end function;
+
+// Exercise the upper base range, a negative boundary and a nonzero offset.
+function Rise(N: int64): int64;
+begin
+  if N >= 0 then
+    return N;
+  end if;
+
+  return Rise(N + 1) + Rise(N + 2) + 5;
+end function;
+
+// Both children return immediately, but the parent's addition must still trap.
+function Combine(N: int64): int64;
+begin
+  if N < 2 then
+    return 9223372036854775807;
+  end if;
+
+  return Combine(N - 1) + Combine(N - 2);
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if 'overflow' in Args then
+    discard Grow(3);
+    panic('Expected integer overflow');
+  elsif 'stack' in Args then
+    discard Series(-1, 0);
+    panic('Expected stack overflow');
+  elsif 'subtract' in Args then
+    discard Descend(5);
+    panic('Expected unsigned underflow');
+  elsif 'add' in Args then
+    discard Ascend(9223372036854775804);
+    panic('Expected signed overflow');
+  elsif 'combine' in Args then
+    discard Combine(3);
+    panic('Expected overflow in the first recursive case');
+  end if;
+
+  if (Width(0) <> 0) or (Width(1) <> 1) or (Width(32) <> 6)
+    or (Width(18446744073709551615) <> 64)
+  then
+    panic('Incorrect unsigned return');
+  end if;
+
+  if (Count(-3) <> 7) or (Count(4) <> 11) or (Visit(2) <> 2) or (Visits <> 1) then
+    panic('Incorrect signed return or skipped write');
+  end if;
+
+  if Series(3, 5) <> 26 then
+    panic('Incorrect recursive arguments');
+  end if;
+
+  if (Branches(8) <> 102) or (Descend(6) <> 2) or (Ascend(9223372036854775805) <> 1)
+    or (Rise(-3) <> 22)
+  then
+    panic('Incorrect branch or offset');
+  end if;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

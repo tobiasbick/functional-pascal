@@ -1,0 +1,238 @@
+// [Documentation](../../../../docs/pascal/std/collections/arrays.md)
+
+unit Std.Collections.Arrays;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Native as Native;
+
+// Copy Count elements of type T starting at the zero-based Start in Items.
+public function Slice of T(Items: array of T; Start: int64; Count: int64): array of T;
+requires (Start >= 0) and (Start <= Items.Length()) and (Count >= 0) and (Count <= Items.Length() -
+  Start);
+begin
+  return Native.Array_SliceCopy(Items, Start, Count);
+end function;
+
+// Transform each value of type T in Items to a value of type U with Transform.
+public function Map of (T, U)(Items: array of T; Transform: function(Item: T): U): array of U;
+begin
+  return array.Generate(
+    Items.Length(), function(Index: int64): U begin
+      return Transform(Items[Index]);
+    end function
+  );
+end function;
+
+// Return the values of type T in Items that Match accepts, in input order.
+public function Filter of T(Items: array of T; Match: function(Item: T): boolean): array of T;
+ensures (Output: array of T): Output.Length() <= Items.Length();
+begin
+  var Output: array of T := [];
+  for Item: T in Items do
+    if Match(Item) then
+      Output := Output + [Item];
+    end if;
+  end for;
+
+  return Output;
+end function;
+
+function MatchIndex of T(Items: array of T; Match: function(Item: T): boolean): int64;
+begin
+  for Index: int64 := 0 to Items.Length() - 1 do
+    if Match(Items[Index]) then
+      return Index;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Return the first value of type T in Items that Match accepts, or None.
+public function Find of T(Items: array of T; Match: function(Item: T): boolean): option of T;
+ensures (Found: option of T): (Items.Length() <> 0) or (Found is None);
+begin
+  const Index: int64 := MatchIndex(Items, Match);
+  if Index < 0 then
+    return None;
+  end if;
+
+  return Some(Items[Index]);
+end function;
+
+// Return the zero-based index of the first matching T in Items, or None.
+public function FindIndex of T(
+  Items: array of T;
+  Match: function(Item: T): boolean
+): option of int64;
+ensures (Found: option of int64): (Items.Length() <> 0) or (Found is None);
+begin
+  const Index: int64 := MatchIndex(Items, Match);
+  if Index < 0 then
+    return None;
+  end if;
+
+  return Some(Index);
+end function;
+
+// Return whether Match accepts any T in Items. Stop at the first match.
+public function Any of T(Items: array of T; Match: function(Item: T): boolean): boolean;
+ensures (Matched: boolean): (Items.Length() <> 0) or not Matched;
+begin
+  return MatchIndex(Items, Match) >= 0;
+end function;
+
+// Return whether Match accepts every T in Items. Stop at the first rejection.
+public function All of T(Items: array of T; Match: function(Item: T): boolean): boolean;
+ensures (Matched: boolean): (Items.Length() <> 0) or Matched;
+begin
+  for Item: T in Items do
+    if not Match(Item) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Apply Transform to each T in Items. Return the Some values of type U in input order.
+public function FilterMap of (T, U)(
+  Items: array of T;
+  Transform: function(Item: T): option of U
+): array of U;
+ensures (Output: array of U): Output.Length() <= Items.Length();
+begin
+  var Output: array of U := [];
+  for Item: T in Items do
+    case Transform(Item) of
+      when Some(const Value: U):
+        Output := Output + [Value];
+      when None:
+        null;
+    end case;
+  end for;
+
+  return Output;
+end function;
+
+// Apply Transform to each T in Items. Return the resulting U values in order.
+public function FlatMap of (T, U)(
+  Items: array of T;
+  Transform: function(Item: T): array of U
+): array of U;
+ensures (Output: array of U): (Items.Length() <> 0) or (Output.Length() = 0);
+begin
+  var Output: array of U := [];
+  for Item: T in Items do
+    Output := Output + Transform(Item);
+  end for;
+
+  return Output;
+end function;
+
+// Fold Items from left to right. Combine each T with the accumulated A, starting at Initial.
+public function Fold of (T, A)(
+  Items: array of T;
+  Initial: A;
+  Combine: function(State: A; Item: T): A
+): A;
+begin
+  var State: A := Initial;
+  for Item: T in Items do
+    State := Combine(State, Item);
+  end for;
+
+  return State;
+end function;
+
+// Stably sort values of type T in Items. Before must define a strict weak order.
+public function SortBy of T(
+  Items: array of T;
+  Before: function(Left: T; Right: T): boolean
+): array of T;
+requires Items.Length() <= ArrayList.MaxLength;
+ensures (Sorted: array of T): Sorted.Length() = Items.Length();
+begin
+  const Count: int64 := Items.Length();
+  var First: int64 := 1;
+  while (First < Count) and not Before(Items[First], Items[First - 1]) do
+    First := First + 1;
+  end while;
+
+  if First >= Count then
+    return Items;
+  end if;
+
+  // Insertion sort short runs, skipping the already sorted prefix.
+  var Ordered: array of T := Items;
+  var Width: int64 := 4;
+  for I: int64 := First to Count - 1 do
+    const Item: T := Ordered[I];
+    const Start: int64 := I - (I mod Width);
+    var Dest: int64 := I;
+    while (Dest > Start) and Before(Item, Ordered[Dest - 1]) do
+      Ordered[Dest] := Ordered[Dest - 1];
+      Dest := Dest - 1;
+    end while;
+
+    if Dest <> I then
+      Ordered[Dest] := Item;
+    end if;
+  end for;
+
+  if Count <= Width then
+    return Ordered;
+  end if;
+  // Both arrays detach on their first write. Swap them after each full pass.
+  var Scratch: array of T := Items;
+  while Width < Count do
+    var Start: int64 := 0;
+    while Start < Count do
+      const Split: int64 := if Start + Width < Count then
+        Start + Width
+      else
+        Count
+      end if;
+      const Past: int64 := if Split + Width < Count then
+        Split + Width
+      else
+        Count
+      end if;
+      var Left: int64 := Start;
+      var Right: int64 := Split;
+      for Dest: int64 := Start to Past - 1 do
+        if (Right < Past) and ((Left = Split) or Before(Ordered[Right], Ordered[Left])) then
+          Scratch[Dest] := Ordered[Right];
+          Right := Right + 1;
+        else
+          Scratch[Dest] := Ordered[Left];
+          Left := Left + 1;
+        end if;
+      end for;
+
+      Start := Past;
+    end while;
+
+    const Swap: array of T := Ordered;
+    Ordered := Scratch;
+    Scratch := Swap;
+    Width := Width * 2;
+  end while;
+
+  return Ordered;
+end function;
+
+// Stably sort Comparable values of type T in Items in ascending order.
+public function Sort of T(Items: array of T): array of T;
+where T: Comparable;
+requires Items.Length() <= ArrayList.MaxLength;
+begin
+  return SortBy(
+    Items, function(Left: T; Right: T): boolean begin
+      return Left < Right;
+    end function
+  );
+end function;
+
+end unit;
+

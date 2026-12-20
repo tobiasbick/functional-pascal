@@ -1,0 +1,38 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-tests)
+
+program ProcessTree;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Process.Native as ProcessNative;
+
+procedure Run(Args: array of string);
+requires Args.Length() = 3;
+begin
+  if Args[0] = 'worker' then
+    using const Held: Native.FileLock := File.TryLock(Args[2]).Unwrap();
+    Console.WriteLn('ready');
+    using const Gate: Native.FileLock := File.LockWithin(Args[1], 20000).Unwrap();
+  else
+    using const Worker: ProcessNative.Handle := Child.Start(
+      Process.ExecutablePath(),
+      ['worker', Args[1], Args[2]]
+    ).Unwrap();
+    if not (Child.WaitNext(Worker, 10000).Unwrap() is Some(Child.Event.Stdout(_))) then
+      panic('The nested process did not acquire its lock');
+    end if;
+
+    Console.WriteLn('ready');
+    discard Child.WaitNext(Worker, 20000).Unwrap();
+  end if;
+end procedure;
+
+begin
+  Run(Process.Arguments());
+end;
+
+end program;
+

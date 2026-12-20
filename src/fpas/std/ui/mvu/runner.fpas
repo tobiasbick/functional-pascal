@@ -1,0 +1,229 @@
+// [Documentation](../../../../../docs/pascal/std/ui/mvu/runner.md)
+
+unit Std.Ui.Mvu.Runner;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Mvu.Jobs as Jobs;
+
+type WorkerError = error
+  Failed;
+end error;
+
+type Reply of TMsg = enum
+  Progress(Value: TMsg);
+  Finished(Value: option of TMsg);
+end enum;
+
+type Report of TMsg = record
+  // Generation of the job that sent the report.
+  public Generation: int64;
+  // Progress message or completion from the worker.
+  public Value: Reply of TMsg;
+end record;
+
+type Active of TMsg = record
+  // Job claimed from the session.
+  public Work: Mvu.Job of TMsg;
+  // Task to cancel or join when the job ends.
+  public Worker: Tasks.Handle of (boolean, WorkerError);
+end record;
+
+// Owner-side state for a session with messages of type TMsg. Close within the scope passed to Open.
+public type Runner of TMsg = record
+  // Task scope that owns the workers.
+  public Scope: Tasks.Scope;
+  // Bounded queue of worker reports for the session owner.
+  public Inbox: Mailboxes.Mailbox of Report of TMsg;
+  // Optional callback that signals the host after a worker queues a report.
+  public Wake: option of procedure();
+  // Oldest report waiting for room in the session mailbox.
+  public Pending: option of Report of TMsg := None;
+  // Claimed jobs and their task handles until the owner joins them.
+  public Workers: array of Active of TMsg := [];
+  // Whether the runner can start jobs and deliver reports.
+  public Open: boolean := true;
+end record;
+
+// Bind the runner to Scope and a bounded FIFO. Wake runs on the reporting task after admission.
+public function Open of TMsg(
+  Scope: Tasks.Scope;
+  Capacity: int64;
+  Wake: option of procedure()
+): Runner of TMsg;
+requires Capacity > 0;
+begin
+  const Inbox: Mailboxes.Mailbox of Report of TMsg := Mailboxes.Open(Capacity);
+  return Runner(Scope := Scope, Inbox := Inbox, Wake := Wake);
+end function;
+
+function Start of TMsg(
+  Within: Tasks.Scope;
+  Inbox: Mailboxes.Mailbox of Report of TMsg;
+  Wake: option of procedure();
+  Work: Mvu.Job of TMsg
+): Active of TMsg;
+  procedure Send(Value: Reply of TMsg);
+  begin
+    const Item: Report of TMsg := Report(Generation := Work.Generation, Value := Value);
+    if Mailboxes.Send(Inbox, Item) = Mailboxes.Admission.Accepted then
+      case Wake of
+        when Some(const Notify: procedure()):
+          Notify();
+        when None:
+          null;
+      end case;
+    end if;
+  end procedure;
+
+  procedure Emit(Value: TMsg);
+  begin
+    Send(Reply.Progress(Value));
+  end procedure;
+
+  function Execute(): result of (boolean, WorkerError);
+  begin
+    const Value: option of TMsg := Mvu.RunWithReplies(Work, Emit);
+    Send(Reply.Finished(Value));
+    return Ok(true);
+  end function;
+
+begin
+  const Worker: Tasks.Handle of (boolean, WorkerError) := Tasks.Start(Within, Execute);
+  return Active(Work := Work, Worker := Worker);
+end function;
+
+procedure Remove of TMsg(var Host: Runner of TMsg; Index: int64);
+begin
+  Host.Workers := Arrays.Slice(Host.Workers, 0, Index) +
+    Arrays.Slice(Host.Workers, Index + 1, Host.Workers.Length() - Index - 1);
+end procedure;
+
+procedure Reap of (TModel, TMsg, TInput, THost)(
+  var Host: Runner of TMsg;
+  var State: Mvu.Session of (TModel, TMsg, TInput, THost)
+);
+begin
+  // Keep the original runs while Complete removes cancelled generations from State.
+  const Runs: array of Jobs.WorkRun of TMsg := State.Runs;
+  for Work: Jobs.WorkRun of TMsg in Runs do
+    if Work.Phase = Mvu.WorkPhase.Cancelled then
+      for Index: int64 := 0 to Host.Workers.Length() - 1 do
+        const Current: Active of TMsg := Host.Workers[Index];
+        if Current.Work.Generation = Work.Generation then
+          Tasks.Cancel(Current.Worker);
+          discard Tasks.Join(Current.Worker);
+          discard Mvu.Complete(var State, Current.Work, None);
+          Remove(var Host, Index);
+          break;
+        end if;
+      end for;
+    end if;
+  end for;
+end procedure;
+
+// Wait for a report without consuming it. Pump transfers it to the session.
+public function Wait of TMsg(var Host: Runner of TMsg; TimeoutMs: uint64): boolean;
+begin
+  if Host.Pending is Some(_) then
+    return true;
+  end if;
+
+  case Mailboxes.Receive(Host.Inbox, TimeoutMs) of
+    when Mailboxes.Delivery.Received(const Item: Report of TMsg):
+      Host.Pending := Some(Item);
+      return true;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      return false;
+  end case;
+end function;
+
+function Deliver of (TModel, TMsg, TInput, THost)(
+  var Host: Runner of TMsg;
+  var State: Mvu.Session of (TModel, TMsg, TInput, THost);
+  Item: Report of TMsg
+): boolean;
+begin
+  for Index: int64 := 0 to Host.Workers.Length() - 1 do
+    const Current: Active of TMsg := Host.Workers[Index];
+    if Current.Work.Generation = Item.Generation then
+      case Item.Value of
+        when Reply.Progress(const Value: TMsg):
+          return Mvu.Reply(var State, Current.Work, Value) <> Mvu.Admission.Full;
+        when Reply.Finished(const Value: option of TMsg):
+          if Mvu.Complete(var State, Current.Work, Value) = Mvu.Admission.Full then
+            return false;
+          end if;
+
+          discard Tasks.Join(Current.Worker);
+          Remove(var Host, Index);
+          return true;
+      end case;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Settle invalidated jobs, start pending work, and transfer reports in order.
+// Only the session owner calls Pump. Advance the session between calls to free mailbox space.
+public procedure Pump of (TModel, TMsg, TInput, THost)(
+  var Host: Runner of TMsg;
+  var State: Mvu.Session of (TModel, TMsg, TInput, THost)
+);
+begin
+  if not Host.Open then
+    return;
+  end if;
+
+  Reap(var Host, var State);
+  while true do
+    case Mvu.TakeWork(var State) of
+      when Some(const Work: Mvu.Job of TMsg):
+        Host.Workers := Host.Workers + [Start(Host.Scope, Host.Inbox, Host.Wake, Work)];
+      when None:
+        break;
+    end case;
+  end while;
+
+  while Wait(var Host, 0) do
+    case Host.Pending of
+      when Some(const Item: Report of TMsg):
+        if not Deliver(var Host, var State, Item) then
+          return;
+        end if;
+
+        Host.Pending := None;
+      when None:
+        null;
+    end case;
+  end while;
+end procedure;
+
+// Whether the owner should keep servicing job reports.
+public function HasWork of TMsg(Host: Runner of TMsg): boolean;
+begin
+  return Host.Workers.Length() > 0;
+end function;
+
+// Stop admission, cancel claimed work, and wait for cleanup before returning.
+public procedure Close of (TModel, TMsg, TInput, THost)(
+  var Host: Runner of TMsg;
+  var State: Mvu.Session of (TModel, TMsg, TInput, THost)
+);
+begin
+  if Host.Open then
+    Host.Open := false;
+    Mvu.Close(var State);
+    Mailboxes.Close(Host.Inbox);
+    Reap(var Host, var State);
+    while Wait(var Host, 0) do
+      Host.Pending := None;
+    end while;
+  end if;
+end procedure;
+
+end unit;
+

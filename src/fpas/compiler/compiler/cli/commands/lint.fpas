@@ -1,0 +1,457 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/lint.md)
+
+unit Compiler.Cli.Commands.Lint;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as FsNative;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.Native as Native;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Analysis.Lint.Architecture as Architecture;
+uses Compiler.Analysis.Lint.Layout as Layout;
+uses Compiler.Analysis.Lint.Model as Lint;
+uses Compiler.Analysis.Lint.Sources as Sources;
+uses Compiler.Cli.Commands.LintBaseline as Baseline;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Shared.QueryReport as Output;
+uses Compiler.Cli.Shared.Usage as Usage;
+uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as PathIdentity;
+uses Compiler.Source.Query as Query;
+uses Compiler.Workspace.Files as WorkspaceFiles;
+uses Compiler.Workspace.Store as Workspace;
+
+const Header: string := Reports.JsonHeader + ',"status":';
+const Readers: Workspace.ManifestReaders := Workspace.ManifestReaders(
+  Project := Manifest.ReadProjectMetadata,
+  Workspace := Manifest.ReadWorkspaceMetadata
+);
+
+var Preview: boolean := false;
+var ReportJson: boolean := false;
+
+procedure Failed(Problems: array of Diagnostics.Diagnostic; Limited: boolean);
+begin
+  if ReportJson then
+    Native.FailWithReport(
+      Header + '"analysis_failed","findings":[],"diagnostics":' + Reports.JsonDiagnostics(
+        Problems
+      ) +
+      (if Limited then
+        ',"limitReached":true}'
+      else
+        '}'
+      end if)
+    );
+  else
+    Reports.ReportTextFailure(Problems, Limited);
+  end if;
+end procedure;
+
+procedure ErrorResult(Status: string; Message: string; Code: uint8);
+begin
+  if Status = 'usage_error' then
+    Usage.Report('fpas lint', Message, ReportJson, true);
+    return;
+  end if;
+
+  if ReportJson then
+    Console.WriteLn(
+      Header + Json.Quote(Status) + ',"findings":[],"message":' + Json.Quote(Message) +
+      Reports.ProblemField(Message, Code) + '}'
+    );
+  else
+    Console.WriteErrorLn(Message);
+  end if;
+
+  Process.SetExitCode(Code);
+end procedure;
+
+function FindingJson(Finding: Lint.Finding): string;
+begin
+  var Related: Builder.Buffer := Builder.Empty();
+  for At: int64 := 0 to Finding.Related.Length() - 1 do
+    if At > 0 then
+      Builder.Append(var Related, ',');
+    end if;
+    const Note: Lint.Note := Finding.Related[At];
+    Builder.Append(
+      var Related,
+      '{"location":' + Output.RangeJson(Note.Site) + ',"message":' + Json.Quote(Note.Message) + '}'
+    );
+  end for;
+
+  return '{"rule":' + Json.Quote(Finding.Rule) + ',"key":' + Json.Quote(Finding.Key) +
+    ',"severity":' + Json.Quote(
+    if Finding.Warning then
+      'warning'
+    else
+      'error'
+    end if
+  ) +
+    ',"project":' + Json.Quote(
+    OutputPaths.Absolute(Finding.Project)
+  ) + ',"location":' + Output.RangeJson(Finding.Site) +
+    ',"message":' + Json.Quote(Finding.Message) + ',"related":[' + Builder.Finish(Related) + ']' +
+    (if Finding.Edges.Length() = 0 then
+    ''
+  else
+    ',"cycleEdges":' + Baseline.Strings(Finding.Edges)
+  end if) + '}';
+end function;
+
+function TextFinding(Finding: Lint.Finding): string;
+begin
+  const Site: Query.Span := Finding.Site;
+  const Message: string := if Finding.ShortMessage = '' then
+    Finding.Message
+  else
+    Finding.ShortMessage
+  end if;
+  const Severity: string := if Finding.Warning then
+    'warning'
+  else
+    'error'
+  end if;
+  const Limit: int64 := 2;
+  var Issue: Diagnostics.Diagnostic := Diagnostics.AtRange(
+    Site.FilePath, Site.Bytes, Site.StartByte, Site.EndByte, Message, Finding.Rule, 'lint'
+  );
+  for Note: Lint.Note in Finding.Related do
+    if Issue.Related.Length() = Limit then
+      break;
+    end if;
+
+    Issue.Related := Issue.Related + [
+      Diagnostics.RelatedLocation(
+        Source := Lint.Position(Note.Site),
+        Message := if Note.ShortMessage = '' then
+          Note.Message
+        else
+          Note.ShortMessage
+        end if
+      )
+    ];
+  end for;
+
+  const Detail: string := Reports.TextLintFinding(Issue, Severity);
+  const Omitted: int64 := Finding.Related.Length() - Issue.Related.Length();
+  if Omitted = 0 then
+    return Detail;
+  end if;
+  const Locations: string := if Omitted = 1 then
+    ' location.'
+  else
+    ' locations.'
+  end if;
+  return Detail + #10'note: ' + Diagnostics.FormatDecimal(Omitted) + ' more' + Locations;
+end function;
+
+procedure Report(
+  Findings: array of Lint.Finding;
+  Errors: int64;
+  Suppressed: int64;
+  Maximum: int64;
+  Written: boolean
+);
+begin
+  const Count: int64 := if Findings.Length() < Maximum then
+    Findings.Length()
+  else
+    Maximum
+  end if;
+  if ReportJson then
+    var Rows: Builder.Buffer := Builder.Empty();
+    for At: int64 := 0 to Count - 1 do
+      if At > 0 then
+        Builder.Append(var Rows, ',');
+      end if;
+
+      Builder.Append(var Rows, FindingJson(Findings[At]));
+    end for;
+
+    Console.WriteLn(
+      Header + Json.Quote(
+        if Errors = 0 then
+          'ok'
+        else
+          'findings'
+        end if
+      ) +
+      ',"totalCount":' + Diagnostics.FormatDecimal(Findings.Length()) +
+      ',"errorCount":' + Diagnostics.FormatDecimal(
+        Errors
+      ) + ',"suppressedCount":' + Diagnostics.FormatDecimal(Suppressed) +
+      ',"baselineWritten":' + (if Written then
+        'true'
+      else
+        'false'
+      end if) +
+      ',"truncated":' + (if Count < Findings.Length() then
+        'true'
+      else
+        'false'
+      end if) +
+      ',"findings":[' + Builder.Finish(Rows) + ']}'
+    );
+  else
+    for At: int64 := 0 to Count - 1 do
+      Console.WriteErrorLn(TextFinding(Findings[At]) + #10);
+    end for;
+
+    Console.WriteErrorLn(
+      Diagnostics.FormatDecimal(Errors) + ' lint errors, ' +
+      Diagnostics.FormatDecimal(Findings.Length() - Errors) + ' warnings, ' +
+      Diagnostics.FormatDecimal(Suppressed) + ' baselined.'
+    );
+    if Count < Findings.Length() then
+      Console.WriteErrorLn(
+        'Showing ' + Diagnostics.FormatDecimal(Count) + ' findings. Increase --limit to see more.'
+      );
+    end if;
+  end if;
+
+  Process.SetExitCode(
+    if Errors > 0 then
+      1
+    else
+      0
+    end if
+  );
+end procedure;
+
+procedure ReportFindings(
+  Context: string;
+  Root: string;
+  Findings: array of Lint.Finding;
+  Observed: dict of string to array of uint8;
+  Limits: Lint.Limits;
+  Known: array of Baseline.Entry;
+  WriteTo: string;
+  Maximum: int64
+);
+begin
+  var Active: array of Lint.Finding := [];
+  var Entries: array of Baseline.Entry := [];
+  var Errors: int64 := 0;
+  var Suppressed: int64 := 0;
+  for Finding: Lint.Finding in Findings do
+    if Finding.Warning then
+      Active := Active + [Finding];
+      continue;
+    end if;
+    const Identity: Baseline.Entry := Baseline.Identify(Root, Finding);
+    if WriteTo <> '' then
+      Entries := Entries + [Identity];
+      Suppressed := Suppressed + 1;
+    elsif Baseline.Covers(Known, Identity) then
+      Suppressed := Suppressed + 1;
+    else
+      Active := Active + [Finding];
+      Errors := Errors + 1;
+    end if;
+  end for;
+
+  if WriteTo <> '' then
+    const Key: string := PathIdentity.Key(WriteTo);
+    if Key = PathIdentity.Key(Context) then
+      ErrorResult('usage_error', 'The baseline path must differ from the lint context.', 2);
+      return;
+    end if;
+
+    for Path: string in Observed do
+      if Key = PathIdentity.Key(Path) then
+        ErrorResult('usage_error', 'The baseline path must differ from the checked inputs.', 2);
+        return;
+      end if;
+    end for;
+
+    if not Inputs.MatchesAll(Observed) then
+      ErrorResult('analysis_failed', 'A checked input changed. Retry fpas lint.', 1);
+      return;
+    end if;
+    const ContextName: string := Paths.Name(Context, Paths.NativeStyle());
+    var Existing: boolean := false;
+    case Fs.Exists(WriteTo) of
+      when Ok(true):
+        Existing := true;
+        if Baseline.Read(WriteTo, ContextName, Limits) is Error(_) then
+          ErrorResult(
+            'invalid_baseline',
+            'Choose a new path or a baseline for this context and these thresholds.',
+            2
+          );
+          return;
+        end if;
+      when Ok(false):
+        null;
+      when Error(_):
+        ErrorResult('failed', 'Cannot access the baseline path.', 1);
+        return;
+    end case;
+
+    Progress.Activity('phase.started', 'Baseline', WriteTo, 0, 0);
+    const Data: array of uint8 := Baseline.Encode(ContextName, Limits, Entries);
+    if Data.Length() > 4194304 then
+      ErrorResult('invalid_baseline', 'The lint baseline exceeds 4 MiB.', 2);
+      return;
+    end if;
+
+    if Preview then
+      Report(Active, Errors, Suppressed, Maximum, false);
+      return;
+    end if;
+    const Wrote: result of (uint64, FsNative.IoError) := if Existing then
+      File.ReplaceBytesDurable(WriteTo, Data)
+    else
+      File.CreateBytesDurable(WriteTo, Data)
+    end if;
+    if Wrote is Error(_) then
+      ErrorResult('failed', 'Cannot write the lint baseline.', 1);
+      return;
+    end if;
+  end if;
+
+  Report(Active, Errors, Suppressed, Maximum, WriteTo <> '');
+end procedure;
+
+procedure Run(
+  Context: string;
+  var State: Workspace.Snapshot;
+  Checked: option of Model.WorkspaceSemantics;
+  Limits: Lint.Limits;
+  Known: array of Baseline.Entry;
+  WriteTo: string;
+  Maximum: int64
+);
+begin
+  const Root: string := Paths.Parent(
+    Paths.Normalize(Context, Paths.NativeStyle()),
+    Paths.NativeStyle()
+  );
+  Progress.Activity('phase.started', 'Scan', Context, 0, 0);
+  const Parsed: Sources.Report := Sources.Collect(var State);
+  if Parsed.Problems.Length() > 0 then
+    Failed(Parsed.Problems, false);
+    return;
+  end if;
+  const SourceList: dict of string to Lint.Source := Parsed.Sources;
+  Progress.Activity('phase.started', 'Layout', Context, 0, 0);
+  var Found: array of Lint.Finding := Layout.Find(Root, SourceList, Limits);
+  Progress.Activity('phase.started', 'Cycles', Context, 0, 0);
+  Found := Found + Architecture.NamespaceCycles(SourceList);
+  case Checked of
+    when Some(const World: Model.WorkspaceSemantics):
+      Progress.Activity('phase.started', 'Graph', Context, 0, 0);
+      Found := Found + Architecture.Find(Root, World, SourceList, Limits);
+    when None:
+      null;
+  end case;
+  const Observed: dict of string to array of uint8 := if WriteTo <> '' then
+    WorkspaceFiles.Observed(State.Sources)
+  else
+    [:]
+  end if;
+  ReportFindings(
+    Context,
+    Root,
+    Arrays.SortBy(Found, Lint.Before),
+    Observed,
+    Limits,
+    Known,
+    WriteTo,
+    Maximum
+  );
+end procedure;
+
+// Lint a project or workspace without building or changing source.
+// SyntaxOnly runs rules that use source syntax and layout.
+public procedure Execute(
+  Context: string;
+  Limits: Lint.Limits;
+  ReadFrom: string;
+  WriteTo: string;
+  Maximum: int64;
+  JsonMode: boolean;
+  SyntaxOnly: boolean;
+  DryRun: boolean
+);
+begin
+  ReportJson := JsonMode;
+  Preview := DryRun;
+  if (DryRun and (WriteTo = '')) or ((WriteTo <> '') and not OutputPaths.LocalTarget(WriteTo)) then
+    ErrorResult(
+      'usage_error',
+      'Use --write-baseline with a local path outside .git without links or parent traversal.',
+      2
+    );
+    return;
+  end if;
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Extension: string := Paths.Extension(Context, Style);
+  if not (Extension in ['.fpasproj', '.workspace']) or (Limits.HeldInMind < 1)
+    or (Limits.DirectoryEntries < 1) or (Limits.Lines < 1) or (Limits.Nesting < 1)
+    or not Paging.ValidLimit(
+    Maximum
+  )
+  then
+    ErrorResult(
+      'usage_error',
+      'Expected a .fpasproj or .workspace, positive thresholds, and --limit 1 to 1000.',
+      2
+    );
+    return;
+  end if;
+
+  if (ReadFrom <> '') and (WriteTo <> '') then
+    ErrorResult('usage_error', 'Choose --baseline or --write-baseline.', 2);
+    return;
+  end if;
+
+  var Known: array of Baseline.Entry := [];
+  if ReadFrom <> '' then
+    Progress.Activity('phase.started', 'Baseline', ReadFrom, 0, 0);
+    case Baseline.Read(ReadFrom, Paths.Name(Context, Style), Limits) of
+      when Ok(const Entries: array of Baseline.Entry):
+        Known := Entries;
+      when Error(const Reason: string):
+        ErrorResult('invalid_baseline', Reason, 2);
+        return;
+    end case;
+  end if;
+
+  Diagnostics.BeginCompilation(8);
+  Diagnostics.OnError := Failed;
+  if SyntaxOnly then
+    var SyntaxWorkspace: Workspace.Snapshot := Workspace.Open(Context, '', Readers);
+    Run(Context, var SyntaxWorkspace, None, Limits, Known, WriteTo, Maximum);
+    return;
+  end if;
+  const Checked: Analysis.Snapshot := Analysis.Check(Context, [:]);
+  var Snapshot: Workspace.Snapshot := Checked.Sources;
+  const World: Model.WorkspaceSemantics := Checked.World;
+  const Issues: Core.Report := Core.Problems(World, 8);
+  if Issues.Problems.Length() > 0 then
+    Failed(Issues.Problems, Issues.Limited);
+    return;
+  end if;
+
+  Run(Context, var Snapshot, Some(World), Limits, Known, WriteTo, Maximum);
+end procedure;
+
+end unit;
+

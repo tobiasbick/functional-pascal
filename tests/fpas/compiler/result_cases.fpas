@@ -1,0 +1,39 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program ResultCases;
+
+uses Std.Io.Fs as Fs;
+
+begin
+  discard Fs.WriteBytes('result-case.bin', [65, 0, 66]).Unwrap();
+  case Fs.ReadBytes('result-case.bin') of
+    when Ok(const Payload: array of uint8) if Payload.Length() = 0:
+      panic('unexpected empty file');
+    when Ok(Value := const Payload: array of uint8):
+      if Payload <> [65, 0, 66] then
+        panic('wrong success payload');
+      end if;
+    when Error(_):
+      panic('read failed');
+  end case;
+
+  const Missing: boolean := case Fs.ReadBytes('missing-result-case.bin') of
+    when Ok(_): false;
+    when Error(const Cause: Fs.IoError): true;
+  end case;
+  if not Missing then
+    panic('expected the error arm');
+  end if;
+
+  const Written: int64 := case Fs.WriteBytes('result-case.bin', [11, 22]) of
+    when Ok(0), Ok(1): -1;
+    when Ok(2): 2;
+    when Ok(_), Error(_): -2;
+  end case;
+  if Written <> 2 then
+    panic('literal payload did not match');
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,287 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#run-the-example)
+
+program DesktopSlices;
+
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Mvu.Composition as Composition;
+
+type Page = enum
+  Notes;
+  Search;
+end enum;
+
+type Edit = enum
+  SetText(Value: string);
+  SetWrap(Value: boolean);
+  SetSize(Value: float64);
+  SelectTab(Value: int64);
+  Load;
+  Status(Value: string);
+  Loaded(Value: string);
+end enum;
+
+type Slice = record
+  public Value: string;
+  public Status: string := 'Ready';
+  public Wrap: boolean := true;
+  public Size: float64 := 0.5;
+  public Tab: int64 := 0;
+end record;
+
+type Message = enum
+  Select(PageId: Page);
+  NotesEdit(Value: Edit);
+  SearchEdit(Value: Edit);
+  Close;
+end enum;
+
+type Model = record
+  public Source: string;
+  public Active: Page := Page.Notes;
+  public Notes: Slice;
+  public Search: Slice;
+end record;
+
+type SliceTransition = Mvu.Transition of (Slice, Edit, boolean);
+
+type Transition = Mvu.Transition of (Model, Message, boolean);
+
+type SliceView = Views.View of Edit;
+
+type Screen = Views.View of Message;
+
+function Notes(Value: Edit): Message;
+begin
+  return Message.NotesEdit(Value);
+end function;
+
+function Search(Value: Edit): Message;
+begin
+  return Message.SearchEdit(Value);
+end function;
+
+function SetText(Value: string): Edit;
+begin
+  return Edit.SetText(Value);
+end function;
+
+function SetWrap(Value: boolean): Edit;
+begin
+  return Edit.SetWrap(Value);
+end function;
+
+function SetSize(Value: float64): Edit;
+begin
+  return Edit.SetSize(Value);
+end function;
+
+function SelectTab(Value: int64): Edit;
+begin
+  return Edit.SelectTab(Value);
+end function;
+
+function Keep(Value: boolean): boolean;
+begin
+  return Value;
+end function;
+
+function UpdateSlice(State: Slice; Action: Edit; Path: string): SliceTransition;
+  function Read(Emit: procedure(Value: Edit)): option of Edit;
+  begin
+    Emit(Edit.Status('Reading file…'));
+    case File.ReadText(Path) of
+      when Ok(const Content: string):
+        return Some(Edit.Loaded(Content));
+      when Error(_):
+        return Some(Edit.Status('Could not read the file.'));
+    end case;
+  end function;
+
+begin
+  case Action of
+    when Edit.SetText(const Value: string):
+      return SliceTransition(
+        Model := State with
+          Value := Value;
+        end with
+      );
+    when Edit.SetWrap(const Value: boolean):
+      return SliceTransition(
+        Model := State with
+          Wrap := Value;
+        end with
+      );
+    when Edit.SetSize(const Value: float64):
+      return SliceTransition(
+        Model := State with
+          Size := Value;
+        end with
+      );
+    when Edit.SelectTab(const Value: int64):
+      return SliceTransition(
+        Model := State with
+          Tab := Value;
+        end with
+      );
+    when Edit.Status(const Value: string):
+      return SliceTransition(
+        Model := State with
+          Status := Value;
+        end with
+      );
+    when Edit.Loaded(const Value: string):
+      return SliceTransition(
+        Model := State with
+          Value := Value;
+          Status := 'File loaded.';
+        end with
+      );
+    when Edit.Load:
+      return SliceTransition(
+        Model := State with
+          Status := 'Queued';
+        end with,
+        Commands := [Mvu.Command.StartStream('read', Read)]
+      );
+  end case;
+end function;
+
+function Update(State: Model; Action: Message): Transition;
+begin
+  case Action of
+    when Message.Select(const PageId: Page):
+      const Focus: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(
+        Mvu.HostAction.Focus(
+          if PageId = Page.Notes then
+            'notes/editor'
+          else
+            'search/editor'
+          end if
+        )
+      );
+      return Transition(
+        Model := State with
+          Active := PageId;
+        end with, Commands := [Mvu.Command.Host(Focus)]
+      );
+    when Message.NotesEdit(const Value: Edit):
+      const Child: Mvu.Transition of (Slice, Message, boolean) := Composition.MapTransition(
+        UpdateSlice(State.Notes, Value, State.Source), Notes, Keep, 'notes'
+      );
+      return Transition(
+        Model := State with
+          Notes := Child.Model;
+        end with, Commands := Child.Commands
+      );
+    when Message.SearchEdit(const Value: Edit):
+      const Child: Mvu.Transition of (Slice, Message, boolean) := Composition.MapTransition(
+        UpdateSlice(State.Search, Value, State.Source), Search, Keep, 'search'
+      );
+      return Transition(
+        Model := State with
+          Search := Child.Model;
+        end with, Commands := Child.Commands
+      );
+    when Message.Close:
+      const Request: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(Mvu.HostAction.Close);
+      return Transition(Model := State, Commands := [Mvu.Command.Host(Request)]);
+  end case;
+end function;
+
+function NotesView(State: Slice): SliceView;
+begin
+  const Editor: SliceView := SliceView.TextArea('editor', State.Value, SetText);
+  const Settings: SliceView := SliceView.Checkbox('wrap', 'Show summary', State.Wrap, SetWrap);
+  const Load: SliceView := SliceView.Button('load', 'Read file', Edit.Load, true);
+  const Content: SliceView := if State.Tab = 0 then
+    SliceView.Column([Editor, Load, SliceView.Text(State.Status)])
+  else
+    SliceView.Text(
+      if State.Wrap then
+        'Characters: ' + Format.Int64(State.Value.Length(), Format.Radix.Decimal)
+      else
+        'Summary hidden.'
+      end if
+    )
+  end if;
+  return SliceView.Column(
+    [
+      Settings,
+      SliceView.Tabs('tabs', ['Editor', 'Summary'], State.Tab, SelectTab, Content)
+    ]
+  );
+end function;
+
+function SearchView(State: Slice): SliceView;
+begin
+  return SliceView.Column(
+    [
+      SliceView.SearchInput('editor', State.Value, SetText),
+      SliceView.TextInput('exact', State.Value, SetText),
+      SliceView.Switch('show', 'Show query', State.Wrap, SetWrap),
+      SliceView.Slider('threshold', 0.0, 1.0, State.Size, SetSize),
+      SliceView.Text(
+        if State.Wrap then
+          'Query: ' + State.Value
+        else
+          'Query hidden.'
+        end if
+      )
+    ]
+  );
+end function;
+
+function Describe(State: Model): Screen;
+begin
+  const Sidebar: Screen := Screen.Column(
+    [
+      Screen.Button('notes', 'Notes', Message.Select(Page.Notes), true),
+      Screen.Button('search', 'Search', Message.Select(Page.Search), true),
+      Screen.Button('quit', 'Quit', Message.Close, true)
+    ]
+  );
+  const Content: Screen := if State.Active = Page.Notes then
+    Mapping.MapView(NotesView(State.Notes), Notes, 'notes')
+  else
+    Mapping.MapView(SearchView(State.Search), Search, 'search')
+  end if;
+  return Screen.Row([Sidebar, Screen.Card('Desktop slices', Content)]);
+end function;
+
+procedure Notify(Committed: Model; Request: Mvu.HostRequest of boolean);
+begin
+  null;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Path: string := if Args.Length() > 0 then
+    Args[0]
+  else
+    'docs/README.md'
+  end if;
+  const Initial: Model := Model(
+    Source := Path,
+    Notes := Slice(Value := 'Read a local text file or edit these notes.'),
+    Search := Slice(Value := '')
+  );
+  case Gui.Run(Initial, Update, Describe, Notify, Gui.Options(Title := 'FPAS Desktop Slices')) of
+    when Ok(_):
+      null;
+    when Error(Gui.RunError.RenderFailed(const Reason: string)):
+      panic(Reason);
+    when Error(Gui.RunError.InvalidTitle):
+      panic('The desktop title contains a NUL character.');
+    when Error(_):
+      panic('Cannot run a desktop window.');
+  end case;
+end;
+
+end program;
+

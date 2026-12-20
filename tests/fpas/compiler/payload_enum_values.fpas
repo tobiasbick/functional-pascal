@@ -1,0 +1,35 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program PayloadEnumValues;
+
+type Location = enum
+  Somewhere(X: int64; Y: int64);
+  Unknown;
+end enum;
+
+type Packet = enum
+  Empty;
+  Data(Value: int64; Flag: boolean; Origin: Location);
+end enum;
+
+var Order: int64 := 0;
+
+function Remember(Digit: int64): int64;
+begin
+  Order := Order * 10 + Digit;
+  return Digit;
+end function;
+
+begin
+  const Named: Packet := Packet.Data(
+    Origin := Location.Somewhere(Y := Remember(2), X := Remember(1)),
+    Flag := true, Value := Remember(3)
+  );
+  const Positional: Packet := Packet.Data(3, true, Location.Somewhere(1, 2));
+  if (Order <> 213) or (Named <> Positional) or (Named = Packet.Empty) then
+    panic('variant fields or argument evaluation order');
+  end if;
+end;
+
+end program;
+

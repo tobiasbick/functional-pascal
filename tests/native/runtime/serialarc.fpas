@@ -1,0 +1,149 @@
+// [Documentation](../../../docs/pascal/program-structure/native-heap.md#audit)
+
+unit Tests.Native.Runtime.SerialArc;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Repo(Path: string): string;
+begin
+  return Harness.Join(Harness.Repository(), Path);
+end function;
+
+// Run the ordinary SDK product with an independent count check at each transfer.
+@Test.Theory
+@Test.InlineData('serial', 23, '')
+@Test.InlineData('cycles', 0, 'cycles-ok'#10)
+procedure BalancesReferences(Name: string; Status: int64; Expected: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Repo('tests/native/arc/' + Name + '.fpas');
+  Harness.Compile(Work.Directory, Source, 'fixture.exe');
+  Harness.Run(Work.Directory, 'fixture.exe', [], Status, Expected, []);
+
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'fixture.exe', [], [
+      'FPAS_NATIVE_ARC_STRESS': '1',
+      'FPAS_NATIVE_ARC_AUDIT': '1',
+      'FPAS_NATIVE_ARC_STATS': '1'
+    ], [], Status, Expected
+  );
+  Harness.ExpectText(Run.Diagnostic, ['native-arc commits=', ' live=0 peak=', ' root-visits=']);
+end procedure;
+
+// Check the count as well as the snapshots. A fresh allocation can produce the same result.
+@Test.Theory
+@Test.InlineData('reuse', false, 196)
+@Test.InlineData('reuse', true, 196)
+@Test.InlineData('recursive', false, 512)
+@Test.InlineData('recursive', true, 512)
+procedure RebuildsUniqueValuesInPlace(Name: string; Stress: boolean; Minimum: int64);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Repo('tests/native/arc/' + Name + '.fpas'), 'reuse.exe');
+  var Environment: dict of string to string := [
+    'FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STATS': '1'
+  ];
+  if Stress then
+    Environment['FPAS_NATIVE_ARC_STRESS'] := '1';
+  end if;
+
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'reuse.exe', [], Environment, ['FPAS_NATIVE_ARC_STRESS'], 0, Name + '-ok'#10
+  );
+  Assert.ContainsText(' live=0 ', Run.Diagnostic);
+  const Total: string := Harness.TextBetween(Run.Diagnostic, ' reused=', ' settles=');
+  case Json.TryToInt64(Json.JsonValue.NumberValue(Total)) of
+    when Some(const Count: int64):
+      Assert.IsTrue(Count >= Minimum);
+    when None:
+      Assert.Fail('Invalid ARC reuse count: ' + Total);
+  end case;
+end procedure;
+
+// The rightmost leaf fails after all its left siblings have returned their new values.
+@Test.Fact
+procedure UnwindsRecursiveTokens();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Repo('tests/native/arc/recursive.fpas'), 'recursive.exe');
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'recursive.exe', ['fail'], [
+      'FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STATS': '1', 'FPAS_NATIVE_ARC_STRESS': '1'
+    ], [], 1, ''
+  );
+  // Three completed left subtrees contain seven, three and one node.
+  Harness.ExpectText(Run.Diagnostic, ['Integer overflow', ' live=0 ', ' reused=11 ']);
+end procedure;
+
+// Check each initialized prefix under a transfer at every allocation, including unwind.
+@Test.Fact
+procedure ReferenceElementsSurviveConstructionAndUnwind();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Repo('tests/native/arc/initialization.fpas'), 'init.exe');
+  const Environment: dict of string to string := [
+    'FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STATS': '1', 'FPAS_NATIVE_ARC_STRESS': '1'
+  ];
+  const Full: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'init.exe', [], Environment, [], 0, 'initialized'#10
+  );
+  Assert.ContainsText(' live=0 ', Full.Diagnostic);
+
+  const Partial: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'init.exe', ['fail'], Environment, [], 1, ''
+  );
+  Assert.ContainsText('incomplete array', Partial.Diagnostic);
+  Assert.ContainsText(' live=0 ', Partial.Diagnostic);
+end procedure;
+
+// The final drop must fit the normal stack even for a long recursive value.
+@Test.Fact
+procedure ReleasesLongChainsIteratively();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Compile(Work.Directory, Repo('tests/native/arc/chain.fpas'), 'chain.exe');
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'chain.exe', [], ['FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STATS': '1'],
+    ['FPAS_NATIVE_ARC_STRESS'], 0, 'chain-ok'#10
+  );
+  Assert.ContainsText(' live=0 ', Run.Diagnostic);
+end procedure;
+
+// Give each object a second construction hold in a private runtime. The first audit must reject it.
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure DetectsAnExtraStrongHold();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Join(Work.Directory, 'runtime');
+  discard Dir.CopyTree(Repo('src/fpas/runtime'), Root).Unwrap();
+  const Path: string := Harness.Join(Root, 'native/runtime/heap/counts.fpas');
+  const Original: string := File.ReadText(Path).Unwrap();
+  const Changed: string := Strings.Replace(
+    Original, 'Mem.StoreU64(ObjectAddress, Layout.ObjectStrong, cast 1 as uint64);',
+    'Mem.StoreU64(ObjectAddress, Layout.ObjectStrong, cast 2 as uint64);'
+  );
+  Assert.IsTrue(Original <> Changed);
+  discard File.WriteText(Path, Changed).Unwrap();
+
+  discard Harness.CompilerWithTimeout(
+    Work.Directory,
+    ['build', '--runtime-root', Root, Repo('tests/native/arc/serial.fpas'), 'corrupt.exe'],
+    0, 240000
+  );
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'corrupt.exe', [],
+    ['FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STRESS': '1'], [], 1, ''
+  );
+  Assert.ContainsText('FP5101: ARC unmatched strong hold', Run.Diagnostic);
+end procedure;
+
+end unit;
+

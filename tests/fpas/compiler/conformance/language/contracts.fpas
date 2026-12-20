@@ -1,0 +1,191 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Language.Contracts;
+
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure RejectsRequiresClausesMustPrecedeEnsuresClauses();
+begin
+  Harness.RejectDeclarations(
+    'function Bad(X: int64): int64;'#10
+    'ensures X > 0;'#10
+    'requires X > 0;'#10
+    'begin return X; end function;', ['requires clauses must precede ensures clauses']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsProceduresCannotNameAReturnValueInEnsures();
+begin
+  Harness.RejectDeclarations(
+    'procedure Bad();'#10
+    'ensures (V: int64): true;'#10
+    'begin null; end procedure;', ['FP3074: Procedures cannot name a return value in ensures']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsAMismatchedEnsuresResultType();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
+      'function Number(): int64; ensures (Value: boolean): true;'#10 +
+      'begin return 1; end function;'#10'begin discard Number(); end; end program;'
+  );
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'fixture.fpas'],
+    1
+  );
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'fixture.fpas', 'program.exe'],
+    1
+  );
+  Harness.ExpectText(Checked.Diagnostic, ['ensures result binding has a different type']);
+  Harness.ExpectText(Built.Diagnostic, ['ensures result binding has a different type']);
+end procedure;
+
+@Test.Fact
+procedure RejectsRequiresClauseNeedsABoolean();
+begin
+  Harness.RejectDeclarations(
+    'function Bad(): int64;'#10
+    'requires 1;'#10
+    'begin return 1; end function;', ['requires clause needs a boolean']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsTryIsNotAllowedInAContractClause();
+begin
+  Harness.RejectDeclarations(
+    'function Bad(): option of int64;'#10
+    'requires (try Some(true));'#10
+    'begin return Some(1); end function;', ['try is not allowed in a contract clause']
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsBadPre();
+begin
+  Harness.RunSource(
+    'program BadPre;'#10
+    'function Positive(X: int64): int64;'#10
+    'requires X > 0;'#10
+    'begin return X; end function;'#10
+    'begin discard Positive(0); end;'#10
+    'end program;'#10
+    '', 1, '', ['FP5104', 'Precondition failed']
+  );
+end procedure;
+
+@Test.Fact
+procedure RunsBadPost();
+begin
+  Harness.RunSource(
+    'program BadPost;'#10
+    'function Positive(X: int64): int64;'#10
+    'ensures (R: int64): R > 0;'#10
+    'begin return X; end function;'#10
+    'begin discard Positive(-1); end;'#10
+    'end program;'#10
+    '', 1, '', ['FP5104', 'Postcondition failed']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsBadContractIo();
+begin
+  Harness.RejectSource(
+    'program BadContractIo;'#10
+    'uses Std.Io.Fs as Fs;'#10
+    'function F(): int64;'#10
+    'requires Fs.ReadBytes(''x'').IsOk();'#10
+    'begin return 1; end function;'#10
+    'begin discard F(); end;'#10
+    'end program;'#10
+    '', ['Host I/O is not allowed in a contract clause']
+  );
+end procedure;
+
+@Test.Fact
+procedure RestoresContractsAndOwnershipAfterCompilingClosureArgument();
+begin
+  Harness.RunSource(
+    'program FrameState;'#10
+    'var Released: boolean := false;'#10
+    'type Guard = record public Id: int64;'#10
+    '  release procedure Close(Self: Guard); begin Released := Self.Id = 1; end procedure;'#10
+    'end record;'#10
+    'procedure Assign(var Target: int64; GetValue: function(): int64);'#10
+    'begin Target := GetValue(); end procedure;'#10
+    'function Checked(): int64;'#10'ensures (R: int64): R > 0;'#10
+    'begin'#10
+    '  var Number: int64 := 0;'#10
+    '  begin'#10
+    '    using const Resource: Guard := Guard(Id := 1);'#10
+    '    Assign(var Number, function(): int64 begin return -1; end function);'#10
+    '  end;'#10
+    '  if not Released then panic(''Scope cleanup did not run''); end if;'#10
+    '  return Number;'#10
+    'end function;'#10
+    'begin discard Checked(); end;'#10'end program;', 1, '', ['FP5104', 'Postcondition failed']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDirectNativeIoInContract();
+begin
+  Harness.RejectDeclarations(
+    'uses Std.Io.Fs.Native as Native;'#10
+    'function F(): int64; requires Native.ReadBytes(''x'').IsOk(); begin return 1; end function;',
+    ['FP3073: Host I/O is not allowed in a contract clause']
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'function Apply of T(F: function(Input: T): boolean; Item: T): boolean;'#10
+  'begin return F(Item); end function;'#10
+  'procedure Run(); requires Apply(Predicate, 1); begin null; end procedure;'
+)
+@Test.InlineData(
+  'function Quiet(Value: int64): boolean; begin return Value > 0; end function;'#10
+  'function Get(): function(Value: int64): boolean;'#10
+  'begin discard Fs.ReadBytes(''missing''); return Quiet; end function;'#10
+  'const Fetch: function(): function(Input: int64): boolean := Get;'#10
+  'procedure Run(); ensures Fetch()(1); begin null; end procedure;'
+)
+procedure RejectsIoThroughRelabeledCallables(Declarations: string);
+begin
+  Harness.RejectSource(
+    'program Fixture;'#10'uses Std.Io.Fs as Fs;'#10
+    'function Predicate(Value: int64): boolean;'#10
+    'begin discard Fs.ReadBytes(''missing''); return Value > 0; end function;'#10 +
+    Declarations + #10'begin Run(); end; end program;',
+    ['FP3073: Host I/O is not allowed in a contract clause']
+  );
+end procedure;
+
+@Test.Fact
+procedure KeepsDistinctContractSignaturesSeparate();
+begin
+  Harness.RunSource(
+    'program Fixture;'#10'uses Std.Io.Fs as Fs;'#10
+    'function Pure(Value: int64): boolean; begin return Value > 0; end function;'#10
+    'function Read(var Value: int64): boolean;'#10
+    'begin discard Fs.ReadBytes(''missing''); return Value > 0; end function;'#10
+    'const Other: function(var Input: int64): boolean := Read;'#10
+    'const Ready: function(Input: int64): boolean := Pure;'#10
+    'procedure Run(); requires Ready(Input := 1); begin null; end procedure;'#10
+    'begin Run(); end; end program;', 0, '', []
+  );
+end procedure;
+
+end unit;
+

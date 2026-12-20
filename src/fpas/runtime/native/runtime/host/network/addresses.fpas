@@ -1,0 +1,168 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-tcp.md#platform-bindings)
+
+unit Native.Runtime.Host.Network.Addresses;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Network.Abi as Abi;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library SocketApi
+  windows 'ws2_32.dll';
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Pton(
+  Family: int32;
+  Source: Mem.Address;
+  Destination: Mem.Address
+): int32 external SocketApi name 'inet_pton';
+
+@Rt.Routine
+function Ntop(
+  Family: int32;
+  Source: Mem.Address;
+  Destination: Mem.Address;
+  Size: uint32
+): Mem.Address external SocketApi name 'inet_ntop';
+
+// Read a numeric IP literal, optionally with a decimal IPv6 scope ID.
+// Name is a 32-byte sockaddr buffer. Return zero on error.
+@Rt.Routine
+public function Parse(
+  Span: Mem.Address;
+  Port: uint64;
+  Name: Mem.Address;
+  Reply: Mem.Address
+): uint32;
+begin
+  const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
+  const Count: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
+  if Count = cast 0 as uint64 or Count > cast 56 as uint64 or Port > cast 65535 as uint64
+    or Text.HasNul(Data, Count)
+  then
+    Faults.Local(Reply, cast 9 as uint64);
+    return cast 0 as uint32;
+  end if;
+  var Length: uint64 := cast 0 as uint64;
+  while Length < Count and Mem.LoadU8(Data, Length) <> cast 37 as uint8 do
+    Length := Length + cast 1 as uint64;
+  end while;
+  var Scope: uint64 := cast 0 as uint64;
+  if Length <> Count then
+    var Index: uint64 := Length + cast 1 as uint64;
+    if Index = Count or Count - Index > cast 10 as uint64 then
+      Faults.Local(Reply, cast 9 as uint64);
+      return cast 0 as uint32;
+    end if;
+
+    while Index < Count do
+      const Digit: uint64 := cast Mem.LoadU8(Data, Index) as uint64;
+      if Digit < cast 48 as uint64 or Digit > cast 57 as uint64 then
+        Faults.Local(Reply, cast 9 as uint64);
+        return cast 0 as uint32;
+      end if;
+
+      Scope := Scope * cast 10 as uint64 + Digit - cast 48 as uint64;
+      Index := Index + cast 1 as uint64;
+    end while;
+
+    if Scope > cast $ffffffff as uint64 then
+      Faults.Local(Reply, cast 9 as uint64);
+      return cast 0 as uint32;
+    end if;
+  end if;
+  const Input: Mem.Address := Mem.Stack(64);
+  Mem.Copy(Input, Data, Length);
+  Mem.StoreU8(Input, Length, cast 0 as uint8);
+  Mem.Zero(Name, cast 32 as uint64);
+  var Family: int32 := cast 2 as int32;
+  var Size: uint32 := cast 16 as uint32;
+  if Length <> Count or Pton(
+    Family,
+    Input,
+    Addressing.At(Name, cast 4 as uint64)
+  ) <> cast 1 as int32
+  then
+    Family := Abi.Inet6();
+    Size := cast 28 as uint32;
+    if Pton(Family, Input, Addressing.At(Name, cast 8 as uint64)) <> cast 1 as int32 then
+      Faults.Local(Reply, cast 9 as uint64);
+      return cast 0 as uint32;
+    end if;
+
+    Objects.WriteU32(Name, cast 24 as uint64, Scope);
+  end if;
+
+  Mem.StoreU8(Name, cast 0 as uint64, cast Family as uint8);
+  Mem.StoreU8(Name, cast 2 as uint64, cast (Port shr cast 8 as uint64) as uint8);
+  Mem.StoreU8(Name, cast 3 as uint64, cast (Port and cast 255 as uint64) as uint8);
+  return Size;
+end function;
+
+// Format a native sockaddr into a 57-byte destination. Return its text length or zero on error.
+@Rt.Routine
+public function Format(Name: Mem.Address; Size: uint64; Destination: Mem.Address): uint64;
+begin
+  if Name = Mem.NullAddress or Size < cast 16 as uint64 then
+    return cast 0 as uint64;
+  end if;
+  const Family: int32 := cast Mem.LoadU8(Name, cast 0 as uint64) as int32;
+  const IsV6: boolean := Family = Abi.Inet6();
+  if (Family <> cast 2 as int32) and (not IsV6 or Size < cast 28 as uint64) then
+    return cast 0 as uint64;
+  end if;
+  const Bits: Mem.Address := Addressing.At(
+    Name, if IsV6 then
+      cast 8 as uint64
+    else
+      cast 4 as uint64
+    end if
+  );
+  if Ntop(Family, Bits, Destination, cast 46 as uint32) = Mem.NullAddress then
+    return cast 0 as uint64;
+  end if;
+  var Length: uint64 := cast 0 as uint64;
+  while Length < cast 46 as uint64 and Mem.LoadU8(Destination, Length) <> cast 0 as uint8 do
+    Length := Length + cast 1 as uint64;
+  end while;
+
+  if Length = cast 46 as uint64 then
+    return cast 0 as uint64;
+  end if;
+
+  var Scope: uint64 := if IsV6 then
+    Objects.ReadU32(Name, cast 24 as uint64)
+  else
+    cast 0 as uint64
+  end if;
+  if Scope <> cast 0 as uint64 then
+    const Digits: Mem.Address := Mem.Stack(16);
+    var Count: uint64 := cast 0 as uint64;
+    while Scope <> cast 0 as uint64 do
+      Mem.StoreU8(Digits, Count, cast (cast 48 as uint64 + Scope mod cast 10 as uint64) as uint8);
+      Count := Count + cast 1 as uint64;
+      Scope := Scope div cast 10 as uint64;
+    end while;
+
+    Mem.StoreU8(Destination, Length, cast 37 as uint8);
+    Length := Length + cast 1 as uint64;
+    while Count <> cast 0 as uint64 do
+      Count := Count - cast 1 as uint64;
+      Mem.StoreU8(Destination, Length, Mem.LoadU8(Digits, Count));
+      Length := Length + cast 1 as uint64;
+    end while;
+
+    Mem.StoreU8(Destination, Length, cast 0 as uint8);
+  end if;
+
+  return Length;
+end function;
+
+end unit;
+

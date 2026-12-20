@@ -1,0 +1,137 @@
+// [Documentation](../../../docs/pascal/program-structure/native-heap.md#worker-pages)
+
+program WorkerAllocatorArc;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Process as Process;
+
+type Fault = error
+  Never;
+end error;
+
+type Tag = enum
+  Alpha;
+  Beta;
+end enum;
+
+// Build an array with deterministic first and last elements.
+function BuildInts(Count: int64; Seed: int64): array of int64;
+begin
+  var Items: array of int64 := array.CreateFilled(Count, Seed);
+  if Count > 0 then
+    Items[0] := Seed + 1;
+    Items[Count - 1] := Seed + Count;
+  end if;
+
+  return Items;
+end function;
+
+// Check that Items survived concurrent allocations and releases intact.
+procedure VerifyInts(Items: array of int64; Count: int64; Seed: int64);
+begin
+  if Items.Length() <> Count then
+    panic('Unexpected worker array length after a transfer');
+  end if;
+
+  if Count > 0 then
+    if (Items[0] <> Seed + 1) or (Items[Count - 1] <> Seed + Count) then
+      panic('Corrupted worker array payload after a transfer');
+    end if;
+  end if;
+end procedure;
+
+// Churn across multiple size classes, interned values, and large arrays, returning survivors.
+function ChurnWorker(WorkerId: int64; Rounds: int64): array of array of int64;
+begin
+  const Sizes: array of int64 := [2, 6, 12, 24, 56, 120, 600];
+  var Survivors: array of array of int64 := [];
+  for Index: int64 := 0 to Sizes.Length() - 1 do
+    Survivors := Survivors + [BuildInts(Sizes[Index], WorkerId * 10000 + Index * 100)];
+  end for;
+
+  var Check: int64 := 0;
+  for Round: int64 := 1 to Rounds do
+    for Index: int64 := 0 to Sizes.Length() - 1 do
+      const Temp: array of int64 := BuildInts(Sizes[Index], Round * 31 + WorkerId);
+      const Empty: option of int64 := None;
+      const Kind: Tag := if (Round + Index) mod 2 = 0 then
+        Tag.Alpha
+      else
+        Tag.Beta
+      end if;
+      if (Empty = None) and ((Kind = Tag.Alpha) or (Kind = Tag.Beta)) then
+        Check := Check + Temp[0] mod 5;
+      end if;
+    end for;
+  end for;
+
+  if Check < 0 then
+    panic('Unexpected negative checksum');
+  end if;
+
+  return Survivors;
+end function;
+
+function WorkerEffect(
+  WorkerId: int64
+): function(Environment: int64): result of (array of array of int64, Fault);
+  function Execute(Rounds: int64): result of (array of array of int64, Fault);
+  begin
+    return Ok(ChurnWorker(WorkerId, Rounds));
+  end function;
+
+begin
+  return Execute;
+end function;
+
+begin
+  const StressMode: boolean := Process.Arguments().Length() > 0;
+  const Rounds: int64 := if StressMode then
+    4
+  else
+    400
+  end if;
+  const Sizes: array of int64 := [2, 6, 12, 24, 56, 120, 600];
+
+  const Group: array of function(
+    Environment: int64
+  ): result of (array of array of int64, Fault) := [
+    WorkerEffect(1),
+    WorkerEffect(2),
+    WorkerEffect(3),
+    WorkerEffect(4)
+  ];
+  const Outcomes: array of array of array of int64 := Tasks.MapBounded(
+    Group,
+    4,
+    function(
+      TaskBody: function(Input: int64): result of (array of array of int64, Fault)
+    ): result of (array of array of int64, Fault) begin
+      return TaskBody(Rounds);
+    end function
+  ).Unwrap();
+
+  for Worker: int64 := 0 to Outcomes.Length() - 1 do
+    const Saved: array of array of int64 := Outcomes[Worker];
+    if Saved.Length() <> Sizes.Length() then
+      panic('Missing worker survivors');
+    end if;
+
+    for Index: int64 := 0 to Sizes.Length() - 1 do
+      VerifyInts(Saved[Index], Sizes[Index], (Worker + 1) * 10000 + Index * 100);
+    end for;
+  end for;
+
+  parallel cpu 100%
+    const Left: array of array of int64 := ChurnWorker(11, Rounds div 4);
+    const Right: array of array of int64 := ChurnWorker(12, Rounds div 4);
+  end parallel;
+
+  for Index: int64 := 0 to Sizes.Length() - 1 do
+    VerifyInts(Left[Index], Sizes[Index], 110000 + Index * 100);
+    VerifyInts(Right[Index], Sizes[Index], 120000 + Index * 100);
+  end for;
+end;
+
+end program;
+

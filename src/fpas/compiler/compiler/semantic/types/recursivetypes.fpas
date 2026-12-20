@@ -1,0 +1,123 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Types.RecursiveTypes;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Constraints as Constraints;
+uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Source.DiagnosticCodes as Codes;
+
+const ExpansionLimit: int64 := 48;
+
+// Visit each type once per pass. Check all specializations, even after finding a base variant.
+// Proven contains types with a finite value. A back edge alone cannot prove one.
+function Visit(
+  var World: Model.WorkspaceSemantics;
+  Id: int64;
+  Depth: int64;
+  var Seen: dict of int64 to boolean;
+  var Proven: dict of int64 to boolean
+): boolean;
+begin
+  if (Id in Seen) or (Id in Proven) then
+    return true;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(World.TypeTable, Id);
+  const NextDepth: int64 := if Shape.Tag = Types.Kind.Instance then
+    Depth + 1
+  else
+    Depth
+  end if;
+  if NextDepth > ExpansionLimit then
+    return false;
+  end if;
+
+  Seen[Id] := true;
+  // Empty collections and None do not need a value of their element type.
+  var Inhabited: boolean := Shape.Tag <> Types.Kind.ResultValue;
+  for Part: int64 in Shape.Parts do
+    if not Visit(var World, Part, NextDepth, var Seen, var Proven) then
+      return false;
+    end if;
+
+    Inhabited := Inhabited or (Part in Proven);
+  end for;
+
+  if (Shape.Declaration >= 0) and (Shape.Tag in [
+    Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue, Types.Kind.Instance
+  ])
+  then
+    const Entry: Model.Symbol := Model.SymbolAt(World, Shape.Declaration);
+    const Bound: Generics.Arguments := Generics.Receiver(World, Id);
+    Inhabited := Types.Read(World.TypeTable, Entry.TypeId).Tag = Types.Kind.RecordValue;
+    for Name: string in Entry.Members do
+      const Member: Model.Symbol := Model.SymbolAt(World, Entry.Members[Name]);
+      if Member.Kind = Model.SymbolKind.RecordField then
+        const Field: int64 := Generics.Substitute(var World, Member.TypeId, Bound);
+        if not Visit(var World, Field, NextDepth, var Seen, var Proven) then
+          return false;
+        end if;
+
+        Inhabited := Inhabited and (Field in Proven);
+      elsif Member.Kind = Model.SymbolKind.EnumVariant then
+        var Possible: boolean := true;
+        for Param: int64 in Member.Parameters do
+          const Declared: int64 := Model.SymbolAt(World, Param).TypeId;
+          const Field: int64 := Generics.Substitute(var World, Declared, Bound);
+          if not Visit(var World, Field, NextDepth, var Seen, var Proven) then
+            return false;
+          end if;
+
+          Possible := Possible and (Field in Proven);
+        end for;
+
+        Inhabited := Inhabited or Possible;
+      end if;
+    end for;
+  end if;
+
+  if Inhabited then
+    Proven[Id] := true;
+  end if;
+
+  return true;
+end function;
+
+// Validate the record, enum or error Entry in World and report recursion errors in UnitData.
+public procedure Validate(
+  var World: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Entry: Model.Symbol
+);
+begin
+  const Id: int64 := Constraints.OwnType(var World, Entry.Id);
+  var Proven: dict of int64 to boolean := [:];
+  var Before: int64 := 0;
+  repeat
+    Before := Proven.Length();
+    var Seen: dict of int64 to boolean := [:];
+    if not Visit(var World, Id, 0, var Seen, var Proven) then
+      Model.Problem(
+        var UnitData, Entry.NameSpan, Codes.GenericDepth,
+        'Generic type instantiation depth limit exceeded in ' + Entry.Name +
+        '. A recursive reference must reach a previously used specialization.'
+      );
+      return;
+    end if;
+
+    if Id in Proven then
+      return;
+    end if;
+    // A base variant can make a previously visited field possible on the next pass.
+  until Proven.Length() = Before;
+
+  Model.Problem(
+    var UnitData, Entry.NameSpan, Codes.RecursiveType,
+    'Recursive type ' + Entry.Name +
+    ' has no finite value. Add a base variant or an optional child.'
+  );
+end procedure;
+
+end unit;
+

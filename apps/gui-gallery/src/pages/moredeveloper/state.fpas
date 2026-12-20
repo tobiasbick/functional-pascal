@@ -1,0 +1,262 @@
+// [Documentation](../../../README.md#more-developer-tools)
+
+unit Pages.MoreDeveloper.State;
+
+uses Std.Math as Math;
+uses Std.Ui.Gui.Developer as D;
+
+// Endpoints in the native gallery order.
+public const Endpoints: array of D.Endpoint := [
+  D.Endpoint(
+    Method := 'GET',
+    Path := '/users',
+    Summary := 'List users',
+    Tag := 'Users',
+    Deprecated := false,
+    Params := [
+      D.Parameter(
+        Name := 'limit',
+        Location := 'query',
+        Kind := 'integer',
+        Required := false,
+        Detail := 'At most this many, default 20'
+      ),
+      D.Parameter(
+        Name := 'cursor',
+        Location := 'query',
+        Kind := 'string',
+        Required := false,
+        Detail := 'From a previous page'
+      )
+    ]
+  ),
+  D.Endpoint(
+    Method := 'POST',
+    Path := '/users',
+    Summary := 'Create a user',
+    Tag := 'Users',
+    Deprecated := false
+  ),
+  D.Endpoint(
+    Method := 'GET',
+    Path := '/users/{id}',
+    Summary := 'Get a user',
+    Tag := 'Users',
+    Deprecated := false,
+    Params := [
+      D.Parameter(
+        Name := 'id',
+        Location := 'path',
+        Kind := 'string',
+        Required := true,
+        Detail := 'The user''s id'
+      ),
+      D.Parameter(
+        Name := 'fields',
+        Location := 'query',
+        Kind := 'string',
+        Required := false,
+        Detail := 'Comma separated fields to return'
+      )
+    ]
+  ),
+  D.Endpoint(
+    Method := 'PATCH',
+    Path := '/users/{id}',
+    Summary := 'Update a user',
+    Tag := 'Users',
+    Deprecated := false,
+    Params := [
+      D.Parameter(
+        Name := 'id',
+        Location := 'path',
+        Kind := 'string',
+        Required := true,
+        Detail := 'The user''s id'
+      )
+    ]
+  ),
+  D.Endpoint(
+    Method := 'DELETE',
+    Path := '/users/{id}',
+    Summary := 'Delete a user',
+    Tag := 'Users',
+    Deprecated := false,
+    Params := [
+      D.Parameter(
+        Name := 'id',
+        Location := 'path',
+        Kind := 'string',
+        Required := true,
+        Detail := 'The user''s id'
+      )
+    ]
+  ),
+  D.Endpoint(
+    Method := 'GET',
+    Path := '/orders',
+    Summary := 'List orders',
+    Tag := 'Orders',
+    Deprecated := false,
+    Params := [
+      D.Parameter(
+        Name := 'limit',
+        Location := 'query',
+        Kind := 'integer',
+        Required := false,
+        Detail := 'At most this many, default 20'
+      ),
+      D.Parameter(
+        Name := 'cursor',
+        Location := 'query',
+        Kind := 'string',
+        Required := false,
+        Detail := 'From a previous page'
+      )
+    ]
+  ),
+  D.Endpoint(
+    Method := 'PUT',
+    Path := '/orders/{id}/status',
+    Summary := 'Set an order''s status',
+    Tag := 'Orders',
+    Deprecated := false
+  ),
+  D.Endpoint(
+    Method := 'GET',
+    Path := '/v1/orders',
+    Summary := 'List orders (old)',
+    Tag := 'Orders',
+    Deprecated := true
+  )
+];
+
+// Environments in the native gallery order.
+public const Environments: array of string := [
+  'Development',
+  'Staging',
+  'Production'
+];
+
+// Features in the native gallery order.
+public const Features: array of D.Flag := [
+  D.Flag(
+    Key := 'new-checkout',
+    Detail := 'Single-page checkout with saved cards',
+    Enabled := [true, true, false],
+    Share := [0, 25, 0]
+  ),
+  D.Flag(
+    Key := 'dark-mode-default',
+    Detail := 'Start new accounts in dark mode',
+    Enabled := [true, false, false],
+    Share := [0, 0, 0]
+  ),
+  D.Flag(
+    Key := 'search-v2',
+    Detail := 'Ranked search with typo tolerance',
+    Enabled := [true, true, true],
+    Share := [0, 100, 5]
+  ),
+  D.Flag(
+    Key := 'export-pdf',
+    Detail := 'Export reports as PDF',
+    Enabled := [false, false, false],
+    Share := [0, 0, 0]
+  )
+];
+
+// Current values of the interactive examples.
+public type State = record
+  // Expression with named captures.
+  public Pattern: string := '(?<user>[\w.]+)@(?<host>[\w-]+)\.(com|org)';
+  // Test input from the regex example.
+  public Subject: string := 'Contact maya.okafor@example.com or jonas@cui-lib.org for access.'#10'Old address: priya@legacy.net (no longer read).'#10'Support: help@example.com';
+  // CUI regular expression options.
+  public Bits: int32 := 0;
+  // Sample request with a fixed local response.
+  public Http: D.Http := D.Http(
+    Method := 1,
+    Url := 'https://api.example.com/v1/orders?status=open&limit=20',
+    Params := [D.Pair(Key := 'status', Value := 'open'), D.Pair(Key := 'limit', Value := '20')],
+    Status := 201,
+    Seconds := 0.142,
+    Bytes := 18400.0
+  );
+  // Expanded endpoint.
+  public Endpoint: int32 := 2;
+  // Environment switches and rollout percentages.
+  public Flags: array of D.Flag := Features;
+  // Start of the selected log period.
+  public First: float64 := 1794258000.0;
+  // End of the selected log period.
+  public Last: float64 := 1794267000.0;
+end record;
+
+// Return 90 daily measurements per service, oldest first.
+public function Services(): array of D.Service;
+begin
+  var A: array of float32 := array.CreateFilled(90, 1.0);
+  var W: array of float32 := array.CreateFilled(90, 1.0);
+  var B: array of float32 := array.CreateFilled(90, 1.0);
+  var C: array of float32 := array.CreateFilled(90, 1.0);
+  for I: int64 := 0 to 89 do
+    if I < 20 then
+      C[I] := -1.0;
+    end if;
+
+    if (I mod 17) = 5 then
+      A[I] := 0.9985;
+    end if;
+
+    if (I mod 23) = 9 then
+      B[I] := 0.995;
+    end if;
+  end for;
+
+  A[61] := 0.962;
+  W[44] := 0.93;
+  B[88] := 0.97;
+  return [
+    D.Service(Name := 'API', Days := A),
+    D.Service(Name := 'Website', Days := W),
+    D.Service(Name := 'Database', Days := B),
+    D.Service(Name := 'CDN', Days := C)
+  ];
+end function;
+
+// Return 96 quarter-hour buckets per level.
+public function Logs(): array of D.Series;
+begin
+  var Info: array of float32 := [];
+  var Warnings: array of float32 := [];
+  var Errors: array of float32 := [];
+  for I: int64 := 0 to 95 do
+    const X: float64 := (cast I as float64) / 96.0;
+    const V: float64 := 120.0 + 80.0 * Math.Sin(
+      X * 6.28 * 2.0
+    ) + (cast ((I * 37) mod 23) as float64);
+    const W: int64 := 12 + ((I * 13) mod 9) + (if (I > 60) and (I < 70) then
+      40
+    else
+      0
+    end if);
+    const E: int64 := ((I * 7) mod 5) + (if (I > 62) and (I < 67) then
+      30
+    else
+      0
+    end if);
+    Info := Info + [cast V as float32];
+    Warnings := Warnings + [cast W as float32];
+    Errors := Errors + [cast E as float32];
+  end for;
+
+  return [
+    D.Series(Name := 'Info', Counts := Info, Tone := 1),
+    D.Series(Name := 'Warning', Counts := Warnings, Tone := 3),
+    D.Series(Name := 'Error', Counts := Errors, Tone := 4)
+  ];
+end function;
+
+end unit;
+

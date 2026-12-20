@@ -1,0 +1,168 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/subscriptions.md#verification)
+
+unit Gui.EventChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Events as Events;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.EventState as EventState;
+
+library Cui 'cui';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure InputFocus(Ui: Raw.Context; Focused: boolean) external Cui name 'cui_input_focus';
+
+procedure InputDrop(
+  Ui: Raw.Context;
+  Paths: cpointer of cpointer of C.Char;
+  Count: int32;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_file_drop';
+
+type Options = Events.Subscriptions of string;
+
+type Timer = Events.Timer of string;
+
+function FocusChanged(Focused: boolean): string;
+begin
+  return if Focused then
+    'focus'
+  else
+    'blur'
+  end if;
+end function;
+
+function FilesDropped(Paths: array of string): string;
+begin
+  return Strings.Join(Paths, '|');
+end function;
+
+function ViewportChanged(Size: Events.Viewport): string;
+begin
+  return if Size.Width < 760.0 then
+    'narrow'
+  else
+    'wide'
+  end if;
+end function;
+
+procedure CheckNativeSignals(Ui: Raw.Context);
+begin
+  var Active: EventState.State of string := EventState.State(Focused := Raw.WindowFocused(Ui));
+  const Selected: Options := Options(
+    FocusChanged := Some(FocusChanged),
+    FilesDropped := Some(FilesDropped),
+    CloseRequested := Some('close'),
+    ViewportChanged := Some(ViewportChanged)
+  );
+  using const First: C.Block of C.Char := C.TextBlock('café.txt');
+  using const Second: C.Block of C.Char := C.TextBlock('space name.txt');
+  using const Malformed: C.Block of C.Char := C.Allocate(2);
+  Malformed.Store(0, C.ToChar(-1));
+  Malformed.Store(1, C.ToChar(0));
+  using const Names: C.Block of cpointer of C.Char := C.Allocate(3);
+  Names.Store(0, First.Address());
+  Names.Store(1, Malformed.Address());
+  Names.Store(2, Second.Address());
+
+  InputFocus(Ui, not Active.Focused);
+  InputDrop(Ui, Names.Address(), 3, 20.0, 20.0);
+  BeginFrame(Ui, 0.016);
+  const Drop: array of string := EventState.ReadDrop(Ui);
+  const NativeFocus: boolean := Raw.WindowFocused(Ui);
+  const Change: string := FocusChanged(NativeFocus);
+  const Initial: Events.Viewport := Events.Viewport(Width := 759.0, Height := 480.0);
+  const Input: EventState.Input := EventState.Input(
+    Focused := NativeFocus,
+    Paths := Drop,
+    Closing := true,
+    Viewport := Some(Initial)
+  );
+  Assert.Equal(
+    ['close', Change, 'narrow', 'café.txt|space name.txt'],
+    EventState.Collect(var Active, Selected, Input, 0)
+  );
+  EndFrame(Ui);
+
+  const NoMessages: array of string := [];
+  const Next: EventState.Input := EventState.Input(
+    Focused := Raw.WindowFocused(Ui),
+    Paths := EventState.ReadDrop(Ui),
+    Viewport := Some(Initial)
+  );
+  Assert.Equal(NoMessages, EventState.Collect(var Active, Selected, Next, 1));
+  Assert.Equal(['café.txt', 'space name.txt'], Drop);
+
+  InputFocus(Ui, not NativeFocus);
+  const Back: EventState.Input := EventState.Input(
+    Focused := Raw.WindowFocused(Ui),
+    Viewport := Some(Events.Viewport(Width := 760.0, Height := 480.0))
+  );
+  Assert.Equal(
+    [FocusChanged(not NativeFocus), 'wide'], EventState.Collect(var Active, Selected, Back, 2)
+  );
+end procedure;
+
+procedure CheckTimers();
+begin
+  var Active: EventState.State of string := EventState.State(Focused := true);
+  const Selected: Options := Options();
+  const Input: EventState.Input := EventState.Input(Focused := true);
+  const Fast: Timer := Timer(Id := 'fast', IntervalMs := 10, Tick := 'fast');
+  const Slow: Timer := Timer(Id := 'slow', IntervalMs := 40, Tick := 'slow');
+  const NoMessages: array of string := [];
+  Assert.IsTrue(EventState.WaitMs(Active, 100) is None);
+
+  discard EventState.Arm(var Active, [Fast, Slow], 100).Unwrap();
+  Assert.IsTrue(EventState.WaitMs(Active, 95) = Some(10));
+  Assert.Equal(NoMessages, EventState.Collect(var Active, Selected, Input, 95));
+  Assert.IsTrue(EventState.WaitMs(Active, 105) = Some(5));
+  const Latest: Timer := Fast with
+    Tick := 'latest';
+  end with;
+  discard EventState.Arm(var Active, [Latest, Slow], 106).Unwrap();
+  Assert.Equal(NoMessages, EventState.Collect(var Active, Selected, Input, 109));
+  Assert.Equal(['latest'], EventState.Collect(var Active, Selected, Input, 110));
+  discard EventState.Arm(var Active, [Slow, Latest], 115).Unwrap();
+  Assert.IsTrue(EventState.WaitMs(Active, 115) = Some(5));
+  Assert.Equal(['slow', 'latest'], EventState.Collect(var Active, Selected, Input, 200));
+  Assert.Equal(NoMessages, EventState.Collect(var Active, Selected, Input, 200));
+
+  const Rescheduled: Timer := Fast with
+    IntervalMs := 25;
+  end with;
+  discard EventState.Arm(var Active, [Rescheduled], 205).Unwrap();
+  Assert.IsTrue(EventState.WaitMs(Active, 210) = Some(20));
+  Assert.Equal(NoMessages, EventState.Collect(var Active, Selected, Input, 229));
+  Assert.Equal(['fast'], EventState.Collect(var Active, Selected, Input, 230));
+
+  Assert.IsTrue(
+    EventState.Arm(var Active, [Fast, Fast], 230) is Error(EventState.TimerError.Duplicate('fast'))
+  );
+  const Invalid: Timer := Fast with
+    IntervalMs := 0;
+  end with;
+  Assert.IsTrue(
+    EventState.Arm(var Active, [Invalid], 230) is Error(EventState.TimerError.Invalid('fast'))
+  );
+  Assert.IsTrue(EventState.WaitMs(Active, 230) = Some(25));
+  discard EventState.Arm(var Active, [], 231).Unwrap();
+  Assert.IsTrue(EventState.WaitMs(Active, 231) is None);
+end procedure;
+
+// Test native focus and file drop data and dispatch deadlines against a deterministic clock.
+public procedure Run(Ui: Raw.Context);
+begin
+  CheckNativeSignals(Ui);
+  CheckTimers();
+end procedure;
+
+end unit;
+

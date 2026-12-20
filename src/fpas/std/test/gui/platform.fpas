@@ -1,0 +1,495 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/testing.md#os-window-tests)
+
+unit Std.Test.Gui.Platform;
+
+uses Std.Interop.C as C;
+#if target.os = 'windows'
+uses Std.Execution.Timers as Timers;
+uses Std.Time as Time;
+#endif
+// Operations for one test window. Click uses client pixels.
+public type Action = enum
+  Click;
+  Escape;
+  TypeX;
+  Tab;
+  Resize(Width: int32; Height: int32);
+  Blur;
+  Restore;
+  Close;
+end enum;
+
+#if target.os = 'linux'
+library X
+  linux 'libX11.so.6';
+end library;
+
+library Test
+  linux 'libXtst.so.6';
+end library;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+// Identify the reporting process.
+public function Pid(): uint32 external System name 'getpid';
+
+function QueryBytes(
+  Fd: int32;
+  Operation: uint64;
+  var Count: uint32
+): int32 external System name 'ioctl';
+
+// Return queued bytes from the controller without waiting or consuming input.
+public function Pending(): uint32;
+begin
+  var Count: uint32 := 0;
+  if QueryBytes(0, $541B, var Count) <> 0 then
+    panic('Cannot inspect the controller pipe');
+  end if;
+
+  return Count;
+end function;
+
+type Display = cpointer of C.Untyped;
+
+function Connect(Name: string): option of Display external X name 'XOpenDisplay';
+
+function Disconnect(D: Display): int32 external X name 'XCloseDisplay';
+
+function Root(D: Display): uint64 external X name 'XDefaultRootWindow';
+
+function Query(
+  D: Display;
+  Parent: uint64;
+  var Top: uint64;
+  var Above: uint64;
+  Children: cpointer of option of cpointer of uint64;
+  var Count: uint32
+): int32 external X name 'XQueryTree';
+
+function Title(
+  D: Display;
+  Id: uint64;
+  Name: cpointer of option of cpointer of C.Char
+): int32 external X name 'XFetchName';
+
+function Free(Data: cpointer of C.Untyped): int32 external X name 'XFree';
+
+function Focus(
+  D: Display;
+  Id: uint64;
+  Revert: int32;
+  At: uint64
+): int32 external X name 'XSetInputFocus';
+
+function Current(
+  D: Display;
+  var Id: uint64;
+  var Revert: int32
+): int32 external X name 'XGetInputFocus';
+
+function Sync(D: Display; Drop: int32): int32 external X name 'XSync';
+
+function Translate(
+  D: Display;
+  Id: uint64;
+  Destination: uint64;
+  Left: int32;
+  Top: int32;
+  var Px: int32;
+  var Py: int32;
+  var Under: uint64
+): int32 external X name 'XTranslateCoordinates';
+
+function Resize(
+  D: Display;
+  Id: uint64;
+  Width: int32;
+  Height: int32
+): int32 external X name 'XResizeWindow';
+
+function Atom(D: Display; Name: string; Existing: int32): uint64 external X name 'XInternAtom';
+
+function SendEvent(
+  D: Display;
+  Id: uint64;
+  Propagate: int32;
+  Mask: uint64;
+  Data: cpointer of uint64
+): int32 external X name 'XSendEvent';
+
+function KeyCode(D: Display; Symbol: uint64): uint8 external X name 'XKeysymToKeycode';
+
+function Extension(
+  D: Display;
+  var Event: int32;
+  var Failure: int32;
+  var Major: int32;
+  var Minor: int32
+): int32 external Test name 'XTestQueryExtension';
+
+function Key(
+  D: Display;
+  Code: uint32;
+  Down: int32;
+  Delay: uint64
+): int32 external Test name 'XTestFakeKeyEvent';
+
+function Move(
+  D: Display;
+  Screen: int32;
+  Left: int32;
+  Top: int32;
+  Delay: uint64
+): int32 external Test name 'XTestFakeMotionEvent';
+
+function Button(
+  D: Display;
+  Index: uint32;
+  Down: int32;
+  Delay: uint64
+): int32 external Test name 'XTestFakeButtonEvent';
+
+// Own the connection to the private Xvfb server.
+public type Session = record
+  public Connection: Display;
+  public Window: uint64;
+
+  release procedure Close(Self: Session);
+  begin
+    discard Disconnect(Self.Connection);
+  end procedure;
+end record;
+
+function Find(D: Display; Caption: string): uint64;
+begin
+  var Top: uint64 := 0;
+  var Above: uint64 := 0;
+  var Count: uint32 := 0;
+  using const Children: C.Block of option of cpointer of uint64 := C.Allocate(1);
+  if (Query(D, Root(D), var Top, var Above, Children.Address(), var Count) = 0)
+    or (Children.Load(0) is None)
+  then
+    return 0;
+  end if;
+  const List: cpointer of uint64 := Children.Load(0).Unwrap();
+  using const Name: C.Block of option of cpointer of C.Char := C.Allocate(1);
+  var Match: uint64 := 0;
+  for I: int64 := 0 to (cast Count as int64) - 1 do
+    const Id: uint64 := C.Load(C.Offset(List, I));
+    if (Title(D, Id, Name.Address()) <> 0) and (Name.Load(0) is Some(_)) then
+      const Text: cpointer of C.Char := Name.Load(0).Unwrap();
+      if C.CopyText(Text) = Caption then
+        Match := Id;
+      end if;
+
+      discard Free(C.Erase(Text));
+    end if;
+  end for;
+
+  discard Free(C.Erase(List));
+  return Match;
+end function;
+
+// Attach only on the display launched by the controller. No window manager runs here.
+public function Attach(Server: string; Caption: string; ProcessId: uint32): Session;
+requires (Server <> '') and (Caption <> '') and (ProcessId > 0);
+begin
+  using const Available: result of (C.Library, C.LoadError) := C.Open('libXtst.so.6');
+  if Available is Error(_) then
+    panic('BLOCKED: install the XTest client library');
+  end if;
+  const D: Display := Connect(Server).Unwrap();
+  var Event: int32 := 0;
+  var Failure: int32 := 0;
+  var Major: int32 := 0;
+  var Minor: int32 := 0;
+  if Extension(D, var Event, var Failure, var Major, var Minor) = 0 then
+    panic('BLOCKED: XTest is unavailable');
+  end if;
+  const Id: uint64 := Find(D, Caption);
+  if Id = 0 then
+    panic('The private display has no window with this run ID');
+  end if;
+
+  var Initial: uint64 := 0;
+  var Mode: int32 := 0;
+  discard Current(D, var Initial, var Mode);
+  if (Initial > 1) and (Initial <> Root(D)) and (Initial <> Id) then
+    panic('Unexpected window on the private display');
+  end if;
+
+  discard Focus(D, Id, 1, 0);
+  discard Sync(D, 0);
+  return Session(Connection := D, Window := Id);
+end function;
+
+// Send one action only while the intended window owns focus.
+public procedure Send(Device: Session; Op: Action; Left: int32; Top: int32);
+begin
+  const D: Display := Device.Connection;
+  const Id: uint64 := Device.Window;
+  var Active: uint64 := 0;
+  var Mode: int32 := 0;
+  discard Current(D, var Active, var Mode);
+  if Op = Action.Restore then
+    if Active <> Root(D) then
+      panic('Unexpected X11 focus during restore');
+    end if;
+
+    discard Focus(D, Id, 1, 0);
+  elsif Active <> Id then
+    panic('Lost X11 focus');
+  elsif Op = Action.Blur then
+    discard Focus(D, Root(D), 1, 0);
+  elsif Op is Action.Resize(_, _) then
+    discard Resize(D, Id, Left, Top);
+  elsif Op = Action.Close then
+    // XClientMessageEvent in an XEvent on LP64, format 32, timestamp CurrentTime.
+    using const Data: C.Block of uint64 := C.Allocate(24);
+    Data.Store(0, 33);
+    Data.Store(4, Id);
+    Data.Store(5, Atom(D, 'WM_PROTOCOLS', 1));
+    Data.Store(6, 32);
+    Data.Store(7, Atom(D, 'WM_DELETE_WINDOW', 1));
+    if SendEvent(D, Id, 0, 0, Data.Address()) = 0 then
+      panic('Cannot send WM_DELETE_WINDOW');
+    end if;
+  elsif Op = Action.Click then
+    var Px: int32 := 0;
+    var Py: int32 := 0;
+    var Under: uint64 := 0;
+    if (Translate(D, Id, Root(D), Left, Top, var Px, var Py, var Under) = 0) or (Under <> Id) then
+      panic('Click is outside the expected X11 window');
+    end if;
+
+    discard Move(D, 0, Px, Py, 0);
+    discard Button(D, 1, 1, 35);
+    discard Button(D, 1, 0, 35);
+  else
+    const Symbol: uint64 := if Op = Action.Tab then
+      65289
+    elsif Op = Action.Escape then
+      65307
+    else
+      120
+    end if;
+    const Code: uint32 := cast KeyCode(D, Symbol) as uint32;
+    if Code = 0 then
+      panic('BLOCKED: missing X11 key');
+    end if;
+
+    discard Key(D, Code, 1, 0);
+    discard Key(D, Code, 0, 20);
+  end if;
+
+  discard Sync(D, 0);
+end procedure;
+#else
+library User
+  windows 'user32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+// Identify the reporting process.
+public function Pid(): uint32 external Kernel name 'GetCurrentProcessId';
+
+function Standard(Index: int32): uint64 external Kernel name 'GetStdHandle';
+
+function Peek(
+  Handle: uint64;
+  Buffer: uint64;
+  Size: uint32;
+  Read: uint64;
+  var Count: uint32;
+  Remaining: uint64
+): int32 external Kernel name 'PeekNamedPipe';
+
+// Return queued bytes from the controller without waiting or consuming input.
+public function Pending(): uint32;
+begin
+  var Count: uint32 := 0;
+  if Peek(Standard(-10), 0, 0, 0, var Count, 0) = 0 then
+    panic('Cannot inspect the controller pipe');
+  end if;
+
+  return Count;
+end function;
+
+function Find(ClassName: uint64; Title: string): uint64 external User name 'FindWindowA';
+
+function Owner(
+  Id: uint64;
+  var ProcessId: uint32
+): uint32 external User name 'GetWindowThreadProcessId';
+
+function Active(): uint64 external User name 'GetForegroundWindow';
+
+function Activate(Id: uint64): int32 external User name 'SetForegroundWindow';
+
+function Dpi(Context: int64): int64 external User name 'SetThreadDpiAwarenessContext';
+
+function Allow(Id: uint32): int32 external User name 'AllowSetForegroundWindow';
+
+// Let only the controller activate the temporary focus window for a blur step.
+public procedure PermitFocus(Controller: uint32);
+begin
+  if (Controller = 0) or (Controller = $FFFFFFFF) or (Allow(Controller) = 0) then
+    panic('BLOCKED: cannot grant focus to the test controller');
+  end if;
+end procedure;
+
+function Create(
+  Ex: uint32;
+  ClassName: string;
+  Title: string;
+  Style: uint32;
+  Left: int32;
+  Top: int32;
+  Width: int32;
+  Height: int32;
+  Parent: uint64;
+  Menu: uint64;
+  Instance: uint64;
+  Param: uint64
+): uint64 external User name 'CreateWindowExA';
+
+function Destroy(Id: uint64): int32 external User name 'DestroyWindow';
+
+function Show(Id: uint64; Mode: int32): int32 external User name 'ShowWindow';
+
+function Post(
+  Id: uint64;
+  Message: uint32;
+  Key: uint64;
+  Data: int64
+): int32 external User name 'PostMessageW';
+
+function Bounds(Id: uint64; Rect: cpointer of int32): int32 external User name 'GetWindowRect';
+
+function Client(Id: uint64; Rect: cpointer of int32): int32 external User name 'GetClientRect';
+
+function Position(
+  Id: uint64;
+  After: uint64;
+  Left: int32;
+  Top: int32;
+  Width: int32;
+  Height: int32;
+  Flags: uint32
+): int32 external User name 'SetWindowPos';
+
+// The controller owns only the temporary focus window.
+public type Session = record
+  public Title: string;
+  public Window: uint64;
+  public ProcessId: uint32;
+  public Other: uint64;
+  // Restore the caller's coordinate system at the end of the scenario.
+  public PreviousDpi: int64;
+
+  release procedure Close(Self: Session);
+  begin
+    discard Destroy(Self.Other);
+    discard Dpi(Self.PreviousDpi);
+  end procedure;
+end record;
+
+procedure Verify(Id: uint64; Title: string; ProcessId: uint32);
+begin
+  var Actual: uint32 := 0;
+  if (Id = 0) or (Find(0, Title) <> Id) or (Owner(Id, var Actual) = 0) or (Actual <> ProcessId) then
+    panic('Unexpected window title or process');
+  end if;
+end procedure;
+
+// Resolve the window by its unique caption and verify the child PID.
+public function Attach(Server: string; Caption: string; ProcessId: uint32): Session;
+requires (Server <> '') and (Caption <> '') and (ProcessId > 0);
+begin
+  const Id: uint64 := Find(0, Caption);
+  Verify(Id, Caption, ProcessId);
+  const Previous: int64 := Dpi(-4);
+  if Previous = 0 then
+    panic('BLOCKED: cannot set per-monitor DPI');
+  end if;
+  const Other: uint64 := Create(0, 'STATIC', 'Focus', $80000000, 0, 0, 10, 10, 0, 0, 0, 0);
+  if Other = 0 then
+    discard Dpi(Previous);
+    panic('BLOCKED: could not create the focus window');
+  end if;
+
+  return Session(
+    Title := Caption,
+    Window := Id,
+    ProcessId := ProcessId,
+    Other := Other,
+    PreviousDpi := Previous
+  );
+end function;
+
+procedure Queue(Device: Session; Message: uint32; Key: uint64; Data: int64);
+begin
+  Verify(Device.Window, Device.Title, Device.ProcessId);
+  if (Active() <> Device.Window) or (Post(Device.Window, Message, Key, Data) = 0) then
+    panic('Lost foreground window or failed to post input');
+  end if;
+end procedure;
+
+// Post client messages to the verified HWND. Never move the global pointer.
+public procedure Send(Device: Session; Op: Action; Left: int32; Top: int32);
+begin
+  const Id: uint64 := Device.Window;
+  Verify(Id, Device.Title, Device.ProcessId);
+  if Op = Action.Restore then
+    if (Active() <> Device.Other) or (Activate(Id) = 0) then
+      panic('Unexpected foreground window during restore');
+    end if;
+  elsif Active() <> Id then
+    panic('Lost foreground window');
+  elsif Op = Action.Blur then
+    discard Show(Device.Other, 4);
+    if Activate(Device.Other) = 0 then
+      panic('BLOCKED: foreground switch denied');
+    end if;
+  elsif Op is Action.Resize(_, _) then
+    using const Outer: C.Block of int32 := C.Allocate(4);
+    using const Inner: C.Block of int32 := C.Allocate(4);
+    if (Bounds(Id, Outer.Address()) = 0) or (Client(Id, Inner.Address()) = 0) then
+      panic('Cannot measure client area');
+    end if;
+    const Width: int32 := Left + Outer.Load(2) - Outer.Load(0) - Inner.Load(2);
+    const Height: int32 := Top + Outer.Load(3) - Outer.Load(1) - Inner.Load(3);
+    if Position(Id, 0, 0, 0, Width, Height, $4016) = 0 then
+      panic('Cannot resize test window');
+    end if;
+  elsif Op = Action.Close then
+    Queue(Device, $10, 0, 0);
+  elsif Op = Action.Click then
+    const Point: int64 := cast Top as int64 * 65536 + cast Left as int64;
+    Queue(Device, $200, 0, Point);
+    discard Timers.Sleep(Time.FromMilliseconds(35)).Unwrap();
+    Queue(Device, $201, 1, Point);
+    discard Timers.Sleep(Time.FromMilliseconds(35)).Unwrap();
+    Queue(Device, $202, 0, Point);
+  elsif Op = Action.TypeX then
+    Queue(Device, $102, 120, 1);
+  else
+    const Key: uint64 := if Op = Action.Tab then
+      9
+    else
+      27
+    end if;
+    Queue(Device, $100, Key, 1);
+    Queue(Device, $101, Key, $C0000001);
+  end if;
+end procedure;
+#endif
+
+end unit;
+

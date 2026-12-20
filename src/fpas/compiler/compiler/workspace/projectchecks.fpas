@@ -1,0 +1,199 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#workspace)
+
+unit Compiler.Workspace.ProjectChecks;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Workspace.ProjectModel as Model;
+uses Compiler.Workspace.UnitIndex as Units;
+
+// Create the structured diagnostic for an invalid manifest relationship.
+public function Problem(Path: string; Message: string): Diagnostics.Diagnostic;
+begin
+  return Diagnostics.Diagnostic(
+    Code := Codes.Manifest, Phase := 'project',
+    Source := Diagnostics.Location(FilePath := Path), Message := Message
+  );
+end function;
+
+type Walk = record
+  public Specs: dict of string to Model.ProjectSpec;
+  public Marks: dict of string to int64 := [:];
+  public Problems: array of Diagnostics.Diagnostic := [];
+end record;
+
+type Conflict = record
+  public First: string;
+  public Second: string;
+  public Message: string;
+end record;
+
+procedure Visit(var State: Walk; Path: string);
+begin
+  if Path in State.Marks then
+    return;
+  end if;
+
+  State.Marks[Path] := 1;
+  const Spec: Model.ProjectSpec := State.Specs[Path];
+  for Reference: string in Spec.References do
+    const Target: Model.ProjectSpec := State.Specs[Reference];
+    if Target.Kind <> Model.ProjectKind.Units then
+      State.Problems := State.Problems + [
+        Problem(Path, 'Only units projects can be referenced: ' + Reference)
+      ];
+    elsif Target.Standard and not Spec.Standard then
+      State.Problems := State.Problems + [
+        Problem(Path, 'Standard library projects cannot be referenced directly: ' + Reference)
+      ];
+    elsif Spec.Standard and not Target.Standard then
+      State.Problems := State.Problems + [
+        Problem(Path, 'Standard library projects must declare "standard": true: ' + Reference)
+      ];
+    end if;
+
+    if (Reference in State.Marks) and (State.Marks[Reference] = 1) then
+      State.Problems := State.Problems + [
+        Problem(Path, 'Circular project reference involving ' + Reference)
+      ];
+    else
+      Visit(var State, Reference);
+    end if;
+  end for;
+
+  State.Marks[Path] := 2;
+end procedure;
+
+function Reachable(
+  Root: string;
+  Specs: dict of string to Model.ProjectSpec
+): dict of string to boolean;
+begin
+  var Pending: array of string := [Root];
+  var Seen: dict of string to boolean := [Root: true];
+  var Slot: int64 := 0;
+  while Slot < Pending.Length() do
+    const Path: string := Pending[Slot];
+    Slot := Slot + 1;
+    for Reference: string in Specs[Path].References do
+      if Reference in Seen then
+        continue;
+      end if;
+
+      Seen[Reference] := true;
+      Pending := Pending + [Reference];
+    end for;
+  end while;
+
+  return Seen;
+end function;
+
+// Return the overlapping namespaces of First and Second, or None when they share no unit names.
+function Overlap(First: Model.ProjectSpec; Second: Model.ProjectSpec): option of string;
+begin
+  for Left: string in First.Namespaces do
+    const Outer: string := Strings.LowerAscii(Left);
+    for Right: string in Second.Namespaces do
+      const Inner: string := Strings.LowerAscii(Right);
+      if Names.Within(Outer, Inner) or Names.Within(Inner, Outer) then
+        return Some(
+          'Namespace ' + Left + ' of ' + First.Path + ' overlaps ' + Right + ' of ' + Second.Path
+        );
+      end if;
+    end for;
+  end for;
+
+  return None;
+end function;
+
+function Conflicts(
+  Roots: array of string;
+  Projects: array of Model.ProjectSpec;
+  State: Walk;
+  Standard: boolean
+): array of Diagnostics.Diagnostic;
+begin
+  var Shared: array of Conflict := [];
+  for First: int64 := 0 to Projects.Length() - 2 do
+    for Second: int64 := First + 1 to Projects.Length() - 1 do
+      case Overlap(Projects[First], Projects[Second]) of
+        when Some(const Message: string):
+          Shared := Shared + [
+            Conflict(
+              First := Projects[First].Path,
+              Second := Projects[Second].Path,
+              Message := Message
+            )
+          ];
+        when None:
+          null;
+      end case;
+    end for;
+  end for;
+
+  if (Shared.Length() = 0) or (Roots.Length() = 0) then
+    return [];
+  end if;
+
+  if Standard then
+    return Arrays.Map(
+      Shared,
+      function(Item: Conflict): Diagnostics.Diagnostic begin
+        return Problem(Item.First, Item.Message);
+      end function
+    );
+  end if;
+
+  var Problems: array of Diagnostics.Diagnostic := [];
+  for Root: string in Roots do
+    const InGraph: dict of string to boolean := Reachable(Root, State.Specs);
+    for Item: Conflict in Shared do
+      if (Item.First in InGraph) and (Item.Second in InGraph) then
+        Problems := Problems + [Problem(Root, Item.Message)];
+      end if;
+    end for;
+  end for;
+
+  return Problems;
+end function;
+
+// Check reference edges and overlapping namespaces for the supplied roots.
+// Standard selects the SDK rules for the roots and its shared namespace.
+public function Validate(
+  Roots: array of string;
+  Projects: array of Model.ProjectSpec;
+  Index: Units.Index;
+  Standard: boolean
+): array of Diagnostics.Diagnostic;
+begin
+  var State: Walk := Walk(Specs := [:]);
+  for Spec: Model.ProjectSpec in Projects do
+    State.Specs[Spec.Path] := Spec;
+  end for;
+
+  for Root: string in Roots do
+    const Spec: Model.ProjectSpec := State.Specs[Root];
+    if Standard then
+      if Spec.Kind <> Model.ProjectKind.Units then
+        State.Problems := State.Problems + [
+          Problem(Root, 'Only units projects can be referenced: ' + Root)
+        ];
+      elsif not Spec.Standard then
+        State.Problems := State.Problems + [
+          Problem(Root, 'Standard library projects must declare "standard": true: ' + Root)
+        ];
+      end if;
+    end if;
+
+    Visit(var State, Root);
+  end for;
+
+  return State.Problems + Index.Problems + Conflicts(Roots, Projects, State, Standard);
+end function;
+
+end unit;
+

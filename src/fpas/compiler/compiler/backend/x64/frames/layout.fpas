@@ -1,0 +1,713 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+unit Compiler.Backend.X64.Frames.Layout;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Objects as FrameObjects;
+uses Compiler.Backend.X64.Frames.ReadHolds as ReadHolds;
+uses Compiler.Backend.X64.Frames.Registers as Registers;
+uses Compiler.Backend.X64.Frames.Returns as Returns;
+uses Compiler.Backend.X64.Frames.Reuse as Reuse;
+uses Compiler.Ssa.Allocation.RegAlloc as RegAlloc;
+uses Compiler.Ssa.Allocation.StackMaps as StackMaps;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Passes.Mem2Reg as Mem2Reg;
+uses Compiler.Ssa.Passes.RecursiveInline as RecursiveInline;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Layout as Abi;
+uses Runtime.Memory as Mem;
+
+// Frame layout, hardware register map, and slot-displacement map for one SSA routine.
+public type Layout = record
+  public State: Mem.Address;
+  public Routine: uint64;
+  public MetadataRoutine: uint64;
+  public Runtime: boolean;
+  // Checked transfers and the SSA names whose physical locations own a direct hold.
+  public Ownership: Arc.Plan;
+  public Direct: array of boolean := [];
+  // A CPU worker can update a shared count concurrently.
+  public Atomic: boolean := false;
+  // Direct recursive constructors that transfer parameter and result holds.
+  public Transfers: array of boolean := [];
+  // True when this routine receives and returns the original holds.
+  public Consumes: boolean := false;
+  // Actions indexed by instruction result and the direct hold between a read and a constructor.
+  public ReuseActions: array of int64 := [];
+  public ReuseSlot: int64 := -1;
+  public FrameSlots: uint64;
+  public Base: int64;
+  public WindowWidth: int64;
+  public WindowBase: int64;
+  public SaveBase: int64;
+  public ScratchBytes: uint64;
+  public SlotFrame: array of int64;
+  public ValueFrame: array of int64;
+  public ValueReg: array of int64;
+  // XMM allocation for block-local float64 results.
+  public ValueFloat: array of int64;
+  // True for scalar constants without a location. ConstantBits holds their values.
+  public Constant: array of boolean;
+  public ConstantBits: array of uint64;
+  // A checked result at the boundary between the base and recursive cases.
+  public Boundary: RecursiveInline.Boundary;
+  public EntryLoadValue: array of int64;
+  public EntryLoadFrame: array of int64;
+  public UsedCallee: array of int64;
+  // Flags for the pinned reference slots and frame object headers.
+  public Bitmap: array of uint8;
+  // Header slot by SSA value ID, or -1. Empty when this frame has no objects.
+  public Objects: array of int64;
+  // Return layouts for direct calls, indexed by routine.
+  public Shapes: array of Returns.Shape;
+  // Number of register arguments per direct call target. Zero selects the argument array.
+  public RegisterArity: array of int64;
+  // Alternate entry index for this routine, or zero when it only takes the array.
+  public RegisterEntry: uint64;
+  // Code offset of the self-call entry that inherits R8 and R9, or zero.
+  public SelfEntry: uint64 := 0;
+  // Untraced slot for the incoming storage address, or -1 for a normal entry.
+  public ResultSlot: int64 := -1;
+  // Number of leading frame slots that the reference bitmap describes.
+  public ScanSlots: int64;
+  // Number of capture and parameter slots that the entry fills.
+  public EntryCount: int64;
+  // Number of capture slots at the start of the frame.
+  public Captures: int64;
+  // True when stack maps describe the live references at each call.
+  public Mapped: boolean;
+  // True when the selector can use the default SDK object layout directly.
+  public InlineReads: boolean;
+  // True when generated code links and unlinks the shadow frame without the runtime.
+  public Inline: boolean;
+  // True when F is a strictly call-free, trap-free, slot-free leaf that can skip frame linking when hooks are off.
+  public PureLeaf: boolean;
+  // Direct integer recursion needs a linked frame for diagnostics but has no roots or owners.
+  public ScalarRecursive: boolean;
+  // True when the routine creates borrows, so its exit must check for active ones.
+  public Borrows: boolean;
+  // Stack map ids of the calls, when Mapped is true.
+  public Points: StackMaps.Safepoints;
+end record;
+
+function X64Target(State: Mem.Address; Graph: Ssa.Graph): RegAlloc.TargetDesc;
+begin
+  var HasRep: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.ZeroMemory) or (Step.Kind = Op.CopyMemory) then
+        HasRep := true;
+        break;
+      end if;
+    end for;
+
+    if HasRep then
+      break;
+    end if;
+  end for;
+
+#if target.os = 'windows'
+  const Callee: array of int64 := if HasRep then
+    [3, 12, 13, 14, 15]
+  else
+    [3, 6, 7, 12, 13, 14, 15]
+  end if;
+#else
+  const Callee: array of int64 := [3, 12, 13, 14, 15];
+#endif
+  const InlineReads: boolean := not Graph.Runtime and not Graph.Debugging
+    and (Code.Get(State, Code.ApplicationEntries) = cast 0 as uint64)
+    and (Code.Slot(State, Code.ImportRoutines, Imports.FpnProvenElement) <> Code.Missing);
+  return RegAlloc.TargetDesc(
+    CallerSaved := [10, 11],
+    FloatRegisters := [1, 2, 3, 4, 5],
+    CalleeSaved := Callee,
+    InlineReads := InlineReads
+  );
+end function;
+
+// Return the RBP displacement of Field in the linked shadow frame.
+public function ShadowOffset(Field: uint64): int64;
+requires Field < Abi.FrameSize;
+ensures (Offset: int64): Offset < 0;
+begin
+  return cast Field as int64 - cast Abi.FrameSize as int64;
+end function;
+
+function CreatesBorrows(Graph: Ssa.Graph): boolean;
+begin
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind = Op.Borrow then
+        return true;
+      end if;
+    end for;
+  end for;
+
+  return false;
+end function;
+
+function IsPureLeaf(Graph: Ssa.Graph; Poll: boolean): boolean;
+begin
+  if Graph.Slots.Length() <> 0 then
+    return false;
+  end if;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    if (Poll and Body.Backward)
+      or not (Body.Terminator in [Op.TermJump, Op.TermBranch, Op.TermReturn, Op.TermReturnVoid])
+      or ((Body.Terminator = Op.TermReturn) and (Body.Aux <> cast 0 as uint64))
+    then
+      return false;
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      const K: uint64 := Step.Kind;
+      const Safe: boolean := (K = Op.ConstBits) or (K = Op.CopyValue) or (K = Op.BoolNot) or (K =
+        Op.InMask)
+        or (K = Op.StaticText) or (K = Op.RuntimeCallback) or (K = Op.Share)
+        or (K = Op.LoadU8) or (K = Op.LoadU64) or (K = Op.LoadAddress)
+        or (K = Op.StoreU8) or (K = Op.StoreU64) or (K = Op.StoreAddress)
+        or ((K = Op.LoadConst) and Step.HasBits)
+        or ((K in [Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot])
+        and (Step.Destination >= 0) and Op.IsMachineInt(Graph.ValueTypes[Step.Destination]))
+        or ((K = Op.Compare) and Op.IsUnboxedScalar(Graph.ValueTypes[Step.Inputs[0]]));
+      if not Safe then
+        return false;
+      end if;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+// Keep a real frame for checked arithmetic and stack overflow. A self call cannot
+// introduce a managed return, a borrow or an owner into this frame.
+function IsScalarRecursive(Graph: Ssa.Graph; Routine: uint64): boolean;
+begin
+  if (Graph.CaptureCount <> 0) or (Graph.Slots.Length() <> 0)
+    or not Op.IsMachineInt(Graph.ResultType)
+  then
+    return false;
+  end if;
+
+  for Id: int64 := 0 to Graph.ValueTypes.Length() - 1 do
+    const Kind: uint64 := Graph.ValueTypes[Id];
+    if Graph.ValueTraced[Id] or (Graph.ValueRoles[Id] <> Op.RoleValue)
+      or ((Kind <> Op.TypeBoolean) and not Op.IsMachineInt(Kind))
+    then
+      return false;
+    end if;
+  end for;
+
+  var SelfCall: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    if not (Body.Terminator in [Op.TermJump, Op.TermBranch, Op.TermReturn])
+      or ((Body.Terminator = Op.TermReturn) and (Body.Aux <> cast 0 as uint64))
+    then
+      return false;
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if ((Step.Kind = Op.LoadConst) and Step.HasBits) or (Step.Kind in [
+        Op.ConstBits, Op.CopyValue, Op.Compare, Op.BoolNot, Op.Add, Op.Sub, Op.Mul, Op.Neg,
+        Op.IntegerDivide, Op.Modulo, Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot
+      ])
+      then
+        continue;
+      end if;
+
+      if (Step.Kind <> Op.Call) or (Step.Aux0 <> Routine) then
+        return false;
+      end if;
+
+      SelfCall := true;
+    end for;
+  end for;
+
+  return SelfCall;
+end function;
+
+// A routine outside all worker call graphs can link to the process execution cells.
+function InlineLink(State: Mem.Address; Poll: boolean): boolean;
+begin
+  return not Poll and (Code.Get(State, Code.ApplicationEntries) = cast 0 as uint64)
+    and (Code.Slot(State, Code.ImportRoutines, Imports.FpnEnterHook) <> Code.Missing);
+end function;
+
+// Return whether State can use the process-wide argument window for tail transfers.
+public function AllowsTailCalls(State: Mem.Address): boolean;
+begin
+  return InlineLink(State, Code.Get(State, Code.ParallelFlag) <> cast 0 as uint64);
+end function;
+
+// Compute register allocation, colored frame slots, ARC holds from Plan, and scratch layout for Graph,
+// storing its emitted entry under Routine and frame metadata under MetadataRoutine.
+// Poll selects worker polling and atomic counts. Transfers marks direct recursive builders.
+// Escapes supplies escaping parameter positions of the module's direct callees.
+// Prefixes bounds the incoming selectors of each var parameter, or is empty without analysis.
+// Shapes describes eligible result buffers for this routine and its callees.
+// RegisterArity gives the argument convention of each direct call target.
+public function Prepare(
+  State: Mem.Address;
+  Routine: uint64;
+  MetadataRoutine: uint64;
+  Graph: Ssa.Graph;
+  Plan: Arc.Plan;
+  Poll: boolean;
+  Transfers: array of boolean;
+  Escapes: array of array of boolean;
+  Prefixes: array of int64;
+  Shapes: array of Returns.Shape;
+  RegisterArity: array of int64
+): Layout;
+begin
+  var Target: RegAlloc.TargetDesc := X64Target(State, Graph);
+  const DirectMode: boolean := not Graph.Runtime and (Code.Get(
+    State,
+    Code.ArcRetire
+  ) <> cast 0 as uint64);
+  if DirectMode then
+    var Direct: array of boolean := array.CreateFilled(Plan.Values.Length(), false);
+    for V: int64 := 0 to Direct.Length() - 1 do
+      Direct[V] := Graph.ValueTraced[V] and (Plan.Values[V] = Arc.Class.Strong);
+    end for;
+
+    if Target.InlineReads then
+      ReadHolds.Borrow(Graph, Plan, var Direct);
+    end if;
+
+    Target.Direct := Direct;
+  end if;
+  const EntryCount: int64 := Graph.CaptureCount + Graph.ParameterCount;
+  const RegisterEntry: uint64 := Registers.Target(RegisterArity, Routine, EntryCount);
+  const Recursive: boolean := not Graph.Runtime and not Graph.Debugging and not Poll
+    and IsScalarRecursive(Graph, Routine);
+  if Recursive and (RegisterEntry <> cast 0 as uint64) then
+    Target.NextRegister := Registers.Destinations(Graph);
+  end if;
+  const Alloc: RegAlloc.Assignment := RegAlloc.Allocate(Code.Program(), Graph, Target, Poll);
+  const SlotCount: int64 := Graph.Slots.Length();
+  const ValCount: int64 := Graph.ValueTypes.Length();
+  const SlotFrameBuf: Mem.Address := Scratch.NewIdx(SlotCount);
+  const ValueFrameBuf: Mem.Address := Scratch.NewIdx(ValCount);
+  var EntryLoadValue: array of int64 := [];
+  var EntryLoadFrame: array of int64 := [];
+  var Next: int64 := EntryCount;
+  var EntryParam: int64 := 0;
+  for I: int64 := 0 to EntryCount - 1 do
+    const S: int64 := Graph.EntrySlots[I];
+    if S >= 0 then
+      Scratch.SetIdx(SlotFrameBuf, S, I);
+    else
+      const ParamId: int64 := Graph.Blocks[0].Parameters[EntryParam];
+      Scratch.SetIdx(ValueFrameBuf, ParamId, I);
+      if Alloc.ValueReg[ParamId] >= 0 then
+        EntryLoadValue := EntryLoadValue + [ParamId];
+        EntryLoadFrame := EntryLoadFrame + [I];
+      end if;
+
+      EntryParam := EntryParam + 1;
+    end if;
+  end for;
+
+  for S: int64 := 0 to SlotCount - 1 do
+    if Scratch.GetIdx(SlotFrameBuf, S) < 0 then
+      Scratch.SetIdx(SlotFrameBuf, S, Next);
+      Next := Next + 1;
+    end if;
+  end for;
+
+  var HeapResults: Mem.Address := Mem.NullAddress;
+  const Objects: array of int64 := FrameObjects.Slots(
+    Graph,
+    Escapes,
+    Prefixes,
+    Shapes,
+    Alloc.LiveOut,
+    Alloc.LiveOutWords,
+    var HeapResults,
+    var Next
+  );
+  const SpillStart: int64 := Next;
+  Next := Next + Alloc.SpillTraced.Length();
+  for V: int64 := 0 to ValCount - 1 do
+    if (Alloc.ValueReg[V] < 0) and (Alloc.ValueSpill[V] >= 0) then
+      Scratch.SetIdx(ValueFrameBuf, V, SpillStart + Alloc.ValueSpill[V]);
+    end if;
+  end for;
+
+  const SlotFrame: array of int64 := Scratch.IdxToArray(SlotFrameBuf, SlotCount);
+  const ValueFrame: array of int64 := Scratch.IdxToArray(ValueFrameBuf, ValCount);
+  Scratch.Free(SlotFrameBuf);
+  Scratch.Free(ValueFrameBuf);
+
+  const Mapped: boolean := not Graph.Runtime and not Graph.Debugging
+    and (Alloc.LiveOut.Length() = Graph.Blocks.Length() * Alloc.LiveOutWords);
+  const Inline: boolean := Mapped and InlineLink(State, Poll);
+  // The fields of a frame object are roots in their own right. An optional
+  // caller buffer can still produce a heap result and must keep its count.
+  if Mapped and DirectMode and (Objects.Length() > 0) then
+    for V: int64 := 0 to ValCount - 1 do
+      if not FrameObjects.NeedsRoot(Objects, HeapResults, V) then
+        Target.Direct[V] := false;
+      end if;
+    end for;
+  end if;
+  const Consumes: boolean := (Transfers.Length() > 0) and Transfers[cast Routine as int64];
+  const Actions: array of int64 := Reuse.Pair(
+    Code.Program(),
+    Graph,
+    Plan,
+    Target.Direct,
+    Objects,
+    Consumes
+  );
+  var Token: int64 := -1;
+  if Actions.Length() > 0 then
+    Token := Next;
+    Next := Next + 1;
+  end if;
+  const ScanSlots: int64 := if Mapped and not DirectMode then
+    SpillStart
+  else
+    Next
+  end if;
+  var ResultSlot: int64 := -1;
+  if (Routine < cast Shapes.Length() as uint64) and (Shapes[cast Routine as int64].Width > 0) then
+    ResultSlot := Next;
+    Next := Next + 1;
+  end if;
+  const BitmapBuf: Mem.Address := Scratch.NewBool(ScanSlots);
+  if Token >= 0 then
+    Mem.StoreU8(BitmapBuf, cast Token as uint64, cast Abi.FrameDirect as uint8);
+  end if;
+
+  for S: int64 := 0 to SlotCount - 1 do
+    Scratch.SetBool(BitmapBuf, SlotFrame[S], Graph.Slots[S].Traced);
+  end for;
+
+  for V: int64 := 0 to Graph.Blocks[0].Parameters.Length() - 1 do
+    const ParamId: int64 := Graph.Blocks[0].Parameters[V];
+    Scratch.SetBool(BitmapBuf, ValueFrame[ParamId], Graph.ValueTraced[ParamId]);
+  end for;
+
+  const Fields: array of StackMaps.FieldRoot := FrameObjects.MarkBitmap(
+    Graph,
+    Objects,
+    HeapResults,
+    BitmapBuf,
+    Mapped,
+    Shapes
+  );
+  var Points: StackMaps.Safepoints := StackMaps.Safepoints();
+  if Mapped then
+    const SlotBase: int64 := if SlotCount = 0 then
+      ValCount
+    else
+      Alloc.LiveOutWords * 64
+    end if;
+    const MapSlotBuf: Mem.Address := Scratch.NewIdx(SlotBase + SlotCount);
+    var MapEntry: boolean := false;
+    var TrackSlots: boolean := false;
+    // Runtime entry can settle references before control returns to generated code.
+    // Inline entry installs its own map before the hook can run.
+    if Inline then
+      for Id: int64 in Graph.Blocks[0].Parameters do
+        if Graph.ValueTraced[Id] and (Graph.ValueRoles[Id] = Op.RoleValue)
+          and (not DirectMode or not Target.Direct[Id])
+        then
+          Scratch.SetBool(BitmapBuf, ValueFrame[Id], false);
+          Scratch.SetIdx(MapSlotBuf, Id, ValueFrame[Id]);
+          MapEntry := true;
+        end if;
+      end for;
+    end if;
+
+    if SlotCount > 0 then
+      const Exposed: array of boolean := Mem2Reg.ExposedSlots(Graph, not Inline);
+      for S: int64 := 0 to SlotCount - 1 do
+        if Graph.Slots[S].Traced and not Exposed[S] then
+          Scratch.SetBool(BitmapBuf, SlotFrame[S], false);
+          Scratch.SetIdx(MapSlotBuf, SlotBase + S, SlotFrame[S]);
+          TrackSlots := true;
+          MapEntry := MapEntry or (SlotFrame[S] < EntryCount);
+        end if;
+      end for;
+    end if;
+
+    for V: int64 := 0 to ValCount - 1 do
+      // The address of a known frame object is not a heap root. Its reference
+      // fields already have their own entries in the bitmap or stack map.
+      if Graph.ValueTraced[V] and (Alloc.ValueReg[V] < 0) and (Alloc.ValueSpill[V] >= 0)
+        and (not DirectMode or not Target.Direct[V])
+        and FrameObjects.NeedsRoot(Objects, HeapResults, V)
+      then
+        Scratch.SetIdx(MapSlotBuf, V, ValueFrame[V]);
+      end if;
+    end for;
+
+    Points := StackMaps.Compute(
+      Code.Program(),
+      Graph,
+      Plan,
+      Poll,
+      Target.InlineReads,
+      Alloc.LiveOut,
+      Alloc.LiveOutWords,
+      MapSlotBuf,
+      TrackSlots,
+      Fields,
+      MapEntry
+    );
+    Scratch.Free(MapSlotBuf);
+  else
+    for K: int64 := 0 to Alloc.SpillTraced.Length() - 1 do
+      Scratch.SetBool(BitmapBuf, SpillStart + K, Alloc.SpillTraced[K]);
+    end for;
+  end if;
+
+  Scratch.Free(HeapResults);
+  if DirectMode then
+    for V: int64 := 0 to ValCount - 1 do
+      if Target.Direct[V] and (ValueFrame[V] >= 0) then
+        Mem.StoreU8(BitmapBuf, cast ValueFrame[V] as uint64, cast Abi.FrameDirect as uint8);
+      end if;
+    end for;
+  end if;
+  const Bitmap: array of uint8 := array.Generate(
+    ScanSlots, function(Slot: int64): uint8 begin
+      return Mem.LoadU8(BitmapBuf, cast Slot as uint64);
+    end function
+  );
+  Scratch.Free(BitmapBuf);
+
+  var MaxWindow: int64 := 0;
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.Call)
+        and (Registers.Target(RegisterArity, Step.Aux0, Step.Inputs.Length()) <> cast 0 as uint64)
+      then
+        continue;
+      end if;
+
+      if Step.Kind in [
+        Op.Call,
+        Op.CallValue,
+        Op.HostCall,
+        Op.CallC,
+        Op.CallCPointer,
+        Op.CLibraryHandle,
+        Op.CSymbol,
+        Op.MakeAggregate,
+        Op.MakeVariant,
+        Op.MakeClosure,
+        Op.RuntimeService
+      ]
+      then
+        const Count: int64 := if Step.Kind = Op.CallValue then
+          Step.Inputs.Length() - 1
+        else
+          Step.Inputs.Length()
+        end if;
+        if Count > MaxWindow then
+          MaxWindow := Count;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  const Header: int64 := if Graph.Runtime then
+    0
+  else
+    cast Encoding.FrameSize as int64
+  end if;
+  const Base: int64 := -Header - Next * 8;
+  const WindowBase: int64 := Base - MaxWindow * 8;
+  const SaveBase: int64 := WindowBase - cast Graph.RuntimeStackBytes as int64;
+  const CalleeBytes: uint64 := cast Alloc.UsedCallee.Length() as uint64 * cast 8 as uint64;
+  const ScratchSize: uint64 := cast MaxWindow as uint64 * cast 8 as uint64 +
+    Graph.RuntimeStackBytes + CalleeBytes;
+  return Layout(
+    State := State,
+    Routine := Routine,
+    MetadataRoutine := MetadataRoutine,
+    Runtime := Graph.Runtime,
+    Ownership := Plan,
+    Direct := Target.Direct,
+    Atomic := Poll,
+    Transfers := Transfers,
+    Consumes := Consumes,
+    ReuseActions := Actions,
+    ReuseSlot := Token,
+    FrameSlots := cast Next as uint64,
+    Base := Base,
+    WindowWidth := MaxWindow,
+    WindowBase := WindowBase,
+    SaveBase := SaveBase,
+    ScratchBytes := ScratchSize,
+    SlotFrame := SlotFrame,
+    ValueFrame := ValueFrame,
+    ValueReg := Alloc.ValueReg,
+    ValueFloat := Alloc.ValueFloat,
+    Constant := Alloc.Constant,
+    ConstantBits := Alloc.ConstantBits,
+    Boundary := if Recursive and (RegisterEntry <> cast 0 as uint64) then
+      RecursiveInline.Analyze(Graph, Routine, Alloc.Constant, Alloc.ConstantBits)
+    else
+      RecursiveInline.Boundary()
+    end if,
+    EntryLoadValue := EntryLoadValue,
+    EntryLoadFrame := EntryLoadFrame,
+    UsedCallee := Alloc.UsedCallee,
+    Bitmap := Bitmap,
+    Objects := Objects,
+    Shapes := Shapes,
+    RegisterArity := RegisterArity,
+    RegisterEntry := RegisterEntry,
+    ResultSlot := ResultSlot,
+    ScanSlots := ScanSlots,
+    EntryCount := EntryCount,
+    Captures := Graph.CaptureCount,
+    Mapped := Mapped,
+    InlineReads := Target.InlineReads,
+    Inline := Inline,
+    PureLeaf := Inline and IsPureLeaf(Graph, Poll),
+    ScalarRecursive := Inline and not Consumes and (ResultSlot < 0) and (Objects.Length() = 0)
+      and (Points.Maps.Length() = 0) and Recursive,
+    Borrows := CreatesBorrows(Graph),
+    Points := Points
+  );
+end function;
+
+// Return the RBP displacement of frame slot index FrameSlot.
+public function FrameOffset(F: Layout; FrameSlot: int64): int64;
+begin
+  return F.Base + FrameSlot * 8;
+end function;
+
+// Return the RBP displacement of SSA value Id (valid for a value in a frame slot).
+public function ValueOffset(F: Layout; Id: int64): int64;
+begin
+  return F.Base + F.ValueFrame[Id] * 8;
+end function;
+
+// Return the RBP displacement of pinned slot SlotId.
+public function SlotOffset(F: Layout; SlotId: uint64): int64;
+begin
+  return F.Base + F.SlotFrame[cast SlotId as int64] * 8;
+end function;
+
+// Load SSA value Id into machine Register from a register, a frame slot, or constant bits.
+// Preserve the CPU flags.
+public procedure LoadValue(F: Layout; Register: uint64; Id: int64);
+begin
+  const Reg: int64 := F.ValueReg[Id];
+  if Reg >= 0 then
+    const Src: uint64 := cast Reg as uint64;
+    if Src <> Register then
+      Encoding.Move(F.State, Register, Src);
+    end if;
+
+    return;
+  elsif F.Constant[Id] then
+    Encoding.Immediate(F.State, Register, F.ConstantBits[Id]);
+    return;
+  end if;
+
+  Encoding.FrameOp(F.State, cast $8b as uint64, Register, ValueOffset(F, Id));
+end procedure;
+
+// Store RAX into SSA value Id (hardware register or frame slot) if Id >= 0.
+public procedure SaveValue(F: Layout; Id: int64);
+begin
+  if Id < 0 then
+    return;
+  end if;
+  const Reg: int64 := F.ValueReg[Id];
+  if Reg >= 0 then
+    const Dst: uint64 := cast Reg as uint64;
+    if Dst <> Encoding.Rax then
+      Encoding.Move(F.State, Dst, Encoding.Rax);
+    end if;
+
+    return;
+  end if;
+
+  Encoding.FrameOp(F.State, cast $89 as uint64, Encoding.Rax, ValueOffset(F, Id));
+end procedure;
+
+// Load pinned slot SlotId into machine Register.
+public procedure LoadSlot(F: Layout; Register: uint64; SlotId: uint64);
+begin
+  Encoding.FrameOp(F.State, cast $8b as uint64, Register, SlotOffset(F, SlotId));
+end procedure;
+
+// Store RAX into pinned slot SlotId.
+public procedure SaveSlot(F: Layout; SlotId: uint64);
+begin
+  Encoding.FrameOp(F.State, cast $89 as uint64, Encoding.Rax, SlotOffset(F, SlotId));
+end procedure;
+
+// Load the address of pinned slot SlotId into Register.
+public procedure SlotAddress(F: Layout; Register: uint64; SlotId: uint64);
+begin
+  Encoding.FrameOp(F.State, cast $8d as uint64, Register, SlotOffset(F, SlotId));
+end procedure;
+
+// Place Inputs in the platform argument registers before a direct call from F.
+// X64Target reserves these registers, so no move can overwrite a later source.
+public procedure LoadArguments(F: Layout; Inputs: array of int64);
+requires (Inputs.Length() > 0) and (Inputs.Length() <= cast Encoding.ArgumentRegisters as int64);
+begin
+  for I: int64 := 0 to Inputs.Length() - 1 do
+    LoadValue(F, Encoding.ArgumentRegister(cast I as uint64), Inputs[I]);
+  end for;
+end procedure;
+
+// Copy Inputs[Start..] into the frame call staging window and return WindowBase.
+public function StageWindow(F: Layout; Inputs: array of int64; Start: int64): int64;
+begin
+  for I: int64 := Start to Inputs.Length() - 1 do
+    const Id: int64 := Inputs[I];
+    const Off: int64 := F.WindowBase + (I - Start) * 8;
+    if F.ValueReg[Id] >= 0 then
+      Encoding.FrameOp(F.State, cast $89 as uint64, cast F.ValueReg[Id] as uint64, Off);
+    else
+      LoadValue(F, Encoding.Rax, Id);
+      Encoding.FrameOp(F.State, cast $89 as uint64, Encoding.Rax, Off);
+    end if;
+  end for;
+
+  return F.WindowBase;
+end function;
+
+// Load the address of the call staging window into Register, or Base if Count = 0.
+public procedure WindowAddress(F: Layout; Register: uint64; Count: int64);
+begin
+  if Count = 0 then
+    Encoding.FrameOp(F.State, cast $8d as uint64, Register, F.Base);
+  else
+    Encoding.FrameOp(F.State, cast $8d as uint64, Register, F.WindowBase);
+  end if;
+end procedure;
+
+// Restore saved callee-saved registers before leaving the frame. Does not touch RAX.
+public procedure RestoreCallee(F: Layout);
+begin
+  for I: int64 := 0 to F.UsedCallee.Length() - 1 do
+    Encoding.FrameOp(
+      F.State,
+      cast $8b as uint64,
+      cast F.UsedCallee[I] as uint64,
+      F.SaveBase - (I + 1) * 8
+    );
+  end for;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,57 @@
+// [Documentation](../../../../README.md#visualization)
+
+unit Gallery.Pages.Charts.View;
+
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Views as Views;
+
+uses Gallery.App.State as G;
+
+type View = Views.View of G.Msg;
+
+// Show a week of activity. Ink identifies Day in the plot and its numeric readout.
+public function Content(Day: int64; Ink: Tui.Style): View;
+begin
+  const Labels: array of string := ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const Builds: array of int64 := [12, 20, 15, 32, 24, 8, 4];
+  var Bars: array of View := [];
+  var Cells: string := '';
+  for I: int64 := 0 to Builds.Length() - 1 do
+    const Mark: string := if I = Day then
+      '› '
+    else
+      '  '
+    end if;
+    const Amount: float32 := cast Builds[I] as float32;
+    Bars := Bars + [
+      View.Text(
+        Mark + Labels[I] + '  ' +
+        Views.Cell(Views.HorizontalBar(Amount, 32.0, 28), 30) + G.Num(Builds[I]),
+        if I = Day then
+          Ink
+        else
+          Tui.Style()
+        end if
+      )
+    ];
+    Cells := Cells + Views.Shade(Amount, 32.0);
+  end for;
+
+  return View.Column(
+    [
+      View.Text('Builds per day', Ink),
+      View.Column(Bars, Views.Flow()),
+      View.Text('Trend      ' + Views.Sparkline(Builds, 32) + '    Peak 32', Tui.Style()),
+      View.Text('Activity   ' + Cells + '    Mon–Sun', Tui.Style()),
+      View.Link(
+        'first',
+        Labels[Day] + ' · ' + G.Num(Builds[Day]) + ' builds   Enter Next day',
+        G.Msg.NextDay,
+        Ink
+      )
+    ], Views.Flow(Gap := 1)
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,179 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-backend.md#stack-maps)
+
+unit Compiler.Backend.X64.Frames.EarlyReturn;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Frames.Registers as Registers;
+uses Compiler.Backend.X64.Machine.Operands as Operands;
+uses Compiler.Backend.X64.Machine.Transfers as Transfers;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Accept only a direct return of the argument or one rematerialized integer constant.
+function CanReturn(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  Edge: Machine.Edge;
+  Arg: int64
+): boolean;
+begin
+  const Body: Machine.Block := Graph.Blocks[Edge.Target];
+  if (Edge.Moves.Length() <> 0) or (Body.EndKind <> Machine.Transfer.ReturnValue)
+    or (Body.Aux <> cast 0 as uint64) or Body.Poll
+  then
+    return false;
+  end if;
+
+  if (Body.Operations.Length() > 1) or ((Body.Operations.Length() = 1)
+    and (Body.Operations[0].Destination <> Body.Operand))
+  then
+    return false;
+  end if;
+
+  return (Body.Operand = Arg)
+    or (F.Constant[Body.Operand] and Op.IsMachineInt(Graph.RegisterTypes[Body.Operand]));
+end function;
+
+// Share the guard between the external entry and closed recursive calls.
+// If the guard cannot return, fall through to the prologue or call.
+function Emit(
+  F: Frame.Layout;
+  Graph: Machine.Routine;
+  Context: boolean;
+  InlineCall: boolean
+): int64;
+begin
+  if not F.Inline or F.PureLeaf or (F.Captures <> 0) or (Graph.ParameterCount <> 1)
+    or (Graph.Slots.Length() <> 0) or F.Consumes or (F.ResultSlot >= 0)
+  then
+    return -1;
+  end if;
+  const Entry: Machine.Block := Graph.Blocks[0];
+  if (Entry.EndKind <> Machine.Transfer.Branch) or (Entry.Operations.Length() <> 2)
+    or (Entry.Operations[1].Form <> Machine.Form.BranchCompare)
+  then
+    return -1;
+  end if;
+
+  const Guard: Machine.Instruction := Entry.Operations[1];
+  const Arg: int64 := Guard.Inputs[0];
+  const Bound: int64 := Guard.Inputs[1];
+  if (F.ValueFrame[Arg] <> 0) or (Graph.RegisterRoles[Arg] <> Op.RoleValue)
+    or not Op.IsMachineInt(Graph.RegisterTypes[Arg]) or (Entry.Operations[0].Destination <> Bound)
+    or not F.Constant[Bound] or not Encoding.FitsOperand(F.ConstantBits[Bound])
+  then
+    return -1;
+  end if;
+
+  for Side: int64 := 0 to 1 do
+    const Edge: Machine.Edge := Entry.Edges[Side];
+    if not CanReturn(F, Graph, Edge, Arg) then
+      continue;
+    end if;
+
+    // RAX, RDX, R10 and R11 are volatile on both targets. Preserve Arg0 on fallback.
+    const State: Mem.Address := F.State;
+    if F.RegisterEntry <> cast 0 as uint64 then
+      Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
+    else
+      Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Encoding.Arg0, cast 0 as uint64);
+    end if;
+
+    const Expanded: boolean := Context and (F.Boundary.Side = Side)
+      and Encoding.FitsOperand(F.Boundary.Input);
+    var NormalCase: uint64 := Operands.WordCondition(Guard) xor cast (1 - Side) as uint64;
+    if Expanded then
+      Encoding.ImmediateOp(State, Operands.Compare, Encoding.Rax, F.Boundary.Input);
+      var Test: Machine.Instruction := Guard;
+      Test.Aux0 := if F.Boundary.Lower then
+        cast 4 as uint64
+      else
+        cast 2 as uint64
+      end if;
+      NormalCase := Operands.WordCondition(Test);
+    else
+      Operands.Combine(F, Operands.Compare, Encoding.Rax, Bound);
+    end if;
+
+    Code.Emit(State, cast $0f as uint64);
+    Code.Emit(State, NormalCase);
+    const Normal: uint64 := Code.Here(State);
+    Code.Emit32(State, cast 0 as uint64);
+
+    const Value: int64 := Graph.Blocks[Edge.Target].Operand;
+    if Value <> Arg then
+      Encoding.Immediate(State, Encoding.Rax, F.ConstantBits[Value]);
+    end if;
+
+    if Expanded then
+      // MOV preserves the comparison flags. Select the folded value on equality.
+      Encoding.Immediate(State, Encoding.Rdx, F.Boundary.Output);
+      Code.EmitBytes(State, [$48, $0f, $44, $c2]); // cmove rax, rdx
+    end if;
+
+    if Context then
+      Registers.TestContext(State);
+    else
+      Encoding.Address(State, Encoding.R11, Code.TargetExecutionCells, cast 0 as uint64);
+      Encoding.IndirectOp(
+        State,
+        cast $8b as uint64,
+        Encoding.R10,
+        Encoding.R11,
+        Layout.TaskStateHooks
+      );
+      Encoding.IndirectOp(
+        State,
+        cast $0b as uint64,
+        Encoding.R10,
+        Encoding.R11,
+        Layout.TaskStateActive
+      );
+    end if;
+
+    if InlineCall then
+      Code.EmitBytes(State, [$74, $05]);
+    else
+      // A nonzero state skips RET and enters the ordinary prologue.
+      Code.EmitBytes(State, [$75, $01, $c3]);
+    end if;
+
+    Transfers.Patch(State, Normal, Code.Here(State));
+    const Other: Machine.Edge := Entry.Edges[1 - Side];
+    if not Entry.Poll and (Other.Moves.Length() = 0) then
+      return Other.Target;
+    end if;
+
+    return -1;
+  end for;
+
+  return -1;
+end function;
+
+// Emit a guarded return before the prologue of F for Graph. With Context, R9
+// holds the hook and task flags. Return the next block for a hook-free entry,
+// or -1 when the prologue must continue at the original entry block.
+public function Enter(F: Frame.Layout; Graph: Machine.Routine; Context: boolean): int64;
+requires (F.State <> Mem.NullAddress) and (Graph.Blocks.Length() > 0);
+ensures (Target: int64): (Target >= -1) and (Target < Graph.Blocks.Length());
+begin
+  return Emit(F, Graph, Context, false);
+end function;
+
+// Call the private entry of F for Graph. The guard can skip this five-byte
+// relative call when R9 is clear and the result is already in RAX.
+public procedure SelfCall(F: Frame.Layout; Graph: Machine.Routine);
+requires (F.State <> Mem.NullAddress) and (Graph.Blocks.Length() > 0)
+  and (F.SelfEntry <> cast 0 as uint64);
+begin
+  discard Emit(F, Graph, true, true);
+  Code.Emit(F.State, cast $e8 as uint64);
+  Code.Relative(F.State, Code.TargetData, F.SelfEntry);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,150 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Settle;
+
+uses Compiler.Semantic.Expressions.Literals as Literals;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Syntax.Nodes as Nodes;
+
+procedure Retype(var UnitData: Model.UnitSemantics; Id: int64; TypeId: int64);
+begin
+  const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+  Model.SetExpression(
+    var UnitData, Id, Info with
+      TypeId := TypeId;
+    end with
+  );
+end procedure;
+
+// Give expression Id the type of the expression Source.
+procedure CopyType(var UnitData: Model.UnitSemantics; Id: int64; Source: int64);
+begin
+  const TypeId: int64 := Model.ExpressionAt(UnitData, Source).TypeId;
+  Retype(var UnitData, Id, TypeId);
+end procedure;
+
+function Component(State: Model.WorkspaceSemantics; Id: int64; Slot: int64): int64;
+begin
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  return if Slot < Shape.Parts.Length() then
+    Shape.Parts[Slot]
+  else
+    Types.Pending
+  end if;
+end function;
+
+function PayloadSlot(UnitData: Model.UnitSemantics; CallId: int64): int64;
+begin
+  const Callee: Model.Expression := Model.ExpressionAt(
+    UnitData,
+    Model.NodeAt(UnitData, CallId).FirstChild
+  );
+  return if Callee.BuiltinUnit <> '' then
+    -1
+  elsif Callee.BuiltinName in ['Some', 'Ok'] then
+    0
+  elsif Callee.BuiltinName = 'Error' then
+    1
+  else
+    -1
+  end if;
+end function;
+
+// Give the checked expression Id the type Final that its context established later. A literal,
+// a collection literal, a payload constructor, and the arms of an expression take the type. Every
+// other expression keeps its own type.
+public procedure Apply(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Id: int64;
+  Final: int64
+);
+begin
+  if (Id < 0) or (Final = Types.Pending) then
+    return;
+  end if;
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  const Current: int64 := Model.ExpressionAt(UnitData, Id).TypeId;
+  if Current = Final then
+    return;
+  end if;
+
+  if Node.Tag in [Nodes.Kind.NamedArg, Nodes.Kind.Group] then
+    Apply(var State, var UnitData, Node.FirstChild, Final);
+    CopyType(var UnitData, Id, Node.FirstChild);
+    return;
+  end if;
+
+  if Node.Tag = Nodes.Kind.Literal then
+    const Actual: int64 := Literals.Literal(var State, var UnitData, Node, Final);
+    Retype(var UnitData, Id, Actual);
+    return;
+  end if;
+
+  if Node.Tag = Nodes.Kind.Unary then
+    if (Node.Name = '-') and (Model.NodeAt(
+      UnitData,
+      Node.FirstChild
+    ).Tag = Nodes.Kind.Literal)
+    then
+      Apply(var State, var UnitData, Node.FirstChild, Final);
+      CopyType(var UnitData, Id, Node.FirstChild);
+    end if;
+
+    return;
+  end if;
+
+  if not Types.Open(State.TypeTable, Current)
+    or not Types.Compatible(State.TypeTable, Final, Current)
+  then
+    return;
+  end if;
+
+  const First: int64 := Component(State, Final, 0);
+  const Second: int64 := Component(State, Final, 1);
+  if Node.Tag = Nodes.Kind.ArrayValue then
+    Retype(var UnitData, Id, Final);
+    var Item: int64 := Node.FirstChild;
+    while Item >= 0 do
+      Apply(var State, var UnitData, Item, First);
+      Item := Model.NodeAt(UnitData, Item).NextSibling;
+    end while;
+  elsif Node.Tag = Nodes.Kind.DictValue then
+    Retype(var UnitData, Id, Final);
+    var Item: int64 := Node.FirstChild;
+    while Item >= 0 do
+      const Pair: Nodes.Node := Model.NodeAt(UnitData, Item);
+      Apply(var State, var UnitData, Pair.FirstChild, First);
+      Apply(var State, var UnitData, Pair.LastChild, Second);
+      Item := Pair.NextSibling;
+    end while;
+  elsif Node.Tag in [Nodes.Kind.IfExpr, Nodes.Kind.CaseExpr] then
+    Retype(var UnitData, Id, Final);
+    var Arm: int64 := Node.FirstChild;
+    if Node.Tag = Nodes.Kind.CaseExpr then
+      Arm := Model.NodeAt(UnitData, Arm).NextSibling;
+    end if;
+
+    while Arm >= 0 do
+      const Item: Nodes.Node := Model.NodeAt(UnitData, Arm);
+      Apply(var State, var UnitData, Item.LastChild, Final);
+      Arm := Item.NextSibling;
+    end while;
+  elsif Node.Tag = Nodes.Kind.Call then
+    const Slot: int64 := PayloadSlot(UnitData, Id);
+    if Slot >= 0 then
+      Retype(var UnitData, Id, Final);
+      const Payload: int64 := Model.NodeAt(UnitData, Node.FirstChild).NextSibling;
+      const Held: int64 := if Slot = 0 then
+        First
+      else
+        Second
+      end if;
+      Apply(var State, var UnitData, Payload, Held);
+    end if;
+  end if;
+end procedure;
+
+end unit;
+

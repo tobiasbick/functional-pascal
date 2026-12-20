@@ -1,0 +1,262 @@
+// [Documentation](../../README.md#gallery-navigation)
+
+unit App.View;
+
+uses Std.Process as Process;
+uses Std.Ui.Gui.Desktop as Desktop;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses App.Pages as ContentPages;
+uses App.Sidebar as Sidebar;
+uses App.State as Model;
+uses Pages.Actions.State as ActionsState;
+uses Pages.Actions.Update as Actions;
+uses Pages.Desktop.State as Desk;
+uses Pages.Editing.State as EditState;
+uses Pages.Feedback.State as FeedbackState;
+uses Pages.Feedback.Update as Feedback;
+uses Pages.Overlays.View as Panels;
+uses Pages.Voice.State as VoiceState;
+uses Shared.Catalog as Pages;
+
+type View = Gui.View of Model.Message;
+
+// Caption shared by the system frame and the Windows title bar.
+public const WindowTitle: string := 'FPas GUI Gallery';
+
+// Sample at 20 Hz only while the voice page is visible.
+function VoiceTimers(Page: int64): array of Events.Timer of Model.Message;
+begin
+  if Page = 29 then
+    return [
+      Events.Timer(
+        Id := 'voice',
+        IntervalMs := 50,
+        Tick := Model.Message.Voice(VoiceState.Action.Tick)
+      )
+    ];
+  end if;
+
+  return [];
+end function;
+
+function CompactHeader(): View;
+begin
+  return View.Container(
+    Layout.BoxOptions(Flow := Layout.Flow.Row, Width := Layout.Extent.Fill, Gap := 8.0),
+    [
+      View.IconButton('components', Icons.Menu, 'Components', Model.Message.OpenDrawer),
+      View.StyledText(Sidebar.Title, Nav.TextStyle(Typeface := Nav.Font.Medium, Points := 15.0))
+    ]
+  );
+end function;
+
+function Content(State: Model.State; Narrow: boolean): View;
+begin
+  var Items: array of View := [];
+  if Narrow then
+    Items := [CompactHeader()];
+  end if;
+
+  Items := Items + ContentPages.Sections(State);
+  const PaddingX: float32 := if Narrow then
+    Model.CompactInset
+  else
+    Model.DockedInset
+  end if;
+  const PaddingTop: float32 := if Narrow then
+    12.0
+  else
+    36.0
+  end if;
+  const Page: View := View.Container(
+    Layout.BoxOptions(
+      Width := Layout.Extent.Fill, MaxWidth := 920.0, PadX := PaddingX,
+      PadTop := PaddingTop, PadBottom := 64.0, Gap := 20.0
+    ),
+    Items
+  );
+  const Centered: View := View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Justify := Layout.Justification.Center,
+      Align := Layout.Alignment.Start
+    ),
+    [Page]
+  );
+  return View.ScrollArea(
+    Layout.ScrollOptions(
+      Id := Some('main'),
+      Width := Layout.Extent.Fill,
+      Height := Layout.Extent.Fill,
+      FadeEdges := true
+    ),
+    [Centered]
+  );
+end function;
+
+function Shell(State: Model.State; Narrow: boolean): View;
+begin
+  var Side: View := View.Empty;
+  var Caption: View := View.Empty;
+  if Process.Platform() = 'windows' then
+    if Narrow then
+      Caption := View.TitleBar(
+        'caption',
+        [],
+        Nav.TitleBarStyle(Title := WindowTitle, Icon := Icons.LayoutDashboard)
+      );
+    else
+      Side := View.TitleBar(
+        'side', [], Nav.TitleBarStyle(
+          Title := WindowTitle,
+          Icon := Icons.LayoutDashboard,
+          Border := false,
+          WindowButtons := false
+        )
+      );
+      Caption := View.TitleBar('caption', [], Nav.TitleBarStyle());
+    end if;
+  end if;
+
+  var Children: array of View := [];
+  if not Narrow then
+    Children := [Sidebar.Docked(State, Side), View.Separator];
+  end if;
+
+  Children := Children + [
+    View.Container(
+      Layout.BoxOptions(Width := Layout.Extent.Fill, Height := Layout.Extent.Fill),
+      [Caption, Content(State, Narrow)]
+    )
+  ];
+  const Row: View := View.Container(
+    Layout.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Width := Layout.Extent.Fill,
+      Height := Layout.Extent.Fill,
+      Align := Layout.Alignment.Stretch,
+      Background := Layout.Color.Theme(Layout.ColorRole.Background)
+    ),
+    Children
+  );
+  return View.Group(
+    [
+      Row,
+      View.Sheet(
+        'drawer', Sidebar.Title, Nav.SheetStyle(Side := Nav.Edge.Left, Points := 280.0),
+        Narrow and State.Drawer, Sidebar.Drawer(State), Model.Message.CloseDrawer
+      )
+    ]
+  );
+end function;
+
+function ChooseCommand(Index: int64): Model.Message;
+begin
+  return Model.Message.ChooseCommand(Index);
+end function;
+
+function Overlays(State: Model.State): View;
+begin
+  const Commands: array of Nav.Command := [
+    Nav.Command(Title := 'Go to Overview', Icon := Icons.LayoutDashboard, Group := 'Navigation'),
+    Nav.Command(Title := 'Go to Buttons', Icon := Icons.Zap, Group := 'Navigation'),
+    Nav.Command(Title := 'Go to Inputs', Icon := Icons.TypeIcon, Group := 'Navigation'),
+    Nav.Command(Title := 'Go to Charts', Icon := Icons.ChartLine, Group := 'Navigation'),
+    Nav.Command(
+      Title := 'Toggle dark mode',
+      Icon := Icons.Moon,
+      Group := 'Preferences',
+      Hint := 'Ctrl J'
+    ),
+    Nav.Command(Title := 'Change accent color', Icon := Icons.Palette, Group := 'Preferences'),
+    Nav.Command(Title := 'New project', Icon := Icons.Plus, Group := 'Actions', Hint := 'Ctrl N'),
+    Nav.Command(Title := 'Invite teammate', Icon := Icons.UserPlus, Group := 'Actions'),
+    Nav.Command(
+      Title := 'Open settings',
+      Icon := Icons.Settings,
+      Group := 'Actions',
+      Hint := 'Ctrl ,'
+    )
+  ];
+  return View.Group(
+    [
+      Panels.Profile(State.Choices, State.Fields, State.Overlay = Model.Overlay.Profile),
+      Panels.Notifications(State.Choices, State.Overlay = Model.Overlay.Notifications),
+      Panels.Confirmation(State.Overlay = Model.Overlay.Confirm),
+      View.CommandPalette(
+        'commands',
+        State.Palette,
+        Commands,
+        ChooseCommand,
+        Model.Message.ClosePalette
+      )
+    ]
+  );
+end function;
+
+// Show the current gallery destination and its navigation controls.
+public function Describe(State: Model.State): View;
+requires (State.Page >= 0) and (State.Page < Pages.Items.Length());
+begin
+  const Body: View := View.Responsive(
+    Model.SidebarThreshold,
+    Shell(State, true),
+    Shell(State, false)
+  );
+  return View.Appearance(State.Theme, State.Accent, View.Group([Body, Overlays(State)]));
+end function;
+
+// Subscribe to viewport changes and the gallery's two primary shortcuts.
+public function Subscribe(State: Model.State): Events.Subscriptions of Model.Message;
+begin
+  var Pending: option of Desktop.Command of Model.Message := None;
+  if State.Desktop.Pending is Some(_) then
+    Pending := Some(
+      Desktop.Command(
+        Operation := State.Desktop.Pending.Unwrap(),
+        Complete := function(Value: Desktop.Reply): Model.Message begin
+          return Model.Message.Desktop(Desk.Message.Completed(Value));
+        end function
+      )
+    );
+  end if;
+
+  return Events.Subscriptions(
+    WindowCommand := Pending,
+    Timers := Feedback.Timers(
+      State.Feedback,
+      Model.Message.Feedback(FeedbackState.Message.FinishUpload)
+    ) + Actions.Timers(
+      State.Actions,
+      Model.Message.Actions(ActionsState.Message.Saved),
+      Model.Message.Actions(ActionsState.Message.ResetSave)
+    ) + VoiceTimers(State.Page) + (if (State.Page = 33) and State.Editing.Playing then
+      [
+        Events.Timer(
+          Id := 'shot-playback',
+          IntervalMs := 16,
+          Tick := Model.Message.Editing(EditState.Message.Tick)
+        )
+      ]
+    else
+      []
+    end if),
+    ViewportChanged := Some(
+      function(Size: Events.Viewport): Model.Message begin
+        return Model.Message.ViewportChanged(Size);
+      end function
+    ),
+    Shortcuts := [
+      Events.PrimaryShortcut(Key := 'K', Activate := Model.Message.TogglePalette),
+      Events.PrimaryShortcut(Key := 'J', Activate := Model.Message.ToggleTheme)
+    ]
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,379 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-backend.md#ir-verification)
+
+unit Compiler.Ssa.ModuleVerify;
+
+uses Std.Text.Format as Format;
+
+uses Compiler.Source.RuntimeContracts as Contracts;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Verify as SsaVerify;
+
+// Largest value count permitted in a single SSA graph.
+const ValueLimit: int64 := 268000000;
+// Maximum cumulative raw stack reservation in a runtime routine.
+const StackLimit: uint64 := 16384;
+
+function KnownService(Id: uint64): boolean;
+begin
+  return (Id = cast 0 as uint64) or (Id = cast 1 as uint64) or (Id = cast 4 as uint64)
+    or (Id = cast 14 as uint64) or (Id = cast 19 as uint64) or (Id = cast 26 as uint64)
+    or (Id = cast 29 as uint64);
+end function;
+
+function CheckCArguments(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  Signature: uint64;
+  First: int64
+): string;
+begin
+  if Program.TypeKind(Prog, Signature) <> Program.KindCallable then
+    return 'invalid C call signature';
+  end if;
+  const Shape: Program.TypeDesc := Prog.Types[cast (Signature - Program.FirstDescriptor) as int64];
+  if (Shape.Second > cast Shape.FieldTypes.Length() as uint64)
+    or (Graph.Runtime and (Shape.Second <> cast 0 as uint64))
+  then
+    return 'invalid C variadic signature';
+  end if;
+  const ReturnsAggregate: boolean := Shape.First in Prog.CAggregates;
+  const Parameters: int64 := First + (if ReturnsAggregate then
+    1
+  else
+    0
+  end if);
+  if Step.Inputs.Length() <> Parameters + Shape.FieldTypes.Length() then
+    return 'invalid C call argument count';
+  end if;
+
+  if ReturnsAggregate and ((Step.Destination >= 0) or Graph.Runtime
+    or (Graph.ValueTypes[Step.Inputs[First]] <> Op.TypeAddress))
+  then
+    return 'invalid C aggregate result buffer';
+  end if;
+
+  for Index: int64 := 0 to Shape.FieldTypes.Length() - 1 do
+    if (Shape.FieldTypes[Index] in Prog.CAggregates)
+      and (Graph.Runtime or (Graph.ValueTypes[Step.Inputs[Parameters + Index]] <> Op.TypeAddress))
+    then
+      return 'invalid C aggregate argument buffer';
+    end if;
+  end for;
+
+  return '';
+end function;
+
+function CheckInstruction(Prog: Program.Module; Graph: Ssa.Graph; Step: Ssa.Instruction): string;
+begin
+  const Kind: uint64 := Step.Kind;
+  if Kind = Op.LoadConst then
+    if Step.Aux0 >= cast Prog.Constants.Length() as uint64 then
+      return 'constant index out of range';
+    end if;
+  elsif (Kind = Op.Call) or (Kind = Op.MakeClosure) or (Kind = Op.RuntimeCallback) then
+    if Step.Aux0 >= cast Prog.Routines.Length() as uint64 then
+      return 'routine index out of range';
+    end if;
+  elsif Kind = Op.MakeOwnedObject then
+    if (Step.Aux0 = Op.MakeClosure) and (Step.Aux1 >= cast Prog.Routines.Length() as uint64) then
+      return 'closure routine index out of range';
+    end if;
+  elsif (Kind = Op.GlobalGet) or (Kind = Op.GlobalSet) or (Kind = Op.GlobalPlace) then
+    if Step.Aux0 >= cast Prog.Globals.Length() as uint64 then
+      return 'global index out of range';
+    end if;
+  elsif Kind = Op.RunGraph then
+    if Step.Aux0 >= cast Prog.Graphs.Length() as uint64 then
+      return 'graph index out of range';
+    end if;
+  elsif Kind = Op.HostCall then
+    if Step.Aux0 >= cast Prog.HostImports.Length() as uint64 then
+      return 'host import index out of range';
+    end if;
+  elsif Kind = Op.CCallback then
+    if Graph.Runtime or (Step.Aux0 >= cast Prog.Routines.Length() as uint64)
+      or (Program.TypeKind(Prog, Step.Aux1) <> Program.KindCallable)
+      or (Program.TypeKind(Prog, Graph.ValueTypes[Step.Destination]) <> Program.KindCPointer)
+    then
+      return 'invalid C callback adapter or signature';
+    end if;
+    const Pointer: uint64 := Graph.ValueTypes[Step.Destination];
+    const Adapter: Program.Routine := Prog.Routines[cast Step.Aux0 as int64];
+    if (Prog.Types[cast (Pointer - Program.FirstDescriptor) as int64].First <> Step.Aux1)
+      or Adapter.Runtime or (Program.TypeKind(Prog, Adapter.Signature) <> Program.KindCallable)
+    then
+      return 'invalid C callback adapter or signature';
+    end if;
+    const Signature: Program.TypeDesc := Prog.Types[
+      cast (Adapter.Signature - Program.FirstDescriptor) as int64
+    ];
+    if (Signature.First <> Op.TypeVoid)
+      or (Signature.FieldTypes <> [Op.TypeAddress]) or (Signature.ParamModes <> [cast 0 as uint64])
+    then
+      return 'invalid C callback adapter entry';
+    end if;
+  elsif Kind = Op.CLibraryHandle then
+    if Graph.Runtime or (Step.Aux0 > cast 2 as uint64) or (Step.Destination < 0)
+      or (Step.Inputs.Length() <> (if Step.Aux0 = cast 1 as uint64 then
+      2
+    else
+      1
+    end if))
+    then
+      return 'invalid C library operation';
+    end if;
+  elsif Kind = Op.CSymbol then
+    if Graph.Runtime or (Step.Aux0 >= cast Prog.CImports.Length() as uint64)
+      or (Step.Aux1 > cast 1 as uint64) or (Step.Destination < 0)
+    then
+      return 'invalid C symbol lookup';
+    end if;
+  elsif Kind = Op.CallC then
+    if Step.Aux0 >= cast Prog.CImports.Length() as uint64 then
+      return 'C import index out of range';
+    end if;
+
+    return CheckCArguments(Prog, Graph, Step, Prog.CImports[cast Step.Aux0 as int64].Signature, 0);
+  elsif Kind = Op.CallCPointer then
+    if Graph.Runtime or (Step.Inputs.Length() = 0)
+      or (Program.TypeKind(Prog, Graph.ValueTypes[Step.Inputs[0]]) <> Program.KindCPointer)
+    then
+      return 'invalid C function pointer call';
+    end if;
+    const Pointer: uint64 := Graph.ValueTypes[Step.Inputs[0]];
+    const Signature: uint64 := Prog.Types[cast (Pointer - Program.FirstDescriptor) as int64].First;
+    if (Program.TypeKind(Prog, Signature) <> Program.KindCallable)
+      or (Program.TypeKind(Prog, Step.Aux0) <> Program.KindCallable)
+    then
+      return 'invalid C function pointer signature';
+    end if;
+    const Declared: Program.TypeDesc := Prog.Types[
+      cast (Signature - Program.FirstDescriptor) as int64
+    ];
+    const Site: Program.TypeDesc := Prog.Types[cast (Step.Aux0 - Program.FirstDescriptor) as int64];
+    if (Site.Second <> Declared.Second) or (Site.FieldTypes.Length() < Declared.FieldTypes.Length())
+      or ((Site.Second = cast 0 as uint64) and (Site.FieldTypes.Length() <>
+      Declared.FieldTypes.Length()))
+    then
+      return 'C function pointer and call-site signatures disagree';
+    end if;
+
+    return CheckCArguments(Prog, Graph, Step, Step.Aux0, 1);
+  elsif Kind in [Op.CPin, Op.CRecall, Op.CUnpin] then
+    if Graph.Runtime or (Step.Inputs.Length() <> 1) then
+      return 'invalid C pin operation';
+    end if;
+    const Handle: int64 := if Kind = Op.CPin then
+      Step.Destination
+    else
+      Step.Inputs[0]
+    end if;
+    if Program.TypeKind(Prog, Graph.ValueTypes[Handle]) <> Program.KindCPointer then
+      return 'invalid C context handle type';
+    end if;
+  elsif Kind = Op.StaticText then
+    if Step.Aux0 >= cast Prog.Strings.Length() as uint64 then
+      return 'string index out of range';
+    end if;
+  elsif Kind = Op.RuntimeService then
+    if not Graph.Runtime or (Step.Destination < 0) or (Step.Inputs.Length() <> 4)
+      or not KnownService(Step.Aux0)
+      or (Graph.ValueTypes[Step.Destination] <> Op.TypeUInt64)
+    then
+      return 'invalid runtime service operation';
+    end if;
+
+    for Input: int64 in Step.Inputs do
+      if Graph.ValueTypes[Input] <> Op.TypeUInt64 then
+        return 'invalid runtime service operand type';
+      end if;
+    end for;
+  elsif Kind = Op.RuntimeStack then
+    // The emitter subtracts Aux0 from the frame window base for an Aux1-byte region.
+    if not Graph.Runtime or (Step.Aux0 > Graph.RuntimeStackBytes) or (Step.Aux1 > Step.Aux0)
+      or (((Step.Aux0 or Step.Aux1) and cast 7 as uint64) <> cast 0 as uint64)
+    then
+      return 'invalid runtime stack reservation';
+    end if;
+  elsif Kind = Op.RuntimeImage then
+    if not Graph.Runtime then
+      return 'runtime image operation outside runtime routine';
+    end if;
+  end if;
+
+  return '';
+end function;
+
+function ValidBinding(Routine: Program.Routine; Shape: Program.TypeDesc): boolean;
+begin
+  if not Routine.Runtime or (Routine.Captures <> cast 0 as uint64) or (Routine.Entry >
+    Program.EntryMax)
+  then
+    return false;
+  end if;
+  const Row: array of Contracts.Part := Contracts.Entry(cast Routine.Entry as int64);
+  if (Row.Length() <> Shape.FieldTypes.Length() + 1)
+    or (cast Contracts.WireType(Row[0]) as uint64 <> Shape.First)
+  then
+    return false;
+  end if;
+
+  for Mode: uint64 in Shape.ParamModes do
+    if Mode <> cast 0 as uint64 then
+      return false;
+    end if;
+  end for;
+
+  for I: int64 := 0 to Shape.FieldTypes.Length() - 1 do
+    if cast Contracts.WireType(Row[I + 1]) as uint64 <> Shape.FieldTypes[I] then
+      return false;
+    end if;
+  end for;
+
+  const Body: Ssa.Graph := Routine.Graph;
+  for Role: uint64 in Body.EntryRoles do
+    if Role <> Op.RoleValue then
+      return false;
+    end if;
+  end for;
+
+  return (Body.Blocks.Length() = 0) or (Body.Runtime and (Body.CaptureCount = 0)
+    and (Body.EntryTypes = Shape.FieldTypes) and (Body.ResultType = Shape.First));
+end function;
+
+function CheckRoutine(Prog: Program.Module; Index: int64): string;
+begin
+  const Routine: Program.Routine := Prog.Routines[Index];
+  if Routine.Name >= cast Prog.Strings.Length() as uint64 then
+    return 'invalid routine name';
+  end if;
+
+  if not Program.TypeKnown(Prog, Routine.Signature)
+    or (Program.TypeKind(Prog, Routine.Signature) <> Program.KindCallable)
+  then
+    return 'invalid signature';
+  end if;
+
+  const Shape: Program.TypeDesc := Prog.Types[
+    cast (Routine.Signature - Program.FirstDescriptor) as int64
+  ];
+  if (Routine.Entry <> cast 0 as uint64) and not ValidBinding(Routine, Shape) then
+    return 'invalid runtime ownership contract';
+  end if;
+
+  const Graph: Ssa.Graph := Routine.Graph;
+  if Graph.Blocks.Length() = 0 then
+    return if Routine.Runtime and Routine.RuntimeDefault then
+      ''
+    else
+      'empty routine body'
+    end if;
+  end if;
+
+  if Graph.ValueTypes.Length() > ValueLimit then
+    return 'too many values';
+  end if;
+
+  if Graph.RuntimeStackBytes > StackLimit then
+    return 'runtime stack reservation exceeds limit';
+  end if;
+
+  if (Graph.RuntimeStackBytes and cast 7 as uint64) <> cast 0 as uint64 then
+    return 'unaligned runtime stack size';
+  end if;
+
+  if not Program.TypeKnown(Prog, Graph.ResultType) then
+    return 'invalid result type';
+  end if;
+
+  for TypeId: uint64 in Graph.EntryTypes do
+    if not Program.TypeKnown(Prog, TypeId) then
+      return 'invalid entry type';
+    end if;
+  end for;
+
+  for Slot: Ssa.Slot in Graph.Slots do
+    if not Program.TypeKnown(Prog, Slot.TypeId) then
+      return 'invalid slot type';
+    end if;
+  end for;
+
+  for TypeId: uint64 in Graph.ValueTypes do
+    if not Program.TypeKnown(Prog, TypeId) then
+      return 'invalid value type';
+    end if;
+  end for;
+
+  const SsaFailure: string := SsaVerify.Check(Graph);
+  if SsaFailure <> '' then
+    return SsaFailure;
+  end if;
+
+  // Captures precede the formal parameters in the graph and are absent from the callable type.
+  if (Routine.Captures <> cast Graph.CaptureCount as uint64)
+    or (Graph.ResultType <> Shape.First) or (Graph.ParameterCount <> Shape.FieldTypes.Length())
+  then
+    return 'graph does not match the routine signature';
+  end if;
+
+  for I: int64 := 0 to Graph.ParameterCount - 1 do
+    if Graph.EntryTypes[Graph.CaptureCount + I] <> Shape.FieldTypes[I] then
+      return 'graph parameter differs from the routine signature';
+    end if;
+  end for;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      const Failure: string := CheckInstruction(Prog, Graph, Step);
+      if Failure <> '' then
+        return Failure;
+      end if;
+    end for;
+  end for;
+
+  return '';
+end function;
+
+function CheckGlobals(Prog: Program.Module): string;
+begin
+  const RoutineCount: uint64 := cast Prog.Routines.Length() as uint64;
+  const StringCount: uint64 := cast Prog.Strings.Length() as uint64;
+  for Item: Program.Global in Prog.Globals do
+    if (Item.Name >= StringCount) or not Program.TypeKnown(Prog, Item.TypeId)
+      or (Item.Initializer >= RoutineCount)
+    then
+      return 'invalid global';
+    end if;
+  end for;
+
+  return '';
+end function;
+
+// Verify module tables, routine signatures, SSA invariants, and cross-table references in Prog.
+// Return an empty string on success or a diagnostic describing the first failure.
+public function Check(Prog: Program.Module): string;
+begin
+  if Prog.Entry >= cast Prog.Routines.Length() as uint64 then
+    return 'invalid entry routine';
+  end if;
+
+  const GlobalFailure: string := CheckGlobals(Prog);
+  if GlobalFailure <> '' then
+    return GlobalFailure;
+  end if;
+
+  for Index: int64 := 0 to Prog.Routines.Length() - 1 do
+    const Failure: string := CheckRoutine(Prog, Index);
+    if Failure <> '' then
+      return Failure + ' in routine ' + Format.UInt64(cast Index as uint64, Format.Radix.Decimal);
+    end if;
+  end for;
+
+  return '';
+end function;
+
+end unit;
+

@@ -1,0 +1,58 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program Globals;
+
+uses Std.Console as Console;
+
+const Base: int64 := 10;
+
+var Trace: int64 := 0;
+
+// Routines read and write program-level bindings declared above them.
+function Mark(N: int64): int64;
+begin
+  Trace := Trace * Base + N;
+  return N;
+end function;
+
+function Twice(N: int64): int64;
+begin
+  return N * 2;
+end function;
+
+// Initializers run in source order and can call routines declared above.
+const Doubled: int64 := Twice(Base) + 1;
+
+var Ready: boolean := Doubled = 21;
+
+procedure Reset();
+begin
+  Trace := 0;
+  Ready := false;
+end procedure;
+
+begin
+  const Sum: int64 := Mark(1) + Mark(2) * Mark(3);
+  if (Sum <> 7) or (Trace <> 123) then
+    panic('evaluation order');
+  end if;
+
+  if not Ready then
+    panic('initializer order');
+  end if;
+
+  Reset();
+  if Ready or (Trace <> 0) then
+    panic('reset');
+  end if;
+
+  Trace := Doubled;
+  if Mark(4) <> 4 or (Trace <> 214) then
+    panic('global assignment');
+  end if;
+
+  Console.WriteLn('globals ok');
+end;
+
+end program;
+

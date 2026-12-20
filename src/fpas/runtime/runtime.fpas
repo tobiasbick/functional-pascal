@@ -1,0 +1,34 @@
+// [Documentation](../../../docs/pascal/program-structure/native-compiler.md#native-bootstrap)
+
+program NativeRuntime;
+
+uses Native.Runtime.Abi.Numbers as NumbersAbi;
+uses Native.Runtime.Abi.Ownership as OwnershipAbi;
+uses Native.Runtime.Abi.Places as PlacesAbi;
+uses Native.Runtime.Abi.Process as ProcessAbi;
+uses Native.Runtime.Abi.Raw as RawAbi;
+uses Native.Runtime.Abi.Services as ServicesAbi;
+uses Native.Runtime.Abi.Tasks as TasksAbi;
+uses Native.Runtime.Abi.Values as ValuesAbi;
+uses Native.Runtime.Borrows as Borrows;
+uses Native.Runtime.Debugger as Debugger;
+uses Native.Runtime.Foreign as Foreign;
+uses Native.Runtime.Frames as Frames;
+uses Native.Runtime.Host as Host;
+uses Native.Runtime.Host.Bytes as HostBytes;
+uses Native.Runtime.Interning as Interning;
+uses Native.Runtime.Libraries as Libraries;
+uses Native.Runtime.ManagedValues as ManagedValues;
+uses Native.Runtime.Numbers as Numbers;
+uses Native.Runtime.Places as Places;
+uses Native.Runtime.Process as Process;
+uses Native.Runtime.Tasks as Tasks;
+uses Native.Runtime.Tasks.Context as Context;
+uses Native.Runtime.Values as Values;
+
+begin
+  null;
+end;
+
+end program;
+

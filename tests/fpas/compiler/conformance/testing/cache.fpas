@@ -1,0 +1,58 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Testing.Cache;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const OldUnit: string := 'unit Value; public function Text(): string; begin return ''old''; end function; end unit;';
+const NewUnit: string := 'unit Value; public function Text(): string; begin return ''new''; end function; end unit;';
+
+@Test.Fact
+procedure ReusesOnlyTheCurrentTestBuild();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'value.fpas', OldUnit);
+  Harness.Write(
+    Work.Directory, 'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Value"],"exports":["Value"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'example.fpas',
+    'program Example; uses Value as Value; uses Std.Console as Console; begin Console.WriteLn(Value.Text()); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'tests.fpasproj',
+    '{"version":1,"name":"tests","kind":"tests","entries":["example.fpas"],"references":["lib.fpasproj"]}'
+  );
+
+  const Run: array of string := ['test', '--json', 'tests.fpasproj'];
+  const Reuse: array of string := ['test', '--no-build', '--json', 'tests.fpasproj'];
+  const Missing: Harness.Execution := Harness.Compiler(Work.Directory, Reuse, 1);
+  Assert.Equal('', Missing.Diagnostic);
+  Harness.ExpectText(Missing.Output, ['"code":"FP1301"', 'No saved test build', 'fpas test --']);
+
+  const Fresh: Harness.Execution := Harness.Compiler(Work.Directory, Run, 0);
+  Harness.ExpectText(Fresh.Output, ['"stdout":"old']);
+  const Listing: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['test', '--no-build', '--list', '--filter', 'example', 'tests.fpasproj'],
+    0
+  );
+  Assert.Equal('example'#10, Listing.Output);
+  const Cached: Harness.Execution := Harness.Compiler(Work.Directory, Reuse, 0);
+  Harness.ExpectText(Cached.Output, ['"stdout":"old']);
+
+  Harness.Write(Work.Directory, 'value.fpas', NewUnit);
+  const Stale: Harness.Execution := Harness.Compiler(Work.Directory, Reuse, 1);
+  Assert.Equal('', Stale.Diagnostic);
+  Harness.ExpectText(Stale.Output, ['"code":"FP1301"', 'out of date: value.fpas', 'fpas test --']);
+  discard Harness.Compiler(Work.Directory, Run, 0);
+  const Refreshed: Harness.Execution := Harness.Compiler(Work.Directory, Reuse, 0);
+  Harness.ExpectText(Refreshed.Output, ['"stdout":"new']);
+end procedure;
+
+end unit;
+

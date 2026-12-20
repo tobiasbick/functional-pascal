@@ -1,0 +1,72 @@
+// [Documentation](../../README.md#io)
+
+program PipeMessage;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Path as Path;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Pipes as Pipes;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Text.Utf8 as Utf8;
+
+const TimeoutMs: uint64 := 5000;
+
+procedure Send(Address: string);
+begin
+  using const Client: Pipes.Handle := Pipes.Connect(Address, TimeoutMs).Unwrap();
+  discard Pipes.WriteAll(Client, [72, 105, 33], TimeoutMs).Unwrap();
+end procedure;
+
+procedure Receive();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'pipe-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  const Style: Path.Style := Path.NativeStyle();
+  const Address: string := if Style = Path.Style.Posix then
+    Path.Join(Root, 'message', Style)
+  else
+    Path.Name(Root, Style)
+  end if;
+  using const Server: Pipes.Handle := Pipes.Listen(Address).Unwrap();
+  using const Sender: Child.Handle := Child.Start(
+    Process.ExecutablePath(), [Address]
+  ).Unwrap();
+
+  case Pipes.ReadExactly(Server, 3, TimeoutMs).Unwrap() of
+    when Pipes.Exact.Complete(const Payload: array of uint8):
+      Console.WriteLn(Utf8.Decode(Payload).Unwrap());
+    when Pipes.Exact.EndOfStream(_):
+      panic('Sender closed the pipe before the complete message arrived');
+  end case;
+
+  while true do
+    case Child.WaitNext(Sender, TimeoutMs).Unwrap() of
+      when Some(Child.Event.Exited(Child.ExitStatus.Exited(0))):
+        return;
+      when Some(Child.Event.Exited(_)), None:
+        panic('The sender did not exit successfully');
+      when Some(_):
+        null;
+    end case;
+  end while;
+end procedure;
+
+procedure Run();
+requires true;
+ensures true;
+begin
+  const Arguments: array of string := Process.Arguments();
+  if Arguments.Length() = 0 then
+    Receive();
+  else
+    Send(Arguments[0]);
+  end if;
+end procedure;
+
+begin
+  Run();
+end;
+
+end program;
+

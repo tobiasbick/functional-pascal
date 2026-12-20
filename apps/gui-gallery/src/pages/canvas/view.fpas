@@ -1,0 +1,170 @@
+// [Documentation](../../../README.md#canvas-and-bars)
+
+unit Pages.Canvas.View;
+
+uses Std.Ui.Gui.Canvas as D;
+uses Std.Ui.Gui.Creative as Art;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Canvas.State as Demo;
+uses Shared.Landscape as Landscape;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of Demo.Message;
+
+function Control(Id: string; Item: D.Item): View;
+  function Change(Value: Art.Event): Demo.Message;
+  begin
+    return Demo.Message.Design(Id, Value);
+  end function;
+
+begin
+  return View.Creative(
+    Art.Scene(Id := Id, Label := Id, Content := Art.Item.Canvas(Item), Changed := Change)
+  );
+end function;
+
+function Tools(S: Demo.State): View;
+begin
+  return Control(
+    'canvas-tools', D.Item.Toolbar(
+      [
+        [
+          D.Tool.Button(Icons.Undo, '', 'Undo', 'Ctrl Z', None, F.Tone.Neutral),
+          D.Tool.Button(Icons.Redo, '', 'Redo', 'Ctrl Shift Z', None, F.Tone.Neutral)
+        ],
+        [
+          D.Tool.Button('', '123', 'Numbers', '', Some(S.Pressed[0]), F.Tone.Neutral),
+          D.Tool.Button(Icons.Bold, '', 'Bold', '', Some(S.Pressed[1]), F.Tone.Neutral),
+          D.Tool.Button(Icons.Italic, '', 'Italic', '', Some(S.Pressed[2]), F.Tone.Neutral),
+          D.Tool.Modes(
+            [Icons.Move, Icons.SquarePen, Icons.TypeIcon],
+            ['Move', 'Draw', 'Text'],
+            S.Mode
+          )
+        ],
+        [D.Tool.Primary(Icons.Sparkles, 'Generate')]
+      ], false
+    )
+  );
+end function;
+
+function Button(Icon: string; Hint: string): D.Tool;
+begin
+  return D.Tool.Button(Icon, '', Hint, '', None, F.Tone.Neutral);
+end function;
+
+function Output(S: Demo.State): View;
+begin
+  const Picture: View := Control(
+    'canvas-result',
+    D.Item.Result(
+      Landscape.Picture,
+      288,
+      360,
+      'Final result',
+      'Minimal illustration, soft gradients and smooth shapes against a clear sky',
+      'Done in 4.2 s'
+    )
+  );
+  const Actions: View := Control(
+    'canvas-result-actions', D.Item.Toolbar(
+      [
+        [
+          Button(Icons.Maximize, 'Expand'),
+          D.Tool.Button(Icons.Bookmark, '', 'Save', '', Some(S.Saved), F.Tone.Warning),
+          Button(Icons.Copy, 'Copy'), Button(Icons.PanelLeft, 'Compare'), D.Tool.Divider,
+          D.Tool.Cycle('Scale', ['1x', '2x', '4x'], S.Scale),
+          D.Tool.Cycle('Format', ['PNG', 'JPG', 'WEBP'], S.Kind),
+          D.Tool.Divider, Button(Icons.Download, 'Download')
+        ]
+      ], true
+    )
+  );
+  const Names: array of string := [
+    'hero-dark.png',
+    'hero-light.png',
+    'social-card.png',
+    'icon-512.png',
+    'thumb@2x.png'
+  ];
+  const Sizes: array of string := ['2.4 MB', '2.3 MB', '812 KB', '96 KB', '140 KB'];
+  var Files: array of D.FileRow := [];
+  for K: int64 := 0 to 4 do
+    Files := Files + [D.FileRow(Name := Names[K], Size := Sizes[K], Selected := S.Picked[K])];
+  end for;
+
+  return View.Container(
+    L.BoxOptions(
+      Flow := L.Flow.Row,
+      Gap := 28.0,
+      Wrap := true,
+      Align := L.Alignment.Start,
+      Width := L.Extent.Fill,
+      PadBottom := 60.0
+    ),
+    [
+      View.Container(
+        L.BoxOptions(Gap := 10.0, Align := L.Alignment.Center, MinWidth := 360.0),
+        [Picture, Actions]
+      ),
+      Control('canvas-files', D.Item.Files(Files))
+    ]
+  );
+end function;
+
+// Build the five CUI sections from the current state S.
+public function Sections(S: Demo.State): array of View;
+begin
+  const Lines: array of D.Line := [
+    D.Line(Id := 1, Source := 1, Target := 3),
+    D.Line(Id := 2, Source := 2, Target := 4)
+  ];
+  return [
+    SectionsUi.Section(
+      'Grouped toolbar',
+      'Raised groups in one pill, an inset set of modes and a primary action. Narrow the window and the end folds into the “more” menu.'
+    ),
+    Tools(S),
+    SectionsUi.Section(
+      'Format bar',
+      'Color, bold, underline, link, the text style (each previewed at its size), alignment and lists. Delete asks first.'
+    ),
+    Control('format', D.Item.Formatting(S.Format)),
+    View.StyledText(
+      Demo.Caption(S),
+      Nav.TextStyle(Points := 12.0, Color := L.Color.Theme(L.ColorRole.TextMuted))
+    ),
+    SectionsUi.Section(
+      'Live cursors and canvas controls',
+      'Three people on one canvas: their pointers glide to where they move, one talks, one has a node selected. The rail zooms in steps; click the percentage to reset.'
+    ),
+    Control(
+      'canvas-graph',
+      D.Item.Graph(S.Graph, 360.0, S.Nodes, Lines, Demo.People(), S.Grid, S.Layers)
+    ),
+    SectionsUi.Section(
+      'Board',
+      'Ideas placed freely and joined by lines. Drag an idea to move it, its edges to resize it; drag the empty canvas to pan, Shift and drag to select several. Pull a line from the handles of an idea onto another, or onto empty space for a new idea; double-click empty space for one too. Click a title or a line''s label to edit it (select a line to label it); right-click for a menu, Alt and the arrows walk along the lines, Delete removes the selection.'
+    ),
+    View.StyledButton(
+      'reset',
+      'Start over',
+      Nav.ButtonStyle(Variant := Nav.ButtonVariant.Outline, Icon := Icons.RotateCcw),
+      Demo.Message.Design('reset', Art.Event.Canvas(D.Event.Action(0, 0, 0)))
+    ),
+    Control('board-trip', D.Item.Board(S.Board, 360.0, S.Plan.Cards, S.Plan.Lines)),
+    SectionsUi.Section(
+      'Result card and selection bar',
+      'A picture with its status and caption, and its actions in a floating toolbar. Tick files and a bar slides up; Esc clears.'
+    ),
+    Output(S)
+  ];
+end function;
+
+end unit;
+

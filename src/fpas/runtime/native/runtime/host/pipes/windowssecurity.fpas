@@ -1,0 +1,210 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-channels)
+
+unit Native.Runtime.Host.Pipes.WindowsSecurity;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Pipes.WindowsIo as Io;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+library Advapi32
+  windows 'advapi32.dll';
+end library;
+
+@Rt.Routine
+function CurrentProcess(): Mem.Address external Kernel32 name 'GetCurrentProcess';
+
+@Rt.Routine
+function CloseHandle(Handle: Mem.Address): int32 external Kernel32 name 'CloseHandle';
+
+@Rt.Routine
+function CreatePipe(
+  Name: Mem.Address;
+  Access: uint32;
+  Mode: uint32;
+  Instances: uint32;
+  Output: uint32;
+  Input: uint32;
+  Timeout: uint32;
+  Security: Mem.Address
+): Mem.Address external Kernel32 name 'CreateNamedPipeW';
+
+@Rt.Routine
+function OpenToken(
+  Process: Mem.Address;
+  Access: uint32;
+  Token: Mem.Address
+): int32 external Advapi32 name 'OpenProcessToken';
+
+@Rt.Routine
+function GetToken(
+  Token: Mem.Address;
+  ClassId: int32;
+  Value: Mem.Address;
+  Size: uint32;
+  Used: Mem.Address
+): int32 external Advapi32 name 'GetTokenInformation';
+
+@Rt.Routine
+function SidLength(Sid: Mem.Address): uint32 external Advapi32 name 'GetLengthSid';
+
+@Rt.Routine
+function InitializeAcl(
+  Acl: Mem.Address;
+  Size: uint32;
+  Revision: uint32
+): int32 external Advapi32 name 'InitializeAcl';
+
+@Rt.Routine
+function Allow(
+  Acl: Mem.Address;
+  Revision: uint32;
+  Access: uint32;
+  Sid: Mem.Address
+): int32 external Advapi32 name 'AddAccessAllowedAce';
+
+@Rt.Routine
+function InitializeDescriptor(
+  Descriptor: Mem.Address;
+  Revision: uint32
+): int32 external Advapi32 name 'InitializeSecurityDescriptor';
+
+@Rt.Routine
+function SetDacl(
+  Descriptor: Mem.Address;
+  Present: int32;
+  Acl: Mem.Address;
+  Defaulted: int32
+): int32 external Advapi32 name 'SetSecurityDescriptorDacl';
+
+@Rt.Routine
+function TokenUser(Reply: Mem.Address; Scratch: Mem.Address): Mem.Address;
+begin
+  if OpenToken(CurrentProcess(), cast 8 as uint32, Scratch) = cast 0 as int32 then
+    Faults.Native(Reply, Faults.Last());
+    return Mem.NullAddress;
+  end if;
+  const Token: Mem.Address := Mem.LoadAddress(Scratch, cast 0 as uint64);
+  const Used: Mem.Address := Addressing.At(Scratch, cast 8 as uint64);
+  Objects.WriteU32(Used, cast 0 as uint64, cast 0 as uint64);
+  discard GetToken(Token, cast 1 as int32, Mem.NullAddress, cast 0 as uint32, Used);
+  const Size: uint32 := cast Objects.ReadU32(Used, cast 0 as uint64) as uint32;
+  var User: Mem.Address := Mem.NullAddress;
+  if Size = cast 0 as uint32 then
+    Faults.Native(Reply, cast 5 as uint64);
+  else
+    User := Mem.Allocate(cast Size as uint64);
+    if User = Mem.NullAddress then
+      Faults.Native(Reply, cast 8 as uint64);
+    elsif GetToken(Token, cast 1 as int32, User, Size, Used) = cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+      Mem.Free(User);
+      User := Mem.NullAddress;
+    end if;
+  end if;
+
+  discard CloseHandle(Token);
+  return User;
+end function;
+
+@Rt.Routine
+function UserAcl(User: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  const Sid: Mem.Address := Mem.LoadAddress(User, cast 0 as uint64);
+  const Size: uint32 := SidLength(Sid) + cast 16 as uint32;
+  const Acl: Mem.Address := Mem.Allocate(cast Size as uint64);
+  if Acl = Mem.NullAddress then
+    Faults.Native(Reply, cast 8 as uint64);
+    return Acl;
+  end if;
+
+  if InitializeAcl(Acl, Size, cast 2 as uint32) <> cast 0 as int32 and Allow(
+    Acl,
+    cast 2 as uint32,
+    cast $10000000 as uint32,
+    Sid
+  ) <> cast 0 as int32
+  then
+    return Acl;
+  end if;
+
+  Faults.Native(Reply, Faults.Last());
+  Mem.Free(Acl);
+  return Mem.NullAddress;
+end function;
+
+// Open a local Windows message pipe whose DACL permits only the current user.
+@Rt.Routine
+public function Listen(
+  Name: Mem.Address;
+  First: boolean;
+  Reusable: boolean;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  const Descriptor: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  const User: Mem.Address := TokenUser(Reply, Descriptor);
+  if User = Mem.NullAddress then
+    return User;
+  end if;
+  const Acl: Mem.Address := UserAcl(User, Reply);
+  Mem.Free(User);
+  if Acl = Mem.NullAddress then
+    return Acl;
+  end if;
+
+  var Handle: Mem.Address := Mem.NullAddress;
+  Mem.Zero(Descriptor, cast 64 as uint64);
+  if InitializeDescriptor(Descriptor, cast 1 as uint32) = cast 0 as int32 or SetDacl(
+    Descriptor,
+    cast 1 as int32,
+    Acl,
+    cast 0 as int32
+  ) = cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+  else
+    const Security: Mem.Address := Addressing.At(Descriptor, cast 40 as uint64);
+    Objects.WriteU32(Security, cast 0 as uint64, cast 24 as uint64);
+    Mem.StoreAddress(Security, cast 8 as uint64, Descriptor);
+    const Access: uint32 := if First then
+      cast $40080003 as uint32
+    else
+      cast $40000003 as uint32
+    end if;
+    const Instances: uint32 := if Reusable then
+      cast 255 as uint32
+    else
+      cast 1 as uint32
+    end if;
+    Handle := CreatePipe(
+      Name,
+      Access,
+      cast 14 as uint32,
+      Instances,
+      cast 4096 as uint32,
+      cast 4096 as uint32,
+      cast 0 as uint32,
+      Security
+    );
+    if Mem.AddressBits(Handle) = cast $ffffffffffffffff as uint64 then
+      Faults.Native(Reply, Faults.Last());
+      Handle := Mem.NullAddress;
+    elsif not Io.Attach(Handle, Reply) then
+      Handle := Mem.NullAddress;
+    end if;
+  end if;
+
+  Mem.Free(Acl);
+  return Handle;
+end function;
+
+end unit;
+

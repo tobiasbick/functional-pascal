@@ -1,0 +1,53 @@
+// [Documentation](../../../docs/pascal/program-structure/native-profiling.md#source)
+
+program UnionUpdates;
+
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+
+@C.Layout
+type Number = union
+  Byte: uint8;
+  Word: uint32;
+end union;
+
+function Reset(var Source: uint32; Value: option of uint8): option of uint8;
+begin
+  Source := 0;
+  return Value;
+end function;
+
+function Update(Item: Number; Value: option of uint8): option of Number;
+begin
+  var Source: uint32 := $34567890;
+  return Some(
+    Item with
+      Word := Source;
+      Byte := try Reset(var Source, Value);
+    end with
+  );
+end function;
+
+procedure Run(Args: array of string);
+requires (Args = ['skip']) or (Args = ['fail']);
+begin
+  const Item: Number := Number(Word := $aaaaaaaa);
+  if Args[0] = 'fail' then
+    for I: int64 := 1 to 1000 do
+      if not (Update(Item, None) is None) then
+        panic('The update must propagate None');
+      end if;
+    end for;
+  end if;
+
+  if Update(Item, Some(1)).Unwrap().Word <> $34567801 then
+    panic('The update must capture the word before evaluating the byte');
+  end if;
+end procedure;
+
+begin
+  Run(Process.Arguments());
+end;
+
+end program;
+

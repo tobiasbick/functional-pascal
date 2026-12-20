@@ -1,0 +1,358 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/data.md)
+
+unit Std.Ui.Gui.Data.Widgets;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Data as D;
+uses Std.Ui.Gui.Data.Native as Api;
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Layout.Native as Sizes;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Navigation.Widgets as Navigation;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Views as Views;
+
+// Show Rows under Columns for Id. Send OnSort or Choose and highlight Selected.
+public procedure Table of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Columns: array of D.Column;
+  Sort: D.Sort;
+  OnSort: function(Value: D.Sort): TMsg;
+  Rows: array of array of Views.View of TMsg;
+  Selected: int64;
+  Choose: option of function(Index: int64): TMsg
+);
+begin
+  const Ui: Raw.Context := Frame.Ui;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Count: int64 := Columns.Length();
+  if (Count = 0) or (Count > 2147483647) or (Sort.Column < -1)
+    or ((cast Sort.Column as int64) >=
+    Count)
+    or (Selected < -1) or (Selected >= Rows.Length())
+  then
+    Frame.Failure := Some('Invalid table columns, sort column or selected row.');
+    return;
+  end if;
+
+  for Row: array of Views.View of TMsg in Rows do
+    if Row.Length() <> Count then
+      Frame.Failure := Some('Each table row needs one cell per column.');
+      return;
+    end if;
+  end for;
+
+  using const Headers: C.Block of Api.Column := C.Allocate(Count);
+  for Index: int64 := 0 to Count - 1 do
+    const Col: D.Column := Columns[Index];
+    const Title: option of cpointer of C.Char := Widgets.Text(var Frame, Col.Title);
+    const Width: Raw.Extent := Sizes.Extent(Col.Width);
+    if Width.Value < 0.0 then
+      Frame.Failure := Some('Invalid table column width.');
+      return;
+    end if;
+
+    if Title is None then
+      return;
+    end if;
+
+    Headers.Store(
+      Index, Api.Column(
+        Title := Title.Unwrap(), Width := Width, Align := if Col.Right then
+          2
+        else
+          3
+        end if, Sortable := Col.Sortable
+      )
+    );
+  end for;
+
+  if Key is None then
+    return;
+  end if;
+
+  using const SortBy: C.Block of Api.Sort := C.Allocate(1);
+  SortBy.Store(0, Api.Sort(Column := Sort.Column, Descending := Sort.Descending));
+  using const Settings: C.Block of Api.Options := C.Allocate(1);
+  Settings.Store(0, Api.Options(Sort := SortBy.Address(), Selectable := Choose is Some(_)));
+  if Api.Table(
+    Ui,
+    Key.Unwrap(),
+    Headers.Address(),
+    cast Count as int32,
+    Settings.Address()
+  )
+  then
+    const Next: Api.Sort := SortBy.Load(0);
+    if not Frame.Live and ((Next.Column <> Sort.Column) or (Next.Descending <>
+      Sort.Descending))
+    then
+      Frame.Messages := Frame.Messages + [
+        OnSort(D.Sort(Column := Next.Column, Descending := Next.Descending))
+      ];
+    end if;
+
+    for Index: int64 := 0 to Rows.Length() - 1 do
+      if Api.Row(Ui, Index = Selected) and not Frame.Live and (Choose is Some(_)) then
+        const Select: function(Index: int64): TMsg := Choose.Unwrap();
+        Frame.Messages := Frame.Messages + [Select(Index)];
+      end if;
+
+      for Cell: Views.View of TMsg in Rows[Index] do
+        Api.Cell(Ui);
+        Draw(var Frame, var Buffers, Scope, Cell);
+      end for;
+    end for;
+
+    Api.EndTable(Ui);
+  end if;
+end procedure;
+
+// Show Children when Open. Send Change when the user toggles Title for Id.
+public procedure TreeNode of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Title: string;
+  Open: boolean;
+  Change: function(Value: boolean): TMsg;
+  Children: array of Views.View of TMsg
+);
+begin
+  const Ui: Raw.Context := Frame.Ui;
+  const Label: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Title);
+  if Label is None then
+    return;
+  end if;
+
+  using const Expanded: C.Block of boolean := C.Allocate(1);
+  Expanded.Store(0, Open);
+  using const Settings: C.Block of Api.TreeOptions := C.Allocate(1);
+  Settings.Store(0, Api.TreeOptions());
+  const Show: boolean := Api.Tree(
+    Ui,
+    Label.Unwrap(),
+    Some(Expanded.Address()),
+    Settings.Address()
+  );
+  Widgets.Focus(var Frame, Scope, Id);
+  if not Frame.Live and (Expanded.Load(0) <> Open) then
+    Frame.Messages := Frame.Messages + [Change(Expanded.Load(0))];
+  end if;
+
+  if Show then
+    for Child: Views.View of TMsg in Children do
+      Draw(var Frame, var Buffers, Scope, Child);
+    end for;
+
+    Api.EndTree(Ui);
+  end if;
+end procedure;
+
+// Draw a leaf with Title, Icon and Selected state. Send Activate for Id.
+public procedure TreeLeaf of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Title: string;
+  Icon: string;
+  Selected: boolean;
+  Activate: option of TMsg
+);
+begin
+  const Ui: Raw.Context := Frame.Ui;
+  const Label: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Title);
+  const Glyph: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Icon);
+  if Frame.Failure is Some(_) then
+    return;
+  end if;
+
+  using const Settings: C.Block of Api.TreeOptions := C.Allocate(1);
+  Settings.Store(0, Api.TreeOptions(Leaf := true, Icon := Glyph, Selected := Selected));
+  discard Api.Tree(Ui, Label.Unwrap(), None, Settings.Address());
+  if Api.Clicked(Ui) and not Frame.Live and (Activate is Some(_)) then
+    Frame.Messages := Frame.Messages + [Activate.Unwrap()];
+  end if;
+
+  Widgets.Focus(var Frame, Scope, Id);
+end procedure;
+
+// Draw Title with Style. Send Activate when the user chooses Id.
+public procedure StyledListItem of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  Id: string;
+  Title: string;
+  Style: D.ItemStyle;
+  Activate: TMsg
+);
+begin
+
+  Buttons.ListItem(
+    var Frame,
+    Scope,
+    Id,
+    Title,
+    Style.Subtitle,
+    Style.Avatar,
+    Activate,
+    Style.Trailing,
+    Style.Selected
+  );
+end procedure;
+
+// Show Items in Order under Id. Send Change and show Feedback after a move.
+public procedure ReorderList of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Order: array of int32;
+  Items: array of Views.View of TMsg;
+  Change: function(Value: array of int32): TMsg;
+  Feedback: Nav.Notice
+);
+begin
+  const Ui: Raw.Context := Frame.Ui;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Count: int64 := Order.Length();
+  if (Count < 1) or (Count > 256) or (Count <> Items.Length()) then
+    Frame.Failure := Some('A reorder list needs one position per item and 1 to 256 items.');
+    return;
+  end if;
+
+  if Key is None then
+    return;
+  end if;
+
+  using const Positions: C.Block of int32 := C.Allocate(Count);
+  var Seen: array of boolean := array.CreateFilled(Count, false);
+  for I: int64 := 0 to Count - 1 do
+    const Entry: int32 := Order[I];
+    if (Entry < 0) or ((cast Entry as int64) >= Count) or Seen[cast Entry as int64] then
+      Frame.Failure := Some('List order must be a permutation of the item indices.');
+      return;
+    end if;
+
+    Seen[cast Entry as int64] := true;
+    Positions.Store(I, Entry);
+  end for;
+
+  Api.Reorder(Ui, Key.Unwrap(), Positions.Address(), cast Count as int32);
+  var Updated: array of int32 := Order;
+  for I: int64 := 0 to Count - 1 do
+    Updated[I] := Positions.Load(I);
+    Api.Item(Ui, cast I as int32);
+    Draw(var Frame, var Buffers, Scope, Items[cast Updated[I] as int64]);
+    Api.EndItem(Ui);
+  end for;
+
+  if Api.EndReorder(Ui) and not Frame.Live then
+    Buttons.Activate(var Frame, Change(Updated), Feedback);
+  end if;
+end procedure;
+
+// Toggle Child under Title for Id. Send Change when Open changes.
+public procedure Accordion of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Title: string;
+  Open: boolean;
+  Change: function(Value: boolean): TMsg;
+  Child: Views.View of TMsg
+);
+begin
+  const Ui: Raw.Context := Frame.Ui;
+  const Label: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Title);
+  if Label is None then
+    return;
+  end if;
+
+  using const Expanded: C.Block of boolean := C.Allocate(1);
+  Expanded.Store(0, Open);
+  const Show: boolean := Api.Accordion(Ui, Label.Unwrap(), Expanded.Address());
+  if not Frame.Live and (Expanded.Load(0) <> Open) then
+    Frame.Messages := Frame.Messages + [Change(Expanded.Load(0))];
+  end if;
+
+  if Show then
+    Draw(var Frame, var Buffers, Scope, Child);
+    Api.EndAccordion(Ui);
+  end if;
+end procedure;
+
+// Build visible rows of Id from Count, RowHeight and viewport Height.
+public procedure VirtualList of TMsg(
+  var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
+  var Buffers: Editors.Table;
+  Draw: procedure(
+    var State: Widgets.FrameState of TMsg;
+    var Table: Editors.Table;
+    Path: string;
+    View: Views.View of TMsg
+  );
+  Id: string;
+  Count: int32;
+  RowHeight: float32;
+  Height: Layout.Extent;
+  Build: function(Index: int64): Views.View of TMsg
+);
+begin
+  const Ui: Raw.Context := Frame.Ui;
+  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Extent: Raw.Extent := Sizes.Extent(Height);
+  if (Count < 0) or not (RowHeight > 0.0) or (Extent.Value < 0.0) then
+    Frame.Failure := Some('Invalid virtual list count or dimensions.');
+    return;
+  end if;
+
+  if Key is None then
+    return;
+  end if;
+
+  using const First: C.Block of int32 := C.Allocate(1);
+  using const Last: C.Block of int32 := C.Allocate(1);
+  Api.Virtual(Ui, Key.Unwrap(), Count, RowHeight, Extent, First.Address(), Last.Address());
+  for Index: int64 := (cast First.Load(0) as int64) to (cast Last.Load(0) as int64) - 1 do
+    Draw(var Frame, var Buffers, Scope, Build(Index));
+  end for;
+
+  Api.EndVirtual(Ui);
+end procedure;
+
+end unit;
+

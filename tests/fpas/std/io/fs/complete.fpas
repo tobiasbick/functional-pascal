@@ -1,0 +1,593 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/file.md)
+
+program CompleteFilesystemTest;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Link as Links;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Resolve as Resolve;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Streams as Streams;
+uses Std.Process.Child as Children;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure CheckHandles(Base: string);
+begin
+  const Path: string := Base + '/handle.bin';
+  Check(
+    File.OpenWrite(
+      Path,
+      File.WriteMode.Update,
+      File.LinkPolicy.Reject
+    ) is Error(Fs.IoError.NotFound),
+    'Update must open an existing file'
+  );
+  begin
+    using const Output: Native.Reader := File.OpenWrite(
+      Path,
+      File.WriteMode.CreateNew,
+      File.LinkPolicy.Reject
+    ).Unwrap();
+    Check(
+      File.OpenWrite(
+        Path,
+        File.WriteMode.CreateNew,
+        File.LinkPolicy.Reject
+      ) is Error(Fs.IoError.AlreadyExists),
+      'CreateNew must be exclusive'
+    );
+    Check(File.WriteChunk(Output, [0, 255, 128]).Unwrap() = 3, 'Write the original bytes');
+    Check(File.Position(Output).Unwrap() = 3, 'Writes advance the position');
+    Check(File.Seek(Output, 1).Unwrap() = 1, 'Seek to a byte offset');
+    Check(File.ReadChunk(Output, 1).Unwrap() = [255], 'Read with the same open handle');
+    Check(File.Seek(Output, 5).Unwrap() = 5, 'Allow seeking past EOF');
+    Check(File.Size(Output).Unwrap() = 3, 'A seek does not extend the file');
+    Check(File.SetLength(Output, 2).Unwrap() = 2, 'Truncate the open file');
+    Check(File.Position(Output).Unwrap() = 5, 'Truncating does not move the position');
+    Check(File.ReadChunk(Output, 1).Unwrap() = [], 'Return EOF beyond the end');
+    Check(File.SetLength(Output, 4).Unwrap() = 4, 'Extend the open file');
+    Check(File.Seek(Output, 0).Unwrap() = 0, 'Return to the beginning');
+    Check(File.ReadChunk(Output, 16).Unwrap() = [0, 255, 0, 0], 'File extension contains zeros');
+    Check(
+      File.Seek(Output, not cast 0 as uint64) is Error(Fs.IoError.Limit),
+      'Reject an unrepresentable offset'
+    );
+    Check(File.Sync(Output).Unwrap(), 'Synchronize the open file');
+  end;
+
+  Check(File.AppendBytesDurable(Path, [13, 10]).Unwrap() = 2, 'Append and synchronize');
+  Check(
+    File.ReadBytes(Path).Unwrap() = [0, 255, 0, 0, 13, 10],
+    'Durable append retains existing bytes'
+  );
+  begin
+    using const Input: Native.Reader := File.OpenRead(Path).Unwrap();
+    Check(
+      File.WriteChunk(Input, [8]) is Error(Fs.IoError.AccessDenied),
+      'Read handle cannot write'
+    );
+    Check(
+      File.SetLength(Input, 0) is Error(Fs.IoError.AccessDenied),
+      'Read handle cannot truncate'
+    );
+  end;
+
+  using const Output: Native.Reader := File.OpenWrite(
+    Path,
+    File.WriteMode.Truncate,
+    File.LinkPolicy.Reject
+  ).Unwrap();
+  Check(File.Size(Output).Unwrap() = 0, 'Open in truncate mode');
+  var Large: array of uint8 := [181];
+  for Level: int64 := 1 to 17 do
+    Large := Large + Large;
+  end for;
+
+  Check(File.WriteChunk(Output, Large).Unwrap() = 65536, 'A write chunk is bounded');
+  Check(File.WriteAll(Output, Large).Unwrap() = 131072, 'Write all beyond a chunk boundary');
+  Check(File.Size(Output).Unwrap() = 196608, 'WriteAll reports actual file size progression');
+end procedure;
+
+procedure ReadLines(Path: string; BlockBytes: uint64);
+begin
+  using const Input: Native.Reader := File.OpenRead(Path).Unwrap();
+  var Lines: Streams.Lines := Streams.NewLines(BlockBytes).Unwrap();
+
+  Check(
+    Streams.ReadLine(Input, var Lines, 20).Unwrap() = Some('Grüße'),
+    'Decode fragmented UTF-8 and CRLF'
+  );
+  Check(
+    Streams.ReadLine(Input, var Lines, 0).Unwrap() = Some(''),
+    'An empty line is distinct from EOF'
+  );
+  Check(
+    Streams.ReadLine(Input, var Lines, 3) is Error(Fs.IoError.Limit),
+    'Consume an overlong line'
+  );
+  Check(
+    Streams.ReadLine(Input, var Lines, 8) is Error(Fs.IoError.InvalidText),
+    'Consume an invalid UTF-8 line'
+  );
+  Check(
+    Streams.ReadLine(Input, var Lines, 3).Unwrap() = Some('ü'),
+    'Decode a line after invalid text and strip its CR'
+  );
+  Check(
+    Streams.ReadLine(Input, var Lines, 4).Unwrap() = Some('last'),
+    'Read an unterminated line'
+  );
+  Check(Streams.ReadLine(Input, var Lines, 20).Unwrap() = None, 'Return None at EOF');
+  Check(Streams.ReadLine(Input, var Lines, 20).Unwrap() = None, 'EOF can be read repeatedly');
+end procedure;
+
+procedure CheckLines(Base: string);
+begin
+  const Path: string := Base + '/lines.txt';
+  var Content: array of uint8 := ('Grüße'#13#10#10'long'#10).ToUtf8Bytes();
+  Content := Content + [255, 10] + ('ü'#13#10'last').ToUtf8Bytes();
+  discard File.CreateBytes(Path, Content).Unwrap();
+  Check(Streams.NewLines(0) is Error(Fs.IoError.Limit), 'Reject a zero-byte buffer');
+  for Size: uint64 in [cast 1 as uint64, 3, 64] do
+    ReadLines(Path, Size);
+  end for;
+end procedure;
+
+function ReadOnlyTemp(Base: string): string;
+begin
+  using const Entry: Native.Temporary := Temp.CreateDirectory(Base, 'readonly-').Unwrap();
+  const Path: string := Temp.Path(Entry).Unwrap();
+  discard Dir.Create(Path + '/nested').Unwrap();
+  discard File.WriteBytes(Path + '/nested/data', [1]).Unwrap();
+  discard Fs.SetAttribute(Path + '/nested/data', Fs.Attribute.ReadOnly, true, false).Unwrap();
+  if Paths.NativeStyle() = Paths.Style.Posix then
+    discard Fs.SetAttribute(Path + '/nested', Fs.Attribute.ReadOnly, true, false).Unwrap();
+  end if;
+
+  return Path;
+end function;
+
+procedure CheckTemp(Base: string);
+begin
+  var OldPath: string := '';
+  const Relocated: string := Base + '/relocated';
+  begin
+    using const Entry: Native.Temporary := Temp.CreateDirectory(Base, 'replaced-').Unwrap();
+    OldPath := Temp.Path(Entry).Unwrap();
+    discard Dir.Move(OldPath, Relocated).Unwrap();
+    discard Dir.Create(OldPath).Unwrap();
+    discard File.WriteText(OldPath + '/sentinel', 'preserve').Unwrap();
+    Check(
+      Temp.Keep(Entry) is Error(Fs.IoError.NotFound),
+      'Reject retention of a replacement entry'
+    );
+  end;
+
+  Check(Fs.Exists(Relocated).Unwrap(), 'The moved original remains at its new path');
+  Check(
+    File.ReadText(OldPath + '/sentinel').Unwrap() = 'preserve',
+    'Cleanup must preserve the replacement tree'
+  );
+
+  var Kept: string := '';
+  begin
+    using const Entry: Native.Temporary := Temp.CreateFile(Base, 'kept-').Unwrap();
+    Kept := Temp.Keep(Entry).Unwrap();
+  end;
+
+  Check(Fs.Exists(Kept).Unwrap(), 'Keep disarms cleanup');
+
+  const Published: string := Base + '/published.bin';
+  begin
+    using const Entry: Native.Temporary := Temp.CreateFile(Base, 'publish-').Unwrap();
+    const Scratch: string := Temp.Path(Entry).Unwrap();
+    discard File.WriteBytes(Scratch, [42]).Unwrap();
+    Check(
+      Temp.Publish(Entry, Kept) is Error(Fs.IoError.AlreadyExists),
+      'Publish preserves an existing destination'
+    );
+    Check(File.ReadBytes(Scratch).Unwrap() = [42], 'Failed publication keeps the temporary file');
+    const Actual: string := Temp.Publish(Entry, Published).Unwrap();
+    Check(Temp.Path(Entry).Unwrap() = Actual, 'Path follows a successful publication');
+    Check(not Fs.Exists(Scratch).Unwrap(), 'Publication releases the old pathname');
+  end;
+
+  Check(File.ReadBytes(Published).Unwrap() = [42], 'Published contents survive release');
+  Check(not Fs.Exists(ReadOnlyTemp(Base)).Unwrap(), 'Cleanup removes owned read-only descendants');
+end procedure;
+
+procedure CheckDurableReplacement(Base: string);
+begin
+  const Destination: string := Base + '/large-replacement.bin';
+  const OldAlias: string := Base + '/old-alias.bin';
+  discard File.WriteBytes(Destination, [1, 3]).Unwrap();
+  discard Links.CreateHard(OldAlias, Destination).Unwrap();
+  using const Staged: Native.Temporary := Temp.CreateFile(Base, 'replacement-').Unwrap();
+  const StagePath: string := Temp.Path(Staged).Unwrap();
+  const Chunk: array of uint8 := array.CreateFilled(8192, cast 211 as uint8);
+  begin
+    using const Output: Native.Reader := File.OpenWrite(
+      StagePath,
+      File.WriteMode.Update,
+      File.LinkPolicy.Reject
+    ).Unwrap();
+    for Block: int64 := 1 to 128 do
+      Check(File.WriteChunk(Output, Chunk).Unwrap() = 8192, 'Write one staged block');
+    end for;
+  end;
+
+  Check(
+    Temp.PublishReplacingDurable(Staged, Base + '/missing-target') is Error(Fs.IoError.NotFound),
+    'Failed publication keeps the staged file'
+  );
+  Check(
+    Temp.PublishReplacingDurable(Staged, StagePath) is Error(Fs.IoError.AlreadyExists),
+    'Publication rejects replacing the staged file with itself'
+  );
+  Check(Fs.Stat(StagePath).Unwrap().Size = 1048576, 'Stage size remains after failed publication');
+  const Published: string := Temp.PublishReplacingDurable(Staged, Destination).Unwrap();
+  Check(Temp.Path(Staged).Unwrap() = Published, 'Publication updates the owned path');
+  Check(not Fs.Exists(StagePath).Unwrap(), 'Publication removes the old temporary name');
+  Check(
+    File.ReadBytes(OldAlias).Unwrap() = [1, 3],
+    'An alias of the replaced entry keeps the original bytes'
+  );
+  using const Input: Native.Reader := File.OpenRead(Destination).Unwrap();
+  Check(File.Size(Input).Unwrap() = 1048576, 'Publish all staged bytes');
+  discard File.Seek(Input, 1048575).Unwrap();
+  Check(File.ReadChunk(Input, 1).Unwrap() = [211], 'Read the last staged byte');
+end procedure;
+
+procedure CheckFailedStages(Base: string);
+begin
+  const Source: string := Base + '/copy-source.bin';
+  const Target: string := Base + '/copy-target.bin';
+  discard File.WriteBytes(Source, [3, 5, 8]).Unwrap();
+  discard File.WriteBytes(Target, [13]).Unwrap();
+  const Names: int64 := Dir.List(Base).Unwrap().Length();
+
+  Check(
+    File.CreateBytesDurable(Target, [21]) is Error(Fs.IoError.AlreadyExists),
+    'Durable create keeps an existing file'
+  );
+  Check(
+    File.Copy(Source, Target) is Error(Fs.IoError.AlreadyExists),
+    'Copy keeps an existing file'
+  );
+  Check(Dir.List(Base).Unwrap().Length() = Names, 'Failed publication removes its stages');
+  Check(File.ReadBytes(Target).Unwrap() = [13], 'Failed publication keeps the original bytes');
+  Check(File.CopyReplacing(Source, Target).Unwrap(), 'Replace the file with a copy');
+  Check(File.ReadBytes(Target).Unwrap() = [3, 5, 8], 'Publish the full copy');
+end procedure;
+
+procedure CheckCopyMetadata(Base: string);
+begin
+  const Source: string := Base + '/rights-source';
+  const Target: string := Base + '/rights-copy';
+  const Item: string := Source + '/nested/item';
+  discard Dir.CreateAll(Source + '/nested').Unwrap();
+  discard File.WriteBytes(Item, [11]).Unwrap();
+  const Windows: boolean := Paths.NativeStyle() = Paths.Style.Windows;
+  if Windows then
+    Check(
+      Fs.SetAttribute(Item, Fs.Attribute.Hidden, true, false).Unwrap(),
+      'Set a hidden attribute for the copy'
+    );
+  else
+    Check(
+      Fs.SetAttribute(Item, Fs.Attribute.Executable, true, false).Unwrap(),
+      'Set executable access for the copy'
+    );
+  end if;
+
+  Check(
+    Fs.SetAttribute(Item, Fs.Attribute.ReadOnly, true, false).Unwrap(),
+    'Set read-only before copying'
+  );
+  Check(Links.CreateHard(Source + '/alias', Item).Unwrap(), 'Create an alias at a different depth');
+
+  const Options: Dir.CopyOptions := Dir.CopyOptions(
+    PreservePermissions := true,
+    PreserveAttributes := true,
+    PreserveHardLinks := true
+  );
+  Check(
+    Dir.CopyTreeWith(Source, Target, Options).Unwrap(),
+    'Copy access permissions and hard-link relationships'
+  );
+  const First: Fs.EntryInfo := Fs.Stat(Target + '/nested/item').Unwrap();
+  const Second: Fs.EntryInfo := Fs.Stat(Target + '/alias').Unwrap();
+  Check(
+    (First.Identity = Second.Identity) and (First.LinkCount = 2),
+    'Both copied paths name one copied file'
+  );
+  Check(First.Identity <> Fs.Stat(Item).Unwrap().Identity, 'The copy has its own identity');
+  Check(First.Attributes.ReadOnly, 'Preserve read-only metadata');
+  if Windows then
+    Check(First.Attributes.Hidden, 'Preserve the Windows hidden flag');
+  else
+    Check(First.Attributes.Executable = Some(true), 'Preserve executable access permissions');
+  end if;
+
+  discard Fs.SetAttribute(Item, Fs.Attribute.ReadOnly, false, false).Unwrap();
+  discard Fs.SetAttribute(Target + '/alias', Fs.Attribute.ReadOnly, false, false).Unwrap();
+end procedure;
+
+procedure CheckRestrictedCopy(Base: string);
+begin
+  const Source: string := Base + '/restricted-source';
+  const Target: string := Base + '/restricted-copy';
+  const Item: string := Source + '/item';
+  discard Dir.Create(Source).Unwrap();
+  discard File.CreateBytes(Item, [19]).Unwrap();
+  discard Fs.SetAttribute(Item, Fs.Attribute.Hidden, true, false).Unwrap();
+  const Setup: Children.RunOutput := Children.Run(
+    'icacls.exe', [Paths.Normalize(Item, Paths.Style.Windows), '/deny', '*S-1-1-0:(WA)'],
+    Children.RunLimits()
+  ).Unwrap();
+  Check(Setup.Status = Children.ExitStatus.Exited(0), 'Deny writes to the fixture attributes');
+  Check(
+    Fs.SetAttribute(Item, Fs.Attribute.Hidden, false, false) is Error(Fs.IoError.AccessDenied),
+    'The source DACL denies attribute writes'
+  );
+
+  const Options: Dir.CopyOptions := Dir.CopyOptions(
+    PreservePermissions := true,
+    PreserveAttributes := true
+  );
+  Check(
+    Dir.CopyTreeWith(Source, Target, Options) is Ok(true),
+    'Copy attributes with a restrictive DACL'
+  );
+  const Copied: string := Target + '/item';
+  Check(
+    Fs.Stat(Copied).Unwrap().Attributes.Hidden,
+    'Preserve the hidden attribute under a restrictive DACL'
+  );
+  Check(
+    Fs.SetAttribute(Copied, Fs.Attribute.Hidden, false, false) is Error(Fs.IoError.AccessDenied),
+    'The copied DACL denies attribute writes'
+  );
+end procedure;
+
+procedure CheckTree(Base: string);
+begin
+  const Source: string := Base + '/tree';
+  const Target: string := Source + '/copy';
+  const Item: string := Source + '/src/nested/test.fpas';
+  discard Dir.CreateAll(Source + '/src/nested').Unwrap();
+  discard File.WriteText(Item, 'nested').Unwrap();
+  discard File.WriteText(Source + '/src/top.fpas', 'top').Unwrap();
+  const Time: Fs.FileTime := Fs.FileTime(Seconds := 1600000000, Nanoseconds := 250000000);
+  Check(Fs.SetTime(Item, Fs.TimeField.Modified, Time, false).Unwrap(), 'Set a modification time');
+
+  Check(
+    Dir.MatchesPath('src/top.fpas', 'src/**/*.fpas', Paths.Style.Posix),
+    'Double star matches zero directories'
+  );
+  Check(
+    Dir.MatchesPath('src'#92'nested'#92'test.fpas', 'src/**/*.fpas', Paths.Style.Windows),
+    'A relative glob accepts native Windows separators'
+  );
+  Check(
+    not Dir.MatchesPath('src/nested/test.fpas', 'src/*.fpas', Paths.Style.Posix),
+    'A single star stays within one component'
+  );
+  Check(
+    Dir.MatchesPath('src//ä/一/ü.fpas', 'src/**/一/?.fpas', Paths.Style.Posix),
+    'Skip redundant separators and match complete Unicode scalars'
+  );
+  Check(
+    not Dir.MatchesPath('src'#92'ü.fpas', 'src/?.fpas', Paths.Style.Posix),
+    'A POSIX backslash stays inside its component'
+  );
+  begin
+    using const Scan: Native.DirectoryCursor := Dir.OpenTree(Source).Unwrap();
+    case Dir.Next(Scan).Unwrap() of
+      when Some(const Entry: Dir.Entry):
+        Check(Entry.Name = 'src', 'Yield directory before descent');
+      when None:
+        panic('Expected the source directory');
+    end case;
+
+    Check(Dir.SkipDescendants(Scan).Unwrap(), 'Skip the pending subtree');
+    Check(Dir.Next(Scan).Unwrap() = None, 'Skipped descendants are absent');
+  end;
+
+  begin
+    using const Scan: Native.DirectoryCursor := Dir.OpenTree(Source).Unwrap();
+    var Count: int64 := 0;
+    while Dir.NextMatchingPath(Scan, 'src/**/*.fpas').Unwrap() <> None do
+      Count := Count + 1;
+    end while;
+
+    Check(Count = 2, 'The path filter visits matching files at both depths');
+  end;
+
+  Check(
+    Dir.CopyTreeWith(Source, Target, Dir.CopyOptions(PreserveTimes := true)).Unwrap(),
+    'Copy inside the source without re-entering staging'
+  );
+  const Copied: string := Target + '/src/nested/test.fpas';
+  Check(File.ReadText(Copied).Unwrap() = 'nested', 'Nested file copied');
+  Check(Fs.Stat(Copied).Unwrap().ModifiedAt = Some(Time), 'Preserve copied file time');
+  Check(not Fs.Exists(Target + '/copy').Unwrap(), 'Exclude the staging subtree');
+end procedure;
+
+procedure CheckMetadataAndRoot(Base: string);
+begin
+  const Working: string := Base + '/anchor';
+  discard Dir.CreateAll(Working + '/folder').Unwrap();
+  using const Root: Native.Reader := File.OpenRoot(Working).Unwrap();
+
+  Check(
+    File.OpenReadAt(Root, '../escape') is Error(Fs.IoError.InvalidPath),
+    'Reject a parent component'
+  );
+  Check(
+    File.OpenReadAt(Root, '/absolute') is Error(Fs.IoError.InvalidPath),
+    'Reject absolute input'
+  );
+  Check(
+    File.OpenReadAt(Root, 'folder//bad') is Error(Fs.IoError.InvalidPath),
+    'Reject empty components'
+  );
+  Check(
+    File.OpenReadAt(Root, 'folder/a:alternate') is Error(Fs.IoError.InvalidPath),
+    'Reject alternate stream syntax'
+  );
+  begin
+    using const Output: Native.Reader := File.OpenWriteAt(
+      Root,
+      'folder/ok',
+      File.WriteMode.CreateNew
+    ).Unwrap();
+    Check(File.WriteAll(Output, [1, 5]).Unwrap() = 2, 'Write through a directory anchor');
+  end;
+
+  begin
+    using const Input: Native.Reader := File.OpenReadAt(Root, 'folder/ok').Unwrap();
+    Check(File.ReadChunk(Input, 2).Unwrap() = [1, 5], 'Read through a directory anchor');
+  end;
+  const Path: string := Working + '/folder/ok';
+  const Time: Fs.FileTime := Fs.FileTime(Seconds := 1600000000, Nanoseconds := 125000000);
+  Check(Fs.SetTime(Path, Fs.TimeField.Accessed, Time, false).Unwrap(), 'Set access time');
+  Check(Fs.Stat(Path).Unwrap().AccessedAt = Some(Time), 'Access time round trip');
+  Check(Fs.SetAttribute(Path, Fs.Attribute.ReadOnly, true, false).Unwrap(), 'Enable read-only');
+  Check(Fs.Stat(Path).Unwrap().Attributes.ReadOnly, 'Read-only attribute round trip');
+  Check(
+    Fs.SetAttribute(Path, Fs.Attribute.ReadOnly, false, false).Unwrap(),
+    'Restore write permission'
+  );
+  if Paths.NativeStyle() = Paths.Style.Windows then
+    Check(
+      Fs.SetAttribute(Path, Fs.Attribute.Hidden, true, false).Unwrap(),
+      'Set the Windows hidden flag'
+    );
+    Check(Fs.Stat(Path).Unwrap().Attributes.Hidden, 'Report the hidden flag');
+    Check(
+      Fs.SetAttribute(Path, Fs.Attribute.Hidden, false, false).Unwrap(),
+      'Clear the Windows hidden flag'
+    );
+    Check(not Fs.Stat(Path).Unwrap().Attributes.Hidden, 'The hidden flag was cleared');
+  end if;
+  const Planned: string := Resolve.Planned(Working + '/folder/future/new.bin').Unwrap();
+  const Physical: string := Paths.Canonical(Working + '/folder').Unwrap();
+  Check(
+    Paths.RelativeTo(Physical, Planned, Paths.NativeStyle()) = Some('future/new.bin'),
+    'Resolve the physical parent of a planned path'
+  );
+
+  const Missing: string := Working + '/missing';
+  case File.OpenRead(Missing) of
+    when Error(const Failure: Fs.IoError):
+      const Detail: Fs.IoDiagnostic := Fs.Describe('File.OpenRead', Missing, Failure);
+      Check(Detail.Cause = Fs.IoError.NotFound, 'Preserve the error tag');
+      Check(Detail.Operation = 'File.OpenRead', 'Preserve the caller operation');
+      Check(Detail.Path = Missing, 'Preserve the caller path');
+      Check(Detail.NativeCode <> None, 'Preserve the operating system code');
+    when Ok(_):
+      panic('Unexpected successful open');
+  end case;
+
+  Check(
+    Fs.Describe('validate', Missing, Fs.IoError.Limit).NativeCode = None,
+    'A constructed portable error has no native code'
+  );
+  Check(
+    Resolve.Planned(Path + '/impossible') is Error(Fs.IoError.WrongType),
+    'A regular file cannot be a planned path ancestor'
+  );
+
+  Check(
+    Fs.StatAt(Root, 'folder/ok').Unwrap().Kind = Fs.EntryKind.RegularFile,
+    'Stat a file relative to the root handle'
+  );
+  Check(Dir.ListAt(Root, '').Unwrap() = ['folder'], 'List the root handle itself');
+  Check(Dir.ListAt(Root, '').Unwrap() = ['folder'], 'List the root again from the start');
+  Check(Dir.ListAt(Root, 'folder').Unwrap() = ['ok'], 'List a directory below the root handle');
+  Check(Dir.CreateAt(Root, 'folder/sub').Unwrap(), 'Create a directory below the root handle');
+  Check(
+    Dir.CreateAt(Root, 'folder/sub') is Error(Fs.IoError.AlreadyExists),
+    'Relative mkdir is exclusive'
+  );
+  Check(
+    Dir.DeleteAt(Root, 'folder') is Error(Fs.IoError.NotEmpty),
+    'A relative directory deletion must be empty'
+  );
+  Check(
+    File.DeleteAt(Root, 'folder/sub') is Error(Fs.IoError.WrongType),
+    'File deletion rejects directories'
+  );
+  Check(
+    File.MoveAt(Root, 'folder/ok', 'folder/sub') is Error(Fs.IoError.AlreadyExists),
+    'Relative move preserves an occupied destination'
+  );
+  Check(
+    File.MoveAt(Root, 'folder/ok', 'folder/sub/moved').Unwrap(),
+    'Move a file across parents below the root'
+  );
+  Check(
+    Fs.StatAt(Root, 'folder/ok') is Error(Fs.IoError.NotFound),
+    'The old relative name is absent'
+  );
+  Check(File.MoveAt(Root, 'folder/sub/moved', 'folder/ok').Unwrap(), 'Restore the relative path');
+  Check(Dir.DeleteAt(Root, 'folder/sub').Unwrap(), 'Remove the empty directory');
+  Check(
+    File.DeleteAt(Root, 'folder/../folder/ok') is Error(Fs.IoError.InvalidPath),
+    'Relative delete rejects dot components'
+  );
+
+  const Relocated: string := Base + '/relocated-anchor';
+  Check(
+    Dir.Move(Working, Relocated).Unwrap(),
+    'Move the original base while the root handle is open'
+  );
+  discard Dir.CreateAll(Working + '/folder').Unwrap();
+  discard File.CreateBytes(Path, [7]).Unwrap();
+  using const Original: Native.Reader := File.OpenReadAt(Root, 'folder/ok').Unwrap();
+  Check(
+    File.ReadChunk(Original, 2).Unwrap() = [1, 5],
+    'The handle stays anchored after a path replacement'
+  );
+  Check(
+    Fs.StatAt(Root, 'folder/ok').Unwrap().Size = 2,
+    'Relative metadata still describes the original directory'
+  );
+  Check(File.DeleteAt(Root, 'folder/ok').Unwrap(), 'Delete through the anchored namespace');
+  Check(File.ReadBytes(Path).Unwrap() = [7], 'Relative delete preserves the replacement tree');
+end procedure;
+
+begin
+  using const Scratch: Native.Temporary := Temp.CreateDirectory('.', 'complete-fs-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+
+  CheckHandles(Root);
+  CheckLines(Root);
+  CheckTemp(Root);
+  CheckDurableReplacement(Root);
+  CheckFailedStages(Root);
+  CheckTree(Root);
+  CheckCopyMetadata(Root);
+  if Paths.NativeStyle() = Paths.Style.Windows then
+    CheckRestrictedCopy(Root);
+  end if;
+
+  CheckMetadataAndRoot(Root);
+  const LockPath: string := Root + '/lock';
+  using const Held: Native.FileLock := File.LockWithin(LockPath, 1000).Unwrap();
+  Check(File.LockWithin(LockPath, 0) is Error(Fs.IoError.Busy), 'A zero wait attempts once');
+  Check(File.LockWithin(LockPath, 20) is Error(Fs.IoError.Timeout), 'A busy lock expires');
+end;
+
+end program;
+

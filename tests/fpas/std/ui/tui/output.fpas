@@ -1,0 +1,101 @@
+// [Documentation](../../../../../docs/pascal/std/ui/tui/frames.md#tests)
+
+unit Tests.Fpas.Std.Ui.Tui.Output;
+
+uses Std.Console as Console;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Frames as Frames;
+uses Std.Ui.Tui.Views as Views;
+
+type View = Views.View of int64;
+
+type Frame = Frames.Frame of int64;
+
+const Clear: string := #27'[0m'#27'[2J';
+
+function Draw(Text: string; Size: Console.Dimensions): Frame;
+begin
+  const Root: View := View.Text(Text, Tui.Style());
+  return Frames.Render(Root, Size, None).Unwrap();
+end function;
+
+@Test.Fact
+procedure WritesOnlyChangedRunsAndErasesShortenedText();
+begin
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 6, Rows := 2);
+  const First: Frame := Draw('abcdef'#10'123456', Size);
+  const Next: Frame := Draw('aBCdeF'#10'1234', Size);
+  var Front: Frames.Buffer := Frames.Buffer();
+
+  Assert.Equal(Clear + #27'[1;1Habcdef'#27'[2;1H123456', Frames.Encode(var Front, First, Size));
+  Assert.Equal(#27'[1;2HBC'#27'[1;6HF'#27'[2;5H  ', Frames.Encode(var Front, Next, Size));
+  Assert.Equal('', Frames.Encode(var Front, Next, Size));
+end procedure;
+
+@Test.Fact
+procedure IgnoresNewMessagesButWritesFocusChanges();
+begin
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 5, Rows := 1);
+  const Link: View := View.Link('id', 'Go', 1, Tui.Style());
+  const Other: View := View.Link('id', 'Go', 2, Tui.Style());
+  const Plain: Frame := Frames.Render(Link, Size, None).Unwrap();
+  const Active: Frame := Frames.Render(Link, Size, Some('id')).Unwrap();
+  var Front: Frames.Buffer := Frames.Buffer();
+
+  discard Frames.Encode(var Front, Plain, Size);
+  Assert.Equal('', Frames.Encode(var Front, Frames.Render(Other, Size, None).Unwrap(), Size));
+  Assert.Equal(#27'[1;1H'#27'[0;7mGo'#27'[0m', Frames.Encode(var Front, Active, Size));
+  Assert.Equal(#27'[1;1HGo', Frames.Encode(var Front, Plain, Size));
+end procedure;
+
+@Test.Fact
+procedure RestoresDefaultColorsAcrossUnchangedCells();
+begin
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 5, Rows := 1);
+  const Ink: Tui.Style := Tui.Style(Foreground := Some(Tui.Rgb(Red := 1, Green := 2, Blue := 3)));
+  const Root: View := View.Row([View.Text('A', Ink), View.Text('bcdE', Tui.Style())], Views.Flow());
+  const Next: Frame := Frames.Render(Root, Size, None).Unwrap();
+  var Front: Frames.Buffer := Frames.Buffer();
+
+  discard Frames.Encode(var Front, Draw('abcde', Size), Size);
+  Assert.Equal(
+    #27'[1;1H'#27'[0;38;2;1;2;3mA'#27'[1;5H'#27'[0mE',
+    Frames.Encode(var Front, Next, Size)
+  );
+end procedure;
+
+@Test.Fact
+procedure ReplacesWholeGraphemesAndClearsTheContinuationCell();
+begin
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 4, Rows := 1);
+  const Wide: Frame := Draw('A界B', Size);
+  const Narrow: Frame := Draw('Ae'#769' B', Size);
+  var Front: Frames.Buffer := Frames.Buffer();
+
+  discard Frames.Encode(var Front, Wide, Size);
+  Assert.Equal(#27'[1;2He'#769' ', Frames.Encode(var Front, Narrow, Size));
+  Assert.Equal(#27'[1;2H界', Frames.Encode(var Front, Wide, Size));
+end procedure;
+
+@Test.Fact
+procedure RedrawsWhenTheWindowOrFrameChangesSize();
+begin
+  const Small: Console.Dimensions := Console.Dimensions(Columns := 2, Rows := 1);
+  const Large: Console.Dimensions := Console.Dimensions(Columns := 3, Rows := 1);
+  const Picture: Frame := Draw('x界', Large);
+  var Front: Frames.Buffer := Frames.Buffer();
+
+  Assert.Equal(Clear + #27'[1;1Hx ', Frames.Encode(var Front, Picture, Small));
+  Assert.Equal('', Frames.Encode(var Front, Draw('x語', Large), Small));
+  Assert.Equal(Clear + #27'[1;1Hx界', Frames.Encode(var Front, Picture, Large));
+  Assert.Equal(Clear + #27'[1;1Hx ', Frames.Encode(var Front, Draw('x', Small), Large));
+
+  const Empty: Frame := Draw('', Console.Dimensions(Columns := 0, Rows := 1));
+  Assert.Equal(Clear, Frames.Encode(var Front, Empty, Large));
+  Assert.Equal('', Frames.Encode(var Front, Empty, Large));
+end procedure;
+
+end unit;
+

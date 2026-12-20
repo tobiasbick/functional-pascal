@@ -1,0 +1,55 @@
+// [Documentation](../../../docs/pascal/program-structure/native-heap.md#reference-counts)
+
+program ArcChain;
+
+uses Std.Console as Console;
+uses Std.Memory as Memory;
+
+type Chain = enum
+  // The tail owns no other value.
+  Finish;
+  // Each node owns the previous node and a payload.
+  Link(Previous: Chain; Value: array of int64);
+end enum;
+
+function Build(): Memory.Weak of array of int64;
+begin
+  const Tail: array of int64 := [42];
+  const Watch: Memory.Weak of array of int64 := Memory.Weaken(Tail);
+  var Nodes: Chain := Chain.Link(Chain.Finish, Tail);
+  for Index: int64 := 1 to 100000 do
+    Nodes := Chain.Link(Nodes, [Index]);
+  end for;
+
+  case Memory.Target(Watch) of
+    when Some(const Value: array of int64):
+      if Value[0] <> 42 then
+        panic('Corrupt tail');
+      end if;
+    when None:
+      panic('Released a reachable node');
+  end case;
+
+  case Nodes of
+    when Chain.Finish:
+      panic('Missing links');
+    when Chain.Link(_, const Last: array of int64):
+      if Last[0] <> 100000 then
+        panic('Corrupt head');
+      end if;
+  end case;
+
+  return Watch;
+end function;
+
+begin
+  case Memory.Target(Build()) of
+    when Some(_):
+      panic('A released chain retained its tail');
+    when None:
+      Console.WriteLn('chain-ok');
+  end case;
+end;
+
+end program;
+

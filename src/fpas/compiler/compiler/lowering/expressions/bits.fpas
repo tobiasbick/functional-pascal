@@ -1,0 +1,456 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Bits;
+
+uses Compiler.Image.Numerics as Num;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Image.Types as ImageTypes;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Numerics.Integer as NumInteger;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+type Bound = record
+  public Register: int64 := 0;
+  public Known: boolean := false;
+  public Number: int64 := 0;
+end record;
+
+type Selector = record
+  public IsBit: boolean := false;
+  public Low: Bound := Bound();
+  public High: Bound := Bound();
+  public WidthRegister: int64 := 0;
+  public WidthKnown: boolean := false;
+  public WidthNumber: int64 := 0;
+  public Full: boolean := false;
+  public Checked: boolean := false;
+  public ResultType: int64 := 0;
+  public Working: int64 := 0;
+  public TypeWidth: int64 := 0;
+end record;
+
+function WorkingType(Described: int64): int64;
+begin
+  if TypeSymbols.IsSubrange(Described) then
+    return ImageWire.Int64Type;
+  end if;
+
+  return Described;
+end function;
+
+function AsWorking(Value: int64; Described: int64; Working: int64): int64;
+begin
+  if Described = Working then
+    return Value;
+  end if;
+  const Register: int64 := ImageRoutines.AddRegister(Working);
+  discard ImageRoutines.Emit(ImageWire.OpConvert, Register, Value, 0, 0);
+  return Register;
+end function;
+
+function Finish(Updated: int64; Described: int64; Working: int64): int64;
+begin
+  if Described = Working then
+    return Updated;
+  end if;
+  const Register: int64 := ImageRoutines.AddRegister(Described);
+  discard ImageRoutines.Emit(ImageWire.OpConvert, Register, Updated, 0, 0);
+  return Register;
+end function;
+
+function EmitUnary(Op: int64; Value: int64; Working: int64): int64;
+begin
+  const Register: int64 := ImageRoutines.AddRegister(Working);
+  discard ImageRoutines.Emit(Op, Register, Value, 0, 0);
+  return Register;
+end function;
+
+function EmitBinary(Op: int64; Left: int64; Right: int64; Working: int64): int64;
+begin
+  const Register: int64 := ImageRoutines.AddRegister(Working);
+  discard ImageRoutines.Emit(Op, Register, Left, Right, 0);
+  return Register;
+end function;
+
+procedure TrapWhen(Condition: int64; Working: int64; TypeWidth: int64);
+begin
+  const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Condition, 0, 0, 0);
+  const Jump: int64 := ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 2, Jump);
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  const Zero: int64 := Compound.IntegerRegister(0, Working);
+  const Count: int64 := Compound.IntegerRegister(TypeWidth, Working);
+  discard EmitBinary(ImageWire.OpShr, Zero, Count, Working);
+  ImageRoutines.Patch(Jump, 0, ImageRoutines.CurrentCodeCount);
+end procedure;
+
+procedure ProbeCount(Count: int64; Working: int64);
+begin
+  const Zero: int64 := Compound.IntegerRegister(0, Working);
+  discard EmitBinary(ImageWire.OpShr, Zero, Count, Working);
+end procedure;
+
+function EmitMask(Width: int64; Working: int64): int64;
+begin
+  const Ones: int64 := EmitUnary(
+    ImageWire.OpBitNot,
+    Compound.IntegerRegister(0, Working),
+    Working
+  );
+  const Shifted: int64 := EmitBinary(ImageWire.OpShl, Ones, Width, Working);
+  return EmitUnary(ImageWire.OpBitNot, Shifted, Working);
+end function;
+
+procedure TrapUnlessFits(Written: int64; Count: int64; Sel: Selector);
+begin
+  if Sel.Checked then
+    return;
+  end if;
+  const Shifted: int64 := EmitBinary(ImageWire.OpShr, Written, Count, Sel.Working);
+  const Zero: int64 := Compound.IntegerRegister(0, Sel.Working);
+  TrapWhen(Compound.CompareRegisters(Shifted, Zero, 1), Sel.Working, Sel.TypeWidth);
+end procedure;
+
+function CompileBound(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  BoundId: int64;
+  Working: int64;
+  TypeWidth: int64
+): Bound;
+begin
+  const IndexType: int64 := ImageTypes.StorageType(Working);
+  Val.Expected := IndexType;
+  CompileExpression(Tree, BoundId);
+  Val.CoerceSubrange(IndexType);
+  Val.ExpectType(IndexType, 'Bit index has a different type');
+  var Known: boolean := false;
+  var Number: int64 := 0;
+  if Val.ResultLiteral then
+    case NumInteger.TryInt64(Val.LiteralData) of
+      when None:
+        Origin.FailAt(Val.LiteralPosition, 'Bit index is outside the integer width');
+      when Some(const Ordinal: int64):
+        if (Ordinal < 0) or (Ordinal >= TypeWidth) then
+          Origin.FailAt(Val.LiteralPosition, 'Bit index is outside the integer width');
+        end if;
+
+        Known := true;
+        Number := Ordinal;
+    end case;
+  end if;
+  var Register: int64 := Val.ResultRegister;
+  if IndexType <> Working then
+    const Wrapped: int64 := ImageRoutines.AddRegister(Working);
+    discard ImageRoutines.Emit(ImageWire.OpConvert, Wrapped, Register, 0, 0);
+    Register := Wrapped;
+  end if;
+
+  return Bound(
+    Register := Compound.CopyRegister(Register, Working),
+    Known := Known,
+    Number := Number
+  );
+end function;
+
+function ByteBit(Bytes: array of uint8; Bit: int64): int64;
+begin
+  if Bit div 8 >= Bytes.Length() then
+    return 0;
+  end if;
+  var Rest: int64 := cast Bytes[Bit div 8] as int64;
+  var I: int64 := 0;
+  while I < Bit mod 8 do
+    Rest := Rest div 2;
+    I := I + 1;
+  end while;
+
+  return Rest mod 2;
+end function;
+
+function LiteralExceeds(
+  Lit: NumLiteral.LiteralSpec;
+  IntegerType: int64;
+  SliceWidth: int64;
+  TypeWidth: int64
+): boolean;
+begin
+  case Num.EncodeConstant(Lit, IntegerType, false) of
+    when None:
+      return true;
+    when Some(const Bytes: array of uint8):
+      var Bit: int64 := SliceWidth;
+      while Bit < TypeWidth do
+        if ByteBit(Bytes, Bit) = 1 then
+          return true;
+        end if;
+
+        Bit := Bit + 1;
+      end while;
+
+      return false;
+  end case;
+end function;
+
+function LowerSelector(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Described: int64
+): Selector;
+begin
+  const Working: int64 := WorkingType(Described);
+  const TypeWidth: int64 := NumInteger.BitWidth(ImageTypes.StorageType(Described));
+  const LowId: int64 := Syntax.Read(Tree, Item.FirstChild).NextSibling;
+  const Low: Bound := CompileBound(CompileExpression, Tree, LowId, Working, TypeWidth);
+  var High: Bound := Low;
+  const IsBit: boolean := Item.Tag = Nodes.Kind.Index;
+  if not IsBit then
+    High := CompileBound(CompileExpression, Tree, Item.LastChild, Working, TypeWidth);
+    if Low.Known and High.Known and (Low.Number > High.Number) then
+      Origin.FailAt(Item.StartByte, 'Bit range is empty');
+    end if;
+  end if;
+
+  var Sel: Selector := Selector(
+    IsBit := IsBit,
+    Low := Low,
+    High := High,
+    Working := Working,
+    TypeWidth := TypeWidth
+  );
+  if IsBit then
+    Sel.ResultType := ImageWire.BooleanType;
+    if not Low.Known then
+      ProbeCount(Low.Register, Working);
+    end if;
+
+    return Sel;
+  end if;
+
+  if TypeSymbols.IsSubrange(Described) then
+    Sel.ResultType := Working;
+  else
+    Sel.ResultType := Described;
+  end if;
+
+  if Low.Known and High.Known then
+    Sel.WidthNumber := High.Number - Low.Number + 1;
+    Sel.WidthKnown := true;
+    Sel.Full := Sel.WidthNumber = TypeWidth;
+    Sel.WidthRegister := Compound.IntegerRegister(Sel.WidthNumber, Working);
+    return Sel;
+  end if;
+
+  if not Low.Known then
+    ProbeCount(Low.Register, Working);
+  end if;
+
+  if not High.Known then
+    ProbeCount(High.Register, Working);
+  end if;
+  const Above: int64 := Compound.CompareRegisters(Low.Register, High.Register, 4);
+  TrapWhen(Above, Working, TypeWidth);
+  const Diff: int64 := EmitBinary(ImageWire.OpSub, High.Register, Low.Register, Working);
+  Sel.WidthRegister := EmitBinary(
+    ImageWire.OpAdd,
+    Diff,
+    Compound.IntegerRegister(1, Working),
+    Working
+  );
+  return Sel;
+end function;
+
+function MaskedExtract(Value: int64; Sel: Selector): int64;
+begin
+  const Shifted: int64 := EmitBinary(ImageWire.OpShr, Value, Sel.Low.Register, Sel.Working);
+  const Mask: int64 := EmitMask(Sel.WidthRegister, Sel.Working);
+  return EmitBinary(ImageWire.OpBitAnd, Shifted, Mask, Sel.Working);
+end function;
+
+function Extract(Value: int64; Sel: Selector): int64;
+begin
+  if Sel.Full then
+    return Value;
+  end if;
+
+  if Sel.WidthKnown then
+    return MaskedExtract(Value, Sel);
+  end if;
+  const Limit: int64 := Compound.IntegerRegister(Sel.TypeWidth, Sel.Working);
+  const IsFull: int64 := Compound.CompareRegisters(Sel.WidthRegister, Limit, 0);
+  const Chosen: int64 := ImageRoutines.AddRegister(Sel.Working);
+  const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, IsFull, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  discard ImageRoutines.Emit(ImageWire.OpCopy, Chosen, Value, 0, 0);
+  const Jump: int64 := ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+  const Masked: int64 := MaskedExtract(Value, Sel);
+  discard ImageRoutines.Emit(ImageWire.OpCopy, Chosen, Masked, 0, 0);
+  ImageRoutines.Patch(Jump, 0, ImageRoutines.CurrentCodeCount);
+  return Chosen;
+end function;
+
+function ReadBit(Value: int64; Sel: Selector): int64;
+begin
+  const Shifted: int64 := EmitBinary(ImageWire.OpShr, Value, Sel.Low.Register, Sel.Working);
+  const Masked: int64 := EmitBinary(
+    ImageWire.OpBitAnd,
+    Shifted,
+    Compound.IntegerRegister(1, Sel.Working),
+    Sel.Working
+  );
+  return Compound.CompareRegisters(Masked, Compound.IntegerRegister(1, Sel.Working), 0);
+end function;
+
+function InsertBit(Value: int64; Sel: Selector; Flag: int64): int64;
+begin
+  const Mask: int64 := EmitBinary(
+    ImageWire.OpShl,
+    Compound.IntegerRegister(1, Sel.Working),
+    Sel.Low.Register,
+    Sel.Working
+  );
+  const WithBit: int64 := EmitBinary(ImageWire.OpBitOr, Value, Mask, Sel.Working);
+  const Without: int64 := EmitBinary(
+    ImageWire.OpBitAnd,
+    Value,
+    EmitUnary(ImageWire.OpBitNot, Mask, Sel.Working),
+    Sel.Working
+  );
+  const Chosen: int64 := ImageRoutines.AddRegister(Sel.Working);
+  const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Flag, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  discard ImageRoutines.Emit(ImageWire.OpCopy, Chosen, WithBit, 0, 0);
+  const Jump: int64 := ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+  discard ImageRoutines.Emit(ImageWire.OpCopy, Chosen, Without, 0, 0);
+  ImageRoutines.Patch(Jump, 0, ImageRoutines.CurrentCodeCount);
+  return Chosen;
+end function;
+
+function InsertPartial(Value: int64; Sel: Selector; Written: int64): int64;
+begin
+  TrapUnlessFits(Written, Sel.WidthRegister, Sel);
+  const Mask: int64 := EmitMask(Sel.WidthRegister, Sel.Working);
+  const Field: int64 := EmitBinary(ImageWire.OpShl, Mask, Sel.Low.Register, Sel.Working);
+  const Cleared: int64 := EmitBinary(
+    ImageWire.OpBitAnd,
+    Value,
+    EmitUnary(ImageWire.OpBitNot, Field, Sel.Working),
+    Sel.Working
+  );
+  const Incoming: int64 := EmitBinary(ImageWire.OpBitAnd, Written, Mask, Sel.Working);
+  const Placed: int64 := EmitBinary(ImageWire.OpShl, Incoming, Sel.Low.Register, Sel.Working);
+  return EmitBinary(ImageWire.OpBitOr, Cleared, Placed, Sel.Working);
+end function;
+
+function Insert(Value: int64; Sel: Selector; Written: int64): int64;
+begin
+  if Sel.IsBit then
+    return InsertBit(Value, Sel, Written);
+  end if;
+
+  if Sel.Full then
+    return Written;
+  end if;
+
+  if Sel.WidthKnown then
+    return InsertPartial(Value, Sel, Written);
+  end if;
+  const Limit: int64 := Compound.IntegerRegister(Sel.TypeWidth, Sel.Working);
+  const IsFull: int64 := Compound.CompareRegisters(Sel.WidthRegister, Limit, 0);
+  const Chosen: int64 := ImageRoutines.AddRegister(Sel.Working);
+  const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, IsFull, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  discard ImageRoutines.Emit(ImageWire.OpCopy, Chosen, Written, 0, 0);
+  const Jump: int64 := ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0);
+  ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);
+  const Partial: int64 := InsertPartial(Value, Sel, Written);
+  discard ImageRoutines.Emit(ImageWire.OpCopy, Chosen, Partial, 0, 0);
+  ImageRoutines.Patch(Jump, 0, ImageRoutines.CurrentCodeCount);
+  return Chosen;
+end function;
+
+function Apply(Value: int64; Selectors: array of Selector; Index: int64; Rhs: int64): int64;
+begin
+  const Sel: Selector := Selectors[Index];
+  if Index = Selectors.Length() - 1 then
+    return Insert(Value, Sel, Rhs);
+  end if;
+  const Updated: int64 := Apply(Extract(Value, Sel), Selectors, Index + 1, Rhs);
+  return Insert(Value, Sel, Updated);
+end function;
+
+// Compile integer bit or slice node Item in Tree and publish a boolean or the slice type.
+public procedure Read(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Item: Nodes.Node;
+  Value: int64;
+  Described: int64
+);
+begin
+  const Sel: Selector := LowerSelector(CompileExpression, Tree, Item, Described);
+  const Current: int64 := AsWorking(Value, Described, Sel.Working);
+  if Sel.IsBit then
+    Val.SetResult(ReadBit(Current, Sel), ImageWire.BooleanType);
+  else
+    Val.SetResult(Extract(Current, Sel), Sel.ResultType);
+  end if;
+end procedure;
+
+// Compile the bit suffixes SelectorIds and the assigned value RhsId.
+// Return the updated integer.
+public function Update(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  SelectorIds: array of int64;
+  RhsId: int64;
+  Base: int64;
+  Described: int64
+): int64;
+begin
+  var Selectors: array of Selector := [];
+  var CurrentDescribed: int64 := Described;
+  for SelectorId: int64 in SelectorIds do
+    const Item: Nodes.Node := Syntax.Read(Tree, SelectorId);
+    if not TypeSymbols.IsInteger(ImageTypes.StorageType(CurrentDescribed)) then
+      Origin.FailAt(Item.StartByte, 'A bit value cannot be indexed');
+    end if;
+    const Sel: Selector := LowerSelector(CompileExpression, Tree, Item, CurrentDescribed);
+    Selectors := Selectors + [Sel];
+    CurrentDescribed := Sel.ResultType;
+  end for;
+
+  Val.Expected := CurrentDescribed;
+  CompileExpression(Tree, RhsId);
+  Val.CoerceSubrange(CurrentDescribed);
+  Val.ExpectType(CurrentDescribed, 'Assigned value has a different type');
+
+  var Last: Selector := Selectors[Selectors.Length() - 1];
+  if Last.IsBit or Last.Full then
+    Last.Checked := true;
+  elsif Last.WidthKnown and Val.ResultLiteral
+    and LiteralExceeds(Val.LiteralData, Last.ResultType, Last.WidthNumber, Last.TypeWidth)
+  then
+    Origin.FailAt(Val.LiteralPosition, 'Value does not fit the selected bits');
+  elsif Last.WidthKnown and Val.ResultLiteral then
+    Last.Checked := true;
+  end if;
+
+  Selectors[Selectors.Length() - 1] := Last;
+
+  const Working: int64 := WorkingType(Described);
+  const Current: int64 := AsWorking(Base, Described, Working);
+  return Finish(Apply(Current, Selectors, 0, Val.ResultRegister), Described, Working);
+end function;
+
+end unit;
+

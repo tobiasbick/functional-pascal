@@ -1,0 +1,233 @@
+// [Documentation](../../../../docs/pascal/std/execution/tasks.md#verification)
+
+program TasksContract;
+
+uses Std.Console as Console;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Temp as Temp;
+
+type Fault = error
+  Refused;
+end error;
+
+type Guard = record
+  release procedure Release(Self: Guard);
+  begin
+    Console.Write('released;');
+  end procedure;
+end record;
+
+// Return an effect that returns twice Value.
+function Double(Value: int64): function(Environment: string): result of (int64, Fault);
+  function Execute(Directory: string): result of (int64, Fault);
+  begin
+    return Ok(Value * 2);
+  end function;
+
+begin
+  return Execute;
+end function;
+
+// Return an effect that fails with an expected error.
+function Refuse(): function(Environment: string): result of (int64, Fault);
+  function Execute(Directory: string): result of (int64, Fault);
+  begin
+    return Error(Fault.Refused);
+  end function;
+
+begin
+  return Execute;
+end function;
+
+// Return an effect that holds a guard, writes marker Name, and runs until it is cancelled.
+function Spin(Name: string): function(Environment: string): result of (int64, Fault);
+  function Execute(Directory: string): result of (int64, Fault);
+  begin
+    using const Held: Guard := Guard();
+    discard Fs.WriteBytes(Directory + '/' + Name, []).Unwrap();
+    var Turns: int64 := 0;
+    while Turns >= 0 do
+      Turns := Turns + 1;
+    end while;
+
+    return Ok(Turns);
+  end function;
+
+begin
+  return Execute;
+end function;
+
+// Wait until the task that writes marker Name holds its guard.
+procedure AwaitMarker(Directory: string; Name: string);
+begin
+  while not Fs.Stat(Directory + '/' + Name).IsOk() do
+    null;
+  end while;
+end procedure;
+
+// Join Task and return its outcome. The task must not be cancelled.
+function Await(Task: Tasks.Handle of (int64, Fault)): result of (int64, Fault);
+begin
+  case Tasks.Join(Task) of
+    when Some(const Outcome: result of (int64, Fault)):
+      return Outcome;
+    when None:
+      null;
+  end case;
+
+  panic('A joined task should not be cancelled');
+end function;
+
+function Joins(Within: Tasks.Scope; Directory: string): result of (int64, Fault);
+begin
+  const First: Tasks.Handle of (int64, Fault) := Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Double(1)(Directory);
+    end function
+  );
+  const Second: Tasks.Handle of (int64, Fault) := Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Double(2)(Directory);
+    end function
+  );
+  const Failed: Tasks.Handle of (int64, Fault) := Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Refuse()(Directory);
+    end function
+  );
+  if Tasks.Join(Failed) <> Some(Error(Fault.Refused)) then
+    panic('An expected error should stay in its handle');
+  end if;
+
+  const Left: int64 := try Await(First);
+  const Right: int64 := try Await(Second);
+  return Ok(Left + Right);
+end function;
+
+function Cancels(Within: Tasks.Scope; Directory: string): result of (int64, Fault);
+begin
+  const Endless: Tasks.Handle of (int64, Fault) := Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Spin('cancel')(Directory);
+    end function
+  );
+  const Queued: Tasks.Handle of (int64, Fault) := Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Double(5)(Directory);
+    end function
+  );
+  if Tasks.Poll(Queued) <> Tasks.Status.Pending then
+    panic('A task above the limit should stay pending');
+  end if;
+
+  AwaitMarker(Directory, 'cancel');
+  Tasks.Cancel(Endless);
+  if Tasks.Join(Endless) <> None then
+    panic('A cancelled task should have no outcome');
+  end if;
+
+  if Tasks.Poll(Endless) <> Tasks.Status.Cancelled then
+    panic('A cancelled task should report Cancelled');
+  end if;
+
+  return Await(Queued);
+end function;
+
+function Leaves(Within: Tasks.Scope; Directory: string): result of (int64, Fault);
+begin
+  discard Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Spin('leave')(Directory);
+    end function
+  );
+  AwaitMarker(Directory, 'leave');
+  return Ok(7);
+end function;
+
+function Grows(Within: Tasks.Scope; Directory: string): result of (int64, Fault);
+begin
+  var Started: array of Tasks.Handle of (int64, Fault) := [];
+  for Value: int64 := 0 to 19 do
+    Started := Started + [
+      Tasks.Start(
+        Within, function(): result of (int64, Fault) begin
+          return Double(Value)(Directory);
+        end function
+      )
+    ];
+  end for;
+
+  var Total: int64 := 0;
+  for Task: Tasks.Handle of (int64, Fault) in Started do
+    Total := Total + try Await(Task);
+  end for;
+
+  return Ok(Total);
+end function;
+
+function Fails(Within: Tasks.Scope; Directory: string): result of (int64, Fault);
+begin
+  discard Tasks.Start(
+    Within, function(): result of (int64, Fault) begin
+      return Double(3)(Directory);
+    end function
+  );
+  return Error(Fault.Refused);
+end function;
+
+begin
+  using const Work: Native.Temporary := Temp.CreateDirectory('.', '.tasks-contract-').Unwrap();
+  const Directory: string := Temp.Path(Work).Unwrap();
+
+  if Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+      return Joins(WithinScope, Directory);
+    end function, 2
+  ) <> Ok(6)
+  then
+    panic('Joined tasks should return their outcomes');
+  end if;
+
+  if Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+      return Grows(WithinScope, Directory);
+    end function, 3
+  ) <> Ok(380)
+  then
+    panic('A scope should run more tasks than its first table holds');
+  end if;
+
+  if Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+      return Cancels(WithinScope, Directory);
+    end function, 1
+  ) <> Ok(10)
+  then
+    panic('A queued task should run after a cancelled one');
+  end if;
+
+  if Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+      return Leaves(WithinScope, Directory);
+    end function, 1
+  ) <> Ok(7)
+  then
+    panic('Scope exit should cancel a running task');
+  end if;
+
+  if Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+      return Fails(WithinScope, Directory);
+    end function, 1
+  ) <> Error(Fault.Refused)
+  then
+    panic('An error of the body should end the scope');
+  end if;
+
+  Console.Write('done');
+end;
+
+end program;
+

@@ -1,0 +1,355 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Test.Cases;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process.Child as Child;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Run.DebugOptions as DebugOptions;
+uses Compiler.Cli.Run.Debugger as Debugger;
+uses Compiler.Cli.Shared.Progress as Progress;
+uses Compiler.Cli.Test.Progress as Live;
+uses Compiler.Cli.Test.Report as Report;
+uses Compiler.Cli.Test.Workers as Workers;
+uses Compiler.Output.Cache.TestBuild as Cache;
+uses Compiler.Output.Native as NativeOutput;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Target as Target;
+uses Compiler.Ssa.Program as SsaProgram;
+uses Compiler.Workspace.Store as Store;
+
+// One discovered test case and the image arguments that run it.
+public type TestInvocation = record
+  // Display name of the case.
+  public Name: string;
+  // Import chain or full-suite fallback for affected tests.
+  public SelectionReason: string := '';
+  // Stable case selection key used by the failure history.
+  public Identity: string := '';
+  // Workspace member that owns the case, or empty for a single project run.
+  public Project: string := '';
+  // Optional comment from the test annotation.
+  public Comment: string := '';
+  // Qualified routine name that filters can match.
+  public Symbol: string := '';
+  // Source location of the case.
+  public Source: Diagnostics.Location;
+  // Index of the test image that runs the case.
+  public ImageIndex: int64;
+  // Routine and theory row selectors passed to the image.
+  public Arguments: array of string := [];
+  // Minimum time limit requested with `Test.TimeLimit`, or zero.
+  public TimeLimitMs: uint64 := 0;
+end record;
+
+// Encode `Invocation` as one JSON catalog row.
+public function CatalogRow(Invocation: TestInvocation): string;
+begin
+  return Report.CatalogJson(
+    Invocation.Name,
+    Invocation.Comment,
+    Invocation.Source,
+    Invocation.Project, Invocation.SelectionReason
+  );
+end function;
+
+// Return the path of test image `Index` in the run directory `Scratch`.
+public function ImagePath(Scratch: string; Index: int64): string;
+begin
+  const Name: string := Target.ExecutableName('suite-' + Diagnostics.FormatDecimal(Index));
+  return Paths.Join(Scratch, Name, Paths.NativeStyle());
+end function;
+
+function Catalog(ProgramPath: string; Work: string): array of Report.CatalogCase;
+begin
+  const Execution: result of (Child.RunOutput, Child.IoError) := Child.RunWithOptions(
+    ProgramPath, ['--catalog'],
+    Child.StartOptions(WorkingDirectory := Work), Child.RunLimits()
+  );
+  case Execution of
+    when Ok(const Output: Child.RunOutput):
+      if Output.Status = Child.ExitStatus.Exited(0) then
+        return Report.ReadCatalog(Output.Stdout);
+      end if;
+
+      panic('Std.Test discovery failed: ' + Report.Decode(Output.Stderr));
+    when Error(Fs.IoError.Timeout):
+      panic('Std.Test discovery exceeded its time limit');
+    when Error(Fs.IoError.Limit):
+      panic('Std.Test catalog exceeded its output limit');
+    when Error(_):
+      panic('Could not run Std.Test discovery');
+  end case;
+end function;
+
+// Return the cases of the images in `Built`, prepared in `Scratch` and run from `Work`.
+// An annotated suite reports its cases through `Std.Test`. Each program entry is one case.
+public function Discover(
+  Built: Cache.Artifacts;
+  Work: string;
+  Scratch: string
+): array of TestInvocation;
+begin
+  var Invocations: array of TestInvocation := [];
+  if Built.Entries.Length() = 0 then
+    for Entry: Report.CatalogCase in Catalog(ImagePath(Scratch, 0), Work) do
+      Invocations := Invocations + [
+        TestInvocation(
+          Name := Entry.Name, Comment := Entry.Comment, Symbol := Entry.Symbol,
+          Source := Entry.Source, ImageIndex := 0, Arguments := Entry.Arguments,
+          TimeLimitMs := Entry.TimeLimitMs
+        )
+      ];
+    end for;
+
+    return Invocations;
+  end if;
+
+  for Index: int64 := 0 to Built.Entries.Length() - 1 do
+    const Entry: string := Built.Entries[Index];
+    Invocations := Invocations + [
+      TestInvocation(
+        Name := Paths.Stem(Entry, Paths.NativeStyle()),
+        Source := Diagnostics.Location(FilePath := Entry), ImageIndex := Index
+      )
+    ];
+  end for;
+
+  return Invocations;
+end function;
+
+function AsciiLower(Byte: uint8): uint8;
+begin
+  return if Byte >= cast 65 as uint8 and Byte <= cast 90 as uint8 then
+    Byte + cast 32 as uint8
+  else
+    Byte
+  end if;
+end function;
+
+// Return the UTF-8 bytes of `Content` with ASCII letters in lowercase.
+public function FoldAscii(Content: string): array of uint8;
+begin
+  var Bytes: array of uint8 := Content.ToUtf8Bytes();
+  for Index: int64 := 0 to Bytes.Length() - 1 do
+    Bytes[Index] := AsciiLower(Bytes[Index]);
+  end for;
+
+  return Bytes;
+end function;
+
+function Contains(Content: string; Needle: array of uint8): boolean;
+begin
+  const Bytes: array of uint8 := Content.ToUtf8Bytes();
+  const Count: int64 := Needle.Length();
+  for Index: int64 := 0 to Bytes.Length() - Count do
+    var Matched: int64 := 0;
+    while (Matched < Count) and (AsciiLower(Bytes[Index + Matched]) = Needle[Matched]) do
+      Matched := Matched + 1;
+    end while;
+
+    if Matched = Count then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return whether `Invocation` matches the folded filter `Needle`. An empty filter matches every
+// case. Otherwise the display name or the routine name must contain it, ignoring ASCII case.
+public function Matches(Invocation: TestInvocation; Needle: array of uint8): boolean;
+begin
+  return (Needle.Length() = 0) or Contains(Invocation.Name, Needle)
+    or Contains(Invocation.Symbol, Needle);
+end function;
+
+function CaseArguments(Invocation: TestInvocation; Scratch: string): array of string;
+begin
+  return [ImagePath(Scratch, Invocation.ImageIndex)] + Invocation.Arguments;
+end function;
+
+// Return the effective execution limit from TimeoutMs and the case annotation.
+public function CaseLimit(Invocation: TestInvocation; TimeoutMs: uint64): uint64;
+begin
+  return if Invocation.TimeLimitMs > TimeoutMs then
+    Invocation.TimeLimitMs
+  else
+    TimeoutMs
+  end if;
+end function;
+
+// Build and debug Invocation with the project's working directory and case arguments.
+public procedure DebugCase(
+  Loaded: Store.Snapshot;
+  Invocation: TestInvocation;
+  Session: DebugOptions.Session;
+  TimeoutMs: uint64
+);
+begin
+  const Work: string := Paths.Parent(Invocation.Project, Paths.NativeStyle());
+  const Graph: Store.Snapshot := Store.SelectProject(Loaded, Invocation.Project);
+  using const Temporary: Native.Temporary := Temp.CreateDirectory(Work, '.fpas-test-').Unwrap();
+  const Path: string := ImagePath(Temp.Path(Temporary).Unwrap(), 0);
+  var Program: SsaProgram.Module := if Invocation.Symbol = '' then
+    NativeOutput.CompileDebugProgram(Invocation.Source.FilePath, Some(Graph))
+  else
+    NativeOutput.CompileTestSuite(Graph, true)
+  end if;
+  NativeOutput.WriteExecutable(Path, var Program);
+  Debugger.RunImage(
+    Path, Invocation.Arguments, Invocation.Project, Work, Session,
+    CaseLimit(Invocation, TimeoutMs)
+  );
+end procedure;
+
+// Check whether the saved failure keys contain any cases from Project's absolute manifest path.
+public function HadFailure(Project: string; Failed: dict of string to boolean): boolean;
+begin
+  const Prefix: string := Json.Quote(Project);
+  for Key: string in Failed do
+    if Strings.StartsWith(Key, Prefix) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Assign case identities independent of routine indices and source line numbers.
+// Project is the absolute manifest path. Number otherwise identical theory rows in discovery order.
+public function Identify(Cases: array of TestInvocation; Project: string): array of TestInvocation;
+begin
+  var Count: dict of string to int64 := [:];
+  var Identified: array of TestInvocation := [];
+  for Invocation: TestInvocation in Cases do
+    const Routine: string := if Invocation.Symbol = '' then
+      Invocation.Source.FilePath
+    else
+      Invocation.Symbol
+    end if;
+    const Key: string := Json.Quote(Project) + Json.Quote(Routine) + Json.Quote(Invocation.Name);
+    const Occurrence: int64 := if Key in Count then
+      Count[Key] + 1
+    else
+      0
+    end if;
+    Count[Key] := Occurrence;
+    Identified := Identified + [
+      Invocation with
+        Identity := Key + Diagnostics.FormatDecimal(Occurrence);
+      end with
+    ];
+  end for;
+
+  return Identified;
+end function;
+
+// Run `Selected` from `Work` with the images in `Scratch`. Return executed cases in discovery order.
+// Each case gets the larger of `TimeoutMs` and its own time limit. `Jobs` bounds concurrent
+// processes, `Exe` starts the workers, and `Verbose` requests runtime stack traces.
+// `FailFast` stops admitting cases after a failure.
+public function Run(
+  Selected: array of TestInvocation;
+  Project: string;
+  Exe: string;
+  Work: string;
+  Scratch: string;
+  TimeoutMs: uint64;
+  Jobs: int64;
+  Verbose: boolean;
+  FailFast: boolean
+): array of Report.TestResult;
+begin
+  const Count: int64 := if Jobs < Selected.Length() then
+    Jobs
+  else
+    Selected.Length()
+  end if;
+  var Rows: array of Report.TestResult := [];
+  for Invocation: TestInvocation in Selected do
+    Rows := Rows + [
+      Report.TestResult(
+        Name := Invocation.Name,
+        Project := Invocation.Project,
+        SelectionReason := Invocation.SelectionReason,
+        Identity := Invocation.Identity,
+        Comment := Invocation.Comment,
+        Source := Invocation.Source
+      )
+    ];
+  end for;
+
+  Live.Prepare(Rows, Project, Count);
+  const UseWorkers: boolean := (Count > 1) or ((Count = 1)
+    and ((Progress.LiveColumns() > 0) or (Progress.Mode = 'summary')));
+  var Cutoffs: array of int64 := [];
+  if UseWorkers then
+    var Commands: array of array of string := [];
+    var Timeouts: array of uint64 := [];
+    for Invocation: TestInvocation in Selected do
+      Commands := Commands + [CaseArguments(Invocation, Scratch)];
+      Timeouts := Timeouts + [CaseLimit(Invocation, TimeoutMs)];
+    end for;
+
+    Cutoffs := Workers.RunAll(
+      Exe,
+      Work,
+      Scratch,
+      Commands,
+      Timeouts,
+      Count,
+      Verbose,
+      FailFast,
+      Rows
+    );
+  end if;
+
+  var Results: array of Report.TestResult := [];
+  for Index: int64 := 0 to Selected.Length() - 1 do
+    const Invocation: TestInvocation := Selected[Index];
+    var Row: Report.TestResult := Rows[Index];
+    if not UseWorkers then
+      Live.Start(Index, 0);
+      Row := Workers.CompletedCase(
+        Row,
+        Workers.RunCommand(
+          CaseArguments(Invocation, Scratch),
+          Work,
+          CaseLimit(Invocation, TimeoutMs),
+          Verbose
+        )
+      );
+      Live.Finish(Index, 0, Row);
+    else
+      if Index div Count >= Cutoffs[Index mod Count] then
+        continue;
+      end if;
+
+      case Workers.LoadResult(Scratch, Index, Count) of
+        when Some(const Captured: Workers.Execution):
+          Row := Workers.CompletedCase(Row, Captured);
+        when None:
+          Row := Row with
+            Status := 'runner-error';
+            Message := 'Missing or invalid result from test worker';
+          end with;
+      end case;
+    end if;
+
+    Results := Results + [Row];
+    if not UseWorkers and FailFast and (Row.Status <> 'passed') then
+      break;
+    end if;
+  end for;
+
+  return Results;
+end function;
+
+end unit;
+

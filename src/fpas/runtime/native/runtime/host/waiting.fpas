@@ -1,0 +1,295 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-execution.md#native-channels)
+
+unit Native.Runtime.Host.Waiting;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Events as Events;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Platform as Clock;
+uses Native.Runtime.Host.Workers.Cancellation as Workers;
+uses Native.Runtime.Tasks.Execution as Execution;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+procedure Sleep(Milliseconds: uint32) external Kernel32 name 'Sleep';
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Sleep(Time: Mem.Address; Remaining: Mem.Address): int32 external LibC name 'nanosleep';
+
+@Rt.Routine
+function Poll(
+  Descriptors: Mem.Address;
+  Count: uint64;
+  Millis: int32
+): int32 external LibC name 'poll';
+#endif
+// Read the start of a timed operation. A zero timeout skips the clock. Report clock failure in Reply.
+@Rt.Routine
+public function Start(Timeout: uint64; Reply: Mem.Address): uint64;
+begin
+  if Timeout = cast 0 as uint64 then
+    return cast 0 as uint64;
+  end if;
+  const Time: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if Clock.Clock(Time, false) then
+    return Mem.LoadU64(Time, cast 0 as uint64);
+  end if;
+
+  Faults.Local(Reply, cast 4 as uint64);
+  return cast 0 as uint64;
+end function;
+
+// Check for interruption while native cleanup can still finish.
+@Rt.Routine
+public function Interrupted(): boolean;
+begin
+  return Execution.Terminating() or Execution.Cancelled();
+end function;
+
+// Report an interrupted dispatcher operation.
+@Rt.Routine
+public function Stopping(Reply: Mem.Address): boolean;
+begin
+  if not Interrupted() then
+    return false;
+  end if;
+
+  Faults.Local(Reply, cast 4 as uint64);
+  return true;
+end function;
+
+// Keep the original monotonic deadline across retries. Zero means no scheduled wakeup.
+@Rt.Routine
+public function Deadline(Started: uint64; Timeout: uint64): uint64;
+begin
+  const Maximum: uint64 := cast $ffffffffffffffff as uint64;
+  return if Timeout = cast 0 as uint64 then
+    cast 0 as uint64
+  elsif Timeout > Maximum - Started then
+    Maximum
+  else
+    Started + Timeout
+  end if;
+end function;
+
+// Park only until the next retry, even when no other task can wake the dispatcher.
+@Rt.Routine
+public procedure Reschedule(Delay: uint64; Reply: Mem.Address);
+begin
+  if Execution.Active() <> Mem.NullAddress then
+    const Now: uint64 := Start(Delay, Reply);
+    if not Faults.Failed(Reply) then
+      Execution.ParkUntil(Deadline(Now, Delay));
+    end if;
+  elsif not Events.Drive(Delay) then
+    Pause(Delay, Reply);
+  end if;
+end procedure;
+
+#if target.os = 'linux'
+// Await one readiness event on File within the original operation deadline.
+@Rt.Routine
+public function FileReady(
+  Shared: Mem.Address;
+  File: int32;
+  Interest: uint64;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  // EPOLLIN and EPOLLOUT have the same values as POLLIN and POLLOUT.
+  const Probe: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Probe, cast 0 as uint64, cast File as uint64 or (Interest shl cast 32 as uint64));
+  const UntilMs: uint64 := Deadline(Started, Timeout);
+  var Armed: boolean := false;
+  while not Stopping(Reply) do
+    if Shared <> Mem.NullAddress and Mem.LoadU8(Shared, cast 16 as uint64) <> cast 0 as uint8 then
+      Faults.Local(Reply, cast 7 as uint64);
+      break;
+    end if;
+
+    // A TLS writer can need the input direction to finish a provider retry.
+    if Armed and Interest = cast 1 as uint64 and Shared <> Mem.NullAddress
+      and Mem.LoadU8(Shared, cast 20 as uint64) <> cast 0 as uint8
+    then
+      break;
+    end if;
+    // A shared wakeup is only a hint. Check the descriptor while its owner still holds it.
+    const Status: int32 := Poll(Probe, cast 1 as uint64, cast 0 as int32);
+    if Status > cast 0 as int32 then
+      break;
+    elsif Status < cast 0 as int32 then
+      const Code: uint64 := Faults.Last();
+      if Code <> cast 4 as uint64 then
+        Faults.Native(Reply, Code);
+        break;
+      end if;
+    end if;
+    const Delay: uint64 := TimeLeft(Started, Timeout, Reply);
+    if Delay = cast 0 as uint64 then
+      Faults.Local(Reply, cast 3 as uint64);
+      break;
+    end if;
+
+    if not Armed then
+      if not Events.Arm(File, Interest, Shared) then
+        Faults.Native(Reply, Faults.Last());
+        return false;
+      end if;
+
+      Armed := true;
+    end if;
+
+    if Execution.Active() <> Mem.NullAddress then
+      Execution.ParkUntil(UntilMs);
+    else
+      Reschedule(Delay, Reply);
+    end if;
+  end while;
+
+  if Armed then
+    Events.Disarm(File, Interest, Shared);
+    if Shared <> Mem.NullAddress and Interest = cast 1 as uint64
+      and Mem.LoadU8(Shared, cast 20 as uint64) <> cast 0 as uint8
+    then
+      Mem.StoreU8(Shared, cast 20 as uint64, cast 0 as uint8);
+      Execution.Advance();
+    end if;
+  end if;
+
+  return not Faults.Failed(Reply);
+end function;
+#endif
+// Return the remaining milliseconds since Started, or zero for expiry or clock failure in Reply.
+@Rt.Routine
+public function TimeLeft(Started: uint64; Timeout: uint64; Reply: Mem.Address): uint64;
+begin
+  const Time: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if Timeout = cast 0 as uint64 or not Clock.Clock(Time, false) then
+    return cast 0 as uint64;
+  end if;
+  const Elapsed: uint64 := Mem.LoadU64(Time, cast 0 as uint64) - Started;
+  if Elapsed >= Timeout then
+    return cast 0 as uint64;
+  end if;
+
+  return Timeout - Elapsed;
+end function;
+
+// Limit a retry without readiness events to ten milliseconds within Timeout from Started.
+@Rt.Routine
+public function Slice(Started: uint64; Timeout: uint64; Reply: Mem.Address): uint64;
+begin
+  const Left: uint64 := TimeLeft(Started, Timeout, Reply);
+  return if Left < cast 10 as uint64 then
+    Left
+  else
+    cast 10 as uint64
+  end if;
+end function;
+
+// Check whether Cancel requests an interruption and record that failure in Reply.
+@Rt.Routine
+public function Cancelled(Cancel: Mem.Address; Reply: Mem.Address): boolean;
+begin
+  if not Workers.Requested(Cancel) then
+    return false;
+  end if;
+
+  Faults.Local(Reply, cast 4 as uint64);
+  return true;
+end function;
+
+// Sleep Delay milliseconds using scratch space after Reply.
+@Rt.Routine
+public procedure Pause(Delay: uint64; Reply: Mem.Address);
+begin
+#if target.os = 'windows'
+  Sleep(cast Delay as uint32);
+#else
+  const Time: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  Mem.StoreU64(Time, cast 0 as uint64, cast 0 as uint64);
+  Mem.StoreU64(Time, cast 8 as uint64, Delay * cast 1000000 as uint64);
+  discard Sleep(Time, Mem.NullAddress);
+#endif
+end procedure;
+
+// Wait one bounded slice before retrying an open that has no readiness notification.
+@Rt.Routine
+public function Retry(Started: uint64; Timeout: uint64; Reply: Mem.Address): boolean;
+begin
+  const UntilMs: uint64 := Deadline(Started, Timeout);
+  var Now: uint64 := Start(Timeout, Reply);
+  const Next: uint64 := Execution.EarlierDeadline(UntilMs, Deadline(Now, cast 10 as uint64));
+  while not Faults.Failed(Reply) and not Stopping(Reply) do
+    if Now >= UntilMs then
+      Faults.Local(Reply, cast 3 as uint64);
+      return false;
+    elsif Now >= Next then
+      return true;
+    end if;
+
+    if Execution.Active() <> Mem.NullAddress then
+      Execution.ParkUntil(Next);
+    else
+      Reschedule(Next - Now, Reply);
+    end if;
+
+    Now := Start(Timeout, Reply);
+  end while;
+
+  return false;
+end function;
+
+// Serialize the first accept when both directions start on a single-use listener.
+@Rt.Routine
+public function ConnectionReady(
+  Pipe: Mem.Address;
+  Started: uint64;
+  Timeout: uint64;
+  Reply: Mem.Address
+): boolean;
+begin
+  while Mem.LoadU8(Pipe, cast 49 as uint64) <> cast 0 as uint8 do
+    if Mem.LoadU8(Pipe, cast 48 as uint64) <> cast 0 as uint8 then
+      Faults.Local(Reply, cast 7 as uint64);
+      return false;
+    end if;
+
+    if TimeLeft(Started, Timeout, Reply) = cast 0 as uint64 then
+      Faults.Local(Reply, cast 3 as uint64);
+      return false;
+    end if;
+
+    if Stopping(Reply) then
+      return false;
+    end if;
+
+    Execution.ParkUntil(Deadline(Started, Timeout));
+  end while;
+
+  return true;
+end function;
+
+// Wake the other direction after a successful or failed accept.
+@Rt.Routine
+public procedure Connected(Pipe: Mem.Address);
+begin
+  Mem.StoreU8(Pipe, cast 49 as uint64, cast 0 as uint8);
+  Execution.Advance();
+end procedure;
+
+end unit;
+

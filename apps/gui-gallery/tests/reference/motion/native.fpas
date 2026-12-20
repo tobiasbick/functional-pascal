@@ -1,0 +1,314 @@
+// [Documentation](../../../docs/reference.md)
+
+unit Tests.Reference.Motion.Native;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Motion as Mo;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses Tests.Reference.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// Native Effect data.
+@C.Layout
+public type Effect = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Typeface field.
+  public Typeface: Nav.Font := Nav.Font.Body;
+  // Points field.
+  public Points: float32 := 0.0;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // NoWrap field.
+  public NoWrap: boolean := false;
+  // Speed field.
+  public Speed: float32 := 0.0;
+  // Delay field.
+  public Delay: float32 := 0.0;
+  // Caret field.
+  public Caret: boolean := false;
+end record;
+
+// Native Gradient data.
+@C.Layout
+public type Gradient = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Typeface field.
+  public Typeface: Nav.Font := Nav.Font.Body;
+  // Points field.
+  public Points: float32 := 0.0;
+  // Start field.
+  public Start: Raw.Color := Raw.Color();
+  // Finish field.
+  public Finish: Raw.Color := Raw.Color();
+  // Animate field.
+  public Animate: boolean := false;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+end record;
+
+// Native Light data.
+@C.Layout
+public type Light = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: Raw.Extent := Raw.Extent();
+  // Padding field.
+  public Padding: float32 := 0.0;
+  // Gap field.
+  public Gap: float32 := 0.0;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+  // Beam field.
+  public Beam: boolean := false;
+end record;
+
+// Native Loader data.
+@C.Layout
+public type Loader = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Form field.
+  public Form: Mo.Shape := Mo.Shape.Dots;
+  // Size field.
+  public Size: float32 := 0.0;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// Native Dock data.
+@C.Layout
+public type Dock = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Size field.
+  public Size: float32 := 0.0;
+  // Magnify field.
+  public Magnify: float32 := 0.0;
+end record;
+
+// Native Entry data.
+@C.Layout
+public type Entry = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+  // Running field.
+  public Running: boolean := false;
+  // Badge field.
+  public Badge: int32 := 0;
+end record;
+
+// Native Shortcut data.
+@C.Layout
+public type Shortcut = record
+  // Icon field.
+  public Icon: cpointer of C.Char;
+  // Label field.
+  public Label: cpointer of C.Char;
+  // Badge field.
+  public Badge: int32 := 0;
+end record;
+
+// Native Tabs data.
+@C.Layout
+public type Tabs = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // ActiveOnly field.
+  public ActiveOnly: boolean := false;
+end record;
+
+// Native Tile data.
+@C.Layout
+public type Tile = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Icon field.
+  public Icon: option of cpointer of C.Char := None;
+  // Detail field.
+  public Detail: option of cpointer of C.Char := None;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Wide field.
+  public Wide: boolean := false;
+end record;
+
+// Native Signal data.
+@C.Layout
+public type Signal = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Height field.
+  public Height: float32 := 0.0;
+  // Bar field.
+  public Bar: float32 := 0.0;
+  // Gap field.
+  public Gap: float32 := 0.0;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+end record;
+
+// Native Track data.
+@C.Layout
+public type Track = record
+  // Title field.
+  public Title: cpointer of C.Char;
+  // Artist field.
+  public Artist: cpointer of C.Char;
+  // Art field.
+  public Art: uint64 := 0;
+  // Color field.
+  public Color: Raw.Color := Raw.Color();
+  // Position field.
+  public Position: float32;
+  // Duration field.
+  public Duration: float32;
+  // Playing field.
+  public Playing: boolean;
+end record;
+
+// Native Player data.
+@C.Layout
+public type Player = record
+  // Reserved field.
+  public Reserved: int32 := 0;
+  // Width field.
+  public Width: Raw.Extent := Raw.Extent();
+  // Compact field.
+  public Compact: boolean := false;
+end record;
+
+// Call cui_shimmer_text_ex with Ui, Label, Options.
+public procedure Shimmer(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Options: cpointer of Effect
+) external Cui name 'cui_shimmer_text_ex';
+
+// Call cui_typewriter_ex with Ui, Key, Label, Options and return the native result.
+public function Typewriter(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Label: cpointer of C.Char;
+  Options: cpointer of Effect
+): boolean external Cui name 'cui_typewriter_ex';
+
+// Call cui_text_reveal_ex with Ui, Key, Label, Options.
+public procedure Reveal(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Label: cpointer of C.Char;
+  Options: cpointer of Effect
+) external Cui name 'cui_text_reveal_ex';
+
+// Call cui_word_rotate_ex with Ui, Key, Words, Count, Interval, Options.
+public procedure Rotate(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Words: cpointer of cpointer of C.Char;
+  Count: int32;
+  Interval: float32;
+  Options: cpointer of Effect
+) external Cui name 'cui_word_rotate_ex';
+
+// Call cui_gradient_text_ex with Ui, Label, Options.
+public procedure GradientText(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  Options: cpointer of Gradient
+) external Cui name 'cui_gradient_text_ex';
+
+// Call cui_spotlight_begin with Ui, Key, Options.
+public procedure BeginLight(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Options: cpointer of Light
+) external Cui name 'cui_spotlight_begin';
+
+// Call cui_spotlight_end with Ui.
+public procedure EndLight(Ui: Raw.Context) external Cui name 'cui_spotlight_end';
+
+// Call cui_loader_ex with Ui, Options.
+public procedure Load(
+  Ui: Raw.Context;
+  Options: cpointer of Loader
+) external Cui name 'cui_loader_ex';
+
+// Call cui_dock_begin with Ui, Key, Options.
+public procedure BeginDock(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Options: cpointer of Dock
+) external Cui name 'cui_dock_begin';
+
+// Call cui_dock_item_ex with Ui, Icon, Label, Options and return the native result.
+public function DockItem(
+  Ui: Raw.Context;
+  Icon: cpointer of C.Char;
+  Label: cpointer of C.Char;
+  Options: cpointer of Entry
+): boolean external Cui name 'cui_dock_item_ex';
+
+// Call cui_dock_separator with Ui.
+public procedure Separator(Ui: Raw.Context) external Cui name 'cui_dock_separator';
+
+// Call cui_dock_end with Ui.
+public procedure EndDock(Ui: Raw.Context) external Cui name 'cui_dock_end';
+
+// Call cui_tab_bar_ex with Ui, Key, Items, Count, Selected, Options and return the native result.
+public function TabBar(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Items: cpointer of Shortcut;
+  Count: int32;
+  Selected: cpointer of int32;
+  Options: cpointer of Tabs
+): boolean external Cui name 'cui_tab_bar_ex';
+
+// Call cui_control_tile_ex with Ui, Label, On, Options and return the native result.
+public function ControlTile(
+  Ui: Raw.Context;
+  Label: cpointer of C.Char;
+  On: cpointer of boolean;
+  Options: cpointer of Tile
+): boolean external Cui name 'cui_control_tile_ex';
+
+// Call cui_waveform_ex with Ui, Key, Peaks, Count, Progress, Options and return the native result.
+public function Waveform(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Peaks: cpointer of float32;
+  Count: int32;
+  Progress: option of cpointer of float32;
+  Options: cpointer of Signal
+): boolean external Cui name 'cui_waveform_ex';
+
+// Call cui_now_playing_ex with Ui, Key, Value, Options and return the native result.
+public function NowPlaying(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Value: cpointer of Track;
+  Options: cpointer of Player
+): int32 external Cui name 'cui_now_playing_ex';
+
+// Call cui_delta_time with Ui and return the native result.
+public function Delta(Ui: Raw.Context): float32 external Cui name 'cui_delta_time';
+
+end unit;
+

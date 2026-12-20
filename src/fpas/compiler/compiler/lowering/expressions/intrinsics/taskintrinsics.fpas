@@ -1,0 +1,201 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.TaskIntrinsics;
+
+uses Compiler.Image.Routines as Routines;
+uses Compiler.Image.Types as Types;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Syntax.Pool as Syntax;
+
+// Validate a task callable and return its non-owning result type.
+function Outcome(Callable: int64; ScopeBody: boolean; Position: int64): int64;
+begin
+  if Types.TypePart(Callable, 0) <> Wire.KindCallable then
+    Origin.FailAt(Position, 'Expected a task function');
+  end if;
+  const Sig: Types.CallableSignature := Types.CallableOf(Callable);
+  if ScopeBody then
+    if (Sig.ParamTypes <> [Wire.UInt64Type]) or (Sig.ParamModes <> [Wire.ModeValue]) then
+      Origin.FailAt(Position, 'A native scope body takes one uint64 token');
+    end if;
+  elsif Sig.ParamTypes.Length() <> 0 then
+    Origin.FailAt(Position, 'A task function takes no arguments');
+  end if;
+
+  if Types.TypePart(Sig.ResultType, 0) <> Wire.KindResult then
+    Origin.FailAt(Position, 'A task function must return result of (A, E)');
+  end if;
+
+  if Types.TypeOwns(Sig.ResultType) then
+    Origin.FailAt(Position, 'Task results cannot own resources');
+  end if;
+
+  return Sig.ResultType;
+end function;
+
+// Read the mailbox layout and validate its array elements before reading the other operands.
+function Mailbox(NodesInOrder: array of int64; Parameter: int64; Position: int64): int64;
+begin
+  const Shape: int64 := Args.ParameterType(NodesInOrder, Parameter, Position);
+  if Types.TypePart(Shape, 0) <> Wire.KindArray then
+    Origin.FailAt(Position, 'Mailbox operations need a mailbox array');
+  end if;
+
+  if Types.TypeOwns(Shape) then
+    Origin.FailAt(Position, 'Mailbox values cannot own resources');
+  end if;
+
+  return Shape;
+end function;
+
+function Parameters(Member: string; NodesInOrder: array of int64; Position: int64): array of int64;
+begin
+  const Signed: int64 := Wire.Int64Type;
+  const Unsigned: int64 := Wire.UInt64Type;
+  if Member in ['Send', 'Offer'] then
+    const Shape: int64 := Mailbox(NodesInOrder, 0, Position);
+    return [Shape, Types.TypePart(Shape, 1)];
+  end if;
+
+  return case Member of
+    when 'OpenMailbox': [Signed, Mailbox(NodesInOrder, 1, Position)];
+    when 'Close': [Mailbox(NodesInOrder, 0, Position)];
+    when 'Receive': [Mailbox(NodesInOrder, 0, Position), Unsigned];
+    when 'Batch', 'Open', 'OpenIndependent': [
+      Args.ParameterType(NodesInOrder, 0, Position),
+      Signed
+    ];
+    when 'Start': [Unsigned, Args.ParameterType(NodesInOrder, 1, Position)];
+    when 'Outcome': [Unsigned, Signed, Args.ParameterType(NodesInOrder, 2, Position)];
+    else [Unsigned, Signed];
+  end case;
+end function;
+
+procedure Emit(Code: int64; Returned: int64; First: int64; Second: int64);
+begin
+  const Output: int64 := Routines.AddRegister(Returned);
+  discard Routines.Emit(Wire.OpTaskCall, Output, First, Second, Code);
+  Val.SetResult(Output, Returned);
+end procedure;
+
+// Compile Std.Execution.Native.Member for CallId at Position. Open runs a scope body with a
+// limit. Start admits a callable. State, Outcome, Cancel, and Wait use its handle.
+// OpenMailbox, Send, Offer, Receive, and Close operate on mailboxes.
+public procedure Operation(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Member: string;
+  Position: int64;
+  CallId: int64
+);
+begin
+  if CallId < 0 then
+    Origin.FailAt(Position, 'Expected (');
+  end if;
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  const Wanted: int64 := case Member of
+    when 'Open', 'OpenIndependent', 'Start', 'State', 'Cancel', 'Wait', 'Batch': 2;
+    when 'OpenMailbox', 'Send', 'Offer', 'Receive': 2;
+    when 'Close': 1;
+    when 'Outcome': 3;
+    else -1;
+  end case;
+  if Wanted < 0 then
+    Origin.FailAt(Position, 'Unknown task scope operation ' + Member);
+  end if;
+
+  if ArgNodes.Length() <> Wanted then
+    Origin.FailAt(
+      Position,
+      'Std.Execution.Native.' + Member + ' has the wrong number of arguments'
+    );
+  end if;
+
+  const Layouts: array of int64 := Parameters(Member, ArgNodes, Position);
+  const Values: array of int64 := Args.ReadValues(
+    CompileExpression, Tree, ArgNodes, Layouts,
+    array.CreateFilled(Layouts.Length(), 'Incorrect task scope argument')
+  );
+
+  if Member = 'OpenMailbox' then
+    Emit(6, Layouts[1], Values[0], Values[1]);
+    return;
+  end if;
+
+  if (Member = 'Send') or (Member = 'Offer') or (Member = 'Receive') or (Member = 'Close') then
+    const Box: int64 := Values[0];
+    case Member of
+      when 'Close':
+        Emit(10, Wire.Int64Type, Box, Box);
+      when 'Receive':
+        Emit(9, Types.TypePart(Layouts[0], 1), Box, Values[1]);
+      else
+        Emit(
+          if Member = 'Send' then
+            7
+          else
+            8
+          end if, Wire.Int64Type, Box, Values[1]
+        );
+    end case;
+
+    return;
+  end if;
+
+  if Member = 'Batch' then
+    const Shape: int64 := Layouts[0];
+    if Types.TypePart(Shape, 0) <> Wire.KindArray then
+      Origin.FailAt(Position, 'A task batch needs an array of functions');
+    end if;
+    const ItemResult: int64 := Outcome(Types.TypePart(Shape, 1), false, Position);
+    const Items: int64 := Types.InternType(Wire.KindArray, Types.TypePart(ItemResult, 1), 0);
+    const Returned: int64 := Types.InternType(
+      Wire.KindResult,
+      Items,
+      Types.TypePart(ItemResult, 2)
+    );
+    const Output: int64 := Routines.AddRegister(Returned);
+    discard Routines.Emit(Wire.OpRunBatch, Output, Values[0], Values[1], 0);
+    Val.SetResult(Output, Returned);
+    return;
+  end if;
+
+  if (Member = 'Open') or (Member = 'OpenIndependent') then
+    const Returned: int64 := Outcome(Layouts[0], true, Position);
+    Emit(
+      if Member = 'Open' then
+        0
+      else
+        13
+      end if, Returned, Values[0], Values[1]
+    );
+    return;
+  end if;
+  const Token: int64 := Values[0];
+
+  if Member = 'Start' then
+    discard Outcome(Layouts[1], false, Position);
+    Emit(1, Wire.Int64Type, Token, Values[1]);
+    return;
+  end if;
+  const Index: int64 := Values[1];
+
+  case Member of
+    when 'State':
+      Emit(2, Wire.Int64Type, Token, Index);
+    when 'Outcome':
+      // The third argument only supplies the outcome type. The runtime never reads it.
+      const Returned: int64 := Outcome(Layouts[2], false, Position);
+      Emit(3, Returned, Token, Index);
+    when 'Cancel':
+      Emit(4, Wire.Int64Type, Token, Index);
+    else
+      Emit(5, Wire.Int64Type, Token, Index);
+  end case;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,189 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#numerics)
+
+unit Compiler.Numerics.BinaryFloat;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Numerics.Limbs as Words128;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+uses Compiler.Source.Numerics.Magnitudes as Magnitudes;
+uses Compiler.Source.Wire as RawWire;
+
+function CompareScaled(Num: array of int64; Den: array of int64; Shift: int64): int64;
+begin
+  if Shift >= 0 then
+    return Magnitudes.BigCompare(Magnitudes.BigShiftLeft(Num, Shift), Den);
+  end if;
+
+  return Magnitudes.BigCompare(Num, Magnitudes.BigShiftLeft(Den, 0 - Shift));
+end function;
+
+function PackBinaryFloat(
+  Target: int64;
+  Negative: boolean;
+  Field: int64;
+  Sig: array of int64
+): array of uint8;
+begin
+  var Sign: int64 := 0;
+  if Negative then
+    Sign := 1;
+  end if;
+
+  if Target = ImageWire.Float16Type then
+    const Word: int64 := Sign * 32768 + Field * 1024 + (Sig[0] mod 1024);
+    return [cast (Word mod 256) as uint8, cast ((Word div 256) mod 256) as uint8];
+  elsif Target = ImageWire.Float32Type then
+    const Word: int64 := Sign * 2147483648 + Field * 8388608 + (Sig[0] mod 8388608);
+    return RawWire.U32(Word);
+  elsif Target = ImageWire.Float64Type then
+    const HiWord: int64 := Sign * 2147483648 + Field * 1048576 + (Sig[1] mod 1048576);
+    return RawWire.U32(Sig[0]) + RawWire.U32(HiWord);
+  end if;
+  const HiWord: int64 := Sign * 2147483648 + Field * 65536 + (Sig[3] mod 65536);
+  return RawWire.U32(
+    Sig[0]
+  ) + RawWire.U32(Sig[1]) + RawWire.U32(Sig[2]) + RawWire.U32(HiWord);
+end function;
+
+// Round Lit to nearest with ties to even for binary16, binary32, binary64, or binary128 Target.
+// Return little-endian IEEE 754 bytes or None for overflow or a nonzero value that underflows.
+public function EncodeBinaryFloat(
+  Lit: NumLiteral.LiteralSpec;
+  Target: int64
+): option of array of uint8;
+begin
+  var FractionBits: int64 := 52;
+  var Bias: int64 := 1023;
+  var MaxDecExp: int64 := 310;
+  var MinDecExp: int64 := -330;
+  if Target = ImageWire.Float16Type then
+    FractionBits := 10;
+    Bias := 15;
+    MaxDecExp := 6;
+    MinDecExp := -10;
+  elsif Target = ImageWire.Float32Type then
+    FractionBits := 23;
+    Bias := 127;
+    MaxDecExp := 40;
+    MinDecExp := -50;
+  elsif Target = ImageWire.Float128Type then
+    FractionBits := 112;
+    Bias := 16383;
+    MaxDecExp := 4935;
+    MinDecExp := -4970;
+  end if;
+
+  if Lit.Digits = '0' then
+    return Some(PackBinaryFloat(Target, Lit.Negative, 0, [0, 0, 0, 0]));
+  end if;
+
+  var Num: array of int64 := [];
+  var Den: array of int64 := [1];
+  var Pow2Exp: int64 := 0;
+  if Lit.IsHex then
+    if Lit.Digits.Length() * 4 > Bias + 4 then
+      return None;
+    end if;
+
+    Num := Magnitudes.BigFromDigits(Lit.Digits, 16);
+  else
+    var DecDigits: string := Lit.Digits;
+    var DecExp: int64 := Lit.Exponent;
+    var Last: int64 := DecDigits.Length();
+    while (Last > 1) and (DecDigits[Last - 1] = '0') do
+      Last := Last - 1;
+      DecExp := DecExp + 1;
+    end while;
+
+    DecDigits := Strings.Slice(DecDigits, 0, Last);
+    const ApproxLog10: int64 := DecDigits.Length() - 1 + DecExp;
+    if (ApproxLog10 > MaxDecExp) or (ApproxLog10 + 1 < MinDecExp) then
+      return None;
+    end if;
+
+    Num := Magnitudes.BigFromDigits(DecDigits, 10);
+    Pow2Exp := DecExp;
+    if DecExp > 0 then
+      Num := Magnitudes.BigMul(Num, Magnitudes.BigPow5(DecExp));
+    elsif DecExp < 0 then
+      Den := Magnitudes.BigPow5(0 - DecExp);
+    end if;
+  end if;
+
+  if Num.Length() = 0 then
+    return Some(PackBinaryFloat(Target, Lit.Negative, 0, [0, 0, 0, 0]));
+  end if;
+
+  var Exp: int64 := Magnitudes.BigBitLength(Num) - Magnitudes.BigBitLength(Den) + Pow2Exp;
+  if CompareScaled(Num, Den, Pow2Exp - Exp) < 0 then
+    Exp := Exp - 1;
+  elsif CompareScaled(Num, Den, Pow2Exp - (Exp + 1)) >= 0 then
+    Exp := Exp + 1;
+  end if;
+
+  if Exp > Bias then
+    return None;
+  end if;
+
+  const MinNormalExp: int64 := 1 - Bias;
+  var TargetExp: int64 := Exp;
+  if TargetExp < MinNormalExp then
+    TargetExp := MinNormalExp;
+  end if;
+  const Shift: int64 := (FractionBits - TargetExp) + Pow2Exp;
+  if Shift > 0 then
+    Num := Magnitudes.BigShiftLeft(Num, Shift);
+  elsif Shift < 0 then
+    Den := Magnitudes.BigShiftLeft(Den, 0 - Shift);
+  end if;
+
+  // Binary long division: quotient has at most FractionBits + 2 <= 114 bits.
+  var Quotient: array of int64 := [0, 0, 0, 0];
+  var Rem: array of int64 := Num;
+  const MaxBit: int64 := Magnitudes.BigBitLength(Num) - Magnitudes.BigBitLength(Den);
+  if MaxBit >= 0 then
+    var ShiftedDen: array of int64 := Magnitudes.BigShiftLeft(Den, MaxBit);
+    for Bit: int64 := MaxBit downto 0 do
+      if Magnitudes.BigCompare(Rem, ShiftedDen) >= 0 then
+        Rem := Magnitudes.BigSub(Rem, ShiftedDen);
+        Quotient := Words128.SetBitLimbs4(Quotient, Bit);
+      end if;
+
+      if Bit > 0 then
+        ShiftedDen := Magnitudes.BigShiftRight1(ShiftedDen);
+      end if;
+    end for;
+  end if;
+
+  const Cmp: int64 := Magnitudes.BigCompare(Magnitudes.BigShiftLeft(Rem, 1), Den);
+  if (Cmp > 0) or ((Cmp = 0) and ((Quotient[0] mod 2) = 1)) then
+    Quotient := Words128.AddOneLimbs4(Quotient);
+  end if;
+
+  if Words128.IsZeroLimbs4(Quotient) then
+    return None;
+  end if;
+
+  const Hidden: array of int64 := Words128.SetBitLimbs4([0, 0, 0, 0], FractionBits);
+  const CarryOut: array of int64 := Words128.SetBitLimbs4([0, 0, 0, 0], FractionBits + 1);
+  if Words128.CompareLimbs4(Quotient, CarryOut) >= 0 then
+    Quotient := Words128.ShiftRight1Limbs4(Quotient);
+    TargetExp := TargetExp + 1;
+  end if;
+
+  if TargetExp > Bias then
+    return None;
+  end if;
+
+  var Field: int64 := 0;
+  if Words128.CompareLimbs4(Quotient, Hidden) >= 0 then
+    Field := TargetExp + Bias;
+  end if;
+
+  return Some(PackBinaryFloat(Target, Lit.Negative, Field, Quotient));
+end function;
+
+end unit;
+

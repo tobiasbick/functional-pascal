@@ -1,0 +1,115 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/pickers.md)
+
+unit Std.Ui.Gui.Pickers;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Layout as Layout;
+
+// Calendar range with inclusive endpoints.
+@C.Layout
+public type DateRange = record
+  // First day or an empty date.
+  public First: Inputs.Date := Inputs.Date();
+  // Last day, inclusive.
+  public Last: Inputs.Date := Inputs.Date();
+end record;
+
+// Local time with minute precision.
+public type Clock = record
+  // Hour from 0 to 23.
+  public Hour: int32 := 0;
+  // Minute from 0 to 59.
+  public Minute: int32 := 0;
+end record;
+
+// Chip and list options.
+public type MultiStyle = record
+  // Field label.
+  public Label: string := '';
+  // Empty field hint.
+  public Placeholder: string := '';
+  // Show the filter field.
+  public Searchable: boolean := false;
+  // Visible chips before the count. Zero uses three.
+  public MaxChips: int32 := 0;
+  // Field width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+end record;
+
+// Date range field options.
+public type RangeStyle = record
+  // Field label.
+  public Label: string := '';
+  // Empty field hint.
+  public Placeholder: string := '';
+  // Field width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Hide the list of preset ranges.
+  public NoPresets: boolean := false;
+end record;
+
+// Time column options.
+public type TimeStyle = record
+  // Field label.
+  public Label: string := '';
+  // Display AM and PM.
+  public TwelveHour: boolean := false;
+  // Minute interval. Zero uses five.
+  public MinuteStep: int32 := 0;
+  // Field width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+end record;
+
+// Wheel geometry and behavior.
+public type WheelStyle = record
+  // Visible rows. Zero uses five.
+  public Rows: int32 := 0;
+  // Wheel width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+  // Wrap at the ends.
+  public Loop: boolean := false;
+  // Square off the left edge.
+  public JoinLeft: boolean := false;
+  // Square off the right edge.
+  public JoinRight: boolean := false;
+end record;
+
+// Ruler scale and units.
+public type RulerStyle = record
+  // Scale label.
+  public Label: string;
+  // Lower limit.
+  public Minimum: float32;
+  // Upper limit.
+  public Maximum: float32;
+  // Tick interval. Zero uses one.
+  public Step: float32 := 0.0;
+  // Ticks per major mark. Zero uses ten.
+  public MajorEvery: int32 := 0;
+  // Points per tick. Zero uses nine.
+  public Spacing: float32 := 0.0;
+  // Display one decimal place.
+  public Tenths: boolean := false;
+  // Unit of measure.
+  public Suffix: string := '';
+  // Scale width.
+  public Width: Layout.Extent := Layout.Extent.Fit;
+end record;
+
+// Histogram scale and labels.
+public type HistogramStyle = record
+  // Distribution label.
+  public Label: string;
+  // Lower limit.
+  public Minimum: float32;
+  // Upper limit.
+  public Maximum: float32;
+  // Plot height in points. Zero uses the native default.
+  public Height: float32 := 0.0;
+  // Show whole dollar amounts.
+  public Dollars: boolean := false;
+end record;
+
+end unit;
+

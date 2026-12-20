@@ -1,0 +1,353 @@
+// [Documentation](../../../../../docs/pascal/std/net/http/multipart.md)
+
+unit Std.Net.Http.Multipart;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Crypto.Random as Random;
+uses Std.Encoding.Base64 as Base64;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Net.Http as Http;
+uses Std.Net.Http.Multipart.Fields as Fields;
+uses Std.Net.Http.Multipart.Reader as Parser;
+uses Std.Text.Utf8 as Utf8;
+
+// Field name, optional filename and media type.
+public type Metadata = Fields.Metadata;
+
+// Invalid framing, limits or metadata.
+public type FormError = Fields.FormError;
+
+// A source returns bytes at an offset or its exact length at and beyond EOF.
+public type Block = enum
+  // Nonempty bytes within the requested limit.
+  Data(Value: array of uint8);
+  // Size of this source.
+  EndAt(Size: uint64);
+end enum;
+
+// Part payload. Keep borrowed inputs alive throughout the HTTP exchange.
+public type Content = enum
+  // In-memory bytes.
+  Buffer(Value: array of uint8);
+  // Zero-based index for the file callback and declared size.
+  Disk(Index: int64; Size: uint64);
+  // Indexed source of unknown size. Read takes a byte offset and a maximum count.
+  Stream(Read: function(Offset: uint64; Limit: uint64): result of (Block, Http.HttpError));
+end enum;
+
+// One form part.
+public type Part = record
+  // Disposition and optional media type.
+  public Info: Metadata;
+  // Bytes or a borrowed source.
+  public Body: Content;
+end record;
+
+// Prepared body for Http.Exchange.
+public type Form = record
+  // Request Content-Type value.
+  public ContentType: string;
+  // Fixed byte count or chunked transfer.
+  public Frame: Http.BodyMode;
+  // Ordered part sources.
+  Parts: array of Part;
+  // Highest file index or -1 for a form without files.
+  LastFile: int64;
+  // Encoded prefixes and final delimiter.
+  Prefixes: array of array of uint8;
+end record;
+
+// Return a token with 192 random bits or a random source failure.
+public function Boundary(): result of (string, FormError);
+ensures (R: result of (string, FormError)): (R is Error(_)) or (R.Unwrap().Length() = 32);
+begin
+  const Data: result of (array of uint8, Random.RandomError) := Random.RandomBytes(24);
+  if Data is Error(_) then
+    return Error(FormError.RandomFailure(0));
+  end if;
+
+  return Ok(
+    Utf8.Decode(
+      Base64.Encode(Data.Unwrap(), Base64.Alphabet.UrlSafe, Base64.Padding.Omitted).Unwrap()
+    ).Unwrap()
+  );
+end function;
+
+function Add(A: uint64; B: uint64): result of (uint64, FormError);
+begin
+  if B > (cast $ffffffffffffffff as uint64) - A then
+    return Error(FormError.Limit(0));
+  end if;
+
+  return Ok(A + B);
+end function;
+
+// Prepare Parts in order with delimiter Token. Return framing and the producer context.
+public function Prepare(Token: string; Parts: array of Part): result of (Form, FormError);
+ensures (R: result of (Form, FormError)): (R is Error(_)) or (R.Unwrap().Prefixes.Length() =
+  Parts.Length() + 1);
+begin
+  if not Fields.Valid(Token) then
+    return Error(FormError.InvalidBoundary(0));
+  end if;
+
+  if Parts.Length() = 0 then
+    return Error(FormError.Framing(0));
+  end if;
+  var Prefixes: array of array of uint8 := [];
+  var Total: uint64 := 0;
+  var Fixed: boolean := true;
+  var LastFile: int64 := -1;
+  var Lead: string := '';
+  for Item: Part in Parts do
+    const Header: array of uint8 := try Fields.Encode(Item.Info, 0);
+    const Prefix: array of uint8 := (Lead + '--' + Token + #13#10).ToUtf8Bytes() + Header;
+    Prefixes := Prefixes + [Prefix];
+    Lead := #13#10;
+    Total := try Add(Total, cast Prefix.Length() as uint64);
+    case Item.Body of
+      when Content.Buffer(const Value: array of uint8):
+        Total := try Add(Total, cast Value.Length() as uint64);
+      when Content.Disk(const Index: int64, const Size: uint64):
+        if Index < 0 then
+          return Error(FormError.InvalidFile(0));
+        end if;
+
+        if Index > LastFile then
+          LastFile := Index;
+        end if;
+
+        Total := try Add(Total, Size);
+      when Content.Stream(_):
+        Fixed := false;
+    end case;
+  end for;
+  const Closing: array of uint8 := (#13#10'--' + Token + '--'#13#10).ToUtf8Bytes();
+  Total := try Add(Total, cast Closing.Length() as uint64);
+  const Mode: Http.BodyMode := if Fixed then
+    Http.BodyMode.Fixed(Total)
+  else
+    Http.BodyMode.Chunked
+  end if;
+  return Ok(
+    Form(
+      ContentType := 'multipart/form-data; boundary=' + Token,
+      Frame := Mode,
+      Parts := Parts, LastFile := LastFile,
+      Prefixes := Prefixes + [Closing]
+    )
+  );
+end function;
+
+function Slice(Data: array of uint8; At: uint64; Limit: uint64): array of uint8;
+begin
+  const Left: uint64 := cast Data.Length() as uint64 - At;
+  const Count: uint64 := if Left < Limit then
+    Left
+  else
+    Limit
+  end if;
+  return Arrays.Slice(Data, cast At as int64, cast Count as int64);
+end function;
+
+// Prepared form with an owned array of files. Bind with using const.
+public type FileForm = record
+  // Prepared body.
+  public Source: Form;
+  // Readers in disk index order.
+  public Inputs: array of File.Reader;
+end record;
+
+function ReadFile(
+  Input: File.Reader;
+  At: uint64;
+  Limit: uint64
+): result of (array of uint8, Http.HttpError);
+begin
+  const Shared: result of (File.FileChannel, Fs.IoError) := File.Share(Input);
+  if not Shared.IsOk() then
+    return Error(Http.HttpError.Transport);
+  end if;
+  const Maximum: uint64 := if Limit > 65536 then
+    65536
+  else
+    Limit
+  end if;
+  case Shared.Unwrap().ReadAt(At, Maximum) of
+    when Error(_):
+      return Error(Http.HttpError.Transport);
+    when Ok(const Data: array of uint8):
+      if Data.Length() = 0 then
+        return Error(Http.HttpError.UploadLength);
+      end if;
+
+      return Ok(Data);
+  end case;
+end function;
+
+// Read up to Limit bytes of Source at Offset. ReadDisk takes the file index, byte offset and maximum count during this call.
+public function Pull(
+  Source: Form;
+  ReadDisk: function(
+    Index: int64;
+    At: uint64;
+    Count: uint64
+  ): result of (array of uint8, Http.HttpError);
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, Http.HttpError);
+requires (Limit > 0) and (Source.Prefixes.Length() = Source.Parts.Length() + 1);
+ensures (R: result of (array of uint8, Http.HttpError)): (R is Error(_))
+  or (cast R.Unwrap().Length() as uint64 <= Limit);
+begin
+  var At: uint64 := Offset;
+  for I: int64 := 0 to Source.Parts.Length() - 1 do
+    const Head: array of uint8 := Source.Prefixes[I];
+    if At < cast Head.Length() as uint64 then
+      return Ok(Slice(Head, At, Limit));
+    end if;
+
+    At := At - cast Head.Length() as uint64;
+    case Source.Parts[I].Body of
+      when Content.Buffer(const Data: array of uint8):
+        if At < cast Data.Length() as uint64 then
+          return Ok(Slice(Data, At, Limit));
+        end if;
+
+        At := At - cast Data.Length() as uint64;
+      when Content.Disk(const Index: int64, const Size: uint64):
+        if At < Size then
+          const Count: uint64 := if Size - At < Limit then
+            Size - At
+          else
+            Limit
+          end if;
+          const Data: array of uint8 := try ReadDisk(Index, At, Count);
+          if (Data.Length() = 0) or (cast Data.Length() as uint64 > Count) then
+            return Error(Http.HttpError.UploadLength);
+          end if;
+
+          return Ok(Data);
+        end if;
+
+        At := At - Size;
+      when Content.Stream(const Read: function(
+        Offset: uint64;
+        Limit: uint64
+      ): result of (Block, Http.HttpError)):
+        const Chunk: Block := try Read(At, Limit);
+        case Chunk of
+          when Block.EndAt(const Size: uint64):
+            if Size > At then
+              return Error(Http.HttpError.UploadLength);
+            end if;
+
+            At := At - Size;
+          when Block.Data(const Data: array of uint8):
+            if (Data.Length() = 0) or (cast Data.Length() as uint64 > Limit) then
+              return Error(Http.HttpError.UploadLength);
+            end if;
+
+            return Ok(Data);
+        end case;
+    end case;
+  end for;
+  const Closing: array of uint8 := Source.Prefixes[Source.Parts.Length()];
+  if At > cast Closing.Length() as uint64 then
+    return Error(Http.HttpError.UploadLength);
+  end if;
+
+  return Ok(Slice(Closing, At, Limit));
+end function;
+
+function Missing(
+  Index: int64;
+  At: uint64;
+  Count: uint64
+): result of (array of uint8, Http.HttpError);
+begin
+  return Error(Http.HttpError.UploadLength);
+end function;
+
+// Return up to Limit bytes of Source at Offset for Http.Exchange without files.
+public function Produce(
+  Source: Form;
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, Http.HttpError);
+requires (Limit > 0) and (Source.Prefixes.Length() = Source.Parts.Length() + 1);
+ensures (R: result of (array of uint8, Http.HttpError)): (R is Error(_))
+  or (cast R.Unwrap().Length() as uint64 <= Limit);
+begin
+  if Source.LastFile >= 0 then
+    return Error(Http.HttpError.UploadLength);
+  end if;
+
+  return Pull(Source, Missing, Offset, Limit);
+end function;
+
+// Return up to Limit bytes at Offset. Preserve the positions of all readers in Source.
+public function ProduceFiles(
+  Source: FileForm;
+  Offset: uint64;
+  Limit: uint64
+): result of (array of uint8, Http.HttpError);
+requires (Limit > 0) and (Source.Source.Prefixes.Length() = Source.Source.Parts.Length() + 1);
+ensures (R: result of (array of uint8, Http.HttpError)): (R is Error(_))
+  or (cast R.Unwrap().Length() as uint64 <= Limit);
+begin
+  if Source.Source.LastFile >= Source.Inputs.Length() then
+    return Error(Http.HttpError.UploadLength);
+  end if;
+
+  return Pull(
+    Source.Source,
+    function(
+      Index: int64;
+      At: uint64;
+      Count: uint64
+    ): result of (array of uint8, Http.HttpError) begin
+      return ReadFile(Source.Inputs[Index], At, Count);
+    end function,
+    Offset, Limit
+  );
+end function;
+
+// Receiver budgets for the entity, parts and headers.
+public type Limits = Parser.Limits;
+
+// Incremental receiver state.
+public type Reader = Parser.State;
+
+// Part header or binary payload.
+public type Piece = Parser.Piece;
+
+// Initialize a receiver for Token with the specified Budget.
+public function Start(Token: string; Budget: Limits): result of (Reader, FormError);
+ensures (R: result of (Reader, FormError)): (R is Error(_)) or (R.Unwrap().Budget = Budget);
+begin
+  return Parser.Start(Token, Budget);
+end function;
+
+// Read one piece from Input at Cursor and advance S and Cursor. None requests more bytes.
+public function Feed(
+  var S: Reader;
+  Input: array of uint8;
+  var Cursor: int64
+): result of (option of Piece, FormError);
+requires (Cursor >= 0) and (Cursor <= Input.Length());
+ensures Cursor <= Input.Length();
+begin
+  return Parser.Feed(var S, Input, var Cursor);
+end function;
+
+// Close S. Return true only after a complete final delimiter.
+public function Finish(var S: Reader): result of (boolean, FormError);
+ensures (R: result of (boolean, FormError)): (R is Error(_)) or R.Unwrap();
+begin
+  return Parser.Finish(var S);
+end function;
+
+end unit;
+

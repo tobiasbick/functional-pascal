@@ -1,0 +1,149 @@
+// [Documentation](../../docs/pascal/program-structure/benchmarks.md#cpu-time-and-affinity)
+
+unit Benchmarks.Runner.Cpu;
+
+uses Std.Interop.C as C;
+
+uses Benchmarks.Runner.Model as Model;
+
+library Host
+  windows 'kernel32.dll';
+  linux 'libc.so.6';
+end library;
+
+#if target.os = 'windows'
+function Current(): uint64 external Host name 'GetCurrentProcess';
+
+function Pin(Process: uint64; Mask: uint64): int32 external Host name 'SetProcessAffinityMask';
+
+function Create(Attributes: uint64; Name: uint64): uint64 external Host name 'CreateJobObjectW';
+
+function Assign(Job: uint64; Process: uint64): int32 external Host name 'AssignProcessToJobObject';
+
+function Close(Handle: uint64): int32 external Host name 'CloseHandle';
+
+function Query(
+  Job: uint64;
+  Kind: int32;
+  Buffer: cpointer of uint64;
+  Size: uint32;
+  Written: uint64
+): int32 external Host name 'QueryInformationJobObject';
+
+function Times(
+  Process: uint64;
+  Created: cpointer of uint64;
+  Exited: cpointer of uint64;
+  Kernel: cpointer of uint64;
+  User: cpointer of uint64
+): int32 external Host name 'GetProcessTimes';
+
+var JobHandle: uint64 := 0;
+#else
+function Pin(
+  Pid: int32;
+  Size: uint64;
+  Mask: cpointer of uint64
+): int32 external Host name 'sched_setaffinity';
+
+function Usage(Who: int32; Data: cpointer of int64): int32 external Host name 'getrusage';
+#endif
+function SelectCpu(Index: int64): boolean;
+begin
+#if target.os = 'windows'
+  return (Index < 64) and (Pin(Current(), cast 1 as uint64 shl cast Index as uint64) <> 0);
+#else
+  if Index >= 1024 then
+    return false;
+  end if;
+
+  using const Mask: C.Block of uint64 := C.Allocate(16);
+  for I: int64 := 0 to 15 do
+    Mask.Store(I, 0);
+  end for;
+
+  Mask.Store(Index div 64, cast 1 as uint64 shl cast (Index mod 64) as uint64);
+  return Pin(0, 128, Mask.Address()) = 0;
+#endif
+end function;
+
+// Initialize CPU accounting for the runner and its children. Index -1 keeps the current affinity.
+// Return success or the reason why the requested measurement cannot run.
+public function Start(Index: int64): result of (boolean, Model.BenchError);
+requires Index >= -1;
+begin
+  if (Index >= 0) and not SelectCpu(Index) then
+    return Error(Model.BenchError.Usage('--cpu selects an unavailable logical processor'));
+  end if;
+#if target.os = 'windows'
+  // A private job separates this run from other children of the invoking shell.
+  JobHandle := Create(0, 0);
+  if JobHandle = 0 then
+    return Error(Model.BenchError.Failed('Cannot create a CPU accounting job'));
+  end if;
+
+  if Assign(JobHandle, Current()) = 0 then
+    discard Close(JobHandle);
+    JobHandle := 0;
+    return Error(Model.BenchError.Failed('Cannot attach the runner to its CPU accounting job'));
+  end if;
+#endif
+  return Ok(true);
+end function;
+
+// Release the runner's accounting handle after success or failure.
+public procedure Finish();
+begin
+#if target.os = 'windows'
+  discard Close(JobHandle);
+  JobHandle := 0;
+#else
+  null;
+#endif
+end procedure;
+
+#if target.os = 'windows'
+function RunnerTicks(): result of (uint64, Model.BenchError);
+begin
+  using const Data: C.Block of uint64 := C.Allocate(4);
+  const P: cpointer of uint64 := Data.Address();
+  if Times(Current(), P, C.Offset(P, 1), C.Offset(P, 2), C.Offset(P, 3)) = 0 then
+    return Error(Model.BenchError.Failed('Cannot read runner CPU time'));
+  end if;
+
+  return Ok(Data.Load(2) + Data.Load(3));
+end function;
+#endif
+// Return cumulative child user and kernel CPU time in nanoseconds between commands.
+// Report an error if the system counters are unavailable.
+public function Read(): result of (uint64, Model.BenchError);
+begin
+#if target.os = 'windows'
+  // JobObjectBasicAccountingInformation includes the runner. Retry if its CPU ticks
+  // changed between the two process snapshots that surround the job query.
+  using const Data: C.Block of uint64 := C.Allocate(6);
+  for Attempt: int64 := 1 to 5 do
+    const Before: uint64 := try RunnerTicks();
+    if Query(JobHandle, 1, Data.Address(), 48, 0) = 0 then
+      break;
+    end if;
+    const Total: uint64 := Data.Load(0) + Data.Load(1);
+    const After: uint64 := try RunnerTicks();
+    if (Before = After) and (Total >= After) then
+      return Ok((Total - After) * 100);
+    end if;
+  end for;
+#else
+  // Linux x86-64 struct rusage starts with two timevals (seconds, microseconds).
+  using const Data: C.Block of int64 := C.Allocate(18);
+  if Usage(-1, Data.Address()) = 0 then
+    const Seconds: uint64 := cast (Data.Load(0) + Data.Load(2)) as uint64;
+    const Micros: uint64 := cast (Data.Load(1) + Data.Load(3)) as uint64;
+    return Ok(Seconds * 1000000000 + Micros * 1000);
+  end if;
+#endif
+  return Error(Model.BenchError.Failed('Cannot read child CPU time'));
+end function;
+
+end unit;
+

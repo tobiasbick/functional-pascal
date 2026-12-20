@@ -1,0 +1,295 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.Stubs;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Routines as Routines;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.CCalling as CCalling;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.Machine.Integer as Integer;
+uses Compiler.Source.RuntimeContracts as Wire;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Reserve aligned stack bytes and touch each page. Clobber RAX before loading call arguments.
+public procedure ReserveStack(State: Mem.Address; Bytes: uint64);
+begin
+  var Remaining: uint64 := Bytes;
+  if Remaining >= cast 4096 as uint64 then
+    Encoding.Immediate(State, Encoding.Rax, Remaining div cast 4096 as uint64);
+    Code.EmitBytes(
+      State,
+      [$48, $81, $ec, $00, $10, $00, $00, $f6, $04, $24, $00, $48, $ff, $c8, $75, $f0]
+    );
+    Remaining := Remaining mod cast 4096 as uint64;
+  end if;
+
+  if Remaining <> cast 0 as uint64 then
+    Code.EmitBytes(State, [$48, $81, $ec]);
+    Code.Emit32(State, Remaining);
+  end if;
+end procedure;
+
+// Emit the native failure exit of runtime routines and return its file offset.
+public function RawFailure(State: Mem.Address): uint64;
+begin
+  const Stub: uint64 := Code.Here(State);
+  Encoding.CallImport(State, Imports.FpnRawFail);
+  Code.EmitBytes(State, [$0f, $0b]);
+  return Stub;
+end function;
+
+procedure CallRoutine(State: Mem.Address; Routine: uint64);
+begin
+  Encoding.Zero(State, Encoding.Arg1);
+  Code.Emit(State, cast $e8 as uint64);
+  Code.Relative(State, Code.TargetFunction, Routine);
+end procedure;
+
+procedure EmitRawStub(State: Mem.Address; Routine: uint64; Signature: uint64);
+begin
+  const Prog: Program.Module := Code.Program();
+  const Arity: uint64 := Types.ParameterCount(Prog, Signature);
+  const Bytes: uint64 := (Encoding.ShadowBytes + Arity * cast 8 as uint64 + cast 15 as uint64)
+    and not cast 15 as uint64;
+  const Base: int64 := -cast Arity as int64 * 8;
+  Code.EmitBytes(State, [$55, $48, $89, $e5]);
+  ReserveStack(State, Bytes);
+  for Offset: int64 := 0 to cast Arity as int64 - 1 do
+    const Index: uint64 := cast Offset as uint64;
+    const Id: uint64 := Types.ParameterType(Prog, Signature, Index);
+    var Register: uint64 := Encoding.Rax;
+    if Index < Encoding.ArgumentRegisters then
+      Register := Encoding.ArgumentRegister(Index);
+    else
+      const StackOffset: uint64 := cast 16 as uint64 + Encoding.ShadowBytes +
+        (Index - Encoding.ArgumentRegisters) * cast 8 as uint64;
+      Encoding.FrameOp(State, cast $8b as uint64, Encoding.Rax, cast StackOffset as int64);
+    end if;
+
+    if (Id = Types.TypeBoolean)
+      or (Types.Integer(Id) and (Id <> Types.TypeInt64) and (Id <> Types.TypeUInt64))
+    then
+      if Register <> Encoding.Rax then
+        Encoding.Move(State, Encoding.Rax, Register);
+      end if;
+
+      Integer.Normalize(
+        State, if Id = Types.TypeBoolean then
+          Types.TypeUInt8
+        else
+          Id
+        end if
+      );
+      Register := Encoding.Rax;
+    end if;
+
+    Encoding.FrameOp(State, cast $89 as uint64, Register, Base + Offset * 8);
+  end for;
+
+  if Arity = cast 0 as uint64 then
+    Encoding.Zero(State, Encoding.Arg0);
+  else
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg0, Base);
+  end if;
+
+  CallRoutine(State, Routine);
+  Code.EmitBytes(State, [$c9, $c3]);
+end procedure;
+
+function Rounded(Count: uint64): int64;
+begin
+  return cast ((Count + cast 7 as uint64) and not cast 7 as uint64) as int64;
+end function;
+
+procedure SaveCallbackArgument(
+  State: Mem.Address;
+  Place: CCalling.Argument;
+  Slot: int64;
+  var Scratch: int64
+);
+begin
+  if Place.StackByte >= 0 then
+    const Opcode: uint64 := if Place.Size > cast 0 as uint64 then
+      cast $8d as uint64
+    else
+      cast $8b as uint64
+    end if;
+    Encoding.FrameOp(State, Opcode, Encoding.Rax, 16 + Place.StackByte);
+    Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Slot);
+    return;
+  end if;
+  var Start: int64 := Slot;
+  if Place.Size > cast 0 as uint64 then
+    const Bytes: int64 := Rounded(Place.Size);
+    Scratch := Scratch - Bytes;
+    Start := Scratch;
+    if Place.Parts.Length() * 8 < Bytes then
+      Encoding.Zero(State, Encoding.Rax);
+      for Word: int64 := 0 to Bytes div 8 - 1 do
+        Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Start + Word * 8);
+      end for;
+    end if;
+  end if;
+
+  for Part: CCalling.Part in Place.Parts do
+    var Register: uint64 := Encoding.Rax;
+    if Part.Vector then
+      Encoding.VectorWord(State, Part.Index, Register, false);
+    else
+      Register := Encoding.ArgumentRegister(Part.Index);
+    end if;
+
+    Encoding.FrameOp(State, cast $89 as uint64, Register, Start + cast Part.Offset as int64);
+  end for;
+
+  if Place.Size > cast 0 as uint64 then
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rax, Start);
+    Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Slot);
+  end if;
+end procedure;
+
+procedure LoadCallbackResult(
+  State: Mem.Address;
+  Prog: Program.Module;
+  ResultType: uint64;
+  Hidden: boolean
+);
+begin
+  if ResultType in Prog.CAggregates then
+    Encoding.FrameOp(State, cast $8b as uint64, Encoding.R11, -8);
+    if Hidden then
+      Encoding.Move(State, Encoding.Rax, Encoding.R11);
+      return;
+    end if;
+
+    for Part: CCalling.Part in CCalling.ResultParts(Prog.CAggregates[ResultType]) do
+      if Part.Vector then
+        Encoding.IndirectOp(State, cast $8b as uint64, Encoding.R10, Encoding.R11, Part.Offset);
+        Encoding.VectorWord(State, Part.Index, Encoding.R10, true);
+      else
+        const Register: uint64 := if Part.Index = cast 0 as uint64 then
+          Encoding.Rax
+        else
+          Encoding.Rdx
+        end if;
+        Encoding.IndirectOp(State, cast $8b as uint64, Register, Encoding.R11, Part.Offset);
+      end if;
+    end for;
+
+    return;
+  end if;
+
+  Encoding.FrameOp(State, cast $8b as uint64, Encoding.Rax, -8);
+  if CCalling.VectorType(Prog, ResultType) then
+    Encoding.VectorWord(State, cast 0 as uint64, Encoding.Rax, true);
+  end if;
+end procedure;
+
+procedure EmitManagedStub(State: Mem.Address; Routine: uint64; Signature: uint64);
+begin
+  const Prog: Program.Module := Code.Program();
+  const Layout: CCalling.Layout := CCalling.Arguments(Prog, Signature);
+  const ResultType: uint64 := Types.ResultType(Prog, Signature);
+  const Direct: boolean := (ResultType in Prog.CAggregates) and not Layout.Hidden;
+  const ResultBytes: int64 := if Direct then
+    Rounded(cast Prog.CAggregates[ResultType].Size as uint64)
+  else
+    0
+  end if;
+  const Base: int64 := - (Layout.Arguments.Length() + 2) * 8;
+  const Parameters: int64 := Base + 8;
+  var ScratchBytes: int64 := ResultBytes;
+  for Place: CCalling.Argument in Layout.Arguments do
+    if Place.StackByte < 0 then
+      ScratchBytes := ScratchBytes + Rounded(Place.Size);
+    end if;
+  end for;
+
+  const Bytes: uint64 := (Encoding.ShadowBytes + cast (ScratchBytes - Base + 15) as uint64)
+    and not cast 15 as uint64;
+  Code.EmitBytes(State, [$55, $48, $89, $e5]);
+  ReserveStack(State, Bytes);
+  var Scratch: int64 := Base - ResultBytes;
+  if Layout.Hidden then
+    Encoding.FrameOp(State, cast $89 as uint64, Encoding.Arg0, -8);
+  end if;
+
+  for Index: int64 := 0 to Layout.Arguments.Length() - 1 do
+    SaveCallbackArgument(State, Layout.Arguments[Index], Parameters + Index * 8, var Scratch);
+  end for;
+
+  if not Layout.Hidden then
+    Encoding.Zero(State, Encoding.Rax);
+    if Direct then
+      for Word: int64 := 0 to ResultBytes div 8 - 1 do
+        Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Base - ResultBytes + Word * 8);
+      end for;
+
+      Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rax, Base - ResultBytes);
+    end if;
+
+    Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, -8);
+  end if;
+
+  Encoding.CallImport(State, Imports.FpnCCallbackEnter);
+  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rax, Parameters);
+  Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Base);
+  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg0, Base);
+  CallRoutine(State, Routine);
+  Encoding.CallImport(State, Imports.FpnCCallbackLeave);
+  LoadCallbackResult(State, Prog, ResultType, Layout.Hidden);
+  Code.EmitBytes(State, [$c9, $c3]);
+end procedure;
+
+// Map a runtime entry ID to the optional direct import of its stub.
+public function EntryImport(Entry: uint64): uint64;
+begin
+  return case cast Entry as int64 of
+    when Wire.RuntimeEntryAllocate: Imports.FpnRawAllocate;
+    when Wire.RuntimeEntryFree: Imports.FpnRawFree;
+    when Wire.RuntimeEntryExit: Imports.FpnSetExitCode;
+    when Wire.RuntimeEntryForeignFloat: Imports.FpnForeignFloat;
+    when Wire.RuntimeEntryBoxNumber: Imports.FpnBoxNumber;
+    when Wire.RuntimeEntryCString: Imports.FpnCstr;
+    when Wire.RuntimeEntryCFloatArgument: Imports.FpnCFloatArgument;
+    when Wire.RuntimeEntryCPointerArgument: Imports.FpnCPointerArgument;
+    when Wire.RuntimeEntryCPointerResult: Imports.FpnCPointerResult;
+    else Code.Missing;
+  end case;
+end function;
+
+// Emit a platform ABI entry for a runtime routine. Return the offset of the entry.
+public function Export(State: Mem.Address; Routine: uint64): uint64;
+begin
+  const Prog: Program.Module := Code.Program();
+  const Here: uint64 := Code.Here(State);
+  const Signature: uint64 := Code.Slot(State, Code.CallbackSignatures, Routine);
+  if Signature = Code.Missing then
+    EmitRawStub(State, Routine, Routines.Signature(Prog, Routine));
+  else
+    EmitManagedStub(State, Routine, Signature);
+  end if;
+
+  return Here;
+end function;
+
+// Return the implementation selected for Routine's runtime binding.
+public function SelectedRoutine(State: Mem.Address; Routine: uint64): uint64;
+begin
+  const Prog: Program.Module := Code.Program();
+  if Routine >= cast Prog.Routines.Length() as uint64 then
+    return Routine;
+  end if;
+  const Entry: uint64 := Routines.Entry(Prog, Routine);
+  return if Entry = cast 0 as uint64 then
+    Routine
+  else
+    Code.Slot(State, Code.EntryRoutines, Entry)
+  end if;
+end function;
+
+end unit;
+

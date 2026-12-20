@@ -1,0 +1,89 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Shared.Analysis;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Analysis.CheckCache as UnitCache;
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Workspace.Files as Files;
+uses Compiler.Workspace.Store as Workspace;
+
+// The sources and semantic model used by an analysis command.
+public type Snapshot = record
+  // Manifest graph, source bytes, and syntax trees.
+  public Sources: Workspace.Snapshot;
+  // Resolved units, declarations, expressions, and references.
+  public World: Model.WorkspaceSemantics;
+end record;
+
+// Recheck selected bodies on an overlay while reusing all untouched syntax trees.
+public function Recheck(
+  Original: Snapshot;
+  Overlay: dict of string to array of uint8;
+  Selected: dict of string to boolean
+): Snapshot;
+begin
+  var Sources: Workspace.Snapshot := Original.Sources;
+  Files.Overlay(var Sources.Sources, Overlay);
+  const World: Model.WorkspaceSemantics := Driver.CheckSelected(var Sources, Selected);
+  return Snapshot(Sources := Sources, World := World);
+end function;
+
+// Analyze Context with any in-memory replacement bytes and retain the source snapshot.
+public function Check(Context: string; Overlay: dict of string to array of uint8): Snapshot;
+begin
+  return CheckSources(Core.Open(Context, Overlay), Overlay.Length() = 0);
+end function;
+
+// Check the selected graph in Sources. Cached enables reuse of its checked units.
+public function CheckSources(Graph: Workspace.Snapshot; Cached: boolean): Snapshot;
+begin
+  var Sources: Workspace.Snapshot := Graph;
+  const World: Model.WorkspaceSemantics := if Cached then
+    UnitCache.CheckProject(var Sources)
+  else
+    Driver.CheckWorkspace(var Sources)
+  end if;
+  return Snapshot(Sources := Sources, World := World);
+end function;
+
+// Capture the observed files and explicitly selected editable source paths.
+public function Observed(Checked: Snapshot): Inputs.Snapshot;
+begin
+  var Captured: Inputs.Snapshot := Inputs.Snapshot();
+  var SourceKeys: dict of string to boolean := [:];
+  for Source: Model.UnitSemantics in Checked.World.Units do
+    const Document: Directives.Document := Source.Source.Document;
+    SourceKeys[Identity.Key(Document.Path)] := true;
+    Captured.Files[Document.Path] := Document.Text;
+    if not Source.Standard then
+      if Checked.Sources.Standalone then
+        if Document.Path in Checked.Sources.Roots then
+          Captured.Editable[Document.Path] := true;
+        end if;
+      else
+        for Owner: string in Source.ProjectOwners do
+          if Owner in Checked.Sources.Roots then
+            Captured.Editable[Document.Path] := true;
+            break;
+          end if;
+        end for;
+      end if;
+    end if;
+  end for;
+  const Cached: dict of string to array of uint8 := Files.Observed(Checked.Sources.Sources);
+  for Path: string in Cached do
+    if not (Path in SourceKeys) then
+      Captured.Files[Path] := Cached[Path];
+    end if;
+  end for;
+
+  return Captured;
+end function;
+
+end unit;
+

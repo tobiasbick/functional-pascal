@@ -1,0 +1,198 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/transformations.md#source)
+
+unit Compiler.Cli.Commands.Transform.Command;
+
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Strings as S;
+
+uses Compiler.Analysis.Query.Symbols as Symbols;
+uses Compiler.Cli.Commands.Editing.Command as Editing;
+uses Compiler.Cli.Commands.Editing.Plans as Plans;
+uses Compiler.Cli.Commands.Transform.Changes as Changes;
+uses Compiler.Cli.Commands.Transform.Declarations as Declarations;
+uses Compiler.Cli.Commands.Transform.Routines as Routines;
+uses Compiler.Cli.Commands.Transform.Transaction as Transaction;
+uses Compiler.Cli.Refactor.Query as Query;
+uses Compiler.Cli.Refactor.Rename as Rename;
+uses Compiler.Cli.Refactor.Targets as Targets;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Cli.Shared.EditPlan as Edits;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.OutputPaths as Paths;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Syntax.Pool as Pool;
+
+function Supplied(Call: Cli.Invocation): result of (string, string);
+begin
+  if Call.IsSupplied('--stdin') = Call.IsSupplied('--with') then
+    return Error('Choose --stdin or --with TEXT.');
+  end if;
+  const Code: string := S.Trim(try Editing.Replacement(Call));
+  if Code = '' then
+    return Error('Expected nonempty FPAS source.');
+  end if;
+
+  return Ok(Code);
+end function;
+
+function OutcomeOf(Problem: string): result of (boolean, string);
+begin
+  if Problem <> '' then
+    return Error(Problem);
+  end if;
+
+  return Ok(true);
+end function;
+
+function ForFile(
+  Call: Cli.Invocation;
+  World: Model.WorkspaceSemantics;
+  Original: Inputs.Snapshot;
+  var Work: Changes.Batch
+): result of (boolean, string);
+begin
+  const File: Pool.SyntaxFile := try Changes.Source(
+    World,
+    Original,
+    Options.TextOption(Call, '--file')
+  );
+  case Call.CommandName of
+    when 'extract':
+      return OutcomeOf(
+        Routines.Extract(
+          var Work,
+          File,
+          Options.TextOption(Call, '--lines'),
+          Options.TextOption(Call, '--name')
+        )
+      );
+    when 'add-routine':
+      const Code: string := try Supplied(Call);
+      if not Declarations.Single(Code, true) then
+        return Error('Supply one complete function or procedure.');
+      end if;
+
+      Declarations.Insert(var Work, File, Code);
+      return Ok(true);
+    else
+      const UnitName: string := if Call.CommandName = 'add-use' then
+        Options.TextOption(Call, '--unit')
+      else
+        ''
+      end if;
+      if (Call.CommandName = 'add-use') and (UnitName = '') then
+        return Error('Expected --unit NAME.');
+      end if;
+
+      return OutcomeOf(
+        Declarations.Import(var Work, File, Options.TextOption(Call, '--alias'), UnitName)
+      );
+  end case;
+end function;
+
+function ForSymbol(
+  Call: Cli.Invocation;
+  World: Model.WorkspaceSemantics;
+  Original: Inputs.Snapshot;
+  Target: int64;
+  var Work: Changes.Batch
+): result of (boolean, string);
+begin
+  const Item: Model.Symbol := Model.SymbolAt(World, Target);
+  const File: Pool.SyntaxFile := try Changes.Source(
+    World,
+    Original,
+    World.Units[Item.OwnerUnit].Source.Document.Path
+  );
+  if Call.CommandName = 'move' then
+    const Destination: Pool.SyntaxFile := try Changes.Source(
+      World,
+      Original,
+      Options.TextOption(Call, '--to')
+    );
+    return OutcomeOf(Declarations.Move(var Work, File, Item, Destination));
+  end if;
+  const Code: string := try Supplied(Call);
+  const Problem: string := Declarations.Replace(
+    var Work,
+    File.Document,
+    Item,
+    Code,
+    Call.CommandName = 'change-signature',
+    Call.IsSupplied('--replace-doc')
+  );
+  if (Problem = '') and Call.IsSupplied('--append-argument') then
+    discard try Routines.Callers(
+      var Work,
+      World,
+      Original,
+      Target,
+      Options.TextOption(Call, '--append-argument')
+    );
+  end if;
+
+  return OutcomeOf(Problem);
+end function;
+
+// Preview the transformation in Call with Selector, or revalidate a saved refactoring before writing.
+public procedure Execute(Call: Cli.Invocation; Selector: Targets.Target);
+begin
+  if Call.CommandName = 'apply' then
+    const Path: string := Options.TextOption(Call, '--plan');
+    const DryRun: boolean := Call.IsSupplied('--dry-run');
+    if not Transaction.TryApply(Path, DryRun) then
+      Rename.Apply(Path, DryRun);
+    end if;
+
+    return;
+  end if;
+  const Context: string := Paths.Absolute(Call.Arguments[0]);
+  const Checked: Analysis.Snapshot := Transaction.Check(Context, [:]);
+  const Original: Inputs.Snapshot := Analysis.Observed(Checked);
+  var Work: Changes.Batch := [:];
+  var Outcome: result of (boolean, string) := Ok(true);
+  if Call.CommandName in ['replace', 'move', 'change-signature'] then
+    case Targets.ValidateTarget(Selector) of
+      when Error(const Message: string):
+        Rename.UsageError(Call.CommandPath, Message);
+        return;
+      when Ok(const Selection: Targets.ResolvedTarget):
+        case Query.Select(Checked.World, Selection) of
+          when None:
+            return;
+          when Some(const Hit: Symbols.Match):
+            Outcome := ForSymbol(Call, Checked.World, Original, Hit.Symbol, var Work);
+        end case;
+    end case;
+  elsif Call.CommandName <> 'validate' then
+    Outcome := ForFile(Call, Checked.World, Original, var Work);
+  end if;
+
+  case Outcome of
+    when Error(const Reason: string):
+      Transaction.Reject('invalid_request', Reason, 1);
+      return;
+    when Ok(_):
+      null;
+  end case;
+
+  if Call.IsSupplied('--edits') then
+    case Plans.Load(Options.TextOption(Call, '--edits')) of
+      when Error(const Failure: string):
+        Transaction.Reject('invalid_plan', Failure, 1);
+        return;
+      when Ok(const Extra: array of Edits.FilePlan):
+        const Issue: string := Transaction.Merge(var Work, Checked.World, Original, Extra);
+        if Issue <> '' then
+          Transaction.Reject('invalid_plan', Issue, 1);
+          return;
+        end if;
+    end case;
+  end if;
+
+  Transaction.Validate(Context, Original, Work, Call.IsSupplied('--fmt'), '', false);
+end procedure;
+
+end unit;
+

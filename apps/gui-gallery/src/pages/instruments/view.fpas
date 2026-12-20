@@ -1,0 +1,102 @@
+// [Documentation](../../../README.md#instruments)
+
+unit Pages.Instruments.View;
+
+uses Std.Ui.Gui.Instruments as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Pages.Instruments.State as Demo;
+uses Shared.Sections as SectionsUi;
+
+type View = Gui.View of I.Event;
+
+function Change(Value: I.Event): I.Event;
+begin
+  return Value;
+end function;
+
+// Show Cups with the CUI sample's labels, time scale and dose curves.
+public function Sections(Cups: I.Timeline): array of View;
+begin
+  const R: Demo.Report := Demo.Measure(Cups);
+  const Over: boolean := R.Bed > 50.0;
+  const Status: string := if Over then
+    'OVER THE '
+  else
+    'UNDER THE '
+  end if;
+  const Bed: string := Demo.Number(R.Bed);
+  const Peak: string := Demo.Number(R.Peak);
+  const At: string := Demo.Clock(R.At);
+  const Count: string := if (Cups.Times.Length() >= 1) and (Cups.Times.Length() <= 4) then
+    Demo.Number(cast Cups.Times.Length() as float64)
+  else
+    '5+'
+  end if;
+  var Lines: array of I.Note := [I.Note(Horizontal := true, At := 50.0, Label := '50')];
+  if Cups.Times.Length() > 0 then
+    Lines := Lines + [
+      I.Note(At := 23.0, Label := 'BED 23:00', Detail := Bed + ' MG STILL IN YOU'),
+      I.Note(At := R.At, Label := 'PEAK ' + Peak + ' MG', Detail := At)
+    ];
+  end if;
+
+  return [
+    SectionsUi.Section(
+      'Readouts',
+      'A label, a value with its unit, and a line of context, in the monospaced font.'
+    ),
+    View.Container(
+      L.BoxOptions(Flow := L.Flow.Row, Gap := 40.0, Wrap := true, Align := L.Alignment.EndAt), [
+        View.Instrument(
+          'bed',
+          I.Item.Readout('AT BED', Bed, 'MG', Status + '50 MG LINE', 2, Over),
+          Change
+        ),
+        View.Instrument('peak', I.Item.Readout('PEAK', Peak, 'MG', At, 0, false), Change),
+        View.Instrument('count', I.Item.Readout('CUPS', Count, '', '95 MG EACH', 1, false), Change)
+      ]
+    ),
+    SectionsUi.Section(
+      'Dot-matrix chart and event track',
+      'Drag a cup along the axis, click the chart to add one, double-click a cup to remove it.'
+    ),
+    View.Container(
+      L.BoxOptions(Width := L.Extent.Fill), [
+        View.Instrument(
+          'caffeine',
+          I.Item.DotChart(
+            I.Axis(First := 6.0, Last := 30.0, Hours := true, Hidden := true),
+            R.Layers,
+            97,
+            260.0,
+            240.0,
+            'MG',
+            Lines
+          ),
+          Change
+        ),
+        View.Instrument(
+          'cups',
+          I.Item.EventTrack(
+            I.Axis(First := 6.0, Last := 30.0, Hours := true, Spacing := 6.0),
+            Cups,
+            8,
+            0.25
+          ),
+          Change
+        )
+      ]
+    ),
+    SectionsUi.Section('Dot-matrix display', 'Text in a 5 by 7 dot font; a long line can scroll.'),
+    View.Instrument(
+      'status',
+      I.Item.DotDisplay(Status + 'LINE AT BEDTIME', 3.0, Over, false),
+      Change
+    )
+  ];
+end function;
+
+end unit;
+

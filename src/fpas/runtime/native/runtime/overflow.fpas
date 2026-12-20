@@ -1,0 +1,147 @@
+// [Documentation](../../../../../docs/pascal/program-structure/native-process.md#stack-overflow)
+
+unit Native.Runtime.Overflow;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Native.Runtime.Frames as Frames;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Output as Output;
+uses Native.Runtime.State as RuntimeState;
+uses Native.Runtime.Tasks.Execution as ExecutionState;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+procedure Flush(Out: Mem.Address);
+begin
+  const Used: uint64 := Mem.LoadU64(Out, cast 0 as uint64);
+  if Used <> cast 0 as uint64 then
+    discard Output.WriteBinary(
+      Addressing.At(Out, cast 16 as uint64),
+      Used,
+      true,
+      Addressing.At(Out, cast 8 as uint64)
+    );
+  end if;
+
+  Mem.StoreU64(Out, cast 0 as uint64, cast 0 as uint64);
+end procedure;
+
+@Rt.Routine
+procedure AppendByte(Out: Mem.Address; Value: uint8);
+begin
+  if Mem.LoadU64(Out, cast 0 as uint64) = cast 1024 as uint64 then
+    Flush(Out);
+  end if;
+  const Used: uint64 := Mem.LoadU64(Out, cast 0 as uint64);
+  Mem.StoreU8(Out, cast 16 as uint64 + Used, Value);
+  Mem.StoreU64(Out, cast 0 as uint64, Used + cast 1 as uint64);
+end procedure;
+
+// Append the NUL-terminated Text.
+@Rt.Routine
+procedure Append(Out: Mem.Address; Text: Mem.Address);
+begin
+  var Index: uint64 := cast 0 as uint64;
+  var Value: uint8 := Mem.LoadU8(Text, Index);
+  while Value <> cast 0 as uint8 do
+    AppendByte(Out, Value);
+    Index := Index + cast 1 as uint64;
+    Value := Mem.LoadU8(Text, Index);
+  end while;
+end procedure;
+
+@Rt.Routine
+procedure AppendDecimal(Out: Mem.Address; Value: uint64);
+begin
+  const Digits: Mem.Address := Mem.Stack(24);
+  var Rest: uint64 := Value;
+  var Count: uint64 := cast 0 as uint64;
+  repeat
+    Mem.StoreU8(Digits, Count, (cast (Rest mod cast 10 as uint64) as uint8) + cast 48 as uint8);
+    Rest := Rest div cast 10 as uint64;
+    Count := Count + cast 1 as uint64;
+  until Rest = cast 0 as uint64;
+
+  while Count > cast 0 as uint64 do
+    Count := Count - cast 1 as uint64;
+    AppendByte(Out, Mem.LoadU8(Digits, Count));
+  end while;
+end procedure;
+
+@Rt.Routine
+procedure AppendLocation(Out: Mem.Address; Frame: Mem.Address);
+begin
+  Append(Out, Mem.LoadAddress(Frame, Layout.TraceFramePath));
+  AppendByte(Out, cast 58 as uint8);
+  AppendDecimal(Out, Objects.ReadU32(Frame, Layout.TraceFrameLine));
+end procedure;
+
+// Append the trace in Failure. Compact mode writes only the first mapped location.
+@Rt.Routine
+procedure AppendTrace(Out: Mem.Address; Failure: Mem.Address; Compact: boolean);
+begin
+  const Count: uint64 := Mem.LoadU64(Failure, Layout.FailureTraceCount);
+  if Count = cast 0 as uint64 then
+    return;
+  end if;
+
+  if not Compact then
+    Append(Out, Mem.Text('FPAS stack trace:'#10));
+  end if;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Count do
+    const Frame: Mem.Address := Addressing.At(
+      Failure,
+      Layout.FailureTrace + Index * Layout.TraceFrameSize
+    );
+    const Mapped: boolean := Mem.LoadAddress(Frame, Layout.TraceFramePath) <> Mem.NullAddress;
+    if Compact then
+      if Mapped and (Objects.ReadU32(Frame, Layout.TraceFrameLine) <> cast 0 as uint64) then
+        Append(Out, Mem.Text('  At        '));
+        AppendLocation(Out, Frame);
+        AppendByte(Out, cast 10 as uint8);
+        return;
+      end if;
+    else
+      Append(Out, Mem.Text('  at '));
+      Append(Out, Mem.LoadAddress(Frame, Layout.TraceFrameRoutine));
+      if Mapped then
+        Append(Out, Mem.Text(' ('));
+        AppendLocation(Out, Frame);
+        AppendByte(Out, cast 41 as uint8);
+      end if;
+
+      AppendByte(Out, cast 10 as uint8);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if not Compact and Mem.LoadU8(Failure, Layout.FailureTraceTruncated) <> cast 0 as uint8 then
+    Append(Out, Mem.Text('  ... more FPAS frames'#10));
+  end if;
+end procedure;
+
+// Write the stack overflow diagnostic and the trace of the current execution to stderr.
+// The report uses the reserved stack and OS writes, so it can run in a fault handler.
+@Rt.Routine
+public procedure Report();
+begin
+  const Out: Mem.Address := Mem.Stack(1040);
+  const Failure: Mem.Address := Mem.Stack(1968);
+  Mem.StoreU64(Out, cast 0 as uint64, cast 0 as uint64);
+  Mem.Zero(Failure, Layout.FailureSize);
+  Objects.WriteU32(Failure, Layout.FailureCode, Messages.StackOverflowNumber());
+  Frames.Capture(ExecutionState.Current(), Failure);
+
+  Append(Out, Messages.StackOverflow());
+  const Mode: uint64 := Mem.LoadU64(RuntimeState.Process(), Layout.ProcessDiagnosticMode);
+  AppendTrace(Out, Failure, Mode = cast 1 as uint64);
+  Flush(Out);
+end procedure;
+
+end unit;
+

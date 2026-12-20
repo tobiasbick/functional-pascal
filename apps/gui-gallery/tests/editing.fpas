@@ -1,0 +1,108 @@
+// [Documentation](../docs/editing-tools.md)
+
+unit Tests.Editing;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Editors as E;
+
+uses App.State as App;
+uses App.Update as Router;
+uses App.View as Gallery;
+uses Pages.Editing.State as S;
+uses Pages.Editing.Update as Page;
+
+@Test.Fact
+procedure ProfileAndPropertiesSurviveNavigation();
+begin
+  var M: App.State := App.State();
+  Assert.Equal(0, M.Editing.Spans.Length());
+  M := Router.Update(M, App.Message.SelectPage(33)).Model;
+  const Span: E.Span := M.Editing.Spans[cast M.Editing.Profile.Selected as int64];
+  Assert.Equal('Physics', Span.Name);
+  Assert.IsTrue(Span.Start > 0.0166);
+  var Groups: array of D.Group := M.Editing.Inspector;
+  Groups[1].Rows[0].Current := D.Value.Text('new crate', 32);
+  Groups[2].Open := true;
+  Groups[2].Rows[1].Current := D.Value.Integer(9);
+  M := Router.Update(M, App.Message.Editing(S.Message.Edit(D.Event.Properties(Groups)))).Model;
+  var Profile: E.Profile := M.Editing.Profile;
+  Profile.Selected := 0;
+  M := Router.Update(
+    M,
+    App.Message.Editing(S.Message.Edit(D.Event.Flame(Profile)))
+  ).Model;
+  M := Router.Update(M, App.Message.SelectPage(0)).Model;
+  M := Router.Update(M, App.Message.SelectPage(33)).Model;
+  Assert.Equal(Groups, M.Editing.Inspector);
+  Assert.Equal(0, M.Editing.Profile.Selected);
+  Assert.Equal(1735732800.0, M.Editing.Profile.ClockEpoch);
+  Assert.IsTrue(M.Editing.Profile.Utc);
+end procedure;
+
+@Test.Fact
+procedure TrackCurveSharesKeysAndHonorsLocks();
+begin
+  const Initial: S.Model := S.Model();
+  const Data: E.Curve := E.Curve(
+    Keys := [E.Key(X := 0.0, Y := 3.0), E.Key(X := 2.0, Y := 4.0)],
+    Selected := 1
+  );
+  const Change: S.Message := S.Message.Track(3, D.Event.Curve(Data));
+  var M: S.Model := Page.Update(Initial, Change, 0);
+  Assert.Equal(Data.Keys, M.Shot.Tracks[3].Keys);
+  Assert.Equal(1, M.Shot.KeyIndex);
+  Assert.Equal(1, M.Shot.Tracks[3].Selected[0]);
+  Assert.Equal(5, Initial.Shot.Tracks[3].Keys.Length());
+  Assert.Equal(Initial.Ease, M.Ease);
+  M.Shot.Tracks[3].Locked := true;
+  M.Shot.Tracks[3].Keys[0].Y := 9.0;
+  Assert.Equal(M, Page.Update(M, Change, 0));
+  M.Shot.TrackIndex := 4;
+  Assert.Equal(M, Page.Update(M, Change, 0));
+end procedure;
+
+@Test.Fact
+procedure PlaybackUsesElapsedTimeAndStopsOnExit();
+begin
+  var M: S.Model := Page.Update(S.Model(), S.Message.Play, 100);
+  M := Page.Update(M, S.Message.Tick, 600);
+  Assert.Equal(2.0, M.Shot.Time);
+  M := Page.Update(M, S.Message.Tick, 3100);
+  Assert.Equal(0.5, M.Shot.Time);
+  M := Page.Update(M, S.Message.Edit(D.Event.Timeline(M.Shot, true)), 3200);
+  Assert.IsFalse(M.Playing);
+  Assert.Equal(M, Page.Update(M, S.Message.Tick, 3800));
+  var State: App.State := Router.Update(App.State(), App.Message.SelectPage(33)).Model;
+  const Before: int64 := Gallery.Subscribe(State).Timers.Length();
+  State := Router.UpdateAt(State, App.Message.Editing(S.Message.Play), 100).Model;
+  State := Router.UpdateAt(State, App.Message.Editing(S.Message.Tick), 600).Model;
+  Assert.Equal(2.0, State.Editing.Shot.Time);
+  Assert.Equal(Before + 1, Gallery.Subscribe(State).Timers.Length());
+  State := Router.Update(State, App.Message.SelectPage(0)).Model;
+  Assert.IsFalse(State.Editing.Playing);
+  Assert.Equal(Before, Gallery.Subscribe(State).Timers.Length());
+end procedure;
+
+@Test.Fact
+procedure CurveAndGradientKeepIndependentSelections();
+begin
+  const Initial: S.Model := S.Model();
+  var Ease: E.Curve := Initial.Ease;
+  Ease.Selected := 0;
+  Ease.Keys[0].Y := 0.25;
+  var Ramp: E.Gradient := Initial.Ramp;
+  Ramp.Selected := 3;
+  Ramp.Stops[3].Color.Alpha := 80;
+  var M: S.Model := Page.Update(Initial, S.Message.Edit(D.Event.Curve(Ease)), 0);
+  Assert.Equal(Initial.Ramp, M.Ramp);
+  M := Page.Update(M, S.Message.Edit(D.Event.Gradient(Ramp)), 0);
+  Assert.Equal(Ramp, M.Ramp);
+  Assert.Equal(Ease, M.Ease);
+  Assert.Equal(0, Initial.Ramp.Stops[3].Color.Alpha);
+  Assert.Equal(Initial.Shot, M.Shot);
+end procedure;
+
+end unit;
+

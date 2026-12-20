@@ -1,0 +1,305 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-execution.md#native-scheduling)
+
+unit Native.Runtime.Tasks.Context.Platform;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Output as Output;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Allocate(Bytes: uint64): Mem.Address;
+begin
+  const Context: Mem.Address := Mem.Allocate(Bytes);
+  if Context <> Mem.NullAddress then
+    Mem.Zero(Context, Bytes);
+  end if;
+
+  return Context;
+end function;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function IsFiber(): int32 external Kernel32 name 'IsThreadAFiber';
+
+@Rt.Routine
+function ConvertThread(
+  Parameter: Mem.Address
+): Mem.Address external Kernel32 name 'ConvertThreadToFiber';
+
+@Rt.Routine
+function RestoreThread(): int32 external Kernel32 name 'ConvertFiberToThread';
+
+@Rt.Routine
+function CreateFiberEx(
+  CommitBytes: uint64;
+  StackBytes: uint64;
+  Flags: uint32;
+  Callback: Mem.Address;
+  Parameter: Mem.Address
+): Mem.Address external Kernel32 name 'CreateFiberEx';
+
+@Rt.Routine
+procedure SwitchFiber(Fiber: Mem.Address) external Kernel32 name 'SwitchToFiber';
+
+@Rt.Routine
+procedure DeleteFiber(Fiber: Mem.Address) external Kernel32 name 'DeleteFiber';
+
+// Capture the current fiber in a borrowed context, or return NullAddress on failure.
+@Rt.Routine
+public function Host(): Mem.Address;
+begin
+  const Fiber: Mem.Address := if IsFiber() <> cast 0 as int32 then
+    Mem.CurrentFiber()
+  else
+    ConvertThread(Mem.NullAddress)
+  end if;
+  if Fiber = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+  const Context: Mem.Address := Allocate(Layout.ContextWindowsSize);
+  if Context <> Mem.NullAddress then
+    Mem.StoreAddress(Context, Layout.ContextFiber, Fiber);
+  end if;
+
+  return Context;
+end function;
+
+// Create an owned fiber with StackBytes bytes and the C callback EntryPoint.
+// Return NullAddress on failure.
+@Rt.Routine
+function OpenStack(StackBytes: uint64; EntryPoint: Mem.Address): Mem.Address;
+begin
+  const Context: Mem.Address := Allocate(Layout.ContextWindowsSize);
+  if Context = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+  const Fiber: Mem.Address := CreateFiberEx(
+    cast 0 as uint64,
+    StackBytes,
+    cast 0 as uint32,
+    EntryPoint,
+    Mem.NullAddress
+  );
+  if Fiber = Mem.NullAddress then
+    Mem.Free(Context);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreAddress(Context, Layout.ContextFiber, Fiber);
+  Mem.StoreU8(Context, Layout.ContextOwnsFiber, cast 1 as uint8);
+  return Context;
+end function;
+
+// Suspend SourceContext and switch to the fiber in TargetContext.
+@Rt.Routine
+public procedure Switch(SourceContext: Mem.Address; TargetContext: Mem.Address);
+begin
+  SwitchFiber(Mem.LoadAddress(TargetContext, Layout.ContextFiber));
+end procedure;
+
+// Release Context and delete its fiber if it owns one. Accept NullAddress.
+@Rt.Routine
+public procedure Dispose(Context: Mem.Address);
+begin
+  if Context = Mem.NullAddress then
+    return;
+  end if;
+
+  if Mem.LoadU8(Context, Layout.ContextOwnsFiber) <> cast 0 as uint8 then
+    DeleteFiber(Mem.LoadAddress(Context, Layout.ContextFiber));
+  end if;
+
+  Mem.Free(Context);
+end procedure;
+
+// Release the dispatcher of a worker that entered as a new OS thread.
+@Rt.Routine
+public procedure CloseThread(Context: Mem.Address);
+begin
+  if IsFiber() <> cast 0 as int32 then
+    discard RestoreThread();
+  end if;
+
+  Dispose(Context);
+end procedure;
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function PageSize(): int32 external LibC name 'getpagesize';
+
+@Rt.Routine
+function Capture(Machine: Mem.Address): int32 external LibC name 'getcontext';
+
+@Rt.Routine
+procedure Make(
+  Machine: Mem.Address;
+  Callback: Mem.Address;
+  ArgumentCount: int32
+) external LibC name 'makecontext';
+
+@Rt.Routine
+function Swap(
+  Source: Mem.Address;
+  Destination: Mem.Address
+): int32 external LibC name 'swapcontext';
+
+@Rt.Routine
+function MapMemory(
+  Base: Mem.Address;
+  Bytes: uint64;
+  Protection: int32;
+  Flags: int32;
+  FileDescriptor: int32;
+  Offset: int64
+): Mem.Address external LibC name 'mmap';
+
+@Rt.Routine
+function Protect(
+  Base: Mem.Address;
+  Bytes: uint64;
+  Protection: int32
+): int32 external LibC name 'mprotect';
+
+@Rt.Routine
+function UnmapMemory(Base: Mem.Address; Bytes: uint64): int32 external LibC name 'munmap';
+
+@Rt.Routine
+procedure Abort() external LibC name 'abort';
+
+@Rt.Routine
+procedure Unmap(Mapping: Mem.Address; Extent: uint64);
+begin
+  if UnmapMemory(Mapping, Extent) <> cast 0 as int32 then
+    discard Output.WriteError(
+      Mem.Text('fpas-native: could not unmap a native task stack'#10),
+      cast 49 as uint64
+    );
+    Abort();
+  end if;
+end procedure;
+
+// Reserve storage for the current thread context, or return NullAddress on failure.
+@Rt.Routine
+public function Host(): Mem.Address;
+begin
+  return Allocate(Layout.ContextLinuxSize);
+end function;
+
+// Create a context with StackBytes writable bytes between two guard pages and the C callback EntryPoint.
+// Return NullAddress if the stack size is invalid or the OS cannot create it.
+@Rt.Routine
+function OpenStack(StackBytes: uint64; EntryPoint: Mem.Address): Mem.Address;
+begin
+  const NativePage: int32 := PageSize();
+  if NativePage <= cast 0 as int32 then
+    return Mem.NullAddress;
+  end if;
+  const Page: uint64 := cast NativePage as uint64;
+  if (StackBytes = cast 0 as uint64) or (StackBytes mod Page <> cast 0 as uint64)
+    or (StackBytes > cast 18446744073709551615 as uint64 - cast 2 as uint64 * Page)
+  then
+    return Mem.NullAddress;
+  end if;
+
+  const Context: Mem.Address := Allocate(Layout.ContextLinuxSize);
+  if Context = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+  const Machine: Mem.Address := Addressing.At(Context, Layout.ContextMachine);
+  if Capture(Machine) <> cast 0 as int32 then
+    Mem.Free(Context);
+    return Mem.NullAddress;
+  end if;
+
+  const Extent: uint64 := StackBytes + cast 2 as uint64 * Page;
+  // PROT_NONE with MAP_PRIVATE | MAP_ANONYMOUS reserves the guard pages.
+  const Mapping: Mem.Address := MapMemory(
+    Mem.NullAddress,
+    Extent,
+    cast 0 as int32,
+    cast 34 as int32,
+    cast -1 as int32,
+    cast 0 as int64
+  );
+  if Mem.AddressBits(Mapping) = cast 18446744073709551615 as uint64 then
+    Mem.Free(Context);
+    return Mem.NullAddress;
+  end if;
+  const Stack: Mem.Address := Addressing.At(Mapping, Page);
+  // PROT_READ | PROT_WRITE enables only the space between the guard pages.
+  if Protect(Stack, StackBytes, cast 3 as int32) <> cast 0 as int32 then
+    Unmap(Mapping, Extent);
+    Mem.Free(Context);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreAddress(Context, Layout.ContextMapping, Mapping);
+  Mem.StoreU64(Context, Layout.ContextExtent, Extent);
+  Mem.StoreAddress(Context, Layout.ContextLink, Mem.NullAddress);
+  Mem.StoreAddress(Context, Layout.ContextStack, Stack);
+  Mem.StoreU64(Context, Layout.ContextStackFlags, cast 0 as uint64);
+  Mem.StoreU64(Context, Layout.ContextStackSize, StackBytes);
+  Make(Machine, EntryPoint, cast 0 as int32);
+  return Context;
+end function;
+
+// Save the running context in SourceContext and restore TargetContext.
+@Rt.Routine
+public procedure Switch(SourceContext: Mem.Address; TargetContext: Mem.Address);
+begin
+  const Source: Mem.Address := Mem.AddressFromBits(
+    Mem.AddressBits(SourceContext) + Layout.ContextMachine
+  );
+  const Destination: Mem.Address := Mem.AddressFromBits(
+    Mem.AddressBits(TargetContext) + Layout.ContextMachine
+  );
+  if Swap(Source, Destination) <> cast 0 as int32 then
+    discard Output.WriteError(
+      Mem.Text('fpas-native: could not switch task context'#10),
+      cast 43 as uint64
+    );
+    Abort();
+  end if;
+end procedure;
+
+// Unmap any owned stack and free Context. Accept NullAddress.
+@Rt.Routine
+public procedure Dispose(Context: Mem.Address);
+begin
+  if Context = Mem.NullAddress then
+    return;
+  end if;
+  const Extent: uint64 := Mem.LoadU64(Context, Layout.ContextExtent);
+  if Extent <> cast 0 as uint64 then
+    Unmap(Mem.LoadAddress(Context, Layout.ContextMapping), Extent);
+  end if;
+
+  Mem.Free(Context);
+end procedure;
+
+// Release the worker thread's dispatcher context.
+@Rt.Routine
+public procedure CloseThread(Context: Mem.Address);
+begin
+  Dispose(Context);
+end procedure;
+#endif
+// Reserve 8 MiB for a task that starts at EntryPoint, including inline ARC headers.
+// Return NullAddress on failure. Both platforms back stack pages on demand.
+@Rt.Routine
+public function Create(EntryPoint: Mem.Address): Mem.Address;
+begin
+  return OpenStack(cast 8388608 as uint64, EntryPoint);
+end function;
+
+end unit;
+

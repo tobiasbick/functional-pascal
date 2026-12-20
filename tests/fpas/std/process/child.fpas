@@ -1,0 +1,262 @@
+// [Documentation](../../../../docs/pascal/std/process/child.md)
+
+program ChildProcesses;
+
+uses Std.Io.Fs.Path as PathOps;
+uses Std.Process as Process;
+uses Std.Process.Child as Children;
+uses Std.Process.Native as Native;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure CheckRun(Executable: string);
+begin
+  Check(
+    Children.Start(Executable + '/missing-child', []) is Error(Children.IoError.NotFound),
+    'Start error'
+  );
+  const Captured: Children.RunOutput := Children.Run(
+    Executable, ['check', '', 'literal with spaces', 'quote" and slash'#92],
+    Children.RunLimits()
+  ).Unwrap();
+  Check(Captured.Status = Children.ExitStatus.Exited(7), 'Nonzero status remains a process result');
+  Check(Captured.Stdout = 'hello'.ToUtf8Bytes(), 'Captured stdout');
+  Check(Captured.Stderr = 'note'.ToUtf8Bytes(), 'Captured stderr');
+
+  const Large: Children.RunOutput := Children.Run(
+    Executable,
+    ['flood'],
+    Children.RunLimits(MaxOutputBytes := 200000)
+  ).Unwrap();
+  Check(
+    (Large.Status = Children.ExitStatus.Exited(0)) and (Large.Stdout.Length() = 200000),
+    'Drain output larger than a pipe buffer'
+  );
+  Check(
+    Children.Run(Executable, ['flood'], Children.RunLimits(MaxOutputBytes := 5)) is
+    Error(Children.IoError.Limit), 'Capture limit'
+  );
+  Check(
+    Children.Run(Executable, ['sleep'], Children.RunLimits(TimeoutMs := 30)) is
+    Error(Children.IoError.Timeout), 'Run deadline'
+  );
+end procedure;
+
+procedure CheckEvents(Executable: string);
+begin
+  using const Task: Native.Handle := Children.Start(Executable, ['sleep']).Unwrap();
+  Check(Children.Poll(Task).Unwrap() is None, 'An idle process has no ready event');
+  Check(Children.WaitNext(Task, 20).Unwrap() is None, 'An idle wait expires');
+  Check(Children.Stop(Task).Unwrap(), 'Stop a running child');
+  Check(not Children.Stop(Task).Unwrap(), 'Repeated Stop returns false');
+
+  var SawExit: boolean := false;
+  var SawClose: boolean := false;
+  while not (SawExit and SawClose) do
+    case Children.WaitNext(Task, 2000).Unwrap() of
+      when Some(Children.Event.Exited(_)):
+        Check(not SawExit, 'Exit arrives only once');
+        SawExit := true;
+      when Some(Children.Event.OutputClosed):
+        Check(not SawClose, 'Pipe closure arrives only once');
+        SawClose := true;
+      when Some(_), None:
+        panic('Expected exit or pipe closure after stopping');
+    end case;
+  end while;
+
+  Check(Children.Poll(Task).Unwrap() is None, 'No events after completion');
+end procedure;
+
+procedure CheckScopeRelease(Executable: string);
+begin
+  // More sequential children than the runtime allows in a single active session.
+  for Index: int64 := 1 to 260 do
+    using const Scoped: Native.Handle := Children.Start(Executable, ['sleep']).Unwrap();
+  end for;
+end procedure;
+
+procedure CheckOutputClosedBeforeExit(Executable: string);
+begin
+  using const Task: Native.Handle := Children.Start(Executable, ['close-output']).Unwrap();
+  Check(
+    Children.WaitNext(Task, 3000).Unwrap() is Some(Children.Event.OutputClosed),
+    'Closed pipes while child runs'
+  );
+  Check(Children.Poll(Task).Unwrap() is None, 'Pipe closure does not imply exit');
+  Check(Children.Stop(Task).Unwrap(), 'Child can be stopped after pipe closure');
+  Check(
+    Children.WaitNext(Task, 3000).Unwrap() is Some(Children.Event.Exited(_)),
+    'Exit follows pipe closure'
+  );
+end procedure;
+
+procedure ExpectOutput(Task: Children.Handle; Expected: array of uint8);
+begin
+  var Collected: array of uint8 := [];
+  while Collected.Length() < Expected.Length() do
+    case Children.WaitNext(Task, 3000).Unwrap() of
+      when Some(Children.Event.Stdout(const Chunk: array of uint8)):
+        Collected := Collected + Chunk;
+      when Some(_), None:
+        panic('Expected output from a running child');
+    end case;
+  end while;
+
+  Check(Collected = Expected, 'Interactive output bytes');
+end procedure;
+
+procedure ExpectExit(Task: Children.Handle; Wanted: int64; ExpectedOutput: array of uint8);
+begin
+  var SawExit: boolean := false;
+  var SawClose: boolean := false;
+  var Collected: array of uint8 := [];
+  while not (SawExit and SawClose) do
+    case Children.WaitNext(Task, 3000).Unwrap() of
+      when Some(Children.Event.Exited(const Status: Children.ExitStatus)):
+        Check(Status = Children.ExitStatus.Exited(Wanted), 'Expected a cooperative exit');
+        SawExit := true;
+      when Some(Children.Event.OutputClosed):
+        SawClose := true;
+      when Some(Children.Event.Stdout(const Chunk: array of uint8)):
+        Collected := Collected + Chunk;
+      when Some(_), None:
+        panic('Expected exit or closed pipes');
+    end case;
+  end while;
+
+  Check(Collected = ExpectedOutput, 'Buffered output delivered through pipe closure');
+end procedure;
+
+procedure CheckInteractive(Executable: string);
+begin
+  using const Task: Native.Handle := Children.StartWithOptions(
+    Executable, ['interactive'],
+    Children.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+  const Payload: array of uint8 := [0, 255, 13, 10];
+  Check(Children.WriteStdin(Task, Payload, 3000).Unwrap() = 4, 'Write binary stdin');
+  ExpectOutput(Task, Payload);
+  Check(Children.CloseStdin(Task).Unwrap(), 'Send EOF to stdin');
+  Check(not Children.CloseStdin(Task).Unwrap(), 'CloseStdin is idempotent');
+  Check(
+    Children.WriteStdin(Task, Payload, 0) is Error(Children.IoError.Other),
+    'Closed stdin reports an error'
+  );
+  ExpectExit(Task, 4, []);
+end procedure;
+
+procedure CheckQueuedInput(Executable: string);
+begin
+  using const Task: Native.Handle := Children.StartWithOptions(
+    Executable, ['queued-input'],
+    Children.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+  const Payload: array of uint8 := [0, 255, 13, 10];
+  Check(Children.WriteStdin(Task, Payload, 3000).Unwrap() = 4, 'Queue stdin bytes before EOF');
+  Check(Children.CloseStdin(Task).Unwrap(), 'Close stdin with bytes queued');
+  ExpectExit(Task, 4, Payload);
+end procedure;
+
+procedure CheckBackpressure(Executable: string);
+begin
+  using const Task: Native.Handle := Children.StartWithOptions(
+    Executable, ['sleep'],
+    Children.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+  const Payload: array of uint8 := array.CreateFilled(8192, cast 17 as uint8);
+  var Full: boolean := false;
+  for Index: int64 := 1 to 256 do
+    const Count: uint64 := Children.WriteStdin(Task, Payload, 0).Unwrap();
+    Check(Count <= 4096, 'Each stdin write is bounded');
+    if Count = 0 then
+      Full := true;
+      break;
+    end if;
+  end for;
+
+  Check(Full, 'Stdin pipe reached capacity');
+  Check(Children.WriteStdin(Task, Payload, 20).Unwrap() = 0, 'Timed write on a full pipe');
+  Check(Children.Stop(Task).Unwrap(), 'Stdin backpressure does not prevent stop');
+end procedure;
+
+procedure CheckGracefulStop(Executable: string);
+begin
+  using const Task: Native.Handle := Children.StartWithOptions(
+    Executable, ['cooperate'],
+    Children.StartOptions(InteractiveStdin := true)
+  ).Unwrap();
+  ExpectOutput(Task, 'ready'.ToUtf8Bytes());
+  Check(Children.RequestStop(Task).Unwrap(), 'Send a cooperative stop request');
+  ExpectExit(Task, 42, []);
+  Check(not Children.RequestStop(Task).Unwrap(), 'Already exited child needs no request');
+end procedure;
+
+procedure CheckContext(Executable: string; Directory: string);
+begin
+  const Spelling: string := if Process.Platform() = 'windows' then
+    'fpas_child_override'
+  else
+    'FPAS_CHILD_OVERRIDE'
+  end if;
+  const Settings: Children.StartOptions := Children.StartOptions(
+    WorkingDirectory := PathOps.Name(Directory, PathOps.NativeStyle()),
+    Environment := [Spelling: 'Gr'#252#223'e'], UnsetEnvironment := ['FPAS_CHILD_REMOVE']
+  );
+  const Inherited: Children.RunOutput := Children.RunWithOptions(
+    Executable,
+    ['context', 'inherit'],
+    Settings,
+    Children.RunLimits()
+  ).Unwrap();
+  Check(
+    Inherited.Status = Children.ExitStatus.Exited(0),
+    'Child cwd and inherited environment changes'
+  );
+  const Replacement: Children.StartOptions := Settings with
+    WorkingDirectory := Directory;
+    InheritEnvironment := false;
+  end with;
+  const Isolated: Children.RunOutput := Children.RunWithOptions(
+    Executable,
+    ['context', 'replace'],
+    Replacement,
+    Children.RunLimits()
+  ).Unwrap();
+  Check(Isolated.Status = Children.ExitStatus.Exited(0), 'Child with replacement environment');
+  const Bad: Children.StartOptions := Children.StartOptions(Environment := ['bad=name': 'value']);
+  Check(
+    Children.StartWithOptions(Executable, [], Bad) is Error(Children.IoError.InvalidText),
+    'Invalid variable name'
+  );
+  const Conflicting: Children.StartOptions := Children.StartOptions(
+    InteractiveStdin := true,
+    InheritStdin := true
+  );
+  Check(
+    Children.StartWithOptions(Executable, [], Conflicting) is Error(Children.IoError.WrongType),
+    'Conflicting stdin modes'
+  );
+end procedure;
+
+begin
+  const Paths: array of string := Process.Arguments();
+  const Executable: string := Paths[0];
+  CheckRun(Executable);
+  CheckEvents(Executable);
+  CheckOutputClosedBeforeExit(Executable);
+  CheckInteractive(Executable);
+  CheckQueuedInput(Executable);
+  CheckBackpressure(Executable);
+  CheckGracefulStop(Executable);
+  CheckContext(Executable, Paths[1]);
+  CheckScopeRelease(Executable);
+end;
+
+end program;
+

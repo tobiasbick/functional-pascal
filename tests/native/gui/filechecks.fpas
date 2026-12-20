@@ -1,0 +1,235 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/files.md)
+
+unit Gui.FileChecks;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Files as A;
+uses Std.Ui.Gui.Mapping as Mapping;
+uses Std.Ui.Gui.Views as Gui;
+
+uses Gui.Host.Cui as Raw;
+uses Gui.Host.Editors as Editors;
+uses Gui.Rendering.Frame as Render;
+
+library Cui 'cui';
+
+function Create(
+  Options: option of cpointer of C.Untyped
+): option of Raw.Context external Cui name 'cui_create';
+
+procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
+
+procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
+
+procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
+
+procedure Size(
+  Ui: Raw.Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+type View = Gui.View of int64;
+
+function Lift(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+procedure Reject(Item: View);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  BeginFrame(Ui, 0.05);
+  const Invalid: boolean := Render.Paint(
+    Ui,
+    Mapping.MapView(Item, Lift, 'test'),
+    var Buffers,
+    1,
+    None,
+    false,
+    None,
+    []
+  ) is Error(_);
+  EndFrame(Ui);
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+  Assert.IsTrue(Invalid);
+end procedure;
+
+procedure Key(
+  Ui: Raw.Context;
+  Code: int32;
+  Down: boolean;
+  Mods: int32
+) external Cui name 'cui_input_key';
+
+function Event(E: A.Event): int64;
+begin
+  return case E of
+    when A.Event.Browsed(const Value: A.Browser, _): if Value.Failed then
+        1
+      else
+        2
+      end if;
+    when A.Event.Closed(const Path: string): if Path = '' then
+        3
+      else
+        4
+      end if;
+    when A.Event.Edited(const Edit: A.Change): 10 + Edit.Value.Cursor;
+    when A.Event.Submit(_): 5;
+    when A.Event.Interrupt: 6;
+    when A.Event.Clear: 7;
+  end case;
+end function;
+
+function Node(Item: A.Item): View;
+begin
+  return View.Files(A.Scene(Id := 'sample', Content := Item, Changed := Event));
+end function;
+
+procedure Exercise(Live: boolean);
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 900.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  var State: A.Browser := A.Browser(Path := 'missing-folder-for-browser-test');
+  for Tick: int64 := 1 to 5 do
+    if Tick = 4 then
+      State.Failed := false;
+    end if;
+    const Item: View := Node(A.Item.Browse(State));
+    const Root: View := View.Group(
+      [Mapping.MapView(Item, Lift, 'first'), Mapping.MapView(Item, Lift, 'second')]
+    );
+    BeginFrame(Ui, 0.05);
+    const Events: array of int64 := Render.Paint(
+      Ui,
+      Root,
+      var Buffers,
+      Tick,
+      None,
+      Live,
+      None,
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+    if Live or State.Failed then
+      Assert.Equal(0, Events.Length());
+    else
+      Assert.Equal([2, 2], Events);
+      State.Failed := true;
+    end if;
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+end procedure;
+
+procedure Cancel();
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 900.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  var Visible: boolean := true;
+  for Tick: int64 := 1 to 40 do
+    if Tick = 22 then
+      Visible := true;
+    end if;
+
+    if Tick in [14, 15, 34, 35] then
+      Key(Ui, 3, Tick in [14, 34], 0);
+    end if;
+    const Root: View := Mapping.MapView(
+      Node(A.Item.Pick(A.Dialog(Visible := Visible, Save := true, Name := 'untitled.txt'))),
+      Lift,
+      'picker'
+    );
+    BeginFrame(Ui, 0.05);
+    const Events: array of int64 := Render.Paint(
+      Ui,
+      Root,
+      var Buffers,
+      Tick,
+      None,
+      false,
+      None,
+      []
+    ).Unwrap();
+    EndFrame(Ui);
+    if Tick in [14, 34] then
+      Assert.Equal([4], Events);
+      Visible := false;
+    else
+      Assert.Equal(0, Events.Length());
+    end if;
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+end procedure;
+
+procedure TypeText(Ui: Raw.Context; Value: string) external Cui name 'cui_input_text';
+
+procedure Commands();
+begin
+  const Ui: Raw.Context := Create(None).Unwrap();
+  Size(Ui, 800.0, 720.0, 1.0);
+  var Buffers: Editors.Table := Editors.Open();
+  const Root: View := Mapping.MapView(Node(A.Item.Terminal('ready' #10, '> ')), Lift, 'console');
+  for Tick: int64 := 1 to 21 do
+    if Tick in [5, 11] then
+      TypeText(Ui, 'help');
+    elsif Tick in [6, 7, 12, 13] then
+      Key(Ui, 2, Tick in [6, 12], 0);
+    elsif Tick in [15, 16] then
+      Key(Ui, 26, Tick = 15, 2);
+    elsif Tick in [18, 19] then
+      Key(Ui, 17, Tick = 18, 2);
+    end if;
+
+    BeginFrame(Ui, 0.05);
+    const Events: array of int64 := Render.Paint(
+      Ui, Root, var Buffers, Tick, if Tick = 2 then
+        Some('console/sample')
+      else
+        None
+      end if, false, None, []
+    ).Unwrap();
+    EndFrame(Ui);
+    case Tick of
+      when 6, 12:
+        Assert.Equal([6], Events);
+      when 15:
+        Assert.Equal([8], Events);
+      when 18:
+        Assert.Equal([7], Events);
+      else
+        Assert.Equal(0, Events.Length());
+    end case;
+  end for;
+
+  Editors.Sweep(var Buffers, 0);
+  Destroy(Ui);
+end procedure;
+
+// Test mapped events, repeated dismissal, live drawing and invalid values.
+public procedure Run();
+begin
+  Exercise(false);
+  Exercise(true);
+  Cancel();
+  Commands();
+  Reject(Node(A.Item.Browse(A.Browser(Path := 'bad' #0 'path'))));
+  Reject(Node(A.Item.Pick(A.Dialog(Name := 'bad' #0 'name'))));
+  Reject(Node(A.Item.Terminal('x' #0, '> ')));
+  Reject(Node(A.Item.Table(A.Tree(Rows := [A.Node(Name := 'loop', Sibling := 0)]))));
+  Reject(Node(A.Item.Table(A.Tree(Rows := [A.Node(Name := 'root', Child := 2)]))));
+end procedure;
+
+end unit;
+

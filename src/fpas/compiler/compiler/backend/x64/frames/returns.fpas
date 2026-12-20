@@ -1,0 +1,144 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-layout.md#caller-storage)
+
+unit Compiler.Backend.X64.Frames.Returns;
+
+uses Compiler.Backend.Types as Types;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Layout as Layout;
+
+// Storage that a direct caller can supply for fresh return values.
+public type Shape = record
+  // Maximum payload length in words. Zero disables caller storage.
+  public Width: int64 := 0;
+  // Bitmap of the reference fields in the first object.
+  public References: uint64 := 0;
+  // Mixed results need a separate object for a scalar alternative.
+  public Split: boolean := false;
+  // Some paths return an existing record instead of writing to the buffer.
+  public MayReturnHeap: boolean := false;
+end record;
+
+// Return the total number of frame words for an enabled Shape, including headers.
+public function Words(Item: Shape): int64;
+requires Item.Width > 0;
+begin
+  const Size: int64 := cast Layout.ObjectFields as int64 div 8 + Item.Width;
+  return if Item.Split then
+    2 * Size
+  else
+    Size
+  end if;
+end function;
+
+function Inspect(Prog: Program.Module; Graph: Ssa.Graph; Empty: Shape): Shape;
+begin
+  if Graph.Runtime or Graph.Debugging or (Graph.CaptureCount <> 0) or (Graph.Blocks.Length() =
+    0)
+  then
+    return Empty;
+  end if;
+  const Kind: uint64 := Types.Kind(Prog, Graph.ResultType);
+  if not (Kind in [Types.KindRecord, Types.KindOption, Types.KindResult])
+    or ((Kind = Types.KindRecord) and (Types.ReleaseIndex(
+    Prog,
+    Graph.ResultType
+  ) <> cast 0 as uint64))
+  then
+    return Empty;
+  end if;
+
+  const Constructor: uint64 := if Kind = Types.KindRecord then
+    Op.MakeAggregate
+  else
+    Op.MakeVariant
+  end if;
+  var Width: int64 := 0;
+  var References: uint64 := 0;
+  var Scalars: uint64 := 0;
+  var MayReturnHeap: boolean := false;
+  for Body: Ssa.Block in Graph.Blocks do
+    if Body.Terminator = Op.TermReturnVoid then
+      return Empty;
+    elsif Body.Terminator <> Op.TermReturn then
+      continue;
+    end if;
+
+    if (Body.Aux <> cast 0 as uint64) or (Body.Operand < 0)
+      or (Graph.ValueRoles[Body.Operand] <> Op.RoleValue)
+      or (Graph.ValueTypes[Body.Operand] <> Graph.ResultType)
+    then
+      return Empty;
+    end if;
+
+    // Only the final constructor can write directly into the caller's storage.
+    const Last: int64 := Body.Operations.Length() - 1;
+    if (Last < 0) or (Body.Operations[Last].Destination <> Body.Operand)
+      or (Body.Operations[Last].Kind <> Constructor)
+    then
+      if Kind <> Types.KindRecord then
+        return Empty;
+      end if;
+
+      MayReturnHeap := true;
+      continue;
+    end if;
+
+    const Step: Ssa.Instruction := Body.Operations[Last];
+    if Step.Inputs.Length() > 8 then
+      return Empty;
+    end if;
+
+    if Step.Inputs.Length() > Width then
+      Width := Step.Inputs.Length();
+    end if;
+
+    for I: int64 := 0 to Step.Inputs.Length() - 1 do
+      const Id: int64 := Step.Inputs[I];
+      if Graph.ValueRoles[Id] <> Op.RoleValue then
+        return Empty;
+      end if;
+      const Bit: uint64 := cast 1 as uint64 shl cast I as uint64;
+      if Types.Managed(Prog, Graph.ValueTypes[Id]) then
+        References := References or Bit;
+      else
+        Scalars := Scalars or Bit;
+      end if;
+    end for;
+  end for;
+
+  const Split: boolean := (References and Scalars) <> cast 0 as uint64;
+  if (Width = 0) or (Split and (Width <> 1)) then
+    return Empty;
+  end if;
+
+  return Shape(
+    Width := Width,
+    References := References,
+    Split := Split,
+    MayReturnHeap := MayReturnHeap
+  );
+end function;
+
+// Return one storage shape per optimized routine in Graphs, using the types in Prog.
+public function Analyze(Prog: Program.Module; Graphs: array of Ssa.Graph): array of Shape;
+begin
+  const Empty: Shape := Shape();
+  return array.Generate(
+    Graphs.Length(), function(I: int64): Shape begin
+      return Inspect(Prog, Graphs[I], Empty);
+    end function
+  );
+end function;
+
+// Report whether Step is a direct call with an eligible result in Shapes.
+public function Candidate(Step: Ssa.Instruction; Shapes: array of Shape): boolean;
+begin
+  return (Step.Kind = Op.Call) and (Step.Destination >= 0)
+    and (Step.Aux0 < cast Shapes.Length() as uint64)
+    and (Shapes[cast Step.Aux0 as int64].Width > 0);
+end function;
+
+end unit;
+

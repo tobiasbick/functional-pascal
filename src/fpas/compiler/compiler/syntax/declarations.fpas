@@ -1,0 +1,499 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-source.md#syntax)
+
+unit Compiler.Syntax.Declarations;
+
+uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Syntax.Cursor as Cursor;
+uses Compiler.Syntax.Expressions as Expr;
+uses Compiler.Syntax.Links as Links;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Statements as Statements;
+uses Compiler.Syntax.Types as Types;
+
+procedure SetForm(var Input: Cursor.State; Id: int64; Tag: Nodes.Kind; Modifier: string);
+begin
+  Links.SetTag(Input.Edges, Id, Tag);
+  Cursor.SetModifier(var Input, Id, Modifier);
+end procedure;
+
+procedure ReadName(var Input: Cursor.State; Id: int64);
+begin
+  const Ident: Tokens.Token := Cursor.Name(var Input, false);
+  Cursor.LabelNode(var Input, Id, Ident, Ident.Word);
+end procedure;
+
+procedure ValueChild(var Input: Cursor.State; Id: int64);
+begin
+  const Child: int64 := Expr.Read(var Input, Body);
+  Links.Attach(Input.Edges, Id, Child);
+end procedure;
+
+procedure TypeChild(var Input: Cursor.State; Id: int64);
+begin
+  const Child: int64 := Types.Read(var Input, true, Expr.ReadTerm, Body);
+  Links.Attach(Input.Edges, Id, Child);
+end procedure;
+
+procedure Prefix(var Input: Cursor.State; Id: int64; AllowPublic: boolean);
+begin
+  while Cursor.At(Input, '@') do
+    const Note: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Annotation);
+    Cursor.Advance(var Input);
+    const Qualified: Cursor.QualifiedName := Cursor.Qualified(var Input, false);
+    Cursor.LabelNode(var Input, Note, Qualified.First, Qualified.Spelling);
+    if Cursor.At(Input, '(') then
+      const SigAt: int64 := Cursor.First(Input);
+      Links.SetSignaturePast(Input.Edges, Note, SigAt);
+      Expr.Arguments(var Input, Note, Body, true);
+    end if;
+
+    Links.Close(Input.Edges, Note);
+    Links.Attach(Input.Edges, Id, Note);
+  end while;
+
+  if not AllowPublic and Cursor.At(Input, 'public') then
+    Cursor.Problem(var Input, 'Remove public. Programs cannot export declarations.');
+    Cursor.Advance(var Input);
+  elsif Cursor.Accept(var Input, 'public') then
+    Links.SetExported(Input.Edges, Id);
+  end if;
+end procedure;
+
+function ContractName(Input: Cursor.State): boolean;
+begin
+  if not Cursor.At(Input, '(') then
+    return false;
+  end if;
+  const Ident: Tokens.Token := Tokens.Read(Input.Document, Cursor.NextPast(Input));
+  const Colon: Tokens.Token := Tokens.Read(Input.Document, Ident.Past);
+  return (Ident.Tag = Tokens.Kind.Identifier) and (Colon.Word = ':');
+end function;
+
+procedure Contracts(var Input: Cursor.State; Id: int64);
+begin
+  while Input.Word in ['requires', 'ensures'] do
+    const Clause: Nodes.Kind := if Cursor.At(Input, 'requires') then
+      Nodes.Kind.Precondition
+    else
+      Nodes.Kind.Postcondition
+    end if;
+    const Child: int64 := Links.BeginNode(Input.Edges, Clause);
+    Cursor.Advance(var Input);
+    if (Clause = Nodes.Kind.Postcondition) and ContractName(Input) then
+      Cursor.Advance(var Input);
+      ReadName(var Input, Child);
+      Cursor.Expect(var Input, ':');
+      TypeChild(var Input, Child);
+      Cursor.Expect(var Input, ')');
+      Cursor.Expect(var Input, ':');
+    end if;
+
+    ValueChild(var Input, Child);
+    Cursor.Expect(var Input, ';');
+    Links.Close(Input.Edges, Child);
+    Links.Attach(Input.Edges, Id, Child);
+  end while;
+end procedure;
+
+// Read nested declarations and a begin/end block through the named Closing token.
+public function Body(var Input: Cursor.State; Closing: string): int64;
+begin
+  const OuterDepth: int64 := Input.Depth;
+  Input.Depth := 0;
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Block);
+  while Input.Word in ['function', 'procedure'] do
+    const Child: int64 := Read(var Input, false);
+    Links.Attach(Input.Edges, Id, Child);
+  end while;
+  const Code: int64 := Statements.Block(var Input, Body);
+  Links.Attach(Input.Edges, Id, Code);
+  Cursor.Expect(var Input, Closing);
+  Links.Close(Input.Edges, Id);
+  Input.Depth := OuterDepth;
+  return Id;
+end function;
+
+procedure LiteralChild(var Input: Cursor.State; Id: int64);
+begin
+  const Literal: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Literal);
+  if Input.Tag in [Tokens.Kind.Text, Tokens.Kind.Number] then
+    Cursor.Advance(var Input);
+  else
+    Cursor.Problem(var Input, 'Expected literal.');
+  end if;
+
+  Links.Close(Input.Edges, Literal);
+  Links.Attach(Input.Edges, Id, Literal);
+end procedure;
+
+procedure ExternalTarget(var Input: Cursor.State; Id: int64);
+begin
+  const LibraryName: Tokens.Token := Cursor.Name(var Input, false);
+  const LibraryRef: int64 := Links.Open(Input.Edges, Nodes.Kind.Name, LibraryName.At);
+  Cursor.LabelNode(var Input, LibraryRef, LibraryName, LibraryName.Word);
+  Links.Close(Input.Edges, LibraryRef);
+  Links.Attach(Input.Edges, Id, LibraryRef);
+  Cursor.Expect(var Input, 'name');
+  if Input.Tag <> Tokens.Kind.Text then
+    Cursor.Problem(var Input, 'Expected a C symbol string');
+  end if;
+
+  LiteralChild(var Input, Id);
+end procedure;
+
+procedure WhereClauses(
+  var Input: Cursor.State;
+  Parent: int64;
+  Parameters: dict of string to int64;
+  RoutineHeader: boolean
+);
+begin
+  var Seen: array of string := [];
+  while Cursor.At(Input, 'where') do
+    const Clause: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Conformance);
+    Cursor.Advance(var Input);
+    const Param: Tokens.Token := Cursor.Name(var Input, false);
+    Cursor.LabelNode(var Input, Clause, Param, Param.Word);
+    if not (Param.Word in Parameters) then
+      Cursor.Problem(var Input, 'Unknown type parameter in where clause: ' + Param.Word);
+    elsif Param.Word in Seen then
+      Cursor.Problem(
+        var Input,
+        'Use one where clause per type parameter. Separate constraints with commas.'
+      );
+    else
+      Seen := Seen + [Param.Word];
+    end if;
+
+    Cursor.Expect(var Input, ':');
+    repeat
+      const Bound: int64 := Types.Requirement(var Input, Expr.ReadTerm, Body);
+      Links.Attach(Input.Edges, Clause, Bound);
+    until not Cursor.Accept(var Input, ',');
+
+    if RoutineHeader then
+      Cursor.Expect(var Input, ';');
+    end if;
+
+    Links.Close(Input.Edges, Clause);
+    Links.Attach(Input.Edges, Parent, Clause);
+  end while;
+end procedure;
+
+procedure Routine(var Input: Cursor.State; Id: int64; IsMethod: boolean; Qualifier: string);
+begin
+  const Form: string := Input.Word;
+  SetForm(
+    var Input, Id, if IsMethod then
+      Nodes.Kind.Method
+    else
+      Nodes.Kind.Routine
+    end if,
+    if Qualifier = '' then
+      Form
+    else
+      Qualifier + ' ' + Form
+    end if
+  );
+  Cursor.Advance(var Input);
+  ReadName(var Input, Id);
+  const Parameters: dict of string to int64 := Types.TypeParameters(
+    var Input,
+    Id,
+    Expr.ReadTerm,
+    Body
+  );
+  Types.Formals(var Input, Id, Expr.ReadTerm, Body);
+  if Form = 'function' then
+    Cursor.Expect(var Input, ':');
+    TypeChild(var Input, Id);
+  end if;
+
+  const SigPast: int64 := Cursor.Past(Input);
+  Links.SetSignaturePast(Input.Edges, Id, SigPast);
+  if Cursor.Accept(var Input, 'external') then
+    SetForm(var Input, Id, Nodes.Kind.CImport, Form);
+    ExternalTarget(var Input, Id);
+  else
+    if Links.HasChild(Input.Edges, Id, Nodes.Kind.Variadic) then
+      Cursor.Problem(var Input, 'Variadic declarations need an external C binding');
+    end if;
+
+    Cursor.Expect(var Input, ';');
+    WhereClauses(var Input, Id, Parameters, true);
+    const HeaderPast: int64 := Cursor.Past(Input);
+    Links.SetSignaturePast(Input.Edges, Id, HeaderPast);
+    Contracts(var Input, Id);
+    const Child: int64 := Body(var Input, Form);
+    Links.Attach(Input.Edges, Id, Child);
+  end if;
+
+  Cursor.Expect(var Input, ';');
+end procedure;
+
+procedure RecordMembers(var Input: Cursor.State; Id: int64);
+begin
+  while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
+    const Before: int64 := Cursor.First(Input);
+    const Child: int64 := Links.Open(Input.Edges, Nodes.Kind.Field, Before);
+    Prefix(var Input, Child, true);
+    var Suffix: string := '';
+    if Cursor.At(
+      Input,
+      'static'
+    ) or (Cursor.At(Input, 'release') and (Cursor.PeekWord(Input) in ['function', 'procedure']))
+    then
+      Suffix := Input.Word;
+      Cursor.Advance(var Input);
+    end if;
+
+    if Input.Word in ['function', 'procedure'] then
+      Routine(var Input, Child, true, Suffix);
+    else
+      ReadName(var Input, Child);
+      Cursor.Expect(var Input, ':');
+      TypeChild(var Input, Child);
+      if Cursor.Accept(var Input, ':=') then
+        ValueChild(var Input, Child);
+      end if;
+
+      Cursor.Expect(var Input, ';');
+    end if;
+
+    Links.Close(Input.Edges, Child);
+    Links.Attach(Input.Edges, Id, Child);
+    Cursor.Recover(var Input, Before);
+  end while;
+end procedure;
+
+procedure Conformances(var Input: Cursor.State; Id: int64);
+begin
+  if not Cursor.Accept(var Input, 'is') then
+    return;
+  end if;
+
+  repeat
+    const At: int64 := Cursor.First(Input);
+    const Child: int64 := Links.Open(Input.Edges, Nodes.Kind.Conformance, At);
+    TypeChild(var Input, Child);
+    Links.Close(Input.Edges, Child);
+    Links.Attach(Input.Edges, Id, Child);
+  until not Cursor.Accept(var Input, ',');
+end procedure;
+
+procedure Signatures(var Input: Cursor.State; Id: int64);
+begin
+  while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
+    const Before: int64 := Cursor.First(Input);
+    const IsStatic: boolean := Cursor.Accept(var Input, 'static');
+    if not (Input.Word in ['function', 'procedure']) then
+      Cursor.Problem(var Input, 'A constraint contains only method signatures');
+      while not Cursor.Ended(Input) and not Cursor.At(Input, 'end')
+        and not Cursor.Accept(var Input, ';') do
+        Cursor.Advance(var Input);
+      end while;
+
+      continue;
+    end if;
+    const Child: int64 := Links.Open(Input.Edges, Nodes.Kind.Method, Before);
+    const Form: string := Input.Word;
+    SetForm(
+      var Input, Child, Nodes.Kind.Method, if IsStatic then
+        'static ' + Form
+      else
+        Form
+      end if
+    );
+    Cursor.Advance(var Input);
+    ReadName(var Input, Child);
+    discard Types.TypeParameters(var Input, Child, Expr.ReadTerm, Body);
+    Types.Formals(var Input, Child, Expr.ReadTerm, Body);
+    if Form = 'function' then
+      Cursor.Expect(var Input, ':');
+      TypeChild(var Input, Child);
+    end if;
+    // Constraint methods are part of the constraint's interface.
+    const SigPast: int64 := Cursor.Past(Input);
+    Links.SetSignaturePast(Input.Edges, Child, SigPast);
+    Links.SetExported(Input.Edges, Child);
+    Cursor.Expect(var Input, ';');
+    Links.Close(Input.Edges, Child);
+    Links.Attach(Input.Edges, Id, Child);
+    Cursor.Recover(var Input, Before);
+  end while;
+end procedure;
+
+procedure Variants(var Input: Cursor.State; Id: int64);
+begin
+  while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
+    const Before: int64 := Cursor.First(Input);
+    const Child: int64 := Links.Open(Input.Edges, Nodes.Kind.Variant, Before);
+    ReadName(var Input, Child);
+    if Cursor.At(Input, '(') then
+      if Cursor.PeekWord(Input) = ')' then
+        Cursor.Advance(var Input);
+        Cursor.Problem(var Input, 'Expected a payload field.');
+        Cursor.Advance(var Input);
+      else
+        Types.Formals(var Input, Child, Expr.ReadTerm, Body);
+        if Links.HasChild(Input.Edges, Child, Nodes.Kind.Variadic) then
+          Cursor.Problem(var Input, 'An enum payload cannot be variadic');
+        end if;
+      end if;
+    end if;
+
+    if Cursor.Accept(var Input, '=') then
+      LiteralChild(var Input, Child);
+    end if;
+
+    Cursor.Expect(var Input, ';');
+    Links.Close(Input.Edges, Child);
+    Links.Attach(Input.Edges, Id, Child);
+    Cursor.Recover(var Input, Before);
+  end while;
+end procedure;
+
+procedure TypeDeclaration(var Input: Cursor.State; Id: int64);
+begin
+  Cursor.Advance(var Input);
+  ReadName(var Input, Id);
+  const Parameters: dict of string to int64 := Types.TypeParameters(
+    var Input,
+    Id,
+    Expr.ReadTerm,
+    Body
+  );
+  WhereClauses(var Input, Id, Parameters, false);
+  Cursor.Expect(var Input, '=');
+  if Cursor.At(Input, 'type') then
+    Cursor.Problem(var Input, 'Use distinct instead of type in a type definition');
+    Cursor.Advance(var Input);
+  end if;
+  const Form: string := Input.Word;
+  case Form of
+    when 'record', 'union', 'enum', 'error', 'annotation':
+      const Tag: Nodes.Kind := case Form of
+        when 'record', 'union': Nodes.Kind.RecordType;
+        when 'enum': Nodes.Kind.EnumType;
+        when 'error': Nodes.Kind.ErrorType;
+        else Nodes.Kind.AnnotationType;
+      end case;
+      SetForm(
+        var Input, Id, Tag, if Form = 'union' then
+          'union'
+        else
+          ''
+        end if
+      );
+      Cursor.Advance(var Input);
+      if Form = 'record' then
+        Conformances(var Input, Id);
+      end if;
+
+      if Form in ['record', 'union', 'annotation'] then
+        RecordMembers(var Input, Id);
+      else
+        Variants(var Input, Id);
+      end if;
+
+      Cursor.Expect(var Input, 'end');
+      Cursor.Expect(var Input, Form);
+    when 'constraint':
+      SetForm(var Input, Id, Nodes.Kind.ConstraintType, '');
+      Cursor.Advance(var Input);
+      Signatures(var Input, Id);
+      Cursor.Expect(var Input, 'end');
+      Cursor.Expect(var Input, 'constraint');
+    when 'opaque':
+      SetForm(var Input, Id, Nodes.Kind.OpaqueType, '');
+      Cursor.Advance(var Input);
+    when 'distinct':
+      SetForm(var Input, Id, Nodes.Kind.DistinctType, '');
+      Cursor.Advance(var Input);
+      TypeChild(var Input, Id);
+    else
+      TypeChild(var Input, Id);
+      if Cursor.Accept(var Input, 'range') then
+        SetForm(var Input, Id, Nodes.Kind.SubrangeType, '');
+        ValueChild(var Input, Id);
+        Cursor.Expect(var Input, '..');
+        ValueChild(var Input, Id);
+      else
+        SetForm(var Input, Id, Nodes.Kind.TypeAlias, '');
+      end if;
+  end case;
+
+  Cursor.Expect(var Input, ';');
+end procedure;
+
+procedure LibraryDeclaration(var Input: Cursor.State; Id: int64);
+begin
+  Cursor.Advance(var Input);
+  SetForm(var Input, Id, Nodes.Kind.CLibrary, '');
+  ReadName(var Input, Id);
+  if Input.Tag = Tokens.Kind.Text then
+    LiteralChild(var Input, Id);
+  else
+    while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
+      const Before: int64 := Cursor.First(Input);
+      const Child: int64 := Links.Open(Input.Edges, Nodes.Kind.LibraryFiles, Before);
+      ReadName(var Input, Child);
+      repeat
+        LiteralChild(var Input, Child);
+      until not Cursor.Accept(var Input, ',');
+
+      Cursor.Expect(var Input, ';');
+      Links.Close(Input.Edges, Child);
+      Links.Attach(Input.Edges, Id, Child);
+      Cursor.Recover(var Input, Before);
+    end while;
+
+    Cursor.Expect(var Input, 'end');
+    Cursor.Expect(var Input, 'library');
+  end if;
+
+  Cursor.Expect(var Input, ';');
+end procedure;
+
+// Parse a declaration. Only units can export it.
+public function Read(var Input: Cursor.State; AllowPublic: boolean): int64;
+begin
+  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Invalid);
+  Prefix(var Input, Id, AllowPublic);
+  case Input.Word of
+    when 'function', 'procedure':
+      Routine(var Input, Id, false, '');
+    when 'library':
+      LibraryDeclaration(var Input, Id);
+    when 'type':
+      TypeDeclaration(var Input, Id);
+    when 'const', 'var':
+      const Tag: Nodes.Kind := if Cursor.At(Input, 'const') then
+        Nodes.Kind.ConstDecl
+      else
+        Nodes.Kind.VarDecl
+      end if;
+      SetForm(var Input, Id, Tag, '');
+      Cursor.Advance(var Input);
+      ReadName(var Input, Id);
+      Cursor.Expect(var Input, ':');
+      TypeChild(var Input, Id);
+      if (Tag = Nodes.Kind.ConstDecl) and Cursor.Accept(var Input, 'external') then
+        SetForm(var Input, Id, Tag, 'external');
+        ExternalTarget(var Input, Id);
+      else
+        Cursor.Initializer(var Input);
+        ValueChild(var Input, Id);
+      end if;
+
+      Cursor.Expect(var Input, ';');
+    else
+      Cursor.Problem(var Input, 'Expected a declaration.');
+  end case;
+
+  Links.Close(Input.Edges, Id);
+  return Id;
+end function;
+
+end unit;
+

@@ -1,0 +1,96 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program ScalarBounds;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+function ReadTwice(Items: array of int64; I: int64; Again: boolean): int64;
+begin
+  const First: int64 := Items[I];
+  if Again then
+    const Second: int64 := Items[I];
+    return First + Second;
+  end if;
+
+  return First;
+end function;
+
+function GuardedAt(I: int64; Items: array of int64): int64;
+begin
+  if I < 0 then
+    return -1;
+  end if;
+
+  if I < Items.Length() then
+    return Items[I];
+  end if;
+
+  return -1;
+end function;
+
+function UpperOnly(I: int64; Items: array of int64): int64;
+begin
+  if I < Items.Length() then
+    return Items[I];
+  end if;
+
+  return -1;
+end function;
+
+function Discarded(I: int64; Items: array of int64): int64;
+begin
+  discard Items[I];
+  return 0;
+end function;
+
+function DifferentArrays(A: array of int64; I: int64; B: array of int64): int64;
+begin
+  if I < 0 then
+    return -1;
+  end if;
+
+  if I < A.Length() then
+    return B[I];
+  end if;
+
+  return -1;
+end function;
+
+begin
+  const Items: array of int64 := [3, 7];
+  const Empty: array of int64 := [];
+  const Max: int64 := 9223372036854775807;
+  const Min: int64 := -9223372036854775808;
+  const Args: array of string := Process.Arguments();
+  if 'empty' in Args then
+    discard ReadTwice(Empty, 0, true);
+  elsif 'negative' in Args then
+    discard ReadTwice(Items, -1, false);
+  elsif 'length' in Args then
+    discard ReadTwice(Items, 2, true);
+  elsif 'upper-only' in Args then
+    discard UpperOnly(-1, Items);
+  elsif 'overflow' in Args then
+    discard ReadTwice([Max], 0, true);
+  elsif 'discarded' in Args then
+    discard Discarded(0, Empty);
+  elsif 'different' in Args then
+    discard DifferentArrays(Items, 1, [7]);
+  end if;
+
+  if (ReadTwice(Items, 1, false) <> 7) or (ReadTwice(Items, 1, true) <> 14)
+    or (ReadTwice(Items, 0, true) <> 6) or (ReadTwice([Max], 0, false) <> Max)
+    or (GuardedAt(0, Items) <> 3) or (GuardedAt(1, Items) <> 7)
+    or (GuardedAt(2, Items) <> -1) or (GuardedAt(0, Empty) <> -1)
+    or (GuardedAt(Min, Items) <> -1) or (GuardedAt(Max, Items) <> -1)
+    or (UpperOnly(1, Items) <> 7) or (UpperOnly(2, Items) <> -1)
+  then
+    panic('Incorrect array read');
+  end if;
+
+  Console.WriteLn('7 14 6 3');
+end;
+
+end program;
+

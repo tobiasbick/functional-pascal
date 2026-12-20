@@ -1,0 +1,265 @@
+// [Documentation](../../../../docs/pascal/std/text/unicode.md)
+
+unit Std.Text.Unicode;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Unicode.Data.Casing as CaseData;
+uses Std.Text.Unicode.Data.Properties as Properties;
+uses Std.Text.Unicode.Graphemes as Breaks;
+uses Std.Text.Unicode.Normalize as Normal;
+uses Std.Text.Unicode.Tables as Tables;
+uses Std.Text.Utf8 as Utf8;
+
+// The version of the Unicode Character Database used by this unit.
+public const DataVersion: string := '17.0.0';
+
+// Standard Unicode normalization forms.
+public type Form = enum
+  // Canonical composition.
+  NFC;
+  // Canonical decomposition.
+  NFD;
+  // Compatibility composition.
+  NFKC;
+  // Compatibility decomposition.
+  NFKD;
+end enum;
+
+// Reusable tables for one normalization form. Create them with PrepareNormalizer.
+public type Normalizer = Normal.Normalizer;
+
+// Prepare tables for Rule once when normalizing many strings.
+public function PrepareNormalizer(Rule: Form): Normalizer;
+begin
+  return Normal.Prepare(Rule in [Form.NFKC, Form.NFKD], Rule in [Form.NFC, Form.NFKC]);
+end function;
+
+// Normalize Input with previously prepared TablesForForm.
+public function NormalizeWith(Input: string; TablesForForm: Normalizer): string;
+begin
+  return Normal.Apply(Input, TablesForForm);
+end function;
+
+function IsAscii(Bytes: array of uint8): boolean;
+begin
+  for Byte: uint8 in Bytes do
+    if Byte >= 128 then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function ConvertAsciiCase(Input: string; Bytes: array of uint8; Lowering: boolean): string;
+begin
+  const Low: uint8 := if Lowering then
+    65
+  else
+    97
+  end if;
+  const High: uint8 := if Lowering then
+    90
+  else
+    122
+  end if;
+  var Changed: boolean := false;
+  for Byte: uint8 in Bytes do
+    if (Byte >= Low) and (Byte <= High) then
+      Changed := true;
+      break;
+    end if;
+  end for;
+
+  if not Changed then
+    return Input;
+  end if;
+
+  const Converted: array of uint8 := array.Generate(
+    Bytes.Length(), function(Index: int64): uint8 begin
+      const Byte: uint8 := Bytes[Index];
+      if (Byte >= Low) and (Byte <= High) then
+        return if Lowering then
+          Byte + 32
+        else
+          Byte - 32
+        end if;
+      end if;
+
+      return Byte;
+    end function
+  );
+  return Utf8.Decode(Converted).Unwrap();
+end function;
+
+// Normalize Input to Rule as defined in Unicode Standard Annex #15.
+public function Normalize(Input: string; Rule: Form): string;
+begin
+  if IsAscii(Input.ToUtf8Bytes()) then
+    return Input;
+  end if;
+
+  return NormalizeWith(Input, PrepareNormalizer(Rule));
+end function;
+
+function FinalSigma(
+  Points: array of int64;
+  At: int64;
+  Cased: array of uint32;
+  Ignorable: array of uint32
+): boolean;
+begin
+  var Before: boolean := false;
+  for Index: int64 := At - 1 downto 0 do
+    if Tables.Range(Ignorable, Points[Index]) = 0 then
+      Before := Tables.Range(Cased, Points[Index]) <> 0;
+      break;
+    end if;
+  end for;
+
+  if not Before then
+    return false;
+  end if;
+
+  for Index: int64 := At + 1 to Points.Length() - 1 do
+    if Tables.Range(Ignorable, Points[Index]) = 0 then
+      return Tables.Range(Cased, Points[Index]) = 0;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function ConvertCase(
+  Input: string;
+  Index: array of uint32;
+  Replacements: array of uint32;
+  Lowering: boolean
+): string;
+begin
+  const Cased: array of uint32 := if Lowering then
+    Properties.CasedWords
+  else
+    []
+  end if;
+  const Ignorable: array of uint32 := if Lowering then
+    Properties.CaseIgnorableWords
+  else
+    []
+  end if;
+  const Points: array of int64 := Tables.Points(Input);
+  var Output: array of int64 := [];
+  for At: int64 := 0 to Points.Length() - 1 do
+    const Code: int64 := Points[At];
+    if Lowering and (Code = 931) and FinalSigma(Points, At, Cased, Ignorable) then
+      Output := Output + [962];
+    else
+      const Mapped: array of int64 := Tables.Mapping(Index, Replacements, Code);
+      if Mapped.Length() = 0 then
+        Output := Output + [Code];
+      else
+        for Part: int64 in Mapped do
+          Output := Output + [Part];
+        end for;
+      end if;
+    end if;
+  end for;
+
+  return Tables.Encode(Output);
+end function;
+
+// Return the locale-neutral Unicode lowercase form of Input.
+public function Lower(Input: string): string;
+begin
+  const Bytes: array of uint8 := Input.ToUtf8Bytes();
+  if IsAscii(Bytes) then
+    return ConvertAsciiCase(Input, Bytes, true);
+  end if;
+
+  return ConvertCase(Input, CaseData.LowerIndexWords, CaseData.LowerValuesWords, true);
+end function;
+
+// Return the locale-neutral Unicode uppercase form of Input.
+public function Upper(Input: string): string;
+begin
+  const Bytes: array of uint8 := Input.ToUtf8Bytes();
+  if IsAscii(Bytes) then
+    return ConvertAsciiCase(Input, Bytes, false);
+  end if;
+
+  return ConvertCase(Input, CaseData.UpperIndexWords, CaseData.UpperValuesWords, false);
+end function;
+
+// Return the default full Unicode case fold of Input.
+public function CaseFold(Input: string): string;
+begin
+  const Bytes: array of uint8 := Input.ToUtf8Bytes();
+  if IsAscii(Bytes) then
+    return ConvertAsciiCase(Input, Bytes, true);
+  end if;
+
+  return ConvertCase(Input, CaseData.FullFoldIndexWords, CaseData.FullFoldValuesWords, false);
+end function;
+
+// Compare Left and Right by default full case folding.
+public function EqualsIgnoreCase(Left: string; Right: string): boolean;
+begin
+  return CaseFold(Left) = CaseFold(Right);
+end function;
+
+const Names: array of string := array.Generate(
+  Properties.CategoryNames.Length() div 2,
+  function(I: int64): string begin
+    return cast Properties.CategoryNames[I * 2] as string +
+      cast Properties.CategoryNames[I * 2 + 1] as string;
+  end function
+);
+
+// Return the two-letter Unicode General_Category of a code point.
+public function Category(Code: int64): string;
+requires (Code >= 0) and (Code <= 1114111);
+ensures (Name: string): Name.Length() = 2;
+begin
+  return Names[Tables.Range(Properties.CategoriesWords, Code)];
+end function;
+
+// Return whether Code has the Unicode White_Space property.
+public function IsWhiteSpace(Code: int64): boolean;
+begin
+  return Tables.Range(Properties.WhiteSpaceWords, Code) <> 0;
+end function;
+
+// Return scalar offsets at extended grapheme boundaries, including 0 and the end.
+public function GraphemeBoundaries(Input: string): array of int64;
+begin
+  return Arrays.Map(
+    Breaks.Boundaries(Input), function(Item: Breaks.Boundary): int64 begin
+      return Item.ScalarOffset;
+    end function
+  );
+end function;
+
+// Return the extended grapheme clusters in Input, in order.
+public function Graphemes(Input: string): array of string;
+begin
+  const Bytes: array of uint8 := Input.ToUtf8Bytes();
+  const Positions: array of Breaks.Boundary := Breaks.Boundaries(Input);
+  return array.Generate(
+    Positions.Length() - 1,
+    function(Index: int64): string begin
+      const First: int64 := Positions[Index].ByteOffset;
+      const Count: int64 := Positions[Index + 1].ByteOffset - First;
+      return Utf8.DecodeSlice(Bytes, First, Count).Unwrap();
+    end function
+  );
+end function;
+
+// Count extended grapheme clusters in Input.
+public function GraphemeCount(Input: string): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  return Breaks.Count(Input);
+end function;
+
+end unit;
+

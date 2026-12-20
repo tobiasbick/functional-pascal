@@ -1,0 +1,147 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program ConstantMembership;
+
+uses Std.Console as Console;
+
+type Tag = enum
+  Below = 199;
+  First;
+  A;
+  B;
+  C;
+  D;
+  E;
+  F;
+  G;
+  H;
+  I;
+  J;
+  K;
+  L;
+  M;
+  N;
+  O;
+  Gap;
+  Last = 263;
+  Above;
+end enum;
+
+function EnumHits(Values: array of Tag): int64;
+begin
+  var Hits: int64 := 0;
+  for Value: Tag in Values do
+    if Value in [
+      Tag.Last, Tag.A, Tag.B, Tag.C, Tag.D, Tag.E, Tag.F, Tag.G, Tag.H, Tag.I, Tag.J,
+      Tag.K, Tag.L, Tag.M, Tag.N, Tag.O, Tag.First
+    ]
+    then
+      Hits := Hits + 1;
+    end if;
+  end for;
+
+  return Hits;
+end function;
+
+function SignedHits(Values: array of int64): int64;
+begin
+  var Hits: int64 := 0;
+  for Value: int64 in Values do
+    if Value in [31, 0, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, -32] then
+      Hits := Hits + 1;
+    end if;
+  end for;
+
+  return Hits;
+end function;
+
+function UnsignedHits(Values: array of uint64): int64;
+begin
+  var Hits: int64 := 0;
+  for Value: uint64 in Values do
+    if Value in [
+      cast $ffffffffffffffc0 as uint64, cast $fffffffffffffffe as uint64,
+      cast $ffffffffffffffff as uint64
+    ]
+    then
+      Hits := Hits + 1;
+    end if;
+  end for;
+
+  return Hits;
+end function;
+
+function NarrowMatches(): boolean;
+begin
+  const Letters: array of char := ['α', 'γ', 'ω'];
+  const Bytes: array of int8 := [-32, 0, 31];
+  for I: int64 := -128 to 127 do
+    const Small: int8 := cast I as int8;
+    const Letter: char := cast (945 + I) as char;
+    if (Small in Bytes) <> ((I = -32) or (I = 0) or (I = 31)) then
+      return false;
+    end if;
+
+    if (Letter in Letters) <> ((I = 0) or (I = 2) or (I = 24)) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function Next(var Count: int64): int64;
+begin
+  Count := Count + 1;
+  return Count;
+end function;
+
+function Fallback(Value: int64): boolean;
+begin
+  var Count: int64 := 0;
+  const Match: boolean := Value in [Next(var Count), 7, Next(var Count)];
+  const Wide: array of int64 := [64, 1, 0];
+  const Shared: array of int64 := [5, 6, 7];
+  return Match and (Count = 2) and (Value in Wide) and (64 in Wide)
+    and (not (65 in Wide)) and (7 in Shared) and (Shared[Value] = 6);
+end function;
+
+begin
+  if EnumHits([Tag.Below, Tag.First, Tag.A, Tag.O, Tag.Gap, Tag.Last, Tag.Above]) <> 4 then
+    panic('enum ordinal mask');
+  end if;
+
+  if SignedHits(
+    [-9223372036854775808, -96, -33, -32, -1, 0, 12, 13, 31, 32, 95, 9223372036854775807]
+  ) <> 5
+  then
+    panic('signed mask boundaries');
+  end if;
+
+  if UnsignedHits(
+    [
+      0,
+      $ffffffffffffffbf,
+      $ffffffffffffffc0,
+      $fffffffffffffffd,
+      $fffffffffffffffe,
+      $ffffffffffffffff
+    ]
+  ) <> 3
+  then
+    panic('unsigned mask boundaries');
+  end if;
+
+  if not NarrowMatches() then
+    panic('narrow mask boundaries');
+  end if;
+
+  if not Fallback(1) then
+    panic('membership fallback');
+  end if;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

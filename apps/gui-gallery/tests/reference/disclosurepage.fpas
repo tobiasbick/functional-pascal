@@ -1,0 +1,450 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.DisclosurePage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Style;
+
+uses Pages.Disclosure.State as D;
+uses Shared.Landscape as Landscape;
+uses Tests.Reference.Disclosure.Native as N;
+uses Tests.Reference.Feedback.Native as Api;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Layout.Native as L;
+uses Tests.Reference.Navigation.Native as Nav;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Options);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Nav.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+const Row: Raw.BoxOptions := Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Wrap := true);
+const Stretch: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+
+function Px(Value: float32): Raw.Extent;
+begin
+  return Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := Value);
+end function;
+
+// CUI state for one window.
+@C.Layout
+public type State = record
+  // Announcement visibility.
+  public Banner: boolean := true;
+  // Billing body visibility.
+  public Billing: boolean := true;
+  // Security body visibility.
+  public Security: boolean := false;
+  // Confirmation result.
+  public Deleted: boolean := false;
+  // Veil states.
+  public Photo: boolean := false;
+  // Key visibility.
+  public Key: boolean := false;
+  // Ending visibility.
+  public Spoiler: boolean := false;
+  // Cached picture.
+  public Texture: uint64 := 0;
+  // Monotonic deadline.
+  public Target: float64 := 0.0;
+  // Step flags.
+  public Flags: int32 := 1;
+end record;
+
+procedure Open(Ui: Raw.Context; Id: cpointer of C.Char) external Cui name 'cui_popover_open';
+
+procedure Icon(
+  Ui: Raw.Context;
+  Glyph: cpointer of C.Char;
+  Points: float32;
+  Color: Raw.Color
+) external Cui name 'cui_icon';
+
+function Ink(Role: Layout.ColorRole): Raw.Color;
+begin
+  return L.Color(Layout.Color.Theme(Role));
+end function;
+
+procedure Label(Ui: Raw.Context; Value: string; Options: Nav.TextOptions);
+begin
+  using const O: C.Block of Nav.TextOptions := C.Allocate(1);
+  O.Store(0, Options);
+  Nav.Text(Ui, Text(Ui, Value), O.Address());
+end procedure;
+
+function Button(Ui: Raw.Context; Value: string; Options: Nav.ButtonOptions): boolean;
+begin
+  using const O: C.Block of Nav.ButtonOptions := C.Allocate(1);
+  O.Store(0, Options);
+  return Raw.Button(Ui, Text(Ui, Value), Some(C.Erase(O.Address())));
+end function;
+
+procedure Toast(Ui: Raw.Context; Value: string; Options: Nav.ToastOptions);
+begin
+  using const O: C.Block of Nav.ToastOptions := C.Allocate(1);
+  O.Store(0, Options);
+  discard Nav.Toast(Ui, Text(Ui, Value), O.Address());
+end procedure;
+
+procedure Person(Ui: Raw.Context);
+begin
+  Section(Ui, 'Hover card', 'Rest the pointer on a name.');
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 6.0, Wrap := true));
+  Label(Ui, 'Assigned to', Nav.TextOptions());
+  discard N.Link(Ui, Text(Ui, '@jonas'));
+  using const O: C.Block of N.Hover := C.Allocate(1);
+  O.Store(0, N.Hover(Width := 300.0));
+  if N.HoverBegin(Ui, Text(Ui, 'grace-card'), O.Address()) then
+    Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Align := Layout.Alignment.Start));
+    using const P: C.Block of Api.AvatarOptions := C.Allocate(1);
+    P.Store(0, Api.AvatarOptions(Size := 44.0, Status := Some(Text(Ui, 'online'))));
+    Api.Avatar(Ui, Text(Ui, 'Jonas Berg'), P.Address());
+    Box(Ui, Raw.BoxOptions(Gap := 4.0, Width := Stretch));
+    Label(Ui, 'Jonas Berg', Nav.TextOptions(Typeface := Style.Font.Medium));
+    Label(
+      Ui,
+      'Engineer on the rendering team. Joined March 2024.',
+      Nav.TextOptions(Points := 13.0, Color := Ink(Layout.ColorRole.TextSecondary))
+    );
+    Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 6.0, Wrap := true, PadTop := 4.0));
+    Icon(Ui, Text(Ui, Icons.Calendar), 12.0, Ink(Layout.ColorRole.TextMuted));
+    Label(
+      Ui,
+      'Usually replies within an hour',
+      Nav.TextOptions(Points := 12.0, Color := Ink(Layout.ColorRole.TextMuted))
+    );
+    Raw.EndBox(Ui);
+    Raw.EndBox(Ui);
+    Raw.EndBox(Ui);
+    N.HoverEnd(Ui);
+  end if;
+
+  Label(Ui, 'and due Friday.', Nav.TextOptions());
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Amount(Ui: Raw.Context; Title: string; Value: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 2.0));
+  Label(Ui, Title, Nav.TextOptions(Color := Ink(Layout.ColorRole.TextMuted)));
+  Label(
+    Ui,
+    Value,
+    Nav.TextOptions(Typeface := Style.Font.Display, Points := 22.0, Tabular := true)
+  );
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Cards(Ui: Raw.Context; var S: State);
+begin
+  Section(Ui, 'Expandable cards', 'A header that opens a body with a spring.');
+  Box(Ui, Raw.BoxOptions(Gap := 10.0));
+  using const O: C.Block of N.Card := C.Allocate(1);
+  O.Store(
+    0,
+    N.Card(
+      Description := Some(Text(Ui, 'Pro plan, renews on December 1')),
+      Icon := Some(Text(Ui, Icons.CreditCard)),
+      Badge := Some(Text(Ui, 'Active')),
+      BadgeTone := F.Tone.Success
+    )
+  );
+  if N.CardBegin(Ui, Text(Ui, 'Billing'), var S.Billing, O.Address()) then
+    Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 40.0, Wrap := true));
+    Amount(Ui, 'This month', '$84.00');
+    Amount(Ui, 'Seats', '7 of 10');
+    Raw.EndBox(Ui);
+    Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 8.0, Wrap := true));
+    discard Button(Ui, 'Change plan', Nav.ButtonOptions(Size := Style.Size.Small));
+    discard Button(
+      Ui,
+      'Invoices',
+      Nav.ButtonOptions(Size := Style.Size.Small, Variant := Style.ButtonVariant.Ghost)
+    );
+    Raw.EndBox(Ui);
+    N.CardEnd(Ui);
+  end if;
+
+  O.Store(
+    0,
+    N.Card(
+      Description := Some(Text(Ui, 'Two-factor authentication is on')),
+      Icon := Some(Text(Ui, #57688))
+    )
+  );
+  if N.CardBegin(Ui, Text(Ui, 'Security'), var S.Security, O.Address()) then
+    Label(
+      Ui,
+      'Recovery codes were generated 3 months ago.',
+      Nav.TextOptions(Color := Ink(Layout.ColorRole.TextSecondary))
+    );
+    N.CardEnd(Ui);
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Covers(Ui: Raw.Context; var S: State);
+begin
+  Section(
+    Ui,
+    'Veil',
+    'Covers a picture, a secret or a spoiler with moving dots, and dissolves when clicked.'
+  );
+  const Surface: Raw.Color := Ink(Layout.ColorRole.Surface);
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Gap := 12.0,
+      Padding := 12.0,
+      Background := Surface,
+      Border := 1.0,
+      Radius := 16.0,
+      Width := Stretch,
+      MaxWidth := 420.0
+    )
+  );
+  using const O: C.Block of N.Veil := C.Allocate(1);
+  O.Store(
+    0,
+    N.Veil(
+      Label := Some(Text(Ui, 'Sensitive image')),
+      Hint := Some(Text(Ui, 'Click to show')),
+      Toggle := true,
+      Radius := 10.0
+    )
+  );
+  discard N.VeilBegin(Ui, Text(Ui, 'photo'), var S.Photo, O.Address());
+  if S.Texture = 0 then
+    const P: X.Pixels := Landscape.Picture();
+    using const B: C.Block of uint8 := C.Allocate(P.Data.Length());
+    var At: int64 := 0;
+    for V: uint8 in P.Data do
+      B.Store(At, V);
+      At := At + 1;
+    end for;
+
+    S.Texture := N.CreateImage(Ui, P.Width, P.Height, B.Address());
+  end if;
+
+  using const Picture: C.Block of N.Picture := C.Allocate(1);
+  Picture.Store(0, N.Picture(Width := Px(234.0), Height := Px(150.0), Radius := 10.0));
+  N.Image(Ui, S.Texture, Picture.Address());
+  N.VeilEnd(Ui);
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 8.0,
+      Align := Layout.Alignment.Center,
+      Padding := 8.0,
+      PadX := 10.0,
+      Background := Ink(Layout.ColorRole.SurfaceMuted),
+      Radius := 10.0,
+      Width := Stretch
+    )
+  );
+  Label(
+    Ui,
+    'sk-live-',
+    Nav.TextOptions(
+      Typeface := Style.Font.Mono,
+      Points := 12.5,
+      Color := Ink(Layout.ColorRole.TextSecondary)
+    )
+  );
+  Box(Ui, Raw.BoxOptions(Width := Stretch));
+  O.Store(0, N.Veil(Color := Surface));
+  discard N.VeilBegin(Ui, Text(Ui, 'key'), var S.Key, O.Address());
+  Label(Ui, '4f9a82c1e07d55b3a9', Nav.TextOptions(Typeface := Style.Font.Mono, Points := 12.5));
+  N.VeilEnd(Ui);
+  Raw.EndBox(Ui);
+  if Button(
+    Ui, if S.Key then
+      'Hide'
+    else
+      'Reveal'
+    end if, Nav.ButtonOptions(Size := Style.Size.Small)
+  )
+  then
+    S.Key := not S.Key;
+  end if;
+
+  Raw.EndBox(Ui);
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 4.0,
+      Wrap := true,
+      Align := Layout.Alignment.Center
+    )
+  );
+  Label(Ui, 'Finished it last night. The ending:', Nav.TextOptions());
+  O.Store(0, N.Veil(Toggle := true, Radius := 4.0));
+  discard N.VeilBegin(Ui, Text(Ui, 'spoiler'), var S.Spoiler, O.Address());
+  Label(Ui, 'the keeper was the narrator', Nav.TextOptions());
+  N.VeilEnd(Ui);
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Steps(Ui: Raw.Context; var S: State);
+begin
+  Section(Ui, 'Onboarding checklist', 'Progress, with the next step open.');
+  Box(Ui, Raw.BoxOptions(Width := Px(460.0)));
+  using const Items: C.Block of N.Step := C.Allocate(4);
+  const Data: D.State := D.State();
+  const Bits: array of int32 := [1, 2, 4, 8];
+  for I: int64 := 0 to 3 do
+    const V: X.Step := Data.Steps[I];
+    Items.Store(
+      I,
+      N.Step(
+        Title := Some(Text(Ui, V.Title)),
+        Description := Some(Text(Ui, V.Description)),
+        Action := Some(Text(Ui, V.Action)),
+        Done := ((S.Flags div Bits[I]) mod 2) = 1
+      )
+    );
+  end for;
+
+  using const StyleData: C.Block of N.ListStyle := C.Allocate(1);
+  StyleData.Store(0, N.ListStyle(Title := Some(Text(Ui, 'Set up your workspace'))));
+  const A: int64 := cast N.Checklist(
+    Ui,
+    Text(Ui, 'onboarding'),
+    Items.Address(),
+    4,
+    StyleData.Address()
+  ) as int64;
+  S.Flags := 0;
+  for I: int64 := 0 to 3 do
+    if Items.Load(I).Done or (A = I) then
+      S.Flags := S.Flags + Bits[I];
+    end if;
+  end for;
+
+  if A >= 0 then
+    Toast(Ui, Data.Steps[A].Title, Nav.ToastOptions(Tone := 2));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+// Render the native examples into Ui and retain changes in S.
+public procedure Draw(Ui: Raw.Context; var S: State);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Nav.Heading(Ui, Text(Ui, 'Disclosure'), 2);
+  Raw.EndBox(Ui);
+  using const Banner: C.Block of N.Banner := C.Allocate(1);
+  Banner.Store(0, N.Banner(Action := Some(Text(Ui, 'Read the notes')), Dismissible := true));
+  if N.ShowBanner(
+    Ui,
+    Text(Ui, 'CUI 1.1 is out: data grid, kanban and forty new components.'),
+    var S.Banner,
+    Banner.Address()
+  )
+  then
+    Toast(Ui, 'Opening release notes', Nav.ToastOptions());
+  end if;
+
+  if not S.Banner and Button(
+    Ui,
+    'Show the banner again',
+    Nav.ButtonOptions(Size := Style.Size.Small)
+  )
+  then
+    S.Banner := true;
+  end if;
+
+  Person(Ui);
+  Section(Ui, 'Confirm popover', 'Ask right where the action is.');
+  Box(Ui, Row);
+  if Button(Ui, 'Delete branch', Nav.ButtonOptions(Icon := Some(Text(Ui, Icons.Trash)))) then
+    Open(Ui, Text(Ui, 'confirm-delete'));
+  end if;
+
+  using const Question: C.Block of N.Question := C.Allocate(1);
+  Question.Store(
+    0,
+    N.Question(
+      Title := Some(Text(Ui, 'Delete feature/grid?')),
+      Description := Some(Text(Ui, 'The branch and its 12 commits are removed from the remote.')),
+      ConfirmLabel := Some(Text(Ui, 'Delete branch')),
+      Danger := true
+    )
+  );
+  if N.Confirm(Ui, Text(Ui, 'confirm-delete'), Question.Address()) then
+    S.Deleted := true;
+  end if;
+
+  if S.Deleted then
+    Label(Ui, 'Branch deleted', Nav.TextOptions(Color := Ink(Layout.ColorRole.TextMuted)));
+  end if;
+
+  Raw.EndBox(Ui);
+  Section(Ui, 'Expandable text', 'Long text clamps to a few lines with a fade.');
+  using const About: C.Block of N.Excerpt := C.Allocate(1);
+  About.Store(0, N.Excerpt(Lines := 2));
+  discard N.Expand(Ui, Text(Ui, 'about'), Text(Ui, D.About), About.Address());
+  Cards(Ui, var S);
+  Section(Ui, 'Countdown', 'Digits roll as the time passes.');
+  if S.Target = 0.0 then
+    S.Target := N.Time(Ui) + 193338.0;
+  end if;
+
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 24.0, Align := Layout.Alignment.Center));
+  using const Clock: C.Block of N.Clock := C.Allocate(1);
+  Clock.Store(0, N.Clock());
+  N.Countdown(Ui, Text(Ui, 'launch'), S.Target - N.Time(Ui), Clock.Address());
+  Clock.Store(0, N.Clock(Compact := true, HideDays := true));
+  N.Countdown(Ui, Text(Ui, 'sale'), S.Target - N.Time(Ui) - 172800.0, Clock.Address());
+  Raw.EndBox(Ui);
+  Steps(Ui, var S);
+  Section(Ui, 'Undo toast', 'A draining line shows how long Undo stays.');
+  if Button(
+    Ui,
+    'Archive 3 conversations',
+    Nav.ButtonOptions(Icon := Some(Text(Ui, Icons.Archive)))
+  )
+  then
+    Toast(
+      Ui,
+      '3 conversations archived',
+      Nav.ToastOptions(Action := Some(Text(Ui, 'Undo')), ShowTimer := true)
+    );
+  end if;
+
+  Covers(Ui, var S);
+end procedure;
+
+end unit;
+

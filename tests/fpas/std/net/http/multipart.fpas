@@ -1,0 +1,379 @@
+// [Documentation](../../../../../docs/pascal/std/net/http/multipart.md)
+
+unit Tests.Fpas.Std.Net.Http.Multipart;
+
+uses Std.Bytes as Bytes;
+uses Std.Crypto.Hash as Hash;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Net.Http as Http;
+uses Std.Net.Http.Multipart as Form;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+
+uses Tests.Fpas.Std.Net.Http.Server as Server;
+
+function Collect(Source: Form.Form; Limit: uint64): array of uint8;
+begin
+  var Data: Bytes.Buffer := Bytes.Empty();
+  var Chunk: array of uint8 := Form.Produce(Source, 0, Limit).Unwrap();
+  while Chunk.Length() > 0 do
+    Bytes.AppendBytes(var Data, Chunk);
+    Chunk := Form.Produce(Source, cast Data.Count as uint64, Limit).Unwrap();
+  end while;
+
+  return Bytes.Finish(Data);
+end function;
+
+@Test.Fact
+procedure FixedWire();
+begin
+  const Item: Form.Part := Form.Part(
+    Info := Form.Metadata(Name := 'a'),
+    Body := Form.Content.Buffer([65])
+  );
+  const Body: Form.Form := Form.Prepare('xx', [Item]).Unwrap();
+  const Wire: string := '--xx'#13#10'Content-Disposition: form-data; name="a"'#13#10#13#10'A'#13#10'--xx--'#13#10;
+  Assert.Equal(Wire.ToUtf8Bytes(), Collect(Body, 1));
+  Assert.Equal(Http.BodyMode.Fixed(cast Wire.Length() as uint64), Body.Frame);
+  Assert.IsTrue(Form.Prepare(Form.Boundary().Unwrap(), [Item]) is Ok(_));
+end procedure;
+
+function Unknown(Offset: uint64; Limit: uint64): result of (Form.Block, Http.HttpError);
+begin
+  if Offset >= 1 then
+    return Ok(Form.Block.EndAt(1));
+  end if;
+
+  return Ok(Form.Block.Data([65]));
+end function;
+
+function Accept(
+  Context: boolean;
+  Head: Http.ResponseHead;
+  Data: array of uint8
+): result of (boolean, Http.HttpError);
+begin
+  return Ok(Context);
+end function;
+
+@Test.Fact
+procedure HttpProducer();
+begin
+  const Item: Form.Part := Form.Part(
+    Info := Form.Metadata(Name := 'a'),
+    Body := Form.Content.Stream(Unknown)
+  );
+  const Body: Form.Form := Form.Prepare('xx', [Item]).Unwrap();
+  const Prefix: string := '--xx'#13#10'Content-Disposition: form-data; name="a"'#13#10#13#10;
+  const Closing: string := #13#10'--xx--'#13#10;
+  Assert.Equal(Http.BodyMode.Chunked, Body.Frame);
+  Assert.Equal((Prefix + 'A' + Closing).ToUtf8Bytes(), Collect(Body, 1));
+  Server.Execute(
+    [
+      Server.Step(
+        Expected := 'POST / HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10 +
+          'Connection: close'#13#10'Content-Type: multipart/form-data; boundary=xx'#13#10 +
+          'Transfer-Encoding: chunked'#13#10#13#10'32'#13#10 + Prefix +
+          #13#10'1'#13#10'A'#13#10'a'#13#10 +
+          Closing + #13#10'0'#13#10#13#10,
+        Parts := ['HTTP/1.1 200 OK'#13#10'Content-Length: 0'#13#10#13#10]
+      )
+    ],
+    procedure(Port: uint16) begin
+      discard Http.Exchange(
+        Http.Request(
+          Url := Server.Url(Port, '/'), Method := 'POST',
+          Headers := [Http.Header(Name := 'Content-Type', Value := Body.ContentType)]
+        ),
+        Body.Frame, Body, Form.Produce, true, Accept, Http.Options()
+      ).Unwrap();
+    end procedure
+  );
+end procedure;
+
+@Test.Fact
+procedure FragmentedBinaryAndEmptyFile();
+begin
+  const Value: array of uint8 := [
+    0,
+    255
+  ] + (#13#10'--xx?'#13#10'--xx--!'#13#10'--x'#13).ToUtf8Bytes();
+  const Info: Form.Metadata := Form.Metadata(
+    Name := 'same',
+    Filename := Some('ä;"\'),
+    MediaType := 'application/octet-stream'
+  );
+  const Empty: Form.Part := Form.Part(Info := Info, Body := Form.Content.Buffer([]));
+  const Data: Form.Part := Form.Part(Info := Info, Body := Form.Content.Buffer(Value));
+  const Wire: array of uint8 := Collect(Form.Prepare('xx', [Empty, Data]).Unwrap(), 3);
+  var S: Form.Reader := Form.Start(
+    'xx',
+    Form.Limits(Parts := 2, Part := Value.Length(), Total := Wire.Length())
+  ).Unwrap();
+  var Count: int64 := 0;
+  var Received: Bytes.Buffer := Bytes.Empty();
+  for B: uint8 in Wire do
+    var Cursor: int64 := 0;
+    case Form.Feed(var S, [B], var Cursor).Unwrap() of
+      when Some(Form.Piece.Header(const Meta: Form.Metadata)):
+        Assert.Equal(Info, Meta);
+        Count := Count + 1;
+      when Some(Form.Piece.Data(const Chunk: array of uint8)):
+        Assert.Equal(2, Count);
+        Bytes.AppendBytes(var Received, Chunk);
+      when None:
+        Assert.Equal(1, Cursor);
+    end case;
+  end for;
+
+  Assert.IsTrue(Form.Finish(var S).Unwrap());
+  Assert.Equal(2, Count);
+  Assert.Equal(Value, Bytes.Finish(Received));
+end procedure;
+
+function Valid(Text: string; Limits: Form.Limits): boolean;
+begin
+  var S: Form.Reader := Form.Start('x', Limits).Unwrap();
+  var I: int64 := 0;
+  const Data: array of uint8 := Text.ToUtf8Bytes();
+  while I < Data.Length() do
+    if Form.Feed(var S, Data, var I) is Error(_) then
+      return false;
+    end if;
+  end while;
+
+  return Form.Finish(var S) is Ok(_);
+end function;
+
+@Test.Fact
+procedure PreservesDelimiterPrefixesAcrossInputChunks();
+begin
+  const Prefix: string := '--x'#13#10'Content-Disposition: form-data; name="a"'#13#10#13#10;
+  const Payload: string := 'a'#13'b'#13#10'c'#13#10'--x?'#13#10'--x-'#13#10'--x--!'#13;
+  const Wire: array of uint8 := (Prefix + Payload + #13#10'--x--'#13#10).ToUtf8Bytes();
+  for Split: int64 := Prefix.Length() to Wire.Length() do
+    var S: Form.Reader := Form.Start(
+      'x', Form.Limits(Part := Payload.Length(), Total := Wire.Length())
+    ).Unwrap();
+    var Received: Bytes.Buffer := Bytes.Empty();
+    for Input: array of uint8 in [Wire[0..Split - 1], Wire[Split..Wire.Length() - 1]] do
+      var Cursor: int64 := 0;
+      while Cursor < Input.Length() do
+        case Form.Feed(var S, Input, var Cursor).Unwrap() of
+          when Some(Form.Piece.Data(const Chunk: array of uint8)):
+            Bytes.AppendBytes(var Received, Chunk);
+          when Some(Form.Piece.Header(_)), None:
+            null;
+        end case;
+      end while;
+    end for;
+
+    Assert.IsTrue(Form.Finish(var S).Unwrap());
+    Assert.Equal(Payload.ToUtf8Bytes(), Bytes.Finish(Received));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure LimitsDelimiterLookaheadToTheTotalBudget();
+begin
+  const Prefix: string := '--x'#13#10'Content-Disposition: form-data; name="a"'#13#10#13#10;
+  const Wire: array of uint8 := (Prefix + #13'abc').ToUtf8Bytes();
+  const Limit: int64 := Prefix.Length() + 1;
+  var S: Form.Reader := Form.Start('x', Form.Limits(Part := 0, Total := Limit)).Unwrap();
+  var Cursor: int64 := 0;
+  Assert.IsTrue(Form.Feed(var S, Wire, var Cursor).Unwrap() is Some(Form.Piece.Header(_)));
+  Assert.Equal(Error(Form.FormError.Limit(Limit)), Form.Feed(var S, Wire, var Cursor));
+  Assert.Equal(Limit, Cursor);
+end procedure;
+
+@Test.Fact
+procedure LimitsAndInvalidFraming();
+begin
+  const Main: string := '--x'#13#10'Content-Disposition: form-data; name="a"'#13#10#13#10'a';
+  const Wire: string := Main + #13#10'--x--';
+  Assert.IsTrue(Valid(Wire, Form.Limits()));
+  Assert.IsFalse(Valid(Main, Form.Limits()));
+  Assert.IsFalse(Valid(Main + #13#10'--x-', Form.Limits()));
+  Assert.IsFalse(Valid(Wire, Form.Limits(Parts := 0)));
+  Assert.IsFalse(Valid(Wire, Form.Limits(Headers := 1)));
+  Assert.IsFalse(Valid(Wire, Form.Limits(Part := 0)));
+  Assert.IsFalse(Valid(Wire, Form.Limits(Total := Wire.Length() - 1)));
+  Assert.IsFalse(Valid('--x'#13#10'Bad: a'#13#10#13#10#13#10'--x--', Form.Limits()));
+  Assert.IsFalse(
+    Valid(
+      '--x'#13#10'Content-Disposition: form-data; name="a"; name="b"'#13#10#13#10#13#10'--x--',
+      Form.Limits()
+    )
+  );
+  for Token: string in ['', 'x y', 'x'#13#10, 'x:'] do
+    Assert.IsTrue(Form.Start(Token, Form.Limits()) is Error(_));
+  end for;
+
+  for Name: string in ['', 'x'#13#10'X: x', 'a'#0] do
+    const Bad: Form.Part := Form.Part(
+      Info := Form.Metadata(Name := Name),
+      Body := Form.Content.Buffer([])
+    );
+    Assert.IsTrue(Form.Prepare('x', [Bad]) is Error(_));
+  end for;
+  const Injected: Form.Metadata := Form.Metadata(Name := 'a', Filename := Some('file'#10'X: a'));
+  Assert.IsTrue(
+    Form.Prepare('x', [Form.Part(Info := Injected, Body := Form.Content.Buffer([]))]) is Error(_)
+  );
+  const Huge: Form.Part := Form.Part(
+    Info := Form.Metadata(Name := 'f'),
+    Body := Form.Content.Disk(0, $ffffffffffffffff)
+  );
+  Assert.IsTrue(Form.Prepare('x', [Huge]) is Error(_));
+end procedure;
+
+@Test.Fact
+procedure BorrowsIndexedFilesAcrossParts();
+begin
+  using const Folder: Temp.Entry := Temp.CreateDirectory('', 'parts-').Unwrap();
+  const Path: string := Temp.Path(Folder).Unwrap();
+  discard File.WriteBytes(Path + '/a', 'ABC'.ToUtf8Bytes()).Unwrap();
+  discard File.WriteBytes(Path + '/b', 'xy'.ToUtf8Bytes()).Unwrap();
+  const Info: Form.Metadata := Form.Metadata(Name := 'file');
+  const A: Form.Part := Form.Part(Info := Info, Body := Form.Content.Disk(0, 3));
+  const B: Form.Part := Form.Part(Info := Info, Body := Form.Content.Disk(1, 2));
+  const Body: Form.Form := Form.Prepare('xx', [B, A, B]).Unwrap();
+  using const Source: Form.FileForm := Form.FileForm(
+    Source := Body,
+    Inputs := [File.OpenRead(Path + '/a').Unwrap(), File.OpenRead(Path + '/b').Unwrap()]
+  );
+
+  discard File.Seek(Source.Inputs[0], 1).Unwrap();
+  const Prefix: string := '--xx'#13#10'Content-Disposition: form-data; name="file"'#13#10#13#10;
+  const Wire: string := Prefix + 'xy'#13#10 + Prefix + 'ABC'#13#10 + Prefix +
+    'xy'#13#10'--xx--'#13#10;
+  var Offset: uint64 := 0;
+  var Actual: Bytes.Buffer := Bytes.Empty();
+  var Chunk: array of uint8 := Form.ProduceFiles(Source, Offset, 1).Unwrap();
+  while Chunk.Length() > 0 do
+    Bytes.AppendBytes(var Actual, Chunk);
+    Offset := Offset + cast Chunk.Length() as uint64;
+    Chunk := Form.ProduceFiles(Source, Offset, 1).Unwrap();
+  end while;
+
+  Assert.Equal(Wire.ToUtf8Bytes(), Bytes.Finish(Actual));
+  Assert.Equal(cast 1 as uint64, File.Position(Source.Inputs[0]).Unwrap());
+  Assert.Equal(cast 0 as uint64, File.Position(Source.Inputs[1]).Unwrap());
+
+  Server.Execute(
+    [
+      Server.Step(
+        Expected := 'POST / HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10 +
+          'Connection: close'#13#10'Content-Type: multipart/form-data; boundary=xx'#13#10 +
+          'Content-Length: ' + Format.Int64(
+          Wire.Length(),
+          Format.Radix.Decimal
+        ) + #13#10#13#10 + Wire,
+        Parts := ['HTTP/1.1 200 OK'#13#10'Content-Length: 0'#13#10#13#10]
+      )
+    ],
+    procedure(Port: uint16) begin
+      using const Upload: Form.FileForm := Form.FileForm(
+        Source := Body,
+        Inputs := [File.OpenRead(Path + '/a').Unwrap(), File.OpenRead(Path + '/b').Unwrap()]
+      );
+      discard Http.Exchange(
+        Http.Request(
+          Url := Server.Url(Port, '/'), Method := 'POST',
+          Headers := [Http.Header(Name := 'Content-Type', Value := Body.ContentType)]
+        ),
+        Body.Frame, Upload, Form.ProduceFiles, true, Accept, Http.Options()
+      ).Unwrap();
+      Assert.Equal(cast 0 as uint64, File.Position(Upload.Inputs[1]).Unwrap());
+    end procedure
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidFileIndicesBeforeSending();
+begin
+  const Info: Form.Metadata := Form.Metadata(Name := 'empty');
+  const Negative: Form.Part := Form.Part(Info := Info, Body := Form.Content.Disk(-1, 0));
+  Assert.IsTrue(Form.Prepare('x', [Negative]) is Error(Form.FormError.InvalidFile(_)));
+  const Missing: Form.Part := Form.Part(Info := Info, Body := Form.Content.Disk(0, 0));
+  const Body: Form.Form := Form.Prepare('x', [Missing]).Unwrap();
+  using const Source: Form.FileForm := Form.FileForm(Source := Body, Inputs := []);
+  Assert.IsTrue(Form.ProduceFiles(Source, 0, 1) is Error(Http.HttpError.UploadLength));
+  Assert.IsTrue(Form.Produce(Body, 0, 1) is Error(Http.HttpError.UploadLength));
+end procedure;
+
+procedure Transfer(Path: string; Destination: string; Size: uint64);
+begin
+  const Disk: Form.Part := Form.Part(
+    Info := Form.Metadata(Name := 'file'),
+    Body := Form.Content.Disk(0, Size)
+  );
+  const Body: Form.Form := Form.Prepare('xx', [Disk]).Unwrap();
+  using const Source: Form.FileForm := Form.FileForm(
+    Source := Body,
+    Inputs := [File.OpenRead(Path).Unwrap()]
+  );
+  using const Output: File.Writer := File.OpenWrite(
+    Destination,
+    File.WriteMode.CreateNew,
+    File.LinkPolicy.Reject
+  ).Unwrap();
+  var S: Form.Reader := Form.Start('xx', Form.Limits()).Unwrap();
+  var Offset: uint64 := 0;
+  var Data: array of uint8 := Form.ProduceFiles(Source, Offset, 8191).Unwrap();
+  while Data.Length() > 0 do
+    var I: int64 := 0;
+    while I < Data.Length() do
+      case Form.Feed(var S, Data, var I).Unwrap() of
+        when Some(Form.Piece.Data(const Chunk: array of uint8)):
+          discard File.WriteAll(Output, Chunk).Unwrap();
+        when Some(Form.Piece.Header(_)), None:
+          Assert.IsTrue(I > 0);
+      end case;
+    end while;
+
+    Offset := Offset + cast Data.Length() as uint64;
+    Data := Form.ProduceFiles(Source, Offset, 8191).Unwrap();
+  end while;
+
+  Assert.IsTrue(Form.Finish(var S).Unwrap());
+  Assert.Equal(cast 0 as uint64, File.Position(Source.Inputs[0]).Unwrap());
+  Assert.Equal(Http.BodyMode.Fixed(Offset), Body.Frame);
+end procedure;
+
+@Test.Fact
+procedure FileDigestAndTruncation();
+begin
+  using const Folder: Temp.Entry := Temp.CreateDirectory('', 'parts-').Unwrap();
+  const Path: string := Temp.Path(Folder).Unwrap() + '/data';
+  discard File.WriteBytes(Path + '.empty', []).Unwrap();
+  Transfer(Path + '.empty', Path + '.empty.copy', 0);
+  var Data: string := 'abc'#0;
+  for I: int64 := 1 to 18 do
+    Data := Data + Data;
+  end for;
+  const Size: uint64 := File.WriteBytes(Path, Data.ToUtf8Bytes()).Unwrap();
+  Transfer(Path, Path + '.copy', Size);
+  Assert.Equal(Hash.Sha256File(Path).Unwrap(), Hash.Sha256File(Path + '.copy').Unwrap());
+  const Item: Form.Part := Form.Part(
+    Info := Form.Metadata(Name := 'x'),
+    Body := Form.Content.Disk(0, Size + 1)
+  );
+  const Body: Form.Form := Form.Prepare('x', [Item]).Unwrap();
+  using const Source: Form.FileForm := Form.FileForm(
+    Source := Body,
+    Inputs := [File.OpenRead(Path).Unwrap()]
+  );
+  discard File.Seek(Source.Inputs[0], 17).Unwrap();
+  const Header: array of uint8 := Form.ProduceFiles(Source, 0, 8192).Unwrap();
+  const At: uint64 := cast Header.Length() as uint64 + Size;
+  Assert.Equal(1, Form.ProduceFiles(Source, At - 1, 16).Unwrap().Length());
+  Assert.Equal(65536, Form.ProduceFiles(Source, At - Size, 100000).Unwrap().Length());
+  Assert.IsTrue(Form.ProduceFiles(Source, At, 1) is Error(Http.HttpError.UploadLength));
+  Assert.Equal(cast 17 as uint64, File.Position(Source.Inputs[0]).Unwrap());
+end procedure;
+
+end unit;
+

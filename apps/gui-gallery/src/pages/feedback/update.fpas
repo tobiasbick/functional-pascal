@@ -1,0 +1,46 @@
+// [Documentation](../../../README.md#feedback)
+
+unit Pages.Feedback.Update;
+
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Feedback as F;
+
+uses Pages.Feedback.State as Local;
+
+// Apply Input to the current page Model.
+public function Update(Model: Local.State; Input: Local.Message): Local.State;
+begin
+  var Next: Local.State := Model;
+  case Input of
+    when Local.Message.DismissStorage:
+      Next.StorageWarning := false;
+    when Local.Message.StartUpload:
+      Next.Upload := F.Status.Busy;
+    when Local.Message.FinishUpload:
+      if Model.Upload = F.Status.Busy then
+        Next.Upload := if Model.NextSuccess then
+          F.Status.Success
+        else
+          F.Status.Failed
+        end if;
+        Next.NextSuccess := not Model.NextSuccess;
+      end if;
+    when Local.Message.Preview:
+      null;
+  end case;
+
+  return Next;
+end function;
+
+// Schedule Finish in the parent message type M while an upload is busy.
+public function Timers of M(Model: Local.State; Finish: M): array of Events.Timer of M;
+begin
+  if Model.Upload = F.Status.Busy then
+    return [Events.Timer(Id := 'upload', IntervalMs := 2000, Tick := Finish)];
+  end if;
+
+  return [];
+end function;
+
+end unit;
+

@@ -1,0 +1,104 @@
+// [Documentation](../../../../docs/pascal/std/encoding/base64.md)
+
+unit Tests.Fpas.Std.Text.Base64;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Encoding.Base64 as Codec;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+procedure Check(Input: array of uint8; Text: string; Style: Codec.Alphabet; Policy: Codec.Padding);
+begin
+  const Wire: array of uint8 := Text.ToUtf8Bytes();
+  Assert.Equal(Wire, Codec.Encode(Input, Style, Policy).Unwrap());
+  Assert.Equal(Input, Codec.Decode(Wire, Style, Policy).Unwrap());
+  var Encoder: Codec.State := Codec.Start(false, Style, Policy);
+  var Decoder: Codec.State := Codec.Start(true, Style, Policy);
+  var Encoded: array of uint8 := [];
+  var Decoded: array of uint8 := [];
+  for Item: uint8 in Input do
+    Encoded := Encoded + Codec.Feed(var Encoder, [Item]).Unwrap();
+  end for;
+
+  for Item: uint8 in Wire do
+    Decoded := Decoded + Codec.Feed(var Decoder, [Item]).Unwrap();
+  end for;
+
+  Assert.Equal(Wire, Encoded + Codec.Finish(var Encoder).Unwrap());
+  Assert.Equal(Input, Decoded + Codec.Finish(var Decoder).Unwrap());
+  Assert.IsTrue(Codec.Finish(var Decoder) is Error(_));
+  for At: int64 := 0 to Wire.Length() do
+    Decoder := Codec.Start(true, Style, Policy);
+    const Left: array of uint8 := Codec.Feed(var Decoder, Arrays.Slice(Wire, 0, At)).Unwrap();
+    const Right: array of uint8 := Codec.Feed(
+      var Decoder,
+      Arrays.Slice(Wire, At, Wire.Length() - At)
+    ).Unwrap();
+    Assert.Equal(Input, Left + Right + Codec.Finish(var Decoder).Unwrap());
+  end for;
+end procedure;
+
+@Test.Fact
+procedure Rfc4648();
+begin
+  const Plain: array of string := ['', 'f', 'fo', 'foo', 'foob', 'fooba', 'foobar'];
+  const Wire: array of string := ['', 'Zg==', 'Zm8=', 'Zm9v', 'Zm9vYg==', 'Zm9vYmE=', 'Zm9vYmFy'];
+  for I: int64 := 0 to Plain.Length() - 1 do
+    Check(Plain[I].ToUtf8Bytes(), Wire[I], Codec.Alphabet.Standard, Codec.Padding.Required);
+  end for;
+
+  Check([251, 255], '-_8', Codec.Alphabet.UrlSafe, Codec.Padding.Omitted);
+  Check([251, 255], '+/8=', Codec.Alphabet.Standard, Codec.Padding.Required);
+end procedure;
+
+@Test.Fact
+procedure ReportsStreamPositionsAcrossChunks();
+begin
+  var Decoder: Codec.State := Codec.Start(true, Codec.Alphabet.Standard, Codec.Padding.Required);
+  Assert.Equal('f'.ToUtf8Bytes(), Codec.Feed(var Decoder, 'Zg='.ToUtf8Bytes()).Unwrap());
+  Assert.Equal(0, Codec.Feed(var Decoder, []).Unwrap().Length());
+  Assert.IsTrue(
+    Codec.Feed(var Decoder, '=A'.ToUtf8Bytes()) is Error(Codec.CodecError.PaddingAt(4))
+  );
+
+  Decoder := Codec.Start(true, Codec.Alphabet.UrlSafe, Codec.Padding.Omitted);
+  discard Codec.Feed(var Decoder, '-_8'.ToUtf8Bytes()).Unwrap();
+  Assert.IsTrue(
+    Codec.Feed(var Decoder, 'A+'.ToUtf8Bytes()) is Error(Codec.CodecError.CharacterAt(4))
+  );
+
+  Decoder := Codec.Start(true, Codec.Alphabet.Standard, Codec.Padding.Required);
+  discard Codec.Feed(var Decoder, 'Zh'.ToUtf8Bytes()).Unwrap();
+  discard Codec.Feed(var Decoder, '=='.ToUtf8Bytes()).Unwrap();
+  Assert.IsTrue(Codec.Finish(var Decoder) is Error(Codec.CodecError.TailAt(1)));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidInput();
+begin
+  for Text: string in [
+    'Z',
+    'Zg',
+    'Zg=',
+    'Zg===',
+    'Z=g=',
+    'Zh==',
+    'Zm9=',
+    '_/8=',
+    'Zg==AA',
+    'Z g='
+  ] do
+    Assert.IsTrue(
+      Codec.Decode(Text.ToUtf8Bytes(), Codec.Alphabet.Standard, Codec.Padding.Required) is Error(_)
+    );
+  end for;
+
+  for Text: string in ['Zg==', '+_8', 'Zh', 'Z'] do
+    Assert.IsTrue(
+      Codec.Decode(Text.ToUtf8Bytes(), Codec.Alphabet.UrlSafe, Codec.Padding.Omitted) is Error(_)
+    );
+  end for;
+end procedure;
+
+end unit;
+

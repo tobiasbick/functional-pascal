@@ -1,0 +1,116 @@
+// [Documentation](../../README.md#gallery-navigation)
+
+unit Shared.Catalog;
+
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Navigation as Nav;
+
+// Native accents in swatch order.
+public const Accents: array of Nav.Accent := [
+  Nav.Accent.Neutral, Nav.Accent.Violet, Nav.Accent.Blue, Nav.Accent.Green,
+  Nav.Accent.Amber, Nav.Accent.Orange, Nav.Accent.Coral, Nav.Accent.Rose
+];
+
+// One destination in the component gallery.
+public type Page = record
+  // Display name from the CUI gallery.
+  public Caption: string;
+  // Native glyph.
+  public Icon: string;
+end record;
+
+// Index of the first extended page.
+public const Extended: int64 := 9;
+
+// Destinations in sidebar order. The index is the page ID.
+public const Items: array of Page := [
+  Page(Caption := 'Overview', Icon := Icons.LayoutDashboard),
+  Page(Caption := 'Buttons', Icon := Icons.Zap),
+  Page(Caption := 'Inputs', Icon := Icons.TypeIcon),
+  Page(Caption := 'Selection', Icon := Icons.SlidersHorizontal),
+  Page(Caption := 'Navigation', Icon := Icons.Compass),
+  Page(Caption := 'Overlays', Icon := Icons.Layers),
+  Page(Caption := 'Feedback', Icon := Icons.Bell),
+  Page(Caption := 'Data display', Icon := Icons.Database),
+  Page(Caption := 'Charts', Icon := Icons.ChartLine),
+  Page(Caption := 'Actions', Icon := Icons.Command),
+  Page(Caption := 'Smart inputs', Icon := Icons.SquarePen),
+  Page(Caption := 'Pickers', Icon := Icons.Calendar),
+  Page(Caption := 'Capture', Icon := Icons.Upload),
+  Page(Caption := 'Disclosure', Icon := Icons.Layers),
+  Page(Caption := 'Reader', Icon := Icons.FileText),
+  Page(Caption := 'Data grid', Icon := Icons.Grid3X3),
+  Page(Caption := 'Code', Icon := Icons.Code),
+  Page(Caption := 'Social and media', Icon := Icons.MessageSquare),
+  Page(Caption := 'Planning', Icon := Icons.ListChecks),
+  Page(Caption := 'More charts', Icon := Icons.ChartPie),
+  Page(Caption := 'Motion', Icon := Icons.Activity),
+  Page(Caption := 'AI', Icon := Icons.MessageSquare),
+  Page(Caption := 'Audio', Icon := Icons.AudioLines),
+  Page(Caption := 'Files', Icon := Icons.Folder),
+  Page(Caption := 'Developer tools', Icon := Icons.SquareTerminal),
+  Page(Caption := 'More developer tools', Icon := Icons.Bug),
+  Page(Caption := 'Instruments', Icon := Icons.ChartLine),
+  Page(Caption := 'Creative controls', Icon := Icons.Palette),
+  Page(Caption := 'Canvas and bars', Icon := Icons.Layers),
+  Page(Caption := 'Voice', Icon := Icons.Mic),
+  Page(Caption := 'App chrome', Icon := Icons.SquareTerminal),
+  Page(Caption := 'Layout', Icon := Icons.Layers),
+  Page(Caption := 'Text and display', Icon := Icons.TypeIcon),
+  Page(Caption := 'Editing tools', Icon := Icons.SquareTerminal)
+];
+
+// Return the next swatch after Current and wrap at the end.
+public function NextAccent(Current: Nav.Accent): Nav.Accent;
+begin
+  for Index: int64 := 0 to Accents.Length() - 1 do
+    if Accents[Index] = Current then
+      return Accents[(Index + 1) mod Accents.Length()];
+    end if;
+  end for;
+
+  return Nav.Accent.Neutral;
+end function;
+
+// Select a sidebar theme by Index. Keep Current for other indices.
+public function SelectTheme(Index: int64; Current: Nav.Theme): Nav.Theme;
+begin
+  return case Index of
+    when 0: Nav.Theme.Light;
+    when 1: Nav.Theme.Dark;
+    else Current;
+  end case;
+end function;
+
+// Convert Theme to the light or dark control index.
+public function ThemeIndex(Theme: Nav.Theme): int32;
+begin
+  return if Theme = Nav.Theme.Dark then
+    1
+  else
+    0
+  end if;
+end function;
+
+// Return the opposite of Theme.
+public function Toggle(Theme: Nav.Theme): Nav.Theme;
+begin
+  return if Theme = Nav.Theme.Light then
+    Nav.Theme.Dark
+  else
+    Nav.Theme.Light
+  end if;
+end function;
+
+// Keep Current if Index falls outside Count choices.
+public function Choice(Index: int64; Count: int64; Current: int64): int64;
+begin
+  return if (Index >= 0) and (Index < Count) then
+    Index
+  else
+    Current
+  end if;
+end function;
+
+end unit;
+

@@ -1,0 +1,128 @@
+// [Documentation](../../../docs/pascal/std/ui/behavior.md#desktop-tests)
+
+unit Gui.Dialogs;
+
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Selection as Controls;
+uses Std.Ui.Gui.Views as Gui;
+
+// The panels share one switch and one filter.
+public type Overlay = enum
+  Closed;
+  Profile;
+  Notifications;
+end enum;
+
+// Test state survives the transition from a dialog to a sheet.
+public type State = record
+  public Panel: Overlay := Overlay.Closed;
+  public Visible: boolean := true;
+  public Active: boolean := true;
+end record;
+
+// Actions from the test panels.
+public type Message = enum
+  Show(Value: Overlay);
+  Visibility(Value: boolean);
+  Filter(Value: boolean);
+  Click;
+end enum;
+
+type View = Gui.View of Message;
+
+function Notice(Title: string; Feedback: Nav.Notice): View;
+begin
+  return View.StyledButton(Title, Title, Nav.ButtonStyle(Feedback := Feedback), Message.Click);
+end function;
+
+// Keep the popup trigger and its content in the same scope.
+public function Tree(S: State): View;
+begin
+  const Close: Message := Message.Show(Overlay.Closed);
+  const Switcher: Controls.CheckStyle := Controls.CheckStyle(Switcher := true);
+  return View.Column(
+    [
+      View.StyledButton('edit-profile', 'Edit', Nav.ButtonStyle(), Message.Show(Overlay.Profile)),
+      View.StyledButton(
+        'open-sheet',
+        'Open',
+        Nav.ButtonStyle(),
+        Message.Show(Overlay.Notifications)
+      ),
+      View.StyledButton(
+        'filter-button',
+        'Filters',
+        Nav.ButtonStyle(Popup := Nav.PopupAction.Toggle('filters')),
+        Message.Click
+      ),
+      View.Popover(
+        'filters', 280.0, View.Group(
+          [
+            View.CheckRow(
+              'Only active', 'Only active', S.Active, Controls.CheckStyle(),
+              function(Value: boolean): Message begin
+                return Message.Filter(Value);
+              end function
+            ),
+            View.StyledButton(
+              'apply',
+              'Apply',
+              Nav.ButtonStyle(Popup := Nav.PopupAction.Close('filters')),
+              Message.Click
+            )
+          ]
+        )
+      ),
+      Notice('Save profile', Nav.Notice(Title := 'Saved', Success := true)),
+      Notice('Upload a 30 MB file', Nav.Notice(Title := 'Failed', Danger := true)),
+      Notice('Archive a message', Nav.Notice(Title := 'Archived', Action := 'Undo')),
+      Notice('Check for updates', Nav.Notice(Title := 'Updates', Info := true)),
+      View.StyledDialog(
+        'profile', 'Edit profile', Nav.DialogStyle(Draggable := true, Resizable := true),
+        S.Panel = Overlay.Profile, View.Group(
+          [
+            View.CheckRow(
+              'Public profile', 'Public profile', S.Visible, Switcher,
+              function(Value: boolean): Message begin
+                return Message.Visibility(Value);
+              end function
+            ),
+            View.StyledButton('save-profile', 'Save', Nav.ButtonStyle(), Close)
+          ]
+        ), Close
+      ),
+      View.Sheet(
+        'notifications', 'Notifications', Nav.SheetStyle(), S.Panel = Overlay.Notifications,
+        View.Group(
+          [
+            View.CheckRow(
+              'Mentions', 'Mentions', S.Visible, Switcher,
+              function(Value: boolean): Message begin
+                return Message.Visibility(Value);
+              end function
+            ),
+            View.ListItem('jonas', 'Comment', 'Recent', 'JB', Message.Click)
+          ]
+        ), Close
+      )
+    ]
+  );
+end function;
+
+// Apply one message after drawing.
+public procedure Apply(var S: State; Input: Message);
+begin
+  case Input of
+    when Message.Show(const Panel: Overlay):
+      S.Panel := Panel;
+    when Message.Visibility(const Value: boolean):
+      S.Visible := Value;
+    when Message.Filter(const Enabled: boolean):
+      S.Active := Enabled;
+    when Message.Click:
+      null;
+  end case;
+end procedure;
+
+end unit;
+

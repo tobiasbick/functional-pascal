@@ -1,0 +1,259 @@
+// [Documentation](../../../../../docs/pascal/std/text/regex.md#source)
+
+unit Std.Text.Regex.Parser;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Regex.Charset as Set;
+uses Std.Text.Regex.Model as Model;
+uses Std.Text.Unicode.Tables as Tables;
+
+type State = record
+  public Input: Set.Cursor;
+  public Syntax: ArrayList.Buffer of Model.Node := ArrayList.Empty();
+  public Names: ArrayList.Buffer of string := ArrayList.Empty();
+  public Rules: Model.Options;
+end record;
+
+// Parsed pattern, before expansion to instructions.
+public type Tree = record
+  // Syntax nodes, addressed by index.
+  public Nodes: array of Model.Node;
+  // Root node index.
+  public Root: int64;
+  // Capture names, including group zero.
+  public Names: array of string;
+end record;
+
+function Add(var Reader: State; Item: Model.Node): int64;
+begin
+  const Index: int64 := ArrayList.Length(Reader.Syntax);
+  ArrayList.Append(var Reader.Syntax, Item);
+  return Index;
+end function;
+
+function NamedGroup(var Reader: State): result of (string, Model.RegexError);
+begin
+  const At: int64 := Reader.Input.At;
+  const First: int64 := Set.Peek(Reader.Input);
+  if not Set.Word(First) or ((First >= 48) and (First <= 57)) then
+    return Error(Model.RegexError.Invalid(At, 'Expected a capture name'));
+  end if;
+  var Name: string := '';
+  while Set.Word(Set.Peek(Reader.Input)) do
+    Name := Name + string.FromCodePoint(Set.Next(var Reader.Input));
+  end while;
+
+  if not Set.Take(var Reader.Input, 62) then
+    return Error(Model.RegexError.Invalid(Reader.Input.At, 'Expected > after capture name'));
+  end if;
+
+  for Index: int64 := 1 to ArrayList.Length(Reader.Names) - 1 do
+    if Name = ArrayList.Get(Reader.Names, Index) then
+      return Error(Model.RegexError.Invalid(At, 'Duplicate capture name'));
+    end if;
+  end for;
+
+  return Ok(Name);
+end function;
+
+function Group(var Reader: State; Depth: int64): result of (int64, Model.RegexError);
+begin
+  if Depth = 128 then
+    return Error(Model.RegexError.Limit(Reader.Input.At, 'Group nesting exceeds 128'));
+  end if;
+  var Capture: boolean := true;
+  var Name: string := '';
+  if Set.Take(var Reader.Input, 63) then
+    if Set.Take(var Reader.Input, 58) then
+      Capture := false;
+    elsif Set.Take(var Reader.Input, 60) then
+      Name := try NamedGroup(var Reader);
+    elsif Set.Take(var Reader.Input, 80) and Set.Take(var Reader.Input, 60) then
+      Name := try NamedGroup(var Reader);
+    else
+      return Error(
+        Model.RegexError.Invalid(Reader.Input.At, 'Expected a noncapturing or named group')
+      );
+    end if;
+  end if;
+  const Number: int64 := ArrayList.Length(Reader.Names);
+  if Capture then
+    ArrayList.Append(var Reader.Names, Name);
+  end if;
+
+  const Body: int64 := try Choice(var Reader, Depth + 1);
+  if not Set.Take(var Reader.Input, 41) then
+    return Error(Model.RegexError.Invalid(Reader.Input.At, 'Expected a closing parenthesis'));
+  end if;
+
+  if Capture then
+    return Ok(Add(var Reader, Model.Node.Capture(Number, Body)));
+  end if;
+
+  return Ok(Body);
+end function;
+
+function Atom(var Reader: State; Depth: int64): result of (int64, Model.RegexError);
+begin
+  const At: int64 := Reader.Input.At;
+  const Code: int64 := Set.Next(var Reader.Input);
+  case Code of
+    when 40:
+      return Group(var Reader, Depth);
+    when 91:
+      const Allowed: Model.CharacterSet := try Set.Class(var Reader.Input);
+      return Ok(Add(var Reader, Model.Node.Consume(Allowed)));
+    when 46:
+      const Allowed: Model.CharacterSet := Set.Dot(Reader.Rules.DotAll);
+      return Ok(Add(var Reader, Model.Node.Consume(Allowed)));
+    when 94:
+      const Rule: Model.Assertion := if Reader.Rules.Multiline then
+        Model.Assertion.BeginLine
+      else
+        Model.Assertion.BeginText
+      end if;
+      return Ok(Add(var Reader, Model.Node.AssertAt(Rule)));
+    when 36:
+      const Rule: Model.Assertion := if Reader.Rules.Multiline then
+        Model.Assertion.EndLine
+      else
+        Model.Assertion.EndText
+      end if;
+      return Ok(Add(var Reader, Model.Node.AssertAt(Rule)));
+    when 92:
+      const Escaped: int64 := Set.Peek(Reader.Input);
+      if Escaped in [65, 122, 98, 66] then
+        discard Set.Next(var Reader.Input);
+        const Rule: Model.Assertion := case Escaped of
+          when 65: Model.Assertion.BeginText;
+          when 122: Model.Assertion.EndText;
+          when 98: Model.Assertion.WordBoundary;
+          else Model.Assertion.NotWordBoundary;
+        end case;
+        return Ok(Add(var Reader, Model.Node.AssertAt(Rule)));
+      end if;
+      const Allowed: Model.CharacterSet := try Set.Escape(var Reader.Input, false);
+      return Ok(Add(var Reader, Model.Node.Consume(Allowed)));
+    when -1, 41, 42, 43, 63, 123, 125, 93:
+      return Error(Model.RegexError.Invalid(At, 'Unexpected pattern metacharacter'));
+    else
+      return Ok(Add(var Reader, Model.Node.Consume(Set.Literal(Code))));
+  end case;
+end function;
+
+function Count(var Input: Set.Cursor): result of (int64, Model.RegexError);
+begin
+  const At: int64 := Input.At;
+  var Value: int64 := 0;
+  while (Set.Peek(Input) >= 48) and (Set.Peek(Input) <= 57) do
+    Value := Value * 10 + Set.Next(var Input) - 48;
+    if Value > 1000 then
+      return Error(Model.RegexError.Limit(At, 'Repetition bound exceeds 1000'));
+    end if;
+  end while;
+
+  if At = Input.At then
+    return Error(Model.RegexError.Invalid(At, 'Expected a repetition count'));
+  end if;
+
+  return Ok(Value);
+end function;
+
+function Term(var Reader: State; Depth: int64): result of (int64, Model.RegexError);
+begin
+  const Child: int64 := try Atom(var Reader, Depth);
+  var Minimum: int64 := 0;
+  var Maximum: int64 := 0;
+  case Set.Peek(Reader.Input) of
+    when 42:
+      discard Set.Next(var Reader.Input);
+      Maximum := -1;
+    when 43:
+      discard Set.Next(var Reader.Input);
+      Minimum := 1;
+      Maximum := -1;
+    when 63:
+      discard Set.Next(var Reader.Input);
+      Maximum := 1;
+    when 123:
+      discard Set.Next(var Reader.Input);
+      Minimum := try Count(var Reader.Input);
+      Maximum := Minimum;
+      if Set.Take(var Reader.Input, 44) then
+        Maximum := if Set.Peek(Reader.Input) = 125 then
+          -1
+        else
+          try Count(var Reader.Input)
+        end if;
+      end if;
+
+      if not Set.Take(var Reader.Input, 125) then
+        return Error(
+          Model.RegexError.Invalid(Reader.Input.At, 'Expected } after repetition bounds')
+        );
+      end if;
+
+      if (Maximum >= 0) and (Maximum < Minimum) then
+        return Error(Model.RegexError.Invalid(Reader.Input.At, 'Repetition bounds are reversed'));
+      end if;
+    else
+      return Ok(Child);
+  end case;
+  const Greedy: boolean := not Set.Take(var Reader.Input, 63);
+  return Ok(Add(var Reader, Model.Node.Repeat(Child, Minimum, Maximum, Greedy)));
+end function;
+
+function Sequence(var Reader: State; Depth: int64): result of (int64, Model.RegexError);
+begin
+  var Head: int64 := -1;
+  while not (Set.Peek(Reader.Input) in [-1, 41, 124]) do
+    const Tail: int64 := try Term(var Reader, Depth);
+    Head := if Head < 0 then
+      Tail
+    else
+      Add(var Reader, Model.Node.Sequence(Head, Tail))
+    end if;
+  end while;
+
+  if Head < 0 then
+    return Ok(Add(var Reader, Model.Node.Empty));
+  end if;
+
+  return Ok(Head);
+end function;
+
+function Choice(var Reader: State; Depth: int64): result of (int64, Model.RegexError);
+begin
+  var Left: int64 := try Sequence(var Reader, Depth);
+  while Set.Take(var Reader.Input, 124) do
+    const Right: int64 := try Sequence(var Reader, Depth);
+    Left := Add(var Reader, Model.Node.Alternate(Left, Right));
+  end while;
+
+  return Ok(Left);
+end function;
+
+// Parse Pattern with Rules. Reject patterns longer than 4096 scalars.
+public function Read(Pattern: string; Rules: Model.Options): result of (Tree, Model.RegexError);
+begin
+  if Pattern.Length() > 4096 then
+    return Error(Model.RegexError.Limit(4096, 'Pattern exceeds 4096 scalars'));
+  end if;
+  var Reader: State := State(Input := Set.Cursor(Points := Tables.Points(Pattern)), Rules := Rules);
+  ArrayList.Append(var Reader.Names, '');
+  const Root: int64 := try Choice(var Reader, 0);
+  if Set.Peek(Reader.Input) <> -1 then
+    return Error(Model.RegexError.Invalid(Reader.Input.At, 'Unexpected closing parenthesis'));
+  end if;
+
+  return Ok(
+    Tree(
+      Nodes := ArrayList.Finish(Reader.Syntax),
+      Root := Root,
+      Names := ArrayList.Finish(Reader.Names)
+    )
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,318 @@
+// [Documentation](../../../../docs/pascal/std/net/sockets.md#tests)
+
+unit Tests.Fpas.Std.Net.Datagrams;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Threads as Threads;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Net.Sockets as Net;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+@Test.Theory
+@Test.InlineData('127.0.0.1')
+@Test.InlineData('::1')
+procedure PreservesDatagramsAndSender(Address: string);
+begin
+  using const Receiver: Net.UdpSocket := Net.BindUdp(
+    Net.Endpoint(Address := Address, Port := 0)
+  ).Unwrap();
+  using const Sender: Net.UdpSocket := Net.BindUdp(
+    Net.Endpoint(Address := Address, Port := 0)
+  ).Unwrap();
+  const Local: Net.Endpoint := Net.Endpoint(
+    Address := Address,
+    Port := Net.UdpLocalPort(Receiver).Unwrap()
+  );
+  const Remote: Net.Endpoint := Net.Endpoint(
+    Address := Address,
+    Port := Net.UdpLocalPort(Sender).Unwrap()
+  );
+  Assert.IsTrue(Local.Port > 0);
+  Assert.IsTrue(Remote.Port > 0);
+
+  Assert.Equal(cast 4 as uint64, Net.SendTo(Sender, Local, [1, 2, 3, 4], 2000).Unwrap());
+  Assert.Equal(cast 1 as uint64, Net.SendTo(Sender, Local, [5], 2000).Unwrap());
+  Assert.Equal(cast 0 as uint64, Net.SendTo(Sender, Local, [], 2000).Unwrap());
+
+  const First: Net.Datagram := Net.ReceiveFrom(Receiver, 2, 2000).Unwrap();
+  Assert.Equal(Remote, First.Sender);
+  Assert.Equal([cast 1 as uint8, 2], First.Data);
+  Assert.IsTrue(First.Truncated);
+  const Second: Net.Datagram := Net.ReceiveFrom(Receiver, 2, 2000).Unwrap();
+  Assert.Equal([cast 5 as uint8], Second.Data);
+  Assert.IsTrue(not Second.Truncated);
+  const Empty: Net.Datagram := Net.ReceiveFrom(Receiver, 0, 2000).Unwrap();
+  Assert.Equal(0, Empty.Data.Length());
+  Assert.IsTrue(not Empty.Truncated);
+  Assert.Equal(Remote, Empty.Sender);
+
+  discard Net.SendTo(Receiver, First.Sender, [42], 2000).Unwrap();
+  const Reply: Net.Datagram := Net.ReceiveFrom(Sender, 0, 2000).Unwrap();
+  Assert.Equal(0, Reply.Data.Length());
+  Assert.IsTrue(Reply.Truncated);
+  Assert.Equal(Local, Reply.Sender);
+  Assert.IsTrue(Net.ReceiveFrom(Receiver, 1, 0) is Error(Net.SocketError.Timeout));
+  Assert.IsTrue(Net.ReceiveFrom(Receiver, 1, 20) is Error(Net.SocketError.Timeout));
+end procedure;
+
+@Test.Fact
+procedure ValidatesSizeAndDestination();
+begin
+  using const Socket: Net.UdpSocket := Net.BindUdp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  ).Unwrap();
+  const At: Net.Endpoint := Net.Endpoint(
+    Address := '127.0.0.1',
+    Port := Net.UdpLocalPort(Socket).Unwrap()
+  );
+  Assert.IsTrue(Net.ReceiveFrom(Socket, 65536, 0) is Error(Net.SocketError.Limit));
+  Assert.IsTrue(
+    Net.SendTo(
+      Socket,
+      At,
+      array.CreateFilled(65536, cast 1 as uint8),
+      0
+    ) is Error(Net.SocketError.Limit)
+  );
+  Assert.IsTrue(
+    Net.SendTo(
+      Socket,
+      At,
+      array.CreateFilled(65535, cast 1 as uint8),
+      0
+    ) is Error(Net.SocketError.Limit)
+  );
+  Assert.IsTrue(
+    Net.SendTo(
+      Socket,
+      Net.Endpoint(Address := At.Address, Port := 0),
+      [],
+      0
+    ) is Error(Net.SocketError.InvalidAddress)
+  );
+  Assert.IsTrue(
+    Net.SendTo(
+      Socket,
+      Net.Endpoint(Address := 'localhost', Port := At.Port),
+      [],
+      0
+    ) is Error(Net.SocketError.InvalidAddress)
+  );
+  Assert.IsTrue(
+    Net.BindUdp(
+      Net.Endpoint(Address := '127.0.0.1%1', Port := 0)
+    ) is Error(Net.SocketError.InvalidAddress)
+  );
+  Assert.IsTrue(
+    Net.BindUdp(
+      Net.Endpoint(Address := '::1%4294967296', Port := 0)
+    ) is Error(Net.SocketError.InvalidAddress)
+  );
+  case Net.BindUdp(At) of
+    when Error(const Cause: Net.SocketError):
+      Assert.IsTrue(Cause in [Net.SocketError.AddressInUse, Net.SocketError.AccessDenied]);
+    when Ok(_):
+      Assert.Fail('A second socket obtained the same endpoint');
+  end case;
+end procedure;
+
+function ReceivePort(Ports: Mailboxes.Mailbox of uint16): uint16;
+begin
+  case Mailboxes.Receive(Ports, 2000) of
+    when Mailboxes.Delivery.Received(const Port: uint16):
+      return Port;
+    when Mailboxes.Delivery.Closed, Mailboxes.Delivery.TimedOut:
+      panic('UDP listener did not publish its port');
+  end case;
+end function;
+
+function ReadInTask(Ports: Mailboxes.Mailbox of uint16): result of (Net.Datagram, Net.SocketError);
+begin
+  using const Receiver: Net.UdpSocket := try Net.BindUdp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Send(Ports, try Net.UdpLocalPort(Receiver)));
+  return Net.ReceiveFrom(Receiver, 8, 20000);
+end function;
+
+function ExerciseWait(
+  Scope: Tasks.Scope;
+  Ports: Mailboxes.Mailbox of uint16
+): result of (boolean, Net.SocketError);
+begin
+  const Waiting: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
+    Scope, function(): result of (Net.Datagram, Net.SocketError) begin
+      return ReadInTask(Ports);
+    end function
+  );
+  const At: Net.Endpoint := Net.Endpoint(Address := '127.0.0.1', Port := ReceivePort(Ports));
+  Assert.IsTrue(Tasks.Poll(Waiting) is Tasks.Status.Running);
+  using const Sender: Net.UdpSocket := try Net.BindUdp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  discard try Net.SendTo(Sender, At, [42], 2000);
+  case Tasks.Join(Waiting) of
+    when Some(const Received: result of (Net.Datagram, Net.SocketError)):
+      Assert.Equal([cast 42 as uint8], (try Received).Data);
+    when None:
+      Assert.Fail('The UDP read task did not finish');
+  end case;
+
+  const Cancelled: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
+    Scope, function(): result of (Net.Datagram, Net.SocketError) begin
+      return ReadInTask(Ports);
+    end function
+  );
+  const CancelledAt: Net.Endpoint := Net.Endpoint(
+    Address := '127.0.0.1',
+    Port := ReceivePort(Ports)
+  );
+  Assert.IsTrue(Tasks.Poll(Cancelled) is Tasks.Status.Running);
+  Tasks.Cancel(Cancelled);
+  Assert.IsTrue(Tasks.Join(Cancelled) is None);
+  using const Rebound: Net.UdpSocket := try Net.BindUdp(CancelledAt);
+  return Ok((try Net.UdpLocalPort(Rebound)) = CancelledAt.Port);
+end function;
+
+@Test.Fact
+procedure ReadinessAndCancellation();
+begin
+  const Ports: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  Assert.IsTrue(
+    Tasks.Run(
+      function(WithinScope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+        return ExerciseWait(WithinScope, Ports);
+      end function, 2
+    ).Unwrap()
+  );
+end procedure;
+
+function RaceCancel(Scope: Tasks.Scope): result of (boolean, Net.SocketError);
+begin
+  using const Sender: Net.UdpSocket := try Net.BindUdp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  const Ports: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  for Index: int64 := 1 to 12 do
+    const Reader: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
+      Scope, function(): result of (Net.Datagram, Net.SocketError) begin
+        return ReadInTask(Ports);
+      end function
+    );
+    const At: Net.Endpoint := Net.Endpoint(Address := '127.0.0.1', Port := ReceivePort(Ports));
+    discard try Net.SendTo(Sender, At, [41], 2000);
+    Tasks.Cancel(Reader);
+    const Outcome: option of result of (Net.Datagram, Net.SocketError) := Tasks.Join(Reader);
+    Assert.Equal(Outcome, Tasks.Join(Reader));
+    case Outcome of
+      when Some(Ok(const Packet: Net.Datagram)):
+        Assert.Equal([cast 41 as uint8], Packet.Data);
+      when Some(Error(_)):
+        Assert.Fail('Unexpected error while cancelling a ready socket');
+      when None:
+        Assert.IsTrue(Tasks.Poll(Reader) is Tasks.Status.Cancelled);
+    end case;
+
+    // A queued notification for the first socket must not complete the next read.
+    using const Reopened: Net.UdpSocket := try Net.BindUdp(At);
+    Assert.IsTrue(Net.ReceiveFrom(Reopened, 1, 2) is Error(Net.SocketError.Timeout));
+    discard try Net.SendTo(Sender, At, [42], 2000);
+    Assert.Equal([cast 42 as uint8], (try Net.ReceiveFrom(Reopened, 1, 2000)).Data);
+  end for;
+
+  return Ok(true);
+end function;
+
+@Test.Fact
+@Test.TimeLimit(10000)
+procedure CancellationAndLateReadiness();
+begin
+  Assert.IsTrue(Tasks.Run(RaceCancel, 1).Unwrap());
+  Assert.IsTrue(
+    Threads.Run(
+      function(Within: Threads.Scope): result of (boolean, Net.SocketError) begin
+        return RaceCancel(Threads.TaskScope(Within));
+      end function, 1
+    ).Unwrap()
+  );
+end procedure;
+
+function RaceTimeout(Scope: Tasks.Scope): result of (boolean, Net.SocketError);
+begin
+  using const Receiver: Net.UdpSocket := try Net.BindUdp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  );
+  const At: Net.Endpoint := Net.Endpoint(
+    Address := '127.0.0.1', Port := try Net.UdpLocalPort(Receiver)
+  );
+  const Sender: Tasks.Handle of (uint64, Net.SocketError) := Tasks.Start(
+    Scope, function(): result of (uint64, Net.SocketError) begin
+      using const Socket: Net.UdpSocket := try Net.BindUdp(
+        Net.Endpoint(Address := '127.0.0.1', Port := 0)
+      );
+      discard Timers.Sleep(Time.FromMilliseconds(20)).Unwrap();
+      return Net.SendTo(Socket, At, [17], 2000);
+    end function
+  );
+  const First: result of (Net.Datagram, Net.SocketError) := Net.ReceiveFrom(Receiver, 1, 20);
+  Assert.Equal(cast 1 as uint64, Tasks.Join(Sender).Unwrap().Unwrap());
+  const Packet: Net.Datagram := if First is Error(Net.SocketError.Timeout) then
+    try Net.ReceiveFrom(Receiver, 1, 2000)
+  else
+    try First
+  end if;
+  Assert.Equal([cast 17 as uint8], Packet.Data);
+  Assert.IsTrue(Net.ReceiveFrom(Receiver, 1, 0) is Error(Net.SocketError.Timeout));
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure DeadlineAndCompletionDeliverExactlyOnce();
+begin
+  Assert.IsTrue(Tasks.Run(RaceTimeout, 1).Unwrap());
+end procedure;
+
+function LeavePending(Scope: Tasks.Scope): result of (uint16, Net.SocketError);
+begin
+  const Ports: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  const Reader: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
+    Scope, function(): result of (Net.Datagram, Net.SocketError) begin
+      return ReadInTask(Ports);
+    end function
+  );
+  const Port: uint16 := ReceivePort(Ports);
+  discard Timers.Sleep(Time.FromMilliseconds(5)).Unwrap();
+  Assert.IsTrue(Tasks.Poll(Reader) is Tasks.Status.Running);
+  return Ok(Port);
+end function;
+
+procedure ReuseAfterExit();
+begin
+  const Port: uint16 := Tasks.Run(LeavePending, 1).Unwrap();
+  using const Socket: Net.UdpSocket := Net.BindUdp(
+    Net.Endpoint(Address := '127.0.0.1', Port := Port)
+  ).Unwrap();
+  Assert.Equal(Port, Net.UdpLocalPort(Socket).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure TimerProgressAndScopeCleanup();
+begin
+  ReuseAfterExit();
+#if target.os = 'linux'
+  const Before: int64 := Dir.List('/proc/self/fd').Unwrap().Length();
+#endif
+  for Index: int64 := 1 to 8 do
+    ReuseAfterExit();
+  end for;
+#if target.os = 'linux'
+  Assert.IsTrue(Dir.List('/proc/self/fd').Unwrap().Length() <= Before);
+#endif
+end procedure;
+
+end unit;
+

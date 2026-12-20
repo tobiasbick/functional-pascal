@@ -1,0 +1,87 @@
+// [Documentation](../../../docs/pascal/program-structure/native-backend.md#scalar-ssa)
+
+program BranchObjects;
+
+uses Std.Console as Console;
+
+type Parcel = record
+  // Value that survives the branch.
+  public Text: string;
+  // Unused field with an observable initializer.
+  public Count: int64;
+end record;
+
+var History: int64 := 0;
+
+function Observe(Value: int64): int64;
+begin
+  History := History * 10 + Value;
+  return Value;
+end function;
+
+function PickRecord(Flag: boolean; Left: string; Right: string): string;
+begin
+  const Value: Parcel := if Flag then
+    Parcel(Text := Left, Count := Observe(1))
+  else
+    Parcel(Text := Right, Count := Observe(2))
+  end if;
+  return Value.Text;
+end function;
+
+function PickOption(Flag: boolean; Left: string; Right: string): string;
+begin
+  const Value: option of string := if Flag then
+    Some(Left)
+  else
+    None
+  end if;
+  case Value of
+    when Some(const Text: string):
+      return Text;
+    when None:
+      return Right;
+  end case;
+end function;
+
+function PickResult(Flag: boolean; Left: string; Right: string): string;
+begin
+  const Value: result of (string, string) := if Flag then
+    Ok(Left)
+  else
+    Error(Right)
+  end if;
+  case Value of
+    when Ok(const Text: string):
+      discard Observe(3);
+      return Text;
+    when Error(const Message: string):
+      discard Observe(4);
+      return Message;
+  end case;
+end function;
+
+begin
+  const Left: string := 'left' + string.FromCodePoint(65);
+  const Right: string := 'right' + string.FromCodePoint(66);
+  if (PickRecord(true, Left, Right) <> 'leftA') or (PickRecord(false, Left, Right) <> 'rightB')
+    or (History <> 12)
+  then
+    panic('Wrong record field or initializer order');
+  end if;
+
+  if (PickResult(false, Left, Right) <> 'rightB') or (PickResult(true, Left, Right) <> 'leftA')
+    or (History <> 1243)
+  then
+    panic('Wrong result tag or payload');
+  end if;
+
+  if (PickOption(false, Left, Right) <> 'rightB') or (PickOption(true, Left, Right) <> 'leftA') then
+    panic('Wrong option arm or payload');
+  end if;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

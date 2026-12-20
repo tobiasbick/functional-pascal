@@ -1,0 +1,21 @@
+// [Documentation](../../../README.md#code)
+
+unit Pages.Code.Samples;
+
+// CUI gallery source for c-sample.
+public const Counter: string := '#include <cui/cui.h>'#10#10'/* A counter with a button */'#10'static int clicks = 0;'#10#10'void frame(cui_ctx *ui) {'#10'    if (cui_button(ui, "Click me", .variant = CUI_BUTTON_PRIMARY)) clicks++;'#10'    cui_textf(ui, "Clicked %d times", clicks);'#10'    float ratio = clicks / 10.0f;   // grows with each click'#10'}'#10;
+
+// CUI gallery source for py.
+public const Python: string := 'def fib(n: int) -> int:'#10'    # the slow way, on purpose'#10'    if n < 2:'#10'        return n'#10'    return fib(n - 1) + fib(n - 2)'#10#10'print([fib(k) for k in range(10)])'#10;
+
+// CUI gallery source for sh.
+public const Shell: string := 'git clone https://github.com/yappologistic/CUI.git'#10'cmake -S CUI -B build'#10'cmake --build build'#10'./build/examples/gallery  # run it'#10;
+
+// CUI gallery source for json.
+public const Json: string := '{"name": "cui", "version": "1.1.0", "private": false, "downloads": 128400,'#10' "platforms": ["windows", "macos", "linux"],'#10' "renderer": {"backend": "opengl", "fallback": "software", "vsync": true, "msaa": null},'#10' "authors": [{"name": "Maya", "commits": 412}, {"name": "Jonas", "commits": 388}]}';
+
+// CUI gallery source for broken.
+public const Broken: string := '{"ok": true, "oops": [1, 2,}';
+
+end unit;
+

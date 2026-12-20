@@ -1,0 +1,115 @@
+// [Documentation](../../../../../docs/pascal/std/net/http/sse.md)
+
+unit Tests.Fpas.Std.Net.Http.Sse;
+
+uses Std.Net.Http.Sse as Sse;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure FragmentedEvents();
+begin
+  var S: Sse.Reader := Sse.Reader();
+  const Bom: array of uint8 := [239, 187, 191];
+  const Text: string := 'id: 42'#13#10': heartbeat'#13'unknown: a'#10'retry: 0012'#10'retry: -3'#10 +
+    'event: delta'#10'data: ä'#13#10'data:  b'#13#10#13#10;
+  var Count: int64 := 0;
+  for Item: uint8 in Bom + Text.ToUtf8Bytes() do
+    var Cursor: int64 := 0;
+    const Ready: option of Sse.Event := Sse.Feed(var S, [Item], var Cursor).Unwrap();
+    if Ready is Some(_) then
+      Assert.Equal('delta', Ready.Unwrap().Name);
+      Assert.Equal('ä'#10' b', Ready.Unwrap().Data);
+      Assert.Equal('42', Ready.Unwrap().Id);
+      Count := Count + 1;
+    end if;
+  end for;
+
+  Assert.Equal(1, Count);
+  Assert.Equal(cast 12 as uint64, S.RetryMs.Unwrap());
+  Assert.IsTrue(Sse.Finish(var S).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure StopAndResume();
+begin
+  var S: Sse.Reader := Sse.Reader(LastId := 'old');
+  var I: int64 := 0;
+  const Data: array of uint8 := ('id: a'#0'b'#10#10'data'#10#10'id:'#13'data: x'#13#13'data: incomplete'#10).ToUtf8Bytes();
+  const First: Sse.Event := Sse.Feed(var S, Data, var I).Unwrap().Unwrap();
+  Assert.IsTrue(I < Data.Length());
+  Assert.Equal('', First.Data);
+  Assert.Equal('message', First.Name);
+  Assert.Equal('old', First.Id);
+  const Second: Sse.Event := Sse.Feed(var S, Data, var I).Unwrap().Unwrap();
+  Assert.Equal('', Second.Id);
+  Assert.Equal('x', Second.Data);
+  Assert.IsTrue(Sse.Feed(var S, Data, var I).Unwrap() is None);
+  Assert.IsTrue(Sse.Finish(var S).Unwrap());
+  Assert.IsTrue(Sse.Feed(var S, Data, var I) is Error(_));
+end procedure;
+
+@Test.Fact
+procedure ChecksLimitsAndUtf8();
+begin
+  var S: Sse.Reader := Sse.Reader(MaxLine := 2);
+  var I: int64 := 0;
+  Assert.IsTrue(Sse.Feed(var S, [97, 98, 99], var I) is Error(Sse.StreamError.LineLimit(2)));
+  S := Sse.Reader(MaxData := 1);
+  I := 0;
+  Assert.IsTrue(
+    Sse.Feed(
+      var S,
+      'data:a'#10'data:'#10.ToUtf8Bytes(),
+      var I
+    ) is Error(Sse.StreamError.DataLimit(7))
+  );
+  S := Sse.Reader();
+  I := 0;
+  discard Sse.Feed(var S, [195], var I).Unwrap();
+  Assert.IsTrue(Sse.Finish(var S) is Error(Sse.StreamError.Invalid(0)));
+end procedure;
+
+@Test.Fact
+procedure FragmentedByteLimits();
+begin
+  var S: Sse.Reader := Sse.Reader(MaxLine := 7, MaxData := 4);
+  var I: int64 := 0;
+  discard Sse.Feed(var S, 'data:'.ToUtf8Bytes(), var I).Unwrap();
+  I := 0;
+  discard Sse.Feed(var S, [195], var I).Unwrap();
+  I := 0;
+  discard Sse.Feed(var S, [164, 13], var I).Unwrap();
+  I := 0;
+  const Tail: array of uint8 := #10'data:b'#13#10#13#10'data:xyz'#10.ToUtf8Bytes();
+  Assert.Equal('ä'#10'b', Sse.Feed(var S, Tail, var I).Unwrap().Unwrap().Data);
+  Assert.Equal(10, I);
+  Assert.IsTrue(Sse.Feed(var S, Tail, var I) is Error(Sse.StreamError.LineLimit(26)));
+  Assert.Equal(19, I);
+
+  S := Sse.Reader(MaxData := 3);
+  I := 0;
+  Assert.IsTrue(
+    Sse.Feed(
+      var S,
+      'data:ä'#10'data:b'#10.ToUtf8Bytes(),
+      var I
+    ) is Error(Sse.StreamError.DataLimit(8))
+  );
+end procedure;
+
+@Test.Fact
+procedure InvalidUtf8AfterSplitBom();
+begin
+  var S: Sse.Reader := Sse.Reader();
+  for Item: uint8 in [cast 239 as uint8, 187, 191, 97, 98, 99, 195] do
+    var Pos: int64 := 0;
+    discard Sse.Feed(var S, [Item], var Pos).Unwrap();
+  end for;
+
+  var I: int64 := 0;
+  Assert.IsTrue(Sse.Feed(var S, [10], var I) is Error(Sse.StreamError.Invalid(6)));
+end procedure;
+
+end unit;
+

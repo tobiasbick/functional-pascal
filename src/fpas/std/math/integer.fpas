@@ -1,0 +1,263 @@
+// [Documentation](../../../../docs/pascal/std/math/integer.md)
+
+unit Std.Math.Integer;
+
+// Add Left and Right, keeping the low bits of T.
+public function WrappingAdd of T(Left: T; Right: T): T;
+where T: Integral;
+begin
+  const Zero: T := cast 0 as T;
+  const Low: T := (not Zero) shr (cast 1 as T);
+  const High: T := not Low;
+  const Parity: T := (Left xor Right) and High;
+  if High < Zero then
+    // Opposite signs make a signed sum safe. Undo the sign change after adding.
+    const Flip: T := Parity xor High;
+    return ((Left xor Flip) + Right) xor Flip;
+  end if;
+
+  // The unsigned sum of two low halves fits. Restore the high bits modulo two.
+  return ((Left and Low) + (Right and Low)) xor Parity;
+end function;
+
+// Subtract Right from Left, keeping the low bits of T.
+public function WrappingSubtract of T(Left: T; Right: T): T;
+where T: Integral;
+begin
+  return not WrappingAdd(not Left, Right);
+end function;
+
+// Multiply Left and Right, keeping the low bits of T.
+public function WrappingMultiply of T(Left: T; Right: T): T;
+where T: Integral;
+begin
+  const Zero: T := cast 0 as T;
+  const One: T := cast 1 as T;
+  var Product: T := Zero;
+  var Factor: T := Left;
+  var Bits: T := Right;
+  while Bits <> Zero do
+    if (Bits and One) <> Zero then
+      Product := WrappingAdd(Product, Factor);
+    end if;
+
+    Factor := Factor shl One;
+    Bits := Bits shr One;
+  end while;
+
+  return Product;
+end function;
+
+// The signed maximum has all bits except the sign bit set.
+function UpperLimit of T(Zero: T): T;
+where T: Integral;
+begin
+  const Ones: T := not Zero;
+  return if Ones < Zero then
+    Ones shr (cast 1 as T)
+  else
+    Ones
+  end if;
+end function;
+
+// Return the sum of Left and Right, or None if it is outside T.
+public function CheckedAdd of T(Left: T; Right: T): option of T;
+where T: Integral;
+begin
+  const Zero: T := cast 0 as T;
+  const Maximum: T := UpperLimit(Zero);
+  if ((Right > Zero) and (Left > Maximum - Right))
+    or ((Right < Zero) and (Left < (not Maximum) - Right))
+  then
+    return None;
+  end if;
+
+  return Some(Left + Right);
+end function;
+
+// Return Left minus Right, or None if it is outside T.
+public function CheckedSubtract of T(Left: T; Right: T): option of T;
+where T: Integral;
+begin
+  const Zero: T := cast 0 as T;
+  const Maximum: T := UpperLimit(Zero);
+  if ((Right > Zero) and (Left < (not Maximum) + Right))
+    or ((Right < Zero) and (Left > Maximum + Right))
+  then
+    return None;
+  end if;
+
+  return Some(Left - Right);
+end function;
+
+// Return the product of Left and Right, or None if it is outside T.
+public function CheckedMultiply of T(Left: T; Right: T): option of T;
+where T: Integral;
+begin
+  const Zero: T := cast 0 as T;
+  if (Left = Zero) or (Right = Zero) then
+    return Some(Zero);
+  end if;
+  const Maximum: T := UpperLimit(Zero);
+  const Minimum: T := not Maximum;
+  // Divide the lower bound only by positive values, so Min div -1 cannot trap.
+  if Right > Zero then
+    if (Left > Maximum div Right) or (Left < Minimum div Right) then
+      return None;
+    end if;
+  elsif Left > Zero then
+    if Right < Minimum div Left then
+      return None;
+    end if;
+  elsif Left < Maximum div Right then
+    return None;
+  end if;
+
+  return Some(Left * Right);
+end function;
+
+// Return the magnitude of signed Value, including the minimum int64 value.
+public function Magnitude(Value: int64): uint64;
+begin
+  if Value < 0 then
+    return (cast (not Value) as uint64) + 1;
+  end if;
+
+  return cast Value as uint64;
+end function;
+
+// Return -1 for a negative Value, 1 for a positive Value, and 0 for zero.
+public function Sign(Value: int64): int64;
+ensures (Direction: int64): (Direction >= -1) and (Direction <= 1);
+begin
+  if Value = 0 then
+    return 0;
+  end if;
+
+  return if Value < 0 then
+    -1
+  else
+    1
+  end if;
+end function;
+
+// Return the smaller of Left and Right.
+public function Min(Left: int64; Right: int64): int64;
+ensures (Smallest: int64): (Smallest <= Left) and (Smallest <= Right);
+begin
+  return if Right < Left then
+    Right
+  else
+    Left
+  end if;
+end function;
+
+// Return the greater of Left and Right.
+public function Max(Left: int64; Right: int64): int64;
+ensures (Greatest: int64): (Greatest >= Left) and (Greatest >= Right);
+begin
+  return if Right > Left then
+    Right
+  else
+    Left
+  end if;
+end function;
+
+// Restrict Value to the closed interval [Low, High].
+public function Clamp(Value: int64; Low: int64; High: int64): int64;
+requires Low <= High;
+ensures (Clamped: int64): (Clamped >= Low) and (Clamped <= High);
+begin
+  return Max(Low, Min(High, Value));
+end function;
+
+// Return the greatest common divisor of Left and Right. Two zeroes return zero.
+public function Gcd(Left: uint64; Right: uint64): uint64;
+begin
+  var Dividend: uint64 := Left;
+  var Divisor: uint64 := Right;
+  while Divisor <> 0 do
+    const Remainder: uint64 := Dividend mod Divisor;
+    Dividend := Divisor;
+    Divisor := Remainder;
+  end while;
+
+  return Dividend;
+end function;
+
+// Return the least common multiple of Left and Right. Either zero returns zero.
+// The multiplication is checked for uint64 overflow.
+public function Lcm(Left: uint64; Right: uint64): uint64;
+begin
+  if (Left = 0) or (Right = 0) then
+    return 0;
+  end if;
+
+  return (Left div Gcd(Left, Right)) * Right;
+end function;
+
+// Return the largest integer whose square is at most Value.
+public function Sqrt(Value: uint64): uint64;
+ensures (Root: uint64): Root < 4294967296;
+begin
+  var Lower: uint64 := 0;
+  var Upper: uint64 := 4294967296;
+  while Upper - Lower > 1 do
+    // Middle is below 2^32, so its square always fits in uint64.
+    const Middle: uint64 := (Lower + Upper) shr 1;
+    if Middle * Middle <= Value then
+      Lower := Middle;
+    else
+      Upper := Middle;
+    end if;
+  end while;
+
+  return Lower;
+end function;
+
+// Return the number of ordered selections of Count distinct items from Total.
+// Return zero when Count exceeds Total. The product is checked for uint64 overflow.
+public function Permutations(Total: uint64; Count: uint64): uint64;
+begin
+  if Count > Total then
+    return 0;
+  end if;
+  var Product: uint64 := 1;
+  for Index: uint64 := 1 to Count do
+    Product := Product * (Total - Index + 1);
+  end for;
+
+  return Product;
+end function;
+
+// Return Value factorial. Zero factorial is one. The product is checked for uint64 overflow.
+public function Factorial(Value: uint64): uint64;
+begin
+  return Permutations(Value, Value);
+end function;
+
+// Return the number of unordered selections of Count distinct items from Total.
+// Return zero when Count exceeds Total. The result is checked for uint64 overflow.
+public function Combinations(Total: uint64; Count: uint64): uint64;
+begin
+  if Count > Total then
+    return 0;
+  end if;
+  const Other: uint64 := Total - Count;
+  const Steps: uint64 := if Count < Other then
+    Count
+  else
+    Other
+  end if;
+  var Product: uint64 := 1;
+  for Index: uint64 := 1 to Steps do
+    const Numerator: uint128 := (cast Product as uint128) * (cast (Total - Steps +
+      Index) as uint128);
+    Product := cast (Numerator div (cast Index as uint128)) as uint64;
+  end for;
+
+  return Product;
+end function;
+
+end unit;
+

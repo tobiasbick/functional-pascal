@@ -1,0 +1,178 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/native-child-processes.md#stream-redirection)
+
+unit Native.Runtime.Host.Children.Streams;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Output as Output;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+#if target.os = 'windows'
+uses Native.Runtime.Host.Children.Windows.Io as Io;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function StandardHandle(Id: uint32): Mem.Address external Kernel32 name 'GetStdHandle';
+
+@Rt.Routine
+function CurrentProcess(): Mem.Address external Kernel32 name 'GetCurrentProcess';
+
+@Rt.Routine
+function Duplicate(
+  Source: Mem.Address;
+  Handle: Mem.Address;
+  Target: Mem.Address;
+  Copy: Mem.Address;
+  Access: uint32;
+  Inherit: int32;
+  Flags: uint32
+): int32 external Kernel32 name 'DuplicateHandle';
+#else
+uses Native.Runtime.Host.Children.Posix.Group as Group;
+uses Native.Runtime.Host.Filesystem.Handles.Posix as Handles;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Files;
+#endif
+// Offset of the token and then the duplicated descriptor for stream Index.
+@Rt.Routine
+public function Offset(Index: uint64): uint64;
+begin
+  return case Index of
+    when 0: Layout.HostReqHandle;
+    when 1: Layout.HostReqCount;
+    else Layout.HostReqOffset;
+  end case;
+end function;
+
+// Return whether Mask selects stream Index.
+@Rt.Routine
+public function Selected(Mask: uint64; Index: uint64): boolean;
+begin
+  return ((Mask shr Index) and cast 1 as uint64) <> cast 0 as uint64;
+end function;
+
+// Duplicate the file handle for a child's stream. Standard is nonzero for a writer on an
+// existing standard stream. Index is the child's stream number.
+@Rt.Routine
+public function Copy(
+  Reader: Mem.Address;
+  Standard: uint8;
+  Index: uint64;
+  Reply: Mem.Address
+): Mem.Address;
+begin
+  if Standard <> cast 0 as uint8 then
+    if Index = cast 0 as uint64 then
+      Faults.Local(Reply, cast 7 as uint64);
+      return Mem.NullAddress;
+    end if;
+  else
+    if Reader = Mem.NullAddress then
+      Faults.Local(Reply, cast 7 as uint64);
+      return Mem.NullAddress;
+    end if;
+    const Mode: uint64 := Mem.LoadU64(Reader, cast 8 as uint64);
+    if (Index = cast 0 as uint64 and Mode >= cast 4 as uint64 and Mode <> cast 6 as uint64
+      and Mode <> cast 8 as uint64)
+      or (Index <> cast 0 as uint64 and (Mode = cast 0 as uint64 or Mode > cast 4 as uint64)
+      and Mode <> cast 9 as uint64)
+    then
+      Faults.Local(Reply, cast 7 as uint64);
+      return Mem.NullAddress;
+    end if;
+  end if;
+#if target.os = 'windows'
+  const Native: Mem.Address := if Standard = cast 0 as uint8 then
+    Mem.LoadAddress(Reader, cast 0 as uint64)
+  else
+    StandardHandle(cast (4294967286 - cast Standard as uint64) as uint32)
+  end if;
+  if Native = Mem.NullAddress or Mem.AddressBits(Native) = cast $ffffffffffffffff as uint64 then
+    Faults.Local(Reply, cast 7 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Process: Mem.Address := CurrentProcess();
+  const Slot: Mem.Address := Mem.Stack(8);
+  if Duplicate(
+    Process,
+    Native,
+    Process,
+    Slot,
+    cast 0 as uint32,
+    cast 1 as int32,
+    cast 2 as uint32
+  ) <>
+    cast 0 as int32
+  then
+    return Mem.LoadAddress(Slot, cast 0 as uint64);
+  end if;
+#else
+  const File: int32 := if Standard = cast 0 as uint8 then
+    Handles.Fd(Reader)
+  else
+    cast Standard as int32
+  end if;
+  const CopyFd: int32 := Group.Control(File, cast 1030 as int32, cast 3 as int32);
+  if CopyFd >= cast 0 as int32 then
+    return Files.FileAddress(CopyFd);
+  end if;
+#endif
+  Faults.Native(Reply, Faults.Last());
+  return Mem.NullAddress;
+end function;
+
+// Read a duplicated stream handle from a prepared launch request.
+@Rt.Routine
+public function Endpoint(Request: Mem.Address; Index: uint64): Mem.Address;
+begin
+  return Mem.LoadAddress(Request, Offset(Index));
+end function;
+
+// Close all launch-time copies owned by Request.
+@Rt.Routine
+public procedure Close(Request: Mem.Address);
+begin
+  for Index: uint64 := 0 to 2 do
+    const Value: Mem.Address := Endpoint(Request, Index);
+#if target.os = 'windows'
+    discard Io.CloseNative(Value);
+#else
+    discard Group.Close(Group.File(Value));
+#endif
+  end for;
+end procedure;
+
+// Execute writes through a borrowed standard writer slot on the dispatcher.
+@Rt.Routine
+public procedure UseStandard(
+  Stream: uint8;
+  Operation: uint64;
+  Request: Mem.Address;
+  Reply: Mem.Address
+);
+begin
+  if Operation = Layout.HostOpFsReadRelease then
+    return;
+  end if;
+
+  if Operation <> Layout.HostOpFsHandleWrite then
+    Faults.Local(Reply, cast 7 as uint64);
+    return;
+  end if;
+  const Count: uint64 := Mem.LoadU64(Request, Layout.HostReqBody + Layout.HostSpanLength);
+  const Done: uint64 := Output.WriteBinary(
+    Mem.LoadAddress(Request, Layout.HostReqBody), Count,
+    Stream = cast 2 as uint8, Addressing.At(Reply, Layout.HostReplySize)
+  );
+  if Done = cast 0 as uint64 and Count <> cast 0 as uint64 then
+    Faults.Local(Reply, cast 4 as uint64);
+  else
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Done);
+  end if;
+end procedure;
+
+end unit;
+

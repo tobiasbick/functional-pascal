@@ -1,0 +1,474 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Expressions.Intrinsics.MemoryIntrinsics;
+
+uses Compiler.Image.Constants as ImageConstants;
+uses Compiler.Image.Routines as ImageRoutines;
+uses Compiler.Image.Routines.Compound as Compound;
+uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
+uses Compiler.Lowering.Expressions.Intrinsics.MemoryServices as Services;
+uses Compiler.Lowering.Expressions.Values.State as Val;
+uses Compiler.Lowering.Symbols.Scope as Symbols;
+uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.Units as Units;
+uses Compiler.Lowering.Targets.Context as Checked;
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Numerics.Integer as Integer;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Numerics.Literal as Number;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
+
+function Store(Member: string): boolean;
+begin
+  return (Member = 'Free') or (Member = 'Zero') or (Member = 'Copy')
+    or (Member = 'StoreU64') or (Member = 'StoreU8') or (Member = 'StoreAddress');
+end function;
+
+function Access(Member: string): boolean;
+begin
+  return (Member = 'LoadU64') or (Member = 'StoreU64') or (Member = 'LoadU8') or (Member =
+    'StoreU8')
+    or (Member = 'LoadAddress') or (Member = 'StoreAddress');
+end function;
+
+function StoredType(Member: string): int64;
+begin
+  if Member = 'StoreU8' then
+    return ImageWire.UInt8Type;
+  end if;
+
+  if Member = 'StoreAddress' then
+    return ImageWire.AddressType;
+  end if;
+
+  return ImageWire.UInt64Type;
+end function;
+
+function RequireArgs(
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Position: int64;
+  Expected: int64
+): array of int64;
+begin
+  if CallId < 0 then
+    Origin.FailAt(Position, 'Expected (');
+  end if;
+  const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
+  if ArgNodes.Length() < Expected then
+    Origin.FailAt(Position, 'Too few arguments');
+  end if;
+
+  if ArgNodes.Length() > Expected then
+    Origin.FailAt(Position, 'Too many arguments');
+  end if;
+
+  return ArgNodes;
+end function;
+
+function LiteralText(Tree: Syntax.Pool; ArgId: int64): array of uint8;
+begin
+  const Item: Nodes.Node := Syntax.Read(Tree, ArgId);
+  if Item.Tag <> Nodes.Kind.Literal then
+    Origin.FailAt(Item.StartByte, 'Text needs a string literal');
+  end if;
+
+  case Val.DecodeText(Item.StartByte) of
+    when Some(const Bytes: array of uint8):
+      if (Bytes.Length() = 0) or (cast 0 as uint8 in Bytes) then
+        Origin.FailAt(Item.StartByte, 'Text needs a nonempty string literal without NUL');
+      end if;
+
+      return Bytes;
+    when None:
+      Origin.FailAt(Item.StartByte, 'Text needs a string literal');
+  end case;
+end function;
+
+function ValueMessage(Member: string): string;
+begin
+  if Member = 'StoreU8' then
+    return 'The stored value needs a uint8';
+  end if;
+
+  if Member = 'StoreAddress' then
+    return 'The stored value needs an address';
+  end if;
+
+  return 'The stored value needs a uint64';
+end function;
+
+// Lower a named runtime routine to an address in the platform C convention.
+procedure EmitCallback(Tree: Syntax.Pool; CallId: int64; Position: int64);
+begin
+  if not ImageRoutines.CompilingRuntime() then
+    Origin.FailAt(Position, 'Callback requires a runtime routine');
+  end if;
+  const ArgNodes: array of int64 := RequireArgs(Tree, CallId, Position, 1);
+  const Item: Nodes.Node := Syntax.Read(Tree, ArgNodes[0]);
+  const Start: int64 := Item.StartByte;
+  var Target: Symbols.Symbol := Symbols.Symbol.Hidden;
+  if Item.Tag = Nodes.Kind.Name then
+    Target := Bindings.Lookup(Item.Name);
+  elsif Item.Tag = Nodes.Kind.Member then
+    const Base: Nodes.Node := Syntax.Read(Tree, Item.FirstChild);
+    if (Base.Tag = Nodes.Kind.Name) and Units.IsUserUnit(Base.Name) then
+      Target := Symbols.ImportedSymbol(Units.ExportedKey(Base.Name, Item.Name, Item.NameStart));
+    end if;
+  end if;
+
+  case Target of
+    when Symbols.Symbol.Routine(const Slot: int64):
+      if (Slot >= 0) and ImageRoutines.IsRuntime(Slot) then
+        const Destination: int64 := ImageRoutines.AddRegister(ImageWire.AddressType);
+        discard ImageRoutines.Emit(ImageWire.OpRuntimeCallback, Destination, Slot, 0, 0);
+        Val.SetResult(Destination, ImageWire.AddressType);
+        return;
+      end if;
+    when Symbols.Symbol.Hidden, Symbols.Symbol.Binding(_, _, _, _), Symbols.Symbol.Borrow(_, _), Symbols.Symbol.Owner(_, _), Symbols.Symbol.ResourceBorrow(_, _):
+      null;
+  end case;
+
+  Origin.FailAt(Start, 'Callback needs the name of a runtime routine');
+end procedure;
+
+function SseOperation(Tree: Syntax.Pool; ArgId: int64): int64;
+begin
+  const Item: Nodes.Node := Syntax.Read(Tree, ArgId);
+  if Item.Tag <> Nodes.Kind.Literal then
+    Origin.FailAt(Item.StartByte, 'Sse32 needs a decimal operation literal');
+  end if;
+
+  case Val.DecodeNumber(Item.StartByte, false) of
+    when Some(const Lit: Number.LiteralSpec) if not Lit.IsHex and not Lit.IsFraction
+      and (Lit.Exponent = 0):
+      const Operation: int64 := case Lit.Digits of
+        when '0': 0;
+        when '2': ImageWire.OpAdd;
+        when '17': ImageWire.OpSub;
+        when '18': ImageWire.OpMul;
+        when '19': ImageWire.OpDiv;
+        else -1;
+      end case;
+      if Operation < 0 then
+        Origin.FailAt(Item.StartByte, 'Sse32 operation must be 0, 2, 17, 18, or 19');
+      end if;
+
+      return Operation;
+    when Some(_), None:
+      Origin.FailAt(Item.StartByte, 'Sse32 needs a decimal operation literal');
+  end case;
+end function;
+
+procedure EmitSse32(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Position: int64
+);
+begin
+  const ArgNodes: array of int64 := RequireArgs(Tree, CallId, Position, 3);
+  var Operation: int64 := 0;
+  for Argument: int64 in ArgNodes do
+    if Checked.Expression(Argument).ParameterSlot = 0 then
+      Operation := SseOperation(Tree, Args.UnwrapLabel(Tree, Argument).ValueId);
+    end if;
+  end for;
+  const Values: array of int64 := Args.ReadValues(
+    CompileExpression, Tree, ArgNodes,
+    [ImageWire.VoidType, ImageWire.UInt64Type, ImageWire.UInt64Type],
+    ['', 'The left operand needs a uint64', 'The right operand needs a uint64']
+  );
+  const Destination: int64 := ImageRoutines.AddRegister(ImageWire.UInt64Type);
+  discard ImageRoutines.Emit(ImageWire.OpSse32, Destination, Values[1], Values[2], Operation);
+  Val.SetResult(Destination, ImageWire.UInt64Type);
+end procedure;
+
+procedure EmitInvoke(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  CallId: int64;
+  Position: int64
+);
+begin
+  if not ImageRoutines.CompilingRuntime() then
+    Origin.FailAt(Position, 'Invoke requires a runtime routine');
+  end if;
+  const ArgNodes: array of int64 := RequireArgs(Tree, CallId, Position, 3);
+  const Address: int64 := ImageWire.AddressType;
+  const Word: int64 := ImageWire.UInt64Type;
+  const Values: array of int64 := Args.ReadValues(
+    CompileExpression, Tree, ArgNodes, [Address, Address, Word],
+    [
+      'The native routine needs an address', 'The native arguments need an address',
+      'The native closure needs a uint64'
+    ]
+  );
+  const Destination: int64 := ImageRoutines.AddRegister(Word);
+  discard ImageRoutines.Emit(
+    ImageWire.OpInvokeNative,
+    Destination,
+    Values[0],
+    Values[1],
+    Values[2]
+  );
+  Val.SetResult(Destination, Word);
+end procedure;
+
+procedure EmitStorage(Tree: Syntax.Pool; CallId: int64; Position: int64; StaticStorage: boolean);
+begin
+  const Name: string := if StaticStorage then
+    'StaticStorage'
+  else
+    'Stack'
+  end if;
+  if not ImageRoutines.CompilingRuntime() then
+    Origin.FailAt(Position, Name + ' requires a runtime routine');
+  end if;
+  const ArgNodes: array of int64 := RequireArgs(Tree, CallId, Position, 1);
+  var Item: Nodes.Node := Syntax.Read(Tree, Args.UnwrapLabel(Tree, ArgNodes[0]).ValueId);
+  while Item.Tag = Nodes.Kind.Group do
+    Item := Syntax.Read(Tree, Item.FirstChild);
+  end while;
+  const Message: string := Name + ' needs an integer literal from 8 to 16384 divisible by eight';
+  if Item.Tag <> Nodes.Kind.Literal then
+    Origin.FailAt(Item.StartByte, Message);
+  end if;
+  var Count: int64 := 0;
+  case Val.DecodeNumber(Item.StartByte, false) of
+    when Some(const Literal: Number.LiteralSpec) if not Literal.IsFraction:
+      case Integer.TryInt64(Literal) of
+        when Some(const Value: int64):
+          Count := Value;
+        when None:
+          null;
+      end case;
+    when Some(_), None:
+      Origin.FailAt(Item.StartByte, Message);
+  end case;
+
+  if (Count < 8) or (Count > TargetInfo.RuntimeStackLimit) or (Count mod 8 <> 0) then
+    Origin.FailAt(Item.StartByte, Message);
+  end if;
+
+  const Destination: int64 := ImageRoutines.AddRegister(ImageWire.AddressType);
+  if StaticStorage then
+    discard ImageRoutines.Emit(
+      ImageWire.OpRuntimeImage,
+      Destination,
+      ImageWire.RuntimeImageStorage,
+      Count,
+      0
+    );
+  else
+    discard ImageRoutines.Emit(ImageWire.OpRuntimeStack, Destination, Count, 0, 0);
+  end if;
+
+  Val.SetResult(Destination, ImageWire.AddressType);
+end procedure;
+
+// Compile the Runtime.Memory Member at Position with optional CallId. CompileExpression reads
+// each argument. AsStatement permits Free, StoreU64, StoreU8, and StoreAddress.
+public procedure Emit(
+  CompileExpression: procedure(Tree: Syntax.Pool; Id: int64);
+  Tree: Syntax.Pool;
+  Member: string;
+  Position: int64;
+  CallId: int64;
+  AsStatement: boolean
+);
+begin
+  if Member = 'Callback' then
+    EmitCallback(Tree, CallId, Position);
+    return;
+  end if;
+
+  if Member = 'Sse32' then
+    if not ImageRoutines.CompilingRuntime() then
+      Origin.FailAt(Position, 'Sse32 requires a runtime routine');
+    end if;
+
+    EmitSse32(CompileExpression, Tree, CallId, Position);
+    return;
+  end if;
+
+  if Member = 'Invoke' then
+    EmitInvoke(CompileExpression, Tree, CallId, Position);
+    return;
+  end if;
+
+  if (Member = 'Stack') or (Member = 'StaticStorage') then
+    EmitStorage(Tree, CallId, Position, Member = 'StaticStorage');
+    return;
+  end if;
+  const ImageKind: int64 := case Member of
+    when 'Bindings': ImageWire.RuntimeImageBindings;
+    when 'InheritedEnvironment': ImageWire.RuntimeImageEnvironment;
+    when 'CurrentFiber': ImageWire.RuntimeImageCurrentFiber;
+    when 'ExecutionCells': ImageWire.RuntimeImageExecutionCells;
+    when 'FramePointer': ImageWire.RuntimeImageFramePointer;
+    else -1;
+  end case;
+  if ImageKind >= 0 then
+    if not ImageRoutines.CompilingRuntime() then
+      Origin.FailAt(Position, 'Image addresses require a runtime routine');
+    end if;
+
+    discard RequireArgs(Tree, CallId, Position, 0);
+    const Destination: int64 := ImageRoutines.AddRegister(ImageWire.AddressType);
+    discard ImageRoutines.Emit(ImageWire.OpRuntimeImage, Destination, ImageKind, 0, 0);
+    Val.SetResult(Destination, ImageWire.AddressType);
+    return;
+  end if;
+
+  if Member = 'Service' then
+    Services.Emit(CompileExpression, Tree, RequireArgs(Tree, CallId, Position, 4));
+    return;
+  end if;
+
+  if Member = 'Text' then
+    const ArgNodes: array of int64 := RequireArgs(Tree, CallId, Position, 1);
+    const Index: int64 := ImageConstants.AddString(
+      LiteralText(Tree, Args.UnwrapLabel(Tree, ArgNodes[0]).ValueId)
+    );
+    const Destination: int64 := ImageRoutines.AddRegister(ImageWire.AddressType);
+    discard ImageRoutines.Emit(ImageWire.OpStaticText, Destination, Index, 0, 0);
+    Val.SetResult(Destination, ImageWire.AddressType);
+    return;
+  end if;
+
+  if Member = 'NullAddress' then
+    if CallId >= 0 then
+      Origin.FailAt(Position, 'NullAddress is a value');
+    end if;
+
+    Val.SetResult(Compound.IntegerRegister(0, ImageWire.AddressType), ImageWire.AddressType);
+    return;
+  end if;
+
+  if Member = 'Address' then
+    Origin.FailAt(Position, 'Address is a type');
+  end if;
+
+  if Store(Member) then
+    if not AsStatement then
+      Origin.FailAt(Position, 'A procedure call has no value');
+    end if;
+  elsif (Member <> 'Allocate') and (Member <> 'AddressBits') and (Member <> 'AddressFromBits')
+    and not Access(Member)
+  then
+    Origin.FailAt(Position, 'Unknown raw memory member ' + Member);
+  end if;
+
+  const ExpectedArgs: int64 := if (Member = 'Copy') or (Store(Member) and Access(Member)) then
+    3
+  elsif Access(Member) or (Member = 'Zero') then
+    2
+  else
+    1
+  end if;
+  const ArgNodes: array of int64 := RequireArgs(Tree, CallId, Position, ExpectedArgs);
+  const WordInput: boolean := (Member = 'Allocate') or (Member = 'AddressFromBits');
+  const AddressType: int64 := ImageWire.AddressType;
+  const WordType: int64 := ImageWire.UInt64Type;
+  var ParameterTypes: array of int64 := if WordInput then
+    [WordType]
+  else
+    [AddressType]
+  end if;
+  var Messages: array of string := if WordInput then
+    ['The operand needs a uint64']
+  else
+    ['The address operand needs an address']
+  end if;
+  if Member = 'Copy' then
+    ParameterTypes := ParameterTypes + [AddressType, WordType];
+    Messages := Messages + ['The source needs an address', 'The byte count needs a uint64'];
+  elsif Access(Member) or (Member = 'Zero') then
+    ParameterTypes := ParameterTypes + [WordType];
+    Messages := Messages + ['The byte count or offset needs a uint64'];
+    if Store(Member) and Access(Member) then
+      ParameterTypes := ParameterTypes + [StoredType(Member)];
+      Messages := Messages + [ValueMessage(Member)];
+    end if;
+  end if;
+  const Values: array of int64 := Args.ReadValues(
+    CompileExpression,
+    Tree,
+    ArgNodes,
+    ParameterTypes,
+    Messages
+  );
+  const First: int64 := Values[0];
+  if Member = 'Copy' then
+    discard ImageRoutines.Emit(ImageWire.OpCopyMemory, First, Values[1], Values[2], 0);
+    Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);
+    return;
+  end if;
+  const Second: int64 := if Values.Length() > 1 then
+    Values[1]
+  else
+    0
+  end if;
+  const Third: int64 := if Values.Length() > 2 then
+    Values[2]
+  else
+    0
+  end if;
+
+  if Member = 'Free' then
+    discard ImageRoutines.Emit(ImageWire.OpFree, First, 0, 0, 0);
+    Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);
+    return;
+  end if;
+
+  if Member = 'Zero' then
+    discard ImageRoutines.Emit(ImageWire.OpZeroMemory, First, Second, 0, 0);
+    Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);
+    return;
+  end if;
+
+  if Member = 'StoreU64' then
+    discard ImageRoutines.Emit(ImageWire.OpStoreU64, First, Second, Third, 0);
+    Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);
+    return;
+  end if;
+
+  if Member = 'StoreU8' then
+    discard ImageRoutines.Emit(ImageWire.OpStoreU8, First, Second, Third, 0);
+    Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);
+    return;
+  end if;
+
+  if Member = 'StoreAddress' then
+    discard ImageRoutines.Emit(ImageWire.OpStoreAddress, First, Second, Third, 0);
+    Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);
+    return;
+  end if;
+
+  var Returned: int64 := ImageWire.UInt64Type;
+  var Operation: int64 := ImageWire.OpLoadU64;
+  if Member = 'Allocate' then
+    Returned := ImageWire.AddressType;
+    Operation := ImageWire.OpAlloc;
+  elsif Member = 'LoadU8' then
+    Returned := ImageWire.UInt8Type;
+    Operation := ImageWire.OpLoadU8;
+  elsif Member = 'LoadAddress' then
+    Returned := ImageWire.AddressType;
+    Operation := ImageWire.OpLoadAddress;
+  elsif Member = 'AddressBits' then
+    Operation := ImageWire.OpConvert;
+  elsif Member = 'AddressFromBits' then
+    Returned := ImageWire.AddressType;
+    Operation := ImageWire.OpConvert;
+  end if;
+  const Destination: int64 := ImageRoutines.AddRegister(Returned);
+  discard ImageRoutines.Emit(Operation, Destination, First, Second, 0);
+  Val.SetResult(Destination, Returned);
+end procedure;
+
+end unit;
+

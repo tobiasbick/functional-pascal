@@ -1,0 +1,621 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/file.md)
+
+program FilesystemTest;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Link as Links;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Path as Path;
+uses Std.Io.Fs.Resolve as Resolve;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure CheckSymlink();
+begin
+  const Tree: string := 'symlink-fixture/tree';
+  const Link: Fs.EntryInfo := Fs.Stat(Tree + '/link').Unwrap();
+  Check(Link.Kind = Fs.EntryKind.Symlink, 'stat inspects the link itself');
+  const Target: Fs.EntryInfo := Fs.StatTarget(Tree + '/link').Unwrap();
+  Check(Target.Kind = Fs.EntryKind.Directory, 'stat target follows a directory link');
+  Check(
+    Target.Identity = Fs.Stat('symlink-fixture/target').Unwrap().Identity,
+    'target has the directory identity'
+  );
+  Check(
+    Links.ReadTarget(Tree + '/link').Unwrap().Length() > 0,
+    'read stored directory link target'
+  );
+  const LinkPath: string := Tree + '/link/sentinel';
+  const Resolved: string := Path.Canonical(LinkPath).Unwrap();
+  Check(
+    Resolved = Path.Canonical('symlink-fixture/target/sentinel').Unwrap(),
+    'canonical follows an intermediate link'
+  );
+  const Lexical: string := Path.Absolute(LinkPath).Unwrap();
+  const Rules: Path.Style := Path.NativeStyle();
+  Check(
+    Path.Name(Path.Parent(Lexical, Rules), Rules) = 'link',
+    'absolute preserves the link component'
+  );
+  const Planned: string := Resolve.Planned(Tree + '/link/new/future').Unwrap();
+  const TargetPath: string := Path.Canonical('symlink-fixture/target').Unwrap();
+  Check(
+    Path.RelativeTo(TargetPath, Planned, Rules) = Some('new/future'),
+    'planned resolution expands an existing link before appending missing components'
+  );
+  const Modified: Fs.FileTime := Fs.FileTime(Seconds := 1600000000, Nanoseconds := 125000000);
+  Check(
+    Fs.SetTime(
+      Tree + '/link',
+      Fs.TimeField.Modified,
+      Modified,
+      false
+    ) is Error(Fs.IoError.WrongType),
+    'metadata rejects the final link when follow is false'
+  );
+  Check(
+    Fs.SetTime(Tree + '/link', Fs.TimeField.Modified, Modified, true).Unwrap(),
+    'metadata can explicitly follow the final link'
+  );
+  Check(
+    Fs.Stat(TargetPath).Unwrap().ModifiedAt = Some(Modified),
+    'the linked directory metadata changed'
+  );
+  using const Scan: Native.DirectoryCursor := Dir.OpenTree(Tree).Unwrap();
+  case Dir.Next(Scan).Unwrap() of
+    when None:
+      panic('missing symbolic link');
+    when Some(const LinkEntry: Dir.Entry):
+      Check(LinkEntry.Kind = Fs.EntryKind.Symlink, 'enumeration classifies symbolic links');
+  end case;
+
+  Check(Dir.Next(Scan).Unwrap() = None, 'tree enumeration does not descend through links');
+  Check(
+    Dir.CopyTree(Tree, 'symlink-fixture/copy') is Error(Fs.IoError.WrongType),
+    'copy rejects symbolic links'
+  );
+  Check(not Fs.Exists('symlink-fixture/copy').Unwrap(), 'failed copy leaves no destination');
+  begin
+    using const Anchor: Native.Reader := File.OpenRoot(Tree).Unwrap();
+    Check(
+      File.OpenReadAt(Anchor, 'link/sentinel') is Error(Fs.IoError.WrongType),
+      'anchored opens reject an intermediate link'
+    );
+    Check(
+      Fs.StatAt(Anchor, 'link').Unwrap().Kind = Fs.EntryKind.Symlink,
+      'relative stat describes the link'
+    );
+    Check(
+      Dir.ListAt(Anchor, 'link') is Error(Fs.IoError.WrongType),
+      'relative listing rejects a final link'
+    );
+    Check(
+      File.DeleteAt(Anchor, 'link/sentinel') is Error(Fs.IoError.WrongType),
+      'relative delete rejects an intermediate link'
+    );
+  end;
+
+  if Rules = Path.Style.Posix then
+    Check(
+      Dir.CopyTreeWith(
+        Tree,
+        'symlink-fixture/copy',
+        Dir.CopyOptions(PreserveLinks := true)
+      ).Unwrap(),
+      'copy can preserve a symbolic link'
+    );
+    Check(
+      Links.ReadTarget('symlink-fixture/copy/link').Unwrap() = Links.ReadTarget(
+        Tree + '/link'
+      ).Unwrap(),
+      'copy preserves the link target'
+    );
+    discard Dir.DeleteTree('symlink-fixture/copy').Unwrap();
+  end if;
+
+  Check(
+    File.OpenRead(Tree + '/link') is Error(Fs.IoError.WrongType),
+    'open rejects symbolic links'
+  );
+  Check(
+    File.ReplaceBytes(Tree + '/link', []) is Error(Fs.IoError.WrongType),
+    'replacement rejects symbolic links'
+  );
+  Check(Dir.DeleteTree(Tree).Unwrap(), 'remove tree with a symlink');
+  Check(not Fs.Exists(Tree).Unwrap(), 'tree and link have been removed');
+  const Sentinel: string := 'symlink-fixture/target/sentinel';
+  Check(File.ReadText(Sentinel).Unwrap() = 'preserved', 'symlink target was preserved');
+  Check(
+    File.ReplaceBytes(Sentinel, 'new contents'.ToUtf8Bytes()).Unwrap() = 12,
+    'replace the protected file'
+  );
+  Check(
+    File.ReadText(Sentinel).Unwrap() = 'new contents',
+    'replacement updates the protected file'
+  );
+end procedure;
+
+procedure CheckMetadata(Pathname: string);
+begin
+  const Info: Fs.EntryInfo := Fs.Stat(Pathname).Unwrap();
+  Check(Info.Kind = Fs.EntryKind.RegularFile, 'metadata describes a regular file');
+  Check(Info.Identity <> None, 'regular file has a filesystem identity');
+  Check(Info.LinkCount = 1, 'a new file has one link');
+  Check(not Info.Attributes.ReadOnly, 'a new writable file lacks the read-only flag');
+  Check(
+    Info.Identity = Fs.StatTarget(Pathname).Unwrap().Identity,
+    'both queries agree on a regular file'
+  );
+  case Info.ModifiedAt of
+    when None:
+      panic('missing modification time');
+    when Some(const Modified: Fs.FileTime):
+      Check(
+        (Modified.Seconds > 0) and (Modified.Nanoseconds < 1000000000),
+        'modification time uses Unix seconds'
+      );
+  end case;
+end procedure;
+
+procedure CheckHardLinks(Parent: string; Style: Path.Style);
+begin
+  using const Scratch: Native.Temporary := Temp.CreateDirectory(Parent, 'hard-links-').Unwrap();
+  const Base: string := Temp.Path(Scratch).Unwrap();
+  const Original: string := Path.Join(Base, 'original.txt', Style);
+  const AliasPath: string := Path.Join(Base, 'alias.txt', Style);
+  discard File.WriteText(Original, 'shared').Unwrap();
+  Check(Links.CreateHard(AliasPath, Original).Unwrap(), 'create a hard link');
+  const Identity: option of Fs.FileIdentity := Fs.Stat(Original).Unwrap().Identity;
+  Check(
+    (Identity <> None) and (Identity = Fs.Stat(AliasPath).Unwrap().Identity),
+    'hard links share a file identity'
+  );
+  Check(Fs.Stat(Original).Unwrap().LinkCount = 2, 'report the hard link count');
+  Check(
+    Links.CreateHard(AliasPath, Original) is Error(Fs.IoError.AlreadyExists),
+    'hard link creation is exclusive'
+  );
+  Check(
+    Links.CreateHard(Path.Join(Base, 'bad', Style), Base) is Error(Fs.IoError.WrongType),
+    'hard link requires a file'
+  );
+  Check(Links.ReadTarget(AliasPath) is Error(Fs.IoError.WrongType), 'hard link is a regular file');
+  discard File.AppendText(AliasPath, ' data').Unwrap();
+  Check(File.ReadText(Original).Unwrap() = 'shared data', 'both names share contents');
+end procedure;
+
+procedure CheckCreatedSymbolicLinks(Parent: string; Style: Path.Style);
+begin
+  using const Scratch: Native.Temporary := Temp.CreateDirectory(Parent, 'symbolic-links-').Unwrap();
+  const Base: string := Temp.Path(Scratch).Unwrap();
+  const Original: string := Path.Join(Base, 'Grüße.txt', Style);
+  const AliasPath: string := Path.Join(Base, 'alias.txt', Style);
+  const Dangling: string := Path.Join(Base, 'dangling', Style);
+  const Folder: string := Path.Join(Base, 'nested', Style);
+  const FolderLink: string := Path.Join(Base, 'shortcut', Style);
+  discard File.WriteText(Original, 'target').Unwrap();
+  discard Dir.Create(Folder).Unwrap();
+  Check(
+    Links.CreateSymbolic(AliasPath, 'Grüße.txt', Links.TargetKind.File).Unwrap(),
+    'create a relative file link'
+  );
+  Check(Links.ReadTarget(AliasPath).Unwrap() = 'Grüße.txt', 'read relative UTF-8 target verbatim');
+  Check(
+    File.LockWithin(AliasPath, 0) is Error(Fs.IoError.WrongType),
+    'a file lock rejects symbolic links'
+  );
+  if Process.Platform() = 'linux' then
+    var LongTarget: string := 'file';
+    for Index: int64 := 1 to 40 do
+      LongTarget := 'missing/' + LongTarget;
+    end for;
+    const LongLink: string := Path.Join(Base, 'long-target', Style);
+    Check(
+      Links.CreateSymbolic(LongLink, LongTarget, Links.TargetKind.File).Unwrap(),
+      'create a long link target'
+    );
+    Check(Links.ReadTarget(LongLink).Unwrap() = LongTarget, 'read past the first link buffer');
+  end if;
+
+  Check(Fs.Stat(AliasPath).Unwrap().Kind = Fs.EntryKind.Symlink, 'stat reports the link');
+  Check(
+    Fs.StatTarget(AliasPath).Unwrap().Identity = Fs.Stat(Original).Unwrap().Identity,
+    'stat target follows the link'
+  );
+  Check(
+    Links.CreateSymbolic(
+      AliasPath,
+      'Grüße.txt',
+      Links.TargetKind.File
+    ) is Error(Fs.IoError.AlreadyExists),
+    'symbolic link creation is exclusive'
+  );
+  Check(
+    Links.CreateSymbolic(FolderLink, 'nested', Links.TargetKind.Directory).Unwrap(),
+    'create a directory link'
+  );
+  const Disposable: string := Path.Join(Base, 'disposable', Style);
+  discard Dir.Create(Disposable).Unwrap();
+  const Outside: string := Path.Join(Folder, 'sentinel', Style);
+  discard File.WriteText(Outside, 'preserve').Unwrap();
+  begin
+    using const Anchor: Native.Reader := File.OpenRoot(Base).Unwrap();
+    Check(
+      File.OpenReadAt(Anchor, 'shortcut/sentinel') is Error(Fs.IoError.WrongType),
+      'Do not traverse a symbolic link under the root handle'
+    );
+    Check(
+      Fs.StatAt(Anchor, 'shortcut').Unwrap().Kind = Fs.EntryKind.Symlink,
+      'Inspect the final link without following it'
+    );
+  end;
+  const Shortcut: string := Path.Join(Disposable, 'outside', Style);
+  Check(
+    Links.CreateSymbolic(Shortcut, '../nested', Links.TargetKind.Directory).Unwrap(),
+    'link to a sibling directory'
+  );
+  Check(Dir.DeleteTree(Disposable).Unwrap(), 'remove the tree with the link');
+  Check(
+    File.ReadText(Outside).Unwrap() = 'preserve',
+    'recursive removal preserves the link target'
+  );
+  Check(
+    Fs.StatTarget(FolderLink).Unwrap().Kind = Fs.EntryKind.Directory,
+    'follow a directory link'
+  );
+  Check(
+    Links.CreateSymbolic(Dangling, 'absent.txt', Links.TargetKind.File).Unwrap(),
+    'create a dangling link'
+  );
+  Check(Fs.Exists(Dangling).Unwrap(), 'a dangling link is a directory entry');
+  Check(Fs.StatTarget(Dangling) is Error(Fs.IoError.NotFound), 'dangling link target is absent');
+  Check(
+    Resolve.Planned(Dangling) is Error(Fs.IoError.NotFound),
+    'a dangling link is not a planned destination'
+  );
+  Check(
+    File.OpenWrite(
+      AliasPath,
+      File.WriteMode.Update,
+      File.LinkPolicy.Reject
+    ) is Error(Fs.IoError.WrongType),
+    'write opens reject final links by default policy'
+  );
+  begin
+    using const Output: Native.Reader := File.OpenWrite(
+      AliasPath,
+      File.WriteMode.Truncate,
+      File.LinkPolicy.Follow
+    ).Unwrap();
+    Check(
+      File.WriteChunk(Output, 'updated'.ToUtf8Bytes()).Unwrap() = 7,
+      'follow the link when opening a writer'
+    );
+  end;
+
+  using const Input: Native.Reader := File.OpenReadWithLinks(
+    AliasPath,
+    File.LinkPolicy.Follow
+  ).Unwrap();
+  Check(
+    File.ReadChunk(Input, 7).Unwrap() = 'updated'.ToUtf8Bytes(),
+    'follow the link when opening a reader'
+  );
+end procedure;
+
+procedure CheckReader(Pathname: string; Renamed: string);
+begin
+  discard File.CreateBytes(Pathname, [0, 255, 10, 13, 42]).Unwrap();
+  using const Input: Native.Reader := File.OpenRead(Pathname).Unwrap();
+  Check(File.ReadChunk(Input, 0) is Error(Fs.IoError.Limit), 'reject a zero read count');
+  Check(File.ReadChunk(Input, 65537) is Error(Fs.IoError.Limit), 'reject a count above 64 KiB');
+  Check(File.ReadChunk(Input, 2).Unwrap() = [0, 255], 'read the first block');
+
+  Check(File.Move(Pathname, Renamed).Unwrap(), 'rename the open file');
+  discard File.CreateBytes(Pathname, [1]).Unwrap();
+  Check(File.Size(Input).Unwrap() = 5, 'size refers to the open file after renaming');
+  Check(File.ReadChunk(Input, 65536).Unwrap() = [10, 13, 42], 'return the remaining bytes');
+  Check(File.ReadChunk(Input, 1).Unwrap().Length() = 0, 'return an empty block at EOF');
+  Check(File.ReadChunk(Input, 1).Unwrap().Length() = 0, 'EOF stays empty');
+end procedure;
+
+function TemporaryTree(Parent: string): string;
+begin
+  const Style: Path.Style := Path.NativeStyle();
+  using const Tree: Native.Temporary := Temp.CreateDirectory(Parent, 'tree-').Unwrap();
+  const Folder: string := Temp.Path(Tree).Unwrap();
+  Check(Path.IsAbsolute(Folder, Style), 'temporary paths are absolute');
+  Check(
+    Path.Name(Folder, Style) in Dir.List(Parent).Unwrap(),
+    'reserve under the requested parent'
+  );
+  using const First: Native.Temporary := Temp.CreateFile(Folder, 'file-').Unwrap();
+  using const Second: Native.Temporary := Temp.CreateFile(Folder, 'file-').Unwrap();
+  const FirstPath: string := Temp.Path(First).Unwrap();
+  const SecondPath: string := Temp.Path(Second).Unwrap();
+  Check(FirstPath <> SecondPath, 'use distinct names for live temporary files');
+  Check(File.ReadBytes(FirstPath).Unwrap().Length() = 0, 'temporary files start empty');
+  discard File.WriteText(FirstPath, 'temporary').Unwrap();
+  discard File.Create(Path.Join(Folder, 'child', Style)).Unwrap();
+  return Folder;
+end function;
+
+function SystemTemporaryFile(): string;
+begin
+  using const Entry: Native.Temporary := Temp.CreateFile('', '').Unwrap();
+  const Location: string := Temp.Path(Entry).Unwrap();
+  Check(Fs.Exists(Location).Unwrap(), 'allocate in the system temporary directory');
+  return Location;
+end function;
+
+procedure CheckEnumeration(Root: string; Style: Path.Style);
+begin
+  using const Immediate: Native.DirectoryCursor := Dir.Open(Root).Unwrap();
+  var Names: array of string := [];
+  while true do
+    case Dir.Next(Immediate).Unwrap() of
+      when None:
+        break;
+      when Some(const Item: Dir.Entry):
+        Check(Item.RelativePath = Item.Name, 'immediate entry path is its name');
+        Check(Fs.Stat(Item.Path).Unwrap().Kind = Item.Kind, 'entry path and kind agree');
+        Names := Names + [Item.Name];
+    end case;
+  end while;
+
+  Check(
+    (Names.Length() = 2) and ('nested' in Names) and ('top.txt' in Names),
+    'immediate enumeration'
+  );
+  Check(Dir.Next(Immediate).Unwrap() = None, 'EOF remains stable');
+
+  using const Recursive: Native.DirectoryCursor := Dir.OpenTree(Root).Unwrap();
+  var Matches: array of string := [];
+  while true do
+    case Dir.NextMatching(Recursive, '*.txt').Unwrap() of
+      when None:
+        break;
+      when Some(const Found: Dir.Entry):
+        Check(Found.Kind = Fs.EntryKind.RegularFile, 'matched entry is a file');
+        Matches := Matches + [Path.Normalize(Found.RelativePath, Style)];
+    end case;
+  end while;
+
+  Check(
+    (Matches.Length() = 2) and ('nested/ü.txt' in Matches) and ('top.txt' in Matches),
+    'recursive pattern filter'
+  );
+  Check(
+    Dir.Matches('ü.txt', '?.txt') and Dir.Matches('aab', '*a*b'),
+    'wildcards match Unicode names'
+  );
+  Check(not Dir.Matches('a.TXT', '*.txt'), 'matching has one case-sensitive rule');
+end procedure;
+
+procedure CheckDirectoryTrees(Parent: string; Style: Path.Style);
+begin
+  using const Sandbox: Native.Temporary := Temp.CreateDirectory(Parent, 'directory-tree-').Unwrap();
+  const Base: string := Temp.Path(Sandbox).Unwrap();
+  const Original: string := Path.Join(Base, 'original', Style);
+  const CopyPath: string := Path.Join(Base, 'copy', Style);
+  const MovedPath: string := Path.Join(Base, 'moved', Style);
+  const Subtree: string := Path.Join(Original, 'nested/empty', Style);
+  discard Dir.CreateAll(Subtree).Unwrap();
+  discard File.WriteText(Path.Join(Original, 'nested/ü.txt', Style), 'child').Unwrap();
+  discard File.WriteText(Path.Join(Original, 'nested/skip.md', Style), 'also copied').Unwrap();
+  discard File.WriteText(Path.Join(Original, 'top.txt', Style), 'root file').Unwrap();
+
+  CheckEnumeration(Original, Style);
+  Check(Dir.CopyTree(Original, CopyPath).Unwrap(), 'copy publishes a new directory');
+  Check(
+    Dir.CopyTree(Original, CopyPath) is Error(Fs.IoError.AlreadyExists),
+    'copy refuses an existing destination'
+  );
+  Check(
+    Dir.Move(CopyPath, Original) is Error(Fs.IoError.AlreadyExists),
+    'rename refuses an existing destination'
+  );
+  Check(
+    File.Move(CopyPath, MovedPath) is Error(Fs.IoError.WrongType),
+    'file move rejects a directory'
+  );
+  Check(Dir.Move(CopyPath, MovedPath).Unwrap(), 'rename a directory tree');
+  Check(not Fs.Exists(CopyPath).Unwrap(), 'old directory name is removed');
+  Check(
+    File.ReadText(Path.Join(MovedPath, 'nested/ü.txt', Style)).Unwrap() = 'child',
+    'copy preserves nested file data'
+  );
+  Check(
+    Dir.List(Path.Join(MovedPath, 'nested/empty', Style)).Unwrap().Length() = 0,
+    'copy preserves empty directories'
+  );
+  Check(
+    File.ReadText(Path.Join(Original, 'top.txt', Style)).Unwrap() = 'root file',
+    'source stays accessible'
+  );
+  Check(
+    Dir.Open(Path.Join(Original, 'top.txt', Style)) is Error(Fs.IoError.WrongType),
+    'open rejects a regular file'
+  );
+end procedure;
+
+begin
+  if '--copy-access' in Process.Arguments() then
+    const Arguments: array of string := Process.Arguments();
+    Check(Arguments.Length() = 3, 'Expected a source and a destination');
+    Check(
+      Dir.CopyTreeWith(
+        Arguments[1], Arguments[2],
+        Dir.CopyOptions(PreservePermissions := true)
+      ).Unwrap(), 'Copy the platform access fixture'
+    );
+    return;
+  end if;
+
+  if '--large-copy' in Process.Arguments() then
+    using const Input: Native.Reader := File.OpenRead('large-copy-source.bin').Unwrap();
+    Check(File.Size(Input).Unwrap() = 1048576, 'query a file larger than the bounded copy buffer');
+    Check(
+      File.ReadChunk(Input, 16).Unwrap() = '0123456789abcdef'.ToUtf8Bytes(),
+      'read a bounded block from a large file'
+    );
+    Check(
+      File.Copy('large-copy-source.bin', 'large-copy-target.bin').Unwrap(),
+      'copy beyond the bounded copy buffer'
+    );
+    return;
+  end if;
+
+  if '--large-tree-copy' in Process.Arguments() then
+    using const Scratch: Native.Temporary := Temp.CreateDirectory('.', 'bounded-copy-').Unwrap();
+    const Base: string := Temp.Path(Scratch).Unwrap();
+    Check(
+      Dir.CopyTree('large-tree-source', Base + '/tree').Unwrap(),
+      'copy a wide tree within the bounded copy buffer'
+    );
+    using const Copied: Native.Reader := File.OpenRead(Base + '/tree/nested/data.bin').Unwrap();
+    Check(File.Size(Copied).Unwrap() = 1048576, 'retain the size of a large nested file');
+    Check(
+      File.ReadChunk(Copied, 16).Unwrap() = '0123456789abcdef'.ToUtf8Bytes(),
+      'retain the nested file bytes'
+    );
+    Check(
+      File.ReadText(Base + '/tree/wide-entry-128.txt').Unwrap() = '128',
+      'copy all entries in a wide tree'
+    );
+    return;
+  end if;
+
+  const Root: string := 'filesystem-fixture';
+  const Style: Path.Style := Path.NativeStyle();
+  const Source: string := Path.Join(Root, 'Grüße.txt', Style);
+  const Target: string := Path.Join(Root, 'copy.txt', Style);
+  const Moved: string := Path.Join(Root, 'moved.txt', Style);
+  const Nested: string := Path.Join(Root, 'one/two', Style);
+  const Message: string := 'Hallo '#128512;
+  const Extra: string := #10'Ende';
+
+  if Fs.Exists(Root).Unwrap() then
+    discard Dir.DeleteTree(Root).Unwrap();
+  end if;
+
+  Check(not Fs.Exists(Root).Unwrap(), 'missing path');
+  Check(Dir.Create(Root).Unwrap(), 'create directory');
+  Check(File.ReadBytes(Root) is Error(Fs.IoError.WrongType), 'file reads require a regular file');
+  Check(
+    File.OpenRead(Root) is Error(Fs.IoError.WrongType),
+    'directory cannot be opened as a file reader'
+  );
+  Check(
+    File.OpenRead(Source) is Error(Fs.IoError.NotFound),
+    'opening a missing file returns NotFound'
+  );
+  Check(
+    File.ReplaceBytes(Root, []) is Error(Fs.IoError.WrongType),
+    'file replacement requires a regular file'
+  );
+  Check(
+    File.ReplaceBytes(Source, [5]) is Error(Fs.IoError.NotFound),
+    'replacement requires an existing destination'
+  );
+  Check(not Fs.Exists(Source).Unwrap(), 'failed replacement did not create a file');
+  Check(Dir.Create(Root) is Error(Fs.IoError.AlreadyExists), 'exclusive directory creation');
+  Check(Dir.CreateAll(Nested).Unwrap(), 'create parents');
+  Check(Dir.CreateAll(Nested).Unwrap(), 'create parents on existing directory');
+  Check(Dir.Delete(Root) is Error(Fs.IoError.NotEmpty), 'nonempty directory deletion is explicit');
+
+  Check(
+    Temp.CreateFile(Root, '../escape') is Error(Fs.IoError.InvalidPath),
+    'reject a prefix with a separator'
+  );
+  Check(not Fs.Exists(TemporaryTree(Root)).Unwrap(), 'scope exit removes the temporary tree');
+  Check(not Fs.Exists(SystemTemporaryFile()).Unwrap(), 'scope exit removes the temporary file');
+  CheckDirectoryTrees(Root, Style);
+
+  CheckReader(Target, Moved);
+  for Attempt: int64 := 1 to 260 do
+    using const Input: Native.Reader := File.OpenRead(Moved).Unwrap();
+    Check(File.ReadChunk(Input, 1).Unwrap() = [0], 'scope releases each reader');
+  end for;
+
+  discard File.Delete(Target).Unwrap();
+  discard File.Delete(Moved).Unwrap();
+
+  Check(File.Create(Source).Unwrap() = 0, 'create empty file');
+  Check(
+    File.CreateBytes(Source, [5]) is Error(Fs.IoError.AlreadyExists),
+    'exclusive file creation'
+  );
+  Check(
+    File.WriteText(Source, Message).Unwrap() = cast Message.ToUtf8Bytes().Length() as uint64,
+    'write text byte count'
+  );
+  Check(
+    File.AppendText(Source, Extra).Unwrap() = cast Extra.ToUtf8Bytes().Length() as uint64,
+    'append text byte count'
+  );
+  Check(File.ReadText(Source).Unwrap() = Message + Extra, 'round trip UTF-8 text');
+  CheckMetadata(Source);
+  if '--hard-links' in Process.Arguments() then
+    CheckHardLinks(Root, Style);
+  end if;
+
+  if '--create-links' in Process.Arguments() then
+    CheckCreatedSymbolicLinks(Root, Style);
+  end if;
+
+  Check(File.Copy(Source, Target).Unwrap(), 'copy file');
+  Check(
+    File.Copy(Source, Target) is Error(Fs.IoError.AlreadyExists),
+    'copy preserves existing target'
+  );
+  Check(File.ReplaceBytes(Target, []).Unwrap() = 0, 'replace with empty contents');
+  Check(File.ReadBytes(Target).Unwrap().Length() = 0, 'replacement removes the old contents');
+  Check(File.WriteBytes(Target, [192, 128]).Unwrap() = 2, 'write binary bytes');
+  Check(
+    File.ReadText(Target) is Error(Fs.IoError.InvalidText),
+    'malformed UTF-8 returns an error'
+  );
+  Check(File.CopyReplacing(Source, Target).Unwrap(), 'replace a copy');
+  Check(
+    File.Move(Target, Source) is Error(Fs.IoError.AlreadyExists),
+    'move preserves existing target'
+  );
+  Check(File.Move(Target, Moved).Unwrap(), 'move to a new path');
+  Check(not Fs.Exists(Target).Unwrap(), 'move removes old path');
+
+  parallel
+    const Data: result of (array of uint8, Fs.IoError) := File.ReadBytes(Moved);
+    const Info: result of (Fs.EntryInfo, Fs.IoError) := Fs.Stat(Moved);
+    const Names: result of (array of string, Fs.IoError) := Dir.List(Root);
+  end parallel;
+
+  const Metadata: Fs.EntryInfo := Info.Unwrap();
+  const Children: array of string := Names.Unwrap();
+  Check(Metadata.Kind = Fs.EntryKind.RegularFile, 'stat classifies a regular file');
+  Check(Metadata.Size = cast Data.Unwrap().Length() as uint64, 'stat reports byte length');
+  Check(Data.Unwrap() = (Message + Extra).ToUtf8Bytes(), 'copy and move preserve data');
+  Check(
+    ('Grüße.txt' in Children) and ('moved.txt' in Children) and ('one' in Children)
+    and (Children.Length() = 3), 'list contains immediate entry names'
+  );
+  Check(File.Delete(Moved).Unwrap(), 'delete file');
+  Check(Dir.Delete(Nested).Unwrap(), 'remove empty directory');
+  Check(Dir.DeleteTree(Root).Unwrap(), 'remove directory tree');
+  Check(not Fs.Exists(Root).Unwrap(), 'the tree has been removed');
+  if '--symlink' in Process.Arguments() then
+    CheckSymlink();
+  end if;
+end;
+
+end program;
+

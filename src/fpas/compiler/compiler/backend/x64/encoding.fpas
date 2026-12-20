@@ -1,0 +1,281 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#x64-lowering)
+
+unit Compiler.Backend.X64.Encoding;
+
+uses Compiler.Backend.Code as Code;
+uses Runtime.Memory as Mem;
+
+// ELF machine ID EM_X86_64.
+public const ElfMachine: uint64 := 62;
+// COFF machine ID IMAGE_FILE_MACHINE_AMD64.
+public const CoffMachine: uint64 := $8664;
+
+// Register number for RAX.
+public const Rax: uint64 := 0;
+// Register number for RCX.
+public const Rcx: uint64 := 1;
+// Register number for RDX.
+public const Rdx: uint64 := 2;
+// Register number for RSP.
+public const Rsp: uint64 := 4;
+// Register number for RSI.
+public const Rsi: uint64 := 6;
+// Register number for RDI.
+public const Rdi: uint64 := 7;
+// Register number for R8.
+public const R8: uint64 := 8;
+// Register number for R9.
+public const R9: uint64 := 9;
+// Register numbers for R10 and R11.
+public const R10: uint64 := 10;
+public const R11: uint64 := 11;
+
+#if target.os = 'windows'
+// Register number for the first integer argument.
+public const Arg0: uint64 := Rcx;
+// Register number for the second integer argument.
+public const Arg1: uint64 := Rdx;
+// Register number for the third integer argument.
+public const Arg2: uint64 := R8;
+// Register number for the fourth integer argument.
+public const Arg3: uint64 := R9;
+// Bytes reserved below a routine frame for calls.
+public const FrameReserve: uint64 := 64;
+// Bytes required for C argument shadow space.
+public const ShadowBytes: uint64 := 32;
+// Number of registers used for integer arguments.
+public const ArgumentRegisters: uint64 := 4;
+#else
+// Register number for the first integer argument.
+public const Arg0: uint64 := Rdi;
+// Register number for the second integer argument.
+public const Arg1: uint64 := Rsi;
+// Register number for the third integer argument.
+public const Arg2: uint64 := Rdx;
+// Register number for the fourth integer argument.
+public const Arg3: uint64 := Rcx;
+// Bytes reserved below a routine frame for calls.
+public const FrameReserve: uint64 := 0;
+// Bytes required for C argument shadow space.
+public const ShadowBytes: uint64 := 0;
+// Number of registers used for integer arguments.
+public const ArgumentRegisters: uint64 := 6;
+#endif
+// Size of the shadow frame of a managed routine.
+public const FrameSize: uint64 := 104;
+// Offset of the current instruction in the shadow frame.
+public const FrameInstruction: uint64 := 80;
+
+// Return the register number for C integer argument Index. Index is below ArgumentRegisters.
+public function ArgumentRegister(Index: uint64): uint64;
+begin
+  case Index of
+    when 0:
+      return Arg0;
+    when 1:
+      return Arg1;
+    when 2:
+      return Arg2;
+    when 3:
+      return Arg3;
+    when 4:
+      return R8;
+    else
+      return R9;
+  end case;
+end function;
+
+// Load the immediate Value into Register.
+public procedure Immediate(State: Mem.Address; Register: uint64; Value: uint64);
+begin
+  if Value <= cast $ffffffff as uint64 then
+    if Register >= cast 8 as uint64 then
+      Code.Emit(State, cast $41 as uint64);
+    end if;
+
+    Code.Emit(State, cast $b8 as uint64 or (Register and cast 7 as uint64));
+    Code.Emit32(State, Value);
+    return;
+  end if;
+
+  Code.Emit(State, cast $48 as uint64 or (Register shr cast 3 as uint64));
+  if Value >= cast $ffffffff80000000 as uint64 then
+    Code.Emit(State, cast $c7 as uint64);
+    Code.Emit(State, cast $c0 as uint64 or (Register and cast 7 as uint64));
+    Code.Emit32(State, Value and cast $ffffffff as uint64);
+    return;
+  end if;
+
+  Code.Emit(State, cast $b8 as uint64 or (Register and cast 7 as uint64));
+  Code.Emit64(State, Value);
+end procedure;
+
+// Report whether Value is the sign extension of a 32-bit immediate operand.
+public function FitsOperand(Value: uint64): boolean;
+begin
+  return (Value <= cast $7fffffff as uint64) or (Value >= cast $ffffffff80000000 as uint64);
+end function;
+
+// Apply the arithmetic operation with opcode extension Operation to Register and Value.
+// FitsOperand must accept Value.
+public procedure ImmediateOp(
+  State: Mem.Address;
+  Operation: uint64;
+  Register: uint64;
+  Value: uint64
+);
+begin
+  const Short: boolean := (Value <= cast $7f as uint64)
+    or (Value >= cast $ffffffffffffff80 as uint64);
+  Code.Emit(State, cast $48 as uint64 or (Register shr cast 3 as uint64));
+  Code.Emit(
+    State, if Short then
+      cast $83 as uint64
+    else
+      cast $81 as uint64
+    end if
+  );
+  Code.Emit(
+    State,
+    cast $c0 as uint64 or (Operation shl cast 3 as uint64) or (Register and cast 7 as uint64)
+  );
+  if Short then
+    Code.Emit(State, Value and cast $ff as uint64);
+  else
+    Code.Emit32(State, Value and cast $ffffffff as uint64);
+  end if;
+end procedure;
+
+// Emit Opcode with register operands Source and Target. Source takes the ModRM register field.
+public procedure RegisterOp(State: Mem.Address; Opcode: uint64; Source: uint64; Target: uint64);
+begin
+  Code.Emit(
+    State,
+    cast $48 as uint64 or ((Source shr cast 3 as uint64) shl cast 2 as uint64) or (Target shr
+      cast 3 as uint64)
+  );
+  Code.Emit(State, Opcode);
+  Code.Emit(
+    State,
+    cast $c0 as uint64 or ((Source and cast 7 as uint64) shl cast 3 as uint64) or (Target
+      and cast 7 as uint64)
+  );
+end procedure;
+
+// Copy register Source into Target.
+public procedure Move(State: Mem.Address; Target: uint64; Source: uint64);
+begin
+  RegisterOp(State, cast $89 as uint64, Source, Target);
+end procedure;
+
+// Clear Register.
+public procedure Zero(State: Mem.Address; Register: uint64);
+begin
+  if Register >= cast 8 as uint64 then
+    Code.Emit(State, cast $45 as uint64);
+  end if;
+
+  Code.Emit(State, cast $31 as uint64);
+  Code.Emit(
+    State,
+    cast $c0 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64) or (Register
+      and cast 7 as uint64)
+  );
+end procedure;
+
+// Emit Opcode with Register and an RBP-relative Displacement.
+public procedure FrameOp(State: Mem.Address; Opcode: uint64; Register: uint64; Displacement: int64);
+begin
+  Code.Emit(State, cast $48 as uint64 or ((Register shr cast 3 as uint64) shl cast 2 as uint64));
+  Code.Emit(State, Opcode);
+  if (Displacement >= -128) and (Displacement <= 127) then
+    Code.Emit(State, cast $45 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64));
+    Code.Emit(State, Code.Bits(Displacement) and cast 255 as uint64);
+    return;
+  end if;
+
+  Code.Emit(State, cast $85 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64));
+  Code.Emit32(State, Code.Bits(Displacement) and cast $ffffffff as uint64);
+end procedure;
+
+// Emit Opcode with Register and an RSP-relative Displacement.
+public procedure StackOp(
+  State: Mem.Address;
+  Opcode: uint64;
+  Register: uint64;
+  Displacement: uint64
+);
+begin
+  Code.Emit(State, cast $48 as uint64 or ((Register shr cast 3 as uint64) shl cast 2 as uint64));
+  Code.Emit(State, Opcode);
+  Code.Emit(State, cast $84 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64));
+  Code.Emit(State, cast $24 as uint64);
+  Code.Emit32(State, Displacement);
+end procedure;
+
+// Emit a 64-bit load, store, or LEA with Register and an address at Base plus Displacement.
+public procedure IndirectOp(
+  State: Mem.Address;
+  Opcode: uint64;
+  Register: uint64;
+  Base: uint64;
+  Displacement: uint64
+);
+begin
+  const Low: uint64 := Base and cast 7 as uint64;
+  Code.Emit(
+    State, cast $48 as uint64 or ((Register shr cast 3 as uint64) shl cast 2 as uint64)
+      or (Base shr cast 3 as uint64)
+  );
+  Code.Emit(State, Opcode);
+  Code.Emit(
+    State,
+    cast $80 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64) or Low
+  );
+  if Low = cast 4 as uint64 then
+    Code.Emit(State, cast $24 as uint64);
+  end if;
+
+  Code.Emit32(State, Displacement);
+end procedure;
+
+// Move a word between general register Word and the low half of XMM register Vector.
+public procedure VectorWord(State: Mem.Address; Vector: uint64; Word: uint64; ToVector: boolean);
+begin
+  Code.Emit(State, cast $66 as uint64);
+  Code.Emit(
+    State, cast $48 as uint64 or ((Vector shr cast 3 as uint64) shl cast 2 as uint64)
+      or (Word shr cast 3 as uint64)
+  );
+  Code.Emit(State, cast $0f as uint64);
+  Code.Emit(
+    State, if ToVector then
+      cast $6e as uint64
+    else
+      cast $7e as uint64
+    end if
+  );
+  Code.Emit(
+    State, cast $c0 as uint64 or ((Vector and cast 7 as uint64) shl cast 3 as uint64)
+      or (Word and cast 7 as uint64)
+  );
+end procedure;
+
+// Call the same-image ABI adapter for runtime entry Import.
+public procedure CallImport(State: Mem.Address; Import: uint64);
+begin
+  Code.Emit(State, cast $e8 as uint64);
+  Code.Relative(State, Code.TargetImport, Import);
+end procedure;
+
+// Load the address of a fixup target into Register.
+public procedure Address(State: Mem.Address; Register: uint64; Target: uint64; Index: uint64);
+begin
+  Code.Emit(State, cast $48 as uint64 or ((Register shr cast 3 as uint64) shl cast 2 as uint64));
+  Code.Emit(State, cast $8d as uint64);
+  Code.Emit(State, cast $05 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64));
+  Code.Relative(State, Target, Index);
+end procedure;
+
+end unit;
+

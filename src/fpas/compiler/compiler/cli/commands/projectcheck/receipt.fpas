@@ -1,0 +1,183 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.ProjectCheck.Receipt;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Analysis.CheckCache as UnitCache;
+uses Compiler.Cli.Commands.ProjectCheck.Report as Report;
+uses Compiler.Cli.Shared.Analysis as Analysis;
+uses Compiler.Semantic.Model as Semantics;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Wire.Diagnostics as CacheProblems;
+uses Compiler.Source.Wire.Stream as Wire;
+uses Compiler.Workspace.Cache as Artifacts;
+uses Compiler.Workspace.Files as SourceFiles;
+uses Compiler.Workspace.Store as Store;
+
+// Encode Summary for a persistent check receipt.
+function Encode(Summary: Report.Summary): array of uint8;
+begin
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Flag(var Output, Summary.Failed);
+  Wire.Flag(var Output, Summary.Limited);
+  Wire.Number(var Output, Summary.Rows.Length());
+  for Row: Report.Row in Summary.Rows do
+    Wire.Text(var Output, Row.Path);
+    Wire.Flag(var Output, Row.Failed);
+    Wire.Number(var Output, Row.BlockedBy.Length());
+    for Blocker: string in Row.BlockedBy do
+      Wire.Text(var Output, Blocker);
+    end for;
+  end for;
+
+  Wire.Number(var Output, Summary.Events.Length());
+  for EventPath: string in Summary.Events do
+    Wire.Text(var Output, EventPath);
+  end for;
+
+  CacheProblems.Write(var Output, Summary.Problems);
+  return Wire.Finish(Output);
+end function;
+
+// Decode a saved report. Return None if Data is corrupt.
+function Decode(Data: array of uint8): option of Report.Summary;
+begin
+  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  const Failed: boolean := Wire.ReadFlag(var Input);
+  const Limited: boolean := Wire.ReadFlag(var Input);
+  const RowCount: int64 := Wire.Count(var Input);
+  var Rows: array of Report.Row := [];
+  for At: int64 := 1 to RowCount do
+    const Path: string := Wire.ReadText(var Input);
+    const RowFailed: boolean := Wire.ReadFlag(var Input);
+    const BlockerCount: int64 := Wire.Count(var Input);
+    var BlockedBy: array of string := [];
+    for Slot: int64 := 1 to BlockerCount do
+      BlockedBy := BlockedBy + [Wire.ReadText(var Input)];
+    end for;
+
+    if not Input.Valid then
+      return None;
+    end if;
+
+    Rows := Rows + [Report.Row(Path := Path, Failed := RowFailed, BlockedBy := BlockedBy)];
+  end for;
+  const EventCount: int64 := Wire.Count(var Input);
+  var Events: array of string := [];
+  for At: int64 := 1 to EventCount do
+    Events := Events + [Wire.ReadText(var Input)];
+    if not Input.Valid then
+      return None;
+    end if;
+  end for;
+  const Problems: array of Diagnostics.Diagnostic := CacheProblems.Read(var Input);
+  if not Wire.Done(Input) then
+    return None;
+  end if;
+
+  return Some(
+    Report.Summary(
+      Rows := Rows,
+      Events := Events,
+      Problems := Problems,
+      Limited := Limited,
+      Failed := Failed
+    )
+  );
+end function;
+
+function Load(Location: string; Owner: string; ToolKey: string): option of Report.Summary;
+begin
+  case Artifacts.Load(Location) of
+    when Some(const Entry: Artifacts.Entry):
+      if (Entry.Owner <> Owner) or (Entry.Context <> ToolKey) or (Entry.Files.Length() = 0)
+        or (Entry.Target <> Fingerprints.Bytes(
+        Entry.Image
+      )) or not Fingerprints.MatchesDigests(Entry.Files)
+      then
+        return None;
+      end if;
+
+      const Outcome: option of Report.Summary := Decode(Entry.Image);
+      if Outcome <> None then
+        Inputs.OnReuse(Entry.Files);
+      end if;
+
+      return Outcome;
+    when None:
+      return None;
+  end case;
+end function;
+
+procedure Save(
+  Location: string;
+  Owner: string;
+  ToolKey: string;
+  Checked: Analysis.Snapshot;
+  Summary: Report.Summary
+);
+begin
+  if (Summary.Rows.Length() = 0) or (Checked.World.Problems.Length() > 0) then
+    return;
+  end if;
+
+  for Source: Semantics.UnitSemantics in Checked.World.Units do
+    if Source.RejectedImports.Length() > 0 then
+      return;
+    end if;
+  end for;
+
+  // Discovery reads every parsed and restored source through the same file store.
+  const Digests: dict of string to array of uint8 := Fingerprints.DigestMap(
+    SourceFiles.Observed(Checked.Sources.Sources)
+  );
+  if Digests.Length() = 0 then
+    return;
+  end if;
+
+  const Payload: array of uint8 := Encode(Summary);
+  discard Artifacts.Save(
+    Location, Artifacts.Entry(
+      Owner := Owner, Context := ToolKey,
+      Files := Digests, Image := Payload, Target := Fingerprints.Bytes(Payload)
+    )
+  );
+end procedure;
+
+// Return the check report for Sources with at most MaxErrors diagnostics. Reuse an up-to-date receipt.
+public function Check(var Sources: Store.Snapshot; MaxErrors: int64): Report.Summary;
+requires MaxErrors > 0;
+ensures (Out: Report.Summary): Out.Problems.Length() <= MaxErrors;
+begin
+  const Cache: UnitCache.Session := UnitCache.OpenProject(Sources);
+  const Owner: string := Sources.Context;
+  var Location: string := '';
+  var ToolKey: string := '';
+  if Cache.Directory <> '' then
+    Location := Artifacts.LocationFor(
+      Cache.Directory, Owner, '.check-1-' + Diagnostics.FormatDecimal(MaxErrors) +
+        Artifacts.SelectionSuffix(Sources.SelectedRoot)
+    );
+    ToolKey := Cache.Tool + '|' + Core.StandardLibraryRoot();
+    case Load(Location, Owner, ToolKey) of
+      when Some(const Cached: Report.Summary):
+        return Cached;
+      when None:
+        null;
+    end case;
+  end if;
+
+  const World: Semantics.WorkspaceSemantics := UnitCache.Check(var Sources, Cache);
+  const Checked: Analysis.Snapshot := Analysis.Snapshot(Sources := Sources, World := World);
+  const Summary: Report.Summary := Report.Build(Checked, MaxErrors);
+  if Location <> '' then
+    Save(Location, Owner, ToolKey, Checked, Summary);
+  end if;
+
+  return Summary;
+end function;
+
+end unit;
+

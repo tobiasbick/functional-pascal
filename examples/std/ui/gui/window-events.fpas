@@ -1,0 +1,175 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/subscriptions.md#run-the-example)
+
+program DesktopWindowEvents;
+
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+
+type Message = enum
+  Edited(Value: string);
+  Focused(Value: boolean);
+  Dropped(Paths: array of string);
+  Tick;
+  WantsClose;
+  KeepEditing;
+  DiscardNotes;
+end enum;
+
+type Model = record
+  public Memo: string := '';
+  public HasFocus: boolean := true;
+  public DroppedFiles: array of string := [];
+  public Ticks: int64 := 0;
+  public ConfirmClose: boolean := false;
+end record;
+
+type Transition = Mvu.Transition of (Model, Message, boolean);
+
+type Screen = Views.View of Message;
+
+type Sources = Events.Subscriptions of Message;
+
+type ClockSource = Events.Timer of Message;
+
+function Edited(Value: string): Message;
+begin
+  return Message.Edited(Value);
+end function;
+
+function FocusChanged(Value: boolean): Message;
+begin
+  return Message.Focused(Value);
+end function;
+
+function FilesDropped(Paths: array of string): Message;
+begin
+  return Message.Dropped(Paths);
+end function;
+
+function Subscribe(Current: Model): Sources;
+begin
+  return Sources(
+    FocusChanged := Some(FocusChanged),
+    FilesDropped := Some(FilesDropped),
+    CloseRequested := Some(Message.WantsClose),
+    Timers := [ClockSource(Id := 'seconds', IntervalMs := 1000, Tick := Message.Tick)]
+  );
+end function;
+
+function Close(Current: Model): Transition;
+begin
+  const Request: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(Mvu.HostAction.Close);
+  return Transition(Model := Current, Commands := [Mvu.Command.Host(Request)]);
+end function;
+
+function Update(Current: Model; Action: Message): Transition;
+begin
+  case Action of
+    when Message.Edited(const Value: string):
+      return Transition(
+        Model := Current with
+          Memo := Value;
+        end with
+      );
+    when Message.Focused(const Value: boolean):
+      return Transition(
+        Model := Current with
+          HasFocus := Value;
+        end with
+      );
+    when Message.Dropped(const Paths: array of string):
+      return Transition(
+        Model := Current with
+          DroppedFiles := Paths;
+        end with
+      );
+    when Message.Tick:
+      return Transition(
+        Model := Current with
+          Ticks := Current.Ticks + 1;
+        end with
+      );
+    when Message.WantsClose:
+      if Current.Memo = '' then
+        return Close(Current);
+      end if;
+
+      return Transition(
+        Model := Current with
+          ConfirmClose := true;
+        end with
+      );
+    when Message.KeepEditing:
+      return Transition(
+        Model := Current with
+          ConfirmClose := false;
+        end with
+      );
+    when Message.DiscardNotes:
+      return Close(Current);
+  end case;
+end function;
+
+function Describe(Current: Model): Screen;
+begin
+  const FocusStatus: string := if Current.HasFocus then
+    'Focused'
+  else
+    'Unfocused'
+  end if;
+  const DropStatus: string := if Current.DroppedFiles.Length() = 0 then
+    'Drop a file anywhere in the window'
+  else
+    Strings.Join(Current.DroppedFiles, #10)
+  end if;
+  const Confirmation: Screen := Screen.Column(
+    [
+      Screen.Text('Discard your scratch notes before closing?'),
+      Screen.Row(
+        [
+          Screen.Button('keep', 'Keep editing', Message.KeepEditing, true),
+          Screen.Button('discard', 'Discard and close', Message.DiscardNotes, true)
+        ]
+      )
+    ]
+  );
+  return Screen.Column(
+    [
+      Screen.Text('Scratch notes'),
+      Screen.TextArea('notes', Current.Memo, Edited),
+      Screen.Text(
+        FocusStatus + '  |  Timer ticks: ' + Format.Int64(Current.Ticks, Format.Radix.Decimal)
+      ),
+      Screen.Text(DropStatus),
+      Screen.Button('close', 'Close', Message.WantsClose, true),
+      Screen.Dialog(
+        'confirm', 'Unsaved changes', Current.ConfirmClose, Confirmation, Message.KeepEditing
+      )
+    ]
+  );
+end function;
+
+procedure Notify(Committed: Model; Request: Mvu.HostRequest of boolean);
+begin
+  null;
+end procedure;
+
+begin
+  case Gui.RunWithSubscriptions(
+    Model(), Update, Describe, Notify, Gui.Options(Title := 'FPAS Window Events'), Subscribe
+  ) of
+    when Ok(_):
+      null;
+    when Error(Gui.RunError.RenderFailed(const Reason: string)):
+      panic(Reason);
+    when Error(_):
+      panic('Cannot run the window events example.');
+  end case;
+end;
+
+end program;
+

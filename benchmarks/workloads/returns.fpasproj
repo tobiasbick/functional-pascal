@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-returns",
+  "kind": "program",
+  "entry": "returns.fpas",
+  "output": "../../build/benchmarks/bench-returns"
+}

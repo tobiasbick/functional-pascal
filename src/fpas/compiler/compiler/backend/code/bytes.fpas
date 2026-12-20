@@ -1,0 +1,123 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-backend.md#byte-buffers)
+
+unit Compiler.Backend.Code.Bytes;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Return the address Offset bytes after Base.
+@Rt.Routine
+public function At(Base: Mem.Address; Offset: uint64): Mem.Address;
+begin
+  return Mem.AddressFromBits(Mem.AddressBits(Base) + Offset);
+end function;
+
+// Read the little-endian 16-bit value at Offset. The caller keeps eight bytes readable.
+@Rt.Routine
+public function U16(Base: Mem.Address; Offset: uint64): uint64;
+begin
+  return Mem.LoadU64(Base, Offset) and cast $ffff as uint64;
+end function;
+
+// Read the little-endian 32-bit value at Offset. The caller keeps eight bytes readable.
+@Rt.Routine
+public function U32(Base: Mem.Address; Offset: uint64): uint64;
+begin
+  return Mem.LoadU64(Base, Offset) and cast $ffffffff as uint64;
+end function;
+
+// Store the low 32 bits of Value at Offset.
+@Rt.Routine
+public procedure Put32(Base: Mem.Address; Offset: uint64; Value: uint64);
+begin
+  Mem.StoreU8(Base, Offset, cast (Value and cast 255 as uint64) as uint8);
+  Mem.StoreU8(
+    Base,
+    Offset + cast 1 as uint64,
+    cast ((Value shr cast 8 as uint64) and cast 255 as uint64) as uint8
+  );
+  Mem.StoreU8(
+    Base,
+    Offset + cast 2 as uint64,
+    cast ((Value shr cast 16 as uint64) and cast 255 as uint64) as uint8
+  );
+  Mem.StoreU8(
+    Base,
+    Offset + cast 3 as uint64,
+    cast ((Value shr cast 24 as uint64) and cast 255 as uint64) as uint8
+  );
+end procedure;
+
+// Report whether the Length bytes at Left and Right are equal.
+@Rt.Routine
+public function Equal(Left: Mem.Address; Right: Mem.Address; Length: uint64): boolean;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Length do
+    if Mem.LoadU8(Left, Index) <> Mem.LoadU8(Right, Index) then
+      return false;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+// Return the number of bytes before the first NUL, at most Limit.
+@Rt.Routine
+public function TextLength(Base: Mem.Address; Limit: uint64): uint64;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while (Index < Limit) and (Mem.LoadU8(Base, Index) <> cast 0 as uint8) do
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Index;
+end function;
+
+// Return the 32-bit FNV-1a hash of Length bytes at Base.
+@Rt.Routine
+public function Hash(Base: Mem.Address; Length: uint64): uint64;
+begin
+  var Value: uint64 := cast 2166136261 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Length do
+    Value := ((Value xor cast Mem.LoadU8(
+      Base,
+      Index
+    ) as uint64) * cast 16777619 as uint64) and cast $ffffffff as uint64;
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Value;
+end function;
+
+// Report whether Offset and Count select bytes within Extent.
+@Rt.Routine
+public function Fits(Extent: uint64; Offset: uint64; Count: uint64): boolean;
+begin
+  return (Offset <= Extent) and (Count <= Extent - Offset);
+end function;
+
+// Copy the UTF-8 bytes of Text into new raw memory with a terminating NUL. The caller frees it.
+public function Text(Value: string): Mem.Address;
+begin
+  const Encoded: array of uint8 := Value.ToUtf8Bytes();
+  const Copy: Mem.Address := Mem.Allocate(cast Encoded.Length() as uint64 + cast 8 as uint64);
+  if Copy = Mem.NullAddress then
+    return Copy;
+  end if;
+
+  Mem.Zero(Copy, cast Encoded.Length() as uint64 + cast 8 as uint64);
+  var Index: int64 := 0;
+  while Index < Encoded.Length() do
+    Mem.StoreU8(Copy, cast Index as uint64, Encoded[Index]);
+    Index := Index + 1;
+  end while;
+
+  return Copy;
+end function;
+
+end unit;
+

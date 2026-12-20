@@ -1,0 +1,305 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-tcp.md#host-operations)
+
+unit Native.Runtime.Host.Udp;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Events as Events;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Network.Abi as Abi;
+uses Native.Runtime.Host.Network.Addresses as Addresses;
+uses Native.Runtime.Host.Network.Sockets as Os;
+uses Native.Runtime.Host.Network.Wait as Wait;
+uses Native.Runtime.Host.Waiting as Time;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library SocketApi
+  windows 'ws2_32.dll';
+  linux 'libc.so.6';
+end library;
+
+#if target.os = 'windows'
+@Rt.Routine
+function RecvFrom(
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: int32;
+  Flags: int32;
+  Name: Mem.Address;
+  Size: Mem.Address
+): int32 external SocketApi name 'recvfrom';
+
+@Rt.Routine
+function SendTo(
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: int32;
+  Flags: int32;
+  Name: Mem.Address;
+  Size: uint32
+): int32 external SocketApi name 'sendto';
+#else
+@Rt.Routine
+function RecvFrom(
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Flags: int32;
+  Name: Mem.Address;
+  Size: Mem.Address
+): int64 external SocketApi name 'recvfrom';
+
+@Rt.Routine
+function SendTo(
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Flags: int32;
+  Name: Mem.Address;
+  Size: uint32
+): int64 external SocketApi name 'sendto';
+#endif
+@Rt.Routine
+function Bind(Request: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  if not Os.Start(Reply, Events.Teardown()) then
+    return Mem.NullAddress;
+  end if;
+  const Name: Mem.Address := Mem.Stack(32);
+  const Size: uint32 := Addresses.Parse(
+    Addressing.At(Request, Layout.HostReqText),
+    Mem.LoadU64(Request, Layout.HostReqValue),
+    Name,
+    Reply
+  );
+  if Size = cast 0 as uint32 then
+    return Mem.NullAddress;
+  end if;
+  const File: Abi.Descriptor := Os.Open(Name, cast 2 as int32, cast 17 as int32, Reply);
+  if File = Abi.Invalid() then
+    return Mem.NullAddress;
+  end if;
+
+  if not Os.BindSocket(File, Name, Size, Reply) then
+    Os.Close(File);
+    return Mem.NullAddress;
+  end if;
+
+  const State: Mem.Address := Wait.CreateState(File);
+  if State = Mem.NullAddress then
+    Os.Close(File);
+    Faults.Local(Reply, cast 2 as uint64);
+    return State;
+  end if;
+
+  return State;
+end function;
+
+@Rt.Routine
+function Transfer(
+  Shared: Mem.Address;
+  File: Abi.Descriptor;
+  Data: Mem.Address;
+  Count: uint64;
+  Name: Mem.Address;
+  Size: Mem.Address;
+  Reading: boolean;
+  Timeout: uint64;
+  Reply: Mem.Address
+): int64;
+begin
+  const Started: uint64 := Time.Start(Timeout, Reply);
+  if Faults.Failed(Reply) then
+    return -1;
+  end if;
+  const Event: Mem.Address := Mem.Stack(32);
+  const Interest: uint64 := if Reading then
+    Abi.Readable()
+  else
+    Abi.Writable()
+  end if;
+  Wait.Prepare(Event, Interest, Shared);
+  var Done: int64 := -1;
+  while not Time.Stopping(Reply) do
+    if Reading then
+      Mem.StoreU64(Size, cast 0 as uint64, cast 32 as uint64);
+#if target.os = 'windows'
+      Done := cast RecvFrom(File, Data, cast Count as int32, cast 0 as int32, Name, Size) as int64;
+#else
+      Done := RecvFrom(File, Data, Count, cast 32 as int32, Name, Size); // MSG_TRUNC.
+#endif
+    else
+      const Length: uint32 := cast Mem.LoadU64(Size, cast 0 as uint64) as uint32;
+#if target.os = 'windows'
+      Done := cast SendTo(File, Data, cast Count as int32, cast 0 as int32, Name, Length) as int64;
+#else
+      Done := SendTo(File, Data, Count, cast 0 as int32, Name, Length);
+#endif
+    end if;
+
+    if Done >= 0 or not Wait.Retry(File, Event, Started, Timeout, Os.Last(), Reply) then
+      break;
+    end if;
+  end while;
+
+  Wait.Disarm(File, Event);
+  return Done;
+end function;
+
+@Rt.Routine
+procedure Send(File: Abi.Descriptor; Request: Mem.Address; Reply: Mem.Address);
+begin
+  const Count: uint64 := Mem.LoadU64(Request, Layout.HostReqBody + Layout.HostSpanLength);
+  if Count >= Layout.HostByteChunk then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Port: uint64 := Mem.LoadU64(Request, Layout.HostReqValue);
+  if Port = cast 0 as uint64 then
+    Faults.Local(Reply, cast 9 as uint64);
+    return;
+  end if;
+  const Name: Mem.Address := Mem.Stack(40);
+  const Size: Mem.Address := Addressing.At(Name, cast 32 as uint64);
+  const Length: uint32 := Addresses.Parse(
+    Addressing.At(Request, Layout.HostReqText),
+    Port,
+    Name,
+    Reply
+  );
+  if Length = cast 0 as uint32 then
+    return;
+  end if;
+
+  Mem.StoreU64(Size, cast 0 as uint64, cast Length as uint64);
+  const Empty: Mem.Address := Mem.Stack(8);
+  const Data: Mem.Address := if Count = cast 0 as uint64 then
+    Empty
+  else
+    Mem.LoadAddress(Request, Layout.HostReqBody)
+  end if;
+  const Sent: int64 := Transfer(
+    Mem.LoadAddress(Request, Layout.HostReqResource),
+    File,
+    Data,
+    Count,
+    Name,
+    Size,
+    false,
+    Mem.LoadU64(Request, Layout.HostReqTimeout),
+    Reply
+  );
+  if Sent >= 0 then
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, cast Sent as uint64);
+  end if;
+end procedure;
+
+@Rt.Routine
+procedure Receive(
+  File: Abi.Descriptor;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address
+);
+begin
+  const Limit: uint64 := Mem.LoadU64(Request, Layout.HostReqCount);
+  if Limit >= Layout.HostByteChunk then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  // Winsock needs room for the whole datagram to preserve the sender on a short read.
+#if target.os = 'windows'
+  const Capacity: uint64 := Layout.HostByteChunk - cast 1 as uint64;
+#else
+  const Capacity: uint64 := Limit;
+#endif
+  const Packet: Mem.Address := Mem.Allocate(Layout.HostDatagramHeader + Capacity);
+  if Packet = Mem.NullAddress then
+    Faults.Local(Reply, cast 2 as uint64);
+    return;
+  end if;
+  const Name: Mem.Address := Mem.Stack(40);
+  const Size: Mem.Address := Addressing.At(Name, cast 32 as uint64);
+  const Data: Mem.Address := Addressing.At(Packet, Layout.HostDatagramHeader);
+  Mem.Zero(Packet, Layout.HostDatagramHeader);
+  const Done: int64 := Transfer(
+    Mem.LoadAddress(Request, Layout.HostReqResource),
+    File,
+    Data,
+    Capacity,
+    Name,
+    Size,
+    true,
+    Mem.LoadU64(Request, Layout.HostReqTimeout),
+    Reply
+  );
+  if Done < 0 then
+    Mem.Free(Packet);
+    return;
+  end if;
+
+  // Format into a separate buffer because a maximal address uses the entire header field.
+  const Sender: Mem.Address := Mem.Stack(64);
+  const Length: uint64 := Addresses.Format(Name, Objects.ReadU32(Size, cast 0 as uint64), Sender);
+  if Length = cast 0 as uint64 then
+    Mem.Free(Packet);
+    Faults.Local(Reply, cast 9 as uint64);
+    return;
+  end if;
+  const Received: uint64 := cast Done as uint64;
+  const Kept: uint64 := if Received < Limit then
+    Received
+  else
+    Limit
+  end if;
+  if Received > Limit then
+    Mem.StoreU8(Packet, cast 0 as uint64, cast 1 as uint8);
+  end if;
+
+  Mem.StoreU8(Packet, cast 1 as uint64, Mem.LoadU8(Name, cast 2 as uint64));
+  Mem.StoreU8(Packet, cast 2 as uint64, Mem.LoadU8(Name, cast 3 as uint64));
+  Mem.StoreU8(Packet, cast 3 as uint64, cast Length as uint8);
+  Mem.Copy(Addressing.At(Packet, cast 4 as uint64), Sender, Length);
+
+  Mem.StoreAddress(Reply, Layout.HostReplyPayload, Packet);
+  Mem.StoreU64(
+    Reply,
+    Layout.HostReplyPayload + Layout.HostSpanLength,
+    Layout.HostDatagramHeader + Kept
+  );
+  Mem.StoreAddress(Buffer, cast 0 as uint64, Packet);
+end procedure;
+
+// Execute Operation with Request on the dispatcher. The calling task owns Reply and Buffer.
+@Rt.Routine
+public procedure Run(
+  Operation: uint64;
+  Request: Mem.Address;
+  Reply: Mem.Address;
+  Buffer: Mem.Address
+);
+begin
+  if Operation = Layout.HostOpUdpBind then
+    Mem.StoreAddress(Reply, Layout.HostReplyPayload, Bind(Request, Reply));
+    return;
+  end if;
+  const State: Mem.Address := Mem.LoadAddress(Request, Layout.HostReqResource);
+  const File: Abi.Descriptor := cast Mem.LoadU64(State, cast 0 as uint64) as Abi.Descriptor;
+  if Operation = Layout.HostOpUdpRelease then
+    Os.Close(File);
+    Mem.Free(State);
+  elsif Operation = Layout.HostOpUdpPort then
+    Mem.StoreU64(Reply, Layout.HostReplyPayload, Os.BoundPort(File, Reply));
+  elsif Operation = Layout.HostOpUdpSend then
+    Send(File, Request, Reply);
+  elsif Operation = Layout.HostOpUdpReceive then
+    Receive(File, Request, Reply, Buffer);
+  else
+    Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);
+  end if;
+end procedure;
+
+end unit;
+

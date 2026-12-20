@@ -1,0 +1,201 @@
+// [Documentation](../../../../../docs/pascal/std/net/http.md#source)
+
+unit Std.Net.Http.Target;
+
+uses Std.Net.Dns as Dns;
+uses Std.Net.Http.Model as Model;
+uses Std.Net.Http.Transport as Transport;
+uses Std.Net.Uri as Uri;
+uses Std.Net.Uri.Syntax as Syntax;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+
+// Prepared request target with its authority, origin, and transport settings.
+public type Destination = record
+  // Parsed URL for resolving relative redirects.
+  public Reference: Uri.Reference;
+  // URL without the fragment, for response metadata.
+  public Url: string;
+  // Host address or DNS name without brackets.
+  public Host: string;
+  // Numeric TCP port.
+  public Port: uint16;
+  // Whether to authenticate the server and encrypt the stream.
+  public Secure: boolean;
+  // Host field value including brackets and a non-default port.
+  public Authority: string;
+  // Origin-form request target.
+  public PathAndQuery: string;
+  // True if Host is a bracketed IPv6 address.
+  public Literal: boolean;
+end record;
+
+function HostAllowed(Host: string; Secure: boolean): boolean;
+begin
+  var HasName: boolean := false;
+  const Bytes: array of uint8 := Host.ToUtf8Bytes();
+  if (Bytes.Length() = 0) or (Bytes.Length() > 254) then
+    return false;
+  end if;
+
+  for Byte: uint8 in Bytes do
+    const Letter: boolean := ((Byte >= 65) and (Byte <= 90)) or ((Byte >= 97) and (Byte <= 122));
+    if not (Letter or ((Byte >= 48) and (Byte <= 57)) or (Byte = 45) or (Byte = 46)) then
+      return false;
+    end if;
+
+    HasName := HasName or Letter or (Byte = 45);
+  end for;
+
+  return not Secure or HasName;
+end function;
+
+function FromUri(Value: Uri.Reference): result of (Destination, Model.HttpError);
+begin
+  const Scheme: string := case Value.Scheme of
+    when Some(const Name: string): Strings.LowerAscii(Name);
+    when None: '';
+  end case;
+  if (Scheme <> 'http') and (Scheme <> 'https') then
+    return Error(Model.HttpError.InvalidUrl);
+  end if;
+  const Secure: boolean := Scheme = 'https';
+  case Value.Origin of
+    when Some(const Authority: Uri.Authority):
+      if Authority.UserInfo <> None then
+        return Error(Model.HttpError.InvalidUrl);
+      end if;
+      const Host: string := Strings.LowerAscii(Authority.Host);
+      if Authority.IpLiteral then
+        if Secure or Strings.StartsWith(Host, 'v') then
+          return Error(Model.HttpError.InvalidUrl);
+        end if;
+      elsif not HostAllowed(Host, Secure) then
+        return Error(Model.HttpError.InvalidUrl);
+      end if;
+      const Default: uint16 := if Secure then
+        443
+      else
+        80
+      end if;
+      var Port: uint16 := Default;
+      case Authority.Port of
+        when Some(const PortText: string):
+          if PortText <> '' then
+            case Parse.UInt64(PortText, Format.Radix.Decimal) of
+              when Ok(const Number: uint64):
+                if (Number = 0) or (Number > 65535) then
+                  return Error(Model.HttpError.InvalidUrl);
+                end if;
+
+                Port := cast Number as uint16;
+              when Error(_):
+                return Error(Model.HttpError.InvalidUrl);
+            end case;
+          end if;
+        when None:
+          null;
+      end case;
+      const Query: string := case Value.Query of
+        when Some(const Text: string): '?' + Text;
+        when None: '';
+      end case;
+      const Path: string := if Value.Path = '' then
+        '/'
+      else
+        Value.Path
+      end if;
+      const Brackets: string := if Authority.IpLiteral then
+        '[' + Host + ']'
+      else
+        Host
+      end if;
+      const PortSuffix: string := if Port = Default then
+        ''
+      else
+        ':' + Format.UInt64(cast Port as uint64, Format.Radix.Decimal)
+      end if;
+      const Reference: Uri.Reference := Value with
+        Fragment := None;
+      end with;
+      return Ok(
+        Destination(
+          Reference := Reference, Url := Uri.Format(Reference), Host := Host,
+          Port := Port, Secure := Secure, Authority := Brackets + PortSuffix,
+          PathAndQuery := Path + Query, Literal := Authority.IpLiteral
+        )
+      );
+    when None:
+      return Error(Model.HttpError.InvalidUrl);
+  end case;
+end function;
+
+// Parse the initial URL. Discard its fragment before talking to the server.
+public function Prepare(Url: string): result of (Destination, Model.HttpError);
+begin
+  case Uri.Parse(Url) of
+    when Ok(const Value: Uri.Reference):
+      return FromUri(Value);
+    when Error(_):
+      return Error(Model.HttpError.InvalidUrl);
+  end case;
+end function;
+
+// Resolve the server's Location against Base and reject an HTTPS downgrade.
+public function Redirect(
+  Base: Destination;
+  Location: string
+): result of (Destination, Model.HttpError);
+begin
+  case Uri.Parse(Location) of
+    when Ok(const Relative: Uri.Reference):
+      case Uri.Resolve(Base.Reference, Relative) of
+        when Ok(const Resolved: Uri.Reference):
+          case FromUri(Resolved) of
+            when Ok(const Next: Destination):
+              if not Base.Secure or Next.Secure then
+                return Ok(Next);
+              end if;
+            when Error(_):
+              null;
+          end case;
+        when Error(_):
+          null;
+      end case;
+    when Error(_):
+      null;
+  end case;
+
+  return Error(Model.HttpError.InvalidRedirect);
+end function;
+
+// Return whether two URLs may share application headers and request bodies.
+public function SameOrigin(Left: Destination; Right: Destination): boolean;
+begin
+  return (Left.Secure = Right.Secure) and (Left.Port = Right.Port) and (Left.Host = Right.Host);
+end function;
+
+// Resolve At within Budget. Return addresses in system order.
+public function Addresses(
+  At: Destination;
+  Budget: Transport.Window
+): result of (array of string, Model.HttpError);
+requires Budget.Milliseconds > 0;
+begin
+  if At.Literal or Syntax.Ipv4(At.Host) then
+    return Ok([At.Host]);
+  end if;
+
+  case Dns.ResolveWithin(At.Host, Budget.Milliseconds) of
+    when Ok(const Values: array of string):
+      return Ok(Values);
+    when Error(Dns.DnsError.Timeout):
+      return Error(Budget.Failure);
+    when Error(_):
+      return Error(Model.HttpError.NameResolution);
+  end case;
+end function;
+
+end unit;
+

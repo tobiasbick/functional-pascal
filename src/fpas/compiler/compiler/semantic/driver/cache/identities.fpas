@@ -1,0 +1,342 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#unit-cache)
+
+unit Compiler.Semantic.Driver.Cache.Identities;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.Wire.Stream as Wire;
+
+// Maps workspace IDs into one cache record.
+public type Packed = record
+  // Symbol ordinals in the source unit.
+  public Local: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  // OtherSymbols identity ordinals and their corresponding keys.
+  public OtherSymbols: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  public Names: ArrayList.Buffer of string := ArrayList.Empty();
+  // Dense type ordinals and layouts in dependency order.
+  public TypeSlots: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  public Shapes: ArrayList.Buffer of Types.TypeInfo := ArrayList.Empty();
+end record;
+
+// Maps cache IDs into the current workspace.
+public type Bound = record
+  // Current symbol IDs for the source unit and named external declarations.
+  public Local: array of int64;
+  public OtherSymbols: array of int64;
+  // Current type IDs in stored type order, starting with Pending.
+  public Shapes: ArrayList.Buffer of int64 := ArrayList.Empty();
+end record;
+
+// Return the qualified declaration identity within its source file and project.
+public function Key(State: Model.WorkspaceSemantics; Entity: Model.Symbol): string;
+begin
+  const Owner: Model.UnitSemantics := State.Units[Entity.OwnerUnit];
+  var Prefix: string := '';
+  if Entity.Kind = Model.SymbolKind.UsesAlias then
+    Prefix := 'alias:';
+  end if;
+
+  return Owner.Project + #0 + Owner.Source.Document.Path + #0 + Prefix + Entity.QualifiedName;
+end function;
+
+// Start relocating symbols owned by Source in their declaration order.
+public function StartPacking(Source: Model.UnitSemantics): Packed;
+begin
+  var Plan: Packed := Packed();
+  for Slot: int64 := 0 to Source.Symbols.Length() - 1 do
+    Maps.Set(var Plan.Local, Source.Symbols[Slot], Slot);
+  end for;
+
+  return Plan;
+end function;
+
+// Convert Id to its local ordinal, external identity ordinal, or absence marker.
+public function Symbol(var Plan: Packed; State: Model.WorkspaceSemantics; Id: int64): int64;
+begin
+  if Id < 0 then
+    return -1;
+  end if;
+
+  case Maps.TryGet(Plan.Local, Id) of
+    when Some(const LocalId: int64):
+      return LocalId;
+    when None:
+      null;
+  end case;
+
+  case Maps.TryGet(Plan.OtherSymbols, Id) of
+    when Some(const Existing: int64):
+      return Existing;
+    when None:
+      const Slot: int64 := -2 - ArrayList.Length(Plan.Names);
+      Maps.Set(var Plan.OtherSymbols, Id, Slot);
+      ArrayList.Append(var Plan.Names, Key(State, Model.SymbolAt(State, Id)));
+      return Slot;
+  end case;
+end function;
+
+// Intern the portable layout for Id. Nominal layouts point to portable symbol IDs.
+public function Layout(var Plan: Packed; State: Model.WorkspaceSemantics; Id: int64): int64;
+begin
+  if Id = Types.Pending then
+    return Types.Pending;
+  end if;
+
+  case Maps.TryGet(Plan.TypeSlots, Id) of
+    when Some(const Existing: int64):
+      return Existing;
+    when None:
+      null;
+  end case;
+  var Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  const Declaration: int64 := Symbol(var Plan, State, Shape.Declaration);
+  var Parts: array of int64 := [];
+  for Child: int64 in Shape.Parts do
+    Parts := Parts + [Layout(var Plan, State, Child)];
+  end for;
+
+  Shape.Declaration := Declaration;
+  Shape.Parts := Parts;
+  ArrayList.Append(var Plan.Shapes, Shape);
+  const Assigned: int64 := ArrayList.Length(Plan.Shapes);
+  Maps.Set(var Plan.TypeSlots, Id, Assigned);
+  return Assigned;
+end function;
+
+// Decode a portable symbol ordinal.
+public function ReadSymbol(var Input: Wire.Reader; Plan: Bound): int64;
+begin
+  const Id: int64 := Wire.ReadNumber(var Input);
+  if Id = -1 then
+    return -1;
+  end if;
+
+  if Id >= 0 then
+    if Id < Plan.Local.Length() then
+      return Plan.Local[Id];
+    end if;
+  elsif -2 - Id < Plan.OtherSymbols.Length() then
+    return Plan.OtherSymbols[-2 - Id];
+  end if;
+
+  Input.Valid := false;
+  return -1;
+end function;
+
+// Decode a portable type ordinal after its layout has been interned.
+public function ReadLayout(var Input: Wire.Reader; Plan: Bound): int64;
+begin
+  return ArrayList.Get(Plan.Shapes, Wire.Index(var Input, ArrayList.Length(Plan.Shapes)));
+end function;
+
+const Kinds: array of Types.Kind := [
+  Types.Kind.Unknown,
+  Types.Kind.VoidValue,
+  Types.Kind.BoolValue,
+  Types.Kind.TextValue,
+  Types.Kind.IntegerValue,
+  Types.Kind.FractionValue,
+  Types.Kind.ArrayValue,
+  Types.Kind.DictionaryValue,
+  Types.Kind.OptionValue,
+  Types.Kind.ResultValue,
+  Types.Kind.Unknown,
+  Types.Kind.ForeignPointer,
+  Types.Kind.RecordValue,
+  Types.Kind.EnumValue,
+  Types.Kind.ErrorValue,
+  Types.Kind.DistinctValue,
+  Types.Kind.SubrangeValue,
+  Types.Kind.OpaqueValue,
+  Types.Kind.Callable,
+  Types.Kind.TypeParameter,
+  Types.Kind.Instance,
+  Types.Kind.AddressValue,
+  Types.Kind.CharValue,
+  Types.Kind.ConstraintValue
+];
+
+function KindCode(Tag: Types.Kind): int64;
+begin
+  return case Tag of
+    when Types.Kind.Unknown: 0;
+    when Types.Kind.VoidValue: 1;
+    when Types.Kind.BoolValue: 2;
+    when Types.Kind.TextValue: 3;
+    when Types.Kind.IntegerValue: 4;
+    when Types.Kind.FractionValue: 5;
+    when Types.Kind.ArrayValue: 6;
+    when Types.Kind.DictionaryValue: 7;
+    when Types.Kind.OptionValue: 8;
+    when Types.Kind.ResultValue: 9;
+    when Types.Kind.ForeignPointer: 11;
+    when Types.Kind.RecordValue: 12;
+    when Types.Kind.EnumValue: 13;
+    when Types.Kind.ErrorValue: 14;
+    when Types.Kind.DistinctValue: 15;
+    when Types.Kind.SubrangeValue: 16;
+    when Types.Kind.OpaqueValue: 17;
+    when Types.Kind.Callable: 18;
+    when Types.Kind.TypeParameter: 19;
+    when Types.Kind.Instance: 20;
+    when Types.Kind.AddressValue: 21;
+    when Types.Kind.CharValue: 22;
+    when Types.Kind.ConstraintValue: 23;
+  end case;
+end function;
+
+const Constraints: array of Types.Constraint := [
+  Types.Constraint.Unconstrained,
+  Types.Constraint.EqualValue,
+  Types.Constraint.OrderedValue,
+  Types.Constraint.NumberValue,
+  Types.Constraint.PrintValue,
+  Types.Constraint.ErrorFamily,
+  Types.Constraint.Declared,
+  Types.Constraint.IntegralValue
+];
+
+function ConstraintCode(Tag: Types.Constraint): int64;
+begin
+  return case Tag of
+    when Types.Constraint.Unconstrained: 0;
+    when Types.Constraint.EqualValue: 1;
+    when Types.Constraint.OrderedValue: 2;
+    when Types.Constraint.NumberValue: 3;
+    when Types.Constraint.PrintValue: 4;
+    when Types.Constraint.ErrorFamily: 5;
+    when Types.Constraint.Declared: 6;
+    when Types.Constraint.IntegralValue: 7;
+  end case;
+end function;
+
+// Write the external references and portable types accumulated while encoding a unit.
+public procedure WriteTable(var Output: Wire.Writer; Plan: Packed);
+begin
+  const NameCount: int64 := ArrayList.Length(Plan.Names);
+  Wire.Number(var Output, NameCount);
+  for Slot: int64 := 0 to NameCount - 1 do
+    Wire.Text(var Output, ArrayList.Get(Plan.Names, Slot));
+  end for;
+  const ShapeCount: int64 := ArrayList.Length(Plan.Shapes);
+  Wire.Number(var Output, ShapeCount);
+  for Slot: int64 := 0 to ShapeCount - 1 do
+    const Shape: Types.TypeInfo := ArrayList.Get(Plan.Shapes, Slot);
+    Wire.Number(var Output, KindCode(Shape.Tag));
+    Wire.Text(var Output, Shape.Name);
+    Wire.Number(var Output, Shape.Declaration);
+    Wire.Numbers(var Output, Shape.Parts);
+    Wire.Number(var Output, ConstraintCode(Shape.Bound));
+    Wire.Number(var Output, Shape.Borrows.Length());
+    for Borrowed: boolean in Shape.Borrows do
+      Wire.Flag(var Output, Borrowed);
+    end for;
+
+    Wire.Numbers(var Output, Shape.Escaping);
+    Wire.Number(var Output, Shape.ParameterNames.Length());
+    for LabelText: string in Shape.ParameterNames do
+      Wire.Text(var Output, LabelText);
+    end for;
+
+    Wire.Flag(var Output, Shape.HasBounds);
+    if Shape.HasBounds then
+      Wire.Wide(var Output, Shape.Lowest);
+      Wire.Wide(var Output, Shape.Highest);
+    end if;
+  end for;
+end procedure;
+
+function ReadShape(var Input: Wire.Reader; Plan: Bound): Types.TypeInfo;
+begin
+  const Tag: Types.Kind := Kinds[Wire.Index(var Input, Kinds.Length())];
+  const Name: string := Wire.ReadText(var Input);
+  const Declaration: int64 := ReadSymbol(var Input, Plan);
+  const Stored: array of int64 := Wire.ReadNumbers(var Input);
+  var Parts: array of int64 := [];
+  const ShapeCount: int64 := ArrayList.Length(Plan.Shapes);
+  for Child: int64 in Stored do
+    if (Child < 0) or (Child >= ShapeCount) then
+      Input.Valid := false;
+      break;
+    end if;
+
+    Parts := Parts + [ArrayList.Get(Plan.Shapes, Child)];
+  end for;
+  const Constraint: Types.Constraint := Constraints[Wire.Index(var Input, Constraints.Length())];
+  var Modes: array of boolean := [];
+  const Count: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to Count do
+    Modes := Modes + [Wire.ReadFlag(var Input)];
+  end for;
+  const Escapes: array of int64 := Wire.ReadNumbers(var Input);
+  var Labels: array of string := [];
+  const NameCount: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to NameCount do
+    Labels := Labels + [Wire.ReadText(var Input)];
+  end for;
+  const HasBounds: boolean := Wire.ReadFlag(var Input);
+  const Low: int64 := if HasBounds then
+    Wire.ReadWide(var Input)
+  else
+    0
+  end if;
+  const High: int64 := if HasBounds then
+    Wire.ReadWide(var Input)
+  else
+    0
+  end if;
+  return Types.TypeInfo(
+    Tag := Tag,
+    Name := Name,
+    Declaration := Declaration,
+    Parts := Parts,
+    Bound := Constraint,
+    Borrows := Modes,
+    Escaping := Escapes,
+    ParameterNames := Labels,
+    HasBounds := HasBounds,
+    Lowest := Low,
+    Highest := High
+  );
+end function;
+
+// Resolve external identities and intern each stored layout. The caller discards State on invalid input.
+public function ReadTable(
+  var Input: Wire.Reader;
+  var State: Model.WorkspaceSemantics;
+  Local: array of int64;
+  Registry: Maps.Table of (string, int64)
+): Bound;
+begin
+  var Others: ArrayList.Buffer of int64 := ArrayList.Empty();
+  const ExternalCount: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to ExternalCount do
+    const Name: string := Wire.ReadText(var Input);
+    case Maps.TryGet(Registry, Name) of
+      when Some(const Resolved: int64):
+        ArrayList.Append(var Others, Resolved);
+      when None:
+        Input.Valid := false;
+        return Bound(Local := Local, OtherSymbols := []);
+    end case;
+  end for;
+  var Plan: Bound := Bound(Local := Local, OtherSymbols := ArrayList.Finish(Others));
+  ArrayList.Append(var Plan.Shapes, Types.Pending);
+  const TypeCount: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to TypeCount do
+    const Shape: Types.TypeInfo := ReadShape(var Input, Plan);
+    if not Input.Valid then
+      return Plan;
+    end if;
+    const Id: int64 := Model.Intern(var State, Shape);
+    ArrayList.Append(var Plan.Shapes, Id);
+  end for;
+
+  return Plan;
+end function;
+
+end unit;
+

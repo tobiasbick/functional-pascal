@@ -1,0 +1,360 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/native-execution.md#native-file-handles)
+
+unit Native.Runtime.Host.Filesystem.Handles.Windows;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Host.Filesystem.Faults as Faults;
+uses Native.Runtime.Host.Filesystem.Mutations.WindowsApi as Os;
+uses Native.Runtime.Host.Filesystem.Paths as Paths;
+uses Native.Runtime.Host.Filesystem.Platform as Platform;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+@Rt.Routine
+function StandardHandle(Id: uint32): Mem.Address external Kernel32 name 'GetStdHandle';
+
+@Rt.Routine
+function CurrentProcess(): Mem.Address external Kernel32 name 'GetCurrentProcess';
+
+@Rt.Routine
+function Duplicate(
+  Process: Mem.Address;
+  Input: Mem.Address;
+  TargetProcess: Mem.Address;
+  Output: Mem.Address;
+  Access: uint32;
+  Inherit: int32;
+  Options: uint32
+): int32 external Kernel32 name 'DuplicateHandle';
+
+@Rt.Routine
+function Truncate(Handle: Mem.Address): int32 external Kernel32 name 'SetEndOfFile';
+
+@Rt.Routine
+function SizeOfFile(
+  Handle: Mem.Address;
+  Size: Mem.Address
+): int32 external Kernel32 name 'GetFileSizeEx';
+
+@Rt.Routine
+function Seek(
+  Handle: Mem.Address;
+  Distance: int64;
+  Position: Mem.Address;
+  Origin: uint32
+): int32 external Kernel32 name 'SetFilePointerEx';
+
+// Select desired Win32 access for the file Mode.
+@Rt.Routine
+public function Access(Mode: uint64): uint32;
+begin
+  if Mode = cast 5 as uint64 then
+    return cast $1000a1 as uint32;
+  end if; // List, traverse, attributes, synchronize.
+
+  if Mode = cast 4 as uint64 then
+    return cast $80000004 as uint32;
+  end if; // GENERIC_READ | FILE_APPEND_DATA.
+
+  return if Mode = cast 0 as uint64 then
+    cast $80000000 as uint32
+  else
+    cast $c0000000 as uint32
+  end if;
+end function;
+
+// Check that Handle is a real directory with no reparse point. Report failures in Reply.
+@Rt.Routine
+public procedure CheckDirectory(Handle: Mem.Address; Reply: Mem.Address);
+begin
+  const Info: uint64 := Os.EntryInfo(Handle, Reply);
+  if not Faults.Failed(Reply) and ((Info and cast 1040 as uint64) <> cast 16 as uint64) then
+    Faults.Local(Reply, cast 7 as uint64);
+  end if;
+end procedure;
+
+// Take ownership of Handle and wrap it with Mode. Check file kind and truncate on request.
+// Close Handle on failure and report the error in Reply.
+@Rt.Routine
+public function Adopt(Handle: Mem.Address; Mode: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  if Mode = cast 5 as uint64 then
+    CheckDirectory(Handle, Reply);
+  elsif Mode <> cast 6 as uint64 then
+    if Os.FileType(Handle) <> cast 1 as uint32 then
+      Faults.Local(Reply, cast 7 as uint64);
+    else
+      const Info: uint64 := Os.EntryInfo(Handle, Reply);
+      if not Faults.Failed(
+        Reply
+      ) and ((Info and cast 16 as uint64) <> cast 0 as uint64 or Os.IsLink(Info))
+      then
+        Faults.Local(Reply, cast 7 as uint64);
+      end if;
+    end if;
+  end if;
+
+  var Reader: Mem.Address := Mem.NullAddress;
+  if not Faults.Failed(Reply) then
+    Reader := Mem.Allocate(cast 24 as uint64);
+    if Reader = Mem.NullAddress then
+      Faults.Local(Reply, cast 2 as uint64);
+    end if;
+  end if;
+
+  if not Faults.Failed(
+    Reply
+  ) and Mode = cast 3 as uint64 and Truncate(Handle) = cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+  end if;
+
+  if Faults.Failed(Reply) then
+    Mem.Free(Reader);
+    Paths.CloseMetadata(Handle, Reply);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreAddress(Reader, cast 16 as uint64, Mem.NullAddress);
+  Mem.StoreAddress(Reader, cast 0 as uint64, Handle);
+  Mem.StoreU64(Reader, cast 8 as uint64, Mode);
+  return Reader;
+end function;
+
+// Return the handle borrowed from Reader.
+@Rt.Routine
+public function File(Reader: Mem.Address): Mem.Address;
+begin
+  return Mem.LoadAddress(Reader, cast 0 as uint64);
+end function;
+
+@Rt.Routine
+function Reopen(
+  Handle: Mem.Address;
+  Rights: uint32;
+  Sharing: uint32;
+  Flags: uint32
+): Mem.Address external Kernel32 name 'ReOpenFile';
+
+@Rt.Routine
+function CreateEvent(
+  Attributes: Mem.Address;
+  Manual: int32;
+  Initial: int32;
+  Name: Mem.Address
+): Mem.Address external Kernel32 name 'CreateEventW';
+
+@Rt.Routine
+function Complete(
+  Handle: Mem.Address;
+  Overlapped: Mem.Address;
+  Count: Mem.Address;
+  Wait: int32
+): int32 external Kernel32 name 'GetOverlappedResult';
+
+// Share runs with exclusive slot access. Reopen by handle once to preserve the original cursor.
+@Rt.Routine
+public procedure Share(Reader: Mem.Address; Mode: uint64; Reply: Mem.Address);
+begin
+  if Mem.LoadAddress(Reader, cast 16 as uint64) = Mem.NullAddress then
+    const Handle: Mem.Address := Reopen(
+      File(Reader), Access(Mode), cast 7 as uint32, cast $40000000 as uint32
+    );
+    if Mem.AddressBits(Handle) = cast $ffffffffffffffff as uint64 then
+      Faults.Native(Reply, Faults.Last());
+      return;
+    end if;
+
+    Mem.StoreAddress(Reader, cast 16 as uint64, Handle);
+  end if;
+end procedure;
+
+// Give each transfer a private event. Drain completion before releasing the buffer, even on cancellation.
+@Rt.Routine
+public function TransferAt(
+  Reader: Mem.Address;
+  Data: Mem.Address;
+  Count: uint64;
+  Offset: uint64;
+  Reading: boolean;
+  Reply: Mem.Address
+): int64;
+begin
+  const Handle: Mem.Address := Mem.LoadAddress(Reader, cast 16 as uint64);
+  if Handle = Mem.NullAddress then
+    Faults.Local(Reply, cast 7 as uint64);
+    return -1;
+  end if;
+  const Event: Mem.Address := CreateEvent(
+    Mem.NullAddress,
+    cast 1 as int32,
+    cast 0 as int32,
+    Mem.NullAddress
+  );
+  if Event = Mem.NullAddress then
+    Faults.Native(Reply, Faults.Last());
+    return -1;
+  end if;
+
+  const Pending: Mem.Address := Mem.Stack(32);
+  Mem.Zero(Pending, cast 32 as uint64);
+  Mem.StoreU64(Pending, cast 16 as uint64, Offset);
+  Mem.StoreAddress(Pending, cast 24 as uint64, Event);
+  const Done: Mem.Address := Mem.Stack(8);
+  const Status: int32 := if Reading then
+    Platform.ReadFile(Handle, Data, cast Count as uint32, Done, Pending)
+  else
+    Platform.WriteFile(Handle, Data, cast Count as uint32, Done, Pending)
+  end if;
+  var Code: uint64 := cast 0 as uint64;
+  if Status = cast 0 as int32 then
+    Code := Faults.Last();
+  end if;
+
+  if Code = cast 0 as uint64 or Code = cast 997 as uint64 then
+    if Complete(Handle, Pending, Done, cast 1 as int32) = cast 0 as int32 then
+      Code := Faults.Last();
+    else
+      Code := cast 0 as uint64;
+    end if;
+  end if;
+
+  discard Platform.Close(Event);
+  if Code = cast 38 as uint64 and Reading then
+    return 0;
+  elsif Code <> cast 0 as uint64 then
+    Faults.Native(Reply, Code);
+    return -1;
+  end if;
+
+  return cast Objects.ReadU32(Done, cast 0 as uint64) as int64;
+end function;
+
+@Rt.Routine
+function OpenInput(Path: Mem.Address; Reply: Mem.Address): Mem.Address;
+begin
+  if Mem.LoadU64(Path, Layout.HostSpanLength) <> cast 0 as uint64 then
+    Faults.Local(Reply, cast 9 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Input: Mem.Address := StandardHandle(cast 4294967286 as uint32); // STD_INPUT_HANDLE.
+  if Input = Mem.NullAddress or Mem.AddressBits(Input) = cast 18446744073709551615 as uint64 then
+    Faults.Local(Reply, cast 0 as uint64);
+    return Mem.NullAddress;
+  end if;
+  const Process: Mem.Address := CurrentProcess();
+  const Slot: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if Duplicate(
+    Process,
+    Input,
+    Process,
+    Slot,
+    cast 0 as uint32,
+    cast 0 as int32,
+    cast 2 as uint32
+  ) = cast 0 as int32
+  then
+    Faults.Native(Reply, Faults.Last());
+    return Mem.NullAddress;
+  end if;
+
+  return Adopt(Mem.LoadAddress(Slot, cast 0 as uint64), cast 6 as uint64, Reply);
+end function;
+
+// Open a file or root by Path, or duplicate standard input for Mode 6. Report failures in Reply.
+@Rt.Routine
+public function Open(Path: Mem.Address; Mode: uint64; Reply: Mem.Address): Mem.Address;
+begin
+  if Mode = cast 6 as uint64 then
+    return OpenInput(Path, Reply);
+  end if;
+  const Name: Mem.Address := Paths.Copy(Path, Reply);
+  if Name = Mem.NullAddress then
+    return Name;
+  end if;
+
+  if Mode = cast 5 as uint64 then
+    discard Paths.Trim(Name, Paths.WideLength(Name));
+  end if;
+  const Basic: uint64 := Mode and cast 7 as uint64;
+  const Disposition: uint32 := if Basic = cast 2 as uint64 then
+    cast 1 as uint32
+  elsif Basic = cast 3 as uint64 or Basic = cast 4 as uint64 then
+    cast 4 as uint32
+  else
+    cast 3 as uint32
+  end if;
+  const Flags: uint32 := if Mode < cast 8 as uint64 then
+    cast $02200000 as uint32
+  else
+    cast $02000000 as uint32
+  end if;
+  const Handle: Mem.Address := Os.Open(
+    Name,
+    Reply,
+    Access(Basic),
+    cast 7 as uint32,
+    Disposition,
+    Flags
+  );
+  Mem.Free(Name);
+  if Handle = Mem.NullAddress then
+    return Handle;
+  end if;
+
+  return Adopt(Handle, Basic, Reply);
+end function;
+
+// Perform a verified cursor, size, resize, or sync request on Reader. Store the result in Reply.
+@Rt.Routine
+public procedure Control(Reader: Mem.Address; Command: uint64; Offset: uint64; Reply: Mem.Address);
+begin
+  const Handle: Mem.Address := File(Reader);
+  const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+  if Command = cast 0 as uint64 then
+    if SizeOfFile(Handle, Scratch) = cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+      return;
+    end if;
+    const Size: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64);
+    if Size > cast 9223372036854775807 as uint64 then
+      Faults.Local(Reply, cast 2 as uint64);
+    else
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, Size);
+    end if;
+  elsif Command = cast 1 as uint64 or Command = cast 2 as uint64 then
+    const Distance: int64 := if Command = cast 1 as uint64 then
+      cast 0 as int64
+    else
+      cast Offset as int64
+    end if;
+    const Origin: uint32 := if Command = cast 1 as uint64 then
+      cast 1 as uint32
+    else
+      cast 0 as uint32
+    end if;
+    if Seek(Handle, Distance, Scratch, Origin) = cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    else
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, Mem.LoadU64(Scratch, cast 0 as uint64));
+    end if;
+  elsif Command = cast 3 as uint64 then
+    Mem.StoreU64(Scratch, cast 0 as uint64, Offset);
+    if Os.SetInfo(Handle, cast 6 as int32, Scratch, cast 8 as uint32) = cast 0 as int32 then
+      Faults.Native(Reply, Faults.Last());
+    else
+      Mem.StoreU64(Reply, Layout.HostReplyPayload, Offset);
+    end if;
+  else
+    Os.Flush(Handle, Reply);
+  end if;
+end procedure;
+
+end unit;
+

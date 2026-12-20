@@ -1,0 +1,472 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/api-lookup.md#standard-library-lookup)
+
+unit Compiler.Cli.Docs.Lookup;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Docs.Catalog as Catalog;
+uses Compiler.Cli.Docs.Output as Output;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.Suggestions as Suggestions;
+uses Compiler.Source.Scanner as Scan;
+uses Compiler.Source.Units.Builtins as BuiltinUnits;
+uses Compiler.Workspace.ProjectModel as ProjectModel;
+uses Compiler.Workspace.Store as Workspace;
+uses Compiler.Workspace.UnitIndex as UnitIndex;
+
+type SdkCatalog = record
+  public Snapshot: Workspace.Snapshot;
+  public PublicUnits: dict of string to string := [:];
+  public HiddenUnits: dict of string to string := [:];
+  public Listings: dict of string to Catalog.UnitListing := [:];
+  public BuiltinUnits: dict of string to boolean := [:];
+  public Keys: array of string := [];
+end record;
+
+function LoadCatalog(Snapshot: Workspace.Snapshot): SdkCatalog;
+begin
+  var Sdk: SdkCatalog := SdkCatalog(Snapshot := Snapshot);
+  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+  const Index: UnitIndex.Index := Workspace.StandardIndex(var Sdk.Snapshot);
+  Diagnostics.Reject(Index.Problems);
+  for Row: Maps.Entry of (string, array of UnitIndex.Candidate) in Maps.Entries(Index.Units) do
+    const Source: UnitIndex.Candidate := Row.Value[0];
+    const Owner: ProjectModel.ProjectSpec := Sdk.Snapshot.StandardProjects[Source.Project];
+    if Workspace.StandardExport(Sdk.Snapshot, Owner.Path, Source.InternalOnly) then
+      Sdk.PublicUnits[Row.Key] := Source.Path;
+      ArrayList.Append(var Keys, Row.Key);
+    else
+      Sdk.HiddenUnits[Row.Key] := Source.Path;
+    end if;
+  end for;
+
+  for Item: BuiltinUnits.BuiltinUnit in BuiltinUnits.PublicUnits() do
+    Sdk.BuiltinUnits[Item.Key] := true;
+    if not (Item.Key in Sdk.PublicUnits) then
+      ArrayList.Append(var Keys, Item.Key);
+    end if;
+  end for;
+
+  Sdk.Keys := Arrays.Sort(ArrayList.Finish(Keys));
+  return Sdk;
+end function;
+
+type Query = record
+  public Key: string;
+  public UnitKey: string;
+  public MemberKey: string;
+end record;
+
+const MaxProposals: int64 := 8;
+
+function ParseQuery(Name: string): option of Query;
+begin
+  var Keys: array of string := [];
+  for Part: string in Strings.Split(Name, '.') do
+    Keys := Keys + [try Scan.IdentifierKey(Part)];
+  end for;
+
+  const Last: int64 := Keys.Length() - 1;
+  return Some(
+    Query(
+      Key := Strings.Join(Keys, '.'),
+      UnitKey := Strings.Join(Arrays.Slice(Keys, 0, Last), '.'),
+      MemberKey := Keys[Last]
+    )
+  );
+end function;
+
+function ReadListing(
+  UnitKey: string;
+  var Sdk: SdkCatalog;
+  IncludeMembers: boolean
+): Catalog.UnitListing;
+begin
+  if UnitKey in Sdk.Listings then
+    return Sdk.Listings[UnitKey];
+  end if;
+
+  case Catalog.FindBuiltin(UnitKey) of
+    when Some(const Listing: Catalog.UnitListing):
+      return Listing;
+    when None:
+      const Path: string := if UnitKey in Sdk.PublicUnits then
+        Sdk.PublicUnits[UnitKey]
+      else
+        Sdk.HiddenUnits[UnitKey]
+      end if;
+      const Loaded: Catalog.UnitListing := Catalog.ReadUnit(
+        var Sdk.Snapshot,
+        Path,
+        UnitKey,
+        IncludeMembers
+      );
+      if IncludeMembers then
+        Sdk.Listings[UnitKey] := Loaded;
+      end if;
+
+      return Loaded;
+  end case;
+end function;
+
+function ChildUnits(Prefix: string; Sdk: SdkCatalog): array of Output.UnitRef;
+begin
+  const QualifiedPrefix: string := Prefix + '.';
+  const Builtins: dict of string to boolean := Sdk.BuiltinUnits;
+  return Arrays.FilterMap(
+    Sdk.Keys,
+    function(Key: string): option of Output.UnitRef begin
+      if (Prefix = '') or Strings.StartsWith(Key, QualifiedPrefix) then
+        return Some(Output.UnitRef(Name := Key, Builtin := Key in Builtins));
+      end if;
+
+      return None;
+    end function
+  );
+end function;
+
+function UnitView(UnitKey: string; var Sdk: SdkCatalog): Output.Outcome;
+begin
+  return Output.Outcome(
+    Listing := Some(ReadListing(UnitKey, var Sdk, false)),
+    Units := ChildUnits(UnitKey, Sdk)
+  );
+end function;
+
+function EntryNames(Listing: Catalog.UnitListing): array of string;
+begin
+  var Names: array of string := [];
+  for Item: Catalog.Entry in Listing.Entries do
+    Names := Names + [Item.Name];
+  end for;
+
+  return Names;
+end function;
+
+// Rank the qualified `Known` names by how closely their last part resembles `Name`.
+function Propose(Name: string; Known: array of string): array of string;
+begin
+  var Parts: array of string := [];
+  for Item: string in Known do
+    Parts := Parts + [Catalog.LastPart(Item)];
+  end for;
+
+  var Proposals: array of string := [];
+  for Part: string in Suggestions.Closest(Name, Parts) do
+    for Item: string in Known do
+      if Catalog.LastPart(Item) = Part then
+        Proposals := Proposals + [Item];
+        if Proposals.Length() = MaxProposals then
+          return Proposals;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  return Proposals;
+end function;
+
+// Follow only type aliases reached from an exported declaration. Re-exported members
+// retain the public spelling and import even if the defining unit is internal.
+function Members(Owner: Catalog.Entry; var Sdk: SdkCatalog): array of Catalog.Entry;
+begin
+  var Target: string := Owner.QualifiedName;
+  var Seen: array of string := [];
+  while (Target <> '') and not (Target in Seen) do
+    const UnitKey: string := Catalog.WithoutLastPart(Target);
+    if not (UnitKey in Sdk.Keys) and not (UnitKey in Sdk.HiddenUnits) then
+      break;
+    end if;
+    const Listing: Catalog.UnitListing := ReadListing(UnitKey, var Sdk, true);
+    var Next: string := '';
+    for Candidate: Catalog.Entry in Listing.Entries do
+      if (Candidate.Kind = 'type') and (Candidate.QualifiedName = Target) then
+        Next := Candidate.AliasTarget;
+        break;
+      end if;
+    end for;
+
+    if Next = '' then
+      var Found: ArrayList.Buffer of Catalog.Entry := ArrayList.Empty();
+      for Item: Catalog.Entry in Listing.Members do
+        if Catalog.WithoutLastPart(Item.QualifiedName) = Target then
+          ArrayList.Append(
+            var Found, Item with
+              QualifiedName := Owner.QualifiedName + '.' + Item.Name;
+              ImportClause := Owner.ImportClause;
+            end with
+          );
+        end if;
+      end for;
+
+      return ArrayList.Finish(Found);
+    end if;
+
+    Seen := Seen + [Target];
+    Target := Next;
+  end while;
+
+  return [];
+end function;
+
+function Declaration(Item: Catalog.Entry; var Sdk: SdkCatalog): Output.Outcome;
+begin
+  var Entries: array of Catalog.Entry := [Item];
+  var Seen: array of string := [Item.QualifiedName];
+  var Target: string := Item.AliasTarget;
+  while (Target <> '') and not (Target in Seen) do
+    const UnitKey: string := Catalog.WithoutLastPart(Target);
+    if not (UnitKey in Sdk.Keys) then
+      break;
+    end if;
+    const Member: string := Catalog.LastPart(Target);
+    const Listing: Catalog.UnitListing := ReadListing(UnitKey, var Sdk, false);
+    Seen := Seen + [Target];
+    Target := '';
+    for Candidate: Catalog.Entry in Listing.Entries do
+      if (Candidate.Kind = 'type') and (Candidate.Name = Member) then
+        Entries := Entries + [Candidate];
+        Target := Candidate.AliasTarget;
+        break;
+      end if;
+    end for;
+  end while;
+
+  if (Target <> '') and (Catalog.WithoutLastPart(Target) in Sdk.HiddenUnits) then
+    Entries := Entries + Members(Item, var Sdk);
+  end if;
+
+  return Output.Outcome(Declarations := Entries);
+end function;
+
+function Nested(Owner: string; Member: string; var Sdk: SdkCatalog): option of Output.Outcome;
+begin
+  const Key: string := Catalog.WithoutLastPart(Owner);
+  if not (Key in Sdk.Keys) then
+    return None;
+  end if;
+  const Listing: Catalog.UnitListing := ReadListing(Key, var Sdk, true);
+  for Parent: Catalog.Entry in Listing.Entries do
+    if (Parent.QualifiedName = Owner) and (Parent.Kind = 'type') then
+      var Known: array of string := [];
+      for Item: Catalog.Entry in Members(Parent, var Sdk) do
+        if Item.Name = Member then
+          return Some(Output.Outcome(Declarations := [Item]));
+        end if;
+
+        Known := Known + [Item.QualifiedName];
+      end for;
+
+      return Some(
+        Output.Outcome(
+          Status := 'not_found',
+          Message := 'No public member named ' + Member + ' in ' + Owner + '.',
+          Proposals := Propose(Member, Known),
+          Hint := 'Inspect the type with fpas doc ' + Owner + '.'
+        )
+      );
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function Qualified(Name: string; Target: Query; var Sdk: SdkCatalog): Output.Outcome;
+begin
+  const Member: string := Catalog.LastPart(Name);
+  const UnitName: string := Catalog.WithoutLastPart(Name);
+  if (Target.Key in Sdk.HiddenUnits) or (Target.UnitKey in Sdk.HiddenUnits) then
+    const Hidden: string := if Target.Key in Sdk.HiddenUnits then
+      Name
+    else
+      UnitName
+    end if;
+    return Output.Outcome(
+      Status := 'internal',
+      Message := 'Unit ' + Hidden + ' is internal to the FPAS standard library.'
+    );
+  end if;
+
+  case Nested(Target.UnitKey, Target.MemberKey, var Sdk) of
+    when Some(const Answer: Output.Outcome):
+      return Answer;
+    when None:
+      null;
+  end case;
+
+  if not (Target.UnitKey in Sdk.Keys) then
+    var Units: array of string := [];
+    for Item: Output.UnitRef in ChildUnits('', Sdk) do
+      Units := Units + [Item.Name];
+    end for;
+
+    return Output.Outcome(
+      Status := 'not_found',
+      Message := 'Unknown standard-library unit ' + UnitName + '.',
+      Proposals := Propose(Catalog.LastPart(UnitName), Units),
+      Hint := 'List the units with fpas doc Std.'
+    );
+  end if;
+
+  const Listing: Catalog.UnitListing := ReadListing(Target.UnitKey, var Sdk, true);
+  var Known: array of string := [];
+  for Item: Catalog.Entry in Listing.Entries do
+    if Item.Name = Target.MemberKey then
+      return Declaration(Item, var Sdk);
+    end if;
+
+    Known := Known + [Item.QualifiedName];
+  end for;
+
+  for Child: Output.UnitRef in ChildUnits(Target.UnitKey, Sdk) do
+    Known := Known + [Child.Name];
+  end for;
+
+  // A caller can omit the type in a name such as Std.Ui.Gui.Views.View.Button.
+  var NestedNames: array of string := [];
+  for Item: Catalog.Entry in Listing.Members do
+    if Item.Name = Target.MemberKey then
+      NestedNames := NestedNames + [Item.QualifiedName];
+      if NestedNames.Length() = MaxProposals then
+        break;
+      end if;
+    end if;
+  end for;
+
+  return Output.Outcome(
+    Status := 'not_found',
+    Message := 'No public declaration named ' + Member + ' in ' + Listing.Name + '.',
+    Proposals := if NestedNames.Length() > 0 then
+      NestedNames
+    else
+      Propose(Member, Known)
+    end if,
+    Hint := 'Available: ' + Suggestions.ListNames(
+      EntryNames(Listing)
+    ) + '. Show them with fpas doc ' + Listing.Name +
+      '. Search members with fpas doc --search ' + Member + ' --scope ' + Listing.Name + '.'
+  );
+end function;
+
+function ShortName(Name: string; MemberKey: string; var Sdk: SdkCatalog): Output.Outcome;
+begin
+  var Matches: array of Catalog.Entry := [];
+  var UnitMatches: array of Output.UnitRef := [];
+  var UnitMatchKeys: array of string := [];
+  var Known: array of string := [];
+
+  for UnitKey: string in Sdk.Keys do
+    const Listing: Catalog.UnitListing := ReadListing(UnitKey, var Sdk, false);
+    Known := Known + [Listing.Name];
+    if Catalog.LastPart(Listing.Name) = MemberKey then
+      UnitMatches := UnitMatches + [
+        Output.UnitRef(Name := Listing.Name, Builtin := Listing.Builtin)
+      ];
+      UnitMatchKeys := UnitMatchKeys + [UnitKey];
+    end if;
+
+    for Item: Catalog.Entry in Listing.Entries do
+      Known := Known + [Item.QualifiedName];
+      if Item.Name = MemberKey then
+        Matches := Matches + [Item];
+      end if;
+    end for;
+  end for;
+
+  const Total: int64 := Matches.Length() + UnitMatches.Length();
+  if Total = 1 then
+    if Matches.Length() = 1 then
+      return Declaration(Matches[0], var Sdk);
+    end if;
+
+    return UnitView(UnitMatchKeys[0], var Sdk);
+  end if;
+
+  if Total > 1 then
+    return Output.Outcome(
+      Status := 'ambiguous', Message := Name + ' matches several public declarations. Choose one:',
+      Declarations := Matches, Units := UnitMatches
+    );
+  end if;
+
+  return Output.Outcome(
+    Status := 'not_found', Message := 'No public standard-library declaration named ' + Name + '.',
+    Proposals := Propose(Name, Known), Hint := 'List the units with fpas doc Std.'
+  );
+end function;
+
+function Resolve(Name: string; Target: Query; var Sdk: SdkCatalog): Output.Outcome;
+begin
+  if Target.Key in Sdk.Keys then
+    return UnitView(Target.Key, var Sdk);
+  end if;
+  const Children: array of Output.UnitRef := ChildUnits(Target.Key, Sdk);
+  if Children.Length() > 0 then
+    return Output.Outcome(Units := Children);
+  end if;
+
+  if Target.UnitKey = '' then
+    return ShortName(Name, Target.MemberKey, var Sdk);
+  end if;
+
+  return Qualified(Name, Target, var Sdk);
+end function;
+
+// Resolve Name against public units and declarations in Snapshot.
+public function Find(Name: string; Snapshot: Workspace.Snapshot): Output.Outcome;
+begin
+  case ParseQuery(Name) of
+    when Some(const Target: Query):
+      var Sdk: SdkCatalog := LoadCatalog(Snapshot);
+      return Resolve(Name, Target, var Sdk);
+    when None:
+      return Output.Outcome(
+        Status := 'invalid',
+        Message := 'Expected a unit or declaration name such as Std.Console or ReadText. Try fpas doc ReadText.'
+      );
+  end case;
+end function;
+
+// Return searchable declarations in Snapshot, limited to Scope and its descendants when supplied.
+public function Searchable(Snapshot: Workspace.Snapshot; Scope: string): array of Catalog.Entry;
+begin
+  var Sdk: SdkCatalog := LoadCatalog(Snapshot);
+  var Items: ArrayList.Buffer of Catalog.Entry := ArrayList.Empty();
+  for Key: string in Sdk.Keys do
+    if (Scope <> '') and (Key <> Scope) and not Strings.StartsWith(Key, Scope + '.')
+      and not Strings.StartsWith(Scope, Key + '.')
+    then
+      continue;
+    end if;
+    const Listing: Catalog.UnitListing := ReadListing(Key, var Sdk, true);
+    var Aliases: ArrayList.Buffer of Catalog.Entry := ArrayList.Empty();
+    for Parent: Catalog.Entry in Listing.Entries do
+      if (Parent.AliasTarget <> '') and ((Scope = '') or (Parent.QualifiedName = Scope)
+        or Strings.StartsWith(Parent.QualifiedName, Scope + '.')
+        or Strings.StartsWith(Scope, Parent.QualifiedName + '.'))
+      then
+        for Member: Catalog.Entry in Members(Parent, var Sdk) do
+          ArrayList.Append(var Aliases, Member);
+        end for;
+      end if;
+    end for;
+
+    for Item: Catalog.Entry in Listing.Entries + Listing.Members + ArrayList.Finish(Aliases) do
+      if (Scope = '') or (Item.QualifiedName = Scope) or Strings.StartsWith(
+        Item.QualifiedName,
+        Scope + '.'
+      )
+      then
+        ArrayList.Append(var Items, Item);
+      end if;
+    end for;
+  end for;
+
+  return ArrayList.Finish(Items);
+end function;
+
+end unit;
+

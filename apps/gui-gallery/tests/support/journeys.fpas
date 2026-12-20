@@ -1,0 +1,195 @@
+// [Documentation](../../docs/behavior.md#real-window)
+
+unit Tests.Support.Journeys;
+
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as Gui;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Navigation as Nav;
+
+uses App.Host as AppHost;
+uses App.State as Model;
+uses App.View as Scene;
+uses Pages.Buttons.State as Buttons;
+uses Pages.Inputs.State as Fields;
+uses Tests.Support.Evidence as Evidence;
+uses Tests.Support.Host as Host;
+
+type Input = Gui.Input;
+
+type Frame = Host.Presentation;
+
+type Message = Model.Message;
+
+function Click(var Driver: Gui.Driver; Before: Frame; Name: string): Frame;
+begin
+  const Area: Gui.Bounds := Gui.Find(Before.Shot, Name).Unwrap().Area;
+  // Select the dark half of the two-part theme control.
+  const Fraction: float32 := if Name = 'theme' then
+    0.75
+  else
+    0.5
+  end if;
+  const Move: Input := Input.MoveTo(Area.X + Area.Width * Fraction, Area.Y + Area.Height / 2.0);
+  const Hover: Frame := Host.Present(var Driver, Before.After, [Move]);
+  Assert.Empty(Hover.Shot.Messages);
+  Evidence.Checked('hover ' + Name);
+  const Down: Frame := Host.Present(var Driver, Hover.After, [Input.Button(0, true)]);
+  Assert.Empty(Down.Shot.Messages);
+  Evidence.Checked('press ' + Name);
+  return Host.Present(var Driver, Down.After, [Input.Button(0, false)]);
+end function;
+
+function Settle(var Driver: Gui.Driver; Previous: Frame): Frame;
+begin
+  var Current: Frame := Previous;
+  for I: int64 := 1 to 60 do
+    Current := Host.Present(var Driver, Current.After, []);
+    Assert.Empty(Current.Shot.Messages);
+    Assert.IsTrue(Current.Shot.Failure is None);
+    if not Current.Shot.NeedsRedraw then
+      return Current;
+    end if;
+  end for;
+
+  panic('The view did not settle within 60 frames');
+end function;
+
+function Resize(var Driver: Gui.Driver; Before: Frame; Width: float32): Frame;
+begin
+  const Height: float32 := Before.Shot.Height;
+  var Current: Frame := Host.Present(var Driver, Before.After, [Input.Resize(Width, Height)]);
+  for Index: int64 := 1 to 60 do
+    Assert.Empty(Current.Shot.Messages);
+    if (Current.Shot.Width = Width) and (Current.Shot.Height = Height) then
+      const Changed: function(
+        Size: Events.Viewport
+      ): Message := Scene.Subscribe(Current.After).ViewportChanged.Unwrap();
+      const Size: Events.Viewport := Events.Viewport(Width := Width, Height := Height);
+      const Updated: Model.State := AppHost.Dispatch(Current.After, Changed(Size)).Model;
+      return Host.Present(var Driver, Updated, []);
+    end if;
+
+    Current := Host.Present(var Driver, Current.After, []);
+  end for;
+
+  panic('The window did not reach the requested size within 60 frames');
+end function;
+
+// Exercise palette, navigation, text editing, Tab and resize on Driver.
+// Return the starting width so the caller can verify the selected layout.
+public function Edit(var Driver: Gui.Driver): float32;
+begin
+  Evidence.Scenario('Journeys.Edit');
+  const Home: Frame := Host.Present(var Driver, AppHost.InitialState(), []);
+  Assert.Equal(820.0, Home.Shot.Height);
+  Assert.IsTrue(Home.Shot.Scale > 0.0);
+  const Ready: Frame := Settle(var Driver, Home);
+  const Menu: Frame := Click(var Driver, Ready, 'palette');
+  Assert.Equal([Message.TogglePalette], Menu.Shot.Messages);
+  const Open: Frame := Settle(var Driver, Menu);
+  const Escape: Frame := Host.Present(
+    var Driver, Open.After, [
+      Input.Keyboard(3, true, 0), Input.Keyboard(3, false, 0)
+    ]
+  );
+  Assert.Equal([Message.ClosePalette], Escape.Shot.Messages);
+  var Page: Frame := Settle(var Driver, Escape);
+  var Target: string := 'page-2';
+  if Page.Shot.Width < Model.SidebarThreshold then
+    const Drawer: Frame := Click(var Driver, Page, 'components');
+    Assert.Equal([Message.OpenDrawer], Drawer.Shot.Messages);
+    Page := Settle(var Driver, Drawer);
+    Target := 'drawer/page-2';
+  end if;
+  const Navigate: Frame := Click(var Driver, Page, Target);
+  Assert.Equal([Message.SelectPage(2)], Navigate.Shot.Messages);
+  const Inputs: Frame := Settle(var Driver, Navigate);
+  Assert.Equal(2, Inputs.After.Page);
+  Assert.IsFalse(Inputs.After.Drawer);
+  const Field: Frame := Click(var Driver, Inputs, 'name');
+  const Focus: Frame := Settle(var Driver, Field);
+  Assert.IsTrue(Gui.Find(Focus.Shot, 'name').Unwrap().Focused);
+  const Typed: Frame := Host.Present(var Driver, Focus.After, [Input.EnterText('x')]);
+  const Name: string := Typed.After.Fields.Name;
+  Assert.Equal([Message.Edit(Fields.Message.Name(Name))], Typed.Shot.Messages);
+  Assert.Equal('Maya Okafor', Strings.Replace(Name, 'x', ''));
+  Assert.Equal(12, Name.Length());
+  const Tab: Frame := Host.Present(
+    var Driver, Typed.After, [
+      Input.Keyboard(1, true, 0), Input.Keyboard(1, false, 0)
+    ]
+  );
+  const Final: Frame := Settle(var Driver, Tab);
+  Assert.IsTrue(Gui.Find(Final.Shot, 'email').Unwrap().Focused);
+  Assert.Equal(Name, Final.After.Fields.Name);
+  Evidence.Checked('Tab kept edit and focused email');
+  const Width: float32 := Home.Shot.Width + 32.0;
+  const Larger: Frame := Resize(var Driver, Final, Width);
+  Assert.Equal(
+    Width - Model.SidebarWidth - 1.0 - 2.0 * Model.DockedInset,
+    Larger.After.Desktop.Width
+  );
+  Assert.Equal(Name, Larger.After.Fields.Name);
+  Assert.IsTrue(Gui.Find(Larger.Shot, 'page-2') is Ok(_));
+  Evidence.Checked('resized with edit');
+  const Lost: Frame := Host.Present(var Driver, Larger.After, [Input.WindowFocus(false)]);
+  Assert.IsFalse(Lost.Shot.WindowFocused);
+  Evidence.Checked('window lost focus');
+  const Restored: Frame := Host.Present(var Driver, Lost.After, [Input.WindowFocus(true)]);
+  Assert.IsTrue(Restored.Shot.WindowFocused);
+  Assert.Equal(Name, Restored.After.Fields.Name);
+  return Home.Shot.Width;
+end function;
+
+// Exercise a resize during Save, drawer navigation and sheet dismissal on Driver.
+// Return the final overlay state.
+public function Browse(var Driver: Gui.Driver): Model.Overlay;
+begin
+  Evidence.Scenario('Journeys.Browse');
+  const Start: Frame := Host.Present(var Driver, AppHost.InitialState(), []);
+  Assert.Equal(1080.0, Start.Shot.Width);
+  Assert.Equal(900.0, Start.Shot.Height);
+  const Home: Frame := Settle(var Driver, Start);
+  const Page: Frame := Click(var Driver, Home, 'browse');
+  Assert.Equal([Message.SelectPage(1)], Page.Shot.Messages);
+  const Ready: Frame := Settle(var Driver, Page);
+  const Save: Frame := Click(var Driver, Ready, 'save');
+  Assert.Equal([Message.Buttons(Buttons.Message.Save(true))], Save.Shot.Messages);
+  const Dark: Frame := Click(var Driver, Save, 'theme');
+  Assert.Equal([Message.SelectTheme(1)], Dark.Shot.Messages);
+  const Compact: Frame := Resize(var Driver, Dark, 740.0);
+  Assert.IsTrue(Compact.After.Buttons.Saving);
+  Assert.Equal(Nav.Theme.Dark, Compact.After.Theme);
+  Evidence.Checked('compact dark view while saving');
+  const Reset: Frame := Click(var Driver, Compact, 'reset');
+  Assert.Equal([Message.Buttons(Buttons.Message.Save(false))], Reset.Shot.Messages);
+  Assert.IsFalse(Reset.After.Buttons.Saving);
+  const Done: Frame := Settle(var Driver, Reset);
+  const Drawer: Frame := Click(var Driver, Done, 'components');
+  Assert.Equal([Message.OpenDrawer], Drawer.Shot.Messages);
+  const Open: Frame := Settle(var Driver, Drawer);
+  Assert.IsTrue(Open.After.Drawer);
+  Assert.IsTrue(Open.Shot.HasFocus);
+  Assert.IsTrue(Gui.Find(Open.Shot, 'drawer/page-5') is Ok(_));
+  const Navigate: Frame := Click(var Driver, Open, 'drawer/page-5');
+  Assert.Equal([Message.SelectPage(5)], Navigate.Shot.Messages);
+  const Overlays: Frame := Settle(var Driver, Navigate);
+  Assert.IsFalse(Overlays.After.Drawer);
+  const Sheet: Frame := Click(var Driver, Overlays, 'open-sheet');
+  Assert.Equal([Message.ShowOverlay(Model.Overlay.Notifications)], Sheet.Shot.Messages);
+  const Shown: Frame := Settle(var Driver, Sheet);
+  Assert.Equal(Model.Overlay.Notifications, Shown.After.Overlay);
+  const Escape: Frame := Host.Present(
+    var Driver, Shown.After, [
+      Input.Keyboard(3, true, 0), Input.Keyboard(3, false, 0)
+    ]
+  );
+  Assert.Equal([Message.CloseOverlay], Escape.Shot.Messages);
+  const Closed: Frame := Settle(var Driver, Escape);
+  return Closed.After.Overlay;
+end function;
+
+end unit;
+

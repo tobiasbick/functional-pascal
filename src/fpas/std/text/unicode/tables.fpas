@@ -1,0 +1,148 @@
+// [Documentation](../../../../../docs/pascal/std/text/unicode.md#source)
+
+unit Std.Text.Unicode.Tables;
+
+uses Std.Text.Utf8 as Utf8;
+
+// Map the generator's ASCII alphabet to six-bit digits.
+const Digits: array of int64 := array.Generate(
+  128, function(Code: int64): int64 begin
+    return if Code <= 57 then
+      Code - 48
+    elsif Code <= 90 then
+      Code - 55
+    else
+      Code - 61
+    end if;
+  end function
+);
+
+// Decode Packed once. Each group of four ASCII digits gives one unsigned 24-bit value.
+public function Unpack(Packed: string): array of uint32;
+requires Packed.Length() mod 4 = 0;
+ensures (Words: array of uint32): Words.Length() = Packed.Length() div 4;
+begin
+  const Bytes: array of uint8 := Packed.ToUtf8Bytes();
+  return array.Generate(
+    Bytes.Length() div 4, function(I: int64): uint32 begin
+      const At: int64 := I * 4;
+      return cast ((Digits[cast Bytes[At] as int64] shl 18)
+        or (Digits[cast Bytes[At + 1] as int64] shl 12)
+        or (Digits[cast Bytes[At + 2] as int64] shl 6)
+        or Digits[cast Bytes[At + 3] as int64]) as uint32;
+    end function
+  );
+end function;
+
+// Look up a code point in sorted inclusive ranges. Return zero for unlisted points.
+public function Range(Words: array of uint32; Code: int64): int64;
+begin
+  var Low: int64 := 0;
+  var High: int64 := Words.Length() div 3;
+  while Low < High do
+    const Middle: int64 := Low + (High - Low) div 2;
+    const At: int64 := Middle * 3;
+    if Code < (cast Words[At] as int64) then
+      High := Middle;
+    elsif Code > (cast Words[At + 1] as int64) then
+      Low := Middle + 1;
+    else
+      return (cast Words[At + 2] as int64);
+    end if;
+  end while;
+
+  return 0;
+end function;
+
+// Look up Code in a sorted mapping index. Return an empty array when absent.
+public function Mapping(
+  Index: array of uint32;
+  Values: array of uint32;
+  Code: int64
+): array of int64;
+begin
+  var Low: int64 := 0;
+  var High: int64 := Index.Length() div 3;
+  while Low < High do
+    const Middle: int64 := Low + (High - Low) div 2;
+    const At: int64 := Middle * 3;
+    const Key: int64 := (cast Index[At] as int64);
+    if Code < Key then
+      High := Middle;
+    elsif Code > Key then
+      Low := Middle + 1;
+    else
+      const First: int64 := (cast Index[At + 1] as int64);
+      return array.Generate(
+        (cast Index[At + 2] as int64),
+        function(Item: int64): int64 begin
+          return (cast Values[First + Item] as int64);
+        end function
+      );
+    end if;
+  end while;
+
+  return [];
+end function;
+
+// Look up a canonical composition for a pair. Return -1 when absent.
+public function Pair(Words: array of uint32; First: int64; Second: int64): int64;
+begin
+  var Low: int64 := 0;
+  var High: int64 := Words.Length() div 3;
+  while Low < High do
+    const Middle: int64 := Low + (High - Low) div 2;
+    const At: int64 := Middle * 3;
+    const Left: int64 := (cast Words[At] as int64);
+    if (First < Left) or ((First = Left) and (Second < cast Words[At + 1] as int64)) then
+      High := Middle;
+    elsif (First > Left) or ((First = Left) and (Second > cast Words[At + 1] as int64)) then
+      Low := Middle + 1;
+    else
+      return (cast Words[At + 2] as int64);
+    end if;
+  end while;
+
+  return -1;
+end function;
+
+// Return the Unicode scalar values in Input.
+public function Points(Input: string): array of int64;
+begin
+  return array.Generate(
+    Input.Length(), function(I: int64): int64 begin
+      return cast Input[I] as int64;
+    end function
+  );
+end function;
+
+// Encode Points as text. Each point must be a Unicode scalar.
+public function Encode(Codes: array of int64): string;
+begin
+  var Bytes: array of uint8 := [];
+  for Code: int64 in Codes do
+    if Code < 128 then
+      Bytes := Bytes + [cast Code as uint8];
+    else
+      if Code < 2048 then
+        Bytes := Bytes + [cast (192 or (Code shr 6)) as uint8];
+      else
+        if Code < 65536 then
+          Bytes := Bytes + [cast (224 or (Code shr 12)) as uint8];
+        else
+          Bytes := Bytes + [cast (240 or (Code shr 18)) as uint8];
+          Bytes := Bytes + [cast (128 or ((Code shr 12) and 63)) as uint8];
+        end if;
+
+        Bytes := Bytes + [cast (128 or ((Code shr 6) and 63)) as uint8];
+      end if;
+
+      Bytes := Bytes + [cast (128 or (Code and 63)) as uint8];
+    end if;
+  end for;
+
+  return Utf8.Decode(Bytes).Unwrap();
+end function;
+
+end unit;
+

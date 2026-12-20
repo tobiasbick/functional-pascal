@@ -1,0 +1,116 @@
+// [Documentation](../../../docs/pascal/program-structure/native-heap.md#cycles)
+
+program ArcCycles;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Memory as Memory;
+
+type Message = record
+  // The receiving queue and a payload can be captured in the same closure.
+  public Read: function(): int64;
+end record;
+
+function Retain(Box: Mailboxes.Mailbox of Message; Data: array of int64): Message;
+begin
+  return Message(
+    Read := function(): int64 begin
+      Mailboxes.Close(Box);
+      return Data[0];
+    end function
+  );
+end function;
+
+function Alive(Cell: Memory.Weak of array of int64): boolean;
+begin
+  return case Memory.Target(Cell) of
+    when Some(const Data: array of int64): Data[0] = 31;
+    when None: false;
+  end case;
+end function;
+
+function Link(Single: boolean): Memory.Weak of array of int64;
+begin
+  const Left: Mailboxes.Mailbox of Message := Mailboxes.Open(1);
+  const Right: Mailboxes.Mailbox of Message := if Single then
+    Left
+  else
+    Mailboxes.Open(1)
+  end if;
+  const Payload: array of int64 := [31];
+  const Watch: Memory.Weak of array of int64 := Memory.Weaken(Payload);
+  discard Mailboxes.Send(Left, Retain(Right, Payload));
+  if not Single then
+    discard Mailboxes.Send(Right, Retain(Left, Payload));
+  end if;
+
+  if not Alive(Watch) then
+    panic('Lost the payload of a reachable message');
+  end if;
+
+  Mailboxes.Close(Left);
+  return Watch;
+end function;
+
+procedure RemoveOne(Box: Mailboxes.Mailbox of Message);
+begin
+  case Mailboxes.Receive(Box, 0) of
+    when Mailboxes.Delivery.Received(_):
+      null;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      panic('Expected a pending delivery');
+  end case;
+end procedure;
+
+// Exercise the middle, head and tail of the nonempty list in two consecutive rounds.
+procedure CheckRefill();
+begin
+  const First: Mailboxes.Mailbox of Message := Mailboxes.Open(1);
+  const Middle: Mailboxes.Mailbox of Message := Mailboxes.Open(2);
+  const Last: Mailboxes.Mailbox of Message := Mailboxes.Open(1);
+  const Payload: array of int64 := [31];
+  for I: int64 := 1 to 2 do
+    discard Mailboxes.Send(First, Retain(First, Payload));
+    discard Mailboxes.Send(Middle, Retain(Middle, Payload));
+    discard Mailboxes.Send(Middle, Retain(Middle, Payload));
+    discard Mailboxes.Send(Last, Retain(Last, Payload));
+    RemoveOne(Middle);
+    RemoveOne(Middle);
+    RemoveOne(Last);
+    RemoveOne(First);
+  end for;
+end procedure;
+
+procedure CheckLive();
+begin
+  const Box: Mailboxes.Mailbox of Message := Mailboxes.Open(1);
+  const Payload: array of int64 := [31];
+  const Watch: Memory.Weak of array of int64 := Memory.Weaken(Payload);
+  discard Mailboxes.Offer(Box, Retain(Box, Payload));
+  Mailboxes.Close(Box);
+  if not Alive(Watch) then
+    panic('Close discarded a queued message');
+  end if;
+
+  case Mailboxes.Receive(Box, 0) of
+    when Mailboxes.Delivery.Received(const Item: Message):
+      if Item.Read() <> 31 then
+        panic('Lost the captured payload');
+      end if;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      panic('A reachable cycle was detached');
+  end case;
+end procedure;
+
+begin
+  CheckRefill();
+  CheckLive();
+  if Alive(Link(true)) or Alive(Link(false)) then
+    panic('An unreachable mailbox retained a closure');
+  end if;
+
+  Console.WriteLn('cycles-ok');
+end;
+
+end program;
+

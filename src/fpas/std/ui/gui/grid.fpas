@@ -1,0 +1,109 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/grid.md)
+
+unit Std.Ui.Gui.Grid;
+
+uses Std.Ui.Gui.Data as D;
+uses Std.Ui.Gui.Layout as L;
+
+// One group of filter choices.
+public type Field = record
+  // Chip caption.
+  public Name: string;
+  // One through 32 choices in bit order.
+  public Values: array of string;
+  // Optional glyph.
+  public Icon: string := '';
+end record;
+
+// Values of a filter bar.
+public type Filters = record
+  // One mask per field. Bit zero selects its first choice.
+  public Masks: array of uint32;
+  // Search text.
+  public Search: string := '';
+end record;
+
+// Settings for a filter bar.
+public type Bar = record
+  // Local control ID.
+  public Id: string;
+  // Groups in display order.
+  public Fields: array of Field;
+  // Current choices and search text.
+  public Value: Filters;
+  // UTF-8 bytes including the terminator. Zero hides search.
+  public Capacity: int64 := 64;
+end record;
+
+// A resizable column.
+public type Column = record
+  // Header text.
+  public Title: string;
+  // Initial width in points. Zero uses 150.
+  public Width: float32 := 0.0;
+  // Right-align numbers.
+  public Right: boolean := false;
+  // Allow header sorting.
+  public Sortable: boolean := false;
+  // Prevent resizing.
+  public Fixed: boolean := false;
+  // Hide higher priorities first. Zero keeps the column visible.
+  public Priority: int32 := 0;
+  // Sort high to low on the first click.
+  public DescendingFirst: boolean := false;
+end record;
+
+// Model values for a grid.
+public type State = record
+  // Current header and direction.
+  public Sort: D.Sort := D.Sort();
+  // One flag per display row. Empty disables selection.
+  public Selected: array of boolean := [];
+end record;
+
+// Layout and state for a virtual grid.
+public type Options = record
+  // Local grid ID.
+  public Id: string;
+  // One through 32 headers.
+  public Columns: array of Column;
+  // Total number of rows.
+  public Count: int32;
+  // Sort order and selection.
+  public Value: State := State();
+  // Viewport height.
+  public Height: L.Extent := L.Extent.Fill;
+  // Viewport width.
+  public Width: L.Extent := L.Extent.Fill;
+  // Row height in points. Zero uses 40.
+  public RowHeight: float32 := 0.0;
+  // Alternate row colors.
+  public Striped: boolean := false;
+  // Hide the selection column.
+  public HideChecks: boolean := false;
+end record;
+
+// A draft in a grid cell.
+public type Editor = record
+  // Stable editor ID within the grid.
+  public Id: string;
+  // Committed text.
+  public Value: string;
+  // UTF-8 bytes including the terminator.
+  public Capacity: int64 := 256;
+end record;
+
+// A label with an optional disclosure arrow.
+public type Node = record
+  // Visible name.
+  public Label: string;
+  // Indentation level.
+  public Depth: int32 := 0;
+  // Branch state. None marks a leaf.
+  public Open: option of boolean := None;
+  // Optional glyph.
+  public Icon: string := '';
+end record;
+
+end unit;
+

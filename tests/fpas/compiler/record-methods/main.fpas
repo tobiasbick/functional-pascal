@@ -1,0 +1,47 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program RecordMethods;
+
+uses Geometry as Shape;
+
+type Box = record
+  // Points stored in the box.
+  public Points: array of Shape.Point;
+
+  // Return a box that contains only Item.
+  public static function Wrap(Item: Shape.Point): Box;
+  begin
+    return Box(Points := [Item]);
+  end function;
+end record;
+
+var Evaluation: int64 := 0;
+
+function Receiver(): Shape.Point;
+begin
+  Evaluation := Evaluation * 10 + 1;
+  return Shape.Point.DefaultPoint();
+end function;
+
+function Offset(): int64;
+begin
+  Evaluation := Evaluation * 10 + 2;
+  return 4;
+end function;
+
+begin
+  const Original: Shape.Point := Shape.Point.Create(3);
+  const Container: Box := Box.Wrap(Original.Shift(5));
+  Container.Points[0].Check(8);
+  Original.Check(3);
+  Receiver().Shift(Offset()).Check(6);
+  (Box.Wrap(Original)).Points[0].Check(3);
+  Shape.Point.CheckCount(4);
+
+  if Evaluation <> 12 then
+    panic('receiver and argument evaluation order');
+  end if;
+end;
+
+end program;
+

@@ -1,0 +1,119 @@
+// [Documentation](../../docs/pascal/program-structure/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.Contracts;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure ChecksContractFixture();
+begin
+  Bootstrap.RunFixture('tests/fpas/compiler/contracts.fpas');
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'function Predicate(): boolean; begin discard Fs.ReadBytes(''missing''); return true; end function;'#10 +
+  'procedure Protected(); requires Predicate(); begin null; end procedure;'
+)
+@Test.InlineData(
+  'function Predicate(): boolean; begin discard Fs.ReadBytes(''missing''); return true; end function;'#10 +
+  'const Indirect: function(): boolean := Predicate;'#10 +
+  'procedure Protected(); ensures Indirect(); begin null; end procedure;'
+)
+@Test.InlineData(
+  'function Predicate(Value: int64): boolean; begin discard Fs.ReadBytes(''missing''); return Value > 0; end function;'#10 +
+  'const Indirect: function(Input: int64): boolean := Predicate;'#10 +
+  'procedure Protected(); requires Indirect(1); begin null; end procedure;'
+)
+@Test.InlineData(
+  'type Handle = record public Id: int64 := 1; release procedure Drop(Self: Handle);'#10 +
+  'begin discard Fs.ReadBytes(''missing''); discard Self.Id; end procedure; end record;'#10 +
+  'function OwnsValue(): boolean; begin using const Item: Handle := Handle(); return Item.Id = 1; end function;'#10 +
+  'procedure Protected(); requires OwnsValue(); begin null; end procedure;'
+)
+procedure RejectsIndirectIoInContracts(Declarations: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture; uses Std.Io.Fs as Fs;'#10 +
+      Declarations + #10'begin Protected(); end; end program;'
+  );
+  Bootstrap.Compile(
+    Work.Directory,
+    'fixture.fpas',
+    1,
+    'Host I/O is not allowed in a contract clause'
+  );
+  Harness.Reject(
+    Work.Directory, 'fixture.fpas', ['FP3073: Host I/O is not allowed in a contract clause']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsAMismatchedEnsuresResultType();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
+      'function Number(): int64; ensures (Value: boolean): true;'#10 +
+      'begin return 1; end function;'#10'begin discard Number(); end; end program;'
+  );
+  Bootstrap.Compile(
+    Work.Directory,
+    'fixture.fpas',
+    1,
+    'ensures result binding has a different type'
+  );
+end procedure;
+
+@Test.Fact
+procedure EndsEarlierVarArgumentsBeforeTryPostconditions();
+begin
+  Bootstrap.RunBoth(
+    'program Fixture;'#10
+    'procedure SetValue(var X: int64; V: int64); begin X := V; end procedure;'#10
+    'function Forward(var A: int64; V: option of int64): option of int64;'#10
+    'ensures A >= 0;'#10
+    'begin SetValue(var A, try V); return Some(A); end function;'#10
+    'function Local(V: option of int64): option of int64;'#10
+    'ensures (R: option of int64): R = V;'#10
+    'begin var A: int64 := 0; SetValue(var A, try V); return Some(A); end function;'#10
+    'begin'#10
+    '  var N: int64 := 1;'#10
+    '  if (Forward(var N, None) <> None) or (N <> 1) or (Forward(var N, Some(2)) <> Some(2))'#10
+    '    or (N <> 2) or (Local(None) <> None) or (Local(Some(3)) <> Some(3)) then'#10
+    '    panic(''Unexpected result''); end if;'#10
+    'end; end program;'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('if Input is None then return None; end if; const Item: int64 := Input.Unwrap();')
+@Test.InlineData('const Item: int64 := try Input;')
+procedure PreservesBodyLocalsAcrossPostconditions(EarlyExit: string);
+begin
+  Bootstrap.RunBoth(
+    'program Fixture;'#10
+    'function Choose(Input: option of int64): option of int64;'#10
+    'ensures (Actual: option of int64): case Actual of'#10
+    '  when Some(const Found: int64): Found > 0; when None: true;'#10
+    'end case;'#10
+    'begin'#10
+    '  const First: int64 := 1;'#10
+    '  const Second: int64 := 2;'#10 +
+    EarlyExit + #10
+    '  return Some(First + Second + Item);'#10
+    'end function;'#10
+    'begin'#10
+    '  if (Choose(Some(3)) <> Some(6)) or (Choose(None) <> None) then'#10
+    '    panic(''Unexpected result'');'#10
+    '  end if;'#10
+    'end; end program;'
+  );
+end procedure;
+
+end unit;
+

@@ -1,0 +1,280 @@
+// [Documentation](../../../../../docs/pascal/std/net/websocket.md#source)
+
+unit Std.Net.WebSocket.Frames;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Crypto.Random as Random;
+uses Std.Net.WebSocket.Model as Model;
+uses Std.Text.Utf8 as Utf8;
+
+// Decoder storage for one reader. Keep control frames separate during fragmentation.
+public type Reader = record
+  // Incomplete frame header.
+  public Header: array of uint8 := [];
+  // Remaining payload bytes.
+  public Left: int64 := 0;
+  // Initial data opcode, or zero between messages.
+  public Kind: uint8 := 0;
+  // Collected data bytes.
+  public Data: Bytes.Buffer := Bytes.Empty();
+  // Collected control bytes.
+  public Control: Bytes.Buffer := Bytes.Empty();
+end record;
+
+function ValidCode(Code: int64): boolean;
+begin
+  return ((Code >= 1000) and (Code <= 1014) and not (Code in [1004, 1005, 1006]))
+    or ((Code >= 3000) and (Code <= 4999));
+end function;
+
+function BeginFrame(var R: Reader; Limits: Model.Options): result of (boolean, Model.Failure);
+begin
+  const H: array of uint8 := R.Header;
+  const Op: uint8 := H[0] and 15;
+  if ((H[0] and 112) <> 0) or (H[1] >= 128)
+    or not (Op in [cast 0 as uint8, 1, 2, 8, 9, 10])
+    or ((Op >= 8) and ((H[0] < 128) or (H[1] > 125)))
+    or ((Op < 8) and ((Op = 0) <> (R.Kind <> 0)))
+  then
+    return Error(Model.Failure.Protocol(1002));
+  end if;
+  var Size: int64 := cast H[1] as int64;
+  if Size >= 126 then
+    const Need: int64 := if Size = 126 then
+      4
+    else
+      10
+    end if;
+    if H.Length() < Need then
+      return Ok(false);
+    end if;
+
+    if (Need = 10) and (H[2] >= 128) then
+      return Error(Model.Failure.Protocol(1002));
+    end if;
+
+    Size := 0;
+    for I: int64 := 2 to Need - 1 do
+      Size := Size * 256 + cast H[I] as int64;
+    end for;
+
+    if (Size < 126) or ((Need = 10) and (Size <= 65535)) then
+      return Error(Model.Failure.Protocol(1002));
+    end if;
+  end if;
+
+  if (Size > Limits.FrameBytes) or ((Op < 8) and (Size > Limits.MessageBytes - R.Data.Count)) then
+    return Error(Model.Failure.Protocol(1009));
+  end if;
+
+  if (Op = 1) or (Op = 2) then
+    R.Kind := Op;
+  end if;
+
+  R.Left := Size;
+  return Ok(true);
+end function;
+
+function Complete(var R: Reader): result of (option of Model.Message, Model.Failure);
+begin
+  const Op: uint8 := R.Header[0] and 15;
+  const Final: boolean := R.Header[0] >= 128;
+  R.Header := [];
+  if Op >= 8 then
+    const Body: array of uint8 := Bytes.Finish(R.Control);
+    R.Control := Bytes.Empty();
+    if Op = 9 then
+      return Ok(Some(Model.Message.Ping(Body)));
+    elsif Op = 10 then
+      return Ok(Some(Model.Message.Pong(Body)));
+    elsif Body.Length() = 0 then
+      return Ok(Some(Model.Message.Close(None, '')));
+    elsif Body.Length() = 1 then
+      return Error(Model.Failure.Protocol(1002));
+    end if;
+    const Code: int64 := cast Body[0] as int64 * 256 + cast Body[1] as int64;
+    if not ValidCode(Code) then
+      return Error(Model.Failure.Protocol(1002));
+    end if;
+
+    case Utf8.Decode(Arrays.Slice(Body, 2, Body.Length() - 2)) of
+      when Ok(const Reason: string):
+        return Ok(Some(Model.Message.Close(Some(Code), Reason)));
+      when Error(_):
+        return Error(Model.Failure.Protocol(1007));
+    end case;
+  end if;
+
+  if not Final then
+    return Ok(None);
+  end if;
+
+  const Kind: uint8 := R.Kind;
+  R.Kind := 0;
+  const Payload: array of uint8 := Bytes.Finish(R.Data);
+  R.Data := Bytes.Empty();
+  if Kind = 2 then
+    return Ok(Some(Model.Message.Binary(Payload)));
+  end if;
+
+  case Utf8.Decode(Payload) of
+    when Ok(const Value: string):
+      return Ok(Some(Model.Message.Text(Value)));
+    when Error(_):
+      return Error(Model.Failure.Protocol(1007));
+  end case;
+end function;
+
+// Consume Input from Offset until one message is ready or more bytes are needed.
+// Limits apply before buffering payload bytes. Discard R after an error.
+public function Read(
+  var R: Reader;
+  Input: array of uint8;
+  var Offset: int64;
+  Limits: Model.Options
+): result of (option of Model.Message, Model.Failure);
+requires (Offset >= 0) and (Offset <= Input.Length());
+begin
+  while Offset < Input.Length() do
+    if R.Left = 0 then
+      R.Header := R.Header + [Input[Offset]];
+      Offset := Offset + 1;
+      if (R.Header.Length() < 2) or not (try BeginFrame(var R, Limits)) then
+        continue;
+      end if;
+    end if;
+    const Count: int64 := if R.Left < Input.Length() - Offset then
+      R.Left
+    else
+      Input.Length() - Offset
+    end if;
+    if Count > 0 then
+      const Part: array of uint8 := Arrays.Slice(Input, Offset, Count);
+      if (R.Header[0] and 15) >= 8 then
+        Bytes.AppendBytes(var R.Control, Part);
+      else
+        Bytes.AppendBytes(var R.Data, Part);
+      end if;
+
+      R.Left := R.Left - Count;
+      Offset := Offset + Count;
+    end if;
+
+    if R.Left = 0 then
+      const Event: option of Model.Message := try Complete(var R);
+      if Event <> None then
+        return Ok(Event);
+      end if;
+    end if;
+  end while;
+
+  return Ok(None);
+end function;
+
+// One validated outbound message before fragmentation.
+public type Packet = record
+  // Initial opcode.
+  public Op: uint8;
+  // Message bytes.
+  public Data: array of uint8;
+end record;
+
+// Validate Item and encode its payload for the outbound queue.
+public function Prepare(
+  Item: Model.Message;
+  Limits: Model.Options
+): result of (Packet, Model.Failure);
+begin
+  var Op: uint8 := 0;
+  var Data: array of uint8 := [];
+  case Item of
+    when Model.Message.Text(const Value: string):
+      Op := 1;
+      Data := Value.ToUtf8Bytes();
+    when Model.Message.Binary(const Body: array of uint8):
+      Op := 2;
+      Data := Body;
+    when Model.Message.Close(const Code: option of int64, const Reason: string):
+      Op := 8;
+      case Code of
+        when None:
+          if Reason <> '' then
+            return Error(Model.Failure.Invalid);
+          end if;
+        when Some(const Number: int64):
+          if not ValidCode(Number) then
+            return Error(Model.Failure.Invalid);
+          end if;
+
+          Data := [
+            cast (Number div 256) as uint8,
+            cast (Number mod 256) as uint8
+          ] + Reason.ToUtf8Bytes();
+      end case;
+    when Model.Message.Ping(const Body: array of uint8):
+      Op := 9;
+      Data := Body;
+    when Model.Message.Pong(const Body: array of uint8):
+      Op := 10;
+      Data := Body;
+  end case;
+
+  if ((Op >= 8) and ((Data.Length() > 125) or (Data.Length() > Limits.FrameBytes)))
+    or ((Op < 8) and (Data.Length() > Limits.MessageBytes))
+  then
+    return Error(Model.Failure.Invalid);
+  end if;
+
+  return Ok(Packet(Op := Op, Data := Data));
+end function;
+
+// Mask a single client frame with a new key. Data holds the fragment bytes.
+public function Encode(
+  Op: uint8;
+  Final: boolean;
+  Data: array of uint8
+): result of (array of uint8, Model.Failure);
+begin
+  const Key: result of (array of uint8, Random.RandomError) := Random.RandomBytes(4);
+  if not Key.IsOk() then
+    return Error(Model.Failure.Random);
+  end if;
+  const Mask: array of uint8 := Key.Unwrap();
+  var Header: array of uint8 := [
+    if Final then
+      Op or 128
+    else
+      Op
+    end if
+  ];
+  const Size: int64 := Data.Length();
+  if Size < 126 then
+    Header := Header + [cast (128 + Size) as uint8];
+  else
+    const Width: int64 := if Size < 65536 then
+      2
+    else
+      8
+    end if;
+    Header := Header + [
+      if Width = 2 then
+        cast 254 as uint8
+      else
+        cast 255 as uint8
+      end if
+    ];
+    for I: int64 := 1 to Width do
+      Header := Header + [cast ((Size shr ((Width - I) * 8)) and 255) as uint8];
+    end for;
+  end if;
+  var Payload: array of uint8 := Data;
+  for I: int64 := 0 to Size - 1 do
+    Payload[I] := Data[I] xor Mask[I mod 4];
+  end for;
+
+  return Ok(Header + Mask + Payload);
+end function;
+
+end unit;
+

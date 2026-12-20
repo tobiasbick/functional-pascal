@@ -1,0 +1,112 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/runtime-abi.md)
+
+unit Native.Runtime.Abi.Raw;
+
+uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Native.Runtime.Output as Output;
+uses Native.Runtime.Profile.Metrics as Metrics;
+uses Native.Runtime.State as State;
+uses Native.Runtime.Text as Text;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library CRT
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+@Rt.Routine
+function Allocate(Bytes: uint64): Mem.Address external CRT name 'malloc';
+
+@Rt.Routine
+procedure Release(Base: Mem.Address) external CRT name 'free';
+
+// Exit with Status without running process exit handlers or unwinding.
+@Rt.Routine
+public procedure ImmediateExit(Status: int32) external CRT name '_exit';
+
+// Terminate execution after process cleanup with the supplied exit status.
+@Rt.Routine
+public procedure Exit(Status: int32) external CRT name 'exit';
+
+// Terminate execution when a non-returning runtime path returns.
+@Rt.Routine
+public procedure Abort() external CRT name 'abort';
+
+// Reserve an aligned, untraced block or return NullAddress on failure.
+@Rt.Routine
+function fpn_raw_allocate(Bytes: uint64): Mem.Address;
+begin
+  if Bytes = cast 0 as uint64 or Bytes > cast 9223372036854775807 as uint64 then
+    return Mem.NullAddress;
+  end if;
+
+  const ResultBlock: Mem.Address := Allocate(Bytes);
+  if ResultBlock <> Mem.NullAddress then
+    Metrics.Native(State.Monitor(), Bytes);
+  end if;
+
+  return ResultBlock;
+end function;
+
+// Free a raw block. Accept NullAddress.
+@Rt.Routine
+procedure fpn_raw_free(Base: Mem.Address);
+begin
+  Release(Base);
+end procedure;
+
+// Reserve Bytes zeroed bytes aligned to Align for C code, or return NullAddress on failure.
+// Align is a power of two from 1 to 4096. The word before the block holds the malloc address.
+@Rt.Routine
+public function fpn_c_allocate(Bytes: uint64; Align: uint64): Mem.Address;
+begin
+  const Limit: uint64 := cast 4611686018427387904 as uint64;
+  if (Bytes = cast 0 as uint64) or (Bytes > Limit) or (Align = cast 0 as uint64)
+    or (Align > cast 4096 as uint64) or ((Align and (Align - cast 1 as uint64)) <> cast 0 as uint64)
+  then
+    return Mem.NullAddress;
+  end if;
+  const Base: Mem.Address := Allocate(Bytes + Align + cast 8 as uint64);
+  if Base = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  const Start: uint64 := Mem.AddressBits(Base) + cast 8 as uint64;
+  const Bits: uint64 := (Start + Align - cast 1 as uint64) and not (Align - cast 1 as uint64);
+  const Aligned: Mem.Address := Mem.AddressFromBits(Bits);
+  Mem.StoreAddress(Mem.AddressFromBits(Bits - cast 8 as uint64), cast 0 as uint64, Base);
+  Mem.Zero(Aligned, Bytes);
+  Metrics.Native(State.Monitor(), Bytes);
+  return Aligned;
+end function;
+
+// Free a block from fpn_c_allocate. Accept NullAddress.
+@Rt.Routine
+public procedure fpn_c_free(Block: Mem.Address);
+begin
+  if Block = Mem.NullAddress then
+    return;
+  end if;
+
+  const Header: Mem.Address := Mem.AddressFromBits(Mem.AddressBits(Block) - cast 8 as uint64);
+  Release(Mem.LoadAddress(Header, cast 0 as uint64));
+end procedure;
+
+// Report Message to stderr and immediately exit without allocating or unwinding.
+@Rt.Routine
+public procedure Fatal(Message: Mem.Address);
+begin
+  const Scratch: Mem.Address := Mem.Stack(8);
+  discard Output.WriteBinary(Message, Text.TextLength(Message), true, Scratch);
+  ImmediateExit(cast 1 as int32);
+end procedure;
+
+@Rt.Routine
+procedure fpn_raw_fail();
+begin
+  Fatal(Messages.RuntimeFailure());
+end procedure;
+
+end unit;
+

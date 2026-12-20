@@ -1,0 +1,294 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Calls.Intrinsics;
+
+uses Compiler.Semantic.Declarations.Annotations.Runtime as RuntimeRoutines;
+uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Expressions.Calls.Construction as Construction;
+uses Compiler.Semantic.Expressions.Calls.Diagnostics as Arguments;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Validate a runtime storage call and its bound size argument.
+public procedure CheckStorage(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Caller: int64;
+  Called: Nodes.Node;
+  Args: array of Binding.Argument;
+  Name: string
+);
+begin
+  if not RuntimeRoutines.IsRuntimeRoutine(State, Caller) then
+    Model.Problem(
+      var UnitData,
+      Model.NameRange(Called),
+      Codes.Compile,
+      Name + ' requires a runtime routine'
+    );
+  elsif (Args.Length() = 1) and (Args[0].Slot = 0) then
+    const Id: int64 := Args[0].ValueNodeId;
+    if Binding.IsNumericArgument(UnitData, Id) then
+      case Constants.Ordinal(UnitData, Id) of
+        when Some(const Bytes: int64) if (Bytes >= 8) and (Bytes <= TargetInfo.RuntimeStackLimit)
+          and (Bytes mod 8 = 0):
+          return;
+        when Some(_), None:
+          null;
+      end case;
+    end if;
+
+    Model.Problem(
+      var UnitData, Model.NameRange(Called), Codes.Compile,
+      Name + ' needs an integer literal from 8 to 16384 divisible by eight'
+    );
+  end if;
+end procedure;
+
+// Return the result type of the intrinsic Target for the checked Args. OutputType is the type that
+// the context expects.
+public function ResultType(
+  var State: Model.WorkspaceSemantics;
+  Target: Model.Expression;
+  Args: array of Binding.Argument;
+  OutputType: int64
+): int64;
+begin
+  const Name: string := Target.BuiltinName;
+  const Receiver: Types.TypeInfo := Types.Read(State.TypeTable, Target.ReceiverType);
+  if Target.BuiltinUnit = 'array' then
+    const LabelText: string := if Name in ['Generate', 'GenerateParallel'] then
+      'Item'
+    else
+      'Value'
+    end if;
+    case Binding.ArrayInput(LabelText, Args) of
+      when Some(const Input: Binding.Argument):
+        var Element: int64 := Input.Value.TypeId;
+        if Name in ['Generate', 'GenerateParallel'] then
+          const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Element);
+          if Shape.Tag <> Types.Kind.Callable then
+            return OutputType;
+          end if;
+
+          Element := Shape.Parts[Shape.Parts.Length() - 1];
+        end if;
+
+        return Model.Intern(
+          var State,
+          Types.TypeInfo(Tag := Types.Kind.ArrayValue, Parts := [Element])
+        );
+      when None:
+        null;
+    end case;
+
+    return OutputType;
+  end if;
+
+  if (Target.BuiltinUnit <> '') and (Target.BuiltinUnit <> 'value') then
+    return OutputType;
+  end if;
+
+  if (Receiver.Declaration >= 0) and (Args.Length() = 1)
+    and (Args[0].Value.BuiltinName = 'typeinfo')
+  then
+    const Descriptor: string := Model.SymbolAt(State, Receiver.Declaration).QualifiedName;
+    const Described: int64 := Args[0].Value.ReceiverType;
+    if ((Descriptor = 'Std.Reflection.RoutineInfo') and (Name = 'AsCallable'))
+      or ((Descriptor in [
+      'Std.Reflection.RoutineInfo', 'Std.Reflection.TypeInfo', 'Std.Reflection.FieldInfo',
+      'Std.Reflection.MethodInfo'
+    ]) and (Name in ['GetAnnotation', 'GetAnnotations']))
+    then
+      const Form: Types.Kind := if Name = 'GetAnnotations' then
+        Types.Kind.ArrayValue
+      else
+        Types.Kind.OptionValue
+      end if;
+      return Model.Intern(var State, Types.TypeInfo(Tag := Form, Parts := [Described]));
+    end if;
+  end if;
+
+  if Name = 'Length' then
+    return Builtins.Scalar(var State, 'int64');
+  end if;
+
+  if Name = 'FromCodePoint' then
+    return Builtins.Scalar(var State, 'string');
+  end if;
+
+  if Name = 'ToUtf8Bytes' then
+    const Element: int64 := Builtins.Scalar(var State, 'uint8');
+    return Model.Intern(
+      var State,
+      Types.TypeInfo(Tag := Types.Kind.ArrayValue, Parts := [Element])
+    );
+  end if;
+
+  if (Name = 'Unwrap') and (Receiver.Tag in [Types.Kind.OptionValue, Types.Kind.ResultValue]) then
+    return Receiver.Parts[0];
+  end if;
+
+  if (Name = 'Some') and (Args.Length() = 1) then
+    const Wanted: Types.TypeInfo := Types.Read(State.TypeTable, OutputType);
+    if (Wanted.Tag = Types.Kind.OptionValue) and (Wanted.Parts.Length() = 1)
+      and not Types.Open(State.TypeTable, Wanted.Parts[0])
+      and Types.Compatible(State.TypeTable, Wanted.Parts[0], Args[0].Value.TypeId)
+    then
+      return OutputType;
+    end if;
+
+    return Model.Intern(
+      var State,
+      Types.TypeInfo(Tag := Types.Kind.OptionValue, Parts := [Args[0].Value.TypeId])
+    );
+  end if;
+
+  if (Name in ['Ok', 'Error']) and (Args.Length() = 1) then
+    const Component: int64 := Args[0].Value.TypeId;
+    const Pair: array of int64 := if Name = 'Ok' then
+      [Component, Types.Pending]
+    else
+      [Types.Pending, Component]
+    end if;
+    if Types.Read(State.TypeTable, OutputType).Tag = Types.Kind.ResultValue then
+      return OutputType;
+    end if;
+
+    return Model.Intern(var State, Types.TypeInfo(Tag := Types.Kind.ResultValue, Parts := Pair));
+  end if;
+
+  return OutputType;
+end function;
+
+// Check the one code point that string.FromCodePoint takes. Called is the callee.
+procedure CheckCodePoint(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Called: Nodes.Node;
+  Args: array of Binding.Argument
+);
+begin
+  if Args.Length() <> 1 then
+    Model.TokenProblem(
+      Codes.TypeMismatch,
+      var UnitData,
+      Called.NameStart,
+      'string.FromCodePoint needs one int64 code point'
+    );
+    return;
+  end if;
+  const IndexType: int64 := Builtins.Scalar(var State, 'int64');
+  if Args[0].Borrowed
+    or not Types.Compatible(State.TypeTable, IndexType, Args[0].Value.TypeId)
+  then
+    Model.NodeProblem(
+      var UnitData, Args[0].ValueNodeId,
+      'string.FromCodePoint needs an int64 code point'
+    );
+  end if;
+end procedure;
+
+// Check the type literal that a reflection lookup takes. Start is the first byte of the call.
+procedure CheckLookup(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Start: int64;
+  Name: string;
+  Args: array of Binding.Argument
+);
+begin
+  if (Args.Length() <> 1) or (Args[0].Value.BuiltinName <> 'typeinfo') then
+    Model.TokenProblem(Codes.ReflectionArgument, var UnitData, Start, 'Expected typeinfo');
+    return;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Args[0].Value.ReceiverType);
+  if Name = 'AsCallable' then
+    if Shape.Tag <> Types.Kind.Callable then
+      Model.TokenProblem(
+        Codes.ReflectionArgument,
+        var UnitData,
+        Start,
+        'AsCallable requires a callable type literal'
+      );
+    end if;
+  elsif (Shape.Declaration < 0)
+    or (Model.SymbolAt(State, Shape.Declaration).Kind <> Model.SymbolKind.Annotation)
+  then
+    Model.TokenProblem(
+      Codes.ReflectionArgument,
+      var UnitData,
+      Start,
+      'GetAnnotation requires an annotation type literal'
+    );
+  end if;
+end procedure;
+
+// Check the arguments Args of the intrinsic Target at call node CallId. Output is the expected type.
+public procedure Check(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  CallId: int64;
+  Target: Model.Expression;
+  Args: array of Binding.Argument;
+  Output: int64
+);
+begin
+  const CallNode: Nodes.Node := Model.NodeAt(UnitData, CallId);
+  const Called: Nodes.Node := Model.NodeAt(UnitData, CallNode.FirstChild);
+  const Name: string := Target.BuiltinName;
+  if (Target.BuiltinUnit = '') and (Name in ['Some', 'Ok', 'Error']) then
+    Construction.CheckPayload(var State, var UnitData, Called, Name, Args, Output);
+    return;
+  end if;
+
+  if (Target.BuiltinUnit = 'value') and (Args.Length() > 0)
+    and (Name in ['Length', 'Unwrap', 'IsOk', 'ToUtf8Bytes'])
+  then
+    Model.TokenProblem(Codes.ExtraArgument, var UnitData, Called.NameStart, 'Too many arguments');
+    return;
+  end if;
+  const Names: array of string := Binding.Names(State, Target);
+  var Used: dict of int64 to boolean := [:];
+  for Item: Binding.Argument in Args do
+    const Where: Nodes.Span := Model.NameRange(Model.NodeAt(UnitData, Item.NodeId));
+    if Names.Length() = 0 then
+      break;
+    end if;
+
+    if Item.Slot < 0 then
+      Arguments.Unknown(var UnitData, Item.Name, Where, Names, 0);
+      return;
+    end if;
+
+    if Item.Slot in Used then
+      Model.Problem(
+        var UnitData,
+        Where,
+        Codes.DuplicateArgument,
+        'Duplicate argument ' + Names[Item.Slot]
+      );
+      return;
+    end if;
+
+    Used[Item.Slot] := true;
+  end for;
+
+  if Target.BuiltinUnit = 'array' then
+    Construction.CheckFactory(var State, var UnitData, CallId, Called, Name, Args);
+  elsif (Target.BuiltinUnit = 'value') and (Name = 'FromCodePoint') then
+    CheckCodePoint(var State, var UnitData, Called, Args);
+  elsif (Target.BuiltinUnit = 'value')
+    and (Name in ['GetAnnotation', 'GetAnnotations', 'AsCallable'])
+  then
+    CheckLookup(State, var UnitData, CallNode.StartByte, Name, Args);
+  end if;
+end procedure;
+
+end unit;
+

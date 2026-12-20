@@ -1,0 +1,381 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.Lint;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Lint(Folder: string; Input: string; Options: array of string; ExitCode: int64): string;
+begin
+  const ResultRow: Harness.Execution := Harness.Compiler(
+    Folder,
+    ['lint', Input, '--json'] + Options,
+    ExitCode
+  );
+  Assert.Equal('', ResultRow.Diagnostic);
+  discard Json.Parse(ResultRow.Output.ToUtf8Bytes()).Unwrap();
+  return ResultRow.Output;
+end function;
+
+@Test.Fact
+procedure ReportsLayoutAndNestingAndIgnoresAliasTextInStrings();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Work.Directory;
+  Harness.Write(
+    Path,
+    'main.fpas',
+    'program Demo;'#13#10'uses Std.Console as Console; uses Std.Text.Builder as Unused;'#13#10
+    'begin'#13#10'  Console.WriteLn(''Unused.Empty()'');'#13#10'  if true then'#13#10
+    '    if true then null; end if;'#13#10'    const Action: procedure() := procedure() begin if true then null; end if; end procedure;'#13#10
+    '    Action();'#13#10'  end if;'#13#10'end; end program;'
+  );
+  discard Dir.CreateAll(Harness.Join(Path, 'units')).Unwrap();
+  Harness.Write(Path, 'units/empty.fpas', 'unit Units.Empty; end unit;');
+  Harness.Write(
+    Path,
+    'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas"}'
+  );
+  Harness.Write(
+    Path,
+    'units/units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","root":"..","namespaces":["Units"],"exports":["Units.Empty"]}'
+  );
+  Harness.Write(
+    Path,
+    'demo.workspace',
+    '{"version":1,"projects":["app.fpasproj","units/units.fpasproj"]}'
+  );
+
+  const Report: string := Lint(
+    Path,
+    'demo.workspace',
+    ['--max-lines', '8', '--max-directory-entries', '1', '--max-nesting', '1'],
+    1
+  );
+  Harness.ExpectText(
+    Report, [
+      '"status":"findings"',
+      '"totalCount":4,"errorCount":3',
+      '"rule":"long-file"',
+      '"rule":"wide-directory","key":"."',
+      '"rule":"unused-import"',
+      '"key":"main.fpas::Unused"',
+      '"rule":"deep-nesting"',
+      '"severity":"warning"',
+      '"file":' + Harness.JsonPath(Work.Directory, 'main.fpas') + ',"line":6,"column":5'
+    ]
+  );
+  Assert.DoesNotContainText('::Console', Report);
+
+  const Limited: string := Lint(
+    Path, 'demo.workspace',
+    ['--max-lines', '8', '--max-directory-entries', '1', '--max-nesting', '1', '--limit', '1'], 1
+  );
+  Assert.ContainsText('"totalCount":4,"errorCount":3', Limited);
+  Assert.ContainsText('"truncated":true', Limited);
+end procedure;
+
+@Test.Fact
+procedure UsesActualUnitDependenciesAndPublicRoutineGroups();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Work.Directory;
+  for Folder: string in ['demo/a', 'demo/ab'] do
+    discard Dir.CreateAll(Harness.Join(Path, Folder)).Unwrap();
+  end for;
+
+  Harness.Write(
+    Path, 'demo/a/one.fpas', 'unit Demo.A.One; uses Demo.Ab.Two as Other;'#10
+    'public function First(): int64; begin return Other.Value(); end function;'#10
+    'public function Second(): int64; begin return 2; end function;'#10'end unit;'
+  );
+  Harness.Write(
+    Path, 'demo/ab/two.fpas', 'unit Demo.Ab.Two;'#10
+    'public function Value(): int64; begin return 3; end function;'#10'end unit;'
+  );
+  Harness.Write(
+    Path, 'demo/ab/three.fpas', 'unit Demo.Ab.Three; uses Demo.A.Four as Other;'#10
+    'public function Value(): int64; begin return Other.Value(); end function;'#10'end unit;'
+  );
+  Harness.Write(
+    Path, 'demo/a/four.fpas', 'unit Demo.A.Four;'#10
+    'public function Value(): int64; begin return 4; end function;'#10'end unit;'
+  );
+  Harness.Write(
+    Path, 'units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","namespaces":["Demo"],"exports":["Demo.A.One","Demo.Ab.Two","Demo.Ab.Three","Demo.A.Four"]}'
+  );
+  Harness.Write(
+    Path, 'main.fpas', 'program Demo; uses Demo.A.One as One;'#10
+    'begin discard One.First() + One.Second() + One.First(); end; end program;'
+  );
+  Harness.Write(
+    Path, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
+  );
+  Harness.Write(
+    Path,
+    'demo.workspace',
+    '{"version":1,"projects":["app.fpasproj","units.fpasproj"]}'
+  );
+
+  const Report: string := Lint(Path, 'demo.workspace', ['--held-in-mind', '1'], 1);
+  Harness.ExpectText(
+    Report, [
+      '"totalCount":3,"errorCount":2',
+      '"key":"declaration:Demo.A.One","severity":"error"',
+      '"rule":"namespace-cycle"',
+      '"cycleEdges":["Demo.A -> Demo.Ab","Demo.Ab -> Demo.A"]',
+      '"key":"consumer:main.fpas::Demo.A.One","severity":"warning"',
+      '2 distinct exports'
+    ]
+  );
+  const Human: Harness.Execution := Harness.Compiler(
+    Path, ['lint', 'demo.workspace', '--held-in-mind', '1', '--progress=off'], 1
+  );
+  Assert.Equal('', Human.Output);
+  Harness.ExpectText(
+    Human.Diagnostic, [
+      Harness.Join(Path, 'demo/a/one.fpas') + ':2:',
+      'error namespace-cycle: Dependency cycle: Demo.A -> Demo.Ab -> Demo.A.',
+      '2 | public function First()', '^',
+      'note: 2:', 'Demo.A depends on Demo.Ab.',
+      'note: ' + Harness.Join(Path, 'demo/ab/three.fpas') + ':2:', 'Demo.Ab depends on Demo.A.'
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure CountsWideUsesOnlyWhenTheConsumerUsesANonConstant();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Work.Directory;
+  Harness.Write(
+    Path, 'settings.fpas', 'unit Settings;'#10
+    'public const First: int64 := 1;'#10'public const Second: int64 := 2;'#10
+    'public var Current: int64 := 3;'#10
+    'public function Read(): int64; begin return Current; end function;'#10'end unit;'
+  );
+  Harness.Write(
+    Path, 'units.fpasproj',
+    '{"version":1,"name":"units","kind":"units","namespaces":["Settings"],"exports":["Settings"]}'
+  );
+  Harness.Write(
+    Path, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
+  );
+  const Prefix: string := 'program Demo; uses Settings as Settings; begin discard Settings.First + ';
+  const Suffix: string := '; end; end program;';
+  const Limits: array of string := ['--held-in-mind', '1'];
+
+  Harness.Write(Path, 'main.fpas', Prefix + 'Settings.Second' + Suffix);
+  const Constants: string := Lint(Path, 'app.fpasproj', Limits, 0);
+  Assert.ContainsText('"totalCount":0,"errorCount":0', Constants);
+
+  Harness.Write(Path, 'main.fpas', Prefix + 'Settings.Read()' + Suffix);
+  const Routine: string := Lint(Path, 'app.fpasproj', Limits, 0);
+  Harness.ExpectText(
+    Routine, [
+      '"status":"ok"', '"totalCount":1,"errorCount":0',
+      '"rule":"shallow-module"', '"severity":"warning"', '2 distinct exports'
+    ]
+  );
+
+  Harness.Write(
+    Path,
+    'main.fpas',
+    Prefix + 'Settings.Second + Settings.Current + Settings.Read()' + Suffix
+  );
+  const Mutable: string := Lint(Path, 'app.fpasproj', Limits, 0);
+  Harness.ExpectText(
+    Mutable, [
+      '"status":"ok"', '"totalCount":1,"errorCount":0',
+      '"rule":"shallow-module"', '"severity":"warning"', '4 distinct exports',
+      'Uses Settings.First here.', 'Uses Settings.Second here.',
+      'Uses Settings.Current here.', 'Uses Settings.Read here.'
+    ]
+  );
+  const Human: Harness.Execution := Harness.Compiler(
+    Path, ['lint', 'app.fpasproj', '--progress=off'] + Limits, 0
+  );
+  Assert.Equal('', Human.Output);
+  Harness.ExpectText(
+    Human.Diagnostic, [
+      Harness.Join(Path, 'main.fpas') + ':1:', 'warning shallow-module:',
+      '1 | ', '^', 'note: 1:', 'Uses First here.', 'note: 1:', 'Uses Second here.',
+      'note: 2 more locations.', '0 lint errors, 1 warnings, 0 baselined.'
+    ]
+  );
+  Assert.DoesNotContainText('Uses Current here.', Human.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure BaselineSuppressesKnownCyclesAndKeepsNewEdges();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Work.Directory;
+  const Heading: string := 'program Demo;'#10;
+  const Left: string := 'function Left(Value: int64): int64; begin return Right(Value); end function;'#10;
+  const Right: string := 'function Right(Value: int64): int64; begin return Left(Value); end function;'#10;
+  const Body: string := 'begin null; end; end program;';
+  Harness.Write(Path, 'main.fpas', Heading + Left + Right + Body);
+  Harness.Write(
+    Path,
+    'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas"}'
+  );
+  const Limits: array of string := ['--held-in-mind', '1'];
+  const Found: string := Lint(Path, 'app.fpasproj', Limits, 1);
+  Harness.ExpectText(
+    Found, [
+      '"rule":"tangle"', '"cycleEdges":["main.fpas::Left -> main.fpas::Right",',
+      '"main.fpas::Right -> main.fpas::Left"]'
+    ]
+  );
+  const Human: Harness.Execution := Harness.Compiler(
+    Path, ['lint', 'app.fpasproj', '--progress=off'] + Limits, 1
+  );
+  Assert.ContainsText('error tangle: Dependency cycle: Left -> Right -> Left.', Human.Diagnostic);
+
+  const Written: string := Lint(
+    Path,
+    'app.fpasproj',
+    Limits + ['--write-baseline', 'lint-baseline.json'],
+    0
+  );
+  Harness.ExpectText(Written, ['"status":"ok"', '"suppressedCount":1,"baselineWritten":true']);
+  const Applied: string := Lint(
+    Path,
+    'app.fpasproj',
+    Limits + ['--baseline', 'lint-baseline.json'],
+    0
+  );
+  Harness.ExpectText(Applied, ['"status":"ok"', '"suppressedCount":1,"baselineWritten":false']);
+  const Mismatch: string := Lint(Path, 'app.fpasproj', ['--baseline', 'lint-baseline.json'], 2);
+  Assert.ContainsText('"status":"invalid_baseline"', Mismatch);
+
+  const Added: string := 'function Third(Value: int64): int64; begin return Right(Value); end function;'#10;
+  const Changed: string := 'function Right(Value: int64): int64; begin return Left(Value) + Third(Value); end function;'#10;
+  Harness.Write(Path, 'main.fpas', Heading + Left + Changed + Added + Body);
+  const NewEdges: string := Lint(
+    Path,
+    'app.fpasproj',
+    Limits + ['--baseline', 'lint-baseline.json'],
+    1
+  );
+  Harness.ExpectText(
+    NewEdges,
+    ['"suppressedCount":0', '"rule":"tangle"', 'Right -> main.fpas::Third']
+  );
+end procedure;
+
+@Test.Fact
+procedure KeepsFirstCyclicUseInsideNestedRoutine();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Work.Directory;
+  Harness.Write(
+    Path, 'main.fpas', 'program Demo;'#10
+    'function Outer(Value: int64): int64;'#10
+    '  function Inner(Item: int64): int64;'#10
+    '  begin'#10
+    '    return Peer(Item) + Peer(Item);'#10
+    '  end function;'#10
+    'begin'#10
+    '  return Inner(Value);'#10
+    'end function;'#10
+    'function Peer(Value: int64): int64;'#10
+    'begin'#10
+    '  return Outer(Value);'#10
+    'end function;'#10
+    'begin null; end; end program;'
+  );
+  Harness.Write(
+    Path,
+    'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas"}'
+  );
+
+  const Limits: array of string := ['--held-in-mind', '1'];
+  const Report: string := Lint(Path, 'app.fpasproj', Limits, 1);
+  Harness.ExpectText(
+    Report, [
+      '"totalCount":1,"errorCount":1',
+      '"file":' + Harness.JsonPath(Work.Directory, 'main.fpas') + ',"line":5,"column":12',
+      '"file":' + Harness.JsonPath(Work.Directory, 'main.fpas') + ',"line":12,"column":10',
+      '"cycleEdges":["main.fpas::Outer -> main.fpas::Peer","main.fpas::Peer -> main.fpas::Outer"]'
+    ]
+  );
+  Assert.Equal(Report, Lint(Path, 'app.fpasproj', Limits, 1));
+end procedure;
+
+@Test.Fact
+procedure SyntaxOnlyReportsStructuralRulesWithoutCheckingNames();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Folder: string := Work.Directory;
+  Harness.Write(
+    Folder, 'main.fpas', 'program Demo; uses Absent.UnitName as Unused;'#10
+    'begin'#10'  if true then'#10'    if true then discard Missing; end if;'#10'  end if;'#10'end; end program;'
+  );
+  Harness.Write(
+    Folder,
+    'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas"}'
+  );
+  const Args: array of string := [
+    'lint',
+    'app.fpasproj',
+    '--syntax-only',
+    '--max-nesting',
+    '1',
+    '--progress=jsonl',
+    '--json'
+  ];
+  const Report: Harness.Execution := Harness.Compiler(Folder, Args, 1);
+  Harness.ExpectText(
+    Report.Output,
+    ['"status":"findings"', '"totalCount":2', '"rule":"unused-import"', '"rule":"deep-nesting"']
+  );
+  Assert.ContainsText(
+    '"phase":"read","file":' + Harness.JsonPath(Folder, 'main.fpas'),
+    Report.Diagnostic
+  );
+  Assert.DoesNotContainText('"event":"query.index.build"', Report.Diagnostic);
+  Assert.DoesNotContainText('"event":"query.index.hit"', Report.Diagnostic);
+  const Full: string := Lint(Folder, 'app.fpasproj', [], 1);
+  Assert.ContainsText('"status":"analysis_failed"', Full);
+end procedure;
+
+@Test.Fact
+procedure FailedCompilationDoesNotPublishFindingsOrBaselines();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Work.Directory;
+  Harness.Write(Path, 'main.fpas', 'program Demo; begin discard Missing; end; end program;');
+  Harness.Write(
+    Path,
+    'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas"}'
+  );
+  const Report: string := Lint(Path, 'app.fpasproj', ['--write-baseline', 'lint-baseline.json'], 1);
+  Harness.ExpectText(
+    Report,
+    [
+      '"status":"analysis_failed","findings":[]',
+      'Unknown name Missing',
+      '"file":' + Harness.JsonPath(Work.Directory, 'main.fpas')
+    ]
+  );
+  const Missing: string := Lint(Path, 'app.fpasproj', ['--baseline', 'lint-baseline.json'], 2);
+  Assert.ContainsText('"status":"invalid_baseline"', Missing);
+end procedure;
+
+end unit;
+

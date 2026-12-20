@@ -1,0 +1,49 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler-tests.md#fixture-apis)
+
+program EvaluationOrder;
+
+var Trace: int64 := 0;
+
+function Mark(N: int64): int64;
+begin
+  Trace := Trace * 10 + N;
+  return N;
+end function;
+
+function Pair(First: int64; Second: int64): int64;
+begin
+  return First * 10 + Second;
+end function;
+
+function Advance(var Counter: int64): int64;
+begin
+  Counter := Counter + 1;
+  return Counter;
+end function;
+
+begin
+  const Paired: int64 := Pair(Second := Mark(2), First := Mark(1));
+  const SkipAnd: boolean := false and (Mark(3) = 3);
+  const SkipOr: boolean := true or (Mark(4) = 4);
+  const Both: boolean := (Mark(5) = 5) xor (Mark(6) = 0);
+  const Sum: int64 := Mark(7) + Mark(8);
+
+  if (Paired <> 12) or SkipAnd or (not SkipOr) or (not Both) or (Sum <> 15) then
+    panic('value');
+  end if;
+
+  if Trace <> 215678 then
+    panic('evaluation order');
+  end if;
+
+  var Count: int64 := 2;
+  const SumWithMutation: int64 := Count + Advance(var Count);
+  const Entries: array of int64 := [Count, Advance(var Count), Count];
+
+  if (SumWithMutation <> 5) or (Entries <> [3, 4, 4]) then
+    panic('earlier operands and elements keep their evaluated values');
+  end if;
+end;
+
+end program;
+

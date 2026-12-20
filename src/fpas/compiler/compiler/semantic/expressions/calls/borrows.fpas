@@ -1,0 +1,112 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.Calls.Borrows;
+
+uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Places as Places;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Report the first name below node Id that reads a binding in Roots. The root of a var designator is
+// not a read, so Designator skips it. A closure body runs later and is not a read either.
+function ReportRead(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Id: int64;
+  Roots: array of int64;
+  Designator: boolean
+): boolean;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Node.Tag = Nodes.Kind.Closure then
+    return false;
+  end if;
+  const Target: int64 := Model.ExpressionAt(UnitData, Id).SymbolId;
+  if not Designator and (Node.Tag in [
+    Nodes.Kind.Name,
+    Nodes.Kind.Member
+  ]) and (Target in Roots)
+  then
+    const Name: string := Model.SymbolAt(State, Target).Name;
+    Model.Problem(
+      var UnitData, Model.NameRange(Node), Codes.BorrowConflict,
+      'Cannot read ' + Name + ' while an earlier var argument borrows it'
+    );
+    return true;
+  end if;
+  var Child: int64 := Node.FirstChild;
+  while Child >= 0 do
+    const Inner: boolean := Designator and (Child = Node.FirstChild);
+    if ReportRead(State, var UnitData, Child, Roots, Inner) then
+      return true;
+    end if;
+
+    Child := Model.NodeAt(UnitData, Child).NextSibling;
+  end while;
+
+  return false;
+end function;
+
+function DesignatorOf(UnitData: Model.UnitSemantics; Id: int64): int64;
+begin
+  var Current: int64 := Id;
+  while Model.NodeAt(UnitData, Current).Tag in [Nodes.Kind.NamedArg, Nodes.Kind.VarArg] do
+    Current := Model.NodeAt(UnitData, Current).FirstChild;
+  end while;
+
+  return Current;
+end function;
+
+// Check the var arguments in Args. Each one needs its own writable place, and no later argument can
+// read a binding that an earlier one borrows.
+public procedure Verify(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Args: array of Binding.Argument
+);
+begin
+  var Active: array of Model.Place := [];
+  var Roots: array of int64 := [];
+  for Item: Binding.Argument in Args do
+    if (Roots.Length() > 0)
+      and ReportRead(State, var UnitData, Item.NodeId, Roots, Item.Borrowed)
+    then
+      return;
+    end if;
+
+    if not Item.Borrowed then
+      continue;
+    end if;
+    const Designator: int64 := DesignatorOf(UnitData, Item.NodeId);
+    const Info: Model.Expression := Model.ExpressionAt(UnitData, Designator);
+    if (Info.TypeId = Types.Pending) and (Info.SymbolId < 0) and (Info.Alias = '') then
+      continue;
+    end if;
+
+    case Places.Check(State, var UnitData, Designator, Places.Usage.Argument) of
+      when Some(const Target: Model.Place):
+        for Previous: Model.Place in Active do
+          if Places.Overlap(Previous, Target) then
+            const Position: int64 := Model.NodeAt(UnitData, Designator).StartByte;
+            Model.TokenProblem(
+              Codes.BorrowConflict,
+              var UnitData,
+              Position,
+              'Statically overlapping exclusive borrows'
+            );
+            break;
+          end if;
+        end for;
+
+        Active := Active + [Target];
+        Roots := Roots + [Target.Root];
+      when None:
+        null;
+    end case;
+  end for;
+end procedure;
+
+end unit;
+

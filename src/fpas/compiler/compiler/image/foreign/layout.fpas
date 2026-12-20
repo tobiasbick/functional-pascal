@@ -1,0 +1,404 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/native-layout.md#c-layout)
+
+unit Compiler.Image.Foreign.Layout;
+
+uses Compiler.Image.TypeTable as Table;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Ssa.Program as Program;
+
+// C layout options of one `@C.Layout` record.
+public type RecordOptions = record
+  // Maximum member alignment from `@C.Packed(N)`, or zero without the annotation.
+  public Packed: int64 := 0;
+  // Minimum record alignment from `@C.Align(N)`, or zero without the annotation.
+  public Align: int64 := 0;
+  // Minimum alignment of each field from `@C.Align(N)`, or zero without the annotation.
+  public FieldAligns: array of int64 := [];
+  // Width of each bit-field, or zero for an ordinary addressable field.
+  public FieldBits: array of int64 := [];
+  // C member types of a union. The managed type carries one byte array.
+  public UnionMembers: array of int64 := [];
+end record;
+
+// Size and alignment in bytes of a C type.
+public type Measure = record
+  // C `sizeof`. Zero marks a type without a C layout.
+  public Size: int64 := 0;
+  // C `alignof`.
+  public Align: int64 := 1;
+end record;
+
+var FixedTypes: dict of int64 to dict of int64 to int64 := [:];
+var FixedLengths: dict of int64 to int64 := [:];
+var Records: dict of int64 to RecordOptions := [:];
+var Enums: dict of int64 to boolean := [:];
+
+// Clear the C layout tables for a new program.
+public procedure Reset();
+begin
+  FixedTypes := [:];
+  FixedLengths := [:];
+  Records := [:];
+  Enums := [:];
+end procedure;
+
+// Return the image type of `array of Element length Count`. The descriptor is an array, so
+// indexing, `Length()`, equality, and iteration treat it like a dynamic array. Each length has its
+// own type ID.
+public function FixedArray(Element: int64; Count: int64): int64;
+begin
+  var Lengths: dict of int64 to int64 := [:];
+  if Element in FixedTypes then
+    Lengths := FixedTypes[Element];
+  end if;
+
+  if Count in Lengths then
+    return Lengths[Count];
+  end if;
+  const Id: int64 := Table.Add(
+    Table.Entry(
+      Desc := Program.TypeDesc(
+        Kind := cast Wire.KindArray as uint64,
+        First := cast Element as uint64
+      ),
+      Kind := Wire.KindArray,
+      First := Element
+    )
+  );
+  Lengths[Count] := Id;
+  FixedTypes[Element] := Lengths;
+  FixedLengths[Id] := Count;
+  return Id;
+end function;
+
+// Return the element count of fixed array type Id, or zero for another type.
+public function FixedLength(Id: int64): int64;
+begin
+  if Id in FixedLengths then
+    return FixedLengths[Id];
+  end if;
+
+  return 0;
+end function;
+
+// Report whether Id is a fixed-size or flexible C array descriptor.
+public function IsArray(Id: int64): boolean;
+begin
+  return Id in FixedLengths;
+end function;
+
+// Mark record type Id as a C struct with Options.
+public procedure SetRecord(Id: int64; Options: RecordOptions);
+begin
+  Records[Id] := Options;
+end procedure;
+
+// Report whether Id is a record with `@C.Layout`.
+public function IsRecord(Id: int64): boolean;
+begin
+  return Id in Records;
+end function;
+
+// Report whether the C layout type Id is a union.
+public function IsUnion(Id: int64): boolean;
+begin
+  return IsRecord(Id) and (Records[Id].UnionMembers.Length() > 0);
+end function;
+
+// Mark fieldless enum type Id as a C enum.
+public procedure SetEnum(Id: int64);
+begin
+  Enums[Id] := true;
+end procedure;
+
+// Report whether Id is an enum with `@C.Enum`.
+public function IsEnum(Id: int64): boolean;
+begin
+  return Id in Enums;
+end function;
+
+// Return the kind of Id, or zero for a primitive type.
+public function KindOf(Id: int64): int64;
+begin
+  if Id < Wire.FirstDescriptor then
+    return 0;
+  end if;
+
+  return Table.Read(Id).Kind;
+end function;
+
+// Return the image type that holds the C bits of scalar Id: the base of a distinct type, `int32`
+// for a C enum, or Id itself.
+public function ScalarType(Id: int64): int64;
+begin
+  const Kind: int64 := KindOf(Id);
+  if Kind = Wire.KindDistinct then
+    return ScalarType(Table.Read(Id).First);
+  elsif Kind = Wire.KindEnum then
+    return Wire.Int32Type;
+  end if;
+
+  return Id;
+end function;
+
+function RoundUp(Value: int64; Align: int64): int64;
+begin
+  return (Value + Align - 1) div Align * Align;
+end function;
+
+function Primitive(Id: int64): int64;
+begin
+  if Id in [Wire.BooleanType, Wire.Int8Type, Wire.UInt8Type] then
+    return 1;
+  elsif Id in [Wire.Int16Type, Wire.UInt16Type] then
+    return 2;
+  elsif Id in [Wire.Int32Type, Wire.UInt32Type, Wire.Float32Type] then
+    return 4;
+  elsif Id in [Wire.Int64Type, Wire.UInt64Type, Wire.Float64Type, Wire.AddressType] then
+    return 8;
+  end if;
+
+  return 0;
+end function;
+
+// Return the field types of record Id.
+public function FieldTypes(Id: int64): array of int64;
+begin
+  if IsUnion(Id) then
+    return Records[Id].UnionMembers;
+  end if;
+  var Types: array of int64 := [];
+  for Field: uint64 in Table.Read(Id).Desc.FieldTypes do
+    Types := Types + [cast Field as int64];
+  end for;
+
+  return Types;
+end function;
+
+// Return the measure of C record Id and set Starts to the bit offset of each field.
+function Place(Id: int64; var Starts: array of int64): Measure;
+begin
+  const Options: RecordOptions := Records[Id];
+  const Types: array of int64 := FieldTypes(Id);
+  const UnionType: boolean := IsUnion(Id);
+  const Windows: boolean := TargetInfo.LibraryOs = cast TargetInfo.OsWindows as uint64;
+  var Offset: int64 := 0;
+  var UnitBits: int64 := 0;
+  var UsedBits: int64 := 0;
+  var Largest: int64 := 1;
+  Starts := [];
+  for Index: int64 := 0 to Types.Length() - 1 do
+    const Field: Measure := Of(Types[Index]);
+    var Align: int64 := Field.Align;
+    const Explicit: int64 := if Index < Options.FieldAligns.Length() then
+      Options.FieldAligns[Index]
+    else
+      0
+    end if;
+    if not Windows and (Explicit > Align) then
+      Align := Explicit;
+    end if;
+
+    if (Options.Packed > 0) and (Align > Options.Packed) then
+      Align := Options.Packed;
+    end if;
+
+    if Windows and (Explicit > Align) then
+      Align := Explicit;
+    end if;
+
+    const Bits: int64 := if Index < Options.FieldBits.Length() then
+      Options.FieldBits[Index]
+    else
+      0
+    end if;
+    if UnionType then
+      Starts := Starts + [0];
+      if Field.Size * 8 > Offset then
+        Offset := Field.Size * 8;
+      end if;
+    elsif Bits = 0 then
+      Offset := RoundUp(Offset, Align * 8);
+      Starts := Starts + [Offset];
+      Offset := Offset + Field.Size * 8;
+      UnitBits := 0;
+    elsif Windows then
+      const Capacity: int64 := Field.Size * 8;
+      if (UnitBits <> Capacity) or (UsedBits + Bits > Capacity) then
+        Offset := RoundUp(Offset, Align * 8) + Capacity;
+        UnitBits := Capacity;
+        UsedBits := 0;
+      end if;
+
+      Starts := Starts + [Offset - UnitBits + UsedBits];
+      UsedBits := UsedBits + Bits;
+    else
+      const Capacity: int64 := Field.Size * 8;
+      if (Options.Packed = 0) and (Offset mod Capacity + Bits > Capacity) then
+        Offset := RoundUp(Offset, Align * 8);
+      end if;
+
+      Starts := Starts + [Offset];
+      Offset := Offset + Bits;
+    end if;
+
+    if Align > Largest then
+      Largest := Align;
+    end if;
+  end for;
+
+  if Options.Align > Largest then
+    Largest := Options.Align;
+  end if;
+
+  return Measure(Size := RoundUp(Offset, Largest * 8) div 8, Align := Largest);
+end function;
+
+// Return the C size and alignment of Id on x86-64. A type without a C layout has size zero.
+public function Of(Id: int64): Measure;
+begin
+  const Width: int64 := Primitive(Id);
+  if Width > 0 then
+    return Measure(Size := Width, Align := Width);
+  end if;
+  const Kind: int64 := KindOf(Id);
+  if Kind = Wire.KindDistinct then
+    return Of(Table.Read(Id).First);
+  elsif Kind in [Wire.KindCPointer, Wire.KindOption] then
+    return Measure(Size := 8, Align := 8);
+  elsif (Kind = Wire.KindEnum) and IsEnum(Id) then
+    return Measure(Size := 4, Align := 4);
+  elsif (Kind = Wire.KindArray) and IsArray(Id) then
+    const Element: Measure := Of(Table.Read(Id).First);
+    return Measure(Size := Element.Size * FixedLength(Id), Align := Element.Align);
+  elsif (Kind = Wire.KindRecord) and IsRecord(Id) then
+    var Fields: array of int64 := [];
+    return Place(Id, var Fields);
+  end if;
+
+  return Measure();
+end function;
+
+// Return the byte offset of each field of C record Id in declaration order.
+public function Offsets(Id: int64): array of int64;
+begin
+  var Result: array of int64 := [];
+  discard Place(Id, var Result);
+  for Index: int64 := 0 to Result.Length() - 1 do
+    Result[Index] := Result[Index] div 8;
+  end for;
+
+  return Result;
+end function;
+
+// Return C record Id's field offsets in bits and the widths of its bit-fields.
+public function BitFields(Id: int64; var Starts: array of int64): array of int64;
+begin
+  discard Place(Id, var Starts);
+  return Records[Id].FieldBits;
+end function;
+
+procedure SetClass(
+  var Classes: array of Program.CEightbyte;
+  Start: int64;
+  Width: int64;
+  Part: Program.CEightbyte
+);
+begin
+  for Index: int64 := Start div 64 to (Start + Width - 1) div 64 do
+    if (Part = Program.CEightbyte.Integer) or (Classes[Index] = Program.CEightbyte.Padding) then
+      Classes[Index] := Part;
+    end if;
+  end for;
+end procedure;
+
+function Classify(
+  Id: int64;
+  Start: int64;
+  Strings: array of array of uint8;
+  var Classes: array of Program.CEightbyte
+): boolean;
+begin
+  const Shape: Measure := Of(Id);
+  if Start mod (Shape.Align * 8) <> 0 then
+    return false;
+  end if;
+
+  if IsRecord(Id) then
+    const Fields: array of int64 := FieldTypes(Id);
+    var Starts: array of int64 := [];
+    const Bits: array of int64 := BitFields(Id, var Starts);
+    for Index: int64 := 0 to Fields.Length() - 1 do
+      const Offset: int64 := Start + Starts[Index];
+      if (Index < Bits.Length()) and (Bits[Index] > 0) then
+        SetClass(var Classes, Offset, Bits[Index], Program.CEightbyte.Integer);
+      elsif not Classify(Fields[Index], Offset, Strings, var Classes) then
+        return false;
+      end if;
+    end for;
+  elsif IsArray(Id) then
+    const Element: int64 := Table.Read(Id).First;
+    const Stride: int64 := Of(Element).Size * 8;
+    for Index: int64 := 0 to FixedLength(Id) - 1 do
+      if not Classify(Element, Start + Index * Stride, Strings, var Classes) then
+        return false;
+      end if;
+    end for;
+  else
+    const NamedFloat: boolean := (KindOf(Id) = Wire.KindDistinct)
+      and (Strings[cast Table.Read(Id).Desc.Name as int64] in [
+      'Std.Interop.C.Float32Bits'.ToUtf8Bytes(), 'Std.Interop.C.Float64Bits'.ToUtf8Bytes()
+    ]);
+    const Part: Program.CEightbyte := if NamedFloat or (Id in [
+      Wire.Float32Type,
+      Wire.Float64Type
+    ])
+    then
+      Program.CEightbyte.Vector
+    else
+      Program.CEightbyte.Integer
+    end if;
+    SetClass(var Classes, Start, Shape.Size * 8, Part);
+  end if;
+
+  return true;
+end function;
+
+// Return the layout and native calling classes of every complete C aggregate in the image.
+public function CallLayouts(Strings: array of array of uint8): dict of uint64 to Program.CAggregate;
+begin
+  var Layouts: dict of uint64 to Program.CAggregate := [:];
+  const Windows: boolean := TargetInfo.LibraryOs = cast TargetInfo.OsWindows as uint64;
+  for Id: int64 in Records do
+    const Shape: Measure := Of(Id);
+    const Fields: array of int64 := FieldTypes(Id);
+    if (Shape.Size <= 0) or (Fields.Length() > 0 and IsArray(Fields[Fields.Length() - 1])
+      and (FixedLength(Fields[Fields.Length() - 1]) = 0))
+    then
+      continue;
+    end if;
+    var Parts: array of Program.CEightbyte := [];
+    if Windows then
+      if Shape.Size in [1, 2, 4, 8] then
+        Parts := [Program.CEightbyte.Integer];
+      end if;
+    elsif Shape.Size <= 16 then
+      Parts := array.CreateFilled((Shape.Size + 7) div 8, Program.CEightbyte.Padding);
+      if not Classify(Id, 0, Strings, var Parts) then
+        Parts := [];
+      end if;
+    end if;
+
+    Layouts[cast Id as uint64] := Program.CAggregate(
+      Size := Shape.Size,
+      Align := Shape.Align,
+      Parts := Parts
+    );
+  end for;
+
+  return Layouts;
+end function;
+
+end unit;
+

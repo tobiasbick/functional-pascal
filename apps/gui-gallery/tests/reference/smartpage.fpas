@@ -1,0 +1,323 @@
+// [Documentation](../../README.md#cui-reference)
+
+unit Tests.Reference.SmartPage;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as N;
+
+uses App.State as Model;
+uses Tests.Reference.Host.Cui as Raw;
+uses Tests.Reference.Inputs.Native as Native;
+uses Tests.Reference.Navigation.Native as Nav;
+
+library Cui 'cui';
+
+procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
+
+function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
+begin
+  return Raw.FrameText(Ui, Value).Unwrap();
+end function;
+
+procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
+begin
+  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  Data.Store(0, Options);
+  discard Raw.Box(Ui, Data.Address());
+end procedure;
+
+procedure Section(Ui: Raw.Context; Title: string; Hint: string);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
+  Nav.Heading(Ui, Text(Ui, Title), 4);
+  if Hint <> '' then
+    Secondary(Ui, Text(Ui, Hint));
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+@C.Layout
+type PopupOptions = record
+  public Reserved: int32 := 0;
+  public Placement: int32 := 2;
+  public Width: float32 := 340.0;
+  public Padding: float32 := 0.0;
+  public Gap: float32 := 0.0;
+end record;
+
+procedure Toggle(Ui: Raw.Context; Id: cpointer of C.Char) external Cui name 'cui_popover_toggle';
+
+function Popup(
+  Ui: Raw.Context;
+  Id: cpointer of C.Char;
+  Options: cpointer of PopupOptions
+): boolean external Cui name 'cui_popover_begin';
+
+procedure Close(Ui: Raw.Context; Id: cpointer of C.Char) external Cui name 'cui_popover_close';
+
+procedure Finish(Ui: Raw.Context) external Cui name 'cui_popover_end';
+
+// Values retained across direct CUI frames.
+@C.Layout
+public type State = record
+  // Persistent character storage owned by the reference window.
+  public Storage: cpointer of C.Char;
+  // Opacity in percent.
+  public Opacity: float32 := 80.0;
+  // Corner radius in pixels.
+  public Radius: float32 := 12.0;
+  // Blur in pixels.
+  public Blur: float32 := 24.0;
+  // Dollar amount.
+  public Amount: float64 := 1249.5;
+  // Annual salary.
+  public Salary: float64 := 98000.0;
+  // First recorded shortcut.
+  public Palette: Fields.Combo := Fields.Combo(Modifiers := 3, Key := 30);
+  // Second recorded shortcut.
+  public Search: Fields.Combo := Fields.Combo();
+  // Current emoji tone.
+  public Tone: int32 := 0;
+end record;
+
+// Separate each buffer by its full capacity, including the terminator.
+const Owner: int64 := 128;
+const Url: int64 := Owner + 64;
+const Weight: int64 := Url + 96;
+const Message: int64 := Weight + 16;
+const Recent: int64 := Message + 160;
+
+// Storage for the text buffers and recent emoji.
+public const Bytes: int64 := Recent + 256;
+
+procedure Fill(Target: cpointer of C.Char; Capacity: int64; Value: string);
+requires Value.ToUtf8Bytes().Length() < Capacity;
+begin
+  using const Source: C.Block of C.Char := C.TextBlock(Value);
+  for I: int64 := 0 to Value.ToUtf8Bytes().Length() do
+    C.Store(C.Offset(Target, I), Source.Load(I));
+  end for;
+end procedure;
+
+// Initialize Storage for the lifetime of the window and return the native state.
+public function Initial(Storage: C.Block of C.Char): State;
+requires Storage.Elements >= Bytes;
+begin
+  const Base: cpointer of C.Char := Storage.Address();
+  Fill(Base, 128, 'Q3 roadmap');
+  Fill(C.Offset(Base, Owner), 64, 'Jonas Berg');
+  Fill(C.Offset(Base, Url), 96, 'cui.dev');
+  Fill(C.Offset(Base, Weight), 16, '72');
+  Fill(C.Offset(Base, Message), 160, 'Release notes are up ');
+  Fill(C.Offset(Base, Recent), 256, '');
+  return State(Storage := Base);
+end function;
+
+const Row: Raw.BoxOptions := Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Wrap := true);
+const Stretch: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
+
+function Px(Value: float32): Raw.Extent;
+begin
+  return Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := Value);
+end function;
+
+procedure Titles(Ui: Raw.Context; S: State);
+begin
+  Section(Ui, 'Inline edit', 'Click the text to edit it in place. Enter saves, Esc cancels.');
+  Box(Ui, Raw.BoxOptions(Gap := 6.0));
+  using const Options: C.Block of Native.InlineOptions := C.Allocate(1);
+  Options.Store(0, Native.InlineOptions(Font := N.Font.Display, Points := 26.0));
+  discard Native.InlineEdit(Ui, Text(Ui, 'title'), S.Storage, C.ToSize(128), Options.Address());
+  Options.Store(0, Native.InlineOptions(Placeholder := Some(Text(Ui, 'Add an owner'))));
+  discard Native.InlineEdit(
+    Ui,
+    Text(Ui, 'owner'),
+    C.Offset(S.Storage, Owner),
+    C.ToSize(64),
+    Options.Address()
+  );
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Numbers(Ui: Raw.Context; var S: State);
+begin
+  Section(
+    Ui,
+    'Scrub fields',
+    'Drag sideways to change the value, Shift for fine steps, click to type.'
+  );
+  Box(Ui, Row);
+  using const Data: C.Block of Native.ScrubOptions := C.Allocate(1);
+  Data.Store(0, Native.ScrubOptions(Suffix := Some(Text(Ui, '%'))));
+  discard Native.Scrub(Ui, Text(Ui, 'Opacity'), var S.Opacity, 0.0, 100.0, Data.Address());
+  Data.Store(
+    0,
+    Native.ScrubOptions(
+      Step := 0.5,
+      Format := Some(Text(Ui, '%.1f')),
+      Suffix := Some(Text(Ui, 'px'))
+    )
+  );
+  discard Native.Scrub(Ui, Text(Ui, 'Radius'), var S.Radius, 0.0, 48.0, Data.Address());
+  Data.Store(0, Native.ScrubOptions(Suffix := Some(Text(Ui, 'px')), Width := Px(140.0)));
+  discard Native.Scrub(Ui, Text(Ui, 'Blur'), var S.Blur, 0.0, 80.0, Data.Address());
+  Raw.EndBox(Ui);
+
+  Section(Ui, 'Money', 'Grouped digits at rest, plain digits while typing.');
+  Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Align := Layout.Alignment.Start));
+  using const Options: C.Block of Native.MoneyOptions := C.Allocate(1);
+  Box(Ui, Raw.BoxOptions(Width := Px(240.0)));
+  Options.Store(
+    0,
+    Native.MoneyOptions(Label := Some(Text(Ui, 'Amount')), Code := Some(Text(Ui, 'USD')))
+  );
+  discard Native.Money(Ui, Text(Ui, 'amount'), var S.Amount, Options.Address());
+  Raw.EndBox(Ui);
+  Box(Ui, Raw.BoxOptions(Width := Px(240.0)));
+  Options.Store(
+    0,
+    Native.MoneyOptions(
+      Label := Some(Text(Ui, 'Salary')),
+      Code := Some(Text(Ui, 'EUR')),
+      Symbol := Some(Text(Ui, '€')),
+      Decimals := -1,
+      Hint := Some(Text(Ui, 'Gross per year'))
+    )
+  );
+  discard Native.Money(Ui, Text(Ui, 'salary'), var S.Salary, Options.Address());
+  Raw.EndBox(Ui);
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Editors(Ui: Raw.Context; var S: State);
+begin
+  Section(
+    Ui,
+    'Prefix and suffix',
+    'Any text field can carry muted text before and after the value.'
+  );
+  Box(Ui, Row);
+  using const Style: C.Block of Native.FieldOptions := C.Allocate(1);
+  const Options: option of cpointer of C.Untyped := Some(C.Erase(Style.Address()));
+  Style.Store(0, Native.FieldOptions(Width := Px(260.0), Prefix := Some(Text(Ui, 'https://'))));
+  discard Raw.Input(Ui, Text(Ui, 'url'), C.Offset(S.Storage, Url), C.ToSize(96), Options);
+  Style.Store(0, Native.FieldOptions(Width := Px(120.0), Suffix := Some(Text(Ui, 'kg'))));
+  discard Raw.Input(Ui, Text(Ui, 'weight'), C.Offset(S.Storage, Weight), C.ToSize(16), Options);
+  Raw.EndBox(Ui);
+
+  Section(Ui, 'Shortcut recorder', 'Click, then press a combination. Backspace clears.');
+  Box(Ui, Row);
+  using const Keys: C.Block of Native.RecorderOptions := C.Allocate(1);
+  Keys.Store(0, Native.RecorderOptions());
+  discard Native.RecordKey(Ui, Text(Ui, 'palette-key'), var S.Palette, Keys.Address());
+  Keys.Store(0, Native.RecorderOptions(Placeholder := Some(Text(Ui, 'Record shortcut'))));
+  discard Native.RecordKey(Ui, Text(Ui, 'search-key'), var S.Search, Keys.Address());
+  Raw.EndBox(Ui);
+end procedure;
+
+procedure Picker(Ui: Raw.Context; var S: State);
+begin
+  Section(
+    Ui,
+    'Emoji picker',
+    'Search by name, jump by group, pick a skin tone. Recent emoji come first.'
+  );
+  Box(
+    Ui,
+    Raw.BoxOptions(
+      Flow := Layout.Flow.Row,
+      Gap := 8.0,
+      Align := Layout.Alignment.Center,
+      Width := Stretch,
+      MaxWidth := 480.0
+    )
+  );
+  const Content: cpointer of C.Char := C.Offset(S.Storage, Message);
+  using const Style: C.Block of Native.FieldOptions := C.Allocate(1);
+  Style.Store(0, Native.FieldOptions(Width := Stretch));
+  discard Raw.Input(
+    Ui,
+    Text(Ui, 'message'),
+    Content,
+    C.ToSize(160),
+    Some(C.Erase(Style.Address()))
+  );
+  using const Button: C.Block of Nav.ButtonOptions := C.Allocate(1);
+  Button.Store(0, Nav.ButtonOptions(Tooltip := Some(Text(Ui, 'Emoji'))));
+  const Id: cpointer of C.Char := Text(Ui, 'emoji-pop');
+  if Nav.IconButton(Ui, Text(Ui, #57700), Button.Address()) then
+    Toggle(Ui, Id);
+  end if;
+
+  using const Panel: C.Block of PopupOptions := C.Allocate(1);
+  Panel.Store(0, PopupOptions());
+  if Popup(Ui, Id, Panel.Address()) then
+    using const Tone: C.Block of int32 := C.Allocate(1);
+    Tone.Store(0, S.Tone);
+    using const Options: C.Block of Native.EmojiOptions := C.Allocate(1);
+    Options.Store(
+      0,
+      Native.EmojiOptions(
+        Height := 260.0,
+        Recent := Some(C.Offset(S.Storage, Recent)),
+        Capacity := C.ToSize(256),
+        Tone := Some(Tone.Address())
+      )
+    );
+    const Pick: option of cpointer of C.Char := Native.Emoji(
+      Ui,
+      Text(Ui, 'emoji'),
+      Options.Address()
+    );
+    S.Tone := Tone.Load(0);
+    if Pick is Some(_) then
+      const Next: string := C.CopyText(Content) + C.CopyText(Pick.Unwrap());
+      if Next.ToUtf8Bytes().Length() < 160 then
+        Fill(Content, 160, Next);
+        Close(Ui, Id);
+      end if;
+    end if;
+
+    Finish(Ui);
+  end if;
+
+  Raw.EndBox(Ui);
+end procedure;
+
+// Submit the extended gallery inputs to Ui and retain native edits in S.
+public procedure Draw(Ui: Raw.Context; var S: State);
+begin
+  Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
+  Nav.Heading(Ui, Text(Ui, 'Smart inputs'), 2);
+  Raw.EndBox(Ui);
+  Titles(Ui, S);
+  Numbers(Ui, var S);
+  Editors(Ui, var S);
+  Picker(Ui, var S);
+end procedure;
+
+// Verify the application state after a smart input action.
+public procedure Verify(Action: string; S: Model.State);
+begin
+  const Changed: boolean := case Action of
+    when 'edit': S.Smart.Roadmap = 'Q3 roadmap';
+    when 'commit': S.Smart.Roadmap = 'Q4';
+    when 'radius': S.Smart.Radius > 12.0;
+    when 'url': S.Smart.Url = 'cui.devQ4';
+    when 'weight': S.Smart.Weight = '723';
+    when 'record': (S.Smart.SearchKey.Key = 16) and (S.Smart.SearchKey.Modifiers = 2);
+    when 'clear': S.Smart.PaletteKey.Key = 0;
+    when 'pick': (S.Smart.Emoji.Recent <> '') and (S.Smart.ReleaseText <> 'Release notes are up ');
+    when 'tone': S.Smart.Emoji.Tone > 0;
+    else true;
+  end case;
+  if not Changed then
+    panic('Unexpected smart input: ' + Action);
+  end if;
+end procedure;
+
+end unit;
+

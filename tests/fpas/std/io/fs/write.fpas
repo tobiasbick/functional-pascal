@@ -1,0 +1,98 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/file.md)
+
+program FileWriteTest;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Process.Child as Children;
+
+procedure Check(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+function Acquire(Path: string): result of (boolean, Fs.IoError);
+begin
+  using const Held: Native.FileLock := try File.TryLock(Path);
+  return Ok(true);
+end function;
+
+procedure Probe(Path: string);
+begin
+  case Acquire(Path) of
+    when Ok(_):
+      Process.SetExitCode(0);
+    when Error(Fs.IoError.Busy):
+      Process.SetExitCode(25);
+    when Error(_):
+      panic('Unexpected lock error');
+  end case;
+end procedure;
+
+procedure CheckProbe(ProgramPath: string; Path: string; Expected: int64);
+begin
+  const Child: Children.RunOutput := Children.Run(
+    ProgramPath,
+    ['probe', Path],
+    Children.RunLimits()
+  ).Unwrap();
+  Check(
+    Child.Status = Children.ExitStatus.Exited(Expected),
+    'Child lock attempt returned an unexpected status'
+  );
+end procedure;
+
+procedure CheckWrites(ProgramPath: string);
+begin
+  using const Scratch: Native.Temporary := Temp.CreateDirectory('.', 'file-write-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  const DataPath: string := Root + '/state.bin';
+  const LockPath: string := Root + '/state.lock';
+
+  Check(File.TryLock(Root) is Error(Fs.IoError.WrongType), 'Reject a directory as a lock file');
+  Check(
+    File.ReplaceBytesDurable(DataPath, [9]) is Error(Fs.IoError.NotFound),
+    'Replacement requires a file'
+  );
+
+  begin
+    using const Held: Native.FileLock := File.TryLock(LockPath).Unwrap();
+    Check(
+      File.CreateBytesDurable(DataPath, [0, 255]).Unwrap() = 2,
+      'Publish a new synchronized file'
+    );
+    Check(
+      File.CreateBytesDurable(DataPath, [9]) is Error(Fs.IoError.AlreadyExists),
+      'Preserve an existing file'
+    );
+    Check(File.ReadBytes(DataPath).Unwrap() = [0, 255], 'Read back the original contents');
+    Check(
+      File.ReplaceBytesDurable(DataPath, [7]).Unwrap() = 1,
+      'Publish a synchronized replacement'
+    );
+    Check(File.ReadBytes(DataPath).Unwrap() = [7], 'Read back exactly the replacement contents');
+    Check(File.TryLock(LockPath) is Error(Fs.IoError.Busy), 'A second handle sees the held lock');
+    CheckProbe(ProgramPath, LockPath, 25);
+  end;
+
+  Check(Fs.Exists(LockPath).Unwrap(), 'Scope exit leaves the lock file in place');
+  CheckProbe(ProgramPath, LockPath, 0);
+end procedure;
+
+begin
+  const Arguments: array of string := Process.Arguments();
+  if Arguments.Length() = 0 then
+    CheckWrites(Process.ExecutablePath());
+  else
+    Check((Arguments.Length() = 2) and (Arguments[0] = 'probe'), 'Expected a lock probe and path');
+    Probe(Arguments[1]);
+  end if;
+end;
+
+end program;
+
